@@ -1,0 +1,132 @@
+namespace js.lzma
+
+// The constants hold what src/lzma.zig at 6818f0cd returned, written by a Zig program that called
+// its public functions.
+// Each row holds the length and mask of `made`, then the length and FNV-1a hash of the stream.
+const PACKED: [(u64, u64, u64, u64); 7] = [
+    (0, 255, 5, 0xe4bc4fd9252be94f),
+    (1, 255, 6, 0x53f799c420e91217),
+    (15, 255, 21, 0x0b3c0ddbae4df53c),
+    (300, 3, 126, 0x18cda00998888241),
+    (5000, 255, 3786, 0xda55317274d7e84d),
+    (70000, 63, 41209, 0x35a28cf1f016b247),
+    (200000, 7, 71616, 0x5c3876090fc646a8),
+]
+
+@overflow(wrap)
+fn made(len: u64, mask: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let s: u64 = 1
+    for i in 0..len {
+        s = s * 6364136223846793005 + 1442695040888963407
+        let x = s >> 40
+        out.push(if i > 50 && x & 7 != 0 { out[i - 1 - (x >> 3 & 31)] } else { (x >> 8 & mask).to_u8() })
+    }
+    out
+}
+
+@overflow(wrap)
+fn fnv(bytes: [u8]) -> u64 {
+    let h: u64 = 0xcbf29ce484222325
+    for i in 0..bytes.len() { h = (h ^ bytes[i].to_u64()) * 0x100000001b3 }
+    h
+}
+
+test "compress writes the bytes of the Zig engine" {
+    for i in 0..PACKED.len() {
+        let row = PACKED[i]
+        let packed = compress(made(row.0, row.1)) ?? []
+        assert packed.len() == row.2
+        assert fnv(packed) == row.3
+    }
+}
+
+// Bytes with the repeats, runs and short distances that matches come from.
+fn sample(mut t: std.Tape, max: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for _ in 0..t.uint_span(0, 24) {
+        if out.len() >= max { break }
+        match t.pick(4) {
+            0 => out.push_bytes(t.bytes(24)),
+            1 => {
+                let b = t.pick(256).to_u8()
+                for _ in 0..t.uint_span(1, 300) { out.push(b) }
+            },
+            _ => {
+                if out.len() == 0 { continue }
+                let back = t.uint_span(1, out.len())
+                for _ in 0..t.uint_span(1, 80) { out.push(out[out.len() - back]) }
+            },
+        }
+    }
+    out.truncate(std.num.min(out.len(), max))
+    out
+}
+
+// Decompresses into the middle of a buffer and requires the bytes around it to stay.
+fn guarded(src: [u8], len: u64) -> Option<Vec<u8>> {
+    let buf: Vec<u8> = Vec.filled(len + 64, 0xA5)
+    let ok = decompress(src, mut buf.slice_mut(32, 32 + len))
+    for i in 0..32 {
+        assert buf[i] == 0xA5
+        assert buf[32 + len + i] == 0xA5
+    }
+    if !ok { return .None }
+    let out: Vec<u8> = []
+    out.push_bytes(buf[32..32 + len])
+    .Some(out)
+}
+
+fn restores(packed: [u8], x: [u8]) -> bool {
+    match guarded(packed, x.len()) {
+        .Some(y) => std.bytes.eq(x, y),
+        .None => false,
+    }
+}
+
+test "decompress restores what compress wrote" {
+    verify.property(seed: 1, trials: 60) { mut t =>
+        let x = sample(mut t, 3000)
+        restores(compress(x) ?? [], x)
+    }
+}
+
+test "a shorter output is a prefix of the whole" {
+    verify.property(seed: 2, trials: 60) { mut t =>
+        // The stream codes one symbol after the other, so a cut between them reads the same bytes.
+        let x = sample(mut t, 1500)
+        let len = t.uint_span(0, x.len())
+        match guarded(compress(x) ?? [], len) {
+            .Some(y) => std.bytes.eq(x[0..len], y),
+            .None => len != x.len(),
+        }
+    }
+}
+
+test "a changed stream never writes past the output" {
+    verify.property(seed: 3, trials: 120) { mut t =>
+        let x = sample(mut t, 800)
+        let packed = compress(x) ?? []
+        for _ in 0..t.uint_span(1, 3) { packed[t.pick(packed.len())] = t.pick(256).to_u8() }
+        if t.pick(3) == 0 { packed.truncate(t.uint_span(0, packed.len())) }
+        let len = t.uint_span(0, x.len() + 40)
+        // The decoder is deterministic, and `guarded` checks the bytes around its output.
+        guarded(packed, len) == guarded(packed, len)
+    }
+}
+
+test "a flipped bit in the first literal is caught" {
+    let proof = verify.check(.{ name: "lzma_round_trip", seed: 4, trials: 40 }) { mut t =>
+        let x = sample(mut t, 800)
+        let packed = compress(x) ?? []
+        if packed.len() > 6 { packed[2] = packed[2] ^ 0x40 }
+        restores(packed, x)
+    }
+    verify.breaks("first literal", proof, .{}).assert_caught()
+}
+
+test "decompress takes any bytes" (seed: u64, mut t: std.Tape) {
+    let src: Vec<u8> = [0]
+    src.push_bytes(t.bytes(300))
+    let _ = guarded(src, t.pick(400))
+}

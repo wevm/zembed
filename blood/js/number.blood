@@ -1,52 +1,829 @@
-// Stub of the port of src/number.zig at 6818f0cd.
+// Ports src/number.zig at 6818f0cd: number conversions exact to ECMA-262, Number::toString
+// (6.1.6.1.20) in base 10 and in radix 2 to 36, toFixed (21.1.3.3), toExponential (21.1.3.2) and
+// toPrecision (21.1.3.5), StringToNumber (7.1.4.1.1), the global parseFloat (19.2.4) and parseInt
+// (19.2.5), and ToInt32 and ToUint32 (7.1.6, 7.1.7).
+//
+// The base 10 shortest digits come from `std.text`, which returns the shortest digits that
+// round-trip and the closest of them, as 6.1.6.1.20 step 5 asks. toFixed, toExponential, and
+// toPrecision round the exact decimal expansion of the double, computed with a bounded big integer,
+// half away from zero, as the spec's "larger n" tie rule asks.
+//
+// Two conversions allow implementation choices. A radix fraction stops once its digits identify the
+// double. Outside bases 2, 4, 8, 10, 16, and 32, `parse_int` accumulates in 32-bit parts, which may
+// round twice. The radixes the spec names round once.
 namespace js.number
 
-pub fn push_number(mut out: Vec<u8>, x: f64) {
-    assert false
+const LIMB_CAP: u32 = 96
+const EXACT_CAP: u32 = 1100
+const ROUND_CAP: u32 = 128
+const PARSE_CAP: u32 = 780
+const OVERFLOW_LIMBS: u32 = 36
+const DIGIT_CHARS: [u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz"
+const ZEROS: [u8; 128] = [48; 128]
+
+/// A bounded unsigned big integer, little-endian in 32-bit limbs, with no leading zero limb.
+priv struct Big { limbs: [u32; 96], len: u32 }
+
+priv fn big_of(v: u64) -> Big {
+    let b = Big { limbs: [0; 96], len: 0 }
+    let rest = v
+    while rest != 0 {
+        b.limbs[b.len.to_u64()] = rest.to_u32()
+        b.len += 1
+        rest >>= 32
+    }
+    b
 }
 
-pub fn push_radix(mut out: Vec<u8>, x: f64, radix: u32) {
-    assert false
+priv fn mul_add(mut b: Big, factor: u32, addend: u32) {
+    assert factor != 0
+    let carry = addend.to_u64()
+    let n = b.len.to_u64()
+    for i in 0..n {
+        let p = b.limbs[i].to_u64() * factor.to_u64() + carry
+        b.limbs[i] = p.to_u32()
+        carry = p >> 32
+    }
+    if carry != 0 {
+        assert b.len < LIMB_CAP
+        b.limbs[n] = carry.to_u32()
+        b.len += 1
+    }
 }
 
-pub fn push_fixed(mut out: Vec<u8>, x: f64, digits: u32) {
-    assert false
+priv fn shift_up(mut b: Big, bits: u32) {
+    if b.len == 0 { return }
+    let whole = bits / 32
+    let part = bits % 32
+    assert b.len + whole + 1 <= LIMB_CAP
+    let i = b.len + whole + 1
+    while i > 0 {
+        i -= 1
+        let v: u32 = 0
+        if i >= whole {
+            let src = i - whole
+            if src < b.len { v = b.limbs[src.to_u64()] << part }
+            if part != 0 && src >= 1 && src - 1 < b.len { v |= b.limbs[(src - 1).to_u64()] >> (32 - part) }
+        }
+        b.limbs[i.to_u64()] = v
+    }
+    b.len += whole + 1
+    while b.len > 0 && b.limbs[(b.len - 1).to_u64()] == 0 { b.len -= 1 }
 }
 
-pub fn push_precision(mut out: Vec<u8>, x: f64, precision: u32) {
-    assert false
+priv fn div_billion(mut b: Big) -> u32 {
+    let rem: u64 = 0
+    let i = b.len.to_u64()
+    while i > 0 {
+        i -= 1
+        let cur = (rem << 32) | b.limbs[i].to_u64()
+        let q = cur / 1_000_000_000
+        b.limbs[i] = q.to_u32()
+        rem = cur - q * 1_000_000_000
+    }
+    while b.len > 0 && b.limbs[(b.len - 1).to_u64()] == 0 { b.len -= 1 }
+    rem.to_u32()
 }
 
-pub fn push_exponential(mut out: Vec<u8>, x: f64, digits: Option<u32>) {
-    assert false
+/// `x * 2^shift` for a finite `x` of at least 1 and a shift below 2046, where nothing rounds.
+priv fn scale_up(x: f64, shift: u32) -> f64 {
+    let left = shift
+    let r = x
+    while left > 0 {
+        let k = if left > 1023 { 1023 } else { left }
+        r = r * std.f64.from_bits((1023 + k).to_u64() << 52)
+        left -= k
+    }
+    r
 }
 
-pub fn is_space(c: u16) -> bool {
-    assert false
+/// The value rounded to the nearest double, ties to even.
+priv fn big_to_f64(b: Big) -> f64 {
+    if b.len <= 2 {
+        let v: u64 = 0
+        if b.len >= 1 { v = b.limbs[0].to_u64() }
+        if b.len == 2 { v |= b.limbs[1].to_u64() << 32 }
+        return v.to_f64()
+    }
+    let top = b.limbs[(b.len - 1).to_u64()]
+    let shift = b.len * 32 - top.leading_zeros() - 64
+    assert shift > 0
+    let v: u64 = 0
+    let sticky = false
+    for i in 0..b.len {
+        let limb = b.limbs[i.to_u64()]
+        let limb_lo = i * 32
+        if limb_lo + 32 <= shift {
+            if limb != 0 { sticky = true }
+        } else if limb_lo >= shift {
+            v |= limb.to_u64() << (limb_lo - shift)
+        } else {
+            let cut = shift - limb_lo
+            if limb & ((1u32 << cut) - 1) != 0 { sticky = true }
+            v |= (limb >> cut).to_u64()
+        }
+    }
+    if sticky { v |= 1 }
+    scale_up(v.to_f64(), shift)
+}
+
+/// The shortest round-trip digits `digits[0..k]` of a positive double, read as
+/// `digits × 10^(n - k)` in the notation of 6.1.6.1.20.
+priv struct Shortest { digits: [u8; 24], k: u32, n: i32 }
+
+priv fn shortest(v: f64) -> Shortest {
+    assert v > 0.0
+    assert v.is_finite()
+    let text: str = ""
+    text.push_f64_shortest_compact(v)
+    let s = Shortest { digits: [48; 24], k: 0, n: 0 }
+    let bytes: [u8] = text
+    let point = false
+    let i: u64 = 0
+    while i < bytes.len() {
+        let c = bytes[i]
+        i += 1
+        if c == '.' {
+            point = true
+        } else if c == 'e' {
+            let negative = bytes[i] == '-'
+            if negative || bytes[i] == '+' { i += 1 }
+            let e: i32 = 0
+            while i < bytes.len() {
+                e = e * 10 + (bytes[i] - 48).to_i32()
+                i += 1
+            }
+            s.n += if negative { -e } else { e }
+        } else {
+            // Leading zeros only move the point.
+            if s.k == 0 && c == '0' {
+                if point { s.n -= 1 }
+                continue
+            }
+            s.digits[s.k.to_u64()] = c
+            s.k += 1
+            if !point { s.n += 1 }
+        }
+    }
+    while s.k > 1 && s.digits[(s.k - 1).to_u64()] == '0' { s.k -= 1 }
+    assert s.k >= 1
+    assert s.k <= 17
+    s
+}
+
+/// The exact decimal expansion of a positive double: `digits[start..]` with no leading zero, read
+/// as `0.digits × 10^point`.
+priv struct Exact { digits: [u8; 1100], start: u32, point: i32 }
+
+priv fn exact_digits(x: f64) -> Exact {
+    assert x > 0.0
+    assert x.is_finite()
+    let bits = x.to_bits()
+    let biased = (bits >> 52).to_i32()
+    let m = bits & ((1u64 << 52) - 1)
+    let e: i32 = -1074
+    if biased != 0 {
+        m |= 1u64 << 52
+        e = biased - 1075
+    }
+    while m & 1 == 0 {
+        m >>= 1
+        e += 1
+    }
+    let big = big_of(m)
+    let scale: i32 = 0
+    if e >= 0 {
+        shift_up(mut big, e.to_u32())
+    } else {
+        let left = -e
+        while left >= 13 {
+            mul_add(mut big, 1_220_703_125, 0)
+            left -= 13
+        }
+        while left > 0 {
+            mul_add(mut big, 5, 0)
+            left -= 1
+        }
+        scale = e
+    }
+    let out = Exact { digits: [48; 1100], start: 0, point: 0 }
+    let pos = EXACT_CAP
+    while big.len != 0 {
+        let chunk = div_billion(mut big)
+        for _ in 0..9 {
+            pos -= 1
+            out.digits[pos.to_u64()] = 48 + (chunk % 10).to_u8()
+            chunk /= 10
+        }
+    }
+    while out.digits[pos.to_u64()] == '0' { pos += 1 }
+    out.start = pos
+    out.point = (EXACT_CAP - pos).to_i32() + scale
+    out
+}
+
+/// Digits rounded half away from zero: `digits[0..len]` read as `0.digits × 10^point`.
+priv struct Rounded { digits: [u8; 128], len: u32, point: i32 }
+
+/// Keeps the first `keep` digits of `x`, rounding half up. A carry adds a digit, so the count of
+/// digits after the point stays `keep - point`. A result of zero has no digits.
+priv fn round_to(x: Exact, keep: i32) -> Rounded {
+    let exact: [u8] = x.digits[x.start.to_u64()..]
+    assert exact.len() > 0
+    assert keep < ROUND_CAP.to_i32() - 1
+    let out = Rounded { digits: [48; 128], len: 0, point: x.point }
+    if keep < 0 { return out }
+    if keep == 0 {
+        if exact[0] >= '5' {
+            out.digits[0] = '1'
+            out.len = 1
+            out.point = x.point + 1
+        }
+        return out
+    }
+    let k = keep.to_u64()
+    for i in 0..k {
+        if i < exact.len() { out.digits[i] = exact[i] }
+    }
+    out.len = keep.to_u32()
+    if k >= exact.len() || exact[k] < '5' { return out }
+    let i = k
+    while i > 0 {
+        i -= 1
+        if out.digits[i] != '9' {
+            out.digits[i] += 1
+            return out
+        }
+        out.digits[i] = '0'
+    }
+    out.digits[0] = '1'
+    out.digits[k] = '0'
+    out.len += 1
+    out.point = x.point + 1
+    out
+}
+
+@inline
+priv fn push_zeros(mut out: Vec<u8>, n: u32) { out.push_bytes(ZEROS[..n.to_u64()]) }
+
+/// Appends `e` as a sign and decimal digits.
+priv fn push_exponent(mut out: Vec<u8>, e: i32) {
+    assert e > -1000
+    assert e < 1000
+    out.push('e')
+    out.push(if e < 0 { '-' } else { '+' })
+    let mag = (if e < 0 { -e } else { e }).to_u32()
+    if mag >= 100 { out.push(48 + (mag / 100).to_u8()) }
+    if mag >= 10 { out.push(48 + (mag / 10 % 10).to_u8()) }
+    out.push(48 + (mag % 10).to_u8())
+}
+
+/// Appends `d[.rest]e±x` for digits `digits` and exponent `e`.
+priv fn push_scientific(mut out: Vec<u8>, digits: [u8], e: i32) {
+    out.push(digits[0])
+    if digits.len() > 1 {
+        out.push('.')
+        out.push_bytes(digits[1..])
+    }
+    push_exponent(mut out, e)
+}
+
+/// Appends the text of NaN, a zero, or an infinity, and returns whether `x` was one.
+priv fn push_special(mut out: Vec<u8>, x: f64) -> bool {
+    if x.is_nan() {
+        out.push_bytes("NaN")
+        return true
+    }
+    if x == 0.0 {
+        out.push('0')
+        return true
+    }
+    if x.is_infinite() {
+        out.push_bytes(if x < 0.0 { "-Infinity" } else { "Infinity" })
+        return true
+    }
     false
 }
 
+/// Appends a nonzero integer below 2^53 in magnitude, whose digits are its shortest round-trip
+/// digits with no exponent, without the shortest-digits search. Returns whether `x` was one.
+priv fn push_integer(mut out: Vec<u8>, x: f64) -> bool {
+    let a = x.abs()
+    if a >= 9007199254740992.0 { return false }
+    let m = a.to_u64()
+    if m.to_f64() != a { return false }
+    let buf: [u8; 24] = [48; 24]
+    let p: u64 = 24
+    while m != 0 {
+        p -= 1
+        let q = m / 10
+        buf[p] = 48 + (m - q * 10).to_u8()
+        m = q
+    }
+    if x < 0.0 {
+        p -= 1
+        buf[p] = '-'
+    }
+    out.push_bytes(buf[p..])
+    true
+}
+
+/// Appends Number::toString(x, 10): the shortest round-trip digits, in exponent form at 1e21 and
+/// above and below 1e-6. -0 prints "0".
+pub fn push_number(mut out: Vec<u8>, x: f64) {
+    if push_special(mut out, x) { return }
+    if push_integer(mut out, x) { return }
+    if x < 0.0 { out.push('-') }
+    let s = shortest(x.abs())
+    let k = s.k.to_i32()
+    let digits: [u8] = s.digits[..s.k.to_u64()]
+    if k <= s.n && s.n <= 21 {
+        out.push_bytes(digits)
+        push_zeros(mut out, (s.n - k).to_u32())
+        return
+    }
+    if 0 < s.n && s.n <= 21 {
+        let n = s.n.to_u64()
+        out.push_bytes(digits[..n])
+        out.push('.')
+        out.push_bytes(digits[n..])
+        return
+    }
+    if -6 < s.n && s.n <= 0 {
+        out.push_bytes("0.")
+        push_zeros(mut out, (-s.n).to_u32())
+        out.push_bytes(digits)
+        return
+    }
+    push_scientific(mut out, digits, s.n - 1)
+}
+
+priv fn binary_exponent(d: f64) -> i32 {
+    let biased = ((d.to_bits() >> 52) & 0x7ff).to_i32()
+    assert biased != 0x7ff
+    if biased == 0 { return -1074 }
+    biased - 1075
+}
+
+@inline
+priv fn next_up(d: f64) -> f64 { std.f64.from_bits(d.to_bits() + 1) }
+
+const RADIX_MID: u64 = 1100
+
+/// Writes the fraction digits after `tmp[RADIX_MID]` and returns the end and the carry into the
+/// integer part.
+priv fn radix_fraction(value: f64, fraction_in: f64, radix: u32, mut tmp: [u8; 2200]) -> (u64, bool) {
+    assert fraction_in > 0.0
+    assert fraction_in < 1.0
+    let r = radix.to_f64()
+    let fraction = fraction_in
+    let gap = 0.5 * (next_up(value) - value)
+    let least = std.f64.from_bits(1)
+    let delta = if gap > least { gap } else { least }
+    let cur = RADIX_MID
+    tmp[cur] = '.'
+    cur += 1
+    while fraction >= delta {
+        fraction *= r
+        delta *= r
+        let digit = fraction.to_u32()
+        tmp[cur] = DIGIT_CHARS[digit.to_u64()]
+        cur += 1
+        fraction -= digit.to_f64()
+        let up = fraction > 0.5 || (fraction == 0.5 && digit & 1 == 1)
+        if !up || fraction + delta <= 1.0 { continue }
+        while true {
+            cur -= 1
+            if cur == RADIX_MID { return (cur, true) }
+            let c = tmp[cur]
+            let back = (if c > '9' { c - 97 + 10 } else { c - 48 }).to_u32()
+            if back + 1 < radix {
+                tmp[cur] = DIGIT_CHARS[(back + 1).to_u64()]
+                return (cur + 1, false)
+            }
+        }
+    }
+    (cur, false)
+}
+
+/// Appends Number.prototype.toString(radix) for bases 2 through 36 except 10. Fractions use the
+/// shortest digits that round-trip.
+pub fn push_radix(mut out: Vec<u8>, x: f64, radix: u32) {
+    assert radix >= 2
+    assert radix <= 36
+    if push_special(mut out, x) { return }
+    let tmp: [u8; 2200] = [48; 2200]
+    let r = radix.to_f64()
+    let value = x.abs()
+    let integer = value.floor()
+    let fraction = value - integer
+    let end = RADIX_MID
+    if fraction > 0.0 {
+        let f = radix_fraction(value, fraction, radix, mut tmp)
+        end = f.0
+        if f.1 { integer += 1.0 }
+    }
+    let start = RADIX_MID
+    while binary_exponent(integer / r) > 0 {
+        integer /= r
+        start -= 1
+        tmp[start] = '0'
+    }
+    while true {
+        let rem = integer % r
+        start -= 1
+        tmp[start] = DIGIT_CHARS[rem.to_u64()]
+        integer = (integer - rem) / r
+        if !(integer > 0.0) { break }
+    }
+    if x < 0.0 {
+        start -= 1
+        tmp[start] = '-'
+    }
+    out.push_bytes(tmp[start..end])
+}
+
+/// Appends Number.prototype.toFixed(digits) for digits 0..=100, from the exact decimal expansion. A
+/// magnitude of 1e21 or more prints as `push_number` does.
+pub fn push_fixed(mut out: Vec<u8>, x: f64, digits: u32) {
+    assert digits <= 100
+    if x.is_nan() {
+        out.push_bytes("NaN")
+        return
+    }
+    if x.abs() >= 1e21 {
+        push_number(mut out, x)
+        return
+    }
+    if x < 0.0 { out.push('-') }
+    let r = Rounded { digits: [48; 128], len: 0, point: 0 }
+    if x != 0.0 {
+        let exact = exact_digits(x.abs())
+        r = round_to(exact, exact.point + digits.to_i32())
+    }
+    let total = if r.len > digits + 1 { r.len } else { digits + 1 }
+    let zeros = total - r.len
+    let whole = total - digits
+    // The digits padded on the left to `total`, with the point after the first `whole`.
+    for i in 0..total {
+        if i == whole { out.push('.') }
+        out.push(if i < zeros { '0' } else { r.digits[(i - zeros).to_u64()] })
+    }
+}
+
+/// Rounds `|x|` to `keep` significant digits. The decimal exponent of the first digit is
+/// `point - 1`. Zero gives `keep` zeros and exponent 0.
+priv fn significant(x: f64, keep: u32) -> Rounded {
+    assert keep >= 1
+    assert keep <= 101
+    if x == 0.0 { return Rounded { digits: [48; 128], len: keep, point: 1 } }
+    let r = round_to(exact_digits(x.abs()), keep.to_i32())
+    r.len = keep
+    r
+}
+
+/// Appends Number.prototype.toPrecision(precision) for precision 1..=100.
+pub fn push_precision(mut out: Vec<u8>, x: f64, precision: u32) {
+    assert precision >= 1
+    assert precision <= 100
+    if !x.is_finite() {
+        let _ = push_special(mut out, x)
+        return
+    }
+    if x < 0.0 { out.push('-') }
+    let r = significant(x, precision)
+    let e = r.point - 1
+    let digits: [u8] = r.digits[..precision.to_u64()]
+    if e < -6 || e >= precision.to_i32() {
+        push_scientific(mut out, digits, e)
+        return
+    }
+    if e >= 0 {
+        let lead = (e + 1).to_u64()
+        out.push_bytes(digits[..lead])
+        if lead < digits.len() {
+            out.push('.')
+            out.push_bytes(digits[lead..])
+        }
+        return
+    }
+    out.push_bytes("0.")
+    push_zeros(mut out, (-(e + 1)).to_u32())
+    out.push_bytes(digits)
+}
+
+/// Appends Number.prototype.toExponential(digits) for digits 0..=100, or with none as many digits
+/// as the shortest round-trip form needs.
+pub fn push_exponential(mut out: Vec<u8>, x: f64, digits: Option<u32>) {
+    if !x.is_finite() {
+        let _ = push_special(mut out, x)
+        return
+    }
+    if x < 0.0 { out.push('-') }
+    if digits is .Some(f) {
+        assert f <= 100
+        let r = significant(x, f + 1)
+        push_scientific(mut out, r.digits[..(f + 1).to_u64()], r.point - 1)
+        return
+    }
+    if x == 0.0 {
+        push_scientific(mut out, "0", 0)
+        return
+    }
+    let s = shortest(x.abs())
+    push_scientific(mut out, s.digits[..s.k.to_u64()], s.n - 1)
+}
+
+/// Whether `c` is ECMAScript WhiteSpace or a LineTerminator (12.2, 12.3).
+pub fn is_space(c: u16) -> bool {
+    if c < 0x80 { return c == 0x20 || (c >= 0x09 && c <= 0x0D) }
+    match c {
+        0xA0 | 0x1680 | 0x2028 | 0x2029 | 0x202F | 0x205F | 0x3000 | 0xFEFF => true,
+        _ => c >= 0x2000 && c <= 0x200A,
+    }
+}
+
+/// The value of `c` as a digit in base 36, or 255 when it is no digit.
+@inline
+priv fn digit_value(c: u16) -> u32 {
+    if c >= '0' && c <= '9' { return (c - 48).to_u32() }
+    if c >= 'a' && c <= 'z' { return (c - 97 + 10).to_u32() }
+    if c >= 'A' && c <= 'Z' { return (c - 65 + 10).to_u32() }
+    255
+}
+
+@inline
+priv fn is_digit(text: js.Units, i: u32, n: u32) -> bool { i < n && digit_value(text.at(i)) < 10 }
+
+/// Decimal digits collected for the parser: how many are significant, the first 19 of them as an
+/// integer, and the point, so the value reads as `0.digits × 10^point`.
+@derive(Copy)
+priv struct Decimal { head: u64, len: u32, point: i64 }
+
+const NO_DIGITS: Decimal = Decimal { head: 0, len: 0, point: 0 }
+
+@inline
+priv fn push_digit(mut d: Decimal, digit: u32, whole: bool) {
+    if d.len == 0 && digit == 0 {
+        if !whole { d.point -= 1 }
+        return
+    }
+    if whole { d.point += 1 }
+    if d.len < 19 { d.head = d.head * 10 + digit.to_u64() }
+    d.len += 1
+}
+
+const POWERS: [f64; 23] = [
+    1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16,
+    1e17, 1e18, 1e19, 1e20, 1e21, 1e22,
+]
+
+/// The value of the digits in `text[from..to]`, times 10^exponent, correctly rounded.
+priv fn decimal_value(d: Decimal, exponent: i64, text: js.Units, from: u32, to: u32) -> f64 {
+    if d.len == 0 { return 0.0 }
+    if d.len <= 15 {
+        // Both operands are exact, so one operation rounds once.
+        let e = d.point + exponent - d.len.to_i64()
+        if e >= 0 && e <= 22 { return d.head.to_f64() * POWERS[e.to_u64()] }
+        if e < 0 && e >= -22 { return d.head.to_f64() / POWERS[(-e).to_u64()] }
+    }
+    decimal_slow(d, exponent, text, from, to)
+}
+
+/// `decimal_value` for the shared parser, from up to `PARSE_CAP` significant digits and a last
+/// digit that stands for the nonzero ones past them.
+@cold
+priv fn decimal_slow(d: Decimal, exponent: i64, text: js.Units, from: u32, to: u32) -> f64 {
+    let out: Vec<u8> = Vec.with_capacity(64)
+    out.push_bytes("0.")
+    let len: u32 = 0
+    let sticky = false
+    for i in from..to {
+        let digit = digit_value(text.at(i))
+        if digit >= 10 || (len == 0 && digit == 0) { continue }
+        if len < PARSE_CAP {
+            out.push(48 + digit.to_u8())
+            len += 1
+        } else if digit != 0 {
+            sticky = true
+            break
+        }
+    }
+    if sticky { out.push('1') }
+    let e = d.point + exponent
+    if e > 100_000 { e = 100_000 }
+    if e < -100_000 { e = -100_000 }
+    out.push('e')
+    out.push_i64(e)
+    let v = std.num.parse_f64_bytes(out) catch {
+        std.Malformed => std.f64.NAN,
+    }
+    assert !v.is_nan()
+    v
+}
+
+@derive(Copy)
+priv struct Scan { end: u32, value: f64 }
+
+const INFINITY: [u8; 8] = b"Infinity"
+
+priv fn match_infinity(text: js.Units, start: u32) -> bool {
+    if text.len() - start < 8 { return false }
+    for i: u32 in 0..8 {
+        if text.at(start + i) != INFINITY[i.to_u64()].to_u16() { return false }
+    }
+    true
+}
+
+/// Scans the longest StrDecimalLiteral (7.1.4.1) at `start` and returns its end and value, or none
+/// when no prefix matches.
+priv fn scan_decimal(text: js.Units, start: u32) -> Option<Scan> {
+    let n = text.len()
+    let i = start
+    let negative = false
+    if i < n && (text.at(i) == '+' || text.at(i) == '-') {
+        negative = text.at(i) == '-'
+        i += 1
+    }
+    if match_infinity(text, i) {
+        return .Some(Scan { end: i + 8, value: if negative { std.f64.NEG_INFINITY } else { std.f64.INFINITY } })
+    }
+    let d = NO_DIGITS
+    let first = i
+    let count: u32 = 0
+    while is_digit(text, i, n) {
+        push_digit(mut d, digit_value(text.at(i)), true)
+        count += 1
+        i += 1
+    }
+    if i < n && text.at(i) == '.' && (count > 0 || is_digit(text, i + 1, n)) {
+        i += 1
+        while is_digit(text, i, n) {
+            push_digit(mut d, digit_value(text.at(i)), false)
+            count += 1
+            i += 1
+        }
+    }
+    if count == 0 { return .None }
+    let last = i
+    let exponent: i64 = 0
+    if i < n && (text.at(i) == 'e' || text.at(i) == 'E') {
+        let j = i + 1
+        let exp_negative = false
+        if j < n && (text.at(j) == '+' || text.at(j) == '-') {
+            exp_negative = text.at(j) == '-'
+            j += 1
+        }
+        let digits_at = j
+        while is_digit(text, j, n) {
+            exponent = std.num.min(exponent * 10 + digit_value(text.at(j)).to_i64(), 1_000_000_000)
+            j += 1
+        }
+        if j > digits_at {
+            i = j
+            if exp_negative { exponent = -exponent }
+        }
+    }
+    let v = decimal_value(d, exponent, text, first, last)
+    .Some(Scan { end: i, value: if negative { -v } else { v } })
+}
+
+priv fn trim_start(text: js.Units) -> u32 {
+    let n = text.len()
+    let i: u32 = 0
+    while i < n && is_space(text.at(i)) { i += 1 }
+    i
+}
+
+/// The end of the run of digits in `radix` at `start`.
+priv fn digit_run_end(text: js.Units, start: u32, radix: u32) -> u32 {
+    let n = text.len()
+    let i = start
+    while i < n && digit_value(text.at(i)) < radix { i += 1 }
+    i
+}
+
+/// The value of the digits in `text[start..end]`, correctly rounded, for a radix that is a power of
+/// two.
+priv fn power_of_two_value(text: js.Units, start: u32, end: u32, radix: u32) -> f64 {
+    let big = big_of(0)
+    for i in start..end {
+        if big.len > OVERFLOW_LIMBS { return std.f64.INFINITY }
+        mul_add(mut big, radix, digit_value(text.at(i)))
+    }
+    big_to_f64(big)
+}
+
+/// Accumulates in parts whose multiplier stays within 32 bits, each folded into the double result.
+priv fn generic_value(text: js.Units, start: u32, end: u32, radix: u32) -> f64 {
+    let max_multiplier: u32 = 0xFFFF_FFFF / 36
+    let result: f64 = 0.0
+    let i = start
+    while i < end {
+        let part: u32 = 0
+        let multiplier: u32 = 1
+        while i < end {
+            let m = multiplier * radix
+            if m > max_multiplier { break }
+            part = part * radix + digit_value(text.at(i))
+            multiplier = m
+            i += 1
+        }
+        result = result * multiplier.to_f64() + part.to_f64()
+    }
+    result
+}
+
+/// StringToNumber (7.1.4.1.1): trims whitespace and line terminators, reads "" as 0, accepts 0x, 0o,
+/// and 0b without a sign, Infinity with a sign, and decimals with an exponent, and returns NaN for
+/// anything else. The result is correctly rounded.
 pub fn from_string(text: js.Units) -> f64 {
-    assert false
-    0.0
+    let start = trim_start(text)
+    let end = text.len()
+    while end > start && is_space(text.at(end - 1)) { end -= 1 }
+    if start == end { return 0.0 }
+    if end - start >= 2 && text.at(start) == '0' {
+        let radix: u32 = match text.at(start + 1) {
+            'x' | 'X' => 16,
+            'o' | 'O' => 8,
+            'b' | 'B' => 2,
+            _ => 0,
+        }
+        if radix != 0 {
+            let run = digit_run_end(text, start + 2, radix)
+            if run == start + 2 || run != end { return std.f64.NAN }
+            return power_of_two_value(text, start + 2, end, radix)
+        }
+    }
+    match scan_decimal(text, start) {
+        .Some(scan) => if scan.end == end { scan.value } else { std.f64.NAN },
+        .None => std.f64.NAN,
+    }
 }
 
+/// The global parseFloat (19.2.4): the value of the longest StrDecimalLiteral prefix after leading
+/// whitespace, or NaN.
 pub fn parse_float(text: js.Units) -> f64 {
-    assert false
-    0.0
+    match scan_decimal(text, trim_start(text)) {
+        .Some(scan) => scan.value,
+        .None => std.f64.NAN,
+    }
 }
 
+/// The global parseInt (19.2.5) with `radix` already converted by ToInt32. Radix 0 reads base 10, or
+/// base 16 after a 0x prefix.
 pub fn parse_int(text: js.Units, radix: i32) -> f64 {
-    assert false
-    0.0
+    let n = text.len()
+    let i = trim_start(text)
+    let negative = false
+    if i < n && (text.at(i) == '+' || text.at(i) == '-') {
+        negative = text.at(i) == '-'
+        i += 1
+    }
+    let r: u32 = 10
+    let strip = true
+    if radix != 0 {
+        if radix < 2 || radix > 36 { return std.f64.NAN }
+        if radix != 16 { strip = false }
+        r = radix.to_u32()
+    }
+    if strip && i + 1 < n && text.at(i) == '0' && (text.at(i + 1) == 'x' || text.at(i + 1) == 'X') {
+        i += 2
+        r = 16
+    }
+    let end = digit_run_end(text, i, r)
+    if end == i { return std.f64.NAN }
+    let v = if r == 10 {
+        let d = NO_DIGITS
+        for j in i..end { push_digit(mut d, digit_value(text.at(j)), true) }
+        decimal_value(d, 0, text, i, end)
+    } else if r & (r - 1) == 0 {
+        power_of_two_value(text, i, end, r)
+    } else {
+        generic_value(text, i, end, r)
+    }
+    if negative { -v } else { v }
 }
 
+/// ToUint32 (7.1.7): the integer part of `x` modulo 2^32, with NaN and infinities as 0.
+@inline
 pub fn to_uint32(x: f64) -> u32 {
-    assert false
-    0
+    // Truncation to a signed word already has the required low bits for ordinary indices.
+    if x >= -2147483648.0 && x < 2147483648.0 { return x.to_i32().to_u32() }
+    wide_uint32(x)
 }
 
-pub fn to_int32(x: f64) -> i32 {
-    assert false
-    0
+/// `to_uint32` for a magnitude of 2^31 or more, from the bits of the integer.
+priv fn wide_uint32(x: f64) -> u32 {
+    if !x.is_finite() { return 0 }
+    let bits = x.to_bits()
+    let e = ((bits >> 52) & 0x7ff).to_i32() - 1075
+    let m = (bits & ((1u64 << 52) - 1)) | (1u64 << 52)
+    if e >= 32 { return 0 }
+    let low = (if e >= 0 { m << e.to_u64() } else { m >> (-e).to_u64() }).to_u32()
+    if bits >> 63 != 0 { 0u32.wrapping_sub(low) } else { low }
 }
+
+/// ToInt32 (7.1.6): ToUint32 read as a two's complement 32-bit integer.
+@inline
+pub fn to_int32(x: f64) -> i32 { to_uint32(x).to_i32() }

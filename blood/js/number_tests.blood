@@ -1,0 +1,356 @@
+namespace js.number
+
+// The constants hold what src/number.zig at 6818f0cd returned, written by a Zig program that called
+// its public functions. Row i of NUMBERS holds a number, then its text, its text in radix
+// 2 + 7 * (i % 5), and toFixed(d), toPrecision(d + 1), toExponential(d) and toExponential() of it
+// for d = i % 22. A row of TEXTS holds the bits of Number(text), parseFloat(text) and
+// parseInt(text, 0).
+const NUMBERS: [(u64, str); 31] = [
+    (0x0000000000000000, "0 0 0 0 0e+0 0e+0"),
+    (0x8000000000000000, "0 0 0.0 0.0 0.0e+0 0e+0"),
+    (0x3fb999999999999a, "0.1 0.1999999999999a 0.10 0.100 1.00e-1 1e-1"),
+    (0xbff8000000000000, "-1.5 -1.bbbbbbbbbbbc -1.500 -1.500 -1.500e+0 -1.5e+0"),
+    (0x0000000000000001, "5e-324 0.000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000002 0.0000 4.9407e-324 4.9407e-324 5e-324"),
+    (0x7fefffffffffffff, "1.7976931348623157e+308 1111111111111111111111111111111111111111111111111111100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000 1.7976931348623157e+308 1.79769e+308 1.79769e+308 1.7976931348623157e+308"),
+    (0x0010000000000000, "2.2250738585072014e-308 0.000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000036230242113178557 0.000000 2.225074e-308 2.225074e-308 2.2250738585072014e-308"),
+    (0x444b1ae4d6e2ef50, "1e+21 3635c9adc5dea00000 1e+21 1.0000000e+21 1.0000000e+21 1e+21"),
+    (0x444b1ae4d6e2ef4f, "999999999999999900000 3h5meaabjl1b8000 999999999999999868928.00000000 1.00000000e+21 1.00000000e+21 9.999999999999999e+20"),
+    (0x3eb0c6f7a0b5ed8d, "0.000001 0.0000o8tttttttts 0.000001000 0.000001000000000 1.000000000e-6 1e-6"),
+    (0x3e7ad7f29abcaf48, "1e-7 0.0000000000000000000000011010110101111111001010011010101111001010111101001 0.0000001000 1.0000000000e-7 1.0000000000e-7 1e-7"),
+    (0x441ac53a7e04bcda, "123456789012345680000 1113465620470462130000 123456789012345683968.00000000000 1.23456789012e+20 1.23456789012e+20 1.2345678901234568e+20"),
+    (0x3eb4b3fd5942cd96, "0.000001234 0.000014b3fd5942cd96 0.000001234000 0.000001234000000000 1.234000000000e-6 1.234e-6"),
+    (0x3ff0147ae147ae14, "1.005 1.02ej4ga5975c 1.0050000000000 1.0050000000000 1.0050000000000e+0 1.005e+0"),
+    (0x4020b0a3d70a3d71, "8.345 8.aaf 8.34500000000000 8.34500000000000 8.34500000000000e+0 8.345e+0"),
+    (0x3ff7333333333333, "1.45 1.0111001100110011001100110011001100110011001100110011 1.450000000000000 1.450000000000000 1.450000000000000e+0 1.45e+0"),
+    (0xbfe0000000000000, "-0.5 -0.44444444444444444 -0.5000000000000000 -0.50000000000000000 -5.0000000000000000e-1 -5e-1"),
+    (0x4004000000000000, "2.5 2.8 2.50000000000000000 2.50000000000000000 2.50000000000000000e+0 2.5e+0"),
+    (0x54b249ad2594c37d, "1e+100 3l6adc1kjjf810000000000000000000000000000000000000000000000000000000000000 1e+100 1.000000000000000016e+100 1.000000000000000016e+100 1e+100"),
+    (0x4340000000000001, "9007199254740994 f7iboftrod4 9007199254740994.0000000000000000000 9007199254740994.0000 9.0071992547409940000e+15 9.007199254740994e+15"),
+    (0x3fd3333333333333, "0.3 0.010011001100110011001100110011001100110011001100110011 0.29999999999999998890 0.299999999999999988898 2.99999999999999988898e-1 3e-1"),
+    (0x41effffffff00000, "4294967295.5 12068657453.4444444 4294967295.500000000000000000000 4294967295.500000000000 4.294967295500000000000e+9 4.2949672955e+9"),
+    (0xc1e0000000200000, "-2147483649 -80000001 -2147483649 -2e+9 -2e+9 -2.147483649e+9"),
+    (0x3fd5555555555555, "0.3333333333333333 0.7f7f7f7f7f7f 0.3 0.33 3.3e-1 3.333333333333333e-1"),
+    (0x4039000000000000, "25 p 25.00 25.0 2.50e+1 2.5e+1"),
+    (0x40934a456d5cfaad, "1234.5678 10011010010.100100010101101101010111001111101010101101 1234.568 1235 1.235e+3 1.2345678e+3"),
+    (0x3eb92a737110e454, "0.0000015 0.0000007151152661244435 0.0000 0.0000015000 1.5000e-6 1.5e-6"),
+    (0x4058ffae147ae148, "99.995 63.feb851eb852 99.99500 99.9950 9.99950e+1 9.9995e+1"),
+    (0x7ff8000000000000, "NaN NaN NaN NaN NaN NaN"),
+    (0x7ff0000000000000, "Infinity Infinity Infinity Infinity Infinity Infinity"),
+    (0xfff0000000000000, "-Infinity -Infinity -Infinity -Infinity -Infinity -Infinity"),
+]
+const TEXTS: [(str, u64, u64, u64); 31] = [
+    ("", 0x0000000000000000, 0x7ff8000000000000, 0x7ff8000000000000),
+    ("  42 ", 0x4045000000000000, 0x4045000000000000, 0x4045000000000000),
+    ("0x1F", 0x403f000000000000, 0x0000000000000000, 0x403f000000000000),
+    ("0b101", 0x4014000000000000, 0x0000000000000000, 0x0000000000000000),
+    ("0o17", 0x402e000000000000, 0x0000000000000000, 0x0000000000000000),
+    ("0x", 0x7ff8000000000000, 0x0000000000000000, 0x7ff8000000000000),
+    ("1e1000", 0x7ff0000000000000, 0x7ff0000000000000, 0x3ff0000000000000),
+    ("-1e1000", 0xfff0000000000000, 0xfff0000000000000, 0xbff0000000000000),
+    ("1e-1000", 0x0000000000000000, 0x0000000000000000, 0x3ff0000000000000),
+    (".5", 0x3fe0000000000000, 0x3fe0000000000000, 0x7ff8000000000000),
+    ("5.", 0x4014000000000000, 0x4014000000000000, 0x4014000000000000),
+    ("-.5e1", 0xc014000000000000, 0xc014000000000000, 0x7ff8000000000000),
+    ("+-1", 0x7ff8000000000000, 0x7ff8000000000000, 0x7ff8000000000000),
+    ("Infinity", 0x7ff0000000000000, 0x7ff0000000000000, 0x7ff8000000000000),
+    ("-Infinity", 0xfff0000000000000, 0xfff0000000000000, 0x7ff8000000000000),
+    ("infinity", 0x7ff8000000000000, 0x7ff8000000000000, 0x7ff8000000000000),
+    ("1_0", 0x7ff8000000000000, 0x3ff0000000000000, 0x3ff0000000000000),
+    ("12px", 0x7ff8000000000000, 0x4028000000000000, 0x4028000000000000),
+    ("9007199254740993", 0x4340000000000000, 0x4340000000000000, 0x4340000000000000),
+    ("9007199254740992.999999999999999999999", 0x4340000000000000, 0x4340000000000000, 0x4340000000000000),
+    ("2.2250738585072011e-308", 0x000fffffffffffff, 0x000fffffffffffff, 0x4000000000000000),
+    ("4.9406564584124654e-324", 0x0000000000000001, 0x0000000000000001, 0x4010000000000000),
+    ("2.4703282292062327e-324", 0x0000000000000000, 0x0000000000000000, 0x4000000000000000),
+    ("2.4703282292062328e-324", 0x0000000000000001, 0x0000000000000001, 0x4000000000000000),
+    ("1.7976931348623158e308", 0x7fefffffffffffff, 0x7fefffffffffffff, 0x3ff0000000000000),
+    ("1.7976931348623159e308", 0x7ff0000000000000, 0x7ff0000000000000, 0x3ff0000000000000),
+    ("0.1e-5", 0x3eb0c6f7a0b5ed8d, 0x3eb0c6f7a0b5ed8d, 0x0000000000000000),
+    ("00012", 0x4028000000000000, 0x4028000000000000, 0x4028000000000000),
+    ("1e", 0x7ff8000000000000, 0x3ff0000000000000, 0x3ff0000000000000),
+    ("1e+", 0x7ff8000000000000, 0x3ff0000000000000, 0x3ff0000000000000),
+    ("	7\n", 0x401c000000000000, 0x401c000000000000, 0x401c000000000000),
+]
+
+fn bits(x: f64) -> u64 { if x != x { 0x7ff8000000000000 } else { x.to_bits() } }
+
+fn text_of(x: f64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    push_number(mut out, x)
+    out
+}
+
+test "numbers print as in the Zig engine" {
+    for i in 0..NUMBERS.len() {
+        let x = f64.from_bits(NUMBERS[i].0)
+        let d = (i % 22).to_u32()
+        let out = text_of(x)
+        out.push(' ')
+        push_radix(mut out, x, 2 + 7 * (i % 5).to_u32())
+        out.push(' ')
+        push_fixed(mut out, x, d)
+        out.push(' ')
+        push_precision(mut out, x, d + 1)
+        out.push(' ')
+        push_exponential(mut out, x, .Some(d))
+        out.push(' ')
+        push_exponential(mut out, x, .None)
+        assert std.bytes.eq(out, NUMBERS[i].1)
+    }
+}
+
+test "texts parse as in the Zig engine" {
+    for i in 0..TEXTS.len() {
+        let u = js.Units.narrow(TEXTS[i].0)
+        assert bits(from_string(u)) == TEXTS[i].1
+        assert bits(parse_float(u)) == TEXTS[i].2
+        assert bits(parse_int(u, 0)) == TEXTS[i].3
+    }
+}
+
+// A finite double with any bits, or one with a short decimal expansion.
+fn finite(mut t: std.Tape) -> f64 {
+    if t.pick(3) == 0 {
+        let n = t.uint_span(0, 1 << 53).to_f64()
+        let d: f64 = 1.0
+        for _ in 0..t.pick(20) { d *= 10.0 }
+        return if t.bool() { n / d } else { -n * d }
+    }
+    let b = t.draw<u64>()
+    f64.from_bits(if b >> 52 & 0x7FF == 0x7FF { b & 0x800F_FFFF_FFFF_FFFF } else { b })
+}
+
+fn back(text: [u8]) -> f64 { from_string(js.Units.narrow(text)) }
+
+// The significant digits of a decimal text.
+fn digits_of(text: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..text.len() {
+        if text[i] == 'e' { break }
+        if text[i] >= '0' && text[i] <= '9' && (out.len() > 0 || text[i] != '0') { out.push(text[i]) }
+    }
+    while out.len() > 0 && out[out.len() - 1] == '0' { out.truncate(out.len() - 1) }
+    out
+}
+
+test "a printed number parses to itself and no shorter text does" {
+    verify.property(seed: 1, trials: 3000) { mut t =>
+        let x = finite(mut t)
+        let text = text_of(x)
+        let n = digits_of(text).len().to_u32()
+        let whole = back(text) == x
+        if n < 2 || !whole { return whole }
+        let less: Vec<u8> = []
+        push_precision(mut less, x, n - 1)
+        back(less) != x
+    }
+}
+
+// Natural numbers as little-endian `u32` limbs: enough arithmetic to state what a decimal text is
+// worth, one digit and one bit at a time.
+fn times(mut a: Vec<u32>, by: u32, plus: u32) {
+    let carry = plus.to_u64()
+    for i in 0..a.len() {
+        let x = a[i].to_u64() * by.to_u64() + carry
+        a[i] = x.to_u32()
+        carry = x >> 32
+    }
+    if carry > 0 { a.push(carry.to_u32()) }
+}
+
+fn power(mut a: Vec<u32>, by: u32, n: u64) { for _ in 0..n { times(mut a, by, 0) } }
+
+fn natural(x: u64) -> Vec<u32> {
+    let a: Vec<u32> = []
+    if x > 0 { a.push(x.to_u32()) }
+    if x >> 32 > 0 { a.push((x >> 32).to_u32()) }
+    a
+}
+
+fn order(a: [u32], b: [u32]) -> Ordering {
+    if a.len() != b.len() { return if a.len() < b.len() { .Less } else { .Greater } }
+    let i = a.len()
+    while i > 0 {
+        i -= 1
+        if a[i] != b[i] { return if a[i] < b[i] { .Less } else { .Greater } }
+    }
+    .Equal
+}
+
+// A decimal number: `digits` times ten to the power `exp`.
+@derive(Show)
+struct Fraction { digits: Vec<u8>, exp: i64 }
+
+// Compares `d` with `m * 2^q` exactly.
+fn compare(d: Fraction, m: u64, q: i64) -> Ordering {
+    let a: Vec<u32> = []
+    for i in 0..d.digits.len() { times(mut a, 10, (d.digits[i] - '0').to_u32()) }
+    let b = natural(m)
+    if d.exp >= 0 { power(mut a, 10, d.exp.to_u64()) } else { power(mut b, 10, (-d.exp).to_u64()) }
+    if q >= 0 { power(mut b, 2, q.to_u64()) } else { power(mut a, 2, (-q).to_u64()) }
+    order(a, b)
+}
+
+// Whether `x` is the double nearest to `d`, with a tie going to the even one. The midpoints
+// around `m * 2^q` are odd multiples of 2^(q - 1), and one of 2^(q - 2) below a power of two.
+fn is_nearest(d: Fraction, x: f64) -> bool {
+    let b = x.to_bits()
+    let exp = (b >> 52).to_i64()
+    let field = b & 0xF_FFFF_FFFF_FFFF
+    if exp == 0x7FF { return field == 0 && compare(d, (1 << 54) - 1, 970) != .Less }
+    let m = if exp == 0 { field } else { field | 1 << 52 }
+    let q = if exp == 0 { -1074 } else { exp - 1075 }
+    let even = m & 1 == 0
+    let above = compare(d, 2 * m + 1, q - 1)
+    if above == .Greater || (above == .Equal && !even) { return false }
+    if m == 0 { return true }
+    let below = if field == 0 && exp > 1 { compare(d, 4 * m - 1, q - 2) } else { compare(d, 2 * m - 1, q - 1) }
+    below == .Greater || (below == .Equal && even)
+}
+
+// Random digits, or digits next to the midpoint of two doubles, where a parser must round.
+fn decimal(mut t: std.Tape) -> Fraction {
+    if t.pick(3) > 0 {
+        let q = t.uint_span(1, 240)
+        let m = natural(t.uint_span(1 << 53, (1 << 54) - 1) | 1)
+        power(mut m, 2, q)
+        let digits = js.bigint.to_digits(m, 10)
+        match t.pick(4) {
+            0 => { digits.push('0') },
+            1 => { digits.push('1') },
+            2 => {
+                let last = digits.len() - 1
+                if digits[last] > '0' { digits[last] = digits[last] - 1 }
+            },
+            _ => {},
+        }
+        return Fraction { digits, exp: 0 }
+    }
+    let digits: Vec<u8> = []
+    for _ in 0..t.uint_span(1, 40) { digits.push('0' + t.pick(10).to_u8()) }
+    Fraction { digits, exp: t.int_span(-345, 310) }
+}
+
+fn write(d: Fraction, point: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let at = std.num.min(point, d.digits.len())
+    out.push_bytes(d.digits[0..at])
+    out.push('.')
+    out.push_bytes(d.digits[at..d.digits.len()])
+    out.push('e')
+    let e = d.exp + (d.digits.len() - at).to_i64()
+    out.push_bytes(std.bytes.of_str("$e"))
+    out
+}
+
+test "a decimal parses to the nearest double" {
+    verify.property(seed: 2, trials: 800) { mut t =>
+        let d = decimal(mut t)
+        let text = write(d, t.pick(30))
+        let u = js.Units.narrow(text)
+        is_nearest(d, from_string(u)) && is_nearest(d, parse_float(u))
+    }
+}
+
+test "a parser that multiplies doubles is caught" {
+    let proof = verify.check(.{ name: "nearest", seed: 2, trials: 300 }) { mut t =>
+        let d = decimal(mut t)
+        let x: f64 = 0.0
+        for i in 0..d.digits.len() { x = x * 10.0 + (d.digits[i] - '0').to_f64() }
+        for _ in 0..std.num.max(d.exp, 0) { x *= 10.0 }
+        for _ in 0..std.num.max(-d.exp, 0) { x /= 10.0 }
+        is_nearest(d, x)
+    }
+    verify.breaks("rounds twice", proof, .{}).assert_caught()
+}
+
+// `x` rounded half up to `places` decimal places, from its exact value as a fraction, for a
+// nonnegative `x` below 1e21.
+fn slow_fixed(x: f64, places: u32) -> Vec<u8> {
+    let b = x.to_bits()
+    let exp = (b >> 52).to_i64()
+    let m = if exp == 0 { b & 0xF_FFFF_FFFF_FFFF } else { b & 0xF_FFFF_FFFF_FFFF | 1 << 52 }
+    let q = if exp == 0 { -1074 } else { exp - 1075 }
+    let n = natural(m)
+    power(mut n, 10, places.to_u64())
+    if q >= 0 { power(mut n, 2, q.to_u64()) }
+    // Halve one time less than needed, add one, and halve again: rounds half up.
+    for k in 0..std.num.max(-q, 0) {
+        if k + 1 == -q { times(mut n, 1, 1) }
+        let carry: u32 = 0
+        let i = n.len()
+        while i > 0 {
+            i -= 1
+            let w = n[i]
+            n[i] = w >> 1 | carry << 31
+            carry = w & 1
+        }
+        while n.len() > 0 && n[n.len() - 1] == 0 { n.truncate(n.len() - 1) }
+    }
+    let digits = js.bigint.to_digits(n, 10)
+    let out: Vec<u8> = []
+    for _ in digits.len()..std.num.max(places.to_u64() + 1, digits.len()) { out.push('0') }
+    out.push_bytes(digits)
+    if places == 0 { return out }
+    let at = out.len() - places.to_u64()
+    let split: Vec<u8> = []
+    split.push_bytes(out[0..at])
+    split.push('.')
+    split.push_bytes(out[at..out.len()])
+    split
+}
+
+test "toFixed rounds the exact value half up" (seed: u64) {
+    verify.compare<(f64, u32), Vec<u8>>(
+        .{ name: "fixed", seed, trials: 60 },
+        { mut t: std.Tape =>
+            // Quarters and eighths end in 5, where a tie decides.
+            let x = if t.bool() { t.uint_span(0, 80000).to_f64() / 8.0 } else { finite(mut t).abs() }
+            (if x < 1e21 { x } else { 1.5 }, t.pick(12).to_u32())
+        },
+        { v: (f64, u32) =>
+            let out: Vec<u8> = []
+            push_fixed(mut out, v.0, v.1)
+            out
+        },
+        { v: (f64, u32) => slow_fixed(v.0, v.1) },
+    )
+}
+
+test "an integer in any radix parses back" {
+    verify.property(seed: 3, trials: 2000) { mut t =>
+        let x = t.int_span(-(1 << 53), 1 << 53).to_f64()
+        let radix = t.uint_span(2, 36).to_u32()
+        let out: Vec<u8> = []
+        push_radix(mut out, x, radix)
+        parse_int(js.Units.narrow(out), radix.to_i32()) == x
+    }
+}
+
+test "toUint32 is the value modulo 2^32" {
+    verify.property(seed: 4, trials: 3000) { mut t =>
+        // `n * 2^shift` with both signs, worked out in integers.
+        let n = t.uint_span(0, (1 << 53) - 1)
+        let shift = t.pick(40)
+        let low = (n & 0xFFFF_FFFF) << shift & 0xFFFF_FFFF
+        let x = n.to_f64() * (1u64 << shift).to_f64() + if shift == 0 && n < 1 << 40 { 0.5 } else { 0.0 }
+        let minus = (0x1_0000_0000 - low) & 0xFFFF_FFFF
+        to_uint32(x).to_u64() == low && to_uint32(-x).to_u64() == minus && to_int32(x).to_u32() == to_uint32(x)
+    }
+}
+
+test "the parsers take any units" (seed: u64, mut t: std.Tape) {
+    let set = b"0123456789+-.eExXbBoOInfinityN_ \t\xA0az"
+    let text: Vec<u8> = []
+    let any = t.bool()
+    for _ in 0..t.pick(60) { text.push(if any { t.pick(256).to_u8() } else { set[t.pick(set.len())] }) }
+    let wide = t.bool() && text.len() % 2 == 0
+    let u = js.Units { bytes: text, wide }
+    let whole = from_string(u)
+    let _ = parse_int(u, t.draw<u64>().to_i32())
+    // A text that is a number and has no radix prefix is a number to parseFloat too.
+    let prefixed = u.len() > 1 && (u.at(1) | 0x20 == 'x' || u.at(1) | 0x20 == 'o' || u.at(1) | 0x20 == 'b')
+    if whole == whole && whole != 0.0 && !prefixed && !wide && text.len() > 0 && text[0] > ' ' && text[0] < 0x80 {
+        assert parse_float(u) == whole
+    }
+}

@@ -1,40 +1,678 @@
-// Stub of the port of src/date.zig at 6818f0cd.
+// Ports src/date.zig at 6818f0cd: date arithmetic and formatting on time values, pure. MakeTime,
+// MakeDay, MakeDate, and TimeClip (ECMA-262 21.4.1.27 to 21.4.1.31), the field split of 21.4.1.3 to
+// 21.4.1.14, the string forms of Date.prototype.toString, toDateString, toTimeString, toUTCString,
+// and toISOString (21.4.4.35 to 21.4.4.43), and Date.parse (21.4.3.2). A time value is an `f64` of
+// milliseconds since the epoch, and NaN is an invalid date.
+//
+// The engine treats local time as UTC, since a cell has no time zone, so `push_string` prints
+// `GMT+0000` and a date-time without an offset parses as UTC.
+//
+// The parser accepts at most 127 characters. Local time is always UTC, independent of the host's
+// zone. `make_time` rejects years beyond one million and months beyond ten million before folding
+// months into years. `parse` applies TimeClip after subtracting the zone offset so the final time
+// stays in range.
 namespace js.date
 
-pub fn make_time(year: f64, month: f64, day: f64, h: f64, m: f64, s: f64, ms: f64) -> f64 {
-    assert false
-    0.0
-}
+const MS_PER_DAY: i64 = 86_400_000
+const MAX_TIME: f64 = 8.64e15
+const MONTH_DAYS: [i64; 12] = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+const MONTH_NAMES: [u8; 36] = b"JanFebMarAprMayJunJulAugSepOctNovDec"
+const DAY_NAMES: [u8; 21] = b"SunMonTueWedThuFriSat"
 
-@derive(Copy)
+/// The calendar fields of a time value in UTC. `year` is the proleptic Gregorian year, with year 0
+/// before year 1, `month` and `weekday` count from 0 for January and Sunday, and `day` from 1.
+@derive(Copy, Eq, Show)
 pub struct Parts { year: i64, month: i64, day: i64, weekday: i64, hour: i64, minute: i64, second: i64, ms: i64 }
 
+/// `a / b` rounded toward negative infinity, for a positive `b`.
+@inline
+priv fn div_floor(a: i64, b: i64) -> i64 {
+    let q = a / b
+    if a % b < 0 { q - 1 } else { q }
+}
+
+/// `a` modulo a positive `b`, never negative.
+@inline
+priv fn mod_floor(a: i64, b: i64) -> i64 {
+    let r = a % b
+    if r < 0 { r + b } else { r }
+}
+
+priv fn days_from_year(y: i64) -> i64 {
+    assert y > -20_000_000
+    assert y < 20_000_000
+    365 * (y - 1970) + div_floor(y - 1969, 4) - div_floor(y - 1901, 100) + div_floor(y - 1601, 400)
+}
+
+priv fn days_in_year(y: i64) -> i64 {
+    let leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0)
+    if leap { 366 } else { 365 }
+}
+
+/// Days from the start of year `y` to the first of month `month`.
+priv fn days_before_month(y: i64, month: u64) -> i64 {
+    let days: i64 = 0
+    for i in 0..month {
+        days += MONTH_DAYS[i]
+        if i == 1 { days += days_in_year(y) - 365 }
+    }
+    days
+}
+
+/// The TimeClip (21.4.1.31) of `t`: NaN beyond 8.64e15 ms, else its integer part, with -0 read as
+/// +0.
+priv fn time_clip(t: f64) -> f64 {
+    if !t.is_finite() { return std.f64.NAN }
+    if t.abs() > MAX_TIME { return std.f64.NAN }
+    t.trunc() + 0.0
+}
+
+/// TimeClip(MakeDate(MakeDay(year, month, day), MakeTime(h, m, s, ms))). Each argument counts by its
+/// integer part, and any non-finite argument gives NaN.
+pub fn make_time(year: f64, month: f64, day: f64, h: f64, m: f64, s: f64, ms: f64) -> f64 {
+    time_clip(make_date([year, month, day, h, m, s, ms]))
+}
+
+/// MakeDate(MakeDay(f[0], f[1], f[2]), MakeTime(f[3], f[4], f[5], f[6])) before TimeClip, or NaN.
+priv fn make_date(f: [f64; 7]) -> f64 {
+    for v in f {
+        if !v.is_finite() { return std.f64.NAN }
+    }
+    let y = f[0].trunc()
+    let mo = f[1].trunc()
+    if y < -1_000_000.0 || y > 1_000_000.0 { return std.f64.NAN }
+    if mo < -10_000_000.0 || mo > 10_000_000.0 { return std.f64.NAN }
+    let months = mo.to_i64()
+    let ym = y.to_i64() + div_floor(months, 12)
+    let days = days_from_year(ym) + days_before_month(ym, mod_floor(months, 12).to_u64())
+    let date_day = days.to_f64() + f[2].trunc() - 1.0
+    let time = f[3].trunc() * 3_600_000.0
+    time += f[4].trunc() * 60_000.0
+    time += f[5].trunc() * 1000.0
+    time += f[6].trunc()
+    date_day * 86_400_000.0 + time
+}
+
+/// The year of day `d` since the epoch, and the day within that year.
+priv fn year_from_days(d: i64) -> (i64, i64) {
+    assert d > -400_000_000
+    assert d < 400_000_000
+    let y = div_floor(d * 10_000, 3_652_425) + 1970
+    for _ in 0..8 {
+        let d1 = d - days_from_year(y)
+        if d1 < 0 {
+            y -= 1
+            d1 += days_in_year(y)
+            if d1 >= 0 { return (y, d1) }
+            continue
+        }
+        let nd = days_in_year(y)
+        if d1 < nd { return (y, d1) }
+        y += 1
+    }
+    assert false
+    (0, 0)
+}
+
+/// The UTC calendar fields of the finite time value `t`.
 pub fn parts(t: f64) -> js.date.Parts {
-    assert false
-    js.date.Parts { year: 0, month: 0, day: 0, weekday: 0, hour: 0, minute: 0, second: 0, ms: 0 }
+    assert t.is_finite()
+    assert t.abs() <= MAX_TIME
+    let d = t.trunc().to_i64()
+    let rest = mod_floor(d, MS_PER_DAY)
+    let since = (d - rest) / MS_PER_DAY
+    let ms = rest % 1000
+    rest = (rest - ms) / 1000
+    let weekday = mod_floor(since + 4, 7)
+    let (y, days) = year_from_days(since)
+    let month: u64 = 0
+    while month < 11 {
+        let md = MONTH_DAYS[month]
+        if month == 1 { md += days_in_year(y) - 365 }
+        if days < md { break }
+        days -= md
+        month += 1
+    }
+    assert days < 31
+    js.date.Parts {
+        year: y,
+        month: month.to_i64(),
+        day: days + 1,
+        weekday,
+        hour: rest / 3600,
+        minute: rest / 60 % 60,
+        second: rest % 60,
+        ms,
+    }
 }
 
+/// Appends `v` in decimal, padded with zeros to `width` digits.
+priv fn push_int(mut out: Vec<u8>, v: i64, width: u64) {
+    assert v >= 0
+    let tmp: [u8; 20] = [48; 20]
+    let at: u64 = 20
+    let rest = v
+    while 20 - at < width || rest != 0 {
+        at -= 1
+        tmp[at] = 48 + (rest % 10).to_u8()
+        rest /= 10
+    }
+    out.push_bytes(tmp[at..])
+}
+
+/// Appends a year as C's `%0*d` with width `4 + (y < 0)`: a minus sign and at least four digits.
+priv fn push_year(mut out: Vec<u8>, y: i64) {
+    if y < 0 { out.push('-') }
+    push_int(mut out, if y < 0 { -y } else { y }, 4)
+}
+
+priv fn push_clock(mut out: Vec<u8>, p: js.date.Parts) {
+    push_int(mut out, p.hour, 2)
+    out.push(':')
+    push_int(mut out, p.minute, 2)
+    out.push(':')
+    push_int(mut out, p.second, 2)
+}
+
+priv fn push_day_name(mut out: Vec<u8>, p: js.date.Parts) {
+    let i = p.weekday.to_u64() * 3
+    out.push_bytes(DAY_NAMES[i..i + 3])
+}
+
+priv fn push_month_name(mut out: Vec<u8>, p: js.date.Parts) {
+    let i = p.month.to_u64() * 3
+    out.push_bytes(MONTH_NAMES[i..i + 3])
+}
+
+/// Appends Date.prototype.toISOString for a finite time value: "2026-12-07T19:00:50.576Z", with
+/// years outside 0 to 9999 as +YYYYYY or -YYYYYY.
 pub fn push_iso(mut out: Vec<u8>, t: f64) {
-    assert false
+    let p = parts(t)
+    if p.year >= 0 && p.year <= 9999 {
+        push_int(mut out, p.year, 4)
+    } else {
+        out.push(if p.year < 0 { '-' } else { '+' })
+        push_int(mut out, if p.year < 0 { -p.year } else { p.year }, 6)
+    }
+    out.push('-')
+    push_int(mut out, p.month + 1, 2)
+    out.push('-')
+    push_int(mut out, p.day, 2)
+    out.push('T')
+    push_clock(mut out, p)
+    out.push('.')
+    push_int(mut out, p.ms, 3)
+    out.push('Z')
 }
 
+priv fn push_calendar(mut out: Vec<u8>, p: js.date.Parts) {
+    push_day_name(mut out, p)
+    out.push(' ')
+    push_month_name(mut out, p)
+    out.push(' ')
+    push_int(mut out, p.day, 2)
+    out.push(' ')
+    push_year(mut out, p.year)
+}
+
+const INVALID: str = "Invalid Date"
+
+/// Appends Date.prototype.toString with UTC as local time: "Mon Dec 07 2026 19:00:50 GMT+0000", or
+/// "Invalid Date" for NaN.
 pub fn push_string(mut out: Vec<u8>, t: f64) {
-    assert false
+    if t.is_nan() {
+        out.push_bytes(INVALID)
+        return
+    }
+    let p = parts(t)
+    push_calendar(mut out, p)
+    out.push(' ')
+    push_clock(mut out, p)
+    out.push_bytes(" GMT+0000")
 }
 
+/// Appends Date.prototype.toDateString: "Mon Dec 07 2026", or "Invalid Date".
 pub fn push_date(mut out: Vec<u8>, t: f64) {
-    assert false
+    if t.is_nan() {
+        out.push_bytes(INVALID)
+        return
+    }
+    push_calendar(mut out, parts(t))
 }
 
+/// Appends Date.prototype.toTimeString with UTC as local time: "19:00:50 GMT+0000", or "Invalid
+/// Date".
 pub fn push_time(mut out: Vec<u8>, t: f64) {
-    assert false
+    if t.is_nan() {
+        out.push_bytes(INVALID)
+        return
+    }
+    push_clock(mut out, parts(t))
+    out.push_bytes(" GMT+0000")
 }
 
+/// Appends Date.prototype.toUTCString: "Mon, 07 Dec 2026 19:00:50 GMT", or "Invalid Date".
 pub fn push_utc(mut out: Vec<u8>, t: f64) {
-    assert false
+    if t.is_nan() {
+        out.push_bytes(INVALID)
+        return
+    }
+    let p = parts(t)
+    push_day_name(mut out, p)
+    out.push_bytes(", ")
+    push_int(mut out, p.day, 2)
+    out.push(' ')
+    push_month_name(mut out, p)
+    out.push(' ')
+    push_year(mut out, p.year)
+    out.push(' ')
+    push_clock(mut out, p)
+    out.push_bytes(" GMT")
 }
 
-pub fn parse(text: js.Units) -> f64 {
+/// The parser reads at most 127 characters, then NUL padding, so a read past the text sees zeros.
+const PARSE_LEN: u32 = 127
+
+/// What a parse reads and fills: the text, a position in it, and the fields: year, month, day, hour,
+/// minute, second, millisecond, and the zone offset in minutes east of UTC.
+priv struct Cursor { s: [u8; 136], p: u32, f: [i32; 8] }
+
+const ZONE: u64 = 7
+
+@inline
+priv fn at(c: Cursor, i: u32) -> u8 { c.s[i.to_u64()] }
+
+@inline
+priv fn peek(c: Cursor) -> u8 {
+    assert c.p <= PARSE_LEN
+    at(c, c.p)
+}
+
+priv fn skip_char(mut c: Cursor, ch: u8) -> bool {
+    if peek(c) != ch { return false }
+    c.p += 1
+    true
+}
+
+@inline
+priv fn is_digit(ch: u8) -> bool { ch >= '0' && ch <= '9' }
+
+@inline
+priv fn upper(ch: u8) -> u8 { if ch >= 'a' && ch <= 'z' { ch - 32 } else { ch } }
+
+/// Reads at least `min` digits, at most `max` unless it is 0, and fewer than ten.
+priv fn digits(mut c: Cursor, min: u32, max: u32) -> Option<i32> {
+    let v: i32 = 0
+    let p = c.p
+    while is_digit(at(c, p)) {
+        if v >= 100_000_000 { return .None }
+        v = v * 10 + (at(c, p) - 48).to_i32()
+        p += 1
+        if p - c.p == max { break }
+    }
+    if p - c.p < min { return .None }
+    c.p = p
+    .Some(v)
+}
+
+/// Reads an optional fraction, truncated to milliseconds.
+priv fn milliseconds(mut c: Cursor) {
+    let sep = peek(c)
+    if sep != '.' && sep != ',' { return }
+    let start = c.p + 1
+    let p = start
+    let mul: i32 = 100
+    let ms: i32 = 0
+    while is_digit(at(c, p)) {
+        ms += (at(c, p) - 48).to_i32() * mul
+        mul /= 10
+        p += 1
+        if p - start == 9 { break }
+    }
+    if p == start { return }
+    c.f[6] = ms
+    c.p = p
+}
+
+/// Reads Z, or a sign and an offset in hours and minutes. Leaves the position when neither matches.
+priv fn zone_offset(mut c: Cursor, strict: bool) -> Option<i32> {
+    let from = c.p
+    let r = zone_from(mut c, strict)
+    if r is .None { c.p = from }
+    r
+}
+
+priv fn zone_from(mut c: Cursor, strict: bool) -> Option<i32> {
+    let sign = peek(c)
+    if sign == 'Z' {
+        c.p += 1
+        return .Some(0)
+    }
+    if sign != '+' && sign != '-' { return .None }
+    c.p += 1
+    let first = c.p
+    let hh: i32 = match digits(mut c, 1, 0) {
+        .Some(v) => v,
+        .None => return .None,
+    }
+    let n = c.p - first
+    if strict && n != 2 && n != 4 { return .None }
+    while n > 4 {
+        hh /= 100
+        n -= 2
+    }
+    let mm: i32 = 0
+    if n > 2 {
+        mm = hh % 100
+        hh /= 100
+    } else if skip_char(mut c, ':') {
+        mm = match digits(mut c, 2, 2) {
+            .Some(v) => v,
+            .None => return .None,
+        }
+    } else if strict {
+        return .None
+    }
+    if hh > 23 || mm > 59 { return .None }
+    let tz = hh * 60 + mm
+    .Some(if sign == '+' { tz } else { -tz })
+}
+
+/// Reads a case-insensitive ASCII word, given in upper case.
+priv fn match_word(mut c: Cursor, word: [u8]) -> bool {
+    for i in 0..word.len() {
+        if upper(at(c, c.p + i.to_u32())) != word[i] { return false }
+    }
+    c.p += word.len().to_u32()
+    true
+}
+
+/// Reads a month abbreviation, returned from 1 to 12.
+priv fn month(mut c: Cursor) -> Option<i32> {
+    for n in 0..12u64 {
+        let same = true
+        for i in 0..3u64 {
+            if upper(at(c, c.p + i.to_u32())) != upper(MONTH_NAMES[n * 3 + i]) { same = false }
+        }
+        if same {
+            c.p += 3
+            return .Some(n.to_i32() + 1)
+        }
+    }
+    .None
+}
+
+@inline
+priv fn is_in(ch: u8, set: [u8]) -> bool { std.bytes.find_byte_opt(set, ch) is .Some(_) }
+
+/// Skips until NUL or a byte of `stop`.
+priv fn skip_until(mut c: Cursor, stop: [u8]) {
+    while peek(c) != 0 && !is_in(peek(c), stop) { c.p += 1 }
+}
+
+/// Reads digits into field `i`, and returns whether they were there.
+priv fn field(mut c: Cursor, i: u64, min: u32, max: u32) -> bool {
+    match digits(mut c, min, max) {
+        .Some(v) => {
+            c.f[i] = v
+            true
+        },
+        .None => false,
+    }
+}
+
+/// Parses the ISO forms. A malformed ISO time sets the hour to 100, which the range check rejects.
+priv fn parse_iso(mut c: Cursor) -> bool {
+    c.p = 0
+    c.f = [0, 0, 1, 0, 0, 0, 0, 0]
+    let sign = peek(c)
+    if sign == '-' || sign == '+' {
+        c.p += 1
+        if !field(mut c, 0, 6, 6) { return false }
+        if sign == '-' {
+            if c.f[0] == 0 { return false }
+            c.f[0] = -c.f[0]
+        }
+    } else if !field(mut c, 0, 4, 4) {
+        return false
+    }
+    if skip_char(mut c, '-') {
+        if !field(mut c, 1, 2, 2) { return false }
+        if c.f[1] < 1 { return false }
+        c.f[1] -= 1
+        if skip_char(mut c, '-') {
+            if !field(mut c, 2, 2, 2) { return false }
+            if c.f[2] < 1 { return false }
+        }
+    }
+    if skip_char(mut c, 'T') {
+        if !(field(mut c, 3, 2, 2) && skip_char(mut c, ':') && field(mut c, 4, 2, 2)) {
+            c.f[3] = 100
+            return true
+        }
+        if skip_char(mut c, ':') {
+            if !field(mut c, 5, 2, 2) { return false }
+            milliseconds(mut c)
+        }
+    }
+    if peek(c) != 0 {
+        match zone_offset(mut c, true) {
+            .Some(tz) => { c.f[ZONE] = tz },
+            .None => return false,
+        }
+    }
+    peek(c) == 0
+}
+
+/// A zone abbreviation the parser accepts, with its offset in minutes east of UTC.
+priv struct Abbr { name: str, offset: i32 }
+
+const ZONE_ABBRS: [Abbr; 18] = [
+    Abbr { name: "GMT", offset: 0 }, Abbr { name: "UTC", offset: 0 },
+    Abbr { name: "UT", offset: 0 }, Abbr { name: "Z", offset: 0 },
+    Abbr { name: "EDT", offset: -240 }, Abbr { name: "EST", offset: -300 },
+    Abbr { name: "CDT", offset: -300 }, Abbr { name: "CST", offset: -360 },
+    Abbr { name: "MDT", offset: -360 }, Abbr { name: "MST", offset: -420 },
+    Abbr { name: "PDT", offset: -420 }, Abbr { name: "PST", offset: -480 },
+    Abbr { name: "WET", offset: 0 }, Abbr { name: "WEST", offset: 60 },
+    Abbr { name: "CET", offset: 60 }, Abbr { name: "CEST", offset: 120 },
+    Abbr { name: "EET", offset: 120 }, Abbr { name: "EEST", offset: 180 },
+]
+
+/// The state of the fallback parser across words.
+priv struct Other { num: [i32; 3], num_index: u64, has_year: bool, has_mon: bool, has_time: bool }
+
+priv fn two_digit_year(v: i32) -> i32 {
+    if v < 50 { return v + 2000 }
+    if v < 100 { return v + 1900 }
+    v
+}
+
+/// Reads a word that starts with a sign: a zone offset after a time, or a signed year.
+priv fn signed_word(mut o: Other, mut c: Cursor) -> bool {
+    let sign = peek(c)
+    if o.has_time {
+        if zone_offset(mut c, false) is .Some(tz) {
+            c.f[ZONE] = tz
+            return true
+        }
+    }
+    c.p += 1
+    let val: i32 = match digits(mut c, 1, 0) {
+        .Some(v) => v,
+        .None => return true,
+    }
+    if sign == '-' && val == 0 { return false }
+    c.f[0] = if sign == '-' { -val } else { val }
+    o.has_year = true
+    true
+}
+
+/// Reads a word that starts with a digit: a time, a year, or a day or month number.
+priv fn numeric_word(mut o: Other, mut c: Cursor, start: u32, val: i32) -> bool {
+    if skip_char(mut c, ':') {
+        c.f[3] = val
+        if !field(mut c, 4, 1, 2) { return false }
+        if skip_char(mut c, ':') {
+            if !field(mut c, 5, 1, 2) { return false }
+            milliseconds(mut c)
+        } else if peek(c) != 0 && peek(c) != ' ' {
+            return false
+        }
+        o.has_time = true
+    } else if c.p - start > 2 {
+        if o.has_year { return false }
+        c.f[0] = val
+        o.has_year = true
+    } else if val < 1 || val > 31 {
+        if o.has_year { return false }
+        c.f[0] = two_digit_year(val)
+        o.has_year = true
+    } else {
+        if o.num_index == 3 { return false }
+        o.num[o.num_index] = val
+        o.num_index += 1
+    }
+    true
+}
+
+/// Skips a parenthesized phrase, with nesting.
+priv fn paren(mut c: Cursor) -> bool {
+    let level: i32 = 0
+    while peek(c) != 0 {
+        let ch = peek(c)
+        c.p += 1
+        if ch == '(' { level += 1 }
+        if ch == ')' { level -= 1 }
+        if level == 0 { break }
+    }
+    level == 0
+}
+
+/// Reads one word and reports whether the parse goes on. `skip` reports whether the separators after
+/// the word are skipped, except after AM, PM, and a zone.
+priv fn word(mut o: Other, mut c: Cursor, mut skip: bool) -> bool {
+    let start = c.p
+    let ch = peek(c)
+    skip = true
+    if ch == '+' || ch == '-' { return signed_word(mut o, mut c) }
+    if digits(mut c, 1, 0) is .Some(val) { return numeric_word(mut o, mut c, start, val) }
+    if month(mut c) is .Some(m) {
+        c.f[1] = m
+        o.has_mon = true
+        skip_until(mut c, "0123456789 -/(")
+        return true
+    }
+    skip = false
+    if o.has_time && match_word(mut c, "PM") {
+        if c.f[3] != 12 { c.f[3] += 12 }
+        return true
+    }
+    if o.has_time && match_word(mut c, "AM") {
+        if c.f[3] > 12 { return false }
+        if c.f[3] == 12 { c.f[3] = 0 }
+        return true
+    }
+    for abbr in ZONE_ABBRS {
+        if match_word(mut c, abbr.name) {
+            c.f[ZONE] = abbr.offset
+            return true
+        }
+    }
+    skip = true
+    if ch == '(' { return paren(mut c) }
+    if ch == ')' { return false }
+    if o.has_year || o.has_mon || o.has_time || o.num_index > 0 { return false }
+    skip_until(mut c, " -/(")
+    true
+}
+
+/// Assigns the collected numbers to year, month, and day.
+priv fn finish(o: Other, mut c: Cursor) -> bool {
+    let count = o.num_index + (if o.has_year { 1 } else { 0 }) + (if o.has_mon { 1 } else { 0 })
+    if count > 3 { return false }
+    let num = o.num
+    match o.num_index {
+        0 => {
+            if !o.has_year { return false }
+        },
+        1 => {
+            c.f[if o.has_mon { 2 } else { 1 }] = num[0]
+        },
+        2 => {
+            if !o.has_year && o.has_mon {
+                c.f[0] = two_digit_year(num[1])
+                c.f[2] = num[0]
+            } else {
+                c.f[1] = num[0]
+                c.f[2] = num[1]
+            }
+        },
+        _ => {
+            c.f[0] = two_digit_year(num[2])
+            c.f[1] = num[0]
+            c.f[2] = num[1]
+        },
+    }
+    if c.f[1] < 1 || c.f[1] > 12 || c.f[2] < 1 || c.f[2] > 31 { return false }
+    c.f[1] -= 1
+    true
+}
+
+/// Parses the toString and toUTCString forms and looser variants.
+priv fn parse_other(mut c: Cursor) -> bool {
+    c.p = 0
+    c.f = [2001, 1, 1, 0, 0, 0, 0, 0]
+    let o = Other { num: [0; 3], num_index: 0, has_year: false, has_mon: false, has_time: false }
+    // Each round consumes a character, so the text bounds the loop.
+    for _ in 0..=PARSE_LEN {
+        while peek(c) == ' ' { c.p += 1 }
+        if peek(c) == 0 { return finish(o, mut c) }
+        let before = c.p
+        let skip = true
+        if !word(mut o, mut c, mut skip) { return false }
+        if skip && !o.has_time {
+            while is_in(peek(c), "-/.,") { c.p += 1 }
+        }
+        assert c.p > before
+    }
     assert false
-    0.0
+    false
+}
+
+/// Narrows the text for the parser: Unicode spaces other than the line separators read as a space,
+/// U+2212 as a minus, and other units above 255 as 'x'.
+priv fn narrow_text(text: js.Units) -> [u8; 136] {
+    let out: [u8; 136] = [0; 136]
+    let n = std.num.min(text.len(), PARSE_LEN)
+    for i in 0..n {
+        let c = text.at(i)
+        out[i.to_u64()] = if c != 0x2028 && c != 0x2029 && js.number.is_space(c) {
+            ' '
+        } else if c == 0x2212 {
+            '-'
+        } else if c > 255 {
+            'x'
+        } else {
+            c.to_u8()
+        }
+    }
+    out
+}
+
+const FIELD_MAX: [i32; 6] = [0, 11, 31, 24, 59, 59]
+
+/// Date.parse: the ISO 8601 forms, where a date alone is UTC and a date-time without an offset is
+/// local time, which is UTC here, then the toString and toUTCString forms. Returns NaN for anything
+/// else.
+pub fn parse(text: js.Units) -> f64 {
+    let c = Cursor { s: narrow_text(text), p: 0, f: [0; 8] }
+    if !parse_iso(mut c) && !parse_other(mut c) { return std.f64.NAN }
+    for i in 1..6u64 {
+        if c.f[i] > FIELD_MAX[i] { return std.f64.NAN }
+    }
+    if c.f[3] == 24 && (c.f[4] | c.f[5] | c.f[6]) != 0 { return std.f64.NAN }
+    let fields: [f64; 7] = [0.0; 7]
+    for i in 0..7u64 { fields[i] = c.f[i].to_f64() }
+    time_clip(make_date(fields) - c.f[ZONE].to_f64() * 60_000.0)
 }

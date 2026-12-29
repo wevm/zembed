@@ -1,0 +1,747 @@
+// The compiler: one pass over the pattern that emits code, with an explicit stack of open groups
+// in place of recursion.
+namespace js.regexp
+
+/// A SyntaxError's text.
+struct Syntax { text: str }
+
+fn bad(move text: str) -> Syntax { Syntax { text } }
+
+const KIND_TOP: u8 = 0
+const KIND_GROUP: u8 = 1
+const KIND_CAPTURE: u8 = 2
+const KIND_AHEAD: u8 = 3
+const KIND_BEHIND: u8 = 4
+
+/// What a term matches: nothing, one character, or anything else.
+@derive(Copy, Eq)
+enum Shape { Assertion, Simple, Complex }
+
+/// One open group of the parser, or the whole pattern at the bottom of the stack.
+@derive(Copy)
+struct Group {
+    kind: u8
+    /// The capture group number of a capturing group.
+    group: u32 = 0
+    /// The parser's mode outside the group, restored when the group closes.
+    mode: u8
+    /// Where the group's code starts, the start of the atom a quantifier wraps.
+    atom_start: u32 = 0
+    /// Where the disjunction inside the group starts, where `|` inserts a split.
+    disj_start: u32 = 0
+    /// Where the current alternative starts, where a lookbehind moves each new term.
+    alt_start: u32 = 0
+    /// The goto that ends the previous alternative, patched at the next `|` or `)`.
+    pending: u32 = NONE
+    /// The capture count before the group, the first group a quantifier resets.
+    caps_before: u32
+    /// Where the OP_LOOK of a lookaround is.
+    look_at: u32 = NONE
+}
+
+/// A class atom: a character, or a set. `set` is the letter of a builtin class `\d`, `\D`, `\s`,
+/// `\S`, `\w`, or `\W`, 'p' for a property, or 'q' for the strings of `\q{...}`.
+@derive(Copy)
+struct Atom { c: u32 = 0, set: u8 = 0 }
+
+@derive(Copy)
+struct Quant { min: u32, max: u32, greedy: bool }
+
+struct Parser {
+    src: js.Units
+    i: u32
+    flags: Flags
+    unicode: bool
+    /// The current icase, multiline, dotall, and backward bits.
+    mode: u8
+    code: Vec<u8>
+    /// One NUL-terminated name per capture group from 1, empty for an unnamed group.
+    names: Vec<u8>
+    /// The alternative scope of each capture group from 1, for duplicate names.
+    scopes: Vec<u8>
+    named: bool
+    captures: u32
+    /// The capture count of the whole pattern, from `prescan`.
+    total: u32
+    /// Whether the pattern has a named group, from `prescan`.
+    has_named: bool
+    scope: u8
+    regs: u32
+    stack: Vec<Group>
+    /// The code points of the last `\p{...}`, `\P{...}`, or `\q{...}` atom (`Atom.set` 'p' or
+    /// 'q'), inverted for `\P` without the `v` flag.
+    prop: Vec<js.unicode.Range>
+    /// The strings of that atom, each as its length and then its code points.
+    prop_strings: Vec<u32>
+    /// Whether that atom was `\P` with the `v` flag, which inverts it after folding.
+    prop_negated: bool
+}
+
+/// The program of a pattern: plain bytes with no offsets into the heap. An error holds the
+/// SyntaxError's text.
+pub fn compile(pattern: js.Units, flags: js.regexp.Flags) -> Result<Vec<u8>, str> {
+    let mode: u8 = 0
+    if flags.has(IGNORE_CASE) { mode |= MODE_ICASE }
+    if flags.has(MULTILINE) { mode |= MODE_MULTILINE }
+    if flags.has(DOT_ALL) { mode |= MODE_DOTALL }
+    let p = Parser {
+        src: pattern,
+        i: 0,
+        flags: flags,
+        unicode: flags.has(UNICODE | UNICODE_SETS),
+        mode: mode,
+        code: [],
+        names: [],
+        scopes: [],
+        named: false,
+        captures: 1,
+        total: 1,
+        has_named: false,
+        scope: 0,
+        regs: 0,
+        stack: [Group { kind: KIND_TOP, mode: mode, caps_before: 1 }],
+        prop: [],
+        prop_strings: [],
+        prop_negated: false,
+    }
+    let found: Vec<u8> = []
+    p.total = p.prescan("", mut found)
+    match move try p.parse() {
+        .Ok(_) => {},
+        .Err(e) => return .Err(e.text),
+    }
+    assert p.stack.len() == 1
+    match move try p.finish() {
+        .Ok(program) => .Ok(program),
+        .Err(e) => .Err(e.text),
+    }
+}
+
+@inline
+fn Parser.peek(p: Parser, ahead: u32) -> u32 { unit_or_none(p.src, p.i + ahead) }
+
+@inline
+fn Parser.len(p: Parser) -> u32 { p.code.len().to_u32() }
+
+@inline
+fn Parser.has_mode(p: Parser, bits: u8) -> bool { p.mode & bits != 0 }
+
+fn Parser.room_for(p: Parser, more: u64) fails { Syntax } {
+    // The caller of a pattern this large reports the text of an allocation that failed.
+    if p.code.len() + more > MAX_CODE.to_u64() { fail bad("regular expression too large") }
+}
+
+fn Parser.emit(mut p: Parser, bytes: [u8]) fails { Syntax } {
+    p.room_for(bytes.len())?
+    p.code.push_bytes(bytes)
+}
+
+fn Parser.insert(mut p: Parser, at: u32, bytes: [u8]) fails { Syntax } {
+    p.room_for(bytes.len())?
+    let old = p.code.len()
+    let from = at.to_u64()
+    p.code.push_bytes(bytes)
+    p.code.copy_within(from + bytes.len(), from, old - from)
+    p.code.copy_from_slice(from, bytes, 0, bytes.len())
+}
+
+fn put_u16(mut code: [u8], at: u64, x: u32) { std.bytes.store_u16_le_slice(mut code, at, x.to_u16()) }
+
+fn put_u32(mut code: [u8], at: u64, x: u32) { std.bytes.store_u32_le_slice(mut code, at, x) }
+
+/// Writes the relative offset at `field` of the instruction that ends at `end`.
+@overflow(wrap)
+fn Parser.set_jump(mut p: Parser, field: u32, end: u32, dest: u32) {
+    assert field + 4 <= end
+    put_u32(mut p.code, field.to_u64(), dest - end)
+}
+
+/// Emits a jump with an offset that `set_jump` writes later, and returns its place.
+fn Parser.emit_jump(mut p: Parser, op: u8) -> u32 fails { Syntax } {
+    let at = p.len()
+    p.emit([op, 0, 0, 0, 0])?
+    at
+}
+
+/// Points the jump at `at` to the end of the code.
+fn Parser.land(mut p: Parser, at: u32) {
+    let dest = p.len()
+    p.set_jump(at + 1, at + 5, dest)
+}
+
+/// Reads one pattern character, joining a surrogate pair with the `u` flag.
+fn Parser.read_cp(mut p: Parser) -> u32 {
+    let c = p.src.at(p.i).to_u32()
+    p.i += 1
+    if p.unicode && is_high(c) && is_low(p.peek(0)) {
+        let low = p.peek(0)
+        p.i += 1
+        return combine(c, low)
+    }
+    c
+}
+
+/// Parses decimal digits, clamping at 2^31 - 1.
+fn Parser.digits(mut p: Parser) -> u32 {
+    let value: u64 = 0
+    while is_digit(p.peek(0)) {
+        value = std.num.min(value * 10 + (p.peek(0) - '0').to_u64(), INFINITE.to_u64())
+        p.i += 1
+    }
+    value.to_u32()
+}
+
+fn Parser.finish(mut p: Parser) -> Vec<u8> fails { Syntax } {
+    p.emit([OP_MATCH])?
+    assert p.captures <= MAX_CAPTURES
+    assert p.regs <= 2 * MAX_DEPTH
+    mark_keeps(mut p.code)
+    let out: Vec<u8> = Vec.zeroed_u8(16)
+    out[0] = p.flags.bits
+    out[1] = p.captures.to_u8()
+    put_u16(mut out, 2, p.regs)
+    put_u32(mut out, 4, p.len())
+    put_u32(mut out, 8, if p.named { p.names.len().to_u32() } else { 0 })
+    put_u32(mut out, 12, FORMAT_TAG)
+    out.push_bytes(p.code)
+    if p.named { out.push_bytes(p.names) }
+    out
+}
+
+fn Parser.parse(mut p: Parser) fails { Syntax } {
+    while p.i < p.src.len() {
+        match p.src.at(p.i) {
+            '|' => p.alternate()?,
+            ')' => {
+                if p.stack.len() == 1 { fail bad("extraneous characters at the end") }
+                p.close_group()?
+            },
+            '(' => p.open_group()?,
+            _ => p.term()?,
+        }
+    }
+    if p.stack.len() > 1 { fail bad("expecting ')'") }
+    p.patch_pending()
+}
+
+/// Points the goto of the last alternative of the innermost group past the next one.
+fn Parser.patch_pending(mut p: Parser) {
+    let top = p.stack.len() - 1
+    let at = p.stack[top].pending
+    if at == NONE { return }
+    p.land(at)
+    p.stack[top].pending = NONE
+}
+
+/// Ends an alternative: inserts a split before the disjunction so far, and emits a goto past
+/// the next alternative. The gotos chain to the end of the disjunction.
+fn Parser.alternate(mut p: Parser) fails { Syntax } {
+    p.i += 1
+    p.patch_pending()
+    let top = p.stack.len() - 1
+    let start = p.stack[top].disj_start
+    let body = p.len() - start
+    let split: [u8; 5] = [OP_SPLIT_NEXT, 0, 0, 0, 0]
+    put_u32(mut split, 1, body + 5)
+    p.insert(start, split)?
+    let at = p.emit_jump(OP_GOTO)?
+    p.stack[top].pending = at
+    p.stack[top].alt_start = p.len()
+    if p.has_named && p.scope == 255 { fail bad("too many named groups") }
+    p.scope = p.scope.wrapping_add(1)
+}
+
+fn Parser.open_group(mut p: Parser) fails { Syntax } {
+    if p.stack.len() >= MAX_DEPTH.to_u64() { fail bad("stack overflow") }
+    let g = Group { kind: KIND_CAPTURE, mode: p.mode, atom_start: p.len(), caps_before: p.captures }
+    if p.peek(1) != '?' {
+        p.i += 1
+        p.names.push(0)
+        p.scopes.push(p.scope)
+        g.group = p.open_capture()?
+    } else {
+        match p.peek(2) {
+            ':' => {
+                p.i += 3
+                g.kind = KIND_GROUP
+            },
+            'i' | 'm' | 's' | '-' => {
+                p.i += 2
+                p.modifiers()?
+                g.kind = KIND_GROUP
+            },
+            '=' | '!' => {
+                g.kind = KIND_AHEAD
+                g.look_at = p.open_look(false, 3)?
+            },
+            '<' => {
+                if p.peek(3) == '=' || p.peek(3) == '!' {
+                    g.kind = KIND_BEHIND
+                    g.look_at = p.open_look(true, 4)?
+                } else {
+                    p.i += 3
+                    p.define_name()?
+                    g.group = p.open_capture()?
+                }
+            },
+            _ => fail bad("invalid group"),
+        }
+    }
+    g.disj_start = p.len()
+    g.alt_start = g.disj_start
+    p.stack.push(g)
+}
+
+/// Emits the start of the next capture group, whose name and scope are pushed, and returns its
+/// number.
+fn Parser.open_capture(mut p: Parser) -> u32 fails { Syntax } {
+    if p.captures >= MAX_CAPTURES { fail bad("too many captures") }
+    assert p.scopes.len() == p.captures.to_u64()
+    let group = p.captures
+    p.captures += 1
+    p.emit_save(group, p.has_mode(MODE_BACKWARD))?
+    group
+}
+
+fn Parser.emit_save(mut p: Parser, group: u32, end: bool) fails { Syntax } {
+    let bytes: [u8; 3] = [OP_SAVE, 0, 0]
+    put_u16(mut bytes, 1, group * 2 + if end { 1 } else { 0 })
+    p.emit(bytes)?
+}
+
+/// Emits an OP_LOOK for the lookaround whose `=` or `!` lies at `skip - 1`, and returns its place.
+fn Parser.open_look(mut p: Parser, behind: bool, skip: u32) -> u32 fails { Syntax } {
+    let negative = p.peek(skip - 1) == '!'
+    p.i += skip
+    let at = p.len()
+    p.emit([OP_LOOK, if negative { MODE_INVERT } else { 0 }, 0, 0, 0, 0])?
+    p.mode = if behind { p.mode | MODE_BACKWARD } else { p.mode & ~MODE_BACKWARD }
+    at
+}
+
+/// Parses the flags of `(?ims-ims:` after the `(?`.
+fn Parser.modifiers(mut p: Parser) fails { Syntax } {
+    let add = p.modifier_mask()?
+    let remove: u8 = 0
+    if p.peek(0) == '-' {
+        p.i += 1
+        remove = p.modifier_mask()?
+    }
+    if (add == 0 && remove == 0) || add & remove != 0 { fail bad("invalid modifiers") }
+    if p.peek(0) != ':' { fail bad("expecting ':'") }
+    p.i += 1
+    p.mode = (p.mode | add) & ~remove
+}
+
+fn Parser.modifier_mask(mut p: Parser) -> u8 fails { Syntax } {
+    let mask: u8 = 0
+    while true {
+        let bit: u8 = match p.peek(0) {
+            'i' => MODE_ICASE,
+            'm' => MODE_MULTILINE,
+            's' => MODE_DOTALL,
+            _ => return mask,
+        }
+        if mask & bit != 0 {
+            fail bad(match bit {
+                MODE_ICASE => "duplicate modifier: 'i'",
+                MODE_MULTILINE => "duplicate modifier: 'm'",
+                _ => "duplicate modifier: 's'",
+            })
+        }
+        mask |= bit
+        p.i += 1
+    }
+    mask
+}
+
+fn Parser.close_group(mut p: Parser) fails { Syntax } {
+    p.i += 1
+    p.patch_pending()
+    let g = p.stack[p.stack.len() - 1]
+    p.stack.truncate(p.stack.len() - 1)
+    if g.kind == KIND_CAPTURE {
+        p.emit_save(g.group, !p.has_mode(MODE_BACKWARD))?
+    } else if g.kind == KIND_AHEAD || g.kind == KIND_BEHIND {
+        p.emit([OP_LOOK_END])?
+        let end = p.len()
+        p.set_jump(g.look_at + 2, g.look_at + 6, end)
+    }
+    p.mode = g.mode
+    if g.kind <= KIND_CAPTURE || (g.kind == KIND_AHEAD && !p.unicode) {
+        p.quantify(g.atom_start, g.caps_before, false)?
+    }
+    p.finish_term(g.atom_start)
+}
+
+/// In a lookbehind, moves the term just emitted before the earlier terms of its alternative, so
+/// the code matches the terms from right to left.
+fn Parser.finish_term(mut p: Parser, term_start: u32) {
+    if !p.has_mode(MODE_BACKWARD) { return }
+    let from = p.stack[p.stack.len() - 1].alt_start.to_u64()
+    let at = term_start.to_u64()
+    let end = p.code.len()
+    if at == from || at == end { return }
+    let last: Vec<u8> = []
+    last.push_bytes(p.code[at..end])
+    p.code.copy_within(from + last.len(), from, at - from)
+    p.code.copy_from_slice(from, last, 0, last.len())
+}
+
+fn Parser.term(mut p: Parser) fails { Syntax } {
+    let start = p.len()
+    let shape = p.atom()?
+    if shape != .Assertion { p.quantify(start, p.captures, shape == .Simple)? }
+    p.finish_term(start)
+}
+
+fn Parser.atom(mut p: Parser) -> Shape fails { Syntax } {
+    let backward = p.mode & MODE_BACKWARD
+    match p.src.at(p.i) {
+        '^' => {
+            p.i += 1
+            p.emit([OP_BOL, p.mode & MODE_MULTILINE])?
+            return .Assertion
+        },
+        '$' => {
+            p.i += 1
+            p.emit([OP_EOL, p.mode & MODE_MULTILINE])?
+            return .Assertion
+        },
+        '.' => {
+            p.i += 1
+            p.emit([if p.has_mode(MODE_DOTALL) { OP_ANY } else { OP_DOT }, backward])?
+            return .Simple
+        },
+        '*' | '+' | '?' => fail bad("nothing to repeat"),
+        '{' => {
+            if p.unicode { fail bad("syntax error") }
+            if p.brace_is_quantifier() { fail bad("nothing to repeat") }
+        },
+        '[' => {
+            if p.flags.has(UNICODE_SETS) { return p.class_set()? }
+            p.char_class()?
+            return .Simple
+        },
+        ']' | '}' => {
+            if p.unicode { fail bad("syntax error") }
+        },
+        '\\' => return p.escape_term()?,
+        _ => {},
+    }
+    p.literal_atom()?
+}
+
+fn Parser.literal_atom(mut p: Parser) -> Shape fails { Syntax } {
+    let a = p.class_atom(false)?
+    if a.set == 'p' && p.flags.has(UNICODE_SETS) {
+        let set = p.atom_set(a)
+        return p.emit_set(set)?
+    }
+    p.emit_atom(a)?
+    .Simple
+}
+
+/// Whether a `{` in a term reads as a repetition count (Annex B).
+fn Parser.brace_is_quantifier(p: Parser) -> bool {
+    if !is_digit(p.peek(1)) { return false }
+    let j = p.i + 1
+    while is_digit(unit_or_none(p.src, j)) { j += 1 }
+    if unit_or_none(p.src, j) == ',' {
+        j += 1
+        while is_digit(unit_or_none(p.src, j)) { j += 1 }
+    }
+    unit_or_none(p.src, j) == '}'
+}
+
+fn Parser.escape_term(mut p: Parser) -> Shape fails { Syntax } {
+    let c = p.peek(1)
+    if c == 'b' || c == 'B' {
+        let invert: u8 = if c == 'B' { MODE_INVERT } else { 0 }
+        let uword: u8 = if p.unicode && p.has_mode(MODE_ICASE) { MODE_UWORD } else { 0 }
+        p.i += 2
+        p.emit([OP_WORD, invert | uword])?
+        return .Assertion
+    }
+    if c == 'k' { return p.named_reference()? }
+    if c == '0' {
+        p.i += 2
+        let value: u32 = 0
+        if p.unicode {
+            if is_digit(p.peek(0)) { fail bad("invalid decimal escape in regular expression") }
+        } else if is_octal(p.peek(0)) {
+            value = p.peek(0) - '0'
+            p.i += 1
+            if is_octal(p.peek(0)) {
+                value = value * 8 + p.peek(0) - '0'
+                p.i += 1
+            }
+        }
+        p.emit_char(value)?
+        return .Simple
+    }
+    if is_digit(c) { return p.number_escape()? }
+    p.literal_atom()?
+}
+
+fn Parser.number_escape(mut p: Parser) -> Shape fails { Syntax } {
+    p.i += 1
+    let first = p.i
+    let value = p.digits()
+    if value >= INFINITE || (value >= p.captures && value >= p.total) {
+        if p.unicode { fail bad("back reference out of range in regular expression") }
+        p.i = first
+        let c = p.legacy_octal()
+        p.emit_char(c)?
+        return .Simple
+    }
+    p.emit_backref([value.to_u8()])?
+    .Complex
+}
+
+/// Parses Annex B's legacy octal escape after a backslash, or a literal `8` or `9`.
+fn Parser.legacy_octal(mut p: Parser) -> u32 {
+    let d = p.peek(0)
+    if d > '7' {
+        p.i += 1
+        return d
+    }
+    let c: u32 = 0
+    if d <= '3' {
+        c = d - '0'
+        p.i += 1
+    }
+    for _ in 0..2 {
+        if !is_octal(p.peek(0)) { break }
+        c = c * 8 + p.peek(0) - '0'
+        p.i += 1
+    }
+    c
+}
+
+fn Parser.named_reference(mut p: Parser) -> Shape fails { Syntax } {
+    let strict = p.unicode || p.has_named
+    if p.peek(2) != '<' {
+        if strict { fail bad("expecting group name") }
+        return p.literal_atom()?
+    }
+    let cursor = p.i + 3
+    let .Some(name) = read_name(p.src, mut cursor) else {
+        if strict { fail bad("invalid group name") }
+        return p.literal_atom()?
+    }
+    let found: Vec<u8> = []
+    p.find_defined(name, mut found)
+    if found.len() == 0 {
+        let _ = p.prescan(name, mut found)
+    }
+    if found.len() == 0 {
+        if strict { fail bad("group name not defined") }
+        return p.literal_atom()?
+    }
+    p.i = cursor
+    p.emit_backref(found)?
+    .Complex
+}
+
+/// Whether the group whose name starts at `at` of the names is `name`. Moves `at` past it.
+fn Parser.name_is(p: Parser, mut at: u64, name: [u8]) -> bool {
+    let end = at
+    while p.names[end] != 0 { end += 1 }
+    let same = std.bytes.eq(p.names[at..end], name)
+    at = end + 1
+    same
+}
+
+/// Collects the groups defined so far whose name is `name`.
+fn Parser.find_defined(p: Parser, name: [u8], mut found: Vec<u8>) {
+    let at: u64 = 0
+    for group in 1..p.captures {
+        if p.name_is(mut at, name) { found.push(group.to_u8()) }
+    }
+}
+
+/// Scans the whole pattern for groups. Returns the capture count with group 0, sets `has_named`,
+/// and collects the groups named `want`, unless it is empty, into `found`.
+fn Parser.prescan(mut p: Parser, want: [u8], mut found: Vec<u8>) -> u32 {
+    let src = p.src
+    let n = src.len()
+    let group: u32 = 1
+    let j: u32 = 0
+    while j < n && group < MAX_CAPTURES {
+        match src.at(j) {
+            '(' => {
+                if unit_or_none(src, j + 1) != '?' {
+                    group += 1
+                } else if unit_or_none(src, j + 2) == '<' && unit_or_none(src, j + 3) != '='
+                    && unit_or_none(src, j + 3) != '!' {
+                    p.has_named = true
+                    if want.len() > 0 {
+                        let cursor = j + 3
+                        if read_name(src, mut cursor) is .Some(name) {
+                            if std.bytes.eq(name, want) { found.push(group.to_u8()) }
+                        }
+                    }
+                    group += 1
+                }
+            },
+            '\\' => { j += 1 },
+            '[' => {
+                j += 1
+                while j < n && src.at(j) != ']' {
+                    if src.at(j) == '\\' { j += 1 }
+                    j += 1
+                }
+            },
+            _ => {},
+        }
+        j += 1
+    }
+    group
+}
+
+/// Parses the name of a group after its `<` and pushes the name and scope.
+fn Parser.define_name(mut p: Parser) fails { Syntax } {
+    let cursor = p.i
+    let .Some(name) = read_name(p.src, mut cursor) else { fail bad("invalid group name") }
+    p.i = cursor
+    let at: u64 = 0
+    for k in 0..p.scopes.len() {
+        if p.name_is(mut at, name) && p.scopes[k] == p.scope { fail bad("duplicate group name") }
+    }
+    p.names.push_bytes(name)
+    p.names.push(0)
+    p.scopes.push(p.scope)
+    p.named = true
+    p.has_named = true
+}
+
+fn Parser.emit_char(mut p: Parser, c: u32) fails { Syntax } {
+    let bytes: [u8; 6] = [OP_CHAR, p.mode & (MODE_BACKWARD | MODE_ICASE), 0, 0, 0, 0]
+    put_u32(mut bytes, 2, if p.has_mode(MODE_ICASE) { canonicalize(c, p.unicode) } else { c })
+    p.emit(bytes)?
+}
+
+fn Parser.emit_backref(mut p: Parser, groups: [u8]) fails { Syntax } {
+    p.emit([OP_BACKREF, p.mode & (MODE_BACKWARD | MODE_ICASE), groups.len().to_u8()])?
+    p.emit(groups)?
+}
+
+/// Parses a quantifier after an atom at `atom_start` and wraps the atom's code in it.
+fn Parser.quantify(mut p: Parser, atom_start: u32, caps_before: u32, simple: bool) fails { Syntax } {
+    let read = p.quantifier()?
+    let .Some(q) = read else { return }
+    if q.max == 0 {
+        p.code.truncate(atom_start.to_u64())
+        return
+    }
+    if q.min == 1 && q.max == 1 { return }
+    if simple { p.wrap_star(atom_start, q)? } else { p.wrap_loop(atom_start, caps_before, q)? }
+}
+
+fn Parser.quantifier(mut p: Parser) -> Option<Quant> fails { Syntax } {
+    let q = Quant { min: 0, max: INFINITE, greedy: true }
+    match p.peek(0) {
+        '*' => { p.i += 1 },
+        '+' => {
+            p.i += 1
+            q.min = 1
+        },
+        '?' => {
+            p.i += 1
+            q.max = 1
+        },
+        '{' => {
+            let counted = p.braces(mut q)?
+            if !counted { return .None }
+        },
+        _ => return .None,
+    }
+    if p.peek(0) == '?' {
+        p.i += 1
+        q.greedy = false
+    }
+    .Some(q)
+}
+
+/// Parses `{n}`, `{n,}`, or `{n,m}`. Without the `u` flag, a `{` that does not form one
+/// is not a quantifier (Annex B), and the caller leaves it for the next term.
+fn Parser.braces(mut p: Parser, mut q: Quant) -> bool fails { Syntax } {
+    let start = p.i
+    if !is_digit(p.peek(1)) {
+        if p.unicode { fail bad("invalid repetition count") }
+        return false
+    }
+    p.i += 1
+    q.min = p.digits()
+    q.max = q.min
+    if p.peek(0) == ',' {
+        p.i += 1
+        q.max = INFINITE
+        if is_digit(p.peek(0)) {
+            q.max = p.digits()
+            if q.max < q.min { fail bad("invalid repetition count") }
+        }
+    }
+    if p.peek(0) != '}' {
+        if p.unicode { fail bad("expecting '}'") }
+        p.i = start
+        return false
+    }
+    p.i += 1
+    true
+}
+
+/// Wraps an atom that always matches one character in OP_STAR, which repeats it without a frame
+/// per iteration.
+fn Parser.wrap_star(mut p: Parser, atom_start: u32, q: Quant) fails { Syntax } {
+    let head: [u8; 14] = [0; 14]
+    head[0] = OP_STAR
+    head[1] = if q.greedy { 1 } else { 0 }
+    put_u32(mut head, 2, q.min)
+    put_u32(mut head, 6, q.max)
+    put_u32(mut head, 10, p.len() - atom_start)
+    assert atom_len(p.code, atom_start) == p.len() - atom_start
+    p.insert(atom_start, head)?
+}
+
+/// Wraps an atom in a counted loop. Each iteration resets the atom's captures, and an iteration
+/// past `min` that matches the empty string fails, as the spec's RepeatMatcher requires. Loops
+/// share registers by nesting level, since the trail restores them.
+fn Parser.wrap_loop(mut p: Parser, atom_start: u32, caps_before: u32, q: Quant) fails { Syntax } {
+    let reg = 2 * (p.stack.len().to_u32() - 1)
+    p.regs = std.num.max(p.regs, reg + 2)
+    let check = q.max > q.min
+    let prefix: [u8; 25] = [0; 25]
+    prefix[0] = OP_LOOP_INIT
+    put_u16(mut prefix, 1, reg)
+    prefix[3] = OP_LOOP_HEAD
+    put_u16(mut prefix, 4, reg)
+    prefix[6] = if q.greedy { 1 } else { 0 }
+    put_u32(mut prefix, 7, q.min)
+    put_u32(mut prefix, 11, q.max)
+    let n: u64 = 19
+    if check {
+        prefix[n] = OP_LOOP_POS
+        put_u16(mut prefix, n + 1, reg + 1)
+        n += 3
+    }
+    if p.captures > caps_before {
+        prefix[n] = OP_RESET
+        prefix[n + 1] = caps_before.to_u8()
+        prefix[n + 2] = (p.captures - 1).to_u8()
+        n += 3
+    }
+    p.insert(atom_start, prefix[0..n])?
+    let head_at = atom_start + 3
+    let tail: [u8; 12] = [0; 12]
+    tail[0] = OP_LOOP_TAIL
+    put_u16(mut tail, 1, reg)
+    tail[3] = if check { 1 } else { 0 }
+    put_u32(mut tail, 4, q.min)
+    let tail_at = p.len()
+    p.emit(tail)?
+    let end = p.len()
+    p.set_jump(head_at + 12, head_at + LEN_LOOP_HEAD, end)
+    p.set_jump(tail_at + 8, end, head_at)
+}

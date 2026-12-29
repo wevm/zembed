@@ -1,0 +1,142 @@
+// Escapes and group names, read from the pattern's units.
+namespace js.regexp
+
+/// Unit `i` of `src`, or NONE past the end.
+@inline
+fn unit_or_none(src: js.Units, i: u32) -> u32 { if i >= src.len() { NONE } else { src.at(i).to_u32() } }
+
+/// The value of a hexadecimal digit, or NONE.
+fn hex_value(c: u32) -> u32 {
+    if is_digit(c) { return c - '0' }
+    if c >= 'a' && c <= 'f' { return c - 'a' + 10 }
+    if c >= 'A' && c <= 'F' { return c - 'A' + 10 }
+    NONE
+}
+
+@inline
+fn is_octal(c: u32) -> bool { c >= '0' && c <= '7' }
+
+/// Parses an escape after the backslash at `cursor`. With `utf16`, it accepts `\u{...}`, joins an
+/// escaped surrogate pair, and refuses legacy octal. Returns the value and moves the cursor, or
+/// returns NONE and leaves it.
+fn escape_value(src: js.Units, mut cursor: u32, utf16: bool) -> u32 {
+    let j = cursor + 1
+    let c = src.at(cursor).to_u32()
+    let value: u32 = match c {
+        'b' => 8,
+        'f' => 12,
+        'n' => 10,
+        'r' => 13,
+        't' => 9,
+        'v' => 11,
+        'x' => {
+            let high = hex_value(unit_or_none(src, j))
+            let low = hex_value(unit_or_none(src, j + 1))
+            if high == NONE || low == NONE { return NONE }
+            j += 2
+            high * 16 + low
+        },
+        'u' => {
+            let v = unicode_escape(src, mut j, utf16)
+            if v == NONE { return NONE }
+            v
+        },
+        _ => {
+            if !is_octal(c) { return NONE }
+            let v = c - '0'
+            if utf16 {
+                if v != 0 || is_digit(unit_or_none(src, j)) { return NONE }
+            } else if is_octal(unit_or_none(src, j)) {
+                v = v * 8 + unit_or_none(src, j) - '0'
+                j += 1
+                if v < 32 && is_octal(unit_or_none(src, j)) {
+                    v = v * 8 + unit_or_none(src, j) - '0'
+                    j += 1
+                }
+            }
+            v
+        },
+    }
+    cursor = j
+    value
+}
+
+/// Parses the digits of `\uHHHH` or `\u{H...}` at `cursor`, after the `u`.
+fn unicode_escape(src: js.Units, mut cursor: u32, utf16: bool) -> u32 {
+    let j = cursor
+    let value: u32 = 0
+    if utf16 && unit_or_none(src, j) == '{' {
+        j += 1
+        while true {
+            let h = hex_value(unit_or_none(src, j))
+            if h == NONE { return NONE }
+            j += 1
+            value = value * 16 + h
+            if value > MAX_CP { return NONE }
+            if unit_or_none(src, j) == '}' { break }
+        }
+        j += 1
+    } else {
+        value = hex4(src, j)
+        if value == NONE { return NONE }
+        j += 4
+        if utf16 && is_high(value) && unit_or_none(src, j) == '\\' && unit_or_none(src, j + 1) == 'u' {
+            let low = hex4(src, j + 2)
+            if low != NONE && is_low(low) {
+                value = combine(value, low)
+                j += 6
+            }
+        }
+    }
+    cursor = j
+    value
+}
+
+fn hex4(src: js.Units, start: u32) -> u32 {
+    let value: u32 = 0
+    for k: u32 in 0..4 {
+        let h = hex_value(unit_or_none(src, start + k))
+        if h == NONE { return NONE }
+        value = value * 16 + h
+    }
+    value
+}
+
+/// Whether `c` may start (`first`) or continue a group name, by ID_Start and ID_Continue.
+fn is_name_char(c: u32, first: bool) -> bool {
+    if c < 0x80 {
+        let letter = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+        return letter || c == '$' || c == '_' || (!first && is_digit(c))
+    }
+    if c == 0x200C || c == 0x200D { return !first }
+    if c > MAX_CP { return false }
+    js.unicode.has(if first { "ID_Start" } else { "ID_Continue" }, c)
+}
+
+/// Parses a group name after the `<` into UTF-8. On success the cursor moves past the `>`. The
+/// name and four more bytes with a NUL fit 128 bytes.
+fn read_name(src: js.Units, mut cursor: u32) -> Option<Vec<u8>> {
+    let j = cursor
+    let name: Vec<u8> = []
+    while true {
+        let c = unit_or_none(src, j)
+        if c == '>' { break }
+        if c == NONE { return .None }
+        j += 1
+        if c == '\\' {
+            if unit_or_none(src, j) != 'u' { return .None }
+            j += 1
+            c = unicode_escape(src, mut j, true)
+            if c == NONE { return .None }
+        } else if is_high(c) && is_low(unit_or_none(src, j)) {
+            c = combine(c, unit_or_none(src, j))
+            j += 1
+        }
+        if !is_name_char(c, name.len() == 0) { return .None }
+        if name.len() + 4 + 1 > 128 { return .None }
+        js.push_code_point(mut name, c)
+    }
+    if name.len() == 0 { return .None }
+    cursor = j + 1
+    .Some(name)
+}

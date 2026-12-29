@@ -1,0 +1,190 @@
+namespace js.lz
+
+// Each row holds the length and mask of `made`, then the length and FNV-1a hash of what
+// `compressImage` and `compress` with a chain depth of 68 wrote in src/lz.zig at 6818f0cd.
+const PACKED: [(u64, u64, u64, u64, u64, u64); 7] = [
+    (0, 255, 1, 0xaf63bd4c8601b7df, 1, 0xaf63bd4c8601b7df),
+    (1, 255, 2, 0x08693107b51a1e88, 2, 0x08693107b51a1e88),
+    (15, 255, 17, 0xf8bd724a7a8dfc6e, 17, 0xf8bd724a7a8dfc6e),
+    (300, 3, 202, 0xd27a99acc154cbd1, 206, 0x735868cbb1a643ad),
+    (5000, 255, 4843, 0x5dd473684d699626, 4843, 0x0da001601c504485),
+    (70000, 63, 65121, 0xa81353adef69a5a5, 65338, 0x444bb770448b8784),
+    (200000, 7, 104841, 0xe511423b5b25693f, 111096, 0x4df7eaa5c3bcb066),
+]
+
+@overflow(wrap)
+fn made(len: u64, mask: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let s: u64 = 1
+    for i in 0..len {
+        s = s * 6364136223846793005 + 1442695040888963407
+        let x = s >> 40
+        out.push(if i > 50 && x & 7 != 0 { out[i - 1 - (x >> 3 & 31)] } else { (x >> 8 & mask).to_u8() })
+    }
+    out
+}
+
+@overflow(wrap)
+fn fnv(bytes: [u8]) -> u64 {
+    let h: u64 = 0xcbf29ce484222325
+    for i in 0..bytes.len() { h = (h ^ bytes[i].to_u64()) * 0x100000001b3 }
+    h
+}
+
+test "both compressors write the bytes of the Zig engine" {
+    for i in 0..PACKED.len() {
+        let row = PACKED[i]
+        let x = made(row.0, row.1)
+        let image = compress_image(x)
+        let snapshot = compress(x, 68)
+        assert image.len() == row.2
+        assert fnv(image) == row.3
+        assert snapshot.len() == row.4
+        assert fnv(snapshot) == row.5
+    }
+}
+
+// Bytes with the repeats, runs and short distances that matches come from.
+fn sample(mut t: std.Tape, max: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let parts = t.uint_span(0, 24)
+    for _ in 0..parts {
+        if out.len() >= max { break }
+        match t.pick(4) {
+            0 => out.push_bytes(t.bytes(24)),
+            1 => {
+                let b = t.pick(256).to_u8()
+                for _ in 0..t.uint_span(1, 300) { out.push(b) }
+            },
+            _ => {
+                if out.len() == 0 { continue }
+                let back = t.uint_span(1, out.len())
+                for _ in 0..t.uint_span(1, 80) { out.push(out[out.len() - back]) }
+            },
+        }
+    }
+    out.truncate(std.num.min(out.len(), max))
+    out
+}
+
+// The reference decoder: one byte at a time from the format's description, a token with two
+// counts, the literals, and a 16-bit distance. The last token has literals only.
+fn slow_decompress(src: [u8], len: u64) -> Option<Vec<u8>> {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while true {
+        if i >= src.len() { return .None }
+        let token = src[i].to_u64()
+        i += 1
+        let .Some(literals) = slow_count(src, mut i, token >> 4) else { return .None }
+        for _ in 0..literals {
+            if i >= src.len() || out.len() >= len { return .None }
+            out.push(src[i])
+            i += 1
+        }
+        if i == src.len() { break }
+        if i + 2 > src.len() { return .None }
+        let back = src[i].to_u64() + src[i + 1].to_u64() * 256
+        i += 2
+        let .Some(more) = slow_count(src, mut i, token & 15) else { return .None }
+        if back == 0 || back > out.len() { return .None }
+        for _ in 0..more + 4 {
+            if out.len() >= len { return .None }
+            out.push(out[out.len() - back])
+        }
+    }
+    if out.len() == len { .Some(out) } else { .None }
+}
+
+fn slow_count(src: [u8], mut i: u64, nibble: u64) -> Option<u64> {
+    let n = nibble
+    if nibble < 15 { return .Some(n) }
+    while true {
+        if i >= src.len() { return .None }
+        let b = src[i].to_u64()
+        i += 1
+        n += b
+        if b != 255 { break }
+    }
+    .Some(n)
+}
+
+// Decompresses into the middle of a buffer and requires the bytes around it to stay.
+fn guarded(src: [u8], len: u64) -> Option<Vec<u8>> {
+    let buf: Vec<u8> = Vec.filled(len + 64, 0xA5)
+    let ok = decompress(src, mut buf.slice_mut(32, 32 + len))
+    for i in 0..32 {
+        assert buf[i] == 0xA5
+        assert buf[32 + len + i] == 0xA5
+    }
+    if !ok { return .None }
+    let out: Vec<u8> = []
+    out.push_bytes(buf[32..32 + len])
+    .Some(out)
+}
+
+// A compressed stream with up to three changed bytes, a cut or an addition, and a length near the
+// real one.
+@derive(Show)
+struct Damaged { src: Vec<u8>, len: u64 }
+
+fn damage(mut t: std.Tape, move src: Vec<u8>, len: u64) -> Damaged {
+    let out = src
+    for _ in 0..t.pick(4) {
+        if out.len() > 0 { out[t.pick(out.len())] = t.pick(256).to_u8() }
+    }
+    if t.pick(4) == 0 { out.truncate(t.uint_span(0, out.len())) }
+    if t.pick(4) == 0 { out.push_bytes(t.bytes(8)) }
+    Damaged { src: out, len: if t.pick(3) == 0 { t.uint_span(0, len + 20) } else { len } }
+}
+
+test "decompress restores what each compressor wrote" {
+    verify.property(seed: 1, trials: 300) { mut t =>
+        let x = sample(mut t, 6000)
+        let packed = match t.pick(4) {
+            0 => compress_image(x),
+            1 => compress(x, 64),
+            2 => compress(x, 68),
+            _ => compress(x, 512),
+        }
+        match guarded(packed, x.len()) {
+            .Some(y) => std.bytes.eq(x, y),
+            .None => false,
+        }
+    }
+}
+
+test "decompress equals a byte by byte decoder on damaged streams" (seed: u64) {
+    verify.compare<Damaged, Option<Vec<u8>>>(
+        .{ name: "lz_decode", seed, trials: 300 },
+        { mut t: std.Tape =>
+            let x = sample(mut t, 1500)
+            damage(mut t, compress(x, 64), x.len())
+        },
+        { d: Damaged => guarded(d.src, d.len) },
+        { d: Damaged => slow_decompress(d.src, d.len) },
+    )
+}
+
+test "a decoder that forgets the low distance byte is caught" {
+    let proof = verify.check(.{ name: "lz_round_trip", seed: 1, trials: 200 }) { mut t =>
+        let x = sample(mut t, 2000)
+        let packed = compress(x, 64)
+        let bad: Vec<u8> = []
+        bad.push_bytes(packed)
+        // The planted bug: the first match of a stream reads its distance one too far.
+        let literals = if packed.len() == 0 { 15 } else { packed[0].to_u64() >> 4 }
+        if literals < 15 && 1 + literals < packed.len() { bad[1 + literals] = bad[1 + literals].wrapping_add(1) }
+        match guarded(bad, x.len()) {
+            .Some(y) => std.bytes.eq(x, y),
+            .None => false,
+        }
+    }
+    verify.breaks("distance", proof, .{}).assert_caught()
+}
+
+test "decompress takes any bytes" (seed: u64, mut t: std.Tape) {
+    let src = t.bytes(400)
+    let len = t.pick(600)
+    assert guarded(src, len) == slow_decompress(src, len)
+}

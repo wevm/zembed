@@ -1,12 +1,443 @@
-// Stub of the port of src/lzma.zig at 6818f0cd.
+// Ports src/lzma.zig at 6818f0cd: the LZMA codec of deferred image scripts.
+//
+// A deferred script decodes only when a cell first reads it, so this codec spends decode time to
+// save linked bytes, where `js.lz` decodes the realm at start. The stream is raw LZMA1 with lc=3,
+// lp=0 and pb=0, with no header and no end marker. The caller stores the decoded length. The encoder
+// parses each stretch of up to 4,096 positions by price over hash chains of the whole input
+// (`lzma_parse.blood`), so it runs at build time only.
+//
+// The decoder checks each distance and length against its output and each read against its input.
+// A malformed input sets `Decoder.bad`, and the decoder then stops before it writes another byte.
 namespace js.lzma
 
-pub fn decompress(src: [u8], mut dst: [u8]) -> bool {
-    assert false
-    false
+/// The longest input `compress` takes: positions and distances fit 32 bits with room.
+pub const MAX_INPUT: u64 = 1 << 28
+
+const STATES: u32 = 12
+const MIN_LEN: u32 = 2
+const MAX_LEN: u32 = 273
+const LEN_STATES: u32 = 4
+const END_POS_MODEL: u32 = 14
+const FULL_DISTANCES: u32 = 128
+const TOP: u32 = 1 << 24
+const PROB_INIT: u16 = 1024
+
+// The adaptive probabilities lie in one array. With pb=0 every position shares one position state.
+const LITERAL: u32 = 0
+const IS_MATCH: u32 = 6144
+const IS_REP: u32 = 6156
+const IS_REP_G0: u32 = 6168
+const IS_REP_G1: u32 = 6180
+const IS_REP_G2: u32 = 6192
+const IS_REP0_LONG: u32 = 6204
+const POS_SLOT: u32 = 6216
+const POS: u32 = 6472
+const ALIGNMENT: u32 = 6587
+const LEN: u32 = 6603
+const REP_LEN: u32 = 6877
+const PROBS: u32 = 7151
+
+// A length model: two choices, then the trees of 3, 3 and 8 bits.
+const CHOICE2: u32 = 1
+const LOW: u32 = 2
+const MID: u32 = 10
+const HIGH: u32 = 18
+
+/// The probabilities of a literal after byte `prev`.
+@inline
+priv fn literal_probs(prev: u8) -> u32 { LITERAL + 0x300 * (prev >> 5).to_u32() }
+
+@inline
+priv fn after_literal(state: u32) -> u32 {
+    if state < 4 { 0 } else if state < 10 { state - 3 } else { state - 6 }
 }
 
-pub fn compress(src: [u8]) -> Option<Vec<u8>> {
-    assert false
-    .None
+@inline
+priv fn after_match(state: u32, short: u32, long: u32) -> u32 { if state < 7 { short } else { long } }
+
+/// The range decoder over the whole compressed input.
+priv struct Decoder { src: [u8], at: u64, range: u32, code: u32, bad: bool }
+
+@inline
+priv fn normalize(mut d: Decoder) {
+    if d.range >= TOP { return }
+    d.range <<= 8
+    if d.at >= d.src.len() {
+        d.bad = true
+        return
+    }
+    d.code = (d.code << 8) | d.src[d.at].to_u32()
+    d.at += 1
+}
+
+@inline
+priv fn read_bit(mut d: Decoder, mut probs: [u16], i: u32) -> u32 {
+    let p = probs[i.to_u64()].to_u32()
+    let bound = (d.range >> 11).wrapping_mul(p)
+    if d.code < bound {
+        d.range = bound
+        probs[i.to_u64()] = (p + ((2048 - p) >> 5)).to_u16()
+        normalize(mut d)
+        return 0
+    }
+    d.range = d.range.wrapping_sub(bound)
+    d.code -= bound
+    probs[i.to_u64()] = (p - (p >> 5)).to_u16()
+    normalize(mut d)
+    1
+}
+
+priv fn read_tree(mut d: Decoder, mut probs: [u16], at: u32, bits: u32) -> u32 {
+    let m: u32 = 1
+    for _ in 0..bits {
+        let b = read_bit(mut d, mut probs, at + m)
+        m = (m << 1) | b
+    }
+    m - (1u32 << bits)
+}
+
+priv fn read_reverse(mut d: Decoder, mut probs: [u16], at: u32, bits: u32) -> u32 {
+    let m: u32 = 1
+    let symbol: u32 = 0
+    for i in 0..bits {
+        let b = read_bit(mut d, mut probs, at + m)
+        m = (m << 1) | b
+        symbol |= b << i
+    }
+    symbol
+}
+
+@overflow(wrap)
+priv fn read_direct(mut d: Decoder, bits: u32) -> u32 {
+    let result: u32 = 0
+    for _ in 0..bits {
+        d.range >>= 1
+        d.code -= d.range
+        let t = 0u32 - (d.code >> 31)
+        d.code += d.range & t
+        if d.code == d.range { d.bad = true }
+        normalize(mut d)
+        result = (result << 1) + (t + 1)
+    }
+    result
+}
+
+/// Reads a length less `MIN_LEN` with the length model at `at`.
+priv fn read_length(mut d: Decoder, mut probs: [u16], at: u32) -> u32 {
+    if read_bit(mut d, mut probs, at) == 0 { return read_tree(mut d, mut probs, at + LOW, 3) }
+    if read_bit(mut d, mut probs, at + CHOICE2) == 0 {
+        let mid = read_tree(mut d, mut probs, at + MID, 3)
+        return 8 + mid
+    }
+    let high = read_tree(mut d, mut probs, at + HIGH, 8)
+    16 + high
+}
+
+/// Reads a distance less 1 for a length less `MIN_LEN`.
+priv fn read_distance(mut d: Decoder, mut probs: [u16], len: u32) -> u32 {
+    let slot = read_tree(mut d, mut probs, POS_SLOT + 64 * std.num.min(len, LEN_STATES - 1), 6)
+    if slot < 4 { return slot }
+    let bits = (slot >> 1) - 1
+    let base = (2 | (slot & 1)) << bits
+    if slot < END_POS_MODEL {
+        let low = read_reverse(mut d, mut probs, POS + base - slot, bits)
+        return base + low
+    }
+    let high = read_direct(mut d, bits - 4)
+    let low = read_reverse(mut d, mut probs, ALIGNMENT, 4)
+    base.wrapping_add(high << 4).wrapping_add(low)
+}
+
+/// Reads a byte. `matched` is the byte at the last distance plus 0x100 after a match, or 0.
+priv fn read_literal(mut d: Decoder, mut probs: [u16], at: u32, matched: u32) -> u8 {
+    let symbol: u32 = 1
+    if matched != 0 {
+        let match_byte = matched
+        while symbol < 0x100 {
+            let match_bit = (match_byte >> 7) & 1
+            match_byte <<= 1
+            let b = read_bit(mut d, mut probs, at + ((1 + match_bit) << 8) + symbol)
+            symbol = (symbol << 1) | b
+            if match_bit != b { break }
+        }
+    }
+    while symbol < 0x100 {
+        let b = read_bit(mut d, mut probs, at + symbol)
+        symbol = (symbol << 1) | b
+    }
+    symbol.to_u8()
+}
+
+/// Decodes `src` into exactly `dst`. Returns false on input that is malformed or short, and `dst`
+/// then holds undefined bytes.
+pub fn decompress(src: [u8], mut dst: [u8]) -> bool {
+    if dst.len() > MAX_INPUT { return false }
+    if src.len() < 5 || src.len() > MAX_INPUT { return false }
+    if src[0] != 0 { return false }
+    let code = std.bytes.load_u32_be(src, 1)
+    if code == std.u32.MAX { return false }
+    let d = Decoder { src, at: 5, range: std.u32.MAX, code, bad: false }
+    let probs: [u16; 7151] = [PROB_INIT; 7151]
+    let state: u32 = 0
+    let reps: [u32; 4] = [0; 4]
+    let pos: u32 = 0
+    let end = dst.len().to_u32()
+    while pos < end {
+        if read_bit(mut d, mut probs, IS_MATCH + state) == 0 {
+            let prev = if pos == 0 { 0 } else { dst[(pos - 1).to_u64()] }
+            let matched: u32 = if state >= 7 { 0x100 | dst[(pos - reps[0] - 1).to_u64()].to_u32() } else { 0 }
+            let byte = read_literal(mut d, mut probs, literal_probs(prev), matched)
+            if d.bad { return false }
+            dst[pos.to_u64()] = byte
+            pos += 1
+            state = after_literal(state)
+            continue
+        }
+        let len: u32 = 1
+        if read_bit(mut d, mut probs, IS_REP + state) == 0 {
+            len = read_length(mut d, mut probs, LEN)
+            let dist = read_distance(mut d, mut probs, len)
+            reps = [dist, reps[0], reps[1], reps[2]]
+            len += MIN_LEN
+            state = after_match(state, 7, 10)
+        } else {
+            if pos == 0 { return false }
+            if read_bit(mut d, mut probs, IS_REP_G0 + state) == 0 {
+                if read_bit(mut d, mut probs, IS_REP0_LONG + state) == 1 { len = 0 }
+            } else {
+                let index: u32 = 1
+                if read_bit(mut d, mut probs, IS_REP_G1 + state) == 1 {
+                    let far = read_bit(mut d, mut probs, IS_REP_G2 + state)
+                    index = 2 + far
+                }
+                reps = front_rep(reps, index)
+                len = 0
+            }
+            if len == 0 {
+                let more = read_length(mut d, mut probs, REP_LEN)
+                len = MIN_LEN + more
+                state = after_match(state, 8, 11)
+            } else {
+                state = after_match(state, 9, 11)
+            }
+        }
+        // A distance at or past the output's start covers both a corrupt one and the end marker.
+        if d.bad || reps[0] >= pos || len > end - pos { return false }
+        copy_back(mut dst, pos.to_u64(), reps[0].to_u64() + 1, len.to_u64())
+        pos += len
+    }
+    // Zig refuses an input that ends inside the last symbol, which the loop above also does.
+    !d.bad
+}
+
+/// Copies `len` bytes from `dist` back to `at`, where the match may repeat what it writes.
+@inline
+priv fn copy_back(mut dst: [u8], at: u64, dist: u64, len: u64) {
+    if dist >= len {
+        std.slice.copy_within(mut dst, at, at - dist, len)
+        return
+    }
+    for i in at..at + len { dst[i] = dst[i - dist] }
+}
+
+/// `reps` with entry `index` moved to the front.
+priv fn front_rep(reps: [u32; 4], index: u32) -> [u32; 4] {
+    match index {
+        0 => reps,
+        1 => [reps[1], reps[0], reps[2], reps[3]],
+        2 => [reps[2], reps[0], reps[1], reps[3]],
+        _ => [reps[3], reps[0], reps[1], reps[2]],
+    }
+}
+
+/// The range encoder, whose carry propagates through a run of 0xff bytes, and the parse state it
+/// mirrors from the decoder.
+priv struct Encoder {
+    out: Vec<u8>
+    low: u64
+    range: u32
+    cache: u8
+    cache_size: u64
+    probs: Vec<u16>
+    state: u32
+    reps: [u32; 4]
+}
+
+priv fn encoder() -> Encoder {
+    Encoder {
+        out: [],
+        low: 0,
+        range: std.u32.MAX,
+        cache: 0,
+        cache_size: 1,
+        probs: Vec.filled(PROBS.to_u64(), PROB_INIT),
+        state: 0,
+        reps: [0; 4],
+    }
+}
+
+priv fn shift_low(mut e: Encoder) {
+    if e.low.to_u32() < 0xff00_0000 || e.low >> 32 != 0 {
+        let carry = (e.low >> 32).to_u8()
+        let byte = e.cache
+        while e.cache_size > 0 {
+            e.out.push(byte.wrapping_add(carry))
+            byte = 0xff
+            e.cache_size -= 1
+        }
+        e.cache = (e.low >> 24).to_u8()
+    }
+    e.cache_size += 1
+    e.low = (e.low & 0x00ff_ffff) << 8
+}
+
+@inline
+priv fn write_bit(mut e: Encoder, i: u32, value: u32) {
+    let p = e.probs[i.to_u64()].to_u32()
+    let bound = (e.range >> 11) * p
+    if value == 0 {
+        e.range = bound
+        e.probs[i.to_u64()] = (p + ((2048 - p) >> 5)).to_u16()
+    } else {
+        e.low += bound.to_u64()
+        e.range -= bound
+        e.probs[i.to_u64()] = (p - (p >> 5)).to_u16()
+    }
+    while e.range < TOP {
+        e.range <<= 8
+        shift_low(mut e)
+    }
+}
+
+priv fn write_tree(mut e: Encoder, at: u32, bits: u32, symbol: u32) {
+    let m: u32 = 1
+    let i = bits
+    while i > 0 {
+        i -= 1
+        let b = (symbol >> i) & 1
+        write_bit(mut e, at + m, b)
+        m = (m << 1) | b
+    }
+}
+
+priv fn write_reverse(mut e: Encoder, at: u32, bits: u32, symbol: u32) {
+    let m: u32 = 1
+    for i in 0..bits {
+        let b = (symbol >> i) & 1
+        write_bit(mut e, at + m, b)
+        m = (m << 1) | b
+    }
+}
+
+priv fn write_direct(mut e: Encoder, value: u32, bits: u32) {
+    let i = bits
+    while i > 0 {
+        i -= 1
+        e.range >>= 1
+        if (value >> i) & 1 == 1 { e.low += e.range.to_u64() }
+        while e.range < TOP {
+            e.range <<= 8
+            shift_low(mut e)
+        }
+    }
+}
+
+priv fn write_length(mut e: Encoder, at: u32, len: u32) {
+    assert len >= MIN_LEN
+    assert len <= MAX_LEN
+    let n = len - MIN_LEN
+    if n < 8 {
+        write_bit(mut e, at, 0)
+        write_tree(mut e, at + LOW, 3, n)
+        return
+    }
+    write_bit(mut e, at, 1)
+    if n < 16 {
+        write_bit(mut e, at + CHOICE2, 0)
+        write_tree(mut e, at + MID, 3, n - 8)
+        return
+    }
+    write_bit(mut e, at + CHOICE2, 1)
+    write_tree(mut e, at + HIGH, 8, n - 16)
+}
+
+/// The slot of a distance less 1: its top two bits and its bit length.
+priv fn dist_slot(dist: u32) -> u32 {
+    if dist < 4 { return dist }
+    let top_bit = 31 - dist.leading_zeros()
+    (top_bit << 1) | ((dist >> (top_bit - 1)) & 1)
+}
+
+priv fn write_distance(mut e: Encoder, len: u32, dist: u32) {
+    let slot = dist_slot(dist)
+    write_tree(mut e, POS_SLOT + 64 * std.num.min(len - MIN_LEN, LEN_STATES - 1), 6, slot)
+    if slot < 4 { return }
+    let bits = (slot >> 1) - 1
+    let base = (2 | (slot & 1)) << bits
+    let rest = dist - base
+    if slot < END_POS_MODEL {
+        write_reverse(mut e, POS + base - slot, bits, rest)
+        return
+    }
+    write_direct(mut e, rest >> 4, bits - 4)
+    write_reverse(mut e, ALIGNMENT, 4, rest & 15)
+}
+
+priv fn write_literal(mut e: Encoder, src: [u8], pos: u32) {
+    write_bit(mut e, IS_MATCH + e.state, 0)
+    let at = literal_probs(if pos == 0 { 0 } else { src[(pos - 1).to_u64()] })
+    let same = e.state >= 7
+    let match_byte: u32 = if same { src[(pos - e.reps[0] - 1).to_u64()].to_u32() } else { 0 }
+    let byte = src[pos.to_u64()].to_u32()
+    let m: u32 = 1
+    let i: u32 = 8
+    while i > 0 {
+        i -= 1
+        let b = (byte >> i) & 1
+        if same {
+            let match_bit = (match_byte >> i) & 1
+            write_bit(mut e, at + ((1 + match_bit) << 8) + m, b)
+            same = match_bit == b
+        } else {
+            write_bit(mut e, at + m, b)
+        }
+        m = (m << 1) | b
+    }
+    e.state = after_literal(e.state)
+}
+
+priv fn write_match(mut e: Encoder, len: u32, dist: u32) {
+    write_bit(mut e, IS_MATCH + e.state, 1)
+    write_bit(mut e, IS_REP + e.state, 0)
+    write_length(mut e, LEN, len)
+    write_distance(mut e, len, dist)
+    e.reps = [dist, e.reps[0], e.reps[1], e.reps[2]]
+    e.state = after_match(e.state, 7, 10)
+}
+
+/// Writes a match of `len` bytes at rep `index`. A length of 1 is a short rep of rep 0.
+priv fn write_rep(mut e: Encoder, index: u32, len: u32) {
+    assert len >= MIN_LEN || index == 0
+    let state = e.state
+    write_bit(mut e, IS_MATCH + state, 1)
+    write_bit(mut e, IS_REP + state, 1)
+    if index == 0 {
+        write_bit(mut e, IS_REP_G0 + state, 0)
+        write_bit(mut e, IS_REP0_LONG + state, if len > 1 { 1 } else { 0 })
+        if len == 1 {
+            e.state = after_match(state, 9, 11)
+            return
+        }
+    } else {
+        write_bit(mut e, IS_REP_G0 + state, 1)
+        if index == 1 {
+            write_bit(mut e, IS_REP_G1 + state, 0)
+        } else {
+            write_bit(mut e, IS_REP_G1 + state, 1)
+            write_bit(mut e, IS_REP_G2 + state, index - 2)
+        }
+        e.reps = front_rep(e.reps, index)
+    }
+    write_length(mut e, REP_LEN, len)
+    e.state = after_match(state, 8, 11)
 }

@@ -1,0 +1,428 @@
+// Character classes, their escapes, and the class sets of the `v` flag.
+namespace js.regexp
+
+/// A class being parsed with the `v` flag: its set so far, whether it is negated, its operation,
+/// and whether it has no operand yet.
+struct SetFrame { set: ClassSet, invert: bool, op: u8, first: bool }
+
+fn Parser.emit_atom(mut p: Parser, a: Atom) fails { Syntax } {
+    if a.set == 0 {
+        p.emit_char(a.c)?
+        return
+    }
+    let list: Vec<js.unicode.Range> = []
+    p.add_atom(mut list, a)
+    p.emit_class(mut list, false)?
+}
+
+fn Parser.add_atom(p: Parser, mut list: Vec<js.unicode.Range>, a: Atom) {
+    if a.set == 0 {
+        push_range(mut list, a.c, a.c)
+    } else if a.set == 'p' {
+        push_ranges(mut list, p.prop)
+    } else {
+        push_builtin(mut list, a.set, p.unicode && p.has_mode(MODE_ICASE))
+    }
+}
+
+fn Parser.emit_class(mut p: Parser, mut list: Vec<js.unicode.Range>, inverted: bool) fails { Syntax } {
+    if p.has_mode(MODE_ICASE) { canonicalize_ranges(mut list, p.unicode) }
+    normalize(mut list)
+    if inverted { invert_ranges(mut list) }
+    p.write_class(list)?
+}
+
+/// Emits a class of sorted, merged ranges as they are.
+fn Parser.write_class(mut p: Parser, ranges: [js.unicode.Range]) fails { Syntax } {
+    let n = ranges.len()
+    if n > MAX_RANGES { fail bad("too many ranges") }
+    p.room_for(4 + 8 * n)?
+    let head: [u8; 8] = [OP_CLASS, p.mode & (MODE_BACKWARD | MODE_ICASE), 0, 0, 0, 0, 0, 0]
+    put_u16(mut head, 2, n.to_u32())
+    p.code.push_bytes(head[0..4])
+    for i in 0..n {
+        put_u32(mut head, 0, ranges[i].low)
+        put_u32(mut head, 4, ranges[i].high)
+        p.code.push_bytes(head)
+    }
+}
+
+fn Parser.char_class(mut p: Parser) fails { Syntax } {
+    p.i += 1
+    let inverted = p.peek(0) == '^'
+    if inverted { p.i += 1 }
+    let list: Vec<js.unicode.Range> = []
+    while true {
+        if p.i >= p.src.len() { fail bad("unexpected end") }
+        if p.peek(0) == ']' { break }
+        p.class_item(mut list)?
+    }
+    p.i += 1
+    p.emit_class(mut list, inverted)?
+}
+
+fn Parser.class_item(mut p: Parser, mut list: Vec<js.unicode.Range>) fails { Syntax } {
+    let first = p.class_atom(true)?
+    if p.peek(0) != '-' || p.peek(1) == ']' {
+        p.add_atom(mut list, first)
+        return
+    }
+    if first.set != 0 {
+        if p.unicode { fail bad("invalid class range") }
+        p.add_atom(mut list, first)
+        return
+    }
+    let dash_at = p.i
+    p.i += 1
+    let last = p.class_atom(true)?
+    if last.set != 0 {
+        if p.unicode { fail bad("invalid class range") }
+        p.i = dash_at
+        p.add_atom(mut list, first)
+        return
+    }
+    if last.c < first.c { fail bad("invalid class range") }
+    push_range(mut list, first.c, last.c)
+}
+
+/// Parses nested classes and set operations under `v` on an explicit stack, then emits the class
+/// and returns its shape.
+fn Parser.class_set(mut p: Parser) -> Shape fails { Syntax } {
+    let outer: Vec<SetFrame> = []
+    let f = p.open_set(0)?
+    while true {
+        if p.i >= p.src.len() { fail bad("unexpected end") }
+        if p.peek(0) == ']' {
+            p.i += 1
+            let done = p.close_set(f)?
+            if outer.len() == 0 { return p.emit_set(done)? }
+            f = outer.pop() catch { _ => fail bad("unexpected end") }
+            p.add_operand(mut f, done)
+            continue
+        }
+        if f.op != OP_UNION { p.set_operator(f.op)? }
+        if p.peek(0) == '[' {
+            let inner = p.open_set(outer.len() + 1)?
+            outer.push(std.mem.replace(mut f, inner))
+            continue
+        }
+        if f.op == OP_UNION {
+            let x = p.union_element(mut f)?
+            p.add_operand(mut f, x)
+        } else {
+            let a = p.class_atom(true)?
+            let x = p.atom_set(a)
+            p.add_operand(mut f, x)
+        }
+    }
+    .Simple
+}
+
+/// Adds an operand to a class by its operation. After the first operand, a `&&` or `--` makes the
+/// class an intersection or a subtraction.
+fn Parser.add_operand(p: Parser, mut f: SetFrame, move x: ClassSet) {
+    combine_sets(mut f.set, x, f.op)
+    if !f.first { return }
+    f.first = false
+    if p.peek(0) == '&' && p.peek(1) == '&' && p.peek(2) != '&' {
+        f.op = OP_AND
+    } else if p.peek(0) == '-' && p.peek(1) == '-' {
+        f.op = OP_MINUS
+    }
+}
+
+/// Starts a class inside `depth` others.
+fn Parser.open_set(mut p: Parser, depth: u64) -> SetFrame fails { Syntax } {
+    if depth == MAX_DEPTH.to_u64() { fail bad("stack overflow") }
+    p.i += 1
+    let invert = p.peek(0) == '^'
+    if invert { p.i += 1 }
+    SetFrame { set: ClassSet.new(), invert, op: OP_UNION, first: true }
+}
+
+/// Ends a class: negates it when it starts with `^`, which a class that may hold strings refuses.
+fn Parser.close_set(p: Parser, move f: SetFrame) -> ClassSet fails { Syntax } {
+    let set = f.set
+    if f.invert {
+        // The diagnostic buffer keeps 63 bytes, which cuts the stray "debugger eval code" at the
+        // end of its format.
+        if set.may_strings { fail bad("negated character class with strings in regular expression debu") }
+        invert_ranges(mut set.ranges)
+    }
+    set
+}
+
+/// Consumes the `&&` or `--` before the next operand of an intersection or subtraction.
+fn Parser.set_operator(mut p: Parser, op: u8) fails { Syntax } {
+    let ok = if op == OP_AND {
+        p.peek(0) == '&' && p.peek(1) == '&' && p.peek(2) != '&'
+    } else {
+        p.peek(0) == '-' && p.peek(1) == '-'
+    }
+    if !ok { fail bad("invalid operation in regular expression") }
+    p.i += 2
+}
+
+/// Parses a character, a class escape, a property, a `\q{...}`, or a range in a union.
+fn Parser.union_element(mut p: Parser, mut f: SetFrame) -> ClassSet fails { Syntax } {
+    let first = p.class_atom(true)?
+    let dash = p.peek(0) == '-' && p.peek(1) != ']'
+    // A first operand followed by `--` starts a subtraction.
+    if !dash || (p.peek(1) == '-' && f.first) { return p.atom_set(first) }
+    if first.set != 0 { fail bad("invalid class range") }
+    p.i += 1
+    let last = p.class_atom(true)?
+    if last.set != 0 || last.c < first.c { fail bad("invalid class range") }
+    f.first = false
+    let set = ClassSet.new()
+    push_range(mut set.ranges, first.c, last.c)
+    if p.has_mode(MODE_ICASE) { fold_ranges(mut set.ranges) }
+    set
+}
+
+/// The set of one atom, folded with the `i` flag, as the spec's MaybeSimpleCaseFolding.
+fn Parser.atom_set(p: Parser, a: Atom) -> ClassSet {
+    let icase = p.has_mode(MODE_ICASE)
+    let set = ClassSet.new()
+    if a.set == 0 {
+        let c = if icase { canonicalize(a.c, true) } else { a.c }
+        push_range(mut set.ranges, c, c)
+        return set
+    }
+    if a.set == 'p' || a.set == 'q' {
+        push_ranges(mut set.ranges, p.prop)
+        p.take_strings(mut set, icase)
+        set.may_strings = if a.set == 'p' { p.prop_strings.len() > 0 } else { set.strings.len() > 0 }
+    } else {
+        push_builtin(mut set.ranges, a.set, icase)
+    }
+    if icase { fold_ranges(mut set.ranges) }
+    normalize(mut set.ranges)
+    // `\P{...}` folds before it inverts with the `v` flag, so the complement holds whole case
+    // partitions.
+    if a.set == 'p' && p.prop_negated { invert_ranges(mut set.ranges) }
+    set
+}
+
+/// Copies the strings of the last property or `\q{...}` into `set`: those of one code point to
+/// its ranges, the others to its strings, each folded with `icase`.
+fn Parser.take_strings(p: Parser, mut set: ClassSet, icase: bool) {
+    let at: u64 = 0
+    while at < p.prop_strings.len() {
+        let count = p.prop_strings[at].to_u64()
+        at += 1
+        if count == 1 {
+            push_range(mut set.ranges, p.prop_strings[at], p.prop_strings[at])
+        } else {
+            let s: Vec<u32> = []
+            for k in at..at + count {
+                s.push(if icase { canonicalize(p.prop_strings[k], true) } else { p.prop_strings[k] })
+            }
+            set.strings.push(s)
+        }
+        at += count
+    }
+    sort_strings(mut set.strings)
+}
+
+/// Emits a class of the `v` flag: its strings longest first, then its code points, then the
+/// empty string. Returns its shape.
+fn Parser.emit_set(mut p: Parser, move set: ClassSet) -> Shape fails { Syntax } {
+    if set.strings.len() == 0 {
+        p.write_class(set.ranges)?
+        return .Simple
+    }
+    let has_empty = set.strings[0].len() == 0
+    let first: u64 = if has_empty { 1 } else { 0 }
+    let gotos: Vec<u32> = []
+    let i = set.strings.len()
+    while i > first {
+        i -= 1
+        if i == first && set.ranges.len() == 0 && !has_empty {
+            p.emit_string(set.strings[i])?
+            break
+        }
+        let split = p.emit_jump(OP_SPLIT_NEXT)?
+        p.emit_string(set.strings[i])?
+        let skip = p.emit_jump(OP_GOTO)?
+        gotos.push(skip)
+        p.land(split)
+    }
+    if set.ranges.len() > 0 {
+        if has_empty {
+            let split = p.emit_jump(OP_SPLIT_NEXT)?
+            p.write_class(set.ranges)?
+            p.land(split)
+        } else {
+            p.write_class(set.ranges)?
+        }
+    }
+    for k in 0..gotos.len() { p.land(gotos[k]) }
+    .Complex
+}
+
+/// Emits the characters of a string, last first when matching backward.
+fn Parser.emit_string(mut p: Parser, string: [u32]) fails { Syntax } {
+    let n = string.len()
+    for k in 0..n { p.emit_char(string[if p.has_mode(MODE_BACKWARD) { n - 1 - k } else { k }])? }
+}
+
+/// Parses one character or builtin class, in a class or as a term.
+fn Parser.class_atom(mut p: Parser, in_class: bool) -> Atom fails { Syntax } {
+    if p.i >= p.src.len() { fail bad("unexpected end") }
+    if p.peek(0) == '\\' { return p.escape_atom(in_class)? }
+    p.class_char(in_class)?
+}
+
+/// Reads one unescaped pattern character, refusing the ones the `v` flag reserves in a class.
+fn Parser.class_char(mut p: Parser, in_class: bool) -> Atom fails { Syntax } {
+    let c = p.peek(0)
+    if in_class && p.flags.has(UNICODE_SETS) && c < 0x80 {
+        if p.peek(1) == c && std.bytes.find_byte_opt("&!#$%*+,.:;<=>?@^`~", c.to_u8()) is .Some(_) { fail bad("invalid class set operation in regular expression") }
+        if std.bytes.find_byte_opt("()[]{}/-|", c.to_u8()) is .Some(_) {
+            fail bad("invalid character in class in regular expression")
+        }
+    }
+    Atom { c: p.read_cp() }
+}
+
+fn Parser.escape_atom(mut p: Parser, in_class: bool) -> Atom fails { Syntax } {
+    p.i += 1
+    if p.i >= p.src.len() { fail bad("unexpected end") }
+    let c = p.peek(0)
+    match c {
+        'd' | 'D' | 's' | 'S' | 'w' | 'W' => {
+            p.i += 1
+            return Atom { set: c.to_u8() }
+        },
+        'p' | 'P' => {
+            if p.unicode {
+                p.i += 1
+                return p.property(c == 'P')?
+            }
+        },
+        'q' => {
+            if p.flags.has(UNICODE_SETS) && in_class {
+                p.i += 1
+                return p.class_string()?
+            }
+        },
+        _ => {},
+    }
+    p.plain_escape(in_class)?
+}
+
+fn invalid_escape() -> Syntax { bad("invalid escape sequence in regular expression") }
+
+/// Reads an escape that stands for one character, from the character after the backslash. A class
+/// escape or a property here is an invalid escape with the `u` flag.
+fn Parser.plain_escape(mut p: Parser, in_class: bool) -> Atom fails { Syntax } {
+    let c = p.peek(0)
+    p.i += 1
+    match c {
+        'c' => return p.control_escape(in_class)?,
+        '-' => {
+            if !in_class && p.unicode { fail invalid_escape() }
+        },
+        '&' | '!' | '#' | '%' | ',' | ':' | ';' | '<' | '=' | '>' | '@' | '`' | '~' => {
+            if p.unicode && !(in_class && p.flags.has(UNICODE_SETS)) { fail invalid_escape() }
+        },
+        '^' | '$' | '\\' | '.' | '*' | '+' | '?' | '(' | ')' | '[' | ']' | '{' | '}' | '|' | '/' => {},
+        _ => return p.other_escape()?,
+    }
+    Atom { c: c }
+}
+
+fn Parser.other_escape(mut p: Parser) -> Atom fails { Syntax } {
+    p.i -= 1
+    let cursor = p.i
+    let value = escape_value(p.src, mut cursor, p.unicode)
+    if value != NONE {
+        p.i = cursor
+        return Atom { c: value }
+    }
+    if p.unicode { fail invalid_escape() }
+    Atom { c: p.read_cp() }
+}
+
+fn Parser.control_escape(mut p: Parser, in_class: bool) -> Atom fails { Syntax } {
+    let n = p.peek(0)
+    let letter = (n >= 'a' && n <= 'z') || (n >= 'A' && n <= 'Z')
+    if letter || (in_class && !p.unicode && (is_digit(n) || n == '_')) {
+        p.i += 1
+        return Atom { c: n & 0x1F }
+    }
+    if p.unicode { fail invalid_escape() }
+    p.i -= 1
+    Atom { c: '\\' }
+}
+
+/// Parses the braces of `\p{...}` or `\P{...}` into `prop`.
+fn Parser.property(mut p: Parser, negated: bool) -> Atom fails { Syntax } {
+    if p.peek(0) != '{' { fail bad("expecting '{' after \\p") }
+    p.i += 1
+    let .Some(name) = p.property_word() else { fail bad("unknown unicode property name") }
+    let value: Vec<u8> = []
+    if p.peek(0) == '=' {
+        p.i += 1
+        let .Some(word) = p.property_word() else { fail bad("unknown unicode property value") }
+        value = word
+    }
+    if p.peek(0) != '}' { fail bad("expecting '}'") }
+    p.i += 1
+    p.prop.clear()
+    p.prop_strings.clear()
+    let sets = p.flags.has(UNICODE_SETS)
+    match try js.unicode.lookup(mut p.prop, mut p.prop_strings, sets && !negated, name, value) {
+        .Ok(_) => {},
+        .Err(e) => fail bad(e.message()),
+    }
+    normalize(mut p.prop)
+    p.prop_negated = negated && sets
+    if negated && !sets { invert_ranges(mut p.prop) }
+    Atom { set: 'p' }
+}
+
+/// Reads letters, digits, and `_`, or none when 64 or more bytes would hold them.
+fn Parser.property_word(mut p: Parser) -> Option<Vec<u8>> {
+    let word: Vec<u8> = []
+    while true {
+        let c = p.peek(0)
+        let lower = c | 0x20
+        if !((lower >= 'a' && lower <= 'z') || is_digit(c) || c == '_') { return .Some(word) }
+        if word.len() == 63 { return .None }
+        word.push(c.to_u8())
+        p.i += 1
+    }
+    .None
+}
+
+/// Parses the braces of `\q{...}` into `prop_strings`, one string per alternative.
+fn Parser.class_string(mut p: Parser) -> Atom fails { Syntax } {
+    if p.peek(0) != '{' { fail bad("expecting '{' after \\q") }
+    p.i += 1
+    p.prop.clear()
+    p.prop_strings.clear()
+    p.prop_negated = false
+    while true {
+        let at = p.prop_strings.len()
+        p.prop_strings.push(0)
+        while p.peek(0) != '}' && p.peek(0) != '|' {
+            if p.i >= p.src.len() { fail bad("unexpected end") }
+            let a = Atom {}
+            if p.peek(0) != '\\' {
+                a = p.class_char(true)?
+            } else {
+                p.i += 1
+                if p.i >= p.src.len() { fail bad("unexpected end") }
+                a = p.plain_escape(true)?
+            }
+            p.prop_strings.push(a.c)
+            p.prop_strings[at] = p.prop_strings[at] + 1
+        }
+        let end = p.peek(0)
+        p.i += 1
+        if end == '}' { break }
+    }
+    Atom { set: 'q' }
+}

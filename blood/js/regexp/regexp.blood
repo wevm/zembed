@@ -1,42 +1,204 @@
-// Stub of the port of src/regexp.zig at 6818f0cd.
+// ECMAScript regular expressions: a compiler from a pattern of UTF-16 code units to a flat
+// program (parser.blood, class_set.blood, program.blood), and a backtracking matcher that runs the
+// program on a Latin-1 or UTF-16 subject (matcher.blood). Port of src/regexp.zig at 6818f0cd.
+//
+// The parser implements ECMAScript 2024 section 22.2 and the Annex B extensions. It uses an
+// explicit group stack. The matcher records changes on an undo trail.
+//
+// A program is plain bytes with no pointers, so a caller may copy it anywhere and run it later.
+// It is a 16-byte header (flags, group count, register count, code length, names length, and a
+// format tag), then the code, then one NUL-terminated UTF-8 name per group when any group has a
+// name. Every multi-byte field is little-endian and unaligned. Jumps are relative to the end of
+// their instruction, so the compiler moves blocks of code without patching them.
+//
+// Limits, each a SyntaxError: 255 nested groups ("stack overflow"), 254 capture groups ("too many
+// captures"), 65534 ranges in one class ("too many ranges"), group names of about 124 UTF-8 bytes
+// (a 128-byte name buffer), and repetition counts clamped to 2^31 - 1. The matcher keeps loop
+// registers and backtrack frames in the caller's `scratch`, returns `OutOfScratch` when that
+// reaches its limit, and returns `OutOfSteps` when the caller's fuel ends. Each backtrack frame
+// takes 16 bytes.
+//
+// Property escapes `\p{...}` and `\P{...}` read the Unicode 17.0.0 tables of `js.unicode`. With
+// the `v` flag, a class takes nested classes, intersection `&&`, subtraction `--`, `\q{...}`, and
+// properties of strings, on an explicit stack. Strings match longest first, as alternatives before
+// the code points. With `iv`, each operand is folded to canonical forms before the set operations,
+// and `\P` inverts after it folds. A negated class rejects any operand that may hold strings
+// (MayContainStrings). In a lookbehind, a `\q{...}` string matches backward, so `/(?<=[\q{ab}])c/v`
+// finds `abc`.
+//
+// With `iu`, `\W` excludes U+017F and U+212A as the spec requires, and a forward `\k<name>` counts
+// every group before the name. A start inside a surrogate pair moves back to the pair with the `u`
+// flag, the scan steps over pairs, and `a{2,1` without `u` fails with "invalid repetition count".
 namespace js.regexp
 
-@derive(Copy)
+/// The flags of a regular expression, one bit each in the order of `parse_flags`.
+@derive(Copy, Eq)
 pub struct Flags { bits: u8 }
 
+pub const GLOBAL: u8 = 1
+pub const IGNORE_CASE: u8 = 2
+pub const MULTILINE: u8 = 4
+pub const DOT_ALL: u8 = 8
+pub const UNICODE: u8 = 16
+pub const STICKY: u8 = 32
+pub const HAS_INDICES: u8 = 64
+pub const UNICODE_SETS: u8 = 128
+
+/// Whether one of the flags in `mask` is set.
+@inline
+pub fn Flags.has(f: Flags, mask: u8) -> bool { f.bits & mask != 0 }
+
+/// The outcome of `exec`.
+@derive(Copy, Eq, Show)
 pub enum Exec { Match, NoMatch, OutOfScratch, OutOfSteps }
 
-/// Compiled leads and scratch that repeated matches of one program share.
-pub struct Cache { program: u32, epoch: u32 }
+/// The repetition bounds of a program that is one greedy repetition of a character test, as
+/// `/\d+/`, whose match from a start is the run of bytes of `First.set` there, capped at `max`.
+@derive(Copy, Eq)
+pub struct Span { min: u32, max: u32 }
 
+/// What a match must start with: a byte of `set`, bit `b & 63` of word `b >> 6`, and when
+/// `word_start` holds, no word byte before it. The program then opens with `\b` and every byte of
+/// `set` is a word byte, so the assertion holds only where the byte before is not one.
+@derive(Copy)
+pub struct First { set: [u64; 4], word_start: bool, span: Option<Span> }
+
+/// What repeated matches share. `lead` belongs to the program in heap cell `program` while
+/// `epoch` equals `Vm.collections`, and `js.strings` computes it again otherwise. `scratch` keeps
+/// its storage from one `exec` to the next, and its bytes mean nothing between them.
+pub struct Cache { program: u32, epoch: u32, lead: Option<First>, scratch: Vec<u8> }
+
+/// An empty cache. Offset 0 names no program.
+pub fn Cache.new() -> Cache { Cache { program: 0, epoch: 0, lead: .None, scratch: [] } }
+
+/// The flags a flags string such as "gi" names, or none for an unknown or repeated flag, and for
+/// `u` together with `v`, which the spec rejects too.
 pub fn parse_flags(text: [u8]) -> Option<js.regexp.Flags> {
-    assert false
-    .None
+    let bits: u8 = 0
+    for i in 0..text.len() {
+        let bit: u8 = match text[i] {
+            'g' => GLOBAL,
+            'i' => IGNORE_CASE,
+            'm' => MULTILINE,
+            's' => DOT_ALL,
+            'u' => UNICODE,
+            'y' => STICKY,
+            'd' => HAS_INDICES,
+            'v' => UNICODE_SETS,
+            _ => return .None,
+        }
+        if bits & bit != 0 { return .None }
+        bits |= bit
+    }
+    let both = UNICODE | UNICODE_SETS
+    if bits & both == both { return .None }
+    .Some(js.regexp.Flags { bits: bits })
 }
 
-pub fn compile(pattern: js.Units, flags: js.regexp.Flags) -> Result<Vec<u8>, str> {
-    assert false
-    .Err("")
+const HEADER_LEN: u32 = 16
+const FORMAT_TAG: u32 = 0x3165_7a72
+
+@derive(Copy)
+struct Header { flags: Flags, groups: u32, regs: u32, code_len: u32, names_len: u32 }
+
+fn header_of(program: [u8]) -> Header {
+    assert program.len() >= 16
+    assert std.bytes.load_u32_le(program, 12) == FORMAT_TAG
+    let h = Header {
+        flags: Flags { bits: program[0] },
+        groups: program[1].to_u32(),
+        regs: std.bytes.load_u16_le(program, 2).to_u32(),
+        code_len: std.bytes.load_u32_le(program, 4),
+        names_len: std.bytes.load_u32_le(program, 8),
+    }
+    assert h.groups >= 1
+    assert h.code_len >= 1
+    assert HEADER_LEN.to_u64() + h.code_len.to_u64() + h.names_len.to_u64() == program.len()
+    h
 }
 
-pub fn group_count(program: [u8]) -> u32 {
-    assert false
-    0
-}
+/// The code of `program`.
+@inline
+fn code_of(program: [u8], h: Header) -> [u8] { program[16..16 + h.code_len.to_u64()] }
 
+/// The number of capture groups of a program, not counting group 0.
+pub fn group_count(program: [u8]) -> u32 { header_of(program).groups - 1 }
+
+/// The UTF-8 name of a named group, or none for an unnamed or unknown group.
 pub fn group_name(program: [u8], group: u32) -> Option<Vec<u8>> {
-    assert false
-    .None
+    let h = header_of(program)
+    if h.names_len == 0 || group == 0 || group >= h.groups { return .None }
+    let at = HEADER_LEN.to_u64() + h.code_len.to_u64()
+    for _ in 1..group {
+        while program[at] != 0 { at += 1 }
+        at += 1
+    }
+    let end = at
+    while program[end] != 0 { end += 1 }
+    if end == at { return .None }
+    let name: Vec<u8> = []
+    name.push_bytes(program[at..end])
+    .Some(name)
 }
 
-pub fn flags_of(program: [u8]) -> js.regexp.Flags {
-    assert false
-    js.regexp.Flags { bits: 0 }
+/// The flags a program was compiled with.
+pub fn flags_of(program: [u8]) -> js.regexp.Flags { header_of(program).flags }
+
+/// What a match of `program` must start with on a Latin-1 subject, or none when `exec` must try
+/// every position, as for a sticky expression.
+pub fn lead_of(program: [u8]) -> Option<js.regexp.First> {
+    let h = header_of(program)
+    if h.flags.has(STICKY) { return .None }
+    let code = code_of(program, h)
+    let .Some(f) = first_set(code) else { return .None }
+    f.span = span_of(code)
+    .Some(f)
 }
 
-pub fn exec(program: [u8], input: js.Units, start: u32, mut captures: Vec<i32>, mut scratch: Vec<u8>, mut steps: u64) -> js.regexp.Exec {
-    assert false
-    .NoMatch
+/// Runs `program` on `input` from code unit `start`. On a match, `captures[2 * i]` and
+/// `captures[2 * i + 1]` hold group i's start and end, or -1 when it did not take part.
+/// `captures` holds `2 * (group_count + 1)` entries. `lead` is the program's `lead_of`. `scratch`
+/// holds the loop registers and the backtrack stack. It grows on demand, and `exec` returns
+/// `OutOfScratch` exactly where a buffer of `limit` bytes would be full. `steps` drops by one per
+/// matcher step, and `exec` returns `OutOfSteps` when it reaches 0. With the sticky flag it tries
+/// only `start`, and otherwise it scans forward from there. The caller owns lastIndex.
+pub fn exec(
+    program: [u8],
+    input: js.Units,
+    start: u32,
+    lead: Option<js.regexp.First>,
+    limit: u32,
+    mut captures: Vec<i32>,
+    mut scratch: Vec<u8>,
+    mut steps: u64,
+) -> js.regexp.Exec {
+    let h = header_of(program)
+    assert captures.len() == 2 * h.groups.to_u64()
+    let unicode = h.flags.has(UNICODE | UNICODE_SETS)
+    let subject = Subject { bytes: input.bytes, wide: input.wide, len: input.len(), pairs: input.wide && unicode }
+    if start > subject.len { return .NoMatch }
+    let reg_bytes = h.regs * 4
+    if limit < reg_bytes { return .OutOfScratch }
+    if scratch.len() < reg_bytes.to_u64() { scratch.resize_u8(reg_bytes.to_u64(), 0) }
+    // The matcher owns the buffers while it runs, so nothing here allocates once they are warm.
+    let m = Matcher {
+        code: code_of(program, h),
+        s: subject,
+        unicode: unicode,
+        caps: std.mem.replace(mut captures, []),
+        mem: std.mem.replace(mut scratch, []),
+        base: reg_bytes,
+        limit: limit,
+        room: (limit - reg_bytes) / FRAME_SIZE,
+        steps: steps,
+        sp: 0,
+        marker: NONE,
+        pc: 0,
+        pos: 0,
+    }
+    let result = m.scan(start, h.flags.has(STICKY), if input.wide { .None } else { lead })
+    steps = m.steps
+    std.mem.swap(mut captures, mut m.caps)
+    std.mem.swap(mut scratch, mut m.mem)
+    result
 }
-
-pub fn Cache.new() -> Cache { Cache { program: 0, epoch: 0 } }

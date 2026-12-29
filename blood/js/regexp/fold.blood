@@ -1,0 +1,155 @@
+// Canonicalize (ECMA-262 22.2.2.7.3) as tables of code point runs, taken from src/regexp.zig at
+// 6818f0cd by script.
+//
+// Case-insensitive matching maps each character to the smallest code point of its partition. The
+// partitions in `FOLD_LEGACY` (toUpperCase-based, BMP code units) and `FOLD_UNICODE` (simple case
+// folding) cover all of Unicode.
+//
+// Packing: bits 0 to 20 hold the first code point, bits 21 to 31 the run length, bit 32 a step of
+// two, and bits 33 to 63 the signed distance to the smallest member.
+namespace js.regexp
+
+/// A run of the case tables: code points `start..=last`, `step` apart, each mapping to the code
+/// point `delta` away, the smallest member of its partition.
+@derive(Copy)
+struct Run { start: u32, last: u32, step: u32, delta: i32 }
+
+@inline
+fn unpack(word: u64) -> Run {
+    let start = (word & 0x1F_FFFF).to_u32()
+    let len = (word >> 21 & 0x7FF).to_u32()
+    let step = 1 + (word >> 32 & 1).to_u32()
+    assert len >= 1
+    Run { start, last: start + (len - 1) * step, step, delta: (word.to_i64() >> 33).to_i32() }
+}
+
+/// The member of `run` at `c` moved by the run's distance.
+@inline
+fn Run.map(run: Run, c: u32) -> u32 { (c.to_i64() + run.delta.to_i64()).to_u32() }
+
+/// The canonical form of `c`: the smallest code point of its case partition. The partitions are
+/// the spec's Canonicalize with simple case folding (`unicode`) or with toUpperCase on BMP code
+/// units (otherwise).
+fn canonicalize(c: u32, unicode: bool) -> u32 {
+    if c < 0x80 { return if c >= 'a' && c <= 'z' { c - 32 } else { c } }
+    let table: [u64] = if unicode { FOLD_UNICODE[0..217] } else { FOLD_LEGACY[0..190] }
+    let low: u64 = 0
+    let high = table.len()
+    while low < high {
+        let mid = low + (high - low) / 2
+        if (table[mid] & 0x1F_FFFF).to_u32() <= c { low = mid + 1 } else { high = mid }
+    }
+    if low == 0 { return c }
+    let run = unpack(table[low - 1])
+    if c > run.last || (c - run.start) % run.step != 0 { return c }
+    run.map(c)
+}
+
+const FOLD_LEGACY: [u64; 190] = [
+    0xffffffc003400061, 0xffffffc002e000e0, 0xffffffc000e000f8, 0xffffffff03000101,
+    0xffffffff00600133, 0xffffffff0100013a, 0xffffffff02e0014b, 0xffffff0e00200178,
+    0xffffffff0060017a, 0xffffffff00400183, 0xfffffffe00200188, 0xfffffffe0020018c,
+    0xfffffffe00200192, 0xfffffffe00200199, 0xffffffff006001a1, 0xfffffffe002001a8,
+    0xfffffffe002001ad, 0xfffffffe002001b0, 0xffffffff004001b4, 0xfffffffe002001b9,
+    0xfffffffe002001bd, 0xfffffffe002001c5, 0xfffffffc002001c6, 0xfffffffe002001c8,
+    0xfffffffc002001c9, 0xfffffffe002001cb, 0xfffffffc002001cc, 0xffffffff010001ce,
+    0xffffff62002001dd, 0xffffffff012001df, 0xfffffffe002001f2, 0xfffffffc002001f3,
+    0xfffffffe002001f5, 0xffffff3e002001f6, 0xffffff90002001f7, 0xffffffff028001f9,
+    0xfffffefc00200220, 0xffffffff01200223, 0xfffffffe0020023c, 0xfffffeba0020023d,
+    0xfffffffe00200242, 0xfffffe7a00200243, 0xffffffff00a00247, 0xfffffe5c00200253,
+    0xfffffe6400200254, 0xfffffe6600400256, 0xfffffe6c00200259, 0xfffffe6a0020025b,
+    0xfffffe6600200260, 0xfffffe6200200263, 0xfffffe5e00200268, 0xfffffe5a00200269,
+    0xfffffe5a0020026f, 0xfffffe5600200272, 0xfffffe5400200275, 0xfffffe4c00200280,
+    0xfffffe4c00200283, 0xfffffe4c00200288, 0xffffff7600200289, 0xfffffe4e0040028a,
+    0xffffff720020028c, 0xfffffe4a00200292, 0xffffffff00400371, 0xfffffffe00200377,
+    0xffffff5800200399, 0xfffffa320020039c, 0xffffffb4002003ac, 0xffffffb6006003ad,
+    0xffffffc0010003b1, 0xffffff18002003b9, 0xffffffc0004003ba, 0xfffff9f2002003bc,
+    0xffffffc000a003bd, 0xffffffc2002003c2, 0xffffffc0012003c3, 0xffffff80002003cc,
+    0xffffff82004003cd, 0xffffff84002003d0, 0xffffff8e002003d1, 0xffffffa2002003d5,
+    0xffffff94002003d6, 0xfffffff0002003d7, 0xffffffff018003d9, 0xffffff54002003f0,
+    0xffffff60002003f1, 0xffffff18002003f3, 0xffffff40002003f5, 0xfffffffe002003f8,
+    0xfffffff2002003f9, 0xfffffffe002003fb, 0xfffffefc006003fd, 0xffffffc004000430,
+    0xffffff6002000450, 0xffffffff02200461, 0xffffffff0360048b, 0xffffffff00e004c2,
+    0xffffffe2002004cf, 0xffffffff060004d1, 0xffffffa004c00561, 0xfffffff000c013f8,
+    0xffffcf2400201c80, 0xffffcf2600201c81, 0xffffcf3800201c82, 0xffffcf3c00401c83,
+    0xffffcf3a00201c85, 0xffffcf4800201c86, 0xffffcfb600201c87, 0xfffffffe00201c8a,
+    0xffffe88005601c90, 0xffffe88000601cbd, 0xffffffff09601e01, 0xffffff8a00201e9b,
+    0xffffffff06001ea1, 0xfffffff001001f08, 0xfffffff000c01f18, 0xfffffff001001f28,
+    0xfffffff001001f38, 0xfffffff000c01f48, 0xfffffff100801f59, 0xfffffff001001f68,
+    0xfffffff000401fb8, 0xffffff6c00401fba, 0xffffc70e00201fbe, 0xffffff5400801fc8,
+    0xfffffff000401fd8, 0xffffff3800401fda, 0xfffffff000401fe8, 0xffffff2000401fea,
+    0xfffffff200201fec, 0xffffff0000401ff8, 0xffffff0400401ffa, 0xffffffc80020214e,
+    0xffffffe002002170, 0xfffffffe00202184, 0xffffffcc034024d0, 0xffffffa006002c30,
+    0xfffffffe00202c61, 0xffffac1200202c62, 0xffffe23400202c63, 0xffffac3200202c64,
+    0xffffabaa00202c65, 0xffffabb000202c66, 0xffffffff00602c68, 0xffffabc800202c6d,
+    0xffffac0600202c6e, 0xffffabc200202c6f, 0xffffabc400202c70, 0xfffffffe00202c73,
+    0xfffffffe00202c76, 0xffffab8200402c7e, 0xffffffff06402c81, 0xffffffff00402cec,
+    0xfffffffe00202cf3, 0xffffc74004c02d00, 0xffffc74000202d27, 0xffffc74000202d2d,
+    0xffffffff00a0a641, 0xfffeec7c0020a64a, 0xfffeec7a0020a64b, 0xffffffff0220a64d,
+    0xffffffff01c0a681, 0xffffffff00e0a723, 0xffffffff03e0a733, 0xffffffff0040a77a,
+    0xfffeebf80020a77d, 0xffffffff00a0a77f, 0xfffffffe0020a78c, 0xfffeb5b00020a78d,
+    0xffffffff0040a791, 0xffffffff0140a797, 0xfffeb5780020a7aa, 0xfffeb5620020a7ab,
+    0xfffeb56a0020a7ac, 0xfffeb57e0020a7ad, 0xfffeb5780020a7ae, 0xfffeb5dc0020a7b0,
+    0xfffeb5ac0020a7b1, 0xfffeb5d60020a7b2, 0xffffffff0100a7b5, 0xffffffa00020a7c4,
+    0xfffeb57a0020a7c5, 0xfffeeb900020a7c6, 0xffffffff0040a7c8, 0xfffeb5320020a7cb,
+    0xffffffff0100a7cd, 0xfffeb37e0020a7dc, 0xfffffffe0020a7f6, 0xfffff8c00020ab53,
+    0xfffed0600a00ab70, 0xffffffc00340ff41,
+]
+
+const FOLD_UNICODE: [u64; 217] = [
+    0xffffffc003400061, 0xffffffc002e000e0, 0xffffffc000e000f8, 0xffffffff03000101,
+    0xffffffff00600133, 0xffffffff0100013a, 0xffffffff02e0014b, 0xffffff0e00200178,
+    0xffffffff0060017a, 0xfffffda80020017f, 0xffffffff00400183, 0xfffffffe00200188,
+    0xfffffffe0020018c, 0xfffffffe00200192, 0xfffffffe00200199, 0xffffffff006001a1,
+    0xfffffffe002001a8, 0xfffffffe002001ad, 0xfffffffe002001b0, 0xffffffff004001b4,
+    0xfffffffe002001b9, 0xfffffffe002001bd, 0xfffffffe002001c5, 0xfffffffc002001c6,
+    0xfffffffe002001c8, 0xfffffffc002001c9, 0xfffffffe002001cb, 0xfffffffc002001cc,
+    0xffffffff010001ce, 0xffffff62002001dd, 0xffffffff012001df, 0xfffffffe002001f2,
+    0xfffffffc002001f3, 0xfffffffe002001f5, 0xffffff3e002001f6, 0xffffff90002001f7,
+    0xffffffff028001f9, 0xfffffefc00200220, 0xffffffff01200223, 0xfffffffe0020023c,
+    0xfffffeba0020023d, 0xfffffffe00200242, 0xfffffe7a00200243, 0xffffffff00a00247,
+    0xfffffe5c00200253, 0xfffffe6400200254, 0xfffffe6600400256, 0xfffffe6c00200259,
+    0xfffffe6a0020025b, 0xfffffe6600200260, 0xfffffe6200200263, 0xfffffe5e00200268,
+    0xfffffe5a00200269, 0xfffffe5a0020026f, 0xfffffe5600200272, 0xfffffe5400200275,
+    0xfffffe4c00200280, 0xfffffe4c00200283, 0xfffffe4c00200288, 0xffffff7600200289,
+    0xfffffe4e0040028a, 0xffffff720020028c, 0xfffffe4a00200292, 0xffffffff00400371,
+    0xfffffffe00200377, 0xffffff5800200399, 0xfffffa320020039c, 0xffffffb4002003ac,
+    0xffffffb6006003ad, 0xffffffc0010003b1, 0xffffff18002003b9, 0xffffffc0004003ba,
+    0xfffff9f2002003bc, 0xffffffc000a003bd, 0xffffffc2002003c2, 0xffffffc0012003c3,
+    0xffffff80002003cc, 0xffffff82004003cd, 0xffffff84002003d0, 0xffffff8e002003d1,
+    0xffffffa2002003d5, 0xffffff94002003d6, 0xfffffff0002003d7, 0xffffffff018003d9,
+    0xffffff54002003f0, 0xffffff60002003f1, 0xffffff18002003f3, 0xffffff48002003f4,
+    0xffffff40002003f5, 0xfffffffe002003f8, 0xfffffff2002003f9, 0xfffffffe002003fb,
+    0xfffffefc006003fd, 0xffffffc004000430, 0xffffff6002000450, 0xffffffff02200461,
+    0xffffffff0360048b, 0xffffffff00e004c2, 0xffffffe2002004cf, 0xffffffff060004d1,
+    0xffffffa004c00561, 0xfffffff000c013f8, 0xffffcf2400201c80, 0xffffcf2600201c81,
+    0xffffcf3800201c82, 0xffffcf3c00401c83, 0xffffcf3a00201c85, 0xffffcf4800201c86,
+    0xffffcfb600201c87, 0xfffffffe00201c8a, 0xffffe88005601c90, 0xffffe88000601cbd,
+    0xffffffff09601e01, 0xffffff8a00201e9b, 0xffffc48200201e9e, 0xffffffff06001ea1,
+    0xfffffff001001f08, 0xfffffff000c01f18, 0xfffffff001001f28, 0xfffffff001001f38,
+    0xfffffff000c01f48, 0xfffffff100801f59, 0xfffffff001001f68, 0xfffffff001001f88,
+    0xfffffff001001f98, 0xfffffff001001fa8, 0xfffffff000401fb8, 0xffffff6c00401fba,
+    0xffffffee00201fbc, 0xffffc70e00201fbe, 0xffffff5400801fc8, 0xffffffee00201fcc,
+    0xffffc77a00201fd3, 0xfffffff000401fd8, 0xffffff3800401fda, 0xffffc79a00201fe3,
+    0xfffffff000401fe8, 0xffffff2000401fea, 0xfffffff200201fec, 0xffffff0000401ff8,
+    0xffffff0400401ffa, 0xffffffee00201ffc, 0xffffc50600202126, 0xffffbe420020212a,
+    0xffffbf340020212b, 0xffffffc80020214e, 0xffffffe002002170, 0xfffffffe00202184,
+    0xffffffcc034024d0, 0xffffffa006002c30, 0xfffffffe00202c61, 0xffffac1200202c62,
+    0xffffe23400202c63, 0xffffac3200202c64, 0xffffabaa00202c65, 0xffffabb000202c66,
+    0xffffffff00602c68, 0xffffabc800202c6d, 0xffffac0600202c6e, 0xffffabc200202c6f,
+    0xffffabc400202c70, 0xfffffffe00202c73, 0xfffffffe00202c76, 0xffffab8200402c7e,
+    0xffffffff06402c81, 0xffffffff00402cec, 0xfffffffe00202cf3, 0xffffc74004c02d00,
+    0xffffc74000202d27, 0xffffc74000202d2d, 0xffffffff00a0a641, 0xfffeec7c0020a64a,
+    0xfffeec7a0020a64b, 0xffffffff0220a64d, 0xffffffff01c0a681, 0xffffffff00e0a723,
+    0xffffffff03e0a733, 0xffffffff0040a77a, 0xfffeebf80020a77d, 0xffffffff00a0a77f,
+    0xfffffffe0020a78c, 0xfffeb5b00020a78d, 0xffffffff0040a791, 0xffffffff0140a797,
+    0xfffeb5780020a7aa, 0xfffeb5620020a7ab, 0xfffeb56a0020a7ac, 0xfffeb57e0020a7ad,
+    0xfffeb5780020a7ae, 0xfffeb5dc0020a7b0, 0xfffeb5ac0020a7b1, 0xfffeb5d60020a7b2,
+    0xffffffff0100a7b5, 0xffffffa00020a7c4, 0xfffeb57a0020a7c5, 0xfffeeb900020a7c6,
+    0xffffffff0040a7c8, 0xfffeb5320020a7cb, 0xffffffff0100a7cd, 0xfffeb37e0020a7dc,
+    0xfffffffe0020a7f6, 0xfffff8c00020ab53, 0xfffed0600a00ab70, 0xfffffffe0020fb06,
+    0xffffffc00340ff41, 0xffffffb005010428, 0xffffffb0048104d8, 0xffffffb201610597,
+    0xffffffb201e105a3, 0xffffffb200e105b3, 0xffffffb2004105bb, 0xffffff8006610cc0,
+    0xffffffc002c10d70, 0xffffffc0040118c0, 0xffffffc004016e60, 0xffffffca03216ebb,
+    0xffffffbc0441e922,
+]
