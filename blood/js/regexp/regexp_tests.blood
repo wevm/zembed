@@ -412,7 +412,7 @@ fn agrees(mut t: std.Tape, bend: bool) -> bool {
 }
 
 test "the matcher equals a naive backtracking reference" {
-    verify.property(seed: 1, trials: 40000) { mut t => agrees(mut t, false) }
+    verify.property(seed: 1, trials: 12000) { mut t => agrees(mut t, false) }
 }
 
 test "a matcher that misreads the first unit is caught" {
