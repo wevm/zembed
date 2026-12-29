@@ -21,12 +21,6 @@ linear struct View {
     image: Shared<Vec<u8>>
 }
 
-linear struct Job {
-    cell: sdk.Cell
-    home: View
-    cursor: Option<sdk.Cursor>
-}
-
 fn View.share(v: View) -> View needs { Shim } {
     Shim.retain(v.host)
     View {
@@ -45,12 +39,6 @@ fn View.drop(move v: View) needs { Shim } {
     remotes.release_mutex()
     image.release()
     Shim.drop(host)
-}
-
-fn Job.drop(move j: Job) needs { Shim } {
-    let Job { cell, home, .. } = move j
-    cell.release()
-    home.drop()
 }
 
 /// A share of the view behind `raw`. Another thread holds the box only while it copies a share.
@@ -75,27 +63,6 @@ fn box_view(move v: View, mut out: u64) -> i32 needs { Shim } {
             back.drop()
             sdk.Error.OutOfMemory.status()
         },
-    }
-}
-
-fn box_job(move j: Job, mut out: u64) -> i32 needs { Shim } {
-    match move std.hot.try_box_new_shared<Job>(move j) {
-        .Ok(raw) => {
-            out = raw
-            0
-        },
-        .Err(back) => {
-            back.drop()
-            sdk.Error.OutOfMemory.status()
-        },
-    }
-}
-
-/// Takes the job behind `raw`, which the call puts back.
-fn job_of(raw: u64) -> Job needs { Shim } {
-    loop {
-        if move std.hot.try_box_take<Job>(raw) is .Some(taken) { return move taken }
-        Shim.pause()
     }
 }
 

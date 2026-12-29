@@ -45,6 +45,8 @@ pub struct Job {
     session: bool = false
     /// A stop decided before the cell ends. Never `Ok`.
     stop: Option<Ending> = .None
+    /// The runtime counts the run. A manual cell without a loop is not one.
+    entered: bool = false
     /// The nested run's level below its root.
     depth: u32 = 0
 }
@@ -62,7 +64,7 @@ fn Runtime.enter_job(rt: Runtime, move p: Policy) -> Job {
         let meter = given ?? c.add_meter(Meter { fuel: grants.fuel, memory: grants.memory_bytes })
         (c.keep(move p), meter)
     }
-    Job { policy, meter, owns_meter: given.is_none(), owns_policy: true, grants: move grants, files, depth }
+    Job { policy, meter, entered: true, owns_meter: given.is_none(), owns_policy: true, grants: move grants, files, depth }
 }
 
 /// A run under the owner's own policy `id`, as a manual cell's loop is.
@@ -72,11 +74,12 @@ fn Runtime.borrow_job(rt: Runtime, id: u64) -> Job {
         let grants = c.policies[slot_of(id)].grants.clone()
         let files = c.policies[slot_of(id)].files
         let meter = c.add_meter(Meter { fuel: grants.fuel, memory: grants.memory_bytes })
-        Job { policy: id, meter, owns_meter: true, grants: move grants, files }
+        Job { policy: id, meter, entered: true, owns_meter: true, grants: move grants, files }
     }
 }
 
 fn Runtime.leave_job(rt: Runtime, job: Job) {
+    if !job.entered { return }
     rt.core.with_mutex { mut c =>
         c.active -= 1
         if job.owns_policy { c.forget(job.policy) }

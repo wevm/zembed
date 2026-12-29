@@ -49,6 +49,7 @@ typedef struct {
 
 struct zembed_runtime { uint64_t raw; zb_host *host; bool owner; };
 struct zembed_job { uint64_t raw; zb_host *host; };
+struct zembed_session { uint64_t raw; zb_host *host; };
 struct zembed_sink { uint8_t *ptr; size_t len, capacity; };
 
 static uint32_t thread_mark(void) {
@@ -325,6 +326,13 @@ static int32_t runtime_of(uint64_t raw, zb_host *host, bool owner, zembed_runtim
   return 0;
 }
 
+// The address of a new handle of the action's view `raw`, or 0 without memory.
+uint64_t zbs_handle(uint64_t raw, uint64_t host) {
+  zembed_runtime *box = malloc(sizeof(zembed_runtime));
+  if (box != NULL) *box = (zembed_runtime){raw, of(host), false};
+  return address_of(box);
+}
+
 static int32_t job_of(uint64_t raw, zb_host *host, zembed_job **out) {
   zembed_job *job = malloc(sizeof(zembed_job));
   if (job == NULL) {
@@ -497,6 +505,8 @@ void zembed_job_release(zembed_job *job) {
 }
 
 int32_t zembed_job_state(zembed_job *job, zembed_buf *out) {
+  // A callback runs inside a call that holds the job.
+  REFUSE_HELD(job->host);
   int32_t code = zb_job_state(job->raw, 0, address_of(out));
   CHECK();
   return code;
@@ -543,6 +553,215 @@ int32_t zembed_job_answers(zembed_job *job, zembed_buf *out) {
   CHECK();
   return code;
 }
+
+// Runs, calls and their steps.
+
+int32_t zembed_runtime_declarations(zembed_runtime *view, zembed_buf *out) {
+  REFUSE_HELD(view->host);
+  int32_t code = zb_declarations(view->raw, address_of(out));
+  CHECK();
+  return code;
+}
+
+int32_t zembed_runtime_exec(zembed_runtime *view, zembed_str source, zembed_str options, zembed_job **out) {
+  REFUSE_HELD(view->host);
+  *out = NULL;
+  uint64_t raw = 0;
+  int32_t code = zb_exec(view->raw, STR(source), STR(options), &raw);
+  CHECK();
+  return code != 0 ? code : job_of(raw, view->host, out);
+}
+
+int32_t zembed_runtime_invoke(zembed_runtime *view, zembed_str name, zembed_str input, zembed_job **out) {
+  REFUSE_HELD(view->host);
+  *out = NULL;
+  uint64_t raw = 0;
+  int32_t code = zb_invoke(view->raw, STR(name), STR(input), &raw);
+  CHECK();
+  return code != 0 ? code : job_of(raw, view->host, out);
+}
+
+int32_t zembed_job_step(zembed_job *job, zembed_buf *out) {
+  REFUSE_HELD(job->host);
+  int32_t code = zb_job_step(job->raw, address_of(out));
+  CHECK();
+  return code;
+}
+
+int32_t zembed_job_settle(zembed_job *job, uint64_t token, zembed_str reply) {
+  REFUSE_HELD(job->host);
+  int32_t code = zb_job_settle(job->raw, token, STR(reply));
+  CHECK();
+  return code;
+}
+
+int32_t zembed_job_result(zembed_job *job, zembed_buf *out) {
+  REFUSE_HELD(job->host);
+  int32_t code = zb_job_result(job->raw, address_of(out));
+  CHECK();
+  return code;
+}
+
+int32_t zembed_job_cancel(zembed_job *job) {
+  REFUSE_HELD(job->host);
+  int32_t code = zb_job_cancel(job->raw);
+  CHECK();
+  return code;
+}
+
+// Sessions.
+
+static int32_t session_of(uint64_t raw, zb_host *host, zembed_session **out) {
+  zembed_session *session = malloc(sizeof(zembed_session));
+  if (session == NULL) {
+    zb_session_release(raw);
+    CHECK();
+    return ZEMBED_STATUS_OUT_OF_MEMORY;
+  }
+  *session = (zembed_session){raw, host};
+  *out = session;
+  return 0;
+}
+
+int32_t zembed_session_create(zembed_runtime *runtime, zembed_str options, zembed_session **out) {
+  REFUSE_HELD(runtime->host);
+  *out = NULL;
+  uint64_t raw = 0;
+  int32_t code = zb_session_create(runtime->raw, STR(options), &raw);
+  CHECK();
+  return code != 0 ? code : session_of(raw, runtime->host, out);
+}
+
+int32_t zembed_session_restore(zembed_runtime *runtime, zembed_str snapshot, zembed_str options, zembed_session **out) {
+  REFUSE_HELD(runtime->host);
+  *out = NULL;
+  uint64_t raw = 0;
+  int32_t code = zb_session_restore(runtime->raw, STR(snapshot), STR(options), &raw);
+  CHECK();
+  return code != 0 ? code : session_of(raw, runtime->host, out);
+}
+
+int32_t zembed_session_exec(zembed_session *session, zembed_str source, zembed_str options, zembed_job **out) {
+  REFUSE_HELD(session->host);
+  *out = NULL;
+  uint64_t raw = 0;
+  int32_t code = zb_session_exec(session->raw, STR(source), STR(options), &raw);
+  CHECK();
+  return code != 0 ? code : job_of(raw, session->host, out);
+}
+
+int32_t zembed_session_spawn(zembed_session *session, zembed_str source, zembed_str options, zembed_job **out) {
+  REFUSE_HELD(session->host);
+  *out = NULL;
+  uint64_t raw = 0;
+  int32_t code = zb_session_spawn(session->raw, STR(source), STR(options), &raw);
+  CHECK();
+  return code != 0 ? code : job_of(raw, session->host, out);
+}
+
+int32_t zembed_session_snapshot(zembed_session *session, zembed_buf *out) {
+  REFUSE_HELD(session->host);
+  int32_t code = zb_session_snapshot(session->raw, address_of(out));
+  CHECK();
+  return code;
+}
+
+int32_t zembed_session_current(zembed_session *session, zembed_job **out) {
+  REFUSE_HELD(session->host);
+  *out = NULL;
+  uint64_t raw = 0;
+  int32_t code = zb_session_current(session->raw, &raw);
+  CHECK();
+  return code != 0 ? code : job_of(raw, session->host, out);
+}
+
+int32_t zembed_session_close(zembed_session *session) {
+  REFUSE_HELD(session->host);
+  int32_t code = zb_session_close(session->raw);
+  CHECK();
+  return code;
+}
+
+void zembed_session_release(zembed_session *session) {
+  zb_session_release(session->raw);
+  CHECK();
+  free(session);
+}
+
+int32_t zembed_live_decide(uint32_t flags, uint32_t record) {
+  int32_t action = zb_live_decide(flags, record);
+  CHECK();
+  return action;
+}
+
+// What the core does not serve yet refuses, so every host links.
+
+int32_t zembed_runtime_net(zembed_runtime *view, zembed_str action, zembed_str input, zembed_buf *out) {
+  (void)action, (void)input, (void)out;
+  REFUSE_HELD(view->host);
+  return view->owner ? ZEMBED_STATUS_UNSUPPORTED : ZEMBED_STATUS_DENIED;
+}
+
+// A build without interpreters grants neither language.
+int32_t zembed_runtime_sh(zembed_runtime *view, zembed_str source, zembed_job **out) {
+  (void)source;
+  REFUSE_HELD(view->host);
+  *out = NULL;
+  return ZEMBED_STATUS_DENIED;
+}
+
+int32_t zembed_runtime_sh_inspect(zembed_runtime *view, zembed_str source, zembed_str options, zembed_buf *out) {
+  (void)source, (void)options, (void)out;
+  REFUSE_HELD(view->host);
+  return ZEMBED_STATUS_DENIED;
+}
+
+int32_t zembed_runtime_py(zembed_runtime *view, zembed_str source, zembed_str options, zembed_job **out) {
+  (void)source, (void)options;
+  REFUSE_HELD(view->host);
+  *out = NULL;
+  return ZEMBED_STATUS_DENIED;
+}
+
+int32_t zembed_runtime_restore_checkpoint(zembed_runtime *runtime, zembed_str language, zembed_str checkpoint, zembed_str replies,
+                                          zembed_job **out) {
+  (void)language, (void)checkpoint, (void)replies;
+  REFUSE_HELD(runtime->host);
+  *out = NULL;
+  return ZEMBED_STATUS_UNSUPPORTED;
+}
+
+int32_t zembed_job_checkpoint(zembed_job *job, zembed_buf *out) {
+  (void)out;
+  REFUSE_HELD(job->host);
+  return ZEMBED_STATUS_UNSUPPORTED;
+}
+
+int32_t zembed_store_open(const char *path, const uint8_t *key, zembed_store **out) {
+  (void)path, (void)key;
+  *out = NULL;
+  return ZEMBED_STATUS_UNSUPPORTED;
+}
+
+int32_t zembed_store_memory(zembed_store **out) {
+  *out = NULL;
+  return ZEMBED_STATUS_UNSUPPORTED;
+}
+
+void zembed_store_release(zembed_store *store) { (void)store; }
+
+int32_t zembed_live_claim(zembed_runtime *view, zembed_str mount, zembed_live **out) {
+  (void)view, (void)mount;
+  *out = NULL;
+  return ZEMBED_STATUS_UNSUPPORTED;
+}
+
+int32_t zembed_live_execute(zembed_live *live, zembed_str requests, zembed_buf *out) {
+  (void)live, (void)requests, (void)out;
+  return ZEMBED_STATUS_UNSUPPORTED;
+}
+
+void zembed_live_release(zembed_live *live) { (void)live; }
 
 // Images.
 

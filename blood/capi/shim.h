@@ -35,6 +35,25 @@ int32_t zb_job_reject(uint64_t job, uint32_t id, const uint8_t *message, size_t 
 int32_t zb_job_proceed(uint64_t job);
 int32_t zb_job_snapshot(uint64_t job, uint64_t reply);
 int32_t zb_job_answers(uint64_t job, uint64_t reply);
+int32_t zb_declarations(uint64_t view, uint64_t reply);
+int32_t zb_exec(uint64_t view, const uint8_t *source, size_t source_len, const uint8_t *options, size_t options_len, uint64_t *out);
+int32_t zb_invoke(uint64_t view, const uint8_t *name, size_t name_len, const uint8_t *input, size_t input_len, uint64_t *out);
+int32_t zb_job_step(uint64_t job, uint64_t reply);
+int32_t zb_job_settle(uint64_t job, uint64_t token, const uint8_t *reply, size_t reply_len);
+int32_t zb_job_result(uint64_t job, uint64_t reply);
+int32_t zb_job_cancel(uint64_t job);
+int32_t zb_session_create(uint64_t view, const uint8_t *options, size_t options_len, uint64_t *out);
+int32_t zb_session_restore(uint64_t view, const uint8_t *snapshot, size_t snapshot_len, const uint8_t *options, size_t options_len,
+                           uint64_t *out);
+int32_t zb_session_exec(uint64_t session, const uint8_t *source, size_t source_len, const uint8_t *options, size_t options_len,
+                        uint64_t *out);
+int32_t zb_session_spawn(uint64_t session, const uint8_t *source, size_t source_len, const uint8_t *options, size_t options_len,
+                         uint64_t *out);
+int32_t zb_session_snapshot(uint64_t session, uint64_t reply);
+int32_t zb_session_current(uint64_t session, uint64_t *out);
+int32_t zb_session_close(uint64_t session);
+void zb_session_release(uint64_t session);
+int32_t zb_live_decide(uint32_t flags, uint32_t record);
 int32_t zb_libraries(uint64_t reply);
 int32_t zb_images_check(const uint8_t *image, size_t image_len);
 int32_t zb_images_build(const uint8_t *scripts, size_t scripts_len, uint64_t reply);

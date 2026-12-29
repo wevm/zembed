@@ -221,7 +221,7 @@ fn Cell.first_run(mut c: Cell, rt: Runtime, job: Job, image: cell.Image, source:
     let names = rt.core.with_mutex { mut core => core.policies[slot_of(job.policy)].tool_names() }
     let sync = rt.setup.with { s => sync_tools(s, job.grants.tools) }
     let context: Vec<u8> = []
-    write_init(names, sync, 0, options, mut context)
+    write_init(names, sync, 0, options, true, mut context)
     let typescript = rt.setup.with { s => s.typescript }
     c.enter()
     let done = provide { Engine(c.rt, c.bridge) } {

@@ -3,12 +3,14 @@
 namespace sdk
 
 /// The prelude's initializer reads this JSON once. Handles travel as base64 strings.
-fn write_init(names: Vec<Vec<u8>>, sync: Vec<Vec<u8>>, storage: u32, options: Spawn, mut out: Vec<u8>) {
+fn write_init(names: Vec<Vec<u8>>, sync: Vec<Vec<u8>>, storage: u32, options: Spawn, split: bool, mut out: Vec<u8>) {
     out.push_bytes("{\"ordered\":true,\"room\":")
     sdk.json.push_u64(mut out, storage.to_u64())
     // A first turn sets its stored values after the setup, so the setup a recycled cell keeps
-    // stays valid while the store changes.
-    out.push_bytes(",\"stored\":[],\"all_tools\":")
+    // stays valid while the store changes. A session reads them in its setup.
+    out.push_bytes(",\"stored\":")
+    push_stored(if split { [] } else { options.stored.clone() }, mut out)
+    out.push_bytes(",\"all_tools\":")
     out.push_bytes(options.all_tools)
     out.push_bytes(",\"grants\":")
     push_names(mut out, names)
@@ -146,6 +148,22 @@ fn Cell.record(mut c: Cell, move replay: Vec<Answered>) {
     c.raw[0].set_clock(.Some(TAPE_SOURCE))
 }
 
+/// Checks a cell's options, and returns what its setup reads and its limits.
+fn Runtime.prepare(rt: Runtime, granted: Granted, options: Spawn, split: bool) -> (Vec<u8>, cell.Limits) fails { Error } {
+    let room = options.storage_bytes ?? granted.storage ?? 1048576
+    let storage = std.num.min(room, granted.storage ?? room)
+    let limits = granted.limits.effective(options.limits)?
+    for entry in options.stored {
+        if !std.bytes.is_valid_utf8(entry.key) { fail .InvalidJson }
+        if !sdk.json.valid(entry.value) { fail .InvalidJson }
+    }
+    if !sdk.json.valid(options.all_tools) { fail .InvalidJson }
+    validate_inputs(options.context, options.handles)?
+    let context: Vec<u8> = []
+    write_init(granted.names, granted.sync, storage, options, split, mut context)
+    (move context, limits)
+}
+
 /// Starts `source` as a cell of the view `policy`, which the caller drives. `previous` is the
 /// engine of a cell that ended, whose memory the new cell takes when the limits agree.
 pub fn Runtime.spawn(rt: Runtime, policy: u64, image: cell.Image, source: [u8], move options: Spawn, move previous: Option<cell.Cell>) -> Cell needs { Host, files.Host } fails { Error } {
@@ -157,17 +175,7 @@ pub fn Runtime.spawn(rt: Runtime, policy: u64, image: cell.Image, source: [u8], 
     // A synchronous answer's value reaches the guest as it is, so it must be JSON.
     for a in options.answers { if a.sync && !sdk.json.valid(a.value) { fail .InvalidJson } }
     let granted = rt.granted(policy)?
-    let room = options.storage_bytes ?? granted.storage ?? 1048576
-    let storage = std.num.min(room, granted.storage ?? room)
-    let limits = granted.limits.effective(options.limits)?
-    for entry in options.stored {
-        if !std.bytes.is_valid_utf8(entry.key) { fail .InvalidJson }
-        if !sdk.json.valid(entry.value) { fail .InvalidJson }
-    }
-    if !sdk.json.valid(options.all_tools) { fail .InvalidJson }
-    validate_inputs(options.context, options.handles)?
-    let context: Vec<u8> = []
-    write_init(granted.names, granted.sync, storage, options, mut context)
+    let (context, limits) = rt.prepare(granted, options, true)?
     let raw = move rt.open_raw(policy, limits, image, move previous)?
     let bridge = Bridge { policy, manual: true }
     let c = rt.wrap(policy, move raw, move bridge)

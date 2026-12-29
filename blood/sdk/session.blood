@@ -1,0 +1,201 @@
+// Ports `Session`, `Sessions` and `Turn` of src/sdk/root.zig at 6818f0cd: one realm that runs
+// turns, each as a run of its own.
+//
+// Differences from Zig: a session keeps its cell in a manual machine, and an automatic turn takes
+// the cell out until it ends. A manual turn is the session's generation instead of an address.
+namespace sdk
+
+pub linear struct Session {
+    rt: Runtime
+    /// The cell between turns and during a manual one, or none while an automatic turn has it.
+    held: Vec<Machine>
+    policy: u64
+    /// The ceilings of each turn.
+    limits: Limits
+    generation: u64 = 0
+    /// A turn stopped mid-run. Only a restore recovers the realm.
+    unavailable: bool = false
+}
+
+/// Opens a session, whose grants and memory stay fixed for its life.
+pub fn Runtime.open_session(rt: Runtime, policy: u64, image: cell.Image, move options: Spawn) -> Session needs { Host, files.Host } fails { Error } {
+    let granted = rt.granted(policy)?
+    let (context, limits) = rt.prepare(granted, options, false)?
+    let raw = move rt.open_raw(policy, limits, image, .None)?
+    let c = rt.wrap(policy, move raw, Bridge { policy })
+    let state = provide { Engine(c.rt, c.bridge) } { c.raw[0].init_session(image, context) }
+    if state != .Done {
+        c.release()
+        fail .SessionUnavailable
+    }
+    c.current = Current { status: .Ok }
+    let base = granted.limits
+    if options.limits.max_checks.is_some() { base.max_checks = .Some(limits.max_checks) }
+    base.slice = .Some(limits.slice)
+    Session { rt: rt.share(), held: [manual_machine(move c)], policy, limits: base }
+}
+
+/// Opens the session a snapshot holds, under the same or tighter limits. Its waiting calls
+/// belong to the turn that `current` names.
+pub fn Runtime.restore_session(rt: Runtime, policy: u64, image: cell.Image, saved: [u8], request: Limits) -> Session needs { Host, files.Host } fails { Error } {
+    let c = move rt.restore_cell(policy, image, saved, request, true)?
+    let base = rt.setup.with { s => s.script.limits }
+    Session { rt: rt.share(), held: [manual_machine(move c)], policy, limits: base }
+}
+
+/// Whether a manual turn stands at a pause or a wait, as after a restore.
+pub fn Session.current(s: Session) -> bool {
+    if s.unavailable || s.held.is_empty() { return false }
+    let status = s.held[0].nodes[0].cell.current.status
+    status == .Waiting || status == .Paused
+}
+
+/// Starts an automatic turn, whose steps take the cell until `Session.take_back`.
+pub fn Session.begin(mut s: Session, source: [u8], options: TurnOptions) -> Steps needs { Host, files.Host } fails { Error } {
+    let closed = s.rt.is_closed()
+    let scope = Scope { tools: options.tools.clone() }
+    let made = s.rt.core.with_mutex { mut c => try c.narrow(closed, s.policy, scope) }
+    let policy = match move made {
+        .Ok(p) => move p,
+        .Err(e) => { fail e },
+    }
+    if !contains(policy.grants.languages, "js") { fail .Denied }
+    let job = s.rt.enter_job(move policy)
+    job.session = true
+    match try s.start(source, options, true) {
+        .Ok(_) => {},
+        // An oversized first report stops the turn as one after a wait does.
+        .Err(.ReportLimit) => {
+            s.unavailable = true
+            return Steps { rt: s.rt.share(), job: .Some(move job), outcome: .Some(Outcome { ending: .Limited(.OutputBytes) }) }
+        },
+        .Err(e) => {
+            s.rt.leave_job(job)
+            fail e
+        },
+    }
+    // The driver owns the session even across host work. After a cancellation or a driver's
+    // failure, only a restore can recover the previous checkpoint.
+    s.unavailable = true
+    let taken: Option<Cell> = match move s.held.try_pop() {
+        .Some(m) => move m.into_cell(),
+        .None => .None,
+    }
+    match move taken {
+        .Some(own) => {
+            let c = move own
+            if c.run_id.is_empty() && !c.unnamed {
+                let name = run_name(.None) catch { _ => [] }
+                c.set_name(name)
+            }
+            let m = machine_of(s.rt, move c, move job)
+            Steps { rt: s.rt.share(), machine: [move m] }
+        },
+        .None => {
+            s.rt.leave_job(job)
+            fail .SessionUnavailable
+        },
+    }
+}
+
+/// Puts back the cell of an automatic turn.
+pub fn Session.take_back(mut s: Session, move r: Returned) {
+    let Returned { cell: c, available } = move r
+    assert s.held.is_empty()
+    s.held.push(manual_machine(move c))
+    if available { s.unavailable = false }
+}
+
+/// Starts a manual turn and returns its generation.
+pub fn Session.spawn(mut s: Session, source: [u8], options: TurnOptions) -> u64 needs { Host, files.Host } fails { Error } {
+    s.start(source, options, false)?
+    s.generation
+}
+
+fn Session.start(mut s: Session, source: [u8], options: TurnOptions, automatic: bool) needs { Host, files.Host } fails { Error } {
+    let granted = s.rt.granted(s.policy)?
+    if s.unavailable || s.held.is_empty() { fail .SessionUnavailable }
+    if s.held[0].nodes[0].cell.raw[0].run.phase != .Done { fail .SessionUnavailable }
+    let limits = s.limits.effective(Limits { max_checks: options.max_checks, slice: options.slice })?
+    let slice = if automatic && limits.slice == 0 { 10000 } else { limits.slice }
+    // The last turn's loop ends with it.
+    let own: Option<Cell> = match move s.held.try_pop() {
+        .Some(m) => move m.into_cell(),
+        .None => .None,
+    }
+    let .Some(kept) = move own else { fail .SessionUnavailable }
+    let c = move kept
+    let kept_tools: Option<Vec<bool>> = if options.tools is .Some(names) { .Some(s.rt.setup.with { u => kept_of(u, names) }) } else { .None }
+    // A cached Node module must still respect this turn's grant.
+    let enabled = if options.tools is .Some(names) { contains(names, "fs") } else { true }
+    c.bridge.with_mutex { mut b =>
+        b.enabled = enabled
+        b.kept = kept_tools.clone()
+        b.manual = !automatic
+    }
+    let names: Vec<u8> = []
+    if options.tools is .Some(list) { push_names(mut names, list) }
+    let language: cell.Language = if options.typescript ?? granted.typescript { .Ts } else { .Js }
+    c.generation += 1
+    c.calls.clear()
+    c.removed.clear()
+    c.reordered = false
+    c.recover_pending = false
+    let done = c.turn(source, language, limits.max_checks, slice, names)
+    s.held.push(manual_machine(move c))
+    s.generation += 1
+    if done is .Err(e) {
+        s.unavailable = true
+        fail e
+    }
+}
+
+fn Cell.turn(mut c: Cell, source: [u8], language: cell.Language, max_checks: u64, slice: u64, names: [u8]) -> Result<(), Error> needs { Host, files.Host } {
+    // A run that nests cells lends its budget only for that run.
+    if c.raw[0].tree.is_some() { c.rt.core.with_mutex { mut core => c.raw[0].detach(mut core.trees) } }
+    let none = cell.budget.Trees.new()
+    provide { Engine(c.rt, c.bridge) } {
+        let .Some(state) = c.raw[0].turn(mut none, source, language, max_checks, slice, names) else { return .Err(.SessionUnavailable) }
+        try c.update(state)
+    }
+}
+
+fn kept_of(s: Setup, names: Vec<Vec<u8>>) -> Vec<bool> {
+    let out: Vec<bool> = []
+    for t in s.tools { out.push(contains(names, t.name)) }
+    out
+}
+
+/// Appends a snapshot of an idle session or of its manual turn.
+pub fn Session.snapshot(mut s: Session, image: cell.Image, mut out: Vec<u8>) fails { Error } {
+    if s.rt.is_closed() { fail .Closed }
+    if s.unavailable || s.held.is_empty() { fail .SessionUnavailable }
+    if s.held[0].nodes[0].cell.raw[0].run.phase != .Done && !s.current() { fail .SessionUnavailable }
+    s.held[0].nodes[0].cell.raw[0].snapshot(image, mut out) catch { _ => { fail .SessionUnavailable } }
+}
+
+/// Abandons the manual turn of `generation`. An active one leaves the realm mid-turn.
+pub fn Session.abandon(mut s: Session, generation: u64) { if s.generation == generation && s.current() { s.unavailable = true } }
+
+pub fn Session.release(move s: Session) {
+    let Session { rt, held, .. } = move s
+    for m in move held { m.release() }
+    rt.release()
+}
+
+/// Takes the machine of the manual turn `generation` for one call, or none when the turn is not
+/// the session's. `keep` puts it back.
+pub fn Session.lend(mut s: Session, generation: u64) -> Option<Machine> {
+    if s.generation != generation || s.unavailable { return .None }
+    move s.held.try_pop()
+}
+
+pub fn Session.keep(mut s: Session, move m: Machine) {
+    assert s.held.is_empty()
+    s.held.push(move m)
+}
+
+pub fn Returned.release(move r: Returned) {
+    let Returned { cell: c, .. } = move r
+    c.release()
+}

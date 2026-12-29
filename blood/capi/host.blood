@@ -24,6 +24,7 @@ extern service Shim {
     fn room(reply: u64, len: u64) -> u64 = "zbs_room"
     fn reserve(reserve: u64, len: u32) -> u64 = "zbs_reserve"
     fn put(to: u64, bytes: [u8]) = "zbs_put"
+    fn handle(raw: u64, host: u64) -> u64 = "zbs_handle"
     fn view_at(out: u64, ptr: u64, len: u64) = "zbs_view"
     fn lend(out: u64, bytes: [u8]) = "zbs_lend"
     fn commit(out: u64, status: u32, revision: u32, machine: [u8], path: [u8]) = "zbs_commit"

@@ -79,14 +79,6 @@ pub fn Cell.proceed(mut c: Cell) needs { Host, files.Host } fails { Error } {
     if result is .Err(e) { fail e }
 }
 
-/// Appends a snapshot of the cell at a stop. It holds the engine only, not the runtime's grants
-/// or the run's name.
-pub fn Cell.snapshot(mut c: Cell, image: cell.Image, mut out: Vec<u8>) fails { Error } {
-    if c.rt.is_closed() || c.closed() { fail .NotPaused }
-    if c.current.status != .Paused && c.current.status != .Waiting { fail .NotPaused }
-    c.raw[0].snapshot(image, mut out) catch { _ => { fail .NotPaused } }
-}
-
 /// Moves out the answers settled since the last take, oldest first, with those a replay
 /// settled. Empty unless the cell is deterministic.
 pub fn Cell.take_answers(mut c: Cell) -> Vec<Answered> {
@@ -136,21 +128,27 @@ fn Runtime.take_locales(rt: Runtime, saved: [u8]) -> [u8] from { saved } fails {
 /// Opens the cell a snapshot holds, with a heap size and tighter budgets within the runtime's
 /// ceilings. It issues no call again, and the view's grants apply.
 pub fn Runtime.restore(rt: Runtime, policy: u64, image: cell.Image, saved: [u8], request: Limits) -> Cell needs { Host, files.Host } fails { Error } {
+    let c = move rt.restore_cell(policy, image, saved, request, false)?
+    c.manual = true
+    c.unnamed = true
+    move c
+}
+
+fn Runtime.restore_cell(rt: Runtime, policy: u64, image: cell.Image, saved: [u8], request: Limits, session: bool) -> Cell needs { Host, files.Host } fails { Error } {
     let granted = rt.granted(policy)?
     let bytes = rt.take_locales(saved)?
     // An unset check count leaves the snapshot's budget under the runtime's ceiling.
     let limits = granted.limits.effective(Limits { max_checks: .Some(request.max_checks ?? 0), seed: .None, ..request })?
-    let thawed = try cell.Cell.thaw(limits, image, bytes)
+    let thawed = if session { try cell.Cell.thaw_session(limits, image, bytes) } else { try cell.Cell.thaw(limits, image, bytes) }
     let raw = match move thawed {
         .Ok(raw) => move raw,
         .Err(e) => { fail thaw_error(e) },
     }
     raw.clamp(limits.slice)
-    let c = rt.wrap(policy, move raw, Bridge { policy, manual: true })
-    c.manual = true
-    c.unnamed = true
-    c.restored = true
-    match try c.recover() {
+    let c = rt.wrap(policy, move raw, Bridge { policy, manual: !session })
+    // A session's turn reports only its own writes, so only a cell recovers its stores.
+    c.restored = !session
+    match try c.recover(session) {
         .Ok(_) => move c,
         .Err(e) => {
             c.release()
@@ -168,17 +166,18 @@ fn thaw_error(e: cell.ThawError) -> Error {
 }
 
 /// Lists the calls a thawed cell waits on. Only the values it stored become events.
-fn Cell.recover(mut c: Cell) needs { Host, files.Host } fails { Error } {
+fn Cell.recover(mut c: Cell, session: bool) needs { Host, files.Host } fails { Error } {
     match c.raw[0].run.phase {
         // A blocked cell waits on its blocked call beside its other calls.
         .Waiting | .Blocked => {
             let listed = provide { Engine(c.rt, c.bridge) } { try c.list_waits() }
             if listed is .Err(e) { fail e }
             let kept: Vec<Event> = []
-            for event in move std.mem.replace(mut c.current.events, []) { if event is .Store(_) { kept.push(move event) } }
+            for event in move std.mem.replace(mut c.current.events, []) { if !session && event is .Store(_) { kept.push(move event) } }
             c.current.events = move kept
         },
         .Paused => { c.recover_pending = true },
+        .Done => { if session { c.current.status = .Ok } else { fail .InvalidSnapshot } },
         _ => { fail .InvalidSnapshot },
     }
 }

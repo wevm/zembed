@@ -326,3 +326,23 @@ pub fn Runtime.root(rt: Runtime) -> u64 { rt.setup.with { s => s.root } }
 
 /// Why the last restore refused its snapshot's locales, or empty.
 pub fn Runtime.refusal(rt: Runtime) -> Vec<u8> { rt.core.with_mutex { mut c => c.refusal.clone() } }
+
+/// The TypeScript declaration of the tools the view `id` grants.
+pub fn Runtime.declarations(rt: Runtime, id: u64) -> Vec<u8> fails { Error } {
+    let grants: Option<Capabilities> = rt.core.with_mutex { mut c =>
+        let p: view Policy = c.policies[slot_of(id)]
+        if p.past.to_u64() == id >> 32 && !p.gone { .Some(p.grants.clone()) } else { .None }
+    }
+    let .Some(g) = grants else { fail .Closed }
+    let held = sdk.declarations.Grants {
+        js: contains(g.languages, "js"),
+        py: contains(g.languages, "py"),
+        sh: contains(g.languages, "sh"),
+        fs: g.permissions.is_some(),
+        net: if contains(g.tools, "net") { .Some(g.net.clone()) } else { .None },
+        search: contains(g.tools, "search"),
+    }
+    let out: Vec<u8> = []
+    rt.setup.with { s => sdk.declarations.write(held, s.tools, g.tools, mut out) }
+    out
+}

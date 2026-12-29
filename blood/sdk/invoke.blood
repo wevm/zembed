@@ -1,0 +1,110 @@
+// Ports `Invoking` of src/sdk/root.zig at 6818f0cd: one admitted call of a custom action whose
+// handler runs in the host.
+namespace sdk
+
+/// The id of a direct call.
+const DIRECT: u32 = 1
+
+pub linear struct Invoking {
+    rt: Runtime
+    job: Job
+    /// The action's own view, which ends with the call.
+    view: u64
+    name: Vec<u8>
+    input: Vec<u8>
+    omitted: bool
+    operation: Vec<u8>
+    /// The action belongs to a synchronous tool, which the host answers during the call.
+    sync: bool
+}
+
+/// Admits a call of the action `name` under the view `id`. Empty `input` is an omitted one.
+pub fn Runtime.invoke(rt: Runtime, id: u64, name: [u8], input: [u8]) -> Invoking fails { Error } {
+    let closed = rt.is_closed()
+    let made = rt.core.with_mutex { mut c => try c.narrow(closed, id, Scope {}) }
+    let policy = match move made {
+        .Ok(p) => move p,
+        .Err(e) => { fail e },
+    }
+    let job = rt.enter_job(move policy)
+    let omitted = input.is_empty()
+    let text: Vec<u8> = if omitted { b"null".to_vec() } else { input.to_vec() }
+    let admitted = try rt.admit_call(id, job, name, text)
+    let (view, operation) = match admitted {
+        .Ok((view, operation)) => (view, operation.clone()),
+        .Err(e) => {
+            rt.leave_job(job)
+            fail e
+        },
+    }
+    let dot = std.bytes.find_byte_opt(name, '.') ?? 0
+    let sync = rt.setup.with { s =>
+        for t in s.tools { if t.name == name[..dot] { return t.sync } }
+        false
+    }
+    Invoking { rt: rt.share(), job: move job, view, name: name.to_vec(), input: move text, omitted, operation: move operation, sync }
+}
+
+fn Runtime.admit_call(rt: Runtime, id: u64, job: Job, name: [u8], input: [u8]) -> (u64, Vec<u8>) fails { Error } {
+    if !(rt.route(job, name) is .Some(.Custom)) { fail .Denied }
+    if !rt.charge(job, input.len(), true) { fail rt.refused(job) }
+    if !sdk.json.valid(input) { fail .InvalidJson }
+    rt.acquire(job.policy)?
+    let operation = rt.core.with_mutex { mut c => c.next_operation(id) } ?? []
+    match try rt.invocation(job, operation, 0) {
+        .Ok(view) => (view, move operation),
+        .Err(e) => {
+            rt.leave()
+            fail e
+        },
+    }
+}
+
+/// Why a charge failed: the run ended, or its budget did.
+fn Runtime.refused(rt: Runtime, job: Job) -> Error { if rt.ended(job.policy) { .Closed } else { .Limit } }
+
+/// Whether the view that admitted the call ended, so its answer can never arrive.
+pub fn Invoking.ended(i: Invoking) -> bool { i.rt.ended(i.job.policy) }
+
+/// The host work of the call, under token 1.
+pub fn Invoking.work(i: Invoking) -> Work {
+    let kind = WorkKind.Tool {
+        view: i.view,
+        id: DIRECT,
+        name: i.name.clone(),
+        input: i.input.clone(),
+        omitted: i.omitted,
+        operation: i.operation.clone(),
+    }
+    Work { token: 1, kind: move kind }
+}
+
+/// Runs a synchronous action in the host.
+pub fn Invoking.answer(i: Invoking) -> Answer needs { Host } { Host.sync_tool(i.name, i.input) }
+
+/// Charges the handler's reply and appends it as `{"value":...}` or `{"message":...}`.
+pub fn Invoking.push_result(i: Invoking, a: Answer, mut out: Vec<u8>) fails { Error } {
+    let size = match a {
+        .Value(data) => data.len(),
+        .Message(data) => data.len(),
+    }
+    if !i.rt.charge(i.job, size, false) { fail i.rt.refused(i.job) }
+    match a {
+        .Value(value) => {
+            out.push_bytes("{\"value\":")
+            out.push_bytes(value)
+        },
+        .Message(text) => {
+            out.push_bytes("{\"message\":")
+            sdk.json.push_text(mut out, text)
+        },
+    }
+    out.push('}')
+}
+
+pub fn Invoking.release(move i: Invoking) {
+    let Invoking { rt, job, view, .. } = move i
+    rt.expire(view)
+    rt.leave_job(job)
+    rt.release()
+}
