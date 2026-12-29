@@ -1,0 +1,12 @@
+namespace shell
+
+/// Why a step of the shell stopped.
+@derive(Copy, Eq)
+pub enum Error {
+    /// The memory budget is spent.
+    OutOfMemory
+    /// A bound of the shell is reached, such as its nesting depth or its fuel.
+    Limit
+    /// The text is no command. The parser's `failure` holds the place.
+    Syntax
+}

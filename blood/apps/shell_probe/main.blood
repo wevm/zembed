@@ -1,0 +1,28 @@
+// `shell-probe` runs one module of the shell on a file of inputs and prints what it returns. The
+// same inputs go to a probe over src/shell, and the two outputs must be equal.
+//
+// shell-probe syntax FILE [quiet]   the tree of each NUL-separated script
+namespace shell_probe
+
+@derive(Copy)
+enum Fault { Usage, File }
+
+fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Fault } {
+    let args = std.os.args()
+    if args.len() < 2 { fail .Usage }
+    let all = std.sys.Fs.read(args[1]) catch { _ => { fail .File } }
+    let out: Vec<u8> = []
+    if args[0] == "syntax" { put_scripts(all.view_of(), args.len() == 3, mut out) } else { fail .Usage }
+    std.sys.Stdio.write_out(out) catch { _ => { fail .File } }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    match try run() {
+        .Ok(_) => 0,
+        .Err(.Usage) => {
+            std.sys.Stdio.eprintln("usage: shell-probe syntax FILE [quiet]")
+            2
+        },
+        .Err(_) => 1,
+    }
+}

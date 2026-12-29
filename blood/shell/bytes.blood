@@ -1,0 +1,93 @@
+// Byte helpers that several modules share.
+namespace shell
+
+@inline
+pub fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+@inline
+pub fn is_alpha(c: u8) -> bool { (c | 0x20) >= 'a' && (c | 0x20) <= 'z' }
+@inline
+pub fn is_alnum(c: u8) -> bool { is_digit(c) || is_alpha(c) }
+/// A space, or one of tab to carriage return, as `std.ascii.isWhitespace` has it.
+@inline
+pub fn is_space(c: u8) -> bool { c == ' ' || c >= 9 && c <= 13 }
+@inline
+pub fn is_upper(c: u8) -> bool { c >= 'A' && c <= 'Z' }
+@inline
+pub fn is_lower(c: u8) -> bool { c >= 'a' && c <= 'z' }
+@inline
+pub fn to_lower(c: u8) -> u8 { if is_upper(c) { c + 32 } else { c } }
+@inline
+pub fn to_upper(c: u8) -> u8 { if is_lower(c) { c - 32 } else { c } }
+
+/// The value of digit `c` in bases up to 36.
+pub fn digit_value(c: u8) -> Option<u32> {
+    if is_digit(c) { return .Some((c - '0').to_u32()) }
+    if is_alpha(c) { return .Some(((c | 0x20) - 'a').to_u32() + 10) }
+    .None
+}
+
+/// The offset of `c` in `s` at or after `from`, or the length of `s`.
+@inline
+pub fn find_or_end(s: [u8], from: u64, c: u8) -> u64 {
+    if from >= s.len() { return s.len() }
+    std.bytes.find_byte(s, from, s.len(), c)
+}
+
+/// The offset of `c` in `s` at or after `from`.
+@inline
+pub fn index_from(s: [u8], from: u64, c: u8) -> Option<u64> {
+    let at = find_or_end(s, from, c)
+    if at == s.len() { .None } else { .Some(at) }
+}
+
+@inline
+pub fn index_of(s: [u8], c: u8) -> Option<u64> { index_from(s, 0, c) }
+
+/// The offset of `needle` in `s` at or after `from`.
+pub fn find_text(s: [u8], from: u64, needle: [u8]) -> Option<u64> {
+    if from + needle.len() > s.len() { return .None }
+    if needle.is_empty() { return .Some(from) }
+    let at = std.bytes.find(s, from, s.len(), needle)
+    if at == s.len() { .None } else { .Some(at) }
+}
+
+@inline
+pub fn has_byte(s: [u8], c: u8) -> bool {
+    for x in s { if x == c { return true } }
+    false
+}
+
+/// Whether any of `set` stands in `s`.
+pub fn has_any(s: [u8], set: [u8]) -> bool {
+    for x in s { if has_byte(set, x) { return true } }
+    false
+}
+
+/// Whether `names` holds `word`.
+pub fn among(word: [u8], names: [[u8]]) -> bool {
+    for n in names { if n == word { return true } }
+    false
+}
+
+pub fn count_lines(s: [u8]) -> u32 { std.bytes.count_byte(s, '\n').to_u32() }
+
+pub fn trim_left(s: [u8], set: [u8]) -> [u8] from { s } {
+    let i: u64 = 0
+    while i < s.len() && has_byte(set, s[i]) { i += 1 }
+    s[i..]
+}
+
+pub fn trim_right(s: [u8], set: [u8]) -> [u8] from { s } {
+    let n = s.len()
+    while n > 0 && has_byte(set, s[n - 1]) { n -= 1 }
+    s[..n]
+}
+
+pub fn trim(s: [u8], set: [u8]) -> [u8] from { s } { trim_left(trim_right(s, set), set) }
+
+/// Whether `s` is a variable's name.
+pub fn is_name(s: [u8]) -> bool {
+    if s.is_empty() || is_digit(s[0]) { return false }
+    for c in s { if c != '_' && !is_alnum(c) { return false } }
+    true
+}

@@ -1,0 +1,396 @@
+// Ports src/shell/vars.zig at 6818f0cd: scalars, indexed and associative arrays, their attributes,
+// and the dynamic scopes of `local`. bash 5.3 Reference Manual, sections 3.4 and 6.7.
+//
+// A function's `local` saves the binding it shadows and its return restores it, so a callee sees
+// its caller's locals, as bash's dynamic scoping does. A variable is an index into the store's
+// table, which the next `ensure`, `remove`, `local` or `leave` ends the use of.
+namespace shell
+
+@derive(Copy, Eq)
+pub struct Attrs {
+    exported: bool = false
+    readonly: bool = false
+    integer: bool = false
+    lower: bool = false
+    upper: bool = false
+    nameref: bool = false
+    indexed: bool = false
+    assoc: bool = false
+    /// Declared without a value, as `local x` or `declare -a x` leave it.
+    unset: bool = false
+    capitalize: bool = false
+    trace: bool = false
+}
+
+@derive(Copy, Eq)
+pub enum VarKind { Scalar, Indexed, Assoc }
+
+pub struct Element { key: i64, value: Vec<u8> }
+pub struct Pair { key: Vec<u8>, value: Vec<u8> }
+
+/// A variable. `kind` names the one of `text`, `items` and `pairs` that holds its value, and the
+/// others are empty. `items` are sorted by key and `pairs` by bash's hash bucket.
+pub struct Var {
+    kind: VarKind = .Scalar
+    attrs: Attrs = Attrs {}
+    text: Vec<u8> = []
+    items: Vec<Element> = []
+    pairs: Vec<Pair> = []
+}
+
+priv fn unset_var() -> Var { Var { attrs: Attrs { unset: true } } }
+
+/// Where a key is or would go in a sorted list.
+@derive(Copy)
+pub struct Slot { at: u64, found: bool }
+
+/// The slot of `key`: a binary search, with the end checked first since scripts mostly append.
+pub fn element_slot(items: [Element], key: i64) -> Slot {
+    let n = items.len()
+    if n == 0 || items[n - 1].key < key { return Slot { at: n, found: false } }
+    let lo: u64 = 0
+    let hi = n
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if items[mid].key < key { lo = mid + 1 } else { hi = mid }
+    }
+    Slot { at: lo, found: lo < n && items[lo].key == key }
+}
+
+// The bucket of bash 5.3's hash table that holds `key` in an associative array: FNV-1 over its
+// bytes as signed chars (hashlib.c, hash_string), masked to 1024 buckets. Bash grows the table past
+// 2048 keys, which reorders them, and this order does not.
+priv fn bucket(key: [u8]) -> u32 {
+    let h: u32 = 2166136261
+    for c in key {
+        h = h.wrapping_mul(16777619) ^ (if c >= 128 { c.to_u32() | 0xFFFFFF00 } else { c.to_u32() })
+    }
+    h & 1023
+}
+
+// The first index whose key's bucket is at least `b`.
+priv fn bucket_start(pairs: [Pair], b: u32) -> u64 {
+    let lo: u64 = 0
+    let hi = pairs.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if bucket(pairs[mid].key) < b { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+
+/// The index of `key` among an associative array's pairs.
+pub fn pair_index(pairs: [Pair], key: [u8]) -> Option<u64> {
+    let b = bucket(key)
+    let i = bucket_start(pairs, b)
+    while i < pairs.len() && bucket(pairs[i].key) == b {
+        if pairs[i].key[..] == key { return .Some(i) }
+        i += 1
+    }
+    .None
+}
+
+/// Replaces the value with `text`, keeping the attributes.
+pub fn Var.set_scalar(mut v: Var, text: [u8]) {
+    v.items.clear()
+    v.pairs.clear()
+    v.kind = .Scalar
+    v.text.clear()
+    v.text.push_bytes(text)
+    v.attrs.unset = false
+}
+
+/// Sets element `key` of an indexed array, converting a scalar into element 0.
+pub fn Var.set_index(mut v: Var, key: i64, text: [u8]) {
+    v.make_indexed()
+    let slot = element_slot(v.items, key)
+    if slot.found {
+        v.items[slot.at].value.clear()
+        v.items[slot.at].value.push_bytes(text)
+    } else {
+        let _ = try v.items.insert(slot.at, Element { key, value: text.to_vec() })
+    }
+    v.attrs.unset = false
+}
+
+pub fn Var.make_indexed(mut v: Var) {
+    if !(v.kind is .Scalar) { return }
+    let text = std.mem.take(mut v.text)
+    if !v.attrs.unset { v.items.push(Element { key: 0, value: text }) }
+    v.kind = .Indexed
+    v.attrs.indexed = true
+}
+
+pub fn Var.make_assoc(mut v: Var) {
+    if v.kind is .Assoc { return }
+    let text = std.mem.take(mut v.text)
+    if v.kind is .Scalar && !v.attrs.unset { v.pairs.push(Pair { key: b"0".to_vec(), value: text }) }
+    v.items.clear()
+    v.kind = .Assoc
+    v.attrs.assoc = true
+    v.attrs.indexed = false
+}
+
+pub fn Var.set_key(mut v: Var, key: [u8], text: [u8]) {
+    v.make_assoc()
+    match pair_index(v.pairs, key) {
+        .Some(i) => v.pairs[i].value = text.to_vec()
+        .None => {
+            // Bash lists a key by its hash bucket, and a new key first within its bucket.
+            let at = bucket_start(v.pairs, bucket(key))
+            let _ = try v.pairs.insert(at, Pair { key: key.to_vec(), value: text.to_vec() })
+        }
+    }
+    v.attrs.unset = false
+}
+
+/// Clears the value to an empty array of its kind.
+pub fn Var.clear_array(mut v: Var) {
+    let assoc = v.kind is .Assoc || v.attrs.assoc
+    v.text.clear()
+    v.items.clear()
+    v.pairs.clear()
+    v.kind = if assoc { .Assoc } else { .Indexed }
+    if !assoc { v.attrs.indexed = true }
+    v.attrs.unset = false
+}
+
+pub fn Var.unset_index(mut v: Var, key: i64) {
+    let slot = element_slot(v.items, key)
+    if slot.found { let _ = v.items.try_remove(slot.at) }
+}
+
+pub fn Var.unset_key(mut v: Var, key: [u8]) {
+    if pair_index(v.pairs, key) is .Some(i) { let _ = v.pairs.try_remove(i) }
+}
+
+// A binding that a local shadowed. `temp` marks an assignment before a command, and `merged` one
+// before a function call, which bash keeps in the function's scope.
+struct Shadow { name: Vec<u8>, previous: Option<Var>, depth: u32, temp: bool = false, merged: bool = false }
+
+pub struct Vars {
+    map: Table<Var> = Table {}
+    /// Bindings that `local` shadowed, innermost last.
+    saved: Vec<Shadow> = []
+    /// For each scope, whether it holds assignments before a command rather than a function's
+    /// locals. Scope 0 is the global one.
+    temps: Vec<bool> = [false]
+}
+
+/// The number of scopes open inside the global one.
+@inline
+pub fn Vars.depth(s: Vars) -> u32 { s.temps.len().to_u32() - 1 }
+
+@inline
+pub fn Vars.find(s: Vars, name: [u8]) -> Option<u64> { s.map.find(name) }
+
+@inline
+pub fn Vars.at(s: Vars, i: u64) -> view Var { s.map.entries[i].value }
+
+@inline
+pub fn Vars.name(s: Vars, i: u64) -> [u8] { s.map.entries[i].key }
+
+@inline
+pub fn Vars.get(s: Vars, name: [u8]) -> Option<view Var> from { s } { s.map.get(name) }
+
+/// The variable `name`, created empty and unset when it does not exist.
+pub fn Vars.ensure(mut s: Vars, name: [u8]) -> u64 {
+    match s.map.find(name) { .Some(i) if s.map.available > 0 => i, .Some(_) | .None => s.ensure_slow(name) }
+}
+
+priv fn Vars.ensure_slow(mut s: Vars, name: [u8]) -> u64 {
+    // Zig's lookup grows a full table first, which reorders its walk even for a name it finds.
+    s.map.make_room()
+    match s.map.find(name) { .Some(i) => i, .None => s.map.put(name, unset_var()) }
+}
+
+/// Removes `name`. A local binding keeps its slot, so the scope still restores it.
+pub fn Vars.remove(mut s: Vars, name: [u8]) {
+    if !s.map.remove(name) { return }
+    // Unset of an assignment before a command shows the binding it covered, where unset of a local
+    // leaves the name unset in the local's scope (bash's unbind_variable).
+    if s.is_local(name) && !s.temp_outer(name) {
+        let _ = s.map.put(name, unset_var())
+        return
+    }
+    // A local of a calling function goes, so the binding it shadowed shows again, as bash's unset
+    // reaches a previous scope's variable. An assignment before the call shares the function's
+    // scope and goes with it.
+    let depth: Option<u32> = .None
+    let i = s.saved.len()
+    while i > 0 {
+        i -= 1
+        if s.saved[i].name[..] != name { continue }
+        if depth is .Some(d) && (!s.saved[i].merged || s.saved[i].depth + 1 != d) { return }
+        let gone = s.saved.try_remove(i)
+        depth = s.restore(move gone)
+    }
+}
+
+// Puts back the binding a shadow holds, in place of the one in effect. Returns the shadow's depth.
+priv fn Vars.restore(mut s: Vars, move shadow: Option<Shadow>) -> Option<u32> {
+    match move shadow {
+        .None => .None
+        .Some(x) => {
+            let Shadow { name, previous, depth, .. } = move x
+            let _ = s.map.remove(name)
+            match move previous {
+                .Some(v) => { let _ = s.map.put(name, v) }
+                .None => ()
+            }
+            .Some(depth)
+        }
+    }
+}
+
+/// Marks the assignments before a function call as part of the function's scope, as the call starts.
+pub fn Vars.merge_temp(mut s: Vars) {
+    let depth = s.depth()
+    let i = s.saved.len()
+    while i > 0 {
+        i -= 1
+        if s.saved[i].depth != depth { break }
+        if s.saved[i].temp { s.saved[i].merged = true }
+    }
+}
+
+/// Marks the local `name` as an assignment before a command, or as a plain local when `temp` is
+/// false.
+pub fn Vars.mark_temp(mut s: Vars, name: [u8], temp: bool) {
+    let depth = s.depth()
+    let i = s.saved.len()
+    while i > 0 {
+        i -= 1
+        if s.saved[i].depth != depth { return }
+        if s.saved[i].name[..] != name { continue }
+        s.saved[i].temp = temp
+        s.saved[i].merged = s.saved[i].merged && temp
+        return
+    }
+}
+
+/// Whether `name` is local to the function call in progress.
+pub fn Vars.is_local(s: Vars, name: [u8]) -> bool {
+    let depth = s.depth()
+    if depth == 0 { return false }
+    let i = s.saved.len()
+    while i > 0 {
+        i -= 1
+        if s.saved[i].depth < depth { return false }
+        if s.saved[i].name[..] == name { return true }
+    }
+    false
+}
+
+/// Makes `name` local to the current call and returns its new, unset binding.
+pub fn Vars.local(mut s: Vars, name: [u8]) -> u64 {
+    // A local shadowing an assignment before the call takes its value, as bash's
+    // make_local_variable reads the temporary environment.
+    if !s.is_local(name) && s.temp_outer(name) { return s.inherit(name) }
+    let home = s.home_depth(name)
+    if home == s.depth() { return s.bind(name) }
+    // A local made under `NAME=VALUE eval` belongs to the function, past the eval's assignments.
+    let at = s.saved.len()
+    while at > 0 && s.saved[at - 1].depth > home { at -= 1 }
+    s.shadow(name, at, home)
+}
+
+// Moves the binding of `name` into a shadow at `at` and returns a new, unset one.
+priv fn Vars.shadow(mut s: Vars, name: [u8], at: u64, depth: u32) -> u64 {
+    let previous: Option<Var> = .None
+    let exported = false
+    if s.map.find(name) is .Some(i) {
+        exported = s.map.entries[i].value.attrs.exported
+        previous = .Some(std.mem.replace(mut s.map.entries[i].value, Var {}))
+        let _ = s.map.remove(name)
+    }
+    let _ = try s.saved.insert(at, Shadow { name: name.to_vec(), previous, depth })
+    let v = s.ensure(name)
+    if exported { s.map.entries[v].value.attrs.exported = true }
+    v
+}
+
+/// Binds `name` as an assignment before a command, in the scope the command opened.
+pub fn Vars.bind_temp(mut s: Vars, name: [u8]) {
+    let _ = if !s.is_local(name) && s.temp_outer(name) { s.inherit(name) } else { s.bind(name) }
+    s.mark_temp(name, true)
+}
+
+// The depth a new local of `name` binds at: the innermost function's, unless a scope of assignments
+// above it already holds the name.
+priv fn Vars.home_depth(s: Vars, name: [u8]) -> u32 {
+    let d = s.depth()
+    while d > 1 && s.temps[d] { d -= 1 }
+    for x in s.saved { if x.depth > d && x.name[..] == name { return s.depth() } }
+    d
+}
+
+// Makes `name` local to the current call with a new, unset binding.
+priv fn Vars.bind(mut s: Vars, name: [u8]) -> u64 {
+    if s.is_local(name) { return s.ensure(name) }
+    let at = s.saved.len()
+    let depth = s.depth()
+    s.shadow(name, at, depth)
+}
+
+// Whether the binding of `name` in effect comes from an assignment before a command.
+priv fn Vars.temp_outer(s: Vars, name: [u8]) -> bool {
+    let i = s.saved.len()
+    while i > 0 {
+        i -= 1
+        if s.saved[i].name[..] == name { return s.saved[i].temp }
+    }
+    false
+}
+
+/// Makes `name` local, as `local -I` does: the new binding copies the value and attributes of the
+/// one it shadows.
+pub fn Vars.inherit(mut s: Vars, name: [u8]) -> u64 {
+    let fresh = !s.is_local(name)
+    let v = s.bind(name)
+    if !fresh { return v }
+    match s.saved[s.saved.len() - 1].previous {
+        .Some(p) => s.map.entries[v].value = p.clone()
+        .None => ()
+    }
+    v
+}
+
+/// Swaps the global binding of a name that a local shadows with the binding in effect, so
+/// `declare -g` reaches the global. A second call swaps them back. Returns false when no local
+/// shadows the name.
+pub fn Vars.swap_global(mut s: Vars, name: [u8]) -> bool {
+    for k in 0..s.saved.len() {
+        if s.saved[k].name[..] != name { continue }
+        let .Some(i) = s.map.find(name) else { return false }
+        let outer = match move std.mem.replace(mut s.saved[k].previous, Option.None) {
+            .Some(v) => v
+            .None => unset_var()
+        }
+        let inner = std.mem.replace(mut s.map.entries[i].value, outer)
+        let plain = inner.attrs == Attrs { unset: true } && inner.kind is .Scalar && inner.text.is_empty()
+        if !plain { s.saved[k].previous = .Some(inner) }
+        return true
+    }
+    false
+}
+
+pub fn Vars.enter(mut s: Vars) { s.temps.push(false) }
+
+/// Starts a scope for the assignments before a command.
+pub fn Vars.enter_temp(mut s: Vars) { s.temps.push(true) }
+
+/// Ends the innermost call and restores every binding its locals shadowed.
+pub fn Vars.leave(mut s: Vars) {
+    let depth = s.depth()
+    while !s.saved.is_empty() && s.saved[s.saved.len() - 1].depth >= depth {
+        let last = s.saved.try_pop()
+        let _ = s.restore(move last)
+    }
+    s.temps.truncate(depth.to_u64())
+}
+
+/// A deep copy, as a subshell starts with.
+pub fn Vars.duplicate(s: Vars) -> Vars {
+    Vars { map: s.map.duplicate(), saved: s.saved.clone(), temps: s.temps.clone() }
+}
