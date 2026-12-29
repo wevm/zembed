@@ -63,6 +63,7 @@ fn Core.keep(mut c: Core, move p: Policy) -> u64 {
         c.policies[i] = move p
         return id
     }
+    p.past = 0
     c.policies.push(move p)
     c.policies.len() - 1
 }

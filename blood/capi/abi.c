@@ -9,6 +9,7 @@
 // A trap in the Blood half means that the core broke an invariant, so the process ends, as a
 // failed check in the core always did.
 #include <stdatomic.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -33,8 +34,18 @@ uint64_t zembed_seed(void);
 #endif
 #endif
 
-#define CHECK() do { if (zembed_last_trap_code() != 0) abort(); } while (0)
 extern int32_t zembed_last_trap_code(void);
+extern const char *zembed_last_trap_msg(void);
+
+static void stop(void) {
+#if !defined(__wasm__)
+  const char *text = zembed_last_trap_msg();
+  fprintf(stderr, "zembed: %s\n", text == NULL ? "trap" : text);
+#endif
+  abort();
+}
+
+#define CHECK() do { if (zembed_last_trap_code() != 0) stop(); } while (0)
 
 // One host record. Each handle and each job of its runtime holds a share.
 typedef struct {
