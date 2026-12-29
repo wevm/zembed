@@ -1578,6 +1578,16 @@ fn isReserved(name: []const u8) bool {
     return false;
 }
 
+/// Whether an operand can follow the word `name`, so a `/` after it starts a regular expression.
+/// Sloppy code can bind the strict words, and `yield` stays an operator in every scan, since a
+/// skipped generator can hold one.
+fn startsOperand(name: []const u8) bool {
+    if (same(name, "yield")) return true;
+    for (strict_words) |word| if (same(name, word)) return false;
+    for ([_][]const u8{ "this", "null", "true", "false" }) |word| if (same(name, word)) return false;
+    return isReserved(name);
+}
+
 /// Whether two token texts are equal. Most comparisons differ in length or first byte, which
 /// this checks inline before comparing the rest.
 /// Whether strict code may not bind or assign `name`: `eval` and `arguments`.
@@ -2329,7 +2339,10 @@ const Parser = struct {
                     if (p.c.tok.start != t.start) continue;
                 }
                 if (s[0] == '(' or s[0] == '[' or s[0] == '{') {
-                    const bit: u64 = if (depth < 64 and opensStatement(p, prev, s[0])) 1 else 0;
+                    // `o.if(x)` calls a method, so its `)` ends a value.
+                    const head = s[0] == '{' or !prev_value;
+                    const opens = head and opensStatement(p, prev, s[0]);
+                    const bit: u64 = if (depth < 64 and opens) 1 else 0;
                     if (depth < 64) regex_after = (regex_after & ~(@as(u64, 1) << @intCast(depth))) |
                         (bit << @intCast(depth));
                     depth += 1;
@@ -2343,7 +2356,7 @@ const Parser = struct {
                 }
             }
             if (t.kind == .template_head) try p.skipTemplate();
-            prev_value = endsValue(p) and !closed_regex;
+            prev_value = endsValue(p, prev, prev_value) and !closed_regex;
             prev = p.c.tok;
             try p.advance();
         }
@@ -2379,15 +2392,23 @@ const Parser = struct {
         }
     }
 
-    /// Whether the current token can end an expression, so a `/` after it divides.
-    fn endsValue(p: Parser) bool {
+    /// Whether the current token can end an expression, so a `/` after it divides. `prev` is the
+    /// token before it, and `value` holds whether that one ended an expression.
+    fn endsValue(p: Parser, prev: ?Token, value: bool) bool {
         const t = p.c.tok;
         return switch (t.kind) {
-            .ident => !isReserved(p.text()) or p.is("this") or p.is("null") or p.is("true") or p.is("false"),
-            .number, .string, .template_full, .regexp, .bigint, .escaped_ident => true,
-            .punct => p.is(")") or p.is("]") or p.is("}"),
+            .ident => !startsOperand(p.text()) or p.follows(prev, ".") or p.follows(prev, "?."),
+            .number, .string, .template_full, .regexp, .bigint, .escaped_ident, .private_name => true,
+            // An update operator after a value on its line is a postfix (ECMA-262 12.10.1).
+            .punct => p.is(")") or p.is("]") or p.is("}") or
+                (value and !t.newline and (p.is("++") or p.is("--"))),
             else => false,
         };
+    }
+
+    fn follows(p: Parser, prev: ?Token, op: []const u8) bool {
+        const t = prev orelse return false;
+        return t.kind == .punct and same(p.c.lex.src[t.start..t.end], op);
     }
 };
 
@@ -4268,13 +4289,14 @@ fn forUpdateLast(p: Parser, head: *Scope, top: u32, exit: u32) Error!void {
 fn forTargetAhead(p: Parser) Error!bool {
     var depth: u32 = 0;
     var consequent: u32 = 0;
-    var after_dot = false;
+    var prev: ?Token = null;
     var value = false;
     var tokens: u32 = 0;
     while (p.c.tok.kind != .eof) : (tokens += 1) {
         assert(tokens < std.math.maxInt(u32));
         if (depth == 0 and p.is("?")) consequent += 1;
         if (depth == 0 and p.is(":")) consequent -|= 1;
+        const after_dot = p.follows(prev, ".") or p.follows(prev, "?.");
         if (depth == 0 and consequent == 0 and tokens > 0 and !after_dot and
             (p.is("of") or p.is("in"))) return true;
         const closes = p.is("]") or p.is("}") or p.is(")");
@@ -4283,9 +4305,9 @@ fn forTargetAhead(p: Parser) Error!bool {
         if (closes) depth -= 1;
         // A regular expression can hold brackets and quotes that are not tokens.
         if (!value and (p.is("/") or p.is("/="))) p.c.tok = p.c.lex.regexp(p.c.tok.start);
-        value = p.endsValue() or (value and (p.is("++") or p.is("--")));
-        after_dot = p.is(".") or p.is("?.");
         if (p.c.tok.kind == .template_head) try p.skipTemplate();
+        value = p.endsValue(prev, value);
+        prev = p.c.tok;
         try p.advance();
     }
     return false;

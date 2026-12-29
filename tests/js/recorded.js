@@ -342,3 +342,25 @@ for (const f of [
 //= q
 //= 3r
 //= 4,5
+//@ divide-after-update-and-names
+// A `/` divides after a postfix update, a private name, a template and a name that is a keyword
+// elsewhere, in code the parser skips before it compiles it. After a prefix update it starts a regular expression.
+class Half {
+  #n = 4
+  run() { let a; try { a = this.#n / 2 } finally {} const o = {}; for (o[this.#n / 2] of [a]); return o }
+}
+const names = { if: 6, with: (x) => x }
+const got = []
+let i = 4, t
+try { got.push(i++ / 2) } catch {}
+try { got.push(i-- / 5); t = 1 } finally {}
+for (; i < 6; t = i++ / 2);
+got.push(t, ((a = i++ / 2) => a)(), `${i-- / 7}`)
+try { got.push(names.if / 2, names?.if / 3, names.with(8) / 2) } catch {}
+for (names[names.if / 2] of ['three']);
+try { t = 1
+++/]}/.lastIndex } catch {}
+for (names[`${8}` / 2] of ['four']);
+const sloppy = new Function('public', 'let [r = public / 2] = []; try { return r + public / 4 } finally {}')
+p(got, i, t, names[3], names[4], sloppy(8), new Half().run())
+//= [2,1,2.5,3,"1",3,2,4] | 6 | 1 | three | four | 6 | {"2":2}
