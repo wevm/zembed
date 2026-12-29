@@ -152,7 +152,7 @@ pub fn next_frame(mut vm: js.Vm, this: js.Value, x: js.Value, at: js.generator.R
     let act = vm.obj(o.value)
     let n = vm.heap.word_at(act.b, 1)
     let code = vm.heap.value_at(act.a, 1).payload()
-    if vm.heap.word_at(act.b, 2) != 0 || vm.fp.to_u64() >= vm.frames.len() || !js.frames.fits(vm, at.sp, code, n) {
+    if vm.heap.word_at(act.b, 2) != 0 || !vm.frame_fits() || !js.frames.fits(vm, at.sp, code, n) {
         return false
     }
     assert !vm.in_native

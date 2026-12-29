@@ -34,13 +34,14 @@ pub fn new_buffer(mut vm: js.Vm, len: u64, max: Option<u64>) -> js.Value fails {
         vm.heap.put_u32(gap + 4, size)
         zero(mut vm, gap + 16, size - 16)
     } else {
+        vm.ask_pages(size)?
         cell = vm.heap.raw_cell(js.RAW_BYTES, cap.to_u32())?
     }
     let b = vm.new_object(vm.realm.array_buffer, .ArrayBuffer)?
     if large {
         if !reuse { vm.buffer_peak = std.num.max(vm.buffer_peak, projected.to_u32()) }
         let after = (vm.heap.top - vm.pinned).saturating_add(js.COLLECTION_WINDOW)
-        vm.collect_after = std.num.max(vm.collect_after, after)
+        vm.set_collect_after(std.num.max(vm.collect_after, after))
     }
     let at = b.payload()
     vm.heap.set_a(at, cell)

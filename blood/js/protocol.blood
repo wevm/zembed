@@ -122,7 +122,7 @@ pub fn advance_generator(mut vm: js.Vm, end: u32, pc: u32) -> Option<js.protocol
 pub fn start(mut vm: js.Vm, end: u32, method: js.Value, next: u32) fails { js.Error } {
     let v = vm.at(end - 1)
     assert vm.is_callable(method)
-    if vm.nh.to_u64() >= vm.handlers.len() { fail vm.throw_range("too many nested try blocks") }
+    if !vm.handlers_fit(1) { fail vm.throw_range("too many nested try blocks") }
     let r = vm.new_object(vm.realm.iterator, .Iter)?
     vm.heap.set_value(r.payload(), v)
     vm.heap.set_a(r.payload(), method.payload())

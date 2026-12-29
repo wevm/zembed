@@ -9,6 +9,11 @@
 // it steps reaches that layer without a field, a pointer or a type parameter on `Cell`. State
 // that belongs to one cell stays with the host, which finds it by the `context` it gave
 // `Cell.set_host` or `Cell.set_sources`.
+//
+// The same service carries the calls that decide when the system fills a cell's pages:
+// `map_realm`, `release` and `commit` (`blood/pages`). A heap grows without the host, so a loop's
+// back edge that finds the top past the committed pages stops with `Ask.Pages`, in the compare
+// that also finds a due collection. No answer changes a byte of the heap or a unit of fuel.
 namespace cell
 
 /// A reading a host's journal replaces.
@@ -37,6 +42,24 @@ pub struct Sources {
     number: bool = false
 }
 
+/// The growth past the realm before the heap commits ahead: 256 pages that fault one at a time.
+const POPULATE_AFTER: u64 = 1_048_576
+/// The heap commits up to a multiple of this.
+const POPULATE_CHUNK: u64 = 65_536
+/// A commit reaches this far past the top, or a 32nd of what the run holds if that is more, so at
+/// most that much and a chunk stay unused.
+const POPULATE_STEP: u64 = 131_072
+
+/// How `Host.map_realm` left the start of the heap.
+@derive(Copy, Eq, Show)
+pub enum Mapping {
+    /// It holds the realm.
+    Mapped
+    /// The cell copies the realm there.
+    Copy
+    OutOfMemory
+}
+
 pub service Host {
     /// The system's wall clock in whole milliseconds, which `Date` reads.
     fn wall_ms() -> f64;
@@ -56,6 +79,17 @@ pub service Host {
     /// engine refuses a reply longer than 1 MiB. The formatter is pure, so a collection that
     /// repeats the call repeats nothing.
     fn format(locales: u64, request: [u8]) -> Option<Vec<u8>> { .None }
+    /// Puts `realm`, the linked image's heap, at the start of the untouched `heap` without
+    /// reading it, as pages of the program's file that a write makes the cell's own.
+    fn map_realm(mut heap: [u8], realm: [u8]) -> Mapping { .Copy }
+    /// Gives the whole pages of `bytes` back to the system, whatever they then hold. Returns
+    /// false on a host that cannot, and the cell then replaces its heap.
+    fn release(mut bytes: [u8]) -> bool { false }
+    /// Whether the host has `commit`, so a growing heap asks for its pages ahead of its top.
+    fn commits() -> bool { false }
+    /// Makes the pages of `bytes` resident in one call, where touching them would fault one at a
+    /// time. The bytes keep their values.
+    fn commit(mut bytes: [u8]) {}
 }
 
 /// Whether the run behind `outcome` waits on `Vm.ask`. A run that blocked in a synchronous call
@@ -73,6 +107,7 @@ fn Cell.answer_ask(mut c: Cell) needs { Host } {
     let ask = c.vm.ask
     assert ask != .None
     c.vm.ask = .None
+    if ask == .Pages { return c.commit_ahead() }
     c.vm.reply = .None
     c.vm.reply_blocked = false
     c.vm.answer = .Some(match ask {
@@ -95,6 +130,28 @@ fn Cell.answer_ask(mut c: Cell) needs { Host } {
         },
         _ => 0.0,
     })
+}
+
+/// Has the heap ask for its pages once it grows `POPULATE_AFTER` past the realm. A small cell
+/// faults in its few pages as it touches them, where a commit would cost its start more.
+fn Cell.start_populating(mut c: Cell) needs { Host } {
+    if !Host.commits() { return }
+    let end = js.align_up(c.vm.heap.top.to_u64() + POPULATE_AFTER, POPULATE_CHUNK)
+    c.vm.committed(std.num.min(end, c.vm.heap.bytes.len()).to_u32())
+}
+
+/// Commits the heap's pages from the end of the last commit to a step past the top. Zig commits
+/// inside an allocation and so never ahead of it. Here the run stops between two instructions,
+/// which costs more than one page, so a step grows with the heap.
+fn Cell.commit_ahead(mut c: Cell) needs { Host } {
+    let from = c.vm.populated.to_u64()
+    let top = c.vm.heap.top.to_u64()
+    let step = std.num.max(POPULATE_STEP, (top - c.vm.pinned.to_u64()) / 32)
+    let want = std.num.max(top + step, c.vm.pages_to.to_u64())
+    let end = std.num.min(js.align_up(want, POPULATE_CHUNK), c.vm.heap.bytes.len())
+    assert from < end
+    Host.commit(mut c.vm.heap.bytes.items.slice_mut(from, end))
+    c.vm.committed(end.to_u32())
 }
 
 /// The journal's reading when it serves `which`, else the system's.
