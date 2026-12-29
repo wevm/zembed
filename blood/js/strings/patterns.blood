@@ -209,19 +209,24 @@ priv fn regexp_statics(mut vm: js.Vm) -> js.Value fails { js.Error } {
 priv fn remember_match(mut vm: js.Vm, r: js.Value, s: u32, captures: [i32]) {
     if vm.realm.regexp_static == 0 { return }
     let slots = js.Value.object(vm.realm.regexp_static)
+    let o = vm.obj(slots)
+    assert o.buffered() >= 24
     if vm.obj(r).c != 0 {
-        vm.put_element(slots, 0, js.NULL)
+        vm.heap.put_value(o.a, 0, js.NULL)
         return
     }
     let n = captures.len()
     assert n >= 2
-    vm.put_element(slots, 0, js.Value.string(s))
-    vm.put_element(slots, 1, js.Value.string(s))
+    vm.heap.mark(o.a + 16, 24 * 8)
+    let from = o.a.to_u64() + 16
+    let cells: [u8] = vm.heap.bytes.items.slice_mut(from, from + 24 * 8)
+    std.bytes.store_u64_le_slice(mut cells, 0, js.Value.string(s).raw)
+    std.bytes.store_u64_le_slice(mut cells, 8, js.Value.string(s).raw)
     // Keep offsets rather than copying the input on each match in a global search.
     for i in 0u64..22 {
         let j = if i >= 20 && n >= 4 { n - 2 + i % 2 } else { i }
         let offset: i32 = if j < n { captures[j] } else { -1 }
-        vm.put_element(slots, i.to_u32() + 2, js.Value.number(offset.to_f64()))
+        std.bytes.store_u64_le_slice(mut cells, 16 + i * 8, offset.to_f64().to_bits())
     }
 }
 

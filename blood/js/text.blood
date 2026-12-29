@@ -69,7 +69,7 @@ pub fn Heap.put_unit(mut h: Heap, at: u32, i: u32, u: u16) {
 /// A string from ASCII or Latin-1 bytes. `text` lies outside the heap.
 pub fn Heap.latin1(mut h: Heap, text: [u8]) -> u32 fails { Error } {
     let at = h.new_string(text.len().to_u32(), false)?
-    h.bytes.copy_from_slice(at.to_u64() + 16, text, 0, text.len())
+    copy_in(mut h.bytes, at.to_u64() + 16, text)
     at
 }
 

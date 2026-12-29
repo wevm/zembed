@@ -641,7 +641,60 @@ pub fn Heap.fill_values(mut h: Heap, cell: u32, from: u32, to: u32, v: Value) {
 @inline(always)
 pub fn Heap.move_bytes(mut h: Heap, dst: u32, src: u32, count: u32) {
     h.mark(dst, count)
-    h.bytes.copy_within(dst.to_u64(), src.to_u64(), count.to_u64())
+    copy_within(mut h.bytes, dst.to_u64(), src.to_u64(), count.to_u64())
+}
+
+/// Copies `n` bytes from offset `from` to offset `to`, which may overlap. Most copies are a few
+/// bytes of a string, for which a call of `memcpy` costs more than the copy. Two loads cover a
+/// short range from both ends, and both come before the stores.
+pub fn copy_within(mut bytes: Vec<u8>, to: u64, from: u64, n: u64) {
+    if n > 32 {
+        bytes.copy_within(to, from, n)
+    } else if n >= 16 {
+        let a = std.bytes.load_u64_le(bytes, from)
+        let b = std.bytes.load_u64_le(bytes, from + 8)
+        let c = std.bytes.load_u64_le(bytes, from + n - 16)
+        let d = std.bytes.load_u64_le(bytes, from + n - 8)
+        std.bytes.store_u64_le_slice(mut bytes, to, a)
+        std.bytes.store_u64_le_slice(mut bytes, to + 8, b)
+        std.bytes.store_u64_le_slice(mut bytes, to + n - 16, c)
+        std.bytes.store_u64_le_slice(mut bytes, to + n - 8, d)
+    } else if n >= 8 {
+        let a = std.bytes.load_u64_le(bytes, from)
+        let b = std.bytes.load_u64_le(bytes, from + n - 8)
+        std.bytes.store_u64_le_slice(mut bytes, to, a)
+        std.bytes.store_u64_le_slice(mut bytes, to + n - 8, b)
+    } else if n >= 4 {
+        let a = std.bytes.load_u32_le(bytes, from)
+        let b = std.bytes.load_u32_le(bytes, from + n - 4)
+        std.bytes.store_u32_le_slice(mut bytes, to, a)
+        std.bytes.store_u32_le_slice(mut bytes, to + n - 4, b)
+    } else if n > 0 {
+        let a = bytes[from]
+        let b = bytes[from + n / 2]
+        let c = bytes[from + n - 1]
+        bytes[to] = a
+        bytes[to + n / 2] = b
+        bytes[to + n - 1] = c
+    }
+}
+
+/// Copies `text`, which lies outside `bytes`, to offset `to`, as `copy_within` does.
+pub fn copy_in(mut bytes: Vec<u8>, to: u64, text: [u8]) {
+    let n = text.len()
+    if n > 16 {
+        bytes.copy_from_slice(to, text, 0, n)
+    } else if n >= 8 {
+        std.bytes.store_u64_le_slice(mut bytes, to, std.bytes.load_u64_le(text, 0))
+        std.bytes.store_u64_le_slice(mut bytes, to + n - 8, std.bytes.load_u64_le(text, n - 8))
+    } else if n >= 4 {
+        std.bytes.store_u32_le_slice(mut bytes, to, std.bytes.load_u32_le(text, 0))
+        std.bytes.store_u32_le_slice(mut bytes, to + n - 4, std.bytes.load_u32_le(text, n - 4))
+    } else if n > 0 {
+        bytes[to] = text[0]
+        bytes[to + n / 2] = text[n / 2]
+        bytes[to + n - 1] = text[n - 1]
+    }
 }
 
 /// A raw cell of `bytes` bytes that holds `kind`, which tells the collector what to trace.

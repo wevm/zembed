@@ -114,7 +114,7 @@ priv fn put_text(mut vm: js.Vm, mut sink: Sink, text: [u8]) {
             std.bytes.store_u16_le_slice(mut vm.heap.bytes, sink.base + (from + i) * 2, text[i].to_u16())
         }
     } else {
-        vm.heap.bytes.copy_from_slice(sink.base + from, text, 0, text.len())
+        js.copy_in(mut vm.heap.bytes, sink.base + from, text)
     }
 }
 
@@ -129,7 +129,7 @@ priv fn put_heap(mut vm: js.Vm, mut sink: Sink, src: u64, n: u32) {
             std.bytes.store_u16_le_slice(mut vm.heap.bytes, sink.base + (from + i) * 2, c.to_u16())
         }
     } else {
-        vm.heap.bytes.copy_within(sink.base + from, src, n.to_u64())
+        js.copy_within(mut vm.heap.bytes, sink.base + from, src, n.to_u64())
     }
 }
 
