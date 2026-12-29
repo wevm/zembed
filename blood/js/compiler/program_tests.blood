@@ -1,0 +1,547 @@
+namespace js.compiler
+
+// Writes programs of a small grammar. Every declaration takes a fresh name, so each program
+// compiles in every form, and a name may refer to a slot, a capture, a box or a global.
+struct Writer {
+    out: Vec<u8>
+    names: u64 = 0
+    depth: u32 = 0
+    loops: u32 = 0
+    functions: u32 = 0
+    awaits: bool = false
+    yields: bool = false
+}
+
+fn Writer.put(mut w: Writer, text: [u8]) { w.out.push_bytes(text) }
+
+fn Writer.fresh(mut w: Writer) -> str {
+    w.names += 1
+    "v${w.names - 1}"
+}
+
+// A name some statement declares, or a global one.
+fn Writer.name(mut w: Writer, mut t: std.Tape) {
+    let n = t.pick(w.names + 2)
+    let name = if n < w.names { "v$n" } else { "g${n - w.names}" }
+    w.put(name)
+}
+
+const BINARY: [str; 18] = [
+    "+", "-", "*", "%", "**", "==", "!==", "<", ">=", "&", "<<", ">>>", "in", "instanceof", "&&", "||", "??", ",",
+]
+const ASSIGN: [str; 8] = ["=", "+=", "-=", "**=", ">>=", "&&=", "||=", "??="]
+const ATOMS: [str; 10] = ["7", "300", "1.5", "2n", "'s'", "\"\"", "null", "true", "this", "`t`"]
+
+fn Writer.expression(mut w: Writer, mut t: std.Tape) {
+    w.depth += 1
+    let kind = if w.depth > 5 { t.pick(2) } else { t.pick(21) }
+    w.put("(")
+    match kind {
+        0 => w.put(ATOMS[t.pick(ATOMS.len())]),
+        1 => w.name(mut t),
+        2 | 3 => {
+            // `??` never stands beside `&&` or `||`, since each operand has its own parentheses.
+            w.expression(mut t)
+            w.put(" ")
+            w.put(BINARY[t.pick(BINARY.len())])
+            w.put(" ")
+            w.expression(mut t)
+        },
+        4 | 5 => {
+            w.target(mut t)
+            w.put(ASSIGN[t.pick(ASSIGN.len())])
+            w.expression(mut t)
+        },
+        6 => {
+            let back = t.bool()
+            if !back { w.put(if t.bool() { "++" } else { "--" }) }
+            w.target(mut t)
+            if back { w.put(if t.bool() { "++" } else { "--" }) }
+        },
+        7 => {
+            w.put(["!", "-", "+", "~", "typeof ", "void ", "delete this.x||"][t.pick(7)])
+            w.expression(mut t)
+        },
+        8 => {
+            w.expression(mut t)
+            w.put("?")
+            w.expression(mut t)
+            w.put(":")
+            w.expression(mut t)
+        },
+        9 | 10 => {
+            w.target(mut t)
+            w.put(if t.pick(3) == 0 { "?.(" } else { "(" })
+            w.list(mut t)
+            w.put(")")
+        },
+        11 => {
+            w.put("new ")
+            w.name(mut t)
+            w.put("(")
+            w.list(mut t)
+            w.put(")")
+        },
+        12 => {
+            w.put("[")
+            if t.bool() { w.put(",") }
+            w.list(mut t)
+            w.put("]")
+        },
+        13 => w.object(mut t),
+        14 => {
+            if t.bool() { w.name(mut t) }
+            w.put("`a$${")
+            w.expression(mut t)
+            w.put("}b`")
+        },
+        15 | 16 => w.function(mut t),
+        17 => w.class(mut t),
+        18 => {
+            if w.awaits { w.put("await ") }
+            w.expression(mut t)
+        },
+        19 => {
+            if w.yields { w.put(if t.bool() { "yield " } else { "yield* " }) }
+            w.expression(mut t)
+        },
+        _ => {
+            w.put("[")
+            w.target(mut t)
+            w.put("=1,...")
+            w.target(mut t)
+            w.put("]=")
+            w.expression(mut t)
+        },
+    }
+    w.put(")")
+    w.depth -= 1
+}
+
+// Something to assign to, call or read.
+fn Writer.target(mut w: Writer, mut t: std.Tape) {
+    let kind = if w.depth > 5 { 0 } else { t.pick(4) }
+    w.name(mut t)
+    match kind {
+        2 => w.put(".p"),
+        3 => {
+            w.put("[")
+            w.expression(mut t)
+            w.put("]")
+        },
+        _ => {},
+    }
+}
+
+fn Writer.list(mut w: Writer, mut t: std.Tape) {
+    for i in 0..t.pick(4) {
+        if i > 0 { w.put(",") }
+        if t.pick(4) == 0 { w.put("...") }
+        w.expression(mut t)
+    }
+}
+
+fn Writer.object(mut w: Writer, mut t: std.Tape) {
+    w.put("{")
+    for _ in 0..t.pick(4) {
+        match t.pick(6) {
+            0 => w.put("a:"),
+            1 => w.put("'b-c':"),
+            2 => {
+                w.put("[")
+                w.expression(mut t)
+                w.put("]:")
+            },
+            3 => w.put("..."),
+            4 => {
+                w.put(["get x()", "set x(q)", "*y()", "async z()", "m()"][t.pick(5)])
+                w.body(mut t, false, false)
+                w.put(",")
+                continue
+            },
+            _ => w.put("d:"),
+        }
+        w.expression(mut t)
+        w.put(",")
+    }
+    w.put("}")
+}
+
+fn Writer.function(mut w: Writer, mut t: std.Tape) {
+    let kind = t.pick(5)
+    match kind {
+        0 => w.put("function "),
+        1 => w.put("async function "),
+        2 => w.put("function* "),
+        3 => w.put("async "),
+        _ => {},
+    }
+    w.parameters(mut t)
+    if kind >= 3 { w.put("=>") }
+    w.body(mut t, kind is 1 | 3, kind == 2)
+}
+
+fn Writer.parameters(mut w: Writer, mut t: std.Tape) {
+    w.put("(")
+    for i in 0..t.pick(3) {
+        let name = w.fresh()
+        match t.pick(4) {
+            0 => {
+                w.put("{a:")
+                w.put(name)
+                w.put("}={}")
+            },
+            1 => {
+                w.put(name)
+                w.put("=1")
+            },
+            _ => w.put(name),
+        }
+        w.put(",")
+    }
+    if t.pick(4) == 0 {
+        w.put("...")
+        let name = w.fresh()
+        w.put(name)
+    }
+    w.put(")")
+}
+
+// A function's braces, whose statements may return and hold no `break` of the code around it.
+fn Writer.body(mut w: Writer, mut t: std.Tape, awaits: bool, yields: bool) {
+    let functions = w.functions + 1
+    w.body_at(mut t, awaits, yields, functions)
+}
+
+fn Writer.body_at(mut w: Writer, mut t: std.Tape, awaits: bool, yields: bool, functions: u32) {
+    let saved = (w.loops, w.awaits, w.yields, w.functions)
+    w.loops = 0
+    w.awaits = awaits
+    w.yields = yields
+    w.functions = functions
+    w.block(mut t)
+    w.functions = saved.3
+    w.loops = saved.0
+    w.awaits = saved.1
+    w.yields = saved.2
+}
+
+fn Writer.class(mut w: Writer, mut t: std.Tape) {
+    let derived = t.bool()
+    w.put("class ")
+    if derived {
+        w.put("extends ")
+        w.name(mut t)
+    }
+    w.put("{")
+    for i in 0..t.pick(4) {
+        match t.pick(6) {
+            0 => w.put("#p$i=1;"),
+            1 => w.put("static s=this;"),
+            2 => w.put("get g(){return super.g}"),
+            3 => {
+                // A static block holds no `return`.
+                w.put("static")
+                w.body_at(mut t, false, false, 0)
+            },
+            4 => {
+                w.put("async*m()")
+                w.body(mut t, true, true)
+            },
+            _ => w.put("[g0]=()=>this;"),
+        }
+    }
+    if derived && t.bool() { w.put("constructor(){super(...arguments);this.a=new.target}") }
+    w.put("}")
+}
+
+fn Writer.block(mut w: Writer, mut t: std.Tape) {
+    w.put("{")
+    if w.depth <= 5 {
+        for _ in 0..t.pick(4) { w.statement(mut t) }
+    }
+    w.put("}")
+}
+
+fn Writer.loop(mut w: Writer, mut t: std.Tape) {
+    w.loops += 1
+    w.block(mut t)
+    w.loops -= 1
+}
+
+fn Writer.declaration(mut w: Writer, mut t: std.Tape) {
+    let kind = t.pick(4)
+    let a = w.fresh()
+    let b = w.fresh()
+    w.put(["let ", "const ", "var "][t.pick(3)])
+    match kind {
+        0 => w.put("[$a,...$b]"),
+        1 => w.put("{x:$a=1,...$b}"),
+        _ => w.put(a),
+    }
+    w.put("=")
+    w.expression(mut t)
+    w.put(";")
+}
+
+fn Writer.statement(mut w: Writer, mut t: std.Tape) {
+    w.depth += 1
+    match t.pick(16) {
+        0 | 1 | 2 => w.declaration(mut t),
+        3 => {
+            w.put("if(")
+            w.expression(mut t)
+            w.put(")")
+            w.block(mut t)
+            if t.bool() {
+                w.put("else")
+                w.block(mut t)
+            }
+        },
+        4 => {
+            w.put("while(")
+            w.expression(mut t)
+            w.put(")")
+            w.loop(mut t)
+        },
+        5 => {
+            let i = w.fresh()
+            w.put("for(let $i=0;$i<9;$i++)")
+            w.loop(mut t)
+        },
+        6 => {
+            let i = w.fresh()
+            w.put(if w.awaits && t.bool() { "for await(" } else { "for(" })
+            w.put(["const ", "let ", "var "][t.pick(3)])
+            w.put(if t.bool() { "[$i] of " } else { "$i of " })
+            w.expression(mut t)
+            w.put(")")
+            w.loop(mut t)
+        },
+        7 => {
+            let i = w.fresh()
+            w.put("for(const $i in ")
+            w.expression(mut t)
+            w.put(")")
+            w.loop(mut t)
+        },
+        8 | 9 => {
+            // The engine refuses a function whose deepest code is a function declaration in a
+            // `catch` block, as CORPUS records, so a call that is deeper stands first.
+            w.put("g0(1,2);try")
+            w.block(mut t)
+            let kind = t.pick(3)
+            if kind != 0 {
+                let e = w.fresh()
+                w.put("catch($e)")
+                w.block(mut t)
+            }
+            if kind != 1 {
+                w.put("finally")
+                w.block(mut t)
+            }
+        },
+        10 => {
+            w.put("switch(")
+            w.expression(mut t)
+            w.put("){case 1:")
+            w.expression(mut t)
+            w.put(";break;default:")
+            w.expression(mut t)
+            w.put("}")
+        },
+        11 => {
+            if w.loops > 0 { w.put(if t.bool() { "break;" } else { "continue;" }) }
+        },
+        12 => {
+            if w.functions > 0 && t.bool() {
+                w.put("return ")
+            } else if t.pick(4) == 0 {
+                w.put("throw ")
+            }
+            w.expression(mut t)
+            w.put(";")
+        },
+        13 => {
+            let f = w.fresh()
+            w.put("function $f")
+            w.parameters(mut t)
+            w.body(mut t, false, false)
+        },
+        14 => {
+            let r = w.fresh()
+            w.put("{using $r=null;")
+            w.expression(mut t)
+            w.put("}")
+        },
+        _ => {
+            w.expression(mut t)
+            w.put(";")
+        },
+    }
+    w.depth -= 1
+}
+
+fn write_program(mut t: std.Tape, form: u64) -> Vec<u8> {
+    let w = Writer { out: [], awaits: form > 0 }
+    for _ in 0..t.uint_span(1, 5) { w.statement(mut t) }
+    w.out.clone()
+}
+
+@derive(Copy, Eq)
+enum Damage { None, Jump, Constant, Bound, Lines, Capture }
+
+// Breaks the first code cell that has a place for `damage`, the way a wrong emitter would.
+fn spoil(mut h: js.Heap, damage: Damage) {
+    let at: u32 = 16
+    while at < h.top && damage != .None {
+        if h.header(at).kind == js.KIND_CODE && spoil_cell(mut h, h.code(at), damage) { return }
+        at += h.cell_size(at)
+    }
+}
+
+fn spoil_cell(mut h: js.Heap, c: js.Code, damage: Damage) -> bool {
+    let len = h.cell_len(c.code)
+    let base = c.code.to_u64() + 16
+    match damage {
+        .Bound => {
+            // The second instruction claims one value more than the first one leaves.
+            let pc = js.op_of(h.raw(c.code)[0]).size()
+            let at = base + (len + pc).to_u64()
+            if h.bytes[at] >= 254 { return false }
+            h.bytes[at] += 1
+            return true
+        },
+        .Lines => {
+            if h.cell_len(c.lines) < 16 { return false }
+            h.put_word(c.lines, 2, 0)
+            return h.word_at(c.lines, 0) <= 0
+        },
+        .Capture => {
+            if c.ncaps == 0 || h.word_at(c.caps, 0) == 0xFFFF_FFFF { return false }
+            h.put_word(c.caps, 0, 0xFFFE)
+            return true
+        },
+        _ => {},
+    }
+    let pc: u32 = 0
+    while pc < len {
+        let op = js.op_of(h.raw(c.code)[pc])
+        let operand = base + pc.to_u64() + 1
+        if damage == .Jump && op.format() == .I32 {
+            h.put_u32(operand.to_u32(), h.u32_at(operand.to_u32()).wrapping_add(1))
+            return true
+        }
+        if damage == .Constant && names(op) == .Text {
+            std.bytes.store_u16_le_slice(mut h.bytes, operand, 0xFFFF)
+            return true
+        }
+        pc += op.size()
+    }
+    false
+}
+
+// Whether a program of the grammar compiles to well-formed cells that `damage` then breaks.
+fn sound(mut t: std.Tape, damage: Damage) -> bool {
+    let form = t.pick(FORMS)
+    let src = write_program(mut t, form)
+    t.show("form $form", std.text.from_utf8_lossy(src))
+    let vm = machine()
+    let diag = Diagnostic {}
+    let meta: Vec<u8> = []
+    if (try build(mut vm, src, form, mut diag, mut meta)) is .Err(_) {
+        t.show("error at ${diag.at}", std.text.from_utf8_lossy(diag.message))
+        return false
+    }
+    spoil(mut vm.heap, damage)
+    let cells: u32 = 0
+    let bad = heap_defect(vm.heap, src.len(), mut cells)
+    t.show("defect", bad)
+    bad.len() == 0 && cells > 0
+}
+
+test "programs of the grammar compile to well-formed cells" {
+    verify.property(seed: 21, trials: 600) { mut t => sound(mut t, .None) }
+}
+
+test "the cell law catches each kind of damage" {
+    let kinds: [(str, Damage); 5] = [
+        ("jump", .Jump),
+        ("constant", .Constant),
+        ("bound", .Bound),
+        ("lines", .Lines),
+        ("capture", .Capture),
+    ]
+    for (name, damage) in kinds {
+        let proof = verify.check(.{ name: "cells", seed: 21, trials: 300 }) { mut t => sound(mut t, damage) }
+        verify.breaks(name, proof, .{}).assert_caught()
+    }
+}
+
+// Pieces of source without a number, a slash or a wide character.
+const PIECES: [str; 78] = [
+    "(", ")", "[", "]", "{", "}", ";", ",", "...", "=>", "=", "?", ":", "?.", ".", "`", "$${", "'", "\"", "*", "**",
+    "++", "+", "-", "!", "await ", "yield ", "async ", "function ", "class ", "extends ", "super", "this", "new ",
+    "new.target", "let ", "const ", "var ", "for (", " of ", " in ", "using ", "static ", "get ", "set ", "#x", "@d ",
+    "accessor ", "return ", "break ", "continue ", "a:", "try {", "} catch {", "} finally {", "with (o) ", "eval(x)",
+    "arguments", "'use strict';", "import ", "export ", "default ", "from ", "\\u0061", "\\", "\n", "??=", "&&", "||",
+    " as T", ": T", "<", ">", "delete ", "switch (x) {", "while (x) ", "a", "b",
+]
+
+fn scraps(mut t: std.Tape, max: u64) -> Vec<u8> {
+    let src: Vec<u8> = []
+    for _ in 0..t.pick(max) { src.push_bytes(PIECES[t.pick(PIECES.len())]) }
+    src
+}
+
+// Whether each form of `src` compiles to well-formed cells or reports an error inside it.
+// `deaf` plants a compiler that reports every error one byte past the source.
+fn answers(src: [u8], deaf: bool) -> bool {
+    let vm = sized_machine(1 << 18)
+    for form in 0..FORMS {
+        reset(mut vm)
+        let diag = Diagnostic {}
+        let meta: Vec<u8> = []
+        match try build(mut vm, src, form, mut diag, mut meta) {
+            .Ok(_) => {
+                let cells: u32 = 0
+                if heap_defect(vm.heap, src.len(), mut cells).len() > 0 { return false }
+            },
+            .Err(e) => {
+                let at = if deaf { src.len() + 1 } else { diag.at.to_u64() }
+                if e != .Syntax || diag.message.len() == 0 || at > src.len() { return false }
+            },
+        }
+    }
+    true
+}
+
+test "any source compiles or reports an error inside it" (seed: u64, mut t: std.Tape) {
+    let src = scraps(mut t, 20)
+    t.show("source", std.text.from_utf8_lossy(src))
+    assert answers(src, false)
+}
+
+test "scraps of source compile or report an error inside them" {
+    verify.property(seed: 31, trials: 3000) { mut t =>
+        let src = scraps(mut t, 24)
+        t.show("source", std.text.from_utf8_lossy(src))
+        answers(src, false)
+    }
+    let proof = verify.check(.{ name: "answers", seed: 31, trials: 200 }) { mut t => answers(scraps(mut t, 24), true) }
+    verify.breaks("late error", proof, .{}).assert_caught()
+}
+
+test "nesting past the limit is an error, not a trap" {
+    for (open, close) in [("(", ")"), ("[", "]"), ("{", "}"), ("()=>{", "}"), ("a?b:", ""), ("!", "")] {
+        let src: Vec<u8> = []
+        for _ in 0..1200 { src.push_bytes(open) }
+        src.push_bytes("a")
+        for _ in 0..1200 { src.push_bytes(close) }
+        let vm = machine()
+        let diag = Diagnostic {}
+        let failed = (try compile(mut vm, src, .ClassicScript, 7, false, mut diag)) is .Err(.Syntax)
+        assert failed
+        assert vm.heap.top == 16
+    }
+}

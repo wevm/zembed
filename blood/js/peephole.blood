@@ -1,0 +1,266 @@
+// Ports src/peephole.zig at 6818f0cd.
+//
+// Rewrites a function's resolved bytecode before it moves into the heap: it threads jumps that
+// land on a `Jump`, and drops instructions that change nothing. It drops `Skip2` and `Nop`, a
+// `Jump` to the next instruction, the `Dup` and `Pop` around a store whose value an expression
+// statement discards, and a `ToNumeric` before `Inc` or `Dec`.
+//
+// A dropped instruction never jumps. It never throws either, except a `ToNumeric` whose `Inc` or
+// `Dec` throws the same error in the same expression, so no error position moves. The pass drops
+// a `Dup`, `Inc`, or `Pop` only when no jump lands inside the pattern, so every path into the
+// rewritten code sees the stack it saw before. Each jump and each line entry then maps to the
+// next kept instruction.
+namespace js.peephole
+
+@derive(Copy)
+struct Insn { pc: u32, op: js.Op, keep: bool = true, target: bool = false }
+
+const NONE: u32 = 0xFFFF_FFFF
+
+/// Rewrites `code` in place, and moves the pcs of `lines`, its `(pc, source)` pairs, to match.
+pub fn optimize(mut code: Vec<u8>, mut lines: Vec<u32>) {
+    let insns = decode(code)
+    thread(mut code, insns)
+    mark_targets(code, mut insns)
+    drop_idle(code, mut insns)
+    registers(mut code, mut insns, lines)
+    let map: Vec<u32> = Vec.filled(code.len() + 1, 0)
+    let len = remap(insns, mut map)
+    write(mut code, insns, map)
+    code.truncate(len.to_u64())
+    move_lines(mut lines, map)
+    assert lines.len() % 2 == 0
+}
+
+priv fn decode(code: [u8]) -> Vec<Insn> {
+    let insns: Vec<Insn> = Vec.with_capacity(code.len() / 2)
+    let len = code.len().to_u32()
+    let pc: u32 = 0
+    while pc < len {
+        let op = js.op_of(code[pc])
+        insns.push(Insn { pc, op })
+        pc += op.size()
+    }
+    assert pc == len
+    insns
+}
+
+@inline
+priv fn target_of(code: [u8], pc: u32) -> u32 {
+    let to = pc.to_i64() + 5 + js.read_i32(code, pc + 1).to_i64()
+    assert to >= 0
+    assert to <= code.len().to_i64()
+    to.to_u32()
+}
+
+@inline
+priv fn set_target(mut code: [u8], pc: u32, to: u32) {
+    let rel = to.to_i64() - pc.to_i64() - 5
+    std.bytes.store_u32_le_slice(mut code, pc.to_u64() + 1, rel.to_u32())
+}
+
+/// Points each jump that lands on a `Jump` at that jump's target. Each jump follows at most 16
+/// links, so a cycle of jumps ends the walk.
+priv fn thread(mut code: Vec<u8>, insns: [Insn]) {
+    let len = code.len().to_u32()
+    for insn in insns {
+        if insn.op.format() != .I32 { continue }
+        let t = target_of(code, insn.pc)
+        let links: u32 = 0
+        while links < 16 && t < len && js.op_of(code[t]) == .Jump {
+            let next = target_of(code, t)
+            if next == t { break }
+            t = next
+            links += 1
+        }
+        set_target(mut code, insn.pc, t)
+    }
+}
+
+priv fn mark_targets(code: [u8], mut insns: Vec<Insn>) {
+    for i in 0..insns.len() {
+        if insns[i].op.format() != .I32 { continue }
+        let t = find(insns, target_of(code, insns[i].pc))
+        if t != NONE { insns[t].target = true }
+    }
+}
+
+/// The index of the instruction at `pc`, or `NONE`.
+priv fn find(insns: [Insn], pc: u32) -> u32 {
+    let lo: u32 = 0
+    let hi = insns.len().to_u32()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if insns[mid].pc < pc { lo = mid + 1 } else { hi = mid }
+    }
+    if lo.to_u64() < insns.len() && insns[lo].pc == pc { lo } else { NONE }
+}
+
+priv fn is_store(op: js.Op) -> bool { op is .SetLoc | .SetBox | .SetCap | .SetGlobal }
+
+priv fn is_step(op: js.Op) -> bool { op is .Inc | .Dec }
+
+/// The index of the next kept instruction after `i`, or `NONE`.
+@inline
+priv fn next_kept(insns: [Insn], i: u32) -> u32 {
+    if i == NONE { return NONE }
+    let j = i + 1
+    while j.to_u64() < insns.len() {
+        if insns[j].keep { return j }
+        j += 1
+    }
+    NONE
+}
+
+priv fn drop_idle(code: [u8], mut insns: Vec<Insn>) {
+    let count = insns.len().to_u32()
+    for i in 0..count {
+        if insns[i].op is .Skip2 | .Nop { insns[i].keep = false }
+    }
+    // A `Dup` before a store whose result a `Pop` discards: `Dup Set Pop` is `Set`.
+    for i in 0..count {
+        if !insns[i].keep || insns[i].op != .Dup { continue }
+        let s = next_kept(insns, i)
+        let p = next_kept(insns, s)
+        if p == NONE { continue }
+        if !is_store(insns[s].op) || insns[p].op != .Pop { continue }
+        if insns[s].target || insns[p].target { continue }
+        insns[i].keep = false
+        insns[p].keep = false
+    }
+    // A postfix update whose old value a `Pop` discards: `Dup Inc Set Pop` is `Inc Set`.
+    for i in 0..count {
+        if !insns[i].keep || insns[i].op != .Dup { continue }
+        let u = next_kept(insns, i)
+        let s = next_kept(insns, u)
+        let p = next_kept(insns, s)
+        if p == NONE { continue }
+        if !is_step(insns[u].op) { continue }
+        if !is_store(insns[s].op) || insns[p].op != .Pop { continue }
+        if insns[u].target || insns[s].target || insns[p].target { continue }
+        insns[i].keep = false
+        insns[p].keep = false
+    }
+    // A `ToNumeric` right before `Inc` or `Dec`, which convert their operand the same way and
+    // throw the same error: `ToNumeric Inc` is `Inc`.
+    for i in 0..count {
+        if !insns[i].keep || insns[i].op != .ToNumeric { continue }
+        let u = next_kept(insns, i)
+        if u == NONE { continue }
+        if !is_step(insns[u].op) || insns[u].target { continue }
+        insns[i].keep = false
+    }
+    // A `Jump` that lands where it falls through.
+    for i in 0..count {
+        if !insns[i].keep || insns[i].op != .Jump { continue }
+        let t = target_of(code, insns[i].pc)
+        if t <= insns[i].pc { continue }
+        let end = std.num.min(find(insns, t), count)
+        let j = i + 1
+        while j < end && !insns[j].keep { j += 1 }
+        if j == end { insns[i].keep = false }
+    }
+}
+
+/// Whether `registers` folds `op` over two registers.
+priv fn folds_pair(op: js.Op) -> bool {
+    match op {
+        .Add | .Sub | .Mul | .Div | .Mod | .Band | .Bor | .Bxor | .Shl | .Sar | .Shr => true,
+        .Lt | .Le | .Gt | .Ge => true,
+        _ => false,
+    }
+}
+
+/// Folds adjacent register reads only within one source position and basic block. Retains the
+/// store as a return address for coercions, which may suspend before the result exists.
+priv fn registers(mut code: Vec<u8>, mut insns: Vec<Insn>, lines: [u32]) {
+    let line: u64 = 0
+    for i in 0..insns.len().to_u32() {
+        let first = insns[i]
+        if !first.keep || first.op != .GetLoc { continue }
+        let j = next_kept(insns, i)
+        if j == NONE { break }
+        let pair = insns[j].op == .GetLoc
+        let k = if pair { next_kept(insns, j) } else { j }
+        if k == NONE { break }
+        let op = insns[k].op
+        if pair {
+            if !folds_pair(op) { continue }
+        } else if !is_step(op) {
+            continue
+        }
+        while line < lines.len() && lines[line] <= first.pc { line += 2 }
+        if line < lines.len() && lines[line] <= insns[k].pc {
+            if pair && !insns[j].target && !insns[k].target {
+                insns[i].op = .RegPair
+                code[first.pc] = js.Op.RegPair.byte()
+            }
+            continue
+        }
+        let a = js.read_u16(code, first.pc + 1)
+        let b = if pair { js.read_u16(code, insns[j].pc + 1) } else { a }
+        if a > 255 || b > 255 { continue }
+        let entered = false
+        for part in i + 1..k + 1 { entered = entered || insns[part].target }
+        if entered { continue }
+        assert first.pc + 4 <= insns[k].pc + 1
+        insns[i].op = .RegMath
+        code[first.pc] = js.Op.RegMath.byte()
+        code[first.pc + 1] = a.to_u8()
+        code[first.pc + 2] = b.to_u8()
+        code[first.pc + 3] = op.byte()
+        insns[j].keep = false
+        insns[k].keep = false
+    }
+}
+
+/// Fills `map` with each old instruction start's new offset, a dropped instruction taking the
+/// next kept one's. Returns the new length.
+priv fn remap(insns: [Insn], mut map: Vec<u32>) -> u32 {
+    let out: u32 = 0
+    for insn in insns {
+        map[insn.pc] = out
+        if insn.keep { out += insn.op.size() }
+    }
+    let len = map.len() - 1
+    map[len] = out
+    assert out.to_u64() <= len
+    out
+}
+
+/// Moves each kept instruction down to its new offset. An instruction never moves up, so the
+/// bytes a later one reads are still in place.
+priv fn write(mut code: Vec<u8>, insns: [Insn], map: [u32]) {
+    for insn in insns {
+        if !insn.keep { continue }
+        let at = map[insn.pc]
+        assert at <= insn.pc
+        if insn.op.format() == .I32 {
+            let to = map[target_of(code, insn.pc)]
+            code[at] = code[insn.pc]
+            set_target(mut code, at, to)
+        } else if at != insn.pc {
+            for b in 0..insn.op.size() { code[at + b] = code[insn.pc + b] }
+        }
+    }
+}
+
+/// Moves each line entry to its instruction's new pc. Entries that land on one pc keep the last
+/// source, as `Compiler.mark` does.
+priv fn move_lines(mut lines: Vec<u32>, map: [u32]) {
+    let n: u64 = 0
+    let i: u64 = 0
+    while i < lines.len() {
+        let pc = map[lines[i]]
+        let source = lines[i + 1]
+        i += 2
+        if n >= 2 && lines[n - 2] == pc {
+            lines[n - 1] = source
+            continue
+        }
+        lines[n] = pc
+        lines[n + 1] = source
+        n += 2
+    }
+    lines.truncate(n)
+}

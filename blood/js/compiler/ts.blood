@@ -1,0 +1,551 @@
+// Erasable TypeScript syntax only. Types move the lexer, never the emitter or scope.
+// In particular no enum, namespace or parameter property may create a runtime value.
+namespace js.compiler
+
+// Assertions preserve inferred names without extending `Function.prototype.toString`.
+pub fn Compiler.ts_assertion(mut c: Compiler) fails { Error } {
+    let before = c.prev_end
+    c.advance()?
+    c.ts_read()?
+    c.extend_hinted(before)
+}
+
+/// Extends the last named function's end over the type syntax after it, which ended at
+/// `before`.
+pub fn Compiler.extend_hinted(mut c: Compiler, before: u32) {
+    if c.hinted is .Some(h) {
+        if only_parens(c.src[h.end.to_u64()..before.to_u64()]) {
+            c.hinted = .Some(Hinted { func: h.func, end: c.prev_end })
+        }
+    }
+}
+
+pub fn Compiler.ts_annotation(mut c: Compiler) fails { Error } {
+    if c.eat(":")? { c.ts_read()? }
+}
+
+pub fn Compiler.ts_parameter_type(mut c: Compiler, rest: bool) fails { Error } {
+    let optional = !rest && c.eat("?")?
+    c.ts_annotation()?
+    if optional && c.is("=") { fail c.unexpected() }
+}
+
+pub fn Compiler.ts_is_declaration(c: Compiler) -> bool {
+    if !c.is("type") && !c.is("interface") && !c.is("declare") { return false }
+    let lex = c.lex
+    let name = js.lexer.next(c.src, mut lex)
+    !name.newline && name.kind == .Ident
+}
+
+pub fn Compiler.ts_declaration_item(mut c: Compiler) fails { Error } {
+    if c.eat("declare")? {
+        ambient(mut c)?
+        return
+    }
+    let alias = c.is("type")
+    c.advance()?
+    c.ident_name()?
+    if c.is("<") { c.ts_parameters()? }
+    if alias {
+        c.expect("=")?
+        c.ts_read()?
+        c.semicolon()?
+        return
+    }
+    if c.eat("extends")? { type_list(mut c)? }
+    if !c.is("{") { fail c.unexpected() }
+    c.ts_read()?
+}
+
+/// Reads types that commas separate.
+priv fn type_list(mut c: Compiler) fails { Error } {
+    while true {
+        c.ts_read()?
+        if !c.eat(",")? { return }
+    }
+}
+
+priv fn ambient(mut c: Compiler) fails { Error } {
+    if c.is("var") || c.is("let") || (c.is("const") && !c.next_is("enum")) {
+        c.advance()?
+        while true {
+            c.binding_name()?
+            c.ts_annotation()?
+            if !c.eat(",")? { break }
+        }
+        c.semicolon()?
+        return
+    }
+    if c.eat("function")? {
+        c.binding_name()?
+        if !c.ts_signature()? { fail c.unexpected() }
+        return
+    }
+    if c.eat("class")? {
+        c.binding_name()?
+        if c.is("<") { c.ts_parameters()? }
+        if c.eat("extends")? { c.ts_read()? }
+        c.ts_implements()?
+        if !c.is("{") { fail c.unexpected() }
+        c.ts_read()?
+        return
+    }
+    if c.eat("const")? {
+        c.expect("enum")?
+    } else if c.eat("global")? {
+        c.skip_block()?
+        return
+    } else if !c.eat("enum")? && !c.eat("namespace")? && !c.eat("module")? {
+        fail c.unexpected()
+    }
+    if c.tok.kind == .String { c.advance()? } else { c.ident_name()? }
+    c.skip_block()?
+}
+
+pub fn Compiler.ts_implements(mut c: Compiler) fails { Error } {
+    if c.eat("implements")? { type_list(mut c)? }
+}
+
+/// Probe a signature before a function allocates slots or emits parameter initializers.
+pub fn Compiler.ts_signature(mut c: Compiler) -> bool fails { Error } {
+    let saved = c.save()
+    let ok = match try signature_only(mut c) {
+        .Ok(found) => found,
+        .Err(_) => false,
+    }
+    if !ok {
+        c.restore(saved)
+        c.forget(saved)
+    }
+    ok
+}
+
+priv fn signature_only(mut c: Compiler) -> bool fails { Error } {
+    if c.is("<") { c.ts_parameters()? }
+    c.expect("(")?
+    while !c.is(")") {
+        let rest = c.eat("...")?
+        c.ident_name()?
+        c.ts_parameter_type(rest)?
+        if !c.eat(",")? { break }
+    }
+    c.expect(")")?
+    c.ts_annotation()?
+    if c.is("{") { return false }
+    c.semicolon()?
+    true
+}
+
+pub fn Compiler.ts_field_type(mut c: Compiler) fails { Error } {
+    if !c.eat("?")? { c.eat("!")? }
+    c.ts_annotation()?
+}
+
+pub fn Compiler.ts_modifiers(mut c: Compiler) -> bool fails { Error } {
+    let erased = false
+    while c.is("readonly") || c.is("override") || c.is("declare") || c.is("abstract") || c.is("public") || c.is("private") || c.is("protected") {
+        if !modifier(mut c) { break }
+        erased = erased || c.is("declare") || c.is("abstract")
+        c.advance()?
+    }
+    erased
+}
+
+pub fn Compiler.ts_index_signature(mut c: Compiler) -> bool fails { Error } {
+    if !c.is("[") { return false }
+    let saved = c.save()
+    c.advance()?
+    if c.tok.kind != .Ident || !c.next_is(":") {
+        c.restore(saved)
+        return false
+    }
+    c.advance()?
+    c.advance()?
+    c.ts_read()?
+    c.expect("]")?
+    c.expect(":")?
+    c.ts_read()?
+    c.semicolon()?
+    true
+}
+
+/// `import type from 'x'` imports a value named type. Leave it to the loader.
+pub fn Compiler.ts_module_item(mut c: Compiler, importing: bool) -> bool fails { Error } {
+    let saved = c.save()
+    c.advance()?
+    if !importing && c.ts_is_declaration() {
+        c.ts_declaration_item()?
+        return true
+    }
+    if !c.eat("type")? || (importing && c.is("from") && !c.next_is("from")) {
+        c.restore(saved)
+        return false
+    }
+    let star = c.eat("*")?
+    if star {
+        if importing || c.is("as") {
+            c.expect("as")?
+            c.ident_name()?
+        }
+    } else if c.eat("{")? {
+        while !c.is("}") {
+            c.ident_name()?
+            if c.eat("as")? { c.ident_name()? }
+            if !c.eat(",")? { break }
+        }
+        c.expect("}")?
+    } else if importing {
+        c.ident_name()?
+    } else {
+        fail c.unexpected()
+    }
+    if importing || star || c.is("from") {
+        c.expect("from")?
+        if c.tok.kind != .String { fail c.unexpected() }
+        c.advance()?
+    }
+    c.semicolon()?
+    true
+}
+
+pub fn Compiler.ts_parameters(mut c: Compiler) fails { Error } {
+    c.expect("<")?
+    while true {
+        c.eat("in")?
+        if c.is("out") && !c.next_is(">") && !c.next_is(",") { c.advance()? }
+        c.eat("const")?
+        c.ident_name()?
+        if c.eat("extends")? { c.ts_read()? }
+        if c.eat("=")? { c.ts_read()? }
+        if !c.eat(",")? || c.is(">") { break }
+    }
+    c.ts_close_angle()?
+}
+
+/// Commit at calls, tags and expression boundaries, never before a right operand.
+pub fn Compiler.ts_call_types(mut c: Compiler) fails { Error } {
+    if comparison(mut c) { return }
+    let saved = c.save()
+    let call_follows = match try type_arguments(mut c) {
+        .Ok(found) => found,
+        .Err(_) => false,
+    }
+    if !call_follows {
+        c.restore(saved)
+        c.forget(saved)
+    }
+}
+
+/// In `a < b < c`, one scan rules out every opener instead of probing each suffix.
+/// Stop at anything that could quote a delimiter or nest it. Each `>` can close
+/// at most one `<`. Keep the first possible match and everything after it.
+priv fn comparison(mut c: Compiler) -> bool {
+    let start = c.tok.start
+    if start >= c.comparison_start && start < c.comparison_end { return true }
+    let len = c.src.len().to_u32()
+    let at = c.tok.end
+    let limit = at + MAX_DEPTH * 4
+    let depth: u32 = 1
+    let closed = false
+    while at < len {
+        if at == limit { return false }
+        match c.src[at] {
+            ';' | ')' | ']' | '}' => break,
+            '(' | '[' | '{' | '/' | '\'' | '"' | '`' => return false,
+            '<' => depth += 1,
+            '>' => {
+                depth -= 1
+                if depth == 0 { return false }
+                closed = true
+            },
+            _ => {},
+        }
+        at += 1
+    }
+    let end = at
+    if closed {
+        let right: u32 = 0
+        while at > start {
+            at -= 1
+            if c.src[at] == '>' { right += 1 }
+            if c.src[at] == '<' && right > 0 {
+                right -= 1
+                end = at
+            }
+        }
+    }
+    assert start < end
+    c.comparison_start = start
+    c.comparison_end = end
+    true
+}
+
+priv fn type_arguments(mut c: Compiler) -> bool fails { Error } {
+    c.expect("<")?
+    type_list(mut c)?
+    c.expect(">")?
+    c.is("(") || c.is(";") || c.is(")") || c.is(",") || c.is("]") || c.is("}") || c.tok.kind is .Eof | .TemplateFull | .TemplateHead
+}
+
+/// Rescan the suffix of `>>`, `>=` or `>>=` as an ordinary token.
+pub fn Compiler.ts_close_angle(mut c: Compiler) fails { Error } {
+    if c.tok.kind != .Punct || c.src[c.tok.start] != '>' { fail c.unexpected() }
+    c.tok.end = c.tok.start + 1
+    c.lex.at = c.tok.end
+    c.advance()?
+}
+
+priv fn label(mut c: Compiler) -> bool fails { Error } {
+    if c.tok.kind != .Ident || (!c.next_is(":") && !c.next_is("?")) { return false }
+    let saved = c.save()
+    c.advance()?
+    c.eat("?")?
+    if c.eat(":")? { return true }
+    c.restore(saved)
+    false
+}
+
+priv fn type_head(mut c: Compiler) fails { Error } {
+    if c.is("|") || c.is("&") { c.advance()? }
+    while c.is("readonly") || c.is("typeof") || c.is("keyof") || (c.is("unique") && c.next_is("symbol")) || (c.is("abstract") && c.next_is("new")) {
+        c.advance()?
+    }
+    if c.eat("-")? && !(c.tok.kind is .Number | .BigInt) { fail c.unexpected() }
+    if c.eat("new")? && !c.is("(") && !c.is("<") { fail c.unexpected() }
+    if c.eat("<")? {
+        while true {
+            c.ident_name()?
+            if !c.eat(",")? { break }
+        }
+        c.ts_close_angle()?
+        if !c.is("(") { fail c.unexpected() }
+    }
+}
+
+priv fn reference(mut c: Compiler) -> bool fails { Error } {
+    if c.is("asserts") && !c.next_is(")") { c.advance()? }
+    let infer = c.eat("infer")?
+    let name = c.ident_name()?
+    if name == c.texts.find("import") {
+        c.expect("(")?
+        if c.tok.kind != .String { fail c.unexpected() }
+        c.advance()?
+        c.expect(")")?
+    }
+    while c.eat(".")? { c.ident_name()? }
+    if infer && c.eat("extends")? { return true }
+    !c.tok.newline && c.eat("is")?
+}
+
+/// The continuation after each nested type, named by a tag.
+priv struct Types { frames: Vec<u8> = [] }
+
+priv fn Types.push(mut s: Types, mut c: Compiler, tag: u8) fails { Error } {
+    if s.frames.len() == MAX_DEPTH.to_u64() { fail c.err(c.tok.start, "type nesting limit") }
+    s.frames.push(tag)
+}
+
+priv fn Types.top(s: Types) -> u8 {
+    let n = s.frames.len()
+    if n == 0 { 0 } else { s.frames[n - 1] }
+}
+
+priv fn Types.pop(mut s: Types) {
+    let n = s.frames.len()
+    assert n > 0
+    s.frames.truncate(n - 1)
+}
+
+priv fn Types.field(mut s: Types, mut c: Compiler) fails { Error } {
+    if c.is("+") || c.is("-") {
+        c.advance()?
+        c.expect("readonly")?
+    }
+    if modifier(mut c) && (c.is("readonly") || c.is("get") || c.is("set")) { c.advance()? }
+    if c.eat("[")? {
+        c.ident_name()?
+        if !c.eat(":")? { c.expect("in")? }
+        s.push(mut c, 'k')?
+        return
+    }
+    if !c.is("(") && !c.is("<") {
+        if !(c.tok.kind is .String | .Number | .Ident | .EscapedIdent) { fail c.unexpected() }
+        c.advance()?
+        c.eat("?")?
+    }
+    if c.is("(") || c.is("<") {
+        s.push(mut c, 'm')?
+        return
+    }
+    c.expect(":")?
+}
+
+priv fn Types.begin(mut s: Types, mut c: Compiler) -> bool fails { Error } {
+    if s.frames.len() == MAX_DEPTH.to_u64() { fail c.err(c.tok.start, "type nesting limit") }
+    type_head(mut c)?
+    if c.eat("{")? {
+        if c.eat("}")? { return false }
+        s.push(mut c, '{')?
+        s.field(mut c)?
+        return true
+    }
+    if c.eat("[")? {
+        if c.eat("]")? { return false }
+        s.push(mut c, '[')?
+        c.eat("...")?
+        label(mut c)?
+        return true
+    }
+    if c.eat("(")? {
+        if c.eat(")")? { return s.signature_end(mut c)? }
+        let rest = c.eat("...")?
+        let named = label(mut c)?
+        s.push(mut c, if rest || named { 'f' } else { '(' })?
+        return true
+    }
+    match c.tok.kind {
+        .Ident | .EscapedIdent => {
+            let takes = !primitive(c)
+            if reference(mut c)? { return true }
+            if !c.tok.newline && c.is("<") && takes {
+                c.advance()?
+                s.push(mut c, '<')?
+                return true
+            }
+        },
+        .TemplateHead => {
+            s.push(mut c, '`')?
+            c.advance()?
+            return true
+        },
+        .Number | .BigInt | .String | .TemplateFull => c.advance()?,
+        _ => fail c.unexpected(),
+    }
+    false
+}
+
+priv fn Types.signature_end(mut s: Types, mut c: Compiler) -> bool fails { Error } {
+    if s.top() == 'm' {
+        s.pop()
+        return c.eat(":")?
+    }
+    c.expect("=>")?
+    true
+}
+
+priv fn Types.finish(mut s: Types, mut c: Compiler) -> bool fails { Error } {
+    let tag = s.top()
+    s.pop()
+    match tag {
+        '{' => {
+            if !separator(mut c)? { fail c.unexpected() }
+            if c.eat("}")? { return false }
+            s.push(mut c, '{')?
+            s.field(mut c)?
+            true
+        },
+        'k' | 'r' => {
+            if tag == 'k' && c.eat("as")? {
+                s.push(mut c, 'r')?
+                return true
+            }
+            c.expect("]")?
+            if c.is("+") || c.is("-") { c.advance()? }
+            c.eat("?")?
+            c.expect(":")?
+            true
+        },
+        '?' => {
+            c.expect("?")?
+            s.push(mut c, ':')?
+            true
+        },
+        ':' => {
+            c.expect(":")?
+            true
+        },
+        '`' => {
+            if !c.is("}") { fail c.unexpected() }
+            c.next_chunk()
+            let more = c.tok.kind == .TemplateHead
+            if !more && c.tok.kind != .TemplateFull { fail c.unexpected() }
+            if more { s.push(mut c, '`')? }
+            c.advance()?
+            more
+        },
+        'i' => {
+            c.expect("]")?
+            false
+        },
+        'm' => fail c.unexpected(),
+        _ => s.list_end(mut c, tag)?,
+    }
+}
+
+priv fn Types.list_end(mut s: Types, mut c: Compiler, tag: u8) -> bool fails { Error } {
+    if tag == '[' { c.eat("?")? }
+    if c.eat(",")? && !(tag == '[' && c.is("]")) && !(tag == 'f' && c.is(")")) {
+        s.push(mut c, tag)?
+        if tag != '<' {
+            c.eat("...")?
+            label(mut c)?
+        }
+        return true
+    }
+    if tag == '<' {
+        c.ts_close_angle()?
+    } else if tag == '[' {
+        c.expect("]")?
+    } else {
+        c.expect(")")?
+        if tag == 'f' || s.top() == 'm' { return s.signature_end(mut c)? }
+    }
+    false
+}
+
+priv fn modifier(mut c: Compiler) -> bool {
+    if c.tok.kind != .Ident { return false }
+    let lex = c.lex
+    let t = js.lexer.next(c.src, mut lex)
+    if t.newline { return false }
+    t.kind is .Ident | .PrivateName | .String | .Number || c.next_is("[") || c.next_is("*")
+}
+
+priv fn separator(mut c: Compiler) -> bool fails { Error } {
+    c.eat(";")? || c.eat(",")? || c.is("}") || c.tok.newline
+}
+
+const PRIMITIVES: [str; 13] = [
+    "any", "never", "unknown", "undefined", "object", "number", "string", "boolean", "bigint",
+    "symbol", "void", "null", "const",
+]
+
+/// In `x as number < y`, the primitive can take no type arguments.
+priv fn primitive(c: Compiler) -> bool {
+    let name = if c.tok.kind == .EscapedIdent { c.texts.data(c.word) } else { c.raw() }
+    for word in PRIMITIVES { if name.eq(word) { return true } }
+    false
+}
+
+/// The stack holds the continuation after each nested type. Every iteration
+/// consumes a token or pops one of at most `MAX_DEPTH` entries.
+pub fn Compiler.ts_read(mut c: Compiler) fails { Error } {
+    let stack = Types {}
+    while true {
+        if stack.begin(mut c)? { continue }
+        while true {
+            if !c.tok.newline && c.eat("[")? {
+                if c.eat("]")? { continue }
+                stack.push(mut c, 'i')?
+                break
+            }
+            if c.eat("|")? || c.eat("&")? { break }
+            if !c.tok.newline && c.eat("extends")? {
+                stack.push(mut c, '?')?
+                break
+            }
+            if stack.frames.is_empty() { return }
+            if stack.finish(mut c)? { break }
+        }
+    }
+}

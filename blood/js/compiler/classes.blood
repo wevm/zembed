@@ -1,0 +1,563 @@
+// Classes: their bodies, constructors, methods and the hidden initializers.
+namespace js.compiler
+
+/// A class body's two hidden methods: the instance field initializer, which runs on each new
+/// object, and the static initializer, which runs once on the constructor. Each opens on
+/// first use, and its code grows while the class body emits the rest into the enclosing
+/// function.
+pub struct Initializer {
+    /// The function, or `NIL` before the first use, and its body scope.
+    func: u64 = 0xFFFF_FFFF_FFFF_FFFF
+    scope: u64 = 0xFFFF_FFFF_FFFF_FFFF
+    /// The private methods to install on `this` before any field, in source order.
+    methods: Vec<PrivateMethod> = []
+    /// The operand of the jump at the initializer's start to the block that installs them.
+    install: u32 = 0
+    /// The hidden binding of the class's decoration state, whose extra initializers of this
+    /// placement run after the private methods install, or `EMPTY`.
+    extras: u32 = 0
+}
+
+/// A private method's hidden binding, its private name, and its kind (0 method, 1 getter,
+/// 2 setter).
+@derive(Copy)
+pub struct PrivateMethod { method: u32, name: u32, kind: u32 }
+
+/// The function and scope to return to after an initializer.
+@derive(Copy)
+pub struct Swap { func: u64, scope: u64 }
+
+/// A class whose body the parser is in.
+pub struct ClassBody {
+    scope: u64
+    fields: Initializer = Initializer {}
+    statics: Initializer = Initializer {}
+    /// The constant of the constructor's code, or `NONE`.
+    ctor: u32 = 0xFFFF_FFFF
+    name: u32
+    loc: u32
+    derived: bool
+    decorated: Vec<DecElem> = []
+}
+
+/// What one class element is.
+@derive(Copy)
+priv struct Member {
+    /// The hidden binding of the element's decorators, or `EMPTY`.
+    decs: u32 = 0
+    is_static: bool = false
+    is_async: bool = false
+    is_generator: bool = false
+    /// 0 for a method or field, 1 for a getter, 2 for a setter.
+    kind: u32 = 0
+    /// Where the element's text starts after `static`, which a method's `toString` begins at.
+    start: u32 = 0
+}
+
+/// Makes the current function and scope the initializer's, opening it first.
+priv fn Initializer.enter(mut init: Initializer, mut c: Compiler, class_scope: u64) -> Swap fails { Error } {
+    let saved = Swap { func: c.func, scope: c.s }
+    if init.func != NIL {
+        c.func = init.func
+        c.s = init.scope
+        return saved
+    }
+    let f = c.new_func(c.func)?
+    c.funcs[f].is_method = true
+    c.funcs[f].is_initializer = true
+    c.funcs[f].pos = NONE
+    let body = push_scope(mut c, f, class_scope, true)
+    c.funcs[f].body = body
+    c.func = f
+    c.s = body
+    declare_receiver(mut c, f, body)?
+    c.scopes[body].entry = c.emit_jump(.Jump)
+    init.install = c.emit_jump(.Jump)
+    init.func = f
+    init.scope = body
+    saved
+}
+
+/// Declares `this` in the prologue of function `f`, and keeps room for `new.target`.
+priv fn declare_receiver(mut c: Compiler, f: u64, body: u64) fails { Error } {
+    let this = c.declare(body, THIS, .This, c.tok.start)?
+    c.funcs[f].this_decl = this
+    c.emit_u16(.RefThis, this)
+    c.emit_u16(.RefParam, this)
+    declare_new_target(mut c)
+}
+
+@inline
+priv fn go_back(mut c: Compiler, saved: Swap) {
+    c.func = saved.func
+    c.s = saved.scope
+}
+
+/// Ends the initializer and returns its constant in the enclosing function.
+priv fn Initializer.close(mut init: Initializer, mut c: Compiler, list: u32) -> u32 fails { Error } {
+    let saved = Swap { func: c.func, scope: c.s }
+    let f = init.func
+    c.func = f
+    c.s = init.scope
+    init.emit_install(mut c, list)?
+    c.emit(.PushUndefined)
+    c.emit(.Ret)
+    c.close_scope()?
+    c.finish(f)?
+    go_back(mut c, saved)
+    c.add_const(.Func(f.to_u32()))?
+}
+
+/// Emits the block that installs the private methods, which the jump at the start reaches.
+/// `list` names the initializers in the decoration state that run after them.
+priv fn Initializer.emit_install(init: Initializer, mut c: Compiler, list: u32) fails { Error } {
+    if init.methods.is_empty() && init.extras == EMPTY {
+        c.patch_to(init.install, init.install + 4)
+        return
+    }
+    let over = c.emit_jump(.Jump)
+    c.patch(init.install)
+    for m in init.methods {
+        c.emit_ref(THIS, .Get)?
+        c.emit_ref(m.method, .Get)?
+        c.emit_ref(m.name, .Get)?
+        c.emit_u8(.DefinePrivateAccessor, m.kind)
+        c.emit(.Pop)
+    }
+    if init.extras != EMPTY {
+        c.emit_ref(THIS, .Get)?
+        emit_extras(mut c, init.extras, list)?
+        c.emit(.Pop)
+    }
+    c.emit_loop(init.install + 4)
+    c.patch(over)
+}
+
+/// Enters the initializer that member `m`'s placement uses.
+pub fn ClassBody.enter(mut b: ClassBody, mut c: Compiler, is_static: bool) -> Swap fails { Error } {
+    if is_static { b.statics.enter(mut c, b.scope)? } else { b.fields.enter(mut c, b.scope)? }
+}
+
+/// Has the initializer of member `m`'s placement install a private method.
+pub fn ClassBody.install(mut b: ClassBody, mut c: Compiler, is_static: bool, method: PrivateMethod) fails { Error } {
+    let saved = b.enter(mut c, is_static)?
+    if is_static { b.statics.methods.push(method) } else { b.fields.methods.push(method) }
+    go_back(mut c, saved)
+}
+
+/// A class statement declares its `let` binding after the body parses, so a redefinition
+/// reports the token after the class.
+pub fn Compiler.class_declaration(mut c: Compiler, decorated: bool) fails { Error } {
+    let saved = c.save()
+    c.advance()?
+    let name = c.binding_name()?
+    c.restore(saved)
+    c.class_expression(name, decorated)?
+    let d = c.declare(c.s, name, .Let, c.tok.start)?
+    c.emit_init(d)?
+}
+
+/// `class Name extends Base { ... }`, leaving the constructor on the stack. A declaration's
+/// caller binds the name outside. Inside, the name is a constant binding of its own scope.
+pub fn Compiler.class_expression(mut c: Compiler, outer_name: u32, decorated: bool) fails { Error } {
+    let outer = c.func
+    let non_strict = c.funcs[outer].non_strict
+    // Class keys and heritage expressions run in the enclosing frame, even in loose code.
+    let was_loose = c.funcs[outer].strict_region
+    c.funcs[outer].strict_region = was_loose || non_strict
+    c.funcs[outer].non_strict = false
+    class_body(mut c, outer_name, decorated)?
+    c.funcs[outer].strict_region = was_loose
+    c.funcs[outer].non_strict = non_strict
+}
+
+priv fn class_body(mut c: Compiler, outer_name: u32, decorated: bool) fails { Error } {
+    let start = c.tok.start
+    let loc = c.tok.loc
+    c.expect("class")?
+    let name = outer_name
+    let took_hint = false
+    let inner = NONE
+    let s = c.open_scope()
+    let class_decs = EMPTY
+    if decorated { class_decs = hidden_const(mut c, s, "%cdecs")? }
+    if c.tok.kind is .Ident | .EscapedIdent && !c.is("extends") && !(c.typed && c.is("implements")) {
+        let at = c.tok.start
+        name = c.binding_name()?
+        if strict_reserved(name) { fail c.err(at, "invalid variable name in strict mode") }
+        inner = c.declare(s, name, .Const, at)?
+    } else if name == EMPTY {
+        if c.hint is .Some(h) && h.at == start {
+            took_hint = true
+            name = h.name
+        }
+    }
+    c.hint = .None
+    if c.typed && c.is("<") { c.ts_parameters()? }
+    let derived = c.eat("extends")?
+    if derived {
+        let t = c.call_member()?
+        c.materialize(t)?
+        c.emit(.Heritage)
+    }
+    if c.typed {
+        if derived && c.is("<") { type_arguments(mut c)? }
+        c.ts_implements()?
+    }
+    let make_at = c.here()
+    c.emit_u16_u8(.MakeClass, 0, if derived { 1 } else { 0 })
+    if derived { c.set_depth(c.depth() - 2) }
+    let b = ClassBody { scope: s, name, loc, derived }
+    c.expect("{")?
+    c.privates.push(Privates { s })
+    while !c.eat("}")? {
+        if c.eat(";")? { continue }
+        class_element(mut c, mut b)?
+    }
+    let state = EMPTY
+    if decorated || !b.decorated.is_empty() {
+        state = decorate_elements(mut c, s, b.decorated, derived)?
+        element_extras(mut c, mut b, state, false)?
+        element_extras(mut c, mut b, state, true)?
+    }
+    c.close_privates()?
+    let k = b.ctor
+    if k == NONE { k = default_constructor(mut c, name, loc, derived)? }
+    // A class's text, which its constructor's `toString` returns, is the whole class.
+    let end = c.prev_end
+    let .Func(ctor) = c.funcs[c.func].consts[k] else {
+        assert false
+        return
+    }
+    c.funcs[ctor].text_start = start
+    c.funcs[ctor].text_end = end
+    if took_hint { c.hinted = .Some(Hinted { func: ctor.to_u64(), end }) }
+    put_operand(mut c, c.func, make_at + 1, k)
+    if b.fields.func != NIL {
+        let init = b.fields.close(mut c, INSTANCE_EXTRAS)?
+        c.emit_u16(.SetFields, init)
+    }
+    c.emit(.Pop)
+    if state != EMPTY { decorate_class(mut c, name, class_decs, state)? }
+    if inner != NONE {
+        c.emit(.Dup)
+        c.emit_init(inner)?
+    }
+    if b.statics.func != NIL { run_statics(mut c, mut b.statics)? }
+    if state != EMPTY { emit_extras(mut c, state, CLASS_EXTRAS)? }
+    c.close_scope()?
+}
+
+/// Calls the static initializer on the class on top of the stack, which stays.
+priv fn run_statics(mut c: Compiler, mut statics: Initializer) fails { Error } {
+    let depth = c.depth()
+    c.emit(.Dup)
+    let k = statics.close(mut c, STATIC_EXTRAS)?
+    c.emit_u16(.MakeClosure, k)
+    c.emit_u8(.SetHome, 0)
+    c.emit_u8(.CallMethod, 0)
+    c.emit(.Pop)
+    assert c.depth() == depth
+}
+
+/// The number the next declaration of the current function takes, which hidden names end in.
+@inline
+priv fn next_decl(c: Compiler) -> u64 { c.funcs[c.func].decls.len() }
+
+/// Declares a hidden constant of scope `s` named `prefix` and a number, initialized from the
+/// top of the stack, and returns its name.
+priv fn hidden_const(mut c: Compiler, s: u64, prefix: [u8]) -> u32 fails { Error } {
+    let name = c.numbered(prefix, next_decl(c))
+    let d = c.declare(s, name, .Const, c.tok.start)?
+    c.emit_init(d)?
+    name
+}
+
+/// One class element, with the stack `[ctor, proto]` before and after.
+priv fn class_element(mut c: Compiler, mut b: ClassBody) fails { Error } {
+    let m = Member {}
+    if c.is("@") {
+        c.decorators()?
+        m.decs = hidden_const(mut c, b.scope, "%decs")?
+    }
+    let erased = c.typed && c.ts_modifiers()?
+    if c.is("static") && !c.next_is("(") && !c.next_is("=") && !c.next_is(";") && !c.next_is("}") && (!c.typed || modifier(mut c) || c.next_is("{")) {
+        c.advance()?
+        m.is_static = true
+        if c.typed {
+            let more = c.ts_modifiers()?
+            erased = erased || more
+        }
+        if c.is("{") {
+            if m.decs != EMPTY { fail c.err(c.tok.start, "decorators are not allowed here") }
+            static_block(mut c, mut b)?
+            return
+        }
+    }
+    m.start = c.tok.start
+    if c.typed && c.ts_index_signature()? { return }
+    // An ambient key must not evaluate its expression or allocate a field.
+    if erased && c.eat("[")? {
+        c.skip_balanced()?
+        c.expect("]")?
+        if c.ts_signature()? { return }
+        c.ts_field_type()?
+        c.semicolon()?
+        return
+    }
+    if accessor_ahead(mut c) {
+        auto_accessor(mut c, mut b, m)?
+        return
+    }
+    member_prefix(mut c, mut m)?
+    if c.tok.kind == .PrivateName {
+        if erased { fail c.unexpected() }
+        if c.next_is("(") || (c.typed && c.next_is("<")) {
+            private_method(mut c, mut b, m)?
+        } else {
+            class_field(mut c, mut b, m)?
+        }
+        return
+    }
+    if c.eat("[")? {
+        if m.is_static { c.emit(.Swap) }
+        c.assignment()?
+        c.expect("]")?
+        c.emit(.ToPropertyKey)
+        if c.typed { if c.is("<") { c.ts_parameters()? } else { c.ts_field_type()? } }
+        if c.is("(") { computed_method(mut c, mut b, m)? } else { computed_field(mut c, mut b, m)? }
+        return
+    }
+    named_element(mut c, mut b, m, erased)?
+}
+
+/// A field, method, accessor or constructor whose key is a constant.
+priv fn named_element(mut c: Compiler, mut b: ClassBody, m: Member, erased: bool) fails { Error } {
+    let key_at = c.save()
+    let at = c.tok.start
+    let loc = c.tok.loc
+    let text = if c.tok.kind == .Ident { c.name() } else { EMPTY }
+    // ECMA-262 15.7.1 judges a key by its PropName, so `'constructor'` names the constructor.
+    let named = key_text(mut c)?
+    let key = c.property_key()?
+    let is_ctor = !m.is_static && named == CONSTRUCTOR
+    let static_proto = m.is_static && named == PROTOTYPE
+    if c.typed {
+        c.eat("?")?
+        if !is_ctor && c.is("<") { c.ts_parameters()? }
+        if c.is("(") && c.ts_signature()? { return }
+        if erased {
+            c.ts_field_type()?
+            c.semicolon()?
+            return
+        }
+    }
+    if !c.is("(") {
+        if m.is_generator { fail c.unexpected() }
+        if named == CONSTRUCTOR || static_proto { fail c.err(at, "invalid field name") }
+        c.restore(key_at)
+        class_field(mut c, mut b, m)?
+        return
+    }
+    if static_proto { fail c.err(at, "invalid method name") }
+    if is_ctor {
+        if m.decs != EMPTY { fail c.err(at, "decorators are not allowed here") }
+        if m.kind != 0 || m.is_async || m.is_generator { fail c.err(at, "invalid constructor") }
+        if b.ctor != NONE { fail c.err(at, "duplicate constructor") }
+        b.ctor = c.function(FnOptions { start: at, loc, kind: .Constructor, is_derived: b.derived, name: b.name })?
+        return
+    }
+    let name = accessor_name(mut c, m.kind, text)
+    let k = c.function(method_options(m, loc, name))?
+    if m.is_static { c.emit(.Swap) }
+    c.emit_u16(.MakeClosure, k)
+    let value = keep_value(mut c, b.scope, m)?
+    c.emit_u16_u8(.DefineMember, key, m.kind)
+    if m.is_static { c.emit(.Swap) }
+    record_decorated(mut b, m, .Constant(key), value)
+}
+
+priv fn method_options(m: Member, loc: u32, name: u32) -> FnOptions {
+    FnOptions {
+        start: m.start,
+        loc,
+        kind: .Method,
+        is_async: m.is_async,
+        is_generator: m.is_generator,
+        name,
+        accessor: m.kind,
+    }
+}
+
+/// Reads a member's `async`, `get` or `set`, and `*` prefixes into `m`.
+priv fn member_prefix(mut c: Compiler, mut m: Member) fails { Error } {
+    if c.typed && c.tok.kind == .Ident && !modifier(mut c) { return }
+    if c.is("async") && !c.next_is("(") && !c.next_is("=") && !c.next_newline() {
+        c.advance()?
+        m.is_async = true
+    }
+    let alone = c.next_is("(") || c.next_is("=") || c.next_is(";") || c.next_is("}") || c.next_is("*")
+    if !alone && (c.is("get") || c.is("set")) {
+        m.kind = if c.is("get") { 1 } else { 2 }
+        c.advance()?
+    }
+    if m.kind == 0 && c.eat("*")? { m.is_generator = true }
+}
+
+/// `[key]() { ... }` with the evaluated key on the stack: defines the method under it. A
+/// decorated method keeps the converted key in a hidden constant for its decorators.
+priv fn computed_method(mut c: Compiler, mut b: ClassBody, m: Member) fails { Error } {
+    let depth = c.depth()
+    let key = EMPTY
+    if m.decs != EMPTY {
+        c.emit(.Dup)
+        key = hidden_const(mut c, b.scope, "%key")?
+    }
+    let k = c.function(method_options(m, c.tok.loc, EMPTY))?
+    c.emit_u16(.MakeClosure, k)
+    let value = keep_value(mut c, b.scope, m)?
+    c.emit_u8(.DefineMemberElem, m.kind)
+    if m.is_static { c.emit(.Swap) }
+    record_decorated(mut b, m, .Hidden(key), value)
+    assert c.depth() + 1 == depth
+}
+
+/// The PropName of the property key at the current token when it is an identifier or a string,
+/// or `NO_TEXT`. A number or a computed key never names `constructor` or `prototype`.
+priv fn key_text(mut c: Compiler) -> u32 fails { Error } {
+    match c.tok.kind {
+        .Ident | .EscapedIdent => c.name(),
+        .String => c.string_value()?,
+        _ => NO_TEXT,
+    }
+}
+
+/// `[key] = value`: the class body converts the key once, in element order, into a hidden
+/// constant of the class scope, and the initializer defines the field under it
+/// (ECMA-262 15.7.10, ClassFieldDefinitionEvaluation).
+priv fn computed_field(mut c: Compiler, mut b: ClassBody, m: Member) fails { Error } {
+    if m.kind != 0 || m.is_async || m.is_generator { fail c.unexpected() }
+    let name = hidden_const(mut c, b.scope, "%field")?
+    if m.is_static { c.emit(.Swap) }
+    let rec = field_record(mut c, mut b, m, .Hidden(name), 5)?
+    let saved = b.enter(mut c, m.is_static)?
+    c.emit_ref(THIS, .Get)?
+    c.emit_ref(name, .Get)?
+    if c.eat("=")? { c.named_value(EMPTY)? } else { c.emit(.PushUndefined) }
+    field_inits(mut c, rec)?
+    c.emit(.DefinePublic)
+    c.emit(.Pop)
+    field_extras(mut c, rec)?
+    go_back(mut c, saved)
+    c.semicolon()?
+}
+
+/// `name = value` or `#name = value`: code in the instance or static initializer that defines
+/// the field on `this`. The key's constant belongs to the initializer, so it parses there.
+priv fn class_field(mut c: Compiler, mut b: ClassBody, m: Member) fails { Error } {
+    if m.kind != 0 || m.is_async { fail c.err(c.tok.start, "unsupported syntax") }
+    let rec = EMPTY
+    if m.decs != EMPTY {
+        let key = dec_key(mut c)?
+        rec = field_record(mut c, mut b, m, key, 5)?
+    }
+    let saved = b.enter(mut c, m.is_static)?
+    let private = c.tok.kind == .PrivateName
+    let name = c.name()
+    let k = NONE
+    if private {
+        if name == PRIVATE_CONSTRUCTOR { fail c.err(c.tok.start, "invalid private name") }
+        c.declare_private(name, 0, m.is_static, c.tok.start)?
+        c.advance()?
+    } else {
+        k = c.property_key()?
+    }
+    if c.typed { c.ts_field_type()? }
+    c.emit_ref(THIS, .Get)?
+    if !private { c.emit_u16(.PushConst, k) }
+    if c.eat("=")? { c.named_value(if private { name } else { EMPTY })? } else { c.emit(.PushUndefined) }
+    field_inits(mut c, rec)?
+    if private {
+        c.emit_ref(name, .Get)?
+        c.emit(.DefinePrivate)
+    } else {
+        c.emit(.DefinePublic)
+    }
+    c.emit(.Pop)
+    field_extras(mut c, rec)?
+    go_back(mut c, saved)
+    c.semicolon()?
+}
+
+/// `#name() { ... }`: the method, getter, or setter, made once where the class body lists it,
+/// with its home object, in a hidden binding of the class scope. The instance or static
+/// initializer installs it on `this` before any field (ECMA-262 15.7.14 steps 28 and 36, and
+/// 7.3.34, InitializeInstanceElements).
+priv fn private_method(mut c: Compiler, mut b: ClassBody, m: Member) fails { Error } {
+    let name = c.name()
+    let start = c.tok.start
+    let loc = c.tok.loc
+    if name == PRIVATE_CONSTRUCTOR { fail c.err(start, "invalid private name") }
+    c.declare_private(name, m.kind, m.is_static, start)?
+    c.advance()?
+    let hidden = c.numbered("%method", next_decl(c))
+    // A decorator may replace the method, so a decorated one's binding takes a new value.
+    let d = c.declare(b.scope, hidden, if m.decs == EMPTY { .Const } else { .Let }, start)?
+    // Stack frames name a private accessor `<anonymous>`.
+    let options = method_options(m, loc, if m.kind == 0 { name } else { EMPTY })
+    options.start = start
+    let f = c.function(options)?
+    c.emit_u16(.MakeClosure, f)
+    c.emit_u8(.SetHome, if m.is_static { 1 } else { 0 })
+    c.emit_init(d)?
+    b.install(mut c, m.is_static, PrivateMethod { method: hidden, name, kind: m.kind })?
+    record_decorated(mut b, m, .Private(name), hidden)
+}
+
+/// `static { ... }`: statements of the static initializer, in a block scope of their own.
+priv fn static_block(mut c: Compiler, mut b: ClassBody) fails { Error } {
+    let saved = b.enter(mut c, true)?
+    let f = c.func
+    let outer = c.funcs[f].static_block
+    c.funcs[f].static_block = true
+    c.expect("{")?
+    let s = c.open_scope()
+    c.scopes[s].holds_vars = true
+    c.statement_list()?
+    c.close_scope()?
+    c.expect("}")?
+    c.funcs[f].static_block = outer
+    go_back(mut c, saved)
+}
+
+/// Compiles the function of `options` from `text` instead of the source, and returns its
+/// constant. It keeps no locations, so its frame reports its own position.
+priv fn function_of_text(mut c: Compiler, move text: Vec<u8>, options: FnOptions) -> u32 fails { Error } {
+    let saved = c.save()
+    let source = std.mem.replace(mut c.src, move text)
+    c.lex = js.lexer.start(c.src, false)
+    c.advance()?
+    let made = options
+    if options.kind == .Arrow { made.loc = c.tok.loc }
+    let k = c.function(made)?
+    c.src = source
+    c.restore(saved)
+    let last = c.funcs.len() - 1
+    c.funcs[last].lines.clear()
+    k
+}
+
+/// The constructor a class without one has: `constructor() {}`, or for a derived class
+/// `constructor(...args) { super(...args) }`. It compiles from that text, so its frame reports
+/// the class's position.
+priv fn default_constructor(mut c: Compiler, name: u32, loc: u32, derived: bool) -> u32 fails { Error } {
+    let text = if derived { "(...args) {}" } else { "() {}" }
+    function_of_text(mut c, bytes_of(text), FnOptions {
+        start: 0,
+        loc,
+        kind: .Constructor,
+        is_derived: derived,
+        forward_args: derived,
+        name,
+    })?
+}

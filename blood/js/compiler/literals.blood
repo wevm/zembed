@@ -1,0 +1,212 @@
+// Array, object and regular expression literals.
+namespace js.compiler
+
+pub fn Compiler.regexp_literal(mut c: Compiler) fails { Error } {
+    c.tok = js.lexer.regexp(c.src, mut c.lex, c.tok.start)
+    if c.tok.kind == .Invalid { fail c.err(c.tok.start, c.tok.fault.text()) }
+    let from = c.tok.start.to_u64()
+    let end = c.tok.end.to_u64()
+    let close = end - 1
+    while c.src[close] != '/' { close -= 1 }
+    let source = c.texts.put_utf8(c.src[from + 1..close])
+    let flags_text = c.texts.put_utf8(c.src[close + 1..end])
+    let .Some(flags) = js.regexp.parse_flags(c.src[close + 1..end]) else {
+        fail c.err_bare("invalid regular expression flags")
+    }
+    let pattern = js.Units { bytes: c.texts.data(source), wide: c.texts.wide[source] }
+    match js.regexp.compile(pattern, flags) {
+        .Ok(program) => c.programs.push(program),
+        .Err(message) => fail c.err_bare(message),
+    }
+    // The program, its source, and its flags take three adjacent constants.
+    let k = c.funcs[c.func].consts.len()
+    if k + 3 >= MAX_INDEX { fail c.err(c.tok.start, "too many constants") }
+    let program = (c.programs.len() - 1).to_u32()
+    c.funcs[c.func].consts.push(.Regexp(program))
+    c.funcs[c.func].consts.push(.Text(source))
+    c.funcs[c.func].consts.push(.Text(flags_text))
+    c.emit_u16(.MakeRegexp, k.to_u32())
+    c.advance()?
+}
+
+pub fn Compiler.array_literal(mut c: Compiler) fails { Error } {
+    c.expect("[")?
+    let n: u32 = 0
+    let spread = false
+    while !c.is("]") {
+        // Bound the live operand stack even for literals larger than a frame.
+        if !spread && n == 256 {
+            c.emit_u16(.MakeArray, n)
+            spread = true
+        }
+        if c.is(",") {
+            c.advance()?
+            c.emit(.PushHole)
+            if spread { c.emit(.ArrayAppend) } else { n += 1 }
+            continue
+        }
+        if c.eat("...")? {
+            if !spread { c.emit_u16(.MakeArray, n) }
+            spread = true
+            c.assignment()?
+            c.emit(.ArraySpread)
+        } else {
+            c.assignment()?
+            if spread { c.emit(.ArrayAppend) } else { n += 1 }
+        }
+        if !c.is("]") { c.expect(",")? }
+    }
+    c.expect("]")?
+    if !spread { c.emit_u16(.MakeArray, n) }
+}
+
+/// What a property definition was: its constant key for a data property that `DefineField`
+/// defines, `__proto__: value`, or anything else.
+@derive(Copy)
+priv enum Property { Data(u32), Proto, Other }
+
+pub fn Compiler.object_literal(mut c: Compiler) fails { Error } {
+    c.expect("{")?
+    let make = c.here()
+    c.emit_u8(.MakeObject, 0)
+    // ECMA-262 13.2.5.1: a literal sets `__proto__` once. A pattern never reaches here.
+    let protos: u32 = 0
+    let members: u32 = 0
+    // `text_const` shares decoded strings within this function. Only a prefix of distinct
+    // data keys can fill inline slots without looking up earlier definitions.
+    let keys: Vec<u32> = []
+    let direct = true
+    while !c.is("}") {
+        let at = c.tok.start
+        let found = property(mut c)?
+        if found is .Proto { protos += 1 }
+        if direct && members < js.MAX_INLINE {
+            match found {
+                .Data(key) => {
+                    direct = !keys.contains(key)
+                    if direct {
+                        keys.push(key)
+                        let pc = c.here() - js.Op.DefineField.size()
+                        assert op_at(c, c.func, pc) == .DefineField
+                        put_op(mut c, c.func, pc, .InitField)
+                    }
+                },
+                _ => direct = false,
+            }
+        }
+        if protos > 1 { fail c.err(at, "duplicate __proto__ property") }
+        members += 1
+        if !c.is("}") { c.expect(",")? }
+    }
+    c.expect("}")?
+    // The object's inline room: one entry per member, which a spread or `__proto__` overcounts
+    // by at most its own entry, and a getter and setter pair by one.
+    assert op_at(c, c.func, make) == .MakeObject
+    c.funcs[c.func].code[make + 1] = std.num.min(members, js.MAX_INLINE).to_u8()
+}
+
+/// A method's name: `name` itself, or `get name` and `set name` for an accessor of `kind` 1
+/// and 2 (ECMA-262 15.4.5).
+priv fn accessor_name(mut c: Compiler, kind: u32, name: u32) -> u32 {
+    if kind == 0 || name == EMPTY { return name }
+    let out: Vec<u8> = []
+    out.push_bytes(if kind == 1 { "get " } else { "set " })
+    c.texts.push_utf8(name, mut out)
+    c.texts.put_utf8(out)
+}
+
+/// One property definition.
+priv fn property(mut c: Compiler) -> Property fails { Error } {
+    let t = c.tok
+    if c.eat("...")? {
+        c.assignment()?
+        c.emit(.CopyProps)
+        return .Other
+    }
+    let is_async = false
+    let kind: u32 = 0
+    if c.is("get") || c.is("set") || c.is("async") {
+        let saved = c.save()
+        let first = c.src[t.start]
+        c.advance()?
+        // ECMA-262 15.8: no line terminator follows `async` in a method.
+        let is_key = !(c.is(",") || c.is(":") || c.is("(") || c.is("}") || c.is("=")) && !(first == 'a' && c.tok.newline)
+        if !is_key {
+            c.restore(saved)
+        } else if first == 'a' {
+            is_async = true
+        } else {
+            kind = if first == 'g' { 1 } else { 2 }
+        }
+    }
+    let is_generator = kind == 0 && c.eat("*")?
+    let options = FnOptions { start: t.start, loc: 0, kind: .Method, object_method: true, is_async, is_generator, accessor: kind }
+    if c.eat("[")? {
+        computed_property(mut c, options)?
+        return .Other
+    }
+    let name_tok = c.tok
+    let raw_proto = is_proto_text(c.raw())
+    let name = if name_tok.kind == .Ident { c.name() } else { EMPTY }
+    let key = c.property_key()?
+    if c.typed && c.is("<") { c.ts_parameters()? }
+    if (is_generator || is_async) && !c.is("(") { fail c.unexpected() }
+    if kind != 0 || c.is("(") {
+        options.loc = name_tok.loc
+        options.name = accessor_name(mut c, kind, name)
+        let k = c.function(options)?
+        c.emit_u16(.MakeClosure, k)
+        c.emit_u16_u8(.DefineMember, key, kind | 4)
+        return .Other
+    }
+    if name_tok.kind == .Ident && (c.is(",") || c.is("}")) {
+        // ECMA-262 13.2.5.1: a shorthand names an IdentifierReference, never a reserved word.
+        if c.reserved_name(name) || (name == AWAIT && c.await_reserved()) {
+            fail c.err(name_tok.start, "invalid shorthand property")
+        }
+        if !c.object_ref(name, .Get, false)? { c.emit_ref(name, .Get)? }
+        c.emit_u16(.DefineField, key)
+        return .Data(key)
+    }
+    c.expect(":")?
+    // `__proto__: v` sets the prototype (ECMA-262 PropertyDefinitionEvaluation).
+    if raw_proto {
+        c.assignment()?
+        c.emit(.SetProto)
+        return .Proto
+    }
+    if name_tok.kind != .Ident {
+        // Use the decoded key, including numeric canonicalization and string escapes.
+        c.emit_u16(.PushConst, key)
+        c.named_value(EMPTY)?
+        c.emit(.DefineElem)
+        return .Other
+    }
+    c.named_value(name)?
+    c.emit_u16(.DefineField, key)
+    .Data(key)
+}
+
+priv fn is_proto_text(text: [u8]) -> bool {
+    text.eq("__proto__") || text.eq("'__proto__'") || text.eq("\"__proto__\"")
+}
+
+/// `[key]: value` or `[key]() { ... }` after its `[`.
+priv fn computed_property(mut c: Compiler, method: FnOptions) fails { Error } {
+    c.assignment()?
+    c.expect("]")?
+    c.emit(.ToPropertyKey)
+    if c.typed && c.is("<") { c.ts_parameters()? }
+    if c.is("(") {
+        let options = method
+        options.loc = c.tok.loc
+        let k = c.function(options)?
+        c.emit_u16(.MakeClosure, k)
+        c.emit_u8(.DefineMemberElem, method.accessor | 4)
+        return
+    }
+    if method.is_generator || method.is_async || method.accessor != 0 { fail c.unexpected() }
+    c.expect(":")?
+    c.named_value(EMPTY)?
+    c.emit(.DefineElem)
+}

@@ -1,0 +1,260 @@
+// Writes compiled functions into the heap: their code, constants, captures, lines and names.
+namespace js.compiler
+
+const MAX_LOOKUP: u32 = 65_536
+
+/// Writes every function into the heap, inner functions first so each constant that names a
+/// function finds its code cell. Returns the code cells by function index.
+pub fn Compiler.write_cells(mut c: Compiler, mut vm: js.Vm) -> Vec<u32> fails { Error } {
+    // Only a global reference may be unresolvable before the right-hand side runs.
+    for i in 0..c.refs.len() {
+        let ref = c.refs[i]
+        if ref.lhs == NONE || op_at(c, ref.func, ref.at) != .SetGlobal { continue }
+        assert op_at(c, ref.func, ref.at - 1) == .Dup
+        put_op(mut c, ref.func, ref.lhs, .HasGlobal)
+        let k = js.read_u16(c.funcs[ref.func].code, ref.at + 1).to_u32()
+        put_operand(mut c, ref.func, ref.lhs + 1, k)
+        put_op(mut c, ref.func, ref.at - 1, .ResolvedWrite)
+    }
+    let cells: Vec<u32> = Vec.filled(c.funcs.len(), 0)
+    let i = c.funcs.len()
+    while i > 0 {
+        i -= 1
+        let cell = c.write_func(mut vm, i, cells)?
+        cells[i] = cell
+    }
+    cells
+}
+
+/// What a write of a capture does once the capture resolves.
+@derive(Copy, Eq)
+priv enum Write { Store, Ignore, Reject }
+
+/// Turns each write of a capture that resolves to a `const` into `ThrowConstAssign`.
+priv fn patch_const_caps(mut c: Compiler, f: u64) fails { Error } {
+    for i in 0..c.funcs[f].cap_writes.len() {
+        let at = c.funcs[f].cap_writes[i]
+        // `globalize_cap` turned a write of a capture that names a global into `SetGlobal`.
+        if op_at(c, f, at) == .SetGlobal { continue }
+        assert op_at(c, f, at) == .SetCap
+        let index = js.read_u16(c.funcs[f].code, at + 1).to_u32()
+        match capture_write(c, f, index) {
+            .Store => {},
+            .Ignore => {
+                put_op(mut c, f, at, .Pop)
+                put_op(mut c, f, at + 1, .Nop)
+                put_op(mut c, f, at + 2, .Nop)
+            },
+            .Reject => {
+                let k = text_const_in(mut c, f, c.funcs[f].caps[index].name)?
+                put_op(mut c, f, at, .ThrowConstAssign)
+                put_operand(mut c, f, at + 1, k)
+            },
+        }
+    }
+}
+
+/// Named function expressions have a non-strict immutable binding (ECMA-262 15.2.5).
+priv fn capture_write(c: Compiler, from: u64, index: u32) -> Write {
+    let non_strict = c.funcs[from].non_strict
+    let f = from
+    let i = index
+    for _ in 0..MAX_LOOKUP {
+        let cap = c.funcs[f].caps[i]
+        if !cap.resolved || cap.source == GLOBAL_CAP { return .Store }
+        if c.funcs[f].parent == NIL {
+            if cap.function_name && non_strict { return .Ignore }
+            return if cap.readonly { .Reject } else { .Store }
+        }
+        let outer = c.scopes[c.scopes[c.funcs[f].body].parent].func
+        if !cap.from_cap {
+            let d = c.funcs[outer].decls[cap.source]
+            if d.function_name && non_strict { return .Ignore }
+            return if d.kind == .Const { .Reject } else { .Store }
+        }
+        f = outer
+        i = cap.source
+    }
+    assert false
+    .Store
+}
+
+/// A raw cell that holds `bytes`, with their count.
+priv fn byte_cell(mut vm: js.Vm, bytes: [u8]) -> u32 fails { Error } {
+    let at = raw_cell(mut vm, js.RAW_BYTES, bytes.len())?
+    vm.heap.set_cell_len(at, bytes.len().to_u32())
+    put_bytes(mut vm.heap, at, bytes)
+    at
+}
+
+/// A raw cell that holds `words`.
+priv fn word_cell(mut vm: js.Vm, words: [u32]) -> u32 fails { Error } {
+    let at = raw_cell(mut vm, js.RAW_BYTES, words.len() * 4)?
+    for i in 0..words.len().to_u32() { vm.heap.put_word(at, i, words[i]) }
+    at
+}
+
+priv fn raw_cell(mut vm: js.Vm, kind: u8, bytes: u64) -> u32 fails { Error } {
+    match try vm.heap.raw_cell(kind, bytes.to_u32()) {
+        .Ok(at) => at,
+        .Err(e) => fail heap_error(e),
+    }
+}
+
+@inline
+priv fn put_bytes(mut h: js.Heap, at: u32, bytes: [u8]) {
+    h.bytes.copy_from_slice(at.to_u64() + 16, bytes, 0, bytes.len())
+}
+
+/// The string cell of text `id`. A text written before takes its cell back, so one compilation
+/// writes each distinct string once.
+priv fn string_cell(mut c: Compiler, mut vm: js.Vm, id: u32) -> u32 fails { Error } {
+    let at = match try vm.heap.new_string(c.texts.len(id), c.texts.wide[id]) {
+        .Ok(cell) => cell,
+        .Err(e) => fail heap_error(e),
+    }
+    if c.texts.cells[id] != 0 {
+        vm.heap.top = at
+        return c.texts.cells[id]
+    }
+    put_bytes(mut vm.heap, at, c.texts.data(id))
+    c.texts.cells[id] = at
+    at
+}
+
+priv fn const_value(mut c: Compiler, mut vm: js.Vm, k: Const, cells: [u32]) -> js.Value fails { Error } {
+    match k {
+        .Number(x) => js.Value.number(x),
+        .TemplateSite => {
+            // A null prototype keeps the site's private slot off user prototypes.
+            let at = match try vm.heap.alloc(.Object, js.OBJECT_SIZE - 16) {
+                .Ok(cell) => cell,
+                .Err(e) => fail heap_error(e),
+            }
+            vm.heap.set_class(at, .Plain)
+            vm.heap.set_value(at, js.UNDEFINED)
+            js.Value.object(at)
+        },
+        .BigInt(i) => {
+            let n = c.bigints[i].len()
+            let at = raw_cell(mut vm, js.RAW_BYTES, std.num.max(n, 1) * 4)?
+            for j in 0..n.to_u32() { vm.heap.put_word(at, j, c.bigints[i][j]) }
+            vm.heap.set_cell_len(at, (n * 4).to_u32())
+            js.Value.bigint(at)
+        },
+        .Text(id) => js.Value.string(string_cell(mut c, mut vm, id)?),
+        .Func(i) => js.Value.object(cells[i]),
+        .Regexp(i) => js.Value.object(byte_cell(mut vm, c.programs[i])?),
+    }
+}
+
+@inline
+priv fn flag(on: bool, bit: u32) -> u32 { if on { 1u32 << bit } else { 0 } }
+
+priv fn code_flags(c: Compiler, f: Func) -> u16 {
+    let receiver_boxed = f.is_derived && f.decls[f.this_decl].captured
+    let bits = flag(f.is_async && !f.is_generator, 0) | flag(f.is_arrow, 1) | flag(f.has_rest, 2)
+    bits |= flag(f.is_method, 3) | flag(f.is_class, 4) | flag(f.is_derived, 5)
+    bits |= flag(f.is_generator, 6) | flag(f.is_named, 7) | flag(f.args_decl != NONE, 8)
+    bits |= flag(f.is_async && f.is_generator, 9) | flag(f.lexical_super, 11)
+    bits |= flag(f.lexical_call || receiver_boxed, 12)
+    // Only an eval site's metadata needs the enclosing field restriction.
+    bits |= flag(f.is_initializer && !f.is_method, 13) | flag(f.non_strict, 14)
+    bits |= flag(f.non_strict && f.parent != NIL && !f.is_arrow, 10)
+    bits.to_u16()
+}
+
+/// A declaration later in the body shadows the outer object environment even before the
+/// declaration runs. Only the ordinary lexical fallback may execute.
+priv fn patch_lookups(mut c: Compiler, f: u64) {
+    for i in 0..c.funcs[f].lookups.len() {
+        let l = c.funcs[f].lookups[i]
+        let s = l.s
+        while s != l.env {
+            if c.declares(s, l.name) {
+                std.bytes.store_u32_le_slice(mut c.funcs[f].code, l.skip.to_u64(), l.miss - l.skip - 4)
+                break
+            }
+            s = c.scopes[s].parent
+        }
+    }
+}
+
+pub fn Compiler.write_func(mut c: Compiler, mut vm: js.Vm, f: u64, cells: [u32]) -> u32 fails { Error } {
+    patch_lookups(mut c, f)
+    patch_const_caps(mut c, f)?
+    js.peephole.optimize(mut c.funcs[f].code, mut c.funcs[f].lines)
+    let len = c.funcs[f].code.len()
+    let slots = c.funcs[f].decls.len().to_u32()
+    let stack = c.funcs[f].max_depth
+    let size = js.registers.size(len.to_u32(), slots + stack).to_u64()
+    let code = raw_cell(mut vm, js.RAW_BYTES, len + size)?
+    let .Some(map) = js.registers.lower(c.funcs[f].code, slots, stack) else {
+        fail c.err(c.funcs[f].pos, "invalid register window")
+    }
+    assert map.len() == size
+    c.funcs[f].code.push_bytes(map)
+    put_bytes(mut vm.heap, code, c.funcs[f].code)
+    vm.heap.set_cell_len(code, len.to_u32())
+
+    let n = c.funcs[f].consts.len()
+    let consts = raw_cell(mut vm, js.RAW_VALUES, n * 8)?
+    for i in 0..n {
+        let v = const_value(mut c, mut vm, c.funcs[f].consts[i], cells)?
+        vm.heap.put_value(consts, i.to_u32(), v)
+    }
+    vm.heap.set_cell_len(consts, (n * 8).to_u32())
+
+    let sources: Vec<u32> = Vec.with_capacity(c.funcs[f].caps.len())
+    for cap in c.funcs[f].caps {
+        let from_cap: u32 = if cap.from_cap { 1 } else { 0 }
+        sources.push(if !cap.resolved || cap.source == GLOBAL_CAP { NONE } else { (cap.source << 1) | from_cap })
+    }
+    let caps = word_cell(mut vm, sources)?
+    let lines = word_cell(mut vm, c.funcs[f].lines)?
+    vm.heap.set_cell_len(lines, (c.funcs[f].lines.len() * 4).to_u32())
+
+    let name = string_cell(mut c, mut vm, c.funcs[f].name)?
+    let names = write_names(mut c, mut vm, f)?
+    let at = match try vm.heap.alloc(.Code, js.CODE_SIZE - 16) {
+        .Ok(cell) => cell,
+        .Err(e) => fail heap_error(e),
+    }
+    let r: view Func = c.funcs[f]
+    vm.heap.put_code(at, js.Code {
+        code,
+        consts,
+        caps,
+        lines,
+        name,
+        nparams: r.nparams.to_u16(),
+        nslots: slots.to_u16(),
+        ncaps: r.caps.len().to_u16(),
+        flags: code_flags(c, r),
+        stack,
+        source: c.source,
+        names,
+        length: r.length.to_u16(),
+        pos: r.pos,
+        text_start: r.text_start,
+        text_end: r.text_end,
+        text: c.text_cell,
+    })
+    at
+}
+
+/// A cell with the name of each declaration, then of each capture.
+priv fn write_names(mut c: Compiler, mut vm: js.Vm, f: u64) -> u32 fails { Error } {
+    let slots = c.funcs[f].decls.len()
+    let count = slots + c.funcs[f].caps.len()
+    let names = raw_cell(mut vm, js.RAW_VALUES, count * 8)?
+    vm.heap.set_cell_len(names, (count * 8).to_u32())
+    // The last cell of an odd count has room for one more value, which the names never use.
+    vm.heap.fill_values(names, 0, (vm.heap.cell_size(names) - 16) / 8, js.UNDEFINED)
+    for i in 0..count {
+        let id = if i < slots { c.funcs[f].decls[i].name } else { c.funcs[f].caps[i - slots].name }
+        let cell = string_cell(mut c, mut vm, id)?
+        vm.heap.put_value(names, i.to_u32(), js.Value.string(cell))
+    }
+    names
+}

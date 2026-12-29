@@ -1,0 +1,106 @@
+// Ports src/registers.zig at 6818f0cd.
+//
+// Lowers resolved expressions to frame-relative register windows. The input uses the expression
+// effects of bytecode.blood. At a join, temporary `i` always occupies register `nslots + i`. No
+// move can clobber another edge's arguments.
+namespace js.registers
+
+const UNSEEN: u32 = 0xFFFF_FFFF
+
+/// The register bound of the instruction at `pc`, from the map that follows `len` bytes of
+/// opcodes in the same heap cell. `map` is where that map starts in `bytes`.
+///
+/// The map keeps branch offsets and source locations independent of register width. A wide
+/// function keeps a third stream for the instructions that cannot name their operands in a byte.
+@inline
+pub fn window(bytes: [u8], map: u64, pc: u32, len: u32) -> u32 {
+    let near = bytes[map + pc.to_u64()]
+    if near != 255 { return near.to_u32() }
+    std.bytes.load_u32_le(bytes, map + len.to_u64() + pc.to_u64() * 4)
+}
+
+/// The bytes of the map of `len` opcode bytes whose highest register is `high`.
+pub fn size(len: u32, high: u32) -> u32 { if high < 255 { len } else { len * 5 } }
+
+/// Follows the control flow of `bytes` from its start. Returns the operand depth before each
+/// reachable instruction, `UNSEEN` elsewhere, or nothing when two paths disagree or an operand
+/// is missing.
+priv fn depths(bytes: [u8]) -> Option<Vec<u32>> {
+    let len = bytes.len().to_u32()
+    let depth: Vec<u32> = Vec.filled(bytes.len(), UNSEEN)
+    let pending: Vec<u32> = [0]
+    depth[0] = 0
+    while pending.try_pop() is .Some(pc) {
+        let before = depth[pc]
+        let op = js.op_of(bytes[pc])
+        let info = op.info()
+        let next = pc + op.size()
+        if next > len { return .None }
+        let inputs = info.pop.to_u32()
+        if info.dynamic {
+            inputs += if op == .MakeArray { js.read_u16(bytes, pc + 1).to_u32() } else { bytes[pc + 1].to_u32() }
+        }
+        if op == .MakeClass && bytes[pc + 3] != 0 { inputs += 2 }
+        if before < inputs { return .None }
+        let after = before - inputs + info.push.to_u32()
+        if info.format == .I32 {
+            let to = match op {
+                .TryBegin => before + 1,
+                .TryFinally => before + 2,
+                .IterNext | .PushResume => before,
+                _ => after,
+            }
+            if !edge(mut depth, mut pending, target(bytes, pc), to) { return .None }
+        }
+        match op {
+            .Ret | .Throw | .ThrowConstAssign | .Jump => {},
+            _ => {
+                if !edge(mut depth, mut pending, next, after) { return .None }
+            },
+        }
+    }
+    .Some(depth)
+}
+
+/// Records that `pc` runs with `to` operands. Returns false when `pc` is past the end or another
+/// path reached it with a different depth.
+priv fn edge(mut depth: Vec<u32>, mut pending: Vec<u32>, pc: u32, to: u32) -> bool {
+    if pc.to_u64() >= depth.len() { return false }
+    let old = depth[pc]
+    if old != UNSEEN { return old == to }
+    depth[pc] = to
+    pending.push(pc)
+    true
+}
+
+/// The offset the jump at `pc` lands on.
+@inline
+priv fn target(bytes: [u8], pc: u32) -> u32 {
+    let to = pc.to_i64() + 5 + js.read_i32(bytes, pc + 1).to_i64()
+    assert to >= 0
+    to.to_u32()
+}
+
+/// The register map of `bytes`: one frame-relative bound for each reachable instruction, or
+/// nothing for code whose operand stack does not balance.
+pub fn lower(bytes: [u8], slots: u32, high: u32) -> Option<Vec<u8>> {
+    let .Some(depth) = depths(bytes) else { return .None }
+    let len = bytes.len()
+    let map: Vec<u8> = Vec.zeroed_u8(size(len.to_u32(), slots + high).to_u64())
+    // An escape without a wide operand marks dead instructions and operand bytes.
+    std.slice.fill(mut map.items.slice_mut(0, len), 255)
+    let pc: u64 = 0
+    while pc < len {
+        let d = depth[pc]
+        if d != UNSEEN {
+            if d > high { return .None }
+            let v = d + slots
+            map[pc] = std.num.min(v, 255).to_u8()
+            if v >= 255 { std.bytes.store_u32_le_slice(mut map, len + pc * 4, v) }
+        }
+        pc += js.op_of(bytes[pc]).size().to_u64()
+    }
+    assert pc == len
+    assert window(map, 0, 0, len.to_u32()) == slots
+    .Some(map)
+}

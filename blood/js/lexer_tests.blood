@@ -1,0 +1,244 @@
+namespace js.lexer
+
+// A token as the generator wrote it, after `gap`.
+@derive(Copy, Show)
+struct Piece { kind: Kind, start: u32, end: u32, newline: bool }
+
+@derive(Show)
+struct Text { src: Vec<u8>, pieces: Vec<Piece> }
+
+const NAMES: [str; 8] = ["a", "$$", "_x9", "instanceof", "yield", "of", "a1", "zz"]
+const ESCAPED: [str; 3] = ["\\u0061b", "x\\u{62}", "\\u{000063}d"]
+const PRIVATE: [str; 2] = ["#a", "#_b1"]
+const NUMBERS: [str; 14] = [
+    "0", "7", "1_000", "0x1F", "0b10_1", "0o17", "1.5", ".5", "5.", "1e3", "1E-7", "0XfF_f", "017", "1_0.0_1e1_0",
+]
+const BIGINTS: [str; 4] = ["0n", "12n", "0x1fn", "1_0n"]
+const STRINGS: [str; 7] = ["''", "\"a\"", "'\\''", "\"//\"", "'\\\r\n'", "'/*'", "\"\\u0041`\""]
+const TEMPLATES: [str; 5] = ["``", "`a`", "`\\``", "`$$`", "`\n\\$${`"]
+const HEADS: [str; 3] = ["`$${", "`a$$$${", "`\\\\$${"]
+const PUNCTS: [str; 57] = [
+    "{", "}", "(", ")", "[", "]", ";", ",", "~", ":", "@", ".", "...", "=", "==", "===", "=>", "!", "!=", "!==", "+",
+    "++", "+=", "-", "--", "-=", "/", "/=", "%", "%=", "^", "^=", "?", "?.", "??", "??=", "*", "*=", "**", "**=", "&",
+    "&=", "&&", "&&=", "|", "|=", "||", "||=", "<", "<=", "<<", "<<=", ">", ">=", ">>", ">>=", ">>>",
+]
+const GAPS: [(str, bool); 12] = [
+    (" ", false), ("\t\x0B\x0C", false), ("\n", true), ("\r\n", true), ("/**/", false), ("/* * / */ ", false),
+    ("// x\n", true), ("/*\n*/", true), (" \u{A0}", false), ("\t\u{FEFF}", false), (" \u{2028}", true), (" \u{3000} ", false),
+]
+
+// Whether `a` then `b` reads as the same two tokens with nothing between them.
+fn separable(a: Kind, b: [u8], src: [u8]) -> bool {
+    let last = src[src.len() - 1]
+    if a != .Punct { return a != .Eof && !is_ident_part(b[0]) && !is_digit(b[0]) && b[0] != '.' && b[0] != '#' }
+    last is '{' | '}' | '(' | ')' | '[' | ']' | ';' | ',' | '~' | ':' | '@'
+}
+
+// Draws tokens and the space between them, and keeps where each one landed.
+fn sentence(mut t: std.Tape) -> Text {
+    let src: Vec<u8> = []
+    let pieces: Vec<Piece> = []
+    let kind: Kind = .Eof
+    for _ in 0..t.uint_span(1, 12) {
+        let (next, text) = match t.pick(9) {
+            0 => (Kind.Ident, NAMES[t.pick(8)]),
+            1 => (Kind.EscapedIdent, ESCAPED[t.pick(3)]),
+            2 => (Kind.PrivateName, PRIVATE[t.pick(2)]),
+            3 => (Kind.Number, NUMBERS[t.pick(14)]),
+            4 => (Kind.BigInt, BIGINTS[t.pick(4)]),
+            5 => (Kind.String, STRINGS[t.pick(7)]),
+            6 => (Kind.TemplateFull, TEMPLATES[t.pick(5)]),
+            7 => (Kind.TemplateHead, HEADS[t.pick(3)]),
+            _ => (Kind.Punct, PUNCTS[t.pick(57)]),
+        }
+        let newline = false
+        let close = pieces.len() > 0 && separable(kind, text, src) && t.pick(3) == 0
+        if !close {
+            // A slash and a comment would read as a line comment.
+            if src.len() > 0 && src[src.len() - 1] == '/' { src.push(' ') }
+            for _ in 0..t.uint_span(1, 3) {
+                let (gap, breaks) = GAPS[t.pick(12)]
+                src.push_bytes(gap)
+                newline = newline || breaks
+            }
+        }
+        let start = src.len().to_u32()
+        src.push_bytes(text)
+        pieces.push(Piece { kind: next, start, end: src.len().to_u32(), newline })
+        kind = next
+    }
+    Text { src, pieces }
+}
+
+// The tokens of `src` up to its end or its first invalid token.
+fn tokens(src: [u8], module: bool) -> Vec<Token> {
+    let lex = start(src, module)
+    let out: Vec<Token> = []
+    // Every token holds a byte, so a source has no more tokens than bytes, and an end.
+    for _ in 0..src.len() + 1 {
+        let tok = next(src, mut lex)
+        out.push(tok)
+        if tok.kind is .Eof | .Invalid { break }
+    }
+    out
+}
+
+fn matches(x: Text, toks: [Token]) -> bool {
+    if toks.len() != x.pieces.len() + 1 || toks[toks.len() - 1].kind != .Eof { return false }
+    for i in 0..x.pieces.len() {
+        let p = x.pieces[i]
+        let tok = toks[i]
+        if tok.kind != p.kind || tok.start != p.start || tok.end != p.end || tok.newline != p.newline { return false }
+    }
+    true
+}
+
+test "tokens come back where the source has them" {
+    verify.property(seed: 3, trials: 5000) { mut t =>
+        let x = sentence(mut t)
+        t.show("text", x)
+        matches(x, tokens(x.src, t.bool()))
+    }
+}
+
+test "the token property catches a wrong lexer" {
+    // The planted bugs: a token one byte short, and a line break that a comment hides.
+    let short = verify.check(.{ name: "lexer", seed: 3, trials: 5000 }) { mut t =>
+        let x = sentence(mut t)
+        let toks = tokens(x.src, false)
+        for tok in mut toks {
+            if tok.end - tok.start == 4 { tok.end -= 1 }
+        }
+        matches(x, toks)
+    }
+    let hidden = verify.check(.{ name: "lexer", seed: 3, trials: 5000 }) { mut t =>
+        let x = sentence(mut t)
+        let toks = tokens(x.src, false)
+        for tok in mut toks {
+            if tok.start >= 4 && x.src[(tok.start - 2).to_u64()] == '*' { tok.newline = false }
+        }
+        matches(x, toks)
+    }
+    verify.assert_all_break([verify.breaks("short", short, .{}), verify.breaks("hidden", hidden, .{})])
+}
+
+fn find(text: [u8], needle: [u8]) -> Option<u64> {
+    let at = std.bytes.find(text, 0, text.len(), needle)
+    if at < text.len() { .Some(at) } else { .None }
+}
+
+// Whether `gap` holds only white space and comments, read from the left. A script's `<!--` and
+// `-->` and a hashbang run to the end of their line.
+fn is_space(gap: [u8], first: bool) -> bool {
+    let i: u64 = 0
+    while i < gap.len() {
+        let rest = gap[i..]
+        let hash = first && i == 0 && rest.starts_with("#!")
+        if hash || rest.starts_with("//") || rest.starts_with("<!--") || rest.starts_with("-->") {
+            while i < gap.len() && gap[i] != '\n' && gap[i] != '\r' { i += 1 }
+        } else if rest.starts_with("/*") {
+            let .Some(close) = find(rest[2..], "*/") else { return false }
+            i += close + 4
+        } else if rest[0] is ' ' | '\t' | 0x0B | 0x0C | '\n' | '\r' {
+            i += 1
+        } else {
+            return false
+        }
+    }
+    true
+}
+
+// Whether the tokens stand in order and only white space and comments lie between them.
+fn covers(src: [u8], toks: [Token]) -> bool {
+    let at: u64 = 0
+    for i in 0..toks.len() {
+        let tok = toks[i]
+        if tok.kind == .Invalid { return i + 1 == toks.len() && tok.fault != .None && tok.start.to_u64() <= src.len() }
+        if tok.start.to_u64() < at || tok.loc > tok.start || tok.end.to_u64() > src.len() { return false }
+        if !is_space(src[at..tok.start.to_u64()], at == 0) { return false }
+        if tok.kind == .Eof { return i + 1 == toks.len() && tok.end.to_u64() == src.len() }
+        if tok.end <= tok.start { return false }
+        at = tok.end.to_u64()
+    }
+    false
+}
+
+const ALPHABET: [u8] = "a0_x.eEn$$ {}()/*<>!-+=&|?`'\"\\#@,;\n\r\t19uU"
+
+fn soup(mut t: std.Tape, max: u64) -> Vec<u8> {
+    t.vec<u8>(max) { mut t => if t.pick(20) == 0 { t.pick(128).to_u8() } else { ALPHABET[t.pick(ALPHABET.len())] } }
+}
+
+test "tokens cover any source" (seed: u64, mut t: std.Tape) {
+    let src = soup(mut t, 60)
+    assert covers(src, tokens(src, false))
+    assert covers(src, tokens(src, true))
+}
+
+test "the cover law holds and catches a lost token" {
+    verify.property(seed: 5, trials: 6000) { mut t =>
+        let src = soup(mut t, 40)
+        covers(src, tokens(src, t.bool()))
+    }
+    let proof = verify.check(.{ name: "cover", seed: 5, trials: 6000 }) { mut t =>
+        let src = soup(mut t, 40)
+        let toks = tokens(src, false)
+        if toks.len() > 2 { toks.remove(1)? }
+        covers(src, toks)
+    }
+    verify.breaks("lost token", proof, .{}).assert_caught()
+}
+
+test "invalid tokens name their fault" {
+    let cases: [(str, u32, str)] = [
+        ("a /* b", 2, "unexpected end of comment"),
+        ("a \x01", 2, "unexpected character"),
+        ("# a", 0, "invalid private name"),
+        ("1__0", 0, "invalid number literal"),
+        ("08_1", 0, "invalid number literal"),
+        ("0x", 0, "invalid number literal"),
+        ("3in", 0, "invalid number literal"),
+        ("1e+", 0, "invalid number literal"),
+        ("'a\nb'", 0, "unexpected end of string"),
+        ("`a", 0, "unexpected end of string"),
+    ]
+    for (src, _, text) in cases {
+        let toks = tokens(src, false)
+        let last = toks[toks.len() - 1]
+        assert last.kind == .Invalid
+        assert last.fault.text() == text
+    }
+}
+
+test "a script reads the comments of HTML and a module does not" {
+    assert tokens("a <!-- b\n--> c\nd", false).len() == 3
+    assert tokens("a <!-- b", true).len() == 6
+    assert tokens("#!x\na", true).len() == 2
+}
+
+test "a regular expression ends outside its classes" {
+    let src: [u8] = "/a[/]\\/b/gu.x"
+    let lex = start(src, false)
+    let tok = regexp(src, mut lex, 0)
+    assert tok.kind == .Regexp && tok.end == 11
+    for bad in ["/a", "/a\n/", "/a\\\n/", "/[/"] {
+        let lex = start(bad, false)
+        assert regexp(bad, mut lex, 0).fault == .Regexp
+    }
+}
+
+test "a position counts lines and bytes" {
+    verify.property(seed: 9, trials: 2000) { mut t =>
+        let src = t.vec<u8>(30) { mut t => if t.pick(4) == 0 { '\n' } else { 'x' } }
+        let at = t.pick(src.len() + 1)
+        let p = position(src, at.to_u32())
+        // Walking `line - 1` breaks and `col - 1` bytes from the start comes back to `at`.
+        let i: u64 = 0
+        for _ in 1..p.line {
+            while src[i] != '\n' { i += 1 }
+            i += 1
+        }
+        let tail: view [u8] = src[i..at]
+        i + p.col.to_u64() - 1 == at && std.bytes.find_byte_opt(tail, '\n') is .None
+    }
+}

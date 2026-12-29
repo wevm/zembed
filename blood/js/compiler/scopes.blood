@@ -1,0 +1,740 @@
+// Names and scopes: declarations, references that wait for their scope to close, captures, and
+// the entry block of each scope.
+namespace js.compiler
+
+/// A scope of the current function inside the current scope. `closes` starts its entry jump,
+/// which a function's body scope emits after its parameter prologue instead.
+priv fn push_scope(mut c: Compiler, func: u64, parent: u64, is_body: bool) -> u64 {
+    c.scopes.push(Scope { func, parent, is_body })
+    c.scopes.len() - 1
+}
+
+/// Opens a block scope and makes it the current one.
+pub fn Compiler.open_scope(mut c: Compiler) -> u64 {
+    let s = push_scope(mut c, c.func, c.s, false)
+    let entry = c.emit_jump(.Jump)
+    c.scopes[s].entry = entry
+    c.s = s
+    s
+}
+
+/// The diagnostic for declaring `kind` over `old` in scope `s`.
+priv fn redefinition(s: Scope, kind: DeclKind, old: DeclKind) -> str {
+    let lexical = kind is .Let | .Const
+    if old == .Param && lexical { return "invalid redefinition of parameter name" }
+    if !s.is_body || s.parent != NIL { return "invalid redefinition of lexical identifier" }
+    if kind == .Function { return "invalid redefinition of global identifier in module code" }
+    if lexical { return "invalid redefinition of global identifier" }
+    "invalid redefinition of lexical identifier"
+}
+
+@cold
+priv fn redefined(mut c: Compiler, s: u64, kind: DeclKind, old: DeclKind) -> Error {
+    let message = redefinition(c.scopes[s], kind, old)
+    c.err(c.tok.start, message)
+}
+
+/// Whether a capture of function `f` keeps an eval's `var` from taking `name`.
+priv fn blocks_var(c: Compiler, f: u64, name: u32) -> bool {
+    for cap in c.funcs[f].caps {
+        if cap.blocks_var && cap.name == name { return true }
+    }
+    false
+}
+
+/// Declares `name` in scope `s`. Repeats of `let`, `const`, and functions are SyntaxErrors.
+pub fn Compiler.declare(mut c: Compiler, s: u64, name: u32, kind: DeclKind, at: u32) -> u32 fails { Error } {
+    let f = c.scopes[s].func
+    let outermost = c.scopes[s].parent == NIL
+    let var_or_fn = kind is .Var | .Function
+    let lexical = kind is .Let | .Const
+    assert kind != .Assign
+    if outermost && c.eval_scope != 0 && c.funcs[f].non_strict && var_or_fn && blocks_var(c, f, name) {
+        fail c.err(at, "invalid redefinition of lexical identifier")
+    }
+    if c.exporting && outermost && c.funcs[f].parent == NIL && is_env_name(c, name) { c.exported.push(name) }
+    // A pattern parameter's slot has no name, so two of them never clash.
+    let d = if name == EMPTY { NONE } else { c.named(s, name) }
+    if d != NONE {
+        let old = c.funcs[f].decls[d].kind
+        if c.funcs[f].args_decl == d && kind == .Function {
+            let from = c.funcs[f].args_at
+            for i in from..from + 4 { put_op(mut c, f, i, .Nop) }
+            c.funcs[f].args_decl = NONE
+            c.funcs[f].decls[d].kind = .Function
+            return d
+        }
+        if c.funcs[f].args_decl == d && kind == .Var { return d }
+        if old == .Param && var_or_fn { return d }
+        if kind == .Var && old == .Var { return d }
+        // A function's top level holds its functions as `var`s, which may repeat. In a block
+        // and at a module's top level a function is lexical (ECMA-262 16.2.1.1).
+        let holds = c.scopes[s].is_body || c.scopes[s].holds_vars
+        if var_or_fn && old is .Var | .Function && holds && !(c.is_module && outermost) {
+            if kind == .Function && c.funcs[f].decls[d].global { c.funcs[f].decls[d].kind = .Function }
+            return d
+        }
+        fail redefined(mut c, s, kind, old)
+    }
+    // A lexical declaration of the body may not repeat a parameter, including a name a
+    // parameter's pattern binds as `let` (ECMA-262 15.2.1).
+    if c.scopes[s].holds_vars && lexical && name != EMPTY {
+        let p = c.named(c.scopes[s].parent, name)
+        if p != NONE {
+            let old = c.funcs[f].decls[p].kind
+            if old == .Param || (old == .Let && c.funcs[f].args_decl != p) { fail redefined(mut c, s, kind, .Param) }
+        }
+    }
+    if name != EMPTY { c.check_lexical(s, name, kind)? }
+    let id = c.funcs[f].decls.len().to_u32()
+    if id >= 0xFFFE { fail c.err(at, "too many variables") }
+    let global = outermost && c.funcs[f].parent == NIL && is_env_name(c, name) && (((c.is_script || c.sloppy_eval) && var_or_fn) || (c.is_script && lexical))
+    c.funcs[f].decls.push(Decl { name, kind, global })
+    c.scopes[s].decls.push(id)
+    if name != EMPTY { c.names.insert(key_of(s, name), id) }
+    id
+}
+
+/// Emits a use of `name` and records it to resolve when its scope closes.
+pub fn Compiler.emit_ref(mut c: Compiler, name: u32, access: Access) fails { Error } {
+    assert access != .Base
+    if name == ARGUMENTS { c.use_arguments()? }
+    let op: js.Op = match access {
+        .Set => .RefSet,
+        .Delete => .DeleteGlobal,
+        _ => .RefGet,
+    }
+    // Reference indices travel in a `u16` operand until resolution.
+    let index = c.refs.len().to_u32()
+    if index >= 0xFFFF { fail c.err(c.tok.start, "too many identifier references") }
+    let at = c.here()
+    c.refs.push(Ref { name, access, func: c.func, at })
+    c.scopes[c.s].refs.push(index)
+    c.emit_u16(op, index)
+    if access == .Typeof { put_op(mut c, c.func, at, .TypeofGlobal) }
+}
+
+/// Declares `arguments` in the nearest function that is not an arrow, and fills in the room its
+/// prologue keeps. Top-level code has none, so the name stays a global there.
+pub fn Compiler.use_arguments(mut c: Compiler) fails { Error } {
+    let f = c.func
+    let guard: u32 = 0
+    while c.funcs[f].is_arrow && guard < 10_000 {
+        f = c.funcs[f].parent
+        if f == NIL { return }
+        guard += 1
+    }
+    if c.funcs[f].is_initializer { fail c.err(c.tok.start, "'arguments' not allowed in class field initializer") }
+    let at = c.funcs[f].args_at
+    if c.funcs[f].parent == NIL || at == NONE || c.funcs[f].args_decl != NONE { return }
+    let body = c.funcs[f].body
+    if c.declares(body, ARGUMENTS) { return }
+    let d = c.declare(body, ARGUMENTS, .Let, c.tok.start)?
+    c.funcs[f].args_decl = d
+    assert op_at(c, f, at) == .Skip2
+    put_op(mut c, f, at, .GetArgs)
+    put_op(mut c, f, at + 1, .RefInit)
+    put_operand(mut c, f, at + 2, d)
+    if c.funcs[f].max_depth == 0 { c.funcs[f].max_depth = 1 }
+}
+
+/// Records a use of private name `name` at `at`, which the enclosing class checks.
+pub fn Compiler.use_private(mut c: Compiler, name: u32, at: u32) fails { Error } {
+    // A lone `#`, as in a misplaced `#!` or `this.# x`, names no field.
+    if c.texts.len(name) < 2 { fail c.err(at, "invalid private name") }
+    if c.eval_scope != 0 && holds_cap(c, 0, name) { return }
+    if c.privates.is_empty() { fail c.err_name(at, "undefined private field '", name, "'") }
+    c.privates[c.privates.len() - 1].used.push(PrivateUse { name, at })
+}
+
+/// Whether function `f` captures `name`.
+priv fn holds_cap(c: Compiler, f: u64, name: u32) -> bool {
+    for cap in c.funcs[f].caps {
+        if cap.name == name { return true }
+    }
+    false
+}
+
+/// Declares private name `name` in the innermost class. A name may repeat only as the other
+/// half of a getter and setter pair of the same placement.
+pub fn Compiler.declare_private(mut c: Compiler, name: u32, kind: u32, is_static: bool, at: u32) fails { Error } {
+    let top = c.privates.len() - 1
+    let paired = false
+    let repeats = false
+    for d in c.privates[top].declared {
+        if d.name != name { continue }
+        let pair = d.kind != 0 && kind != 0 && d.kind != kind && d.is_static == is_static
+        if !pair || paired { repeats = true }
+        paired = true
+    }
+    if repeats { fail c.err(at, "private class field is already defined") }
+    c.privates[top].declared.push(PrivateDecl { name, kind, is_static })
+    // A getter and setter pair shares one name.
+    if !paired { let _ = c.declare(c.privates[top].s, name, .Private, at)? }
+}
+
+/// Ends the innermost class's private names: a use it does not declare moves to the enclosing
+/// class, and fails at the outermost.
+pub fn Compiler.close_privates(mut c: Compiler) fails { Error } {
+    let .Some(top) = c.privates.try_pop() else {
+        assert false
+        return
+    }
+    for u in top.used {
+        let found = false
+        for d in top.declared { found = found || d.name == u.name }
+        if found { continue }
+        if c.privates.is_empty() { fail c.err_name(u.at, "undefined private field '", u.name, "'") }
+        c.privates[c.privates.len() - 1].used.push(u)
+    }
+}
+
+/// Rejects a `var` that passes a lexical declaration of the same name on its way from the
+/// current scope to `s`, and a lexical declaration in a scope that a `var` of the same name
+/// passed (ECMA-262 14.2.1 and 15.2.1). Records each scope a `var` passes.
+pub fn Compiler.check_lexical(mut c: Compiler, s: u64, name: u32, kind: DeclKind) fails { Error } {
+    let block_fn = kind == .Function && !c.scopes[s].is_body && !c.scopes[s].holds_vars
+    let lexical = kind is .Let | .Const || block_fn
+    if lexical && c.vars.contains(key_of(s, name)) {
+        fail c.err(c.tok.start, "invalid redefinition of lexical identifier")
+    }
+    let f = c.scopes[s].func
+    if kind != .Var || c.scopes[c.s].func != f { return }
+    let at = c.s
+    while at != s {
+        let d = c.named(at, name)
+        if d != NONE {
+            let old = c.funcs[f].decls[d].kind
+            if !(old is .Var | .Param) && c.scopes[at].catch_param != d {
+                fail c.err(c.tok.start, "invalid redefinition of lexical identifier")
+            }
+        }
+        c.vars.insert(key_of(at, name), 1)
+        at = c.scopes[at].parent
+        if at == NIL { break }
+    }
+}
+
+/// Emits the initialization of declaration `d` from the top of the stack.
+pub fn Compiler.emit_init(mut c: Compiler, d: u32) fails { Error } {
+    let f = c.func
+    if c.eval_environment != NONE && c.funcs[f].parent == NIL && c.funcs[f].non_strict {
+        let decl = c.funcs[f].decls[d]
+        if decl.kind == .Var || (decl.kind == .Function && c.scopes[c.s].is_body) {
+            let cap = existing_var(c, decl.name)
+            if cap != NONE {
+                c.emit_u16(.SetCap, cap)
+                return
+            }
+            c.emit_u16(.GetCap, c.eval_environment)
+            c.emit(.Swap)
+            c.emit_text(.SetField, decl.name)?
+            c.emit(.Pop)
+            return
+        }
+    }
+    let at = c.here()
+    c.funcs[f].decls[d].init_at = at
+    c.emit_u16(.RefInit, d)
+}
+
+/// The capture that already holds an eval's `var` of `name`, or `NONE`. Captures outside the
+/// caller's variable environment must not absorb a new `var`.
+priv fn existing_var(c: Compiler, name: u32) -> u32 {
+    for i in 0..c.eval_environment {
+        if c.funcs[c.func].caps[i].name == name { return i }
+    }
+    NONE
+}
+
+/// Closes the innermost scope: binds the refs to its declarations, moves the others out, and
+/// emits its entry block.
+pub fn Compiler.close_scope(mut c: Compiler) fails { Error } {
+    let s = c.s
+    let f = c.scopes[s].func
+    assert f == c.func
+    let parent = c.scopes[s].parent
+    for i in 0..c.scopes[s].block_functions.len() {
+        let candidate = c.scopes[s].block_functions[i]
+        bind_block_function(mut c, s, candidate)?
+    }
+    if parent == NIL && c.eval_environment != NONE && c.funcs[f].non_strict {
+        for i in 0..c.scopes[s].decls.len() {
+            let d = c.funcs[f].decls[c.scopes[s].decls[i]]
+            if d.kind is .Var | .Function { c.names.remove(key_of(s, d.name)) }
+        }
+    }
+    for i in 0..c.scopes[s].eval_sites.len() {
+        let site = c.scopes[s].eval_sites[i]
+        capture_scope(mut c, s, site)?
+    }
+    c.resolve_refs(s)?
+    emit_entry(mut c, s)?
+    if parent == NIL { assert c.scopes[s].is_body } else { c.s = parent }
+}
+
+/// Resolves the references that wait in scope `s`.
+pub fn Compiler.resolve_refs(mut c: Compiler, s: u64) fails { Error } {
+    let refs = std.mem.take(mut c.scopes[s].refs)
+    for index in refs { resolve(mut c, s, index)? }
+}
+
+/// Records the bindings of scope `s` that direct eval call `site` can name, and passes the call
+/// on to the enclosing scope. Eval can name a binding that appears later in the block, so this
+/// runs when the scope closes. It records the same slot descriptors a closure would use, from
+/// the innermost scope outwards.
+priv fn capture_scope(mut c: Compiler, s: u64, site: u64) fails { Error } {
+    let f = c.scopes[s].func
+    let caller = c.funcs[site].parent
+    let path: Vec<u64> = []
+    let outer = caller
+    while outer != f {
+        path.push(outer)
+        outer = c.funcs[outer].parent
+    }
+    for i in 0..c.scopes[s].decls.len() {
+        let id = c.scopes[s].decls[i]
+        let d = c.funcs[f].decls[id]
+        if d.global || !is_env_name(c, d.name) { continue }
+        if d.kind == .This {
+            if d.name != NEW_TARGET && !c.funcs[caller].is_arrow && !c.funcs[site].lexical_call { continue }
+            c.funcs[f].decls[id].used = true
+        }
+        if c.named(s, d.name) != id || holds_cap(c, site, d.name) { continue }
+        c.funcs[f].decls[id].captured = true
+        let lexical = d.kind is .Let | .Const
+        let is_catch = c.scopes[s].catch_param == id
+        let blocks = path.is_empty() && (c.funcs[site].in_params || (lexical && c.funcs[f].args_decl != id && !is_catch))
+        eval_binding(mut c, site, path, Cap {
+            name: d.name,
+            source: id,
+            resolved: true,
+            readonly: d.kind == .Const,
+            function_name: d.function_name,
+            catch_binding: is_catch,
+            blocks_var: blocks,
+        })?
+    }
+    let hidden = c.scopes[s].with_object
+    if hidden != NONE && (!c.scopes[s].eval_object || path.is_empty()) {
+        let id = c.named(s, hidden)
+        if id != NONE {
+            c.funcs[f].decls[id].captured = true
+            eval_binding(mut c, site, path, Cap { name: hidden, source: id, resolved: true })?
+        }
+    }
+    let parent = c.scopes[s].parent
+    if parent != NIL {
+        c.scopes[parent].eval_sites.push(site)
+        return
+    }
+    if c.eval_scope == 0 { return }
+    for i in 0..c.funcs[f].caps.len().to_u32() {
+        let cap = c.funcs[f].caps[i]
+        if holds_cap(c, site, cap.name) { continue }
+        eval_binding(mut c, site, path, Cap {
+            name: cap.name,
+            source: i,
+            from_cap: true,
+            resolved: true,
+            readonly: cap.readonly,
+            function_name: cap.function_name,
+        })?
+    }
+}
+
+/// Adds `binding` to the captures of eval call `site`, through the functions of `path` that
+/// stand between them, innermost first.
+priv fn eval_binding(mut c: Compiler, site: u64, path: [u64], binding: Cap) fails { Error } {
+    let cap = binding
+    let i = path.len()
+    while i > 0 {
+        i -= 1
+        let f = path[i]
+        let at: u32 = 0
+        let n = c.funcs[f].caps.len().to_u32()
+        while at < n && c.funcs[f].caps[at].name != cap.name { at += 1 }
+        if at == n {
+            if n >= 0xFFFF { fail c.err(c.funcs[f].pos, "too many captures") }
+            c.funcs[f].caps.push(cap)
+        }
+        cap.source = at
+        cap.from_cap = true
+    }
+    if c.funcs[site].caps.len() >= MAX_INDEX { fail c.err(c.funcs[site].pos, "too many captures") }
+    c.funcs[site].caps.push(cap)
+    let flags: u32 = 0
+    if binding.catch_binding { flags += 8 }
+    if binding.function_name { flags += 4 }
+    if binding.blocks_var { flags += 2 }
+    if binding.readonly { flags += 1 }
+    c.funcs[site].consts.push(.Number(flags.to_f64()))
+}
+
+/// Gives a block's function its `var` in `body` unless a lexical declaration stands between
+/// them. Annex B.3.2 checks the hypothetical `var` after all lexical declarations are known.
+priv fn bind_block_function(mut c: Compiler, body: u64, candidate: BlockFunction) fails { Error } {
+    let name = candidate.name
+    let f = c.scopes[body].func
+    let at = c.scopes[candidate.block].parent
+    while at != body {
+        let id = c.named(at, name)
+        if id != NONE && c.scopes[at].catch_param != id { return }
+        at = c.scopes[at].parent
+    }
+    // FunctionDeclarationInstantiation checks formal names, not the extra implicit arguments
+    // binding. Reuse that binding when the block declaration executes.
+    let implicit = if name == ARGUMENTS { c.funcs[f].args_decl } else { NONE }
+    if c.scopes[body].holds_vars {
+        let id = c.named(c.scopes[body].parent, name)
+        if id != NONE && id != implicit { return }
+    }
+    let in_eval = c.scopes[body].parent == NIL && c.eval_environment != NONE
+    if in_eval && blocks_var(c, f, name) { return }
+    let d = c.named(body, name)
+    if d != NONE {
+        match c.funcs[f].decls[d].kind {
+            .Var | .Function => {},
+            .Let => if d != implicit { return },
+            _ => return,
+        }
+    } else if implicit != NONE {
+        d = implicit
+    } else {
+        d = c.declare(body, name, .Var, c.tok.start)?
+    }
+    if in_eval {
+        // Reuse the eval variable store, including writes to a caller's parameter.
+        let end = c.here()
+        let depth = c.depth()
+        c.set_depth(1)
+        c.emit_init(d)?
+        let n = c.funcs[f].code.len() - end.to_u64()
+        assert n <= 8
+        c.funcs[f].code.copy_within(candidate.store.to_u64(), end.to_u64(), n)
+        c.funcs[f].code.truncate(end.to_u64())
+        c.set_depth(depth)
+        return
+    }
+    put_op(mut c, f, candidate.store, .RefInit)
+    put_operand(mut c, f, candidate.store + 1, d)
+}
+
+priv fn resolve(mut c: Compiler, s: u64, index: u32) fails { Error } {
+    let ref = c.refs[index]
+    let f = c.scopes[s].func
+    let parent = c.scopes[s].parent
+    let d = c.named(s, ref.name)
+    if ref.access == .Delete {
+        // A lexical reference cannot be deleted. Do not read its value, even in the TDZ.
+        if d != NONE {
+            if !c.funcs[f].decls[d].global {
+                put_op(mut c, ref.func, ref.at, .PushFalse)
+                put_op(mut c, ref.func, ref.at + 1, .Nop)
+                put_op(mut c, ref.func, ref.at + 2, .Nop)
+                return
+            }
+        } else if parent != NIL {
+            c.scopes[parent].refs.push(index)
+            return
+        }
+        let k = text_const_in(mut c, ref.func, ref.name)?
+        put_operand(mut c, ref.func, ref.at + 1, k)
+        return
+    }
+    if d != NONE {
+        c.funcs[f].decls[d].used = true
+        let decl = c.funcs[f].decls[d]
+        if decl.global {
+            resolve_global(mut c, ref)?
+            return
+        }
+        if ref.is_cap {
+            c.funcs[f].decls[d].captured = true
+            c.funcs[ref.func].caps[ref.cap] = Cap { name: ref.name, source: d, resolved: true }
+            return
+        }
+        assert ref.func == f
+        let is_write = ref.access == .Set
+        // Only the checked store distinguishes an assignment from initialization.
+        if is_write && decl.kind == .Let && ref.at < decl.init_at { c.funcs[f].decls[d].captured = true }
+        if is_write && decl.kind == .Const {
+            put_op(mut c, f, ref.at, .ThrowConstAssign)
+            let k = text_const_in(mut c, f, ref.name)?
+            put_operand(mut c, f, ref.at + 1, k)
+            return
+        }
+        if op_at(c, f, ref.at) == .TypeofGlobal { put_op(mut c, f, ref.at, .RefGet) }
+        put_operand(mut c, f, ref.at + 1, d)
+        return
+    }
+    if parent == NIL && c.eval_scope != 0 {
+        for i in 0..c.funcs[f].caps.len().to_u32() {
+            if c.funcs[f].caps[i].name != ref.name { continue }
+            if ref.is_cap {
+                c.funcs[ref.func].caps[ref.cap] = Cap { name: ref.name, source: i, from_cap: true, resolved: true }
+                return
+            }
+            let is_write = ref.access == .Set
+            put_op(mut c, ref.func, ref.at, if is_write { .SetCap } else { .GetCap })
+            if is_write { c.funcs[ref.func].cap_writes.push(ref.at) }
+            put_operand(mut c, ref.func, ref.at + 1, i)
+            return
+        }
+    }
+    if parent == NIL {
+        resolve_global(mut c, ref)?
+        return
+    }
+    if !c.scopes[s].is_body {
+        c.scopes[parent].refs.push(index)
+        return
+    }
+    let cap = capture(mut c, f, ref.name)?
+    if ref.is_cap {
+        c.funcs[ref.func].caps[ref.cap] = Cap { name: ref.name, source: cap, from_cap: true, resolved: true }
+        return
+    }
+    let placeholder = op_at(c, ref.func, ref.at)
+    let is_write = placeholder == .RefSet
+    put_op(mut c, ref.func, ref.at, if is_write { .SetCap } else { .GetCap })
+    if is_write { c.funcs[ref.func].cap_writes.push(ref.at) }
+    if placeholder == .TypeofGlobal { c.funcs[ref.func].cap_typeofs.push(ref.at) }
+    put_operand(mut c, ref.func, ref.at + 1, cap)
+}
+
+/// The index of function `f`'s capture of `name`, adding it and a ref in the parent's scope that
+/// encloses the function when it is new.
+priv fn capture(mut c: Compiler, f: u64, name: u32) -> u32 fails { Error } {
+    let n = c.funcs[f].caps.len().to_u32()
+    for i in 0..n {
+        if c.funcs[f].caps[i].name == name { return i }
+    }
+    if n >= 0xFFFF { fail c.err(c.tok.start, "too many captures") }
+    c.funcs[f].caps.push(Cap { name })
+    let outer = c.scopes[c.funcs[f].body].parent
+    let index = c.refs.len().to_u32()
+    c.refs.push(Ref { name, access: .Get, func: f, at: NONE, cap: n, is_cap: true })
+    c.scopes[outer].refs.push(index)
+    n
+}
+
+priv fn resolve_global(mut c: Compiler, ref: Ref) fails { Error } {
+    if ref.is_cap {
+        // A capture of a global: the inner function's ops read the global directly instead.
+        globalize_cap(mut c, ref.func, ref.cap, ref.name)?
+        return
+    }
+    let op: js.Op = match op_at(c, ref.func, ref.at) {
+        .RefSet => .SetGlobal,
+        .TypeofGlobal => .TypeofGlobal,
+        _ => .GetGlobal,
+    }
+    put_op(mut c, ref.func, ref.at, op)
+    let k = text_const_in(mut c, ref.func, ref.name)?
+    put_operand(mut c, ref.func, ref.at + 1, k)
+}
+
+/// Rewrites capture `cap` of function `f`, and of every function that captures it in turn, into
+/// global accesses.
+priv fn globalize_cap(mut c: Compiler, f: u64, cap: u32, name: u32) fails { Error } {
+    c.funcs[f].caps[cap].resolved = true
+    c.funcs[f].caps[cap].source = GLOBAL_CAP
+    let k = text_const_in(mut c, f, name)?
+    let pc: u32 = 0
+    let len = c.funcs[f].code.len().to_u32()
+    while pc < len {
+        let op = op_at(c, f, pc)
+        if op is .GetCap | .SetCap && js.read_u16(c.funcs[f].code, pc + 1).to_u32() == cap {
+            let global: js.Op = if op == .SetCap { .SetGlobal } else if c.funcs[f].cap_typeofs.contains(pc) { .TypeofGlobal } else { .GetGlobal }
+            put_op(mut c, f, pc, global)
+            put_operand(mut c, f, pc + 1, k)
+        }
+        pc += op.size()
+    }
+    for inner in f + 1..c.funcs.len() {
+        if c.funcs[inner].parent != f { continue }
+        for i in 0..c.funcs[inner].caps.len().to_u32() {
+            let icap = c.funcs[inner].caps[i]
+            if icap.resolved && icap.from_cap && icap.source == cap { globalize_cap(mut c, inner, i, name)? }
+        }
+    }
+}
+
+/// Emits scope `s`'s entry block: a box for each captured declaration, then each hoisted
+/// function. The scope's entry jump comes here, and the block jumps back after it.
+priv fn emit_entry(mut c: Compiler, s: u64) fails { Error } {
+    let f = c.scopes[s].func
+    let imports: u64 = if c.scopes[s].parent == NIL && c.funcs[f].parent == NIL { c.image_bindings.len() } else { 0 }
+    let needed = !c.scopes[s].hoisted.is_empty() || imports > 0
+    for d in c.scopes[s].decls {
+        let decl = c.funcs[f].decls[d]
+        needed = needed || decl.global || decl.captured || decl.kind is .Var | .Private
+    }
+    let entry = c.scopes[s].entry
+    assert entry != NONE
+    if !needed {
+        c.patch_to(entry, entry + 4)
+        return
+    }
+    let over = c.emit_jump(.Jump)
+    c.patch(entry)
+    // Link before even declaring session globals. A missing export leaves no bindings.
+    for i in 0..imports {
+        let b = c.image_bindings[i]
+        c.emit_u16(.PushConst, b.specifier)
+        if b.name != NONE { c.emit_u16(.PushConst, b.name) } else { c.emit(.PushNull) }
+        c.emit(.PushTrue)
+        c.emit(.ImportCall)
+        if b.decl == NONE { c.emit(.Pop) }
+    }
+    emit_entry_ops(mut c, s)?
+    let i = imports
+    while i > 0 {
+        i -= 1
+        let d = c.image_bindings[i].decl
+        if d != NONE { c.emit_init(d)? }
+    }
+    c.emit_loop(entry + 4)
+    c.patch(over)
+}
+
+priv fn emit_entry_ops(mut c: Compiler, s: u64) fails { Error } {
+    let f = c.scopes[s].func
+    let outermost = c.scopes[s].parent == NIL
+    // A linked module's environment is its closure's captures, which the linker made and filled
+    // with its hoisted functions (ECMA-262 16.2.1.6.4, InitializeEnvironment).
+    let linked = c.meta.linked && outermost && c.funcs[f].parent == NIL
+    let count = c.scopes[s].decls.len()
+    if outermost && (c.is_script || c.sloppy_eval) {
+        for i in 0..count {
+            let decl = c.funcs[f].decls[c.scopes[s].decls[i]]
+            if !decl.global { continue }
+            let check: js.Op = match decl.kind {
+                .Function => .CheckFunction,
+                .Var => .CheckVar,
+                _ => .CheckLexical,
+            }
+            c.emit_text(check, decl.name)?
+        }
+    }
+    for i in 0..count {
+        let d = c.scopes[s].decls[i]
+        entry_op(mut c, s, d, linked)?
+    }
+    // Each evaluation of a class makes new private names (ECMA-262 15.7.14 step 7).
+    for i in 0..count {
+        let d = c.scopes[s].decls[i]
+        let decl = c.funcs[f].decls[d]
+        if decl.kind != .Private { continue }
+        c.emit_text(.NewPrivate, decl.name)?
+        c.emit_init(d)?
+    }
+    for i in 0..c.scopes[s].hoisted.len() {
+        let h = c.scopes[s].hoisted[i]
+        if linked {
+            c.meta.functions.push(h)
+            continue
+        }
+        c.emit_u16(.MakeClosure, h.func)
+        let decl = c.funcs[f].decls[h.decl]
+        if decl.global { c.emit_text(.DefineGlobal, decl.name)? } else { c.emit_init(h.decl)? }
+    }
+}
+
+/// Emits what the entry of scope `s` does for declaration `d`.
+priv fn entry_op(mut c: Compiler, s: u64, d: u32, linked: bool) fails { Error } {
+    let f = c.scopes[s].func
+    let decl = c.funcs[f].decls[d]
+    let in_eval = c.scopes[s].parent == NIL && c.eval_environment != NONE && c.funcs[f].non_strict
+    if linked && is_env(c, decl) {
+        assert decl.captured
+        c.emit_u16(.EnvBox, d)
+    } else if decl.global {
+        match decl.kind {
+            .Function => {},
+            .Var => c.emit_text(.DeclareGlobal, decl.name)?,
+            .Let => c.emit_text(.DeclareLet, decl.name)?,
+            _ => c.emit_text(.DeclareConst, decl.name)?,
+        }
+    } else if in_eval && decl.kind is .Var | .Function {
+        // A catch parameter receives the initializer but does not own the `var`.
+        let cap = existing_var(c, decl.name)
+        if cap != NONE && !c.funcs[f].caps[cap].catch_binding { return }
+        let key = c.text_const(decl.name)?
+        c.emit_u16(.PushConst, key)
+        c.emit_u16(.GetCap, c.eval_environment)
+        c.emit(.In)
+        let present = c.emit_jump(.JumpTrue)
+        c.emit_u16(.GetCap, c.eval_environment)
+        c.emit(.PushUndefined)
+        c.emit_u16(.SetField, key)
+        c.emit(.Pop)
+        c.patch(present)
+    } else if decl.kind == .Var {
+        // A captured `var` lives in a box, which the entry makes before it holds `undefined`, or
+        // the value of the parameter it repeats (10.2.11 step 28.f).
+        if decl.captured { c.emit_u16(.RefEntry, d) }
+        let param = if c.scopes[s].holds_vars { c.named(c.scopes[s].parent, decl.name) } else { NONE }
+        if param != NONE { c.emit_u16(.RefGet, param) } else { c.emit(.PushUndefined) }
+        c.emit_init(d)?
+    } else if !(decl.kind is .Param | .This) {
+        c.emit_u16(.RefEntry, d)
+    }
+}
+
+/// Rewrites function `f`'s declaration placeholders into slot and box operations, now that every
+/// scope of `f` has closed and its captures are known.
+pub fn Compiler.finish(mut c: Compiler, f: u64) fails { Error } {
+    if c.funcs[f].args_decl != NONE && c.funcs[f].non_strict && c.funcs[f].simple {
+        put_op(mut c, f, c.funcs[f].args_at, .MappedArgs)
+        // Only the last occurrence of a duplicate parameter owns a binding.
+        for i in 0..c.funcs[f].nparams {
+            let name = c.funcs[f].decls[i].name
+            if c.named(c.funcs[f].body, name) == i { c.funcs[f].decls[i].captured = true }
+        }
+    }
+    let pc: u32 = 0
+    let len = c.funcs[f].code.len().to_u32()
+    while pc < len {
+        let op = op_at(c, f, pc)
+        if op is .RefGet | .RefSet | .RefInit | .RefEntry | .RefCopy | .RefParam | .RefThis {
+            let decl = c.funcs[f].decls[js.read_u16(c.funcs[f].code, pc + 1).to_u64()]
+            if decl.global {
+                // Only initializations name a global declaration here, as `resolve` turned its
+                // other refs into global accesses.
+                assert op == .RefInit
+                put_op(mut c, f, pc, if decl.kind is .Function | .Var { .SetGlobal } else { .InitLexical })
+                let k = text_const_in(mut c, f, decl.name)?
+                put_operand(mut c, f, pc + 1, k)
+            } else {
+                put_op(mut c, f, pc, slot_op(op, decl))
+            }
+        }
+        pc += op.size()
+    }
+    assert pc == len
+}
+
+priv fn slot_op(op: js.Op, decl: Decl) -> js.Op {
+    if op == .RefThis {
+        if !decl.used { return .Skip2 }
+        return if decl.name == NEW_TARGET { .InitNewTarget } else { .InitThis }
+    }
+    if decl.captured {
+        return match op {
+            .RefGet => .GetBox,
+            .RefSet => .SetBox,
+            .RefInit => .InitBox,
+            .RefEntry => .NewBox,
+            .RefCopy => .CopyBox,
+            _ => .BoxSlot,
+        }
+    }
+    match op {
+        .RefGet => .GetLoc,
+        .RefSet | .RefInit => .SetLoc,
+        .RefEntry => .HoleSlot,
+        _ => .Skip2,
+    }
+}

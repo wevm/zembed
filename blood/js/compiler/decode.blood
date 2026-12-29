@@ -1,0 +1,348 @@
+// The values of number, BigInt and string tokens, and the escapes of names and strings.
+namespace js.compiler
+
+/// The largest BigInt literal, in bits.
+const MAX_BIGINT_BITS: u64 = 0xF_FFFF
+/// The digits of the longest number that is not infinite.
+const MAX_NUMBER_TEXT: u64 = 400
+
+const BAD_NUMBER: str = "invalid number literal"
+const BAD_ESCAPE: str = "invalid escape sequence"
+
+/// The value of a digit, a letter counting from 10, or 99.
+@inline
+priv fn digit_value(b: u8) -> u32 {
+    if js.lexer.is_digit(b) { return (b - '0').to_u32() }
+    if js.lexer.is_alphabetic(b) { return ((b | 0x20) - 'a').to_u32() + 10 }
+    99
+}
+
+/// Whether `digits` starts with a radix prefix, as `0x1` does and `0e1` does not.
+priv fn radix_of(digits: [u8]) -> u32 {
+    if digits.len() <= 2 || digits[0] != '0' || !js.lexer.is_alphabetic(digits[1]) { return 10 }
+    match digits[1] | 0x20 {
+        'x' => 16,
+        'o' => 8,
+        'e' => 10,
+        _ => 2,
+    }
+}
+
+/// The value of the numeric literal at the current token: decimal, hex, octal, or binary, with
+/// `_` separators.
+pub fn Compiler.number_value(mut c: Compiler) -> f64 fails { Error } {
+    let digits: Vec<u8> = []
+    let separated = false
+    for b in c.raw() { if b == '_' { separated = true } else { digits.push(b) } }
+    if digits.len() > MAX_NUMBER_TEXT { return f64.INFINITY }
+    let radix = radix_of(digits)
+    if radix != 10 {
+        let x: f64 = 0.0
+        for i in 2..digits.len() {
+            let d = digit_value(digits[i])
+            if d >= radix { fail c.err(c.tok.start, BAD_NUMBER) }
+            x = x * radix.to_f64() + d.to_f64()
+        }
+        return x
+    }
+    if digits.len() > 1 && digits[0] == '0' && js.lexer.is_digit(digits[1]) {
+        if !c.sloppy() || separated { fail c.err(c.tok.start, "Octal literals are not allowed in strict mode") }
+        let x: f64 = 0.0
+        let octal = true
+        for b in digits {
+            if b == '8' || b == '9' {
+                octal = false
+                break
+            }
+            if b < '0' || b > '7' { fail c.err(c.tok.start, "invalid octal literal") }
+            x = x * 8.0 + (b - '0').to_f64()
+        }
+        if octal { return x }
+    }
+    match try std.num.parse_f64_bytes(digits) {
+        .Ok(x) => x,
+        .Err(_) => fail c.err(c.tok.start, BAD_NUMBER),
+    }
+}
+
+/// The text of a number literal as a property key, as `{1.50: x}` names the key "1.5".
+pub fn Compiler.number_key(mut c: Compiler) -> u32 fails { Error } {
+    let x = c.number_value()?
+    let text: Vec<u8> = []
+    js.number.push_number(mut text, x)
+    c.texts.put(text, false)
+}
+
+/// The magnitude of the BigInt literal at the current token: its digits after any `0x`, `0o`,
+/// or `0b` prefix, without separators or the `n`.
+pub fn Compiler.bigint_value(mut c: Compiler) -> Vec<u32> fails { Error } {
+    let at = c.tok.start
+    let digits: Vec<u8> = []
+    let i = at
+    let end = c.tok.end - 1
+    assert c.src[end] == 'n'
+    let radix: u32 = 10
+    if end - i > 2 && c.src[i] == '0' && js.lexer.is_alphabetic(c.src[i + 1]) {
+        radix = match c.src[i + 1] | 0x20 {
+            'x' => 16,
+            'o' => 8,
+            'b' => 2,
+            _ => fail c.err(at, BAD_NUMBER),
+        }
+        i += 2
+    } else if end - i > 1 && c.src[i] == '0' {
+        fail c.err(at, "invalid BigInt literal")
+    }
+    while i < end {
+        let b = c.src[i]
+        i += 1
+        if b == '_' { continue }
+        let d = digit_value(b)
+        if d >= radix { fail c.err(at, BAD_NUMBER) }
+        digits.push(d.to_u8())
+    }
+    if digits.is_empty() { fail c.err(at, BAD_NUMBER) }
+    let limbs = limbs_of(digits, radix)
+    let n = limbs.len()
+    if n > 0 && (n - 1) * 32 + (32 - limbs[n - 1].leading_zeros().to_u64()) > MAX_BIGINT_BITS {
+        fail c.err(at, "invalid BigInt literal")
+    }
+    limbs
+}
+
+/// The limbs of digit values in `radix`, low limb first, without a high zero.
+priv fn limbs_of(digits: [u8], radix: u32) -> Vec<u32> {
+    let limbs: Vec<u32> = []
+    let i: u64 = 0
+    while i < digits.len() {
+        // Folds as many digits as one limb holds, so each pass over the limbs reads several.
+        let chunk: u64 = 0
+        let scale: u64 = 1
+        while i < digits.len() && scale * radix.to_u64() <= 0xFFFF_FFFF {
+            chunk = chunk * radix.to_u64() + digits[i].to_u64()
+            scale *= radix.to_u64()
+            i += 1
+        }
+        let carry = chunk
+        for j in 0..limbs.len() {
+            let t = limbs[j].to_u64() * scale + carry
+            limbs[j] = t.to_u32()
+            carry = t >> 32
+        }
+        if carry != 0 { limbs.push(carry.to_u32()) }
+    }
+    limbs
+}
+
+/// The text of a BigInt literal as a property key: its decimal digits.
+pub fn Compiler.bigint_key(mut c: Compiler) -> u32 fails { Error } {
+    let limbs = c.bigint_value()?
+    let digits: Vec<u8> = []
+    while !limbs.is_empty() {
+        let rem: u64 = 0
+        let j = limbs.len()
+        while j > 0 {
+            j -= 1
+            let t = (rem << 32) | limbs[j].to_u64()
+            limbs[j] = (t / 1_000_000_000).to_u32()
+            rem = t % 1_000_000_000
+        }
+        while !limbs.is_empty() && limbs[limbs.len() - 1] == 0 { limbs.truncate(limbs.len() - 1) }
+        for _ in 0u32..9 {
+            if limbs.is_empty() && rem == 0 { break }
+            digits.push('0' + (rem % 10).to_u8())
+            rem /= 10
+        }
+    }
+    if digits.is_empty() { digits.push('0') }
+    digits.reverse()
+    c.texts.put(digits, false)
+}
+
+/// The value of the string literal at the current token.
+pub fn Compiler.string_value(mut c: Compiler) -> u32 fails { Error } {
+    let t = c.tok
+    c.decoded(t.start + 1, t.end - 1, t.start, c.sloppy())?
+}
+
+/// The text that source characters `from` to `to` of a string or template spell.
+pub fn Compiler.decoded(mut c: Compiler, from: u32, to: u32, at: u32, legacy: bool) -> u32 fails { Error } {
+    let a = from.to_u64()
+    let b = to.to_u64()
+    if plain_text(c.src[a..b]) { return c.texts.put(c.src[a..b], false) }
+    let units: Vec<u16> = []
+    let fault = decode_escapes(c.src[a..b], legacy, mut units)
+    if !fault.is_empty() { fail c.err(at, fault) }
+    c.texts.put_units(units)
+}
+
+/// Whether `text` is ASCII without escapes or carriage returns, so it spells itself.
+priv fn plain_text(text: [u8]) -> bool {
+    for b in text { if b >= 0x80 || b == '\\' || b == '\r' { return false } }
+    true
+}
+
+/// Appends `text` with each CRLF or CR as LF.
+priv fn push_lines(mut out: Vec<u8>, text: [u8]) {
+    let i: u64 = 0
+    while i < text.len() {
+        let b = text[i]
+        i += 1
+        if b != '\r' {
+            out.push(b)
+            continue
+        }
+        out.push('\n')
+        if i < text.len() && text[i] == '\n' { i += 1 }
+    }
+}
+
+/// Decodes escapes in string or template characters to UTF-16 code units. Returns the error's
+/// text, or an empty one.
+priv fn decode_escapes(text: [u8], legacy: bool, mut out: Vec<u16>) -> str {
+    let n = text.len().to_u32()
+    let i: u32 = 0
+    while i < n {
+        if text[i] != '\\' {
+            let from = i
+            while i < n && text[i] != '\\' { i += 1 }
+            // Template literals normalize CR and CRLF to LF.
+            let chunk: Vec<u8> = []
+            push_lines(mut chunk, text[from.to_u64()..i.to_u64()])
+            push_units(mut out, chunk)
+            continue
+        }
+        i += 1
+        if i >= n { return "unexpected end of string" }
+        if legacy && text[i] >= '0' && text[i] <= '7' {
+            let end = std.num.min(n, i + if text[i] <= '3' { 3u32 } else { 2 })
+            let unit: u16 = 0
+            while i < end && text[i] >= '0' && text[i] <= '7' {
+                unit = unit * 8 + (text[i] - '0').to_u16()
+                i += 1
+            }
+            out.push(unit)
+        } else if legacy && (text[i] == '8' || text[i] == '9') {
+            out.push(text[i].to_u16())
+            i += 1
+        } else {
+            let fault = escape(text, mut i, mut out)
+            if !fault.is_empty() { return fault }
+        }
+    }
+    ""
+}
+
+/// The value of a run of hex digits, or `NONE` when it is empty, holds any other byte, or passes
+/// 0x10FFFF. ECMA-262 12.9.4 allows no sign and no numeric separator in an escape.
+priv fn hex_digits(text: [u8]) -> u32 {
+    if text.is_empty() { return NONE }
+    let v: u32 = 0
+    for b in text {
+        let d = digit_value(b)
+        if d >= 16 { return NONE }
+        v = v * 16 + d
+        if v > 0x10_FFFF { return NONE }
+    }
+    v
+}
+
+/// Decodes the escape whose character after the backslash is at `i`, and moves `i` past it.
+/// Returns the error's text, or an empty one.
+priv fn escape(text: [u8], mut i: u32, mut out: Vec<u16>) -> str {
+    let n = text.len().to_u32()
+    let from = i
+    let b = text[i]
+    i += 1
+    match b {
+        'n' => out.push(0x0A),
+        't' => out.push(0x09),
+        'r' => out.push(0x0D),
+        'b' => out.push(0x08),
+        'f' => out.push(0x0C),
+        'v' => out.push(0x0B),
+        '\n' => {},
+        '\r' => if i < n && text[i] == '\n' { i += 1 },
+        'x' => {
+            if i + 2 > n { return BAD_ESCAPE }
+            let v = hex_digits(text[i.to_u64()..i.to_u64() + 2])
+            if v == NONE { return BAD_ESCAPE }
+            out.push(v.to_u16())
+            i += 2
+        },
+        'u' => return unicode_escape(text, mut i, mut out),
+        x if js.lexer.is_digit(x) => {
+            if b != '0' || (i < n && js.lexer.is_digit(text[i])) {
+                return "octal escape sequences are not allowed in strict mode"
+            }
+            out.push(0)
+        },
+        _ => {
+            if b == 0xE2 && js.lexer.line_terminator_len(text, from) != 0 {
+                i = from + 3
+                return ""
+            }
+            // Any other character escapes to itself, a multi-byte one included.
+            let size: u32 = if b >= 0xF0 && b < 0xF8 { 4 } else if b >= 0xE0 && b < 0xF0 { 3 } else if b >= 0xC0 && b < 0xE0 { 2 } else { 1 }
+            i = std.num.min(from + size, n)
+            push_units(mut out, text[from.to_u64()..i.to_u64()])
+        },
+    }
+    ""
+}
+
+/// The rest of a `\u` escape after its `u`.
+priv fn unicode_escape(text: [u8], mut i: u32, mut out: Vec<u16>) -> str {
+    let n = text.len().to_u32()
+    let from = i.to_u64()
+    let cp = NONE
+    if i < n && text[i] == '{' {
+        let close = i
+        while close < n && text[close] != '}' { close += 1 }
+        if close == n { return BAD_ESCAPE }
+        cp = hex_digits(text[from + 1..close.to_u64()])
+        i = close + 1
+    } else {
+        if i + 4 > n { return BAD_ESCAPE }
+        cp = hex_digits(text[from..from + 4])
+        i += 4
+    }
+    if cp == NONE { return BAD_ESCAPE }
+    push_unit_pair(mut out, cp)
+    ""
+}
+
+/// Decodes the `\u` escapes of the identifier at `from` to UTF-8. Each escape must name a code
+/// point that may appear in an identifier, so a lone surrogate or `\u0020` fails (ECMA-262
+/// 12.7).
+priv fn decode_ident(mut c: Compiler, from: u32, to: u32) -> Vec<u8> fails { Error } {
+    let out: Vec<u8> = []
+    let i = from
+    while i < to {
+        let b = c.src[i]
+        if b != '\\' {
+            out.push(b)
+            i += 1
+            continue
+        }
+        if i + 1 >= to || c.src[i + 1] != 'u' { fail c.err(from, BAD_ESCAPE) }
+        let units: Vec<u16> = []
+        let at: u32 = 1
+        let fault = escape(c.src[i.to_u64()..to.to_u64()], mut at, mut units)
+        if !fault.is_empty() { fail c.err(from, fault) }
+        i += at
+        let cp = units[0].to_u32()
+        if units.len() == 2 { cp = 0x10000 + ((cp - 0xD800) << 10) + (units[1].to_u32() - 0xDC00) }
+        let first = out.is_empty()
+        let valid = if cp >= 0x80 {
+            js.lexer.ident_code_point(cp, first)
+        } else if first {
+            cp != '\\' && js.lexer.is_ident_start(cp.to_u8())
+        } else {
+            cp != '\\' && js.lexer.is_ident_part(cp.to_u8())
+        }
+        if !valid || (cp >= 0xD800 && cp < 0xE000) { fail c.err(from, "invalid identifier escape") }
+        js.push_code_point(mut out, cp)
+    }
+    out
+}

@@ -1,0 +1,333 @@
+// The entry points: programs, dynamic functions, eval code and linked modules.
+namespace js.compiler
+
+@derive(Copy, Eq)
+pub enum Kind { Module, Script, ClassicScript, TypescriptModule, AsyncScript, TypescriptAsyncScript }
+
+pub struct Diagnostic {
+    message: Vec<u8> = []
+    at: u32 = 0
+    /// The engine reports a regular expression literal's error with no position.
+    bare: bool = false
+    /// The error's constructor name: a module that imports fails to link with a ReferenceError.
+    name: str = "SyntaxError"
+}
+
+pub fn Kind.is_script(kind: Kind) -> bool { kind != .Module && kind != .TypescriptModule }
+
+@derive(Copy, Eq)
+pub enum Error { OutOfMemory, NeedGc, Syntax }
+
+/// An error of the heap, which only asks for a collection while the compiler writes cells.
+priv fn heap_error(e: js.Error) -> Error {
+    assert e == .NeedGc
+    .NeedGc
+}
+
+/// A compilation of `src` as strict script code.
+priv fn begin(vm: js.Vm, move src: Vec<u8>, source: u32) -> Compiler {
+    Compiler {
+        lex: js.lexer.start(src, false),
+        last_eval: last_eval(src),
+        src: move src,
+        texts: Texts.new(),
+        source,
+        modules: vm.modules,
+    }
+}
+
+/// Where `src` last holds the text `eval`, or `NONE`.
+priv fn last_eval(src: [u8]) -> u32 {
+    let at = src.len()
+    while at >= 4 {
+        let .Some(l) = std.bytes.rfind_byte(src[0..at], 'l') else { return NONE }
+        if l >= 3 && js.lexer.has(src, (l - 3).to_u32(), "eval") { return (l - 3).to_u32() }
+        at = l
+    }
+    NONE
+}
+
+/// Moves what a compilation found into `diag` and returns its cell.
+priv fn end(mut c: Compiler, result: Result<u32, Error>, mut diag: Diagnostic) -> u32 fails { Error } {
+    match result {
+        .Ok(cell) => cell,
+        .Err(e) => {
+            if e == .Syntax { diag = std.mem.replace(mut c.diag, Diagnostic {}) }
+            fail e
+        },
+    }
+}
+
+/// Compiles `src` and writes its functions into the heap. Returns the top function's code cell.
+/// `image_import` lets a session's turns import at their top level.
+pub fn compile(mut vm: js.Vm, src: [u8], kind: Kind, source: u32, image_import: bool, mut diag: Diagnostic) -> u32 fails { Error } {
+    let c = begin(vm, move src.to_vec(), source)
+    let result = try program(mut vm, mut c, kind, image_import)
+    end(mut c, result, mut diag)?
+}
+
+priv fn program(mut vm: js.Vm, mut c: Compiler, kind: Kind, image_import: bool) -> u32 fails { Error } {
+    // Only cells compile the async kinds. Their top function returns the value of its last
+    // expression statement, or of a top-level `return`, which ECMA-262 refuses in a module.
+    let async_top = kind != .Script && kind != .ClassicScript
+    c.image_import = image_import
+    c.cell_value = async_top
+    c.is_module = !kind.is_script()
+    c.is_script = kind.is_script()
+    c.lex.module = c.is_module
+    c.typed = kind == .TypescriptModule || kind == .TypescriptAsyncScript
+    c.type_work = std.num.min(c.src.len() * 16 + 256, 0xFFFF_FFFF).to_u32()
+    c.advance()?
+    // A turn's closures can outlive the host's input and their source slot. Retain one
+    // copy on the heap with the code, as for dynamic functions and linked modules.
+    if c.is_script && async_top { c.text_cell = byte_cell(mut vm, c.src)? }
+    let top = c.open_top(async_top)?
+    c.funcs[top].non_strict = kind == .ClassicScript && !use_strict(c.src)
+    if async_top { c.declare_completion()? }
+    while c.tok.kind != .Eof {
+        // Session turns keep script globals but allow imports at the top level.
+        c.item = !c.modules && c.image_import && async_top
+        c.top_start = c.tok.start
+        c.top_nesting = 0
+        c.statement()?
+        if async_top && c.top_nesting == 0 {
+            c.emit(.PushUndefined)
+            c.emit_ref(COMPLETION, .Set)?
+        }
+    }
+    if async_top { c.emit_ref(COMPLETION, .Get)? } else { c.emit(.PushUndefined) }
+    c.close_top(top)?
+    if c.modules && c.meta.linked {
+        c.diag = Diagnostic { message: bytes_of("a module with imports or exports needs a module loader"), bare: true }
+        fail .Syntax
+    }
+    if c.import_from != NONE {
+        let m: Vec<u8> = []
+        m.push_bytes("could not load module '")
+        m.push_bytes(c.src[c.import_from.to_u64()..c.import_to.to_u64()])
+        m.push_bytes("'")
+        if m.len() > 256 { m.truncate(256) }
+        c.diag = Diagnostic { message: m, bare: true, name: "ReferenceError" }
+        fail .Syntax
+    }
+    let cells = c.write_cells(mut vm)?
+    cells[0]
+}
+
+/// Declares the binding that holds a program's completion value.
+pub fn Compiler.declare_completion(mut c: Compiler) fails { Error } {
+    let d = c.declare(c.funcs[0].body, COMPLETION, .Let, 0)?
+    c.emit(.PushUndefined)
+    c.emit_init(d)?
+}
+
+/// The top function of a compilation, with its `this` declared and its body scope open.
+pub fn Compiler.open_top(mut c: Compiler, is_async: bool) -> u64 fails { Error } {
+    let top = c.new_func(NIL)?
+    c.funcs[top].is_async = is_async
+    c.func = top
+    let body = push_scope(mut c, top, NIL, true)
+    c.funcs[top].body = body
+    c.s = body
+    let this = c.declare(body, THIS, .This, 0)?
+    c.funcs[top].this_decl = this
+    c.emit_u16(.RefThis, this)
+    c.emit_u16(.RefParam, this)
+    let entry = c.emit_jump(.Jump)
+    c.scopes[body].entry = entry
+    top
+}
+
+/// Returns the value on the stack from the top function and ends it.
+pub fn Compiler.close_top(mut c: Compiler, top: u64) fails { Error } {
+    c.emit(.Ret)
+    c.close_scope()?
+    c.finish(top)?
+    assert c.nesting == 0
+}
+
+/// Compiles the module text in heap cell `text` for a linker (ECMA-262 16.2.1.6.1,
+/// ParseModule). Returns the top function's code cell and writes the module's entries to `meta`
+/// as JSON, which the linker in `modules.js` reads: `requests` as `[specifier, type,
+/// unsupported]`, `imports` as `[decl, request, name]` with a null name for a namespace,
+/// `locals` as `[name, decl]`, `indirect` as `[name, request, importName]` with a null import
+/// name for `export * as`, `stars` as request indices, `env` as `[decl, kind, constant]` for
+/// each binding of the environment, and `tla` for top-level await. An `env` kind is 0 for a
+/// binding that starts uninitialized, 1 for `undefined`, 2 for a function made from code
+/// constant `constant`, 3 for an import, and 4 for `import.meta`.
+pub fn compile_module(mut vm: js.Vm, text: u32, referrer: [u8], mut diag: Diagnostic, mut meta: Vec<u8>) -> u32 fails { Error } {
+    assert vm.modules
+    let c = begin(vm, move vm.heap.used(text).to_vec(), 3)
+    c.text_cell = text
+    c.is_module = true
+    c.lex.module = true
+    c.referrer = c.texts.put_utf8(referrer)
+    let result = try module_top(mut vm, mut c, mut meta)
+    end(mut c, result, mut diag)?
+}
+
+priv fn module_top(mut vm: js.Vm, mut c: Compiler, mut meta: Vec<u8>) -> u32 fails { Error } {
+    c.advance()?
+    let top = c.open_top(true)?
+    while c.tok.kind != .Eof {
+        if c.using_ahead() != .None {
+            c.using_rest(true)?
+            break
+        }
+        c.item = true
+        c.statement()?
+    }
+    c.emit(.PushUndefined)
+    c.emit(.Ret)
+    // Every module runs through the linker, so one without entries still binds its
+    // environment, which costs nothing it would not.
+    c.meta.linked = true
+    c.resolve_exports()?
+    let body = c.funcs[top].body
+    for i in 0..c.scopes[body].decls.len() {
+        let d = c.scopes[body].decls[i]
+        if is_env(c, c.funcs[top].decls[d]) { c.funcs[top].decls[d].captured = true }
+    }
+    c.close_scope()?
+    c.finish(top)?
+    assert c.nesting == 0
+    c.funcs[top].is_async = has_await(c.funcs[top].code)
+    c.write_meta(mut meta)
+    let cells = c.write_cells(mut vm)?
+    cells[0]
+}
+
+/// Whether the top function awaits outside any function ([[HasTLA]], ECMA-262 16.2.1.7).
+priv fn has_await(code: [u8]) -> bool {
+    let pc: u64 = 0
+    while pc < code.len() {
+        let op = js.op_of(code[pc])
+        if op == .Await { return true }
+        pc += op.size().to_u64()
+    }
+    false
+}
+
+/// Compiles the source of a dynamic function, in heap cell `text`, and returns the function's
+/// code cell.
+pub fn compile_function(mut vm: js.Vm, text: u32, source: u32, dynamic: Dynamic, mut diag: Diagnostic) -> u32 fails { Error } {
+    let c = begin(vm, move vm.heap.used(text).to_vec(), source)
+    c.dynamic = .Some(dynamic)
+    c.text_cell = text
+    let result = try dynamic_top(mut vm, mut c, dynamic)
+    end(mut c, result, mut diag)?
+}
+
+priv fn dynamic_top(mut vm: js.Vm, mut c: Compiler, dynamic: Dynamic) -> u32 fails { Error } {
+    c.advance()?
+    let top = c.open_top(false)?
+    c.funcs[top].non_strict = dynamic.sloppy_this
+    let start = c.tok.start
+    let loc = c.tok.loc
+    if dynamic.is_async {
+        if !c.is("async") { fail c.unexpected() }
+        c.advance()?
+    }
+    let k = c.function(FnOptions { start, loc, kind: .Expression, is_async: dynamic.is_async })?
+    // A body that closed the function early leaves text after it.
+    if c.tok.kind != .Eof { fail c.err(c.tok.start, "unexpected token after the function body") }
+    c.emit_u16(.MakeClosure, k)
+    c.close_top(top)?
+    // The function is the first one the top function holds. It captures nothing, since the
+    // top function declares nothing it could read: each capture it made names a global.
+    assert c.funcs[1].parent == top
+    let cells = c.write_cells(mut vm)?
+    cells[1]
+}
+
+/// Compiles indirect eval or a host script, whose text is in heap cell `text`. Only a script
+/// shares lexical declarations. Strict eval keeps all declarations local to the call. Empty
+/// statements preserve the previous value. Control statements apply UpdateEmpty with undefined.
+pub fn compile_eval(mut vm: js.Vm, text: u32, script: bool, eval_scope: u32, mut diag: Diagnostic) -> u32 fails { Error } {
+    let c = begin(vm, move vm.heap.used(text).to_vec(), 3)
+    c.text_cell = text
+    c.completion = true
+    c.is_script = script
+    c.sloppy_eval = eval_scope == 0 && !use_strict(c.src)
+    c.eval_scope = eval_scope
+    let result = try eval_top(mut vm, mut c)
+    end(mut c, result, mut diag)?
+}
+
+priv fn eval_top(mut vm: js.Vm, mut c: Compiler) -> u32 fails { Error } {
+    c.advance()?
+    let top = c.open_top(false)?
+    c.funcs[top].non_strict = c.sloppy_eval
+    if c.eval_scope != 0 { c.read_eval_scope(vm) }
+    c.declare_completion()?
+    let i = c.funcs[top].caps.len()
+    while i > 0 {
+        i -= 1
+        let name = c.funcs[top].caps[i].name
+        let eval_object = has_prefix(c, name, "%eval:")
+        if eval_object && c.eval_environment.to_u64() == i { continue }
+        if !eval_object && !has_prefix(c, name, "%with") { continue }
+        let s = c.open_scope()
+        c.scopes[s].with_object = name
+        c.scopes[s].eval_object = eval_object
+        c.with_depth += 1
+    }
+    while c.tok.kind != .Eof { c.statement()? }
+    while c.s != c.funcs[top].body { c.close_scope()? }
+    c.emit_ref(COMPLETION, .Get)?
+    c.close_top(top)?
+    let cells = c.write_cells(mut vm)?
+    let code = vm.heap.code(cells[0])
+    // A script's `this` is the global object even when the host calls it as a method.
+    if c.eval_scope == 0 { code.flags |= js.CODE_GLOBAL_THIS }
+    if !c.is_script { code.flags |= js.CODE_EVAL }
+    vm.heap.put_code(cells[0], code)
+    cells[0]
+}
+
+priv fn has_prefix(c: Compiler, name: u32, prefix: [u8]) -> bool {
+    !c.texts.wide[name] && c.texts.data(name).starts_with(prefix)
+}
+
+/// Gives the top function what the caller of a direct eval recorded: its flags and the
+/// captures that name the caller's bindings.
+pub fn Compiler.read_eval_scope(mut c: Compiler, vm: js.Vm) {
+    let scope = vm.heap.code(c.eval_scope)
+    let flags = scope.flags
+    let is_initializer = flags & (1 << 13) != 0
+    let is_method = is_initializer || flags & (1 << 3) != 0
+    let non_strict = flags & (1 << 14) != 0 && !use_strict(c.src)
+    let body = c.funcs[0].body
+    c.funcs[0].non_strict = non_strict
+    c.funcs[0].is_method = is_method
+    c.funcs[0].is_initializer = is_initializer
+    c.funcs[0].lexical_super = is_method
+    // A direct eval in a derived constructor shares its receiver box like an arrow.
+    c.funcs[0].lexical_call = flags & (1 << 12) != 0
+    c.funcs[0].is_arrow = c.funcs[0].lexical_call
+    for i in 0..scope.ncaps.to_u32() {
+        let cell = vm.heap.value_at(scope.names, i).payload()
+        let name = c.texts.put(vm.heap.unit_bytes(cell), vm.heap.is_wide(cell))
+        if name == THIS { c.names.remove(key_of(body, THIS)) }
+        if c.eval_environment == NONE && has_prefix(c, name, "%eval:") {
+            c.eval_environment = i
+            c.scopes[body].with_object = name
+            c.scopes[body].eval_object = true
+            c.with_depth += 1
+        }
+        let descriptor = vm.heap.word_at(scope.caps, i)
+        let bits = vm.heap.value_at(scope.consts, i).as_number().to_u32()
+        c.funcs[0].caps.push(Cap {
+            name,
+            source: (descriptor >> 1) & 0xFFFF,
+            from_cap: descriptor & 1 != 0,
+            readonly: bits & 1 != 0,
+            blocks_var: bits & 2 != 0,
+            function_name: bits & 4 != 0,
+            catch_binding: bits >= 8,
+            resolved: true,
+        })
+    }
+    // A script block adds lexical captures but no variable environment of its own.
+    c.sloppy_eval = non_strict && c.eval_environment == NONE
+}
