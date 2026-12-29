@@ -3,11 +3,11 @@
 namespace js.run
 
 /// The class byte of object `at`.
-@inline
+@inline(always)
 priv fn class_byte(vm: js.Vm, at: u32) -> u8 { vm.heap.bytes[at.to_u64() + 16] }
 
 /// The value at heap offset `at`.
-@inline
+@inline(always)
 priv fn value_word(vm: js.Vm, at: u64) -> js.Value { js.Value { raw: std.bytes.load_u64_le(vm.heap.bytes, at) } }
 
 /// The own data property `key` of plain object `base`, which `fast` reads without the prototype
@@ -129,7 +129,7 @@ priv fn tool_slots(vm: js.Vm, receiver: js.Value) -> Option<js.Object> {
     .Some(slots)
 }
 
-@inline
+@inline(always)
 priv fn tool_method(vm: js.Vm, receiver: js.Value, key: js.Value) -> Option<js.Value> {
     if !vm.extra_roots[3].is_object() { return .None }
     let .Some(slots) = tool_slots(vm, receiver) else { return .None }
@@ -296,21 +296,26 @@ priv fn padded_number(mut vm: js.Vm, at: Regs, ip: u64, x: f64) -> Option<js.Val
     let id = vm.obj(method).a
     let front = id == js.id.STRING_PROTOTYPE_PAD_START
     if !front && id != js.id.STRING_PROTOTYPE_PAD_END { return .None }
+    let filler = vm.heap.bytes[fill.payload().to_u64() + 16]
+    let small: [u8; 24] = [0; 24]
+    let first = js.number.integer_text(x, mut small)
+    if first < 24 { return pad(mut vm, small[first..24], width.to_u32(), filler, front) }
     let digits: Vec<u8> = Vec.with_capacity(40)
     js.number.push_number(mut digits, x)
-    let count = digits.len().to_u32()
-    let n = std.num.max(count, width.to_u32())
+    pad(mut vm, digits, width.to_u32(), filler, front)
+}
+
+/// `text` padded to `width` units with `filler`, before it for `front` and after it otherwise.
+@inline
+priv fn pad(mut vm: js.Vm, text: [u8], width: u32, filler: u8, front: bool) -> Option<js.Value> {
+    let count = text.len().to_u32()
+    let n = std.num.max(count, width)
     let .Ok(out) = try vm.heap.new_string(n, false) else { return .None }
-    let filler = vm.heap.bytes[fill.payload().to_u64() + 16]
-    let start = out.to_u64() + 16
-    let first: u32 = if front { n - count } else { 0 }
-    for i: u32 in 0..n {
-        vm.heap.bytes[start + i.to_u64()] = if i >= first && i - first < count {
-            digits[(i - first).to_u64()]
-        } else {
-            filler
-        }
-    }
+    let start = out + 16
+    let digits = if front { start + n - count } else { start }
+    let gap = if front { start } else { start + count }
+    js.copy_in(mut vm.heap.bytes, digits.to_u64(), text)
+    for i in 0..n - count { vm.heap.bytes[(gap + i).to_u64()] = filler }
     .Some(js.Value.string(out))
 }
 
@@ -347,7 +352,7 @@ priv fn element_slot(vm: js.Vm, base: js.Value, k: js.Value) -> u64 {
 }
 
 /// Element `k` of array `base`, read from its buffer.
-@inline
+@inline(always)
 priv fn element(vm: js.Vm, base: js.Value, k: js.Value) -> Option<js.Value> {
     let at = element_slot(vm, base, k)
     if at == 0 { return .None }
@@ -357,7 +362,7 @@ priv fn element(vm: js.Vm, base: js.Value, k: js.Value) -> Option<js.Value> {
 
 /// Replaces element `k` of array `base` in its buffer. A locked array's elements may be read-only,
 /// so its writes take `step`.
-@inline
+@inline(always)
 priv fn write_element(mut vm: js.Vm, base: js.Value, k: js.Value, v: js.Value) -> bool {
     let at = element_slot(vm, base, k)
     if at == 0 || value_word(vm, at).raw == js.HOLE.raw { return false }

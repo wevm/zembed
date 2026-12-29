@@ -559,14 +559,14 @@ pub fn Vm.renew_buffers(mut vm: Vm) {
 }
 
 /// The slot at stack index `i`.
-@inline
+@inline(always)
 pub fn Vm.at(vm: Vm, i: u32) -> Value { Value { raw: vm.stack[i.to_u64()] } }
 
-@inline
+@inline(always)
 pub fn Vm.put(mut vm: Vm, i: u32, v: Value) { vm.stack[i.to_u64()] = v.raw }
 
 /// Argument `i`, or undefined past the last one.
-@inline
+@inline(always)
 pub fn Vm.arg(vm: Vm, args: Args, i: u32) -> Value {
     if i < args.n { vm.at(args.at + i) } else { UNDEFINED }
 }
@@ -583,7 +583,7 @@ pub fn Vm.spill(mut vm: Vm, values: [Value]) -> Args {
 }
 
 /// Moves `n` stack slots from `src` to `dst`, which may overlap.
-@inline
+@inline(always)
 pub fn Vm.move_slots(mut vm: Vm, dst: u32, src: u32, n: u32) {
     vm.stack.copy_within(dst.to_u64(), src.to_u64(), n.to_u64())
 }
@@ -599,7 +599,7 @@ pub fn Vm.load_slots(mut vm: Vm, dst: u32, cell: u32, from: u32, n: u32) {
 }
 
 /// Publishes a result only after all fallible work on its operands succeeds.
-@inline
+@inline(always)
 pub fn Vm.land(mut vm: Vm, dst: u32, result: Value) {
     assert dst < vm.stack_len
     vm.stack[dst.to_u64()] = result.raw
@@ -607,20 +607,20 @@ pub fn Vm.land(mut vm: Vm, dst: u32, result: Value) {
 }
 
 /// A copy of the current frame. Write a field through `vm.frames[vm.top_frame()]`.
-@inline
+@inline(always)
 pub fn Vm.frame(vm: Vm) -> Frame {
     assert vm.fp > 0
     vm.frames[(vm.fp - 1).to_u64()]
 }
 
 /// The index of the current frame in `Vm.frames`.
-@inline
+@inline(always)
 pub fn Vm.top_frame(vm: Vm) -> u64 {
     assert vm.fp > 0
     (vm.fp - 1).to_u64()
 }
 
-@inline
+@inline(always)
 pub fn Vm.set_pc(mut vm: Vm, pc: u32) {
     let i = vm.top_frame()
     vm.frames[i].pc = pc
@@ -642,7 +642,7 @@ pub fn Vm.save_realm(mut vm: Vm) {
 }
 
 /// Makes the realm in cell `target` active. 0 names the primary realm.
-@inline
+@inline(always)
 pub fn Vm.select_realm(mut vm: Vm, target: u32) {
     if vm.realm.active != target { vm.switch_realm(target) }
 }
@@ -661,14 +661,14 @@ fn Vm.switch_realm(mut vm: Vm, target: u32) {
 }
 
 /// Object `v`, a copy of its fields.
-@inline
+@inline(always)
 pub fn Vm.obj(vm: Vm, v: Value) -> Object {
     assert v.is_object()
     vm.heap.obj(v.payload())
 }
 
 /// Whether `v` is an object of class `c`.
-@inline
+@inline(always)
 pub fn Vm.is_class(vm: Vm, v: Value, c: Class) -> bool { v.is_object() && vm.heap.class(v.payload()) == c }
 
 /// Asks for slow path `name` of `builtins.js` to run in place of the current native, with the
@@ -774,18 +774,18 @@ pub fn Vm.new_array(mut vm: Vm, n: u32) -> Value fails { Error } {
 }
 
 /// How many elements of `array` have a buffer slot.
-@inline
+@inline(always)
 pub fn Vm.buffered(vm: Vm, array: Value) -> u32 { vm.obj(array).buffered() }
 
 /// Slot `i` of `array`'s element buffer, below `Vm.buffered`.
-@inline
+@inline(always)
 pub fn Vm.element(vm: Vm, array: Value, i: u32) -> Value {
     let o = vm.obj(array)
     assert i < o.buffered()
     vm.heap.value_at(o.a, i)
 }
 
-@inline
+@inline(always)
 pub fn Vm.put_element(mut vm: Vm, array: Value, i: u32, v: Value) {
     let o = vm.obj(array)
     assert i < o.buffered()

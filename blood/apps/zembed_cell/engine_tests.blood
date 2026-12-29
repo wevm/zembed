@@ -134,3 +134,21 @@ test "a thaw takes any bytes" (seed: u64) {
         thaw_any(image, t.bytes(400))
     }
 }
+
+/// Sorts 700 rows with comparators that the native sort runs, and with the same ones behind a call,
+/// which it leaves to JavaScript. The rows hold ties, a string, a getter and a missing field.
+priv const SORTS: str = "let x = 7\nconst rows = []\nfor (let i = 0; i < 700; i++) { x = (x * 1103 + 12345) % 65521; rows.push({ k: x % 13, t: x % 7, i }) }\nconst odd = rows.slice()\nodd[90] = { k: '4', t: 1, i: 90 }\nodd[300] = { get k() { return 5 }, t: 2, i: 300 }\nodd[640] = { k: 3, i: 640 }\nconst sorts = [(a, b) => a.k - b.k, (a, b) => b.k % 5 - a.k % 5 || a.t - b.t, (a, b) => a.k - b.k || b.t - a.t || b.i - a.i, (a, b) => 0 * a.t + b.k * 2 - 2 * a.k]\nconst order = (list, f) => list.slice().sort(f).map(r => r.i).join()\nreturn sorts.map(f => [rows, odd, rows.slice(0, 40)].map(list => order(list, f) === order(list, (a, b) => f(a, b)) && order(list, f) !== order(list, () => 0)))"
+
+test "the native sort orders rows as the comparator in JavaScript does" {
+    provide { Still } {
+        let linked: view realm.Aligned = realm.IMAGE
+        let image = cell.Image { stored: linked.bytes, linked: linked.bytes, engine: realm.ENGINE, prelude: realm.PRELUDE }
+        let .Ok(c) = try cell.Cell.open(cell.Limits {}, image) else {
+            assert false
+            return
+        }
+        assert c.start(image, cell.EMPTY_CONTEXT, SORTS) == .Done
+        let line = std.text.from_utf8_lossy(c.report())
+        assert line.contains("[[true,true,true],[true,true,true],[true,true,true],[true,true,true]]")
+    }
+}

@@ -26,7 +26,7 @@ pub const KIND_OBJECT: u8 = 2
 pub const KIND_RAW: u8 = 3
 pub const KIND_CODE: u8 = 4
 
-@inline
+@inline(always)
 pub fn Kind.byte(k: Kind) -> u8 {
     match k {
         .String => 1,
@@ -119,7 +119,7 @@ const CLASSES: [Class; 25] = [
 @inline(always)
 pub fn class_of(b: u8) -> Class { CLASSES[b.to_u64()] }
 
-@inline
+@inline(always)
 pub fn Class.byte(c: Class) -> u8 { c.tag().to_u8() }
 
 /// `Object.lock` bits. A closed object takes no new properties. A sealed or frozen array's
@@ -155,7 +155,7 @@ pub struct Object {
 pub const OBJECT_SIZE: u32 = 64
 
 /// An array's logical length can exceed its capacity. The rest of the indices have no slot.
-@inline
+@inline(always)
 pub fn Object.buffered(o: Object) -> u32 {
     assert o.class == .Array
     if o.b < o.c { o.b } else { o.c }
@@ -274,10 +274,10 @@ pub fn Heap.new(len: u32, ceiling: u32) -> Heap {
     }
 }
 
-@inline
+@inline(always)
 pub fn Heap.len(h: Heap) -> u32 { h.end }
 
-@inline
+@inline(always)
 pub fn align_up(x: u64, to: u64) -> u64 { (x + to - 1) / to * to }
 
 /// Grows a growable heap so cells up to `want` and the reserve fit, and returns whether they
@@ -376,7 +376,7 @@ pub fn Heap.put_u64(mut h: Heap, at: u32, x: u64) {
     std.bytes.store_u64_le_slice(mut h.bytes, at.to_u64(), x)
 }
 
-@inline
+@inline(always)
 pub fn Heap.header(h: Heap, at: u32) -> Header {
     assert at != 0
     assert at % 16 == 0
@@ -393,20 +393,20 @@ pub fn Heap.header(h: Heap, at: u32) -> Header {
     }
 }
 
-@inline
+@inline(always)
 pub fn Heap.cell_size(h: Heap, at: u32) -> u32 { h.u32_at(at + 4) }
 
 /// A cell's `len`: a string's code units or a raw cell's used bytes.
 @inline(always)
 pub fn Heap.cell_len(h: Heap, at: u32) -> u32 { h.u32_at(at + 12) }
 
-@inline
+@inline(always)
 pub fn Heap.cell_flags(h: Heap, at: u32) -> u8 { h.bytes[at.to_u64() + 1] }
 
-@inline
+@inline(always)
 pub fn Heap.set_cell_len(mut h: Heap, at: u32, len: u32) { h.put_u32(at + 12, len) }
 
-@inline
+@inline(always)
 pub fn Heap.set_cell_flags(mut h: Heap, at: u32, flags: u8) {
     h.mark(at, 16)
     h.bytes[at.to_u64() + 1] = flags
@@ -460,52 +460,52 @@ pub fn Heap.put_obj(mut h: Heap, at: u32, o: Object) {
 @inline(always)
 pub fn Heap.class(h: Heap, at: u32) -> Class { class_of(h.bytes[at.to_u64() + 16]) }
 
-@inline
+@inline(always)
 pub fn Heap.set_class(mut h: Heap, at: u32, c: Class) {
     h.mark(at, 64)
     h.bytes[at.to_u64() + 16] = c.byte()
 }
 
-@inline
+@inline(always)
 pub fn Heap.set_lock(mut h: Heap, at: u32, lock: u8) {
     h.mark(at, 64)
     h.bytes[at.to_u64() + 17] = lock
 }
 
-@inline
+@inline(always)
 pub fn Heap.set_bits(mut h: Heap, at: u32, bits: u16) {
     h.mark(at, 64)
     std.bytes.store_u16_le_slice(mut h.bytes, at.to_u64() + 18, bits)
 }
 
-@inline
+@inline(always)
 pub fn Heap.set_proto(mut h: Heap, at: u32, x: u32) { h.put_u32(at + 20, x) }
 
-@inline
+@inline(always)
 pub fn Heap.set_props(mut h: Heap, at: u32, x: u32) { h.put_u32(at + 24, x) }
 
-@inline
+@inline(always)
 pub fn Heap.set_count(mut h: Heap, at: u32, x: u32) { h.put_u32(at + 28, x) }
 
-@inline
+@inline(always)
 pub fn Heap.set_cap(mut h: Heap, at: u32, x: u32) { h.put_u32(at + 32, x) }
 
-@inline
+@inline(always)
 pub fn Heap.set_a(mut h: Heap, at: u32, x: u32) { h.put_u32(at + 36, x) }
 
-@inline
+@inline(always)
 pub fn Heap.set_b(mut h: Heap, at: u32, x: u32) { h.put_u32(at + 40, x) }
 
-@inline
+@inline(always)
 pub fn Heap.set_c(mut h: Heap, at: u32, x: u32) { h.put_u32(at + 44, x) }
 
-@inline
+@inline(always)
 pub fn Heap.set_value(mut h: Heap, at: u32, v: Value) { h.put_u64(at + 48, v.raw) }
 
-@inline
+@inline(always)
 pub fn Heap.set_d(mut h: Heap, at: u32, x: u32) { h.put_u32(at + 56, x) }
 
-@inline
+@inline(always)
 pub fn Heap.set_pad2(mut h: Heap, at: u32, x: u32) { h.put_u32(at + 60, x) }
 
 /// The entries the property table of object `at` holds: the cell's room for an inline table, or
@@ -598,14 +598,14 @@ pub fn Heap.put_code(mut h: Heap, at: u32, c: Code) {
 pub fn Heap.code_flags(h: Heap, at: u32) -> u16 { std.bytes.load_u16_le(h.bytes, at.to_u64() + 42) }
 
 /// The payload of raw cell `at`, its whole capacity.
-@inline
+@inline(always)
 pub fn Heap.raw(h: Heap, at: u32) -> [u8] {
     let from = at.to_u64()
     h.bytes[from + 16..from + h.cell_size(at).to_u64()]
 }
 
 /// The payload of raw cell `at`, for a write.
-@inline
+@inline(always)
 pub fn Heap.raw_mut(mut h: Heap, at: u32) -> [u8] {
     let size = h.cell_size(at)
     h.mark(at, size)
@@ -614,7 +614,7 @@ pub fn Heap.raw_mut(mut h: Heap, at: u32) -> [u8] {
 }
 
 /// The used bytes of raw cell `at`, as its `len` counts them.
-@inline
+@inline(always)
 pub fn Heap.used(h: Heap, at: u32) -> [u8] {
     let from = at.to_u64() + 16
     h.bytes[from..from + h.cell_len(at).to_u64()]
@@ -633,30 +633,85 @@ pub fn Heap.put_value(mut h: Heap, cell: u32, i: u32, v: Value) { h.put_u64(cell
 @inline(always)
 pub fn Heap.word_at(h: Heap, cell: u32, i: u32) -> u32 { h.u32_at(cell + 16 + i * 4) }
 
-@inline
+@inline(always)
 pub fn Heap.put_word(mut h: Heap, cell: u32, i: u32, x: u32) { h.put_u32(cell + 16 + i * 4, x) }
 
 /// Writes `v` to entries `from..to` of a raw cell of values.
 pub fn Heap.fill_values(mut h: Heap, cell: u32, from: u32, to: u32, v: Value) {
     if from >= to { return }
     h.mark(cell + 16 + from * 8, (to - from) * 8)
-    let i = cell.to_u64() + 16 + from.to_u64() * 8
-    let end = cell.to_u64() + 16 + to.to_u64() * 8
-    while i < end {
-        std.bytes.store_u64_le_slice(mut h.bytes, i, v.raw)
+    let start = cell.to_u64() + 16 + from.to_u64() * 8
+    // The loop's test covers the store's bounds, so the compiler can widen the stores.
+    let slots: [u8] = h.bytes.items.slice_mut(start, start + (to - from).to_u64() * 8)
+    let i: u64 = 0
+    while i + 8 <= slots.len() {
+        std.bytes.store_u64_le_slice(mut slots, i, v.raw)
         i += 8
     }
 }
 
 /// Copies `count` bytes from offset `src` to offset `dst`, which may overlap.
-@inline
+@inline(always)
 pub fn Heap.move_bytes(mut h: Heap, dst: u32, src: u32, count: u32) {
     h.mark(dst, count)
-    h.bytes.copy_within(dst.to_u64(), src.to_u64(), count.to_u64())
+    copy_within(mut h.bytes, dst.to_u64(), src.to_u64(), count.to_u64())
+}
+
+/// Copies `n` bytes from offset `from` to offset `to`, which may overlap. Most copies are a few
+/// bytes of a string, for which a call of `memcpy` costs more than the copy. Two loads cover a
+/// short range from both ends, and both come before the stores.
+pub fn copy_within(mut bytes: Vec<u8>, to: u64, from: u64, n: u64) {
+    if n > 32 {
+        bytes.copy_within(to, from, n)
+    } else if n >= 16 {
+        let a = std.bytes.load_u64_le(bytes, from)
+        let b = std.bytes.load_u64_le(bytes, from + 8)
+        let c = std.bytes.load_u64_le(bytes, from + n - 16)
+        let d = std.bytes.load_u64_le(bytes, from + n - 8)
+        std.bytes.store_u64_le_slice(mut bytes, to, a)
+        std.bytes.store_u64_le_slice(mut bytes, to + 8, b)
+        std.bytes.store_u64_le_slice(mut bytes, to + n - 16, c)
+        std.bytes.store_u64_le_slice(mut bytes, to + n - 8, d)
+    } else if n >= 8 {
+        let a = std.bytes.load_u64_le(bytes, from)
+        let b = std.bytes.load_u64_le(bytes, from + n - 8)
+        std.bytes.store_u64_le_slice(mut bytes, to, a)
+        std.bytes.store_u64_le_slice(mut bytes, to + n - 8, b)
+    } else if n >= 4 {
+        let a = std.bytes.load_u32_le(bytes, from)
+        let b = std.bytes.load_u32_le(bytes, from + n - 4)
+        std.bytes.store_u32_le_slice(mut bytes, to, a)
+        std.bytes.store_u32_le_slice(mut bytes, to + n - 4, b)
+    } else if n > 0 {
+        let a = bytes[from]
+        let b = bytes[from + n / 2]
+        let c = bytes[from + n - 1]
+        bytes[to] = a
+        bytes[to + n / 2] = b
+        bytes[to + n - 1] = c
+    }
+}
+
+/// Copies `text`, which lies outside `bytes`, to offset `to`, as `copy_within` does.
+pub fn copy_in(mut bytes: Vec<u8>, to: u64, text: [u8]) {
+    let n = text.len()
+    if n > 16 {
+        bytes.copy_from_slice(to, text, 0, n)
+    } else if n >= 8 {
+        std.bytes.store_u64_le_slice(mut bytes, to, std.bytes.load_u64_le(text, 0))
+        std.bytes.store_u64_le_slice(mut bytes, to + n - 8, std.bytes.load_u64_le(text, n - 8))
+    } else if n >= 4 {
+        std.bytes.store_u32_le_slice(mut bytes, to, std.bytes.load_u32_le(text, 0))
+        std.bytes.store_u32_le_slice(mut bytes, to + n - 4, std.bytes.load_u32_le(text, n - 4))
+    } else if n > 0 {
+        bytes[to] = text[0]
+        bytes[to + n / 2] = text[n / 2]
+        bytes[to + n - 1] = text[n - 1]
+    }
 }
 
 /// A raw cell of `bytes` bytes that holds `kind`, which tells the collector what to trace.
-@inline
+@inline(always)
 pub fn Heap.raw_cell(mut h: Heap, kind: u8, bytes: u32) -> u32 fails { Error } {
     let at = h.alloc(.Raw, bytes)?
     h.bytes[at.to_u64() + 1] = kind
@@ -664,7 +719,7 @@ pub fn Heap.raw_cell(mut h: Heap, kind: u8, bytes: u32) -> u32 fails { Error } {
 }
 
 /// A raw cell of `count` values. The caller fills every slot before it returns.
-@inline
+@inline(always)
 pub fn Heap.value_buffer(mut h: Heap, count: u32) -> u32 fails { Error } {
     h.raw_cell(RAW_VALUES, count * 8)?
 }

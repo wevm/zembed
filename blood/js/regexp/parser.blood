@@ -117,13 +117,13 @@ pub fn compile(pattern: js.Units, flags: js.regexp.Flags) -> Result<Vec<u8>, str
     }
 }
 
-@inline
+@inline(always)
 fn Parser.peek(p: Parser, ahead: u32) -> u32 { unit_or_none(p.src, p.i + ahead) }
 
-@inline
+@inline(always)
 fn Parser.len(p: Parser) -> u32 { p.code.len().to_u32() }
 
-@inline
+@inline(always)
 fn Parser.has_mode(p: Parser, bits: u8) -> bool { p.mode & bits != 0 }
 
 fn Parser.room_for(p: Parser, more: u64) fails { Syntax } {

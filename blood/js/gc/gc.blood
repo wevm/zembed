@@ -87,10 +87,10 @@ pub fn partition_image(mut vm: js.Vm, mut scratch: Vec<u8>) -> u32 {
     mutable
 }
 
-@inline
+@inline(always)
 fn sat_add(a: u32, b: u32) -> u32 { std.num.min(a.to_u64() + b.to_u64(), 0xFFFF_FFFF).to_u32() }
 
-@inline
+@inline(always)
 fn sat_sub(a: u32, b: u32) -> u32 { if a > b { a - b } else { 0 } }
 
 pub fn collect(mut vm: js.Vm) {

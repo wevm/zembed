@@ -7,7 +7,7 @@ const MAX_BOUND_DEPTH: u32 = 64
 const MAX_SETTLE_ATTEMPTS: u32 = 32
 
 /// Whether an instruction that failed with `e` runs again, so a caller undoes what it changed.
-@inline
+@inline(always)
 priv fn retries(e: js.Error) -> bool { e == .NeedGc || e == .NeedJs }
 
 /// Calls the function at stack index `fn_at`. The arguments follow the callee register. The result
