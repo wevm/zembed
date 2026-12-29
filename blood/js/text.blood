@@ -2,7 +2,7 @@
 namespace js
 
 /// A string of `len` code units, narrow or wide, its units zero.
-@inline
+@inline(always)
 pub fn Heap.new_string(mut h: Heap, len: u32, is_wide: bool) -> u32 fails { Error } {
     assert len <= 0x7FFF_FFFF
     let at = h.alloc(.String, if is_wide { len * 2 } else { len })?
@@ -11,24 +11,24 @@ pub fn Heap.new_string(mut h: Heap, len: u32, is_wide: bool) -> u32 fails { Erro
     at
 }
 
-@inline
+@inline(always)
 pub fn Heap.str_len(h: Heap, at: u32) -> u32 {
     assert h.bytes[at.to_u64()] == KIND_STRING
     h.cell_len(at)
 }
 
-@inline
+@inline(always)
 pub fn Heap.is_wide(h: Heap, at: u32) -> bool { h.cell_flags(at) & WIDE != 0 }
 
 /// The Latin-1 bytes of narrow string `at`.
-@inline
+@inline(always)
 pub fn Heap.narrow(h: Heap, at: u32) -> [u8] {
     assert !h.is_wide(at)
     let from = at.to_u64() + 16
     h.bytes[from..from + h.str_len(at).to_u64()]
 }
 
-@inline
+@inline(always)
 pub fn Heap.narrow_mut(mut h: Heap, at: u32) -> [u8] {
     assert !h.is_wide(at)
     let len = h.str_len(at)
@@ -38,7 +38,7 @@ pub fn Heap.narrow_mut(mut h: Heap, at: u32) -> [u8] {
 }
 
 /// The bytes of string `at`'s units, two per unit for a wide string.
-@inline
+@inline(always)
 pub fn Heap.unit_bytes(h: Heap, at: u32) -> [u8] {
     let len = h.str_len(at).to_u64()
     let from = at.to_u64() + 16
@@ -46,7 +46,7 @@ pub fn Heap.unit_bytes(h: Heap, at: u32) -> [u8] {
 }
 
 /// Code unit `i` of string `at`.
-@inline
+@inline(always)
 pub fn Heap.unit(h: Heap, at: u32, i: u32) -> u16 {
     assert i < h.str_len(at)
     let from = at.to_u64() + 16
@@ -55,7 +55,7 @@ pub fn Heap.unit(h: Heap, at: u32, i: u32) -> u16 {
 }
 
 /// Writes code unit `i` of string `at`, which the caller just allocated.
-@inline
+@inline(always)
 pub fn Heap.put_unit(mut h: Heap, at: u32, i: u32, u: u16) {
     let from = at.to_u64() + 16
     if h.is_wide(at) {
@@ -140,7 +140,7 @@ pub fn Heap.str_eq(h: Heap, a: u32, b: u32) -> bool {
 }
 
 /// Whether string cell `at` is a symbol.
-@inline
+@inline(always)
 pub fn Heap.is_sym(h: Heap, at: u32) -> bool { h.cell_flags(at) & SYMBOL_FLAG != 0 }
 
 /// Whether string `at` equals the ASCII `text`. A symbol equals no text.

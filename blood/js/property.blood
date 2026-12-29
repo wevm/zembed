@@ -12,21 +12,21 @@ pub const PROP_NONCONFIG: u32 = 16
 pub const PROP_MAPPED: u32 = 32
 
 /// How many properties object `at` has in its table.
-@inline
+@inline(always)
 pub fn Vm.prop_count(vm: Vm, at: u32) -> u32 {
     let o = vm.heap.obj(at)
     if o.props == 0 { 0 } else { o.count }
 }
 
 /// Entry `i` of object `at`'s property table.
-@inline
+@inline(always)
 pub fn Vm.prop(vm: Vm, at: u32, i: u32) -> Prop {
     let o = vm.heap.obj(at)
     assert i < o.count
     vm.heap.prop(o.props, i)
 }
 
-@inline
+@inline(always)
 pub fn Vm.put_prop(mut vm: Vm, at: u32, i: u32, p: Prop) {
     let o = vm.heap.obj(at)
     assert i < o.count
@@ -34,19 +34,19 @@ pub fn Vm.put_prop(mut vm: Vm, at: u32, i: u32, p: Prop) {
 }
 
 /// The value of data property `p`, through its binding cell for a mapped argument.
-@inline
+@inline(always)
 pub fn Vm.data_value(vm: Vm, p: Prop) -> Value {
     if p.flags & PROP_MAPPED != 0 { vm.obj(p.value).value } else { p.value }
 }
 
 /// Separates layouts with different field counts. A hit still checks the key and flags.
-@inline
+@inline(always)
 @overflow(wrap)
 pub fn own_slot(k: u32, count: u32) -> u32 { ((k + count) * 0x9E37_79B1) >> 24 }
 
 /// The index of own property `k` of object `at`, not counting private names. Keys are unique
 /// within an object, so a guessed index whose entry has key `k` is the only match.
-@inline
+@inline(always)
 pub fn Vm.find_own(mut vm: Vm, at: u32, k: u32) -> Option<u32> {
     let o = vm.heap.obj(at)
     if o.props == 0 { return .None }
@@ -759,7 +759,7 @@ fn Vm.delete_indexed_from(mut vm: Vm, a: Value, from: u32) {
 
 /// Whether an append to a dense array meets no inherited setter. Object.prototype keeps the indexed
 /// flag after a deletion, which only sends later writes to ordinary lookup.
-@inline
+@inline(always)
 pub fn Vm.plain_append(vm: Vm) -> bool {
     let a = vm.heap.obj(vm.realm.array)
     let o = vm.heap.obj(vm.realm.object)
@@ -768,7 +768,7 @@ pub fn Vm.plain_append(vm: Vm) -> bool {
 
 /// Whether `v` is an array whose elements all sit in its buffer as writable, enumerable,
 /// configurable data, with a writable length.
-@inline
+@inline(always)
 pub fn Vm.dense_array(vm: Vm, v: Value) -> bool {
     if !v.is_object() { return false }
     let o = vm.obj(v)

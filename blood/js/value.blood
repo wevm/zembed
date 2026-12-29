@@ -51,55 +51,55 @@ const SYMBOL_BITS: u64 = 0xFFF9_0006_0000_0000
 const BIGINT_BITS: u64 = 0xFFF9_0007_0000_0000
 const CANONICAL_NAN: u64 = 0x7FF8_0000_0000_0000
 
-@inline
+@inline(always)
 pub fn Value.number(x: f64) -> Value {
     if x != x { return Value { raw: CANONICAL_NAN } }
     Value { raw: x.to_bits() }
 }
 
-@inline
+@inline(always)
 pub fn Value.of_u32(x: u32) -> Value { Value { raw: x.to_f64().to_bits() } }
 
-@inline
+@inline(always)
 pub fn Value.boolean(b: bool) -> Value { if b { TRUE } else { FALSE } }
 
-@inline
+@inline(always)
 pub fn Value.string(at: u32) -> Value {
     assert at != 0
     Value { raw: STRING_BITS | at.to_u64() }
 }
 
-@inline
+@inline(always)
 pub fn Value.object(at: u32) -> Value {
     assert at != 0
     Value { raw: OBJECT_BITS | at.to_u64() }
 }
 
 /// A symbol: a string cell flagged `SYMBOL_FLAG` that holds its description.
-@inline
+@inline(always)
 pub fn Value.symbol(at: u32) -> Value {
     assert at != 0
     Value { raw: SYMBOL_BITS | at.to_u64() }
 }
 
 /// A BigInt: a raw bytes cell of limbs.
-@inline
+@inline(always)
 pub fn Value.bigint(at: u32) -> Value {
     assert at != 0
     Value { raw: BIGINT_BITS | at.to_u64() }
 }
 
-@inline
+@inline(always)
 pub fn Value.is_number(v: Value) -> bool { v.raw >> 48 != 0xFFF9 }
 
 /// The double of a number. A tagged word traps.
-@inline
+@inline(always)
 pub fn Value.as_number(v: Value) -> f64 {
     assert v.is_number()
     std.f64.from_bits(v.raw)
 }
 
-@inline
+@inline(always)
 pub fn Value.tag(v: Value) -> Tag {
     if v.is_number() { return .Number }
     let t = (v.raw >> 32).to_u16()
@@ -116,23 +116,23 @@ pub fn Value.tag(v: Value) -> Tag {
 }
 
 /// The low 32 bits of a tagged word: a heap offset, or a boolean's bit.
-@inline
+@inline(always)
 pub fn Value.payload(v: Value) -> u32 {
     assert !v.is_number()
     v.raw.to_u32()
 }
 
-@inline
+@inline(always)
 pub fn Value.is_string(v: Value) -> bool { v.raw >> 32 == 0xFFF9_0004 }
 
-@inline
+@inline(always)
 pub fn Value.is_object(v: Value) -> bool { v.raw >> 32 == 0xFFF9_0005 }
 
-@inline
+@inline(always)
 pub fn Value.is_symbol(v: Value) -> bool { v.raw >> 32 == 0xFFF9_0006 }
 
-@inline
+@inline(always)
 pub fn Value.is_bigint(v: Value) -> bool { v.raw >> 32 == 0xFFF9_0007 }
 
-@inline
+@inline(always)
 pub fn Value.is_nullish(v: Value) -> bool { v == UNDEFINED || v == NULL }
