@@ -60,13 +60,21 @@ struct Sink {
 
 @inline(always)
 priv fn put_unit(mut vm: js.Vm, mut sink: Sink, u: u16) {
+    if sink.mode == .Direct && u < 0x100 && sink.len < sink.cap {
+        vm.heap.bytes[sink.base + sink.len.to_u64()] = u.to_u8()
+        sink.len += 1
+        return
+    }
+    put_unit_checked(mut vm, mut sink, u)
+}
+
+/// `put_unit` for a walk that counts or fills, and for a direct walk that cannot write `u`.
+@inline(never)
+priv fn put_unit_checked(mut vm: js.Vm, mut sink: Sink, u: u16) {
     match sink.mode {
         .Direct => {
-            if u >= 0x100 || sink.len >= sink.cap {
-                sink.failed = true
-                return
-            }
-            vm.heap.bytes[sink.base + sink.len.to_u64()] = u.to_u8()
+            sink.failed = true
+            return
         },
         .Count => {
             if u >= 0x100 { sink.wide = true }
@@ -356,6 +364,19 @@ priv fn number_out(mut vm: js.Vm, x: f64, mut sink: Sink) {
         put_text(mut vm, mut sink, "null")
         return
     }
+    if sink.mode == .Direct && x >= 0.0 && x < 100000000.0 && x.trunc() == x && sink.cap - sink.len >= 8 {
+        // The text of a short integer and the zeros past it, which the next write replaces.
+        let (word, count) = js.number.short_digits(x.to_u32())
+        std.bytes.store_u64_le_slice(mut vm.heap.bytes, sink.base + sink.len.to_u64(), word)
+        sink.len += count
+        return
+    }
+    let digits: [u8; 24] = [0; 24]
+    let first = js.number.integer_text(x, mut digits)
+    if first < 24 {
+        put_text(mut vm, mut sink, digits[first..24])
+        return
+    }
     let text = std.mem.replace(mut sink.text, [])
     text.clear()
     js.number.push_number(mut text, x)
@@ -366,8 +387,26 @@ priv fn number_out(mut vm: js.Vm, x: f64, mut sink: Sink) {
 /// Writes string `s` quoted.
 @inline(always)
 priv fn quote(mut vm: js.Vm, s: u32, mut sink: Sink) {
+    if quote_plain(mut vm, s, mut sink) { return }
     put_unit(mut vm, mut sink, '"')
     if vm.heap.is_wide(s) { quote_wide(mut vm, s, mut sink) } else { quote_latin1(mut vm, s, mut sink) }
+}
+
+/// Writes narrow string `s` quoted in one step for a direct walk, when it needs no escape and
+/// fits. Returns whether it did.
+@inline
+priv fn quote_plain(mut vm: js.Vm, s: u32, mut sink: Sink) -> bool {
+    if sink.mode != .Direct || vm.heap.is_wide(s) { return false }
+    let n = vm.heap.str_len(s)
+    if (sink.cap - sink.len).to_u64() < n.to_u64() + 2 { return false }
+    let start = s.to_u64() + 16
+    if find_special(vm.heap.bytes, start, start + n.to_u64()) != start + n.to_u64() { return false }
+    let to = sink.base + sink.len.to_u64()
+    vm.heap.bytes[to] = '"'
+    js.copy_within(mut vm.heap.bytes, to + 1, start, n.to_u64())
+    vm.heap.bytes[to + 1 + n.to_u64()] = '"'
+    sink.len += n + 2
+    true
 }
 
 /// The rest of `quote` for a UTF-16 string. It stays out of line, so the Latin-1 path that most
