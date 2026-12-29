@@ -1,0 +1,483 @@
+// Ports the `String` natives of src/strings.zig at 6818f0cd. js/strings/patterns.blood holds the
+// `RegExp` natives and the string methods that take a pattern, js/strings/replace.blood the
+// replacements, and js/strings/guard.blood the property guards of `builtins.js`.
+//
+// Locale-free comparison orders NFC strings by code unit.
+namespace js.strings
+
+/// The most units a string that a native builds may hold.
+const MAX_UNITS: u64 = 0x3FFF_FFFF
+
+@inline
+priv fn num(x: u32) -> js.Value { js.Value.of_u32(x) }
+
+priv fn this_string(mut vm: js.Vm, this: js.Value) -> u32 fails { js.Error } {
+    if this.is_nullish() { fail vm.throw_type("null or undefined are forbidden") }
+    vm.to_str(this)?
+}
+
+priv fn empty_string(mut vm: js.Vm) -> js.Value fails { js.Error } {
+    let at = vm.key("")?
+    js.Value.string(at)
+}
+
+priv fn sub(mut vm: js.Vm, s: u32, from: u32, to: u32) -> js.Value fails { js.Error } {
+    let at = vm.heap.substring(s, from, to)?
+    js.Value.string(at)
+}
+
+priv fn value_of(mut vm: js.Vm, this: js.Value) -> js.Value fails { js.Error } {
+    if this.is_string() { return this }
+    if vm.is_class(this, .Box) {
+        let v = vm.obj(this).value
+        if v.is_string() { return v }
+    }
+    fail vm.throw_type("not a string")
+}
+
+@inline
+priv fn char_code(mut vm: js.Vm, v: js.Value) -> u16 fails { js.Error } {
+    let x = vm.to_number(v)?
+    js.number.to_uint32(x).to_u16()
+}
+
+priv fn from_char_code(mut vm: js.Vm, args: js.Args) -> js.Value fails { js.Error } {
+    if vm.constructing { fail vm.throw_type("not a constructor") }
+    // The first pass converts every argument. The run loop keeps each conversion for the call, so
+    // the second reads the same units without running JavaScript twice.
+    let is_wide = false
+    for i in 0..args.n {
+        let u = char_code(mut vm, vm.arg(args, i))?
+        is_wide = is_wide || u >= 0x100
+    }
+    let cell = vm.heap.new_string(args.n, is_wide)?
+    for i in 0..args.n {
+        let u = char_code(mut vm, vm.arg(args, i))?
+        vm.heap.put_unit(cell, i, u)
+    }
+    js.Value.string(cell)
+}
+
+/// The code point of an argument of `String.fromCodePoint`, or a RangeError.
+priv fn code_point_arg(mut vm: js.Vm, v: js.Value) -> u32 fails { js.Error } {
+    let x = vm.to_number(v)?
+    // NaN fails the last test.
+    let bad = x != x.trunc()
+    if x < 0.0 { bad = true }
+    if x > 1114111.0 { bad = true }
+    if bad { fail vm.throw_range("invalid code point") }
+    x.to_u32()
+}
+
+priv fn from_code_point(mut vm: js.Vm, args: js.Args) -> js.Value fails { js.Error } {
+    // Two passes, as in `from_char_code`: count the units, then write them.
+    let n: u32 = 0
+    let is_wide = false
+    for i in 0..args.n {
+        let cp = code_point_arg(mut vm, vm.arg(args, i))?
+        n += if cp >= 0x10000 { 2 } else { 1 }
+        is_wide = is_wide || cp >= 0x100
+    }
+    let cell = vm.heap.new_string(n, is_wide)?
+    let to: u32 = 0
+    for i in 0..args.n {
+        let cp = code_point_arg(mut vm, vm.arg(args, i))?
+        if cp >= 0x10000 {
+            vm.heap.put_unit(cell, to, (0xD800 + ((cp - 0x10000) >> 10)).to_u16())
+            vm.heap.put_unit(cell, to + 1, (0xDC00 + ((cp - 0x10000) & 0x3FF)).to_u16())
+            to += 2
+        } else {
+            vm.heap.put_unit(cell, to, cp.to_u16())
+            to += 1
+        }
+    }
+    assert to == n
+    js.Value.string(cell)
+}
+
+/// ToIntegerOrInfinity.
+@inline
+priv fn position(mut vm: js.Vm, v: js.Value) -> f64 fails { js.Error } {
+    let x = vm.to_number(v)?.trunc()
+    if x != x { 0.0 } else { x }
+}
+
+/// The unit index `x` names in a string of `n` units, if any. `x` is not NaN.
+@inline
+priv fn index_in(x: f64, n: u32) -> Option<u32> {
+    if x < 0.0 { return .None }
+    if x >= n.to_f64() { return .None }
+    .Some(x.to_u32())
+}
+
+priv fn char_at(mut vm: js.Vm, this: js.Value, args: js.Args) -> js.Value fails { js.Error } {
+    let s = this_string(mut vm, this)?
+    let x = position(mut vm, vm.arg(args, 0))?
+    let .Some(i) = index_in(x, vm.heap.str_len(s)) else { return empty_string(mut vm)? }
+    vm.string_at(s, i)?
+}
+
+priv fn char_code_at(mut vm: js.Vm, this: js.Value, args: js.Args) -> js.Value fails { js.Error } {
+    let s = this_string(mut vm, this)?
+    let x = position(mut vm, vm.arg(args, 0))?
+    let .Some(i) = index_in(x, vm.heap.str_len(s)) else { return js.Value.number(std.f64.NAN) }
+    num(vm.heap.unit(s, i).to_u32())
+}
+
+priv fn code_point_at(mut vm: js.Vm, this: js.Value, args: js.Args) -> js.Value fails { js.Error } {
+    let s = this_string(mut vm, this)?
+    let x = position(mut vm, vm.arg(args, 0))?
+    let n = vm.heap.str_len(s)
+    let .Some(i) = index_in(x, n) else { return js.UNDEFINED }
+    let u = vm.heap.unit(s, i).to_u32()
+    if u >= 0xD800 && u < 0xDC00 && i + 1 < n {
+        let low = vm.heap.unit(s, i + 1).to_u32()
+        if low >= 0xDC00 && low < 0xE000 { return num(0x10000 + ((u - 0xD800) << 10) + (low - 0xDC00)) }
+    }
+    num(u)
+}
+
+priv fn at_index(mut vm: js.Vm, this: js.Value, args: js.Args) -> js.Value fails { js.Error } {
+    let s = this_string(mut vm, this)?
+    let n = vm.heap.str_len(s)
+    let x = position(mut vm, vm.arg(args, 0))?
+    if x < 0.0 { x += n.to_f64() }
+    let .Some(i) = index_in(x, n) else { return js.UNDEFINED }
+    vm.string_at(s, i)?
+}
+
+/// The first index of `needle` in `s` at or after `from`.
+pub fn find(vm: js.Vm, s: u32, needle: u32, from: u32) -> Option<u32> {
+    let n = vm.heap.str_len(s)
+    let m = vm.heap.str_len(needle)
+    if m > n || from > n - m { return .None }
+    if m == 0 { return .Some(from) }
+    let hay = vm.heap.units(s)
+    let pin = vm.heap.units(needle)
+    if !hay.wide && !pin.wide {
+        let i = std.bytes.find(hay.bytes, from.to_u64(), n.to_u64(), pin.bytes)
+        return if i == n.to_u64() { .None } else { .Some(i.to_u32()) }
+    }
+    let first = pin.at(0)
+    for i in from..=n - m {
+        if hay.at(i) != first { continue }
+        let j: u32 = 1
+        while j < m && hay.at(i + j) == pin.at(j) { j += 1 }
+        if j == m { return .Some(i) }
+    }
+    .None
+}
+
+/// An integer argument clamped to `0..=n`, or `default` for undefined.
+priv fn clamp_pos(mut vm: js.Vm, v: js.Value, n: u32, default: u32) -> u32 fails { js.Error } {
+    if v == js.UNDEFINED { return default }
+    let x = position(mut vm, v)?
+    clamped(x, n)
+}
+
+@inline
+priv fn clamped(x: f64, n: u32) -> u32 {
+    if x <= 0.0 { return 0 }
+    if x >= n.to_f64() { return n }
+    x.to_u32()
+}
+
+priv fn index_of(mut vm: js.Vm, this: js.Value, args: js.Args) -> js.Value fails { js.Error } {
+    let s = this_string(mut vm, this)?
+    let needle = vm.to_str(vm.arg(args, 0))?
+    let from = clamp_pos(mut vm, vm.arg(args, 1), vm.heap.str_len(s), 0)?
+    if find(vm, s, needle, from) is .Some(i) { return num(i) }
+    js.Value.number(-1.0)
+}
+
+priv fn last_index_of(mut vm: js.Vm, this: js.Value, args: js.Args) -> js.Value fails { js.Error } {
+    let s = this_string(mut vm, this)?
+    let needle = vm.to_str(vm.arg(args, 0))?
+    let n = vm.heap.str_len(s)
+    // The last match that starts at or before the position, which NaN makes the end (ECMA-262,
+    // 22.1.3.11).
+    let x = vm.to_number(vm.arg(args, 1))?
+    let start = if x != x { n } else { clamped(x.trunc(), n) }
+    let last: Option<u32> = .None
+    let from: u32 = 0
+    while find(vm, s, needle, from) is .Some(i) {
+        if i > start { break }
+        last = .Some(i)
+        from = i + 1
+    }
+    if last is .Some(i) { num(i) } else { js.Value.number(-1.0) }
+}
+
+priv fn includes(mut vm: js.Vm, this: js.Value, args: js.Args) -> js.Value fails { js.Error } {
+    if vm.arg(args, 0).is_object() { return vm.slow_path("includes")? }
+    let s = this_string(mut vm, this)?
+    let needle = vm.to_str(vm.arg(args, 0))?
+    let from = clamp_pos(mut vm, vm.arg(args, 1), vm.heap.str_len(s), 0)?
+    js.Value.boolean(find(vm, s, needle, from).is_some())
+}
+
+/// Whether `s` holds `needle` at index `i`.
+priv fn matches_at(vm: js.Vm, s: u32, needle: u32, i: u32) -> bool {
+    let hay = vm.heap.units(s)
+    let pin = vm.heap.units(needle)
+    let m = pin.len()
+    if i.to_u64() + m.to_u64() > hay.len().to_u64() { return false }
+    let part = hay.range(i, i + m)
+    if part.wide == pin.wide { return part.bytes.eq(pin.bytes) }
+    for j in 0..m {
+        if part.at(j) != pin.at(j) { return false }
+    }
+    true
+}
+
+priv fn starts_with(mut vm: js.Vm, this: js.Value, args: js.Args) -> js.Value fails { js.Error } {
+    if vm.arg(args, 0).is_object() { return vm.slow_path("startsWith")? }
+    let s = this_string(mut vm, this)?
+    let needle = vm.to_str(vm.arg(args, 0))?
+    let from = clamp_pos(mut vm, vm.arg(args, 1), vm.heap.str_len(s), 0)?
+    js.Value.boolean(matches_at(vm, s, needle, from))
+}
+
+priv fn ends_with(mut vm: js.Vm, this: js.Value, args: js.Args) -> js.Value fails { js.Error } {
+    if vm.arg(args, 0).is_object() { return vm.slow_path("endsWith")? }
+    let s = this_string(mut vm, this)?
+    let needle = vm.to_str(vm.arg(args, 0))?
+    let n = vm.heap.str_len(s)
+    let end = clamp_pos(mut vm, vm.arg(args, 1), n, n)?
+    let m = vm.heap.str_len(needle)
+    if m > end { return js.FALSE }
+    js.Value.boolean(matches_at(vm, s, needle, end - m))
+}
+
+priv fn slice(mut vm: js.Vm, this: js.Value, args: js.Args) -> js.Value fails { js.Error } {
+    let s = this_string(mut vm, this)?
+    let n = vm.heap.str_len(s)
+    let from = js.natives.rel_index(mut vm, vm.arg(args, 0), n, 0)?
+    let to = js.natives.rel_index(mut vm, vm.arg(args, 1), n, n)?
+    if to <= from { return empty_string(mut vm)? }
+    sub(mut vm, s, from, to)?
+}
+
+priv fn substring(mut vm: js.Vm, this: js.Value, args: js.Args) -> js.Value fails { js.Error } {
+    let s = this_string(mut vm, this)?
+    let n = vm.heap.str_len(s)
+    let a = clamp_pos(mut vm, vm.arg(args, 0), n, 0)?
+    let b = clamp_pos(mut vm, vm.arg(args, 1), n, n)?
+    sub(mut vm, s, std.num.min(a, b), std.num.max(a, b))?
+}
+
+priv fn substr(mut vm: js.Vm, this: js.Value, args: js.Args) -> js.Value fails { js.Error } {
+    let s = this_string(mut vm, this)?
+    let n = vm.heap.str_len(s)
+    let from = js.natives.rel_index(mut vm, vm.arg(args, 0), n, 0)?
+    let len = clamp_pos(mut vm, vm.arg(args, 1), n - from, n - from)?
+    sub(mut vm, s, from, from + len)?
+}
+
+priv fn map_case(mut vm: js.Vm, this: js.Value, upper: bool) -> js.Value fails { js.Error } {
+    let s = this_string(mut vm, this)?
+    if map_ascii(mut vm, s, upper)? is .Some(out) { return js.Value.string(out) }
+    let out = js.mappings.change_case(mut vm, s, upper)?
+    js.Value.string(out)
+}
+
+/// The case mapping of narrow string `s` when all its units are ASCII, whose mapping keeps one
+/// unit each and stays narrow. None for any other string. A string the mapping leaves unchanged
+/// maps to itself, since a string value has no identity a program can observe.
+priv fn map_ascii(mut vm: js.Vm, s: u32, upper: bool) -> Option<u32> fails { js.Error } {
+    if vm.heap.is_wide(s) { return .None }
+    // The letters the mapping changes: `lo` through `lo + 25`.
+    let lo: u8 = if upper { 'a' } else { 'A' }
+    let text = vm.heap.narrow(s)
+    if !std.bytes.is_ascii(text) { return .None }
+    let letters = false
+    for b in text {
+        if b.wrapping_sub(lo) < 26 { letters = true }
+    }
+    if !letters { return .Some(s) }
+    let n = vm.heap.str_len(s)
+    let out = vm.heap.new_string(n, false)?
+    vm.heap.copy_units(out, 0, s, 0, n)
+    let to = vm.heap.narrow_mut(out)
+    for i in 0..to.len() {
+        let b = to[i]
+        to[i] = if b.wrapping_sub(lo) < 26 { b ^ 0x20 } else { b }
+    }
+    .Some(out)
+}
+
+priv fn trim(mut vm: js.Vm, this: js.Value, front: bool, back: bool) -> js.Value fails { js.Error } {
+    let s = this_string(mut vm, this)?
+    let a: u32 = 0
+    let b = vm.heap.str_len(s)
+    if front {
+        while a < b && js.number.is_space(vm.heap.unit(s, a)) { a += 1 }
+    }
+    if back {
+        while b > a && js.number.is_space(vm.heap.unit(s, b - 1)) { b -= 1 }
+    }
+    sub(mut vm, s, a, b)?
+}
+
+/// The index of the first lone surrogate in `s` at or after `from`.
+priv fn lone_surrogate(vm: js.Vm, s: u32, from: u32) -> Option<u32> {
+    let text = vm.heap.units(s)
+    if !text.wide { return .None }
+    let n = text.len()
+    let i = from
+    while i < n {
+        let u = text.at(i)
+        if u >= 0xD800 && u <= 0xDFFF {
+            if u >= 0xDC00 || i + 1 >= n { return .Some(i) }
+            let low = text.at(i + 1)
+            if low < 0xDC00 || low > 0xDFFF { return .Some(i) }
+            i += 1
+        }
+        i += 1
+    }
+    .None
+}
+
+priv fn is_well_formed(mut vm: js.Vm, this: js.Value) -> js.Value fails { js.Error } {
+    let s = this_string(mut vm, this)?
+    js.Value.boolean(lone_surrogate(vm, s, 0).is_none())
+}
+
+/// `toWellFormed`: each lone surrogate becomes U+FFFD.
+priv fn to_well_formed(mut vm: js.Vm, this: js.Value) -> js.Value fails { js.Error } {
+    let s = this_string(mut vm, this)?
+    if lone_surrogate(vm, s, 0).is_none() { return js.Value.string(s) }
+    let n = vm.heap.str_len(s)
+    let out = vm.heap.new_string(n, true)?
+    vm.heap.copy_units(out, 0, s, 0, n)
+    let from: u32 = 0
+    while lone_surrogate(vm, s, from) is .Some(k) {
+        vm.heap.put_unit(out, k, 0xFFFD)
+        from = k + 1
+    }
+    js.Value.string(out)
+}
+
+priv fn pad(mut vm: js.Vm, this: js.Value, args: js.Args, at_start: bool) -> js.Value fails { js.Error } {
+    let s = this_string(mut vm, this)?
+    let target_f = position(mut vm, vm.arg(args, 0))?
+    let n = vm.heap.str_len(s)
+    if target_f <= n.to_f64() { return js.Value.string(s) }
+    if target_f > MAX_UNITS.to_f64() { fail vm.throw_range("invalid string length") }
+    let fill_v = vm.arg(args, 1)
+    let filler = if fill_v == js.UNDEFINED { vm.key(" ")? } else { vm.to_str(fill_v)? }
+    let m = vm.heap.str_len(filler)
+    if m == 0 { return js.Value.string(s) }
+    let target = target_f.to_u32()
+    let out = vm.heap.new_string(target, vm.heap.is_wide(s) || vm.heap.is_wide(filler))?
+    let fill_len = target - n
+    let fill_at: u32 = if at_start { 0 } else { n }
+    // Copies the filler once, and then doubles what is there.
+    let done = std.num.min(m, fill_len)
+    vm.heap.copy_units(out, fill_at, filler, 0, done)
+    repeat_units(mut vm, out, fill_at, done, fill_len)
+    vm.heap.copy_units(out, if at_start { fill_len } else { 0 }, s, 0, n)
+    js.Value.string(out)
+}
+
+/// Repeats the `done` units of `out` at `at` until they fill `total` units.
+priv fn repeat_units(mut vm: js.Vm, out: u32, at: u32, done: u32, total: u32) {
+    assert done > 0
+    let have = done
+    while have < total {
+        // A copy starts at a multiple of `done`, so it keeps the pattern in step.
+        let n = std.num.min(have, total - have)
+        vm.heap.copy_units(out, at + have, out, at, n)
+        have += n
+    }
+}
+
+priv fn repeat(mut vm: js.Vm, this: js.Value, args: js.Args) -> js.Value fails { js.Error } {
+    let s = this_string(mut vm, this)?
+    let count = position(mut vm, vm.arg(args, 0))?
+    if count < 0.0 { fail vm.throw_range("invalid repeat count") }
+    if count.is_infinite() { fail vm.throw_range("invalid repeat count") }
+    let n = vm.heap.str_len(s)
+    // Any number of copies of the empty string is the empty string.
+    if n == 0 || count == 1.0 { return js.Value.string(s) }
+    if count * n.to_f64() > MAX_UNITS.to_f64() { fail vm.throw_range("string too long") }
+    let total = n * count.to_u32()
+    let out = vm.heap.new_string(total, vm.heap.is_wide(s))?
+    if total > 0 {
+        vm.heap.copy_units(out, 0, s, 0, n)
+        repeat_units(mut vm, out, 0, n, total)
+    }
+    js.Value.string(out)
+}
+
+priv fn concat(mut vm: js.Vm, this: js.Value, args: js.Args) -> js.Value fails { js.Error } {
+    let s = this_string(mut vm, this)?
+    for i in 0..args.n {
+        let part = vm.to_str(vm.arg(args, i))?
+        s = vm.heap.concat(s, part)?
+    }
+    js.Value.string(s)
+}
+
+priv fn normalize(mut vm: js.Vm, this: js.Value, args: js.Args) -> js.Value fails { js.Error } {
+    let s = this_string(mut vm, this)?
+    let form = vm.arg(args, 0)
+    let f = if form == js.UNDEFINED { vm.key("NFC")? } else { vm.to_str(form)? }
+    let compat = vm.heap.str_is(f, "NFKC") || vm.heap.str_is(f, "NFKD")
+    if !compat && !vm.heap.str_is(f, "NFC") && !vm.heap.str_is(f, "NFD") {
+        fail vm.throw_range("invalid normalization form")
+    }
+    let composed = vm.heap.unit(f, vm.heap.str_len(f) - 1) == 'C'
+    let out = js.mappings.normalize(mut vm, s, compat, composed)?
+    js.Value.string(out)
+}
+
+priv fn locale_compare(mut vm: js.Vm, this: js.Value, args: js.Args) -> js.Value fails { js.Error } {
+    let s = this_string(mut vm, this)?
+    let other = vm.to_str(vm.arg(args, 0))?
+    let a = js.mappings.normalize(mut vm, s, false, true)?
+    let b = js.mappings.normalize(mut vm, other, false, true)?
+    match vm.heap.str_order(a, b) {
+        .Less => js.Value.number(-1.0),
+        .Equal => num(0),
+        .Greater => num(1),
+    }
+}
+
+pub fn native(mut vm: js.Vm, id: u32, this: js.Value, args: js.Args) -> js.Value fails { js.Error } {
+    match id {
+        js.id.STRING_FROM_CHAR_CODE => from_char_code(mut vm, args)?,
+        js.id.STRING_FROM_CODE_POINT => from_code_point(mut vm, args)?,
+        js.id.STRING_PROTOTYPE_TO_STRING | js.id.STRING_PROTOTYPE_VALUE_OF => value_of(mut vm, this)?,
+        js.id.STRING_PROTOTYPE_CHAR_AT => char_at(mut vm, this, args)?,
+        js.id.STRING_PROTOTYPE_CHAR_CODE_AT => char_code_at(mut vm, this, args)?,
+        js.id.STRING_PROTOTYPE_CODE_POINT_AT => code_point_at(mut vm, this, args)?,
+        js.id.STRING_PROTOTYPE_AT => at_index(mut vm, this, args)?,
+        js.id.STRING_PROTOTYPE_INDEX_OF => index_of(mut vm, this, args)?,
+        js.id.STRING_PROTOTYPE_LAST_INDEX_OF => last_index_of(mut vm, this, args)?,
+        js.id.STRING_PROTOTYPE_INCLUDES => includes(mut vm, this, args)?,
+        js.id.STRING_PROTOTYPE_STARTS_WITH => starts_with(mut vm, this, args)?,
+        js.id.STRING_PROTOTYPE_ENDS_WITH => ends_with(mut vm, this, args)?,
+        js.id.STRING_PROTOTYPE_SLICE => slice(mut vm, this, args)?,
+        js.id.STRING_PROTOTYPE_SUBSTRING => substring(mut vm, this, args)?,
+        js.id.STRING_PROTOTYPE_SUBSTR => substr(mut vm, this, args)?,
+        js.id.STRING_PROTOTYPE_TO_UPPER_CASE | js.id.STRING_PROTOTYPE_TO_LOCALE_UPPER_CASE => {
+            map_case(mut vm, this, true)?
+        },
+        js.id.STRING_PROTOTYPE_TO_LOWER_CASE | js.id.STRING_PROTOTYPE_TO_LOCALE_LOWER_CASE => {
+            map_case(mut vm, this, false)?
+        },
+        js.id.STRING_PROTOTYPE_TRIM => trim(mut vm, this, true, true)?,
+        js.id.STRING_PROTOTYPE_TRIM_START => trim(mut vm, this, true, false)?,
+        js.id.STRING_PROTOTYPE_TRIM_END => trim(mut vm, this, false, true)?,
+        js.id.STRING_PROTOTYPE_IS_WELL_FORMED => is_well_formed(mut vm, this)?,
+        js.id.STRING_PROTOTYPE_TO_WELL_FORMED => to_well_formed(mut vm, this)?,
+        js.id.STRING_PROTOTYPE_PAD_START => pad(mut vm, this, args, true)?,
+        js.id.STRING_PROTOTYPE_PAD_END => pad(mut vm, this, args, false)?,
+        js.id.STRING_PROTOTYPE_REPEAT => repeat(mut vm, this, args)?,
+        js.id.STRING_PROTOTYPE_CONCAT => concat(mut vm, this, args)?,
+        js.id.STRING_PROTOTYPE_LOCALE_COMPARE => locale_compare(mut vm, this, args)?,
+        js.id.STRING_PROTOTYPE_NORMALIZE => normalize(mut vm, this, args)?,
+        _ => pattern_native(mut vm, id, this, args)?,
+    }
+}

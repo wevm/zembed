@@ -1,0 +1,496 @@
+// JSON against a writer and a grammar written here: generated values survive a round trip, both ways
+// of writing agree, a full heap refuses instead of overrunning, and the parser accepts what RFC 8259
+// does.
+namespace js.json.json_tests
+
+/// A defect planted in the reference.
+@derive(Copy, Eq)
+priv enum Bug {
+    None
+    /// The reference writes a lone surrogate as it is.
+    Surrogate
+    /// The reference expects a text to fit without its header.
+    Header
+    /// The grammar allows a leading zero.
+    LeadingZero
+    /// The grammar allows a comma before a closing bracket.
+    TrailingComma
+}
+
+/// A JSON value. Numbers are halves, whose text needs no float formatting here.
+@derive(Show)
+priv enum Tree {
+    Null
+    Bool(bool)
+    Half(i64)
+    Text(Vec<u16>)
+    List(Vec<Tree>)
+    Record(Vec<Member>)
+}
+
+@derive(Show)
+priv struct Member { key: Vec<u16>, value: Tree }
+
+priv fn draw_tree(mut t: std.Tape, depth: u64) -> Tree {
+    match t.pick(if depth == 0 { 5 } else { 8 }) {
+        0 => .Null,
+        1 => .Bool(t.bool()),
+        2 => .Half(t.pick(41).to_i64() - 20),
+        3 => .Half(t.pick(1 << 40).to_i64() - (1 << 39)),
+        4 => .Text(js.text_world_tests.draw_text(mut t, 12)),
+        5 | 6 => {
+            let items: Vec<Tree> = []
+            for _ in 0..t.pick(5) { items.push(draw_tree(mut t, depth - 1)) }
+            .List(items)
+        },
+        _ => {
+            let members: Vec<Member> = []
+            for i in 0..t.pick(5) {
+                // The first letter keeps the keys distinct.
+                let key: Vec<u16> = ['a' + i.to_u16()]
+                for u in js.text_world_tests.draw_text(mut t, 4) { key.push(u) }
+                members.push(Member { key, value: draw_tree(mut t, depth - 1) })
+            }
+            .Record(members)
+        },
+    }
+}
+
+/// The engine's value for `tree`.
+priv fn build(mut vm: js.Vm, tree: Tree) -> js.Value fails { js.Error } {
+    match tree {
+        .Null => js.NULL,
+        .Bool(b) => js.Value.boolean(b),
+        .Half(n) => js.Value.number(n.to_f64() / 2.0),
+        .Text(text) => js.text_world_tests.string(mut vm, text, false),
+        .List(items) => {
+            let list = vm.new_array(items.len().to_u32())?
+            for i in 0..items.len() {
+                let v = build(mut vm, items[i])?
+                vm.heap.put_value(vm.obj(list).a, i.to_u32(), v)
+            }
+            list
+        },
+        .Record(members) => {
+            let o = vm.new_object(vm.realm.object, .Plain)?
+            for m in members {
+                let v = build(mut vm, m.value)?
+                let k = js.text_world_tests.string(mut vm, m.key, false)
+                vm.set_own(o, k.payload(), v, 0)?
+            }
+            o
+        },
+    }
+}
+
+/// Whether engine value `v` is `tree`, member by member in order.
+priv fn same(vm: js.Vm, v: js.Value, tree: Tree) -> bool {
+    match tree {
+        .Null => v == js.NULL,
+        .Bool(b) => v == js.Value.boolean(b),
+        .Half(n) => v.is_number() && v.as_number() == n.to_f64() / 2.0,
+        .Text(text) => v.is_string() && js.text_world_tests.units(vm, v) == text,
+        .List(items) => {
+            if !vm.is_class(v, .Array) || vm.obj(v).b.to_u64() != items.len() { return false }
+            for i in 0..items.len() {
+                if !same(vm, vm.heap.value_at(vm.obj(v).a, i.to_u32()), items[i]) { return false }
+            }
+            true
+        },
+        .Record(members) => {
+            if !vm.is_class(v, .Plain) || vm.prop_count(v.payload()).to_u64() != members.len() { return false }
+            for i in 0..members.len() {
+                let p = vm.prop(v.payload(), i.to_u32())
+                let m = members[i]
+                if js.text_world_tests.units(vm, js.Value.string(p.key)) != m.key { return false }
+                if !same(vm, p.value, m.value) { return false }
+            }
+            true
+        },
+    }
+}
+
+priv fn put(mut out: Vec<u16>, text: str) {
+    for i in 0..text.len() { out.push(text.byte(i).to_u16()) }
+}
+
+priv fn put_quoted(mut out: Vec<u16>, text: [u16], bug: Bug) {
+    out.push('"')
+    for i in 0..text.len() {
+        let u = text[i]
+        let high = u >= 0xD800 && u < 0xDC00
+        let low = u >= 0xDC00 && u < 0xE000
+        let paired = (high && i + 1 < text.len() && text[i + 1] >= 0xDC00 && text[i + 1] < 0xE000)
+            || (low && i > 0 && text[i - 1] >= 0xD800 && text[i - 1] < 0xDC00)
+        let name = match u {
+            '"' => "\\\"",
+            '\\' => "\\\\",
+            8 => "\\b",
+            9 => "\\t",
+            10 => "\\n",
+            12 => "\\f",
+            13 => "\\r",
+            _ => "",
+        }
+        if name.len() > 0 {
+            put(mut out, name)
+        } else if u < 32 || ((high || low) && !paired && bug != .Surrogate) {
+            put(mut out, "\\u")
+            for shift in [12u16, 8, 4, 0] { out.push("0123456789abcdef".byte(((u >> shift) & 15).to_u64()).to_u16()) }
+        } else {
+            out.push(u)
+        }
+    }
+    out.push('"')
+}
+
+priv fn put_break(mut out: Vec<u16>, gap: str, depth: u64) {
+    if gap.len() == 0 { return }
+    out.push('\n')
+    for _ in 0..depth { put(mut out, gap) }
+}
+
+/// Writes `tree` as ECMA-262's SerializeJSONProperty does.
+priv fn write(mut out: Vec<u16>, tree: Tree, gap: str, depth: u64, bug: Bug) {
+    match tree {
+        .Null => put(mut out, "null"),
+        .Bool(b) => put(mut out, "$b"),
+        .Half(n) => {
+            let whole = if n < 0 { -n } else { n }
+            let sign = if n < 0 { "-" } else { "" }
+            put(mut out, if whole % 2 == 0 { "$sign${whole / 2}" } else { "$sign${whole / 2}.5" })
+        },
+        .Text(text) => put_quoted(mut out, text, bug),
+        .List(items) => {
+            out.push('[')
+            for i in 0..items.len() {
+                if i > 0 { out.push(',') }
+                put_break(mut out, gap, depth + 1)
+                write(mut out, items[i], gap, depth + 1, bug)
+            }
+            if items.len() > 0 { put_break(mut out, gap, depth) }
+            out.push(']')
+        },
+        .Record(members) => {
+            out.push('{')
+            for i in 0..members.len() {
+                if i > 0 { out.push(',') }
+                put_break(mut out, gap, depth + 1)
+                put_quoted(mut out, members[i].key, bug)
+                put(mut out, if gap.len() > 0 { ": " } else { ":" })
+                write(mut out, members[i].value, gap, depth + 1, bug)
+            }
+            if members.len() > 0 { put_break(mut out, gap, depth) }
+            out.push('}')
+        },
+    }
+}
+
+/// `stringify` writes what the reference writes, and `parse` returns the value again.
+priv fn round_trips(mut t: std.Tape, bug: Bug) -> bool {
+    let vm = js.text_world_tests.realm()
+    let tree = draw_tree(mut t, 3)
+    let .Ok(v) = try build(mut vm, tree) else { return false }
+    if !same(vm, v, tree) { return false }
+    let gap = ["", " ", "\t", "\t  "][t.pick(4)]
+    let want: Vec<u16> = []
+    write(mut want, tree, gap, 0, bug)
+    let .Ok(gap_at) = try vm.key(gap) else { return false }
+    let args = [v, js.UNDEFINED, js.Value.string(gap_at)]
+    let .Value(s) = js.text_world_tests.run(mut vm, js.id.INTRINSICS_STRINGIFY, js.UNDEFINED, args) else {
+        return false
+    }
+    if js.text_world_tests.units(vm, s) != want { return false }
+    // A narrow text parses the same from a wide string.
+    let text = js.text_world_tests.string(mut vm, want, t.bool())
+    let .Value(back) = js.text_world_tests.run(mut vm, js.id.JSON_PARSE, js.UNDEFINED, [text]) else { return false }
+    same(vm, back, tree)
+}
+
+test "JSON returns the value it wrote" {
+    verify.property(seed: 7301, trials: 1500) { mut t => round_trips(mut t, .None) }
+    let broken = verify.check(.{ name: "json", seed: 7301, trials: 1500 }) { mut t => round_trips(mut t, .Surrogate) }
+    verify.breaks("surrogate kept", broken, .{}).assert_caught()
+}
+
+/// Writes `tree` into a heap with little room left. The text appears when its cell fits after the
+/// 32 bytes of the `toJSON` key, whether the direct walk or the measured one writes it, and no
+/// byte past the limit changes.
+priv fn stays_inside(mut t: std.Tape, bug: Bug) -> bool {
+    let vm = js.text_world_tests.realm()
+    let tree = draw_tree(mut t, 2)
+    let .Ok(v) = try build(mut vm, tree) else { return false }
+    let want: Vec<u16> = []
+    write(mut want, tree, "", 0, .None)
+    let wide = false
+    for u in want { wide = wide || u > 0xFF }
+    let bytes = want.len() * if wide { 2 } else { 1 }
+    let cell = js.align_up(bytes + if bug == .Header { 0 } else { 16 }, 16)
+    let room = t.pick(cell + 96)
+    let limit = vm.heap.top.to_u64() + room
+    vm.heap.limit = limit.to_u32()
+    for i in 0u64..64 { vm.heap.bytes[limit + i] = 0xAA }
+    let ran = js.text_world_tests.run(mut vm, js.id.INTRINSICS_STRINGIFY, js.UNDEFINED, [v])
+    for i in 0u64..64 {
+        if vm.heap.bytes[limit + i] != 0xAA { return false }
+    }
+    match ran {
+        .Value(s) => room >= 32 + cell && js.text_world_tests.units(vm, s) == want,
+        .Failed => room < 32 + cell,
+        .Threw(_) => false,
+    }
+}
+
+test "a full heap refuses a text and stays whole" {
+    verify.property(seed: 7302, trials: 2000) { mut t => stays_inside(mut t, .None) }
+    let broken = verify.check(.{ name: "room", seed: 7302, trials: 2000 }) { mut t => stays_inside(mut t, .Header) }
+    verify.breaks("header left out", broken, .{}).assert_caught()
+}
+
+/// A reader of RFC 8259's grammar over bytes. Each method moves past what it reads or fails.
+priv struct Grammar { text: Vec<u8>, at: u64, bug: Bug }
+
+priv fn Grammar.peek(g: Grammar) -> u8 { if g.at < g.text.len() { g.text[g.at] } else { 0 } }
+
+priv fn Grammar.eat(mut g: Grammar, b: u8) -> bool {
+    if g.at >= g.text.len() || g.text[g.at] != b { return false }
+    g.at += 1
+    true
+}
+
+priv fn Grammar.space(mut g: Grammar) {
+    while g.eat(' ') || g.eat('\t') || g.eat('\n') || g.eat('\r') {}
+}
+
+priv fn Grammar.digits(mut g: Grammar) -> bool {
+    let from = g.at
+    while g.peek() >= '0' && g.peek() <= '9' { g.at += 1 }
+    g.at > from
+}
+
+priv fn Grammar.word(mut g: Grammar, word: str) -> bool {
+    for i in 0..word.len() {
+        if !g.eat(word.byte(i)) { return false }
+    }
+    true
+}
+
+priv fn Grammar.number(mut g: Grammar) -> bool {
+    let _ = g.eat('-')
+    if g.bug == .LeadingZero || !g.eat('0') {
+        if !g.digits() { return false }
+    }
+    if g.eat('.') && !g.digits() { return false }
+    if g.eat('e') || g.eat('E') {
+        let _ = g.eat('+') || g.eat('-')
+        return g.digits()
+    }
+    true
+}
+
+priv fn Grammar.string(mut g: Grammar) -> bool {
+    if !g.eat('"') { return false }
+    while g.at < g.text.len() {
+        let b = g.text[g.at]
+        g.at += 1
+        if b == '"' { return true }
+        if b < 0x20 { return false }
+        if b != '\\' { continue }
+        let e = g.peek()
+        g.at += 1
+        match e {
+            '"' | '\\' | '/' | 'b' | 'f' | 'n' | 'r' | 't' => {},
+            'u' => for _ in 0..4 {
+                let h = g.peek()
+                let hex = (h >= '0' && h <= '9') || (h >= 'a' && h <= 'f') || (h >= 'A' && h <= 'F')
+                if !hex { return false }
+                g.at += 1
+            },
+            _ => return false,
+        }
+    }
+    false
+}
+
+priv fn Grammar.value(mut g: Grammar) -> bool {
+    g.space()
+    let ok = match g.peek() {
+        '{' => g.members('}', true),
+        '[' => g.members(']', false),
+        '"' => g.string(),
+        't' => g.word("true"),
+        'f' => g.word("false"),
+        'n' => g.word("null"),
+        _ => g.number(),
+    }
+    g.space()
+    ok
+}
+
+priv fn Grammar.members(mut g: Grammar, end: u8, keyed: bool) -> bool {
+    g.at += 1
+    g.space()
+    if g.eat(end) { return true }
+    while true {
+        if keyed {
+            g.space()
+            if !g.string() { return false }
+            g.space()
+            if !g.eat(':') { return false }
+        }
+        if !g.value() { return false }
+        if g.eat(end) { return true }
+        if !g.eat(',') { return false }
+        g.space()
+        if g.bug == .TrailingComma && g.eat(end) { return true }
+    }
+    false
+}
+
+/// A text near JSON: tokens in an order that is often right, with bytes changed or cut.
+priv fn draw_json(mut t: std.Tape) -> Vec<u8> {
+    let out: Vec<u8> = []
+    draw_value(mut t, 3, mut out)
+    if out.len() > 0 {
+        match t.pick(4) {
+            0 => out.truncate(t.pick(out.len() + 1)),
+            1 => {
+                let at = t.pick(out.len())
+                let marks = "0123,:]}[{\"\\ue.-+tn /\n"
+                out[at] = if t.bool() { marks.byte(t.pick(marks.len())) } else { t.pick(256).to_u8() }
+            },
+            _ => {},
+        }
+    }
+    out
+}
+
+priv fn add(mut out: Vec<u8>, text: str) {
+    for i in 0..text.len() { out.push(text.byte(i)) }
+}
+
+const SCALARS: [str; 24] = [
+    "null", "true", "false", "0", "-0", "-", "01", "10", "1.5", "1.", ".5", "-2.50e+3", "1e", "1E-07", "00",
+    "12345678901234567890",
+    "\"\"", "\"a\"", "\"\\u00e9\"", "\"\\ud800\"", "\"\\/\\b\"", "\"\\x\"", "\"a\tb\"", "nul",
+]
+
+/// Keys with their colons. The last has no quotes.
+const KEYS: [str; 4] = ["\"a\":", "\"b\" :", " \"0\":", "a:"]
+
+const SPACES: [str; 8] = ["", "", "", "", "", " ", "\n\t", "\r\n "]
+
+priv fn draw_value(mut t: std.Tape, depth: u64, mut out: Vec<u8>) {
+    add(mut out, SPACES[t.pick(8)])
+    let kind = if depth == 0 { 0 } else { t.pick(4) }
+    if kind < 2 {
+        add(mut out, SCALARS[t.pick(24)])
+    } else {
+        out.push(if kind == 2 { '[' } else { '{' })
+        let n = t.pick(4)
+        for i in 0..n {
+            if i > 0 { out.push(',') }
+            if kind == 3 { add(mut out, KEYS[if t.pick(20) == 0 { 3 } else { t.pick(3) }]) }
+            draw_value(mut t, depth - 1, mut out)
+        }
+        if t.pick(20) == 0 { out.push(',') }
+        out.push(if kind == 2 { ']' } else { '}' })
+    }
+    add(mut out, SPACES[t.pick(8)])
+}
+
+priv fn text_of(mut vm: js.Vm, bytes: [u8]) -> js.Value {
+    let units: Vec<u16> = []
+    for b in bytes { units.push(b.to_u16()) }
+    js.text_world_tests.string(mut vm, units, false)
+}
+
+priv fn parses(bytes: [u8]) -> str {
+    let vm = js.text_world_tests.realm()
+    let s = text_of(mut vm, bytes)
+    match js.text_world_tests.run(mut vm, js.id.JSON_PARSE, js.UNDEFINED, [s]) {
+        .Value(_) => "accepts",
+        .Threw(_) => "rejects",
+        .Failed => "failed",
+    }
+}
+
+priv fn grammar(bytes: Vec<u8>, bug: Bug) -> str {
+    let g = Grammar { text: bytes.clone(), at: 0, bug }
+    if g.value() && g.at == g.text.len() { "accepts" } else { "rejects" }
+}
+
+priv fn accepts(trials: u64, bug: Bug) -> verify.Proof<()> {
+    verify.check_compare<Vec<u8>, str>(
+        .{ name: "grammar", seed: 7303, trials, shrink_replays: 200 },
+        { mut t: std.Tape => draw_json(mut t) },
+        { b: Vec<u8> => parses(b) },
+        { b: Vec<u8> => grammar(b, bug) },
+    )
+}
+
+test "the parser accepts what RFC 8259 does" {
+    accepts(4000, .None).assert_ok()
+    verify.breaks("leading zero", accepts(4000, .LeadingZero), .{}).assert_caught()
+    verify.breaks("trailing comma", accepts(4000, .TrailingComma), .{}).assert_caught()
+}
+
+priv fn answer(text: [u16]) -> str {
+    let vm = js.text_world_tests.realm()
+    let s = js.text_world_tests.string(mut vm, text, false)
+    match js.text_world_tests.run(mut vm, js.id.JSON_PARSE, js.UNDEFINED, [s]) {
+        .Value(_) => "",
+        .Threw(m) => m,
+        .Failed => "failed",
+    }
+}
+
+test "parse answers as recorded" {
+    for (text, want) in js.json.json_vectors_tests.FIXED {
+        let units: Vec<u16> = []
+        put(mut units, text)
+        std.test.assert_eq(text, answer(units), want)
+    }
+    // The text holds one character outside ASCII, so its units are not its bytes.
+    let vm = js.text_world_tests.realm()
+    let at = vm.heap.utf8(js.json.json_vectors_tests.TEXT) ?? 0
+    let all = js.text_world_tests.units(vm, js.Value.string(at))
+    assert all.len() + 1 == js.json.json_vectors_tests.PREFIXES.len()
+    for i in 0..=all.len() { std.test.assert_eq("prefix $i", answer(all[0..i]), js.json.json_vectors_tests.PREFIXES[i]) }
+}
+
+/// Any bytes parse or throw, and what parses reaches a fixed point: writing it, reading that and
+/// writing again changes nothing.
+priv fn settles(mut vm: js.Vm, bytes: [u8], first_only: bool) -> bool {
+    let s = text_of(mut vm, bytes)
+    let read = js.text_world_tests.run(mut vm, js.id.JSON_PARSE, js.UNDEFINED, [s])
+    if read is .Threw(m) { return m.len() > 0 }
+    let .Value(v) = read else { return false }
+    let .Value(one) = js.text_world_tests.run(mut vm, js.id.INTRINSICS_STRINGIFY, js.UNDEFINED, [v]) else {
+        return false
+    }
+    let first = js.text_world_tests.units(vm, one)
+    // A planted claim: one write already returns the input.
+    if first_only { return first == js.text_world_tests.units(vm, s) }
+    let .Value(again) = js.text_world_tests.run(mut vm, js.id.JSON_PARSE, js.UNDEFINED, [one]) else { return false }
+    let .Value(two) = js.text_world_tests.run(mut vm, js.id.INTRINSICS_STRINGIFY, js.UNDEFINED, [again]) else {
+        return false
+    }
+    js.text_world_tests.units(vm, two) == first
+}
+
+test "a written value reads back as itself" {
+    verify.property(seed: 7304, trials: 3000) { mut t =>
+        settles(mut js.text_world_tests.realm(), draw_json(mut t), false)
+    }
+    let broken = verify.check(.{ name: "fixed point", seed: 7304, trials: 3000 }) { mut t =>
+        settles(mut js.text_world_tests.realm(), draw_json(mut t), true)
+    }
+    verify.breaks("spelling kept", broken, .{}).assert_caught()
+}
+
+test "JSON.parse takes any bytes" (seed: u64, mut t: std.Tape) {
+    // Half the inputs are JSON or close to it.
+    let bytes = if t.bool() { draw_json(mut t) } else { t.bytes(64) }
+    assert settles(mut js.text_world_tests.small_realm(), bytes, false)
+}

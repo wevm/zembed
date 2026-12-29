@@ -1,0 +1,162 @@
+// The laws of Unicode normalization and case mapping, and the results of the Zig engine for each
+// code point of the blocks that change under them.
+namespace js.mappings.mappings_tests
+
+/// A normalization form: whether it takes compatibility mappings, and whether it composes.
+@derive(Copy)
+priv struct Form { compat: bool, composed: bool }
+
+priv const NFC: Form = Form { compat: false, composed: true }
+priv const NFD: Form = Form { compat: false, composed: false }
+priv const NFKC: Form = Form { compat: true, composed: true }
+priv const NFKD: Form = Form { compat: true, composed: false }
+
+priv fn normal(mut vm: js.Vm, s: js.Value, f: Form) -> js.Value {
+    js.Value.string(js.mappings.normalize(mut vm, s.payload(), f.compat, f.composed) ?? 0)
+}
+
+/// Letters with their marks in any order, Hangul in both forms, characters with compatibility
+/// mappings, and any other code point.
+priv fn draw_marked(mut t: std.Tape) -> Vec<u16> {
+    let out: Vec<u16> = []
+    for _ in 0..t.pick(12) {
+        let cp: u32 = match t.pick(8) {
+            0 | 1 => 'a' + t.pick(26).to_u32(),
+            2 | 3 => 0x300 + t.pick(0x70).to_u32(),
+            4 => 0xAC00 + t.pick(11172).to_u32(),
+            5 => 0x1100 + t.pick(0x100).to_u32(),
+            6 => match t.pick(4) {
+                0 => 0xF900 + t.pick(0x700).to_u32(),
+                1 => 0x1D15E + t.pick(8).to_u32(),
+                2 => 0x3041 + t.pick(0x60).to_u32(),
+                _ => 0xC0 + t.pick(0x200).to_u32(),
+            },
+            _ => t.pick(0x30000).to_u32(),
+        }
+        if cp < 0x10000 {
+            out.push(cp.to_u16())
+        } else {
+            out.push((0xD7C0 + (cp >> 10)).to_u16())
+            out.push((0xDC00 + (cp & 0x3FF)).to_u16())
+        }
+    }
+    out
+}
+
+/// UAX #15: each form is idempotent, and composing a decomposition gives the composed form. With
+/// `mixed`, the law wrongly joins a canonical and a compatibility form.
+priv fn normal_laws(mut t: std.Tape, mixed: bool) -> bool {
+    let vm = js.text_world_tests.realm()
+    let s = js.text_world_tests.string(mut vm, draw_marked(mut t), t.bool())
+    for f in [NFC, NFD, NFKC, NFKD] {
+        let once = normal(mut vm, s, f)
+        let twice = normal(mut vm, once, f)
+        if !vm.heap.str_eq(once.payload(), twice.payload()) { return false }
+        let through = Form { compat: f.compat && !mixed, composed: !f.composed }
+        let other = normal(mut vm, s, through)
+        let back = normal(mut vm, other, Form { compat: f.compat, composed: f.composed })
+        if !vm.heap.str_eq(once.payload(), back.payload()) { return false }
+        if mixed && f.compat {
+            let canonical = normal(mut vm, other, Form { compat: false, composed: f.composed })
+            if !vm.heap.str_eq(once.payload(), canonical.payload()) { return false }
+        }
+    }
+    true
+}
+
+test "normalization is idempotent and closed under its forms" {
+    verify.property(seed: 7301, trials: 600) { mut t => normal_laws(mut t, false) }
+    let broken = verify.check(.{ name: "forms", seed: 7301, trials: 600 }) { mut t => normal_laws(mut t, true) }
+    verify.breaks("canonical form for a compatibility form", broken, .{}).assert_caught()
+}
+
+/// NFC of a concatenation equals NFC of the concatenated decompositions, since a decomposition
+/// loses nothing at the seam. With `apart`, the two composed halves wrongly stand for the whole.
+priv fn joins(mut t: std.Tape, apart: bool) -> bool {
+    let vm = js.text_world_tests.realm()
+    let a = js.text_world_tests.string(mut vm, draw_marked(mut t), false)
+    let b = js.text_world_tests.string(mut vm, draw_marked(mut t), false)
+    let whole = js.Value.string(vm.heap.concat(a.payload(), b.payload()) ?? 0)
+    let left = normal(mut vm, a, NFD)
+    let right = normal(mut vm, b, NFD)
+    let parts = js.Value.string(vm.heap.concat(left.payload(), right.payload()) ?? 0)
+    let x = normal(mut vm, whole, NFC)
+    let y = normal(mut vm, parts, NFC)
+    if apart {
+        let first = normal(mut vm, a, NFC)
+        let second = normal(mut vm, b, NFC)
+        y = js.Value.string(vm.heap.concat(first.payload(), second.payload()) ?? 0)
+    }
+    vm.heap.str_eq(x.payload(), y.payload())
+}
+
+test "a seam between decompositions composes as the whole text does" {
+    verify.property(seed: 7302, trials: 600) { mut t => joins(mut t, false) }
+    let broken = verify.check(.{ name: "seam", seed: 7302, trials: 600 }) { mut t => joins(mut t, true) }
+    verify.breaks("halves composed apart", broken, .{}).assert_caught()
+}
+
+/// The code points whose results the hashes below cover: the blocks with mappings, both ends of
+/// the Hangul syllables, and the compatibility ideographs.
+priv const SPANS: [(u32, u32); 7] = [
+    (0, 0x3400), (0xA640, 0xAC10), (0xD790, 0xD7C0), (0xF900, 0x11800), (0x1D100, 0x1D800), (0x1E900, 0x1F200),
+    (0x2F800, 0x2FA20),
+]
+
+@overflow(wrap)
+priv fn mix(mut h: u64, x: u64) { h = (h ^ x) * 0x100_0000_01B3 }
+
+/// The hash of the length and units of each code point's upper case, lower case, NFC, NFD, NFKC or
+/// NFKD, for `op` from 0 to 5.
+priv fn hash_of(op: u32, skipped: u32) -> u64 {
+    let vm = js.text_world_tests.realm()
+    let start = vm.heap.top
+    let h: u64 = 7
+    for (low, high) in SPANS {
+        for cp in low..high {
+            if cp == skipped { continue }
+            vm.heap.top = start
+            let units: Vec<u16> = []
+            if cp < 0x10000 {
+                units.push(cp.to_u16())
+            } else {
+                units.push((0xD7C0 + (cp >> 10)).to_u16())
+                units.push((0xDC00 + (cp & 0x3FF)).to_u16())
+            }
+            let s = js.text_world_tests.string(mut vm, units, false).payload()
+            let r = if op < 2 {
+                js.mappings.change_case(mut vm, s, op == 0) ?? 0
+            } else {
+                js.mappings.normalize(mut vm, s, op >= 4, op % 2 == 0) ?? 0
+            }
+            mix(mut h, vm.heap.str_len(r).to_u64())
+            for i in 0..vm.heap.str_len(r) { mix(mut h, vm.heap.unit(r, i).to_u64()) }
+        }
+    }
+    h
+}
+
+// Recorded from `mappings.changeCase` and `mappings.normalize` of src/mappings.zig at 6818f0cd by
+// the same loop.
+priv const RECORDED: [u64; 6] = [
+    0xCD940BC34BD4F374, 0x6C780A86DE6D6505, 0x9C0603639B8A42B0, 0x6FA551B02258AB5D, 0x28625A1AF7A93602,
+    0x78A9BF91475BAD49,
+]
+
+test "each code point maps as the Zig engine maps it" {
+    for op in 0u32..6 { assert hash_of(op, 0x110000) == RECORDED[op.to_u64()] }
+    assert hash_of(3, 0xC5) != RECORDED[3]
+}
+
+priv fn mapped(text: [u8], upper: bool) -> str {
+    let vm = js.text_world_tests.realm()
+    let s = vm.heap.utf8(text) ?? 0
+    js.text_world_tests.utf8(vm, js.Value.string(js.mappings.change_case(mut vm, s, upper) ?? 0))
+}
+
+test "case mapping follows SpecialCasing" {
+    assert mapped("straße ﬃ ŉ", true) == "STRASSE FFI ʼN"
+    assert mapped("İ", false) == "i̇"
+    // A sigma ends a word only after a letter and before none, past any case-ignorable character.
+    assert mapped("ΑΣ Σ ΑΣΑ Α.Σ ΑΣ'", false) == "ας σ ασα α.ς ας'"
+}

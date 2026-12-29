@@ -1,0 +1,466 @@
+// The typed array constructors and the methods of %TypedArray%.prototype.
+namespace js.typed
+
+priv fn element_native(mut vm: js.Vm, id: u32, this: js.Value, args: js.Args) -> js.Value fails { js.Error } {
+    match id {
+        // %TypedArray% itself, which only its subclasses construct.
+        js.id.TYPED_ARRAY => fail vm.throw_type("cannot be called"),
+        js.id.TYPED_ARRAY_PROTOTYPE_GET_BUFFER => vm.obj(this_typed(mut vm, this)?).value,
+        js.id.TYPED_ARRAY_PROTOTYPE_GET_BYTE_LENGTH => {
+            let ta = this_typed(mut vm, this)?
+            num(if span(vm, ta) is .Some(s) { s.bytes } else { 0 })
+        },
+        js.id.TYPED_ARRAY_PROTOTYPE_GET_BYTE_OFFSET => {
+            let ta = this_typed(mut vm, this)?
+            num(if span(vm, ta).is_some() { vm.obj(ta).a } else { 0 })
+        },
+        js.id.TYPED_ARRAY_PROTOTYPE_GET_LENGTH => {
+            let ta = this_typed(mut vm, this)?
+            num(length(vm, ta))
+        },
+        js.id.TYPED_ARRAY_PROTOTYPE_GET_SYM_TO_STRING_TAG => to_string_tag(mut vm, this)?,
+        js.id.TYPED_ARRAY_PROTOTYPE_AT => element_at(mut vm, this, args)?,
+        js.id.TYPED_ARRAY_PROTOTYPE_COPY_WITHIN => copy_within(mut vm, this, args)?,
+        js.id.TYPED_ARRAY_PROTOTYPE_ENTRIES => iterator(mut vm, this, 2)?,
+        js.id.TYPED_ARRAY_PROTOTYPE_FILL => fill(mut vm, this, args)?,
+        js.id.TYPED_ARRAY_PROTOTYPE_INCLUDES => search(mut vm, this, args, .Includes)?,
+        js.id.TYPED_ARRAY_PROTOTYPE_INDEX_OF => search(mut vm, this, args, .First)?,
+        js.id.TYPED_ARRAY_PROTOTYPE_JOIN => join(mut vm, this, args)?,
+        js.id.TYPED_ARRAY_PROTOTYPE_KEYS => iterator(mut vm, this, 0)?,
+        js.id.TYPED_ARRAY_PROTOTYPE_LAST_INDEX_OF => search(mut vm, this, args, .Last)?,
+        js.id.TYPED_ARRAY_PROTOTYPE_REVERSE => reverse(mut vm, this)?,
+        js.id.TYPED_ARRAY_PROTOTYPE_SET => set(mut vm, this, args)?,
+        js.id.TYPED_ARRAY_PROTOTYPE_SLICE => slice(mut vm, this, args)?,
+        js.id.TYPED_ARRAY_PROTOTYPE_SORT => sort(mut vm, this, args)?,
+        js.id.TYPED_ARRAY_PROTOTYPE_SUBARRAY => subarray(mut vm, this, args)?,
+        js.id.TYPED_ARRAY_PROTOTYPE_TO_REVERSED => {
+            let out = copy_self(mut vm, this)?
+            reverse(mut vm, out)?
+        },
+        js.id.TYPED_ARRAY_PROTOTYPE_TO_SORTED => to_sorted(mut vm, this, args)?,
+        js.id.TYPED_ARRAY_PROTOTYPE_VALUES => iterator(mut vm, this, 1)?,
+        _ => {
+            assert id == js.id.TYPED_ARRAY_PROTOTYPE_WITH
+            with(mut vm, this, args)?
+        },
+    }
+}
+
+priv fn iterator(mut vm: js.Vm, this: js.Value, mode: u32) -> js.Value fails { js.Error } {
+    let _ = validate(mut vm, this)?
+    js.iter.new_iter(mut vm, this, mode)?
+}
+
+/// Each kind's constructor: a length, a buffer with an offset and a length, another typed array, or
+/// an iterable or array-like object, whose reading may run JavaScript and so takes the slow path,
+/// which returns an array of primitives.
+priv fn construct(mut vm: js.Vm, kind: js.typed.Kind, args: js.Args) -> js.Value fails { js.Error } {
+    if !vm.constructing { fail vm.throw_type("must be called with new") }
+    let src = vm.arg(args, 0)
+    if !src.is_object() { return construct_length(mut vm, kind, src)? }
+    match vm.obj(src).class {
+        .ArrayBuffer => {
+            if args_need_js(mut vm, args, 1)? { return slow_constructor(mut vm, kind)? }
+            let offset = to_index(mut vm, vm.arg(args, 1))?
+            if offset % kind.size().to_u64() != 0 { fail vm.throw_range("invalid offset") }
+            let len = Option<u64>.None
+            if vm.arg(args, 2) != js.UNDEFINED { len = .Some(to_index(mut vm, vm.arg(args, 2))?) }
+            return view_on(mut vm, kind, src, offset, len)?
+        },
+        .Typed => return copy_of(mut vm, kind, src)?,
+        _ => {},
+    }
+    if !js.iter.iterable(mut vm, src) { return slow_constructor(mut vm, kind)? }
+    if vm.obj(src).class == .Array {
+        let k = vm.key("next")?
+        let native_next = match vm.lookup(js.Value.object(vm.realm.iterator), k)? {
+            .Value(f) => vm.is_class(f, .Native) && vm.obj(f).a == js.id.ARRAY_ITERATOR_PROTOTYPE_NEXT,
+            _ => false,
+        }
+        if !native_next { return slow_constructor(mut vm, kind)? }
+    }
+    let list = src
+    if !vm.dense_array(src) {
+        list = vm.new_array(0)?
+        js.iter.append_all(mut vm, list, src)?
+    }
+    if elements_need_js(mut vm, list)? { return slow_constructor(mut vm, kind)? }
+    from_list(mut vm, kind, list)?
+}
+
+/// The slow path of kind `kind`'s constructor in `builtins.js`.
+priv fn slow_constructor(mut vm: js.Vm, kind: js.typed.Kind) -> js.Value fails { js.Error } {
+    vm.slow_path("typed${NAMES[kind.tag()]}")?
+}
+
+priv fn elements_need_js(mut vm: js.Vm, list: js.Value) -> bool fails { js.Error } {
+    for i in 0..vm.buffered(list) {
+        if vm.needs_js(vm.element(list, i))? { return true }
+    }
+    false
+}
+
+priv fn construct_length(mut vm: js.Vm, kind: js.typed.Kind, v: js.Value) -> js.Value fails { js.Error } {
+    let len = to_index(mut vm, v)?
+    match try new_typed(mut vm, kind, len) {
+        .Ok(ta) => ta,
+        .Err(e) => {
+            // A numeric length needs only the buffer and view objects after the store. Iterable
+            // constructors can need arbitrary scratch on retry, so compact fully.
+            let bytes = len * kind.size().to_u64()
+            let retry = e == js.Error.NeedGc && !vm.gc_retry && vm.heap.inject == 0
+            if retry && bytes >= js.COLLECTION_WINDOW.to_u64() && bytes <= MAX_BYTES
+                && vm.heap.limit.saturating_sub(vm.heap.top) >= 2 * js.OBJECT_SIZE {
+                vm.buffer_request = store_size(bytes)
+            }
+            fail e
+        },
+    }
+}
+
+/// A typed array of `kind` holding the values of array `list`, each converted.
+priv fn from_list(mut vm: js.Vm, kind: js.typed.Kind, list: js.Value) -> js.Value fails { js.Error } {
+    let n = vm.obj(list).b
+    let out = new_typed(mut vm, kind, n.to_u64())?
+    let at = vm.obj(vm.obj(out).value).a + 16
+    for i in 0..n {
+        let e = coerce(mut vm, kind, vm.element(list, i))?
+        store(mut vm, kind, at, i, e)
+    }
+    out
+}
+
+/// A typed array of `kind` with the elements of typed array `src`, as
+/// InitializeTypedArrayFromTypedArray copies them.
+priv fn copy_of(mut vm: js.Vm, kind: js.typed.Kind, src: js.Value) -> js.Value fails { js.Error } {
+    let .Some(s) = span(vm, src) else { fail out_of_bounds(mut vm) }
+    let from = kind_of(vm, src)
+    if from.is_big() != kind.is_big() {
+        fail vm.throw_type("Cannot mix BigInt and other types, use explicit conversions")
+    }
+    let out = new_typed(mut vm, kind, s.len.to_u64())?
+    copy_elements(mut vm, first_byte(vm, out), kind, s.at, from, s.len)
+    out
+}
+
+/// The heap offset of the first element of typed array `ta`, which owns a fresh buffer.
+@inline
+priv fn first_byte(vm: js.Vm, ta: js.Value) -> u32 { vm.obj(vm.obj(ta).value).a + 16 }
+
+/// Copies `n` elements from `src` to `dst` between two kinds of one content type: bytes for equal
+/// or 64-bit kinds, numbers otherwise. The regions may overlap only when the kinds are equal.
+priv fn copy_elements(mut vm: js.Vm, dst: u32, to: js.typed.Kind, src: u32, from: js.typed.Kind, n: u32) {
+    assert to.is_big() == from.is_big()
+    if to == from || to.is_big() {
+        vm.heap.move_bytes(dst, src, n * to.size())
+        return
+    }
+    let step = from.size()
+    let out_step = to.size()
+    for i in 0..n {
+        let x = number_of(from, read_bits(vm.heap, step, src + i * step))
+        // A NaN takes the canonical bits, as it does in a value.
+        let bits = number_bits(to, if x.is_nan() { js.Value.number(x).as_number() } else { x })
+        write_bits(mut vm.heap, out_step, dst + i * out_step, bits)
+    }
+}
+
+priv fn to_string_tag(mut vm: js.Vm, this: js.Value) -> js.Value fails { js.Error } {
+    if !is_typed(vm, this) { return js.UNDEFINED }
+    vm.text(NAMES[kind_of(vm, this).tag()])?
+}
+
+priv fn element_at(mut vm: js.Vm, this: js.Value, args: js.Args) -> js.Value fails { js.Error } {
+    let s = validate(mut vm, this)?
+    if args_need_js(mut vm, args, 0)? { return vm.slow_path("typedAt")? }
+    let x = to_integer(mut vm, vm.arg(args, 0))?
+    let len = s.len.to_i64()
+    let i = if x < 0 { len + x } else { x }
+    if i < 0 || i >= len { return js.UNDEFINED }
+    load(mut vm, kind_of(vm, this), s.at, i.to_u32())?
+}
+
+/// The span of a view that a method writes: in bounds, and not over an immutable buffer.
+priv fn writable(mut vm: js.Vm, this: js.Value) -> js.typed.Span fails { js.Error } {
+    let ta = this_typed(mut vm, this)?
+    if is_immutable(vm, ta) { fail immutable(mut vm) }
+    span(vm, ta) ?? fail out_of_bounds(mut vm)
+}
+
+priv fn copy_within(mut vm: js.Vm, this: js.Value, args: js.Args) -> js.Value fails { js.Error } {
+    let s = writable(mut vm, this)?
+    if args_need_js(mut vm, args, 0)? { return vm.slow_path("typedCopyWithin")? }
+    let to = relative(mut vm, vm.arg(args, 0), s.len, 0)?
+    let from = relative(mut vm, vm.arg(args, 1), s.len, 0)?
+    let end = relative(mut vm, vm.arg(args, 2), s.len, s.len)?
+    let count = std.num.min(end.saturating_sub(from), s.len - to)
+    let size = kind_of(vm, this).size()
+    vm.heap.move_bytes(s.at + to * size, s.at + from * size, count * size)
+    this
+}
+
+priv fn fill(mut vm: js.Vm, this: js.Value, args: js.Args) -> js.Value fails { js.Error } {
+    let s = writable(mut vm, this)?
+    if args_need_js(mut vm, args, 0)? { return vm.slow_path("typedFill")? }
+    let kind = kind_of(vm, this)
+    let v = coerce(mut vm, kind, vm.arg(args, 0))?
+    let start = relative(mut vm, vm.arg(args, 1), s.len, 0)?
+    let end = relative(mut vm, vm.arg(args, 2), s.len, s.len)?
+    if start >= end { return this }
+    let size = kind.size()
+    let bits = bits_of(vm, kind, v)
+    let from = s.at + start * size
+    let to = s.at + end * size
+    if size == 1 {
+        vm.heap.mark(from, to - from)
+        std.slice.fill(mut vm.heap.bytes.items.slice_mut(from.to_u64(), to.to_u64()), bits.to_u8())
+        return this
+    }
+    while from < to {
+        write_bits(mut vm.heap, size, from, bits)
+        from += size
+    }
+    this
+}
+
+@derive(Copy, Eq)
+enum Search {
+    First
+    Last
+    Includes
+}
+
+/// Finds a value: strictly equal, or by SameValueZero for `includes`, which finds NaN. A BigInt
+/// compares by its low 64 bits once it fits the kind's range, with no allocation.
+priv fn search(mut vm: js.Vm, this: js.Value, args: js.Args, mode: Search) -> js.Value fails { js.Error } {
+    let s = validate(mut vm, this)?
+    let len = s.len.to_i64()
+    let not_found = if mode == .Includes { js.FALSE } else { js.Value.number(-1.0) }
+    if len == 0 { return not_found }
+    if args_need_js(mut vm, args, 1)? {
+        return vm.slow_path(
+            match mode {
+                .First => "typedIndexOf",
+                .Last => "typedLastIndexOf",
+                .Includes => "typedIncludes",
+            },
+        )?
+    }
+    let k = if mode == .Last { len - 1 } else { 0 }
+    if args.n > 1 {
+        let x = to_integer(mut vm, vm.arg(args, 1))?
+        if x < 0 {
+            k = if mode == .Last { len + x } else { std.num.max(0, len + x) }
+        } else {
+            k = if mode == .Last { std.num.min(x, len - 1) } else { x }
+        }
+    }
+    let kind = kind_of(vm, this)
+    let target = vm.arg(args, 0)
+    if kind.is_big() {
+        if !target.is_bigint() || !fits(vm, kind, target) { return not_found }
+    } else {
+        if !target.is_number() { return not_found }
+    }
+    let bits: u64 = if kind.is_big() { low64(vm, target) } else { 0 }
+    let number: f64 = if kind.is_big() { 0.0 } else { target.as_number() }
+    let size = kind.size()
+    let step: i64 = if mode == .Last { -1 } else { 1 }
+    while k >= 0 && k < len {
+        let e = read_bits(vm.heap, size, s.at + k.to_u32() * size)
+        let found = e == bits
+        if !kind.is_big() {
+            let x = number_of(kind, e)
+            found = x == number || (mode == .Includes && x.is_nan() && number.is_nan())
+        }
+        if found { return if mode == .Includes { js.TRUE } else { js.Value.number(k.to_f64()) } }
+        k += step
+    }
+    not_found
+}
+
+priv fn join(mut vm: js.Vm, this: js.Value, args: js.Args) -> js.Value fails { js.Error } {
+    let _ = validate(mut vm, this)?
+    if args_need_js(mut vm, args, 0)? { return vm.slow_path("typedJoin")? }
+    let sep = vm.arg(args, 0)
+    let sep_at = if sep == js.UNDEFINED { vm.key(",")? } else { vm.to_str(sep)? }
+    let text = join_text(mut vm, this, sep_at)?
+    js.Value.string(text)
+}
+
+/// The elements of `ta` as strings joined by `sep`, which `join` and `toString` return.
+pub fn join_text(mut vm: js.Vm, ta: js.Value, sep: u32) -> u32 fails { js.Error } {
+    let s = validate(mut vm, ta)?
+    let kind = kind_of(vm, ta)
+    let list = list_of(mut vm, kind, s)?
+    vm.join_array(list, sep)?
+}
+
+/// An array of the elements of span `s`.
+priv fn list_of(mut vm: js.Vm, kind: js.typed.Kind, s: js.typed.Span) -> js.Value fails { js.Error } {
+    let list = vm.new_array(s.len)?
+    let cell = vm.obj(list).a
+    for i in 0..s.len {
+        let v = load(mut vm, kind, s.at, i)?
+        vm.heap.put_value(cell, i, v)
+    }
+    list
+}
+
+priv fn reverse(mut vm: js.Vm, this: js.Value) -> js.Value fails { js.Error } {
+    let s = writable(mut vm, this)?
+    reverse_range(mut vm.heap, Items { kind: kind_of(vm, this), at: s.at }, 0, s.len)
+    this
+}
+
+/// `set(source, offset)`: copies a typed array, or an array whose elements convert natively. Any
+/// other source reads through JavaScript in `builtins.js`, which passes an array here.
+priv fn set(mut vm: js.Vm, this: js.Value, args: js.Args) -> js.Value fails { js.Error } {
+    let ta = this_typed(mut vm, this)?
+    if is_immutable(vm, ta) { fail immutable(mut vm) }
+    if args_need_js(mut vm, args, 1)? { return vm.slow_path("typedSet")? }
+    let offset: i64 = if args.n > 1 { to_integer(mut vm, vm.arg(args, 1))? } else { 0 }
+    if offset < 0 { fail vm.throw_range("invalid array length") }
+    let .Some(s) = span(vm, ta) else { fail out_of_bounds(mut vm) }
+    let src = vm.arg(args, 0)
+    if is_typed(vm, src) {
+        let .Some(from) = span(vm, src) else { fail out_of_bounds(mut vm) }
+        if offset > s.len.to_i64() - from.len.to_i64() { fail vm.throw_range("invalid array length") }
+        let kind = kind_of(vm, ta)
+        let src_kind = kind_of(vm, src)
+        if src_kind == kind {
+            vm.heap.move_bytes(s.at + offset.to_u32() * kind.size(), from.at, from.bytes)
+            return js.UNDEFINED
+        }
+        // Different kinds read every value first, since the two may share a buffer.
+        let list = list_of(mut vm, src_kind, from)?
+        return store_list(mut vm, ta, list, offset.to_u32())?
+    }
+    if !vm.dense_array(src) || elements_need_js(mut vm, src)? { return vm.slow_path("typedSet")? }
+    if offset > s.len.to_i64() - vm.obj(src).b.to_i64() { fail vm.throw_range("invalid array length") }
+    store_list(mut vm, ta, src, offset.to_u32())?
+}
+
+/// Converts and stores each value of `list` from `offset` onward. If a conversion fails, earlier
+/// writes remain visible.
+priv fn store_list(mut vm: js.Vm, ta: js.Value, list: js.Value, offset: u32) -> js.Value fails { js.Error } {
+    let kind = kind_of(vm, ta)
+    for i in 0..vm.obj(list).b {
+        let e = coerce(mut vm, kind, vm.element(list, i))?
+        let .Some(s) = span(vm, ta) else { return js.UNDEFINED }
+        assert offset + i < s.len
+        store(mut vm, kind, s.at, offset + i, e)
+    }
+    js.UNDEFINED
+}
+
+/// The kind TypedArraySpeciesCreate makes for `ta` when a native constructor decides it, or none
+/// when `builtins.js` must call the constructor.
+priv fn species_kind(mut vm: js.Vm, ta: js.Value) -> Option<js.typed.Kind> fails { js.Error } {
+    let own = js.id.INT8_ARRAY + kind_of(vm, ta).tag().to_u32()
+    let .Some(id) = native_species(mut vm, ta, own)? else { return .None }
+    if id < js.id.INT8_ARRAY || id > js.id.BIG_UINT64_ARRAY { return .None }
+    .Some(kind_from(id - js.id.INT8_ARRAY))
+}
+
+priv fn slice(mut vm: js.Vm, this: js.Value, args: js.Args) -> js.Value fails { js.Error } {
+    let s = validate(mut vm, this)?
+    if args_need_js(mut vm, args, 0)? { return vm.slow_path("typedSlice")? }
+    let .Some(to_kind) = species_kind(mut vm, this)? else { return vm.slow_path("typedSlice")? }
+    let start = relative(mut vm, vm.arg(args, 0), s.len, 0)?
+    let end = relative(mut vm, vm.arg(args, 1), s.len, s.len)?
+    let n = end.saturating_sub(start)
+    let out = new_typed(mut vm, to_kind, n.to_u64())?
+    if n == 0 { return out }
+    let kind = kind_of(vm, this)
+    let dst = first_byte(vm, out)
+    if kind == to_kind {
+        copy_elements(mut vm, dst, kind, s.at + start * kind.size(), kind, n)
+        return out
+    }
+    for i in 0..n {
+        let v = load(mut vm, kind, s.at, start + i)?
+        let e = coerce(mut vm, to_kind, v)?
+        store(mut vm, to_kind, dst, i, e)
+    }
+    out
+}
+
+priv fn subarray(mut vm: js.Vm, this: js.Value, args: js.Args) -> js.Value fails { js.Error } {
+    let ta = this_typed(mut vm, this)?
+    if args_need_js(mut vm, args, 0)? { return vm.slow_path("typedSubarray")? }
+    let .Some(to_kind) = species_kind(mut vm, ta)? else { return vm.slow_path("typedSubarray")? }
+    let len = length(vm, ta)
+    let begin = relative(mut vm, vm.arg(args, 0), len, 0)?
+    let o = vm.obj(ta)
+    let offset = o.a.to_u64() + begin.to_u64() * kind_of(vm, ta).size().to_u64()
+    if o.d & VIEW_TRACKING != 0 && vm.arg(args, 1) == js.UNDEFINED {
+        return view_on(mut vm, to_kind, o.value, offset, .None)?
+    }
+    let end = relative(mut vm, vm.arg(args, 1), len, len)?
+    view_on(mut vm, to_kind, o.value, offset, .Some(end.saturating_sub(begin).to_u64()))?
+}
+
+priv fn check_comparator(mut vm: js.Vm, f: js.Value) fails { js.Error } {
+    if f != js.UNDEFINED && !vm.is_callable(f) { fail vm.throw_type("not a function") }
+}
+
+/// `sort` without a comparator: ascending numeric order in place, -0 before +0 and NaN last.
+priv fn sort(mut vm: js.Vm, this: js.Value, args: js.Args) -> js.Value fails { js.Error } {
+    let cmp = vm.arg(args, 0)
+    check_comparator(mut vm, cmp)?
+    let s = writable(mut vm, this)?
+    if cmp != js.UNDEFINED { return vm.slow_path("typedSort")? }
+    sort_elements(mut vm.heap, Items { kind: kind_of(vm, this), at: s.at }, s.len)
+    this
+}
+
+priv fn to_sorted(mut vm: js.Vm, this: js.Value, args: js.Args) -> js.Value fails { js.Error } {
+    let cmp = vm.arg(args, 0)
+    check_comparator(mut vm, cmp)?
+    if cmp != js.UNDEFINED { return vm.slow_path("typedToSorted")? }
+    let out = copy_self(mut vm, this)?
+    sort_elements(mut vm.heap, Items { kind: kind_of(vm, out), at: first_byte(vm, out) }, length(vm, out))
+    out
+}
+
+/// A fresh typed array of this one's kind with its elements, for the copying methods.
+priv fn copy_self(mut vm: js.Vm, this: js.Value) -> js.Value fails { js.Error } {
+    let s = validate(mut vm, this)?
+    let out = new_typed(mut vm, kind_of(vm, this), s.len.to_u64())?
+    vm.heap.move_bytes(first_byte(vm, out), s.at, s.bytes)
+    out
+}
+
+priv fn with(mut vm: js.Vm, this: js.Value, args: js.Args) -> js.Value fails { js.Error } {
+    let ta = this_typed(mut vm, this)?
+    if args_need_js(mut vm, args, 0)? { return vm.slow_path("typedWith")? }
+    let len = length(vm, ta).to_i64()
+    let x = to_integer(mut vm, vm.arg(args, 0))?
+    let i = if x < 0 { len + x } else { x }
+    let kind = kind_of(vm, ta)
+    let v = coerce(mut vm, kind, vm.arg(args, 1))?
+    if span(vm, ta).is_none() { fail out_of_bounds(mut vm) }
+    if i < 0 || i >= len { fail vm.throw_range("invalid typed array index") }
+    let out = copy_self(mut vm, ta)?
+    store(mut vm, kind, first_byte(vm, out), i.to_u32(), v)
+    out
+}
+
+/// `__intrinsics.typedLength(o)`: ValidateTypedArray for `builtins.js`, the length or a throw.
+priv fn typed_length(mut vm: js.Vm, v: js.Value, writes: js.Value) -> js.Value fails { js.Error } {
+    let s = if writes == js.TRUE { writable(mut vm, v)? } else { validate(mut vm, v)? }
+    num(s.len)
+}
+
+/// Subarray needs the original offset even when the public getter returns zero.
+priv fn subarray_args(mut vm: js.Vm, args: js.Args) -> js.Value fails { js.Error } {
+    let ta = this_typed(mut vm, vm.arg(args, 0))?
+    let o = vm.obj(ta)
+    let tracking = o.d & VIEW_TRACKING != 0 && vm.arg(args, 2) == js.UNDEFINED
+    let list = vm.new_array(if tracking { 2 } else { 3 })?
+    vm.put_element(list, 0, o.value)
+    vm.put_element(list, 1, num(o.a))
+    if !tracking { vm.put_element(list, 2, vm.arg(args, 1)) }
+    list
+}

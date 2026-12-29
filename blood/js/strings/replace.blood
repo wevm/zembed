@@ -1,0 +1,375 @@
+// Ports the replacements of src/strings.zig at 6818f0cd: `__intrinsics.matches` and
+// `__intrinsics.replace`, which `String.prototype.replace` and `replaceAll` call.
+namespace js.strings
+
+/// `__intrinsics.matches(string, pattern, all)`: the matches `replace` and `replaceAll` act on, as
+/// match arrays. A string pattern matches literally.
+priv fn matches(mut vm: js.Vm, string: js.Value, pattern: js.Value, all_v: js.Value) -> js.Value fails { js.Error } {
+    let s = vm.to_str(string)?
+    let all = vm.to_bool(all_v)
+    if is_reg_exp(vm, pattern) {
+        let global = flags_of(vm, pattern).has(js.regexp.GLOBAL)
+        if all && !global { fail vm.throw_type("replaceAll must be called with a global RegExp") }
+        if global { return all_matches(mut vm, pattern, s, 0, true)? }
+        let out = vm.new_array(0)?
+        let m = exec_raw(mut vm, pattern, s)?
+        if m != js.NULL { vm.array_push(out, m)? }
+        return out
+    }
+    let needle = vm.to_str(pattern)?
+    let out = vm.new_array(0)?
+    let m = vm.heap.str_len(needle)
+    let n = vm.heap.str_len(s)
+    let from: u32 = 0
+    while find(vm, s, needle, from) is .Some(i) {
+        let a = vm.new_array(1)?
+        vm.put_element(a, 0, js.Value.string(needle))
+        set_named(mut vm, a, "index", num(i))?
+        set_named(mut vm, a, "input", js.Value.string(s))?
+        set_named(mut vm, a, "groups", js.UNDEFINED)?
+        vm.array_push(out, a)?
+        if !all { break }
+        from = i + std.num.max(m, 1)
+        if from > n { break }
+    }
+    out
+}
+
+/// `__intrinsics.replace(string, pattern, replacement, all)` with a replacement string, which
+/// expands `$$`, `$&`, `` $` ``, `$'`, `$n`, `$nn`, and `$<name>`.
+priv fn replace_native(mut vm: js.Vm, args: js.Args) -> js.Value fails { js.Error } {
+    let pattern = vm.arg(args, 1)
+    if is_reg_exp(vm, pattern) && flags_of(vm, pattern).has(js.regexp.GLOBAL) {
+        let s = vm.to_str(vm.arg(args, 0))?
+        let rep = vm.to_str(vm.arg(args, 2))?
+        let dollar = vm.key("$$")?
+        let first = find(vm, rep, dollar, 0)
+        if first is .Some(at) {
+            let refs: Vec<Reference> = []
+            if push_references(vm, rep, groups_of(vm, pattern), at, mut refs) {
+                return replace_spans(mut vm, pattern, s, rep, refs)?
+            }
+        } else {
+            return replace_spans(mut vm, pattern, s, rep, [])?
+        }
+    }
+    let list = matches(mut vm, vm.arg(args, 0), pattern, vm.arg(args, 3))?
+    let s = vm.to_str(vm.arg(args, 0))?
+    let rep = vm.to_str(vm.arg(args, 2))?
+    let count = vm.obj(list).b
+    // Each match's start, length, and expansion first, then one result string: building it by
+    // concatenation copied every prefix, which a native cannot collect. No collection runs inside
+    // a native, so the offsets stay valid until the copy.
+    let plan = vm.heap.raw_cell(js.RAW_BYTES, std.num.max(count, 1) * 12)?
+    let dollar = vm.key("$$")?
+    let literal = find(vm, rep, dollar, 0).is_none()
+    let total = vm.heap.str_len(s).to_u64()
+    let is_wide = vm.heap.is_wide(s)
+    for i in 0..count {
+        let m = vm.element(list, i)
+        let index = vm.get_named(m, "index")?
+        let idx = index.as_number().to_u32()
+        let len = vm.heap.str_len(vm.element(m, 0).payload())
+        let piece = if literal { rep } else { expand(mut vm, rep, s, m, idx, len)? }
+        vm.heap.put_word(plan, i * 3, idx)
+        vm.heap.put_word(plan, i * 3 + 1, len)
+        vm.heap.put_word(plan, i * 3 + 2, piece)
+        total = total - len.to_u64() + vm.heap.str_len(piece).to_u64()
+        is_wide = is_wide || vm.heap.is_wide(piece)
+    }
+    if total > MAX_UNITS { fail vm.throw_range("invalid string length") }
+    let out = vm.heap.new_string(total.to_u32(), is_wide)?
+    let to: u32 = 0
+    let last: u32 = 0
+    for i in 0..count {
+        let idx = vm.heap.word_at(plan, i * 3)
+        let len = vm.heap.word_at(plan, i * 3 + 1)
+        let piece = vm.heap.word_at(plan, i * 3 + 2)
+        assert idx >= last
+        vm.heap.copy_units(out, to, s, last, idx - last)
+        to += idx - last
+        let piece_len = vm.heap.str_len(piece)
+        vm.heap.copy_units(out, to, piece, 0, piece_len)
+        to += piece_len
+        last = idx + len
+    }
+    let tail = vm.heap.str_len(s) - last
+    vm.heap.copy_units(out, to, s, last, tail)
+    assert (to + tail).to_u64() == total
+    js.Value.string(out)
+}
+
+/// The units `at..after` of a replacement string that name capture `group`.
+@derive(Copy)
+struct Reference { at: u32, after: u32, group: u32 }
+
+/// Reads the numbered capture at unit `pos` of `rep`. A second digit belongs to the reference only
+/// when that group exists. `$01` names the first group but `$0` stays literal.
+priv fn numbered(vm: js.Vm, rep: u32, groups: u32, pos: u32) -> Option<Reference> {
+    let n = vm.heap.str_len(rep)
+    assert groups >= 1
+    assert pos + 1 < n
+    let c = vm.heap.unit(rep, pos + 1)
+    if c < '0' || c > '9' { return .None }
+    let group = (c - '0').to_u32()
+    let after = pos + 2
+    if after < n {
+        let d = vm.heap.unit(rep, after)
+        if d >= '0' && d <= '9' {
+            let two = group * 10 + (d - '0').to_u32()
+            if two < groups {
+                group = two
+                after += 1
+            }
+        }
+    }
+    if group == 0 || group >= groups { return .None }
+    .Some(Reference { at: pos, after, group })
+}
+
+/// The most references a replacement plans.
+const MAX_REFERENCES: u64 = 32
+
+/// Appends the references of a template of literals, `$&` and numbered captures, whose first `$`
+/// is at `first`. Returns false for other substitutions and for a template with more than
+/// `MAX_REFERENCES`, which use `expand`.
+priv fn push_references(vm: js.Vm, rep: u32, groups: u32, first: u32, mut refs: Vec<Reference>) -> bool {
+    let n = vm.heap.str_len(rep)
+    let pos = first
+    while pos + 1 < n {
+        if vm.heap.unit(rep, pos) != '$' {
+            pos += 1
+            continue
+        }
+        if refs.len() == MAX_REFERENCES { return false }
+        let found: Option<Reference> = if vm.heap.unit(rep, pos + 1) == '&' {
+            .Some(Reference { at: pos, after: pos + 2, group: 0 })
+        } else {
+            numbered(vm, rep, groups, pos)
+        }
+        let .Some(ref_at) = found else { return false }
+        refs.push(ref_at)
+        pos = ref_at.after
+    }
+    true
+}
+
+/// A key for the match spans of a template that references these groups, or 0 for a call that
+/// keeps none. A leading sentinel distinguishes a reference to group 0 from no reference.
+priv fn span_key(refs: [Reference], n: u32, budget: u64) -> u64 {
+    if refs.len() >= 8 || n < 1024 || budget == std.u64.MAX { return 0 }
+    let key: u64 = 1
+    for one in refs { key = (key << 8) | one.group.to_u64() }
+    key
+}
+
+// Match spans lie in a raw cell of word pairs, a start and a length: the match and then one span
+// for each reference.
+
+/// Keeps only each match and its referenced spans, then writes the result once.
+priv fn replace_spans(mut vm: js.Vm, r: js.Value, s: u32, rep: u32, refs: [Reference]) -> js.Value fails { js.Error } {
+    let flags = flags_of(vm, r)
+    assert flags.has(js.regexp.GLOBAL)
+    let caps = capture_room(groups_of(vm, r))
+    let literal = vm.heap.str_len(rep)
+    for one in refs { literal -= one.after - one.at }
+    let stride = 1 + refs.len().to_u32()
+    let n = vm.heap.str_len(s)
+    let program = vm.obj(r).a
+    let budget = vm.fuel.saturating_add(vm.fuel_overdraft)
+    let key = span_key(refs, n, budget)
+    if key != 0 {
+        for i in 0u64..8 {
+            let m = vm.matches[i]
+            if m.epoch != vm.collections || m.program != program || m.groups != key { continue }
+            if m.steps > budget || !same_subject(vm, s, m.subject) { continue }
+            charge_match(mut vm, m.steps)
+            let total = m.units + literal.to_u64() * (m.used / stride).to_u64()
+            return finish_spans(mut vm, r, s, rep, refs, m.spans, m.used, total)?
+        }
+    }
+    let cell = vm.heap.raw_cell(js.RAW_BYTES, 64 * 8)?
+    let room: u32 = 64
+    let used: u32 = 0
+    let total = n.to_u64()
+    let start: u32 = 0
+    while start <= n {
+        if !run(mut vm, r, s, start, mut caps)? { break }
+        let lo = caps[0].to_u32()
+        let hi = caps[1].to_u32()
+        // No collection runs inside a native, so the spans stay valid until the copy.
+        if used + stride > room {
+            if room >= 0x1000_0000 { fail js.Error.NeedGc }
+            let grown = vm.heap.raw_cell(js.RAW_BYTES, room * 16)?
+            vm.heap.move_bytes(grown + 16, cell + 16, used * 8)
+            cell = grown
+            room *= 2
+        }
+        put_span(mut vm, cell, used, lo, hi - lo)
+        total -= (hi - lo).to_u64()
+        let at = used + 1
+        for one in refs {
+            let from = caps[(one.group * 2).to_u64()]
+            if from < 0 {
+                put_span(mut vm, cell, at, 0, 0)
+            } else {
+                let len = (caps[(one.group * 2 + 1).to_u64()] - from).to_u32()
+                put_span(mut vm, cell, at, from.to_u32(), len)
+                total += len.to_u64()
+            }
+            at += 1
+        }
+        used += stride
+        start = if hi == lo { advance(vm, s, hi, flags) } else { hi }
+    }
+    if key != 0 {
+        vm.matches[vm.next_match.to_u64()] = js.MatchSpans {
+            epoch: vm.collections,
+            program,
+            subject: s,
+            spans: cell,
+            used,
+            groups: key,
+            units: total,
+            steps: budget - vm.fuel - vm.fuel_overdraft,
+        }
+        vm.next_match = (vm.next_match + 1) % 8
+    }
+    finish_spans(mut vm, r, s, rep, refs, cell, used, total + literal.to_u64() * (used / stride).to_u64())?
+}
+
+@inline
+priv fn put_span(mut vm: js.Vm, cell: u32, i: u32, from: u32, len: u32) {
+    vm.heap.put_word(cell, i * 2, from)
+    vm.heap.put_word(cell, i * 2 + 1, len)
+}
+
+/// Whether two subjects hold the same units at the same width. The narrow and wide matchers can
+/// charge different fuel for the same characters.
+priv fn same_subject(vm: js.Vm, s: u32, other: u32) -> bool {
+    if s == other { return true }
+    vm.heap.is_wide(s) == vm.heap.is_wide(other) && vm.heap.unit_bytes(s).eq(vm.heap.unit_bytes(other))
+}
+
+priv fn finish_spans(
+    mut vm: js.Vm,
+    r: js.Value,
+    s: u32,
+    rep: u32,
+    refs: [Reference],
+    cell: u32,
+    used: u32,
+    total: u64,
+) -> js.Value fails { js.Error } {
+    reset_last_index(mut vm, r)?
+    if total > MAX_UNITS { fail vm.throw_range("invalid string length") }
+    let out = vm.heap.new_string(total.to_u32(), vm.heap.is_wide(s) || vm.heap.is_wide(rep))?
+    write_spans(mut vm, s, rep, refs, cell, used, out)
+    js.Value.string(out)
+}
+
+/// Copies `n` units of `src` from `from` to unit `to` of `out`, and returns the unit after them.
+@inline
+priv fn append_units(mut vm: js.Vm, out: u32, to: u32, src: u32, from: u32, n: u32) -> u32 {
+    if n != 0 { vm.heap.copy_units(out, to, src, from, n) }
+    to + n
+}
+
+/// Writes `s` to `out` with each match replaced by `rep`, whose references take their spans.
+priv fn write_spans(mut vm: js.Vm, s: u32, rep: u32, refs: [Reference], cell: u32, used: u32, out: u32) {
+    let rep_len = vm.heap.str_len(rep)
+    let to: u32 = 0
+    let last: u32 = 0
+    let i: u32 = 0
+    while i < used {
+        let from = vm.heap.word_at(cell, i * 2)
+        assert from >= last
+        to = append_units(mut vm, out, to, s, last, from - last)
+        last = from + vm.heap.word_at(cell, i * 2 + 1)
+        i += 1
+        let lit: u32 = 0
+        for one in refs {
+            to = append_units(mut vm, out, to, rep, lit, one.at - lit)
+            let at = vm.heap.word_at(cell, i * 2)
+            let len = vm.heap.word_at(cell, i * 2 + 1)
+            to = append_units(mut vm, out, to, s, at, len)
+            i += 1
+            lit = one.after
+        }
+        to = append_units(mut vm, out, to, rep, lit, rep_len - lit)
+    }
+    to = append_units(mut vm, out, to, s, last, vm.heap.str_len(s) - last)
+    assert to == vm.heap.str_len(out)
+}
+
+/// The expansion of `rep` for match array `m` of `s`, whose match starts at `idx` and holds `len`
+/// units.
+priv fn expand(mut vm: js.Vm, rep: u32, s: u32, m: js.Value, idx: u32, len: u32) -> u32 fails { js.Error } {
+    let n = vm.heap.str_len(rep)
+    let out = vm.key("")?
+    let i: u32 = 0
+    let lit: u32 = 0
+    while i + 1 < n {
+        if vm.heap.unit(rep, i) != '$' {
+            i += 1
+            continue
+        }
+        let .Some(found) = substitution(mut vm, rep, s, m, idx, len, i)? else {
+            i += 1
+            continue
+        }
+        let before = vm.heap.substring(rep, lit, i)?
+        out = vm.heap.concat(out, before)?
+        out = vm.heap.concat(out, found.piece)?
+        i = found.after
+        lit = i
+    }
+    let tail = vm.heap.substring(rep, lit, n)?
+    vm.heap.concat(out, tail)?
+}
+
+/// The string `piece` that a `$` sequence stands for, and the unit after the sequence.
+@derive(Copy)
+struct Substitution { piece: u32, after: u32 }
+
+/// The substitution of the `$` at unit `i` of `rep`, or none when it stays literal.
+priv fn substitution(
+    mut vm: js.Vm,
+    rep: u32,
+    s: u32,
+    m: js.Value,
+    idx: u32,
+    len: u32,
+    i: u32,
+) -> Option<Substitution> fails { js.Error } {
+    let c = vm.heap.unit(rep, i + 1)
+    let after = i + 2
+    let n = vm.heap.str_len(s)
+    match c {
+        '$' => .Some(Substitution { piece: vm.key("$$")?, after }),
+        '&' => .Some(Substitution { piece: vm.heap.substring(s, idx, idx + len)?, after }),
+        '`' => .Some(Substitution { piece: vm.heap.substring(s, 0, idx)?, after }),
+        '\'' => .Some(Substitution { piece: vm.heap.substring(s, std.num.min(idx + len, n), n)?, after }),
+        '<' => named_substitution(mut vm, rep, m, i)?,
+        _ => {
+            let .Some(found) = numbered(vm, rep, vm.obj(m).b, i) else { return .None }
+            let v = vm.element(m, found.group)
+            let piece = if v == js.UNDEFINED { vm.key("")? } else { v.payload() }
+            .Some(Substitution { piece, after: found.after })
+        },
+    }
+}
+
+/// The substitution of the `$<name>` at unit `i` of `rep`. It stays literal without named groups
+/// or a closing `>`.
+priv fn named_substitution(mut vm: js.Vm, rep: u32, m: js.Value, i: u32) -> Option<Substitution> fails { js.Error } {
+    let named = vm.get_named(m, "groups")?
+    let n = vm.heap.str_len(rep)
+    let close = i + 2
+    while close < n && vm.heap.unit(rep, close) != '>' { close += 1 }
+    if named == js.UNDEFINED || close >= n { return .None }
+    let name = vm.heap.substring(rep, i + 2, close)?
+    let v = vm.get_prop(named, name)?
+    let piece = if v == js.UNDEFINED { vm.key("")? } else { vm.to_str(v)? }
+    .Some(Substitution { piece, after: close + 1 })
+}

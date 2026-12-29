@@ -1,0 +1,523 @@
+// Typed arrays against a model of their bytes: elements survive a store and a load, the methods that
+// move elements agree with a vector even where source and target overlap, a DataView writes both
+// byte orders, and base64 and hex return the bytes they encoded.
+namespace js.typed.typed_tests
+
+/// A defect planted in the model.
+@derive(Copy, Eq)
+priv enum Bug {
+    None
+    /// A conversion rounds a clamped tie up instead of to even.
+    TieUp
+    /// A copy runs forward over an overlap and reads what it wrote.
+    Forward
+    /// The sort puts +0 beside -0 in any order.
+    Zeros
+    /// The big-endian default is little-endian.
+    Endian
+    /// The last group of base64 loses its padding.
+    Padding
+    /// A decoded text encodes to its last digit too.
+    LastDigit
+}
+
+/// The integer of `size` bytes at `at`, little-endian.
+priv fn bits_at(bytes: [u8], at: u64, size: u64) -> u64 {
+    let x: u64 = 0
+    for i in 0..size { x |= bytes[at + i].to_u64() << (8 * i) }
+    x
+}
+
+priv fn put_bits(mut bytes: Vec<u8>, at: u64, size: u64, bits: u64) {
+    for i in 0..size { bytes[at + i] = (bits >> (8 * i)).to_u8() }
+}
+
+/// The number that `bits` hold for number kind `k`.
+priv fn number(k: js.typed.Kind, bits: u64) -> f64 {
+    match k {
+        .Int8 => if bits < 0x80 { bits.to_f64() } else { bits.to_f64() - 256.0 },
+        .Int16 => if bits < 0x8000 { bits.to_f64() } else { bits.to_f64() - 65536.0 },
+        .Int32 => if bits < 0x8000_0000 { bits.to_f64() } else { bits.to_f64() - 4294967296.0 },
+        .Float16 => f16.from_bits(bits.to_u16()).to_f64(),
+        .Float32 => f32.from_bits(bits.to_u32()).to_f64(),
+        .Float64 => f64.from_bits(bits),
+        _ => bits.to_f64(),
+    }
+}
+
+/// The bits that number kind `k` stores for `x`, by the specification's conversions.
+priv fn stored(k: js.typed.Kind, x: f64, bug: Bug) -> u64 {
+    match k {
+        .Float16 => if x.is_nan() { 0x7C01 } else { x.to_f16().to_bits().to_u64() },
+        .Float32 => if x.is_nan() { 0x7FC0_0000 } else { x.to_f32().to_bits().to_u64() },
+        .Float64 => js.Value.number(x).raw,
+        .Uint8Clamped => {
+            if !(x > 0.0) { return 0 }
+            if x >= 255.0 { return 255 }
+            let below = x.to_u64()
+            let rest = x - below.to_f64()
+            if rest > 0.5 || (rest == 0.5 && (below % 2 == 1 || bug == .TieUp)) { below + 1 } else { below }
+        },
+        _ => {
+            if x.is_nan() || x == f64.INFINITY || x == -f64.INFINITY { return 0 }
+            let magnitude = if x < 0.0 { -x } else { x }
+            // A remainder of doubles is exact.
+            let low = (magnitude % 4294967296.0).to_u64()
+            let word = if x < 0.0 { low.wrapping_neg() } else { low }
+            word & ((1u64 << (8 * k.size())) - 1)
+        },
+    }
+}
+
+/// What storing a loaded element writes: its own bits, with every NaN made the engine's one.
+priv fn settled(k: js.typed.Kind, bits: u64) -> u64 {
+    if k.is_big() { bits } else { stored(k, number(k, bits), .None) }
+}
+
+/// Zeros, the specials, ties of the clamped kind and the bound of half precision.
+const EDGES: [f64; 10] = [0.0, -0.0, f64.NAN, f64.INFINITY, -f64.INFINITY, 0.5, 254.5, 255.5, 65519.99, 65520.0]
+
+priv fn draw_number(mut t: std.Tape) -> f64 {
+    match t.pick(6) {
+        0 => t.pick(600).to_f64() / 2.0 - 20.0,
+        1 => f64.from_bits(t.pick_any()),
+        2 => t.pick(1 << 53).to_f64() - 4503599627370496.0,
+        3 => f32.from_bits(t.pick(1 << 32).to_u32()).to_f64(),
+        4 => t.pick(1 << 34).to_f64() / 4.0 - 2147483648.0,
+        _ => EDGES[t.pick(10)],
+    }
+}
+
+/// Each kind's elements and conversions, over a two-element array.
+priv fn keeps(mut t: std.Tape, bug: Bug) -> bool {
+    let vm = js.text_world_tests.realm()
+    let k = js.typed.kind_from(t.pick(12).to_u32())
+    let .Ok(ta) = try js.typed.new_typed(mut vm, k, 2) else { return false }
+    let .Some(s) = js.typed.span(vm, ta) else { return false }
+    let size = k.size().to_u64()
+    if s.len != 2 || s.bytes.to_u64() != 2 * size { return false }
+    let bits = t.pick_any()
+    let raw: Vec<u8> = []
+    for i in 0..size {
+        raw.push((bits >> (8 * i)).to_u8())
+        vm.heap.bytes[s.at.to_u64() + i] = raw[i]
+    }
+    let .Ok(v) = try js.typed.load(mut vm, k, s.at, 0) else { return false }
+    js.typed.store(mut vm, k, s.at, 1, v)
+    if bits_at(vm.heap.bytes, s.at.to_u64() + size, size) != settled(k, bits_at(raw, 0, size)) { return false }
+    if k.is_big() {
+        let .Ok(whole) = try js.typed.from_u64(mut vm, bits) else { return false }
+        return js.typed.low64(vm, whole) == bits && js.typed.low64(vm, v) == bits
+    }
+    let x = draw_number(mut t)
+    js.typed.store(mut vm, k, s.at, 0, js.Value.number(x))
+    bits_at(vm.heap.bytes, s.at.to_u64(), size) == stored(k, x, bug)
+}
+
+test "an element holds what the kind stores" {
+    verify.property(seed: 7401, trials: 6000) { mut t => keeps(mut t, .None) }
+    let broken = verify.check(.{ name: "elements", seed: 7401, trials: 6000 }) { mut t => keeps(mut t, .TieUp) }
+    verify.breaks("tie up", broken, .{}).assert_caught()
+}
+
+/// A view of the buffer under test: its kind, its first byte in the buffer and its elements.
+@derive(Copy)
+priv struct View { kind: js.typed.Kind, at: u64, len: u64, value: js.Value }
+
+priv fn View.size(v: View) -> u64 { v.kind.size().to_u64() }
+
+priv fn draw_view(mut t: std.Tape, mut vm: js.Vm, buffer: js.Value, bytes: u64) -> Option<View> {
+    let kind = js.typed.kind_from(t.pick(12).to_u32())
+    let size = kind.size().to_u64()
+    let first = if t.bool() { 0 } else { t.pick(bytes / size + 1) }
+    let room = bytes / size - first
+    let len = if t.bool() { room } else { t.pick(room + 1) }
+    let .Ok(value) = try js.typed.view_on(mut vm, kind, buffer, first * size, .Some(len)) else { return .None }
+    .Some(View { kind, at: first * size, len, value })
+}
+
+/// Whether the element of bits `a` belongs before the one of `b`: numbers ascending, -0 first and
+/// NaN last.
+priv fn before(k: js.typed.Kind, a: u64, b: u64, bug: Bug) -> bool {
+    if k == .BigUint64 { return a < b }
+    if k == .BigInt64 { return (a ^ (1u64 << 63)) < (b ^ (1u64 << 63)) }
+    let x = number(k, a)
+    let y = number(k, b)
+    if x.is_nan() { return false }
+    if y.is_nan() || x < y { return true }
+    x == y && bug != .Zeros && 1.0 / x < 1.0 / y
+}
+
+/// Sorts the view by insertion. NaNs keep their order here, which the engine need not.
+priv fn sort_model(mut model: Vec<u8>, v: View, bug: Bug) {
+    let size = v.size()
+    for i in 1..v.len {
+        let j = i
+        while j > 0 {
+            let a = bits_at(model, v.at + (j - 1) * size, size)
+            let b = bits_at(model, v.at + j * size, size)
+            if !before(v.kind, b, a, bug) { break }
+            put_bits(mut model, v.at + (j - 1) * size, size, b)
+            put_bits(mut model, v.at + j * size, size, a)
+            j -= 1
+        }
+    }
+}
+
+/// Copies `n` elements to `to`, converting between the kinds, with every value read first.
+priv fn copy_model(mut model: Vec<u8>, to: View, at: u64, from: View, first: u64, n: u64, bug: Bug) {
+    let held: Vec<u64> = []
+    for i in 0..n { held.push(bits_at(model, from.at + (first + i) * from.size(), from.size())) }
+    for i in 0..n {
+        let bits = if bug == .Forward {
+            bits_at(model, from.at + (first + i) * from.size(), from.size())
+        } else {
+            held[i]
+        }
+        let out = bits
+        if to.kind != from.kind && !to.kind.is_big() { out = stored(to.kind, number(from.kind, bits), .None) }
+        put_bits(mut model, to.at + (at + i) * to.size(), to.size(), out)
+    }
+}
+
+priv fn index(x: u64) -> js.Value { js.Value.number(x.to_f64()) }
+
+/// The method runs without a throw and returns `this`, or undefined.
+priv fn quiet(mut vm: js.Vm, id: u32, this: js.Value, args: [js.Value]) -> bool {
+    match js.text_world_tests.run(mut vm, id, this, args) {
+        .Value(v) => v == this || v == js.UNDEFINED,
+        _ => false,
+    }
+}
+
+/// `indexOf`, `lastIndexOf` and `includes` find an element where a scan finds it.
+priv fn finds(mut vm: js.Vm, model: [u8], v: View, at: u64) -> bool {
+    let want = bits_at(model, v.at + at * v.size(), v.size())
+    let first: f64 = -1.0
+    let last: f64 = -1.0
+    let nan = !v.kind.is_big() && number(v.kind, want).is_nan()
+    for i in 0..v.len {
+        let e = bits_at(model, v.at + i * v.size(), v.size())
+        let equal = if v.kind.is_big() { e == want } else { number(v.kind, e) == number(v.kind, want) }
+        if equal && first < 0.0 { first = i.to_f64() }
+        if equal { last = i.to_f64() }
+    }
+    let .Some(s) = js.typed.span(vm, v.value) else { return false }
+    let .Ok(target) = try js.typed.load(mut vm, v.kind, s.at, at.to_u32()) else { return false }
+    for (id, answer) in [
+        (js.id.TYPED_ARRAY_PROTOTYPE_INDEX_OF, js.Value.number(first)),
+        (js.id.TYPED_ARRAY_PROTOTYPE_LAST_INDEX_OF, js.Value.number(last)),
+        (js.id.TYPED_ARRAY_PROTOTYPE_INCLUDES, js.Value.boolean(nan || first >= 0.0)),
+    ] {
+        let .Value(got) = js.text_world_tests.run(mut vm, id, v.value, [target]) else { return false }
+        if got != answer { return false }
+    }
+    true
+}
+
+/// One method on `a`, whose bytes `b` may share, on the engine and on the model.
+priv fn step(mut t: std.Tape, mut vm: js.Vm, mut model: Vec<u8>, a: View, b: View, bug: Bug) -> bool {
+    let size = a.size()
+    match t.pick(6) {
+        0 => {
+            let to = t.pick(a.len + 1)
+            let from = t.pick(a.len + 1)
+            let end = from + t.pick(a.len - from + 1)
+            let n = std.num.min(end - from, a.len - to)
+            copy_model(mut model, a, to, a, from, n, bug)
+            quiet(mut vm, js.id.TYPED_ARRAY_PROTOTYPE_COPY_WITHIN, a.value, [index(to), index(from), index(end)])
+        },
+        1 => {
+            sort_model(mut model, a, bug)
+            quiet(mut vm, js.id.TYPED_ARRAY_PROTOTYPE_SORT, a.value, [])
+        },
+        2 => {
+            for i in 0..a.len / 2 {
+                let x = bits_at(model, a.at + i * size, size)
+                let y = bits_at(model, a.at + (a.len - 1 - i) * size, size)
+                put_bits(mut model, a.at + i * size, size, y)
+                put_bits(mut model, a.at + (a.len - 1 - i) * size, size, x)
+            }
+            quiet(mut vm, js.id.TYPED_ARRAY_PROTOTYPE_REVERSE, a.value, [])
+        },
+        3 => {
+            let from = t.pick(a.len + 1)
+            let end = from + t.pick(a.len - from + 1)
+            let x = draw_number(mut t)
+            let bits = if a.kind.is_big() { t.pick_any() } else { stored(a.kind, x, .None) }
+            for i in from..end { put_bits(mut model, a.at + i * size, size, bits) }
+            let v = js.Value.number(x)
+            if a.kind.is_big() {
+                let .Ok(big) = try js.typed.from_u64(mut vm, bits) else { return false }
+                v = big
+            }
+            quiet(mut vm, js.id.TYPED_ARRAY_PROTOTYPE_FILL, a.value, [v, index(from), index(end)])
+        },
+        4 => a.len == 0 || finds(mut vm, model, a, t.pick(a.len)),
+        _ => {
+            let at = t.pick(a.len + 1)
+            let ran = js.text_world_tests.run(mut vm, js.id.TYPED_ARRAY_PROTOTYPE_SET, a.value, [b.value, index(at)])
+            if b.len > a.len - at { return ran is .Threw(_) }
+            // A BigInt never converts to a number, nor a number to a BigInt.
+            if b.len > 0 && a.kind.is_big() != b.kind.is_big() { return ran is .Threw(_) }
+            copy_model(mut model, a, at, b, 0, b.len, bug)
+            ran is .Value(_)
+        },
+    }
+}
+
+/// Whether the buffer holds the model's bytes. A NaN of `v` may hold another NaN's bits, which a
+/// sort reorders.
+priv fn agrees(vm: js.Vm, base: u64, model: [u8], v: View) -> bool {
+    let i: u64 = 0
+    while i < model.len() {
+        let size = v.size()
+        let inside = i >= v.at && i < v.at + v.len * size
+        if inside && !v.kind.is_big() {
+            let got = bits_at(vm.heap.bytes, base + i, size)
+            let want = bits_at(model, i, size)
+            let nans = number(v.kind, got).is_nan() && number(v.kind, want).is_nan()
+            if got != want && !nans { return false }
+            i += size
+            continue
+        }
+        if vm.heap.bytes[base + i] != model[i] { return false }
+        i += 1
+    }
+    true
+}
+
+/// A few methods on two views of one buffer against the model of its bytes.
+priv fn moves(mut t: std.Tape, bug: Bug) -> bool {
+    let vm = js.text_world_tests.realm()
+    let bytes = [16u64, 64, 512][t.pick(3)]
+    let .Ok(buffer) = try js.typed.new_buffer(mut vm, bytes, .None) else { return false }
+    let base = vm.obj(buffer).a.to_u64() + 16
+    let model: Vec<u8> = []
+    // Few distinct bytes make equal elements, zeros, infinities and NaNs common.
+    let few = t.bool()
+    let noise = std.num.max(t.pick_any(), 1)
+    for i in 0..bytes {
+        noise = (noise ^ (noise << 13)).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        noise ^= noise >> 29
+        let b = (noise >> 32).to_u8()
+        if few { b = [0u8, 0, 0x80, 0xFF, 0x7F, 0xF8, 0x7C, 1][(b % 8).to_u64()] }
+        model.push(b)
+        vm.heap.bytes[base + i] = b
+    }
+    for _ in 0..1 + t.pick(4) {
+        let .Some(a) = draw_view(mut t, mut vm, buffer, bytes) else { return false }
+        let .Some(b) = draw_view(mut t, mut vm, buffer, bytes) else { return false }
+        if !step(mut t, mut vm, mut model, a, b, bug) || !agrees(vm, base, model, a) { return false }
+        for i in 0..bytes { model[i] = vm.heap.bytes[base + i] }
+    }
+    true
+}
+
+test "methods move elements as a vector does" {
+    verify.property(seed: 7402, trials: 6000) { mut t => moves(mut t, .None) }
+    let forward = verify.check(.{ name: "moves", seed: 7402, trials: 6000 }) { mut t => moves(mut t, .Forward) }
+    verify.breaks("forward copy", forward, .{}).assert_caught()
+    let zeros = verify.check(.{ name: "moves", seed: 7402, trials: 6000 }) { mut t => moves(mut t, .Zeros) }
+    verify.breaks("zeros unordered", zeros, .{}).assert_caught()
+}
+
+/// A DataView writes the bytes of its kind in the order asked for, at any offset, and reads them
+/// back. Past the end it throws and changes nothing.
+priv fn views(mut t: std.Tape, bug: Bug) -> bool {
+    let vm = js.text_world_tests.realm()
+    let .Ok(buffer) = try js.typed.new_buffer(mut vm, 24, .None) else { return false }
+    vm.constructing = true
+    let made = js.text_world_tests.run(mut vm, js.id.DATA_VIEW, js.UNDEFINED, [buffer, index(3), index(20)])
+    vm.constructing = false
+    let .Value(dv) = made else { return false }
+    // The accessors leave out the clamped kind.
+    let n = t.pick(11)
+    let k = js.typed.kind_from((if n < 2 { n } else { n + 1 }).to_u32())
+    let size = k.size().to_u64()
+    let set = js.id.DATA_VIEW_PROTOTYPE_SET_INT8 + 2 * n.to_u32()
+    let bits = if k.is_big() { t.pick_any() } else { 0 }
+    let x = draw_number(mut t)
+    let v = js.Value.number(x)
+    if k.is_big() {
+        let .Ok(big) = try js.typed.from_u64(mut vm, bits) else { return false }
+        v = big
+    } else {
+        bits = stored(k, x, .None)
+    }
+    let at = t.pick(22)
+    let little = t.bool()
+    let model: Vec<u8> = std.Vec.zeroed_u8(24)
+    let fits = at + size <= 20
+    if fits {
+        for i in 0..size {
+            let place = if little || bug == .Endian { i } else { size - 1 - i }
+            model[3 + at + place] = (bits >> (8 * i)).to_u8()
+        }
+    }
+    let wrote = js.text_world_tests.run(mut vm, set, dv, [index(at), v, js.Value.boolean(little)])
+    if (wrote is .Value(_)) != fits { return false }
+    let base = vm.obj(buffer).a.to_u64() + 16
+    for i in 0u64..24 {
+        if vm.heap.bytes[base + i] != model[i] { return false }
+    }
+    let read = js.text_world_tests.run(mut vm, set - 1, dv, [index(at), js.Value.boolean(little)])
+    match read {
+        .Value(got) => fits && if k.is_big() {
+            js.typed.low64(vm, got) == bits
+        } else {
+            got == js.Value.number(number(k, bits))
+        },
+        .Threw(_) => !fits,
+        .Failed => false,
+    }
+}
+
+test "a DataView keeps both byte orders" {
+    verify.property(seed: 7403, trials: 4000) { mut t => views(mut t, .None) }
+    let broken = verify.check(.{ name: "views", seed: 7403, trials: 4000 }) { mut t => views(mut t, .Endian) }
+    verify.breaks("endian default", broken, .{}).assert_caught()
+}
+
+/// RFC 4648 base64 of `bytes`, one six-bit digit at a time.
+priv fn base64(bytes: [u8], url: bool, pads: bool) -> Vec<u16> {
+    let digits = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+    let last = if url { "-_" } else { "+/" }
+    let out: Vec<u16> = []
+    let bit: u64 = 0
+    while bit < bytes.len() * 8 {
+        let digit: u64 = 0
+        for i in bit..bit + 6 {
+            let set = i / 8 < bytes.len() && (bytes[i / 8] >> (7 - i % 8).to_u8()) & 1 == 1
+            digit = digit * 2 + if set { 1 } else { 0 }
+        }
+        out.push((if digit < 62 { digits.byte(digit) } else { last.byte(digit - 62) }).to_u16())
+        bit += 6
+    }
+    while pads && out.len() % 4 != 0 { out.push('=') }
+    out
+}
+
+priv fn hex(bytes: [u8]) -> Vec<u16> {
+    let out: Vec<u16> = []
+    for b in bytes {
+        out.push("0123456789abcdef".byte((b >> 4).to_u64()).to_u16())
+        out.push("0123456789abcdef".byte((b & 15).to_u64()).to_u16())
+    }
+    out
+}
+
+/// The bytes of a Uint8Array.
+priv fn held(vm: js.Vm, ta: js.Value) -> Vec<u8> {
+    let out: Vec<u8> = []
+    if js.typed.span(vm, ta) is .Some(s) {
+        for i in 0..s.len { out.push(vm.heap.bytes[(s.at + i).to_u64()]) }
+    }
+    out
+}
+
+/// `{ alphabet, omitPadding }`.
+priv fn options(mut vm: js.Vm, url: bool, omits: bool) -> js.Value fails { js.Error } {
+    let o = vm.new_object(vm.realm.object, .Plain)?
+    let k = vm.key("alphabet")?
+    let name = vm.key(if url { "base64url" } else { "base64" })?
+    vm.set_own(o, k, js.Value.string(name), 0)?
+    let omit = vm.key("omitPadding")?
+    vm.set_own(o, omit, js.Value.boolean(omits), 0)?
+    o
+}
+
+const SPACES: [u16; 5] = [' ', '\t', '\n', 12, '\r']
+
+priv fn codecs(mut t: std.Tape, bug: Bug) -> bool {
+    let vm = js.text_world_tests.realm()
+    let bytes = t.bytes(40)
+    let .Ok(ta) = try js.typed.new_typed(mut vm, .Uint8, bytes.len()) else { return false }
+    let .Some(s) = js.typed.span(vm, ta) else { return false }
+    for i in 0..bytes.len() { vm.heap.bytes[s.at.to_u64() + i] = bytes[i] }
+    let url = t.bool()
+    let omits = t.bool()
+    let .Ok(o) = try options(mut vm, url, omits) else { return false }
+    let .Value(text) = js.text_world_tests.run(mut vm, js.id.UINT8_ARRAY_PROTOTYPE_TO_BASE64, ta, [o]) else {
+        return false
+    }
+    if js.text_world_tests.units(vm, text) != base64(bytes, url, !omits && bug != .Padding) { return false }
+    // The decoder takes ASCII white space between any two digits, in a narrow or a wide string.
+    let spaced: Vec<u16> = []
+    for u in js.text_world_tests.units(vm, text) {
+        if t.pick(8) == 0 { spaced.push(SPACES[t.pick(5)]) }
+        spaced.push(u)
+    }
+    let source = js.text_world_tests.string(mut vm, spaced, t.bool())
+    let .Value(back) = js.text_world_tests.run(mut vm, js.id.UINT8_ARRAY_FROM_BASE64, js.UNDEFINED, [source, o]) else {
+        return false
+    }
+    if held(vm, back) != bytes { return false }
+    let .Value(digits) = js.text_world_tests.run(mut vm, js.id.UINT8_ARRAY_PROTOTYPE_TO_HEX, ta, []) else {
+        return false
+    }
+    if js.text_world_tests.units(vm, digits) != hex(bytes) { return false }
+    let .Value(again) = js.text_world_tests.run(mut vm, js.id.UINT8_ARRAY_FROM_HEX, js.UNDEFINED, [digits]) else {
+        return false
+    }
+    held(vm, again) == bytes
+}
+
+test "base64 and hex return the bytes they encoded" {
+    verify.property(seed: 7404, trials: 3000) { mut t => codecs(mut t, .None) }
+    let broken = verify.check(.{ name: "codecs", seed: 7404, trials: 3000 }) { mut t => codecs(mut t, .Padding) }
+    verify.breaks("padding dropped", broken, .{}).assert_caught()
+}
+
+/// A decode of any text returns bytes or throws, and what it returns encodes to the same digits.
+priv fn decodes_any(mut vm: js.Vm, text: [u16], bug: Bug) -> bool {
+    let source = js.text_world_tests.string(mut vm, text, false)
+    for id in [js.id.UINT8_ARRAY_FROM_BASE64, js.id.UINT8_ARRAY_FROM_HEX] {
+        match js.text_world_tests.run(mut vm, id, js.UNDEFINED, [source]) {
+            .Failed => return false,
+            .Threw(m) => if m.len() == 0 { return false },
+            .Value(ta) => {
+                let bytes = held(vm, ta)
+                let kept: Vec<u16> = []
+                for u in text {
+                    let space = u == ' ' || u == '\t' || u == '\n' || u == 12 || u == '\r'
+                    let lower = if id == js.id.UINT8_ARRAY_FROM_HEX { u | 32 } else { u }
+                    if !space && u != '=' { kept.push(lower) }
+                }
+                let digits = if id == js.id.UINT8_ARRAY_FROM_HEX { hex(bytes) } else { base64(bytes, false, false) }
+                if digits.len() != kept.len() { return false }
+                // The last digit of a partial group may hold bits that no byte takes.
+                for i in 0..digits.len() {
+                    let exact = bug == .LastDigit || i + 1 < digits.len() || digits.len() % 4 == 0
+                    if digits[i] != kept[i] && exact { return false }
+                }
+            },
+        }
+    }
+    true
+}
+
+priv fn draw_digits(mut t: std.Tape) -> Vec<u16> {
+    t.vec<u16>(24) { mut t =>
+        match t.pick(12) {
+            0 => '=',
+            1 => ' ',
+            2 => t.pick(0x10000).to_u16(),
+            _ => "0123456789abcdefABCDEF+/zZ".byte(t.pick(26)).to_u16(),
+        }
+    }
+}
+
+test "decoding takes any text" (seed: u64, mut t: std.Tape) {
+    assert decodes_any(mut js.text_world_tests.small_realm(), draw_digits(mut t), .None)
+}
+
+test "a decoded text encodes to its digits" {
+    verify.property(seed: 7405, trials: 4000) { mut t =>
+        decodes_any(mut js.text_world_tests.realm(), draw_digits(mut t), .None)
+    }
+    let broken = verify.check(.{ name: "digits", seed: 7405, trials: 4000 }) { mut t =>
+        decodes_any(mut js.text_world_tests.realm(), draw_digits(mut t), .LastDigit)
+    }
+    verify.breaks("last digit exact", broken, .{}).assert_caught()
+}

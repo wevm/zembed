@@ -1,0 +1,614 @@
+// Ports `JSON.stringify` of src/json.zig at 6818f0cd.
+//
+// A value is first written straight past the heap's top and claimed as a string. A value that
+// does not fit there, holds a wide unit, or allocates while it is read takes two walks instead:
+// one counts the units and one fills a string of that size.
+namespace js.json
+
+/// The indentation and the property list of a `stringify` call. `gap` counts spaces, or with bit
+/// 31 set counts the units of the gap string, at most 10. `stop_at_promise` sends a value holding
+/// a promise to JavaScript, as a `toJSON` does, so a tool call waits for the promise instead of
+/// sending `{}`.
+@derive(Copy)
+pub struct Options { gap: u32, replacer_keys: js.Value, stop_at_promise: bool = false }
+
+/// Marks an `Options.gap` that counts units of the gap string.
+const GAP_STRING: u32 = 1 << 31
+
+const MAX_WRITE_DEPTH: u64 = 1024
+
+const DIGITS: [u8; 16] = b"0123456789abcdef"
+
+@derive(Copy, Eq)
+enum Mode {
+    Count
+    Fill
+    Direct
+}
+
+/// A quoted key and its colon, at `start` of a direct walk's output.
+@derive(Copy)
+struct Prefix { key: u32 = 0, start: u32 = 0, len: u32 = 0 }
+
+/// A prototype and what `toJSON` reads through it.
+@derive(Copy)
+struct Proto { at: u32 = 0, found: js.Found = .Value(js.UNDEFINED) }
+
+/// Where `stringify` writes: a count of code units, a string it fills, or the heap past its top.
+struct Sink {
+    mode: Mode
+    /// The `toJSON` key, made once per `stringify`, which `prepare` looks up on each value.
+    to_json: u32
+    /// What `toJSON` reads through the last two prototypes `prepare` met. A walk runs no
+    /// JavaScript, so no prototype changes during it.
+    protos: [Proto; 2] = [Proto {}; 2]
+    /// Quoted keys and colons refer directly to the output, without a second buffer.
+    prefixes: [Prefix; 16] = [Prefix {}; 16]
+    len: u32 = 0
+    /// The heap offset of the output's first unit, and the most units it takes.
+    base: u64 = 0
+    cap: u32 = 0
+    /// Whether a count met a unit above Latin-1, or a fill writes a wide string.
+    wide: bool = false
+    /// A direct walk met what it cannot write in place: a wide unit, no room, or a value whose
+    /// writing allocates.
+    failed: bool = false
+    stop_at_promise: bool
+    /// Scratch for the text of a number.
+    text: Vec<u8> = []
+}
+
+@inline
+priv fn put_unit(mut vm: js.Vm, mut sink: Sink, u: u16) {
+    match sink.mode {
+        .Direct => {
+            if u >= 0x100 || sink.len >= sink.cap {
+                sink.failed = true
+                return
+            }
+            vm.heap.bytes[sink.base + sink.len.to_u64()] = u.to_u8()
+        },
+        .Count => {
+            if u >= 0x100 { sink.wide = true }
+        },
+        .Fill => {
+            assert sink.len < sink.cap
+            if sink.wide {
+                std.bytes.store_u16_le_slice(mut vm.heap.bytes, sink.base + sink.len.to_u64() * 2, u)
+            } else {
+                assert u < 0x100
+                vm.heap.bytes[sink.base + sink.len.to_u64()] = u.to_u8()
+            }
+        },
+    }
+    sink.len += 1
+}
+
+/// Reserves `n` Latin-1 units of output. Returns whether the caller writes them.
+@inline
+priv fn claim_units(mut sink: Sink, n: u32) -> bool {
+    match sink.mode {
+        .Direct => {
+            if n > sink.cap.saturating_sub(sink.len) {
+                sink.failed = true
+                return false
+            }
+        },
+        .Count => {
+            sink.len += n
+            return false
+        },
+        .Fill => assert sink.len + n <= sink.cap,
+    }
+    sink.len += n
+    true
+}
+
+/// Writes Latin-1 `text`, which never makes the output wide, in one copy.
+@inline
+priv fn put_text(mut vm: js.Vm, mut sink: Sink, text: [u8]) {
+    let from = sink.len.to_u64()
+    if !claim_units(mut sink, text.len().to_u32()) { return }
+    if sink.wide {
+        for i in 0..text.len() {
+            std.bytes.store_u16_le_slice(mut vm.heap.bytes, sink.base + (from + i) * 2, text[i].to_u16())
+        }
+    } else {
+        vm.heap.bytes.copy_from_slice(sink.base + from, text, 0, text.len())
+    }
+}
+
+/// Writes the `n` Latin-1 bytes at heap offset `src`.
+@inline
+priv fn put_heap(mut vm: js.Vm, mut sink: Sink, src: u64, n: u32) {
+    let from = sink.len.to_u64()
+    if !claim_units(mut sink, n) { return }
+    if sink.wide {
+        for i in 0..n.to_u64() {
+            let c = vm.heap.bytes[src + i]
+            std.bytes.store_u16_le_slice(mut vm.heap.bytes, sink.base + (from + i) * 2, c.to_u16())
+        }
+    } else {
+        vm.heap.bytes.copy_within(sink.base + from, src, n.to_u64())
+    }
+}
+
+/// How a walk ended: with output, with no JSON form, or at a call it must leave to JavaScript.
+@derive(Copy, Eq)
+enum Outcome {
+    Written
+    Absent
+    Retry
+}
+
+/// `JSON.stringify(v)` for a host: a `toJSON` method in JavaScript throws a TypeError here.
+pub fn stringify(mut vm: js.Vm, v: js.Value, options: js.json.Options, gap_str: u32) -> js.Value fails { js.Error } {
+    match run(mut vm, v, options, gap_str)? {
+        .Some(text) => text,
+        .None => fail vm.throw_type("toJSON methods are not supported"),
+    }
+}
+
+/// Writes `v`. Returns none when it needs a call into JavaScript.
+pub fn run(
+    mut vm: js.Vm,
+    v: js.Value,
+    options: js.json.Options,
+    gap_str: u32,
+) -> Option<js.Value> fails { js.Error } {
+    let to_json = vm.key("toJSON")?
+    let stop = options.stop_at_promise
+    let top = vm.heap.top
+    // The header and up to 15 bytes of padding follow the text, short of `limit`. A replacer list
+    // reads each key through `to_key` and `get_prop`, which may allocate.
+    let room = vm.heap.limit.saturating_sub(top)
+    if options.replacer_keys == js.UNDEFINED && room > 32 {
+        let sink = Sink { mode: .Direct, to_json, base: top.to_u64() + 16, cap: room - 32, stop_at_promise: stop }
+        let outcome = walk(mut vm, v, options, gap_str, mut sink)?
+        assert vm.heap.top == top
+        match outcome {
+            .Absent => return .Some(js.UNDEFINED),
+            .Retry => return .None,
+            .Written => {
+                if !sink.failed { return .Some(js.Value.string(claim_narrow(mut vm, sink.len))) }
+            },
+        }
+    }
+    let count = Sink { mode: .Count, to_json, stop_at_promise: stop }
+    match walk(mut vm, v, options, gap_str, mut count)? {
+        .Written => {},
+        .Absent => return .Some(js.UNDEFINED),
+        .Retry => return .None,
+    }
+    let out = vm.heap.new_string(count.len, count.wide)?
+    let filled = Sink {
+        mode: .Fill,
+        to_json,
+        base: out.to_u64() + 16,
+        cap: count.len,
+        wide: count.wide,
+        stop_at_promise: stop,
+    }
+    let again = walk(mut vm, v, options, gap_str, mut filled)?
+    assert again == Outcome.Written
+    assert filled.len == count.len
+    .Some(js.Value.string(out))
+}
+
+/// Makes a narrow string cell of the `len` bytes written 16 bytes past the heap's top, and zeroes
+/// its padding as `Heap.alloc` zeroes a cell.
+priv fn claim_narrow(mut vm: js.Vm, len: u32) -> u32 {
+    let at = vm.heap.top
+    let size = js.align_up(len.to_u64() + 16, 16).to_u32()
+    assert at + size <= vm.heap.limit
+    std.slice.fill(mut vm.heap.bytes.items.slice_mut((at + 16 + len).to_u64(), (at + size).to_u64()), 0)
+    vm.heap.put_header(at, js.Header { kind: js.KIND_STRING, flags: 0, mark: 0, pad: 0, size, forward: 0, len })
+    vm.heap.top = at + size
+    at
+}
+
+/// A container being written: the value, its keys, and the next index. The keys are undefined for
+/// an array, null for an object read in place, and else the array of its keys.
+@derive(Copy)
+struct Level { v: js.Value, keys: js.Value, i: u32 = 0, any: bool = false }
+
+/// Writes `root`, or reports that it has no JSON form or needs JavaScript.
+priv fn walk(
+    mut vm: js.Vm,
+    root: js.Value,
+    options: js.json.Options,
+    gap_str: u32,
+    mut sink: Sink,
+) -> Outcome fails { js.Error } {
+    let .Some(first) = prepare(mut vm, root, mut sink)? else { return .Retry }
+    if !serializable(vm, first) { return .Absent }
+    if scalar_out(mut vm, first, mut sink)? { return .Written }
+    let levels: Vec<Level> = []
+    let opened = open(mut vm, first, options, mut sink)?
+    levels.push(opened)
+    while levels.len() > 0 {
+        if sink.failed { return .Written }
+        let depth = levels.len()
+        let level = levels[depth - 1]
+        let member = next_child(mut vm, mut level, options, gap_str, depth.to_u32(), mut sink)?
+        levels[depth - 1] = level
+        match member {
+            .Done => {
+                close(mut vm, level, options, gap_str, depth.to_u32() - 1, mut sink)
+                levels.truncate(depth - 1)
+            },
+            .Retry => return .Retry,
+            .Full => return .Written,
+            .Child(v) => {
+                if depth >= MAX_WRITE_DEPTH { fail vm.throw_range(js.TOO_DEEP) }
+                for l in levels {
+                    if l.v == v { fail vm.throw_type("circular reference") }
+                }
+                let inner = open(mut vm, v, options, mut sink)?
+                levels.push(inner)
+            },
+        }
+    }
+    .Written
+}
+
+/// Applies Date's `toJSON` and unwraps a boxed primitive. Returns none for any other callable
+/// `toJSON`, which only JavaScript may call.
+@inline
+priv fn prepare(mut vm: js.Vm, v: js.Value, mut sink: Sink) -> Option<js.Value> fails { js.Error } {
+    if !v.is_object() && !v.is_bigint() { return .Some(v) }
+    prepare_object(mut vm, v, mut sink)?
+}
+
+priv fn prepare_object(mut vm: js.Vm, v: js.Value, mut sink: Sink) -> Option<js.Value> fails { js.Error } {
+    // A BigInt reads `toJSON` too (ECMA-262 25.5.2.2 SerializeJSONProperty), and only JavaScript
+    // may call one.
+    if v.is_bigint() {
+        return match vm.lookup(v, sink.to_json)? {
+            .Value(f) => if vm.is_callable(f) { Option<js.Value>.None } else { .Some(v) },
+            .Accessor(_) | .Proxy(_) => .None,
+        }
+    }
+    let o = vm.obj(v)
+    // A getter among the properties and a proxy's traps run only in JavaScript.
+    if o.bits & js.HAS_ACCESSOR != 0 || o.class == .Proxy { return .None }
+    if sink.stop_at_promise && o.class == .Promise { return .None }
+    let to_json = match to_json_of(mut vm, v, mut sink)? {
+        .Value(f) => f,
+        .Accessor(_) | .Proxy(_) => return .None,
+    }
+    if to_json.is_object() && vm.is_callable(to_json) {
+        let f = vm.obj(to_json)
+        let is_date_method = f.class == .Native && f.a == js.id.DATE_PROTOTYPE_TO_JSON
+        if !is_date_method || o.class != .Date { return .None }
+        // Its ISO text is a new string, which a direct walk must not allocate.
+        if sink.mode == .Direct {
+            sink.failed = true
+            return .Some(js.NULL)
+        }
+        let t = o.value.as_number()
+        if !t.is_finite() { return .Some(js.NULL) }
+        let iso: Vec<u8> = []
+        js.date.push_iso(mut iso, t)
+        let text = vm.text(iso)?
+        return .Some(text)
+    }
+    if o.class == .Box {
+        assert !o.value.is_object()
+        if o.value.is_number() || o.value.is_string() { return .None }
+        if !o.value.is_symbol() { return .Some(o.value) }
+    }
+    .Some(v)
+}
+
+/// What `toJSON` reads on object `v`: its own property, or for a plain object or an array, which
+/// keep no `toJSON` outside their property tables, the prototype's answer from the cache.
+priv fn to_json_of(mut vm: js.Vm, v: js.Value, mut sink: Sink) -> js.Found fails { js.Error } {
+    let o = vm.obj(v)
+    if o.class != .Plain && o.class != .Array { return vm.lookup(v, sink.to_json)? }
+    for i in 0..vm.prop_count(v.payload()) {
+        let p = vm.heap.prop(o.props, i)
+        if p.flags & js.PROP_PRIVATE != 0 || vm.heap.cell_len(p.key) != 6 { continue }
+        if !vm.heap.str_eq(p.key, sink.to_json) { continue }
+        if p.flags & js.PROP_ACCESSOR != 0 { return .Accessor(p.value) }
+        return .Value(vm.data_value(p))
+    }
+    if o.proto == 0 { return .Value(js.UNDEFINED) }
+    for c in sink.protos {
+        if c.at == o.proto { return c.found }
+    }
+    let found = vm.lookup(js.Value.object(o.proto), sink.to_json)?
+    sink.protos[1] = sink.protos[0]
+    sink.protos[0] = Proto { at: o.proto, found }
+    found
+}
+
+priv fn serializable(vm: js.Vm, v: js.Value) -> bool {
+    if v.is_object() { return !vm.is_callable(v) }
+    v != js.UNDEFINED && !v.is_symbol()
+}
+
+/// Writes a non-container value. Returns false for an object or array.
+priv fn scalar_out(mut vm: js.Vm, v: js.Value, mut sink: Sink) -> bool fails { js.Error } {
+    match v.tag() {
+        .Number => number_out(mut vm, v.as_number(), mut sink),
+        .Null | .Undefined | .Hole | .Symbol => put_text(mut vm, mut sink, "null"),
+        .BigInt => fail vm.throw_type("BigInt are forbidden in JSON.stringify"),
+        .Boolean => put_text(mut vm, mut sink, if v == js.TRUE { "true" } else { "false" }),
+        .String => quote(mut vm, v.payload(), mut sink),
+        .Object => {
+            if vm.obj(v).bits & js.IS_RAW_JSON == 0 { return false }
+            // Reading the text makes its key, which a direct walk must not allocate.
+            if sink.mode == .Direct {
+                sink.failed = true
+                return true
+            }
+            let k = vm.key("rawJSON")?
+            let text = vm.get_prop(v, k)?.payload()
+            for i in 0..vm.heap.str_len(text) { put_unit(mut vm, mut sink, vm.heap.unit(text, i)) }
+        },
+    }
+    true
+}
+
+priv fn number_out(mut vm: js.Vm, x: f64, mut sink: Sink) {
+    if !x.is_finite() {
+        put_text(mut vm, mut sink, "null")
+        return
+    }
+    let text = std.mem.replace(mut sink.text, [])
+    text.clear()
+    js.number.push_number(mut text, x)
+    put_text(mut vm, mut sink, text)
+    sink.text = move text
+}
+
+/// Writes string `s` quoted.
+@inline
+priv fn quote(mut vm: js.Vm, s: u32, mut sink: Sink) {
+    put_unit(mut vm, mut sink, '"')
+    if vm.heap.is_wide(s) { quote_wide(mut vm, s, mut sink) } else { quote_latin1(mut vm, s, mut sink) }
+}
+
+/// The rest of `quote` for a UTF-16 string. It stays out of line, so the Latin-1 path that most
+/// strings take compiles small.
+@inline(never)
+priv fn quote_wide(mut vm: js.Vm, s: u32, mut sink: Sink) {
+    let n = vm.heap.str_len(s)
+    let i: u32 = 0
+    while i < n {
+        let u = vm.heap.unit(s, i)
+        i += 1
+        if u >= 0xD800 && u < 0xE000 {
+            if !is_low(u) && i < n && is_low(vm.heap.unit(s, i)) {
+                put_unit(mut vm, mut sink, u)
+                put_unit(mut vm, mut sink, vm.heap.unit(s, i))
+                i += 1
+            } else {
+                quoted_escape(mut vm, u, mut sink)
+            }
+        } else if u < 0x20 || u == '"' || u == '\\' {
+            quoted_escape(mut vm, u, mut sink)
+        } else {
+            put_unit(mut vm, mut sink, u)
+        }
+    }
+    put_unit(mut vm, mut sink, '"')
+}
+
+/// The rest of `quote` for a Latin-1 string, which holds no surrogate: copies each run that needs
+/// no escape in one piece.
+priv fn quote_latin1(mut vm: js.Vm, s: u32, mut sink: Sink) {
+    let start = s.to_u64() + 16
+    let end = start + vm.heap.str_len(s).to_u64()
+    while true {
+        let stop = find_special(vm.heap.bytes, start, end)
+        if stop > start { put_heap(mut vm, mut sink, start, (stop - start).to_u32()) }
+        if stop == end { break }
+        quoted_escape(mut vm, vm.heap.bytes[stop].to_u16(), mut sink)
+        start = stop + 1
+    }
+    put_unit(mut vm, mut sink, '"')
+}
+
+priv fn quoted_escape(mut vm: js.Vm, u: u16, mut sink: Sink) {
+    match u {
+        '"' => put_text(mut vm, mut sink, "\\\""),
+        '\\' => put_text(mut vm, mut sink, "\\\\"),
+        '\n' => put_text(mut vm, mut sink, "\\n"),
+        '\r' => put_text(mut vm, mut sink, "\\r"),
+        '\t' => put_text(mut vm, mut sink, "\\t"),
+        8 => put_text(mut vm, mut sink, "\\b"),
+        12 => put_text(mut vm, mut sink, "\\f"),
+        _ => {
+            let text: [u8; 6] = [
+                '\\',
+                'u',
+                DIGITS[(u >> 12).to_u64()],
+                DIGITS[((u >> 8) & 15).to_u64()],
+                DIGITS[((u >> 4) & 15).to_u64()],
+                DIGITS[(u & 15).to_u64()],
+            ]
+            put_text(mut vm, mut sink, text)
+        },
+    }
+}
+
+priv fn open(mut vm: js.Vm, v: js.Value, options: js.json.Options, mut sink: Sink) -> Level fails { js.Error } {
+    let o = vm.obj(v)
+    if o.class == .Array {
+        put_unit(mut vm, mut sink, '[')
+        return Level { v, keys: js.UNDEFINED }
+    }
+    put_unit(mut vm, mut sink, '{')
+    if options.replacer_keys != js.UNDEFINED { return Level { v, keys: options.replacer_keys } }
+    let target = if o.class == .Proxy { js.Value.object(o.a) } else { v }
+    if plain_data(vm, target, sink) { return Level { v, keys: js.NULL } }
+    // The key list is a new array, which a direct walk must not allocate. The walk stops before it
+    // reads this level.
+    if sink.mode == .Direct {
+        sink.failed = true
+        return Level { v, keys: js.NULL }
+    }
+    let keys = js.iter.own_keys(mut vm, target)?
+    Level { v, keys }
+}
+
+/// Whether `v` is a plain object whose own properties are all data properties with no array index
+/// key. Its members are then its props in order, so the walk reads them in place and lists no
+/// keys. A walk runs no JavaScript, so the props stay put while it reads them.
+priv fn plain_data(vm: js.Vm, v: js.Value, sink: Sink) -> bool {
+    let o = vm.obj(v)
+    if o.class != .Plain { return false }
+    for i in 0..vm.prop_count(v.payload()) {
+        let p = vm.heap.prop(o.props, i)
+        if p.flags & js.PROP_ACCESSOR != 0 { return false }
+        // A direct walk only writes keys of plain data objects, never index keys.
+        if sink.prefixes[prefix_slot(p.key)].key == p.key { continue }
+        if vm.array_index(p.key).is_some() { return false }
+    }
+    true
+}
+
+@inline
+priv fn prefix_slot(k: u32) -> u64 { (js.own_slot(k, 0) % 16).to_u64() }
+
+/// The count of members a container's level steps through.
+@inline
+priv fn member_count(vm: js.Vm, level: Level) -> u32 {
+    if level.keys == js.UNDEFINED { return vm.obj(level.v).b }
+    if level.keys == js.NULL { return vm.obj(level.v).count }
+    vm.obj(level.keys).b
+}
+
+priv fn newline(mut vm: js.Vm, options: js.json.Options, gap_str: u32, depth: u32, mut sink: Sink) {
+    put_unit(mut vm, mut sink, '\n')
+    let text = options.gap & GAP_STRING != 0
+    let n = options.gap & 0xFF
+    for _ in 0..depth {
+        for i in 0..n { put_unit(mut vm, mut sink, if text { vm.heap.unit(gap_str, i) } else { ' ' }) }
+    }
+}
+
+priv fn write_key(mut vm: js.Vm, mut sink: Sink, k: u32) {
+    let slot = prefix_slot(k)
+    let start = sink.len
+    let known = sink.prefixes[slot]
+    if sink.mode == .Direct && known.key == k {
+        assert known.start + known.len <= start
+        let from = sink.base + known.start.to_u64()
+        // Copy a short prefix in two fixed-width moves. The ranges within each prefix may overlap,
+        // but both reads precede the current write position.
+        if known.len >= 4 && known.len <= 8 && known.len <= sink.cap.saturating_sub(start) {
+            let tail = known.len.to_u64() - 4
+            let to = sink.base + start.to_u64()
+            let head = std.bytes.load_u32_le(vm.heap.bytes, from)
+            let last = std.bytes.load_u32_le(vm.heap.bytes, from + tail)
+            std.bytes.store_u32_le_slice(mut vm.heap.bytes, to, head)
+            std.bytes.store_u32_le_slice(mut vm.heap.bytes, to + tail, last)
+            sink.len += known.len
+        } else {
+            put_heap(mut vm, mut sink, from, known.len)
+        }
+        return
+    }
+    quote(mut vm, k, mut sink)
+    put_unit(mut vm, mut sink, ':')
+    if sink.mode == .Direct && !sink.failed {
+        sink.prefixes[slot] = Prefix { key: k, start, len: sink.len - start }
+    }
+}
+
+/// A nested container, the end of this one, a failed direct write, or a call to JavaScript.
+@derive(Copy)
+enum Member {
+    Child(js.Value)
+    Done
+    Full
+    Retry
+}
+
+/// Writes a run of scalar members before returning to `walk` for a nested container. No JavaScript
+/// or collection runs here, so the array elements and property table stay put.
+priv fn next_child(
+    mut vm: js.Vm,
+    mut level: Level,
+    options: js.json.Options,
+    gap_str: u32,
+    depth: u32,
+    mut sink: Sink,
+) -> Member fails { js.Error } {
+    let is_array = level.keys == js.UNDEFINED
+    let count = member_count(vm, level)
+    let o = vm.obj(level.v)
+    let buffered = if is_array { o.buffered() } else { 0 }
+    while level.i < count {
+        let i = level.i
+        level.i += 1
+        let k: u32 = 0
+        let raw = js.HOLE
+        if is_array {
+            separate(mut vm, mut level, options, gap_str, depth, mut sink)
+            // A hole reads through the prototype chain by a key string, which a direct walk must
+            // not allocate.
+            if i < buffered { raw = vm.heap.value_at(o.a, i) }
+            if raw == js.HOLE {
+                if sink.mode == .Direct {
+                    sink.failed = true
+                    return .Full
+                }
+                raw = vm.read_element(level.v, i)?
+            }
+        } else if level.keys == js.NULL {
+            let p = vm.heap.prop(o.props, i)
+            if p.flags & (js.PROP_HIDDEN | js.PROP_PRIVATE) != 0 || vm.heap.is_sym(p.key) { continue }
+            k = p.key
+            raw = vm.data_value(p)
+        } else {
+            let name = vm.element(level.keys, i)
+            k = vm.to_key(name)?
+            let source = if o.class == .Proxy { js.Value.object(o.a) } else { level.v }
+            raw = vm.get_prop(source, k)?
+        }
+        let .Some(e) = prepare(mut vm, raw, mut sink)? else { return .Retry }
+        if !serializable(vm, e) {
+            if is_array { put_text(mut vm, mut sink, "null") }
+            continue
+        }
+        if !is_array {
+            separate(mut vm, mut level, options, gap_str, depth, mut sink)
+            write_key(mut vm, mut sink, k)
+            if options.gap != 0 { put_unit(mut vm, mut sink, ' ') }
+        }
+        if !scalar_out(mut vm, e, mut sink)? { return .Child(e) }
+        if sink.failed { return .Full }
+    }
+    .Done
+}
+
+/// Writes what stands before a member: a comma after an earlier one, and the indentation.
+@inline
+priv fn separate(
+    mut vm: js.Vm,
+    mut level: Level,
+    options: js.json.Options,
+    gap_str: u32,
+    depth: u32,
+    mut sink: Sink,
+) {
+    if level.any { put_unit(mut vm, mut sink, ',') }
+    level.any = true
+    if options.gap != 0 { newline(mut vm, options, gap_str, depth, mut sink) }
+}
+
+priv fn close(
+    mut vm: js.Vm,
+    level: Level,
+    options: js.json.Options,
+    gap_str: u32,
+    depth: u32,
+    mut sink: Sink,
+) {
+    if level.any && options.gap != 0 { newline(mut vm, options, gap_str, depth, mut sink) }
+    put_unit(mut vm, mut sink, if level.keys == js.UNDEFINED { ']' } else { '}' })
+}

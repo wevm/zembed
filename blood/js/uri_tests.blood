@@ -1,0 +1,120 @@
+// The laws of URI encoding: a decode undoes an encode, a lone surrogate throws, and the encoder
+// agrees with one that writes each UTF-8 byte by itself.
+namespace js.uri.uri_tests
+
+@derive(Copy, Eq)
+priv enum Bug {
+    None
+    /// The reference leaves a tilde encoded.
+    Tilde
+}
+
+const HEX: str = "0123456789ABCDEF"
+
+/// RFC 3986's unreserved characters as ECMA-262 lists them, plus `;/?:@&=+$,#` for `encodeURI`.
+priv fn keeps(b: u8, component: bool, bug: Bug) -> bool {
+    if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') { return true }
+    let marks = if component { "-_.!~*'()" } else { "-_.!~*'();/?:@&=+$$,#" }
+    if bug == .Tilde && b == '~' { return false }
+    for i in 0..marks.len() {
+        if marks.byte(i) == b { return true }
+    }
+    false
+}
+
+priv fn is_whole(text: [u16]) -> bool {
+    let i: u64 = 0
+    while i < text.len() {
+        let high = text[i] >= 0xD800 && text[i] < 0xDC00
+        if high && i + 1 < text.len() && text[i + 1] >= 0xDC00 && text[i + 1] < 0xE000 {
+            i += 2
+            continue
+        }
+        if text[i] >= 0xD800 && text[i] < 0xE000 { return false }
+        i += 1
+    }
+    true
+}
+
+priv fn encodes(mut t: std.Tape, bug: Bug) -> bool {
+    let vm = js.text_world_tests.realm()
+    let text = js.text_world_tests.draw_text(mut t, 30)
+    let component = t.bool()
+    let s = js.text_world_tests.string(mut vm, text, t.bool())
+    let id = if component { js.id.ENCODE_URI_COMPONENT } else { js.id.ENCODE_URI }
+    match js.text_world_tests.run(mut vm, id, js.UNDEFINED, [s]) {
+        .Failed => false,
+        .Threw(m) => (m == "expecting surrogate pair" || m == "invalid character") && !is_whole(text),
+        .Value(v) => {
+            if !is_whole(text) { return false }
+            let bytes: Vec<u8> = []
+            vm.heap.push_utf8(s.payload(), mut bytes)
+            let want: Vec<u8> = []
+            for b in bytes {
+                if keeps(b, component, bug) {
+                    want.push(b)
+                } else {
+                    want.push('%')
+                    want.push(HEX.byte((b >> 4).to_u64()))
+                    want.push(HEX.byte((b & 15).to_u64()))
+                }
+            }
+            let got: Vec<u8> = []
+            vm.heap.push_utf8(v.payload(), mut got)
+            if got != want { return false }
+            let back = if component { js.id.DECODE_URI_COMPONENT } else { js.id.DECODE_URI }
+            // `decodeURI` leaves the escapes of its reserved characters, but `encodeURI` writes none.
+            let .Value(d) = js.text_world_tests.run(mut vm, back, js.UNDEFINED, [v]) else { return false }
+            js.text_world_tests.units(vm, d) == text
+        },
+    }
+}
+
+test "a URI decodes to the text it encodes" {
+    verify.property(seed: 7201, trials: 2000) { mut t => encodes(mut t, .None) }
+    let broken = verify.check(.{ name: "uri", seed: 7201, trials: 2000 }) { mut t => encodes(mut t, .Tilde) }
+    verify.breaks("tilde encoded", broken, .{}).assert_caught()
+}
+
+/// `unescape(escape(s))` is `s` for every string, lone surrogates included.
+priv fn escapes(mut t: std.Tape, twice: bool) -> bool {
+    let vm = js.text_world_tests.realm()
+    let text = js.text_world_tests.draw_text(mut t, 30)
+    let s = js.text_world_tests.string(mut vm, text, t.bool())
+    let .Value(e) = js.text_world_tests.run(mut vm, js.id.ESCAPE, js.UNDEFINED, [s]) else { return false }
+    if vm.heap.is_wide(e.payload()) { return false }
+    let .Value(d) = js.text_world_tests.run(mut vm, js.id.UNESCAPE, js.UNDEFINED, [e]) else { return false }
+    let out = js.text_world_tests.units(vm, d)
+    if !twice { return out == text }
+    // A second unescape changes a text that spells an escape itself.
+    let .Value(again) = js.text_world_tests.run(mut vm, js.id.ESCAPE, js.UNDEFINED, [e]) else { return false }
+    js.text_world_tests.units(vm, again) == js.text_world_tests.units(vm, e)
+}
+
+test "unescape undoes escape" {
+    verify.property(seed: 7202, trials: 1500) { mut t => escapes(mut t, false) }
+    let broken = verify.check(.{ name: "escape", seed: 7202, trials: 1500 }) { mut t => escapes(mut t, true) }
+    verify.breaks("escape is idempotent", broken, .{}).assert_caught()
+}
+
+/// Decoding any text ends in a string or a URIError.
+priv fn decodes_any(text: Vec<u16>) -> bool {
+    let vm = js.text_world_tests.small_realm()
+    let s = js.text_world_tests.string(mut vm, text, false)
+    for id in [js.id.DECODE_URI, js.id.DECODE_URI_COMPONENT, js.id.UNESCAPE] {
+        if js.text_world_tests.run(mut vm, id, js.UNDEFINED, [s]) is .Failed { return false }
+    }
+    true
+}
+
+test "decoding takes any text" (seed: u64, mut t: std.Tape) {
+    let text = t.vec<u16>(40) { mut t =>
+        match t.pick(4) {
+            0 => '%',
+            1 => HEX.byte(t.pick(16)).to_u16(),
+            2 => 'u',
+            _ => t.pick(0x10000).to_u16(),
+        }
+    }
+    assert decodes_any(text)
+}
