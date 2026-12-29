@@ -3,6 +3,9 @@
 // `builtins.js`'s `mergeSort` drives a stable bottom-up merge sort with `sort_step`. A state
 // array holds `SORT_HEAD` registers and then a buffer as long as the items. Each pass merges
 // between the items and that buffer. No native calls back into the interpreter.
+//
+// Difference from Zig, which walks the comparator's bytecode and prefetches the objects it reads:
+// `sort_steps` decodes the comparator once, and `SortFields` keeps the numbers it reads.
 namespace js.natives
 
 /// The slots of a sort's state array before its buffer: the operands of the pending
