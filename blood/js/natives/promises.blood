@@ -1,0 +1,149 @@
+// Ports the promise natives of src/natives.zig at 6818f0cd.
+namespace js.natives
+
+/// Runs a native from `Promise.resolve` to `__intrinsics.promiseAllElement`.
+fn promise_native(mut vm: js.Vm, id: u32, this: js.Value, args: js.Args) -> js.Value fails { js.Error } {
+    let v = vm.arg(args, 0)
+    match id {
+        js.id.PROMISE_RESOLVE => promise_resolve(mut vm, this, v)?,
+        js.id.PROMISE_REJECT => {
+            if !is_native(vm, this, js.id.PROMISE) { return vm.slow_path("promiseReject")? }
+            let p = js.promise.create(mut vm)?
+            js.promise.reject(mut vm, p, v)?
+            p
+        },
+        js.id.PROMISE_PROTOTYPE_THEN => {
+            // Any other species takes the slow path, which builds the derived promise through
+            // the species constructor.
+            if !js.promise.is_promise(vm, this) { fail vm.throw_type("not a promise") }
+            if !promise_species(mut vm, this)? { return vm.slow_path("promiseThen")? }
+            perform_then(mut vm, this, v, vm.arg(args, 1))?
+        },
+        js.id.INTRINSICS_IS_PROMISE => js.Value.boolean(js.promise.is_promise(vm, v)),
+        js.id.INTRINSICS_PERFORM_THEN => {
+            if !js.promise.is_promise(vm, v) { fail vm.throw_type("not a promise") }
+            perform_then(mut vm, v, vm.arg(args, 1), vm.arg(args, 2))?
+        },
+        js.id.INTRINSICS_PROMISE_ALL_READY => {
+            let ready = promise_all_ready(mut vm, v, vm.arg(args, 1))?
+            js.Value.boolean(ready)
+        },
+        _ => {
+            assert id == js.id.INTRINSICS_PROMISE_ALL_ELEMENT
+            promise_all_element(mut vm, v, vm.arg(args, 1))?
+        },
+    }
+}
+
+/// `v.constructor`, or none when JavaScript decides it: a getter or a proxy.
+fn constructor_of(mut vm: js.Vm, v: js.Value) -> Option<js.Value> fails { js.Error } {
+    let k = vm.key("constructor")?
+    let found = vm.lookup(v, k)?
+    if found is .Value(c) { .Some(c) } else { .None }
+}
+
+/// Whether SpeciesConstructor(`p`, %Promise%) is the realm's Promise without running
+/// JavaScript: `p.constructor` is undefined, or the native Promise with its native species
+/// getter.
+fn promise_species(mut vm: js.Vm, p: js.Value) -> bool fails { js.Error } {
+    assert js.promise.is_promise(vm, p)
+    let ctor = constructor_of(mut vm, p)?
+    let .Some(c) = ctor else { return false }
+    if c == js.UNDEFINED { return true }
+    if !is_native(vm, c, js.id.PROMISE) { return false }
+    let found = vm.lookup(c, vm.realm.sym_species)?
+    let .Accessor(a) = found else { return false }
+    is_native(vm, vm.obj(a).value, js.id.SPECIES_GET_SYM_SPECIES)
+}
+
+/// Adoption can skip the unused derived promise only when neither `then` nor species runs JS.
+pub fn can_adopt(mut vm: js.Vm, p: js.Value, then: js.Value) -> bool fails { js.Error } {
+    if !js.promise.is_promise(vm, p) { return false }
+    if !is_native(vm, then, js.id.PROMISE_PROTOTYPE_THEN) { return false }
+    promise_species(mut vm, p)?
+}
+
+/// PromiseResolve(%Promise%, x). Another constructor, or a promise whose `constructor` is not
+/// the native Promise, takes the slow path `promiseResolve`.
+fn promise_resolve(mut vm: js.Vm, this: js.Value, x: js.Value) -> js.Value fails { js.Error } {
+    if !is_native(vm, this, js.id.PROMISE) { return vm.slow_path("promiseResolve")? }
+    if js.promise.is_promise(vm, x) {
+        let ctor = constructor_of(mut vm, x)?
+        if ctor is .Some(c) && is_native(vm, c, js.id.PROMISE) { return x }
+        return vm.slow_path("promiseResolve")?
+    }
+    if js.promise.needs_lookup(mut vm, x)? { return vm.slow_path("promiseResolve")? }
+    js.promise.to_promise(mut vm, x)?
+}
+
+/// PerformPromiseThen with a derived promise of the realm's Promise.
+fn perform_then(mut vm: js.Vm, p: js.Value, ok: js.Value, err: js.Value) -> js.Value fails { js.Error } {
+    let derived = js.promise.create(mut vm)?
+    let on_ok = if vm.is_callable(ok) { ok } else { js.UNDEFINED }
+    let on_err = if vm.is_callable(err) { err } else { js.UNDEFINED }
+    js.promise.add_reaction(mut vm, p, on_ok, on_err, derived, 0)?
+    derived
+}
+
+/// `__intrinsics.promiseAllReady(C, list)`, for `builtins.js`: whether `Promise.all` with
+/// constructor `C` over `list` reads only data properties and calls only natives that run no
+/// JavaScript before its loop adds the reactions. `C` is a native Promise whose `resolve` is
+/// the native one. `list` is a dense array without accessors whose iterator and its `next` are
+/// the native ones. Every element is a promise whose `constructor` is `C` and whose `then` and
+/// species are the native ones (ECMA-262 27.2.4.1, 27.2.4.7.1 and 27.2.5.4).
+fn promise_all_ready(mut vm: js.Vm, c: js.Value, list: js.Value) -> bool fails { js.Error } {
+    if !is_native(vm, c, js.id.PROMISE) { return false }
+    let resolve_key = vm.key("resolve")?
+    let resolve = data_of(mut vm, c, resolve_key)?
+    if !is_native(vm, resolve, js.id.PROMISE_RESOLVE) { return false }
+    if !realm_array(vm, list) || !native_source(vm, list) || vm.obj(list).value.is_object() { return false }
+    let values = data_of(mut vm, list, vm.realm.sym_iterator)?
+    if !is_native(vm, values, js.id.ARRAY_PROTOTYPE_VALUES) { return false }
+    let next_key = vm.key("next")?
+    let next = data_of(mut vm, js.Value.object(vm.realm.iterator), next_key)?
+    if !is_native(vm, next, js.id.ARRAY_ITERATOR_PROTOTYPE_NEXT) { return false }
+    let then_key = vm.key("then")?
+    let o = vm.obj(list)
+    if o.b > o.c { return false }
+    // Promises without own properties that share a checked prototype read the same values.
+    let checked: u32 = 0
+    for i in 0..o.b {
+        let x = vm.heap.value_at(o.a, i)
+        if !js.promise.is_promise(vm, x) { return false }
+        let p = vm.obj(x)
+        if checked != 0 && p.count == 0 && p.proto == checked { continue }
+        let ctor = constructor_of(mut vm, x)?
+        if !(ctor is .Some(found) && found == c) { return false }
+        let then = data_of(mut vm, x, then_key)?
+        if !is_native(vm, then, js.id.PROMISE_PROTOTYPE_THEN) { return false }
+        if !promise_species(mut vm, x)? { return false }
+        checked = if p.count == 0 { p.proto } else { 0 }
+    }
+    true
+}
+
+/// `__intrinsics.promiseAllElement(state, i)`, for `builtins.js`: the resolve element function
+/// of index `i` for a `Promise.all` whose state array `state` holds the values, the resolve
+/// function of the result and the count of elements left (ECMA-262 27.2.4.1.3).
+fn promise_all_element(mut vm: js.Vm, state: js.Value, i: js.Value) -> js.Value fails { js.Error } {
+    if !all_state(vm, state, i) { fail vm.throw_type("bad state") }
+    let f = js.builtins.new_native(mut vm, js.id.SPECIAL_ALL_ELEMENT)?
+    vm.heap.set_value(f.payload(), state)
+    vm.heap.set_b(f.payload(), i.as_number().to_u32())
+    f
+}
+
+/// Whether `state` is the state of a `Promise.all` that has an element at index `i`.
+fn all_state(vm: js.Vm, state: js.Value, i: js.Value) -> bool {
+    if !realm_array(vm, state) || vm.buffered(state) != 3 { return false }
+    if !is_native(vm, vm.element(state, 1), js.id.SPECIAL_RESOLVE_FN) || !i.is_number() { return false }
+    let n = vm.buffered(vm.element(state, 0)).to_f64()
+    i.as_number() >= 0.0 && i.as_number() < n
+}
+
+/// The value of data property `key` of `v` or its prototypes, or undefined for a getter, a
+/// proxy or a missing property. It runs no JavaScript.
+fn data_of(mut vm: js.Vm, v: js.Value, key: u32) -> js.Value fails { js.Error } {
+    let found = vm.lookup(v, key)?
+    if found is .Value(x) { x } else { js.UNDEFINED }
+}

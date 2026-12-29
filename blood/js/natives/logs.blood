@@ -1,0 +1,175 @@
+// Ports the logarithms of Zig 0.17.1's lib/compiler_rt (log.zig, log2.zig and log10.zig) and the
+// cube root of its lib/std/math/cbrt.zig, whose rounding `Math` shows.
+namespace js.natives
+
+const TWO_52: f64 = 4503599627370496.0
+const TWO_54: f64 = 18014398509481984.0
+
+const LOG_NEAR: [f64; 11] = [
+    -0.5,
+    0.3333333333333352,
+    -0.24999999999998432,
+    0.19999999999320328,
+    -0.16666666669929706,
+    0.14285715076560868,
+    -0.12499997863982555,
+    0.11110712032936046,
+    -0.10000486757818193,
+    0.09181994006195467,
+    -0.08328363062289341,
+]
+
+const LOG_POLY: [f64; 5] = [
+    -0.5000000000000001,
+    0.33333333331825593,
+    -0.2499999999622955,
+    0.20000304511814496,
+    -0.16667054827627667,
+]
+
+/// The natural logarithm of `x`.
+pub fn log(x: f64) -> f64 {
+    let ix = x.to_bits().to_i64()
+    if 0x3FEE_0000_0000_0000 <= ix && ix < 0x3FF0_9000_0000_0000 { return log_near(x) }
+    let top = (x.to_bits() >> 48).to_u32()
+    if top < 0x0010 || top >= 0x7FF0 {
+        if x == 0.0 { return -std.f64.INFINITY }
+        if x == std.f64.INFINITY { return x }
+        if top & 0x8000 != 0 || top & 0x7FF0 == 0x7FF0 { return std.f64.NAN }
+        ix = (x * TWO_52).to_bits().to_i64() - (52 << 52)
+    }
+    let tmp = ix - 0x3FE6_0000_0000_0000
+    let i = (tmp >> 45 & 127).to_u64()
+    let k = tmp >> 52
+    let z = std.f64.from_bits((ix - (k << 52)).to_u64())
+    let row = LOG_TABLE[i]
+    let invc = std.f64.from_bits(row[0])
+    let logc = std.f64.from_bits(row[1])
+    let r = (z - std.f64.from_bits(row[2]) - std.f64.from_bits(row[3])) * invc
+    let kd = k.to_f64()
+    let w = kd * 0.6931471805598903 + logc
+    let hi = w + r
+    let lo = w - hi + r + kd * 5.497923018708371e-14
+    let r2 = r * r
+    let p = LOG_POLY[1] + r * LOG_POLY[2] + r2 * (LOG_POLY[3] + r * LOG_POLY[4])
+    lo + r2 * LOG_POLY[0] + r * r2 * p + hi
+}
+
+/// The natural logarithm of `x` near 1.
+fn log_near(x: f64) -> f64 {
+    if x == 1.0 { return 0.0 }
+    let r = x - 1.0
+    let r2 = r * r
+    let r3 = r * r2
+    let p = LOG_NEAR[7] + r * LOG_NEAR[8] + r2 * LOG_NEAR[9] + r3 * LOG_NEAR[10]
+    let q = LOG_NEAR[4] + r * LOG_NEAR[5] + r2 * LOG_NEAR[6] + r3 * p
+    let y = r3 * (LOG_NEAR[1] + r * LOG_NEAR[2] + r2 * LOG_NEAR[3] + r3 * q)
+    let w = r * 134217728.0
+    let rhi = r + w - w
+    let rlo = r - rhi
+    w = rhi * rhi * LOG_NEAR[0]
+    let hi = r + w
+    let lo = r - hi + w + LOG_NEAR[0] * rlo * (rhi + r)
+    y + lo + hi
+}
+
+/// The parts of a logarithm in base 2 or 10: `hi + lo` is about `log(x) - k * log(2)`.
+@derive(Copy)
+struct Parts { hi: f64, lo: f64, k: f64 }
+
+const LG: [f64; 7] = [
+    0.6666666666666735,
+    0.3999999999940942,
+    0.2857142874366239,
+    0.22222198432149784,
+    0.1818357216161805,
+    0.15313837699209373,
+    0.14798198605116586,
+]
+
+/// Splits the logarithm of `x`, which is positive, finite and not 1.
+fn log_parts(x: f64) -> Parts {
+    let bits = x.to_bits()
+    let hx = (bits >> 32).to_u32()
+    let k: i32 = 0
+    if hx < 0x0010_0000 {
+        // The low half of `bits` stays that of `x` itself, as in the Zig function, so the
+        // logarithm of a subnormal number is inexact.
+        k = -54
+        hx = ((x * TWO_54).to_bits() >> 32).to_u32()
+    }
+    // x into [sqrt(2) / 2, sqrt(2)]
+    hx += 0x3FF0_0000 - 0x3FE6_A09E
+    k += (hx >> 20).to_i32() - 0x3FF
+    hx = (hx & 0x000F_FFFF) + 0x3FE6_A09E
+    let f = std.f64.from_bits(hx.to_u64() << 32 | bits & 0xFFFF_FFFF) - 1.0
+    let hfsq = 0.5 * f * f
+    let s = f / (2.0 + f)
+    let z = s * s
+    let w = z * z
+    let t1 = w * (LG[1] + w * (LG[3] + w * LG[5]))
+    let t2 = z * (LG[0] + w * (LG[2] + w * (LG[4] + w * LG[6])))
+    let r = t2 + t1
+    // hi + lo = f - hfsq + s * (hfsq + R) ~ log(1 + f)
+    let hi = std.f64.from_bits((f - hfsq).to_bits() & 0xFFFF_FFFF_0000_0000)
+    let lo = f - hi - hfsq + s * (hfsq + r)
+    Parts { hi, lo, k: k.to_f64() }
+}
+
+/// The logarithm of a zero, a negative number, an infinity, NaN or 1 in any base.
+fn log_special(x: f64) -> Option<f64> {
+    if x == 0.0 { return .Some(-std.f64.INFINITY) }
+    if x < 0.0 || x.is_nan() { return .Some(std.f64.NAN) }
+    if x == std.f64.INFINITY { return .Some(x) }
+    if x == 1.0 { return .Some(0.0) }
+    .None
+}
+
+pub fn log2(x: f64) -> f64 {
+    if log_special(x) is .Some(y) { return y }
+    let p = log_parts(x)
+    let hi = p.hi * 1.4426950407214463
+    let lo = (p.lo + p.hi) * 1.6751713164886512e-10 + p.lo * 1.4426950407214463
+    let w = p.k + hi
+    lo += (p.k - w) + hi
+    lo + w
+}
+
+pub fn log10(x: f64) -> f64 {
+    if log_special(x) is .Some(y) { return y }
+    let p = log_parts(x)
+    // hi + lo ~ log10(1 + f) + k * log10(2)
+    let hi = p.hi * 0.4342944818781689
+    let y = p.k * 0.30102999566361177
+    let lo = p.k * 3.694239077158931e-13 + (p.lo + p.hi) * 2.5082946711645275e-11 + p.lo * 0.4342944818781689
+    let w = y + hi
+    lo += (y - w) + hi
+    lo + w
+}
+
+/// The cube root of `x`.
+pub fn cbrt(x: f64) -> f64 {
+    let bits = x.to_bits()
+    let hx = (bits >> 32).to_u32() & 0x7FFF_FFFF
+    if hx >= 0x7FF0_0000 || x == 0.0 { return x + x }
+    // cbrt to ~5bits
+    if hx < 0x0010_0000 {
+        bits = (x * TWO_54).to_bits()
+        hx = ((bits >> 32).to_u32() & 0x7FFF_FFFF) / 3 + 696_219_795
+    } else {
+        hx = hx / 3 + 715_094_163
+    }
+    let t = std.f64.from_bits(bits & 1 << 63 | hx.to_u64() << 32)
+    // cbrt to 23 bits
+    // cbrt(x) = t * cbrt(x / t^3) ~= t * P(t^3 / x)
+    let r = (t * t) * (t / x)
+    let p = 1.87595182427177 + r * (-1.8849797954337717 + r * 1.6214297201053545)
+    t = t * (p + ((r * r) * r) * (-0.758397934778766 + r * 0.14599619288661245))
+    // Round t away from 0 to 23 bits
+    t = std.f64.from_bits(t.to_bits() + 0x8000_0000 & 0xFFFF_FFFF_C000_0000)
+    // one step newton to 53 bits
+    let s = t * t
+    let q = x / s
+    q = (q - t) / (t + t + q)
+    t + t * q
+}

@@ -1,81 +1,285 @@
-// Stub of the port of src/builtins.zig at 6818f0cd.
+// Ports the natives and helpers of src/builtins.zig at 6818f0cd.
+//
+// Each native has a path, such as `Array.prototype.push`, and `setup` installs every one at its
+// path. Builtins that call functions are JavaScript, in `builtins.js`, which the image build
+// compiles and runs once with the internals they need.
+//
+// A native allocates before it changes anything the caller can see, or rolls its change back,
+// because the interpreter runs an instruction again after a collection.
 namespace js.builtins
 
+/// The entries of the array the cell prelude shares with the engine, `extra_roots[3]`.
 pub const CELL_SLOTS: u32 = 17
+
+/// The prelude's function that reports a blocked synchronous call: it takes the call and
+/// returns its ID.
 pub const BLOCK_SLOT: u32 = 15
+
+/// A blocked synchronous call's state: undefined, the call the host reported while the run
+/// stops, its ID while the cell waits on it, then a one-element array of the host's answer
+/// until the call runs again.
 pub const HOST_SLOT: u32 = 16
 
+/// Runs a native of the table's first entries, which the call path does not enter frames for.
+pub fn own_native(mut vm: js.Vm, id: u32, this: js.Value, args: js.Args) -> js.Value fails { js.Error } {
+    match id {
+        js.id.SPECIAL_RESOLVE_FN => resolve_fn(mut vm, args)?,
+        js.id.SPECIAL_REJECT_FN => reject_fn(mut vm, args)?,
+        js.id.SPECIAL_ALL_ELEMENT => all_element_fn(mut vm, args)?,
+        js.id.INTRINSICS_REGISTER => register_fn(mut vm, args)?,
+        js.id.INTRINSICS_ORDER_REALM => {
+            js.order.apply(mut vm)
+            js.UNDEFINED
+        },
+        js.id.INTRINSICS_CLOSURE_KIND => closure_kind(vm, vm.arg(args, 0)),
+        // The `%ThrowTypeError%` of a strict function's `arguments.callee`.
+        js.id.THROW_TYPE_ERROR => fail vm.throw_type("invalid property access"),
+        js.id.FUNCTION_PROTOTYPE => {
+            // `Function.prototype` itself takes any arguments and returns undefined.
+            assert vm.realm.function != 0
+            if vm.constructing { fail vm.throw_type("not a constructor") }
+            js.UNDEFINED
+        },
+        js.id.FUNCTION_PROTOTYPE_GET_FILE_NAME => function_file_name(mut vm, this)?,
+        js.id.FUNCTION_PROTOTYPE_GET_LINE_NUMBER => function_position(vm, this, false),
+        js.id.FUNCTION_PROTOTYPE_GET_COLUMN_NUMBER => function_position(vm, this, true),
+        _ => fail vm.throw_type("not a function"),
+    }
+}
+
+/// The code of closure `f` whose source has a name, or 0 for a native or a builtin written in
+/// JavaScript, which appear as native functions.
+fn closure_code(vm: js.Vm, f: js.Value) -> u32 {
+    if !vm.is_class(f, .Closure) { return 0 }
+    let at = vm.obj(f).a
+    if unnamed_source(vm, at) { return 0 }
+    let code = vm.heap.code(at)
+    assert code.text_start.to_u64() <= vm.sources[code.source.to_u64()].text.len()
+    at
+}
+
+/// Whether code cell `at` counts as the engine's own: its source has no name. Code that
+/// `Function` compiled names its source here, not the text it holds.
+fn unnamed_source(vm: js.Vm, at: u32) -> bool { vm.sources[vm.heap.code(at).source.to_u64()].name.is_empty() }
+
+/// `Function.prototype.fileName`: the source's name for a closure, else undefined.
+fn function_file_name(mut vm: js.Vm, this: js.Value) -> js.Value fails { js.Error } {
+    let at = closure_code(vm, this)
+    if at == 0 { return js.UNDEFINED }
+    let name = vm.sources[vm.heap.code(at).source.to_u64()].name.clone()
+    assert name.len() > 0
+    let s = vm.heap.utf8(name)?
+    js.Value.string(s)
+}
+
+/// `Function.prototype.lineNumber` and `columnNumber`: where a closure's text starts, from 1.
+fn function_position(vm: js.Vm, this: js.Value, column: bool) -> js.Value {
+    let at = closure_code(vm, this)
+    if at == 0 { return js.UNDEFINED }
+    let code = vm.heap.code(at)
+    let text = vm.sources[code.source.to_u64()].text.view_of()
+    let line_start: u32 = 0
+    let lines: u32 = 0
+    for i in 0..code.text_start {
+        if text[i.to_u64()] == '\n' {
+            lines += 1
+            line_start = i + 1
+        }
+    }
+    // The engine counts a function's column from 0 on the first line, but never below 1, and
+    // from 1 on later lines.
+    if !column { return js.Value.of_u32(lines + 1) }
+    if lines == 0 { return js.Value.of_u32(std.num.max(code.text_start, 1)) }
+    js.Value.of_u32(code.text_start - line_start + 1)
+}
+
+/// A strict function's `arguments` for `values`: the values at their indices, `length`,
+/// `Symbol.iterator`, and a `callee` that throws.
 pub fn arguments_object(mut vm: js.Vm, values: js.Args) -> js.Value fails { js.Error } {
-    assert false
-    js.UNDEFINED
+    let o = vm.new_object(vm.realm.object, .Plain)?
+    for i in 0..values.n {
+        let k = vm.number_string(i.to_f64())?
+        vm.set_own(o, k, vm.arg(values, i), 0)?
+    }
+    let length = vm.key("length")?
+    vm.set_own(o, length, js.Value.of_u32(values.n), js.PROP_HIDDEN)?
+    let iterate = js.Value.object(vm.realm.array_values)
+    vm.set_own(o, vm.realm.sym_iterator, iterate, js.PROP_HIDDEN)?
+    // One %ThrowTypeError% per realm guards `callee` and the `caller` and `arguments` of
+    // Function.prototype (ECMA-262 10.2.4.1).
+    let thrower = js.Value.object(vm.realm.thrower)
+    let callee = vm.key("callee")?
+    vm.define_accessor(o, callee, .Some(thrower), .Some(thrower), js.PROP_HIDDEN | js.PROP_NONCONFIG)?
+    vm.heap.set_bits(o.payload(), vm.obj(o).bits | js.IS_ARGUMENTS)
+    assert vm.obj(o).count == values.n + 3
+    o
 }
 
+/// The generator method that special `id` is.
 pub fn gen_mode(id: u32) -> js.generator.Mode {
-    assert false
-    .Next
+    match id {
+        js.id.SPECIAL_GEN_NEXT => .Next,
+        js.id.SPECIAL_GEN_RETURN => .Return,
+        _ => {
+            assert id == js.id.SPECIAL_GEN_THROW
+            .Throw
+        },
+    }
 }
 
-pub fn plain_native(id: u32) -> bool {
-    assert false
-    false
+/// Reflect.construct distinguishes native (0), base (1), and derived (2) constructors.
+fn closure_kind(vm: js.Vm, f: js.Value) -> js.Value {
+    if !vm.is_class(f, .Closure) { return js.Value.of_u32(0) }
+    js.Value.of_u32(if vm.heap.code_flags(vm.obj(f).a) & js.CODE_DERIVED == 0 { 1 } else { 2 })
 }
 
-pub fn call_native(mut vm: js.Vm, callee: js.Value, this: js.Value, ret_sp: u32, args: u32, argc: u32, construct: bool, next: u32) fails { js.Error } {
-    assert false
-}
-
-pub fn invoke(mut vm: js.Vm, callee: js.Value, this: js.Value, ret_sp: u32, args: u32, argc: u32, construct: bool, next: u32, threaded: bool) fails { js.Error } {
-    assert false
-}
-
-pub fn invoke_native(mut vm: js.Vm, callee: js.Value, this: js.Value, args: js.Args) -> js.Value fails { js.Error } {
-    assert false
+/// `__intrinsics.register(slow)`: adds the slow paths that `builtins.js` defines to the
+/// realm's object of them. The first call's object becomes that object.
+fn register_fn(mut vm: js.Vm, args: js.Args) -> js.Value fails { js.Error } {
+    let o = vm.arg(args, 0)
+    if !o.is_object() { fail vm.throw_type("not an object") }
+    if vm.realm.js == 0 {
+        vm.realm.js = o.payload()
+        return js.UNDEFINED
+    }
+    if args.n == 2 && vm.is_callable(vm.arg(args, 1)) { vm.realm.modules = vm.arg(args, 1).payload() }
+    assign(mut vm, js.Value.object(vm.realm.js), o, js.NO_ARGS, false)?
+    assert vm.realm.js != o.payload()
     js.UNDEFINED
 }
 
-pub fn own_native(mut vm: js.Vm, id: u32, args: js.Args) -> js.Value fails { js.Error } {
-    assert false
-    js.UNDEFINED
-}
-
+/// The resolve and reject functions of promise `p`.
+/// Both functions hold one box: its `value` is `p`, and its `b` is the pair's
+/// `[[AlreadyResolved]]` record (ECMA-262, 27.2.1.3). Once either function ran, both do
+/// nothing, also while `p` waits on a thenable it was resolved with.
 pub fn resolving_functions(mut vm: js.Vm, p: js.Value) -> [js.Value; 2] fails { js.Error } {
-    assert false
-    [js.UNDEFINED; 2]
+    let pair = vm.new_object(0, .Box)?
+    let ok = new_native(mut vm, js.id.SPECIAL_RESOLVE_FN)?
+    let err = new_native(mut vm, js.id.SPECIAL_REJECT_FN)?
+    vm.heap.set_value(pair.payload(), p)
+    vm.heap.set_value(ok.payload(), pair)
+    vm.heap.set_value(err.payload(), pair)
+    assert vm.obj(pair).b == 0
+    [ok, err]
+}
+
+fn resolve_fn(mut vm: js.Vm, args: js.Args) -> js.Value fails { js.Error } {
+    let pair = vm.obj(vm.current_native).value
+    if vm.obj(pair).b != 0 { return js.UNDEFINED }
+    // The flag goes up after the call: a call that needs a collection changed nothing and
+    // runs again.
+    js.promise.resolve(mut vm, vm.obj(pair).value, vm.arg(args, 0))?
+    vm.heap.set_b(pair.payload(), 1)
+    js.UNDEFINED
+}
+
+fn reject_fn(mut vm: js.Vm, args: js.Args) -> js.Value fails { js.Error } {
+    let pair = vm.obj(vm.current_native).value
+    if vm.obj(pair).b != 0 { return js.UNDEFINED }
+    js.promise.reject(mut vm, vm.obj(pair).value, vm.arg(args, 0))?
+    vm.heap.set_b(pair.payload(), 1)
+    js.UNDEFINED
+}
+
+/// A `Promise.all` resolve element function (ECMA-262 27.2.4.1.3) that
+/// `__intrinsics.promiseAllElement` made. Its `value` is the call's state array: the values,
+/// the result's resolve function and the count of elements left. Its `b` is its index, and its
+/// `c` is its `[[AlreadyCalled]]` flag.
+fn all_element_fn(mut vm: js.Vm, args: js.Args) -> js.Value fails { js.Error } {
+    let f = vm.current_native
+    if vm.obj(f).c != 0 { return js.UNDEFINED }
+    let state = vm.obj(f).value
+    assert vm.buffered(state) == 3
+    let values = vm.element(state, 0)
+    let left = vm.element(state, 2).as_number()
+    assert left >= 1.0
+    // Each step can run again: a call that needs a collection changed nothing but this slot,
+    // which takes the same value again, so the count and the flag change after the call.
+    vm.put_element(values, vm.obj(f).b, vm.arg(args, 0))
+    if left == 1.0 {
+        let resolve = vm.element(state, 1)
+        let spilled = vm.spilled
+        let list = vm.spill([values])
+        let done = try invoke_native(mut vm, resolve, js.UNDEFINED, list)
+        vm.spilled = spilled
+        if done is .Err(e) { fail e }
+    }
+    vm.put_element(state, 2, js.Value.number(left - 1.0))
+    vm.heap.set_c(f.payload(), 1)
+    js.UNDEFINED
 }
 
 pub fn new_native(mut vm: js.Vm, id: u32) -> js.Value fails { js.Error } {
-    assert false
-    js.UNDEFINED
+    let f = vm.new_object(vm.realm.function, .Native)?
+    vm.heap.set_a(f.payload(), id)
+    f
 }
 
+/// Whether `k` is a property of `base` or its prototypes.
 pub fn has_property(mut vm: js.Vm, base: js.Value, k: u32) -> bool fails { js.Error } {
-    assert false
+    let at = base.payload()
+    let depth: u32 = 0
+    while at != 0 && depth < js.MAX_CHAIN {
+        // Virtual properties count: an array's `length`, a function's `name`, and the rest.
+        if js.object.has_own(mut vm, js.Value.object(at), k)? { return true }
+        if vm.heap.class(at) == .Typed && js.typed.numeric_key(vm, k).is_some() { return false }
+        at = vm.heap.obj(at).proto
+        depth += 1
+    }
+    assert depth < js.MAX_CHAIN
     false
 }
 
+/// Copies the enumerable own properties of `src` onto `target`, leaving out the keys in
+/// `skip`. Object spread creates each property, and `Object.assign`, with `assignment`, sets it
+/// as `target[k] = v` does, so a read-only property or a closed object throws.
 pub fn assign(mut vm: js.Vm, target: js.Value, src: js.Value, skip: js.Args, assignment: bool) fails { js.Error } {
-    assert false
+    if src.is_nullish() { return }
+    if src.is_string() {
+        for i in 0..vm.heap.str_len(src.payload()) {
+            let k = vm.number_string(i.to_f64())?
+            let v = vm.string_at(src.payload(), i)?
+            if assignment { vm.set_prop(target, k, v)? } else { vm.set_own(target, k, v, 0)? }
+        }
+        return
+    }
+    if !src.is_object() { return }
+    let sets = assignment || vm.is_class(target, .Array)
+    let keys = js.iter.own_keys(mut vm, src)?
+    for i in 0..vm.obj(keys).b {
+        let k = vm.element(keys, i).payload()
+        if !skips(vm, skip, k) { assign_one(mut vm, target, src, k, sets)? }
+    }
+    // Enumerable symbol keys follow the string keys, as OrdinaryOwnPropertyKeys lists them.
+    let j: u32 = 0
+    while j < vm.prop_count(src.payload()) {
+        let p = vm.prop(src.payload(), j)
+        j += 1
+        if !vm.heap.is_sym(p.key) || p.flags & (js.PROP_HIDDEN | js.PROP_PRIVATE) != 0 { continue }
+        if !skips(vm, skip, p.key) { assign_one(mut vm, target, src, p.key, sets)? }
+    }
 }
 
+fn skips(vm: js.Vm, skip: js.Args, k: u32) -> bool {
+    for i in 0..skip.n {
+        if vm.heap.str_eq(vm.arg(skip, i).payload(), k) { return true }
+    }
+    false
+}
+
+fn assign_one(mut vm: js.Vm, target: js.Value, src: js.Value, k: u32, sets: bool) fails { js.Error } {
+    let v = vm.get_prop(src, k)?
+    if sets { vm.set_prop(target, k, v)? } else { vm.set_own(target, k, v, 0)? }
+}
+
+/// A RegExp from a compiled program, its source, and its flags.
 pub fn new_reg_exp(mut vm: js.Vm, program: js.Value, source: js.Value, flags: js.Value) -> js.Value fails { js.Error } {
-    assert false
-    js.UNDEFINED
-}
-
-pub fn setup(mut vm: js.Vm) fails { js.Error } {
-    assert false
-}
-
-pub fn root(mut vm: js.Vm, name: [u8]) -> Option<u32> {
-    assert false
-    .None
-}
-
-pub fn install_on(mut vm: js.Vm, target: js.Value, name: [u8], f: js.Value) fails { js.Error } {
-    assert false
-}
-
-pub fn global_object(mut vm: js.Vm, name: [u8]) -> js.Value fails { js.Error } {
-    assert false
-    js.UNDEFINED
+    let r = vm.new_object(vm.realm.regexp, .RegExp)?
+    vm.heap.set_a(r.payload(), program.payload())
+    vm.heap.set_b(r.payload(), flags.payload())
+    vm.heap.set_value(r.payload(), source)
+    // RegExpAlloc defines `lastIndex` writable, hidden, and fixed (ECMA-262 22.2.3.2).
+    let k = vm.key("lastIndex")?
+    vm.set_own(r, k, js.Value.of_u32(0), js.PROP_HIDDEN | js.PROP_NONCONFIG)?
+    r
 }

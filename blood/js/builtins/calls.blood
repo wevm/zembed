@@ -1,0 +1,416 @@
+// Ports the native calls of src/builtins.zig at 6818f0cd.
+namespace js.builtins
+
+/// Whether `id` is a native the call path treats specially.
+@inline
+fn is_special(id: u32) -> bool { id <= js.id.SPECIAL_ALL_ELEMENT }
+
+/// Whether native `id` runs to its result inside `call_native`: no special that enters frames
+/// and no proxy path that a proxy argument would take.
+@inline
+pub fn plain_native(id: u32) -> bool { !is_special(id) && proxy_slot(id) == 0 }
+
+/// Calls native `callee`: its arguments start at stack index `args` and its result goes to
+/// `ret_sp`. The caller's pc moves to `next` once the result is in place.
+pub fn call_native(mut vm: js.Vm, callee: js.Value, this: js.Value, ret_sp: u32, args: u32, argc: u32, construct: bool, next: u32) fails { js.Error } {
+    let id = vm.obj(callee).a
+    if construct && !js.proxy.is_constructor(vm, callee) { fail vm.throw_type("not a constructor") }
+    if is_special(id) {
+        match id {
+            js.id.SPECIAL_CALL | js.id.SPECIAL_APPLY | js.id.SPECIAL_BOUND =>
+                return redirect(mut vm, id, callee, this, ret_sp, args, argc, construct, next)?,
+            js.id.SPECIAL_PROMISE_CTOR => return promise_constructor(mut vm, ret_sp, args, argc, construct, next)?,
+            js.id.SPECIAL_RESOLVE_FN | js.id.SPECIAL_REJECT_FN => {
+                if construct { fail vm.throw_type("not a constructor") }
+                let pair = vm.obj(vm.obj(callee).value)
+                let v = vm.arg(js.Args { at: args, n: argc }, 0)
+                if id == js.id.SPECIAL_RESOLVE_FN && pair.b == 0 && v != pair.value {
+                    if js.promise.needs_lookup(mut vm, v)? {
+                        let k = vm.key("resolveThen")?
+                        let target = vm.get_prop(js.Value.object(vm.realm.js), k)?
+                        slow_call(mut vm, target, pair.value, ret_sp, args, argc, next)?
+                        vm.heap.set_b(vm.obj(callee).value.payload(), 1)
+                        return
+                    }
+                }
+            },
+            js.id.SPECIAL_CONSTRUCT_WITH => return construct_with(mut vm, callee, ret_sp, args, argc, next)?,
+            js.id.SPECIAL_ALL_ELEMENT => if construct { fail vm.throw_type("not a constructor") },
+            _ => {
+                vm.current_native = callee
+                vm.in_native = true
+                let x = vm.arg(js.Args { at: args, n: argc }, 0)
+                let at = js.generator.Return { sp: ret_sp, next, listed: true }
+                let done = try js.generator.resume_gen(mut vm, this, gen_mode(id), x, at, 0)
+                vm.in_native = false
+                if done is .Err(e) { fail e }
+                return
+            },
+        }
+    }
+    invoke(mut vm, callee, this, ret_sp, args, argc, construct, next, false)?
+}
+
+/// Runs native `callee` and puts its result at `ret_sp`. The dispatch loop passes `plain` once
+/// it checked `plain_native`, which skips the proxy lookup. A native can still redirect to its
+/// JavaScript slow path.
+pub fn invoke(mut vm: js.Vm, callee: js.Value, this: js.Value, ret_sp: u32, args: u32, argc: u32, construct: bool, next: u32, plain: bool) fails { js.Error } {
+    let o = vm.obj(callee)
+    if plain { assert plain_native(o.a) }
+    let previous = vm.realm.active
+    vm.select_realm(o.pad2)
+    vm.constructing = construct
+    vm.current_native = callee
+    vm.in_native = true
+    let done = try run_in_realm(mut vm, o.a, this, ret_sp, args, argc, next, plain)
+    vm.in_native = false
+    vm.constructing = false
+    vm.select_realm(previous)
+    if done is .Err(e) { fail e }
+}
+
+@inline
+fn run_in_realm(mut vm: js.Vm, id: u32, this: js.Value, ret_sp: u32, args: u32, argc: u32, next: u32, plain: bool) fails { js.Error } {
+    let list = js.Args { at: args, n: argc }
+    let slot = if plain { 0 } else { proxy_slot(id) }
+    if slot != 0 && meets_proxy(vm, slot, this, list) { vm.slow_path(PROXY_PATHS[slot.to_u64() - 1].slow)? }
+    let result = if vm.redirect != js.UNDEFINED { js.HOLE } else { run_native(mut vm, id, this, list)? }
+    if vm.redirect != js.UNDEFINED {
+        let target = vm.redirect
+        vm.redirect = js.UNDEFINED
+        // A collection constructor passes its branded object to the population loop.
+        let receiver = if result == js.HOLE { this } else { result }
+        return slow_call(mut vm, target, receiver, ret_sp, args, argc, next)?
+    }
+    vm.land(ret_sp, result)
+    if vm.fp > 0 { vm.set_pc(next) }
+}
+
+@derive(Copy)
+enum ProxyArg { This, First, Any, Chain }
+
+struct ProxyPath { slow: str, where_at: ProxyArg }
+
+/// The natives that take their slow path in `builtins.js` when they meet a proxy: the name of
+/// that path, and where the proxy would be: `this`, the first argument, any argument, or the
+/// first argument's prototype chain.
+const PROXY_PATHS: [ProxyPath; 24] = [
+    ProxyPath { slow: "keys", where_at: .First },
+    ProxyPath { slow: "arrayKeys", where_at: .This },
+    ProxyPath { slow: "arrayValues", where_at: .This },
+    ProxyPath { slow: "arrayEntries", where_at: .This },
+    ProxyPath { slow: "values", where_at: .First },
+    ProxyPath { slow: "entries", where_at: .First },
+    ProxyPath { slow: "assign", where_at: .Any },
+    ProxyPath { slow: "getPrototypeOf", where_at: .First },
+    ProxyPath { slow: "setPrototypeOf", where_at: .First },
+    ProxyPath { slow: "getOwnPropertyNames", where_at: .First },
+    ProxyPath { slow: "getOwnPropertySymbols", where_at: .First },
+    ProxyPath { slow: "getOwnPropertyDescriptor", where_at: .First },
+    ProxyPath { slow: "defineProperty", where_at: .First },
+    ProxyPath { slow: "hasOwn", where_at: .First },
+    ProxyPath { slow: "isExtensible", where_at: .First },
+    ProxyPath { slow: "preventExtensions", where_at: .First },
+    ProxyPath { slow: "seal", where_at: .First },
+    ProxyPath { slow: "freeze", where_at: .First },
+    ProxyPath { slow: "isSealed", where_at: .First },
+    ProxyPath { slow: "isFrozen", where_at: .First },
+    ProxyPath { slow: "hasOwnProperty", where_at: .This },
+    ProxyPath { slow: "propertyIsEnumerable", where_at: .This },
+    ProxyPath { slow: "objectToString", where_at: .This },
+    ProxyPath { slow: "isPrototypeOf", where_at: .Chain },
+]
+
+/// Whether the argument that slot `slot` of `PROXY_PATHS` names is a proxy.
+fn meets_proxy(vm: js.Vm, slot: u8, this: js.Value, args: js.Args) -> bool {
+    assert slot > 0
+    match PROXY_PATHS[slot.to_u64() - 1].where_at {
+        .This => vm.is_proxy(this),
+        .First => vm.is_proxy(vm.arg(args, 0)),
+        .Chain => vm.chain_proxy(vm.arg(args, 0)).is_some(),
+        .Any => {
+            for i in 0..args.n {
+                if vm.is_proxy(vm.arg(args, i)) { return true }
+            }
+            false
+        },
+    }
+}
+
+/// Runs JavaScript function `target` in place of a native that asked for its slow path, with
+/// the native's `this` and arguments.
+fn slow_call(mut vm: js.Vm, target: js.Value, this: js.Value, ret_sp: u32, args: u32, argc: u32, next: u32) fails { js.Error } {
+    assert vm.is_class(target, .Closure)
+    if ret_sp + argc + 16 >= vm.stack_len { fail vm.throw_range(js.TOO_DEEP) }
+    let kept = save(mut vm, ret_sp)?
+    vm.move_slots(ret_sp + 2, args, argc)
+    vm.put(ret_sp, this)
+    vm.put(ret_sp + 1, target)
+    vm.sp = ret_sp + 2 + argc
+    call_rewritten(mut vm, move kept, ret_sp, argc, false, next)?
+}
+
+/// The most slots of a rewritten call that no heap cell holds: `this`, the callee, and 258
+/// arguments.
+const MAX_SAVED: u32 = 260
+
+/// The diagnostic for a call past `MAX_ARGS`.
+const TOO_MANY_ARGS: str = "too many arguments in function call (only 65535 allowed)"
+
+/// Where `save` put a call's slots: spill slots, a vector once those are full, or a heap cell.
+enum Saved {
+    Spill(js.Args)
+    Copy(Vec<js.Value>)
+    Cell { at: u32, n: u32 }
+}
+
+/// Copies the call's slots from `ret_sp` up to the spill slots, or into a raw heap cell when
+/// they are many. The cell needs no root: a collection runs only after `restore` has put the
+/// slots back in the stack.
+fn save(mut vm: js.Vm, ret_sp: u32) -> Saved fails { js.Error } {
+    assert vm.sp >= ret_sp
+    let n = vm.sp - ret_sp
+    if n > MAX_SAVED {
+        let at = vm.heap.raw_cell(js.RAW_BYTES, n * 8)?
+        vm.store_slots(at, 0, ret_sp, n)
+        return .Cell { at, n }
+    }
+    if vm.spilled + n <= js.SPILL_SLOTS {
+        let kept = js.Args { at: vm.stack_len + vm.spilled, n }
+        vm.move_slots(kept.at, ret_sp, n)
+        vm.spilled += n
+        return .Spill(kept)
+    }
+    let copy: Vec<js.Value> = Vec.with_capacity(n.to_u64())
+    for i in 0..n { copy.push(vm.at(ret_sp + i)) }
+    .Copy(move copy)
+}
+
+/// Puts the saved slots back, for an instruction that runs again.
+fn restore(mut vm: js.Vm, kept: Saved, ret_sp: u32) {
+    let n = match kept {
+        .Spill(list) => {
+            vm.move_slots(ret_sp, list.at, list.n)
+            list.n
+        },
+        .Copy(copy) => {
+            for i in 0..copy.len() { vm.put(ret_sp + i.to_u32(), copy[i]) }
+            copy.len().to_u32()
+        },
+        .Cell { at, n } => {
+            vm.load_slots(ret_sp, at, 0, n)
+            n
+        },
+    }
+    vm.sp = ret_sp + n
+}
+
+/// Dispatches a call whose stack the caller rewrote from `kept`. A dispatch that needs a
+/// collection puts the old slots back, since the run loop then runs the original instruction
+/// again.
+fn call_rewritten(mut vm: js.Vm, move kept: Saved, ret_sp: u32, n: u32, construct: bool, next: u32) fails { js.Error } {
+    let done = try js.run.call(mut vm, ret_sp + 1, n, true, construct, next)
+    settle(mut vm, kept, ret_sp, done)?
+}
+
+/// Frees `kept`, after it went back to the stack if the instruction runs again.
+fn settle(mut vm: js.Vm, kept: Saved, ret_sp: u32, done: Result<(), js.Error>) fails { js.Error } {
+    if done is .Err(e) && (e == .NeedGc || e == .NeedJs) { restore(mut vm, kept, ret_sp) }
+    if kept is .Spill(list) { vm.spilled = list.at - vm.stack_len }
+    if done is .Err(e) { fail e }
+}
+
+/// Calls a native that runs no JavaScript and returns its result.
+pub fn invoke_native(mut vm: js.Vm, callee: js.Value, this: js.Value, args: js.Args) -> js.Value fails { js.Error } {
+    let previous = vm.realm.active
+    let o = vm.obj(callee)
+    vm.select_realm(o.pad2)
+    let done = try run_callback(mut vm, callee, o.a, this, args)
+    vm.select_realm(previous)
+    match done {
+        .Ok(v) => v,
+        .Err(e) => fail e,
+    }
+}
+
+fn run_callback(mut vm: js.Vm, callee: js.Value, id: u32, this: js.Value, args: js.Args) -> js.Value fails { js.Error } {
+    if is_special(id) {
+        match id {
+            js.id.SPECIAL_RESOLVE_FN | js.id.SPECIAL_REJECT_FN | js.id.SPECIAL_ALL_ELEMENT => (),
+            _ => fail vm.throw_type("unsupported native callback"),
+        }
+    }
+    vm.current_native = callee
+    vm.in_native = true
+    let done = try run_native(mut vm, id, this, args)
+    vm.in_native = false
+    match done {
+        .Ok(v) => v,
+        .Err(e) => fail e,
+    }
+}
+
+/// An argument list: a range of the stack, or the first `n` elements of a dense array's buffer.
+@derive(Copy)
+enum List {
+    Slots(js.Args)
+    Cell { at: u32, n: u32 }
+}
+
+fn List.len(list: List) -> u32 {
+    match list {
+        .Slots(args) => args.n,
+        .Cell { n, .. } => n,
+    }
+}
+
+fn List.move_to(list: List, mut vm: js.Vm, dst: u32) {
+    match list {
+        .Slots(args) => vm.move_slots(dst, args.at, args.n),
+        .Cell { at, n } => vm.load_slots(dst, at, 0, n),
+    }
+}
+
+/// The most arguments a spread call passes.
+const MAX_ARGS: u32 = 65_535
+
+/// Borrows the dense list. JavaScript reads other array-likes first, since each read may throw.
+fn apply_list(mut vm: js.Vm, a: js.Value) -> List fails { js.Error } {
+    if a.is_nullish() { return .Slots(js.NO_ARGS) }
+    if !a.is_object() { fail vm.throw_type("not a object") }
+    assert vm.dense_array(a)
+    let n = vm.buffered(a)
+    if n > MAX_ARGS { fail vm.throw_range(TOO_MANY_ARGS) }
+    .Cell { at: vm.obj(a).a, n }
+}
+
+/// The list of an `apply` call, or none when JavaScript reads it.
+fn read_apply(mut vm: js.Vm, callee: js.Value, this: js.Value, ret_sp: u32, args: js.Args, next: u32) -> Option<List> fails { js.Error } {
+    if !vm.is_callable(this) { fail vm.throw_type("not a function") }
+    let a = vm.arg(args, 1)
+    if a.is_object() && !vm.dense_array(a) {
+        let k = vm.key("apply")?
+        let f = vm.get_prop(js.Value.object(vm.realm.js), k)?
+        slow_call(mut vm, f, this, ret_sp, args.at, args.n, next)?
+        return .None
+    }
+    // An error while reading the list names `apply` in its stack.
+    vm.current_native = callee
+    vm.in_native = true
+    let list = try apply_list(mut vm, a)
+    vm.in_native = false
+    match list {
+        .Ok(l) => .Some(l),
+        .Err(e) => fail e,
+    }
+}
+
+/// `fn.call(this, ...args)`, `fn.apply(this, list)`, and bound functions: rewrites the stack
+/// as a call of the real target and dispatches it.
+fn redirect(mut vm: js.Vm, id: u32, callee: js.Value, this: js.Value, ret_sp: u32, args_at: u32, argc: u32, construct: bool, next: u32) fails { js.Error } {
+    let args = js.Args { at: args_at, n: argc }
+    let target = this
+    let new_this = vm.arg(args, 0)
+    let list: List = .Slots(args.from(1))
+    let bound: List = .Slots(js.NO_ARGS)
+    if id == js.id.SPECIAL_APPLY {
+        let previous = vm.realm.active
+        vm.select_realm(vm.obj(callee).pad2)
+        let read = try read_apply(mut vm, callee, this, ret_sp, args, next)
+        vm.select_realm(previous)
+        match read {
+            .Ok(.Some(l)) => list = l,
+            .Ok(.None) => return,
+            .Err(e) => fail e,
+        }
+    }
+    let extra: u32 = 0
+    if id == js.id.SPECIAL_BOUND {
+        let data = vm.obj(callee).value
+        target = vm.element(data, 0)
+        new_this = vm.element(data, 1)
+        extra = vm.buffered(data) - 2
+        bound = .Cell { at: vm.obj(data).a, n: extra }
+        list = .Slots(args)
+    }
+    let n = extra + list.len()
+    if n > MAX_ARGS { fail vm.throw_range(TOO_MANY_ARGS) }
+    if ret_sp + n + 16 >= vm.stack_len { fail vm.throw_range(js.TOO_DEEP) }
+    let kept = save(mut vm, ret_sp)?
+    // The list may lie in the stack above or below its place, so it moves first, and the
+    // bound arguments, which lie in the heap, follow.
+    list.move_to(mut vm, ret_sp + 2 + extra)
+    if bound is .Cell { at, .. } { vm.load_slots(ret_sp + 2, at, 2, extra) }
+    vm.put(ret_sp, new_this)
+    vm.put(ret_sp + 1, target)
+    vm.sp = ret_sp + 2 + n
+    if vm.fp == 0 {
+        if kept is .Spill(slots) { vm.spilled = slots.at - vm.stack_len }
+        fail vm.throw_type("unsupported native callback")
+    }
+    // Keep `call` and `apply` in the stack trace unless a builtin calls through them.
+    let via = vm.via
+    if id != js.id.SPECIAL_BOUND && !unnamed_source(vm, vm.frame().code) { vm.push_via(id) }
+    let done = try call_rewritten(mut vm, move kept, ret_sp, n, construct, next)
+    vm.via = via
+    if done is .Err(e) { fail e }
+}
+
+/// `__intrinsics.constructWith(F, list, newTarget)`, which `Reflect.construct` calls: constructs
+/// closure `F` with `newTarget` as its `new.target`, or any other constructor as `new F`, whose
+/// prototype `builtins.js` then replaces.
+fn construct_with(mut vm: js.Vm, callee: js.Value, ret_sp: u32, args_at: u32, argc: u32, next: u32) fails { js.Error } {
+    let args = js.Args { at: args_at, n: argc }
+    let target = vm.arg(args, 0)
+    let new_target = vm.arg(args, 2)
+    let proto = vm.arg(args, 3)
+    assert vm.fp > 0
+    vm.current_native = callee
+    vm.in_native = true
+    let read = try apply_list(mut vm, vm.arg(args, 1))
+    vm.in_native = false
+    let list = match read {
+        .Ok(l) => l,
+        .Err(e) => fail e,
+    }
+    let n = list.len()
+    if ret_sp + n + 16 >= vm.stack_len { fail vm.throw_range(js.TOO_DEEP) }
+    let kept = save(mut vm, ret_sp)?
+    list.move_to(mut vm, ret_sp + 1)
+    vm.put(ret_sp, target)
+    vm.sp = ret_sp + 1 + n
+    let done = if vm.is_class(target, .Closure) {
+        try js.run.construct(mut vm, target, new_target, .Some(proto), ret_sp, ret_sp + 1, n, next)
+    } else {
+        try js.run.call(mut vm, ret_sp, n, false, true, next)
+    }
+    settle(mut vm, kept, ret_sp, done)?
+}
+
+/// `new Promise(executor)`: runs the executor in a frame whose completion pushes the promise.
+fn promise_constructor(mut vm: js.Vm, ret_sp: u32, args: u32, argc: u32, construct: bool, next: u32) fails { js.Error } {
+    if !construct { fail vm.throw_type("Promise constructor requires 'new'") }
+    let executor = vm.arg(js.Args { at: args, n: argc }, 0)
+    if !vm.is_callable(executor) { fail vm.throw_type("executor is not a function") }
+    let p = js.promise.create(mut vm)?
+    let fns = resolving_functions(mut vm, p)?
+    // An executor that throws rejects through its pair's record (`js.run.unwind`).
+    vm.heap.set_d(p.payload(), vm.obj(fns[0]).value.payload())
+    if vm.is_class(executor, .Native) {
+        let spilled = vm.spilled
+        let list = vm.spill(fns)
+        let done = try invoke_native(mut vm, executor, js.UNDEFINED, list)
+        vm.spilled = spilled
+        if done is .Err(e) { fail e }
+        vm.land(ret_sp, p)
+        vm.set_pc(next)
+        return
+    }
+    vm.put(ret_sp, executor)
+    vm.put(ret_sp + 1, fns[0])
+    vm.put(ret_sp + 2, fns[1])
+    vm.sp = ret_sp + 3
+    vm.pending_derived = p.payload()
+    vm.set_pc(next)
+    js.run.enter(mut vm, executor, js.UNDEFINED, ret_sp, ret_sp + 1, 2, js.FRAME_EXECUTOR)?
+}

@@ -1,0 +1,93 @@
+// The realm the native tests run on. `js.builtins.setup` builds it, so the tests wait on
+// `js.typed` and `js.number` besides the modules they name.
+namespace js.natives.world_tests
+
+/// What `js.builtins.setup` makes of an empty VM.
+pub fn bare() -> js.Vm {
+    let vm = js.Vm.new(js.Sizes {
+        heap: 2 << 20,
+        stack: 256,
+        frames: 8,
+        handlers: 8,
+        marks: 1 << 16,
+        regexp_scratch: 1024,
+    })
+    let made = try js.builtins.setup(mut vm)
+    assert made is .Ok(_)
+    vm
+}
+
+/// A realm without `builtins.js`, with an object of slow paths that a native can redirect to.
+pub fn realm() -> js.Vm {
+    let vm = bare()
+    let made = try extend(mut vm)
+    assert made is .Ok(_)
+    vm
+}
+
+priv const SLOW: [str; 17] = [
+    "arrayAt", "arrayConcat", "arrayFill", "arrayFlat", "arrayIncludes", "arrayIndexOf", "arrayLastIndexOf",
+    "arrayPop", "arrayPush", "arrayReverse", "arrayShift", "arraySlice", "arraySplice", "arrayUnshift",
+    "definePlain", "entries", "values",
+]
+
+priv fn extend(mut vm: js.Vm) fails { js.Error } {
+    let slow = vm.new_object(vm.realm.object, .Plain)?
+    let f = js.builtins.new_native(mut vm, js.id.OBJECT)?
+    for name in SLOW { js.builtins.set_named(mut vm, slow, name, f, 0)? }
+    vm.realm.js = slow.payload()
+    // `builtins.js` gives `Array` the species getter that the natives recognize.
+    let ctor = js.builtins.global_object(mut vm, "Array")?
+    let getter = js.builtins.new_native(mut vm, js.id.SPECIES_GET_SYM_SPECIES)?
+    vm.define_accessor(ctor, vm.realm.sym_species, .Some(getter), .None, js.PROP_HIDDEN)?
+}
+
+/// What a native did.
+@derive(Copy)
+pub enum Ran {
+    Value(js.Value)
+    /// It asked for its JavaScript slow path.
+    Slow
+    Threw
+}
+
+/// Runs native `id` with `args`.
+pub fn run(mut vm: js.Vm, id: u32, this: js.Value, args: [js.Value]) -> Ran {
+    let spilled = vm.spilled
+    let list = vm.spill(args)
+    let done = try js.builtins.run_native(mut vm, id, this, list)
+    vm.spilled = spilled
+    let slow = vm.redirect != js.UNDEFINED
+    vm.redirect = js.UNDEFINED
+    match done {
+        .Ok(v) => if slow { .Slow } else { .Value(v) },
+        .Err(e) => {
+            assert e == .Throw
+            .Threw
+        },
+    }
+}
+
+/// The key cell for `name`.
+pub fn key(mut vm: js.Vm, name: str) -> u32 {
+    match try vm.key(name) {
+        .Ok(k) => k,
+        .Err(_) => 0,
+    }
+}
+
+/// Property `name` of `v`.
+pub fn named(mut vm: js.Vm, v: js.Value, name: str) -> js.Value {
+    match try vm.get_named(v, name) {
+        .Ok(x) => x,
+        .Err(_) => js.HOLE,
+    }
+}
+
+/// A new array of `n` elements.
+pub fn array(mut vm: js.Vm, n: u32) -> js.Value {
+    match try vm.new_array(n) {
+        .Ok(a) => a,
+        .Err(_) => js.UNDEFINED,
+    }
+}

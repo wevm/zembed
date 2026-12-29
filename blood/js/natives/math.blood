@@ -1,0 +1,114 @@
+// Ports the `Math` natives of src/natives.zig at 6818f0cd.
+namespace js.natives
+
+/// Runs a native from `Math.abs` to `Math.random`.
+fn math_native(mut vm: js.Vm, id: u32, args: js.Args) -> js.Value fails { js.Error } {
+    if id > js.id.MATH_CLZ32 || id == js.id.MATH_IMUL {
+        match id {
+            js.id.MATH_MAX => return extreme(mut vm, args, 1.0)?,
+            js.id.MATH_MIN => return extreme(mut vm, args, -1.0)?,
+            js.id.MATH_HYPOT => return hypot(mut vm, args)?,
+            js.id.MATH_RANDOM => return random(mut vm)?,
+            _ => (),
+        }
+        let x = vm.to_number(vm.arg(args, 0))?
+        let y = vm.to_number(vm.arg(args, 1))?
+        return js.Value.number(match id {
+            js.id.MATH_IMUL => js.number.to_int32(x).wrapping_mul(js.number.to_int32(y)).to_f64(),
+            js.id.MATH_ATAN2 => js.libm.atan2(x, y),
+            _ => {
+                assert id == js.id.MATH_POW
+                js.ops.pow(x, y)
+            },
+        })
+    }
+    let x = vm.to_number(vm.arg(args, 0))?
+    js.Value.number(apply(id, x))
+}
+
+/// The `Math` function `id` of one number.
+fn apply(id: u32, x: f64) -> f64 {
+    match id {
+        js.id.MATH_ABS => x.abs(),
+        js.id.MATH_CEIL => x.ceil(),
+        js.id.MATH_FLOOR => x.floor(),
+        js.id.MATH_ROUND => {
+            // Adding half first can round an odd integer up at the precision boundary.
+            let lower = x.floor()
+            if x - lower >= 0.5 { x.ceil() } else { lower }
+        },
+        js.id.MATH_TRUNC => x.trunc(),
+        js.id.MATH_SIGN => {
+            if x.is_nan() || x == 0.0 { return x }
+            if x > 0.0 { 1.0 } else { -1.0 }
+        },
+        js.id.MATH_SQRT => x.sqrt(),
+        js.id.MATH_CBRT => cbrt(x),
+        js.id.MATH_EXP => js.libm.exp(x),
+        js.id.MATH_EXPM1 => js.libm.expm1(x),
+        js.id.MATH_LOG => log(x),
+        js.id.MATH_LOG2 => if x > 0.0 && x < 2.2250738585072014e-308 { log2(x * TWO_54) - 54.0 } else { log2(x) },
+        js.id.MATH_LOG10 => log10(x),
+        js.id.MATH_LOG1P => js.libm.log1p(x),
+        js.id.MATH_SIN => sin(x),
+        js.id.MATH_COS => cos(x),
+        js.id.MATH_TAN => tan(x),
+        js.id.MATH_ASIN => js.libm.asin(x),
+        js.id.MATH_ACOS => js.libm.acos(x),
+        js.id.MATH_ATAN => js.libm.atan(x),
+        js.id.MATH_SINH => js.libm.sinh(x),
+        js.id.MATH_COSH => js.libm.cosh(x),
+        js.id.MATH_TANH => js.libm.tanh(x),
+        js.id.MATH_ASINH => js.libm.asinh(x),
+        js.id.MATH_ACOSH => js.libm.acosh(x),
+        js.id.MATH_ATANH => js.libm.atanh(x),
+        js.id.MATH_FROUND => x.to_f32().to_f64(),
+        js.id.MATH_F16ROUND => x.to_f16().to_f64(),
+        _ => {
+            assert id == js.id.MATH_CLZ32
+            js.number.to_uint32(x).leading_zeros().to_f64()
+        },
+    }
+}
+
+/// `Math.max` for a `sign` of 1, and `Math.min` for -1. NaN wins, and +0 is above -0.
+fn extreme(mut vm: js.Vm, args: js.Args, sign: f64) -> js.Value fails { js.Error } {
+    let r = -std.f64.INFINITY
+    for i in 0..args.n {
+        let x = vm.to_number(vm.arg(args, i))? * sign
+        let above = x > r || x == 0.0 && r == 0.0 && x.to_bits() == 0
+        if x.is_nan() || !r.is_nan() && above { r = x }
+    }
+    js.Value.number(r * sign)
+}
+
+fn hypot(mut vm: js.Vm, args: js.Args) -> js.Value fails { js.Error } {
+    // Fold C's hypot over the arguments, so the result has its rounding.
+    let r: f64 = 0.0
+    for i in 0..args.n {
+        let x = vm.to_number(vm.arg(args, i))?
+        r = if i == 0 { x.abs() } else { js.libm.hypot(r, x) }
+    }
+    js.Value.number(r)
+}
+
+/// The next number of the generator that `Vm.random_state` seeds.
+@overflow(wrap)
+pub fn next_random(mut vm: js.Vm) -> u64 {
+    let x = vm.random_state
+    x = x ^ x >> 12
+    x = x ^ x << 25
+    x = x ^ x >> 27
+    vm.random_state = x
+    x * 0x2545_F491_4F6C_DD1D
+}
+
+/// xorshift64* seeded by the host, so a run replays from its seed, unless the host serves its
+/// own numbers.
+fn random(mut vm: js.Vm) -> js.Value fails { js.Error } {
+    if vm.serves.random {
+        let x = vm.ask_host(.Random)?
+        return js.Value.number(if x >= 0.0 && x < 1.0 { x } else { 0.0 })
+    }
+    js.Value.number((next_random(mut vm) >> 11).to_f64() / 9007199254740992.0)
+}

@@ -1,6 +1,88 @@
-// Stub of the port of src/order.zig at 6818f0cd.
+// Ports src/order.zig at 6818f0cd.
+//
+// The order of each builtin object's own properties comes from `TABLE`. `apply` moves the
+// realm's properties into that order once the builtins exist. Each line names an object by
+// its path and lists its property names. A name the engine lacks is skipped, and properties
+// the line does not name keep their order after the named ones.
 namespace js.order
 
+/// The end of the part of `text` from `from` up to byte `stop` or the end.
+fn part_end(text: [u8], from: u64, stop: u8) -> u64 {
+    let i = from
+    while i < text.len() && text[i] != stop { i += 1 }
+    i
+}
+
+/// Moves the own properties of each object `TABLE` names into its order.
 pub fn apply(mut vm: js.Vm) {
-    assert false
+    let table: [u8] = TABLE
+    let count: u32 = 0
+    let from: u64 = 0
+    while from < table.len() {
+        let end = part_end(table, from, '\n')
+        let line = table[from..end]
+        from = end + 1
+        if line.is_empty() { continue }
+        let space = part_end(line, 0, ' ')
+        let target = resolve(mut vm, line[..space])
+        if target == 0 { continue }
+        reorder(mut vm, target, line[std.num.min(space + 1, line.len())..])
+        count += 1
+    }
+    assert count > 0
+    assert vm.realm.global != 0
+}
+
+/// The object a path names, or 0: `globalThis`, a global, a global's `prototype`, or a
+/// prototype with no global constructor, such as `Iterator.prototype`.
+fn resolve(mut vm: js.Vm, path: [u8]) -> u32 {
+    let g = vm.realm.global
+    assert g != 0
+    if path.eq(b"globalThis") { return g }
+    let dot = part_end(path, 0, '.')
+    let first = path[..dot]
+    let holder = own(vm, g, first)
+    if dot == path.len() { return object_of(holder) }
+    assert path[dot + 1..].eq(b"prototype")
+    if holder.is_none() { return js.builtins.root(mut vm, first) ?? 0 }
+    let at = object_of(holder)
+    if at == 0 { return 0 }
+    object_of(own(vm, at, b"prototype"))
+}
+
+fn object_of(v: Option<js.Value>) -> u32 {
+    if v is .Some(x) && x.is_object() { x.payload() } else { 0 }
+}
+
+fn named(vm: js.Vm, p: js.Prop, name: [u8]) -> bool {
+    p.flags & js.PROP_PRIVATE == 0 && !vm.heap.is_sym(p.key) && vm.heap.str_is(p.key, name)
+}
+
+fn own(vm: js.Vm, at: u32, name: [u8]) -> Option<js.Value> {
+    for i in 0..vm.prop_count(at) {
+        let p = vm.prop(at, i)
+        if named(vm, p, name) { return .Some(p.value) }
+    }
+    .None
+}
+
+/// Moves the properties `names` lists, comma separated, to the front of `at` in that order.
+fn reorder(mut vm: js.Vm, at: u32, names: [u8]) {
+    let n = vm.prop_count(at)
+    let cursor: u32 = 0
+    let from: u64 = 0
+    while from <= names.len() {
+        let end = part_end(names, from, ',')
+        let name = names[from..end]
+        from = end + 1
+        let j = cursor
+        while j < n && !named(vm, vm.prop(at, j), name) { j += 1 }
+        if j == n { continue }
+        let p = vm.prop(at, j)
+        let first = vm.heap.obj(at).props + 16 + cursor * js.PROP_SIZE
+        vm.heap.move_bytes(first + js.PROP_SIZE, first, (j - cursor) * js.PROP_SIZE)
+        vm.put_prop(at, cursor, p)
+        cursor += 1
+    }
+    assert cursor <= n
 }

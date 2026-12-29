@@ -1,0 +1,214 @@
+// Ports the dynamic code and the realms of src/natives.zig at 6818f0cd.
+namespace js.natives
+
+/// CreateDynamicFunction (ECMA-262 20.2.1.1.1) for `Function` and the constructors of
+/// generator, async, and async generator functions. The source is
+/// `<prefix> anonymous(<params>\n) {\n<body>\n}`, compiled as one function.
+fn function_ctor(mut vm: js.Vm, id: u32, args: js.Args) -> js.Value fails { js.Error } {
+    if id == js.id.FUNCTION {
+        for i in 0..args.n {
+            if vm.arg(args, i).is_object() { return vm.slow_path("Function")? }
+        }
+    }
+    if !vm.compiles { fail vm.throw_error(vm.realm.syntax_error, "dynamic code is not available") }
+    let prefix = match id {
+        js.id.GENERATOR_FUNCTION => "function*",
+        js.id.ASYNC_FUNCTION => "async function",
+        js.id.ASYNC_GENERATOR_FUNCTION => "async function*",
+        _ => "function",
+    }
+    let src: Vec<u8> = []
+    let params_close = dynamic_source(mut vm, mut src, prefix, args)?
+    let dynamic = js.compiler.Dynamic {
+        is_async: prefix.starts_with("async"),
+        params_close,
+        sloppy_this: !js.compiler.use_strict(src[params_close.to_u64() + 4..]),
+    }
+    // A subclass's `super(...)` gives the function the subclass's prototype afterwards.
+    compile_dynamic(mut vm, id, src, .Some(dynamic))?
+}
+
+/// Writes the source of a dynamic function into `src`, each argument converted to a string,
+/// and returns the offset of the `)` after the parameters.
+fn dynamic_source(mut vm: js.Vm, mut src: Vec<u8>, prefix: [u8], args: js.Args) -> u32 fails { js.Error } {
+    src.push_bytes(prefix)
+    src.push_bytes(b" anonymous(")
+    let cursor: u32 = 0
+    let i: u32 = 0
+    while i + 1 < args.n {
+        if i > 0 { src.push(',') }
+        let s = vm.to_str_next(vm.arg(args, i), mut cursor)?
+        vm.heap.push_source(s, mut src)
+        i += 1
+    }
+    let params_close = src.len().to_u32() + 1
+    src.push_bytes(b"\n) {\n")
+    if args.n > 0 {
+        let body = vm.to_str_next(vm.arg(args, args.n - 1), mut cursor)?
+        vm.heap.push_source(body, mut src)
+    }
+    src.push_bytes(b"\n}")
+    params_close
+}
+
+/// Direct calls inherit the caller's local bindings and strictness.
+fn global_eval(mut vm: js.Vm, id: u32, x: js.Value) -> js.Value fails { js.Error } {
+    if !x.is_string() { return x }
+    if !vm.compiles { fail vm.throw_error(vm.realm.syntax_error, "dynamic code is not available") }
+    let src: Vec<u8> = []
+    vm.heap.push_source(x.payload(), mut src)
+    let script = compile_dynamic(mut vm, id, src, .None)?
+    if id == js.id.INTRINSICS_COMPILE_REALM { return script }
+    // The code runs as a call of the compiled script in eval's place.
+    vm.redirect = script
+    js.HOLE
+}
+
+/// Compiles `src` into the heap and returns its closure: a dynamic function's source, or
+/// eval code when `options` is none. The source's bytes also go into a heap cell, which the
+/// functions keep for their text.
+fn compile_dynamic(mut vm: js.Vm, id: u32, src: [u8], options: Option<js.compiler.Dynamic>) -> js.Value fails { js.Error } {
+    let n = src.len().to_u32()
+    let text = vm.heap.raw_cell(js.RAW_BYTES, n)?
+    vm.heap.set_cell_len(text, n)
+    vm.heap.bytes.copy_from_slice(text.to_u64() + 16, src, 0, n.to_u64())
+    let diag = js.compiler.Diagnostic {}
+    let compiled = match options {
+        .Some(dynamic) =>
+            try js.compiler.compile_function(mut vm, text, 3, dynamic, mut diag),
+        .None => {
+            let script = id == js.id.EVAL_SCRIPT || id == js.id.INTRINSICS_EVAL_SCRIPT
+            let scope = if id == js.id.STRICT_EVAL { vm.obj(vm.obj(vm.current_native).value).a } else { 0 }
+            try js.compiler.compile_eval(mut vm, text, script, scope, mut diag)
+        },
+    }
+    let code = match compiled {
+        .Ok(at) => at,
+        .Err(.NeedGc) => fail .NeedGc,
+        .Err(.OutOfMemory) => fail vm.throw_error(vm.realm.internal_error, "out of memory"),
+        .Err(.Syntax) => fail vm.throw_error(vm.realm.syntax_error, cut(diag.message)),
+    }
+    let closure = js.ops.make_closure(mut vm, js.Value.object(code))?
+    // Compilation costs fuel per byte rather than per code unit. The charge
+    // follows the last allocation, so a retry after a collection charges once, and it draws
+    // on the overdraft past a slice's fuel, so a sliced run spends what an unsliced one does.
+    js.bigint.charge(mut vm, n.to_u64() * 4)?
+    closure
+}
+
+/// The part of a syntax error's message that fits its 256 bytes.
+fn cut(message: [u8]) -> [u8] { message[..std.num.min(message.len(), 256)] }
+
+/// GetFunctionRealm follows proxies and bound targets without reading user properties.
+pub fn function_realm(mut vm: js.Vm, function: js.Value) -> u32 fails { js.Error } {
+    let f = function
+    for _ in 0..js.MAX_CHAIN {
+        let o = vm.obj(f)
+        if o.class == .Proxy {
+            if o.a == 0 { fail vm.throw_type("revoked proxy") }
+            f = js.Value.object(o.a)
+        } else {
+            if o.class != .Native || o.a != js.id.SPECIAL_BOUND { return o.pad2 }
+            f = vm.element(o.value, 0)
+        }
+    }
+    fail vm.throw_type("constructor chain too deep")
+}
+
+/// Prototype `proto` of `source`'s realm, as the same intrinsic of `target`'s realm.
+fn realm_prototype(mut vm: js.Vm, target_fn: js.Value, source_fn: js.Value, proto: js.Value) -> js.Value fails { js.Error } {
+    let target = function_realm(mut vm, target_fn)?
+    let source = function_realm(mut vm, source_fn)?
+    if source == target { return proto }
+    let old = vm.realm.active
+    vm.select_realm(source)
+    let original = vm.realm.to_words()
+    vm.select_realm(target)
+    let fresh = vm.realm.to_words()
+    vm.select_realm(old)
+    for i in 0..original.len() {
+        if original[i] == proto.payload() && fresh[i] != 0 { return js.Value.object(fresh[i]) }
+    }
+    proto
+}
+
+/// Stop at the next fuel boundary without charging the unused slice to the worker.
+fn transfer_agent(mut vm: js.Vm, agent: js.Value, entry: js.Value) -> js.Value fails { js.Error } {
+    let known = agent.is_number() && agent.as_number() >= 0.0 && agent.as_number() < vm.agents.len().to_f64()
+    if !known { fail vm.throw_type("invalid agent") }
+    vm.transfer = .Some(agent.as_number().to_u32())
+    vm.entry = entry
+    vm.remaining = vm.fuel
+    vm.fuel = 0
+    js.UNDEFINED
+}
+
+fn rebind(mut vm: js.Vm, factory: js.Value) -> js.Value fails { js.Error } {
+    let o = vm.obj(factory)
+    let fresh = vm.new_object(vm.realm.function, .Closure)?
+    vm.heap.set_a(fresh.payload(), o.a)
+    vm.heap.set_b(fresh.payload(), o.b)
+    vm.heap.set_c(fresh.payload(), o.c)
+    fresh
+}
+
+/// Reuse the bootstrap code, with fresh constructors and agent-wide symbols.
+fn create_realm(mut vm: js.Vm, init: js.Value, slots: js.Value) -> js.Value fails { js.Error } {
+    if vm.realm.primary == 0 { vm.realm.primary = vm.realm_storage()? }
+    let child = vm.realm_storage()?
+    let parent = vm.realm
+    vm.realm = js.Realm {
+        primary: parent.primary,
+        active: child,
+        symbols: parent.symbols,
+        sym_registry: parent.sym_registry,
+    }
+    let made = try fill_realm(mut vm, parent, init, slots)
+    vm.realm = parent
+    match made {
+        .Ok(f) => f,
+        .Err(e) => fail e,
+    }
+}
+
+fn fill_realm(mut vm: js.Vm, parent: js.Realm, init: js.Value, slots: js.Value) -> js.Value fails { js.Error } {
+    js.builtins.setup(mut vm)?
+    let intrinsics = js.builtins.global_object(mut vm, "__intrinsics")?
+    js.builtins.set_named(mut vm, intrinsics, "realmSlots", slots, 0)?
+    if parent.initializers != 0 {
+        let original = js.Value.object(parent.initializers)
+        let list = vm.new_array(0)?
+        for i in 0..vm.obj(original).b {
+            let fresh = rebind(mut vm, vm.element(original, i))?
+            vm.array_push(list, fresh)?
+        }
+        vm.realm.initializers = list.payload()
+        js.builtins.set_named(mut vm, intrinsics, "initializers", list, 0)?
+        // The initializers of an Intl image take the formatter from this global.
+        if vm.serves.intl {
+            let f = js.builtins.new_native(mut vm, js.id.INTL)?
+            let g = js.Value.object(vm.realm.global)
+            js.builtins.set_named(mut vm, g, "__zembedIntl", f, js.PROP_HIDDEN)?
+        }
+    }
+    if vm.modules && parent.modules != 0 { fill_modules(mut vm, parent, intrinsics)? }
+    let f = rebind(mut vm, init)?
+    vm.save_realm()
+    f
+}
+
+/// The names under which `modules.js` finds the module natives, in the order of their ids.
+const MODULE_NAMES: [str; 8] = ["boxGet", "boxSet", "closure", "fetch", "lockNamespace", "newBox", "resolve", "source"]
+
+/// Gives the child realm the module loader's initializer and its natives.
+fn fill_modules(mut vm: js.Vm, parent: js.Realm, intrinsics: js.Value) fails { js.Error } {
+    let factory = vm.get_named(js.Value.object(parent.modules), "initialize")?
+    let fresh = rebind(mut vm, factory)?
+    let imports = vm.new_object(0, .Plain)?
+    for i in 0..MODULE_NAMES.len() {
+        let f = js.builtins.new_native(mut vm, js.id.MODULES_BOX_GET + i.to_u32())?
+        js.builtins.set_named(mut vm, imports, MODULE_NAMES[i], f, 0)?
+    }
+    js.builtins.set_named(mut vm, intrinsics, "imports", imports, 0)?
+    js.builtins.set_named(mut vm, intrinsics, "initializeModules", fresh, 0)?
+}

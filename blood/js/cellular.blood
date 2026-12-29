@@ -1,7 +1,369 @@
-// Stub of the port of src/cellular.zig at 6818f0cd.
+// Ports the cell's natives of src/builtins.zig at 6818f0cd: tool calls, synchronous calls, and
+// the calls an image's own scripts make.
 namespace js.cellular
 
+/// Whether a contiguous run of calls to one tool shares the slots of its first call. A native
+/// host reports each call on its own.
+pub const PACKED_CALLS: bool = false
+
+/// The most levels `cell_holds` descends, past any tool input a script writes by hand.
+const HOLDS_DEPTH: u64 = 64
+/// The most members `cell_holds` reads, so a subtree shared many times bounds the walk.
+const HOLDS_MEMBERS: u32 = 1 << 24
+/// The most bytes of a synchronous request or reply, and of an Intl reply.
+const CALL_BYTES: u64 = 1 << 20
+/// The most UTF-8 bytes of an Intl call's arguments, and those a build without a compiler takes.
+const INTL_BYTES: u64 = 4 << 20
+const INTL_LOCAL: u64 = 4096
+/// The most bytes of an Intl reply in a build without a compiler.
+const INTL_REPLY: u64 = 16_384
+
+/// Runs native `id`, one of `__intrinsics.cellCall` through `%Intl%`.
 pub fn native(mut vm: js.Vm, id: u32, args: js.Args) -> js.Value fails { js.Error } {
-    assert false
+    match id {
+        js.id.INTRINSICS_CELL_CALL => cell_call(mut vm, args)?,
+        js.id.INTRINSICS_CELL_SETTLE => cell_settle(mut vm, args)?,
+        js.id.INTRINSICS_CELL_HOLDS => js.Value.boolean(cell_holds(vm, vm.arg(args, 0))),
+        js.id.IMAGE_SHA256 => image_sha256(mut vm, vm.arg(args, 0))?,
+        js.id.SANDBOX => sandbox(mut vm, vm.arg(args, 0))?,
+        js.id.IMAGE_SCRIPT => image_script(mut vm, vm.arg(args, 0))?,
+        _ => {
+            assert id == js.id.INTL
+            intl_call(mut vm, args)?
+        },
+    }
+}
+
+/// The cell's slot array, or none outside a cell.
+fn host_slots(vm: js.Vm) -> Option<js.Value> {
+    let shared = vm.extra_roots[3]
+    if !vm.is_class(shared, .Array) || vm.buffered(shared) != js.builtins.CELL_SLOTS { return .None }
+    .Some(shared)
+}
+
+/// The host's reply to the last question, which the VM drops.
+fn take_reply(mut vm: js.Vm) -> Option<Vec<u8>> {
+    let reply = vm.reply.clone()
+    vm.reply = .None
+    reply
+}
+
+/// `__intrinsics.cellCall(id, name, input)`: records the call in the cell's slots and returns its
+/// promise, or undefined when the prelude must take the call. Consecutive calls to one tool keep
+/// their input and promise pairs on the traced heap, so a pause can snapshot the entire batch.
+fn cell_call(mut vm: js.Vm, args: js.Args) -> js.Value fails { js.Error } {
+    let slots = vm.extra_roots[3]
+    let first = vm.element(slots, 0)
+    let more = first != js.UNDEFINED
+    let count = vm.element(slots, 2)
+    if more {
+        if !PACKED_CALLS || vm.element(slots, 4) == js.TRUE || vm.element(slots, 5) == js.TRUE { return js.UNDEFINED }
+        if vm.element(slots, 1) != vm.arg(args, 1) || count == js.UNDEFINED { return js.UNDEFINED }
+        if !vm.element(slots, 3).is_object() { return js.UNDEFINED }
+        let held = if count.is_number() { count.as_number() } else { 1.0 }
+        if vm.arg(args, 0).as_number() != first.as_number() + held { return js.UNDEFINED }
+    }
+    // A preceding store must enter the ordered report before this call.
+    if vm.element(slots, 6) != js.UNDEFINED { return js.UNDEFINED }
+    // Only a grouped report distinguishes an omitted argument from JSON null.
+    let input = vm.arg(args, 2)
+    if input == js.UNDEFINED { return js.UNDEFINED }
+    // A promise in the input sends the call to the prelude, which waits for it.
+    let options = js.json.Options { gap: 0, replacer_keys: js.UNDEFINED, stop_at_promise: true }
+    let written = js.json.run(mut vm, input, options, 0)?
+    let text = written ?? js.UNDEFINED
+    if !text.is_string() { return js.UNDEFINED }
+    let p = js.promise.create(mut vm)?
+    if !more {
+        vm.put_element(slots, 0, vm.arg(args, 0))
+        vm.put_element(slots, 1, vm.arg(args, 1))
+        vm.put_element(slots, 2, text)
+        vm.put_element(slots, 3, p)
+        vm.put_element(slots, 4, js.FALSE)
+        return p
+    }
+    let held = vm.element(slots, 3)
+    if vm.is_class(held, .Promise) {
+        let pairs = vm.new_array(4)?
+        vm.put_element(pairs, 0, count)
+        vm.put_element(pairs, 1, held)
+        vm.put_element(pairs, 2, text)
+        vm.put_element(pairs, 3, p)
+        vm.put_element(slots, 2, js.Value.of_u32(2))
+        vm.put_element(slots, 3, pairs)
+        return p
+    }
+    let n = vm.obj(held).b
+    vm.reserve(held, n + 2)?
+    vm.heap.set_b(held.payload(), n + 2)
+    vm.put_element(held, n, text)
+    vm.put_element(held, n + 1, p)
+    vm.put_element(slots, 2, js.Value.of_u32(n / 2 + 1))
+    p
+}
+
+fn cell_settle(mut vm: js.Vm, args: js.Args) -> js.Value fails { js.Error } {
+    let p = vm.arg(args, 0)
+    if !js.promise.is_promise(vm, p) { fail vm.throw_type("invalid tool promise") }
+    if vm.arg(args, 2) == js.TRUE {
+        js.promise.reject(mut vm, p, vm.arg(args, 1))?
+    } else {
+        js.promise.resolve(mut vm, p, vm.arg(args, 1))?
+    }
     js.UNDEFINED
+}
+
+/// A container `cell_holds` reads, and the next member of it.
+@derive(Copy)
+struct Level { v: js.Value, i: u32 }
+
+/// Whether `value` is a promise or holds one in the arrays and plain data objects under it, the
+/// containers the prelude copies to wait for it. A promise deeper than `HOLDS_DEPTH` levels, past
+/// `HOLDS_MEMBERS` members, behind a getter, or in a class instance is not found, and it crosses
+/// as `{}`, as `JSON.stringify` writes it.
+fn cell_holds(vm: js.Vm, value: js.Value) -> bool {
+    let levels: Vec<Level> = []
+    let budget = HOLDS_MEMBERS
+    let next = value
+    while true {
+        assert levels.len() <= HOLDS_DEPTH
+        if next.is_object() {
+            if vm.obj(next).class == .Promise { return true }
+            if levels.len() < HOLDS_DEPTH && holds_members(vm, next) && !levels.any(|l| l.v == next) {
+                levels.push(Level { v: next, i: 0 })
+            }
+        }
+        let found: Option<js.Value> = .None
+        while found.is_none() && !levels.is_empty() {
+            let top = levels.len() - 1
+            let v = levels[top].v
+            let i = levels[top].i
+            let is_array = vm.is_class(v, .Array)
+            // A hole past the buffered elements holds no promise.
+            let count = if is_array { vm.buffered(v) } else { vm.prop_count(v.payload()) }
+            if i == count || budget == 0 {
+                levels.truncate(top)
+                continue
+            }
+            budget -= 1
+            levels[top].i = i + 1
+            found = if is_array { .Some(vm.element(v, i)) } else { json_member(vm, v, i) }
+        }
+        match found {
+            .Some(v) => { next = v },
+            .None => { return false },
+        }
+    }
+    false
+}
+
+/// Whether the prelude copies `v` to wait for the promises in it.
+fn holds_members(vm: js.Vm, v: js.Value) -> bool {
+    let o = vm.obj(v)
+    if o.class == .Array { return true }
+    o.class == .Plain && o.bits & js.HAS_ACCESSOR == 0 && (o.proto == 0 || o.proto == vm.realm.object)
+}
+
+/// Property `i` of plain object `v`, or none for a key JSON leaves out: it writes the visible
+/// string keys only.
+fn json_member(vm: js.Vm, v: js.Value, i: u32) -> Option<js.Value> {
+    let p = vm.prop(v.payload(), i)
+    if p.flags & (js.PROP_HIDDEN | js.PROP_PRIVATE) != 0 || vm.heap.is_sym(p.key) { return .None }
+    assert p.flags & js.PROP_ACCESSOR == 0
+    .Some(vm.data_value(p))
+}
+
+fn image_sha256(mut vm: js.Vm, input: js.Value) -> js.Value fails { js.Error } {
+    if !js.typed.is_typed(vm, input) || js.typed.kind_of(vm, input) != .Uint8 {
+        fail vm.throw_type("expected a Uint8Array")
+    }
+    let digest = match js.typed.span(vm, input) {
+        .Some(s) => {
+            let at = s.at.to_u64()
+            std.crypto.sha256(vm.heap.bytes[at..at + s.bytes.to_u64()])
+        },
+        .None => fail vm.throw_type("invalid input view"),
+    }
+    let result = js.typed.new_typed(mut vm, .Uint8, 32)?
+    if js.typed.span(vm, result) is .Some(s) { vm.heap.bytes.copy_from_slice(s.at.to_u64(), digest, 0, 32) }
+    result
+}
+
+/// `%Sandbox%(request)`: asks the host a synchronous question and returns its reply's text, or
+/// undefined when no host serves it. The call runs again once the host answered. A host that
+/// blocks the call keeps the run stopped, and the cell answers through `HOST_SLOT`.
+fn sandbox(mut vm: js.Vm, input: js.Value) -> js.Value fails { js.Error } {
+    if !input.is_string() { return js.UNDEFINED }
+    // A deterministic cell draws crypto bytes from its seed, so a replay reads the same bytes.
+    if vm.deterministic {
+        if seeded_bytes(mut vm, input) is .Some(reply) { return reply }
+    }
+    if !vm.serves.sync || !vm.compiles { return js.UNDEFINED }
+    let slots = host_slots(vm)
+    // The answer to this call, once the host sent it. The step after a fast native call runs
+    // a call that just blocked again, and it blocks again without asking the host.
+    let answer: Option<js.Value> = .None
+    if slots is .Some(shared) {
+        let state = vm.element(shared, js.builtins.HOST_SLOT)
+        if state.is_string() { fail .NeedHost }
+        if state != js.UNDEFINED {
+            if !vm.is_class(state, .Array) || vm.buffered(state) != 1 { return js.UNDEFINED }
+            let held = vm.element(state, 0)
+            if !held.is_string() { return js.UNDEFINED }
+            answer = .Some(held)
+        }
+    }
+    let request: Vec<u8> = []
+    if !sandbox_request(vm, input, answer, mut request) { return js.UNDEFINED }
+    // One question whose answer is a small scalar, such as a file's size.
+    let asked = request.view_of()
+    let room: u64 = if asked.ends_with(b",null]") && !asked.starts_with(b"[\"info\"") { 128 } else { CALL_BYTES }
+    vm.request = request
+    vm.ask_host(.Sync)?
+    // The answer is spent once the host has the request.
+    if answer.is_some() && slots is .Some(shared) { vm.put_element(shared, js.builtins.HOST_SLOT, js.UNDEFINED) }
+    let reply = take_reply(mut vm) ?? []
+    if reply.is_empty() || reply.len() > room { return js.UNDEFINED }
+    // A GC retry after dispatch would repeat a workspace mutation or entropy draw.
+    let made = try vm.heap.utf8(reply)
+    let text = match made {
+        .Ok(s) => js.Value.string(s),
+        .Err(_) => return js.UNDEFINED,
+    }
+    if !vm.reply_blocked { return text }
+    // A blocked call waits in the cell's slots, which a snapshot keeps.
+    if slots is .Some(shared) {
+        vm.put_element(shared, js.builtins.HOST_SLOT, text)
+        fail .NeedHost
+    }
+    js.UNDEFINED
+}
+
+/// Writes the request for `input` into `out` and returns whether it fits. An answered call
+/// reaches the host as `["resume",[answer,request]]`, which runs nothing the answer settles.
+fn sandbox_request(vm: js.Vm, input: js.Value, answer: Option<js.Value>, mut out: Vec<u8>) -> bool {
+    let size = vm.heap.str_len(input.payload()).to_u64()
+    if answer is .Some(a) { size += vm.heap.str_len(a.payload()).to_u64() + 16 }
+    if size > CALL_BYTES { return false }
+    if answer is .Some(a) {
+        out.push_bytes(b"[\"resume\",[")
+        vm.heap.push_utf8(a.payload(), mut out)
+        out.push(',')
+    }
+    vm.heap.push_utf8(input.payload(), mut out)
+    if answer.is_some() { out.push_bytes(b"]]") }
+    out.len() <= std.num.min(CALL_BYTES, std.num.max(size * 3, 512))
+}
+
+/// Answers a `["bytes",N]` request from the seed with the JSON array the host would send, or
+/// returns none for any other request. More than 65,536 bytes is refused, as Web Crypto does.
+fn seeded_bytes(mut vm: js.Vm, input: js.Value) -> Option<js.Value> {
+    if vm.heap.str_len(input.payload()) > 32 { return .None }
+    let request: Vec<u8> = []
+    vm.heap.push_utf8(input.payload(), mut request)
+    let prefix: [u8] = b"[\"bytes\","
+    if !request.view_of().starts_with(prefix) || request[request.len() - 1] != ']' { return .None }
+    let count = match decimal(request[prefix.len()..request.len() - 1]) {
+        .Some(n) => n,
+        .None => return .Some(js.UNDEFINED),
+    }
+    if count > 65_536 || !vm.compiles { return .Some(js.UNDEFINED) }
+    let out: Vec<u8> = []
+    out.push('[')
+    let before = vm.random_state
+    let word: u64 = 0
+    for i in 0..count {
+        if i % 8 == 0 { word = js.natives.next_random(mut vm) }
+        if i != 0 { out.push(',') }
+        push_byte(mut out, (word >> (i % 8 * 8).to_u64()).to_u8())
+    }
+    out.push(']')
+    assert vm.random_state != 0
+    match try vm.heap.utf8(out) {
+        .Ok(s) => .Some(js.Value.string(s)),
+        .Err(_) => .Some(js.UNDEFINED),
+    }
+}
+
+/// Appends `b` in decimal.
+fn push_byte(mut out: Vec<u8>, b: u8) {
+    if b >= 100 { out.push('0' + b / 100) }
+    if b >= 10 { out.push('0' + b / 10 % 10) }
+    out.push('0' + b % 10)
+}
+
+/// The `u32` in decimal `text`, which may start with a sign and hold `_` between digits, as Zig's
+/// `std.fmt.parseInt` reads it.
+fn decimal(text: [u8]) -> Option<u32> {
+    if text.is_empty() { return .None }
+    let signed = text[0] == '+' || text[0] == '-'
+    let digits = if signed { text[1..] } else { text }
+    if digits.is_empty() || digits[0] == '_' || digits[digits.len() - 1] == '_' { return .None }
+    let x: u64 = 0
+    for i in 0..digits.len() {
+        let b = digits[i]
+        if b == '_' { continue }
+        if b < '0' || b > '9' { return .None }
+        x = x * 10 + (b - '0').to_u64()
+        if x > 0xFFFF_FFFF { return .None }
+    }
+    if text[0] == '-' && x != 0 { return .None }
+    .Some(x.to_u32())
+}
+
+/// `%ImageScript%(index)`: compiles the image's deferred script `index` and runs it in the
+/// native's place. The host answers with the script's source. A collection that repeats the call
+/// asks again.
+fn image_script(mut vm: js.Vm, index: js.Value) -> js.Value fails { js.Error } {
+    if !vm.serves.image { fail vm.throw_type("no deferred scripts") }
+    let x = if index.is_number() { index.as_number() } else { -1.0 }
+    if !(x >= 0.0) || x > 4294967295.0 || x != x.floor() { fail vm.throw_type("invalid image script") }
+    let request: Vec<u8> = []
+    request.push_bytes("${x.to_u32()}")
+    vm.request = request
+    vm.ask_host(.ImageScript)?
+    let closure = match take_reply(mut vm) {
+        .Some(text) => js.execution.compile_deferred(mut vm, text)?,
+        .None => fail vm.throw_type("invalid image script"),
+    }
+    assert closure.is_object()
+    assert vm.redirect == js.UNDEFINED
+    vm.redirect = closure
+    js.Value.object(vm.realm.global)
+}
+
+/// `%Intl%(...)`: asks the host's formatter for the text of up to 8 string arguments. The request
+/// holds each argument as a little-endian `u32` byte count and its UTF-8 bytes. The formatter is
+/// pure, so a collection that repeats the call repeats nothing.
+fn intl_call(mut vm: js.Vm, args: js.Args) -> js.Value fails { js.Error } {
+    if !vm.serves.intl { fail vm.throw_type("Intl data is not available") }
+    if args.n > 8 { fail vm.throw_type("too many Intl arguments") }
+    let total: u64 = 0
+    for i in 0..args.n {
+        let a = vm.arg(args, i)
+        if !a.is_string() { fail vm.throw_type("Intl arguments are strings") }
+        total += vm.heap.str_len(a.payload()).to_u64() * 3
+    }
+    let most = if vm.compiles { INTL_BYTES } else { INTL_LOCAL }
+    if total > most { fail vm.throw_range("Intl argument too long") }
+    let request: Vec<u8> = []
+    for i in 0..args.n {
+        let text: Vec<u8> = []
+        vm.heap.push_utf8(vm.arg(args, i).payload(), mut text)
+        let n = text.len().to_u32()
+        for shift in [0u32, 8, 16, 24] { request.push((n >> shift).to_u8()) }
+        request.push_bytes(text)
+    }
+    vm.request = request
+    vm.ask_host(.Intl)?
+    let reply = take_reply(mut vm)
+    let room = if vm.compiles { CALL_BYTES } else { INTL_REPLY }
+    match reply {
+        .Some(text) => {
+            if text.len() > room { fail vm.throw_range("Intl result too long") }
+            let s = vm.heap.utf8(text)?
+            js.Value.string(s)
+        },
+        .None => fail vm.throw_range("Intl result too long"),
+    }
 }

@@ -1,0 +1,218 @@
+// Ports the `Object` and `Function.prototype` natives of src/natives.zig at 6818f0cd.
+namespace js.natives
+
+/// Runs a native from `Object.keys` to `__intrinsics.asyncState`.
+fn object_native(mut vm: js.Vm, id: u32, this: js.Value, args: js.Args) -> js.Value fails { js.Error } {
+    let v = vm.arg(args, 0)
+    match id {
+        js.id.OBJECT_KEYS => object_keys(mut vm, v)?,
+        js.id.OBJECT_VALUES => object_pairs(mut vm, v, false)?,
+        js.id.OBJECT_ENTRIES => object_pairs(mut vm, v, true)?,
+        js.id.OBJECT_ASSIGN => object_assign(mut vm, args)?,
+        js.id.OBJECT_FROM_ENTRIES => vm.slow_path("fromEntries")?,
+        js.id.OBJECT_GET_PROTOTYPE_OF => {
+            if v.is_nullish() { fail vm.throw_type("not an object") }
+            proto_of(vm, v)
+        },
+        js.id.OBJECT_CREATE => object_create(mut vm, v, vm.arg(args, 1))?,
+        js.id.OBJECT_GET_OWN_PROPERTY_NAMES => object_names(mut vm, v)?,
+        js.id.OBJECT_HAS_OWN => {
+            if vm.arg(args, 1).is_object() { return vm.slow_path("hasOwn")? }
+            has_own_property(mut vm, v, vm.arg(args, 1))?
+        },
+        js.id.OBJECT_IS => js.Value.boolean(vm.same_value(v, vm.arg(args, 1))),
+        js.id.ERROR_IS_ERROR => js.Value.boolean(vm.is_class(v, .Err)),
+        js.id.OBJECT_PROTOTYPE_HAS_OWN_PROPERTY => has_own_property(mut vm, this, v)?,
+        js.id.OBJECT_PROTOTYPE_TO_STRING => object_to_string(mut vm, this)?,
+        js.id.OBJECT_PROTOTYPE_VALUE_OF => {
+            if this.is_nullish() { fail vm.throw_type("not an object") }
+            if this.is_object() { this } else { vm.box(this)? }
+        },
+        js.id.FUNCTION_PROTOTYPE_BIND => bind(mut vm, this, args)?,
+        js.id.FUNCTION_PROTOTYPE_TO_STRING => {
+            if !vm.is_callable(this) { fail vm.throw_type("not a function") }
+            let s = vm.function_text(this)?
+            js.Value.string(s)
+        },
+        js.id.ARRAY_IS_ARRAY => array_is_array(mut vm, v)?,
+        js.id.INTRINSICS_CLASS_TAG => {
+            // The `builtinTag` of `Object.prototype.toString` for object `v`.
+            assert v.is_object()
+            let s = vm.class_tag(v)?
+            js.Value.string(s)
+        },
+        _ => {
+            assert id == js.id.INTRINSICS_ASYNC_STATE
+            async_state(mut vm, v, args)
+        },
+    }
+}
+
+fn object_keys(mut vm: js.Vm, v: js.Value) -> js.Value fails { js.Error } {
+    if v.is_nullish() { fail vm.throw_type(NO_NULLISH) }
+    if v.is_string() { return string_keys(mut vm, v.payload())? }
+    if !v.is_object() { return vm.new_array(0)? }
+    js.iter.own_keys(mut vm, v)?
+}
+
+fn object_names(mut vm: js.Vm, v: js.Value) -> js.Value fails { js.Error } {
+    if v.is_nullish() { fail vm.throw_type(NO_NULLISH) }
+    if v.is_string() {
+        let boxed = vm.box(v)?
+        return js.iter.own_names(mut vm, boxed)?
+    }
+    if !v.is_object() { return vm.new_array(0)? }
+    js.iter.own_names(mut vm, v)?
+}
+
+/// A string's own keys: the index of each code unit.
+fn string_keys(mut vm: js.Vm, s: u32) -> js.Value fails { js.Error } {
+    let n = vm.heap.str_len(s)
+    let keys = vm.new_array(n)?
+    for i in 0..n {
+        let k = vm.number_string(i.to_f64())?
+        vm.put_element(keys, i, js.Value.string(k))
+    }
+    keys
+}
+
+fn object_pairs(mut vm: js.Vm, v: js.Value, pairs: bool) -> js.Value fails { js.Error } {
+    if v.is_object() && vm.obj(v).bits & js.HAS_ACCESSOR != 0 {
+        return vm.slow_path(if pairs { "entries" } else { "values" })?
+    }
+    let keys = object_keys(mut vm, v)?
+    let n = vm.obj(keys).b
+    let out = vm.new_array(n)?
+    for i in 0..n {
+        let k = vm.element(keys, i)
+        let value = vm.get_prop(v, k.payload())?
+        if pairs {
+            let pair = vm.new_array(2)?
+            vm.put_element(pair, 0, k)
+            vm.put_element(pair, 1, value)
+            vm.put_element(out, i, pair)
+        } else {
+            vm.put_element(out, i, value)
+        }
+    }
+    out
+}
+
+fn object_assign(mut vm: js.Vm, args: js.Args) -> js.Value fails { js.Error } {
+    let target = vm.arg(args, 0)
+    if !target.is_object() { return vm.slow_path("assign")? }
+    // A native sets data properties only: a setter on the target or its prototype, a getter on
+    // a source, and a source's own `__proto__`, which names `Object.prototype`'s setter, take
+    // the JavaScript path, whose assignments run them.
+    let t = vm.obj(target)
+    let plain_class = t.class == .Plain || t.class == .Array
+    let plain_proto = t.proto == 0 || t.proto == vm.realm.object || t.proto == vm.realm.array
+    if !plain_class || !plain_proto || t.bits & js.HAS_ACCESSOR != 0 { return vm.slow_path("assign")? }
+    let proto_key = vm.key("__proto__")?
+    for i in 1..args.n {
+        let src = vm.arg(args, i)
+        if !src.is_object() { continue }
+        if vm.obj(src).bits & js.HAS_ACCESSOR != 0 { return vm.slow_path("assign")? }
+        if vm.find_own(src.payload(), proto_key).is_some() { return vm.slow_path("assign")? }
+    }
+    for i in 1..args.n { js.builtins.assign(mut vm, target, vm.arg(args, i), js.NO_ARGS, true)? }
+    target
+}
+
+/// The prototype of `v`, which is not null or undefined, or null.
+pub fn proto_of(vm: js.Vm, v: js.Value) -> js.Value {
+    assert !v.is_nullish()
+    let proto = match v.tag() {
+        .Object => vm.obj(v).proto,
+        .Symbol => vm.realm.symbol,
+        .String => vm.realm.string,
+        .Number => vm.realm.number,
+        .BigInt => vm.realm.bigint,
+        _ => vm.realm.boolean,
+    }
+    if proto == 0 { js.NULL } else { js.Value.object(proto) }
+}
+
+fn object_create(mut vm: js.Vm, proto: js.Value, props: js.Value) -> js.Value fails { js.Error } {
+    if proto != js.NULL && !proto.is_object() { fail vm.throw_type("not an object") }
+    // Property descriptors take `Object.defineProperties`, which may run getters.
+    if props != js.UNDEFINED { return vm.slow_path("createWith")? }
+    vm.new_object(if proto == js.NULL { 0 } else { proto.payload() }, .Plain)?
+}
+
+fn has_own_property(mut vm: js.Vm, this: js.Value, key: js.Value) -> js.Value fails { js.Error } {
+    if key.is_object() { return vm.slow_path("hasOwnProperty")? }
+    if this.is_nullish() { fail vm.throw_type(NO_NULLISH) }
+    let k = vm.to_key(key)?
+    if this.is_string() {
+        let n = vm.heap.str_len(this.payload())
+        if vm.array_index(k) is .Some(i) { return js.Value.boolean(i < n) }
+        return js.Value.boolean(vm.heap.str_is(k, "length"))
+    }
+    if !this.is_object() { return js.FALSE }
+    let o = vm.obj(this)
+    if o.class == .Array {
+        if vm.array_index(k) is .Some(i) {
+            if i < o.buffered() && vm.element(this, i) != js.HOLE { return js.TRUE }
+        }
+        if vm.heap.str_is(k, "length") { return js.TRUE }
+    }
+    // A function's `length` and `name`, a boxed string's units, and a typed array's elements
+    // are virtual properties, which `js.object` serves.
+    match o.class {
+        .Typed | .Closure | .Native | .Box => {
+            let found = js.object.has_own(mut vm, this, k)?
+            js.Value.boolean(found)
+        },
+        _ => js.Value.boolean(vm.find_own(this.payload(), k).is_some()),
+    }
+}
+
+fn object_to_string(mut vm: js.Vm, this: js.Value) -> js.Value fails { js.Error } {
+    if this == js.UNDEFINED { return vm.text("[object Undefined]")? }
+    if this == js.NULL { return vm.text("[object Null]")? }
+    let v = if this.is_object() { this } else { vm.box(this)? }
+    let tag = vm.object_tag(v)?
+    match tag {
+        .Some(s) => js.Value.string(s),
+        .None => vm.slow_path("objectToString")?,
+    }
+}
+
+fn bind(mut vm: js.Vm, this: js.Value, args: js.Args) -> js.Value fails { js.Error } {
+    if !vm.is_callable(this) { fail vm.throw_type("not a function") }
+    let data = vm.new_array(std.num.max(args.n, 1) + 1)?
+    vm.put_element(data, 0, this)
+    vm.put_element(data, 1, vm.arg(args, 0))
+    let rest = args.from(1)
+    vm.store_slots(vm.obj(data).a, 2, rest.at, rest.n)
+    let f = js.builtins.new_native(mut vm, js.id.SPECIAL_BOUND)?
+    vm.heap.set_value(f.payload(), data)
+    f
+}
+
+fn array_is_array(mut vm: js.Vm, value: js.Value) -> js.Value fails { js.Error } {
+    let v = value
+    let depth: u32 = 0
+    // A proxy is an array when its target is one (ECMA-262 7.2.2).
+    while vm.is_proxy(v) && depth < js.MAX_CHAIN {
+        if vm.obj(v).a == 0 { fail vm.throw_type("revoked proxy") }
+        v = js.Value.object(vm.obj(v).a)
+        depth += 1
+    }
+    js.Value.boolean(vm.is_class(v, .Array))
+}
+
+/// `__intrinsics.asyncState(gen, state)`: the record `builtins.js` keeps for an async generator,
+/// in the generator's own `d`, so it dies with the generator. With `state`, sets it first. Null
+/// when `gen` is no generator, and undefined before the first set.
+fn async_state(mut vm: js.Vm, gen: js.Value, args: js.Args) -> js.Value {
+    if !vm.is_class(gen, .Generator) { return js.NULL }
+    if args.n > 1 {
+        let state = vm.arg(args, 1)
+        assert state.is_object()
+        vm.heap.set_d(gen.payload(), state.payload())
+    }
+    let d = vm.obj(gen).d
+    if d == 0 { js.UNDEFINED } else { js.Value.object(d) }
+}

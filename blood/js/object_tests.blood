@@ -1,0 +1,333 @@
+// A plain object's property table against a list of properties: ECMA-262's
+// ValidateAndApplyPropertyDescriptor (10.1.6.3), OrdinarySet (10.1.9.2), OrdinaryDelete (10.1.10)
+// and OrdinaryOwnPropertyKeys (10.1.11), where integer keys come first in ascending order and
+// strings and then symbols follow in the order they were made.
+//
+// `js.builtins.setup` waits on `js.typed` and `js.number`, and the key lists on `js.iter`.
+namespace js.object_tests
+
+/// A defect planted in the harness, which stands for one in the engine.
+@derive(Copy, Eq)
+priv enum Bug {
+    None
+    /// A deleted property leaves its attributes to the next one of its name.
+    KeptFlags
+    /// A property defined again moves to the end.
+    Moved
+    /// `defineProperty` ignores a missing `writable` on a new property, and leaves it writable.
+    Writable
+}
+
+/// A data property: its key code, its value, and its attributes as `js.PROP_*` flags.
+@derive(Copy)
+priv struct Slot { key: u64, value: u64, flags: u32 }
+
+priv struct Model { slots: Vec<Slot>, closed: bool }
+
+/// Key codes below `INTS` are integers, those from `SYMBOLS` on are symbols, and the rest strings.
+priv const INTS: u64 = 6
+priv const SYMBOLS: u64 = 22
+priv const KEYS: u64 = 25
+priv const NAMES: [str; 25] = [
+    "0", "7", "10", "9", "4294967294", "2", "4294967295", "-1", "01", "1.5", "a", "b", "length", "constructor",
+    "toString", "日本", "é", "k17", "k18", "k19", "k20", "", "s0", "s1", "s2",
+]
+priv const NUMBERS: [u64; 6] = [0, 7, 10, 9, 4294967294, 2]
+
+priv fn find(m: Model, key: u64) -> Option<u64> {
+    for i in 0..m.slots.len() {
+        if m.slots[i].key == key { return .Some(i) }
+    }
+    .None
+}
+
+/// A descriptor field a code draws: absent, false or true.
+@derive(Copy)
+priv struct Asked { present: bool, on: bool }
+
+priv fn asked(x: u64) -> Asked { Asked { present: x % 4 > 1, on: x % 4 == 3 } }
+
+@derive(Copy)
+priv struct Desc { value: Option<u64>, writable: Asked, enumerable: Asked, configurable: Asked }
+
+priv fn desc_of(code: u64) -> Desc {
+    Desc {
+        value: if code / 64 % 3 == 0 { .None } else { .Some(code / 192 % 5) },
+        writable: asked(code),
+        enumerable: asked(code / 4),
+        configurable: asked(code / 16),
+    }
+}
+
+priv fn turned(flags: u32, a: Asked, flag: u32) -> u32 {
+    if !a.present { return flags }
+    if a.on { flags & ~flag } else { flags | flag }
+}
+
+priv fn define(mut m: Model, key: u64, d: Desc) -> str {
+    let all = js.PROP_HIDDEN | js.PROP_READONLY | js.PROP_NONCONFIG
+    let found = find(m, key)
+    let old = Slot { key, value: 9, flags: all }
+    if found is .Some(i) {
+        old = m.slots[i]
+        if old.flags & js.PROP_NONCONFIG != 0 {
+            if d.configurable.present && d.configurable.on { return "threw" }
+            if d.enumerable.present && d.enumerable.on != (old.flags & js.PROP_HIDDEN == 0) { return "threw" }
+            if old.flags & js.PROP_READONLY != 0 {
+                if d.writable.present && d.writable.on { return "threw" }
+                if d.value is .Some(v) && v != old.value { return "threw" }
+            }
+        }
+    } else {
+        if m.closed { return "threw" }
+    }
+    let flags = turned(old.flags, d.writable, js.PROP_READONLY)
+    flags = turned(flags, d.enumerable, js.PROP_HIDDEN)
+    flags = turned(flags, d.configurable, js.PROP_NONCONFIG)
+    let made = Slot { key, value: d.value ?? old.value, flags }
+    if found is .Some(i) { m.slots[i] = made } else { m.slots.push(made) }
+    "ok"
+}
+
+/// Applies the operation of `code` and returns what it reports.
+priv fn apply(mut m: Model, code: u64) -> str {
+    let key = code / 32 % KEYS
+    let rest = code / 1024
+    let found = find(m, key)
+    match code % 16 {
+        0 | 1 | 2 | 3 | 4 | 5 => {
+            // An assignment: a refused one throws in strict code.
+            if found is .Some(i) {
+                if m.slots[i].flags & js.PROP_READONLY != 0 { return "threw" }
+                m.slots[i].value = rest % 5
+                return "ok"
+            }
+            if m.closed { return "threw" }
+            m.slots.push(Slot { key, value: rest % 5, flags: 0 })
+            "ok"
+        },
+        6 | 7 | 8 | 9 | 10 => define(mut m, key, desc_of(rest)),
+        11 | 12 | 13 => {
+            let .Some(i) = found else { return "gone" }
+            if m.slots[i].flags & js.PROP_NONCONFIG != 0 { return "kept" }
+            let kept: Vec<Slot> = []
+            for j in 0..m.slots.len() {
+                if j != i { kept.push(m.slots[j]) }
+            }
+            m.slots = kept
+            "gone"
+        },
+        14 => {
+            let .Some(i) = found else { return "none" }
+            "${m.slots[i].value}/${m.slots[i].flags}"
+        },
+        _ => {
+            // Rarely, since each closes the object for good.
+            let how = rest % 24
+            if how > 2 { return "ok" }
+            m.closed = true
+            let more: u32 = if how == 0 { 0 } else if how == 1 { js.PROP_NONCONFIG } else { js.PROP_NONCONFIG | js.PROP_READONLY }
+            for i in 0..m.slots.len() { m.slots[i].flags |= more }
+            "ok"
+        },
+    }
+}
+
+/// The keys in OrdinaryOwnPropertyKeys order, each with its value and attributes.
+priv fn listing(m: Model) -> str {
+    let out = ""
+    let last: Option<u64> = .None
+    for _ in 0..INTS {
+        // The least integer key above the last one.
+        let best: Option<Slot> = .None
+        for s in m.slots {
+            if s.key >= INTS || last is .Some(l) && NUMBERS[s.key] <= l { continue }
+            if best is .Some(b) && NUMBERS[b.key] <= NUMBERS[s.key] { continue }
+            best = .Some(s)
+        }
+        if best is .Some(b) {
+            out = "$out ${b.key}=${b.value}/${b.flags}"
+            last = .Some(NUMBERS[b.key])
+        }
+    }
+    for s in m.slots {
+        if s.key >= INTS && s.key < SYMBOLS { out = "$out ${s.key}=${s.value}/${s.flags}" }
+    }
+    for s in m.slots {
+        if s.key >= SYMBOLS { out = "$out ${s.key}=${s.value}/${s.flags}" }
+    }
+    out
+}
+
+/// The object under test and its symbol keys.
+priv struct Subject { object: js.Value, symbols: Vec<u32> }
+
+/// The key cell of key code `key`: a fresh string each time, or the one symbol.
+priv fn key_of(mut vm: js.Vm, s: Subject, key: u64) -> u32 {
+    if key >= SYMBOLS { return s.symbols[key - SYMBOLS] }
+    match try vm.heap.utf8(NAMES[key]) {
+        .Ok(k) => k,
+        .Err(_) => 0,
+    }
+}
+
+priv fn code_of(vm: js.Vm, s: Subject, k: u32) -> u64 {
+    if vm.heap.is_sym(k) {
+        for i in 0..s.symbols.len() {
+            if s.symbols[i] == k { return SYMBOLS + i }
+        }
+        return KEYS
+    }
+    let text: Vec<u8> = []
+    vm.heap.push_utf8(k, mut text)
+    for i in 0..SYMBOLS {
+        let name: [u8] = NAMES[i]
+        if text.view_of() == name { return i }
+    }
+    KEYS
+}
+
+priv fn put(mut vm: js.Vm, d: js.Value, name: str, v: js.Value) {
+    let done = try js.builtins.set_named(mut vm, d, name, v, 0)
+    assert done is .Ok(_)
+}
+
+priv fn descriptor(mut vm: js.Vm, d: Desc, bug: Bug) -> js.Value {
+    let made = try vm.new_object(vm.realm.object, .Plain)
+    let .Ok(o) = made else { return js.UNDEFINED }
+    if d.value is .Some(v) { put(mut vm, o, "value", js.Value.number(v.to_f64())) }
+    if d.writable.present || bug == .Writable {
+        put(mut vm, o, "writable", js.Value.boolean(d.writable.on || !d.writable.present))
+    }
+    if d.enumerable.present { put(mut vm, o, "enumerable", js.Value.boolean(d.enumerable.on)) }
+    if d.configurable.present { put(mut vm, o, "configurable", js.Value.boolean(d.configurable.on)) }
+    o
+}
+
+/// A property's value, 9 for undefined.
+priv fn value_code(v: js.Value) -> u64 { if v.is_number() { v.as_number().to_u64() } else { 9 } }
+
+priv fn outcome(done: Result<(), js.Error>) -> str {
+    match done {
+        .Ok(_) => "ok",
+        .Err(e) => {
+            assert e == .Throw
+            "threw"
+        },
+    }
+}
+
+/// Runs the operation of `code` on the object.
+priv fn native(mut vm: js.Vm, s: Subject, code: u64, bug: Bug) -> str {
+    let k = key_of(mut vm, s, code / 32 % KEYS)
+    let rest = code / 1024
+    let at = s.object.payload()
+    let key = if vm.heap.is_sym(k) { js.Value.symbol(k) } else { js.Value.string(k) }
+    match code % 16 {
+        0 | 1 | 2 | 3 | 4 | 5 => {
+            if bug == .Moved && vm.find_own(at, k) is .Some(i) {
+                if vm.prop(at, i).flags & (js.PROP_READONLY | js.PROP_NONCONFIG) == 0 && vm.obj(s.object).lock == 0 {
+                    let flags = vm.prop(at, i).flags
+                    vm.delete_own(at, k)
+                    let moved = try vm.set_own(s.object, k, js.Value.number((rest % 5).to_f64()), flags)
+                    return outcome(moved)
+                }
+            }
+            let done = try vm.set_prop(s.object, k, js.Value.number((rest % 5).to_f64()))
+            outcome(done)
+        },
+        6 | 7 | 8 | 9 | 10 => {
+            let d = descriptor(mut vm, desc_of(rest), bug)
+            match js.natives.world_tests.run(mut vm, js.id.OBJECT_DEFINE_PROPERTY, js.UNDEFINED, [s.object, key, d]) {
+                .Value(_) => "ok",
+                .Threw => "threw",
+                .Slow => "slow",
+            }
+        },
+        11 | 12 | 13 => {
+            let .Some(i) = vm.find_own(at, k) else { return "gone" }
+            if vm.prop(at, i).flags & js.PROP_NONCONFIG != 0 { return "kept" }
+            if bug == .KeptFlags && vm.prop(at, i).flags & js.PROP_HIDDEN != 0 { return "gone" }
+            vm.delete_own(at, k)
+            "gone"
+        },
+        14 => {
+            let id = js.id.OBJECT_GET_OWN_PROPERTY_DESCRIPTOR
+            let .Value(d) = js.natives.world_tests.run(mut vm, id, js.UNDEFINED, [s.object, key]) else { return "threw" }
+            if !d.is_object() { return "none" }
+            let flags: u32 = 0
+            if js.natives.world_tests.named(mut vm, d, "writable") != js.TRUE { flags |= js.PROP_READONLY }
+            if js.natives.world_tests.named(mut vm, d, "enumerable") != js.TRUE { flags |= js.PROP_HIDDEN }
+            if js.natives.world_tests.named(mut vm, d, "configurable") != js.TRUE { flags |= js.PROP_NONCONFIG }
+            "${value_code(js.natives.world_tests.named(mut vm, d, "value"))}/$flags"
+        },
+        _ => {
+            let how = rest % 24
+            if how > 2 { return "ok" }
+            let ids: [u32; 3] = [js.id.OBJECT_PREVENT_EXTENSIONS, js.id.OBJECT_SEAL, js.id.OBJECT_FREEZE]
+            let _ = js.natives.world_tests.run(mut vm, ids[how], js.UNDEFINED, [s.object])
+            "ok"
+        },
+    }
+}
+
+/// The object's keys as `getOwnPropertyNames` and `getOwnPropertySymbols` list them.
+priv fn native_listing(mut vm: js.Vm, s: Subject) -> str {
+    let out = ""
+    let ids: [u32; 2] = [js.id.OBJECT_GET_OWN_PROPERTY_NAMES, js.id.OBJECT_GET_OWN_PROPERTY_SYMBOLS]
+    for id in ids {
+        let .Value(keys) = js.natives.world_tests.run(mut vm, id, js.UNDEFINED, [s.object]) else { return "threw" }
+        for i in 0..vm.obj(keys).b {
+            let k = vm.element(keys, i).payload()
+            let .Some(at) = vm.find_own(s.object.payload(), k) else { return "a listed key is missing" }
+            let p = vm.prop(s.object.payload(), at)
+            out = "$out ${code_of(vm, s, k)}=${value_code(p.value)}/${p.flags}"
+        }
+    }
+    out
+}
+
+priv fn native_log(codes: Vec<u64>, bug: Bug) -> Vec<str> {
+    let vm = js.natives.world_tests.realm()
+    let made = try vm.new_object(vm.realm.object, .Plain)
+    let .Ok(object) = made else { return [] }
+    let s = Subject { object, symbols: [] }
+    for i in SYMBOLS..KEYS {
+        let k = js.natives.world_tests.key(mut vm, NAMES[i])
+        vm.heap.set_cell_flags(k, js.SYMBOL_FLAG)
+        s.symbols.push(k)
+    }
+    let out: Vec<str> = []
+    for code in codes {
+        let result = native(mut vm, s, code, bug)
+        out.push("${code % 16}:$result |${native_listing(mut vm, s)}")
+    }
+    out
+}
+
+priv fn model_log(codes: Vec<u64>) -> Vec<str> {
+    let m = Model { slots: [], closed: false }
+    let out: Vec<str> = []
+    for code in codes {
+        let result = apply(mut m, code)
+        out.push("${code % 16}:$result |${listing(m)}")
+    }
+    out
+}
+
+priv fn properties(bug: Bug) -> verify.Proof<()> {
+    verify.check_compare<Vec<u64>, Vec<str>>(
+        .{ name: "properties", seed: 10, trials: 60, shrink_replays: if bug == .None { 200 } else { 4 } },
+        { mut t: std.Tape => t.vec<u64>(80) { mut t => t.pick(1 << 22) } },
+        { codes: Vec<u64> => native_log(codes, bug) },
+        { codes: Vec<u64> => model_log(codes) },
+    )
+}
+
+test "a property table matches a list of properties" { properties(.None).assert_ok() }
+
+test "the property model catches planted defects" {
+    verify.breaks("kept flags", properties(.KeptFlags), .{}).assert_caught()
+    verify.breaks("moved", properties(.Moved), .{}).assert_caught()
+    verify.breaks("writable", properties(.Writable), .{}).assert_caught()
+}

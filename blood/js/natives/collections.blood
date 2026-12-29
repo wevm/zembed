@@ -1,0 +1,406 @@
+// Ports the collections and iterators of src/natives.zig at 6818f0cd.
+//
+// A collection keeps its entries in insertion order in `a`: `b` entries used, `c` live, a
+// deleted entry's key a hole. From `INDEX_MIN` entries on, `d` holds a hash index over them:
+// a raw cell of `u32` slots, twice the entries' capacity, each an entry's position plus one,
+// probed linearly. The collector moves cells, which changes the hashes of objects and
+// symbols, so a collection clears `d` (`js.gc`) and the next lookup builds the index again.
+//
+// A WeakMap or WeakSet holds its entries as ephemerons, which the collector clears once their
+// keys die. WeakRef retains its target and registries never schedule cleanup jobs.
+namespace js.natives
+
+const INDEX_MIN: u32 = 16
+
+/// Runs a native from `Map.prototype.get` to `SetIterator.prototype.next`.
+fn collection_native(mut vm: js.Vm, id: u32, this: js.Value, args: js.Args) -> js.Value fails { js.Error } {
+    let k = vm.arg(args, 0)
+    if id < js.id.WEAK_MAP_PROTOTYPE_SET { return shared_native(mut vm, id - js.id.MAP_PROTOTYPE_GET, .Map, this, args)? }
+    if id < js.id.SET_PROTOTYPE_ADD { return weak_native(mut vm, id, this, args)? }
+    if id == js.id.SET_PROTOTYPE_ADD {
+        this_collection(mut vm, this, .Set)?
+        put(mut vm, this, k, js.UNDEFINED)?
+        return this
+    }
+    if id < js.id.ARRAY_ITERATOR_PROTOTYPE_NEXT {
+        // The Set natives after `add` stand in the order of the Map natives after `set`. A Set
+        // iterates its values as its keys.
+        let part = id - js.id.SET_PROTOTYPE_HAS + 2
+        return shared_native(mut vm, if part == 6 { 7 } else { part }, .Set, this, args)?
+    }
+    iterator_next(mut vm, id, this)?
+}
+
+/// Runs the native of a Map or a Set that stands `part` places after `Map.prototype.get`.
+fn shared_native(mut vm: js.Vm, part: u32, class: js.Class, this: js.Value, args: js.Args) -> js.Value fails { js.Error } {
+    this_collection(mut vm, this, class)?
+    let k = vm.arg(args, 0)
+    match part {
+        0 => get(mut vm, this, k),
+        1 => {
+            put(mut vm, this, k, vm.arg(args, 1))?
+            this
+        },
+        2 => js.Value.boolean(find(mut vm, this, k).is_some()),
+        3 => remove_entry(mut vm, this, k),
+        4 => {
+            let o = vm.obj(this)
+            if o.a != 0 { vm.heap.fill_values(o.a, 0, o.b * 2, js.HOLE) }
+            vm.heap.set_c(this.payload(), 0)
+            js.UNDEFINED
+        },
+        5 => {
+            assert vm.obj(this).c <= vm.obj(this).b
+            js.Value.of_u32(vm.obj(this).c)
+        },
+        _ => js.iter.new_iter(mut vm, this, part - 6)?,
+    }
+}
+
+/// Runs a native of `WeakMap`, `WeakSet`, `WeakRef` or `FinalizationRegistry`.
+fn weak_native(mut vm: js.Vm, id: u32, this: js.Value, args: js.Args) -> js.Value fails { js.Error } {
+    let class: js.Class = match id {
+        js.id.WEAK_MAP_PROTOTYPE_SET | js.id.WEAK_MAP_PROTOTYPE_GET | js.id.WEAK_MAP_PROTOTYPE_HAS | js.id.WEAK_MAP_PROTOTYPE_DELETE =>
+            .WeakMap,
+        js.id.WEAK_SET_PROTOTYPE_ADD | js.id.WEAK_SET_PROTOTYPE_HAS | js.id.WEAK_SET_PROTOTYPE_DELETE => .WeakSet,
+        js.id.WEAK_REF_PROTOTYPE_DEREF => .WeakRef,
+        _ => .Registry,
+    }
+    if !vm.is_class(this, class) {
+        fail vm.throw_type(match class {
+            .WeakMap => "WeakMap object expected",
+            .WeakSet => "WeakSet object expected",
+            .WeakRef => "WeakRef object expected",
+            _ => "FinalizationRegistry object expected",
+        })
+    }
+    let k = vm.arg(args, 0)
+    match id {
+        js.id.WEAK_MAP_PROTOTYPE_SET => {
+            if !can_be_held_weakly(vm, k) { fail vm.throw_type("invalid value used as WeakMap key") }
+            put(mut vm, this, k, vm.arg(args, 1))?
+            this
+        },
+        js.id.WEAK_MAP_PROTOTYPE_GET => get(mut vm, this, k),
+        js.id.WEAK_MAP_PROTOTYPE_HAS | js.id.WEAK_SET_PROTOTYPE_HAS => js.Value.boolean(find(mut vm, this, k).is_some()),
+        js.id.WEAK_MAP_PROTOTYPE_DELETE | js.id.WEAK_SET_PROTOTYPE_DELETE => remove_entry(mut vm, this, k),
+        js.id.WEAK_SET_PROTOTYPE_ADD => {
+            if !can_be_held_weakly(vm, k) { fail vm.throw_type("invalid value used as WeakSet key") }
+            put(mut vm, this, k, js.UNDEFINED)?
+            this
+        },
+        js.id.WEAK_REF_PROTOTYPE_DEREF => vm.obj(this).value,
+        js.id.FINALIZATION_REGISTRY_PROTOTYPE_REGISTER => {
+            if !can_be_held_weakly(vm, k) { fail vm.throw_type("invalid target") }
+            if k == vm.arg(args, 1) { fail vm.throw_type("held value cannot be the target") }
+            // With no cleanup jobs, unregister observes only whether any cell has this token.
+            let token = vm.arg(args, 2)
+            if token != js.UNDEFINED {
+                if !can_be_held_weakly(vm, token) { fail vm.throw_type("invalid unregister token") }
+                put(mut vm, this, token, js.UNDEFINED)?
+            }
+            js.UNDEFINED
+        },
+        _ => {
+            assert id == js.id.FINALIZATION_REGISTRY_PROTOTYPE_UNREGISTER
+            if !can_be_held_weakly(vm, k) { fail vm.throw_type("invalid unregister token") }
+            remove_entry(mut vm, this, k)
+        },
+    }
+}
+
+/// The class, the prototype and the native that adds an entry, for a collection constructor.
+fn collection_ctor(mut vm: js.Vm, id: u32, src: js.Value) -> js.Value fails { js.Error } {
+    let class: js.Class = .Map
+    let proto = vm.realm.map
+    let adder = js.id.MAP_PROTOTYPE_SET
+    let name: str = "Map"
+    match id {
+        js.id.MAP => (),
+        js.id.SET => {
+            class = .Set
+            proto = vm.realm.set
+            adder = js.id.SET_PROTOTYPE_ADD
+            name = "Set"
+        },
+        js.id.WEAK_MAP => {
+            class = .WeakMap
+            proto = vm.realm.weakmap
+            adder = js.id.WEAK_MAP_PROTOTYPE_SET
+            name = "WeakMap"
+        },
+        _ => {
+            assert id == js.id.WEAK_SET
+            class = .WeakSet
+            proto = vm.realm.weakset
+            adder = js.id.WEAK_SET_PROTOTYPE_ADD
+            name = "WeakSet"
+        },
+    }
+    if !vm.constructing {
+        if class == .WeakMap || class == .WeakSet { fail vm.throw_type("must be called with new") }
+        fail vm.throw_type("$name constructor requires 'new'")
+    }
+    // The adder lookup observes the subclass before the first iterator step.
+    if vm.from_super {
+        let k = vm.key("prototype")?
+        let p = vm.get_prop(vm.frame().new_target, k)?
+        if p.is_object() { proto = p.payload() }
+    }
+    assert proto != 0
+    let out = vm.new_object(proto, class)?
+    if src.is_nullish() { return out }
+    if !fill_dense(mut vm, out, src, adder)? { vm.slow_path(name)? }
+    out
+}
+
+// Dense values and the original adder need no calls or intermediate array. Check the
+// entire input before insertion so an observable entry or a weak key error runs in order.
+fn fill_dense(mut vm: js.Vm, out: js.Value, src: js.Value, adder: u32) -> bool fails { js.Error } {
+    if !vm.dense_array(src) { return false }
+    let class = vm.obj(out).class
+    let pairs = class == .Map || class == .WeakMap
+    let weak = class == .WeakMap || class == .WeakSet
+    let k = vm.key(if pairs { "set" } else { "add" })?
+    let found = vm.lookup(out, k)?
+    let .Value(method) = found else { return false }
+    if !is_native(vm, method, adder) || !js.iter.iterable(mut vm, src) { return false }
+    let n = vm.obj(src).b
+    if n == 0 { return true }
+    if pairs || weak {
+        for i in 0..n {
+            let v = vm.element(src, i)
+            if pairs && (!vm.dense_array(v) || vm.obj(v).b < 2) { return false }
+            if weak && !can_be_held_weakly(vm, if pairs { vm.element(v, 0) } else { v }) { return false }
+        }
+    }
+    for i in 0..n {
+        let v = vm.element(src, i)
+        if pairs {
+            put(mut vm, out, vm.element(v, 0), vm.element(v, 1))?
+        } else {
+            put(mut vm, out, v, js.UNDEFINED)?
+        }
+    }
+    true
+}
+
+/// Whether `v` can be a weak key: an object, or a symbol that `Symbol.for` did not register.
+fn can_be_held_weakly(vm: js.Vm, v: js.Value) -> bool {
+    if v.is_object() { return true }
+    if !v.is_symbol() { return false }
+    let registry = vm.realm.sym_registry
+    for i in 0..vm.prop_count(registry) {
+        if vm.prop(registry, i).value == v { return false }
+    }
+    true
+}
+
+fn weak_ref_ctor(mut vm: js.Vm, target: js.Value) -> js.Value fails { js.Error } {
+    if !vm.constructing { fail vm.throw_type("must be called with new") }
+    if !can_be_held_weakly(vm, target) { fail vm.throw_type("invalid target") }
+    let r = vm.new_object(vm.realm.weakref, .WeakRef)?
+    vm.heap.set_value(r.payload(), target)
+    r
+}
+
+fn registry_ctor(mut vm: js.Vm, cleanup: js.Value) -> js.Value fails { js.Error } {
+    if !vm.constructing { fail vm.throw_type("must be called with new") }
+    if !vm.is_callable(cleanup) { fail vm.throw_type("cleanup must be callable") }
+    vm.new_object(vm.realm.registry, .Registry)?
+}
+
+fn this_collection(mut vm: js.Vm, this: js.Value, class: js.Class) fails { js.Error } {
+    if !vm.is_class(this, class) {
+        fail vm.throw_type(if class == .Set { "Set object expected" } else { "Map object expected" })
+    }
+}
+
+/// The hash of a key, consistent with SameValueZero: a string by its code units, a number by
+/// its value with -0 as +0 and one NaN, anything else by its bits.
+@overflow(wrap)
+fn key_hash(vm: js.Vm, k: js.Value) -> u32 {
+    let h: u64 = 0xCBF2_9CE4_8422_2325
+    if k.is_number() {
+        let x = k.as_number()
+        let bits: u64 = if x == 0.0 { 0 } else { js.Value.number(x).raw }
+        // Small integers have zero low mantissa bits. Use the high product bits for probing.
+        return ((bits ^ bits >> 32) * 0x9E37_79B9_7F4A_7C15 >> 32).to_u32()
+    }
+    if k.is_string() {
+        let units = vm.heap.units(k.payload())
+        if units.wide {
+            for i in 0..units.len() { h = (h ^ units.at(i).to_u64()) * 0x100_0000_01B3 }
+        } else {
+            for u in units.bytes { h = (h ^ u.to_u64()) * 0x100_0000_01B3 }
+        }
+    } else {
+        let bits = if k.is_bigint() { js.bigint.hash(vm, k) } else { k.raw }
+        h = (h ^ bits) * 0x9E37_79B9_7F4A_7C15
+    }
+    (h ^ h >> 29).to_u32()
+}
+
+/// How many entries the buffer of a collection has room for.
+fn entry_room(vm: js.Vm, o: js.Object) -> u32 { if o.a == 0 { 0 } else { (vm.heap.cell_size(o.a) - 16) / 16 } }
+
+/// The index of collection `c`, built if it has none, or 0 when it is small or the heap
+/// has no room for one, where a lookup scans the entries instead. The checks on `d` keep a
+/// snapshot's bytes from naming another cell as an index.
+fn index_cell(mut vm: js.Vm, c: js.Value) -> u32 {
+    let o = vm.obj(c)
+    if o.b < INDEX_MIN { return 0 }
+    let slots = entry_room(vm, o) * 2
+    assert slots & (slots - 1) == 0
+    if o.d != 0 && o.d % 16 == 0 && o.d.to_u64() + 16 <= vm.heap.top.to_u64() {
+        let h = vm.heap.header(o.d)
+        if h.kind == js.KIND_RAW && h.flags == js.RAW_BYTES && h.size == 16 + slots * 4 { return o.d }
+    }
+    let cell = vm.heap.raw_cell(js.RAW_BYTES, slots * 4) catch {
+        _ => return 0,
+    }
+    vm.heap.fill_values(cell, 0, slots / 2, js.Value { raw: 0 })
+    vm.heap.set_d(c.payload(), cell)
+    for i in 0..o.b {
+        let k = vm.heap.value_at(o.a, i * 2)
+        if k != js.HOLE { index_add(mut vm, cell, slots, k, i) }
+    }
+    cell
+}
+
+/// Adds entry `i` with key `k` to index `cell`, which has an empty slot: it holds twice as many
+/// slots as the collection has room for entries.
+fn index_add(mut vm: js.Vm, cell: u32, slots: u32, k: js.Value, i: u32) {
+    let at = key_hash(vm, k) & (slots - 1)
+    let probes: u32 = 0
+    while vm.heap.word_at(cell, at) != 0 {
+        assert probes < slots
+        probes += 1
+        at = at + 1 & slots - 1
+    }
+    vm.heap.put_word(cell, at, i + 1)
+}
+
+/// Where a lookup ended: at an entry, or without one.
+@derive(Copy)
+struct Probe {
+    entry: Option<u32>
+    /// The heap offset of the index slot a new entry takes, or 0. It stays valid until the
+    /// collection grows or moves.
+    vacant: u32
+}
+
+fn find(mut vm: js.Vm, c: js.Value, k: js.Value) -> Option<u32> { probe(mut vm, c, k).entry }
+
+fn probe(mut vm: js.Vm, c: js.Value, k: js.Value) -> Probe {
+    if vm.obj(c).a == 0 { return Probe { entry: .None, vacant: 0 } }
+    let cell = index_cell(mut vm, c)
+    let o = vm.obj(c)
+    if cell == 0 {
+        for i in 0..o.b {
+            let have = vm.heap.value_at(o.a, i * 2)
+            if have != js.HOLE && vm.same_value_zero(have, k) { return Probe { entry: .Some(i), vacant: 0 } }
+        }
+        return Probe { entry: .None, vacant: 0 }
+    }
+    let slots = entry_room(vm, o) * 2
+    let at = key_hash(vm, k) & (slots - 1)
+    let probes: u32 = 0
+    while probes < slots {
+        let slot = vm.heap.word_at(cell, at)
+        if slot == 0 { return Probe { entry: .None, vacant: cell + 16 + at * 4 } }
+        let i = slot - 1
+        if i < o.b {
+            let have = vm.heap.value_at(o.a, i * 2)
+            if have != js.HOLE && (have == k || vm.same_value_zero(have, k)) {
+                return Probe { entry: .Some(i), vacant: 0 }
+            }
+        }
+        at = at + 1 & slots - 1
+        probes += 1
+    }
+    Probe { entry: .None, vacant: 0 }
+}
+
+/// The value of key `k` in collection `c`, or undefined.
+fn get(mut vm: js.Vm, c: js.Value, k: js.Value) -> js.Value {
+    match find(mut vm, c, k) {
+        .Some(i) => vm.heap.value_at(vm.obj(c).a, i * 2 + 1),
+        .None => js.UNDEFINED,
+    }
+}
+
+/// Sets key `k` to `v`, appending a new entry. -0 keys normalize to +0.
+fn put(mut vm: js.Vm, c: js.Value, k: js.Value, v: js.Value) fails { js.Error } {
+    let key = if k.is_number() && k.as_number() == 0.0 { js.Value.of_u32(0) } else { k }
+    let place = probe(mut vm, c, key)
+    if place.entry is .Some(i) {
+        vm.heap.put_value(vm.obj(c).a, i * 2 + 1, v)
+        return
+    }
+    let vacant = place.vacant
+    let o = vm.obj(c)
+    let cap = entry_room(vm, o)
+    if o.b == cap {
+        let cell = vm.heap.raw_cell(js.RAW_VALUES, std.num.max(8, cap * 2) * 16)?
+        if o.a != 0 { vm.heap.move_bytes(cell + 16, o.a + 16, o.b * 16) }
+        vm.heap.fill_values(cell, o.b * 2, (vm.heap.cell_size(cell) - 16) / 8, js.UNDEFINED)
+        vm.heap.set_a(c.payload(), cell)
+        // The index has the old capacity's slots: the next lookup builds one for the new.
+        vm.heap.set_d(c.payload(), 0)
+        vacant = 0
+    }
+    let entries = vm.obj(c).a
+    vm.heap.put_value(entries, o.b * 2, key)
+    vm.heap.put_value(entries, o.b * 2 + 1, v)
+    if vacant != 0 { vm.heap.put_u32(vacant, o.b + 1) }
+    vm.heap.set_b(c.payload(), o.b + 1)
+    vm.heap.set_c(c.payload(), o.c + 1)
+}
+
+/// Deletes key `k` from collection `c`, leaving a hole that iteration skips.
+fn remove_entry(mut vm: js.Vm, c: js.Value, k: js.Value) -> js.Value {
+    let .Some(i) = find(mut vm, c, k) else { return js.FALSE }
+    let o = vm.obj(c)
+    vm.heap.put_value(o.a, i * 2, js.HOLE)
+    vm.heap.put_value(o.a, i * 2 + 1, js.UNDEFINED)
+    vm.heap.set_c(c.payload(), o.c - 1)
+    js.TRUE
+}
+
+/// `Iterator`, an abstract class: only `super(...)` of a class that extends it constructs one.
+fn iterator_ctor(mut vm: js.Vm) -> js.Value fails { js.Error } {
+    if !vm.constructing { fail vm.throw_type("constructor requires 'new'") }
+    if !vm.from_super { fail vm.throw_type("abstract class not constructable") }
+    assert vm.realm.iterator_proto != 0
+    vm.new_object(vm.realm.iterator_proto, .Plain)?
+}
+
+fn iterator_next(mut vm: js.Vm, id: u32, this: js.Value) -> js.Value fails { js.Error } {
+    let brand = id - js.id.ARRAY_ITERATOR_PROTOTYPE_NEXT
+    if !vm.is_class(this, .Iter) {
+        if brand == 0 { return vm.slow_path("arrayNext")? }
+        fail vm.throw_type("not an iterator")
+    }
+    let o = vm.obj(this)
+    if o.pad2 != brand { fail vm.throw_type("not an iterator") }
+    match try step(mut vm, this) {
+        .Ok(v) => v,
+        .Err(e) => {
+            // A collection retries this native from the start, so the cursor moves back with it.
+            vm.heap.set_b(this.payload(), o.b)
+            vm.heap.set_value(this.payload(), o.value)
+            fail e
+        },
+    }
+}
+
+/// The next `{ value, done }` of iterator `it`.
+fn step(mut vm: js.Vm, it: js.Value) -> js.Value fails { js.Error } {
+    let position = js.Value.of_u32(0)
+    let v = js.iter.next(mut vm, it, mut position)?
+    let result = vm.new_object(vm.realm.object, .Plain)?
+    js.builtins.set_named(mut vm, result, "value", v ?? js.UNDEFINED, 0)?
+    js.builtins.set_named(mut vm, result, "done", js.Value.boolean(v.is_none()), 0)?
+    result
+}

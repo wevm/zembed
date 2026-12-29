@@ -1,0 +1,184 @@
+// The cell's natives through their contract with a host. `cellHolds` waits on `js.promise`, and
+// the realm on `js.typed` and `js.number`.
+namespace js.cellular_tests
+
+/// A value built from drawn choices, and whether a reader that copies arrays and plain objects
+/// finds a promise in it.
+priv struct Made { v: js.Value, holds: bool }
+
+/// How a promise can hide, or what a planted defect overlooks.
+@derive(Copy, Eq)
+priv enum Bug { None, Hidden }
+
+priv fn put(mut vm: js.Vm, o: js.Value, name: str, v: js.Value, flags: u32) {
+    let done = try js.builtins.set_named(mut vm, o, name, v, flags)
+    assert done is .Ok(_)
+}
+
+priv fn object(mut vm: js.Vm, proto: u32) -> js.Value {
+    match try vm.new_object(proto, .Plain) {
+        .Ok(o) => o,
+        .Err(_) => js.UNDEFINED,
+    }
+}
+
+/// Wraps a leaf in one container per code: an array, an object, a null prototype, a class
+/// instance, a hidden property, or an array beside a number.
+priv fn build(mut vm: js.Vm, codes: Vec<u64>, bug: Bug) -> Made {
+    let promise = codes.len() % 3 != 0
+    let v = js.Value.number(1.0)
+    if promise {
+        let .Ok(p) = try vm.new_object(vm.realm.promise, .Promise) else { return Made { v, holds: false } }
+        v = p
+    }
+    let holds = promise
+    for code in codes {
+        match code % 6 {
+            0 | 5 => {
+                let a = js.natives.world_tests.array(mut vm, 3)
+                vm.put_element(a, (code / 6 % 3).to_u32(), v)
+                v = a
+            },
+            1 | 2 => {
+                let o = object(mut vm, if code % 6 == 1 { vm.realm.object } else { 0 })
+                put(mut vm, o, "a", js.NULL, 0)
+                put(mut vm, o, "b", v, 0)
+                v = o
+            },
+            3 => {
+                let proto = object(mut vm, vm.realm.object)
+                let o = object(mut vm, proto.payload())
+                put(mut vm, o, "b", v, 0)
+                v = o
+                holds = false
+            },
+            _ => {
+                let o = object(mut vm, vm.realm.object)
+                put(mut vm, o, "b", v, js.PROP_HIDDEN)
+                v = o
+                if bug != .Hidden { holds = false }
+            },
+        }
+    }
+    Made { v, holds: holds && codes.len() <= 64 }
+}
+
+priv fn holds(bug: Bug) -> verify.Proof<()> {
+    verify.check(.{ name: "holds", seed: 459, trials: 80, shrink_replays: if bug == .None { 100 } else { 4 } }) { mut t: std.Tape =>
+        let hides = t.bool()
+        let codes = t.vec<u64>(if t.pick(4) == 0 { 70 } else { 6 }) { mut t => t.pick(3) }
+        if hides { codes.push(t.pick(6)) }
+        let vm = js.natives.world_tests.bare()
+        let made = build(mut vm, codes, bug)
+        let ran = js.natives.world_tests.run(mut vm, js.id.INTRINSICS_CELL_HOLDS, js.UNDEFINED, [made.v])
+        ran is .Value(v) && v == js.Value.boolean(made.holds)
+    }
+}
+
+test "cellHolds finds the promises that a plain copy reaches" { holds(.None).assert_ok() }
+
+test "the model of cellHolds catches a hidden promise" {
+    verify.breaks("hidden", holds(.Hidden), .{}).assert_caught()
+}
+
+test "cellHolds ends on a cycle" {
+    let vm = js.natives.world_tests.bare()
+    let a = js.natives.world_tests.array(mut vm, 2)
+    vm.put_element(a, 0, a)
+    let ran = js.natives.world_tests.run(mut vm, js.id.INTRINSICS_CELL_HOLDS, js.UNDEFINED, [a])
+    assert ran is .Value(v) && v == js.FALSE
+}
+
+/// A cell realm that waits on a host for synchronous calls.
+priv fn cell() -> js.Vm {
+    let vm = js.natives.world_tests.bare()
+    vm.compiles = true
+    vm.serves.sync = true
+    vm.extra_roots[3] = js.natives.world_tests.array(mut vm, js.builtins.CELL_SLOTS)
+    vm
+}
+
+/// What `%Sandbox%(text)` returned, or its failure.
+priv fn sandbox(mut vm: js.Vm, text: str) -> str {
+    let .Ok(s) = try vm.text(text) else { return "full" }
+    let spilled = vm.spilled
+    let args = vm.spill([s])
+    let done = try js.cellular.native(mut vm, js.id.SANDBOX, args)
+    vm.spilled = spilled
+    match done {
+        .Ok(v) => string(vm, v),
+        .Err(e) => if e == .NeedHost { "host" } else { "failed" },
+    }
+}
+
+priv fn string(vm: js.Vm, v: js.Value) -> str {
+    if !v.is_string() { return "none" }
+    let out: Vec<u8> = []
+    vm.heap.push_utf8(v.payload(), mut out)
+    std.text.from_utf8_lossy(out)
+}
+
+priv fn reply(mut vm: js.Vm, text: str, blocked: bool) {
+    let bytes: Vec<u8> = []
+    bytes.push_bytes(text)
+    vm.reply = .Some(bytes)
+    vm.reply_blocked = blocked
+    vm.ask = .None
+    vm.answer = .Some(1.0)
+}
+
+test "a synchronous call asks once and takes the reply" {
+    let vm = cell()
+    assert sandbox(mut vm, "[\"read\",1]") == "host"
+    assert vm.ask == .Sync
+    assert std.text.from_utf8_lossy(vm.request) == "[\"read\",1]"
+    reply(mut vm, "\"text\"", false)
+    assert sandbox(mut vm, "[\"read\",1]") == "\"text\""
+    assert vm.ask == .None
+    assert vm.reply is .None
+}
+
+test "a blocked call waits in its slot and resumes with the answer" {
+    let vm = cell()
+    let slot = js.builtins.HOST_SLOT
+    let slots = vm.extra_roots[3]
+    assert sandbox(mut vm, "[\"read\",1]") == "host"
+    reply(mut vm, "call", true)
+    assert sandbox(mut vm, "[\"read\",1]") == "host"
+    assert vm.ask == .None
+    assert string(vm, vm.element(slots, slot)) == "call"
+    // It blocks again without a question while the slot holds the call.
+    assert sandbox(mut vm, "[\"read\",1]") == "host"
+    assert vm.ask == .None
+    let answer = js.natives.world_tests.array(mut vm, 1)
+    let .Ok(text) = try vm.text("7") else { return }
+    vm.put_element(answer, 0, text)
+    vm.put_element(slots, slot, answer)
+    assert sandbox(mut vm, "[\"read\",1]") == "host"
+    assert std.text.from_utf8_lossy(vm.request) == "[\"resume\",[7,[\"read\",1]]]"
+    reply(mut vm, "done", false)
+    assert sandbox(mut vm, "[\"read\",1]") == "done"
+    assert vm.element(slots, slot) == js.UNDEFINED
+}
+
+test "a reply past its bound is refused on both sides of it" {
+    for size in [128u64, 129] {
+        let vm = cell()
+        assert sandbox(mut vm, "[\"stat\",null]") == "host"
+        let text = ""
+        for _ in 0..size { text = "${text}x" }
+        reply(mut vm, text, false)
+        assert sandbox(mut vm, "[\"stat\",null]") == if size == 128 { text } else { "none" }
+    }
+}
+
+test "a deterministic cell draws its bytes from the seed" {
+    let vm = cell()
+    vm.deterministic = true
+    // xorshift64* from state 1: 0x47E4CE4B896CDD1D, low byte first.
+    vm.random_state = 1
+    assert sandbox(mut vm, "[\"bytes\",8]") == "[29,221,108,137,75,206,228,71]"
+    assert sandbox(mut vm, "[\"bytes\",0]") == "[]"
+    assert sandbox(mut vm, "[\"bytes\",65537]") == "none"
+    assert vm.ask == .None
+}

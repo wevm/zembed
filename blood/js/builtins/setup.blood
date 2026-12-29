@@ -1,0 +1,391 @@
+// Ports the realm setup of src/builtins.zig at 6818f0cd.
+namespace js.builtins
+
+/// The flags of a property code can neither see nor change.
+const FIXED: u32 = js.PROP_HIDDEN | js.PROP_READONLY | js.PROP_NONCONFIG
+/// The flags of a hidden property that only a redefinition changes.
+const CONFIG: u32 = js.PROP_HIDDEN | js.PROP_READONLY
+
+/// The object offset of a new plain object with prototype `proto`.
+fn plain(mut vm: js.Vm, proto: u32) -> u32 fails { js.Error } {
+    let o = vm.new_object(proto, .Plain)?
+    o.payload()
+}
+
+/// Defines own property `name` of `target`, whose value is already made.
+pub fn set_named(mut vm: js.Vm, target: js.Value, name: [u8], v: js.Value, flags: u32) fails { js.Error } {
+    let k = vm.key(name)?
+    vm.set_own(target, k, v, flags)?
+}
+
+/// Builds the realm: prototypes, constructors, the global object, and every native.
+pub fn setup(mut vm: js.Vm) fails { js.Error } {
+    prototypes(mut vm)?
+    for id in 0..NATIVE_COUNT { install_native(mut vm, id)? }
+    let thrower = new_native(mut vm, js.id.THROW_TYPE_ERROR)?
+    vm.realm.thrower = thrower.payload()
+    vm.heap.set_lock(thrower.payload(), js.LOCK_CLOSED | js.LOCK_SEALED | js.LOCK_FROZEN)
+    let function = js.Value.object(vm.realm.function)
+    let caller = vm.key("caller")?
+    vm.define_accessor(function, caller, .Some(thrower), .Some(thrower), js.PROP_HIDDEN)?
+    let arguments = vm.key("arguments")?
+    vm.define_accessor(function, arguments, .Some(thrower), .Some(thrower), js.PROP_HIDDEN)?
+    // The well-known symbols come before `Symbol.prototype`.
+    js.symbol.setup(mut vm)?
+    link_constructors(mut vm)?
+    link_function_kinds(mut vm)?
+    js.natives.setup_values(mut vm)?
+    iterator_symbols(mut vm)?
+    js.errors.setup(mut vm)?
+    js.web.setup(mut vm)?
+    js.proxy.setup(mut vm)?
+    js.typed.setup(mut vm)?
+    let oom = vm.new_error(vm.realm.internal_error, "out of memory")?
+    vm.realm.oom = oom.payload()
+    vm.realm.exit_mark = plain(mut vm, vm.realm.object)?
+}
+
+fn prototypes(mut vm: js.Vm) fails { js.Error } {
+    vm.realm.object = plain(mut vm, 0)?
+    let object = vm.realm.object
+    let function = vm.new_object(object, .Native)?
+    vm.realm.function = function.payload()
+    vm.heap.set_a(function.payload(), js.id.FUNCTION_PROTOTYPE)
+    vm.realm.global = plain(mut vm, object)?
+    vm.realm.array = plain(mut vm, object)?
+    vm.realm.string = plain(mut vm, object)?
+    vm.realm.number = plain(mut vm, object)?
+    vm.realm.boolean = plain(mut vm, object)?
+    vm.realm.promise = plain(mut vm, object)?
+    vm.realm.map = plain(mut vm, object)?
+    vm.realm.set = plain(mut vm, object)?
+    vm.realm.weakmap = plain(mut vm, object)?
+    vm.realm.weakset = plain(mut vm, object)?
+    vm.realm.weakref = plain(mut vm, object)?
+    vm.realm.registry = plain(mut vm, object)?
+    vm.realm.regexp = plain(mut vm, object)?
+    vm.realm.iterator = plain(mut vm, object)?
+    vm.realm.date = plain(mut vm, object)?
+    vm.realm.err = plain(mut vm, object)?
+    vm.realm.symbol = plain(mut vm, object)?
+    vm.realm.bigint = plain(mut vm, object)?
+    vm.realm.array_buffer = plain(mut vm, object)?
+    vm.realm.data_view = plain(mut vm, object)?
+    vm.realm.typed_array = plain(mut vm, object)?
+    vm.realm.ta_int8 = plain(mut vm, object)?
+    vm.realm.ta_uint8 = plain(mut vm, object)?
+    vm.realm.ta_uint8c = plain(mut vm, object)?
+    vm.realm.ta_int16 = plain(mut vm, object)?
+    vm.realm.ta_uint16 = plain(mut vm, object)?
+    vm.realm.ta_int32 = plain(mut vm, object)?
+    vm.realm.ta_uint32 = plain(mut vm, object)?
+    vm.realm.ta_float16 = plain(mut vm, object)?
+    vm.realm.ta_float32 = plain(mut vm, object)?
+    vm.realm.ta_float64 = plain(mut vm, object)?
+    vm.realm.ta_bigint64 = plain(mut vm, object)?
+    vm.realm.ta_biguint64 = plain(mut vm, object)?
+    exotic_prototypes(mut vm)?
+    vm.realm.iterator_proto = plain(mut vm, object)?
+    let iterator = vm.realm.iterator_proto
+    vm.heap.set_proto(vm.realm.iterator, iterator)
+    vm.realm.map_iterator = plain(mut vm, iterator)?
+    vm.realm.set_iterator = plain(mut vm, iterator)?
+    vm.realm.generator = plain(mut vm, iterator)?
+    vm.realm.result_done = vm.key("done")?
+    vm.realm.result_value = vm.key("value")?
+    vm.realm.async_iterator = plain(mut vm, object)?
+    let err = vm.realm.err
+    let dom_exception = vm.new_object(err, .Err)?
+    vm.realm.dom_exception = dom_exception.payload()
+    vm.realm.async_generator = plain(mut vm, vm.realm.async_iterator)?
+    vm.realm.generator_function = plain(mut vm, function.payload())?
+    vm.realm.async_function = plain(mut vm, function.payload())?
+    vm.realm.async_generator_function = plain(mut vm, function.payload())?
+    vm.realm.disposable = plain(mut vm, object)?
+    vm.realm.async_disposable = plain(mut vm, object)?
+    vm.realm.type_error = plain(mut vm, err)?
+    vm.realm.range_error = plain(mut vm, err)?
+    vm.realm.syntax_error = plain(mut vm, err)?
+    vm.realm.reference_error = plain(mut vm, err)?
+    vm.realm.eval_error = plain(mut vm, err)?
+    vm.realm.uri_error = plain(mut vm, err)?
+    vm.realm.internal_error = plain(mut vm, err)?
+    vm.realm.aggregate_error = plain(mut vm, err)?
+    vm.realm.suppressed_error = plain(mut vm, err)?
+}
+
+/// Makes `Array.prototype` an empty array, and `String.prototype`, `Number.prototype`, and
+/// `Boolean.prototype` boxes of "", 0, and false, as ECMA-262 23.1.3, 22.1.3, 21.1.3, and
+/// 20.3.3 define them.
+fn exotic_prototypes(mut vm: js.Vm) fails { js.Error } {
+    let old = vm.realm.array
+    let array = vm.new_array(0)?
+    vm.heap.set_proto(array.payload(), vm.realm.object)
+    vm.realm.array = array.payload()
+    vm.heap.set_proto(old, 0)
+    let empty = vm.text("")?
+    vm.heap.set_class(vm.realm.string, .Box)
+    vm.heap.set_value(vm.realm.string, empty)
+    vm.heap.set_class(vm.realm.number, .Box)
+    vm.heap.set_value(vm.realm.number, js.Value.of_u32(0))
+    vm.heap.set_class(vm.realm.boolean, .Box)
+    vm.heap.set_value(vm.realm.boolean, js.FALSE)
+    assert vm.is_class(array, .Array)
+}
+
+/// Whether `setup` installs native `id`: it has a path, which names no intrinsic (`%`) and no
+/// symbol (`@@`).
+pub fn installs(id: u32) -> bool {
+    let path = path_of(id)
+    if path.is_empty() || path.starts_with("%") { return false }
+    !path.contains("@@")
+}
+
+/// Installs native `id` at its path: `Name` on the global object, `Name.prototype.m` on a
+/// prototype, and `Name.m` on the constructor `Name`.
+fn install_native(mut vm: js.Vm, id: u32) fails { js.Error } {
+    if !installs(id) { return }
+    let path = path_of(id)
+    let f = new_native(mut vm, id)?
+    let bytes: [u8] = path
+    let dot = find_dot(bytes, 0)
+    let first = bytes[..dot]
+    if dot == bytes.len() { return set_named(mut vm, js.Value.object(vm.realm.global), first, f, js.PROP_HIDDEN)? }
+    let end = find_dot(bytes, dot + 1)
+    let second = bytes[dot + 1..end]
+    if second.eq("prototype") {
+        let proto = js.Value.object(root(mut vm, first) ?? 0)
+        return install_on(mut vm, proto, bytes[end + 1..], f)?
+    }
+    let holder = global_object(mut vm, first)?
+    install_on(mut vm, holder, second, f)?
+}
+
+fn find_dot(path: [u8], from: u64) -> u64 {
+    let i = from
+    while i < path.len() && path[i] != '.' { i += 1 }
+    i
+}
+
+/// Installs function `f` on `target` as `name`, or as the getter or setter of an accessor
+/// for `get name` and `set name`.
+pub fn install_on(mut vm: js.Vm, target: js.Value, name: [u8], f: js.Value) fails { js.Error } {
+    assert target.is_object()
+    assert f.is_object()
+    if name.starts_with(b"get ") {
+        let k = vm.key(name[4..])?
+        return vm.define_accessor(target, k, .Some(f), .None, js.PROP_HIDDEN)?
+    }
+    if name.starts_with(b"set ") {
+        let k = vm.key(name[4..])?
+        return vm.define_accessor(target, k, .None, .Some(f), js.PROP_HIDDEN)?
+    }
+    set_named(mut vm, target, name, f, js.PROP_HIDDEN)?
+}
+
+/// The global named `name`, created as a plain object when missing, as `Math` and `JSON` are.
+pub fn global_object(mut vm: js.Vm, name: [u8]) -> js.Value fails { js.Error } {
+    let g = vm.realm.global
+    let k = vm.key(name)?
+    if vm.find_own(g, k) is .Some(i) { return vm.prop(g, i).value }
+    let o = vm.new_object(vm.realm.object, .Plain)?
+    set_named(mut vm, js.Value.object(g), name, o, js.PROP_HIDDEN)?
+    o
+}
+
+/// The object a dotted path's first part names: a prototype for `X.prototype`, else a global.
+pub fn root(mut vm: js.Vm, name: [u8]) -> Option<u32> {
+    let r = vm.realm
+    let map: [(str, u32); 41] = [
+        ("Int8Array", r.ta_int8),
+        ("Uint8Array", r.ta_uint8),
+        ("Uint8ClampedArray", r.ta_uint8c),
+        ("Int16Array", r.ta_int16),
+        ("Uint16Array", r.ta_uint16),
+        ("Int32Array", r.ta_int32),
+        ("Uint32Array", r.ta_uint32),
+        ("Float16Array", r.ta_float16),
+        ("Float32Array", r.ta_float32),
+        ("Float64Array", r.ta_float64),
+        ("BigInt64Array", r.ta_bigint64),
+        ("BigUint64Array", r.ta_biguint64),
+        ("Object", r.object),
+        ("Function", r.function),
+        ("Array", r.array),
+        ("String", r.string),
+        ("Number", r.number),
+        ("Boolean", r.boolean),
+        ("Promise", r.promise),
+        ("Map", r.map),
+        ("Set", r.set),
+        ("RegExp", r.regexp),
+        ("Iterator", r.iterator_proto),
+        ("Date", r.date),
+        ("ArrayIterator", r.iterator),
+        ("Error", r.err),
+        ("Symbol", r.symbol),
+        ("MapIterator", r.map_iterator),
+        ("SetIterator", r.set_iterator),
+        ("Generator", r.generator),
+        ("WeakMap", r.weakmap),
+        ("WeakSet", r.weakset),
+        ("WeakRef", r.weakref),
+        ("FinalizationRegistry", r.registry),
+        ("DOMException", r.dom_exception),
+        ("DisposableStack", r.disposable),
+        ("AsyncDisposableStack", r.async_disposable),
+        ("BigInt", r.bigint),
+        ("ArrayBuffer", r.array_buffer),
+        ("DataView", r.data_view),
+        ("TypedArray", r.typed_array),
+    ]
+    for entry in map {
+        if name.eq(entry.0) { return .Some(entry.1) }
+    }
+    .None
+}
+
+/// Gives arrays, strings, Maps, Sets, and iterators their `Symbol.iterator` method: the
+/// native that iterates them by default.
+fn iterator_symbols(mut vm: js.Vm) fails { js.Error } {
+    vm.realm.str_return = vm.key("return")?
+    vm.realm.str_empty = vm.key("")?
+    let r = vm.realm
+    // The method a prototype already names is the same function (ECMA-262 23.1.3.40).
+    let values = vm.get_named(js.Value.object(r.array), "values")?
+    vm.realm.array_values = values.payload()
+    iterates(mut vm, r.array, values)?
+    let string_iterator = new_native(mut vm, js.id.STRING_PROTOTYPE_SYM_ITERATOR)?
+    iterates(mut vm, r.string, string_iterator)?
+    let entries = vm.get_named(js.Value.object(r.map), "entries")?
+    iterates(mut vm, r.map, entries)?
+    let set_values = vm.get_named(js.Value.object(r.set), "values")?
+    iterates(mut vm, r.set, set_values)?
+    let itself = new_native(mut vm, js.id.ITERATOR_PROTOTYPE_SYM_ITERATOR)?
+    iterates(mut vm, r.iterator_proto, itself)?
+    // `Set.prototype.keys` is `Set.prototype.values` (ECMA-262 24.2.4.11).
+    let shared = vm.get_named(js.Value.object(r.set), "values")?
+    set_named(mut vm, js.Value.object(r.set), "keys", shared, js.PROP_HIDDEN)?
+    // `Object.prototype.toString` reads these, as ECMA-262 defines it.
+    let math = global_object(mut vm, "Math")?
+    let json = global_object(mut vm, "JSON")?
+    let tags: [(u32, str); 19] = [
+        (r.map, "Map"),
+        (r.set, "Set"),
+        (r.promise, "Promise"),
+        (r.symbol, "Symbol"),
+        (r.bigint, "BigInt"),
+        (r.generator, "Generator"),
+        (r.iterator, "Array Iterator"),
+        (r.iterator_proto, "Iterator"),
+        (r.map_iterator, "Map Iterator"),
+        (r.set_iterator, "Set Iterator"),
+        (r.async_generator, "AsyncGenerator"),
+        (r.weakmap, "WeakMap"),
+        (r.weakset, "WeakSet"),
+        (r.weakref, "WeakRef"),
+        (r.registry, "FinalizationRegistry"),
+        (r.disposable, "DisposableStack"),
+        (r.async_disposable, "AsyncDisposableStack"),
+        (math.payload(), "Math"),
+        (json.payload(), "JSON"),
+    ]
+    for entry in tags { tag(mut vm, entry.0, entry.1)? }
+    assert r.sym_iterator != 0
+}
+
+fn iterates(mut vm: js.Vm, proto: u32, f: js.Value) fails { js.Error } {
+    assert vm.is_callable(f)
+    vm.set_own(js.Value.object(proto), vm.realm.sym_iterator, f, js.PROP_HIDDEN)?
+}
+
+/// Sets `Symbol.toStringTag` of object `at` to `name`.
+fn tag(mut vm: js.Vm, at: u32, name: str) fails { js.Error } {
+    let text = vm.text(name)?
+    vm.set_own(js.Value.object(at), vm.realm.sym_to_string_tag, text, CONFIG)?
+}
+
+/// Links the constructors and prototypes of generator, async, and async generator functions
+/// as ECMA-262 27.3, 27.4, and 27.7 define them, which no global names.
+fn link_function_kinds(mut vm: js.Vm) fails { js.Error } {
+    let r = vm.realm
+    let base = global_object(mut vm, "Function")?
+    let kinds: [(u32, u32, u32, str); 3] = [
+        (js.id.GENERATOR_FUNCTION, r.generator_function, r.generator, "GeneratorFunction"),
+        (js.id.ASYNC_FUNCTION, r.async_function, 0, "AsyncFunction"),
+        (js.id.ASYNC_GENERATOR_FUNCTION, r.async_generator_function, r.async_generator, "AsyncGeneratorFunction"),
+    ]
+    for kind in kinds {
+        let ctor = new_native(mut vm, kind.0)?
+        let proto = js.Value.object(kind.1)
+        vm.heap.set_proto(ctor.payload(), base.payload())
+        set_named(mut vm, ctor, "prototype", proto, FIXED)?
+        set_named(mut vm, proto, "constructor", ctor, CONFIG)?
+        if kind.2 != 0 {
+            set_named(mut vm, proto, "prototype", js.Value.object(kind.2), CONFIG)?
+            set_named(mut vm, js.Value.object(kind.2), "constructor", proto, CONFIG)?
+        }
+        tag(mut vm, kind.1, kind.3)?
+    }
+    assert r.generator_function != 0
+}
+
+/// Sets each constructor's `prototype` and each prototype's `constructor` and `name`.
+fn link_constructors(mut vm: js.Vm) fails { js.Error } {
+    let r = vm.realm
+    let names: [(str, u32); 31] = [
+        ("Object", r.object),
+        ("Function", r.function),
+        ("Array", r.array),
+        ("String", r.string),
+        ("Number", r.number),
+        ("Boolean", r.boolean),
+        ("Promise", r.promise),
+        ("Iterator", r.iterator_proto),
+        ("Map", r.map),
+        ("Set", r.set),
+        ("WeakMap", r.weakmap),
+        ("WeakSet", r.weakset),
+        ("WeakRef", r.weakref),
+        ("FinalizationRegistry", r.registry),
+        ("RegExp", r.regexp),
+        ("Date", r.date),
+        ("Symbol", r.symbol),
+        ("Error", r.err),
+        ("TypeError", r.type_error),
+        ("RangeError", r.range_error),
+        ("SyntaxError", r.syntax_error),
+        ("ReferenceError", r.reference_error),
+        ("EvalError", r.eval_error),
+        ("URIError", r.uri_error),
+        ("InternalError", r.internal_error),
+        ("AggregateError", r.aggregate_error),
+        ("SuppressedError", r.suppressed_error),
+        ("DOMException", r.dom_exception),
+        ("DisposableStack", r.disposable),
+        ("AsyncDisposableStack", r.async_disposable),
+        ("BigInt", r.bigint),
+    ]
+    for entry in names {
+        let name: [u8] = entry.0
+        let ctor = global_object(mut vm, name)?
+        let proto = js.Value.object(entry.1)
+        set_named(mut vm, ctor, "prototype", proto, FIXED)?
+        set_named(mut vm, proto, "constructor", ctor, js.PROP_HIDDEN)?
+        if !entry.0.ends_with("Error") { continue }
+        // NativeError constructors inherit from `Error` (ECMA-262 20.5.6.2).
+        if name.len() > 5 {
+            let base = global_object(mut vm, "Error")?
+            vm.heap.set_proto(ctor.payload(), base.payload())
+        }
+        named_text(mut vm, proto, "name", name)?
+        named_text(mut vm, proto, "message", "")?
+    }
+}
+
+/// Defines hidden own property `name` of `target` as `text`, whose string follows the key.
+fn named_text(mut vm: js.Vm, target: js.Value, name: [u8], text: [u8]) fails { js.Error } {
+    let k = vm.key(name)?
+    let v = vm.text(text)?
+    vm.set_own(target, k, v, js.PROP_HIDDEN)?
+}
