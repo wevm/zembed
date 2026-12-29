@@ -680,11 +680,13 @@ pub const Vm = struct {
     }
 
     /// The line count `Error.stackTraceLimit` allows: its number, floored, from 0 to 64. An
-    /// object reads as NaN rather than calling its `valueOf`.
+    /// object reads as NaN rather than calling its `valueOf`. So do a symbol and a bigint, since
+    /// `toNumber` would throw an error whose own trace reads this limit again.
     fn traceLimit(vm: *Vm) u32 {
         if (vm.realm.error_state == 0) return 64;
         const v = vm.heap.obj(vm.realm.error_state).value;
-        const d: f64 = if (v.isNumber()) v.asNumber() else if (v.isObject()) std.math.nan(f64) else toNumber(vm, v) catch std.math.nan(f64);
+        const converts = !v.isObject() and !v.isSymbol() and !v.isBigInt();
+        const d = if (converts) toNumber(vm, v) catch unreachable else std.math.nan(f64);
         if (std.math.isNan(d) or d < 0) return 0;
         const n: u32 = if (d >= 64) 64 else @intFromFloat(d);
         assert(n <= 64);

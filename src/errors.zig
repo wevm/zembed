@@ -5,7 +5,7 @@
 //! No trace calls `Error.prepareStackTrace`, because a trace
 //! starts inside the interpreter or a native, where no JavaScript may run. The accessor keeps
 //! the value it was set to. A `stackTraceLimit` object reads as NaN instead of through its
-//! `valueOf`.
+//! `valueOf`, and a symbol or bigint reads as NaN instead of throwing.
 
 const std = @import("std");
 const assert = std.debug.assert;

@@ -29,7 +29,9 @@
     // Waiting for promises in a tool call's input (`cellHolds`, the JSON walk's stop at a
     // promise and the prelude's `settled`) took it from 879,397 to 881,324 bytes.
     // The prelude's global `search` took it to 881,475.
-    .wasm_bytes = 881_500,
+    // The scan of a `for` head reads regular expressions (`forTargetAhead`), which took it from
+    // 881,453 to 881,676 bytes. A scope's entry depth (`emitEntry`) took it to 881,751.
+    .wasm_bytes = 881_800,
     // Only the typed cell builds setup images (`zcc_image_build`). Freezing a runtime
     // image's code and strings (`gc.partitionImage`) took it from 889,477 to 890,328 bytes.
     // Heap write marks, heap growth and the LZMA decoder took the typed cell to 891,541 bytes.
@@ -40,7 +42,8 @@
     // Waiting for promises in a tool call's input, as above, took it from 901,831 to 903,749.
     // The prelude's global `search` took it to 903,899.
     // The `runtime` spelling of the cell's messages took it to 903,903.
-    .typed_wasm_bytes = 904_000,
+    // The scan of a `for` head and a scope's entry depth, as above, took it to 904,201.
+    .typed_wasm_bytes = 904_250,
     // The esnext core module with Intl and Temporal, which the TypeScript SDK loads only on
     // request. Its realm holds 50 MiB of heap, with the English date patterns already parsed.
     // The whole runtime core around the realm took it from 7,051,486 to 7,441,889 bytes. The

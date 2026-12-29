@@ -270,3 +270,75 @@ p(signed[148].v, signed[149].v, signed[150].v, signed[151].v, halves[299].v, zer
 //= p0 | p9 | p10 | p99 | p100 | p999 | p1000 | p1199
 //= p4294967294 | p4294967295 | p4294967296 | p4294967399
 //= p-2 | p-1 | p0 | p1 | p299.5 | p0 | p299
+//@ for-head-brackets
+// A closing bracket with no opener ends the head's scan, and a bracket or quote inside a regular
+// expression is not one (ECMA-262 12.9.5).
+for (const src of ['for (]', 'for (}', 'for (a ]', 'for ((]}', 'for (let x = ]', 'for (var x = };;) {}']) {
+  try { new Function(src); p(src, 'ok') } catch (e) { p(src, e.name) }
+}
+const marks = {}
+let turns = 0
+for (/]/.exec(''); turns < 2; turns++);
+for (var brace = /}/.source, quote = /'/.source; turns < 4; turns++);
+for (marks[/]/.source] of [1]);
+for (marks[/[}\]"]/.source] in { k: 1 });
+for (/]/.lastIndex of [5]) turns++
+for (marks[turns-- / 5 + ']'] of [2]);
+p(brace, quote, turns, marks)
+//= for (] | SyntaxError
+//= for (} | SyntaxError
+//= for (a ] | SyntaxError
+//= for ((]} | SyntaxError
+//= for (let x = ] | SyntaxError
+//= for (var x = };;) {} | SyntaxError
+//= } | ' | 4 | {"]":1,"[}\\]\"]":"k","1]":2}
+//@ regexp-zero-repeat-groups
+// A group repeated zero times matches nothing and stays undefined (ECMA-262 22.2.2.3.1), and it
+// still counts as a group beside a pattern that is one repetition.
+for (const r of [/(x){0}a+/, /a+(x){0}/, /(x){0,0}?(y){0}[a-c]{2,3}/, /(?:(x)y){0}a+/, /(?=(x)){0}a+/, /(?!(x)){0}a+/, /(?<n>x){0}a+/d]) {
+  const m = r.exec('baaa')
+  p(String(r), m.index, m[0], m.length, m.slice(1).every((g) => g === undefined))
+}
+p('baaXa'.replace(/(x){0}a+/g, '[$1$&]'), 'baaXa'.split(/(x){0}a+/).map(String).join())
+p([...'baaXa'.matchAll(/(x){0}a+/g)].map((m) => m[0] + m[1]), /(x){0}a+/.exec('b'))
+//= /(x){0}a+/ | 1 | aaa | 2 | true
+//= /a+(x){0}/ | 1 | aaa | 2 | true
+//= /(x){0,0}?(y){0}[a-c]{2,3}/ | 0 | baa | 3 | true
+//= /(?:(x)y){0}a+/ | 1 | aaa | 2 | true
+//= /(?=(x)){0}a+/ | 1 | aaa | 2 | true
+//= /(?!(x)){0}a+/ | 1 | aaa | 2 | true
+//= /(?<n>x){0}a+/d | 1 | aaa | 2 | true
+//= b[aa]X[a] | b,undefined,X,undefined,
+//= ["aaundefined","aundefined"] | null
+//@ stack-trace-limit-symbol-bigint
+// A symbol or bigint limit is no number, so a trace holds no line, as with `undefined`.
+for (const limit of [1n, Symbol('s'), Object(1n), Object(Symbol('s')), undefined]) {
+  Error.stackTraceLimit = limit
+  const target = {}
+  Error.captureStackTrace(target)
+  try { null.x } catch (e) { p(e.name, e.stack, new Error('m').stack, target.stack, Error.stackTraceLimit === limit) }
+}
+Error.stackTraceLimit = '1'
+p(new Error('m').stack.split('\n').length)
+//= TypeError |  |  |  | true
+//= TypeError |  |  |  | true
+//= TypeError |  |  |  | true
+//= TypeError |  |  |  | true
+//= TypeError |  |  |  | true
+//= 2
+//@ catch-block-functions
+// A catch clause enters with the exception on the stack, under the functions its block hoists.
+for (const f of [
+  () => { try {} catch (e) { function p() {} } },
+  () => { try {} catch { function p() {} } },
+  () => { try { throw 1 } catch (e) { return q(); function q() { return e } } },
+  () => { try { throw 2 } catch { return q(); function q() { return 'q' } } },
+  () => { try { throw { a: 3 } } catch ({ a }) { return q() + r(); function q() { return a } function r() { return 'r' } } },
+  () => { try { throw 4 } catch (e) { try { throw 5 } catch (d) { return q(); function q() { return [e, d] } } } },
+]) p(String(f()))
+//= undefined
+//= undefined
+//= 1
+//= q
+//= 3r
+//= 4,5
