@@ -1,0 +1,144 @@
+// Ports `Outcome` of src/sdk/root.zig at 6818f0cd: how a run ended, with its output and the
+// values it stored.
+namespace sdk
+
+pub enum Ending {
+    Ok
+    Failed(Failure)
+    /// The tool the run may not call.
+    Denied(Vec<u8>)
+    Limited(LimitKind)
+    Cancelled
+}
+
+/// A run's end with its output and its own writes, of which the last to a key wins.
+pub struct Outcome {
+    ending: Ending = .Ok
+    output: Vec<Output> = []
+    logs: Vec<(Level, Vec<u8>)> = []
+    stored: Vec<Stored> = []
+    value: Option<Vec<u8>> = .None
+}
+
+/// The bytes an event charges to the output budget. An empty text charges one.
+fn Event.charge(e: Event) -> u64 {
+    let bytes = match e {
+        .Output(.Text(text)) => text.len(),
+        .Output(.Image { url, .. }) => url.len(),
+        .Output(.Audio(url)) => url.len(),
+        .Log { text, .. } => text.len(),
+        .Message { name, data } => name.len() + data.len(),
+        .Notice(text) => text.len(),
+        .Call(_) | .Store(_) | .Cleared(_) | .Yield => { return 0 },
+    }
+    std.num.max(1, bytes)
+}
+
+/// Keeps an event's output, log line or write. The caller charged it.
+fn Outcome.keep_event(mut o: Outcome, event: Event) {
+    match event {
+        .Output(item) => { o.output.push(item.clone()) },
+        .Log { level, text } => { o.logs.push((level, text.clone())) },
+        .Store(entry) => o.store(entry),
+        _ => {},
+    }
+}
+
+fn Outcome.store(mut o: Outcome, entry: Stored) {
+    for i in 0..o.stored.len() {
+        if o.stored[i].key == entry.key {
+            o.stored[i].value = entry.value.clone()
+            return
+        }
+    }
+    o.stored.push(entry.clone())
+}
+
+/// Ends the outcome of a cell that stopped as `state`. A stop of the driver wins over the cell's
+/// own.
+fn Outcome.end(mut o: Outcome, state: Current, stop: Option<Ending>) {
+    o.ending = match stop {
+        .Some(early) => early.clone(),
+        .None => match state.status {
+            .Ok => .Ok,
+            .Limited => .Limited(state.limit ?? .Fuel),
+            .Failed => match state.error {
+                .Some(f) => .Failed(failure_from(f.stack ?? f.message)),
+                .None => .Failed(Failure { message: b"The cell failed.".to_vec() }),
+            },
+            .Paused | .Waiting => {
+                assert false
+                .Cancelled
+            },
+        },
+    }
+    if !(o.ending is .Ok) { o.value = .None }
+    if o.ending is .Cancelled {
+        o.output = []
+        o.logs = []
+        o.stored = []
+    }
+}
+
+/// Appends the reply a guest reads from `js.exec`, with JavaScript's spelling.
+pub fn Outcome.write(o: Outcome, mut out: Vec<u8>) {
+    out.push_bytes("{\"status\":\"")
+    match o.ending {
+        .Ok => { out.push_bytes("ok\",") },
+        .Cancelled => { out.push_bytes("cancelled\",") },
+        .Failed(failure) => {
+            out.push_bytes("failed\",\"error\":{\"message\":")
+            sdk.json.push_text(mut out, failure.message)
+            if failure.stack is .Some(stack) {
+                out.push_bytes(",\"stack\":")
+                sdk.json.push_text(mut out, stack)
+            }
+            out.push_bytes("},")
+        },
+        .Denied(name) => {
+            out.push_bytes("denied\",\"tool\":")
+            sdk.json.push_text(mut out, name)
+            out.push(',')
+        },
+        .Limited(kind) => {
+            out.push_bytes("limited\",\"limit\":\"")
+            out.push_bytes(kind.name())
+            out.push_bytes("\",")
+        },
+    }
+    out.push_bytes("\"output\":[")
+    for i in 0..o.output.len() {
+        if i != 0 { out.push(',') }
+        push_output(mut out, o.output[i])
+    }
+    out.push_bytes("],\"logs\":[")
+    for i in 0..o.logs.len() {
+        out.push_bytes(if i == 0 { "{\"level\":\"" } else { ",{\"level\":\"" })
+        out.push_bytes(LEVELS[o.logs[i].0.tag()])
+        out.push_bytes("\",\"text\":")
+        sdk.json.push_text(mut out, o.logs[i].1)
+        out.push('}')
+    }
+    out.push_bytes("],\"stored\":{")
+    for i in 0..o.stored.len() {
+        if i != 0 { out.push(',') }
+        sdk.json.push_text(mut out, o.stored[i].key)
+        out.push(':')
+        out.push_bytes(o.stored[i].value)
+    }
+    out.push('}')
+    if o.value is .Some(value) {
+        out.push_bytes(",\"value\":")
+        out.push_bytes(value)
+    }
+    out.push('}')
+}
+
+fn LimitKind.name(kind: LimitKind) -> [u8] {
+    match kind {
+        .Fuel => "fuel",
+        .MemoryBytes => "memoryBytes",
+        .Operations => "operations",
+        .OutputBytes => "outputBytes",
+    }
+}

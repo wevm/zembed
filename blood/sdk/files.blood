@@ -5,7 +5,7 @@ namespace sdk
 /// Who makes a file call.
 pub struct Caller {
     /// The policy whose grants apply.
-    view: u32
+    view: u64
     /// The runtime closed.
     closed: bool = false
     /// `Setup.clock`.
@@ -17,7 +17,7 @@ pub struct Caller {
 }
 
 /// The caller of view `id`.
-pub fn Runtime.caller(rt: Runtime, id: u32) -> Caller {
+pub fn Runtime.caller(rt: Runtime, id: u64) -> Caller {
     Caller { view: id, closed: rt.is_closed(), clock: rt.setup.with { s => s.clock } }
 }
 
@@ -34,14 +34,14 @@ pub fn Core.machine(mut c: Core) -> [u8; 16] needs { Host } {
 /// Runs one volume call. The reply's bytes stay with the volume until its next call.
 pub fn Core.file(mut c: Core, who: Caller, r: files.Request) -> files.Reply needs { Host, files.Host } fails { Error } {
     if who.closed || c.ended(who.view) { fail .Closed }
-    if !c.policies[who.view.to_u64()].files { fail .Denied }
+    if !c.policies[slot_of(who.view)].files { fail .Denied }
     // A read stamps nothing, so it skips the host's clock.
     let reads = match r.op {
         .Read | .Text | .Stat | .List | .Glob | .Readlink => true,
         _ => false,
     }
     let time: Option<i64> = if who.time.is_some() { who.time } else if reads { .None } else { .Some(file_time(who.clock)) }
-    let access = c.policies[who.view.to_u64()].access.view()
+    let access = c.policies[slot_of(who.view)].access.view()
     match try c.tree.apply(access, files.Request { time, operation: who.operation, ..r }) {
         .Ok(reply) => reply,
         .Err(e) => { fail file_error(e) },
@@ -116,11 +116,11 @@ pub fn Core.prepare(mut c: Core, who: Caller) fails { Error } {}
 /// The overlay at `mount`, once the grant that `op` checks on the mount point allows it.
 fn Core.overlay_at(mut c: Core, who: Caller, mount: [u8], op: files.Operation) -> u64 needs { files.Host } fails { Error } {
     if who.closed || c.ended(who.view) { fail .Closed }
-    if !c.policies[who.view.to_u64()].files { fail .Denied }
+    if !c.policies[slot_of(who.view)].files { fail .Denied }
     let found: Option<u64> = .None
     for i in 0..c.overlay_paths.len() { if c.overlay_paths[i] == mount { found = .Some(i) } }
     if found is .None { fail .NotFound }
-    let access = c.policies[who.view.to_u64()].access.view()
+    let access = c.policies[slot_of(who.view)].access.view()
     match try c.tree.apply(access, files.Request { op, path: mount, whole: true }) {
         .Ok(_) => {},
         .Err(e) => { fail file_error(e) },
@@ -130,7 +130,7 @@ fn Core.overlay_at(mut c: Core, who: Caller, mount: [u8], op: files.Operation) -
 
 /// Runs the host's file action `name` with JSON `input`, and appends the reply. A binary action
 /// takes its bytes in `data`, or replies with the file's bytes.
-pub fn Runtime.file_action(rt: Runtime, view: u32, binary: bool, name: [u8], input: [u8], data: [u8], mut out: Vec<u8>) needs { Host, files.Host } fails { Error } {
+pub fn Runtime.file_action(rt: Runtime, view: u64, binary: bool, name: [u8], input: [u8], data: [u8], mut out: Vec<u8>) needs { Host, files.Host } fails { Error } {
     let who = rt.caller(view)
     let shape = Shape { host: true, binary, size: files.MAX_FILE }
     let done = rt.core.with_mutex { mut c => try c.guest_call(who, shape, name, input, data, mut out) }

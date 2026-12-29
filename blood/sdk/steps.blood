@@ -22,6 +22,9 @@ fn Cell.check(c: Cell) fails { Error } {
     if c.closed() { fail .Closed }
 }
 
+/// Fails unless the cell waits on the call `id`.
+fn Cell.awaits(c: Cell, id: u32) fails { Error } { if c.current.status != .Waiting || c.find(id).is_none() { fail .UnknownCall } }
+
 fn Cell.settle(mut c: Cell, id: u32, value: [u8], message: Option<[u8]>, now: Option<f64>) needs { Host, files.Host } fails { Error } {
     c.check()?
     if c.current.status != .Waiting { fail .UnknownCall }
@@ -41,7 +44,9 @@ fn Cell.settle(mut c: Cell, id: u32, value: [u8], message: Option<[u8]>, now: Op
     }
     if now is .Some(time) { c.raw[0].advance(time) }
     let before = c.settled
+    c.enter()
     let result = provide { Engine(c.rt, c.bridge) } { try c.answer(index, id, value, message.is_some()) }
+    c.leave()
     if result is .Err(e) {
         if c.records && c.settled == before { c.bridge.with_mutex { mut b => b.tape.answers.truncate(at) } }
         fail e
@@ -68,7 +73,9 @@ fn Cell.list_waits(mut c: Cell) needs { cell.Host } fails { Error } {
 /// Continues a paused cell with its next slice.
 pub fn Cell.proceed(mut c: Cell) needs { Host, files.Host } fails { Error } {
     c.check()?
+    c.enter()
     let result = provide { Engine(c.rt, c.bridge) } { try c.next_slice() }
+    c.leave()
     if result is .Err(e) { fail e }
 }
 
@@ -128,7 +135,7 @@ fn Runtime.take_locales(rt: Runtime, saved: [u8]) -> [u8] from { saved } fails {
 
 /// Opens the cell a snapshot holds, with a heap size and tighter budgets within the runtime's
 /// ceilings. It issues no call again, and the view's grants apply.
-pub fn Runtime.restore(rt: Runtime, policy: u32, image: cell.Image, saved: [u8], request: Limits) -> Cell needs { Host, files.Host } fails { Error } {
+pub fn Runtime.restore(rt: Runtime, policy: u64, image: cell.Image, saved: [u8], request: Limits) -> Cell needs { Host, files.Host } fails { Error } {
     let granted = rt.granted(policy)?
     let bytes = rt.take_locales(saved)?
     // An unset check count leaves the snapshot's budget under the runtime's ceiling.

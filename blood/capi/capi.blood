@@ -12,7 +12,7 @@ namespace capi
 linear struct View {
     rt: sdk.Runtime
     /// The view's grants, or the owner's.
-    policy: u32
+    policy: u64
     owner: bool
     host: u64
     /// The answers of the host's file storage.
@@ -185,7 +185,7 @@ pub fn scope(view: u64, options: [u8], mut out: u64) -> i32 {
     } }
 }
 
-fn scoped(v: View, options: [u8]) -> u32 needs { files.Host } fails { sdk.Error } { v.rt.scope(v.policy, sdk.parse_scope(options)?)? }
+fn scoped(v: View, options: [u8]) -> u64 needs { files.Host } fails { sdk.Error } { v.rt.scope(v.policy, sdk.parse_scope(options)?)? }
 
 @export("zb_close")
 pub fn close(view: u64) {
@@ -216,9 +216,12 @@ pub fn release(view: u64) {
 pub fn capabilities(view: u64, reply: u64) -> i32 {
     provide { std.Unsafe } { provide { Shim } {
         let v = view_of(view)
-        let text = v.rt.capabilities(v.policy)
+        let text = try v.rt.capabilities(v.policy)
         v.drop()
-        give(reply, text)
+        match text {
+            .Ok(grants) => give(reply, grants),
+            .Err(e) => e.status(),
+        }
     } }
 }
 

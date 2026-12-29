@@ -67,6 +67,7 @@ layer Program(host: u64): sdk.Host needs { Shim } {
         if code == 1 { .Message(move text) } else { .Value(move text) }
     }
 
+    fn pause() { Shim.pause() }
     fn linked() -> sdk.Library { sdk.Library {} }
 }
 

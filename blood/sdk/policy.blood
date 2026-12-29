@@ -28,13 +28,53 @@ fn Access.view(a: view Access) -> files.Access from { a } { files.Access { cwd: 
 
 pub struct Policy {
     /// The policy this one narrows, whose revocation ends it too.
-    parent: Option<u32> = .None
+    parent: Option<u64> = .None
+    /// The policies this slot held before, which the high half of the policy's number repeats.
+    past: u32 = 0
     revoked: bool = false
+    /// The run or the action that held the slot ended.
+    gone: bool = false
     grants: Capabilities
     files: bool = false
     access: Access
     /// The operation id of the `js.exec` call a nested cell answers. Empty for a root cell.
     scope: Vec<u8> = []
+    /// The meter of the run whose action or nested cell has this policy. None on an owner's view.
+    meter: Option<u32> = .None
+    /// The budget of the cell that waits on the action.
+    parent_tree: Option<cell.budget.Id> = .None
+    depth: u32 = 0
+    /// An action's own operation id, which its nested calls and runs extend.
+    operation: Vec<u8> = []
+    /// The policy whose `nested` numbers those calls.
+    counter: u64 = 0
+    nested: u32 = 0
+}
+
+/// The slot of the policy `id`.
+fn slot_of(id: u64) -> u64 { id & 0xFFFFFFFF }
+
+/// Keeps `p` and returns its number. A slot that counted to its end stays unused.
+fn Core.keep(mut c: Core, move p: Policy) -> u64 {
+    if c.spare.try_pop() is .Some(at) {
+        let i = at.to_u64()
+        p.past = c.policies[i].past + 1
+        let id = p.past.to_u64() << 32 | i
+        c.policies[i] = move p
+        return id
+    }
+    c.policies.push(move p)
+    c.policies.len() - 1
+}
+
+/// Ends the policy `id` and gives its slot back. Every view of it then reads as closed.
+fn Core.forget(mut c: Core, id: u64) {
+    let i = slot_of(id)
+    assert c.policies[i].past.to_u64() == id >> 32
+    c.policies[i].revoked = true
+    c.policies[i].gone = true
+    c.policies[i].grants = Capabilities {}
+    if c.policies[i].past < std.u32.MAX { c.spare.push(i.to_u32()) }
 }
 
 /// Naming `read` or `write` replaces both file lists. The others inherit when left out.
@@ -63,11 +103,12 @@ fn validate_names(names: Vec<Vec<u8>>) fails { Error } {
 }
 
 /// Whether policy `id` or one it narrows ended. The caller holds the lock.
-fn Core.ended(c: Core, id: u32) -> bool {
-    let at: Option<u32> = .Some(id)
+fn Core.ended(c: Core, id: u64) -> bool {
+    let at: Option<u64> = .Some(id)
     while at is .Some(i) {
-        if c.policies[i.to_u64()].revoked { return true }
-        at = c.policies[i.to_u64()].parent
+        let p: view Policy = c.policies[slot_of(i)]
+        if p.revoked || p.past.to_u64() != i >> 32 { return true }
+        at = p.parent
     }
     false
 }
@@ -110,9 +151,9 @@ fn split_roots(joined: [u8]) -> Vec<Vec<u8>> {
 }
 
 /// The grants of policy `id` under `options`, before its paths narrow.
-fn Core.narrow(c: Core, closed: bool, id: u32, options: Scope) -> Policy fails { Error } {
+fn Core.narrow(c: Core, closed: bool, id: u64, options: Scope) -> Policy fails { Error } {
     if closed || c.ended(id) { fail .Closed }
-    let held: view Policy = c.policies[id.to_u64()]
+    let held: view Policy = c.policies[slot_of(id)]
     let g: view Capabilities = held.grants
     let tools = g.tools.clone()
     let languages = g.languages.clone()
@@ -154,11 +195,16 @@ fn Core.narrow(c: Core, closed: bool, id: u32, options: Scope) -> Policy fails {
         files: keeps_files,
         access: held.access.clone(),
         scope: held.scope.clone(),
+        meter: held.meter,
+        parent_tree: held.parent_tree,
+        depth: held.depth,
+        operation: held.operation.clone(),
+        counter: held.counter,
     }
 }
 
 /// Makes the view of policy `id` that `options` describe, and returns its number.
-fn Core.scope(mut c: Core, closed: bool, id: u32, options: Scope) -> u32 needs { files.Host } fails { Error } {
+fn Core.scope(mut c: Core, closed: bool, id: u64, options: Scope) -> u64 needs { files.Host } fails { Error } {
     let made = c.narrow(closed, id, options)?
     let named = match options.permissions {
         .Some(p) => p.read.is_some() || p.write.is_some(),
@@ -166,17 +212,17 @@ fn Core.scope(mut c: Core, closed: bool, id: u32, options: Scope) -> u32 needs {
     }
     if options.cwd.is_some() || named {
         if !c.has_tree { fail .Unsupported }
-        if !c.policies[id.to_u64()].files { fail .Denied }
-        let read = c.policies[id.to_u64()].access.read.clone()
-        let write = c.policies[id.to_u64()].access.write.clone()
+        if !c.policies[slot_of(id)].files { fail .Denied }
+        let read = c.policies[slot_of(id)].access.read.clone()
+        let write = c.policies[slot_of(id)].access.write.clone()
         if options.permissions is .Some(p) {
             if named {
                 read = join_roots(p.read ?? [])?
                 write = join_roots(p.write ?? [])?
             }
         }
-        let path = options.cwd ?? c.policies[id.to_u64()].access.cwd.clone()
-        let _ = c.tree.apply(c.policies[id.to_u64()].access.view(), files.Request { op: .Scope, path, a: read, b: write }) catch { e => { fail file_error(e) } }
+        let path = options.cwd ?? c.policies[slot_of(id)].access.cwd.clone()
+        let _ = c.tree.apply(c.policies[slot_of(id)].access.view(), files.Request { op: .Scope, path, a: read, b: write }) catch { e => { fail file_error(e) } }
         if options.cwd.is_some() { made.access.cwd = path.clone() }
         if made.files { made.grants.cwd = .Some(made.access.cwd.clone()) }
         if named {
@@ -187,12 +233,11 @@ fn Core.scope(mut c: Core, closed: bool, id: u32, options: Scope) -> u32 needs {
             made.access.write = move write
         }
     }
-    c.policies.push(move made)
-    c.policies.len().to_u32() - 1
+    c.keep(move made)
 }
 
 /// Narrows the view `id`, and returns the number of the new one.
-pub fn Runtime.scope(rt: Runtime, id: u32, options: Scope) -> u32 needs { files.Host } fails { Error } {
+pub fn Runtime.scope(rt: Runtime, id: u64, options: Scope) -> u64 needs { files.Host } fails { Error } {
     let closed = rt.is_closed()
     let made = rt.core.with_mutex { mut c => try c.scope(closed, id, options) }
     match made {
@@ -202,10 +247,10 @@ pub fn Runtime.scope(rt: Runtime, id: u32, options: Scope) -> u32 needs { files.
 }
 
 /// Ends the view `id` and the views it made. Siblings and the owner stay live.
-pub fn Runtime.revoke(rt: Runtime, id: u32) { rt.core.with_mutex { mut c => { c.policies[id.to_u64()].revoked = true } } }
+pub fn Runtime.revoke(rt: Runtime, id: u64) { rt.core.with_mutex { mut c => { if !c.ended(id) { c.policies[slot_of(id)].revoked = true } } } }
 
 /// Fails once the runtime or the view `id` ended.
-pub fn Runtime.live(rt: Runtime, id: u32) fails { Error } {
+pub fn Runtime.live(rt: Runtime, id: u64) fails { Error } {
     if rt.is_closed() { fail .Closed }
     let ended = rt.core.with_mutex { mut c => c.ended(id) }
     if ended { fail .Closed }
@@ -253,9 +298,16 @@ pub fn Capabilities.write(g: Capabilities, mut out: Vec<u8>) {
     out.push('}')
 }
 
-pub fn Runtime.capabilities(rt: Runtime, id: u32) -> Vec<u8> {
+/// Fails on the view of an action that ended.
+pub fn Runtime.capabilities(rt: Runtime, id: u64) -> Vec<u8> fails { Error } {
     let out: Vec<u8> = []
-    rt.core.with_mutex { mut c => c.policies[id.to_u64()].grants.write(mut out) }
+    let held = rt.core.with_mutex { mut c =>
+        let p: view Policy = c.policies[slot_of(id)]
+        let same = p.past.to_u64() == id >> 32 && !p.gone
+        if same { p.grants.write(mut out) }
+        same
+    }
+    if !held { fail .Closed }
     out
 }
 
@@ -270,7 +322,7 @@ fn Policy.tool_names(p: Policy) -> Vec<Vec<u8>> {
 }
 
 /// The owner's own view.
-pub fn Runtime.root(rt: Runtime) -> u32 { rt.setup.with { s => s.root } }
+pub fn Runtime.root(rt: Runtime) -> u64 { rt.setup.with { s => s.root } }
 
 /// Why the last restore refused its snapshot's locales, or empty.
 pub fn Runtime.refusal(rt: Runtime) -> Vec<u8> { rt.core.with_mutex { mut c => c.refusal.clone() } }

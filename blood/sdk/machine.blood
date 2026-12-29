@@ -1,0 +1,560 @@
+// Ports `Machine` of src/sdk/root.zig at 6818f0cd: the step core under every run
+// (006-host-abi). A tree of jobs whose host calls surface at the root as work. It never waits.
+// Its owner runs each work item and settles it.
+//
+// Differences from Zig: the machine owns its root cell, which moves in when a run starts and
+// out when a session's turn ends. A node has a number that no later node takes, and children
+// come after their parents in `nodes`. The events of an automatic run become text at once,
+// since every host reads them as JSON.
+namespace sdk
+
+/// The passes of one step.
+const MAX_ROUNDS: u32 = 64
+/// The hops of one fetch: the request and at most five redirects.
+const MAX_HOPS: u32 = 6
+
+/// How far a step took a run: `Done` once it ended, `Waiting` while host work is out, `Idle`
+/// when only the host's own calls remain, and `Slice` after a bounded share of work.
+@derive(Copy, Eq, Show, std.EnumTag)
+pub enum Progress { Done, Waiting, Idle, Slice }
+
+/// The call of a nested cell under the number its root shows.
+@derive(Copy)
+pub struct Link { local: u32, id: u32 }
+
+/// One run of the tree.
+pub linear struct Node {
+    number: u32
+    job: Job
+    cell: Cell
+    outcome: Outcome = Outcome {}
+    parent: Option<u32> = .None
+    /// The parent's `js.exec` call that this node answers.
+    call: u32 = 0
+    /// The report of the cell the machine last read.
+    seen: u64 = 0
+    done: bool = false
+    /// A nested run that failed inside the core. Its parent's call reads `Tool failed`.
+    broken: bool = false
+    /// Admitted calls not yet dispatched, in report order.
+    queued: Vec<u32> = []
+    links: Vec<Link> = []
+}
+
+/// A fetch call across its hops. It holds one admission until it answers.
+struct Fetch { url: Vec<u8>, hop: u32 = 0 }
+
+enum FlightKind {
+    Timer
+    /// The node that answers.
+    Child(u32)
+    /// The policy of the action's view, until the view ends.
+    Tool(Option<u64>)
+    Fetch(Fetch)
+    /// A file call that waits on a backend, with its own input. `fs.load` only waits.
+    Load { tool: Vec<u8>, input: Vec<u8> }
+}
+
+struct Flight {
+    token: u64
+    /// None once its job ended. The host can still hold the token.
+    node: Option<u32>
+    id: u32
+    kind: FlightKind
+}
+
+/// Host work. A token is unique within the runtime.
+pub struct Work { token: u64, kind: WorkKind }
+
+pub enum WorkKind {
+    /// The host runs the action. The view ends when the token settles.
+    Tool { view: u64, id: u32, name: Vec<u8>, input: Vec<u8>, omitted: bool, operation: Vec<u8> }
+    /// The transport sends one checked hop to this address.
+    Fetch(Vec<u8>)
+    /// Fires after this many milliseconds.
+    Timer(u32)
+    /// The host awaits every answer its backends owe. The waiting file call then runs again.
+    Load
+}
+
+/// The answer to one work item.
+pub enum Reply {
+    Answer(Answer)
+    Response { status: u32, location: Vec<u8>, body: Vec<u8> }
+    /// A fetch that failed.
+    Refused(Vec<u8>)
+    Fired
+}
+
+pub linear struct Machine {
+    rt: Runtime
+    nodes: Vec<Node>
+    flights: Vec<Flight> = []
+    /// Work reported since the owner last took it. Each host call enters it once.
+    work: Vec<Work> = []
+    /// The number of the next node.
+    numbers: u32 = 1
+    /// The events of an automatic run since its owner last took them, joined by commas.
+    events: Vec<u8> = []
+    /// A manual cell's loop, whose host owns the calls the runtime does not answer.
+    looped: bool = false
+    pass: Pass = Pass {}
+}
+
+/// A machine whose root is `c`. An automatic run's job comes from `Runtime.enter_job`.
+fn machine_of(rt: Runtime, move c: Cell, move job: Job) -> Machine {
+    Machine { rt: rt.share(), nodes: [Node { number: 0, job: move job, cell: move c }] }
+}
+
+/// Ends the machine, its cells and the views it lent.
+pub fn Machine.release(move m: Machine) {
+    m.drop_flights()
+    let Machine { rt, nodes, .. } = move m
+    rt.end_nodes(move nodes)
+    rt.release()
+}
+
+fn Runtime.end_nodes(rt: Runtime, move nodes: Vec<Node>) {
+    for node in move nodes {
+        let Node { job, cell: c, .. } = move node
+        c.release()
+        rt.leave_job(job)
+    }
+}
+
+/// Ends the machine and returns its root cell.
+pub fn Machine.into_cell(move m: Machine) -> Option<Cell> {
+    m.drop_flights()
+    let Machine { rt, nodes, .. } = move m
+    let first = move nodes.try_remove(0)
+    rt.end_nodes(move nodes)
+    let out: Option<Cell> = match move first {
+        .Some(node) => {
+            let Node { job, cell: root, .. } = move node
+            rt.leave_job(job)
+            .Some(move root)
+        },
+        .None => .None,
+    }
+    rt.release()
+    out
+}
+
+fn Machine.drop_flights(mut m: Machine) { for f in move std.mem.replace(mut m.flights, []) { m.rt.drop_flight(f) } }
+
+/// Gives back what a flight holds: its view, or its admission.
+fn Runtime.drop_flight(rt: Runtime, f: Flight) {
+    match f.kind {
+        .Tool(.Some(view)) => rt.expire(view),
+        .Fetch(_) => rt.leave(),
+        _ => {},
+    }
+}
+
+/// The index of the node `number`, which must live.
+fn Machine.at(m: Machine, number: u32) -> u64 {
+    for i in 0..m.nodes.len() { if m.nodes[i].number == number { return i } }
+    assert false
+    0
+}
+
+fn Machine.flying(m: Machine, number: u32, id: u32) -> bool {
+    for f in m.flights { if f.node == .Some(number) && f.id == id { return true } }
+    false
+}
+
+/// Whether the token's call still waits for its reply.
+pub fn Machine.live(m: Machine, token: u64) -> bool {
+    for f in m.flights { if f.token == token { return f.node.is_some() } }
+    false
+}
+
+/// Whether host work is out.
+fn Machine.waiting(m: Machine) -> bool {
+    for f in m.flights { if f.node.is_some() && !(f.kind is .Child(_)) { return true } }
+    false
+}
+
+/// The stable operation id of call `local` of node `i`: the run's id, the call number of each
+/// enclosing `js.exec` from the root, then `local`. An unnamed run's calls have none.
+fn Machine.operation(m: Machine, i: u64, local: u32) -> Vec<u8> {
+    let out = m.nodes[0].cell.run_id.clone()
+    if out.is_empty() { return out }
+    let chain: Vec<u32> = [local]
+    let at = i
+    while m.nodes[at].parent is .Some(parent) {
+        chain.push(m.nodes[at].call)
+        at = m.at(parent)
+    }
+    for k in 0..chain.len() {
+        out.push('/')
+        sdk.json.push_u64(mut out, chain[chain.len() - 1 - k].to_u64())
+    }
+    out
+}
+
+/// A call enters the owner's work with its flight in one step.
+fn Machine.issue(mut m: Machine, number: u32, id: u32, move kind: FlightKind, move work: WorkKind) {
+    let token = m.rt.core.with_mutex { mut c =>
+        c.tokens += 1
+        c.tokens
+    }
+    m.flights.push(Flight { token, node: .Some(number), id, kind: move kind })
+    m.work.push(Work { token, kind: move work })
+}
+
+/// Returns once the root ended, after `MAX_ROUNDS`, or when every call that can still move needs
+/// the owner.
+pub fn Machine.step(mut m: Machine, image: cell.Image) -> Progress needs { Host, files.Host } fails { Error } {
+    for _ in 0..MAX_ROUNDS {
+        let moved = false
+        // Children come after their parents, so a child moves before its parent reads its answer.
+        let i = m.nodes.len()
+        while i > 0 {
+            i -= 1
+            if m.advance(i, image)? { moved = true }
+        }
+        m.sweep()?
+        if m.nodes[0].done { return .Done }
+        if !moved { return if m.waiting() { .Waiting } else { .Idle } }
+    }
+    .Slice
+}
+
+/// A nested run's failure answers its parent's call. A root's failure fails the run.
+fn Machine.advance(mut m: Machine, i: u64, image: cell.Image) -> bool needs { Host, files.Host } fails { Error } {
+    if m.nodes[i].done { return false }
+    match try m.move_node(i, image) {
+        .Ok(moved) => moved,
+        .Err(e) => {
+            if m.nodes[i].parent.is_none() { fail e }
+            m.fail_node(i, e)?
+            true
+        },
+    }
+}
+
+fn Machine.fail_node(mut m: Machine, i: u64, e: Error) fails { Error } {
+    if m.nodes[i].done { return }
+    match e {
+        .Storage | .OwnershipLost | .Uncertain | .Corrupt | .StaleSnapshot => { fail e },
+        .Closed => { m.nodes[i].job.stop = .Some(.Cancelled) },
+        .ReportLimit => { m.nodes[i].job.stop = .Some(.Limited(.OutputBytes)) },
+        _ => {
+            m.nodes[i].job.stop = .None
+            m.nodes[i].broken = true
+        },
+    }
+    m.end(i)
+}
+
+fn Machine.move_node(mut m: Machine, i: u64, image: cell.Image) -> bool needs { Host, files.Host } fails { Error } {
+    if m.rt.ended(m.nodes[i].job.policy) {
+        m.nodes[i].job.stop = .Some(.Cancelled)
+        m.end(i)
+        return true
+    }
+    if m.nodes[i].cell.steps == m.nodes[i].seen { return false }
+    m.nodes[i].seen = m.nodes[i].cell.steps
+    if !m.deliver(i) {
+        m.end(i)
+        return true
+    }
+    match m.nodes[i].cell.current.status {
+        .Paused => {
+            m.nodes[i].cell.proceed()?
+            return true
+        },
+        .Ok | .Failed | .Limited => {
+            m.end(i)
+            return true
+        },
+        .Waiting => {},
+    }
+    if m.nodes[i].cell.pending_count() > MAX_PENDING.to_u64() {
+        m.nodes[i].job.stop = .Some(.Limited(.Operations))
+        m.end(i)
+        return true
+    }
+    // A loop never lends its root cell's budget, since a lending cell cannot snapshot.
+    if !m.looped || m.nodes[i].parent.is_some() { m.lend(i)? }
+    m.queue(i)
+    m.dispatch(i, image)?
+    true
+}
+
+/// Shares the waiting cell's budget with the runs its calls start.
+fn Machine.lend(mut m: Machine, i: u64) fails { Error } {
+    let own = m.nodes[i].job.owns_meter
+    let meter = m.nodes[i].job.meter.to_u64()
+    if !own && m.nodes[i].job.tree.is_some() { return }
+    let kept = m.rt.core.with_mutex { mut c => c.meters[meter].tree.is_some() }
+    if own && kept { return }
+    let shared = m.rt.core.with_mutex { mut c =>
+        let made = try m.nodes[i].cell.raw[0].share(mut c.trees)
+        if made is .Ok(tree) { if own { c.meters[meter].tree = .Some(tree) } }
+        made
+    }
+    match shared {
+        .Ok(tree) => { if !own { m.nodes[i].job.tree = .Some(tree) } },
+        .Err(e) => { fail tree_error(e) },
+    }
+}
+
+fn tree_error(e: cell.TreeError) -> Error {
+    match e {
+        .OutOfMemory => .OutOfMemory,
+        .InvalidSnapshot => .InvalidSnapshot,
+        // Neither name is in the contract's table.
+        .NoFuel | .NotWaiting => .Other,
+    }
+}
+
+fn Machine.record(mut m: Machine, event: Event) {
+    if !m.events.is_empty() { m.events.push(',') }
+    push_event(mut m.events, event, "")
+}
+
+/// Takes the events of the last report. Keeps the prefix before a refusal, and returns false
+/// then. A nested run's messages reach the root's host.
+fn Machine.deliver(mut m: Machine, i: u64) -> bool {
+    if m.looped {
+        if m.nodes[i].parent.is_none() { return m.gather() }
+        if m.nodes[i].cell.manual { return m.collect(i) }
+    }
+    let events = std.mem.replace(mut m.nodes[i].cell.current.events, [])
+    for event in events {
+        if event is .Call(call) {
+            if !m.admit(i, call) { return false }
+            m.nodes[i].queued.push(call.id)
+        }
+        if m.nodes[i].parent.is_none() || event is .Message { .. } { m.record(event) }
+        if !m.take_event(i, event) { return false }
+    }
+    true
+}
+
+/// Charges an event and keeps it, or stops the job past its output budget.
+fn Machine.take_event(mut m: Machine, i: u64, event: Event) -> bool {
+    let amount = event.charge()
+    if amount != 0 && !m.rt.output(m.nodes[i].job, amount) {
+        m.nodes[i].job.stop = .Some(.Limited(.OutputBytes))
+        return false
+    }
+    m.nodes[i].outcome.keep_event(event)
+    true
+}
+
+fn Machine.admit(mut m: Machine, i: u64, call: Call) -> bool {
+    let route = m.rt.route(m.nodes[i].job, call.tool)
+    // Every run fires timers. A session rejects an unknown tool's promise, and a fresh run stops
+    // at the call.
+    if !m.nodes[i].job.session && call.timer_ms.is_none() && route is .None {
+        m.nodes[i].job.stop = .Some(.Denied(call.tool.clone()))
+        return false
+    }
+    if route is .Some(.Exec) {
+        if (try m.rt.request_for(m.nodes[i].job, call.input)) is .Err(e) {
+            m.nodes[i].job.stop = .Some(match e {
+                .Denied => .Denied(b"js.exec".to_vec()),
+                .Closed => .Cancelled,
+                _ => .Failed(Failure { message: b"Invalid js.exec request.".to_vec() }),
+            })
+            return false
+        }
+    }
+    if call.timer_ms.is_none() && !m.rt.charge(m.nodes[i].job, call.input.len(), true) {
+        m.nodes[i].job.stop = .Some(.Limited(.Operations))
+        return false
+    }
+    true
+}
+
+/// A restored wait has no call events, so a manual node queues from its pending calls.
+fn Machine.queue(mut m: Machine, i: u64) {
+    let number = m.nodes[i].number
+    for k in 0..m.flights.len() {
+        if m.flights[k].node != .Some(number) || !(m.flights[k].kind is .Timer) { continue }
+        if m.nodes[i].cell.find(m.flights[k].id).is_none() { m.flights[k].node = .None }
+    }
+    if !m.looped || (m.nodes[i].parent.is_some() && !m.nodes[i].cell.manual) { return }
+    for k in 0..m.nodes[i].cell.calls.len() {
+        if !m.nodes[i].cell.calls[k].live() { continue }
+        let id = m.nodes[i].cell.calls[k].id
+        if m.flying(number, id) || among_ids(m.nodes[i].queued, id) { continue }
+        m.nodes[i].queued.push(id)
+    }
+}
+
+/// Starts each queued call once. A call the core answers at once ends the pass, since its answer
+/// replaces the cell's report.
+fn Machine.dispatch(mut m: Machine, i: u64, image: cell.Image) needs { Host, files.Host } fails { Error } {
+    let number = m.nodes[i].number
+    let nested = m.nodes[i].parent.is_some()
+    let owner = m.looped && (!nested || m.nodes[i].cell.manual)
+    let queued = std.mem.replace(mut m.nodes[i].queued, [])
+    for k in 0..queued.len() {
+        let id = queued[k]
+        let .Some(index) = m.nodes[i].cell.find(id) else { continue }
+        let call = m.nodes[i].cell.calls[index].clone()
+        if call.timer_ms is .Some(delay) {
+            if owner && m.pass.manual_timers { continue }
+            m.issue(number, id, .Timer, .Timer(delay))
+            continue
+        }
+        let .Some(route) = m.rt.route(m.nodes[i].job, call.tool) else {
+            // A nested run cannot offer the host a grant it lost as a new tool.
+            if owner && nested && m.rt.route(m.nodes[0].job, call.tool) is .Some(_) {
+                m.nodes[i].job.stop = .Some(.Denied(move call.tool))
+                m.end(i)
+                return
+            }
+            if owner || !m.nodes[i].job.session { continue }
+            let text: Vec<u8> = b"Unknown tool: ".to_vec()
+            text.push_bytes(call.tool)
+            m.keep_queue(i, queued, k + 1)
+            m.answer(i, id, .Message(move text))?
+            return
+        }
+        if owner && !m.admit(i, call) {
+            m.end(i)
+            return
+        }
+        let settled = match route {
+            .Files => m.serve_file(i, call)?,
+            .Load => {
+                m.wait(number, call)
+                true
+            },
+            .Exec => m.spawn(i, call, image)?,
+            .Script(_) => m.reply(i, id, refusal(.Unsupported))?,
+            .Net => m.fetch(i, call)?,
+            .Search => m.search(i, call)?,
+            .Custom => m.tool(i, move call)?,
+        }
+        if settled {
+            m.keep_queue(i, queued, k + 1)
+            return
+        }
+    }
+}
+
+/// Puts back the calls from `from` on, ahead of those an answer queued.
+fn Machine.keep_queue(mut m: Machine, i: u64, queued: Vec<u32>, from: u64) {
+    let rest: Vec<u32> = queued[from..].to_vec()
+    rest.append_copy(m.nodes[i].queued)
+    m.nodes[i].queued = move rest
+}
+
+/// Answers a call and reports that it settled.
+fn Machine.reply(mut m: Machine, i: u64, id: u32, move a: Answer) -> bool needs { Host, files.Host } fails { Error } {
+    m.answer(i, id, move a)?
+    true
+}
+
+fn Machine.answer(mut m: Machine, i: u64, id: u32, move a: Answer) needs { Host, files.Host } fails { Error } {
+    let done = match a {
+        .Value(value) => try m.settle_local(i, id, value, .None, .None),
+        .Message(text) => {
+            let encoded: Vec<u8> = []
+            sdk.json.push_text(mut encoded, text)
+            try m.settle_local(i, id, encoded, .Some(text), .None)
+        },
+    }
+    if done is .Err(e) {
+        if m.nodes[i].parent.is_none() || m.nodes[i].cell.manual { fail e }
+        m.fail_node(i, e)?
+    }
+}
+
+/// Settles a call of node `i`. Two replies can land before the next pass, so a loop reads the
+/// root's report before the answer replaces it.
+fn Machine.settle_local(mut m: Machine, i: u64, id: u32, value: [u8], text: Option<[u8]>, now: Option<f64>) needs { Host, files.Host } fails { Error } {
+    let valid = match text {
+        .Some(t) => std.bytes.is_valid_utf8(t),
+        .None => sdk.json.valid(value),
+    }
+    if !valid { fail .InvalidJson }
+    m.nodes[i].cell.check()?
+    m.nodes[i].cell.awaits(id)?
+    if m.looped && i == 0 && m.nodes[0].seen != m.nodes[0].cell.steps && !m.nodes[0].cell.current.events.is_empty() {
+        m.pass.begin()
+        if !m.gather() {
+            m.nodes[0].cell.poisoned = true
+            fail .ReportLimit
+        }
+    }
+    m.nodes[i].cell.settle(id, value, text, now)?
+}
+
+/// A job's end ends its open calls, and its children end with it.
+fn Machine.end(mut m: Machine, i: u64) {
+    assert !m.nodes[i].done
+    m.nodes[i].done = true
+    m.nodes[i].queued = []
+    let number = m.nodes[i].number
+    for k in 0..m.flights.len() {
+        if m.flights[k].node != .Some(number) { continue }
+        m.flights[k].node = .None
+        if m.flights[k].kind is .Tool(.Some(view)) {
+            m.rt.expire(view)
+            m.flights[k].kind = .Tool(.None)
+        }
+    }
+    if m.nodes[i].broken { return }
+    if m.nodes[i].job.stop is .None && m.nodes[i].cell.current.status == .Ok {
+        let value = m.nodes[i].cell.current.value.clone()
+        if value is .Some(text) {
+            // The value shares the output budget, as the report's other payloads do.
+            if m.rt.output(m.nodes[i].job, text.len()) { m.nodes[i].outcome.value = .Some(text.clone()) } else { m.nodes[i].job.stop = .Some(.Limited(.OutputBytes)) }
+        }
+    }
+    let state = std.mem.replace(mut m.nodes[i].cell.current, Current { status: .Failed })
+    m.nodes[i].outcome.end(state, m.nodes[i].job.stop)
+    m.nodes[i].cell.current = move state
+}
+
+/// Cancels the children of ended jobs, then answers each live parent and frees the child.
+fn Machine.sweep(mut m: Machine) needs { Host, files.Host } fails { Error } {
+    for i in 1..m.nodes.len() {
+        if m.nodes[i].done { continue }
+        let parent = m.nodes[i].parent ?? 0
+        if !m.nodes[m.at(parent)].done { continue }
+        m.nodes[i].job.stop = .Some(.Cancelled)
+        m.end(i)
+    }
+    let i = m.nodes.len()
+    while i > 1 {
+        i -= 1
+        if !m.nodes[i].done { continue }
+        let .Some(gone) = move m.nodes.try_remove(i) else { continue }
+        let Node { number, job, cell: c, outcome, parent, call, broken, .. } = move gone
+        c.release()
+        m.rt.leave_job(job)
+        for k in 0..m.flights.len() {
+            if m.flights[k].kind is .Child(n) {
+                if n == number {
+                    let _ = m.flights.try_remove(k)
+                    break
+                }
+            }
+        }
+        let above = m.at(parent ?? 0)
+        if m.nodes[above].done { continue }
+        if broken { m.answer(above, call, message("Tool failed"))? } else { m.respond(above, call, outcome)? }
+    }
+}
+
+/// The parent reads the run's result in JavaScript's spelling, charged as a reply.
+fn Machine.respond(mut m: Machine, i: u64, id: u32, outcome: Outcome) needs { Host, files.Host } fails { Error } {
+    let text: Vec<u8> = []
+    outcome.write(mut text)
+    if !m.rt.charge(m.nodes[i].job, text.len(), false) { return m.answer(i, id, message("Limit"))? }
+    m.answer(i, id, .Value(move text))?
+}
+
+/// The root's outcome, once the run ended.
+fn Machine.take_outcome(mut m: Machine) -> Outcome {
+    assert m.nodes[0].done
+    std.mem.replace(mut m.nodes[0].outcome, Outcome {})
+}

@@ -83,7 +83,7 @@ fn register(tools: Vec<Tool>, network: bool, search: bool) -> Vec<Vec<u8>> fails
         for i in 0..t.actions.len() {
             if !valid_name(t.actions[i].name) { fail .Unsupported }
             for j in 0..i { if t.actions[j].name == t.actions[i].name { fail .Unsupported } }
-            if t.actions[i].schema is .Some(schema) { if !sdk.json.valid(schema) { fail .Unsupported } }
+            if t.actions[i].schema is .Some(schema) { if sdk.declarations.parse(schema) is .None { fail .Unsupported } }
         }
         names.push(t.name.clone())
     }
@@ -254,7 +254,7 @@ pub fn create(move options: Create) -> Runtime needs { Host, files.Host } fails 
     let own = Scope { fuel: .Some(scope.fuel ?? DEFAULT_FUEL), ..move scope }
     let root = core.scope(false, 0, own)?
     let options = js ?? JavaScript {}
-    let script = configure(core.policies[root.to_u64()].grants, options)
+    let script = configure(core.policies[slot_of(root)].grants, options)
     let setup = Setup {
         tools: move custom,
         network: net,

@@ -11,7 +11,7 @@ pub linear struct Cell {
     bridge: Shared<Mutex<Bridge>>
     /// The engine's cell, or none for a script at the root.
     raw: Vec<cell.Cell>
-    policy: u32
+    policy: u64
     /// The run's id, which starts every operation id of its calls.
     run_id: Vec<u8> = []
     /// A raw restore's run keeps no name, so its calls carry no operation id instead of a fresh
@@ -38,6 +38,8 @@ pub linear struct Cell {
     /// Counts reports and settlements.
     steps: u64 = 0
     settled: u64 = 0
+    /// The next number a nested run's call takes.
+    next_leaf: u32 = 2147483648
 }
 
 /// Where a reader of `Cell.delta` stopped. Only consecutive stops share slots.

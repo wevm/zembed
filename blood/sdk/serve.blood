@@ -1,0 +1,301 @@
+// Ports the calls that `Machine` of src/sdk/root.zig at 6818f0cd answers or hands to its owner:
+// files, actions, nested runs, fetches and `search`, and the settling of the owner's work.
+namespace sdk
+
+/// Settles a token once. An unknown or dead token changes no job.
+pub fn Machine.settle(mut m: Machine, token: u64, move reply: Reply) needs { Host, files.Host } fails { Error } {
+    let index: Option<u64> = .None
+    for k in 0..m.flights.len() { if m.flights[k].token == token { index = .Some(k) } }
+    let .Some(at) = index else { return }
+    let .Some(flight) = move m.flights.try_remove(at) else { return }
+    let Flight { node, id, kind, .. } = move flight
+    let .Some(number) = node else {
+        if kind is .Fetch(_) { m.rt.leave() }
+        return
+    }
+    let i = m.at(number)
+    match move kind {
+        // A nested run answers its call itself.
+        .Child(_) => { assert false },
+        .Timer => m.answer(i, id, .Value(b"null".to_vec()))?,
+        .Load { tool, input } => {
+            if tool == b"fs.load" { return m.answer(i, id, .Value(b"null".to_vec()))? }
+            let _ = m.serve_file(i, Call { id, tool: move tool, input: move input })?
+        },
+        .Tool(view) => {
+            if view is .Some(v) { m.rt.expire(v) }
+            // A host may answer a tool with a fetch's failure, which reads as its own.
+            let given: Answer = match move reply {
+                .Answer(a) => move a,
+                .Refused(text) => .Message(move text),
+                .Response { .. } | .Fired => message("Tool failed"),
+            }
+            let size = match given {
+                .Value(data) => data.len(),
+                .Message(data) => data.len(),
+            }
+            if m.rt.charge(m.nodes[i].job, size, false) { return m.answer(i, id, move given)? }
+            // A revoked view's call reads as a failed tool, as other host errors do.
+            let ended = m.rt.ended(m.nodes[i].job.policy)
+            m.answer(i, id, message(if ended { "Tool failed" } else { "Limit" }))?
+        },
+        // A host may answer a fetch with a tool's failure.
+        .Fetch(state) => match move reply {
+            .Response { status, location, body } => m.landed(i, id, move state, status, location, body)?,
+            .Refused(text) => { let _ = m.fetched(i, id, .Message(move text))? },
+            .Answer(.Message(text)) => { let _ = m.fetched(i, id, .Message(move text))? },
+            .Answer(.Value(_)) | .Fired => { let _ = m.fetched(i, id, message("Tool failed"))? },
+        },
+    }
+}
+
+/// The call waits on the host's backend answers and runs again when they land.
+fn Machine.wait(mut m: Machine, number: u32, call: Call) {
+    m.issue(number, call.id, .Load { tool: call.tool.clone(), input: call.input.clone() }, .Load)
+}
+
+/// Runs a guest's file call. Each change carries the call's operation id, which a retry and a
+/// restore repeat.
+fn Machine.serve_file(mut m: Machine, i: u64, call: Call) -> bool needs { Host, files.Host } fails { Error } {
+    let policy = m.nodes[i].job.policy
+    if (try m.rt.acquire(policy)) is .Err(e) { return m.reply(i, call.id, refusal(e))? }
+    let who = m.rt.caller(policy)
+    who.operation = m.operation(i, call.id)
+    let shape = Shape { size: std.num.min(files.MAX_FILE, m.nodes[i].job.grants.memory_bytes) }
+    let out: Vec<u8> = []
+    let done = m.rt.core.with_mutex { mut c => try c.guest_call(who, shape, call.tool[3..], call.input, "", mut out) }
+    m.rt.leave()
+    match done {
+        .Ok(_) => {
+            let fits = m.rt.charge(m.nodes[i].job, out.len(), false)
+            m.reply(i, call.id, if fits { .Value(move out) } else { message("Limit") })?
+        },
+        .Err(.Pending) => {
+            m.wait(m.nodes[i].number, call)
+            true
+        },
+        .Err(e) => {
+            if e == .Storage || e == .OwnershipLost || e == .Uncertain || e == .Corrupt { fail e }
+            m.reply(i, call.id, file_refusal(e))?
+        },
+    }
+}
+
+/// Reports a custom action's call as work with its own view.
+fn Machine.tool(mut m: Machine, i: u64, move call: Call) -> bool needs { Host, files.Host } fails { Error } {
+    // A script's call sits one level below the cell, so its handler sits two levels below.
+    let leaf: u32 = if call.id >= FIRST_LEAF { 1 } else { 0 }
+    if leaf == 1 && m.nodes[i].job.depth + 1 >= MAX_DEPTH { return m.reply(i, call.id, refusal(.Limit))? }
+    if (try m.rt.acquire(m.nodes[i].job.policy)) is .Err(e) { return m.reply(i, call.id, refusal(e))? }
+    let operation = m.operation(i, call.id)
+    let view = match try m.rt.invocation(m.nodes[i].job, operation, leaf) {
+        .Ok(view) => view,
+        .Err(e) => {
+            m.rt.leave()
+            return m.reply(i, call.id, refusal(e))?
+        },
+    }
+    let number = m.nodes[i].number
+    let Call { id, tool, input, omitted, .. } = move call
+    m.issue(number, id, .Tool(.Some(view)), .Tool { view, id, name: move tool, input: move input, omitted, operation: move operation })
+    false
+}
+
+/// A nested `js.exec` runs as a child job. Its host calls reach the owner like the root's.
+fn Machine.spawn(mut m: Machine, i: u64, call: Call, image: cell.Image) -> bool needs { Host, files.Host } fails { Error } {
+    let request = match try m.rt.request_for(m.nodes[i].job, call.input) {
+        .Ok(r) => move r,
+        .Err(e) => { return m.reply(i, call.id, refusal(e))? },
+    }
+    let Request { source, policy: child, context, handles } = move request
+    // Admission already reserved the call. Only the child advances the depth.
+    assert m.nodes[i].job.depth < MAX_DEPTH
+    child.depth = m.nodes[i].job.depth + 1
+    child.meter = .Some(m.nodes[i].job.meter)
+    child.parent_tree = m.rt.core.with_mutex { mut c => c.tree_of(m.nodes[i].job) }
+    // The child's file changes take ids under the call it answers.
+    child.scope = m.operation(i, call.id)
+    let job = m.rt.enter_job(move child)
+    let options = Spawn { context: move context, handles: move handles }
+    let opened = match move try m.rt.open_run(job, image, source, options, .None, m.looped && m.nodes[i].cell.manual) {
+        .Ok(opened) => move opened,
+        .Err(e) => {
+            m.rt.leave_job(job)
+            if e == .Storage || e == .OwnershipLost || e == .Uncertain || e == .Corrupt { fail e }
+            return m.reply(i, call.id, refusal(e))?
+        },
+    }
+    match move opened {
+        .Stopped(ending) => {
+            m.rt.leave_job(job)
+            m.respond(i, call.id, Outcome { ending: move ending })?
+            true
+        },
+        .Started(started) => {
+            let c = move started
+            c.manual_timers = m.nodes[i].cell.manual_timers
+            let number = m.numbers
+            m.numbers += 1
+            let parent = m.nodes[i].number
+            m.nodes.push(Node { number, job: move job, cell: move c, parent: .Some(parent), call: call.id })
+            let token = m.rt.core.with_mutex { mut core =>
+                core.tokens += 1
+                core.tokens
+            }
+            m.flights.push(Flight { token, node: .Some(parent), id: call.id, kind: .Child(number) })
+            false
+        },
+    }
+}
+
+/// A fresh run's cell, or the stop that prevented it.
+pub linear enum Opened { Started(Cell), Stopped(Ending) }
+
+/// The budget a run on an action's view borrows from. The run that waits on the action lends it,
+/// or else the runs of one direct call share one budget.
+fn Core.retain_tree(mut c: Core, job: Job, image: cell.Image) -> cell.budget.Id {
+    if c.policies[slot_of(job.policy)].parent_tree is .Some(tree) {
+        c.trees.retain(tree)
+        return tree
+    }
+    let at = job.meter.to_u64()
+    if c.meters[at].tree is .Some(tree) {
+        c.trees.retain(tree)
+        return tree
+    }
+    let made = c.trees.root(c.meters[at].memory.to_u64(), c.meters[at].fuel, image.id, 0)
+    c.meters[at].tree = .Some(made)
+    c.meters[at].owns = true
+    c.trees.retain(made)
+    made
+}
+
+/// Opens and starts a fresh cell of `job`. A heap too small for the image stops the run at its
+/// heap limit.
+fn Runtime.open_run(rt: Runtime, job: Job, image: cell.Image, source: [u8], options: Spawn, name: Option<Vec<u8>>, manual: bool) -> Opened needs { Host, files.Host } fails { Error } {
+    let bridge = Shared.new_mutex(Bridge { policy: job.policy })
+    let memory = job.grants.memory_bytes.to_u64()
+    let fuel = job.grants.fuel
+    let opened: Result<cell.Cell, cell.TreeError> = provide { Plain } {
+        if job.owns_meter {
+            match move try cell.Cell.open_isolated(memory, fuel, image, 0) {
+                .Ok(raw) => .Ok(move raw),
+                .Err(_) => .Err(cell.TreeError.OutOfMemory),
+            }
+        } else {
+            rt.core.with_mutex { mut c =>
+                let tree = c.retain_tree(job, image)
+                let made = try cell.Cell.open_child(mut c.trees, tree, memory, fuel, image)
+                c.trees.release(tree)
+                made
+            }
+        }
+    }
+    bridge.release_mutex()
+    let raw: cell.Cell = match move opened {
+        .Ok(raw) => move raw,
+        .Err(e) => { return .Stopped(.Limited(if e == .NoFuel { .Fuel } else { .MemoryBytes })) },
+    }
+    let c = rt.wrap(job.policy, move raw, Bridge { policy: job.policy, manual })
+    c.manual = manual
+    if name is .Some(id) { c.set_name(id) }
+    match try c.first_run(rt, job, image, source, options) {
+        .Ok(_) => .Started(move c),
+        .Err(e) => {
+            c.release()
+            match e {
+                .Closed => .Stopped(.Cancelled),
+                .ReportLimit => .Stopped(.Limited(.OutputBytes)),
+                _ => { fail e },
+            }
+        },
+    }
+}
+
+fn Cell.set_name(mut c: Cell, id: Vec<u8>) {
+    c.run_id = id.clone()
+    c.bridge.with_mutex { mut b => { b.run_id = id.clone() } }
+}
+
+fn Cell.first_run(mut c: Cell, rt: Runtime, job: Job, image: cell.Image, source: [u8], options: Spawn) needs { Host, files.Host } fails { Error } {
+    let names = rt.core.with_mutex { mut core => core.policies[slot_of(job.policy)].tool_names() }
+    let sync = rt.setup.with { s => sync_tools(s, job.grants.tools) }
+    let context: Vec<u8> = []
+    write_init(names, sync, 0, options, mut context)
+    let typescript = rt.setup.with { s => s.typescript }
+    c.enter()
+    let done = provide { Engine(c.rt, c.bridge) } {
+        let state = c.raw[0].start_with_language(image, context, source, if typescript { .Ts } else { .Js })
+        try c.update(state)
+    }
+    c.leave()
+    if done is .Err(e) { fail e }
+}
+
+/// Holds the budget the cell shares while its engine runs. Another cell of the same tree on
+/// another thread waits for the end.
+fn Cell.enter(mut c: Cell) needs { Host } {
+    if c.raw[0].tree.is_none() { return }
+    loop {
+        let entered = c.rt.core.with_mutex { mut core => c.raw[0].enter(mut core.trees) }
+        if entered { return }
+        Host.pause()
+    }
+}
+
+fn Cell.leave(mut c: Cell) { if c.raw[0].tree.is_some() { c.rt.core.with_mutex { mut core => c.raw[0].leave(mut core.trees) } } }
+
+// ## The network
+
+fn Machine.fetch(mut m: Machine, i: u64, call: Call) -> bool needs { Host, files.Host } fails { Error } {
+    if (try m.rt.acquire(m.nodes[i].job.policy)) is .Err(e) { return m.reply(i, call.id, refusal(e))? }
+    let d = sdk.json.parse(call.input)
+    let url: Option<Vec<u8>> = .None
+    if !d.is_empty() && !d.broken && d.kind(0) == .Object && !d.repeats(0) {
+        let field = d.get(0, "url")
+        if field != NONE { if d.kind(field) == .String { url = .Some(d.string_of(field).to_vec()) } }
+    }
+    match move url {
+        .Some(to) => m.hop(i, call.id, Fetch { url: move to })?,
+        .None => m.fetched(i, call.id, message("Denied"))?,
+    }
+}
+
+/// Each hop passes the grant before the transport sees it.
+fn Machine.hop(mut m: Machine, i: u64, id: u32, move state: Fetch) -> bool needs { Host, files.Host } fails { Error } {
+    if state.hop >= MAX_HOPS || !sdk.net.granted(state.url, m.nodes[i].job.grants.net) { return m.fetched(i, id, message("Denied"))? }
+    let url = state.url.clone()
+    let number = m.nodes[i].number
+    m.issue(number, id, .Fetch(move state), .Fetch(move url))
+    false
+}
+
+/// A redirect moves to the next hop. Any other reply is the guest's response.
+fn Machine.landed(mut m: Machine, i: u64, id: u32, move state: Fetch, status: u32, location: Vec<u8>, body: Vec<u8>) needs { Host, files.Host } fails { Error } {
+    if sdk.net.redirects(status) && !location.is_empty() {
+        let next = Fetch { url: sdk.net.resolve(state.url, location), hop: state.hop + 1 }
+        let _ = m.hop(i, id, move next)?
+        return
+    }
+    let a = if body.len() > sdk.net.MAX_BODY { message("Limit") } else { Answer.Value(sdk.net.response(status, body)) }
+    let _ = m.fetched(i, id, move a)?
+}
+
+fn Machine.fetched(mut m: Machine, i: u64, id: u32, move a: Answer) -> bool needs { Host, files.Host } fails { Error } {
+    m.rt.leave()
+    let refused = match a {
+        .Value(text) => !m.rt.charge(m.nodes[i].job, text.len(), false),
+        .Message(_) => false,
+    }
+    m.reply(i, id, if refused { message("Limit") } else { move a })?
+}
+
+/// Answers `search` from the custom actions the view grants.
+fn Machine.search(mut m: Machine, i: u64, call: Call) -> bool needs { Host, files.Host } fails { Error } {
+    let found = m.rt.setup.with { s => try sdk.search.answer(s.tools, m.nodes[i].job.grants.tools, call.input) }
+    let a: Answer = match move found {
+        .Ok(text) => if m.rt.charge(m.nodes[i].job, text.len(), false) { .Value(move text) } else { message("Limit") },
+        .Err(_) => message("Invalid search input"),
+    }
+    m.reply(i, call.id, move a)?
+}

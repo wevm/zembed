@@ -92,14 +92,14 @@ fn run_name(id: Option<Vec<u8>>) -> Vec<u8> needs { Host } fails { Error } {
 struct Granted { names: Vec<Vec<u8>>, sync: Vec<Vec<u8>>, storage: Option<u32>, limits: Limits, typescript: bool }
 
 /// Fails unless the runtime runs JavaScript for the policy, and returns what the policy grants.
-fn Runtime.granted(rt: Runtime, policy: u32) -> Granted fails { Error } {
+fn Runtime.granted(rt: Runtime, policy: u64) -> Granted fails { Error } {
     if rt.is_closed() { fail .Closed }
     let has_js = rt.setup.with { s => s.has_js }
     if !has_js { fail .CapabilityDenied }
     let limits = rt.setup.with { s => s.script.limits }
     if limits.max_checks == .Some(0) { fail .Limit }
     let (names, tools) = move rt.core.with_mutex { mut c =>
-        let p: view Policy = c.policies[policy.to_u64()]
+        let p: view Policy = c.policies[slot_of(policy)]
         (p.tool_names(), p.grants.tools.clone())
     }
     let sync = rt.setup.with { s => sync_tools(s, tools) }
@@ -125,7 +125,7 @@ fn Runtime.sources(rt: Runtime) -> Option<cell.Sources> {
 }
 
 /// Wraps an engine cell, which reads the runtime's sources and, when it repeats, the tape.
-fn Runtime.wrap(rt: Runtime, policy: u32, move raw: cell.Cell, move bridge: Bridge) -> Cell needs { Host, files.Host } {
+fn Runtime.wrap(rt: Runtime, policy: u64, move raw: cell.Cell, move bridge: Bridge) -> Cell needs { Host, files.Host } {
     let c = Cell {
         rt: rt.share(),
         bridge: Shared.new_mutex(move bridge),
@@ -148,7 +148,7 @@ fn Cell.record(mut c: Cell, move replay: Vec<Answered>) {
 
 /// Starts `source` as a cell of the view `policy`, which the caller drives. `previous` is the
 /// engine of a cell that ended, whose memory the new cell takes when the limits agree.
-pub fn Runtime.spawn(rt: Runtime, policy: u32, image: cell.Image, source: [u8], move options: Spawn, move previous: Option<cell.Cell>) -> Cell needs { Host, files.Host } fails { Error } {
+pub fn Runtime.spawn(rt: Runtime, policy: u64, image: cell.Image, source: [u8], move options: Spawn, move previous: Option<cell.Cell>) -> Cell needs { Host, files.Host } fails { Error } {
     if !options.answers.is_empty() {
         if options.deterministic is .None { fail .Limit }
         // A replay must issue the recorded run's operation ids, so it repeats the run's name.
@@ -183,7 +183,7 @@ pub fn Runtime.spawn(rt: Runtime, policy: u32, image: cell.Image, source: [u8], 
 }
 
 /// An engine cell under `limits`, in the memory of `previous` when it fits.
-fn Runtime.open_raw(rt: Runtime, policy: u32, limits: cell.Limits, image: cell.Image, move previous: Option<cell.Cell>) -> cell.Cell needs { Host, files.Host } fails { Error } {
+fn Runtime.open_raw(rt: Runtime, policy: u64, limits: cell.Limits, image: cell.Image, move previous: Option<cell.Cell>) -> cell.Cell needs { Host, files.Host } fails { Error } {
     let bridge = Shared.new_mutex(Bridge { policy })
     let made: Result<cell.Cell, cell.Error> = provide { Engine(rt, bridge) } { try opened(limits, image, move previous) }
     bridge.release_mutex()

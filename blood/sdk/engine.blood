@@ -11,7 +11,7 @@ pub struct Bridge {
     /// What a deterministic cell recorded and replays. Another cell leaves it empty.
     tape: Tape = Tape {}
     /// The policy whose grants the cell's synchronous calls have.
-    policy: u32
+    policy: u64
     /// A storage failure ends the host's step even if the guest catches the file exception.
     failure: Option<Error> = .None
     /// The synchronous tools this session turn keeps, by index into the owner's tools.

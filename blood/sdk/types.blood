@@ -11,8 +11,10 @@
 // provides both around each call. Each cell runs under the layer `Engine`, which answers
 // `cell.Host` from the cell's `Bridge` and the runtime.
 //
-// Views and policies have numbers instead of addresses. The runtime keeps each policy until it
-// goes, as Zig's arena does.
+// Views and policies have numbers instead of addresses: a slot, and above bit 32 the count of
+// policies the slot held before. A run and an action give their slot back when they end, and the
+// number then names an ended policy. A narrowed view keeps its slot until the runtime goes, as
+// Zig's arena keeps it.
 //
 // Limits: a run issues at most `MAX_PENDING` calls at once. The context, handles and reports of
 // a cell have the bounds below.
@@ -51,6 +53,8 @@ pub service Host {
     fn bytes(len: u64) -> Option<Vec<u8>>;
     /// Runs the synchronous action `name`, a `tool.action`, with JSON text.
     fn sync_tool(name: [u8], input: [u8]) -> Answer;
+    /// Lets another thread run while this one waits for a budget another cell uses.
+    fn pause();
     /// The digest that names the linked engine and realm.
     fn linked() -> Library;
 }
@@ -242,7 +246,7 @@ pub struct Setup {
     random: bool = false
     number: bool = false
     /// The owner's own policy.
-    root: u32 = 0
+    root: u64 = 0
 }
 
 /// What the lock orders: file calls, admissions and revocations.
@@ -250,6 +254,10 @@ pub struct Core {
     tree: files.Volume
     has_tree: bool = false
     policies: Vec<Policy> = []
+    /// The slots that ended runs and actions gave back.
+    spare: Vec<u32> = []
+    meters: Vec<Meter> = []
+    spare_meters: Vec<u32> = []
     trees: cell.budget.Trees
     /// The machine that stamps file versions, drawn on first use.
     identity: Option<[u8; 16]> = .None
@@ -261,6 +269,10 @@ pub struct Core {
     refusal: Vec<u8> = []
     /// Host handlers a run waits on.
     pending: u32 = 0
+    /// The runs that hold a meter.
+    active: u32 = 0
+    /// The last work token.
+    tokens: u64 = 0
 }
 
 /// One share of a runtime.
