@@ -401,6 +401,7 @@ blood/apps/             the programs: zembed-cell and the oracle tools
 - **One package per layer.** A package root is flat, without `src/` (ST 2). `caps: []` on each pure package makes the compiler reject host access that `zig build tidy` rejects by text in Zig.
 - **Folder is the namespace.** A Zig module with its own API, such as `regexp.zig`, becomes `blood/js/regexp/` in `namespace js.regexp`. This is Blood's stated target layout (ST 2). Split a large module into files of one concept each inside that folder.
 - **Mirror the Zig file map.** Each Blood folder states the Zig file and revision it ports in a `//` comment above `namespace`. A reviewer must find the counterpart of each function by name.
+- **Write the port by hand.** No script translates function bodies. Use owned structs, `Vec`, enums with payloads and typed indices, never a simulated Zig address space. A script may generate data tables. The JavaScript heap is one byte buffer because snapshots store that buffer.
 - **Tests live in `foo_tests.blood`** beside `foo.blood`. [Blood tests and verification](#blood-tests-and-verification) says what each module needs.
 
 ### Blood naming
