@@ -7,14 +7,12 @@ namespace files
 @inline
 priv fn mount_len(v: Volume) -> u64 { v.mounts[v.current.to_u64()].path.len() }
 
-@inline
-priv fn host_path(v: Volume, path: [u8]) -> [u8] from { path } {
-    let skip = mount_len(v)
+priv fn host_path(skip: u64, path: [u8]) -> [u8] from { path } {
     if path.len() == skip { path[0..1] } else { path[skip..] }
 }
 
 priv fn backend_read(mut v: Volume, path: [u8], mut out: Vec<u8>) needs { Host } fails { Error } {
-    let host = host_path(v, path)
+    let host = host_path(mount_len(v), path)
     match v.mounts[v.current.to_u64()].backend.source {
         .Host(id) => Host.read(id, host, mut out)?,
         .Overlay(i) => v.overlays[i.to_u64()].read(host, mut out)?,
@@ -22,7 +20,7 @@ priv fn backend_read(mut v: Volume, path: [u8], mut out: Vec<u8>) needs { Host }
 }
 
 priv fn backend_stat(mut v: Volume, path: [u8]) -> Stat needs { Host } fails { Error } {
-    let host = host_path(v, path)
+    let host = host_path(mount_len(v), path)
     match v.mounts[v.current.to_u64()].backend.source {
         .Host(id) => Host.stat(id, host)?,
         .Overlay(i) => v.overlays[i.to_u64()].stat(host)?,
@@ -31,7 +29,7 @@ priv fn backend_stat(mut v: Volume, path: [u8]) -> Stat needs { Host } fails { E
 
 priv fn backend_write(mut v: Volume, path: [u8], data: [u8]) needs { Host } fails { Error } {
     if data.len() > MAX_FILE.to_u64() { fail .Limit }
-    let host = host_path(v, path)
+    let host = host_path(mount_len(v), path)
     match v.mounts[v.current.to_u64()].backend.source {
         .Host(id) => Host.write(id, host, data)?,
         .Overlay(i) => v.overlays[i.to_u64()].write(host, data)?,
@@ -39,7 +37,7 @@ priv fn backend_write(mut v: Volume, path: [u8], data: [u8]) needs { Host } fail
 }
 
 priv fn backend_mkdir(mut v: Volume, path: [u8]) needs { Host } fails { Error } {
-    let host = host_path(v, path)
+    let host = host_path(mount_len(v), path)
     match v.mounts[v.current.to_u64()].backend.source {
         .Host(id) => Host.mkdir(id, host)?,
         .Overlay(i) => v.overlays[i.to_u64()].mkdir(host)?,
@@ -47,7 +45,7 @@ priv fn backend_mkdir(mut v: Volume, path: [u8]) needs { Host } fails { Error } 
 }
 
 priv fn backend_remove(mut v: Volume, path: [u8]) needs { Host } fails { Error } {
-    let host = host_path(v, path)
+    let host = host_path(mount_len(v), path)
     match v.mounts[v.current.to_u64()].backend.source {
         .Host(id) => Host.remove(id, host)?,
         .Overlay(i) => v.overlays[i.to_u64()].remove(host)?,
@@ -55,15 +53,40 @@ priv fn backend_remove(mut v: Volume, path: [u8]) needs { Host } fails { Error }
 }
 
 priv fn backend_symlink(mut v: Volume, target: [u8], path: [u8]) needs { Host } fails { Error } {
-    let host = host_path(v, path)
+    let host = host_path(mount_len(v), path)
     match v.mounts[v.current.to_u64()].backend.source {
         .Host(id) => Host.symlink(id, target, host)?,
         .Overlay(i) => v.overlays[i.to_u64()].symlink(target, host)?,
     }
 }
 
+priv fn backend_chmod(mut v: Volume, path: [u8], mode: u32) needs { Host } fails { Error } {
+    let host = host_path(mount_len(v), path)
+    match v.mounts[v.current.to_u64()].backend.source {
+        .Host(id) => Host.chmod(id, host, mode)?,
+        .Overlay(i) => v.overlays[i.to_u64()].chmod(host, mode)?,
+    }
+}
+
+priv fn backend_utimes(mut v: Volume, path: [u8], atime: i64, mtime: i64) needs { Host } fails { Error } {
+    let host = host_path(mount_len(v), path)
+    match v.mounts[v.current.to_u64()].backend.source {
+        .Host(id) => Host.utimes(id, host, atime, mtime)?,
+        .Overlay(i) => v.overlays[i.to_u64()].utimes(host, atime, mtime)?,
+    }
+}
+
+priv fn backend_rename(mut v: Volume, source: [u8], dest: [u8]) needs { Host } fails { Error } {
+    let from = host_path(mount_len(v), source)
+    let to = host_path(mount_len(v), dest)
+    match v.mounts[v.current.to_u64()].backend.source {
+        .Host(id) => Host.rename(id, from, to)?,
+        .Overlay(i) => v.overlays[i.to_u64()].rename(from, to)?,
+    }
+}
+
 priv fn backend_list(mut v: Volume, path: [u8]) -> Entries needs { Host } fails { Error } {
-    let host = host_path(v, path)
+    let host = host_path(mount_len(v), path)
     let entries = Entries.new()
     match v.mounts[v.current.to_u64()].backend.source {
         .Host(id) => Host.list(id, host, mut entries)?,
@@ -197,6 +220,12 @@ priv fn remote_follow(mut v: Volume, mut path: Vec<u8>, last: bool) needs { Host
         if hops > MAX_HOPS { fail .Loop }
         let target = remote_read(mut v, path[0..end])?
         if target.len() == 0 { fail .NotFound }
+        // A stat of the path as the caller wrote it answers no resolved path, so a loop asks the
+        // backend again for its first turn, as the Zig core does.
+        if hops == 1 {
+            v.hit.live = false
+            v.parent_hit.live = false
+        }
         splice_link(mut path, end, target)?
     }
 }
@@ -539,23 +568,15 @@ priv fn remote_meta(mut v: Volume, r: Request, path: [u8]) -> Reply needs { Host
     } else {
         // A mount point keeps no metadata of its own.
         if at_root { fail .Busy }
-        let host = host_path(v, path)
         if r.op is .Chmod {
             // A backend holds no named pipes.
             if !backend.chmod || (r.whole && r.start & MODE_TYPE == MODE_FIFO) { fail .Unsupported }
             let _ = remote_known(mut v, path)?
-            let mode = r.start & PERMISSIONS
-            match backend.source {
-                .Host(id) => Host.chmod(id, host, mode)?,
-                .Overlay(i) => v.overlays[i.to_u64()].chmod(host, mode)?,
-            }
+            backend_chmod(mut v, path, r.start & PERMISSIONS)?
         } else {
             if !backend.utimes { fail .Unsupported }
             let _ = remote_known(mut v, path)?
-            match backend.source {
-                .Host(id) => Host.utimes(id, host, r.atime, r.mtime)?,
-                .Overlay(i) => v.overlays[i.to_u64()].utimes(host, r.atime, r.mtime)?,
-            }
+            backend_utimes(mut v, path, r.atime, r.mtime)?
         }
     }
     let place = remote_name(mut v, path)?
@@ -722,12 +743,7 @@ priv fn remote_transfer(mut v: Volume, access: Access, r: Request, source: [u8])
         remote_copy(mut v, source, dest)?
         return Reply { revision: 1 }
     }
-    let from = host_path(v, source)
-    let to = host_path(v, dest)
-    match v.mounts[v.current.to_u64()].backend.source {
-        .Host(id) => Host.rename(id, from, to)?,
-        .Overlay(i) => v.overlays[i.to_u64()].rename(from, to)?,
-    }
+    backend_rename(mut v, source, dest)?
     Reply { revision: 1 }
 }
 

@@ -288,8 +288,7 @@ pub fn File.after(f: File, s: Space, n: u32) -> u32 {
     if bucket != 0 { left -= s.ranks[base + bucket - 1].to_u32() }
     let pos = bucket * STRIDE
     while left > 0 {
-        while data[pos] != '\n' { pos += 1 }
-        pos += 1
+        pos = std.bytes.find_byte(data, pos, data.len(), '\n') + 1
         left -= 1
     }
     offset_at(f, i) + pos.to_u32()

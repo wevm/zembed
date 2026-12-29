@@ -27,6 +27,11 @@
 // it reads `image.batch`, sends each `image.block(i, tree)` and the `image.head()`, then calls
 // `image.accept()`. An overlay with `commits` set sends each edit through `Host.commit`.
 //
+// **One difference in results.** Zig keeps the last stat by the address of the path, and two
+// links in a row write their targets to one buffer. A path through two directory links of a
+// mount can then read an old miss and fail with `NotFound`. Here a kept stat answers only the
+// same bytes, so the path resolves.
+//
 // Zig's native paths are the ones ported. The Wasm upload callback, the streaming stores past
 // 2 MiB and `split.zig`, which joins Zig compilation units, have no counterpart.
 namespace files
