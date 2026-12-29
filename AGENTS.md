@@ -365,6 +365,138 @@ Citation keys:
 - **Not sourced:** bloaty and tracy appear in none of the files read, and poop appears only as benchmark output in the release notes. zig.guide, Mach, River, http.zig, zap, zig-gamedev, and zig-clap were not consulted.
 - **Revisions read:** tigerbeetle/tigerbeetle `a2a3c706`, ghostty-org/ghostty `5ebe501a`, oven-sh/bun `67d1f55f` plus tag `bun-v1.3.14`, mitchellh/libxev `451a2bc0`, zigtools/zls `37521c98`, vercel-labs/fx `1ed36ddd`, zempo `9b5e9a56`, and the Zig 0.17.1 tarball.
 
+## Blood rules
+
+The `blood` branch rewrites the Zig core in Blood under `blood/`. These rules come from Blood's own repository at tag `v0.0.26`: its docs, its agent skill, its standard library and its larger packages. They were read on 29 December 2026. An entry marked **probed** also ran on the pinned compiler on this branch. Explain any departure in the commit body.
+
+Citation keys, all under [`anomalyco/blood` at `v0.0.26`](https://github.com/anomalyco/blood/tree/v0.0.26):
+
+- **BA**: `AGENTS.md`. **ST**: `docs/style.md`. **INV**: `docs/invariants.md`. **TGT**: `docs/targets.md`.
+- **LANG / TRAP / ERR**: `skills/blood/references/language.md`, `traps.md` and `errors.md`.
+- **G:name**: `docs/guide/name.md`, which `blood guide name` prints.
+- **#N**: an issue in that repository.
+
+### Blood toolchain
+
+- **Pin 0.0.26.** `blood/workspace.blood` holds `toolchain: "0.0.26"`. Blood is a pre-alpha without backward compatibility before 1.0 (BA), so a bump is its own change. It runs `blood rewrite --to`, the oracle suites and the benchmarks.
+- **Install Clang 22 and `wasm-ld`.** Set `BLOOD_CC` and `BLOOD_WASM_LD`. Blood needs Clang 16 or later, and Zig 0.17.1 also uses LLVM 22, so both cores share one optimizer.
+- **Run `blood check` and `blood lint` from `blood/`.** `blood test` checks only reached code (LANG, Tests). Run it for the inner loop and `check` for the gate (BA, Workflow).
+- **Read signatures with `blood map --sig 'std.*word*'`.** Do not guess a `std` name. Run it in a small package, since it reads the whole workspace.
+- **Compare CPU baselines.** Blood defaults to `x86-64-v3` (G:perf) and Zig releases use the baseline CPU. Benchmarks build both for one CPU and name it.
+
+### Blood layout
+
+```text
+blood/workspace.blood   members and the compiler pin
+blood/js/               the engine: values, heap, compiler, dispatch, builtins (pure)
+blood/cell/             the run protocol and the cell on the engine (pure)
+blood/files/            the volume, blocks and overlay (pure)
+blood/sh/               the shell and its utilities (pure)
+blood/py/               the Python interpreter (pure)
+blood/runtime/          the Runtime: tools, sessions, stores, journal
+blood/capi/             the exports of include/zembed.h, the only package with `@export`
+blood/apps/             the programs: zembed-cell and the oracle tools
+```
+
+- **One package per layer.** A package root is flat, without `src/` (ST 2). `caps: []` on each pure package makes the compiler reject host access that `zig build tidy` rejects by text in Zig.
+- **Folder is the namespace.** A Zig module with its own API, such as `regexp.zig`, becomes `blood/js/regexp/` in `namespace js.regexp`. This is Blood's stated target layout (ST 2). Split a large module into files of one concept each inside that folder.
+- **Mirror the Zig file map.** Each Blood folder states the Zig file and revision it ports in a `//` comment above `namespace`. A reviewer must find the counterpart of each function by name.
+- **Tests live in `foo_tests.blood`** beside `foo.blood`. The oracle suites remain the integration tests, and Blood `test` blocks hold only models and differential properties.
+
+### Blood naming
+
+- **`UpperCamel` types and variants, `snake_case` functions and fields, `SCREAMING_SNAKE_CASE` constants** (ST 2). A Zig `camelCase` name keeps its words: `newError` becomes `new_error`.
+- **The path is the first word.** Write `regexp.compile`, never `regexp.regexp_compile` (ST 1).
+- **The verb predicts ownership.** `as_*` borrows, `to_*` copies, `into_*` consumes and `from_*` constructs (ST 4).
+- **Write `pub` or `priv` on every item.** Bare items parse as public today and turn private later (BA, ST 2).
+- **Fixed argument order.** Put a `mut` output last in `*_into` functions and first in `push_*` and `write_*` functions (ST 6).
+- **No `get_` prefix, no `_opt` suffix and no 2-letter file prefixes** (ST 4, ST 2).
+
+### Blood memory
+
+- **The heap is a `Vec<u8>` addressed by `u32` offsets.** Read and write fields through typed accessors over `std.bytes.load_*_le` and `store_*_le_slice`. The cell layout stays byte for byte the Zig layout, so images and snapshots cross between the cores.
+- **No `std.Unsafe` outside `capi` and `apps`.** Blood's repository allows none (BA, Zero `unsafe`). **Probed:** a property loop ran in 1.74 s on a bounds-checked `Vec<u8>` and in 1.96 to 2.11 s through `MutPtr`, 400 million steps on one orb.
+- **Pass state down as `mut vm: Vm`.** There are no mutable globals (G:ffi, Exports). A handle that lives between C calls is a `std.hot.try_box_new_shared` box behind an opaque `u64`.
+- **Copy scalars out before a mutation.** A live view blocks writes to its place (G:ownership, rule 4). Offsets are `Copy`, so read the offset, end the view, then write.
+- **Borrow first, move second, clone last** (G:ownership, Clone ladder). `v.get(i)`, `Map.get`, `Vec.slice` and `Vec.filter` clone. Use `v[i]`, `get_view`, range slices and `retain`.
+- **Take `[T]`, `[u8]` or `str` parameters**, not `Vec<T>` (ST 1).
+- **Reuse buffers with `clear()`** and reserve with `with_capacity`. Prove a hot path allocation-free with `@budget(max_heap_allocs: 0)` on a private test wrapper, since a budget stops inlining (G:perf).
+- **Annotate string slices** as `let tail: view str = s[a..b]`. Without the annotation Blood builds an owned `str` (TRAP).
+- **Guest text is bytes.** Keep JavaScript strings, file names and shell words as `[u8]`. A `str` slice traps on a split UTF-8 scalar (TRAP).
+
+### Blood types and arithmetic
+
+- **Refine with one-field structs.** `Value` is a `@repr(transparent)` struct over `u64`, so a number and a heap offset never mix.
+- **`+`, `-`, `*` and shifts trap in every build mode** (LANG, Numbers). This matches Zig ReleaseSafe. Port `+%` as `wrapping_add` or put `@overflow(wrap)` on a function whose every operation wraps.
+- **Port `@intCast` with its check.** `x.to_u32()` truncates without a trap (LANG, Numbers), while `@intCast` traps. Assert the range first, or keep `@truncate` semantics on purpose.
+- **Port `@intFromFloat` with its check too.** Blood saturates and turns NaN into 0 (LANG, Numbers).
+- **Write `@derive(Copy)` on enums and small structs**, up to 64 bytes (ST 1).
+- **Match closed enums without `_ =>`** (ST 1), so a new opcode or class fails to compile until each site handles it.
+- **Data goes in `const` arrays**, not `Vec` constants (ST 1).
+
+### Blood errors
+
+- **Declare `fails { Error }` with one enum per package** and variants that name the condition: `.NeedGc`, `.Throw` (ST 3). Zig error sets map to it one to one.
+- **`fails` for errors, `Option` for absence, `Result` only for stored outcomes** (ST 1).
+- **Never assert on bytes from outside the process.** An assert traps in every build. A C export returns 0 after a trap, and 0 is `ZEMBED_STATUS_OK`, so each export checks `blood_last_trap_code` (G:ffi).
+- **Name each error in a `catch`.** End with `_ => ?` to pass on the rest (LANG, Failures).
+
+### Known compiler bugs
+
+These bugs are open on 0.0.26, and most pass `blood check`. Write the safe form always. Remove an entry when its issue closes and the pin moves.
+
+| Issue | Never write | Write |
+| --- | --- | --- |
+| #917 | `f(v, g(mut v))` | bind `g(mut v)` to a `let` first |
+| #1215 | `x += f(mut x)` | bind the call first |
+| #3996, **probed** | `v[i] + f()?` | bind `v[i]` first, since a failure skips its bounds check |
+| #5452, **probed** (now a false refusal) | `r?` on a `Result` in `try` or in a function that returns `Result` | `match` on the `Result` |
+| #5652 | `?` in a closure with an inferred return type | a named function |
+| #8228 | a write through `let .Some(v) = x else` | assign the field on the owner |
+| #9078 | `fail` in a closure passed to an `@inline` function | return an `Option` |
+| #9382 | a function with a package function's name | a distinct name |
+| #9392 | mixed-width operands with the hinted `.to_u8()` | widen the narrow side |
+| #2119 | a loop body that ends in a value | end the body with a statement |
+| #1770 | `a <= 0.0 \|\| b <= 0.0` on guest numbers | two `if` statements, and canonical NaN |
+| #4424 | `(x << a) >> b` on `u16` in wasm | widen to `u32` first |
+| #717 | a local buffer whose address C keeps | `defer keep(v)` |
+| #5180 | an operator on a refined type with its own `Eq` | call the named function |
+
+- **Report a new miscompile with a minimal case.** Add it to this table with its workaround in the same commit. Blood asks for an issue before a workaround (BA, Ledgers).
+
+### Blood performance
+
+- **Profile first.** Use `blood profile ENTRY --lines`, then `--prove` for the bounds checks left (G:perf).
+- **Dispatch with `while true { match op { .. } }`.** Tail calls have no constant-stack guarantee (TRAP).
+- **Split a hot path from its slow path.** Mark the small one `@inline` and the other `@cold`. Never put both on one function (G:perf).
+- **Take one local view of the bytecode.** Repeated `s.byte(i)` on an owned `str` checks where the text lives each time (G:perf).
+- **Write SIMD with `std.simd` and a scalar tail** (G:perf). Put the three-line `Kernel`, `Reference` and `Test` comment above a tuned kernel (ST 1).
+- **Compare release builds on one machine, in alternating runs.** Zig ReleaseSafe is the rival, since both keep their checks.
+
+### Blood targets
+
+- **`--emit staticlib` covers Linux and arm64 Apple only** (TGT). #354 tracks Windows and Intel Macs, and #4565 tracks wasm.
+- **Archive the final link for the rest.** `blood/tools/link/` stands in for the linker of `--emit cdylib` and writes the objects to an archive. **Probed:** it produced archives for `windows-x64`, `windows-arm64`, `macos-x64` and `wasm32`, and a C program linked the wasm one and ran in Node. No Windows or Mac host has run one yet. Off a Mac, `macos-x64` needs `ZEMBED_ARCHIVE`, since Blood then calls `codesign`.
+- **Set `--rt-prefix zembed`.** Two Blood static libraries in one program otherwise share symbols (G:ffi).
+- **Call `__wasm_call_ctors()` once** before any other export of a wasm module (G:ffi).
+
+### Blood verification
+
+- **Model a protocol with `pkg/verify`.** `verify.spec<M, S, A>(model).explore` walks each state, and only `.Proved` counts. `.Bounded` and `.Sampled` are not proofs (`pkg/verify/README.md`).
+- **Drive the shipped `step`, not a copy.** `conform` replays each edge of the model on the real code, as `tests/labs` does for Zig.
+- **Plant each bug.** `verify.breaks(..).assert_caught()` requires the law to fail on each recorded mutation.
+- **Match the TLA+ state count.** A model that finds another count than TLC differs from the spec.
+- **`requires` and `ensures` are runtime checks** (LANG, Types). They also feed the bounds prover. They do not replace the Lean proofs.
+- **Compare two implementations with `verify.compare`.** It shrinks a difference to a small input.
+
+### The Zig oracle
+
+- **The Zig core stays unchanged on this branch.** A difference is a bug in the port until ECMA-262, a recorded reply or a pinned upstream shows that Zig is wrong. Then fix both.
+- **Every existing suite runs against both cores.** Never weaken a test, a limit, a budget or a benchmark to make the Blood core pass.
+- **Compare more than output.** Compare the outcome, the error text, the fuel spent, the heap top and the snapshot bytes. Fuel and offsets show a wrong port before its output does.
+- **Port whole functions in order.** Keep the allocation order and the points that spend fuel, since both reach snapshots.
+- **Land slices.** Each commit passes `blood check` and the oracle cases it claims, and names what still runs on Zig.
+
 ## Host APIs
 
 - **One release.** Release publishes all three SDKs from the commits since the last tag, on each push to `main` that passes Verify and on dispatch (see [CI](#ci)). Write imperative subjects for the generated release notes. Mark a breaking change with `!` before the colon, as in `feat(cell)!: remove an option`. This bumps the minor version and resets the patch. Other releases bump the patch. Only the tag carries the version commit.

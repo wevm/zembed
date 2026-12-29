@@ -1,0 +1,5 @@
+/// The Blood port of the Zig core under `src/`. AGENTS.md, Blood rules, holds the conventions.
+Workspace {
+    members: []
+    toolchain: "0.0.26"
+}

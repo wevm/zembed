@@ -1,0 +1,6 @@
+#!/bin/sh
+# Stands in for BLOOD_WASM_LD, as `clang` beside it does for BLOOD_CC.
+case " $* " in
+  *" --version "*) exec "${ZEMBED_WASM_LD:-/usr/lib/llvm-22/bin/wasm-ld}" "$@" ;;
+esac
+exec "$(dirname "$0")/archive" "$@"

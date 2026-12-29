@@ -1,0 +1,7 @@
+#!/bin/sh
+# Stands in for BLOOD_CC. Compiles as Clang does and archives the final link of `--emit cdylib`,
+# since `--emit staticlib` refuses Windows and Intel Mac targets on 0.0.26.
+case " $* " in
+  *" -c "* | *" -v "* | *" --version "* | *" --print-targets "*) exec "${ZEMBED_CLANG:-clang-22}" "$@" ;;
+esac
+exec "$(dirname "$0")/archive" "$@"
