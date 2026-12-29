@@ -1,0 +1,185 @@
+// The bytes Intl's modules read and write: fields of a list, ASCII letters, code points, and a
+// writer with a fixed room, as the fixed `std.Io.Writer` of src/intl at 6818f0cd.
+namespace intl
+
+/// Why an operation stopped. A `Range` or `Type` refusal has its message in `intl.spec.Ctx`.
+@derive(Copy, Eq, Show)
+pub enum Error {
+    /// A RangeError for the caller.
+    Range
+    /// A TypeError for the caller.
+    Type
+    /// The reply does not fit its room.
+    NoSpace
+    /// A writer's room is spent.
+    Full
+    /// A language tag is not well-formed.
+    Malformed
+    /// A language tag has more parts than a parsed tag holds.
+    TooLong
+}
+
+/// Text that grows to at most `room` bytes. A write past it keeps what fits and fails.
+pub struct Writer { bytes: Vec<u8> = [], room: u64 }
+
+pub fn Writer.new(room: u64) -> Writer { Writer { room } }
+
+pub fn Writer.text(w: Writer) -> [u8] { w.bytes }
+
+pub fn Writer.put(mut w: Writer, s: [u8]) fails { Error } {
+    let left = w.room - w.bytes.len()
+    if s.len() > left {
+        w.bytes.push_bytes(s[..left])
+        fail .Full
+    }
+    w.bytes.push_bytes(s)
+}
+
+pub fn Writer.byte(mut w: Writer, b: u8) fails { Error } {
+    if w.bytes.len() == w.room { fail .Full }
+    w.bytes.push(b)
+}
+
+/// Writes `v` in decimal.
+pub fn Writer.int(mut w: Writer, v: i64) fails { Error } {
+    if v < 0 { w.byte('-')? }
+    w.digits(v.unsigned_abs(), 1)?
+}
+
+/// Writes `v` in decimal with at least `width` digits.
+pub fn Writer.digits(mut w: Writer, v: u64, width: u64) fails { Error } {
+    let buf: [u8; 20] = [48; 20]
+    let at: u64 = 20
+    let rest = v
+    while rest > 0 {
+        at -= 1
+        buf[at] = (rest % 10).to_u8() + '0'
+        rest = rest / 10
+    }
+    assert width >= 1 && width <= 20
+    if 20 - at < width { at = 20 - width }
+    w.put(buf[at..20])?
+}
+
+/// Where the field of `text` that starts at `at` ends: at the next `sep`, or at the end.
+pub fn end_of(text: [u8], at: u64, sep: u8) -> u64 { std.bytes.find_byte(text, at, text.len(), sep) }
+
+/// Walks the fields of a text between separators. An empty text has one empty field.
+@derive(Copy)
+pub struct Fields { at: u64 = 0 }
+
+pub fn Fields.next(mut f: Fields, text: [u8], sep: u8) -> Option<[u8]> {
+    if f.at > text.len() { return .None }
+    let from = f.at
+    let to = end_of(text, from, sep)
+    f.at = to + 1
+    .Some(text[from..to])
+}
+
+/// Where `needle` first is in `text`.
+pub fn find(text: [u8], needle: [u8]) -> Option<u64> {
+    if needle.len() > text.len() { return .None }
+    let at = std.bytes.find(text, 0, text.len(), needle)
+    if at + needle.len() <= text.len() && at < text.len() { .Some(at) } else { .None }
+}
+
+pub fn holds(text: [u8], needle: [u8]) -> bool { find(text, needle) is .Some(_) }
+
+pub fn one_of(x: [u8], list: [[u8]]) -> bool {
+    for item in list { if x.eq(item) { return true } }
+    false
+}
+
+@inline
+pub fn is_upper(b: u8) -> bool { b >= 'A' && b <= 'Z' }
+@inline
+pub fn is_lower(b: u8) -> bool { b >= 'a' && b <= 'z' }
+@inline
+pub fn is_alpha(b: u8) -> bool { is_upper(b) || is_lower(b) }
+@inline
+pub fn is_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+@inline
+pub fn is_alnum(b: u8) -> bool { is_alpha(b) || is_digit(b) }
+@inline
+pub fn lower(b: u8) -> u8 { if is_upper(b) { b + 32 } else { b } }
+@inline
+pub fn upper(b: u8) -> u8 { if is_lower(b) { b - 32 } else { b } }
+
+pub fn all_alpha(s: [u8]) -> bool {
+    for b in s { if !is_alpha(b) { return false } }
+    true
+}
+
+pub fn all_alnum(s: [u8]) -> bool {
+    for b in s { if !is_alnum(b) { return false } }
+    true
+}
+
+pub fn all_digit(s: [u8]) -> bool {
+    for b in s { if !is_digit(b) { return false } }
+    true
+}
+
+pub fn to_lower(s: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity<u8>(s.len())
+    for b in s { out.push(lower(b)) }
+    out
+}
+
+/// Whether two texts are equal without regard to ASCII case.
+pub fn eq_fold(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if lower(a[i]) != lower(b[i]) { return false } }
+    true
+}
+
+/// The decimal number `s` writes, with an optional sign.
+pub fn parse_int(s: [u8]) -> Option<i64> {
+    let signed = !s.is_empty() && (s[0] == '-' || s[0] == '+')
+    let digits = if signed { s[1..] } else { s }
+    if digits.is_empty() || digits.len() > 18 || !all_digit(digits) { return .None }
+    let v: i64 = 0
+    for b in digits { v = v * 10 + (b - '0').to_i64() }
+    .Some(if signed && s[0] == '-' { -v } else { v })
+}
+
+/// The double `s` writes, NaN for a text that writes none. Zig also skips underscores between
+/// digits, which the surface never writes.
+pub fn parse_float(s: [u8]) -> f64 {
+    match try std.num.parse_f64_bytes(s) {
+        .Ok(v) => v,
+        .Err(_) => std.f64.NAN,
+    }
+}
+
+/// A code point and the bytes it takes.
+@derive(Copy, Eq, Show)
+pub struct Scalar { cp: u32, len: u64 }
+
+/// The code point of the UTF-8 sequence at `at`, or none for an invalid or cut one.
+pub fn scalar_at(s: [u8], at: u64) -> Option<Scalar> {
+    if at >= s.len() { return .None }
+    let b = s[at].to_u32()
+    if b < 0x80 { return .Some(Scalar { cp: b, len: 1 }) }
+    let len: u64 = if b >= 0xC0 && b < 0xE0 { 2 } else if b >= 0xE0 && b < 0xF0 { 3 } else if b >= 0xF0 && b < 0xF8 { 4 } else { return .None }
+    if at + len > s.len() { return .None }
+    let cp = b & (0x7Fu32 >> len.to_u32())
+    for k in 1..len {
+        let c = s[at + k].to_u32()
+        if c & 0xC0 != 0x80 { return .None }
+        cp = (cp << 6) | (c & 0x3F)
+    }
+    let least: u32 = if len == 2 { 0x80 } else if len == 3 { 0x800 } else { 0x1_0000 }
+    if cp < least || cp > 0x10_FFFF || (cp >= 0xD800 && cp < 0xE000) { return .None }
+    .Some(Scalar { cp, len })
+}
+
+/// The code point that ends at `end`, or none when an invalid sequence ends there.
+pub fn scalar_before(s: [u8], end: u64) -> Option<Scalar> {
+    assert end > 0
+    let from = end - 1
+    while from > 0 && s[from] & 0xC0 == 0x80 { from -= 1 }
+    let .Some(c) = scalar_at(s, from) else { return .None }
+    if from + c.len != end { return .None }
+    .Some(c)
+}

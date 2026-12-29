@@ -1,0 +1,8 @@
+/// Intl's resolution and formatting over the locale files its caller supplies. Pure: it reads no
+/// clock, opens no file and links no locale data.
+Package {
+    name: "intl"
+    caps: []
+    test_caps: [.Fs]
+    test_deps: [Dep { name: "verify", source: .Blood }]
+}

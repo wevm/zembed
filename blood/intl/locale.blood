@@ -1,0 +1,690 @@
+// Ports src/intl/locale.zig at 6818f0cd: language tags, their canonicalization (ECMA-402 6.2,
+// UTS #35 annex C) and likely subtags, as Node does them over ICU 78 and CLDR 48. The tables come
+// from Node through `src/intl/gen/locales.mjs`.
+//
+// Canonicalization follows V8: the tag must start with a well-formed unicode_language_id, then
+// the whole tag must parse. Aliases replace subtags, and variants, extensions and keywords sort.
+namespace intl.locale
+
+/// Table ids in `locale.zint`, in the order `locales.mjs` writes them.
+pub const LIKELY: u32 = 0
+const MIN_KEEP: u32 = 1
+const LANG_ALIAS: u32 = 2
+const REGION_ALIAS: u32 = 3
+const SCRIPT_ALIAS: u32 = 4
+const VARIANT_ALIAS: u32 = 5
+const EXT_ALIAS: u32 = 6
+pub const REGION_HC: u32 = 7
+pub const REGION_CA: u32 = 8
+pub const REGION_WK: u32 = 9
+pub const REGION_TZ: u32 = 10
+pub const LOCALE_HC: u32 = 11
+pub const LOCALE_CA: u32 = 12
+pub const LOCALE_WK: u32 = 13
+pub const LOCALE_NU: u32 = 14
+pub const LOCALE_CO: u32 = 15
+pub const RTL_SCRIPTS: u32 = 16
+pub const PLURALS: u32 = 17
+pub const PLURAL_RANGES: u32 = 18
+
+/// The text of table `id`: "key value" lines sorted by key, or "" when the file lacks it.
+pub fn table_text(d: intl.data.Source, id: u32) -> [u8] {
+    let .Some(f) = intl.data.open(d.locale_tables, intl.data.LOCALE_TABLES) else { return "" }
+    let .Some(t) = f.table(id) else { return "" }
+    t.text(0, 0)
+}
+
+/// The value of `key` in table `id`. The compiler ties the result to `key` too, so a caller that
+/// returns the value of a key it built takes `find` over `table_text`.
+pub fn lookup(d: intl.data.Source, id: u32, key: [u8]) -> Option<[u8]> {
+    let text = table_text(d, id)
+    let hit = find(text, key)
+    if hit.found { .Some(hit.of(text)) } else { .None }
+}
+
+/// The span of a value in a table's text.
+@derive(Copy)
+pub struct Hit { found: bool, from: u64, to: u64 }
+
+pub fn Hit.of(h: Hit, text: [u8]) -> [u8] { text[h.from..h.to] }
+
+/// Where the value of `key` is in sorted "key value" lines, by binary search over the lines in
+/// place.
+pub fn find(text: [u8], key: [u8]) -> Hit {
+    let lo: u64 = 0
+    let hi = text.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        while mid > lo && text[mid - 1] != '\n' { mid -= 1 }
+        let end = intl.end_of(text, mid, '\n')
+        let space = std.bytes.find_byte(text, mid, end, ' ')
+        match std.bytes.cmp(text[mid..space], key) {
+            .Equal => { return Hit { found: true, from: std.num.min(space + 1, end), to: end } },
+            .Less => { lo = end + 1 },
+            .Greater => { hi = mid },
+        }
+    }
+    Hit { found: false, from: 0, to: 0 }
+}
+
+/// Whether any key of table `id` starts with `prefix`.
+fn has_prefix(d: intl.data.Source, id: u32, prefix: [u8]) -> bool {
+    let text = table_text(d, id)
+    if text.starts_with(prefix) { return true }
+    let line = intl.end_of(text, 0, '\n') + 1
+    while line < text.len() {
+        if text[line..].starts_with(prefix) { return true }
+        line = intl.end_of(text, line, '\n') + 1
+    }
+    false
+}
+
+pub fn is_language(s: [u8]) -> bool {
+    intl.all_alpha(s) && (s.len() == 2 || s.len() == 3 || (s.len() >= 5 && s.len() <= 8))
+}
+
+pub fn is_script(s: [u8]) -> bool { s.len() == 4 && intl.all_alpha(s) }
+
+pub fn is_region(s: [u8]) -> bool {
+    (s.len() == 2 && intl.all_alpha(s)) || (s.len() == 3 && intl.all_digit(s))
+}
+
+pub fn is_variant(s: [u8]) -> bool {
+    if !intl.all_alnum(s) { return false }
+    (s.len() >= 5 && s.len() <= 8) || (s.len() == 4 && intl.is_digit(s[0]))
+}
+
+/// The value of a u extension type option (one or more 3-8 alphanumerics).
+pub fn is_type(s: [u8]) -> bool {
+    let it = intl.Fields {}
+    while it.next(s, '-') is .Some(p) { if !is_value(p) { return false } }
+    true
+}
+
+/// A subtag of a keyword's value: 3 to 8 alphanumerics.
+fn is_value(s: [u8]) -> bool { s.len() >= 3 && s.len() <= 8 && intl.all_alnum(s) }
+
+fn is_singleton(s: [u8]) -> bool { s.len() == 1 && intl.is_alnum(s[0]) }
+
+/// V8's JSLocale::StartsWithUnicodeLanguageId.
+fn starts_with_language_id(tag: [u8]) -> bool {
+    if tag.is_empty() { return false }
+    let body = if tag[tag.len() - 1] == '-' { tag[..tag.len() - 1] } else { tag }
+    let it = intl.Fields {}
+    if !is_language(it.next(body, '-') ?? body) { return false }
+    let .Some(next) = it.next(body, '-') else { return true }
+    if is_singleton(next) { return true }
+    if is_script(next) {
+        let .Some(after) = it.next(body, '-') else { return true }
+        next = after
+    }
+    if is_region(next) {
+        let .Some(after) = it.next(body, '-') else { return true }
+        next = after
+    }
+    for _ in 0..4096 {
+        if is_singleton(next) { return true }
+        if !is_variant(next) { return false }
+        let .Some(after) = it.next(body, '-') else { return true }
+        next = after
+    }
+    false
+}
+
+/// A span of `Tag.pool`.
+@derive(Copy)
+pub struct Span { off: u64 = 0, len: u64 = 0 }
+
+@derive(Copy)
+pub struct Kv { k: Span, v: Span }
+
+@derive(Copy)
+pub struct Ext { c: u8, v: Span }
+
+const MAX_LIST: u64 = 24
+const POOL: u64 = 1536
+const MAX_SUBTAGS: u64 = 512
+
+@derive(Copy, Eq)
+pub enum Case { Keep, Lower, Upper, Title }
+
+/// A parsed tag. Subtags live in `pool`, and replacing one appends its new text.
+pub struct Tag {
+    pool: Vec<u8> = []
+    lang: Span = Span {}
+    script: Span = Span {}
+    territory: Span = Span {}
+    variants: Vec<Span> = []
+    attrs: Vec<Span> = []
+    keys: Vec<Kv> = []
+    has_u: bool = false
+    tlang: Span = Span {}
+    tfields: Vec<Kv> = []
+    has_t: bool = false
+    other: Vec<Ext> = []
+    private: Span = Span {}
+}
+
+pub fn Tag.str(t: Tag, r: Span) -> [u8] { t.pool[r.off..r.off + r.len] }
+
+/// Appends `s` to the pool with its letters in case `case`.
+pub fn Tag.add(mut t: Tag, s: [u8], case: Case) -> Span fails { intl.Error } {
+    let off = t.pool.len()
+    if s.len() > POOL - off { fail .TooLong }
+    for i in 0..s.len() {
+        let c = s[i]
+        t.pool.push(match case {
+            .Keep => c,
+            .Lower => intl.lower(c),
+            .Upper => intl.upper(c),
+            .Title => if i == 0 { intl.upper(c) } else { intl.lower(c) },
+        })
+    }
+    Span { off, len: s.len() }
+}
+
+/// The value of keyword `k` of the u extension.
+pub fn Tag.key(t: Tag, k: [u8]) -> Option<[u8]> {
+    for kv in t.keys { if t.str(kv.k).eq(k) { return .Some(t.str(kv.v)) } }
+    .None
+}
+
+/// Sets keyword `k` of the u extension, keeping the keywords sorted.
+pub fn Tag.set_key(mut t: Tag, k: [u8], v: [u8]) fails { intl.Error } {
+    t.has_u = true
+    let value = t.add(v, .Keep)?
+    for i in 0..t.keys.len() {
+        if t.str(t.keys[i].k).eq(k) {
+            t.keys[i].v = value
+            return
+        }
+    }
+    if t.keys.len() == MAX_LIST { fail .TooLong }
+    let name = t.add(k, .Keep)?
+    t.keys.push(Kv { k: name, v: value })
+    t.keys = sorted_pairs(t, t.keys)
+}
+
+/// The language, script, region and variants.
+pub fn Tag.write_base(t: Tag, mut w: intl.Writer) fails { intl.Error } {
+    w.put(t.str(t.lang))?
+    if t.script.len > 0 { t.write_subtag(t.script, mut w)? }
+    if t.territory.len > 0 { t.write_subtag(t.territory, mut w)? }
+    for v in t.variants { t.write_subtag(v, mut w)? }
+}
+
+fn Tag.write_subtag(t: Tag, r: Span, mut w: intl.Writer) fails { intl.Error } {
+    w.byte('-')?
+    w.put(t.str(r))?
+}
+
+/// The tag in canonical order: base name, extensions by singleton, private use last.
+pub fn Tag.write(t: Tag, mut w: intl.Writer) fails { intl.Error } {
+    t.write_base(mut w)?
+    let c: u8 = '0'
+    while c <= 'z' {
+        if c == 't' && t.has_t && (t.tlang.len > 0 || !t.tfields.is_empty()) {
+            w.put("-t")?
+            if t.tlang.len > 0 { t.write_subtag(t.tlang, mut w)? }
+            for kv in t.tfields {
+                t.write_subtag(kv.k, mut w)?
+                t.write_subtag(kv.v, mut w)?
+            }
+        } else if c == 'u' && t.has_u && (!t.attrs.is_empty() || !t.keys.is_empty()) {
+            w.put("-u")?
+            for a in t.attrs { t.write_subtag(a, mut w)? }
+            for kv in t.keys {
+                t.write_subtag(kv.k, mut w)?
+                if kv.v.len > 0 { t.write_subtag(kv.v, mut w)? }
+            }
+        }
+        for e in t.other {
+            if e.c == c {
+                w.byte('-')?
+                w.byte(c)?
+                t.write_subtag(e.v, mut w)?
+            }
+        }
+        c += 1
+    }
+    if t.private.len > 0 {
+        w.put("-x")?
+        t.write_subtag(t.private, mut w)?
+    }
+}
+
+/// `list` sorted by its text, keeping the order of equal ones.
+fn sorted_spans(t: Tag, list: Vec<Span>) -> Vec<Span> {
+    let out = list.clone()
+    for i in 1..std.num.max(out.len(), 1) {
+        let j = i
+        while j > 0 && std.bytes.cmp(t.str(out[j]), t.str(out[j - 1])) == .Less {
+            out.swap(j, j - 1)
+            j -= 1
+        }
+    }
+    out
+}
+
+fn sorted_pairs(t: Tag, list: Vec<Kv>) -> Vec<Kv> {
+    let out = list.clone()
+    for i in 1..std.num.max(out.len(), 1) {
+        let j = i
+        while j > 0 && std.bytes.cmp(t.str(out[j].k), t.str(out[j - 1].k)) == .Less {
+            out.swap(j, j - 1)
+            j -= 1
+        }
+    }
+    out
+}
+
+/// Parses a lowercased unicode_locale_id into the empty tag `t`, or fails when it is not
+/// well-formed.
+pub fn parse(mut t: Tag, s: [u8]) fails { intl.Error } {
+    let sub: Vec<[u8]> = []
+    let it = intl.Fields {}
+    while it.next(s, '-') is .Some(p) {
+        if sub.len() == MAX_SUBTAGS { fail .TooLong }
+        sub.push(p)
+    }
+    let n = sub.len()
+    if !is_language(sub[0]) { fail .Malformed }
+    t.lang = t.add(sub[0], .Lower)?
+    let i: u64 = 1
+    if i < n && is_script(sub[i]) {
+        t.script = t.add(sub[i], .Title)?
+        i += 1
+    }
+    if i < n && is_region(sub[i]) {
+        t.territory = t.add(sub[i], .Upper)?
+        i += 1
+    }
+    while i < n && is_variant(sub[i]) {
+        if t.has_variant(sub[i]) { fail .Malformed }
+        if t.variants.len() == MAX_LIST { fail .TooLong }
+        let v = t.add(sub[i], .Lower)?
+        t.variants.push(v)
+        i += 1
+    }
+    let seen: [bool; 128] = [false; 128]
+    while i < n {
+        if !is_singleton(sub[i]) { fail .Malformed }
+        let c = sub[i][0]
+        if seen[c.to_u64()] { fail .Malformed }
+        seen[c.to_u64()] = true
+        i = parse_extension(mut t, sub, i + 1, c)?
+    }
+}
+
+fn Tag.has_variant(t: Tag, v: [u8]) -> bool {
+    for x in t.variants { if intl.eq_fold(t.str(x), v) { return true } }
+    false
+}
+
+/// Appends subtags to the pool, joined by hyphens.
+fn Tag.join(mut t: Tag, parts: [[u8]]) -> Span fails { intl.Error } {
+    let off = t.pool.len()
+    for k in 0..parts.len() {
+        if k > 0 { let _ = t.add("-", .Keep)? }
+        let _ = t.add(parts[k], .Lower)?
+    }
+    Span { off, len: t.pool.len() - off }
+}
+
+/// Where the run of keyword value subtags from `from` ends.
+fn values_end(sub: [[u8]], from: u64) -> u64 {
+    let i = from
+    while i < sub.len() && is_value(sub[i]) { i += 1 }
+    i
+}
+
+fn parse_extension(mut t: Tag, sub: [[u8]], from: u64, c: u8) -> u64 fails { intl.Error } {
+    let i = from
+    if c == 't' { return parse_t(mut t, sub, from)? }
+    if c == 'u' {
+        t.has_u = true
+        while i < sub.len() && is_value(sub[i]) {
+            let dup = false
+            for a in t.attrs { dup = dup || t.str(a).eq(sub[i]) }
+            if !dup {
+                if t.attrs.len() == MAX_LIST { fail .TooLong }
+                let a = t.add(sub[i], .Lower)?
+                t.attrs.push(a)
+            }
+            i += 1
+        }
+        while i < sub.len() && sub[i].len() == 2 && intl.is_alnum(sub[i][0]) && intl.is_alpha(sub[i][1]) {
+            let k = sub[i]
+            let start = i + 1
+            i = values_end(sub, start)
+            if t.key(k) is .Some(_) { continue }
+            if t.keys.len() == MAX_LIST { fail .TooLong }
+            let name = t.add(k, .Lower)?
+            let v = t.join(sub[start..i])?
+            t.keys.push(Kv { k: name, v })
+        }
+        if i == from { fail .Malformed }
+        return i
+    }
+    let least: u64 = if c == 'x' { 1 } else { 2 }
+    while i < sub.len() && sub[i].len() >= least && sub[i].len() <= 8 && intl.all_alnum(sub[i]) { i += 1 }
+    if i == from { fail .Malformed }
+    if c == 'x' {
+        if i != sub.len() { fail .Malformed }
+        t.private = t.join(sub[from..i])?
+        return i
+    }
+    if t.other.len() == MAX_LIST { fail .TooLong }
+    let v = t.join(sub[from..i])?
+    t.other.push(Ext { c, v })
+    i
+}
+
+fn parse_t(mut t: Tag, sub: [[u8]], from: u64) -> u64 fails { intl.Error } {
+    let i = from
+    t.has_t = true
+    // The t extension's tlang: a unicode_language_id without extensions.
+    if i < sub.len() && is_language(sub[i]) {
+        i += 1
+        if i < sub.len() && is_script(sub[i]) { i += 1 }
+        if i < sub.len() && is_region(sub[i]) { i += 1 }
+        let start = i
+        while i < sub.len() && is_variant(sub[i]) {
+            // A tlang repeats no variant (UTS #35, Test262 reject-duplicate-variants-in-tlang).
+            for v in sub[start..i] { if v.eq(sub[i]) { fail .Malformed } }
+            i += 1
+        }
+        t.tlang = t.join(sub[from..i])?
+    }
+    while i < sub.len() && sub[i].len() == 2 && intl.is_alpha(sub[i][0]) && intl.is_digit(sub[i][1]) {
+        let k = sub[i]
+        let start = i + 1
+        i = values_end(sub, start)
+        if start == i { fail .Malformed }
+        let dup = false
+        for kv in t.tfields { dup = dup || t.str(kv.k).eq(k) }
+        if dup { continue }
+        if t.tfields.len() == MAX_LIST { fail .TooLong }
+        let name = t.add(k, .Lower)?
+        let v = t.join(sub[start..i])?
+        t.tfields.push(Kv { k: name, v })
+    }
+    if i == from { fail .Malformed }
+    i
+}
+
+/// Replaces the language, and the region when the rule matched it, by an alias replacement,
+/// filling the fields the tag lacks (UTS #35 annex C).
+fn apply_lang(mut t: Tag, repl: [u8], matched_region: bool) fails { intl.Error } {
+    let it = intl.Fields {}
+    t.lang = t.add(it.next(repl, '-') ?? repl, .Lower)?
+    if matched_region { t.territory = Span {} }
+    let next = it.next(repl, '-') ?? ""
+    if is_script(next) {
+        if t.script.len == 0 { t.script = t.add(next, .Title)? }
+        next = it.next(repl, '-') ?? ""
+    }
+    if is_region(next) {
+        if t.territory.len == 0 { t.territory = t.add(next, .Upper)? }
+        next = it.next(repl, '-') ?? ""
+    }
+    while !next.is_empty() {
+        if !t.has_variant(next) {
+            if t.variants.len() == MAX_LIST { fail .TooLong }
+            let v = t.add(next, .Lower)?
+            t.variants.push(v)
+        }
+        next = it.next(repl, '-') ?? ""
+    }
+}
+
+/// `apply_lang` for a rule that may leave the language as it was, which und stands for.
+fn apply_rule(mut t: Tag, repl: [u8]) fails { intl.Error } {
+    let lang = t.lang
+    apply_lang(mut t, repl, false)?
+    if t.str(t.lang).eq("und") { t.lang = lang }
+}
+
+fn remove_variant(mut t: Tag, i: u64) {
+    let n = t.variants.len()
+    assert i < n
+    t.variants.copy_within(i, i + 1, n - i - 1)
+    t.variants.truncate(n - 1)
+}
+
+/// A key built from parts joined by hyphens.
+fn key_of(parts: [[u8]]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for k in 0..parts.len() {
+        if k > 0 { out.push('-') }
+        out.push_bytes(parts[k])
+    }
+    out
+}
+
+/// `key_of` in lowercase, as the alias tables hold their keys.
+fn alias_key(parts: [[u8]]) -> Vec<u8> { intl.to_lower(key_of(parts)) }
+
+/// The language alias rule of the variants together: lang-v1-v2 or und-v1-v2.
+fn variants_rule(d: intl.data.Source, mut t: Tag) -> bool fails { intl.Error } {
+    if t.variants.len() <= 1 { return false }
+    let joined: Vec<u8> = []
+    for v in sorted_spans(t, t.variants) {
+        if !joined.is_empty() { joined.push('-') }
+        joined.push_bytes(t.str(v))
+    }
+    let own = lookup(d, LANG_ALIAS, alias_key([t.str(t.lang), joined]))
+    let hit = if own is .Some(_) { own } else { lookup(d, LANG_ALIAS, alias_key(["und", joined])) }
+    let .Some(r) = hit else { return false }
+    t.variants.clear()
+    apply_rule(mut t, r)?
+    true
+}
+
+fn language_rules(d: intl.data.Source, mut t: Tag) -> bool fails { intl.Error } {
+    for i in 0..t.variants.len() {
+        let v = t.str(t.variants[i]).to_vec()
+        let own = lookup(d, LANG_ALIAS, alias_key([t.str(t.lang), v]))
+        let hit = if own is .Some(_) { own } else { lookup(d, LANG_ALIAS, alias_key(["und", v])) }
+        if hit is .Some(r) {
+            remove_variant(mut t, i)
+            apply_rule(mut t, r)?
+            return true
+        }
+    }
+    if t.territory.len > 0 {
+        if lookup(d, LANG_ALIAS, alias_key([t.str(t.lang), t.str(t.territory)])) is .Some(r) {
+            apply_lang(mut t, r, true)?
+            return true
+        }
+    }
+    let .Some(r) = lookup(d, LANG_ALIAS, t.str(t.lang).to_vec()) else { return false }
+    apply_lang(mut t, r, false)?
+    true
+}
+
+fn region_rule(d: intl.data.Source, mut t: Tag) -> bool fails { intl.Error } {
+    let .Some(r) = lookup(d, REGION_ALIAS, t.str(t.territory).to_vec()) else { return false }
+    let it = intl.Fields {}
+    let pick = it.next(r, ' ') ?? r
+    if pick.len() < r.len() {
+        let probe = Tag {}
+        probe.lang = probe.add(t.str(t.lang), .Keep)?
+        if t.script.len > 0 { probe.script = probe.add(t.str(t.script), .Keep)? }
+        maximize(d, mut probe)?
+        while it.next(r, ' ') is .Some(o) { if o.eq(probe.str(probe.territory)) { pick = o } }
+    }
+    t.territory = t.add(pick, .Keep)?
+    true
+}
+
+fn canonical_language_id(d: intl.data.Source, mut t: Tag) fails { intl.Error } {
+    for _ in 0..8 {
+        if variants_rule(d, mut t)? { continue }
+        let changed = language_rules(d, mut t)?
+        if t.script.len > 0 {
+            if lookup(d, SCRIPT_ALIAS, t.str(t.script).to_vec()) is .Some(r) {
+                t.script = t.add(r, .Keep)?
+                changed = true
+            }
+        }
+        if t.territory.len > 0 {
+            let moved = region_rule(d, mut t)?
+            changed = changed || moved
+        }
+        for i in 0..t.variants.len() {
+            if lookup(d, VARIANT_ALIAS, t.str(t.variants[i]).to_vec()) is .Some(r) {
+                let v = t.add(r, .Keep)?
+                t.variants[i] = v
+                changed = true
+            }
+        }
+        if !changed { break }
+    }
+    t.variants = sorted_spans(t, t.variants)
+    let i: u64 = 1
+    while i < t.variants.len() {
+        let same = t.str(t.variants[i]).eq(t.str(t.variants[i - 1]))
+        if same { remove_variant(mut t, i) } else { i += 1 }
+    }
+}
+
+/// The canonical type of keyword `k` in extension `ext`.
+fn ext_type(d: intl.data.Source, mut t: Tag, ext: [u8], k: Span, v: Span) -> Span fails { intl.Error } {
+    if v.len > 496 { return v }
+    let ty = intl.to_lower(t.str(v))
+    if lookup(d, EXT_ALIAS, alias_key([ext, t.str(k), ty])) is .Some(r) {
+        return if r.eq("-") { Span {} } else { t.add(r, .Keep)? }
+    }
+    if ty.view_of().eq("true") && ext.eq("u") { Span {} } else { v }
+}
+
+fn canonical_tag(d: intl.data.Source, mut t: Tag) fails { intl.Error } {
+    canonical_language_id(d, mut t)?
+    // ICU turns the variant posix into the keyword va-posix.
+    for i in 0..t.variants.len() {
+        if t.str(t.variants[i]).eq("posix") {
+            remove_variant(mut t, i)
+            if t.key("va") is .None { t.set_key("va", "posix")? }
+            break
+        }
+    }
+    t.attrs = sorted_spans(t, t.attrs)
+    for i in 0..t.keys.len() {
+        let kv = t.keys[i]
+        let v = ext_type(d, mut t, "u", kv.k, kv.v)?
+        t.keys[i].v = v
+    }
+    t.keys = sorted_pairs(t, t.keys)
+    if t.tlang.len > 0 {
+        let inner = Tag {}
+        if (try parse(mut inner, t.str(t.tlang))) is .Ok(_) {
+            canonical_language_id(d, mut inner)?
+            let w = intl.Writer.new(256)
+            if (try inner.write_base(mut w)) is .Err(_) { fail .TooLong }
+            t.tlang = t.add(w.text(), .Lower)?
+        }
+    }
+    for i in 0..t.tfields.len() {
+        let kv = t.tfields[i]
+        let v = ext_type(d, mut t, "t", kv.k, kv.v)?
+        t.tfields[i].v = v
+    }
+    t.tfields = sorted_pairs(t, t.tfields)
+}
+
+/// CanonicalizeUnicodeLocaleId as V8 does it, or none for a tag it refuses.
+pub fn canonicalize(d: intl.data.Source, tag: [u8]) -> Option<Tag> {
+    if !starts_with_language_id(tag) || tag.len() > 1024 { return .None }
+    let t = Tag {}
+    if (try parse(mut t, intl.to_lower(tag))) is .Err(_) { return .None }
+    if (try canonical_tag(d, mut t)) is .Err(_) { return .None }
+    .Some(t)
+}
+
+fn lang_known(d: intl.data.Source, lang: [u8]) -> bool {
+    if lookup(d, LIKELY, lang) is .Some(_) { return true }
+    has_prefix(d, LIKELY, key_of([lang, ""]))
+}
+
+/// A likely language, script and region.
+struct Lsr { lang: Vec<u8>, script: Vec<u8>, territory: Vec<u8> }
+
+/// The likely subtags of key `k`, whose value may stand `~` for the language `lang`.
+fn likely_value(d: intl.data.Source, k: [u8], lang: [u8]) -> Option<Lsr> {
+    let .Some(v) = lookup(d, LIKELY, k) else { return .None }
+    let text: Vec<u8> = []
+    if v.starts_with("~") {
+        text.push_bytes(lang)
+        text.push_bytes(v[1..])
+    } else {
+        text.push_bytes(v)
+    }
+    let it = intl.Fields {}
+    .Some(Lsr {
+        lang: (it.next(text, '-') ?? "").to_vec(),
+        script: (it.next(text, '-') ?? "").to_vec(),
+        territory: (it.next(text, '-') ?? "").to_vec(),
+    })
+}
+
+/// AddLikelySubtags as ICU 78 does it: language, then script (or any), then region (or any).
+pub fn maximize(d: intl.data.Source, mut t: Tag) fails { intl.Error } {
+    let lang = t.str(t.lang).to_vec()
+    // ICU keeps a full L-S-R, even with Zzzz or ZZ, except a language whose likely region is 001
+    // with region ZZ.
+    if !lang.view_of().eq("und") && t.script.len > 0 && t.territory.len > 0 {
+        if !t.str(t.territory).eq("ZZ") { return }
+        let .Some(own) = likely_value(d, lang, lang) else { return }
+        if !own.territory.view_of().eq("001") { return }
+    }
+    if t.str(t.script).eq("Zzzz") { t.script = Span {} }
+    if t.str(t.territory).eq("ZZ") { t.territory = Span {} }
+    let known = !lang.view_of().eq("und")
+    if known && t.script.len > 0 && t.territory.len > 0 { return }
+    if known && !lang_known(d, lang) { return }
+    let node = lang.clone()
+    if t.script.len > 0 {
+        let ls = key_of([lang, t.str(t.script)])
+        if lookup(d, LIKELY, ls) is .Some(_) || has_prefix(d, LIKELY, key_of([ls, ""])) { node = ls }
+    }
+    let found: Option<Lsr> = .None
+    if t.territory.len > 0 { found = likely_value(d, key_of([node, t.str(t.territory)]), lang) }
+    if found is .None { found = likely_value(d, node, lang) }
+    if found is .None { found = likely_value(d, lang, lang) }
+    if found is .None { found = likely_value(d, "und", lang) }
+    let .Some(lsr) = found else { return }
+    if !known { t.lang = t.add(lsr.lang, .Keep)? }
+    if t.script.len == 0 { t.script = t.add(lsr.script, .Keep)? }
+    if t.territory.len == 0 { t.territory = t.add(lsr.territory, .Keep)? }
+}
+
+fn same_lsr(a: Tag, b: Tag) -> bool {
+    a.str(a.lang).eq(b.str(b.lang)) && a.str(a.script).eq(b.str(b.script)) && a.str(a.territory).eq(b.str(b.territory))
+}
+
+/// RemoveLikelySubtags as ICU 78 does it.
+pub fn minimize(d: intl.data.Source, mut t: Tag) fails { intl.Error } {
+    if lookup(d, MIN_KEEP, key_of([t.str(t.lang), t.str(t.script), t.str(t.territory)])) is .Some(_) { return }
+    let max = Tag {}
+    max.lang = max.add(t.str(t.lang), .Keep)?
+    if t.script.len > 0 && !t.str(t.script).eq("Zzzz") { max.script = max.add(t.str(t.script), .Keep)? }
+    if t.territory.len > 0 && !t.str(t.territory).eq("ZZ") { max.territory = max.add(t.str(t.territory), .Keep)? }
+    maximize(d, mut max)?
+    for (script, territory) in [(false, false), (false, true), (true, false)] {
+        let probe = Tag {}
+        probe.lang = probe.add(max.str(max.lang), .Keep)?
+        if script { probe.script = probe.add(max.str(max.script), .Keep)? }
+        if territory { probe.territory = probe.add(max.str(max.territory), .Keep)? }
+        let m = probe.clone()
+        maximize(d, mut m)?
+        if same_lsr(m, max) { return copy_lsr(mut t, probe)? }
+    }
+    copy_lsr(mut t, max)?
+}
+
+fn copy_lsr(mut t: Tag, from: Tag) fails { intl.Error } {
+    t.lang = t.add(from.str(from.lang), .Keep)?
+    t.script = if from.script.len > 0 { t.add(from.str(from.script), .Keep)? } else { Span {} }
+    t.territory = if from.territory.len > 0 { t.add(from.str(from.territory), .Keep)? } else { Span {} }
+}

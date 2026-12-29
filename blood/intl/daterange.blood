@@ -1,0 +1,444 @@
+// Ports src/intl/daterange.zig at 6818f0cd: DateTimeFormat's formatRange and formatRangeToParts,
+// as V8 drives ICU's interval formats. The greatest field that differs between the two dates picks
+// the locale's interval pattern for the format's fields, or the fallback, which formats both dates
+// in one pattern joined by the range separator. When no field the pattern shows differs, the start
+// formats alone.
+//
+// A locale with range tables holds its patterns and interval entries in rows of 16, by date key,
+// time key, zone name kind and style.
+namespace intl.daterange
+
+/// Row offsets of each region of a locale's range keys: ICU's date patterns (864 date keys), its
+/// time patterns (7 zone kinds x 3024 time keys), date interval entries (864 x levels G y M d),
+/// time interval entries (7 zone kinds x 252 time keys x levels G d a h m), style entries, then
+/// the whole-skeleton time patterns, the normalized date patterns, date entries with a zone name,
+/// the time-only fallback patterns and the date patterns of a fallback at a level the key lacks,
+/// which with an hour and no minute, and on a 12-hour cycle, have their own.
+const DATE_PATTERN: u64 = 0
+const TIME_PATTERN: u64 = DATE_PATTERN + 864 / 16
+const DATE_ENTRY: u64 = TIME_PATTERN + 7 * 3024 / 16
+const TIME_ENTRY: u64 = DATE_ENTRY + 864 * 4 / 16
+const STYLE_ENTRY: u64 = TIME_ENTRY + (7 * 252 * 5 + 15) / 16
+const WHOLE_TIME: u64 = STYLE_ENTRY + (16 + 224 + 896 + 15) / 16
+const NORMAL_DATE: u64 = WHOLE_TIME + 7 * 3024 / 16
+const ZONED_DATE: u64 = NORMAL_DATE + 864 / 16
+const TIME_ONLY: u64 = ZONED_DATE + 6 * 864 * 4 / 16
+const WIDE_DATE: u64 = TIME_ONLY + 7 * 3024 / 16
+const WIDE_DATE_HOUR: u64 = WIDE_DATE + 864 * 4 / 16
+const WIDE_DATE_HOUR12: u64 = WIDE_DATE_HOUR + 864 * 4 / 16
+
+const KEY_LEN: u64 = 14
+
+/// A style's index, or none for a 9.
+fn style(c: u8) -> Option<u64> { if c == '9' { .None } else { .Some((c - '0').to_u64()) } }
+
+/// A format's fields as a range reads them: the option bag's nine, weekday to second, then its
+/// fractional digits, hour cycle, zone name kind and styles.
+@derive(Copy)
+struct Key { f: [u32; 9], fsd: u32, cycle: u32, zone: u64, date_style: Option<u64>, time_style: Option<u64> }
+
+fn decode(s: [u8]) -> Option<Key> {
+    if s.len() != KEY_LEN || !intl.all_digit(s) { return .None }
+    let f: [u32; 9] = [0; 9]
+    for i in 0..9u64 { f[i] = (s[i] - '0').to_u32() }
+    .Some(Key {
+        f,
+        fsd: (s[9] - '0').to_u32(),
+        cycle: (s[10] - '0').to_u32(),
+        zone: (s[11] - '0').to_u64(),
+        date_style: style(s[12]),
+        time_style: style(s[13]),
+    })
+}
+
+/// A locale's range tables.
+@derive(Copy)
+struct Range { file: intl.data.File, info: intl.data.Table, keys: intl.data.Table, rows: intl.data.Table, pairs: intl.data.Table }
+
+fn open(f: intl.data.File) -> Option<Range> {
+    let .Some(info) = f.table(intl.datedata.RANGE_INFO) else { return .None }
+    let .Some(keys) = f.table(intl.datedata.RANGE_KEYS) else { return .None }
+    let .Some(rows) = f.table(intl.datedata.RANGE_ROWS) else { return .None }
+    let .Some(pairs) = f.table(intl.datedata.RANGE_PAIRS) else { return .None }
+    .Some(Range { file: f, info, keys, rows, pairs })
+}
+
+fn Range.cell(r: Range, region_at: u64, i: u64) -> u32 {
+    let k = region_at + i / 16
+    if k >= r.keys.columns { return intl.datedata.NONE }
+    let at = r.keys.cell(0, k).to_u64()
+    if at >= r.rows.rows { intl.datedata.NONE } else { r.rows.cell(at, i % 16) }
+}
+
+fn Range.sep(r: Range) -> [u8] { r.info.text(0, 0) }
+
+fn Range.glue(r: Range, i: u64) -> [u8] { r.info.text(0, 1 + i) }
+
+/// The glue that joins a date and a time interval.
+fn Range.interval_glue(r: Range) -> [u8] { r.info.text(0, 5) }
+
+/// The pattern of a pattern region's cell, or none.
+fn Range.pattern(r: Range, region_at: u64, i: u64) -> Option<[u8]> { intl.datedata.pattern(r.file, r.cell(region_at, i)) }
+
+fn Range.entry_of(r: Range, c: u32) -> Option<Entry> {
+    if c == intl.datedata.NONE { return .None }
+    if c == intl.datedata.SAME { return .Some(Entry {}) }
+    let e = Entry { is_same: false }
+    if c.to_u64() < r.pairs.rows {
+        e.a.add(r.pairs.text(c.to_u64(), 0))
+        e.b.add(r.pairs.text(c.to_u64(), 1))
+    }
+    .Some(e)
+}
+
+fn Range.entry(r: Range, region_at: u64, i: u64) -> Entry { r.entry_of(r.cell(region_at, i)) ?? Entry {} }
+
+/// The patterns of a range's two halves, or the start alone.
+struct Entry { is_same: bool = true, a: intl.date.Pat = intl.date.Pat {}, b: intl.date.Pat = intl.date.Pat {} }
+
+/// The calendar unit a pattern letter shows, coarsest first (ICU's field levels). Flexible day
+/// periods (b, B) have no level: a range never differs by them alone.
+fn unit(c: u8) -> Option<u64> {
+    match c {
+        'G' => .Some(0),
+        'y' | 'u' | 'U' => .Some(10),
+        'M' | 'L' => .Some(20),
+        'd' | 'E' | 'c' => .Some(30),
+        'a' => .Some(40),
+        'h' | 'H' | 'k' | 'K' => .Some(50),
+        'm' => .Some(60),
+        's' => .Some(70),
+        'S' => .Some(80),
+        _ => .None,
+    }
+}
+
+const MAX_TOKENS: u64 = 96
+
+/// Where the token at `at` ends: a run of one letter, a quoted literal with its quotes, or other
+/// text.
+fn token_end(p: [u8], at: u64) -> u64 {
+    let c = p[at]
+    if intl.is_alpha(c) { return at + intl.date.run_len(p, at) }
+    let i = at + 1
+    if c != '\'' {
+        while i < p.len() && p[i] != '\'' && !intl.is_alpha(p[i]) { i += 1 }
+        return i
+    }
+    while i < p.len() {
+        if p[i] != '\'' {
+            i += 1
+        } else if i + 1 < p.len() && p[i + 1] == '\'' {
+            i += 2
+        } else {
+            return i + 1
+        }
+    }
+    i
+}
+
+/// Walks a pattern's tokens, up to `MAX_TOKENS`.
+@derive(Copy)
+struct Tokens { at: u64 = 0, count: u64 = 0 }
+
+fn Tokens.next(mut t: Tokens, p: [u8]) -> Option<[u8]> {
+    if t.at >= p.len() || t.count == MAX_TOKENS { return .None }
+    let from = t.at
+    t.at = token_end(p, from)
+    t.count += 1
+    .Some(p[from..t.at])
+}
+
+/// The letter of a field's token, or none.
+fn letter(t: [u8]) -> Option<u8> { if !t.is_empty() && intl.is_alpha(t[0]) { .Some(t[0]) } else { .None } }
+
+/// ICU's isFieldUnitIgnored: the pattern shows nothing at the level's unit or finer.
+fn is_ignored(level: u64, p: [u8]) -> bool {
+    let it = Tokens {}
+    while it.next(p) is .Some(t) {
+        let .Some(c) = letter(t) else { continue }
+        if unit(c) is .Some(u) { if u >= level * 10 { return false } }
+    }
+    true
+}
+
+fn add_quoted(mut out: intl.date.Pat, s: [u8]) {
+    let needs = false
+    for b in s { needs = needs || intl.is_alpha(b) || b == '\'' }
+    if !needs { return out.add(s) }
+    out.add("'")
+    for i in 0..s.len() { out.add(if s[i] == '\'' { "''" } else { s[i..i + 1] }) }
+    out.add("'")
+}
+
+/// Both halves in the whole pattern, joined by the separator.
+fn fallback(p: [u8], sep: [u8]) -> Entry {
+    let e = Entry { is_same: false }
+    e.a.add(p)
+    add_quoted(mut e.a, sep)
+    e.b.add(p)
+    e
+}
+
+fn is_fallback(e: Entry, sep: [u8]) -> bool {
+    if e.is_same { return false }
+    let want = intl.date.Pat {}
+    want.add(e.b.bytes)
+    add_quoted(mut want, sep)
+    want.bytes.view_of().eq(e.a.bytes)
+}
+
+/// A date pattern `d` joined to a time interval pattern by glue `g`.
+fn glue_date(g: [u8], d: [u8], a: [u8], b: [u8]) -> Entry {
+    let out = Entry { is_same: false }
+    let .Some(z) = intl.find(g, "{0}") else {
+        out.a.add(d)
+        out.a.add(g)
+        out.a.add(a)
+        out.b.add(b)
+        return out
+    }
+    if (intl.find(g, "{1}") ?? 0) < z {
+        replace_once(mut out.a, g[..z], d)
+        out.a.add(a)
+        out.b.add(b)
+        out.b.add(g[z + 3..])
+    } else {
+        out.a.add(g[..z])
+        out.a.add(a)
+        out.b.add(b)
+        replace_once(mut out.b, g[z + 3..], d)
+    }
+    out
+}
+
+/// Appends `s` with `d` for its first {1}.
+fn replace_once(mut out: intl.date.Pat, s: [u8], d: [u8]) {
+    let .Some(i) = intl.find(s, "{1}") else { return out.add(s) }
+    out.add(s[..i])
+    out.add(d)
+    out.add(s[i + 3..])
+}
+
+/// The date half of a key's fields: weekday, era, year, month and day.
+fn date_fields(f: [u32; 9]) -> intl.date.Fields { intl.date.Fields { weekday: f[0], era: f[1], year: f[2], month: f[3], day: f[4] } }
+
+fn date_at(f: intl.date.Fields) -> u64 { intl.date.date_key(f).to_u64() }
+
+/// The interval pattern for a key at a level (0 era to 8 millisecond), from the tables.
+fn entry_at(r: Range, k: Key, single: [u8], level: u64) -> Entry {
+    if k.date_style is .Some(d) {
+        if level == 8 { return Entry {} }
+        if k.time_style is .Some(t) { return r.entry(STYLE_ENTRY, 16 + 224 + ((d * 7 + k.cycle.to_u64()) * 4 + t) * 8 + level) }
+        return if level < 4 { r.entry(STYLE_ENTRY, d * 4 + level) } else { Entry {} }
+    }
+    if k.time_style is .Some(t) { return if level == 8 { Entry {} } else { r.entry(STYLE_ENTRY, 16 + (k.cycle.to_u64() * 4 + t) * 8 + level) } }
+    let fields = date_fields(k.f)
+    let has_date = fields.has_date() || fields.era != 0
+    let has_time = k.fsd != 0 || k.f[5] != 0 || k.f[6] != 0 || k.f[7] != 0 || k.f[8] != 0
+    if has_time { return time_entry(r, k, single, level, has_date) }
+    if k.zone == 0 { return if level < 4 { r.entry(DATE_ENTRY, date_at(fields) * 4 + level) } else { Entry {} } }
+    if level < 4 {
+        if r.entry_of(r.cell(ZONED_DATE, ((k.zone - 1) * 864 + date_at(fields)) * 4 + level)) is .Some(e) { return e }
+    }
+    if is_ignored(level, single) { Entry {} } else { fallback(single, r.sep()) }
+}
+
+/// The interval patterns of a key with a time, by level: era, day, am/pm, hour and minute.
+struct TimeEntries { list: Vec<Option<Entry>> }
+
+fn time_entries(r: Range, k: Key) -> TimeEntries {
+    let list: Vec<Option<Entry>> = []
+    let f = k.f
+    let base = (k.zone * 252 + (((f[6] * 3 + f[7]) * 7 + k.cycle) * 4 + f[5]).to_u64()) * 5
+    let has_table = k.fsd == 0 && f[8] == 0
+    for i in 0..5u64 { list.push(if has_table { r.entry_of(r.cell(TIME_ENTRY, base + i)) } else { .None }) }
+    TimeEntries { list }
+}
+
+fn TimeEntries.at(t: TimeEntries, i: u64) -> Entry {
+    let .Some(e) = t.list[i] else { return Entry {} }
+    e.clone()
+}
+
+/// Whether entry `i` is an interval pattern, and not the start alone or the fallback.
+fn TimeEntries.is_real(t: TimeEntries, i: u64, sep: [u8]) -> bool {
+    let .Some(e) = t.list[i] else { return false }
+    !e.is_same && !is_fallback(e, sep)
+}
+
+/// Whether ICU finds an interval pattern for the hour skeleton. It has one for every skeleton, but
+/// a day period (B) can miss: en-US with a zone has none, and its hour entry reads as one. A
+/// 24-hour cycle drops the day period from the skeleton, so it cannot miss for that.
+fn TimeEntries.is_found(t: TimeEntries, k: Key, h24: bool, sep: [u8]) -> bool {
+    if k.fsd != 0 || k.f[8] != 0 { return false }
+    if k.f[6] != 0 && (k.f[5] == 0 || h24 || k.zone == 0) { return true }
+    (k.f[6] != 0 && t.is_real(3, sep)) || t.is_real(2, sep) || t.is_real(3, sep) || t.is_real(4, sep)
+}
+
+fn has_24_hour(p: [u8]) -> bool {
+    let it = Tokens {}
+    while it.next(p) is .Some(t) { if letter(t) is .Some(c) { if c == 'H' || c == 'k' { return true } } }
+    false
+}
+
+fn time_entry(r: Range, k: Key, single: [u8], level: u64, has_date: bool) -> Entry {
+    let sep = r.sep()
+    let f = k.f
+    let time = intl.date.Fields { period: f[5], hour: f[6], minute: f[7], second: f[8] }
+    let tk = k.zone * 3024 + intl.date.time_key(time, k.cycle, k.fsd).to_u64()
+    let pattern = r.pattern(TIME_PATTERN, tk) ?? single
+    let h24 = has_24_hour(pattern)
+    let table = time_entries(r, k)
+    let found = table.is_found(k, h24, sep)
+    if !has_date {
+        if level < 4 {
+            let wide = intl.date.Fields { era: if level == 0 { 2 } else { 0 }, year: 1, month: 1, day: 1 }
+            let date = r.pattern(WIDE_DATE, level) ?? (r.pattern(DATE_PATTERN, date_at(wide)) ?? "")
+            let p = intl.date.Pat {}
+            p.join(r.glue(3), date, pattern)
+            return fallback(p.bytes, sep)
+        }
+        if found && level <= 6 { return table.at(level - 2) }
+        let own = r.pattern(TIME_ONLY, tk) ?? pattern
+        return if is_ignored(level, own) { Entry {} } else { fallback(own, sep) }
+    }
+    if level < 4 { return wide_entry(r, k, single, level, found, h24, r.pattern(WHOLE_TIME, tk) ?? pattern) }
+    let date = r.pattern(DATE_PATTERN, date_at(date_fields(f)))
+    if found && level <= 6 {
+        let e = table.at(level - 2)
+        return if e.is_same { Entry {} } else { glue_date(r.interval_glue(), date ?? "", e.a.bytes, e.b.bytes) }
+    }
+    if is_ignored(level, single) { return Entry {} }
+    let normal = r.pattern(NORMAL_DATE, date_at(date_fields(f))) ?? (date ?? "")
+    // ICU's time pattern here comes from the normalized time skeleton: one z or v, and no O.
+    let zone: u64 = match k.zone { 2 => 1, 6 => 5, 3 | 4 => 0, z => z }
+    let own = r.pattern(TIME_PATTERN, tk - k.zone * 3024 + zone * 3024) ?? pattern
+    let a = intl.date.Pat {}
+    a.add(own)
+    add_quoted(mut a, sep)
+    glue_date(r.interval_glue(), normal, a.bytes, own)
+}
+
+/// The entry of a key with a date and a time whose dates differ: the whole pattern twice, with the
+/// date widened to show the field that differs.
+fn wide_entry(r: Range, k: Key, single: [u8], level: u64, found: bool, h24: bool, time: [u8]) -> Entry {
+    let own = date_fields(k.f)
+    // ICU looks for the field's letter in the skeleton V8 reads off the pattern, so a stand-alone
+    // month (L, as en-US picks for a month without a day) counts as missing.
+    let stand_alone = false
+    let it = Tokens {}
+    while it.next(single) is .Some(t) { stand_alone = stand_alone || letter(t) == .Some('L') }
+    let is_missing = k.f[level + 1] == 0 || (level == 2 && stand_alone)
+    let wide = own
+    if wide.day == 0 { wide.day = 1 }
+    if level <= 2 && wide.month == 0 { wide.month = 1 }
+    if level <= 1 && wide.year == 0 { wide.year = 1 }
+    if level == 0 && wide.era == 0 { wide.era = 2 }
+    let table = if k.f[7] != 0 { WIDE_DATE } else if h24 { WIDE_DATE_HOUR } else { WIDE_DATE_HOUR12 }
+    let widened = is_missing && found
+    let date = if widened { r.pattern(table, date_at(own) * 4 + level) } else { Option<[u8]>.None }
+    let shown = if widened { wide } else { own }
+    let p = intl.date.Pat {}
+    p.join(r.glue(intl.date.glue_index(shown)), date ?? (r.pattern(DATE_PATTERN, date_at(shown)) ?? ""), time)
+    if is_ignored(level, p.bytes) { Entry {} } else { fallback(p.bytes, r.sep()) }
+}
+
+/// A part's type for a pattern letter as a bit, to tell which fields both halves show.
+fn field_bit(c: u8) -> u32 {
+    1u32 << match c {
+        'G' => 0u32,
+        'y' | 'u' | 'U' => 1,
+        'M' | 'L' => 2,
+        'd' => 3,
+        'E' | 'c' => 4,
+        'a' | 'b' | 'B' => 5,
+        'h' | 'H' | 'k' | 'K' => 6,
+        'm' => 7,
+        's' => 8,
+        'S' => 9,
+        _ => 10,
+    }
+}
+
+/// The first local field ICU compares that differs: era, year, month, day, am/pm, hour, minute,
+/// second, ms.
+fn level_of(env: intl.datefmt.Env, x: f64, y: f64) -> Option<u64> {
+    let a = env.local(x)
+    let b = env.local(y)
+    if (a.g.y > 0) != (b.g.y > 0) { return .Some(0) }
+    if a.g.y != b.g.y { return .Some(1) }
+    if a.g.m != b.g.m { return .Some(2) }
+    if a.g.d != b.g.d { return .Some(3) }
+    if (a.hour >= 12) != (b.hour >= 12) { return .Some(4) }
+    if a.hour != b.hour { return .Some(5) }
+    if a.minute != b.minute { return .Some(6) }
+    if a.second != b.second { return .Some(7) }
+    if a.frac != b.frac { .Some(8) } else { .None }
+}
+
+/// The range tables a format reads: its date locale's, en-US's for an en-US format, or none.
+fn range_of(env: intl.datefmt.Env) -> Option<Range> {
+    if env.own is .Some(l) { return open(l.file) }
+    let loc = env.spec.str("locale", "")
+    if loc.eq("en-US") || loc.starts_with("en-US-") { open(intl.date.english(env.d)) } else { .None }
+}
+
+/// Whether a pattern shows a related or cyclic year, as the Chinese and Korean calendars do.
+/// Range tables hold Gregorian patterns, so such a range falls back, as ICU does.
+fn is_lunisolar(p: [u8]) -> bool {
+    let it = Tokens {}
+    while it.next(p) is .Some(t) { if letter(t) is .Some(c) { if c == 'r' || c == 'U' { return true } } }
+    false
+}
+
+fn entry_for(env: intl.datefmt.Env, single: [u8], level: u64) -> Entry {
+    let key = decode(env.spec.str("@rk", ""))
+    let range = range_of(env)
+    if key is .Some(k) && range is .Some(r) && !is_lunisolar(single) { return entry_at(r, k, single, level) }
+    if is_ignored(level, single) { Entry {} } else { fallback(single, "\u{2009}\u{2013}\u{2009}") }
+}
+
+/// Formats the range from `x` to `y` into `out` with each part's source.
+pub fn format(env: intl.datefmt.Env, x: f64, y: f64, mut out: intl.parts.Parts) {
+    let single = env.spec.str("@pattern", "")
+    let e = match level_of(env, x, y) { .Some(level) => entry_for(env, single, level), .None => Entry {} }
+    if e.is_same || e.a.full || e.b.full { return intl.datefmt.format_pattern(env, x, single, single, mut out, .Shared) }
+    let repeated = shown_fields(e.a.bytes) & shown_fields(e.b.bytes)
+    format_half(env, x, e.a.bytes, repeated, .StartRange, mut out)
+    format_half(env, y, e.b.bytes, repeated, .EndRange, mut out)
+}
+
+fn shown_fields(p: [u8]) -> u32 {
+    let bits: u32 = 0
+    let it = Tokens {}
+    while it.next(p) is .Some(t) { if letter(t) is .Some(c) { bits = bits | field_bit(c) } }
+    bits
+}
+
+/// Formats one half. Its parts from the first repeated field to the last are its `own`, and the
+/// rest are shared.
+fn format_half(env: intl.datefmt.Env, t: f64, whole: [u8], repeated: u32, own: intl.parts.From, mut out: intl.parts.Parts) {
+    let from = whole.len()
+    let to: u64 = 0
+    let at: u64 = 0
+    let it = Tokens {}
+    while it.next(whole) is .Some(token) {
+        let end = at + token.len()
+        if letter(token) is .Some(c) {
+            if repeated & field_bit(c) != 0 {
+                from = std.num.min(from, at)
+                to = end
+            }
+        }
+        at = end
+    }
+    if to == 0 { return format_segment(env, t, whole, 0, at, .Shared, mut out) }
+    format_segment(env, t, whole, 0, from, .Shared, mut out)
+    format_segment(env, t, whole, from, to, own, mut out)
+    format_segment(env, t, whole, to, at, .Shared, mut out)
+}
+
+fn format_segment(env: intl.datefmt.Env, t: f64, whole: [u8], from: u64, to: u64, src: intl.parts.From, mut out: intl.parts.Parts) {
+    if from < to { intl.datefmt.format_pattern(env, t, whole[from..to], whole, mut out, src) }
+}

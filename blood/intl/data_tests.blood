@@ -1,0 +1,52 @@
+namespace intl.data_tests
+
+/// Reads every string and cell of a file, which stay inside its bytes or trap.
+fn read_all(f: intl.data.File) -> u64 {
+    let sum = f.tag().len()
+    for i in 0..std.num.min(f.strings, 300) { sum += f.string(i.to_u32()).len() }
+    for id in 0..90u32 {
+        let .Some(t) = f.table(id) else { continue }
+        for r in 0..std.num.min(t.rows, 20) { for c in 0..std.num.min(t.columns, 20) { sum += t.text(r, c).len() } }
+    }
+    sum
+}
+
+test "an accepted file reads inside its bytes, whatever its header says" (seed: u64, mut t: std.Tape) {
+    let world = provide { std.sys.SystemFs } { intl.world_tests.files("en") }
+    let bytes = world.english.clone()
+    for _ in 0..t.uint_span(1, 4) {
+        let at = if t.pick(3) == 0 { t.pick(bytes.len()) } else { 64 + t.pick(256) }
+        bytes[at] = t.pick(256).to_u8()
+    }
+    if t.pick(4) == 0 { bytes.truncate(t.pick(bytes.len())) }
+    let sum = match intl.data.open(bytes, intl.data.LOCALE) { .Some(f) => read_all(f), .None => 0 }
+    // Every string is a part of the pool, so each of the 36,300 read is shorter than the file.
+    assert sum <= 36_316 * bytes.len()
+}
+
+test "is_locale takes the repository's files and refuses a changed one" {
+    let world = provide { std.sys.SystemFs } { intl.world_tests.files("de de-AT") }
+    assert intl.data.is_locale(world.bytes[0], "de")
+    assert intl.data.is_locale(world.bytes[1], "de-AT")
+    assert !intl.data.is_locale(world.bytes[1], "de")
+    assert !intl.data.is_locale(world.zones, "")
+    let changed = world.bytes[0].clone()
+    let last = changed.len() - 1
+    changed[last] = changed[last] ^ 1
+    assert !intl.data.is_locale(changed, "de")
+}
+
+test "a supplied file replaces a linked one, and its language is present" {
+    let world = provide { std.sys.SystemFs } { intl.world_tests.files("en de") }
+    let linked: Vec<intl.data.Supplied> = [intl.data.Supplied { tag: "en", bytes: world.bytes[0] }]
+    let files: Vec<intl.data.Supplied> = [intl.data.Supplied { tag: "de", bytes: world.bytes[1] }]
+    let plain = intl.data.Source { english: world.english, locale_tables: world.locale, zones: world.zones, collation: world.collation, linked, files: [] }
+    let more = intl.data.Source { files, ..plain }
+    let request = intl.world_tests.request(["s", "de\nen-GB\nfr", "NumberFormat"])
+    let none: Vec<u8> = []
+    assert (intl.reply(plain, request, 100) ?? none.clone()).view_of().eq("ven-GB")
+    assert (intl.reply(more, request, 100) ?? none.clone()).view_of().eq("vde\nen-GB")
+    // The reply holds 9 bytes, and a room of 8 holds none of it.
+    assert intl.reply(more, request, 9) is .Some(_)
+    assert intl.reply(more, request, 8) is .None
+}

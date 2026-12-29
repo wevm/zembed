@@ -1,0 +1,7 @@
+/// The program `jsimage`, which records a realm image as the Zig build's tool does.
+Package {
+    name: "jsimage"
+    entry: "jsimage.main"
+    caps: [.Env, .Fs, .Stdio]
+    deps: [Dep { name: "intl" }, Dep { name: "js" }]
+}

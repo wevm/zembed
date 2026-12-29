@@ -1,0 +1,156 @@
+// Ports src/intl/numrange.zig at 6818f0cd: formatRange and formatRangeToParts (ECMA-402 16.5.8,
+// PartitionNumberRangePattern), the way ICU's range formatter with its default collapse (auto) and
+// identity fallback (approximately) builds them. A formatted number splits into ICU's modifiers:
+// the outer one (a unit's or currency name's text), the middle one (sign, symbol, percent sign,
+// compact affix) and the number with its exponent.
+namespace intl.numrange
+
+/// The most bytes of one modifier the comparison reads.
+const MAX_MODIFIER: u64 = 512
+
+fn is_exponent(t: intl.parts.Type) -> bool { t == .ExponentSeparator || t == .ExponentMinusSign || t == .ExponentInteger }
+
+fn is_number(t: intl.parts.Type) -> bool {
+    match t {
+        .Integer | .Group | .Decimal | .Fraction | .Nan | .Infinity => true,
+        _ => is_exponent(t),
+    }
+}
+
+/// Part indexes: outer prefix 0..a, middle prefix a..b, number b..c, middle suffix c..d and outer
+/// suffix d..n. `exponent` tells whether the number has one.
+@derive(Copy)
+struct Layers { a: u64, b: u64, c: u64, d: u64, n: u64, exponent: bool }
+
+fn layers(p: intl.parts.Parts, has_outer: bool) -> Layers {
+    let n = p.len()
+    let first: u64 = 0
+    let last: u64 = 0
+    let exponent = false
+    for i in 0..n {
+        let ty = p.items[i].ty
+        if !is_number(ty) { continue }
+        if last == 0 { first = i }
+        last = i + 1
+        exponent = exponent || is_exponent(ty)
+    }
+    let l = Layers { a: 0, b: first, c: last, d: n, n, exponent }
+    if !has_outer { return l }
+    let i = first
+    while i > 0 {
+        i -= 1
+        if !is_outer(p, i) { continue }
+        l.a = i + 1
+        while l.a < first && p.items[l.a].ty == .Literal { l.a += 1 }
+        break
+    }
+    for k in last..n {
+        if !is_outer(p, k) { continue }
+        l.d = k
+        while l.d > last && p.items[l.d - 1].ty == .Literal { l.d -= 1 }
+        break
+    }
+    l
+}
+
+fn is_outer(p: intl.parts.Parts, i: u64) -> bool { p.items[i].ty == .Unit || p.items[i].ty == .Currency }
+
+fn text_of(p: intl.parts.Parts, from: u64, to: u64) -> Vec<u8> {
+    let w = intl.Writer.new(MAX_MODIFIER)
+    for i in from..to { if (try w.put(p.value(i))) is .Err(_) { break } }
+    w.bytes
+}
+
+fn has_number(p: intl.parts.Parts) -> bool { p.has(.Integer) || p.has(.Nan) || p.has(.Infinity) }
+
+/// The ends of a range: their exact values and the texts their RangeError shows.
+pub struct Ends { x: intl.decimal.Num, y: intl.decimal.Num, xs: [u8], ys: [u8] }
+
+/// `x` formatted again, taking the category other.
+fn as_other(f: intl.numfmt.Fmt, x: intl.decimal.Num) -> intl.parts.Parts {
+    let p = intl.parts.Parts {}
+    let _ = intl.numfmt.format(f, x, false, .Some(.Other), mut p)
+    p
+}
+
+/// The range between `ends` as parts with their sources.
+pub fn format(mut c: intl.spec.Ctx, f: intl.numfmt.Fmt, ends: Ends) -> intl.parts.Parts fails { intl.Error } {
+    // PartitionNumberRangePattern step 1: either end NaN is a RangeError, named as V8 shows it.
+    if ends.x is .Nan { fail c.range(["Invalid start : ", ends.xs]) }
+    if ends.y is .Nan { fail c.range(["Invalid end : ", ends.ys]) }
+    let a = intl.parts.Parts {}
+    let b = intl.parts.Parts {}
+    let first = intl.numfmt.format(f, ends.x, false, .None, mut a)
+    let last = intl.numfmt.format(f, ends.y, false, .None, mut b)
+    let out = intl.parts.Parts {}
+    // Strings stay exact (Test262 formatRange/en-US), so only equal texts collapse.
+    if a.text_eq(b) {
+        let p = intl.parts.Parts {}
+        let _ = intl.numfmt.format(f, ends.x, true, .None, mut p)
+        out.extend_range(p, 0, p.len(), .Shared)
+        return out
+    }
+    // A plural form without the number shows the number in a range, as other's.
+    if !has_number(a) { a = as_other(f, ends.x) }
+    if !has_number(b) { b = as_other(f, ends.y) }
+    // A start whose plural form leads with its unit takes the end's layout.
+    let leads = a.len() > 0 && a.items[0].ty == .Unit
+    if leads && !(b.len() > 0 && b.items[0].ty == .Unit) { a = as_other(f, ends.x) }
+    let whole = intl.parts.Parts {}
+    let category = intl.plural.range(f.d, f.lang, first, last)
+    let _ = intl.numfmt.format(f, ends.y, false, .Some(category), mut whole)
+    assemble(f, a, b, whole, mut out)
+    out
+}
+
+fn has_outer(f: intl.numfmt.Fmt) -> bool {
+    let unit = f.s.str("unit", "")
+    if f.style.eq("unit") && (!unit.starts_with("percent") || f.s.str("unitDisplay", "").eq("long")) { return true }
+    if f.style.eq("currency") && f.s.str("currencyDisplay", "").eq("name") { return true }
+    (f.style.eq("percent") || unit.eq("percent")) && f.notation.eq("compact")
+}
+
+/// The length the range formatter reads of a middle modifier: a space currency spacing put next to
+/// the symbol is not in it, but one in the pattern is.
+fn middle_len(m: [u8], f: intl.numfmt.Fmt) -> u64 {
+    let n: u64 = 0
+    let spaces: u64 = 0
+    let at: u64 = 0
+    while at < m.len() {
+        // A modifier cut inside a code point counts its bytes, as Zig's view of it does.
+        let .Some(c) = intl.scalar_at(m, at) else { return m.len() }
+        n += 1
+        if c.cp == ' ' || c.cp == 0xA0 || c.cp == 0x202F { spaces += 1 }
+        at += c.len
+    }
+    let own = f.sym.text(intl.numdata.SYM_CUR)
+    let spaced = intl.holds(own, "\u{a0}") || intl.holds(own, " ")
+    if f.style.eq("currency") && !spaced { n - spaces } else { n }
+}
+
+fn assemble(f: intl.numfmt.Fmt, a: intl.parts.Parts, b: intl.parts.Parts, whole: intl.parts.Parts, mut out: intl.parts.Parts) {
+    let outer = has_outer(f)
+    let l1 = layers(a, outer)
+    let l2 = layers(b, outer)
+    let lo = layers(whole, outer)
+    let middle = text_of(a, l1.a, l1.b)
+    let suffix = text_of(a, l1.c, l1.d)
+    let same = middle == text_of(b, l2.a, l2.b) && suffix == text_of(b, l2.c, l2.d)
+    middle.push_bytes(suffix)
+    let collapse = same && middle_len(middle, f) > 1
+    let sep = f.chain.info(intl.numdata.INFO_RANGE_SEP)
+    let shown: Vec<u8> = []
+    let spaced = l1.exponent || (!collapse && !middle.is_empty())
+    if spaced && !sep.starts_with(" ") { shown.push(' ') }
+    shown.push_bytes(sep)
+    if spaced && !sep.ends_with(" ") { shown.push(' ') }
+    out.extend_range(whole, 0, lo.a, .Shared)
+    out.extend_range(a, l1.a, l1.b, if collapse { .Shared } else { .StartRange })
+    out.extend_range(a, l1.b, l1.c, .StartRange)
+    if !collapse { out.extend_range(a, l1.c, l1.d, .StartRange) }
+    out.push_from(.Literal, shown, .Shared)
+    if !collapse { out.extend_range(b, l2.a, l2.b, .EndRange) }
+    out.extend_range(b, l2.b, l2.c, .EndRange)
+    out.extend_range(if collapse { a } else { b }, if collapse { l1.c } else { l2.c }, if collapse { l1.d } else { l2.d }, if collapse { .Shared } else { .EndRange })
+    out.extend_range(whole, lo.d, lo.n, .Shared)
+}
