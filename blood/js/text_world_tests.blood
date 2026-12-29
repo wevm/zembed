@@ -1,0 +1,126 @@
+// What the tests of text, JSON and typed arrays share: a realm with prototypes only, strings from
+// a tape, and calls of a native.
+namespace js.text_world_tests
+
+/// A realm whose prototypes are empty objects, enough for a native that throws or allocates.
+pub fn realm() -> js.Vm { realm_of(256 << 10) }
+
+/// A realm for a fuzz test. The interpreter copies the heap often, so this one has 20 KB and no
+/// reserve.
+pub fn small_realm() -> js.Vm {
+    let vm = bare(256 << 10)
+    let len: u32 = 20 << 10
+    vm.heap.bytes = std.Vec.zeroed_u8(len.to_u64())
+    vm.heap.limit = len
+    fill(mut vm)
+    vm
+}
+
+pub fn realm_of(heap: u32) -> js.Vm {
+    let vm = bare(heap)
+    fill(mut vm)
+    vm
+}
+
+priv fn bare(heap: u32) -> js.Vm {
+    js.Vm.new(js.Sizes { heap, stack: 64, frames: 4, handlers: 4, marks: 64, regexp_scratch: 64 })
+}
+
+priv fn fill(mut vm: js.Vm) {
+    let made = try extend(mut vm)
+    assert made is .Ok(_)
+}
+
+priv fn extend(mut vm: js.Vm) fails { js.Error } {
+    let words = vm.realm.to_words()
+    // Every word from `object` to `ta_biguint64` names a prototype or stays unread here.
+    for i in 5u64..68 {
+        let proto = vm.new_object(0, .Plain)?
+        words[i] = proto.payload()
+    }
+    vm.realm = js.Realm.from_words(words)
+    vm.realm.error_state = 0
+    vm.realm.regexp_static = 0
+}
+
+/// What a native did: its value, or the message of the error it threw.
+pub enum Ran {
+    Value(js.Value)
+    Threw(str)
+    Failed
+}
+
+/// Runs `id` of the string, JSON, URI or typed array natives on `args`.
+pub fn run(mut vm: js.Vm, id: u32, this: js.Value, args: [js.Value]) -> Ran {
+    let spilled = vm.spilled
+    let list = vm.spill(args)
+    let done = try call(mut vm, id, this, list)
+    vm.spilled = spilled
+    match done {
+        .Ok(v) => .Value(v),
+        .Err(.Throw) => .Threw(message(vm)),
+        .Err(_) => .Failed,
+    }
+}
+
+priv fn call(mut vm: js.Vm, id: u32, this: js.Value, args: js.Args) -> js.Value fails { js.Error } {
+    if id <= js.id.INTRINSICS_GUARD_HOLDS { return js.strings.native(mut vm, id, this, args)? }
+    if id <= js.id.INTRINSICS_UNBOX { return js.json.native(mut vm, id, this, args)? }
+    if id <= js.id.UNESCAPE { return js.uri.native(mut vm, id, this, args)? }
+    js.typed.native(mut vm, id, this, args)?
+}
+
+/// The message of the pending exception.
+pub fn message(vm: js.Vm) -> str {
+    let e = vm.exception.payload()
+    for i in 0..vm.prop_count(e) {
+        let p = vm.prop(e, i)
+        if vm.heap.str_is(p.key, "message") { return utf8(vm, p.value) }
+    }
+    ""
+}
+
+pub fn utf8(vm: js.Vm, v: js.Value) -> str {
+    let out: Vec<u8> = []
+    vm.heap.push_utf8(v.payload(), mut out)
+    out.into_str_lossy()
+}
+
+/// The code units of string `v`.
+pub fn units(vm: js.Vm, v: js.Value) -> Vec<u16> {
+    let out: Vec<u16> = []
+    for i in 0..vm.heap.str_len(v.payload()) { out.push(vm.heap.unit(v.payload(), i)) }
+    out
+}
+
+/// A string of `text`, stored wide when `wide` or a unit needs it.
+pub fn string(mut vm: js.Vm, text: [u16], wide: bool) -> js.Value {
+    let need = wide
+    for u in text { need = need || u > 0xFF }
+    let at = vm.heap.new_string(text.len().to_u32(), need) ?? 0
+    assert at != 0
+    for i in 0..text.len() { vm.heap.put_unit(at, i.to_u32(), text[i]) }
+    js.Value.string(at)
+}
+
+/// Up to `max` code units: a few letters that repeat, ASCII, Latin-1, or any unit, with surrogates
+/// drawn often.
+pub fn draw_text(mut t: std.Tape, max: u64) -> Vec<u16> {
+    let kind = t.pick(5)
+    t.vec<u16>(max) { mut t => draw_unit(mut t, kind) }
+}
+
+priv fn draw_unit(mut t: std.Tape, kind: u64) -> u16 {
+    match kind {
+        0 => 'a' + t.pick(2).to_u16(),
+        1 => t.pick(0x80).to_u16(),
+        2 => t.pick(0x100).to_u16(),
+        3 => 0xD7FE + t.pick(0x804).to_u16(),
+        _ => match t.pick(4) {
+            0 => t.pick(0x80).to_u16(),
+            1 => 0xD800 + t.pick(4).to_u16(),
+            2 => 0xDC00 + t.pick(4).to_u16(),
+            _ => t.pick(0x10000).to_u16(),
+        },
+    }
+}

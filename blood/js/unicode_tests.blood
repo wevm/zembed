@@ -1,0 +1,146 @@
+// Property lookups against `has`, set algebra over the general categories, and the sets of the Zig
+// engine.
+namespace js.unicode.unicode_tests
+
+priv const BINARY: [str; 53] = [
+    "ASCII", "ASCII_Hex_Digit", "Alphabetic", "Any", "Assigned", "Bidi_Control", "Bidi_Mirrored", "Case_Ignorable",
+    "Cased", "Changes_When_Casefolded", "Changes_When_Casemapped", "Changes_When_Lowercased",
+    "Changes_When_NFKC_Casefolded", "Changes_When_Titlecased", "Changes_When_Uppercased", "Dash",
+    "Default_Ignorable_Code_Point", "Deprecated", "Diacritic", "Emoji", "Emoji_Component", "Emoji_Modifier",
+    "Emoji_Modifier_Base", "Emoji_Presentation", "Extended_Pictographic", "Extender", "Grapheme_Base",
+    "Grapheme_Extend", "Hex_Digit", "IDS_Binary_Operator", "IDS_Trinary_Operator", "ID_Continue", "ID_Start",
+    "Ideographic", "Join_Control", "Logical_Order_Exception", "Lowercase", "Math", "Noncharacter_Code_Point",
+    "Pattern_Syntax", "Pattern_White_Space", "Quotation_Mark", "Radical", "Regional_Indicator",
+    "Sentence_Terminal", "Soft_Dotted", "Terminal_Punctuation", "Unified_Ideograph", "Uppercase",
+    "Variation_Selector", "White_Space", "XID_Continue", "XID_Start",
+]
+
+priv const LEAVES: [str; 30] = [
+    "Cc", "Cf", "Cn", "Co", "Cs", "Ll", "Lm", "Lo", "Lt", "Lu", "Mc", "Me", "Mn", "Nd", "Nl", "No", "Pc", "Pd", "Pe",
+    "Pf", "Pi", "Po", "Ps", "Sc", "Sk", "Sm", "So", "Zl", "Zp", "Zs",
+]
+
+priv struct Found { ranges: Vec<js.unicode.Range>, strings: Vec<u32> }
+
+priv fn find(name: str, value: str) -> Found {
+    let out = Found { ranges: [], strings: [] }
+    let done = try js.unicode.lookup(mut out.ranges, mut out.strings, true, name, value)
+    assert done is .Ok(_)
+    out
+}
+
+priv fn holds(ranges: Vec<js.unicode.Range>, cp: u32) -> bool {
+    for r in ranges {
+        if cp >= r.low && cp <= r.high { return true }
+    }
+    false
+}
+
+/// Whether `has` changes exactly where the ranges of each binary property start and end. With
+/// `open`, a range wrongly leaves out its last code point.
+priv fn agrees(open: bool) -> bool {
+    for name in BINARY {
+        let ranges = find(name, "").ranges
+        // Every hundredth boundary keeps a long property short.
+        let step = std.num.max(ranges.len() / 40, 1)
+        for i in 0..ranges.len() {
+            if i % step != 0 { continue }
+            let r = ranges[i]
+            for cp in [r.low.saturating_sub(1), r.low, r.high, std.num.min(r.high + 1, 0x10FFFF)] {
+                let want = holds(ranges, cp) && !(open && cp == r.high)
+                if js.unicode.has(name, cp) != want { return false }
+            }
+        }
+    }
+    true
+}
+
+test "has agrees with the ranges of a lookup" {
+    assert agrees(false)
+    assert !agrees(true)
+}
+
+test "the general categories split the code points" {
+    let count: u64 = 0
+    let all: Vec<(u32, u32)> = []
+    for name in LEAVES {
+        for r in find(name, "").ranges {
+            count += (r.high - r.low + 1).to_u64()
+            all.push((r.low, r.high))
+        }
+    }
+    assert count == 0x110000
+    all.sort()
+    let next: u32 = 0
+    for (low, high) in all {
+        assert low == next
+        next = high + 1
+    }
+    assert next == 0x110000
+}
+
+/// A set that the Zig engine returned: its code points, the words of its strings and the hash of
+/// both.
+priv struct Vector { name: str, value: str, points: u64, strings: u64, hash: u64 }
+
+// Recorded from `unicode.lookup` of src/unicode.zig at 6818f0cd.
+priv const VECTORS: [Vector; 19] = [
+    Vector { name: "L", value: "", points: 145672, strings: 0, hash: 0xe55b03e24407a82b },
+    Vector { name: "Lu", value: "", points: 1886, strings: 0, hash: 0x205fdf12d5541c4c },
+    Vector { name: "Nd", value: "", points: 770, strings: 0, hash: 0xb11fe47a8535d3bd },
+    Vector { name: "P", value: "", points: 856, strings: 0, hash: 0xd2776a2714d2d5bc },
+    Vector { name: "Cn", value: "", points: 814730, strings: 0, hash: 0x495800d26419ee2c },
+    Vector { name: "C", value: "", points: 954481, strings: 0, hash: 0x1ac1487a07911fed },
+    Vector { name: "Alphabetic", value: "", points: 147421, strings: 0, hash: 0xdf94f733b93d22ab },
+    Vector { name: "White_Space", value: "", points: 25, strings: 0, hash: 0x2b7a6c2c8dd9f5ce },
+    Vector { name: "ID_Start", value: "", points: 145916, strings: 0, hash: 0x190f2395f32c09d },
+    Vector { name: "ID_Continue", value: "", points: 149240, strings: 0, hash: 0xfa1ec03683496330 },
+    Vector { name: "Emoji", value: "", points: 1438, strings: 0, hash: 0x7b940ff12ff77e9a },
+    Vector { name: "Case_Ignorable", value: "", points: 2794, strings: 0, hash: 0x2a766a5dc059bc13 },
+    Vector { name: "Changes_When_NFKC_Casefolded", value: "", points: 10583, strings: 0, hash: 0x1e2a48239447fc56 },
+    Vector { name: "sc", value: "Grek", points: 518, strings: 0, hash: 0xa8c4cec40af4186f },
+    Vector { name: "scx", value: "Grek", points: 531, strings: 0, hash: 0xa13234ce247b3147 },
+    Vector { name: "Script", value: "Latin", points: 1492, strings: 0, hash: 0xb33eccae4fd8ceb3 },
+    Vector { name: "scx", value: "Zyyy", points: 8655, strings: 0, hash: 0x4298a86302c5ac27 },
+    Vector { name: "RGI_Emoji", value: "", points: 1193, strings: 13956, hash: 0x98faf4625f4d2f98 },
+    Vector { name: "Basic_Emoji", value: "", points: 1193, strings: 621, hash: 0xc532d0b94ecb601a },
+]
+
+@overflow(wrap)
+priv fn mix(mut h: u64, x: u64) { h = (h ^ x) * 0x100_0000_01B3 }
+
+test "each kind of name finds the set of the Zig engine" {
+    for v in VECTORS {
+        let found = find(v.name, v.value)
+        let points: u64 = 0
+        let h: u64 = 7
+        for r in found.ranges {
+            points += (r.high - r.low + 1).to_u64()
+            mix(mut h, r.low.to_u64())
+            mix(mut h, r.high.to_u64())
+        }
+        for x in found.strings { mix(mut h, x.to_u64()) }
+        assert points == v.points
+        assert found.strings.len() == v.strings
+        assert h == v.hash
+    }
+}
+
+test "an unknown name names its kind" {
+    let ranges: Vec<js.unicode.Range> = []
+    let strings: Vec<u32> = []
+    for (name, value, want) in [
+        ("x", "", "unknown unicode property name"),
+        ("sc", "Lu", "unknown unicode script"),
+        ("gc", "Grek", "unknown unicode general category"),
+        ("Alphabetic", "Y", "unknown unicode property name"),
+    ] {
+        match try js.unicode.lookup(mut ranges, mut strings, false, name, value) {
+            .Ok(_) => assert false,
+            .Err(e) => assert e.message() == want,
+        }
+    }
+    // A property of strings needs a caller that takes strings.
+    let refused = try js.unicode.lookup(mut ranges, mut strings, false, "RGI_Emoji", "")
+    assert refused is .Err(_)
+}
