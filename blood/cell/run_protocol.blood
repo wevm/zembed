@@ -1,0 +1,246 @@
+// Ports src/cell/cellrun.zig at 6818f0cd: the run protocol of a Code Mode cell.
+//
+// It decides when a run gets fuel and how much, whether a run that stopped on its fuel pauses or
+// fails, which stage a paused cell continues, and which host calls each stop allows. The cell
+// reports an event, `step` answers with a `Plan`, and the cell carries out the plan on the
+// engine. No clock, no allocation.
+//
+// Model: `specs/javascript/018-cells/tla/Cellrun.tla`, which `run_protocol_tests.blood` explores
+// and drives this `step` through. Each rule names its law in
+// `specs/javascript/018-cells/README.md` (C1 to C8).
+//
+// A run is one engine call: the cell's module, the prelude's `resolve` for a settled nested
+// call, or the job queue. The engine stops a run between two instructions when its fuel is
+// spent (`js.engine.proceed`), so a cell runs its budget in slices and a host may write a
+// snapshot at any stop, including a wait for a host call.
+//
+// Fuel: the cell's budget is `left`, the fuel the engine holds plus its overdraft. A slice gives
+// a run `min(slice, left)` as fuel and the rest as overdraft, which only a regular expression
+// match spends, since a match cannot stop midway. So a sliced run spends exactly what an
+// unsliced run spends, and fails on its budget at the same step.
+namespace cell.run_protocol
+
+/// A snapshot records a phase as its position here.
+@derive(Copy, Eq, Hash, Show, std.EnumTag)
+@repr(u8)
+pub enum Phase {
+    /// Not started.
+    Idle
+    /// A run is on the engine.
+    Running
+    /// The last run stopped on its slice's fuel, with budget left.
+    Paused
+    /// The module waits on nested calls the host settles.
+    Waiting
+    Done
+    Failed
+    /// A run stopped inside a synchronous host call, which waits on its answer. The stage
+    /// stays, and the answer continues it (C5).
+    Blocked
+}
+
+const PHASES: [Phase; 7] = [.Idle, .Running, .Paused, .Waiting, .Done, .Failed, .Blocked]
+
+pub fn Phase.byte(p: Phase) -> u8 { p.tag().to_u8() }
+
+/// The phase a snapshot's byte names, or none for any other byte.
+pub fn Phase.from_byte(b: u8) -> Option<Phase> {
+    if b.to_u64() < PHASES.len() { .Some(PHASES[b.to_u64()]) } else { .None }
+}
+
+/// What a run is, and so what a paused cell continues.
+@derive(Copy, Eq, Hash, Show, std.EnumTag)
+@repr(u8)
+pub enum Stage {
+    None
+    Module
+    Resolve
+    Jobs
+}
+
+const STAGES: [Stage; 4] = [.None, .Module, .Resolve, .Jobs]
+
+pub fn Stage.byte(s: Stage) -> u8 { s.tag().to_u8() }
+
+/// The stage a snapshot's byte names, or none for any other byte.
+pub fn Stage.from_byte(b: u8) -> Option<Stage> {
+    if b.to_u64() < STAGES.len() { .Some(STAGES[b.to_u64()]) } else { .None }
+}
+
+/// How an engine call returned.
+@derive(Copy, Eq, Show)
+pub enum Outcome {
+    Value
+    Threw
+    Exited
+    OutOfFuel
+    OutOfMemory
+    /// The prelude's `resolve` found no waiting call with the id the host named.
+    UnknownCall
+    /// A synchronous host call blocked between two instructions with its fuel unspent.
+    Blocked
+}
+
+/// The state of the cell's module promise after the jobs drained.
+@derive(Copy, Eq, Show)
+pub enum Settled {
+    Pending
+    Fulfilled
+    Rejected
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub struct State {
+    phase: Phase = .Idle
+    stage: Stage = .None
+    /// Fuel per run, or 0 for one run with the whole budget.
+    slice: u64
+}
+
+@derive(Copy, Eq, Show)
+pub enum Event {
+    /// The host starts the cell with this budget.
+    Start(u64)
+    /// The engine returned from the run of the current stage. `left` is the fuel it holds plus
+    /// its overdraft. `settled` is the module's state, read only after the jobs drained.
+    Ran { outcome: Outcome, left: u64, settled: Settled }
+    /// The host continues a paused cell, with the budget left.
+    Proceed(u64)
+    /// The host settles a nested call of a waiting cell, or answers the call a blocked cell
+    /// waits on, with the budget left.
+    Resolve(u64)
+    /// The host asks to write a snapshot.
+    Snapshot
+}
+
+/// Fuel for one run: `fuel` now, and `overdraft` that only a match may spend past it.
+@derive(Copy, Eq, Show)
+pub struct Fuel { fuel: u64, overdraft: u64 }
+
+@derive(Copy, Eq, Show)
+pub enum Plan {
+    /// Run `stage` on the engine with this fuel. A run of the jobs after a module or resolve run
+    /// keeps the fuel that run left, so it has none.
+    Run { stage: Stage, fuel: Option<Fuel> }
+    /// The cell stopped.
+    Stop(Stop)
+    /// Write the snapshot now, between two instructions.
+    Write
+    /// The event does not apply in this phase. Nothing changed.
+    Refused
+}
+
+@derive(Copy, Eq, Show)
+pub enum Reason {
+    None
+    /// The cell failed because its budget ran out, so it reports the budget's error.
+    Budget
+    /// The host named a call the cell does not wait on. The cell waits as before.
+    UnknownCall
+}
+
+@derive(Copy, Eq, Show)
+pub struct Stop { phase: Phase, reason: Reason = .None }
+
+/// The fuel of the next run (C1, C2): one slice of `left`, or all of it, and the rest as the
+/// overdraft, so the two sum to `left`.
+pub fn refuel(slice: u64, left: u64) -> Fuel {
+    let now = if slice == 0 { left } else { std.num.min(slice, left) }
+    let out = Fuel { fuel: now, overdraft: left - now }
+    assert out.fuel.saturating_add(out.overdraft) == left
+    assert slice == 0 || out.fuel <= slice
+    out
+}
+
+pub fn step(mut state: State, event: Event) -> Plan {
+    let before = state
+    let plan = decide(mut state, event)
+    // C4: a refused event changes nothing.
+    if plan is .Refused { assert state == before }
+    // C6: an ended cell stays ended.
+    if before.phase == .Done || before.phase == .Failed { assert plan is .Refused | .Write }
+    plan
+}
+
+priv fn decide(mut state: State, event: Event) -> Plan {
+    match event {
+        .Start(left) => if state.phase == .Idle { begin(mut state, .Module, left) } else { .Refused },
+        // C4: proceed only on a paused cell, which continues the stage it stopped in (C5).
+        .Proceed(left) => if state.phase == .Paused { continue_stage(mut state, left) } else { .Refused },
+        // C4: a nested call settles only while the cell waits, never on a paused cell. A
+        // blocked cell's answer continues the stage the call blocked in (C5, C8).
+        .Resolve(left) => match state.phase {
+            .Blocked => continue_stage(mut state, left),
+            .Waiting => begin(mut state, .Resolve, left),
+            .Idle | .Running | .Paused | .Done | .Failed => .Refused,
+        },
+        // C4: a snapshot only between runs, at a stop. An ended cell may still write one.
+        .Snapshot => match state.phase {
+            .Paused | .Waiting | .Blocked | .Done | .Failed => .Write,
+            .Idle | .Running => .Refused,
+        },
+        .Ran { outcome, left, settled } => {
+            if state.phase != .Running { return .Refused }
+            ran(mut state, outcome, left, settled)
+        },
+    }
+}
+
+/// Continues the stage a paused or blocked cell stopped in, as the engine holds it (C5).
+priv fn continue_stage(mut state: State, left: u64) -> Plan {
+    assert state.phase == .Paused || state.phase == .Blocked
+    let stage = state.stage
+    begin(mut state, stage, left)
+}
+
+priv fn begin(mut state: State, stage: Stage, left: u64) -> Plan {
+    assert stage != .None
+    state.phase = .Running
+    state.stage = stage
+    .Run { stage, fuel: .Some(refuel(state.slice, left)) }
+}
+
+priv fn ran(mut state: State, outcome: Outcome, left: u64, settled: Settled) -> Plan {
+    assert state.stage != .None
+    match outcome {
+        .Value => {
+            // The module or a resolve returned: the jobs run next on the fuel it left.
+            if state.stage != .Jobs {
+                state.stage = .Jobs
+                return .Run { stage: .Jobs, fuel: .None }
+            }
+            match settled {
+                .Pending => stop(mut state, .Waiting, .None),
+                .Fulfilled => stop(mut state, .Done, .None),
+                .Rejected => stop(mut state, .Failed, .None),
+            }
+        },
+        // C3: a run that stopped on its fuel pauses while budget is left, and fails once none
+        // is. The stage stays, so `Proceed` continues it (C5).
+        .OutOfFuel => {
+            if left == 0 { return stop(mut state, .Failed, .Budget) }
+            assert state.slice != 0
+            state.phase = .Paused
+            .Stop(Stop { phase: .Paused })
+        },
+        // The engine kept the fuel of the blocked call, so the budget left is the run's.
+        .Blocked => {
+            state.phase = .Blocked
+            .Stop(Stop { phase: .Blocked })
+        },
+        .Exited => stop(mut state, .Done, .None),
+        .UnknownCall => {
+            assert state.stage == .Resolve
+            stop(mut state, .Waiting, .UnknownCall)
+        },
+        .Threw | .OutOfMemory => stop(mut state, .Failed, .None),
+    }
+}
+
+priv fn stop(mut state: State, phase: Phase, reason: Reason) -> Plan {
+    assert phase != .Paused
+    assert phase != .Running
+    state.phase = phase
+    state.stage = .None
+    .Stop(Stop { phase, reason })
+}

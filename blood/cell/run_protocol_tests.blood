@@ -1,0 +1,559 @@
+// Models specs/javascript/018-cells/tla/Cellrun.tla at 6818f0cd and drives the shipped `step`
+// along every edge of it, as tests/labs/cellrun_lab.zig does for Zig.
+//
+// `World` holds the TLA+ variables, so an exploration finds exactly TLC's states. `Law` names the
+// spec's invariants and properties, and `Bug` its planted defects. `Lab` is the code under test:
+// `step` on its own state, with the engine and the host rebuilt from events and the plans `step`
+// returns. `Fault` plants the defects of tla/mutations.json around the shipped `step`.
+namespace cell.run_protocol_tests
+
+@derive(Copy, Eq, Hash, Show)
+priv enum Kind { None, Start, Proceed, Resolve, Snapshot, Thaw }
+
+/// What a snapshot keeps.
+@derive(Copy, Eq, Hash)
+priv struct Saved {
+    phase: cell.run_protocol.Phase
+    stage: cell.run_protocol.Stage
+    fuel: u64
+    overdraft: u64
+    spent: u64
+    engine_at: cell.run_protocol.Stage
+    resolves: u64
+}
+
+/// The variables of the spec, under its names.
+@derive(Copy, Eq, Hash)
+priv struct World {
+    phase: cell.run_protocol.Phase = .Idle
+    stage: cell.run_protocol.Stage = .None
+    fuel: u64
+    overdraft: u64 = 0
+    spent: u64 = 0
+    /// The cell failed on its budget.
+    budget_failed: bool = false
+    /// The stage the engine stopped in at the last pause or block.
+    engine_at: cell.run_protocol.Stage = .None
+    /// Every proceed ran the stage the engine stopped in.
+    resumed: bool = true
+    /// Every answer to a blocked call ran the stage it blocked in.
+    answered: bool = true
+    /// The last host call and the phase it was made in.
+    last_kind: Kind = .None
+    last_at: cell.run_protocol.Phase = .Idle
+    resolves: u64 = 0
+    saved: Option<Saved> = .None
+    crashes: u64 = 0
+    thawed: bool = false
+}
+
+@derive(Copy, Eq, Show)
+priv enum Action {
+    Start, Proceed, Resolve, Answer, SpendFuel, SpendOverdraft, ReturnValue, DrainPending,
+    DrainFulfilled, DrainRejected, OutOfFuel, Block, Threw, Exited, Snapshot, Thaw, Rest,
+}
+
+priv const ACTIONS: [Action; 17] = [
+    .Start, .Proceed, .Resolve, .Answer, .SpendFuel, .SpendOverdraft, .ReturnValue, .DrainPending,
+    .DrainFulfilled, .DrainRejected, .OutOfFuel, .Block, .Threw, .Exited, .Snapshot, .Thaw, .Rest,
+]
+
+/// The planted defects of the spec.
+@derive(Copy, Eq, Show)
+priv enum Bug {
+    None, FuelPastSlice, LoseOverdraft, PauseWithoutBudget, ResolveWhilePaused, ForgetStage,
+    ProceedAfterEnd, SliceZeroStarves, ThawLosesStage, AnswerReruns,
+}
+
+/// The laws, and the witnesses, each of which a design must violate to show it reaches the case.
+@derive(Copy, Eq, Show)
+priv enum Law {
+    TypeOk, FuelBounded, BudgetConserved, PauseIffBudget, OnlyAtStops, ResumesStage, AnswerResumes,
+    EndsAreFinal, WitnessThawThenDone, WitnessBudgetFail, WitnessPausedJobs, WitnessBlockedThaw,
+}
+
+priv const LAWS: [Law; 8] = [
+    .TypeOk, .FuelBounded, .BudgetConserved, .PauseIffBudget, .OnlyAtStops, .ResumesStage,
+    .AnswerResumes, .EndsAreFinal,
+]
+
+/// One TLC config. `only` limits the check to one law beside `TypeOk`, as each mutation's does.
+@derive(Copy)
+priv struct Config {
+    budget: u64 = 4
+    slice: u64 = 2
+    max_resolves: u64 = 1
+    max_crashes: u64 = 1
+    bug: Bug = .None
+    only: Option<Law> = .None
+}
+
+priv fn ended(p: cell.run_protocol.Phase) -> bool { p == .Done || p == .Failed }
+
+priv fn first(c: Config) -> World { World { fuel: c.budget } }
+
+priv fn begin(c: Config, s: World, stage: cell.run_protocol.Stage, kind: Kind) -> World {
+    let left = s.fuel + s.overdraft
+    let now = if c.bug == .FuelPastSlice {
+        left
+    } else if c.bug != .SliceZeroStarves && c.slice == 0 {
+        left
+    } else {
+        std.num.min(c.slice, left)
+    }
+    World {
+        phase: .Running,
+        stage,
+        fuel: now,
+        overdraft: if c.bug == .LoseOverdraft { 0 } else { left - now },
+        last_kind: kind,
+        last_at: s.phase,
+        ..s
+    }
+}
+
+priv fn halt(s: World, phase: cell.run_protocol.Phase, budget: bool) -> World {
+    World { phase, stage: .None, budget_failed: budget, ..s }
+}
+
+/// `Next` of the spec for one action, or none where the spec does not enable it.
+priv fn next(c: Config, s: World, a: Action) -> Option<World> {
+    let running = s.phase == .Running
+    let settles = s.resolves < c.max_resolves
+    let enabled = match a {
+        .Start => s.phase == .Idle,
+        .Proceed => s.phase == .Paused || (c.bug == .ProceedAfterEnd && ended(s.phase)),
+        .Resolve => (s.phase == .Waiting || (c.bug == .ResolveWhilePaused && s.phase == .Paused)) && settles,
+        .Answer => s.phase == .Blocked,
+        .SpendFuel => running && s.fuel > 0,
+        .SpendOverdraft => running && s.fuel == 0 && s.overdraft > 0,
+        .ReturnValue => running && (s.stage == .Module || s.stage == .Resolve),
+        .DrainPending => running && s.stage == .Jobs && settles,
+        .DrainFulfilled | .DrainRejected => running && s.stage == .Jobs,
+        .OutOfFuel => running && s.fuel == 0,
+        .Block => running && settles,
+        .Threw | .Exited => running,
+        .Snapshot => s.phase == .Paused || s.phase == .Waiting || s.phase == .Blocked,
+        .Thaw => s.saved is .Some(_) && !ended(s.phase) && s.crashes < c.max_crashes,
+        .Rest => ended(s.phase),
+    }
+    if !enabled { return .None }
+    .Some(match a {
+        .Start => begin(c, s, .Module, .Start),
+        .Proceed => {
+            let stage = if c.bug == .ForgetStage { cell.run_protocol.Stage.Module } else { s.stage }
+            World { resumed: s.resumed && stage == s.engine_at, ..begin(c, s, stage, .Proceed) }
+        },
+        .Resolve => World { resolves: s.resolves + 1, ..begin(c, s, .Resolve, .Resolve) },
+        .Answer => {
+            let stage = if c.bug == .AnswerReruns { cell.run_protocol.Stage.Resolve } else { s.stage }
+            World {
+                answered: s.answered && stage == s.engine_at,
+                resolves: s.resolves + 1,
+                ..begin(c, s, stage, .Resolve)
+            }
+        },
+        .SpendFuel => World { fuel: s.fuel - 1, spent: s.spent + 1, ..s },
+        .SpendOverdraft => World { overdraft: s.overdraft - 1, spent: s.spent + 1, ..s },
+        .ReturnValue => World { stage: .Jobs, ..s },
+        .DrainPending => halt(s, .Waiting, false),
+        .DrainFulfilled | .Exited => halt(s, .Done, false),
+        .DrainRejected | .Threw => halt(s, .Failed, false),
+        .OutOfFuel => if s.overdraft > 0 || c.bug == .PauseWithoutBudget {
+            World { phase: .Paused, engine_at: s.stage, ..s }
+        } else {
+            halt(s, .Failed, true)
+        },
+        .Block => World { phase: .Blocked, engine_at: s.stage, ..s },
+        .Snapshot => World {
+            saved: .Some(Saved {
+                phase: s.phase,
+                stage: s.stage,
+                fuel: s.fuel,
+                overdraft: s.overdraft,
+                spent: s.spent,
+                engine_at: s.engine_at,
+                resolves: s.resolves,
+            }),
+            last_kind: .Snapshot,
+            last_at: s.phase,
+            ..s
+        },
+        .Thaw => {
+            let .Some(k) = s.saved else { return .None }
+            let lost = c.bug == .ThawLosesStage && (k.phase == .Paused || k.phase == .Blocked)
+            World {
+                phase: k.phase,
+                stage: if lost { .Module } else { k.stage },
+                fuel: k.fuel,
+                overdraft: k.overdraft,
+                spent: k.spent,
+                engine_at: k.engine_at,
+                resolves: k.resolves,
+                last_kind: .Thaw,
+                last_at: k.phase,
+                crashes: s.crashes + 1,
+                thawed: true,
+                ..s
+            }
+        },
+        .Rest => s,
+    })
+}
+
+priv fn holds(c: Config, s: World, law: Law) -> bool {
+    let left = s.fuel + s.overdraft
+    match law {
+        .TypeOk => s.fuel <= c.budget && s.overdraft <= c.budget && s.spent <= c.budget
+            && s.resolves <= c.max_resolves && s.crashes <= c.max_crashes,
+        // C1.
+        .FuelBounded => s.phase != .Running || c.slice == 0 || s.fuel <= c.slice,
+        // C2.
+        .BudgetConserved => s.spent + left == c.budget,
+        // C3.
+        .PauseIffBudget => (s.phase != .Paused || left > 0) && (!s.budget_failed || left == 0),
+        // C4.
+        .OnlyAtStops => match s.last_kind {
+            .Resolve => s.last_at == .Waiting || s.last_at == .Blocked,
+            .Proceed => s.last_at == .Paused,
+            .Snapshot => s.last_at == .Paused || s.last_at == .Waiting || s.last_at == .Blocked,
+            .None | .Start | .Thaw => true,
+        },
+        // C5.
+        .ResumesStage => s.resumed && (s.phase != .Paused || s.stage == s.engine_at),
+        // C8.
+        .AnswerResumes => s.answered && (s.phase != .Blocked || s.stage == s.engine_at),
+        // C6, over every edge that leaves an ended state.
+        .EndsAreFinal => {
+            if !ended(s.phase) { return true }
+            for a in ACTIONS {
+                if next(c, s, a) is .Some(to) && to.phase != s.phase { return false }
+            }
+            true
+        },
+        .WitnessThawThenDone => !(s.thawed && s.phase == .Done),
+        .WitnessBudgetFail => !s.budget_failed,
+        .WitnessPausedJobs => !(s.phase == .Paused && s.stage == .Jobs && s.thawed),
+        .WitnessBlockedThaw => !(s.phase == .Blocked && s.thawed),
+    }
+}
+
+impl verify.Named<Action> for Config {
+    fn action_name(_c: Self, a: Action) -> str { "$a" }
+}
+
+impl verify.Model<World, Action> for Config {
+    fn init(c: Self, mut out: Vec<World>) { out.push(first(c)) }
+
+    // Every action, so `conform` also asks the code to refuse the ones the spec does not enable.
+    fn actions(_c: Self, _s: World, mut out: Vec<Action>) {
+        for a in ACTIONS { out.push(a) }
+    }
+
+    fn step(c: Self, s: World, a: Action) -> Option<World> { next(c, s, a) }
+
+    fn check(c: Self, s: World, mut broken: Vec<verify.FailureId>) {
+        for law in LAWS {
+            if c.only is .Some(_) && law != .TypeOk { continue }
+            if !holds(c, s, law) { broken.push(failure(law)) }
+        }
+        if c.only is .Some(law) && !holds(c, s, law) { broken.push(failure(law)) }
+    }
+}
+
+priv fn failure(law: Law) -> verify.FailureId {
+    verify.FailureId.invariant("$law", verify.FailureKind.Custom("law"))
+}
+
+@derive(Copy, Eq)
+priv enum Pred { Ended }
+
+/// The actions a run cannot starve. The engine's are one law, as `WF_vars(Engine)` is.
+@derive(Copy, Eq)
+priv enum Fair { Start, Proceed, Resolve, Answer, Engine }
+
+impl verify.Temporal<World, Action, Pred, Fair> for Config {
+    fn holds(_c: Self, _p: Pred, s: World) -> bool { ended(s.phase) }
+
+    fn law(_c: Self, a: Action) -> Option<Fair> {
+        match a {
+            .Start => .Some(.Start),
+            .Proceed => .Some(.Proceed),
+            .Resolve => .Some(.Resolve),
+            .Answer => .Some(.Answer),
+            .Snapshot | .Thaw | .Rest => .None,
+            .SpendFuel | .SpendOverdraft | .ReturnValue | .DrainPending | .DrainFulfilled
+                | .DrainRejected | .OutOfFuel | .Block | .Threw | .Exited => .Some(.Engine),
+        }
+    }
+
+    fn law_bit(_c: Self, law: Fair) -> u8 {
+        match law {
+            .Start => 0,
+            .Proceed => 1,
+            .Resolve => 2,
+            .Answer => 3,
+            .Engine => 4,
+        }
+    }
+
+    // C7.
+    fn properties(_c: Self, mut props: Vec<verify.Property<Pred>>, mut fair: Vec<verify.Fairness<Fair>>) {
+        props.push(verify.Property.Eventually { pred: Pred.Ended })
+        for law in [Fair.Start, Fair.Proceed, Fair.Resolve, Fair.Answer, Fair.Engine] {
+            fair.push(verify.Fairness.Weak { law })
+        }
+    }
+}
+
+/// The shipped `step` in the world of the spec. `fault` plants one defect of tla/mutations.json.
+priv struct Lab {
+    config: Config
+    fault: Bug
+    state: cell.run_protocol.State
+    world: World
+    saved: Option<cell.run_protocol.State>
+}
+
+priv fn Lab.new(config: Config, fault: Bug) -> Lab {
+    Lab {
+        config,
+        fault,
+        state: cell.run_protocol.State { slice: config.slice },
+        world: first(config),
+        saved: .None,
+    }
+}
+
+/// Sends `event` to the shipped `step`, with the lab's fault planted before or after it.
+priv fn send(mut lab: Lab, event: cell.run_protocol.Event) -> cell.run_protocol.Plan {
+    let before = lab.state
+    let sent = event
+    match lab.fault {
+        .PauseWithoutBudget => if event is .Ran { outcome: .OutOfFuel, left: 0, settled } {
+            sent = .Ran { outcome: .OutOfFuel, left: 1, settled }
+        },
+        .ResolveWhilePaused => if event is .Resolve(_) && before.phase == .Paused { lab.state.phase = .Waiting },
+        .ForgetStage => if (event is .Proceed(_) && before.phase == .Paused)
+            || (event is .Resolve(_) && before.phase == .Blocked) {
+            lab.state.stage = .Module
+        },
+        .AnswerReruns => if event is .Resolve(_) && before.phase == .Blocked { lab.state.stage = .Resolve },
+        .ProceedAfterEnd => if event is .Proceed(_) && before.phase == .Done {
+            lab.state.phase = .Paused
+            lab.state.stage = .Module
+        },
+        .None | .FuelPastSlice | .LoseOverdraft | .SliceZeroStarves | .ThawLosesStage => (),
+    }
+    let plan = cell.run_protocol.step(mut lab.state, sent)
+    let .Run { stage, fuel: .Some(given) } = plan else { return plan }
+    let left = given.fuel + given.overdraft
+    let fuel = match lab.fault {
+        .FuelPastSlice => cell.run_protocol.Fuel { fuel: left, overdraft: 0 },
+        .LoseOverdraft => cell.run_protocol.Fuel { fuel: given.fuel, overdraft: 0 },
+        .SliceZeroStarves => {
+            let now = std.num.min(lab.state.slice, left)
+            cell.run_protocol.Fuel { fuel: now, overdraft: left - now }
+        },
+        _ => given,
+    }
+    .Run { stage, fuel: .Some(fuel) }
+}
+
+/// A host call that runs a stage. The plan's fuel becomes the engine's.
+priv fn host_run(mut lab: Lab, kind: Kind, event: cell.run_protocol.Event) fails { verify.Refused } {
+    let at = lab.state.phase
+    let .Run { fuel: .Some(fuel), .. } = send(mut lab, event) else { fail verify.Refused {} }
+    lab.world.fuel = fuel.fuel
+    lab.world.overdraft = fuel.overdraft
+    lab.world.last_kind = kind
+    lab.world.last_at = at
+}
+
+/// The engine returned.
+priv fn engine_ran(mut lab: Lab, outcome: cell.run_protocol.Outcome, settled: cell.run_protocol.Settled) fails { verify.Refused } {
+    let stage = lab.state.stage
+    let left = lab.world.fuel + lab.world.overdraft
+    match send(mut lab, .Ran { outcome, left, settled }) {
+        .Run { stage: .Jobs, fuel: .None } => (),
+        .Stop(stop) => {
+            assert stop.phase == lab.state.phase
+            if stop.phase == .Paused || stop.phase == .Blocked { lab.world.engine_at = stage }
+            lab.world.budget_failed = stop.reason == .Budget
+        },
+        _ => fail verify.Refused {},
+    }
+}
+
+impl verify.Sut<World, Action> for Lab {
+    fn reset(mut lab: Self) { lab = Lab.new(lab.config, lab.fault) }
+
+    // The engine and the host bound their own actions. Every other refusal is `step`'s.
+    fn apply(mut lab: Self, a: Action) fails { verify.Refused } {
+        let phase = lab.state.phase
+        let running = phase == .Running
+        let jobs = lab.state.stage == .Jobs
+        let left = lab.world.fuel + lab.world.overdraft
+        let settles = lab.world.resolves < lab.config.max_resolves
+        match a {
+            .Start => host_run(mut lab, .Start, .Start(left))?,
+            .Proceed => {
+                host_run(mut lab, .Proceed, .Proceed(left))?
+                lab.world.resumed = lab.world.resumed && lab.state.stage == lab.world.engine_at
+            },
+            .Resolve => {
+                if phase == .Blocked || (phase == .Waiting && !settles) { fail verify.Refused {} }
+                host_run(mut lab, .Resolve, .Resolve(left))?
+                lab.world.resolves += 1
+            },
+            .Answer => {
+                if phase == .Waiting { fail verify.Refused {} }
+                host_run(mut lab, .Resolve, .Resolve(left))?
+                lab.world.resolves += 1
+                lab.world.answered = lab.world.answered && lab.state.stage == lab.world.engine_at
+            },
+            .SpendFuel => {
+                if !running || lab.world.fuel == 0 { fail verify.Refused {} }
+                lab.world.fuel -= 1
+                lab.world.spent += 1
+            },
+            .SpendOverdraft => {
+                if !running || lab.world.fuel > 0 || lab.world.overdraft == 0 { fail verify.Refused {} }
+                lab.world.overdraft -= 1
+                lab.world.spent += 1
+            },
+            .ReturnValue => {
+                if running && jobs { fail verify.Refused {} }
+                engine_ran(mut lab, .Value, .Pending)?
+            },
+            .DrainPending => {
+                if running && (!jobs || !settles) { fail verify.Refused {} }
+                engine_ran(mut lab, .Value, .Pending)?
+            },
+            .DrainFulfilled => {
+                if running && !jobs { fail verify.Refused {} }
+                engine_ran(mut lab, .Value, .Fulfilled)?
+            },
+            .DrainRejected => {
+                if running && !jobs { fail verify.Refused {} }
+                engine_ran(mut lab, .Value, .Rejected)?
+            },
+            .OutOfFuel => {
+                if running && lab.world.fuel > 0 { fail verify.Refused {} }
+                engine_ran(mut lab, .OutOfFuel, .Pending)?
+            },
+            .Block => {
+                if running && !settles { fail verify.Refused {} }
+                engine_ran(mut lab, .Blocked, .Pending)?
+            },
+            .Threw => engine_ran(mut lab, .Threw, .Pending)?,
+            .Exited => engine_ran(mut lab, .Exited, .Pending)?,
+            .Snapshot => {
+                // The spec leaves out the snapshot of an ended cell, which writes and changes nothing.
+                let plan = send(mut lab, .Snapshot)
+                assert plan is .Write || phase == .Idle || running
+                if !(plan is .Write) || ended(phase) { fail verify.Refused {} }
+                lab.saved = .Some(lab.state)
+                let w = lab.world
+                lab.world.saved = .Some(Saved {
+                    phase,
+                    stage: lab.state.stage,
+                    fuel: w.fuel,
+                    overdraft: w.overdraft,
+                    spent: w.spent,
+                    engine_at: w.engine_at,
+                    resolves: w.resolves,
+                })
+                lab.world.last_kind = .Snapshot
+                lab.world.last_at = phase
+            },
+            .Thaw => {
+                let .Some(state) = lab.saved else { fail verify.Refused {} }
+                let .Some(k) = lab.world.saved else { fail verify.Refused {} }
+                if ended(phase) || lab.world.crashes >= lab.config.max_crashes { fail verify.Refused {} }
+                lab.state = state
+                if lab.fault == .ThawLosesStage && state.stage != .None { lab.state.stage = .Module }
+                lab.world.fuel = k.fuel
+                lab.world.overdraft = k.overdraft
+                lab.world.spent = k.spent
+                lab.world.engine_at = k.engine_at
+                lab.world.resolves = k.resolves
+                lab.world.last_kind = .Thaw
+                lab.world.last_at = k.phase
+                lab.world.crashes += 1
+                lab.world.thawed = true
+            },
+            .Rest => if !ended(phase) { fail verify.Refused {} },
+        }
+    }
+
+    fn observe(lab: Self) -> World { World { phase: lab.state.phase, stage: lab.state.stage, ..lab.world } }
+}
+
+priv fn proof_of(c: Config) -> verify.Proof<Action> {
+    verify.spec<Config, World, Action>(c).try_explore(.{ name: "cellrun", deadlock: true }).verdict
+}
+
+/// Proves every law of `c` over exactly TLC's `states`, then drives the shipped `step` along
+/// every edge.
+priv fn prove(c: Config, states: u64) needs { std.test.Asserts } {
+    let sp = verify.spec<Config, World, Action>(c)
+    let space = sp.explore(.{ name: "cellrun", deadlock: true })
+    assert space.states_len() == states
+    sp.liveness(space, .{ name: "cellrun" })
+    let lab = Lab.new(c, .None)
+    sp.conform(space, mut lab, .{ name: "cellrun" })
+}
+
+test "the design keeps every law, and step follows it: cellrun.cfg" { prove(Config {}, 1569) }
+
+test "the design without slices: cellrun-whole.cfg" { prove(Config { slice: 0 }, 500) }
+
+test "the design in slices of one: cellrun-tight.cfg" {
+    prove(Config { budget: 3, slice: 1, max_resolves: 2, max_crashes: 2 }, 12_281)
+}
+
+test "the lab's design: cellrun-lab.cfg" { prove(Config { budget: 3, slice: 1 }, 1907) }
+
+test "each defect of the spec breaks its law" {
+    let checks: Vec<verify.BreakVerdict> = []
+    for pair in [
+        (Bug.FuelPastSlice, Law.FuelBounded),
+        (Bug.LoseOverdraft, Law.BudgetConserved),
+        (Bug.PauseWithoutBudget, Law.PauseIffBudget),
+        (Bug.ResolveWhilePaused, Law.OnlyAtStops),
+        (Bug.ForgetStage, Law.ResumesStage),
+        (Bug.ProceedAfterEnd, Law.EndsAreFinal),
+        (Bug.ThawLosesStage, Law.ResumesStage),
+        (Bug.AnswerReruns, Law.AnswerResumes),
+    ] {
+        let proof = proof_of(Config { bug: pair.0, only: .Some(pair.1) })
+        checks.push(verify.breaks("${pair.0}", proof, op: .Some("${pair.1}")))
+    }
+    let c = Config { slice: 0, bug: .SliceZeroStarves }
+    let sp = verify.spec<Config, World, Action>(c)
+    let found = sp.try_explore(.{ name: "cellrun", deadlock: true })
+    assert found.verdict is .Proved { .. }
+    let starved = sp.try_liveness(found.space, .{ name: "cellrun" })
+    checks.push(verify.breaks("SliceZeroStarves", starved, op: .Some("<>"), kind: .Some(.Liveness)))
+    verify.assert_all_break(checks)
+}
+
+test "the design reaches each witness" {
+    for law in [Law.WitnessThawThenDone, Law.WitnessBudgetFail, Law.WitnessPausedJobs, Law.WitnessBlockedThaw] {
+        verify.breaks("$law", proof_of(Config { only: .Some(law) }), op: .Some("$law")).assert_caught()
+    }
+}
+
+test "each defect around the shipped step drifts from the spec" {
+    for fault in [
+        Bug.FuelPastSlice, Bug.LoseOverdraft, Bug.PauseWithoutBudget, Bug.ResolveWhilePaused,
+        Bug.ForgetStage, Bug.ProceedAfterEnd, Bug.SliceZeroStarves, Bug.ThawLosesStage, Bug.AnswerReruns,
+    ] {
+        let c = Config { slice: if fault == .SliceZeroStarves { 0 } else { 2 } }
+        let sp = verify.spec<Config, World, Action>(c)
+        let space = sp.explore(.{ name: "cellrun", deadlock: true })
+        let lab = Lab.new(c, fault)
+        verify.breaks("$fault", sp.try_conform(space, mut lab, .{ name: "cellrun" }), .{}).assert_caught()
+    }
+}
