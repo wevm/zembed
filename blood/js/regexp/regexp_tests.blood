@@ -89,24 +89,25 @@ fn Tree.add(mut r: Tree, n: Node) -> u64 {
 
 // Groups count by their opening parenthesis, so a group takes its number before its body.
 fn Tree.grow(mut r: Tree, mut t: std.Tape, depth: u64) -> u64 {
-    let kind = if depth == 0 || t.pick(4) == 0 { t.pick(7) } else { 7 + t.pick(9) }
+    let kind = if depth == 0 || t.pick(4) == 0 { t.pick(7) } else { 7 + t.pick(10) }
     match kind {
         0 => r.add(.Char { c: LETTERS[t.pick(6)] }),
-        1 => r.add(.Char { c: LETTERS[t.pick(3)] }),
+        1 => r.add(.Char { c: LETTERS[t.pick(2)] }),
         2 => r.add(.Any),
         3 => {
-            let low = LETTERS[t.pick(3)]
-            r.add(.Class { low, high: low + t.pick(2).to_u8(), other: LETTERS[t.pick(6)], invert: t.bool() })
+            let low = LETTERS[t.pick(2)]
+            let high = low + t.pick(2).to_u8()
+            r.add(.Class { low, high, other: if t.bool() { low } else { LETTERS[t.pick(6)] }, invert: t.pick(3) == 0 })
         },
         4 => r.add(if t.bool() { .Start } else { .End }),
         5 => r.add(.Word { invert: t.bool() }),
         6 => r.add(if t.bool() { .Empty } else { .Back { pick: t.pick(4) } }),
-        7 | 8 | 9 => {
+        7 | 8 => {
             let a = r.grow(mut t, depth - 1)
             let b = r.grow(mut t, depth - 1)
             r.add(.Seq { a, b })
         },
-        10 => {
+        9 | 10 => {
             let a = r.grow(mut t, depth - 1)
             let b = r.grow(mut t, depth - 1)
             r.add(.Alt { a, b })
@@ -117,9 +118,9 @@ fn Tree.grow(mut r: Tree, mut t: std.Tape, depth: u64) -> u64 {
             let a = r.grow(mut t, depth - 1)
             r.add(.Capture { group, a })
         },
-        13 => {
+        13 | 14 => {
             let behind = t.bool()
-            let invert = t.bool()
+            let invert = t.pick(3) == 0
             let a = r.grow(mut t, depth - 1)
             r.add(.Look { behind, invert, a })
         },
@@ -128,7 +129,7 @@ fn Tree.grow(mut r: Tree, mut t: std.Tape, depth: u64) -> u64 {
             let deep = t.pick(3) == 0
             let a = r.grow(mut t, if deep { depth - 1 } else { 0 })
             let min = t.pick(3)
-            let max = if t.bool() { MANY } else { min + t.pick(3) }
+            let max = if t.bool() { MANY } else { min + t.pick(4) }
             r.add(.Repeat { a, min, max, greedy: t.bool() })
         },
     }
@@ -210,9 +211,8 @@ fn Tree.write(r: Tree, at: u64, mut out: Vec<u8>) {
 
 // The reference matcher: every way a node matches from a state, in the order that ECMA-262's
 // backtracking tries them. `caps` holds a start and an end for each group, or -1.
-struct State { pos: u64, caps: Vec<i32> }
-
-fn State.twin(s: State) -> State { State { pos: s.pos, caps: s.caps.clone() } }
+@derive(Copy)
+struct State { pos: u64, caps: [i32; 16] }
 
 struct Slow { left: u64, text: Vec<u8> }
 
@@ -239,16 +239,16 @@ fn Tree.ways(r: Tree, mut m: Slow, at: u64, s: State, back: bool) -> Vec<State> 
     m.left -= 1
     let n = m.text.len()
     match r.nodes[at] {
-        .Empty => out.push(s.twin()),
+        .Empty => out.push(s),
         .Start => {
-            if s.pos == 0 || (r.multiline && m.text[s.pos - 1] == '\n') { out.push(s.twin()) }
+            if s.pos == 0 || (r.multiline && m.text[s.pos - 1] == '\n') { out.push(s) }
         },
         .End => {
-            if s.pos == n || (r.multiline && m.text[s.pos] == '\n') { out.push(s.twin()) }
+            if s.pos == n || (r.multiline && m.text[s.pos] == '\n') { out.push(s) }
         },
         .Word { invert } => {
             let left = s.pos > 0 && word(m.text, s.pos - 1)
-            if (left != word(m.text, s.pos)) != invert { out.push(s.twin()) }
+            if (left != word(m.text, s.pos)) != invert { out.push(s) }
         },
         .Seq { a, b } => {
             let first = r.ways(mut m, if back { b } else { a }, s, back)
@@ -268,13 +268,13 @@ fn Tree.ways(r: Tree, mut m: Slow, at: u64, s: State, back: bool) -> Vec<State> 
         },
         .Look { behind, invert, a } => {
             let found = r.ways(mut m, a, s, behind)
-            if found.len() == 0 && invert { out.push(s.twin()) }
-            if found.len() > 0 && !invert { out.push(State { pos: s.pos, caps: found[0].caps.clone() }) }
+            if found.len() == 0 && invert { out.push(s) }
+            if found.len() > 0 && !invert { out.push(State { pos: s.pos, caps: found[0].caps }) }
         },
         .Repeat { a, min, max, greedy } => out = r.repeat(mut m, a, min, max, greedy, s, back),
         .Back { pick } => {
             if r.groups == 0 {
-                out.push(s.twin())
+                out.push(s)
                 return out
             }
             let g = 1 + pick % r.groups
@@ -285,7 +285,7 @@ fn Tree.ways(r: Tree, mut m: Slow, at: u64, s: State, back: bool) -> Vec<State> 
             for i in 0..len {
                 if fold(m.text[start + i], r.icase) != fold(m.text[from.to_u64() + i], r.icase) { return out }
             }
-            let next = s.twin()
+            let next = s
             next.pos = if back { start } else { start + len }
             out.push(next)
         },
@@ -293,7 +293,7 @@ fn Tree.ways(r: Tree, mut m: Slow, at: u64, s: State, back: bool) -> Vec<State> 
             if if back { s.pos > 0 } else { s.pos < n } {
                 let i = if back { s.pos - 1 } else { s.pos }
                 if r.accepts(r.nodes[at], m.text[i]) {
-                    let next = s.twin()
+                    let next = s
                     next.pos = if back { i } else { i + 1 }
                     out.push(next)
                 }
@@ -308,10 +308,10 @@ fn Tree.ways(r: Tree, mut m: Slow, at: u64, s: State, back: bool) -> Vec<State> 
 fn Tree.repeat(r: Tree, mut m: Slow, a: u64, min: u64, max: u64, greedy: bool, s: State, back: bool) -> Vec<State> {
     let out: Vec<State> = []
     if max == 0 {
-        out.push(s.twin())
+        out.push(s)
         return out
     }
-    let fresh = s.twin()
+    let fresh = s
     r.unset(a, mut fresh.caps)
     let deeper: Vec<State> = []
     let once = r.ways(mut m, a, fresh, back)
@@ -322,15 +322,15 @@ fn Tree.repeat(r: Tree, mut m: Slow, a: u64, min: u64, max: u64, greedy: bool, s
     }
     if min > 0 { return deeper }
     if greedy {
-        deeper.push(s.twin())
+        deeper.push(s)
         return deeper
     }
-    out.push(s.twin())
+    out.push(s)
     out.append_move(deeper)
     out
 }
 
-fn Tree.unset(r: Tree, at: u64, mut caps: Vec<i32>) {
+fn Tree.unset(r: Tree, at: u64, mut caps: [i32; 16]) {
     match r.nodes[at] {
         .Seq { a, b } | .Alt { a, b } => {
             r.unset(a, mut caps)
@@ -352,13 +352,13 @@ fn Tree.unset(r: Tree, at: u64, mut caps: Vec<i32>) {
 fn Tree.search(r: Tree, root: u64, text: [u8], start: u64) -> Option<Vec<i32>> {
     let m = Slow { left: 20000, text: text.to_vec() }
     for at in start..text.len() + 1 {
-        let s = State { pos: at, caps: Vec.filled(2 * r.groups + 2, -1) }
+        let s = State { pos: at, caps: [-1; 16] }
         let found = r.ways(mut m, root, s, false)
         if m.left == 0 { return .None }
         if found.len() > 0 {
-            found[0].caps[0] = at.to_i32()
-            found[0].caps[1] = found[0].pos.to_i32()
-            return .Some(found[0].caps.clone())
+            let caps: Vec<i32> = [at.to_i32(), found[0].pos.to_i32()]
+            for i in 2..2 * r.groups + 2 { caps.push(found[0].caps[i]) }
+            return .Some(caps)
         }
     }
     .Some([])
@@ -388,11 +388,20 @@ fn fast(program: [u8], input: js.Units, start: u32, lead: Option<First>) -> Opti
 // and wide units and with and without the lead, which all agree. `bend` changes the subject.
 fn agrees(mut t: std.Tape, bend: bool) -> bool {
     let r = Tree { nodes: [], groups: 0, icase: t.pick(4) == 0, multiline: t.pick(3) == 0, dot_all: t.pick(3) == 0 }
-    let root = r.grow(mut t, 4)
+    // Three terms in a row, since most mistakes need one term to make another give back.
+    let first = r.grow(mut t, 3)
+    let second = r.grow(mut t, 3)
+    let third = r.grow(mut t, 2)
+    let rest = r.add(.Seq { a: second, b: third })
+    let root = r.add(.Seq { a: first, b: rest })
+    // The reference has room for seven groups.
+    t.assume(r.groups < 8)
+    if r.groups >= 8 { return true }
     let pattern: Vec<u8> = []
     r.write(root, mut pattern)
     let text: Vec<u8> = []
-    for _ in 0..t.pick(9) { text.push(LETTERS[t.pick(6)]) }
+    let letters: u64 = if t.bool() { 2 } else { 6 }
+    for _ in 0..t.pick(9) { text.push(LETTERS[t.pick(letters)]) }
     let start = t.pick(text.len() + 1)
     let bits = (if r.icase { IGNORE_CASE } else { 0 }) | (if r.multiline { MULTILINE } else { 0 }) | if r.dot_all { DOT_ALL } else { 0 }
     let program: Vec<u8> = []
@@ -412,7 +421,7 @@ fn agrees(mut t: std.Tape, bend: bool) -> bool {
 }
 
 test "the matcher equals a naive backtracking reference" {
-    verify.property(seed: 1, trials: 12000) { mut t => agrees(mut t, false) }
+    verify.property(seed: 1, trials: 16000) { mut t => agrees(mut t, false) }
 }
 
 test "a matcher that misreads the first unit is caught" {
