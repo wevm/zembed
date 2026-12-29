@@ -1,0 +1,923 @@
+// Ports `JSON.parse` of src/json.zig at 6818f0cd.
+//
+// `parse` reads one token ahead, so a token error takes precedence over an error in the enclosing
+// value. Positions count UTF-8 bytes. A parse runs no collection, so each heap offset it holds
+// stays valid until it returns.
+namespace js.json
+
+/// Maximum number of open containers during a parse.
+const MAX_PARSE_DEPTH: u32 = 3205
+
+/// The engine formats every error message into 256 bytes, so a message keeps 255.
+const MAX_MESSAGE: u64 = 255
+
+@derive(Copy, Eq)
+@repr(u8)
+enum TokenKind {
+    Eof
+    String
+    Number
+    Ident
+    Char
+}
+
+/// A token: its kind, its units in the text, and its value for a string or a number.
+@derive(Copy)
+struct Token { kind: TokenKind, start: u32, end: u32, value: js.Value, char: u8 = 0 }
+
+/// The UTF-8 bytes and UTF-16 units of one code point.
+@derive(Copy)
+struct Width { bytes: u32, units: u32 }
+
+/// Units `start..start + len` of the text.
+@derive(Copy)
+struct Spelling { start: u32 = 0, len: u32 = 0 }
+
+struct Parser {
+    s: u32
+    len: u32
+    /// Whether the text is Latin-1.
+    narrow: bool
+    /// The heap offset of the text's first unit.
+    base: u64
+    at: u32 = 0
+    tok: Token = Token { kind: .Eof, start: 0, end: 0, value: js.UNDEFINED }
+    /// The private pending array, its elements cell and its capacity. The cell stays put up to
+    /// the next `Vm.reserve`.
+    pending: js.Value
+    items: u32
+    room: u32
+    used: u32 = 0
+    /// The last object keys, which a string token with the same text reuses, so objects of one
+    /// shape share key strings.
+    keys: [u32; 8] = [0; 8]
+    next_key: u32 = 0
+    /// The unescaped spelling of each cached key, including both quotes and the colon.
+    spellings: [Spelling; 8] = [Spelling {}; 8]
+    /// Nested records often reuse the same field positions with different names.
+    by_initial: [u8; 32] = [0; 32]
+    /// String values repeat too. Offsets into this parse only, never across a collection.
+    strings: [u32; 64] = [0; 64]
+    /// The raw cell that records scalar tokens, its entries, and how many hold one. No entries
+    /// means no recording.
+    tape: u32 = 0
+    tape_len: u32 = 0
+    recorded: u32 = 0
+}
+
+@inline
+priv fn record(mut vm: js.Vm, mut p: Parser, token: js.Value) {
+    if p.tape_len == 0 { return }
+    if p.recorded == p.tape_len {
+        p.tape_len = 0
+        return
+    }
+    vm.heap.put_value(p.tape, p.recorded, token)
+    p.recorded += 1
+}
+
+@inline
+priv fn push(mut vm: js.Vm, mut p: Parser, v: js.Value) fails { js.Error } {
+    if p.used == p.room { grow(mut vm, mut p)? }
+    vm.heap.put_value(p.items, p.used, v)
+    p.used += 1
+}
+
+@cold
+priv fn grow(mut vm: js.Vm, mut p: Parser) fails { js.Error } {
+    // Only `reserve` reads the length while this parse holds the array.
+    vm.heap.set_b(p.pending.payload(), p.used)
+    vm.reserve(p.pending, p.used + 1)?
+    let o = vm.obj(p.pending)
+    p.items = o.a
+    p.room = o.c
+}
+
+/// The unit at `i`, or 0 past the end, as the text ends in a NUL byte.
+@inline
+priv fn unit_at(vm: js.Vm, p: Parser, i: u32) -> u16 {
+    if i >= p.len { return 0 }
+    if p.narrow { return vm.heap.bytes[p.base + i.to_u64()].to_u16() }
+    std.bytes.load_u16_le(vm.heap.bytes, p.base + i.to_u64() * 2)
+}
+
+/// The bytes of a Latin-1 text.
+@inline
+priv fn text_of(vm: js.Vm, p: Parser) -> [u8] from { vm } {
+    assert p.narrow
+    vm.heap.bytes[p.base..p.base + p.len.to_u64()]
+}
+
+/// The string of units `start..end`. Reuses a short unescaped string only after comparing the
+/// complete spelling.
+@overflow(wrap)
+priv fn intern(mut vm: js.Vm, mut p: Parser, start: u32, end: u32) -> u32 fails { js.Error } {
+    let n = end - start
+    if n == 0 || n > 24 { return vm.heap.substring(p.s, start, end)? }
+    let first = vm.heap.bytes[p.base + start.to_u64()]
+    let last = vm.heap.bytes[p.base + end.to_u64() - 1]
+    let slot = (((first * 31) ^ last).to_u64() ^ (n.to_u64() * 7)) % 64
+    let known = p.strings[slot]
+    if known != 0 && vm.heap.narrow(known).eq(text_of(vm, p)[start.to_u64()..end.to_u64()]) { return known }
+    let at = vm.heap.substring(p.s, start, end)?
+    p.strings[slot] = at
+    at
+}
+
+/// Caches the key `k` that the current token spelled.
+priv fn remember_key(mut p: Parser, vm: js.Vm, k: u32) {
+    for known in p.keys {
+        if known == k { return }
+    }
+    let i = (p.next_key % 8).to_u64()
+    p.keys[i] = k
+    p.next_key += 1
+    if !p.narrow { return }
+    // An escaped key has no reusable spelling in the unescaped cache.
+    if p.tok.end - p.tok.start != vm.heap.str_len(k) + 2 {
+        p.spellings = [Spelling {}; 8]
+        return
+    }
+    p.spellings[i] = Spelling {}
+    if unit_at(vm, p, p.at) == ':' {
+        p.spellings[i] = Spelling { start: p.tok.start, len: p.at + 1 - p.tok.start }
+        p.by_initial[key_slot(text_of(vm, p), p.tok.start).to_u64()] = i.to_u8()
+    }
+}
+
+/// The cache slot of the key whose opening quote is at `at`, by its two units after the quote.
+@inline
+priv fn key_slot(text: [u8], at: u32) -> u32 {
+    std.bytes.load_u16_le(text, at.to_u64() + 1).to_u32().wrapping_mul(0x9E37_79B1) >> 27
+}
+
+priv fn width(vm: js.Vm, p: Parser, i: u32) -> Width {
+    let u = unit_at(vm, p, i)
+    if u < 0x80 { return Width { bytes: 1, units: 1 } }
+    if u < 0x800 { return Width { bytes: 2, units: 1 } }
+    if u >= 0xD800 && u < 0xDC00 && is_low(unit_at(vm, p, i + 1)) { return Width { bytes: 4, units: 2 } }
+    Width { bytes: 3, units: 1 }
+}
+
+@inline
+priv fn is_char(p: Parser, c: u8) -> bool { p.tok.char == c }
+
+/// Throws a SyntaxError whose stack starts with the current token's place in the text, as
+/// `at <input>:line:column`.
+@cold
+priv fn syntax(mut vm: js.Vm, p: Parser, msg: [u8]) -> js.Error {
+    assert msg.len() > 0
+    assert msg.len() <= MAX_MESSAGE
+    let err = vm.throw_error(vm.realm.syntax_error, msg)
+    let e = vm.exception
+    if !e.is_object() || !vm.obj(e).value.is_string() { return err }
+    // A collection runs the step again, which parses up to this error once more.
+    match try place_on_stack(mut vm, p, e) {
+        .Ok(_) => err,
+        .Err(full) => full,
+    }
+}
+
+priv fn place_on_stack(mut vm: js.Vm, p: Parser, e: js.Value) fails { js.Error } {
+    let where_at = place(vm, p, std.num.min(p.tok.start, p.len))
+    let head = vm.heap.utf8("    at <input>:${where_at.line}:${where_at.col}\n")?
+    let stack = vm.heap.concat(head, vm.obj(e).value.payload())?
+    vm.heap.set_value(e.payload(), js.Value.string(stack))
+}
+
+/// The line and the byte column of unit `at`, counting `\r\n` as one line break.
+priv fn place(vm: js.Vm, p: Parser, at: u32) -> js.Position {
+    assert at <= p.len
+    let found = js.Position { line: 1, col: 1 }
+    let i: u32 = 0
+    while i < at {
+        let u = unit_at(vm, p, i)
+        if u == '\n' || (u == '\r' && unit_at(vm, p, i + 1) != '\n') {
+            found.line += 1
+            found.col = 1
+            i += 1
+            continue
+        }
+        let w = width(vm, p, i)
+        if u != '\r' { found.col += w.bytes }
+        i += w.units
+    }
+    found
+}
+
+@cold
+priv fn end_of_input(mut vm: js.Vm, p: Parser) -> js.Error { syntax(mut vm, p, "Unexpected end of JSON input") }
+
+/// Throws `msg` at unit `at`, with the byte position, line, and column.
+@cold
+priv fn error_at(mut vm: js.Vm, p: Parser, at: u32, msg: str) -> js.Error {
+    assert at <= p.len
+    let target: u32 = 0
+    let i: u32 = 0
+    while i < at {
+        let w = width(vm, p, i)
+        target += w.bytes
+        i += w.units
+    }
+    // The loop jumps over a line break and then steps one more byte, so the byte after a break is
+    // never a break itself, and the column may count one byte past `at`.
+    let pos: u32 = 0
+    let cur: u32 = 0
+    let off: u32 = 0
+    let line: u32 = 1
+    let line_start: u32 = 0
+    while pos < target {
+        let u = unit_at(vm, p, cur)
+        if off == 0 && (u == '\r' || u == '\n') {
+            let step: u32 = if u == '\r' && unit_at(vm, p, cur + 1) == '\n' { 2 } else { 1 }
+            pos += step
+            cur += step
+            line += 1
+            line_start = pos
+        }
+        let w = width(vm, p, cur)
+        if off + 1 < w.bytes {
+            off += 1
+        } else {
+            off = 0
+            cur += w.units
+        }
+        pos += 1
+    }
+    let col = pos - line_start + 1
+    syntax(mut vm, p, "$msg in JSON at position $target (line $line column $col)")
+}
+
+/// Throws `unexpected token: '...'` over the token's text, which a NUL byte ends early.
+@cold
+priv fn unexpected(mut vm: js.Vm, p: Parser) -> js.Error {
+    if p.tok.kind == .Eof { return end_of_input(mut vm, p) }
+    assert p.tok.kind == .Ident || p.tok.kind == .Char
+    let text: Vec<u8> = []
+    text.push_str("unexpected token: '")
+    let i = p.tok.start
+    while i < p.tok.end && text.len() <= MAX_MESSAGE {
+        let u = unit_at(vm, p, i)
+        assert u < 0x80
+        if u == 0 { break }
+        text.push(u.to_u8())
+        i += 1
+    }
+    text.push('\'')
+    text.truncate(MAX_MESSAGE)
+    syntax(mut vm, p, text)
+}
+
+@inline
+priv fn is_low(u: u16) -> bool { u >= 0xDC00 && u < 0xE000 }
+
+@inline
+priv fn is_digit(u: u16) -> bool { u >= '0' && u <= '9' }
+
+priv fn is_ident(u: u16) -> bool {
+    is_digit(u) || (u >= 'a' && u <= 'z') || (u >= 'A' && u <= 'Z') || u == '_' || u == '$'
+}
+
+/// Skips JSON whitespace and reads the next token into `p.tok`.
+priv fn next(mut vm: js.Vm, mut p: Parser) fails { js.Error } {
+    let u = unit_at(vm, p, p.at)
+    while u == ' ' || u == '\t' || u == '\n' || u == '\r' {
+        p.at += 1
+        u = unit_at(vm, p, p.at)
+    }
+    let start = p.at
+    p.tok = Token { kind: .Char, start, end: start + 1, value: js.UNDEFINED }
+    if u == '"' {
+        p.at += 1
+        let at = string_token(mut vm, mut p)?
+        p.tok.value = js.Value.string(at)
+        p.tok.kind = .String
+    } else if u == '-' || is_digit(u) {
+        let v = number_token(mut vm, mut p)?
+        p.tok.value = v
+        p.tok.kind = .Number
+    } else if is_ident(u) {
+        p.at += 1
+        while is_ident(unit_at(vm, p, p.at)) { p.at += 1 }
+        p.tok.kind = .Ident
+    } else {
+        if u == 0 && start >= p.len {
+            p.tok.kind = .Eof
+            p.tok.end = start
+            return
+        }
+        if u >= 0x80 {
+            // A pair encodes one code point. Diagnostics use its high surrogate.
+            let text: Vec<u8> = []
+            text.push_str("Unexpected token '\\u")
+            text.push_hex(u.to_u64(), 4, .Lower)
+            text.push_str("' in JSON")
+            fail syntax(mut vm, p, text)
+        }
+        p.tok.char = u.to_u8()
+        p.at += 1
+    }
+    p.tok.end = p.at
+}
+
+/// Reads the token after a value. A compact input usually has a separator or closer right there.
+/// For anything else, `next` must still report token errors before the enclosing container's.
+@inline
+priv fn after_value(mut vm: js.Vm, mut p: Parser) fails { js.Error } {
+    let i = p.at
+    if p.narrow && i < p.len {
+        let c = vm.heap.bytes[p.base + i.to_u64()]
+        if c == ',' || c == ']' || c == '}' {
+            p.at = i + 1
+            p.tok = Token { kind: .Char, char: c, start: i, end: i + 1, value: js.UNDEFINED }
+            return
+        }
+    }
+    next(mut vm, mut p)?
+}
+
+const POWERS_OF_TEN: [f64; 19] = [
+    1.0, 1.0e1, 1.0e2, 1.0e3, 1.0e4, 1.0e5, 1.0e6, 1.0e7, 1.0e8, 1.0e9, 1.0e10, 1.0e11, 1.0e12,
+    1.0e13, 1.0e14, 1.0e15, 1.0e16, 1.0e17, 1.0e18,
+]
+
+/// A number that a scan read, and the unit after it. With a message, the scan stopped at `end`.
+@derive(Copy)
+struct NumberScan { end: u32, value: f64 = 0.0, problem: NumberProblem = .None }
+
+@derive(Copy, Eq)
+enum NumberProblem {
+    None
+    Minus
+    Zero
+    Fraction
+    Exponent
+}
+
+priv fn NumberProblem.message(n: NumberProblem) -> str {
+    match n {
+        .None => "",
+        .Minus => "No number after minus sign",
+        .Zero => "Unexpected number",
+        .Fraction => "Unterminated fractional number",
+        .Exponent => "Exponent part is missing a number",
+    }
+}
+
+/// The unit at `i`, or 0 past the end.
+@inline
+priv fn or_nul(text: js.Units, n: u32, i: u32) -> u16 { if i < n { text.at(i) } else { 0 } }
+
+/// Reads the number at unit `start`, a minus sign or a digit.
+@inline
+priv fn scan_number(text: js.Units, start: u32) -> NumberScan {
+    let n = text.len()
+    let i = start
+    if or_nul(text, n, i) == '-' {
+        if !is_digit(or_nul(text, n, i + 1)) { return NumberScan { end: i, problem: .Minus } }
+        i += 1
+    }
+    let digits = i
+    let negative = digits > start
+    if or_nul(text, n, i) == '0' && is_digit(or_nul(text, n, i + 1)) { return NumberScan { end: i, problem: .Zero } }
+    let whole: u64 = 0
+    while i < n && is_digit(text.at(i)) {
+        whole = whole.wrapping_mul(10).wrapping_add((text.at(i) - '0').to_u64())
+        i += 1
+    }
+    // An integer of up to 15 digits is below 2^53, so its double is exact, as the decimal reader
+    // would round it. A minus sign keeps -0.
+    let after = or_nul(text, n, i)
+    if i - digits <= 15 && after != '.' && after != 'e' && after != 'E' {
+        let x = whole.to_f64()
+        return NumberScan { end: i, value: if negative { -x } else { x } }
+    }
+    if after == '.' {
+        i += 1
+        if !is_digit(or_nul(text, n, i)) { return NumberScan { end: i, problem: .Fraction } }
+        let fraction = i
+        while i < n && is_digit(text.at(i)) {
+            whole = whole.wrapping_mul(10).wrapping_add((text.at(i) - '0').to_u64())
+            i += 1
+        }
+        after = or_nul(text, n, i)
+        // Clinger's fast path: both integers are exact in binary64, so only the division rounds.
+        // Up to 19 digits fit in u64 even before the exactness check.
+        if i - digits <= 20 && whole <= 1u64 << 53 && after != 'e' && after != 'E' {
+            let x = whole.to_f64() / POWERS_OF_TEN[(i - fraction).to_u64()]
+            return NumberScan { end: i, value: if negative { -x } else { x } }
+        }
+    }
+    if after == 'e' || after == 'E' {
+        i += 1
+        let sign = or_nul(text, n, i)
+        if sign == '+' || sign == '-' { i += 1 }
+        if !is_digit(or_nul(text, n, i)) { return NumberScan { end: i, problem: .Exponent } }
+        while i < n && is_digit(text.at(i)) { i += 1 }
+    }
+    NumberScan { end: i, value: decimal(text.range(start, i)) }
+}
+
+/// The double nearest to a validated decimal. A short Latin-1 token takes the direct reader. Long
+/// numbers need the bounds of `js.number.from_string` on digits and exponent.
+@inline(never)
+priv fn decimal(text: js.Units) -> f64 {
+    if !text.wide && text.bytes.len() <= 32 {
+        match try std.num.parse_f64_bytes(text.bytes) {
+            .Ok(x) => return x,
+            .Err(_) => assert false,
+        }
+    }
+    js.number.from_string(text)
+}
+
+priv fn number_token(mut vm: js.Vm, mut p: Parser) -> js.Value fails { js.Error } {
+    let scan = scan_number(vm.heap.units(p.s), p.at)
+    if scan.problem != .None { fail error_at(mut vm, p, scan.end, scan.problem.message()) }
+    p.at = scan.end
+    js.Value.number(scan.value)
+}
+
+/// What a scan of a string token found: its length in units, where it ends, and whether it has an
+/// escape or a unit above Latin-1.
+@derive(Copy)
+struct StringScan { len: u32, end: u32, escaped: bool, wide: bool }
+
+/// Reads a string after its opening quote. Writes the units into string `out` when it is not 0, so
+/// a first call measures and a second fills.
+priv fn scan_string(mut vm: js.Vm, p: Parser, out: u32) -> StringScan fails { js.Error } {
+    let scan = StringScan { len: 0, end: p.at, escaped: false, wide: false }
+    let i = p.at
+    while true {
+        if i >= p.len { fail end_of_input(mut vm, p) }
+        let c = unit_at(vm, p, i)
+        i += 1
+        if c == '"' { break }
+        if c < 0x20 { fail error_at(mut vm, p, i - 1, "Bad control character in string literal") }
+        if c == '\\' {
+            scan.escaped = true
+            c = escape(mut vm, p, mut i)?
+        }
+        if c >= 0x100 { scan.wide = true }
+        if out != 0 { vm.heap.put_unit(out, scan.len, c) }
+        scan.len += 1
+    }
+    scan.end = i
+    scan
+}
+
+/// Decodes the escape after a backslash at `i`, and moves `i` past it.
+priv fn escape(mut vm: js.Vm, p: Parser, mut i: u32) -> u16 fails { js.Error } {
+    let e = unit_at(vm, p, i)
+    i += 1
+    match e {
+        'b' => 8,
+        'f' => 12,
+        'n' => '\n',
+        'r' => '\r',
+        't' => '\t',
+        '"' | '\\' | '/' => e,
+        'u' => {
+            let c: u16 = 0
+            for _ in 0u32..4 {
+                let h = unit_at(vm, p, i)
+                i += 1
+                let .Some(d) = hex_value(h) else { fail error_at(mut vm, p, i - 1, "Bad Unicode escape") }
+                c = (c << 4) | d
+            }
+            c
+        },
+        _ => {
+            if i > p.len { fail end_of_input(mut vm, p) }
+            fail error_at(mut vm, p, i - 1, "Bad escaped character")
+        },
+    }
+}
+
+priv fn hex_value(u: u16) -> Option<u16> {
+    if is_digit(u) { return .Some(u - '0') }
+    if u >= 'a' && u <= 'f' { return .Some(u - 'a' + 10) }
+    if u >= 'A' && u <= 'F' { return .Some(u - 'A' + 10) }
+    .None
+}
+
+/// Reads a string token after its opening quote and returns the string.
+priv fn string_token(mut vm: js.Vm, mut p: Parser) -> u32 fails { js.Error } {
+    let start = p.at
+    if p.narrow {
+        // Unescaped Latin-1 needs neither a measure pass nor a width check.
+        let end = p.base + p.len.to_u64()
+        let stop = find_special(vm.heap.bytes, p.base + start.to_u64(), end)
+        if stop < end && vm.heap.bytes[stop] == '"' {
+            let i = (stop - p.base).to_u32()
+            p.at = i + 1
+            return intern(mut vm, mut p, start, i)?
+        }
+    }
+    let scan = scan_string(mut vm, p, 0)?
+    if !scan.escaped {
+        assert !p.narrow
+        p.at = scan.end
+        return vm.heap.substring(p.s, start, scan.end - 1)?
+    }
+    let out = vm.heap.new_string(scan.len, scan.wide)?
+    let filled = scan_string(mut vm, p, out)?
+    assert filled.len == scan.len
+    p.at = scan.end
+    out
+}
+
+/// Parses JSON text `s` into a value. The members of every open container wait in one array, an
+/// object's as key and value pairs, after a marker that holds the enclosing container's start. A
+/// container is built at its exact size when it closes.
+pub fn parse(mut vm: js.Vm, s: u32) -> js.Value fails { js.Error } {
+    let pending = vm.new_array(0)?
+    let o = vm.obj(pending)
+    let p = Parser {
+        s,
+        len: vm.heap.str_len(s),
+        narrow: !vm.heap.is_wide(s),
+        base: s.to_u64() + 16,
+        pending,
+        items: o.a,
+        room: o.c,
+    }
+    let result = try parse_text(mut vm, mut p)
+    vm.heap.set_b(pending.payload(), p.used)
+    match result {
+        .Ok(v) => v,
+        .Err(e) => fail e,
+    }
+}
+
+priv fn parse_text(mut vm: js.Vm, mut p: Parser) -> js.Value fails { js.Error } {
+    if p.narrow && p.len >= 1024 {
+        if integer_array(mut vm, p.s)? is .Some(array) { return array }
+    }
+    if p.len >= 1024 && !vm.gc_retry && vm.heap.inject == 0 {
+        let cache = vm.json_tokens
+        let current = cache.epoch == vm.collections
+        let same = current && cache.source != 0 && vm.heap.str_eq(cache.source, p.s)
+        if same && cache.count != 0 { return replay(mut vm, mut p, cache.cell, cache.count)? }
+        // One speculative tape per collection. A different source must repeat first.
+        let recording = cache.source == 0 || !current || same
+        vm.json_tokens = js.JsonTokens { epoch: vm.collections, source: p.s, cell: 0, count: 0 }
+        if recording && p.len <= vm.heap.limit.saturating_sub(vm.heap.top) / 16 {
+            let cell = vm.heap.raw_cell(js.RAW_BYTES, p.len * 2)?
+            vm.json_tokens.cell = cell
+            p.tape = cell
+            p.tape_len = (vm.heap.cell_size(cell) - 16) / 8
+        }
+    }
+    parse_tokens(mut vm, mut p)?
+}
+
+/// The innermost open container: its first member in `pending`, and whether it is an array.
+@derive(Copy)
+struct Open { start: u32, is_array: bool }
+
+priv fn parse_tokens(mut vm: js.Vm, mut p: Parser) -> js.Value fails { js.Error } {
+    let open = Open { start: 0, is_array: false }
+    let depth: u32 = 0
+    next(mut vm, mut p)?
+    loop {
+        if depth >= MAX_PARSE_DEPTH { fail vm.throw_range(js.TOO_DEEP) }
+        let v = js.UNDEFINED
+        if scalar(mut vm, mut p)? is .Some(x) {
+            record(mut vm, mut p, x)
+            v = x
+        } else {
+            // A container opened: the marker saves the enclosing one's state.
+            let marker = open.start * 2 + if open.is_array { 1 } else { 0 }
+            push(mut vm, mut p, js.Value.of_u32(marker))?
+            depth += 1
+            open = Open { start: p.used, is_array: is_char(p, '[') }
+            if open.is_array {
+                next(mut vm, mut p)?
+                if !is_char(p, ']') { continue }
+            } else {
+                if object_key(mut vm, mut p, open.start)? { continue }
+            }
+            after_value(mut vm, mut p)?
+            v = close_container(mut vm, mut p, mut open)?
+            depth -= 1
+        }
+        while true {
+            if depth == 0 { return finish(mut vm, p, v)? }
+            push(mut vm, mut p, v)?
+            if is_char(p, ',') {
+                if open.is_array {
+                    next(mut vm, mut p)?
+                } else {
+                    let _ = object_key(mut vm, mut p, open.start)?
+                }
+                break
+            }
+            if !is_char(p, if open.is_array { ']' } else { '}' }) {
+                let start = p.tok.start
+                if open.is_array { fail error_at(mut vm, p, start, "Expected ',' or ']' after array element") }
+                fail error_at(mut vm, p, start, "Expected ',' or '}' after property value")
+            }
+            after_value(mut vm, mut p)?
+            v = close_container(mut vm, mut p, mut open)?
+            depth -= 1
+        }
+    }
+}
+
+/// The whole text's value `v`, once nothing follows it.
+priv fn finish(mut vm: js.Vm, p: Parser, v: js.Value) -> js.Value fails { js.Error } {
+    if p.tok.kind != .Eof { fail syntax(mut vm, p, "unexpected data at the end") }
+    if p.tape_len != 0 {
+        vm.json_tokens.count = p.recorded
+        // Leave space to replay the tape before collection discards it.
+        let after = (vm.heap.top - vm.pinned).saturating_add(js.COLLECTION_WINDOW)
+        vm.collect_after = std.num.max(vm.collect_after, after)
+    }
+    v
+}
+
+/// The array of a compact text of integers, or none for any other text. Counts them before the
+/// allocation, so the result needs neither a copy of each token nor a growing stack of pending
+/// values. Leaves diagnostics to the full parser.
+priv fn integer_array(mut vm: js.Vm, s: u32) -> Option<js.Value> fails { js.Error } {
+    let .Some(count) = count_integers(vm.heap.narrow(s)) else { return .None }
+    let array = vm.new_array(count)?
+    let cell = vm.obj(array).a
+    let pos = s.to_u64() + 17
+    for i in 0..count {
+        let negative = vm.heap.bytes[pos] == '-'
+        if negative { pos += 1 }
+        let n: u64 = 0
+        while true {
+            let d = vm.heap.bytes[pos].wrapping_sub('0')
+            pos += 1
+            if d > 9 { break }
+            n = n * 10 + d.to_u64()
+        }
+        let x = n.to_f64()
+        vm.heap.put_value(cell, i, js.Value.number(if negative { -x } else { x }))
+    }
+    .Some(array)
+}
+
+/// How many integers of at most 15 digits a compact array text holds, or none for other text.
+priv fn count_integers(bytes: [u8]) -> Option<u32> {
+    let end = bytes.len() - 1
+    if bytes[0] != '[' || bytes[end] != ']' { return .None }
+    let count: u32 = 0
+    let pos: u64 = 1
+    while true {
+        if bytes[pos] == '-' { pos += 1 }
+        let digits = pos
+        while bytes[pos].wrapping_sub('0') <= 9 { pos += 1 }
+        if digits == pos || pos - digits > 15 { return .None }
+        if bytes[digits] == '0' && pos != digits + 1 { return .None }
+        count += 1
+        if pos == end { break }
+        if bytes[pos] != ',' { return .None }
+        pos += 1
+    }
+    .Some(count)
+}
+
+/// Decodes a compact record of small integers straight from a host buffer. Validates before it
+/// allocates. Other spellings and larger records take the full parser.
+pub fn integer_record(mut vm: js.Vm, bytes: [u8]) -> Option<js.Value> fails { js.Error } {
+    let n = bytes.len()
+    if n < 6 || n > 256 || bytes[0] != '{' || bytes[n - 1] != '}' { return .None }
+    let keys: [std.bytes.Span; 8] = [std.bytes.Span { off: 0, len: 0 }; 8]
+    let values: [js.Value; 8] = [js.UNDEFINED; 8]
+    let pos: u64 = 1
+    for i in 0u64..js.MAX_INLINE.to_u64() {
+        if bytes[pos] != '"' { return .None }
+        pos += 1
+        let start = pos
+        while bytes[pos] != '"' {
+            if bytes[pos] < 32 || bytes[pos] >= 128 || bytes[pos] == '\\' || pos + 1 == n { return .None }
+            pos += 1
+        }
+        keys[i] = std.bytes.Span { off: start.to_u32(), len: (pos - start).to_u32() }
+        if bytes[pos + 1] != ':' { return .None }
+        pos += 2
+        let negative = bytes[pos] == '-'
+        if negative { pos += 1 }
+        let digits = pos
+        let x: u32 = 0
+        while bytes[pos] >= '0' && bytes[pos] <= '9' {
+            if pos - digits == 9 { return .None }
+            x = 10 * x + (bytes[pos] - '0').to_u32()
+            pos += 1
+        }
+        if digits == pos || (bytes[digits] == '0' && pos > digits + 1) { return .None }
+        values[i] = js.Value.number(if negative { -x.to_f64() } else { x.to_f64() })
+        if pos + 1 == n { return .Some(small_object(mut vm, bytes, keys, values, i + 1)?) }
+        if bytes[pos] != ',' { return .None }
+        pos += 1
+    }
+    .None
+}
+
+/// An object of the first `n` keys, spans of `bytes`, and values.
+priv fn small_object(
+    mut vm: js.Vm,
+    bytes: [u8],
+    spans: [std.bytes.Span; 8],
+    values: [js.Value; 8],
+    n: u64,
+) -> js.Value fails { js.Error } {
+    let keys: [u32; 8] = [0; 8]
+    for i in 0..n {
+        let from = spans[i].off.to_u64()
+        keys[i] = vm.heap.latin1(bytes[from..from + spans[i].len.to_u64()])?
+    }
+    let b = open_object(mut vm, n.to_u32())?
+    for i in 0..n { add_member(mut vm, mut b, keys[i], values[i]) }
+    close_object(mut vm, b)
+}
+
+/// Rebuilds a value from the `count` tokens of raw cell `tape`. Postfix tokens hold immutable
+/// scalars and keys. An object tag encodes a container's arity and kind, never a reference to an
+/// object the previous caller could have changed.
+priv fn replay(mut vm: js.Vm, mut p: Parser, tape: u32, count: u32) -> js.Value fails { js.Error } {
+    for i in 0..count {
+        let token = vm.heap.value_at(tape, i)
+        if !token.is_object() {
+            push(mut vm, mut p, token)?
+            continue
+        }
+        let desc = token.payload() - 1
+        let from = p.used - (desc >> 1)
+        let v = container(mut vm, p, from, desc & 1 != 0)?
+        p.used = from
+        push(mut vm, mut p, v)?
+    }
+    assert p.used == 1
+    vm.heap.value_at(p.items, 0)
+}
+
+/// Builds the innermost open container from its members in `pending`, drops them and its marker,
+/// and restores the enclosing container from the marker.
+priv fn close_container(mut vm: js.Vm, mut p: Parser, mut open: Open) -> js.Value fails { js.Error } {
+    let from = open.start
+    let out = container(mut vm, p, from, open.is_array)?
+    let tag = 1 + (p.used - from) * 2 + if open.is_array { 1 } else { 0 }
+    record(mut vm, mut p, js.Value.object(tag))
+    let marker = vm.heap.value_at(p.items, from - 1).as_number().to_u32()
+    p.used = from - 1
+    open = Open { start: marker / 2, is_array: marker % 2 == 1 }
+    out
+}
+
+/// The container of the pending members from `from` on.
+priv fn container(mut vm: js.Vm, p: Parser, from: u32, is_array: bool) -> js.Value fails { js.Error } {
+    let n = p.used - from
+    if is_array {
+        let a = vm.new_array(n)?
+        vm.heap.move_bytes(vm.obj(a).a + 16, p.items + 16 + from * 8, n * 8)
+        return a
+    }
+    assert n % 2 == 0
+    if n == 0 { return vm.new_object(vm.realm.object, .Plain)? }
+    let b = open_object(mut vm, n / 2)?
+    let i = from
+    while i < p.used {
+        let k = vm.heap.value_at(p.items, i).payload()
+        let v = vm.heap.value_at(p.items, i + 1)
+        add_member(mut vm, mut b, k, v)
+        i += 2
+    }
+    close_object(mut vm, b)
+}
+
+/// An object under construction: its property table, the members in it, and a bit for each first
+/// unit modulo 64 that a key had.
+@derive(Copy)
+struct Building { object: js.Value, props: u32, count: u32, seen: u64 }
+
+/// A plain object with room for `pairs` members, at least one. A small object holds its members
+/// inline, a larger one in a props cell of exact size.
+priv fn open_object(mut vm: js.Vm, pairs: u32) -> Building fails { js.Error } {
+    let is_inline = pairs <= js.MAX_INLINE
+    let o = vm.new_plain_object(vm.realm.object, if is_inline { pairs } else { 0 })?
+    let at = o.payload()
+    if !is_inline {
+        let cell = vm.heap.raw_cell(js.RAW_PROPS, pairs * js.PROP_SIZE)?
+        vm.heap.set_props(at, cell)
+        vm.heap.set_cap(at, pairs)
+    }
+    assert vm.heap.capacity(at) >= pairs
+    Building { object: o, props: vm.obj(o).props, count: 0, seen: 0 }
+}
+
+/// Adds a member. A repeated key keeps its first place and takes the last value, as
+/// CreateDataProperty on an existing key does.
+priv fn add_member(mut vm: js.Vm, mut b: Building, k: u32, v: js.Value) {
+    // Only a repeated first unit could start a duplicate key. Collisions and empty strings still
+    // take the full comparison, including across widths.
+    let first: u64 = if vm.heap.str_len(k) == 0 { 0 } else { vm.heap.unit(k, 0).to_u64() }
+    let bit = 1u64 << (first & 63)
+    if b.seen & bit != 0 {
+        for j in 0..b.count {
+            let q = vm.heap.prop(b.props, j)
+            if vm.heap.str_eq(q.key, k) {
+                vm.heap.put_prop(b.props, j, js.Prop { value: v, ..q })
+                return
+            }
+        }
+    }
+    b.seen |= bit
+    vm.heap.put_prop(b.props, b.count, js.Prop { key: k, flags: 0, value: v })
+    b.count += 1
+}
+
+priv fn close_object(mut vm: js.Vm, b: Building) -> js.Value {
+    vm.heap.set_count(b.object.payload(), b.count)
+    b.object
+}
+
+/// The value of the current token, or none at a container's opener, which `parse_tokens` opens.
+@inline
+priv fn scalar(mut vm: js.Vm, mut p: Parser) -> Option<js.Value> fails { js.Error } {
+    let t = p.tok
+    match t.kind {
+        .String | .Number => {
+            after_value(mut vm, mut p)?
+            .Some(t.value)
+        },
+        .Ident => {
+            let v = ident_value(vm, p)
+            if v == js.UNDEFINED { fail unexpected(mut vm, p) }
+            after_value(mut vm, mut p)?
+            .Some(v)
+        },
+        .Eof => fail end_of_input(mut vm, p),
+        .Char => {
+            if t.char != '[' && t.char != '{' { fail unexpected(mut vm, p) }
+            .None
+        },
+    }
+}
+
+/// The value the current identifier names, or undefined.
+priv fn ident_value(vm: js.Vm, p: Parser) -> js.Value {
+    if ident_is(vm, p, "true") { return js.TRUE }
+    if ident_is(vm, p, "false") { return js.FALSE }
+    if ident_is(vm, p, "null") { return js.NULL }
+    js.UNDEFINED
+}
+
+priv fn ident_is(vm: js.Vm, p: Parser, word: [u8]) -> bool {
+    if (p.tok.end - p.tok.start).to_u64() != word.len() { return false }
+    for i in 0..word.len() {
+        if unit_at(vm, p, p.tok.start + i.to_u32()) != word[i].to_u16() { return false }
+    }
+    true
+}
+
+/// Reads an object key, its colon and the token after it. Returns false for an empty object. Tries
+/// the whole key and colon before tokenizing: its prefix predicts a cache slot, but only equal bytes
+/// can skip the scan.
+priv fn object_key(mut vm: js.Vm, mut p: Parser, start: u32) -> bool fails { js.Error } {
+    let n = p.used - start
+    if p.narrow && p.at + 2 < p.len {
+        if known_key(vm, p) is .Some(i) {
+            p.at += p.spellings[i].len
+            next(mut vm, mut p)?
+            let k = js.Value.string(p.keys[i])
+            record(mut vm, mut p, k)
+            push(mut vm, mut p, k)?
+            return true
+        }
+    }
+    next(mut vm, mut p)?
+    if n == 0 && is_char(p, '}') { return false }
+    if p.tok.kind != .String {
+        let at = p.tok.start
+        fail error_at(mut vm, p, at, "Expected property name or '}'")
+    }
+    let k = p.tok.value
+    remember_key(mut p, vm, k.payload())
+    next(mut vm, mut p)?
+    if !is_char(p, ':') {
+        let at = p.tok.start
+        fail error_at(mut vm, p, at, "Expected ':' after property name")
+    }
+    next(mut vm, mut p)?
+    record(mut vm, mut p, k)
+    push(mut vm, mut p, k)?
+    true
+}
+
+/// The cached key whose spelling the text holds at `p.at`.
+@inline
+priv fn known_key(vm: js.Vm, p: Parser) -> Option<u64> {
+    let text = text_of(vm, p)
+    let i = p.by_initial[key_slot(text, p.at).to_u64()].to_u64()
+    let spelling = p.spellings[i]
+    let from = p.at.to_u64()
+    let len = spelling.len.to_u64()
+    if len == 0 || from + len > text.len() { return .None }
+    let known = spelling.start.to_u64()
+    if text[from..from + len].eq(text[known..known + len]) { .Some(i) } else { .None }
+}

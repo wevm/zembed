@@ -1,0 +1,90 @@
+// Ports the natives of src/json.zig at 6818f0cd. js/json/parse.blood holds `JSON.parse` and
+// js/json/write.blood the native half of `JSON.stringify`. Both are iterative, so nesting depth
+// costs heap, not native stack. Fixed depth limits bound both walks independently of the host's
+// stack size.
+namespace js.json
+
+/// `JSON.parse(text, reviver)`. A reviver runs in `builtins.js`.
+priv fn parse_native(mut vm: js.Vm, args: js.Args) -> js.Value fails { js.Error } {
+    assert vm.realm.syntax_error != 0
+    if vm.is_callable(vm.arg(args, 1)) { return vm.slow_path("jsonParse")? }
+    let s = vm.to_str(vm.arg(args, 0))?
+    parse(mut vm, s)?
+}
+
+priv fn raw_json_error(mut vm: js.Vm) -> js.Error {
+    vm.throw_error(vm.realm.syntax_error, "invalid rawJSON string")
+}
+
+/// `JSON.rawJSON(text)`: a frozen object with no prototype that holds JSON text for a primitive.
+/// Its first and last units must be a lowercase letter, a digit, `-`, or `"`, and it parses.
+priv fn raw_json(mut vm: js.Vm, args: js.Args) -> js.Value fails { js.Error } {
+    let s = vm.to_str(vm.arg(args, 0))?
+    let n = vm.heap.str_len(s)
+    if n == 0 { fail raw_json_error(mut vm) }
+    if !raw_edge(vm.heap.unit(s, 0)) || !raw_edge(vm.heap.unit(s, n - 1)) { fail raw_json_error(mut vm) }
+    match try parse(mut vm, s) {
+        .Ok(_) => {},
+        .Err(e) => {
+            if e == js.Error.Throw { fail raw_json_error(mut vm) }
+            fail e
+        },
+    }
+    let o = vm.new_object(0, .Plain)?
+    let k = vm.key("rawJSON")?
+    vm.set_own(o, k, js.Value.string(s), js.PROP_READONLY | js.PROP_NONCONFIG)?
+    vm.heap.set_bits(o.payload(), vm.obj(o).bits | js.IS_RAW_JSON)
+    vm.heap.set_lock(o.payload(), js.LOCK_CLOSED | js.LOCK_SEALED | js.LOCK_FROZEN)
+    o
+}
+
+priv fn raw_edge(u: u16) -> bool { (u >= 'a' && u <= 'z') || (u >= '0' && u <= '9') || u == '-' || u == '"' }
+
+/// `__intrinsics.stringify(value, keys, gap)`, where `JSON.stringify` already turned the replacer
+/// into a list of unique keys or undefined, and the space into a gap string. Returns the native
+/// itself when the value needs a call into JavaScript.
+priv fn stringify_native(mut vm: js.Vm, args: js.Args) -> js.Value fails { js.Error } {
+    let self_native = vm.current_native
+    let keys = vm.arg(args, 1)
+    let space = vm.arg(args, 2)
+    if keys != js.UNDEFINED { assert vm.obj(keys).class == .Array }
+    let gap_str: u32 = 0
+    let gap: u32 = 0
+    if space != js.UNDEFINED {
+        gap_str = space.payload()
+        let gap_len = std.num.min(10, vm.heap.str_len(gap_str))
+        if gap_len > 0 { gap = gap_len | GAP_STRING }
+    }
+    let options = js.json.Options { gap, replacer_keys: keys }
+    run(mut vm, vm.arg(args, 0), options, gap_str)? ?? self_native
+}
+
+/// `__intrinsics.unbox(v)`: the primitive inside a Number, String, or Boolean object, else `v`.
+priv fn unbox(vm: js.Vm, v: js.Value) -> js.Value { if vm.is_class(v, .Box) { vm.obj(v).value } else { v } }
+
+pub fn native(mut vm: js.Vm, id: u32, this: js.Value, args: js.Args) -> js.Value fails { js.Error } {
+    match id {
+        js.id.JSON_PARSE | js.id.INTRINSICS_JSON_PARSE => parse_native(mut vm, args)?,
+        js.id.JSON_RAW_JSON => raw_json(mut vm, args)?,
+        js.id.JSON_IS_RAW_JSON => {
+            let v = vm.arg(args, 0)
+            js.Value.boolean(v.is_object() && vm.obj(v).bits & js.IS_RAW_JSON != 0)
+        },
+        js.id.INTRINSICS_STRINGIFY => stringify_native(mut vm, args)?,
+        _ => {
+            assert id == js.id.INTRINSICS_UNBOX
+            unbox(vm, vm.arg(args, 0))
+        },
+    }
+}
+
+// Byte classes of a `find_stop_nibble` scan: a control byte, a quote and a backslash.
+const SPECIAL_LOW: [u8; 16] = [1, 1, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 5, 1, 1, 1]
+const SPECIAL_HIGH: [u8; 16] = [1, 1, 2, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+
+/// The first control byte, quote or backslash of `bytes[from..to]`, or `to`. Such a byte ends a
+/// run of a Latin-1 string that needs no escape.
+@inline
+priv fn find_special(bytes: [u8], from: u64, to: u64) -> u64 {
+    std.bytes.find_stop_nibble(bytes, from, to, SPECIAL_LOW, SPECIAL_HIGH)
+}
