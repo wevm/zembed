@@ -1,0 +1,71 @@
+// Checks the ten bytes a cell writes before the engine's snapshot, which arrive from outside the
+// process. `apps/zembed_cell/engine_tests.blood` fuzzes a whole snapshot, since only a program
+// links the realm that a thaw needs.
+namespace cell.thaw_tests
+
+/// The phase bytes of specs/javascript/018-cells, in their order.
+priv const PHASES: [cell.run_protocol.Phase; 7] = [.Idle, .Running, .Paused, .Waiting, .Done, .Failed, .Blocked]
+
+/// Whether the reader takes mode byte `mode` and stage byte `stage` for what they are: the phase
+/// in the low six bits, a deterministic clock at 64, a session at 128, and four stages. `swap`
+/// plants a reader that confuses the two flags.
+priv fn mode_reads(slice: u64, mode: u64, stage: u64, swap: bool) -> bool {
+    let bytes: Vec<u8> = []
+    bytes.push_u64_le(slice)
+    bytes.push(mode.to_u8())
+    bytes.push(stage.to_u8())
+    let read = cell.read_prefix(bytes)
+    let known = mode % 64 < 7 && stage < 4
+    let .Some(p) = read else { return !known }
+    let session = if swap { p.deterministic } else { p.session }
+    let deterministic = if swap { p.session } else { p.deterministic }
+    known
+        && p.run.slice == slice
+        && p.run.phase == PHASES[mode % 64]
+        && p.run.stage.byte().to_u64() == stage
+        && session == (mode >= 128)
+        && deterministic == (mode / 64 % 2 == 1)
+}
+
+test "every mode and stage byte reads as the format says" {
+    for mode: u64 in 0..256 {
+        for stage: u64 in 0..256 { assert mode_reads(0x0102_0304_0506_0708, mode, stage, false) }
+    }
+    let swapped = verify.check(seed: 31, trials: 200) { mut t =>
+        mode_reads(t.draw<u64>(), t.pick(256), t.pick(6), true)
+    }
+    verify.breaks("swapped", swapped, .{}).assert_caught()
+}
+
+test "bytes shorter than the prefix are no snapshot" {
+    for len: u64 in 0..10 { assert cell.read_prefix(std.Vec.zeroed_u8(len)) is .None }
+}
+
+test "a thaw takes only a stop the protocol can reach" {
+    // Each row: a phase, a stage, and the stop of the engine that belongs to them.
+    let rows: [(cell.run_protocol.Phase, cell.run_protocol.Stage, js.PausedKind); 9] = [
+        (.Paused, .Module, .Call),
+        (.Paused, .Resolve, .Call),
+        (.Paused, .Jobs, .Jobs),
+        (.Blocked, .Module, .Call),
+        (.Blocked, .Resolve, .Call),
+        (.Blocked, .Jobs, .Jobs),
+        (.Waiting, .None, .None),
+        (.Done, .None, .None),
+        (.Failed, .None, .None),
+    ]
+    let taken: u64 = 0
+    for phase in PHASES {
+        for stage: u8 in 0..4 {
+            for kind in [js.PausedKind.None, js.PausedKind.Call, js.PausedKind.Jobs] {
+                let .Some(named) = cell.run_protocol.Stage.from_byte(stage) else { continue }
+                let want = false
+                for row in rows { want = want || (row.0 == phase && row.1 == named && row.2 == kind) }
+                let run = cell.run_protocol.State { phase, stage: named, slice: 1 }
+                assert cell.stops_agree(run, kind) == want
+                if want { taken += 1 }
+            }
+        }
+    }
+    assert taken == rows.len()
+}

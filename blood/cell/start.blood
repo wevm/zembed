@@ -1,0 +1,302 @@
+// Ports the start of a run in src/cell/cell.zig at 6818f0cd: the prelude's boot, the compiled
+// module a repeated source reuses, and a session's turns.
+namespace cell
+
+/// The most mutable realm blocks a prepared module may have changed.
+const PREPARED_BLOCKS: u64 = 16
+const BLOCK: u32 = 1024
+/// The most heap above the realm a prepared module keeps.
+const PREPARED_BYTES: u32 = 65_536
+
+/// One private image for a repeated module. Only the trusted prelude and the compiler have run at
+/// this point. It never retains a user instruction's effects or a pending promise.
+priv struct Prepared {
+    bytes: Vec<u8>
+    closure: js.Value
+    host: js.Value
+    modules: u32
+    slot: js.Value
+    fuel: u64
+    /// Where the heap keeps `performance.timeOrigin`'s value.
+    origin: u32
+    top: u32
+    /// The realm blocks of `BLOCK` bytes that the prelude changed, the first `bytes` in order.
+    blocks: Vec<u32>
+}
+
+fn Cell.capture(c: Cell, closure: js.Value, image: Image) -> Option<Prepared> {
+    let vm: view js.Vm = c.vm
+    let pinned = vm.pinned
+    let top = vm.heap.top
+    if vm.collections != 0 || top - pinned > PREPARED_BYTES { return .None }
+    assert closure.is_object()
+    assert vm.fp == 0
+    let origin = c.origin_at() ?? 0
+    if origin == 0 { return .None }
+    let template = image.template()
+    let blocks: Vec<u32> = []
+    let bytes: Vec<u8> = []
+    let at = vm.heap.frozen
+    while at < pinned {
+        let end = std.num.min(at + BLOCK, pinned)
+        let now: [u8] = vm.heap.bytes[at.to_u64()..end.to_u64()]
+        if now != template[at.to_u64()..end.to_u64()] {
+            if blocks.len() == PREPARED_BLOCKS { return .None }
+            blocks.push(at)
+            bytes.push_bytes(now)
+        }
+        at = end
+    }
+    bytes.push_bytes(vm.heap.bytes[pinned.to_u64()..top.to_u64()])
+    .Some(Prepared {
+        bytes: move bytes,
+        closure,
+        host: vm.extra_roots[1],
+        modules: vm.realm.modules,
+        slot: vm.extra_roots[3],
+        fuel: c.fuel - vm.fuel,
+        origin,
+        top,
+        blocks: move blocks,
+    })
+}
+
+/// The heap offset of `performance.timeOrigin`'s value while it holds the run's origin.
+fn Cell.origin_at(c: Cell) -> Option<u32> {
+    let perf = c.vm.realm.performance
+    let origin = js.Value.number(c.vm.time_origin)
+    for i in 0..c.vm.prop_count(perf) {
+        let p = c.vm.prop(perf, i)
+        if p.value == origin && c.vm.heap.str_is(p.key, "timeOrigin") {
+            return .Some(c.vm.heap.obj(perf).props + 16 + i * js.PROP_SIZE + 8)
+        }
+    }
+    .None
+}
+
+/// Puts a prepared module back in the heap of a cell that just began. The fresh clock and random
+/// seed belong to this run, never to the image.
+fn Cell.load(mut c: Cell, p: Prepared) {
+    assert c.vm.collections == 0
+    assert c.vm.fp == 0
+    let pinned = c.vm.pinned
+    let from: u64 = 0
+    for at in p.blocks {
+        let len = std.num.min(BLOCK, pinned - at)
+        c.vm.heap.mark(at, len)
+        c.vm.heap.bytes.copy_from_slice(at.to_u64(), p.bytes, from, len.to_u64())
+        from += len.to_u64()
+    }
+    c.vm.heap.bytes.copy_from_slice(pinned.to_u64(), p.bytes, from, (p.top - pinned).to_u64())
+    c.vm.heap.top = p.top
+    c.vm.heap.put_u64(p.origin, js.Value.number(c.vm.time_origin).raw)
+    c.vm.extra_roots[1] = p.host
+    c.vm.realm.modules = p.modules
+    c.vm.extra_roots[3] = p.slot
+    c.vm.fuel -= p.fuel
+}
+
+/// Runs the prelude, then `source` as an async module, until it finishes or waits.
+pub fn Cell.start(mut c: Cell, image: Image, context: [u8], source: [u8]) -> State needs { Host } {
+    c.start_with_language(image, context, source, .Js)
+}
+
+/// Starts `source`, which TypeScript types may annotate. A thaw continues the compiled closure
+/// without compiling the source again.
+pub fn Cell.start_with_language(mut c: Cell, image: Image, context: [u8], source: [u8], language: Language) -> State needs { Host } {
+    let kept = std.mem.replace(mut c.source, [])
+    let same = c.language == language && !kept.is_empty() && kept == source && c.vm.heap.inject == 0 && c.vm.fuel == c.fuel
+    if !same {
+        c.prepared = .None
+        kept = source.to_vec()
+        c.language = language
+    }
+    c.name_prelude(image)
+    c.vm.sources[2].name = "<cell>"
+    c.vm.sources[2].text = move kept
+    if std.mem.replace(mut c.prepared, .None) is .Some(prepared) {
+        if c.vm.fuel >= prepared.fuel {
+            c.load(prepared)
+            let closure = prepared.closure
+            c.prepared = .Some(move prepared)
+            return c.launch(closure, context)
+        }
+    }
+    if c.boot() is .Some(stop) { return stop }
+    let kind: js.compiler.Kind = if language == .Ts { .TypescriptModule } else { .Module }
+    let compiled = js.execution.compile(mut c.vm, source, kind, 2)
+    if compiled is .Value(closure) {
+        if same { c.prepared = c.capture(closure, image) }
+        return c.launch(closure, context)
+    }
+    let plan = cell.run_protocol.step(mut c.run, .Start(c.left()))
+    c.set_fuel(plan)
+    c.after(compiled)
+}
+
+/// Runs the prelude on a restored realm. None to go on.
+fn Cell.boot(mut c: Cell) -> Option<State> needs { Host } {
+    let args = match try c.prelude_args() {
+        .Ok(args) => args,
+        .Err(_) => return .Some(c.fail_with(.Memory)),
+    }
+    assert c.vm.realm.host != 0
+    let prelude = js.Value.object(c.vm.realm.host)
+    match c.call(prelude, js.UNDEFINED, args) {
+        .Value(loader) => { c.vm.realm.modules = loader.payload() },
+        .Threw(e) => return .Some(c.fail_value(e)),
+        .OutOfFuel => return .Some(c.fail_with(.Fuel)),
+        _ => return .Some(c.fail_with(.Memory)),
+    }
+    let zc = match try c.global("__zc") {
+        .Ok(v) => v,
+        .Err(_) => return .Some(c.fail_with(.Memory)),
+    }
+    c.vm.extra_roots[1] = zc
+    .None
+}
+
+fn Cell.prelude_args(mut c: Cell) -> [js.Value; 7] fails { js.Error } {
+    assert c.vm.fp == 0
+    assert c.vm.extra_roots[3] == js.UNDEFINED
+    let slots = c.vm.new_array(js.builtins.CELL_SLOTS)?
+    c.vm.extra_roots[3] = slots
+    let exit = js.builtins.new_native(mut c.vm, js.id.INTRINSICS_EXIT)?
+    let call = js.builtins.new_native(mut c.vm, js.id.INTRINSICS_CELL_CALL)?
+    let settle = js.builtins.new_native(mut c.vm, js.id.INTRINSICS_CELL_SETTLE)?
+    let modules = if c.vm.realm.modules == 0 { js.UNDEFINED } else { js.Value.object(c.vm.realm.modules) }
+    let holds = js.builtins.new_native(mut c.vm, js.id.INTRINSICS_CELL_HOLDS)?
+    [js.Value.object(c.vm.realm.global), exit, slots, call, settle, modules, holds]
+}
+
+fn Cell.launch(mut c: Cell, closure: js.Value, context: [u8]) -> State needs { Host } {
+    // Context initialization can collect and move the module before its first instruction.
+    c.vm.extra_roots[2] = closure
+    if c.configure(context) is .Some(stop) { return stop }
+    let module = c.vm.extra_roots[2]
+    c.vm.extra_roots[2] = js.UNDEFINED
+    c.execute(module)
+}
+
+/// Binds the synchronous adapter and hands the context to the prelude. None to go on.
+fn Cell.configure(mut c: Cell, context: [u8]) -> Option<State> needs { Host } {
+    if c.sync_context.is_some() {
+        let bind = match try c.global("__zembedBind") {
+            .Ok(v) => v,
+            .Err(_) => return .Some(c.fail_with(.Image)),
+        }
+        let sync = match try js.builtins.new_native(mut c.vm, js.id.SANDBOX) {
+            .Ok(v) => v,
+            .Err(_) => return .Some(c.fail_with(.Memory)),
+        }
+        match c.call(bind, js.UNDEFINED, [sync]) {
+            .Value(_) => {},
+            .Threw(e) => return .Some(c.fail_value(e)),
+            // The binding runs on the cell's budget, so a small budget stops it as it stops the
+            // context setup below.
+            .OutOfFuel => return .Some(c.fail_with(.Fuel)),
+            .OutOfMemory => return .Some(c.fail_with(.Memory)),
+            _ => return .Some(c.fail_with(.Runtime)),
+        }
+    }
+    c.pass_text(11, context)
+}
+
+/// Calls the prelude's function in slot `slot` with `text`. None to go on.
+fn Cell.pass_text(mut c: Cell, slot: u32, text: [u8]) -> Option<State> needs { Host } {
+    assert c.vm.fp == 0
+    let .Some(input) = c.heap_string(text) else { return .Some(c.fail_with(.Memory)) }
+    match c.call(c.slot(slot), js.UNDEFINED, [input]) {
+        .Value(_) => .None,
+        .Threw(e) => .Some(c.fail_value(e)),
+        .OutOfFuel => .Some(c.fail_with(.Fuel)),
+        _ => .Some(c.fail_with(.Memory)),
+    }
+}
+
+fn Cell.execute(mut c: Cell, closure: js.Value) -> State needs { Host } {
+    let module = closure
+    if !c.stored.is_empty() {
+        let text = std.mem.replace(mut c.stored, [])
+        // Setting the values can collect and move the module before its first instruction.
+        c.vm.extra_roots[2] = module
+        if c.pass_text(14, text) is .Some(stop) { return stop }
+        module = c.vm.extra_roots[2]
+        c.vm.extra_roots[2] = js.UNDEFINED
+    }
+    let plan = cell.run_protocol.step(mut c.run, .Start(c.left()))
+    c.set_fuel(plan)
+    let outcome = c.call(module, js.UNDEFINED, [])
+    c.after(outcome)
+}
+
+/// Installs the prelude once. Setup consumes its own bounded run, never a turn's slice.
+pub fn Cell.init_session(mut c: Cell, image: Image, context: [u8]) -> State needs { Host } {
+    assert c.run.phase == .Idle
+    c.run.slice = 0
+    let state = c.start(image, context, "")
+    c.session = state == .Done
+    state
+}
+
+/// Runs `source` as a session's next turn, or returns none while the last one has not ended. Each
+/// turn owns a fresh run protocol. Only the realm and the host bridge persist. A suspended or
+/// exhausted run never accepts another source or a fuel refill. `grants` is a JSON array of the
+/// tools the turn may import.
+pub fn Cell.turn(mut c: Cell, mut trees: cell.budget.Trees, source: [u8], language: Language, max_checks: u64, slice: u64, grants: [u8]) -> Option<State> needs { Host } {
+    if !c.session || c.run.phase != .Done { return .None }
+    c.detach(mut trees)
+    assert c.vm.paused.kind == .None
+    assert c.vm.fp == 0
+    c.run = cell.run_protocol.State { slice }
+    c.unknown = false
+    // Each turn reports only its own stop. A caught heap failure must not taint the next.
+    c.limit = .None
+    c.vm.extra_roots[0] = js.UNDEFINED
+    let left = std.num.min(c.fuel, budget_of(max_checks))
+    let plan = cell.run_protocol.step(mut c.run, .Start(left))
+    c.set_fuel(plan)
+    // Rebind imports even after a thaw. Prior references still require host dispatch.
+    let names = js.UNDEFINED
+    if !grants.is_empty() {
+        let .Some(text) = c.heap_string(grants) else { return .Some(c.fail_with(.Memory)) }
+        names = text
+    }
+    c.set_slot(13, names)
+    let kind: js.compiler.Kind = if language == .Ts { .TypescriptAsyncScript } else { .AsyncScript }
+    let first = js.execution.evaluate(mut c.vm, source, kind, 2)
+    if first is .Syntax(d) {
+        let _ = cell.run_protocol.step(mut c.run, .Ran { outcome: .Threw, left: c.left(), settled: .Pending })
+        c.run.phase = .Done
+        return .Some(c.syntax_error(source, d))
+    }
+    let outcome = c.serve(first)
+    .Some(c.after(outcome))
+}
+
+/// `globalThis[name]`. The key's allocation retries after one collection, so a seeded failure
+/// during boot meets a retry. A full heap still fails the second attempt.
+fn Cell.global(mut c: Cell, name: [u8]) -> js.Value fails { js.Error } {
+    let key = match try c.vm.key(name) {
+        .Ok(key) => key,
+        .Err(e) => {
+            if e != .NeedGc { fail e }
+            js.gc.collect(mut c.vm)
+            c.vm.key(name)?
+        },
+    }
+    let base = js.Value.object(c.vm.realm.global)
+    c.vm.get_prop(base, key)?
+}
+
+/// A heap string of `text`, or none when the heap has no room. A growable heap starts small, so
+/// it collects and grows once to make room.
+fn Cell.heap_string(mut c: Cell, text: [u8]) -> Option<js.Value> {
+    if (try c.vm.heap.utf8(text)) is .Ok(s) { return .Some(js.Value.string(s)) }
+    if c.vm.heap.ceiling == 0 { return .None }
+    js.gc.collect(mut c.vm)
+    match try c.vm.heap.utf8(text) {
+        .Ok(s) => .Some(js.Value.string(s)),
+        .Err(_) => .None,
+    }
+}

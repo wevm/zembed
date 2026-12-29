@@ -1,0 +1,435 @@
+// Ports the reports of src/cell/cell.zig at 6818f0cd: the JSON a stopped cell returns.
+//
+// A report with at most one new call and one new store is written here from the prelude's slots.
+// Any other goes through `__zc.report()`. SDK reports preserve event order without repeating
+// payloads. After a thaw, the host needs every pending call and all writes, even those in earlier
+// reports. It commits writes at the cell's exit.
+namespace cell
+
+/// Whether a report of one effect takes the compact tuple form, which only the SDK reads.
+const TUPLE_REPORTS: bool = false
+
+/// The one effect of a report, borrowed from the stopped VM until the next entry: a call's tool
+/// and input, or a stored key and value, as offsets of ASCII strings. The JSON report still sets
+/// the byte limit.
+@derive(Copy)
+pub struct Simple {
+    /// The call's id, or none for a store or no effect.
+    id: Option<u32> = .None
+    key: Option<u32> = .None
+    text: Option<u32> = .None
+    /// The array of a packed batch's inputs and promises, or undefined.
+    pairs: js.Value = js.UNDEFINED
+}
+
+/// The tool a call names, or the key a store sets.
+pub fn Cell.effect_key(c: Cell, effect: Simple) -> [u8] {
+    match effect.key {
+        .Some(at) => c.vm.heap.narrow(at),
+        .None => "",
+    }
+}
+
+/// The input of call `i` of a batch, or the lone call's input or store's value.
+pub fn Cell.effect_input(c: Cell, effect: Simple, i: u32) -> [u8] {
+    if effect.pairs != js.UNDEFINED { return c.vm.heap.narrow(c.vm.element(effect.pairs, i * 2).payload()) }
+    match effect.text {
+        .Some(at) => c.vm.heap.narrow(at),
+        .None => "",
+    }
+}
+
+/// How many calls a batch holds, or 0 for a lone effect.
+pub fn Cell.effect_count(c: Cell, effect: Simple) -> u32 {
+    if effect.pairs == js.UNDEFINED { 0 } else { c.vm.buffered(effect.pairs) / 2 }
+}
+
+/// The offset of string `v` when it is ASCII, whose bytes the heap and the decoded report share.
+/// Other strings go through the wire reader for conversion and surrogate handling.
+fn ascii(h: js.Heap, v: js.Value) -> Option<u32> {
+    if !v.is_string() || h.is_wide(v.payload()) { return .None }
+    if std.bytes.is_ascii(h.narrow(v.payload())) { .Some(v.payload()) } else { .None }
+}
+
+/// The first slots of the prelude's array, which a report without the prelude reads.
+@derive(Copy)
+struct Effects {
+    id: js.Value
+    tool: js.Value
+    input: js.Value
+    pairs: js.Value
+    reported: js.Value
+    mixed: js.Value
+    key: js.Value
+    value: js.Value
+}
+
+fn Cell.effects(c: Cell) -> Effects {
+    Effects {
+        id: c.slot(0),
+        tool: c.slot(1),
+        input: c.slot(2),
+        pairs: c.slot(3),
+        reported: c.slot(4),
+        mixed: c.slot(5),
+        key: c.slot(6),
+        value: c.slot(7),
+    }
+}
+
+/// Whether a call waits that no report named.
+fn Effects.calls(e: Effects) -> bool { e.id != js.UNDEFINED && e.reported != js.TRUE }
+
+fn Effects.stores(e: Effects) -> bool { e.key != js.UNDEFINED }
+
+fn single_effect(h: js.Heap, e: Effects) -> Option<Simple> {
+    let call = e.calls()
+    if !call && !e.stores() { return .Some(Simple {}) }
+    if call && e.stores() { return .None }
+    if call && e.id.as_number() > 4_294_967_295.0 { return .None }
+    let key = ascii(h, if call { e.tool } else { e.key })
+    let text = ascii(h, if call { e.input } else { e.value })
+    if key is .None || text is .None { return .None }
+    let id: Option<u32> = if call { .Some(e.id.as_number().to_u32()) } else { .None }
+    .Some(Simple { id, key, text })
+}
+
+/// Writes the new call and store of `e`, in the field order `JSON.stringify` gives the prelude's
+/// report, without building temporary JavaScript objects.
+fn push_simple(mut out: Vec<u8>, h: js.Heap, e: Effects) {
+    out.push_bytes("{\"calls\":[")
+    if e.calls() {
+        out.push_bytes("{\"id\":")
+        out.push_u64(e.id.as_number().to_u64())
+        out.push_bytes(",\"input\":")
+        if e.input == js.UNDEFINED {
+            out.push_bytes("\"null\",\"omitted\":true")
+        } else {
+            push_json(mut out, h, e.input.payload())
+        }
+        out.push_bytes(",\"tool\":")
+        push_json(mut out, h, e.tool.payload())
+        out.push('}')
+    }
+    out.push_bytes("],\"output\":[]")
+    if e.stores() {
+        out.push_bytes(",\"stores\":[{\"key\":")
+        push_json(mut out, h, e.key.payload())
+        out.push_bytes(",\"value\":")
+        push_json(mut out, h, e.value.payload())
+        out.push_bytes("}]")
+    }
+    out.push('}')
+}
+
+/// Writes the one new effect of `e` as a tuple, whose value is the JSON text itself. Only one new
+/// effect can omit the order vector. Error reports need the object envelope.
+fn push_tuple(mut out: Vec<u8>, h: js.Heap, e: Effects) {
+    assert e.mixed != js.TRUE
+    let call = e.calls()
+    out.push('[')
+    if call {
+        out.push_u64(e.id.as_number().to_u64())
+        out.push(',')
+    }
+    push_json(mut out, h, (if call { e.tool } else { e.key }).payload())
+    out.push(',')
+    h.push_utf8((if call { e.input } else { e.value }).payload(), mut out)
+    out.push(']')
+}
+
+/// Writes a packed batch's calls with the full ordered envelope, including its byte limit. No
+/// mixed effects can enter this path. Each pair stays rooted until its answer arrives. Returns
+/// the batch as one effect when a host can read it without the JSON.
+fn push_batch(mut out: Vec<u8>, vm: js.Vm, e: Effects) -> Option<Simple> {
+    let count = vm.buffered(e.pairs) / 2
+    let first = e.id.as_number().to_u64()
+    assert count >= 2
+    assert e.reported == js.FALSE
+    let key = ascii(vm.heap, e.tool)
+    let direct = key.is_some() && first + count.to_u64() - 1 <= 0xFFFF_FFFF
+    out.push_bytes("{\"calls\":[")
+    for i in 0..count {
+        let input = vm.element(e.pairs, i * 2)
+        if i != 0 { out.push(',') }
+        out.push_bytes("{\"id\":")
+        out.push_u64(first + i.to_u64())
+        out.push_bytes(",\"input\":")
+        direct = direct && ascii(vm.heap, input).is_some()
+        push_json(mut out, vm.heap, input.payload())
+        out.push_bytes(",\"tool\":")
+        push_json(mut out, vm.heap, e.tool.payload())
+        out.push('}')
+    }
+    out.push_bytes("],\"output\":[],\"order\":\"")
+    for _ in 0..count { out.push('c') }
+    out.push_bytes("\"}")
+    if direct { .Some(Simple { id: .Some(first.to_u32()), key, pairs: e.pairs }) } else { .None }
+}
+
+/// Appends string `s` as a JSON string, as `JSON.stringify` writes it: lone surrogates and control
+/// characters as lowercase `\u` escapes.
+fn push_json(mut out: Vec<u8>, h: js.Heap, s: u32) {
+    out.push('"')
+    if h.is_wide(s) { push_wide(mut out, h, s) } else { push_narrow(mut out, h.narrow(s)) }
+    out.push('"')
+}
+
+fn push_narrow(mut out: Vec<u8>, text: [u8]) {
+    let start: u64 = 0
+    for i in 0..text.len() {
+        let b = text[i]
+        if b >= 0x20 && b < 0x80 && b != '"' && b != '\\' { continue }
+        out.push_bytes(text[start..i])
+        push_unit(mut out, b.to_u32())
+        start = i + 1
+    }
+    out.push_bytes(text[start..])
+}
+
+fn push_wide(mut out: Vec<u8>, h: js.Heap, s: u32) {
+    let n = h.str_len(s)
+    let i: u32 = 0
+    while i < n {
+        let u = h.unit(s, i).to_u32()
+        i += 1
+        if u >= 0xD800 && u < 0xDC00 && i < n {
+            let next = h.unit(s, i).to_u32()
+            if next >= 0xDC00 && next < 0xE000 {
+                js.push_code_point(mut out, 0x10000 + ((u - 0xD800) << 10) + (next - 0xDC00))
+                i += 1
+                continue
+            }
+        }
+        push_unit(mut out, u)
+    }
+}
+
+/// Appends one code unit that no pair takes.
+fn push_unit(mut out: Vec<u8>, u: u32) {
+    match u {
+        0x22 => out.push_bytes("\\\""),
+        0x5C => out.push_bytes("\\\\"),
+        0x0A => out.push_bytes("\\n"),
+        0x0D => out.push_bytes("\\r"),
+        0x09 => out.push_bytes("\\t"),
+        0x08 => out.push_bytes("\\b"),
+        0x0C => out.push_bytes("\\f"),
+        _ => {
+            if u < 32 || (u >= 0xD800 && u < 0xE000) {
+                out.push_bytes("\\u")
+                out.push_hex(u.to_u64(), 4, .Lower)
+            } else {
+                js.push_code_point(mut out, u)
+            }
+        },
+    }
+}
+
+/// Sets the report from the prelude's state. False when there is no report to read.
+fn Cell.write_report(mut c: Cell) -> bool needs { Host } { c.write_report_json("") }
+
+/// Writes the report with `error`, an encoded JSON string, as its last field, or without one when
+/// `error` is empty.
+fn Cell.write_report_json(mut c: Cell, error: [u8]) -> bool needs { Host } {
+    c.simple = .None
+    c.quiet = false
+    // The report is the host's own work, which counts against no budget.
+    let fuel = c.vm.fuel
+    c.vm.fuel = std.u64.MAX
+    let reported = c.run_report(error.is_empty())
+    c.vm.fuel = fuel
+    if error.is_empty() { return reported }
+    assert error[0] == '"'
+    if !reported {
+        c.report_bytes.clear()
+        c.report_bytes.push_bytes("{}")
+    }
+    push_error(mut c.report_bytes, error)
+    true
+}
+
+/// Adds the field `error` to the JSON object `report`, last.
+fn push_error(mut report: Vec<u8>, error: [u8]) {
+    let len = report.len()
+    assert len >= 2
+    assert report[len - 1] == '}'
+    report.truncate(len - 1)
+    report.push_bytes(if len > 2 { ",\"error\":" } else { "\"error\":" })
+    report.push_bytes(error)
+    report.push('}')
+}
+
+/// Writes the slots' report, or runs `__zc.report()` and copies its text out. False when there is
+/// no report to read.
+fn Cell.run_report(mut c: Cell, success: bool) -> bool needs { Host } {
+    if c.vm.extra_roots[1] == js.UNDEFINED { return false }
+    if !c.vm.extra_roots[3].is_object() { return c.prelude_report("report") }
+    let e = c.effects()
+    let plain = e.key == js.UNDEFINED || (e.key.is_string() && e.value.is_string())
+    if e.mixed == js.TRUE || !plain { return c.prelude_report("report") }
+    let call = e.calls()
+    let store = e.stores()
+    if js.cellular.PACKED_CALLS && call && e.input.is_number() {
+        // A store after the last call requires the full event order.
+        if store { return c.prelude_report("report") }
+        c.report_bytes.clear()
+        let batch = push_batch(mut c.report_bytes, c.vm, e)
+        c.simple = if success { batch } else { .None }
+        c.set_slot(4, js.TRUE)
+        return true
+    }
+    c.report_bytes.clear()
+    // The compact tuple cannot express an omitted argument.
+    if TUPLE_REPORTS && success && call != store && (!call || e.input != js.UNDEFINED) {
+        push_tuple(mut c.report_bytes, c.vm.heap, e)
+    } else {
+        if success { c.simple = single_effect(c.vm.heap, e) }
+        push_simple(mut c.report_bytes, c.vm.heap, e)
+    }
+    if call { c.set_slot(4, js.TRUE) }
+    if store {
+        c.set_slot(6, js.UNDEFINED)
+        c.set_slot(7, js.UNDEFINED)
+    }
+    true
+}
+
+/// Sets the report to what `__zc[name]()` returns. False when it returns no text.
+fn Cell.prelude_report(mut c: Cell, name: [u8]) -> bool needs { Host } {
+    let .Some(f) = c.zc_method(name) else { return false }
+    let .Value(v) = c.call(f, c.vm.extra_roots[1], []) else { return false }
+    if !v.is_string() { return false }
+    c.simple = .None
+    c.report_bytes.clear()
+    c.vm.heap.push_utf8(v.payload(), mut c.report_bytes)
+    true
+}
+
+/// Sets the report to every call the cell waits on (`__zc.waiting()`), for a host that thawed the
+/// cell and lost the reports before its snapshot. False when the cell does not wait or the report
+/// cannot be written. It runs JavaScript, so a snapshot after it differs from the one the cell
+/// thawed from. It spends no budget, so a cell of a tree takes no `enter` around it.
+pub fn Cell.write_waiting(mut c: Cell) -> bool needs { Host } {
+    if c.run.phase != .Waiting && c.run.phase != .Blocked { return false }
+    let fuel = c.vm.fuel
+    c.vm.fuel = std.u64.MAX
+    let written = c.prelude_report("waiting")
+    c.vm.fuel = fuel
+    // A blocked cell's stopped frames stay below the report's.
+    assert c.vm.fp == 0 || c.run.phase == .Blocked
+    written
+}
+
+/// Fails the cell with exception `e`: its string form and, for an Error, its stack.
+fn Cell.fail_value(mut c: Cell, e: js.Value) -> State needs { Host } {
+    if e == js.Value.object(c.vm.realm.oom) || (c.vm.is_class(e, .Err) && c.vm.obj(e).a == 1) { c.limit = .Memory }
+    let fuel = c.vm.fuel
+    c.vm.fuel = std.u64.MAX
+    c.vm.extra_roots[2] = e
+    let state = c.fail_root()
+    c.vm.extra_roots[2] = js.UNDEFINED
+    c.vm.fuel = fuel
+    state
+}
+
+/// Fails the cell with the exception in `extra_roots[2]`.
+fn Cell.fail_root(mut c: Cell) -> State needs { Host } {
+    let attempt: u32 = 0
+    let retry = js.gc.Retry {}
+    while attempt < 2 {
+        let e = c.vm.extra_roots[2]
+        if (try error_text(mut c.vm, e)) is .Ok(text) { return c.fail_text(text) }
+        c.collect_for(mut attempt, mut retry)
+        attempt += 1
+    }
+    c.fail_with(.Memory)
+}
+
+/// Fails the cell with heap string `text` as its error. The text is escaped before the report
+/// runs, since running it may move the string.
+fn Cell.fail_text(mut c: Cell, text: u32) -> State needs { Host } {
+    let error: Vec<u8> = []
+    push_json(mut error, c.vm.heap, text)
+    let _ = c.write_report_json(error)
+    .Failed
+}
+
+/// The most bytes of a syntax error's text.
+const MAX_SYNTAX_TEXT: u64 = 512
+
+fn Cell.syntax_error(mut c: Cell, source: [u8], d: js.compiler.Diagnostic) -> State needs { Host } {
+    let text: Vec<u8> = []
+    if d.bare {
+        text.push_bytes(d.name)
+        text.push_bytes(": ")
+        text.push_bytes(d.message)
+    } else {
+        let pos = js.position_of(source, d.at)
+        text.push_bytes("SyntaxError: ")
+        text.push_bytes(d.message)
+        text.push_bytes("\n    at <cell>:")
+        text.push_u64(pos.line.to_u64())
+        text.push(':')
+        text.push_u64(pos.col.to_u64())
+        text.push('\n')
+    }
+    if text.len() > MAX_SYNTAX_TEXT {
+        text.clear()
+        text.push_bytes("SyntaxError")
+    }
+    match try c.vm.heap.utf8(text) {
+        .Ok(s) => c.fail_text(s),
+        .Err(_) => c.fail_with(.Memory),
+    }
+}
+
+/// Why the cell failed outside its own code.
+@derive(Copy, Eq)
+enum Cause { Fuel, Memory, Exited, Image, Runtime }
+
+fn Cell.fail_with(mut c: Cell, cause: Cause) -> State {
+    if c.session { c.run.phase = .Failed }
+    c.limit = match cause {
+        .Fuel => .Fuel,
+        .Memory => .Memory,
+        _ => .None,
+    }
+    c.simple = .None
+    c.report_bytes.clear()
+    c.report_bytes.push_bytes(match cause {
+        .Fuel => "{\"error\":\"the cell ran past its step budget\"}",
+        .Memory => "{\"error\":\"out of memory\"}",
+        .Exited => "{\"error\":\"the session exited\"}",
+        .Image => "{\"error\":\"missing setup image\"}",
+        .Runtime => "{\"error\":\"runtime initialization failed\"}",
+    })
+    .Failed
+}
+
+/// Ends a run at its step budget. The report keeps the effects the run made before the stop. The
+/// message never enters the guest heap, so a full heap cannot drop those effects.
+fn Cell.fail_fuel(mut c: Cell) -> State needs { Host } {
+    let _ = c.write_report_json("\"the cell ran past its step budget\"")
+    if c.session { c.run.phase = .Failed }
+    c.limit = .Fuel
+    .Failed
+}
+
+/// Exception text for a failed cell: `String(e)`, then its stack.
+fn error_text(mut vm: js.Vm, e: js.Value) -> u32 fails { js.Error } {
+    let head = vm.to_str(e)?
+    if !vm.is_class(e, .Err) { return head }
+    let key = vm.key("stack")?
+    let stack = match vm.lookup(e, key)? {
+        .Value(v) => v,
+        // The getter on `Error.prototype` reads the stack the error keeps, and no native runs a
+        // getter written in JavaScript.
+        .Accessor(_) => vm.obj(e).value,
+        .Proxy(_) => js.UNDEFINED,
+    }
+    if !stack.is_string() || vm.heap.str_len(stack.payload()) == 0 { return head }
+    let line = vm.key("\n")?
+    let first = vm.heap.concat(head, line)?
+    vm.heap.concat(first, stack.payload())?
+}

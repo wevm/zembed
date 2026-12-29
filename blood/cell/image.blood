@@ -1,0 +1,91 @@
+// Ports the setup images of src/cell/cell.zig at 6818f0cd.
+//
+// A setup image holds the realm after trusted scripts ran on the linked one. A stamp ends the
+// padding before its heap: the build's fingerprint at 32 bytes before the heap, a magic number,
+// the library, the hash of the linked realm it grew from, and a checksum of its own heap.
+namespace cell
+
+pub const STAMP_MAGIC: u32 = 0x7A6A_7369
+/// How many bytes before the heap the stamp's magic starts. The library word follows it.
+pub const STAMP_OFFSET: u64 = 24
+const STAMP_SIZE: u64 = 32
+const STAMP_SEED: u64 = 0x7A65_6D62_6564_2D69
+
+@derive(Copy, Eq, Show)
+pub enum ImageError { OutOfMemory, InvalidImage }
+
+/// The fingerprint of this build's engine: the engine's representation (`js.engine.LAYOUT`) and
+/// the realm every library's image grows from. A checkpoint that holds a realm records it, and a
+/// setup image's stamp does too (specs/core/010-versioning).
+pub fn Image.fingerprint(image: Image) -> u64 {
+    let sum: Vec<u8> = []
+    sum.push_u64_le(image.engine)
+    std.hash.wyhash(sum, js.engine.LAYOUT)
+}
+
+fn Image.library_word(image: Image) -> u32 { image.lib | if image.intl { 4 } else { 0 } }
+
+/// Accepts a setup image `build_image` wrote for the realm and library `linked` holds. The check
+/// covers the format version, the build's fingerprint, the library, the linked realm and the
+/// heap's checksum. A cell trusts the image it accepted as setup code.
+pub fn check_image(linked: Image, bytes: [u8]) fails { ImageError } {
+    let .Some(heap) = js.engine.stored_heap(bytes) else { fail .InvalidImage }
+    if std.bytes.load_u32_le(bytes, 4) != js.engine.IMAGE_VERSION { fail .InvalidImage }
+    let at = js.engine.STORED_HEAP_OFFSET.to_u64() - STAMP_SIZE
+    if std.bytes.load_u32_le(bytes, at + 8) != STAMP_MAGIC { fail .InvalidImage }
+    if std.bytes.load_u64_le(bytes, at) != linked.fingerprint() { fail .InvalidImage }
+    if std.bytes.load_u32_le(bytes, at + 12) != linked.library_word() { fail .InvalidImage }
+    if std.hash.wyhash(heap, STAMP_SEED) != std.bytes.load_u64_le(bytes, at + 24) { fail .InvalidImage }
+    if std.hash.wyhash(linked.template(), STAMP_SEED) != std.bytes.load_u64_le(bytes, at + 16) { fail .InvalidImage }
+}
+
+/// The stamp of an image whose heap is `heap`.
+fn stamp(linked: Image, heap: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity<u8>(STAMP_SIZE)
+    out.push_u64_le(linked.fingerprint())
+    out.push_u32_le(STAMP_MAGIC)
+    out.push_u32_le(linked.library_word())
+    out.push_u64_le(std.hash.wyhash(linked.template(), STAMP_SEED))
+    out.push_u64_le(std.hash.wyhash(heap, STAMP_SEED))
+    assert out.len() == STAMP_SIZE
+    out
+}
+
+/// Runs trusted `scripts` in order on the linked realm, as `zig build -Dimage-script` does, and
+/// returns the result as a stored image. A heap of `memory_bytes` holds the setup. `message`
+/// receives a script's syntax error or exception.
+pub fn build_image(linked: Image, memory_bytes: u64, scripts: [[u8]], mut message: Vec<u8>) -> Vec<u8> needs { Host } fails { js.setup.Error } {
+    let c = match try Cell.create(Limits { memory_bytes }, linked) {
+        .Ok(made) => made,
+        .Err(_) => { fail .OutOfMemory },
+    }
+    // Setup moves code and strings, so the image shares no frozen region with the linked one.
+    c.vm.heap.put_u32(0, 0)
+    c.vm.heap.frozen = 0
+    c.vm.pinned = 0
+    // An image records its setup on English alone, so a native and a Wasm build record alike.
+    c.limits.locales = 0
+    c.vm.compiles = true
+    c.bind()
+    c.vm.fuel = js.setup.RUNTIME_FUEL
+    let probe = js.setup.Probe {}
+    for script in scripts { c.run_setup(script, mut probe, mut message)? }
+    js.setup.strip(mut c.vm)?
+    js.gc.collect(mut c.vm)
+    // Code and strings move below a frozen boundary, as in the linked image, so a tree charges
+    // each nested cell only for heap above it. Code that reaches an object, such as a tagged
+    // template's site, stays above it.
+    let moved = std.Vec.zeroed_u8(c.vm.heap.top.to_u64())
+    let _ = js.gc.partition_image(mut c.vm, mut moved)
+    assert c.vm.heap.u32_at(0) != 0
+    js.engine.stored_image(c.vm, stamp(linked, c.vm.heap.bytes[0..c.vm.heap.top.to_u64()]))
+}
+
+/// Runs one setup script and answers its deferred scripts and Intl calls.
+fn Cell.run_setup(mut c: Cell, script: [u8], mut probe: js.setup.Probe, mut message: Vec<u8>) needs { Host } fails { js.setup.Error } {
+    let progress = js.setup.run(mut c.vm, script, mut probe, mut message, .Runtime)?
+    while progress == .NeedHost {
+        c.answer_ask()
+        progress = js.setup.proceed(mut c.vm, mut probe, mut message)?
+    }
+}

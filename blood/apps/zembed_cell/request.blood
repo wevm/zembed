@@ -1,0 +1,398 @@
+// Reads the request lines of src/cell/main.zig at 6818f0cd, which Zig parses with
+// `std.json.parseFromSliceLeaky` and `ignore_unknown_fields`.
+//
+// The reader accepts what that parser accepts: a string field also takes an array of bytes, the
+// `call` also takes a string or a fraction that is a whole number, a repeated field is an error,
+// and an unknown field may hold any JSON value. Difference from Zig: a `call` written as a string
+// takes no hexadecimal float, and a fraction counts as whole only when it is exactly so, where
+// Zig rounds it to an `f128` first.
+namespace zembed_cell
+
+/// One line of the protocol, each field absent or null alike.
+pub struct Request {
+    id: Option<Vec<u8>> = .None
+    drop: Option<Vec<u8>> = .None
+    source: Option<Vec<u8>> = .None
+    /// None for `js`.
+    language: Option<Vec<u8>> = .None
+    context: Option<Vec<u8>> = .None
+    call: Option<u32> = .None
+    failed: bool = false
+    snapshot: bool = false
+    thaw: Option<Vec<u8>> = .None
+}
+
+/// The line is not a request.
+@derive(Copy, Eq, Show)
+pub struct Malformed {}
+
+const FIELDS: [str; 9] = ["id", "drop", "source", "language", "context", "call", "failed", "snapshot", "thaw"]
+
+/// Reads one line without its newline.
+pub fn read_request(line: [u8]) -> Request fails { Malformed } {
+    // Outside a string no byte past ASCII is JSON, so one check covers the whole line.
+    if !std.bytes.is_valid_utf8(line) { fail Malformed {} }
+    let r = Reader { text: line, at: 0 }
+    let request = Request {}
+    r.take('{')?
+    let seen: [bool; 9] = [false; 9]
+    if r.peek()? == '}' {
+        r.at += 1
+    } else {
+        while true {
+            r.skip_space()
+            let name = r.string()?
+            r.take(':')?
+            match field_of(name) {
+                .Some(i) => {
+                    if seen[i] { fail Malformed {} }
+                    seen[i] = true
+                    r.read_field(mut request, i)?
+                },
+                .None => r.skip_value()?,
+            }
+            if r.next()? == '}' { break }
+            if r.text[r.at - 1] != ',' { fail Malformed {} }
+        }
+    }
+    r.skip_space()
+    if r.at != line.len() { fail Malformed {} }
+    request
+}
+
+fn field_of(name: [u8]) -> Option<u64> {
+    for i in 0..FIELDS.len() {
+        let field: [u8] = FIELDS[i]
+        if name == field { return .Some(i) }
+    }
+    .None
+}
+
+@derive(Copy)
+struct Reader { text: [u8], at: u64 }
+
+fn Reader.read_field(mut r: Reader, mut request: Request, i: u64) fails { Malformed } {
+    let null = r.peek()? == 'n'
+    match i {
+        0 => { request.id = r.optional_bytes()? },
+        1 => { request.drop = r.optional_bytes()? },
+        2 => { request.source = r.optional_bytes()? },
+        3 => { request.language = .Some(r.byte_list()?) },
+        4 => { request.context = r.optional_bytes()? },
+        5 => {
+            if null {
+                r.word("null")?
+            } else {
+                request.call = .Some(r.integer(0xFFFF_FFFF)?)
+            }
+        },
+        6 => { request.failed = r.boolean()? },
+        7 => { request.snapshot = r.boolean()? },
+        _ => { request.thaw = r.optional_bytes()? },
+    }
+}
+
+fn is_space(b: u8) -> bool { b == ' ' || b == '\n' || b == '\r' || b == '\t' }
+
+fn Reader.skip_space(mut r: Reader) {
+    while r.at < r.text.len() && is_space(r.text[r.at]) { r.at += 1 }
+}
+
+/// The next byte that is no space, without taking it.
+fn Reader.peek(mut r: Reader) -> u8 fails { Malformed } {
+    r.skip_space()
+    if r.at == r.text.len() { fail Malformed {} }
+    r.text[r.at]
+}
+
+/// Takes the next byte that is no space.
+fn Reader.next(mut r: Reader) -> u8 fails { Malformed } {
+    let b = r.peek()?
+    r.at += 1
+    b
+}
+
+fn Reader.take(mut r: Reader, want: u8) fails { Malformed } {
+    if r.next()? != want { fail Malformed {} }
+}
+
+fn Reader.word(mut r: Reader, want: [u8]) fails { Malformed } {
+    if !r.text[r.at..].starts_with(want) { fail Malformed {} }
+    r.at += want.len()
+}
+
+fn Reader.boolean(mut r: Reader) -> bool fails { Malformed } {
+    if r.peek()? == 't' {
+        r.word("true")?
+        return true
+    }
+    r.word("false")?
+    false
+}
+
+fn Reader.optional_bytes(mut r: Reader) -> Option<Vec<u8>> fails { Malformed } {
+    if r.peek()? == 'n' {
+        r.word("null")?
+        return .None
+    }
+    let bytes = r.byte_list()?
+    .Some(bytes)
+}
+
+/// A string, or an array of numbers from 0 to 255.
+fn Reader.byte_list(mut r: Reader) -> Vec<u8> fails { Malformed } {
+    if r.peek()? != '[' { return r.string()? }
+    r.at += 1
+    let out: Vec<u8> = []
+    if r.peek()? == ']' {
+        r.at += 1
+        return out
+    }
+    loop {
+        let b = r.integer(255)?
+        out.push(b.to_u8())
+        let end = r.next()?
+        if end == ']' { return out }
+        if end != ',' { fail Malformed {} }
+    }
+}
+
+/// The string at the cursor, decoded.
+fn Reader.string(mut r: Reader) -> Vec<u8> fails { Malformed } {
+    if r.at == r.text.len() || r.text[r.at] != '"' { fail Malformed {} }
+    r.at += 1
+    let out: Vec<u8> = []
+    let start = r.at
+    while r.at < r.text.len() {
+        let b = r.text[r.at]
+        if b == '"' {
+            out.push_bytes(r.text[start..r.at])
+            r.at += 1
+            return out
+        }
+        if b < 0x20 { fail Malformed {} }
+        if b == '\\' {
+            out.push_bytes(r.text[start..r.at])
+            r.at += 1
+            r.escape(mut out)?
+            start = r.at
+        } else {
+            r.at += 1
+        }
+    }
+    fail Malformed {}
+}
+
+/// Decodes the escape whose backslash the cursor passed.
+fn Reader.escape(mut r: Reader, mut out: Vec<u8>) fails { Malformed } {
+    if r.at == r.text.len() { fail Malformed {} }
+    let b = r.text[r.at]
+    r.at += 1
+    match b {
+        '"' | '\\' | '/' => out.push(b),
+        'b' => out.push(0x08),
+        'f' => out.push(0x0C),
+        'n' => out.push(0x0A),
+        'r' => out.push(0x0D),
+        't' => out.push(0x09),
+        'u' => {
+            let u = r.hex4()?
+            if u >= 0xDC00 && u < 0xE000 { fail Malformed {} }
+            if u < 0xD800 || u >= 0xE000 { return js.push_code_point(mut out, u) }
+            r.word("\\u")?
+            let low = r.hex4()?
+            if low < 0xDC00 || low >= 0xE000 { fail Malformed {} }
+            js.push_code_point(mut out, 0x10000 + ((u - 0xD800) << 10) + (low - 0xDC00))
+        },
+        _ => { fail Malformed {} },
+    }
+}
+
+fn Reader.hex4(mut r: Reader) -> u32 fails { Malformed } {
+    if r.text.len() - r.at < 4 { fail Malformed {} }
+    let u: u32 = 0
+    for i in 0..4 {
+        let .Some(digit) = std.enc.hex_nibble(r.text[r.at + i]) else { fail Malformed {} }
+        u = u << 4 | digit.to_u32()
+    }
+    r.at += 4
+    u
+}
+
+/// The number token at the cursor, by JSON's grammar.
+fn Reader.number(mut r: Reader) -> [u8] fails { Malformed } {
+    let start = r.at
+    if r.at_byte('-') { r.at += 1 }
+    if r.at_byte('0') { r.at += 1 } else { r.digits()? }
+    if r.at_byte('.') {
+        r.at += 1
+        r.digits()?
+    }
+    if r.at_byte('e') || r.at_byte('E') {
+        r.at += 1
+        if r.at_byte('+') || r.at_byte('-') { r.at += 1 }
+        r.digits()?
+    }
+    r.text[start..r.at]
+}
+
+fn Reader.at_byte(r: Reader, b: u8) -> bool { r.at < r.text.len() && r.text[r.at] == b }
+
+fn is_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+
+fn Reader.digits(mut r: Reader) fails { Malformed } {
+    let start = r.at
+    while r.at < r.text.len() && is_digit(r.text[r.at]) { r.at += 1 }
+    if r.at == start { fail Malformed {} }
+}
+
+/// A number, or a string that holds one, as a whole number up to `max`.
+fn Reader.integer(mut r: Reader, max: u64) -> u32 fails { Malformed } {
+    let value = if r.peek()? == '"' {
+        let text = r.string()?
+        whole(text, max)
+    } else {
+        whole(r.number()?, max)
+    }
+    match value {
+        .Some(x) => x,
+        .None => { fail Malformed {} },
+    }
+}
+
+/// The whole number from 0 to `max` that `text` writes in decimal, or none. As Zig's `parseInt`
+/// and `parseFloat` do, it takes a leading `+` and an underscore between digits.
+fn whole(text: [u8], max: u64) -> Option<u32> {
+    let at: u64 = 0
+    let negative = false
+    if text.len() > 0 && (text[0] == '-' || text[0] == '+') {
+        negative = text[0] == '-'
+        at = 1
+    }
+    let .Some(d) = read_decimal(text[at..]) else { return .None }
+    // Leading zeros carry no value, and trailing ones move into the exponent.
+    let first: u64 = 0
+    while first < d.digits.len() && d.digits[first] == '0' { first += 1 }
+    let last = d.digits.len()
+    let exponent = d.exponent
+    while last > first && d.digits[last - 1] == '0' {
+        last -= 1
+        exponent += 1
+    }
+    if first == last { return .Some(0) }
+    if negative || exponent < 0 || exponent > 10 { return .None }
+    let value: u64 = 0
+    for b in d.digits[first..last] {
+        value = value * 10 + (b - '0').to_u64()
+        if value > max { return .None }
+    }
+    for _ in 0..exponent {
+        value *= 10
+        if value > max { return .None }
+    }
+    .Some(value.to_u32())
+}
+
+/// Decimal digits times ten to the power of `exponent`.
+struct Decimal { digits: Vec<u8> = [], exponent: i64 = 0 }
+
+/// The largest exponent read exactly. Any larger one is out of range for every number of digits a
+/// 16 MiB line holds.
+const MAX_EXPONENT: i64 = 100_000_000
+
+fn read_decimal(text: [u8]) -> Option<Decimal> {
+    let d = Decimal {}
+    let at = push_digits(mut d.digits, text, 0)?
+    if at < text.len() && text[at] == '.' {
+        let before = d.digits.len()
+        at = push_digits(mut d.digits, text, at + 1)?
+        d.exponent -= (d.digits.len() - before).to_i64()
+    }
+    if d.digits.is_empty() { return .None }
+    if at < text.len() && (text[at] == 'e' || text[at] == 'E') {
+        at += 1
+        let sign: i64 = 1
+        if at < text.len() && (text[at] == '-' || text[at] == '+') {
+            if text[at] == '-' { sign = -1 }
+            at += 1
+        }
+        let digits: Vec<u8> = []
+        at = push_digits(mut digits, text, at)?
+        if digits.is_empty() { return .None }
+        let power: i64 = 0
+        for b in digits { power = std.num.min(power * 10 + (b - '0').to_i64(), MAX_EXPONENT) }
+        d.exponent += sign * power
+    }
+    if at == text.len() { .Some(d) } else { .None }
+}
+
+/// Appends the digits of `text` from `at` and returns where they end, or none for an underscore
+/// that no two digits enclose.
+fn push_digits(mut out: Vec<u8>, text: [u8], from: u64) -> Option<u64> {
+    let at = from
+    while at < text.len() && (is_digit(text[at]) || text[at] == '_') {
+        if text[at] != '_' { out.push(text[at]) }
+        at += 1
+    }
+    if at > from && (text[from] == '_' || text[at - 1] == '_') { return .None }
+    .Some(at)
+}
+
+/// Skips any JSON value. The open brackets live on an explicit stack, so depth costs no native
+/// frame.
+fn Reader.skip_value(mut r: Reader) fails { Malformed } {
+    let open: Vec<u8> = []
+    while true {
+        let b = r.peek()?
+        if b == '{' || b == '[' {
+            r.at += 1
+            let close: u8 = if b == '{' { '}' } else { ']' }
+            if r.peek()? != close {
+                open.push(close)
+                if b == '{' { r.skip_name()? }
+                continue
+            }
+            r.at += 1
+        } else {
+            r.skip_scalar(b)?
+        }
+        // The value ended. Close what it completes, then go on after the comma.
+        while true {
+            if open.is_empty() { return }
+            let close = open[open.len() - 1]
+            let end = r.next()?
+            if end == ',' {
+                if close == '}' { r.skip_name()? }
+                break
+            }
+            if end != close { fail Malformed {} }
+            open.truncate(open.len() - 1)
+        }
+    }
+}
+
+fn Reader.skip_name(mut r: Reader) fails { Malformed } {
+    r.skip_space()
+    let _ = r.string()?
+    r.take(':')?
+}
+
+fn Reader.skip_scalar(mut r: Reader, first: u8) fails { Malformed } {
+    match first {
+        '"' => { let _ = r.string()? },
+        't' => r.word("true")?,
+        'f' => r.word("false")?,
+        'n' => r.word("null")?,
+        _ => { let _ = r.number()? },
+    }
+}
+
+/// The JSON text of the value a request settles its call with, or none. The host writes the value
+/// last, before `,"failed":`, so it is the bytes between.
+pub fn settled_value(line: [u8]) -> Option<[u8]> {
+    let key: [u8] = ",\"value\":"
+    let at = std.bytes.find(line, 0, line.len(), key)
+    let start = (if at == line.len() { 0 } else { at }) + key.len()
+    let end = std.bytes.rfind(line, ",\"failed\":") ?? line.len()
+    if start >= end { .None } else { .Some(line[start..end]) }
+}

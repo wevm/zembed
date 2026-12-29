@@ -1,0 +1,168 @@
+// Ports the part of `Cell` that shares a budget in src/cell/cell.zig at 6818f0cd.
+//
+// Difference from Zig: the host owns the `Trees` and any lock around it, so a cell's functions
+// take it as an argument. Zig brackets each engine run inside `start`, `resolve` and `proceed`
+// with `enter` and `leave`. Here the host makes one pair around the whole call, and a cell
+// without a tree passes both unchanged:
+//
+//     if c.enter(mut trees) {
+//         let state = c.resolve(id, json, false)?
+//         c.leave(mut trees)
+//     }
+namespace cell
+
+@derive(Copy, Eq, Show)
+pub enum TreeError {
+    OutOfMemory
+    /// The caller has no fuel to lend, or sits at the deepest level.
+    NoFuel
+    /// The cell does not wait on a call.
+    NotWaiting
+    /// The checkpoint names a budget its parent cannot hold.
+    InvalidSnapshot
+}
+
+/// The least heap a child of a tree opens with.
+const MIN_CHILD_HEAP: u64 = 2_097_152
+
+/// The bytes the tree charges a stopped cell: its private heap and the collector's emergency
+/// reserve, without the frozen image below `frozen`.
+fn Cell.used(c: Cell) -> u64 {
+    assert c.vm.heap.frozen <= c.vm.heap.top
+    (c.vm.heap.top - c.vm.heap.frozen + js.RESERVE).to_u64()
+}
+
+/// The cell's node, for children to borrow from until the cell closes or its session takes the
+/// next turn. The first wait already spent part of the root's budget, including compilation and
+/// prelude initialization.
+pub fn Cell.share(mut c: Cell, mut trees: cell.budget.Trees) -> cell.budget.Id fails { TreeError } {
+    if c.tree is .Some(id) { return id }
+    // A blocked cell has stopped as a waiting one has.
+    if c.run.phase != .Waiting && c.run.phase != .Blocked { fail .NotWaiting }
+    let id = trees.root(c.ceiling(), c.left(), c.image_id, c.limits.locales)
+    c.tree = .Some(id)
+    c.held = trees.resize(id, 0, c.used())
+    id
+}
+
+/// Rejoins a waiting child to its private, unpublished tree. Its loan already came out of the
+/// parent's saved fuel. Reserves live heap bytes against every enclosing ceiling.
+pub fn Cell.rejoin(mut c: Cell, mut trees: cell.budget.Trees, parent: cell.budget.Id, memory: u64, fuel: u64) fails { TreeError } {
+    assert c.tree is .None
+    assert c.run.phase == .Waiting || c.run.phase == .Blocked
+    if memory < c.ceiling() { fail .InvalidSnapshot }
+    let id = match try trees.join(parent, memory, fuel) {
+        .Ok(id) => id,
+        .Err(_) => { fail .InvalidSnapshot },
+    }
+    c.tree = .Some(id)
+    let required = c.used()
+    c.held = trees.resize(id, 0, required)
+    if c.held != required { fail .InvalidSnapshot }
+}
+
+/// Opens a child of `parent` with at most half its fuel and the heap every enclosing ceiling
+/// leaves. `image` and `locales` are the parent's.
+pub fn Cell.open_child(mut trees: cell.budget.Trees, parent: cell.budget.Id, memory: u64, fuel: u64, image: Image) -> Cell needs { Host } fails { TreeError } {
+    assert trees.at(parent).image == image.id
+    let (id, lent) = match try trees.open(parent, memory, fuel) {
+        .Ok(opened) => opened,
+        .Err(_) => { fail .NoFuel },
+    }
+    match try open_lent(trees.at(id), lent, memory, image) {
+        .Ok(opened) => {
+            let c = move opened
+            c.held = trees.resize(id, lent, c.used())
+            c.tree = .Some(id)
+            c
+        },
+        .Err(e) => {
+            let _ = trees.resize(id, lent, 0)
+            trees.release(id)
+            fail e
+        },
+    }
+}
+
+/// The cell of a child's node, whose restored realm must fit what the enclosing ceilings lent,
+/// the frozen image aside.
+fn open_lent(node: cell.budget.Node, lent: u64, memory: u64, image: Image) -> Cell needs { Host } fails { TreeError } {
+    if lent < MIN_CHILD_HEAP { fail .OutOfMemory }
+    match try Cell.open_isolated(memory, node.fuel, image, node.locales) {
+        .Ok(c) => {
+            if lent < c.used() { fail .OutOfMemory }
+            c
+        },
+        .Err(_) => fail .OutOfMemory,
+    }
+}
+
+/// Lends as `open_child` lends to a child cell: at most half the fuel left and heap within every
+/// enclosing ceiling. A cell without a tree lends from its own fuel and free heap.
+pub fn Cell.lend(mut c: Cell, mut trees: cell.budget.Trees, memory: u64, fuel: u64) -> cell.budget.Loan fails { TreeError } {
+    assert c.run.phase == .Waiting
+    if c.tree is .Some(id) {
+        return match try trees.lend(id, memory, fuel) {
+            .Ok(loan) => loan,
+            .Err(_) => fail .NoFuel,
+        }
+    }
+    let before = c.left()
+    let lent = std.num.min(fuel, before / 2)
+    if lent == 0 { fail .NoFuel }
+    // The overdraft goes first, so a slice keeps the fuel it already holds.
+    let over = std.num.min(lent, c.vm.fuel_overdraft)
+    c.vm.fuel_overdraft -= over
+    c.vm.fuel -= lent - over
+    assert c.left() == before - lent
+    cell.budget.Loan { fuel: lent, memory: std.num.min(memory, c.ceiling().saturating_sub(c.used())) }
+}
+
+/// Ends a loan, of which the run spent `spent` fuel. The rest of the fuel and all the heap return
+/// to the cell.
+pub fn Cell.repay(mut c: Cell, mut trees: cell.budget.Trees, loan: cell.budget.Loan, spent: u64) {
+    assert spent <= loan.fuel
+    assert c.run.phase == .Waiting
+    match c.tree {
+        .Some(id) => trees.repay(id, loan, spent),
+        .None => { c.vm.fuel_overdraft += loan.fuel - spent },
+    }
+}
+
+fn Cell.detach(mut c: Cell, mut trees: cell.budget.Trees) {
+    let .Some(id) = c.tree else { return }
+    let _ = trees.resize(id, c.held, 0)
+    trees.release(id)
+    c.tree = .None
+    c.held = 0
+}
+
+/// Lends the cell all the fuel and spare heap of its node for one slice. A stopped cell keeps its
+/// occupied heap and the collector's emergency reserve. Returns false while another cell of the
+/// tree runs its slice, and the host then tries again later.
+pub fn Cell.enter(mut c: Cell, mut trees: cell.budget.Trees) -> bool {
+    assert c.lent is .None
+    let .Some(id) = c.tree else { return true }
+    let .Some(fuel) = trees.take(id) else { return false }
+    let frozen = c.vm.heap.frozen
+    c.held = trees.resize(id, c.held, c.ceiling() - frozen.to_u64())
+    // An out-of-memory error and its stack can stay live in the reserve past `limit`.
+    c.vm.heap.end = frozen + c.held.to_u32()
+    c.vm.heap.limit = c.vm.heap.end - js.RESERVE
+    assert c.vm.heap.top <= c.vm.heap.end
+    c.vm.fuel = fuel
+    c.vm.fuel_overdraft = 0
+    c.lent = .Some(fuel)
+    true
+}
+
+/// Takes back what the slice left: its unspent fuel and the heap above the cell's live bytes.
+pub fn Cell.leave(mut c: Cell, mut trees: cell.budget.Trees) {
+    let .Some(id) = c.tree else { return }
+    let lent = c.lent ?? 0
+    c.lent = .None
+    c.vm.heap.end = c.vm.heap.bytes.len().to_u32()
+    c.vm.heap.limit = c.vm.heap.end - js.RESERVE
+    c.held = trees.resize(id, c.held, c.used())
+    trees.give(id, std.num.min(lent, c.left()))
+}

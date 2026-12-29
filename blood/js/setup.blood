@@ -1,0 +1,39 @@
+// Stub of the port of src/setup.zig at 6818f0cd.
+namespace js.setup
+
+@derive(Copy, Eq, Show)
+pub enum Error {
+    OutOfMemory
+    InvalidScript
+    ScriptFailed
+    SetupFuelExhausted
+    ClockDuringSetup
+    RandomDuringSetup
+    PendingJobs
+}
+
+pub const RUNTIME_FUEL: u64 = 100_000_000
+
+pub struct Probe {
+    clock: bool = false
+    random: bool = false
+    seed: u64 = 0
+}
+
+@derive(Copy, Eq)
+pub enum Stage { Build, Runtime }
+
+@derive(Copy, Eq, Show)
+pub enum Progress { Done, NeedHost }
+
+pub fn run(mut vm: js.Vm, script: [u8], mut probe: Probe, mut message: Vec<u8>, stage: Stage) -> Progress fails { Error } {
+    fail .ScriptFailed
+}
+
+pub fn proceed(mut vm: js.Vm, mut probe: Probe, mut message: Vec<u8>) -> Progress fails { Error } {
+    fail .ScriptFailed
+}
+
+pub fn strip(mut vm: js.Vm) fails { Error } {
+    fail .OutOfMemory
+}

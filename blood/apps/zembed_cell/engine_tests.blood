@@ -1,0 +1,133 @@
+// Runs cells on the linked realm through the public functions of `cell`.
+namespace zembed_cell.engine_tests
+
+/// A host whose clocks stand still, so two runs of a cell compare.
+priv layer Still: cell.Host {
+    fn wall_ms() -> f64 { 1_700_000_000_000.0 }
+    fn monotonic_ms() -> f64 { 5.0 }
+    fn seed() -> u64 { 7 }
+}
+
+priv const ECHO: str = "const o = [Date.now()]\nfor (let i = 0; i < 200; i++) o.push({ i })\nconst r = await tools.echo(o.length)\nstore('k', [r, o.length])\nreturn [r, o.length, Math.random()]"
+
+priv fn started(image: cell.Image, slice: u64) -> cell.Cell needs { cell.Host } fails { cell.Error } {
+    let c = cell.Cell.open(cell.Limits { max_checks: 100, slice }, image)?
+    let _ = c.start(image, cell.EMPTY_CONTEXT, ECHO)
+    c
+}
+
+/// Continues `c` until it waits, ends or fails, and appends what the host sees.
+priv fn settle(mut c: cell.Cell, mut seen: Vec<u8>) needs { cell.Host } fails { cell.Error } {
+    let left: u64 = 100_000
+    while c.run.phase == .Paused && left > 0 {
+        let _ = c.proceed()?
+        left -= 1
+    }
+    seen.push(c.run.phase.byte())
+    seen.push_bytes(c.report())
+    seen.push_u64(c.vm.fuel.saturating_add(c.vm.fuel_overdraft))
+}
+
+/// Everything a host sees of one whole run of `ECHO` in slices of `slice` fuel. `thaw` moves the
+/// cell to a fresh one at its call.
+priv fn whole_run(image: cell.Image, slice: u64, thaw: bool) -> Vec<u8> needs { cell.Host } fails { cell.Error } {
+    let c = started(image, slice)?
+    let seen: Vec<u8> = []
+    settle(mut c, mut seen)?
+    if thaw {
+        let bytes: Vec<u8> = []
+        assert (try c.snapshot(image, mut bytes)) is .Ok(_)
+        let .Ok(next) = try cell.Cell.thaw(cell.Limits { max_checks: 100, slice }, image, bytes) else {
+            assert false
+            return seen
+        }
+        c = next
+    }
+    let _ = c.resolve(1, "\"é\"", false)?
+    settle(mut c, mut seen)?
+    seen
+}
+
+@skip("needs the ports of js.engine and js.snapshot")
+test "slices and a thaw change nothing a host sees" {
+    let image = cell.Image { stored: realm.IMAGE, linked: realm.IMAGE, engine: realm.ENGINE, prelude: realm.PRELUDE }
+    provide { Still } {
+        let plain = whole_run(image, 0, false)?
+        assert plain.len() > 40
+        assert whole_run(image, 0, true)? == plain
+        for slice in [1u64, 7, 1000, 5000] { assert whole_run(image, slice, false)? == plain }
+        assert whole_run(image, 1000, true)? == plain
+    }
+}
+
+@skip("needs the ports of js.engine and js.snapshot")
+test "a recycled cell runs as a fresh one" {
+    let image = cell.Image { stored: realm.IMAGE, linked: realm.IMAGE, engine: realm.ENGINE, prelude: realm.PRELUDE }
+    provide { Still } {
+        let fresh: Vec<u8> = []
+        let c = started(image, 0)?
+        settle(mut c, mut fresh)?
+        let trees = cell.budget.Trees.new()
+        for dirty in ["globalThis.x = 1; Array.prototype.push = 2", "for (;;);", "const a = []; for (;;) a.push([])"] {
+            c.recycle(mut trees, image)?
+            let _ = c.start(image, cell.EMPTY_CONTEXT, dirty)
+            c.recycle(mut trees, image)?
+            let _ = c.start(image, cell.EMPTY_CONTEXT, ECHO)
+            let again: Vec<u8> = []
+            settle(mut c, mut again)?
+            assert again == fresh
+        }
+    }
+}
+
+@skip("needs the ports of js.engine and js.snapshot")
+test "a clock the cell answers costs no fuel" {
+    let image = cell.Image { stored: realm.IMAGE, linked: realm.IMAGE, engine: realm.ENGINE, prelude: realm.PRELUDE }
+    provide { Still } {
+        let fuels: Vec<u64> = []
+        for source in ["return Date.now()", "return Date.UTC(1)", "Date.now(); return Date.now()"] {
+            for still in [false, true] {
+                let c = cell.Cell.open(cell.Limits {}, image)?
+                // A deterministic cell reads its own clock and asks nothing.
+                if still { c.set_deterministic(1, 1_700_000_000_000.0) }
+                assert c.start(image, cell.EMPTY_CONTEXT, source) == .Done
+                fuels.push(c.vm.fuel)
+            }
+        }
+        assert fuels[0] == fuels[1] && fuels[2] == fuels[3] && fuels[4] == fuels[5]
+        assert fuels[4] != fuels[0]
+    }
+}
+
+/// Thaws `bytes`, and runs the cell on when they hold one. Any bytes may refuse. None may trap.
+priv fn thaw_any(image: cell.Image, bytes: [u8]) needs { cell.Host } {
+    let .Ok(thawed) = try cell.Cell.thaw(cell.Limits { max_checks: 5 }, image, bytes) else { return }
+    let c = move thawed
+    let _ = c.write_waiting()
+    let _ = try c.resolve(1, "[1]", false)
+    let again: Vec<u8> = []
+    let _ = try c.snapshot(image, mut again)
+}
+
+@skip("needs the ports of js.engine and js.snapshot")
+test "a thaw takes any bytes" (seed: u64, mut t: std.Tape) {
+    let image = cell.Image { stored: realm.IMAGE, linked: realm.IMAGE, engine: realm.ENGINE, prelude: realm.PRELUDE }
+    provide { Still } {
+        let c = started(image, 0)?
+        let bytes: Vec<u8> = []
+        assert (try c.snapshot(image, mut bytes)) is .Ok(_)
+        for _ in 0..1 + t.pick(4) {
+            // Half the edits land in the header, where each byte steers the reader.
+            let at = t.pick(if t.bool() { 200 } else { bytes.len() })
+            if at >= bytes.len() { continue }
+            match t.pick(4) {
+                0 => bytes.truncate(at),
+                1 => { bytes[at] = 0 },
+                2 => { bytes[at] = 255 },
+                _ => { bytes[at] = t.pick(256).to_u8() },
+            }
+        }
+        thaw_any(image, bytes)
+        thaw_any(image, t.bytes(400))
+    }
+}

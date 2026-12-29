@@ -1,0 +1,189 @@
+// What a cell asks of the program that embeds it.
+//
+// The engine calls no host function. An instruction that needs one sets `Vm.ask`, spends no fuel
+// and stops the run. The cell answers from the service `Host` and continues, and the instruction
+// runs again. The dispatch loop therefore tests nothing for the host, a cell that never asks pays
+// nothing, and a reading leaves the fuel and the instruction count of the run as they were.
+//
+// `Host` is a service because the program picks one layer at its outermost level, and every cell
+// it steps reaches that layer without a field, a pointer or a type parameter on `Cell`. State
+// that belongs to one cell stays with the host, which finds it by the `context` it gave
+// `Cell.set_host` or `Cell.set_sources`.
+namespace cell
+
+/// A reading a host's journal replaces.
+@derive(Copy, Eq, Show)
+pub enum Reading {
+    /// The wall clock, in milliseconds.
+    Wall
+    /// The monotonic clock, in milliseconds.
+    Monotonic
+    /// A number in [0, 1) for `Math.random`.
+    Number
+}
+
+/// A host's reply to a synchronous call. When `blocked` is set the call waits on the host, and
+/// `text` holds the call to report, `{"tool":...,"input":...}`.
+pub struct Reply { text: Vec<u8> = [], blocked: bool = false }
+
+/// The sources that replace the system's readings of one cell, such as a replay journal. A
+/// reading the journal lacks comes from the system.
+@derive(Copy)
+pub struct Sources {
+    /// The host's name for the journal, which `Host.read` receives.
+    context: u64
+    wall: bool = false
+    monotonic: bool = false
+    number: bool = false
+}
+
+pub service Host {
+    /// The system's wall clock in whole milliseconds, which `Date` reads.
+    fn wall_ms() -> f64;
+    /// The system's monotonic clock in milliseconds, which `performance.now()` reads.
+    fn monotonic_ms() -> f64;
+    /// A nonzero seed for `Math.random` from the system's entropy.
+    fn seed() -> u64;
+    /// The next reading of journal `context`. A negative or non-finite one reads as 0.
+    fn read(context: u64, reading: Reading) -> f64 { 0.0 }
+    /// Runs the synchronous call `request` of the cell bound to `context`. An empty reply refuses
+    /// it, and the engine refuses one longer than 1 MiB.
+    fn sync(context: u64, request: [u8]) -> Reply { Reply {} }
+    /// The source of the image's deferred script whose index `request` holds in decimal, or none.
+    fn image_script(request: [u8]) -> Option<Vec<u8>> { .None }
+    /// The Intl formatter's reply to `request` over the locale files `locales` names, or none.
+    /// `request` holds each argument as a little-endian `u32` length and its UTF-8 bytes. The
+    /// engine refuses a reply longer than 1 MiB. The formatter is pure, so a collection that
+    /// repeats the call repeats nothing.
+    fn format(locales: u64, request: [u8]) -> Option<Vec<u8>> { .None }
+}
+
+/// Whether the run behind `outcome` waits on `Vm.ask`. A run that blocked in a synchronous call
+/// or spent its fuel waits on nothing the cell can answer.
+fn Cell.asks(c: Cell, outcome: js.execution.Outcome) -> bool {
+    match outcome {
+        .Asking => true,
+        .OutOfFuel => c.vm.ask != .None,
+        _ => false,
+    }
+}
+
+/// Answers `Vm.ask`. The instruction that asked takes the answer when it runs again.
+fn Cell.answer_ask(mut c: Cell) needs { Host } {
+    let ask = c.vm.ask
+    assert ask != .None
+    c.vm.ask = .None
+    c.vm.reply = .None
+    c.vm.reply_blocked = false
+    c.vm.answer = .Some(match ask {
+        .Wall => c.reading(.Wall),
+        .Monotonic => c.reading(.Monotonic),
+        .Random => c.reading(.Number),
+        .Sync => {
+            let reply = Host.sync(c.sync_context ?? 0, c.vm.request)
+            c.vm.reply_blocked = reply.blocked
+            c.vm.reply = .Some(reply.text)
+            1.0
+        },
+        .ImageScript => {
+            c.vm.reply = Host.image_script(c.vm.request)
+            if c.vm.reply.is_some() { 1.0 } else { 0.0 }
+        },
+        .Intl => {
+            c.vm.reply = Host.format(c.limits.locales, c.vm.request)
+            if c.vm.reply.is_some() { 1.0 } else { 0.0 }
+        },
+        _ => 0.0,
+    })
+}
+
+/// The journal's reading when it serves `which`, else the system's.
+fn Cell.reading(c: Cell, which: Reading) -> f64 needs { Host } {
+    if c.sources is .Some(s) {
+        let serves = match which {
+            .Wall => s.wall,
+            .Monotonic => s.monotonic,
+            .Number => s.number,
+        }
+        if serves { return finite(Host.read(s.context, which)) }
+    }
+    match which {
+        .Wall => Host.wall_ms(),
+        .Monotonic => Host.monotonic_ms(),
+        .Number => 0.0,
+    }
+}
+
+/// A journal's reading, or 0 for one no clock returns.
+fn finite(t: f64) -> f64 { if t.is_finite() && t >= 0.0 { t } else { 0.0 } }
+
+/// Answers what the run behind `first` asks until it ends, blocks or spends its fuel.
+fn Cell.serve(mut c: Cell, move first: js.execution.Outcome) -> js.execution.Outcome needs { Host } {
+    let outcome = move first
+    while c.asks(outcome) {
+        c.answer_ask()
+        outcome = js.engine.proceed(mut c.vm)
+    }
+    outcome
+}
+
+/// Calls `f` from the cell and serves its run. The frames of a stopped run stay below the call's,
+/// and the stop it left in `Vm.paused` holds again once the call ends.
+fn Cell.call(mut c: Cell, f: js.Value, this: js.Value, args: [js.Value]) -> js.execution.Outcome needs { Host } {
+    let outer = c.vm.paused
+    c.vm.paused = js.NOT_PAUSED
+    let outcome = js.execution.call(mut c.vm, f, this, args)
+    // A native the cell calls directly has no frame to continue, so the same call runs again.
+    while c.asks(outcome) && c.vm.paused.kind == .None {
+        c.answer_ask()
+        outcome = js.execution.call(mut c.vm, f, this, args)
+    }
+    outcome = c.serve(outcome)
+    if !(outcome is .OutOfFuel) { c.vm.paused = outer }
+    outcome
+}
+
+/// Drains the job queue and returns the outcome as a call's.
+fn Cell.run_jobs(mut c: Cell) -> js.execution.Outcome needs { Host } {
+    let status = js.engine.run_jobs(mut c.vm)
+    if status == .Asking && c.vm.paused.kind == .None {
+        c.vm.paused = js.Paused { kind: .Jobs, floor: 0, base: 0 }
+    }
+    let first: js.execution.Outcome = match status {
+        .Done => .Value(js.UNDEFINED),
+        .Exited => .Exited,
+        .OutOfFuel => .OutOfFuel,
+        .Asking => .Asking,
+        .Threw => .Threw(c.vm.exception),
+    }
+    c.serve(first)
+}
+
+/// Starts `performance`'s clock. Errors leave the origin the realm had.
+fn Cell.start_web(mut c: Cell) needs { Host } fails { Error } {
+    while true {
+        match try js.web.start(mut c.vm) {
+            .Ok(_) => return,
+            .Err(e) => {
+                if e != .NeedHost || c.vm.ask == .None { fail .OutOfMemory }
+                c.answer_ask()
+            },
+        }
+    }
+}
+
+/// Tells the engine which readings and calls this cell's host serves.
+fn Cell.bind(mut c: Cell) {
+    let own = c.sources ?? Sources { context: 0 }
+    let system = !c.vm.deterministic
+    c.vm.serves = js.Serves {
+        wall: system || own.wall,
+        monotonic: system,
+        random: own.number,
+        journal: c.sources.is_some(),
+        sync: c.sync_context.is_some(),
+        image: c.scripts,
+        intl: c.formatter,
+        ..c.vm.serves
+    }
+}

@@ -1,0 +1,137 @@
+// Ports src/cell/main.zig at 6818f0cd.
+//
+// `zembed-cell` runs cells in their own process. It reads one JSON request per line on stdin,
+// `{"id":...,"source":...,"context":...}` to start a cell,
+// `{"id":...,"call":N,"value":...,"failed":false}` to settle a nested call, and `{"drop":id}`. It
+// writes one line per cell operation on stdout: `{"status":N,"report":...}`, the operation's
+// completion. The host times the cell. End of input ends the process. A start defaults to
+// `"language":"js"`. `"language":"ts"` enables type erasure.
+//
+// A start or resolve with `"snapshot":true` adds `"snapshot":"<base64>"` to a waiting cell's
+// line. `{"id":...,"thaw":"<base64>"}` opens the cell from such a snapshot and answers status 0
+// with every call it waits on.
+//
+// Limits: a request line holds at most 16 MiB. `--memory-bytes N` and `--max-checks N` set each
+// cell's limits, whose defaults apply otherwise.
+namespace zembed_cell
+
+const MAX_LINE: u64 = 16_777_216
+
+/// The system's clocks and entropy for every cell of the process.
+layer SystemHost: cell.Host needs { std.sys.Clock, std.sys.Random } {
+    fn wall_ms() -> f64 {
+        let ns = std.sys.Clock.wall().ns
+        if ns < 0 { 0.0 } else { (ns / 1_000_000).to_f64() }
+    }
+
+    fn monotonic_ms() -> f64 {
+        let ns = std.sys.Clock.now()
+        (ns / 1_000_000_000).to_f64() * 1000.0 + (ns % 1_000_000_000).to_f64() / 1_000_000.0
+    }
+
+    /// The clocks seed a process whose system has no entropy.
+    fn seed() -> u64 {
+        match try std.sys.Random.bytes(8) {
+            .Ok(bytes) => std.bytes.load_u64_le(bytes, 0),
+            .Err(_) => std.sys.Clock.wall().ns.to_u64().wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ std.sys.Clock.now(),
+        }
+    }
+}
+
+@derive(Copy)
+enum Fault { InvalidArgument, OutOfMemory, ReadFailed, WriteFailed }
+
+/// The limits the arguments after the program's name set.
+fn read_limits(args: Vec<str>) -> cell.Limits fails { Fault } {
+    let limits = cell.Limits {}
+    if args.len() % 2 != 0 { fail .InvalidArgument }
+    for i in 0..args.len() / 2 {
+        let .Some(value) = read_u64(args[i * 2 + 1]) else { fail .InvalidArgument }
+        match args[i * 2] {
+            "--memory-bytes" => { limits.memory_bytes = value },
+            "--max-checks" => { limits.max_checks = value },
+            _ => { fail .InvalidArgument },
+        }
+    }
+    limits
+}
+
+/// The decimal number `text` writes, as Zig's `parseInt` reads it: a leading `+` and underscores
+/// between digits count for nothing, and a zero may have a minus.
+fn read_u64(text: [u8]) -> Option<u64> {
+    let negative = text.starts_with("-")
+    let digits = if negative || text.starts_with("+") { text[1..] } else { text }
+    if digits.is_empty() || digits[0] == '_' || digits[digits.len() - 1] == '_' { return .None }
+    let value: u64 = 0
+    for b in digits {
+        if b == '_' { continue }
+        if !is_digit(b) { return .None }
+        let digit = (b - '0').to_u64()
+        if value > (std.u64.MAX - digit) / 10 { return .None }
+        value = value * 10 + digit
+    }
+    if negative && value != 0 { .None } else { .Some(value) }
+}
+
+fn run() needs { std.sys.Clock, std.sys.Env, std.sys.Random, std.sys.Stdio } fails { Fault } {
+    let args = std.os.args()
+    let server = Server.new(read_limits(args)?)
+    let image = cell.Image {
+        stored: realm.IMAGE,
+        linked: realm.IMAGE,
+        engine: realm.ENGINE,
+        prelude: realm.PRELUDE,
+    }
+    let input = std.bytes.Bytes.new()
+    let out: Vec<u8> = []
+    // Where the unread input starts, and how far a search for its newline went.
+    let from: u64 = 0
+    let seen: u64 = 0
+    let open = true
+    while open {
+        let len = input.len()
+        let end = std.bytes.find(input.view_of(), seen, len, "\n")
+        if end - from >= MAX_LINE {
+            push_reply(mut out, 2, "{\"error\":\"the cell's request is longer than 16 MiB\"}", "")
+            return write(out)?
+        }
+        if end == len {
+            // Only the unread rest moves to the front, once for each time the input runs dry.
+            input.consume(from)
+            from = 0
+            seen = input.len()
+            let more = std.sys.Stdio.read_in(mut input) catch { _ => { fail .ReadFailed } }
+            if more != 0 { continue }
+            open = false
+            if seen == 0 { return }
+            end = seen
+        }
+        let served = provide { SystemHost } { try server.serve(image, input.view_range(from, end), mut out) }
+        if served is .Err(_) { fail .OutOfMemory }
+        from = end + 1
+        seen = from
+        if !out.is_empty() {
+            write(out)?
+            out.clear()
+        }
+    }
+}
+
+fn write(bytes: [u8]) needs { std.sys.Stdio } fails { Fault } {
+    std.sys.Stdio.write_out(bytes) catch { _ => { fail .WriteFailed } }
+}
+
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Random, std.sys.Stdio } {
+    match try run() {
+        .Ok(_) => 0,
+        .Err(fault) => {
+            std.sys.Stdio.eprintln(match fault {
+                .InvalidArgument => "error: InvalidArgument",
+                .OutOfMemory => "error: OutOfMemory",
+                .ReadFailed => "error: ReadFailed",
+                .WriteFailed => "error: WriteFailed",
+            })
+            1
+        },
+    }
+}

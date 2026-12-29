@@ -1,0 +1,195 @@
+// Ports the snapshots of src/cell/cell.zig at 6818f0cd.
+//
+// A snapshot is the slice as a `u64`, the phase with the cell's mode in its high bits, the stage,
+// then the engine's own snapshot (`js.snapshot`), all little-endian.
+namespace cell
+
+/// The most bytes of a snapshot a host passes on. Its base64 and a report fit the native host's
+/// 16 MiB line, and a larger one is dropped on every host, so the cell runs on without one.
+pub const MAX_SNAPSHOT_BYTES: u64 = 8_388_608
+
+/// The most heap above the realm a snapshot writes without a collection first.
+const SNAPSHOT_COLLECT_BYTES: u32 = 65_536
+
+const SESSION_BIT: u8 = 0x80
+/// A deterministic cell's snapshot sets this bit beside the phase, so a thaw keeps its clock.
+const DETERMINISTIC_BIT: u8 = 0x40
+/// The bytes before the engine's snapshot.
+const PREFIX: u64 = 10
+
+@derive(Copy, Eq, Show)
+pub enum SnapshotError {
+    /// The cell runs, holds answers a snapshot cannot carry, or shares its budget.
+    Refused
+}
+
+@derive(Copy, Eq, Show)
+pub enum ThawError {
+    OutOfMemory
+    /// The bytes are corrupt.
+    InvalidSnapshot
+    /// Another build or base image wrote the checkpoint.
+    StaleSnapshot
+}
+
+/// Appends a snapshot of the cell between two instructions to `out`: waiting on nested calls, or
+/// paused. `thaw` reads it in another process.
+pub fn Cell.snapshot(mut c: Cell, image: Image, mut out: Vec<u8>) fails { SnapshotError } {
+    // A single image cannot represent another cell's outstanding calls or loans.
+    if c.tree.is_some() && c.run.phase != .Done { fail .Refused }
+    c.snapshot_branch(image, mut out)?
+}
+
+/// Writes one cell of a tree. The enclosing checkpoint must preserve every sibling, waiter and
+/// fuel loan together.
+pub fn Cell.snapshot_branch(mut c: Cell, image: Image, mut out: Vec<u8>) fails { SnapshotError } {
+    assert c.image_id == image.id
+    if c.session && c.run.phase == .Failed { fail .Refused }
+    // Held answers live outside the heap, so no snapshot can carry them.
+    if !c.deferred.is_empty() { fail .Refused }
+    if !(cell.run_protocol.step(mut c.run, .Snapshot) is .Write) { fail .Refused }
+    // The heap goes out up to its top, so garbage would travel too: a cell holding 20,000 small
+    // objects wrote 5.1 MB without a collection. A collection marks the whole realm, 491,344
+    // bytes, where a small cell leaves about 3 KB of garbage, so it runs only once the heap above
+    // the realm passes `SNAPSHOT_COLLECT_BYTES`, which bounds the garbage. A collection at a stop
+    // is one the run could have made itself, and on a collected heap it moves nothing. The choice
+    // reads only the heap, so a thawed cell decides as the writer did and writes its snapshot byte
+    // for byte. No native runs at a stop, and the last native called is no root a snapshot
+    // carries, so it goes first: it kept 192 bytes alive that the thawed cell's collection then
+    // freed.
+    c.vm.current_native = js.UNDEFINED
+    assert c.vm.heap.top >= c.vm.pinned
+    if c.vm.heap.top - c.vm.pinned > SNAPSHOT_COLLECT_BYTES { js.gc.collect(mut c.vm) }
+    out.push_u64_le(c.run.slice)
+    let session = if c.session { SESSION_BIT } else { 0 }
+    let deterministic = if c.vm.deterministic { DETERMINISTIC_BIT } else { 0 }
+    out.push(c.run.phase.byte() | session | deterministic)
+    out.push(c.run.stage.byte())
+    js.snapshot.write(mut out, c.vm, image.template())
+}
+
+/// Opens the cell that `bytes` hold. The host then binds its sources and adapter again.
+pub fn Cell.thaw(limits: Limits, image: Image, bytes: [u8]) -> Cell fails { ThawError } {
+    let c = thaw_as(limits, image, bytes, false)?
+    c
+}
+
+/// Opens a session from its snapshot. It can also resume between two turns, with no pending
+/// report.
+pub fn Cell.thaw_session(limits: Limits, image: Image, bytes: [u8]) -> Cell fails { ThawError } {
+    let c = thaw_as(limits, image, bytes, true)?
+    c
+}
+
+/// The run state and mode the prefix of a snapshot names, or none for bytes no cell wrote.
+@derive(Copy)
+struct Prefix { run: cell.run_protocol.State, session: bool, deterministic: bool }
+
+fn read_prefix(bytes: [u8]) -> Option<Prefix> {
+    if bytes.len() < PREFIX { return .None }
+    let mode = bytes[8]
+    let phase = cell.run_protocol.Phase.from_byte(mode & ~(SESSION_BIT | DETERMINISTIC_BIT))?
+    let stage = cell.run_protocol.Stage.from_byte(bytes[9])?
+    .Some(Prefix {
+        run: cell.run_protocol.State { phase, stage, slice: std.bytes.load_u64_le(bytes, 0) },
+        session: mode & SESSION_BIT != 0,
+        deterministic: mode & DETERMINISTIC_BIT != 0,
+    })
+}
+
+/// Whether the engine stopped where `run` says the cell did.
+fn stops_agree(run: cell.run_protocol.State, paused: js.PausedKind) -> bool {
+    match run.phase {
+        .Paused | .Blocked => match run.stage {
+            .None => false,
+            .Module | .Resolve => paused == .Call,
+            .Jobs => paused == .Jobs,
+        },
+        .Waiting | .Done | .Failed => paused == .None && run.stage == .None,
+        .Idle | .Running => false,
+    }
+}
+
+fn thaw_as(limits: Limits, image: Image, bytes: [u8], session: bool) -> Cell fails { ThawError } {
+    let .Some(prefix) = read_prefix(bytes) else { fail .InvalidSnapshot }
+    if prefix.session != session { fail .InvalidSnapshot }
+    let c = match try Cell.create(limits, image) {
+        .Ok(made) => made,
+        .Err(_) => { fail .OutOfMemory },
+    }
+    c.session = session
+    c.run = prefix.run
+    // A growable heap first grows to the snapshot's top, which the reader checks again.
+    if bytes.len() >= 22 {
+        let top = std.bytes.load_u32_le(bytes, 18)
+        if !c.vm.heap.expand(top.to_u64()) { fail .OutOfMemory }
+    }
+    match try js.snapshot.read(mut c.vm, image.template(), bytes[PREFIX..]) {
+        .Ok(_) => {},
+        .Err(.OutOfMemory) => { fail .OutOfMemory },
+        .Err(.Bad) => { fail .InvalidSnapshot },
+        .Err(.Stale) => { fail .StaleSnapshot },
+    }
+    // The bytes come from outside: the cell's stop must be the one the engine stopped at.
+    if !stops_agree(c.run, c.vm.paused.kind) || !c.roots_valid() { fail .InvalidSnapshot }
+    if session {
+        if c.run.phase == .Failed { fail .InvalidSnapshot }
+        let idle = c.vm.fp == 0 && c.vm.job_head == c.vm.job_len && !c.has_calls()
+        if c.run.phase == .Done && !idle { fail .InvalidSnapshot }
+    }
+    // The snapshot carries the cell's source, and the realm's sources are the program's.
+    let source = std.mem.replace(mut c.vm.sources[2].text, [])
+    c.vm.sources = [js.Source {}, js.Source {}, js.Source { name: "<cell>", text: move source }, js.Source {}]
+    c.name_prelude(image)
+    // The snapshot carries the seeded clock and generator. Only the mode needs restoring.
+    c.vm.deterministic = prefix.deterministic
+    c.vm.compiles = true
+    c.bind()
+    c
+}
+
+/// Whether `v` is a whole number a call id can be.
+fn call_id(v: js.Value) -> bool {
+    if !v.is_number() { return false }
+    let x = v.as_number()
+    x >= 1.0 && x <= 4_294_967_295.0 && x.trunc() == x
+}
+
+/// Whether the cell's roots in a thawed engine hold what the cell reads from them: the run's value
+/// once its module returned, the `__zc` object, no value in flight, and the prelude's slot array
+/// with its map of waiters, whose fast call settles a promise.
+fn Cell.roots_valid(c: Cell) -> bool {
+    let roots = c.vm.extra_roots
+    let stopped = c.run.phase == .Paused || c.run.phase == .Blocked
+    let in_module = stopped && c.run.stage == .Module
+    if !roots[0].is_object() && !(in_module && roots[0] == js.UNDEFINED) { return false }
+    if !roots[1].is_object() || roots[2] != js.UNDEFINED { return false }
+    if !c.vm.is_class(roots[3], .Array) { return false }
+    if c.vm.buffered(roots[3]) != js.builtins.CELL_SLOTS || !c.vm.is_class(c.slot(12), .Map) { return false }
+    // Only a blocked cell holds a blocked call's id, a whole number the prelude issued.
+    let host = c.slot(js.builtins.HOST_SLOT)
+    if (c.run.phase == .Blocked) != host.is_number() { return false }
+    if host != js.UNDEFINED && !call_id(host) { return false }
+    let e = c.effects()
+    if e.id == js.UNDEFINED { return true }
+    if !e.tool.is_string() || !e.pairs.is_object() || !call_id(e.id) { return false }
+    if c.vm.is_class(e.pairs, .Promise) { return e.input == js.UNDEFINED || e.input.is_string() }
+    js.cellular.PACKED_CALLS && c.batch_valid(e)
+}
+
+/// Whether a packed batch holds an input and a promise for each call that waits, and counts them.
+fn Cell.batch_valid(c: Cell, e: Effects) -> bool {
+    if !c.vm.is_class(e.pairs, .Array) { return false }
+    let len = c.vm.buffered(e.pairs)
+    if len < 4 || len % 2 != 0 || len != c.vm.obj(e.pairs).b { return false }
+    if e.id.as_number() + (len / 2 - 1).to_f64() > 4_294_967_295.0 { return false }
+    let count: u32 = 0
+    for i in 0..len / 2 {
+        let input = c.vm.element(e.pairs, i * 2)
+        let promise = c.vm.element(e.pairs, i * 2 + 1)
+        if promise == js.UNDEFINED && input == js.UNDEFINED && e.reported == js.TRUE { continue }
+        if !input.is_string() || !c.vm.is_class(promise, .Promise) { return false }
+        count += 1
+    }
+    count > 0 && e.input == js.Value.of_u32(count)
+}

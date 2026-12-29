@@ -1,0 +1,398 @@
+// Ports the runs of src/cell/cell.zig at 6818f0cd: what follows an engine run, and how a host
+// continues a stopped cell.
+namespace cell
+
+/// Reports each run's outcome to the run protocol and carries out its plan: the jobs after a
+/// module or resolve run, then the stop it ends at.
+fn Cell.after(mut c: Cell, move first: js.execution.Outcome) -> State needs { Host } {
+    let outcome = move first
+    for _ in 0..2 {
+        let left = c.left()
+        if outcome is .Syntax(_) {
+            let plan = cell.run_protocol.step(mut c.run, .Ran { outcome: .Threw, left, settled: .Pending })
+            let .Stop(stop) = plan else { break }
+            return c.stop_at(stop, outcome)
+        }
+        if outcome is .OutOfFuel && c.blocking() { return c.stop_blocked() }
+        let stage = c.run.stage
+        if stage == .Module && outcome is .Value(v) { c.vm.extra_roots[0] = v }
+        let kind: cell.run_protocol.Outcome = match outcome {
+            .Value(v) => if stage == .Resolve && v == js.FALSE { .UnknownCall } else { .Value },
+            .Threw(_) => .Threw,
+            .Exited => .Exited,
+            .OutOfFuel => .OutOfFuel,
+            .OutOfMemory | .Syntax(_) => .OutOfMemory,
+            // `serve` ends every run that asks.
+            .Asking => .OutOfMemory,
+        }
+        let settled: cell.run_protocol.Settled = if stage == .Jobs && kind == .Value && !c.has_calls() { c.settled() } else { .Pending }
+        match cell.run_protocol.step(mut c.run, .Ran { outcome: kind, left, settled }) {
+            .Stop(stop) => return c.stop_at(stop, outcome),
+            .Run { stage, fuel } => {
+                assert stage == .Jobs
+                assert fuel is .None
+                outcome = c.run_jobs()
+            },
+            .Write | .Refused => break,
+        }
+    }
+    // A module or resolve run has one run of the jobs after it, which always stops.
+    assert false
+    .Failed
+}
+
+/// The state of the run's top promise.
+fn Cell.settled(c: Cell) -> cell.run_protocol.Settled {
+    match c.vm.obj(c.vm.extra_roots[0]).b {
+        1 => .Fulfilled,
+        2 => .Rejected,
+        _ => .Pending,
+    }
+}
+
+/// Whether the run stopped on a synchronous call that blocked, which `stop_blocked` reports.
+fn Cell.blocking(c: Cell) -> bool {
+    c.vm.extra_roots[3].is_object() && c.slot(js.builtins.HOST_SLOT).is_string()
+}
+
+/// Stops at the synchronous call the run blocked on. The prelude's `block` gives the call its id
+/// and adds it to the report beside the run's earlier effects. Both run above the stopped frames
+/// as the host's own work, which counts against no budget.
+fn Cell.stop_blocked(mut c: Cell) -> State needs { Host } {
+    let plan = cell.run_protocol.step(mut c.run, .Ran { outcome: .Blocked, left: c.left(), settled: .Pending })
+    assert plan == .Stop(cell.run_protocol.Stop { phase: .Blocked })
+    let fuel = c.vm.fuel
+    c.vm.fuel = std.u64.MAX
+    let state = c.report_blocked()
+    c.vm.fuel = fuel
+    if state == .Failed {
+        // A blocked cell that cannot report its call ends there.
+        c.run.phase = .Failed
+        c.run.stage = .None
+    }
+    state
+}
+
+fn Cell.report_blocked(mut c: Cell) -> State needs { Host } {
+    let named = c.call(c.slot(js.builtins.BLOCK_SLOT), js.UNDEFINED, [c.slot(js.builtins.HOST_SLOT)])
+    let .Value(id) = named else { return c.fail_with(.Runtime) }
+    if !id.is_number() { return c.fail_with(.Runtime) }
+    c.set_slot(js.builtins.HOST_SLOT, id)
+    if !c.write_report() { return c.fail_with(.Memory) }
+    .Waiting
+}
+
+/// Whether a session's run still waits on a call. The fast slot holds a lone call. Overlap moves
+/// it into the prelude's map of waiters.
+fn Cell.has_calls(c: Cell) -> bool {
+    if !c.session { return false }
+    let waiters = c.slot(12)
+    assert c.vm.is_class(waiters, .Map)
+    c.slot(0) != js.UNDEFINED || c.vm.obj(waiters).c != 0
+}
+
+/// Ends a run at the stop the run protocol chose, and writes the report it shows.
+fn Cell.stop_at(mut c: Cell, stop: cell.run_protocol.Stop, outcome: js.execution.Outcome) -> State needs { Host } {
+    match stop.reason {
+        .Budget => return c.fail_fuel(),
+        .UnknownCall => {
+            c.unknown = true
+            return .Waiting
+        },
+        .None => {},
+    }
+    match stop.phase {
+        .Paused => .Paused,
+        .Waiting | .Done => {
+            let exited = outcome is .Exited
+            if c.session && exited { return c.fail_with(.Exited) }
+            if stop.phase == .Done && !exited && c.keep_value() is .Some(ended) { return ended }
+            // A held answer settles next, and the last stop reports every effect.
+            if stop.phase == .Waiting && !c.deferred.is_empty() {
+                c.quiet = true
+                return .Waiting
+            }
+            if !c.write_report() { return c.fail_with(.Memory) }
+            if stop.phase == .Done { .Done } else { .Waiting }
+        },
+        .Failed => match outcome {
+            .Syntax(d) => {
+                let source = std.mem.replace(mut c.vm.sources[2].text, [])
+                let state = c.syntax_error(source, d)
+                c.vm.sources[2].text = move source
+                state
+            },
+            .Threw(e) => c.fail_value(e),
+            .OutOfMemory => c.fail_with(.Memory),
+            // A rejected script has drained its jobs. Keep mutations made before the throw.
+            _ => {
+                if c.session { c.run.phase = .Done }
+                c.fail_value(c.vm.obj(c.vm.extra_roots[0]).value)
+            },
+        },
+        // A blocked run stops in `stop_blocked`, never through a plan's stop.
+        .Idle | .Running | .Blocked => {
+            assert false
+            .Failed
+        },
+    }
+}
+
+/// Hands a finished run's value, which its top function's promise holds, to `__zc.result` for the
+/// final report. Serializing runs guest `toJSON` methods on the run's own fuel, so a throw or an
+/// exhausted budget stops the run there. None to go on.
+fn Cell.keep_value(mut c: Cell) -> Option<State> needs { Host } {
+    let root = c.vm.extra_roots[0]
+    if !c.vm.is_class(root, .Promise) { return .None }
+    // Only a fulfilled promise holds a value. A run ends at a rejection through `.Failed`.
+    let promise = c.vm.obj(root)
+    if promise.b != 1 { return .None }
+    assert c.vm.extra_roots[1] != js.UNDEFINED
+    if promise.value == js.UNDEFINED { return .None }
+    let .Some(f) = c.zc_method("result") else { return .Some(c.fail_with(.Memory)) }
+    // The finished run cannot pause, so its value spends the overdraft past the slice, as a match
+    // does. A sliced run then spends what an unsliced one does. The search for the method can
+    // move the value, which the promise still holds.
+    c.vm.fuel = c.left()
+    c.vm.fuel_overdraft = 0
+    let value = c.vm.obj(c.vm.extra_roots[0]).value
+    match c.call(f, c.vm.extra_roots[1], [value]) {
+        .Value(_) => .None,
+        .Threw(e) => .Some(c.fail_value(e)),
+        .OutOfFuel => .Some(c.fail_fuel()),
+        _ => .Some(c.fail_with(.Memory)),
+    }
+}
+
+/// Continues a paused cell with its next slice, until it finishes, waits, or pauses again.
+pub fn Cell.proceed(mut c: Cell) -> State needs { Host } fails { Error } {
+    let plan = cell.run_protocol.step(mut c.run, .Proceed(c.left()))
+    if plan is .Refused { fail .NotPaused }
+    c.set_fuel(plan)
+    let first = js.engine.proceed(mut c.vm)
+    let outcome = c.serve(first)
+    let state = c.after(outcome)
+    c.drain(state)?
+}
+
+/// Settles nested call `id` with the JSON value `json` and runs the cell until it finishes or
+/// waits again. A blocked cell continues only on its blocked call's answer. It holds an answer to
+/// any other call until it waits again, and reports no new effect for it.
+pub fn Cell.resolve(mut c: Cell, id: u32, json: [u8], failed: bool) -> State needs { Host } fails { Error } {
+    if c.run.phase != .Blocked {
+        let state = c.settle(id, json, failed)?
+        return c.drain(state)?
+    }
+    if !c.blocked_on(id) {
+        c.hold(id, json, failed)?
+        return .Waiting
+    }
+    let state = c.answer(json, failed)
+    c.drain(state)?
+}
+
+/// The most answers a blocked cell holds, one per call it can wait on.
+const MAX_DEFERRED: u64 = 65_536
+
+fn Cell.blocked_on(c: Cell, id: u32) -> bool {
+    let held = c.slot(js.builtins.HOST_SLOT)
+    assert held.is_number()
+    held == js.Value.of_u32(id)
+}
+
+fn Cell.hold(mut c: Cell, id: u32, json: [u8], failed: bool) fails { Error } {
+    assert c.run.phase == .Blocked
+    if c.deferred.len() >= MAX_DEFERRED { fail .OutOfMemory }
+    c.deferred.push(Deferred { id, json: json.to_vec(), failed })
+    c.simple = .None
+    c.report_bytes.clear()
+    c.report_bytes.push_bytes("{\"calls\":[],\"output\":[]}")
+}
+
+/// Answers the blocked call: its envelope, `{"value":...}` or `{"message":...}`, waits in the host
+/// slot for the call that runs again, and the stage it blocked in continues.
+fn Cell.answer(mut c: Cell, json: [u8], failed: bool) -> State needs { Host } {
+    let plan = cell.run_protocol.step(mut c.run, .Resolve(c.left()))
+    assert plan is .Run { .. }
+    let envelope: Vec<u8> = []
+    envelope.push_bytes(if failed { "{\"message\":" } else { "{\"value\":" })
+    envelope.push_bytes(json)
+    envelope.push('}')
+    let .Some(text) = c.heap_string(envelope) else { return c.after(.OutOfMemory) }
+    c.vm.extra_roots[2] = text
+    let state = c.answer_with(plan)
+    c.vm.extra_roots[2] = js.UNDEFINED
+    state
+}
+
+/// Puts the envelope in `extra_roots[2]` into the host slot and continues the blocked run.
+fn Cell.answer_with(mut c: Cell, plan: cell.run_protocol.Plan) -> State needs { Host } {
+    let attempt: u32 = 0
+    let retry = js.gc.Retry {}
+    while attempt < 2 {
+        if (try c.vm.new_array(1)) is .Ok(held) {
+            c.vm.put_element(held, 0, c.vm.extra_roots[2])
+            c.set_slot(js.builtins.HOST_SLOT, held)
+            c.set_fuel(plan)
+            c.unknown = false
+            let first = js.engine.proceed(mut c.vm)
+            let outcome = c.serve(first)
+            return c.after(outcome)
+        }
+        c.collect_for(mut attempt, mut retry)
+        attempt += 1
+    }
+    c.after(.OutOfMemory)
+}
+
+/// Collects for a retry loop. A collection that made room on a growable heap spends no attempt,
+/// and `js.gc.Retry` bounds those rounds.
+fn Cell.collect_for(mut c: Cell, mut attempt: u32, mut retry: js.gc.Retry) {
+    assert attempt < 2
+    if retry.round(mut c.vm) && attempt > 0 { attempt -= 1 }
+    assert c.vm.heap.need == 0
+}
+
+/// Settles the answers a blocked cell held, in arrival order, while the cell waits. A call that no
+/// longer waits, such as a cleared timer, takes no answer. The last stop reports every effect
+/// since the block.
+fn Cell.drain(mut c: Cell, first: State) -> State needs { Host } fails { Error } {
+    let state = first
+    // Each round removes one held answer, and no run adds one unless it blocks, which ends this.
+    for _ in 0..c.deferred.len() {
+        if state != .Waiting || c.run.phase != .Waiting { break }
+        let item = match c.deferred.try_remove(0) {
+            .Some(item) => item,
+            .None => break,
+        }
+        state = match try c.settle(item.id, item.json, item.failed) {
+            .Ok(next) => next,
+            .Err(.UnknownCall) => .Waiting,
+            .Err(e) => fail e,
+        }
+    }
+    if c.quiet && state == .Waiting && c.run.phase == .Waiting {
+        if !c.write_report() { return c.fail_with(.Memory) }
+    }
+    assert c.deferred.is_empty() || c.run.phase != .Waiting
+    state
+}
+
+fn Cell.settle(mut c: Cell, id: u32, json: [u8], failed: bool) -> State needs { Host } fails { Error } {
+    let plan = cell.run_protocol.step(mut c.run, .Resolve(c.left()))
+    if plan is .Refused { fail .UnknownCall }
+    let .Some(value) = c.parse_value(json) else { return c.after(.OutOfMemory) }
+    c.vm.extra_roots[2] = value
+    let settled = try c.settle_with(id, failed, plan)
+    c.vm.extra_roots[2] = js.UNDEFINED
+    match settled {
+        .Ok(state) => state,
+        .Err(e) => fail e,
+    }
+}
+
+/// Settles call `id` with the value in `extra_roots[2]`. The lone call or a packed batch settles
+/// its promise here, and any other call goes through the prelude's `resolve`.
+fn Cell.settle_with(mut c: Cell, id: u32, failed: bool, plan: cell.run_protocol.Plan) -> State needs { Host } fails { Error } {
+    if !failed && c.vm.extra_roots[3].is_object() {
+        for _ in 0..2 {
+            let .Some(waiter) = c.waiter(id) else { break }
+            match try js.promise.resolve(mut c.vm, waiter.promise, c.vm.extra_roots[2]) {
+                .Err(.NeedGc) => {
+                    js.gc.collect(mut c.vm)
+                    continue
+                },
+                .Err(.NeedJs) | .Err(.NeedHost) => break,
+                .Err(.Throw) => return c.after(.Threw(c.vm.exception)),
+                .Ok(_) => {},
+            }
+            c.clear_waiter(waiter)
+            c.set_fuel(plan)
+            c.unknown = false
+            return c.after(.Value(js.TRUE))
+        }
+    }
+    let .Some(f) = c.zc_method("resolve") else { return c.after(.OutOfMemory) }
+    c.set_fuel(plan)
+    c.unknown = false
+    let args = [js.Value.of_u32(id), c.vm.extra_roots[2], js.Value.boolean(failed)]
+    let outcome = c.call(f, c.vm.extra_roots[1], args)
+    let state = c.after(outcome)
+    if c.unknown { fail .UnknownCall }
+    state
+}
+
+/// A call the fast slots hold: its promise, and its index in a packed batch.
+@derive(Copy)
+priv struct Waiter { promise: js.Value, pair: Option<u32> }
+
+/// The fast slots' call `id`, or none when the prelude holds it.
+fn Cell.waiter(c: Cell, id: u32) -> Option<Waiter> {
+    let first = c.slot(0)
+    if js.cellular.PACKED_CALLS && c.slot(2).is_number() && first != js.UNDEFINED {
+        let pairs = c.slot(3)
+        let at = id.to_f64() - first.as_number()
+        if at < 0.0 || at >= (c.vm.buffered(pairs) / 2).to_f64() { return .None }
+        let i = at.to_u32()
+        let promise = c.vm.element(pairs, i * 2 + 1)
+        if promise == js.UNDEFINED { return .None }
+        return .Some(Waiter { promise, pair: .Some(i) })
+    }
+    if first != js.Value.of_u32(id) { return .None }
+    .Some(Waiter { promise: c.slot(3), pair: .None })
+}
+
+/// Drops a settled call from the fast slots.
+fn Cell.clear_waiter(mut c: Cell, waiter: Waiter) {
+    if waiter.pair is .Some(i) && c.slot(2).as_number() > 1.0 {
+        let pairs = c.slot(3)
+        c.vm.put_element(pairs, i * 2, js.UNDEFINED)
+        c.vm.put_element(pairs, i * 2 + 1, js.UNDEFINED)
+        c.set_slot(2, js.Value.number(c.slot(2).as_number() - 1.0))
+        return
+    }
+    for i: u32 in 0..5 { c.set_slot(i, js.UNDEFINED) }
+}
+
+/// The value of the JSON text `json` on the heap, collecting once when the heap is full.
+fn Cell.parse_value(mut c: Cell, json: [u8]) -> Option<js.Value> {
+    let attempt: u32 = 0
+    let retry = js.gc.Retry {}
+    while attempt < 2 {
+        if (try js.json.integer_record(mut c.vm, json)) is .Ok(.Some(record)) { return .Some(record) }
+        match try c.parse_text(json) {
+            .Ok(value) => return .Some(value),
+            .Err(.NeedGc) => c.collect_for(mut attempt, mut retry),
+            .Err(_) => return .None,
+        }
+        attempt += 1
+    }
+    .None
+}
+
+fn Cell.parse_text(mut c: Cell, json: [u8]) -> js.Value fails { js.Error } {
+    let text = c.vm.heap.utf8(json)?
+    js.json.parse(mut c.vm, text)?
+}
+
+/// `__zc[name]`, collecting once when the heap is full. A thawed `__zc` comes from outside, so
+/// its method may be any value.
+fn Cell.zc_method(mut c: Cell, name: [u8]) -> Option<js.Value> {
+    let attempt: u32 = 0
+    let retry = js.gc.Retry {}
+    while attempt < 2 {
+        match try c.zc_value(name) {
+            .Ok(f) => return if c.vm.is_callable(f) { .Some(f) } else { .None },
+            .Err(.NeedGc) => c.collect_for(mut attempt, mut retry),
+            .Err(_) => return .None,
+        }
+        attempt += 1
+    }
+    .None
+}
+
+fn Cell.zc_value(mut c: Cell, name: [u8]) -> js.Value fails { js.Error } {
+    let k = c.vm.key(name)?
+    let zc = c.vm.extra_roots[1]
+    c.vm.get_prop(zc, k)?
+}

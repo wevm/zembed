@@ -1,0 +1,444 @@
+// Ports `Cell` of src/cell/cell.zig at 6818f0cd: its memory, limits and life. The other files of
+// this folder hold its host (`host.blood`), its runs (`start.blood`, `run.blood`), its report
+// (`report.blood`), its snapshots (`thaw.blood`), its place in a tree (`tree.blood`) and its
+// setup images (`image.blood`).
+//
+// A Code Mode cell runs `prelude.js` and the cell source. It returns the prelude's
+// `__zc.report()` JSON, with `error` set to the exception's text and stack on failure.
+//
+// Each cell restores the realm from the image `zig build` records, so no cell runs
+// `builtins.js`.
+//
+// Limits: the heap is `Limits.memory_bytes`, reserved up front as zero pages, which the system
+// commits as the heap touches them. Each call or jump costs one fuel unit. A cell fails with
+// `the cell ran past its step budget` after `(Limits.max_checks + 1) * 10,000`.
+//
+// Differences from Zig. The cell is pure: `host.blood` states how the host answers it. A `Vm`
+// owns its buffers as vectors, so a cell copies the realm out of the program's read-only data,
+// where Zig maps the executable's pages copy-on-write. A program passes its `Image` to each
+// function that reads the realm, since a cell cannot hold a view of it.
+namespace cell
+
+pub const EMPTY_CONTEXT: str = "{\"stored\":[],\"room\":1048576}"
+
+/// The least memory a cell takes, which holds the realm and the collector's reserve.
+pub const MIN_MEMORY: u64 = 1_048_576
+
+@derive(Copy, Eq, Show)
+pub struct Limits {
+    memory_bytes: u64 = 67_108_864
+    max_checks: u64 = 1_000_000
+    /// Fuel per slice, or 0 for none. With slices, a run that spends a slice's fuel stops as
+    /// `Paused` between two instructions, and `proceed` continues it. The budget stays the one
+    /// `max_checks` sets, so a sliced run spends exactly what an unsliced one does.
+    slice: u64 = 0
+    /// The seed of `Math.random`, or 0 to draw one from the host's entropy, so separate cells
+    /// draw separate sequences. A thaw keeps the snapshot's.
+    seed: u64 = 0
+    /// The host's name for the locale files its Intl formatter serves this cell.
+    locales: u64 = 0
+}
+
+/// The realm a cell restores.
+@derive(Copy)
+pub struct Image {
+    /// The stored image: the linked one, or a setup image that `check_image` accepted.
+    stored: [u8]
+    /// The image the program links, which holds the prelude's source after its header.
+    linked: [u8]
+    /// The digest of the engine and the realm every library's image grows from.
+    engine: u64
+    /// The length of the prelude's source.
+    prelude: u32
+    /// The library the linked image holds.
+    lib: u32 = 0
+    intl: bool = false
+    /// The image has deferred scripts, which `Host.image_script` serves.
+    scripts: bool = false
+    /// The host formats Intl calls through `Host.format`.
+    formatter: bool = false
+    /// 0 for the linked image, or the host's number of a setup image.
+    id: u64 = 0
+}
+
+/// How a run of a cell ended. The program and the C API pass the position as a number.
+@derive(Copy, Eq, Show, std.EnumTag)
+@repr(u8)
+pub enum State { Waiting, Done, Failed, Paused }
+
+pub fn State.byte(s: State) -> u8 { s.tag().to_u8() }
+
+@derive(Copy, Eq, Show)
+pub enum Error {
+    OutOfMemory
+    /// The cell waits on no call of that id.
+    UnknownCall
+    NotPaused
+}
+
+@derive(Copy, Eq, Show)
+pub enum Language { Js, Ts }
+
+/// Why a run stopped hard, whatever text the guest threw.
+@derive(Copy, Eq, Show)
+@repr(u8)
+pub enum Limit { None, Fuel, Memory }
+
+/// One answer a blocked cell holds: the call, its JSON value, and whether it rejects.
+priv struct Deferred { id: u32, json: Vec<u8>, failed: bool }
+
+pub struct Cell {
+    vm: js.Vm
+    limits: Limits
+    run: cell.run_protocol.State
+    /// A hard stop has a machine-readable cause independent of guest exception text.
+    limit: Limit = .None
+    /// The report's one effect, when a host can read it without the JSON.
+    simple: Option<Simple> = .None
+    /// The cell's node in the host's `Trees`, once it shares its budget or was born in one.
+    tree: Option<cell.budget.Id> = .None
+    /// Heap bytes above the frozen image that the tree charges this cell.
+    held: u64 = 0
+    /// The fuel the tree lent the slice between `Cell.enter` and `Cell.leave`.
+    priv lent: Option<u64> = .None
+    priv report_bytes: Vec<u8> = []
+    /// Stored values as a JSON array, set until the module starts. A caller that sets it leaves
+    /// them out of the context, so a prepared setup stays valid while the store changes between
+    /// cells.
+    stored: Vec<u8> = []
+    /// The source of the last start, which `recycle` keeps for the next. A run holds it in
+    /// `Vm.sources` instead.
+    priv source: Vec<u8> = []
+    priv language: Language = .Js
+    priv prepared: Option<Prepared> = .None
+    priv session: bool = false
+    priv fuel: u64
+    /// A fresh run from `open_isolated`.
+    priv isolated: bool = false
+    /// The last resolve named no call the cell waits on.
+    priv unknown: bool = false
+    /// Answers to other calls that arrived while a synchronous call blocked, oldest first. They
+    /// settle in this order once the cell waits again, and a snapshot never holds them.
+    priv deferred: Vec<Deferred> = []
+    /// A stop skipped its report while answers waited, so the effects since the last report go
+    /// into the next one.
+    priv quiet: bool = false
+    /// The journal that replaces the system's readings.
+    priv sources: Option<Sources> = .None
+    /// The host's name for this cell's synchronous adapter, or none for a cell without one.
+    priv sync_context: Option<u64> = .None
+    priv image_id: u64
+    priv scripts: bool
+    priv formatter: bool
+}
+
+const STACK_VALUES: u32 = 65_536
+const FRAME_COUNT: u32 = 4096
+const HANDLER_COUNT: u32 = 4096
+/// The mark stack words a cell holds past the collector's bitmap and offset table, two words per
+/// 512 heap bytes (`js.gc.mark_words`). The words a collection does not reach stay untouched
+/// pages.
+const MARK_COUNT: u32 = 65_536
+const REGEXP_BYTES: u32 = 262_144
+
+/// The heap of the image's realm.
+fn Image.template(image: Image) -> [u8] { js.engine.stored_heap(image.stored) ?? "" }
+
+/// The prelude's source, for stacks and `Function.toString`.
+fn Image.prelude_text(image: Image) -> [u8] {
+    let from = js.engine.IMAGE_HEADER.to_u64()
+    image.linked[from..from + image.prelude.to_u64()]
+}
+
+/// The budget of `checks` steps, or no limit for 0.
+fn budget_of(checks: u64) -> u64 {
+    if checks == 0 { std.u64.MAX } else { checks.saturating_add(1).saturating_mul(10_000) }
+}
+
+/// The bytes of heap a cell under `limits` reserves.
+fn Limits.heap(limits: Limits) -> u32 fails { Error } {
+    let size = std.num.max(limits.memory_bytes, MIN_MEMORY)
+    if size > 0xFFFF_FFFF { fail .OutOfMemory }
+    size.to_u32()
+}
+
+pub fn Cell.open(limits: Limits, image: Image) -> Cell needs { Host } fails { Error } {
+    let c = Cell.create(limits, image)?
+    c.begin()?
+    c
+}
+
+/// Starts a fresh machine run with fresh globals. It reads the system clocks and draws a seed, as
+/// a session does, until `set_sources` replaces them. The fuel cap includes the prelude.
+pub fn Cell.open_isolated(memory: u64, fuel: u64, image: Image, locales: u64) -> Cell needs { Host } fails { Error } {
+    assert memory >= MIN_MEMORY
+    assert fuel > 0
+    let c = Cell.create(Limits { memory_bytes: memory, slice: 10_000, seed: 1, locales }, image)?
+    c.vm.compiles = true
+    c.vm.random_state = draw_seed()
+    c.bind()
+    c.vm.time_origin = c.reading(.Monotonic)
+    c.isolated = true
+    c.fuel = fuel
+    c.vm.fuel = fuel
+    c
+}
+
+/// A cell whose heap holds the realm as `js.engine.restore` leaves it, before `begin` changes it,
+/// as `thaw` needs it.
+fn Cell.create(limits: Limits, image: Image) -> Cell fails { Error } {
+    let heap = limits.heap()?
+    let vm = js.Vm.new(js.Sizes {
+        heap,
+        stack: STACK_VALUES,
+        frames: FRAME_COUNT,
+        handlers: HANDLER_COUNT,
+        marks: js.gc.mark_words(heap.to_u64(), MARK_COUNT).to_u32(),
+        regexp_scratch: REGEXP_BYTES,
+    })
+    restore(mut vm, image, .Image)?
+    assert vm.pinned == vm.heap.top
+    Cell {
+        vm: move vm,
+        limits,
+        run: cell.run_protocol.State { slice: limits.slice },
+        fuel: budget_of(limits.max_checks),
+        image_id: image.id,
+        scripts: image.scripts,
+        formatter: image.formatter,
+    }
+}
+
+fn restore(mut vm: js.Vm, image: Image, from: js.engine.Source) fails { Error } {
+    match try js.engine.restore(mut vm, image.stored, from, image.template()) {
+        .Ok(_) => {},
+        .Err(_) => { fail .OutOfMemory },
+    }
+}
+
+/// Names the prelude's source for stack traces.
+fn Cell.name_prelude(mut c: Cell, image: Image) {
+    c.vm.sources[1].name = "<prelude>"
+    if c.vm.sources[1].text.is_empty() { c.vm.sources[1].text = image.prelude_text().to_vec() }
+}
+
+/// A seed no draw can leave at 0, where xorshift stays.
+fn draw_seed() -> u64 needs { Host } {
+    let seed = Host.seed()
+    if seed == 0 { 0x9E37_79B9_7F4A_7C15 } else { seed }
+}
+
+/// Sets the restored realm's fuel, seed and clocks from the cell's limits, and starts the web
+/// builtins, which allocate on the heap. A recycled cell starts on the system clocks again until
+/// the host asks otherwise.
+fn Cell.begin(mut c: Cell) needs { Host } fails { Error } {
+    c.vm.compiles = true
+    c.vm.random_state = if c.limits.seed != 0 { c.limits.seed } else { draw_seed() }
+    c.vm.deterministic = false
+    c.vm.fuel = c.fuel
+    c.sources = .None
+    c.sync_context = .None
+    c.bind()
+    c.start_web()?
+    assert c.vm.fp == 0
+}
+
+/// Makes a cell that ended a fresh one with the same limits, in the memory it holds. The heap's
+/// written-page marks name the realm pages the cell changed, so a small cell costs a copy of
+/// those pages.
+pub fn Cell.recycle(mut c: Cell, mut trees: cell.budget.Trees, image: Image) needs { Host } fails { Error } {
+    assert !c.session
+    assert c.image_id == image.id
+    c.detach(mut trees)
+    c.report_bytes.clear()
+    c.stored = []
+    c.source = if c.vm.sources[2].text.len() > 16_384 {
+        []
+    } else {
+        std.mem.replace(mut c.vm.sources[2].text, [])
+    }
+    // The prelude's text outlives the restore, which empties the sources.
+    let prelude = std.mem.replace(mut c.vm.sources[1].text, [])
+    c.unknown = false
+    c.deferred = []
+    c.limit = .None
+    c.simple = .None
+    c.quiet = false
+    c.run = cell.run_protocol.State { slice: c.limits.slice }
+    let template = image.template()
+    let len = template.len()
+    // Small calls reuse the first page of each frame and register buffer. A deep call or a
+    // collection can touch the rest, so the heap then goes back to the system in one piece.
+    let warm: u64 = if c.prepared.is_some() { 262_144 } else { 65_536 }
+    if c.vm.heap.top.to_u64() > len + warm || c.vm.collections != 0 {
+        c.renew()
+        restore(mut c.vm, image, .Image)?
+    } else {
+        if !c.restore_written(template) {
+            let from = c.vm.heap.frozen.to_u64()
+            c.vm.heap.bytes.copy_from_slice(from, template, from, len - from)
+        }
+        restore(mut c.vm, image, .Held)?
+    }
+    assert c.vm.heap.top.to_u64() == len
+    c.vm.heap.track(len.to_u32())
+    c.vm.sources[1].text = move prelude
+    c.begin()?
+}
+
+/// Replaces the heap and the marks by untouched pages, freeing the old ones first.
+fn Cell.renew(mut c: Cell) {
+    let len = c.vm.heap.bytes.len()
+    let marks = c.vm.marks.len()
+    c.vm.heap.bytes = []
+    c.vm.heap.bytes = std.Vec.zeroed_u8(len)
+    c.vm.marks = []
+    c.vm.marks = Vec.filled(marks, 0)
+}
+
+/// Copies back the realm pages the finished cell wrote, and returns whether that restored the
+/// realm. A write past the pages the marks cover leaves the copy to the caller.
+fn Cell.restore_written(mut c: Cell, template: [u8]) -> bool {
+    let len = template.len()
+    if c.vm.heap.pinned.to_u64() != len || c.vm.heap.written_all { return false }
+    let frozen = c.vm.heap.frozen.to_u64()
+    assert frozen <= len
+    for w in 0..c.vm.heap.written.len() {
+        let bits = c.vm.heap.written[w]
+        while bits != 0 {
+            let page = w * 64 + bits.trailing_zeros()
+            let at = frozen + (page << js.WRITE_SHIFT.to_u64())
+            let end = std.num.min(at + (1u64 << js.WRITE_SHIFT.to_u64()), len)
+            assert at < end
+            c.vm.heap.bytes.copy_from_slice(at, template, at, end - at)
+            bits &= bits - 1
+        }
+    }
+    true
+}
+
+/// Whether `recycle` can give the cell's memory to a new cell under `limits`. Recycling keeps the
+/// heap size, budget, slice, seed and image, so each must match. A session's realm stays with its
+/// owner.
+pub fn Cell.reusable(c: Cell, limits: Limits, image: Image) -> bool {
+    !c.session && !c.isolated && c.limits == limits && c.image_id == image.id
+}
+
+/// The heap's ceiling, which a tree charges for the cell's heap and a checkpoint records.
+pub fn Cell.ceiling(c: Cell) -> u64 {
+    let size = std.num.max(c.limits.memory_bytes, MIN_MEMORY)
+    assert size >= c.vm.heap.len().to_u64()
+    size
+}
+
+/// Ends the cell's part in its tree. The memory goes with the value.
+pub fn Cell.close(mut c: Cell, mut trees: cell.budget.Trees) {
+    c.detach(mut trees)
+}
+
+/// JSON of the last start or resolve. Valid until the cell's next call.
+pub fn Cell.report(c: Cell) -> [u8] { c.report_bytes }
+
+/// The budget the cell has left: the engine's fuel and its overdraft.
+fn Cell.left(c: Cell) -> u64 { c.vm.fuel.saturating_add(c.vm.fuel_overdraft) }
+
+/// Gives the engine the fuel a plan's run names.
+fn Cell.set_fuel(mut c: Cell, plan: cell.run_protocol.Plan) {
+    let fuel = match plan {
+        .Run { fuel: .Some(fuel), .. } => fuel,
+        _ => {
+            assert false
+            return
+        },
+    }
+    c.vm.fuel = fuel.fuel
+    c.vm.fuel_overdraft = fuel.overdraft
+}
+
+/// Slot `i` of the array the prelude shares with the engine. The prelude keeps the running call
+/// in slots 0 to 5: its id, tool, input and promise, whether a report named it, and whether the
+/// effects need their order. Slots 6 and 7 hold a stored key and value, 11 the initializer and
+/// then the next call id, 12 the waiting calls, 13 a turn's grants, 14 the function that sets
+/// stored values, and 15 and 16 what a blocked call needs. An empty input slot distinguishes
+/// omission from a serialized null.
+@inline
+fn Cell.slot(c: Cell, i: u32) -> js.Value { c.vm.heap.value_at(c.vm.obj(c.vm.extra_roots[3]).a, i) }
+
+@inline
+fn Cell.set_slot(mut c: Cell, i: u32, v: js.Value) {
+    let cell_at = c.vm.obj(c.vm.extra_roots[3]).a
+    c.vm.heap.put_value(cell_at, i, v)
+}
+
+/// Replaces the system clocks and `Math.random` with a journal of the host, such as a replay's,
+/// before the first run. The host names it again after a thaw, as with `set_host`. Before the
+/// first run, `performance.timeOrigin` restarts from the journal's monotonic clock.
+pub fn Cell.set_sources(mut c: Cell, sources: Option<Sources>) needs { Host } {
+    // A deterministic cell keeps its seeded sources, also after a thaw.
+    if c.vm.deterministic { return }
+    c.sources = sources
+    c.bind()
+    // A started or thawed run keeps its origin, so `performance.now()` stays continuous.
+    if c.run.phase != .Idle { return }
+    c.vm.time_origin = c.reading(.Monotonic)
+    c.restart_web()
+}
+
+/// Starts the web builtins again on a changed clock. A heap without room for the key keeps the
+/// origin the realm shows.
+fn Cell.restart_web(mut c: Cell) needs { Host } {
+    if c.isolated { return }
+    c.start_web() catch { _ => {} }
+}
+
+/// Makes the run repeatable before it starts: `Date` reads `started_at` until `advance` or a
+/// `set_clock` journal moves it, `performance.now()` counts from it, and `Math.random` and crypto
+/// bytes draw from `seed`. Host sources no longer apply, and a snapshot keeps the mode.
+pub fn Cell.set_deterministic(mut c: Cell, seed: u64, started_at: f64) needs { Host } {
+    assert seed != 0
+    assert started_at.is_finite()
+    assert started_at >= 0.0
+    assert c.run.phase == .Idle
+    c.sources = .None
+    c.vm.now_ms = started_at
+    c.vm.random_state = seed
+    c.vm.deterministic = true
+    c.bind()
+    // The origin restarts from the seeded clock, so `performance.now()` reads 0 first.
+    c.restart_web()
+}
+
+/// Reads a deterministic cell's clock from journal `clock`, which the host names again after a
+/// thaw. `Date` and `performance.now()` read it at each call. A host records each reading and
+/// replays them in order, so a replay repeats the run. The clock never runs backwards. None keeps
+/// the clock where `advance` moved it. Other cells ignore it.
+pub fn Cell.set_clock(mut c: Cell, clock: Option<u64>) {
+    if !c.vm.deterministic { return }
+    // Only the wall reading applies: `performance.now()` counts from it, and the seed draws.
+    c.sources = match clock {
+        .Some(context) => .Some(Sources { context, wall: true }),
+        .None => .None,
+    }
+    c.bind()
+}
+
+/// Moves a deterministic cell's clock to `now` before the host settles a call. The clock never
+/// runs backwards, so an earlier or invalid reading keeps the current time.
+pub fn Cell.advance(mut c: Cell, now: f64) {
+    if !c.vm.deterministic { return }
+    if now.is_finite() && now > c.vm.now_ms { c.vm.now_ms = now }
+}
+
+/// Whether the image defines `__zembedBind`, so `set_host` applies. Only web and Node images do.
+pub fn Cell.bindable(mut c: Cell) -> bool {
+    match try c.global("__zembedBind") {
+        .Ok(bind) => bind != js.UNDEFINED,
+        .Err(_) => false,
+    }
+}
+
+/// Binds a synchronous adapter for this run only: `Host.sync` receives `context`.
+pub fn Cell.set_host(mut c: Cell, context: Option<u64>) {
+    c.sync_context = context
+    c.bind()
+}

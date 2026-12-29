@@ -1,0 +1,42 @@
+// Stub of the port of src/zembed.zig at 6818f0cd.
+namespace js.engine
+
+pub const STORED_HEAP_OFFSET: u32 = 32_768
+pub const IMAGE_VERSION: u32 = 15
+pub const IMAGE_HEADER: u32 = 360
+pub const LAYOUT: u64 = 0x300e972e2ecb7bbc
+
+pub fn run_jobs(mut vm: js.Vm) -> js.Status {
+    assert false
+    .Done
+}
+
+pub fn proceed(mut vm: js.Vm) -> js.execution.Outcome {
+    assert false
+    .OutOfMemory
+}
+
+pub fn stored_image(vm: js.Vm, trailer: [u8]) -> Vec<u8> {
+    assert false
+    []
+}
+
+pub fn stored_heap(bytes: [u8]) -> Option<[u8]> {
+    if bytes.len() < IMAGE_HEADER || std.bytes.load_u32_le(bytes, 0) != 0x7A6A_7373 { return .None }
+    let top = std.bytes.load_u32_le(bytes, 8).to_u64()
+    if bytes.len() != STORED_HEAP_OFFSET.to_u64() + top || top % 16 != 0 { return .None }
+    .Some(bytes[STORED_HEAP_OFFSET.to_u64()..])
+}
+
+pub enum Source {
+    Image
+    Copy([u8])
+    Held
+}
+
+@derive(Copy, Eq, Show)
+pub enum RestoreError { OutOfMemory, BadImage }
+
+pub fn restore(mut vm: js.Vm, bytes: [u8], heap: Source, template: [u8]) fails { RestoreError } {
+    fail .BadImage
+}

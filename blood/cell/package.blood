@@ -1,0 +1,7 @@
+/// The run protocol and the Code Mode cell on the engine. Pure: the program answers for the host.
+Package {
+    name: "cell"
+    caps: []
+    deps: [Dep { name: "js" }]
+    test_deps: [Dep { name: "verify", source: .Blood }]
+}
