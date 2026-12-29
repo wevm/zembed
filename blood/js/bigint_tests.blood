@@ -210,9 +210,21 @@ test "a product equals schoolbook decimal multiplication" (seed: u64) {
     )
 }
 
+// A value at or next to the midpoint of two doubles, where a conversion must round.
+fn midpoint(mut t: std.Tape, mut vm: js.Vm) -> js.Value fails { js.Error } {
+    let odd = from_u64(mut vm, t.uint_span(1 << 53, (1 << 54) - 1) | 1, t.bool())?
+    let count = from_u64(mut vm, t.uint_span(1, 200), false)?
+    let middle = binary(mut vm, .Shl, odd, count)?
+    match t.pick(3) {
+        0 => step(mut vm, middle, 1)?,
+        1 => step(mut vm, middle, -1)?,
+        _ => middle,
+    }
+}
+
 fn texts(mut t: std.Tape) -> bool fails { js.Error } {
     let vm = machine()
-    let a = whole(mut t, 10).value(mut vm)?
+    let a = if t.pick(3) == 0 { midpoint(mut t, mut vm)? } else { whole(mut t, 10).value(mut vm)? }
     let radix = t.uint_span(2, 36).to_u32()
     let s = to_string(mut vm, a, radix)?
     let from: u32 = if is_neg(vm, a) { 1 } else { 0 }

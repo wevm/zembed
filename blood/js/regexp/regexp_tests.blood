@@ -89,7 +89,7 @@ fn Tree.add(mut r: Tree, n: Node) -> u64 {
 
 // Groups count by their opening parenthesis, so a group takes its number before its body.
 fn Tree.grow(mut r: Tree, mut t: std.Tape, depth: u64) -> u64 {
-    let kind = if depth == 0 { t.pick(7) } else { t.pick(16) }
+    let kind = if depth == 0 || t.pick(4) == 0 { t.pick(7) } else { 7 + t.pick(9) }
     match kind {
         0 => r.add(.Char { c: LETTERS[t.pick(6)] }),
         1 => r.add(.Char { c: LETTERS[t.pick(3)] }),
@@ -124,7 +124,9 @@ fn Tree.grow(mut r: Tree, mut t: std.Tape, depth: u64) -> u64 {
             r.add(.Look { behind, invert, a })
         },
         _ => {
-            let a = r.grow(mut t, depth - 1)
+            // Most repeat one character, which a single instruction runs.
+            let deep = t.pick(3) == 0
+            let a = r.grow(mut t, if deep { depth - 1 } else { 0 })
             let min = t.pick(3)
             let max = if t.bool() { MANY } else { min + t.pick(3) }
             r.add(.Repeat { a, min, max, greedy: t.bool() })
