@@ -31,6 +31,8 @@ struct Projection {
     period: Option<u8>
     keys: [u32; 8]
     lengths: [bool; 8]
+    /// Where the last row held each key.
+    at_row: [u32; 8]
     count: u32
 }
 
@@ -138,7 +140,7 @@ priv fn new_block(at: u32, len: u32, base: u32, consts: u32) -> Block {
         view: .None,
         view_at: 0,
         view_len: 0,
-        projection: Projection { on: false, at: 0, len: 0, index: 0, period: .None, keys: [0; 8], lengths: [false; 8], count: 0 },
+        projection: Projection { on: false, at: 0, len: 0, index: 0, period: .None, keys: [0; 8], lengths: [false; 8], at_row: [0; 8], count: 0 },
         virtual: false,
         boxed: .None,
         lengths: [0; 32],
@@ -199,7 +201,14 @@ fn Block.load_fields(mut l: Block, mut vm: js.Vm, item: js.Value) -> bool {
     let o = vm.heap.obj(at)
     if o.class != .Plain || o.bits & js.IS_ARGUMENTS != 0 { return false }
     for i in 0..l.projection.count {
-        let .Some(pos) = vm.find_own(at, l.projection.keys[i.to_u64()]) else { return false }
+        // Rows of one shape keep each key at one index, and keys are unique within an object.
+        let key = l.projection.keys[i.to_u64()]
+        let pos = l.projection.at_row[i.to_u64()]
+        if pos >= o.count || vm.heap.prop(o.props, pos).key != key {
+            let .Some(found) = vm.find_own(at, key) else { return false }
+            pos = found
+            l.projection.at_row[i.to_u64()] = found
+        }
         let p = vm.heap.prop(o.props, pos)
         if p.flags & (js.PROP_ACCESSOR | js.PROP_PRIVATE) != 0 { return false }
         let r = (FIRST_FIELD + i).to_u64()
@@ -577,36 +586,13 @@ priv fn append_record(mut vm: js.Vm, l: Block, key: u8) -> bool {
 
 /// `prefix` then the digits of integer `x`, in the single allocation of an ordinary
 /// concatenation. Other numbers need ordinary conversion.
+@inline(always)
 priv fn prefixed(mut vm: js.Vm, prefix: u32, x: f64) -> Option<js.Value> {
     if !(x.abs() <= 9007199254740992.0) || !whole(x) { return .None }
-    let rest = x.abs().to_u64()
-    let digits: u32 = 1
-    let power: u64 = 10
-    while rest >= power {
-        digits += 1
-        power *= 10
+    match try vm.heap.append_integer(prefix, x) {
+        .Ok(at) => .Some(js.Value.string(at)),
+        .Err(_) => .None,
     }
-    assert digits <= 16
-    let negative = x < 0.0
-    let len = vm.heap.str_len(prefix)
-    assert len <= (1 << 30) - 32
-    let sign: u32 = if negative { 1 } else { 0 }
-    let size = len + sign + digits
-    let at: u32 = 0
-    match try vm.heap.new_string(size, false) {
-        .Ok(cell) => at = cell,
-        .Err(_) => return .None,
-    }
-    vm.heap.move_bytes(at + 16, prefix + 16, len)
-    let out = vm.heap.narrow_mut(at)
-    if negative { out[len.to_u64()] = 45 }
-    let p = size.to_u64()
-    for _ in 0..digits {
-        p -= 1
-        out[p] = (48 + rest % 10).to_u8()
-        rest /= 10
-    }
-    .Some(js.Value.string(at))
 }
 
 /// Leaves the last iteration to dispatch. It builds the last literal before any loop exit or fuel

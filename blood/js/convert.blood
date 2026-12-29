@@ -239,6 +239,9 @@ pub fn Vm.to_number(mut vm: Vm, value: Value) -> f64 fails { Error } {
 
 pub fn Vm.number_string(mut vm: Vm, x: f64) -> u32 fails { Error } {
     // An index is by far the most common number to print.
+    let digits: [u8; 24] = [0; 24]
+    let first = js.number.integer_text(x, mut digits)
+    if first < 24 { return vm.heap.latin1(digits[first..24])? }
     let text: Vec<u8> = Vec.with_capacity(24)
     js.number.push_number(mut text, x)
     vm.heap.latin1(text)?

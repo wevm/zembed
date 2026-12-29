@@ -296,21 +296,26 @@ priv fn padded_number(mut vm: js.Vm, at: Regs, ip: u64, x: f64) -> Option<js.Val
     let id = vm.obj(method).a
     let front = id == js.id.STRING_PROTOTYPE_PAD_START
     if !front && id != js.id.STRING_PROTOTYPE_PAD_END { return .None }
+    let filler = vm.heap.bytes[fill.payload().to_u64() + 16]
+    let small: [u8; 24] = [0; 24]
+    let first = js.number.integer_text(x, mut small)
+    if first < 24 { return pad(mut vm, small[first..24], width.to_u32(), filler, front) }
     let digits: Vec<u8> = Vec.with_capacity(40)
     js.number.push_number(mut digits, x)
-    let count = digits.len().to_u32()
-    let n = std.num.max(count, width.to_u32())
+    pad(mut vm, digits, width.to_u32(), filler, front)
+}
+
+/// `text` padded to `width` units with `filler`, before it for `front` and after it otherwise.
+@inline
+priv fn pad(mut vm: js.Vm, text: [u8], width: u32, filler: u8, front: bool) -> Option<js.Value> {
+    let count = text.len().to_u32()
+    let n = std.num.max(count, width)
     let .Ok(out) = try vm.heap.new_string(n, false) else { return .None }
-    let filler = vm.heap.bytes[fill.payload().to_u64() + 16]
-    let start = out.to_u64() + 16
-    let first: u32 = if front { n - count } else { 0 }
-    for i: u32 in 0..n {
-        vm.heap.bytes[start + i.to_u64()] = if i >= first && i - first < count {
-            digits[(i - first).to_u64()]
-        } else {
-            filler
-        }
-    }
+    let start = out + 16
+    let digits = if front { start + n - count } else { start }
+    let gap = if front { start } else { start + count }
+    js.copy_in(mut vm.heap.bytes, digits.to_u64(), text)
+    for i in 0..n - count { vm.heap.bytes[(gap + i).to_u64()] = filler }
     .Some(js.Value.string(out))
 }
 

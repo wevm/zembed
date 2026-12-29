@@ -11,6 +11,31 @@ pub fn Heap.new_string(mut h: Heap, len: u32, is_wide: bool) -> u32 fails { Erro
     at
 }
 
+/// A new string of narrow string `s` and then the digits of `x`, an integer of at most 2^53 in
+/// magnitude, in one cell.
+@inline
+pub fn Heap.append_integer(mut h: Heap, s: u32, x: f64) -> u32 fails { Error } {
+    let len = h.str_len(s)
+    assert len <= (1 << 30) - 32
+    // The word may pass the end of the cell, whose bytes past the digits are 0. While the VM builds
+    // an out-of-memory error, no reserve follows a cell.
+    let fits = h.top.to_u64() + len.to_u64() + 64 <= h.bytes.len()
+    if fits && x >= 0.0 && x < 100000000.0 {
+        let (word, count) = js.number.short_digits(x.to_u32())
+        let at = h.new_string(len + count, false)?
+        h.move_bytes(at + 16, s + 16, len)
+        std.bytes.store_u64_le_slice(mut h.bytes, (at + 16 + len).to_u64(), word)
+        return at
+    }
+    let digits: [u8; 24] = [0; 24]
+    let first = js.number.integer_text(x, mut digits)
+    assert first < 24
+    let at = h.new_string(len + (24 - first).to_u32(), false)?
+    h.move_bytes(at + 16, s + 16, len)
+    js.copy_in(mut h.bytes, (at + 16 + len).to_u64(), digits[first..24])
+    at
+}
+
 @inline(always)
 pub fn Heap.str_len(h: Heap, at: u32) -> u32 {
     assert h.bytes[at.to_u64()] == KIND_STRING

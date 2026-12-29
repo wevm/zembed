@@ -305,27 +305,68 @@ priv fn push_special(mut out: Vec<u8>, x: f64) -> bool {
     false
 }
 
-/// Appends a nonzero integer below 2^53 in magnitude, whose digits are its shortest round-trip
+/// Appends an integer of at most 2^53 in magnitude, whose digits are its shortest round-trip
 /// digits with no exponent, without the shortest-digits search. Returns whether `x` was one.
 priv fn push_integer(mut out: Vec<u8>, x: f64) -> bool {
+    let buf: [u8; 24] = [0; 24]
+    let p = integer_text(x, mut buf)
+    if p == 24 { return false }
+    out.push_bytes(buf[p..])
+    true
+}
+
+/// Writes the digits of an integer of at most 2^53 in magnitude to the end of `buf`. Returns where
+/// they start, or 24 for any other number. -0 prints "0".
+@inline
+pub fn integer_text(x: f64, mut buf: [u8; 24]) -> u64 {
     let a = x.abs()
-    if a >= 9007199254740992.0 { return false }
+    if !(a <= 9007199254740992.0) { return 24 }
     let m = a.to_u64()
-    if m.to_f64() != a { return false }
-    let buf: [u8; 24] = [48; 24]
+    if m.to_f64() != a { return 24 }
+    let high = m / 100000000
     let p: u64 = 24
-    while m != 0 {
-        p -= 1
-        let q = m / 10
-        buf[p] = 48 + (m - q * 10).to_u8()
-        m = q
+    let low = eight_digits((m - high * 100000000).to_u32())
+    std.bytes.store_u64_le_slice(mut buf, 16, low | DIGIT_ZEROS)
+    if high == 0 {
+        p -= digit_count(low)
+    } else {
+        let top = eight_digits(high.to_u32())
+        std.bytes.store_u64_le_slice(mut buf, 8, top | DIGIT_ZEROS)
+        p = 16 - digit_count(top)
     }
     if x < 0.0 {
         p -= 1
         buf[p] = '-'
     }
-    out.push_bytes(buf[p..])
-    true
+    p
+}
+
+/// The text of `n`, below 10^8, as a little-endian word, and its length. The bytes past it are 0.
+@inline(always)
+pub fn short_digits(n: u32) -> (u64, u32) {
+    let word = eight_digits(n)
+    let count = digit_count(word)
+    ((word | DIGIT_ZEROS) >> (64 - count * 8), count.to_u32())
+}
+
+/// Eight bytes of `0`.
+const DIGIT_ZEROS: u64 = 0x3030303030303030
+
+/// How many of the eight digits follow the leading zeros, and 1 for zero.
+@inline(always)
+priv fn digit_count(word: u64) -> u64 { 8 - std.num.min(word.trailing_zeros() / 8, 7) }
+
+/// The values of the eight digits of `n`, below 10^8, the first in the lowest byte. Each step
+/// splits every field in two: by 10^4, by 100 and by 10, with a multiplication for each division.
+@inline(always)
+@overflow(wrap)
+priv fn eight_digits(n: u32) -> u64 {
+    assert n < 100000000
+    let fours = (n / 10000).to_u64() | (n % 10000).to_u64() << 32
+    let hundreds = (fours * 10486 >> 20) & 0x0000007F0000007F
+    let pairs = hundreds | (fours - hundreds * 100) << 16
+    let tens = (pairs * 103 >> 10) & 0x000F000F000F000F
+    tens | (pairs - tens * 10) << 8
 }
 
 /// Appends Number::toString(x, 10): the shortest round-trip digits, in exponent form at 1e21 and
