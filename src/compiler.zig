@@ -2341,7 +2341,7 @@ const Parser = struct {
                 if (s[0] == '(' or s[0] == '[' or s[0] == '{') {
                     // `o.if(x)` calls a method, so its `)` ends a value.
                     const head = s[0] == '{' or !prev_value;
-                    const opens = head and opensStatement(p, prev, s[0]);
+                    const opens = head and opensStatement(p, prev, s[0], stop == .closing);
                     const bit: u64 = if (depth < 64 and opens) 1 else 0;
                     if (depth < 64) regex_after = (regex_after & ~(@as(u64, 1) << @intCast(depth))) |
                         (bit << @intCast(depth));
@@ -2364,11 +2364,11 @@ const Parser = struct {
 
     /// Whether bracket `open`, after token `prev`, closes before a statement: the head of an
     /// `if`, `while`, `for`, or `with`, or a block, which follows `)`, `{`, `}`, `;`, `=>`,
-    /// `else`, `do`, `try`, or `finally`, or starts the skipped tokens.
-    fn opensStatement(p: Parser, prev: ?Token, open: u8) bool {
+    /// `else`, `do`, `try`, or `finally`, or starts skipped tokens that are a block's.
+    fn opensStatement(p: Parser, prev: ?Token, open: u8, body: bool) bool {
         if (open != '(' and open != '[') assert(open == '{');
         if (open == '[') return false;
-        const t = prev orelse return open == '{';
+        const t = prev orelse return body and open == '{';
         assert(t.end >= t.start);
         const word = p.c.lex.src[t.start..t.end];
         const words: []const []const u8 = if (open == '(')
@@ -3658,14 +3658,11 @@ fn patternAssignment(p: Parser) Error!void {
 fn skipPattern(p: Parser) Error!void {
     if (p.is("[") or p.is("{")) {
         try p.advance();
-        var depth: u32 = 1;
-        while (depth > 0) {
-            if (p.c.tok.kind == .eof) return p.unexpected();
-            if (p.is("[") or p.is("{") or p.is("(")) depth += 1;
-            if (p.is("]") or p.is("}") or p.is(")")) depth -= 1;
-            if (p.c.tok.kind == .template_head) try p.skipTemplate();
-            try p.advance();
+        while (true) {
+            try p.skipBalanced();
+            if (!try p.eat(",")) break;
         }
+        try p.advance();
         return;
     }
     _ = try p.bindingName();

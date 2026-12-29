@@ -364,3 +364,18 @@ for (names[`${8}` / 2] of ['four']);
 const sloppy = new Function('public', 'let [r = public / 2] = []; try { return r + public / 4 } finally {}')
 p(got, i, t, names[3], names[4], sloppy(8), new Half().run())
 //= [2,1,2.5,3,"1",3,2,4] | 6 | 1 | three | four | 6 | {"2":2}
+//@ pattern-default-regexps
+// A bracket or quote inside a regular expression does not end a pattern, and `/` still divides.
+let a, b, c
+const seen = []
+;[a = /]/, { b = /}"/ }] = [undefined, {}]; seen.push(a.source, b.source)
+;[[a = /[)\]]/]] = [[]]; seen.push(a.source)
+;[a = function () { if (1) /]/.test(''); return 'f' }] = []; seen.push(a())
+for (const [x = /]/] of [[]]) seen.push(x.source)
+for (var { y = /}/ } of [{}]) seen.push(y.source)
+seen.push((([x = /]/]) => x.source)([]), (function ({ x = /}/ }) { return x.source })({}))
+let n = { if: 4 }
+;[a = n.if / 2, b = {} / 2, c = 8 / a] = []
+for ([{} / 2, n][1].k of [1]);
+p(seen, a, String(b), c, n)
+//= ["]","}\"","[)\\]]","f","]","}","]","}"] | 2 | NaN | 4 | {"if":4,"k":1}
