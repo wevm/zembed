@@ -1,0 +1,240 @@
+// Sets of code points as ranges, and the sets of code points and strings of the `v` flag.
+namespace js.regexp
+
+const DIGIT_RANGES: [js.unicode.Range; 1] = [js.unicode.Range { low: 0x30, high: 0x39 }]
+const SPACE_RANGES: [js.unicode.Range; 10] = [
+    js.unicode.Range { low: 0x09, high: 0x0D },
+    js.unicode.Range { low: 0x20, high: 0x20 },
+    js.unicode.Range { low: 0xA0, high: 0xA0 },
+    js.unicode.Range { low: 0x1680, high: 0x1680 },
+    js.unicode.Range { low: 0x2000, high: 0x200A },
+    js.unicode.Range { low: 0x2028, high: 0x2029 },
+    js.unicode.Range { low: 0x202F, high: 0x202F },
+    js.unicode.Range { low: 0x205F, high: 0x205F },
+    js.unicode.Range { low: 0x3000, high: 0x3000 },
+    js.unicode.Range { low: 0xFEFF, high: 0xFEFF },
+]
+/// The last two are the characters that canonicalize to ASCII word characters with `iu`.
+const WORD_RANGES: [js.unicode.Range; 6] = [
+    js.unicode.Range { low: 0x30, high: 0x39 },
+    js.unicode.Range { low: 0x41, high: 0x5A },
+    js.unicode.Range { low: 0x5F, high: 0x5F },
+    js.unicode.Range { low: 0x61, high: 0x7A },
+    js.unicode.Range { low: 0x017F, high: 0x017F },
+    js.unicode.Range { low: 0x212A, high: 0x212A },
+]
+const MAX_CP: u32 = 0x10FFFF
+
+@inline
+fn push_range(mut list: Vec<js.unicode.Range>, low: u32, high: u32) { list.push(js.unicode.Range { low, high }) }
+
+fn push_ranges(mut list: Vec<js.unicode.Range>, more: [js.unicode.Range]) {
+    for i in 0..more.len() { list.push(more[i]) }
+}
+
+/// Appends the ranges of `\d`, `\s`, or `\w` (lowercase `kind`) or of their complements.
+fn push_builtin(mut list: Vec<js.unicode.Range>, kind: u8, uword: bool) {
+    let base: [js.unicode.Range] = match kind | 0x20 {
+        'd' => DIGIT_RANGES[0..1],
+        's' => SPACE_RANGES[0..10],
+        _ => if uword { WORD_RANGES[0..6] } else { WORD_RANGES[0..4] },
+    }
+    if kind >= 'a' {
+        push_ranges(mut list, base)
+    } else {
+        push_complement(mut list, base)
+    }
+}
+
+/// Appends the complement of sorted, merged ranges in 0 to 0x10FFFF.
+fn push_complement(mut out: Vec<js.unicode.Range>, ranges: [js.unicode.Range]) {
+    let low: u32 = 0
+    for i in 0..ranges.len() {
+        let r = ranges[i]
+        assert r.low >= low
+        if r.low > low { push_range(mut out, low, r.low - 1) }
+        low = r.high + 1
+    }
+    if low <= MAX_CP { push_range(mut out, low, MAX_CP) }
+}
+
+/// Sorts the ranges and merges the ones that overlap or touch.
+fn normalize(mut list: Vec<js.unicode.Range>) {
+    let sorted = true
+    for i in 1..std.num.max(list.len(), 1) { sorted = sorted && list[i - 1].low <= list[i].low }
+    if !sorted { list.sort_by_key { r => r.low } }
+    let out: u64 = 0
+    for i in 0..list.len() {
+        let r = list[i]
+        assert r.low <= r.high
+        if out > 0 && r.low <= list[out - 1].high + 1 {
+            if r.high > list[out - 1].high { list[out - 1] = js.unicode.Range { low: list[out - 1].low, high: r.high } }
+        } else {
+            list[out] = r
+            out += 1
+        }
+    }
+    list.truncate(out)
+}
+
+/// Replaces sorted, merged ranges with their complement in 0 to 0x10FFFF.
+fn invert_ranges(mut list: Vec<js.unicode.Range>) {
+    let out: Vec<js.unicode.Range> = []
+    push_complement(mut out, list)
+    list = out
+}
+
+/// Adds the canonical form of every member of every range, so a class tests the canonical
+/// form of a character. Members outside the tables are their own canonical form.
+fn canonicalize_ranges(mut list: Vec<js.unicode.Range>, unicode: bool) {
+    let table: [u64] = if unicode { FOLD_UNICODE[0..217] } else { FOLD_LEGACY[0..190] }
+    let count = list.len()
+    for i in 0..count {
+        let r = list[i]
+        for k in 0..table.len() {
+            let run = unpack(table[k])
+            let low = std.num.max(r.low, run.start)
+            let high = std.num.min(r.high, run.last)
+            if low > high { continue }
+            let c = low + (low - run.start) % run.step
+            while c <= high {
+                let folded = run.map(c)
+                push_range(mut list, folded, folded)
+                c += run.step
+            }
+        }
+    }
+}
+
+/// The code points that are not their own canonical form with `unicode`, sorted and merged.
+fn noncanonical() -> Vec<js.unicode.Range> {
+    let list: Vec<js.unicode.Range> = []
+    push_range(mut list, 0x61, 0x7A)
+    let table: [u64] = FOLD_UNICODE[0..217]
+    for k in 0..table.len() {
+        let run = unpack(table[k])
+        if run.step == 1 {
+            push_range(mut list, run.start, run.last)
+            continue
+        }
+        let c = run.start
+        while c <= run.last {
+            push_range(mut list, c, c)
+            c += run.step
+        }
+    }
+    normalize(mut list)
+    list
+}
+
+/// Replaces sorted, merged ranges with those of `list` less the members of `b`, also sorted
+/// and merged.
+fn subtract_ranges(mut list: Vec<js.unicode.Range>, b: [js.unicode.Range]) {
+    let out: Vec<js.unicode.Range> = []
+    let j: u64 = 0
+    for i in 0..list.len() {
+        let r = list[i]
+        let low = r.low
+        while j < b.len() && b[j].high < low { j += 1 }
+        let k = j
+        while k < b.len() && b[k].low <= r.high {
+            if b[k].low > low { push_range(mut out, low, b[k].low - 1) }
+            low = std.num.max(low, b[k].high + 1)
+            k += 1
+        }
+        if low <= r.high { push_range(mut out, low, r.high) }
+    }
+    list = out
+}
+
+/// Replaces sorted, merged ranges with their members that `b`, also sorted and merged, holds.
+fn intersect_ranges(mut list: Vec<js.unicode.Range>, b: [js.unicode.Range]) {
+    let out: Vec<js.unicode.Range> = []
+    let i: u64 = 0
+    let j: u64 = 0
+    while i < list.len() && j < b.len() {
+        let low = std.num.max(list[i].low, b[j].low)
+        let high = std.num.min(list[i].high, b[j].high)
+        if low <= high { push_range(mut out, low, high) }
+        if list[i].high < b[j].high { i += 1 } else { j += 1 }
+    }
+    list = out
+}
+
+/// Replaces the ranges with the canonical forms of their members, sorted and merged: the
+/// spec's MaybeSimpleCaseFolding, which the `v` flag applies to each operand of a class.
+fn fold_ranges(mut list: Vec<js.unicode.Range>) {
+    canonicalize_ranges(mut list, true)
+    normalize(mut list)
+    let other = noncanonical()
+    subtract_ranges(mut list, other)
+}
+
+/// A class of the `v` flag: code points, and strings of other lengths sorted by `string_order`
+/// without duplicates. `may_strings` is the spec's MayContainStrings, which decides whether
+/// the class may be negated.
+struct ClassSet { ranges: Vec<js.unicode.Range>, strings: Vec<Vec<u32>>, may_strings: bool }
+
+fn ClassSet.new() -> ClassSet { ClassSet { ranges: [], strings: [], may_strings: false } }
+
+/// Shorter strings first, then by code points.
+fn string_order(a: [u32], b: [u32]) -> Ordering {
+    if a.len() != b.len() { return if a.len() < b.len() { .Less } else { .Greater } }
+    for i in 0..a.len() {
+        if a[i] != b[i] { return if a[i] < b[i] { .Less } else { .Greater } }
+    }
+    .Equal
+}
+
+/// Sorts the strings and drops duplicates.
+fn sort_strings(mut list: Vec<Vec<u32>>) {
+    list.sort_unstable_by { a, b => string_order(a, b) }
+    let out: u64 = 0
+    for i in 0..list.len() {
+        if out > 0 && string_order(list[out - 1], list[i]) == .Equal { continue }
+        if out != i { list.swap(out, i) }
+        out += 1
+    }
+    list.truncate(out)
+}
+
+fn has_string(sorted: Vec<Vec<u32>>, s: [u32]) -> bool {
+    let low: u64 = 0
+    let high = sorted.len()
+    while low < high {
+        let mid = low + (high - low) / 2
+        match string_order(sorted[mid], s) {
+            .Equal => return true,
+            .Less => { low = mid + 1 },
+            .Greater => { high = mid },
+        }
+    }
+    false
+}
+
+const OP_UNION: u8 = 0
+const OP_AND: u8 = 1
+const OP_MINUS: u8 = 2
+
+/// Combines `y` into `x` by one class set operation.
+fn combine_sets(mut x: ClassSet, move y: ClassSet, op: u8) {
+    if op == OP_UNION {
+        push_ranges(mut x.ranges, y.ranges)
+        normalize(mut x.ranges)
+        if y.strings.len() > 0 {
+            x.strings.append_move(y.strings)
+            sort_strings(mut x.strings)
+        }
+        x.may_strings = x.may_strings || y.may_strings
+        return
+    }
+    if op == OP_AND { intersect_ranges(mut x.ranges, y.ranges) } else { subtract_ranges(mut x.ranges, y.ranges) }
+    let out: u64 = 0
+    for i in 0..x.strings.len() {
+        if has_string(y.strings, x.strings[i]) != (op == OP_AND) { continue }
+        if out != i { x.strings.swap(out, i) }
+        out += 1
+    }
+    x.strings.truncate(out)
+    if op == OP_AND { x.may_strings = x.may_strings && y.may_strings }
+}

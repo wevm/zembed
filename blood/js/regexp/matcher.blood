@@ -1,0 +1,661 @@
+// The matcher: a backtracking machine over a program, with a trail of undo records and choice
+// points in the caller's scratch.
+namespace js.regexp
+
+/// A character read from the subject and the position past it in the reading direction, or NONE
+/// at the end.
+@derive(Copy)
+struct Char { c: u32, next: u32 }
+
+/// The subject string. With the `u` flag, a UTF-16 surrogate pair reads as one character.
+@derive(Copy)
+struct Subject { bytes: [u8], wide: bool, len: u32, pairs: bool }
+
+@inline(always)
+fn wide_at(bytes: [u8], i: u32) -> u32 { std.bytes.load_u16_le(bytes, i.to_u64() * 2).to_u32() }
+
+@inline(always)
+fn Subject.unit(s: Subject, i: u32) -> u32 { if s.wide { wide_at(s.bytes, i) } else { s.bytes[i.to_u64()].to_u32() } }
+
+/// The character at `pos`.
+@inline
+fn Subject.after(s: Subject, pos: u32) -> Char {
+    if pos >= s.len { return Char { c: 0, next: NONE } }
+    let c = s.unit(pos)
+    if s.pairs && is_high(c) && pos + 1 < s.len {
+        let low = s.unit(pos + 1)
+        if is_low(low) { return Char { c: combine(c, low), next: pos + 2 } }
+    }
+    Char { c, next: pos + 1 }
+}
+
+/// The character that ends at `pos`.
+fn Subject.before(s: Subject, pos: u32) -> Char {
+    if pos == 0 { return Char { c: 0, next: NONE } }
+    let c = s.unit(pos - 1)
+    if s.pairs && is_low(c) && pos >= 2 {
+        let high = s.unit(pos - 2)
+        if is_high(high) { return Char { c: combine(high, c), next: pos - 2 } }
+    }
+    Char { c, next: pos - 1 }
+}
+
+/// Moves a start inside a surrogate pair back to the pair.
+fn Subject.align_start(s: Subject, start: u32) -> u32 {
+    if !s.pairs || start == 0 || start >= s.len { return start }
+    if is_low(s.unit(start)) && is_high(s.unit(start - 1)) { start - 1 } else { start }
+}
+
+/// Steps an OP_STAR back by one character toward `bound`, where its repetition began.
+@inline
+fn Subject.retreat(s: Subject, pos: u32, bound: u32, backward: bool) -> u32 {
+    if backward {
+        let pair = s.pairs && bound - pos >= 2 && is_high(s.unit(pos)) && is_low(s.unit(pos + 1))
+        return if pair { pos + 2 } else { pos + 1 }
+    }
+    let pair = s.pairs && pos - bound >= 2 && is_low(s.unit(pos - 1)) && is_high(s.unit(pos - 2))
+    if pair { pos - 2 } else { pos - 1 }
+}
+
+/// The first line terminator of units `from..to`, or `to`. A multiline anchor and a dot run stop
+/// at the same four.
+fn Subject.line_end(s: Subject, from: u32, to: u32) -> u32 {
+    let at = from
+    if s.wide {
+        while at < to && !is_line_terminator(wide_at(s.bytes, at)) { at += 1 }
+    } else {
+        while at < to && s.bytes[at.to_u64()] != '\n' && s.bytes[at.to_u64()] != '\r' { at += 1 }
+    }
+    at
+}
+
+// Tags of the backtrack frames.
+const TAG_CHOICE: u8 = 1 // A: pc, b: position.
+const TAG_CAP: u8 = 2 // A: capture slot, b: its old value.
+const TAG_REG: u8 = 3 // A: register, b: its old value.
+const TAG_MARKER: u8 = 4 // Aux: mode, a: pc after the lookaround, b: position, c: outer marker.
+const TAG_GREEDY: u8 = 5 // A: OP_STAR pc, b: position, c: position after `min` matches.
+const TAG_LAZY: u8 = 6 // A: OP_STAR pc, b: position, c: count so far.
+
+/// Why the matcher gave up.
+@derive(Copy, Eq)
+enum Stop { Scratch, Steps }
+
+@derive(Copy)
+struct Record { tag: u8, aux: u8 = 0, a: u32, b: u32, c: u32 = 0 }
+
+/// The registers lie at the start of `mem`, `base` bytes, and the frames after them. `mem` grows
+/// up to `limit` bytes, which hold `room` frames.
+struct Matcher {
+    code: [u8]
+    s: Subject
+    unicode: bool
+    caps: Vec<i32>
+    mem: Vec<u8>
+    base: u32
+    limit: u32
+    room: u32
+    steps: u64
+    sp: u32
+    marker: u32
+    pc: u32
+    pos: u32
+}
+
+/// Finds the first match at or after `start`, or at `start` only when `sticky`. `lead` skips
+/// positions of a Latin-1 subject whose first test must fail, without an attempt.
+fn Matcher.scan(mut m: Matcher, start: u32, sticky: bool, lead: Option<First>) -> Exec {
+    let at = m.s.align_start(start)
+    if lead is .Some(first) {
+        assert !sticky
+        return m.scan_lead(at, first)
+    }
+    let skips = m.s.wide && !m.s.pairs && !sticky
+    while true {
+        if skips { at = m.skip_wide(at) }
+        let matched = match try m.attempt(at) {
+            .Ok(found) => found,
+            .Err(.Scratch) => return .OutOfScratch,
+            .Err(.Steps) => return .OutOfSteps,
+        }
+        if matched { return .Match }
+        if sticky || at >= m.s.len { return .NoMatch }
+        at = m.s.after(at).next
+    }
+    .NoMatch
+}
+
+fn Matcher.scan_lead(mut m: Matcher, start: u32, first: First) -> Exec {
+    let at = start
+    let len = m.s.len
+    let set = first.set
+    while true {
+        // A lead always consumes a character, so no match starts at the end. A match of a word
+        // start cannot begin after a word byte.
+        let b: u32 = 0
+        while true {
+            if at >= len { return .NoMatch }
+            b = m.s.bytes[at.to_u64()].to_u32()
+            if has_byte(set, b) && !(first.word_start && at > 0 && is_word(m.s.unit(at - 1), false)) { break }
+            at += 1
+        }
+        if first.span is .Some(span) {
+            // The matcher spends a step on the repetition and one on the match.
+            if m.steps < 2 { return .OutOfSteps }
+            let cap = at + std.num.min(span.max, len - at)
+            let end = at
+            while end < cap && has_byte(set, m.s.bytes[end.to_u64()].to_u32()) { end += 1 }
+            if end - at >= span.min {
+                m.steps -= 2
+                m.caps[0] = at.to_i32()
+                m.caps[1] = end.to_i32()
+                return .Match
+            }
+            m.steps -= 1
+            at += 1
+            continue
+        }
+        let matched = match try m.attempt(at) {
+            .Ok(found) => found,
+            .Err(.Scratch) => return .OutOfScratch,
+            .Err(.Steps) => return .OutOfSteps,
+        }
+        if matched { return .Match }
+        at += 1
+    }
+    .NoMatch
+}
+
+/// Skips the positions of a UTF-16 subject where the first instruction fails. Each such failure
+/// costs its steps. It bounds the scan by fuel and leaves the end position to `attempt`, where
+/// even a failed test still costs a step.
+fn Matcher.skip_wide(mut m: Matcher, start: u32) -> u32 {
+    let bytes = m.s.bytes
+    let code = m.code
+    let left = (m.s.len - start).to_u64()
+    let at = start
+    // Leading capture saves have no choice point to undo. Each rejected unit spends one step per
+    // save and one for the first character class.
+    let pc: u32 = 0
+    while code[pc.to_u64()] == OP_SAVE { pc += 3 }
+    if code[pc.to_u64()] == OP_CLASS && code[pc.to_u64() + 1] == 0 {
+        let cost = (pc / 3 + 1).to_u64()
+        let stop = start + std.num.min(m.steps / cost, left).to_u32()
+        let n = read_u16(code, pc + 2)
+        if n == 1 || n == 2 {
+            let p = range_at(code, pc, 0)
+            let q = range_at(code, pc, n - 1)
+            while at < stop {
+                let c = wide_at(bytes, at)
+                if (c >= p.low && c <= p.high) || (c >= q.low && c <= q.high) { break }
+                at += 1
+            }
+            m.steps -= (at - start).to_u64() * cost
+        }
+        return at
+    }
+    let end = start + std.num.min(m.steps, left).to_u32()
+    if code[0] == OP_CHAR && code[1] == 0 {
+        let c = read_u32(code, 2)
+        while at < end && wide_at(bytes, at) != c { at += 1 }
+    } else if code[0] == OP_BOL && at != 0 {
+        if code[1] & MODE_MULTILINE == 0 { at = end } else { at = m.s.line_end(at - 1, end - 1) + 1 }
+    }
+    m.steps -= (at - start).to_u64()
+    at
+}
+
+fn Matcher.attempt(mut m: Matcher, start: u32) -> bool fails { Stop } {
+    for i in 0..m.caps.len() { m.caps[i] = -1 }
+    m.caps[0] = start.to_i32()
+    m.sp = 0
+    m.marker = NONE
+    m.pc = 0
+    m.pos = start
+    while true {
+        if m.steps == 0 { fail .Steps }
+        m.steps -= 1
+        if m.code[m.pc.to_u64()] == OP_MATCH {
+            m.caps[1] = m.pos.to_i32()
+            return true
+        }
+        let ok = m.step()?
+        if !ok {
+            let resumed = m.backtrack()?
+            if !resumed { return false }
+        }
+    }
+    false
+}
+
+@inline
+fn Matcher.push(mut m: Matcher, r: Record) fails { Stop } {
+    if m.sp >= m.room { fail .Scratch }
+    let at = m.frame_at(m.sp)
+    if at + 16 > m.mem.len() { m.grow() }
+    m.write(m.sp, r)
+    m.sp += 1
+}
+
+@cold
+fn Matcher.grow(mut m: Matcher) {
+    let want = std.num.max(m.mem.len() * 2, 1024 + m.base.to_u64())
+    m.mem.resize_u8(std.num.min(want, m.limit.to_u64()), 0)
+}
+
+@inline(always)
+fn Matcher.frame_at(m: Matcher, i: u32) -> u64 { m.base.to_u64() + i.to_u64() * 16 }
+
+@inline(always)
+fn Matcher.write(mut m: Matcher, i: u32, r: Record) {
+    let at = m.frame_at(i)
+    std.bytes.store_u64_le_slice(mut m.mem, at, r.tag.to_u64() | (r.aux.to_u64() << 8) | (r.a.to_u64() << 32))
+    std.bytes.store_u64_le_slice(mut m.mem, at + 8, r.b.to_u64() | (r.c.to_u64() << 32))
+}
+
+@inline(always)
+fn Matcher.read(m: Matcher, i: u32) -> Record {
+    let at = m.frame_at(i)
+    let x = std.bytes.load_u64_le(m.mem, at)
+    let y = std.bytes.load_u64_le(m.mem, at + 8)
+    Record { tag: x.to_u8(), aux: (x >> 8).to_u8(), a: (x >> 32).to_u32(), b: y.to_u32(), c: (y >> 32).to_u32() }
+}
+
+@inline
+fn Matcher.reg(m: Matcher, i: u32) -> u32 {
+    assert i * 4 < m.base
+    std.bytes.load_u32_le(m.mem, i.to_u64() * 4)
+}
+
+fn Matcher.set_reg(mut m: Matcher, i: u32, x: u32) fails { Stop } {
+    let old = m.reg(i)
+    if m.sp > 0 { m.push(Record { tag: TAG_REG, a: i, b: old })? }
+    std.bytes.store_u32_le_slice(mut m.mem, i.to_u64() * 4, x)
+}
+
+/// Sets a capture slot. With no frame below, nothing can backtrack, so no undo is kept.
+@inline
+fn Matcher.set_cap(mut m: Matcher, slot: u32, x: i32) fails { Stop } {
+    assert slot >= 2
+    let old = m.caps[slot.to_u64()]
+    if m.sp > 0 { m.push(Record { tag: TAG_CAP, a: slot, b: old.to_u32() })? }
+    m.caps[slot.to_u64()] = x
+}
+
+@inline
+fn Matcher.undo(mut m: Matcher, r: Record) {
+    if r.tag == TAG_CAP {
+        m.caps[r.a.to_u64()] = r.b.to_i32()
+    } else {
+        assert r.tag == TAG_REG
+        std.bytes.store_u32_le_slice(mut m.mem, r.a.to_u64() * 4, r.b)
+    }
+}
+
+/// Runs the instruction at `pc`, which is not OP_MATCH. Returns false when it fails to match.
+@inline
+fn Matcher.step(mut m: Matcher) -> bool fails { Stop } {
+    let code = m.code
+    let pc = m.pc
+    let op = code[pc.to_u64()]
+    match op {
+        OP_CHAR | OP_ANY | OP_DOT | OP_CLASS => {
+            let next = m.match_one(pc, m.pos)
+            if next == NONE { return false }
+            m.pos = next
+            m.pc = pc + atom_len(code, pc)
+            true
+        },
+        OP_BOL | OP_EOL | OP_WORD => {
+            m.pc = pc + 2
+            m.assertion(op, code[pc.to_u64() + 1])
+        },
+        OP_SAVE => {
+            m.set_cap(read_u16(code, pc + 1), m.pos.to_i32())?
+            m.pc = pc + 3
+            true
+        },
+        OP_RESET => {
+            let first = code[pc.to_u64() + 1].to_u32()
+            let last = code[pc.to_u64() + 2].to_u32()
+            for slot in 2 * first..2 * last + 2 {
+                if m.caps[slot.to_u64()] != -1 { m.set_cap(slot, -1)? }
+            }
+            m.pc = pc + 3
+            true
+        },
+        OP_LOOP_INIT => {
+            m.set_reg(read_u16(code, pc + 1), 0)?
+            m.pc = pc + 3
+            true
+        },
+        OP_LOOP_POS => {
+            m.set_reg(read_u16(code, pc + 1), m.pos)?
+            m.pc = pc + 3
+            true
+        },
+        OP_SPLIT_NEXT => {
+            m.push(Record { tag: TAG_CHOICE, a: target(code, pc + 1, pc + 5), b: m.pos })?
+            m.pc = pc + 5
+            true
+        },
+        OP_SPLIT_GOTO => {
+            let first = target(code, pc + 1, pc + 5)
+            m.push(Record { tag: TAG_CHOICE, a: pc + 5, b: m.pos })?
+            m.pc = first
+            true
+        },
+        OP_GOTO => {
+            m.pc = target(code, pc + 1, pc + 5)
+            true
+        },
+        OP_BACKREF => m.backref(),
+        OP_LOOK => {
+            m.push(Record { tag: TAG_MARKER, aux: code[pc.to_u64() + 1], a: target(code, pc + 2, pc + 6), b: m.pos, c: m.marker })?
+            m.marker = m.sp - 1
+            m.pc = pc + 6
+            true
+        },
+        OP_LOOK_END => m.look_end(),
+        OP_LOOP_HEAD => {
+            m.loop_head()?
+            true
+        },
+        OP_LOOP_TAIL => m.loop_tail()?,
+        _ => {
+            assert op == OP_STAR
+            m.star()?
+        },
+    }
+}
+
+/// Matches the one-character atom at `pc` at `pos`, and returns the position past it in the
+/// atom's direction, or NONE.
+@inline
+fn Matcher.match_one(m: Matcher, pc: u32, pos: u32) -> u32 {
+    let mode = m.code[pc.to_u64() + 1]
+    let ch = if mode & MODE_BACKWARD != 0 { m.s.before(pos) } else { m.s.after(pos) }
+    if ch.next == NONE { return NONE }
+    let c = if mode & MODE_ICASE != 0 { canonicalize(ch.c, m.unicode) } else { ch.c }
+    let ok = match m.code[pc.to_u64()] {
+        OP_CHAR => c == read_u32(m.code, pc + 2),
+        OP_CLASS => class_has(m.code, pc, c),
+        OP_DOT => !is_line_terminator(ch.c),
+        _ => true,
+    }
+    if ok { ch.next } else { NONE }
+}
+
+/// Whether the class at `pc` holds `c`, by binary search over its sorted ranges.
+fn class_has(code: [u8], pc: u32, c: u32) -> bool {
+    let count = read_u16(code, pc + 2)
+    let base = pc + 4
+    let low: u32 = 0
+    let high = count
+    while low < high {
+        let mid = low + (high - low) / 2
+        if read_u32(code, base + 8 * mid + 4) < c { low = mid + 1 } else { high = mid }
+    }
+    low < count && read_u32(code, base + 8 * low) <= c
+}
+
+fn Matcher.assertion(m: Matcher, op: u8, mode: u8) -> bool {
+    let s = m.s
+    let pos = m.pos
+    let multiline = mode & MODE_MULTILINE != 0
+    if op == OP_BOL { return pos == 0 || (multiline && is_line_terminator(s.unit(pos - 1))) }
+    if op == OP_EOL { return pos == s.len || (multiline && is_line_terminator(s.unit(pos))) }
+    let uword = mode & MODE_UWORD != 0
+    let left = pos > 0 && is_word(s.unit(pos - 1), uword)
+    let right = pos < s.len && is_word(s.unit(pos), uword)
+    (left != right) != (mode & MODE_INVERT != 0)
+}
+
+fn Matcher.backref(mut m: Matcher) -> bool {
+    let code = m.code
+    let pc = m.pc
+    let mode = code[pc.to_u64() + 1]
+    let count = code[pc.to_u64() + 2].to_u32()
+    m.pc = pc + 3 + count
+    let from: i32 = -1
+    let end: i32 = -1
+    for i in 0..count {
+        let group = code[(pc + 3 + i).to_u64()].to_u64()
+        from = m.caps[2 * group]
+        end = m.caps[2 * group + 1]
+        if from >= 0 && end >= 0 { break }
+    }
+    if from < 0 || end <= from { return true }
+    let width = (end - from).to_u32()
+    let icase = mode & MODE_ICASE != 0
+    if mode & MODE_BACKWARD != 0 {
+        if m.pos < width || !m.same(from.to_u32(), m.pos - width, width, icase) { return false }
+        m.pos -= width
+    } else {
+        if m.s.len - m.pos < width || !m.same(from.to_u32(), m.pos, width, icase) { return false }
+        m.pos += width
+    }
+    true
+}
+
+/// Compares two windows of `width` units, by canonical characters with `icase`.
+fn Matcher.same(m: Matcher, a: u32, b: u32, width: u32, icase: bool) -> bool {
+    // A Unicode backreference cannot consume only half of a surrogate pair.
+    if m.s.align_start(b) != b || m.s.align_start(b + width) != b + width { return false }
+    let i: u32 = 0
+    while i < width {
+        let x = m.char_within(a + i, a + width)
+        let y = m.char_within(b + i, b + width)
+        if x.next - (a + i) != y.next - (b + i) { return false }
+        if x.c != y.c {
+            if !icase { return false }
+            if canonicalize(x.c, m.unicode) != canonicalize(y.c, m.unicode) { return false }
+        }
+        i = x.next - a
+    }
+    true
+}
+
+fn Matcher.char_within(m: Matcher, pos: u32, end: u32) -> Char {
+    let ch = m.s.after(pos)
+    if ch.next <= end { return ch }
+    Char { c: m.s.unit(pos), next: pos + 1 }
+}
+
+/// Ends a lookaround body that matched. A positive lookaround drops the body's choice points,
+/// since a lookaround is atomic, but keeps its undo records for its captures. A negative one
+/// undoes the body and fails.
+fn Matcher.look_end(mut m: Matcher) -> bool {
+    let index = m.marker
+    let marker = m.read(index)
+    assert marker.tag == TAG_MARKER
+    m.marker = marker.c
+    if marker.aux & MODE_INVERT != 0 {
+        while m.sp > index + 1 {
+            m.sp -= 1
+            let r = m.read(m.sp)
+            if r.tag == TAG_CAP || r.tag == TAG_REG { m.undo(r) }
+        }
+        m.sp = index
+        return false
+    }
+    let to = index
+    for from in index + 1..m.sp {
+        let r = m.read(from)
+        if r.tag != TAG_CAP && r.tag != TAG_REG { continue }
+        m.write(to, r)
+        to += 1
+    }
+    m.sp = to
+    m.pos = marker.b
+    m.pc = marker.a
+    true
+}
+
+fn Matcher.loop_head(mut m: Matcher) fails { Stop } {
+    let code = m.code
+    let pc = m.pc
+    let count = m.reg(read_u16(code, pc + 1))
+    let body = pc + LEN_LOOP_HEAD
+    let exit = target(code, pc + 12, body)
+    if count < read_u32(code, pc + 4) {
+        m.pc = body
+    } else if count >= read_u32(code, pc + 8) {
+        m.pc = exit
+    } else if code[pc.to_u64() + 3] != 0 {
+        m.push(Record { tag: TAG_CHOICE, a: exit, b: m.pos })?
+        m.pc = body
+    } else {
+        m.push(Record { tag: TAG_CHOICE, a: body, b: m.pos })?
+        m.pc = exit
+    }
+}
+
+fn Matcher.loop_tail(mut m: Matcher) -> bool fails { Stop } {
+    let code = m.code
+    let pc = m.pc
+    let index = read_u16(code, pc + 1)
+    let count = m.reg(index)
+    if code[pc.to_u64() + 3] != 0 && count >= read_u32(code, pc + 4) && m.pos == m.reg(index + 1) { return false }
+    m.pc = target(code, pc + 8, pc + LEN_LOOP_TAIL)
+    m.set_reg(index, count + 1)?
+    true
+}
+
+/// The end of the run of at most `limit` characters that the atom at `pc` accepts from the
+/// position, or NONE when its characters may take more than one unit or a slower test. The atom's
+/// test then runs outside the loop, and the minimum locates the backtrack bound. A negated range
+/// usually leaves two ranges.
+fn Matcher.scan_run(m: Matcher, pc: u32, limit: u32) -> u32 {
+    let code = m.code
+    let s = m.s
+    if s.pairs || code[pc.to_u64() + 1] & (MODE_BACKWARD | MODE_ICASE) != 0 { return NONE }
+    let pos = m.pos
+    let end = pos + std.num.min(limit, s.len - pos)
+    let op = code[pc.to_u64()]
+    if op == OP_DOT { return s.line_end(pos, end) }
+    if op != OP_CLASS { return NONE }
+    let n = read_u16(code, pc + 2)
+    if n == 0 || n > 2 { return NONE }
+    let p = range_at(code, pc, 0)
+    let q = range_at(code, pc, n - 1)
+    if s.wide {
+        while pos < end {
+            let c = wide_at(s.bytes, pos)
+            if (c < p.low || c > p.high) && (c < q.low || c > q.high) { break }
+            pos += 1
+        }
+    } else {
+        while pos < end {
+            let c = s.bytes[pos.to_u64()].to_u32()
+            if (c < p.low || c > p.high) && (c < q.low || c > q.high) { break }
+            pos += 1
+        }
+    }
+    pos
+}
+
+fn Matcher.star(mut m: Matcher) -> bool fails { Stop } {
+    let code = m.code
+    let pc = m.pc
+    let min = read_u32(code, pc + 2)
+    let max = read_u32(code, pc + 6)
+    let atom = pc + LEN_STAR
+    let after = atom + read_u32(code, pc + 10)
+    let pos = m.pos
+    let count: u32 = 0
+    let bound = pos
+    let keep = code[pc.to_u64() + 1] & STAR_KEEPS != 0
+    let greedy = code[pc.to_u64() + 1] != 0
+    let stop = m.scan_run(atom, if greedy { max } else { min })
+    if stop != NONE {
+        pos = stop
+        count = pos - m.pos
+        if count < min { return false }
+        bound = m.pos + min
+    } else {
+        while count < min {
+            pos = m.match_one(atom, pos)
+            if pos == NONE { return false }
+            count += 1
+        }
+        bound = pos
+        if greedy {
+            while count < max {
+                let next = m.match_one(atom, pos)
+                if next == NONE { break }
+                pos = next
+                count += 1
+            }
+        }
+    }
+    if greedy {
+        if pos != bound && !keep {
+            m.push(Record { tag: TAG_GREEDY, a: pc, b: pos, c: bound })?
+        }
+    } else if count < max {
+        m.push(Record { tag: TAG_LAZY, a: pc, b: pos, c: count })?
+    }
+    m.pos = pos
+    m.pc = after
+    true
+}
+
+/// Pops frames until a choice point resumes, undoing changes on the way. Returns false when no
+/// choice point is left.
+fn Matcher.backtrack(mut m: Matcher) -> bool fails { Stop } {
+    while m.sp > 0 {
+        if m.steps == 0 { fail .Steps }
+        m.steps -= 1
+        m.sp -= 1
+        let r = m.read(m.sp)
+        match r.tag {
+            TAG_CAP | TAG_REG => m.undo(r),
+            TAG_CHOICE => {
+                m.pc = r.a
+                m.pos = r.b
+                return true
+            },
+            TAG_MARKER => {
+                m.marker = r.c
+                if r.aux & MODE_INVERT != 0 {
+                    m.pc = r.a
+                    m.pos = r.b
+                    return true
+                }
+            },
+            TAG_GREEDY => {
+                m.resume_greedy(r)?
+                return true
+            },
+            _ => {
+                assert r.tag == TAG_LAZY
+                if m.resume_lazy(r)? { return true }
+            },
+        }
+    }
+    false
+}
+
+/// Gives back one character of a greedy OP_STAR and continues after it.
+@inline
+fn Matcher.resume_greedy(mut m: Matcher, r: Record) fails { Stop } {
+    let atom = r.a + LEN_STAR
+    let backward = m.code[atom.to_u64() + 1] & MODE_BACKWARD != 0
+    let pos = m.s.retreat(r.b, r.c, backward)
+    if pos != r.c { m.push(Record { tag: TAG_GREEDY, a: r.a, b: pos, c: r.c })? }
+    m.pos = pos
+    m.pc = atom + read_u32(m.code, r.a + 10)
+}
+
+/// Takes one more character into a lazy OP_STAR and continues after it.
+fn Matcher.resume_lazy(mut m: Matcher, r: Record) -> bool fails { Stop } {
+    let atom = r.a + LEN_STAR
+    let next = m.match_one(atom, r.b)
+    if next == NONE { return false }
+    let count = r.c + 1
+    if count < read_u32(m.code, r.a + 6) { m.push(Record { tag: TAG_LAZY, a: r.a, b: next, c: count })? }
+    m.pos = next
+    m.pc = atom + read_u32(m.code, r.a + 10)
+    true
+}

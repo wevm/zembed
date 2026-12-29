@@ -1,0 +1,248 @@
+// The instructions of a program, and what a program says about its matches before it runs.
+namespace js.regexp
+
+const MAX_CAPTURES: u32 = 255
+const MAX_DEPTH: u32 = 256
+const MAX_CODE: u32 = 1 << 30
+const MAX_RANGES: u64 = 65534
+const INFINITE: u32 = 0x7FFF_FFFF
+const NONE: u32 = 0xFFFF_FFFF
+const FRAME_SIZE: u32 = 16
+
+// Opcodes. Each comment shows the operand bytes after the opcode.
+const OP_MATCH: u8 = 0 // None.
+const OP_CHAR: u8 = 1 // Mode, u32 code point (canonical when the mode has icase).
+const OP_ANY: u8 = 2 // Mode.
+const OP_DOT: u8 = 3 // Mode.
+const OP_CLASS: u8 = 4 // Mode, u16 count, then count pairs of u32 low and high.
+const OP_BOL: u8 = 5 // Mode.
+const OP_EOL: u8 = 6 // Mode.
+const OP_WORD: u8 = 7 // Mode.
+const OP_SAVE: u8 = 8 // U16 capture slot.
+const OP_RESET: u8 = 9 // U8 first group, u8 last group.
+const OP_SPLIT_NEXT: u8 = 10 // I32 offset of the alternative to try second.
+const OP_SPLIT_GOTO: u8 = 11 // I32 offset of the alternative to try first.
+const OP_GOTO: u8 = 12 // I32 offset.
+const OP_BACKREF: u8 = 13 // Mode, u8 count, then count u8 groups.
+const OP_LOOK: u8 = 14 // Mode, i32 offset past the matching OP_LOOK_END.
+const OP_LOOK_END: u8 = 15 // None.
+const OP_LOOP_INIT: u8 = 16 // U16 register.
+const OP_LOOP_HEAD: u8 = 17 // U16 register, u8 greedy, u32 min, u32 max, i32 exit offset.
+const OP_LOOP_POS: u8 = 18 // U16 register.
+const OP_LOOP_TAIL: u8 = 19 // U16 register, u8 empty check, u32 min, i32 head offset.
+const OP_STAR: u8 = 20 // U8 greedy, u32 min, u32 max, u32 atom length, then the atom.
+
+// Mode bits of an instruction, and of the parser's current state.
+const MODE_BACKWARD: u8 = 1
+const MODE_ICASE: u8 = 2
+const MODE_INVERT: u8 = 4
+const MODE_MULTILINE: u8 = 8
+const MODE_UWORD: u8 = 16
+const MODE_DOTALL: u8 = 32
+
+/// A bit of an OP_STAR's greedy byte: the characters it takes never need giving back, since
+/// what follows ends the match or cannot start with a character the atom accepts. `star` then
+/// pushes no frame because backtracking cannot change the result.
+const STAR_KEEPS: u8 = 2
+
+const LEN_LOOP_HEAD: u32 = 16
+const LEN_LOOP_TAIL: u32 = 12
+const LEN_STAR: u32 = 14
+
+@inline(always)
+fn read_u16(code: [u8], at: u32) -> u32 { std.bytes.load_u16_le(code, at.to_u64()).to_u32() }
+
+@inline(always)
+fn read_u32(code: [u8], at: u32) -> u32 { std.bytes.load_u32_le(code, at.to_u64()) }
+
+/// The target of the relative jump whose i32 offset lies at `at`, in an instruction that ends at
+/// `end`.
+@inline(always)
+@overflow(wrap)
+fn target(code: [u8], at: u32, end: u32) -> u32 { end + read_u32(code, at) }
+
+/// The length of the character test at `pc`.
+@inline
+fn atom_len(code: [u8], pc: u32) -> u32 {
+    match code[pc.to_u64()] {
+        OP_CHAR => 6,
+        OP_CLASS => 4 + 8 * read_u16(code, pc + 2),
+        _ => 2,
+    }
+}
+
+/// The length of the instruction at `pc`, an OP_STAR with its atom.
+fn instr_len(code: [u8], pc: u32) -> u32 {
+    let op = code[pc.to_u64()]
+    match op {
+        OP_MATCH | OP_LOOK_END => 1,
+        OP_CHAR | OP_ANY | OP_DOT | OP_CLASS => atom_len(code, pc),
+        OP_BOL | OP_EOL | OP_WORD => 2,
+        OP_SAVE | OP_RESET | OP_LOOP_INIT | OP_LOOP_POS => 3,
+        OP_SPLIT_NEXT | OP_SPLIT_GOTO | OP_GOTO => 5,
+        OP_BACKREF => 3 + code[pc.to_u64() + 2].to_u32(),
+        OP_LOOK => 6,
+        OP_LOOP_HEAD => LEN_LOOP_HEAD,
+        OP_LOOP_TAIL => LEN_LOOP_TAIL,
+        _ => {
+            assert op == OP_STAR
+            LEN_STAR + read_u32(code, pc + 10)
+        },
+    }
+}
+
+/// Sets `STAR_KEEPS` on each greedy OP_STAR that never needs to give a character back.
+fn mark_keeps(mut code: Vec<u8>) {
+    let pc: u32 = 0
+    let end = code.len().to_u32()
+    // Each instruction has a length of at least 1, so the walk ends within the code.
+    while pc < end {
+        let len = instr_len(code, pc)
+        let greedy = pc.to_u64() + 1
+        if code[pc.to_u64()] == OP_STAR && code[greedy] != 0 && keeps(code, pc + LEN_STAR, pc + len) {
+            code[greedy] = code[greedy] | STAR_KEEPS
+        }
+        pc += len
+    }
+    assert pc == end
+}
+
+/// Whether the repetition of the atom at `atom` never gives back, with `next` the instruction
+/// after it: the match ends there, or the next character test accepts nothing the atom does.
+fn keeps(code: [u8], atom: u32, next: u32) -> bool {
+    let at = next
+    while code[at.to_u64()] == OP_SAVE { at += 3 }
+    if code[at.to_u64()] == OP_MATCH { return true }
+    is_plain(code, atom) && is_plain(code, at) && disjoint(code, atom, at)
+}
+
+/// Whether the instruction at `pc` tests one character forward and by its exact code point.
+fn is_plain(code: [u8], pc: u32) -> bool {
+    let op = code[pc.to_u64()]
+    (op == OP_CHAR || op == OP_CLASS) && code[pc.to_u64() + 1] & (MODE_ICASE | MODE_BACKWARD | MODE_INVERT) == 0
+}
+
+fn range_count(code: [u8], pc: u32) -> u32 { if code[pc.to_u64()] == OP_CHAR { 1 } else { read_u16(code, pc + 2) } }
+
+fn range_at(code: [u8], pc: u32, i: u32) -> js.unicode.Range {
+    if code[pc.to_u64()] == OP_CHAR {
+        let c = read_u32(code, pc + 2)
+        return js.unicode.Range { low: c, high: c }
+    }
+    let at = pc + 4 + i * 8
+    js.unicode.Range { low: read_u32(code, at), high: read_u32(code, at + 4) }
+}
+
+/// Whether the character tests at `a` and `b`, each a character or a class of sorted ranges,
+/// share no code point.
+fn disjoint(code: [u8], a: u32, b: u32) -> bool {
+    let i: u32 = 0
+    let j: u32 = 0
+    // Each step moves one side past a range, so the walk ends after both counts.
+    while i < range_count(code, a) && j < range_count(code, b) {
+        let p = range_at(code, a, i)
+        let q = range_at(code, b, j)
+        if p.high < q.low {
+            i += 1
+        } else if q.high < p.low {
+            j += 1
+        } else {
+            return false
+        }
+    }
+    true
+}
+
+/// The bounds of `code` when it is one greedy repetition at least once, its atom a test
+/// `char_set` reads exactly, then OP_MATCH, or none for any other program.
+fn span_of(code: [u8]) -> Option<Span> {
+    let len = code.len().to_u32()
+    if len <= LEN_STAR || code[0] != OP_STAR || code[1] & 1 == 0 { return .None }
+    let min = read_u32(code, 2)
+    let atom = read_u32(code, 10)
+    if min == 0 || LEN_STAR + atom + 1 != len { return .None }
+    if code[(LEN_STAR + atom).to_u64()] != OP_MATCH { return .None }
+    if char_set(code, LEN_STAR) is .None { return .None }
+    let max = read_u32(code, 6)
+    assert min <= max
+    .Some(Span { min, max })
+}
+
+/// The bytes a match of `code` can start with, or none when the program may match empty or
+/// starts with something the walk does not follow. It steps over captures and zero-width
+/// word and line-start assertions, which consume nothing, and reads the first character
+/// test: a character, a class, or a repetition of one at least once. A case-insensitive,
+/// backward, or inverted test gives up, so the set never leaves out a byte that can match.
+fn first_set(code: [u8]) -> Option<First> {
+    let pc: u32 = 0
+    let boundary = false
+    // Each step moves `pc` forward, so the walk ends within the code.
+    while pc.to_u64() < code.len() {
+        match code[pc.to_u64()] {
+            OP_SAVE => { pc += 3 },
+            OP_WORD => {
+                boundary = boundary || code[pc.to_u64() + 1] & MODE_INVERT == 0
+                pc += 2
+            },
+            OP_BOL => { pc += 2 },
+            OP_STAR => {
+                if read_u32(code, pc + 2) == 0 { return .None }
+                return first_of(char_set(code, pc + LEN_STAR), boundary)
+            },
+            _ => return first_of(char_set(code, pc), boundary),
+        }
+    }
+    .None
+}
+
+/// `set` as a `First`, a word start when a `\b` came before it and `set` holds word bytes only.
+fn first_of(set: Option<[u64; 4]>, boundary: bool) -> Option<First> {
+    let .Some(s) = set else { return .None }
+    let words = boundary
+    for b: u32 in 0..256 {
+        if has_byte(s, b) && !is_word(b, false) { words = false }
+    }
+    .Some(First { set: s, word_start: words, span: .None })
+}
+
+@inline(always)
+fn has_byte(set: [u64; 4], b: u32) -> bool { set[(b >> 6).to_u64()] >> (b & 63) & 1 != 0 }
+
+/// The bytes the one-character test at `pc` accepts, or none for another instruction and for a
+/// mode the set ignores.
+fn char_set(code: [u8], pc: u32) -> Option<[u64; 4]> {
+    if !is_plain(code, pc) { return .None }
+    let set: [u64; 4] = [0; 4]
+    for i: u32 in 0..range_count(code, pc) {
+        let r = range_at(code, pc, i)
+        if r.low >= 256 { continue }
+        for b in r.low..std.num.min(r.high, 255) + 1 {
+            let k = (b >> 6).to_u64()
+            set[k] = set[k] | 1u64 << (b & 63)
+        }
+    }
+    .Some(set)
+}
+
+@inline
+fn is_digit(c: u32) -> bool { c >= '0' && c <= '9' }
+
+@inline
+fn is_high(c: u32) -> bool { c >= 0xD800 && c <= 0xDBFF }
+
+@inline
+fn is_low(c: u32) -> bool { c >= 0xDC00 && c <= 0xDFFF }
+
+@inline
+fn combine(high: u32, low: u32) -> u32 { 0x10000 + ((high - 0xD800) << 10) + (low - 0xDC00) }
+
+@inline
+fn is_line_terminator(c: u32) -> bool { c == '\n' || c == '\r' || c == 0x2028 || c == 0x2029 }
+
+/// Whether `c` is a word character. With `uword` (the `iu` flags), it also accepts the two
+/// characters that canonicalize to ASCII word characters: U+017F and U+212A.
+@inline
+fn is_word(c: u32, uword: bool) -> bool {
+    if c < 0x80 { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || is_digit(c) || c == '_' }
+    uword && (c == 0x017F || c == 0x212A)
+}

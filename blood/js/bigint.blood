@@ -1,101 +1,597 @@
-// Stub of the port of src/bigint.zig at 6818f0cd.
+// BigInt values use a sign and a magnitude of little-endian `u32` limbs. Operations use
+// schoolbook multiplication, Knuth's algorithm D for division, square and multiply for powers,
+// and quadratic radix conversion.
+//
+// A BigInt lives in a raw bytes cell. Its header's `len` counts the bytes of the limbs in use,
+// with no high zero limb. Its `pad` byte marks negative values. Zero has no limbs or sign.
+// A magnitude of 2^MAX_BITS or more throws "BigInt is too large".
+//
+// An operation allocates its result and scratch cells first, then computes, so a collection
+// that an allocation requests reruns the instruction before it changes anything.
+// Port of src/bigint.zig at 6818f0cd.
 namespace js.bigint
 
+@inline
+priv fn mag(vm: js.Vm, v: js.Value) -> Mag {
+    assert v.is_bigint()
+    let at = v.payload()
+    Mag { at: at.to_u64() + 16, n: vm.heap.cell_len(at).to_u64() / 4 }
+}
+
+/// The number of limbs in use of BigInt `v`.
+pub fn limb_count(vm: js.Vm, v: js.Value) -> u32 { mag(vm, v).n.to_u32() }
+
+/// Limb `i` of BigInt `v`.
+pub fn limb_at(vm: js.Vm, v: js.Value, i: u32) -> u32 {
+    assert i < limb_count(vm, v)
+    vm.heap.word_at(v.payload(), i)
+}
+
+/// The bit length of the magnitude of BigInt `v`.
+pub fn bits(vm: js.Vm, v: js.Value) -> u64 { bits_of(vm.heap.bytes, mag(vm, v)) }
+
 pub fn is_neg(vm: js.Vm, v: js.Value) -> bool {
-    assert false
-    false
+    assert v.is_bigint()
+    vm.heap.header(v.payload()).pad == 1
 }
 
-pub fn is_zero(vm: js.Vm, v: js.Value) -> bool {
-    assert false
-    false
+pub fn is_zero(vm: js.Vm, v: js.Value) -> bool { mag(vm, v).n == 0 }
+
+priv fn too_large(mut vm: js.Vm) -> js.Error { vm.throw_range("BigInt is too large to allocate") }
+
+/// A cell with room for `n` limbs, zeroed. Its value is set by `seal`.
+priv fn cell(mut vm: js.Vm, n: u64) -> u32 fails { js.Error } {
+    if n > 2 * MAX_LIMBS + 4 { fail too_large(mut vm) }
+    vm.heap.raw_cell(js.RAW_BYTES, (std.num.max(n, 1) * 4).to_u32())?
 }
 
+/// The offset of the first limb of cell `at`, which the caller writes.
+@inline
+priv fn room(mut vm: js.Vm, at: u32) -> u64 {
+    vm.heap.mark(at, vm.heap.cell_size(at))
+    at.to_u64() + 16
+}
+
+/// Makes cell `at` the BigInt of its first `len` limbs, negative when `neg` and nonzero.
+priv fn seal(mut vm: js.Vm, at: u32, len: u64, neg: bool) -> js.Value fails { js.Error } {
+    let from = at.to_u64() + 16
+    let n = trim(vm.heap.bytes, from, len)
+    if bits_of(vm.heap.bytes, Mag { at: from, n: n }) > MAX_BITS { fail too_large(mut vm) }
+    let h = vm.heap.header(at)
+    h.len = n.to_u32() * 4
+    h.pad = if neg && n > 0 { 1 } else { 0 }
+    vm.heap.put_header(at, h)
+    js.Value.bigint(at)
+}
+
+/// Charges `cost` units of fuel for an operation that cannot stop midway, from the overdraft
+/// past a slice's fuel as a regular expression match does. The caller charges after its last
+/// allocation, so a collection's retry never charges twice.
 pub fn charge(mut vm: js.Vm, cost: u64) fails { js.Error } {
-    assert false
+    let allowed = vm.fuel.saturating_add(vm.fuel_overdraft)
+    if cost > allowed {
+        vm.fuel = 0
+        vm.fuel_overdraft = 0
+        fail vm.throw_range("the cell ran past its step budget")
+    }
+    let from_overdraft = cost.saturating_sub(vm.fuel)
+    vm.fuel = vm.fuel.saturating_sub(cost)
+    vm.fuel_overdraft = vm.fuel_overdraft.saturating_sub(from_overdraft)
+    vm.fuel_charged = vm.fuel_charged.saturating_add(cost)
 }
 
+/// The BigInt of a magnitude and a sign.
+pub fn from_mag(mut vm: js.Vm, m: [u32], neg: bool) -> js.Value fails { js.Error } {
+    let at = cell(mut vm, m.len())?
+    let to = room(mut vm, at)
+    for i in 0..m.len() { set_limb(mut vm.heap.bytes, to, i, m[i].to_u64()) }
+    seal(mut vm, at, m.len(), neg)?
+}
+
+/// The BigInt of `x`, negated when `neg`.
+pub fn from_u64(mut vm: js.Vm, x: u64, neg: bool) -> js.Value fails { js.Error } {
+    let n: u64 = if x == 0 { 0 } else if x >> 32 == 0 { 1 } else { 2 }
+    let at = cell(mut vm, n)?
+    let to = room(mut vm, at)
+    if n > 0 { set_limb(mut vm.heap.bytes, to, 0, x & 0xFFFF_FFFF) }
+    if n > 1 { set_limb(mut vm.heap.bytes, to, 1, x >> 32) }
+    seal(mut vm, at, n, neg)?
+}
+
+@overflow(wrap)
 pub fn from_int(mut vm: js.Vm, x: i64) -> js.Value fails { js.Error } {
-    assert false
-    js.UNDEFINED
+    let a = x.to_u64()
+    from_u64(mut vm, if x < 0 { 0 - a } else { a }, x < 0)?
 }
 
+/// NumberToBigInt: an integral double's BigInt.
 pub fn from_number(mut vm: js.Vm, x: f64) -> js.Value fails { js.Error } {
-    assert false
-    js.UNDEFINED
+    if x != x || x.abs() == std.f64.INFINITY { fail vm.throw_range("cannot convert NaN or Infinity to BigInt") }
+    if x != x.trunc() { fail vm.throw_range("cannot convert to BigInt: not an integer") }
+    let at = cell(mut vm, 33)?
+    let to = room(mut vm, at)
+    let w = whole_of(x)
+    let n = w.len()
+    for i in 0..n { set_limb(mut vm.heap.bytes, to, i, w.limb(i)) }
+    seal(mut vm, at, n, x < 0.0)?
 }
 
 pub fn to_number(vm: js.Vm, v: js.Value) -> f64 {
-    assert false
-    0.0
+    let x = to_f64(vm.heap.bytes, mag(vm, v))
+    if is_neg(vm, v) { -x } else { x }
 }
 
+/// StringToBigInt over string cell `s`: whitespace around an optional sign and decimal digits, or
+/// a `0x`, `0o`, or `0b` prefix and its digits. Empty text is 0n. Returns None for any other text.
+/// The caller allocates the scratch cell of a narrow string (Zig's `stringUnits`).
 pub fn parse(mut vm: js.Vm, s: u32) -> Option<js.Value> fails { js.Error } {
-    assert false
-    .None
+    let u = vm.heap.units(s)
+    let lo: u32 = 0
+    let hi = u.len()
+    while lo < hi && js.number.is_space(u.at(lo)) { lo += 1 }
+    while hi > lo && js.number.is_space(u.at(hi - 1)) { hi -= 1 }
+    if lo == hi {
+        let zero = from_int(mut vm, 0)?
+        return .Some(zero)
+    }
+    let first = u.at(lo)
+    let radix: u32 = 10
+    let neg = false
+    if hi - lo > 2 && first == '0' {
+        match u.at(lo + 1) | 0x20 {
+            'x' => { radix = 16 },
+            'o' => { radix = 8 },
+            'b' => { radix = 2 },
+            _ => {},
+        }
+    }
+    if radix != 10 {
+        lo += 2
+    } else if first == '+' || first == '-' {
+        neg = first == '-'
+        lo += 1
+    }
+    if lo == hi { return .None }
+    digits(mut vm, s, lo, hi, radix, neg)?
 }
 
+/// The BigInt of units `from..to` of string `s`, digits in `radix`, or None when one is not a digit.
 pub fn digits(mut vm: js.Vm, s: u32, from: u32, to: u32, radix: u32, neg: bool) -> Option<js.Value> fails { js.Error } {
-    assert false
-    .None
+    let wide = vm.heap.is_wide(s)
+    let count = (to - from).to_u64()
+    let text = Text { at: s.to_u64() + 16 + if wide { from.to_u64() * 2 } else { from.to_u64() }, n: count, wide: wide }
+    let n = limbs_for(count, radix)
+    if n > MAX_LIMBS + 2 {
+        for i in 0..count {
+            if digit_value(text.unit(vm.heap.bytes, i)) >= radix { return .None }
+        }
+        fail too_large(mut vm)
+    }
+    let at = cell(mut vm, n)?
+    charge(mut vm, count * n / 64 + 1)?
+    let out = room(mut vm, at)
+    match read_digits(mut vm.heap.bytes, out, text, radix) {
+        .None => .None,
+        .Some(len) => {
+            let v = seal(mut vm, at, len, neg)?
+            .Some(v)
+        },
+    }
 }
 
+/// The digits of `v` in `radix` as a string, with a leading `-` when negative.
 pub fn to_string(mut vm: js.Vm, v: js.Value, radix: u32) -> u32 fails { js.Error } {
-    assert false
-    0
+    let m = mag(vm, v)
+    let most = (max_digits(bits_of(vm.heap.bytes, m), radix) + 1).to_u32()
+    let work = cell(mut vm, m.n)?
+    let buf = vm.heap.raw_cell(js.RAW_BYTES, most)?
+    let w = room(mut vm, work)
+    copy_limbs(mut vm.heap.bytes, w, m)
+    let end = room(mut vm, buf) + most.to_u64()
+    let start = write_digits(mut vm.heap.bytes, end, Mag { at: w, n: m.n }, radix)
+    if is_neg(vm, v) {
+        start -= 1
+        vm.heap.bytes[start] = '-'
+    }
+    let len = (end - start).to_u32()
+    let s = vm.heap.new_string(len, false)?
+    vm.heap.move_bytes(s + 16, start.to_u32(), len)
+    // The charge follows the last allocation, so a collection's retry charges once.
+    charge(mut vm, m.n * m.n / 256 + 1)?
+    s
 }
 
 pub fn eq(vm: js.Vm, a: js.Value, b: js.Value) -> bool {
-    assert false
-    false
+    is_neg(vm, a) == is_neg(vm, b) && cmp(vm.heap.bytes, mag(vm, a), mag(vm, b)) == .Equal
+}
+
+priv fn invert(o: Ordering, on: bool) -> Ordering {
+    if !on { return o }
+    match o {
+        .Less => .Greater,
+        .Equal => .Equal,
+        .Greater => .Less,
+    }
 }
 
 pub fn order(vm: js.Vm, a: js.Value, b: js.Value) -> Ordering {
-    assert false
-    .Equal
+    let neg = is_neg(vm, a)
+    if neg != is_neg(vm, b) { return if neg { .Less } else { .Greater } }
+    invert(cmp(vm.heap.bytes, mag(vm, a), mag(vm, b)), neg)
 }
 
+/// Compares BigInt `a` with number `x`, exactly, or None when `x` is NaN.
 pub fn order_number(vm: js.Vm, a: js.Value, x: f64) -> Option<Ordering> {
-    assert false
-    .None
+    if x != x { return .None }
+    if x == std.f64.INFINITY { return .Some(.Less) }
+    if x == -std.f64.INFINITY { return .Some(.Greater) }
+    let neg = is_neg(vm, a)
+    let m = mag(vm, a)
+    if m.n == 0 { return .Some(if x > 0.0 { .Less } else if x < 0.0 { .Greater } else { .Equal }) }
+    if neg && x >= 0.0 { return .Some(.Less) }
+    if !neg && x <= 0.0 { return .Some(.Greater) }
+    // Compare magnitudes: the integer part of |x| exactly, then any fraction.
+    let w = whole_of(x)
+    let n = w.len()
+    let o: Ordering = if m.n < n { .Less } else if m.n > n { .Greater } else { .Equal }
+    let i = n
+    while o == .Equal && i > 0 {
+        i -= 1
+        let p = limb(vm.heap.bytes, m.at, i)
+        let q = w.limb(i)
+        if p < q { o = .Less }
+        if p > q { o = .Greater }
+    }
+    if o == .Equal && x != x.trunc() { o = .Less }
+    .Some(invert(o, neg))
 }
 
+/// A hash of `v` by its value, for Map and Set keys.
+@overflow(wrap)
 pub fn hash(vm: js.Vm, v: js.Value) -> u64 {
-    assert false
-    0
+    let h: u64 = if is_neg(vm, v) { 0x5bd1e995 } else { 0x27d4eb2f }
+    let m = mag(vm, v)
+    for i in 0..m.n { h = (h ^ limb(vm.heap.bytes, m.at, i)) * 0x100000001b3 }
+    h
 }
 
+/// `-v`.
 pub fn negate(mut vm: js.Vm, v: js.Value) -> js.Value fails { js.Error } {
-    assert false
-    js.UNDEFINED
+    let m = mag(vm, v)
+    let at = cell(mut vm, m.n)?
+    let out = room(mut vm, at)
+    copy_limbs(mut vm.heap.bytes, out, m)
+    let neg = !is_neg(vm, v)
+    seal(mut vm, at, m.n, neg)?
 }
 
+/// `v + delta` for a delta of 1 or -1, as `++` and `--` step.
 pub fn step(mut vm: js.Vm, v: js.Value, delta: i32) -> js.Value fails { js.Error } {
-    assert false
-    js.UNDEFINED
+    let m = mag(vm, v)
+    let n = std.num.max(m.n, 1) + 1
+    let at = cell(mut vm, n)?
+    charge(mut vm, n / 64 + 1)?
+    let out = room(mut vm, at)
+    let neg = is_neg(vm, v)
+    let down = delta < 0
+    if neg == down || m.n == 0 {
+        let len = add_one(mut vm.heap.bytes, out, m)
+        return seal(mut vm, at, len, down)?
+    }
+    let len = sub_one(mut vm.heap.bytes, out, m)
+    seal(mut vm, at, len, neg)?
 }
 
+/// `~v`, which is `-v - 1`.
 pub fn bit_not(mut vm: js.Vm, v: js.Value) -> js.Value fails { js.Error } {
-    assert false
-    js.UNDEFINED
+    let m = mag(vm, v)
+    let at = cell(mut vm, m.n + 1)?
+    let out = room(mut vm, at)
+    // -v - 1: a nonnegative v gives -(v + 1), and a negative v gives |v| - 1.
+    let neg = is_neg(vm, v)
+    let len = if neg { sub_one(mut vm.heap.bytes, out, m) } else { add_one(mut vm.heap.bytes, out, m) }
+    seal(mut vm, at, len, !neg)?
 }
 
+/// `a + b`, with the sign of `b` flipped when `flip`.
+priv fn add_signed(mut vm: js.Vm, a: js.Value, b: js.Value, flip: bool) -> js.Value fails { js.Error } {
+    let x = mag(vm, a)
+    let y = mag(vm, b)
+    let n = std.num.max(x.n, y.n) + 1
+    let at = cell(mut vm, n)?
+    charge(mut vm, n / 64 + 1)?
+    let out = room(mut vm, at)
+    let a_neg = is_neg(vm, a)
+    let b_neg = is_neg(vm, b) != flip
+    if a_neg == b_neg {
+        let len = add(mut vm.heap.bytes, out, x, y)
+        return seal(mut vm, at, len, a_neg)?
+    }
+    if cmp(vm.heap.bytes, x, y) != .Less {
+        let len = sub(mut vm.heap.bytes, out, x, y)
+        return seal(mut vm, at, len, a_neg)?
+    }
+    let len = sub(mut vm.heap.bytes, out, y, x)
+    seal(mut vm, at, len, b_neg)?
+}
+
+/// The BigInt operators of ECMA-262 6.1.6.2 on two BigInts.
 pub fn binary(mut vm: js.Vm, o: js.Op, a: js.Value, b: js.Value) -> js.Value fails { js.Error } {
-    assert false
-    js.UNDEFINED
+    match o {
+        .Add => add_signed(mut vm, a, b, false)?,
+        .Sub => add_signed(mut vm, a, b, true)?,
+        .Mul => multiply(mut vm, a, b)?,
+        .Div => divide(mut vm, a, b, false)?,
+        .Mod => divide(mut vm, a, b, true)?,
+        .Pow => power(mut vm, a, b)?,
+        .Band => bitwise_op(mut vm, o, a, b)?,
+        .Bor => bitwise_op(mut vm, o, a, b)?,
+        .Bxor => bitwise_op(mut vm, o, a, b)?,
+        .Shl => shift(mut vm, a, b, false)?,
+        .Sar => shift(mut vm, a, b, true)?,
+        .Shr => fail vm.throw_type("BigInt operands are forbidden for >>>"),
+        _ => {
+            assert false
+            a
+        },
+    }
 }
 
+priv fn multiply(mut vm: js.Vm, a: js.Value, b: js.Value) -> js.Value fails { js.Error } {
+    let x = mag(vm, a)
+    let y = mag(vm, b)
+    if x.n == 0 || y.n == 0 { return from_int(mut vm, 0)? }
+    if bits_of(vm.heap.bytes, x) + bits_of(vm.heap.bytes, y) > MAX_BITS + 1 { fail too_large(mut vm) }
+    let at = cell(mut vm, x.n + y.n)?
+    charge(mut vm, x.n * y.n / 256 + 1)?
+    let out = room(mut vm, at)
+    let len = mul(mut vm.heap.bytes, out, x, y)
+    let neg = is_neg(vm, a) != is_neg(vm, b)
+    seal(mut vm, at, len, neg)?
+}
+
+priv fn divide(mut vm: js.Vm, a: js.Value, b: js.Value, want_rem: bool) -> js.Value fails { js.Error } {
+    let x = mag(vm, a)
+    let y = mag(vm, b)
+    if y.n == 0 { fail vm.throw_range("BigInt division by zero") }
+    if cmp(vm.heap.bytes, x, y) == .Less {
+        if want_rem { return a }
+        return from_int(mut vm, 0)?
+    }
+    let neg = if want_rem { is_neg(vm, a) } else { is_neg(vm, a) != is_neg(vm, b) }
+    if y.n == 1 {
+        let q = cell(mut vm, x.n)?
+        let r = cell(mut vm, 1)?
+        charge(mut vm, x.n / 64 + 1)?
+        let to = room(mut vm, q)
+        let by = limb(vm.heap.bytes, y.at, 0)
+        let rem = div_small(mut vm.heap.bytes, to, x, by)
+        vm.heap.put_word(r, 0, rem.to_u32())
+        if want_rem { return seal(mut vm, r, 1, neg)? }
+        return seal(mut vm, q, x.n, neg)?
+    }
+    let q = cell(mut vm, x.n - y.n + 1)?
+    let r = cell(mut vm, y.n)?
+    let un = cell(mut vm, x.n + 1)?
+    let vn = cell(mut vm, y.n)?
+    charge(mut vm, (x.n - y.n + 1) * y.n / 256 + 1)?
+    let qa = room(mut vm, q)
+    let ra = room(mut vm, r)
+    let ua = room(mut vm, un)
+    let va = room(mut vm, vn)
+    div(mut vm.heap.bytes, qa, ra, x, y, ua, va)
+    if want_rem { return seal(mut vm, r, y.n, neg)? }
+    seal(mut vm, q, x.n - y.n + 1, neg)?
+}
+
+priv fn power(mut vm: js.Vm, a: js.Value, b: js.Value) -> js.Value fails { js.Error } {
+    if is_neg(vm, b) { fail vm.throw_range("BigInt negative exponent") }
+    let eb = mag(vm, b)
+    if eb.n == 0 { return from_int(mut vm, 1)? }
+    let base = mag(vm, a)
+    if base.n == 0 { return from_int(mut vm, 0)? }
+    let e = limb(vm.heap.bytes, eb.at, 0)
+    let neg = is_neg(vm, a) && e & 1 == 1
+    if base.n == 1 && limb(vm.heap.bytes, base.at, 0) == 1 { return from_int(mut vm, if neg { -1 } else { 1 })? }
+    if eb.n > 1 || e > MAX_BITS { fail vm.throw_range("BigInt is too large") }
+    let blen = bits_of(vm.heap.bytes, base)
+    if (blen - 1) * e >= MAX_BITS { fail too_large(mut vm) }
+    // A product needs the limbs of both factors before trimming. Each partial power stays
+    // below the limit, which the loop checks, so twice the largest magnitude bounds it.
+    let cap = std.num.min(2 * (blen * e / 32 + 2), 2 * MAX_LIMBS + 2)
+    let acc = cell(mut vm, cap)?
+    let tmp = cell(mut vm, cap)?
+    charge(mut vm, cap * cap / 1024 + 1)?
+    let first = room(mut vm, acc)
+    let second = room(mut vm, tmp)
+    set_limb(mut vm.heap.bytes, first, 0, 1)
+    let x = Mag { at: first, n: 1 }
+    let spare = second
+    let bit = 64 - e.leading_zeros()
+    while bit > 0 {
+        bit -= 1
+        assert 2 * x.n <= cap
+        let squared = Mag { at: spare, n: mul(mut vm.heap.bytes, spare, x, x) }
+        spare = x.at
+        x = squared
+        if bits_of(vm.heap.bytes, x) > MAX_BITS { fail too_large(mut vm) }
+        if e >> bit & 1 == 1 {
+            assert x.n + base.n <= cap
+            let more = Mag { at: spare, n: mul(mut vm.heap.bytes, spare, x, base) }
+            spare = x.at
+            x = more
+            if bits_of(vm.heap.bytes, x) > MAX_BITS { fail too_large(mut vm) }
+        }
+    }
+    seal(mut vm, if x.at == first { acc } else { tmp }, x.n, neg)?
+}
+
+priv fn bitwise_op(mut vm: js.Vm, o: js.Op, a: js.Value, b: js.Value) -> js.Value fails { js.Error } {
+    let x = mag(vm, a)
+    let y = mag(vm, b)
+    let n = std.num.max(x.n, y.n) + 1
+    let at = cell(mut vm, n)?
+    charge(mut vm, n / 64 + 1)?
+    let out = room(mut vm, at)
+    let a_neg = is_neg(vm, a)
+    let b_neg = is_neg(vm, b)
+    let r = bitwise(mut vm.heap.bytes, out, o, x, a_neg, y, b_neg)
+    seal(mut vm, at, r.n, r.neg)?
+}
+
+/// `a << b`, or `a >> b` when `right`, where a negative count shifts the other way and a right
+/// shift of a negative value rounds toward negative infinity.
+priv fn shift(mut vm: js.Vm, a: js.Value, b: js.Value, right: bool) -> js.Value fails { js.Error } {
+    let x = mag(vm, a)
+    let count = mag(vm, b)
+    if x.n == 0 { return a }
+    let neg = is_neg(vm, a)
+    let low = if count.n == 0 { 0 } else { limb(vm.heap.bytes, count.at, 0) }
+    if right == is_neg(vm, b) {
+        if count.n > 1 { fail too_large(mut vm) }
+        if bits_of(vm.heap.bytes, x) + low > MAX_BITS { fail too_large(mut vm) }
+        let n = x.n + low / 32 + 1
+        let at = cell(mut vm, n)?
+        charge(mut vm, n / 64 + 1)?
+        let out = room(mut vm, at)
+        let len = shl(mut vm.heap.bytes, out, x, low)
+        return seal(mut vm, at, len, neg)?
+    }
+    let s = if count.n < 2 { low } else if count.n == 2 { limb(vm.heap.bytes, count.at, 1) << 32 | low } else { std.u64.MAX }
+    let at = cell(mut vm, x.n + 1)?
+    charge(mut vm, x.n / 64 + 1)?
+    let out = room(mut vm, at)
+    let r = shr(mut vm.heap.bytes, out, x, s)
+    // Flooring a negative value adds one to the magnitude when a set bit fell off.
+    let len = if neg && r.lost { add_one(mut vm.heap.bytes, out, Mag { at: out, n: r.n }) } else { r.n }
+    seal(mut vm, at, len, neg)?
+}
+
+/// BigInt.asUintN and BigInt.asIntN for `n` bits, at most 2^53 - 1.
+@overflow(wrap)
 pub fn as_bits(mut vm: js.Vm, v: js.Value, n: u64, signed: bool) -> js.Value fails { js.Error } {
-    assert false
-    js.UNDEFINED
+    if n == 0 { return from_int(mut vm, 0)? }
+    let m = mag(vm, v)
+    let neg = is_neg(vm, v)
+    let have = bits_of(vm.heap.bytes, m)
+    // A nonnegative value with fewer bits than `n` keeps them all, and so does asIntN's.
+    if !neg && (have < n || (!signed && have == n)) { return v }
+    if n > MAX_BITS + 1 {
+        if signed { return v }
+        fail too_large(mut vm)
+    }
+    let limbs = (n + 31) / 32
+    let at = cell(mut vm, limbs + 1)?
+    charge(mut vm, limbs / 64 + 1)?
+    let out = room(mut vm, at)
+    let len = low_bits(mut vm.heap.bytes, out, m, neg, n)
+    // In asIntN, a set bit `n - 1` makes the value negative, `low - 2^n`.
+    let top_set = len > 0 && bits_of(vm.heap.bytes, Mag { at: out, n: len }) == n
+    if !signed || !top_set { return seal(mut vm, at, len, false)? }
+    // 2^n - low in place: the two's complement of the low `n` bits.
+    let borrow: u64 = 0
+    for i in 0..limbs {
+        let x = if i < len { limb(vm.heap.bytes, out, i) } else { 0 }
+        let d = 0 - x - borrow
+        set_limb(mut vm.heap.bytes, out, i, d)
+        borrow = d >> 32 & 1
+    }
+    keep_low(mut vm.heap.bytes, out, limbs, n)
+    seal(mut vm, at, limbs, true)?
 }
 
+/// ToPrimitive with hint number for an object whose conversion runs no JavaScript: a boxed
+/// primitive's value, a Date's time, and any other object's string.
+priv fn primitive_number(mut vm: js.Vm, v: js.Value) -> js.Value fails { js.Error } {
+    if !v.is_object() { return v }
+    let o = vm.obj(v)
+    if o.class == .Box || o.class == .Date { return o.value }
+    js.Value.string(vm.to_str(v)?)
+}
+
+/// The BigInt of a primitive as ToBigInt converts it (ECMA-262 7.1.13), with `message` for
+/// the values it refuses, since the constructor and ToBigInt word it differently.
+priv fn from_primitive(mut vm: js.Vm, p: js.Value, message: [u8]) -> js.Value fails { js.Error } {
+    if p.is_bigint() { return p }
+    if p.is_string() {
+        let s = p.payload()
+        // The scratch cell of a narrow string's units keeps the heap top equal to Zig's.
+        if !vm.heap.is_wide(s) {
+            let _ = vm.heap.raw_cell(js.RAW_BYTES, std.num.max(vm.heap.str_len(s), 1) * 2)?
+        }
+        if parse(mut vm, s)? is .Some(v) { return v }
+        let proto = vm.realm.syntax_error
+        fail vm.throw_error(proto, "invalid BigInt literal")
+    }
+    if p == js.TRUE || p == js.FALSE { return from_int(mut vm, if p == js.TRUE { 1 } else { 0 })? }
+    fail vm.throw_type(message)
+}
+
+/// `BigInt(value)`, ECMA-262 21.2.1.1: a number converts when it is an integer. `new` throws.
+priv fn ctor(mut vm: js.Vm, args: js.Args) -> js.Value fails { js.Error } {
+    if vm.constructing { fail vm.throw_type("not a constructor") }
+    let v = vm.arg(args, 0)
+    if vm.needs_js(v)? { return vm.slow_path("BigInt")? }
+    let p = primitive_number(mut vm, v)?
+    if p.is_number() { return from_number(mut vm, p.as_number())? }
+    from_primitive(mut vm, p, "cannot convert to BigInt")?
+}
+
+/// ToBigInt for the natives: a number throws.
 pub fn to_big_int(mut vm: js.Vm, v: js.Value) -> js.Value fails { js.Error } {
-    assert false
-    js.UNDEFINED
+    let p = primitive_number(mut vm, v)?
+    from_primitive(mut vm, p, "cannot convert to bigint")?
+}
+
+/// ToIndex for a bit count.
+priv fn bit_count(mut vm: js.Vm, v: js.Value) -> u64 fails { js.Error } {
+    let x = if v == js.UNDEFINED { 0.0 } else { vm.to_number(v)? }
+    let t = if x != x { 0.0 } else { x.trunc() }
+    if t < 0.0 || t > 9007199254740991.0 { fail vm.throw_range("invalid array index") }
+    t.to_u64()
+}
+
+priv fn as_n(mut vm: js.Vm, args: js.Args, signed: bool) -> js.Value fails { js.Error } {
+    let first = vm.arg(args, 0)
+    let second = vm.arg(args, 1)
+    if vm.needs_js(first)? || vm.needs_js(second)? { return vm.slow_path(if signed { "asIntN" } else { "asUintN" })? }
+    let n = bit_count(mut vm, first)?
+    let v = to_big_int(mut vm, second)?
+    as_bits(mut vm, v, n, signed)?
+}
+
+/// thisBigIntValue: a BigInt or a BigInt object's value.
+priv fn this_value(mut vm: js.Vm, this: js.Value) -> js.Value fails { js.Error } {
+    if this.is_bigint() { return this }
+    if this.is_object() {
+        let o = vm.obj(this)
+        if o.class == .Box && o.value.is_bigint() { return o.value }
+    }
+    fail vm.throw_type("not a BigInt")
+}
+
+priv fn to_string_fn(mut vm: js.Vm, this: js.Value, args: js.Args) -> js.Value fails { js.Error } {
+    let v = this_value(mut vm, this)?
+    let r = vm.arg(args, 0)
+    let radix = if r == js.UNDEFINED { 10.0 } else { vm.to_number(r)?.trunc() }
+    if !(radix >= 2.0 && radix <= 36.0) { fail vm.throw_range("toString() radix argument must be between 2 and 36") }
+    js.Value.string(to_string(mut vm, v, radix.to_u32())?)
 }
 
 pub fn native(mut vm: js.Vm, id: u32, this: js.Value, args: js.Args) -> js.Value fails { js.Error } {
-    assert false
-    js.UNDEFINED
+    match id {
+        js.id.BIG_INT => ctor(mut vm, args)?,
+        js.id.BIG_INT_AS_INT_N => as_n(mut vm, args, true)?,
+        js.id.BIG_INT_AS_UINT_N => as_n(mut vm, args, false)?,
+        js.id.BIG_INT_PROTOTYPE_TO_STRING => to_string_fn(mut vm, this, args)?,
+        js.id.BIG_INT_PROTOTYPE_TO_LOCALE_STRING => {
+            let v = this_value(mut vm, this)?
+            js.Value.string(to_string(mut vm, v, 10)?)
+        },
+        js.id.BIG_INT_PROTOTYPE_VALUE_OF => this_value(mut vm, this)?,
+        _ => {
+            assert false
+            this
+        },
+    }
 }

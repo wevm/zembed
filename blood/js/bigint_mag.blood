@@ -1,0 +1,529 @@
+// Arithmetic over magnitudes: little-endian `u32` limbs at byte offsets of one buffer, which is
+// the heap or a private buffer. Every product fits a `u64`. Nothing here allocates.
+// Port of the limb functions of src/bigint.zig at 6818f0cd.
+namespace js.bigint
+
+/// The largest magnitude in bits.
+pub const MAX_BITS: u64 = (1 << 20) - 1
+/// The limbs of the largest magnitude.
+pub const MAX_LIMBS: u64 = 32768
+
+/// `n` limbs that start at byte `at` of a buffer.
+@derive(Copy)
+struct Mag { at: u64, n: u64 }
+
+@inline(always)
+fn limb(mem: [u8], at: u64, i: u64) -> u64 { std.bytes.load_u32_le(mem, at + i * 4).to_u64() }
+
+@inline(always)
+fn set_limb(mut mem: [u8], at: u64, i: u64, x: u64) { std.bytes.store_u32_le_slice(mut mem, at + i * 4, x.to_u32()) }
+
+/// Copies `m` to `out`.
+fn copy_limbs(mut mem: [u8], out: u64, m: Mag) {
+    for i in 0..m.n {
+        let x = limb(mem, m.at, i)
+        set_limb(mut mem, out, i, x)
+    }
+}
+
+/// `n` without the high zero limbs.
+fn trim(mem: [u8], at: u64, n: u64) -> u64 {
+    let k = n
+    while k > 0 && limb(mem, at, k - 1) == 0 { k -= 1 }
+    k
+}
+
+/// The bit length of a trimmed magnitude.
+fn bits_of(mem: [u8], m: Mag) -> u64 {
+    if m.n == 0 { return 0 }
+    let top = limb(mem, m.at, m.n - 1)
+    assert top != 0
+    m.n * 32 - (top.leading_zeros() - 32)
+}
+
+/// Compares two trimmed magnitudes.
+fn cmp(mem: [u8], a: Mag, b: Mag) -> Ordering {
+    if a.n != b.n { return if a.n < b.n { .Less } else { .Greater } }
+    let i = a.n
+    while i > 0 {
+        i -= 1
+        let x = limb(mem, a.at, i)
+        let y = limb(mem, b.at, i)
+        if x != y { return if x < y { .Less } else { .Greater } }
+    }
+    .Equal
+}
+
+/// `out = a + b`, with room for one limb more than the longer operand. Returns the length.
+fn add(mut mem: [u8], out: u64, a: Mag, b: Mag) -> u64 {
+    let long = if a.n >= b.n { a } else { b }
+    let short = if a.n >= b.n { b } else { a }
+    let carry: u64 = 0
+    for i in 0..short.n {
+        let s = limb(mem, long.at, i) + limb(mem, short.at, i) + carry
+        set_limb(mut mem, out, i, s)
+        carry = s >> 32
+    }
+    for i in short.n..long.n {
+        let s = limb(mem, long.at, i) + carry
+        set_limb(mut mem, out, i, s)
+        carry = s >> 32
+    }
+    set_limb(mut mem, out, long.n, carry)
+    trim(mem, out, long.n + 1)
+}
+
+/// `out = a - b` for `a >= b`. `out` may be `a`.
+@overflow(wrap)
+fn sub(mut mem: [u8], out: u64, a: Mag, b: Mag) -> u64 {
+    assert a.n >= b.n
+    let borrow: u64 = 0
+    for i in 0..a.n {
+        let y = if i < b.n { limb(mem, b.at, i) } else { 0 }
+        let d = limb(mem, a.at, i) - y - borrow
+        set_limb(mut mem, out, i, d)
+        borrow = d >> 32 & 1
+    }
+    assert borrow == 0
+    trim(mem, out, a.n)
+}
+
+/// `out = a + 1`, with room for one limb more than `a`.
+fn add_one(mut mem: [u8], out: u64, a: Mag) -> u64 {
+    let carry: u64 = 1
+    for i in 0..a.n {
+        let s = limb(mem, a.at, i) + carry
+        set_limb(mut mem, out, i, s)
+        carry = s >> 32
+    }
+    set_limb(mut mem, out, a.n, carry)
+    a.n + carry
+}
+
+/// `out = a - 1` for `a >= 1`.
+@overflow(wrap)
+fn sub_one(mut mem: [u8], out: u64, a: Mag) -> u64 {
+    assert a.n > 0
+    let borrow: u64 = 1
+    for i in 0..a.n {
+        let d = limb(mem, a.at, i) - borrow
+        set_limb(mut mem, out, i, d)
+        borrow = d >> 32 & 1
+    }
+    trim(mem, out, a.n)
+}
+
+/// `out = a * b`. `out` holds `a.n + b.n` limbs and is neither operand.
+@overflow(wrap)
+fn mul(mut mem: [u8], out: u64, a: Mag, b: Mag) -> u64 {
+    for i in 0..a.n + b.n { set_limb(mut mem, out, i, 0) }
+    for i in 0..a.n {
+        let x = limb(mem, a.at, i)
+        if x == 0 { continue }
+        let carry: u64 = 0
+        let row = out + i * 4
+        for j in 0..b.n {
+            let t = x * limb(mem, b.at, j) + limb(mem, row, j) + carry
+            set_limb(mut mem, row, j, t)
+            carry = t >> 32
+        }
+        set_limb(mut mem, row, b.n, carry)
+    }
+    trim(mem, out, a.n + b.n)
+}
+
+/// `q = a / d`, and returns `a % d`, for one nonzero limb `d`. `q` may be `a`.
+fn div_small(mut mem: [u8], q: u64, a: Mag, d: u64) -> u64 {
+    assert d != 0
+    assert d >> 32 == 0
+    let rem: u64 = 0
+    let i = a.n
+    while i > 0 {
+        i -= 1
+        let cur = rem << 32 | limb(mem, a.at, i)
+        set_limb(mut mem, q, i, cur / d)
+        rem = cur % d
+    }
+    rem
+}
+
+/// Knuth's algorithm D, as Hacker's Delight's `divmnu` lays it out: `q = a / b` and
+/// `r = a % b` for trimmed `a >= b` with two limbs or more in `b`. `q` holds `a.n - b.n + 1`
+/// limbs, `r` holds `b.n`, `un` holds `a.n + 1`, and `vn` holds `b.n`. None may overlap.
+@overflow(wrap)
+fn div(mut mem: [u8], q: u64, r: u64, a: Mag, b: Mag, un: u64, vn: u64) {
+    let n = b.n
+    assert n >= 2
+    assert a.n >= n
+    let s = limb(mem, b.at, n - 1).leading_zeros() - 32
+    let _ = shl_into(mut mem, vn, b, s)
+    set_limb(mut mem, un, a.n, shl_into(mut mem, un, a, s))
+    let base: u64 = 1 << 32
+    let v1 = limb(mem, vn, n - 1)
+    let v2 = limb(mem, vn, n - 2)
+    let j = a.n - n + 1
+    while j > 0 {
+        j -= 1
+        let row = un + j * 4
+        let num = limb(mem, row, n) << 32 | limb(mem, row, n - 1)
+        let below = limb(mem, row, n - 2)
+        let qhat = num / v1
+        let rhat = num % v1
+        while qhat >= base || qhat * v2 > (rhat << 32 | below) {
+            qhat -= 1
+            rhat += v1
+            if rhat >= base { break }
+        }
+        let k: i64 = 0
+        for i in 0..n {
+            let p = qhat * limb(mem, vn, i)
+            let t = limb(mem, row, i).to_i64() - k - (p & 0xFFFF_FFFF).to_i64()
+            set_limb(mut mem, row, i, t.to_u64())
+            k = (p >> 32).to_i64() - (t >> 32)
+        }
+        let t = limb(mem, row, n).to_i64() - k
+        set_limb(mut mem, row, n, t.to_u64())
+        if t < 0 {
+            qhat -= 1
+            let c: u64 = 0
+            for i in 0..n {
+                let sum = limb(mem, row, i) + limb(mem, vn, i) + c
+                set_limb(mut mem, row, i, sum)
+                c = sum >> 32
+            }
+            set_limb(mut mem, row, n, limb(mem, row, n) + c)
+        }
+        set_limb(mut mem, q, j, qhat)
+    }
+    for i in 0..n {
+        let hi = if s == 0 { 0 } else { limb(mem, un, i + 1) << (32 - s) }
+        set_limb(mut mem, r, i, limb(mem, un, i) >> s | hi)
+    }
+}
+
+/// `out = m << s` for `s < 32`, over `m.n` limbs. Returns the bits shifted past them.
+fn shl_into(mut mem: [u8], out: u64, m: Mag, s: u64) -> u64 {
+    assert s < 32
+    if m.n == 0 { return 0 }
+    let i = m.n - 1
+    let x = limb(mem, m.at, i)
+    let past = (x << s) >> 32
+    while i > 0 {
+        let below = limb(mem, m.at, i - 1)
+        set_limb(mut mem, out, i, x << s | (below << s) >> 32)
+        x = below
+        i -= 1
+    }
+    set_limb(mut mem, out, 0, x << s)
+    past
+}
+
+/// `out = m << bits`. `out` holds `m.n + bits / 32 + 1` limbs and is not `m`.
+fn shl(mut mem: [u8], out: u64, m: Mag, bits: u64) -> u64 {
+    let whole = bits / 32
+    for i in 0..whole { set_limb(mut mem, out, i, 0) }
+    let past = shl_into(mut mem, out + whole * 4, m, bits % 32)
+    set_limb(mut mem, out, whole + m.n, past)
+    trim(mem, out, whole + m.n + 1)
+}
+
+@derive(Copy)
+struct Shifted { n: u64, lost: bool }
+
+/// `out = m >> bits`, and whether a set bit shifted out. `out` holds `m.n` limbs.
+fn shr(mut mem: [u8], out: u64, m: Mag, bits: u64) -> Shifted {
+    if bits >= m.n * 32 { return Shifted { n: 0, lost: trim(mem, m.at, m.n) > 0 } }
+    let whole = bits / 32
+    let s = bits % 32
+    let lost = limb(mem, m.at, whole) & ((1 << s) - 1) != 0
+    for i in 0..whole { lost = lost || limb(mem, m.at, i) != 0 }
+    let n = m.n - whole
+    for i in 0..n {
+        let hi = if whole + i + 1 >= m.n { 0 } else { limb(mem, m.at, whole + i + 1) }
+        set_limb(mut mem, out, i, (hi << 32 | limb(mem, m.at, whole + i)) >> s)
+    }
+    Shifted { n: trim(mem, out, n), lost: lost }
+}
+
+/// Reads a magnitude as infinite two's complement words, negated when `neg`. `borrow` carries
+/// the subtraction of one across limbs and starts at 1 for a negative value.
+@derive(Copy)
+struct Twos { m: Mag, neg: bool, borrow: u64 }
+
+@inline
+@overflow(wrap)
+fn Twos.word(mut t: Twos, mem: [u8], i: u64) -> u64 {
+    let x = if i < t.m.n { limb(mem, t.m.at, i) } else { 0 }
+    if !t.neg { return x }
+    let d = x - t.borrow
+    if x != 0 { t.borrow = 0 }
+    ~d & 0xFFFF_FFFF
+}
+
+@derive(Copy)
+struct Signed { n: u64, neg: bool }
+
+/// `out = a op b` over two's complement, as ECMA-262's BigInt::bitwiseOp defines it. `out`
+/// holds one limb more than the longer operand.
+fn bitwise(mut mem: [u8], out: u64, op: js.Op, a: Mag, a_neg: bool, b: Mag, b_neg: bool) -> Signed {
+    let n = std.num.max(a.n, b.n) + 1
+    let ta = Twos { m: a, neg: a_neg, borrow: if a_neg { 1 } else { 0 } }
+    let tb = Twos { m: b, neg: b_neg, borrow: if b_neg { 1 } else { 0 } }
+    for i in 0..n {
+        let x = ta.word(mem, i)
+        let y = tb.word(mem, i)
+        set_limb(mut mem, out, i, match op {
+            .Band => x & y,
+            .Bor => x | y,
+            _ => x ^ y,
+        })
+    }
+    let neg = match op {
+        .Band => a_neg && b_neg,
+        .Bor => a_neg || b_neg,
+        _ => a_neg != b_neg,
+    }
+    if neg {
+        // The magnitude of a negative result is the two's complement of its words.
+        let carry: u64 = 1
+        for i in 0..n {
+            let s = (~limb(mem, out, i) & 0xFFFF_FFFF) + carry
+            set_limb(mut mem, out, i, s)
+            carry = s >> 32
+        }
+    }
+    Signed { n: trim(mem, out, n), neg: neg }
+}
+
+/// The low `bits` bits of `m`, negated in two's complement when `neg`, into `ceil(bits / 32)`
+/// limbs at `out`. This is BigInt.asUintN.
+fn low_bits(mut mem: [u8], out: u64, m: Mag, neg: bool, bits: u64) -> u64 {
+    let n = (bits + 31) / 32
+    let t = Twos { m: m, neg: neg, borrow: if neg { 1 } else { 0 } }
+    for i in 0..n {
+        let x = t.word(mem, i)
+        set_limb(mut mem, out, i, x)
+    }
+    keep_low(mut mem, out, n, bits)
+    trim(mem, out, n)
+}
+
+/// Clears the bits of the top limb above bit `bits` of `n` limbs.
+fn keep_low(mut mem: [u8], out: u64, n: u64, bits: u64) {
+    let s = bits % 32
+    if n == 0 || s == 0 { return }
+    let top = limb(mem, out, n - 1) & ((1 << s) - 1)
+    set_limb(mut mem, out, n - 1, top)
+}
+
+/// The value of a trimmed magnitude as the nearest double, ties to even, as ECMA-262's
+/// Number(bigint) rounds.
+fn to_f64(mem: [u8], m: Mag) -> f64 {
+    let len = bits_of(mem, m)
+    if len == 0 { return 0.0 }
+    if len > 1024 { return std.f64.INFINITY }
+    // The top 64 bits, and whether any bit below them is set.
+    let low = if len > 64 { len - 64 } else { 0 }
+    let top: u64 = 0
+    let sticky = false
+    for i in 0..m.n {
+        let x = limb(mem, m.at, i)
+        if i * 32 + 32 <= low {
+            sticky = sticky || x != 0
+        } else if i * 32 < low {
+            sticky = sticky || x & ((1 << (low - i * 32)) - 1) != 0
+            top |= x >> (low - i * 32)
+        } else {
+            top |= x << (i * 32 - low)
+        }
+    }
+    if len <= 53 { return top.to_f64() }
+    // Keep 53 bits, and round on the bits below them and the sticky bit.
+    let drop = len - low - 53
+    let mant = top >> drop
+    let rest = top & ((1 << drop) - 1)
+    let half: u64 = 1 << (drop - 1)
+    if rest > half || (rest == half && (sticky || mant & 1 == 1)) { mant += 1 }
+    mant.to_f64() * f64.from_bits((1023 + low + drop) << 52)
+}
+
+/// The integral magnitude of a finite double: `mant << shift`.
+@derive(Copy)
+struct Whole { mant: u64, shift: u64 }
+
+fn whole_of(x: f64) -> Whole {
+    let bits = x.to_bits() & 0x7FFF_FFFF_FFFF_FFFF
+    let exp = bits >> 52
+    assert exp < 0x7FF
+    if exp < 1023 { return Whole { mant: 0, shift: 0 } }
+    let mant = bits & 0xF_FFFF_FFFF_FFFF | 1 << 52
+    if exp < 1075 { Whole { mant: mant >> (1075 - exp), shift: 0 } } else { Whole { mant: mant, shift: exp - 1075 } }
+}
+
+/// The trimmed limb count.
+fn Whole.len(w: Whole) -> u64 { if w.mant == 0 { 0 } else { (64 - w.mant.leading_zeros() + w.shift + 31) / 32 } }
+
+fn Whole.limb(w: Whole, i: u64) -> u64 {
+    let at = i * 32
+    let x = if at >= w.shift + 64 || at + 32 <= w.shift { 0 } else if at >= w.shift { w.mant >> (at - w.shift) } else { w.mant << (w.shift - at) }
+    x & 0xFFFF_FFFF
+}
+
+const DIGITS: [u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz"
+
+/// The most digits that a magnitude of `bits` bits writes in `radix`, as an upper bound.
+pub fn max_digits(bits: u64, radix: u32) -> u64 {
+    assert radix >= 2
+    assert radix <= 36
+    // Rounding the bits per digit down makes the digit count an upper bound.
+    bits / (31 - radix.leading_zeros().to_u64()) + 1
+}
+
+/// Writes the digits of `m`, which this destroys, in `radix`, at the end of the bytes before
+/// `end`, and returns the offset of the first. Zero writes "0".
+fn write_digits(mut mem: [u8], end: u64, m: Mag, radix: u32) -> u64 {
+    assert radix >= 2
+    assert radix <= 36
+    let len = trim(mem, m.at, m.n)
+    let at = end
+    if len == 0 {
+        mem[at - 1] = '0'
+        return at - 1
+    }
+    let r = radix.to_u64()
+    // A power of two reads its digits straight from the bits.
+    if r & (r - 1) == 0 {
+        let w = r.trailing_zeros()
+        let total = bits_of(mem, Mag { at: m.at, n: len })
+        let bit: u64 = 0
+        while bit < total {
+            let i = bit / 32
+            let hi = if i + 1 < len { limb(mem, m.at, i + 1) } else { 0 }
+            at -= 1
+            mem[at] = DIGITS[(hi << 32 | limb(mem, m.at, i)) >> bit % 32 & (r - 1)]
+            bit += w
+        }
+        return at
+    }
+    // Divide by the largest power of `radix` that fits a limb, and write each remainder's
+    // digits, padded with zeros below the top chunk.
+    let chunk = r
+    let per: u64 = 1
+    while chunk * r <= 0xFFFF_FFFF {
+        chunk *= r
+        per += 1
+    }
+    while len > 0 {
+        let part = Mag { at: m.at, n: len }
+        // A constant divisor compiles to a multiplication.
+        let rem = if r == 10 { div_billion(mut mem, part) } else { div_small(mut mem, m.at, part, chunk) }
+        len = trim(mem, m.at, len)
+        let k: u64 = 0
+        while k < per && (len > 0 || rem > 0) {
+            at -= 1
+            mem[at] = DIGITS[rem % r]
+            rem /= r
+            k += 1
+        }
+    }
+    at
+}
+
+fn div_billion(mut mem: [u8], a: Mag) -> u64 {
+    let rem: u64 = 0
+    let i = a.n
+    while i > 0 {
+        i -= 1
+        let cur = rem << 32 | limb(mem, a.at, i)
+        let q = cur / 1_000_000_000
+        set_limb(mut mem, a.at, i, q)
+        rem = cur - q * 1_000_000_000
+    }
+    rem
+}
+
+/// Code units inside the buffer that holds the limbs.
+@derive(Copy)
+struct Text { at: u64, n: u64, wide: bool }
+
+@inline
+fn Text.unit(t: Text, mem: [u8], i: u64) -> u32 {
+    if t.wide { std.bytes.load_u16_le(mem, t.at + i * 2).to_u32() } else { mem[t.at + i].to_u32() }
+}
+
+/// The value of a digit in radixes up to 36, or 36.
+fn digit_value(ch: u32) -> u32 {
+    if ch >= '0' && ch <= '9' { return ch - '0' }
+    if ch >= 'a' && ch <= 'z' { return ch - 'a' + 10 }
+    if ch >= 'A' && ch <= 'Z' { return ch - 'A' + 10 }
+    36
+}
+
+/// Accumulates the digits `text` in `radix` into limbs at `out`, which holds
+/// `limbs_for(text.n, radix)`, and returns the length, or None for a character that is no digit.
+fn read_digits(mut mem: [u8], out: u64, text: Text, radix: u32) -> Option<u64> {
+    let len: u64 = 0
+    let r = radix.to_u64()
+    for i in 0..text.n {
+        let d = digit_value(text.unit(mem, i))
+        if d >= radix { return .None }
+        let carry = d.to_u64()
+        for k in 0..len {
+            let t = limb(mem, out, k) * r + carry
+            set_limb(mut mem, out, k, t)
+            carry = t >> 32
+        }
+        if carry != 0 {
+            set_limb(mut mem, out, len, carry)
+            len += 1
+        }
+    }
+    .Some(len)
+}
+
+/// The limbs that `count` digits in `radix` need, as an upper bound.
+pub fn limbs_for(count: u64, radix: u32) -> u64 {
+    assert radix >= 2
+    count * (32 - (radix - 1).leading_zeros().to_u64()) / 32 + 2
+}
+
+/// The number of limbs of `m` without its high zero limbs.
+pub fn trimmed(m: [u32]) -> u64 {
+    let n = m.len()
+    while n > 0 && m[n - 1] == 0 { n -= 1 }
+    n
+}
+
+/// The bit length of a trimmed magnitude.
+pub fn bit_len(m: [u32]) -> u64 {
+    if m.len() == 0 { return 0 }
+    assert m[m.len() - 1] != 0
+    m.len() * 32 - m[m.len() - 1].leading_zeros().to_u64()
+}
+
+/// The magnitude of the ASCII digits `text` in `radix`, or None for a character that is no digit.
+pub fn from_digits(text: [u8], radix: u32) -> Option<Vec<u32>> {
+    let start = (text.len() + 3) / 4 * 4
+    let mem: Vec<u8> = Vec.zeroed_u8(start + limbs_for(text.len(), radix) * 4)
+    for i in 0..text.len() { mem[i] = text[i] }
+    match read_digits(mut mem, start, Text { at: 0, n: text.len(), wide: false }, radix) {
+        .None => .None,
+        .Some(n) => {
+            let out: Vec<u32> = Vec.new()
+            for i in 0..n { out.push(limb(mem, start, i).to_u32()) }
+            .Some(out)
+        },
+    }
+}
+
+/// The digits of a trimmed magnitude in `radix`.
+pub fn to_digits(m: [u32], radix: u32) -> Vec<u8> {
+    let most = max_digits(bit_len(m), radix)
+    let end = m.len() * 4 + most
+    let mem: Vec<u8> = Vec.zeroed_u8(end)
+    for i in 0..m.len() { set_limb(mut mem, 0, i, m[i].to_u64()) }
+    let from = write_digits(mut mem, end, Mag { at: 0, n: m.len() }, radix)
+    let out: Vec<u8> = Vec.new()
+    out.push_bytes(mem[from..end])
+    out
+}
