@@ -1,0 +1,3798 @@
+// Ports src/python/compiler.zig at 540b43a6.
+//
+// Compiles a syntax tree to `Unit`s: bytecode, constants and names for each module, class
+// body, function and comprehension. The machine turns units into code objects on its heap.
+// Control flow follows CPython 3.9's compiler: `try` pushes a handler block at run time, and
+// `return`, `break` and `continue` run the cleanup of each block they leave inline.
+namespace python.compiler
+
+@derive(Copy)
+pub enum Const {
+    None
+    True
+    False
+    Ellipsis
+    /// Digits with an optional base prefix, underscores removed.
+    Int(python.Text)
+    Float(f64)
+    Imag(f64)
+    Str(python.Text)
+    /// An identifier as a string, such as a keyword argument's name, which the machine
+    /// normalizes to NFKC as it does names (PEP 3131).
+    Name(python.Text)
+    Bytes(python.Text)
+    Code(u32)
+    Tuple(python.List<Const>)
+}
+
+/// The payload of `Int`, for a value known to be one.
+pub fn Const.as_int(x: Const) -> python.Text {
+    let .Int(v) = x else { assert false
+        return python.Text { at: 0, n: 0 } }
+    v
+}
+
+/// The payload of `Float`, for a value known to be one.
+pub fn Const.as_float(x: Const) -> f64 {
+    let .Float(v) = x else { assert false
+        return 0.0 }
+    v
+}
+
+/// The payload of `Imag`, for a value known to be one.
+pub fn Const.as_imag(x: Const) -> f64 {
+    let .Imag(v) = x else { assert false
+        return 0.0 }
+    v
+}
+
+/// The payload of `Str`, for a value known to be one.
+pub fn Const.as_str(x: Const) -> python.Text {
+    let .Str(v) = x else { assert false
+        return python.Text { at: 0, n: 0 } }
+    v
+}
+
+/// The payload of `Name`, for a value known to be one.
+pub fn Const.as_name(x: Const) -> python.Text {
+    let .Name(v) = x else { assert false
+        return python.Text { at: 0, n: 0 } }
+    v
+}
+
+/// The payload of `Bytes`, for a value known to be one.
+pub fn Const.as_bytes(x: Const) -> python.Text {
+    let .Bytes(v) = x else { assert false
+        return python.Text { at: 0, n: 0 } }
+    v
+}
+
+/// The payload of `Code`, for a value known to be one.
+pub fn Const.as_code(x: Const) -> u32 {
+    let .Code(v) = x else { assert false
+        return 0 }
+    v
+}
+
+@derive(Copy)
+pub struct Line {
+    pc: u32
+    line: u32
+}
+
+pub struct Unit {
+    name: python.Text
+    qualname: python.Text
+    flags: u32 = 0
+    argcount: u32 = 0
+    posonly: u32 = 0
+    kwonly: u32 = 0
+    first_line: u32
+    bytecode: python.Text = python.Text { at: 0, n: 0 }
+    consts: python.List<Const> = python.List { at: 0, n: 0 }
+    names: python.List<python.Text> = python.List { at: 0, n: 0 }
+    varnames: python.List<python.Text> = python.List { at: 0, n: 0 }
+    cellvars: python.List<python.Text> = python.List { at: 0, n: 0 }
+    freevars: python.List<python.Text> = python.List { at: 0, n: 0 }
+    /// For each cell, the parameter index it starts from, or -1.
+    cell_params: Vec<i32> = []
+    lines: python.List<Line> = python.List { at: 0, n: 0 }
+    stacksize: u32 = 0
+    blocksize: u32 = 0
+}
+
+pub struct Failure {
+    message: Vec<u8> = b""
+    line: u32 = 0
+    /// The 1-based byte column on `line`, or 0 when only the line is known.
+    col: u32 = 0
+    indentation: bool = false
+    /// An input: the module may await at its top level, as `PyCF_ALLOW_TOP_LEVEL_AWAIT` allows.
+    top_await: bool = false
+}
+
+/// Parses and compiles `source` as a module. On a syntax error `failure` holds the message.
+pub fn compile_module(mut a: python.Arena, source: python.Text, mut failure: Failure) -> u32 fails { python.Error } {
+    check_encoding(mut a, source, mut failure)?
+    let p = python.parser.Parser.init(mut a, source)
+    match try p.begin() {
+        .Ok(_) => {},
+        .Err(e) => fail from_parser(e, mut p, mut failure),
+    }
+    let tree: python.ast.Module = match try p.module() {
+        .Ok(v) => v,
+        .Err(e) => fail from_parser(e, mut p, mut failure),
+    }
+    let outcome = try compile_tree(mut p.a, tree, mut failure)
+    a = p.a
+    match outcome {
+        .Ok(v) => v,
+        .Err(e) => fail e,
+    }
+}
+
+/// Compiles a module for `compile(..., "single")`: each top-level expression statement passes
+/// its value to `sys.displayhook`, as an interactive prompt does.
+pub fn compile_interactive(mut a: python.Arena, source: python.Text, mut failure: Failure) -> u32 fails { python.Error } {
+    check_encoding(mut a, source, mut failure)?
+    let p = python.parser.Parser.init(mut a, source)
+    match try p.begin() {
+        .Ok(_) => {},
+        .Err(e) => fail from_parser(e, mut p, mut failure),
+    }
+    let tree: python.ast.Module = match try p.module() {
+        .Ok(v) => v,
+        .Err(e) => fail from_parser(e, mut p, mut failure),
+    }
+    match try single_statement(mut p, tree.body) {
+        .Ok(_) => {},
+        .Err(e) => fail from_parser(e, mut p, mut failure),
+    }
+    display_hooks(mut p.a, tree)?
+    let outcome = try compile_tree(mut p.a, tree, mut failure)
+    a = p.a
+    match outcome {
+        .Ok(v) => v,
+        .Err(e) => fail e,
+    }
+}
+
+/// Refuses a "single" source that holds more than one logical line, as CPython's parser does.
+/// Statements after the first must follow a `;` of the same line, and none may follow a
+/// compound statement.
+priv fn single_statement(mut p: python.parser.Parser, body: python.List<u32>) fails { python.Error } {
+    let source = p.lex.src
+    assert source.n <= 0xffffffff
+    let xs2 = body.from(std.num.min(body.n, 1))
+    for i1: u32 in 0..xs2.n {
+        let s = p.a.ids[xs2.at + i1]
+        let i = 1 + i1
+        let before = p.a.ids[body.at + (i - 1)]
+        assert p.a.stmts[s].line >= p.a.stmts[before].line
+        let compound = match p.a.stmts[before].kind {
+            .Function(_) | .Class(_) | .If(_) | .While(_) | .For(_) | .With(_) | .Try(_) | .Match(_) => true,
+            _ => false,
+        }
+        if compound {
+            let s3 = p.a.text(b"invalid syntax")
+            fail single_fail(mut p, s3, p.a.stmts[s].line)
+        }
+        let from_ = line_offset(p.a, source, p.a.stmts[before].span.end_line) + p.a.stmts[before].span.end_col
+        let to = line_offset(p.a, source, p.a.stmts[s].line) + p.a.stmts[s].span.col
+        if from_ > to || std.bytes.find_byte_opt(p.a.view(source.sub(from_, to)), ';').is_none() {
+            let message = b"multiple statements found while compiling a single statement"
+            let s4 = p.a.text(message)
+            fail single_fail(mut p, s4, p.a.stmts[p.a.ids[body.at + 0]].line)
+        }
+    }
+}
+
+priv fn single_fail(mut p: python.parser.Parser, message: python.Text, line: u32) -> python.Error {
+    assert message.n > 0
+    assert line >= 1
+    p.lex.message = message
+    p.lex.error_line = line
+    python.Error.SyntaxError
+}
+
+/// The byte offset in `source` where line `line`, counted from 1, starts.
+priv fn line_offset(a: python.Arena, source: python.Text, line: u32) -> u32 {
+    assert line >= 1
+    let seen: u32 = 1
+    let i: u32 = 0
+    while seen < line && i < source.n {
+        if a.byte(source, i) == '\n' {
+            seen += 1
+        }
+        i += 1
+    }
+    assert i <= source.n
+    i
+}
+
+/// Passes the value of each expression statement outside a function or class body to
+/// `sys.displayhook`, as CPython's interactive mode compiles it, compound bodies included.
+priv fn display_hooks(mut a: python.Arena, tree: python.ast.Module) fails { python.Error } {
+    let work: Vec<python.List<u32>> = []
+    work.push(tree.body)
+    assert work.len() == 1
+    while work.try_pop() is .Some(body) {
+        for i1: u32 in 0..body.n {
+            let s = a.ids[body.at + i1]
+            match a.stmts[s].kind {
+                .If(x) => {
+                    { work.push(x.body)
+                        work.push(x.else_body) }
+                },
+                .While(x) => {
+                    { work.push(x.body)
+                        work.push(x.else_body) }
+                },
+                .For(x) => {
+                    { work.push(x.body)
+                        work.push(x.else_body) }
+                },
+                .With(x) => {
+                    work.push(x.body)
+                },
+                .Try(x) => {
+                    { work.push(x.body)
+                        work.push(x.else_body)
+                        work.push(x.final) }
+                    for i2: u32 in 0..x.handlers.n {
+                        let h = a.handlers[x.handlers.at + i2]
+                        work.push(h.body)
+                    }
+                },
+                .Match(x) => {
+                    for i3: u32 in 0..x.cases.n {
+                        let case = a.cases[x.cases.at + i3]
+                        work.push(case.body)
+                    }
+                },
+                .Expr(e) => {
+                    let x5 = a.exprs[e].line
+                    let s4 = a.text(b"__import__")
+                    let import = new_expr(mut a, x5, .Name(s4))?
+                    let x7 = a.exprs[e].line
+                    let s6 = a.text(b"sys")
+                    let sys = new_expr(mut a, x7, .Constant(.Str(s6)))?
+                    let x9 = a.exprs[e].line
+                    let l8 = a.list_ids([sys])
+                    let module = new_expr(mut a, x9, .Call(python.ast.ExprCall { func: import, args: l8, keywords: python.List { at: 0, n: 0 } }))?
+                    let x11 = a.exprs[e].line
+                    let s10 = a.text(b"displayhook")
+                    let hook = new_expr(mut a, x11, .Attribute(python.ast.ExprAttribute { value: module, name: s10 }))?
+                    let x13 = a.exprs[e].line
+                    let l12 = a.list_ids([e])
+                    a.stmts[s].kind = .Expr(new_expr(mut a, x13, .Call(python.ast.ExprCall { func: hook, args: l12, keywords: python.List { at: 0, n: 0 } }))?)
+                },
+                _ => {
+
+                },
+            }
+        }
+    }
+}
+
+/// The modes of `compile` with `PyCF_ONLY_AST`.
+@derive(Copy, Eq, Show, std.EnumTag)
+@repr(u8)
+pub enum AstMode {
+    Exec
+    Eval
+    Single
+    FuncType
+}
+
+const AST_MODE_ALL: [AstMode; 4] = [.Exec, .Eval, .Single, .FuncType]
+
+/// The AstMode whose tag is `i`.
+pub fn ast_mode_at(i: u32) -> AstMode { AST_MODE_ALL[i] }
+
+/// Parses `source` into the tree `ast.parse` returns, which keeps what the compiler's tree
+/// lowers. An eval source keeps its leading spaces, which CPython's parser refuses.
+pub fn parse_for_ast(mut a: python.Arena, source: python.Text, mode: AstMode, mut failure: Failure) -> python.astencode.Root fails { python.Error } {
+    check_encoding(mut a, source, mut failure)?
+    let p = python.parser.Parser.init(mut a, source)
+    match try p.begin() {
+        .Ok(_) => {},
+        .Err(e) => fail from_parser(e, mut p, mut failure),
+    }
+    p.ast_mode = true
+    match try parse_root(mut p, mode) {
+        .Ok(v) => {
+            a = p.a
+            v
+        },
+        .Err(e) => fail from_parser(e, mut p, mut failure),
+    }
+}
+
+priv fn parse_root(mut p: python.parser.Parser, mode: AstMode) -> python.astencode.Root fails { python.Error } {
+    match mode {
+        .Exec => return .Module(p.module()?.body),
+        .Single => {
+            let body = p.module()?.body
+            single_statement(mut p, body)?
+            return .Interactive(body)
+        },
+        .Eval | .FuncType => {
+
+        },
+    }
+    while p.tok.kind == .Newline {
+        p.tok = p.lex.next(mut p.a)?
+    }
+    if p.tok.kind == .Indent {
+        let s1 = p.a.text(b"unexpected indent")
+        p.lex.message = s1
+        p.lex.error_line = p.tok.line
+        fail .IndentationError
+    }
+    let root: python.astencode.Root = if mode == .Eval { .Expression(p.star_expressions()?) } else { p.func_type()? }
+    while p.tok.kind == .Newline {
+        p.tok = p.lex.next(mut p.a)?
+    }
+    if p.tok.kind != .End {
+        if p.lex.message.n == 0 {
+            let s2 = p.a.text(b"invalid syntax")
+            p.lex.message = s2
+            p.lex.error_line = p.tok.line
+        }
+        fail .SyntaxError
+    }
+    root
+}
+
+/// Compiles a tree that `ast` built, which `astdecode.zig` read from its program.
+pub fn compile_root(mut a: python.Arena, root: python.astencode.Root, mut failure: Failure) -> u32 fails { python.Error } {
+    match root {
+        .Module(body) => return compile_tree(mut a, python.ast.Module { body }, mut failure)?,
+        .Interactive(body) => {
+            let tree = python.ast.Module { body }
+            display_hooks(mut a, tree)?
+            return compile_tree(mut a, tree, mut failure)?
+        },
+        .Expression(e) => {
+            let s = a.new_stmt()
+            a.stmts[s] = python.ast.Stmt { line: a.exprs[e].line, kind: .Expr(e) }
+            let l1 = a.list_ids([s])
+            let tree = python.ast.Module { body: l1 }
+            return compile_tree_as(mut a, tree, mut failure, .Some(e))?
+        },
+        .FuncType(_) => python.unreachable(),
+    }
+}
+
+priv fn new_expr(mut a: python.Arena, line: u32, kind: python.ast.ExprKind) -> u32 fails { python.Error } {
+    let e = a.new_expr()
+    a.exprs[e] = python.ast.Expr { line, kind }
+    e
+}
+
+/// A t-string (PEP 750) as `__template__(part, ...)`: each literal a str, each field a tuple
+/// of its value, its source text, its conversion or None, and its formatted spec.
+priv fn lower_template(mut a: python.Arena, e: u32, parts: python.List<python.ast.FString>) -> u32 fails { python.Error } {
+    assert a.exprs[e].kind is .Template(_)
+    let args: Vec<u32> = []
+    for i1: u32 in 0..parts.n {
+        let part = a.f_strings[parts.at + i1]
+        match part {
+            .Literal(l) => {
+                args.push(new_expr(mut a, a.exprs[e].line, .Constant(.Str(l.text)))?)
+            },
+            .Field(f) => {
+                let conversion: python.ast.Constant = if f.conversion == 0 { .None } else { let s2 = a.text([f.conversion])
+                    .Str(s2) }
+                let spec = match f.spec {
+                    .Some(v) => v,
+                    .None => { let x4 = a.exprs[e].line
+                        let s3 = a.text(b"")
+                        new_expr(mut a, x4, .Constant(.Str(s3)))? },
+                }
+                let fields = [f.value, new_expr(mut a, a.exprs[e].line, .Constant(.Str(f.source)))?, new_expr(mut a, a.exprs[e].line, .Constant(conversion))?, spec]
+                let x6 = a.exprs[e].line
+                let l5 = a.list_ids(fields)
+                args.push(new_expr(mut a, x6, .Tuple(l5))?)
+            },
+        }
+    }
+    let x8 = a.exprs[e].line
+    let s7 = a.text(b"__template__")
+    let func = new_expr(mut a, x8, .Name(s7))?
+    assert args.len() == parts.n.to_u64()
+    let x10 = a.exprs[e].line
+    let l9 = a.list_ids(args)
+    new_expr(mut a, x10, .Call(python.ast.ExprCall { func, args: l9, keywords: python.List { at: 0, n: 0 } }))?
+}
+
+/// Compiles an expression for `eval`.
+pub fn compile_eval(mut a: python.Arena, source: python.Text, mut failure: Failure) -> u32 fails { python.Error } {
+    check_encoding(mut a, source, mut failure)?
+    let p = python.parser.Parser.init(mut a, source)
+    match try p.begin() {
+        .Ok(_) => {},
+        .Err(e) => fail from_parser(e, mut p, mut failure),
+    }
+    while p.tok.kind == .Newline || p.tok.kind == .Indent {
+        p.tok = match try p.lex.next(mut p.a) {
+            .Ok(v) => v,
+            .Err(e) => fail from_parser(e, mut p, mut failure),
+        }
+    }
+    let e = match try p.star_expressions() {
+        .Ok(v) => v,
+        .Err(e) => fail from_parser(e, mut p, mut failure),
+    }
+    while p.tok.kind == .Newline {
+        p.tok = match try p.lex.next(mut p.a) {
+            .Ok(v) => v,
+            .Err(e) => fail from_parser(e, mut p, mut failure),
+        }
+    }
+    if p.tok.kind != .End {
+        failure = Failure { message: b"invalid syntax", line: p.tok.line }
+        fail .SyntaxError
+    }
+    let s = p.a.new_stmt()
+    p.a.stmts[s] = python.ast.Stmt { line: p.a.exprs[e].line, kind: .Expr(e) }
+    let l1 = p.a.list_ids([s])
+    let tree = python.ast.Module { body: l1 }
+    let outcome = try compile_tree_as(mut p.a, tree, mut failure, .Some(e))
+    a = p.a
+    match outcome {
+        .Ok(v) => v,
+        .Err(e) => fail e,
+    }
+}
+
+/// Whether a source may declare its encoding: it starts with a UTF-8 BOM, or `coding:` or
+/// `coding=` occurs in its first two lines. `compile` and `exec` decode such bytes in the
+/// prelude, which applies PEP 263's rules, and compile the text.
+pub fn declares_encoding(a: python.Arena, source: python.Text) -> bool {
+    if std.bytes.starts_with(a.view(source), b"\xef\xbb\xbf") {
+        return true
+    }
+    let start: u64 = 0
+    let line: u32 = 0
+    while line < 2 && start < source.n.to_u64() {
+        let end = match python.find_byte(a.view(source), start, '\n') {
+            .Some(v) => v,
+            .None => source.n.to_u64(),
+        }
+        let at = start
+        while python.find_from(a.view(source.sub(0, end.to_u32())), at, b"coding") is .Some(found) {
+            let next = found + b"coding".len()
+            if next < end && (a.byte(source, next.to_u32()) == ':' || a.byte(source, next.to_u32()) == '=') {
+                return true
+            }
+            at = found + 1
+        }
+        start = end + 1
+        line += 1
+    }
+    assert line <= 2
+    false
+}
+
+/// Refuses a source that is not UTF-8, as CPython does without an encoding declaration, so
+/// no string the source holds can end inside a code point. Lines end at LF, CRLF or a lone CR.
+priv fn check_encoding(mut a: python.Arena, source: python.Text, mut failure: Failure) fails { python.Error } {
+    let i: u64 = 0
+    let line: u32 = 1
+    while i < source.n.to_u64() {
+        let c = a.byte(source, i.to_u32())
+        if c < 0x80 {
+            if c == '\n' || c == '\r' && (i + 1 == source.n.to_u64() || a.byte(source, (i + 1).to_u32()) != '\n') {
+                line += 1
+            }
+            i += 1
+            continue
+        }
+        let len = python.utf8_len(c)
+        let valid = len > 0 && i + len <= source.n.to_u64() && (if python.utf8_valid(a.view(source.sub(i.to_u32(), (i + len).to_u32()))) is .Some(_) { true } else { false })
+        if !valid {
+            failure = Failure { message: python.cat([b"Non-UTF-8 code starting with '\\x", python.digits(c.to_u64(), 16, 2), b"' on line ", python.dec(line.to_u64()), b", but no encoding declared; see https://peps.python.org/pep-0263/ for details"]), line }
+            fail .SyntaxError
+        }
+        i += len
+    }
+    assert i == source.n.to_u64()
+    assert line >= 1
+}
+
+priv fn from_parser(err: python.Error, mut p: python.parser.Parser, mut failure: Failure) -> python.Error {
+    if err == .OutOfMemory { return .OutOfMemory }
+    let text = p.message()
+    failure = Failure { message: p.a.view(text).to_vec(), line: p.error_line(), col: p.error_col() }
+    failure.indentation = err == .IndentationError
+    .SyntaxError
+}
+
+priv fn compile_tree(mut a: python.Arena, tree: python.ast.Module, mut failure: Failure) -> u32 fails { python.Error } {
+    compile_tree_as(mut a, tree, mut failure, .None)?
+}
+
+/// Compiles `tree`, whose code returns the value of `result` when an `eval` names one.
+priv fn compile_tree_as(mut a: python.Arena, tree: python.ast.Module, mut failure: Failure, result: Option<u32>) -> u32 fails { python.Error } {
+    let table = python.symtable.Table { a: std.mem.replace(mut a, python.Arena.new()) }
+    let built = try table.build(tree)
+    std.mem.swap(mut a, mut table.a)
+    if built is .Err(e) {
+        if e == .OutOfMemory { fail .OutOfMemory }
+        failure = Failure { message: a.view(table.message).to_vec(), line: table.line }
+        fail .SyntaxError
+    }
+    let top = table.top
+    let c = Compiler { a: std.mem.replace(mut a, python.Arena.new()), table, scope_: top, unit: 0, failure: std.mem.replace(mut failure, Failure {}) }
+    let outcome = try c.module(tree, result)
+    std.mem.swap(mut a, mut c.a)
+    std.mem.swap(mut failure, mut c.failure)
+    match outcome {
+        .Ok(unit) => unit,
+        .Err(e) => {
+            if e == .SyntaxError && failure.message.len() == 0 {
+                failure = Failure { message: a.view(c.table.message).to_vec(), line: c.table.line }
+            }
+            fail e
+        },
+    }
+}
+
+/// CPython's `CO_MAXBLOCKS`: the deepest nesting of loops, `try` and `with` in one function.
+pub const MAX_STATIC_BLOCKS: u32 = 21
+pub struct BlockLoop {
+    start: u32
+    breaks: Vec<u32>
+    is_for: bool
+}
+
+pub enum Block {
+    Loop(BlockLoop)
+    /// A `try` body with a `finally`, whose statements run on every way out.
+    FinallyTry(python.List<u32>)
+    /// A handler body with a saved exception and a runtime block.
+    Handler(bool)
+    /// A `finally` body entered by an exception, with the exception on the stack.
+    FinallyEnd
+    /// A `with` body: leaving it calls `__exit__`.
+    With(bool)
+    /// A handler that bound `as name`, which the way out deletes.
+    HandlerCleanup(Option<python.Text>)
+    /// A `pop_block` the way out must run, for a block that needs no other cleanup.
+    Setup
+    /// A value a `return` keeps on the stack while a `finally` body runs inline, which a
+    /// `break` or `continue` in that body drops.
+    PopValue
+    /// An `except*` clause body, which no `break`, `continue` or `return` may leave.
+    StarHandler(Option<python.Text>)
+}
+
+/// The payload of `Loop`, for a value known to be one.
+pub fn Block.as_loop_(x: Block) -> BlockLoop {
+    match x {
+        .Loop(v) => BlockLoop { start: v.start, breaks: v.breaks.clone(), is_for: v.is_for },
+        _ => python.unreachable(),
+    }
+}
+
+pub struct Compiler {
+    a: python.Arena
+    table: python.symtable.Table
+    scope_: u32
+    unit: u32
+    failure: Failure
+    buf: Vec<u8> = []
+    consts: Vec<Const> = []
+    names: Vec<python.Text> = []
+    lines: Vec<Line> = []
+    blocks: Vec<Block> = []
+    depth: i32 = 0
+    max_depth: i32 = 0
+    runtime_blocks: u32 = 0
+    max_blocks: u32 = 0
+    line: u32 = 1
+    qualname: python.Text = python.Text { at: 0, n: 0 }
+    /// The scope that names this one's qualified name, which skips class bodies' locals.
+    in_class_name: python.Text = python.Text { at: 0, n: 0 }
+    /// The expression nesting being compiled, bounded by `ast.max_nest`.
+    nest: u32 = 0
+    /// The innermost inlined comprehension being compiled into this scope's code, whose
+    /// names resolve through it (PEP 709).
+    inlined: Option<u32> = .None
+    /// The position of a `pass` statement's `nop` that the next instruction may replace.
+    pass_nop: Option<u32> = .None
+    /// The attribute names of the nearest enclosing class body, outside this scope, to which
+    /// a store to `self.name` here adds `name`, as CPython collects `__static_attributes__`.
+    static_attrs: Option<u32> = .None
+    /// A class body's own `__static_attributes__`, which the scopes inside it fill.
+    class_attrs: Option<u32> = .None
+    /// The `try` statements around the code being compiled, where imports stay eager.
+    in_try: u32 = 0
+}
+
+/// Whether `await`, `async for` and `async with` may appear here: in an async function, or
+/// at the top level of a module compiled with `PyCF_ALLOW_TOP_LEVEL_AWAIT`.
+priv fn Compiler.await_allowed(c: Compiler) -> bool {
+    if c.a.units[c.unit].flags & (python.code.FLAGS_COROUTINE | python.code.FLAGS_ASYNC_GENERATOR) != 0 {
+        return true
+    }
+    c.a.scopes[c.scope_].kind == .Module && c.failure.top_await
+}
+
+/// Refuses an `async for` or `async with` where `awaitAllowed` fails, as CPython does.
+priv fn Compiler.async_stmt(mut c: Compiler, what: python.Text, line: u32) fails { python.Error } {
+    assert what.n > 0
+    if c.await_allowed() {
+        return
+    }
+    fail c.fail_(if std.bytes.eq(c.a.view(what), b"for") { let s1 = c.a.text(b"'async for' outside async function")
+            s1 } else { let s2 = c.a.text(b"'async with' outside async function")
+            s2 }, line)
+}
+
+priv fn Compiler.fail_(mut c: Compiler, text: python.Text, line: u32) -> python.Error {
+    if c.failure.message.len() == 0 {
+        c.failure = Failure { message: c.a.view(text).to_vec(), line }
+    }
+    python.Error.SyntaxError
+}
+
+pub fn Compiler.effect(op: python.code.Op, arg: u32, jump: bool) -> i32 {
+    let n: i32 = (arg & 0xFFFF).to_i32()
+    match op {
+        .Nop | .StoreClassdict | .Jump | .DeleteFast | .DeleteDeref | .DeleteGlobal | .DeleteName | .UnaryOp | .GetIter | .GetYieldFromIter | .GetAwaitable | .GetAiter | .SetupFinally | .PopBlock | .ListToTuple | .AsyncGenWrap | .GeneratorCheck | .Swap | .PrintExpr => if op == .PrintExpr { -1 } else { 0 },
+        .PopTop | .StoreFast | .StoreCell | .StoreDeref | .StoreGlobal | .StoreName | .DeleteAttr | .PopJumpIfFalse | .PopJumpIfTrue | .ReturnValue | .ImportStar | .ListAppend | .SetAdd | .ListExtend | .SetUpdate | .DictUpdate | .DictMerge | .PopJumpIfNone | .PopJumpIfNotNone => -1,
+        .Copy | .LoadConst | .LoadFast | .LoadFastAndClear | .SwapCell | .LoadDeref | .LoadClosure | .LoadGlobal | .LoadName | .LoadClassderef | .LoadFromClassdict | .LoadFromClassdictOrDeref | .LoadBuildClass | .LoadAssertionError | .GetLen | .MatchMapping | .MatchSequence | .MatchKeys | .GetAnext | .BeforeWith | .BeforeAsyncWith => 1,
+        .LoadAttr | .YieldValue | .ReturnConst | .SetupClass => 0,
+        .LoadMethod => 1,
+        .StoreAttr | .MapAdd | .DeleteSubscr => -2,
+        .BinaryOp | .InplaceOp | .CompareOp | .IsOp | .ContainsOp | .BinarySubscr | .ImportFrom => if op == .ImportFrom { 1 } else { -1 },
+        .StoreSubscr => -3,
+        .BuildSlice => 1 - n,
+        .BuildTuple | .BuildList | .BuildSet | .BuildString => 1 - n,
+        .BuildMap => 1 - 2 * n,
+        .FormatValue => if arg & 1 != 0 { -1 } else { 0 },
+        .UnpackSequence => n - 1,
+        .UnpackEx => (arg & 0xFF).to_i32() + (arg >> 8).to_i32(),
+        .ForIter => if jump { -1 } else { 1 },
+        .Send => if jump { -1 } else { 0 },
+        .Call => -n,
+        .CallKw => -n - 1,
+        .CallEx => -1 - n,
+        .CallMethod => -n - 1,
+        .MakeFunction => -arg.popcount().to_i32(),
+        .Raise => -n,
+        .Reraise => -1,
+        .PushExcInfo => 1,
+        .PopExcept => -1,
+        .CheckExcMatch => 0,
+        .CheckEgMatch => -1,
+        .ExcArgs => 3,
+        .ImportName => -1,
+        .MatchClass => -2,
+        .WithExit => -1,
+    }
+}
+
+/// Each code object starts with a `nop` on its first line, line 0 for a module, where
+/// CPython places RESUME, so `f_lineno` and `co_lines` agree at a traced call.
+priv fn Compiler.prologue(mut c: Compiler) fails { python.Error } {
+    if c.buf.len() != 0 {
+        return
+    }
+    let first: u32 = if c.a.units[c.unit].flags & python.code.FLAGS_MODULE != 0 { 0 } else { c.a.units[c.unit].first_line }
+    c.lines.push(Line { pc: 0, line: first })
+    let word: [u8; 8] = [0; 8]
+    word[0] = python.code.Op.Nop.tag().to_u32().to_u8()
+    c.buf.push_bytes(word)
+    assert c.buf.len() == python.code.INST_SIZE.to_u64()
+}
+
+priv fn Compiler.emit(mut c: Compiler, op: python.code.Op, arg: u32) fails { python.Error } {
+    c.prologue()?
+    if c.pass_nop is .Some(at) {
+        c.pass_nop = .None
+        // The instruction takes the place of a `pass` nop on its line, whose entry in the
+        // line table now marks it.
+        let last = c.lines[c.lines.len() - 1]
+        let last_word = (at + python.code.INST_SIZE).to_u64() == c.buf.len()
+        if last_word && last.pc == at && last.line == c.line {
+            c.buf.truncate(at.to_u64())
+        }
+    }
+    if c.lines.len() == 0 || c.lines[c.lines.len() - 1].line != c.line {
+        c.lines.push(Line { pc: c.buf.len().to_u32(), line: c.line })
+    }
+    if !op.has_arg() {
+        assert arg == 0
+    }
+    let word: [u8; 8] = [0; 8]
+    word[0] = op.tag().to_u32().to_u8()
+    std.bytes.store_u32_le_slice(mut word, python.code.ARG_OFFSET.to_u64(), arg)
+    c.buf.push_bytes(word)
+    c.depth += Compiler.effect(op, arg, false)
+    if op.is_jump() {
+        let taken = c.depth - Compiler.effect(op, arg, false) + Compiler.effect(op, arg, true)
+        c.max_depth = std.num.max(c.max_depth, taken)
+    }
+    if op == .SetupFinally {
+        c.runtime_blocks += 1
+        c.max_blocks = std.num.max(c.max_blocks, c.runtime_blocks)
+        // The handler starts with the exception and its saved state on the stack.
+        c.max_depth = std.num.max(c.max_depth, c.depth + 3)
+    }
+    if op == .PopBlock || op == .PopExcept {
+        c.runtime_blocks = c.runtime_blocks.saturating_sub(1)
+    }
+    if op == .PushExcInfo {
+        c.runtime_blocks += 1
+        c.max_blocks = std.num.max(c.max_blocks, c.runtime_blocks)
+    }
+    c.max_depth = std.num.max(c.max_depth, c.depth)
+}
+
+priv fn Compiler.op0(mut c: Compiler, op: python.code.Op) fails { python.Error } {
+    c.emit(op, 0)?
+}
+
+/// The position of the next instruction. A jump may target it, so a `pass` nop before it
+/// stays.
+priv fn Compiler.here(mut c: Compiler) -> u32 {
+    c.pass_nop = .None
+    c.buf.len().to_u32()
+}
+
+/// Emits a `nop` that carries a `pass` statement's line, as CPython does, so tracing
+/// reports the line. When the previous instruction carries the line, or the next one does
+/// and no jump targets the `nop`, CPython drops it and so does `emit`, which keeps loops
+/// such as `for x in r: pass` free of it. A `nop` that stays charges one unit of fuel.
+priv fn Compiler.pass_stmt(mut c: Compiler) fails { python.Error } {
+    c.prologue()?
+    assert c.lines.len() > 0
+    if c.lines[c.lines.len() - 1].line == c.line {
+        return
+    }
+    let at: u32 = c.buf.len().to_u32()
+    c.op0(.Nop)?
+    c.pass_nop = .Some(at)
+    assert c.buf.len() == (at + python.code.INST_SIZE).to_u64()
+}
+
+/// Emit a jump whose target `patch` sets later, and return its position.
+priv fn Compiler.jump_from(mut c: Compiler, op: python.code.Op) -> u32 fails { python.Error } {
+    let at = c.here()
+    c.emit(op, 0)?
+    at
+}
+
+/// Jump with the top value kept when its truth is `when`, else pop it and fall through.
+/// The truth test runs on a copy, so a `__bool__` call that resumes the jump with its
+/// result never replaces the value the expression keeps.
+priv fn Compiler.jump_keeping(mut c: Compiler, when: bool) -> u32 fails { python.Error } {
+    c.emit(.Copy, 1)?
+    let at = c.jump_from(if when { .PopJumpIfTrue } else { .PopJumpIfFalse })?
+    c.op0(.PopTop)?
+    at
+}
+
+/// Gives each jump to the implicit return that starts at `exit` and ends the code its own
+/// copy on the jump's line, as CPython duplicates small exit blocks, so a traced return
+/// reports the line the frame left from, such as a loop test.
+priv fn Compiler.split_exits(mut c: Compiler, exit: u32) fails { python.Error } {
+    let end = c.here()
+    assert exit < end
+    let l1 = c.a.list_lines(c.lines)
+    let exit_line = Compiler.line_at(c.a, l1, exit)
+    let pc: u32 = 0
+    while pc < exit {
+        let op: python.code.Op = python.code.op_at(c.buf[pc].to_u32())
+        let jumps = match op {
+            .Jump | .PopJumpIfFalse | .PopJumpIfTrue | .PopJumpIfNone | .PopJumpIfNotNone | .ForIter => true,
+            _ => false,
+        }
+        if jumps && c.jump_end(python.code.read_arg(c.buf, pc)) == exit {
+            let l2 = c.a.list_lines(c.lines)
+            let line = Compiler.line_at(c.a, l2, pc)
+            if line != exit_line {
+                c.line = line
+                c.depth = 0
+                let stub = c.here()
+                let at = exit
+                while at < end {
+                    let tail: python.code.Op = python.code.op_at(c.buf[at].to_u32())
+                    c.emit(tail, if tail.has_arg() { python.code.read_arg(c.buf, at) } else { 0 })?
+                    at += tail.size()
+                }
+                c.patch_to(pc, stub)
+            }
+        }
+        pc += op.size()
+    }
+    assert pc == exit
+}
+
+/// Follows unconditional jumps and the `pop_block` of a finished try body from `target`,
+/// as CPython threads jumps. A return after them leaves the frame, so skipping a
+/// `pop_block` changes nothing.
+priv fn Compiler.jump_end(c: Compiler, target: u32) -> u32 {
+    let at = target
+    let hops: u32 = 0
+    while hops < 64 && at.to_u64() < c.buf.len() {
+        let op: python.code.Op = python.code.op_at(c.buf[at].to_u32())
+        let next = match op {
+            .Jump => python.code.read_arg(c.buf, at),
+            .PopBlock => at + python.code.INST_SIZE,
+            _ => break,
+        }
+        if next == at {
+            break
+        }
+        at = next
+        hops += 1
+    }
+    assert hops <= 64
+    at
+}
+
+priv fn Compiler.patch(mut c: Compiler, at: u32) {
+    let t1 = c.here()
+    c.patch_to(at, t1)
+}
+
+priv fn Compiler.patch_to(mut c: Compiler, at: u32, target: u32) {
+    assert python.code.op_at(c.buf[at].to_u32()).is_jump()
+    std.bytes.store_u32_le_slice(mut c.buf, (at + python.code.ARG_OFFSET).to_u64(), target)
+}
+
+priv fn Compiler.line_at(a: python.Arena, lines: python.List<Line>, pc: u32) -> u32 {
+    assert lines.n > 0
+    let line = a.lines[lines.at + 0].line
+    for i1: u32 in 0..lines.n {
+        let entry = a.lines[lines.at + i1]
+        if entry.pc > pc {
+            break
+        }
+        line = entry.line
+    }
+    line
+}
+
+priv fn Compiler.const_index(mut c: Compiler, value: Const) -> u32 fails { python.Error } {
+    for i: u64 in 0..c.consts.len() {
+        let existing = c.consts[i]
+        if Compiler.same_const(c.a, existing, value) {
+            return i.to_u32()
+        }
+    }
+    c.consts.push(value)
+    (c.consts.len() - 1).to_u32()
+}
+
+priv fn Compiler.same_const(a: python.Arena, x: Const, y: Const) -> bool {
+    match (x, y) {
+        (.None, .None) => true,
+        (.True, .True) => true,
+        (.False, .False) => true,
+        (.Ellipsis, .Ellipsis) => true,
+        (.Int(p), .Int(q)) => a.same(p, q),
+        (.Float(p), .Float(q)) => p.to_bits() == q.to_bits(),
+        (.Imag(p), .Imag(q)) => p.to_bits() == q.to_bits(),
+        (.Str(p), .Str(q)) => a.same(p, q),
+        (.Name(p), .Name(q)) => a.same(p, q),
+        (.Bytes(p), .Bytes(q)) => a.same(p, q),
+        (.Code(p), .Code(q)) => p == q,
+        _ => false,
+    }
+}
+
+priv fn Compiler.load_const(mut c: Compiler, value: Const) fails { python.Error } {
+    let t1 = c.const_index(value)?
+    c.emit(.LoadConst, t1)?
+}
+
+priv fn Compiler.name_index(mut c: Compiler, name: python.Text) -> u32 fails { python.Error } {
+    for i: u64 in 0..c.names.len() {
+        let existing = c.names[i]
+        if c.a.same(existing, name) {
+            return i.to_u32()
+        }
+    }
+    c.names.push(name)
+    (c.names.len() - 1).to_u32()
+}
+
+/// Private names in a class body are mangled to `_Class__name`.
+priv fn Compiler.mangle(mut c: Compiler, name: python.Text) -> python.Text fails { python.Error } {
+    if c.in_class_name.n == 0 {
+        return name
+    }
+    if name.n < 3 || !std.bytes.starts_with(c.a.view(name), b"__") {
+        return name
+    }
+    if std.bytes.ends_with(c.a.view(name), b"__") || std.bytes.find_byte_opt(c.a.view(name), '.').is_some() {
+        return name
+    }
+    let cls = c.a.trim_start(c.in_class_name, b"_")
+    if cls.n == 0 {
+        return name
+    }
+    let s1 = c.a.text(python.cat([b"_", c.a.view(cls), c.a.view(name)]))
+    s1
+}
+
+@derive(Copy, Eq, Show, std.EnumTag)
+@repr(u8)
+pub enum CompilerAccess {
+    Load
+    Store
+    Delete
+}
+
+const COMPILER_ACCESS_ALL: [CompilerAccess; 3] = [.Load, .Store, .Delete]
+
+/// The CompilerAccess whose tag is `i`.
+pub fn compiler_access_at(i: u32) -> CompilerAccess { COMPILER_ACCESS_ALL[i] }
+
+priv fn Compiler.name_op(mut c: Compiler, raw: python.Text, access: CompilerAccess) fails { python.Error } {
+    if c.inlined is .Some(comp) {
+        let t1 = c.mangle(raw)?
+        return c.inlined_name_op(comp, t1, access)?
+    }
+    let name = c.mangle(raw)?
+    let b = python.symtable.Scope.binding(c.a, c.scope_, name)
+    let s = c.scope_
+    match b {
+        .Local => {
+            let index = python.must(python.symtable.Scope.local_index(c.a, s, name))
+            c.emit(match access {
+                    .Load => .LoadFast,
+                    .Store => .StoreFast,
+                    .Delete => .DeleteFast,
+                }, index)?
+        },
+        .Cell | .Free => {
+            let index = python.must(python.symtable.Scope.deref_index(mut c.a, s, name))
+            if access == .Load && c.a.scopes[s].kind == .Class {
+                let t2 = c.name_index(name)? | index << 16
+                c.emit(.LoadClassderef, t2)?
+                return
+            }
+            // A type parameter's own scope binds it in a cell, which the class cannot shadow.
+            let own = b == .Cell || std.bytes.eq(c.a.view(name), b"__classdict__")
+            if access == .Load && c.a.scopes[s].class_annotate && !own {
+                let s3 = c.a.text(b"__classdict__")
+                let classdict = python.must(python.symtable.Scope.deref_index(mut c.a, s, s3))
+                c.emit(.LoadFromClassdictOrDeref, index | classdict << 16)?
+                return
+            }
+            c.emit(match access {
+                    .Load => .LoadDeref,
+                    .Store => .StoreDeref,
+                    .Delete => .DeleteDeref,
+                }, index)?
+        },
+        .GlobalImplicit => {
+            if access == .Load && c.a.scopes[s].class_annotate {
+                let x5 = c.name_index(name)?
+                let s4 = c.a.text(b"__classdict__")
+                let t6 = x5 | python.must(python.symtable.Scope.deref_index(mut c.a, s, s4)) << 16
+                c.emit(.LoadFromClassdict, t6)?
+            } else {
+                let t7 = c.name_index(name)?
+                c.emit(match access {
+                        .Load => .LoadGlobal,
+                        .Store => .StoreGlobal,
+                        .Delete => .DeleteGlobal,
+                    }, t7)?
+            }
+        },
+        .GlobalExplicit => {
+            let t8 = c.name_index(name)?
+            c.emit(match access {
+                    .Load => .LoadGlobal,
+                    .Store => .StoreGlobal,
+                    .Delete => .DeleteGlobal,
+                }, t8)?
+        },
+        .Name => {
+            let t9 = c.name_index(name)?
+            c.emit(match access {
+                    .Load => .LoadName,
+                    .Store => .StoreName,
+                    .Delete => .DeleteName,
+                }, t9)?
+        },
+    }
+}
+
+/// Compiles a name of the inlined comprehension `comp` (PEP 709): its own locals and cells
+/// and the names it shares with enclosing scopes live in the host frame's slots, as
+/// CPython's `push_inlined_comprehension_state` arranges.
+priv fn Compiler.inlined_name_op(mut c: Compiler, comp: u32, name: python.Text, access: CompilerAccess) fails { python.Error } {
+    assert c.a.scopes[comp].inlined
+    assert python.symtable.Scope.host(c.a, comp) == c.scope_
+    let s = comp
+    let b = python.symtable.Scope.binding(c.a, s, name)
+    // A free name resolves where an enclosing inlined scope or the host binds it.
+    while c.a.scopes[s].inlined && b == .Free {
+        s = python.must(c.a.scopes[s].parent)
+        b = python.symtable.Scope.binding(c.a, s, name)
+    }
+    let host = c.scope_
+    let deref = python.symtable.Scope.deref_index(mut c.a, host, name)
+    let slot: python.code.Op = match b {
+        .Local => if Compiler.host_cell(c.a, host, name) { .LoadDeref } else { return c.emit(match access {
+                    .Load => .LoadFast,
+                    .Store => .StoreFast,
+                    .Delete => .DeleteFast,
+                }, python.must(python.symtable.Scope.local_index(c.a, host, name)))? },
+        .Cell | .Free => .LoadDeref,
+        // A class's name that a closure of an enclosing function also binds.
+        .Name => if deref.is_some() { .LoadDeref } else { .LoadName },
+        // A module's comprehension reads its other names as the module does.
+        .GlobalImplicit => if c.a.scopes[host].kind == .Module { .LoadName } else { .LoadGlobal },
+        .GlobalExplicit => .LoadGlobal,
+    }
+    c.emit(match slot {
+            .LoadDeref => match access {
+                .Load => .LoadDeref,
+                .Store => .StoreDeref,
+                .Delete => .DeleteDeref,
+            },
+            .LoadName => match access {
+                .Load => .LoadName,
+                .Store => .StoreName,
+                .Delete => .DeleteName,
+            },
+            _ => match access {
+                .Load => .LoadGlobal,
+                .Store => .StoreGlobal,
+                .Delete => .DeleteGlobal,
+            },
+        }, if slot == .LoadDeref { python.must(deref) } else { c.name_index(name)? })?
+}
+
+/// Whether the host keeps `name` in a cell, which a local of an inlined comprehension of
+/// that name then also uses: a fresh cell while the comprehension runs, as CPython's
+/// shared slot holds the comprehension's value, so `locals()` reports it.
+priv fn Compiler.host_cell(a: python.Arena, host: u32, name: python.Text) -> bool {
+    assert !a.scopes[host].inlined
+    let b = python.symtable.Scope.binding(a, host, name)
+    b == .Cell || b == .Free
+}
+
+priv fn Compiler.finish(mut c: Compiler, unit: u32) fails { python.Error } {
+    let s1 = c.a.text(c.buf)
+    c.buf.clear()
+    c.a.units[unit].bytecode = s1
+    let l2 = c.a.list_consts(c.consts)
+    c.consts.clear()
+    c.a.units[unit].consts = l2
+    let l3 = c.a.list_names(c.names)
+    c.names.clear()
+    c.a.units[unit].names = l3
+    let l4 = c.a.list_lines(c.lines)
+    c.lines.clear()
+    c.a.units[unit].lines = l4
+    c.a.units[unit].stacksize = (c.max_depth + 4).to_u32()
+    c.a.units[unit].blocksize = c.max_blocks + 1
+    let s = c.scope_
+    let l5 = c.a.list_names(c.a.scopes[s].varnames)
+    c.a.units[unit].varnames = l5
+    let l6 = c.a.list_names(c.a.scopes[s].cellvars)
+    c.a.units[unit].cellvars = l6
+    let l7 = c.a.list_names(c.a.scopes[s].freevars)
+    c.a.units[unit].freevars = l7
+    let params: Vec<i32> = Vec.filled(c.a.scopes[s].cellvars.len(), 0)
+    let nparams = c.a.units[unit].argcount + c.a.units[unit].kwonly + python.bit(c.a.units[unit].flags & python.code.FLAGS_VARARGS != 0) + python.bit(c.a.units[unit].flags & python.code.FLAGS_VARKEYWORDS != 0)
+    for i8: u64 in 0..c.a.scopes[s].cellvars.len() {
+        let name = c.a.scopes[s].cellvars[i8]
+        params[i8] = -1
+        if python.symtable.Scope.local_index(c.a, s, name) is .Some(i) {
+            if i < nparams {
+                params[i8] = i.to_i32()
+            }
+        }
+    }
+    c.a.units[unit].cell_params = params
+    if c.a.scopes[s].cellvars.len() == 0 && c.a.scopes[s].freevars.len() == 0 && c.a.scopes[s].kind != .Module && c.a.scopes[s].kind != .Class {
+        c.a.units[unit].flags |= 0
+    }
+}
+
+priv fn Compiler.module(mut c: Compiler, tree: python.ast.Module, result: Option<u32>) -> u32 fails { python.Error } {
+    let unit = c.a.new_unit()
+    let s1 = c.a.text(b"<module>")
+    let s2 = c.a.text(b"<module>")
+    c.a.units[unit] = Unit { name: s1, qualname: s2, first_line: 1, flags: python.code.FLAGS_MODULE }
+    c.unit = unit
+    c.prologue()?
+    if result is .Some(e) {
+        assert tree.body.n == 1
+        c.expr(e)?
+    } else {
+        let x4 = tree.body
+        let s3 = c.a.text(b"__annotate__")
+        c.body_annotate(x4, s3, 1)?
+        c.body(tree.body, true)?
+        c.load_const(.None)?
+    }
+    c.op0(.ReturnValue)?
+    c.finish(unit)?
+    unit
+}
+
+/// The simple-name annotations a module or class body holds, in source order, outside
+/// nested functions and classes.
+priv fn Compiler.collect_annotations(a: python.Arena, list: python.List<u32>, mut out: Vec<u32>) fails { python.Error } {
+    let stack: Vec<python.List<u32>> = []
+    stack.push(list)
+    // Bodies are walked depth first with an explicit stack, so later siblings follow.
+    let pending: Vec<u32> = []
+    while stack.try_pop() is .Some(items) {
+        let i: u64 = items.n.to_u64()
+        while i > 0 {
+            i -= 1
+            pending.push(a.ids[items.at + i.to_u32()])
+        }
+        while pending.try_pop() is .Some(s) {
+            match a.stmts[s].kind {
+                .AnnAssign(an) => {
+                    if an.simple && a.exprs[an.target].kind is .Name(_) {
+                        out.push(s)
+                    }
+                },
+                .If(x) => {
+                    Compiler.push_bodies(a, mut pending, [x.body, x.else_body])?
+                },
+                .For(x) => {
+                    Compiler.push_bodies(a, mut pending, [x.body, x.else_body])?
+                },
+                .While(x) => {
+                    Compiler.push_bodies(a, mut pending, [x.body, x.else_body])?
+                },
+                .With(x) => {
+                    Compiler.push_bodies(a, mut pending, [x.body])?
+                },
+                .Try(x) => {
+                    Compiler.push_bodies(a, mut pending, [x.final])?
+                    Compiler.push_bodies(a, mut pending, [x.else_body])?
+                    let h: u64 = x.handlers.n.to_u64()
+                    while h > 0 {
+                        h -= 1
+                        Compiler.push_bodies(a, mut pending, [a.handlers[x.handlers.at + h.to_u32()].body])?
+                    }
+                    Compiler.push_bodies(a, mut pending, [x.body])?
+                },
+                .Match(m) => {
+                    let k: u64 = m.cases.n.to_u64()
+                    while k > 0 {
+                        k -= 1
+                        Compiler.push_bodies(a, mut pending, [a.cases[m.cases.at + k.to_u32()].body])?
+                    }
+                },
+                _ => {
+
+                },
+            }
+        }
+    }
+}
+
+/// Push `bodies` onto `pending` so the first statement of the first body pops first.
+priv fn Compiler.push_bodies(a: python.Arena, mut pending: Vec<u32>, bodies: [python.List<u32>]) fails { python.Error } {
+    let b: u64 = bodies.len()
+    while b > 0 {
+        b -= 1
+        let i: u64 = bodies[b].n.to_u64()
+        while i > 0 {
+            i -= 1
+            pending.push(a.ids[bodies[b].at + i.to_u32()])
+        }
+    }
+}
+
+/// Store the body's `__annotate__` under `store_as`, when the body annotates a name.
+priv fn Compiler.body_annotate(mut c: Compiler, list: python.List<u32>, store_as: python.Text, line: u32) fails { python.Error } {
+    let .Some(scope_) = c.a.scopes[c.scope_].annotate else { return }
+    let anns: Vec<u32> = []
+    Compiler.collect_annotations(c.a, list, mut anns)?
+    assert anns.len() > 0
+    let unit = c.a.new_unit()
+    let s1 = c.a.text(b"__annotate__")
+    let qualname = c.qualify(s1)?
+    let s2 = c.a.text(b"__annotate__")
+    c.a.units[unit] = Unit { name: s2, qualname, first_line: line }
+    c.a.units[unit].argcount = 1
+    c.a.units[unit].flags = python.code.FLAGS_OPTIMIZED | python.code.FLAGS_NEWLOCALS
+    let line_ = line
+    let class_ = c.in_class_name
+    let outer = c.enter(scope_, unit, qualname, class_, line_, .None)
+    c.prologue()?
+    let _ = c.const_index(.None)?
+    let s3 = c.a.text(b"format")
+    c.name_op(s3, .Load)?
+    let s4 = c.a.text(b"2")
+    c.load_const(.Int(s4))?
+    c.emit(.CompareOp, python.code.CmpOp.Gt.tag().to_u32())?
+    let ok = c.jump_from(.PopJumpIfFalse)?
+    let s5 = c.a.text(b"NotImplementedError")
+    c.name_op(s5, .Load)?
+    c.emit(.Raise, 1)?
+    c.patch(ok)
+    for i6: u64 in 0..anns.len() {
+        let s = anns[i6]
+        let an = c.a.stmts[s].kind.as_ann_assign()
+        c.line = c.a.stmts[s].line
+        let t7: Const = .Str(c.mangle(c.a.exprs[an.target].kind.as_name())?)
+        c.load_const(t7)?
+        c.expr(an.annotation)?
+    }
+    c.emit(.BuildMap, anns.len().to_u32())?
+    c.op0(.ReturnValue)?
+    c.finish(unit)?
+    c.leave(outer)
+    c.closure(scope_, unit, 0)?
+    c.name_op(store_as, .Store)?
+}
+
+// A module or class body stores a leading string literal as `__doc__`.
+priv fn Compiler.body(mut c: Compiler, list: python.List<u32>, doc: bool) fails { python.Error } {
+    let rest = list
+    if doc && list.n > 0 {
+        if Compiler.doc_string(c.a, c.a.ids[list.at + 0]) is .Some(text) {
+            c.line = c.a.stmts[c.a.ids[list.at + 0]].line
+            let t1: Const = .Str(Compiler.clean_doc(mut c.a, text)?)
+            c.load_const(t1)?
+            let s2 = c.a.text(b"__doc__")
+            c.name_op(s2, .Store)?
+            rest = list.from(1)
+        }
+    }
+    for i3: u32 in 0..rest.n {
+        let s = c.a.ids[rest.at + i3]
+        c.stmt(s)?
+    }
+}
+
+priv fn Compiler.doc_string(a: python.Arena, s: u32) -> Option<python.Text> {
+    if !(a.stmts[s].kind is .Expr(_)) {
+        return .None
+    }
+    let e = a.stmts[s].kind.as_expr()
+    if !(a.exprs[e].kind is .Constant(_)) || !(a.exprs[e].kind.as_constant() is .Str(_)) {
+        return .None
+    }
+    .Some(a.exprs[e].kind.as_constant().as_str())
+}
+
+/// The docstring `text` as CPython's compiler stores it: tabs expanded to columns of eight,
+/// the first line's leading spaces removed, and the margin that the later lines with text
+/// share removed from every later line. The tree keeps the text as written.
+priv fn Compiler.clean_doc(mut a: python.Arena, text: python.Text) -> python.Text fails { python.Error } {
+    let tabs = python.count_of(a.view(text), b"\t")
+    let doc = text
+    if tabs != 0 {
+        let out: Vec<u8> = Vec.filled(text.n.to_u64() + tabs * 7, 0)
+            let n: u64 = 0
+            let col: u64 = 0
+            for i1: u32 in 0..text.n {
+                let b = a.byte(text, i1)
+                if b == '\t' {
+                    let pad = 8 - col % 8
+                    let at2 = n
+                    std.slice.fill(mut out[at2..at2 + pad], ' ')
+                    n += pad
+                    col += pad
+                    continue
+                }
+                out[n] = b
+                n += 1
+                // A column holds one character, so a UTF-8 continuation byte adds none.
+                if b == '\n' || b == '\r' {
+                    col = 0
+                } else if b & 0xc0 != 0x80 {
+                    col += 1
+                }
+            }
+            assert n <= out.len()
+            doc = a.text(out[..n])
+    }
+    let first_end = match std.bytes.find_byte_opt(a.view(doc), '\n') {
+        .Some(v) => v,
+        .None => doc.n.to_u64(),
+    }
+    let margin: u64 = 0xffffffffffffffff
+    let i = first_end
+    while i < doc.n.to_u64() {
+        assert a.byte(doc, i.to_u32()) == '\n'
+        i += 1
+        let start = i
+        while i < doc.n.to_u64() && a.byte(doc, i.to_u32()) == ' ' {
+            i += 1
+        }
+        if i < doc.n.to_u64() && a.byte(doc, i.to_u32()) != '\n' {
+            margin = std.num.min(margin, i - start)
+        }
+        while i < doc.n.to_u64() && a.byte(doc, i.to_u32()) != '\n' {
+            i += 1
+        }
+    }
+    if margin == 0xffffffffffffffff {
+        margin = 0
+    }
+    let lead: u64 = 0
+    while lead < first_end && a.byte(doc, lead.to_u32()) == ' ' {
+        lead += 1
+    }
+    if lead == 0 && margin == 0 {
+        return doc
+    }
+    let out: Vec<u8> = Vec.filled(doc.n.to_u64(), 0)
+    let n = first_end - lead
+    python.copy_into(mut out, 0, a.view(doc.sub(lead.to_u32(), first_end.to_u32())))
+    i = first_end
+    while i < doc.n.to_u64() {
+        out[n] = '\n'
+        n += 1
+        i += 1
+        let skipped: u64 = 0
+        while skipped < margin && i < doc.n.to_u64() && a.byte(doc, i.to_u32()) == ' ' {
+            i += 1
+            skipped += 1
+        }
+        let end = match python.find_byte(a.view(doc), i, '\n') {
+            .Some(v) => v,
+            .None => doc.n.to_u64(),
+        }
+        let at3 = n
+        python.copy_into(mut out, at3, a.view(doc.sub(i.to_u32(), end.to_u32())))
+        n += end - i
+        i = end
+    }
+    assert n <= doc.n.to_u64()
+    let s4 = a.text(out[..n])
+    s4
+}
+
+priv fn Compiler.stmts(mut c: Compiler, list: python.List<u32>) fails { python.Error } {
+    if list.n != 0 && c.static_blocks() > MAX_STATIC_BLOCKS.to_u64() {
+        let s1 = c.a.text(b"too many statically nested blocks")
+        fail c.fail_(s1, c.a.stmts[c.a.ids[list.at + 0]].line)
+    }
+    for i2: u32 in 0..list.n {
+        let s = c.a.ids[list.at + i2]
+        c.stmt(s)?
+    }
+}
+
+/// The blocks around the current statement as CPython counts them: a named handler
+/// pushes one block, where this compiler keeps two.
+priv fn Compiler.static_blocks(c: Compiler) -> u64 {
+    let n: u64 = 0
+    for i1: u64 in 0..c.blocks.len() {
+        let b = c.blocks[i1]
+        if !(b is .HandlerCleanup(_)) {
+            n += 1
+        }
+    }
+    assert n <= c.blocks.len()
+    n
+}
+
+priv fn Compiler.stmt(mut c: Compiler, s: u32) fails { python.Error } {
+    c.line = c.a.stmts[s].line
+    let start_depth = c.depth
+    match c.a.stmts[s].kind {
+        .Expr(e) => {
+            c.expr(e)?
+            c.op0(.PopTop)?
+        },
+        .Assign(ax) => {
+            if c.swap_assign(ax.targets, ax.value)? {
+                return
+            }
+            c.expr(ax.value)?
+            for i: u32 in 0..ax.targets.n {
+                let t = c.a.ids[ax.targets.at + i]
+                if i + 1 < ax.targets.n {
+                    c.emit(.Copy, 1)?
+                }
+                c.store(t)?
+            }
+        },
+        .AugAssign(ax) => {
+            c.aug_assign(ax.target, ax.op, ax.value)?
+        },
+        .AnnAssign(ax) => {
+            c.ann_assign(ax)?
+        },
+        .TypeAlias(t) => {
+            c.load_const(.None)?
+            c.store(t.name)?
+        },
+        .Function(f) => {
+            c.function_def(python.stmt_key(s), f, c.a.stmts[s].line)?
+        },
+        .Class(cl) => {
+            c.class_def(s, cl)?
+        },
+        .Return(v) => {
+            c.return_stmt(v, c.a.stmts[s].line)?
+        },
+        .Delete(list) => {
+            for i1: u32 in 0..list.n {
+                let t = c.a.ids[list.at + i1]
+                c.delete(t)?
+            }
+        },
+        .Pass => {
+            c.pass_stmt()?
+        },
+        .Break => {
+            c.break_stmt(c.a.stmts[s].line)?
+        },
+        .Continue => {
+            c.continue_stmt(c.a.stmts[s].line)?
+        },
+        .If(i) => {
+            c.if_stmt(i.cond, i.body, i.else_body)?
+        },
+        .While(w) => {
+            c.while_stmt(w.cond, w.body, w.else_body)?
+        },
+        .For(f) => {
+            if f.is_async {
+                let s2 = c.a.text(b"for")
+                c.async_stmt(s2, c.a.stmts[s].line)?
+            }
+            c.for_stmt(f)?
+        },
+        .With(w) => {
+            if w.is_async {
+                let s3 = c.a.text(b"with")
+                c.async_stmt(s3, c.a.stmts[s].line)?
+            }
+            c.with_stmt(w.items, w.body, w.is_async, 0)?
+        },
+        .Raise(r) => {
+            let n: u32 = 0
+            if r.exc is .Some(e) {
+                c.expr(e)?
+                n = 1
+                if r.cause is .Some(cause) {
+                    c.expr(cause)?
+                    n = 2
+                }
+            }
+            c.emit(.Raise, n)?
+        },
+        .Try(t) => {
+            c.try_stmt(t)?
+        },
+        .Assert(ax) => {
+            let ok = c.jump_if(ax.cond, true)?
+            c.op0(.LoadAssertionError)?
+            if ax.msg is .Some(m) {
+                c.expr(m)?
+                c.emit(.Call, 1)?
+            }
+            c.emit(.Raise, 1)?
+            for i4: u64 in 0..ok.len() {
+                let at = ok[i4]
+                c.patch(at)
+            }
+        },
+        .Import(names) => {
+            let t5 = c.import_flags(s)?
+            c.import_stmt(names, t5)?
+        },
+        .ImportFrom(f) => {
+            if c.a.stmts[s].lazy && f.module.is_some() && std.bytes.eq(c.a.view(python.must(f.module)), b"__future__") {
+                let s6 = c.a.text(b"lazy from __future__ import is not allowed")
+                fail c.fail_(s6, c.a.stmts[s].line)
+            }
+            let flags = c.import_flags(s)?
+            if c.a.stmts[s].lazy && f.names.n == 1 && std.bytes.eq(c.a.view(c.a.aliases[f.names.at + 0].name), b"*") {
+                let s7 = c.a.text(b"lazy from ... import * is not allowed")
+                fail c.fail_(s7, c.a.stmts[s].line)
+            }
+            c.import_from(f.module, f.names, f.level, flags)?
+        },
+        .Global(_) | .Nonlocal(_) => {
+
+        },
+        .Match(m) => {
+            c.match_stmt(m.subject, m.cases)?
+        },
+    }
+    assert c.depth == start_depth
+}
+
+priv fn Compiler.ann_assign(mut c: Compiler, ax: python.ast.StmtAnnAssign) fails { python.Error } {
+    if ax.value is .Some(v) {
+        c.expr(v)?
+        c.store(ax.target)?
+    }
+    // A simple name's annotation belongs to the body's `__annotate__` (PEP 649).
+    if ax.simple && c.a.exprs[ax.target].kind is .Name(_) {
+    } else if c.a.exprs[ax.target].kind is .Attribute(_) && ax.value.is_none() {
+        c.expr(c.a.exprs[ax.target].kind.as_attribute().value)?
+        c.op0(.PopTop)?
+    } else if c.a.exprs[ax.target].kind is .Subscript(_) && ax.value.is_none() {
+        c.expr(c.a.exprs[ax.target].kind.as_subscript().value)?
+        c.op0(.PopTop)?
+        c.expr(c.a.exprs[ax.target].kind.as_subscript().index)?
+        c.op0(.PopTop)?
+    }
+}
+
+priv fn Compiler.aug_assign(mut c: Compiler, target: u32, op: python.ast.BinOp, value: u32) fails { python.Error } {
+    let bop: u32 = Compiler.bin_op(op).tag().to_u32()
+    match c.a.exprs[target].kind {
+        .Name(n) => {
+            c.name_op(n, .Load)?
+            c.expr(value)?
+            c.emit(.InplaceOp, bop)?
+            c.name_op(n, .Store)?
+        },
+        .Attribute(ax) => {
+            c.expr(ax.value)?
+            c.emit(.Copy, 1)?
+            let t1 = c.mangle(ax.name)?
+            let t2 = c.name_index(t1)?
+            c.emit(.LoadAttr, t2)?
+            c.expr(value)?
+            c.emit(.InplaceOp, bop)?
+            c.emit(.Swap, 2)?
+            let t3 = c.mangle(ax.name)?
+            let t4 = c.name_index(t3)?
+            c.emit(.StoreAttr, t4)?
+        },
+        .Subscript(sub) => {
+            c.expr(sub.value)?
+            c.expr(sub.index)?
+            c.emit(.Copy, 2)?
+            c.emit(.Copy, 2)?
+            c.op0(.BinarySubscr)?
+            c.expr(value)?
+            c.emit(.InplaceOp, bop)?
+            // Stack: container, index, result. store_subscr takes value, container, index.
+            c.emit(.Swap, 3)?
+            c.emit(.Swap, 2)?
+            c.op0(.StoreSubscr)?
+        },
+        _ => {
+            let s5 = c.a.text(b"illegal expression for augmented assignment")
+            fail c.fail_(s5, c.a.exprs[target].line)
+        },
+    }
+}
+
+priv fn Compiler.bin_op(op: python.ast.BinOp) -> python.code.BinOp {
+    match op {
+        .Add => .Add,
+        .Sub => .Sub,
+        .Mul => .Mul,
+        .Matmul => .Matmul,
+        .Div => .Truediv,
+        .Floordiv => .Floordiv,
+        .Mod => .Mod,
+        .Pow => .Pow,
+        .Lshift => .Lshift,
+        .Rshift => .Rshift,
+        .Bitor => .Or,
+        .Bitxor => .Xor,
+        .Bitand => .And,
+    }
+}
+
+/// Stores the sorted names that methods assign through `self` as `__static_attributes__`.
+priv fn Compiler.static_attributes(mut c: Compiler, attrs: u32) fails { python.Error } {
+    let list: Vec<python.Text> = std.mem.take(mut c.a.attr_lists[attrs])
+    let names = c.a.list_names(list)
+    c.a.sort_names(names)
+    let items: Vec<Const> = []
+    for i: u32 in 0..names.n { items.push(.Str(c.a.names[names.at + i])) }
+    let l2 = c.a.list_consts(items)
+    c.load_const(.Tuple(l2))?
+    let s3 = c.a.text(b"__static_attributes__")
+    c.name_op(s3, .Store)?
+}
+
+/// Records `self.name = ...` in the enclosing class's `__static_attributes__`.
+priv fn Compiler.note_static_attribute(mut c: Compiler, value: u32, name: python.Text) {
+    let .Some(list) = c.static_attrs else { return }
+    let .Name(owner) = c.a.exprs[value].kind else { return }
+    if !std.bytes.eq(c.a.view(owner), b"self") { return }
+    for i in 0..c.a.attr_lists[list].len() {
+        if c.a.same(c.a.attr_lists[list][i], name) { return }
+    }
+    c.a.attr_lists[list].push(name)
+}
+
+priv fn Compiler.store(mut c: Compiler, t: u32) fails { python.Error } {
+    match c.a.exprs[t].kind {
+        .Name(n) => {
+            c.name_op(n, .Store)?
+        },
+        .Attribute(ax) => {
+            c.note_static_attribute(ax.value, ax.name)
+            c.expr(ax.value)?
+            let t1 = c.mangle(ax.name)?
+            let t2 = c.name_index(t1)?
+            c.emit(.StoreAttr, t2)?
+        },
+        .Subscript(s) => {
+            c.expr(s.value)?
+            c.expr(s.index)?
+            c.op0(.StoreSubscr)?
+        },
+        .Tuple(items) | .List(items) => {
+            c.unpack(items, c.a.exprs[t].line)?
+        },
+        .Starred(_) => {
+            let s3 = c.a.text(b"starred assignment target must be in a list or tuple")
+            fail c.fail_(s3, c.a.exprs[t].line)
+        },
+        _ => {
+            let s4 = c.a.text(b"cannot assign to expression")
+            fail c.fail_(s4, c.a.exprs[t].line)
+        },
+    }
+}
+
+/// Compiles `a, b = x, y` and `a, b, c = x, y, z` with the values on the stack and a
+/// `swap`, as CPython does, instead of building and unpacking a tuple. The values are
+/// all evaluated before the first store, as with the tuple. Returns false for any other
+/// assignment.
+priv fn Compiler.swap_assign(mut c: Compiler, targets: python.List<u32>, value: u32) -> bool fails { python.Error } {
+    if targets.n != 1 {
+        return false
+    }
+    let names: python.List<u32> = match c.a.exprs[c.a.ids[targets.at + 0]].kind {
+        .Tuple(items) | .List(items) => items,
+        _ => return false,
+    }
+    let values: python.List<u32> = match c.a.exprs[value].kind {
+        .Tuple(items) => items,
+        _ => return false,
+    }
+    if names.n != values.n || names.n < 2 || names.n > 3 {
+        return false
+    }
+    for i1: u32 in 0..names.n {
+        let t = c.a.ids[names.at + i1]
+        if c.a.exprs[t].kind is .Starred(_) {
+            return false
+        }
+    }
+    for i2: u32 in 0..values.n {
+        let v = c.a.ids[values.at + i2]
+        if c.a.exprs[v].kind is .Starred(_) {
+            return false
+        }
+    }
+    for i3: u32 in 0..values.n {
+        let v = c.a.ids[values.at + i3]
+        c.expr(v)?
+    }
+    c.emit(.Swap, values.n)?
+    for i4: u32 in 0..names.n {
+        let t = c.a.ids[names.at + i4]
+        c.store(t)?
+    }
+    true
+}
+
+priv fn Compiler.unpack(mut c: Compiler, items: python.List<u32>, line: u32) fails { python.Error } {
+    let star: Option<u64> = .None
+    for i: u32 in 0..items.n {
+        let item = c.a.ids[items.at + i]
+        if c.a.exprs[item].kind is .Starred(_) {
+            if star.is_some() {
+                let s1 = c.a.text(b"multiple starred expressions in assignment")
+                fail c.fail_(s1, line)
+            }
+            star = .Some(i.to_u64())
+        }
+    }
+    if star is .Some(i) {
+        let after = items.n.to_u64() - i - 1
+        if i > 255 || after > 0xFFFFFF {
+            let s2 = c.a.text(b"too many expressions in star-unpacking assignment")
+            fail c.fail_(s2, line)
+        }
+        c.emit(.UnpackEx, (i | after << 8).to_u32())?
+    } else {
+        c.emit(.UnpackSequence, items.n)?
+    }
+    for i3: u32 in 0..items.n {
+        let item = c.a.ids[items.at + i3]
+        c.store(if c.a.exprs[item].kind is .Starred(_) { c.a.exprs[item].kind.as_starred() } else { item })?
+    }
+}
+
+priv fn Compiler.delete(mut c: Compiler, t: u32) fails { python.Error } {
+    match c.a.exprs[t].kind {
+        .Name(n) => {
+            c.name_op(n, .Delete)?
+        },
+        .Attribute(ax) => {
+            c.expr(ax.value)?
+            let t1 = c.mangle(ax.name)?
+            let t2 = c.name_index(t1)?
+            c.emit(.DeleteAttr, t2)?
+        },
+        .Subscript(s) => {
+            c.expr(s.value)?
+            c.expr(s.index)?
+            c.op0(.DeleteSubscr)?
+        },
+        .Tuple(items) | .List(items) => {
+            for i3: u32 in 0..items.n {
+                let item = c.a.ids[items.at + i3]
+                c.delete(item)?
+            }
+        },
+        _ => {
+            let s4 = c.a.text(b"cannot delete expression")
+            fail c.fail_(s4, c.a.exprs[t].line)
+        },
+    }
+}
+
+priv fn Compiler.if_stmt(mut c: Compiler, cond: u32, then: python.List<u32>, else_body: python.List<u32>) fails { python.Error } {
+    let skip = c.jump_if(cond, false)?
+    c.stmts(then)?
+    if else_body.n == 0 {
+        for i1: u64 in 0..skip.len() {
+            let at = skip[i1]
+            c.patch(at)
+        }
+        return
+    }
+    let end = c.jump_from(.Jump)?
+    for i2: u64 in 0..skip.len() {
+        let at = skip[i2]
+        c.patch(at)
+    }
+    c.stmts(else_body)?
+    c.patch(end)
+}
+
+/// Emit a test of `cond` that jumps when its truth equals `when`, and return the jumps.
+priv fn Compiler.jump_if(mut c: Compiler, cond: u32, when: bool) -> Vec<u32> fails { python.Error } {
+    let jumps: Vec<u32> = []
+    match c.a.exprs[cond].kind {
+        .Unary(u) => {
+            if u.op == .Not {
+                return c.jump_if(u.operand, !when)?
+            }
+        },
+        .Boolop(b) => {
+            if b.is_and != when {
+                // `a and b` jumping on false: any false operand jumps.
+                for i1: u32 in 0..b.values.n {
+                    let v = c.a.ids[b.values.at + i1]
+                    let inner = c.jump_if(v, when)?
+                    python.extend(mut jumps, inner)
+                }
+                return jumps
+            }
+            // `a and b` jumping on true: all must be true.
+            let fails_: Vec<u32> = []
+            let xs3 = b.values.sub(0, b.values.n - 1)
+            for i2: u32 in 0..xs3.n {
+                let v = c.a.ids[xs3.at + i2]
+                let inner = c.jump_if(v, !when)?
+                python.extend(mut fails_, inner)
+            }
+            let last = c.jump_if(c.a.ids[b.values.at + (b.values.n - 1)], when)?
+            python.extend(mut jumps, last)
+            for i4: u64 in 0..fails_.len() {
+                let at = fails_[i4]
+                c.patch(at)
+            }
+            return jumps
+        },
+        _ => {
+
+        },
+    }
+    c.expr(cond)?
+    jumps.push(c.jump_from(if when { .PopJumpIfTrue } else { .PopJumpIfFalse })?)
+    jumps
+}
+
+priv fn Compiler.while_stmt(mut c: Compiler, cond: u32, loop_body: python.List<u32>, else_body: python.List<u32>) fails { python.Error } {
+    let start = c.here()
+    let exits = c.jump_if(cond, false)?
+    c.blocks.push(.Loop(BlockLoop { start, breaks: [], is_for: false }))
+    c.stmts(loop_body)?
+    c.emit(.Jump, start)?
+    let block = python.must(c.blocks.try_pop())
+    for i1: u64 in 0..exits.len() {
+        let at = exits[i1]
+        c.patch(at)
+    }
+    c.stmts(else_body)?
+    let xs3 = block.as_loop_().breaks
+    for i2: u64 in 0..xs3.len() {
+        let at = xs3[i2]
+        c.patch(at)
+    }
+}
+
+priv fn Compiler.for_stmt(mut c: Compiler, f: python.ast.StmtFor) fails { python.Error } {
+    c.expr(f.iter)?
+    if f.is_async {
+        return c.async_for(f)?
+    }
+    c.op0(.GetIter)?
+    let start = c.here()
+    let exit = c.jump_from(.ForIter)?
+    c.store(f.target)?
+    c.blocks.push(.Loop(BlockLoop { start, breaks: [], is_for: true }))
+    c.stmts(f.body)?
+    c.emit(.Jump, start)?
+    let block = python.must(c.blocks.try_pop())
+    c.patch(exit)
+    c.depth -= 1
+    c.stmts(f.else_body)?
+    let xs2 = block.as_loop_().breaks
+    for i1: u64 in 0..xs2.len() {
+        let at = xs2[i1]
+        c.patch(at)
+    }
+}
+
+priv fn Compiler.async_for(mut c: Compiler, f: python.ast.StmtFor) fails { python.Error } {
+    c.op0(.GetAiter)?
+    let start = c.here()
+    // try: target = await anext(it) except StopAsyncIteration: break
+    let handler = c.jump_from(.SetupFinally)?
+    c.op0(.GetAnext)?
+    c.await_top()?
+    c.op0(.PopBlock)?
+    c.store(f.target)?
+    c.blocks.push(.Loop(BlockLoop { start, breaks: [], is_for: true }))
+    c.stmts(f.body)?
+    c.emit(.Jump, start)?
+    let block = python.must(c.blocks.try_pop())
+    let base = c.depth - 1
+    c.patch(handler)
+    // Stack: iterator, exception.
+    c.depth = base + 2
+    c.op0(.PushExcInfo)?
+    let s1 = c.a.text(b"StopAsyncIteration")
+    let t2 = c.name_index(s1)?
+    c.emit(.LoadGlobal, t2)?
+    c.op0(.CheckExcMatch)?
+    let other = c.jump_from(.PopJumpIfFalse)?
+    c.op0(.PopTop)?
+    c.op0(.PopExcept)?
+    c.op0(.PopTop)?
+    c.stmts(f.else_body)?
+    let done = c.jump_from(.Jump)?
+    c.patch(other)
+    c.depth = base + 3
+    c.op0(.Reraise)?
+    c.depth = base
+    c.patch(done)
+    let xs4 = block.as_loop_().breaks
+    for i3: u64 in 0..xs4.len() {
+        let at = xs4[i3]
+        c.patch(at)
+    }
+}
+
+/// Yield the top value. An async generator wraps it, so its `asend` tells the value apart
+/// from the yields of an `await` inside it.
+priv fn Compiler.yield_top(mut c: Compiler) fails { python.Error } {
+    if c.a.units[c.unit].flags & python.code.FLAGS_ASYNC_GENERATOR != 0 {
+        c.op0(.AsyncGenWrap)?
+    }
+    c.op0(.YieldValue)?
+}
+
+priv fn Compiler.await_top(mut c: Compiler) fails { python.Error } {
+    c.op0(.GetAwaitable)?
+    c.load_const(.None)?
+    let loop_ = c.here()
+    let exit = c.jump_from(.Send)?
+    c.op0(.YieldValue)?
+    c.emit(.Jump, loop_)?
+    c.patch(exit)
+    c.depth -= 1
+}
+
+// Run the cleanup of every block between here and the innermost loop (or the function's
+// top for `return`), innermost first. `preserve` keeps a return value on top.
+priv fn Compiler.unwind(mut c: Compiler, to_loop: bool, preserve: bool) -> Option<u64> fails { python.Error } {
+    let i = c.blocks.len()
+    while i > 0 {
+        i -= 1
+        let b = c.blocks[i]
+        match b {
+            .Loop(l) => {
+                if to_loop {
+                    return .Some(i)
+                }
+                if l.is_for {
+                    if preserve {
+                        c.emit(.Swap, 2)?
+                    }
+                    c.op0(.PopTop)?
+                }
+            },
+            .FinallyTry(final) => {
+                c.op0(.PopBlock)?
+                // The finally body runs with the blocks outside it.
+                let saved = python.split_off(mut c.blocks, i)
+                if preserve {
+                    c.blocks.push(.PopValue)
+                }
+                c.stmts(final)?
+                if preserve {
+                    let _ = c.blocks.try_pop()
+                }
+                c.blocks.append_move(saved)
+            },
+            .Handler(_) => {
+                if preserve {
+                    c.emit(.Swap, 2)?
+                }
+                c.op0(.PopExcept)?
+            },
+            .FinallyEnd => {
+                if preserve {
+                    c.emit(.Swap, 2)?
+                }
+                c.op0(.PopTop)?
+                if preserve {
+                    c.emit(.Swap, 2)?
+                }
+                c.op0(.PopExcept)?
+            },
+            .HandlerCleanup(name) => {
+                c.op0(.PopBlock)?
+                if name is .Some(n) {
+                    c.load_const(.None)?
+                    c.name_op(n, .Store)?
+                    c.name_op(n, .Delete)?
+                }
+            },
+            .With(is_async) => {
+                c.op0(.PopBlock)?
+                if preserve {
+                    c.emit(.Swap, 2)?
+                }
+                // An `async with` left by break, continue or return awaits `__aexit__`.
+                if is_async {
+                    c.with_exit_async()?
+                } else {
+                    c.op0(.WithExit)?
+                }
+            },
+            .Setup => {
+                c.op0(.PopBlock)?
+            },
+            .StarHandler(_) => {
+                let s1 = c.a.text(b"'break', 'continue' and 'return' cannot appear in an except* block")
+                fail c.fail_(s1, c.line)
+            },
+            .PopValue => {
+                if preserve {
+                    c.emit(.Swap, 2)?
+                }
+                c.op0(.PopTop)?
+            },
+        }
+    }
+    if to_loop {
+        return .None
+    }
+    .None
+}
+
+priv fn Compiler.return_stmt(mut c: Compiler, value: Option<u32>, line: u32) fails { python.Error } {
+    if c.a.scopes[c.scope_].kind != .Function && c.a.scopes[c.scope_].kind != .Comprehension {
+        let s1 = c.a.text(b"'return' outside function")
+        fail c.fail_(s1, line)
+    }
+    if value is .Some(v) {
+        if c.a.scopes[c.scope_].generator && c.a.scopes[c.scope_].coroutine && c.a.units[c.unit].flags & python.code.FLAGS_ASYNC_GENERATOR != 0 {
+            let s2 = c.a.text(b"'return' with value in async generator")
+            fail c.fail_(s2, line)
+        }
+        c.expr(v)?
+    } else {
+        c.load_const(.None)?
+    }
+    let depth = c.depth
+    let _ = c.unwind(false, true)?
+    c.op0(.ReturnValue)?
+    c.depth = depth - 1
+}
+
+priv fn Compiler.break_stmt(mut c: Compiler, line: u32) fails { python.Error } {
+    let depth = c.depth
+    let .Some(index) = c.unwind(true, false)? else { { let s1 = c.a.text(b"'break' outside loop")
+            let s2 = c.a.text(b"'break' outside loop")
+            fail c.fail_(s2, line) } }
+    if c.blocks[index].as_loop_().is_for {
+        c.op0(.PopTop)?
+    }
+    let at = c.jump_from(.Jump)?
+    let loop_ = c.blocks[index].as_loop_()
+    loop_.breaks.push(at)
+    c.blocks[index] = .Loop(loop_)
+    c.depth = depth
+}
+
+priv fn Compiler.continue_stmt(mut c: Compiler, line: u32) fails { python.Error } {
+    let depth = c.depth
+    let .Some(index) = c.unwind(true, false)? else { { let s1 = c.a.text(b"'continue' not properly in loop")
+            let s2 = c.a.text(b"'continue' not properly in loop")
+            fail c.fail_(s2, line) } }
+    c.emit(.Jump, c.blocks[index].as_loop_().start)?
+    c.depth = depth
+}
+
+priv fn Compiler.try_stmt(mut c: Compiler, t: python.ast.StmtTry) fails { python.Error } {
+    c.in_try += 1
+    if t.final.n != 0 {
+        let r1 = c.try_finally(t)?
+        c.in_try -= 1
+        return r1
+    }
+    let r2 = c.try_except(t.body, t.handlers, t.else_body, t.star)?
+    c.in_try -= 1
+    r2
+}
+
+priv fn Compiler.try_finally(mut c: Compiler, t: python.ast.StmtTry) fails { python.Error } {
+    let handler = c.jump_from(.SetupFinally)?
+    c.blocks.push(.FinallyTry(t.final))
+    if t.handlers.n != 0 {
+        c.try_except(t.body, t.handlers, t.else_body, t.star)?
+    } else {
+        c.stmts(t.body)?
+    }
+    let _ = c.blocks.try_pop()
+    c.op0(.PopBlock)?
+    c.stmts(t.final)?
+    let base = c.depth
+    let end = c.jump_from(.Jump)?
+    c.patch(handler)
+    c.depth = base + 1
+    c.op0(.PushExcInfo)?
+    c.blocks.push(.FinallyEnd)
+    c.stmts(t.final)?
+    let _ = c.blocks.try_pop()
+    c.op0(.Reraise)?
+    c.depth = base
+    c.patch(end)
+}
+
+priv fn Compiler.try_except(mut c: Compiler, try_body: python.List<u32>, handlers: python.List<python.ast.Handler>, else_body: python.List<u32>, star: bool) fails { python.Error } {
+    if star {
+        return c.try_except_star(try_body, handlers, else_body)?
+    }
+    let handler = c.jump_from(.SetupFinally)?
+    c.blocks.push(.Setup)
+    c.stmts(try_body)?
+    let _ = c.blocks.try_pop()
+    c.op0(.PopBlock)?
+    c.stmts(else_body)?
+    let base = c.depth
+    let end = c.jump_from(.Jump)?
+    c.patch(handler)
+    c.depth = base + 1
+    c.op0(.PushExcInfo)?
+    let ends: Vec<u32> = []
+    for i: u32 in 0..handlers.n {
+        let h = c.a.handlers[handlers.at + i]
+        c.line = h.line
+        let next: Option<u32> = .None
+        if h.type_ is .Some(ty) {
+            c.expr(ty)?
+            c.op0(.CheckExcMatch)?
+            next = .Some(c.jump_from(.PopJumpIfFalse)?)
+        } else if i + 1 != handlers.n {
+            let s1 = c.a.text(b"default 'except:' must be last")
+            fail c.fail_(s1, h.line)
+        }
+        if h.name is .Some(n) {
+            c.name_op(n, .Store)?
+            let cleanup = c.jump_from(.SetupFinally)?
+            c.blocks.push(.Handler(true))
+            c.blocks.push(.HandlerCleanup(.Some(n)))
+            c.stmts(h.body)?
+            let _ = c.blocks.try_pop()
+            let _ = c.blocks.try_pop()
+            c.op0(.PopBlock)?
+            c.load_const(.None)?
+            c.name_op(n, .Store)?
+            c.name_op(n, .Delete)?
+            c.op0(.PopExcept)?
+            ends.push(c.jump_from(.Jump)?)
+            // An exception inside the handler deletes the name, then propagates.
+            c.patch(cleanup)
+            c.depth = base + 2
+            c.load_const(.None)?
+            c.name_op(n, .Store)?
+            c.name_op(n, .Delete)?
+            c.op0(.Reraise)?
+            c.depth = base + 2
+        } else {
+            c.op0(.PopTop)?
+            c.blocks.push(.Handler(false))
+            c.stmts(h.body)?
+            let _ = c.blocks.try_pop()
+            c.op0(.PopExcept)?
+            ends.push(c.jump_from(.Jump)?)
+            c.depth = base + 2
+        }
+        if next is .Some(at) {
+            c.patch(at)
+        }
+    }
+    c.op0(.Reraise)?
+    c.depth = base
+    for i2: u64 in 0..ends.len() {
+        let at = ends[i2]
+        c.patch(at)
+    }
+    c.patch(end)
+}
+
+/// `try` with `except*` clauses, as CPython compiles it. The stack under the handlers holds
+/// the saved exception, the caught one, a list of what the handlers raised and the rest no
+/// clause matched yet. Each clause splits the rest, and its body runs with the match as
+/// the handled exception. The block then raises again what joins the raised list and the
+/// final rest, or nothing.
+priv fn Compiler.try_except_star(mut c: Compiler, try_body: python.List<u32>, handlers: python.List<python.ast.Handler>, else_body: python.List<u32>) fails { python.Error } {
+    assert handlers.n > 0
+    let handler = c.jump_from(.SetupFinally)?
+    c.blocks.push(.Setup)
+    c.stmts(try_body)?
+    let _ = c.blocks.try_pop()
+    c.op0(.PopBlock)?
+    c.stmts(else_body)?
+    let base = c.depth
+    let end = c.jump_from(.Jump)?
+    c.patch(handler)
+    c.depth = base + 1
+    c.op0(.PushExcInfo)?
+    c.emit(.Copy, 1)?
+    c.emit(.BuildList, 0)?
+    c.emit(.Swap, 2)?
+    for i1: u32 in 0..handlers.n {
+        let h = c.a.handlers[handlers.at + i1]
+        c.star_handler(h, base + 4)?
+    }
+    assert c.depth == base + 4
+    // The rest joins the raised list, and the join replaces the caught exception.
+    c.emit(.ListAppend, 1)?
+    c.emit(.CheckEgMatch, 1)?
+    c.emit(.Copy, 1)?
+    let raise_it = c.jump_from(.PopJumpIfNotNone)?
+    c.op0(.PopTop)?
+    c.op0(.PopExcept)?
+    let out = c.jump_from(.Jump)?
+    c.patch(raise_it)
+    c.depth = base + 2
+    c.emit(.Swap, 2)?
+    c.op0(.PopExcept)?
+    c.op0(.Reraise)?
+    c.depth = base
+    c.patch(out)
+    c.patch(end)
+}
+
+/// One `except*` clause over the rest at depth `level`. A body that raises appends its
+/// exception to the raised list three places below the exception, and the next clause
+/// goes on with the rest.
+priv fn Compiler.star_handler(mut c: Compiler, h: python.ast.Handler, level: i32) fails { python.Error } {
+    assert c.depth == level
+    c.line = h.line
+    let .Some(ty) = h.type_ else { { let s1 = c.a.text(b"expected one or more exception types")
+            fail c.fail_(s1, h.line) } }
+    c.expr(ty)?
+    c.emit(.CheckEgMatch, 0)?
+    c.emit(.UnpackSequence, 2)?
+    c.emit(.Copy, 1)?
+    let no_match = c.jump_from(.PopJumpIfNone)?
+    c.op0(.PushExcInfo)?
+    if h.name is .Some(n) {
+        c.name_op(n, .Store)?
+    } else {
+        c.op0(.PopTop)?
+    }
+    let cleanup = c.jump_from(.SetupFinally)?
+    c.blocks.push(.StarHandler(h.name))
+    c.stmts(h.body)?
+    let _ = c.blocks.try_pop()
+    c.op0(.PopBlock)?
+    if h.name is .Some(n) {
+        c.clear_name(n)?
+    }
+    c.op0(.PopExcept)?
+    let done = c.jump_from(.Jump)?
+    c.patch(cleanup)
+    c.depth = level + 2
+    if h.name is .Some(n) {
+        c.clear_name(n)?
+    }
+    c.emit(.ListAppend, 3)?
+    c.op0(.PopExcept)?
+    let raised = c.jump_from(.Jump)?
+    c.patch(no_match)
+    c.depth = level + 1
+    c.op0(.PopTop)?
+    c.patch(done)
+    c.patch(raised)
+    assert c.depth == level
+}
+
+/// Unbind a handler's `as` name, as the end of its block does.
+priv fn Compiler.clear_name(mut c: Compiler, name: python.Text) fails { python.Error } {
+    c.load_const(.None)?
+    c.name_op(name, .Store)?
+    c.name_op(name, .Delete)?
+}
+
+priv fn Compiler.with_stmt(mut c: Compiler, items: python.List<python.ast.WithItem>, with_body: python.List<u32>, is_async: bool, index: u64) fails { python.Error } {
+    let item = c.a.with_items[items.at + index.to_u32()]
+    c.expr(item.context)?
+    if is_async {
+        c.op0(.BeforeAsyncWith)?
+        c.await_top()?
+    } else {
+        c.op0(.BeforeWith)?
+    }
+    if item.vars is .Some(v) {
+        c.store(v)?
+    } else {
+        c.op0(.PopTop)?
+    }
+    let handler = c.jump_from(.SetupFinally)?
+    c.blocks.push(.With(is_async))
+    if index + 1 < items.n.to_u64() {
+        c.with_stmt(items, with_body, is_async, index + 1)?
+    } else {
+        c.stmts(with_body)?
+    }
+    let _ = c.blocks.try_pop()
+    c.op0(.PopBlock)?
+    if is_async {
+        c.with_exit_async()?
+    } else {
+        c.op0(.WithExit)?
+    }
+    let base = c.depth
+    let end = c.jump_from(.Jump)?
+    c.patch(handler)
+    // Stack: exit, exception.
+    c.depth = base + 2
+    c.op0(.PushExcInfo)?
+    c.emit(.Copy, 3)?
+    c.emit(.ExcArgs, 2)?
+    c.emit(.Call, 3)?
+    if is_async {
+        c.await_top()?
+    }
+    let suppress = c.jump_from(.PopJumpIfTrue)?
+    c.op0(.Reraise)?
+    c.depth = base + 3
+    c.patch(suppress)
+    c.op0(.PopTop)?
+    c.op0(.PopExcept)?
+    c.op0(.PopTop)?
+    c.patch(end)
+}
+
+priv fn Compiler.with_exit_async(mut c: Compiler) fails { python.Error } {
+    c.load_const(.None)?
+    c.load_const(.None)?
+    c.load_const(.None)?
+    c.emit(.Call, 3)?
+    c.await_top()?
+    c.op0(.PopTop)?
+}
+
+/// The flags of an import statement's `import_name`: an explicit `lazy` import, or one at
+/// module level outside a `try`, which `sys.set_lazy_imports("all")` and
+/// `__lazy_modules__` may make lazy (PEP 810).
+priv fn Compiler.import_flags(mut c: Compiler, s: u32) -> u32 fails { python.Error } {
+    let at_module = c.a.scopes[c.scope_].kind == .Module
+    if c.a.stmts[s].lazy {
+        let from_ = c.a.stmts[s].kind is .ImportFrom(_)
+        if c.a.scopes[c.scope_].kind == .Class {
+            fail c.fail_(if from_ { let s1 = c.a.text(b"lazy from ... import not allowed inside classes")
+                    s1 } else { let s2 = c.a.text(b"lazy import not allowed inside classes")
+                    s2 }, c.a.stmts[s].line)
+        }
+        if !at_module {
+            fail c.fail_(if from_ { let s3 = c.a.text(b"lazy from ... import not allowed inside functions")
+                    s3 } else { let s4 = c.a.text(b"lazy import not allowed inside functions")
+                    s4 }, c.a.stmts[s].line)
+        }
+        if c.in_try > 0 {
+            fail c.fail_(if from_ { let s5 = c.a.text(b"lazy from ... import not allowed inside try/except blocks")
+                    s5 } else { let s6 = c.a.text(b"lazy import not allowed inside try/except blocks")
+                    s6 }, c.a.stmts[s].line)
+        }
+        return python.code.IMPORT_LAZY
+    }
+    if at_module && c.in_try == 0 { python.code.IMPORT_ELIGIBLE } else { 0 }
+}
+
+priv fn Compiler.import_stmt(mut c: Compiler, names: python.List<python.ast.Alias>, flags: u32) fails { python.Error } {
+    for i1: u32 in 0..names.n {
+        let alias = c.a.aliases[names.at + i1]
+        let s2 = c.a.text(b"0")
+        c.load_const(.Int(s2))?
+        c.load_const(.None)?
+        let t3 = c.name_index(alias.name)? | flags
+        c.emit(.ImportName, t3)?
+        if alias.asname is .Some(as_) {
+            let rest = alias.name
+            while std.bytes.find_byte_opt(c.a.view(rest), '.') is .Some(dot) {
+                rest = rest.from((dot + 1).to_u32())
+                let next_dot = match std.bytes.find_byte_opt(c.a.view(rest), '.') {
+                    .Some(v) => v,
+                    .None => rest.n.to_u64(),
+                }
+                let t4 = c.name_index(rest.sub(0, next_dot.to_u32()))?
+                c.emit(.ImportFrom, t4)?
+                c.emit(.Swap, 2)?
+                c.op0(.PopTop)?
+            }
+            c.name_op(as_, .Store)?
+        } else {
+            let dot = match std.bytes.find_byte_opt(c.a.view(alias.name), '.') {
+                .Some(v) => v,
+                .None => alias.name.n.to_u64(),
+            }
+            c.name_op(alias.name.sub(0, dot.to_u32()), .Store)?
+        }
+    }
+}
+
+priv fn Compiler.import_from(mut c: Compiler, module_name: Option<python.Text>, names: python.List<python.ast.Alias>, level: u32, flags: u32) fails { python.Error } {
+    let digits: [u8; 12] = [0; 12]
+    let level_text = python.cat([python.dec(level.to_u64())])
+    let s1 = c.a.text(level_text)
+    c.load_const(.Int(s1))?
+    let list: Vec<Const> = Vec.filled(names.n.to_u64(), Const.None)
+    for i2: u32 in 0..names.n {
+        let alias = c.a.aliases[names.at + i2]
+        list[i2] = .Str(alias.name)
+    }
+    let l3 = c.a.list_consts(list)
+    c.load_const(.Tuple(l3))?
+    let star = names.n == 1 && std.bytes.eq(c.a.view(c.a.aliases[names.at + 0].name), b"*")
+    // A star import binds every name now, so it stays eager.
+    let t5 = c.name_index(match module_name {
+            .Some(v) => v,
+            .None => { let s4 = c.a.text(b"")
+                s4 },
+        })? | (if star { 0 } else { flags })
+    c.emit(.ImportName, t5)?
+    if star {
+        c.op0(.ImportStar)?
+        return
+    }
+    for i6: u32 in 0..names.n {
+        let alias = c.a.aliases[names.at + i6]
+        let t7 = c.name_index(alias.name)?
+        c.emit(.ImportFrom, t7)?
+        c.name_op(match alias.asname {
+                .Some(v) => v,
+                .None => alias.name,
+            }, .Store)?
+    }
+    c.op0(.PopTop)?
+}
+
+priv fn Compiler.decorators(mut c: Compiler, list: python.List<u32>) fails { python.Error } {
+    for i1: u32 in 0..list.n {
+        let d = c.a.ids[list.at + i1]
+        c.expr(d)?
+    }
+}
+
+priv fn Compiler.apply_decorators(mut c: Compiler, count: u64) fails { python.Error } {
+    for _ in 0..count {
+        c.emit(.Call, 1)?
+    }
+}
+
+priv fn Compiler.function_def(mut c: Compiler, key: u64, f: python.ast.StmtFunction, line: u32) fails { python.Error } {
+    c.decorators(f.decorators)?
+    let scope_ = c.table.lookup(key)
+    c.make_function(scope_, f.args, f.body, .None, f.name, f.returns, line, f.is_async)?
+    // The decorators sit below the function, so each call wraps the result.
+    if f.decorators.n > 0 {
+        for _ in 0..f.decorators.n {
+            c.emit(.Call, 1)?
+        }
+    }
+    c.name_op(f.name, .Store)?
+}
+
+priv fn Compiler.qualify(mut c: Compiler, name: python.Text) -> python.Text fails { python.Error } {
+    if c.a.scopes[c.scope_].kind == .Module {
+        return name
+    }
+    // A name the enclosing scope declares `global` qualifies as a module-level name.
+    let t1 = c.mangle(name)?
+    if python.symtable.Scope.binding(c.a, c.scope_, t1) == .GlobalExplicit {
+        return name
+    }
+    // An annotation scope adds nothing to the qualified names inside it (PEP 695).
+    if std.bytes.rfind(c.a.view(c.qualname), python.typeparams.SCOPE_PREFIX) is .Some(at) {
+        let last = std.bytes.find_byte_opt(c.a.view(c.qualname.from(at.to_u32())), '.').is_none()
+        if last && c.a.scopes[c.scope_].kind != .Class {
+            let s2 = c.a.text(python.cat([c.a.view(c.qualname.sub(0, at.to_u32())), c.a.view(name)]))
+            return s2
+        }
+    }
+    if c.a.scopes[c.scope_].kind == .Class {
+        let s3 = c.a.text(python.cat([c.a.view(c.qualname), b".", c.a.view(name)]))
+        return s3
+    }
+    let s4 = c.a.text(python.cat([c.a.view(c.qualname), b".<locals>.", c.a.view(name)]))
+    s4
+}
+
+/// Compile a function body in a fresh compiler and push the function object.
+priv fn Compiler.make_function(mut c: Compiler, scope_: u32, args: u32, fbody: python.List<u32>, lambda_body: Option<u32>, name: python.Text, returns: Option<u32>, line: u32, is_async: bool) fails { python.Error } {
+    let flag: u32 = 0
+    if c.a.arguments[args].defaults.n > 0 {
+        // Constant defaults load as one tuple, as CPython folds them.
+        if c.const_tuple(c.a.arguments[args].defaults)? is .Some(k) {
+            c.load_const(k)?
+        } else {
+            for i1: u32 in 0..c.a.arguments[args].defaults.n {
+                let d = c.a.ids[c.a.arguments[args].defaults.at + i1]
+                c.expr(d)?
+            }
+            c.emit(.BuildTuple, c.a.arguments[args].defaults.n)?
+        }
+        flag |= 1
+    }
+    let kwcount: u32 = 0
+    for i2: u32 in 0..c.a.arguments[args].kwonly.n {
+        let ax = c.a.args[c.a.arguments[args].kwonly.at + i2]
+        let d = c.a.opt_ids[c.a.arguments[args].kw_defaults.at + i2]
+        if d is .Some(e) {
+            let t3: Const = .Str(c.mangle(ax.name)?)
+            c.load_const(t3)?
+            c.expr(e)?
+            kwcount += 1
+        }
+    }
+    if kwcount > 0 {
+        c.emit(.BuildMap, kwcount)?
+        flag |= 2
+    }
+    if c.annotations(scope_, args, returns, line)? {
+        flag |= 4
+    }
+    let unit = c.a.new_unit()
+    let qualname = c.qualify(name)?
+    c.a.units[unit] = Unit { name, qualname, first_line: line }
+    c.a.units[unit].argcount = c.a.arguments[args].posonly.n + c.a.arguments[args].args.n
+    c.a.units[unit].posonly = c.a.arguments[args].posonly.n
+    c.a.units[unit].kwonly = c.a.arguments[args].kwonly.n
+    c.a.units[unit].flags = python.code.FLAGS_OPTIMIZED | python.code.FLAGS_NEWLOCALS
+    if c.a.arguments[args].vararg.is_some() {
+        c.a.units[unit].flags |= python.code.FLAGS_VARARGS
+    }
+    if c.a.arguments[args].kwarg.is_some() {
+        c.a.units[unit].flags |= python.code.FLAGS_VARKEYWORDS
+    }
+    if c.a.scopes[scope_].generator {
+        c.a.units[unit].flags |= python.code.FLAGS_GENERATOR
+    }
+    if is_async {
+        c.a.units[unit].flags |= if c.a.scopes[scope_].generator { python.code.FLAGS_ASYNC_GENERATOR } else { python.code.FLAGS_COROUTINE }
+    }
+    if is_async && c.a.scopes[scope_].generator {
+        c.a.units[unit].flags &= ~python.code.FLAGS_GENERATOR
+    }
+    let line_ = line
+    let class_ = c.in_class_name
+    let outer = c.enter(scope_, unit, qualname, class_, line_, .None)
+    c.prologue()?
+    if lambda_body is .Some(e) {
+        c.expr(e)?
+        if c.a.scopes[scope_].generator {
+            c.op0(.PopTop)?
+            c.load_const(.None)?
+        }
+        c.op0(.ReturnValue)?
+    } else {
+        if fbody.n > 0 {
+            if Compiler.doc_string(c.a, c.a.ids[fbody.at + 0]) is .Some(doc) {
+                let t4: Const = .Str(Compiler.clean_doc(mut c.a, doc)?)
+                let _ = c.const_index(t4)?
+                c.a.units[unit].flags |= python.code.FLAGS_HAS_DOCSTRING
+            }
+        }
+        c.stmts(fbody)?
+        let exit = c.here()
+        c.load_const(.None)?
+        c.op0(.ReturnValue)?
+        c.split_exits(exit)?
+    }
+    c.finish(unit)?
+    c.leave(outer)
+    c.closure(scope_, unit, flag)?
+}
+
+/// Turns `c` into the compiler of `unit`, code nested in what it compiles, and returns the one it
+/// was, for `leave`. The arena, the symbol table and the failure stay with `c`, so a failure in the
+/// nested code reaches the caller. `attrs` holds the attribute names of a class body.
+priv fn Compiler.enter(mut c: Compiler, scope_: u32, unit: u32, qualname: python.Text, in_class_name: python.Text, line: u32, attrs: Option<u32>) -> Compiler {
+    let static_attrs = if c.class_attrs.is_some() { c.class_attrs } else { c.static_attrs }
+    let inner = Compiler { a: python.Arena.new(), table: python.symtable.Table { a: python.Arena.new() }, scope_, unit, failure: Failure {}, qualname, in_class_name, line, static_attrs, class_attrs: attrs }
+    c.share(mut inner)
+    std.mem.replace(mut c, inner)
+}
+
+/// Returns to the compiler that `enter` replaced.
+priv fn Compiler.leave(mut c: Compiler, move outer: Compiler) {
+    c.share(mut outer)
+    c = outer
+}
+
+/// Moves what every compiler of a source uses to `next`.
+priv fn Compiler.share(mut c: Compiler, mut next: Compiler) {
+    std.mem.swap(mut c.a, mut next.a)
+    std.mem.swap(mut c.table, mut next.table)
+    std.mem.swap(mut c.failure, mut next.failure)
+}
+
+priv fn Compiler.closure(mut c: Compiler, scope_: u32, unit: u32, base_flag: u32) fails { python.Error } {
+    let flag = base_flag
+    if c.a.scopes[scope_].freevars.len() > 0 {
+        for i1: u64 in 0..c.a.scopes[scope_].freevars.len() {
+            let name = c.a.scopes[scope_].freevars[i1]
+            let .Some(index) = python.symtable.Scope.deref_index(mut c.a, c.scope_, name) else { { let s2 = c.a.text(b"internal: missing closure cell")
+                    fail c.fail_(s2, c.a.units[unit].first_line) } }
+            c.emit(.LoadClosure, index)?
+        }
+        c.emit(.BuildTuple, c.a.scopes[scope_].freevars.len().to_u32())?
+        flag |= 8
+    }
+    c.load_const(.Code(unit))?
+    c.emit(.MakeFunction, flag)?
+}
+
+/// Push the function's `__annotate__` (PEP 649), which builds the annotations dict when
+/// read, and return whether there is one.
+priv fn Compiler.annotations(mut c: Compiler, fscope: u32, args: u32, returns: Option<u32>, line: u32) -> bool fails { python.Error } {
+    let .Some(scope_) = c.a.scopes[fscope].annotate else { return false }
+    let unit = c.a.new_unit()
+    let s1 = c.a.text(b"__annotate__")
+    let qualname = c.qualify(s1)?
+    let s2 = c.a.text(b"__annotate__")
+    c.a.units[unit] = Unit { name: s2, qualname, first_line: line }
+    c.a.units[unit].argcount = 1
+    c.a.units[unit].flags = python.code.FLAGS_OPTIMIZED | python.code.FLAGS_NEWLOCALS
+    let line_ = line
+    let class_ = c.in_class_name
+    let outer = c.enter(scope_, unit, qualname, class_, line_, .None)
+    c.prologue()?
+    let _ = c.const_index(.None)?
+    // Formats past VALUE_WITH_FAKE_GLOBALS are for `annotationlib` to emulate.
+    let s3 = c.a.text(b"format")
+    c.name_op(s3, .Load)?
+    let s4 = c.a.text(b"2")
+    c.load_const(.Int(s4))?
+    c.emit(.CompareOp, python.code.CmpOp.Gt.tag().to_u32())?
+    let ok = c.jump_from(.PopJumpIfFalse)?
+    let s5 = c.a.text(b"NotImplementedError")
+    c.name_op(s5, .Load)?
+    c.emit(.Raise, 1)?
+    c.patch(ok)
+    // Parameters in declaration order: positional, `*args`, keyword-only, `**kwargs`.
+    let count: u32 = 0
+    let vararg: python.List<python.ast.Arg> = if c.a.arguments[args].vararg is .Some(v) { let l6 = c.a.list_args([v])
+        l6 } else { python.List { at: 0, n: 0 } }
+    let kwarg: python.List<python.ast.Arg> = if c.a.arguments[args].kwarg is .Some(v) { let l7 = c.a.list_args([v])
+        l7 } else { python.List { at: 0, n: 0 } }
+    let groups = [c.a.arguments[args].posonly, c.a.arguments[args].args, vararg, c.a.arguments[args].kwonly, kwarg]
+    for i8: u64 in 0..groups.len() {
+        let group = groups[i8]
+        for i9: u32 in 0..group.n {
+            let ax = c.a.args[group.at + i9]
+            if ax.annotation is .Some(e) {
+                let t10: Const = .Str(c.mangle(ax.name)?)
+                c.load_const(t10)?
+                c.expr(e)?
+                count += 1
+            }
+        }
+    }
+    if returns is .Some(r) {
+        let s11 = c.a.text(b"return")
+        c.load_const(.Str(s11))?
+        c.expr(r)?
+        count += 1
+    }
+    assert count > 0
+    c.emit(.BuildMap, count)?
+    c.op0(.ReturnValue)?
+    c.finish(unit)?
+    c.leave(outer)
+    c.closure(scope_, unit, 0)?
+    true
+}
+
+priv fn Compiler.class_def(mut c: Compiler, s: u32, cl: python.ast.StmtClass) fails { python.Error } {
+    c.decorators(cl.decorators)?
+    let scope_ = c.table.lookup(python.stmt_key(s))
+    c.op0(.LoadBuildClass)?
+    let unit = c.a.new_unit()
+    let qualname = c.qualify(cl.name)?
+    c.a.units[unit] = Unit { name: cl.name, qualname, first_line: c.a.stmts[s].line, flags: python.code.FLAGS_CLASS_BODY }
+    let attrs = c.a.attr_lists.len().to_u32()
+    c.a.attr_lists.push([])
+    let line_ = c.a.stmts[s].line
+    let class_ = cl.name
+    let outer = c.enter(scope_, unit, qualname, class_, line_, .Some(attrs))
+    c.prologue()?
+    let s1 = c.a.text(b"__name__")
+    c.name_op(s1, .Load)?
+    let s2 = c.a.text(b"__module__")
+    c.name_op(s2, .Store)?
+    c.load_const(.Str(qualname))?
+    let s3 = c.a.text(b"__qualname__")
+    c.name_op(s3, .Store)?
+    let s4 = c.a.text(python.cat([python.dec(c.a.stmts[s].line.to_u64())]))
+    c.load_const(.Int(s4))?
+    let s5 = c.a.text(b"__firstlineno__")
+    c.name_op(s5, .Store)?
+    if c.a.scopes[scope_].classdict_cell {
+        let s6 = c.a.text(b"__classdict__")
+        let t7 = python.must(python.symtable.Scope.deref_index(mut c.a, scope_, s6))
+        c.emit(.StoreClassdict, t7)?
+    }
+    let x9 = cl.body
+    let s8 = c.a.text(b"__annotate_func__")
+    c.body_annotate(x9, s8, c.a.stmts[s].line)?
+    c.body(cl.body, true)?
+    // The epilogue follows each exit, so its return reports the line that ran last.
+    let exit = c.here()
+    c.static_attributes(attrs)?
+    if c.a.scopes[scope_].class_cell {
+        let s10 = c.a.text(b"__class__")
+        let t11 = python.must(python.symtable.Scope.deref_index(mut c.a, scope_, s10))
+        c.emit(.LoadClosure, t11)?
+        c.emit(.Copy, 1)?
+        let s12 = c.a.text(b"__classcell__")
+        c.name_op(s12, .Store)?
+    } else {
+        c.load_const(.None)?
+    }
+    c.op0(.ReturnValue)?
+    c.split_exits(exit)?
+    c.finish(unit)?
+    c.leave(outer)
+    c.closure(scope_, unit, 0)?
+    c.load_const(.Str(cl.name))?
+    c.call_args(cl.bases, cl.keywords, 2)?
+    c.op0(.SetupClass)?
+    for _ in 0..cl.decorators.n {
+        c.emit(.Call, 1)?
+    }
+    c.name_op(cl.name, .Store)?
+}
+
+priv fn Compiler.match_stmt(mut c: Compiler, subject: u32, cases: python.List<python.ast.Case>) fails { python.Error } {
+    if python.patcheck.cases(mut c.a, cases)? is .Some(problem) {
+        fail c.fail_(problem.message, problem.line)
+    }
+    c.expr(subject)?
+    let ends: Vec<u32> = []
+    for i: u32 in 0..cases.n {
+        let case = c.a.cases[cases.at + i]
+        c.line = c.a.patterns[case.pattern].line
+        let last = i + 1 == cases.n
+        if !last {
+            c.emit(.Copy, 1)?
+        }
+        let fails_: Vec<u32> = []
+        c.pattern(case.pattern, mut fails_)?
+        if case.guard is .Some(g) {
+            let guard_fails = c.jump_if(g, false)?
+            python.extend(mut fails_, guard_fails)
+        }
+        if !last {
+            c.op0(.PopTop)?
+        }
+        let base = c.depth
+        c.stmts(case.body)?
+        ends.push(c.jump_from(.Jump)?)
+        // A failed pattern consumed its copy and leaves the subject for the next case.
+        c.depth = if last { base } else { base + 1 }
+        for i1: u64 in 0..fails_.len() {
+            let at = fails_[i1]
+            c.patch(at)
+        }
+    }
+    for i2: u64 in 0..ends.len() {
+        let at = ends[i2]
+        c.patch(at)
+    }
+}
+
+// Match the top against `p`. On success the top is consumed. On failure the code jumps to a
+// `fails` target with the top consumed as well, so both paths leave the stack below it.
+priv fn Compiler.pattern(mut c: Compiler, p: u32, mut fails_: Vec<u32>) fails { python.Error } {
+    match c.a.patterns[p].kind {
+        .Capture(n) => {
+            if n is .Some(name) {
+                c.name_op(name, .Store)?
+            } else {
+                c.op0(.PopTop)?
+            }
+        },
+        .Value(e) => {
+            c.expr(e)?
+            c.emit(.CompareOp, python.code.CmpOp.Eq.tag().to_u32())?
+            fails_.push(c.jump_from(.PopJumpIfFalse)?)
+        },
+        .Singleton(k) => {
+            c.load_const(match k {
+                    .None => .None,
+                    .True => .True,
+                    _ => .False,
+                })?
+            c.emit(.IsOp, 0)?
+            fails_.push(c.jump_from(.PopJumpIfFalse)?)
+        },
+        .As(ax) => {
+            if ax.pattern is .Some(inner) {
+                c.emit(.Copy, 1)?
+                c.pattern_keep(inner, mut fails_)?
+            }
+            if ax.name is .Some(n) {
+                c.name_op(n, .Store)?
+            } else {
+                c.op0(.PopTop)?
+            }
+        },
+        .Alternatives(alts) => {
+            c.pattern_or(alts, mut fails_)?
+        },
+        .Sequence(items) => {
+            c.pattern_sequence(items, mut fails_)?
+        },
+        .Mapping(m) => {
+            c.pattern_mapping(m, mut fails_)?
+        },
+        .Class(k) => {
+            c.pattern_class(k, mut fails_)?
+        },
+        .Star(_) => {
+            let s1 = c.a.text(b"can't use starred name here")
+            fail c.fail_(s1, c.a.patterns[p].line)
+        },
+    }
+}
+
+// Like `pattern`, but a failure leaves one extra item: the caller's subject copy.
+priv fn Compiler.pattern_keep(mut c: Compiler, p: u32, mut fails_: Vec<u32>) fails { python.Error } {
+    let inner: Vec<u32> = []
+    c.pattern(p, mut inner)?
+    if inner.len() == 0 {
+        return
+    }
+    let ok = c.jump_from(.Jump)?
+    for i1: u64 in 0..inner.len() {
+        let at = inner[i1]
+        c.patch(at)
+    }
+    c.op0(.PopTop)?
+    fails_.push(c.jump_from(.Jump)?)
+    c.depth += 1
+    c.patch(ok)
+}
+
+priv fn Compiler.pattern_or(mut c: Compiler, alts: python.List<u32>, mut fails_: Vec<u32>) fails { python.Error } {
+    let oks: Vec<u32> = []
+    for i: u32 in 0..alts.n {
+        let alt = c.a.ids[alts.at + i]
+        let last = i + 1 == alts.n
+        if !last {
+            c.emit(.Copy, 1)?
+        }
+        let inner: Vec<u32> = []
+        c.pattern(alt, mut inner)?
+        if !last {
+            c.op0(.PopTop)?
+            oks.push(c.jump_from(.Jump)?)
+            // A failed alternative leaves the subject copy for the next one.
+            c.depth += 1
+            for i1: u64 in 0..inner.len() {
+                let at = inner[i1]
+                c.patch(at)
+            }
+        } else {
+            python.extend(mut fails_, inner)
+        }
+    }
+    for i2: u64 in 0..oks.len() {
+        let at = oks[i2]
+        c.patch(at)
+    }
+}
+
+priv fn Compiler.pattern_sequence(mut c: Compiler, items: python.List<u32>, mut fails_: Vec<u32>) fails { python.Error } {
+    let star: Option<u64> = .None
+    for i: u32 in 0..items.n {
+        let item = c.a.ids[items.at + i]
+        if c.a.patterns[item].kind is .Star(_) {
+            star = .Some(i.to_u64())
+        }
+    }
+    c.op0(.MatchSequence)?
+    c.fail_keeping(mut fails_)?
+    c.op0(.GetLen)?
+    let s1 = c.a.text(python.cat([python.dec((items.n - python.bit(star.is_some())).to_u64())]))
+    c.load_const(.Int(s1))?
+    c.emit(.CompareOp, (if star.is_some() { python.code.CmpOp.Ge } else { python.code.CmpOp.Eq }).tag().to_u32())?
+    c.fail_keeping(mut fails_)?
+    if star is .Some(i) {
+        c.emit(.UnpackEx, (i | items.n.to_u64() - i - 1 << 8).to_u32())?
+    } else {
+        c.emit(.UnpackSequence, items.n)?
+    }
+    for i: u32 in 0..items.n {
+        let item = c.a.ids[items.at + i]
+        let remaining: u32 = items.n - i - 1
+        if c.a.patterns[item].kind is .Star(_) {
+            if c.a.patterns[item].kind.as_star() is .Some(n) {
+                c.name_op(n, .Store)?
+            } else {
+                c.op0(.PopTop)?
+            }
+            continue
+        }
+        let inner: Vec<u32> = []
+        c.pattern(item, mut inner)?
+        if inner.len() == 0 {
+            continue
+        }
+        let ok = c.jump_from(.Jump)?
+        for i2: u64 in 0..inner.len() {
+            let at = inner[i2]
+            c.patch(at)
+        }
+        for _ in 0..remaining {
+            c.op0(.PopTop)?
+        }
+        fails_.push(c.jump_from(.Jump)?)
+        c.depth += remaining.to_i32()
+        c.patch(ok)
+    }
+}
+
+// Jump to a failure when the bool on top is false, consuming the subject below it.
+priv fn Compiler.fail_keeping(mut c: Compiler, mut fails_: Vec<u32>) fails { python.Error } {
+    let ok = c.jump_from(.PopJumpIfTrue)?
+    c.op0(.PopTop)?
+    fails_.push(c.jump_from(.Jump)?)
+    c.depth += 1
+    c.patch(ok)
+}
+
+priv fn Compiler.pattern_mapping(mut c: Compiler, m: python.ast.PatternMapping, mut fails_: Vec<u32>) fails { python.Error } {
+    c.op0(.MatchMapping)?
+    c.fail_keeping(mut fails_)?
+    for i1: u32 in 0..m.keys.n {
+        let k = c.a.ids[m.keys.at + i1]
+        c.expr(k)?
+    }
+    c.emit(.BuildTuple, m.keys.n)?
+    c.op0(.MatchKeys)?
+    // Stack: subject, keys, values or None. The jump pops its test, so it tests a copy.
+    c.emit(.Copy, 1)?
+    let ok = c.jump_from(.PopJumpIfNotNone)?
+    c.op0(.PopTop)?
+    c.op0(.PopTop)?
+    c.op0(.PopTop)?
+    fails_.push(c.jump_from(.Jump)?)
+    c.depth += 3
+    c.patch(ok)
+    c.emit(.UnpackSequence, m.keys.n)?
+    for i: u32 in 0..m.patterns.n {
+        let item = c.a.ids[m.patterns.at + i]
+        let remaining: u32 = m.patterns.n - i - 1
+        let inner: Vec<u32> = []
+        c.pattern(item, mut inner)?
+        if inner.len() == 0 {
+            continue
+        }
+        let pass = c.jump_from(.Jump)?
+        for i2: u64 in 0..inner.len() {
+            let at = inner[i2]
+            c.patch(at)
+        }
+        for _ in 0..remaining + 2 {
+            c.op0(.PopTop)?
+        }
+        fails_.push(c.jump_from(.Jump)?)
+        c.depth += (remaining + 2).to_i32()
+        c.patch(pass)
+    }
+    // Stack: subject, keys.
+    if m.rest is .Some(rest) {
+        // The rest is a copy of the subject without the matched keys, as CPython builds it.
+        c.emit(.BuildMap, 0)?
+        c.emit(.Swap, 3)?
+        c.emit(.DictUpdate, 2)?
+        let left: u32 = m.keys.n
+        c.emit(.UnpackSequence, left)?
+        while left > 0 {
+            c.emit(.Copy, 1 + left)?
+            c.emit(.Swap, 2)?
+            c.op0(.DeleteSubscr)?
+            left -= 1
+        }
+        c.name_op(rest, .Store)?
+    } else {
+        c.op0(.PopTop)?
+        c.op0(.PopTop)?
+    }
+}
+
+priv fn Compiler.pattern_class(mut c: Compiler, k: python.ast.PatternClass, mut fails_: Vec<u32>) fails { python.Error } {
+    c.expr(k.cls)?
+    let names: Vec<Const> = Vec.filled(k.names.n.to_u64(), Const.None)
+    for i1: u32 in 0..k.names.n {
+        let n = c.a.names[k.names.at + i1]
+        names[i1] = .Str(n)
+    }
+    let l2 = c.a.list_consts(names)
+    c.load_const(.Tuple(l2))?
+    c.emit(.MatchClass, k.patterns.n)?
+    // Stack: tuple of attributes or None. The jump pops its test, so it tests a copy.
+    c.emit(.Copy, 1)?
+    let ok = c.jump_from(.PopJumpIfNotNone)?
+    c.op0(.PopTop)?
+    fails_.push(c.jump_from(.Jump)?)
+    c.depth += 1
+    c.patch(ok)
+    let total = k.patterns.n + k.kw_patterns.n
+    c.emit(.UnpackSequence, total)?
+    let i: u64 = 0
+    let xs4 = [k.patterns, k.kw_patterns]
+    for i3: u64 in 0..xs4.len() {
+        let group = xs4[i3]
+        for i5: u32 in 0..group.n {
+            let item = c.a.ids[group.at + i5]
+            let remaining: u32 = (total.to_u64() - i - 1).to_u32()
+            i += 1
+            let inner: Vec<u32> = []
+            c.pattern(item, mut inner)?
+            if inner.len() == 0 {
+                continue
+            }
+            let pass = c.jump_from(.Jump)?
+            for i6: u64 in 0..inner.len() {
+                let at = inner[i6]
+                c.patch(at)
+            }
+            for _ in 0..remaining {
+                c.op0(.PopTop)?
+            }
+            fails_.push(c.jump_from(.Jump)?)
+            c.depth += remaining.to_i32()
+            c.patch(pass)
+        }
+    }
+}
+
+priv fn Compiler.expr(mut c: Compiler, e: u32) fails { python.Error } {
+    c.nest += 1
+    if c.nest > python.ast.MAX_NEST {
+        let s1 = c.a.text(python.ast.TOO_DEEP)
+        let s2 = c.a.text(python.ast.TOO_DEEP)
+        fail c.fail_(s2, c.a.exprs[e].line)
+    }
+    let saved_line = c.line
+    c.line = c.a.exprs[e].line
+    match c.a.exprs[e].kind {
+        .Name(n) => {
+            c.name_op(n, .Load)?
+        },
+        .Constant(k) => {
+            c.load_const(Compiler.constant(k))?
+        },
+        .Joined(parts) => {
+            c.joined(parts)?
+        },
+        .Template(parts) => {
+            let t3 = lower_template(mut c.a, e, parts)?
+            c.expr(t3)?
+        },
+        .Binop(b) => {
+            if c.fold(e)? is .Some(folded) {
+                let r4 = c.load_const(folded)?
+                c.line = saved_line
+                c.nest -= 1
+                return r4
+            }
+            c.expr(b.left)?
+            c.expr(b.right)?
+            c.emit(.BinaryOp, Compiler.bin_op(b.op).tag().to_u32())?
+        },
+        .Unary(u) => {
+            if u.op == .Neg && c.a.exprs[u.operand].kind is .Constant(_) {
+                match c.a.exprs[u.operand].kind.as_constant() {
+                    .Int(digits) => {
+                        let s5 = c.a.text(python.cat([b"-", c.a.view(digits)]))
+                        let r6 = c.load_const(.Int(s5))?
+                        c.line = saved_line
+                        c.nest -= 1
+                        return r6
+                    },
+                    .Float(f) => {
+                        let r7 = c.load_const(.Float(-f))?
+                        c.line = saved_line
+                        c.nest -= 1
+                        return r7
+                    },
+                    _ => {
+
+                    },
+                }
+            }
+            c.expr(u.operand)?
+            c.emit(.UnaryOp, (match u.op {
+                        .Neg => python.code.UnaryOp.Neg,
+                        .Pos => python.code.UnaryOp.Pos,
+                        .Invert => python.code.UnaryOp.Invert,
+                        .Not => python.code.UnaryOp.Not,
+                    }).tag().to_u32())?
+        },
+        .Boolop(b) => {
+            let ends: Vec<u32> = []
+            for i: u32 in 0..b.values.n {
+                let v = c.a.ids[b.values.at + i]
+                c.expr(v)?
+                if i + 1 < b.values.n {
+                    ends.push(c.jump_keeping(!b.is_and)?)
+                }
+            }
+            for i8: u64 in 0..ends.len() {
+                let at = ends[i8]
+                c.patch(at)
+            }
+        },
+        .Compare(cmp) => {
+            c.compare(cmp.left, cmp.ops, cmp.rights)?
+        },
+        .Call(k) => {
+            c.call(k.func, k.args, k.keywords)?
+        },
+        .Attribute(ax) => {
+            c.expr(ax.value)?
+            let t9 = c.mangle(ax.name)?
+            let t10 = c.name_index(t9)?
+            c.emit(.LoadAttr, t10)?
+        },
+        .Subscript(s) => {
+            c.expr(s.value)?
+            c.expr(s.index)?
+            c.op0(.BinarySubscr)?
+        },
+        .Slice(s) => {
+            if s.lower is .Some(x) {
+                c.expr(x)?
+            } else {
+                c.load_const(.None)?
+            }
+            if s.upper is .Some(x) {
+                c.expr(x)?
+            } else {
+                c.load_const(.None)?
+            }
+            if s.step is .Some(x) {
+                c.expr(x)?
+                c.emit(.BuildSlice, 3)?
+            } else {
+                c.emit(.BuildSlice, 2)?
+            }
+        },
+        .Starred(_) => {
+            let s11 = c.a.text(b"can't use starred expression here")
+            let s12 = c.a.text(b"can't use starred expression here")
+            fail c.fail_(s12, c.a.exprs[e].line)
+        },
+        .List(items) => {
+            c.sequence(items, .BuildList)?
+        },
+        .Tuple(items) => {
+            c.sequence(items, .BuildTuple)?
+        },
+        .Set(items) => {
+            c.sequence(items, .BuildSet)?
+        },
+        .Dict(d) => {
+            c.dict(d.keys, d.values)?
+        },
+        .ListComp(comp) | .SetComp(comp) | .Generator(comp) => {
+            c.comprehension(e, comp.generators, comp.elt, .None)?
+        },
+        .DictComp(comp) => {
+            c.comprehension(e, comp.generators, comp.key, .Some(comp.value))?
+        },
+        .Lambda(l) => {
+            let x14 = c.table.lookup(python.expr_key(e))
+            let x15 = l.args
+            let x16: Option<u32> = .Some(l.body)
+            let s13 = c.a.text(b"<lambda>")
+            c.make_function(x14, x15, python.List { at: 0, n: 0 }, x16, s13, .None, c.a.exprs[e].line, false)?
+        },
+        .IfExp(i) => {
+            let otherwise = c.jump_if(i.cond, false)?
+            c.expr(i.body)?
+            let end = c.jump_from(.Jump)?
+            for i17: u64 in 0..otherwise.len() {
+                let at = otherwise[i17]
+                c.patch(at)
+            }
+            c.depth -= 1
+            c.expr(i.else_body)?
+            c.patch(end)
+        },
+        .Named(n) => {
+            c.expr(n.value)?
+            c.emit(.Copy, 1)?
+            c.name_op_named(n.target)?
+        },
+        .Yield(v) => {
+            if c.a.scopes[c.scope_].kind != .Function && c.a.scopes[c.scope_].kind != .Comprehension {
+                let s18 = c.a.text(b"'yield' outside function")
+                let s19 = c.a.text(b"'yield' outside function")
+                fail c.fail_(s19, c.a.exprs[e].line)
+            }
+            if v is .Some(x) {
+                c.expr(x)?
+            } else {
+                c.load_const(.None)?
+            }
+            c.yield_top()?
+        },
+        .YieldFrom(v) => {
+            if c.a.units[c.unit].flags & python.code.FLAGS_COROUTINE != 0 || c.a.units[c.unit].flags & python.code.FLAGS_ASYNC_GENERATOR != 0 {
+                let s20 = c.a.text(b"'yield from' inside async function")
+                let s21 = c.a.text(b"'yield from' inside async function")
+                fail c.fail_(s21, c.a.exprs[e].line)
+            }
+            c.expr(v)?
+            c.op0(.GetYieldFromIter)?
+            c.load_const(.None)?
+            let loop_ = c.here()
+            let exit = c.jump_from(.Send)?
+            c.op0(.YieldValue)?
+            c.emit(.Jump, loop_)?
+            c.patch(exit)
+            c.depth -= 1
+        },
+        .Await(v) => {
+            if !c.await_allowed() {
+                let outside = c.a.scopes[c.scope_].kind == .Module || c.a.scopes[c.scope_].kind == .Class
+                fail c.fail_(if outside { let s24 = c.a.text(b"'await' outside function")
+                        s24 } else { let s25 = c.a.text(b"'await' outside async function")
+                        s25 }, c.a.exprs[e].line)
+            }
+            c.expr(v)?
+            c.await_top()?
+        },
+    }
+    c.line = saved_line
+    c.nest -= 1
+}
+
+// Named expressions bind in the enclosing function, even inside a comprehension.
+priv fn Compiler.name_op_named(mut c: Compiler, name: python.Text) fails { python.Error } {
+    c.name_op(name, .Store)?
+}
+
+priv fn Compiler.constant(k: python.ast.Constant) -> Const {
+    match k {
+        .None => .None,
+        .True => .True,
+        .False => .False,
+        .Ellipsis => .Ellipsis,
+        .Int(v) => .Int(v),
+        .Float(v) => .Float(v),
+        .Imag(v) => .Imag(v),
+        .Str(v) => .Str(v),
+        .Bytes(v) => .Bytes(v),
+    }
+}
+
+// Fold a constant tuple expression, as CPython's optimizer folds `(1, 2)`.
+priv fn Compiler.fold(c: Compiler, e: u32) -> Option<Const> fails { python.Error } {
+    .None
+}
+
+priv fn Compiler.joined(mut c: Compiler, parts: python.List<python.ast.FString>) fails { python.Error } {
+    if parts.n == 0 {
+        let s1 = c.a.text(b"")
+        return c.load_const(.Str(s1))?
+    }
+    for i2: u32 in 0..parts.n {
+        let part = c.a.f_strings[parts.at + i2]
+        match part {
+            .Literal(l) => {
+                c.load_const(.Str(l.text))?
+            },
+            .Field(f) => {
+                c.expr(f.value)?
+                let conv: u32 = match f.conversion {
+                    's' => 1,
+                    'r' => 2,
+                    'a' => 3,
+                    _ => 0,
+                }
+                if f.spec is .Some(spec) {
+                    c.expr(spec)?
+                }
+                c.emit(.FormatValue, python.bit(f.spec.is_some()) | conv << 1)?
+            },
+        }
+    }
+    if parts.n != 1 || !(c.a.f_strings[parts.at + 0] is .Field(_)) {
+        c.emit(.BuildString, parts.n)?
+    }
+}
+
+priv fn Compiler.compare(mut c: Compiler, left: u32, ops: python.List<python.ast.CmpOp>, rights: python.List<u32>) fails { python.Error } {
+    c.expr(left)?
+    if ops.n == 1 {
+        c.expr(c.a.ids[rights.at + 0])?
+        return c.compare_op(c.a.cmp_ops[ops.at + 0])?
+    }
+    let cleanups: Vec<u32> = []
+    let xs2 = ops.sub(0, ops.n - 1)
+    let xs3 = rights.sub(0, rights.n - 1)
+    for i1: u32 in 0..xs2.n {
+        let op = c.a.cmp_ops[xs2.at + i1]
+        let r = c.a.ids[xs3.at + i1]
+        c.expr(r)?
+        c.emit(.Swap, 2)?
+        c.emit(.Copy, 2)?
+        c.compare_op(op)?
+        cleanups.push(c.jump_keeping(false)?)
+    }
+    c.expr(c.a.ids[rights.at + (rights.n - 1)])?
+    c.compare_op(c.a.cmp_ops[ops.at + (ops.n - 1)])?
+    let end = c.jump_from(.Jump)?
+    for i4: u64 in 0..cleanups.len() {
+        let at = cleanups[i4]
+        c.patch(at)
+    }
+    // Stack: the kept operand, the false result.
+    c.depth += 1
+    c.emit(.Swap, 2)?
+    c.op0(.PopTop)?
+    c.patch(end)
+}
+
+priv fn Compiler.compare_op(mut c: Compiler, op: python.ast.CmpOp) fails { python.Error } {
+    match op {
+        .Lt => {
+            c.emit(.CompareOp, python.code.CmpOp.Lt.tag().to_u32())?
+        },
+        .Le => {
+            c.emit(.CompareOp, python.code.CmpOp.Le.tag().to_u32())?
+        },
+        .Gt => {
+            c.emit(.CompareOp, python.code.CmpOp.Gt.tag().to_u32())?
+        },
+        .Ge => {
+            c.emit(.CompareOp, python.code.CmpOp.Ge.tag().to_u32())?
+        },
+        .Eq => {
+            c.emit(.CompareOp, python.code.CmpOp.Eq.tag().to_u32())?
+        },
+        .Ne => {
+            c.emit(.CompareOp, python.code.CmpOp.Ne.tag().to_u32())?
+        },
+        .Is => {
+            c.emit(.IsOp, 0)?
+        },
+        .IsNot => {
+            c.emit(.IsOp, 1)?
+        },
+        .In => {
+            c.emit(.ContainsOp, 0)?
+        },
+        .NotIn => {
+            c.emit(.ContainsOp, 1)?
+        },
+    }
+}
+
+priv fn Compiler.has_star(a: python.Arena, items: python.List<u32>) -> bool {
+    for i1: u32 in 0..items.n {
+        let item = a.ids[items.at + i1]
+        if a.exprs[item].kind is .Starred(_) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn Compiler.sequence(mut c: Compiler, items: python.List<u32>, build: python.code.Op) fails { python.Error } {
+    if !Compiler.has_star(c.a, items) {
+        if build == .BuildTuple {
+            if c.const_tuple(items)? is .Some(k) {
+                return c.load_const(k)?
+            }
+        }
+        // A long display builds its collection item by item, as CPython's
+        // `starunpack_helper` does past its stack guideline, so the stack stays small.
+        if items.n <= 30 {
+            for i1: u32 in 0..items.n {
+                let item = c.a.ids[items.at + i1]
+                c.expr(item)?
+            }
+            return c.emit(build, items.n)?
+        }
+        let kind: python.code.Op = if build == .BuildSet { .BuildSet } else { .BuildList }
+        c.emit(kind, 0)?
+        if build != .BuildSet {
+            if c.const_tuple(items)? is .Some(k) {
+                c.load_const(k)?
+                c.emit(.ListExtend, 1)?
+                if build == .BuildTuple {
+                    c.op0(.ListToTuple)?
+                }
+                return
+            }
+        }
+        for i2: u32 in 0..items.n {
+            let item = c.a.ids[items.at + i2]
+            c.expr(item)?
+            c.emit(if kind == .BuildSet { .SetAdd } else { .ListAppend }, 1)?
+        }
+        if build == .BuildTuple {
+            c.op0(.ListToTuple)?
+        }
+        return
+    }
+    // Build a list, extend it with each starred item, then convert.
+    let kind: python.code.Op = if build == .BuildSet { .BuildSet } else { .BuildList }
+    let pending: u32 = 0
+    let built = false
+    for i3: u32 in 0..items.n {
+        let item = c.a.ids[items.at + i3]
+        if c.a.exprs[item].kind is .Starred(_) {
+            if !built {
+                c.emit(kind, pending)?
+                built = true
+            } else if pending > 0 {
+                assert false
+            }
+            pending = 0
+            c.expr(c.a.exprs[item].kind.as_starred())?
+            c.emit(if kind == .BuildSet { .SetUpdate } else { .ListExtend }, 1)?
+        } else if built {
+            c.expr(item)?
+            c.emit(if kind == .BuildSet { .SetAdd } else { .ListAppend }, 1)?
+        } else {
+            c.expr(item)?
+            pending += 1
+        }
+    }
+    if build == .BuildTuple {
+        c.op0(.ListToTuple)?
+    }
+}
+
+priv fn Compiler.const_tuple(mut c: Compiler, items: python.List<u32>) -> Option<Const> fails { python.Error } {
+    if items.n == 0 {
+        return .Some(.Tuple(python.List { at: 0, n: 0 }))
+    }
+    let out: Vec<Const> = Vec.filled(items.n.to_u64(), Const.None)
+    for i1: u32 in 0..items.n {
+        let item = c.a.ids[items.at + i1]
+        if !(c.a.exprs[item].kind is .Constant(_)) {
+            return .None
+        }
+        out[i1] = Compiler.constant(c.a.exprs[item].kind.as_constant())
+    }
+    let l2 = c.a.list_consts(out)
+    .Some(.Tuple(l2))
+}
+
+priv fn Compiler.dict(mut c: Compiler, keys: python.List<Option<u32>>, values: python.List<u32>) fails { python.Error } {
+    let pending: u32 = 0
+    let built = false
+    for i1: u32 in 0..keys.n {
+        let k = c.a.opt_ids[keys.at + i1]
+        let v = c.a.ids[values.at + i1]
+        if k is .Some(key) {
+            c.expr(key)?
+            c.expr(v)?
+            pending += 1
+            // A long display merges its pairs 16 at a time, so the stack stays small.
+            if pending == 16 {
+                c.emit(.BuildMap, pending)?
+                if built {
+                    c.emit(.DictUpdate, 1)?
+                }
+                built = true
+                pending = 0
+            }
+            continue
+        }
+        if !built {
+            c.emit(.BuildMap, pending)?
+            built = true
+        } else if pending > 0 {
+            c.emit(.BuildMap, pending)?
+            c.emit(.DictUpdate, 1)?
+        }
+        pending = 0
+        c.expr(v)?
+        c.emit(.DictUpdate, 1)?
+    }
+    if !built {
+        return c.emit(.BuildMap, pending)?
+    }
+    if pending > 0 {
+        c.emit(.BuildMap, pending)?
+        c.emit(.DictUpdate, 1)?
+    }
+}
+
+priv fn Compiler.call(mut c: Compiler, func: u32, args: python.List<u32>, kws: python.List<python.ast.Keyword>) fails { python.Error } {
+    if c.a.exprs[func].kind is .Attribute(_) && !Compiler.has_star(c.a, args) && kws.n == 0 {
+        let ax = c.a.exprs[func].kind.as_attribute()
+        c.expr(ax.value)?
+        let t1 = c.mangle(ax.name)?
+        let t2 = c.name_index(t1)?
+        c.emit(.LoadMethod, t2)?
+        for i3: u32 in 0..args.n {
+            let arg = c.a.ids[args.at + i3]
+            c.expr(arg)?
+        }
+        return c.emit(.CallMethod, args.n)?
+    }
+    c.expr(func)?
+    c.call_args(args, kws, 0)?
+}
+
+/// Emit a call with `extra` positional arguments already pushed above the callable.
+priv fn Compiler.call_args(mut c: Compiler, args: python.List<u32>, kws: python.List<python.ast.Keyword>, extra: u32) fails { python.Error } {
+    let double_star = false
+    for i1: u32 in 0..kws.n {
+        let k = c.a.keywords[kws.at + i1]
+        if k.name.is_none() {
+            double_star = true
+        }
+    }
+    if !Compiler.has_star(c.a, args) && !double_star {
+        for i2: u32 in 0..args.n {
+            let arg = c.a.ids[args.at + i2]
+            c.expr(arg)?
+        }
+        let n: u32 = args.n + kws.n + extra
+        if kws.n == 0 {
+            return c.emit(.Call, n)?
+        }
+        let names: Vec<Const> = Vec.filled(kws.n.to_u64(), Const.None)
+        for i3: u32 in 0..kws.n {
+            let k = c.a.keywords[kws.at + i3]
+            c.expr(k.value)?
+            names[i3] = .Name(python.must(k.name))
+        }
+        let l4 = c.a.list_consts(names)
+        c.load_const(.Tuple(l4))?
+        return c.emit(.CallKw, n)?
+    }
+    // Collect positionals into a tuple and keywords into a dict.
+    c.emit(.BuildList, extra)?
+    for i5: u32 in 0..args.n {
+        let arg = c.a.ids[args.at + i5]
+        if c.a.exprs[arg].kind is .Starred(_) {
+            c.expr(c.a.exprs[arg].kind.as_starred())?
+            c.emit(.ListExtend, 1)?
+        } else {
+            c.expr(arg)?
+            c.emit(.ListAppend, 1)?
+        }
+    }
+    c.op0(.ListToTuple)?
+    if kws.n == 0 {
+        return c.emit(.CallEx, 0)?
+    }
+    c.emit(.BuildMap, 0)?
+    for i6: u32 in 0..kws.n {
+        let k = c.a.keywords[kws.at + i6]
+        if k.name is .Some(name) {
+            c.load_const(.Name(name))?
+            c.expr(k.value)?
+            c.emit(.BuildMap, 1)?
+        } else {
+            c.expr(k.value)?
+        }
+        c.op0(.DictMerge)?
+    }
+    c.emit(.CallEx, 1)?
+}
+
+priv fn Compiler.comprehension(mut c: Compiler, e: u32, gens: python.List<python.ast.Comprehension>, elt: u32, value: Option<u32>) fails { python.Error } {
+    let scope_ = c.table.lookup(python.expr_key(e))
+    if c.a.scopes[scope_].inlined {
+        return c.inline_comprehension(e, scope_, gens, elt, value)?
+    }
+    let unit = c.a.new_unit()
+    let qualname = c.qualify(c.a.scopes[scope_].name)?
+    c.a.units[unit] = Unit { name: c.a.scopes[scope_].name, qualname, first_line: c.a.exprs[e].line, argcount: 1 }
+    c.a.units[unit].flags = python.code.FLAGS_OPTIMIZED | python.code.FLAGS_NEWLOCALS
+    let is_gen = c.a.exprs[e].kind is .Generator(_)
+    if !is_gen {
+        c.async_comprehension_allowed(scope_, c.a.exprs[e].line)?
+    }
+    if is_gen {
+        c.a.units[unit].flags |= if c.a.scopes[scope_].coroutine { python.code.FLAGS_ASYNC_GENERATOR } else { python.code.FLAGS_GENERATOR }
+    }
+    if !is_gen && c.a.scopes[scope_].coroutine {
+        c.a.units[unit].flags |= python.code.FLAGS_COROUTINE
+    }
+    let line_ = c.a.exprs[e].line
+    let class_ = c.in_class_name
+    let outer = c.enter(scope_, unit, qualname, class_, line_, .None)
+    c.prologue()?
+    if !is_gen {
+        c.emit(match c.a.exprs[e].kind {
+                .ListComp(_) => .BuildList,
+                .SetComp(_) => .BuildSet,
+                _ => .BuildMap,
+            }, 0)?
+    }
+    c.comprehension_loop(e, gens, 0, elt, value)?
+    if is_gen {
+        c.load_const(.None)?
+    }
+    c.op0(.ReturnValue)?
+    c.finish(unit)?
+    c.leave(outer)
+    c.closure(scope_, unit, 0)?
+    c.expr(c.a.comprehensions[gens.at + 0].iter)?
+    c.op0(if c.a.comprehensions[gens.at + 0].is_async { .GetAiter } else { .GetIter })?
+    c.emit(.Call, 1)?
+    if c.a.scopes[scope_].coroutine && !is_gen {
+        c.await_top()?
+    }
+}
+
+/// Refuses an awaiting list, set or dict comprehension outside an async function, another
+/// comprehension, or top-level await, as CPython's compiler does.
+priv fn Compiler.async_comprehension_allowed(mut c: Compiler, scope_: u32, line: u32) fails { python.Error } {
+    assert c.a.scopes[scope_].kind == .Comprehension
+    assert !c.a.scopes[scope_].generator
+    if !c.a.scopes[scope_].coroutine {
+        return
+    }
+    if c.a.units[c.unit].flags & (python.code.FLAGS_COROUTINE | python.code.FLAGS_ASYNC_GENERATOR) != 0 {
+        return
+    }
+    if c.inlined.is_some() || c.a.scopes[c.scope_].kind == .Comprehension {
+        return
+    }
+    if c.a.scopes[c.scope_].kind == .Module && c.failure.top_await {
+        return
+    }
+    let s1 = c.a.text(b"asynchronous comprehension outside of an asynchronous function")
+    fail c.fail_(s1, line)
+}
+
+/// A frame slot that an inlined comprehension saves on entry and restores on exit.
+@derive(Copy)
+pub struct CompilerSaved {
+    slot: u32
+    cell: bool
+}
+
+/// Compiles a list, set or dict comprehension into the enclosing code, as CPython 3.12
+/// does (PEP 709): no function object and no frame, so tracing reports no call or return
+/// for it. Each local or cell it binds is saved on the stack around the loop and restored
+/// after it, also when an exception leaves it. This charges different fuel from a call of
+/// a comprehension function: the entry and exit instructions replace `make_function`,
+/// `call` and `return_value`, and each iteration runs the same instructions as before.
+priv fn Compiler.inline_comprehension(mut c: Compiler, e: u32, scope_: u32, gens: python.List<python.ast.Comprehension>, elt: u32, value: Option<u32>) fails { python.Error } {
+    assert c.a.scopes[scope_].inlined
+    assert !(c.a.exprs[e].kind is .Generator(_))
+    c.async_comprehension_allowed(scope_, c.a.exprs[e].line)?
+    c.expr(c.a.comprehensions[gens.at + 0].iter)?
+    c.op0(if c.a.comprehensions[gens.at + 0].is_async { .GetAiter } else { .GetIter })?
+    let saved: Vec<CompilerSaved> = []
+    for i1: u64 in 0..c.a.scopes[scope_].bindings.keys.len() {
+        let name = c.a.scopes[scope_].bindings.keys[i1]
+        let b = c.a.scopes[scope_].bindings.values[i1]
+        if std.bytes.eq(c.a.view(name), b".0") {
+            continue
+        }
+        let cell = b == .Cell || b == .Local && Compiler.host_cell(c.a, c.scope_, name)
+        if cell {
+            saved.push(CompilerSaved { slot: python.must(python.symtable.Scope.deref_index(mut c.a, c.scope_, name)), cell: true })
+        } else if b == .Local {
+            saved.push(CompilerSaved { slot: python.must(python.symtable.Scope.local_index(c.a, c.scope_, name)), cell: false })
+        }
+    }
+    for i2: u64 in 0..saved.len() {
+        let s = saved[i2]
+        c.emit(if s.cell { .SwapCell } else { .LoadFastAndClear }, s.slot)?
+    }
+    let n: u32 = saved.len().to_u32()
+    let cleanup: u32 = 0
+    if n > 0 {
+        c.emit(.Swap, n + 1)?
+        cleanup = c.jump_from(.SetupFinally)?
+    }
+    c.emit(match c.a.exprs[e].kind {
+            .ListComp(_) => .BuildList,
+            .SetComp(_) => .BuildSet,
+            _ => .BuildMap,
+        }, 0)?
+    c.emit(.Swap, 2)?
+    let outer = c.inlined
+    c.inlined = .Some(scope_)
+    c.comprehension_loop(e, gens, 0, elt, value)?
+    c.inlined = outer
+    if n == 0 {
+        return
+    }
+    c.op0(.PopBlock)?
+    let base = c.depth
+    let end = c.jump_from(.Jump)?
+    // An exception leaves the incomplete result under it, which the handler drops.
+    c.patch(cleanup)
+    c.depth = base + 1
+    c.emit(.Swap, 2)?
+    c.op0(.PopTop)?
+    let l3 = c.a.list_saved(saved)
+    c.restore_saved(l3)?
+    c.op0(.Reraise)?
+    c.depth = base
+    c.patch(end)
+    let l4 = c.a.list_saved(saved)
+    c.restore_saved(l4)?
+}
+
+/// Restores the slots `inlineComprehension` saved, which lie under the top value.
+priv fn Compiler.restore_saved(mut c: Compiler, saved: python.List<CompilerSaved>) fails { python.Error } {
+    assert saved.n > 0
+    let depth = c.depth
+    c.emit(.Swap, saved.n + 1)?
+    let i = saved.n
+    while i > 0 {
+        i -= 1
+        c.emit(if c.a.saved[saved.at + i].cell { .StoreCell } else { .StoreFast }, c.a.saved[saved.at + i].slot)?
+    }
+    assert c.depth == depth - saved.n.to_i32()
+}
+
+priv fn Compiler.comprehension_loop(mut c: Compiler, e: u32, gens: python.List<python.ast.Comprehension>, index: u64, elt: u32, value: Option<u32>) fails { python.Error } {
+    let g = c.a.comprehensions[gens.at + index.to_u32()]
+    if index == 0 {
+        // An inlined comprehension finds its first iterator on the stack.
+        if c.inlined.is_none() {
+            c.emit(.LoadFast, 0)?
+        }
+    } else {
+        c.expr(g.iter)?
+        c.op0(if g.is_async { .GetAiter } else { .GetIter })?
+    }
+    if g.is_async {
+        return c.async_comprehension(e, gens, index, elt, value)?
+    }
+    let start = c.here()
+    let exit = c.jump_from(.ForIter)?
+    c.store(g.target)?
+    let skips: Vec<u32> = []
+    for i1: u32 in 0..g.ifs.n {
+        let cond = c.a.ids[g.ifs.at + i1]
+        let s = c.jump_if(cond, false)?
+        python.extend(mut skips, s)
+    }
+    if index + 1 < gens.n.to_u64() {
+        c.comprehension_loop(e, gens, index + 1, elt, value)?
+    } else {
+        c.comprehension_element(e, gens.n.to_u64(), elt, value)?
+    }
+    for i2: u64 in 0..skips.len() {
+        let at = skips[i2]
+        c.patch_to(at, start)
+    }
+    c.emit(.Jump, start)?
+    c.patch(exit)
+    c.depth -= 1
+}
+
+priv fn Compiler.comprehension_element(mut c: Compiler, e: u32, depth: u64, elt: u32, value: Option<u32>) fails { python.Error } {
+    let below: u32 = (depth + 1).to_u32()
+    match c.a.exprs[e].kind {
+        .Generator(_) => {
+            c.expr(elt)?
+            c.yield_top()?
+            c.op0(.PopTop)?
+        },
+        .ListComp(_) => {
+            c.expr(elt)?
+            c.emit(.ListAppend, below)?
+        },
+        .SetComp(_) => {
+            c.expr(elt)?
+            c.emit(.SetAdd, below)?
+        },
+        _ => {
+            c.expr(elt)?
+            c.expr(python.must(value))?
+            c.emit(.MapAdd, below)?
+        },
+    }
+}
+
+priv fn Compiler.async_comprehension(mut c: Compiler, e: u32, gens: python.List<python.ast.Comprehension>, index: u64, elt: u32, value: Option<u32>) fails { python.Error } {
+    let g = c.a.comprehensions[gens.at + index.to_u32()]
+    let start = c.here()
+    let handler = c.jump_from(.SetupFinally)?
+    c.op0(.GetAnext)?
+    c.await_top()?
+    c.op0(.PopBlock)?
+    c.store(g.target)?
+    let skips: Vec<u32> = []
+    for i1: u32 in 0..g.ifs.n {
+        let cond = c.a.ids[g.ifs.at + i1]
+        let s = c.jump_if(cond, false)?
+        python.extend(mut skips, s)
+    }
+    if index + 1 < gens.n.to_u64() {
+        c.comprehension_loop(e, gens, index + 1, elt, value)?
+    } else {
+        c.comprehension_element(e, gens.n.to_u64(), elt, value)?
+    }
+    for i2: u64 in 0..skips.len() {
+        let at = skips[i2]
+        c.patch_to(at, start)
+    }
+    c.emit(.Jump, start)?
+    let base = c.depth - 1
+    c.patch(handler)
+    c.depth = base + 2
+    c.op0(.PushExcInfo)?
+    let s3 = c.a.text(b"StopAsyncIteration")
+    let t4 = c.name_index(s3)?
+    c.emit(.LoadGlobal, t4)?
+    c.op0(.CheckExcMatch)?
+    let other = c.jump_from(.PopJumpIfFalse)?
+    c.op0(.PopTop)?
+    c.op0(.PopExcept)?
+    c.op0(.PopTop)?
+    let done = c.jump_from(.Jump)?
+    c.patch(other)
+    c.depth = base + 3
+    c.op0(.Reraise)?
+    c.depth = base
+    c.patch(done)
+}
+

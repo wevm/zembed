@@ -1,0 +1,2690 @@
+// Ports src/python/parser.zig at 540b43a6.
+//
+// A recursive descent parser for Python 3.14's grammar, from tokens to the syntax tree in
+// `ast.zig`. It follows the precedence of CPython's PEG grammar (`Grammar/python.gram`) and
+// decodes string literals, including f-strings, whose replacement fields it parses again.
+namespace python.parser
+
+pub const KEYWORDS: [[u8]; 35] = [b"False", b"None", b"True", b"and", b"as", b"assert", b"async", b"await", b"break", b"class", b"continue", b"def", b"del", b"elif", b"else", b"except", b"finally", b"for", b"from", b"global", b"if", b"import", b"in", b"is", b"lambda", b"nonlocal", b"not", b"or", b"pass", b"raise", b"return", b"try", b"while", b"with", b"yield"]
+pub fn is_keyword(a: python.Arena, name: python.Text) -> bool {
+    for i1: u64 in 0..KEYWORDS.len() {
+        let k = KEYWORDS[i1]
+        if std.bytes.eq(k, a.view(name)) {
+            return true
+        }
+    }
+    false
+}
+
+/// The error of a `break`, `continue` or `return` that would leave an `except*` clause.
+pub const STAR_EXIT: [u8; 66] = b"'break', 'continue' and 'return' cannot appear in an except* block"
+pub struct Parser {
+    a: python.Arena
+    lex: python.lexer.Lexer
+    tok: python.lexer.Token
+    ahead: Option<python.lexer.Token> = .None
+    /// Nesting of function bodies, for `return`, `yield` and `await` checks.
+    functions: u32 = 0
+    /// The expression nesting being parsed, bounded by `ast.max_nest`.
+    nest: u32 = 0
+    loops: u32 = 0
+    /// Directly inside an `except*` clause body, which `break`, `continue` and `return` may
+    /// not leave. A loop, function or class body inside it clears it.
+    star_block: bool = false
+    /// Inside a t-string, whose errors name it in place of an f-string.
+    template: bool = false
+    /// Build the tree `ast.parse` returns: keep type parameters, type aliases, t-strings and
+    /// starred annotations as written, and leave the checks CPython's compiler makes, such as
+    /// `'return' outside function`, to the compiler.
+    ast_mode: bool = false
+    /// The end of the last token consumed that is not a newline, indent or dedent, which
+    /// ends the node built next.
+    last_line: u32 = 1
+    last_col: u32 = 0
+    /// The byte offset in the source just past that token.
+    last_end: u32 = 0
+    /// The module imports `annotations` from `__future__`, so annotations stay their source
+    /// text (PEP 563).
+    future_annotations: bool = false
+}
+
+/// A node's start: the line and column of its first token.
+@derive(Copy)
+pub struct ParserPos {
+    line: u32
+    col: u32
+}
+
+/// A parser of `src`, which `begin` readies by reading the first token.
+pub fn Parser.init(mut a: python.Arena, src: python.Text) -> Parser {
+    let lex = python.lexer.Lexer.init(a, src)
+    Parser { a: std.mem.replace(mut a, python.Arena.new()), lex, tok: python.lexer.Token { kind: .End, text: python.NO_TEXT, line: 1, col: 0 } }
+}
+
+/// Reads the first token. A failure keeps the lexer's message for `message`.
+pub fn Parser.begin(mut p: Parser) fails { python.Error } {
+    // The lexer starts past a UTF-8 byte order mark.
+    let bom = std.bytes.starts_with(p.a.view(p.lex.src), b"\xEF\xBB\xBF")
+    assert p.lex.pos == (if bom { 3 } else { 0 })
+    p.tok = p.lex.next(mut p.a)?
+    assert p.tok.line >= 1
+}
+
+pub fn Parser.message(mut p: Parser) -> python.Text {
+    if p.lex.message.n != 0 { p.lex.message } else { let s1 = p.a.text(b"invalid syntax")
+        s1 }
+}
+
+/// The 1-based byte column of the error, or 0 when the error names only its line.
+pub fn Parser.error_col(p: Parser) -> u32 {
+    if p.lex.error_line != 0 { p.lex.error_col } else { p.tok.col + 1 }
+}
+
+pub fn Parser.error_line(p: Parser) -> u32 {
+    if p.lex.error_line != 0 { p.lex.error_line } else { p.tok.line }
+}
+
+/// Enters one level of expression nesting, refused past `ast.max_nest`.
+priv fn Parser.deeper(mut p: Parser) fails { python.Error } {
+    p.nest += 1
+    if p.nest > python.ast.MAX_NEST {
+        fail p.fail_(python.ast.TOO_COMPLEX)
+    }
+}
+
+priv fn Parser.fail_(mut p: Parser, text: [u8]) -> python.Error {
+    if p.lex.message.n == 0 {
+        p.lex.message = if p.template && std.bytes.starts_with(text, b"f-string") { let s1 = p.a.text(python.cat([b"t", text[1..]]))
+            s1 } else { let s2 = p.a.text(text)
+            s2 }
+        p.lex.error_line = p.tok.line
+        p.lex.error_col = p.tok.col + 1
+    }
+    python.Error.SyntaxError
+}
+
+priv fn Parser.advance(mut p: Parser) -> python.lexer.Token fails { python.Error } {
+    let t = p.tok
+    match t.kind {
+        .Name | .Number | .String | .Op => {
+            p.last_line = t.end_line
+            p.last_col = t.end_col
+            p.last_end = p.offset_after(t)
+        },
+        .Newline | .Indent | .Dedent | .End => {
+
+        },
+    }
+    if p.ahead is .Some(ax) {
+        p.tok = ax
+        p.ahead = .None
+    } else {
+        p.tok = p.lex.next(mut p.a)?
+    }
+    t
+}
+
+priv fn Parser.peek(mut p: Parser) -> python.lexer.Token fails { python.Error } {
+    if p.ahead.is_none() {
+        p.ahead = .Some(p.lex.next(mut p.a)?)
+    }
+    python.must(p.ahead)
+}
+
+priv fn Parser.is_op(p: Parser, text: [u8]) -> bool {
+    p.tok.kind == .Op && std.bytes.eq(p.a.view(p.tok.text), text)
+}
+
+priv fn Parser.is_word(p: Parser, text: [u8]) -> bool {
+    p.tok.kind == .Name && std.bytes.eq(p.a.view(p.tok.text), text)
+}
+
+priv fn Parser.take_op(mut p: Parser, text: [u8]) -> bool fails { python.Error } {
+    if !p.is_op(text) {
+        return false
+    }
+    let _ = p.advance()?
+    true
+}
+
+priv fn Parser.take_word(mut p: Parser, text: [u8]) -> bool fails { python.Error } {
+    if !p.is_word(text) {
+        return false
+    }
+    let _ = p.advance()?
+    true
+}
+
+priv fn Parser.expect_op(mut p: Parser, text: [u8]) fails { python.Error } {
+    if !p.take_op(text)? {
+        let after = ParserPos { line: p.last_line, col: p.last_col }
+        if std.bytes.eq(text, b":") {
+            fail p.fail_pos(after, b"expected ':'")
+        }
+        fail p.fail_(b"invalid syntax")
+    }
+}
+
+priv fn Parser.expect_word(mut p: Parser, text: [u8]) fails { python.Error } {
+    if !p.take_word(text)? {
+        fail p.fail_(b"invalid syntax")
+    }
+}
+
+priv fn Parser.identifier(mut p: Parser) -> python.Text fails { python.Error } {
+    if p.tok.kind != .Name || is_keyword(p.a, p.tok.text) {
+        fail p.fail_(b"invalid syntax")
+    }
+    p.advance()?.text
+}
+
+/// Fails with `text` at `pos`, the start of the node it names, as CPython reports it.
+priv fn Parser.fail_pos(mut p: Parser, pos: ParserPos, text: [u8]) -> python.Error {
+    assert pos.line >= 1
+    let first = p.lex.message.n == 0
+    let err = p.fail_(text)
+    if first {
+        p.lex.error_line = pos.line
+        p.lex.error_col = pos.col + 1
+    }
+    err
+}
+
+/// The byte offset in the source just past `t`, or 0 for text from elsewhere.
+priv fn Parser.offset_after(p: Parser, t: python.lexer.Token) -> u32 {
+    let base = p.lex.src.at
+    let at_byte = t.text.at
+    if at_byte < base || at_byte + t.text.n > base + p.lex.src.n {
+        return 0
+    }
+    let end: u32 = at_byte - base + t.text.n
+    assert end <= p.lex.src.n
+    end
+}
+
+/// An annotation, which `from __future__ import annotations` keeps as its source text.
+priv fn Parser.annotation_expr(mut p: Parser) -> u32 fails { python.Error } {
+    let line = p.here()
+    let start = p.offset_after(p.tok).saturating_sub(p.tok.text.n)
+    let e = p.expression()?
+    if !p.future_annotations || p.ast_mode || p.last_end <= start {
+        return e
+    }
+    let source = p.lex.src.sub(start, p.last_end)
+    assert source.n > 0
+    p.new(line, .Constant(.Str(source)))?
+}
+
+priv fn Parser.here(p: Parser) -> ParserPos {
+    ParserPos { line: p.tok.line, col: p.tok.col }
+}
+
+priv fn Parser.at(t: python.lexer.Token) -> ParserPos {
+    ParserPos { line: t.line, col: t.col }
+}
+
+/// Where a node that starts with `e` starts, which includes the parentheses around it.
+priv fn Parser.start_of(a: python.Arena, e: u32) -> ParserPos {
+    if a.exprs[e].parens {
+        return ParserPos { line: a.exprs[e].paren_line, col: a.exprs[e].paren_col }
+    }
+    ParserPos { line: a.exprs[e].line, col: a.exprs[e].span.col }
+}
+
+/// The span from `start` to the end of the last token consumed.
+priv fn Parser.span_from(p: Parser, start: ParserPos) -> python.ast.Span {
+    assert start.line != 0
+    assert p.last_line != 0
+    python.ast.Span { col: start.col, end_line: p.last_line, end_col: p.last_col }
+}
+
+priv fn Parser.new(mut p: Parser, start: ParserPos, kind: python.ast.ExprKind) -> u32 fails { python.Error } {
+    let e = p.a.new_expr()
+    p.a.exprs[e] = python.ast.Expr { line: start.line, span: p.span_from(start), kind }
+    e
+}
+
+priv fn Parser.stmt(mut p: Parser, start: ParserPos, kind: python.ast.StmtKind) -> u32 fails { python.Error } {
+    let s = p.a.new_stmt()
+    p.a.stmts[s] = python.ast.Stmt { line: start.line, span: p.span_from(start), kind }
+    s
+}
+
+pub fn Parser.module(mut p: Parser) -> python.ast.Module fails { python.Error } {
+    let body: Vec<u32> = []
+    while p.tok.kind != .End {
+        if p.tok.kind == .Newline {
+            let _ = p.advance()?
+            continue
+        }
+        if p.tok.kind == .Indent {
+            let _ = p.fail_(b"unexpected indent")
+            fail .IndentationError
+        }
+        p.statement(mut body)?
+    }
+    let l1 = p.a.list_ids(body)
+    python.ast.Module { body: l1 }
+}
+
+/// A signature for `compile(..., "func_type")`: `(int, str) -> bool`.
+pub fn Parser.func_type(mut p: Parser) -> python.astencode.Root fails { python.Error } {
+    p.expect_op(b"(")?
+    let args: Vec<u32> = []
+    while !p.is_op(b")") {
+        args.push(p.expression()?)
+        if !p.take_op(b",")? {
+            break
+        }
+    }
+    p.expect_op(b")")?
+    p.expect_op(b"->")?
+    let returns = p.expression()?
+    assert p.last_line >= p.a.exprs[returns].line
+    let l1 = p.a.list_ids(args)
+    .FuncType(python.astencode.RootFuncType { argtypes: l1, returns })
+}
+
+/// Parse one statement, which a simple line may hold several of, into `out`.
+priv fn Parser.statement(mut p: Parser, mut out: Vec<u32>) fails { python.Error } {
+    if p.tok.kind == .Name {
+        if p.compound()? is .Some(s) {
+            return out.push(s)
+        }
+    } else if p.is_op(b"@") {
+        return out.push(p.decorated()?)
+    }
+    loop {
+        out.push(p.simple()?)
+        if !p.take_op(b";")? {
+            break
+        }
+        if p.tok.kind == .Newline {
+            break
+        }
+    }
+    if p.tok.kind != .Newline {
+        fail p.fail_(b"invalid syntax")
+    }
+    let _ = p.advance()?
+}
+
+priv fn Parser.block(mut p: Parser) -> python.List<u32> fails { python.Error } {
+    p.expect_op(b":")?
+    let body: Vec<u32> = []
+    if p.tok.kind != .Newline {
+        loop {
+            body.push(p.simple()?)
+            if !p.take_op(b";")? {
+                break
+            }
+            if p.tok.kind == .Newline {
+                break
+            }
+        }
+        if p.tok.kind != .Newline {
+            fail p.fail_(b"invalid syntax")
+        }
+        let _ = p.advance()?
+        let l1 = p.a.list_ids(body)
+        return l1
+    }
+    let _ = p.advance()?
+    if p.tok.kind != .Indent {
+        fail p.fail_(b"expected an indented block")
+    }
+    let _ = p.advance()?
+    while p.tok.kind != .Dedent && p.tok.kind != .End {
+        if p.tok.kind == .Newline {
+            let _ = p.advance()?
+            continue
+        }
+        p.statement(mut body)?
+    }
+    if p.tok.kind == .Dedent {
+        let _ = p.advance()?
+    }
+    assert body.len() != 0
+    let l2 = p.a.list_ids(body)
+    l2
+}
+
+priv fn Parser.compound(mut p: Parser) -> Option<u32> fails { python.Error } {
+    let word = p.tok.text
+    let line = p.here()
+    if std.bytes.eq(p.a.view(word), b"if") {
+        return .Some(p.if_stmt()?)
+    }
+    if std.bytes.eq(p.a.view(word), b"while") {
+        return .Some(p.while_stmt()?)
+    }
+    if std.bytes.eq(p.a.view(word), b"for") {
+        return .Some(p.for_stmt(false, line)?)
+    }
+    if std.bytes.eq(p.a.view(word), b"try") {
+        return .Some(p.try_stmt()?)
+    }
+    if std.bytes.eq(p.a.view(word), b"with") {
+        return .Some(p.with_stmt(false, line)?)
+    }
+    if std.bytes.eq(p.a.view(word), b"def") {
+        return .Some(p.func_def(python.List { at: 0, n: 0 }, false, line)?)
+    }
+    if std.bytes.eq(p.a.view(word), b"class") {
+        return .Some(p.class_def(python.List { at: 0, n: 0 }, line)?)
+    }
+    if std.bytes.eq(p.a.view(word), b"async") {
+        let next_tok = p.peek()?
+        if next_tok.kind != .Name {
+            return .None
+        }
+        let _ = p.advance()?
+        if p.is_word(b"def") {
+            return .Some(p.func_def(python.List { at: 0, n: 0 }, true, line)?)
+        }
+        if p.is_word(b"for") {
+            return .Some(p.for_stmt(true, line)?)
+        }
+        if p.is_word(b"with") {
+            return .Some(p.with_stmt(true, line)?)
+        }
+        fail p.fail_(b"invalid syntax")
+    }
+    if std.bytes.eq(p.a.view(word), b"match") {
+        return p.match_stmt()?
+    }
+    .None
+}
+
+priv fn Parser.decorated(mut p: Parser) -> u32 fails { python.Error } {
+    let decorators: Vec<u32> = []
+    let line = p.here()
+    while p.take_op(b"@")? {
+        decorators.push(p.named_expression()?)
+        if p.tok.kind != .Newline {
+            fail p.fail_(b"invalid syntax")
+        }
+        let _ = p.advance()?
+    }
+    // CPython's tree starts a decorated definition at its keyword, and its code at the
+    // first decorator.
+    let start: ParserPos = if p.ast_mode { p.here() } else { line }
+    if p.is_word(b"def") {
+        let l1 = p.a.list_ids(decorators)
+        return p.func_def(l1, false, start)?
+    }
+    if p.is_word(b"class") {
+        let l2 = p.a.list_ids(decorators)
+        return p.class_def(l2, start)?
+    }
+    if p.take_word(b"async")? {
+        if p.is_word(b"def") {
+            let l3 = p.a.list_ids(decorators)
+            return p.func_def(l3, true, start)?
+        }
+    }
+    fail p.fail_(b"invalid syntax")
+}
+
+priv fn Parser.if_stmt(mut p: Parser) -> u32 fails { python.Error } {
+    let line = Parser.at(p.advance()?)
+    let cond = p.named_expression()?
+    let body = p.block()?
+    let else_body: python.List<u32> = python.List { at: 0, n: 0 }
+    if p.is_word(b"elif") {
+        let nested = p.if_stmt()?
+        let l1 = p.a.list_ids([nested])
+        else_body = l1
+    } else if p.take_word(b"else")? {
+        else_body = p.block()?
+    }
+    p.stmt(line, .If(python.ast.StmtIf { cond, body, else_body }))?
+}
+
+priv fn Parser.while_stmt(mut p: Parser) -> u32 fails { python.Error } {
+    let line = Parser.at(p.advance()?)
+    let cond = p.named_expression()?
+    p.loops += 1
+    let star_block = p.star_block
+    p.star_block = false
+    let body = p.block()?
+    p.star_block = star_block
+    p.loops -= 1
+    let else_body: python.List<u32> = if p.take_word(b"else")? { p.block()? } else { python.List { at: 0, n: 0 } }
+    p.stmt(line, .While(python.ast.StmtWhile { cond, body, else_body }))?
+}
+
+priv fn Parser.for_stmt(mut p: Parser, is_async: bool, line: ParserPos) -> u32 fails { python.Error } {
+    let _ = p.advance()?
+    let for_target = p.target_list()?
+    p.expect_word(b"in")?
+    let iter = p.star_expressions()?
+    p.loops += 1
+    let star_block = p.star_block
+    p.star_block = false
+    let body = p.block()?
+    p.star_block = star_block
+    p.loops -= 1
+    let else_body: python.List<u32> = if p.take_word(b"else")? { p.block()? } else { python.List { at: 0, n: 0 } }
+    p.stmt(line, .For(python.ast.StmtFor { target: for_target, iter, body, else_body, is_async }))?
+}
+
+priv fn Parser.try_stmt(mut p: Parser) -> u32 fails { python.Error } {
+    let line = Parser.at(p.advance()?)
+    let body = p.block()?
+    let handlers: Vec<python.ast.Handler> = []
+    let star = false
+    while p.is_word(b"except") {
+        let hline = Parser.at(p.advance()?)
+        let this_star = p.take_op(b"*")?
+        if handlers.len() > 0 && this_star != star {
+            let both = b"cannot have both 'except' and 'except*' on the same 'try'"
+            fail p.fail_at(both, hline.line)
+        }
+        star = this_star
+        let h = python.ast.Handler { type_: .None, name: .None, body: python.List { at: 0, n: 0 }, line: hline.line }
+        if star && p.is_op(b":") {
+            fail p.fail_(b"expected one or more exception types")
+        }
+        if !p.is_op(b":") {
+            h.type_ = .Some(p.expression()?)
+            if p.is_op(b",") {
+                let items: Vec<u32> = []
+                items.push(python.must(h.type_))
+                while p.take_op(b",")? {
+                    items.push(p.expression()?)
+                }
+                let x2 = Parser.start_of(p.a, items[0])
+                let l1 = p.a.list_ids(items)
+                h.type_ = .Some(p.new(x2, .Tuple(l1))?)
+            }
+            if p.take_word(b"as")? {
+                h.name = .Some(p.identifier()?)
+            }
+        }
+        let star_block = p.star_block
+        p.star_block = star
+        h.body = p.block()?
+        p.star_block = star_block
+        h.span = p.span_from(hline)
+        handlers.push(h)
+    }
+    let else_body: python.List<u32> = if handlers.len() > 0 && p.take_word(b"else")? { p.block()? } else { python.List { at: 0, n: 0 } }
+    let final: python.List<u32> = if p.take_word(b"finally")? { p.block()? } else { python.List { at: 0, n: 0 } }
+    if handlers.len() == 0 && final.n == 0 {
+        fail p.fail_(b"expected 'except' or 'finally' block")
+    }
+    let l3 = p.a.list_handlers(handlers)
+    p.stmt(line, .Try(python.ast.StmtTry { body, handlers: l3, else_body, final, star }))?
+}
+
+priv fn Parser.with_stmt(mut p: Parser, is_async: bool, line: ParserPos) -> u32 fails { python.Error } {
+    let _ = p.advance()?
+    let items: Vec<python.ast.WithItem> = []
+    let paren = p.is_op(b"(") && p.parenthesized_with(mut items)?
+    if !paren {
+        loop {
+            items.push(p.with_item()?)
+            if !p.take_op(b",")? {
+                break
+            }
+        }
+    }
+    let body = p.block()?
+    let l1 = p.a.list_with_items(items)
+    p.stmt(line, .With(python.ast.StmtWith { items: l1, body, is_async }))?
+}
+
+// `with (a as b, c):` groups its items. A parenthesized expression is one item instead.
+priv fn Parser.parenthesized_with(mut p: Parser, mut items: Vec<python.ast.WithItem>) -> bool fails { python.Error } {
+    let save_lex = p.lex
+    let save_tok = p.tok
+    let save_ahead = p.ahead
+    let _ = p.advance()?
+    let ok = true
+    while !p.is_op(b")") {
+        let item: python.ast.WithItem = match try p.with_item() {
+            .Ok(v) => v,
+            .Err(_) => {
+                ok = false
+                break
+            },
+        }
+        items.push(item)
+        if !p.take_op(b",")? {
+            break
+        }
+    }
+    if ok && p.take_op(b")")? && p.is_op(b":") {
+        return true
+    }
+    items.clear()
+    p.lex = save_lex
+    p.tok = save_tok
+    p.ahead = save_ahead
+    false
+}
+
+priv fn Parser.with_item(mut p: Parser) -> python.ast.WithItem fails { python.Error } {
+    let context = p.expression()?
+    let vars: Option<u32> = if p.take_word(b"as")? { .Some(p.target()?) } else { .None }
+    python.ast.WithItem { context, vars }
+}
+
+priv fn Parser.func_def(mut p: Parser, decorators: python.List<u32>, is_async: bool, line: ParserPos) -> u32 fails { python.Error } {
+    let _ = p.advance()?
+    let name = p.identifier()?
+    if std.bytes.eq(p.a.view(name), b"__debug__") {
+        fail p.fail_(b"cannot assign to __debug__")
+    }
+    let tparams: python.List<python.ast.TypeParam> = if p.is_op(b"[") { p.type_params()? } else { python.List { at: 0, n: 0 } }
+    p.expect_op(b"(")?
+    let s1 = p.a.text(b")")
+    let args = p.parameters(s1, true)?
+    p.expect_op(b")")?
+    let returns: Option<u32> = if p.take_op(b"->")? { .Some(p.annotation_expr()?) } else { .None }
+    let loops = p.loops
+    let star_block = p.star_block
+    p.loops = 0
+    p.star_block = false
+    p.functions += 1
+    let body = p.block()?
+    p.functions -= 1
+    p.loops = loops
+    p.star_block = star_block
+    let keep = tparams.n == 0 || p.ast_mode
+    let def = p.stmt(line, .Function(python.ast.StmtFunction { name, args, body, decorators: if keep { decorators } else { python.List { at: 0, n: 0 } }, returns, is_async, type_params: if p.ast_mode { tparams } else { python.List { at: 0, n: 0 } } }))?
+    if keep {
+        return def
+    }
+    python.typeparams.wrap(mut p.a, tparams, def, decorators)?
+}
+
+/// A type parameter list after a function or class name, through its `]` (PEP 695).
+priv fn Parser.type_params(mut p: Parser) -> python.List<python.ast.TypeParam> fails { python.Error } {
+    p.expect_op(b"[")?
+    let list: Vec<python.ast.TypeParam> = []
+    while !p.is_op(b"]") {
+        let line = p.here()
+        let kind: python.ast.TypeParamKind = if p.take_op(b"**")? { .Paramspec } else if p.take_op(b"*")? { .Typevartuple } else { .Typevar }
+        let name = p.identifier()?
+        for i1: u64 in 0..list.len() {
+            let prev = list[i1]
+            if p.a.same(prev.name, name) {
+                fail p.fail_(python.cat([b"duplicate type parameter '", p.a.view(name), b"'"]))
+            }
+        }
+        let bound_at = p.here()
+        let bound: Option<u32> = if p.take_op(b":")? { .Some(p.expression()?) } else { .None }
+        if bound is .Some(b) {
+            if kind != .Typevar {
+                let what = if p.a.exprs[b].kind is .Tuple(_) { b"constraints"[..] } else { b"bound"[..] }
+                let who = if kind == .Paramspec { b"ParamSpec"[..] } else { b"TypeVarTuple"[..] }
+                fail p.fail_pos(bound_at, python.cat([b"cannot use ", what, b" with ", who]))
+            }
+        }
+        let default: Option<u32> = .None
+        if p.take_op(b"=")? {
+            if kind != .Typevartuple && p.is_op(b"*") {
+                fail p.fail_(b"invalid syntax")
+            }
+            default = if kind == .Typevartuple && p.is_op(b"*") { .Some(p.starred_item()?) } else { .Some(p.expression()?) }
+        }
+        if default.is_none() {
+            for i2: u64 in 0..list.len() {
+                let prev = list[i2]
+                if prev.default.is_none() {
+                    continue
+                }
+                let fmt = b"non-default type parameter '{s}' follows default type parameter"
+                fail p.fail_(b"")
+            }
+        }
+        list.push(python.ast.TypeParam { name, kind, bound, default, line: line.line, span: p.span_from(line) })
+        if !p.take_op(b",")? {
+            break
+        }
+    }
+    p.expect_op(b"]")?
+    if list.len() == 0 {
+        fail p.fail_(b"Type parameter list cannot be empty")
+    }
+    let l3 = p.a.list_type_params(list)
+    l3
+}
+
+priv fn Parser.class_def(mut p: Parser, decorators: python.List<u32>, line: ParserPos) -> u32 fails { python.Error } {
+    let _ = p.advance()?
+    let name = p.identifier()?
+    if std.bytes.eq(p.a.view(name), b"__debug__") {
+        fail p.fail_(b"cannot assign to __debug__")
+    }
+    let tparams: python.List<python.ast.TypeParam> = if p.is_op(b"[") { p.type_params()? } else { python.List { at: 0, n: 0 } }
+    let bases: python.List<u32> = python.List { at: 0, n: 0 }
+    let kws: python.List<python.ast.Keyword> = python.List { at: 0, n: 0 }
+    let paren = p.here()
+    if p.take_op(b"(")? {
+        p.call_arguments(paren, mut bases, mut kws)?
+    }
+    let loops = p.loops
+    let functions = p.functions
+    let star_block = p.star_block
+    p.loops = 0
+    p.functions = 0
+    p.star_block = false
+    let body = p.block()?
+    p.loops = loops
+    p.functions = functions
+    p.star_block = star_block
+    let keep = tparams.n == 0 || p.ast_mode
+    let class = p.stmt(line, .Class(python.ast.StmtClass { name, bases, keywords: kws, body, decorators: if keep { decorators } else { python.List { at: 0, n: 0 } }, type_params: if p.ast_mode { tparams } else { python.List { at: 0, n: 0 } } }))?
+    if keep {
+        return class
+    }
+    python.typeparams.wrap(mut p.a, tparams, class, decorators)?
+}
+
+/// Parameters up to `close`. Lambdas take no annotations.
+priv fn Parser.parameters(mut p: Parser, close: python.Text, annotated: bool) -> u32 fails { python.Error } {
+    let ax = p.a.new_arguments()
+    p.a.arguments[ax] = python.ast.Arguments {}
+    let plain: Vec<python.ast.Arg> = []
+    let defaults: Vec<u32> = []
+    let kwonly: Vec<python.ast.Arg> = []
+    let kw_defaults: Vec<Option<u32>> = []
+    let star = false
+    while !p.is_op(p.a.view(close)) {
+        if p.take_op(b"/")? {
+            if star || p.a.arguments[ax].posonly.n != 0 || plain.len() == 0 {
+                fail p.fail_(b"invalid syntax")
+            }
+            let l1 = p.a.list_args(plain)
+            plain.clear()
+            p.a.arguments[ax].posonly = l1
+        } else if p.take_op(b"**")? {
+            p.a.arguments[ax].kwarg = .Some(p.param(annotated)?)
+            let _ = p.take_op(b",")?
+            if !p.is_op(p.a.view(close)) {
+                fail p.fail_(b"arguments cannot follow var-keyword argument")
+            }
+            break
+        } else if p.take_op(b"*")? {
+            if star {
+                fail p.fail_(b"* argument may appear only once")
+            }
+            star = true
+            if !p.is_op(b",") && !p.is_op(p.a.view(close)) {
+                p.a.arguments[ax].vararg = .Some(p.var_param(annotated && !p.is_op(b"*"))?)
+            }
+        } else {
+            let arg = p.param(annotated)?
+            let default: Option<u32> = if p.take_op(b"=")? { .Some(p.expression()?) } else { .None }
+            if star {
+                kwonly.push(arg)
+                kw_defaults.push(default)
+            } else {
+                plain.push(arg)
+                if default is .Some(d) {
+                    defaults.push(d)
+                } else if defaults.len() != 0 {
+                    fail p.fail_(b"parameter without a default follows parameter with a default")
+                }
+            }
+        }
+        if !p.take_op(b",")? {
+            break
+        }
+    }
+    let l2 = p.a.list_args(plain)
+    p.a.arguments[ax].args = l2
+    let l3 = p.a.list_ids(defaults)
+    p.a.arguments[ax].defaults = l3
+    let l4 = p.a.list_args(kwonly)
+    p.a.arguments[ax].kwonly = l4
+    let l5 = p.a.list_opt_ids(kw_defaults)
+    p.a.arguments[ax].kw_defaults = l5
+    ax
+}
+
+/// The `*args` parameter, whose annotation may be starred, as `*args: *Ts` (PEP 646).
+priv fn Parser.var_param(mut p: Parser, annotated: bool) -> python.ast.Arg fails { python.Error } {
+    let line = p.here()
+    if !annotated {
+        return p.param(false)?
+    }
+    let name = p.identifier()?
+    let annotation: Option<u32> = .None
+    if p.take_op(b":")? {
+        annotation = if p.is_op(b"*") { .Some(p.starred_item()?) } else { .Some(p.annotation_expr()?) }
+    }
+    python.ast.Arg { name, annotation, line: line.line, span: p.span_from(line) }
+}
+
+/// `*Ts` as a default or an annotation. The compiler reads it as the one item that `*Ts`
+/// unpacks to, which `(*Ts,)[0]` evaluates, and the tree for `ast` keeps it starred.
+priv fn Parser.starred_item(mut p: Parser) -> u32 fails { python.Error } {
+    let line = p.here()
+    p.expect_op(b"*")?
+    let t1: python.ast.ExprKind = .Starred(p.bitwise_or()?)
+    let starred = p.new(line, t1)?
+    if p.ast_mode {
+        return starred
+    }
+    Parser.unstar(mut p.a, starred)?
+}
+
+/// `(*Ts,)[0]` for the starred expression `starred`, at its position.
+pub fn Parser.unstar(mut a: python.Arena, starred: u32) -> u32 fails { python.Error } {
+    assert a.exprs[starred].kind is .Starred(_)
+    let one: Vec<u32> = Vec.filled(1, 0)
+    one[0] = starred
+    let tuple = a.new_expr()
+    let l1 = a.list_ids(one)
+    a.exprs[tuple] = python.ast.Expr { line: a.exprs[starred].line, span: a.exprs[starred].span, kind: .Tuple(l1) }
+    let zero = a.new_expr()
+    let s2 = a.text(b"0")
+    a.exprs[zero] = python.ast.Expr { line: a.exprs[starred].line, span: a.exprs[starred].span, kind: .Constant(.Int(s2)) }
+    let index = a.new_expr()
+    a.exprs[index] = python.ast.Expr { line: a.exprs[starred].line, span: a.exprs[starred].span, kind: .Subscript(python.ast.ExprSubscript { value: tuple, index: zero }) }
+    assert a.exprs[index].line != 0 || a.exprs[starred].line == 0
+    index
+}
+
+priv fn Parser.param(mut p: Parser, annotated: bool) -> python.ast.Arg fails { python.Error } {
+    let line = p.here()
+    let name = p.identifier()?
+    let annotation: Option<u32> = if annotated && p.take_op(b":")? { .Some(p.annotation_expr()?) } else { .None }
+    python.ast.Arg { name, annotation, line: line.line, span: p.span_from(line) }
+}
+
+priv fn Parser.simple(mut p: Parser) -> u32 fails { python.Error } {
+    let line = p.here()
+    if p.tok.kind == .Name {
+        let w = p.tok.text
+        if std.bytes.eq(p.a.view(w), b"pass") {
+            let _ = p.advance()?
+            return p.stmt(line, .Pass)?
+        }
+        if std.bytes.eq(p.a.view(w), b"break") {
+            let _ = p.advance()?
+            if p.star_block && !p.ast_mode {
+                fail p.fail_(STAR_EXIT)
+            }
+            if p.loops == 0 && !p.ast_mode {
+                fail p.fail_(b"'break' outside loop")
+            }
+            return p.stmt(line, .Break)?
+        }
+        if std.bytes.eq(p.a.view(w), b"continue") {
+            let _ = p.advance()?
+            if p.star_block && !p.ast_mode {
+                fail p.fail_(STAR_EXIT)
+            }
+            if p.loops == 0 && !p.ast_mode {
+                fail p.fail_(b"'continue' not properly in loop")
+            }
+            return p.stmt(line, .Continue)?
+        }
+        if std.bytes.eq(p.a.view(w), b"return") {
+            return p.return_stmt()?
+        }
+        if std.bytes.eq(p.a.view(w), b"yield") {
+            let t1: python.ast.StmtKind = .Expr(p.yield_expr()?)
+            return p.stmt(line, t1)?
+        }
+        if std.bytes.eq(p.a.view(w), b"raise") {
+            return p.raise_stmt()?
+        }
+        if std.bytes.eq(p.a.view(w), b"global") || std.bytes.eq(p.a.view(w), b"nonlocal") {
+            return p.scope_stmt()?
+        }
+        if std.bytes.eq(p.a.view(w), b"del") {
+            let _ = p.advance()?
+            if p.is_op(b"*") {
+                fail p.fail_(b"cannot delete starred")
+            }
+            let targets = p.expr_list()?
+            for i2: u32 in 0..targets.n {
+                let t = p.a.ids[targets.at + i2]
+                p.check_delete(t)?
+            }
+            return p.stmt(line, .Delete(targets))?
+        }
+        if std.bytes.eq(p.a.view(w), b"assert") {
+            let _ = p.advance()?
+            let cond = p.expression()?
+            let msg: Option<u32> = if p.take_op(b",")? { .Some(p.expression()?) } else { .None }
+            return p.stmt(line, .Assert(python.ast.StmtAssert { cond, msg }))?
+        }
+        if std.bytes.eq(p.a.view(w), b"import") {
+            return p.import_stmt(line)?
+        }
+        if std.bytes.eq(p.a.view(w), b"from") {
+            return p.from_stmt(line)?
+        }
+        if std.bytes.eq(p.a.view(w), b"type") {
+            let n = p.peek()?
+            if n.kind == .Name {
+                return p.type_alias()?
+            }
+        }
+        // `lazy` is a soft keyword before `import` and `from` (PEP 810). The import runs
+        // at once, which differs from CPython 3.15 only in when its side effects happen.
+        if std.bytes.eq(p.a.view(w), b"lazy") {
+            let n = p.peek()?
+            if n.kind == .Name && (std.bytes.eq(p.a.view(n.text), b"import") || std.bytes.eq(p.a.view(n.text), b"from")) {
+                let _ = p.advance()?
+                let s = if std.bytes.eq(p.a.view(n.text), b"import") { p.import_stmt(line)? } else { p.from_stmt(line)? }
+                p.a.stmts[s].lazy = true
+                return s
+            }
+        }
+    }
+    p.expr_stmt()?
+}
+
+priv fn Parser.type_alias(mut p: Parser) -> u32 fails { python.Error } {
+    let line = Parser.at(p.advance()?)
+    let name_at = p.here()
+    let t1: python.ast.ExprKind = .Name(p.identifier()?)
+    let alias_name = p.new(name_at, t1)?
+    let params: python.List<python.ast.TypeParam> = if p.is_op(b"[") { p.type_params()? } else { python.List { at: 0, n: 0 } }
+    p.expect_op(b"=")?
+    let v = p.expression()?
+    if !p.ast_mode {
+        return python.typeparams.alias(mut p.a, p.a.exprs[alias_name].kind.as_name(), params, v, line.line)?
+    }
+    p.stmt(line, .TypeAlias(python.ast.StmtTypeAlias { name: alias_name, params, value: v }))?
+}
+
+priv fn Parser.return_stmt(mut p: Parser) -> u32 fails { python.Error } {
+    let line = Parser.at(p.advance()?)
+    if p.functions == 0 && !p.ast_mode {
+        fail p.fail_pos(line, b"'return' outside function")
+    }
+    if p.star_block && !p.ast_mode {
+        fail p.fail_(STAR_EXIT)
+    }
+    let value: Option<u32> = if p.tok.kind == .Newline || p.is_op(b";") { .None } else { .Some(p.star_expressions()?) }
+    p.stmt(line, .Return(value))?
+}
+
+priv fn Parser.raise_stmt(mut p: Parser) -> u32 fails { python.Error } {
+    let line = Parser.at(p.advance()?)
+    if p.tok.kind == .Newline || p.is_op(b";") {
+        return p.stmt(line, .Raise(python.ast.StmtRaise { exc: .None, cause: .None }))?
+    }
+    let exc = p.expression()?
+    let cause: Option<u32> = if p.take_word(b"from")? { .Some(p.expression()?) } else { .None }
+    p.stmt(line, .Raise(python.ast.StmtRaise { exc: .Some(exc), cause }))?
+}
+
+priv fn Parser.scope_stmt(mut p: Parser) -> u32 fails { python.Error } {
+    let t = p.advance()?
+    let names: Vec<python.Text> = []
+    loop {
+        names.push(p.identifier()?)
+        if !p.take_op(b",")? {
+            break
+        }
+    }
+    if std.bytes.eq(p.a.view(t.text), b"global") {
+        let x2 = Parser.at(t)
+        let l1 = p.a.list_names(names)
+        return p.stmt(x2, .Global(l1))?
+    }
+    let x4 = Parser.at(t)
+    let l3 = p.a.list_names(names)
+    p.stmt(x4, .Nonlocal(l3))?
+}
+
+priv fn Parser.dotted_name(mut p: Parser) -> python.Text fails { python.Error } {
+    let out: Vec<u8> = []
+    out.push_bytes(p.a.view(p.identifier()?))
+    while p.take_op(b".")? {
+        out.push('.')
+        out.push_bytes(p.a.view(p.identifier()?))
+    }
+    let s1 = p.a.text(out)
+    s1
+}
+
+priv fn Parser.import_stmt(mut p: Parser, line: ParserPos) -> u32 fails { python.Error } {
+    let _ = p.advance()?
+    let names: Vec<python.ast.Alias> = []
+    loop {
+        let start = p.here()
+        let name = p.dotted_name()?
+        let asname: Option<python.Text> = if p.take_word(b"as")? { .Some(p.identifier()?) } else { .None }
+        names.push(p.alias(start, name, asname))
+        if !p.take_op(b",")? {
+            break
+        }
+    }
+    let l1 = p.a.list_aliases(names)
+    p.stmt(line, .Import(l1))?
+}
+
+priv fn Parser.alias(p: Parser, start: ParserPos, name: python.Text, asname: Option<python.Text>) -> python.ast.Alias {
+    assert name.n > 0
+    assert start.line <= p.last_line
+    python.ast.Alias { name, asname, line: start.line, span: p.span_from(start) }
+}
+
+priv fn Parser.from_stmt(mut p: Parser, line: ParserPos) -> u32 fails { python.Error } {
+    let _ = p.advance()?
+    let level: u32 = 0
+    loop {
+        if p.take_op(b".")? {
+            level += 1
+        } else if p.take_op(b"...")? {
+            level += 3
+        } else {
+            break
+        }
+    }
+    let module_name: Option<python.Text> = if level == 0 || !p.is_word(b"import") { .Some(p.dotted_name()?) } else { .None }
+    p.expect_word(b"import")?
+    let names: Vec<python.ast.Alias> = []
+    let star = p.here()
+    if p.take_op(b"*")? {
+        let s1 = p.a.text(b"*")
+        names.push(p.alias(star, s1, .None))
+    } else {
+        let paren = p.take_op(b"(")?
+        loop {
+            let start = p.here()
+            let name = p.identifier()?
+            let asname: Option<python.Text> = if p.take_word(b"as")? { .Some(p.identifier()?) } else { .None }
+            names.push(p.alias(start, name, asname))
+            if !p.take_op(b",")? {
+                break
+            }
+            if paren && p.is_op(b")") {
+                break
+            }
+        }
+        if paren {
+            p.expect_op(b")")?
+        }
+    }
+    if module_name is .Some(m) {
+        if std.bytes.eq(p.a.view(m), b"__future__") {
+            for i2: u64 in 0..names.len() {
+                let ax = names[i2]
+                if std.bytes.eq(p.a.view(ax.name), b"annotations") {
+                    p.future_annotations = true
+                }
+            }
+        }
+    }
+    let l3 = p.a.list_aliases(names)
+    p.stmt(line, .ImportFrom(python.ast.StmtImportFrom { module: module_name, names: l3, level }))?
+}
+
+priv fn Parser.aug_op(a: python.Arena, text: python.Text) -> Option<python.ast.BinOp> {
+    let table: [([u8], python.ast.BinOp); 13] = [(b"+=", .Add), (b"-=", .Sub), (b"*=", .Mul), (b"@=", .Matmul), (b"/=", .Div), (b"//=", .Floordiv), (b"%=", .Mod), (b"**=", .Pow), (b"<<=", .Lshift), (b">>=", .Rshift), (b"|=", .Bitor), (b"^=", .Bitxor), (b"&=", .Bitand)]
+    for i1: u64 in 0..table.len() {
+        let entry = table[i1]
+        if std.bytes.eq(entry.0, a.view(text)) {
+            return .Some(entry.1)
+        }
+    }
+    .None
+}
+
+priv fn Parser.expr_stmt(mut p: Parser) -> u32 fails { python.Error } {
+    let line = p.here()
+    let first = p.star_expressions()?
+    if p.tok.kind == .Op {
+        if Parser.aug_op(p.a, p.tok.text) is .Some(op) {
+            let _ = p.advance()?
+            p.check_target(first, false)?
+            let value = if p.is_word(b"yield") { p.yield_expr()? } else { p.star_expressions()? }
+            return p.stmt(line, .AugAssign(python.ast.StmtAugAssign { target: first, op, value }))?
+        }
+        if p.is_op(b":") {
+            let _ = p.advance()?
+            match p.a.exprs[first].kind {
+                .Tuple(_) => fail p.fail_(b"only single target (not tuple) can be annotated"),
+                .List(_) => fail p.fail_(b"only single target (not list) can be annotated"),
+                .Name(_) | .Attribute(_) => {
+                    let s1 = p.a.text(b"assign to")
+                    p.check_debug(first, s1)?
+                },
+                .Subscript(_) => {
+
+                },
+                _ => fail p.fail_(b"illegal target for annotation"),
+            }
+            let annotation = p.annotation_expr()?
+            let value: Option<u32> = if p.take_op(b"=")? { .Some(p.assign_value()?) } else { .None }
+            let simple_name = p.a.exprs[first].kind is .Name(_) && !p.a.exprs[first].parens
+            return p.stmt(line, .AnnAssign(python.ast.StmtAnnAssign { target: first, annotation, value, simple: simple_name }))?
+        }
+    }
+    if !p.is_op(b"=") {
+        return p.stmt(line, .Expr(first))?
+    }
+    let targets: Vec<u32> = []
+    targets.push(first)
+    let value = first
+    while p.take_op(b"=")? {
+        value = p.assign_value()?
+        targets.push(value)
+    }
+    let _ = targets.try_pop()
+    // One target and one plain value may be a comparison written with `=`.
+    let single = targets.len() == 1 && !(p.a.exprs[value].kind is .Tuple(_)) && !(p.a.exprs[value].kind is .Starred(_))
+    if single {
+        if Parser.here_name(mut p.a, first) is .Some(what) {
+            let fmt = b"cannot assign to {s} here. Maybe you meant '==' instead of '='?"
+            fail p.fail_pos(Parser.start_of(p.a, first), b"")
+        }
+    }
+    for i2: u64 in 0..targets.len() {
+        let t = targets[i2]
+        p.check_target(t, true)?
+    }
+    let l3 = p.a.list_ids(targets)
+    p.stmt(line, .Assign(python.ast.StmtAssign { targets: l3, value }))?
+}
+
+/// The name of an invalid target that CPython reports as a mistaken `==`, which excludes
+/// displays, generators and the constants None, True and False.
+priv fn Parser.here_name(mut a: python.Arena, e: u32) -> Option<python.Text> {
+    match a.exprs[e].kind {
+        .Name(_) | .Attribute(_) | .Subscript(_) | .Starred(_) | .List(_) | .Tuple(_) | .Generator(_) => return .None,
+        .Constant(k) => {
+            if k is .None || k is .True || k is .False {
+                return .None
+            }
+        },
+        // Only a `bitwise_or` expression or an atom reads as a mistaken comparison.
+        .Yield(_) | .YieldFrom(_) | .Lambda(_) | .IfExp(_) | .Compare(_) | .Boolop(_) | .Named(_) => {
+            if !a.exprs[e].parens {
+                return .None
+            }
+        },
+        .Unary(u) => {
+            if u.op == .Not && !a.exprs[e].parens {
+                return .None
+            }
+        },
+        _ => {
+
+        },
+    }
+    Parser.expr_name(mut a, e)
+}
+
+/// CPython's name of an expression in a message about an invalid target, or null for a
+/// valid one.
+priv fn Parser.expr_name(mut a: python.Arena, e: u32) -> Option<python.Text> {
+    match a.exprs[e].kind {
+        .Name(_) | .Attribute(_) | .Subscript(_) | .Starred(_) | .List(_) | .Tuple(_) => .None,
+        .Constant(k) => match k {
+            .None => {
+                let s1 = a.text(b"None")
+                .Some(s1)
+            },
+            .True => {
+                let s2 = a.text(b"True")
+                .Some(s2)
+            },
+            .False => {
+                let s3 = a.text(b"False")
+                .Some(s3)
+            },
+            .Ellipsis => {
+                let s4 = a.text(b"ellipsis")
+                .Some(s4)
+            },
+            _ => {
+                let s5 = a.text(b"literal")
+                .Some(s5)
+            },
+        },
+        .Call(_) => {
+            let s6 = a.text(b"function call")
+            .Some(s6)
+        },
+        .Lambda(_) => {
+            let s7 = a.text(b"lambda")
+            .Some(s7)
+        },
+        .Boolop(_) | .Binop(_) | .Unary(_) => {
+            let s8 = a.text(b"expression")
+            .Some(s8)
+        },
+        .Generator(_) => {
+            let s9 = a.text(b"generator expression")
+            .Some(s9)
+        },
+        .Yield(_) | .YieldFrom(_) => {
+            let s10 = a.text(b"yield expression")
+            .Some(s10)
+        },
+        .Await(_) => {
+            let s11 = a.text(b"await expression")
+            .Some(s11)
+        },
+        .ListComp(_) => {
+            let s12 = a.text(b"list comprehension")
+            .Some(s12)
+        },
+        .SetComp(_) => {
+            let s13 = a.text(b"set comprehension")
+            .Some(s13)
+        },
+        .DictComp(_) => {
+            let s14 = a.text(b"dict comprehension")
+            .Some(s14)
+        },
+        .Dict(_) => {
+            let s15 = a.text(b"dict literal")
+            .Some(s15)
+        },
+        .Set(_) => {
+            let s16 = a.text(b"set display")
+            .Some(s16)
+        },
+        .Joined(_) => {
+            let s17 = a.text(b"f-string expression")
+            .Some(s17)
+        },
+        .Template(_) => {
+            let s18 = a.text(b"t-string expression")
+            .Some(s18)
+        },
+        .Compare(_) => {
+            let s19 = a.text(b"comparison")
+            .Some(s19)
+        },
+        .IfExp(_) => {
+            let s20 = a.text(b"conditional expression")
+            .Some(s20)
+        },
+        .Named(_) => {
+            let s21 = a.text(b"named expression")
+            .Some(s21)
+        },
+        .Slice(_) => {
+            let s22 = a.text(b"expression")
+            .Some(s22)
+        },
+    }
+}
+
+/// Refuses `__debug__` as a target, as CPython's compiler does.
+priv fn Parser.check_debug(mut p: Parser, e: u32, verb: python.Text) fails { python.Error } {
+    let n = match p.a.exprs[e].kind {
+        .Name(n) => n,
+        .Attribute(ax) => ax.name,
+        _ => return,
+    }
+    if std.bytes.eq(p.a.view(n), b"__debug__") {
+        fail p.fail_pos(Parser.start_of(p.a, e), python.cat([b"cannot ", p.a.view(verb), b" __debug__"]))
+    }
+}
+
+priv fn Parser.check_delete(mut p: Parser, e: u32) fails { python.Error } {
+    match p.a.exprs[e].kind {
+        .Tuple(items) | .List(items) => {
+            for i1: u32 in 0..items.n {
+                let item = p.a.ids[items.at + i1]
+                p.check_delete(item)?
+            }
+        },
+        .Name(_) | .Attribute(_) => {
+            let s2 = p.a.text(b"delete")
+            p.check_debug(e, s2)?
+        },
+        .Subscript(_) => {
+
+        },
+        _ => {
+            let what = match Parser.expr_name(mut p.a, e) {
+                .Some(v) => v,
+                .None => { let s3 = p.a.text(b"starred")
+                    s3 },
+            }
+            fail p.fail_pos(Parser.start_of(p.a, e), python.cat([b"cannot delete ", p.a.view(what)]))
+        },
+    }
+}
+
+priv fn Parser.assign_value(mut p: Parser) -> u32 fails { python.Error } {
+    if p.is_word(b"yield") {
+        return p.yield_expr()?
+    }
+    p.star_expressions()?
+}
+
+priv fn Parser.check_target(mut p: Parser, e: u32, multiple: bool) fails { python.Error } {
+    match p.a.exprs[e].kind {
+        .Name(_) | .Attribute(_) => {
+            let s1 = p.a.text(b"assign to")
+            p.check_debug(e, s1)?
+        },
+        .Subscript(_) => {
+
+        },
+        .Tuple(items) | .List(items) => {
+            if !multiple {
+                fail p.aug_fail(e)
+            }
+            for i2: u32 in 0..items.n {
+                let item = p.a.ids[items.at + i2]
+                p.check_target(item, true)?
+            }
+        },
+        .Starred(inner) => {
+            p.check_target(inner, multiple)?
+        },
+        .Yield(_) | .YieldFrom(_) => {
+            fail p.fail_pos(Parser.start_of(p.a, e), b"assignment to yield expression not possible")
+        },
+        _ => {
+            if !multiple {
+                fail p.aug_fail(e)
+            }
+            let msg = python.cat([b"cannot assign to ", p.a.view(python.must(Parser.expr_name(mut p.a, e)))])
+            fail p.fail_pos(Parser.start_of(p.a, e), msg)
+        },
+    }
+}
+
+priv fn Parser.aug_fail(mut p: Parser, e: u32) -> python.Error {
+    let what = match Parser.expr_name(mut p.a, e) {
+        .Some(v) => v,
+        .None => if p.a.exprs[e].kind is .List(_) { let s1 = p.a.text(b"list")
+            s1 } else { let s2 = p.a.text(b"tuple")
+            s2 },
+    }
+    let fmt = b"'{s}' is an illegal expression for augmented assignment"
+    p.fail_pos(Parser.start_of(p.a, e), b"")
+}
+
+priv fn Parser.target_list(mut p: Parser) -> u32 fails { python.Error } {
+    let line = p.here()
+    let first = p.target()?
+    if !p.is_op(b",") {
+        return first
+    }
+    let items: Vec<u32> = []
+    items.push(first)
+    while p.take_op(b",")? {
+        if p.is_word(b"in") || p.is_op(b"=") {
+            break
+        }
+        items.push(p.target()?)
+    }
+    let l1 = p.a.list_ids(items)
+    p.new(line, .Tuple(l1))?
+}
+
+priv fn Parser.target(mut p: Parser) -> u32 fails { python.Error } {
+    let line = p.here()
+    if p.take_op(b"*")? {
+        let t1: python.ast.ExprKind = .Starred(p.target()?)
+        return p.new(line, t1)?
+    }
+    let e = p.bitwise_or()?
+    p.check_target(e, true)?
+    e
+}
+
+priv fn Parser.expr_list(mut p: Parser) -> python.List<u32> fails { python.Error } {
+    let items: Vec<u32> = []
+    loop {
+        items.push(p.bitwise_or()?)
+        if !p.take_op(b",")? {
+            break
+        }
+        if p.tok.kind == .Newline || p.is_op(b";") {
+            break
+        }
+    }
+    let l1 = p.a.list_ids(items)
+    l1
+}
+
+// `a, *b` forms a tuple. A trailing comma makes a one-element tuple.
+/// CPython's `star_expressions`, where a bare `:=` is a syntax error.
+pub fn Parser.star_expressions(mut p: Parser) -> u32 fails { python.Error } {
+    p.star_list(false)?
+}
+
+/// A comma list whose items may be starred, and named when `named` is set.
+priv fn Parser.star_list(mut p: Parser, named: bool) -> u32 fails { python.Error } {
+    let line = p.here()
+    let first = p.star_item(named)?
+    if !p.is_op(b",") {
+        return first
+    }
+    let items: Vec<u32> = []
+    items.push(first)
+    while p.take_op(b",")? {
+        if p.ends_expression() {
+            break
+        }
+        items.push(p.star_item(named)?)
+    }
+    let l1 = p.a.list_ids(items)
+    p.new(line, .Tuple(l1))?
+}
+
+priv fn Parser.star_item(mut p: Parser, named: bool) -> u32 fails { python.Error } {
+    if named {
+        return p.star_expression()?
+    }
+    let line = p.here()
+    if p.take_op(b"*")? {
+        let t1: python.ast.ExprKind = .Starred(p.bitwise_or()?)
+        return p.new(line, t1)?
+    }
+    let e = p.expression()?
+    if p.is_op(b":=") {
+        fail p.fail_(b"invalid syntax")
+    }
+    e
+}
+
+priv fn Parser.ends_expression(mut p: Parser) -> bool {
+    if p.tok.kind == .Newline || p.tok.kind == .End {
+        return true
+    }
+    if p.tok.kind != .Op {
+        return p.is_word(b"in") || p.is_word(b"for")
+    }
+    let s2 = p.a.text(b")")
+    let s3 = p.a.text(b"]")
+    let s4 = p.a.text(b"}")
+    let s5 = p.a.text(b"=")
+    let s6 = p.a.text(b";")
+    let s7 = p.a.text(b":")
+    for i1: u64 in 0..[s2, s3, s4, s5, s6, s7].len() {
+        let op = [s2, s3, s4, s5, s6, s7][i1]
+        if p.is_op(p.a.view(op)) {
+            return true
+        }
+    }
+    Parser.aug_op(p.a, p.tok.text).is_some()
+}
+
+priv fn Parser.star_expression(mut p: Parser) -> u32 fails { python.Error } {
+    let line = p.here()
+    if p.take_op(b"*")? {
+        let t1: python.ast.ExprKind = .Starred(p.bitwise_or()?)
+        return p.new(line, t1)?
+    }
+    p.named_expression()?
+}
+
+priv fn Parser.named_expression(mut p: Parser) -> u32 fails { python.Error } {
+    if p.tok.kind == .Name && !is_keyword(p.a, p.tok.text) {
+        let n = p.peek()?
+        if n.kind == .Op && std.bytes.eq(p.a.view(n.text), b":=") {
+            let line = p.here()
+            let name = p.advance()?.text
+            let _ = p.advance()?
+            if std.bytes.eq(p.a.view(name), b"__debug__") {
+                fail p.fail_(b"cannot assign to __debug__")
+            }
+            return p.new(line, .Named(python.ast.ExprNamed { target: name, value: p.expression()? }))?
+        }
+    }
+    let e = p.expression()?
+    // A target that is not a name, as `(True := 1)`, names itself in the error.
+    if p.is_op(b":=") {
+        let what = match Parser.expr_name(mut p.a, e) {
+            .Some(v) => v,
+            .None => match p.a.exprs[e].kind {
+                .Attribute(_) => {
+                    let s1 = p.a.text(b"attribute")
+                    s1
+                },
+                .Subscript(_) => {
+                    let s2 = p.a.text(b"subscript")
+                    s2
+                },
+                .Tuple(_) => {
+                    let s3 = p.a.text(b"tuple")
+                    s3
+                },
+                .List(_) => {
+                    let s4 = p.a.text(b"list")
+                    s4
+                },
+                .Starred(_) => {
+                    let s5 = p.a.text(b"starred")
+                    s5
+                },
+                _ => {
+                    let s6 = p.a.text(b"name")
+                    s6
+                },
+            },
+        }
+        fail p.fail_(python.cat([b"cannot use assignment expressions with ", p.a.view(what)]))
+    }
+    e
+}
+
+pub fn Parser.expression(mut p: Parser) -> u32 fails { python.Error } {
+    p.deeper()?
+    let line = p.here()
+    if p.is_word(b"lambda") {
+        let r1 = p.lambda()?
+        p.nest -= 1
+        return r1
+    }
+    let body = p.disjunction()?
+    if !p.is_word(b"if") {
+        let r2 = body
+        p.nest -= 1
+        return r2
+    }
+    let _ = p.advance()?
+    let cond = p.disjunction()?
+    p.expect_word(b"else")?
+    let else_body = p.expression()?
+    let r3 = p.new(line, .IfExp(python.ast.ExprIfExp { cond, body, else_body }))?
+    p.nest -= 1
+    r3
+}
+
+priv fn Parser.lambda(mut p: Parser) -> u32 fails { python.Error } {
+    let line = Parser.at(p.advance()?)
+    let s1 = p.a.text(b":")
+    let args = p.parameters(s1, false)?
+    p.expect_op(b":")?
+    let functions = p.functions
+    p.functions = 1
+    let body = p.expression()?
+    p.functions = functions
+    p.new(line, .Lambda(python.ast.ExprLambda { args, body }))?
+}
+
+priv fn Parser.disjunction(mut p: Parser) -> u32 fails { python.Error } {
+    p.bool_chain(false)?
+}
+
+priv fn Parser.bool_chain(mut p: Parser, is_and: bool) -> u32 fails { python.Error } {
+    let line = p.here()
+    let first = if is_and { p.inversion()? } else { p.bool_chain(true)? }
+    let word = if is_and { b"and"[..] } else { b"or"[..] }
+    if !p.is_word(word) {
+        return first
+    }
+    let values: Vec<u32> = []
+    values.push(first)
+    while p.take_word(word)? {
+        values.push(if is_and { p.inversion()? } else { p.bool_chain(true)? })
+    }
+    let l3 = p.a.list_ids(values)
+    p.new(line, .Boolop(python.ast.ExprBoolop { is_and, values: l3 }))?
+}
+
+priv fn Parser.inversion(mut p: Parser) -> u32 fails { python.Error } {
+    let line = p.here()
+    if p.take_word(b"not")? {
+        p.deeper()?
+        let r1 = p.new(line, .Unary(python.ast.ExprUnary { op: .Not, operand: p.inversion()? }))?
+        p.nest -= 1
+        return r1
+    }
+    p.comparison()?
+}
+
+priv fn Parser.compare_op(mut p: Parser) -> Option<python.ast.CmpOp> fails { python.Error } {
+    if p.tok.kind == .Op {
+        let table: [([u8], python.ast.CmpOp); 6] = [(b"<", .Lt), (b"<=", .Le), (b">", .Gt), (b">=", .Ge), (b"==", .Eq), (b"!=", .Ne)]
+        for i1: u64 in 0..table.len() {
+            let entry = table[i1]
+            if std.bytes.eq(entry.0, p.a.view(p.tok.text)) {
+                let _ = p.advance()?
+                return .Some(entry.1)
+            }
+        }
+        return .None
+    }
+    if p.take_word(b"in")? {
+        return .Some(.In)
+    }
+    if p.is_word(b"not") {
+        let n = p.peek()?
+        if n.kind == .Name && std.bytes.eq(p.a.view(n.text), b"in") {
+            let _ = p.advance()?
+            let _ = p.advance()?
+            return .Some(.NotIn)
+        }
+        return .None
+    }
+    if p.take_word(b"is")? {
+        if p.take_word(b"not")? {
+            return .Some(.IsNot)
+        }
+        return .Some(.Is)
+    }
+    .None
+}
+
+priv fn Parser.comparison(mut p: Parser) -> u32 fails { python.Error } {
+    let line = p.here()
+    let left = p.bitwise_or()?
+    let ops: Vec<python.ast.CmpOp> = []
+    let rights: Vec<u32> = []
+    while p.compare_op()? is .Some(op) {
+        ops.push(op)
+        rights.push(p.bitwise_or()?)
+    }
+    if ops.len() == 0 {
+        return left
+    }
+    let l1 = p.a.list_cmp_ops(ops)
+    let l2 = p.a.list_ids(rights)
+    p.new(line, .Compare(python.ast.ExprCompare { left, ops: l1, rights: l2 }))?
+}
+
+/// The binary operators by precedence, loosest first.
+@inline
+priv fn binary_op(text: [u8]) -> Option<(u32, python.ast.BinOp)> {
+    if text.len() > 2 { return .None }
+    if text.len() == 2 {
+        if text[0] == '<' && text[1] == '<' { return .Some((3, .Lshift)) }
+        if text[0] == '>' && text[1] == '>' { return .Some((3, .Rshift)) }
+        if text[0] == '/' && text[1] == '/' { return .Some((5, .Floordiv)) }
+        return .None
+    }
+    match text[0] {
+        '|' => .Some((0, .Bitor)),
+        '^' => .Some((1, .Bitxor)),
+        '&' => .Some((2, .Bitand)),
+        '+' => .Some((4, .Add)),
+        '-' => .Some((4, .Sub)),
+        '*' => .Some((5, .Mul)),
+        '/' => .Some((5, .Div)),
+        '%' => .Some((5, .Mod)),
+        '@' => .Some((5, .Matmul)),
+        _ => .None,
+    }
+}
+
+const BINARY_LEVELS: u32 = 6
+
+priv fn Parser.bitwise_or(mut p: Parser) -> u32 fails { python.Error } { p.binary(0)? }
+
+priv fn Parser.binary(mut p: Parser, level: u32) -> u32 fails { python.Error } {
+    if level == BINARY_LEVELS { return p.factor()? }
+    let left = p.binary(level + 1)?
+    while p.tok.kind == .Op {
+        let .Some(found) = binary_op(p.a.view(p.tok.text)) else { break }
+        if found.0 != level { break }
+        let line = Parser.start_of(p.a, left)
+        let _ = p.advance()?
+        let right = p.binary(level + 1)?
+        left = p.new(line, .Binop(python.ast.ExprBinop { op: found.1, left, right }))?
+    }
+    left
+}
+
+priv fn Parser.factor(mut p: Parser) -> u32 fails { python.Error } {
+    let line = p.here()
+    let op: Option<python.ast.UnaryOp> = if p.is_op(b"-") { .Some(.Neg) } else if p.is_op(b"+") { .Some(.Pos) } else if p.is_op(b"~") { .Some(.Invert) } else { .None }
+    if op is .Some(o) {
+        let _ = p.advance()?
+        p.deeper()?
+        let r1 = p.new(line, .Unary(python.ast.ExprUnary { op: o, operand: p.factor()? }))?
+        p.nest -= 1
+        return r1
+    }
+    p.power()?
+}
+
+priv fn Parser.power(mut p: Parser) -> u32 fails { python.Error } {
+    let line = p.here()
+    let base = p.await_primary()?
+    if !p.take_op(b"**")? {
+        return base
+    }
+    p.deeper()?
+    let r1 = p.new(line, .Binop(python.ast.ExprBinop { op: .Pow, left: base, right: p.factor()? }))?
+    p.nest -= 1
+    r1
+}
+
+priv fn Parser.await_primary(mut p: Parser) -> u32 fails { python.Error } {
+    let line = p.here()
+    if p.take_word(b"await")? {
+        let t1: python.ast.ExprKind = .Await(p.primary()?)
+        return p.new(line, t1)?
+    }
+    p.primary()?
+}
+
+priv fn Parser.primary(mut p: Parser) -> u32 fails { python.Error } {
+    let e = p.atom()?
+    loop {
+        let line = Parser.start_of(p.a, e)
+        if p.take_op(b".")? {
+            let name = p.identifier()?
+            e = p.new(line, .Attribute(python.ast.ExprAttribute { value: e, name }))?
+        } else if p.is_op(b"(") {
+            let paren = p.here()
+            let _ = p.advance()?
+            let args: python.List<u32> = python.List { at: 0, n: 0 }
+            let kws: python.List<python.ast.Keyword> = python.List { at: 0, n: 0 }
+            p.call_arguments(paren, mut args, mut kws)?
+            e = p.new(line, .Call(python.ast.ExprCall { func: e, args, keywords: kws }))?
+        } else if p.take_op(b"[")? {
+            let index = p.slices()?
+            p.expect_op(b"]")?
+            e = p.new(line, .Subscript(python.ast.ExprSubscript { value: e, index }))?
+        } else {
+            break
+        }
+    }
+    e
+}
+
+priv fn Parser.slices(mut p: Parser) -> u32 fails { python.Error } {
+    let line = p.here()
+    let first = p.slice_item()?
+    if !p.is_op(b",") {
+        if !(p.a.exprs[first].kind is .Starred(_)) {
+            return first
+        }
+        // A lone starred index is a one-item tuple, as `a[*b]` means `a[(*b,)]` (PEP 646).
+        let one: Vec<u32> = Vec.filled(1, 0)
+        one[0] = first
+        let l1 = p.a.list_ids(one)
+        return p.new(line, .Tuple(l1))?
+    }
+    let items: Vec<u32> = []
+    items.push(first)
+    while p.take_op(b",")? {
+        if p.is_op(b"]") {
+            break
+        }
+        items.push(p.slice_item()?)
+    }
+    let l2 = p.a.list_ids(items)
+    p.new(line, .Tuple(l2))?
+}
+
+priv fn Parser.slice_item(mut p: Parser) -> u32 fails { python.Error } {
+    let line = p.here()
+    if p.take_op(b"*")? {
+        let t1: python.ast.ExprKind = .Starred(p.bitwise_or()?)
+        return p.new(line, t1)?
+    }
+    let lower: Option<u32> = if p.is_op(b":") { .None } else { .Some(p.named_expression()?) }
+    if !p.take_op(b":")? {
+        return python.must(lower)
+    }
+    let upper: Option<u32> = if p.is_op(b":") || p.is_op(b"]") || p.is_op(b",") { .None } else { .Some(p.expression()?) }
+    let step: Option<u32> = .None
+    if p.take_op(b":")? {
+        if !p.is_op(b"]") && !p.is_op(b",") {
+            step = .Some(p.expression()?)
+        }
+    }
+    p.new(line, .Slice(python.ast.ExprSlice { lower, upper, step }))?
+}
+
+/// Arguments after the opening parenthesis at `paren`, through the closing one.
+priv fn Parser.call_arguments(mut p: Parser, paren: ParserPos, mut args_out: python.List<u32>, mut kws_out: python.List<python.ast.Keyword>) fails { python.Error } {
+    let args: Vec<u32> = []
+    let kws: Vec<python.ast.Keyword> = []
+    // A generator that is the only argument takes the call's parentheses as its own.
+    let bare: Option<u32> = .None
+    while !p.is_op(b")") {
+        let line = p.here()
+        if p.take_op(b"**")? {
+            let value = p.expression()?
+            kws.push(python.ast.Keyword { name: .None, value, line: line.line, span: p.span_from(line) })
+        } else if p.take_op(b"*")? {
+            for i1: u64 in 0..kws.len() {
+                let k = kws[i1]
+                if k.name.is_none() {
+                    fail p.fail_(b"iterable argument unpacking follows keyword argument unpacking")
+                }
+            }
+            let t2: python.ast.ExprKind = .Starred(p.expression()?)
+            args.push(p.new(line, t2)?)
+        } else if p.tok.kind == .Name && !is_keyword(p.a, p.tok.text) && Parser.is_assign(p.a, p.peek()?) {
+            let name = p.advance()?.text
+            for i3: u64 in 0..kws.len() {
+                let k = kws[i3]
+                if k.name is .Some(n) {
+                    if p.a.same(n, name) {
+                        fail p.fail_pos(line, python.cat([b"keyword argument repeated: ", p.a.view(name)]))
+                    }
+                }
+            }
+            let _ = p.advance()?
+            let value = p.expression()?
+            kws.push(python.ast.Keyword { name: .Some(name), value, line: line.line, span: p.span_from(line) })
+        } else {
+            let e = p.named_expression()?
+            if p.is_word(b"for") || p.is_word(b"async") {
+                let gens = p.comprehensions()?
+                e = p.new(line, .Generator(python.ast.ExprComp { elt: e, generators: gens }))?
+                bare = .Some(e)
+            }
+            if kws.len() != 0 && !(p.a.exprs[e].kind is .Starred(_)) {
+                for i4: u64 in 0..kws.len() {
+                    let k = kws[i4]
+                    if k.name.is_none() {
+                        fail p.fail_(b"positional argument follows keyword argument unpacking")
+                    }
+                }
+                fail p.fail_(b"positional argument follows keyword argument")
+            }
+            args.push(e)
+        }
+        if !p.take_op(b",")? {
+            break
+        }
+    }
+    p.expect_op(b")")?
+    if bare is .Some(g) {
+        if args.len() == 1 && kws.len() == 0 {
+            p.a.exprs[g].line = paren.line
+            p.a.exprs[g].span = p.span_from(paren)
+        }
+    }
+    let l5 = p.a.list_ids(args)
+    args_out = l5
+    let l6 = p.a.list_keywords(kws)
+    kws_out = l6
+}
+
+priv fn Parser.is_assign(a: python.Arena, t: python.lexer.Token) -> bool {
+    t.kind == .Op && std.bytes.eq(a.view(t.text), b"=")
+}
+
+priv fn Parser.comprehensions(mut p: Parser) -> python.List<python.ast.Comprehension> fails { python.Error } {
+    let gens: Vec<python.ast.Comprehension> = []
+    loop {
+        let is_async = p.take_word(b"async")?
+        if !p.take_word(b"for")? {
+            break
+        }
+        let t = p.target_list()?
+        p.expect_word(b"in")?
+        let iter = p.disjunction()?
+        let ifs: Vec<u32> = []
+        while p.take_word(b"if")? {
+            ifs.push(p.disjunction()?)
+        }
+        let l1 = p.a.list_ids(ifs)
+        gens.push(python.ast.Comprehension { target: t, iter, ifs: l1, is_async })
+    }
+    assert gens.len() > 0
+    let l2 = p.a.list_comprehensions(gens)
+    l2
+}
+
+priv fn Parser.yield_expr(mut p: Parser) -> u32 fails { python.Error } {
+    let line = Parser.at(p.advance()?)
+    if p.functions == 0 && !p.ast_mode {
+        fail p.fail_(b"'yield' outside function")
+    }
+    if p.take_word(b"from")? {
+        let t1: python.ast.ExprKind = .YieldFrom(p.expression()?)
+        return p.new(line, t1)?
+    }
+    if p.is_op(b")") || p.is_op(b"]") || p.is_op(b"}") || p.tok.kind == .Newline || p.is_op(b"=") || p.is_op(b";") {
+        return p.new(line, .Yield(.None))?
+    }
+    let t2: python.ast.ExprKind = .Yield(.Some(p.star_expressions()?))
+    p.new(line, t2)?
+}
+
+priv fn Parser.atom(mut p: Parser) -> u32 fails { python.Error } {
+    let t = p.tok
+    match t.kind {
+        .Name => return p.atom_name()?,
+        .Number => {
+            let _ = p.advance()?
+            let t1: python.ast.ExprKind = .Constant(p.number(t.text)?)
+            return p.new(Parser.at(t), t1)?
+        },
+        .String => return p.string_atom()?,
+        .Op => {
+
+        },
+        _ => fail p.fail_(b"invalid syntax"),
+    }
+    if p.take_op(b"(")? {
+        return p.parenthesized(Parser.at(t))?
+    }
+    if p.take_op(b"[")? {
+        return p.list_atom(Parser.at(t))?
+    }
+    if p.take_op(b"{")? {
+        return p.brace_atom(Parser.at(t))?
+    }
+    if p.take_op(b"...")? {
+        return p.new(Parser.at(t), .Constant(.Ellipsis))?
+    }
+    fail p.fail_(b"invalid syntax")
+}
+
+priv fn Parser.atom_name(mut p: Parser) -> u32 fails { python.Error } {
+    let t = p.tok
+    let consts: [([u8], python.ast.Constant); 3] = [(b"None", .None), (b"True", .True), (b"False", .False)]
+    for i1: u64 in 0..consts.len() {
+        let c = consts[i1]
+        if std.bytes.eq(c.0, p.a.view(t.text)) {
+            let _ = p.advance()?
+            return p.new(Parser.at(t), .Constant(c.1))?
+        }
+    }
+    if std.bytes.eq(p.a.view(t.text), b"yield") {
+        fail p.fail_(b"invalid syntax")
+    }
+    if is_keyword(p.a, t.text) && !std.bytes.eq(p.a.view(t.text), b"await") {
+        fail p.fail_(b"invalid syntax")
+    }
+    let _ = p.advance()?
+    p.new(Parser.at(t), .Name(t.text))?
+}
+
+priv fn Parser.parenthesized(mut p: Parser, line: ParserPos) -> u32 fails { python.Error } {
+    if p.take_op(b")")? {
+        return p.new(line, .Tuple(python.List { at: 0, n: 0 }))?
+    }
+    if p.is_word(b"yield") {
+        let y = p.yield_expr()?
+        p.expect_op(b")")?
+        p.a.exprs[y].parens = true
+        p.a.exprs[y].paren_line = line.line
+        p.a.exprs[y].paren_col = line.col
+        return y
+    }
+    let first = p.star_expression()?
+    if p.is_word(b"for") || p.is_word(b"async") {
+        let gens = p.comprehensions()?
+        p.expect_op(b")")?
+        return p.new(line, .Generator(python.ast.ExprComp { elt: first, generators: gens }))?
+    }
+    if p.take_op(b")")? {
+        if p.a.exprs[first].kind is .Starred(_) {
+            fail p.fail_(b"cannot use starred expression here")
+        }
+        p.a.exprs[first].parens = true
+        p.a.exprs[first].paren_line = line.line
+        p.a.exprs[first].paren_col = line.col
+        return first
+    }
+    let items: Vec<u32> = []
+    items.push(first)
+    while p.take_op(b",")? {
+        if p.is_op(b")") {
+            break
+        }
+        items.push(p.star_expression()?)
+    }
+    p.expect_op(b")")?
+    let l1 = p.a.list_ids(items)
+    p.new(line, .Tuple(l1))?
+}
+
+priv fn Parser.list_atom(mut p: Parser, line: ParserPos) -> u32 fails { python.Error } {
+    if p.take_op(b"]")? {
+        return p.new(line, .List(python.List { at: 0, n: 0 }))?
+    }
+    let first = p.star_expression()?
+    if p.is_word(b"for") || p.is_word(b"async") {
+        let gens = p.comprehensions()?
+        p.expect_op(b"]")?
+        return p.new(line, .ListComp(python.ast.ExprComp { elt: first, generators: gens }))?
+    }
+    let items: Vec<u32> = []
+    items.push(first)
+    while p.take_op(b",")? {
+        if p.is_op(b"]") {
+            break
+        }
+        items.push(p.star_expression()?)
+    }
+    p.expect_op(b"]")?
+    let l1 = p.a.list_ids(items)
+    p.new(line, .List(l1))?
+}
+
+priv fn Parser.brace_atom(mut p: Parser, line: ParserPos) -> u32 fails { python.Error } {
+    if p.take_op(b"}")? {
+        return p.new(line, .Dict(python.ast.ExprDict { keys: python.List { at: 0, n: 0 }, values: python.List { at: 0, n: 0 } }))?
+    }
+    if p.take_op(b"**")? {
+        let t1 = p.bitwise_or()?
+        return p.dict_rest(line, .None, t1)?
+    }
+    let first = p.star_expression()?
+    if p.take_op(b":")? {
+        let value = p.expression()?
+        if p.is_word(b"for") || p.is_word(b"async") {
+            let gens = p.comprehensions()?
+            p.expect_op(b"}")?
+            return p.new(line, .DictComp(python.ast.ExprDictComp { key: first, value, generators: gens }))?
+        }
+        return p.dict_rest(line, .Some(first), value)?
+    }
+    if p.is_word(b"for") || p.is_word(b"async") {
+        let gens = p.comprehensions()?
+        p.expect_op(b"}")?
+        return p.new(line, .SetComp(python.ast.ExprComp { elt: first, generators: gens }))?
+    }
+    let items: Vec<u32> = []
+    items.push(first)
+    while p.take_op(b",")? {
+        if p.is_op(b"}") {
+            break
+        }
+        items.push(p.star_expression()?)
+    }
+    p.expect_op(b"}")?
+    let l2 = p.a.list_ids(items)
+    p.new(line, .Set(l2))?
+}
+
+priv fn Parser.dict_rest(mut p: Parser, line: ParserPos, key: Option<u32>, value: u32) -> u32 fails { python.Error } {
+    let keys: Vec<Option<u32>> = []
+    let values: Vec<u32> = []
+    keys.push(key)
+    values.push(value)
+    while p.take_op(b",")? {
+        if p.is_op(b"}") {
+            break
+        }
+        if p.take_op(b"**")? {
+            keys.push(.None)
+            values.push(p.bitwise_or()?)
+            continue
+        }
+        keys.push(.Some(p.expression()?))
+        p.expect_op(b":")?
+        values.push(p.expression()?)
+    }
+    p.expect_op(b"}")?
+    let l1 = p.a.list_opt_ids(keys)
+    let l2 = p.a.list_ids(values)
+    p.new(line, .Dict(python.ast.ExprDict { keys: l1, values: l2 }))?
+}
+
+priv fn Parser.number(mut p: Parser, text: python.Text) -> python.ast.Constant fails { python.Error } {
+    let buf: Vec<u8> = []
+    for i: u32 in 0..text.n {
+        let c = p.a.byte(text, i)
+        if c != '_' {
+            buf.push(c)
+            continue
+        }
+        let ok = i > 0 && i + 1 < text.n && python.is_alphanumeric(p.a.byte(text, i - 1)) && python.is_alphanumeric(p.a.byte(text, i + 1))
+        if !ok {
+            fail p.fail_(b"invalid decimal literal")
+        }
+    }
+    let s = buf
+    if s.len() > 1 && s[0] == '0' && std.bytes.find_byte_opt(b"xXoObB", s[1]).is_some() {
+        let base: u8 = match python.ascii_lower(s[1]) {
+            'x' => 16,
+            'o' => 8,
+            'b' => 2,
+            _ => fail p.fail_(b"invalid syntax"),
+        }
+        if s.len() == 2 {
+            fail p.fail_(b"invalid syntax")
+        }
+        for i1: u64 in 0..s[2..].len() {
+            let c = s[2..][i1]
+            let _ = match python.char_to_digit(c, base) {
+                .Some(v) => v,
+                .None => fail p.fail_(b"invalid digit in literal"),
+            }
+        }
+        let s2 = p.a.text(s)
+        return .Int(s2)
+    }
+    let last = s[s.len() - 1]
+    if last == 'j' || last == 'J' {
+        return .Imag(match python.parse_float(s[..s.len() - 1]) {
+                .Some(v) => v,
+                .None => fail p.fail_(b"invalid imaginary literal"),
+            })
+    }
+    if python.find_any(s, b".eE").is_some() {
+        return .Float(match python.parse_float(s) {
+                .Some(v) => v,
+                .None => fail p.fail_(b"invalid float literal"),
+            })
+    }
+    if s.len() > 1 && s[0] == '0' {
+        for i3: u64 in 0..s.len() {
+            let c = s[i3]
+            if c != '0' {
+                fail p.fail_(b"leading zeros in decimal integer literals are not permitted; use an 0o prefix for octal integers")
+            }
+        }
+    }
+    let s4 = p.a.text(s)
+    .Int(s4)
+}
+
+/// Literal text that adjacent pieces add to, with the span CPython gives its constant.
+pub struct ParserPending {
+    text: Vec<u8> = []
+    start: Option<ParserPos> = .None
+    end: ParserPos = ParserPos { line: 0, col: 0 }
+}
+
+priv fn ParserPending.mark(mut self_: ParserPending, start: ParserPos, end: ParserPos) {
+    assert end.line >= start.line
+    if self_.start.is_none() {
+        self_.start = .Some(start)
+    }
+    self_.end = end
+}
+
+/// Moves the pending text into `parts` as one literal. Empty text adds none.
+priv fn Parser.flush_pending(mut p: Parser, mut pending: ParserPending, mut parts: Vec<python.ast.FString>) fails { python.Error } {
+    if pending.text.len() == 0 {
+        return
+    }
+    let start: ParserPos = match pending.start {
+        .Some(v) => v,
+        .None => pending.end,
+    }
+    assert start.line <= pending.end.line
+    let s1 = p.a.text(pending.text)
+    pending.text.clear()
+    parts.push(.Literal(python.ast.FStringLiteral { text: s1, line: start.line, span: python.ast.Span { col: start.col, end_line: pending.end.line, end_col: pending.end.col } }))
+    pending.start = .None
+}
+
+/// The position of the byte at `ptr` inside the string token `t`.
+priv fn Parser.pos_in(a: python.Arena, t: python.lexer.Token, ptr: u32) -> ParserPos {
+    let offset = ptr - t.text.at
+    assert offset <= t.text.n
+    let before = t.text.sub(0, offset)
+    let lines: u32 = 0
+    let line_start: u64 = 0
+    for i: u32 in 0..before.n {
+        let c = a.byte(before, i)
+        let breaks = c == '\n' || c == '\r' && (i + 1 == before.n || a.byte(before, i + 1) != '\n')
+        if !breaks {
+            continue
+        }
+        lines += 1
+        line_start = (i + 1).to_u64()
+    }
+    if lines == 0 {
+        return ParserPos { line: t.line, col: t.col + offset }
+    }
+    assert line_start <= offset.to_u64()
+    ParserPos { line: t.line + lines, col: (offset.to_u64() - line_start).to_u32() }
+}
+
+priv fn Parser.new_at(mut p: Parser, start: ParserPos, end: ParserPos, kind: python.ast.ExprKind) -> u32 fails { python.Error } {
+    assert end.line >= start.line
+    let e = p.new(start, kind)?
+    p.a.exprs[e].span.end_line = end.line
+    p.a.exprs[e].span.end_col = end.col
+    e
+}
+
+// Adjacent literals concatenate. Any f-string among them makes the whole a joined string.
+priv fn Parser.string_atom(mut p: Parser) -> u32 fails { python.Error } {
+    let line = p.here()
+    let u_kind = python.ascii_lower(p.a.byte(p.tok.text, 0)) == 'u'
+    let parts: Vec<python.ast.FString> = []
+    let pending = ParserPending {}
+    let is_bytes: Option<bool> = .None
+    let joined = false
+    if python.literal.split(mut p.a, p.tok.text).template {
+        return p.template_atom(line)?
+    }
+    while p.tok.kind == .String {
+        let t = p.advance()?
+        let lit = python.literal.split(mut p.a, t.text)
+        if lit.template {
+            fail p.fail_(b"cannot mix t-string literals with string or bytes literals")
+        }
+        if is_bytes.is_some() && python.must(is_bytes) != lit.bytes {
+            fail p.fail_(b"cannot mix bytes and nonbytes literals")
+        }
+        is_bytes = .Some(lit.bytes)
+        if lit.fmt {
+            joined = true
+            p.fstring(lit, t, mut parts, mut pending)?
+        } else {
+            match try python.literal.decode(p.a, lit, mut pending.text) {
+                .Ok(_) => {},
+                .Err(e) => fail p.literal_error(e, t.line, lit.body),
+            }
+            pending.mark(Parser.at(t), ParserPos { line: t.end_line, col: t.end_col })
+        }
+    }
+    if python.must(is_bytes) {
+        let s1 = p.a.text(pending.text)
+        return p.new(line, .Constant(.Bytes(s1)))?
+    }
+    if !joined {
+        let s2 = p.a.text(pending.text)
+        let e = p.new(line, .Constant(.Str(s2)))?
+        p.a.exprs[e].u_kind = u_kind
+        return e
+    }
+    p.flush_pending(mut pending, mut parts)?
+    let l3 = p.a.list_f_strings(parts)
+    p.new(line, .Joined(l3))?
+}
+
+/// A t-string (PEP 750), which the compiler lowers to a call of `__template__`.
+priv fn Parser.template_atom(mut p: Parser, line: ParserPos) -> u32 fails { python.Error } {
+    let parts: Vec<python.ast.FString> = []
+    let pending = ParserPending {}
+    p.template = true
+    while p.tok.kind == .String {
+        let t = p.advance()?
+        let lit = python.literal.split(mut p.a, t.text)
+        if !lit.template {
+            fail p.fail_(b"cannot mix t-string literals with string or bytes literals")
+        }
+        p.fstring(lit, t, mut parts, mut pending)?
+    }
+    p.flush_pending(mut pending, mut parts)?
+    let l1 = p.a.list_f_strings(parts)
+    let r2 = p.new(line, .Template(l1))?
+    p.template = false
+    r2
+}
+
+priv fn Parser.literal_error(mut p: Parser, err: python.Error, line: u32, body: python.Text) -> python.Error {
+    if err == .OutOfMemory { return .OutOfMemory }
+    if p.lex.message.n == 0 {
+        p.lex.message = python.literal.message(mut p.a, err)
+        if err == .BadCodePoint {
+            if python.literal.bad_code_point_at(p.a, body) is .Some(offset) {
+                let text = python.cat([
+                    b"(unicode error) 'unicodeescape' codec can't decode bytes in position ",
+                    python.dec(offset.to_u64()), b"-", python.dec(offset.to_u64() + 9), b": illegal Unicode character",
+                ])
+                p.lex.message = p.a.text(text)
+            }
+        }
+        p.lex.error_line = line
+    }
+    .SyntaxError
+}
+
+/// Parses the body of `lit`, from the string token `t`, into `parts` and `pending`.
+priv fn Parser.fstring(mut p: Parser, lit: python.literal.Literal, t: python.lexer.Token, mut parts: Vec<python.ast.FString>, mut pending: ParserPending) fails { python.Error } {
+    let body = lit.body
+    let i: u32 = 0
+    let start: u32 = 0
+    while i < body.n {
+        let c = p.a.byte(body, i)
+        if c == '\\' && !lit.raw && i + 1 < body.n && (p.a.byte(body, i + 1) == '\\' || p.a.byte(body, i + 1) == 'N' && i + 2 < body.n && p.a.byte(body, i + 2) == '{') {
+            // `\N{NAME}` names a character, so its brace opens no field.
+            let named = p.a.byte(body, i + 1) == 'N'
+            i += 2
+            if named {
+                i = ((match python.find_byte(p.a.view(body), i.to_u64(), '}') {
+                            .Some(v) => v,
+                            .None => (body.n - 1).to_u64(),
+                        }) + 1).to_u32()
+            }
+            continue
+        }
+        if (c == '{' || c == '}') && i + 1 < body.n && p.a.byte(body, i + 1) == c {
+            p.flush_literal(lit, t, body.sub(start, i + 1), mut pending)?
+            // The literal's span covers both braces of the escape.
+            pending.end = Parser.pos_in(p.a, t, body.at + i + 2)
+            i += 2
+            start = i
+        } else if c == '{' {
+            p.flush_literal(lit, t, body.sub(start, i), mut pending)?
+            i = p.field(lit, t, i + 1, mut parts, mut pending)?
+            start = i
+        } else if c == '}' {
+            fail p.fail_(b"f-string: single '}' is not allowed")
+        } else {
+            i += 1
+        }
+    }
+    p.flush_literal(lit, t, body.from(start), mut pending)?
+}
+
+priv fn Parser.flush_literal(mut p: Parser, lit: python.literal.Literal, t: python.lexer.Token, chunk: python.Text, mut pending: ParserPending) fails { python.Error } {
+    let piece = lit
+    piece.body = chunk
+    match try python.literal.decode(p.a, piece, mut pending.text) {
+        .Ok(_) => {},
+        .Err(e) => fail p.literal_error(e, t.line, chunk),
+    }
+    if chunk.n != 0 {
+        pending.mark(Parser.pos_in(p.a, t, chunk.at), Parser.pos_in(p.a, t, chunk.at + chunk.n))
+    }
+}
+
+/// Parse a replacement field whose expression starts at `i` in the body of `lit`, and
+/// return the index after it. A `{x=}` field adds its text to the pending literal.
+priv fn Parser.field(mut p: Parser, lit: python.literal.Literal, t: python.lexer.Token, i: u32, mut parts: Vec<python.ast.FString>, mut pending: ParserPending) -> u32 fails { python.Error } {
+    let body = lit.body
+    assert i > 0
+    assert p.a.byte(body, i - 1) == '{'
+    let .Some(end) = python.literal.field_end(p.a, body, i) else { fail p.fail_(b"f-string: expecting '}'") }
+    let expr_end = end.expr
+    let raw = body.sub(i, expr_end)
+    let src = Parser.strip_comments(mut p.a, raw)?
+    let debug = false
+    // A backslash before a newline continues the expression, so it ends no `=`.
+    let trimmed = p.a.trim_end(src, b" \t\r\n\\")
+    if trimmed.n > 0 && p.a.byte(trimmed, trimmed.n - 1) == '=' && !(trimmed.n > 1 && std.bytes.find_byte_opt(b"=!<>", p.a.byte(trimmed, trimmed.n - 2)).is_some()) {
+        debug = true
+        pending.text.push_bytes(p.a.view(src))
+        pending.mark(Parser.pos_in(p.a, t, raw.at), Parser.pos_in(p.a, t, raw.at + raw.n))
+        src = trimmed.sub(0, trimmed.n - 1)
+    }
+    p.flush_pending(mut pending, mut parts)?
+    if p.a.trim(src, b" \t\n").n == 0 {
+        let close_line = Parser.pos_in(p.a, t, body.at + end.close).line
+        fail p.fail_at(b"f-string: valid expression required before '}'", close_line)
+    }
+    let value = p.sub_expression(src, Parser.pos_in(p.a, t, raw.at))?
+    let conversion: u8 = 0
+    let j = expr_end
+    if p.a.byte(body, j) == '!' {
+        j = p.conversion_of(body, j, mut conversion)?
+    }
+    let spec: Option<u32> = .None
+    if p.a.byte(body, j) == ':' {
+        let spec_parts: Vec<python.ast.FString> = []
+        let spec_pending = ParserPending {}
+        let inner = lit
+        inner.body = body.sub(j + 1, end.close)
+        p.fstring(inner, t, mut spec_parts, mut spec_pending)?
+        p.flush_pending(mut spec_pending, mut spec_parts)?
+        let spec_end = Parser.pos_in(p.a, t, body.at + end.close)
+        let x2 = Parser.pos_in(p.a, t, body.at + j)
+        let l1 = p.a.list_f_strings(spec_parts)
+        spec = .Some(p.new_at(x2, spec_end, .Joined(l1))?)
+    }
+    if debug && conversion == 0 && spec.is_none() {
+        conversion = 'r'
+    }
+    let open = Parser.pos_in(p.a, t, body.at + i - 1)
+    let close = Parser.pos_in(p.a, t, body.at + end.close + 1)
+    parts.push(.Field(python.ast.FStringField { value, conversion, spec, source: p.a.trim_end(src, b" \t\n"), line: open.line, span: python.ast.Span { col: open.col, end_line: close.line, end_col: close.col } }))
+    end.close + 1
+}
+
+/// The expression text `src` of a field without its comments, which run from a `#` outside
+/// a string to the end of the line, as CPython drops them from an `=` field's text.
+priv fn Parser.strip_comments(mut a: python.Arena, src: python.Text) -> python.Text fails { python.Error } {
+    if std.bytes.find_byte_opt(a.view(src), '#').is_none() {
+        return src
+    }
+    assert src.n > 0
+    let out: Vec<u8> = []
+    let i: u32 = 0
+    while i < src.n {
+        let c = a.byte(src, i)
+        if c == '"' || c == '\'' {
+            let end = match python.literal.skip_string(a, src, i) {
+                .Some(v) => v,
+                .None => src.n,
+            }
+            out.push_bytes(a.view(src.sub(i, end)))
+            i = end
+        } else if c == '#' {
+            i = (match python.find_byte(a.view(src), i.to_u64(), '\n') {
+                    .Some(v) => v,
+                    .None => src.n.to_u64(),
+                }).to_u32()
+        } else {
+            out.push(c)
+            i += 1
+        }
+    }
+    assert out.len() <= src.n.to_u64()
+    let s1 = a.text(out)
+    s1
+}
+
+/// Reads the conversion after the `!` at `j` into `conversion`, and returns the index of
+/// the `:` or `}` after it, past spaces, with CPython's messages for what else follows.
+priv fn Parser.conversion_of(mut p: Parser, body: python.Text, j: u32, mut conversion: u8) -> u32 fails { python.Error } {
+    assert p.a.byte(body, j) == '!'
+    conversion = p.a.byte(body, j + 1)
+    if std.bytes.find_byte_opt(b"sra", conversion).is_none() {
+        if conversion == ':' || conversion == '}' {
+            fail p.fail_(b"f-string: missing conversion character")
+        }
+        let fmt = b"f-string: invalid conversion character '{c}': expected 's', 'r', or 'a'"
+        fail p.fail_(b"")
+    }
+    let k = j + 2
+    while k < body.n && (p.a.byte(body, k) == ' ' || p.a.byte(body, k) == '\t' || p.a.byte(body, k) == 12) {
+        k += 1
+    }
+    assert k < body.n
+    let c = p.a.byte(body, k)
+    if c == ':' || c == '}' {
+        return k
+    }
+    if c < 0x20 && c != '\n' && c != '\r' {
+        fail p.fail_(python.cat([b"invalid non-printable character U+", python.digits(c.to_u64(), 17, 4)]))
+    }
+    fail p.fail_(b"f-string: expecting ':' or '}'")
+}
+
+/// Fails with `text` at `line`, a line inside a string token that spans lines.
+priv fn Parser.fail_at(mut p: Parser, text: [u8], line: u32) -> python.Error {
+    assert line >= 1
+    let err = p.fail_(text)
+    p.lex.error_line = line
+    p.lex.error_col = 0
+    err
+}
+
+/// Parses the expression `src` of a replacement field, which starts at `start`.
+priv fn Parser.sub_expression(mut p: Parser, src: python.Text, start: ParserPos) -> u32 fails { python.Error } {
+    // The column base puts the expression at its column after the parenthesis. The space
+    // after it keeps a trailing backslash from joining the closing line.
+    let wrapped = python.cat([b"(", p.a.view(src), b" \n)"])
+    let s1 = p.a.text(wrapped)
+    let lex = python.lexer.Lexer.init(p.a, s1)
+    lex.line = start.line
+    lex.col_base = std.num.max(start.col, 1) - 1
+    let sub = Parser { a: std.mem.replace(mut p.a, python.Arena.new()), lex, tok: python.lexer.Token { kind: .Name, text: python.NO_TEXT, line: 0, col: 0 }, functions: p.functions, ast_mode: p.ast_mode, last_line: start.line }
+    let outcome = try sub.field_expression()
+    std.mem.swap(mut p.a, mut sub.a)
+    let e = match outcome {
+        .Ok(v) => v,
+        .Err(.Lexer(e)) => fail e,
+        .Err(.Parser(e)) => {
+            if p.lex.message.n == 0 {
+                p.lex.message = if sub.lex.message.n != 0 { sub.lex.message } else { p.a.text(if p.template { b"t-string: invalid syntax"[..] } else { b"f-string: invalid syntax"[..] }) }
+                // Two expressions side by side inside the field's parentheses read as a missing
+                // comma, as CPython's `invalid_expression` rule reports.
+                if std.bytes.eq(p.a.view(p.lex.message), b"invalid syntax") && Parser.starts_expression(p.a, sub.tok) {
+                    p.lex.message = p.a.text(b"invalid syntax. Perhaps you forgot a comma?")
+                }
+                p.lex.error_line = start.line
+                p.lex.error_col = start.col + 1
+            }
+            fail e
+        },
+    }
+    if sub.tok.kind != .End && sub.tok.kind != .Newline { fail p.fail_(b"f-string: invalid syntax") }
+    e
+}
+
+/// What stopped the expression of a replacement field: its first token, which leaves the message
+/// to the caller, or the rest of it.
+enum FieldError { Lexer(python.Error), Parser(python.Error) }
+
+priv fn Parser.field_expression(mut p: Parser) -> u32 fails { FieldError } {
+    p.tok = match try p.lex.next(mut p.a) {
+        .Ok(t) => t,
+        .Err(e) => fail .Lexer(e),
+    }
+    match try p.star_expressions() {
+        .Ok(e) => e,
+        .Err(e) => fail .Parser(e),
+    }
+}
+
+/// Whether `t` can start an expression after another one.
+priv fn Parser.starts_expression(a: python.Arena, t: python.lexer.Token) -> bool {
+    if t.kind == .Name || t.kind == .Number || t.kind == .String {
+        return true
+    }
+    if t.kind != .Op || t.text.n != 1 {
+        return false
+    }
+    std.bytes.find_byte_opt(b"([{", a.byte(t.text, 0)).is_some()
+}
+
+priv fn Parser.match_stmt(mut p: Parser) -> Option<u32> fails { python.Error } {
+    // `match` is a soft keyword: only `match subject:` starts a statement.
+    let save_lex = p.lex
+    let save_tok = p.tok
+    let save_ahead = p.ahead
+    let line = p.here()
+    let _ = p.advance()?
+    let subject: Option<u32> = match try p.star_list(true) {
+        .Ok(v) => .Some(v),
+        .Err(_) => .None,
+    }
+    if subject.is_none() || !p.is_op(b":") {
+        p.lex = save_lex
+        p.tok = save_tok
+        p.ahead = save_ahead
+        return .None
+    }
+    let _ = p.advance()?
+    if p.tok.kind != .Newline {
+        fail p.fail_(b"invalid syntax")
+    }
+    let _ = p.advance()?
+    if p.tok.kind != .Indent {
+        fail p.fail_(b"expected an indented block")
+    }
+    let _ = p.advance()?
+    let cases: Vec<python.ast.Case> = []
+    while p.is_word(b"case") {
+        let _ = p.advance()?
+        let pattern = p.pattern_top()?
+        let guard: Option<u32> = if p.take_word(b"if")? { .Some(p.named_expression()?) } else { .None }
+        let body = p.block()?
+        cases.push(python.ast.Case { pattern, guard, body })
+    }
+    if p.tok.kind != .Dedent {
+        fail p.fail_(b"invalid syntax")
+    }
+    let _ = p.advance()?
+    let l1 = p.a.list_cases(cases)
+    .Some(p.stmt(line, .Match(python.ast.StmtMatch { subject: python.must(subject), cases: l1 }))?)
+}
+
+priv fn Parser.pat(mut p: Parser, start: ParserPos, kind: python.ast.PatternKind) -> u32 fails { python.Error } {
+    let node = p.a.new_pattern()
+    p.a.patterns[node] = python.ast.Pattern { line: start.line, span: p.span_from(start), kind }
+    node
+}
+
+priv fn Parser.pattern_top(mut p: Parser) -> u32 fails { python.Error } {
+    let line = p.here()
+    let first = p.pattern_as()?
+    if !p.is_op(b",") {
+        return first
+    }
+    let items: Vec<u32> = []
+    items.push(first)
+    while p.take_op(b",")? {
+        if p.is_op(b":") || p.is_word(b"if") {
+            break
+        }
+        items.push(p.pattern_as()?)
+    }
+    let l1 = p.a.list_ids(items)
+    p.pat(line, .Sequence(l1))?
+}
+
+priv fn Parser.pattern_as(mut p: Parser) -> u32 fails { python.Error } {
+    let line = p.here()
+    if p.take_op(b"*")? {
+        let name = p.identifier()?
+        return p.pat(line, .Star(if std.bytes.eq(p.a.view(name), b"_") { .None } else { .Some(name) }))?
+    }
+    let first = p.pattern_closed()?
+    if p.is_op(b"|") {
+        let alts: Vec<u32> = []
+        alts.push(first)
+        while p.take_op(b"|")? {
+            alts.push(p.pattern_closed()?)
+        }
+        let l1 = p.a.list_ids(alts)
+        first = p.pat(line, .Alternatives(l1))?
+    }
+    if p.take_word(b"as")? {
+        let name = p.identifier()?
+        if std.bytes.eq(p.a.view(name), b"_") {
+            fail p.fail_(b"cannot use '_' as a target")
+        }
+        return p.pat(line, .As(python.ast.PatternAs { pattern: .Some(first), name: .Some(name) }))?
+    }
+    first
+}
+
+priv fn Parser.pattern_closed(mut p: Parser) -> u32 fails { python.Error } {
+    let line = p.here()
+    if p.take_op(b"(")? {
+        if p.take_op(b")")? {
+            return p.pat(line, .Sequence(python.List { at: 0, n: 0 }))?
+        }
+        let inner = p.pattern_as()?
+        if p.take_op(b")")? {
+            // A star needs a comma to make a sequence, as `(*x,)` does.
+            if p.a.patterns[inner].kind is .Star(_) {
+                fail p.fail_(b"cannot use starred expression here")
+            }
+            return inner
+        }
+        let items: Vec<u32> = []
+        items.push(inner)
+        while p.take_op(b",")? {
+            if p.is_op(b")") {
+                break
+            }
+            items.push(p.pattern_as()?)
+        }
+        p.expect_op(b")")?
+        let l1 = p.a.list_ids(items)
+        return p.pat(line, .Sequence(l1))?
+    }
+    if p.take_op(b"[")? {
+        let items: Vec<u32> = []
+        while !p.is_op(b"]") {
+            items.push(p.pattern_as()?)
+            if !p.take_op(b",")? {
+                break
+            }
+        }
+        p.expect_op(b"]")?
+        let l2 = p.a.list_ids(items)
+        return p.pat(line, .Sequence(l2))?
+    }
+    if p.take_op(b"{")? {
+        return p.pattern_mapping(line)?
+    }
+    if p.tok.kind == .Name && !is_keyword(p.a, p.tok.text) {
+        return p.pattern_name(line)?
+    }
+    if p.is_word(b"None") {
+        let _ = p.advance()?
+        return p.pat(line, .Singleton(.None))?
+    }
+    if p.is_word(b"True") || p.is_word(b"False") {
+        let t = p.advance()?
+        return p.pat(line, .Singleton(if p.a.byte(t.text, 0) == 'T' { .True } else { .False }))?
+    }
+    // A literal is a signed number or a complex sum, so `|` stays the pattern operator.
+    let value = Parser.unplus(p.a, p.binary(4)?)
+    if p.a.exprs[value].kind is .Binop(b) {
+        p.a.exprs[value].kind = .Binop(python.ast.ExprBinop { op: b.op, left: Parser.unplus(p.a, b.left), right: b.right })
+    }
+    p.pat(line, .Value(value))?
+}
+
+/// A number with a plus sign in a pattern is the number itself, as CPython reads it.
+priv fn Parser.unplus(a: python.Arena, e: u32) -> u32 {
+    if !(a.exprs[e].kind is .Unary(_)) {
+        return e
+    }
+    let u = a.exprs[e].kind.as_unary()
+    if u.op != .Pos || !(a.exprs[u.operand].kind is .Constant(_)) {
+        return e
+    }
+    assert a.exprs[u.operand].line != 0
+    u.operand
+}
+
+priv fn Parser.pattern_name(mut p: Parser, line: ParserPos) -> u32 fails { python.Error } {
+    let n = p.peek()?
+    let dotted = n.kind == .Op && (std.bytes.eq(p.a.view(n.text), b".") || std.bytes.eq(p.a.view(n.text), b"("))
+    if !dotted {
+        let name = p.advance()?.text
+        return p.pat(line, .Capture(if std.bytes.eq(p.a.view(name), b"_") { .None } else { .Some(name) }))?
+    }
+    let e = p.new(line, .Name(p.advance()?.text))?
+    while p.take_op(b".")? {
+        e = p.new(line, .Attribute(python.ast.ExprAttribute { value: e, name: p.identifier()? }))?
+    }
+    if !p.take_op(b"(")? {
+        return p.pat(line, .Value(e))?
+    }
+    let pats: Vec<u32> = []
+    let names: Vec<python.Text> = []
+    let kw: Vec<u32> = []
+    while !p.is_op(b")") {
+        let nn = p.peek()?
+        if p.tok.kind == .Name && Parser.is_assign(p.a, nn) {
+            names.push(p.advance()?.text)
+            let _ = p.advance()?
+            kw.push(p.pattern_as()?)
+        } else {
+            if names.len() != 0 {
+                fail p.fail_(b"positional patterns follow keyword patterns")
+            }
+            pats.push(p.pattern_as()?)
+        }
+        if !p.take_op(b",")? {
+            break
+        }
+    }
+    p.expect_op(b")")?
+    let l1 = p.a.list_ids(pats)
+    let l2 = p.a.list_names(names)
+    let l3 = p.a.list_ids(kw)
+    p.pat(line, .Class(python.ast.PatternClass { cls: e, patterns: l1, names: l2, kw_patterns: l3 }))?
+}
+
+priv fn Parser.pattern_mapping(mut p: Parser, line: ParserPos) -> u32 fails { python.Error } {
+    let keys: Vec<u32> = []
+    let pats: Vec<u32> = []
+    let rest: Option<python.Text> = .None
+    while !p.is_op(b"}") {
+        // The `**` capture comes last and names a variable.
+        if rest.is_some() {
+            fail p.fail_(b"invalid syntax")
+        }
+        if p.take_op(b"**")? {
+            rest = .Some(p.identifier()?)
+            if std.bytes.eq(p.a.view(python.must(rest)), b"_") {
+                fail p.fail_(b"invalid syntax")
+            }
+        } else {
+            let key = if p.is_word(b"None") || p.is_word(b"True") || p.is_word(b"False") { p.atom()? } else { p.bitwise_or()? }
+            keys.push(key)
+            p.expect_op(b":")?
+            pats.push(p.pattern_as()?)
+        }
+        if !p.take_op(b",")? {
+            break
+        }
+    }
+    p.expect_op(b"}")?
+    let l1 = p.a.list_ids(keys)
+    let l2 = p.a.list_ids(pats)
+    p.pat(line, .Mapping(python.ast.PatternMapping { keys: l1, patterns: l2, rest }))?
+}
+

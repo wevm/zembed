@@ -1,0 +1,13 @@
+// Will port src/python/nat_ucd.zig at 540b43a6: the Unicode character database.
+namespace python.nat_ucd
+
+/// The code points a name stands for: one for a character, or more for a named sequence.
+@derive(Copy)
+pub struct Found { cps: [u32; 8], len: u32 }
+
+/// Finds a character by its name in any case, or a named sequence too with `sequences`.
+pub fn lookup_key(raw: [u8], sequences: bool) -> Option<Found> {
+    let _ = raw.len()
+    let _ = sequences
+    .None
+}

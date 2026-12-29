@@ -1,0 +1,154 @@
+// Ports the values of src/python/heap.zig at 540b43a6.
+//
+// Values are NaN-boxed in a `u64`: a float, or a tagged word whose top 16 bits are `0xFFF9` with a
+// tag in bits 44 to 47 and a 44-bit payload. A NaN keeps its sign and payload unless its top 16
+// bits are `0xFFF9`, where bit 48 clears, so no float collides with a tagged word.
+namespace python
+
+/// Why an instruction, a native or the compiler stopped.
+@derive(Copy, Eq, Show)
+pub enum Error {
+    /// The heap is full. The machine collects and runs the instruction again.
+    NeedGc
+    /// `Roots.exc` holds the exception to unwind.
+    Raise
+    /// The machine calls `Roots.tail_callee` in place of the native.
+    TailCall
+    /// The fuel ran out inside an instruction.
+    Limit
+    /// The native entered a frame itself.
+    Entered
+    /// `Vm.asked` holds a question for the host. The instruction runs again with the answer.
+    NeedHost
+    SyntaxError
+    IndentationError
+    OutOfMemory
+    /// A literal holds a malformed escape.
+    BadEscape
+    BadCodePoint
+    BadName
+    /// A bytes literal holds a character past ASCII.
+    NonAscii
+    /// `ast` built a tree that no source has.
+    Invalid
+    PreludeFailed
+    Overflow
+    // What the host's file system answers.
+    NotFound
+    Exists
+    Denied
+    IsDirectory
+    NotDirectory
+    NotEmpty
+    NoSpace
+    NotPermitted
+    Loop
+    CrossDevice
+    NameTooLong
+}
+
+@derive(Copy, Eq, Show, std.EnumTag)
+@repr(u8)
+pub enum Tag { Special, Boolean, Int, Ref }
+
+const TAG_ALL: [Tag; 4] = [.Special, .Boolean, .Int, .Ref]
+
+/// A Python value. `EMPTY` marks an unbound local, a missing argument and a free table slot.
+/// `DUMMY` marks a deleted set slot, as CPython's set marks it.
+@derive(Copy, Eq)
+@repr(transparent)
+pub struct Value { bits: u64 }
+
+const PAYLOAD_BITS: u64 = 44
+const PAYLOAD_MASK: u64 = 0xFFF_FFFF_FFFF
+const SPECIAL_BITS: u64 = 0xFFF9_0000_0000_0000
+const BOOLEAN_BITS: u64 = 0xFFF9_1000_0000_0000
+const INT_BITS: u64 = 0xFFF9_2000_0000_0000
+const REF_BITS: u64 = 0xFFF9_3000_0000_0000
+
+pub const NONE: Value = Value { bits: 0xFFF9_0000_0000_0000 }
+pub const NOT_IMPLEMENTED: Value = Value { bits: 0xFFF9_0000_0000_0001 }
+pub const ELLIPSIS: Value = Value { bits: 0xFFF9_0000_0000_0002 }
+pub const EMPTY: Value = Value { bits: 0xFFF9_0000_0000_0003 }
+pub const DUMMY: Value = Value { bits: 0xFFF9_0000_0000_0004 }
+pub const FALSE: Value = Value { bits: 0xFFF9_1000_0000_0000 }
+pub const TRUE: Value = Value { bits: 0xFFF9_1000_0000_0001 }
+
+/// The smallest and largest integers a `Value` holds without a heap cell.
+pub const MIN_SMALL: i64 = -8_796_093_022_208
+pub const MAX_SMALL: i64 = 8_796_093_022_207
+
+@inline(always)
+pub fn float(x: f64) -> Value {
+    let raw = x.to_bits()
+    let bits = if raw >> 48 == 0xFFF9 { raw & 0xFFFE_FFFF_FFFF_FFFF } else { raw }
+    Value { bits }
+}
+
+@inline(always)
+pub fn boolean(b: bool) -> Value { if b { TRUE } else { FALSE } }
+
+/// The integer as an immediate, or none when it needs a heap cell.
+@inline(always)
+pub fn small(n: i64) -> Option<Value> {
+    if n < MIN_SMALL || n > MAX_SMALL { return .None }
+    .Some(Value { bits: INT_BITS | (n.to_u64() & PAYLOAD_MASK) })
+}
+
+@inline(always)
+pub fn small_u(n: u64) -> Option<Value> {
+    if n > 0x7FF_FFFF_FFFF { return .None }
+    .Some(Value { bits: INT_BITS | n })
+}
+
+/// The immediate of an integer known to fit one.
+@inline(always)
+pub fn int(n: i64) -> Value {
+    assert n >= MIN_SMALL
+    assert n <= MAX_SMALL
+    Value { bits: INT_BITS | (n.to_u64() & PAYLOAD_MASK) }
+}
+
+@inline(always)
+pub fn ref(offset: u32) -> Value {
+    assert offset != 0
+    assert offset % 8 == 0
+    Value { bits: REF_BITS | offset.to_u64() }
+}
+
+@inline(always)
+pub fn Value.is_float(v: Value) -> bool { v.bits >> 48 != 0xFFF9 }
+
+@inline(always)
+pub fn Value.as_float(v: Value) -> f64 {
+    assert v.is_float()
+    std.f64.from_bits(v.bits)
+}
+
+/// The tag of a value that is no float.
+@inline(always)
+pub fn Value.tag_of(v: Value) -> Option<Tag> {
+    if v.is_float() { return .None }
+    .Some(TAG_ALL[v.bits >> 44 & 15])
+}
+
+@inline(always)
+pub fn Value.is_small(v: Value) -> bool { v.bits >> 44 == 0xFFF92 }
+
+@inline(always)
+pub fn Value.as_small(v: Value) -> i64 {
+    assert v.is_small()
+    (v.bits << 20).to_i64() >> 20
+}
+
+@inline(always)
+pub fn Value.is_ref(v: Value) -> bool { v.bits >> 44 == 0xFFF93 }
+
+@inline(always)
+pub fn Value.as_ref(v: Value) -> u32 {
+    assert v.is_ref()
+    v.bits.to_u32()
+}
+
+@inline(always)
+pub fn Value.is_bool(v: Value) -> bool { v == TRUE || v == FALSE }

@@ -1,0 +1,8 @@
+/// The Python machine: compiler, heap, collector and interpreter. Pure: the program that runs it
+/// answers `Vm.asked` for the host.
+Package {
+    name: "python"
+    caps: []
+    deps: [Dep { name: "js" }]
+    test_deps: [Dep { name: "verify", source: .Blood }]
+}

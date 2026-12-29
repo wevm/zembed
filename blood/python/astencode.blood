@@ -1,0 +1,18 @@
+// Will port src/python/astencode.zig at 540b43a6, which encodes a syntax tree that the parser built
+// for `ast` as a wire program. Only the tree's root type stands here, which the parser returns.
+namespace python.astencode
+
+@derive(Copy)
+pub struct RootFuncType {
+    argtypes: python.List<u32>
+    returns: u32
+}
+
+/// The modes of `compile` for a tree.
+@derive(Copy)
+pub enum Root {
+    Module(python.List<u32>)
+    Interactive(python.List<u32>)
+    Expression(u32)
+    FuncType(RootFuncType)
+}

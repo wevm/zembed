@@ -1,0 +1,2 @@
+namespace python
+pub struct Vm { heap: Heap }

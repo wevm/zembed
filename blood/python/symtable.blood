@@ -1,0 +1,1187 @@
+// Ports src/python/symtable.zig at 540b43a6.
+//
+// Scopes and name resolution, as CPython's `symtable.c` resolves them: a name is local to the
+// function that binds it, free in a nested function that reads it, and a cell in the function
+// that binds it for a nested reader. Class bodies bind names in a dict, and their nested
+// functions skip them.
+namespace python.symtable
+
+@derive(Copy, Eq, Show, std.EnumTag)
+@repr(u8)
+pub enum Kind {
+    Module
+    Class
+    Function
+    Comprehension
+}
+
+const KIND_ALL: [Kind; 4] = [.Module, .Class, .Function, .Comprehension]
+
+/// The Kind whose tag is `i`.
+pub fn kind_at(i: u32) -> Kind { KIND_ALL[i] }
+
+/// What a scope does with a name.
+@derive(Copy, Eq, Show, std.EnumTag)
+@repr(u8)
+pub enum Binding {
+    Local
+    Cell
+    Free
+    GlobalExplicit
+    GlobalImplicit
+    Name
+}
+
+const BINDING_ALL: [Binding; 6] = [.Local, .Cell, .Free, .GlobalExplicit, .GlobalImplicit, .Name]
+
+/// The Binding whose tag is `i`.
+pub fn binding_at(i: u32) -> Binding { BINDING_ALL[i] }
+
+pub const DEF_LOCAL: u8 = 1
+pub const DEF_PARAM: u8 = 2
+pub const DEF_GLOBAL: u8 = 4
+pub const DEF_NONLOCAL: u8 = 8
+pub const USE: u8 = 16
+pub const DEF_ANNOT: u8 = 32
+/// An iteration variable of a comprehension, which `:=` may not rebind.
+pub const DEF_ITER: u8 = 64
+pub struct Scope {
+    kind: Kind
+    name: python.Text
+    parent: Option<u32>
+    flags: python.NameMap<u8> = python.NameMap.new()
+    children: Vec<u32> = []
+    /// Resolved bindings, filled by `analyze`.
+    bindings: python.NameMap<Binding> = python.NameMap.new()
+    /// Parameters in order, then other locals in first-binding order.
+    varnames: Vec<python.Text> = []
+    cellvars: Vec<python.Text> = []
+    freevars: Vec<python.Text> = []
+    generator: bool = false
+    coroutine: bool = false
+    /// A method reads `super` or `__class__`, so it needs the class's cell.
+    needs_class: bool = false
+    /// A class body whose methods need its `__class__` cell.
+    class_cell: bool = false
+    /// The `__annotate__` scope that evaluates a function's, a module's or a class's
+    /// annotations when read (PEP 649).
+    annotate: Option<u32> = .None
+    /// An annotation scope of a class body, which reads class-level names through the
+    /// class's `__classdict__` cell before the globals.
+    class_annotate: bool = false
+    /// A class body whose annotation scope needs its `__classdict__` cell.
+    classdict_cell: bool = false
+    /// A list, set or dict comprehension that runs in its host's frame (PEP 709). Its names
+    /// resolve here, and its locals and cells occupy slots of `host()`.
+    inlined: bool = false
+    /// The free names of an inlined comprehension that a closure inside it reads, which its
+    /// parent keeps in cells. A free name that only the comprehension reads stays a local.
+    capture: Vec<python.Text> = []
+    line: u32 = 0
+}
+
+/// The scope whose frame runs this one: itself, or the nearest scope that is not inlined.
+pub fn Scope.host(a: python.Arena, s: u32) -> u32 {
+    let h = s
+    while a.scopes[h].inlined {
+        h = python.must(a.scopes[h].parent)
+    }
+    assert !a.scopes[h].inlined
+    h
+}
+
+pub fn Scope.binding(a: python.Arena, s: u32, name: python.Text) -> Binding {
+    match a.scopes[s].bindings.get(a.bytes, name) {
+        .Some(v) => v,
+        .None => match a.scopes[s].kind {
+            .Module | .Class => .Name,
+            _ => .GlobalImplicit,
+        },
+    }
+}
+
+pub fn Scope.local_index(a: python.Arena, s: u32, name: python.Text) -> Option<u32> {
+    for i: u64 in 0..a.scopes[s].varnames.len() {
+        let v = a.scopes[s].varnames[i]
+        if a.same(v, name) {
+            return .Some(i.to_u32())
+        }
+    }
+    .None
+}
+
+pub fn Scope.deref_index(mut a: python.Arena, s: u32, name: python.Text) -> Option<u32> {
+    for i: u64 in 0..a.scopes[s].cellvars.len() {
+        let v = a.scopes[s].cellvars[i]
+        if a.same(v, name) {
+            return .Some(i.to_u32())
+        }
+    }
+    for i: u64 in 0..a.scopes[s].freevars.len() {
+        let v = a.scopes[s].freevars[i]
+        if a.same(v, name) {
+            return .Some((a.scopes[s].cellvars.len() + i).to_u32())
+        }
+    }
+    .None
+}
+
+pub struct Table {
+    a: python.Arena
+    /// Scopes keyed by the address of the node that opens them.
+    scopes: Map<u64, u32> = []
+    top: u32 = 0
+    current: u32 = 0
+    message: python.Text = python.Text { at: 0, n: 0 }
+    line: u32 = 0
+    /// The expression nesting being walked, bounded by `ast.max_nest`.
+    nest: u32 = 0
+    /// The innermost enclosing class's name, which private names take as the compiler's
+    /// `mangle` writes them, so each scope binds a private name under its mangled form.
+    private: python.Text = python.Text { at: 0, n: 0 }
+}
+
+/// Builds the scopes of `module` into `t`, which starts as `.{ .gpa = gpa }`. On a syntax
+/// error `t.message` and `t.line` describe it.
+pub fn Table.build(mut t: Table, module: python.ast.Module) fails { python.Error } {
+    let s1 = t.a.text(b"<module>")
+    t.top = t.open(.Module, s1, 0, 0)?
+    t.current = t.top
+    for i2: u32 in 0..module.body.n {
+        let s = t.a.ids[module.body.at + i2]
+        t.stmt(s)?
+    }
+    t.analyze(t.top, [])?
+}
+
+pub fn Table.lookup(t: Table, node: u64) -> u32 {
+    python.must(t.scopes.get_view(node).cloned())
+}
+
+priv fn Table.fail_(mut t: Table, text: python.Text, line: u32) -> python.Error {
+    if t.message.n == 0 {
+        t.message = text
+        t.line = line
+    }
+    python.Error.SyntaxError
+}
+
+priv fn Table.open(mut t: Table, kind: Kind, name: python.Text, key: u64, line: u32) -> u32 fails { python.Error } {
+    let s = t.a.new_scope()
+    t.a.scopes[s] = Scope { kind, name, parent: if kind == .Module { .None } else { .Some(t.current) }, line }
+    if kind != .Module {
+        t.a.scopes[t.current].children.push(s)
+    }
+    t.scopes.insert(key, s)
+    s
+}
+
+/// `__x` in a class `C`, or in a scope nested in it, becomes `_C__x`.
+priv fn Table.mangle(mut t: Table, name: python.Text) -> python.Text fails { python.Error } {
+    if t.private.n == 0 {
+        return name
+    }
+    if name.n < 3 || !std.bytes.starts_with(t.a.view(name), b"__") {
+        return name
+    }
+    if std.bytes.ends_with(t.a.view(name), b"__") || std.bytes.find_byte_opt(t.a.view(name), '.').is_some() {
+        return name
+    }
+    let cls = t.a.trim_start(t.private, b"_")
+    if cls.n == 0 {
+        return name
+    }
+    let mangled = python.cat([b"_", t.a.view(cls), t.a.view(name)])
+    assert mangled.len() > name.n.to_u64()
+    let s1 = t.a.text(mangled)
+    s1
+}
+
+priv fn Table.add(mut t: Table, raw: python.Text, flag: u8, line: u32) fails { python.Error } {
+    let name = t.mangle(raw)?
+    let s = t.current
+    let entry = t.a.scopes[s].flags.entry(t.a.bytes, name, 0)
+    if !entry.1 {
+        t.a.scopes[s].flags.values[entry.0] = 0
+    }
+    let old = t.a.scopes[s].flags.values[entry.0]
+    if flag == DEF_GLOBAL || flag == DEF_NONLOCAL {
+        let word = if flag == DEF_GLOBAL { b"global"[..] } else { b"nonlocal"[..] }
+        if old & DEF_PARAM != 0 {
+            let s1 = t.a.text(python.cat([b"name '", t.a.view(raw), b"' is parameter and ", word]))
+            fail t.fail_(s1, line)
+        }
+        let other: u8 = if flag == DEF_GLOBAL { DEF_NONLOCAL } else { DEF_GLOBAL }
+        if old & other != 0 {
+            let first = if flag == DEF_GLOBAL { b"nonlocal"[..] } else { b"global"[..] }
+            let s2 = t.a.text(python.cat([b"name '", t.a.view(raw), b"' is ", first, b" and ", word]))
+            fail t.fail_(s2, line)
+        }
+        if old & (DEF_LOCAL | USE | DEF_ANNOT) != 0 {
+            let how = if old & USE != 0 { b"used"[..] } else if old & DEF_ANNOT != 0 { b"annotated"[..] } else { b"assigned to"[..] }
+            let s3 = t.a.text(python.cat([b"name '", t.a.view(raw), b"' is ", how, b" before ", word, b" declaration"]))
+            fail t.fail_(s3, line)
+        }
+    }
+    if flag == DEF_PARAM && old & DEF_PARAM != 0 {
+        let s4 = t.a.text(python.cat([b"duplicate argument '", t.a.view(raw), b"' in function definition"]))
+        fail t.fail_(s4, line)
+    }
+    t.a.scopes[s].flags.values[entry.0] = old | flag
+    if (flag == DEF_LOCAL || flag == DEF_PARAM || flag == DEF_ANNOT) && t.a.scopes[t.current].kind != .Module && t.a.scopes[t.current].kind != .Class {
+        if Scope.local_index(t.a, t.current, name).is_none() {
+            t.a.scopes[t.current].varnames.push(name)
+        }
+    }
+    // CPython numbers an inlined comprehension's locals in its host's code where they
+    // first appear, so the host's varnames take them in that order.
+    if flag == DEF_LOCAL && t.a.scopes[t.current].kind == .Comprehension {
+        let h = t.current
+        while t.a.scopes[h].kind == .Comprehension && !t.a.scopes[h].generator && !t.a.scopes[python.must(t.a.scopes[h].parent)].class_annotate {
+            h = python.must(t.a.scopes[h].parent)
+        }
+        if h != t.current && Scope.local_index(t.a, h, name).is_none() {
+            t.a.scopes[h].varnames.push(name)
+        }
+    }
+}
+
+priv fn Table.function(mut t: Table, key: u64, name: python.Text, args: u32, line: u32, kind: Kind) -> u32 fails { python.Error } {
+    t.defaults(args)?
+    let s = t.open(kind, name, key, line)?
+    let saved = t.current
+    t.current = s
+    for i1: u32 in 0..t.a.arguments[args].posonly.n {
+        let ax = t.a.args[t.a.arguments[args].posonly.at + i1]
+        t.add(ax.name, DEF_PARAM, line)?
+    }
+    for i2: u32 in 0..t.a.arguments[args].args.n {
+        let ax = t.a.args[t.a.arguments[args].args.at + i2]
+        t.add(ax.name, DEF_PARAM, line)?
+    }
+    for i3: u32 in 0..t.a.arguments[args].kwonly.n {
+        let ax = t.a.args[t.a.arguments[args].kwonly.at + i3]
+        t.add(ax.name, DEF_PARAM, line)?
+    }
+    if t.a.arguments[args].vararg is .Some(ax) {
+        t.add(ax.name, DEF_PARAM, line)?
+    }
+    if t.a.arguments[args].kwarg is .Some(ax) {
+        t.add(ax.name, DEF_PARAM, line)?
+    }
+    t.current = saved
+    s
+}
+
+/// Whether an annotation scope opened here reads a class's names: the current scope is
+/// a type parameter list's scope that reads them.
+priv fn Table.sees_class(t: Table) -> bool {
+    let s = t.current
+    if !t.a.scopes[s].class_annotate {
+        return false
+    }
+    assert t.a.scopes[s].kind == .Function
+    std.bytes.starts_with(t.a.view(t.a.scopes[s].name), python.typeparams.SCOPE_PREFIX)
+}
+
+priv fn Table.defaults(mut t: Table, args: u32) fails { python.Error } {
+    for i1: u32 in 0..t.a.arguments[args].defaults.n {
+        let d = t.a.ids[t.a.arguments[args].defaults.at + i1]
+        t.expr(d)?
+    }
+    for i2: u32 in 0..t.a.arguments[args].kw_defaults.n {
+        let d = t.a.opt_ids[t.a.arguments[args].kw_defaults.at + i2]
+        if d is .Some(e) {
+            t.expr(e)?
+        }
+    }
+}
+
+/// Opens the scope of a function's `__annotate__`, or returns null when nothing is annotated.
+priv fn Table.annotate(mut t: Table, key: u64, args: u32, returns: Option<u32>, line: u32) -> Option<u32> fails { python.Error } {
+    let groups = [t.a.arguments[args].posonly, t.a.arguments[args].args, t.a.arguments[args].kwonly]
+    let any = returns.is_some()
+    for i1: u64 in 0..groups.len() {
+        let g = groups[i1]
+        for i2: u32 in 0..g.n {
+            let ax = t.a.args[g.at + i2]
+            if ax.annotation.is_some() {
+                any = true
+            }
+        }
+    }
+    let xs4 = [t.a.arguments[args].vararg, t.a.arguments[args].kwarg]
+    for i3: u64 in 0..xs4.len() {
+        let m = xs4[i3]
+        if m is .Some(ax) {
+            if ax.annotation.is_some() {
+                any = true
+            }
+        }
+    }
+    if !any {
+        return .None
+    }
+    // A statement's address is 8-aligned, so the next byte is a key no other scope uses.
+    let s5 = t.a.text(b"__annotate__")
+    let s = t.open(.Function, s5, key + 1, line)?
+    t.a.scopes[s].class_annotate = t.a.scopes[t.current].kind == .Class || t.sees_class()
+    let saved = t.current
+    t.current = s
+    let s6 = t.a.text(b"format")
+    t.add(s6, DEF_PARAM, line)?
+    for i7: u64 in 0..groups.len() {
+        let g = groups[i7]
+        for i8: u32 in 0..g.n {
+            let ax = t.a.args[g.at + i8]
+            if ax.annotation is .Some(e) {
+                t.expr(e)?
+            }
+        }
+    }
+    let xs10 = [t.a.arguments[args].vararg, t.a.arguments[args].kwarg]
+    for i9: u64 in 0..xs10.len() {
+        let m = xs10[i9]
+        if m is .Some(ax) {
+            if ax.annotation is .Some(e) {
+                t.expr(e)?
+            }
+        }
+    }
+    if returns is .Some(r) {
+        t.expr(r)?
+    }
+    assert t.a.scopes[s].kind == .Function
+    let r11: Option<u32> = .Some(s)
+    t.current = saved
+    r11
+}
+
+/// Visit a module's or class's annotation in the body's `__annotate__` scope, opened on the
+/// first annotation.
+priv fn Table.body_annotation(mut t: Table, e: u32, line: u32) fails { python.Error } {
+    let owner = t.current
+    let s = match t.a.scopes[owner].annotate {
+        .Some(v) => v,
+        .None => {
+            // A scope's address is 8-aligned, so the next byte is a key no other scope uses.
+            let s1 = t.a.text(b"__annotate__")
+            let opened = t.open(.Function, s1, python.annotate_key(owner), line)?
+            t.a.scopes[opened].class_annotate = t.a.scopes[owner].kind == .Class
+            t.a.scopes[owner].annotate = .Some(opened)
+            t.current = opened
+            let s2 = t.a.text(b"format")
+            t.add(s2, DEF_PARAM, line)?
+            opened
+        },
+    }
+    t.current = s
+    t.expr(e)?
+    assert t.a.scopes[s].kind == .Function
+    t.current = owner
+}
+
+priv fn Table.body(mut t: Table, s: u32, list: python.List<u32>) fails { python.Error } {
+    let saved = t.current
+    t.current = s
+    for i1: u32 in 0..list.n {
+        let st = t.a.ids[list.at + i1]
+        t.stmt(st)?
+    }
+    t.current = saved
+}
+
+priv fn Table.stmts(mut t: Table, list: python.List<u32>) fails { python.Error } {
+    for i1: u32 in 0..list.n {
+        let s = t.a.ids[list.at + i1]
+        t.stmt(s)?
+    }
+}
+
+priv fn Table.stmt(mut t: Table, s: u32) fails { python.Error } {
+    match t.a.stmts[s].kind {
+        .Expr(e) => {
+            t.expr(e)?
+        },
+        .Assign(ax) => {
+            t.expr(ax.value)?
+            for i1: u32 in 0..ax.targets.n {
+                let e = t.a.ids[ax.targets.at + i1]
+                t.store(e)?
+            }
+        },
+        .AugAssign(ax) => {
+            t.expr(ax.value)?
+            t.store(ax.target)?
+            if t.a.exprs[ax.target].kind is .Name(_) {
+                t.add(t.a.exprs[ax.target].kind.as_name(), USE, t.a.stmts[s].line)?
+            }
+        },
+        .AnnAssign(ax) => {
+            if ax.value is .Some(v) {
+                t.expr(v)?
+            }
+            if ax.simple && t.a.exprs[ax.target].kind is .Name(_) {
+                if t.a.scopes[t.current].kind == .Module || t.a.scopes[t.current].kind == .Class {
+                    t.body_annotation(ax.annotation, t.a.stmts[s].line)?
+                }
+                if ax.value.is_some() {
+                    t.store(ax.target)?
+                } else {
+                    t.add(t.a.exprs[ax.target].kind.as_name(), DEF_ANNOT, t.a.stmts[s].line)?
+                }
+            } else {
+                t.expr(ax.annotation)?
+                t.store(ax.target)?
+            }
+        },
+        .TypeAlias(ax) => {
+            t.store(ax.name)?
+        },
+        .Function(f) => {
+            t.function_def(python.stmt_key(s), f, t.a.stmts[s].line)?
+        },
+        .Class(c) => {
+            t.class_def(s, c)?
+        },
+        .Return(v) => {
+            if v is .Some(e) {
+                t.expr(e)?
+            }
+        },
+        .Delete(list) => {
+            for i2: u32 in 0..list.n {
+                let e = t.a.ids[list.at + i2]
+                t.store(e)?
+            }
+        },
+        .Pass | .Break | .Continue => {
+
+        },
+        .If(i) => {
+            t.expr(i.cond)?
+            t.stmts(i.body)?
+            t.stmts(i.else_body)?
+        },
+        .While(w) => {
+            t.expr(w.cond)?
+            t.stmts(w.body)?
+            t.stmts(w.else_body)?
+        },
+        .For(f) => {
+            t.expr(f.iter)?
+            t.store(f.target)?
+            t.stmts(f.body)?
+            t.stmts(f.else_body)?
+        },
+        .With(w) => {
+            for i3: u32 in 0..w.items.n {
+                let item = t.a.with_items[w.items.at + i3]
+                t.expr(item.context)?
+                if item.vars is .Some(v) {
+                    t.store(v)?
+                }
+            }
+            t.stmts(w.body)?
+        },
+        .Raise(r) => {
+            if r.exc is .Some(e) {
+                t.expr(e)?
+            }
+            if r.cause is .Some(e) {
+                t.expr(e)?
+            }
+        },
+        .Try(tr) => {
+            t.stmts(tr.body)?
+            for i4: u32 in 0..tr.handlers.n {
+                let h = t.a.handlers[tr.handlers.at + i4]
+                if h.type_ is .Some(e) {
+                    t.expr(e)?
+                }
+                if h.name is .Some(n) {
+                    t.add(n, DEF_LOCAL, h.line)?
+                }
+                t.stmts(h.body)?
+            }
+            t.stmts(tr.else_body)?
+            t.stmts(tr.final)?
+        },
+        .Assert(ax) => {
+            t.expr(ax.cond)?
+            if ax.msg is .Some(m) {
+                t.expr(m)?
+            }
+        },
+        .Import(names) => {
+            for i5: u32 in 0..names.n {
+                let alias = t.a.aliases[names.at + i5]
+                let bound = match alias.asname {
+                    .Some(v) => v,
+                    .None => Table.first_part(t.a, alias.name),
+                }
+                t.add(bound, DEF_LOCAL, t.a.stmts[s].line)?
+            }
+        },
+        .ImportFrom(f) => {
+            for i6: u32 in 0..f.names.n {
+                let alias = t.a.aliases[f.names.at + i6]
+                if std.bytes.eq(t.a.view(alias.name), b"*") {
+                    // The compiler reports a lazy star import with its own message.
+                    if t.a.scopes[t.current].kind != .Module && !t.a.stmts[s].lazy {
+                        let s7 = t.a.text(b"import * only allowed at module level")
+                        fail t.fail_(s7, t.a.stmts[s].line)
+                    }
+                    continue
+                }
+                t.add(match alias.asname {
+                        .Some(v) => v,
+                        .None => alias.name,
+                    }, DEF_LOCAL, t.a.stmts[s].line)?
+            }
+        },
+        .Global(names) => {
+            for i8: u32 in 0..names.n {
+                let n = t.a.names[names.at + i8]
+                t.add(n, DEF_GLOBAL, t.a.stmts[s].line)?
+            }
+        },
+        .Nonlocal(names) => {
+            if t.a.scopes[t.current].kind == .Module {
+                let s9 = t.a.text(b"nonlocal declaration not allowed at module level")
+                fail t.fail_(s9, t.a.stmts[s].line)
+            }
+            for i10: u32 in 0..names.n {
+                let n = t.a.names[names.at + i10]
+                t.add(n, DEF_NONLOCAL, t.a.stmts[s].line)?
+            }
+        },
+        .Match(m) => {
+            t.expr(m.subject)?
+            for i11: u32 in 0..m.cases.n {
+                let c = t.a.cases[m.cases.at + i11]
+                t.pattern(c.pattern)?
+                if c.guard is .Some(g) {
+                    t.expr(g)?
+                }
+                t.stmts(c.body)?
+            }
+        },
+    }
+}
+
+priv fn Table.first_part(a: python.Arena, name: python.Text) -> python.Text {
+    let .Some(dot) = std.bytes.find_byte_opt(a.view(name), '.') else { return name }
+    name.sub(0, dot.to_u32())
+}
+
+priv fn Table.function_def(mut t: Table, key: u64, f: python.ast.StmtFunction, line: u32) fails { python.Error } {
+    for i1: u32 in 0..f.decorators.n {
+        let d = t.a.ids[f.decorators.at + i1]
+        t.expr(d)?
+    }
+    let ann = t.annotate(key, f.args, f.returns, line)?
+    let s = t.function(key, f.name, f.args, line, .Function)?
+    // A type parameter list's scope reads its class's names (PEP 695).
+    let generic = std.bytes.starts_with(t.a.view(f.name), python.typeparams.SCOPE_PREFIX)
+    if generic {
+        t.a.scopes[s].class_annotate = t.a.scopes[t.current].kind == .Class
+    }
+    if f.evaluator {
+        t.a.scopes[s].class_annotate = t.sees_class()
+    }
+    t.a.scopes[s].annotate = ann
+    t.a.scopes[s].coroutine = f.is_async
+    t.add(f.name, DEF_LOCAL, line)?
+    t.body(s, f.body)?
+}
+
+priv fn Table.class_def(mut t: Table, s: u32, c: python.ast.StmtClass) fails { python.Error } {
+    for i1: u32 in 0..c.decorators.n {
+        let d = t.a.ids[c.decorators.at + i1]
+        t.expr(d)?
+    }
+    for i2: u32 in 0..c.bases.n {
+        let b = t.a.ids[c.bases.at + i2]
+        t.expr(b)?
+    }
+    for i3: u32 in 0..c.keywords.n {
+        let k = t.a.keywords[c.keywords.at + i3]
+        t.expr(k.value)?
+    }
+    let scope_ = t.open(.Class, c.name, python.stmt_key(s), t.a.stmts[s].line)?
+    t.add(c.name, DEF_LOCAL, t.a.stmts[s].line)?
+    let outer = t.private
+    t.private = c.name
+    t.body(scope_, c.body)?
+    t.private = outer
+}
+
+priv fn Table.pattern(mut t: Table, p: u32) fails { python.Error } {
+    match t.a.patterns[p].kind {
+        .Value(e) => {
+            t.expr(e)?
+        },
+        .Singleton(_) => {
+
+        },
+        .Capture(n) => {
+            if n is .Some(name) {
+                t.add(name, DEF_LOCAL, t.a.patterns[p].line)?
+            }
+        },
+        .Star(n) => {
+            if n is .Some(name) {
+                t.add(name, DEF_LOCAL, t.a.patterns[p].line)?
+            }
+        },
+        .Sequence(items) | .Alternatives(items) => {
+            for i1: u32 in 0..items.n {
+                let item = t.a.ids[items.at + i1]
+                t.pattern(item)?
+            }
+        },
+        .Mapping(m) => {
+            for i2: u32 in 0..m.keys.n {
+                let k = t.a.ids[m.keys.at + i2]
+                t.expr(k)?
+            }
+            for i3: u32 in 0..m.patterns.n {
+                let item = t.a.ids[m.patterns.at + i3]
+                t.pattern(item)?
+            }
+            if m.rest is .Some(r) {
+                t.add(r, DEF_LOCAL, t.a.patterns[p].line)?
+            }
+        },
+        .Class(c) => {
+            t.expr(c.cls)?
+            for i4: u32 in 0..c.patterns.n {
+                let item = t.a.ids[c.patterns.at + i4]
+                t.pattern(item)?
+            }
+            for i5: u32 in 0..c.kw_patterns.n {
+                let item = t.a.ids[c.kw_patterns.at + i5]
+                t.pattern(item)?
+            }
+        },
+        .As(ax) => {
+            if ax.pattern is .Some(inner) {
+                t.pattern(inner)?
+            }
+            if ax.name is .Some(n) {
+                t.add(n, DEF_LOCAL, t.a.patterns[p].line)?
+            }
+        },
+    }
+}
+
+/// Visits the replacement fields of an f-string or a t-string.
+priv fn Table.fields(mut t: Table, parts: python.List<python.ast.FString>) fails { python.Error } {
+    for i1: u32 in 0..parts.n {
+        let part = t.a.f_strings[parts.at + i1]
+        match part {
+            .Literal(_) => {
+
+            },
+            .Field(f) => {
+                t.expr(f.value)?
+                if f.spec is .Some(s) {
+                    t.expr(s)?
+                }
+            },
+        }
+    }
+}
+
+priv fn Table.store(mut t: Table, e: u32) fails { python.Error } {
+    match t.a.exprs[e].kind {
+        .Name(n) => {
+            t.add(n, DEF_LOCAL, t.a.exprs[e].line)?
+        },
+        .Tuple(items) | .List(items) => {
+            for i1: u32 in 0..items.n {
+                let item = t.a.ids[items.at + i1]
+                t.store(item)?
+            }
+        },
+        .Starred(inner) => {
+            t.store(inner)?
+        },
+        .Attribute(ax) => {
+            t.expr(ax.value)?
+        },
+        .Subscript(s) => {
+            t.expr(s.value)?
+            t.expr(s.index)?
+        },
+        _ => {
+            t.expr(e)?
+        },
+    }
+}
+
+priv fn Table.expr(mut t: Table, e: u32) fails { python.Error } {
+    t.nest += 1
+    if t.nest > python.ast.MAX_NEST {
+        let s1 = t.a.text(python.ast.TOO_DEEP)
+        let s2 = t.a.text(python.ast.TOO_DEEP)
+        fail t.fail_(s2, t.a.exprs[e].line)
+    }
+    match t.a.exprs[e].kind {
+        .Name(n) => {
+            t.add(n, USE, t.a.exprs[e].line)?
+            if std.bytes.eq(t.a.view(n), b"super") && t.a.scopes[t.current].kind == .Function {
+                t.a.scopes[t.current].needs_class = true
+            }
+            if std.bytes.eq(t.a.view(n), b"__class__") && t.a.scopes[t.current].kind != .Class {
+                t.a.scopes[t.current].needs_class = true
+            }
+        },
+        .Constant(_) => {
+
+        },
+        .Template(parts) => {
+            // The compiler lowers a t-string to a call of `__template__`.
+            let s3 = t.a.text(b"__template__")
+            t.add(s3, USE, t.a.exprs[e].line)?
+            t.fields(parts)?
+        },
+        .Joined(parts) => {
+            t.fields(parts)?
+        },
+        .Binop(b) => {
+            t.expr(b.left)?
+            t.expr(b.right)?
+        },
+        .Unary(u) => {
+            t.expr(u.operand)?
+        },
+        .Boolop(b) => {
+            for i4: u32 in 0..b.values.n {
+                let v = t.a.ids[b.values.at + i4]
+                t.expr(v)?
+            }
+        },
+        .Compare(c) => {
+            t.expr(c.left)?
+            for i5: u32 in 0..c.rights.n {
+                let r = t.a.ids[c.rights.at + i5]
+                t.expr(r)?
+            }
+        },
+        .Call(c) => {
+            t.expr(c.func)?
+            for i6: u32 in 0..c.args.n {
+                let ax = t.a.ids[c.args.at + i6]
+                t.expr(ax)?
+            }
+            for i7: u32 in 0..c.keywords.n {
+                let k = t.a.keywords[c.keywords.at + i7]
+                t.expr(k.value)?
+            }
+        },
+        .Attribute(ax) => {
+            t.expr(ax.value)?
+        },
+        .Subscript(s) => {
+            t.expr(s.value)?
+            t.expr(s.index)?
+        },
+        .Slice(s) => {
+            if s.lower is .Some(x) {
+                t.expr(x)?
+            }
+            if s.upper is .Some(x) {
+                t.expr(x)?
+            }
+            if s.step is .Some(x) {
+                t.expr(x)?
+            }
+        },
+        .Starred(inner) => {
+            t.expr(inner)?
+        },
+        .List(items) | .Tuple(items) | .Set(items) => {
+            for i8: u32 in 0..items.n {
+                let item = t.a.ids[items.at + i8]
+                t.expr(item)?
+            }
+        },
+        .Dict(d) => {
+            for i9: u32 in 0..d.keys.n {
+                let k = t.a.opt_ids[d.keys.at + i9]
+                if k is .Some(key) {
+                    t.expr(key)?
+                }
+            }
+            for i10: u32 in 0..d.values.n {
+                let v = t.a.ids[d.values.at + i10]
+                t.expr(v)?
+            }
+        },
+        .ListComp(c) | .SetComp(c) | .Generator(c) => {
+            let x12 = c.generators
+            let l11 = t.a.list_ids([c.elt])
+            t.comprehension(e, x12, l11)?
+        },
+        .DictComp(c) => {
+            let x14 = c.generators
+            let l13 = t.a.list_ids([c.key, c.value])
+            t.comprehension(e, x14, l13)?
+        },
+        .Lambda(l) => {
+            let x16 = python.expr_key(e)
+            let s15 = t.a.text(b"<lambda>")
+            let s = t.function(x16, s15, l.args, t.a.exprs[e].line, .Function)?
+            if l.evaluator {
+                t.a.scopes[s].class_annotate = t.sees_class()
+            }
+            let saved = t.current
+            t.current = s
+            t.expr(l.body)?
+            t.current = saved
+        },
+        .IfExp(i) => {
+            t.expr(i.cond)?
+            t.expr(i.body)?
+            t.expr(i.else_body)?
+        },
+        .Named(named) => {
+            t.expr(named.value)?
+            let n = named
+            n.target = t.mangle(named.target)?
+            let inside = t.current
+            while t.a.scopes[inside].kind == .Comprehension {
+                if (match t.a.scopes[inside].flags.get(t.a.bytes, n.target) {
+                        .Some(v) => v,
+                        .None => 0,
+                    }) & DEF_ITER != 0 {
+                    // The message names the variable as written, as CPython's does.
+                    let s17 = t.a.text(python.cat([b"assignment expression cannot rebind comprehension iteration variable '", t.a.view(named.target), b"'"]))
+                    let s18 = t.a.text(python.cat([b"assignment expression cannot rebind comprehension iteration variable '", t.a.view(named.target), b"'"]))
+                    fail t.fail_(s18, t.a.exprs[e].line)
+                }
+                inside = python.must(t.a.scopes[inside].parent)
+            }
+            // An assignment expression in a comprehension binds in the enclosing function.
+            let s = t.current
+            while t.a.scopes[s].kind == .Comprehension {
+                s = python.must(t.a.scopes[s].parent)
+            }
+            if t.a.scopes[s].kind == .Class {
+                let s19 = t.a.text(b"assignment expression within a comprehension cannot be used in a class body")
+                let s20 = t.a.text(b"assignment expression within a comprehension cannot be used in a class body")
+                fail t.fail_(s20, t.a.exprs[e].line)
+            }
+            let saved = t.current
+            t.current = s
+            t.add(n.target, DEF_LOCAL, t.a.exprs[e].line)?
+            t.current = saved
+            let global = t.a.scopes[s].kind == .Module || (match t.a.scopes[s].flags.get(t.a.bytes, n.target) {
+                    .Some(v) => v,
+                    .None => 0,
+                }) & DEF_GLOBAL != 0
+            let c = t.current
+            while c != s {
+                let entry = t.a.scopes[c].flags.entry(t.a.bytes, n.target, 0)
+                if !entry.1 {
+                    t.a.scopes[c].flags.values[entry.0] = 0
+                }
+                t.a.scopes[c].flags.values[entry.0] |= if global { DEF_GLOBAL } else { DEF_NONLOCAL }
+                c = python.must(t.a.scopes[c].parent)
+            }
+        },
+        .Yield(v) => {
+            t.mark_generator(t.a.exprs[e].line)?
+            if v is .Some(x) {
+                t.expr(x)?
+            }
+        },
+        .YieldFrom(v) => {
+            t.mark_generator(t.a.exprs[e].line)?
+            t.expr(v)?
+        },
+        .Await(v) => {
+            // An await makes its comprehension asynchronous, as in CPython's symtable.
+            if t.a.scopes[t.current].kind == .Comprehension {
+                t.a.scopes[t.current].coroutine = true
+            }
+            t.expr(v)?
+        },
+    }
+    t.nest -= 1
+}
+
+/// Marks the scope a generator. A comprehension's own scope refuses `yield`, as CPython's
+/// symtable does, since the comprehension's frame is not the generator the user wrote.
+priv fn Table.mark_generator(mut t: Table, line: u32) fails { python.Error } {
+    if t.a.scopes[t.current].kind == .Comprehension {
+        let name = t.a.scopes[t.current].name
+        fail t.fail_(if std.bytes.eq(t.a.view(name), b"<listcomp>") { let s1 = t.a.text(b"'yield' inside list comprehension")
+                s1 } else if std.bytes.eq(t.a.view(name), b"<setcomp>") { let s2 = t.a.text(b"'yield' inside set comprehension")
+                s2 } else if std.bytes.eq(t.a.view(name), b"<dictcomp>") { let s3 = t.a.text(b"'yield' inside dict comprehension")
+                s3 } else { let s4 = t.a.text(b"'yield' inside generator expression")
+                s4 }, line)
+    }
+    t.a.scopes[t.current].generator = true
+}
+
+priv fn Table.comprehension(mut t: Table, e: u32, gens: python.List<python.ast.Comprehension>, elts: python.List<u32>) fails { python.Error } {
+    // The first iterable runs in the enclosing scope. The rest run inside.
+    t.expr(t.a.comprehensions[gens.at + 0].iter)?
+    let s = t.open(.Comprehension, match t.a.exprs[e].kind {
+            .ListComp(_) => {
+                let s1 = t.a.text(b"<listcomp>")
+                s1
+            },
+            .SetComp(_) => {
+                let s2 = t.a.text(b"<setcomp>")
+                s2
+            },
+            .DictComp(_) => {
+                let s3 = t.a.text(b"<dictcomp>")
+                s3
+            },
+            _ => {
+                let s4 = t.a.text(b"<genexpr>")
+                s4
+            },
+        }, python.expr_key(e), t.a.exprs[e].line)?
+    if t.a.exprs[e].kind is .Generator(_) {
+        t.a.scopes[s].generator = true
+    }
+    let saved = t.current
+    t.current = s
+    let s5 = t.a.text(b".0")
+    t.add(s5, DEF_PARAM, t.a.exprs[e].line)?
+    for i: u32 in 0..gens.n {
+        let g = t.a.comprehensions[gens.at + i]
+        if i != 0 {
+            t.expr(g.iter)?
+        }
+        t.store(g.target)?
+        t.mark_iter(g.target)?
+        for i6: u32 in 0..g.ifs.n {
+            let cond = t.a.ids[g.ifs.at + i6]
+            t.expr(cond)?
+        }
+        if g.is_async {
+            t.a.scopes[s].coroutine = true
+        }
+    }
+    for i7: u32 in 0..elts.n {
+        let x = t.a.ids[elts.at + i7]
+        t.expr(x)?
+    }
+    // Awaiting an inner list, set or dict comprehension suspends the outer one too.
+    if t.a.scopes[s].coroutine && !t.a.scopes[s].generator && t.a.scopes[saved].kind == .Comprehension {
+        t.a.scopes[saved].coroutine = true
+    }
+    t.current = saved
+}
+
+priv fn Table.mark_iter(mut t: Table, target: u32) fails { python.Error } {
+    match t.a.exprs[target].kind {
+        .Name(n) => {
+            let mangled = t.mangle(n)?
+            let entry = t.a.scopes[t.current].flags.entry(t.a.bytes, mangled, 0)
+            assert entry.1
+            t.a.scopes[t.current].flags.values[entry.0] |= DEF_ITER
+        },
+        .Tuple(items) | .List(items) => {
+            for i1: u32 in 0..items.n {
+                let item = t.a.ids[items.at + i1]
+                t.mark_iter(item)?
+            }
+        },
+        .Starred(inner) => {
+            t.mark_iter(inner)?
+        },
+        _ => {
+
+        },
+    }
+}
+
+// Resolve `s` given the names its enclosing functions bind, and return its free names.
+priv fn Table.analyze(mut t: Table, s: u32, bound: [python.Text]) fails { python.Error } {
+    let inner: Vec<python.Text> = []
+    python.extend(mut inner, bound)
+    let function_like = t.a.scopes[s].kind == .Function || t.a.scopes[s].kind == .Comprehension
+    for i1: u64 in 0..t.a.scopes[s].flags.len() {
+        let name = t.a.scopes[s].flags.keys[i1]
+        let f = t.a.scopes[s].flags.values[i1]
+        let b: Binding = if f & DEF_GLOBAL != 0 { .GlobalExplicit } else if f & DEF_NONLOCAL != 0 { {
+                if !Table.contains(t.a, bound, name) {
+                    let s2 = t.a.text(python.cat([b"no binding for nonlocal '", t.a.view(name), b"' found"]))
+                    fail t.fail_(s2, t.a.scopes[s].line)
+                }
+                .Free
+            } } else if f & (DEF_LOCAL | DEF_PARAM | DEF_ANNOT) != 0 { if function_like { Binding.Local } else { .Name } } else if Table.contains(t.a, bound, name) && t.a.scopes[s].kind != .Module { .Free } else if function_like { .GlobalImplicit } else { .Name }
+        t.a.scopes[s].bindings.put(t.a.bytes, name, b)
+        if function_like && b == .Local {
+            inner.push(name)
+        }
+    }
+    if t.a.scopes[s].needs_class && function_like {
+        if t.a.scopes[s].parent is .Some(p) {
+            if t.a.scopes[p].kind == .Class || { let s3 = t.a.text(b"__class__")
+                Table.contains(t.a, bound, s3) } {
+                let s4 = t.a.text(b"__class__")
+                t.a.scopes[s].bindings.put(t.a.bytes, s4, .Free)
+            }
+        }
+    }
+    if t.a.scopes[s].class_annotate {
+        let s5 = t.a.text(b"__classdict__")
+        t.a.scopes[s].bindings.put(t.a.bytes, s5, .Free)
+    }
+    if t.a.scopes[s].kind == .Class {
+        let s6 = t.a.text(b"__class__")
+        inner.push(s6)
+    }
+    if t.a.scopes[s].kind == .Class {
+        let s7 = t.a.text(b"__classdict__")
+        inner.push(s7)
+    }
+    for i8: u64 in 0..t.a.scopes[s].children.len() {
+        let child = t.a.scopes[s].children[i8]
+        // CPython inlines every list, set and dict comprehension except in an annotation
+        // scope that reads a class's names (PEP 709). A generator expression keeps a frame.
+        t.a.scopes[child].inlined = t.a.scopes[child].kind == .Comprehension && !t.a.scopes[child].generator && !t.a.scopes[s].class_annotate
+        t.analyze(child, inner)?
+        t.adopt(s, child)?
+    }
+    for i9: u64 in 0..t.a.scopes[s].bindings.keys.len() {
+        let name = t.a.scopes[s].bindings.keys[i9]
+        let b = t.a.scopes[s].bindings.values[i9]
+        if b == .Free && !Table.contains(t.a, t.a.scopes[s].freevars, name) {
+            t.a.scopes[s].freevars.push(name)
+        }
+    }
+    if t.a.scopes[s].inlined {
+        t.captures(s)?
+    } else {
+        t.host_slots(s)?
+    }
+}
+
+/// Records the free names of the inlined `s` that a closure inside it reads.
+priv fn Table.captures(mut t: Table, s: u32) fails { python.Error } {
+    assert t.a.scopes[s].inlined
+    for i1: u64 in 0..t.a.scopes[s].children.len() {
+        let child = t.a.scopes[s].children[i1]
+        let names = if t.a.scopes[child].inlined { t.a.scopes[child].capture.clone() } else { t.a.scopes[child].freevars.clone() }
+        for i2: u64 in 0..names.len() {
+            let name = names[i2]
+            if Scope.binding(t.a, s, name) != .Free {
+                continue
+            }
+            if !Table.contains(t.a, t.a.scopes[s].capture, name) {
+                t.a.scopes[s].capture.push(name)
+            }
+        }
+    }
+    assert t.a.scopes[s].capture.len() <= t.a.scopes[s].freevars.len()
+}
+
+/// Gives the comprehensions inlined into `h` slots in its frame: a local slot for each of
+/// their locals, and a cell slot for each of their cells that `h` lacks.
+priv fn Table.host_slots(mut t: Table, h: u32) fails { python.Error } {
+    assert !t.a.scopes[h].inlined
+    let pending: Vec<u32> = []
+    for i1: u64 in 0..t.a.scopes[h].children.len() {
+        let child = t.a.scopes[h].children[i1]
+        if t.a.scopes[child].inlined {
+            pending.push(child)
+        }
+    }
+    // Each scope enters once, so the loop runs once per inlined descendant.
+    while pending.try_pop() is .Some(s) {
+        assert Scope.host(t.a, s) == h
+        for i2: u64 in 0..t.a.scopes[s].bindings.keys.len() {
+            let name = t.a.scopes[s].bindings.keys[i2]
+            let b = t.a.scopes[s].bindings.values[i2]
+            if std.bytes.eq(t.a.view(name), b".0") {
+                continue
+            }
+            if b == .Local && Scope.local_index(t.a, h, name).is_none() {
+                t.a.scopes[h].varnames.push(name)
+            }
+            if b == .Cell && Scope.deref_index(mut t.a, h, name).is_none() {
+                t.a.scopes[h].cellvars.push(name)
+            }
+        }
+        for i3: u64 in 0..t.a.scopes[s].children.len() {
+            let child = t.a.scopes[s].children[i3]
+            if t.a.scopes[child].inlined {
+                pending.push(child)
+            }
+        }
+    }
+}
+
+// Turn this scope's locals that a child reads freely into cells, and pass other free names up.
+priv fn Table.adopt(mut t: Table, s: u32, child: u32) fails { python.Error } {
+    for i1: u64 in 0..t.a.scopes[child].freevars.len() {
+        let name = t.a.scopes[child].freevars[i1]
+        let current = t.a.scopes[s].bindings.get(t.a.bytes, name)
+        // An inlined comprehension reads a local of its function from the same frame, so
+        // the local needs a cell only for a closure inside the comprehension.
+        let local = current == .Some(.Local) || current == .Some(.Cell)
+        let uncaptured = t.a.scopes[child].inlined && !Table.contains(t.a, t.a.scopes[child].capture, name)
+        if uncaptured && local {
+            continue
+        }
+        let class_name = std.bytes.eq(t.a.view(name), b"__class__")
+        if t.a.scopes[s].kind == .Class && class_name && uncaptured {
+            // An inlined comprehension in a class body reads `__class__` as a global, as
+            // CPython's `inline_comprehension` drops it from the class's free names.
+            t.a.scopes[child].bindings.put(t.a.bytes, name, .GlobalImplicit)
+            continue
+        }
+        if t.a.scopes[s].kind == .Class && class_name {
+            t.a.scopes[s].class_cell = true
+            if !Table.contains(t.a, t.a.scopes[s].cellvars, name) {
+                t.a.scopes[s].cellvars.push(name)
+            }
+            continue
+        }
+        if t.a.scopes[s].kind == .Class && std.bytes.eq(t.a.view(name), b"__classdict__") {
+            t.a.scopes[s].classdict_cell = true
+            if !Table.contains(t.a, t.a.scopes[s].cellvars, name) {
+                t.a.scopes[s].cellvars.push(name)
+            }
+            continue
+        }
+        if current == .Some(.Local) || current == .Some(.Cell) {
+            t.a.scopes[s].bindings.put(t.a.bytes, name, .Cell)
+            if !Table.contains(t.a, t.a.scopes[s].cellvars, name) {
+                t.a.scopes[s].cellvars.push(name)
+            }
+            continue
+        }
+        if t.a.scopes[s].kind == .Class && current == .Some(.Name) {
+            // A method reading a class-level name it also finds outside.
+            if !Table.contains(t.a, t.a.scopes[s].freevars, name) {
+                t.a.scopes[s].freevars.push(name)
+            }
+            continue
+        }
+        if current.is_none() || current == .Some(.GlobalImplicit) || current == .Some(.Name) {
+            t.a.scopes[s].bindings.put(t.a.bytes, name, .Free)
+        }
+    }
+}
+
+priv fn Table.contains(a: python.Arena, list: [python.Text], name: python.Text) -> bool {
+    for i1: u64 in 0..list.len() {
+        let item = list[i1]
+        if a.same(item, name) {
+            return true
+        }
+    }
+    false
+}
+

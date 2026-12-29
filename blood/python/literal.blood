@@ -1,0 +1,356 @@
+// Ports src/python/literal.zig at 540b43a6.
+//
+// String and bytes literals: prefixes, escape sequences and the bounds of f-string
+// replacement fields. Decoded text is WTF-8, so a lone surrogate such as `'\ud800'` keeps its
+// code point.
+namespace python.literal
+
+@derive(Copy)
+pub struct Literal {
+    raw: bool
+    bytes: bool
+    fmt: bool
+    /// A `t` prefix: a template string, whose fields parse as an f-string's.
+    template: bool = false
+    /// The text between the quotes.
+    body: python.Text
+}
+
+pub fn message(mut a: python.Arena, err: python.Error) -> python.Text {
+    match err {
+        python.Error.OutOfMemory => {
+            let s1 = a.text(b"out of memory")
+            s1
+        },
+        python.Error.BadEscape => {
+            let s2 = a.text(b"(unicode error) 'unicodeescape' codec can't decode bytes: truncated escape")
+            s2
+        },
+        python.Error.NonAscii => {
+            let s3 = a.text(b"bytes can only contain ASCII literal characters")
+            s3
+        },
+        python.Error.BadName => {
+            let s4 = a.text(b"(unicode error) 'unicodeescape' codec can't decode bytes: unknown Unicode character name")
+            s4
+        },
+        python.Error.BadCodePoint => {
+            let s5 = a.text(b"(unicode error) 'unicodeescape' codec can't decode bytes: illegal Unicode character")
+            s5
+        },
+        _ => python.unreachable(),
+    }
+}
+
+/// The offset in `body` of the first `\U` escape past U+10FFFF, which `BadCodePoint` reports
+/// with its position as CPython's codec does.
+pub fn bad_code_point_at(a: python.Arena, body: python.Text) -> Option<u32> {
+    assert body.n <= 0xffffffff
+    let i: u32 = 0
+    while i + 1 < body.n {
+        if a.byte(body, i) != '\\' {
+            i += 1
+            continue
+        }
+        if a.byte(body, i + 1) == 'U' && (match try hex_value(a, body, i + 2, 8) {
+                .Ok(v) => v,
+                .Err(_) => 0,
+            }) > 0x10FFFF {
+            return .Some(i)
+        }
+        i += 1
+        i += 1
+    }
+    assert i <= body.n
+    .None
+}
+
+/// Splits a string token into its prefix flags and body.
+pub fn split(mut a: python.Arena, token: python.Text) -> Literal {
+    let i: u32 = 0
+    let s1 = a.text(b"")
+    let lit = Literal { raw: false, bytes: false, fmt: false, body: s1 }
+    while a.byte(token, i) != '"' && a.byte(token, i) != '\'' {
+        match python.ascii_lower(a.byte(token, i)) {
+            'r' => {
+                lit.raw = true
+            },
+            'b' => {
+                lit.bytes = true
+            },
+            'f' => {
+                lit.fmt = true
+            },
+            't' => {
+                lit.fmt = true
+                lit.template = true
+            },
+            _ => {
+
+            },
+        }
+        i += 1
+    }
+    let q = a.byte(token, i)
+    let triple = token.n - i >= 6 && a.byte(token, i + 1) == q && a.byte(token, i + 2) == q
+    let n: u32 = if triple { 3 } else { 1 }
+    assert token.n >= i + 2 * n
+    lit.body = token.sub(i + n, token.n - n)
+    lit
+}
+
+/// Encodes a code point, a surrogate included, as WTF-8.
+pub fn encode(a: python.Arena, mut out: Vec<u8>, cp: u32) fails { python.Error } {
+    let buf: [u8; 4] = [0; 4]
+    let n: u32 = if cp < 0x80 { 1 } else if cp < 0x800 { 2 } else if cp < 0x10000 { 3 } else { 4 }
+    match n {
+        1 => {
+            buf[0] = cp.to_u8()
+        },
+        2 => {
+            buf[0] = (0xC0 | cp >> 6).to_u8()
+            buf[1] = (0x80 | cp & 0x3F).to_u8()
+        },
+        3 => {
+            buf[0] = (0xE0 | cp >> 12).to_u8()
+            buf[1] = (0x80 | cp >> 6 & 0x3F).to_u8()
+            buf[2] = (0x80 | cp & 0x3F).to_u8()
+        },
+        _ => {
+            buf[0] = (0xF0 | cp >> 18).to_u8()
+            buf[1] = (0x80 | cp >> 12 & 0x3F).to_u8()
+            buf[2] = (0x80 | cp >> 6 & 0x3F).to_u8()
+            buf[3] = (0x80 | cp & 0x3F).to_u8()
+        },
+    }
+    out.push_bytes(buf[..n.to_u64()])
+}
+
+/// Appends the decoded body of `lit` to `out`.
+pub fn decode(a: python.Arena, lit: Literal, mut out: Vec<u8>) fails { python.Error } {
+    let s = lit.body
+    let i: u32 = 0
+    while i < s.n {
+        let c = a.byte(s, i)
+        if c == '\r' {
+            out.push('\n')
+            i += if i + 1 < s.n && a.byte(s, i + 1) == '\n' { 2 } else { 1 }
+            continue
+        }
+        if lit.bytes && c >= 0x80 {
+            fail .NonAscii
+        }
+        if c != '\\' || lit.raw {
+            out.push(c)
+            i += 1
+            continue
+        }
+        i = escape(a, lit, s, i + 1, mut out)?
+    }
+}
+
+priv fn hex_value(a: python.Arena, s: python.Text, start: u32, count: u32) -> u32 fails { python.Error } {
+    if start + count > s.n {
+        fail .BadEscape
+    }
+    let v: u32 = 0
+    let xs2 = s.sub(start, start + count)
+    for i1: u32 in 0..xs2.n {
+        let d = a.byte(xs2, i1)
+        v = v * 16 + (match python.char_to_digit(d, 16) {
+                .Some(v) => v,
+                .None => fail .BadEscape,
+            }).to_u32()
+    }
+    v
+}
+
+// Decode the escape whose letter is at `i` and return the index after it.
+priv fn escape(a: python.Arena, lit: Literal, s: python.Text, i: u32, mut out: Vec<u8>) -> u32 fails { python.Error } {
+    if i >= s.n {
+        out.push('\\')
+        return i
+    }
+    let c = a.byte(s, i)
+    let simple: Option<u8> = match c {
+        '\\' => .Some('\\'),
+        '\'' => .Some('\''),
+        '"' => .Some('"'),
+        'a' => .Some(7),
+        'b' => .Some(8),
+        'f' => .Some(12),
+        'n' => .Some('\n'),
+        'r' => .Some('\r'),
+        't' => .Some('\t'),
+        'v' => .Some(11),
+        _ => .None,
+    }
+    if simple is .Some(b) {
+        out.push(b)
+        return i + 1
+    }
+    if c == '\n' {
+        return i + 1
+    }
+    if c == '\r' {
+        return if i + 1 < s.n && a.byte(s, i + 1) == '\n' { i + 2 } else { i + 1 }
+    }
+    if c >= '0' && c <= '7' {
+        let v: u32 = 0
+        let j = i
+        while j < s.n && j < i + 3 && a.byte(s, j) >= '0' && a.byte(s, j) <= '7' {
+            v = v * 8 + (a.byte(s, j) - '0').to_u32()
+            j += 1
+        }
+        put(a, lit, mut out, v)?
+        return j
+    }
+    if c == 'x' {
+        let t1 = hex_value(a, s, i + 1, 2)?
+        put(a, lit, mut out, t1)?
+        return i + 3
+    }
+    if !lit.bytes && (c == 'u' || c == 'U') {
+        let count: u32 = if c == 'u' { 4 } else { 8 }
+        let v = hex_value(a, s, i + 1, count)?
+        if v > 0x10FFFF {
+            fail .BadCodePoint
+        }
+        encode(a, mut out, v)?
+        return i + 1 + count
+    }
+    if !lit.bytes && c == 'N' {
+        return named(a, s, i + 1, mut out)?
+    }
+    out.push('\\')
+    i
+}
+
+priv fn put(a: python.Arena, lit: Literal, mut out: Vec<u8>, v: u32) fails { python.Error } {
+    if lit.bytes {
+        out.push(v.to_u8())
+    } else {
+        encode(a, mut out, v)?
+    }
+}
+
+priv fn named(a: python.Arena, s: python.Text, i: u32, mut out: Vec<u8>) -> u32 fails { python.Error } {
+    if i >= s.n || a.byte(s, i) != '{' {
+        fail .BadEscape
+    }
+    let .Some(close) = python.find_byte(a.view(s), i.to_u64(), '}') else { fail .BadEscape }
+    let found = python.nat_ucd.lookup_key(a.view(s.sub(i + 1, close.to_u32())), false)
+    let .Some(f) = found else { fail .BadName }
+    assert f.len == 1
+    encode(a, mut out, f.cps[0])?
+    (close + 1).to_u32()
+}
+
+@derive(Copy)
+pub struct FieldEnd {
+    expr: u32
+    close: u32
+}
+
+/// The end of a replacement field's expression (at `!`, `:` or `}`) and its closing brace.
+pub fn field_end(a: python.Arena, body: python.Text, start: u32) -> Option<FieldEnd> {
+    let i = start
+    let depth: u32 = 0
+    let expr_end: Option<u32> = .None
+    let spec_depth: u32 = 0
+    while i < body.n {
+        let c = a.byte(body, i)
+        if expr_end.is_none() && c == '#' {
+            // A comment in the expression runs to the end of the line (PEP 701).
+            i = (match python.find_byte(a.view(body), i.to_u64(), '\n') {
+                    .Some(v) => v,
+                    .None => return .None,
+                }).to_u32()
+            continue
+        }
+        if expr_end.is_none() && (c == '"' || c == '\'') {
+            i = match skip_string(a, body, i) {
+                .Some(v) => v,
+                .None => return .None,
+            }
+            continue
+        }
+        if expr_end.is_none() {
+            match c {
+                '(' | '[' | '{' => {
+                    depth += 1
+                },
+                ')' | ']' => {
+                    depth = depth.saturating_sub(1)
+                },
+                '}' => {
+                    if depth == 0 {
+                        return .Some(FieldEnd { expr: i, close: i })
+                    }
+                    depth -= 1
+                },
+                '!' => {
+                    if depth == 0 && i + 1 < body.n && a.byte(body, i + 1) != '=' {
+                        expr_end = .Some(i)
+                    }
+                },
+                ':' => {
+                    if depth == 0 {
+                        expr_end = .Some(i)
+                    }
+                },
+                _ => {
+
+                },
+            }
+        } else if spec_depth > 0 && (c == '"' || c == '\'') {
+            // A string in a nested field's expression may hold a brace, as `{3:{"}"}>10}` does.
+            i = match skip_string(a, body, i) {
+                .Some(v) => v,
+                .None => return .None,
+            }
+            continue
+        } else if c == '{' && spec_depth == 0 && i + 1 < body.n && a.byte(body, i + 1) == '{' {
+            // A doubled brace in a spec is a literal brace, and a single `}` still ends the
+            // field, as CPython's tokenizer reads a format spec.
+            i += 2
+            continue
+        } else if c == '{' {
+            spec_depth += 1
+        } else if c == '}' {
+            if spec_depth == 0 {
+                return .Some(FieldEnd { expr: python.must(expr_end), close: i })
+            }
+            spec_depth -= 1
+        }
+        i += 1
+    }
+    .None
+}
+
+/// The index past the string literal that opens at `start`, or null when it does not close.
+pub fn skip_string(a: python.Arena, body: python.Text, start: u32) -> Option<u32> {
+    let q = a.byte(body, start)
+    let triple = start + 2 < body.n && a.byte(body, start + 1) == q && a.byte(body, start + 2) == q
+    let i = start + (if triple { 3 } else { 1 })
+    while i < body.n {
+        if a.byte(body, i) == '\\' {
+            i += 1
+            i += 1
+            continue
+        }
+        if a.byte(body, i) != q {
+            i += 1
+            continue
+        }
+        if !triple {
+            return .Some(i + 1)
+        }
+        if i + 2 < body.n && a.byte(body, i + 1) == q && a.byte(body, i + 2) == q {
+            return .Some(i + 3)
+        }
+        i += 1
+    }
+    .None
+}
+
