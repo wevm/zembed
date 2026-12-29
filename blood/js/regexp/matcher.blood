@@ -147,8 +147,7 @@ fn Matcher.scan_lead(mut m: Matcher, start: u32, first: First) -> Exec {
             while end < cap && has_byte(set, m.s.bytes[end.to_u64()].to_u32()) { end += 1 }
             if end - at >= span.min {
                 m.steps -= 2
-                // A group that `{0}` removed leaves its captures without an instruction. Zig's
-                // assertion of one capture pair fails on `/(x){0}a+/`.
+                // A group repeated zero times has no code, so the program may still count it.
                 for i in 2..m.caps.len() { m.caps[i] = -1 }
                 m.caps[0] = at.to_i32()
                 m.caps[1] = end.to_i32()
