@@ -1,0 +1,91 @@
+// Runs the engine for a suite that calls it below the cell: each call here answers what the run
+// asks, from the system's clocks and from the suite's module files, until it ends.
+namespace conform.engine
+
+/// The module files of a suite. A key or a source is none when the suite has no such module.
+pub service Files {
+    fn key(specifier: [u8], referrer: Option<[u8]>) -> Option<Vec<u8>>;
+    fn source(key: [u8]) -> Option<Vec<u8>>;
+}
+
+pub fn evaluate(mut vm: js.Vm, src: [u8], kind: js.compiler.Kind, source: u32) -> js.execution.Outcome needs { cell.Host, Files } {
+    let first = js.engine.evaluate(mut vm, src, kind, source)
+    serve(mut vm, first)
+}
+
+pub fn call(mut vm: js.Vm, f: js.Value, args: [js.Value]) -> js.execution.Outcome needs { cell.Host, Files } {
+    let first = js.engine.call(mut vm, f, js.UNDEFINED, args)
+    serve(mut vm, first)
+}
+
+pub fn load(mut vm: js.Vm, name: [u8]) -> js.execution.Outcome needs { cell.Host, Files } {
+    let first = js.module.load(mut vm, name)
+    serve(mut vm, first)
+}
+
+pub fn start(mut vm: js.Vm, key: [u8]) -> js.execution.Outcome needs { cell.Host, Files } {
+    let first = js.module.evaluate(mut vm, key)
+    serve(mut vm, first)
+}
+
+pub fn proceed(mut vm: js.Vm) -> js.execution.Outcome needs { cell.Host, Files } {
+    let first = js.engine.proceed(mut vm)
+    serve(mut vm, first)
+}
+
+/// Drains the job queue. A run that stopped on its fuel or for another agent is `.OutOfFuel`.
+pub fn run_jobs(mut vm: js.Vm) -> js.execution.Outcome needs { cell.Host, Files } {
+    let first: js.execution.Outcome = match js.engine.run_jobs(mut vm) {
+        .Done | .Threw => .Value(js.UNDEFINED),
+        .Exited => .Exited,
+        .OutOfFuel => .OutOfFuel,
+        .Asking => .Asking,
+    }
+    serve(mut vm, first)
+}
+
+priv fn serve(mut vm: js.Vm, move first: js.execution.Outcome) -> js.execution.Outcome needs { cell.Host, Files } {
+    let outcome = move first
+    while outcome is .Asking {
+        answer(mut vm)
+        outcome = js.engine.proceed(mut vm)
+    }
+    outcome
+}
+
+priv fn answer(mut vm: js.Vm) needs { cell.Host, Files } {
+    let ask = vm.ask
+    vm.ask = .None
+    vm.reply = .None
+    vm.reply_blocked = false
+    match ask {
+        .Wall => { vm.answer = .Some(cell.Host.wall_ms()) },
+        .Monotonic => { vm.answer = .Some(cell.Host.monotonic_ms()) },
+        .ModuleKey => {
+            let end = 4 + std.bytes.load_u32_le(vm.request, 0).to_u64()
+            let from = vm.request[end..]
+            let entry = from.len() == 1 && from[0] == 0
+            vm.reply = Files.key(vm.request[4..end], if entry { .None } else { .Some(from) })
+            vm.answer = .Some(if vm.reply.is_some() { 1.0 } else { 0.0 })
+        },
+        .ModuleSource => {
+            vm.reply = Files.source(vm.request)
+            vm.answer = .Some(if vm.reply.is_some() { 1.0 } else { 0.0 })
+        },
+        _ => { vm.answer = .Some(0.0) },
+    }
+}
+
+/// Global `name`, read without a fuel limit.
+pub fn global(mut vm: js.Vm, name: str) -> js.Value fails { js.Error } {
+    vm.fuel = std.u64.MAX
+    let k = vm.key(name)?
+    vm.get_prop(js.Value.object(vm.realm.global), k)?
+}
+
+pub fn utf8(vm: js.Vm, s: js.Value) -> Vec<u8> {
+    assert s.is_string()
+    let out: Vec<u8> = []
+    vm.heap.push_utf8(s.payload(), mut out)
+    out
+}

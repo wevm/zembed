@@ -1,0 +1,510 @@
+// Ports the worker of tools/test262.zig: one test262 test in a recycled cell, and its verdict. The
+// Zig runner selects the tests, starts this worker, and compares its verdicts with the list.
+namespace conform.test262
+
+/// The fuel one test may spend: cells count calls and jumps.
+const FUEL: u64 = 200_000_000
+
+/// The `host_prelude` of tools/test262.zig.
+const PRELUDE: str = "(function () {
+  let out = ''
+  const log = line => { out += (out ? '\\n' : '') + line }
+  const buffer = ArrayBuffer.prototype
+  const detached = Object.getOwnPropertyDescriptor(buffer, 'detached').get
+  const transfer = buffer.transfer
+  const hidden = (k, v) => Object.defineProperty(globalThis, k, { value: v, configurable: true })
+  hidden('__t262_log', () => out)
+  hidden('__t262_name', (e) => {
+    if (e !== null && (typeof e === 'object' || typeof e === 'function')) {
+      try { return String(e.constructor && e.constructor.name) + '\\n' + String(e) } catch { return 'Object\\n?' }
+    }
+    return 'value\\n' + String(e)
+  })
+  const then = Function.prototype.call.bind(Promise.prototype.then)
+  hidden('__t262_watch', (p) => then(p, () => log('#ok'), (e) => log('#err ' + __t262_name(e))))
+  Object.defineProperty(globalThis, 'print', {
+    value: (...a) => { log(a.join(' ')) }, writable: true, configurable: true,
+  })
+  Object.defineProperty(globalThis, '$$262', {
+    value: {
+      global: globalThis,
+      gc() {},
+      agent: {},
+      createRealm() {
+        const realm = this.makeRealm()
+        realm.detachArrayBuffer = this.detachArrayBuffer
+        realm.makeRealm = this.makeRealm
+        realm.createRealm = this.createRealm
+        realm.global.$$262 = realm
+        return realm
+      },
+      detachArrayBuffer(b) { if (!detached.call(b)) transfer.call(b, 0) },
+    },
+    writable: true, configurable: true,
+  })
+})()"
+
+/// A test's frontmatter.
+struct Meta {
+    flags: Vec<str> = []
+    includes: Vec<str> = []
+    phase: str = ""
+    kind: str = ""
+}
+
+fn Meta.has(m: Meta, flag: str) -> bool { m.flags.contains(flag) }
+
+@derive(Copy, Eq)
+enum List { None, Flags, Includes }
+
+/// The value after `NAME:` at the start of `line`.
+fn field(line: str, name: str) -> Option<str> {
+    if !line.starts_with(name) || line.len() <= name.len() || line.byte(name.len()) != ':' { return .None }
+    .Some(line[name.len() + 1..].clone())
+}
+
+/// `text` without the spaces and quotes around it.
+fn unquoted(text: str) -> str {
+    let from: u64 = 0
+    let end = text.len()
+    while from < end && is_quote(text.byte(from)) { from += 1 }
+    while end > from && is_quote(text.byte(end - 1)) { end -= 1 }
+    text[from..end].clone()
+}
+
+fn is_quote(b: u8) -> bool { b == ' ' || b == '\'' || b == '"' }
+
+/// The items of a YAML flow list such as `[a, b]`.
+fn inline_list(text: str) -> Vec<str> {
+    let t = text.trim()
+    let out: Vec<str> = []
+    if t.len() < 2 || t.byte(0) != '[' { return out }
+    let end = t.len()
+    while end > 1 && t.byte(end - 1) != ']' { end -= 1 }
+    let inner = if end > 1 { t[1..end - 1].clone() } else { t[1..].clone() }
+    for part in inner.split(",") {
+        let item = unquoted(part)
+        if !item.is_empty() { out.push(item) }
+    }
+    out
+}
+
+fn Meta.set(mut m: Meta, list: List, move items: Vec<str>) {
+    match list {
+        .Flags => { m.flags = items },
+        .Includes => { m.includes = items },
+        .None => {},
+    }
+}
+
+/// Reads the flags, includes and negative expectation of a test's frontmatter.
+fn parse_meta(text: [u8]) -> Meta {
+    let meta = Meta {}
+    let start = std.bytes.find(text, 0, text.len(), "/*---")
+    if start == text.len() { return meta }
+    let end = std.bytes.find(text, start, text.len(), "---*/")
+    if end == text.len() { return meta }
+    // A test may end its lines with CR alone.
+    let front = std.text.from_utf8_lossy(text[start + 5..end]).replace("\r", "\n")
+    let list: List = .None
+    let block: Vec<str> = []
+    let negative = false
+    for line in front.split("\n") {
+        if line.is_empty() { continue }
+        if list != .None {
+            let item = line.trim()
+            if item.starts_with("- ") {
+                block.push(unquoted(item[2..]))
+                continue
+            }
+            meta.set(list, std.mem.replace(mut block, []))
+            list = .None
+        }
+        if !line.trim().is_empty() && line.byte(0) != ' ' { negative = false }
+        if field(line, "flags") is .Some(rest) {
+            if rest.trim().is_empty() { list = .Flags } else { meta.flags = inline_list(rest) }
+        }
+        if field(line, "includes") is .Some(rest) {
+            if rest.trim().is_empty() { list = .Includes } else { meta.includes = inline_list(rest) }
+        }
+        if field(line, "negative").is_some() { negative = true }
+        if negative {
+            let t = line.trim()
+            if field(t, "phase") is .Some(v) { meta.phase = v.trim() }
+            if field(t, "type") is .Some(v) { meta.kind = v.trim() }
+        }
+    }
+    meta.set(list, block)
+    meta
+}
+
+/// Keys are paths, and a specifier resolves against the directory of its importer.
+layer Tests(entry: str, text: Vec<u8>): conform.engine.Files needs { std.sys.Fs } {
+    fn key(specifier: [u8], referrer: Option<[u8]>) -> Option<Vec<u8>> {
+        let name = std.text.from_utf8_lossy(specifier)
+        if name == "<module source>" { return .Some(std.bytes.of_str("test262:empty.wasm")) }
+        // The entry names itself, from the current directory, as a relative root gives it.
+        if referrer is .None && name == entry { return .Some(std.bytes.of_str(std.path.normalize(name))) }
+        // A script's `import()` has no referrer and resolves against the test's directory.
+        let from = if referrer is .Some(r) { std.text.from_utf8_lossy(r) } else { entry.clone() }
+        let dir = std.path.parent(from) catch { std.NotFound { .. } => "." }
+        .Some(std.bytes.of_str(std.path.normalize(std.path.join(dir, name))))
+    }
+    fn source(key: [u8]) -> Option<Vec<u8>> {
+        let path = std.text.from_utf8_lossy(key)
+        if path == "test262:empty.wasm" { return .Some([0, 'a', 's', 'm', 1, 0, 0, 0]) }
+        if path == std.path.normalize(entry) { return .Some(text.clone()) }
+        (try std.sys.Fs.read(path)).ok()
+    }
+}
+
+struct Worker {
+    root: str
+    /// The file each verdict goes to, or none for one test alone.
+    out: Option<i32> = .None
+    trees: cell.budget.Trees
+    /// One cell runs every test of the worker, recycled before each, so a test that leaks into the
+    /// realm of the next one fails that test as a host's cells would.
+    c: Option<cell.Cell> = .None
+    harness: Map<str, Vec<u8>> = Map.new()
+}
+
+enum Fault { Io(std.sys.IoError), Js(js.Error), DidNotPause, OutOfMemory }
+
+/// Runs each test in `list` and appends `+` or `- REASON` to `out` after each, so a crash leaves
+/// every finished result behind.
+pub fn worker(image: cell.Image, root: str, list: str, out: str, all: bool) needs { cell.Host, std.sys.Fs } fails { std.sys.IoError } {
+    let names = std.text.from_utf8_lossy(std.sys.Fs.read(list)?)
+    std.sys.Fs.write(out, [])?
+    let w = Worker { root: root.clone(), trees: cell.budget.Trees.new() }
+    let done: Vec<u8> = []
+    for name in names.split("\n") {
+        if name.is_empty() { continue }
+        let reason = w.verdict(image, name, all, out)
+        if reason.is_empty() {
+            append(out, "+\n")?
+            continue
+        }
+        let end = std.num.min(std.bytes.find(reason, 0, reason.len(), "\n"), 300)
+        done.clear()
+        done.push_bytes("- ")
+        done.push_bytes(reason[0..end])
+        done.push('\n')
+        append(out, done)?
+    }
+}
+
+fn append(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Append)?
+    let written = try std.sys.Fs.write_all(fd, bytes)
+    std.sys.Fs.close(fd)?
+    if written is .Err(e) { fail e }
+}
+
+/// Runs one test and returns why it failed, or nothing when it passed.
+pub fn one(image: cell.Image, root: str, name: str, all: bool) -> Vec<u8> needs { cell.Host, std.sys.Fs } {
+    let w = Worker { root: root.clone(), trees: cell.budget.Trees.new() }
+    w.verdict(image, name, all, "")
+}
+
+fn Worker.verdict(mut w: Worker, image: cell.Image, name: str, all: bool, out: str) -> Vec<u8> needs { cell.Host, std.sys.Fs } {
+    match try w.run_test(image, name, all, out) {
+        .Ok(reason) => reason,
+        .Err(.Io(e)) => std.bytes.of_str("$e"),
+        .Err(.Js(e)) => std.bytes.of_str("$e"),
+        .Err(.OutOfMemory) => std.bytes.of_str("OutOfMemory"),
+        .Err(.DidNotPause) => std.bytes.of_str("AgentDidNotPause"),
+    }
+}
+
+fn Worker.harness_file(mut w: Worker, name: str, mut into: Vec<u8>) needs { std.sys.Fs } fails { Fault } {
+    if !w.harness.contains(name) {
+        let text = std.sys.Fs.read("${w.root}/harness/$name") catch { e => { fail .Io(e) } }
+        w.harness.insert(name.clone(), text)
+    }
+    if w.harness.get_view(name) is .Some(text) { into.push_bytes(text.view_of()) }
+}
+
+fn Worker.run_test(mut w: Worker, image: cell.Image, name: str, all: bool, out: str) -> Vec<u8> needs { cell.Host, std.sys.Fs } fails { Fault } {
+    let path = "${w.root}/test/$name"
+    let text = std.sys.Fs.read(path) catch { e => { fail .Io(e) } }
+    let meta = parse_meta(text)
+    let harness: Vec<u8> = []
+    if !meta.has("raw") {
+        w.harness_file("assert.js", mut harness)?
+        w.harness_file("sta.js", mut harness)?
+        if meta.has("async") { w.harness_file("doneprintHandle.js", mut harness)? }
+        for h in meta.includes { w.harness_file(h, mut harness)? }
+    }
+    let classic = meta.has("noStrict") || meta.has("raw")
+    let first = w.variant(image, name, path, text, harness, meta, classic)?
+    if !first.is_empty() || !all || meta.has("module") || classic || meta.has("onlyStrict") { return first }
+    // A blank line resets the watchdog for the second realm.
+    if !out.is_empty() { append(out, "\n") catch { e => { fail .Io(e) } } }
+    let second = w.variant(image, name, path, text, harness, meta, true)?
+    if second.is_empty() { return second }
+    let reason = std.bytes.of_str("classic: ")
+    reason.push_bytes(second)
+    reason
+}
+
+fn Worker.variant(
+    mut w: Worker,
+    image: cell.Image,
+    name: str,
+    path: str,
+    text: Vec<u8>,
+    harness: Vec<u8>,
+    meta: Meta,
+    classic: bool,
+) -> Vec<u8> needs { cell.Host, std.sys.Fs } fails { Fault } {
+    let c = match std.mem.replace(mut w.c, .None) {
+        .Some(held) => {
+            let kept = move held
+            kept.recycle(mut w.trees, image) catch { _ => { kept = open(image)? } }
+            kept
+        },
+        .None => open(image)?,
+    }
+    c.vm.fuel = std.u64.MAX
+    c.vm.sources[1] = js.Source { name: "<host>", text: std.bytes.of_str(PRELUDE) }
+    c.vm.sources[2] = js.Source { name: name.clone(), text: text.clone() }
+    c.vm.modules = true
+    c.vm.serves.loader = true
+    let result = provide { Tests(path.clone(), text.clone()) } { try run_variant(mut c.vm, path, text, harness, meta, classic) }
+    c.vm.agents = []
+    w.c = .Some(c)
+    match result {
+        .Ok(reason) => reason,
+        .Err(e) => fail e,
+    }
+}
+
+fn open(image: cell.Image) -> cell.Cell needs { cell.Host } fails { Fault } {
+    cell.Cell.open(cell.Limits { memory_bytes: 268_435_456, seed: 1 }, image) catch { _ => { fail .OutOfMemory } }
+}
+
+fn is_value(outcome: js.execution.Outcome) -> bool { outcome is .Value(_) }
+
+fn run_variant(
+    mut vm: js.Vm,
+    path: str,
+    text: Vec<u8>,
+    harness: Vec<u8>,
+    meta: Meta,
+    classic: bool,
+) -> Vec<u8> needs { cell.Host, conform.engine.Files, std.sys.Fs } fails { Fault } {
+    let module = meta.has("module")
+    let imports = module || std.bytes.find(text, 0, text.len(), "import") < text.len()
+    if imports && !is_value(js.module.enable(mut vm, js.engine.MODULES_JS)) { return std.bytes.of_str("modules failed to start") }
+    if !is_value(conform.engine.evaluate(mut vm, PRELUDE, .Script, 1)) { return std.bytes.of_str("host prelude failed") }
+    install(mut vm) catch { e => { fail .Js(e) } }
+    let can_block = !meta.has("CanBlockIsFalse")
+    let agent = "$$262.agent"
+    if !can_block || std.bytes.find(text, 0, text.len(), agent) < text.len() || std.bytes.find(harness, 0, harness.len(), agent) < harness.len() {
+        for _ in 0..17 { vm.agents.push(no_agent()) }
+        let setup = std.bytes.of_str("globalThis.__setupAgents = ")
+        setup.push_bytes(std.sys.Fs.read("tools/agents.js") catch { e => { fail .Io(e) } })
+        if !is_value(conform.engine.evaluate(mut vm, setup, .Script, 1)) { return std.bytes.of_str("agent setup failed") }
+        let tick = start_agents(mut vm, can_block) catch { e => { fail .Js(e) } }
+        let .Value(f) = tick else { return std.bytes.of_str("agent initialization failed") }
+        vm.extra_roots[0] = f
+    }
+    vm.fuel = FUEL
+    if !harness.is_empty() && !is_value(conform.engine.evaluate(mut vm, harness, .ClassicScript, 1)) { return std.bytes.of_str("harness failed") }
+    if !module {
+        let outcome = conform.engine.evaluate(mut vm, text, if classic { .ClassicScript } else { .Script }, 2)
+        return judge(mut vm, meta, false, outcome)?
+    }
+    // Loading combines parsing and linking. Check the entry alone before a negative link test.
+    if meta.phase == "parse" || meta.phase == "resolution" {
+        let at = vm.heap.raw_cell(js.RAW_BYTES, text.len().to_u32()) catch { e => { fail .Js(e) } }
+        vm.heap.set_cell_len(at, text.len().to_u32())
+        vm.heap.bytes.copy_from_slice(at.to_u64() + 16, text, 0, text.len())
+        let diag = js.compiler.Diagnostic {}
+        let entries: Vec<u8> = []
+        match try js.compiler.compile_module(mut vm, at, path, mut diag, mut entries) {
+            .Ok(_) => {},
+            .Err(.Syntax) => return judge(mut vm, meta, true, .Syntax(diag))?,
+            .Err(_) => { fail .OutOfMemory },
+        }
+        if meta.phase == "parse" { return std.bytes.of_str("expected parse error") }
+    }
+    let loaded = conform.engine.load(mut vm, path)
+    if loaded is .Threw(e) && meta.phase == "resolution" {
+        let t = name_of(mut vm, e)?
+        return if first_line(t) == meta.kind { [] } else { rest_line(t) }
+    }
+    let .Value(key) = loaded else { return judge(mut vm, Meta {}, true, loaded)? }
+    let name = conform.engine.utf8(vm, key)
+    let started = conform.engine.start(mut vm, name)
+    judge(mut vm, meta, true, started)?
+}
+
+fn no_agent() -> js.Agent {
+    js.Agent {
+        stack: [],
+        sp: 0,
+        frames: [],
+        fp: 0,
+        handlers: [],
+        nh: 0,
+        paused: js.NOT_PAUSED,
+        exception: js.UNDEFINED,
+    }
+}
+
+fn start_agents(mut vm: js.Vm, can_block: bool) -> js.execution.Outcome needs { cell.Host, conform.engine.Files } fails { js.Error } {
+    let start = conform.engine.global(mut vm, "__setupAgents")?
+    let name = vm.key("installPark")?
+    let park = vm.get_prop(js.Value.object(vm.realm.js), name)?
+    let transfer = js.builtins.new_native(mut vm, js.id.TRANSFER_AGENT)?
+    conform.engine.call(mut vm, start, [transfer, park, if can_block { js.TRUE } else { js.FALSE }])
+}
+
+/// Runs the agents that a run transfers to, and returns the outcome of agent 0. Only live slots
+/// move: the agents share a heap but never another agent's stack.
+fn schedule(mut vm: js.Vm, move initial: js.execution.Outcome) -> js.execution.Outcome needs { cell.Host, conform.engine.Files } fails { Fault } {
+    let id: u64 = 0
+    let outcome = move initial
+    while vm.transfer.is_some() || id != 0 {
+        let next: u64 = (vm.transfer ?? 0).to_u64()
+        if vm.transfer.is_some() {
+            if !(outcome is .OutOfFuel) { fail .DidNotPause }
+            vm.agents[id] = js.Agent {
+                stack: vm.stack[0..vm.sp.to_u64()].to_vec(),
+                sp: vm.sp,
+                frames: vm.frames[0..vm.fp.to_u64()].to_vec(),
+                fp: vm.fp,
+                handlers: vm.handlers[0..vm.nh.to_u64()].to_vec(),
+                nh: vm.nh,
+                paused: vm.paused,
+                exception: vm.exception,
+            }
+            vm.fuel = vm.remaining
+            vm.transfer = .None
+        } else if !is_value(outcome) {
+            return outcome
+        }
+        id = next
+        let saved = std.mem.replace(mut vm.agents[id], no_agent())
+        vm.select_realm(0)
+        vm.sp = saved.sp
+        vm.fp = saved.fp
+        vm.nh = saved.nh
+        for i in 0..saved.stack.len() { vm.stack[i] = saved.stack[i] }
+        for i in 0..saved.frames.len() { vm.frames[i] = saved.frames[i] }
+        for i in 0..saved.handlers.len() { vm.handlers[i] = saved.handlers[i] }
+        vm.paused = saved.paused
+        vm.exception = saved.exception
+        let entry = vm.entry
+        vm.entry = js.UNDEFINED
+        outcome = if vm.fp == 0 { conform.engine.call(mut vm, entry, []) } else { conform.engine.proceed(mut vm) }
+    }
+    outcome
+}
+
+/// Decides a test's result from how its source ended and what it printed.
+fn judge(mut vm: js.Vm, meta: Meta, module: bool, move initial: js.execution.Outcome) -> Vec<u8> needs { cell.Host, conform.engine.Files } fails { Fault } {
+    let outcome = schedule(mut vm, move initial)?
+    let negative = !meta.kind.is_empty()
+    let runtime = negative && meta.phase == "runtime"
+    match outcome {
+        .Syntax(d) => {
+            if meta.phase == "parse" && d.name == meta.kind { return [] }
+            let out = std.bytes.of_str("${d.name}: ")
+            out.push_bytes(d.message)
+            return out
+        },
+        .Threw(e) => {
+            let t = name_of(mut vm, e)?
+            return if runtime && first_line(t) == meta.kind { [] } else { rest_line(t) }
+        },
+        .OutOfFuel => return std.bytes.of_str("ran out of fuel"),
+        .OutOfMemory => return std.bytes.of_str("out of memory"),
+        .Exited => return std.bytes.of_str("exited"),
+        .Asking => return std.bytes.of_str("asked its host"),
+        .Value(v) => {
+            if module {
+                vm.extra_roots[2] = v
+                let watch = global(mut vm, "__t262_watch")?
+                let _ = conform.engine.call(mut vm, watch, [vm.extra_roots[2]])
+            }
+        },
+    }
+    vm.fuel = FUEL
+    while true {
+        if conform.engine.run_jobs(mut vm) is .OutOfFuel {
+            if vm.transfer.is_none() { return std.bytes.of_str("ran out of fuel in jobs") }
+            let job = schedule(mut vm, .OutOfFuel)?
+            if !is_value(job) { return std.bytes.of_str("agent job failed") }
+        }
+        if vm.agents.is_empty() { break }
+        let called = conform.engine.call(mut vm, vm.extra_roots[0], [])
+        let .Value(tick) = schedule(mut vm, called)? else { return std.bytes.of_str("agent timer failed") }
+        if tick == js.FALSE { break }
+    }
+    let log = printed(mut vm)?
+    if module {
+        let at = std.bytes.find(log, 0, log.len(), "#err ")
+        if at < log.len() {
+            let t = log[at + 5..]
+            return if runtime && first_line(t) == meta.kind { [] } else { rest_line(t) }
+        }
+    }
+    if negative { return std.bytes.of_str("expected ${meta.kind} in phase ${meta.phase}") }
+    if meta.has("async") {
+        let at = std.bytes.find(log, 0, log.len(), "Test262:AsyncTestFailure:")
+        if at < log.len() { return log[at..].to_vec() }
+        if std.bytes.find(log, 0, log.len(), "Test262:AsyncTestComplete") == log.len() { return std.bytes.of_str("async test did not complete") }
+    }
+    []
+}
+
+fn first_line(t: [u8]) -> str { std.text.from_utf8_lossy(t[0..std.bytes.find(t, 0, t.len(), "\n")]) }
+
+fn rest_line(t: [u8]) -> Vec<u8> {
+    let at = std.bytes.find(t, 0, t.len(), "\n")
+    if at == t.len() { t.to_vec() } else { t[at + 1..].to_vec() }
+}
+
+/// Gives `$$262` the natives a script cannot name.
+fn install(mut vm: js.Vm) fails { js.Error } {
+    let host = conform.engine.global(mut vm, "$$262")?
+    if vm.realm.modules != 0 {
+        let k = vm.key("AbstractModuleSource")?
+        let ctor = vm.get_prop(js.Value.object(vm.realm.modules), k)?
+        vm.set_own(host, k, ctor, 0)?
+    }
+    let from = vm.key("createRealm")?
+    let create = vm.get_prop(js.Value.object(vm.realm.js), from)?
+    let to = vm.key("makeRealm")?
+    vm.set_own(host, to, create, 0)?
+    let natives: [(str, u32); 2] = [("evalScript", js.id.EVAL_SCRIPT), ("IsHTMLDDA", js.id.IS_HTMLDDA)]
+    for i in 0..natives.len() {
+        let f = js.builtins.new_native(mut vm, natives[i].1)?
+        let k = vm.key(natives[i].0)?
+        vm.set_own(host, k, f, 0)?
+    }
+}
+
+fn global(mut vm: js.Vm, name: str) -> js.Value fails { Fault } {
+    conform.engine.global(mut vm, name) catch { e => { fail .Js(e) } }
+}
+
+/// `NAME\nTEXT` for thrown value `e`: its constructor's name and its string form.
+fn name_of(mut vm: js.Vm, e: js.Value) -> Vec<u8> needs { cell.Host, conform.engine.Files } fails { Fault } {
+    vm.extra_roots[2] = e
+    let f = global(mut vm, "__t262_name")?
+    let named = conform.engine.call(mut vm, f, [vm.extra_roots[2]])
+    if named is .Value(v) && v.is_string() { return conform.engine.utf8(vm, v) }
+    std.bytes.of_str("Unknown\nthrew a value that has no string form")
+}
+
+/// What the test printed, one line per `print`.
+fn printed(mut vm: js.Vm) -> Vec<u8> needs { cell.Host, conform.engine.Files } fails { Fault } {
+    let f = global(mut vm, "__t262_log")?
+    let log = conform.engine.call(mut vm, f, [])
+    if log is .Value(v) && v.is_string() { return conform.engine.utf8(vm, v) }
+    []
+}
