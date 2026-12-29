@@ -1,16 +1,107 @@
-// Stub of the port of src/frames.zig at 6818f0cd.
+// Ports src/activation.zig at 6818f0cd: suspended frames shared by generators and async jobs. An
+// activation owns its registers and handlers on the heap until a caller with enough stack space
+// restores them.
 namespace js.frames
 
+/// Saves registers below the resume destination. Delegation keeps both iterator registers.
 pub fn suspend_frame(mut vm: js.Vm, f: js.Frame, pc: u32, end: u32) -> js.Value fails { js.Error } {
-    assert false
-    js.UNDEFINED
+    assert end <= vm.sp
+    assert end >= f.base
+    let n = end - f.base
+    assert f.handlers <= vm.nh
+    let nh = vm.nh - f.handlers
+    let values = vm.heap.raw_cell(js.RAW_VALUES, (5 + n) * 8)?
+    let meta = vm.heap.raw_cell(js.RAW_BYTES, (4 + nh * 3) * 4)?
+    let act = vm.new_object(0, .Activation)?
+    vm.heap.put_value(values, 0, js.Value.object(f.closure))
+    vm.heap.put_value(values, 1, js.Value.object(f.code))
+    vm.heap.put_value(values, 2, f.this)
+    vm.heap.put_value(values, 3, f.rest)
+    vm.heap.put_value(values, 4, if f.promise == 0 { js.UNDEFINED } else { js.Value.object(f.promise) })
+    vm.store_slots(values, 5, f.base, n)
+    vm.heap.put_word(meta, 0, pc)
+    vm.heap.put_word(meta, 1, n)
+    vm.heap.put_word(meta, 2, nh)
+    vm.heap.put_word(meta, 3, 0)
+    for i: u32 in 0..nh {
+        let h = vm.handlers[(f.handlers + i).to_u64()]
+        vm.heap.put_word(meta, 4 + i * 3, handler_byte(h.kind))
+        vm.heap.put_word(meta, 5 + i * 3, h.pc)
+        vm.heap.put_word(meta, 6 + i * 3, h.sp - f.base)
+    }
+    vm.heap.set_a(act.payload(), values)
+    vm.heap.set_b(act.payload(), meta)
+    act
 }
 
+fn handler_byte(kind: js.HandlerKind) -> u32 {
+    match kind {
+        .Catch => 0,
+        .Finally => 1,
+        .Iter => 2,
+    }
+}
+
+fn handler_kind(byte: u32) -> js.HandlerKind {
+    match byte {
+        0 => .Catch,
+        1 => .Finally,
+        _ => {
+            assert byte == 2
+            .Iter
+        },
+    }
+}
+
+/// Whether an activation of code cell `code` that saved `saved` slots fits at stack index `base`.
+/// A different caller can resume the activation. Reserve its largest register window, including
+/// the same scratch space as `run.enter`, even when few locals survived the pause.
 pub fn fits(vm: js.Vm, base: u32, code: u32, saved: u32) -> bool {
-    assert false
-    false
+    let c = vm.heap.code(code)
+    let nslots = c.nslots.to_u32()
+    assert base <= vm.stack_len
+    assert saved >= nslots
+    std.num.max(saved + 64, nslots + c.stack + 16) < vm.stack_len - base
 }
 
+/// Pushes a frame from `activation` at the top of the stack, ready to step, with `flags` and
+/// `derived` (a generator frame's generator object).
 pub fn resume_frame(mut vm: js.Vm, activation: js.Value, flags: u8, derived: u32) fails { js.Error } {
-    assert false
+    assert activation.is_object()
+    let o = vm.obj(activation)
+    assert o.class == .Activation
+    let n = vm.heap.word_at(o.b, 1)
+    let nh = vm.heap.word_at(o.b, 2)
+    let closure = vm.heap.value_at(o.a, 0).payload()
+    let code = vm.heap.value_at(o.a, 1).payload()
+    if vm.fp.to_u64() >= vm.frames.len() || !js.frames.fits(vm, vm.sp, code, n) || (vm.nh + nh).to_u64() > vm.handlers.len() {
+        fail vm.throw_range(js.TOO_DEEP)
+    }
+    let base = vm.sp
+    vm.load_slots(base, o.a, 5, n)
+    vm.sp = base + n
+    let promise = vm.heap.value_at(o.a, 4)
+    vm.frames[vm.fp.to_u64()] = js.Frame {
+        closure,
+        code,
+        pc: vm.heap.word_at(o.b, 0),
+        base,
+        ret_sp: base,
+        this: vm.heap.value_at(o.a, 2),
+        rest: vm.heap.value_at(o.a, 3),
+        promise: if promise == js.UNDEFINED { 0 } else { promise.payload() },
+        derived,
+        handlers: vm.nh,
+        via: vm.via,
+        flags,
+        ..js.EMPTY_FRAME
+    }
+    vm.fp += 1
+    for i: u32 in 0..nh {
+        let kind = handler_kind(vm.heap.word_at(o.b, 4 + i * 3))
+        let pc = vm.heap.word_at(o.b, 5 + i * 3)
+        let sp = base + vm.heap.word_at(o.b, 6 + i * 3)
+        vm.handlers[vm.nh.to_u64()] = js.Handler { kind, pc, sp }
+        vm.nh += 1
+    }
 }

@@ -1,0 +1,239 @@
+// The opcodes of src/ops.zig at 6818f0cd that build arrays, objects, closures and iterators.
+namespace js.ops
+
+/// A new array of the stack slots `items`. The caller keeps each item live until the array and its
+/// backing storage both fit.
+pub fn literal_array(mut vm: js.Vm, items: js.Args) -> js.Value fails { js.Error } {
+    let a = vm.new_array(items.n)?
+    let cell = vm.obj(a).a
+    let holey = false
+    for i: u32 in 0..items.n {
+        let v = vm.at(items.at + i)
+        if v == js.HOLE { holey = true }
+        vm.heap.put_value(cell, i, v)
+    }
+    if holey { vm.heap.set_bits(a.payload(), js.HOLEY) }
+    a
+}
+
+priv fn build(mut vm: js.Vm, end: u32, o: js.Op, u: u16, next: u32) -> bool fails { js.Error } {
+    match o {
+        .MakeArray => {
+            let n = u.to_u32()
+            let a = js.ops.literal_array(mut vm, js.Args { at: end - n, n })?
+            vm.land(end - n, a)
+        },
+        .ArrayAppend => {
+            let list = vm.at(end - 2)
+            let v = vm.at(end - 1)
+            if v == js.HOLE {
+                let bits = vm.obj(list).bits
+                vm.heap.set_bits(list.payload(), bits | js.HOLEY)
+            }
+            vm.array_push(list, v)?
+            vm.sp = end - 1
+        },
+        .ArraySpread => {
+            let list = vm.at(end - 2)
+            let source = vm.at(end - 1)
+            if js.iter.needs_protocol(mut vm, source)? {
+                return js.ops.call_slow(mut vm, "spread", [list, source], end - 2, next)?
+            }
+            js.iter.append_all(mut vm, list, source)?
+            vm.sp = end - 1
+        },
+        .MakeObject => {
+            let v = vm.new_plain_object(vm.realm.object, std.num.min(u.to_u32(), js.MAX_INLINE))?
+            vm.land(end, v)
+        },
+        .DefineField | .InitField | .DefineMethod => {
+            let k = constant(vm, u).payload()
+            vm.set_own(vm.at(end - 2), k, vm.at(end - 1), 0)?
+            vm.sp = end - 1
+        },
+        .DefineElem => {
+            let k = vm.to_key(vm.at(end - 2))?
+            vm.set_own(vm.at(end - 3), k, vm.at(end - 1), 0)?
+            vm.sp = end - 2
+        },
+        .CopyProps => {
+            let target = vm.at(end - 2)
+            let src = vm.at(end - 1)
+            if src.is_object() && vm.obj(src).bits & js.HAS_ACCESSOR != 0 {
+                return js.ops.call_slow(mut vm, "copyProps", [target, src], end - 2, next)?
+            }
+            js.builtins.assign(mut vm, target, src, js.NO_ARGS, false)?
+            vm.sp = end - 1
+        },
+        .AsyncIter => return async_iter(mut vm, end, u, next)?,
+        .Decorate => {
+            let name = match u {
+                0 => "decStart",
+                1 => "decApply",
+                2 => "decInits",
+                3 => "decExtras",
+                _ => fail vm.throw_type("invalid decorator step"),
+            }
+            let v = vm.at(end - 1)
+            return js.ops.call_slow(mut vm, name, [v], end - 1, next)?
+        },
+        .ImportCall | .ImportDefer | .ImportSource => return js.module.import_call(mut vm, end, next, o)?,
+        .UsingNew => {
+            let v = vm.new_array(0)?
+            vm.land(end, v)
+        },
+        .UsingAdd => {
+            let args: [js.Value; 3] = [vm.at(end - 2), vm.at(end - 1), js.Value.boolean(u == 1)]
+            return js.ops.call_slow(mut vm, "usingAdd", args, end - 2, next)?
+        },
+        .UsingDispose => {
+            let name = if u == 1 { "usingDisposeAsync" } else { "usingDispose" }
+            let args: [js.Value; 3] = [vm.at(end - 3), vm.at(end - 2), vm.at(end - 1)]
+            return js.ops.call_slow(mut vm, name, args, end - 3, next)?
+        },
+        .MakeTemplate => {
+            let args: [js.Value; 2] = [vm.at(end - 2), vm.at(end - 1)]
+            return js.ops.call_slow(mut vm, "template", args, end - 2, next)?
+        },
+        .SetProto => {
+            let v = vm.at(end - 1)
+            let target = vm.at(end - 2)
+            if v.is_object() { vm.heap.set_proto(target.payload(), v.payload()) }
+            if v == js.NULL { vm.heap.set_proto(target.payload(), 0) }
+            vm.sp = end - 1
+        },
+        .ObjectRest => return object_rest(mut vm, end, (u & 0xff).to_u32(), (u >> 8).to_u32(), next)?,
+        .MakeClosure => {
+            let f = js.ops.make_closure(mut vm, constant(vm, u))?
+            vm.land(end, f)
+        },
+        .MakeRegexp => {
+            let r = js.builtins.new_reg_exp(mut vm, constant(vm, u), constant(vm, u + 1), constant(vm, u + 2))?
+            vm.land(end, r)
+        },
+        .GetIter => return js.iter.start(mut vm, end, next)?,
+        .IterOpen => {
+            let r = vm.at(end - 2)
+            if js.protocol.is_user(vm, r) { return js.protocol.settle_opening(mut vm, end, r)? }
+        },
+        .GetIterAll => return js.iter.start_protocol(mut vm, end, next)?,
+        .Delegate => return js.protocol.delegate(mut vm, end, vm.frame().pc)?,
+        .IterClose => {
+            if js.protocol.is_user(vm, vm.at(end - 2)) { return js.protocol.close(mut vm, end, vm.frame().pc)? }
+            vm.sp = end - 2
+        },
+        .ForIn => return js.iter.for_in(mut vm, end, next)?,
+        _ => fail vm.throw_type("unsupported operation"),
+    }
+    false
+}
+
+/// Step `u` of a `for await` loop, on the value on top of the stack.
+priv fn async_iter(mut vm: js.Vm, end: u32, u: u16, next: u32) -> bool fails { js.Error } {
+    let v = vm.at(end - 1)
+    let name = match u {
+        0 => "asyncIter",
+        1 => "asyncNext",
+        2 => "asyncReturn",
+        3 => {
+            if !v.is_object() { fail vm.throw_type("iterator must return an object") }
+            return false
+        },
+        5 => "awaitMark",
+        6 => "delegateMark",
+        _ => {
+            if !v.is_object() { fail vm.throw_type("not an object") }
+            return false
+        },
+    }
+    js.ops.call_slow(mut vm, name, [v], end - 1, next)?
+}
+
+/// `object_rest`: a copy of the source object without the `m` constant keys above it and the `n`
+/// computed keys under the object the pattern destructures.
+priv fn object_rest(mut vm: js.Vm, end: u32, m: u32, n: u32, next: u32) -> bool fails { js.Error } {
+    assert end >= m + n + 2
+    let at = end - m - 1
+    let list = vm.new_array(m + n)?
+    let cell = vm.obj(list).a
+    vm.store_slots(cell, 0, at + 1, m)
+    vm.store_slots(cell, m, at - 1 - n, n)
+    for i: u32 in 0..m + n {
+        let k = vm.to_key(vm.heap.value_at(cell, i))?
+        vm.heap.put_value(cell, i, vm.key_value(k))
+    }
+    let src = vm.at(at)
+    if src.is_object() && vm.obj(src).bits & js.HAS_ACCESSOR != 0 {
+        return js.ops.call_slow(mut vm, "objectRest", [src, list], at, next)?
+    }
+    let rest = vm.new_object(vm.realm.object, .Plain)?
+    let skip: Vec<js.Value> = []
+    for i: u32 in 0..m + n { skip.push(vm.heap.value_at(cell, i)) }
+    let spilled = vm.spilled
+    let range = vm.spill(skip)
+    let done = try js.builtins.assign(mut vm, rest, src, range, false)
+    vm.spilled = spilled
+    if done is .Err(e) { fail e }
+    vm.land(at, rest)
+    false
+}
+
+/// The prototype of a closure of code with `flags`: the realm's function, async function, generator
+/// function, or async generator function prototype.
+pub fn closure_proto(vm: js.Vm, flags: u16) -> u32 {
+    if flags & js.CODE_ASYNC_GEN != 0 { return vm.realm.async_generator_function }
+    if flags & js.CODE_GENERATOR != 0 { return vm.realm.generator_function }
+    if flags & js.CODE_ASYNC != 0 { return vm.realm.async_function }
+    vm.realm.function
+}
+
+pub fn make_closure(mut vm: js.Vm, code_value: js.Value) -> js.Value fails { js.Error } {
+    let code_at = code_value.payload()
+    let c = vm.heap.code(code_at)
+    let n = c.ncaps.to_u32()
+    let caps = vm.heap.raw_cell(js.RAW_VALUES, n * 8)?
+    let f = vm.new_object(js.ops.closure_proto(vm, c.flags), .Closure)?
+    for i: u32 in 0..n {
+        let d = vm.heap.word_at(c.caps, i)
+        let v = capture(vm, d)
+        if v != js.UNDEFINED { assert v.is_object() }
+        vm.heap.put_value(caps, i, v)
+    }
+    let at = f.payload()
+    vm.heap.set_a(at, code_at)
+    vm.heap.set_b(at, caps)
+    vm.heap.set_c(at, n)
+    if c.flags & js.CODE_LEXICAL_SUPER != 0 { inherit_super(mut vm, at, c.flags)? }
+    f
+}
+
+/// The box that capture descriptor `d` names in the current frame, or undefined for none.
+@inline
+priv fn capture(vm: js.Vm, d: u32) -> js.Value {
+    if d == std.u32.MAX { return js.UNDEFINED }
+    let i = d >> 1
+    assert i <= 0xFFFF
+    if d & 1 != 0 { js.ops.cap_box(vm, i.to_u16()) } else { slot(vm, i.to_u16()) }
+}
+
+/// Arrows inherit the home object, and may outlive the constructor that binds `this`.
+priv fn inherit_super(mut vm: js.Vm, at: u32, code_flags: u16) fails { js.Error } {
+    let frame = vm.frame()
+    assert frame.closure != 0
+    assert frame.code != 0
+    let owner = vm.heap.obj(frame.closure)
+    let flags = vm.heap.code_flags(frame.code)
+    vm.heap.set_value(at, owner.value)
+    if code_flags & js.CODE_SHARED_THIS == 0 { return }
+    if flags & js.CODE_ARROW != 0 { vm.heap.set_d(at, owner.d) }
+    if flags & js.CODE_DERIVED != 0 {
+        let spilled = vm.spilled
+        let range = vm.spill([js.Value.object(frame.closure), frame.new_target, frame.this])
+        let context = try js.ops.literal_array(mut vm, range)
+        vm.spilled = spilled
+        match context {
+            .Ok(list) => vm.heap.set_d(at, list.payload()),
+            .Err(e) => fail e,
+        }
+    }
+}

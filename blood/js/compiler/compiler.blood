@@ -22,3 +22,10 @@ pub fn compile(mut vm: js.Vm, src: [u8], kind: js.compiler.Kind, source: u32, mo
     assert false
     0
 }
+
+/// Compiles module source `src`, which bytes cell `text` holds, and appends its entries' JSON to
+/// `meta`.
+pub fn compile_module(mut vm: js.Vm, src: [u8], text: u32, referrer: [u8], mut diag: js.compiler.Diagnostic, mut meta: Vec<u8>) -> u32 fails { js.compiler.Error } {
+    assert false
+    0
+}

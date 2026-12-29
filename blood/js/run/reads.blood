@@ -1,0 +1,369 @@
+// The guarded property and element reads and writes of src/run.zig at 6818f0cd. Each returns
+// `.None` or false when `step` must run the full instruction.
+namespace js.run
+
+/// The class byte of object `at`.
+@inline
+priv fn class_byte(vm: js.Vm, at: u32) -> u8 { vm.heap.bytes[at.to_u64() + 16] }
+
+/// The value at heap offset `at`.
+@inline
+priv fn value_word(vm: js.Vm, at: u64) -> js.Value { js.Value { raw: std.bytes.load_u64_le(vm.heap.bytes, at) } }
+
+/// The own data property `key` of plain object `base`, which `fast` reads without the prototype
+/// chain. It first tries the index where `find_own` last found the key, which objects of one shape
+/// share. `literal` is the heap offset of the constant that holds `key`, or 0.
+@inline
+@overflow(wrap)
+priv fn own_data(mut vm: js.Vm, base: js.Value, key: js.Value, literal: u64) -> Option<js.Value> {
+    if !base.is_object() { return .None }
+    let at = base.raw.to_u32()
+    let from = at.to_u64()
+    let o: [u8] = vm.heap.bytes[from..from + 64]
+    // A plain object that is no `arguments`, in one test of its class and those bits.
+    let head = std.bytes.load_u32_le(o, 16)
+    if head & 0x0002_00FF == 0 {
+        let props = std.bytes.load_u32_le(o, 24)
+        let count = std.bytes.load_u32_le(o, 28)
+        let k = key.raw.to_u32()
+        let guess = vm.own_cache[js.own_slot(k, count).to_u64()]
+        if props != 0 && guess < count {
+            let p: [u8] = vm.heap.bytes[props.to_u64() + 16 + guess.to_u64() * 16..props.to_u64() + 32 + guess.to_u64() * 16]
+            let flags = std.bytes.load_u32_le(p, 4)
+            if std.bytes.load_u32_le(p, 0) == k && flags & (js.PROP_ACCESSOR | js.PROP_PRIVATE) == 0 {
+                return .Some(js.Value { raw: std.bytes.load_u64_le(p, 8) })
+            }
+        }
+    }
+    own_data_slow(mut vm, at, key, literal)
+}
+
+@inline(never)
+priv fn own_data_slow(mut vm: js.Vm, at: u32, key: js.Value, literal: u64) -> Option<js.Value> {
+    let o = vm.heap.obj(at)
+    if o.class == .Typed {
+        let .Some(n) = js.loop.view_length(vm, js.Value.object(at), key) else { return .None }
+        return .Some(js.Value.number(n))
+    }
+    if o.class == .Array {
+        if !vm.heap.str_is(key.payload(), "length") { return .None }
+        return .Some(js.Value.of_u32(o.b))
+    }
+    if o.class != .Plain || o.bits & js.IS_ARGUMENTS != 0 { return .None }
+    if !key.is_string() { assert key.is_symbol() }
+    let k = key.payload()
+    let .Some(i) = vm.find_own(at, k) else { return .None }
+    let p = vm.heap.prop(o.props, i)
+    if p.flags & js.PROP_ACCESSOR != 0 { return .None }
+    assert p.value != js.HOLE
+    // Canonicalize a literal to an equal realm key, as inherited method loads do.
+    if literal != 0 && p.key < vm.pinned && vm.frame().cached_consts >= vm.pinned && key.is_string()
+        && vm.heap.is_wide(p.key) == vm.heap.is_wide(k) {
+        std.bytes.store_u64_le_slice(mut vm.heap.bytes, literal, js.Value.string(p.key).raw)
+    }
+    .Some(p.value)
+}
+
+/// Writes own data property `k` of plain object `base`. Ordinary assignment needs no setter search
+/// when the only prototype lacks the key, which `absent` remembers.
+priv fn store_data(mut vm: js.Vm, base: js.Value, k: u32, v: js.Value, mut absent: [u32; 32]) -> bool {
+    if !base.is_object() || vm.heap.inject != 0 { return false }
+    let at = base.payload()
+    let o = vm.heap.obj(at)
+    if o.class != .Plain || o.bits != 0 || o.lock != 0 || o.proto != vm.realm.object { return false }
+    let proto = vm.heap.obj(o.proto)
+    if proto.proto != 0 || proto.class != .Plain { return false }
+    let slot = (js.own_slot(k, 0) % 32).to_u64()
+    if absent[slot] != k {
+        if vm.find_own(o.proto, k).is_some() { return false }
+        absent[slot] = k
+    }
+    for i: u32 in 0..vm.prop_count(at) {
+        let p = vm.heap.prop(o.props, i)
+        if p.key != k && !vm.heap.str_eq(p.key, k) { continue }
+        if p.flags != 0 { return false }
+        vm.heap.put_prop(o.props, i, js.Prop { key: p.key, flags: 0, value: v })
+        return true
+    }
+    if o.count == vm.heap.capacity(at) {
+        if o.props != 0 { return false }
+        let .Ok(cell) = try vm.heap.raw_cell(js.RAW_PROPS, 4 * js.PROP_SIZE) else { return false }
+        vm.heap.set_props(at, cell)
+        vm.heap.set_cap(at, 4)
+    }
+    vm.heap.set_count(at, o.count + 1)
+    vm.put_prop(at, o.count, js.Prop { key: k, flags: 0, value: v })
+    true
+}
+
+/// The slots of the cell's tool state, when `receiver` is its tools proxy with an empty target.
+/// Only a method call can reuse the last closure. A property read needs a fresh function.
+priv fn tool_slots(vm: js.Vm, receiver: js.Value) -> Option<js.Object> {
+    let root = vm.extra_roots[3]
+    if !root.is_object() || !vm.is_class(receiver, .Proxy) || !vm.is_class(root, .Array) { return .None }
+    let slots = vm.obj(root)
+    if slots.buffered() != js.builtins.CELL_SLOTS || vm.heap.value_at(slots.a, 8) != receiver { return .None }
+    let target = vm.obj(receiver).a
+    if target == 0 || vm.heap.obj(target).count != 0 { return .None }
+    .Some(slots)
+}
+
+@inline
+priv fn tool_method(vm: js.Vm, receiver: js.Value, key: js.Value) -> Option<js.Value> {
+    if !vm.extra_roots[3].is_object() { return .None }
+    let .Some(slots) = tool_slots(vm, receiver) else { return .None }
+    if vm.heap.value_at(slots.a, 9) != key { return .None }
+    .Some(vm.heap.value_at(slots.a, 10))
+}
+
+/// Runs a tool invocation at stack index `dst` and charges the invoke closure's full success path,
+/// including the try block. An apply trap on the namespace's handler chain must still run through
+/// the ordinary call.
+@inline(never)
+priv fn tool_call(mut vm: js.Vm, dst: u32, argc: u32) -> bool fails { js.Error } {
+    let .Some(slots) = tool_slots(vm, vm.at(dst)) else { return false }
+    if vm.fuel < 5 || vm.heap.inject != 0 || vm.gc_retry || vm.heap.inject_hold { return false }
+    let callee = vm.at(dst + 1)
+    if !callee.is_object() || vm.heap.value_at(slots.a, 10) != callee { return false }
+    if vm.obj(callee).class == .Proxy && untrapped(vm, callee) == callee { return false }
+    let input = if argc == 0 { js.UNDEFINED } else { vm.at(dst + 2) }
+    let count = vm.heap.value_at(slots.a, 11)
+    let args: [js.Value; 3] = [count, vm.heap.value_at(slots.a, 9), input]
+    let spilled = vm.spilled
+    let range = vm.spill(args)
+    let called = try js.builtins.own_native(mut vm, js.id.INTRINSICS_CELL_CALL, range)
+    vm.spilled = spilled
+    let v = match called {
+        .Ok(x) => x,
+        .Err(e) => fail e,
+    }
+    if v == js.UNDEFINED { return false }
+    vm.heap.put_value(slots.a, 11, js.Value.number(count.as_number() + 1.0))
+    vm.put(dst, v)
+    vm.fuel -= 5
+    true
+}
+
+/// Data property of `base` through a prototype chain of plain objects, arrays, and String objects,
+/// as `lookup` finds it, for the key constant of the `get_method` or `get_field` at `at`. A
+/// primitive string starts at String.prototype.
+///
+/// When the key matches a property key held in another cell, a constant of code above the realm
+/// takes that cell, so later lookups match by offset. Strings are immutable, so the two cells are
+/// interchangeable.
+@inline
+@overflow(wrap)
+priv fn inherited(mut vm: js.Vm, at: Regs, ip: u64, base: js.Value) -> Option<js.Value> {
+    let code = at.code.to_u32()
+    let pc = (ip - at.code).to_u32()
+    let slot = ((code * 0x9E37_79B1 + pc * 0x85EB_CA6B) >> 24).to_u64()
+    let site = vm.sites[slot]
+    if site.code == code && site.pc == pc && site.epoch == vm.collections && (base.is_object() || base.is_string()) {
+        let start = if base.is_object() { base.raw.to_u32() } else { vm.realm.string }
+        if site.start == start {
+            if site_value(vm, site) is .Some(v) { return .Some(v) }
+        }
+    }
+    inherited_slow(mut vm, at, ip, base, slot)
+}
+
+@inline(never)
+priv fn inherited_slow(mut vm: js.Vm, at: Regs, ip: u64, base: js.Value, slot: u64) -> Option<js.Value> {
+    let constant = at.consts + u16_at(vm, ip + 1).to_u64() * 8
+    let entry = value_word(vm, constant)
+    let found = Found { key: 0, holder: 0, index: 0 }
+    let .Some(v) = proto_data(mut vm, base, entry, mut found) else { return .None }
+    if found.key == 0 { return .Some(v) }
+    if found.key != entry.payload() && at.consts >= vm.pinned.to_u64() {
+        std.bytes.store_u64_le_slice(mut vm.heap.bytes, constant, js.Value.string(found.key).raw)
+    }
+    // A generator's per-function prototype sits between the receiver and the methods. This rechecks
+    // both links and their empty property tables on every hit.
+    let start = if base.is_object() { base.payload() } else { vm.realm.string }
+    if found.holder == start || vm.heap.obj(start).count == 0 {
+        vm.sites[slot] = js.Site {
+            code: at.code.to_u32(),
+            pc: (ip - at.code).to_u32(),
+            start,
+            holder: found.holder,
+            index: found.index,
+            key: found.key,
+            epoch: vm.collections,
+        }
+    }
+    .Some(v)
+}
+
+/// The value a site's entry names, or `.None` when the holder's entry at its index no longer has its
+/// key as a data property, or the start object took an own key or another prototype.
+@inline
+priv fn site_value(vm: js.Vm, site: js.Site) -> Option<js.Value> {
+    let count = vm.heap.u32_at(site.holder + 28)
+    if site.index >= count { return .None }
+    let p = vm.heap.prop(vm.heap.u32_at(site.holder + 24), site.index)
+    if p.key != site.key || p.flags & js.PROP_ACCESSOR != 0 || p.value == js.HOLE { return .None }
+    if site.holder != site.start {
+        if vm.heap.u32_at(site.start + 28) != 0 { return .None }
+        let proto = vm.heap.u32_at(site.start + 20)
+        if proto != site.holder {
+            if proto == 0 { return .None }
+            let mid = vm.heap.obj(proto)
+            if mid.class != .Plain || mid.bits != 0 || mid.count != 0 || mid.proto != site.holder { return .None }
+        }
+    }
+    .Some(p.value)
+}
+
+/// Where `proto_data` found its key: the key cell, the object that holds it, and its index.
+@derive(Copy)
+priv struct Found { key: u32, holder: u32, index: u32 }
+
+/// The keys that the classes on the chain answer outside their property tables, `length` and array
+/// indices, and every key that starts with a digit, take `step`.
+priv fn proto_data(mut vm: js.Vm, base: js.Value, key: js.Value, mut found: Found) -> Option<js.Value> {
+    if !base.is_object() && !base.is_string() { return .None }
+    let k = key.payload()
+    if key.is_string() {
+        if vm.heap.str_len(k) == 0 { return .None }
+        let c = vm.heap.unit(k, 0)
+        if c >= '0' && c <= '9' { return .None }
+        if vm.heap.str_is(k, "length") { return .None }
+    } else {
+        assert key.is_symbol()
+    }
+    let at = if base.is_object() { base.payload() } else { vm.realm.string }
+    let depth: u32 = 0
+    while at != 0 {
+        if depth == 64 { return .None }
+        depth += 1
+        let o = vm.heap.obj(at)
+        match o.class {
+            .Plain => if o.bits & js.IS_ARGUMENTS != 0 { return .None },
+            .Array | .Generator | .Map | .Set => {},
+            .Closure | .Native => if vm.heap.str_is(k, "name") || vm.heap.str_is(k, "prototype") { return .None },
+            .Box => if !o.value.is_string() { return .None },
+            _ => return .None,
+        }
+        if vm.find_own(at, k) is .Some(i) {
+            let p = vm.heap.prop(o.props, i)
+            if p.flags & js.PROP_ACCESSOR != 0 { return .None }
+            assert p.value != js.HOLE
+            found = Found { key: p.key, holder: at, index: i }
+            return .Some(p.value)
+        }
+        at = o.proto
+    }
+    .Some(js.UNDEFINED)
+}
+
+/// A string of `x` that `padStart` or `padEnd` with literal arguments at `ip` then pads. A primitive
+/// string with literal padding arguments needs only the final allocation. The filler is also a
+/// primitive string, so it resolves the same prototype method.
+priv fn padded_number(mut vm: js.Vm, at: Regs, ip: u64, x: f64) -> Option<js.Value> {
+    if at.code + at.len - ip <= 10 { return .None }
+    let width = vm.heap.bytes[ip + 4]
+    if vm.heap.bytes[ip + 3] != js.Op.PushI8.byte() || vm.heap.bytes[ip + 5] != js.Op.PushConst.byte() { return .None }
+    if vm.heap.bytes[ip + 8] != js.Op.CallMethod.byte() || vm.heap.bytes[ip + 9] != 2 || width > 127 { return .None }
+    let fill = value_word(vm, at.consts + u16_at(vm, ip + 6).to_u64() * 8)
+    if !fill.is_string() || vm.heap.is_wide(fill.payload()) || vm.heap.str_len(fill.payload()) != 1 { return .None }
+    let .Some(method) = inherited(mut vm, at, ip, fill) else { return .None }
+    if !vm.is_class(method, .Native) { return .None }
+    let id = vm.obj(method).a
+    let front = id == js.id.STRING_PROTOTYPE_PAD_START
+    if !front && id != js.id.STRING_PROTOTYPE_PAD_END { return .None }
+    let digits: Vec<u8> = Vec.with_capacity(40)
+    js.number.push_number(mut digits, x)
+    let count = digits.len().to_u32()
+    let n = std.num.max(count, width.to_u32())
+    let .Ok(out) = try vm.heap.new_string(n, false) else { return .None }
+    let filler = vm.heap.bytes[fill.payload().to_u64() + 16]
+    let start = out.to_u64() + 16
+    let first: u32 = if front { n - count } else { 0 }
+    for i: u32 in 0..n {
+        vm.heap.bytes[start + i.to_u64()] = if i >= first && i - first < count {
+            digits[(i - first).to_u64()]
+        } else {
+            filler
+        }
+    }
+    .Some(js.Value.string(out))
+}
+
+/// The global data property `key` when `find_own`'s cached slot already holds it, as `get_global`
+/// reads it. An accessor also takes `step`.
+@inline
+priv fn global_data(vm: js.Vm, key: js.Value) -> Option<js.Value> {
+    if vm.realm.lexical != 0 { return .None }
+    let global = vm.realm.global
+    assert global != 0
+    let props = vm.heap.u32_at(global + 24)
+    let count = vm.heap.u32_at(global + 28)
+    let k = key.payload()
+    let guess = vm.own_cache[js.own_slot(k, count).to_u64()]
+    if props == 0 || guess >= count { return .None }
+    let p = vm.heap.prop(props, guess)
+    if p.flags & (js.PROP_ACCESSOR | js.PROP_PRIVATE) != 0 { return .None }
+    if p.key != k && !vm.heap.str_eq(p.key, k) { return .None }
+    .Some(p.value)
+}
+
+/// The heap offset of the element number `k` names in array `base`'s buffer, when one is present, or
+/// 0. Both the logical length and the allocated capacity cover the slot.
+@inline
+@overflow(wrap)
+priv fn element_slot(vm: js.Vm, base: js.Value, k: js.Value) -> u64 {
+    if !base.is_object() || !k.is_number() { return 0 }
+    let from = base.raw.to_u32().to_u64()
+    let o: [u8] = vm.heap.bytes[from..from + 64]
+    if o[16] != js.Class.Array.byte() { return 0 }
+    let x = std.f64.from_bits(k.raw)
+    let i = x.to_u32()
+    if i.to_f64() != x || i >= std.bytes.load_u32_le(o, 40) || i >= std.bytes.load_u32_le(o, 44) { return 0 }
+    std.bytes.load_u32_le(o, 36).to_u64() + 16 + i.to_u64() * 8
+}
+
+/// Element `k` of array `base`, read from its buffer.
+@inline
+priv fn element(vm: js.Vm, base: js.Value, k: js.Value) -> Option<js.Value> {
+    let at = element_slot(vm, base, k)
+    if at == 0 { return .None }
+    let v = value_word(vm, at)
+    if v == js.HOLE { .None } else { .Some(v) }
+}
+
+/// Replaces element `k` of array `base` in its buffer. A locked array's elements may be read-only,
+/// so its writes take `step`.
+@inline
+priv fn write_element(mut vm: js.Vm, base: js.Value, k: js.Value, v: js.Value) -> bool {
+    let at = element_slot(vm, base, k)
+    if at == 0 || value_word(vm, at) == js.HOLE { return false }
+    if vm.heap.bytes[base.payload().to_u64() + 17] != 0 { return false }
+    vm.heap.put_u64(at.to_u32(), v.raw)
+    true
+}
+
+/// Reads number `key` of typed array `view`, or writes `write` there. BigInt loads can allocate.
+/// Coercions and failed writes need the full instruction.
+@inline(never)
+priv fn numeric_element(mut vm: js.Vm, view: js.Value, key: js.Value, write: Option<js.Value>) -> Option<js.Value> {
+    let kind = js.typed.kind_of(vm, view)
+    if kind == .BigInt64 || kind == .BigUint64 { return .None }
+    // A numeric -0 names index 0, unlike the string "-0".
+    let index = key.as_number() + 0.0
+    let done = match write {
+        .Some(v) => {
+            if !v.is_number() || js.typed.is_immutable(vm, view) { return .None }
+            let stored = try js.typed.set_numeric(mut vm, view, index, v)
+            assert stored.is_ok()
+            v
+        },
+        .None => {
+            let .Ok(v) = try js.typed.get_numeric(mut vm, view, index) else {
+                assert false
+                return .None
+            }
+            v
+        },
+    }
+    .Some(done)
+}

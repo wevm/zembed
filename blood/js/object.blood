@@ -10,3 +10,13 @@ pub fn native(mut vm: js.Vm, id: u32, this: js.Value, args: js.Args) -> js.Value
     assert false
     js.UNDEFINED
 }
+
+/// An own property's value and flags.
+@derive(Copy)
+pub struct Own { value: js.Value, flags: u32 }
+
+/// Own property `k` of object `v`, real or virtual, or `.None`.
+pub fn own(mut vm: js.Vm, v: js.Value, k: u32) -> Option<js.object.Own> fails { js.Error } {
+    assert false
+    .None
+}

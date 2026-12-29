@@ -1,0 +1,476 @@
+// Ports src/run.zig at 6818f0cd: the dispatch loop and the call, return, await, and throw paths.
+//
+// `run` steps until the frame count falls back to its floor, the fuel runs out, `exit()` runs, or
+// the host must answer `Vm.ask`. Fuel counts each call and each jump, taken or not. Each
+// instruction reads its operands, allocates, and only then changes the stack and the pc, so after
+// `NeedGc` the loop collects and runs it again, and after `NeedJs` it converts `Vm.need_value` in
+// JavaScript and runs it again.
+//
+// Differences from Zig: the wasm-only `compact` block has no counterpart, since every target takes
+// `fast`. An instruction that failed with `NeedHost` while `Vm.ask` waits returns `Asking`, and one
+// that a synchronous call blocked returns `OutOfFuel`, as in Zig.
+namespace js.run
+
+/// Where the current frame's code is: heap offsets of its bytecode, of its constants and of the
+/// current instruction, the bytecode's length, and the stack index of slot 0. The register map
+/// starts `len` bytes after the bytecode.
+@derive(Copy)
+priv struct Regs { code: u64, len: u64, consts: u64, base: u64, ip: u64 }
+
+/// Fills the code cache of frame `i` from its code cell, for the heap as it is until the next
+/// collection.
+priv fn cache_code(mut vm: js.Vm, i: u64) {
+    let c = vm.heap.code(vm.frames[i].code)
+    assert c.consts != 0
+    let len = vm.heap.cell_len(c.code)
+    assert len > 0
+    // The bytecode and the constants are raw cells, whose payload starts after the header.
+    vm.frames[i].cached_code = c.code + 16
+    vm.frames[i].cached_len = len
+    vm.frames[i].cached_consts = c.consts + 16
+    vm.frames[i].epoch = vm.collections
+}
+
+/// The registers of frame `i`, from the cache `cache_code` filled.
+@inline
+priv fn frame_regs(mut vm: js.Vm, i: u64) -> Regs {
+    if vm.frames[i].epoch != vm.collections { cache_code(mut vm, i) }
+    let f = vm.frames[i]
+    let code = f.cached_code.to_u64()
+    Regs {
+        code,
+        len: f.cached_len.to_u64(),
+        consts: f.cached_consts.to_u64(),
+        base: f.base.to_u64(),
+        ip: code + f.pc.to_u64(),
+    }
+}
+
+/// The registers of the current frame.
+@inline
+priv fn current(mut vm: js.Vm) -> Regs {
+    let i = vm.top_frame()
+    frame_regs(mut vm, i)
+}
+
+@inline
+priv fn u16_at(vm: js.Vm, at: u64) -> u16 { std.bytes.load_u16_le(vm.heap.bytes, at) }
+
+@inline
+priv fn i32_at(vm: js.Vm, at: u64) -> i32 { std.bytes.load_i32_le(vm.heap.bytes, at) }
+
+/// The stack index past the live registers at the instruction `ip`. Branch offsets and source
+/// locations are independent of register width: the map holds one byte for each code byte, and 255
+/// marks a window too wide for it, which a third stream of `u32` holds.
+@inline
+@overflow(wrap)
+priv fn window_end(vm: js.Vm, len: u64, base: u64, code: u64, ip: u64) -> u64 {
+    let n = vm.heap.bytes[ip + len]
+    if n == 255 { return base + wide_window(vm, code + len * 2 + (ip - code) * 4) }
+    base + n.to_u64()
+}
+
+@cold
+priv fn wide_window(vm: js.Vm, at: u64) -> u64 { std.bytes.load_u32_le(vm.heap.bytes, at).to_u64() }
+
+/// How `fast` stopped: at an instruction for `step`, for a collection or out of fuel at a jump, or
+/// with a native's exception pending, which `run` unwinds as it unwinds `step`'s.
+@derive(Copy, Eq)
+@repr(u8)
+priv enum Exit { Step, Collect, OutOfFuel, Thrown }
+
+/// What the poll and a match spent, which an instruction that runs again gets back.
+@derive(Copy)
+priv struct Spent { fuel: u64, overdraft: u64, charged: u64 }
+
+@inline
+priv fn spent(vm: js.Vm) -> Spent { Spent { fuel: vm.fuel, overdraft: vm.fuel_overdraft, charged: vm.fuel_charged } }
+
+@inline
+priv fn refund(mut vm: js.Vm, s: Spent) {
+    vm.fuel = s.fuel
+    vm.fuel_overdraft = s.overdraft
+    vm.fuel_charged = s.charged
+}
+
+/// Steps until the frame count returns to `floor`. A frame flagged `FRAME_HOST` leaves its result
+/// on the stack.
+pub fn run(mut vm: js.Vm, floor: u32) -> js.Status {
+    let status = run_frames(mut vm, floor)
+    if vm.fp == 0 { vm.select_realm(0) }
+    status
+}
+
+priv fn run_frames(mut vm: js.Vm, floor: u32) -> js.Status {
+    // A resumed frame already spent a slice. Probe its first back edge rather than warming up
+    // again at each fuel boundary.
+    let edges: u32 = if vm.fp > floor && vm.frame().pc != 0 { 60 } else { 0 }
+    // The collections for the interrupted instruction's retries.
+    let retry = js.gc.Retry {}
+    while vm.fp > floor {
+        // `fast` may enter and leave frames, so the bytecode is read again after it. Retry the
+        // single interrupted instruction in `step`. Fast dispatch can otherwise run past its
+        // completion and pause with a stale retry flag in the next frame.
+        if vm.realm.primary != 0 {
+            let home = vm.heap.obj(vm.frame().closure).pad2
+            vm.select_realm(home)
+        } else if !vm.gc_retry {
+            match fast(mut vm, floor, mut edges) {
+                .Step => {},
+                .Collect => {
+                    js.gc.collect(mut vm)
+                    continue
+                },
+                .OutOfFuel => return .OutOfFuel,
+                .Thrown => {
+                    if unwind_thrown(mut vm, floor) is .Some(status) { return status }
+                    continue
+                },
+            }
+            if vm.fp <= floor { break }
+        }
+        if step_once(mut vm, floor, mut edges, mut retry) is .Some(status) { return status }
+    }
+    assert vm.fp == floor
+    .Done
+}
+
+/// Unwinds the pending exception and drops the conversions of the frames it left.
+priv fn unwind_thrown(mut vm: js.Vm, floor: u32) -> Option<js.Status> {
+    if js.run.unwind(mut vm, floor) is .Some(status) { return .Some(status) }
+    if vm.realm.converted != 0 { forget_frames(mut vm, vm.fp) }
+    .None
+}
+
+/// Runs one instruction through `step`, with its poll, its retries and what completes it.
+priv fn step_once(mut vm: js.Vm, floor: u32, mut edges: u32, mut retry: js.gc.Retry) -> Option<js.Status> {
+    let at = current(mut vm)
+    let pc = vm.frame().pc
+    let op = js.op_of(vm.heap.bytes[at.ip])
+    // A step that needs a collection runs again after it, so it spends its fuel once.
+    let before = spent(vm)
+    let depth = vm.fp
+    if op.polls() {
+        if vm.fuel == 0 { return .Some(.OutOfFuel) }
+        vm.fuel -= 1
+    }
+    match try step(mut vm, at, pc, op) {
+        .Ok(_) => {},
+        .Err(e) => match e {
+            // The blocked call runs again once the host continues, and spends its fuel then. The
+            // host reads the block from `Vm.ask` or the cell's slots, apart from a pause on spent
+            // fuel.
+            .NeedHost => {
+                refund(mut vm, before)
+                vm.gc_retry = false
+                assert vm.fp == depth
+                return .Some(if vm.ask == .None { .OutOfFuel } else { .Asking })
+            },
+            .NeedJs => {
+                // The instruction runs again once JavaScript converted the value, and spends its
+                // fuel then. The conversion starts a separate frame with its own attempts.
+                refund(mut vm, before)
+                vm.gc_retry = false
+                match try convert(mut vm, depth, pc) {
+                    .Ok(_) => {},
+                    .Err(.NeedGc) => js.gc.collect(mut vm),
+                    .Err(why) => {
+                        assert why == .Throw
+                        return js.run.unwind(mut vm, floor)
+                    },
+                }
+                return .None
+            },
+            .NeedGc => {
+                let failed = vm.gc_retry && vm.heap.ceiling == 0
+                if !failed {
+                    // One instruction can allocate more than once, so its retry on a growable heap
+                    // can run short again. It retries while the collection makes room.
+                    if !vm.gc_retry { retry = js.gc.Retry {} }
+                    let room = retry.round(mut vm)
+                    failed = !room && vm.gc_retry
+                }
+                if failed {
+                    fail_allocation(mut vm)
+                    return js.run.unwind(mut vm, floor)
+                }
+                vm.gc_retry = true
+                refund(mut vm, before)
+                return .None
+            },
+            .Throw => {
+                if unwind_thrown(mut vm, floor) is .Some(status) { return .Some(status) }
+            },
+        },
+    }
+    if vm.realm.converted != 0 { forget(mut vm, depth, pc) }
+    vm.gc_retry = false
+    vm.heap.inject_hold = false
+    .None
+}
+
+/// Makes the out-of-memory error. Only allocator failures carry the tag in `a`, even if a guest
+/// throws an InternalError with exactly the same message.
+@cold
+priv fn fail_allocation(mut vm: js.Vm) {
+    assert vm.gc_retry
+    vm.gc_retry = false
+    let limit = vm.heap.limit
+    vm.heap.limit = vm.heap.len()
+    match try vm.new_error(vm.realm.internal_error, "out of memory") {
+        .Ok(e) => {
+            vm.exception = e
+            vm.heap.set_a(e.payload(), 1)
+        },
+        .Err(_) => vm.exception = js.Value.object(vm.realm.oom),
+    }
+    vm.heap.limit = limit
+}
+
+/// Calls `builtins.js`'s `convertForRetry` on `Vm.need_value`, which converts it to a primitive and
+/// records it for the instruction at `pc` of the frame at count `depth`. Its frame returns to that
+/// instruction, which runs again and finds the primitive.
+priv fn convert(mut vm: js.Vm, depth: u32, pc: u32) fails { js.Error } {
+    let v = vm.need_value
+    let hint = js.Value.of_u32(vm.need_hint.to_u32())
+    assert v.is_object()
+    let f = slow_function(mut vm, "convertForRetry")?
+    assert vm.is_callable(f)
+    let args: [js.Value; 4] = [v, hint, js.Value.of_u32(depth), js.Value.of_u32(pc)]
+    let sp = vm.sp
+    js.run.invoke(mut vm, f, js.UNDEFINED, args, sp, pc, js.FRAME_DISCARD)?
+}
+
+/// Drops the converted primitives of the instruction at `pc` of the frame at count `depth`, which
+/// completed.
+priv fn forget(mut vm: js.Vm, depth: u32, pc: u32) { drop_converted(mut vm, depth, .Some(pc)) }
+
+/// Drops the converted primitives of every frame at `depth` or above, which a throw left.
+priv fn forget_frames(mut vm: js.Vm, depth: u32) { drop_converted(mut vm, depth, .None) }
+
+@cold
+priv fn drop_converted(mut vm: js.Vm, depth: u32, pc: Option<u32>) {
+    let list = vm.realm.converted
+    let o = vm.heap.obj(list)
+    let kept: u32 = 0
+    let i: u32 = 0
+    while i + 4 <= o.buffered() {
+        let at = vm.heap.value_at(o.a, i).as_number().to_u32()
+        let gone = match pc {
+            .Some(x) => at == depth && vm.heap.value_at(o.a, i + 1).as_number() == x.to_f64(),
+            .None => at >= depth,
+        }
+        if !gone {
+            for j: u32 in 0..4 { vm.heap.put_value(o.a, kept + j, vm.heap.value_at(o.a, i + j)) }
+            kept += 4
+        }
+        i += 4
+    }
+    vm.heap.set_b(list, kept)
+    if kept == 0 { vm.realm.converted = 0 }
+}
+
+/// Runs instruction `op` at `pc`, which `at` addresses in the current frame's code.
+priv fn step(mut vm: js.Vm, at: Regs, pc: u32, op: js.Op) fails { js.Error } {
+    // An injected generator return carries its own completion, independent of the pc.
+    if op == .Ret {
+        js.run.do_return(mut vm, vm.at(vm.sp - 1))?
+        return
+    }
+    let base = at.base.to_u32()
+    let end = window_end(vm, at.len, at.base, at.code, at.ip).to_u32()
+    assert end == vm.sp
+    let info = op.info()
+    let next = pc + info.size.to_u32()
+    let u: u16 = match info.format {
+        .U16 | .U16U8 => u16_at(vm, at.ip + 1),
+        .U8 => vm.heap.bytes[at.ip + 1].to_u16(),
+        _ => 0,
+    }
+    let extra: u8 = match info.format {
+        .U8 => vm.heap.bytes[at.ip + 1],
+        .U16U8 => vm.heap.bytes[at.ip + 3],
+        _ => 0,
+    }
+    let rel: i32 = if info.format == .I32 { i32_at(vm, at.ip + 1) } else { 0 }
+    let target = (next.to_i64() + rel.to_i64()).to_u32()
+    match op {
+        .Nop | .Skip2 | .Debugger | .ThisCheck => {},
+        .PushUnit => {
+            let s = vm.heap.unit_string(u)?
+            vm.land(end, js.Value.string(s))
+        },
+        .PushUndefined => vm.land(end, js.UNDEFINED),
+        .PushHole => vm.land(end, js.HOLE),
+        .PushNull => vm.land(end, js.NULL),
+        .PushTrue => vm.land(end, js.TRUE),
+        .PushFalse => vm.land(end, js.FALSE),
+        .PushI8 => vm.land(end, js.Value.number(extra.to_i8().to_f64())),
+        .PushConst => vm.land(end, js.Value { raw: vm.heap.u64_at((at.consts + u.to_u64() * 8).to_u32()) }),
+        .PushResume => vm.land(end, js.Value.of_u32(target)),
+        .Dup => vm.land(end, vm.at(end - 1)),
+        .Pop => vm.sp = end - 1,
+        .Dup2 | .DupRef => {
+            // Primitive indices keep the dense element path. GetValue rejects a nullish base before
+            // any observable key conversion, and PutValue reuses the converted key.
+            let key = vm.at(end - 1)
+            if op == .DupRef && key.is_object() && !vm.at(end - 2).is_nullish() {
+                let k = vm.to_key(key)?
+                vm.put(end - 1, vm.key_value(k))
+            }
+            vm.put(end, vm.at(end - 2))
+            vm.land(end + 1, vm.at(end - 1))
+        },
+        .Swap => rotate(mut vm, end, 2),
+        .Rot3 => rotate(mut vm, end, 3),
+        .Rot4 => rotate(mut vm, end, 4),
+        .Jump => {
+            vm.set_pc(target)
+            return
+        },
+        .JumpFalse | .JumpTrue => {
+            vm.sp = end - 1
+            if vm.to_bool(vm.at(end - 1)) == (op == .JumpTrue) {
+                vm.set_pc(target)
+                return
+            }
+        },
+        .JumpFalseKeep | .JumpTrueKeep => {
+            if vm.to_bool(vm.at(end - 1)) == (op == .JumpTrueKeep) {
+                vm.set_pc(target)
+                return
+            }
+        },
+        .JumpNullishKeep | .JumpNotNullishKeep => {
+            if vm.at(end - 1).is_nullish() == (op == .JumpNullishKeep) {
+                vm.set_pc(target)
+                return
+            }
+        },
+        .JumpNotUndefined => {
+            if vm.at(end - 1) != js.UNDEFINED {
+                vm.set_pc(target)
+                return
+            }
+        },
+        .JumpNullishUndefined => {
+            if vm.at(end - 1).is_nullish() {
+                vm.put(end - 1, js.UNDEFINED)
+                vm.set_pc(target)
+                return
+            }
+        },
+        .Call | .CallMethod | .New => {
+            let argc = u.to_u32()
+            js.run.call(mut vm, end - argc - 1, argc, op == .CallMethod, op == .New, next)?
+            return
+        },
+        .CallSpread | .NewSpread => {
+            call_spread(mut vm, end, op == .NewSpread, next)?
+            return
+        },
+        .Await => {
+            do_await(mut vm, end - 1, next)?
+            return
+        },
+        .GenStart => {
+            js.generator.start(mut vm, next)?
+            return
+        },
+        .Yield => {
+            js.generator.yield_value(mut vm, next, end - 1)?
+            return
+        },
+        .Throw => fail vm.throw_value(vm.at(end - 1)),
+        .TryBegin | .TryFinally => {
+            if vm.nh.to_u64() >= vm.handlers.len() { fail vm.throw_range("too many nested try blocks") }
+            let kind: js.HandlerKind = if op == .TryFinally { .Finally } else { .Catch }
+            vm.handlers[vm.nh.to_u64()] = js.Handler { kind, pc: target, sp: end }
+            vm.nh += 1
+        },
+        .TryEnd => {
+            assert vm.nh > vm.frame().handlers
+            vm.nh -= 1
+        },
+        .FinallyEnd => {
+            finally_end(mut vm, end, next)?
+            return
+        },
+        .MakeClass | .DefineMember | .DefineMemberElem | .SetFields | .SuperCall | .SuperConstructor
+        | .Heritage | .SuperBase | .SetSuper | .DeleteSuper | .DefinePublic | .NameProperty
+        | .SuperCallSpread | .SuperDone | .GetSuper | .GetPrivate | .SetPrivate
+        | .DefinePrivate | .HasPrivate | .DefinePrivateAccessor | .NewPrivate | .SetHome => {
+            if js.members.op(mut vm, end, op, u, extra, next)? { return }
+        },
+        .RegMath => {
+            if reg_math(mut vm, at, base, end, next)? { return }
+        },
+        .GetLoc | .RegPair => {
+            let v = vm.at(base + u.to_u32())
+            if v == js.HOLE { fail js.ops.uninitialized(mut vm, u.to_u32()) }
+            vm.land(end, v)
+        },
+        .SetLoc => {
+            vm.put(base + u.to_u32(), vm.at(end - 1))
+            vm.sp = end - 1
+        },
+        // Numbers take these paths without leaving the loop. Other operands go to `ops`.
+        .Add | .Sub | .Lt | .Le | .Gt | .Ge | .ToNumeric | .Inc | .Dec
+        | .Mul | .Div | .Mod | .Band | .Bor | .Bxor | .Shl | .Sar | .Shr => {
+            if !numeric_step(mut vm, op, end) {
+                if js.ops.op(mut vm, end, op, u, target, next)? { return }
+            }
+        },
+        _ => {
+            if js.ops.op(mut vm, end, op, u, target, next)? { return }
+        },
+    }
+    vm.set_pc(next)
+}
+
+priv fn reg_math(mut vm: js.Vm, at: Regs, base: u32, end: u32, next: u32) -> bool fails { js.Error } {
+    let a = vm.heap.bytes[at.ip + 1].to_u32()
+    let b = vm.heap.bytes[at.ip + 2].to_u32()
+    let math = js.op_of(vm.heap.bytes[at.ip + 3])
+    if vm.at(base + a) == js.HOLE { fail js.ops.uninitialized(mut vm, a) }
+    if vm.at(base + b) == js.HOLE { fail js.ops.uninitialized(mut vm, b) }
+    vm.land(end, vm.at(base + a))
+    if math != .Inc && math != .Dec { vm.land(end + 1, vm.at(base + b)) }
+    // A retry reads the frame again. A JavaScript conversion returns to the store at `next`.
+    match try js.ops.op(mut vm, vm.sp, math, 0, next, next) {
+        .Ok(moved) => moved,
+        .Err(e) => {
+            vm.sp = end
+            fail e
+        },
+    }
+}
+
+/// Runs `op` when its operands are numbers, and returns false otherwise.
+priv fn numeric_step(mut vm: js.Vm, op: js.Op, end: u32) -> bool {
+    let b = vm.at(end - 1)
+    if !b.is_number() { return false }
+    let y = b.as_number()
+    match op {
+        .ToNumeric => return true,
+        .Inc => vm.put(end - 1, js.Value.number(y + 1.0)),
+        .Dec => vm.put(end - 1, js.Value.number(y - 1.0)),
+        _ => {
+            let a = vm.at(end - 2)
+            if !a.is_number() { return false }
+            vm.land(end - 2, binary(op, a.as_number(), y))
+        },
+    }
+    true
+}
+
+/// Rotates the last of the top `n` registers into the first.
+priv fn rotate(mut vm: js.Vm, end: u32, n: u32) {
+    let last = vm.at(end - 1)
+    let i = end - 1
+    while i > end - n {
+        vm.put(i, vm.at(i - 1))
+        i -= 1
+    }
+    vm.put(i, last)
+}

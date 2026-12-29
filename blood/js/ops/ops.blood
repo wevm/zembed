@@ -1,0 +1,398 @@
+// Ports src/ops.zig at 6818f0cd: the opcodes that read and write variables and properties,
+// compute, and build values, for `js.run`. `op` returns true when it moved the pc itself, as an op
+// that calls a proxy trap does.
+namespace js.ops
+
+/// The value in slot `i` of the current frame.
+@inline
+priv fn slot(vm: js.Vm, i: u16) -> js.Value { vm.at(vm.frame().base + i.to_u32()) }
+
+@inline
+priv fn put_slot(mut vm: js.Vm, i: u16, v: js.Value) {
+    let base = vm.frame().base
+    vm.put(base + i.to_u32(), v)
+}
+
+/// Constant `k` of the current frame's code.
+@inline
+priv fn constant(vm: js.Vm, k: u16) -> js.Value {
+    vm.heap.value_at(vm.heap.u32_at(vm.frame().code + 20), k.to_u32())
+}
+
+priv fn code_flags(vm: js.Vm) -> u16 { vm.heap.code_flags(vm.frame().code) }
+
+/// Whether the current frame's code is strict.
+@inline
+priv fn strict_code(vm: js.Vm) -> bool { code_flags(vm) & js.CODE_SLOPPY == 0 }
+
+pub fn new_box(mut vm: js.Vm, v: js.Value) -> js.Value fails { js.Error } {
+    let b = vm.new_object(0, .Box)?
+    vm.heap.set_value(b.payload(), v)
+    b
+}
+
+/// Throws the TDZ error for slot `index`, where indices past the slots name captures.
+@cold
+pub fn uninitialized(mut vm: js.Vm, index: u32) -> js.Error {
+    let names = vm.heap.code(vm.frame().code).names
+    assert index < (vm.heap.cell_size(names) - 16) / 8
+    let n = vm.heap.value_at(names, index)
+    assert n.is_string()
+    let text: Vec<u8> = []
+    vm.heap.push_utf8(n.payload(), mut text)
+    text.push_bytes(" is not initialized")
+    text.truncate(256)
+    vm.throw_error(vm.realm.reference_error, text)
+}
+
+/// The box of capture `i` of the current frame's closure.
+@inline
+pub fn cap_box(vm: js.Vm, i: u16) -> js.Value {
+    let closure = vm.frame().closure
+    assert i.to_u32() < vm.heap.u32_at(closure + 44)
+    vm.heap.value_at(vm.heap.u32_at(closure + 40), i.to_u32())
+}
+
+/// `iter_next`, `iter_value`, or `iter_rest` on a user record. A call leaves the frame at this
+/// instruction, which runs again when it returns.
+priv fn user_step(mut vm: js.Vm, end: u32, o: js.Op, target: u32) -> bool fails { js.Error } {
+    let pc = vm.frame().pc
+    if o == .IterRest { return js.protocol.rest(mut vm, end, pc)? }
+    match js.protocol.step(mut vm, end, pc, .None)? {
+        .Called => true,
+        .Value(v) => {
+            vm.land(end, v)
+            false
+        },
+        .Done => {
+            if o == .IterValue {
+                vm.land(end, js.UNDEFINED)
+                return false
+            }
+            vm.set_pc(target)
+            true
+        },
+    }
+}
+
+/// `iter_next`, `iter_value`, or `iter_rest` on a built-in source and its position.
+priv fn builtin_step(mut vm: js.Vm, end: u32, o: js.Op, target: u32) -> bool fails { js.Error } {
+    let source = vm.at(end - 2)
+    let position = vm.at(end - 1)
+    if o == .IterRest {
+        let list = vm.new_array(0)?
+        js.iter.append_rest(mut vm, list, source, mut position)?
+        vm.put(end - 1, position)
+        vm.land(end, list)
+        return false
+    }
+    match js.iter.next(mut vm, source, mut position)? {
+        .Some(v) => {
+            vm.put(end - 1, position)
+            vm.land(end, v)
+        },
+        .None => {
+            if o == .IterNext {
+                vm.set_pc(target)
+                return true
+            }
+            vm.put(end - 1, position)
+            vm.land(end, js.UNDEFINED)
+        },
+    }
+    false
+}
+
+pub fn op(mut vm: js.Vm, end: u32, o: js.Op, u: u16, target: u32, next: u32) -> bool fails { js.Error } {
+    match o {
+        .IterNext | .IterValue | .IterRest => {
+            if js.protocol.is_user(vm, vm.at(end - 2)) { return user_step(mut vm, end, o, target)? }
+            return builtin_step(mut vm, end, o, target)?
+        },
+        .ToObject => {
+            if vm.at(end - 1).is_nullish() { fail vm.throw_type("Cannot convert undefined or null to object") }
+        },
+        .EvalEnvironment => {
+            let v = vm.new_object(0, .Plain)?
+            vm.land(end, v)
+        },
+        .WithObject => {
+            let v = vm.at(end - 1)
+            return js.ops.call_slow(mut vm, "withObject", [v], end - 1, next)?
+        },
+        .WithHas => {
+            let args: [js.Value; 2] = [vm.at(end - 2), vm.at(end - 1)]
+            return js.ops.call_slow(mut vm, "withHas", args, end - 2, next)?
+        },
+        .StrictSet => {
+            let base = vm.at(end - 3)
+            let args: [js.Value; 4] = [vm.at(end - 2), base, vm.at(end - 1), base]
+            return js.ops.call_slow(mut vm, "superSet", args, end - 3, next)?
+        },
+        .WithGet => {
+            let args: [js.Value; 3] = [vm.at(end - 2), vm.at(end - 1), js.Value.boolean(strict_code(vm))]
+            return js.ops.call_slow(mut vm, "withGet", args, end - 2, next)?
+        },
+        .WithSet => {
+            let args: [js.Value; 4] = [vm.at(end - 3), vm.at(end - 2), vm.at(end - 1), js.Value.boolean(strict_code(vm))]
+            return js.ops.call_slow(mut vm, "withSet", args, end - 3, next)?
+        },
+        .GetBox => {
+            let v = vm.obj(slot(vm, u)).value
+            if v == js.HOLE { fail js.ops.uninitialized(mut vm, u.to_u32()) }
+            vm.land(end, v)
+        },
+        .GetCap => {
+            let v = vm.obj(js.ops.cap_box(vm, u)).value
+            if v == js.HOLE { fail uninitialized_capture(mut vm, u) }
+            vm.land(end, v)
+        },
+        .SetBox | .SetCap => {
+            let b = if o == .SetBox { slot(vm, u) } else { js.ops.cap_box(vm, u) }
+            if vm.obj(b).value == js.HOLE {
+                fail if o == .SetBox { js.ops.uninitialized(mut vm, u.to_u32()) } else { uninitialized_capture(mut vm, u) }
+            }
+            vm.heap.set_value(b.payload(), vm.at(end - 1))
+            vm.sp = end - 1
+        },
+        .InitBox => {
+            vm.heap.set_value(slot(vm, u).payload(), vm.at(end - 1))
+            vm.sp = end - 1
+        },
+        .NewBox | .CopyBox | .BoxSlot => {
+            let v = match o {
+                .NewBox => js.HOLE,
+                .CopyBox => vm.obj(slot(vm, u)).value,
+                _ => slot(vm, u),
+            }
+            let b = js.ops.new_box(mut vm, v)?
+            put_slot(mut vm, u, b)
+        },
+        .HoleSlot => put_slot(mut vm, u, js.HOLE),
+        .EnvBox => put_slot(mut vm, u, js.ops.cap_box(vm, u)),
+        .InitThis => put_slot(mut vm, u, vm.frame().this),
+        .InitNewTarget => put_slot(mut vm, u, vm.frame().new_target),
+        .RestArgs => vm.land(end, vm.frame().rest),
+        .GetArgs => vm.land(end, vm.frame().args),
+        .MappedArgs => mapped_args(mut vm, end)?,
+        .GetGlobal | .TypeofGlobal | .DeleteGlobal | .SetGlobal | .StrictEval | .HasGlobal | .ResolvedWrite
+        | .CheckVar | .CheckFunction | .CheckLexical | .DeclareLet | .DeclareConst | .InitLexical
+        | .DeclareGlobal | .DefineGlobal => return global_op(mut vm, end, o, constant_or_hole(vm, o, u), next)?,
+        .ThrowCallTarget => fail vm.throw_error(vm.realm.reference_error, "invalid assignment target"),
+        .ThrowConstAssign => {
+            let k = constant(vm, u).payload()
+            fail vm.throw_key("'", k, "' is read-only")
+        },
+        .GetField | .GetMethod => {
+            let k = constant(vm, u).payload()
+            return get_field(mut vm, end, k, o == .GetMethod, next)?
+        },
+        .GetElem | .GetMethodElem => return get_elem(mut vm, end, o == .GetMethodElem, next)?,
+        .SetField => return set_field(mut vm, end, constant(vm, u).payload(), next)?,
+        .SetElem => return set_elem(mut vm, end, next)?,
+        .DeleteField => return delete(mut vm, end, js.Value.string(constant(vm, u).payload()), 1, next)?,
+        .DeleteElem => return delete(mut vm, end, vm.at(end - 1), 2, next)?,
+        _ => return values(mut vm, end, o, u, next)?,
+    }
+    false
+}
+
+/// `resolved_write` has no operand. Every other global opcode names a constant.
+@inline
+priv fn constant_or_hole(vm: js.Vm, o: js.Op, u: u16) -> js.Value {
+    if o == .ResolvedWrite { js.HOLE } else { constant(vm, u) }
+}
+
+@cold
+priv fn uninitialized_capture(mut vm: js.Vm, u: u16) -> js.Error {
+    let nslots = vm.heap.code(vm.frame().code).nslots
+    js.ops.uninitialized(mut vm, nslots.to_u32() + u.to_u32())
+}
+
+/// Ties the parameters' boxes to the indices of a sloppy function's `arguments`.
+priv fn mapped_args(mut vm: js.Vm, end: u32) fails { js.Error } {
+    let frame = vm.frame()
+    let args = frame.args
+    let at = args.payload()
+    let count = std.num.min(vm.prop_count(at) - 3, vm.heap.code(frame.code).nparams.to_u32())
+    for i: u32 in 0..count {
+        let binding = vm.at(frame.base + i)
+        if !vm.is_class(binding, .Box) || vm.obj(binding).proto != 0 { continue }
+        let p = vm.prop(at, i)
+        vm.put_prop(at, i, js.Prop { key: p.key, flags: p.flags | js.PROP_MAPPED, value: binding })
+    }
+    let k = vm.key("callee")?
+    vm.set_own(args, k, js.Value.object(frame.closure), js.PROP_HIDDEN)?
+    vm.land(end, args)
+}
+
+/// Reads `obj[k]`. For a method, keeps `obj` under the function.
+priv fn get_field(mut vm: js.Vm, end: u32, k: u32, method: bool, next: u32) -> bool fails { js.Error } {
+    let base = vm.at(end - 1)
+    let found = vm.lookup(base, k)?
+    js.members.deliver(mut vm, found, base, k, if method { end } else { end - 1 }, next)?
+}
+
+priv fn get_elem(mut vm: js.Vm, end: u32, method: bool, next: u32) -> bool fails { js.Error } {
+    let base = vm.at(end - 2)
+    let k = vm.at(end - 1)
+    if base.is_nullish() && k.is_object() { fail vm.throw_type("cannot read property") }
+    let ret_sp = if method { end - 1 } else { end - 2 }
+    let indexed = k.is_number()
+        && (base.is_string() || (base.is_object() && (present_element(vm, base, k) || vm.obj(base).class == .Typed)))
+    if indexed {
+        let v = vm.get_elem(base, k)?
+        vm.land(ret_sp, v)
+        return false
+    }
+    let key = vm.to_key(k)?
+    let found = vm.lookup(base, key)?
+    js.members.deliver(mut vm, found, base, key, ret_sp, next)?
+}
+
+/// Whether number `k` names an element that array `base` holds in its buffer, which reads and
+/// writes without the prototype chain. A hole or an attributed element takes the full lookup.
+priv fn present_element(vm: js.Vm, base: js.Value, k: js.Value) -> bool {
+    let o = vm.obj(base)
+    if o.class != .Array { return false }
+    let x = k.as_number()
+    if !(x >= 0.0) || !(x < o.buffered().to_f64()) { return false }
+    let i = x.to_u32()
+    i.to_f64() == x && vm.heap.value_at(o.a, i) != js.HOLE
+}
+
+priv fn set_field(mut vm: js.Vm, end: u32, k: u32, next: u32) -> bool fails { js.Error } {
+    let v = vm.at(end - 1)
+    let base = vm.at(end - 2)
+    if typed_put_needs_js(mut vm, base, js.Value.string(k), v)? {
+        let args: [js.Value; 3] = [base, js.Value.string(k), v]
+        return js.ops.call_slow(mut vm, "typedPut", args, end - 2, next)?
+    }
+    if vm.find_setter(base, k) is .Some(acc) { return set_through(mut vm, acc, base, k, v, end - 2, next)? }
+    vm.write_prop(base, k, v, strict_code(vm))?
+    vm.land(end - 2, v)
+    false
+}
+
+priv fn set_elem(mut vm: js.Vm, end: u32, next: u32) -> bool fails { js.Error } {
+    let v = vm.at(end - 1)
+    let key = vm.at(end - 2)
+    let base = vm.at(end - 3)
+    if base.is_nullish() && key.is_object() { fail vm.throw_type("cannot set property") }
+    if typed_put_needs_js(mut vm, base, key, v)? {
+        let args: [js.Value; 3] = [base, key, v]
+        return js.ops.call_slow(mut vm, "typedPut", args, end - 3, next)?
+    }
+    // Append directly when no inherited setter can observe the next index.
+    if key.is_number() && vm.dense_array(base) {
+        let a = vm.obj(base)
+        if a.lock == 0 && a.proto == vm.realm.array && key.as_number() == a.b.to_f64() && vm.plain_append() {
+            vm.array_push(base, v)?
+            vm.land(end - 3, v)
+            return false
+        }
+    }
+    let present = base.is_object() && key.is_number() && present_element(vm, base, key)
+    if !present {
+        let k = vm.to_key(key)?
+        if vm.find_setter(base, k) is .Some(acc) { return set_through(mut vm, acc, base, k, v, end - 3, next)? }
+    }
+    vm.set_elem(base, key, v)?
+    vm.land(end - 3, v)
+    false
+}
+
+/// `base[k] = v` through what `find_setter` found: undefined for a write an inherited typed array
+/// drops, a proxy whose `set` trap decides, or an accessor.
+priv fn set_through(mut vm: js.Vm, acc: js.Value, base: js.Value, k: u32, v: js.Value, ret_sp: u32, next: u32) -> bool fails { js.Error } {
+    if acc == js.UNDEFINED {
+        vm.land(ret_sp, v)
+        return false
+    }
+    if vm.is_proxy(acc) {
+        let name = if strict_code(vm) { "proxySet" } else { "sloppySet" }
+        let args: [js.Value; 4] = [acc, vm.key_value(k), v, base]
+        return js.ops.call_slow(mut vm, name, args, ret_sp, next)?
+    }
+    js.members.call_setter(mut vm, acc, base, v, ret_sp, next)?
+}
+
+/// Whether `base[k] = v` stores an element of a typed array from a value whose conversion runs
+/// JavaScript, which `builtins.js`'s `typedPut` converts first.
+priv fn typed_put_needs_js(mut vm: js.Vm, base: js.Value, k: js.Value, v: js.Value) -> bool fails { js.Error } {
+    if !v.is_object() || !js.typed.is_typed(vm, base) { return false }
+    if !k.is_number() {
+        if k.is_symbol() { return false }
+        let key = vm.to_key(k)?
+        if js.typed.numeric_key(vm, key).is_none() { return false }
+    }
+    vm.needs_js(v)?
+}
+
+priv fn refused_delete(mut vm: js.Vm, result: u32) -> bool fails { js.Error } {
+    if strict_code(vm) { fail vm.throw_type("could not delete property") }
+    vm.land(result, js.FALSE)
+    false
+}
+
+/// `delete`: `n` is 1 for a field (key from a constant) and 2 for an element.
+priv fn delete(mut vm: js.Vm, end: u32, k: js.Value, n: u32, next: u32) -> bool fails { js.Error } {
+    let base = vm.at(end - n)
+    if base.is_nullish() { fail vm.throw_type("Cannot convert undefined or null to object") }
+    let key = vm.to_key(k)?
+    if vm.is_proxy(base) {
+        let args: [js.Value; 3] = [base, vm.key_value(key), js.Value.boolean(strict_code(vm))]
+        return js.ops.call_slow(mut vm, "proxyDelete", args, end - n, next)?
+    }
+    if base.is_string() {
+        if vm.heap.str_is(key, "length") { return refused_delete(mut vm, end - n)? }
+        if vm.array_index(key) is .Some(i) && i < vm.heap.str_len(base.payload()) {
+            return refused_delete(mut vm, end - n)?
+        }
+    }
+    if base.is_object() {
+        let o = vm.obj(base)
+        // An element of a typed array is not configurable away, and another numeric key names
+        // nothing to delete.
+        if o.class == .Typed {
+            if js.typed.numeric_key(vm, key) is .Some(x) {
+                if js.typed.valid_index(vm, base, x).is_some() { return refused_delete(mut vm, end - n)? }
+                vm.land(end - n, js.TRUE)
+                return false
+            }
+        }
+        // A property the table lacks, such as an array's `length` or a boxed string's index, can
+        // be as fixed as one it holds.
+        if js.object.own(mut vm, base, key)? is .Some(p) {
+            if p.flags & js.PROP_NONCONFIG != 0 { return refused_delete(mut vm, end - n)? }
+        }
+        if o.class == .Array {
+            if vm.array_index(key) is .Some(i) {
+                let elems = vm.obj(base).a
+                if i < o.buffered() && vm.heap.value_at(elems, i) != js.HOLE {
+                    vm.heap.put_value(elems, i, js.HOLE)
+                    let bits = vm.obj(base).bits
+                    vm.heap.set_bits(base.payload(), bits | js.HOLEY)
+                }
+            }
+        }
+        // A function's virtual `name` and `length` are configurable, and an own `name` that a
+        // computed key defined hides the virtual one, which stays deleted with it.
+        if o.class == .Closure || o.class == .Native {
+            let bits = vm.obj(base).bits | vm.meta_bit(key)
+            vm.heap.set_bits(base.payload(), bits)
+        }
+        vm.delete_own(base.payload(), key)
+    }
+    vm.land(end - n, js.TRUE)
+    false
+}
+
+/// Calls slow path `name` of `builtins.js` with `args`, its result landing at `ret_sp`.
+pub fn call_slow(mut vm: js.Vm, name: [u8], args: [js.Value], ret_sp: u32, next: u32) -> bool fails { js.Error } {
+    let k = vm.key(name)?
+    let f = vm.get_prop(js.Value.object(vm.realm.js), k)?
+    assert vm.is_callable(f)
+    js.run.invoke(mut vm, f, js.UNDEFINED, args, ret_sp, next, 0)?
+    true
+}

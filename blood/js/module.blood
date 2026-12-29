@@ -1,12 +1,313 @@
-// Stub of the port of src/module.zig at 6818f0cd.
+// Ports src/module.zig and src/module_natives.zig at 6818f0cd: ES modules for hosts that load them.
+//
+// The host runs `modules.js` to link and evaluate module graphs. The records live in the realm, so
+// a snapshot carries a loaded graph. `import()` loads, links, and evaluates in the calling run.
+//
+// Difference from Zig: a native cannot call the host's loader, so it records a question in
+// `Vm.ask`, `ModuleKey` or `ModuleSource`, and runs again once the host answered. Specifiers and
+// keys are opaque bytes: the engine gives them no URL or path meaning, and loads each key once.
 namespace js.module
 
-pub fn import_call(mut vm: js.Vm, end: u32, next: u32, op: js.Op) -> bool fails { js.Error } {
-    assert false
-    false
+/// The natives `modules.js` reads from `__intrinsics`, in table order.
+const NAMES: [str; 8] = ["boxGet", "boxSet", "closure", "fetch", "lockNamespace", "newBox", "resolve", "source"]
+
+/// `buffer_immutable` of src/typed.zig: the `d` bit of a buffer that no write changes.
+const BUFFER_IMMUTABLE: u32 = 4
+/// The longest specifier or key, in bytes.
+const MAX_NAME: u64 = 1024
+
+/// Runs `source`, the text of `modules.js`, in the realm, once, before any module loads. A host
+/// calls it after `init` or `restore` and before any code that could change the realm's builtins
+/// runs.
+pub fn enable(mut vm: js.Vm, source: [u8]) -> js.execution.Outcome {
+    assert vm.modules
+    if vm.realm.modules != 0 { return .Value(js.UNDEFINED) }
+    let attempt: u32 = 0
+    while true {
+        if attempt == 2 { return .OutOfMemory }
+        attempt += 1
+        match try intrinsics(mut vm) {
+            .Ok(_) => break,
+            .Err(e) => {
+                if e != .NeedGc { return .Threw(vm.exception) }
+                js.gc.collect(mut vm)
+            },
+        }
+    }
+    let outcome = js.execution.evaluate(mut vm, source, .Script, 0)
+    if !(outcome is .Value(_)) { return outcome }
+    match try take_modules(mut vm) {
+        .Ok(f) => {
+            vm.realm.modules = f.payload()
+            .Value(js.UNDEFINED)
+        },
+        .Err(_) => .OutOfMemory,
+    }
+}
+
+/// The function `modules.js` left on `__intrinsics`, which this removes from the global object.
+priv fn take_modules(mut vm: js.Vm) -> js.Value fails { js.Error } {
+    let g = js.Value.object(vm.realm.global)
+    let k = vm.key("__intrinsics")?
+    let scope = vm.get_prop(g, k)?
+    let kf = vm.key("modules")?
+    let f = vm.get_prop(scope, kf)?
+    vm.delete_own(g.payload(), k)
+    assert vm.is_callable(f)
+    f
+}
+
+/// Sets the global `__intrinsics` that `modules.js` reads: its natives and the builtins'
+/// `performThen`.
+priv fn intrinsics(mut vm: js.Vm) fails { js.Error } {
+    let scope = vm.new_object(vm.realm.object, .Plain)?
+    let k = vm.key("__intrinsics")?
+    vm.set_own(js.Value.object(vm.realm.global), k, scope, js.PROP_HIDDEN)?
+    for i in 0..NAMES.len() {
+        let f = js.builtins.new_native(mut vm, js.id.MODULES_BOX_GET + i.to_u32())?
+        let name = vm.key(NAMES[i])?
+        vm.set_own(scope, name, f, 0)?
+    }
+    let then = js.builtins.new_native(mut vm, js.id.INTRINSICS_PERFORM_THEN)?
+    let name = vm.key("performThen")?
+    vm.set_own(scope, name, then, 0)?
+}
+
+/// Loads the module `specifier` names and every module it imports, and links the graph: the
+/// module's key, as a string. A module already loaded loads once. A SyntaxError of a source, a
+/// link error, or a loader failure throws, and forgets the modules this call loaded.
+pub fn load(mut vm: js.Vm, specifier: [u8]) -> js.execution.Outcome { dispatch(mut vm, 0, specifier) }
+
+/// Evaluates loaded module `key`: the promise of its evaluation (ECMA-262 16.2.1.5.3).
+pub fn evaluate(mut vm: js.Vm, key: [u8]) -> js.execution.Outcome { dispatch(mut vm, 1, key) }
+
+/// The namespace object of loaded module `key`.
+pub fn exports(mut vm: js.Vm, key: [u8]) -> js.execution.Outcome { dispatch(mut vm, 2, key) }
+
+/// Calls the function `modules.js` returned with operation `op` and string `operand`.
+priv fn dispatch(mut vm: js.Vm, op: u32, operand: [u8]) -> js.execution.Outcome {
+    assert vm.realm.modules != 0
+    let text = try vm.heap.utf8(operand)
+    if text is .Err(_) {
+        js.gc.collect(mut vm)
+        text = try vm.heap.utf8(operand)
+    }
+    let .Ok(s) = text else { return .OutOfMemory }
+    let args: [js.Value; 2] = [js.Value.of_u32(op), js.Value.string(s)]
+    let f = js.Value.object(vm.realm.modules)
+    js.execution.call(mut vm, f, js.UNDEFINED, args)
 }
 
 pub fn native(mut vm: js.Vm, id: u32, this: js.Value, args: js.Args) -> js.Value fails { js.Error } {
-    assert false
-    js.UNDEFINED
+    match id {
+        js.id.MODULES_BOX_GET => box_get(mut vm, args)?,
+        js.id.MODULES_BOX_SET => {
+            let b = vm.arg(args, 0)
+            assert vm.is_class(b, .Box)
+            vm.heap.set_value(b.payload(), vm.arg(args, 1))
+            js.UNDEFINED
+        },
+        js.id.MODULES_CLOSURE => closure(mut vm, args)?,
+        js.id.MODULES_FETCH => fetch(mut vm, args)?,
+        js.id.MODULES_LOCK_NAMESPACE => {
+            // Private fields attach to the namespace itself and bypass its proxy traps.
+            assert args.n == 1
+            let p = vm.arg(args, 0)
+            assert vm.is_proxy(p)
+            let lock = vm.obj(p).lock
+            vm.heap.set_lock(p.payload(), lock | js.LOCK_CLOSED)
+            p
+        },
+        js.id.MODULES_NEW_BOX => {
+            // A box holding the argument, or an uninitialized one without one.
+            js.ops.new_box(mut vm, if args.n == 0 { js.HOLE } else { vm.arg(args, 0) })?
+        },
+        js.id.MODULES_RESOLVE => resolve(mut vm, args)?,
+        _ => {
+            assert id == js.id.MODULES_SOURCE
+            source_of(mut vm, args)?
+        },
+    }
+}
+
+/// `boxGet(box, name)`: the box's value, or the ReferenceError for `name` while it is
+/// uninitialized.
+priv fn box_get(mut vm: js.Vm, args: js.Args) -> js.Value fails { js.Error } {
+    let b = vm.arg(args, 0)
+    assert vm.is_class(b, .Box)
+    let v = vm.obj(b).value
+    if v != js.HOLE { return v }
+    let text: Vec<u8> = []
+    let name = vm.arg(args, 1)
+    if name.is_string() { vm.heap.push_utf8(name.payload(), mut text) }
+    text.push_bytes(" is not initialized")
+    text.truncate(256)
+    fail vm.throw_error(vm.realm.reference_error, text)
+}
+
+/// `closure(template, env, k)`: the body of the module whose top function `template` runs,
+/// capturing the boxes of array `env`, for `k` -1, or else the function that code constant `k` of
+/// the top function holds, which captures the boxes its declarations name.
+priv fn closure(mut vm: js.Vm, args: js.Args) -> js.Value fails { js.Error } {
+    let top = vm.obj(vm.arg(args, 0)).a
+    let env = vm.arg(args, 1)
+    let k = vm.arg(args, 2).as_number()
+    let whole = k < 0.0
+    let code_at = if whole { top } else { vm.heap.value_at(vm.heap.code(top).consts, k.to_u32()).payload() }
+    let c = vm.heap.code(code_at)
+    let n = (if whole { c.nslots } else { c.ncaps }).to_u32()
+    let caps = vm.heap.raw_cell(js.RAW_VALUES, n * 8)?
+    let f = vm.new_object(js.ops.closure_proto(vm, c.flags), .Closure)?
+    // A module's declaration slots can skip indices, so boxes can live outside the buffer.
+    for i: u32 in 0..n {
+        vm.heap.put_value(caps, i, js.UNDEFINED)
+        let at = i
+        if !whole {
+            // The top function captures nothing, so each function capture names a declaration.
+            let d = vm.heap.word_at(c.caps, i)
+            if d == std.u32.MAX { continue }
+            assert d & 1 == 0
+            at = d >> 1
+        }
+        if at >= vm.obj(env).b { continue }
+        let box = vm.read_element(env, at)?
+        if vm.is_class(box, .Box) { vm.heap.put_value(caps, i, box) }
+    }
+    vm.heap.set_a(f.payload(), code_at)
+    vm.heap.set_b(f.payload(), caps)
+    vm.heap.set_c(f.payload(), n)
+    f
+}
+
+priv fn need_loader(mut vm: js.Vm) fails { js.Error } {
+    if !vm.serves.loader { fail vm.throw_type("no module loader") }
+}
+
+/// The host's reply to `ask` with `request`, or `.None` when it has none.
+priv fn host_reply(mut vm: js.Vm, ask: js.Ask, move request: Vec<u8>) -> Option<Vec<u8>> fails { js.Error } {
+    vm.request = move request
+    let found = vm.ask_host(ask)?
+    let reply = std.mem.replace(mut vm.reply, .None)
+    if found == 0.0 { .None } else { move reply }
+}
+
+/// `resolve(specifier, referrer)`: the key the host's loader resolves, with a null referrer for the
+/// entry.
+priv fn resolve(mut vm: js.Vm, args: js.Args) -> js.Value fails { js.Error } {
+    need_loader(mut vm)?
+    let specifier = text(mut vm, vm.arg(args, 0))?
+    let request: Vec<u8> = Vec.filled(4, 0u8)
+    std.bytes.store_u32_le_slice(mut request, 0, specifier.len().to_u32())
+    request.push_bytes(specifier)
+    let from = vm.arg(args, 1)
+    if from.is_string() {
+        let referrer = text(mut vm, from)?
+        request.push_bytes(referrer)
+    } else {
+        request.push(0)
+    }
+    let found = host_reply(mut vm, .ModuleKey, move request)?
+    let .Some(key) = found else {
+        let message: Vec<u8> = []
+        message.push_bytes("could not resolve module '")
+        message.push_bytes(specifier)
+        message.push_bytes("'")
+        fail vm.throw_error(vm.realm.reference_error, message)
+    }
+    let at = vm.heap.utf8(key)?
+    js.Value.string(at)
+}
+
+/// The loader's source of `key`.
+priv fn load_source(mut vm: js.Vm, key: [u8]) -> Vec<u8> fails { js.Error } {
+    let request: Vec<u8> = []
+    request.push_bytes(key)
+    let found = host_reply(mut vm, .ModuleSource, move request)?
+    let .Some(src) = found else {
+        let message: Vec<u8> = []
+        message.push_bytes("could not load module '")
+        message.push_bytes(key)
+        message.push_bytes("'")
+        fail vm.throw_error(vm.realm.reference_error, message)
+    }
+    src
+}
+
+/// `fetch(key)`: the loader's source of `key` compiled as a module, as the array of its top
+/// function's closure and its entries' JSON.
+priv fn fetch(mut vm: js.Vm, args: js.Args) -> js.Value fails { js.Error } {
+    need_loader(mut vm)?
+    let key = text(mut vm, vm.arg(args, 0))?
+    let src = load_source(mut vm, key)?
+    let n = src.len().to_u32()
+    let cell = vm.heap.raw_cell(js.RAW_BYTES, n)?
+    vm.heap.set_cell_len(cell, n)
+    for i in 0..src.len() { vm.heap.bytes[cell.to_u64() + 16 + i] = src[i] }
+    let meta: Vec<u8> = []
+    let diag = js.compiler.Diagnostic {}
+    let compiled = try js.compiler.compile_module(mut vm, src, cell, key, mut diag, mut meta)
+    let code: u32 = match compiled {
+        .Ok(at) => at,
+        .Err(.NeedGc) => fail .NeedGc,
+        .Err(.OutOfMemory) => fail vm.throw_error(vm.realm.internal_error, "out of memory"),
+        .Err(.Syntax) => fail vm.throw_error(vm.realm.syntax_error, diag.message),
+    }
+    let template = js.ops.make_closure(mut vm, js.Value.object(code))?
+    let meta_text = vm.heap.utf8(meta)?
+    let out = vm.new_array(2)?
+    vm.put_element(out, 0, template)
+    vm.put_element(out, 1, js.Value.string(meta_text))
+    out
+}
+
+/// `source(key)`: the loader's source of `key` as a string, for a JSON module, or as an immutable
+/// `Uint8Array` when the second argument is true.
+priv fn source_of(mut vm: js.Vm, args: js.Args) -> js.Value fails { js.Error } {
+    need_loader(mut vm)?
+    let key = text(mut vm, vm.arg(args, 0))?
+    let src = load_source(mut vm, key)?
+    if vm.arg(args, 1) != js.TRUE {
+        let at = vm.heap.utf8(src)?
+        return js.Value.string(at)
+    }
+    let buffer = js.typed.new_buffer(mut vm, src.len(), .None)?
+    let o = vm.obj(buffer)
+    if o.a != 0 {
+        for i in 0..src.len() { vm.heap.bytes[o.a.to_u64() + 16 + i] = src[i] }
+    }
+    vm.heap.set_d(buffer.payload(), o.d | BUFFER_IMMUTABLE)
+    js.typed.view_on(mut vm, .Uint8, buffer, 0, .Some(src.len()))?
+}
+
+/// String `v` as UTF-8. An identifier longer than `MAX_NAME` throws a RangeError, so the loader
+/// never sees a cut key that could name another module.
+priv fn text(mut vm: js.Vm, v: js.Value) -> Vec<u8> fails { js.Error } {
+    let out: Vec<u8> = []
+    if !v.is_string() { return out }
+    vm.heap.push_utf8(v.payload(), mut out)
+    if out.len() > MAX_NAME { fail vm.throw_range("module identifier longer than 1024 bytes") }
+    out
+}
+
+/// The `import_call` instruction: `[specifier, options, referrer] -> [promise]`, which `modules.js`
+/// or the custom image's closed set of modules serves.
+pub fn import_call(mut vm: js.Vm, end: u32, next: u32, op: js.Op) -> bool fails { js.Error } {
+    if vm.realm.modules == 0 { fail vm.throw_type("modules are not enabled") }
+    let kind: u32 = match op {
+        .ImportCall => 3,
+        .ImportDefer => 4,
+        _ => {
+            assert op == .ImportSource
+            5
+        },
+    }
+    let args: [js.Value; 4] = [js.Value.of_u32(kind), vm.at(end - 3), vm.at(end - 2), vm.at(end - 1)]
+    let f = js.Value.object(vm.realm.modules)
+    // The cell uses a true referrer for a synchronous static binding, null for import().
+    if vm.modules {
+        js.run.invoke(mut vm, f, js.UNDEFINED, args, end - 3, next, 0)?
+    } else {
+        js.run.invoke(mut vm, f, js.UNDEFINED, args[1..], end - 3, next, 0)?
+    }
+    true
 }

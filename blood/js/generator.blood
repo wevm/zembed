@@ -1,47 +1,260 @@
-// Stub of the port of src/generator.zig at 6818f0cd.
+// Ports src/generator.zig at 6818f0cd: generators.
+//
+// Calling a generator function runs its parameters, then `gen_start` saves the frame into an
+// activation, as `await` does, and returns the generator object. `next`, `return`, and `throw`
+// push the frame back above their caller, and `yield` saves it again with the value it yields.
+// The generator object keeps the activation in `value` and its state in `c`. Natives never call
+// JavaScript, so the three methods are specials of the call path that push a frame instead of
+// running.
+//
+// A `return` resumes the frame at its code's final `ret` instruction, so `finally` blocks and
+// open iterators run as a `return` statement runs them.
 namespace js.generator
 
+const STATE_START: u32 = 0
+const STATE_YIELD: u32 = 1
+const STATE_RUNNING: u32 = 2
+const STATE_DONE: u32 = 3
+/// Suspended in `yield*`: a resume writes the value into the record's slot and the method's
+/// number into the record's `b`, and `delegate` runs again.
+const STATE_DELEGATING: u32 = 4
+
+/// Where a resumed generator's result goes: stack index `sp`, with the caller resuming at
+/// `next`. `listed` puts the method in stack traces.
 @derive(Copy)
 pub struct Return { sp: u32, next: u32, listed: bool }
 
+/// Which method resumes a generator.
 @derive(Copy, Eq)
 pub enum Mode { Next, Return, Throw }
 
+/// `gen_start`: saves the frame, which ran its parameters, and returns a new generator whose
+/// prototype is the function's `prototype` object.
 pub fn start(mut vm: js.Vm, next: u32) fails { js.Error } {
-    assert false
+    let f = vm.frame()
+    let k = vm.key("prototype")?
+    let proto_v = vm.get_prop(js.Value.object(f.closure), k)?
+    let async_gen = vm.heap.code_flags(f.code) & js.CODE_ASYNC_GEN != 0
+    let fallback = if async_gen { vm.realm.async_generator } else { vm.realm.generator }
+    let proto = if proto_v.is_object() { proto_v.payload() } else { fallback }
+    let gen = vm.new_object(proto, .Generator)?
+    let sp = vm.sp
+    let act = js.frames.suspend_frame(mut vm, vm.frame(), next, sp)?
+    vm.heap.set_value(gen.payload(), act)
+    vm.heap.set_c(gen.payload(), STATE_START)
+    js.run.finish_frame(mut vm, gen)
 }
 
+/// `yield`: saves the frame to resume at `next` and returns `{ value, done: false }` from it.
 pub fn yield_value(mut vm: js.Vm, next: u32, dst: u32) fails { js.Error } {
-    assert false
+    let value = vm.at(dst)
+    let result = iter_result(mut vm, value, false)?
+    js.generator.save_yield(mut vm, next, dst)?
+    finish(mut vm, result)?
 }
 
+/// Suspends before publishing a value to either a direct consumer or an iterator result.
 pub fn save_yield(mut vm: js.Vm, next: u32, dst: u32) fails { js.Error } {
-    assert false
+    let f = vm.frame()
+    assert f.flags & js.FRAME_GENERATOR != 0
+    let gen = f.derived
+    let act = vm.heap.obj(gen).value
+    let n = dst - f.base
+    // A generator owns its suspension. With the same frame size and no handlers, only the resume
+    // pc and slots change between yields.
+    if act.is_object() && f.handlers == vm.nh && vm.heap.word_at(vm.obj(act).b, 1) == n {
+        let a = vm.obj(act)
+        assert vm.heap.word_at(a.b, 2) == 0
+        vm.heap.put_word(a.b, 0, next)
+        vm.store_slots(a.a, 5, f.base, n)
+    } else {
+        let fresh = js.frames.suspend_frame(mut vm, f, next, dst)?
+        vm.heap.set_value(gen, fresh)
+    }
+    vm.heap.set_c(gen, STATE_YIELD)
 }
 
+/// `yield*` yields `result`, the inner iterator's own result object, from the record and slot on
+/// top of the stack, then moves record `r` to `ready`. The frame resumes at `pc`.
 pub fn yield_raw(mut vm: js.Vm, pc: u32, r: js.Value, ready: u32) fails { js.Error } {
-    assert false
+    let f = vm.frame()
+    assert f.flags & js.FRAME_GENERATOR != 0
+    let result = vm.at(vm.sp - 1)
+    let sp = vm.sp
+    let act = js.frames.suspend_frame(mut vm, f, pc, sp)?
+    vm.heap.set_value(f.derived, act)
+    vm.heap.set_c(f.derived, STATE_DELEGATING)
+    vm.heap.set_c(r.payload(), ready)
+    finish(mut vm, result)?
 }
 
+/// The offset of the frame's final instruction, a `ret`.
 pub fn final_ret(vm: js.Vm) -> u32 {
-    assert false
-    0
+    let code = vm.heap.code(vm.frame().code).code
+    let len = vm.heap.cell_len(code)
+    assert vm.heap.bytes[(code + 16 + len - 1).to_u64()] == js.Op.Ret.byte()
+    len - 1
 }
 
+/// Ends the generator frame with `result`. A frame that ran the iterator `return` of an unwind
+/// throws the saved exception after it.
+fn finish(mut vm: js.Vm, result: js.Value) fails { js.Error } {
+    let rethrow = vm.frame().flags & js.FRAME_RETHROW != 0
+    js.run.finish_frame(mut vm, result)
+    if rethrow {
+        let e = js.run.take_exception(mut vm)
+        fail vm.throw_value(e)
+    }
+}
+
+/// The generator frame returned `value`: marks the generator done and returns the result object
+/// the frame completes with.
 pub fn complete(mut vm: js.Vm, value: js.Value) -> js.Value fails { js.Error } {
-    assert false
-    js.UNDEFINED
+    let f = vm.frame()
+    assert f.flags & js.FRAME_GENERATOR != 0
+    let result = iter_result(mut vm, value, true)?
+    mark_done(mut vm, f.derived)
+    result
 }
 
+/// Marks the generator of a frame that threw done.
 pub fn abandon(mut vm: js.Vm) {
-    assert false
+    let f = vm.frame()
+    assert f.flags & js.FRAME_GENERATOR != 0
+    mark_done(mut vm, f.derived)
 }
 
+fn mark_done(mut vm: js.Vm, gen: u32) {
+    assert vm.heap.class(gen) == .Generator
+    vm.heap.set_value(gen, js.UNDEFINED)
+    vm.heap.set_c(gen, STATE_DONE)
+}
+
+/// `{ value, done }`.
+fn iter_result(mut vm: js.Vm, value: js.Value, done: bool) -> js.Value fails { js.Error } {
+    let r = vm.new_plain_object(vm.realm.object, 2)?
+    let at = r.payload()
+    vm.heap.set_count(at, 2)
+    let table = vm.heap.obj(at).props
+    let value_key = vm.realm.result_value
+    let done_key = vm.realm.result_done
+    vm.heap.put_prop(table, 0, js.Prop { key: value_key, flags: 0, value })
+    vm.heap.put_prop(table, 1, js.Prop { key: done_key, flags: 0, value: js.Value.boolean(done) })
+    r
+}
+
+/// A suspended yield with room for its frame cannot allocate or throw on `next`. Other states
+/// need the call path's native error context and retry handling.
 pub fn next_frame(mut vm: js.Vm, this: js.Value, x: js.Value, at: js.generator.Return) -> bool {
-    assert false
-    false
+    if !this.is_object() { return false }
+    let o = vm.obj(this)
+    if o.class != .Generator || o.c != STATE_YIELD { return false }
+    let act = vm.obj(o.value)
+    let n = vm.heap.word_at(act.b, 1)
+    let code = vm.heap.value_at(act.a, 1).payload()
+    if vm.heap.word_at(act.b, 2) != 0 || vm.fp.to_u64() >= vm.frames.len() || !js.frames.fits(vm, at.sp, code, n) {
+        return false
+    }
+    assert !vm.in_native
+    // Move the live registers and clear the suspension in one pass. A collection in the resumed
+    // body must not see an extra reference to a dead local in the activation.
+    for i: u32 in 0..n {
+        vm.put(at.sp + i, vm.heap.value_at(act.a, 5 + i))
+        vm.heap.put_value(act.a, 5 + i, js.UNDEFINED)
+    }
+    let via = vm.via
+    if at.listed { vm.push_via(js.id.SPECIAL_GEN_NEXT) }
+    vm.set_pc(at.next)
+    let promise = vm.heap.value_at(act.a, 4)
+    vm.frames[vm.fp.to_u64()] = js.Frame {
+        closure: vm.heap.value_at(act.a, 0).payload(),
+        code,
+        pc: vm.heap.word_at(act.b, 0),
+        base: at.sp,
+        ret_sp: at.sp,
+        this: vm.heap.value_at(act.a, 2),
+        rest: vm.heap.value_at(act.a, 3),
+        promise: if promise == js.UNDEFINED { 0 } else { promise.payload() },
+        derived: this.payload(),
+        handlers: vm.nh,
+        via: vm.via,
+        flags: js.FRAME_GENERATOR,
+        ..js.EMPTY_FRAME
+    }
+    vm.via = via
+    vm.fp += 1
+    vm.land(at.sp + n, x)
+    vm.heap.set_c(this.payload(), STATE_RUNNING)
+    true
 }
 
+/// `gen.next(x)`, `gen.return(x)`, or `gen.throw(x)` with the result landing at `at.sp` and the
+/// caller resuming at `at.next`. A resumed frame takes `flags` besides `FRAME_GENERATOR`. A call
+/// from JavaScript lists the method in stack traces, and one from the iteration protocol does
+/// not.
 pub fn resume_gen(mut vm: js.Vm, this: js.Value, mode: js.generator.Mode, x: js.Value, at: js.generator.Return, flags: u8) fails { js.Error } {
-    assert false
+    if !vm.is_class(this, .Generator) { fail vm.throw_type("not a generator") }
+    let gen = this.payload()
+    let was = vm.heap.obj(gen).c
+    if was == STATE_RUNNING { fail vm.throw_type("cannot invoke a running generator") }
+    if was == STATE_DONE || (was == STATE_START && mode != .Next) {
+        if mode == .Throw {
+            mark_done(mut vm, gen)
+            fail vm.throw_value(x)
+        }
+        let result = iter_result(mut vm, if mode == .Return { x } else { js.UNDEFINED }, true)?
+        mark_done(mut vm, gen)
+        vm.sp = at.sp
+        if flags & js.FRAME_DISCARD == 0 { vm.land(at.sp, result) }
+        if vm.fp > 0 { vm.set_pc(at.next) }
+        return
+    }
+    let via = vm.via
+    match try resume_live(mut vm, gen, was, mode, x, at, flags) {
+        .Ok(_) => vm.via = via,
+        .Err(e) => {
+            vm.via = via
+            fail e
+        },
+    }
+}
+
+fn resume_live(mut vm: js.Vm, gen: u32, was: u32, mode: js.generator.Mode, x: js.Value, at: js.generator.Return, flags: u8) fails { js.Error } {
+    vm.sp = at.sp
+    let special = match mode {
+        .Next => js.id.SPECIAL_GEN_NEXT,
+        .Return => js.id.SPECIAL_GEN_RETURN,
+        .Throw => js.id.SPECIAL_GEN_THROW,
+    }
+    if at.listed { vm.push_via(special) }
+    vm.in_native = false
+    let act = vm.heap.obj(gen).value
+    js.frames.resume_frame(mut vm, act, js.FRAME_GENERATOR | flags, gen)?
+    vm.frames[(vm.fp - 2).to_u64()].pc = at.next
+    if vm.frame().handlers == vm.nh {
+        // The resumed stack now owns these references. Do not pin dead locals until yield.
+        let cell = vm.obj(act).a
+        vm.heap.fill_values(cell, 5, (vm.heap.cell_size(cell) - 16) / 8, js.UNDEFINED)
+    } else {
+        vm.heap.set_value(gen, js.UNDEFINED)
+    }
+    vm.heap.set_c(gen, STATE_RUNNING)
+    if was == STATE_START { return }
+    if was == STATE_DELEGATING {
+        let r = vm.at(vm.sp - 2)
+        vm.put(vm.sp - 1, x)
+        vm.heap.set_b(r.payload(), match mode {
+            .Next => 0,
+            .Return => 1,
+            .Throw => 2,
+        })
+        return
+    }
+    if mode == .Throw { fail vm.throw_value(x) }
+    if mode == .Return {
+        let ret = js.generator.final_ret(vm)
+        vm.set_pc(ret)
+    }
+    let sp = vm.sp
+    vm.land(sp, x)
 }
