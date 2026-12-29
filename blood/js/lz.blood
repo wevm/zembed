@@ -1,17 +1,282 @@
-// Stub of the port of src/lz.zig at 6818f0cd.
+// Ports src/lz.zig at 6818f0cd: the LZ77 codec of the realm image and of snapshots.
+//
+// Each sequence starts with a token. The high nibble holds the literal count and the low nibble
+// holds the match length minus 4. A count of 15 takes extension bytes, each worth up to 255. The
+// literals precede a 2-byte little-endian offset back into the output. The last sequence has
+// literals only. Snapshots search hash chains greedily. The build prices matches by suffix cost
+// instead.
+//
+// The decoder reads untrusted bytes: it checks every count, offset, and length against its input and
+// output, and returns false rather than asserting.
+//
+// Not ported: `prefix` and `unpack`, which only pack the wasm reactor's own data segments.
 namespace js.lz
 
+const MIN_MATCH: u32 = 4
+const WINDOW: u32 = 65_535
+/// The most hash bits. A smaller input uses fewer, so its table fits it (`bits_for`).
+const HASH_BITS: u32 = 16
+/// The fewest hash bits.
+const MIN_HASH_BITS: u32 = 8
+/// The block a short literal run or match copies whole.
+const WILD: u64 = 16
+const NONE: u32 = 0xFFFF_FFFF
+
+@inline
+priv fn hash(src: [u8], at: u32, bits: u32) -> u64 {
+    (std.bytes.load_u32_le(src, at.to_u64()).wrapping_mul(2_654_435_761) >> (32 - bits)).to_u64()
+}
+
+/// The hash bits for `len` input bytes: about one head per position, from `MIN_HASH_BITS` to
+/// `HASH_BITS`. Any table size decodes the same, since the decoder keeps no table, so a 9 KB
+/// snapshot clears 16 KiB of heads where a full table is 256 KiB.
+priv fn bits_for(len: u64) -> u32 {
+    let bits = MIN_HASH_BITS
+    while bits < HASH_BITS && 1u64 << bits < len { bits += 1 }
+    bits
+}
+
+priv fn push_count(mut out: Vec<u8>, extra: u32) {
+    let left = extra
+    while left >= 255 {
+        out.push(255)
+        left -= 255
+    }
+    out.push(left.to_u8())
+}
+
+/// Appends a sequence of `literals` and a match of `len` bytes from `offset` back, or the last
+/// sequence for an `offset` of 0.
+priv fn push_sequence(mut out: Vec<u8>, literals: [u8], len: u32, offset: u32) {
+    let count = literals.len().to_u32()
+    let extra = if offset != 0 { len - MIN_MATCH } else { 0 }
+    out.push((std.num.min(count, 15) << 4 | std.num.min(extra, 15)).to_u8())
+    if count >= 15 { push_count(mut out, count - 15) }
+    out.push_bytes(literals)
+    if offset == 0 { return }
+    assert offset <= WINDOW
+    out.push_u16_le(offset.to_u16())
+    if extra >= 15 { push_count(mut out, extra - 15) }
+}
+
+/// The chain links of the last `RING` positions. A candidate further back than `WINDOW` is never
+/// taken, so the slot of a position inside the window still holds its own link.
+const RING: u32 = 65_536
+
+@derive(Copy)
+priv struct Step { cost: u32, len: u16, offset: u16 }
+
+/// `src` compressed by suffix cost, which the build can afford. A snapshot uses the bounded greedy
+/// search of `compress` instead. Both emit the same tokens and use the same decoder.
 pub fn compress_image(src: [u8]) -> Vec<u8> {
-    assert false
-    []
+    if src.len() > 16 << 20 { return compress(src, 512) }
+    let n = src.len().to_u32()
+    // Until the walk below reaches a position, its cost holds its hash chain's link.
+    let path: Vec<Step> = Vec.filled(n.to_u64() + 1, Step { cost: 0, len: 0, offset: 0 })
+    let head: Vec<u32> = Vec.filled(1u64 << HASH_BITS, NONE)
+    let i: u32 = 0
+    while i + MIN_MATCH <= n {
+        let h = hash(src, i, HASH_BITS)
+        path[i.to_u64()].cost = head[h]
+        head[h] = i
+        i += 1
+    }
+    // Walk backwards so the link at i can become its cost once the search ends. Count eighths of a
+    // byte. Prefer a short, word-copyable match to an equally priced sequence that needs an extended
+    // count or a repeating period.
+    i = n
+    path[i.to_u64()] = Step { cost: 8, len: 0, offset: 0 }
+    let literals: u32 = 0
+    while i != 0 {
+        i -= 1
+        let extra: u32 = if literals % 255 == 14 { 1 } else { 0 }
+        let best = Step { cost: path[i.to_u64() + 1].cost + 8 * (1 + extra), len: 1, offset: 0 }
+        let at = if i + MIN_MATCH <= n { path[i.to_u64()].cost } else { NONE }
+        let len = MIN_MATCH
+        let end = std.num.min(n, i + 1024)
+        let depth: u32 = 0
+        while at < i && i - at <= WINDOW && depth < 512 {
+            if i + len > end { break }
+            if src[(at + len - 1).to_u64()] == src[(i + len - 1).to_u64()] {
+                let limit = match_len(src, at, i, end)
+                while len <= limit {
+                    let extension = (len - MIN_MATCH + 255 - 15) / 255
+                    let slow: u32 = if i - at < 8 || extension > 0 { 4 } else { 0 }
+                    // Charge the token and offset plus one byte for the decode work.
+                    let cost = path[(i + len).to_u64()].cost + 8 * (4 + extension) + slow
+                    if cost <= best.cost {
+                        best = Step { cost, len: len.to_u16(), offset: (i - at).to_u16() }
+                    }
+                    len += 1
+                }
+            }
+            at = path[at.to_u64()].cost
+            depth += 1
+        }
+        path[i.to_u64()] = best
+        literals = if best.offset == 0 { literals + 1 } else { 0 }
+    }
+    let out: Vec<u8> = []
+    let anchor: u32 = 0
+    while i < n {
+        let step = path[i.to_u64()]
+        let next = i + step.len.to_u32()
+        if step.offset != 0 {
+            push_sequence(mut out, src[anchor.to_u64()..i.to_u64()], step.len.to_u32(), step.offset.to_u32())
+            anchor = next
+        }
+        i = next
+    }
+    assert i == n
+    push_sequence(mut out, src[anchor.to_u64()..], 0, 0)
+    out
 }
 
-pub fn compress(src: [u8], budget: u32) -> Vec<u8> {
-    assert false
-    []
+/// `src` compressed, with at most `chain_depth` candidates per position. The hash heads and the
+/// chain ring take at most 512 KiB together and no more than `src` needs, so a snapshot of any size
+/// compresses in bounded memory.
+pub fn compress(src: [u8], chain_depth: u32) -> Vec<u8> {
+    assert src.len() < 0xFFFF_0000
+    let n = src.len().to_u32()
+    let bits = bits_for(src.len())
+    let head: Vec<u32> = Vec.filled(1u64 << bits, NONE)
+    // A position indexes the ring at `i % RING`, below `n` when the input is shorter.
+    let chain: Vec<u32> = Vec.filled(std.num.max(1, std.num.min(RING, n)).to_u64(), 0)
+    let out: Vec<u8> = Vec.with_capacity(src.len() / 2 + 16)
+    let anchor: u32 = 0
+    let i: u32 = 0
+    while i + MIN_MATCH <= n {
+        let best_len: u32 = 0
+        let best_at: u32 = 0
+        let at = head[hash(src, i, bits)]
+        let depth: u32 = 0
+        while at != NONE && i - at <= WINDOW && depth != chain_depth {
+            // Only a strictly longer match replaces the best, so a candidate that differs at the
+            // best length cannot, and the output is the one a full comparison picks.
+            let skip = best_len > 0
+                && (i + best_len >= n || src[(at + best_len).to_u64()] != src[(i + best_len).to_u64()])
+            if !skip {
+                let len = match_len(src, at, i, n)
+                if len > best_len {
+                    best_len = len
+                    best_at = at
+                }
+            }
+            at = chain[(at % RING).to_u64()]
+            depth += 1
+        }
+        let start = i
+        let matched = best_len >= MIN_MATCH
+        let insert_end = if matched { i + best_len } else { i + 1 }
+        let stop = std.num.min(insert_end, n - (MIN_MATCH - 1))
+        while i < stop {
+            let h = hash(src, i, bits)
+            chain[(i % RING).to_u64()] = head[h]
+            head[h] = i
+            i += 1
+        }
+        i = insert_end
+        if matched {
+            push_sequence(mut out, src[anchor.to_u64()..start.to_u64()], best_len, start - best_at)
+            anchor = insert_end
+        }
+    }
+    push_sequence(mut out, src[anchor.to_u64()..], 0, 0)
+    out
 }
 
+/// The length of the common run of `src[..end]` from `a` and from `b`, with `a < b`.
+@inline
+priv fn match_len(src: [u8], a: u32, b: u32, end: u32) -> u32 {
+    let from = a.to_u64()
+    let to = b.to_u64()
+    let stop = end.to_u64()
+    let len: u64 = 0
+    while to + len + 8 <= stop {
+        let x = std.bytes.load_u64_le(src, from + len) ^ std.bytes.load_u64_le(src, to + len)
+        if x != 0 { return (len + x.trailing_zeros() / 8).to_u32() }
+        len += 8
+    }
+    while to + len < stop && src[from + len] == src[to + len] { len += 1 }
+    len.to_u32()
+}
+
+/// A count that no input or output holds, which a decoder refuses.
+const BAD_COUNT: u64 = 0xFFFF_FFFF_FFFF
+
+/// The count whose nibble is `nibble`, with its extension bytes read at `at`. A count that runs past
+/// the input is `BAD_COUNT`.
+@inline
+priv fn read_count(src: [u8], mut at: u64, nibble: u64) -> u64 {
+    if nibble != 15 { return nibble }
+    let n = nibble
+    while at < src.len() {
+        let b = src[at]
+        at += 1
+        n += b.to_u64()
+        if b != 255 { return n }
+    }
+    BAD_COUNT
+}
+
+/// Repeats the `offset` bytes before `at` over the next `len`. Each copy reads a whole period of the
+/// bytes already written, so none overlaps its source, and the period doubles each time.
+priv fn copy_match(mut dst: [u8], at: u64, offset: u64, len: u64) {
+    let done: u64 = 0
+    let period = offset
+    while done < len {
+        let n = std.num.min(period, len - done)
+        std.slice.copy_within(mut dst, at + done, at + done - period, n)
+        done += n
+        period = offset + done
+    }
+}
+
+/// Decodes `src` into exactly `dst`. Returns false on input that is malformed, short, or long, and
+/// `dst` then holds undefined bytes.
 pub fn decompress(src: [u8], mut dst: [u8]) -> bool {
-    assert false
-    false
+    let in_len = src.len()
+    let out_len = dst.len()
+    let at: u64 = 0
+    let out: u64 = 0
+    while true {
+        if at >= in_len { return false }
+        let token = src[at].to_u64()
+        at += 1
+        let lits = read_count(src, mut at, token >> 4)
+        if lits > in_len - at || lits > out_len - out { return false }
+        // A short run copies a full block when both sides hold one. Later sequences overwrite the
+        // extra bytes.
+        if lits <= WILD && in_len - at >= WILD && out_len - out >= WILD {
+            let lo = std.bytes.load_u64_le(src, at)
+            let hi = std.bytes.load_u64_le(src, at + 8)
+            std.bytes.store_u64_le_slice(mut dst, out, lo)
+            std.bytes.store_u64_le_slice(mut dst, out + 8, hi)
+        } else {
+            let _ = std.slice.copy_bytes(mut dst[out..out + lits], src[at..at + lits])
+        }
+        at += lits
+        out += lits
+        if at == in_len { break }
+        if in_len - at < 2 { return false }
+        let offset = std.bytes.load_u16_le(src, at).to_u64()
+        at += 2
+        let len = read_count(src, mut at, token & 15) + MIN_MATCH.to_u64()
+        if offset == 0 || offset > out || len > out_len - out { return false }
+        if offset >= WILD && out_len - out - len >= WILD - 1 {
+            // Each block can read an earlier block of the same match, never its own bytes.
+            let p = out
+            while p < out + len {
+                let lo = std.bytes.load_u64_le(dst, p - offset)
+                let hi = std.bytes.load_u64_le(dst, p - offset + 8)
+                std.bytes.store_u64_le_slice(mut dst, p, lo)
+                std.bytes.store_u64_le_slice(mut dst, p + 8, hi)
+                p += WILD
+            }
+        } else {
+            copy_match(mut dst, out, offset, len)
+        }
+        out += len
+    }
+    out == out_len
 }

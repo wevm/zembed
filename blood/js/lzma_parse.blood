@@ -1,0 +1,393 @@
+// Ports src/lzma.zig at 6818f0cd: the match finder, the prices and the optimal parse of
+// `js.lzma.compress`.
+namespace js.lzma
+
+/// A match this long ends the parse at its position.
+const NICE_LEN: u32 = 273
+/// The chain candidates each position compares.
+const CHAIN_DEPTH: u32 = 48
+const HASH4_BITS: u32 = 20
+const HASH3_BITS: u32 = 16
+/// The longest stretch one parse covers before it encodes.
+const OPT_LEN: u32 = 4096
+const REFRESH_STEPS: u32 = 128
+const NO_PRICE: u32 = 0xFFFF_FFFF
+
+@derive(Copy)
+priv struct Match { len: u32, dist: u32 }
+
+/// Hash chains over the whole input: a four-byte chain and a three-byte head. Heads and links hold a
+/// position plus one, so zero means none. `found` holds the matches of the last position.
+priv struct Finder { head4: Vec<u32>, head3: Vec<u32>, prev: Vec<u32>, found: [Match; 49], count: u32 }
+
+priv fn hash3(src: [u8], pos: u32) -> u64 {
+    let v = std.bytes.load_u24_le(src, pos.to_u64())
+    (v.wrapping_mul(2_654_435_761) >> (32 - HASH3_BITS)).to_u64()
+}
+
+priv fn hash4(src: [u8], pos: u32) -> u64 {
+    let v = std.bytes.load_u32_le(src, pos.to_u64())
+    (v.wrapping_mul(2_654_435_761) >> (32 - HASH4_BITS)).to_u64()
+}
+
+priv fn insert(mut f: Finder, src: [u8], pos: u32) {
+    if pos.to_u64() + 4 > src.len() { return }
+    let h3 = hash3(src, pos)
+    let h4 = hash4(src, pos)
+    f.head3[h3] = pos + 1
+    f.prev[pos.to_u64()] = f.head4[h4]
+    f.head4[h4] = pos + 1
+}
+
+/// The common run of `src` from `a` and from `b`, up to `limit`.
+priv fn run_len(src: [u8], a: u32, b: u32, limit: u32) -> u32 {
+    let n: u32 = 0
+    while n < limit && src[(a + n).to_u64()] == src[(b + n).to_u64()] { n += 1 }
+    n
+}
+
+/// Finds the matches at `pos` with strictly growing lengths, then records `pos`.
+priv fn find(mut f: Finder, src: [u8], pos: u32) {
+    let limit = std.num.min(MAX_LEN.to_u64(), src.len() - pos.to_u64()).to_u32()
+    f.count = 0
+    let best: u32 = 1
+    if limit >= 4 {
+        let c3 = f.head3[hash3(src, pos)]
+        if c3 != 0 && run_len(src, c3 - 1, pos, 3) == 3 {
+            f.found[0] = Match { len: 3, dist: pos + 1 - c3 }
+            f.count = 1
+            best = 3
+        }
+        let c = f.head4[hash4(src, pos)]
+        let depth: u32 = 0
+        while c != 0 && depth < CHAIN_DEPTH && best < limit {
+            let at = c - 1
+            if src[(at + best).to_u64()] == src[(pos + best).to_u64()] {
+                let len = run_len(src, at, pos, limit)
+                if len > best {
+                    best = len
+                    // A three-byte head match at the same distance gives way to the longer.
+                    if f.count > 0 && f.found[(f.count - 1).to_u64()].dist == pos - at { f.count -= 1 }
+                    f.found[f.count.to_u64()] = Match { len, dist: pos - at }
+                    f.count += 1
+                }
+            }
+            c = f.prev[at.to_u64()]
+            depth += 1
+        }
+    }
+    insert(mut f, src, pos)
+}
+
+/// The price of a bit in sixteenths of a bit, by its probability over 16.
+const PROB_PRICES: [u8; 128] = [
+    128, 103, 91, 84, 78, 73, 69, 66, 63, 61, 58, 56, 54, 52, 51, 49,
+    48, 46, 45, 44, 43, 42, 41, 40, 39, 38, 37, 36, 35, 34, 34, 33,
+    32, 31, 31, 30, 29, 29, 28, 28, 27, 26, 26, 25, 25, 24, 24, 23,
+    23, 22, 22, 22, 21, 21, 20, 20, 19, 19, 19, 18, 18, 17, 17, 17,
+    16, 16, 16, 15, 15, 15, 14, 14, 14, 13, 13, 13, 12, 12, 12, 11,
+    11, 11, 11, 10, 10, 10, 10, 9, 9, 9, 9, 8, 8, 8, 8, 7,
+    7, 7, 7, 6, 6, 6, 6, 5, 5, 5, 5, 5, 4, 4, 4, 4,
+    3, 3, 3, 3, 3, 2, 2, 2, 2, 2, 2, 1, 1, 1, 1, 1,
+]
+
+@inline
+priv fn bit_price(probs: [u16], i: u32, value: u32) -> u32 {
+    let mask: u32 = if value == 0 { 0 } else { 2047 }
+    PROB_PRICES[((probs[i.to_u64()].to_u32() ^ mask) >> 4).to_u64()].to_u32()
+}
+
+priv fn tree_price(probs: [u16], at: u32, bits: u32, symbol: u32) -> u32 {
+    let price: u32 = 0
+    let m: u32 = 1
+    let i = bits
+    while i > 0 {
+        i -= 1
+        let b = (symbol >> i) & 1
+        price += bit_price(probs, at + m, b)
+        m = (m << 1) | b
+    }
+    price
+}
+
+priv fn reverse_price(probs: [u16], at: u32, bits: u32, symbol: u32) -> u32 {
+    let price: u32 = 0
+    let m: u32 = 1
+    for i in 0..bits {
+        let b = (symbol >> i) & 1
+        price += bit_price(probs, at + m, b)
+        m = (m << 1) | b
+    }
+    price
+}
+
+priv fn len_price(probs: [u16], at: u32, len: u32) -> u32 {
+    let n = len - MIN_LEN
+    if n < 8 { return bit_price(probs, at, 0) + tree_price(probs, at + LOW, 3, n) }
+    let mid = bit_price(probs, at, 1)
+    if n < 16 {
+        return mid + bit_price(probs, at + CHOICE2, 0) + tree_price(probs, at + MID, 3, n - 8)
+    }
+    mid + bit_price(probs, at + CHOICE2, 1) + tree_price(probs, at + HIGH, 8, n - 16)
+}
+
+/// The price of `byte` with the literal probabilities at `at`, after a match when `same`.
+priv fn literal_price(probs: [u16], at: u32, byte: u8, same_in: bool, match_byte: u8) -> u32 {
+    let price: u32 = 0
+    let m: u32 = 1
+    let same = same_in
+    let i: u32 = 8
+    while i > 0 {
+        i -= 1
+        let b = (byte.to_u32() >> i) & 1
+        if same {
+            let match_bit = (match_byte.to_u32() >> i) & 1
+            price += bit_price(probs, at + ((1 + match_bit) << 8) + m, b)
+            same = match_bit == b
+        } else {
+            price += bit_price(probs, at + m, b)
+        }
+        m = (m << 1) | b
+    }
+    price
+}
+
+/// The prices of lengths and distances under the model, which the parse refreshes as it encodes.
+priv struct Prices {
+    len: [u32; 274]
+    rep_len: [u32; 274]
+    slot: [u32; 256]
+    small: [u32; 512]
+    alignment: [u32; 16]
+}
+
+priv fn refresh(mut p: Prices, probs: [u16]) {
+    for len in MIN_LEN..MAX_LEN + 1 {
+        p.len[len.to_u64()] = len_price(probs, LEN, len)
+        p.rep_len[len.to_u64()] = len_price(probs, REP_LEN, len)
+    }
+    for state in 0..LEN_STATES {
+        for slot: u32 in 0..64 {
+            p.slot[(state * 64 + slot).to_u64()] = tree_price(probs, POS_SLOT + 64 * state, 6, slot)
+        }
+        for dist in 0..FULL_DISTANCES {
+            let slot = dist_slot(dist)
+            let price = p.slot[(state * 64 + slot).to_u64()]
+            if slot >= 4 {
+                let bits = (slot >> 1) - 1
+                let base = (2 | (slot & 1)) << bits
+                price += reverse_price(probs, POS + base - slot, bits, dist - base)
+            }
+            p.small[(state * FULL_DISTANCES + dist).to_u64()] = price
+        }
+    }
+    for i: u32 in 0..16 { p.alignment[i.to_u64()] = reverse_price(probs, ALIGNMENT, 4, i) }
+}
+
+priv fn distance_price(p: Prices, len: u32, dist: u32) -> u32 {
+    let state = std.num.min(len - MIN_LEN, LEN_STATES - 1)
+    if dist < FULL_DISTANCES { return p.small[(state * FULL_DISTANCES + dist).to_u64()] }
+    let slot = dist_slot(dist)
+    let bits = (slot >> 1) - 1
+    p.slot[(state * 64 + slot).to_u64()] + ((bits - 4) << 4) + p.alignment[(dist & 15).to_u64()]
+}
+
+// The kinds of a step. A rep's kind is `REP0` plus its index.
+const LITERAL_STEP: u32 = 0
+const SHORT_REP: u32 = 1
+const REP0: u32 = 2
+const MATCH_STEP: u32 = 6
+
+/// A position of the optimal parse: its cheapest price, the step that reaches it, and the state and
+/// reps after that step.
+@derive(Copy)
+priv struct Node { price: u32, prev: u32, kind: u32, dist: u32, state: u32, reps: [u32; 4] }
+
+const NO_NODE: Node = Node { price: 0, prev: 0, kind: 0, dist: 0, state: 0, reps: [0; 4] }
+
+/// The parse that picks the cheapest steps by price across a stretch of positions. `stale` counts the
+/// steps since the last price refresh, which starts due.
+priv struct Parser { nodes: Vec<Node>, path: Vec<u32>, prices: Prices, stale: u32, reach: u32 }
+
+/// `src` compressed, or none when it is longer than `MAX_INPUT`. The hash chains take four bytes per
+/// input byte plus 4.5 MiB until it returns.
+pub fn compress(src: [u8]) -> Option<Vec<u8>> {
+    if src.len() > MAX_INPUT { return .None }
+    let f = Finder {
+        head4: Vec.filled(1u64 << HASH4_BITS, 0),
+        head3: Vec.filled(1u64 << HASH3_BITS, 0),
+        prev: Vec.filled(src.len(), 0),
+        found: [Match { len: 0, dist: 0 }; 49],
+        count: 0,
+    }
+    let room = (OPT_LEN + MAX_LEN + 1).to_u64()
+    let p = Parser {
+        nodes: Vec.filled(room, NO_NODE),
+        path: Vec.filled(room, 0),
+        prices: Prices {
+            len: [0; 274],
+            rep_len: [0; 274],
+            slot: [0; 256],
+            small: [0; 512],
+            alignment: [0; 16],
+        },
+        stale: REFRESH_STEPS,
+        reach: 0,
+    }
+    let e = encoder()
+    let end = src.len().to_u32()
+    let pos: u32 = 0
+    while pos < end {
+        let last = block(mut p, mut f, e, src, pos)
+        encode(mut p, mut e, src, pos, last)
+        pos += last
+    }
+    for _ in 0..5 { shift_low(mut e) }
+    .Some(e.out)
+}
+
+/// Parses from `pos` and returns the length of the stretch whose cheapest steps `nodes` holds.
+priv fn block(mut p: Parser, mut f: Finder, e: Encoder, src: [u8], pos: u32) -> u32 {
+    if p.stale >= REFRESH_STEPS {
+        refresh(mut p.prices, e.probs)
+        p.stale = 0
+    }
+    p.nodes[0] = Node { price: 0, prev: 0, kind: LITERAL_STEP, dist: 0, state: e.state, reps: e.reps }
+    p.reach = 0
+    find(mut f, src, pos)
+    let last = relax(mut p, f, e.probs, src, pos, 0)
+    let cur: u32 = 0
+    while true {
+        cur += 1
+        if cur >= last { break }
+        settle(mut p, cur)
+        if cur >= OPT_LEN { return cur }
+        find(mut f, src, pos + cur)
+        if f.count > 0 && f.found[(f.count - 1).to_u64()].len >= NICE_LEN {
+            let m = f.found[(f.count - 1).to_u64()]
+            last = cur + m.len
+            p.nodes[last.to_u64()] = Node { prev: cur, kind: MATCH_STEP, dist: m.dist, ..NO_NODE }
+            for skip in pos + cur + 1..pos + last { insert(mut f, src, skip) }
+            return last
+        }
+        let far = relax(mut p, f, e.probs, src, pos, cur)
+        if far > last { last = far }
+    }
+    last
+}
+
+/// Records `price` for reaching `to` by `kind` from `from`, when it is the cheapest.
+@inline
+priv fn offer(mut p: Parser, from: u32, to: u32, price: u32, kind: u32, dist: u32) {
+    while p.reach < to {
+        p.reach += 1
+        p.nodes[p.reach.to_u64()].price = NO_PRICE
+    }
+    if price >= p.nodes[to.to_u64()].price { return }
+    p.nodes[to.to_u64()] = Node { price, prev: from, kind, dist, state: 0, reps: [0; 4] }
+}
+
+/// The run of bytes at `at` that rep distance `rep` repeats, up to `limit`.
+priv fn rep_len(src: [u8], at: u32, rep: u32, limit: u32) -> u32 {
+    if rep >= at { return 0 }
+    run_len(src, at - rep - 1, at, limit)
+}
+
+/// Offers each step from `cur` and returns the farthest position they reach.
+priv fn relax(mut p: Parser, f: Finder, probs: [u16], src: [u8], pos: u32, cur: u32) -> u32 {
+    let node = p.nodes[cur.to_u64()]
+    let at = pos + cur
+    let state = node.state
+    let byte = src[at.to_u64()]
+    let lit = literal_probs(if at == 0 { 0 } else { src[(at - 1).to_u64()] })
+    let same = state >= 7
+    let matched = if same { src[(at - node.reps[0] - 1).to_u64()] } else { 0 }
+    let literal = bit_price(probs, IS_MATCH + state, 0) + literal_price(probs, lit, byte, same, matched)
+    offer(mut p, cur, cur + 1, node.price + literal, LITERAL_STEP, 0)
+    let match_base = node.price + bit_price(probs, IS_MATCH + state, 1)
+    let rep_base = match_base + bit_price(probs, IS_REP + state, 1)
+    let g0 = bit_price(probs, IS_REP_G0 + state, 0)
+    if node.reps[0] < at && byte == src[(at - node.reps[0] - 1).to_u64()] {
+        let short = g0 + bit_price(probs, IS_REP0_LONG + state, 0)
+        offer(mut p, cur, cur + 1, rep_base + short, SHORT_REP, 0)
+    }
+    let avail = std.num.min(MAX_LEN.to_u64(), src.len() - at.to_u64()).to_u32()
+    let far = cur + 1
+    if avail < MIN_LEN { return far }
+    for i: u32 in 0..4 {
+        let len = rep_len(src, at, node.reps[i.to_u64()], avail)
+        if len < MIN_LEN { continue }
+        let pure = if i == 0 {
+            g0 + bit_price(probs, IS_REP0_LONG + state, 1)
+        } else if i == 1 {
+            bit_price(probs, IS_REP_G0 + state, 1) + bit_price(probs, IS_REP_G1 + state, 0)
+        } else {
+            bit_price(probs, IS_REP_G0 + state, 1) + bit_price(probs, IS_REP_G1 + state, 1)
+                + bit_price(probs, IS_REP_G2 + state, i - 2)
+        }
+        for n in MIN_LEN..len + 1 {
+            let price = rep_base + pure + p.prices.rep_len[n.to_u64()]
+            offer(mut p, cur, cur + n, price, REP0 + i, 0)
+        }
+        if cur + len > far { far = cur + len }
+    }
+    let normal_base = match_base + bit_price(probs, IS_REP + state, 0)
+    let len = MIN_LEN
+    for k in 0..f.count {
+        let m = f.found[k.to_u64()]
+        while len <= m.len {
+            let price = normal_base + p.prices.len[len.to_u64()] + distance_price(p.prices, len, m.dist - 1)
+            offer(mut p, cur, cur + len, price, MATCH_STEP, m.dist)
+            len += 1
+        }
+    }
+    if cur + len - 1 > far { cur + len - 1 } else { far }
+}
+
+/// Derives the state and reps at `cur` from the step that reaches it.
+priv fn settle(mut p: Parser, cur: u32) {
+    let node = p.nodes[cur.to_u64()]
+    assert node.price != NO_PRICE
+    assert node.prev < cur
+    let from = p.nodes[node.prev.to_u64()]
+    node.reps = from.reps
+    if node.kind == LITERAL_STEP {
+        node.state = after_literal(from.state)
+    } else if node.kind == SHORT_REP {
+        node.state = after_match(from.state, 9, 11)
+    } else if node.kind == MATCH_STEP {
+        node.state = after_match(from.state, 7, 10)
+        node.reps = [node.dist - 1, from.reps[0], from.reps[1], from.reps[2]]
+    } else {
+        node.state = after_match(from.state, 8, 11)
+        node.reps = front_rep(from.reps, node.kind - REP0)
+    }
+    p.nodes[cur.to_u64()] = node
+}
+
+/// Encodes the cheapest path from position 0 to `last` of the parse that starts at `pos`.
+priv fn encode(mut p: Parser, mut e: Encoder, src: [u8], pos: u32, last: u32) {
+    let count: u64 = 0
+    let at = last
+    while at > 0 {
+        p.path[count] = at
+        at = p.nodes[at.to_u64()].prev
+        count += 1
+    }
+    while count > 0 {
+        count -= 1
+        let to = p.path[count]
+        let node = p.nodes[to.to_u64()]
+        let len = to - node.prev
+        if node.kind == LITERAL_STEP {
+            write_literal(mut e, src, pos + node.prev)
+        } else if node.kind == SHORT_REP {
+            write_rep(mut e, 0, 1)
+        } else if node.kind == MATCH_STEP {
+            write_match(mut e, len, node.dist - 1)
+        } else {
+            write_rep(mut e, node.kind - REP0, len)
+        }
+        p.stale += 1
+    }
+}
