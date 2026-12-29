@@ -1,10 +1,10 @@
 namespace js.compiler
 
-// CORPUS holds what src/compiler.zig at 6818f0cd wrote, recorded by a Zig program that compiled
+// CORPUS holds what src/compiler.zig at eafbc1c3 wrote, recorded by a Zig program that compiled
 // each source on an empty heap: as a classic script, an async script with imports, a module, a
 // TypeScript module, and a module for a linker. A number is the FNV-1a hash of every heap byte
 // and then the linker's entries, or of `message@position` for a source it refused.
-const CORPUS: [(str, [u64; 5]); 95] = [
+const CORPUS: [(str, [u64; 5]); 103] = [
     ("var {a, b: [c, ...d], ...e} = f(), [g = 1] = h",
         [0x4cc0b6dc35eca154, 0x8f748248d9692d9d, 0xc014a802a4767c01, 0xc014a802a4767c01, 0xdd004ab8b77b9db0]),
     ("for (const [k, v] of m) { fns.push(() => k + v) }",
@@ -49,12 +49,16 @@ const CORPUS: [(str, [u64; 5]); 95] = [
         [0x4c9f29f715efb032, 0x7c7271759bc0a462, 0x3242ba71db274f30, 0x3242ba71db274f30, 0x2abede78662658c9]),
     ("x ??= () => {}; y ||= 1; z &&= 2; a.b ??= c; a[b] ||= c",
         [0xcf1cb3a235c321f4, 0xe41a9dbb2fb0a28d, 0x696875f0b3019e57, 0x696875f0b3019e57, 0xcc5581a73cd3ed13]),
+    ("({ __proto__: null, a, get b() { return 1 }, set b(v) {}, async *c() {}, ...d, 1.5: 1, 0x10: 2, 1n: 3 })",
+        [0xabc21f2226ec5481, 0xdc1e74079082a3c4, 0xedaffd2df359353f, 0xedaffd2df359353f, 0xfdb397fb3a3ff216]),
     ("0777 + 08 + 0b11 + 0o17 + 1_000 + .5 + 1e400 + 123456789012345678901234567890n + 0xffn",
         [0x3cf3a098b03a546e, 0xbc258720b9136ade, 0xbc258720b9136ade, 0xbc258720b9136ade, 0xbc258720b9136ade]),
     ("'\\x41\\u0042\\u{1F600}\\101\\0\\",
         [0xd9c2af70cc656969, 0xd9c2af70cc656969, 0xd9c2af70cc656969, 0xd9c2af70cc656969, 0xd9c2af70cc656969]),
     ("z'",
         [0xd9c2ae70cc6567b6, 0xd9c2ae70cc6567b6, 0xd9c2ae70cc6567b6, 0xd9c2ae70cc6567b6, 0xd9c2ae70cc6567b6]),
+    ("/a(b)c/gu; /[/]/; a / b / c; x = /=/",
+        [0x0bbdd1956abe87f3, 0x963674df80d7b824, 0xf7f91afafd51d405, 0xf7f91afafd51d405, 0x7500ae842de9574a]),
     ("with (o) { x = 1; x += 2; x++; delete x; typeof x; f(); x ??= 3; var y = 4; [x] = z }",
         [0x575b93e27a5cf6c6, 0x78a9e2cb7178992d, 0x78a9e2cb7178992d, 0x78a9e2cb7178992d, 0x78a9e2cb7178992d]),
     ("if (a) function f() {} else function g() {}",
@@ -119,6 +123,8 @@ const CORPUS: [(str, [u64; 5]); 95] = [
         [0xd9c2af70cc656969, 0xd9c2af70cc656969, 0xd9c2af70cc656969, 0xd9c2af70cc656969, 0xd9c2af70cc656969]),
     ("`abc",
         [0xd9c2af70cc656969, 0xd9c2af70cc656969, 0xd9c2af70cc656969, 0xd9c2af70cc656969, 0xd9c2af70cc656969]),
+    ("/abc",
+        [0x021d0d26c1e3e02d, 0x021d0d26c1e3e02d, 0x021d0d26c1e3e02d, 0x021d0d26c1e3e02d, 0x021d0d26c1e3e02d]),
     ("1..toString(); 1.a; 0x; 3in x",
         [0x5360d3f3f32072c0, 0x5360d3f3f32072c0, 0x5360d3f3f32072c0, 0x5360d3f3f32072c0, 0x5360d3f3f32072c0]),
     ("a ?? b || c",
@@ -155,6 +161,10 @@ const CORPUS: [(str, [u64; 5]); 95] = [
         [0x0f2c2cf38db594b7, 0xe44b95102eaf62e8, 0xe44b95102eaf62e8, 0xe44b95102eaf62e8, 0xe44b95102eaf62e8]),
     ("var f = function (a, b) { arguments[0] = 1; return a }; var g = (a) => arguments",
         [0x153e9dafbbe8595e, 0x4a18749df85e60f0, 0xfacc6520334294d8, 0xfacc6520334294d8, 0xcb1408f7b1b56314]),
+    ("'😀é' + `é\\r\nx` + String.raw`é\\r\n\\u`",
+        [0x8ec419d9ecc10da3, 0x6a1ea3778c424101, 0xd581889c7246f704, 0xd581889c7246f704, 0xc49303d411e42bae]),
+    ("({ é: 1, ünï: 2 }).é; var 变量 = 1; 变量++",
+        [0xa9d995e9e515e5f8, 0x577e2ad9ac1a0769, 0x4c3f96ba0d9cc784, 0x4c3f96ba0d9cc784, 0x51163ce37310a217]),
     ("x = { async: 1, get: 2, set: 3, static: 4, await: 5, async get() {}, get get() {}, set set(v) {} }",
         [0x1a0e3aaba394e8b1, 0xfc3231f696ba617b, 0x1937584b1805b141, 0x1937584b1805b141, 0x6bbc23a1f82a4276]),
     ("class C { static async *gen() {} static get; set; async; static; static static; get a() {} static x = () => this; static { var z; { let z } await } }",
@@ -188,13 +198,19 @@ const CORPUS: [(str, [u64; 5]); 95] = [
     ("\"use strict\"; let static; eval = 1; arguments++; 010; delete x; ({ eval } = {})",
         [0x43f45e7a1984f185, 0x43f45e7a1984f185, 0x43f45e7a1984f185, 0x43f45e7a1984f185, 0x43f45e7a1984f185]),
     ("() => { try {} catch (e) { function p() {} } }",
-        [0x44a16bba7af0772b, 0x44a16bba7af0772b, 0x44a16bba7af0772b, 0x44a16bba7af0772b, 0x44a16bba7af0772b]),
+        [0xad962a046866624d, 0xdc758e08dd3942aa, 0xd59c69deaf7a6fb3, 0xd59c69deaf7a6fb3, 0x899934c8e97c9d19]),
     ("() => { try { f() } catch (e) { function p() {} } }",
-        [0x44a16bba7af0772b, 0x44a16bba7af0772b, 0x44a16bba7af0772b, 0x44a16bba7af0772b, 0x44a16bba7af0772b]),
+        [0x8ec8c23332e3c53b, 0x5c9f5eb9486551d9, 0x596b9377b057b4e2, 0x596b9377b057b4e2, 0xbb34f8d074668591]),
     ("for (] of x) ;",
         [0xbbfec2a120ef6c1c, 0xbbfec2a120ef6c1c, 0xbbfec2a120ef6c1c, 0xbbfec2a120ef6c1c, 0xbbfec2a120ef6c1c]),
-    ("({ __proto__: null, a, get b() { return 1 }, set b(v) {}, async *c() {}, ...d })",
-        [0x11d31010a41439e1, 0xfe5d09507cb5ef69, 0x0290b1b0956acbf2, 0x0290b1b0956acbf2, 0x05bb939db77ca494]),
+    ("() => { try { f() } catch ({ a }) { return p() + q(); function p() { return a } function q() {} } }",
+        [0xc8dc51186bc02c30, 0x77047036e55f1dcf, 0x0aa92371814b6923, 0x0aa92371814b6923, 0xcdb80938378e2ff6]),
+    ("for (} of x) ;",
+        [0xe5b2c3ad21a63c3c, 0xe5b2c3ad21a63c3c, 0xe5b2c3ad21a63c3c, 0xe5b2c3ad21a63c3c, 0xe5b2c3ad21a63c3c]),
+    ("for (/]/.exec(s); ;) ; for (var r = /}/, q = /'/; ;) ;",
+        [0xd75d3a2560d034ea, 0x3023c399877db076, 0xf6fcc7a1e48e8b57, 0xf6fcc7a1e48e8b57, 0xa05921696d0572ae]),
+    ("for (o[/]/.source] of xs) ; for (o[i++ / 5 + ']'] in xs) ;",
+        [0x9c295e5f3a026463, 0x8ba3d96f28327559, 0x2720d26e3364f022, 0x2720d26e3364f022, 0x3ab934192980284c]),
 ]
 
 const FORMS: u64 = 5

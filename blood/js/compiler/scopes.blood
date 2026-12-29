@@ -5,7 +5,7 @@ namespace js.compiler
 /// A scope of the current function inside the current scope. `closes` starts its entry jump,
 /// which a function's body scope emits after its parameter prologue instead.
 priv fn push_scope(mut c: Compiler, func: u64, parent: u64, is_body: bool) -> u64 {
-    c.scopes.push(Scope { func, parent, is_body })
+    c.scopes.push(Scope { func, parent, depth: c.funcs[func].depth, is_body })
     c.scopes.len() - 1
 }
 
@@ -579,6 +579,9 @@ priv fn emit_entry(mut c: Compiler, s: u64) fails { Error } {
     }
     let over = c.emit_jump(.Jump)
     c.patch(entry)
+    // A catch clause enters with the exception on the stack and closes without it.
+    let depth = c.funcs[f].depth
+    c.funcs[f].depth = c.scopes[s].depth
     // Link before even declaring session globals. A missing export leaves no bindings.
     for i in 0..imports {
         let b = c.image_bindings[i]
@@ -596,6 +599,8 @@ priv fn emit_entry(mut c: Compiler, s: u64) fails { Error } {
         if d != NONE { c.emit_init(d)? }
     }
     c.emit_loop(entry + 4)
+    assert c.funcs[f].depth == c.scopes[s].depth
+    c.funcs[f].depth = depth
     c.patch(over)
 }
 

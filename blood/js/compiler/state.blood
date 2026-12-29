@@ -62,6 +62,8 @@ pub struct Scope {
     refs: Vec<u32> = []
     /// Code offset of the entry jump, or `NONE`.
     entry: u32 = 0xFFFF_FFFF
+    /// The stack depth at the scope's entry, where the entry block runs. A body's is empty.
+    depth: u32 = 0
     hoisted: Vec<Hoisted> = []
     block_functions: Vec<BlockFunction> = []
     eval_sites: Vec<u64> = []
