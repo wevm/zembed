@@ -484,10 +484,11 @@ priv fn le(n: u32) -> [u8; 4] {
 /// The record of the last staged apply, if it is the private volume's last edit, so no edit
 /// followed it. `upper.data` lends its bytes.
 pub fn landed(mut upper: Volume) -> Option<Reply> {
-    try {
-        let st = upper.apply_private(Access {}, Request { op: .Stat, path: APPLIED_PATH })?
-        if st.revision != upper.revision { return .None }
-        let reply = upper.apply_private(Access {}, Request { op: .Read, path: APPLIED_PATH, end: TOP })?
-        .Some(reply)
-    } catch { _ => .None }
+    let st = try upper.apply_private(Access {}, Request { op: .Stat, path: APPLIED_PATH })
+    if !(st is .Ok(found) && found.revision == upper.revision) { return .None }
+    let read = try upper.apply_private(Access {}, Request { op: .Read, path: APPLIED_PATH, end: TOP })
+    match read {
+        .Ok(reply) => .Some(reply),
+        .Err(_) => .None,
+    }
 }

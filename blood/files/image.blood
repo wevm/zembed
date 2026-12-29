@@ -270,7 +270,7 @@ pub fn Image.create(mut image: Image, tree: Volume) fails { Error } {
     }
     for slot in 0..count {
         assert image.indexes[slot].path.len > 0
-        encode(mut image, slot, tree, .Seed)?
+        encode(mut image, slot, tree, .Seed)
     }
     encode_catalog(mut image, tree)?
     seal(mut image, tree.revision)
@@ -326,7 +326,7 @@ priv fn push_name(mut out: Vec<u8>, tree: Volume, name: Name) {
 // Brings the index of file `slot` up to date. Only a splice takes every changed page before it
 // releases any old page. Page equality on that one transition identifies unchanged prefix and
 // suffix pages.
-priv fn encode(mut image: Image, slot: u64, tree: Volume, op: Operation) fails { Error } {
+priv fn encode(mut image: Image, slot: u64, tree: Volume, op: Operation) {
     let index = Index {}
     std.mem.swap(mut index, mut image.indexes[slot])
     let file: view File = tree.files[slot]
@@ -816,7 +816,7 @@ pub fn Image.apply(mut image: Image, mut tree: Volume, access: Access, r: Reques
                 let .Name(name) = result.path else { fail .Storage }
                 image.indexes.push(Index { path: name, pages: [], leaves: [] })
             }
-            encode(mut image, slot, tree, r.op)?
+            encode(mut image, slot, tree, r.op)
         }
         encode_catalog(mut image, tree)?
     }

@@ -65,7 +65,8 @@ priv fn components(path: [u8], from: u64) fails { Error } {
 // Whether `path` is a mount point or a record's path: absolute, canonical and not `/`.
 priv fn is_plain(path: [u8]) -> bool {
     if path.len() < 2 || path.len() > MAX_PATH || path[0] != '/' || has_byte(path, '\0') { return false }
-    try { components(path, 1)?; true } catch { _ => false }
+    let walked = try components(path, 1)
+    walked is .Ok(_)
 }
 
 // An absolute path in canonical form, or `/` itself.
