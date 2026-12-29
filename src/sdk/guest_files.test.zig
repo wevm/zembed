@@ -1225,6 +1225,31 @@ test "apply: a store commits every file in one head swap" {
     try expectEqualStrings("new", readBack(&next, "/repo/b", &buf));
 }
 
+test "mounts: read a path through a chain of directory links" {
+    // Each hop's path has the same length, so a stat kept by address would answer the next hop.
+    var repo: Memory = .{};
+    defer repo.deinit();
+    try repo.put("/p3", Memory.directory);
+    try repo.put("/p3/x", "found\n");
+    try repo.put("/p2", "p3");
+    try repo.put("/p1", "p2");
+    try repo.links.put(gpa, "/p2", {});
+    try repo.links.put(gpa, "/p1", {});
+    var box = try Runtime.create(gpa, io, .{
+        .tools = &.{ sdk.sh(), sdk.fs(.{ .mounts = &.{.{ .path = "/m", .backend = repo.backend() }} }) },
+    });
+    defer box.deinit();
+    var buf: [16]u8 = undefined;
+    for ([_][]const u8{ "/m/p3/x", "/m/p2/x", "/m/p1/x" }) |path| {
+        try expectEqualStrings("found\n", readBack(&box, path, &buf));
+        try expectEqual(6, (try box.fs.stat(.{ .path = path })).size);
+    }
+    try expectEqualStrings("NotFound", readBack(&box, "/m/p1/y", &buf));
+    var sh = try box.sh.exec("cat /m/p1/x && echo new > /m/p1/z && cat /m/p2/z");
+    defer sh.deinit();
+    try expectEqualStrings("found\nnew\n", sh.stdout);
+}
+
 test "mounts: keep backend modes, times and links, and rename a base directory lazily" {
     // Hand-derived: 1,700,000,000,000 ms is the backend's time for every entry.
     const time_ms = 1_700_000_000_000;
