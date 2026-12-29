@@ -1,0 +1,711 @@
+// Module evaluation against `specs/javascript/012-modules/tla/Modules.tla`: the same world, laws and
+// planted bugs, over every graph of two modules. The host evaluates a module up to `calls` times,
+// settles the gates that `tla` bodies await, and drains the job queue. `Spec.conform` drives the
+// graphs through `js.module` and `modules.js`, whose own bugs the last test plants in its source.
+namespace js.module.tests
+
+/// A module's body: one that returns, one that throws its own error, or one that awaits a gate.
+@derive(Copy, Eq, Hash)
+priv enum Kind { Sync, Throw, Tla }
+
+@derive(Copy, Eq, Hash)
+priv enum Status { Linked, Evaluating, Async, Evaluated }
+
+/// The state of a gate or a promise.
+@derive(Copy, Eq, Hash)
+priv enum End { Open, Ok, Err }
+
+/// The modules, which count from 1, so entry 0 of each list is unused.
+@derive(Eq, Hash)
+priv struct Graph { deps: Vec<Vec<u8>>, kind: Vec<Kind> }
+
+/// The model's variables, with their names in Modules.tla. `pstate`, `perr` and `pmod` also hold an
+/// unused entry 0, and an `err`, `root` or `cap` of 0 is none.
+@derive(Eq, Hash)
+priv struct State {
+    graph: Graph
+    status: Vec<Status>
+    dfs: Vec<u8>
+    anc: Vec<u8>
+    aorder: Vec<i8>
+    pending: Vec<u8>
+    parents: Vec<Vec<u8>>
+    root: Vec<u8>
+    err: Vec<u8>
+    cap: Vec<u8>
+    count: i8
+    started: Vec<bool>
+    gate: Vec<End>
+    /// A job is a module and whether it reacts to the body's promise rather than resumes its await.
+    queue: Vec<(u8, bool)>
+    /// `m` when m's body starts, and `10 + m` once a `tla` body passed its await.
+    log: Vec<u8>
+    pstate: Vec<End>
+    perr: Vec<u8>
+    pmod: Vec<u8>
+    calls: Vec<u8>
+    callee: Vec<u8>
+}
+
+@derive(Copy, Eq, Hash)
+priv enum Act { Evaluate(u8), Gate { m: u8, to: End }, Drain, Rest }
+
+@derive(Copy, Eq)
+priv enum Bug { None, RerunAsync, NoWait, ResolveOnError, DropReleased, FreshPromise }
+
+/// The model, over every graph of two modules or over one.
+priv struct Modules { calls: u64, bug: Bug, only: Option<Graph> }
+
+priv fn graphs() -> Vec<Graph> {
+    let lists: [Vec<u8>; 5] = [[], [1], [2], [1, 2], [2, 1]]
+    let kinds: [Kind; 3] = [.Sync, .Throw, .Tla]
+    let out: Vec<Graph> = []
+    for x in lists {
+        for y in lists {
+            for k in kinds {
+                for l in kinds {
+                    out.push(Graph { deps: [[], x.clone(), y.clone()], kind: [.Sync, k, l] })
+                }
+            }
+        }
+    }
+    out
+}
+
+priv fn start(move graph: Graph) -> State {
+    let n = graph.kind.len()
+    State {
+        graph,
+        status: Vec.filled(n, .Linked),
+        dfs: Vec.filled(n, 0),
+        anc: Vec.filled(n, 0),
+        aorder: Vec.filled(n, 0),
+        pending: Vec.filled(n, 0),
+        parents: Vec.filled(n, []),
+        root: Vec.filled(n, 0),
+        err: Vec.filled(n, 0),
+        cap: Vec.filled(n, 0),
+        count: 0,
+        started: Vec.filled(n, false),
+        gate: Vec.filled(n, .Open),
+        queue: [],
+        log: [],
+        pstate: [.Open],
+        perr: [0],
+        pmod: [0],
+        calls: [],
+        callee: [],
+    }
+}
+
+/// Settles promise `k` once. Capability 0 is none.
+priv fn State.settle(mut s: State, k: u8, to: End, e: u8) {
+    let i = k.to_u64()
+    if k == 0 || s.pstate[i] != .Open { return }
+    s.pstate[i] = to
+    s.perr[i] = e
+}
+
+/// A synchronous body runs: the error it throws, or 0.
+priv fn State.run(mut s: State, m: u8) -> u8 {
+    s.log.push(m)
+    if s.graph.kind[m.to_u64()] == .Throw { m } else { 0 }
+}
+
+/// ExecuteAsyncModule (ECMA-262 16.2.1.5.3.2).
+priv fn State.start_body(mut s: State, m: u8) {
+    s.log.push(m)
+    s.started[m.to_u64()] = true
+    if s.gate[m.to_u64()] != .Open { s.queue.push((m, false)) }
+}
+
+/// InnerModuleEvaluation (16.2.1.5.3.1) of `m`, with a frame for each module it is inside: the
+/// error it throws, or 0. `stack` keeps the modules of the components that are still open.
+priv fn State.inner(mut s: State, m: u8, bug: Bug, mut stack: Vec<u8>) -> u8 {
+    let index: u8 = 0
+    let frames: Vec<(u8, u64)> = []
+    if !s.visit(m, bug, mut index, mut frames, mut stack) { return s.err[m.to_u64()] }
+    while frames.len() > 0 {
+        let top = frames.len() - 1
+        let (x, i) = frames[top]
+        let at = x.to_u64()
+        if i < s.graph.deps[at].len() {
+            let r = s.graph.deps[at][i]
+            frames[top].1 = i + 1
+            if s.visit(r, bug, mut index, mut frames, mut stack) { continue }
+            if s.err[r.to_u64()] != 0 { return s.err[r.to_u64()] }
+            let e = s.required(x, r)
+            if e != 0 { return e }
+            continue
+        }
+        let waits = s.graph.kind[at] == .Tla || (bug != .NoWait && s.pending[at] > 0)
+        if waits {
+            s.count += 1
+            s.aorder[at] = s.count
+            if s.pending[at] == 0 { s.start_body(x) }
+        } else {
+            let e = s.run(x)
+            if e != 0 { return e }
+        }
+        if s.anc[at] == s.dfs[at] {
+            while true {
+                let t = pop(mut stack)
+                s.status[t.to_u64()] = if s.aorder[t.to_u64()] == 0 { .Evaluated } else { .Async }
+                s.root[t.to_u64()] = x
+                if t == x { break }
+            }
+        }
+        frames.truncate(top)
+        if top == 0 { break }
+        let e = s.required(frames[top - 1].0, x)
+        if e != 0 { return e }
+    }
+    0
+}
+
+/// Opens a frame for `m`, unless its evaluation started.
+priv fn State.visit(mut s: State, m: u8, bug: Bug, mut index: u8, mut frames: Vec<(u8, u64)>, mut stack: Vec<u8>) -> bool {
+    let at = m.to_u64()
+    match s.status[at] {
+        .Evaluated | .Evaluating => return false,
+        .Async => if bug != .RerunAsync { return false },
+        .Linked => {},
+    }
+    s.status[at] = .Evaluating
+    s.dfs[at] = index
+    s.anc[at] = index
+    s.pending[at] = 0
+    index += 1
+    frames.push((m, 0))
+    stack.push(m)
+    true
+}
+
+/// What the loop over `m`'s requests does once `r` was evaluated.
+priv fn State.required(mut s: State, m: u8, r: u8) -> u8 {
+    let at = m.to_u64()
+    let of = r.to_u64()
+    let open = s.status[of] == .Evaluating
+    if !open && s.root[of] != 0 { of = s.root[of].to_u64() }
+    if !open && s.err[of] != 0 { return s.err[of] }
+    if open && s.anc[of] < s.anc[at] { s.anc[at] = s.anc[of] }
+    if s.aorder[of] > 0 {
+        s.pending[at] += 1
+        s.parents[of].push(m)
+    }
+    0
+}
+
+priv fn pop(mut stack: Vec<u8>) -> u8 {
+    let x = stack[stack.len() - 1]
+    stack.truncate(stack.len() - 1)
+    x
+}
+
+/// Pushes `list` so that its first entry pops first.
+priv fn later(mut stack: Vec<u8>, list: Vec<u8>) {
+    for i in 0..list.len() { stack.push(list[list.len() - 1 - i]) }
+}
+
+/// AsyncModuleExecutionRejected (16.2.1.5.3.5).
+priv fn State.rejected(mut s: State, m: u8, e: u8) {
+    let stack: Vec<u8> = [m]
+    while stack.len() > 0 {
+        let x = pop(mut stack)
+        let at = x.to_u64()
+        if s.status[at] == .Evaluated { continue }
+        s.err[at] = e
+        s.status[at] = .Evaluated
+        s.aorder[at] = -1
+        s.settle(s.cap[at], .Err, e)
+        later(mut stack, s.parents[at])
+    }
+}
+
+/// GatherAvailableAncestors (16.2.1.5.3.3), in [[AsyncEvaluationOrder]].
+priv fn State.released(mut s: State, m: u8) -> Vec<u8> {
+    let list: Vec<u8> = []
+    let stack: Vec<u8> = []
+    later(mut stack, s.parents[m.to_u64()])
+    while stack.len() > 0 {
+        let p = pop(mut stack)
+        let at = p.to_u64()
+        let of = if s.root[at] == 0 { at } else { s.root[at].to_u64() }
+        if list.contains(p) || s.err[of] != 0 { continue }
+        s.pending[at] -= 1
+        if s.pending[at] != 0 { continue }
+        let i = list.len()
+        list.push(p)
+        while i > 0 && s.aorder[list[i - 1].to_u64()] > s.aorder[at] {
+            list[i] = list[i - 1]
+            i -= 1
+        }
+        list[i] = p
+        if s.graph.kind[at] != .Tla { later(mut stack, s.parents[at]) }
+    }
+    list
+}
+
+/// AsyncModuleExecutionFulfilled (16.2.1.5.3.4).
+priv fn State.fulfilled(mut s: State, m: u8, bug: Bug) {
+    if s.status[m.to_u64()] == .Evaluated { return }
+    s.complete(m)
+    let list = s.released(m)
+    for i in 0..list.len() {
+        let x = list[i]
+        if (i == 0 && bug == .DropReleased) || s.status[x.to_u64()] == .Evaluated { continue }
+        if s.graph.kind[x.to_u64()] == .Tla {
+            s.start_body(x)
+            continue
+        }
+        let e = s.run(x)
+        if e != 0 { s.rejected(x, e) } else { s.complete(x) }
+    }
+}
+
+priv fn State.complete(mut s: State, m: u8) {
+    s.aorder[m.to_u64()] = -1
+    s.status[m.to_u64()] = .Evaluated
+    s.settle(s.cap[m.to_u64()], .Ok, 0)
+}
+
+/// Evaluate (16.2.1.5.3): the promise of `m`'s cycle root.
+priv fn State.evaluate(mut s: State, m: u8, bug: Bug) -> u8 {
+    let x = m
+    let done = s.status[m.to_u64()] == .Async || s.status[m.to_u64()] == .Evaluated
+    if done && s.root[m.to_u64()] != 0 { x = s.root[m.to_u64()] }
+    if s.cap[x.to_u64()] != 0 && bug != .FreshPromise { return s.cap[x.to_u64()] }
+    let k = s.pstate.len().to_u8()
+    s.pstate.push(.Open)
+    s.perr.push(0)
+    s.pmod.push(x)
+    s.cap[x.to_u64()] = k
+    let stack: Vec<u8> = []
+    let e = s.inner(x, bug, mut stack)
+    if e != 0 {
+        for t in stack {
+            s.status[t.to_u64()] = .Evaluated
+            s.err[t.to_u64()] = e
+        }
+        if bug == .ResolveOnError { s.settle(k, .Ok, 0) } else { s.settle(k, .Err, e) }
+    } else if s.aorder[x.to_u64()] <= 0 {
+        s.settle(k, .Ok, 0)
+    }
+    k
+}
+
+/// Runs the job queue until it is empty.
+priv fn State.drain(mut s: State, bug: Bug) {
+    let i: u64 = 0
+    while i < s.queue.len() {
+        let (m, reacts) = s.queue[i]
+        i += 1
+        let ok = s.gate[m.to_u64()] == .Ok
+        if !reacts {
+            if ok { s.log.push(10 + m) }
+            s.queue.push((m, true))
+        } else if ok {
+            s.fulfilled(m, bug)
+        } else {
+            s.rejected(m, m)
+        }
+    }
+    s.queue = []
+}
+
+/// Whether each module reaches each other one over its requests, itself included.
+priv fn reach(g: Graph, m: u8) -> Vec<u8> {
+    let out: Vec<u8> = [m]
+    let i: u64 = 0
+    while i < out.len() {
+        for d in g.deps[out[i].to_u64()] {
+            if !out.contains(d) { out.push(d) }
+        }
+        i += 1
+    }
+    out
+}
+
+/// The log entry that shows that `d`'s body completed, for a body that can.
+priv fn done(s: State, d: u8) -> u8 { if s.graph.kind[d.to_u64()] == .Tla { 10 + d } else { d } }
+
+priv fn runs_once(s: State) -> bool {
+    for i in 0..s.log.len() {
+        for j in 0..i { if s.log[i] == s.log[j] { return false } }
+    }
+    true
+}
+
+priv fn deps_first(s: State) -> bool {
+    for i in 0..s.log.len() {
+        let m = s.log[i]
+        if m > 10 { continue }
+        for d in s.graph.deps[m.to_u64()] {
+            if reach(s.graph, d).contains(m) { continue }
+            let before = false
+            for j in 0..i { before = before || s.log[j] == done(s, d) }
+            if !before || s.graph.kind[d.to_u64()] == .Throw { return false }
+        }
+    }
+    true
+}
+
+priv fn settles_right(s: State) -> bool {
+    for k in 1..s.pstate.len() {
+        let all = reach(s.graph, s.pmod[k])
+        if s.pstate[k] == .Ok {
+            for d in all {
+                if s.graph.kind[d.to_u64()] == .Throw || !s.log.contains(done(s, d)) { return false }
+            }
+        }
+        if s.pstate[k] == .Err {
+            let e = s.perr[k]
+            if e == 0 || !all.contains(e) || !s.log.contains(e) { return false }
+            let kind = s.graph.kind[e.to_u64()]
+            if kind != .Throw && !(kind == .Tla && s.gate[e.to_u64()] == .Err) { return false }
+        }
+    }
+    true
+}
+
+priv fn one_promise(s: State) -> bool {
+    for i in 0..s.calls.len() {
+        for j in 0..i { if s.callee[i] == s.callee[j] && s.calls[i] != s.calls[j] { return false } }
+    }
+    true
+}
+
+impl verify.Named<Act> for Modules {
+    fn action_name(_m: Self, a: Act) -> str {
+        match a {
+            .Evaluate(_) => "evaluate",
+            .Gate { .. } => "gate",
+            .Drain => "drain",
+            .Rest => "rest",
+        }
+    }
+}
+
+impl verify.Model<State, Act> for Modules {
+    fn init(m: Self, mut out: Vec<State>) {
+        if m.only is .Some(g) {
+            out.push(start(g.clone()))
+            return
+        }
+        for g in graphs() { out.push(start(g.clone())) }
+    }
+
+    fn actions(m: Self, s: State, mut out: Vec<Act>) {
+        for x: u8 in 1..s.graph.kind.len().to_u8() {
+            if s.calls.len() < m.calls { out.push(.Evaluate(x)) }
+            if s.graph.kind[x.to_u64()] == .Tla && s.gate[x.to_u64()] == .Open {
+                out.push(.Gate { m: x, to: .Ok })
+                out.push(.Gate { m: x, to: .Err })
+            }
+        }
+        if s.queue.len() > 0 { out.push(.Drain) }
+        out.push(.Rest)
+    }
+
+    fn step(m: Self, s: State, a: Act) -> Option<State> {
+        let t = s.clone()
+        match a {
+            .Evaluate(x) => {
+                let k = t.evaluate(x, m.bug)
+                t.calls.push(k)
+                t.callee.push(x)
+            },
+            .Gate { m: x, to } => {
+                t.gate[x.to_u64()] = to
+                if t.started[x.to_u64()] { t.queue.push((x, false)) }
+            },
+            .Drain => t.drain(m.bug),
+            .Rest => {},
+        }
+        .Some(t)
+    }
+
+    fn check(_m: Self, s: State, mut broken: Vec<verify.FailureId>) {
+        if !runs_once(s) { broken.push(verify.FailureId.invariant("RunsOnce", .Custom("law"))) }
+        if !deps_first(s) { broken.push(verify.FailureId.invariant("DepsFirst", .Custom("law"))) }
+        if !settles_right(s) { broken.push(verify.FailureId.invariant("SettlesRight", .Custom("law"))) }
+        if !one_promise(s) { broken.push(verify.FailureId.invariant("OnePromise", .Custom("law"))) }
+    }
+}
+
+@derive(Copy, Eq, Hash)
+priv enum Moment { Due(u8), Settled(u8) }
+
+@derive(Copy, Eq, Hash)
+priv enum Law { Drain }
+
+impl verify.Temporal<State, Act, Moment, Law> for Modules {
+    fn holds(_m: Self, p: Moment, s: State) -> bool {
+        match p {
+            .Due(k) => {
+                if k.to_u64() >= s.pstate.len() { return false }
+                for m in 1..s.gate.len() {
+                    if s.graph.kind[m] == .Tla && s.gate[m] == .Open { return false }
+                }
+                true
+            },
+            .Settled(k) => k.to_u64() < s.pstate.len() && s.pstate[k.to_u64()] != .Open,
+        }
+    }
+    fn law(_m: Self, a: Act) -> Option<Law> { if a == .Drain { .Some(.Drain) } else { .None } }
+    // M4: once every gate is settled, every evaluation promise settles.
+    fn properties(m: Self, mut props: Vec<verify.Property<Moment>>, mut fair: Vec<verify.Fairness<Law>>) {
+        for k: u8 in 1..m.calls.to_u8() + 1 { props.push(.LeadsTo { trigger: .Due(k), response: .Settled(k) }) }
+        fair.push(.Weak { law: .Drain })
+    }
+}
+
+test "Modules.tla: every law holds over TLC's 6,635 states" {
+    let sp = verify.spec<Modules, State, Act>(Modules { calls: 2, bug: .None, only: .None })
+    let space = sp.explore(.{ name: "modules" })
+    assert space.states_len() == 6635
+    // TLC counts the 225 initial states as generated.
+    assert space.generated_edges() + 225 == 18138
+    sp.liveness(space, .{ name: "modules" })
+}
+
+test "Modules.tla: each planted bug breaks its law" {
+    let bugs: [(Bug, str); 4] = [
+        (.RerunAsync, "RunsOnce"), (.NoWait, "DepsFirst"), (.ResolveOnError, "SettlesRight"), (.FreshPromise, "OnePromise"),
+    ]
+    for (bug, law) in bugs {
+        let found = verify.spec<Modules, State, Act>(Modules { calls: 2, bug, only: .None }).try_explore(.{ name: "modules" })
+        verify.breaks(law.clone(), found.verdict.clone(), op: .Some(law.clone())).assert_caught()
+    }
+    // A module that waits on one whose release is dropped never settles its promise.
+    let g = Graph { deps: [[], [2], []], kind: [.Sync, .Sync, .Tla] }
+    let drops = verify.spec<Modules, State, Act>(Modules { calls: 2, bug: .DropReleased, only: .Some(g) })
+    let walked = drops.try_explore(.{ name: "modules" })
+    verify.breaks("EverySettles", drops.try_liveness(walked.space, .{ name: "modules" }), .{}).assert_caught()
+}
+
+/// The log, the promises that evaluations returned, and three gates.
+priv const PRELUDE: str = "
+globalThis.log = []; globalThis.ps = []; const ends = [];
+globalThis.keep = p => { ps.push(p) };
+for (let i = 1; i < 3; i++) globalThis['g' + i] = new Promise((a, b) => { ends[i] = [a, b] });
+globalThis.open = (m, ok) => { if (ok) ends[m][0](); else ends[m][1](new Error('m' + m)) };
+"
+
+/// The engine with one graph loaded. `seen` is the model's state after the same actions, with what
+/// the engine shows in place of the model's log, queue length and promises.
+priv struct Loader { w: js.run.world_tests.World, base: Vec<u8>, graph: Graph, shadow: State, seen: State }
+
+/// A realm that ran `modules`, the text of `modules.js`.
+priv fn Loader.new(modules: [u8]) -> Loader {
+    let w = js.run.world_tests.world(PRELUDE)
+    w.vm.modules = true
+    let out = js.module.enable(mut w.vm, modules)
+    assert out is .Value(_)
+    w.keep()
+    let g = Graph { deps: [[], [], []], kind: [.Sync, .Sync, .Sync] }
+    Loader { base: w.image.clone(), w, graph: g.clone(), shadow: start(g.clone()), seen: start(g.clone()) }
+}
+
+/// The source of module `m`.
+priv fn Loader.source(e: Loader, m: u8) -> str {
+    let out = ""
+    for d in e.graph.deps[m.to_u64()] { out.push("import './m$d.js'\n") }
+    out.push("log.push($m)\n")
+    match e.graph.kind[m.to_u64()] {
+        .Sync => {},
+        .Throw => out.push("throw new Error('m$m')\n"),
+        .Tla => out.push("await g$m\nlog.push(${10 + m})\n"),
+    }
+    out
+}
+
+/// Loads module `key` of `files`, answering the loader's questions from them.
+priv fn load(mut w: js.run.world_tests.World, files: Vec<(str, str)>, key: str) -> js.execution.Outcome {
+    w.vm.modules = true
+    w.vm.serves.loader = true
+    let out = js.module.load(mut w.vm, std.bytes.of_str(key))
+    while out is .Asking { out = answer(mut w, files) }
+    out
+}
+
+/// Answers one question of the loader and goes on.
+priv fn answer(mut w: js.run.world_tests.World, files: Vec<(str, str)>) -> js.execution.Outcome {
+    let request = w.vm.request.clone()
+    if w.vm.ask == .ModuleKey {
+        let n = std.bytes.load_u32_le(request, 0).to_u64()
+        let from: u64 = if request[4] == '.' { 6 } else { 4 }
+        let name: Vec<u8> = []
+        name.push_bytes(request[from..4 + n])
+        w.vm.reply = .Some(name)
+    } else {
+        assert w.vm.ask == .ModuleSource
+        let name = std.text.from_utf8_lossy(request)
+        for i in 0..files.len() {
+            if files[i].0 == name { w.vm.reply = .Some(std.bytes.of_str(files[i].1)) }
+        }
+    }
+    w.vm.answer = .Some(if w.vm.reply is .None { 0.0 } else { 1.0 })
+    js.engine.proceed(mut w.vm)
+}
+
+/// Loads `graph` and keeps the realm for `reset`.
+priv fn Loader.load(mut e: Loader, graph: Graph) {
+    e.graph = graph.clone()
+    e.w.image = e.base.clone()
+    e.w.back()
+    let files: Vec<(str, str)> = []
+    for m: u8 in 1..graph.kind.len().to_u8() { files.push(("m$m.js", e.source(m))) }
+    for m: u8 in 1..graph.kind.len().to_u8() {
+        let out = load(mut e.w, files, "m$m.js")
+        assert out is .Value(_)
+    }
+    e.w.image = js.engine.write_image(e.w.vm, true)
+}
+
+priv fn Loader.item(mut e: Loader, list: js.Value, i: u64) -> js.Value { e.w.get(list, "$i") }
+
+priv fn Loader.count(mut e: Loader, list: js.Value) -> u64 { e.w.get(list, "length").as_number().to_u64() }
+
+/// Compares what the engine shows with the model through `seen`.
+priv fn Loader.look(mut e: Loader) {
+    let s = e.shadow.clone()
+    let log = e.w.global("log")
+    s.log = []
+    for i in 0..e.count(log) { s.log.push(e.item(log, i).as_number().to_u8()) }
+    // Only the queue's length shows. A wrong one makes a job of no module.
+    let queued = (e.w.vm.job_len - e.w.vm.job_head).to_u64()
+    if queued != s.queue.len() { s.queue = [(0, false)] }
+    let ps = e.w.global("ps")
+    let kept: Vec<js.Value> = []
+    s.calls = []
+    for i in 0..e.count(ps) {
+        let p = e.item(ps, i)
+        if !kept.contains(p) { kept.push(p) }
+        for k in 0..kept.len() { if kept[k] == p { s.calls.push(k.to_u8() + 1) } }
+    }
+    s.pstate = [.Open]
+    s.perr = [0]
+    for p in kept {
+        let o = e.w.vm.obj(p)
+        s.pstate.push(if o.b == 0 { .Open } else if o.b == 1 { .Ok } else { .Err })
+        let message = if o.b == 2 { e.w.get(o.value, "message") } else { js.UNDEFINED }
+        let name = js.run.world_tests.text(e.w.vm, message)
+        s.perr.push(if o.b == 2 && name.len() == 2 { name.byte(1) - '0' } else { 0 })
+    }
+    e.seen = s
+}
+
+impl verify.Sut<State, Act> for Loader {
+    fn reset(mut e: Self) {
+        e.w.back()
+        e.w.vm.modules = true
+        e.shadow = start(e.graph.clone())
+        e.look()
+    }
+
+    fn apply(mut e: Self, a: Act) fails { verify.Refused } {
+        match a {
+            .Evaluate(m) => {
+                let key = std.bytes.of_str("m$m.js")
+                let out = js.module.evaluate(mut e.w.vm, key)
+                let .Value(p) = out else { fail verify.Refused {} }
+                e.w.vm.extra_roots[0] = p
+                let keep = e.w.global("keep")
+                let kept = js.engine.call(mut e.w.vm, keep, js.UNDEFINED, [e.w.vm.extra_roots[0]])
+                assert kept is .Value(_)
+            },
+            .Gate { m, to } => {
+                let open = e.w.global("open")
+                let args: [js.Value; 2] = [js.Value.of_u32(m.to_u32()), js.Value.boolean(to == .Ok)]
+                let out = js.engine.call(mut e.w.vm, open, js.UNDEFINED, args)
+                assert out is .Value(_)
+            },
+            .Drain => {
+                let status = js.engine.run_jobs(mut e.w.vm)
+                assert status == .Done
+            },
+            .Rest => {},
+        }
+        let good = Modules { calls: 2, bug: .None, only: .None }
+        let .Some(next) = verify.Model.step(good, e.shadow, a) else { fail verify.Refused {} }
+        e.shadow = next
+        e.look()
+    }
+
+    fn observe(e: Self) -> State { e.seen.clone() }
+}
+
+/// What `log` holds after module `a.js` of `files` ran, or the error of a load that failed.
+priv fn logged(mut w: js.run.world_tests.World, files: Vec<(str, str)>) -> str {
+    w.back()
+    match load(mut w, files, "a.js") {
+        .Value(_) => {},
+        .Threw(e) => {
+            let message = w.get(e, "message")
+            return js.run.world_tests.text(w.vm, message)
+        },
+        _ => return "another end",
+    }
+    let out = js.module.evaluate(mut w.vm, b"a.js")
+    assert out is .Value(_)
+    let status = js.engine.run_jobs(mut w.vm)
+    while status == .Asking {
+        let next = answer(mut w, files)
+        status = if next is .Asking { .Asking } else { .Done }
+    }
+    w.script("globalThis.log = log.join()")
+    let log = w.global("log")
+    js.run.world_tests.text(w.vm, log)
+}
+
+test "modules bind, link and import" {
+    let w = Loader.new(js.engine.MODULES_JS).w
+    let names = "export let n = 1; export function up() { n++; return n } export default class { x = 5 } export const last = 7"
+    let cases: [(Vec<(str, str)>, str); 9] = [
+        ([("a.js", "import { n, up, last } from './b.js'; log.push(n, up(), n, last)"), ("b.js", names.clone())], "1,2,2,7"),
+        ([("a.js", "import D, * as ns from './b.js'; log.push(new D().x, Object.keys(ns).join('+'))"), ("b.js", names.clone())], "5,default+last+n+up"),
+        ([("a.js", "export { n as m } from './b.js'; import { m } from './a.js'; log.push(m)"), ("b.js", names.clone())], "1"),
+        ([("a.js", "import { g } from './b.js'; export function f() { return 'f' } log.push(g())"), ("b.js", "import { f } from './a.js'; export const g = () => f() + 'g'; log.push(f())")], "f,fg"),
+        ([("a.js", "import { x } from './b.js'; export const y = 1"), ("b.js", "import { y } from './a.js'; try { y } catch (e) { log.push(e.message) } export const x = 1")], "y is not initialized"),
+        ([("a.js", "import { nope } from './b.js'"), ("b.js", names.clone())], "export 'nope' not found in module 'b.js'"),
+        ([("a.js", "import './c.js'")], "could not load module 'c.js'"),
+        ([("a.js", "log.push((await import('./b.js')).last); log.push(import.meta.url)"), ("b.js", names.clone())], "7,a.js"),
+        ([("a.js", "import d from './b.json' with { type: 'json' }; log.push(d.k)"), ("b.json", "{ \"k\": 4 }")], "4"),
+    ]
+    for i in 0..cases.len() {
+        assert logged(mut w, cases[i].0) == cases[i].1
+    }
+}
+
+/// What driving graph `g` through the engine shows.
+priv fn follow(mut e: Loader, g: Graph) -> verify.Proof<Act> {
+    let sp = verify.spec<Modules, State, Act>(Modules { calls: 2, bug: .None, only: .Some(g.clone()) })
+    let space = sp.try_explore(.{ name: "modules" }).space
+    e.load(g)
+    sp.try_conform(space, mut e, .{ name: "modules" })
+}
+
+test "modules.js follows Modules.tla" {
+    let e = Loader.new(js.engine.MODULES_JS)
+    for g in graphs() { follow(mut e, g).assert_proved() }
+}
+
+test "a bug planted in modules.js leaves the model" {
+    let text = std.text.from_utf8_lossy(js.engine.MODULES_JS)
+    let sync_tla = Graph { deps: [[], [2], []], kind: [.Sync, .Sync, .Tla] }
+    let sync_throw = Graph { deps: [[], [2], []], kind: [.Sync, .Sync, .Throw] }
+    let plants: [(str, str, str, Graph); 5] = [
+        ("rerun_async", "if (m.status === EVALUATING_ASYNC || m.status === EVALUATED) {\n      if (m.hasError)",
+            "if (m.status === EVALUATED) {\n      if (m.hasError)", sync_tla.clone()),
+        ("no_wait", "if (m.pending > 0 || m.meta.tla) {", "if (m.meta.tla) {", sync_tla.clone()),
+        ("resolve_on_error", "c.reject(e)\n      return c.promise", "c.resolve(undefined)\n      return c.promise", sync_throw.clone()),
+        ("drop_released", "for (const x of list) {", "for (const x of list.slice(1)) {", sync_tla.clone()),
+        ("fresh_promise", "    if (m.capability !== undefined) return m.capability.promise\n", "", sync_throw.clone()),
+    ]
+    for (name, find, put, g) in plants {
+        assert text.contains(find)
+        let e = Loader.new(std.bytes.of_str(text.replace(find, put)))
+        verify.breaks(name.clone(), follow(mut e, g), .{}).assert_caught()
+    }
+}

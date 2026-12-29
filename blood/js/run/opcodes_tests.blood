@@ -1,0 +1,215 @@
+// Each opcode group against answers worked out by hand from ECMA-262. A program is the body of a
+// function, and its answer is the text of what it returns.
+namespace js.run.opcodes_tests
+
+priv struct Case { source: str, want: str }
+
+priv fn case(move source: str, move want: str) -> Case { Case { source, want } }
+
+/// What `source` returns, or the text of `log` when it returns undefined and left one.
+priv fn answer(mut w: js.run.world_tests.World, source: str, kind: js.compiler.Kind) -> str {
+    w.back()
+    w.vm.compiles = true
+    let v = w.run("globalThis.r = (function () { $source })()", kind)
+    assert js.engine.run_jobs(mut w.vm) == .Done
+    v = w.global("r")
+    if v == js.UNDEFINED { v = w.global("log") }
+    js.run.world_tests.text(w.vm, v)
+}
+
+/// Checks each program as a script, which is strict.
+priv fn check(cases: [Case]) needs { std.test.Asserts } { check_as(cases, .Script) }
+
+priv fn check_as(cases: [Case], kind: js.compiler.Kind) needs { std.test.Asserts } {
+    let w = js.run.world_tests.world("")
+    for c in cases {
+        let got = answer(mut w, c.source, kind)
+        assert "${c.source} => $got" == "${c.source} => ${c.want}"
+    }
+}
+
+test "constants, the stack and registers" {
+    check([
+        case("return [undefined, null, true, false, -5, 127, 128, 1e9, 1.5].join()", ",,true,false,-5,127,128,1000000000,1.5"),
+        case("let a = 1, b = 2, c = 3; [a, b, c] = [c, a, b]; return a * 100 + b * 10 + c", "312"),
+        case("let o = { n: 5 }; let r = o.n++ + ++o.n; return r + ',' + o.n", "12,7"),
+        case("let a = [1, 2]; let i = 0; a[i++] += 10; return a.join() + i", "11,21"),
+        case("let x = 3; return x + (x = 4) + x", "11"),
+        case("const o = {}; o.a ||= 1; o.a &&= 7; o.b ??= 9; return o.a + o.b", "16"),
+    ])
+}
+
+test "numbers" {
+    check([
+        case("return 2147483647 + 1", "2147483648"),
+        case("return -2147483648 - 1", "-2147483649"),
+        case("return 65536 * 65536", "4294967296"),
+        case("return 1 / (-0) === -Infinity && 1 / (0 * -1) === -Infinity && 1 / (-4 % 2) === -Infinity", "true"),
+        case("return [7 % 3, -7 % 3, 7 % -3, 5.5 % 2].join()", "1,-1,1,1.5"),
+        case("return 1 % 0", "NaN"),
+        case("return [2 ** 10, 2 ** -1, 7 / 2].join()", "1024,0.5,3.5"),
+        case("return [5 & 3, 5 | 3, 5 ^ 3, ~5].join()", "1,7,6,-6"),
+        case("return [1 << 31, 1 << 32, -8 >> 1, -8 >>> 28, -1 >>> 0].join()", "-2147483648,1,-4,15,4294967295"),
+        case("return 4294967296 | 0", "0"),
+        case("let i = 2147483647; i++; let j = -2147483648; j--; return i + ',' + j", "2147483648,-2147483649"),
+        case("let a = '5'; a++; let b = '5'; b = +b; return a + -b", "1"),
+        case("let s = 0; for (let i = 0; i < 100; i++) s += i % 7 * 2; return s", "590"),
+        case("return [5n + 3n, 2n ** 70n, -7n / 2n, -7n % 2n, ~5n, 1n << 65n].join()",
+            "8,1180591620717411303424,-3,-1,-6,36893488147419103232"),
+        case("try { 1n + 1 } catch (e) { return e.name }", "TypeError"),
+    ])
+}
+
+test "comparisons and conversions" {
+    check([
+        case("return [1 < 2, 2 <= 2, 'b' > 'a', 'a' >= 'b', '10' < '9', '10' < 9].join()", "true,true,true,false,true,false"),
+        case("return [NaN < 1, NaN >= 1, NaN === NaN, NaN != NaN].join()", "false,false,false,true"),
+        case("return [null == undefined, null === undefined, 0 == '', '1' == 1, 1n == 1, 2n > 1].join()", "true,false,true,true,true,true"),
+        case("return [0 === -0, 'ab' === 'a' + 'b', [] == '', ({}) == ({})].join()", "true,true,true,false"),
+        case("return [typeof 1, typeof 'a', typeof null, typeof undefined, typeof nope, typeof (() => 1), typeof 1n, typeof Symbol()].join()",
+            "number,string,object,undefined,undefined,function,bigint,symbol"),
+        case("return ['a' in { a: 1 }, 1 in [5], [] instanceof Array, ({}) instanceof Array].join()", "true,false,true,false"),
+        case("return { valueOf() { return 4 } } * 2 + `$${ { toString() { return 'x' } } }`", "8x"),
+        case("try { return Symbol() + '' } catch (e) { return e.name }", "TypeError"),
+        case("return !'' && !!'0' && void 0 === undefined", "true"),
+    ])
+}
+
+test "jumps" {
+    check([
+        case("let s = ''; for (let i = 0; i < 9; i++) { if (i == 2) continue; if (i == 5) break; s += i } return s", "0134"),
+        case("let s = ''; o: for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) { if (j == 1) continue o; s += i + '' + j }; return s", "001020"),
+        case("const f = x => { switch (x) { case 1: return 'a'; case 2: case 3: x = 'b'; break; default: return 'd' } return x }; return f(1) + f(2) + f(3) + f(4)", "abbd"),
+        case("let n = 0; do n++; while (n < 5); while (n < 8) n++; return n", "8"),
+        case("const o = { a: { b: 0 } }; return [o?.a?.b, o.x?.b.c.d, o.x?.(1), o.a.b ?? 5, null ?? 6, 0 || 7, 1 && 8].join()", "0,,,0,6,7,8"),
+        case("let s = ''; for (const k in { b: 1, a: 2, 1: 3 }) s += k; return s", "1ba"),
+        case("let s = ''; for (const k in [7, , 8]) s += k; return s", "02"),
+    ])
+}
+
+test "variables and closures" {
+    check([
+        case("const fs = []; for (let i = 0; i < 3; i++) fs.push(() => i++); return fs.map(f => f() + f()).join()", "1,3,5"),
+        case("var fs = []; for (var i = 0; i < 3; i++) fs.push(() => i); return fs.map(f => f()).join()", "3,3,3"),
+        case("try { x; let x = 1 } catch (e) { return e.name }", "ReferenceError"),
+        case("try { const x = 1; x = 2 } catch (e) { return e.name }", "TypeError"),
+        case("try { nope } catch (e) { return e.message }", "nope is not defined"),
+        case("const c = () => { let n = 0; return { up: () => ++n, down: () => --n } }; const a = c(), b = c(); a.up(); a.up(); b.down(); return a.up() + ',' + b.up()", "3,0"),
+        case("return f() + g; function f() { return g === undefined ? 1 : 2 } var g = 5", "NaN"),
+        case("globalThis.gg = 1; gg += 4; return gg + delete globalThis.gg + typeof gg", "6undefined"),
+        case("return (function f(n) { return n < 2 ? 1 : n * f(n - 1) })(10)", "3628800"),
+    ])
+}
+
+test "objects and properties" {
+    check([
+        case("const k = 'z'; const o = { a: 1, [k + 1]: 2, get g() { return this.a + 1 }, set g(v) { this.a = v } }; o.g = 9; return o.g + o.z1", "12"),
+        case("const o = { a: 1, b: 2, c: 3 }; const { a, ...r } = o; delete o.b; return Object.keys(r).join() + Object.keys(o).join() + a", "b,ca,c1"),
+        case("const o = { ...{ a: 1, b: 2 }, b: 3, ...null }; return JSON.stringify(o)", "{\"a\":1,\"b\":3}"),
+        case("const p = { hi() { return 'p' + this.x } }; const o = { __proto__: p, x: 1, hi() { return super.hi() + 'o' } }; return o.hi()", "p1o"),
+        case("'use strict'; try { Object.freeze({ a: 1 }).a = 2 } catch (e) { return e.name }", "TypeError"),
+        case("try { null.x } catch (e) { return e.name }", "TypeError"),
+        case("try { ({}).x() } catch (e) { return e.name }", "TypeError"),
+        case("const o = {}; for (let i = 0; i < 40; i++) o['k' + i] = i; let s = 0; for (let i = 0; i < 40; i += 2) delete o['k' + i]; for (const k in o) s += o[k]; return s", "400"),
+        case("return 'abc'[1] + 'abc'.length + 'abc'[5]", "b3undefined"),
+        case("const p = new Proxy({}, { get: (t, k) => k + '!', has: () => true, deleteProperty: () => true }); return p.q + ('z' in p) + delete p.q", "q!truetrue"),
+        case("const o = {}; o[Symbol.iterator] = 1; o[1.5] = 2; o[-1] = 3; return Object.keys(o).join()", "1.5,-1"),
+    ])
+}
+
+test "arrays" {
+    check([
+        case("const a = [1, , 3, ...'ab', ...[7, 8]]; return a.length + ',' + (1 in a) + ',' + a.join('')", "7,false,13ab78"),
+        case("const a = []; for (let i = 0; i < 50; i++) a[i] = i * i; let s = 0; for (let i = 0; i < a.length; i++) s += a[i]; return s", "40425"),
+        case("const a = [1, 2, 3]; a.length = 1; a[3] = 9; return a.length + ',' + a[2] + ',' + a[3]", "4,undefined,9"),
+        case("const [a, , b = 5, ...c] = [1, 2, undefined, 3, 4]; return [a, b, c.length].join()", "1,5,2"),
+        case("const t = new Uint8Array(4); t[0] = 257; t[1] = -1; t[9] = 5; return t.join() + t.length", "1,255,0,04"),
+        case("const t = new Float64Array([1.5, 2.5]); let s = 0; for (let i = 0; i < t.length; i++) s += t[i]; return s", "4"),
+        case("const a = [3, 1, 2]; a['1'] = 7; return a['0'] + a[1] + a['length']", "13"),
+    ])
+}
+
+test "calls" {
+    check([
+        case("const f = (a, b = a + 1, ...c) => [a, b, c.length].join(); return f(1) + ';' + f(1, 5, 6, 7) + ';' + f(...[1, undefined, 3])", "1,2,0;1,5,2;1,2,1"),
+        case("return (function () { return arguments.length + arguments[1] })(4, 5, 6)", "8"),
+        case("return (function (a) { arguments[0] = 9; return a })(1)", "1"),
+        case("function P(x) { this.x = x; this.t = new.target === P } const p = new P(3); return p.x + ',' + p.t + ',' + (p instanceof P)", "3,true,true"),
+        case("function P(...a) { return { n: a.length } } return new P(...[1, 2], 3).n", "3"),
+        case("return Math.max(...[3, 9, 4], 5) + [1, 2, 3].map(x => x * 2).reduce((a, b) => a + b)", "21"),
+        case("const t = (s, ...v) => s.raw.join('|') + v.join(); return t`a$${1}b$${2}c`", "a|b|c1,2"),
+        case("const b = function (x) { return this.k + x }.bind({ k: 10 }, 5); return b() + b.call({ k: 1 })", "30"),
+        case("try { (function f() { f() })() } catch (e) { return e.name }", "RangeError"),
+        case("try { let u; u() } catch (e) { return e.name }", "TypeError"),
+        case("return eval('1 + 2') + new Function('a', 'b', 'return a * b')(4, 5)", "23"),
+    ])
+}
+
+test "classes" {
+    check([
+        case("class A { #p = 1; static s = 4; f = this.#p + 1; get p() { return this.#p } inc() { this.#p++; return this } static has(o) { return #p in o } } const a = new A; return [a.inc().p, a.f, A.s, A.has(a), A.has({})].join()", "2,2,4,true,false"),
+        case("class A { constructor(x) { this.x = x } hi() { return 'A' + this.x } } class B extends A { constructor() { super(7); this.y = 1 } hi() { return super.hi() + 'B' + this.y } } return new B().hi()", "A7B1"),
+        case("class A { constructor(...a) { this.n = a.length } } class B extends A {} return new B(1, 2, 3).n", "3"),
+        case("class A {} class B extends A { constructor() {} } try { new B } catch (e) { return e.name }", "ReferenceError"),
+        case("class A {} try { A() } catch (e) { return e.name }", "TypeError"),
+        case("class A { #x; static r(o) { return o.#x } } try { A.r({}) } catch (e) { return e.name }", "TypeError"),
+        case("let s = ''; class A { static { s += 'b' } static ['m' + 1]() { return s } } return A.m1()", "b"),
+        case("class A extends Array { last() { return this[this.length - 1] } } const a = new A; a.push(4, 5); return a.last() + a.length", "7"),
+        case("class A { static #m() { return 3 } static go() { return A.#m() } accessor z = 2 } return A.go() + new A().z", "5"),
+    ])
+}
+
+test "exceptions" {
+    check([
+        case("let s = ''; try { s += 'a'; throw 1 } catch (e) { s += e } finally { s += 'f' } return s", "a1f"),
+        case("return (() => { try { return 'a' } finally { return 'b' } })()", "b"),
+        case("let s = ''; for (const x of [1, 2, 3]) { try { if (x == 2) continue; s += x } finally { s += 'f' } } return s", "1ff3f"),
+        case("let s = ''; try { try { throw new Error('x') } finally { s += 'i' } } catch ({ message }) { s += message } return s", "ix"),
+        case("const f = () => { try { throw 1 } catch { try { throw 2 } catch (e) { return e } finally { g = 3 } } }; let g; return f() + g", "5"),
+        case("let s = ''; { using a = { [Symbol.dispose]() { s += 'a' } }; using b = { [Symbol.dispose]() { s += 'b' } }; s += '-' } return s", "-ba"),
+    ])
+}
+
+test "iterators and generators" {
+    let walk = "let s = ''; const it = { [Symbol.iterator]() { let i = 0; return { next: () => ({ value: i, done: i++ > 3 }), return() { s += 'R'; return {} } } } };"
+    check([
+        case("$walk for (const x of it) { s += x } return s", "0123"),
+        case("$walk for (const x of it) { s += x; if (x == 1) break } return s", "01R"),
+        case("$walk const [a, b] = it; return a + b + s", "1R"),
+        case("$walk const [...a] = it; return a.join() + s", "0,1,2,3"),
+        case("$walk try { for (const x of it) throw x } catch (e) { return e + s }", "0R"),
+        case("function* g(a) { const b = yield a; const c = yield a + b; return c * 2 } const i = g(1); return [i.next().value, i.next(5).value, i.next(4).value, i.next().done].join()", "1,6,8,true"),
+        case("function* g() { try { yield 1; yield 2 } finally { yield 3 } } const i = g(); i.next(); return [i.return(9).value, i.next().value, i.next().value].join()", "3,9,"),
+        case("function* g() { try { yield 1 } catch (e) { yield e + 1 } } const i = g(); i.next(); return i.throw(4).value", "5"),
+        case("function* a() { const r = yield* b(); yield r } function* b() { yield 1; yield 2; return 3 } return [...a()].join()", "1,2,3"),
+        case("return new Map([[1, 2], [3, 4]]).size + [...new Set([1, 1, 2])].length + Object.fromEntries([['a', 5]]).a", "9"),
+    ])
+}
+
+test "promises and async functions" {
+    let start = "const s = []; const t = x => { s.push(x); globalThis.log = s.join('') };"
+    check([
+        case("$start (async () => { t(1); await null; t(3); await null; t(5) })(); Promise.resolve().then(() => t(4)); t(2)", "12345"),
+        case("$start (async () => { try { await Promise.reject(7) } catch (e) { t(e) } finally { t('f') } return 8 })().then(t)", "7f8"),
+        case("$start async function* g() { yield 1; yield Promise.resolve(2); try { yield 3 } finally { t('F') } } (async () => { for await (const x of g()) { t(x); if (x == 3) break } t('e') })()", "123Fe"),
+        case("$start (async () => { for await (const x of [Promise.resolve(1), 2]) t(x) })()", "12"),
+        case("$start Promise.all([1, Promise.resolve(2)]).then(v => t(v.length)); Promise.race([new Promise(() => {}), 5]).then(t)", "25"),
+        case("$start ({ then(f) { t('T'); f(6) } }); (async () => t(await { then(f) { t('T'); f(6) } }))()", "T6"),
+    ])
+}
+
+test "sloppy code" {
+    check_as([
+        case("return (function (a) { arguments[0] = 9; return a })(1)", "9"),
+        case("return (function (a) { a = 5; return arguments[0] })(1)", "5"),
+        case("return (function (a) { 'use strict'; arguments[0] = 9; return a })(1)", "1"),
+        case("var o = { x: 1 }; with (o) { x = 2; var y = x } return o.x + y", "4"),
+        case("with ({ f() { return this.k }, k: 3 }) return f()", "3"),
+        case("var x = 8; with ({ [Symbol.unscopables]: { x: true }, x: 1 }) return x", "8"),
+        case("zz = 5; var gone = delete zz; return gone + typeof zz", "trueundefined"),
+        case("var kept = 1; return delete kept", "false"),
+        case("return (function () { return this === globalThis })()", "true"),
+        case("eval('var q = 4'); debugger; return q", "4"),
+        case("Object.freeze(globalThis.fz = { a: 1 }).a = 2; return fz.a", "1"),
+    ], .ClassicScript)
+}

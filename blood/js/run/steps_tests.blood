@@ -1,0 +1,308 @@
+// Two ways to run a program that must agree. `fast` and its loops only shorten what `step` does,
+// so a run through `step_once` alone returns the same answer for the same fuel and leaves the same
+// heap. A run cut into slices of random fuel ends as a run in one piece, for the same fuel.
+//
+// A generated program is the body of a function over three numbers, an array, an object, a class, a
+// closure and a generator. Its loops are bounded, and one kind runs long enough for `js.loop`.
+// `fast` reuses a string that it joined, forgets it at a pause, and calls a native or resumes a
+// generator without some of the cells `step` makes, as in Zig. A program with any of these compares
+// its answer and its fuel, but not its heap.
+namespace js.run
+
+/// How a trial runs its program.
+@derive(Copy, Eq)
+priv enum Way { Whole, Plain, Sliced }
+
+/// A defect planted in one of the two runs, which stands for one in the interpreter.
+@derive(Copy, Eq)
+priv enum Slip {
+    None
+    /// A plain `Sub` spends a unit of fuel.
+    Fuel
+    /// A plain `Mod` leaves the dividend.
+    Rest
+    /// A plain call leaves a cell more on the heap.
+    Cell
+    /// A pause loses a unit of fuel.
+    Pause
+    /// A pause runs one instruction that another run then repeats.
+    Again
+}
+
+/// What a run shows: its answer, the fuel it spent, and its heap.
+@derive(Eq)
+priv struct Seen { out: str, spent: u64, top: u32, heap: u64 }
+
+/// The JSON of `v`.
+priv fn json(mut w: js.run.world_tests.World, v: js.Value) -> str {
+    let scope = w.global("JSON")
+    let f = w.get(scope, "stringify")
+    w.vm.fuel = std.u64.MAX
+    match js.execution.call(mut w.vm, f, scope, [v]) {
+        .Value(s) => js.run.world_tests.text(w.vm, s),
+        _ => "no text",
+    }
+}
+
+priv const FUEL: u64 = 2_000_000
+
+/// `run_frames` without `fast`.
+priv fn plain(mut vm: js.Vm, floor: u32, slip: Slip) -> js.Status {
+    let edges: u32 = 0
+    let retry = js.gc.Retry {}
+    while vm.fp > floor {
+        if vm.realm.primary != 0 {
+            let home = vm.heap.obj(vm.frame().closure).pad2
+            vm.select_realm(home)
+        }
+        let at = current(mut vm)
+        let op = js.op_of(vm.heap.bytes[at.ip])
+        let depth = vm.fp
+        if slip == .Fuel && op == .Sub { vm.fuel -= 1 }
+        if slip == .Cell && op == .Call { let _ = try vm.heap.raw_cell(js.RAW_BYTES, 1) }
+        let end = window_end(vm, at.len, at.base, at.code, at.ip).to_u32()
+        let keep = if slip == .Rest && op == .Mod { Option<js.Value>.Some(vm.at(end - 2)) } else { Option<js.Value>.None }
+        if step_once(mut vm, floor, mut edges, mut retry) is .Some(status) { return status }
+        if keep is .Some(v) && vm.fp == depth { vm.land(end - 2, v) }
+    }
+    .Done
+}
+
+/// Runs the function in extra root 0.
+priv fn trial(mut w: js.run.world_tests.World, way: Way, slip: Slip, mut t: std.Tape) -> Seen {
+    w.vm.fuel = FUEL
+    w.vm.fuel_overdraft = 0
+    let f = w.vm.extra_roots[0]
+    let out: js.execution.Outcome = .Exited
+    if way == .Plain {
+        w.vm.put(0, js.UNDEFINED)
+        w.vm.put(1, f)
+        w.vm.sp = 2
+        let entered = try js.run.enter(mut w.vm, f, js.UNDEFINED, 0, 2, 0, js.FRAME_HOST)
+        assert entered is .Ok(_)
+        out = match plain(mut w.vm, 0, slip) {
+            .Done => {
+                w.vm.sp = 0
+                .Value(w.vm.at(0))
+            },
+            .Threw => .Threw(w.vm.exception),
+            _ => .Exited,
+        }
+    } else {
+        let left = FUEL
+        if way == .Sliced {
+            w.vm.fuel = 1 + t.pick(40)
+            // A native that cannot stop midway spends past its slice.
+            w.vm.fuel_overdraft = FUEL - w.vm.fuel
+        }
+        out = js.execution.call(mut w.vm, f, js.UNDEFINED, [])
+        while out is .OutOfFuel {
+            left = w.vm.fuel + w.vm.fuel_overdraft
+            if left == 0 { break }
+            if slip == .Pause { left -= 1 }
+            w.vm.fuel = std.num.min(1 + t.pick(1 << t.pick(9)), left)
+            w.vm.fuel_overdraft = left - w.vm.fuel
+            if slip == .Again && w.vm.fp > 0 && !w.vm.gc_retry {
+                let i = w.vm.top_frame()
+                let pc = w.vm.frames[i].pc
+                let edges: u32 = 0
+                let retry = js.gc.Retry {}
+                let _ = step_once(mut w.vm, 0, mut edges, mut retry)
+                if w.vm.fp > 0 && w.vm.top_frame() == i { w.vm.frames[i].pc = pc }
+            }
+            let floor = w.vm.paused.floor
+            let base = w.vm.paused.base
+            w.vm.paused = js.NOT_PAUSED
+            out = js.execution.finish(mut w.vm, floor, base)
+        }
+    }
+    let spent = FUEL - w.vm.fuel - w.vm.fuel_overdraft
+    let top = w.vm.heap.top
+    let heap = js.wyhash.hash(w.vm.heap.bytes[0..top.to_u64()], 0)
+    let text = match out {
+        .Value(v) => json(mut w, v),
+        .Threw(_) => "threw",
+        .OutOfFuel => "out of fuel",
+        _ => "another end",
+    }
+    Seen { out: text, spent, top, heap }
+}
+
+/// Draws programs. `natives` allows joined strings, natives and generators.
+@derive(Copy)
+priv struct Pen { natives: bool }
+
+priv const VARS: [str; 3] = ["a", "b", "c"]
+priv const MATH: [str; 13] = ["+", "-", "*", "%", "/", "&", "|", "^", "<<", ">>", ">>>", "-", "+"]
+priv const TESTS: [str; 8] = ["<", "<=", ">", ">=", "===", "!==", "==", "!="]
+
+priv fn Pen.number(p: Pen, mut t: std.Tape, depth: u32) -> str {
+    let v = VARS[t.pick(3)].clone()
+    if depth == 0 {
+        return match t.pick(8) {
+            0 | 1 | 2 => v,
+            3 => "${t.pick(10)}",
+            4 => "-${t.pick(300)}",
+            5 => "o.x",
+            6 => "l[${v} & 3]",
+            _ => "${t.pick(100_000).to_f64() / 8.0}",
+        }
+    }
+    let d = depth - 1
+    match t.pick(18) {
+        0 | 1 | 2 | 3 | 4 | 5 => {
+            let x = p.number(mut t, d)
+            let op = MATH[t.pick(13)].clone()
+            let y = p.number(mut t, d)
+            "($x $op $y)"
+        },
+        6 => {
+            let c = p.test(mut t, d)
+            let x = p.number(mut t, d)
+            let y = p.number(mut t, d)
+            "($c ? $x : $y)"
+        },
+        7 => "inc(${p.number(mut t, d)})",
+        8 => "pick(${p.number(mut t, d)}, ${p.number(mut t, d)})",
+        9 => "k.add(${p.number(mut t, d)}).w",
+        10 | 11 if !p.natives => "~(${p.number(mut t, d)})",
+        10 => "Math.floor(${p.number(mut t, d)})",
+        11 => "Math.max(${p.number(mut t, d)}, ${p.number(mut t, d)})",
+        12 => "l.length",
+        13 => "(${v}++)",
+        14 => "fib(${t.pick(7)})",
+        15 => "(l[(${p.number(mut t, d)}) & 7] ?? 1)",
+        16 => if p.natives { "('s' + (${p.number(mut t, d)}) + $v).length" } else { "+!($v)" },
+        _ => "-(${p.number(mut t, d)})",
+    }
+}
+
+priv fn Pen.test(p: Pen, mut t: std.Tape, depth: u32) -> str {
+    let x = p.number(mut t, depth)
+    let op = TESTS[t.pick(8)].clone()
+    let y = p.number(mut t, depth)
+    if depth > 0 && t.pick(4) == 0 { "($x $op $y && ${p.test(mut t, 0)})" } else { "$x $op $y" }
+}
+
+priv fn Pen.block(p: Pen, mut t: std.Tape, depth: u32) -> str {
+    let out = ""
+    for _ in 0..1 + t.pick(3) { out.push(p.statement(mut t, depth)) }
+    out
+}
+
+priv fn Pen.statement(p: Pen, mut t: std.Tape, depth: u32) -> str {
+    let v = VARS[t.pick(3)].clone()
+    let e = p.number(mut t, 2)
+    let kinds: u64 = if depth == 0 { 9 } else { 19 }
+    let i = "i$depth"
+    match t.pick(kinds) {
+        0 | 1 => "$v = $e; ",
+        2 => "$v += $e; ",
+        3 => "l[($v & 7)] = $e; ",
+        4 => "o.x = $e; ",
+        5 => "o['k' + ($v & 3)] = $e; ",
+        6 if !p.natives => "if (l.length < 30) l[l.length] = $e; ",
+        6 => "if (l.length < 30) l.push($e); ",
+        7 => "$v -= $e; ",
+        8 => "o.x++; ",
+        9 | 10 => "if (${p.test(mut t, 1)}) { ${p.block(mut t, depth - 1)}} else { ${p.block(mut t, depth - 1)}} ",
+        11 | 12 => "for (let $i = 0; $i < ${t.pick(6)}; $i++) { ${p.block(mut t, depth - 1)}$v += $i; } ",
+        13 => "for (let $i = 0; $i < ${60 + t.pick(200)}; $i++) { $v = ($v + $i * ${t.pick(9)}) % 1000; } ",
+        14 => "for (let $i = 0; $i < l.length * ${1 + t.pick(30)}; $i++) $v += l[$i % l.length] | 0; ",
+        15 => "try { if (${p.test(mut t, 1)}) throw $e; ${p.block(mut t, depth - 1)}} catch (x) { $v = x; } finally { o.x += 1; } ",
+        16 => "for (const x of l) { if (x > 50) continue; $v += x; } ",
+        17 if p.natives => "for (const x of g(${t.pick(5)})) { $v += x; if ($v > 400) break; } ",
+        _ => "switch ($v & 3) { case 0: $v = $e; case 1: b++; break; default: o.y = $v; } ",
+    }
+}
+
+priv fn Pen.program(p: Pen, mut t: std.Tape) -> str {
+    let body = ""
+    for _ in 0..1 + t.pick(5) { body.push(p.statement(mut t, 2)) }
+    let tables = "let a = 1, b = 7, c = -3; const l = [5, 6.5, 70], o = { x: 1, y: 2 }; "
+    let calls = "const inc = x => x + 1; function pick(x, y) { return x < 3 ? x : y } function fib(n) { return n < 2 ? n : fib(n - 1) + fib(n - 2) } "
+    let more = "function* g(n) { for (let i = 0; i < n; i++) yield i * a } class K { constructor(v) { this.v = v } add(d) { this.v = (this.v + d) % 97; return this } get w() { return this.v * 2 } } const k = new K(4); "
+    "return function () { $tables$calls$more${body}return [a, b, c, l, o, k.v] }"
+}
+
+/// What `source` shows run `way`.
+priv fn show(mut w: js.run.world_tests.World, source: str, way: Way, slip: Slip, mut t: std.Tape) -> Seen {
+    w.back()
+    w.script("globalThis.made = (function () { $source })()")
+    w.vm.extra_roots[0] = w.global("made")
+    trial(mut w, way, slip, mut t)
+}
+
+/// Whether a drawn program ends alike run whole and run `way`.
+priv fn alike(mut w: js.run.world_tests.World, mut t: std.Tape, way: Way, slip: Slip) -> bool {
+    let pen = Pen { natives: t.bool() }
+    let source = pen.program(mut t)
+    let x = show(mut w, source, .Whole, .None, mut t)
+    let y = show(mut w, source, way, slip, mut t)
+    t.show("program", source)
+    t.show("whole", "${x.out} ${x.spent} ${x.top}")
+    t.show("other", "${y.out} ${y.spent} ${y.top}")
+    if pen.natives { x.out == y.out && x.spent == y.spent } else { x == y }
+}
+
+test "plain steps end as the fast loop does" {
+    let w = js.run.world_tests.world("")
+    verify.property(seed: 41, trials: 1000) { mut t => alike(mut w, mut t, .Plain, .None) }
+}
+
+test "random slices end as one run does" {
+    let w = js.run.world_tests.world("")
+    verify.property(seed: 43, trials: 1000) { mut t => alike(mut w, mut t, .Sliced, .None) }
+}
+
+test "a slip in one of the two runs shows" {
+    let w = js.run.world_tests.world("")
+    let slips: [(str, Way, Slip); 5] = [
+        ("fuel", .Plain, .Fuel), ("rest", .Plain, .Rest), ("cell", .Plain, .Cell),
+        ("pause", .Sliced, .Pause), ("again", .Sliced, .Again),
+    ]
+    for (name, way, slip) in slips {
+        let proof = verify.check(.{ name: "runs", seed: 47, trials: 100, shrink_replays: 4 }) { mut t =>
+            alike(mut w, mut t, way, slip)
+        }
+        verify.breaks(name, proof, .{}).assert_caught()
+    }
+}
+
+/// Runs the function in extra root 0, answering each question with 0.5: its outcome, the fuel it
+/// spent, and the number of questions.
+priv fn answered(mut w: js.run.world_tests.World) -> (str, u64, u32) {
+    w.vm.fuel = FUEL
+    let f = w.vm.extra_roots[0]
+    let asked: u32 = 0
+    let out = js.execution.call(mut w.vm, f, js.UNDEFINED, [])
+    while out is .Asking {
+        assert w.vm.ask == .Random
+        asked += 1
+        w.vm.answer = .Some(0.5)
+        out = js.engine.proceed(mut w.vm)
+    }
+    let spent = FUEL - w.vm.fuel
+    let text = if out is .Value(v) { json(mut w, v) } else { "no value" }
+    (text, spent, asked)
+}
+
+test "an instruction that waits for the host spends its fuel once" {
+    let w = js.run.world_tests.world("")
+    let programs: [str; 3] = [
+        "let s = 0; for (let i = 0; i < 5; i++) s += Math.random(); return s",
+        "const f = Math.random; return [f(), f(), f(), f(), f()].reduce((a, b) => a + b)",
+        "return Array.from({ length: 5 }, Math.random).reduce((a, b) => a + b)",
+    ]
+    for p in programs {
+        w.back()
+        w.script("globalThis.made = function () { $p }")
+        w.vm.extra_roots[0] = w.global("made")
+        let (_, alone, none) = answered(mut w)
+        w.vm.serves.random = true
+        let (sum, spent, asked) = answered(mut w)
+        assert none == 0 && asked == 5
+        assert sum == "2.5"
+        assert spent == alone
+    }
+}
