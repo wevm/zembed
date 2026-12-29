@@ -64,7 +64,7 @@ priv fn build(mut vm: js.Vm, codes: Vec<u64>, bug: Bug) -> Made {
 }
 
 priv fn holds(bug: Bug) -> verify.Proof<()> {
-    verify.check(.{ name: "holds", seed: 459, trials: 80, shrink_replays: 100 }) { mut t: std.Tape =>
+    verify.check(.{ name: "holds", seed: 459, trials: 80, shrink_replays: if bug == .None { 100 } else { 4 } }) { mut t: std.Tape =>
         let hides = t.bool()
         let codes = t.vec<u64>(if t.pick(4) == 0 { 70 } else { 6 }) { mut t => t.pick(3) }
         if hides { codes.push(t.pick(6)) }

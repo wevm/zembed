@@ -317,7 +317,7 @@ priv fn model_log(codes: Vec<u64>) -> Vec<str> {
 
 priv fn properties(bug: Bug) -> verify.Proof<()> {
     verify.check_compare<Vec<u64>, Vec<str>>(
-        .{ name: "properties", seed: 10, trials: 60, shrink_replays: 200 },
+        .{ name: "properties", seed: 10, trials: 60, shrink_replays: if bug == .None { 200 } else { 4 } },
         { mut t: std.Tape => t.vec<u64>(80) { mut t => t.pick(1 << 22) } },
         { codes: Vec<u64> => native_log(codes, bug) },
         { codes: Vec<u64> => model_log(codes) },

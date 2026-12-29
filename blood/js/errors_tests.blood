@@ -1,0 +1,31 @@
+// The stack trace limit against values that no number conversion accepts. It waits on `js.typed`
+// and `js.number`, which `js.builtins.setup` needs.
+namespace js.errors_tests
+
+/// The stack of an error thrown while `Error.stackTraceLimit` is `limit`.
+priv fn stack_under(mut vm: js.Vm, limit: js.Value) -> str {
+    let object = js.Value.object(vm.realm.object)
+    let set = js.natives.world_tests.run(mut vm, js.id.ERROR_SET_STACK_TRACE_LIMIT, object, [limit])
+    assert set is .Value(_)
+    vm.push_via(js.id.ARRAY_PROTOTYPE_PUSH)
+    let failed = vm.throw_type("message")
+    vm.via = 0
+    assert failed == .Throw
+    let v = vm.obj(vm.exception).value
+    let out: Vec<u8> = []
+    vm.heap.push_utf8(v.payload(), mut out)
+    std.text.from_utf8_lossy(out)
+}
+
+test "a limit that is no number leaves the stack empty" {
+    let vm = js.natives.world_tests.bare()
+    assert stack_under(mut vm, js.Value.of_u32(10)).contains("push (native)")
+    let .Ok(name) = try vm.text("limit") else { return }
+    vm.heap.set_cell_flags(name.payload(), js.SYMBOL_FLAG)
+    // A conversion that throws would build another stack, and that one another.
+    let top = vm.heap.top
+    assert stack_under(mut vm, js.Value.symbol(name.payload())) == ""
+    assert vm.heap.top - top < 4096
+    assert stack_under(mut vm, js.Value.object(vm.realm.object)) == ""
+    assert stack_under(mut vm, js.Value.of_u32(0)) == ""
+}

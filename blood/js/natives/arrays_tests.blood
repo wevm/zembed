@@ -276,7 +276,7 @@ priv fn model_log(codes: Vec<u64>) -> Vec<str> {
 
 priv fn arrays(bug: Bug) -> verify.Proof<()> {
     verify.check_compare<Vec<u64>, Vec<str>>(
-        .{ name: "arrays", seed: 26, trials: 60, shrink_replays: 200 },
+        .{ name: "arrays", seed: 26, trials: 60, shrink_replays: if bug == .None { 200 } else { 4 } },
         { mut t: std.Tape => t.vec<u64>(60) { mut t => t.pick(1 << 24) } },
         { codes: Vec<u64> => native_log(codes, bug) },
         { codes: Vec<u64> => model_log(codes) },
@@ -341,7 +341,7 @@ priv fn insertion_sort(keys: Vec<u64>) -> Vec<u64> {
 
 priv fn sorts(bug: Bug) -> verify.Proof<()> {
     verify.check_compare<Vec<u64>, Vec<u64>>(
-        .{ name: "sorts", seed: 7, trials: 60, shrink_replays: 200 },
+        .{ name: "sorts", seed: 7, trials: 60, shrink_replays: if bug == .None { 200 } else { 4 } },
         { mut t: std.Tape => t.vec<u64>(100) { mut t => t.pick(6) } },
         { keys: Vec<u64> => native_sort(keys, bug) },
         { keys: Vec<u64> => insertion_sort(keys) },
