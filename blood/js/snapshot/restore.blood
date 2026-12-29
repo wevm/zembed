@@ -1,0 +1,432 @@
+// Ports src/restore.zig at 6818f0cd.
+//
+// Validates register programs, resume points and the roots a run reads by kind (the realm, its
+// records, the job queue and natives) after `js.gc.verify_decoding` checks cell boundaries. The
+// window stream serves as a certificate: every edge must agree with its destination.
+//
+// Difference from Zig: an object value may name an engine's own raw or code cell. Where Zig then
+// stops on an assertion, in a queued job, this refuses the snapshot.
+namespace js.snapshot
+
+const INVALID: u32 = 0xFFFF_FFFF
+
+fn is_raw(h: js.Heap, at: u32, kind: u8) -> bool {
+    if at == 0 { return false }
+    let head = h.header(at)
+    head.kind == js.KIND_RAW && head.flags == kind
+}
+
+/// The class of object cell `v` names, or none for another kind of cell.
+fn object_class(h: js.Heap, v: js.Value) -> Option<js.Class> {
+    if !v.is_object() || h.header(v.payload()).kind != js.KIND_OBJECT { return .None }
+    .Some(h.class(v.payload()))
+}
+
+/// How many entries raw cell `at` has room for, `width` bytes each.
+@inline
+fn room(h: js.Heap, at: u32, width: u32) -> u32 { (h.cell_size(at) - 16) / width }
+
+/// The bytes a window map takes: one per instruction byte, and four more each when a register
+/// bound does not fit one.
+fn map_size(len: u32, high: u32) -> u32 { if high < 255 { len } else { len * 5 } }
+
+/// A code cell with its bytecode and the register window map behind it.
+struct Program { bytes: [u8], map: [u8], c: js.Code }
+
+fn load(h: js.Heap, at: u32) -> Option<Program> from { h } {
+    let c = h.code(at)
+    if !is_raw(h, c.code, js.RAW_BYTES) || !is_raw(h, c.consts, js.RAW_VALUES) { return .None }
+    if !is_raw(h, c.caps, js.RAW_BYTES) || !is_raw(h, c.names, js.RAW_VALUES) { return .None }
+    if !is_raw(h, c.lines, js.RAW_BYTES) || h.cell_len(c.lines) % 8 != 0 { return .None }
+    if c.nparams > c.nslots || c.stack > 0x7FFF_FFFF { return .None }
+    if c.nparams == 0 && c.flags & js.CODE_REST != 0 { return .None }
+    if c.name == 0 || h.header(c.name).kind != js.KIND_STRING { return .None }
+    if c.text != 0 && !is_raw(h, c.text, js.RAW_BYTES) { return .None }
+    let ncaps = c.ncaps.to_u32()
+    let high = c.stack + c.nslots.to_u32()
+    if h.cell_size(c.caps) - 16 < ncaps * 4 { return .None }
+    if h.cell_len(c.names) / 8 < c.nslots.to_u32() + ncaps { return .None }
+    let len = h.cell_len(c.code)
+    let all: [u8] = h.raw(c.code)
+    let width: u64 = if high >= 255 { 6 } else { 2 }
+    if len == 0 || len > all.len() / width { return .None }
+    let end = len.to_u64()
+    .Some(Program { bytes: all[..end], map: all[end..end + map_size(len, high).to_u64()], c })
+}
+
+/// The register bound before the instruction at `pc`, or `INVALID` where none starts.
+@inline
+fn Program.bound(p: Program, pc: u32) -> u32 {
+    if pc >= p.bytes.len() { return INVALID }
+    let n = p.map[pc.to_u64()]
+    if n != 255 { return n.to_u32() }
+    if p.map.len() == p.bytes.len() { return INVALID }
+    let wide = std.bytes.load_u32_le(p.map, p.bytes.len() + pc.to_u64() * 4)
+    if wide >= 255 { wide } else { INVALID }
+}
+
+fn Program.check(p: Program, h: js.Heap) -> bool {
+    let slots = p.c.nslots.to_u32()
+    if p.bound(0) != slots { return false }
+    let nconsts = h.cell_len(p.c.consts) / 8
+    let len = p.bytes.len().to_u32()
+    let pc: u32 = 0
+    while pc < len {
+        let b = p.bytes[pc.to_u64()]
+        if b >= js.OP_COUNT { return false }
+        let op = js.op_of(b)
+        let next = pc + op.size()
+        if next > len { return false }
+        for i in pc + 1..next {
+            if p.bound(i) != INVALID { return false }
+        }
+        let before = p.bound(pc)
+        if before != INVALID {
+            if before < slots || before > p.c.stack + slots { return false }
+            if !p.operands(pc, op, nconsts, h) { return false }
+            if !p.edges(pc, op, next, before) { return false }
+        }
+        pc = next
+    }
+    true
+}
+
+fn Program.edges(p: Program, pc: u32, op: js.Op, next: u32, before: u32) -> bool {
+    let effect = op.info()
+    let at = pc.to_u64()
+    let count: u32 = if !effect.dynamic {
+        0
+    } else if op == .MakeArray {
+        js.read_u16(p.bytes, pc + 1).to_u32()
+    } else {
+        p.bytes[at + 1].to_u32()
+    }
+    let heritage: u32 = if op == .MakeClass && p.bytes[at + 3] != 0 { 2 } else { 0 }
+    let inputs = count + effect.pop.to_u32() + heritage
+    let required = match op {
+        .IterNext | .IterValue | .IterRest | .SetFields => 2,
+        .SetHome => 3,
+        .ObjectRest => inputs + 1 + p.bytes[at + 2].to_u32(),
+        _ => inputs,
+    }
+    if before - p.c.nslots.to_u32() < required { return false }
+    let after = before - inputs + effect.push.to_u32()
+    if effect.format == .I32 {
+        let dst = next.to_i64() + js.read_i32(p.bytes, pc + 1).to_i64()
+        if dst < 0 || dst >= p.bytes.len().to_i64() { return false }
+        let expected = match op {
+            .TryBegin => before + 1,
+            .TryFinally => before + 2,
+            .IterNext | .PushResume => before,
+            _ => after,
+        }
+        if p.bound(dst.to_u32()) != expected { return false }
+    }
+    match op {
+        .Ret | .Throw | .ThrowConstAssign | .Jump => true,
+        _ => p.bound(next) == after,
+    }
+}
+
+fn Program.operands(p: Program, pc: u32, op: js.Op, nconsts: u32, h: js.Heap) -> bool {
+    let at = pc.to_u64()
+    let slots = p.c.nslots.to_u32()
+    let u: u32 = match op.format() {
+        .U16 | .U16U8 => js.read_u16(p.bytes, pc + 1).to_u32(),
+        _ => 0,
+    }
+    match op {
+        .GetLoc | .SetLoc | .GetBox | .SetBox | .InitBox | .NewBox | .CopyBox | .BoxSlot | .HoleSlot
+        | .InitThis | .InitNewTarget => u < slots,
+        // A linked module has one environment entry per declaration, not per capture.
+        .EnvBox => u < slots,
+        .GetCap | .SetCap => u < p.c.ncaps.to_u32(),
+        .PushConst => {
+            if u >= nconsts { return false }
+            let v = h.value_at(p.c.consts, u)
+            if !v.is_object() { return true }
+            object_class(h, v) == .Some(.Plain) && h.obj(v.payload()).proto == 0
+        },
+        .GetGlobal | .SetGlobal | .TypeofGlobal | .GetField | .SetField | .GetMethod | .DeleteField
+        | .DefineField | .InitField | .DefineMethod | .ThrowConstAssign | .DeclareGlobal | .DefineGlobal
+        | .DefineMember | .NewPrivate | .CheckVar | .CheckFunction | .CheckLexical | .DeclareLet
+        | .DeclareConst | .InitLexical | .HasGlobal | .DeleteGlobal => {
+            u < nconsts && h.value_at(p.c.consts, u).is_string()
+        },
+        .StrictEval | .MakeClosure | .MakeClass | .SetFields => {
+            if u >= nconsts { return false }
+            let v = h.value_at(p.c.consts, u)
+            if !v.is_object() || h.header(v.payload()).kind != js.KIND_CODE { return false }
+            p.captures(h, v.payload()) && (op != .StrictEval || eval_site(h, v.payload()))
+        },
+        .MakeRegexp => {
+            if u + 2 >= nconsts { return false }
+            let v = h.value_at(p.c.consts, u)
+            v.is_object() && is_raw(h, v.payload(), js.RAW_BYTES)
+                && h.value_at(p.c.consts, u + 1).is_string() && h.value_at(p.c.consts, u + 2).is_string()
+        },
+        .Decorate => p.bytes[at + 1] < 4,
+        .RegPair => {
+            u < slots && at + 7 < p.bytes.len() && p.bytes[at + 3] == js.Op.GetLoc.byte()
+                && math(p.bytes[at + 6], false)
+        },
+        .RegMath => {
+            p.bytes[at + 1].to_u32() < slots && p.bytes[at + 2].to_u32() < slots && math(p.bytes[at + 3], true)
+        },
+        .RefGet | .RefSet | .RefInit | .RefEntry | .RefCopy | .RefParam | .RefThis => false,
+        _ => true,
+    }
+}
+
+fn eval_site(h: js.Heap, at: u32) -> bool {
+    let child = h.code(at)
+    if child.nslots != 0 || load(h, at) is .None { return false }
+    let ncaps = child.ncaps.to_u32()
+    if h.cell_len(child.consts) / 8 != ncaps { return false }
+    for i in 0..ncaps {
+        if !h.value_at(child.names, i).is_string() || h.word_at(child.caps, i) == INVALID { return false }
+        let flag = h.value_at(child.consts, i)
+        if !flag.is_number() { return false }
+        let x = flag.as_number()
+        if !(x >= 0.0 && x <= 15.0 && x.trunc() == x) { return false }
+    }
+    true
+}
+
+fn Program.captures(p: Program, h: js.Heap, at: u32) -> bool {
+    let child = h.code(at)
+    if !is_raw(h, child.caps, js.RAW_BYTES) { return false }
+    let ncaps = child.ncaps.to_u32()
+    if ncaps > room(h, child.caps, 4) { return false }
+    for i in 0..ncaps {
+        let d = h.word_at(child.caps, i)
+        if d == INVALID { continue }
+        let count = if d & 1 == 0 { p.c.nslots } else { p.c.ncaps }
+        if d >> 1 >= count.to_u32() { return false }
+    }
+    true
+}
+
+fn math(tag: u8, unary: bool) -> bool {
+    if tag >= js.OP_COUNT { return false }
+    match js.op_of(tag) {
+        .Inc | .Dec => unary,
+        .Add | .Sub | .Mul | .Div | .Mod | .Band | .Bor | .Bxor | .Shl | .Sar | .Shr | .Lt | .Le | .Gt | .Ge => true,
+        _ => false,
+    }
+}
+
+/// Whether `at` is a closure over code cell `code`.
+fn matches(h: js.Heap, at: u32, code: u32) -> bool {
+    if at == 0 || h.header(at).kind != js.KIND_OBJECT { return false }
+    let o = h.obj(at)
+    o.class == .Closure && o.a == code
+}
+
+fn handler_fits(p: Program, kind: js.HandlerKind, pc: u32, dst: u32, limit: u32) -> bool {
+    if dst < p.c.nslots || dst > limit { return false }
+    match kind {
+        .Iter => pc == 0 && limit - dst >= 2,
+        .Catch => p.bound(pc) == dst + 1,
+        .Finally => p.bound(pc) == dst + 2,
+    }
+}
+
+fn activation(h: js.Heap, o: js.Object) -> bool {
+    if !is_raw(h, o.a, js.RAW_VALUES) || !is_raw(h, o.b, js.RAW_BYTES) { return false }
+    let values = room(h, o.a, 8)
+    let words = room(h, o.b, 4)
+    if values < 5 || words < 4 { return false }
+    let pc = h.word_at(o.b, 0)
+    let n = h.word_at(o.b, 1)
+    let handlers = h.word_at(o.b, 2)
+    if n > values - 5 || handlers > (words - 4) / 3 { return false }
+    let closure = h.value_at(o.a, 0)
+    let code = h.value_at(o.a, 1)
+    if !code.is_object() || h.header(code.payload()).kind != js.KIND_CODE { return false }
+    if !closure.is_object() || !matches(h, closure.payload(), code.payload()) { return false }
+    let .Some(p) = load(h, code.payload()) else { return false }
+    let end = p.bound(pc)
+    if end == INVALID || n < p.c.nslots || end != n && end != n + 1 { return false }
+    for i in 0..handlers {
+        let kind = match h.word_at(o.b, 4 + i * 3) {
+            0 => js.HandlerKind.Catch,
+            1 => js.HandlerKind.Finally,
+            2 => js.HandlerKind.Iter,
+            _ => { return false },
+        }
+        if !handler_fits(p, kind, h.word_at(o.b, 5 + i * 3), h.word_at(o.b, 6 + i * 3), n) { return false }
+    }
+    true
+}
+
+/// What a realm field names: an object, a symbol or interned key string, a realm record, a
+/// callable object, or an object that must be set.
+@derive(Copy, Eq)
+enum FieldKind { Object, Symbol, Key, Record, Callable, Required }
+
+/// The kind of the realm field at index `i` of `Realm.to_words`, which a record's slots follow.
+fn field_kind(i: u32) -> FieldKind {
+    match i {
+        // `primary` and `active`.
+        0 | 1 => .Record,
+        // `global` and `js`.
+        3 | 49 => .Required,
+        // `result_done`, `result_value`, `str_return` and `str_empty`.
+        39 | 40 | 76 | 77 => .Key,
+        // `host` and `modules`.
+        78 | 82 => .Callable,
+        // `sym_iterator` to `sym_is_concat_spreadable`.
+        68 | 69 | 70 | 71 | 72 | 73 | 74 => .Symbol,
+        _ => .Object,
+    }
+}
+
+/// Whether a realm field of `kind` names a cell of that kind, or 0 where it may be empty.
+fn realm_field(h: js.Heap, kind: FieldKind, at: u32) -> bool {
+    if at == 0 { return kind != .Required }
+    let head = h.header(at)
+    match kind {
+        .Symbol => head.kind == js.KIND_STRING && head.flags & js.SYMBOL_FLAG != 0,
+        .Key => head.kind == js.KIND_STRING && head.flags & js.SYMBOL_FLAG == 0,
+        .Record => realm_record(h, at),
+        .Object | .Required => head.kind == js.KIND_OBJECT,
+        .Callable => {
+            if head.kind != js.KIND_OBJECT { return false }
+            let class = h.class(at)
+            class == .Closure || class == .Native
+        },
+    }
+}
+
+/// Whether `at` is a raw value cell that holds every realm field, as `Vm.realm_storage` makes.
+fn realm_record(h: js.Heap, at: u32) -> bool {
+    is_raw(h, at, js.RAW_VALUES) && h.cell_size(at) - 16 >= js.REALM_WORDS * 8
+}
+
+/// Whether a realm, active or saved in a record, names cells of each field's kind. A record's
+/// slots hold each field as an object value or undefined (`Vm.save_realm`).
+fn realm_valid(h: js.Heap, realm: js.Realm) -> bool {
+    if realm.active != 0 && realm.primary == 0 { return false }
+    let words = realm.to_words()
+    for i in 0..js.REALM_WORDS {
+        if !realm_field(h, field_kind(i), words[i.to_u64()]) { return false }
+    }
+    for pass in 0..2 {
+        let record = if pass == 0 { realm.primary } else { realm.active }
+        if record == 0 { continue }
+        for i in 0..js.REALM_WORDS {
+            let v = h.value_at(record, i)
+            if v != js.UNDEFINED && !v.is_object() { return false }
+            let at = if v == js.UNDEFINED { 0 } else { v.payload() }
+            if !realm_field(h, field_kind(i), at) { return false }
+        }
+    }
+    true
+}
+
+/// Whether the queued job at entry `at` of `jobs` holds what `js.promise` reads for its tag: a
+/// promise to settle for tags 0, 1, 4 and 5 unless a handler runs, and a suspended frame for tags
+/// 2 and 3.
+fn job_valid(h: js.Heap, jobs: u32, at: u32) -> bool {
+    let handler = h.value_at(jobs, at)
+    let target = h.value_at(jobs, at + 2)
+    let tag = h.value_at(jobs, at + 3)
+    if !tag.is_number() { return false }
+    let x = tag.as_number()
+    if !(x >= 0.0 && x <= 5.0 && x.trunc() == x) { return false }
+    let promise = object_class(h, target) == .Some(.Promise)
+    match x.to_u32() {
+        // A handler that cannot run settles the promise with the value itself.
+        0 | 1 => promise || is_callable(h, handler) && !target.is_object(),
+        2 | 3 => object_class(h, target) == .Some(.Activation),
+        4 => promise && handler.is_object(),
+        _ => promise,
+    }
+}
+
+fn is_callable(h: js.Heap, v: js.Value) -> bool {
+    let .Some(class) = object_class(h, v) else { return false }
+    class == .Closure || class == .Native || class == .Proxy && h.obj(v.payload()).c != 0
+}
+
+/// Whether the job queue is empty, or a raw value cell holds each queued job's four slots.
+fn jobs_valid(vm: js.Vm) -> bool {
+    if vm.job_head > vm.job_len { return false }
+    if vm.jobs == 0 { return vm.job_len == 0 }
+    if !is_raw(vm.heap, vm.jobs, js.RAW_VALUES) { return false }
+    if vm.job_len.to_u64() * 32 > (vm.heap.cell_size(vm.jobs) - 16).to_u64() { return false }
+    for i in vm.job_head..vm.job_len {
+        if !job_valid(vm.heap, vm.jobs, i * 4) { return false }
+    }
+    true
+}
+
+/// Whether the cells `d` recorded, the realm, the job queue and the frames hold what a run reads
+/// from them without a check of its own.
+fn valid(vm: js.Vm, d: Decoder) -> bool {
+    if !jobs_valid(vm) || !realm_valid(vm.heap, vm.realm) { return false }
+    for i in 0..d.count {
+        if !cell_valid(vm, vm.marks[(d.index + i).to_u64()]) { return false }
+    }
+    let at = d.rest
+    while at < vm.heap.top {
+        if !cell_valid(vm, at) { return false }
+        at += vm.heap.cell_size(at)
+    }
+    frames_valid(vm)
+}
+
+/// The natives of this build (`js.builtins`).
+fn native_count(vm: js.Vm) -> u32 { if vm.modules { js.builtins.ALL_NATIVES } else { js.builtins.NATIVE_COUNT } }
+
+fn cell_valid(vm: js.Vm, at: u32) -> bool {
+    let h: view js.Heap = vm.heap
+    let kind = h.header(at).kind
+    if kind == js.KIND_CODE {
+        let .Some(p) = load(h, at) else { return false }
+        return p.c.source.to_u64() < vm.sources.len() && p.check(h)
+    }
+    if kind != js.KIND_OBJECT { return true }
+    let o = h.obj(at)
+    match o.class {
+        .Activation => activation(h, o),
+        .Native => o.a < native_count(vm) && (o.pad2 == 0 || realm_record(h, o.pad2)),
+        .Closure => {
+            if o.a == 0 || h.header(o.a).kind != js.KIND_CODE || !is_raw(h, o.b, js.RAW_VALUES) { return false }
+            o.c >= h.code(o.a).ncaps && o.c <= room(h, o.b, 8)
+        },
+        _ => true,
+    }
+}
+
+fn frames_valid(vm: js.Vm) -> bool {
+    let h: view js.Heap = vm.heap
+    let handlers = vm.nh
+    let i = vm.fp
+    while i != 0 {
+        i -= 1
+        let f = vm.frames[i.to_u64()]
+        if f.code == 0 || h.header(f.code).kind != js.KIND_CODE || f.base > vm.sp || f.ret_sp > f.base { return false }
+        if !matches(h, f.closure, f.code) { return false }
+        let .Some(p) = load(h, f.code) else { return false }
+        let slots = p.c.nslots.to_u32()
+        let used = vm.sp - f.base
+        if slots + p.c.stack + 16 >= vm.stack_len - f.base { return false }
+        let end = p.bound(f.pc)
+        if end == INVALID || slots > used || f.handlers > handlers { return false }
+        if i + 1 == vm.fp && end != used { return false }
+        for j in f.handlers..handlers {
+            let handler = vm.handlers[j.to_u64()]
+            if handler.sp < f.base { return false }
+            if !handler_fits(p, handler.kind, handler.pc, handler.sp - f.base, used) { return false }
+        }
+        handlers = f.handlers
+    }
+    if handlers != 0 { return false }
+    let stop = vm.paused
+    match stop.kind {
+        .Call => stop.floor < vm.fp && vm.frames[stop.floor.to_u64()].ret_sp == stop.base,
+        .None | .Jobs => stop.floor == 0 && stop.base == 0,
+    }
+}

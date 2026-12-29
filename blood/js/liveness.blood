@@ -1,6 +1,139 @@
-// Stub of the port of src/liveness.zig at 6818f0cd.
+// Ports src/liveness.zig at 6818f0cd.
+//
+// Compute local roots at collection, outside dispatch and the serialized program. A pass solves
+// 32 registers over the CFG in registers.zig. Keep the entire temporary window: its operands can
+// belong to a retry, a pending completion or a suspended caller.
+//
+// Differences from Zig: the slots are a range of `Vm.stack` or entries of a raw cell of values,
+// and `scratch` is where the lent words start in `Vm.marks`, since a slice of either would forbid
+// the writes.
 namespace js.liveness
 
-pub fn prune(mut h: js.Heap, code: u32, resume_pc: u32, cell: u32, from: u32, n: u32) {
-    assert false
+/// Clears the dead slots of a frame on the stack, `n` of them from stack index `base`.
+pub fn prune_stack(mut vm: js.Vm, code: u32, resume_pc: u32, base: u32, n: u32) {
+    prune(mut vm, code, resume_pc, false, base, n, 0)
+}
+
+/// Clears the dead slots of a suspended frame: entries `from..from + n` of value cell `cell`.
+pub fn prune_cell(mut vm: js.Vm, code: u32, resume_pc: u32, cell: u32, from: u32, n: u32, scratch: u32) {
+    prune(mut vm, code, resume_pc, true, cell + 16 + from * 8, n, scratch)
+}
+
+@inline
+fn slot(vm: js.Vm, in_heap: bool, at: u32, i: u32) -> js.Value {
+    if in_heap { js.Value { raw: vm.heap.u64_at(at + i * 8) } } else { vm.at(at + i) }
+}
+
+/// The collector lends its unused mark buffer. A short buffer or a deeply cyclic graph leaves
+/// extra roots alive, never an incomplete solution.
+fn prune(mut vm: js.Vm, code: u32, resume_pc: u32, in_heap: bool, at: u32, n: u32, scratch: u32) {
+    let c = vm.heap.code(code)
+    let len = vm.heap.cell_len(c.code)
+    let slots = c.nslots.to_u32()
+    let room = vm.marks.len().to_u32() - scratch
+    if len > room / 2 || resume_pc >= len || slots > n { return }
+    let from = c.code.to_u64() + 16
+    let bytes: [u8] = vm.heap.bytes[from..from + len.to_u64()]
+    let work: [u32] = vm.marks.slice_mut(scratch.to_u64(), (scratch + 2 * len).to_u64())
+    let count: u32 = 0
+    let pc: u32 = 0
+    while pc < len {
+        work[count.to_u64()] = pc
+        count += 1
+        pc += js.op_of(bytes[pc.to_u64()]).size()
+    }
+    assert pc == len
+    assert count <= len
+    let start: u32 = 0
+    while start < slots {
+        let width = std.num.min(32, slots - start)
+        let candidates: u32 = 0
+        for i in 0..width {
+            if traced(vm, slot(vm, in_heap, at, start + i)) { candidates |= bit(i) }
+        }
+        if candidates != 0 {
+            let code_bytes: [u8] = vm.heap.bytes[from..from + len.to_u64()]
+            let keep = solve(code_bytes, mut vm.marks.slice_mut(scratch.to_u64(), (scratch + 2 * len).to_u64()), count, start, resume_pc)
+            for i in 0..width {
+                if candidates & ~keep & bit(i) == 0 { continue }
+                if in_heap {
+                    std.bytes.store_u64_le_slice(mut vm.heap.bytes, (at + (start + i) * 8).to_u64(), js.UNDEFINED.raw)
+                } else {
+                    vm.put(at + start + i, js.UNDEFINED)
+                }
+            }
+        }
+        start += 32
+    }
+}
+
+/// Whether slot value `v` names a cell that dies with its slot. A closure reads boxes through
+/// its capture descriptors, not a `GetLoc`, so a box stays.
+fn traced(vm: js.Vm, v: js.Value) -> bool {
+    if v.is_object() {
+        let at = v.payload()
+        return !(vm.heap.header(at).kind == js.KIND_OBJECT && vm.heap.class(at) == .Box)
+    }
+    v.is_string() || v.is_bigint() || v.is_symbol()
+}
+
+@inline
+fn bit(i: u32) -> u32 { 1u32 << (i & 31) }
+
+/// The registers of the group at `start` that are live at `resume_pc`. `work` holds the
+/// instruction offsets, `count` of them, then the live set of each offset.
+fn solve(bytes: [u8], mut work: [u32], count: u32, start: u32, resume_pc: u32) -> u32 {
+    let len = bytes.len()
+    for i in len..2 * len { work[i] = 0 }
+    let exceptional: u32 = 0
+    let group = start / 32
+    for _ in 0..32 {
+        let changed = false
+        let i = count
+        while i != 0 {
+            i -= 1
+            let pc = work[i.to_u64()]
+            let op = js.op_of(bytes[pc.to_u64()])
+            let next = pc + op.size()
+            let mask: u32 = match op {
+                .Ret | .Throw | .ThrowConstAssign | .Jump => 0,
+                _ => if next < len { work[len + next.to_u64()] } else { 0 },
+            }
+            if op.format() == .I32 {
+                // Dead branches after an unconditional exit may name the end of the stream.
+                let offset = next.to_i64() + js.read_i32(bytes, pc + 1).to_i64()
+                if offset < 0 || offset >= len.to_i64() { continue }
+                let target = work[len + offset.to_u64()]
+                mask |= target
+                // A return, rejection or iterator close can take an implicit edge. Include
+                // every handler and finally continuation, even if its try began before pc.
+                match op {
+                    .TryBegin | .TryFinally | .PushResume => { exceptional |= target },
+                    _ => {},
+                }
+            }
+            match op {
+                .GetLoc | .RegPair | .GetBox | .CopyBox | .BoxSlot | .InitBox | .SetBox => {
+                    let n = js.read_u16(bytes, pc + 1).to_u32()
+                    if n / 32 == group { mask |= bit(n) }
+                },
+                .RegMath => {
+                    let a = bytes[pc.to_u64() + 1].to_u32()
+                    let b = bytes[pc.to_u64() + 2].to_u32()
+                    if a / 32 == group { mask |= bit(a) }
+                    if b / 32 == group { mask |= bit(b) }
+                },
+                .SetLoc | .HoleSlot | .NewBox | .InitNewTarget | .InitThis => {
+                    let n = js.read_u16(bytes, pc + 1).to_u32()
+                    if n / 32 == group { mask &= ~bit(n) }
+                },
+                _ => {},
+            }
+            let live = len + pc.to_u64()
+            if work[live] != mask { changed = true }
+            work[live] = mask
+        }
+        if !changed { return work[len + resume_pc.to_u64()] | exceptional }
+    }
+    0xFFFF_FFFF
 }

@@ -1,0 +1,400 @@
+// Ports src/realm.zig at 6818f0cd.
+//
+// Private transport for the Wasm cell's template. The build checks the decoded heap byte for byte
+// before embedding it. No snapshot or host input uses this format. A group of cells splits into
+// columns by field, which repeat more than whole cells do, and `js.lz` codes each group.
+//
+// Difference from Zig: `decode` checks nothing but the sizes `js.lz` reports, as in Zig, yet its
+// reads stay bounds-checked, and it takes scratch of its own instead of the first cell's memory.
+namespace js.realm
+
+@derive(Copy, Eq, std.EnumTag)
+enum Kind { String, Symbol, Object, Code, Instructions, Lines, Values, Raw, Other }
+
+const KINDS: [Kind; 9] = [.String, .Symbol, .Object, .Code, .Instructions, .Lines, .Values, .Raw, .Other]
+
+// The columns of a group, in the order they are written.
+const KIND: u64 = 0
+const LENGTHS: u64 = 1
+const STRINGS: u64 = 2
+const OBJECTS: u64 = 3
+const CODE: u64 = 4
+const INSTRUCTIONS: u64 = 5
+const REGISTERS: u64 = 6
+const LINES: u64 = 7
+const WIDE: u64 = 8
+const TAGS: u64 = 9
+const REFS: u64 = 10
+const RAW: u64 = 11
+const OTHER: u64 = 12
+const COUNT: u64 = 13
+
+/// The fields of a code cell that name its raw cells and its name, in their order: `code`,
+/// `consts`, `caps`, `lines` and `name`.
+const BLOCKS: [u64; 5] = [16, 20, 24, 28, 32]
+
+/// What an instruction adds to the register window, for the next one's expected depth.
+@inline
+@overflow(wrap)
+fn effect(b: u8) -> u8 {
+    let i = js.op_of(b).info()
+    i.push - i.pop
+}
+
+@inline
+fn u32_at(data: [u8], at: u64) -> u32 { std.bytes.load_u32_le(data, at) }
+
+fn no_columns() -> Vec<Vec<u8>> {
+    let columns: Vec<Vec<u8>> = []
+    for _ in 0..COUNT { columns.push([]) }
+    columns
+}
+
+/// Appends the cell at `at` of `data`, as kind `k`, to the columns.
+@overflow(wrap)
+fn append(mut g: Vec<Vec<u8>>, k: Kind, data: [u8], at: u64) {
+    let size = u32_at(data, at + 4).to_u64()
+    let n = u32_at(data, at + 12).to_u64()
+    let x: [u8] = data[at + 16..at + size]
+    g[KIND].push_byte(k.tag().to_u8())
+    match k {
+        .String | .Symbol => {
+            g[LENGTHS].push_byte(n.to_u8())
+            g[STRINGS].push_bytes(x[..n])
+        },
+        .Object => { g[OBJECTS].push_bytes(x) },
+        .Code => { g[CODE].push_bytes(x) },
+        .Instructions => {
+            g[LENGTHS].push_u16_le(n.to_u16())
+            g[INSTRUCTIONS].push_bytes(x[..n])
+            let pos: u64 = 0
+            let expected: u8 = 0
+            while pos < n {
+                let depth = x[n + pos]
+                g[REGISTERS].push_byte(depth - expected)
+                expected = depth + effect(x[pos])
+                pos += js.op_of(x[pos]).size().to_u64()
+            }
+        },
+        .Lines => {
+            g[LENGTHS].push_byte((n / 8).to_u8())
+            let i: u64 = 0
+            while i < n {
+                let v = u32_at(x, i)
+                g[LINES].push_byte(std.num.min(255, v).to_u8())
+                if v >= 255 { g[WIDE].push_u32_le(v) }
+                i += 4
+            }
+        },
+        .Values => {
+            g[LENGTHS].push_byte((n / 8).to_u8())
+            let i: u64 = 0
+            while i < x.len() {
+                let v = std.bytes.load_u64_le(x, i)
+                if v >> 48 == 0xFFF9 && v & 0xFFF0_000F == 0 {
+                    g[TAGS].push_byte((v >> 32).to_u8())
+                    g[REFS].push_u16_le((v >> 4).to_u16())
+                } else {
+                    g[TAGS].push_byte(255)
+                    g[WIDE].push_u64_le(v)
+                }
+                i += 8
+            }
+        },
+        .Raw => {
+            g[LENGTHS].push_byte(data[at + 1])
+            g[LENGTHS].push_u16_le(x.len().to_u16())
+            g[RAW].push_bytes(x)
+        },
+        .Other => { g[OTHER].push_bytes(data[at..at + size]) },
+    }
+}
+
+/// Writes the group that ends at heap offset `end`: its end, its columns' size, and the columns
+/// coded, each after its offset. Empties the columns.
+fn flush(mut out: Vec<u8>, mut g: Vec<Vec<u8>>, end: u32, limit: u64) {
+    let raw: Vec<u8> = []
+    let offset = COUNT * 4
+    for j in 0..COUNT {
+        raw.push_u32_le(offset.to_u32())
+        offset += g[j].len()
+    }
+    for j in 0..COUNT {
+        // Each byte of a code cell varies little between cells, so equal bytes sit together.
+        let stride: u64 = if j == CODE { 64 } else { 1 }
+        for i in 0..stride {
+            let p = i
+            while p < g[j].len() {
+                raw.push_byte(g[j][p])
+                p += stride
+            }
+        }
+        g[j].clear()
+    }
+    assert offset <= limit
+    // Large data tables contain long repeats. Avoid pricing every suffix of each run.
+    let coded = if raw.len() > 1 << 20 { js.lz.compress(raw, 64) } else { js.lz.compress_image(raw) }
+    out.push_u32_le(end)
+    out.push_u32_le(offset.to_u32())
+    out.push_u32_le(coded.len().to_u32())
+    out.push_bytes(coded)
+}
+
+/// The kind each cell takes, by its offset over 16, and the code cells' references and text
+/// ranges as differences.
+@overflow(wrap)
+fn classify(mut data: Vec<u8>) -> Vec<Kind> {
+    let kinds: Vec<Kind> = Vec.filled(data.len() / 16, Kind.Other)
+    let at: u64 = 16
+    let last: u32 = 0
+    while at < data.len() {
+        let size = u32_at(data, at + 4)
+        let i = at / 16
+        match data[at] {
+            1 => { kinds[i] = if data[at + 1] == 0 { .String } else { .Symbol } },
+            2 => { if size == 64 { kinds[i] = .Object } },
+            3 => { if u32_at(data, at + 12) == 0 { kinds[i] = .Raw } },
+            _ => {
+                kinds[i] = .Code
+                kinds[(u32_at(data, at + 16) / 16).to_u64()] = .Instructions
+                kinds[(u32_at(data, at + 20) / 16).to_u64()] = .Values
+                kinds[(u32_at(data, at + 52) / 16).to_u64()] = .Values
+                kinds[(u32_at(data, at + 28) / 16).to_u64()] = .Lines
+                for j in 0..5 {
+                    let field = at + BLOCKS[j]
+                    let addr = u32_at(data, field)
+                    data.put_u32_le(field, addr - last)
+                    last = addr + u32_at(data, addr.to_u64() + 4)
+                }
+                let pos = u32_at(data, at + 60)
+                data.put_u32_le(at + 64, u32_at(data, at + 64) - pos)
+                data.put_u32_le(at + 68, u32_at(data, at + 68) - pos)
+            },
+        }
+        at += size.to_u64()
+    }
+    kinds
+}
+
+/// Appends the coded heap `data` to `out`. `data` has the forwarding addresses and line
+/// positions of `js.engine.encode_stored_image`'s filter, and `encode` overwrites its code cells.
+pub fn encode(mut out: Vec<u8>, mut data: Vec<u8>) {
+    let kinds = classify(mut data)
+    let len = data.len()
+    let frozen = u32_at(data, 0).to_u64()
+    let limit = len - frozen
+    out.push_u32_le(len.to_u32())
+    out.push_u32_le(frozen.to_u32())
+    let group = no_columns()
+    let at: u64 = 16
+    let start = at
+    let prev: Kind = .String
+    while at < len {
+        let size = u32_at(data, at + 4).to_u64()
+        let n = u32_at(data, at + 12).to_u64()
+        let flags = data[at + 1]
+        // Host scripts can exceed the compact columns. Preserve those blocks verbatim.
+        let kind = kinds[at / 16]
+        let payload = if kind == .Instructions { 2 * n } else { n }
+        let exact = size == js.align_up(payload + 16, 16)
+        let compact = match kind {
+            .Lines | .Values => exact && n / 8 <= 255,
+            .String | .Symbol => exact && n <= 255 && (flags == 0 || flags == 2),
+            .Raw => size - 16 <= 65_535,
+            .Instructions => exact && n <= 65_535,
+            _ => true,
+        }
+        let k = if compact { kind } else { Kind.Other }
+        let strings_end = (prev == .String || prev == .Symbol) && k != .Symbol && k != .String
+        let full = at - start + size + COUNT * 4 > limit
+        if at != start && (full || at == frozen || k == .Code && prev != .Code || strings_end) {
+            flush(mut out, mut group, at.to_u32(), limit)
+            start = at
+        }
+        append(mut group, k, data, at)
+        prev = k
+        at += size
+    }
+    flush(mut out, mut group, at.to_u32(), limit)
+}
+
+/// The read positions of a group's columns in its decoded bytes.
+struct Input { at: [u64; 13] }
+
+@inline
+fn Input.byte(mut g: Input, src: [u8], c: u64) -> u8 {
+    let at = g.at[c]
+    g.at[c] = at + 1
+    src[at]
+}
+
+@inline
+fn Input.short(mut g: Input, src: [u8], c: u64) -> u16 {
+    let at = g.at[c]
+    g.at[c] = at + 2
+    std.bytes.load_u16_le(src, at)
+}
+
+@inline
+fn Input.word(mut g: Input, src: [u8], c: u64) -> u32 {
+    let at = g.at[c]
+    g.at[c] = at + 4
+    u32_at(src, at)
+}
+
+/// Copies `n` bytes of column `c` to `to` in `data`.
+fn Input.move_to(mut g: Input, src: [u8], c: u64, mut data: Vec<u8>, to: u64, n: u64) {
+    let at = g.at[c]
+    data.copy_from_slice(to, src, at, n)
+    g.at[c] = at + n
+}
+
+/// The heap `encode` coded into `src`, or none for a group `js.lz` refuses. Only checked,
+/// embedded bytes reach this decoder, and other bytes may trap.
+pub fn decode(src: [u8]) -> Option<Vec<u8>> {
+    let top = u32_at(src, 0).to_u64()
+    let frozen = u32_at(src, 4)
+    let data = std.Vec.zeroed_u8(top)
+    data.put_u32_le(0, frozen)
+    let scratch: Vec<u8> = []
+    let p: u64 = 8
+    let at: u64 = 16
+    let last: u32 = 0
+    while at < top {
+        let end = u32_at(src, p).to_u64()
+        let n = u32_at(src, p + 4).to_u64()
+        let size = u32_at(src, p + 8).to_u64()
+        p += 12
+        scratch.resize_u8(n, 0)
+        if !js.lz.decompress(src[p..p + size], mut scratch.slice_mut(0, n)) { return .None }
+        p += size
+        let g = Input { at: [0; 13] }
+        for j in 0..COUNT { g.at[j] = u32_at(scratch, j * 4).to_u64() }
+        let stride = (g.at[INSTRUCTIONS] - g.at[CODE]) / 64
+        while at < end {
+            decode_cell(mut data, mut g, scratch, at, stride, mut last)
+            at += u32_at(data, at + 4).to_u64()
+        }
+    }
+    .Some(data)
+}
+
+fn decode_cell(mut data: Vec<u8>, mut g: Input, src: [u8], at: u64, stride: u64, mut last: u32) {
+    let k = KINDS[g.byte(src, KIND).to_u64()]
+    let x = at + 16
+    let kind: u8 = js.KIND_RAW
+    let flags: u8 = 0
+    let len: u64 = 0
+    // A size of 0 stands for the cell its length needs.
+    let size: u64 = 0
+    match k {
+        .String | .Symbol => {
+            kind = js.KIND_STRING
+            flags = if k == .Symbol { 2 } else { 0 }
+            len = g.byte(src, LENGTHS).to_u64()
+            g.move_to(src, STRINGS, mut data, x, len)
+        },
+        .Object => {
+            kind = js.KIND_OBJECT
+            size = 64
+            g.move_to(src, OBJECTS, mut data, x, 48)
+        },
+        .Code => {
+            kind = js.KIND_CODE
+            size = 80
+            for i in 0..64 { data[x + i] = src[g.at[CODE] + i * stride] }
+            g.at[CODE] += 1
+            decode_code(mut data, at, mut last)
+        },
+        .Instructions => {
+            len = g.short(src, LENGTHS).to_u64()
+            size = (2 * len + 31) & 0xFFFF_FFF0
+            g.move_to(src, INSTRUCTIONS, mut data, x, len)
+            decode_registers(mut data, mut g, src, x, len)
+        },
+        .Lines => {
+            len = g.byte(src, LENGTHS).to_u64() * 8
+            let i: u64 = 0
+            while i < len {
+                let v = g.byte(src, LINES)
+                let word = if v == 255 { g.word(src, WIDE) } else { v.to_u32() }
+                data.put_u32_le(x + i, word)
+                i += 4
+            }
+        },
+        .Values => {
+            flags = js.RAW_VALUES
+            len = g.byte(src, LENGTHS).to_u64() * 8
+            let i: u64 = 0
+            while i < js.align_up(len, 16) {
+                let tag = g.byte(src, TAGS)
+                if tag == 255 {
+                    g.move_to(src, WIDE, mut data, x + i, 8)
+                } else {
+                    let low = g.short(src, REFS).to_u64() << 4
+                    data.put_u64_le(x + i, 0xFFF9_0000_0000_0000 | tag.to_u64() << 32 | low)
+                }
+                i += 8
+            }
+        },
+        .Raw => {
+            flags = g.byte(src, LENGTHS)
+            let n = g.short(src, LENGTHS).to_u64()
+            size = 16 + n
+            g.move_to(src, RAW, mut data, x, n)
+        },
+        .Other => {
+            g.move_to(src, OTHER, mut data, at, 16)
+            let forward = u32_at(data, at + 8)
+            data.put_u32_le(at + 8, forward ^ at.to_u32())
+            g.move_to(src, OTHER, mut data, x, u32_at(data, at + 4).to_u64() - 16)
+            return
+        },
+    }
+    if size == 0 { size = (len + 31) & 0xFFFF_FFF0 }
+    data[at] = kind
+    data[at + 1] = flags
+    data.put_u32_le(at + 4, size.to_u32())
+    data.put_u32_le(at + 8, at.to_u32())
+    data.put_u32_le(at + 12, len.to_u32())
+}
+
+/// Rebuilds the register window map behind the bytecode at `x`, `n` bytes of it.
+@overflow(wrap)
+fn decode_registers(mut data: Vec<u8>, mut g: Input, src: [u8], x: u64, n: u64) {
+    for i in 0..n { data[x + n + i] = 255 }
+    let expected: u8 = 0
+    let i: u64 = 0
+    while i < n {
+        let depth = g.byte(src, REGISTERS) + expected
+        data[x + n + i] = depth
+        let b = data[x + i]
+        expected = depth + effect(b)
+        i += js.op_of(b).size().to_u64()
+    }
+}
+
+/// Undoes the differences in the code cell at `at` and in its line table.
+@overflow(wrap)
+fn decode_code(mut data: Vec<u8>, at: u64, mut last: u32) {
+    for j in 0..5 {
+        let field = at + BLOCKS[j]
+        let addr = u32_at(data, field) + last
+        data.put_u32_le(field, addr)
+        last = addr + u32_at(data, addr.to_u64() + 4)
+    }
+    let pos = u32_at(data, at + 60)
+    data.put_u32_le(at + 64, u32_at(data, at + 64) + pos)
+    data.put_u32_le(at + 68, u32_at(data, at + 68) + pos)
+    let lines = u32_at(data, at + 28).to_u64()
+    let pc: u32 = 0
+    let i = lines + 16
+    let end = i + u32_at(data, lines + 12).to_u64()
+    while i < end {
+        pc += u32_at(data, i)
+        pos += u32_at(data, i + 4)
+        data.put_u32_le(i, pc)
+        data.put_u32_le(i + 4, pos)
+        i += 8
+    }
+}
