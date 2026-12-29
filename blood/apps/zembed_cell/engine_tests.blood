@@ -117,7 +117,7 @@ test "a thaw takes any bytes" (seed: u64) {
         assert (try c.snapshot(image, mut bytes)) is .Ok(_)
         for _ in 0..1 + t.pick(4) {
             // Half the edits land in the header, where each byte steers the reader.
-            let at = t.pick(if t.bool() { 200 } else { bytes.len() })
+            let at = t.pick(if t.bool() { 200 } else { bytes.len() + 1 })
             if at >= bytes.len() { continue }
             match t.pick(4) {
                 0 => bytes.truncate(at),
