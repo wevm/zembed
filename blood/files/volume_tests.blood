@@ -1,0 +1,374 @@
+// A random walk of volume operations beside a plain list of names and bytes. After each step the
+// volume must hold the same tree, answer as the list predicts, and keep its own accounts: every
+// page in one place, link counts, name bytes and limits.
+namespace files
+
+@derive(Copy, Eq)
+enum Shape { Directory, File, Link }
+
+struct Node { path: Vec<u8>, shape: Shape, data: u64 }
+
+// `data` holds the bytes of each file or the target of each link. Hard links share an index.
+struct Tree { nodes: Vec<Node>, data: Vec<Vec<u8>> }
+
+// What the walk plants to show that its checks fail.
+@derive(Copy, Eq)
+enum Plant { None, Lost, Leak, Links, Shared, Bytes }
+
+fn Tree.find(m: Tree, path: [u8]) -> Option<u64> {
+    for i in 0..m.nodes.len() { if m.nodes[i].path == path { return .Some(i) } }
+    .None
+}
+
+fn Tree.shape(m: Tree, path: [u8]) -> Option<Shape> {
+    if path == b"/work" { return .Some(.Directory) }
+    match m.find(path) {
+        .Some(i) => .Some(m.nodes[i].shape),
+        .None => .None,
+    }
+}
+
+fn Tree.is_dir(m: Tree, path: [u8]) -> bool { m.shape(path) == .Some(.Directory) }
+
+fn Tree.add(mut m: Tree, path: [u8], shape: Shape, data: [u8]) {
+    m.data.push(data.to_vec())
+    m.nodes.push(Node { path: path.to_vec(), shape, data: m.data.len() - 1 })
+}
+
+// Drops the names at and below `path`.
+fn Tree.drop(mut m: Tree, path: [u8]) {
+    let i: u64 = 0
+    while i < m.nodes.len() { if at_or_below(path, m.nodes[i].path) { let _ = try m.nodes.swap_remove(i) } else { i += 1 } }
+}
+
+fn Tree.full(m: Tree, path: [u8]) -> bool {
+    for n in m.nodes { if below(path, n.path) { return true } }
+    false
+}
+
+fn Tree.write(mut m: Tree, path: [u8], data: [u8]) -> bool {
+    if !m.is_dir(parent_of(path)) || m.is_dir(path) { return false }
+    match m.find(path) {
+        .Some(i) => { m.data[m.nodes[i].data] = data.to_vec() },
+        .None => m.add(path, .File, data),
+    }
+    true
+}
+
+fn Tree.make(mut m: Tree, path: [u8], recursive: bool) -> bool {
+    if m.is_dir(path) { return recursive }
+    if m.shape(path) is .Some(_) { return false }
+    let at = path.len()
+    let end = next_slash(path, 6)
+    while end < at {
+        if !m.is_dir(path[0..end]) && (!recursive || m.shape(path[0..end]) is .Some(_)) { return false }
+        end = next_slash(path, end + 1)
+    }
+    end = next_slash(path, 6)
+    loop {
+        if !m.is_dir(path[0..end]) { m.add(path[0..end], .Directory, b"") }
+        if end == at { return true }
+        end = next_slash(path, end + 1)
+    }
+}
+
+fn Tree.move_to(mut m: Tree, from: [u8], to: [u8], copies: bool) -> bool {
+    let shape = m.shape(from)
+    if shape is .None || !m.is_dir(parent_of(to)) { return false }
+    if from == to { return !copies }
+    if below(from, to) || below(to, from) { return false }
+    let dir = shape == .Some(.Directory)
+    if !copies && dir && m.is_dir(to) && m.full(to) { return false }
+    let count = m.nodes.len()
+    for i in 0..count {
+        if !at_or_below(from, m.nodes[i].path) { continue }
+        let there = m.shape(moved(m.nodes[i].path, from, to))
+        if there is .Some(old) && (old == .Directory) != (m.nodes[i].shape == .Directory) { return false }
+    }
+    let i: u64 = 0
+    while i < count {
+        let next = moved(m.nodes[i].path, from, to)
+        let at = i
+        i += 1
+        if !at_or_below(from, m.nodes[at].path) { continue }
+        let data = m.nodes[at].data
+        if copies {
+            m.data.push(m.data[data].clone())
+            data = m.data.len() - 1
+        }
+        match m.find(next) {
+            .Some(k) => {
+                m.nodes[k].data = data
+                m.nodes[k].shape = m.nodes[at].shape
+            },
+            .None => m.nodes.push(Node { path: next, shape: m.nodes[at].shape, data }),
+        }
+    }
+    if !copies { m.drop(from) }
+    true
+}
+
+fn moved(path: [u8], from: [u8], to: [u8]) -> Vec<u8> {
+    let next = to.to_vec()
+    if at_or_below(from, path) { next.push_bytes(path[from.len()..]) }
+    next
+}
+
+fn Tree.erase(mut m: Tree, path: [u8], recursive: bool) -> bool {
+    match m.shape(path) {
+        .None => return false,
+        .Some(shape) => if shape == .Directory && !recursive { return false },
+    }
+    m.drop(path)
+    true
+}
+
+fn file_bytes(v: Volume, slot: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..v.files[slot].count() { out.push_bytes(v.files[slot].piece(v.space, i)) }
+    out
+}
+
+// Whether the volume holds exactly the tree of `m`.
+fn agrees(v: Volume, m: Tree) -> bool {
+    if v.names.size.to_u64() != m.nodes.len() { return false }
+    let owner: Vec<Option<u32>> = []
+    for _ in 0..m.data.len() { owner.push(.None) }
+    for n in m.nodes {
+        let slot = look(v, n.path).slot
+        if slot == ABSENT || (slot >= DIR) != (n.shape == .Directory) { return false }
+        if slot >= DIR { continue }
+        // Names share a slot exactly when the list shares their bytes.
+        match owner[n.data] {
+            .Some(known) => if known != slot { return false },
+            .None => {
+                owner[n.data] = .Some(slot)
+                if file_bytes(v, slot.to_u64()) != m.data[n.data] { return false }
+                if v.files[slot.to_u64()].meta.is_link() != (n.shape == .Link) { return false }
+            },
+        }
+    }
+    true
+}
+
+// The accounts a volume keeps, recounted from its tables.
+fn sound(v: Volume) -> bool {
+    let named: Vec<u32> = Vec.filled(v.files.len(), 0)
+    let inside: Vec<u32> = Vec.filled(v.dirs.len(), 0)
+    let bytes: u32 = 0
+    let count: u32 = 0
+    let i = names_next(v.names, 0)
+    while i < v.names.marks.len() {
+        let cell = v.names.cells[i]
+        i = names_next(v.names, i + 1)
+        let path = slice_of(v.text, cell.name)
+        let found = look(v, path)
+        if found.slot != cell.slot || !is_dir(v, parent_of(path)) || path.len() > MAX_PATH { return false }
+        count += 1
+        bytes += cell.name.len
+        if cell.slot >= DIR {
+            inside[dir_index(dir_slot(v, parent_of(path)))] += 1
+        } else { named[cell.slot.to_u64()] += 1 }
+    }
+    if count != v.names.size || count > MAX_ENTRIES || bytes > v.name_bytes || v.name_bytes > MAX_NAMES { return false }
+    if v.dirs.len() - v.free_dirs.len() != inside.len() - v.free_dirs.len() { return false }
+    for d in 0..v.dirs.len() {
+        let free = false
+        for f in v.free_dirs { if dir_index(f) == d { free = true } }
+        if !free && v.dirs[d].nlink != inside[d] + 2 { return false }
+    }
+    let links: u32 = 0
+    let used: Vec<bool> = Vec.filled(v.space.next.len(), false)
+    let held: u32 = 0
+    for slot in 0..v.files.len() {
+        let f = v.files[slot]
+        if named[slot] == 0 || named[slot] != f.meta.nlink || f.revision > v.revision || f.size() > MAX_FILE { return false }
+        if f.meta.is_link() { links += 1 }
+        let lines: u32 = 0
+        for k in 0..f.count() {
+            let len = length_at(f, k)
+            let page = page_of(f, k).to_u64()
+            if len == 0 || len.to_u64() > PAGE || used[page] { return false }
+            used[page] = true
+            held += 1
+            for c in f.piece(v.space, k) { if c == '\n' { lines += 1 } }
+            if f.indexed && lines_at(f, k + 1) != lines { return false }
+        }
+    }
+    if links != v.symlinks || held != v.space.live || held > MAX_PAGES { return false }
+    // The other pages lie on the free list, once each.
+    let page = v.space.free
+    while page != NO_PAGE {
+        if used[page.to_u64()] { return false }
+        used[page.to_u64()] = true
+        held += 1
+        page = v.space.next[page.to_u64()]
+    }
+    held.to_u64() == v.space.next.len()
+}
+
+const LEAVES: [u8; 4] = b"abcl"
+
+fn draw_path(mut t: std.Tape, link: bool) -> Vec<u8> {
+    let path: Vec<u8> = b"/work"
+    for _ in 0..t.pick(3) {
+        path.push('/')
+        path.push(LEAVES[t.pick(3)])
+    }
+    path.push('/')
+    path.push(if link { 'l' } else { LEAVES[t.pick(3)] })
+    path
+}
+
+fn draw_data(mut t: std.Tape) -> Vec<u8> {
+    let size = if t.pick(4) == 0 { t.pick(9000) } else { t.pick(12) }
+    let c = LEAVES[t.pick(4)]
+    let out: Vec<u8> = []
+    for i in 0..size { out.push(if i % 7 == 6 { '\n' } else { c }) }
+    out
+}
+
+fn call(mut v: Volume, r: Request) -> bool {
+    match try v.apply_private(Access {}, r) {
+        .Ok(reply) => reply.status == .Ok,
+        .Err(_) => false,
+    }
+}
+
+// One operation on both sides. Returns whether they answered alike.
+fn walk_step(mut t: std.Tape, mut v: Volume, mut m: Tree) -> bool {
+    let link = t.pick(6) == 0
+    let path = draw_path(mut t, link)
+    if link {
+        // A link points outside the walk, so only the operations that take the link itself run.
+        return match t.pick(4) {
+            0 | 1 => {
+                let ok = m.is_dir(parent_of(path)) && m.shape(path) is .None
+                if ok { m.add(path, .Link, b"/work/away") }
+                call(mut v, Request { op: .Symlink, path, a: b"/work/away" }) == ok
+            },
+            2 => {
+                let to = draw_path(mut t, true)
+                let ok = m.move_to(path, to, false)
+                call(mut v, Request { op: .Rename, path, a: to }) == ok
+            },
+            _ => {
+                let ok = m.erase(path, false)
+                call(mut v, Request { op: .Remove, path }) == ok
+            },
+        }
+    }
+    match t.pick(12) {
+        0 | 1 => {
+            let data = draw_data(mut t)
+            call(mut v, Request { op: .Upsert, path, a: data }) == m.write(path, data)
+        },
+        2 => {
+            let data = draw_data(mut t)
+            let next = data.clone()
+            if m.find(path) is .Some(i) && m.nodes[i].shape == .File {
+                next = m.data[m.nodes[i].data].clone()
+                next.push_bytes(data)
+            }
+            call(mut v, Request { op: .Append, path, a: data }) == m.write(path, next)
+        },
+        3 => {
+            let data = draw_data(mut t)
+            let ok = m.shape(path) is .None && m.write(path, data)
+            call(mut v, Request { op: .Put, path, a: data }) == ok
+        },
+        4 | 5 => {
+            let recursive = t.bool()
+            call(mut v, Request { op: .Mkdir, path, whole: recursive }) == m.make(path, recursive)
+        },
+        6 => {
+            let recursive = t.bool()
+            call(mut v, Request { op: .Remove, path, whole: recursive }) == m.erase(path, recursive)
+        },
+        7 => {
+            let to = draw_path(mut t, false)
+            call(mut v, Request { op: .Rename, path, a: to }) == m.move_to(path, to, false)
+        },
+        8 => {
+            let to = draw_path(mut t, false)
+            call(mut v, Request { op: .Copy, path, a: to, whole: true, start: 2 }) == m.move_to(path, to, true)
+        },
+        9 => {
+            let to = draw_path(mut t, false)
+            let ok = m.shape(path) == .Some(.File) && m.shape(to) is .None && m.is_dir(parent_of(to))
+            if ok && m.find(path) is .Some(i) { m.nodes.push(Node { path: to.clone(), shape: .File, data: m.nodes[i].data }) }
+            call(mut v, Request { op: .Link, path, a: to }) == ok
+        },
+        10 => {
+            let size = t.pick(9000)
+            let ok = m.shape(path) == .Some(.File)
+            if ok && m.find(path) is .Some(i) { m.data[m.nodes[i].data].resize_u8(size, 0) }
+            call(mut v, Request { op: .Truncate, path, start: size.to_u32() }) == ok
+        },
+        _ => edit_step(mut t, mut v, mut m, path),
+    }
+}
+
+// Replaces one line by another in the window that a text read returned.
+fn edit_step(mut t: std.Tape, mut v: Volume, mut m: Tree, path: [u8]) -> bool {
+    let .Some(i) = m.find(path) else { return true }
+    if m.nodes[i].shape != .File { return true }
+    let at = m.nodes[i].data
+    let read = try v.apply_private(Access {}, Request { op: .Text, path, start: t.pick(40).to_u32() + 1, end: 1 })
+    // A cut or an extension can leave bytes that hold NUL, which stay valid text.
+    let .Ok(window) = read else { return false }
+    let old = v.data(window).to_vec()
+    let from = window.start.to_u64()
+    if old != m.data[at][from..from + old.len()] { return false }
+    if old.len() == 0 || old[old.len() - 1] != '\n' { return true }
+    let new: Vec<u8> = []
+    for _ in 0..t.pick(5) { new.push_bytes(b"new line\n") }
+    let next = m.data[at][0..from].to_vec()
+    next.push_bytes(new)
+    next.push_bytes(m.data[at][from + old.len()..])
+    m.data[at] = next
+    let r = Request {
+        op: .Edit, path, a: old, b: new, revision: window.revision, start: window.start, end: window.start + old.len().to_u32()
+        whole: window.whole
+    }
+    call(mut v, r)
+}
+
+fn planted(mut v: Volume, mut m: Tree, plant: Plant) {
+    if v.files.len() < 2 || v.files[0].count() == 0 { return }
+    match plant {
+        .None => (),
+        .Lost => { let _ = try m.nodes.pop() },
+        .Leak => { v.space.live += 1 },
+        .Links => { v.files[0].meta.nlink += 1 },
+        .Shared => { v.files[0].blocks[v.files[0].head.to_u64()].page = page_of(v.files[v.files.len() - 1], 0) },
+        .Bytes => {
+            let page = page_of(v.files[0], 0)
+            write_page(mut v.space, page, 0, b"?")
+        },
+    }
+}
+
+fn walk(mut t: std.Tape, plant: Plant) -> bool {
+    let v = Volume.new()
+    let m = Tree { nodes: [], data: [] }
+    for _ in 0..t.pick(80) + 1 {
+        if !walk_step(mut t, mut v, mut m) { return false }
+        if plant != .Shared || (v.files.len() > 1 && v.files[v.files.len() - 1].count() > 0) { planted(mut v, mut m, plant) }
+        if !sound(v) || !agrees(v, m) { return false }
+    }
+    true
+}
+
+test "a random walk keeps the volume equal to a plain tree and its accounts sound" (seed: u64) {
+    verify.property(seed: seed, trials: 100) { mut t => walk(mut t, .None) }
+}
+
+fn walk_with(name: str, plant: Plant) -> verify.BreakVerdict { verify.breaks(name, verify.check(name: "walk", seed: 7, trials: 200, shrink_replays: 0) { mut t => walk(mut t, plant) }, .{}) }
+
+test "the walk catches each planted fault" {
+    verify.assert_all_break([
+        walk_with("lost name", .Lost), walk_with("leaked page", .Leak), walk_with("wrong link count", .Links)
+        walk_with("shared page", .Shared), walk_with("changed byte", .Bytes),
+    ])
+}

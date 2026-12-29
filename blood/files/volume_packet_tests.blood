@@ -164,7 +164,8 @@ impl verify.Named<Turn> for Commits { fn action_name(m: Self, a: Turn) -> str { 
 
 fn explore_commits(bug: CommitBug) -> verify.Proof<Turn> { verify.spec<Commits, Commit, Turn>(Commits { bug, only: .None }).try_explore(.{ name: "commit" }).verdict }
 
-// A worker over a real volume. `blind` plants one that writes without the revision it read.
+// A worker over a real volume. `blind` plants one that guards its edit with the revision it looked
+// up instead of the caller's, and that keeps its first bytes for a repeated append.
 struct Worker { v: Volume, state: Commit, base: u32, held: Vec<u8>, blind: bool }
 
 const NOTE: [u8; 7] = b"/work/n"
@@ -196,8 +197,7 @@ fn Worker.commit(mut w: Worker) fails { verify.Refused } {
         .Append => {
             let next = w.held.clone()
             next.push('C')
-            let op: Operation = if w.blind { .Overwrite } else { .Replace }
-            w.send(Request { op, path: NOTE, a: next, revision, end: size, whole: true })
+            w.send(Request { op: .Replace, path: NOTE, a: next, revision, end: size, whole: true })
         },
         // The caller prepared its edit against the first revision, before any lookup.
         _ => w.send(Request { op: .Edit, path: NOTE, a: b"A", b: b"X", revision: if w.blind { revision } else { w.base }, end: size, whole: true }),
@@ -211,6 +211,7 @@ fn Worker.commit(mut w: Worker) fails { verify.Refused } {
 }
 
 fn Worker.take(mut w: Worker, a: Turn) fails { verify.Refused } {
+    let s = w.state
     match a {
         .Commit => w.commit()?,
         _ => {
@@ -221,7 +222,7 @@ fn Worker.take(mut w: Worker, a: Turn) fails { verify.Refused } {
             if a == .Peer { let _ = w.send(Request { op: .Append, path: NOTE, a: b"B" }) }
             if a == .Lookup {
                 let reply = w.send(Request { op: .Text, path: NOTE, start: 1, end: TOP })
-                w.held = w.v.data(reply).to_vec()
+                if !w.blind || s.wish != .Append || w.held.len() == 0 { w.held = w.v.data(reply).to_vec() }
                 w.state.held = Letters.of(w.held)
                 w.state.lookup = (reply.revision - w.base).to_u8() + 1
             }
@@ -269,4 +270,15 @@ test "a volume follows each edge of the packet's edit and append" {
         let blind = worker(wish, true)
         verify.breaks("blind worker", sp.try_conform(found.space, mut blind, .{ name: "commit" }), .{}).assert_caught()
     }
+}
+
+test "a replacement over a stale revision conflicts and changes nothing" {
+    let w = worker(.Append, false)
+    let read = w.base
+    let _ = w.send(Request { op: .Append, path: NOTE, a: b"B" })
+    let reply = w.send(Request { op: .Replace, path: NOTE, a: b"AC", revision: read, end: 1, whole: true })
+    assert reply.status == .Conflict
+    assert w.v.revision == read + 1
+    let kept = w.send(Request { op: .Read, path: NOTE, end: TOP })
+    assert w.v.data(kept) == b"AB"
 }
