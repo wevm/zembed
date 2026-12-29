@@ -239,7 +239,7 @@ priv fn arith(mut vm: js.Vm, end: u32, o: js.Op) fails { js.Error } {
 }
 
 /// ToInt32, with the values that already are one tested first.
-@inline
+@inline(always)
 priv fn int32(x: f64) -> i32 {
     let i = x.to_i32()
     if i.to_f64() == x { i } else { js.number.to_int32(x) }
@@ -247,7 +247,7 @@ priv fn int32(x: f64) -> i32 {
 
 /// Number operator `o` on numbers, other than `**`, which the dispatch loop also runs without
 /// leaving it.
-@inline
+@inline(always)
 pub fn numeric(o: js.Op, x: f64, y: f64) -> f64 {
     match o {
         .Sub => x - y,
@@ -276,7 +276,7 @@ priv fn bitwise(o: js.Op, x: f64, y: f64) -> f64 {
 }
 
 /// The `%` of two numbers (ECMA-262 6.1.6.1.6 Number::remainder).
-@inline
+@inline(always)
 priv fn rem(x: f64, y: f64) -> f64 {
     // Non-negative integers below 2^32 take the integer remainder. A dividend of -0 has a sign to
     // keep, so its bits must be those of the converted integer.

@@ -104,7 +104,7 @@ fn fill(mut vm: js.Vm, at: u32, size: u32, set: bool) {
     fill_words(mut vm, g, g + n, set)
 }
 
-@inline
+@inline(always)
 fn fill_word(mut vm: js.Vm, w: u32, mask: u32, set: bool) {
     let i = w.to_u64()
     if set { vm.marks[i] |= mask } else { vm.marks[i] &= ~mask }

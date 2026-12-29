@@ -3,11 +3,11 @@
 namespace js.run
 
 /// The class byte of object `at`.
-@inline
+@inline(always)
 priv fn class_byte(vm: js.Vm, at: u32) -> u8 { vm.heap.bytes[at.to_u64() + 16] }
 
 /// The value at heap offset `at`.
-@inline
+@inline(always)
 priv fn value_word(vm: js.Vm, at: u64) -> js.Value { js.Value { raw: std.bytes.load_u64_le(vm.heap.bytes, at) } }
 
 /// The own data property `key` of plain object `base`, which `fast` reads without the prototype
@@ -129,7 +129,7 @@ priv fn tool_slots(vm: js.Vm, receiver: js.Value) -> Option<js.Object> {
     .Some(slots)
 }
 
-@inline
+@inline(always)
 priv fn tool_method(vm: js.Vm, receiver: js.Value, key: js.Value) -> Option<js.Value> {
     if !vm.extra_roots[3].is_object() { return .None }
     let .Some(slots) = tool_slots(vm, receiver) else { return .None }
@@ -347,7 +347,7 @@ priv fn element_slot(vm: js.Vm, base: js.Value, k: js.Value) -> u64 {
 }
 
 /// Element `k` of array `base`, read from its buffer.
-@inline
+@inline(always)
 priv fn element(vm: js.Vm, base: js.Value, k: js.Value) -> Option<js.Value> {
     let at = element_slot(vm, base, k)
     if at == 0 { return .None }
@@ -357,7 +357,7 @@ priv fn element(vm: js.Vm, base: js.Value, k: js.Value) -> Option<js.Value> {
 
 /// Replaces element `k` of array `base` in its buffer. A locked array's elements may be read-only,
 /// so its writes take `step`.
-@inline
+@inline(always)
 priv fn write_element(mut vm: js.Vm, base: js.Value, k: js.Value, v: js.Value) -> bool {
     let at = element_slot(vm, base, k)
     if at == 0 || value_word(vm, at).raw == js.HOLE.raw { return false }

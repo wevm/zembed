@@ -2,7 +2,7 @@
 namespace js.regexp
 
 /// Unit `i` of `src`, or NONE past the end.
-@inline
+@inline(always)
 fn unit_or_none(src: js.Units, i: u32) -> u32 { if i >= src.len() { NONE } else { src.at(i).to_u32() } }
 
 /// The value of a hexadecimal digit, or NONE.
@@ -13,7 +13,7 @@ fn hex_value(c: u32) -> u32 {
     NONE
 }
 
-@inline
+@inline(always)
 fn is_octal(c: u32) -> bool { c >= '0' && c <= '7' }
 
 /// Parses an escape after the backslash at `cursor`. With `utf16`, it accepts `\u{...}`, joins an

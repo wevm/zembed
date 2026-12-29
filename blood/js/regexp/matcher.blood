@@ -18,7 +18,7 @@ fn wide_at(bytes: [u8], i: u32) -> u32 { std.bytes.load_u16_le(bytes, i.to_u64()
 fn Subject.unit(s: Subject, i: u32) -> u32 { if s.wide { wide_at(s.bytes, i) } else { s.bytes[i.to_u64()].to_u32() } }
 
 /// The character at `pos`.
-@inline
+@inline(always)
 fn Subject.after(s: Subject, pos: u32) -> Char {
     if pos >= s.len { return Char { c: 0, next: NONE } }
     let c = s.unit(pos)
@@ -47,7 +47,7 @@ fn Subject.align_start(s: Subject, start: u32) -> u32 {
 }
 
 /// Steps an OP_STAR back by one character toward `bound`, where its repetition began.
-@inline
+@inline(always)
 fn Subject.retreat(s: Subject, pos: u32, bound: u32, backward: bool) -> u32 {
     if backward {
         let pair = s.pairs && bound - pos >= 2 && is_high(s.unit(pos)) && is_low(s.unit(pos + 1))
@@ -231,7 +231,7 @@ fn Matcher.attempt(mut m: Matcher, start: u32) -> bool fails { Stop } {
     false
 }
 
-@inline
+@inline(always)
 fn Matcher.push(mut m: Matcher, r: Record) fails { Stop } {
     if m.sp >= m.room { fail .Scratch }
     let at = m.frame_at(m.sp)
@@ -264,7 +264,7 @@ fn Matcher.read(m: Matcher, i: u32) -> Record {
     Record { tag: x.to_u8(), aux: (x >> 8).to_u8(), a: (x >> 32).to_u32(), b: y.to_u32(), c: (y >> 32).to_u32() }
 }
 
-@inline
+@inline(always)
 fn Matcher.reg(m: Matcher, i: u32) -> u32 {
     assert i * 4 < m.base
     std.bytes.load_u32_le(m.mem, i.to_u64() * 4)
@@ -277,7 +277,7 @@ fn Matcher.set_reg(mut m: Matcher, i: u32, x: u32) fails { Stop } {
 }
 
 /// Sets a capture slot. With no frame below, nothing can backtrack, so no undo is kept.
-@inline
+@inline(always)
 fn Matcher.set_cap(mut m: Matcher, slot: u32, x: i32) fails { Stop } {
     assert slot >= 2
     let old = m.caps[slot.to_u64()]
@@ -285,7 +285,7 @@ fn Matcher.set_cap(mut m: Matcher, slot: u32, x: i32) fails { Stop } {
     m.caps[slot.to_u64()] = x
 }
 
-@inline
+@inline(always)
 fn Matcher.undo(mut m: Matcher, r: Record) {
     if r.tag == TAG_CAP {
         m.caps[r.a.to_u64()] = r.b.to_i32()
@@ -641,7 +641,7 @@ fn Matcher.backtrack(mut m: Matcher) -> bool fails { Stop } {
 }
 
 /// Gives back one character of a greedy OP_STAR and continues after it.
-@inline
+@inline(always)
 fn Matcher.resume_greedy(mut m: Matcher, r: Record) fails { Stop } {
     let atom = r.a + LEN_STAR
     let backward = m.code[atom.to_u64() + 1] & MODE_BACKWARD != 0

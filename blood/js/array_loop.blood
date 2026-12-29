@@ -51,10 +51,10 @@ priv fn data(mut vm: js.Vm, obj: js.Value, key: js.Value) -> Option<js.Value> {
     if p.flags != 0 { .None } else { .Some(p.value) }
 }
 
-@inline
+@inline(always)
 priv fn byte(vm: js.Vm, at: u32) -> u8 { vm.heap.bytes[at.to_u64()] }
 
-@inline
+@inline(always)
 priv fn half(vm: js.Vm, at: u32) -> u16 { std.bytes.load_u16_le(vm.heap.bytes, at.to_u64()) }
 
 /// A bounded expression of data loads, comparisons and tail calls. All temporaries stay private
@@ -243,7 +243,7 @@ priv fn decode_math(vm: js.Vm, code: u32) -> Option<Math> {
     .Some(Math { op, right: byte(vm, b + 4).to_i8().to_f64() })
 }
 
-@inline
+@inline(always)
 priv fn apply(m: Math, x: f64) -> js.Value {
     js.Value.number(if m.op == .Add { x + m.right } else { js.ops.numeric(m.op, x, m.right) })
 }

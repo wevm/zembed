@@ -47,7 +47,7 @@ priv fn frame_regs(mut vm: js.Vm, i: u64) -> Regs {
 }
 
 /// The registers of the current frame.
-@inline
+@inline(always)
 priv fn current(mut vm: js.Vm) -> Regs {
     let i = vm.top_frame()
     frame_regs(mut vm, i)
@@ -82,10 +82,10 @@ priv enum Exit { Step, Collect, OutOfFuel, Thrown }
 @derive(Copy)
 priv struct Spent { fuel: u64, overdraft: u64, charged: u64 }
 
-@inline
+@inline(always)
 priv fn spent(vm: js.Vm) -> Spent { Spent { fuel: vm.fuel, overdraft: vm.fuel_overdraft, charged: vm.fuel_charged } }
 
-@inline
+@inline(always)
 priv fn refund(mut vm: js.Vm, s: Spent) {
     vm.fuel = s.fuel
     vm.fuel_overdraft = s.overdraft

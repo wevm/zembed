@@ -164,16 +164,16 @@ priv fn new_block(at: u32, len: u32, base: u32, consts: u32) -> Block {
     }
 }
 
-@inline
+@inline(always)
 fn Block.reg(l: Block, r: u8) -> f64 { l.regs[r.to_u64()] }
 
-@inline
+@inline(always)
 fn Block.set_reg(mut l: Block, r: u8, x: f64) { l.regs[r.to_u64()] = x }
 
-@inline
+@inline(always)
 fn Block.local(l: Block, vm: js.Vm, slot: u32) -> js.Value { vm.at(l.base + slot) }
 
-@inline
+@inline(always)
 fn Block.put_local(l: Block, mut vm: js.Vm, slot: u32, x: f64) { vm.put(l.base + slot, js.Value.number(x)) }
 
 /// The register of field `key`, or of its string length. `.None` when the block has no room.
@@ -269,7 +269,7 @@ pub fn run(mut vm: js.Vm, target: u32, end: u32) {
 }
 
 /// Whether the heap holds `bytes` more below its limit.
-@inline
+@inline(always)
 fn has_room(vm: js.Vm, bytes: u32) -> bool {
     vm.heap.limit >= vm.heap.top && vm.heap.limit - vm.heap.top >= bytes
 }
@@ -370,7 +370,7 @@ priv fn map_native(mut vm: js.Vm, id: u32, map: js.Value, values: [js.Value]) ->
     }
 }
 
-@inline
+@inline(always)
 priv fn whole(x: f64) -> bool { x.trunc() == x }
 
 /// `a * b % m`, for `a < m <= 2^53` and `b < 2^32`.

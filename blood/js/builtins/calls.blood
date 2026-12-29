@@ -2,12 +2,12 @@
 namespace js.builtins
 
 /// Whether `id` is a native the call path treats specially.
-@inline
+@inline(always)
 fn is_special(id: u32) -> bool { id <= js.id.SPECIAL_ALL_ELEMENT }
 
 /// Whether native `id` runs to its result inside `call_native`: no special that enters frames
 /// and no proxy path that a proxy argument would take.
-@inline
+@inline(always)
 pub fn plain_native(id: u32) -> bool { !is_special(id) && proxy_slot(id) == 0 }
 
 /// Calls native `callee`: its arguments start at stack index `args` and its result goes to

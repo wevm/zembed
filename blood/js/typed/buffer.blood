@@ -420,7 +420,7 @@ priv fn view_bytes(mut vm: js.Vm, dv: js.Value, pos: u64, size: u32) -> u32 fail
 }
 
 /// The low `size` bytes of `bits` in reverse order.
-@inline
+@inline(always)
 priv fn reverse_bits(bits: u64, size: u32) -> u64 { bits.swap_bytes() >> (64 - size.to_u64() * 8) }
 
 /// `getX(byteOffset, littleEndian)` for accessor kind `i`, big-endian by default.

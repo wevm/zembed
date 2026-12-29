@@ -6,14 +6,14 @@ namespace js.loop
 @derive(Copy)
 priv struct Caller { at: u32, len: u32, consts: u32, pc: u32, base: u32 }
 
-@inline
+@inline(always)
 priv fn Caller.has(c: Caller, vm: js.Vm, pc: u32, op: js.Op) -> bool { vm.heap.bytes[(c.at + pc).to_u64()] == op.byte() }
 
-@inline
+@inline(always)
 priv fn Caller.half(c: Caller, vm: js.Vm, pc: u32) -> u32 { half(vm, c.at + pc) }
 
 /// The key cell a u16 operand at `pc` names.
-@inline
+@inline(always)
 priv fn Caller.key(c: Caller, vm: js.Vm, pc: u32) -> js.Value {
     js.Value { raw: vm.heap.u64_at(c.consts + c.half(vm, pc) * 8) }
 }

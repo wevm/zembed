@@ -498,21 +498,21 @@ pub fn op_of(b: u8) -> Op { INFOS[b.to_u64()].op }
 @inline
 pub fn Op.byte(op: Op) -> u8 { op.tag().to_u8() }
 
-@inline
+@inline(always)
 pub fn Op.info(op: Op) -> Info { INFOS[op.tag()] }
 
 /// Whether `op` costs one unit of fuel: a call, or a jump even when it falls through.
-@inline
+@inline(always)
 pub fn Op.polls(op: Op) -> bool { op.info().polls }
 
-@inline
+@inline(always)
 pub fn Op.format(op: Op) -> Format { op.info().format }
 
 @inline
 pub fn Op.size(op: Op) -> u32 { op.info().size.to_u32() }
 
-@inline
+@inline(always)
 pub fn read_u16(code: [u8], at: u32) -> u16 { std.bytes.load_u16_le(code, at.to_u64()) }
 
-@inline
+@inline(always)
 pub fn read_i32(code: [u8], at: u32) -> i32 { std.bytes.load_i32_le(code, at.to_u64()) }

@@ -47,18 +47,18 @@ pub fn compile_reg_exp(mut vm: js.Vm, source: u32, flags_s: u32) -> js.Value fai
     js.builtins.new_reg_exp(mut vm, js.Value.object(cell), js.Value.string(source), js.Value.string(flags_s))?
 }
 
-@inline
+@inline(always)
 priv fn is_reg_exp(vm: js.Vm, v: js.Value) -> bool { vm.is_class(v, .RegExp) }
 
 /// The program of RegExp `r`.
-@inline
+@inline(always)
 priv fn program_of(vm: js.Vm, r: js.Value) -> [u8] { vm.heap.used(vm.obj(r).a) }
 
-@inline
+@inline(always)
 priv fn flags_of(vm: js.Vm, r: js.Value) -> js.regexp.Flags { js.regexp.flags_of(program_of(vm, r)) }
 
 /// The capture groups of RegExp `r`, group 0 included.
-@inline
+@inline(always)
 priv fn groups_of(vm: js.Vm, r: js.Value) -> u32 { js.regexp.group_count(program_of(vm, r)) + 1 }
 
 /// Room for the captures of `groups` groups.
@@ -278,7 +278,7 @@ priv fn charge_match(mut vm: js.Vm, spent: u64) {
     vm.fuel_charged = vm.fuel_charged.saturating_add(spent)
 }
 
-@inline
+@inline(always)
 priv fn last_index_key(mut vm: js.Vm) -> u32 fails { js.Error } { vm.key("lastIndex")? }
 
 /// Sets `r.lastIndex` to 0.

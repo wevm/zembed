@@ -7,7 +7,7 @@ fn starts_below(x: f64, end: f64) -> bool {
     x.trunc() == x && end.trunc() == end
 }
 
-@inline
+@inline(always)
 fn item_at(vm: js.Vm, at: u32, i: u32) -> js.Value { js.Value { raw: vm.heap.u64_at(at + i * 8) } }
 
 /// Fuses a counted reduction when the induction variable alone selects each input. A whole slice

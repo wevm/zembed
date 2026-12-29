@@ -58,7 +58,7 @@ struct Sink {
     text: Vec<u8> = []
 }
 
-@inline
+@inline(always)
 priv fn put_unit(mut vm: js.Vm, mut sink: Sink, u: u16) {
     match sink.mode {
         .Direct => {
@@ -254,7 +254,7 @@ priv fn walk(
 
 /// Applies Date's `toJSON` and unwraps a boxed primitive. Returns none for any other callable
 /// `toJSON`, which only JavaScript may call.
-@inline
+@inline(always)
 priv fn prepare(mut vm: js.Vm, v: js.Value, mut sink: Sink) -> Option<js.Value> fails { js.Error } {
     if !v.is_object() && !v.is_bigint() { return .Some(v) }
     prepare_object(mut vm, v, mut sink)?
@@ -364,7 +364,7 @@ priv fn number_out(mut vm: js.Vm, x: f64, mut sink: Sink) {
 }
 
 /// Writes string `s` quoted.
-@inline
+@inline(always)
 priv fn quote(mut vm: js.Vm, s: u32, mut sink: Sink) {
     put_unit(mut vm, mut sink, '"')
     if vm.heap.is_wide(s) { quote_wide(mut vm, s, mut sink) } else { quote_latin1(mut vm, s, mut sink) }
@@ -470,11 +470,11 @@ priv fn plain_data(vm: js.Vm, v: js.Value, sink: Sink) -> bool {
     true
 }
 
-@inline
+@inline(always)
 priv fn prefix_slot(k: u32) -> u64 { (js.own_slot(k, 0) % 16).to_u64() }
 
 /// The count of members a container's level steps through.
-@inline
+@inline(always)
 priv fn member_count(vm: js.Vm, level: Level) -> u32 {
     if level.keys == js.UNDEFINED { return vm.obj(level.v).b }
     if level.keys == js.NULL { return vm.obj(level.v).count }

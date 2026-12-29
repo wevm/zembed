@@ -62,7 +62,7 @@ fn read_u32(code: [u8], at: u32) -> u32 { std.bytes.load_u32_le(code, at.to_u64(
 fn target(code: [u8], at: u32, end: u32) -> u32 { end + read_u32(code, at) }
 
 /// The length of the character test at `pc`.
-@inline
+@inline(always)
 fn atom_len(code: [u8], pc: u32) -> u32 {
     match code[pc.to_u64()] {
         OP_CHAR => 6,
@@ -224,24 +224,24 @@ fn char_set(code: [u8], pc: u32) -> Option<[u64; 4]> {
     .Some(set)
 }
 
-@inline
+@inline(always)
 fn is_digit(c: u32) -> bool { c >= '0' && c <= '9' }
 
-@inline
+@inline(always)
 fn is_high(c: u32) -> bool { c >= 0xD800 && c <= 0xDBFF }
 
-@inline
+@inline(always)
 fn is_low(c: u32) -> bool { c >= 0xDC00 && c <= 0xDFFF }
 
-@inline
+@inline(always)
 fn combine(high: u32, low: u32) -> u32 { 0x10000 + ((high - 0xD800) << 10) + (low - 0xDC00) }
 
-@inline
+@inline(always)
 fn is_line_terminator(c: u32) -> bool { c == '\n' || c == '\r' || c == 0x2028 || c == 0x2029 }
 
 /// Whether `c` is a word character. With `uword` (the `iu` flags), it also accepts the two
 /// characters that canonicalize to ASCII word characters: U+017F and U+212A.
-@inline
+@inline(always)
 fn is_word(c: u32, uword: bool) -> bool {
     if c < 0x80 { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || is_digit(c) || c == '_' }
     uword && (c == 0x017F || c == 0x212A)

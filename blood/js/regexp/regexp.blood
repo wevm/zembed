@@ -45,7 +45,7 @@ pub const HAS_INDICES: u8 = 64
 pub const UNICODE_SETS: u8 = 128
 
 /// Whether one of the flags in `mask` is set.
-@inline
+@inline(always)
 pub fn Flags.has(f: Flags, mask: u8) -> bool { f.bits & mask != 0 }
 
 /// The outcome of `exec`.
@@ -118,7 +118,7 @@ fn header_of(program: [u8]) -> Header {
 }
 
 /// The code of `program`.
-@inline
+@inline(always)
 fn code_of(program: [u8], h: Header) -> [u8] { program[16..16 + h.code_len.to_u64()] }
 
 /// The number of capture groups of a program, not counting group 0.
