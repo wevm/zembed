@@ -223,11 +223,8 @@ pub fn walk(r: *const Repo, ig: *Ignore) Error![]Found {
             const name = named.name;
             if (std.mem.eql(u8, name, ".git")) continue;
             const rel = if (dir.len == 0) name else try r.a.print("{s}/{s}", .{ dir, name });
-            // The listing's kind answers for any name but a link, which the walk follows.
-            const is_dir = if (named.kind == 'l')
-                r.sh.isDir(r.a, try r.workPath(rel))
-            else
-                named.kind == 'd';
+            // Git tracks a link itself, so the walk never enters the directory it names.
+            const is_dir = named.kind == 'd';
             const ign = try ig.ignored(r.a, rel, is_dir);
             try out.append(r.a, .{ .path = rel, .dir = is_dir, .ignored = ign });
             if (is_dir and !ign) try stack.append(r.a, rel);
@@ -253,13 +250,43 @@ fn loadIgnore(r: *const Repo, ig: *Ignore, dir: Bytes) Error!void {
     if (r.readFile(file)) |text| try ig.load(r.a, dir, text);
 }
 
-/// The blob of a work tree file, or null when the file is missing.
-pub fn workBlob(r: *const Repo, rel: Bytes) Error!?Item {
+/// A work tree file as `git add` would stage it. A backend that knows the blob's name spares
+/// the read, and `data` is then null.
+pub const File = struct { item: Item, size: u32, data: ?Bytes };
+
+/// The work tree's file or link at a path from the top, or null when neither is there. The
+/// mode tells only a link from a file.
+pub fn workFile(r: *const Repo, rel: Bytes) Error!?File {
     assert(rel.len > 0);
     assert(r.work != null);
     const abs = try r.workPath(rel);
-    const data = r.readFile(abs) orelse return null;
-    return .{ .path = rel, .mode = object.mode_file, .oid = object.name(.blob, data) };
+    const found = r.lstat(abs) orelse return null;
+    if (found.whole) return null;
+    const link = found.meta.isLink();
+    const mode = if (link) object.mode_link else object.mode_file;
+    if (found.blob) |oid| {
+        const item: Item = .{ .path = rel, .mode = mode, .oid = oid };
+        return .{ .item = item, .size = found.count, .data = null };
+    }
+    const data = (if (link) try r.readLink(abs) else r.readFile(abs)) orelse return null;
+    const item: Item = .{ .path = rel, .mode = mode, .oid = object.name(.blob, data) };
+    return .{ .item = item, .size = @intCast(data.len), .data = data };
+}
+
+pub fn workBlob(r: *const Repo, rel: Bytes) Error!?Item {
+    assert(rel.len > 0);
+    assert(r.work != null);
+    return if (try workFile(r, rel)) |file| file.item else null;
+}
+
+/// Whether the work tree already holds an item's file.
+pub fn holds(r: *const Repo, item: Item) Error!bool {
+    assert(item.path.len > 0);
+    assert(item.mode != 0);
+    if (item.mode == object.mode_submodule) return true;
+    const here = (try workBlob(r, item.path)) orelse return false;
+    if ((here.mode == object.mode_link) != (item.mode == object.mode_link)) return false;
+    return std.mem.eql(u8, &here.oid, &item.oid);
 }
 
 /// Paths the user named, each relative to the top: a file, a directory, or a glob.

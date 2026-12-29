@@ -975,20 +975,39 @@ fn github(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
     let raw = format!("https://raw.githubusercontent.com/wevm/demo/{commit}");
     let blob = |path: &str, sha: &str, size: u32| serde_json::json!({ "mode": "100644", "path": path, "sha": sha, "size": size, "type": "blob" });
     let tree = serde_json::json!({
-        "sha": "2".repeat(40),
+        "sha": "4412907cd448bb098cc102634288c71090ba14b0",
         "tree": [
             blob("README.md", "45b983be36b73c0788dc9cbcb76cbb80fc7bb057", 3),
-            { "mode": "040000", "path": "src", "sha": "1".repeat(40), "type": "tree" },
+            { "mode": "040000", "path": "src", "sha": "7852b8ae2b8ef113cb026e4c03eb0a1c5c24fa92", "type": "tree" },
             blob("src/a.ts", "41715495f45f651e6cf7d38f58a3d512abcfa440", 19),
         ],
         "truncated": false,
     });
+    let person = serde_json::json!({ "date": "2023-11-14T22:13:20Z", "email": "ann@example.com", "name": "Ann" });
+    let commits = serde_json::json!([{
+        "commit": { "author": person, "committer": person, "message": "Start", "tree": { "sha": "4412907cd448bb098cc102634288c71090ba14b0" } },
+        "parents": [{ "sha": "3".repeat(40) }],
+        "sha": commit,
+    }]);
+    let older = serde_json::json!([{
+        "commit": { "author": person, "committer": person, "message": "Older", "tree": { "sha": "4412907cd448bb098cc102634288c71090ba14b0" } },
+        "parents": [{ "sha": "4".repeat(40) }],
+        "sha": "3".repeat(40),
+    }]);
     let replies: Arc<std::collections::BTreeMap<String, Vec<u8>>> = Arc::new(
         [
             (format!("{api}/commits/main"), commit.as_bytes().to_vec()),
             (
                 format!("{api}/git/trees/{commit}?recursive=1"),
                 tree.to_string().into_bytes(),
+            ),
+            (
+                format!("{api}/commits?sha={commit}&per_page=1&page=1"),
+                commits.to_string().into_bytes(),
+            ),
+            (
+                format!("{api}/commits?per_page=1&sha={}", "3".repeat(40)),
+                older.to_string().into_bytes(),
             ),
             (format!("{raw}/README.md"), b"hi\n".to_vec()),
             (format!("{raw}/src/a.ts"), b"export const a = 1\n".to_vec()),
@@ -1029,11 +1048,12 @@ fn github(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
         repo: "demo".into(),
         reference: "main".into(),
         preload: vec!["*.md".into()],
+        history: 1,
         ..Default::default()
     };
     let runtime = block(Runtime::create_async(runtime::Create {
         cwd: Some("/repo".into()),
-        tools: vec![mount("/repo", repo)],
+        tools: vec![mount("/repo", repo), runtime::sh()],
         ..Default::default()
     }))?;
     let readme = block(runtime.fs.read_file_utf8(b"README.md"))?;
@@ -1041,6 +1061,11 @@ fn github(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
     let version = block(runtime.fs.changes("/repo"))?
         .version
         .unwrap_or_default();
+    let shallow = block(runtime.fs.read_file_utf8(b".git/shallow"))?;
+    let git =
+        block(runtime.sh.exec(
+            "git log -1 --format=\"%an %at %s\"; echo hello > README.md; git status --short",
+        ))?;
     let gone = Repository {
         owner: "wevm".into(),
         repo: "gone".into(),
@@ -1061,9 +1086,11 @@ fn github(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
         .unwrap_or_else(PoisonError::into_inner)
         .join(",");
     let line = format!(
-        "readme:{}|a:{}|version:{version}|gone:{code}|asked:{log}",
+        "readme:{}|a:{}|version:{version}|shallow:{}|log:{}|gone:{code}|asked:{log}",
         readme.trim(),
-        a.trim()
+        a.trim(),
+        shallow.trim(),
+        git.stdout.trim()
     );
     out.write_all(line.as_bytes())?;
     Ok(())

@@ -31,7 +31,14 @@ print(stat.mode, stat.mtimeMs, stat.nlink)
 // A GitHub mount pins its tree and preloads at an async create. A harness routes its requests,
 // as this fetch does with a one-file repository whose blob SHA is from `git hash-object`.
 let pinned = "0123456789abcdef0123456789abcdef01234567"
-let repo = GitHub(Repository(owner: "wevm", repo: "demo", ref: pinned, preload: ["*.md"])) { url, _ in
+let demo = Repository(owner: "wevm", repo: "demo", ref: pinned, preload: ["*.md"], history: 1)
+let repo = GitHub(demo) { url, _ in
+  if url.contains("/commits?") {
+    let person = #"{"name":"Ann","email":"ann@example.com","date":"2023-11-14T22:13:20Z"}"#
+    let tree = #"{"sha":"444a8fa98e219b9ee8585973bba9425676aba452"}"#
+    let commit = #"{"author":\#(person),"committer":\#(person),"message":"Start","tree":\#(tree)}"#
+    return (200, Array(#"[{"sha":"\#(pinned)","parents":[],"commit":\#(commit)}]"#.utf8))
+  }
   if url.hasSuffix("?recursive=1") {
     let tree = #"{"truncated":false,"tree":[{"path":"README.md","type":"blob","#
       + #""sha":"45b983be36b73c0788dc9cbcb76cbb80fc7bb057","size":3}]}"#
@@ -39,11 +46,15 @@ let repo = GitHub(Repository(owner: "wevm", repo: "demo", ref: pinned, preload: 
   }
   return url.hasSuffix("/README.md") ? (200, Array("hi\n".utf8)) : (404, [])
 }
-let mounted = try await Runtime.createLite(Create(tools: [fs(mounts: ["/repo": repo])]))
+let mounted = try await Runtime.createLite(Create(tools: [fs(mounts: ["/repo": repo]), sh()]))
 let readme = try await mounted.fs.readFile("/repo/README.md", encoding: "utf8")
 try await mounted.fs.writeFile("/repo/README.md", "edited")
 let edits = try await mounted.fs.changes("/repo")
 precondition(readme == "hi\n" && edits.version == pinned)
+
+// With `history`, git reads the repository's commits and compares the edit with them.
+let git = try await mounted.sh.exec("cd /repo && git log --format=%s && git status --short")
+precondition(git.stdout == "Start\n M README.md\n")
 
 // A Hand starts from the Brain's edits, and its reply lands against that base, all or none.
 let hand = try await Runtime.createLite(Create(tools: [fs(mounts: ["/repo": repo])]))

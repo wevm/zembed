@@ -1078,13 +1078,25 @@ func githubRepository() async throws {
   let api = "https://api.github.com/repos/wevm/demo"
   let raw = "https://raw.githubusercontent.com/wevm/demo/\(commit)"
   let tree = """
-    {"sha":"\(String(repeating: "2", count: 40))","truncated":false,"tree":[\
+    {"sha":"4412907cd448bb098cc102634288c71090ba14b0","truncated":false,"tree":[\
     {"mode":"100644","path":"README.md","sha":"45b983be36b73c0788dc9cbcb76cbb80fc7bb057","size":3,"type":"blob"},\
-    {"mode":"040000","path":"src","sha":"\(String(repeating: "1", count: 40))","type":"tree"},\
+    {"mode":"040000","path":"src","sha":"7852b8ae2b8ef113cb026e4c03eb0a1c5c24fa92","type":"tree"},\
     {"mode":"100644","path":"src/a.ts","sha":"41715495f45f651e6cf7d38f58a3d512abcfa440","size":19,"type":"blob"}]}
+    """
+  let person = #"{"date":"2023-11-14T22:13:20Z","email":"ann@example.com","name":"Ann"}"#
+  let commits = """
+    [{"sha":"\(commit)","parents":[{"sha":"\(String(repeating: "3", count: 40))"}],"commit":{\
+    "author":\(person),"committer":\(person),"message":"Start",\
+    "tree":{"sha":"4412907cd448bb098cc102634288c71090ba14b0"}}}]
+    """
+  let older = """
+    [{"sha":"\(String(repeating: "3", count: 40))","parents":[{"sha":"\(String(repeating: "4", count: 40))"}],\
+    "commit":{"author":\(person),"committer":\(person),"message":"Older","tree":{"sha":"4412907cd448bb098cc102634288c71090ba14b0"}}}]
     """
   let replies: [String: [UInt8]] = [
     "\(api)/commits/main": Array(commit.utf8),
+    "\(api)/commits?sha=\(commit)&per_page=1&page=1": Array(commits.utf8),
+    "\(api)/commits?per_page=1&sha=\(String(repeating: "3", count: 40))": Array(older.utf8),
     "\(api)/git/trees/\(commit)?recursive=1": Array(tree.utf8),
     "\(raw)/README.md": Array("hi\n".utf8),
     "\(raw)/src/a.ts": Array("export const a = 1\n".utf8),
@@ -1095,11 +1107,13 @@ func githubRepository() async throws {
     try await Task.sleep(nanoseconds: 1_000_000)
     return replies[url].map { (200, $0) } ?? (404, Array("Not Found".utf8))
   }
-  let repo = GitHub(Repository(owner: "wevm", repo: "demo", ref: "main", preload: ["*.md"]), fetch: fetch)
-  let runtime = try await Runtime.create(Create(tools: [fs(mounts: ["/repo": repo])], cwd: "/repo"))
+  let repo = GitHub(Repository(owner: "wevm", repo: "demo", ref: "main", preload: ["*.md"], history: 1), fetch: fetch)
+  let runtime = try await Runtime.create(Create(tools: [fs(mounts: ["/repo": repo]), sh()], cwd: "/repo"))
   let readme = try await runtime.fs.readFile("README.md", encoding: "utf8")
   let a = try await runtime.fs.readFile("src/a.ts", encoding: "utf8")
   let version = try await runtime.fs.changes("/repo").version ?? ""
+  let shallow = try await runtime.fs.readFile(".git/shallow", encoding: "utf8")
+  let git = try await runtime.sh.exec("git log -1 --format=\"%an %at %s\"; echo hello > README.md; git status --short")
   let gone = GitHub(Repository(owner: "wevm", repo: "gone", token: "t0k"), fetch: fetch)
   var code = "none"
   do { _ = try await Runtime.create(Create(tools: [fs(mounts: ["/gone": gone])])) } catch HostError.notFound {
@@ -1107,7 +1121,7 @@ func githubRepository() async throws {
   } catch { code = "other" }
   let log = asked.lock.withLock { asked.log.joined(separator: ",") }
   let trim = { (text: String) in text.trimmingCharacters(in: .whitespacesAndNewlines) }
-  write("readme:\(trim(readme))|a:\(trim(a))|version:\(version)|gone:\(code)|asked:\(log)")
+  write("readme:\(trim(readme))|a:\(trim(a))|version:\(version)|shallow:\(trim(shallow))|log:\(trim(git.stdout))|gone:\(code)|asked:\(log)")
 }
 
 /// The live mount worker of the shared case: one file `/log`, a journal keyed by ID, and an

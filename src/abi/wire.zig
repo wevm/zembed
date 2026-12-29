@@ -101,6 +101,7 @@ const GitHubJson = struct {
     ref: []const u8 = "HEAD",
     token: ?[]const u8 = null,
     preload: []const []const u8 = &.{},
+    history: u32 = 0,
 };
 const CreateJson = struct {
     tools: []const ToolJson = &.{},
@@ -290,6 +291,7 @@ fn mounted(
             .ref = repo.ref,
             .token = repo.token,
             .preload = repo.preload,
+            .history = repo.history,
         });
     };
     return served(serve, hooks.owner, place, item.readOnly);
@@ -345,6 +347,7 @@ fn parseTool(arena: Allocator, scratch: Allocator, item: ToolJson, hooks: Hooks)
         for (item.github) |repo| {
             if (repo.place >= places) return error.Unsupported;
             if (repo.owner.len == 0 or repo.repo.len == 0 or repo.ref.len == 0) return error.Unsupported;
+            if (repo.history > sdk.github.max_history) return error.Unsupported;
         }
         if (item.liveBindings.len != item.live.len * 4 or item.liveBytes.len != item.live.len)
             return error.Unsupported;

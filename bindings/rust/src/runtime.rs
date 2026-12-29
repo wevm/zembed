@@ -861,6 +861,7 @@ fn install(tools: Vec<Tool>) -> Result<Installed, HostError> {
                             "repo": found.repo,
                             "ref": reference,
                             "preload": found.preload,
+                            "history": found.history,
                         });
                         if let Some(token) = found.token {
                             crate::set(&mut entry, "token", token);

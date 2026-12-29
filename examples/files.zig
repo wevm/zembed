@@ -581,10 +581,14 @@ fn checkGitHub(init: std.process.Init) !void {
         .repo = "demo",
         .ref = github_commit,
         .preload = &.{"*.md"},
+        .history = 1,
     }, .{ .get = githubGet });
     defer repo.deinit();
     var box = try sdk.Runtime.createLite(init.gpa, init.io, .{
-        .tools = &.{sdk.fs(.{ .mounts = &.{.{ .path = "/repo", .backend = repo.backend() }} })},
+        .tools = &.{
+            sdk.fs(.{ .mounts = &.{.{ .path = "/repo", .backend = repo.backend() }} }),
+            sdk.sh(),
+        },
     });
     defer box.deinit();
     var buf: [16]u8 = undefined;
@@ -594,6 +598,10 @@ fn checkGitHub(init: std.process.Init) !void {
     defer arena.deinit();
     const changes = try box.fs.changes(arena.allocator(), "/repo");
     try equal(github_commit, changes.version.?);
+    // With `history`, git reads the repository's commits and compares the edit with them.
+    var git = try box.sh.exec("cd /repo && git log --format=%s && git status --short");
+    defer git.deinit();
+    try equal("Start\n M README.md\n", git.stdout);
 }
 
 fn githubGet(
@@ -606,8 +614,16 @@ fn githubGet(
         \\{"truncated":false,"tree":[{"path":"README.md","type":"blob",
         \\"sha":"45b983be36b73c0788dc9cbcb76cbb80fc7bb057","size":3}]}
     ;
+    const commits =
+        \\[{"sha":"0123456789abcdef0123456789abcdef01234567","parents":[],"commit":{
+        \\"author":{"name":"Ann","email":"ann@example.com","date":"2023-11-14T22:13:20Z"},
+        \\"committer":{"name":"Ann","email":"ann@example.com","date":"2023-11-14T22:13:20Z"},
+        \\"message":"Start","tree":{"sha":"444a8fa98e219b9ee8585973bba9425676aba452"}}}]
+    ;
     const body = if (std.mem.endsWith(u8, url, "?recursive=1"))
         tree
+    else if (std.mem.find(u8, url, "/commits?") != null)
+        commits
     else if (std.mem.endsWith(u8, url, "/README.md"))
         "hi\n"
     else

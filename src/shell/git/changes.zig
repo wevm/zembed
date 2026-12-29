@@ -25,9 +25,12 @@ pub fn workItems(r: *const Repo, known: []const Item) Error![]Item {
     assert(r.work != null);
     var out: std.ArrayList(Item) = .empty;
     for (known) |t| {
-        if (try work.workBlob(r, t.path)) |found| {
+        // The shell checks out no submodule, and git reports none that is absent as changed.
+        if (t.mode == object.mode_submodule) {
+            try out.append(r.a, t);
+        } else if (try work.workBlob(r, t.path)) |found| {
             var item = found;
-            item.mode = t.mode;
+            if (found.mode != object.mode_link and t.mode != object.mode_link) item.mode = t.mode;
             try out.append(r.a, item);
         }
     }

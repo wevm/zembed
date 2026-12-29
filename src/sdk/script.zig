@@ -647,10 +647,38 @@ pub const Pass = struct {
             p.stop(error.Diverged);
             return error.Busy;
         }
-        return std.json.parseFromSliceLeaky(volume.Reply, p.arena, answer.value, .{}) catch {
+        return p.observed(answer.value) catch {
             p.stop(error.Diverged);
             return error.Busy;
         };
+    }
+
+    // A reply whose bytes are no text, such as a Git object, and those bytes in base64. JSON
+    // spells them as a list of numbers otherwise, which takes three times the journal.
+    const Binary = struct { Bytes, volume.Reply };
+
+    fn observation(p: *Pass, reply: volume.Reply) Allocator.Error!Bytes {
+        const options: std.json.Stringify.Options = .{ .emit_null_optional_fields = false };
+        if (std.unicode.utf8ValidateSlice(reply.data))
+            return std.json.Stringify.valueAlloc(p.arena, reply, options);
+        const encoder = std.base64.standard.Encoder;
+        const text = try p.arena.alloc(u8, encoder.calcSize(reply.data.len));
+        var rest = reply;
+        rest.data = "";
+        const binary: Binary = .{ encoder.encode(text, reply.data), rest };
+        return std.json.Stringify.valueAlloc(p.arena, binary, options);
+    }
+
+    // A checkpoint can hold either form, and an older one spells bytes as numbers.
+    fn observed(p: *Pass, value: Bytes) !volume.Reply {
+        const parse = std.json.parseFromSliceLeaky;
+        if (value.len == 0 or value[0] != '[') return parse(volume.Reply, p.arena, value, .{});
+        const text, var reply = try parse(Binary, p.arena, value, .{});
+        const decoder = std.base64.standard.Decoder;
+        const bytes = try p.arena.alloc(u8, try decoder.calcSizeForSlice(text));
+        try decoder.decode(bytes, text);
+        reply.data = bytes;
+        return reply;
     }
 
     fn after(ctx: *anyopaque, result: volume.Error!volume.Reply) volume.Error!void {
@@ -669,7 +697,7 @@ pub const Pass = struct {
             else => {},
         }
         const value = if (result) |reply|
-            std.json.Stringify.valueAlloc(p.arena, reply, .{})
+            p.observation(reply)
         else |err|
             std.json.Stringify.valueAlloc(p.arena, @errorName(err), .{});
         const json = value catch {

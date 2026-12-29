@@ -117,7 +117,13 @@ fn lessPair(_: void, x: Pair, y: Pair) bool {
 pub fn content(r: *const Repo, item: ?Item, source: Source) Error!Bytes {
     assert(r.git_dir.len > 0);
     const it = item orelse return "";
-    if (source == .work) return r.readFile(try r.workPath(it.path)) orelse "";
+    if (it.mode == object.mode_submodule)
+        return r.a.print("Subproject commit {s}\n", .{&object.hex(it.oid)});
+    if (source == .work) {
+        const abs = try r.workPath(it.path);
+        const data = if (it.mode == object.mode_link) try r.readLink(abs) else r.readFile(abs);
+        return data orelse "";
+    }
     assert(source == .objects);
     return r.read(it.oid, .blob);
 }

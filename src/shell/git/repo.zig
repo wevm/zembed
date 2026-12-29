@@ -31,6 +31,8 @@ pub const Repo = struct {
     prefix: Bytes,
     /// `-c name=value` pairs, which override the config file.
     overrides: []const [2]Bytes = &.{},
+    /// The commits of `.git/shallow`, whose parents the repository lacks.
+    shallow: []const Oid = &.{},
 
     pub fn path(r: *const Repo, rel: Bytes) Error!Bytes {
         assert(r.git_dir.len > 0);
@@ -53,6 +55,20 @@ pub const Repo = struct {
         assert(abs[0] == '/');
         // A directory fails to read, so the read alone answers.
         return r.sh.readFile(r.a, abs) catch null;
+    }
+
+    /// Describes a path without following a final link, or null when it is missing.
+    pub fn lstat(r: *const Repo, abs: Bytes) ?@import("files").Reply {
+        assert(abs.len > 0);
+        assert(abs[0] == '/');
+        return builtins.volumeOp(r.sh, .{ .op = .lstat, .path = abs }) catch null;
+    }
+
+    pub fn readLink(r: *const Repo, abs: Bytes) Error!?Bytes {
+        assert(abs.len > 0);
+        assert(abs[0] == '/');
+        const reply = builtins.volumeOp(r.sh, .{ .op = .readlink, .path = abs }) catch return null;
+        return try r.a.dupe(u8, reply.data);
     }
 
     pub fn writeFile(r: *const Repo, abs: Bytes, data: Bytes) Error!void {
@@ -124,10 +140,14 @@ pub const Repo = struct {
         assert(r.git_dir.len > 0);
         const data = try r.read(oid, .commit);
         assert(data.len <= object.max_object);
-        return object.parseCommit(r.a, data) catch |e| switch (e) {
+        var found = object.parseCommit(r.a, data) catch |e| return switch (e) {
             error.OutOfMemory => error.OutOfMemory,
             error.Corrupt => error.Corrupt,
         };
+        for (r.shallow) |end| if (std.mem.eql(u8, &end, &oid)) {
+            found.parents = &.{};
+        };
+        return found;
     }
 
     pub fn tree(r: *const Repo, oid: Oid) Error![]object.Entry {
@@ -330,10 +350,14 @@ pub fn discover(sh: *Shell, a: Allocator, start: Bytes) Error!?Repo {
             const skip = if (dir.len == 1) 1 else dir.len + 1;
             const rel = if (dir.len == start.len) "" else start[skip..];
             const prefix = if (rel.len == 0) "" else try a.print("{s}/", .{rel});
-            return .{ .sh = sh, .a = a, .git_dir = dot, .work = dir, .prefix = prefix };
+            return try withShallow(
+                .{ .sh = sh, .a = a, .git_dir = dot, .work = dir, .prefix = prefix },
+            );
         }
         if (isGitDir(sh, a, dir)) {
-            return .{ .sh = sh, .a = a, .git_dir = dir, .work = null, .prefix = "" };
+            return try withShallow(
+                .{ .sh = sh, .a = a, .git_dir = dir, .work = null, .prefix = "" },
+            );
         }
         if (std.mem.eql(u8, dir, "/")) return null;
         const parent = std.fs.path.dirname(dir) orelse "/";
@@ -341,6 +365,18 @@ pub fn discover(sh: *Shell, a: Allocator, start: Bytes) Error!?Repo {
         dir = parent;
     }
     return null;
+}
+
+fn withShallow(found: Repo) Error!Repo {
+    assert(found.git_dir.len > 0);
+    assert(found.shallow.len == 0);
+    var r = found;
+    const text = r.readFile(try r.path("shallow")) orelse return r;
+    var list: std.ArrayList(Oid) = .empty;
+    var it = std.mem.tokenizeScalar(u8, text, '\n');
+    while (it.next()) |line| try list.append(r.a, object.parseHex(line) orelse return error.Corrupt);
+    r.shallow = list.items;
+    return r;
 }
 
 fn ceilingDirs(sh: *Shell) Bytes {

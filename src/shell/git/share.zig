@@ -159,10 +159,10 @@ fn stashPush(c: *Ctx, r: *Repo, quiet: bool, message: ?Bytes) Error!u8 {
         "On {s}: {s}",
         .{ changes.shortRef(r.headRef() orelse "HEAD"), m },
     ) else try c.a.print("WIP on {s}", .{label});
-    for (here) |*item| item.oid = try r.writeObject(
-        .blob,
-        r.readFile(try r.workPath(item.path)) orelse "",
-    );
+    for (here) |item| {
+        if (item.mode == object.mode_submodule or r.hasObject(item.oid)) continue;
+        _ = try r.writeObject(.blob, try patch.content(r, item, .work));
+    }
     const w_tree = try work.writeTree(r, here);
     const w_commit = try r.writeObject(
         .commit,
@@ -200,6 +200,7 @@ fn resetTo(r: *const Repo, items: []const Item, extra: []const Item) Error!void 
     var entries: std.ArrayList(index.Entry) = .empty;
     for (items) |i| {
         try entries.append(r.a, .{ .path = i.path, .oid = i.oid, .mode = i.mode, .size = 0 });
+        if (try work.holds(r, i)) continue;
         try r.writeFile(try r.workPath(i.path), try r.read(i.oid, .blob));
     }
     for (extra) |e| {

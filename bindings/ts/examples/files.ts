@@ -1,7 +1,7 @@
 /** Edit one observed file without starting an interpreter, then read its metadata. @module */
 import { github, live } from 'zembed/backends'
 import { Runtime } from 'zembed/lite'
-import { fs } from 'zembed/tools'
+import { fs, sh } from 'zembed/tools'
 
 await using runtime = await Runtime.create({
   files: { '/work/price.txt': '19' },
@@ -31,16 +31,36 @@ const tree = {
   ],
   truncated: false,
 }
+const person = { date: '2023-11-14T22:13:20Z', email: 'ann@example.com', name: 'Ann' }
+const start = {
+  author: person,
+  committer: person,
+  message: 'Start',
+  tree: { sha: '444a8fa98e219b9ee8585973bba9425676aba452' },
+}
 const fetch = async (url: string | URL | Request) => {
   if (String(url).endsWith('?recursive=1')) return Response.json(tree)
+  if (String(url).includes('/commits?'))
+    return Response.json([{ commit: start, parents: [], sha: commit }])
   if (String(url).endsWith('/README.md')) return new Response('hi\n')
   return new Response(null, { status: 404 })
 }
-const repo = github({ fetch, owner: 'wevm', preload: ['*.md'], ref: commit, repo: 'demo' })
-await using mounted = await Runtime.create({ tools: [fs({ mounts: { '/repo': repo } })] })
+const repo = github({
+  fetch,
+  history: 1,
+  owner: 'wevm',
+  preload: ['*.md'],
+  ref: commit,
+  repo: 'demo',
+})
+await using mounted = await Runtime.create({ tools: [fs({ mounts: { '/repo': repo } }), sh()] })
 await mounted.fs.writeFile('/repo/README.md', 'edited')
 const base = await mounted.fs.changes('/repo')
 console.log(base.version === commit)
+
+// With `history`, git reads the repository's commits and compares the edit with them.
+const git = await mounted.sh.exec('cd /repo && git log --format=%s && git status --short')
+console.log(git.stdout) // Start\n M README.md
 
 // A Hand starts from the Brain's edits, and its reply lands against that base, all or none.
 await using hand = await Runtime.create({ tools: [fs({ mounts: { '/repo': repo } })] })

@@ -139,6 +139,9 @@ pub const Stat = struct {
     /// Nanoseconds since the Unix epoch.
     mtime: ?i64 = null,
     atime: ?i64 = null,
+    /// The Git blob name of the entry's bytes, or of a link's target, if the backend knows it
+    /// without a read. `git` then compares the file without loading it.
+    blob: ?[20]u8 = null,
 };
 /// `Storage` reports any other backend failure. The volume never retries a failed call.
 /// `InvalidPath` reports a name the backend's host cannot store, such as a backslash.
@@ -233,6 +236,8 @@ pub const Reply = struct {
     whole: bool = false,
     /// `stat` and `lstat` describe the entry here.
     meta: Meta = .{},
+    /// `Stat.blob` of a backend's entry that no edit changed.
+    blob: ?[20]u8 = null,
 };
 
 /// Milliseconds as nanoseconds, exact for whole milliseconds. Times past the year 2262
@@ -1845,7 +1850,16 @@ pub const Volume = struct {
         return std.hash.Crc32.hash(data) | 1;
     }
 
+    // The entry for a request that can read it, so a file past the read limit refuses.
     fn remoteStat(self: *Volume, path: Bytes) Error!?Stat {
+        const st = try self.remoteEntry(path) orelse return null;
+        if (st.kind == .file and st.size > max_file) return error.Limit;
+        return st;
+    }
+
+    // The entry as `lstat` reports it. A blob's name lets `git` compare a file past the read
+    // limit, which would otherwise look deleted.
+    fn remoteEntry(self: *Volume, path: Bytes) Error!?Stat {
         if (path.len == self.current.path.len) return .{ .kind = .directory };
         for (&self.stat_hit) |*slot| if (slot.*) |hit| {
             if (hit.path.ptr != path.ptr or hit.path.len != path.len) continue;
@@ -1857,7 +1871,8 @@ pub const Volume = struct {
             if (failure == error.NotFound) return null;
             return remoteFailure(failure);
         };
-        if (st.kind == .file and st.size > max_file) return error.Limit;
+        const most: u64 = if (st.blob == null) max_file else std.math.maxInt(u32);
+        if (st.kind == .file and st.size > most) return error.Limit;
         return st;
     }
 
@@ -1873,7 +1888,7 @@ pub const Volume = struct {
         // Each pass returns or replaces one of at most `max_hops` links.
         while (std.mem.eql(u8, current, mount_path) or below(mount_path, current)) {
             if (current.len == mount_path.len) return current;
-            const st = try self.remoteStat(current);
+            const st = try self.remoteEntry(current);
             const link_end: usize = if (st) |found| blk: {
                 if (found.kind != .link or !last) {
                     self.stat_hit = .{ .{ .path = current, .stat = st }, null };
@@ -2222,7 +2237,8 @@ pub const Volume = struct {
                 const dir = Meta.fresh(mode_directory | 0o755, self.now);
                 return .{ .path = self.current.path, .whole = true, .meta = dir };
             }
-            const st = try self.remoteStat(path) orelse return self.remoteMissing(path);
+            const found = if (r.op == .lstat) try self.remoteEntry(path) else try self.remoteStat(path);
+            const st = found orelse return self.remoteMissing(path);
             if (r.op == .readlink) {
                 if (st.kind != .link) return error.InvalidPath;
                 const target = try self.remoteRead(path);
@@ -2234,7 +2250,7 @@ pub const Volume = struct {
             if (st.kind == .directory) return .{ .path = name, .whole = true, .meta = meta };
             // A file's revision comes from its bytes, which only `text` reads. A stat asks
             // the backend for nothing more, so its reply carries the size alone.
-            return .{ .path = name, .count = @intCast(st.size), .meta = meta };
+            return .{ .path = name, .count = @intCast(st.size), .meta = meta, .blob = st.blob };
         }
         if (r.op == .mkdir) return self.remoteDirectory(access, path, r.whole);
         if (path.len == self.current.path.len) return error.Denied;

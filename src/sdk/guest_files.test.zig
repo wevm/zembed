@@ -887,6 +887,12 @@ test "lazy files: a script waits on an unloaded file, and a replay never loads i
     var repo: Memory = .{};
     defer repo.deinit();
     try repo.put("/a.txt", "lazy\n");
+    // 3 MiB that are no text. A list of numbers would spell them in more than the 8 MiB a
+    // script's journal holds. Coreutils' `md5sum` gave the digest.
+    const binary = try gpa.alloc([3]u8, 1 << 20);
+    defer gpa.free(binary);
+    @memset(binary, "\xfe\x00A".*);
+    try repo.put("/data.bin", @ptrCast(binary));
     const mounts: []const Runtime.Filesystem.Mount = &.{.{ .path = "/repo", .backend = readOnly(&repo, "A") }};
     var box = try Runtime.create(gpa, io, .{
         .tools = &.{ sdk.javascript(.{}), sdk.sh(), sdk.python(), sdk.fs(.{ .mounts = mounts }) },
@@ -897,6 +903,9 @@ test "lazy files: a script waits on an unloaded file, and a replay never loads i
     const cases = [_]struct { shell: bool, source: []const u8, value: []const u8 }{
         .{ .shell = true, .source = "cat a.txt; echo after >> /work/log", .value =
         \\{"exitCode":0,"stderr":"","stdout":"lazy\n"}
+        },
+        .{ .shell = true, .source = "md5sum data.bin", .value =
+        \\{"exitCode":0,"stderr":"","stdout":"92b59ac906b40b23e2e8ccfe007f628d  data.bin\n"}
         },
         .{ .shell = false, .source = "print(open('a.txt').read(), end='')", .value =
         \\{"exitCode":0,"stderr":"","stdout":"lazy\n"}
@@ -921,6 +930,7 @@ test "lazy files: a script waits on an unloaded file, and a replay never loads i
         var other: Memory = .{};
         defer other.deinit();
         try other.put("/a.txt", "lazy\n");
+        try other.put("/data.bin", @ptrCast(binary));
         other.pending = std.math.maxInt(u32);
         const replayed: []const Runtime.Filesystem.Mount = &.{.{ .path = "/repo", .backend = readOnly(&other, "A") }};
         var next = try Runtime.create(gpa, io, .{

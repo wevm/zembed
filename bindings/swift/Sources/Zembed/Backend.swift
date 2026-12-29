@@ -145,13 +145,21 @@ public struct Repository: Sendable, Equatable {
   public var token: String?
   /// Globs relative to the repository root whose files load while the runtime prepares.
   public var preload: [String]
+  /// The newest commits a read-only `.git` serves to `git`, at most 1000. Zero serves none.
+  /// An async create lists them with one request per 100, and older trees and files load on
+  /// first use. Preparing throws `storage` for a file list that GitHub truncates.
+  public var history: UInt32
 
-  public init(owner: String, repo: String, ref: String = "HEAD", token: String? = nil, preload: [String] = []) {
+  public init(
+    owner: String, repo: String, ref: String = "HEAD", token: String? = nil, preload: [String] = [],
+    history: UInt32 = 0
+  ) {
     self.owner = owner
     self.repo = repo
     self.ref = ref
     self.token = token
     self.preload = preload
+    self.history = history
   }
 }
 

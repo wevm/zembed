@@ -110,6 +110,13 @@ export type Applied = {
 export type Repository = {
   /** Fetches each request. Defaults to `globalThis.fetch`. */
   readonly fetch?: typeof globalThis.fetch | undefined
+  /**
+   * The newest commits a read-only `.git` serves to `git`, at most 1000. `Runtime.create`
+   * lists them with one request per 100, and older trees and files load on first use. Creation
+   * rejects with `storage` for a repository whose file list GitHub truncates.
+   * @default 0
+   */
+  readonly history?: number | undefined
   /** The account or organization. */
   readonly owner: string
   /** Globs relative to the repository root whose files load during `Runtime.create`. */

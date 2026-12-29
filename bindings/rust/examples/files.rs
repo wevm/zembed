@@ -58,12 +58,18 @@ async fn github() -> Result<(), runtime::HostError> {
             repo: "demo".into(),
             reference: commit.into(),
             preload: vec!["*.md".into()],
+            history: 1,
             ..Default::default()
         },
         |url, _| {
             let body: &[u8] = if url.ends_with("?recursive=1") {
                 br#"{"truncated":false,"tree":[{"path":"README.md","type":"blob",
                     "sha":"45b983be36b73c0788dc9cbcb76cbb80fc7bb057","size":3}]}"#
+            } else if url.contains("/commits?") {
+                br#"[{"sha":"0123456789abcdef0123456789abcdef01234567","parents":[],"commit":{
+                    "author":{"name":"Ann","email":"ann@example.com","date":"2023-11-14T22:13:20Z"},
+                    "committer":{"name":"Ann","email":"ann@example.com","date":"2023-11-14T22:13:20Z"},
+                    "message":"Start","tree":{"sha":"444a8fa98e219b9ee8585973bba9425676aba452"}}}]"#
             } else if url.ends_with("/README.md") {
                 b"hi\n"
             } else {
@@ -81,7 +87,8 @@ async fn github() -> Result<(), runtime::HostError> {
         .into()
     };
     let runtime =
-        Runtime::create_lite_async(runtime::Create::default().tools(vec![mount()])).await?;
+        Runtime::create_lite_async(runtime::Create::default().tools(vec![mount(), runtime::sh()]))
+            .await?;
     assert_eq!(runtime.fs.read_file_utf8(b"/repo/README.md").await?, "hi\n");
     runtime
         .fs
@@ -89,6 +96,12 @@ async fn github() -> Result<(), runtime::HostError> {
         .await?;
     let base = runtime.fs.changes("/repo").await?;
     assert_eq!(base.version.as_deref(), Some(commit));
+    // With `history`, git reads the repository's commits and compares the edit with them.
+    let git = runtime
+        .sh
+        .exec("cd /repo && git log --format=%s && git status --short")
+        .await?;
+    assert_eq!(git.stdout, "Start\n M README.md\n");
     // A Hand starts from the Brain's edits, and its reply lands against that base, all or none.
     let hand = Runtime::create_lite_async(runtime::Create::default().tools(vec![mount()])).await?;
     hand.fs

@@ -19,6 +19,7 @@ pub const mode_file: u32 = 0o100644;
 pub const mode_exec: u32 = 0o100755;
 pub const mode_link: u32 = 0o120000;
 pub const mode_tree: u32 = 0o40000;
+pub const mode_submodule: u32 = 0o160000;
 
 /// The most bytes an object holds once inflated.
 pub const max_object = 64 << 20;
@@ -86,9 +87,10 @@ pub const ParseError = error{ Corrupt, OutOfMemory };
 pub fn inflate(a: Allocator, file: Bytes) ParseError!Loose {
     assert(file.len <= max_len);
     var source: std.Io.Reader = .fixed(file);
-    const window = try a.alloc(u8, flate.max_window_len);
-    assert(window.len == flate.max_window_len);
-    var stream = flate.Decompress.init(&source, .zlib, window);
+    // On the stack, since `a` keeps every byte until the command ends and a tree walk inflates
+    // one object per directory.
+    var window: [flate.max_window_len]u8 = undefined;
+    var stream = flate.Decompress.init(&source, .zlib, &window);
     var out: std.Io.Writer.Allocating = .init(a);
     _ = stream.reader.streamRemaining(&out.writer) catch return error.Corrupt;
     const plain = out.written();

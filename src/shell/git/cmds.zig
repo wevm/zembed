@@ -111,18 +111,30 @@ const Stage = struct {
         return .{ .r = r, .entries = entries };
     }
 
-    fn put(s: *Stage, path: Bytes, data: Bytes, mode: u32) Error!void {
+    /// Stages the work tree's version of a path. Returns false when it is missing. An entry
+    /// that already names the same blob stays as it is.
+    fn put(s: *Stage, path: Bytes, mode: u32) Error!bool {
         assert(path.len > 0);
-        assert(data.len <= max_len);
-        const oid = try s.r.writeObject(.blob, data);
+        assert(mode != 0);
+        const file = (try work.workFile(s.r, path)) orelse return false;
+        const links = file.item.mode == object.mode_link or mode == object.mode_link;
         const e: index.Entry = .{
             .path = path,
-            .oid = oid,
-            .mode = mode,
-            .size = @intCast(data.len),
+            .oid = file.item.oid,
+            .mode = if (links) file.item.mode else mode,
+            .size = file.size,
         };
         const at = index.find(s.entries.items, path);
-        if (at.found) s.entries.items[at.at] = e else try s.entries.insert(s.r.a, at.at, e);
+        if (at.found) {
+            const old = &s.entries.items[at.at];
+            if (std.mem.eql(u8, &old.oid, &e.oid) and old.mode == e.mode) return true;
+            old.* = e;
+        } else try s.entries.insert(s.r.a, at.at, e);
+        // A backend can name a blob that this repository lacks, as after `git init` on a mount.
+        if (!s.r.hasObject(e.oid)) {
+            _ = try s.r.writeObject(.blob, file.data orelse try patch.content(s.r, file.item, .work));
+        }
+        return true;
     }
 
     fn putItem(s: *Stage, item: Item) Error!void {
@@ -168,19 +180,19 @@ fn stageMatching(r: *const Repo, s: *Stage, spec: work.Pathspec, tracked_only: b
         var ig: work.Ignore = .{};
         for (try work.walk(r, &ig)) |f| {
             if (f.dir or f.ignored or !try spec.matches(r.a, f.path)) continue;
-            const data = r.readFile(try r.workPath(f.path)) orelse continue;
-            try s.put(f.path, data, object.mode_file);
+            // The loop below stages a tracked path under the mode its entry holds.
+            if (index.find(s.entries.items, f.path).found) continue;
+            _ = try s.put(f.path, object.mode_file);
         }
     }
     var k: u32 = 0;
     while (k < s.entries.items.len) {
         const e = s.entries.items[k];
-        if (!try spec.matches(r.a, e.path)) {
+        if (e.mode == object.mode_submodule or !try spec.matches(r.a, e.path)) {
             k += 1;
             continue;
         }
-        if (r.readFile(try r.workPath(e.path))) |data| {
-            try s.put(e.path, data, e.mode);
+        if (try s.put(e.path, e.mode)) {
             k += 1;
         } else _ = s.drop(e.path);
     }

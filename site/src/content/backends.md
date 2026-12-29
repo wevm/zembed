@@ -490,6 +490,14 @@ The storage holds `4200` under `/report/total.txt`, with no `/work` prefix. Afte
 
 **GitHub repositories.** `github({ owner, repo, ref, token, preload, fetch })` from `zembed/backends` mounts a repository read-only. Create pins the ref's commit and loads the file list in one Git Trees call. Each file loads on first read, checked against its blob SHA. `preload` loads matching files during create for synchronous readers such as `readFileSync`. A missing repository fails create with `not-found`. TypeScript sends each request through `fetch`, which defaults to the global one. A tree that GitHub truncates loads one directory at a time.
 
+**Git history.** `history: 50` adds a read-only `.git` with the newest 50 commits, up to 1000. `git log`, `diff`, `show`, `status` and `commit` then work on the mount. Create lists 100 commits per request. An older tree or file loads when a command first needs it, and `git status` downloads nothing.
+
+HEAD is detached at the pinned commit, and history ends just past the listed commits. `git log -- path` compares every listed commit, so its first run can send many requests. Truncated repositories fail create with `storage`. A commit with headers the API omits, such as a merged tag, shows UTC times.
+
+**Large repositories.** On an asynchronous mount, one script reads at most 8 MiB from its files, with Git objects counted at a third more. Past that, it fails with `limit`. `git status` fits 10,000 files. Run larger commands in separate scripts, or on a hand.
+
+**Pushing stays with the host.** The shell has no Git transport. After `git add` or `git commit`, the record from `changes()` also holds files under `/.git`. Leave them out before writing the record into a real checkout: a guest's `.git/config` or hook could run code there. The host then commits the edits itself.
+
 **Live mounts.** `live({ maxBytes, worker, binding })` leaves a mount to one outside worker, which owns its files and effect journal. Guest calls receive `Denied` there. Only the host reaches the worker, through `runtime.fs.claim(mount)`, which fences every older session with a new epoch. Each effect reads, appends or replaces one file under a caller-stable ID. A retry returns the saved reply, and a changed request under that ID fails with `conflict`.
 
 **Example: append to a notes log.** The host claims `/notes`, and the append reaches the worker.

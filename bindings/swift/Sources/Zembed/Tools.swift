@@ -239,6 +239,7 @@ public struct Tool: Sendable {
             var entry: JsonObject = [
               "place": .number(Double(place)), "owner": .string(found.owner), "repo": .string(found.repo),
               "ref": .string(found.ref), "preload": .array(found.preload.map { .string($0) }),
+              "history": .number(Double(found.history)),
             ]
             if let token = found.token { entry["token"] = .string(token) }
             return .object(entry)

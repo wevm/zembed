@@ -114,7 +114,10 @@
     // One table of the tools a view answers, which every language's calls read, took it to
     // 1,473,274.
     // `hostCommands` in the options of `sh.spawn` and `sh.inspect` took it to 1,474,340.
-    .core_wasm_bytes = 1_475_000,
+    // The GitHub mount's `history` took it to 1,508,281: 23 KB for the objects, the index and
+    // `.git`, and 10 KB for the commit list's JSON. One endpoint for every commit, and heap sort
+    // for trees, saved 3,175 bytes.
+    .core_wasm_bytes = 1_509_000,
     // The same core with the shell, 2,579,122 bytes packed when it landed. Job control, nested
     // shells and the CHLD trap took it to 2,621,646 bytes, with room for the shell to grow.
     // Matching bash 5.3 on 8,180 of 8,246 cases took it to 2,703,106 bytes. The GitHub mount in
@@ -179,7 +182,10 @@
     // frames at a wait (`script.Live`) took it to 3,098,924.
     // `hostCommands`, which `sh.spawn` leaves to the host, took it to 3,100,143,
     // and to 3,100,809 with `sh.inspect`.
-    .core_sh_wasm_bytes = 3_101_000,
+    // The GitHub mount's `history`, as in the core module above, with links, submodules and
+    // `shallow` in `git` and base64 for binary file replies in a script's journal, took it to
+    // 3,139,987.
+    .core_sh_wasm_bytes = 3_141_000,
     // The same core with the shell and Python, which `python()` selects. It was 3,188,598 bytes
     // packed when Python landed, 479,967 bytes over the shell module, with the shell's room.
     // Running CPython's regression suite took it to 4,008,779 bytes: green threads, loopback
@@ -300,5 +306,7 @@
     // Waiting for promises in a tool call's input took it from 6,213,138 to 6,214,934 bytes.
     // Guest `search`, as in the core module, took it to 6,224,504.
     // One script path for `exec` and `spawn`, as in the shell module, took it to 6,207,578.
-    .core_py_wasm_bytes = 6_224_600,
+    // The GitHub mount's `history`, as in the two modules above, took it from 6,209,465 to
+    // 6,248,442.
+    .core_py_wasm_bytes = 6_249_000,
 }

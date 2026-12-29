@@ -458,7 +458,8 @@ fn restorePaths(
         if (!try spec.matches(c.a, item.path)) continue;
         hit = true;
         if (to_index) try entries.append(c.a, entry(item));
-        if (to_work) try r.writeFile(try r.workPath(item.path), try r.read(item.oid, .blob));
+        if (to_work and !try work.holds(r, item))
+            try r.writeFile(try r.workPath(item.path), try r.read(item.oid, .blob));
     }
     if (to_index) for (idx_entries) |e| {
         if (try spec.matches(c.a, e.path)) hit = true;

@@ -122,6 +122,10 @@ pub struct Repository {
     pub token: Option<String>,
     /// Globs relative to the repository root whose files load while the runtime prepares.
     pub preload: Vec<String>,
+    /// The newest commits a read-only `.git` serves to `git`, at most 1000. Zero serves none.
+    /// An async create lists them with one request per 100, and older trees and files load on
+    /// first use. Preparing fails with `Storage` for a file list that GitHub truncates.
+    pub history: u32,
 }
 
 /// A future that answers one request.

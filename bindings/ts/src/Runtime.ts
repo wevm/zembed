@@ -1855,8 +1855,10 @@ function toolJson(item: Tools[number], custom: readonly Captured[]): Json {
       // The core serves each repository itself, and the host only fetches for it.
       github: backends.flatMap(({ repository }, place) => {
         if (!repository) return []
-        const { owner, preload = [], ref, repo, token } = repository
-        return [{ owner, place, preload, ref: ref ?? 'HEAD', repo, ...(token && { token }) }]
+        const { history = 0, owner, preload = [], ref, repo, token } = repository
+        return [
+          { history, owner, place, preload, ref: ref ?? 'HEAD', repo, ...(token && { token }) },
+        ]
       }),
       // A live mount's worker answers only the claim's calls. Each takes four binding parts.
       live: backends.flatMap(({ live }, place) => (live ? [place] : [])),
