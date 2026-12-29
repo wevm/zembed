@@ -1,0 +1,206 @@
+// Ports `changes`, `apply` and `record` of src/sdk/guest_files.zig and `Files.changes` and
+// `Files.apply` of src/sdk/root.zig at 6818f0cd: the edits a read-only mount keeps, and a
+// Hand's edits merged into them.
+namespace sdk
+
+fn Core.guest_changes(mut c: Core, who: Caller, apply: bool, d: sdk.json.Doc, mut out: Vec<u8>) needs { Host, files.Host } fails { Error } {
+    if !apply {
+        let f = inputs(d, ["path"], 1)?
+        let mount = bytes_at(d, f[0])?
+        let at = c.overlay_at(who, mount, .Stat)?
+        let result = try c.tree.overlays[at].changes()
+        c.attempted(at, result is .Err(.Pending))
+        match result {
+            .Ok(edits) => push_changes(edits, mut out),
+            .Err(e) => { fail file_error(e) },
+        }
+        return
+    }
+    let f = inputs(d, ["path", "changes", "base"], 3)?
+    let mount = bytes_at(d, f[0])?
+    let theirs = record(d, f[1])?
+    let base = record(d, f[2])?
+    let at = c.overlay_at(who, mount, .Mkdir)?
+    let merged = match try c.tree.overlays[at].merge(theirs, base) {
+        .Ok(m) => m,
+        .Err(e) => {
+            c.attempted(at, e == .Pending)
+            fail file_error(e)
+        },
+    }
+    if merged.moved || !merged.conflicts.is_empty() {
+        c.attempted(at, false)
+        push_applied(false, merged.conflicts, merged.version, mut out)
+        return
+    }
+    if merged.changed.is_empty() {
+        c.attempted(at, false)
+    } else {
+        let note = files.fingerprint(theirs, base)
+        let result = try c.tree.overlays[at].apply_merged(theirs, merged.changed, note)
+        c.attempted(at, result is .Err(.Pending))
+        if result is .Err(e) { fail file_error(e) }
+    }
+    push_applied(true, merged.changed, merged.version, mut out)
+}
+
+/// A call outside the volume ends the backend's operation as a volume call would.
+fn Core.attempted(c: Core, at: u64, pending: bool) needs { files.Host } {
+    files.Host.attempt(c.tree.overlays[at].lower, pending)
+}
+
+fn push_applied(committed: bool, paths: Vec<Vec<u8>>, version: Option<Vec<u8>>, mut out: Vec<u8>) {
+    out.push_bytes(if committed { "{\"status\":\"committed\",\"paths\":" } else { "{\"status\":\"conflict\",\"paths\":" })
+    push_names(mut out, paths)
+    if version is .Some(v) {
+        out.push_bytes(",\"version\":")
+        sdk.json.push_text(mut out, v)
+    }
+    out.push('}')
+}
+
+fn push_mode(path: [u8], mode: u32, mut first: bool, mut out: Vec<u8>) {
+    if !first { out.push(',') }
+    first = false
+    out.push_bytes("{\"path\":")
+    sdk.json.push_text(mut out, path)
+    out.push_bytes(",\"mode\":")
+    sdk.json.push_u64(mut out, mode.to_u64())
+    out.push('}')
+}
+
+/// File bytes cross as base64, since a mount's edits can hold any bytes.
+fn push_changes(edits: files.Changes, mut out: Vec<u8>) {
+    out.push_bytes("{\"files\":[")
+    for i in 0..edits.files.len() {
+        if i != 0 { out.push(',') }
+        out.push_bytes("{\"path\":")
+        sdk.json.push_text(mut out, edits.files[i].path)
+        out.push_bytes(",\"data\":\"")
+        sdk.json.push_base64(mut out, edits.files[i].data)
+        out.push_bytes("\"}")
+    }
+    out.push_bytes("],\"directories\":")
+    push_names(mut out, edits.directories)
+    out.push_bytes(",\"deleted\":")
+    push_names(mut out, edits.deleted)
+    out.push_bytes(",\"links\":[")
+    for i in 0..edits.links.len() {
+        if i != 0 { out.push(',') }
+        out.push_bytes("{\"path\":")
+        sdk.json.push_text(mut out, edits.links[i].path)
+        out.push_bytes(",\"target\":")
+        sdk.json.push_text(mut out, edits.links[i].target)
+        out.push('}')
+    }
+    // One list holds every changed mode: each file's that is not 0o644, merged in path order
+    // with each directory's.
+    out.push_bytes("],\"modes\":[")
+    let first = true
+    let at: u64 = 0
+    for file in edits.files {
+        if file.mode == files.FILE_PERMISSIONS { continue }
+        while at < edits.modes.len() && edits.modes[at].path < file.path {
+            push_mode(edits.modes[at].path, edits.modes[at].mode, mut first, mut out)
+            at += 1
+        }
+        push_mode(file.path, file.mode, mut first, mut out)
+    }
+    while at < edits.modes.len() {
+        push_mode(edits.modes[at].path, edits.modes[at].mode, mut first, mut out)
+        at += 1
+    }
+    out.push_bytes("],\"moved\":[")
+    for i in 0..edits.moved.len() {
+        if i != 0 { out.push(',') }
+        out.push_bytes("{\"from\":")
+        sdk.json.push_text(mut out, edits.moved[i].from)
+        out.push_bytes(",\"to\":")
+        sdk.json.push_text(mut out, edits.moved[i].to)
+        out.push('}')
+    }
+    out.push(']')
+    if edits.version is .Some(v) {
+        out.push_bytes(",\"version\":")
+        sdk.json.push_text(mut out, v)
+    }
+    out.push('}')
+}
+
+/// The two members `names` of each object in the list `n`.
+fn pairs(d: sdk.json.Doc, n: u32, names: [str]) -> Vec<(Vec<u8>, Vec<u8>)> fails { Error } {
+    let out: Vec<(Vec<u8>, Vec<u8>)> = []
+    if n == sdk.json.NONE_INDEX { return out }
+    if d.kind(n) != .Array { fail .Other }
+    let i = d.first(n)
+    while i != sdk.json.NONE_INDEX {
+        let f = d.fields(i, names, false) catch { e => { fail refused(e) } }
+        for m in f { if m == sdk.json.NONE_INDEX { fail .Other } }
+        let a = bytes_at(d, f[0])?
+        let b = bytes_at(d, f[1])?
+        out.push((move a, move b))
+        i = d.next(n, i)
+    }
+    out
+}
+
+/// A record of edits in the form `push_changes` writes.
+fn record(d: sdk.json.Doc, n: u32) -> files.Changes fails { Error } {
+    let known = ["version", "files", "directories", "deleted", "links", "modes", "moved"]
+    let f = d.fields(n, known, false) catch { e => { fail refused(e) } }
+    let written: Vec<files.ChangedFile> = []
+    for pair in move pairs(d, f[1], ["path", "data"])? {
+        let (path, text) = move pair
+        let .Some(data) = sdk.json.decode_base64(text) else { fail .Unsupported }
+        written.push(files.ChangedFile { path: move path, data: move data })
+    }
+    written.sort_by { a, b => a.path.cmp(b.path) }
+    // A mode at a written file's path is the file's, and the rest are directories'.
+    let dirs: Vec<files.ChangedMode> = []
+    if f[5] != sdk.json.NONE_INDEX {
+        if d.kind(f[5]) != .Array { fail .Other }
+        let i = d.first(f[5])
+        while i != sdk.json.NONE_INDEX {
+            let g = d.fields(i, ["path", "mode"], false) catch { e => { fail refused(e) } }
+            for m in g { if m == sdk.json.NONE_INDEX { fail .Other } }
+            let path = bytes_at(d, g[0])?
+            let mode = u32_at(d, g[1], 0)?
+            if mode > files.PERMISSIONS { fail .Unsupported }
+            let found = false
+            for j in 0..written.len() {
+                if written[j].path == path {
+                    written[j].mode = mode
+                    found = true
+                    break
+                }
+            }
+            if !found { dirs.push(files.ChangedMode { path: move path, mode }) }
+            i = d.next(f[5], i)
+        }
+    }
+    let links: Vec<files.ChangedLink> = []
+    for pair in move pairs(d, f[4], ["path", "target"])? {
+        let (path, target) = move pair
+        links.push(files.ChangedLink { path: move path, target: move target })
+    }
+    let moved: Vec<files.Moved> = []
+    for pair in move pairs(d, f[6], ["from", "to"])? {
+        let (from, to) = move pair
+        moved.push(files.Moved { from: move from, to: move to })
+    }
+    let version: Option<Vec<u8>> = .None
+    if f[0] != sdk.json.NONE_INDEX { version = d.optional_bytes(f[0]) catch { e => { fail refused(e) } } }
+    let directories: Vec<Vec<u8>> = []
+    if f[2] != sdk.json.NONE_INDEX { directories = d.names(f[2]) catch { e => { fail refused(e) } } }
+    let deleted: Vec<Vec<u8>> = []
+    if f[3] != sdk.json.NONE_INDEX { deleted = d.names(f[3]) catch { e => { fail refused(e) } } }
+    files.Changes {
+        version: move version,
+        files: move written,
+        directories: move directories,
+        deleted: move deleted,
+        links: move links,
+        modes: move dirs,
+        moved: move moved,
+    }
+}

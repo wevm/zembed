@@ -1,0 +1,175 @@
+// Typed reads of a parsed document, as Zig's `std.json` reads a struct at 0.17.1: a number may
+// come as a string, bytes may come as a list of numbers, and an option takes `null`. A reader
+// returns its failures as `Refusal`, whose two cases the options report apart.
+namespace sdk.json
+
+@derive(Copy, Eq, Show)
+pub enum Refusal {
+    /// The value does not have the type.
+    Mismatch
+    /// The text is not JSON.
+    Broken
+}
+
+/// The root of a document whose type is an object. `strict_repeats` holds for a typed object.
+pub fn Doc.object(d: Doc, n: u32) fails { Refusal } {
+    if d.is_empty() { fail .Broken }
+    if d.kind(n) != .Object { fail .Mismatch }
+    if d.nodes[n.to_u64()].repeats { fail .Mismatch }
+}
+
+/// Ends the read of the object or list `n`, whose members all fit.
+pub fn Doc.whole(d: Doc, n: u32) fails { Refusal } { if d.nodes[n.to_u64()].open { fail .Broken } }
+
+/// Ends the read of the document.
+pub fn Doc.finish(d: Doc) fails { Refusal } { if d.broken { fail .Broken } }
+
+pub fn Doc.is_null(d: Doc, n: u32) -> bool { d.kind(n) == .Null }
+
+/// A string as bytes, or a list of numbers up to 255.
+pub fn Doc.bytes(d: Doc, n: u32) -> Vec<u8> fails { Refusal } {
+    if d.kind(n) == .String { return d.string_of(n).to_vec() }
+    if d.kind(n) != .Array { fail .Mismatch }
+    let out: Vec<u8> = Vec.with_capacity<u8>(d.count(n).to_u64())
+    let i = d.first(n)
+    while i != NONE_INDEX {
+        out.push(d.unsigned(i, 255)?.to_u8())
+        i = d.next(n, i)
+    }
+    d.whole(n)?
+    out
+}
+
+/// A list of strings.
+pub fn Doc.names(d: Doc, n: u32) -> Vec<Vec<u8>> fails { Refusal } {
+    if d.kind(n) != .Array { fail .Mismatch }
+    let out: Vec<Vec<u8>> = []
+    let i = d.first(n)
+    while i != NONE_INDEX {
+        out.push(d.bytes(i)?)
+        i = d.next(n, i)
+    }
+    d.whole(n)?
+    out
+}
+
+/// `names`, or none for `null`.
+pub fn Doc.optional_names(d: Doc, n: u32) -> Option<Vec<Vec<u8>>> fails { Refusal } {
+    if d.is_null(n) { return .None }
+    .Some(d.names(n)?)
+}
+
+pub fn Doc.optional_bytes(d: Doc, n: u32) -> Option<Vec<u8>> fails { Refusal } {
+    if d.is_null(n) { return .None }
+    .Some(d.bytes(n)?)
+}
+
+/// The text a number or a string holds.
+fn Doc.digits(d: Doc, n: u32) -> [u8] fails { Refusal } {
+    match d.kind(n) {
+        .Integer | .Float | .Number | .String => d.string_of(n),
+        _ => { fail .Mismatch },
+    }
+}
+
+/// An integer as Zig's `parseInt` reads it: a sign, and underscores between digits.
+fn read_unsigned(s: [u8]) -> Option<u64> {
+    let negative = !s.is_empty() && s[0] == '-'
+    let digits = if negative || (!s.is_empty() && s[0] == '+') { s[1..] } else { s }
+    if digits.is_empty() || digits[0] == '_' || digits[digits.len() - 1] == '_' { return .None }
+    let v: u64 = 0
+    for b in digits {
+        if b == '_' { continue }
+        if !is_digit(b) { return .None }
+        let x = (b - '0').to_u64()
+        if v > (std.u64.MAX - x) / 10 { return .None }
+        v = v * 10 + x
+    }
+    if negative && v != 0 { .None } else { .Some(v) }
+}
+
+/// An unsigned integer up to `max`. A float that is whole counts.
+pub fn Doc.unsigned(d: Doc, n: u32, max: u64) -> u64 fails { Refusal } {
+    let text = d.digits(n)?
+    if is_integral(text) {
+        let .Some(v) = read_unsigned(text) else { fail .Mismatch }
+        if v > max { fail .Mismatch }
+        return v
+    }
+    let .Some(f) = float_of(text) else { fail .Mismatch }
+    if f.round() != f { fail .Mismatch }
+    if f < 0.0 || f > max.to_f64() { fail .Mismatch }
+    std.num.min(f.to_u64(), max)
+}
+
+pub fn Doc.u32_of(d: Doc, n: u32) -> u32 fails { Refusal } { d.unsigned(n, 4294967295)?.to_u32() }
+
+pub fn Doc.optional_u32(d: Doc, n: u32) -> Option<u32> fails { Refusal } {
+    if d.is_null(n) { return .None }
+    .Some(d.u32_of(n)?)
+}
+
+pub fn Doc.number(d: Doc, n: u32) -> f64 fails { Refusal } {
+    let text = d.digits(n)?
+    match try std.num.parse_f64_bytes(text) {
+        .Ok(f) => f,
+        .Err(_) => { fail .Mismatch },
+    }
+}
+
+pub fn Doc.boolean(d: Doc, n: u32) -> bool fails { Refusal } {
+    match d.kind(n) {
+        .True => true,
+        .False => false,
+        _ => { fail .Mismatch },
+    }
+}
+
+/// The index of an enum's name among `names`, or of the number that counts it.
+pub fn Doc.choice(d: Doc, n: u32, names: [str]) -> u32 fails { Refusal } {
+    let text = d.digits(n)?
+    for i in 0..names.len() {
+        let name: [u8] = names[i]
+        if name == text { return i.to_u32() }
+    }
+    if !is_integral(text) { fail .Mismatch }
+    let .Some(v) = read_unsigned(text) else { fail .Mismatch }
+    if v >= names.len() { fail .Mismatch }
+    v.to_u32()
+}
+
+/// Any value, whose objects name no key twice.
+pub fn Doc.value(d: Doc, n: u32) -> u32 fails { Refusal } {
+    if d.repeats(n) { fail .Mismatch }
+    d.whole(n)?
+    n
+}
+
+/// The member of the object `n` for each of `known`, or `NONE_INDEX`. A key outside the list
+/// fails unless `lenient`. The caller ends the read with `Doc.finish`.
+pub fn Doc.fields(d: Doc, n: u32, known: [str], lenient: bool) -> Vec<u32> fails { Refusal } {
+    d.object(n)?
+    let out: Vec<u32> = Vec.filled(known.len(), NONE_INDEX)
+    let m = d.first(n)
+    while m != NONE_INDEX {
+        let key = d.key(m)
+        let found = false
+        for i in 0..known.len() {
+            let name: [u8] = known[i]
+            if name == key {
+                out[i] = m
+                found = true
+                break
+            }
+        }
+        if !found && !lenient { fail .Mismatch }
+        m = d.next(n, m)
+    }
+    out
+}
+
+/// A member that must be there.
+pub fn Doc.required(d: Doc, m: u32) -> u32 fails { Refusal } {
+    if m == NONE_INDEX { if d.broken { fail .Broken } else { fail .Mismatch } }
+    m
+}

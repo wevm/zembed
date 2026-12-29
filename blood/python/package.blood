@@ -1,0 +1,6 @@
+/// The Python the runtime runs `py` scripts with. This build has none: every script is refused.
+Package {
+    name: "python"
+    caps: []
+    deps: [Dep { name: "files" }]
+}
