@@ -4256,11 +4256,13 @@ fn forUpdateLast(p: Parser, head: *Scope, top: u32, exit: u32) Error!void {
 }
 
 /// Whether the `for` head at the cursor holds an assignment target and then `of` or `in` at
-/// its top level, before any `;`. Leaves the cursor at that `of` or `in`.
+/// its top level, before any `;` or unmatched closing bracket. Leaves the cursor at that `of`
+/// or `in`, or where the scan stopped.
 fn forTargetAhead(p: Parser) Error!bool {
     var depth: u32 = 0;
     var consequent: u32 = 0;
     var after_dot = false;
+    var value = false;
     var tokens: u32 = 0;
     while (p.c.tok.kind != .eof) : (tokens += 1) {
         assert(tokens < std.math.maxInt(u32));
@@ -4268,9 +4270,13 @@ fn forTargetAhead(p: Parser) Error!bool {
         if (depth == 0 and p.is(":")) consequent -|= 1;
         if (depth == 0 and consequent == 0 and tokens > 0 and !after_dot and
             (p.is("of") or p.is("in"))) return true;
-        if (depth == 0 and (p.is(";") or p.is(")") or p.is("="))) return false;
+        const closes = p.is("]") or p.is("}") or p.is(")");
+        if (depth == 0 and (closes or p.is(";") or p.is("="))) return false;
         if (p.is("[") or p.is("{") or p.is("(")) depth += 1;
-        if (p.is("]") or p.is("}") or p.is(")")) depth -= 1;
+        if (closes) depth -= 1;
+        // A regular expression can hold brackets and quotes that are not tokens.
+        if (!value and (p.is("/") or p.is("/="))) p.c.tok = p.c.lex.regexp(p.c.tok.start);
+        value = p.endsValue() or (value and (p.is("++") or p.is("--")));
         after_dot = p.is(".") or p.is("?.");
         if (p.c.tok.kind == .template_head) try p.skipTemplate();
         try p.advance();

@@ -270,3 +270,25 @@ p(signed[148].v, signed[149].v, signed[150].v, signed[151].v, halves[299].v, zer
 //= p0 | p9 | p10 | p99 | p100 | p999 | p1000 | p1199
 //= p4294967294 | p4294967295 | p4294967296 | p4294967399
 //= p-2 | p-1 | p0 | p1 | p299.5 | p0 | p299
+//@ for-head-brackets
+// A closing bracket with no opener ends the head's scan, and a bracket or quote inside a regular
+// expression is not one (ECMA-262 12.9.5).
+for (const src of ['for (]', 'for (}', 'for (a ]', 'for ((]}', 'for (let x = ]', 'for (var x = };;) {}']) {
+  try { new Function(src); p(src, 'ok') } catch (e) { p(src, e.name) }
+}
+const marks = {}
+let turns = 0
+for (/]/.exec(''); turns < 2; turns++);
+for (var brace = /}/.source, quote = /'/.source; turns < 4; turns++);
+for (marks[/]/.source] of [1]);
+for (marks[/[}\]"]/.source] in { k: 1 });
+for (/]/.lastIndex of [5]) turns++
+for (marks[turns-- / 5 + ']'] of [2]);
+p(brace, quote, turns, marks)
+//= for (] | SyntaxError
+//= for (} | SyntaxError
+//= for (a ] | SyntaxError
+//= for ((]} | SyntaxError
+//= for (let x = ] | SyntaxError
+//= for (var x = };;) {} | SyntaxError
+//= } | ' | 4 | {"]":1,"[}\\]\"]":"k","1]":2}
