@@ -225,12 +225,13 @@ priv fn for_update_last(mut c: Compiler, head: u64, top: u32, exit: u32) fails {
 priv fn for_target_ahead(mut c: Compiler) -> bool fails { Error } {
     let depth: u32 = 0
     let consequent: u32 = 0
-    let after_dot = false
+    let prev = js.lexer.Token {}
     let value = false
     let first = true
     while c.tok.kind != .Eof {
         if depth == 0 && c.is("?") { consequent += 1 }
         if depth == 0 && c.is(":") && consequent > 0 { consequent -= 1 }
+        let after_dot = c.follows(prev, ".") || c.follows(prev, "?.")
         if depth == 0 && consequent == 0 && !first && !after_dot && (c.is("of") || c.is("in")) { return true }
         let closes = c.is("]") || c.is("}") || c.is(")")
         if depth == 0 && (closes || c.is(";") || c.is("=")) { return false }
@@ -238,9 +239,9 @@ priv fn for_target_ahead(mut c: Compiler) -> bool fails { Error } {
         if closes { depth -= 1 }
         // A regular expression can hold brackets and quotes that are not tokens.
         if !value && (c.is("/") || c.is("/=")) { c.tok = js.lexer.regexp(c.src, mut c.lex, c.tok.start) }
-        value = c.ends_value() || (value && (c.is("++") || c.is("--")))
-        after_dot = c.is(".") || c.is("?.")
         if c.tok.kind == .TemplateHead { c.skip_template()? }
+        value = c.ends_value(prev, value)
+        prev = c.tok
         c.advance()?
         first = false
     }
