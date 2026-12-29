@@ -469,6 +469,9 @@ These bugs are open on 0.0.26, and most pass `blood check`. Write the safe form 
 - **Profile first.** Use `blood profile ENTRY --lines`, then `--prove` for the bounds checks left (G:perf).
 - **Dispatch with `while true { match op { .. } }`.** Tail calls have no constant-stack guarantee (TRAP).
 - **Split a hot path from its slow path.** Mark the small one `@inline` and the other `@cold`. Never put both on one function (G:perf).
+- **Read bytecode through plain checked slices.** A small interpreter kernel on Blood `dev` 45b62828a ran at 1.13 and 1.21 times Zig ReleaseSafe with unchecked reads. Zig with the same checks ran at 1.08 and 1.21. `Ptr.read_at` was slower, at 1.17 and 1.29, and eight-byte loads were within noise.
+- **Do not work around the shared dispatch jump.** `while true { match op }` compiles to one indirect jump. Editing the compiler's output to give each opcode its own jump reached 1.03 and 1.06 on that kernel, so the fix belongs in Blood.
+- **Build wasm with `--opt 3` and compare the size.** That kernel ran at 1.42 and 1.35 times Zig ReleaseSmall, and at 1.53 and 1.50 with `--opt z`.
 - **Take one local view of the bytecode.** Repeated `s.byte(i)` on an owned `str` checks where the text lives each time (G:perf).
 - **Write SIMD with `std.simd` and a scalar tail** (G:perf). Put the three-line `Kernel`, `Reference` and `Test` comment above a tuned kernel (ST 1).
 - **Compare release builds on one machine, in alternating runs.** Zig ReleaseSafe is the rival, since both keep their checks.
