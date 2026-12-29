@@ -1,0 +1,127 @@
+// Path text against slow references, and the calls that must not allocate.
+namespace files
+
+fn split(text: [u8], by: u8) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = [[]]
+    for c in text { if c == by { out.push([]) } else { out[out.len() - 1].push(c) } }
+    out
+}
+
+// A component by its definition: a star is empty or takes one byte more.
+fn slow_component(p: [u8], n: [u8]) -> bool {
+    if p.len() == 0 { return n.len() == 0 }
+    if p[0] == '*' { return slow_component(p[1..], n) || (n.len() > 0 && slow_component(p, n[1..])) }
+    n.len() > 0 && (p[0] == '?' || p[0] == n[0]) && slow_component(p[1..], n[1..])
+}
+
+fn slow_glob(p: [Vec<u8>], n: [Vec<u8>]) -> bool {
+    if p.len() == 0 { return n.len() == 0 }
+    if p[0] == b"**" { return slow_glob(p[1..], n) || (n.len() > 0 && slow_glob(p, n[1..])) }
+    n.len() > 0 && slow_component(p[0], n[0]) && slow_glob(p[1..], n[1..])
+}
+
+@derive(Show)
+struct GlobCase { pattern: Vec<u8>, name: Vec<u8> }
+
+fn letters(mut t: std.Tape, from: [u8], most: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for _ in 0..t.pick(most + 1) { out.push(from[t.pick(from.len())]) }
+    out
+}
+
+fn draw_glob(mut t: std.Tape) -> GlobCase { GlobCase { pattern: letters(mut t, b"ab**?/", 9), name: letters(mut t, b"aabb/", 9) } }
+
+fn fast_glob(m: GlobCase) -> bool {
+    let fuel: u32 = 1000000
+    let result = try glob(m.pattern, m.name, mut fuel)
+    result is .Ok(true)
+}
+
+test "glob answers as its definition" (seed: u64) {
+    verify.compare<GlobCase, bool>(.{ name: "glob", seed, trials: 400 }, { mut t => draw_glob(mut t) }, { m => fast_glob(m) }, { m => slow_glob(split(m.pattern, '/'), split(m.name, '/')) })
+}
+
+test "the comparison catches a glob that lets a star cross a slash" {
+    let proof = verify.check_compare<GlobCase, bool>(.{ name: "glob", seed: 1, trials: 400 }, { mut t => draw_glob(mut t) }, { m => fast_glob(m) }, { m => slow_component(m.pattern, m.name) })
+    verify.breaks("star crosses a slash", proof, .{}).assert_caught()
+}
+
+test "a glob out of fuel fails with Limit" {
+    let fuel: u32 = 3
+    let result = try glob(b"a*c", b"abbbbbc", mut fuel)
+    assert result is .Err(.Limit)
+}
+
+fn slow_allows(roots: [u8], path: [u8]) -> bool {
+    if roots.len() == 0 { return false }
+    for root in split(roots, '\0') {
+        if root == b"/" { return true }
+        let inside = root.clone()
+        inside.push('/')
+        if path == root || (path.len() > inside.len() && path[0..inside.len()] == inside) { return true }
+    }
+    false
+}
+
+@derive(Show)
+struct Grant { roots: Vec<u8>, path: Vec<u8> }
+
+fn draw_grant(mut t: std.Tape) -> Grant {
+    let roots: Vec<u8> = []
+    for i in 0..t.pick(4) {
+        if i != 0 { roots.push('\0') }
+        roots.push('/')
+        let names: [str; 5] = ["", "a", "b", "a/b", "ab"]
+        roots.push_bytes(names[t.pick(5)])
+    }
+    let path: Vec<u8> = []
+    for _ in 0..t.pick(3) + 1 {
+        path.push('/')
+        path.push(LEAVES[t.pick(3)])
+        if t.bool() { path.push('b') }
+    }
+    Grant { roots, path }
+}
+
+test "a grant covers its root and what lies below it" (seed: u64) {
+    verify.compare<Grant, bool>(.{ name: "allows", seed, trials: 400 }, { mut t => draw_grant(mut t) }, { g => allows(g.roots, g.path) }, { g => slow_allows(g.roots, g.path) })
+}
+
+test "whole milliseconds survive a round trip" (seed: u64) {
+    verify.property(seed: seed, trials: 400) { mut t =>
+        let ms = t.int_span(-9000000000000, 9000000000000)
+        nanoseconds(ms.to_f64()) == ms * 1000000 && milliseconds(ms * 1000000) == ms.to_f64()
+    }
+}
+
+test "times past the clock saturate and NaN reads as the epoch" {
+    assert nanoseconds(1.0e300) == 9200000000000000000
+    assert nanoseconds(-1.0e300) == -9200000000000000000
+    assert nanoseconds(0.0 / 0.0) == 0
+    assert nanoseconds(1.5) == 1500000
+}
+
+fn reads(mut v: Volume) -> bool {
+    let all = Request { op: .Read, path: b"/work/a", end: TOP }
+    let ok = call(mut v, all)
+    ok = call(mut v, Request { output: .Within(100000), ..all }) && ok
+    ok = call(mut v, Request { op: .Text, path: b"/work/a", start: 3, end: 1 }) && ok
+    ok = call(mut v, Request { op: .Stat, path: b"/work/a" }) && ok
+    ok = call(mut v, Request { op: .List, path: b"/work", whole: true }) && ok
+    ok = call(mut v, Request { op: .Append, path: b"/work/a", a: b"one more line\n" }) && ok
+    call(mut v, Request { op: .Overwrite, path: b"/work/b", a: b"one more line\n" }) && ok
+}
+
+@budget(max_heap_allocs: 0)
+fn reads_without_heap(mut v: Volume) -> bool { reads(mut v) }
+
+test "warm reads, listings and small writes allocate nothing" {
+    let v = Volume.new()
+    let lines: Vec<u8> = []
+    for _ in 0..3000 { lines.push_bytes(b"0123456789abcde\n") }
+    assert call(mut v, Request { op: .Put, path: b"/work/a", a: lines })
+    assert call(mut v, Request { op: .Put, path: b"/work/b", a: lines })
+    assert reads(mut v)
+    assert reads(mut v)
+    assert reads_without_heap(mut v)
+}

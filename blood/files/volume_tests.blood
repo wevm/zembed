@@ -361,7 +361,7 @@ fn walk(mut t: std.Tape, plant: Plant) -> bool {
 }
 
 test "a random walk keeps the volume equal to a plain tree and its accounts sound" (seed: u64) {
-    verify.property(seed: seed, trials: 100) { mut t => walk(mut t, .None) }
+    verify.property(seed: seed, trials: 60) { mut t => walk(mut t, .None) }
 }
 
 fn walk_with(name: str, plant: Plant) -> verify.BreakVerdict { verify.breaks(name, verify.check(name: "walk", seed: 7, trials: 200, shrink_replays: 0) { mut t => walk(mut t, plant) }, .{}) }

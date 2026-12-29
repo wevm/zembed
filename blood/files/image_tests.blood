@@ -66,22 +66,26 @@ test "the round trip catches a lost link account" {
 }
 
 // Whether two volumes hold the same names, metadata, revisions, bytes and hard links. Their
-// tables may list the names in another order.
+// tables may list the names in another order. A restore stamps a directory again when it makes
+// an entry inside, as the Zig core does, so directory times are left out.
 fn twins(a: Volume, b: Volume) -> bool {
-    if a.names.size != b.names.size || a.files.len() != b.files.len() || a.revision != b.revision || a.dirs[0] != b.dirs[0] { return false }
+    if a.names.size != b.names.size || a.files.len() != b.files.len() || a.revision != b.revision || !like(a.dirs[0], b.dirs[0]) { return false }
     let i = names_next(a.names, 0)
     while i < a.names.marks.len() {
         let cell = a.names.cells[i]
         i = names_next(a.names, i + 1)
         let slot = look(b, slice_of(a.text, cell.name)).slot
-        if slot == ABSENT || (slot >= DIR) != (cell.slot >= DIR) || a.meta_at(cell.slot) != b.meta_at(slot) { return false }
+        if slot == ABSENT || (slot >= DIR) != (cell.slot >= DIR) || !like(a.meta_at(cell.slot), b.meta_at(slot)) { return false }
         if slot >= DIR { continue }
+        if a.meta_at(cell.slot) != b.meta_at(slot) { return false }
         let x = cell.slot.to_u64()
         let y = slot.to_u64()
         if x != y || a.files[x].revision != b.files[y].revision || file_bytes(a, x) != file_bytes(b, y) { return false }
     }
     true
 }
+
+fn like(a: Meta, b: Meta) -> bool { a.mode == b.mode && a.uid == b.uid && a.gid == b.gid && a.nlink == b.nlink }
 
 const STORED_OPS: [Operation; 8] = [.Upsert, .Append, .Mkdir, .Truncate, .Remove, .Rename, .Copy, .Link]
 
@@ -219,4 +223,70 @@ test "a ticket applies its edit once and answers a repeat from the head" {
     assert next.v.revision == 3
     assert send_ticket(mut next.image, mut next.v, 3, b"one") is .Err(.Gap)
     assert send_ticket(mut next.image, mut next.v, 1, b"two") is .Err(.Mismatch)
+}
+
+// Recorded from `Image.pack` and `Image.create` of the Zig core at 6818f0cd, in hexadecimal,
+// after the same requests as `recorded_volume` makes.
+const ZIG_PACK: [str; 9] = [
+    "070000008d01000044495234ed4100000000000000000000000000000000000070170000000000007017000000000000000000000000000009000000",
+    "2f776f726b2f662f6c0100000095805d65f6e7c06e02478bcbe47ee7cf0e11c91a99b0abd8ccdc88f2130b03e9040000000000000007000000ffa100",
+    "000000000000000000a00f000000000000a00f000000000000a00f000000000000a00f000000000000090000002f776f726b2f662f62010000009d76",
+    "3667a6812234d8b4a73d8f4d7bf713f355dbcbedf34aedae4779ca19c5d7080000000200000007000000a48100000000000000000000e80300000000",
+    "0000e803000000000000b80b000000000000e803000000000000090000002f776f726b2f662f65ffffffffc04100000000000000000000d007000000",
+    "000000d0070000000000008813000000000000d007000000000000070000002f776f726b2f66ffffffffed4100000000000000000000d00700000000",
+    "0000a00f000000000000a00f000000000000d007000000000000070000002f776f726b2f61feffffff010000002c0000004944583161b4c98bfb92bd",
+    "c9391613020e5b8cbf68460066e4af7ef9708da61728f611560400000000000000040000002e2e2f612c00000049445831c3f9c8c283a2b1f2f1896f",
+    "27a01cbe3cddc0c9d93f752e4639035a0f5b36f6e80800000002000000080000006f6e650a74776f0a",
+]
+const ZIG_DIGEST: [str; 1] = [
+    "fa5def12c6c6cf5f90dd194efcd62636e0582390a97d5e1e753861b46bfc7d98",
+]
+const ZIG_HEAD: [str; 3] = [
+    "5a4653322372bcdd482ad3300c10cef9815f21b0e8cf183b21716fb7ae6b750b2cb3fbdb090909090909090909090909090909090100000000000000",
+    "09000000ab52b7971e897059e0c0e653db02da4fff1cf810cf4c765db4c7bd3b9968340f000000000000000000000000ee9c95647dc0e0844587e055",
+    "c0e60be69fb60a42eed68cf17099399980189b2b",
+]
+
+fn unhex(lines: [str]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let high: u8 = 0
+    let odd = false
+    for line in lines { for c in std.bytes.of_str(line) {
+        let n = if c >= 'a' { c - 'a' + 10 } else { c - '0' }
+        if odd { out.push(high * 16 + n) }
+        high = n
+        odd = !odd
+    } }
+    out
+}
+
+fn recorded_volume(mut v: Volume) fails { Error } {
+    let all = Access {}
+    let _ = v.apply_private(all, Request { op: .Put, path: b"/work/a", a: b"one\ntwo\n", time: .Some(1000) })?
+    let _ = v.apply_private(all, Request { op: .Mkdir, path: b"/work/d/e", whole: true, time: .Some(2000) })?
+    let _ = v.apply_private(all, Request { op: .Link, path: b"/work/a", a: b"/work/d/b", time: .Some(3000) })?
+    let _ = v.apply_private(all, Request { op: .Symlink, path: b"/work/d/l", a: b"../a", time: .Some(4000) })?
+    let _ = v.apply_private(all, Request { op: .Chmod, path: b"/work/d/e", start: 0x1C0, time: .Some(5000) })?
+    let _ = v.apply_private(all, Request { op: .Rename, path: b"/work/d", a: b"/work/f", time: .Some(6000) })?
+}
+
+test "stored bytes equal the Zig core's" {
+    let v = Volume.new()
+    recorded_volume(mut v)?
+    assert packed_bytes(v) == unhex(ZIG_PACK)
+    let back = Volume.new()
+    assert unpack(mut back, unhex(ZIG_PACK))? == unhex(ZIG_PACK).len()
+    assert sound(back)
+    assert twins(v, back)
+    let page: Vec<u8> = []
+    for i: u64 in 0..6000 { page.push(if i % 50 == 49 { '\n' } else { 'a' + (i % 23).to_u8() }) }
+    let all = Access {}
+    let _ = v.apply_private(all, Request { op: .Put, path: b"/work/big", a: page })?
+    let revision = v.revision
+    let _ = v.apply_private(all, Request { op: .Edit, path: b"/work/big", a: page[50..100], b: b"new\n", revision, end: 6000, whole: true })?
+    let _ = v.apply_private(all, Request { op: .Append, path: b"/work/big", a: page[0..100] })?
+    assert digest(packed_bytes(v)) == unhex(ZIG_DIGEST)
+    let image = Image.new(KEY, NONCE, b"box", all)?
+    image.create(v)?
+    assert image.head() == unhex(ZIG_HEAD)
 }
