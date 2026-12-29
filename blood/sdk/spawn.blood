@@ -137,13 +137,19 @@ fn Runtime.wrap(rt: Runtime, policy: u64, move raw: cell.Cell, move bridge: Brid
     let sources = rt.sources()
     provide { Engine(c.rt, c.bridge) } { c.raw[0].set_sources(sources) }
     if c.raw[0].vm.deterministic { c.record([]) }
+    // A custom image can load modules, but it has no binding to take the adapter.
+    let bound = provide { Engine(c.rt, c.bridge) } { c.raw[0].bindable() }
+    if bound { c.raw[0].set_host(.Some(0)) }
     c
 }
 
 /// Records the cell's answers from now on, after those of `replay`.
 fn Cell.record(mut c: Cell, move replay: Vec<Answered>) {
     assert !c.records
-    c.bridge.with_mutex { mut b => { b.tape = Tape { replay: move replay } } }
+    c.bridge.with_mutex { mut b =>
+        b.tape = Tape { replay: move replay }
+        b.records = true
+    }
     c.records = true
     c.raw[0].set_clock(.Some(TAPE_SOURCE))
 }

@@ -8,6 +8,8 @@ namespace sdk
 
 /// What the engine's questions share with the cell between its steps.
 pub struct Bridge {
+    /// The cell is deterministic, so its synchronous calls enter the tape.
+    records: bool = false
     /// What a deterministic cell recorded and replays. Another cell leaves it empty.
     tape: Tape = Tape {}
     /// The policy whose grants the cell's synchronous calls have.
@@ -56,6 +58,8 @@ layer Engine(rt: view Runtime, bridge: view Shared<Mutex<Bridge>>): cell.Host ne
         let raw = Host.entropy(8)
         std.bytes.load_u64_le(raw, 0)
     }
+
+    fn sync(_context: u64, request: [u8]) -> cell.Reply { answer_sync(rt, bridge, request) }
 
     fn read(context: u64, reading: cell.Reading) -> f64 {
         if context == TAPE_SOURCE {
