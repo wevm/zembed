@@ -3,5 +3,5 @@ Package {
     name: "py_probe"
     entry: "py_probe.main"
     caps: [.Clock, .Env, .Fs, .Stdio]
-    deps: [Dep { name: "python" }]
+    deps: [Dep { name: "js" }, Dep { name: "python" }]
 }

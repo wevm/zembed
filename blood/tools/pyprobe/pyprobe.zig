@@ -2,6 +2,10 @@
 //! write the same bytes for the same input.
 //!
 //! pyprobe compile PACK [START]   compiles each source of PACK and writes its code or its error
+//! pyprobe run PACK START MEMORY FUEL SLICE [trace]
+//!     runs each module of PACK in slices and writes its status, its output, its fuel, the heap's top,
+//!     the count of collections and a hash of the heap. `trace` writes the state after each slice.
+//! pyprobe image                  boots a machine and writes its startup image
 //!
 //! A pack is a run of records: a mode byte (`m` module, `e` eval, `s` single), a `u32` length and
 //! the source.
@@ -15,11 +19,13 @@ pub fn main(init: std.process.Init) !void {
     var buffer: [1 << 16]u8 = undefined;
     var file = std.Io.File.stdout().writerStreaming(init.io, &buffer);
     const out = &file.interface;
+    if (std.mem.eql(u8, args[1], "image")) return image(out);
     const pack = try std.Io.Dir.cwd().readFileAlloc(init.io, args[2], init.arena.allocator(), .unlimited);
     var at: usize = 0;
     var index: usize = 0;
     // A record that stops the program is skipped by a second run from the record after it.
     const start = if (args.len > 3) try std.fmt.parseInt(usize, args[3], 10) else 0;
+    if (std.mem.eql(u8, args[1], "run")) return runs(out, pack, start, args);
     var scratch: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
     while (at < pack.len) : (index += 1) {
         const mode = pack[at];
@@ -44,6 +50,69 @@ pub fn main(init: std.process.Init) !void {
         }
     }
     try out.flush();
+}
+
+const marks_len = 1 << 16;
+
+fn number(text: []const u8) !u64 {
+    return std.fmt.parseInt(u64, text, 10);
+}
+
+fn image(out: *Writer) !void {
+    const gpa = std.heap.page_allocator;
+    const m = try gpa.create(python.Machine);
+    try m.boot(.{ .memory = try gpa.alignedAlloc(u8, .@"8", 64 << 20), .marks = try gpa.alloc(u32, marks_len), .gpa = gpa });
+    try m.writeImage(out);
+    try out.flush();
+}
+
+fn runs(out: *Writer, pack: []const u8, start: usize, args: []const [:0]const u8) !void {
+    const gpa = std.heap.page_allocator;
+    const memory_len: usize = @intCast(try number(args[4]));
+    const fuel = try number(args[5]);
+    const slice = try number(args[6]);
+    const trace = args.len > 7;
+    var at: usize = 0;
+    var index: usize = 0;
+    while (at < pack.len) : (index += 1) {
+        const len = std.mem.readInt(u32, pack[at + 1 ..][0..4], .little);
+        const source = pack[at + 5 ..][0..len];
+        at += 5 + len;
+        if (index < start) continue;
+        try out.print("# {d}\n", .{index});
+        try out.flush();
+        const memory = try gpa.alignedAlloc(u8, .@"8", memory_len);
+        defer gpa.free(memory);
+        const marks = try gpa.alloc(u32, marks_len);
+        defer gpa.free(marks);
+        const m = try gpa.create(python.Machine);
+        defer gpa.destroy(m);
+        var arena: std.heap.ArenaAllocator = .init(gpa);
+        defer arena.deinit();
+        try m.init(.{ .memory = memory, .marks = marks, .gpa = arena.allocator(), .fuel = fuel });
+        m.start(source, "main.py") catch {
+            try out.writeAll("no room\n");
+            continue;
+        };
+        const status: python.Result = while (true) {
+            const stop = m.run(slice);
+            if (trace) try out.print("{d} {d} {x}\n", .{ m.vm.fuel, m.vm.heap.top, hashOf(m) });
+            switch (stop) {
+                .paused => {},
+                .done => |r| break r,
+            }
+        };
+        const limited = if (status.limited) |l| @tagName(l) else "none";
+        try out.print("status {d} {s} fuel {d} top {d} ids {d} collections {d} heap {x}\n", .{
+            status.status, limited, m.vm.fuel, m.vm.heap.top, m.vm.heap.ids, m.vm.collections, hashOf(m),
+        });
+        try out.print("stdout {d}\n{s}\nstderr {d}\n{s}\n", .{ m.stdout().len, m.stdout(), m.stderr().len, m.stderr() });
+    }
+    try out.flush();
+}
+
+fn hashOf(m: *const python.Machine) u64 {
+    return std.hash.Wyhash.hash(0, m.vm.heap.memory[0..m.vm.heap.top]);
 }
 
 fn texts(out: *Writer, name: []const u8, list: []const []const u8) !void {

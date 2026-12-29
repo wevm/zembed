@@ -2,10 +2,14 @@
 // input, so a byte comparison of their output proves a part of the port.
 //
 // py-probe compile PACK [START]   compiles each source of PACK and writes its code or its error
+// py-probe run PACK START MEMORY FUEL SLICE [trace]
+//     runs each module of PACK in slices and writes its status, its output, its fuel, the heap's top,
+//     the count of collections and a hash of the heap. `trace` writes the state after each slice.
+// py-probe image                  boots a machine and writes its startup image
 namespace py_probe
 
 @derive(Copy)
-enum Fault { Usage, File }
+enum Fault { Usage, File, Boot }
 
 fn texts(mut out: Vec<u8>, a: python.Arena, name: [u8], l: python.List<python.Text>) {
     out.push_bytes(name)
@@ -125,12 +129,85 @@ fn compile(pack: [u8], start: u64) needs { std.sys.Stdio } fails { Fault } {
     std.sys.Stdio.write_out(out) catch { _ => { fail .File } }
 }
 
+fn hash_of(m: python.Machine) -> Vec<u8> {
+    python.digits(js.wyhash.hash(m.vm.heap.bytes[..m.vm.heap.top], 0), 16, 1)
+}
+
+fn write(mut out: Vec<u8>) needs { std.sys.Stdio } fails { Fault } {
+    std.sys.Stdio.write_out(out) catch { _ => { fail .File } }
+    out.clear()
+}
+
+@derive(Copy)
+struct Plan { start: u64, memory: u32, fuel: u64, slice: u64, trace: bool }
+
+fn limit_name(l: Option<python.Limit>) -> str {
+    match l {
+        .None => "none",
+        .Some(.Fuel) => "fuel",
+        .Some(.Memory) => "memory",
+    }
+}
+
+fn runs(pack: [u8], plan: Plan) needs { std.sys.Stdio } fails { Fault } {
+    let out: Vec<u8> = []
+    let at: u64 = 0
+    let index: u64 = 0
+    while at < pack.len() {
+        let len = std.bytes.load_u32_le(pack, at + 1).to_u64()
+        let source = pack[at + 5..at + 5 + len]
+        at += 5 + len
+        index += 1
+        if index <= plan.start { continue }
+        out.push_bytes(python.cat([b"# ", python.dec(index - 1), b"\n"]))
+        write(mut out)?
+        let m = python.Machine.new(python.Options { memory: plan.memory, fuel: plan.fuel }) catch { _ => { fail .Boot } }
+        if !m.start(source, b"main.py") {
+            out.push_bytes(b"no room\n")
+            continue
+        }
+        let status: Option<python.Result> = .None
+        while status.is_none() {
+            let stop = m.run(plan.slice)
+            if plan.trace {
+                out.push_bytes(python.cat([
+                    python.dec(m.vm.fuel), b" ", python.dec(m.vm.heap.top.to_u64()), b" ", hash_of(m), b"\n",
+                ]))
+            }
+            if stop is .Done(r) { status = .Some(r) }
+        }
+        let .Some(r) = status else { continue }
+        out.push_bytes(python.cat([
+            b"status ", python.dec(r.status.to_u64()), b" ", limit_name(r.limited), b" fuel ", python.dec(m.vm.fuel),
+            b" top ", python.dec(m.vm.heap.top.to_u64()), b" ids ", python.dec(m.vm.heap.ids.to_u64()), b" collections ",
+            python.dec(m.vm.collections.to_u64()), b" heap ", hash_of(m), b"\nstdout ", python.dec(m.vm.stdout.len()), b"\n",
+            m.vm.stdout, b"\nstderr ", python.dec(m.vm.stderr.len()), b"\n", m.vm.stderr, b"\n",
+        ]))
+    }
+    write(mut out)?
+}
+
+fn number(text: str) -> u64 fails { Fault } { std.num.parse_u64(text) catch { _ => { fail .Usage } } }
+
 fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Fault } {
     let args = std.os.args()
     if args.len() >= 2 && args[0] == "compile" {
         let pack = std.sys.Fs.read(args[1]) catch { _ => { fail .File } }
         let start = if args.len() > 2 { std.num.parse_u64(args[2]) catch { _ => 0 } } else { 0 }
         return compile(pack, start)?
+    }
+    if args.len() >= 6 && args[0] == "run" {
+        let pack = std.sys.Fs.read(args[1]) catch { _ => { fail .File } }
+        let plan = Plan {
+            start: number(args[2])?, memory: number(args[3])?.to_u32(), fuel: number(args[4])?, slice: number(args[5])?,
+            trace: args.len() > 6,
+        }
+        return runs(pack, plan)?
+    }
+    if args.len() == 1 && args[0] == "image" {
+        let m = python.Machine.boot(python.Options {}) catch { _ => { fail .Boot } }
+        let out = m.write_image()
+        return write(mut out)?
     }
     fail .Usage
 }

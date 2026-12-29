@@ -907,6 +907,11 @@ pub fn new_set(mut vm: python.Vm) -> python.Value fails { python.Error } {
     new_set_cls(mut vm, vm.class(.Set), false, false)?
 }
 
+/// Inserts into a table without deleted slots or an equal key.
+///
+/// Zig's `insertClean` leaves `i` at the end of a full run of probes, where CPython and `set_find`
+/// go on from its start. A key that a resize places past such a run is then lost to `set_find`:
+/// `{n << 20 for n in range(24)}` loses members. The port keeps the oracle's order.
 priv fn insert_clean(mut vm: python.Vm, table: python.Vals, mask: u64, key: python.Value, hash_in: i64) {
     let hash = fold(hash_in)
     let perturb: u64 = hash.to_u64()
