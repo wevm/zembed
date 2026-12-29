@@ -1,7 +1,371 @@
-// Stub of the port of src/unicode.zig at 6818f0cd.
+// Ports src/unicode.zig at 6818f0cd: the Unicode properties of the regular expression escapes
+// `\p{...}` and `\P{...}` (ECMA-262 22.2.2.9), read from the bytes of src/unicode.bin, which
+// `tools/unicode.zig` writes from the Unicode Character Database 17.0.0.
+//
+// Names match exactly, with the aliases ECMA-262 allows: `General_Category` or `gc`, `Script`
+// or `sc`, and `Script_Extensions` or `scx` with a value, or a lone General_Category value,
+// binary property, or property of strings. A lone name with an empty value, such as `\p{Lu=}`,
+// reads as `\p{Lu}`.
+//
+// The blob is `zembedu`, a little-endian u32 directory length, the directory, then the data.
+// A directory entry is a kind byte, its comma-separated names with a NUL, then varint fields.
+// A set is a varint count of ranges, each the gap from the end of the one before plus 1 and
+// its length minus 1. The leaves of General_Category partition the code points, so a union of
+// leaves is the XOR of their boundaries. A binary property is the leaves of a mask, XOR an
+// earlier binary property, XOR a set. Sequences are sorted and front-coded: per sequence, the
+// length it shares with the one before, the count of the rest, and the rest as zigzag deltas.
 namespace js.unicode
 
+/// Code points `low..=high`.
+@derive(Copy, Eq)
+pub struct Range { low: u32, high: u32 }
+
+/// Why `lookup` found nothing. Each is a SyntaxError with the text of `LookupError.message`.
+@derive(Copy, Eq, Show)
+pub enum LookupError {
+    Name
+    Script
+    Category
+}
+
+pub fn LookupError.message(e: LookupError) -> str {
+    match e {
+        .Name => "unknown unicode property name",
+        .Script => "unknown unicode script",
+        .Category => "unknown unicode general category",
+    }
+}
+
+const KIND_LEAF: u8 = 1
+const KIND_GROUP: u8 = 2
+const KIND_SCRIPT: u8 = 3
+const KIND_BINARY: u8 = 4
+const KIND_STRINGS: u8 = 5
+const KIND_ALL_STRINGS: u8 = 6
+const KIND_EXPLICIT: u8 = 7
+const MAX_CP: u32 = 0x10FFFF
+/// The most links an earlier-property chain has, past the 53 binary properties.
+const MAX_CHAIN: u32 = 64
+/// The directory follows the 7 bytes of `zembedu` and its length.
+const DIR_START: u32 = 11
+
+/// Where the directory ends and the data starts.
+@inline
+priv fn dir_end() -> u32 { DIR_START + std.bytes.load_u32_le(UNICODE, 7) }
+
+/// A directory entry: its kind, where its names lie, its fields, and the index of its kind among
+/// the entries before it.
+@derive(Copy)
+struct Entry { kind: u8, names: u32, names_end: u32, fields: [u32; 3], index: u32 }
+
+@derive(Copy)
+struct Dir { at: u32 = DIR_START, counts: [u32; 8] = [0; 8] }
+
+priv fn Dir.next(mut d: Dir) -> Option<Entry> {
+    if d.at >= dir_end() { return .None }
+    let kind = UNICODE[d.at.to_u64()]
+    assert kind >= KIND_LEAF
+    assert kind <= KIND_EXPLICIT
+    let start = d.at + 1
+    let end = start
+    while UNICODE[end.to_u64()] != 0 { end += 1 }
+    let e = Entry { kind, names: start, names_end: end, fields: [0; 3], index: d.counts[kind.to_u64()] }
+    d.counts[kind.to_u64()] += 1
+    d.at = end + 1
+    let n: u64 = match kind {
+        KIND_LEAF | KIND_GROUP | KIND_EXPLICIT => 1,
+        KIND_SCRIPT | KIND_STRINGS => 2,
+        KIND_BINARY => 3,
+        _ => 0,
+    }
+    for i in 0..n { e.fields[i] = varint(mut d.at) }
+    assert d.at <= dir_end()
+    .Some(e)
+}
+
+@inline
+priv fn varint(mut at: u32) -> u32 {
+    let value: u32 = 0
+    let shift: u32 = 0
+    while true {
+        let byte = UNICODE[at.to_u64()].to_u32()
+        at += 1
+        value |= (byte & 0x7F) << shift
+        if byte < 0x80 { return value }
+        assert shift < 28
+        shift += 7
+    }
+    value
+}
+
+/// Whether one of the comma-separated names of `e` is `name`.
+priv fn Entry.has_name(e: Entry, name: [u8]) -> bool {
+    if name.len() == 0 { return false }
+    let start = e.names.to_u64()
+    let end = e.names_end.to_u64()
+    let i = start
+    while i <= end {
+        if i == end || UNICODE[i] == ',' {
+            if UNICODE[start..i].eq(name) { return true }
+            start = i + 1
+        }
+        i += 1
+    }
+    false
+}
+
+/// The first entry of one of two kinds that has `name`.
+priv fn find(kind_a: u8, kind_b: u8, name: [u8]) -> Option<Entry> {
+    let d = Dir {}
+    while d.next() is .Some(e) {
+        if e.kind != kind_a && e.kind != kind_b { continue }
+        if e.has_name(name) { return .Some(e) }
+    }
+    .None
+}
+
+/// The entry of a kind at an index among the entries of that kind.
+priv fn nth(kind: u8, index: u32) -> Entry {
+    let d = Dir {}
+    let found: Option<Entry> = .None
+    while d.next() is .Some(e) {
+        if e.kind == kind && e.index == index {
+            found = .Some(e)
+            break
+        }
+    }
+    let .Some(e) = found else {
+        assert false
+        return Entry { kind, names: 0, names_end: 0, fields: [0; 3], index }
+    }
+    e
+}
+
+/// Appends the boundaries of the set at data offset `offset`: each range's first member and the
+/// member after its last.
+priv fn push_points(mut points: Vec<u32>, offset: u32) {
+    let at = dir_end() + offset
+    let count = varint(mut at)
+    let next: u32 = 0
+    for _ in 0..count {
+        let gap = varint(mut at)
+        let low = next + gap
+        let size = varint(mut at)
+        let high = low + size
+        assert high <= MAX_CP
+        points.push(low)
+        points.push(high + 1)
+        next = high + 1
+    }
+}
+
+/// Appends the boundaries of a General_Category mask's leaves.
+priv fn push_leaves(mut points: Vec<u32>, mask: u32) {
+    let d = Dir {}
+    while d.next() is .Some(e) {
+        if e.kind != KIND_LEAF { continue }
+        if mask & (1u32 << e.index) == 0 { continue }
+        push_points(mut points, e.fields[0])
+    }
+}
+
+/// Appends the boundaries of a binary property, following its chain of earlier properties.
+priv fn push_binary(mut points: Vec<u32>, first: Entry) {
+    let e = first
+    let links: u32 = 0
+    while true {
+        assert links < MAX_CHAIN
+        assert e.kind == KIND_BINARY
+        push_points(mut points, e.fields[0])
+        push_leaves(mut points, e.fields[1])
+        if e.fields[2] == 0 { return }
+        assert e.fields[2] <= e.index
+        e = nth(KIND_BINARY, e.fields[2] - 1)
+        links += 1
+    }
+}
+
+/// Appends to `out` the ranges whose boundaries occur an odd number of times in `points`, which
+/// it sorts.
+priv fn push_xor(mut out: Vec<Range>, mut points: Vec<u32>) {
+    points.sort()
+    let open: Option<u32> = .None
+    let i: u64 = 0
+    while i < points.len() {
+        let point = points[i]
+        let count: u32 = 0
+        while i < points.len() && points[i] == point {
+            count += 1
+            i += 1
+        }
+        if count % 2 == 0 { continue }
+        if open is .Some(start) {
+            out.push(Range { low: start, high: point - 1 })
+            open = .None
+        } else {
+            open = .Some(point)
+        }
+    }
+    assert open.is_none()
+}
+
+/// Appends the ranges of `a` that are not in `b`, both sorted and disjoint.
+priv fn push_difference(mut out: Vec<Range>, a: [Range], b: [Range]) {
+    let j: u64 = 0
+    for range in a {
+        let low = range.low
+        while j < b.len() && b[j].high < low { j += 1 }
+        let k = j
+        while k < b.len() && b[k].low <= range.high {
+            if b[k].low > low { out.push(Range { low, high: b[k].low - 1 }) }
+            low = std.num.max(low, b[k].high + 1)
+            k += 1
+        }
+        if low <= range.high { out.push(Range { low, high: range.high }) }
+    }
+}
+
+/// The ranges of one data set.
+priv fn set_ranges(offset: u32) -> Vec<Range> {
+    let out: Vec<Range> = []
+    push_set(mut out, offset)
+    out
+}
+
+priv fn push_set(mut out: Vec<Range>, offset: u32) {
+    let points: Vec<u32> = []
+    push_points(mut points, offset)
+    push_xor(mut out, mut points)
+}
+
+/// Appends the Script_Extensions of a script: its Script set less the code points that
+/// `ScriptExtensions.txt` lists, plus those whose list names it.
+priv fn push_extensions(mut out: Vec<Range>, e: Entry) {
+    assert e.kind == KIND_SCRIPT
+    let explicit = nth(KIND_EXPLICIT, 0)
+    let own = set_ranges(e.fields[0])
+    let listed = set_ranges(explicit.fields[0])
+    push_difference(mut out, own, listed)
+    push_set(mut out, e.fields[1])
+}
+
+/// Appends a property of strings: its single code points to `out` and its sequences to
+/// `strings`, each as its length and then its code points.
+priv fn push_strings(mut out: Vec<Range>, mut strings: Vec<u32>, e: Entry) {
+    assert e.kind == KIND_STRINGS
+    push_set(mut out, e.fields[0])
+    let at = dir_end() + e.fields[1]
+    let count = varint(mut at)
+    let seq: [u32; 16] = [0; 16]
+    for _ in 0..count {
+        let shared = varint(mut at)
+        let rest = varint(mut at)
+        let len = shared + rest
+        assert len <= 16
+        let before: u32 = if shared > 0 { seq[(shared - 1).to_u64()] } else { 0 }
+        for i in shared..len {
+            let z = varint(mut at)
+            before = if z & 1 == 0 { before + (z >> 1) } else { before - (z >> 1) - 1 }
+            seq[i.to_u64()] = before
+        }
+        strings.push(len)
+        for i in 0..len { strings.push(seq[i.to_u64()]) }
+    }
+}
+
+/// Appends the code points of `\p{name=value}`, or of `\p{name}` when `value` is empty, to
+/// `out`, unsorted. With `with_strings`, a property of strings is found too, and its sequences
+/// go to `strings`, each as its length and then its code points.
+pub fn lookup(
+    mut out: Vec<Range>,
+    mut strings: Vec<u32>,
+    with_strings: bool,
+    name: [u8],
+    value: [u8],
+) fails { LookupError } {
+    let ext = name.eq("Script_Extensions") || name.eq("scx")
+    if ext || name.eq("Script") || name.eq("sc") {
+        let .Some(e) = find(KIND_SCRIPT, KIND_SCRIPT, value) else { fail LookupError.Script }
+        if ext { push_extensions(mut out, e) } else { push_set(mut out, e.fields[0]) }
+        return
+    }
+    if name.eq("General_Category") || name.eq("gc") {
+        let .Some(e) = find(KIND_LEAF, KIND_GROUP, value) else { fail LookupError.Category }
+        push_category(mut out, e)
+        return
+    }
+    if value.len() != 0 { fail LookupError.Name }
+    if find(KIND_LEAF, KIND_GROUP, name) is .Some(e) {
+        push_category(mut out, e)
+        return
+    }
+    if find(KIND_BINARY, KIND_BINARY, name) is .Some(e) {
+        let points: Vec<u32> = []
+        push_binary(mut points, e)
+        push_xor(mut out, mut points)
+        return
+    }
+    if !with_strings { fail LookupError.Name }
+    let .Some(e) = find(KIND_STRINGS, KIND_ALL_STRINGS, name) else { fail LookupError.Name }
+    if e.kind == KIND_STRINGS {
+        push_strings(mut out, mut strings, e)
+        return
+    }
+    let d = Dir {}
+    while d.next() is .Some(each) {
+        if each.kind == KIND_STRINGS { push_strings(mut out, mut strings, each) }
+    }
+}
+
+priv fn push_category(mut out: Vec<Range>, e: Entry) {
+    if e.kind == KIND_LEAF {
+        push_set(mut out, e.fields[0])
+        return
+    }
+    assert e.kind == KIND_GROUP
+    let points: Vec<u32> = []
+    push_leaves(mut points, e.fields[0])
+    push_xor(mut out, mut points)
+}
+
+/// Whether the set at data offset `offset` holds `cp`.
+priv fn set_has(offset: u32, cp: u32) -> bool {
+    let at = dir_end() + offset
+    let count = varint(mut at)
+    let next: u32 = 0
+    for _ in 0..count {
+        let gap = varint(mut at)
+        let low = next + gap
+        let size = varint(mut at)
+        let high = low + size
+        if cp < low { return false }
+        if cp <= high { return true }
+        next = high + 1
+    }
+    false
+}
+
+/// Whether the binary property `name`, one the blob holds, has `cp`. Allocates nothing.
 pub fn has(name: [u8], cp: u32) -> bool {
+    assert cp <= MAX_CP
+    let .Some(e) = find(KIND_BINARY, KIND_BINARY, name) else {
+        assert false
+        return false
+    }
+    let odd = false
+    let links: u32 = 0
+    while links < MAX_CHAIN {
+        if set_has(e.fields[0], cp) { odd = !odd }
+        let d = Dir {}
+        while d.next() is .Some(leaf) {
+            if leaf.kind != KIND_LEAF { continue }
+            if e.fields[1] & (1u32 << leaf.index) == 0 { continue }
+            if set_has(leaf.fields[0], cp) { odd = !odd }
+        }
+        if e.fields[2] == 0 { return odd }
+        e = nth(KIND_BINARY, e.fields[2] - 1)
+        links += 1
+    }
     assert false
     false
 }

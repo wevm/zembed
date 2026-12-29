@@ -1,7 +1,285 @@
-// Stub of the port of src/uri.zig at 6818f0cd.
+// Ports src/uri.zig at 6818f0cd: `encodeURI`, `encodeURIComponent`, `decodeURI`,
+// `decodeURIComponent`, `escape` and `unescape`.
+//
+// Each runs its transform twice over the input: once to measure the result, then into a string
+// of that length, so it allocates once.
 namespace js.uri
 
+@derive(Copy)
+enum Transform {
+    Encode
+    Decode
+    Escape
+    Unescape
+}
+
+/// Where a transform writes: nothing while it measures, else the string `at`.
+@derive(Copy)
+struct Out { at: u32 = 0, len: u32 = 0, wide: bool = false }
+
+const UPPER_HEX: [u8; 16] = b"0123456789ABCDEF"
+
+@inline
+priv fn put(mut vm: js.Vm, mut out: Out, u: u32) {
+    if out.at != 0 { vm.heap.put_unit(out.at, out.len, u.to_u16()) }
+    out.len += 1
+    out.wide = out.wide || u >= 0x100
+}
+
+/// Writes code point `c`, as a surrogate pair past U+FFFF.
+priv fn put_code_point(mut vm: js.Vm, mut out: Out, c: u32) {
+    if c < 0x10000 {
+        put(mut vm, mut out, c)
+        return
+    }
+    let v = c - 0x10000
+    put(mut vm, mut out, 0xD800 + (v >> 10))
+    put(mut vm, mut out, 0xDC00 + (v & 0x3FF))
+}
+
+@inline
+priv fn put_digit(mut vm: js.Vm, mut out: Out, d: u32) {
+    put(mut vm, mut out, UPPER_HEX[(d & 15).to_u64()].to_u32())
+}
+
+/// `%XX`, or `%uXXXX` for a unit past 0xFF.
+priv fn put_hex(mut vm: js.Vm, mut out: Out, c: u32) {
+    assert c <= 0xFFFF
+    put(mut vm, mut out, '%')
+    if c >= 256 {
+        put(mut vm, mut out, 'u')
+        put_digit(mut vm, mut out, c >> 12)
+        put_digit(mut vm, mut out, c >> 8)
+    }
+    put_digit(mut vm, mut out, c >> 4)
+    put_digit(mut vm, mut out, c)
+}
+
+priv fn transform(mut vm: js.Vm, mut out: Out, t: Transform, s: u32, component: bool) fails { js.Error } {
+    match t {
+        .Encode => encode(mut vm, mut out, s, component)?,
+        .Decode => decode(mut vm, mut out, s, component)?,
+        .Escape => escape_into(mut vm, mut out, s),
+        .Unescape => unescape_into(mut vm, mut out, s),
+    }
+}
+
+/// Runs `t` to measure, allocates the result, and runs it again to fill it. A collection runs
+/// the whole native again, so `s` stays valid between the passes.
+priv fn apply(mut vm: js.Vm, value: js.Value, component: bool, t: Transform) -> js.Value fails { js.Error } {
+    let s = vm.to_str(value)?
+    let measure = Out {}
+    transform(mut vm, mut measure, t, s, component)?
+    let at = vm.heap.new_string(measure.len, measure.wide)?
+    let out = Out { at }
+    transform(mut vm, mut out, t, s, component)?
+    assert out.len == measure.len
+    js.Value.string(at)
+}
+
+priv fn uri_error(mut vm: js.Vm, message: [u8]) -> js.Error { vm.throw_error(vm.realm.uri_error, message) }
+
+@inline
+priv fn is_alphanumeric(c: u32) -> bool {
+    (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+}
+
+/// Whether `c` is one of `;/?:@&=+$,#`.
+priv fn is_reserved(c: u32) -> bool {
+    match c {
+        ';' | '/' | '?' | ':' | '@' | '&' | '=' | '+' | '$' | ',' | '#' => true,
+        _ => false,
+    }
+}
+
+priv fn is_uri_unescaped(c: u32, component: bool) -> bool {
+    if is_alphanumeric(c) { return true }
+    match c {
+        '-' | '_' | '.' | '!' | '~' | '*' | '\'' | '(' | ')' => true,
+        _ => !component && is_reserved(c),
+    }
+}
+
+priv fn is_unescaped(c: u32) -> bool {
+    if is_alphanumeric(c) { return true }
+    match c {
+        '@' | '*' | '_' | '+' | '-' | '.' | '/' => true,
+        _ => false,
+    }
+}
+
+priv fn encode(mut vm: js.Vm, mut out: Out, s: u32, component: bool) fails { js.Error } {
+    let n = vm.heap.str_len(s)
+    let k: u32 = 0
+    while k < n {
+        let c = vm.heap.unit(s, k).to_u32()
+        k += 1
+        if is_uri_unescaped(c, component) {
+            put(mut vm, mut out, c)
+            continue
+        }
+        if c >= 0xDC00 && c < 0xE000 { fail uri_error(mut vm, "invalid character") }
+        if c >= 0xD800 && c < 0xDC00 {
+            if k >= n { fail uri_error(mut vm, "expecting surrogate pair") }
+            let c1 = vm.heap.unit(s, k).to_u32()
+            k += 1
+            if c1 < 0xDC00 || c1 >= 0xE000 { fail uri_error(mut vm, "expecting surrogate pair") }
+            c = 0x10000 + ((c - 0xD800) << 10) + (c1 - 0xDC00)
+        }
+        put_utf8_hex(mut vm, mut out, c)
+    }
+    assert k == n
+}
+
+/// Writes code point `c` as `%XX` per UTF-8 byte.
+priv fn put_utf8_hex(mut vm: js.Vm, mut out: Out, c: u32) {
+    assert c <= 0x10FFFF
+    if c < 0x80 {
+        put_hex(mut vm, mut out, c)
+        return
+    }
+    if c < 0x800 {
+        put_hex(mut vm, mut out, (c >> 6) | 0xC0)
+    } else {
+        if c < 0x10000 {
+            put_hex(mut vm, mut out, (c >> 12) | 0xE0)
+        } else {
+            put_hex(mut vm, mut out, (c >> 18) | 0xF0)
+            put_hex(mut vm, mut out, ((c >> 12) & 0x3F) | 0x80)
+        }
+        put_hex(mut vm, mut out, ((c >> 6) & 0x3F) | 0x80)
+    }
+    put_hex(mut vm, mut out, (c & 0x3F) | 0x80)
+}
+
+/// The value of hex digit `u`.
+priv fn hex_digit(u: u32) -> Option<u32> {
+    if u >= '0' && u <= '9' { return .Some(u - '0') }
+    if u >= 'a' && u <= 'f' { return .Some(u - 'a' + 10) }
+    if u >= 'A' && u <= 'F' { return .Some(u - 'A' + 10) }
+    .None
+}
+
+/// The `n` hex digits of `s` at `k`, or none when one is not a hex digit.
+priv fn hex_at(vm: js.Vm, s: u32, k: u32, n: u32) -> Option<u32> {
+    assert k + n <= vm.heap.str_len(s)
+    let c: u32 = 0
+    for i in 0..n {
+        let .Some(h) = hex_digit(vm.heap.unit(s, k + i).to_u32()) else { return .None }
+        c = (c << 4) | h
+    }
+    .Some(c)
+}
+
+/// The byte a `%XX` at `k` encodes.
+priv fn hex_decode(mut vm: js.Vm, s: u32, k: u32) -> u32 fails { js.Error } {
+    let n = vm.heap.str_len(s)
+    if k >= n { fail uri_error(mut vm, "expecting %") }
+    if vm.heap.unit(s, k) != '%' { fail uri_error(mut vm, "expecting %") }
+    if k + 2 >= n { fail uri_error(mut vm, "expecting hex digit") }
+    if hex_at(vm, s, k + 1, 2) is .Some(c) { return c }
+    fail uri_error(mut vm, "expecting hex digit")
+}
+
+priv fn decode(mut vm: js.Vm, mut out: Out, s: u32, component: bool) fails { js.Error } {
+    let n = vm.heap.str_len(s)
+    let k: u32 = 0
+    while k < n {
+        let c = vm.heap.unit(s, k).to_u32()
+        if c != '%' {
+            k += 1
+            put(mut vm, mut out, c)
+            continue
+        }
+        c = hex_decode(mut vm, s, k)?
+        k += 3
+        if c < 0x80 {
+            if !component && is_reserved(c) {
+                c = '%'
+                k -= 2
+            }
+        } else {
+            c = decode_sequence(mut vm, s, mut k, c)?
+        }
+        put_code_point(mut vm, mut out, c)
+    }
+    assert k == n
+}
+
+/// Decodes the continuation bytes of a UTF-8 sequence whose lead byte is `lead`.
+priv fn decode_sequence(mut vm: js.Vm, s: u32, mut k: u32, lead: u32) -> u32 fails { js.Error } {
+    let n: u32 = 0
+    let least: u32 = 1
+    let c: u32 = 0
+    if lead >= 0xC0 && lead <= 0xDF {
+        n = 1
+        least = 0x80
+        c = lead & 0x1F
+    } else if lead >= 0xE0 && lead <= 0xEF {
+        n = 2
+        least = 0x800
+        c = lead & 0xF
+    } else if lead >= 0xF0 && lead <= 0xF7 {
+        n = 3
+        least = 0x10000
+        c = lead & 0x7
+    }
+    while n > 0 {
+        let c1 = hex_decode(mut vm, s, k)?
+        k += 3
+        if c1 & 0xC0 != 0x80 {
+            c = 0
+            break
+        }
+        c = (c << 6) | (c1 & 0x3F)
+        n -= 1
+    }
+    if c < least || c > 0x10FFFF || (c >= 0xD800 && c < 0xE000) { fail uri_error(mut vm, "malformed UTF-8") }
+    assert c >= 0x80
+    c
+}
+
+priv fn escape_into(mut vm: js.Vm, mut out: Out, s: u32) {
+    for i in 0..vm.heap.str_len(s) {
+        let c = vm.heap.unit(s, i).to_u32()
+        if is_unescaped(c) { put(mut vm, mut out, c) } else { put_hex(mut vm, mut out, c) }
+    }
+}
+
+priv fn unescape_into(mut vm: js.Vm, mut out: Out, s: u32) {
+    let n = vm.heap.str_len(s)
+    let i: u32 = 0
+    while i < n {
+        let c = vm.heap.unit(s, i).to_u32()
+        i += 1
+        if c == '%' {
+            let long = if i + 5 <= n && vm.heap.unit(s, i) == 'u' { hex_at(vm, s, i + 1, 4) } else { Option<u32>.None }
+            if long is .Some(x) {
+                c = x
+                i += 5
+            } else {
+                let short = if i + 2 <= n { hex_at(vm, s, i, 2) } else { Option<u32>.None }
+                if short is .Some(x) {
+                    c = x
+                    i += 2
+                }
+            }
+        }
+        put(mut vm, mut out, c)
+    }
+}
+
 pub fn native(mut vm: js.Vm, id: u32, this: js.Value, args: js.Args) -> js.Value fails { js.Error } {
-    assert false
-    js.UNDEFINED
+    let v = vm.arg(args, 0)
+    match id {
+        js.id.ENCODE_URI => apply(mut vm, v, false, .Encode)?,
+        js.id.ENCODE_URI_COMPONENT => apply(mut vm, v, true, .Encode)?,
+        js.id.DECODE_URI => apply(mut vm, v, false, .Decode)?,
+        js.id.DECODE_URI_COMPONENT => apply(mut vm, v, true, .Decode)?,
+        js.id.ESCAPE => apply(mut vm, v, false, .Escape)?,
+        _ => {
+            assert id == js.id.UNESCAPE
+            apply(mut vm, v, false, .Unescape)?
+        },
+    }
 }
