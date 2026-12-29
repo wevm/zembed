@@ -401,7 +401,7 @@ blood/apps/             the programs: zembed-cell and the oracle tools
 - **One package per layer.** A package root is flat, without `src/` (ST 2). `caps: []` on each pure package makes the compiler reject host access that `zig build tidy` rejects by text in Zig.
 - **Folder is the namespace.** A Zig module with its own API, such as `regexp.zig`, becomes `blood/js/regexp/` in `namespace js.regexp`. This is Blood's stated target layout (ST 2). Split a large module into files of one concept each inside that folder.
 - **Mirror the Zig file map.** Each Blood folder states the Zig file and revision it ports in a `//` comment above `namespace`. A reviewer must find the counterpart of each function by name.
-- **Tests live in `foo_tests.blood`** beside `foo.blood`. The oracle suites remain the integration tests, and Blood `test` blocks hold only models and differential properties.
+- **Tests live in `foo_tests.blood`** beside `foo.blood`. [Blood tests and verification](#blood-tests-and-verification) says what each module needs.
 
 ### Blood naming
 
@@ -469,6 +469,9 @@ These bugs are open on 0.0.26, and most pass `blood check`. Write the safe form 
 - **Profile first.** Use `blood profile ENTRY --lines`, then `--prove` for the bounds checks left (G:perf).
 - **Dispatch with `while true { match op { .. } }`.** Tail calls have no constant-stack guarantee (TRAP).
 - **Split a hot path from its slow path.** Mark the small one `@inline` and the other `@cold`. Never put both on one function (G:perf).
+- **Read bytecode through plain checked slices.** A small interpreter kernel on Blood `dev` 45b62828a ran at 1.13 and 1.21 times Zig ReleaseSafe with unchecked reads. Zig with the same checks ran at 1.08 and 1.21. `Ptr.read_at` was slower, at 1.17 and 1.29, and eight-byte loads were within noise.
+- **Do not work around the shared dispatch jump.** `while true { match op }` compiles to one indirect jump. Editing the compiler's output to give each opcode its own jump reached 1.03 and 1.06 on that kernel, so the fix belongs in Blood.
+- **Build wasm with `--opt 3` and compare the size.** That kernel ran at 1.42 and 1.35 times Zig ReleaseSmall, and at 1.53 and 1.50 with `--opt z`.
 - **Take one local view of the bytecode.** Repeated `s.byte(i)` on an owned `str` checks where the text lives each time (G:perf).
 - **Write SIMD with `std.simd` and a scalar tail** (G:perf). Put the three-line `Kernel`, `Reference` and `Test` comment above a tuned kernel (ST 1).
 - **Compare release builds on one machine, in alternating runs.** Zig ReleaseSafe is the rival, since both keep their checks.
@@ -480,14 +483,31 @@ These bugs are open on 0.0.26, and most pass `blood check`. Write the safe form 
 - **Set `--rt-prefix zembed`.** Two Blood static libraries in one program otherwise share symbols (G:ffi).
 - **Call `__wasm_call_ctors()` once** before any other export of a wasm module (G:ffi).
 
-### Blood verification
+### Blood tests and verification
 
-- **Model a protocol with `pkg/verify`.** `verify.spec<M, S, A>(model).explore` walks each state, and only `.Proved` counts. `.Bounded` and `.Sampled` are not proofs (`pkg/verify/README.md`).
+Every ported module ships its own proof in Blood's test runner and `pkg/verify`, beside the Zig oracle. A module without its row below does not merge.
+
+| Module kind | Needs |
+| --- | --- |
+| Pure function or codec (numbers, dates, LZ, regular expressions, JSON) | `verify.property` for its laws, `verify.compare` against a slow reference, and recorded Zig vectors |
+| Data structure (heap cells, property tables, volume) | a `verify` walk of random operations against a simple model, with the structure's own check after each step |
+| Protocol with a TLA+ packet in `specs/` | the packet as a `Model`, explored to `.Proved`, with `conform` on the shipped `step` |
+| Collector and snapshots | seeded properties: a collection keeps the reachable graph, and a write then a read returns the same state |
+| Interpreter | one test per opcode group, and a run in slices against a run in one piece |
+
+- **Use the built-in runner.** Write `test "..."` blocks in `foo_tests.blood` and run `blood test` from `blood/`. This departs from the ban on unit tests in [Testing](#testing), at jxom's request, for code under `blood/` only. The ban still covers Zig and the bindings.
+- **Test the contract.** State a law, a boundary or a recorded answer through the module's public functions. Never assert call order or private layout that the format does not fix.
+- **Keep `verify` out of the product.** It is a `test_deps` entry, which a release build never links (`blood guide packages`).
+- **Model a protocol with `verify.spec<M, S, A>(model)`.** Only `.Proved` counts as model-checked. `.Bounded` and `.Sampled` are evidence, not proofs (`pkg/verify/README.md`). State the bounds.
 - **Drive the shipped `step`, not a copy.** `conform` replays each edge of the model on the real code, as `tests/labs` does for Zig.
-- **Plant each bug.** `verify.breaks(..).assert_caught()` requires the law to fail on each recorded mutation.
 - **Match the TLA+ state count.** A model that finds another count than TLC differs from the spec.
-- **`requires` and `ensures` are runtime checks** (LANG, Types). They also feed the bounds prover. They do not replace the Lean proofs.
-- **Compare two implementations with `verify.compare`.** It shrinks a difference to a small input.
+- **Plant a bug in each check.** `verify.breaks(..).assert_caught()` requires the check to fail on a wrong implementation. A model repeats each recorded mutation of its packet.
+- **Pin a found failure.** Pass its `bt1_` token through `regress:`, so the shrunk case runs on every later test.
+- **Fuzz each parser of outside bytes.** Take `(seed: u64, mut t: std.Tape)` and run `blood test --fuzz`. Snapshots, images, JSON, source text and block files are outside bytes.
+- **Run the memory and arithmetic checks.** Run each module's tests with `blood test --release --guard` and `--asan` before it lands.
+- **State contracts with `requires` and `ensures`** on functions whose misuse corrupts the heap, such as cell allocation and span arithmetic. They are runtime checks (LANG, Types), so keep them off the interpreter's fast path and use `assert` there.
+- **Budget the hot paths.** `@budget(max_heap_allocs: 0)` on a private test wrapper fails a build that starts to allocate (G:perf).
+- **Blood has no whole-program proof.** The Lean proofs in `specs/` cover their models, and a test, a property or a fuzz run covers only what it ran. Say which one backs a claim.
 
 ### The Zig oracle
 
