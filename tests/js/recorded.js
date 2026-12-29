@@ -310,3 +310,19 @@ p([...'baaXa'.matchAll(/(x){0}a+/g)].map((m) => m[0] + m[1]), /(x){0}a+/.exec('b
 //= /(?<n>x){0}a+/d | 1 | aaa | 2 | true
 //= b[aa]X[a] | b,undefined,X,undefined,
 //= ["aaundefined","aundefined"] | null
+//@ stack-trace-limit-symbol-bigint
+// A symbol or bigint limit is no number, so a trace holds no line, as with `undefined`.
+for (const limit of [1n, Symbol('s'), Object(1n), Object(Symbol('s')), undefined]) {
+  Error.stackTraceLimit = limit
+  const target = {}
+  Error.captureStackTrace(target)
+  try { null.x } catch (e) { p(e.name, e.stack, new Error('m').stack, target.stack, Error.stackTraceLimit === limit) }
+}
+Error.stackTraceLimit = '1'
+p(new Error('m').stack.split('\n').length)
+//= TypeError |  |  |  | true
+//= TypeError |  |  |  | true
+//= TypeError |  |  |  | true
+//= TypeError |  |  |  | true
+//= TypeError |  |  |  | true
+//= 2
