@@ -106,7 +106,10 @@ priv fn thaw_any(image: cell.Image, bytes: [u8]) needs { cell.Host } {
     let _ = try c.snapshot(image, mut again)
 }
 
-test "a thaw takes any bytes" (seed: u64, mut t: std.Tape) {
+// The test VM cannot hold the realm image, so the test makes its own tape and runs natively. More
+// seeds search further: `blood test --seeds N`.
+test "a thaw takes any bytes" (seed: u64) {
+    let t = std.tape.fresh(seed)
     let image = cell.Image { stored: realm.IMAGE, linked: realm.IMAGE, engine: realm.ENGINE, prelude: realm.PRELUDE }
     provide { Still } {
         let c = started(image, 0)?

@@ -271,7 +271,7 @@ pub fn Compiler.skip_until(mut c: Compiler, stop: Stop) fails { Error } {
             if s == '/' && !prev_value { c.tok = js.lexer.regexp(c.src, mut c.lex, t.start) }
         }
         if t.kind == .TemplateHead { c.skip_template()? }
-        prev_value = ends_value(c) && !closed_regex
+        prev_value = c.ends_value() && !closed_regex
         prev = c.tok
         started = true
         c.advance()?
@@ -310,7 +310,7 @@ pub fn Compiler.skip_template(mut c: Compiler) fails { Error } {
 }
 
 /// Whether the current token can end an expression, so a `/` after it divides.
-priv fn ends_value(c: Compiler) -> bool {
+pub fn Compiler.ends_value(c: Compiler) -> bool {
     match c.tok.kind {
         .Ident => !is_reserved(known(c)) || c.is("this") || c.is("null") || c.is("true") || c.is("false"),
         .Number | .String | .TemplateFull | .Regexp | .BigInt | .EscapedIdent => true,
