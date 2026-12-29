@@ -1,0 +1,511 @@
+// Ports the namespace operations of `Volume` in src/files/volume.zig at 6818f0cd: directories,
+// metadata, links, removals, renames and copies of the in-memory tree.
+namespace files
+
+priv fn namespace_op(mut v: Volume, access: Access, r: Request, path: [u8]) -> Reply fails { Error } {
+    if r.op is .Mkdtemp { return temporary(mut v, access, path)? }
+    v.permits(access, r.op, path)?
+    let at_root = path.len() == v.root.len()
+    match r.op {
+        .Glob => {
+            if at_root { return Reply {} }
+            return glob_tree(mut v, access, r, path)?
+        },
+        .List => {
+            if !is_dir(v, path) {
+                if look(v, path).slot != ABSENT { fail .NotDirectory }
+                fail missing(v, path)
+            }
+            return list_tree(mut v, r, path)?
+        },
+        .Stat | .Lstat | .Readlink => return describe(mut v, r, path)?,
+        _ => (),
+    }
+    if v.revision == TOP { fail .Limit }
+    match r.op {
+        .Mkdir => return make_directory(mut v, access, path, r.whole)?,
+        .Chmod | .Chown | .Utimes => return change_meta(mut v, r, path)?,
+        _ => (),
+    }
+    if at_root { fail .Denied }
+    match r.op {
+        .Symlink => return make_symlink(mut v, r, path)?,
+        .Link => return hard_link(mut v, access, r, path)?,
+        _ => (),
+    }
+    if !(r.op is .Copy) && at_or_below(path, access.anchor) { fail .Denied }
+    transfer(mut v, access, r, path)?
+}
+
+priv fn describe(mut v: Volume, r: Request, path: [u8]) -> Reply fails { Error } {
+    if path.len() == v.root.len() {
+        if r.op is .Readlink { fail .InvalidPath }
+        return Reply { path: .Root, whole: true, meta: v.dirs[0] }
+    }
+    let found = look(v, path)
+    if found.slot == ABSENT { fail missing(v, path) }
+    let meta = v.meta_at(found.slot)
+    if r.op is .Readlink {
+        if !meta.is_link() { fail .InvalidPath }
+        let at = found.slot.to_u64()
+        let size = v.files[at].size()
+        let data = v.files[at].range(mut v.space, 0, size, r.output)?
+        return Reply { data }
+    }
+    if found.slot >= DIR { return Reply { path: .Name(found.name), whole: true, meta } }
+    let at = found.slot.to_u64()
+    Reply { path: .Name(found.name), count: v.files[at].size(), revision: v.files[at].revision, meta }
+}
+
+const DIGITS: [u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz"
+
+// Writes the six base-36 digits of `seed` at the end of a temporary name.
+priv fn stamp(mut path: Vec<u8>, seed: u32) {
+    let n = seed
+    for i in path.len() - 6..path.len() {
+        path[i] = DIGITS[(n % 36).to_u64()]
+        n /= 36
+    }
+}
+
+priv fn temporary(mut v: Volume, access: Access, prefix: [u8]) -> Reply fails { Error } {
+    if prefix.len() > MAX_PATH - 6 || v.revision == TOP { fail .Limit }
+    let path = take_buf(mut v)
+    path.clear()
+    path.push_bytes(prefix)
+    path.push_bytes(b"000000")
+    // A private namespace needs uniqueness, not host randomness.
+    for i in 0..v.names.size + 1 {
+        stamp(mut path, v.revision.wrapping_add(i))
+        canonical(v.root, path)?
+        if !allows(access.write, path) { fail .Denied }
+        if look(v, path).slot == ABSENT {
+            let reply = make_directory(mut v, access, path, false)?
+            give(mut v, move path)
+            return reply
+        }
+    }
+    fail .Limit
+}
+
+priv fn make_directory(mut v: Volume, access: Access, path: [u8], recursive: bool) -> Reply fails { Error } {
+    if is_dir(v, path) {
+        if recursive { return Reply {} }
+        fail .Exists
+    }
+    if look(v, path).slot != ABSENT { fail .Exists }
+    let first = path.len()
+    while first > v.root.len() {
+        let parent = path[0..last_slash(path[0..first])]
+        if is_dir(v, parent) { break }
+        if !recursive { fail missing(v, path) }
+        if !allows(access.write, parent) { fail .Denied }
+        if look(v, parent).slot != ABSENT { fail .NotDirectory }
+        first = parent.len()
+    }
+    let at = first
+    loop {
+        match try add_directory(mut v, path[0..at]) {
+            .Ok(name) => {
+                if at == path.len() {
+                    v.revision += 1
+                    return Reply { path: .Name(name), revision: v.revision }
+                }
+            },
+            .Err(e) => {
+                while at > first {
+                    at = last_slash(path[0..at])
+                    drop_directory(mut v, path[0..at])
+                }
+                fail e
+            },
+        }
+        at = next_slash(path, at + 1)
+    }
+}
+
+priv fn change_meta(mut v: Volume, r: Request, path: [u8]) -> Reply fails { Error } {
+    let place: Place = .Root
+    let slot: u32 = DIR
+    if path.len() != v.root.len() {
+        let found = look(v, path)
+        if found.slot == ABSENT { fail missing(v, path) }
+        place = .Name(found.name)
+        slot = found.slot
+    }
+    let meta = v.meta_at(slot)
+    match r.op {
+        .Chmod => {
+            let kind = meta.mode & MODE_TYPE
+            if r.whole && r.start & MODE_TYPE == MODE_FIFO && kind == MODE_FILE { kind = MODE_FIFO }
+            meta.mode = kind | (r.start & PERMISSIONS)
+        },
+        .Chown => {
+            meta.uid = r.start
+            meta.gid = r.end
+        },
+        _ => {
+            meta.atime = r.atime
+            meta.mtime = r.mtime
+        },
+    }
+    // Metadata changes publish a volume revision but keep every file observation valid.
+    meta.ctime = v.now
+    set_meta(mut v, slot, meta)
+    v.revision += 1
+    Reply { path: place, revision: v.revision }
+}
+
+priv fn make_symlink(mut v: Volume, r: Request, path: [u8]) -> Reply fails { Error } {
+    if look(v, path).slot != ABSENT { fail .Exists }
+    if r.a.len() == 0 || r.a.len() > MAX_PATH || has_byte(r.a, '\0') { fail .InvalidPath }
+    let name = insert(mut v, path, r.a)?
+    let at = v.files.len() - 1
+    v.files[at].meta = Meta.fresh(MODE_LINK | LINK_PERMISSIONS, v.now)
+    v.symlinks += 1
+    v.revision += 1
+    Reply { path: .Name(name), revision: v.revision }
+}
+
+// The destination of a rename, a copy or a link, joined and resolved.
+priv fn destination(mut v: Volume, access: Access, r: Request, mut out: Vec<u8>) fails { Error } {
+    if r.a.len() == 0 { fail .InvalidPath }
+    if r.a[0] == '/' {
+        out.clear()
+        out.push_bytes(r.a)
+    } else {
+        join(access.cwd, r.a, mut out)?
+    }
+    canonical(v.root, out)?
+    if !allows(access.write, out) { fail .Denied }
+    if !(r.op is .Link) && out.len() == v.root.len() { fail .Denied }
+    if v.symlinks != 0 {
+        // A copy writes through a final link. A rename replaces the link itself.
+        let buf = take_buf(mut v)
+        resolve(mut v, out, r.op is .Copy, mut buf)?
+        std.mem.swap(mut buf, mut out)
+        give(mut v, move buf)
+        canonical(v.root, out)?
+    }
+    if !allows(access.write, out) || out.len() == v.root.len() { fail .Denied }
+}
+
+priv fn hard_link(mut v: Volume, access: Access, r: Request, source: [u8]) -> Reply fails { Error } {
+    let slot = look(v, source).slot
+    if slot == ABSENT { fail missing(v, source) }
+    if slot >= DIR { fail .IsDirectory }
+    let dest = take_buf(mut v)
+    destination(mut v, access, r, mut dest)?
+    if look(v, dest).slot != ABSENT { fail .Exists }
+    if !is_dir(v, parent_of(dest)) { fail missing(v, dest) }
+    reserve_name(mut v, dest)?
+    let name = add_name(mut v, dest, slot)
+    v.files[slot.to_u64()].meta.nlink += 1
+    v.files[slot.to_u64()].meta.ctime = v.now
+    touch_parent(mut v, dest)
+    v.revision += 1
+    give(mut v, move dest)
+    Reply { path: .Name(name), revision: v.revision }
+}
+
+priv fn has_children(v: Volume, path: [u8]) -> bool {
+    let text: [u8] = v.text
+    let i = names_next(v.names, 0)
+    while i < v.names.marks.len() {
+        if below(path, slice_of(text, v.names.cells[i].name)) { return true }
+        i = names_next(v.names, i + 1)
+    }
+    false
+}
+
+priv fn transfer(mut v: Volume, access: Access, r: Request, source: [u8]) -> Reply fails { Error } {
+    let removes = r.op is .Remove
+    let dest = take_buf(mut v)
+    dest.clear()
+    if !removes { destination(mut v, access, r, mut dest)? }
+    let slot = look(v, source).slot
+    if slot == ABSENT {
+        let e = missing(v, source)
+        if removes && r.start & 1 != 0 && e == .NotFound { return Reply {} }
+        fail e
+    }
+    let dir = slot >= DIR
+    if removes {
+        if !dir {
+            if r.start & 4 != 0 { fail .NotDirectory }
+            return unlink(mut v, source, slot)
+        }
+        if r.start & 2 != 0 { fail .IsDirectory }
+        let full = has_children(v, source)
+        if !r.whole {
+            if r.start & 4 == 0 { fail .IsDirectory }
+            if full { fail .NotEmpty }
+        }
+        if !full { return unlink_directory(mut v, source) }
+    } else {
+        if r.op is .Copy && dir && (!r.whole || r.start & 2 == 0) { fail .IsDirectory }
+        if source == dest {
+            if r.op is .Rename { return Reply {} }
+            fail .Exists
+        }
+        if below(source, dest) || below(dest, source) { fail .InvalidPath }
+        if !is_dir(v, parent_of(dest)) { fail missing(v, dest) }
+        if r.op is .Rename && dir && is_dir(v, dest) && has_children(v, dest) { fail .NotEmpty }
+    }
+    let reply = stage_tree(mut v, r, source, dest)?
+    give(mut v, move dest)
+    reply
+}
+
+// Removes one name of a file in place, where `stage_tree` would copy every name. The last name
+// frees the file's pages, and the last slot moves into its place, so `files` stays dense.
+priv fn unlink(mut v: Volume, source: [u8], slot: u32) -> Reply {
+    let at = names_index(v.names, v.text, source)
+    let name = v.names.cells[at].name
+    names_remove(mut v.names, at)
+    v.retired.push(name)
+    let i = slot.to_u64()
+    if v.files[i].meta.nlink > 1 {
+        v.files[i].meta.nlink -= 1
+    } else {
+        if v.files[i].meta.is_link() { v.symlinks -= 1 }
+        v.files[i].discard(mut v.space)
+        let last = (v.files.len() - 1).to_u32()
+        if slot != last {
+            v.files.swap(i, last.to_u64())
+            for k in 0..v.names.marks.len() {
+                if v.names.marks[k] >= USED && v.names.cells[k].slot == last { v.names.cells[k].slot = slot }
+            }
+        }
+        v.files.truncate(last.to_u64())
+    }
+    settle(mut v, source)
+}
+
+// Removes one empty directory in place, as `unlink` removes a file.
+priv fn unlink_directory(mut v: Volume, source: [u8]) -> Reply {
+    let at = names_index(v.names, v.text, source)
+    let cell = v.names.cells[at]
+    names_remove(mut v.names, at)
+    v.retired.push(cell.name)
+    v.free_dirs.push(cell.slot)
+    let parent = dir_index(dir_slot(v, parent_of(source)))
+    v.dirs[parent].nlink -= 1
+    settle(mut v, source)
+}
+
+priv fn settle(mut v: Volume, source: [u8]) -> Reply {
+    v.revision += 1
+    v.changes += 1
+    v.last = Name {}
+    touch_parent(mut v, source)
+    Reply { revision: v.revision }
+}
+
+// The next name table and directories of a rename, a copy or a recursive removal. Nothing
+// mutates the live ones before every check passed.
+struct Staged { names: Names, dirs: Vec<Meta>, free: Vec<u32>, bytes: u32, credit: u32 }
+
+priv fn stage_tree(mut v: Volume, r: Request, source: [u8], dest: [u8]) -> Reply fails { Error } {
+    let next = Staged {
+        names: names_clone(v.names)
+        dirs: v.dirs.clone()
+        free: v.free_dirs.clone()
+        bytes: v.name_bytes
+        credit: 0
+    }
+    let text = v.text.len()
+    let result = try { stage_names(mut v, mut next, r, source, dest)?; stage_files(mut v, mut next)? }
+    match result {
+        .Ok(files) => publish(mut v, move next, move files),
+        .Err(e) => {
+            v.text.truncate(text)
+            fail e
+        },
+    }
+    if !(r.op is .Copy) { touch_parent(mut v, source) }
+    if !(r.op is .Remove) { touch_parent(mut v, dest) }
+    Reply { revision: v.revision }
+}
+
+priv fn stage_names(mut v: Volume, mut next: Staged, r: Request, source: [u8], dest: [u8]) fails { Error } {
+    let copies = r.op is .Copy
+    let target = take_buf(mut v)
+    let i = names_next(v.names, 0)
+    while i < v.names.marks.len() {
+        let cell = v.names.cells[i]
+        i = names_next(v.names, i + 1)
+        let name = slice_of(v.text, cell.name)
+        if !at_or_below(source, name) { continue }
+        if !copies {
+            let gone = names_probe(next.names, v.text, name, cell.hash)
+            names_remove(mut next.names, gone)
+            if r.op is .Remove && cell.slot >= DIR { next.free.push(cell.slot) }
+        }
+        if r.op is .Remove { continue }
+        let suffix = name[source.len()..]
+        if suffix.len() > MAX_PATH - dest.len() { fail .Limit }
+        target.clear()
+        target.push_bytes(dest)
+        target.push_bytes(suffix)
+        let dir = cell.slot >= DIR
+        let slot = if copies && !dir { cell.slot + COPIED } else { cell.slot }
+        // A copy is a new entry with the source's permissions and ownership.
+        let meta = Meta {}
+        if dir { meta = if copies { copied_meta(v.meta_at(cell.slot), v.now) } else { v.meta_at(cell.slot) } }
+        let hash = hash_name(target)
+        let known = names_probe(next.names, v.text, target, hash)
+        if known != MISSING {
+            let old = next.names.cells[known].slot
+            if copies && r.start & 1 != 0 { fail .Exists }
+            if old >= DIR && !dir { fail .IsDirectory }
+            if old < DIR && dir { fail .NotDirectory }
+            // Pages of a file with another name stay live.
+            if !dir && v.files[old.to_u64()].meta.nlink == 1 { next.credit += v.files[old.to_u64()].count() }
+            if dir {
+                next.dirs[dir_index(old)] = meta
+                if !copies { next.free.push(cell.slot) }
+            } else {
+                next.names.cells[known].slot = slot
+            }
+            continue
+        }
+        if next.names.size >= MAX_ENTRIES || target.len() > (MAX_NAMES - next.bytes).to_u64() { fail .Limit }
+        names_reserve(mut next.names)
+        if dir && copies { slot = new_dir(mut next.dirs, mut next.free, meta) }
+        let copy = push_text(mut v, target)
+        names_put(mut next.names, copy, hash, slot)
+        next.bytes += copy.len
+    }
+    give(mut v, move target)
+}
+
+priv fn copied_meta(from: Meta, now: i64) -> Meta {
+    Meta { uid: from.uid, gid: from.gid, ..Meta.fresh(from.mode, now) }
+}
+
+// Copies the files a copy adds, in the order of the staged table. A rename moves the old slot
+// instead.
+priv fn stage_files(mut v: Volume, mut next: Staged) -> Vec<File> fails { Error } {
+    let files: Vec<File> = []
+    // Replaced pages count against the old tree, not the new one.
+    v.space.live -= next.credit
+    let result = try copy_files(mut v, mut next, mut files)
+    match result {
+        .Ok(_) => { v.space.live += next.credit },
+        .Err(e) => {
+            for file in mut files { file.discard(mut v.space) }
+            v.space.live += next.credit
+            fail e
+        },
+    }
+    files
+}
+
+priv fn copy_files(mut v: Volume, mut next: Staged, mut files: Vec<File>) fails { Error } {
+    let i = names_next(next.names, 0)
+    while i < next.names.marks.len() {
+        let slot = next.names.cells[i].slot
+        let at = i
+        i = names_next(next.names, i + 1)
+        if slot >= DIR || slot < COPIED { continue }
+        let from = (slot - COPIED).to_u64()
+        next.names.cells[at].slot = files.len().to_u32() + COPIED
+        files.push(File { revision: v.revision + 1, meta: copied_meta(v.files[from].meta, v.now) })
+        let to = files.len() - 1
+        for k in 0..v.files[from].count() {
+            let page = page_of(v.files[from], k)
+            let len = length_at(v.files[from], k)
+            restore_page(mut files[to], mut v.space, page, len)?
+        }
+    }
+}
+
+priv fn publish(mut v: Volume, move next: Staged, move files: Vec<File>) {
+    // Hard links share a slot, so each old slot moves once.
+    let moved: Vec<u32> = Vec.filled(v.files.len(), ABSENT)
+    v.revision += 1
+    let i = names_next(next.names, 0)
+    while i < next.names.marks.len() {
+        let cell = next.names.cells[i]
+        let at = i
+        i = names_next(next.names, i + 1)
+        if cell.slot >= DIR { continue }
+        if cell.slot >= COPIED {
+            next.names.cells[at].slot = cell.slot - COPIED
+            continue
+        }
+        let slot = cell.slot.to_u64()
+        let was = names_probe(v.names, v.text, slice_of(v.text, cell.name), cell.hash)
+        let renamed = was == MISSING || v.names.cells[was].slot != cell.slot
+        if moved[slot] == ABSENT {
+            moved[slot] = files.len().to_u32()
+            let file = File {}
+            std.mem.swap(mut file, mut v.files[slot])
+            files.push(move file)
+        }
+        if renamed { files[moved[slot].to_u64()].revision = v.revision }
+        next.names.cells[at].slot = moved[slot]
+    }
+    for k in 0..v.files.len() { v.files[k].discard(mut v.space) }
+    v.files = move files
+    i = names_next(v.names, 0)
+    while i < v.names.marks.len() {
+        let cell = v.names.cells[i]
+        if names_probe(next.names, v.text, slice_of(v.text, cell.name), cell.hash) == MISSING { v.retired.push(cell.name) }
+        i = names_next(v.names, i + 1)
+    }
+    let Staged { names, dirs, free, bytes, .. } = move next
+    v.names = move names
+    v.dirs = move dirs
+    v.free_dirs = move free
+    v.name_bytes = bytes
+    v.changes += 1
+    v.last = Name {}
+    v.count_links()
+}
+
+/// Recounts names per file, subdirectories per directory and symbolic links after a tree
+/// operation or a restore, which can add or drop any number of each.
+pub fn Volume.count_links(mut v: Volume) {
+    for file in mut v.files { file.meta.nlink = 0 }
+    for dir in mut v.dirs { dir.nlink = 2 }
+    let i = names_next(v.names, 0)
+    while i < v.names.marks.len() {
+        let cell = v.names.cells[i]
+        i = names_next(v.names, i + 1)
+        if cell.slot < DIR {
+            v.files[cell.slot.to_u64()].meta.nlink += 1
+        } else {
+            let parent = dir_index(dir_slot(v, parent_of(slice_of(v.text, cell.name))))
+            v.dirs[parent].nlink += 1
+        }
+    }
+    let links: u32 = 0
+    for file in v.files {
+        assert file.meta.nlink > 0
+        if file.meta.is_link() { links += 1 }
+    }
+    v.symlinks = links
+}
+
+/// Sets the stored metadata of an existing entry. `count_links` recounts links afterwards.
+pub fn Volume.restore_meta(mut v: Volume, path: [u8], meta: Meta) fails { Error } {
+    assert v.private
+    let slot = look(v, path).slot
+    if slot == ABSENT { fail .NotFound }
+    if (slot >= DIR) != (meta.mode & MODE_TYPE == MODE_DIRECTORY) { fail .Storage }
+    let nlink = v.meta_at(slot).nlink
+    set_meta(mut v, slot, Meta { nlink, ..meta })
+}
+
+/// Adds another name for a stored file. `count_links` recounts links afterwards.
+pub fn Volume.restore_link(mut v: Volume, path: [u8], slot: u32) fails { Error } {
+    assert v.private
+    if slot.to_u64() >= v.files.len() { fail .Storage }
+    canonical(v.root, path)?
+    if path.len() == v.root.len() || look(v, path).slot != ABSENT { fail .Storage }
+    if !is_dir(v, parent_of(path)) { fail .Storage }
+    reserve_name(mut v, path)?
+    let _ = add_name(mut v, path, slot)
+}

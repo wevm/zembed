@@ -1,0 +1,191 @@
+// specs/core/008-mounts, M9: an opaque directory of an overlay never asks the backend. The model
+// runs whole, and a real volume over a changing backend follows each of its edges.
+namespace files
+
+// `mounts-overlay.cfg` under TLC 2.19 finds 30 states, and generates 141 with the initial one.
+const OVERLAY_STATES: u64 = 30
+const OVERLAY_EDGES: u64 = 140
+
+@derive(Copy, Eq, Ord, Hash)
+enum UpperDir { None, Opaque, Plain }
+
+@derive(Copy, Eq, Ord, Hash)
+enum Seen { Idle, Private, Lower, Absent }
+
+@derive(Copy, Eq, Ord, Hash)
+struct Layers { lower_dir: bool, lower_child: bool, upper_dir: UpperDir, upper_child: bool, seen: Seen, asked: bool }
+
+@derive(Copy, Eq, Ord, Hash, Show)
+enum Touch { GrowDir, GrowChild, Shrink, Make, CopyUp, Write, Lookup }
+
+const TOUCHES: [Touch; 7] = [.GrowDir, .GrowChild, .Shrink, .Make, .CopyUp, .Write, .Lookup]
+
+@derive(Copy)
+struct OverlayModel { reach: bool }
+
+fn bare() -> Layers { Layers { lower_dir: false, lower_child: false, upper_dir: .None, upper_child: false, seen: .Idle, asked: false } }
+
+fn touch(m: OverlayModel, s: Layers, a: Touch) -> Option<Layers> {
+    let n = Layers { seen: .Idle, asked: false, ..s }
+    match a {
+        .GrowDir => { n.lower_dir = true },
+        .GrowChild => {
+            if !s.lower_dir { return .None }
+            n.lower_child = true
+        },
+        .Shrink => {
+            n.lower_dir = false
+            n.lower_child = false
+        },
+        .Make => {
+            if s.upper_dir != .None || s.lower_dir { return .None }
+            n.upper_dir = .Opaque
+        },
+        .CopyUp => {
+            if s.upper_dir != .None || !s.lower_dir { return .None }
+            n.upper_dir = .Plain
+        },
+        .Write => {
+            if s.upper_dir == .None { return .None }
+            n.upper_child = true
+        },
+        .Lookup => {
+            n.asked = !s.upper_child && (s.upper_dir != .Opaque || m.reach)
+            n.seen = if s.upper_child { .Private } else if n.asked && s.lower_child { .Lower } else { .Absent }
+        },
+    }
+    .Some(n)
+}
+
+fn opaque_hides() -> verify.FailureId { verify.FailureId.invariant("overlay", verify.FailureKind.Custom("OpaqueHides")) }
+
+impl verify.Model<Layers, Touch> for OverlayModel {
+    fn init(m: Self, mut out: Vec<Layers>) { out.push(bare()) }
+    fn actions(m: Self, s: Layers, mut out: Vec<Touch>) { for a in TOUCHES { if touch(m, s, a) is .Some(_) { out.push(a) } } }
+    fn step(m: Self, s: Layers, a: Touch) -> Option<Layers> { touch(m, s, a) }
+    fn check(m: Self, s: Layers, mut broken: Vec<verify.FailureId>) {
+        if s.upper_dir == .Opaque {
+            if s.asked || s.seen == .Lower { broken.push(opaque_hides()) }
+        } else if !s.upper_child && s.lower_child && s.seen != .Idle && s.seen != .Lower { broken.push(opaque_hides()) }
+    }
+}
+
+impl verify.Named<Touch> for OverlayModel { fn action_name(m: Self, a: Touch) -> str { "$a" } }
+
+// The backend of the overlay: the directory `/d` and its file `/d/c`, while they exist.
+layer Backing(dir: bool, child: bool, asked: view std.sync.Shared<std.sync.Mutex<bool>>): Host {
+    fn read(id: u32, path: [u8], mut out: Vec<u8>) fails { Error } {
+        if path != b"/d/c" || !child { fail .NotFound }
+        out.push_bytes(b"lower")
+    }
+    fn stat(id: u32, path: [u8]) -> Stat fails { Error } {
+        if path == b"/d/c" { std.sync.Shared.with_mutex(asked, |mut a| { a = true }) }
+        if path == b"/" || (path == b"/d" && dir) { return Stat { kind: .Directory } }
+        if path == b"/d/c" && child { return Stat { kind: .File, size: 5 } }
+        fail .NotFound
+    }
+    fn list(id: u32, path: [u8], mut entries: Entries) fails { Error } {
+        if path == b"/" && dir { entries.add(b"d", .Directory)? }
+        if path == b"/d" && child { entries.add(b"c", .File)? }
+    }
+    fn write(id: u32, path: [u8], data: [u8]) fails { Error } { fail .Storage }
+    fn mkdir(id: u32, path: [u8]) fails { Error } { fail .Storage }
+    fn remove(id: u32, path: [u8]) fails { Error } { fail .Storage }
+    fn rename(id: u32, path: [u8], target: [u8]) fails { Error } { fail .Storage }
+    fn symlink(id: u32, target: [u8], path: [u8]) fails { Error } { fail .Storage }
+    fn chmod(id: u32, path: [u8], mode: u32) fails { Error } { fail .Storage }
+    fn utimes(id: u32, path: [u8], atime: i64, mtime: i64) fails { Error } { fail .Storage }
+    fn version(id: u32, mut out: Vec<u8>) fails { Error } { fail .NotFound }
+    fn clock(id: u32, now: i64) {}
+    fn operation(id: u32, operation: [u8]) {}
+    fn attempt(id: u32, pending: bool) {}
+    fn commit(id: u32, mut upper: Volume, request: Request) -> Reply fails { Error } { fail .Storage }
+    fn replace(id: u32, mut upper: Volume, note: [u8; 32]) fails { Error } { fail .Storage }
+    fn before(access: Access, request: Request) -> Option<Replay> fails { Error } { .None }
+    fn after(volume: Volume, result: Result<Reply, Error>) fails { Error } {}
+}
+
+// `leaks` plants an overlay that forgets the mark of an opaque directory.
+struct Mounted { v: Volume, state: Layers, leaks: bool }
+
+fn mounted(leaks: bool) -> Mounted fails { Error } {
+    let v = Volume.new()
+    let backend = v.add_overlay(Backend { writable: false, ..Backend.host(0) })?
+    v.mount(b"/m", backend)?
+    Mounted { v, state: bare(), leaks }
+}
+
+fn request_of(a: Touch) -> Request {
+    match a {
+        .Make => Request { op: .Mkdir, path: b"/m/d" },
+        .CopyUp => Request { op: .Chmod, path: b"/m/d", start: DIRECTORY_PERMISSIONS },
+        .Write => Request { op: .Upsert, path: b"/m/d/c", a: b"private" },
+        _ => Request { op: .Read, path: b"/m/d/c", end: TOP },
+    }
+}
+
+fn upper_dir(v: Volume) -> UpperDir {
+    let slot = look(v.overlays[0].upper, b"/work/f/d").slot
+    if !is_dir_slot(slot) { return .None }
+    if v.overlays[0].upper.meta_at(slot).uid == OPAQUE { .Opaque } else { .Plain }
+}
+
+fn Mounted.drive(mut m: Mounted, a: Touch) fails { verify.Refused } {
+    let s = m.state
+    // A copy-up or a write is one step of the model, so it runs only where the model takes it as
+    // one. The volume itself refuses the other steps.
+    if (a == .CopyUp && s.upper_dir != .None) || (a == .Write && s.upper_dir == .None) || (a == .GrowChild && !s.lower_dir) { fail verify.Refused {} }
+    let n = Layers { seen: .Idle, asked: false, ..s }
+    if a is .GrowDir | .GrowChild | .Shrink {
+        n.lower_dir = a != .Shrink
+        n.lower_child = a == .GrowChild || (a == .GrowDir && s.lower_child)
+        m.state = n
+        return
+    }
+    let all = Access { read: b"/", write: b"/" }
+    let asked = std.sync.Shared.new_mutex(false)
+    let result = provide { Backing(s.lower_dir, s.lower_child, asked) } { try m.v.apply(all, request_of(a)) }
+    let reached = std.sync.Shared.with_mutex(asked, |mut x| x)
+    std.sync.Shared.release_mutex(asked)
+    if a == .Lookup {
+        n.asked = reached
+        n.seen = match result {
+            .Ok(reply) => if m.v.data(reply) == b"private" { .Private } else { .Lower },
+            .Err(_) => .Absent,
+        }
+    } else if result is .Err(_) { fail verify.Refused {} }
+    if m.leaks && a == .Make { let _ = try m.v.overlays[0].upper.apply_private(Access {}, Request { op: .Chown, path: b"/work/f/d" }) }
+    n.upper_dir = upper_dir(m.v)
+    n.upper_child = look(m.v.overlays[0].upper, b"/work/f/d/c").slot != ABSENT
+    m.state = n
+}
+
+impl verify.Sut<Layers, Touch> for Mounted {
+    fn reset(mut sut: Self) {
+        let leaks = sut.leaks
+        match try mounted(leaks) {
+            .Ok(fresh) => { sut = fresh },
+            .Err(_) => assert false,
+        }
+    }
+    fn apply(mut sut: Self, a: Touch) fails { verify.Refused } { sut.drive(a)? }
+    fn observe(sut: Self) -> Layers { sut.state }
+}
+
+test "the overlay packet holds in every state TLC finds" {
+    let proof = verify.spec<OverlayModel, Layers, Touch>(OverlayModel { reach: false }).try_explore(.{ name: "overlay" }).verdict
+    let assert .Proved { stats: .Graph { states, edges, .. } } = proof
+    assert states == OVERLAY_STATES
+    assert edges == OVERLAY_EDGES
+    let planted = verify.spec<OverlayModel, Layers, Touch>(OverlayModel { reach: true }).try_explore(.{ name: "overlay" }).verdict
+    verify.breaks("reach", planted, op: .Some("overlay"), kind: .Some(verify.FailureKind.Custom("OpaqueHides"))).assert_caught()
+}
+
+test "a mounted overlay follows each edge of the packet" {
+    let sp = verify.spec<OverlayModel, Layers, Touch>(OverlayModel { reach: false })
+    let found = sp.try_explore(.{ name: "overlay" })
+    let sut = mounted(false)?
+    sp.conform(found.space, mut sut, .{ name: "overlay" })
+    let leaky = mounted(true)?
+    verify.breaks("lost opaque mark", sp.try_conform(found.space, mut leaky, .{ name: "overlay" }), .{}).assert_caught()
+}

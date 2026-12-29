@@ -1,0 +1,7 @@
+/// The volume: the virtual filesystem that the shell, Python and the runtime share, with its
+/// blocks, overlays and stored images. Pure: a host's storage answers through `files.Host`.
+Package {
+    name: "files"
+    caps: []
+    test_deps: [Dep { name: "verify", source: .Blood }]
+}

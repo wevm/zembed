@@ -1,0 +1,163 @@
+// specs/core/008-mounts, M1 to M8: every observation of a worker, the packet's laws and recorded
+// mutations, and the shipped decision replayed along each edge.
+namespace files.live
+
+// `mounts.cfg` under TLC 2.19 finds 97 states, and generates 193 with the initial one.
+const STATES: u64 = 97
+const EDGES: u64 = 192
+
+@derive(Copy, Eq, Ord, Hash)
+enum Bug { None, SkipBinding, SkipEpoch, Alias, Repeat, Forget, DropAppend, Overwrite, Stall }
+
+// One of the 96 observations by number: a bit for each flag, then the record.
+fn observation(n: u8) -> Observation {
+    let record: Record = match n / 32 {
+        0 => .Vacant,
+        1 => .Intent,
+        _ => .Saved,
+    }
+    Observation {
+        binding_matches: n & 1 != 0, epoch_matches: n & 2 != 0, exact: n & 4 != 0, record, revision_matches: n & 8 != 0
+        append: n & 16 != 0
+    }
+}
+
+@derive(Copy, Eq, Ord, Hash)
+struct State { seen: Option<u8>, result: u8 }
+
+@derive(Copy, Eq, Ord, Hash, Show)
+enum Act { Request(u8), Reset }
+
+fn number(a: Action) -> u8 {
+    match a {
+        .RejectBinding => 1,
+        .Fenced => 2,
+        .Conflict => 3,
+        .Uncertain => 4,
+        .Replay => 5,
+        .Retry => 6,
+        .Commit => 7,
+    }
+}
+
+// The packet's `Decision`.
+fn expected(o: Observation, bug: Bug) -> Action {
+    if !o.binding_matches && bug != .SkipBinding { return .RejectBinding }
+    if !o.epoch_matches && bug != .SkipEpoch { return .Fenced }
+    if o.record != .Vacant && !o.exact && bug != .Alias { return .Conflict }
+    match o.record {
+        .Intent => if bug == .Repeat { .Commit } else { .Uncertain },
+        .Saved => if bug == .Forget { .Commit } else { .Replay },
+        .Vacant => if o.revision_matches {
+            if bug == .Stall { .Retry } else { .Commit }
+        } else if o.append {
+            if bug == .DropAppend { .Conflict } else { .Retry }
+        } else if bug == .Overwrite { .Commit } else { .Conflict },
+    }
+}
+
+@derive(Copy)
+struct Mounts { bug: Bug }
+
+fn law(name: str) -> verify.FailureId { verify.FailureId.invariant("mounts", verify.FailureKind.Custom(name.clone())) }
+
+impl verify.Model<State, Act> for Mounts {
+    fn init(m: Self, mut out: Vec<State>) { out.push(State { seen: .None, result: 0 }) }
+    fn actions(m: Self, s: State, mut out: Vec<Act>) {
+        if s.seen is .Some(_) { out.push(.Reset) } else { for n: u8 in 0..96 { out.push(.Request(n)) } }
+    }
+    fn step(m: Self, s: State, a: Act) -> Option<State> {
+        match a {
+            .Request(n) => if s.seen is .None { .Some(State { seen: .Some(n), result: number(expected(observation(n), m.bug)) }) } else { .None },
+            .Reset => if s.seen is .None { .None } else { .Some(State { seen: .None, result: 0 }) },
+        }
+    }
+    fn check(m: Self, s: State, mut broken: Vec<verify.FailureId>) {
+        let .Some(n) = s.seen else { return }
+        let o = observation(n)
+        let current = o.binding_matches && o.epoch_matches
+        let fresh = current && o.record == .Vacant
+        let r = s.result
+        if !o.binding_matches && r != number(.RejectBinding) { broken.push(law("BindingFirst")) }
+        if o.binding_matches && !o.epoch_matches && r != number(.Fenced) { broken.push(law("EpochFirst")) }
+        if current && o.record != .Vacant && !o.exact && r != number(.Conflict) { broken.push(law("ExactOnly")) }
+        if current && o.exact && o.record == .Intent && r != number(.Uncertain) { broken.push(law("NoRepeat")) }
+        if current && o.exact && o.record == .Saved && r != number(.Replay) { broken.push(law("SavedWins")) }
+        if fresh && !o.revision_matches && o.append && r != number(.Retry) { broken.push(law("AppendRetries")) }
+        if fresh && !o.revision_matches && !o.append && r != number(.Conflict) { broken.push(law("ReplacementConflicts")) }
+        if fresh && o.revision_matches && r != number(.Commit) { broken.push(law("FreshCommits")) }
+    }
+}
+
+impl verify.Named<Act> for Mounts { fn action_name(m: Self, a: Act) -> str { "$a" } }
+
+fn explore(bug: Bug) -> verify.Proof<Act> { verify.spec<Mounts, State, Act>(Mounts { bug }).try_explore(.{ name: "mounts" }).verdict }
+
+// A worker that asks `decide`. `rushed` plants one that skips the journal's intent.
+struct Worker { state: State, rushed: bool }
+
+impl verify.Sut<State, Act> for Worker {
+    fn reset(mut sut: Self) { sut.state = State { seen: .None, result: 0 } }
+    fn apply(mut sut: Self, a: Act) fails { verify.Refused } {
+        match a {
+            .Request(n) => {
+                if sut.state.seen is .Some(_) { fail verify.Refused {} }
+                let o = observation(n)
+                if sut.rushed && o.record == .Intent { o.record = .Vacant }
+                sut.state = State { seen: .Some(n), result: number(decide(o)) }
+            },
+            .Reset => {
+                if sut.state.seen is .None { fail verify.Refused {} }
+                sut.state = State { seen: .None, result: 0 }
+            },
+        }
+    }
+    fn observe(sut: Self) -> State { sut.state }
+}
+
+test "the mounts packet holds in every state TLC finds" {
+    let assert .Proved { stats: .Graph { states, edges, .. } } = explore(.None)
+    assert states == STATES
+    assert edges == EDGES
+}
+
+test "the shipped decision follows each edge of the packet" {
+    let sp = verify.spec<Mounts, State, Act>(Mounts { bug: .None })
+    let found = sp.try_explore(.{ name: "mounts" })
+    let worker = Worker { state: State { seen: .None, result: 0 }, rushed: false }
+    sp.conform(found.space, mut worker, .{ name: "mounts" })
+    let rushed = Worker { state: State { seen: .None, result: 0 }, rushed: true }
+    verify.breaks("rushed worker", sp.try_conform(found.space, mut rushed, .{ name: "mounts" }), .{}).assert_caught()
+}
+
+fn caught(name: str, bug: Bug, broken: str) -> verify.BreakVerdict {
+    verify.breaks(name, explore(bug), op: .Some("mounts"), kind: .Some(verify.FailureKind.Custom(broken.clone())))
+}
+
+test "each recorded mounts mutation breaks its law" {
+    verify.assert_all_break([
+        caught("skip-binding", .SkipBinding, "BindingFirst"),
+        caught("skip-epoch", .SkipEpoch, "EpochFirst"),
+        caught("alias", .Alias, "ExactOnly"),
+        caught("repeat", .Repeat, "NoRepeat"),
+        caught("forget", .Forget, "SavedWins"),
+        caught("drop-append", .DropAppend, "AppendRetries"),
+        caught("overwrite", .Overwrite, "ReplacementConflicts"),
+        caught("stall", .Stall, "FreshCommits"),
+    ])
+}
+
+fn asks(path: [u8], op: Op, size: u32, revision: u32) -> Option<Refusal> {
+    check(Request { mount: b"/m", path, op, rights: Rights { read: true, write: true }, size, limit: 100, revision })
+}
+
+test "a live request stays below its mount and within its limit" {
+    assert asks(b"/m/a/b", .Read, 0, 0) is .None
+    assert asks(b"/m/a", .Append, 100, 0) is .None
+    assert asks(b"/m/a", .Append, 101, 0) == .Some(.Limit)
+    assert asks(b"/m/a", .Replace, 1, 0) == .Some(.Invalid)
+    assert asks(b"/m/a", .Append, 1, 7) == .Some(.Invalid)
+    assert asks(b"/ma/a", .Read, 0, 0) == .Some(.Denied)
+    assert asks(b"/m/\xff", .Read, 0, 0) == .Some(.Invalid)
+    for bad in ["/m/a//b", "/m/./a", "/m/a/..", "/m/a\\b", "/m/a\0"] { assert asks(bad, .Read, 0, 0) == .Some(.Invalid) }
+}

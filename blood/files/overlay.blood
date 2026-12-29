@@ -1,0 +1,696 @@
+// Ports src/files/overlay.zig at 6818f0cd: copy-on-write over a read-only backend.
+//
+// The backend serves `read`, `list` and `stat`, and a private volume keeps every edit: written
+// files, made directories and symbolic links under `/work/f`, a whiteout file under `/work/w`
+// for each removed path the backend still holds, and a redirect under `/work/r` for each
+// directory a rename moved. A whiteout hides the path and everything below it, so a directory
+// made again lists only its own entries. A directory made where the backend held nothing is
+// opaque too, so no lookup at or below it reaches the backend, as a pure upper directory in
+// Linux overlayfs (M9 of specs/core/008-mounts). A redirect shows the backend's directory at
+// another path without reading its files, as overlayfs does with `redirect_dir`. Below a
+// redirect, only whiteouts below its path hide entries. Private entries keep real modes and
+// times. A copy-up starts from the backend's mode and modification time, as overlayfs without
+// `metacopy` does. Each call asks the backend before it changes the private volume, except for
+// idempotent directory copy-ups, so a call that fails with `Pending` repeats whole to the same
+// result.
+namespace files
+
+const FILES: [u8; 7] = b"/work/f"
+const WHITEOUTS: [u8; 7] = b"/work/w"
+// Each redirect file sits at the SHA-256 of its path, so nested redirects never collide, and
+// holds the path, a zero byte and the backend's path.
+const REDIRECTS: [u8; 7] = b"/work/r"
+// The length of each root above.
+const ROOT_LEN: u64 = 7
+// The owner of an opaque private directory. The backend has no owners, so private entries keep
+// owner 0 and this one carries the mark through renames, snapshots and restores.
+const OPAQUE: u32 = 1
+/// The record a store's owner writes with each staged apply, as `Host.replace` describes.
+pub const APPLIED_PATH: [u8; 7] = b"/work/a"
+
+/// One mount's edits over its backend.
+pub struct Overlay {
+    /// The backend, by the number `Host` receives.
+    lower: u32
+    /// Whether the backend names its revision.
+    version: bool
+    upper: Volume
+    /// Sends each edit of the private volume through `Host.commit`, as a store's owner needs.
+    /// Otherwise edits stay in memory only.
+    commits: bool
+    /// The runtime clock the mounting volume sent last, which stamps private edits.
+    now: i64
+}
+
+/// Takes a backend whose `read`, `list` and `stat` answer, and ignores its change calls.
+pub fn Overlay.new(lower: Backend) -> Overlay fails { Error } {
+    let .Host(id) = lower.source else { fail .Unsupported }
+    let upper = Volume.new()
+    let _ = upper.apply_private(Access {}, Request { op: .Mkdir, path: FILES })?
+    let _ = upper.apply_private(Access {}, Request { op: .Mkdir, path: WHITEOUTS })?
+    Overlay { lower: id, version: lower.version, upper, commits: false, now: 0 }
+}
+
+/// Keeps an overlay over `lower` in the volume, and returns the backend to mount.
+pub fn Volume.add_overlay(mut v: Volume, lower: Backend) -> Backend fails { Error } {
+    let overlay = Overlay.new(lower)?
+    v.overlays.push(move overlay)
+    Backend { source: .Overlay((v.overlays.len() - 1).to_u32()), symlink: true, chmod: true, utimes: true }
+}
+
+/// Checks the two private roots before a checkpoint's edits replace an overlay's.
+pub fn valid_upper(upper: Volume) -> bool { is_dir_slot(look(upper, FILES).slot) && is_dir_slot(look(upper, WHITEOUTS).slot) }
+
+// A store that refuses an edit fails the call with `Storage`, and the owner fences.
+priv fn edit(mut o: Overlay, r: Request) -> Reply needs { Host } fails { Error } {
+    let request = Request { time: .Some(o.now), ..r }
+    let result = if o.commits { try Host.commit(o.lower, mut o.upper, request) } else { try o.upper.apply_private(Access {}, request) }
+    match result {
+        .Ok(reply) => reply,
+        .Err(e) => match e {
+            .NotFound | .Exists | .NotDirectory | .IsDirectory | .NotEmpty => fail e,
+            _ => fail .Storage,
+        },
+    }
+}
+
+// The private path of `path` under `root`. The backend's root `/` maps to `root` itself.
+priv fn under(mut o: Overlay, root: [u8], path: [u8]) -> Vec<u8> fails { Error } {
+    let rest = if path.len() == 1 { path[0..0] } else { path }
+    if root.len() + rest.len() > MAX_PATH { fail .Storage }
+    let out = take_buf(mut o.upper)
+    out.clear()
+    out.push_bytes(root)
+    out.push_bytes(rest)
+    out
+}
+
+@inline
+priv fn done(mut o: Overlay, move buf: Vec<u8>) { give(mut o.upper, move buf) }
+
+// The slot of the private entry at `path`. The root always exists.
+priv fn upper_slot(mut o: Overlay, path: [u8]) -> u32 fails { Error } {
+    let full = under(mut o, FILES, path)?
+    let slot = look(o.upper, full).slot
+    done(mut o, move full)
+    if slot == ABSENT && path.len() == 1 { DIR } else { slot }
+}
+
+priv fn upper_kind(mut o: Overlay, path: [u8]) -> Option<Kind> fails { Error } {
+    let slot = upper_slot(mut o, path)?
+    if slot == ABSENT { .None } else { .Some(slot_kind(o.upper, slot)) }
+}
+
+@derive(Copy, Eq)
+enum Mark {
+    None
+    Plain
+    Whiteout
+}
+
+// A whiteout is a file under `/work/w`, or a directory of mode 0 that also holds the whiteouts
+// below it, as a redirect below a deletion needs. Any other directory there only holds
+// whiteouts.
+priv fn mark_slot(o: Overlay, slot: u32) -> Mark {
+    if slot == ABSENT { return .None }
+    if slot < DIR || o.upper.meta_at(slot).mode & PERMISSIONS == 0 { .Whiteout } else { .Plain }
+}
+
+priv fn mark_at(mut o: Overlay, path: [u8]) -> Mark fails { Error } {
+    let full = under(mut o, WHITEOUTS, path)?
+    let mark = mark_slot(o, look(o.upper, full).slot)
+    done(mut o, move full)
+    mark
+}
+
+// Whether a whiteout covers `path` or a directory above it, longer than `floor` bytes. Without
+// `itself`, only the directories above count.
+priv fn hidden(mut o: Overlay, path: [u8], floor: u64, itself: bool) -> bool fails { Error } {
+    let full = under(mut o, WHITEOUTS, path)?
+    let last = if itself { full.len() } else { last_slash(full) }
+    // The private volume holds a file only below its directories, so the walk goes down from
+    // `/work/w` and stops at the first prefix that holds nothing. Without whiteouts that costs
+    // one lookup instead of one per directory above the path.
+    let end = ROOT_LEN
+    let found = false
+    while end < last {
+        end = next_slash(full, end + 1)
+        let counts = end > ROOT_LEN + floor
+        let slot = look(o.upper, full[0..end]).slot
+        if slot == ABSENT { break }
+        // A whiteout file hides everything below it, and nothing lies below it.
+        if slot < DIR {
+            found = counts
+            break
+        }
+        if counts && mark_slot(o, slot) == .Whiteout {
+            found = true
+            break
+        }
+    }
+    done(mut o, move full)
+    found
+}
+
+// Whether an opaque private directory sits at `path` or above it, longer than `floor` bytes, so
+// the backend's entries there stay hidden (M9). Without `itself`, only the directories above
+// count. The walk stops at the first prefix the volume lacks.
+priv fn sealed(mut o: Overlay, path: [u8], floor: u64, itself: bool) -> bool fails { Error } {
+    let full = under(mut o, FILES, path)?
+    let last = if itself { full.len() } else { last_slash(full) }
+    let end = ROOT_LEN
+    let found = false
+    while end < last && !found {
+        end = next_slash(full, end + 1)
+        let slot = look(o.upper, full[0..end]).slot
+        if !is_dir_slot(slot) { break }
+        found = end > ROOT_LEN + floor && o.upper.meta_at(slot).uid == OPAQUE
+    }
+    done(mut o, move full)
+    found
+}
+
+// Whether `hidden` answers false for every name directly below `path`: its walk stops at a
+// missing prefix of the whiteout path of `path`, before any whiteout.
+priv fn hides_nothing_below(mut o: Overlay, path: [u8]) -> bool fails { Error } {
+    if look(o.upper, WHITEOUTS).slot == ABSENT { return true }
+    let full = under(mut o, WHITEOUTS, path)?
+    let end = ROOT_LEN
+    let nothing = false
+    while end < full.len() {
+        end = next_slash(full, end + 1)
+        let slot = look(o.upper, full[0..end]).slot
+        if slot == ABSENT {
+            nothing = true
+            break
+        }
+        if mark_slot(o, slot) == .Whiteout { break }
+    }
+    done(mut o, move full)
+    nothing
+}
+
+// Makes the whiteout directories above `path`, turning a whiteout file above it into the
+// directory form so it keeps hiding what it hid.
+priv fn mark_parents(mut o: Overlay, path: [u8]) needs { Host } fails { Error } {
+    let full = under(mut o, WHITEOUTS, path)?
+    let end = last_slash(full)
+    let at = ROOT_LEN
+    while at < end {
+        at = next_slash(full, at + 1)
+        let prefix = full[0..at]
+        let slot = look(o.upper, prefix).slot
+        if is_dir_slot(slot) { continue }
+        if slot != ABSENT { let _ = edit(mut o, Request { op: .Remove, path: prefix })? }
+        let _ = edit(mut o, Request { op: .Mkdir, path: prefix })?
+        if slot != ABSENT { let _ = edit(mut o, Request { op: .Chmod, path: prefix, start: 0 })? }
+    }
+    done(mut o, move full)
+}
+
+// Removes the whiteouts at and below `path`, if any.
+priv fn drop_marks(mut o: Overlay, path: [u8]) needs { Host } fails { Error } {
+    let mark = mark_at(mut o, path)?
+    if mark == .None { return }
+    edit_at(mut o, WHITEOUTS, path, Request { op: .Remove, path: b"", whole: true })?
+}
+
+// Runs one edit at the private path of `path` under `root`.
+priv fn edit_at(mut o: Overlay, root: [u8], path: [u8], r: Request) needs { Host } fails { Error } {
+    let own = under(mut o, root, path)?
+    let _ = edit(mut o, Request { path: own, ..r })?
+    done(mut o, move own)
+}
+
+// Whether the backend holds `path` once a redirect at the path itself goes, as a removal or a
+// move of the path leaves it.
+priv fn shown_below(mut o: Overlay, path: [u8]) -> bool needs { Host } fails { Error } {
+    let mark = mark_at(mut o, path)?
+    if mark == .Whiteout { return false }
+    let st = lower_stat(mut o, path, false)?
+    st is .Some(_)
+}
+
+// Asks the backend everything a change at `path` asks before any private edit, so an answer that
+// arrives later leaves the private volume as it was. Later asks then read the answers the
+// backend keeps.
+priv fn warm(mut o: Overlay, path: [u8]) needs { Host } fails { Error } {
+    let at: u64 = 0
+    while at < path.len() {
+        at = next_slash(path, at + 1)
+        let slot = upper_slot(mut o, path[0..at])?
+        if slot != ABSENT { continue }
+        let _ = lower_stat(mut o, path[0..at], true)?
+    }
+    let _ = lower_stat(mut o, path, false)?
+}
+
+// Writes the backend's path behind `path` to `out`, or returns false when a whiteout hides it.
+// The nearest redirect at or above the path maps it, and only whiteouts below the redirect
+// count. Without `itself`, a redirect and a whiteout at the path do not count.
+priv fn lower_of(mut o: Overlay, path: [u8], mut out: Vec<u8>, itself: bool) -> bool needs { Host } fails { Error } {
+    let floor: u64 = 0
+    out.clear()
+    if look(o.upper, REDIRECTS).slot != ABSENT && path.len() > 1 {
+        let end = if itself { path.len() } else { last_slash(path) }
+        while end > 0 {
+            let mapped = redirect_at(mut o, path[0..end], mut out)?
+            if mapped {
+                if out.len() + path.len() - end > MAX_PATH { fail .Storage }
+                out.push_bytes(path[end..])
+                floor = end
+                break
+            }
+            end = last_slash(path[0..end])
+        }
+    }
+    if floor == 0 { out.push_bytes(path) }
+    let covered = hidden(mut o, path, floor, itself)?
+    if covered { return false }
+    let inside = sealed(mut o, path, floor, itself)?
+    !inside
+}
+
+// What the backend holds at `path` that no whiteout hides.
+priv fn lower_stat(mut o: Overlay, path: [u8], itself: bool) -> Option<Stat> needs { Host } fails { Error } {
+    let lower = take_buf(mut o.upper)
+    let shown = lower_of(mut o, path, mut lower, itself)?
+    let found: Option<Stat> = .None
+    if shown { found = find_lower(o, lower)? }
+    done(mut o, move lower)
+    found
+}
+
+priv fn find_lower(o: Overlay, lower: [u8]) -> Option<Stat> needs { Host } fails { Error } {
+    match try Host.stat(o.lower, lower) {
+        .Ok(st) => .Some(st),
+        .Err(e) => {
+            if e != .NotFound { fail e }
+            .None
+        },
+    }
+}
+
+priv fn redirect_key(path: [u8], mut out: Vec<u8>) {
+    let digest = std.crypto.sha256(path)
+    out.clear()
+    out.push_bytes(REDIRECTS)
+    out.push_byte('/')
+    for b in digest {
+        out.push_byte(HEX[(b >> 4).to_u64()])
+        out.push_byte(HEX[(b & 15).to_u64()])
+    }
+}
+
+const HEX: [u8; 16] = b"0123456789abcdef"
+
+// Writes the backend's path that a redirect at `path` shows to `out`, if there is one.
+priv fn redirect_at(mut o: Overlay, path: [u8], mut out: Vec<u8>) -> bool needs { Host } fails { Error } {
+    let key = take_buf(mut o.upper)
+    redirect_key(path, mut key)
+    let found = false
+    if look(o.upper, key).slot != ABSENT {
+        let reply = edit(mut o, Request { op: .Read, path: key, end: TOP })?
+        let data = o.upper.data(reply)
+        let cut = std.bytes.find_byte(data, 0, data.len(), '\0')
+        if cut == data.len() { fail .Storage }
+        if data[0..cut] == path {
+            out.clear()
+            out.push_bytes(data[cut + 1..])
+            found = true
+        }
+    }
+    done(mut o, move key)
+    found
+}
+
+struct Pair { shown: Vec<u8>, lower: Vec<u8> }
+
+priv fn redirect_pair(mut o: Overlay, key: [u8]) -> Pair needs { Host } fails { Error } {
+    let reply = edit(mut o, Request { op: .Read, path: key, end: TOP })?
+    let data = o.upper.data(reply)
+    let cut = std.bytes.find_byte(data, 0, data.len(), '\0')
+    if cut == data.len() { fail .Storage }
+    Pair { shown: data[0..cut].to_vec(), lower: data[cut + 1..].to_vec() }
+}
+
+priv fn set_redirect(mut o: Overlay, path: [u8], lower: [u8]) needs { Host } fails { Error } {
+    let key: Vec<u8> = []
+    redirect_key(path, mut key)
+    let data: Vec<u8> = Vec.with_capacity(path.len() + 1 + lower.len())
+    data.push_bytes(path)
+    data.push_byte('\0')
+    data.push_bytes(lower)
+    let _ = edit(mut o, Request { op: .Mkdir, path: REDIRECTS, whole: true })?
+    let _ = edit(mut o, Request { op: .Upsert, path: key, a: data })?
+}
+
+priv fn drop_redirect(mut o: Overlay, path: [u8]) needs { Host } fails { Error } {
+    if look(o.upper, REDIRECTS).slot == ABSENT { return }
+    let key = take_buf(mut o.upper)
+    redirect_key(path, mut key)
+    let _ = edit(mut o, Request { op: .Remove, path: key, start: 1 })?
+    done(mut o, move key)
+}
+
+// Moves each redirect at or below `from` to the same place below `to`.
+priv fn move_redirects(mut o: Overlay, from: [u8], to: [u8]) needs { Host } fails { Error } {
+    if look(o.upper, REDIRECTS).slot == ABSENT { return }
+    // The arena keeps a name's bytes in place, so the names stay readable across the edits.
+    let keys: Vec<Name> = []
+    let i = names_next(o.upper.names, 0)
+    while i < o.upper.names.marks.len() {
+        let name = o.upper.names.cells[i].name
+        if below(REDIRECTS, slice_of(o.upper.text, name)) { keys.push(name) }
+        i = names_next(o.upper.names, i + 1)
+    }
+    for name in keys {
+        let key = slice_of(o.upper.text, name).to_vec()
+        let pair = redirect_pair(mut o, key)?
+        if !at_or_below(from, pair.shown) { continue }
+        let next = to.to_vec()
+        next.push_bytes(pair.shown[from.len()..])
+        if next.len() > MAX_PATH { fail .Storage }
+        let _ = edit(mut o, Request { op: .Remove, path: key })?
+        set_redirect(mut o, next, pair.lower)?
+    }
+}
+
+// Makes the private directories above `path`, or `path` itself too with `inclusive`. Each one
+// the backend also holds starts with the backend's mode and times, and each one it lacks is
+// opaque (M9). Making a directory that exists does nothing, so a retry after `Pending` ends the
+// same.
+priv fn make_directories(mut o: Overlay, path: [u8], inclusive: bool) needs { Host } fails { Error } {
+    let end = if inclusive { path.len() } else { last_slash(path) }
+    let at: u64 = 0
+    while at < end {
+        at = next_slash(path, at + 1)
+        let prefix = path[0..at]
+        let slot = upper_slot(mut o, prefix)?
+        if slot != ABSENT {
+            if slot < DIR { fail .NotDirectory }
+            continue
+        }
+        let st = lower_stat(mut o, prefix, true)?
+        edit_at(mut o, FILES, prefix, Request { op: .Mkdir, path: b"", whole: true })?
+        match st {
+            .None => edit_at(mut o, FILES, prefix, Request { op: .Chown, path: b"", start: OPAQUE })?,
+            .Some(found) => if found.kind == .Directory { copy_meta(mut o, prefix, found)? },
+        }
+    }
+}
+
+// Gives the private entry at `path` the backend's mode and times.
+priv fn copy_meta(mut o: Overlay, path: [u8], st: Stat) needs { Host } fails { Error } {
+    match st.mode {
+        .Some(mode) => set_mode(mut o, path, mode)?,
+        .None => (),
+    }
+    match st.mtime {
+        .Some(mtime) => {
+            let r = Request { op: .Utimes, path: b"", atime: st.atime ?? mtime, mtime, whole: true }
+            edit_at(mut o, FILES, path, r)?
+        },
+        .None => (),
+    }
+}
+
+priv fn set_mode(mut o: Overlay, path: [u8], mode: u32) needs { Host } fails { Error } {
+    edit_at(mut o, FILES, path, Request { op: .Chmod, path: b"", start: mode & PERMISSIONS })?
+}
+
+priv fn make_link(mut o: Overlay, path: [u8], target: [u8]) needs { Host } fails { Error } {
+    make_directories(mut o, path, false)?
+    edit_at(mut o, FILES, path, Request { op: .Remove, path: b"", start: 1 })?
+    edit_at(mut o, FILES, path, Request { op: .Symlink, path: b"", a: target })?
+}
+
+// Copies the backend's entry at `path` into the private volume with its mode and times, as a
+// change to its metadata first needs.
+priv fn copy_up(mut o: Overlay, path: [u8]) needs { Host } fails { Error } {
+    let known = lower_stat(mut o, path, true)?
+    let .Some(st) = known else { fail .NotFound }
+    if st.kind == .Directory {
+        make_directories(mut o, path, true)?
+        return
+    }
+    let lower: Vec<u8> = []
+    let shown = lower_of(mut o, path, mut lower, true)?
+    assert shown
+    let data: Vec<u8> = []
+    Host.read(o.lower, lower, mut data)?
+    if st.kind == .Link { make_link(mut o, path, data)? } else { o.write(path, data)? }
+    copy_meta(mut o, path, st)?
+}
+
+pub fn Overlay.read(mut o: Overlay, path: [u8], mut out: Vec<u8>) needs { Host } fails { Error } {
+    let slot = upper_slot(mut o, path)?
+    if slot != ABSENT {
+        if slot >= DIR { fail .IsDirectory }
+        let op: Operation = if o.upper.meta_at(slot).is_link() { .Readlink } else { .Read }
+        let own = under(mut o, FILES, path)?
+        let reply = edit(mut o, Request { op, path: own, end: TOP, output: .Runs })?
+        o.upper.append_data(reply, mut out)
+        done(mut o, move own)
+        return
+    }
+    let lower = take_buf(mut o.upper)
+    let shown = lower_of(mut o, path, mut lower, true)?
+    if !shown { fail .NotFound }
+    Host.read(o.lower, lower, mut out)?
+    done(mut o, move lower)
+}
+
+pub fn Overlay.stat(mut o: Overlay, path: [u8]) -> Stat needs { Host } fails { Error } {
+    if path.len() == 1 { return Stat { kind: .Directory } }
+    let slot = upper_slot(mut o, path)?
+    if slot == ABSENT {
+        let st = lower_stat(mut o, path, true)?
+        return match st {
+            .Some(found) => found,
+            .None => fail .NotFound,
+        }
+    }
+    // The request advances the private volume's clock, as every edit does. It never follows a
+    // final link.
+    let own = under(mut o, FILES, path)?
+    let reply = edit(mut o, Request { op: .Lstat, path: own })?
+    done(mut o, move own)
+    Stat {
+        kind: slot_kind(o.upper, slot)
+        size: reply.count.to_u64()
+        mode: .Some(reply.meta.mode & PERMISSIONS)
+        mtime: .Some(reply.meta.mtime)
+        atime: .Some(reply.meta.atime)
+    }
+}
+
+pub fn Overlay.list(mut o: Overlay, path: [u8], mut entries: Entries) needs { Host } fails { Error } {
+    let slot = upper_slot(mut o, path)?
+    let own = slot != ABSENT
+    if own && slot < DIR { fail .NotDirectory }
+    let at: Vec<u8> = []
+    let shown = lower_of(mut o, path, mut at, true)?
+    if !own && !shown { fail .NotFound }
+    // The private entries come first, and replace any of the backend's with the same name.
+    let lower = Entries.new()
+    if shown {
+        match try Host.list(o.lower, at, mut lower) {
+            .Ok(_) => (),
+            // A directory made only in the volume may lack a backend listing, but the root
+            // never does: there `NotFound` means the backend itself is missing.
+            .Err(e) => if e != .NotFound || !own || path.len() == 1 { fail e },
+        }
+    }
+    let base = under(mut o, FILES, path)?
+    let listed = try list_children(mut o.upper, base, mut entries)
+    done(mut o, move base)
+    if listed is .Err(_) { fail .Storage }
+    // A directory the volume lacks holds no private names, and one no whiteout reaches hides
+    // none, so a pristine directory takes its listing as the backend gives it.
+    let nothing = hides_nothing_below(mut o, path)?
+    let full: Vec<u8> = []
+    for i in 0..lower.items.len() {
+        let name = lower.name(i)
+        if own || !nothing {
+            let prefix = if path.len() == 1 { 0 } else { path.len() }
+            if prefix + 1 + name.len() > MAX_PATH { fail .Storage }
+            full.clear()
+            full.push_bytes(path[0..prefix])
+            full.push_byte('/')
+            full.push_bytes(name)
+            if own {
+                let private = upper_slot(mut o, full)?
+                if private != ABSENT { continue }
+            }
+            if !nothing {
+                let covered = hidden(mut o, full, 0, true)?
+                if covered {
+                    let there = lower_of(mut o, full, mut at, true)?
+                    if !there { continue }
+                }
+            }
+        }
+        entries.add(name, lower.items[i].kind)?
+    }
+}
+
+/// Writes a private file. A new copy of a backend file keeps the backend's permission bits.
+pub fn Overlay.write(mut o: Overlay, path: [u8], data: [u8]) needs { Host } fails { Error } {
+    warm(mut o, path)?
+    let slot = upper_slot(mut o, path)?
+    let st: Option<Stat> = .None
+    if slot == ABSENT { st = lower_stat(mut o, path, true)? }
+    make_directories(mut o, path, false)?
+    edit_at(mut o, FILES, path, Request { op: .Upsert, path: b"", a: data })?
+    if st is .Some(found) && found.kind == .File && found.mode is .Some(mode) { set_mode(mut o, path, mode)? }
+}
+
+pub fn Overlay.mkdir(mut o: Overlay, path: [u8]) needs { Host } fails { Error } {
+    warm(mut o, path)?
+    make_directories(mut o, path, true)?
+}
+
+pub fn Overlay.symlink(mut o: Overlay, target: [u8], path: [u8]) needs { Host } fails { Error } {
+    warm(mut o, path)?
+    make_link(mut o, path, target)?
+}
+
+pub fn Overlay.chmod(mut o: Overlay, path: [u8], mode: u32) needs { Host } fails { Error } {
+    own_copy(mut o, path)?
+    set_mode(mut o, path, mode)?
+}
+
+pub fn Overlay.utimes(mut o: Overlay, path: [u8], atime: i64, mtime: i64) needs { Host } fails { Error } {
+    own_copy(mut o, path)?
+    edit_at(mut o, FILES, path, Request { op: .Utimes, path: b"", atime, mtime, whole: true })?
+}
+
+priv fn own_copy(mut o: Overlay, path: [u8]) needs { Host } fails { Error } {
+    warm(mut o, path)?
+    let slot = upper_slot(mut o, path)?
+    if slot == ABSENT { copy_up(mut o, path)? }
+}
+
+/// Removes an entry. The volume removes children first, so a directory here holds no visible
+/// entry. A redirect at the path goes with it, so the whiteout covers only what the backend
+/// holds at the path itself.
+pub fn Overlay.remove(mut o: Overlay, path: [u8]) needs { Host } fails { Error } {
+    let slot = upper_slot(mut o, path)?
+    let shown = shown_below(mut o, path)?
+    if slot == ABSENT {
+        let st = lower_stat(mut o, path, true)?
+        if st is .None { fail .NotFound }
+    } else {
+        edit_at(mut o, FILES, path, Request { op: .Remove, path: b"", start: if slot >= DIR { 4 } else { 0 } })?
+    }
+    drop_redirect(mut o, path)?
+    if shown {
+        whiteout(mut o, path)?
+        return
+    }
+    let mark = mark_at(mut o, path)?
+    if mark == .Plain { edit_at(mut o, WHITEOUTS, path, Request { op: .Remove, path: b"", whole: true })? }
+}
+
+// A whiteout replaces any whiteouts below it, since it hides them all.
+priv fn whiteout(mut o: Overlay, path: [u8]) needs { Host } fails { Error } {
+    drop_marks(mut o, path)?
+    mark_parents(mut o, path)?
+    edit_at(mut o, WHITEOUTS, path, Request { op: .Upsert, path: b"" })?
+}
+
+/// Moves an entry. A private one moves within the volume. A backend file or link moves by copy
+/// with its mode and times. A directory that shows the backend's moves by redirect, so no file
+/// loads: the target shows the same backend directory, and the source hides it.
+pub fn Overlay.rename(mut o: Overlay, path: [u8], target: [u8]) needs { Host } fails { Error } {
+    let slot = upper_slot(mut o, path)?
+    let dir = slot >= DIR
+    if slot == ABSENT {
+        let st = lower_stat(mut o, path, true)?
+        let .Some(found) = st else { fail .NotFound }
+        dir = found.kind == .Directory
+    }
+    warm(mut o, path)?
+    warm(mut o, target)?
+    if !dir {
+        if slot == ABSENT { copy_up(mut o, path)? }
+        move_own(mut o, path, target)?
+        return
+    }
+    let lower: Vec<u8> = []
+    let shown = lower_of(mut o, path, mut lower, true)?
+    if shown {
+        let st = find_lower(o, lower)?
+        if st is .Some(found) && found.kind == .Directory {
+            move_redirected(mut o, path, target, lower)?
+            return
+        }
+    }
+    clear_target(mut o, target, false)?
+    move_own(mut o, path, target)?
+    move_redirects(mut o, path, target)?
+}
+
+// Moves the private entry at `path` to `target`, then hides what the backend still shows at
+// `path`.
+priv fn move_own(mut o: Overlay, path: [u8], target: [u8]) needs { Host } fails { Error } {
+    let shown = shown_below(mut o, path)?
+    make_directories(mut o, target, false)?
+    rename_under(mut o, FILES, path, target)?
+    drop_redirect(mut o, path)?
+    if shown { whiteout(mut o, path)? }
+}
+
+priv fn rename_under(mut o: Overlay, root: [u8], path: [u8], target: [u8]) needs { Host } fails { Error } {
+    let to = under(mut o, root, target)?
+    edit_at(mut o, root, path, Request { op: .Rename, path: b"", a: to })?
+    done(mut o, move to)
+}
+
+// Empties the target of a directory rename, which the volume checked shows no entries. A target
+// that will show a redirect needs no whiteout, since the redirect replaces it.
+priv fn clear_target(mut o: Overlay, target: [u8], redirected: bool) needs { Host } fails { Error } {
+    let st = lower_stat(mut o, target, false)?
+    edit_at(mut o, FILES, target, Request { op: .Remove, path: b"", whole: true, start: 1 })?
+    drop_redirect(mut o, target)?
+    drop_marks(mut o, target)?
+    if st is .Some(_) && !redirected { whiteout(mut o, target)? }
+}
+
+priv fn move_redirected(mut o: Overlay, path: [u8], target: [u8], lower: [u8]) needs { Host } fails { Error } {
+    let known = lower_stat(mut o, path, true)?
+    let .Some(st) = known else { fail .NotFound }
+    clear_target(mut o, target, true)?
+    make_directories(mut o, target, false)?
+    let slot = upper_slot(mut o, path)?
+    if is_dir_slot(slot) {
+        rename_under(mut o, FILES, path, target)?
+    } else {
+        edit_at(mut o, FILES, target, Request { op: .Mkdir, path: b"" })?
+        copy_meta(mut o, target, st)?
+    }
+    // Whiteouts below the source move with it, since they name entries of the same backend
+    // directory.
+    let mark = mark_at(mut o, path)?
+    if mark == .Plain {
+        mark_parents(mut o, target)?
+        rename_under(mut o, WHITEOUTS, path, target)?
+    }
+    let shown = shown_below(mut o, path)?
+    move_redirects(mut o, path, target)?
+    set_redirect(mut o, target, lower)?
+    if shown { whiteout(mut o, path)? }
+}
+
+// Shows the backend's directory `lower` at `path`, as a record's move does. The path holds
+// nothing before, since `apply_changes` and `clear_state` clear it.
+priv fn show_moved(mut o: Overlay, path: [u8], lower: [u8]) needs { Host } fails { Error } {
+    let st = Host.stat(o.lower, lower)?
+    if st.kind != .Directory { fail .NotDirectory }
+    clear_target(mut o, path, true)?
+    make_directories(mut o, path, false)?
+    edit_at(mut o, FILES, path, Request { op: .Mkdir, path: b"" })?
+    copy_meta(mut o, path, st)?
+    set_redirect(mut o, path, lower)?
+}

@@ -1,0 +1,292 @@
+// Stored images: what an owner publishes restores to the same tree, and damaged blocks and heads
+// are refused or restore a sound volume, never a trap.
+namespace files
+
+const KEY: [u8; 32] = [7; 32]
+const NONCE: [u8; 16] = [9; 16]
+
+// A store that keeps every published block and the last head.
+struct Shelf { digests: Vec<[u8; 32]>, blocks: Vec<Vec<u8>>, head: Vec<u8> }
+
+fn Shelf.publish(mut s: Shelf, mut image: Image, v: Volume) {
+    for i in 0..image.batch.len() {
+        s.digests.push(image.batch[i].digest)
+        s.blocks.push(image.block(v, i).to_vec())
+    }
+    s.head = image.head().to_vec()
+    image.accept()
+}
+
+fn Shelf.find(s: Shelf, own: [u8; 32]) -> Option<u64> {
+    for i in 0..s.digests.len() { if s.digests[i] == own { return .Some(i) } }
+    .None
+}
+
+struct Restored { v: Volume, image: Image }
+
+fn restored_from(s: Shelf) -> Restored fails { Error } {
+    let image = Image.new(KEY, NONCE, b"box", Access {})?
+    image.begin(s.head)?
+    let v = Volume.new()
+    while image.need is .Some(own) {
+        let .Some(i) = s.find(own) else { fail .Uncertain }
+        image.feed(mut v, s.blocks[i])?
+    }
+    Restored { v, image }
+}
+
+fn packed_bytes(v: Volume) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let done = try pack(v, mut out)
+    assert done is .Ok(_)
+    out
+}
+
+// Every byte of the tree but the link names that share a file, as the catalog states them.
+fn same_volume(a: Volume, b: Volume, m: Tree) -> bool { a.revision == b.revision && agrees(a, m) && agrees(b, m) && sound(b) }
+
+fn round_trip(mut t: std.Tape, drops_links: bool) -> bool {
+    let v = Volume.new()
+    let m = Tree { nodes: [], data: [] }
+    for _ in 0..t.pick(60) { if !walk_step(mut t, mut v, mut m) { return false } }
+    let bytes = packed_bytes(v)
+    let back = Volume.new()
+    let took = try unpack(mut back, bytes)
+    if !(took is .Ok(n) && n == bytes.len()) { return false }
+    if drops_links && back.symlinks != 0 { back.symlinks = 0 }
+    same_volume(v, back, m)
+}
+
+test "a packed volume unpacks to the same tree" (seed: u64) {
+    verify.property(seed: seed, trials: 40) { mut t => round_trip(mut t, false) }
+}
+
+test "the round trip catches a lost link account" {
+    verify.breaks("lost link account", verify.check(name: "pack", seed: 3, trials: 100, shrink_replays: 0) { mut t => round_trip(mut t, true) }, .{}).assert_caught()
+}
+
+// Whether two volumes hold the same names, metadata, revisions, bytes and hard links. Their
+// tables may list the names in another order. A restore stamps a directory again when it makes
+// an entry inside, as the Zig core does, so directory times are left out.
+fn twins(a: Volume, b: Volume) -> bool {
+    if a.names.size != b.names.size || a.files.len() != b.files.len() || a.revision != b.revision || !like(a.dirs[0], b.dirs[0]) { return false }
+    let i = names_next(a.names, 0)
+    while i < a.names.marks.len() {
+        let cell = a.names.cells[i]
+        i = names_next(a.names, i + 1)
+        let slot = look(b, slice_of(a.text, cell.name)).slot
+        if slot == ABSENT || (slot >= DIR) != (cell.slot >= DIR) || !like(a.meta_at(cell.slot), b.meta_at(slot)) { return false }
+        if slot >= DIR { continue }
+        if a.meta_at(cell.slot) != b.meta_at(slot) { return false }
+        let x = cell.slot.to_u64()
+        let y = slot.to_u64()
+        if x != y || a.files[x].revision != b.files[y].revision || file_bytes(a, x) != file_bytes(b, y) { return false }
+    }
+    true
+}
+
+fn like(a: Meta, b: Meta) -> bool { a.mode == b.mode && a.uid == b.uid && a.gid == b.gid && a.nlink == b.nlink }
+
+const STORED_OPS: [Operation; 8] = [.Upsert, .Append, .Mkdir, .Truncate, .Remove, .Rename, .Copy, .Link]
+
+// Runs changes through a stored owner. After each one a new owner must restore the same tree from
+// the blocks and the head alone. `skips` plants a store that loses one block.
+fn stored(mut t: std.Tape, skips: bool) -> bool {
+    let v = Volume.new()
+    let shelf = Shelf { digests: [], blocks: [], head: [] }
+    let made = try Image.new(KEY, NONCE, b"box", Access {})
+    let .Ok(image) = made else { return false }
+    let created = try image.create(v)
+    if created is .Err(_) { return false }
+    shelf.publish(mut image, v)
+    let generation = image.generation
+    for _ in 0..t.pick(12) + 1 {
+        let op = STORED_OPS[t.pick(8)]
+        let path = draw_path(mut t, false)
+        let to = draw_path(mut t, false)
+        let data = draw_data(mut t)
+        let r = if op is .Rename | .Copy | .Link { Request { op, path, a: to, whole: true, start: 2 } } else { Request { op, path, a: data, whole: true, start: 100 } }
+        let result = provide { Host.None } { try image.apply(mut v, Access {}, r, .None) }
+        if image.pending != 0 { shelf.publish(mut image, v) }
+        if skips && shelf.blocks.len() > 2 && result is .Ok(_) { shelf.digests[shelf.digests.len() - 1] = ZERO32 }
+    }
+    let opened = try restored_from(shelf)
+    let .Ok(next) = opened else { return false }
+    next.image.generation == generation + 1 && sound(next.v) && twins(v, next.v)
+}
+
+test "a new owner restores each published change" (seed: u64) {
+    verify.property(seed: seed, trials: 30) { mut t => stored(mut t, false) }
+}
+
+test "the restore catches a lost block" {
+    verify.breaks("lost block", verify.check(name: "stored", seed: 3, trials: 60, shrink_replays: 0) { mut t => stored(mut t, true) }, .{}).assert_caught()
+}
+
+fn small_volume(mut t: std.Tape) -> Volume {
+    let v = Volume.new()
+    let m = Tree { nodes: [], data: [] }
+    for _ in 0..12 { let _ = walk_step(mut t, mut v, mut m) }
+    v
+}
+
+fn flip(mut t: std.Tape, mut bytes: Vec<u8>, from: u64, to: u64) {
+    if to <= from { return }
+    for _ in 0..t.pick(4) {
+        let at = from + t.pick(to - from)
+        bytes[at] = bytes[at] ^ (t.pick(255) + 1).to_u8()
+    }
+}
+
+// The catalog vouches for its leaves and the leaves for the pages, so damage to a pack mostly
+// ends at a digest. A pack vouches for no catalog, so its bytes reach the reader as they are.
+test "a damaged pack never traps and never restores an unsound volume" (seed: u64, mut t: std.Tape) {
+    let bytes = packed_bytes(small_volume(mut t))
+    let end = 8 + std.bytes.load_u32_le(bytes, 4).to_u64()
+    if t.bool() { end = bytes.len() }
+    flip(mut t, mut bytes, 0, end)
+    if t.pick(4) == 0 { bytes.truncate(t.pick(bytes.len())) }
+    let back = Volume.new()
+    let result = try unpack(mut back, bytes)
+    assert result is .Err(_) || sound(back)
+}
+
+test "bytes that no pack wrote never trap the reader" (seed: u64, mut t: std.Tape) {
+    let bytes: Vec<u8> = []
+    push_u32(mut bytes, t.pick(5).to_u32())
+    let body: Vec<u8> = []
+    body.push_bytes(match t.pick(3) {
+        0 => b"DIR1",
+        1 => b"DIR3",
+        _ => b"DIR4",
+    })
+    body.push_bytes(t.bytes(400))
+    push_u32(mut bytes, body.len().to_u32())
+    bytes.push_bytes(body)
+    bytes.push_bytes(t.bytes(200))
+    let back = Volume.new()
+    let result = try unpack(mut back, bytes)
+    assert result is .Err(_) || sound(back)
+}
+
+// The owner's key signs the damaged head again, so the damage reaches the reader.
+test "a damaged head never traps, and an unsigned one is refused" (seed: u64, mut t: std.Tape) {
+    let v = small_volume(mut t)
+    let shelf = Shelf { digests: [], blocks: [], head: [] }
+    let image = Image.new(KEY, NONCE, b"box", Access {})?
+    image.create(v)?
+    shelf.publish(mut image, v)
+    if t.bool() {
+        image.note(t.pick(32).to_u8(), b"entry", .Some(b"outcome"), true)?
+        shelf.publish(mut image, v)
+    }
+    let whole = shelf.head.clone()
+    let n = whole.len() - 32
+    let body = whole[0..n].to_vec()
+    flip(mut t, mut body, 0, n)
+    if t.pick(4) == 0 { body.truncate(t.pick(n)) }
+    let changed = body != whole[0..n]
+    shelf.head = body.clone()
+    shelf.head.push_bytes(whole[n..])
+    let refused = try restored_from(shelf)
+    assert !changed || refused is .Err(.Corrupt)
+    shelf.head = body.clone()
+    shelf.head.push_bytes(std.crypto.hmac_sha256(KEY, body))
+    let opened = try restored_from(shelf)
+    assert match opened {
+        .Ok(back) => sound(back.v) && back.image.generation > 1,
+        .Err(_) => true,
+    }
+}
+
+// Replaces each `a` of the file as it was at revision 2, under ticket `sequence`.
+fn send_ticket(mut image: Image, mut v: Volume, sequence: u32, a: [u8]) -> Result<Reply, Error> {
+    let r = Request { op: .All, path: b"/work/a", a, b: b"two", revision: 2, end: 8, whole: true }
+    provide { Host.None } { try image.apply(mut v, Access {}, r, .Some(Ticket { stream: b"s", sequence })) }
+}
+
+test "a ticket applies its edit once and answers a repeat from the head" {
+    let v = Volume.new()
+    let _ = v.apply_private(Access {}, Request { op: .Put, path: b"/work/a", a: b"one one\n" })?
+    assert v.revision == 2
+    let shelf = Shelf { digests: [], blocks: [], head: [] }
+    let image = Image.new(KEY, NONCE, b"box", Access {})?
+    image.create(v)?
+    shelf.publish(mut image, v)
+    let first = send_ticket(mut image, mut v, 1, b"one")
+    assert first is .Ok(reply) && reply.status == .Ok && reply.revision == 3
+    shelf.publish(mut image, v)
+    let next = restored_from(shelf)?
+    next.image.accept()
+    let again = send_ticket(mut next.image, mut next.v, 1, b"one")
+    assert again is .Ok(reply) && reply.status == .Ok && reply.revision == 3
+    assert next.v.revision == 3
+    assert send_ticket(mut next.image, mut next.v, 3, b"one") is .Err(.Gap)
+    assert send_ticket(mut next.image, mut next.v, 1, b"two") is .Err(.Mismatch)
+}
+
+// Recorded from `Image.pack` and `Image.create` of the Zig core at 6818f0cd, in hexadecimal,
+// after the same requests as `recorded_volume` makes.
+const ZIG_PACK: [str; 9] = [
+    "070000008d01000044495234ed4100000000000000000000000000000000000070170000000000007017000000000000000000000000000009000000",
+    "2f776f726b2f662f6c0100000095805d65f6e7c06e02478bcbe47ee7cf0e11c91a99b0abd8ccdc88f2130b03e9040000000000000007000000ffa100",
+    "000000000000000000a00f000000000000a00f000000000000a00f000000000000a00f000000000000090000002f776f726b2f662f62010000009d76",
+    "3667a6812234d8b4a73d8f4d7bf713f355dbcbedf34aedae4779ca19c5d7080000000200000007000000a48100000000000000000000e80300000000",
+    "0000e803000000000000b80b000000000000e803000000000000090000002f776f726b2f662f65ffffffffc04100000000000000000000d007000000",
+    "000000d0070000000000008813000000000000d007000000000000070000002f776f726b2f66ffffffffed4100000000000000000000d00700000000",
+    "0000a00f000000000000a00f000000000000d007000000000000070000002f776f726b2f61feffffff010000002c0000004944583161b4c98bfb92bd",
+    "c9391613020e5b8cbf68460066e4af7ef9708da61728f611560400000000000000040000002e2e2f612c00000049445831c3f9c8c283a2b1f2f1896f",
+    "27a01cbe3cddc0c9d93f752e4639035a0f5b36f6e80800000002000000080000006f6e650a74776f0a",
+]
+const ZIG_DIGEST: [str; 1] = [
+    "fa5def12c6c6cf5f90dd194efcd62636e0582390a97d5e1e753861b46bfc7d98",
+]
+const ZIG_HEAD: [str; 3] = [
+    "5a4653322372bcdd482ad3300c10cef9815f21b0e8cf183b21716fb7ae6b750b2cb3fbdb090909090909090909090909090909090100000000000000",
+    "09000000ab52b7971e897059e0c0e653db02da4fff1cf810cf4c765db4c7bd3b9968340f000000000000000000000000ee9c95647dc0e0844587e055",
+    "c0e60be69fb60a42eed68cf17099399980189b2b",
+]
+
+fn unhex(lines: [str]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let high: u8 = 0
+    let odd = false
+    for line in lines { for c in std.bytes.of_str(line) {
+        let n = if c >= 'a' { c - 'a' + 10 } else { c - '0' }
+        if odd { out.push(high * 16 + n) }
+        high = n
+        odd = !odd
+    } }
+    out
+}
+
+fn recorded_volume(mut v: Volume) fails { Error } {
+    let all = Access {}
+    let _ = v.apply_private(all, Request { op: .Put, path: b"/work/a", a: b"one\ntwo\n", time: .Some(1000) })?
+    let _ = v.apply_private(all, Request { op: .Mkdir, path: b"/work/d/e", whole: true, time: .Some(2000) })?
+    let _ = v.apply_private(all, Request { op: .Link, path: b"/work/a", a: b"/work/d/b", time: .Some(3000) })?
+    let _ = v.apply_private(all, Request { op: .Symlink, path: b"/work/d/l", a: b"../a", time: .Some(4000) })?
+    let _ = v.apply_private(all, Request { op: .Chmod, path: b"/work/d/e", start: 0x1C0, time: .Some(5000) })?
+    let _ = v.apply_private(all, Request { op: .Rename, path: b"/work/d", a: b"/work/f", time: .Some(6000) })?
+}
+
+test "stored bytes equal the Zig core's" {
+    let v = Volume.new()
+    recorded_volume(mut v)?
+    assert packed_bytes(v) == unhex(ZIG_PACK)
+    let back = Volume.new()
+    assert unpack(mut back, unhex(ZIG_PACK))? == unhex(ZIG_PACK).len()
+    assert sound(back)
+    assert twins(v, back)
+    let page: Vec<u8> = []
+    for i: u64 in 0..6000 { page.push(if i % 50 == 49 { '\n' } else { 'a' + (i % 23).to_u8() }) }
+    let all = Access {}
+    let _ = v.apply_private(all, Request { op: .Put, path: b"/work/big", a: page })?
+    let revision = v.revision
+    let _ = v.apply_private(all, Request { op: .Edit, path: b"/work/big", a: page[50..100], b: b"new\n", revision, end: 6000, whole: true })?
+    let _ = v.apply_private(all, Request { op: .Append, path: b"/work/big", a: page[0..100] })?
+    assert digest(packed_bytes(v)) == unhex(ZIG_DIGEST)
+    let image = Image.new(KEY, NONCE, b"box", all)?
+    image.create(v)?
+    assert image.head() == unhex(ZIG_HEAD)
+}

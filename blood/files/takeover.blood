@@ -1,0 +1,91 @@
+// Ports src/files/takeover.zig at 6818f0cd: owner generations and effect receipts, per
+// specs/core/007-takeover.
+//
+// One stored head holds a machine's private files, edit receipts and network receipts, so the
+// head's token fences all three at once (G1). Each claim of the head raises its generation
+// (G2), and every receipt records the generation that claimed it. Effect IDs never include a
+// generation, so a new owner finds every receipt an earlier owner wrote (G6). These functions
+// decide and never act. `takeover_tests.blood` drives them along the model's edges.
+namespace files.takeover
+
+/// The newest receipt of one effect, as the head's journal records it. A generation counts the
+/// claims of one machine's head, and creation holds generation 1.
+@derive(Copy)
+pub struct Receipt {
+    /// Whether the receipt names the same request, such as the same URL.
+    matches: bool
+    /// Whether a reply or a reconciliation saved the outcome.
+    saved: bool
+    /// Whether a reconciliation found that the request never left.
+    released: bool
+    /// The generation that wrote the claim.
+    claimant: u64
+}
+
+/// How a run proceeds with one effect.
+@derive(Copy, Eq, Show)
+pub enum Claim {
+    /// No receipt holds the effect, so it may go out once.
+    Fresh
+    /// The saved outcome answers the run.
+    Saved
+    /// The effect ID names another request.
+    Conflict
+    /// The request may have left, and its reply is lost.
+    Uncertain
+}
+
+/// The verdict on a reconciliation of one effect.
+@derive(Copy, Eq, Show)
+pub enum Settle {
+    /// The evidence settles the effect.
+    Accepted
+    /// No receipt holds the effect.
+    Missing
+    /// A reply or an earlier reconciliation already settled it.
+    Settled
+    /// The live owner may still send it or save its reply.
+    Live
+}
+
+/// Decides a claim of one effect from its newest receipt. Only a receipt that settles the
+/// request, or none at all, lets it go out (G3, G4).
+pub fn claim(found: Option<Receipt>) -> Claim {
+    let .Some(receipt) = found else { return .Fresh }
+    assert !(receipt.saved && receipt.released)
+    assert receipt.claimant != 0
+    if !receipt.matches { return .Conflict }
+    if receipt.saved { return .Saved }
+    // A reconciliation found that the request never left, so the next run may send it.
+    if receipt.released { return .Fresh }
+    // A claim without a reply means the request may have left. Never send it again.
+    .Uncertain
+}
+
+/// Whether an owner of generation `mine` may save the reply of an effect it sent. Only the
+/// claimant saves a reply, and only once.
+pub fn finish(found: Option<Receipt>, mine: u64) -> bool {
+    assert mine != 0
+    let .Some(receipt) = found else { return false }
+    assert receipt.claimant != 0
+    receipt.matches && !receipt.saved && !receipt.released && receipt.claimant == mine
+}
+
+/// Decides whether an owner of generation `mine` may settle an effect from outside evidence.
+/// Only an effect whose claimant a takeover fenced settles this way (G5).
+pub fn reconcile(found: Option<Receipt>, mine: u64) -> Settle {
+    assert mine != 0
+    let .Some(receipt) = found else { return .Missing }
+    assert receipt.claimant != 0
+    assert receipt.claimant <= mine
+    if receipt.saved || receipt.released { return .Settled }
+    if receipt.claimant == mine { return .Live }
+    .Accepted
+}
+
+/// The generation of the owner that claims a head of generation `head`, or none when the count
+/// would wrap. Every claim raises it, so receipts tell fenced owners from the live one (G2).
+pub fn successor(head: u64) -> Option<u64> {
+    assert head != 0
+    if head == 0xFFFFFFFFFFFFFFFF { .None } else { .Some(head + 1) }
+}

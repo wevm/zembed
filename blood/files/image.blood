@@ -1,0 +1,825 @@
+// Ports src/files/storage.zig at 6818f0cd: private publication, per specs/core/005-store.
+//
+// One exclusive working volume per owner. Only an acknowledged proposal can serve reads. A
+// failed owner must reopen from storage. The head also holds the owner generation and the roots
+// of the network receipt journal, so one exchange fences files, edit receipts and network
+// receipts together (specs/core/007-takeover G1).
+//
+// The owner sends the blocks of `batch` and then `head`. `Image.block` lends each block's bytes
+// from the image or the volume, so a proposal copies no file data.
+namespace files
+
+/// One numbered edit of a stream, which a repeat with the same input never applies twice.
+pub struct Ticket { stream: [u8], sequence: u32 }
+
+@derive(Copy)
+enum BlockSource {
+    Page { page: u32, len: u32 }
+    /// A range of the encoded leaves.
+    Leaves { from: u32, to: u32 }
+    Catalog
+    /// A journal entry or its outcome.
+    Note(u32)
+}
+
+/// One block of a proposal. `Image.block` lends its bytes.
+@derive(Copy)
+pub struct BlockRef { digest: [u8; 32], source: BlockSource }
+
+pub const MAX_HEAD: u64 = 4096
+pub const MAX_BATCH: u32 = 256
+/// The catalog contains at most 4 MiB of names and one leaf per live page.
+pub const MAX_BLOCK: u64 = 5242880
+/// The journal hashes each effect into one of 32 chains, so 32 roots fit in the head.
+pub const CHAINS: u32 = 32
+/// Each machine journals at most this many claims.
+pub const JOURNAL_CEILING: u32 = 4096
+const FANOUT: u32 = 32
+const DIRECTORY_MARK: u32 = 0xFFFFFFFF
+const LINK_MARK: u32 = 0xFFFFFFFE
+const MAGIC: [u8; 4] = b"ZFS2"
+// Heads before the journal joined them. A new owner reads one and writes the current magic.
+const LEGACY_MAGIC: [u8; 4] = b"ZFS1"
+const SLOTS: u64 = 32
+
+// A digest, then the bytes and the lines it covers.
+@derive(Copy)
+struct Ref { digest: [u8; 32], bytes: u32, lines: u32 }
+
+@derive(Copy)
+struct PageRef { ref: Ref, page: u32 }
+
+@derive(Copy)
+struct Leaf { ref: Ref, end: u32 }
+
+struct Index { path: Name = Name {}, pages: Vec<PageRef> = [], leaves: Vec<Leaf> = [] }
+
+@derive(Copy)
+struct Slot { stream: [u8; 32], input: [u8; 32], sequence: u32, status: Status, revision: u32 }
+
+pub struct Image {
+    key: [u8; 32]
+    machine: [u8; 16]
+    /// This owner's generation: 1 at creation, and one above the stored head after a claim.
+    generation: u64
+    binding: [u8; 32]
+    cwd: Vec<u8>
+    root: [u8; 32]
+    /// The revision the last seal recorded, which a journal entry seals again.
+    revision: u32
+    slots: Vec<Slot>
+    /// The journal: its count of claims and the newest entry of each chain.
+    hops: u32
+    roots: Vec<Option<[u8; 32]>>
+    /// Chains whose root an older owner wrote under the legacy journal's own store ID.
+    legacy: u32
+    /// Whether the claimed head predates the journal, so its receipts need adopting.
+    migrate: bool
+    indexes: Vec<Index>
+    catalog: Vec<u8>
+    leaves: Vec<u8>
+    notes: Vec<Vec<u8>>
+    /// The blocks of the proposal, in order.
+    batch: Vec<BlockRef>
+    envelope: Vec<u8>
+    /// The bytes of the sealed head that await `accept`, or 1 while a proposal is unfinished.
+    pending: u32
+    /// The block a restore needs next. The cursor visits the catalog, then each leaf and each of
+    /// its pieces.
+    need: Option<[u8; 32]>
+    file: u32
+    leaf: u32
+    page: u32
+    target_revision: u32
+    reading_catalog: bool
+}
+
+const ZERO32: [u8; 32] = [0; 32]
+
+pub fn digest(data: [u8]) -> [u8; 32] { std.crypto.sha256(data) }
+
+priv fn hash_part(mut hash: std.crypto.Sha256, part: [u8]) {
+    hash.update(le(part.len().to_u32()))
+    hash.update(part)
+}
+
+pub fn valid_id(id: [u8]) -> bool { id.len() > 0 && id.len() <= 255 && !has_byte(id, '\0') && valid_text(id) }
+
+priv fn push_u32(mut out: Vec<u8>, n: u32) { out.push_bytes(le(n)) }
+
+priv fn push_i64(mut out: Vec<u8>, n: i64) {
+    let bytes: [u8; 8] = [0, 0, 0, 0, 0, 0, 0, 0]
+    std.bytes.store_u64_le_slice(mut bytes, 0, n.to_u64())
+    out.push_bytes(bytes)
+}
+
+priv fn push_ref(mut out: Vec<u8>, ref: Ref) {
+    out.push_bytes(ref.digest)
+    push_u32(mut out, ref.bytes)
+    push_u32(mut out, ref.lines)
+}
+
+priv fn push_meta(mut out: Vec<u8>, meta: Meta) {
+    push_u32(mut out, meta.mode)
+    push_u32(mut out, meta.uid)
+    push_u32(mut out, meta.gid)
+    push_i64(mut out, meta.atime)
+    push_i64(mut out, meta.mtime)
+    push_i64(mut out, meta.ctime)
+    push_i64(mut out, meta.birthtime)
+}
+
+// Reads bytes from outside the process. Each step fails with `Corrupt` past the end.
+struct Reader { rest: [u8], at: u64 = 0 }
+
+priv fn left(r: Reader) -> u64 { r.rest.len() - r.at }
+
+priv fn read_bytes(mut r: Reader, n: u32) -> [u8] from { r } fails { Error } {
+    if left(r) < n.to_u64() { fail .Corrupt }
+    let from = r.at
+    r.at += n.to_u64()
+    r.rest[from..from + n.to_u64()]
+}
+
+priv fn read_u32(mut r: Reader) -> u32 fails { Error } {
+    if left(r) < 4 { fail .Corrupt }
+    r.at += 4
+    std.bytes.load_u32_le(r.rest, r.at - 4)
+}
+
+priv fn read_u64(mut r: Reader) -> u64 fails { Error } {
+    if left(r) < 8 { fail .Corrupt }
+    r.at += 8
+    std.bytes.load_u64_le(r.rest, r.at - 8)
+}
+
+priv fn read_digest(mut r: Reader) -> [u8; 32] fails { Error } {
+    let bytes = read_bytes(mut r, 32)?
+    to_digest(bytes)
+}
+
+priv fn to_digest(bytes: [u8]) -> [u8; 32] {
+    let out = ZERO32
+    std.slice.copy_bytes(mut out, bytes)
+    out
+}
+
+priv fn read_ref(mut r: Reader) -> Ref fails { Error } {
+    let own = read_digest(mut r)?
+    let bytes = read_u32(mut r)?
+    let lines = read_u32(mut r)?
+    Ref { digest: own, bytes, lines }
+}
+
+// Link counts come from the names. A mode must name the kind the catalog stores.
+priv fn read_meta(mut r: Reader, directory: bool) -> Meta fails { Error } {
+    if left(r) < 44 { fail .Corrupt }
+    let mode = read_u32(mut r)?
+    if mode & ~(MODE_TYPE | PERMISSIONS) != 0 { fail .Corrupt }
+    let kind = mode & MODE_TYPE
+    if directory != (kind == MODE_DIRECTORY) { fail .Corrupt }
+    if !directory && kind != MODE_FILE && kind != MODE_LINK { fail .Corrupt }
+    let uid = read_u32(mut r)?
+    let gid = read_u32(mut r)?
+    let atime = read_u64(mut r)?
+    let mtime = read_u64(mut r)?
+    let ctime = read_u64(mut r)?
+    let birthtime = read_u64(mut r)?
+    Meta {
+        mode, uid, gid
+        nlink: if directory { 2 } else { 1 }
+        atime: atime.to_i64()
+        mtime: mtime.to_i64()
+        ctime: ctime.to_i64()
+        birthtime: birthtime.to_i64()
+    }
+}
+
+/// An owner's empty image. `key` authenticates the head, and `id` with `access` binds it to one
+/// machine.
+pub fn Image.new(key: [u8; 32], machine: [u8; 16], id: [u8], access: Access) -> Image fails { Error } {
+    if !valid_id(id) { fail .Unsupported }
+    if access.cwd.len() > MAX_PATH { fail .Limit }
+    let hash = std.crypto.Sha256.new()
+    hash_part(mut hash, id)
+    hash_part(mut hash, access.cwd)
+    hash_part(mut hash, access.read)
+    hash_part(mut hash, access.write)
+    Image {
+        key, machine
+        generation: 1
+        binding: hash.finish()
+        cwd: access.cwd.to_vec()
+        root: ZERO32
+        revision: 0
+        slots: []
+        hops: 0
+        roots: no_roots()
+        legacy: 0
+        migrate: false
+        indexes: []
+        catalog: []
+        leaves: []
+        notes: []
+        batch: []
+        envelope: []
+        pending: 0
+        need: .None
+        file: 0
+        leaf: 0
+        page: 0
+        target_revision: 0
+        reading_catalog: false
+    }
+}
+
+priv fn no_roots() -> Vec<Option<[u8; 32]>> {
+    let out: Vec<Option<[u8; 32]>> = []
+    for _ in 0..CHAINS { out.push(.None) }
+    out
+}
+
+/// The sealed head, which the owner publishes after the blocks.
+pub fn Image.head(image: Image) -> [u8] { image.envelope }
+
+/// The bytes of block `i` of the proposal. `tree` is the volume the image describes.
+pub fn Image.block(image: view Image, tree: view Volume, i: u64) -> [u8] from { image, tree } {
+    match image.batch[i].source {
+        .Page { page, len } => tree.space.bytes(page, 0, len),
+        .Leaves { from, to } => image.leaves[from.to_u64()..to.to_u64()],
+        .Catalog => image.catalog,
+        .Note(n) => image.notes[n.to_u64()],
+    }
+}
+
+/// Proposes the whole tree.
+pub fn Image.create(mut image: Image, tree: Volume) fails { Error } {
+    let count = tree.files.len()
+    image.indexes.truncate(count)
+    while image.indexes.len() < count { image.indexes.push(Index {}) }
+    for index in mut image.indexes {
+        index.path = Name {}
+        index.pages.clear()
+        index.leaves.clear()
+    }
+    let i = names_next(tree.names, 0)
+    while i < tree.names.marks.len() {
+        let cell = tree.names.cells[i]
+        if cell.slot < DIR { image.indexes[cell.slot.to_u64()].path = cell.name }
+        i = names_next(tree.names, i + 1)
+    }
+    for slot in 0..count {
+        assert image.indexes[slot].path.len > 0
+        encode(mut image, slot, tree, .Seed)
+    }
+    encode_catalog(mut image, tree)?
+    seal(mut image, tree.revision)
+}
+
+priv fn add_block(mut image: Image, own: [u8; 32], source: BlockSource) { image.batch.push(BlockRef { digest: own, source }) }
+
+priv fn encode_catalog(mut image: Image, tree: Volume) fails { Error } {
+    let buf: Vec<u8> = []
+    std.mem.swap(mut buf, mut image.catalog)
+    buf.clear()
+    buf.push_bytes(b"DIR4")
+    push_meta(mut buf, tree.dirs[0])
+    for i in 0..image.indexes.len() {
+        push_name(mut buf, tree, image.indexes[i].path)
+        push_u32(mut buf, image.indexes[i].leaves.len().to_u32())
+        for leaf in image.indexes[i].leaves { push_ref(mut buf, leaf.ref) }
+        push_u32(mut buf, tree.files[i].revision)
+        push_meta(mut buf, tree.files[i].meta)
+    }
+    // A directory has no page index. The reserved count distinguishes an empty file.
+    let i = names_next(tree.names, 0)
+    while i < tree.names.marks.len() {
+        let cell = tree.names.cells[i]
+        i = names_next(tree.names, i + 1)
+        if cell.slot < DIR { continue }
+        push_name(mut buf, tree, cell.name)
+        push_u32(mut buf, DIRECTORY_MARK)
+        push_meta(mut buf, tree.meta_at(cell.slot))
+    }
+    // Hard links follow every directory, and each names the index of its file.
+    i = names_next(tree.names, 0)
+    while i < tree.names.marks.len() {
+        let cell = tree.names.cells[i]
+        i = names_next(tree.names, i + 1)
+        if cell.slot >= DIR || image.indexes[cell.slot.to_u64()].path == cell.name { continue }
+        push_name(mut buf, tree, cell.name)
+        push_u32(mut buf, LINK_MARK)
+        push_u32(mut buf, cell.slot)
+    }
+    if buf.len() > MAX_BLOCK { fail .Limit }
+    image.root = digest(buf)
+    std.mem.swap(mut buf, mut image.catalog)
+    let root = image.root
+    add_block(mut image, root, .Catalog)
+}
+
+priv fn push_name(mut out: Vec<u8>, tree: Volume, name: Name) {
+    push_u32(mut out, name.len)
+    out.push_bytes(slice_of(tree.text, name))
+}
+
+// Brings the index of file `slot` up to date. Only a splice takes every changed page before it
+// releases any old page. Page equality on that one transition identifies unchanged prefix and
+// suffix pages.
+priv fn encode(mut image: Image, slot: u64, tree: Volume, op: Operation) {
+    let index = Index {}
+    std.mem.swap(mut index, mut image.indexes[slot])
+    let file: view File = tree.files[slot]
+    let n = file.count()
+    let old = index.pages.len().to_u32()
+    let limit: u32 = if op is .Edit { if n < old { n } else { old } } else { 0 }
+    // An append can extend the last page in place, but no earlier page changes.
+    let first: u32 = if op is .Append && old > 0 { old - 1 } else { 0 }
+    while first < limit && index.pages[first.to_u64()].page == page_of(file, first) { first += 1 }
+    let tail: u32 = 0
+    while first + tail < limit && index.pages[(old - tail - 1).to_u64()].page == page_of(file, n - tail - 1) { tail += 1 }
+    let blank = Ref { digest: ZERO32, bytes: 0, lines: 0 }
+    while index.pages.len().to_u32() < n { index.pages.push(PageRef { ref: blank, page: NO_PAGE }) }
+    index.pages.copy_within((n - tail).to_u64(), (old - tail).to_u64(), tail.to_u64())
+    index.pages.truncate(n.to_u64())
+    for i in first..n - tail {
+        let page = page_of(file, i)
+        let len = length_at(file, i)
+        let data = tree.space.bytes(page, 0, len)
+        let ref = Ref { digest: digest(data), bytes: len, lines: std.bytes.count_byte(data, '\n').to_u32() }
+        add_block(mut image, ref.digest, .Page { page, len })
+        index.pages[i.to_u64()] = PageRef { ref, page }
+    }
+    encode_leaves(mut image, mut index, Change { n, old, first, tail })
+    std.mem.swap(mut index, mut image.indexes[slot])
+}
+
+// Pages `first` to `n - tail` changed, where the file had `old` pages before.
+@derive(Copy)
+struct Change { n: u32, old: u32, first: u32, tail: u32 }
+
+priv fn encode_leaves(mut image: Image, mut index: Index, c: Change) {
+    let held: u32 = index.leaves.len().to_u32()
+    let begin: u32 = 0
+    let at: u32 = 0
+    while begin < held && index.leaves[begin.to_u64()].end <= c.first {
+        at = index.leaves[begin.to_u64()].end
+        begin += 1
+    }
+    let right = held
+    let stop = c.n
+    while right > begin {
+        let start: u32 = if right == 1 { 0 } else { index.leaves[(right - 2).to_u64()].end }
+        if start < c.old - c.tail { break }
+        right -= 1
+        stop = c.n - (c.old - start)
+    }
+    // Absorb a small neighboring leaf rather than accumulating tiny leaves.
+    if stop - at < FANOUT / 2 && right < held {
+        stop = c.n - (c.old - index.leaves[right.to_u64()].end)
+        right += 1
+    }
+    let count = (stop - at + FANOUT - 1) / FANOUT
+    let next: Vec<Leaf> = Vec.with_capacity((begin + count + held - right).to_u64())
+    for i in 0..begin { next.push(index.leaves[i.to_u64()]) }
+    for i in 0..count {
+        let end = at + (stop - at) / (count - i)
+        next.push(Leaf { ref: encode_leaf(mut image, index.pages.view_of()[at.to_u64()..end.to_u64()]), end })
+        at = end
+    }
+    assert at == stop
+    for i in right..held {
+        let leaf = index.leaves[i.to_u64()]
+        next.push(Leaf { ref: leaf.ref, end: c.n - (c.old - leaf.end) })
+    }
+    index.leaves = move next
+}
+
+priv fn encode_leaf(mut image: Image, pages: [PageRef]) -> Ref {
+    assert pages.len() > 0
+    assert pages.len() <= FANOUT.to_u64()
+    let start = image.leaves.len()
+    image.leaves.push_bytes(b"IDX1")
+    let bytes: u32 = 0
+    let lines: u32 = 0
+    for page in pages {
+        push_ref(mut image.leaves, page.ref)
+        bytes += page.ref.bytes
+        lines += page.ref.lines
+    }
+    let own = digest(image.leaves.view_of()[start..])
+    let to = image.leaves.len().to_u32()
+    add_block(mut image, own, .Leaves { from: start.to_u32(), to })
+    Ref { digest: own, bytes, lines }
+}
+
+/// Writes the head of the proposal at `revision` and its code under the image's key.
+pub fn seal(mut image: Image, revision: u32) {
+    let present = present_roots(image)
+    assert image.legacy & ~present == 0
+    assert image.hops <= JOURNAL_CEILING
+    image.revision = revision
+    let out: Vec<u8> = []
+    std.mem.swap(mut out, mut image.envelope)
+    out.clear()
+    out.push_bytes(MAGIC)
+    out.push_bytes(image.binding)
+    out.push_bytes(image.machine)
+    push_i64(mut out, image.generation.to_i64())
+    push_u32(mut out, revision)
+    out.push_bytes(image.root)
+    push_u32(mut out, image.hops)
+    push_u32(mut out, present)
+    push_u32(mut out, image.legacy)
+    for root in image.roots { if root is .Some(own) { out.push_bytes(own) } }
+    for s in image.slots {
+        out.push_bytes(s.stream)
+        out.push_bytes(s.input)
+        push_u32(mut out, s.sequence)
+        push_u32(mut out, s.status.code())
+        push_u32(mut out, s.revision)
+    }
+    out.push_bytes(std.crypto.hmac_sha256(image.key, out))
+    assert out.len() <= MAX_HEAD
+    image.pending = out.len().to_u32()
+    std.mem.swap(mut out, mut image.envelope)
+}
+
+priv fn present_roots(image: Image) -> u32 {
+    let bits: u32 = 0
+    for i in 0..CHAINS { if image.roots[i.to_u64()] is .Some(_) { bits |= 1u32 << i } }
+    bits
+}
+
+/// Stages one journal entry, and the outcome block it names, as the new root of `chain`. The
+/// owner publishes both with the next head.
+pub fn Image.note(mut image: Image, chain: u8, entry: [u8], outcome: Option<[u8]>, claims: bool) fails { Error } {
+    if image.pending != 0 || image.need is .Some(_) { fail .OwnershipLost }
+    assert image.batch.len() == 0
+    assert chain.to_u32() < CHAINS
+    if claims && image.hops >= JOURNAL_CEILING { fail .Limit }
+    if entry.len() > MAX_BLOCK { fail .Limit }
+    match outcome {
+        .Some(data) => {
+            if data.len() > MAX_BLOCK { fail .Limit }
+            add_note(mut image, data)
+        },
+        .None => (),
+    }
+    add_note(mut image, entry)
+    let root = image.batch[image.batch.len() - 1].digest
+    image.roots[chain.to_u64()] = .Some(root)
+    image.legacy &= ~(1u32 << chain.to_u32())
+    if claims { image.hops += 1 }
+    let revision = image.revision
+    seal(mut image, revision)
+}
+
+priv fn add_note(mut image: Image, data: [u8]) {
+    image.notes.push(data.to_vec())
+    add_block(mut image, digest(data), .Note((image.notes.len() - 1).to_u32()))
+}
+
+/// Takes the roots of a journal that an older owner kept under its own store ID. Its entries keep
+/// naming each other there, so the reader switches IDs at those roots.
+pub fn Image.adopt(mut image: Image, roots: [Option<[u8; 32]>], hops: u32) fails { Error } {
+    assert image.migrate
+    assert image.pending != 0
+    assert roots.len() == CHAINS.to_u64()
+    if hops > JOURNAL_CEILING { fail .Corrupt }
+    for i in 0..roots.len() { image.roots[i] = roots[i] }
+    image.legacy = present_roots(image)
+    image.hops = hops
+    image.migrate = false
+    let revision = image.revision
+    seal(mut image, revision)
+}
+
+/// Ends the proposal after the store took it.
+pub fn Image.accept(mut image: Image) {
+    assert image.pending > 0
+    image.pending = 0
+    image.batch.clear()
+    image.leaves.clear()
+    image.notes.clear()
+}
+
+/// Starts a restore from a stored head and claims its next generation. `feed` takes the blocks
+/// that `need` names.
+pub fn Image.begin(mut image: Image, head: [u8]) fails { Error } {
+    if head.len() < 32 || head.len() > MAX_HEAD { fail .Corrupt }
+    let body = head[0..head.len() - 32]
+    if !std.crypto.hmac_sha256_verify(image.key, body, head[head.len() - 32..]) { fail .Corrupt }
+    let r = Reader { rest: body }
+    let tag = read_u32(mut r)?
+    let old = tag == std.bytes.load_u32_le(LEGACY_MAGIC, 0)
+    if !old && tag != std.bytes.load_u32_le(MAGIC, 0) { fail .Corrupt }
+    let binding = read_digest(mut r)?
+    if binding != image.binding { fail .Denied }
+    let machine = read_bytes(mut r, 16)?
+    std.slice.copy_bytes(mut image.machine, machine)
+    // A legacy head held a random owner epoch. It counts as the first generation.
+    let stored: u64 = 1
+    if old {
+        let _ = read_bytes(mut r, 16)?
+    } else {
+        stored = read_u64(mut r)?
+    }
+    if stored == 0 { fail .Corrupt }
+    let .Some(generation) = files.takeover.successor(stored) else { fail .Limit }
+    image.generation = generation
+    image.migrate = old
+    image.target_revision = read_u32(mut r)?
+    image.root = read_digest(mut r)?
+    if !old { read_journal(mut image, mut r)? }
+    while left(r) != 0 { read_slot(mut image, mut r)? }
+    image.reading_catalog = true
+    image.need = .Some(image.root)
+}
+
+// The journal follows the root: the claim count, a bit per chain that has a root, the bits of
+// chains rooted in the legacy journal, then each root in chain order.
+priv fn read_journal(mut image: Image, mut r: Reader) fails { Error } {
+    image.hops = read_u32(mut r)?
+    let bits = read_u32(mut r)?
+    image.legacy = read_u32(mut r)?
+    if image.hops > JOURNAL_CEILING || image.legacy & ~bits != 0 { fail .Corrupt }
+    // Every claim adds at most one entry to its chain before a reply or settlement.
+    if image.hops == 0 && bits != 0 { fail .Corrupt }
+    for i in 0..CHAINS {
+        let root: Option<[u8; 32]> = .None
+        if (bits >> i) & 1 != 0 {
+            let own = read_digest(mut r)?
+            root = .Some(own)
+        }
+        image.roots[i.to_u64()] = root
+    }
+}
+
+priv fn read_slot(mut image: Image, mut r: Reader) fails { Error } {
+    if image.slots.len() == SLOTS { fail .Corrupt }
+    let stream = read_digest(mut r)?
+    let input = read_digest(mut r)?
+    let sequence = read_u32(mut r)?
+    let status = read_u32(mut r)?
+    let revision = read_u32(mut r)?
+    if sequence == 0 || status > 3 || revision > image.target_revision { fail .Corrupt }
+    if find_slot(image, stream) != image.slots.len() { fail .Corrupt }
+    image.slots.push(Slot { stream, input, sequence, status: STATUSES[status.to_u64()], revision })
+}
+
+priv fn find_slot(image: Image, stream: [u8; 32]) -> u64 {
+    for i in 0..image.slots.len() { if image.slots[i].stream == stream { return i } }
+    image.slots.len()
+}
+
+priv fn read_catalog(mut image: Image, mut tree: Volume, data: [u8]) fails { Error } {
+    let r = Reader { rest: data }
+    let tag = read_bytes(mut r, 4)?
+    let legacy = tag == b"DIR1"
+    // DIR3 predates metadata. Its entries keep the defaults of a fresh volume.
+    let metadata = tag == b"DIR4"
+    if !legacy && !metadata && tag != b"DIR3" { fail .Corrupt }
+    if image.target_revision == 0 { fail .Corrupt }
+    if metadata { tree.dirs[0] = read_meta(mut r, true)? }
+    let total: u32 = 0
+    while left(r) > 0 {
+        let len = read_u32(mut r)?
+        if left(r) < len.to_u64() { fail .Corrupt }
+        let name = data[r.at..r.at + len.to_u64()]
+        r.at += len.to_u64()
+        let count = read_u32(mut r)?
+        // One recursive change can introduce multiple names at one revision.
+        if !legacy { tree.revision = 1 }
+        if !legacy && count == DIRECTORY_MARK {
+            if !starts(name, b"/work/") { fail .Corrupt }
+            let _ = tree.apply_private(Access {}, Request { op: .Mkdir, path: name, whole: true })?
+            if metadata {
+                let meta = read_meta(mut r, true)?
+                tree.restore_meta(name, meta)?
+            }
+            continue
+        }
+        if metadata && count == LINK_MARK {
+            let index = read_u32(mut r)?
+            if index.to_u64() >= image.indexes.len() { fail .Corrupt }
+            tree.restore_link(name, index)?
+            continue
+        }
+        let reply = tree.apply_private(Access {}, Request { op: .Seed, path: name })?
+        let .Name(own) = reply.path else { fail .Corrupt }
+        if count > MAX_PAGES - total { fail .Corrupt }
+        total += count
+        if left(r) < count.to_u64() * 40 { fail .Corrupt }
+        let leaves: Vec<Leaf> = Vec.with_capacity(count.to_u64())
+        for _ in 0..count {
+            let ref = read_ref(mut r)?
+            leaves.push(Leaf { ref, end: 0 })
+        }
+        image.indexes.push(Index { path: own, pages: [], leaves })
+        let revision = image.target_revision
+        if !legacy { revision = read_u32(mut r)? }
+        if revision < 2 || revision > image.target_revision { fail .Corrupt }
+        tree.files[image.indexes.len() - 1].revision = revision
+        if metadata {
+            let meta = read_meta(mut r, false)?
+            tree.restore_meta(name, meta)?
+        }
+    }
+    tree.count_links()
+    if tree.revision > image.target_revision { fail .Corrupt }
+    tree.revision = image.target_revision
+    image.reading_catalog = false
+}
+
+priv fn read_leaf(mut image: Image, data: [u8]) fails { Error } {
+    let r = Reader { rest: data }
+    let tag = read_bytes(mut r, 4)?
+    if tag != b"IDX1" { fail .Corrupt }
+    if left(r) == 0 || left(r) > (FANOUT * 40).to_u64() { fail .Corrupt }
+    let at = image.file.to_u64()
+    let bytes: u32 = 0
+    let lines: u32 = 0
+    while left(r) > 0 {
+        let ref = read_ref(mut r)?
+        if ref.bytes == 0 || ref.bytes > 4096 || ref.lines > ref.bytes { fail .Corrupt }
+        bytes += ref.bytes
+        lines += ref.lines
+        image.indexes[at].pages.push(PageRef { ref, page: NO_PAGE })
+    }
+    let own = image.indexes[at].leaves[image.leaf.to_u64()].ref
+    if bytes != own.bytes || lines != own.lines { fail .Corrupt }
+    image.indexes[at].leaves[image.leaf.to_u64()].end = image.indexes[at].pages.len().to_u32()
+}
+
+priv fn read_page(mut image: Image, mut tree: Volume, data: [u8]) fails { Error } {
+    let at = image.file.to_u64()
+    let ref = image.indexes[at].pages[image.page.to_u64()].ref
+    if ref.bytes.to_u64() != data.len() || ref.lines.to_u64() != std.bytes.count_byte(data, '\n') { fail .Corrupt }
+    tree.files[at].restore_piece(mut tree.space, data)?
+    image.indexes[at].pages[image.page.to_u64()].page = page_of(tree.files[at], image.page)
+    image.page += 1
+    if image.page.to_u64() == image.indexes[at].pages.len() { image.leaf += 1 }
+}
+
+/// Takes the block that `need` names. The owner discards the tree on any error.
+pub fn Image.feed(mut image: Image, mut tree: Volume, data: [u8]) fails { Error } {
+    let .Some(key) = image.need else { fail .Corrupt }
+    if data.len() > MAX_BLOCK || digest(data) != key { fail .Corrupt }
+    if image.reading_catalog {
+        read_catalog(mut image, mut tree, data)?
+    } else if image.page.to_u64() == image.indexes[image.file.to_u64()].pages.len() {
+        read_leaf(mut image, data)?
+    } else {
+        read_page(mut image, mut tree, data)?
+    }
+    // Skip empty files without crossing a host boundary.
+    while image.file.to_u64() < image.indexes.len() {
+        let at = image.file.to_u64()
+        if image.page.to_u64() < image.indexes[at].pages.len() {
+            image.need = .Some(image.indexes[at].pages[image.page.to_u64()].ref.digest)
+            return
+        }
+        if image.leaf.to_u64() < image.indexes[at].leaves.len() {
+            image.need = .Some(image.indexes[at].leaves[image.leaf.to_u64()].ref.digest)
+            return
+        }
+        image.leaf = 0
+        image.page = 0
+        image.file += 1
+    }
+    image.need = .None
+    seal(mut image, tree.revision)
+}
+
+/// Writes a portable checkpoint of one private tree. It emits blocks in the order `feed` requests
+/// them, so a restore needs neither a hash table nor a second copy of the data.
+pub fn pack(tree: Volume, mut out: Vec<u8>) fails { Error } {
+    let image = Image.new(ZERO32, [0; 16], b"cell", Access {})?
+    image.create(tree)?
+    push_u32(mut out, tree.revision)
+    push_u32(mut out, image.catalog.len().to_u32())
+    out.push_bytes(image.catalog)
+    let at: u64 = 0
+    for slot in 0..image.indexes.len() {
+        let start: u32 = 0
+        for leaf in image.indexes[slot].leaves {
+            let len = 4 + (leaf.end - start) * 40
+            push_u32(mut out, len)
+            out.push_bytes(image.leaves.view_of()[at..at + len.to_u64()])
+            at += len.to_u64()
+            for i in start..leaf.end {
+                let data = tree.files[slot].piece(tree.space, i)
+                push_u32(mut out, data.len().to_u32())
+                out.push_bytes(data)
+            }
+            start = leaf.end
+        }
+    }
+    assert at == image.leaves.len()
+}
+
+/// Reads one packed tree into an empty volume and returns the bytes it took. The caller discards
+/// the volume on any error.
+pub fn unpack(mut tree: Volume, bytes: [u8]) -> u64 fails { Error } {
+    assert tree.revision == 1
+    assert tree.mounts.len() == 0
+    let r = Reader { rest: bytes }
+    let image = Image.new(ZERO32, [0; 16], b"cell", Access {})?
+    image.target_revision = read_u32(mut r)?
+    image.reading_catalog = true
+    let len = read_u32(mut r)?
+    let catalog = read_bytes(mut r, len)?
+    image.root = digest(catalog)
+    image.need = .Some(image.root)
+    image.feed(mut tree, catalog)?
+    while image.need is .Some(_) {
+        len = read_u32(mut r)?
+        let data = read_bytes(mut r, len)?
+        image.feed(mut tree, data)?
+    }
+    r.at
+}
+
+// The digest a ticket keeps of its request, so a repeat must ask for the same change.
+priv fn hash_request(machine: [u8], r: Request) -> [u8; 32] {
+    let hash = std.crypto.Sha256.new()
+    hash_part(mut hash, machine)
+    hash_part(mut hash, r.path)
+    hash_part(mut hash, le(r.revision))
+    hash_part(mut hash, le(r.start))
+    hash_part(mut hash, le(r.end))
+    hash_part(mut hash, le(if r.whole { 1 } else { 0 }))
+    hash_part(mut hash, le(r.op.tag().to_u32()))
+    hash_part(mut hash, r.a)
+    hash_part(mut hash, r.b)
+    hash.finish()
+}
+
+/// Runs one request of a stored machine and proposes its effect. A `ticket` makes an edit
+/// repeatable: the same sequence with the same input answers from the slot. A change leaves
+/// `pending` set until the owner publishes the batch and calls `accept`.
+pub fn Image.apply(mut image: Image, mut tree: Volume, access: Access, r: Request, ticket: Option<Ticket>) -> Reply needs { Host } fails { Error } {
+    if image.pending != 0 || image.need is .Some(_) { fail .OwnershipLost }
+    if r.a.len() > MAX_FILE.to_u64() || r.b.len() > MAX_FILE.to_u64() { fail .Limit }
+    let edits = r.op is .Edit | .All
+    if edits { authorize_edit(access, r.path)? }
+    let receipt: Option<Slot> = .None
+    let pos: u64 = 0
+    match ticket {
+        .None => (),
+        .Some(req) => {
+            if !edits || !valid_id(req.stream) || req.sequence == 0 { fail .Unsupported }
+            if r.revision == 0 { fail .Mismatch }
+            let stream = digest(req.stream)
+            let input = hash_request(image.machine, r)
+            pos = find_slot(image, stream)
+            if pos == SLOTS { fail .Limit }
+            let last: u32 = if pos < image.slots.len() { image.slots[pos].sequence } else { 0 }
+            if req.sequence == last {
+                let slot = image.slots[pos]
+                if input != slot.input { fail .Mismatch }
+                let name = tree.receipt_name(r.path)?
+                return Reply { status: slot.status, path: .Name(name), revision: slot.revision }
+            }
+            if req.sequence < last { fail .Retired }
+            if req.sequence - last != 1 { fail .Gap }
+            receipt = .Some(Slot { stream, input, sequence: req.sequence, status: .Ok, revision: 0 })
+        },
+    }
+    let before = tree.revision
+    let result = if edits {
+        tree.edit_stored(r.path, r)?
+    } else {
+        tree.apply(Access { cwd: access.cwd, read: access.read, write: access.write, anchor: image.cwd }, r)?
+    }
+    if tree.revision == before && receipt is .None { return result }
+    // Beyond this point the cache is a private proposal. Even an encoding failure fences the
+    // owner until a new claim rebuilds it from the committed root.
+    image.pending = 1
+    match receipt {
+        .None => (),
+        .Some(taken) => {
+            let slot = Slot { status: result.status, revision: tree.revision, ..taken }
+            if pos == image.slots.len() { image.slots.push(slot) } else { image.slots[pos] = slot }
+        },
+    }
+    if result.status == .Ok {
+        if r.op is .Rename | .Remove | .Copy {
+            image.create(tree)?
+            return result
+        }
+        // Metadata and a new name for a file change only the catalog.
+        if !(r.op is .Mkdir | .Mkdtemp | .Chmod | .Chown | .Utimes | .Link) {
+            let slot = look(tree, tree.path(result)).slot.to_u64()
+            if slot == image.indexes.len() {
+                let .Name(name) = result.path else { fail .Storage }
+                image.indexes.push(Index { path: name, pages: [], leaves: [] })
+            }
+            encode(mut image, slot, tree, r.op)
+        }
+        encode_catalog(mut image, tree)?
+    }
+    seal(mut image, tree.revision)
+    result
+}

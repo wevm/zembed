@@ -1,0 +1,156 @@
+// Ports `Space` and `Page` of src/files/blocks.zig at 6818f0cd: the pages that hold file data.
+//
+// Pages have fixed numbers, and a page's bytes never move while a file holds it, so the number
+// stands for Zig's page address. Pages lie in slabs, and neighbors in one slab read as one run.
+namespace files
+
+const PAGE: u64 = 4096
+/// Newline counts cover this many bytes each.
+const STRIDE: u64 = 128
+const RANKS: u64 = 32
+const SLAB_PAGES: u32 = 64
+const SLAB_BYTES: u64 = 262144
+const NO_PAGE: u32 = 0xFFFFFFFF
+pub const MAX_PAGES: u32 = 16384
+
+pub struct Space {
+    slabs: Vec<Vec<u8>>
+    // Each page's newline counts, cumulative over its strides.
+    ranks: Vec<u16>
+    // The free list: the page after each free page.
+    next: Vec<u32>
+    free: u32
+    /// Pages that files hold.
+    live: u32
+    scratch: Vec<u8>
+    // The spans of the last reply with `Output.Runs`.
+    runs: Vec<Data>
+    // The blocks a splice stages, kept for the next one.
+    fresh: Vec<Block>
+}
+
+pub fn Space.new() -> Space {
+    Space { slabs: [], ranks: [], next: [], free: NO_PAGE, live: 0, scratch: [], runs: [], fresh: [] }
+}
+
+@inline
+priv fn slab_of(page: u32) -> u64 { (page >> 6).to_u64() }
+
+@inline
+priv fn page_at(page: u32) -> u64 { (page & 63).to_u64() * PAGE }
+
+/// `len` bytes from `offset` of `page`, which may run on into the pages after it.
+@inline
+pub fn Space.bytes(s: Space, page: u32, offset: u32, len: u32) -> [u8] {
+    let at = page_at(page) + offset.to_u64()
+    s.slabs[slab_of(page)][at..at + len.to_u64()]
+}
+
+@cold
+priv fn grow_slab(mut s: Space) {
+    let first = s.next.len().to_u32()
+    s.slabs.push(Vec.zeroed_u8(SLAB_BYTES))
+    for i in 0..SLAB_PAGES { s.next.push(if i + 1 < SLAB_PAGES { first + i + 1 } else { NO_PAGE }) }
+    let ranks: Vec<u16> = Vec.filled(SLAB_PAGES.to_u64() * RANKS, 0)
+    s.ranks.append_copy(ranks)
+    s.free = first
+}
+
+@inline
+priv fn take_page(mut s: Space) -> u32 {
+    if s.free == NO_PAGE { grow_slab(mut s) }
+    let page = s.free
+    s.free = s.next[page.to_u64()]
+    page
+}
+
+// Frees the pages in reverse, so the next overwrite reuses the run in its physical order.
+priv fn release_pages(mut s: Space, blocks: [Block], from: u64, to: u64) {
+    let i = to
+    while i > from {
+        i -= 1
+        let page = blocks[i].page
+        s.next[page.to_u64()] = s.free
+        s.free = page
+    }
+}
+
+// Copies `data` into `page` from `offset`, and on into the pages after it in its slab.
+@inline
+priv fn write_page(mut s: Space, page: u32, offset: u32, data: [u8]) {
+    s.slabs[slab_of(page)].copy_from_slice(page_at(page) + offset.to_u64(), data, 0, data.len())
+}
+
+priv fn copy_page(mut s: Space, to: u32, offset: u32, from: u32, start: u32, len: u32) {
+    let a = slab_of(to)
+    let b = slab_of(from)
+    let at = page_at(to) + offset.to_u64()
+    let source = page_at(from) + start.to_u64()
+    if a == b {
+        s.slabs[a].copy_within(at, source, len.to_u64())
+        return
+    }
+    let lent: Vec<u8> = []
+    std.mem.swap(mut lent, mut s.slabs[b])
+    s.slabs[a].copy_from_slice(at, lent, source, len.to_u64())
+    std.mem.swap(mut lent, mut s.slabs[b])
+}
+
+@inline
+priv fn newlines32(data: [u8], at: u64) -> u32 {
+    let v = std.simd.u8x32.load(data, at)
+    std.simd.boolx32.bitmask(v == std.simd.u8x32.splat('\n')).popcount()
+}
+
+// Counts the newlines of `offset..end` into the page's ranks. An append may resume inside its
+// last stride. Returns the newlines added.
+priv fn index_range(mut s: Space, page: u32, offset: u32, end: u32) -> u32 {
+    assert offset < end
+    assert end.to_u64() <= PAGE
+    let base = page.to_u64() * RANKS
+    let before: u32 = if offset == 0 { 0 } else { s.ranks[base + (offset.to_u64() - 1) / STRIDE].to_u32() }
+    let total = before
+    let start = page_at(page)
+    let data: [u8] = s.slabs[slab_of(page)][start..start + end.to_u64()]
+    let ranks: [u16] = s.ranks.slice_mut(base, base + RANKS)
+    let pos = offset.to_u64()
+    while pos < end.to_u64() {
+        let i = pos / STRIDE
+        let next = (i + 1) * STRIDE
+        if next > end.to_u64() { next = end.to_u64() }
+        if next - pos == STRIDE {
+            total += newlines32(data, pos) + newlines32(data, pos + 32) + newlines32(data, pos + 64) + newlines32(data, pos + 96)
+        } else {
+            for k in pos..next { if data[k] == '\n' { total += 1 } }
+        }
+        ranks[i] = total.to_u16()
+        pos = next
+    }
+    total - before
+}
+
+/// The bytes `data` stands for in this space: a page run or the scratch.
+priv fn view_data(s: Space, data: Data) -> [u8] {
+    match data {
+        .Page { page, offset, len } => s.bytes(page, offset, len),
+        .Scratch(len) => s.scratch[0..len.to_u64()],
+        _ => b"",
+    }
+}
+
+// Lends `s.scratch` as the reply's bytes, or as the only span.
+priv fn lend_scratch(mut s: Space, output: Output) -> Data fails { Error } {
+    let len = s.scratch.len().to_u32()
+    match output {
+        .Borrow => .Scratch(len),
+        .Within(most) => {
+            if len > most { fail .Limit }
+            .Scratch(len)
+        },
+        .Runs => {
+            s.runs.clear()
+            if len != 0 { s.runs.push(.Scratch(len)) }
+            .Runs
+        },
+    }
+}

@@ -1,0 +1,290 @@
+// specs/core/007-takeover: the packet's model explored whole, its recorded mutations, and the
+// shipped decisions replayed along each of its edges. The bounds are those of `takeover.cfg`:
+// two processes, one effect, three generations and six commits.
+namespace files.takeover
+
+// `takeover.cfg` under TLC 2.19 finds 3,081 states, and generates 10,055 with the initial one.
+const STATES: u64 = 3081
+const EDGES: u64 = 10054
+const MAX_GEN: u8 = 3
+const MAX_TOK: u8 = 6
+
+@derive(Copy, Eq, Ord, Hash)
+enum Bug { None, Reload, Reuse, Resend, Hide, Live, Rekey, Drop }
+
+@derive(Copy, Eq, Ord, Hash)
+enum Saved { None, Claimed, Saved, Released }
+
+@derive(Copy, Eq, Ord, Hash)
+enum How { None, Reply, Evidence }
+
+@derive(Copy, Eq, Ord, Hash)
+enum Heard { None, Fresh, Saved, Uncertain }
+
+@derive(Copy, Eq, Ord, Hash, Show)
+enum Act {
+    Init
+    Takeover(u8)
+    Crash(u8)
+    Reload(u8)
+    Write(u8)
+    Claim(u8)
+    Send(u8)
+    Finish(u8)
+    /// Settles from evidence of a reply.
+    Replied(u8)
+    /// Settles from evidence that the request never left.
+    Unsent(u8)
+}
+
+// A generation of 0 owns no head. `permit` and `reply` hold the generation of the one hop a
+// process may send or save, since a crash clears both and a live process keeps its generation.
+@derive(Copy, Eq, Ord, Hash)
+struct Owner { gen: u8 = 0, tok: u8 = 0, permit: u8 = 0, reply: u8 = 0 }
+
+@derive(Copy, Eq, Ord, Hash)
+struct Stored { state: Saved = .None, by: u8 = 0, how: How = .None, who: u8 = 0 }
+
+@derive(Copy, Eq, Ord, Hash)
+struct State {
+    gen: u8, tok: u8, owners: [Owner; 2], found: Stored, sent: u8, released: u8, heard: Heard, stale: bool, last: Act
+}
+
+// What a process decides at each step. The model uses the packet's table and the code under test
+// uses the shipped functions, over one environment.
+trait Rules {
+    fn claims(r: Self, seen: Stored) -> Heard;
+    fn finishes(r: Self, seen: Stored, mine: u8) -> bool;
+    fn settles(r: Self, seen: Stored, mine: u8) -> bool;
+    fn next(r: Self, gen: u8) -> u8;
+    fn bug(r: Self) -> Bug;
+}
+
+@derive(Copy)
+struct Packet { planted: Bug }
+
+impl Rules for Packet {
+    fn claims(r: Self, seen: Stored) -> Heard {
+        match seen.state {
+            .None | .Released => .Fresh,
+            .Saved => if r.planted == .Hide { .Uncertain } else { .Saved },
+            .Claimed => if r.planted == .Resend { .Fresh } else { .Uncertain },
+        }
+    }
+    fn finishes(r: Self, seen: Stored, mine: u8) -> bool { seen.state == .Claimed && seen.by == mine }
+    fn settles(r: Self, seen: Stored, mine: u8) -> bool { seen.state == .Claimed && (seen.by < mine || (r.planted == .Live && seen.by == mine)) }
+    fn next(r: Self, gen: u8) -> u8 { if r.planted == .Reuse { gen } else { gen + 1 } }
+    fn bug(r: Self) -> Bug { r.planted }
+}
+
+@derive(Copy)
+struct Shipped { planted: Bug }
+
+fn receipt(seen: Stored) -> Option<Receipt> {
+    if seen.state == .None { return .None }
+    .Some(Receipt { matches: true, saved: seen.state == .Saved, released: seen.state == .Released, claimant: seen.by.to_u64() })
+}
+
+impl Rules for Shipped {
+    fn claims(r: Self, seen: Stored) -> Heard {
+        match claim(receipt(seen)) {
+            .Fresh => .Fresh,
+            .Saved => .Saved,
+            // A planted runtime that takes a lost reply for a fresh hop.
+            .Uncertain => if r.planted == .Resend { .Fresh } else { .Uncertain },
+            .Conflict => .None,
+        }
+    }
+    fn finishes(r: Self, seen: Stored, mine: u8) -> bool { finish(receipt(seen), mine.to_u64()) }
+    fn settles(r: Self, seen: Stored, mine: u8) -> bool { reconcile(receipt(seen), mine.to_u64()) == .Accepted }
+    fn next(r: Self, gen: u8) -> u8 { (successor(gen.to_u64()) ?? 0).to_u8() }
+    fn bug(r: Self) -> Bug { .None }
+}
+
+fn seen_by<R: Rules>(r: R, s: State, gen: u8) -> Stored { if r.bug() == .Rekey && s.found.by != gen { Stored {} } else { s.found } }
+
+fn initial() -> State {
+    State {
+        gen: 1, tok: 1, owners: [Owner { gen: 1, tok: 1 }, Owner {}], found: Stored {}, sent: 0, released: 0, heard: .None
+        stale: false, last: .Init
+    }
+}
+
+// A commit is a swap at the token the owner read. Only the head's token wins.
+fn commit(mut n: State, p: u64) -> bool {
+    if n.owners[p].gen == 0 || n.owners[p].tok != n.tok || n.tok == MAX_TOK { return false }
+    n.tok += 1
+    n.owners[p].tok = n.tok
+    n.stale = n.stale || n.owners[p].gen < n.gen
+    true
+}
+
+fn advance<R: Rules>(r: R, s: State, a: Act) -> Option<State> {
+    let n = State { last: a, ..s }
+    let ok = match a {
+        .Init => false,
+        .Takeover(q) => {
+            let p = q.to_u64()
+            let free = s.owners[p].gen == 0 && s.gen < MAX_GEN && s.tok < MAX_TOK
+            if free {
+                n.gen = r.next(s.gen)
+                n.tok += 1
+                n.owners[p] = Owner { gen: n.gen, tok: n.tok }
+                if r.bug() == .Drop { n.found = Stored {} }
+            }
+            free
+        },
+        .Crash(q) => {
+            let live = s.owners[q.to_u64()].gen != 0
+            n.owners[q.to_u64()] = Owner {}
+            live
+        },
+        .Reload(q) => {
+            let p = q.to_u64()
+            n.owners[p].tok = s.tok
+            r.bug() == .Reload && s.owners[p].gen != 0 && s.owners[p].tok != s.tok
+        },
+        .Write(q) => commit(mut n, q.to_u64()),
+        .Claim(q) => {
+            let p = q.to_u64()
+            let mine = s.owners[p].gen
+            if mine == 0 { return .None }
+            n.heard = r.claims(seen_by(r, s, mine))
+            if n.heard == .Fresh {
+                n.found = Stored { state: .Claimed, by: mine }
+                n.owners[p].permit = mine
+                commit(mut n, p)
+            } else { true }
+        },
+        .Send(q) => {
+            let p = q.to_u64()
+            let permit = s.owners[p].permit
+            n.owners[p].permit = 0
+            n.owners[p].reply = permit
+            n.sent += 1
+            permit != 0
+        },
+        .Finish(q) => {
+            let p = q.to_u64()
+            let mine = s.owners[p].gen
+            if mine == 0 || s.owners[p].reply != mine || !r.finishes(s.found, mine) { return .None }
+            n.found = Stored { state: .Saved, by: s.found.by, how: .Reply, who: mine }
+            n.owners[p].reply = 0
+            n.heard = .None
+            commit(mut n, p)
+        },
+        .Replied(q) | .Unsent(q) => {
+            let p = q.to_u64()
+            let mine = s.owners[p].gen
+            // The evidence is true: a reply exists only for a request that left, and a request that
+            // never left has no permit that could still send it.
+            let replied = a is .Replied(_)
+            let evidence = if replied { s.sent > 0 } else { s.sent == 0 && s.owners[0].permit == 0 && s.owners[1].permit == 0 }
+            if mine == 0 || !evidence || s.found.by > mine || !r.settles(s.found, mine) { return .None }
+            n.found = Stored { state: if replied { .Saved } else { .Released }, by: s.found.by, how: .Evidence, who: mine }
+            if !replied { n.released += 1 }
+            n.heard = .None
+            commit(mut n, p)
+        },
+    }
+    if ok { .Some(n) } else { .None }
+}
+
+fn broke(law: str) -> verify.FailureId { verify.FailureId.invariant("takeover", verify.FailureKind.Custom(law.clone())) }
+
+@derive(Copy)
+struct Takeover { rules: Packet }
+
+fn moves(mut out: Vec<Act>) {
+    for p: u8 in 0..2 {
+        out.push(.Takeover(p))
+        out.push(.Crash(p))
+        out.push(.Reload(p))
+        out.push(.Write(p))
+        out.push(.Claim(p))
+        out.push(.Send(p))
+        out.push(.Finish(p))
+        out.push(.Replied(p))
+        out.push(.Unsent(p))
+    }
+}
+
+impl verify.Model<State, Act> for Takeover {
+    fn init(m: Self, mut out: Vec<State>) { out.push(initial()) }
+    fn actions(m: Self, s: State, mut out: Vec<Act>) {
+        let all: Vec<Act> = []
+        moves(mut all)
+        for a in all { if advance(m.rules, s, a) is .Some(_) { out.push(a) } }
+    }
+    fn step(m: Self, s: State, a: Act) -> Option<State> { advance(m.rules, s, a) }
+    fn check(m: Self, s: State, mut broken: Vec<verify.FailureId>) {
+        let a = s.owners[0]
+        let b = s.owners[1]
+        let f = s.found
+        if s.stale { broken.push(broke("Fenced")) }
+        if a.gen > s.gen || b.gen > s.gen || (a.gen != 0 && a.gen == b.gen) { broken.push(broke("Rising")) }
+        if s.sent > s.released + 1 { broken.push(broke("Once")) }
+        if f.state == .Saved && s.heard != .None && s.heard != .Saved { broken.push(broke("Answered")) }
+        if f.how == .Evidence && f.by >= f.who { broken.push(broke("Settled")) }
+        let kept = f.state is .Claimed | .Saved
+        let read = (a.gen != s.gen && b.gen != s.gen) || seen_by(m.rules, s, s.gen) == f
+        if s.sent > 0 && !(kept && read) { broken.push(broke("Kept")) }
+    }
+}
+
+impl verify.Named<Act> for Takeover { fn action_name(m: Self, a: Act) -> str { "$a" } }
+
+fn explore(planted: Bug) -> verify.Proof<Act> { verify.spec<Takeover, State, Act>(Takeover { rules: Packet { planted } }).try_explore(.{ name: "takeover" }).verdict }
+
+struct Runtime { rules: Shipped, state: State }
+
+impl verify.Sut<State, Act> for Runtime {
+    fn reset(mut sut: Self) { sut.state = initial() }
+    fn apply(mut sut: Self, a: Act) fails { verify.Refused } {
+        match advance(sut.rules, sut.state, a) {
+            .Some(n) => { sut.state = n },
+            .None => fail verify.Refused {},
+        }
+    }
+    fn observe(sut: Self) -> State { sut.state }
+}
+
+test "the takeover packet holds in every state TLC finds" {
+    let proof = explore(.None)
+    let assert .Proved { stats: .Graph { states, edges, .. } } = proof
+    assert states == STATES
+    assert edges == EDGES
+}
+
+test "the shipped takeover decisions follow each edge of the packet" {
+    let sp = verify.spec<Takeover, State, Act>(Takeover { rules: Packet { planted: .None } })
+    let found = sp.try_explore(.{ name: "takeover" })
+    let sut = Runtime { rules: Shipped { planted: .None }, state: initial() }
+    sp.conform(found.space, mut sut, .{ name: "takeover" })
+    let planted = Runtime { rules: Shipped { planted: .Resend }, state: initial() }
+    verify.breaks("resend in the runtime", sp.try_conform(found.space, mut planted, .{ name: "takeover" }), .{}).assert_caught()
+}
+
+fn caught(name: str, planted: Bug, law: str) -> verify.BreakVerdict {
+    verify.breaks(name, explore(planted), op: .Some("takeover"), kind: .Some(verify.FailureKind.Custom(law.clone())))
+}
+
+test "each recorded takeover mutation breaks its law" {
+    verify.assert_all_break([
+        caught("reload", .Reload, "Fenced"),
+        caught("reuse", .Reuse, "Rising"),
+        caught("resend", .Resend, "Once"),
+        caught("hide", .Hide, "Answered"),
+        caught("live", .Live, "Settled"),
+        caught("rekey", .Rekey, "Kept"),
+        caught("drop", .Drop, "Kept"),
+    ])
+}
+
+test "a claim of another request conflicts, and the last generation has no successor" {
+    let other = Receipt { matches: false, saved: true, released: false, claimant: 1 }
+    assert claim(.Some(other)) == .Conflict
+    assert !finish(.Some(other), 1)
+    assert successor(0xFFFFFFFFFFFFFFFF) is .None
+    assert successor(1) == .Some(2)
+}

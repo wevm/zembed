@@ -1,0 +1,214 @@
+// Ports `enumerate`, `children` and `joinNames` of `Volume` in src/files/volume.zig at 6818f0cd.
+//
+// A reply's names come in byte order, joined by NUL. A typed listing writes each name's kind
+// letter before it: `d` for a directory, `l` for a link, `p` for a FIFO and `f` otherwise.
+namespace files
+
+/// The steps one glob request may spend.
+const GLOB_FUEL: u32 = 33554432
+
+// One name of a listing, in the first text of `join_names` or, with `extra`, in the second.
+@derive(Copy)
+struct Item { at: u32, len: u32, kind: u8 = 0, extra: bool = false }
+
+@inline
+priv fn item_text(text: [u8], extra: [u8], item: Item) -> [u8] {
+    if item.extra { extra[item.at.to_u64()..item.at.to_u64() + item.len.to_u64()] } else { text[item.at.to_u64()..item.at.to_u64() + item.len.to_u64()] }
+}
+
+priv fn name_less(a: [u8], b: [u8]) -> bool { std.bytes.cmp(a, b) == .Less }
+
+// The first name in `sorted` not less than `base` followed by `byte`.
+priv fn joined_bound(text: [u8], sorted: [Name], from: u64, base: [u8], byte: u8) -> u64 {
+    let lo = from
+    let hi = sorted.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        let key = slice_of(text, sorted[mid])
+        let n = if key.len() < base.len() { key.len() } else { base.len() }
+        let before = match std.bytes.cmp(key[0..n], base[0..n]) {
+            .Less => true,
+            .Greater => false,
+            .Equal => key.len() <= base.len() || key[base.len()] < byte,
+        }
+        if before { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+
+// Whether `v.sorted` holds the current names. The first listing after a change scans the table,
+// which costs less than a sort per listing for a script that changes a name between listings.
+priv fn sort_names(mut v: Volume) -> bool {
+    if v.sorted_at == v.changes { return true }
+    if v.listed_at != v.changes {
+        v.listed_at = v.changes
+        return false
+    }
+    v.sorted.clear()
+    v.sorted.reserve(v.names.size.to_u64())
+    let i = names_next(v.names, 0)
+    while i < v.names.marks.len() {
+        v.sorted.push(v.names.cells[i].name)
+        i = names_next(v.names, i + 1)
+    }
+    let text: [u8] = v.text
+    v.sorted.sort_unstable_by { a, b => std.bytes.cmp(slice_of(text, a), slice_of(text, b)) }
+    v.sorted_at = v.changes
+    true
+}
+
+priv fn kind_letter(v: Volume, slot: u32) -> u8 {
+    if slot >= DIR { return 'd' }
+    match v.files[slot.to_u64()].meta.mode & MODE_TYPE {
+        0xA000 => 'l',
+        0x1000 => 'p',
+        _ => 'f',
+    }
+}
+
+priv fn list_tree(mut v: Volume, r: Request, path: [u8]) -> Reply fails { Error } {
+    let ordered = sort_names(mut v)
+    let extra: Vec<u8> = []
+    let items: Vec<Item> = []
+    if ordered && v.mounts.len() == 0 && path.len() > 1 { return list_sorted(mut v, r, path)? }
+    // Names below `path` start with `path/`, so they fill the run of sorted names from `path/`
+    // up to `path0`, as '0' follows '/'.
+    let skip = (path.len() + 1).to_u32()
+    let next = if ordered { joined_bound(v.text, v.sorted, 0, path, '/') } else { names_next(v.names, 0) }
+    let stop = if ordered { joined_bound(v.text, v.sorted, next, path, '0') } else { v.names.marks.len() }
+    while next < stop {
+        let name = if ordered { v.sorted[next] } else { v.names.cells[next].name }
+        let slot = if ordered { 0 } else { v.names.cells[next].slot }
+        next = if ordered { next + 1 } else { names_next(v.names, next + 1) }
+        let key = slice_of(v.text, name)
+        if !below(path, key) || next_slash(key, skip.to_u64()) != key.len() { continue }
+        let kind: u8 = 0
+        if r.whole { kind = kind_letter(v, if ordered { look(v, key).slot } else { slot }) }
+        items.push(Item { at: name.at + skip, len: name.len - skip, kind })
+    }
+    child_names(v, path, v.text, mut items, mut extra)
+    join_names(mut v.space, v.text, extra, mut items, r.whole, r.output)?
+}
+
+// Writes the children of one sorted run straight into the scratch.
+priv fn list_sorted(mut v: Volume, r: Request, path: [u8]) -> Reply fails { Error } {
+    let text: [u8] = v.text
+    let out: Vec<u8> = []
+    std.mem.swap(mut out, mut v.space.scratch)
+    out.clear()
+    let count: u32 = 0
+    let skip = path.len() + 1
+    let sorted: [Name] = v.sorted
+    let i = joined_bound(text, sorted, 0, path, '/')
+    while i < sorted.len() {
+        let key = slice_of(text, sorted[i])
+        if !below(path, key) { break }
+        i += 1
+        let slash = next_slash(key, skip)
+        if slash != key.len() {
+            // The names below one child form one run of the sorted names. Short runs scan.
+            if i < sorted.len() && starts(slice_of(text, sorted[i]), key[0..slash]) {
+                i = joined_bound(text, sorted, i, key[0..slash], '0')
+            }
+            continue
+        }
+        if count != 0 { out.push_byte('\0') }
+        count += 1
+        if r.whole { out.push_byte(kind_letter(v, look(v, key).slot)) }
+        out.push_bytes(key[skip..])
+    }
+    std.mem.swap(mut out, mut v.space.scratch)
+    if count == 0 { return Reply {} }
+    let data = lend_scratch(mut v.space, r.output)?
+    Reply { data, count }
+}
+
+priv fn glob_tree(mut v: Volume, access: Access, r: Request, path: [u8]) -> Reply fails { Error } {
+    let root: Vec<u8> = []
+    if r.path[0] == '/' { root.push_bytes(v.root) } else { root.push_bytes(access.cwd) }
+    let skip = root.len() + 1
+    let pattern = path[skip..]
+    let items: Vec<Item> = []
+    let fuel = GLOB_FUEL
+    let i = names_next(v.names, 0)
+    while i < v.names.marks.len() {
+        let name = v.names.cells[i].name
+        i = names_next(v.names, i + 1)
+        let key = slice_of(v.text, name)
+        if !below(root, key) || !allows(access.read, key) { continue }
+        let hit = glob(pattern, key[skip..], mut fuel)?
+        if hit { items.push(Item { at: name.at + skip.to_u32(), len: name.len - skip.to_u32() }) }
+    }
+    join_names(mut v.space, v.text, b"", mut items, false, r.output)?
+}
+
+// Adds the mount points and the tree directly inside `path`, once each. `text` holds the names
+// in `items`.
+priv fn child_names(v: Volume, path: [u8], text: [u8], mut items: Vec<Item>, mut extra: Vec<u8>) {
+    if !v.private { return }
+    let count = v.mounts.len()
+    if count == 0 { return }
+    for i in 0..count + 1 {
+        let child: [u8] = if i < count { v.mounts[i].path } else { v.root }
+        if !below(path, child) { continue }
+        let from = if path.len() == 1 { 1 } else { path.len() + 1 }
+        let name = child[from..next_slash(child, from)]
+        let known = false
+        for item in items {
+            if item_text(text, extra, item) == name {
+                known = true
+                break
+            }
+        }
+        if known { continue }
+        items.push(Item { at: extra.len().to_u32(), len: name.len().to_u32(), kind: 'd', extra: true })
+        extra.push_bytes(name)
+    }
+}
+
+// Sorts the names and writes them NUL-joined into the scratch, each after its kind when typed.
+priv fn join_names(mut s: Space, text: [u8], extra: [u8], mut items: Vec<Item>, typed: bool, output: Output) -> Reply fails { Error } {
+    if items.len() == 0 { return Reply {} }
+    heap_sort(mut items) { a, b => name_less(item_text(text, extra, a), item_text(text, extra, b)) }
+    s.scratch.clear()
+    for i in 0..items.len() {
+        if i != 0 { s.scratch.push_byte('\0') }
+        if typed { s.scratch.push_byte(items[i].kind) }
+        s.scratch.push_bytes(item_text(text, extra, items[i]))
+    }
+    let data = lend_scratch(mut s, output)?
+    Reply { data, count: items.len().to_u32() }
+}
+
+// Adds the entries directly below `base` to `out`. With current sorted names they come in byte
+// order, and a binary search skips each child's subtree.
+priv fn list_children(mut v: Volume, base: [u8], mut out: Entries) fails { Error } {
+    let ordered = sort_names(mut v)
+    let next = if ordered { joined_bound(v.text, v.sorted, 0, base, '/') } else { names_next(v.names, 0) }
+    let stop = if ordered { v.sorted.len() } else { v.names.marks.len() }
+    let skip = base.len() + 1
+    while next < stop {
+        let name = if ordered { v.sorted[next] } else { v.names.cells[next].name }
+        let key = slice_of(v.text, name)
+        let inside = below(base, key)
+        if ordered && !inside && !starts(key, base) { return }
+        let slash = if inside { next_slash(key, skip) } else { 0 }
+        let child = inside && slash == key.len()
+        if child {
+            let slot = if ordered { look(v, key).slot } else { v.names.cells[next].slot }
+            out.add(key[skip..], slot_kind(v, slot))?
+        }
+        if !ordered {
+            next = names_next(v.names, next + 1)
+        } else if inside && !child {
+            next = joined_bound(v.text, v.sorted, next + 1, key[0..slash], '0')
+        } else {
+            next += 1
+        }
+    }
+}
+
+priv fn slot_kind(v: Volume, slot: u32) -> Kind {
+    if slot >= DIR { return .Directory }
+    if v.files[slot.to_u64()].meta.is_link() { .Link } else { .File }
+}

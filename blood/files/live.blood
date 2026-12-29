@@ -1,0 +1,132 @@
+// Ports src/files/live.zig at 6818f0cd: admission and journal decisions for a live mount, per
+// specs/core/008-mounts (M1 to M8).
+//
+// One outside worker owns the mount's files, revisions and effect journal. `check` admits a
+// request before the core dispatches it, and `decide` is the decision a worker applies within
+// its own transaction. Both decide and never act. `live_tests.blood` drives `decide` along the
+// model's edges.
+namespace files.live
+
+/// The largest request body and reply of one effect.
+pub const MAX_BYTES: u32 = 16777216
+/// The longest path a request names, in bytes.
+pub const MAX_PATH: u64 = 4096
+
+/// What an effect does to one file. All three reply with the file's bytes after the effect.
+@derive(Copy, Eq, Show)
+pub enum Op {
+    Read
+    Append
+    Replace
+}
+
+/// The rights the claiming view holds on the mount.
+@derive(Copy)
+pub struct Rights { read: bool, write: bool }
+
+/// Why `check` refuses a request.
+@derive(Copy, Eq, Show)
+pub enum Refusal {
+    Denied
+    Invalid
+    Limit
+}
+
+/// One request as the core admits it, before dispatch.
+pub struct Request {
+    /// The mount point, canonical and absolute.
+    mount: [u8]
+    /// The file, absolute and below the mount point.
+    path: [u8]
+    op: Op
+    rights: Rights
+    size: u32
+    /// The largest body and reply the mount takes, positive and at most `MAX_BYTES`.
+    limit: u32
+    /// The expected revision. Only a replacement takes one, and it is positive.
+    revision: u32
+}
+
+/// Admits `request`, or names why not. A read needs the read right, and an append or a
+/// replacement both rights, since its reply holds the file's bytes. The path is canonical UTF-8
+/// below the mount point, with no empty, `.` or `..` component, NUL or backslash.
+pub fn check(request: Request) -> Option<Refusal> {
+    let reads = request.op == .Read
+    let replaces = request.op == .Replace
+    if !request.rights.read || (!reads && !request.rights.write) { return .Some(.Denied) }
+    if request.limit == 0 || request.limit > MAX_BYTES { return .Some(.Limit) }
+    if request.size > request.limit || request.path.len() > MAX_PATH { return .Some(.Limit) }
+    if replaces != (request.revision != 0) || (reads && request.size != 0) { return .Some(.Invalid) }
+    let from = below(request.mount, request.path)
+    if from == 0 { return .Some(.Denied) }
+    let rest = request.path[from..]
+    if !std.bytes.is_valid_utf8(rest) { return .Some(.Invalid) }
+    let at: u64 = 0
+    while at <= rest.len() {
+        let end = at
+        while end < rest.len() && rest[end] != '/' {
+            if rest[end] == '\0' || rest[end] == '\\' { return .Some(.Invalid) }
+            end += 1
+        }
+        let part = rest[at..end]
+        if part.len() == 0 || part == b"." || part == b".." { return .Some(.Invalid) }
+        at = end + 1
+    }
+    .None
+}
+
+/// Where the part of `path` after `mount` and its slash starts, or 0 when the path is not below
+/// it.
+pub fn below(mount: [u8], path: [u8]) -> u64 {
+    assert mount.len() >= 1
+    assert mount[0] == '/'
+    if path.len() < mount.len() + 2 || path[..mount.len()] != mount || path[mount.len()] != '/' { return 0 }
+    mount.len() + 1
+}
+
+/// The journal entry under an effect's ID, as the worker reads it.
+@derive(Copy, Eq, Show)
+pub enum Record {
+    Vacant
+    Intent
+    Saved
+}
+
+/// What a worker does with one request.
+@derive(Copy, Eq, Show)
+pub enum Action {
+    RejectBinding
+    Fenced
+    Conflict
+    Uncertain
+    Replay
+    Retry
+    Commit
+}
+
+/// One observation of a worker. An exact request matches the journal entry in full: path,
+/// operation, bytes and expected revision. A vacant key ignores exactness.
+@derive(Copy)
+pub struct Observation {
+    binding_matches: bool
+    epoch_matches: bool
+    exact: bool
+    record: Record
+    revision_matches: bool
+    append: bool
+}
+
+pub fn decide(seen: Observation) -> Action {
+    // M1 and M2 guard even a saved result.
+    if !seen.binding_matches { return .RejectBinding }
+    if !seen.epoch_matches { return .Fenced }
+
+    // M3 to M5 consult the journal before the revision, which the write itself can change.
+    if seen.record != .Vacant && !seen.exact { return .Conflict }
+    if seen.record == .Intent { return .Uncertain }
+    if seen.record == .Saved { return .Replay }
+
+    // M6 to M8 allow only an append to retry against a newer revision.
+    if seen.revision_matches { return .Commit }
+    if seen.append { .Retry } else { .Conflict }
+}

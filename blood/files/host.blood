@@ -1,0 +1,148 @@
+// Ports `Backend`, `Entries` and `Stat` of src/files/volume.zig and `Overlay.Commit` of
+// src/files/overlay.zig at 6818f0cd as one service. types.blood describes the design.
+namespace files
+
+/// One entry kind in an external backend. A `Link` reads as its target's path.
+@derive(Copy, Eq, Show)
+pub enum Kind {
+    File
+    Directory
+    Link
+}
+
+/// What a backend knows of one entry. A field left out reads as the default: permission bits
+/// 0o644 for a file, 0o755 for a directory and 0o777 for a link, and times at the runtime clock.
+@derive(Copy)
+pub struct Stat {
+    kind: Kind
+    size: u64 = 0
+    /// The permission bits, at most 0o7777.
+    mode: Option<u32> = .None
+    /// Nanoseconds since the Unix epoch.
+    mtime: Option<i64> = .None
+    atime: Option<i64> = .None
+    /// The Git blob name of the entry's bytes, or of a link's target, if the backend knows it
+    /// without a read. `git` then compares the file without loading it.
+    blob: Option<[u8; 20]> = .None
+}
+
+@derive(Copy)
+pub struct Listed { at: u32, len: u32, kind: Kind }
+
+/// Names that one `list` call collects.
+pub struct Entries { names: Vec<u8>, items: Vec<Listed> }
+
+pub fn Entries.new() -> Entries { Entries { names: [], items: [] } }
+
+pub fn Entries.add(mut e: Entries, name: [u8], kind: Kind) fails { Error } {
+    let bad = name.len() == 0 || name == b"." || name == b".." || has_byte(name, '/') || has_byte(name, '\0')
+    if bad || e.items.len() >= MAX_ENTRIES.to_u64() { fail .Storage }
+    e.items.push(Listed { at: e.names.len().to_u32(), len: name.len().to_u32(), kind })
+    e.names.push_bytes(name)
+}
+
+@inline
+pub fn Entries.name(e: Entries, i: u64) -> [u8] {
+    let item = e.items[i]
+    e.names[item.at.to_u64()..item.at.to_u64() + item.len.to_u64()]
+}
+
+@derive(Copy, Eq)
+pub enum Source {
+    /// The number `Host` receives.
+    Host(u32)
+    /// An index of `Volume.overlays`.
+    Overlay(u32)
+}
+
+/// What serves a mount, and which optional calls its host answers.
+@derive(Copy)
+pub struct Backend {
+    source: Source
+    /// The host answers `write`, `mkdir`, `remove` and `rename`. A volume mounts only such a
+    /// backend. A read-only one serves an overlay.
+    writable: bool = true
+    /// Without these the volume refuses links, modes and times with `Unsupported`.
+    symlink: bool = false
+    chmod: bool = false
+    utimes: bool = false
+    /// The host names the revision it serves.
+    version: bool = false
+}
+
+pub fn Backend.host(id: u32) -> Backend { Backend { source: .Host(id) } }
+
+/// One backend at a canonical absolute guest path other than `/`.
+pub struct Mount { path: Vec<u8>, backend: Backend }
+
+/// A reply that `Host.before` supplies in place of the call, with the bytes it names as
+/// `Data.Replayed` and `Place.Replayed`.
+pub struct Replay { reply: Reply, data: Vec<u8>, path: Vec<u8> }
+
+/// The host's storage, one backend per `id`. Paths are absolute below the mount, so a file at
+/// `/work/src/a.ts` reaches the backend of `/work` as `/src/a.ts` and the mount itself as `/`.
+/// A backend fails with `NotFound`, `Exists`, `NotDirectory`, `IsDirectory`, `NotEmpty`,
+/// `Denied`, `CrossDevice`, `Busy`, `Pending`, `InvalidPath` for a name its host cannot store,
+/// or `Storage` for the rest. The volume never repeats a failed call.
+pub service Host default Host.None {
+    /// Appends the file's bytes, or a link's target.
+    fn read(id: u32, path: [u8], mut out: Vec<u8>) fails { Error };
+    fn list(id: u32, path: [u8], mut entries: Entries) fails { Error };
+    fn stat(id: u32, path: [u8]) -> Stat fails { Error };
+    /// Creates or replaces a file whose parent exists.
+    fn write(id: u32, path: [u8], data: [u8]) fails { Error };
+    fn mkdir(id: u32, path: [u8]) fails { Error };
+    /// Deletes a file or an empty directory.
+    fn remove(id: u32, path: [u8]) fails { Error };
+    /// Replaces an existing file or empty directory at `target`.
+    fn rename(id: u32, path: [u8], target: [u8]) fails { Error };
+    fn symlink(id: u32, target: [u8], path: [u8]) fails { Error };
+    fn chmod(id: u32, path: [u8], mode: u32) fails { Error };
+    /// Sets the times of an entry in nanoseconds, on a final link itself.
+    fn utimes(id: u32, path: [u8], atime: i64, mtime: i64) fails { Error };
+    /// Appends the revision the backend serves, such as a commit, or fails with `NotFound`.
+    fn version(id: u32, mut out: Vec<u8>) fails { Error };
+    /// Receives the runtime clock before each call that reaches the backend, so a backend that
+    /// stamps times stamps the same ones on replay.
+    fn clock(id: u32, now: i64);
+    /// Receives the request's operation ID before each call that reaches the backend. A replay,
+    /// a restore and a takeover repeat a change under the same ID, and one call changes each
+    /// path at most once, so a backend with a receipt per ID and path applies each change once.
+    fn operation(id: u32, operation: [u8]);
+    /// Follows every volume call, with whether the call ended with `Pending`. A backend that
+    /// can pend keeps the call's answers until a call ends otherwise.
+    fn attempt(id: u32, pending: bool);
+    /// Publishes one edit of the private volume of an overlay with `commits`, as `Image.apply`
+    /// does for a store's owner. `id` is the overlay's lower backend.
+    fn commit(id: u32, mut upper: Volume, request: Request) -> Reply fails { Error };
+    /// Publishes a whole staged volume in one commit. `note` names the apply, as `fingerprint`
+    /// computes it. The owner may write a record of it at `APPLIED_PATH` as the volume's last
+    /// edit, which `landed` reads.
+    fn replace(id: u32, mut upper: Volume, note: [u8; 32]) fails { Error };
+    /// Precedes each call of a volume with `traced` set. A reply answers the call instead.
+    fn before(access: Access, request: Request) -> Option<Replay> fails { Error };
+    /// Follows each traced call that ran, with its result.
+    fn after(volume: Volume, result: Result<Reply, Error>) fails { Error };
+}
+
+/// No backends: every call that reaches one fails with `Storage`.
+pub layer Host.None: Host {
+    fn read(id: u32, path: [u8], mut out: Vec<u8>) fails { Error } { fail .Storage }
+    fn list(id: u32, path: [u8], mut entries: Entries) fails { Error } { fail .Storage }
+    fn stat(id: u32, path: [u8]) -> Stat fails { Error } { fail .Storage }
+    fn write(id: u32, path: [u8], data: [u8]) fails { Error } { fail .Storage }
+    fn mkdir(id: u32, path: [u8]) fails { Error } { fail .Storage }
+    fn remove(id: u32, path: [u8]) fails { Error } { fail .Storage }
+    fn rename(id: u32, path: [u8], target: [u8]) fails { Error } { fail .Storage }
+    fn symlink(id: u32, target: [u8], path: [u8]) fails { Error } { fail .Storage }
+    fn chmod(id: u32, path: [u8], mode: u32) fails { Error } { fail .Storage }
+    fn utimes(id: u32, path: [u8], atime: i64, mtime: i64) fails { Error } { fail .Storage }
+    fn version(id: u32, mut out: Vec<u8>) fails { Error } { fail .Storage }
+    fn clock(id: u32, now: i64) {}
+    fn operation(id: u32, operation: [u8]) {}
+    fn attempt(id: u32, pending: bool) {}
+    fn commit(id: u32, mut upper: Volume, request: Request) -> Reply fails { Error } { fail .Storage }
+    fn replace(id: u32, mut upper: Volume, note: [u8; 32]) fails { Error } { fail .Storage }
+    fn before(access: Access, request: Request) -> Option<Replay> fails { Error } { .None }
+    fn after(volume: Volume, result: Result<Reply, Error>) fails { Error } {}
+}
