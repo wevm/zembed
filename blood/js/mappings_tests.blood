@@ -71,8 +71,8 @@ test "normalization is idempotent and closed under its forms" {
 }
 
 /// NFC of a concatenation equals NFC of the concatenated decompositions, since a decomposition
-/// loses nothing at the seam.
-priv fn joins(mut t: std.Tape) -> bool {
+/// loses nothing at the seam. With `apart`, the two composed halves wrongly stand for the whole.
+priv fn joins(mut t: std.Tape, apart: bool) -> bool {
     let vm = js.text_world_tests.realm()
     let a = js.text_world_tests.string(mut vm, draw_marked(mut t), false)
     let b = js.text_world_tests.string(mut vm, draw_marked(mut t), false)
@@ -82,11 +82,18 @@ priv fn joins(mut t: std.Tape) -> bool {
     let parts = js.Value.string(vm.heap.concat(left.payload(), right.payload()) ?? 0)
     let x = normal(mut vm, whole, NFC)
     let y = normal(mut vm, parts, NFC)
+    if apart {
+        let first = normal(mut vm, a, NFC)
+        let second = normal(mut vm, b, NFC)
+        y = js.Value.string(vm.heap.concat(first.payload(), second.payload()) ?? 0)
+    }
     vm.heap.str_eq(x.payload(), y.payload())
 }
 
 test "a seam between decompositions composes as the whole text does" {
-    verify.property(seed: 7302, trials: 600) { mut t => joins(mut t) }
+    verify.property(seed: 7302, trials: 600) { mut t => joins(mut t, false) }
+    let broken = verify.check(.{ name: "seam", seed: 7302, trials: 600 }) { mut t => joins(mut t, true) }
+    verify.breaks("halves composed apart", broken, .{}).assert_caught()
 }
 
 /// The code points whose results the hashes below cover: the blocks with mappings, both ends of

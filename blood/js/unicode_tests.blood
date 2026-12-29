@@ -60,23 +60,25 @@ test "has agrees with the ranges of a lookup" {
     assert !agrees(true)
 }
 
-test "the general categories split the code points" {
-    let count: u64 = 0
+/// Whether the categories but `left_out` cover each code point once.
+priv fn splits(left_out: str) -> bool {
     let all: Vec<(u32, u32)> = []
     for name in LEAVES {
-        for r in find(name, "").ranges {
-            count += (r.high - r.low + 1).to_u64()
-            all.push((r.low, r.high))
-        }
+        if name == left_out { continue }
+        for r in find(name, "").ranges { all.push((r.low, r.high)) }
     }
-    assert count == 0x110000
     all.sort()
     let next: u32 = 0
     for (low, high) in all {
-        assert low == next
+        if low != next { return false }
         next = high + 1
     }
-    assert next == 0x110000
+    next == 0x110000
+}
+
+test "the general categories split the code points" {
+    assert splits("")
+    assert !splits("Zl")
 }
 
 /// A set that the Zig engine returned: its code points, the words of its strings and the hash of
@@ -109,20 +111,25 @@ priv const VECTORS: [Vector; 19] = [
 @overflow(wrap)
 priv fn mix(mut h: u64, x: u64) { h = (h ^ x) * 0x100_0000_01B3 }
 
+/// Whether a lookup of `name` and `value` returns the set of `v`.
+priv fn matches(v: Vector, name: str, value: str) -> bool {
+    let found = find(name, value)
+    let points: u64 = 0
+    let h: u64 = 7
+    for r in found.ranges {
+        points += (r.high - r.low + 1).to_u64()
+        mix(mut h, r.low.to_u64())
+        mix(mut h, r.high.to_u64())
+    }
+    for x in found.strings { mix(mut h, x.to_u64()) }
+    points == v.points && found.strings.len() == v.strings && h == v.hash
+}
+
 test "each kind of name finds the set of the Zig engine" {
     for v in VECTORS {
-        let found = find(v.name, v.value)
-        let points: u64 = 0
-        let h: u64 = 7
-        for r in found.ranges {
-            points += (r.high - r.low + 1).to_u64()
-            mix(mut h, r.low.to_u64())
-            mix(mut h, r.high.to_u64())
-        }
-        for x in found.strings { mix(mut h, x.to_u64()) }
-        assert points == v.points
-        assert found.strings.len() == v.strings
-        assert h == v.hash
+        assert matches(v, v.name, v.value)
+        // A script's own characters differ from the characters it shares.
+        if v.name == "scx" { assert !matches(v, "sc", v.value) }
     }
 }
 
