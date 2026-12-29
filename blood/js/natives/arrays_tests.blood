@@ -1,0 +1,355 @@
+// The `Array` natives against a plain vector: ECMA-262's algorithms on a list of cells, where a
+// cell is a number, undefined or a hole. A native that leaves its arguments to JavaScript must
+// not have changed the array, and only an array with holes may take that path.
+namespace js.natives.arrays_tests
+
+/// A list element: a number from 0, or one of the two below.
+priv const HOLE: i64 = -1
+priv const NOTHING: i64 = -2
+
+/// A defect planted in the harness, which stands for one in a native.
+@derive(Copy, Eq)
+priv enum Bug {
+    None
+    /// `splice` drops one element more than its count.
+    SpliceCount
+    /// `slice` reads an end below zero as zero.
+    SliceEnd
+    /// `concat` copies a hole as undefined.
+    HoleFilled
+    /// Equal elements of a sort change places.
+    Unstable
+}
+
+/// The operation a drawn code names and its operands.
+@derive(Copy)
+priv struct Op { which: u64, a: i64, b: i64, v: i64, w: i64 }
+
+priv const OPS: u64 = 16
+
+priv fn op_of(code: u64) -> Op {
+    let v = (code / 65536 % 9).to_i64()
+    let w = (code / 1048576 % 9).to_i64()
+    Op {
+        which: code % OPS,
+        a: (code / 256 % 16).to_i64() - 7,
+        b: (code / 4096 % 16).to_i64() - 7,
+        v: if v == 8 { NOTHING } else { v },
+        w: if w == 8 { NOTHING } else { w },
+    }
+}
+
+/// A relative index as ECMA-262 clamps it to `[0, len]`. -7 stands for an omitted argument.
+priv fn clamp(x: i64, len: i64, omitted: i64) -> i64 {
+    if x == -7 { return omitted }
+    if x < 0 { std.num.max(len + x, 0) } else { std.num.min(x, len) }
+}
+
+priv fn seen(cell: i64) -> i64 { if cell == HOLE { NOTHING } else { cell } }
+
+priv fn text(list: Vec<i64>) -> str {
+    let out = ""
+    for x in list { out = "$out $x" }
+    out
+}
+
+/// Applies `op` to `m` and returns what the method returns.
+priv fn model(mut m: Vec<i64>, op: Op) -> str {
+    let n = m.len().to_i64()
+    match op.which {
+        0 => {
+            m.push(op.v)
+            "${n + 1}"
+        },
+        1 => {
+            m.push(op.v)
+            m.push(op.w)
+            "${n + 2}"
+        },
+        2 => {
+            if n == 0 { return "$NOTHING" }
+            let last = m[(n - 1).to_u64()]
+            m.truncate((n - 1).to_u64())
+            "${seen(last)}"
+        },
+        3 => {
+            if n == 0 { return "$NOTHING" }
+            let first = m[0]
+            m = cut(m, 1, n)
+            "${seen(first)}"
+        },
+        4 => {
+            m = joined([op.v, op.w], m)
+            "${n + 2}"
+        },
+        5 => text(cut(m, clamp(op.a, n, 0), clamp(op.b, n, n))),
+        6 | 7 => {
+            let start = clamp(op.a, n, 0)
+            let count = std.num.min(std.num.max(op.b, 0), n - start)
+            let gone = cut(m, start, start + count)
+            let added: Vec<i64> = if op.which == 6 { [] } else { [op.v, op.w, op.v] }
+            m = joined(joined(cut(m, 0, start), added), cut(m, start + count, n))
+            text(gone)
+        },
+        8 => "${first_at(m, clamp(op.a, n, 0), op.v)}",
+        9 => {
+            let i = if op.a == -7 { n - 1 } else if op.a < 0 { n + op.a } else { std.num.min(op.a, n - 1) }
+            while i >= 0 && m[i.to_u64()] != op.v { i -= 1 }
+            "${std.num.max(i, -1)}"
+        },
+        10 => {
+            let i = clamp(op.a, n, 0)
+            while i < n && seen(m[i.to_u64()]) != op.v { i += 1 }
+            "${i < n}"
+        },
+        11 => {
+            let out: Vec<i64> = []
+            for i in 0..m.len() { out.push(m[m.len() - 1 - i]) }
+            m = out
+            "this"
+        },
+        12 => text(joined(joined(m, m), [op.v])),
+        13 => {
+            let i = if op.a < 0 { n + op.a } else { op.a }
+            if i < 0 || i >= n { "$NOTHING" } else { "${seen(m[i.to_u64()])}" }
+        },
+        14 => {
+            for i in clamp(op.a, n, 0)..clamp(op.b, n, n) { m[i.to_u64()] = op.v }
+            "this"
+        },
+        _ => {
+            // An assignment past the end leaves holes.
+            let at = n + 1 + std.num.max(op.a, 0)
+            while m.len().to_i64() < at { m.push(HOLE) }
+            m.push(op.v)
+            "set"
+        },
+    }
+}
+
+priv fn cut(m: Vec<i64>, from: i64, to: i64) -> Vec<i64> {
+    let out: Vec<i64> = []
+    for i in from..to { out.push(m[i.to_u64()]) }
+    out
+}
+
+priv fn joined(a: Vec<i64>, b: Vec<i64>) -> Vec<i64> {
+    let out: Vec<i64> = []
+    for x in a { out.push(x) }
+    for x in b { out.push(x) }
+    out
+}
+
+priv fn first_at(m: Vec<i64>, from: i64, v: i64) -> i64 {
+    for i in from..m.len().to_i64() {
+        if m[i.to_u64()] == v { return i }
+    }
+    -1
+}
+
+priv fn value_of(x: i64) -> js.Value {
+    if x == NOTHING { return js.UNDEFINED }
+    if x == HOLE { js.HOLE } else { js.Value.number(x.to_f64()) }
+}
+
+priv fn cell_of(v: js.Value) -> i64 {
+    if v == js.HOLE { return HOLE }
+    if v.is_number() { v.as_number().to_i64() } else { NOTHING }
+}
+
+/// The cells of array `a`: its buffer, and the elements far past it, which are properties.
+priv fn cells(vm: js.Vm, a: js.Value) -> Vec<i64> {
+    let out: Vec<i64> = []
+    for i in 0..vm.obj(a).b {
+        out.push(if i < vm.buffered(a) { cell_of(vm.element(a, i)) } else { HOLE })
+    }
+    for i in 0..vm.prop_count(a.payload()) {
+        let p = vm.prop(a.payload(), i)
+        if vm.array_index(p.key) is .Some(at) { out[at.to_u64()] = cell_of(p.value) }
+    }
+    out
+}
+
+/// An array of `list`, whose holes mark it as one with holes.
+priv fn array_of(mut vm: js.Vm, list: Vec<i64>) -> js.Value {
+    let a = js.natives.world_tests.array(mut vm, list.len().to_u32())
+    let holes = false
+    for i in 0..list.len() {
+        vm.put_element(a, i.to_u32(), value_of(list[i]))
+        holes = holes || list[i] == HOLE
+    }
+    if holes { vm.heap.set_bits(a.payload(), vm.obj(a).bits | js.HOLEY) }
+    a
+}
+
+/// The native and the arguments of `op`.
+priv fn call_of(op: Op, a: js.Value, bug: Bug) -> (u32, Vec<js.Value>) {
+    let from = if op.a == -7 { js.UNDEFINED } else { js.Value.number(op.a.to_f64()) }
+    let to = if op.b == -7 { js.UNDEFINED } else { js.Value.number(op.b.to_f64()) }
+    let v = value_of(op.v)
+    let w = value_of(op.w)
+    let count = js.Value.number((op.b + if bug == .SpliceCount { 1 } else { 0 }).to_f64())
+    match op.which {
+        0 => (js.id.ARRAY_PROTOTYPE_PUSH, [v]),
+        1 => (js.id.ARRAY_PROTOTYPE_PUSH, [v, w]),
+        2 => (js.id.ARRAY_PROTOTYPE_POP, []),
+        3 => (js.id.ARRAY_PROTOTYPE_SHIFT, []),
+        4 => (js.id.ARRAY_PROTOTYPE_UNSHIFT, [v, w]),
+        5 => {
+            let end = if bug == .SliceEnd && op.b < 0 && op.b != -7 { js.Value.of_u32(0) } else { to }
+            (js.id.ARRAY_PROTOTYPE_SLICE, [from, end])
+        },
+        6 => (js.id.ARRAY_PROTOTYPE_SPLICE, [from, count]),
+        7 => (js.id.ARRAY_PROTOTYPE_SPLICE, [from, count, v, w, v]),
+        8 => (js.id.ARRAY_PROTOTYPE_INDEX_OF, [v, from]),
+        9 => (js.id.ARRAY_PROTOTYPE_LAST_INDEX_OF, if op.a == -7 { [v] } else { [v, from] }),
+        10 => (js.id.ARRAY_PROTOTYPE_INCLUDES, [v, from]),
+        11 => (js.id.ARRAY_PROTOTYPE_REVERSE, []),
+        12 => (js.id.ARRAY_PROTOTYPE_CONCAT, [a, v]),
+        13 => (js.id.ARRAY_PROTOTYPE_AT, [js.Value.number(op.a.to_f64())]),
+        _ => (js.id.ARRAY_PROTOTYPE_FILL, [v, from, to]),
+    }
+}
+
+/// What a method returned, as the model writes it.
+priv fn result_text(vm: js.Vm, a: js.Value, v: js.Value) -> str {
+    if v == a { return "this" }
+    if v.is_object() { return text(cells(vm, v)) }
+    if v == js.TRUE || v == js.FALSE { return "${v == js.TRUE}" }
+    "${cell_of(v)}"
+}
+
+/// Runs `op` on `a`, which it may replace, and returns what the method returned.
+priv fn native(mut vm: js.Vm, mut a: js.Value, op: Op, bug: Bug) -> str {
+    let before = cells(vm, a)
+    if op.which == OPS - 1 {
+        let at = vm.obj(a).b + 1 + std.num.max(op.a, 0).to_u32()
+        let done = try vm.set_index(a, at, value_of(op.v))
+        assert done is .Ok(_)
+        return "set"
+    }
+    let call = call_of(op, a, bug)
+    match js.natives.world_tests.run(mut vm, call.0, a, call.1) {
+        .Value(v) => {
+            if bug == .HoleFilled && op.which == 12 {
+                let copied = cells(vm, v)
+                for i in 0..copied.len() { copied[i] = seen(copied[i]) }
+                return text(copied)
+            }
+            result_text(vm, a, v)
+        },
+        .Threw => "threw",
+        .Slow => {
+            if cells(vm, a) != before { return "changed before its slow path" }
+            if first_at(before, 0, HOLE) < 0 { return "a dense array took the slow path" }
+            // JavaScript runs the method from here.
+            let result = model(mut before, op)
+            a = array_of(mut vm, before)
+            result
+        },
+    }
+}
+
+/// The natives' log of a run: each result, then the array.
+priv fn native_log(codes: Vec<u64>, bug: Bug) -> Vec<str> {
+    let vm = js.natives.world_tests.realm()
+    let a = js.natives.world_tests.array(mut vm, 0)
+    let out: Vec<str> = []
+    for code in codes {
+        let op = op_of(code)
+        let result = native(mut vm, mut a, op, bug)
+        out.push("${op.which}:$result |${text(cells(vm, a))}")
+    }
+    out
+}
+
+priv fn model_log(codes: Vec<u64>) -> Vec<str> {
+    let m: Vec<i64> = []
+    let out: Vec<str> = []
+    for code in codes {
+        let op = op_of(code)
+        let result = model(mut m, op)
+        out.push("${op.which}:$result |${text(m)}")
+    }
+    out
+}
+
+priv fn arrays(bug: Bug) -> verify.Proof<()> {
+    verify.check_compare<Vec<u64>, Vec<str>>(
+        .{ name: "arrays", seed: 26, trials: 60, shrink_replays: 200 },
+        { mut t: std.Tape => t.vec<u64>(60) { mut t => t.pick(1 << 24) } },
+        { codes: Vec<u64> => native_log(codes, bug) },
+        { codes: Vec<u64> => model_log(codes) },
+    )
+}
+
+test "the array natives match a list of cells" { arrays(.None).assert_ok() }
+
+test "the array model catches planted defects" {
+    verify.breaks("splice count", arrays(.SpliceCount), .{}).assert_caught()
+    verify.breaks("slice end", arrays(.SliceEnd), .{}).assert_caught()
+    verify.breaks("hole filled", arrays(.HoleFilled), .{}).assert_caught()
+}
+
+/// Sorts `keys` by their value modulo 6, as `mergeSort` in `builtins.js` drives the natives.
+priv fn native_sort(keys: Vec<u64>, bug: Bug) -> Vec<u64> {
+    let vm = js.natives.world_tests.realm()
+    let n = keys.len().to_u32()
+    let items = js.natives.world_tests.array(mut vm, n)
+    for i in 0..n { vm.put_element(items, i, js.Value.number((keys[i.to_u64()] % 6 * 1000).to_f64() + i.to_f64())) }
+    // The frame of a caller whose code is not the engine's own, so every comparison comes back.
+    let code = match try vm.heap.alloc(.Code, js.CODE_SIZE - 16) {
+        .Ok(at) => at,
+        .Err(_) => 0,
+    }
+    vm.heap.put_code(code, js.Code { source: 1, ..vm.heap.code(code) })
+    vm.frames[0] = js.Frame { code, ..js.EMPTY_FRAME }
+    vm.fp = 1
+    let started = js.natives.world_tests.run(mut vm, js.id.INTRINSICS_SORT_START, js.UNDEFINED, [items])
+    let .Value(st) = started else { return [] }
+    let r = js.UNDEFINED
+    let steps: u64 = 0
+    while true {
+        let more = js.natives.world_tests.run(mut vm, js.id.INTRINSICS_SORT_STEP, js.UNDEFINED, [st, r])
+        if !(more is .Value(v) && v == js.TRUE) { break }
+        steps += 1
+        // At most n * ceil(log2 n) comparisons.
+        if steps > keys.len() * 7 { return [] }
+        let by = (vm.element(st, 0).as_number() / 1000.0).floor() - (vm.element(st, 1).as_number() / 1000.0).floor()
+        r = js.Value.number(if bug == .Unstable && by == 0.0 { -1.0 } else { by })
+    }
+    let out: Vec<u64> = []
+    for i in 0..vm.obj(st).b { out.push(vm.element(st, i).as_number().to_u64()) }
+    out
+}
+
+/// An insertion sort that moves an element left past larger keys only.
+priv fn insertion_sort(keys: Vec<u64>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..keys.len() {
+        let x = keys[i] % 6 * 1000 + i
+        out.push(x)
+        let j = i
+        while j > 0 && out[j - 1] / 1000 > x / 1000 {
+            out[j] = out[j - 1]
+            j -= 1
+        }
+        out[j] = x
+    }
+    out
+}
+
+priv fn sorts(bug: Bug) -> verify.Proof<()> {
+    verify.check_compare<Vec<u64>, Vec<u64>>(
+        .{ name: "sorts", seed: 7, trials: 60, shrink_replays: 200 },
+        { mut t: std.Tape => t.vec<u64>(100) { mut t => t.pick(6) } },
+        { keys: Vec<u64> => native_sort(keys, bug) },
+        { keys: Vec<u64> => insertion_sort(keys) },
+    )
+}
+
+test "the merge sort is stable and equals an insertion sort" { sorts(.None).assert_ok() }
+
+test "the sort check catches an unstable merge" {
+    verify.breaks("unstable", sorts(.Unstable), .{}).assert_caught()
+}

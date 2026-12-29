@@ -1,0 +1,205 @@
+// Laws of the logarithms, the trigonometric functions and the exact sum, over doubles of every
+// exponent, and answers recorded from the Zig engine at 6818f0cd.
+namespace js.natives.math_tests
+
+priv fn double(mut t: std.Tape) -> f64 {
+    let bits = t.draw<u64>()
+    let x = std.f64.from_bits(bits)
+    if x.is_nan() || x.is_infinite() { std.f64.from_bits(bits & 0x3FFF_FFFF_FFFF_FFFF) } else { x }
+}
+
+/// Whether `a` is within `n` steps of `b`.
+priv fn near(a: f64, b: f64, n: u64) -> bool {
+    if a == b { return true }
+    let x = a.to_bits()
+    let y = b.to_bits()
+    x >> 63 == y >> 63 && (if x > y { x - y } else { y - x }) <= n
+}
+
+/// A defect planted in a law's own copy of the function.
+@derive(Copy, Eq)
+priv enum Bug {
+    None
+    /// The sum adds its terms from left to right.
+    Rounded
+    /// `cbrt` without its last correction.
+    Loose
+    /// `cos` reads the next quadrant.
+    Quadrant
+}
+
+priv fn total(list: [f64], bug: Bug) -> f64 {
+    if bug != .Rounded { return js.sum.exact(list) }
+    let s = 0.0
+    for x in list { s += x }
+    s
+}
+
+priv fn sums(bug: Bug) -> verify.Proof<()> {
+    verify.check(.{ name: "sums", seed: 357, trials: 300 }) { mut t: std.Tape =>
+        let left = double(mut t) / 4.0
+        let terms = t.vec<f64>(8) { mut t => double(mut t) / 16.0 }
+        let list: Vec<f64> = [left]
+        for x in terms { list.push(x) }
+        for x in terms { list.push(-x) }
+        let turned: Vec<f64> = []
+        for i in 0..list.len() { turned.push(list[list.len() - 1 - i]) }
+        total(list, bug) == left && total(turned, bug) == left
+    }
+}
+
+test "an exact sum cancels each term and its opposite in either order" { sums(.None).assert_ok() }
+
+priv fn cubes(bug: Bug) -> verify.Proof<()> {
+    verify.check(.{ name: "cubes", seed: 137, trials: 500 }) { mut t: std.Tape =>
+        let x = (t.pick(1 << 40).to_f64() - 549755813888.0) / 65536.0
+        let root = js.natives.cbrt(x * x * x)
+        if bug == .Loose { root = root * 1.000000000000001 }
+        near(root, x, 1)
+    }
+}
+
+test "cbrt inverts the cube" { cubes(.None).assert_ok() }
+
+priv fn circle(bug: Bug) -> verify.Proof<()> {
+    verify.check(.{ name: "circle", seed: 144, trials: 1000 }) { mut t: std.Tape =>
+        let x = double(mut t)
+        let s = js.natives.sin(x)
+        let c = if bug == .Quadrant { s } else { js.natives.cos(x) }
+        (s * s + c * c - 1.0).abs() < 1.0e-15 && js.natives.sin(-x) == -s && js.natives.cos(-x) == js.natives.cos(x)
+    }
+}
+
+test "sine and cosine lie on the unit circle" { circle(.None).assert_ok() }
+
+test "the laws catch planted defects" {
+    verify.breaks("rounded", sums(.Rounded), .{}).assert_caught()
+    verify.breaks("loose", cubes(.Loose), .{}).assert_caught()
+    verify.breaks("quadrant", circle(.Quadrant), .{}).assert_caught()
+}
+
+test "the logarithms agree on powers of two and ten" {
+    for i in 0..2046 {
+        let e = i.to_i64() - 1022
+        let x = std.f64.from_bits((i + 1) << 52)
+        assert js.natives.log2(x) == e.to_f64()
+        assert near(js.natives.log(x), e.to_f64() * 0.6931471805599453, 2)
+    }
+    let ten = 1.0
+    for i in 0..23 {
+        assert js.natives.log10(ten) == i.to_f64()
+        ten *= 10.0
+    }
+}
+
+/// The bits of x, then of its log, log2, log10, cbrt, sin, cos and tan, as the functions that
+/// src/natives.zig calls return them. Recorded with Zig 0.17.1 in ReleaseSafe on x86_64 Linux.
+priv const RECORDED: [[u64; 8]; 24] = [
+    [
+        0x4480_F0CF_064D_D592, 0x4049_5414_6219_54FE, 0x4052_4546_5683_A05E, 0x4036_0000_0000_0000,
+        0x4174_8BD9_AE67_B4BA, 0xBFEB_453A_B76B_F397, 0x3FE0_BE2C_EF01_C8F4, 0xBFFA_0F79_C1B6_B258,
+    ],
+    [
+        0x0000_0000_0000_0001, 0xC087_4385_446D_71C3, 0xC090_C800_0000_0000, 0xC074_34E6_420F_4374,
+        0x2990_0000_0000_0000, 0x0000_0000_0000_0001, 0x3FF0_0000_0000_0000, 0x0000_0000_0000_0001,
+    ],
+    [
+        0x3EE7_CE91_E590_6136, 0xC026_C5B0_D581_0A84, 0xC030_6D3B_A420_22F3, 0xC013_C79A_E4DC_69F1,
+        0x3F97_0391_B8B0_AA41, 0x3EE7_CE91_E58E_2F00, 0x3FEF_FFFF_FFF7_24EC, 0x3EE7_CE91_E594_C5A1,
+    ],
+    [
+        0x40CF_050C_368D_CC74, 0x4023_588C_9923_EE00, 0x402B_E904_A7F0_20BB, 0x4010_CDBA_C647_D946,
+        0x4039_22E9_4BA1_33D8, 0xBFEF_2F3B_21E1_07B7, 0xBFCC_B685_F58E_89F5, 0x4011_6091_CECA_F958,
+    ],
+    [
+        0x414B_16E0_A1C5_4AEC, 0x402E_2A50_389F_75F3, 0x4035_C278_BA98_5498, 0x401A_3384_2342_878F,
+        0x4063_11DE_C649_2049, 0xBFEA_709D_8C31_CA9E, 0xBFE2_069E_7C49_5BEF, 0x3FF7_77EA_C50B_310C,
+    ],
+    [
+        0x3F10_1DCE_4E7B_FB79, 0xC023_64C4_4966_2CBB, 0xC02B_FAA4_F4EB_10C2, 0xC010_D857_7344_0355,
+        0x3FA4_351F_C2D8_4C38, 0x3F10_1DCE_4E50_609F, 0x3FEF_FFFF_FEFC_42BE, 0x3F10_1DCE_4ED3_312E,
+    ],
+    [
+        0x4072_E144_D6E8_F2CF, 0x4016_D7BF_02DB_8EC6, 0x4020_7A41_D64F_7F57, 0x4003_D749_AA82_ED53,
+        0x401A_D6CB_5921_6DBD, 0x3FDD_EAD0_26C7_48DB, 0x3FEC_49DB_AFE8_5E0D, 0x3FE0_EBD4_7B12_7531,
+    ],
+    [
+        0x412A_792E_1AF4_70EA, 0x402B_58C0_E42B_2D86, 0x4033_B9F9_E5F6_0F53, 0x4017_C0C6_F764_C912,
+        0x4057_D7CA_7121_F038, 0xBFDE_91F7_FDCC_F960, 0xBFEC_1D0A_D219_2091, 0x3FE1_65EF_B1D2_12BF,
+    ],
+    [
+        0x401A_4E85_B0D6_E28B, 0x3FFE_22F0_B652_724C, 0x4005_BD27_2DD0_3ED8, 0x3FEA_2D1C_AB12_F76F,
+        0x3FFD_FA20_1B83_989D, 0x3FD2_83E8_7285_F6C5, 0x3FEE_A1B1_F215_7D8A, 0x3FD3_57A6_4B6D_A967,
+    ],
+    [
+        0x3FFE_A9D3_4942_8D8E, 0x3FE4_D0BC_4233_A20E, 0x3FEE_07BD_7822_C245, 0x3FD2_147B_1235_6F29,
+        0x3FF3_DFC2_9989_7662, 0x3FEE_1B72_398F_3744, 0xBFD5_AF43_F910_B07F, 0xC006_36EF_FA9D_C14D,
+    ],
+    [
+        0x4004_74FF_B8E8_AB15, 0x3FEE_0B58_590E_1581, 0x3FF5_AC21_FA25_3F5F, 0x3FDA_189E_1310_604D,
+        0x3FF5_E127_3E17_FE20, 0x3FE1_A7F5_341F_C01D, 0xBFEA_B031_1BFB_2D18, 0xBFE5_2B90_250F_1C6E,
+    ],
+    [
+        0x401D_8547_56D7_1F03, 0x3FFF_FB10_151D_ED25, 0x4007_11B7_ABE2_F3FB, 0x3FEB_C731_4200_A8B6,
+        0x3FFF_26B6_BE31_70F0, 0x3FEC_797A_1016_48CF, 0x3FDD_33EE_BB79_9232, 0x3FFF_33AF_59D6_7754,
+    ],
+    [
+        0x3FFC_79F8_ADA7_11FD, 0x3FE2_7298_80F2_7E82, 0x3FEA_9D43_F2B0_1E05, 0x3FD0_05FE_98EA_6CEB,
+        0x3FF3_63CF_9FF4_07C2, 0x3FEF_4DC3_88A6_02E2, 0xBFCA_8E2E_3A35_E69C, 0xC012_DC67_F5F9_9741,
+    ],
+    [
+        0x400F_C49B_D63B_809E, 0x3FF6_1075_392A_8400, 0x3FFF_D500_9094_3812, 0x3FE3_2A30_2DB6_B739,
+        0x3FF9_563E_5E23_9D5B, 0xBFE7_99DB_B24A_2089, 0xBFE5_9C29_6868_218B, 0x3FF1_7960_CA4E_6CC4,
+    ],
+    [
+        0x4011_99E8_3F5A_101F, 0x3FF7_B4EE_7557_66C7, 0x4001_19CF_0538_3463, 0x3FE4_9768_2ADA_413E,
+        0x3FFA_3808_4B1F_A6D1, 0xBFEE_7447_7863_0509, 0xBFD3_A6A9_F86B_58E2, 0x4008_CBC8_445C_30B2,
+    ],
+    [
+        0x3FF6_5079_FC5D_43FF, 0x3FD5_4A00_A5BD_19D4, 0x3FDE_B6B1_0E19_460E, 0x3FC2_7DCF_E277_E326,
+        0x3FF1_E04D_933E_9066, 0x3FEF_813C_6D2A_7FC4, 0x3FC6_6E3D_1DE0_3A37, 0x4016_7904_C963_EEB5,
+    ],
+    [
+        0x30FC_FC38_7DFA_E6B8, 0xC064_B85B_23B5_2A46, 0xC06D_E491_700B_D16A, 0xC051_FF4E_1A9B_DD3C,
+        0x3AF3_8133_08E1_85AD, 0x30FC_FC38_7DFA_E6B8, 0x3FF0_0000_0000_0000, 0x30FC_FC38_7DFA_E6B8,
+    ],
+    [
+        0x006E_DABF_5585_BD75, 0xC086_0231_2151_05ED, 0xC08F_C06B_B543_E6E9, 0xC073_1DCC_02C0_BF6E,
+        0x2AC3_EA4E_C367_C19F, 0x006E_DABF_5585_BD75, 0x3FF0_0000_0000_0000, 0x006E_DABF_5585_BD75,
+    ],
+    [
+        0x2DB6_39B1_6B71_4B4F, 0xC069_4240_2772_FD45, 0xC072_3869_F14E_53EF, 0xC055_F083_8F9C_0C5E,
+        0x39DC_56C1_F44A_6877, 0x2DB6_39B1_6B71_4B4F, 0x3FF0_0000_0000_0000, 0x2DB6_39B1_6B71_4B4F,
+    ],
+    [
+        0x3BEB_2DCF_C8AE_9A19, 0xC046_4329_C873_CA7C, 0xC050_0F13_C6E5_BB89, 0xC033_563A_F311_0E6A,
+        0x3E98_0D8B_4003_694A, 0x3BEB_2DCF_C8AE_9A19, 0x3FF0_0000_0000_0000, 0x3BEB_2DCF_C8AE_9A19,
+    ],
+    [
+        0x214B_0EC7_6D00_616D, 0xC075_3CF5_466F_EC63, 0xC07E_A3DF_5BF8_4D46, 0xC062_727B_57BD_DD95,
+        0x35B8_0460_378E_D979, 0x214B_0EC7_6D00_616D, 0x3FF0_0000_0000_0000, 0x214B_0EC7_6D00_616D,
+    ],
+    [
+        0x273B_9B7E_9A31_9AEF, 0xC071_1F0D_7816_1B4F, 0xC078_B368_845B_BDCE, 0xC05D_BE24_6AE2_D243,
+        0x37B3_30CA_FD53_8F93, 0x273B_9B7E_9A31_9AEF, 0x3FF0_0000_0000_0000, 0x273B_9B7E_9A31_9AEF,
+    ],
+    [
+        0x32EA_50D5_9C0A_A21A, 0xC062_0BD8_86D5_D11F, 0xC06A_0907_54B1_05FC, 0xC04F_597E_81A3_80EA,
+        0x3B97_CBA7_854B_5CF5, 0x32EA_50D5_9C0A_A21A, 0x3FF0_0000_0000_0000, 0x32EA_50D5_9C0A_A21A,
+    ],
+    [
+        0x2FCE_2120_8265_71DE, 0xC066_5C8C_F5A2_85DE, 0xC070_2163_F119_48AE, 0xC053_6C48_0FFD_1A96,
+        0x3A8F_5D29_02A6_23B1, 0x2FCE_2120_8265_71DE, 0x3FF0_0000_0000_0000, 0x2FCE_2120_8265_71DE,
+    ],
+]
+
+test "each function returns the bits that Zig returns" {
+    for row in RECORDED {
+        let x = std.f64.from_bits(row[0])
+        let got: [f64; 7] = [
+            js.natives.log(x), js.natives.log2(x), js.natives.log10(x), js.natives.cbrt(x), js.natives.sin(x),
+            js.natives.cos(x), js.natives.tan(x),
+        ]
+        for i in 0..7 { assert got[i].to_bits() == row[i + 1] }
+    }
+}

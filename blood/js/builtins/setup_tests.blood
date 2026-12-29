@@ -1,0 +1,150 @@
+// `setup` against the native table: each path names its native, and the realm holds no other.
+// It waits on `js.typed` and `js.number`.
+namespace js.builtins.setup_tests
+
+/// A native reached through a property: the object that holds it, the property's name, and which
+/// half of an accessor it is.
+priv struct Place { holder: u32, name: str, half: str, id: u32 }
+
+priv fn name_text(vm: js.Vm, k: u32) -> str {
+    let text: Vec<u8> = []
+    vm.heap.push_utf8(k, mut text)
+    let name = std.text.from_utf8_lossy(text)
+    if vm.heap.is_sym(k) { "@@$name" } else { name }
+}
+
+/// Every property of the realm that holds a native.
+priv fn places(vm: js.Vm) -> Vec<Place> {
+    let out: Vec<Place> = []
+    let at: u32 = 16
+    while at < vm.heap.top {
+        let size = vm.heap.cell_size(at)
+        if vm.heap.header(at).kind == js.KIND_OBJECT {
+            for i in 0..vm.prop_count(at) {
+                let p = vm.prop(at, i)
+                let name = name_text(vm, p.key)
+                if p.flags & js.PROP_ACCESSOR == 0 {
+                    if vm.is_class(p.value, .Native) {
+                        out.push(Place { holder: at, name, half: "", id: vm.obj(p.value).a })
+                    }
+                    continue
+                }
+                let acc = vm.obj(p.value)
+                if vm.is_class(acc.value, .Native) {
+                    out.push(Place { holder: at, name: name.clone(), half: "get ", id: vm.obj(acc.value).a })
+                }
+                if acc.a != 0 && vm.heap.class(acc.a) == .Native {
+                    out.push(Place { holder: at, name, half: "set ", id: vm.heap.obj(acc.a).a })
+                }
+            }
+        }
+        at += size
+    }
+    out
+}
+
+/// The native at `path` of the table, found from the global object by name alone.
+priv fn at_path(vm: js.Vm, found: Vec<Place>, path: str, global_of: Vec<(str, u32)>) -> Option<u32> {
+    let parts: Vec<str> = []
+    for part in path.split(".") { parts.push(part.clone()) }
+    let holder = vm.realm.global
+    let last = parts[parts.len() - 1].clone()
+    if parts.len() > 1 {
+        let wanted = if parts.len() == 3 { "${parts[0]}.prototype" } else { parts[0].clone() }
+        holder = 0
+        for g in global_of {
+            if g.0 == wanted { holder = g.1 }
+        }
+    }
+    let half = ""
+    if last.starts_with("get ") || last.starts_with("set ") {
+        half = last[0..4].clone()
+        last = last[4..].clone()
+    }
+    for p in found {
+        if p.holder == holder && p.name == last && p.half == half { return .Some(p.id) }
+    }
+    .None
+}
+
+/// The objects that paths start from, by name: each global object, and each global's prototype,
+/// with the prototypes that no global names.
+priv fn holders(vm: js.Vm) -> Vec<(str, u32)> {
+    let out: Vec<(str, u32)> = []
+    let g = vm.realm.global
+    for i in 0..vm.prop_count(g) {
+        let p = vm.prop(g, i)
+        if !p.value.is_object() { continue }
+        let name = name_text(vm, p.key)
+        let at = p.value.payload()
+        for j in 0..vm.prop_count(at) {
+            let q = vm.prop(at, j)
+            if vm.heap.str_is(q.key, "prototype") { out.push(("$name.prototype", q.value.payload())) }
+        }
+        out.push((name, at))
+    }
+    out.push(("ArrayIterator.prototype", vm.realm.iterator))
+    out.push(("MapIterator.prototype", vm.realm.map_iterator))
+    out.push(("SetIterator.prototype", vm.realm.set_iterator))
+    out.push(("Generator.prototype", vm.realm.generator))
+    out.push(("TypedArray.prototype", vm.realm.typed_array))
+    out
+}
+
+/// The natives the setup puts where the table has no path, each at a symbol or on an unnamed
+/// constructor: the table's `%` and `@@` paths, and the thrower of `caller` and `arguments`.
+priv fn unnamed(path: str, p: Place) -> bool {
+    path.starts_with("%") || path.contains("@@") || p.name.starts_with("@@") || p.id == js.id.THROW_TYPE_ERROR
+}
+
+/// What differs between the realm and the table, or an empty string.
+priv fn difference(vm: js.Vm) -> str {
+    let found = places(vm)
+    let names = holders(vm)
+    let installed: u64 = 0
+    for id in 0..js.builtins.NATIVE_COUNT {
+        let path = js.builtins.path_of(id)
+        if path.is_empty() || path.starts_with("%") || path.contains("@@") { continue }
+        installed += 1
+        // The initial `Set.prototype.keys` is the `values` function (ECMA-262 24.2.4.8).
+        let expected = if id == js.id.SET_PROTOTYPE_KEYS { js.id.SET_PROTOTYPE_VALUES } else { id }
+        if at_path(vm, found, path, names) != .Some(expected) { return "$path is not native $id" }
+    }
+    let named: u64 = 0
+    for p in found {
+        let path = js.builtins.path_of(p.id)
+        if unnamed(path, p) { continue }
+        // `constructor` leads back from a prototype.
+        if p.name == "constructor" { continue }
+        named += 1
+    }
+    if named != installed { "$named natives have names, and the table has $installed paths" } else { "" }
+}
+
+test "setup installs exactly the paths of the native table" {
+    assert difference(js.natives.world_tests.bare()) == ""
+}
+
+test "a missing, a moved and an extra native are found" {
+    let missing = js.natives.world_tests.bare()
+    let push = js.natives.world_tests.key(mut missing, "push")
+    let array = missing.realm.array
+    missing.delete_own(array, push)
+    assert difference(missing) == "Array.prototype.push is not native ${js.id.ARRAY_PROTOTYPE_PUSH}"
+
+    let swapped = js.natives.world_tests.bare()
+    let global = js.Value.object(swapped.realm.global)
+    let wrong = try js.builtins.new_native(mut swapped, js.id.IS_FINITE)
+    let .Ok(f) = wrong else { return }
+    let done = try js.builtins.set_named(mut swapped, global, "isNaN", f, js.PROP_HIDDEN)
+    assert done is .Ok(_)
+    assert difference(swapped) == "isNaN is not native ${js.id.IS_NA_N}"
+
+    let extra = js.natives.world_tests.bare()
+    let object = js.Value.object(extra.realm.global)
+    let more = try js.builtins.new_native(mut extra, js.id.IS_FINITE)
+    let .Ok(g) = more else { return }
+    let added = try js.builtins.set_named(mut extra, object, "finite", g, js.PROP_HIDDEN)
+    assert added is .Ok(_)
+    assert difference(extra).contains("natives have names")
+}

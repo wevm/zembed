@@ -1,0 +1,251 @@
+// `Map` and `Set` against ECMA-262's own list of entries: a deleted entry stays in the list as an
+// empty one, so an iterator is a position in it (24.1.3 and 24.1.5). A walk mixes writes with
+// steps of up to four iterators, past the size where a collection builds its hash index.
+//
+// The walk with collections in it waits on `js.gc`.
+namespace js.natives.collections_tests
+
+/// A defect planted in the harness, which stands for one in a native.
+@derive(Copy, Eq)
+priv enum Bug {
+    None
+    /// A key set again moves to the end.
+    Reinsert
+    /// `clear` does nothing for the iterators it should empty.
+    ClearSkipped
+    /// -0 and +0 are two keys.
+    SignedZero
+}
+
+priv struct Entry { key: u64, value: u64, live: bool }
+
+@derive(Copy)
+priv struct Cursor { at: u64, kind: u64, done: bool }
+
+/// The specification's state of one collection and its iterators.
+priv struct Model { entries: Vec<Entry>, cursors: Vec<Cursor> }
+
+priv const KEYS: u64 = 48
+priv const CURSORS: u64 = 4
+/// The kind of a cursor that no iterator set yet.
+priv const NO_CURSOR: u64 = 3
+
+/// The key that key code `k` names: code 1 is -0, the same key as code 0, +0.
+priv fn canonical(k: u64) -> u64 { if k == 1 { 0 } else { k } }
+
+priv fn Model.find(m: Model, k: u64) -> Option<u64> {
+    for i in 0..m.entries.len() {
+        if m.entries[i].live && m.entries[i].key == canonical(k) { return .Some(i) }
+    }
+    .None
+}
+
+priv fn Model.size(m: Model) -> u64 {
+    let n: u64 = 0
+    for e in m.entries {
+        if e.live { n += 1 }
+    }
+    n
+}
+
+/// Applies one operation and returns its result.
+priv fn Model.apply(mut m: Model, which: u64, k: u64, v: u64, set: bool) -> str {
+    let found = m.find(k)
+    if which < 7 {
+        match found {
+            .Some(i) => { m.entries[i].value = v },
+            .None => m.entries.push(Entry { key: canonical(k), value: v, live: true }),
+        }
+        return "this"
+    }
+    if which < 9 { return "${found.is_some()}" }
+    if which < 10 {
+        if set { return "${found.is_some()}" }
+        return if found is .Some(i) { "${m.entries[i].value}" } else { "undefined" }
+    }
+    if which < 13 {
+        if found is .Some(i) { m.entries[i].live = false }
+        return "${found.is_some()}"
+    }
+    if which == 13 { return "${m.size()}" }
+    if which == 14 {
+        if v < 6 {
+            for i in 0..m.entries.len() { m.entries[i].live = false }
+        }
+        return "undefined"
+    }
+    if which == 15 {
+        let slot = k % CURSORS
+        m.cursors[slot] = Cursor { at: 0, kind: v % 3, done: false }
+        return "iterator"
+    }
+    let slot = k % CURSORS
+    let c = m.cursors[slot]
+    if c.kind == NO_CURSOR { return "none" }
+    if c.done { return "done" }
+    let at = c.at
+    while at < m.entries.len() && !m.entries[at].live { at += 1 }
+    if at == m.entries.len() {
+        m.cursors[slot].done = true
+        return "done"
+    }
+    m.cursors[slot].at = at + 1
+    let e = m.entries[at]
+    // A Set's value is its key.
+    let value = if set { "k${e.key}" } else { "${e.value}" }
+    match c.kind {
+        0 => "k${e.key}",
+        1 => value,
+        _ => "k${e.key}=$value",
+    }
+}
+
+/// The value of key code `k`: numbers with both zeros and NaN, and strings of both widths, each
+/// made again for every call.
+priv fn key_value(mut vm: js.Vm, k: u64) -> js.Value {
+    if k == 0 { return js.Value.of_u32(0) }
+    if k == 1 { return js.Value.number(-0.0) }
+    if k == 2 { return js.Value.number(std.f64.NAN) }
+    if k == 3 { return js.TRUE }
+    if k == 4 { return js.UNDEFINED }
+    if k < 28 { return js.Value.number((k * k).to_f64() / 4.0) }
+    let name = if k < 38 { "key$k" } else { "日$k" }
+    match try vm.heap.utf8(name) {
+        .Ok(s) => js.Value.string(s),
+        .Err(_) => js.HOLE,
+    }
+}
+
+/// The key code that key `v` came from.
+priv fn key_name(mut vm: js.Vm, v: js.Value) -> str {
+    for k in 0..KEYS {
+        let same = key_value(mut vm, k)
+        if k != 1 && vm.same_value(same, v) { return "k$k" }
+    }
+    if v.is_number() && v.as_number() == 0.0 { "-0" } else { "unknown" }
+}
+
+/// Slot 0 of the stack holds the collection and the next ones its iterators, where a collection
+/// of the heap finds and updates them.
+priv fn native(mut vm: js.Vm, which: u64, k: u64, v: u64, set: bool, bug: Bug) -> str {
+    let this = vm.at(0)
+    let key = key_value(mut vm, if bug == .SignedZero && k == 1 { 5 } else { k })
+    let value = js.Value.number(v.to_f64())
+    let part = if set { js.id.SET_PROTOTYPE_HAS } else { js.id.MAP_PROTOTYPE_HAS }
+    if which < 7 {
+        if bug == .Reinsert { let _ = js.natives.world_tests.run(mut vm, part + 1, this, [key]) }
+        let id = if set { js.id.SET_PROTOTYPE_ADD } else { js.id.MAP_PROTOTYPE_SET }
+        // `Set.prototype.add` ignores a second argument.
+        let ran = js.natives.world_tests.run(mut vm, id, this, [key, value])
+        return show(mut vm, ran)
+    }
+    if which < 9 {
+        let ran = js.natives.world_tests.run(mut vm, part, this, [key])
+        return show(mut vm, ran)
+    }
+    if which < 10 {
+        let id = if set { part } else { js.id.MAP_PROTOTYPE_GET }
+        let ran = js.natives.world_tests.run(mut vm, id, this, [key])
+        return show(mut vm, ran)
+    }
+    if which < 13 {
+        let ran = js.natives.world_tests.run(mut vm, part + 1, this, [key])
+        return show(mut vm, ran)
+    }
+    if which == 13 {
+        let ran = js.natives.world_tests.run(mut vm, part + 3, this, [])
+        return show(mut vm, ran)
+    }
+    if which == 14 {
+        if v >= 6 || bug == .ClearSkipped { return "undefined" }
+        let ran = js.natives.world_tests.run(mut vm, part + 2, this, [])
+        return show(mut vm, ran)
+    }
+    let slot = (k % CURSORS).to_u32() + 1
+    if which == 15 {
+        // `keys`, `values` and `entries` follow `size`.
+        let made = js.natives.world_tests.run(mut vm, part + 4 + (v % 3).to_u32(), this, [])
+        let .Value(it) = made else { return "threw" }
+        vm.put(slot, it)
+        return "iterator"
+    }
+    let it = vm.at(slot)
+    if !it.is_object() { return "none" }
+    let id = if set { js.id.SET_ITERATOR_PROTOTYPE_NEXT } else { js.id.MAP_ITERATOR_PROTOTYPE_NEXT }
+    let .Value(step) = js.natives.world_tests.run(mut vm, id, it, []) else { return "threw" }
+    if js.natives.world_tests.named(mut vm, step, "done") == js.TRUE { return "done" }
+    let item = js.natives.world_tests.named(mut vm, step, "value")
+    let kind = vm.at(slot + CURSORS.to_u32()).as_number()
+    if kind == 0.0 || set && kind == 1.0 { return key_name(mut vm, item) }
+    if kind == 1.0 { return "${item.as_number().to_u64()}" }
+    let name = key_name(mut vm, vm.element(item, 0))
+    let second = vm.element(item, 1)
+    if set { "$name=${key_name(mut vm, second)}" } else { "$name=${second.as_number().to_u64()}" }
+}
+
+priv fn show(mut vm: js.Vm, ran: js.natives.world_tests.Ran) -> str {
+    match ran {
+        .Slow => "slow",
+        .Threw => "threw",
+        .Value(v) => {
+            if v == vm.at(0) { return "this" }
+            if v == js.UNDEFINED { return "undefined" }
+            if v.is_number() { "${v.as_number().to_u64()}" } else { "${v == js.TRUE}" }
+        },
+    }
+}
+
+/// A walk: the codes of its operations.
+priv fn native_log(codes: Vec<u64>, set: bool, collects: bool, bug: Bug) -> Vec<str> {
+    let vm = js.natives.world_tests.realm()
+    let made = if set { try vm.new_object(vm.realm.set, .Set) } else { try vm.new_object(vm.realm.map, .Map) }
+    let .Ok(c) = made else { return [] }
+    for i: u32 in 0..9 { vm.put(i, js.UNDEFINED) }
+    vm.put(0, c)
+    vm.sp = 9
+    let out: Vec<str> = []
+    for code in codes {
+        let which = code % 20
+        let k = code / 256 % KEYS
+        let v = code / 65536 % 100
+        if which == 15 { vm.put((k % CURSORS + 1 + CURSORS).to_u32(), js.Value.number((v % 3).to_f64())) }
+        out.push("$which:${native(mut vm, which, k, v, set, bug)}")
+        if collects && code / 8388608 % 8 == 0 { js.gc.collect(mut vm) }
+    }
+    out
+}
+
+priv fn model_log(codes: Vec<u64>, set: bool) -> Vec<str> {
+    let none = Cursor { at: 0, kind: NO_CURSOR, done: false }
+    let m = Model { entries: [], cursors: [none, none, none, none] }
+    let out: Vec<str> = []
+    for code in codes {
+        let which = code % 20
+        out.push("$which:${m.apply(which, code / 256 % KEYS, code / 65536 % 100, set)}")
+    }
+    out
+}
+
+priv fn walk(name: str, set: bool, collects: bool, bug: Bug) -> verify.Proof<()> {
+    verify.check_compare<Vec<u64>, Vec<str>>(
+        .{ name: name.clone(), seed: 24, trials: 24, shrink_replays: 120 },
+        { mut t: std.Tape => t.vec<u64>(400) { mut t => t.pick(1 << 27) } },
+        { codes: Vec<u64> => native_log(codes, set, collects, bug) },
+        { codes: Vec<u64> => model_log(codes, set) },
+    )
+}
+
+test "Map matches the specification's list under iteration" { walk("map", false, false, .None).assert_ok() }
+
+test "Set matches the specification's list under iteration" { walk("set", true, false, .None).assert_ok() }
+
+test "a collection of the heap keeps a Map's entries and iterators" {
+    walk("map gc", false, true, .None).assert_ok()
+    walk("set gc", true, true, .None).assert_ok()
+}
+
+test "the walk catches planted defects" {
+    verify.breaks("reinsert", walk("map", false, false, .Reinsert), .{}).assert_caught()
+    verify.breaks("clear skipped", walk("map", false, false, .ClearSkipped), .{}).assert_caught()
+    verify.breaks("signed zero", walk("set", true, false, .SignedZero), .{}).assert_caught()
+}
