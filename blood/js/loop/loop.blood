@@ -555,6 +555,7 @@ priv fn append_record(mut vm: js.Vm, l: Block, key: u8) -> bool {
     vm.heap.set_count(at, count)
     assert at >= vm.pinned
     let props = vm.heap.obj(at).props
+    let values: [js.Value; 8] = [js.UNDEFINED; 8]
     for i in 0..count {
         let pos = i.to_u64()
         let x = l.reg(l.record.values[pos])
@@ -570,7 +571,14 @@ priv fn append_record(mut vm: js.Vm, l: Block, key: u8) -> bool {
                 },
             }
         }
-        vm.heap.put_prop(props, i, js.Prop { key: l.record.keys[pos], flags: 0, value })
+        values[pos] = value
+    }
+    // The row is new, so its page needs no mark. A key and its flags, 0 here, share a word.
+    let start = props.to_u64() + 16
+    let table: [u8] = vm.heap.bytes.items.slice_mut(start, start + count.to_u64() * js.PROP_SIZE.to_u64())
+    for i in 0..count.to_u64() {
+        std.bytes.store_u64_le_slice(mut table, i * 16, l.record.keys[i].to_u64())
+        std.bytes.store_u64_le_slice(mut table, i * 16 + 8, values[i].raw)
     }
     if map {
         map_native(mut vm, js.id.MAP_PROTOTYPE_SET, dst, [js.Value.number(l.reg(key)), row])

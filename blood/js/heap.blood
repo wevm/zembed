@@ -629,10 +629,12 @@ pub fn Heap.put_word(mut h: Heap, cell: u32, i: u32, x: u32) { h.put_u32(cell + 
 pub fn Heap.fill_values(mut h: Heap, cell: u32, from: u32, to: u32, v: Value) {
     if from >= to { return }
     h.mark(cell + 16 + from * 8, (to - from) * 8)
-    let i = cell.to_u64() + 16 + from.to_u64() * 8
-    let end = cell.to_u64() + 16 + to.to_u64() * 8
-    while i < end {
-        std.bytes.store_u64_le_slice(mut h.bytes, i, v.raw)
+    let start = cell.to_u64() + 16 + from.to_u64() * 8
+    // The loop's test covers the store's bounds, so the compiler can widen the stores.
+    let slots: [u8] = h.bytes.items.slice_mut(start, start + (to - from).to_u64() * 8)
+    let i: u64 = 0
+    while i + 8 <= slots.len() {
+        std.bytes.store_u64_le_slice(mut slots, i, v.raw)
         i += 8
     }
 }
