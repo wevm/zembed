@@ -3,4 +3,5 @@
 Package {
     name: "files"
     caps: []
+    test_deps: [Dep { name: "verify", source: .Blood }]
 }
