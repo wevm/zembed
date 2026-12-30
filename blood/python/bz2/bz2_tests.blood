@@ -1,0 +1,151 @@
+namespace python.bz2
+
+// Bytes with the runs, repeats and small alphabets that the stages treat apart.
+fn sample(mut t: std.Tape, max: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for _ in 0..t.uint_span(0, 8) {
+        match t.pick(4) {
+            0 => out.push_bytes(t.bytes(40)),
+            1 => {
+                let b = t.pick(3).to_u8()
+                for _ in 0..t.uint_span(1, 300) { out.push(b) }
+            },
+            2 => for _ in 0..t.uint_span(1, 60) { out.push(t.pick(2).to_u8()) },
+            _ => {
+                let part = t.bytes(5)
+                for _ in 0..t.uint_span(1, 40) { out.push_bytes(part) }
+            },
+        }
+    }
+    out.truncate(std.num.min(out.len(), max))
+    out
+}
+
+fn packed(data: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    write_header(mut out, 1)
+    let carry = Carry {}
+    let _ = encode(mut out, data, 1, true, mut carry)
+    out
+}
+
+fn unpacked(bytes: [u8]) -> Option<Vec<u8>> {
+    let out: Vec<u8> = []
+    match try decode(bytes, 32, 1, 0, mut out) {
+        .Ok(end) => if end.done { .Some(out) } else { .None },
+        .Err(_) => .None,
+    }
+}
+
+fn round_trips(bug: bool) -> verify.Proof<()> {
+    verify.check(.{ name: "round trip", seed: 11, trials: 300 }) { mut t =>
+        let data = sample(mut t, 2000)
+        let bytes = packed(data)
+        if bug { bytes[bytes.len() - 5] ^= 1 }
+        unpacked(bytes) == .Some(data)
+    }
+}
+
+test "decoding gives back what encoding packed" { round_trips(false).assert_ok() }
+
+test "the round trip catches a changed stream CRC" {
+    verify.breaks("crc", round_trips(true), .{}).assert_caught()
+}
+
+// The reference transform: every rotation compared byte by byte.
+fn slow_transform(data: [u8], bug: bool) -> (Vec<u8>, u32) {
+    let order: Vec<u64> = []
+    for i in 0..data.len() {
+        let at = order.len()
+        while at > 0 && rotation_less(data, i, order[at - 1], bug) { at -= 1 }
+        order.push(i)
+        for k in 0..order.len() - 1 - at { order[order.len() - 1 - k] = order[order.len() - 2 - k] }
+        order[at] = i
+    }
+    let last: Vec<u8> = []
+    let row: u32 = 0
+    for i in 0..order.len() {
+        last.push(data[(order[i] + data.len() - 1) % data.len()])
+        if order[i] == 0 { row = i.to_u32() }
+    }
+    (last, row)
+}
+
+fn rotation_less(data: [u8], a: u64, b: u64, bug: bool) -> bool {
+    let steps = if bug { std.num.min(data.len(), 4) } else { data.len() }
+    for i in 0..steps {
+        let x = data[(a + i) % data.len()]
+        let y = data[(b + i) % data.len()]
+        if x != y { return x < y }
+    }
+    false
+}
+
+fn transforms_agree(bug: bool) -> verify.Proof<()> {
+    verify.check_compare<Vec<u8>, (Vec<u8>, u32)>(
+        .{ name: "transform", seed: 5, trials: 400 },
+        { mut t: std.Tape =>
+            let data = sample(mut t, 40)
+            data.push(7)
+            data
+        },
+        { data: Vec<u8> =>
+            let last: Vec<u8> = []
+            let row = transform(data, mut last)
+            (last, row)
+        },
+        { data: Vec<u8> => slow_transform(data, bug) },
+    )
+}
+
+test "prefix doubling sorts the rotations" { transforms_agree(false).assert_ok() }
+
+test "the comparison catches an order by four bytes" {
+    verify.breaks("prefix", transforms_agree(true), .{}).assert_caught()
+}
+
+// Each call packs what filled, and the carry takes the odd bits and the CRC to the next.
+test "encoding in two calls writes the stream of one" {
+    let data: Vec<u8> = []
+    for i in 0..210_000 { data.push((i * i / 7 + i / 300).to_u8()) }
+    let out: Vec<u8> = []
+    write_header(mut out, 1)
+    let carry = Carry {}
+    let used = encode(mut out, data[0..205_000], 1, false, mut carry)
+    assert used > 0
+    assert used < 205_000
+    let _ = encode(mut out, data[used..], 1, true, mut carry)
+    assert out == packed(data)
+    assert unpacked(out) == .Some(data)
+}
+
+// A cut stream asks for more and keeps only whole blocks, and the rest follows from there.
+test "decoding resumes at the block a cut fell in" {
+    let data: Vec<u8> = []
+    for i in 0..250_000 { data.push((i / 3 % 251 * (i % 5)).to_u8()) }
+    let bytes = packed(data)
+    let cuts: [u64; 5] = [4, bytes.len() / 3, bytes.len() / 2, bytes.len() - 11, bytes.len() - 1]
+    for cut in cuts {
+        let out: Vec<u8> = []
+        let first = try decode(bytes[0..cut], 32, 1, 0, mut out)
+        let .Ok(part) = first else { assert false
+            return }
+        assert !part.done
+        let rest = try decode(bytes, part.pos, 1, part.crc, mut out)
+        let .Ok(end) = rest else { assert false
+            return }
+        assert end.done
+        assert out == data
+    }
+}
+
+test "any bytes decode, ask for more or are corrupt" (seed: u64, mut t: std.Tape) {
+    let bytes = if t.bool() { t.bytes(300) } else {
+        let whole = packed(sample(mut t, 400))
+        for _ in 0..t.uint_span(1, 3) { whole[t.pick(whole.len())] = t.pick(256).to_u8() }
+        whole
+    }
+    let out: Vec<u8> = []
+    let got = try decode(bytes, t.uint_span(0, 40), 1, 0, mut out)
+    if got is .Ok(end) { assert end.pos <= bytes.len() * 8 + 40 }
+}

@@ -1,0 +1,278 @@
+// Ports the encoder of src/python/nat_bz2.zig at 540b43a6. It runs the stages of bzip2 in order: the
+// run-length pass, a Burrows-Wheeler transform sorted by prefix doubling, move-to-front with zero runs,
+// and one Huffman table of codes up to 17 bits. It writes two copies of the table, since the format
+// needs two, and selects the first for every group of 50 symbols. Its bytes differ from libbzip2's and
+// run somewhat larger, but `bzip2` reads them.
+namespace python.bz2
+
+const MAX_SENT_LEN: u32 = 17
+
+/// The encoder's state between calls: the `count` low bits of `acc` not yet in a whole byte, and the
+/// combined CRC of the blocks written so far. `work` counts the bytes that the blocks sorted.
+@derive(Copy, Eq, Show)
+pub struct Carry { pub acc: u8 = 0, pub count: u8 = 0, pub crc: u32 = 0, pub work: u64 = 0 }
+
+/// Writes bits from the most significant end of each byte.
+struct BitWriter { acc: u64, count: u32 }
+
+@inline(always)
+fn BitWriter.put(mut w: BitWriter, mut out: Vec<u8>, n: u32, v: u32) {
+    w.acc = w.acc << n.to_u64() | v.to_u64()
+    w.count += n
+    while w.count >= 8 {
+        w.count -= 8
+        out.push((w.acc >> w.count.to_u64()).to_u8())
+    }
+}
+
+/// Writes the four-byte header of a stream.
+pub fn write_header(mut out: Vec<u8>, level: u8) {
+    out.push_bytes("BZh")
+    out.push(level + '0')
+}
+
+/// Writes the blocks of `data` at block size `level` and returns how many bytes of `data` they hold.
+/// Unless `final`, it writes only blocks that fill before `data` ends. When `final`, it writes the rest
+/// and the stream's end, padded to a byte.
+pub fn encode(mut out: Vec<u8>, data: [u8], level: u8, final: bool, mut carry: Carry) -> u64 {
+    let limit = block_size(level) - 19
+    let w = BitWriter { acc: carry.acc.to_u64(), count: carry.count.to_u32() }
+    let block: Vec<u8> = []
+    let crc = CRC_START
+    let start: u64 = 0
+    let i: u64 = 0
+    while i < data.len() {
+        let b = data[i]
+        let run: u64 = 1
+        while i + run < data.len() && data[i + run] == b && run < 255 { run += 1 }
+        if block.len() + (if run < 4 { run } else { 5 }) > limit {
+            write_block(mut w, mut out, block, ~crc, mut carry)
+            block.clear()
+            crc = CRC_START
+            start = i
+        }
+        for _ in 0..std.num.min(run, 4) { block.push(b) }
+        if run >= 4 { block.push((run - 4).to_u8()) }
+        for _ in 0..run { crc = crc_byte(crc, b) }
+        i += run
+    }
+    if final {
+        if block.len() > 0 { write_block(mut w, mut out, block, ~crc, mut carry) }
+        w.put(mut out, 24, (END_MAGIC >> 24).to_u32())
+        w.put(mut out, 24, (END_MAGIC & 0xff_ffff).to_u32())
+        w.put(mut out, 32, carry.crc)
+        if w.count > 0 { w.put(mut out, 8 - w.count, 0) }
+        start = data.len()
+    }
+    carry.acc = w.acc.to_u8()
+    carry.count = w.count.to_u8()
+    start
+}
+
+/// Writes one block, the bytes after the run-length pass, whose original bytes have CRC `crc`.
+fn write_block(mut w: BitWriter, mut out: Vec<u8>, block: [u8], crc: u32, mut carry: Carry) {
+    let last: Vec<u8> = []
+    let row = transform(block, mut last)
+    let used: [bool; 256] = [false; 256]
+    for b in block { used[b.to_u64()] = true }
+    let s = to_symbols(last, used)
+    let lens = code_lengths(s.freq, MAX_SENT_LEN)
+    let codes: Vec<u32> = Vec.filled(lens.len(), 0)
+    let code: u32 = 0
+    for len in 1..MAX_SENT_LEN + 1 {
+        for i in 0..lens.len() {
+            if lens[i].to_u32() == len {
+                codes[i] = code
+                code += 1
+            }
+        }
+        code <<= 1
+    }
+    w.put(mut out, 24, (BLOCK_MAGIC >> 24).to_u32())
+    w.put(mut out, 24, (BLOCK_MAGIC & 0xff_ffff).to_u32())
+    w.put(mut out, 32, crc)
+    w.put(mut out, 1, 0)
+    w.put(mut out, 24, row)
+    write_used(mut w, mut out, used)
+    let selectors = (s.syms.len() + GROUP_SIZE - 1) / GROUP_SIZE
+    w.put(mut out, 3, 2)
+    w.put(mut out, 15, selectors.to_u32())
+    for _ in 0..selectors { w.put(mut out, 1, 0) }
+    for _ in 0..2 { write_lengths(mut w, mut out, lens) }
+    for sym in s.syms { w.put(mut out, lens[sym.to_u64()].to_u32(), codes[sym.to_u64()]) }
+    carry.crc = carry.crc.rotate_left(1) ^ crc
+    carry.work += block.len()
+}
+
+/// Writes which bytes are in use: a bit per range of 16, then 16 bits for each range in use.
+fn write_used(mut w: BitWriter, mut out: Vec<u8>, used: [bool; 256]) {
+    let maps: [u32; 16] = [0; 16]
+    let ranges: u32 = 0
+    for i in 0..256 { if used[i] { maps[i / 16] |= 0x8000 >> (i % 16).to_u32() } }
+    for i in 0..16 { if maps[i] != 0 { ranges |= 0x8000 >> i.to_u32() } }
+    w.put(mut out, 16, ranges)
+    for map in maps { if map != 0 { w.put(mut out, 16, map) } }
+}
+
+/// Writes code lengths as bzip2 does: a 5-bit start, then a step up or down per bit pair.
+fn write_lengths(mut w: BitWriter, mut out: Vec<u8>, lens: [u8]) {
+    let at = lens[0]
+    w.put(mut out, 5, at.to_u32())
+    for len in lens {
+        for _ in at..std.num.max(at, len) { w.put(mut out, 2, 2) }
+        for _ in len..std.num.max(at, len) { w.put(mut out, 2, 3) }
+        at = len
+        w.put(mut out, 1, 0)
+    }
+}
+
+/// Sorts the rotations of `block` by prefix doubling with counting sorts, writes the last column into
+/// `last`, and returns the row of the rotation that starts at 0.
+fn transform(block: [u8], mut last: Vec<u8>) -> u32 {
+    let n = block.len().to_u32()
+    let order: Vec<u32> = Vec.filled(block.len(), 0)
+    let rank: Vec<u32> = Vec.with_capacity(block.len())
+    let other: Vec<u32> = Vec.with_capacity(block.len())
+    for i in 0..block.len() {
+        rank.push(block[i].to_u32())
+        other.push(i.to_u32())
+    }
+    count_sort(other, rank, mut order, 256)
+    let classes = renumber(order, mut rank, mut other, 0)
+    let k: u32 = 1
+    while classes < n && k < n {
+        // Ordering by the second half is the current order shifted back by `k`.
+        for i in 0..order.len() { other[i] = if order[i] >= k { order[i] - k } else { order[i] + n - k } }
+        count_sort(other, rank, mut order, classes.to_u64())
+        classes = renumber(order, mut rank, mut other, k)
+        k *= 2
+    }
+    let row: u32 = 0
+    for i in 0..order.len() {
+        let at = order[i]
+        last.push(block[(if at == 0 { n - 1 } else { at - 1 }).to_u64()])
+        if at == 0 { row = i.to_u32() }
+    }
+    row
+}
+
+/// Stably sorts the positions `from` by their `key`, below `keys`, into `to`.
+fn count_sort(from: [u32], key: [u32], mut to: [u32], keys: u64) {
+    let next: Vec<u32> = Vec.filled(keys + 1, 0)
+    for i in from { next[key[i.to_u64()].to_u64() + 1] += 1 }
+    for c in 1..next.len() { next[c] += next[c - 1] }
+    for i in from {
+        let k = key[i.to_u64()].to_u64()
+        to[next[k].to_u64()] = i
+        next[k] += 1
+    }
+}
+
+/// Gives each run of equal pairs (rank, rank at +k) in `order` one new rank, and returns how many ranks
+/// there are. Step 0 compares the ranks alone.
+fn renumber(order: [u32], mut rank: Vec<u32>, mut fresh: Vec<u32>, k: u32) -> u32 {
+    let n = order.len().to_u32()
+    let classes: u32 = 0
+    let before = order[0]
+    fresh[before.to_u64()] = 0
+    for i in 1..order.len() {
+        let at = order[i]
+        let differ = rank[before.to_u64()] != rank[at.to_u64()]
+            || rank[around(before, k, n)] != rank[around(at, k, n)]
+        if differ { classes += 1 }
+        fresh[at.to_u64()] = classes
+        before = at
+    }
+    std.mem.swap(mut rank, mut fresh)
+    classes + 1
+}
+
+@inline(always)
+fn around(at: u32, k: u32, n: u32) -> u64 { (if at + k >= n { at + k - n } else { at + k }).to_u64() }
+
+/// A block's symbols after move-to-front and zero-run coding, ending with EOB, and how often each
+/// occurs.
+struct Symbols { syms: Vec<u16>, freq: Vec<u32> }
+
+fn to_symbols(last: [u8], used: [bool; 256]) -> Symbols {
+    let recent: Vec<u8> = []
+    for i in 0..256 { if used[i] { recent.push(i.to_u8()) } }
+    let end = recent.len() + 1
+    let s = Symbols { syms: [], freq: Vec.filled(end + 1, 0) }
+    let zeros: u64 = 0
+    for b in last {
+        if recent[0] == b {
+            zeros += 1
+            continue
+        }
+        s.emit_zeros(zeros)
+        zeros = 0
+        let j: u64 = 1
+        while recent[j] != b { j += 1 }
+        to_front(mut recent, j)
+        s.emit(j + 1)
+    }
+    s.emit_zeros(zeros)
+    s.emit(end)
+    s
+}
+
+@inline(always)
+fn Symbols.emit(mut s: Symbols, sym: u64) {
+    s.syms.push(sym.to_u16())
+    s.freq[sym] += 1
+}
+
+/// Writes a run of zeros in bijective base 2, with RUNA for 1 and RUNB for 2.
+fn Symbols.emit_zeros(mut s: Symbols, zeros: u64) {
+    let left = zeros
+    while left > 0 {
+        s.emit(1 - left % 2)
+        left = (left - 1) / 2
+    }
+}
+
+/// Code lengths of at most `max` bits for `freq`, built as Huffman codes and rebuilt with flatter
+/// weights while one runs longer, as libbzip2 does.
+fn code_lengths(freq: [u32], max: u32) -> Vec<u8> {
+    let weight: Vec<u64> = []
+    for f in freq { weight.push(std.num.max(f, 1).to_u64()) }
+    let lens: Vec<u8> = []
+    while true {
+        let w = weight.clone()
+        let parent: Vec<u64> = Vec.filled(freq.len() * 2, 0)
+        let live: Vec<bool> = Vec.filled(freq.len(), true)
+        for _ in 1..freq.len() {
+            let a = lightest(w, live)
+            live[a] = false
+            let b = lightest(w, live)
+            live[b] = false
+            parent[a] = w.len()
+            parent[b] = w.len()
+            w.push(w[a] + w[b])
+            live.push(true)
+        }
+        lens.clear()
+        let longest: u32 = 0
+        for i in 0..freq.len() {
+            let depth: u32 = 0
+            let at = i
+            while at != w.len() - 1 {
+                at = parent[at]
+                depth += 1
+            }
+            lens.push(depth.to_u8())
+            longest = std.num.max(longest, depth)
+        }
+        if longest <= max { break }
+        for i in 0..weight.len() { weight[i] = 1 + weight[i] / 2 }
+    }
+    lens
+}
+
+/// The first of the lightest live nodes.
+fn lightest(w: [u64], live: [bool]) -> u64 {
+    let best = w.len()
+    for i in 0..w.len() { if live[i] && (best == w.len() || w[i] < w[best]) { best = i } }
+    best
+}
