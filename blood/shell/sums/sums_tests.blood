@@ -1,0 +1,88 @@
+namespace shell.sums
+
+fn hex_of(algo: u64, data: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    push_hex(mut out, digest(algo, data))
+    out
+}
+
+// Python's hashlib gives these digests of `abc`.
+test "digests of abc" {
+    assert hex_of(0, "abc") == b"900150983cd24fb0d6963f7d28e17f72"
+    assert hex_of(1, "abc") == b"a9993e364706816aba3e25717850c26c9cd0d89d"
+    assert hex_of(2, "abc") == b"23097d223405d8228642a477bda255b32aadbce4bda0b3f7e36c9da7"
+    assert hex_of(3, "abc") == b"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    assert hex_of(4, "abc") == b"cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7"
+    assert hex_of(5, "abc") == b"ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f"
+    assert hex_of(6, "abc") == b"ba80a53f981c4d0d6a2797b69f12f6e94c212f14685ac4b74b12bb6fdbffa2d17d87c5392aab792dc252d5de4533cc9518d38aa8dbf1925ab92386edd4009923"
+    assert hex_of(7, "abc") == b"4634270f707b6a54daae7530460842e20e37ed265ceee9a43e8924aa"
+    assert hex_of(8, "abc") == b"53048e2681941ef99b2e29b76b4c7dabe4c2d0c634fc6d46e0e2f13107e7af23"
+}
+
+// hashlib gives these for runs of zeros that end near a block.
+test "digests at the edges of a block" {
+    let rows: [(u64, str, str); 10] = [
+        (55, "4e98aa1562616618f0c83d6c1cb40ee01b0ffa30015cac26aed87b85", "e2feb3ff28b75ce748f128eb8eda46a859b3c2c235ef5bf911c24c1d"),
+        (56, "f166029306bb47ba1d5a2d68603f0bf3cd48162bf186711ace308a08", "556bd9f7bc456d5a75aeb1e5e14cedcf6f2bd9b43f41b604ae7bd1ac"),
+        (63, "d564153eaf9d87518238859563c7060b875c47b1b39d98b805448cbc", "73953388664fd5aa650de86bc6696901e2a36e51d0f7c2b3d6c1ca9a"),
+        (64, "7f40dbdc1628fba73cdd7f8b2489d398b067f3b252b971171fb5f4a1", "fc5d6aed7146d6747dd6fca075f9fe5a30a4c0c9ff67effc484f10b5"),
+        (111, "3e4fc8cc1265b73e7ab857d3b78d84c481d4a8d7641792f5d2d450d0", "074a0d1accb434fcb8d5cf3995d9f0275e49b2da8c3dab8601bb0738"),
+        (112, "7802ccf8034072805bcabc1487718da25f3894848cb43ac509b9f4b7", "43bc64c47bfdf2169d2e9fb08fb3bf23094943a1f158d3a227c59208"),
+        (119, "39893685484f43db8e47988043e4e0685f450a4b523731d58252a3d4", "b612df5d349adc58baad75ef0fc55394bd622902d5ec8b29fc75c315"),
+        (120, "2dce841a58d6594e54d885eb3e9a3c856d64f46a77ea9de1a2f66284", "e84f46a83dcdb4368837498f4a3e674d40ebea1bc04b6db36b774486"),
+        (127, "2f0bebdeb7b61000b73d98f6d99f5c0e58c380c8c4fb081dcb27079d", "8f0cf8952d268aa0e840a2b3f6bc2bf05caa6c67acae0bfd7bc84d79"),
+        (128, "e830996fbfcb01498dd29e0a8360352e2f6b31ffb8c7565e2977c17f", "fb7ecb83c5da42cc8913000073296c8e852e3536919706d2d3887004"),
+    ]
+    for (n, cut, narrow) in rows {
+        let data: Vec<u8> = Vec.filled(n, '0')
+        assert hex_of(7, data) == std.bytes.of_str(cut)
+        assert hex_of(2, data) == std.bytes.of_str(narrow)
+    }
+}
+
+fn bytes_of(mut t: std.Tape, alphabet: str, most: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for _ in 0..t.pick(most) { out.push(alphabet.byte(t.pick(alphabet.len()))) }
+    out
+}
+
+fn lines_read_back(bug: bool) -> verify.Proof<()> {
+    verify.check(.{ name: "lines", seed: 21, trials: 1500 }) { mut t =>
+        let algo = t.pick(7)
+        let data = bytes_of(mut t, "ab\0\n", 200)
+        let name = bytes_of(mut t, "ab \\\n\r(=)*", 12)
+        name.push('x')
+        let style = Style { binary: t.bool(), tag: t.bool() }
+        // The reader takes any line with `) = ` for a tagged one, as the Zig engine does.
+        if shell.find_text(name, 0, ") = ") is .Some(_) { return true }
+        let line: Vec<u8> = []
+        push_line(mut line, algo, style, name, digest(algo, data))
+        let end = line.try_pop()
+        let .Some(got) = parse_line(line, algo, !style.tag && algo > 0 && algo < 6 && t.bool()) else { return false }
+        if bug { data.push(0) }
+        end == .Some('\n') && got.name == name && got.algo == algo && got.holds(data)
+    }
+}
+
+test "a check reads the line that a sum wrote" { lines_read_back(false).assert_ok() }
+
+test "the line law catches a changed file" { verify.breaks("changed", lines_read_back(true), .{}).assert_caught() }
+
+test "lines that name no digest" {
+    assert parse_line("", MD5, false) is .None
+    assert parse_line("900150983cd24fb0d6963f7d28e17f72", MD5, false) is .None
+    assert parse_line("900150983cd24fb0d6963f7d28e17f7  a", MD5, false) is .None
+    assert parse_line("900150983cd24fb0d6963f7d28e17f7g  a", MD5, false) is .None
+    assert parse_line("SHA1 (a) = 900150983cd24fb0d6963f7d28e17f72", MD5, false) is .None
+    assert parse_line("\\900150983cd24fb0d6963f7d28e17f72  a\\", MD5, false) is .None
+}
+
+test "warnings of a check" {
+    let out: Vec<u8> = []
+    let t = Tally { lines: 3, bad: 1, unread: 2, mismatched: 1 }
+    t.push_warnings(mut out, "md5sum")
+    assert out == b"md5sum: WARNING: 1 line is improperly formatted\nmd5sum: WARNING: 2 listed files could not be read\nmd5sum: WARNING: 1 computed checksum did NOT match\n"
+    assert !t.passed(false)
+    assert Tally { lines: 1, bad: 1 }.passed(false)
+    assert !Tally { lines: 1, bad: 1 }.passed(true)
+}

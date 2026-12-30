@@ -1,0 +1,359 @@
+// Ports the LZMA decoder that src/python/nat_lzma.zig takes from std.compress.lzma of Zig 0.17.1, at
+// 540b43a6. One model serves the `.lzma` format and the chunks of LZMA2. The output so far is the
+// dictionary, so a match copies from it. Zig's circular dictionary appends after it wraps, which writes
+// past its memory, and this one keeps the bytes that the format defines.
+namespace python.lzma
+
+/// Why a decode stopped early: the input ended, the bytes are invalid, or they use a feature that this
+/// decoder lacks.
+@derive(Copy, Eq, Show)
+pub enum Fault { More, Corrupt, Unsupported }
+
+/// The literal and position bits of a stream.
+@derive(Copy, Eq, Show)
+pub struct Props { pub lc: u8, pub lp: u8, pub pb: u8 }
+
+/// Splits the packed byte that streams store their properties in.
+fn Props.unpack(byte: u8) -> Props fails { Fault } {
+    if byte >= 225 { fail Fault.Corrupt }
+    Props { lc: byte % 9, lp: byte / 9 % 5, pb: byte / 45 }
+}
+
+/// A probability of one half, from which each adaptive bit starts.
+const HALF: u16 = 0x400
+
+struct Range { data: [u8], at: u64, range: u32, code: u32 }
+
+fn Range.new(data: [u8], at: u64) -> Range fails { Fault } {
+    if at >= data.len() { fail Fault.More }
+    if data[at] != 0 { fail Fault.Corrupt }
+    if data.len() - at < 5 { fail Fault.More }
+    Range { data, at: at + 5, range: ~0, code: std.bytes.load_u32_be(data, at + 1) }
+}
+
+@inline(always)
+fn Range.refill(mut r: Range) fails { Fault } {
+    if r.range < 1 << 24 {
+        if r.at >= r.data.len() { fail Fault.More }
+        r.range <<= 8
+        r.code = r.code << 8 ^ r.data[r.at].to_u32()
+        r.at += 1
+    }
+}
+
+/// Decodes one bit and moves its probability toward it.
+@inline(always)
+fn Range.bit(mut r: Range, mut prob: u16) -> u32 fails { Fault } {
+    let bound = (r.range >> 11) * prob.to_u32()
+    let bit: u32 = 0
+    if r.code < bound {
+        prob += (0x800 - prob) >> 5
+        r.range = bound
+    } else {
+        prob -= prob >> 5
+        r.code -= bound
+        r.range -= bound
+        bit = 1
+    }
+    r.refill()?
+    bit
+}
+
+/// Decodes `count` bits of even odds.
+fn Range.direct(mut r: Range, count: u32) -> u64 fails { Fault } {
+    let v: u64 = 0
+    for _ in 0..count {
+        r.range >>= 1
+        let bit = r.code >= r.range
+        if bit { r.code -= r.range }
+        r.refill()?
+        v = v << 1 | (if bit { 1 } else { 0 })
+    }
+    v
+}
+
+/// Decodes `bits` bits from the top through the bit tree that starts at `from`.
+@inline(always)
+fn Range.tree(mut r: Range, mut probs: [u16], from: u64, bits: u32) -> u64 fails { Fault } {
+    let node: u64 = 1
+    for _ in 0..bits { node = node << 1 | r.bit(mut probs[from + node])?.to_u64() }
+    node - (1 << bits.to_u64())
+}
+
+/// Decodes `bits` bits from the bottom through the bit tree that starts at `from`.
+fn Range.reverse_tree(mut r: Range, mut probs: [u16], from: u64, bits: u32) -> u64 fails { Fault } {
+    let node: u64 = 1
+    let v: u64 = 0
+    for i in 0..bits.to_u64() {
+        let bit = r.bit(mut probs[from + node])?.to_u64()
+        node = node << 1 | bit
+        v |= bit << i
+    }
+    v
+}
+
+/// The model of match lengths, less the least length of 2.
+struct Lengths {
+    choice: u16 = 0x400
+    choice2: u16 = 0x400
+    low: [u16; 128] = [0x400; 128]
+    mid: [u16; 128] = [0x400; 128]
+    high: [u16; 256] = [0x400; 256]
+}
+
+fn Lengths.next(mut l: Lengths, mut r: Range, position: u64) -> u64 fails { Fault } {
+    let long = r.bit(mut l.choice)?
+    if long == 0 { return r.tree(mut l.low, position * 8, 3)? }
+    let longest = r.bit(mut l.choice2)?
+    if longest == 0 {
+        let v = r.tree(mut l.mid, position * 8, 3)?
+        return v + 8
+    }
+    let v = r.tree(mut l.high, 0, 8)?
+    v + 16
+}
+
+/// The adaptive state of a stream.
+struct Model {
+    props: Props
+    literal: Vec<u16>
+    state: u64 = 0
+    rep: [u64; 4] = [0; 4]
+    is_match: [u16; 192] = [0x400; 192]
+    is_rep: [u16; 12] = [0x400; 12]
+    is_rep0: [u16; 12] = [0x400; 12]
+    is_rep1: [u16; 12] = [0x400; 12]
+    is_rep2: [u16; 12] = [0x400; 12]
+    is_rep0_long: [u16; 192] = [0x400; 192]
+    slots: [u16; 256] = [0x400; 256]
+    distances: [u16; 115] = [0x400; 115]
+    align: [u16; 16] = [0x400; 16]
+    lengths: Lengths = Lengths {}
+    rep_lengths: Lengths = Lengths {}
+}
+
+fn Model.new(props: Props) -> Model {
+    Model { props, literal: Vec.filled(0x300 << (props.lc + props.lp).to_u64(), HALF) }
+}
+
+/// The dictionary: the output from `base` on, of which a match reaches at most `size` back.
+struct Window { base: u64, size: u64 }
+
+/// Decodes one literal or match onto `out`, and returns whether it was the end marker instead.
+@inline(always)
+fn Model.step(mut m: Model, mut r: Range, w: Window, mut out: Vec<u8>) -> bool fails { Fault } {
+    let len = out.len() - w.base
+    let position = len & ((1 << m.props.pb.to_u64()) - 1)
+    let is_match = r.bit(mut m.is_match[m.state << 4 | position])?
+    if is_match == 0 {
+        let byte = m.next_literal(mut r, w, out)?
+        out.push(byte)
+        m.state = if m.state < 4 { 0 } else if m.state < 10 { m.state - 3 } else { m.state - 6 }
+        return false
+    }
+    let is_rep = r.bit(mut m.is_rep[m.state])?
+    let n: u64 = 0
+    if is_rep == 1 {
+        let older = r.bit(mut m.is_rep0[m.state])?
+        if older == 0 {
+            let long = r.bit(mut m.is_rep0_long[m.state << 4 | position])?
+            if long == 0 {
+                m.state = if m.state < 7 { 9 } else { 11 }
+                repeat(mut out, w, m.rep[0] + 1, 1)?
+                return false
+            }
+        } else {
+            m.recall(mut r)?
+        }
+        n = m.rep_lengths.next(mut r, position)?
+        m.state = if m.state < 7 { 8 } else { 11 }
+    } else {
+        n = m.lengths.next(mut r, position)?
+        m.state = if m.state < 7 { 7 } else { 10 }
+        let distance = m.next_distance(mut r, n)?
+        m.rep = [distance, m.rep[0], m.rep[1], m.rep[2]]
+        if distance == 0xffff_ffff {
+            if r.code != 0 { fail Fault.Corrupt }
+            return true
+        }
+    }
+    repeat(mut out, w, m.rep[0] + 1, n + 2)?
+    false
+}
+
+/// Moves the older distance that the next bits name to the front.
+fn Model.recall(mut m: Model, mut r: Range) fails { Fault } {
+    let second = r.bit(mut m.is_rep1[m.state])?
+    if second == 0 {
+        m.rep = [m.rep[1], m.rep[0], m.rep[2], m.rep[3]]
+        return
+    }
+    let third = r.bit(mut m.is_rep2[m.state])?
+    m.rep = if third == 0 {
+        [m.rep[2], m.rep[0], m.rep[1], m.rep[3]]
+    } else {
+        [m.rep[3], m.rep[0], m.rep[1], m.rep[2]]
+    }
+}
+
+fn Model.next_literal(mut m: Model, mut r: Range, w: Window, out: [u8]) -> u8 fails { Fault } {
+    let len = out.len() - w.base
+    let prev: u64 = if len == 0 { 0 } else { out[out.len() - 1].to_u64() }
+    let lc = m.props.lc.to_u64()
+    let row = (len & ((1 << m.props.lp.to_u64()) - 1)) << lc | prev >> (8 - lc)
+    let from = row * 0x300
+    let node: u64 = 1
+    if m.state >= 7 {
+        let distance = m.rep[0] + 1
+        if distance > w.size || distance > len { fail Fault.Corrupt }
+        // After a match, the byte at its distance is a poor guess, and each bit until they differ has a
+        // model that knows it.
+        let guess = out[out.len() - distance].to_u64()
+        while node < 0x100 {
+            let expected = guess >> 7 & 1
+            guess <<= 1
+            let bit = r.bit(mut m.literal[from + ((1 + expected) << 8) + node])?.to_u64()
+            node = node << 1 | bit
+            if bit != expected { break }
+        }
+    }
+    while node < 0x100 { node = node << 1 | r.bit(mut m.literal[from + node])?.to_u64() }
+    (node - 0x100).to_u8()
+}
+
+/// Decodes a distance less 1, after a match of `length` more than the least.
+fn Model.next_distance(mut m: Model, mut r: Range, length: u64) -> u64 fails { Fault } {
+    let slot = r.tree(mut m.slots, std.num.min(length, 3) * 64, 6)?
+    if slot < 4 { return slot }
+    let extra = (slot >> 1) - 1
+    let high = (2 | slot & 1) << extra
+    if slot < 14 {
+        let low = r.reverse_tree(mut m.distances, high - slot, extra.to_u32())?
+        return high + low
+    }
+    let middle = r.direct(extra.to_u32() - 4)?
+    let low = r.reverse_tree(mut m.align, 0, 4)?
+    high + (middle << 4) + low
+}
+
+/// Repeats the `n` bytes that start `distance` back, which may overlap what they write.
+@inline(always)
+fn repeat(mut out: Vec<u8>, w: Window, distance: u64, n: u64) fails { Fault } {
+    let at = out.len()
+    if distance > w.size || distance > at - w.base { fail Fault.Corrupt }
+    out.resize_u8(at + n, 0)
+    if distance >= n {
+        out.copy_within(at, at - distance, n)
+    } else {
+        for i in at..at + n { out[i] = out[i - distance] }
+    }
+}
+
+/// Decodes a raw LZMA1 stream at `at` up to its end marker, and returns the position after it. The output
+/// so far stays on `out` when the input ends early.
+pub fn decode_lzma1(data: [u8], at: u64, props: Props, dict_size: u32, mut out: Vec<u8>) -> u64 fails { Fault } {
+    let r = Range.new(data, at)?
+    let m = Model.new(props)
+    let w = Window { base: out.len(), size: dictionary(dict_size) }
+    while true {
+        let ended = m.step(mut r, w, mut out)?
+        if ended { break }
+    }
+    r.at
+}
+
+/// The least dictionary that a decoder keeps is 4 KiB.
+fn dictionary(size: u32) -> u64 { std.num.max(size, 0x1000).to_u64() }
+
+/// Decodes a legacy `.lzma` stream: a 13-byte header, then LZMA1 data that ends at the size the header
+/// names, or at its end marker. Returns the bytes it used.
+pub fn decode_alone(data: [u8], mut out: Vec<u8>) -> u64 fails { Fault } {
+    if data.len() < 13 { fail Fault.More }
+    let props = Props.unpack(data[0])?
+    let dict_size = std.bytes.load_u32_le(data, 1)
+    let size = std.bytes.load_u64_le(data, 5)
+    if size == ~0 { return decode_lzma1(data, 13, props, dict_size, mut out)? }
+    let r = Range.new(data, 13)?
+    let m = Model.new(props)
+    let w = Window { base: out.len(), size: dictionary(dict_size) }
+    while out.len() - w.base < size {
+        match try m.step(mut r, w, mut out) {
+            .Ok(true) => break,
+            .Ok(false) => {},
+            .Err(fault) => {
+                // A stream of a known size gives out whole dictionaries until it ends.
+                let made = out.len() - w.base
+                out.truncate(w.base + made - made % w.size)
+                fail fault
+            },
+        }
+    }
+    if out.len() - w.base != size { fail Fault.Corrupt }
+    r.at
+}
+
+/// Decodes a raw LZMA2 stream at `at` up to its end marker, and returns the position after it. When the
+/// input ends early, `out` keeps what came before the last dictionary reset.
+pub fn decode_lzma2(data: [u8], at: u64, mut out: Vec<u8>) -> u64 fails { Fault } {
+    let w = Window { base: out.len(), size: ~0 }
+    match try chunks(data, at, mut w, mut out) {
+        .Ok(end) => end,
+        .Err(fault) => {
+            out.truncate(w.base)
+            fail fault
+        },
+    }
+}
+
+fn chunks(data: [u8], start: u64, mut w: Window, mut out: Vec<u8>) -> u64 fails { Fault } {
+    let m = Model.new(Props { lc: 0, lp: 0, pb: 0 })
+    let at = start
+    while true {
+        if at >= data.len() { fail Fault.More }
+        let control = data[at]
+        at += 1
+        if control == 0 { break }
+        if control <= 2 {
+            if data.len() - at < 2 { fail Fault.More }
+            let size = std.bytes.load_u16_be(data, at).to_u64() + 1
+            at += 2
+            if control == 1 { w.base = out.len() }
+            if data.len() - at < size { fail Fault.More }
+            out.push_bytes(data[at..at + size])
+            at += size
+        } else {
+            if control < 0x80 { fail Fault.Corrupt }
+            at = packed_chunk(data, at, control, mut m, mut w, mut out)?
+        }
+    }
+    at
+}
+
+/// Decodes the LZMA chunk whose control byte is before `start`, and returns the position after it.
+fn packed_chunk(
+    data: [u8], start: u64, control: u8, mut m: Model, mut w: Window, mut out: Vec<u8>,
+) -> u64 fails { Fault } {
+    if data.len() - start < 4 { fail Fault.More }
+    let size = ((control & 0x1f).to_u64() << 16 | std.bytes.load_u16_be(data, start).to_u64()) + 1
+    let packed = std.bytes.load_u16_be(data, start + 2).to_u64() + 1
+    let at = start + 4
+    let reset = control >> 5 & 3
+    if reset == 3 { w.base = out.len() }
+    if reset >= 2 {
+        if at >= data.len() { fail Fault.More }
+        let props = Props.unpack(data[at])?
+        if props.lc + props.lp > 4 { fail Fault.Corrupt }
+        at += 1
+        m = Model.new(props)
+    } else if reset == 1 {
+        m = Model.new(m.props)
+    }
+    let end = out.len() + size
+    let r = Range.new(data, at)?
+    while out.len() < end {
+        let ended = m.step(mut r, w, mut out)?
+        if ended { break }
+    }
+    if out.len() != end || r.at - at != packed { fail Fault.Corrupt }
+    r.at
+}

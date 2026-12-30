@@ -1,0 +1,92 @@
+// Ports the LZMA1 encoder of src/python/nat_lzma.zig at 540b43a6. It writes each byte as a literal
+// through the range coder, then the end marker, so a stream with no repeats has liblzma's bytes.
+namespace python.lzma
+
+/// The range encoder of the LZMA SDK. A byte waits in `cache`, with the 0xff bytes after it counted, until
+/// a carry can no longer reach it.
+struct Encoder { low: u64 = 0, range: u32 = 0xffff_ffff, cache: u8 = 0, held: u64 = 1 }
+
+fn Encoder.shift(mut e: Encoder, mut out: Vec<u8>) {
+    if e.low < 0xff00_0000 || e.low >> 32 != 0 {
+        let carry = (e.low >> 32).to_u8()
+        out.push(e.cache.wrapping_add(carry))
+        for _ in 1..e.held { out.push(255u8.wrapping_add(carry)) }
+        e.held = 0
+        e.cache = (e.low >> 24 & 255).to_u8()
+    }
+    e.held += 1
+    e.low = (e.low & 0xff_ffff) << 8
+}
+
+@inline(always)
+fn Encoder.refill(mut e: Encoder, mut out: Vec<u8>) {
+    while e.range < 1 << 24 {
+        e.range <<= 8
+        e.shift(mut out)
+    }
+}
+
+@inline(always)
+fn Encoder.bit(mut e: Encoder, mut prob: u16, bit: u32, mut out: Vec<u8>) {
+    let bound = (e.range >> 11) * prob.to_u32()
+    if bit == 0 {
+        e.range = bound
+        prob += (0x800 - prob) >> 5
+    } else {
+        e.low += bound.to_u64()
+        e.range -= bound
+        prob -= prob >> 5
+    }
+    e.refill(mut out)
+}
+
+/// Encodes the low `bits` bits of `value` from the top through the bit tree that starts at `from`.
+@inline(always)
+fn Encoder.tree(mut e: Encoder, mut probs: [u16], from: u64, bits: u32, value: u32, mut out: Vec<u8>) {
+    let node: u32 = 1
+    for i in 0..bits {
+        let bit = value >> (bits - 1 - i) & 1
+        e.bit(mut probs[from + node.to_u64()], bit, mut out)
+        node = node << 1 | bit
+    }
+}
+
+/// Writes `data` as a raw LZMA1 stream of literals.
+pub fn encode_lzma1(mut out: Vec<u8>, data: [u8], props: Props) {
+    let e = Encoder {}
+    // The state stays 0 with only literals, so each array needs one row.
+    let literal: Vec<u16> = Vec.filled(0x300 << (props.lc + props.lp).to_u64(), HALF)
+    let is_match: [u16; 16] = [HALF; 16]
+    let pb_mask: u64 = (1 << props.pb.to_u64()) - 1
+    let lp_mask: u64 = (1 << props.lp.to_u64()) - 1
+    let lc = props.lc.to_u64()
+    let prev: u64 = 0
+    for i in 0..data.len() {
+        e.bit(mut is_match[i & pb_mask], 0, mut out)
+        let row = (i & lp_mask) << lc | prev >> (8 - lc)
+        e.tree(mut literal, row * 0x300, 8, data[i].to_u32(), mut out)
+        prev = data[i].to_u64()
+    }
+    e.bit(mut is_match[data.len() & pb_mask], 1, mut out)
+    e.end_marker(mut out)
+    for _ in 0..5 { e.shift(mut out) }
+}
+
+/// Encodes the rest of a match of length 2 at distance 0xffffffff.
+fn Encoder.end_marker(mut e: Encoder, mut out: Vec<u8>) {
+    let fresh: [u16; 64] = [HALF; 64]
+    let is_rep = HALF
+    let is_long = HALF
+    e.bit(mut is_rep, 0, mut out)
+    e.bit(mut is_long, 0, mut out)
+    e.tree(mut fresh, 0, 3, 0, mut out)
+    fresh = [HALF; 64]
+    e.tree(mut fresh, 0, 6, 63, mut out)
+    for _ in 0..26 {
+        e.range >>= 1
+        e.low += e.range.to_u64()
+        e.refill(mut out)
+    }
+    fresh = [HALF; 64]
+    e.tree(mut fresh, 0, 4, 15, mut out)
+}

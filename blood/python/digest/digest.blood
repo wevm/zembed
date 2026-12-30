@@ -1,0 +1,85 @@
+// Ports the hash states of src/python/nat_hash.zig at 540b43a6. A hash object keeps its state in bytes
+// on the Python heap, so snapshots carry it. The first byte names the algorithm, and the rest holds
+// fixed-width little-endian fields.
+namespace python.digest
+
+// The algorithms, numbered as the library modules pass them.
+pub const MD5: u8 = 0
+pub const SHA1: u8 = 1
+pub const SHA224: u8 = 2
+pub const SHA256: u8 = 3
+pub const SHA384: u8 = 4
+pub const SHA512: u8 = 5
+pub const SHA3_224: u8 = 6
+pub const SHA3_256: u8 = 7
+pub const SHA3_384: u8 = 8
+pub const SHA3_512: u8 = 9
+pub const SHAKE_128: u8 = 10
+pub const SHAKE_256: u8 = 11
+pub const BLAKE2B: u8 = 12
+pub const BLAKE2S: u8 = 13
+pub const ALGO_COUNT: u8 = 14
+
+/// The size of the state of `algo`, its first byte included.
+pub fn state_len(algo: u8) -> u64 {
+    1 + (if algo <= SHA512 {
+        Chain.of(algo).len()
+    } else if algo <= SHAKE_256 {
+        SPONGE_LEN
+    } else {
+        blake2_len(blake2_word(algo))
+    })
+}
+
+/// Whether `state` can belong to a hash: a known algorithm, its length, and fields within bounds.
+pub fn is_valid(state: [u8]) -> bool {
+    if state.len() == 0 || state[0] >= ALGO_COUNT || state.len() != state_len(state[0]) { return false }
+    let algo = state[0]
+    if algo <= SHA512 {
+        let h = Chain.of(algo)
+        h.held(state[1..]) < h.block
+    } else if algo <= SHAKE_256 {
+        state[201].to_u64() < rate_of(algo)
+    } else {
+        blake2_valid(blake2_word(algo), state[1..])
+    }
+}
+
+/// The state of a fresh hash of any algorithm but BLAKE2, which takes `blake2_fresh`.
+pub fn fresh(algo: u8) -> Vec<u8> {
+    let state: Vec<u8> = Vec.filled(state_len(algo), 0)
+    state[0] = algo
+    if algo <= SHA512 { Chain.of(algo).fresh(mut state.slice_mut(1, state.len())) }
+    state
+}
+
+/// Feeds `data` to a valid state.
+pub fn update(mut state: [u8], data: [u8]) {
+    let end = state.len()
+    update_body(state[0], mut state[1..end], data)
+}
+
+fn update_body(algo: u8, mut body: [u8], data: [u8]) {
+    if algo <= SHA512 {
+        Chain.of(algo).update(mut body, data)
+    } else if algo <= SHAKE_256 {
+        sponge_absorb(mut body, rate_of(algo), data)
+    } else {
+        blake2_update(blake2_word(algo), mut body, data)
+    }
+}
+
+/// The digest of a valid state. Only SHAKE reads `len`.
+pub fn digest(state: [u8], len: u64) -> Vec<u8> {
+    let algo = state[0]
+    let body = state[1..].to_vec()
+    if algo <= SHA512 {
+        Chain.of(algo).finish(mut body)
+    } else if algo <= SHAKE_256 {
+        let rate = rate_of(algo)
+        let shake = algo >= SHAKE_128
+        sponge_squeeze(mut body, rate, if shake { 0x1f } else { 0x06 }, if shake { len } else { (200 - rate) / 2 })
+    } else {
+        blake2_finish(blake2_word(algo), mut body)
+    }
+}

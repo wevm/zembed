@@ -1,0 +1,652 @@
+// Ports the matcher of src/python/sre.zig at 540b43a6. It runs the code that CPython's `re` compiler
+// emits (`re/_compiler.py`, magic 20230612) and follows the design of RustPython's port of CPython's
+// `sre` (`crates/sre_engine/src/engine.rs` at RustPython `b20b72c`, MIT).
+//
+// The matcher never calls itself. A frame that needs a sub-match pushes itself on an explicit stack
+// and resumes at its `jump` with the sub-match's result, as `sre_lib.h` does with its `DO_JUMP`
+// macros. Every opcode and every scanned character charges fuel, so a catastrophic pattern ends at
+// the fuel limit.
+namespace python.sre
+
+/// A character of a subject: `u8` for bytes and ASCII text, `u32` for decoded text.
+pub trait Unit { fn code(c: Self) -> u32; }
+
+impl Unit for u8 {
+    @inline(always)
+    fn code(c: u8) -> u32 { c.to_u32() }
+}
+
+impl Unit for u32 {
+    @inline(always)
+    fn code(c: u32) -> u32 { c }
+}
+
+/// One search or match over `s[start..end]`. `match_all` and `must_advance` bind the top level: a
+/// match that ends at `end`, and a match that is not empty at `start`.
+@derive(Copy)
+pub struct Request<T> {
+    pub code: Code
+    pub s: [T]
+    pub start: u32
+    pub end: u32
+    pub match_all: bool = false
+    pub must_advance: bool = false
+}
+
+// Where a frame resumes when its sub-match returns.
+@derive(Copy, Eq)
+enum Resume {
+    Op
+    Assert
+    AssertNot
+    BranchNext
+    BranchTried
+    Repeat
+    UntilBacktrack
+    MaxUntilBody
+    UntilTail
+    MinUntilTail
+    MinUntilBody
+    RepeatOneTail
+    RepeatOneTried
+    MinRepeatOneTail
+    MinRepeatOneTried
+    Atomic
+    PossessiveMin
+    PossessiveMinTried
+    PossessiveMore
+    PossessiveMoreTried
+}
+
+/// A frame of the matcher: where it stands in the subject and the code.
+@derive(Copy)
+struct Frame {
+    pos: u32
+    code: u32
+    toplevel: bool
+    resume: Resume = .Op
+    repeat: u32 = NO_REPEAT
+    count: i64 = -1
+    depth: u32 = 0
+}
+
+/// What one step of a frame produced: a sub-match to run, a result for its parent, an opcode
+/// dispatch, or another turn of its resume switch.
+@derive(Copy)
+enum Outcome { Child(Frame), Done(bool), Dispatch, Again }
+
+@inline(always)
+fn Request.char<T: Unit>(e: Request<T>, pos: u32) -> u32 { e.s[pos.to_u64()].code() }
+
+@inline(always)
+fn Request.peek<T: Unit>(e: Request<T>, f: Frame, off: u32) -> u32 { e.code.at(f.code.saturating_add(off)) }
+
+/// Moves past the block whose length is `off` words after the opcode.
+@inline(always)
+fn Request.skip_from<T: Unit>(e: Request<T>, mut f: Frame, off: u32) {
+    f.code = f.code.saturating_add(e.peek(f, off).saturating_add(1))
+}
+
+@inline(always)
+fn Request.can_succeed<T: Unit>(e: Request<T>, f: Frame) -> bool {
+    !f.toplevel || !(e.match_all && f.pos < e.end) && !(e.must_advance && f.pos == e.start)
+}
+
+/// The child frame at `code`, with the parent set to resume at `resume`.
+@inline(always)
+fn Frame.child(mut f: Frame, code: u32, resume: Resume) -> Frame {
+    f.resume = resume
+    Frame { code, resume: .Op, count: -1, ..f }
+}
+
+/// Whether the single-character item at `code` accepts `c`.
+@inline(always)
+fn Code.accepts(k: Code, code: u32, c: u32) -> bool {
+    let arg = k.at(code.saturating_add(1))
+    let set = code.saturating_add(2)
+    match k.at(code) {
+        ANY => c != NEWLINE,
+        ANY_ALL => true,
+        LITERAL => arg == c,
+        NOT_LITERAL => arg != c,
+        LITERAL_IGNORE => arg == lower_ascii(c),
+        NOT_LITERAL_IGNORE => arg != lower_ascii(c),
+        LITERAL_UNI_IGNORE => arg == lower_uni(c),
+        NOT_LITERAL_UNI_IGNORE => arg != lower_uni(c),
+        LITERAL_LOC_IGNORE => arg == c || arg == lower_ascii(c) || arg == upper_ascii(c),
+        NOT_LITERAL_LOC_IGNORE => arg != c && arg != lower_ascii(c) && arg != upper_ascii(c),
+        CATEGORY => category(arg, c),
+        IN => k.charset(set, c),
+        IN_IGNORE => k.charset(set, lower_ascii(c)),
+        IN_UNI_IGNORE => k.charset(set, lower_uni(c)),
+        IN_LOC_IGNORE => k.charset_loc_ignore(set, c),
+        _ => false,
+    }
+}
+
+/// The number of characters from `from`, at most `max`, that the item at `code` accepts.
+fn Request.count<T: Unit>(e: Request<T>, mut st: State, code: u32, from: u32, max: u32) -> u32 fails { Stop } {
+    let limit = from + std.num.min(max, e.end - from)
+    let pos = from
+    let arg = e.code.at(code.saturating_add(1))
+    match e.code.at(code) {
+        ANY_ALL => pos = limit,
+        ANY => while pos < limit && e.char(pos) != NEWLINE { pos += 1 },
+        LITERAL => while pos < limit && e.char(pos) == arg { pos += 1 },
+        NOT_LITERAL => while pos < limit && e.char(pos) != arg { pos += 1 },
+        IN => {
+            let set = code.saturating_add(2)
+            while pos < limit && e.code.charset(set, e.char(pos)) { pos += 1 }
+        },
+        _ => while pos < limit && e.code.accepts(code, e.char(pos)) { pos += 1 },
+    }
+    st.charge(((pos - from) / 32).to_u64())?
+    pos - from
+}
+
+/// Whether a word starts or ends at `pos`. An empty subject has neither boundary.
+fn Request.at_boundary<T: Unit>(e: Request<T>, pos: u32, unicode: bool) -> bool {
+    let before = pos > 0 && is_word_of(e.char(pos - 1), unicode)
+    let after = pos < e.end && is_word_of(e.char(pos), unicode)
+    before != after
+}
+
+fn is_word_of(c: u32, unicode: bool) -> bool { if unicode { is_uni_word(c) } else { is_word(c) } }
+
+/// The AT codes, as `re/_constants.py` numbers them.
+fn Request.at<T: Unit>(e: Request<T>, pos: u32, code: u32) -> bool {
+    match code {
+        0 | 2 => pos == 0,
+        1 => pos == 0 || e.char(pos - 1) == NEWLINE,
+        3 | 8 => e.at_boundary(pos, false),
+        4 | 9 => !e.at_boundary(pos, false),
+        5 => pos >= e.end || e.end - pos == 1 && e.char(pos) == NEWLINE,
+        6 => pos >= e.end || e.char(pos) == NEWLINE,
+        7 => pos >= e.end,
+        10 => e.at_boundary(pos, true),
+        11 => !e.at_boundary(pos, true),
+        _ => false,
+    }
+}
+
+fn group_fold(c: u32, kind: u32) -> u32 {
+    match kind {
+        GROUPREF_IGNORE | GROUPREF_LOC_IGNORE => lower_ascii(c),
+        GROUPREF_UNI_IGNORE => lower_uni(c),
+        _ => c,
+    }
+}
+
+/// GROUPREF and its case-folding forms: the text of the group again.
+fn Request.groupref<T: Unit>(e: Request<T>, mut st: State, mut f: Frame, kind: u32) -> bool fails { Stop } {
+    let .Some((from, to)) = st.group(e.peek(f, 1).saturating_add(1)) else { return false }
+    if from > to { return false }
+    st.charge(((to - from) / 32).to_u64())?
+    for g in from..to {
+        if f.pos >= e.end { return false }
+        if group_fold(e.char(f.pos), kind) != group_fold(e.char(g), kind) { return false }
+        f.pos += 1
+    }
+    f.code = f.code.saturating_add(2)
+    true
+}
+
+/// Runs the frames from `root` to a result, as `SRE(match)` in `sre_lib.h`.
+fn Request.run<T: Unit>(e: Request<T>, mut st: State, root: Frame) -> bool fails { Stop } {
+    let f = root
+    let popped = false
+    while true {
+        st.charge(1)?
+        let out: Outcome = if f.resume is .Op { .Dispatch } else { e.resume_at(mut st, mut f, popped)? }
+        while true {
+            match out {
+                .Again => out = e.resume_at(mut st, mut f, popped)?,
+                .Dispatch => out = e.dispatch(mut st, mut f)?,
+                _ => break,
+            }
+        }
+        match out {
+            .Child(child) => {
+                st.room()?
+                st.frames.push(f)
+                f = child
+            },
+            .Done(result) => {
+                popped = result
+                let .Some(parent) = st.frames.try_pop() else { return result }
+                f = parent
+            },
+            _ => {},
+        }
+    }
+    false
+}
+
+/// The resume switch of a frame whose sub-match returned `popped`.
+fn Request.resume_at<T: Unit>(e: Request<T>, mut st: State, mut f: Frame, popped: bool) -> Outcome fails { Stop } {
+    match f.resume {
+        .Op => {},
+        .Assert => {
+            if !popped { return .Done(false) }
+            e.skip_from(mut f, 1)
+        },
+        .AssertNot => {
+            if popped {
+                st.pop_discard()
+                return .Done(false)
+            }
+            st.pop()
+            e.skip_from(mut f, 1)
+        },
+        .BranchNext | .BranchTried => return e.resume_branch(mut st, mut f, popped),
+        .Repeat => {
+            let _ = st.repeats.try_pop()
+            return .Done(popped)
+        },
+        .UntilBacktrack | .MaxUntilBody | .UntilTail | .MinUntilTail | .MinUntilBody => {
+            return e.resume_until(mut st, mut f, popped)
+        },
+        .RepeatOneTail | .RepeatOneTried | .MinRepeatOneTail | .MinRepeatOneTried => {
+            return e.resume_repeat_one(mut st, mut f, popped)?
+        },
+        .Atomic => {
+            if !popped {
+                st.pos = f.pos
+                return .Done(false)
+            }
+            e.skip_from(mut f, 1)
+            f.pos = st.pos
+        },
+        .PossessiveMin | .PossessiveMinTried | .PossessiveMore | .PossessiveMoreTried => {
+            return e.resume_possessive(mut st, mut f, popped)?
+        },
+    }
+    f.resume = .Op
+    .Dispatch
+}
+
+fn Request.resume_branch<T: Unit>(e: Request<T>, mut st: State, mut f: Frame, popped: bool) -> Outcome {
+    if f.resume is .BranchTried {
+        if popped {
+            st.pop_discard()
+            return .Done(true)
+        }
+        st.pop_keep()
+    }
+    // Damaged code can push the next branch past every code position.
+    let off = if f.count >= e.code.len().to_i64() { NO_POS } else { f.count.to_u32() }
+    let next = if off == NO_POS { 0 } else { e.peek(f, off) }
+    if next == 0 {
+        st.pop_discard()
+        return .Done(false)
+    }
+    st.pos = f.pos
+    let child = f.child(f.code.saturating_add(off).saturating_add(1), .BranchTried)
+    f.count += next.to_i64()
+    .Child(child)
+}
+
+fn Request.resume_until<T: Unit>(e: Request<T>, mut st: State, mut f: Frame, popped: bool) -> Outcome {
+    if f.repeat.to_u64() >= st.repeats.len() { return .Done(false) }
+    let id = f.repeat.to_u64()
+    match f.resume {
+        .MaxUntilBody => {
+            st.repeats[id].last = f.count.to_u32()
+            if popped {
+                st.pop_discard()
+                return .Done(true)
+            }
+            st.pop()
+            st.repeats[id].count -= 1
+            st.pos = f.pos
+            let child = f.child(f.code.saturating_add(1), .UntilTail)
+            child.repeat = st.repeats[id].prev
+            return .Child(child)
+        },
+        .UntilTail => {
+            if !popped { st.pos = f.pos }
+            return .Done(popped)
+        },
+        .MinUntilTail => return e.resume_min_until(mut st, mut f, popped),
+        .MinUntilBody => st.repeats[id].last = f.count.to_u32(),
+        _ => {},
+    }
+    if !popped {
+        st.repeats[id].count -= 1
+        st.pos = f.pos
+    }
+    .Done(popped)
+}
+
+fn Request.resume_min_until<T: Unit>(e: Request<T>, mut st: State, mut f: Frame, popped: bool) -> Outcome {
+    if popped {
+        st.pop_discard()
+        return .Done(true)
+    }
+    if f.count < 0 { return .Done(false) }
+    f.repeat = f.count.to_u32()
+    if f.repeat.to_u64() >= st.repeats.len() { return .Done(false) }
+    let id = f.repeat.to_u64()
+    st.pos = f.pos
+    st.pop()
+    let open = st.repeats[id]
+    if open.count >= open.max.to_i64() && open.max != MAXREPEAT || st.pos == open.last {
+        st.repeats[id].count -= 1
+        return .Done(false)
+    }
+    f.count = open.last.to_i64()
+    st.repeats[id].last = st.pos
+    .Child(f.child(open.code.saturating_add(4), .MinUntilBody))
+}
+
+fn Request.resume_repeat_one<T: Unit>(
+    e: Request<T>, mut st: State, mut f: Frame, popped: bool,
+) -> Outcome fails { Stop } {
+    let min = e.peek(f, 2).to_i64()
+    match f.resume {
+        .RepeatOneTried => {
+            if popped || f.count <= min {
+                st.pop_discard()
+                return .Done(popped)
+            }
+            f.pos -= 1
+            f.count -= 1
+            st.pop_keep()
+            f.resume = .RepeatOneTail
+            return .Again
+        },
+        .RepeatOneTail => return e.repeat_one_tail(mut st, mut f, min)?,
+        .MinRepeatOneTail => {
+            let max = e.peek(f, 3)
+            if max == MAXREPEAT || f.count <= max.to_i64() {
+                st.pos = f.pos
+                let tail = f.code.saturating_add(e.peek(f, 1)).saturating_add(1)
+                return .Child(f.child(tail, .MinRepeatOneTried))
+            }
+            st.pop_discard()
+            return .Done(false)
+        },
+        _ => {},
+    }
+    if popped {
+        st.pop_discard()
+        return .Done(true)
+    }
+    st.pos = f.pos
+    let more = e.count(mut st, f.code.saturating_add(4), f.pos, 1)?
+    if more == 0 {
+        st.pop_discard()
+        return .Done(false)
+    }
+    f.pos += 1
+    f.count += 1
+    st.pop_keep()
+    f.resume = .MinRepeatOneTail
+    .Again
+}
+
+/// REPEAT_ONE's backtracking step: when the tail starts with a literal, back off to a position where
+/// it can match, then try the tail.
+fn Request.repeat_one_tail<T: Unit>(
+    e: Request<T>, mut st: State, mut f: Frame, min: i64,
+) -> Outcome fails { Stop } {
+    let tail = f.code.saturating_add(e.peek(f, 1)).saturating_add(1)
+    if e.code.at(tail) == LITERAL {
+        let c = e.code.at(tail.saturating_add(1))
+        let from = f.pos
+        while f.pos >= e.end || e.char(f.pos) != c {
+            if f.count <= min {
+                st.pop_discard()
+                return .Done(false)
+            }
+            f.pos -= 1
+            f.count -= 1
+        }
+        st.charge(((from - f.pos) / 32).to_u64())?
+    }
+    st.pos = f.pos
+    .Child(f.child(tail, .RepeatOneTried))
+}
+
+fn Request.resume_possessive<T: Unit>(
+    e: Request<T>, mut st: State, mut f: Frame, popped: bool,
+) -> Outcome fails { Stop } {
+    let body = f.code.saturating_add(4)
+    match f.resume {
+        .PossessiveMin => {
+            if f.count < e.peek(f, 2).to_i64() {
+                let child = f.child(body, .PossessiveMinTried)
+                child.toplevel = false
+                return .Child(child)
+            }
+            f.pos = NO_POS
+            f.resume = .PossessiveMore
+            return .Again
+        },
+        .PossessiveMinTried => {
+            if !popped {
+                st.pos = f.pos
+                return .Done(false)
+            }
+            f.pos = st.pos
+            f.count += 1
+            f.resume = .PossessiveMin
+            return .Again
+        },
+        .PossessiveMoreTried => {
+            if popped {
+                st.truncate(f.depth.to_u64())
+                f.count += 1
+                f.resume = .PossessiveMore
+                return .Again
+            }
+            st.restore_to(f.depth)
+            st.pos = f.pos
+        },
+        _ => {
+            let max = e.peek(f, 3)
+            let more = (f.count < max.to_i64() || max == MAXREPEAT) && f.pos != st.pos
+            if more {
+                f.depth = st.tops.len().to_u32()
+                st.push()?
+            }
+            f.pos = st.pos
+            if more {
+                let child = f.child(body, .PossessiveMoreTried)
+                child.toplevel = false
+                return .Child(child)
+            }
+        },
+    }
+    e.skip_from(mut f, 1)
+    f.code = f.code.saturating_add(1)
+    f.resume = .Op
+    .Dispatch
+}
+
+/// Runs opcodes until one needs a sub-match or decides the frame.
+fn Request.dispatch<T: Unit>(e: Request<T>, mut st: State, mut f: Frame) -> Outcome fails { Stop } {
+    let steps: u32 = 0
+    while f.code < e.code.len() {
+        if steps & 63 == 63 { st.charge(1)? }
+        steps += 1
+        let k = e.peek(f, 0)
+        match k {
+            FAILURE => return .Done(false),
+            SUCCESS => {
+                let ok = e.can_succeed(f)
+                if ok { st.pos = f.pos }
+                return .Done(ok)
+            },
+            ANY | ANY_ALL => {
+                if f.pos >= e.end || !e.code.accepts(f.code, e.char(f.pos)) { return .Done(false) }
+                f.pos += 1
+                f.code += 1
+            },
+            LITERAL => {
+                if f.pos >= e.end || e.char(f.pos) != e.peek(f, 1) { return .Done(false) }
+                f.pos += 1
+                f.code = f.code.saturating_add(2)
+            },
+            IN | IN_IGNORE | IN_UNI_IGNORE | IN_LOC_IGNORE => {
+                if f.pos >= e.end || !e.code.accepts(f.code, e.char(f.pos)) { return .Done(false) }
+                f.pos += 1
+                e.skip_from(mut f, 1)
+            },
+            NOT_LITERAL | LITERAL_IGNORE | NOT_LITERAL_IGNORE | LITERAL_UNI_IGNORE | NOT_LITERAL_UNI_IGNORE
+            | LITERAL_LOC_IGNORE | NOT_LITERAL_LOC_IGNORE | CATEGORY => {
+                if f.pos >= e.end || !e.code.accepts(f.code, e.char(f.pos)) { return .Done(false) }
+                f.pos += 1
+                f.code = f.code.saturating_add(2)
+            },
+            AT => {
+                if !e.at(f.pos, e.peek(f, 1)) { return .Done(false) }
+                f.code = f.code.saturating_add(2)
+            },
+            MARK => {
+                st.set_mark(e.peek(f, 1), f.pos)
+                f.code = f.code.saturating_add(2)
+            },
+            INFO | JUMP => e.skip_from(mut f, 1),
+            GROUPREF | GROUPREF_IGNORE | GROUPREF_LOC_IGNORE | GROUPREF_UNI_IGNORE => {
+                let same = e.groupref(mut st, mut f, k)?
+                if !same { return .Done(false) }
+            },
+            GROUPREF_EXISTS => {
+                if st.group(e.peek(f, 1).saturating_add(1)) is .Some(span) && span.0 <= span.1 {
+                    f.code = f.code.saturating_add(3)
+                } else {
+                    e.skip_from(mut f, 2)
+                }
+            },
+            POSSESSIVE_REPEAT_ONE => {
+                let took = e.possessive_one(mut st, mut f)?
+                if !took { return .Done(false) }
+            },
+            _ => {
+                if k != ASSERT_NOT || f.pos >= e.peek(f, 2) { return e.dispatch_nested(mut st, mut f, k)? }
+                e.skip_from(mut f, 1)
+            },
+        }
+    }
+    .Done(false)
+}
+
+/// The opcodes that start a sub-match or a backtracking loop.
+fn Request.dispatch_nested<T: Unit>(
+    e: Request<T>, mut st: State, mut f: Frame, k: u32,
+) -> Outcome fails { Stop } {
+    match k {
+        ASSERT | ASSERT_NOT => {
+            let back = e.peek(f, 2)
+            if f.pos < back { return .Done(false) }
+            if k == ASSERT_NOT { st.push()? }
+            let child = f.child(f.code.saturating_add(3), if k == ASSERT { .Assert } else { .AssertNot })
+            child.toplevel = false
+            child.pos -= back
+            st.pos = child.pos
+            .Child(child)
+        },
+        BRANCH => {
+            st.push()?
+            f.count = 1
+            f.resume = .BranchNext
+            .Again
+        },
+        REPEAT => {
+            st.room()?
+            let id = st.repeats.len().to_u32()
+            st.repeats.push(Repeat {
+                count: -1,
+                min: e.peek(f, 2),
+                max: e.peek(f, 3),
+                code: f.code,
+                last: NO_POS,
+                prev: f.repeat,
+            })
+            st.pos = f.pos
+            let child = f.child(f.code.saturating_add(e.peek(f, 1)).saturating_add(1), .Repeat)
+            child.repeat = id
+            .Child(child)
+        },
+        MAX_UNTIL | MIN_UNTIL => e.until(mut st, mut f, k)?,
+        REPEAT_ONE | MIN_REPEAT_ONE => e.repeat_one(mut st, mut f, k)?,
+        ATOMIC_GROUP => {
+            st.pos = f.pos
+            let child = f.child(f.code.saturating_add(2), .Atomic)
+            child.toplevel = false
+            .Child(child)
+        },
+        POSSESSIVE_REPEAT => {
+            st.pos = f.pos
+            f.count = 0
+            f.resume = .PossessiveMin
+            .Again
+        },
+        _ => .Done(false),
+    }
+}
+
+/// MAX_UNTIL and MIN_UNTIL: the end of one iteration of a REPEAT.
+fn Request.until<T: Unit>(e: Request<T>, mut st: State, mut f: Frame, k: u32) -> Outcome fails { Stop } {
+    if f.repeat.to_u64() >= st.repeats.len() { return .Done(false) }
+    let id = f.repeat.to_u64()
+    st.pos = f.pos
+    st.repeats[id].count += 1
+    let open = st.repeats[id]
+    let body = open.code.saturating_add(4)
+    let tail = f.code.saturating_add(1)
+    if open.count < open.min.to_i64() { return .Child(f.child(body, .UntilBacktrack)) }
+    if k == MIN_UNTIL {
+        st.push()?
+        f.count = f.repeat.to_i64()
+        let child = f.child(tail, .MinUntilTail)
+        child.repeat = open.prev
+        return .Child(child)
+    }
+    if (open.count < open.max.to_i64() || open.max == MAXREPEAT) && st.pos != open.last {
+        st.push()?
+        f.count = open.last.to_i64()
+        st.repeats[id].last = st.pos
+        return .Child(f.child(body, .MaxUntilBody))
+    }
+    st.repeats[id].count -= 1
+    let child = f.child(tail, .UntilTail)
+    child.repeat = open.prev
+    .Child(child)
+}
+
+/// REPEAT_ONE and MIN_REPEAT_ONE: a repeat of one single-character item.
+fn Request.repeat_one<T: Unit>(e: Request<T>, mut st: State, mut f: Frame, k: u32) -> Outcome fails { Stop } {
+    let min = e.peek(f, 2)
+    if e.end - f.pos < min { return .Done(false) }
+    st.pos = f.pos
+    let n: u32 = 0
+    if k == REPEAT_ONE || min > 0 {
+        let max = if k == REPEAT_ONE { e.peek(f, 3) } else { min }
+        n = e.count(mut st, f.code.saturating_add(4), f.pos, max)?
+        if n < min { return .Done(false) }
+        f.pos += n
+    }
+    let tail = f.code.saturating_add(e.peek(f, 1)).saturating_add(1)
+    if e.code.at(tail) == SUCCESS && e.can_succeed(f) {
+        st.pos = f.pos
+        return .Done(true)
+    }
+    st.push()?
+    f.count = n.to_i64()
+    f.resume = if k == REPEAT_ONE { .RepeatOneTail } else { .MinRepeatOneTail }
+    .Again
+}
+
+/// POSSESSIVE_REPEAT_ONE: as many items as match, with no backtracking.
+fn Request.possessive_one<T: Unit>(e: Request<T>, mut st: State, mut f: Frame) -> bool fails { Stop } {
+    let min = e.peek(f, 2)
+    if e.end - f.pos < min { return false }
+    st.pos = f.pos
+    let n = e.count(mut st, f.code.saturating_add(4), f.pos, e.peek(f, 3))?
+    if n < min { return false }
+    f.pos += n
+    e.skip_from(mut f, 1)
+    true
+}

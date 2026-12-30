@@ -1,0 +1,138 @@
+// Ports the format compiler of src/python/nat_struct.zig at 540b43a6, with the sizes, alignment and byte
+// order of CPython 3.15 on x86_64 Linux. A compiled format is bytes that the module's object keeps: the
+// byte order and then 25 bytes for each item.
+namespace python.structs
+
+// The byte orders. The native one aligns its items and has the sizes of C. `=` and `<` are both little.
+pub const NATIVE: u8 = 0
+pub const LITTLE: u8 = 1
+pub const BIG: u8 = 2
+
+/// The size and alignment of a format character, and its size in the standard tables, 0 when they lack it.
+@derive(Copy)
+struct Kind { size: u64, align: u64, standard: u64 }
+
+fn kind_of(c: u8) -> Option<Kind> {
+    match c {
+        'x' | 'b' | 'B' | 'c' | 's' | 'p' => .Some(Kind { size: 1, align: 0, standard: 1 }),
+        '?' => .Some(Kind { size: 1, align: 1, standard: 1 }),
+        'h' | 'H' | 'e' => .Some(Kind { size: 2, align: 2, standard: 2 }),
+        'i' | 'I' | 'f' => .Some(Kind { size: 4, align: 4, standard: 4 }),
+        'l' | 'L' => .Some(Kind { size: 8, align: 8, standard: 4 }),
+        'q' | 'Q' | 'd' => .Some(Kind { size: 8, align: 8, standard: 8 }),
+        'n' | 'N' | 'P' => .Some(Kind { size: 8, align: 8, standard: 0 }),
+        'F' => .Some(Kind { size: 8, align: 4, standard: 8 }),
+        'D' => .Some(Kind { size: 16, align: 8, standard: 16 }),
+        _ => .None,
+    }
+}
+
+/// `repeat` values of `size` bytes from `offset`. An `s` or `p` item is one value.
+@derive(Copy, Eq, Show)
+pub struct Item { pub kind: u8, pub offset: u64, pub size: u64, pub repeat: u64 }
+
+const ITEM_LEN: u64 = 25
+const MAX_SIZE: u64 = 0x7fff_ffff_ffff_ffff
+
+pub fn item_count(layout: [u8]) -> u64 { (layout.len() - 1) / ITEM_LEN }
+
+/// Item `i` of a compiled format.
+pub fn item_at(layout: [u8], i: u64) -> Item {
+    let at = 1 + i * ITEM_LEN
+    Item {
+        kind: layout[at], offset: std.bytes.load_u64_le(layout, at + 1), size: std.bytes.load_u64_le(layout, at + 9),
+        repeat: std.bytes.load_u64_le(layout, at + 17),
+    }
+}
+
+/// Why a format does not compile. `NotAscii` is a ValueError, and the others are the module's error.
+@derive(Copy, Eq, Show)
+pub enum Fault { NotAscii, Null, Character, Count, Size }
+
+pub fn Fault.message(fault: Fault) -> str {
+    match fault {
+        .NotAscii => "non-ASCII character in struct format",
+        .Null => "embedded null character",
+        .Character => "bad char in struct format",
+        .Count => "repeat count given without format specifier",
+        .Size => "total struct size too long",
+    }
+}
+
+/// The bytes that a format packs to, and how many values it takes.
+@derive(Copy, Eq, Show)
+pub struct Totals { pub size: u64, pub values: u64 }
+
+/// Compiles `format` onto `layout`. The fuel is 1 for each item written.
+pub fn compile(format: [u8], mut layout: Vec<u8>) -> Totals fails { Fault } {
+    for c in format { if c >= 0x80 { fail Fault.NotAscii } }
+    for c in format { if c == 0 { fail Fault.Null } }
+    let order = NATIVE
+    let at: u64 = 0
+    if format.len() > 0 {
+        at = 1
+        match format[0] {
+            '<' | '=' => order = LITTLE,
+            '>' | '!' => order = BIG,
+            '@' => {},
+            _ => at = 0,
+        }
+    }
+    layout.push(order)
+    let totals = Totals { size: 0, values: 0 }
+    while true {
+        while at < format.len() && is_space(format[at]) { at += 1 }
+        if at >= format.len() { break }
+        let item = read_item(format, mut at, order, mut totals)?
+        if item.kind == 'x' || item.repeat == 0 { continue }
+        layout.push(item.kind)
+        layout.push_u64_le(item.offset)
+        layout.push_u64_le(item.size)
+        layout.push_u64_le(item.repeat)
+    }
+    totals
+}
+
+fn is_space(c: u8) -> bool { c == ' ' || c >= 9 && c <= 13 }
+
+/// Reads the item at `at`, which starts at the size so far after alignment, and adds it to the totals.
+fn read_item(format: [u8], mut at: u64, order: u8, mut totals: Totals) -> Item fails { Fault } {
+    let count = read_count(format, mut at)?
+    let c = format[at]
+    at += 1
+    if c == 'Z' {
+        if at >= format.len() || format[at] != 'f' && format[at] != 'd' { fail Fault.Character }
+        c = if format[at] == 'f' { 'F' } else { 'D' }
+        at += 1
+    }
+    let .Some(kind) = kind_of(c) else { fail Fault.Character }
+    let size = if order == NATIVE { kind.size } else { kind.standard }
+    if size == 0 { fail Fault.Character }
+    if order == NATIVE && kind.align > 0 && totals.size > 0 {
+        let gap = kind.align - 1 - (totals.size - 1) % kind.align
+        if gap > MAX_SIZE - totals.size { fail Fault.Size }
+        totals.size += gap
+    }
+    if count > (MAX_SIZE - totals.size) / size { fail Fault.Size }
+    let is_text = c == 's' || c == 'p'
+    let item = Item {
+        kind: c, offset: totals.size, size: if is_text { count } else { size }, repeat: if is_text { 1 } else { count },
+    }
+    totals.size += count * size
+    if c != 'x' { totals.values += item.repeat }
+    item
+}
+
+/// The count before a format character, 1 without digits.
+fn read_count(format: [u8], mut at: u64) -> u64 fails { Fault } {
+    if format[at] < '0' || format[at] > '9' { return 1 }
+    let count: u64 = 0
+    while at < format.len() && format[at] >= '0' && format[at] <= '9' {
+        let digit = (format[at] - '0').to_u64()
+        if count > (MAX_SIZE - digit) / 10 { fail Fault.Size }
+        count = count * 10 + digit
+        at += 1
+    }
+    if at >= format.len() { fail Fault.Count }
+    count
+}

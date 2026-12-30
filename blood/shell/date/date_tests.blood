@@ -1,0 +1,91 @@
+namespace shell.date
+
+fn written(z: Zone, fmt: [u8], t: i64, ns: i64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let done: Option<()> = try format(mut out, fmt, Moment.of(z, t, ns))
+    assert done is .Some(_)
+    out
+}
+
+// Python's zoneinfo gives these offsets and names.
+test "zones switch as the tz database does" {
+    let rows: [(str, i64, i64, str); 12] = [
+        ("America/New_York", 1205045999, -18000, "EST"), ("America/New_York", 1205046000, -14400, "EDT"),
+        ("America/New_York", 1225583999, -14400, "EDT"), ("America/New_York", 1225605600, -18000, "EST"),
+        ("America/New_York", 1700000000, -18000, "EST"), ("America/New_York", 1720000000, -14400, "EDT"),
+        ("Europe/Berlin", 1332636900, 3600, "CET"), ("Europe/Berlin", 1351385999, 7200, "CEST"),
+        ("Europe/Berlin", 1351386000, 3600, "CET"), ("Europe/Berlin", 1720000000, 7200, "CEST"),
+        ("Asia/Kolkata", 1300000000, 19800, "IST"), ("nowhere", 1300000000, 0, "UTC"),
+    ]
+    for (name, t, offset, short) in rows {
+        let z = zone(std.bytes.of_str(name))
+        assert z.offset(t) == offset
+        assert z.name(t) == std.bytes.of_str(short)
+    }
+}
+
+// GNU date 9 prints these with `date -u -d TEXT +%s.%N`. The relative ones start at 1700000000.
+test "date strings" {
+    let rows: [(str, i64, i64); 13] = [
+        ("2024-02-29 +1 year", 1740787200, 0), ("2024-01-31 +1 month", 1709337600, 0), ("@86399.5", 86399, 500000000),
+        ("Tue, 2 Jan 2024 03:04:05 +0530", 1704144845, 0), ("2024-03-05T06:07:08Z", 1709618828, 0), ("20240102 03:04", 1704164640, 0),
+        ("Jan 5 2023 5pm", 1672938000, 0), ("yesterday", 1699913600, 0), ("3 weeks ago", 1698185600, 0), ("12:00 tomorrow", 1700049600, 0),
+        ("next monday 00:00", 1700438400, 0), ("last friday 00:00", 1699574400, 0), ("1 hour ago", 1699996400, 0),
+    ]
+    let now = Instant { t: 1700000000, ns: 0 }
+    for (text, t, ns) in rows { assert parse(std.bytes.of_str(text), now, zone("UTC")) == .Some(Instant { t, ns }) }
+    for text in ["2024-13-01", "25:00", "gibberish"] { assert parse(std.bytes.of_str(text), now, zone("UTC")) is .None }
+}
+
+fn instants_round_trip(bug: bool) -> verify.Proof<()> {
+    verify.check(.{ name: "instants", seed: 22, trials: 2000 }) { mut t =>
+        let z = zone(std.bytes.of_str(["America/New_York", "Europe/Berlin", "Asia/Kolkata", "XYZ3:30"][t.pick(4)]))
+        // The years 1000 to 9999, since a date string has four digits of a year.
+        let at = t.uint_span(0, 284_000_000_000).to_i64() - 30_600_000_000
+        let ns = t.uint_span(0, 999_999_999).to_i64()
+        let text = written(z, std.bytes.of_str(["%F %T.%N %z", "%a, %d %b %Y %H:%M:%S.%N %z", "@%s.%N"][t.pick(3)]), at, ns)
+        parse(text, Instant { t: 0, ns: 0 }, z) == .Some(Instant { t: at, ns: if bug { ns / 10 * 10 } else { ns } })
+    }
+}
+
+test "a date string reads back what a format wrote" { instants_round_trip(false).assert_ok() }
+
+test "the instant law catches a dropped digit" { verify.breaks("digit", instants_round_trip(true), .{}).assert_caught() }
+
+/// The date after `n` days, by steps of one day.
+fn walked(n: i64) -> (i64, i64, i64) {
+    let year: i64 = 1970
+    let month: i64 = 1
+    let day: i64 = 1
+    for _ in 0..n {
+        let is_leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+        let last: i64 = match month { 2 => if is_leap { 29 } else { 28 }, 4 | 6 | 9 | 11 => 30, _ => 31 }
+        day += 1
+        if day > last { day = 1; month += 1 }
+        if month > 12 { month = 1; year += 1 }
+    }
+    (year, month, day)
+}
+
+test "days count as a calendar does" {
+    for n in [0i64, 58, 59, 789, 11016, 11017, 47540, 47541] {
+        let (year, month, day) = walked(n)
+        assert days_from(year, month, day) == n
+        assert plain_day(year, month, day) == n
+        assert days_from(year - 1, month + 12, day) == n
+    }
+}
+
+test "formats with flags and widths" {
+    let z = zone("UTC")
+    assert written(z, "%Y-%m-%dT%H:%M:%S%:z %j %U %u %p %^a %-d %_H %5S %%", 1704164645, 0) == b"2024-01-02T03:04:05+00:00 002 00 2 AM TUE 2  3 00005 %"
+    assert written(z, "%3N %s %y %C %e %k %I %l %D %R %B", 1704164645, 7000000) == b"007 1704164645 24 20  2  3 03  3 01/02/24 03:04 January"
+}
+
+test "BSD adjustments" {
+    let z = zone("UTC")
+    assert adjust("+1m", 1706659200, z) == .Some(1709164800)
+    assert adjust("-1y", 1709164800, z) == .Some(1677542400)
+    assert adjust("5H", 1704164645, z) == .Some(1704171845)
+    assert adjust("+x", 0, z) is .None
+}

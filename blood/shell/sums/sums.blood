@@ -1,0 +1,195 @@
+// Ports src/shell/sums.zig at 540b43a6: the lines that md5sum, the sha*sum commands, b2sum and shasum
+// write and check, apart from their options and files.
+namespace shell.sums
+
+/// A checksum command: its name, the label of its `--tag` lines, the size of its digest, and the name
+/// that shasum's `-a` has for it.
+struct Algorithm { command: [u8], label: [u8], size: u64, bits: [u8] }
+
+const ALGORITHMS: [Algorithm; 9] = [
+    Algorithm { command: b"md5sum", label: b"MD5", size: 16, bits: b"" },
+    Algorithm { command: b"sha1sum", label: b"SHA1", size: 20, bits: b"1" },
+    Algorithm { command: b"sha224sum", label: b"SHA224", size: 28, bits: b"224" },
+    Algorithm { command: b"sha256sum", label: b"SHA256", size: 32, bits: b"256" },
+    Algorithm { command: b"sha384sum", label: b"SHA384", size: 48, bits: b"384" },
+    Algorithm { command: b"sha512sum", label: b"SHA512", size: 64, bits: b"512" },
+    Algorithm { command: b"b2sum", label: b"BLAKE2b", size: 64, bits: b"" },
+    Algorithm { command: b"sha512224", label: b"SHA512/224", size: 28, bits: b"512224" },
+    Algorithm { command: b"sha512256", label: b"SHA512/256", size: 32, bits: b"512256" },
+]
+
+pub const MD5: u64 = 0
+pub const SHA1: u64 = 1
+
+/// The algorithm of a command by its base name.
+pub fn of_command(name: [u8]) -> Option<u64> {
+    for i in 0..ALGORITHMS.len() { if ALGORITHMS[i].command == name { return .Some(i) } }
+    .None
+}
+
+/// The algorithm that shasum's `-a` names.
+pub fn of_bits(value: [u8]) -> Option<u64> {
+    for i in 1..ALGORITHMS.len() { if !value.is_empty() && ALGORITHMS[i].bits == value { return .Some(i) } }
+    .None
+}
+
+/// The name of an algorithm in the warnings of a check.
+pub fn push_label(mut out: Vec<u8>, algo: u64) { out.push_bytes(ALGORITHMS[algo].label) }
+
+pub fn digest(algo: u64, data: [u8]) -> Vec<u8> {
+    match algo {
+        0 => std.crypto.md5(data).to_vec()
+        1 => std.crypto.sha1(data).to_vec()
+        2 => sha224(data)
+        3 => std.crypto.sha256(data).to_vec()
+        4 => std.crypto.sha384(data).to_vec()
+        5 => std.crypto.sha512(data).to_vec()
+        6 => std.crypto.blake2b_512(data).to_vec()
+        _ => sha512_cut(data, ALGORITHMS[algo].size)
+    }
+}
+
+pub fn push_hex(mut out: Vec<u8>, bytes: [u8]) {
+    for b in bytes {
+        out.push("0123456789abcdef".byte((b >> 4).to_u64()))
+        out.push("0123456789abcdef".byte((b & 15).to_u64()))
+    }
+}
+
+/// How a sum line is written: `--binary`, `--tag` and `--zero`.
+@derive(Copy)
+pub struct Style { binary: bool = false, tag: bool = false, zero: bool = false }
+
+/// Appends the line for `path` with the digest `sum`.
+pub fn push_line(mut out: Vec<u8>, algo: u64, style: Style, path: [u8], sum: [u8]) {
+    let escape = !style.zero && shell.has_any(path, "\\\n\r")
+    if escape { out.push('\\') }
+    if style.tag {
+        push_label(mut out, algo)
+        out.push_bytes(" (")
+        push_name(mut out, path, escape)
+        out.push_bytes(") = ")
+        push_hex(mut out, sum)
+    } else {
+        push_hex(mut out, sum)
+        out.push_bytes(if style.binary { " *" } else { "  " })
+        push_name(mut out, path, escape)
+    }
+    out.push(if style.zero { 0 } else { '\n' })
+}
+
+/// Appends a name, with a backslash, a newline or a return escaped if `escape` is set.
+pub fn push_name(mut out: Vec<u8>, name: [u8], escape: bool) {
+    if !escape { out.push_bytes(name); return }
+    for c in name {
+        match c {
+            '\\' => out.push_bytes("\\\\")
+            '\n' => out.push_bytes("\\n")
+            '\r' => out.push_bytes("\\r")
+            _ => out.push(c)
+        }
+    }
+}
+
+/// Appends a name as GNU's messages quote it: bare if every byte is plain.
+pub fn push_quoted(mut out: Vec<u8>, name: [u8]) {
+    let plain = true
+    for c in name { plain = plain && (shell.is_alnum(c) || shell.has_byte("._-/+,:@%=", c)) }
+    if plain { out.push_bytes(name); return }
+    out.push('\'')
+    for c in name { if c == '\'' { out.push_bytes("'\\''") } else { out.push(c) } }
+    out.push('\'')
+}
+
+/// A line of a check file: the name to read and the digest it must have.
+pub struct Line { name: Vec<u8>, hex: Vec<u8>, escaped: bool, algo: u64 }
+
+/// Reads a check line, `HASH  NAME` or `ALGO (NAME) = HASH`. `perl` picks the algorithm by the
+/// length of the digest, as shasum does.
+pub fn parse_line(text: [u8], algo: u64, perl: bool) -> Option<Line> {
+    let escaped = text.len() > 0 && text[0] == '\\'
+    let body: [u8] = if escaped { text[1..] } else { text }
+    let hex: [u8] = body
+    let name: [u8] = body
+    if shell.find_text(body, 0, ") = ") is .Some(close) {
+        let open = shell.find_text(body, 0, " (")?
+        if open > close { return .None }
+        if !perl && body[..open] != ALGORITHMS[algo].label { return .None }
+        name = body[open + 2..close]
+        hex = body[close + 4..]
+    } else {
+        let space = shell.index_of(body, ' ')?
+        hex = body[..space]
+        name = body[space + 1..]
+        if name.len() > 0 && (name[0] == ' ' || name[0] == '*') { name = name[1..] }
+    }
+    if name.is_empty() { return .None }
+    for c in hex { if !(shell.digit_value(c) is .Some(d) && d < 16) { return .None } }
+    let kind = algo
+    if perl {
+        kind = 1
+        while kind < 7 && hex.len() != ALGORITHMS[kind].size * 2 { kind += 1 }
+        if kind == 7 { return .None }
+    } else if hex.len() != ALGORITHMS[algo].size * 2 {
+        return .None
+    }
+    let plain = if escaped { unescape(name)? } else { name.to_vec() }
+    .Some(Line { name: plain, hex: hex.to_vec(), escaped, algo: kind })
+}
+
+priv fn unescape(name: [u8]) -> Option<Vec<u8>> {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < name.len() {
+        if name[i] != '\\' { out.push(name[i]); i += 1; continue }
+        if i + 1 == name.len() { return .None }
+        out.push(match name[i + 1] {
+            '\\' => '\\'
+            'n' => '\n'
+            'r' => '\r'
+            _ => return .None
+        })
+        i += 2
+    }
+    .Some(out)
+}
+
+/// Whether `data` has the digest that the line gives.
+pub fn Line.holds(line: Line, data: [u8]) -> bool {
+    let hex: Vec<u8> = Vec.with_capacity(line.hex.len())
+    push_hex(mut hex, digest(line.algo, data))
+    if hex.len() != line.hex.len() { return false }
+    for i in 0..hex.len() { if hex[i] != shell.to_lower(line.hex[i]) { return false } }
+    true
+}
+
+/// The counts that the warnings after a checked file report.
+@derive(Copy)
+pub struct Tally { lines: u32 = 0, bad: u32 = 0, unread: u32 = 0, mismatched: u32 = 0 }
+
+/// Appends the warnings that end a check by the command `name`.
+pub fn Tally.push_warnings(t: Tally, mut out: Vec<u8>, name: [u8]) {
+    if t.bad > 0 {
+        push_warning(mut out, name, t.bad)
+        out.push_bytes(if t.bad == 1 { " line is improperly formatted\n" } else { " lines are improperly formatted\n" })
+    }
+    if t.unread > 0 {
+        push_warning(mut out, name, t.unread)
+        out.push_bytes(if t.unread == 1 { " listed file could not be read\n" } else { " listed files could not be read\n" })
+    }
+    if t.mismatched > 0 {
+        push_warning(mut out, name, t.mismatched)
+        out.push_bytes(if t.mismatched == 1 { " computed checksum did NOT match\n" } else { " computed checksums did NOT match\n" })
+    }
+}
+
+priv fn push_warning(mut out: Vec<u8>, name: [u8], count: u32) {
+    out.push_bytes(name)
+    out.push_bytes(": WARNING: ")
+    out.push_u64(count.to_u64())
+}
+
+/// Whether the check passed. `strict` also fails it for a malformed line.
+pub fn Tally.passed(t: Tally, strict: bool) -> bool {
+    t.lines > 0 && t.unread == 0 && t.mismatched == 0 && !(strict && t.bad > 0)
+}

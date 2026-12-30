@@ -1,0 +1,138 @@
+// Ports the Keccak sponge of src/python/nat_hash.zig at 540b43a6: SHA-3 pads with the suffix 0x06 and
+// SHAKE with 0x1F, as FIPS 202 defines.
+namespace python.digest
+
+const KECCAK_ROUNDS: [u64; 24] = [
+    0x0000000000000001, 0x0000000000008082, 0x800000000000808a, 0x8000000080008000,
+    0x000000000000808b, 0x0000000080000001, 0x8000000080008081, 0x8000000000008009,
+    0x000000000000008a, 0x0000000000000088, 0x0000000080008009, 0x000000008000000a,
+    0x000000008000808b, 0x800000000000008b, 0x8000000000008089, 0x8000000000008003,
+    0x8000000000008002, 0x8000000000000080, 0x000000000000800a, 0x800000008000000a,
+    0x8000000080008081, 0x8000000000008080, 0x0000000080000001, 0x8000000080008008,
+]
+
+/// The bytes of a sponge's state: the lanes and the position in the rate.
+const SPONGE_LEN: u64 = 201
+
+// Five lanes with the same y.
+@derive(Copy)
+struct Plane { a: u64, b: u64, c: u64, d: u64, e: u64 }
+
+/// The chi step over five lanes that theta, rho and pi moved.
+@inline(always)
+fn chi(a: u64, b: u64, c: u64, d: u64, e: u64) -> Plane {
+    Plane { a: a ^ (~b & c), b: b ^ (~c & d), c: c ^ (~d & e), d: d ^ (~e & a), e: e ^ (~a & b) }
+}
+
+@inline(always)
+fn plane(state: [u8], y: u64) -> Plane {
+    let at = y * 40
+    Plane {
+        a: std.bytes.load_u64_le(state, at),
+        b: std.bytes.load_u64_le(state, at + 8),
+        c: std.bytes.load_u64_le(state, at + 16),
+        d: std.bytes.load_u64_le(state, at + 24),
+        e: std.bytes.load_u64_le(state, at + 32),
+    }
+}
+
+@inline(always)
+fn store_plane(mut state: [u8], y: u64, p: Plane) {
+    let at = y * 40
+    std.bytes.store_u64_le_slice(mut state, at, p.a)
+    std.bytes.store_u64_le_slice(mut state, at + 8, p.b)
+    std.bytes.store_u64_le_slice(mut state, at + 16, p.c)
+    std.bytes.store_u64_le_slice(mut state, at + 24, p.d)
+    std.bytes.store_u64_le_slice(mut state, at + 32, p.e)
+}
+
+/// Keccak-f[1600] over 200 bytes of lanes.
+fn permute(mut state: [u8]) {
+    let p = plane(state, 0)
+    let q = plane(state, 1)
+    let r = plane(state, 2)
+    let s = plane(state, 3)
+    let t = plane(state, 4)
+    for i in 0..24 {
+        let ca = p.a ^ q.a ^ r.a ^ s.a ^ t.a
+        let cb = p.b ^ q.b ^ r.b ^ s.b ^ t.b
+        let cc = p.c ^ q.c ^ r.c ^ s.c ^ t.c
+        let cd = p.d ^ q.d ^ r.d ^ s.d ^ t.d
+        let ce = p.e ^ q.e ^ r.e ^ s.e ^ t.e
+        let da = ce ^ cb.rotate_left(1)
+        let db = ca ^ cc.rotate_left(1)
+        let dc = cb ^ cd.rotate_left(1)
+        let dd = cc ^ ce.rotate_left(1)
+        let de = cd ^ ca.rotate_left(1)
+        let np = chi(p.a ^ da, (q.b ^ db).rotate_left(44), (r.c ^ dc).rotate_left(43),
+            (s.d ^ dd).rotate_left(21), (t.e ^ de).rotate_left(14))
+        let nq = chi((p.d ^ dd).rotate_left(28), (q.e ^ de).rotate_left(20), (r.a ^ da).rotate_left(3),
+            (s.b ^ db).rotate_left(45), (t.c ^ dc).rotate_left(61))
+        let nr = chi((p.b ^ db).rotate_left(1), (q.c ^ dc).rotate_left(6), (r.d ^ dd).rotate_left(25),
+            (s.e ^ de).rotate_left(8), (t.a ^ da).rotate_left(18))
+        let ns = chi((p.e ^ de).rotate_left(27), (q.a ^ da).rotate_left(36), (r.b ^ db).rotate_left(10),
+            (s.c ^ dc).rotate_left(15), (t.d ^ dd).rotate_left(56))
+        let nt = chi((p.c ^ dc).rotate_left(62), (q.d ^ dd).rotate_left(55), (r.e ^ de).rotate_left(39),
+            (s.a ^ da).rotate_left(41), (t.b ^ db).rotate_left(2))
+        p = Plane { a: np.a ^ KECCAK_ROUNDS[i], ..np }
+        q = nq
+        r = nr
+        s = ns
+        t = nt
+    }
+    store_plane(mut state, 0, p)
+    store_plane(mut state, 1, q)
+    store_plane(mut state, 2, r)
+    store_plane(mut state, 3, s)
+    store_plane(mut state, 4, t)
+}
+
+/// The bytes a sponge takes or gives between two permutations.
+fn rate_of(algo: u8) -> u64 {
+    match algo {
+        SHA3_224 => 144,
+        SHA3_384 => 104,
+        SHA3_512 => 72,
+        SHAKE_128 => 168,
+        _ => 136,
+    }
+}
+
+fn sponge_absorb(mut state: [u8], rate: u64, data: [u8]) {
+    let pos = state[200].to_u64()
+    let i: u64 = 0
+    while i < data.len() {
+        if pos == 0 && data.len() - i >= rate {
+            for lane in 0..rate / 8 {
+                let x = std.bytes.load_u64_le(state, lane * 8) ^ std.bytes.load_u64_le(data, i + lane * 8)
+                std.bytes.store_u64_le_slice(mut state, lane * 8, x)
+            }
+            permute(mut state)
+            i += rate
+            continue
+        }
+        state[pos] ^= data[i]
+        pos += 1
+        i += 1
+        if pos == rate {
+            permute(mut state)
+            pos = 0
+        }
+    }
+    state[200] = pos.to_u8()
+}
+
+/// Pads a sponge, which is spent, and takes `len` bytes from it.
+fn sponge_squeeze(mut state: [u8], rate: u64, suffix: u8, len: u64) -> Vec<u8> {
+    state[state[200].to_u64()] ^= suffix
+    state[rate - 1] ^= 0x80
+    permute(mut state)
+    let out: Vec<u8> = Vec.with_capacity(len)
+    while true {
+        let n = std.num.min(len - out.len(), rate)
+        out.push_bytes(state[0..n])
+        if out.len() == len { return out }
+        permute(mut state)
+    }
+    out
+}

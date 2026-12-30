@@ -1,0 +1,121 @@
+// Ports the property lookups of src/python/nat_ucd.zig at 540b43a6. The tables
+// are runs sorted by their first code point.
+namespace python.ucd
+
+fn word(bytes: [u8], at: u64) -> u32 { std.bytes.load_u32_le(bytes, at) }
+
+/// The value of the run that holds `cp`, among words of a start above `shift` bits of value.
+fn run_value(runs: [u8], cp: u32, shift: u32) -> u32 {
+    let low: u64 = 0
+    let high = runs.len() / 4
+    while high - low > 1 {
+        let middle = (low + high) / 2
+        if word(runs, middle * 4) >> shift <= cp { low = middle } else { high = middle }
+    }
+    word(runs, low * 4) & ((1 << shift) - 1)
+}
+
+/// The general category, by its index in the names, and the other properties of a code point. `checks`
+/// holds a bit for each normalization form whose quick check is not Yes.
+@derive(Copy)
+struct Record { category: u8, bidirectional: u8, combining: u8, width: u8, checks: u8, mirrored: bool }
+
+fn record(cp: u32) -> Record {
+    let at = run_value(PROPS, cp, 11).to_u64() * 4
+    let flags = RECORDS[at + 3]
+    Record {
+        category: RECORDS[at], bidirectional: RECORDS[at + 1], combining: RECORDS[at + 2],
+        width: flags & 7, checks: flags & 0x78, mirrored: flags & 0x80 != 0,
+    }
+}
+
+/// Whether Unicode 3.2.0 leaves `cp` unassigned.
+pub fn is_unassigned_old(cp: u32) -> bool { run_value(OLD, cp, 8) & 1 != 0 }
+
+fn hidden(cp: u32, old: bool) -> bool { old && is_unassigned_old(cp) }
+
+/// The general category of `cp`, such as `Lu`. `old` selects Unicode 3.2.0 here and below.
+pub fn category(cp: u32, old: bool) -> str {
+    if hidden(cp, old) { "Cn" } else { CATEGORIES[record(cp).category.to_u64()] }
+}
+
+pub fn bidirectional(cp: u32, old: bool) -> str {
+    if hidden(cp, old) { "" } else { DIRECTIONS[record(cp).bidirectional.to_u64()] }
+}
+
+pub fn east_asian_width(cp: u32, old: bool) -> str {
+    if hidden(cp, old) { "N" } else { WIDTHS[record(cp).width.to_u64()] }
+}
+
+/// The canonical combining class of `cp`.
+pub fn combining(cp: u32, old: bool) -> u8 { if hidden(cp, old) { 0 } else { record(cp).combining } }
+
+pub fn is_mirrored(cp: u32, old: bool) -> bool { !hidden(cp, old) && record(cp).mirrored }
+
+/// A numeric value, and whether the character is also a decimal or a digit, whose values are 0 to 9.
+@derive(Copy, Eq, Show)
+pub struct Numeric { pub value: f64, pub is_decimal: bool, pub is_digit: bool }
+
+pub fn numeric(cp: u32, old: bool) -> Option<Numeric> {
+    if hidden(cp, old) { return .None }
+    let low: u64 = 0
+    let high = NUMERIC.len() / 6
+    while low < high {
+        let middle = (low + high) / 2
+        let at = middle * 6
+        let start = std.bytes.load_u16_le(NUMERIC, at).to_u32() | NUMERIC[at + 2].to_u32() << 16
+        if cp < start {
+            high = middle
+        } else if cp >= start + NUMERIC[at + 3].to_u32() {
+            low = middle + 1
+        } else {
+            let base = f64.from_bits(std.bytes.load_u64_le(NUMERIC_VALUES, NUMERIC[at + 4].to_u64() * 8))
+            let kind = NUMERIC[at + 5]
+            return .Some(Numeric {
+                value: base + (cp - start).to_f64(), is_decimal: kind & 1 != 0, is_digit: kind & 2 != 0,
+            })
+        }
+    }
+    .None
+}
+
+// The categories that identifiers take, by their index in the names.
+const LETTERS: u32 = 1 << 1 | 1 << 2 | 1 << 3 | 1 << 8 | 1 << 17 | 1 << 18
+const MARKS_AND_DIGITS: u32 = 1 << 4 | 1 << 5 | 1 << 7 | 1 << 19
+
+/// Whether `cp` is XID_Start for `start`, or else XID_Continue. Both follow from the general category and
+/// the exceptions of DerivedCoreProperties.txt in Unicode 17.0.0.
+pub fn is_xid(cp: u32, start: bool) -> bool {
+    if cp < 0x80 {
+        let c = cp.to_u8()
+        return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || !start && (c >= '0' && c <= '9' || c == '_')
+    }
+    // NFKC closure and Pattern_Syntax remove these letters.
+    if cp == 0x37a || cp == 0x2e2f || cp == 0xfdfa || cp == 0xfdfb { return false }
+    if cp >= 0xfc5e && cp <= 0xfc63 { return false }
+    if cp >= 0xfe70 && cp <= 0xfe7e && cp % 2 == 0 { return false }
+    // The NFKC form of these starts with a nonspacing mark.
+    if start && (cp == 0xe33 || cp == 0xeb3 || cp == 0xff9e || cp == 0xff9f) { return false }
+    if cp == 0x1885 || cp == 0x1886 || cp == 0x2118 || cp == 0x212e { return true }
+    let category: u32 = 1 << record(cp).category.to_u32()
+    if category & LETTERS != 0 { return true }
+    if start { return false }
+    category & MARKS_AND_DIGITS != 0 || is_other_continue(cp)
+}
+
+/// The code points of Other_ID_Continue.
+fn is_other_continue(cp: u32) -> bool {
+    cp >= 0x1369 && cp <= 0x1371 || cp == 0xb7 || cp == 0x387 || cp == 0x19da || cp == 0x200c || cp == 0x200d
+        || cp == 0x30fb || cp == 0xff65
+}
+
+/// Whether `text` is an identifier as `str.isidentifier` defines it: an XID_Start character or `_`, then
+/// XID_Continue characters.
+pub fn is_identifier(text: [u8]) -> bool {
+    if text.len() == 0 { return false }
+    let at: u64 = 0
+    let first = python.wtf8.next(text, mut at)
+    if first != 0x5f && !is_xid(first, true) { return false }
+    while at < text.len() { if !is_xid(python.wtf8.next(text, mut at), false) { return false } }
+    true
+}

@@ -1,0 +1,370 @@
+// Ports the decoders of src/python/nat_codecs.zig at 540b43a6.
+namespace python.codecs
+
+/// Decodes `data` from `at` onto the text `out`. Unless `is_final`, a sequence cut at the end stays
+/// unconsumed. Only the `\N{...}` escapes read `names`.
+pub fn decode(
+    codec: Codec, data: [u8], at: u64, is_final: bool, handler: Handler, mut names: python.ucd.Database, mut out: Vec<u8>,
+) -> Outcome {
+    match codec {
+        .Utf8 => decode_utf8(data, at, is_final, handler, mut out),
+        .Ascii => decode_ascii(data, at, handler, mut out),
+        .Latin1 => {
+            for b in data[at..] { python.wtf8.push(mut out, b.to_u32()) }
+            Outcome { at: data.len() }
+        },
+        .Utf16Le | .Utf16Be => decode_utf16(codec, data, at, is_final, handler, mut out),
+        .Utf32Le | .Utf32Be => decode_utf32(codec, data, at, is_final, handler, mut out),
+        .Utf7 => decode_utf7(data, at, is_final, handler, mut out),
+        .UnicodeEscape => decode_escapes(data, at, is_final, handler, mut names, mut out),
+        .RawUnicodeEscape => decode_raw_escapes(data, at, is_final, handler, mut out),
+    }
+}
+
+/// Settles an error over the bytes from `start` to `end`: the position to resume at, or none.
+fn settle(handler: Handler, codec: Codec, data: [u8], start: u64, end: u64, mut out: Vec<u8>) -> Option<u64> {
+    match handler {
+        .Ignore => .Some(end),
+        .Replace => {
+            python.wtf8.push(mut out, 0xfffd)
+            .Some(end)
+        },
+        .BackslashReplace => {
+            for b in data[start..end] { push_backslashed(mut out, b.to_u32()) }
+            .Some(end)
+        },
+        .SurrogateEscape => {
+            let at = start
+            while at < end && at - start < 4 && data[at] >= 0x80 {
+                python.wtf8.push(mut out, 0xdc00 + data[at].to_u32())
+                at += 1
+            }
+            if at == start { .None } else { .Some(at) }
+        },
+        .SurrogatePass => {
+            let (cp, len) = surrogate_at(codec, data, start)
+            if !is_surrogate(cp) { return .None }
+            python.wtf8.push(mut out, cp)
+            .Some(start + len)
+        },
+        _ => .None,
+    }
+}
+
+/// What a codec of Unicode encodes at `at`, without its rule against surrogates, and its length. It is 0
+/// when no whole sequence is there.
+fn surrogate_at(codec: Codec, data: [u8], at: u64) -> (u32, u64) {
+    let rest = data.len() - at
+    match codec {
+        .Utf8 => {
+            if rest < 3 || data[at] & 0xf0 != 0xe0 || data[at + 1] & 0xc0 != 0x80 || data[at + 2] & 0xc0 != 0x80 {
+                return (0, 0)
+            }
+            let next = at
+            (python.wtf8.next(data, mut next), 3)
+        },
+        .Utf16Le | .Utf16Be => if rest < 2 { (0, 0) } else { (unit(data, at, 2, codec is .Utf16Be), 2) },
+        .Utf32Le | .Utf32Be => if rest < 4 { (0, 0) } else { (unit(data, at, 4, codec is .Utf32Be), 4) },
+        _ => (0, 0),
+    }
+}
+
+fn decode_ascii(data: [u8], start: u64, handler: Handler, mut out: Vec<u8>) -> Outcome {
+    let at = start
+    while at < data.len() {
+        if data[at] < 0x80 {
+            out.push(data[at])
+            at += 1
+            continue
+        }
+        let .Some(next) = settle(handler, .Ascii, data, at, at + 1, mut out) else {
+            return stopped(at, at + 1, "ordinal not in range(128)")
+        }
+        at = next
+    }
+    Outcome { at }
+}
+
+/// The length of the sequence that `first` starts, or 0 for a byte that starts none.
+fn sequence_len(first: u8) -> u64 {
+    if first >= 0xc2 && first < 0xe0 { return 2 }
+    if first >= 0xe0 && first < 0xf0 { return 3 }
+    if first >= 0xf0 && first < 0xf5 { 4 } else { 0 }
+}
+
+/// Whether `second` may follow the start byte `first`.
+fn may_follow(first: u8, second: u8) -> bool {
+    if second & 0xc0 != 0x80 { return false }
+    match first {
+        0xe0 => second >= 0xa0,
+        0xed => second < 0xa0,
+        0xf0 => second >= 0x90,
+        0xf4 => second < 0x90,
+        _ => true,
+    }
+}
+
+/// The bytes at `at` that start a valid sequence of `len`, which CPython's errors cover.
+fn valid_prefix(data: [u8], at: u64, len: u64) -> u64 {
+    if at + 1 >= data.len() || !may_follow(data[at], data[at + 1]) { return 1 }
+    let n: u64 = 2
+    while n < len && at + n < data.len() && data[at + n] & 0xc0 == 0x80 { n += 1 }
+    n
+}
+
+fn decode_utf8(data: [u8], start: u64, is_final: bool, handler: Handler, mut out: Vec<u8>) -> Outcome {
+    let at = start
+    while at < data.len() {
+        let from = at
+        while at < data.len() && data[at] < 0x80 { at += 1 }
+        if at > from { out.push_bytes(data[from..at]) }
+        if at == data.len() { break }
+        let len = sequence_len(data[at])
+        let valid = if len == 0 { 0 } else { valid_prefix(data, at, len) }
+        if len != 0 && valid == len {
+            out.push_bytes(data[at..at + len])
+            at += len
+            continue
+        }
+        let end = at + std.num.max(valid, 1)
+        let reason = "invalid continuation byte"
+        if len == 0 {
+            reason = "invalid start byte"
+        } else {
+            // A cut surrogate stays unconsumed, so `surrogatepass` can join it to the next run.
+            if !is_final && data[at] == 0xed && data.len() - at == 2 && data[at + 1] & 0xc0 == 0x80 { return Outcome { at } }
+            if end == data.len() {
+                if !is_final { return Outcome { at } }
+                reason = "unexpected end of data"
+            }
+        }
+        let .Some(next) = settle(handler, .Utf8, data, at, end, mut out) else { return stopped(at, end, reason) }
+        at = next
+    }
+    Outcome { at }
+}
+
+fn decode_utf16(codec: Codec, data: [u8], start: u64, is_final: bool, handler: Handler, mut out: Vec<u8>) -> Outcome {
+    let big = codec is .Utf16Be
+    let at = start
+    while at < data.len() {
+        let rest = data.len() - at
+        let end = data.len()
+        let reason = "truncated data"
+        if rest >= 2 {
+            let high = unit(data, at, 2, big)
+            if !is_surrogate(high) {
+                python.wtf8.push(mut out, high)
+                at += 2
+                continue
+            }
+            if high >= 0xdc00 {
+                end = at + 2
+                reason = "illegal encoding"
+            } else if rest < 4 {
+                reason = "unexpected end of data"
+            } else {
+                let low = unit(data, at + 2, 2, big)
+                if low >= 0xdc00 && low <= 0xdfff {
+                    python.wtf8.push(mut out, 0x10000 + (high - 0xd800 << 10) + (low - 0xdc00))
+                    at += 4
+                    continue
+                }
+                end = at + 2
+                reason = "illegal UTF-16 surrogate"
+            }
+        }
+        // Only a cut sequence reaches the end with fewer than 4 bytes, unless a lone low surrogate does.
+        if !is_final && (rest < 2 || rest < 4 && reason.eq("unexpected end of data")) { return Outcome { at } }
+        let .Some(next) = settle(handler, codec, data, at, end, mut out) else { return stopped(at, end, reason) }
+        at = next
+    }
+    Outcome { at }
+}
+
+fn decode_utf32(codec: Codec, data: [u8], start: u64, is_final: bool, handler: Handler, mut out: Vec<u8>) -> Outcome {
+    let big = codec is .Utf32Be
+    let at = start
+    while at < data.len() {
+        let end = data.len()
+        let reason = "truncated data"
+        if end - at >= 4 {
+            let cp = unit(data, at, 4, big)
+            if cp <= 0x10ffff && !is_surrogate(cp) {
+                python.wtf8.push(mut out, cp)
+                at += 4
+                continue
+            }
+            end = at + 4
+            reason = if cp > 0x10ffff {
+                "code point not in range(0x110000)"
+            } else {
+                "code point in surrogate code point range(0xd800, 0xe000)"
+            }
+        } else if !is_final {
+            return Outcome { at }
+        }
+        let .Some(next) = settle(handler, codec, data, at, end, mut out) else { return stopped(at, end, reason) }
+        at = next
+    }
+    Outcome { at }
+}
+
+/// An outcome of one escape after its backslash. `Cut` may still be whole with more input.
+enum Escape { Fine, Cut(str), Bad(str) }
+
+/// Reads up to `count` hex digits at `at`, which stops at the first other byte. None when one is missing.
+fn read_hex(data: [u8], mut at: u64, count: u32) -> Option<u32> {
+    let v: u32 = 0
+    for _ in 0..count {
+        if at >= data.len() { return .None }
+        let .Some(digit) = hex_digit(data[at]) else { return .None }
+        v = v << 4 | digit
+        at += 1
+    }
+    .Some(v)
+}
+
+/// The byte that a one-character escape stands for.
+fn simple_escape(c: u8) -> Option<u8> {
+    match c {
+        '\\' | '\'' | '"' => .Some(c),
+        'a' => .Some(7),
+        'b' => .Some(8),
+        't' => .Some(9),
+        'n' => .Some(10),
+        'v' => .Some(11),
+        'f' => .Some(12),
+        'r' => .Some(13),
+        _ => .None,
+    }
+}
+
+/// Decodes the escape after the backslash before `at`, as the unicode escape codec does.
+fn read_escape(
+    data: [u8], mut at: u64, mut warning: Option<u32>, mut names: python.ucd.Database, mut out: Vec<u8>,
+) -> Escape {
+    if at >= data.len() { return .Cut("\\ at end of string") }
+    let c = data[at]
+    at += 1
+    if simple_escape(c) is .Some(b) {
+        out.push(b)
+        return .Fine
+    }
+    if c >= '0' && c <= '7' {
+        let v = (c - '0').to_u32()
+        for _ in 0..2 {
+            if at >= data.len() || data[at] < '0' || data[at] > '7' { break }
+            v = v << 3 | (data[at] - '0').to_u32()
+            at += 1
+        }
+        if v > 0xff && warning is .None { warning = .Some(v) }
+        python.wtf8.push(mut out, v)
+        return .Fine
+    }
+    match c {
+        10 => .Fine,
+        'x' => read_code(data, mut at, 2, "truncated \\xXX escape", mut out),
+        'u' => read_code(data, mut at, 4, "truncated \\uXXXX escape", mut out),
+        'U' => read_code(data, mut at, 8, "truncated \\UXXXXXXXX escape", mut out),
+        'N' => read_name(data, mut at, mut names, mut out),
+        _ => {
+            if warning is .None { warning = .Some(c.to_u32()) }
+            out.push('\\')
+            python.wtf8.push(mut out, c.to_u32())
+            .Fine
+        },
+    }
+}
+
+fn read_code(data: [u8], mut at: u64, count: u32, move short: str, mut out: Vec<u8>) -> Escape {
+    let .Some(cp) = read_hex(data, mut at, count) else {
+        return if at >= data.len() { .Cut(short) } else { .Bad(short) }
+    }
+    if cp > 0x10ffff { return .Bad("illegal Unicode character") }
+    python.wtf8.push(mut out, cp)
+    .Fine
+}
+
+/// Decodes `{name}` with the character database.
+fn read_name(data: [u8], mut at: u64, mut names: python.ucd.Database, mut out: Vec<u8>) -> Escape {
+    let malformed = "malformed \\N character escape"
+    if at >= data.len() { return .Cut(malformed) }
+    if data[at] != '{' { return .Bad(malformed) }
+    at += 1
+    let start = at
+    while at < data.len() && data[at] != '}' { at += 1 }
+    if at >= data.len() { return .Cut(malformed) }
+    if at == start { return .Bad(malformed) }
+    at += 1
+    let .Some(cps) = names.lookup(data[start..at - 1], false) else { return .Bad("unknown Unicode character name") }
+    python.wtf8.push(mut out, cps[0])
+    .Fine
+}
+
+fn decode_escapes(
+    data: [u8], start: u64, is_final: bool, handler: Handler, mut names: python.ucd.Database, mut out: Vec<u8>,
+) -> Outcome {
+    let warning: Option<u32> = .None
+    let at = start
+    while at < data.len() {
+        let from = at
+        at += 1
+        if data[from] != '\\' {
+            python.wtf8.push(mut out, data[from].to_u32())
+            continue
+        }
+        let reason = match read_escape(data, mut at, mut warning, mut names, mut out) {
+            .Fine => continue,
+            .Cut(reason) => {
+                if !is_final { return Outcome { at: from, warning } }
+                reason
+            },
+            .Bad(reason) => reason,
+        }
+        let .Some(next) = settle(handler, .UnicodeEscape, data, from, at, mut out) else {
+            return Outcome { at: from, stop: .Some(Stop { start: from, end: at, reason }), warning }
+        }
+        at = next
+    }
+    Outcome { at, warning }
+}
+
+/// Decodes text in which only `\u` and `\U` escape.
+fn decode_raw_escapes(data: [u8], start: u64, is_final: bool, handler: Handler, mut out: Vec<u8>) -> Outcome {
+    let at = start
+    while at < data.len() {
+        let from = at
+        at += 1
+        if data[from] != '\\' {
+            python.wtf8.push(mut out, data[from].to_u32())
+            continue
+        }
+        if at >= data.len() {
+            if !is_final { return Outcome { at: from } }
+            out.push('\\')
+            continue
+        }
+        let kind = data[at]
+        at += 1
+        if kind != 'u' && kind != 'U' {
+            out.push('\\')
+            python.wtf8.push(mut out, kind.to_u32())
+            continue
+        }
+        let reason = if kind == 'u' { "truncated \\uXXXX escape" } else { "truncated \\UXXXXXXXX escape" }
+        match read_hex(data, mut at, if kind == 'u' { 4 } else { 8 }) {
+            .Some(cp) => {
+                if cp <= 0x10ffff {
+                    python.wtf8.push(mut out, cp)
+                    continue
+                }
+                reason = "\\Uxxxxxxxx out of range"
+            },
+            .None => if at >= data.len() && !is_final { return Outcome { at: from } },
+        }
+        let .Some(next) = settle(handler, .RawUnicodeEscape, data, from, at, mut out) else { return stopped(from, at, reason) }
+        at = next
+    }
+    Outcome { at }
+}

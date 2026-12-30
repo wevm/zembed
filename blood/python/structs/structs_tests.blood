@@ -1,0 +1,155 @@
+namespace python.structs
+
+fn compiled(format: [u8]) -> Result<Totals, Fault> {
+    let layout: Vec<u8> = []
+    try compile(format, mut layout)
+}
+
+fn totals(format: [u8]) -> (u64, u64) {
+    match compiled(format) { .Ok(t) => (t.size, t.values), .Err(_) => (999, 999) }
+}
+
+// `struct.calcsize` of Python 3 on x86_64 Linux.
+test "sizes and alignment" {
+    assert totals("") == (0, 0)
+    assert totals("bhilqd") == (32, 6)
+    assert totals("<bhilqd") == (27, 6)
+    assert totals("x3sb0i") == (8, 2)
+    assert totals("@ 2h 5p ?") == (10, 4)
+    assert totals("bZd") == (24, 2)
+    assert totals("cD") == (24, 2)
+}
+
+test "formats that do not compile" {
+    assert compiled("\u{e9}") == .Err(.NotAscii)
+    assert compiled("a\0") == .Err(.Null)
+    assert compiled("<n") == .Err(.Character)
+    assert compiled("Zq") == .Err(.Character)
+    assert compiled("Z") == .Err(.Character)
+    assert compiled("i5") == .Err(.Count)
+    assert compiled("9223372036854775808s") == .Err(.Size)
+    assert compiled("9223372036854775807sb") == .Err(.Size)
+    assert compiled("9223372036854775807s") is .Ok(_)
+}
+
+fn integers_round_trip(bug: bool) -> verify.Proof<()> {
+    verify.check(.{ name: "integers", seed: 6, trials: 2000 }) { mut t =>
+        let kind = "bBhHiIqQ".byte(t.pick(8))
+        let order = t.pick(3).to_u8()
+        let size: u64 = match kind { 'b' | 'B' => 1, 'h' | 'H' => 2, 'i' | 'I' => 4, _ => 8 }
+        let magnitude = match t.pick(3) {
+            0 => t.pick(300),
+            1 => (1u64 << t.pick(64)).wrapping_sub(t.pick(2)),
+            _ => t.uint_span(0, ~0),
+        }
+        let is_negative = t.bool() && magnitude > 0
+        let bytes: Vec<u8> = Vec.filled(size, 0)
+        let half: u64 = 1 << (size * 8 - 1)
+        let fits = if is_signed(kind) {
+            if is_negative { magnitude <= half } else { magnitude < half }
+        } else {
+            !is_negative && magnitude <= half - 1 + half
+        }
+        let done = try pack_integer(mut bytes, kind, order, Integer { is_negative, magnitude })
+        if !(done is .Ok(_)) { return !fits }
+        let back = unpack_integer(bytes, kind, if bug { BIG } else { order })
+        fits && back == (if is_negative { magnitude.wrapping_neg() } else { magnitude })
+    }
+}
+
+test "an integer in range reads back" { integers_round_trip(false).assert_ok() }
+
+test "the integer law catches a wrong order" { verify.breaks("order", integers_round_trip(true), .{}).assert_caught() }
+
+// The reference rounds to the nearest of the two halves around the value, by exact arithmetic.
+fn nearest_half(x: f64, bug: bool) -> Option<u64> {
+    let size = x.abs()
+    let sign = x.to_bits() >> 63 << 15
+    let low: u64 = 0
+    let high: u64 = 0x7c00
+    while high - low > 1 {
+        let middle = (low + high) / 2
+        if half_value(middle) <= size { low = middle } else { high = middle }
+    }
+    let down = size - half_value(low)
+    let up = half_value(high) - size
+    let bits = if down < up { low } else if up < down { high } else if low & 1 == (if bug { 1 } else { 0 }) { low } else { high }
+    if bits == 0x7c00 { .None } else { .Some(sign | bits) }
+}
+
+/// The value of the bits of a half without a sign. Infinity reads as the next power of two.
+fn half_value(bits: u64) -> f64 {
+    let exponent = bits >> 10
+    let fraction = (bits & 1023).to_f64() / 1024.0
+    let scale = f64.from_bits((std.num.max(exponent, 1) + 1023 - 15) << 52)
+    if exponent == 0 { fraction * scale } else { (1.0 + fraction) * scale }
+}
+
+fn halves_agree(bug: bool) -> verify.Proof<()> {
+    verify.check(.{ name: "halves", seed: 7, trials: 3000 }) { mut t =>
+        // Values around each half and the points midway between two.
+        let x = half_value(t.pick(0x7c00)) + (if t.bool() { 0.0 } else { half_value(t.pick(0x7c00)) / 2048.0 })
+        let bits = x.to_bits() + t.pick(3)
+        if t.bool() { bits |= 1 << 63 }
+        half_bits(f64.from_bits(bits)) == nearest_half(f64.from_bits(bits), bug)
+    }
+}
+
+test "a half float is the nearest" { halves_agree(false).assert_ok() }
+
+test "the comparison catches ties that round to odd" { verify.breaks("ties", halves_agree(true), .{}).assert_caught() }
+
+test "every half unpacks and packs back" {
+    for bits: u64 in 0..65536 {
+        let bytes: [u8; 2] = [(bits >> 8).to_u8(), (bits & 255).to_u8()]
+        let x = unpack_float(bytes, BIG)
+        if bits & 0x7fff > 0x7c00 { assert x.is_nan() } else if bits & 0x7fff < 0x7c00 { assert x.abs() == half_value(bits & 0x7fff) }
+        assert half_bits(x) == .Some(bits)
+    }
+}
+
+// Python 3: `struct.pack('>f', x)` and `struct.pack('e', 65520.0)`.
+test "single floats and their overflow" {
+    let bytes: [u8; 4] = [0; 4]
+    assert (try pack_float(mut bytes, 'f', BIG, 1.1, false)) is .Ok(_)
+    assert bytes == [0x3f, 0x8c, 0xcc, 0xcd]
+    assert (try pack_float(mut bytes, 'f', LITTLE, 1.0e39, false)) == .Err(.Overflow("float too large to pack with f format"))
+    assert (try pack_float(mut bytes, 'f', LITTLE, 1.0e39, true)) == .Err(.Struct("int too large to convert"))
+    assert (try pack_float(mut bytes, 'F', LITTLE, 1.0e39, false)) is .Ok(_)
+    assert unpack_float(bytes, LITTLE).is_infinite()
+    let half: [u8; 2] = [0; 2]
+    assert (try pack_float(mut half, 'e', LITTLE, 65520.0, false)) == .Err(.Overflow("float too large to pack with e format"))
+    assert (try pack_float(mut half, 'e', LITTLE, 65519.0, false)) is .Ok(_)
+}
+
+test "ranges in the messages" {
+    let out: [u8; 2] = [0; 2]
+    let big = Integer { is_negative: false, magnitude: 40000 }
+    assert (try pack_integer(mut out, 'h', LITTLE, big)) == .Err(.Struct("'h' format requires -32768 <= number <= 32767"))
+    let less = Integer { is_negative: true, magnitude: 1 }
+    assert (try pack_integer(mut out, 'H', LITTLE, less)) == .Err(.Struct("'H' format requires 0 <= number <= 65535"))
+}
+
+test "text fills its item" {
+    let out: [u8; 4] = [0; 4]
+    pack_text(mut out, 'p', "abcdef")
+    assert out == [3, 97, 98, 99]
+    assert text_range(out, 'p') == (1, 3)
+    assert text_range([200, 1], 'p') == (1, 1)
+    let short: [u8; 4] = [0; 4]
+    pack_text(mut short, 's', "ab")
+    assert short == [97, 98, 0, 0]
+}
+
+test "any format compiles or is refused" (seed: u64, mut t: std.Tape) {
+    let format: Vec<u8> = []
+    for _ in 0..t.uint_span(0, 12) { format.push("<>=!@xbBcspP?hHeiIflLqQdnNFDZ 019".byte(t.pick(33))) }
+    let layout: Vec<u8> = []
+    let done = try compile(format, mut layout)
+    if done is .Ok(sum) {
+        for i in 0..item_count(layout) {
+            let item = item_at(layout, i)
+            assert item.offset + item.size * item.repeat <= sum.size
+        }
+    }
+}

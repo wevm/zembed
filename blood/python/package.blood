@@ -2,5 +2,6 @@
 Package {
     name: "python"
     caps: []
-    deps: [Dep { name: "files" }]
+    deps: [Dep { name: "files" }, Dep { name: "js" }]
+    test_deps: [Dep { name: "verify", source: .Blood }]
 }

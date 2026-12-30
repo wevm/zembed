@@ -1,0 +1,275 @@
+// Ports the builtin functions of src/shell/jq/natives.zig at 540b43a6. `shell.jq.strings` has those on
+// strings and times.
+namespace shell.jq
+
+@derive(Copy, Eq)
+enum Native {
+    Empty, Path, Length, Utf8ByteLength, Not, Keys, KeysUnsorted, Type, ToJson, FromJson, ToString, ToNumber, Downcase
+    Upcase, Explode, Implode, Sort, Unique, Reverse, Min, Max, Floor, Ceil, Round, Sqrt, Fabs, Log, Log2, Log10, Exp
+    Exp2, Exp10, Trunc, Infinite, Nan, IsNan, IsNormal, Error, Input, Debug, Stderr, InputFilename, Halt, Now
+    Mktime, Gmtime, Localtime, Trim, LeftTrim, RightTrim, Abs, ToArray, Builtins, InputLineNumber, Significand, Env
+    HaltError, HaveDecnum, HaveLiteralNumbers
+    Has, Contains, GetPath, DeletePaths, Split, LeftTrimText, RightTrimText, StartsWith, EndsWith, Indices, SortBy
+    GroupBy, MinBy, MaxBy, Strftime, Strptime, Strflocaltime, Range, SetPath, Pow, Atan2, Ldexp, MatchImpl
+}
+
+/// The native functions by name, with the counts of arguments that each takes as bits.
+priv const NATIVES: [([u8], Native, u32); 83] = [
+    (b"empty", .Empty, 0), (b"path", .Path, 0), (b"length", .Length, 1), (b"utf8bytelength", .Utf8ByteLength, 1),
+    (b"not", .Not, 1), (b"keys", .Keys, 1), (b"keys_unsorted", .KeysUnsorted, 1), (b"type", .Type, 1),
+    (b"tojson", .ToJson, 1), (b"fromjson", .FromJson, 1), (b"tostring", .ToString, 1), (b"tonumber", .ToNumber, 1),
+    (b"ascii_downcase", .Downcase, 1), (b"ascii_upcase", .Upcase, 1), (b"explode", .Explode, 1),
+    (b"implode", .Implode, 1), (b"sort", .Sort, 1), (b"unique", .Unique, 1), (b"reverse", .Reverse, 1),
+    (b"min", .Min, 1), (b"max", .Max, 1), (b"floor", .Floor, 1), (b"ceil", .Ceil, 1), (b"round", .Round, 1),
+    (b"sqrt", .Sqrt, 1), (b"fabs", .Fabs, 1), (b"log", .Log, 1), (b"log2", .Log2, 1), (b"log10", .Log10, 1),
+    (b"exp", .Exp, 1), (b"exp2", .Exp2, 1), (b"exp10", .Exp10, 1), (b"trunc", .Trunc, 1), (b"infinite", .Infinite, 1),
+    (b"nan", .Nan, 1), (b"isinfinite", .IsNormal, 1), (b"isnan", .IsNan, 1), (b"isnormal", .IsNormal, 1),
+    (b"error", .Error, 3), (b"input", .Input, 1), (b"debug", .Debug, 3), (b"stderr", .Stderr, 1),
+    (b"input_filename", .InputFilename, 1), (b"halt", .Halt, 1), (b"now", .Now, 1), (b"mktime", .Mktime, 1),
+    (b"gmtime", .Gmtime, 1), (b"localtime", .Localtime, 1), (b"trim", .Trim, 1), (b"ltrim", .LeftTrim, 1),
+    (b"rtrim", .RightTrim, 1), (b"abs", .Abs, 1), (b"toarray", .ToArray, 1), (b"builtins", .Builtins, 1),
+    (b"input_line_number", .InputLineNumber, 1), (b"significand", .Significand, 1), (b"env", .Env, 1),
+    (b"halt_error", .HaltError, 3), (b"have_decnum", .HaveDecnum, 1), (b"have_literal_numbers", .HaveLiteralNumbers, 1),
+    (b"has", .Has, 2), (b"contains", .Contains, 2), (b"getpath", .GetPath, 2), (b"delpaths", .DeletePaths, 2),
+    (b"split", .Split, 6), (b"ltrimstr", .LeftTrimText, 2), (b"rtrimstr", .RightTrimText, 2),
+    (b"startswith", .StartsWith, 2), (b"endswith", .EndsWith, 2), (b"indices", .Indices, 2),
+    (b"_sort_by_impl", .SortBy, 2), (b"_group_by_impl", .GroupBy, 2), (b"_min_by_impl", .MinBy, 2),
+    (b"_max_by_impl", .MaxBy, 2), (b"strftime", .Strftime, 2), (b"strptime", .Strptime, 2),
+    (b"strflocaltime", .Strflocaltime, 2), (b"range", .Range, 14), (b"setpath", .SetPath, 4), (b"pow", .Pow, 4),
+    (b"atan2", .Atan2, 4), (b"ldexp", .Ldexp, 4), (b"_match_impl", .MatchImpl, 8),
+]
+
+fn native_of(name: [u8]) -> Option<Native> {
+    for (known, f, _) in NATIVES { if known == name { return .Some(f) } }
+    .None
+}
+
+/// Whether a function evaluates `n` arguments. A call with four or more counts as one without any, whose
+/// name turns out unknown only after them, as in src/shell/jq/natives.zig.
+fn Native.takes(f: Native, n: u32) -> bool {
+    for (_, g, counts) in NATIVES { if f == g { return counts >> (if n > 3 { 0 } else { n }) & 1 != 0 } }
+    false
+}
+
+@cold
+fn Heap.refuse_type(mut h: Heap, v: Value, why: str) -> Stop { h.raise([type_name(v), " (", h.brief(v), ") ", why]) }
+
+/// Calls a function without arguments.
+fn Machine.call_plain(mut m: Machine, mut r: Runner, mut sh: shell.Shell, f: Native, input: Item, next: u32) -> Step needs { files.Host } fails { Stop } {
+    let v = input.v
+    let value: Value = match f {
+        .Not => flag(!v.is_true())
+        .Length => m.h.length(v)?
+        .Type => m.h.put_text(type_name(v))?
+        .Keys => m.h.keys(v, true)?
+        .KeysUnsorted => m.h.keys(v, false)?
+        .ToString => m.h.to_text(v)?
+        .ToJson => m.h.put_text(m.h.json(v))?
+        .Error => fail .Raise(v)
+        .Env => m.env_value
+        .Input => {
+            let .Some(more) = r.next_input(mut m.h, mut sh)? else { fail m.h.raise(["No more inputs"]) }
+            more
+        }
+        .InputFilename => r.current
+        .Debug => { r.message(mut sh, ["[\"DEBUG:\",", m.h.json(v), "]\n"]); v }
+        .Stderr => { r.message(mut sh, [m.h.json(v)]); v }
+        .Halt => { m.halt_status = 0; fail .Halt }
+        .HaltError => fail m.halt(mut r, mut sh, v, 5)
+        .Builtins => .Array(Span {})
+        .InputLineNumber | .Now => num(0.0)
+        .HaveDecnum => .False
+        .HaveLiteralNumbers => .True
+        .Infinite => num(std.f64.INFINITY)
+        .Nan => num(std.f64.NAN)
+        .IsNan | .IsNormal => {
+            let .Number { f: x, .. } = v else { fail m.h.raise(["number required"]) }
+            let exponent = x.to_bits() >> 52 & 0x7ff
+            // The Zig engine gives `isinfinite` the test of `isnormal`.
+            flag(if f == .IsNan { x.is_nan() } else { exponent != 0 && exponent != 0x7ff })
+        }
+        .Abs => {
+            let .Number { f: x, .. } = v else { fail m.h.refuse_type(v, "has no absolute value") }
+            if x < 0.0 { num(-x) } else { v }
+        }
+        .Sort | .Unique => {
+            let .Array(s) = v else { fail m.h.refuse_type(v, "cannot be sorted, as it is not an array") }
+            let sorted = m.h.sort(s)?
+            if f == .Unique { m.h.distinct(sorted)? } else { .Array(sorted) }
+        }
+        .Min | .Max => {
+            let .Array(s) = v else { fail m.h.raise(["Cannot use ", type_name(v), " as an array"]) }
+            m.h.extreme(s, s, f == .Min)
+        }
+        .Reverse => m.h.reverse(v)?
+        .ToArray => if v is .Array(_) { v } else { .Array(m.h.put_list([v])?) }
+        _ => return if is_math(f) {
+            let .Number { f: x, .. } = v else { fail m.h.refuse_type(v, "number required") }
+            yield(num(math(f, x)), next)
+        } else {
+            m.call_text(mut r, mut sh, f, v, next)?
+        }
+    }
+    yield(value, next)
+}
+
+/// Writes the message of a halt and ends the run.
+priv fn Machine.halt(mut m: Machine, mut r: Runner, mut sh: shell.Shell, v: Value, status: u8) -> Stop needs { files.Host } {
+    if v is .Text(s) { r.message(mut sh, [m.h.text(s)]) } else { r.message(mut sh, [m.h.json(v), "\n"]) }
+    m.halt_status = status
+    .Halt
+}
+
+priv fn is_math(f: Native) -> bool {
+    match f {
+        .Floor | .Ceil | .Round | .Sqrt | .Fabs | .Log | .Log2 | .Log10 | .Exp | .Exp2 | .Exp10 | .Trunc | .Significand => true
+        _ => false
+    }
+}
+
+priv fn math(f: Native, x: f64) -> f64 {
+    match f {
+        .Floor => x.floor()
+        .Ceil => x.ceil()
+        .Round => x.round()
+        .Sqrt => x.sqrt()
+        .Fabs => x.abs()
+        .Log => js.natives.log(x)
+        .Log2 => js.natives.log2(x)
+        .Log10 => js.natives.log10(x)
+        .Exp => shell.exp(x)
+        .Exp2 => shell.exp2(x)
+        .Exp10 => shell.pow(10.0, x)
+        .Trunc => x.trunc()
+        _ => if x == 0.0 { 0.0 } else { x / shell.pow(2.0, js.natives.log2(x.abs()).floor()) }
+    }
+}
+
+priv fn Heap.length(mut h: Heap, v: Value) -> Value fails { Stop } {
+    match v {
+        .Null => num(0.0)
+        .Number { f, .. } => num(f.abs())
+        .Text(s) => count(shell.awk.char_count(h.text(s)))
+        .Array(s) | .Object(s) => count(s.n.to_u64())
+        _ => fail h.refuse_type(v, "has no length")
+    }
+}
+
+/// The elements of a sorted list without those that equal the one before.
+priv fn Heap.distinct(mut h: Heap, s: Span) -> Value fails { Stop } {
+    let out: Vec<Value> = []
+    for x in h.list(s) { if out.is_empty() || !h.equal(out[out.len() - 1], x) { out.push(x) } }
+    .Array(h.put_list(out)?)
+}
+
+/// The element whose key in `by` is the first least one, or the last greatest one.
+priv fn Heap.extreme(h: Heap, s: Span, by: Span, is_least: bool) -> Value {
+    if s.n == 0 { return .Null }
+    let keys = h.list(by)
+    let best: u64 = 0
+    for i in 1..keys.len() {
+        let order = h.compare(keys[i], keys[best])
+        if if is_least { order == .Less } else { order != .Less } { best = i }
+    }
+    h.list(s)[best]
+}
+
+priv fn Heap.reverse(mut h: Heap, v: Value) -> Value fails { Stop } {
+    match v {
+        .Null => .Array(Span {})
+        .Array(s) => {
+            let xs = h.list(s)
+            let out: Vec<Value> = Vec.with_capacity(xs.len())
+            for i in 0..xs.len() { out.push(xs[xs.len() - 1 - i]) }
+            .Array(h.put_list(out)?)
+        }
+        .Text(s) => {
+            let text = h.text(s)
+            let out: Vec<u8> = Vec.with_capacity(text.len())
+            let end = text.len()
+            while end > 0 {
+                let start = end - 1
+                while start > 0 && text[start] & 0xc0 == 0x80 { start -= 1 }
+                out.push_bytes(text[start..end])
+                end = start
+            }
+            h.put_text(out)?
+        }
+        _ => fail h.raise(["Cannot reverse ", type_name(v), " (", h.brief(v), ")"])
+    }
+}
+
+priv fn number_or_zero(v: Value) -> f64 { if v is .Number { f, .. } { f } else { 0.0 } }
+
+/// Calls a function with the values of its arguments.
+fn Machine.call_with(mut m: Machine, mut r: Runner, mut sh: shell.Shell, name: u32, input: Item, args: Span, next: u32) -> Step needs { files.Host } fails { Stop } {
+    let v = input.v
+    let first = m.h.values[args.at]
+    let second: Value = if args.n > 1 { m.h.values[args.at + 1] } else { .Null }
+    let .Some(f) = m.natives[name] else { fail m.unknown_call(mut r, mut sh, name, args.n) }
+    let value: Value = match f {
+        .Error => fail .Raise(first)
+        .GetPath => {
+            let .Array(path) = first else { fail m.h.raise(["Path must be specified as an array"]) }
+            let found = m.h.get_path(v, path)?
+            let at = input.path
+            for i in 0..path.n { at = m.extend(at, m.h.values[path.at + i]) }
+            return .Return { item: Item { v: found, path: at }, next }
+        }
+        .SetPath => {
+            let .Array(path) = first else { fail m.h.raise(["Path must be specified as an array"]) }
+            m.h.set_path(v, path, second)?
+        }
+        .DeletePaths => {
+            let .Array(paths) = first else { fail m.h.raise(["Paths must be specified as an array"]) }
+            m.h.delete_paths(v, paths)?
+        }
+        .Has => match (v, first) {
+            (.Object(s), .Text(k)) => flag(m.h.find(s, m.h.text(k)) is .Some(_))
+            (.Array(s), .Number { f: k, .. }) => flag(k >= 0.0 && k < s.n.to_f64())
+            _ => fail m.h.raise(["Cannot check whether ", type_name(v), " has a ", type_name(first), " key"])
+        }
+        .Contains => flag(m.h.contains(v, first)?)
+        .Range => {
+            let bounds: Vec<f64> = []
+            for x in m.h.list(args) { if x is .Number { f: b, .. } { bounds.push(b) } }
+            if bounds.len() != args.n.to_u64() { fail m.h.raise(["Range bounds must be numeric"]) }
+            if args.n == 1 { bounds.push(bounds[0]); bounds[0] = 0.0 }
+            m.choose(.Range { from: bounds[0], to: bounds[1], by: if args.n == 3 { bounds[2] } else { 1.0 } }, next)?
+            return .Back
+        }
+        .Pow => num(shell.pow(number_or_zero(first), number_or_zero(second)))
+        .Atan2 => num(shell.atan2(number_or_zero(first), number_or_zero(second)))
+        .Ldexp => num(number_or_zero(first) * shell.pow(2.0, number_or_zero(second)))
+        .SortBy | .GroupBy | .MinBy | .MaxBy => m.h.by_keys(f, v, first)?
+        .HaltError => {
+            let status = if first is .Number { f: x, .. } { to_int(x) } else { 5 }
+            fail m.halt(mut r, mut sh, v, (status & 255).to_u8())
+        }
+        _ => return m.call_text_with(mut r, mut sh, name, f, v, args, next)?
+    }
+    yield(value, next)
+}
+
+/// Sorts, groups or picks the elements of `v` by the keys in `by`.
+priv fn Heap.by_keys(mut h: Heap, f: Native, v: Value, by: Value) -> Value fails { Stop } {
+    let s = Span {}
+    let keys = Span {}
+    let fits = false
+    if v is .Array(xs) && by is .Array(ks) && xs.n == ks.n { s = xs; keys = ks; fits = true }
+    if !fits { fail h.raise(["Cannot index ", type_name(v), " with number"]) }
+    if f == .MinBy || f == .MaxBy { return h.extreme(s, keys, f == .MinBy) }
+    let order = h.order_by(keys)
+    let sorted: Vec<Value> = []
+    for i in order { sorted.push(h.values[s.at + i]) }
+    let all = h.put_list(sorted)?
+    if f == .SortBy { return .Array(all) }
+    let groups: Vec<Value> = []
+    let from: u64 = 0
+    for k in 1..order.len() + 1 {
+        if k < order.len() && h.equal(h.values[keys.at + order[k - 1]], h.values[keys.at + order[k]]) { continue }
+        if k <= order.len() && k > from { groups.push(.Array(all.part(from, k))) }
+        from = k
+    }
+    .Array(h.put_list(groups)?)
+}

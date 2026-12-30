@@ -1,0 +1,150 @@
+// Ports the packing and unpacking of numbers and text of src/python/nat_struct.zig at 540b43a6. The machine
+// reads each value first, and these functions write its bytes.
+namespace python.structs
+
+/// An integer as a sign and a magnitude. `is_wide` tells that the magnitude passes 64 bits.
+@derive(Copy)
+pub struct Integer { pub is_negative: bool, pub magnitude: u64, pub is_wide: bool = false }
+
+/// A value that its item does not hold. `Overflow` is an OverflowError, and `Struct` the module's error.
+@derive(Eq, Show)
+pub enum Refused { Struct(str), Overflow(str) }
+
+pub fn is_signed(kind: u8) -> bool {
+    match kind {
+        'b' | 'h' | 'i' | 'l' | 'q' | 'n' => true,
+        _ => false,
+    }
+}
+
+/// Writes the low bytes of `bits` over all of `out`, which holds 1 to 8.
+fn write_bits(mut out: [u8], bits: u64, order: u8) {
+    let n = out.len()
+    for i in 0..n { out[if order == BIG { n - 1 - i } else { i }] = (bits >> (i * 8) & 255).to_u8() }
+}
+
+fn read_bits(bytes: [u8], order: u8) -> u64 {
+    let v: u64 = 0
+    let n = bytes.len()
+    for i in 0..n { v |= bytes[if order == BIG { n - 1 - i } else { i }].to_u64() << (i * 8) }
+    v
+}
+
+/// Packs an integer of kind `kind` over all of `out`.
+pub fn pack_integer(mut out: [u8], kind: u8, order: u8, v: Integer) fails { Refused } {
+    let raw = if v.is_negative { v.magnitude.wrapping_neg() } else { v.magnitude }
+    let half: u64 = 1 << (out.len() * 8 - 1)
+    let name = str.from_utf8_lossy([kind])
+    if kind == 'P' {
+        if v.is_wide || v.is_negative && v.magnitude > half { fail Refused.Struct("int too large to convert") }
+    } else if is_signed(kind) {
+        if v.is_wide || v.magnitude > half || !v.is_negative && v.magnitude == half {
+            fail Refused.Struct("'$name' format requires -$half <= number <= ${half - 1}")
+        }
+    } else {
+        let most = half - 1 + half
+        if v.is_wide || v.is_negative || v.magnitude > most {
+            fail Refused.Struct("'$name' format requires 0 <= number <= $most")
+        }
+    }
+    write_bits(mut out, raw, order)
+}
+
+/// Unpacks an integer of 1 to 8 bytes. One of a signed kind comes back in two's
+/// complement over 64 bits.
+pub fn unpack_integer(bytes: [u8], kind: u8, order: u8) -> u64 {
+    let v = read_bits(bytes, order)
+    let sign: u64 = 1 << (bytes.len() * 8 - 1)
+    if is_signed(kind) { (v ^ sign).wrapping_sub(sign) } else { v }
+}
+
+/// The bits of `x` as a half float, as CPython's `PyFloat_Pack2` rounds them, or none when it overflows. A
+/// NaN keeps its sign and the top of its payload.
+fn half_bits(x: f64) -> Option<u64> {
+    let v = x.to_bits()
+    let sign = v >> 63 << 15
+    let fraction = v & 0xf_ffff_ffff_ffff
+    let exponent = (v >> 52 & 0x7ff).to_i64() - 1023
+    if exponent == 1024 {
+        if fraction == 0 { return .Some(sign | 0x7c00) }
+        let payload = fraction >> 42
+        return .Some(sign | 0x7c00 | (if payload == 0 { 0x200 } else { payload }))
+    }
+    if exponent < -25 { return .Some(sign) }
+    // Below the least normal exponent the fraction loses a bit for each step.
+    let lost = if exponent < -14 { (-14 - exponent).to_u64() + 42 } else { 42 }
+    let full = fraction | 1 << 52
+    let kept = full >> lost
+    let rest = full & ((1 << lost) - 1)
+    let half: u64 = 1 << (lost - 1)
+    if rest > half || rest == half && kept & 1 == 1 { kept += 1 }
+    // A carry out of the fraction moves into the exponent.
+    let bits = if exponent < -14 { kept } else { ((exponent + 14).to_u64() << 10) + kept }
+    if bits >= 0x7c00 { .None } else { .Some(sign | bits) }
+}
+
+/// The bits of `x` as a single float. A NaN keeps its sign, the top of its payload and its signaling state,
+/// as CPython's `PyFloat_Pack4` arranges on x86_64.
+fn single_bits(x: f64) -> u64 {
+    if !x.is_nan() { return x.to_f32().to_bits().to_u64() }
+    let v = x.to_bits()
+    let payload = v >> 29 & 0x3f_ffff
+    let quiet = v >> 51 & 1 == 1 || payload == 0
+    v >> 63 << 31 | 0x7f80_0000 | payload | (if quiet { 1 << 22 } else { 0 })
+}
+
+/// Packs a float over all of `out`, of 2, 4 or 8 bytes. `from_int` tells that the value was an int, whose
+/// overflow is a struct error. Only `f`, and `F` in big-endian order, check the overflow of a single float,
+/// as CPython's tables do. A complex is two floats.
+pub fn pack_float(mut out: [u8], kind: u8, order: u8, x: f64, from_int: bool) fails { Refused } {
+    if out.len() == 8 {
+        write_bits(mut out, x.to_bits(), order)
+        return
+    }
+    if out.len() == 4 {
+        let bits = single_bits(x)
+        if (kind == 'f' || order == BIG) && bits & 0x7fff_ffff == 0x7f80_0000 && !x.is_infinite() { fail overflow(from_int, "f") }
+        write_bits(mut out, bits, order)
+        return
+    }
+    let .Some(bits) = half_bits(x) else { fail overflow(from_int, "e") }
+    write_bits(mut out, bits, order)
+}
+
+fn overflow(from_int: bool, kind: str) -> Refused {
+    if from_int { .Struct("int too large to convert") } else { .Overflow("float too large to pack with $kind format") }
+}
+
+/// Unpacks a float of 2, 4 or 8 bytes. A NaN keeps its payload and signaling state, as CPython's
+/// `PyFloat_Unpack2` and `PyFloat_Unpack4` return it.
+pub fn unpack_float(bytes: [u8], order: u8) -> f64 {
+    let bits = read_bits(bytes, order)
+    if bytes.len() == 8 { return f64.from_bits(bits) }
+    let is_half = bytes.len() == 2
+    let width: u64 = if is_half { 10 } else { 23 }
+    let bias: u64 = if is_half { 15 } else { 127 }
+    let sign = bits >> (bytes.len() * 8 - 1) << 63
+    let exponent = bits >> width & (bias * 2 + 1)
+    let fraction = (bits & ((1 << width) - 1)) << (52 - width)
+    if exponent == bias * 2 + 1 { return f64.from_bits(sign | 0x7ff << 52 | fraction) }
+    if exponent > 0 { return f64.from_bits(sign | (exponent + 1023 - bias) << 52 | fraction) }
+    // A subnormal number is its fraction scaled down, which a double holds exactly.
+    let scale = f64.from_bits((1023 - bias + 1) << 52)
+    let magnitude = (f64.from_bits(1023 << 52 | fraction) - 1.0) * scale
+    f64.from_bits(sign | magnitude.to_bits())
+}
+
+/// Packs the bytes of an `s` or a `p` item over `out`, which holds zeros. A `p` item starts with its length.
+pub fn pack_text(mut out: [u8], kind: u8, data: [u8]) {
+    let first: u64 = if kind == 'p' { 1 } else { 0 }
+    if out.len() < first { return }
+    let n = std.num.min(data.len(), out.len() - first)
+    for i in 0..n { out[first + i] = data[i] }
+    if kind == 'p' && n > 0 { out[0] = std.num.min(n, 255).to_u8() }
+}
+
+/// The bytes that an `s` or a `p` item holds, as its first byte and its length.
+pub fn text_range(bytes: [u8], kind: u8) -> (u64, u64) {
+    if kind != 'p' { return (0, bytes.len()) }
+    if bytes.len() == 0 { (0, 0) } else { (1, std.num.min(bytes[0].to_u64(), bytes.len() - 1)) }
+}
