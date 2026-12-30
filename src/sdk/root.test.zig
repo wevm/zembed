@@ -9408,3 +9408,26 @@ test "sh: wait, xargs, fd, bind and diff take an empty word" {
         \\
     , "");
 }
+
+test "sh: mv and cut refuse the options they lack" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
+    defer box.deinit();
+    // GNU coreutils 9.7 refuses each, and its cut names the letter.
+    try expectScript(box.sh,
+        \\exec 2>&1; > a; > b
+        \\mv -l a b; echo $?; cut -O x a; echo $?; cut -C -b 1 a; echo $?; ls
+    , 0,
+        \\mv: invalid option -- 'l'
+        \\Try 'mv --help' for more information.
+        \\1
+        \\cut: invalid option
+        \\Try 'cut --help' for more information.
+        \\1
+        \\cut: invalid option
+        \\Try 'cut --help' for more information.
+        \\1
+        \\a
+        \\b
+        \\
+    , "");
+}
