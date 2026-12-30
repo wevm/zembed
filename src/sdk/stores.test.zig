@@ -205,3 +205,56 @@ test "memory: a shell checkpoint resumes in the stored runtime without repeating
         cell.state().value orelse "",
     );
 }
+
+test "memory: a named pipe restores empty and carries bytes between processes again" {
+    var store = try sdk.stores.memory(gpa, io);
+    defer store.deinit();
+    {
+        var box = try Runtime.create(gpa, io, .{ .store = &store, .tools = tools });
+        defer box.deinit();
+        // The bytes left in the pipe end with the run.
+        var made = try box.sh.exec("echo keep > log; mkfifo pipe; echo lost > pipe");
+        defer made.deinit();
+        try expectEqualStrings("", made.stderr);
+        try expectEqual(0, made.exit_code);
+    }
+    var next = try Runtime.restore(gpa, io, .{ .store = &store, .tools = tools });
+    defer next.deinit();
+    // The reader starts first, so an ordinary empty file would end it before the write.
+    var run = try next.sh.exec(
+        \\cat log; [ -p pipe ] && echo named; [ -f log ] && [ ! -p log ] && echo plain
+        \\cat < pipe & echo again > pipe; wait
+        \\mkfifo pipe 2> /dev/null; echo $?
+    );
+    defer run.deinit();
+    try expectEqualStrings("keep\nnamed\nplain\nagain\n1\n", run.stdout);
+    try expectEqualStrings("", run.stderr);
+    // The pipe's bytes never reach the stored file.
+    var buf: [8]u8 = undefined;
+    try expectEqualStrings("", try next.fs.readFile(.{ .path = "pipe", .buffer = &buf }));
+}
+
+test "memory: a checkpoint holds a named pipe" {
+    const saved = first: {
+        var box = try Runtime.create(gpa, io, .{ .tools = tools });
+        defer box.deinit();
+        var made = try box.sh.exec("mkfifo pipe");
+        defer made.deinit();
+        var cell = try box.sh.spawn("hand build; cat < pipe & echo A > pipe; wait", .{});
+        defer cell.deinit();
+        _ = (try cell.next()) orelse return error.NoWait;
+        break :first try cell.checkpoint();
+    };
+    defer gpa.free(saved);
+    var next = try Runtime.create(gpa, io, .{ .tools = tools });
+    defer next.deinit();
+    var cell = try next.sh.restoreCheckpoint(saved, &.{});
+    defer cell.deinit();
+    const wait = (try cell.next()) orelse return error.NoWait;
+    try cell.resolve(.{ .id = wait.pending[0].id, .value = "{\"status\":0,\"stdout\":\"\"}" });
+    try expect(try cell.next() == null);
+    try expectEqualStrings(
+        "{\"exitCode\":0,\"stderr\":\"\",\"stdout\":\"A\\n\"}",
+        cell.state().value orelse "",
+    );
+}

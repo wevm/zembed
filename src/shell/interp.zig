@@ -4763,7 +4763,7 @@ pub const Shell = struct {
             sh.report(": No such file or directory", .{});
             return error.Redirect;
         }
-        if (try jobs.fifo(sh, path)) |pipe| {
+        if (try jobs.fifo(sh, path) orelse try jobs.reopen(sh, path)) |pipe| {
             if (op == .read) return sh.setFd(index, fd, .{ .in = &pipe.in });
             pipe.opens += 1;
             if (op == .read_write) {

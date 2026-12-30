@@ -37,6 +37,12 @@
       "breaks": "a window still filling grows the heap by a quarter, not fourfold",
       "find": "if (grew and (vm.grew or retry)) kept",
       "replace": "if (grew and (retry or !retry)) kept"
+    },
+    {
+      "id": "element_prototype_untraced",
+      "breaks": "an array element traced in place keeps its prototype alive",
+      "find": "                ref(ctx, mode, &ctx.vm.heap.objMut(el).proto);\n",
+      "replace": ""
     }
   ]
 }
