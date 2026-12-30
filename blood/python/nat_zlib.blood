@@ -1,7 +1,147 @@
-// Will port src/python/nat_zlib.zig at 540b43a6.
+// Ports src/python/nat_zlib.zig at 540b43a6.
+//
+// The byte work behind `lib/zlib.py`: deflate streams in the raw, zlib and gzip formats, which
+// `python.deflate` reads and writes, and the Adler-32 checksum. These natives keep no state between
+// calls, so a snapshot of the heap holds a whole compressor. A compressor object keeps its input and
+// its flush points, and each flush compresses that input again from the start. A decompressor object
+// keeps the compressed input of its stream and decodes it again from the start, skipping the output
+// that it returned before.
 namespace python.nat_zlib
+
+const ADLER_BASE: u32 = 65521
+/// The most bytes that a `u32` sum can take before it needs a reduction.
+const ADLER_RUN: u64 = 5552
+
+/// The Adler-32 of `data`, continuing from `start`. It reduces as zlib does, which shows only when a
+/// half of `start` is not below the base.
+fn adler_from(start: u32, data: [u8]) -> u32 {
+    let a = start & 0xffff
+    let b = start >> 16
+    if data.len() == 1 {
+        a += data[0].to_u32()
+        if a >= ADLER_BASE { a -= ADLER_BASE }
+        b += a
+        if b >= ADLER_BASE { b -= ADLER_BASE }
+        return b << 16 | a
+    }
+    let at: u64 = 0
+    while true {
+        let end = at + std.num.min(ADLER_RUN, data.len() - at)
+        for x in data[at..end] {
+            a += x.to_u32()
+            b += a
+        }
+        a %= ADLER_BASE
+        b %= ADLER_BASE
+        at = end
+        if at == data.len() { break }
+    }
+    b << 16 | a
+}
+
+/// `zlib_adler32(data, value)`: the Adler-32 of `data`, continuing from `value`.
+priv fn adler32(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"zlib_adler32", 2, 2)?
+    let data = python.nat_bin.bytes_arg(mut vm, a.at(vm, 0))?
+    let start = python.num.to_i64(vm, a.at(vm, 1)).unwrap_or(-1)
+    if start < 0 || start > 0xffff_ffff { fail vm.raise_msg(.ValueError, b"bad adler32 start") }
+    vm.charge(data.n.to_u64() / 64 + 1)?
+    let sum = adler_from(start.to_u32(), vm.heap.view(data))
+    python.num.from_u64(mut vm, sum.to_u64())?
+}
+
+/// The flush offsets of a tuple of ints, each within the data and none before the last.
+priv fn flush_offsets(mut vm: python.Vm, t: python.Value, len: u64) -> Vec<u64> fails { python.Error } {
+    if !(python.nat_bin.kind_of(vm, t) is .Some(.Tuple)) { fail vm.type_error(b"flushes must be a tuple") }
+    let items = python.object.tuple_items(vm, t.as_ref())
+    let out: Vec<u64> = []
+    let last: i64 = 0
+    for i: u32 in 0..items.n {
+        let p = python.num.to_i64(vm, vm.heap.at(items, i)).unwrap_or(-1)
+        if p < last || p > len.to_i64() { fail vm.raise_msg(.ValueError, b"bad flush offset") }
+        last = p
+        out.push(p.to_u64())
+    }
+    out
+}
+
+/// `zlib_deflate(data, level, wbits, strategy, flushes, finish, zdict)`: the whole stream for `data`
+/// from its header, flushed at each offset in the tuple `flushes`, with its final block and trailer
+/// when `finish` is true.
+priv fn deflate(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"zlib_deflate", 7, 7)?
+    let data = python.nat_bin.bytes_arg(mut vm, a.at(vm, 0))?
+    let level = python.num.to_i64(vm, a.at(vm, 1)).unwrap_or(99)
+    let wbits = python.num.to_i64(vm, a.at(vm, 2)).unwrap_or(99)
+    let strategy = python.num.to_i64(vm, a.at(vm, 3)).unwrap_or(99)
+    let fits = wbits >= 8 && wbits <= 15 || wbits >= -15 && wbits <= -9 || wbits >= 25 && wbits <= 31
+    if level < -1 || level > 9 || !fits || strategy < 0 || strategy > 4 {
+        fail vm.raise_msg(.ValueError, b"Invalid initialization option")
+    }
+    let dict = python.nat_bin.opt_bytes(mut vm, a.at(vm, 6))?
+    let flushes = flush_offsets(mut vm, a.at(vm, 4), data.n.to_u64())?
+    vm.charge(data.n.to_u64() / 4 + 16)?
+    let window = (if wbits < 0 { -wbits } else { wbits }) % 16
+    let settings = python.deflate.Options {
+        level: if level < 0 { 6 } else { level.to_u8() },
+        format: if wbits < 0 { .Raw } else if wbits > 15 { .Gzip } else { .Zlib },
+        window: std.num.max(9, window).to_u8(),
+        huffman_only: strategy == 2,
+        // Only a zlib header can name a dictionary.
+        dict: if dict is .Some(d) && wbits > 0 && wbits <= 15 { .Some(vm.heap.view(d).to_vec()) } else { .None },
+    }
+    let out = python.deflate.deflate(vm.heap.view(data), settings, flushes, a.at(vm, 5) == python.TRUE)
+    python.seq.new_bytes(mut vm, out)?
+}
+
+/// The result tuple of `zlib_inflate`.
+priv fn result(mut vm: python.Vm, status: i64, out: [u8], used: u64) -> python.Value fails { python.Error } {
+    let bytes = python.seq.new_bytes(mut vm, out)?
+    let count = python.num.from_u64(mut vm, used)?
+    python.nat_bin.new_tuple(mut vm, [python.int(status), bytes, count])?
+}
+
+priv fn error_result(mut vm: python.Vm, status: i64, message: str) -> python.Value fails { python.Error } {
+    let shown = python.text.new_str(mut vm, std.bytes.of_str(message))?
+    python.nat_bin.new_tuple(mut vm, [python.int(status), shown, python.int(0)])?
+}
+
+/// `zlib_inflate(data, wbits, zdict, skip, limit)`: decodes the stream at the start of `data` and
+/// returns `(status, output, consumed)`. The output leaves out the first `skip` bytes and stops after
+/// `limit` more unless `limit` is negative. Status 0 means that the stream ended after `consumed`
+/// bytes, 1 that it needs more input, and 2 that the limit stopped it after `consumed` bytes. A
+/// negative status comes with a message in place of the output: -2 for a missing dictionary, -3 for
+/// invalid data and -4 for a `wbits` that zlib refuses.
+priv fn inflate(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"zlib_inflate", 5, 5)?
+    let data = python.nat_bin.bytes_arg(mut vm, a.at(vm, 0))?
+    let .Some(window) = python.deflate.inflate_window(python.num.to_i64(vm, a.at(vm, 1)).unwrap_or(99)) else {
+        return error_result(mut vm, -4, "")?
+    }
+    let named = python.nat_bin.opt_bytes(mut vm, a.at(vm, 2))?
+    let dict: [u8] = if named is .Some(d) { vm.heap.view(d) } else { [] }
+    let skip = std.num.max(0, python.num.to_i64(vm, a.at(vm, 3)).unwrap_or(0)).to_u64()
+    let most = python.num.to_i64(vm, a.at(vm, 4)).unwrap_or(-1)
+    let limit: Option<u64> = if most < 0 { .None } else { .Some(most.to_u64()) }
+    let out: Vec<u8> = []
+    let outcome = python.deflate.inflate(vm.heap.view(data), window, dict, skip, limit, mut out)
+    vm.charge(outcome.cost)?
+    match outcome.ended {
+        .End(used) => result(mut vm, 0, out, used)?,
+        // A stream that ended inside its header used none of the input.
+        .More => result(mut vm, 1, out, if outcome.cost == 0 { 0 } else { data.n.to_u64() })?,
+        .Limit(used) => result(mut vm, 2, out, used)?,
+        .NeedDictionary => error_result(mut vm, -2, "")?,
+        .Bad(message) => error_result(mut vm, -3, message)?,
+    }
+}
 
 /// Runs the native at `id` among this file's entries.
 pub fn native(mut vm: python.Vm, id: u32, a: python.call.Args) -> python.Value fails { python.Error } {
-    fail python.natives.missing(mut vm, id, a)
+    match id {
+        0 => adler32(mut vm, a)?,
+        1 => deflate(mut vm, a)?,
+        2 => inflate(mut vm, a)?,
+        _ => fail python.natives.missing(mut vm, id, a),
+    }
 }
