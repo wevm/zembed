@@ -14,4 +14,4 @@ vendor/rustpython
 zig-pkg/
 # The realm image and locale files a Blood program links (blood/tools/realm/realm.zig).
 /blood/realm/image.blood
-/blood/realm/locales.blood
+/blood/realm/*.inc

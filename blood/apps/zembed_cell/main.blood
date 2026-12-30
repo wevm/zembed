@@ -21,7 +21,7 @@ const MAX_LINE: u64 = 16_777_216
 const MAX_REPLY: u64 = 1_048_576
 
 /// The system's clocks and entropy for every cell of the process.
-layer SystemHost: cell.Host needs { pages.Sys, std.sys.Clock, std.sys.Random } {
+layer SystemHost: cell.Host needs { pages.Sys, realm.Linked, std.sys.Clock, std.sys.Random } {
     fn wall_ms() -> f64 {
         let ns = std.sys.Clock.wall().ns
         if ns < 0 { 0.0 } else { (ns / 1_000_000).to_f64() }
@@ -92,13 +92,12 @@ fn read_u64(text: [u8]) -> Option<u64> {
     if negative && value != 0 { .None } else { .Some(value) }
 }
 
-fn run() needs { cell.Host, std.sys.Env, std.sys.Stdio } fails { Fault } {
+fn run(stored: [u8]) needs { cell.Host, std.sys.Env, std.sys.Stdio } fails { Fault } {
     let args = std.os.args()
     let server = Server.new(read_limits(args)?)
-    let linked: view realm.Aligned = realm.IMAGE
     let image = cell.Image {
-        stored: linked.bytes,
-        linked: linked.bytes,
+        stored: stored,
+        linked: stored,
         engine: realm.ENGINE,
         prelude: realm.PRELUDE,
         lib: realm.LIB,
@@ -146,7 +145,10 @@ fn write(bytes: [u8]) needs { std.sys.Stdio } fails { Fault } {
 }
 
 pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Random, std.sys.Stdio } {
-    let ran = provide { pages.Sys } { provide { SystemHost } { try run() } }
+    let ran: Result<(), Fault> = .Ok(())
+    provide { pages.Sys, realm.Linked } {
+        provide { SystemHost } { realm.Linked.image { stored => ran = try run(stored) } }
+    }
     match ran {
         .Ok(_) => 0,
         .Err(fault) => {

@@ -6,6 +6,6 @@ Package {
     entry: "zembed_cell.main"
     caps: [.Clock, .Env, .Random, .Stdio]
     ffi: Ffi {}
-    deps: [Dep { name: "cell" }, Dep { name: "js" }, Dep { name: "pages", allow_ffi: true }, Dep { name: "realm" }]
+    deps: [Dep { name: "cell" }, Dep { name: "js" }, Dep { name: "pages", allow_ffi: true }, Dep { name: "realm", allow_ffi: true }]
     test_deps: [Dep { name: "verify", source: .Blood }]
 }

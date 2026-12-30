@@ -104,50 +104,58 @@ priv fn life_in(mode: Mode, image: cell.Image, order: [u64]) -> Vec<u8> needs { 
     provide { Memory(mode) } { life(image, order)? }
 }
 
+priv fn image_of(stored: [u8]) -> cell.Image { cell.Image { stored, linked: stored, engine: realm.ENGINE, prelude: realm.PRELUDE } }
+
+priv fn services_change_nothing(image: cell.Image, order: [u64]) needs { pages.Sys } fails { cell.Error } {
+    let plain = life_in(.Plain, image, order)?
+    assert life_in(.Paged, image, order)? == plain
+    assert life_in(.Junk, image, order)? == plain
+}
+
 test "memory services change no byte of a cell's life" (seed: u64, mut t: std.Tape) {
-    let linked: view realm.Aligned = realm.IMAGE
-    let image = cell.Image { stored: linked.bytes, linked: linked.bytes, engine: realm.ENGINE, prelude: realm.PRELUDE }
-    provide { pages.Sys } {
-        let order: Vec<u64> = [t.pick(10), t.pick(10), t.pick(10), t.pick(10)]
-        let plain = life_in(.Plain, image, order)?
-        assert life_in(.Paged, image, order)? == plain
-        assert life_in(.Junk, image, order)? == plain
-    }
+    let order: Vec<u64> = [t.pick(10), t.pick(10), t.pick(10), t.pick(10)]
+    let ran: Result<(), cell.Error> = .Ok(())
+    provide { pages.Sys, realm.Linked } { realm.Linked.image { stored => ran = try services_change_nothing(image_of(stored), order) } }
+    ran?
+}
+
+priv fn wrong_services_show(image: cell.Image) needs { pages.Sys } fails { cell.Error } {
+    let order: [u64; 11] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0]
+    let plain = life_in(.Plain, image, order)?
+    assert life_in(.Paged, image, order)? == plain
+    assert life_in(.Junk, image, order)? == plain
+    assert life_in(.MapWrong, image, [0])? != life_in(.Plain, image, [0])?
+    assert life_in(.CommitClears, image, [9])? != life_in(.Plain, image, [9])?
 }
 
 test "every source runs alike, and a wrong service shows" {
-    let linked: view realm.Aligned = realm.IMAGE
-    let image = cell.Image { stored: linked.bytes, linked: linked.bytes, engine: realm.ENGINE, prelude: realm.PRELUDE }
-    provide { pages.Sys } {
-        let order: [u64; 11] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0]
-        let plain = life_in(.Plain, image, order)?
-        assert life_in(.Paged, image, order)? == plain
-        assert life_in(.Junk, image, order)? == plain
-        assert life_in(.MapWrong, image, [0])? != life_in(.Plain, image, [0])?
-        assert life_in(.CommitClears, image, [9])? != life_in(.Plain, image, [9])?
+    let ran: Result<(), cell.Error> = .Ok(())
+    provide { pages.Sys, realm.Linked } { realm.Linked.image { stored => ran = try wrong_services_show(image_of(stored)) } }
+    ran?
+}
+
+priv fn commits_stay_near_top(image: cell.Image) needs { pages.Sys } fails { cell.Error } {
+    provide { Memory(.Paged) } {
+        let small = cell.Cell.open(cell.Limits {}, image)?
+        let first = small.vm.populated
+        assert first >= small.vm.pinned + 1_048_576
+        let _ = small.start(image, cell.EMPTY_CONTEXT, SOURCES[0])
+        assert small.vm.populated == first
+        let large = cell.Cell.open(cell.Limits {}, image)?
+        let _ = large.start(image, cell.EMPTY_CONTEXT, SOURCES[4])
+        assert large.vm.populated > first
+        let most = std.num.max(large.vm.heap.top - large.vm.pinned, large.vm.collect_after)
+        assert large.vm.populated - large.vm.pinned <= most + most / 32 + 131_072 + 65_536
+    }
+    provide { Memory(.Plain) } {
+        let c = cell.Cell.open(cell.Limits {}, image)?
+        let _ = c.start(image, cell.EMPTY_CONTEXT, SOURCES[4])
+        assert c.vm.populated == 0
     }
 }
 
 test "a heap commits its pages in steps that stay near its top" {
-    let linked: view realm.Aligned = realm.IMAGE
-    let image = cell.Image { stored: linked.bytes, linked: linked.bytes, engine: realm.ENGINE, prelude: realm.PRELUDE }
-    provide { pages.Sys } {
-        provide { Memory(.Paged) } {
-            let small = cell.Cell.open(cell.Limits {}, image)?
-            let first = small.vm.populated
-            assert first >= small.vm.pinned + 1_048_576
-            let _ = small.start(image, cell.EMPTY_CONTEXT, SOURCES[0])
-            assert small.vm.populated == first
-            let large = cell.Cell.open(cell.Limits {}, image)?
-            let _ = large.start(image, cell.EMPTY_CONTEXT, SOURCES[4])
-            assert large.vm.populated > first
-            let most = std.num.max(large.vm.heap.top - large.vm.pinned, large.vm.collect_after)
-            assert large.vm.populated - large.vm.pinned <= most + most / 32 + 131_072 + 65_536
-        }
-        provide { Memory(.Plain) } {
-            let c = cell.Cell.open(cell.Limits {}, image)?
-            let _ = c.start(image, cell.EMPTY_CONTEXT, SOURCES[4])
-            assert c.vm.populated == 0
-        }
-    }
+    let ran: Result<(), cell.Error> = .Ok(())
+    provide { pages.Sys, realm.Linked } { realm.Linked.image { stored => ran = try commits_stay_near_top(image_of(stored)) } }
+    ran?
 }

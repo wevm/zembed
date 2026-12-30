@@ -8,6 +8,8 @@ priv layer Still: cell.Host {
     fn seed() -> u64 { 7 }
 }
 
+priv fn image_of(stored: [u8]) -> cell.Image { cell.Image { stored, linked: stored, engine: realm.ENGINE, prelude: realm.PRELUDE } }
+
 priv const ECHO: str = "const o = [Date.now()]\nfor (let i = 0; i < 200; i++) o.push({ i })\nconst r = await tools.echo(o.length)\nstore('k', [r, o.length])\nreturn [r, o.length, Math.random()]"
 
 priv fn started(image: cell.Image, slice: u64) -> cell.Cell needs { cell.Host } fails { cell.Error } {
@@ -49,8 +51,8 @@ priv fn whole_run(image: cell.Image, slice: u64, thaw: bool) -> Vec<u8> needs { 
 }
 
 test "slices and a thaw change nothing a host sees" {
-    let linked: view realm.Aligned = realm.IMAGE
-    let image = cell.Image { stored: linked.bytes, linked: linked.bytes, engine: realm.ENGINE, prelude: realm.PRELUDE }
+    let stored = provide { realm.Linked } { realm.copied_image() }
+    let image = image_of(stored)
     provide { Still } {
         let plain = whole_run(image, 0, false)?
         assert plain.len() > 40
@@ -61,8 +63,8 @@ test "slices and a thaw change nothing a host sees" {
 }
 
 test "a recycled cell runs as a fresh one" {
-    let linked: view realm.Aligned = realm.IMAGE
-    let image = cell.Image { stored: linked.bytes, linked: linked.bytes, engine: realm.ENGINE, prelude: realm.PRELUDE }
+    let stored = provide { realm.Linked } { realm.copied_image() }
+    let image = image_of(stored)
     provide { Still } {
         let fresh: Vec<u8> = []
         let c = started(image, 0)?
@@ -81,8 +83,8 @@ test "a recycled cell runs as a fresh one" {
 }
 
 test "a clock the cell answers costs no fuel" {
-    let linked: view realm.Aligned = realm.IMAGE
-    let image = cell.Image { stored: linked.bytes, linked: linked.bytes, engine: realm.ENGINE, prelude: realm.PRELUDE }
+    let stored = provide { realm.Linked } { realm.copied_image() }
+    let image = image_of(stored)
     provide { Still } {
         let fuels: Vec<u64> = []
         for source in ["return Date.now()", "return Date.UTC(1)", "Date.now(); return Date.now()"] {
@@ -113,8 +115,8 @@ priv fn thaw_any(image: cell.Image, bytes: [u8]) needs { cell.Host } {
 // seeds search further: `blood test --seeds N`.
 test "a thaw takes any bytes" (seed: u64) {
     let t = std.tape.fresh(seed)
-    let linked: view realm.Aligned = realm.IMAGE
-    let image = cell.Image { stored: linked.bytes, linked: linked.bytes, engine: realm.ENGINE, prelude: realm.PRELUDE }
+    let stored = provide { realm.Linked } { realm.copied_image() }
+    let image = image_of(stored)
     provide { Still } {
         let c = started(image, 0)?
         let bytes: Vec<u8> = []
@@ -141,8 +143,8 @@ priv const SORTS: str = "let x = 7\nconst rows = []\nfor (let i = 0; i < 700; i+
 
 test "the native sort orders rows as the comparator in JavaScript does" {
     provide { Still } {
-        let linked: view realm.Aligned = realm.IMAGE
-        let image = cell.Image { stored: linked.bytes, linked: linked.bytes, engine: realm.ENGINE, prelude: realm.PRELUDE }
+        let stored = provide { realm.Linked } { realm.copied_image() }
+        let image = image_of(stored)
         let .Ok(c) = try cell.Cell.open(cell.Limits {}, image) else {
             assert false
             return
@@ -154,9 +156,7 @@ test "the native sort orders rows as the comparator in JavaScript does" {
 }
 
 /// Runs `source`, which waits on no call, and returns its report.
-priv fn report_of(source: str) -> str fails { cell.Error } {
-    let linked: view realm.Aligned = realm.IMAGE
-    let image = cell.Image { stored: linked.bytes, linked: linked.bytes, engine: realm.ENGINE, prelude: realm.PRELUDE }
+priv fn report_of(image: cell.Image, source: str) -> str fails { cell.Error } {
     provide { Still } {
         let c = cell.Cell.open(cell.Limits { seed: 1 }, image)?
         let _ = c.start(image, cell.EMPTY_CONTEXT, source)
@@ -183,13 +183,15 @@ for (const [name, f] of Object.entries(cases)) {
   try { if (!(await f())) bad.push(name) } catch (e) { bad.push(name + ' ' + e) }
 }
 return 'bad: ' + bad"
-    let got = report_of(source)?
+    let stored = provide { realm.Linked } { realm.copied_image() }
+    let got = report_of(image_of(stored), source)?
     assert got == "{\"calls\":[],\"output\":[],\"value\":\"\\\"bad: \\\"\"}"
 }
 
 test "an instruction that reads the clock twice ends" {
     let source = "const get = Date.now
 return Error.prototype.toString.call(Object.defineProperties({}, { name: { get }, message: { get } }))"
-    let got = report_of(source)?
+    let stored = provide { realm.Linked } { realm.copied_image() }
+    let got = report_of(image_of(stored), source)?
     assert got == "{\"calls\":[],\"output\":[],\"value\":\"\\\"1700000000000: 1700000000000\\\"\"}"
 }

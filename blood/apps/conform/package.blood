@@ -3,5 +3,5 @@ Package {
     name: "conform"
     entry: "conform.main"
     caps: [.Clock, .Env, .Fs, .Random, .Stdio]
-    deps: [Dep { name: "js" }, Dep { name: "cell" }, Dep { name: "realm" }]
+    deps: [Dep { name: "js" }, Dep { name: "cell" }, Dep { name: "realm", allow_ffi: true }]
 }
