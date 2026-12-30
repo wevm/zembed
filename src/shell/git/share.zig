@@ -109,6 +109,7 @@ pub fn stash(c: *Ctx, args: []const Bytes) Error!u8 {
             .{},
         );
         const w = try r.commit(top);
+        if (w.parents.len < 2) return notStash(c);
         const pairs = try patch.compare(
             c.a,
             try work.treeItems(&r, w.parents[0]),
@@ -121,6 +122,13 @@ pub fn stash(c: *Ctx, args: []const Bytes) Error!u8 {
     }
     c.err("error: unknown subcommand: `{s}'\n", .{sub});
     return 129;
+}
+
+/// Fails a stash entry whose commit lacks the parents `git stash push` writes, HEAD and the index.
+/// `git update-ref` or a pushed repository can leave one.
+fn notStash(c: *Ctx) u8 {
+    assert(c.cwd.len > 0);
+    return c.fatal("'refs/stash@{{0}}' is not a stash-like commit", .{});
 }
 
 fn stashPush(c: *Ctx, r: *Repo, quiet: bool, message: ?Bytes) Error!u8 {
@@ -221,6 +229,7 @@ fn stashApply(c: *Ctx, r: *Repo, pop: bool, quiet: bool) Error!u8 {
         return 1;
     };
     const w = try r.commit(top);
+    if (w.parents.len < 2) return notStash(c);
     const base_items = try work.treeItems(r, w.parents[0]);
     const index_items = try work.treeItems(r, w.parents[1]);
     const stashed = try work.flatten(r, w.tree);

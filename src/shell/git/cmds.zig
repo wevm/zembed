@@ -464,6 +464,7 @@ pub fn commit(c: *Ctx, args: []const Bytes) Error!u8 {
     if (o.all) try stageMatching(&r, &s, .{ .items = &.{}, .globs = &.{} }, true);
     const items = try s.items();
     const tree = try work.writeTree(&r, items);
+    if (o.amend and head == null) return c.fatal("You have nothing to amend.", .{});
     const head = r.head();
     const parents: []const Oid = if (o.amend and head != null) (try r.commit(
         head.?,
@@ -692,7 +693,7 @@ fn revLine(
     }
     if (short) |n| {
         const name = try revs.abbrev(r, oid);
-        try out.print(c.a, "{s}\n", .{if (n > name.len) object.hex(oid)[0..n] else name});
+        try out.print(c.a, "{s}\n", .{if (n > name.len) object.hex(oid)[0..@min(n, 40)] else name});
         return true;
     }
     try out.print(c.a, "{s}\n", .{&object.hex(oid)});
