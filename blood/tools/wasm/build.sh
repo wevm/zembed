@@ -29,9 +29,7 @@ tree=${ZEMBED_WASM_TREE:-${TMPDIR:-/tmp}/zembed-wasm-tree}
 rm -rf "$tree"
 cp -R "$root/blood" "$tree"
 sed "s/^pub const \($off\): bool = true$/pub const \1: bool = false/" "$root/blood/js/features.blood" >"$tree/js/features.blood"
-for file in files/features sdk/sha1; do
-  sed "s/^const SPEED: bool = true\$/const SPEED: bool = false/" "$root/blood/$file.blood" >"$tree/$file.blood"
-done
+sed "s/^pub const SPEED: bool = true\$/pub const SPEED: bool = false/" "$root/blood/files/features.blood" >"$tree/files/features.blood"
 case $1 in
 core) "$tools/../without/apply.sh" "$tree" none ;;
 core-sh) "$tools/../without/apply.sh" "$tree" sh ;;

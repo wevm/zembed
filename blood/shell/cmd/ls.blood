@@ -252,11 +252,11 @@ priv fn any_matches(list: [shell.glob.Pattern], name: [u8]) -> bool {
 
 priv fn sort_items(o: Options, mut items: Vec<Item>) {
     if o.sort is .None { return }
-    std.slice.sort_by(mut items, |x, y| if before(o, x, y) { Ordering.Less } else if before(o, y, x) { Ordering.Greater } else { Ordering.Equal })
+    files.sort_by(mut items, |x, y| if before(o, x, y) { Ordering.Less } else if before(o, y, x) { Ordering.Greater } else { Ordering.Equal })
     let n = items.len()
     if o.reverse { for k in 0..n / 2 { std.slice.swap(mut items, k, n - 1 - k) } }
     if o.group_dirs {
-        std.slice.sort_by(mut items, |x, y| if x.dir == y.dir { Ordering.Equal } else if x.dir { Ordering.Less } else { Ordering.Greater })
+        files.sort_by(mut items, |x, y| if x.dir == y.dir { Ordering.Equal } else if x.dir { Ordering.Less } else { Ordering.Greater })
     }
 }
 

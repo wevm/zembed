@@ -1,13 +1,10 @@
 // The SHA-1 that names Git's objects, for a build that a page downloads. Blood's std unrolls its
 // rounds for three kinds of processor, 11 KB of code.
-namespace sdk.sha1
-
-/// Whether the build links std's SHA-1. `blood/tools/wasm/build.sh` turns this off.
-const SPEED: bool = true
+namespace files.sha1
 
 /// The SHA-1 of `first` and then `rest`.
 pub fn digest(first: [u8], rest: [u8]) -> [u8; 20] {
-    if !SPEED { return small(first, rest) }
+    if !files.SPEED { return small(first, rest) }
     let hash = std.crypto.Sha1.new()
     hash.update(first)
     hash.update(rest)

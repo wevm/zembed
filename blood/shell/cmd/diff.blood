@@ -214,7 +214,7 @@ priv fn Command.level(c: Command, mut sh: shell.Shell, left: [u8], right: [u8]) 
     let names: Vec<Vec<u8>> = []
     for name in sh.list_dir(left) { if !c.excludes_name(name) { names.push(name.clone()) } }
     for name in sh.list_dir(right) { if !c.excludes_name(name) { names.push(name.clone()) } }
-    names.sort()
+    shell.sort_bytes(mut names)
     names.dedup()
     Level { left: left.to_vec(), right: right.to_vec(), names }
 }

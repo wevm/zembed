@@ -183,8 +183,8 @@ fn Runtime.exported(rt: Runtime, granted: Vec<Vec<u8>>) -> Vec<shell.Entry> {
 }
 
 /// Starts a script with no slice run.
-fn Asking.open(a: Asking, language: Interpreter, budget: Budget, request: ScriptRequest) -> ScriptRun needs { files.Host } fails { Error } {
-    if language == .Py { return ScriptRun { python: [a.open_python(budget, request)?] } }
+fn Asking.open(a: Asking, language: Interpreter, budget: Budget, request: ScriptRequest) -> ScriptRun needs { Host, files.Host } fails { Error } {
+    if language == .Py { return ScriptRun { python: [provide { Journaled(a) } { a.open_python(budget, request)? }] } }
     let argv: Vec<Vec<u8>> = [b"-c".to_vec(), request.source.clone()]
     for arg in request.argv { argv.push(arg.clone()) }
     let granted = a.pass.with_mutex { mut p => p.job.grants.env.clone() }
@@ -195,9 +195,9 @@ fn Asking.open(a: Asking, language: Interpreter, budget: Budget, request: Script
             fuel: budget.fuel, memory: budget.memory, hidden: request.host_commands.clone()
         }
     }
-    let running = provide { shell.Commands.None } {
+    let running = provide { Journaled(a) } { provide { Called(a) } {
         shell.Running.create(made) catch { e => { fail if e is .OutOfMemory { Error.OutOfMemory } else { Error.Limit } } }
-    }
+    } }
     ScriptRun { shell: [ShellRun { running }] }
 }
 
@@ -571,8 +571,7 @@ fn Runtime.locked_slice(rt: Runtime, a: Asking, policy: u64, mut script: ScriptR
     let closed = rt.is_closed()
     rt.core.with_mutex { mut c =>
         if closed || c.ended(policy) { return .Err(Error.Closed) }
-        if !journaled { return .Ok(a.slice(mut script, mut c.tree)) }
-        c.tree.traced = true
+        c.tree.traced = journaled
         let end = provide { Journaled(a) } { a.slice(mut script, mut c.tree) }
         c.tree.traced = false
         .Ok(end)
@@ -877,7 +876,7 @@ pub fn Machine.push_streams(m: Machine, mut out: Vec<u8>) fails { Error } {
 
 /// Appends the JSON report of each command `source` can run on the view, without running any. `exec`
 /// leaves no command to the host, so it takes no list of them.
-pub fn Runtime.inspect_script(rt: Runtime, policy: u64, source: [u8], exec: bool, host_commands: Vec<Vec<u8>>, mut out: Vec<u8>) needs { files.Host } fails { Error } {
+pub fn Runtime.inspect_script(rt: Runtime, policy: u64, source: [u8], exec: bool, host_commands: Vec<Vec<u8>>, mut out: Vec<u8>) needs { Host, files.Host } fails { Error } {
     rt.check_script(policy, .Sh)?
     if !HAS_SCRIPTS { fail .Unsupported }
     if host_commands.len() > MAX_HOST_COMMANDS || exec && !host_commands.is_empty() { fail .Unsupported }
@@ -893,7 +892,11 @@ pub fn Runtime.inspect_script(rt: Runtime, policy: u64, source: [u8], exec: bool
     let options = shell.InspectOptions {
         registered: rt.script_tools(rt.tool_job(policy)), hosts: grants.net.clone(), python: python.host.AVAILABLE && contains(grants.languages, "py")
     }
-    let done = rt.core.with_mutex { mut c => provide { shell.Commands.None } { try shell.inspect(made, mut c.tree, source, options) } }
+    let bridge = Shared.new_mutex(Bridge { policy, manual: true })
+    let a = rt.asking(bridge, policy, ScriptPass { job: rt.tool_job(policy), surveys: true })
+    let done = rt.core.with_mutex { mut c => provide { Journaled(a) } { provide { Called(a) } { try shell.inspect(made, mut c.tree, source, options) } } }
+    move a.finish()
+    bridge.release_mutex()
     match done {
         .Ok(text) => out.push_bytes(text),
         .Err(.OutOfMemory) => { fail .OutOfMemory },

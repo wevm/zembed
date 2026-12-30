@@ -37,7 +37,7 @@ fn own_locales(move given: Vec<Locale>) -> Locales needs { Host } fails { Error 
     }
     if given.len() > intl.data.MAX_SUPPLIED { fail .InvalidLocale }
     for item in given { if !intl.data.is_locale(item.bytes, item.tag) { fail .InvalidLocale } }
-    given.sort_by({ (a: Locale, b: Locale) -> Ordering => a.tag.cmp(b.tag) })
+    files.sort_by(mut given, |a: Locale, b: Locale| a.tag.cmp(b.tag))
     let entries: Vec<u8> = Vec.with_capacity(given.len() * LOCALE_ENTRY)
     for i in 0..given.len() {
         if i > 0 && given[i].tag == given[i - 1].tag { fail .InvalidLocale }

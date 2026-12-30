@@ -5,7 +5,7 @@ namespace shell.git
 /// The most files and directories that one walk visits.
 const MAX_WALK: u64 = 1 << 20
 
-priv fn sort_items(mut items: Vec<Item>) { items.sort_by({ x, y => std.bytes.cmp(x.path, y.path) }) }
+priv fn sort_items(mut items: Vec<Item>) { files.sort_by(mut items, |x, y| std.bytes.cmp(x.path, y.path)) }
 
 /// `dir` and `name` as one path.
 priv fn under(dir: [u8], name: [u8]) -> Vec<u8> { if dir.is_empty() { name.to_vec() } else { shell.concat([dir, "/", name]) } }
@@ -76,7 +76,7 @@ fn Repo.write_tree(r: Repo, mut sh: shell.Shell, items: [Item]) -> [u8; 20] need
             path = dir
         }
     }
-    dirs.sort_by({ x, y => if x.depth > y.depth { .Less } else if x.depth < y.depth { .Greater } else { std.bytes.cmp(x.path, y.path) } })
+    files.sort_by(mut dirs, |x, y| if x.depth > y.depth { .Less } else if x.depth < y.depth { .Greater } else { std.bytes.cmp(x.path, y.path) })
     let done: shell.Table<[u8; 20]> = shell.Table.new()
     let last = ZERO
     for d in 0..dirs.len() {
@@ -166,7 +166,7 @@ fn Repo.walk_work(r: Repo, mut sh: shell.Shell) -> Vec<Found> needs { shell.Host
             out.push(Found { path, dir: is_dir, ignored })
         }
     }
-    out.sort_by({ x, y => std.bytes.cmp(x.path, y.path) })
+    files.sort_by(mut out, |x, y| std.bytes.cmp(x.path, y.path))
     out
 }
 

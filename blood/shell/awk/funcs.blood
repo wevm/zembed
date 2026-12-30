@@ -377,7 +377,7 @@ priv fn Machine.sort(mut m: Machine, args: [Item], keys: bool) -> Value fails { 
     let to = if args.len() > 1 { m.array_of(args[1])? } else { from }
     let values: Vec<Value> = []
     for e in m.arrays[from].entries { if e.live { values.push(if keys { text(e.key) } else { e.value }) } }
-    values.sort_by({ x, y => sort_order(m.store, x, y) })
+    files.sort_by(mut values, |x, y| sort_order(m.store, x, y))
     m.clear_array(to)
     for k in 0..values.len() {
         let (key, hash) = m.count_key(k + 1)?

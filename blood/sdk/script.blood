@@ -112,6 +112,8 @@ struct ScriptPass {
     live: bool = false
     /// A live shell runs a command inside a utility that keeps no frames, so no call can wait.
     held: bool = false
+    /// The shell only reads a script, so no command reaches the runtime.
+    surveys: bool = false
     /// The script answers a call of an engine, whose scheduler settles the tape in order.
     nested: bool = false
     /// The commands the script leaves to the host.
@@ -506,7 +508,7 @@ fn ScriptRun.finish(move s: ScriptRun) -> Ran fails { Error } {
 }
 
 /// Runs one slice of the script, and answers its calls. A live script that waits goes on once the
-/// answer is there. The caller holds the volume's lock.
+/// answer is there. The caller holds the volume's lock and provides `Journaled`.
 fn Asking.slice(a: Asking, mut s: ScriptRun, mut tree: files.Volume) -> SliceEnd needs { Host, files.Host } {
     if s.shell.is_empty() { a.python_slice(mut s.python[0], mut tree) } else { a.shell_slice(mut s.shell[0], mut tree) }
 }
@@ -547,9 +549,12 @@ fn Asking.shell_slice(a: Asking, mut s: ShellRun, mut tree: files.Volume) -> Sli
     }
 }
 
-/// Answers the commands that run inside a utility.
+/// Answers the commands that run inside a utility. Every caller of the shell provides this layer over
+/// `Journaled`, since each other pair of layers compiles the whole shell again: 600 KB of Wasm.
 layer Called(a: view Asking): shell.Commands needs { Host, files.Host } {
     fn run(call: shell.HostCall, mut volume: Vec<files.Volume>) -> shell.HostReply {
+        let surveys = a.pass.with_mutex { mut p => p.surveys }
+        if surveys { return shell.HostReply { status: .None } }
         let asked = shell.Call {
             argv: call.argv.clone(), cwd: call.cwd.clone(), stdin: call.stdin.clone(), env: call.env.clone(), fuel: call.fuel
             memory: std.num.min(call.memory, 4294967295).to_u32(), room: call.room

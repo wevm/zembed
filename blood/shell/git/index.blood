@@ -35,7 +35,7 @@ pub fn parse_index(data: [u8]) -> Vec<Item> fails { Corrupt } {
 
 /// The file of an index with entries in any order.
 pub fn encode_index(mut items: Vec<Item>) -> Vec<u8> {
-    items.sort_by({ x, y => std.bytes.cmp(x.path, y.path) })
+    files.sort_by(mut items, |x, y| std.bytes.cmp(x.path, y.path))
     let out: Vec<u8> = b"DIRC".to_vec()
     push_u32(mut out, 2)
     push_u32(mut out, items.len().to_u32())
@@ -52,7 +52,7 @@ pub fn encode_index(mut items: Vec<Item>) -> Vec<u8> {
         out.push_bytes(e.path)
         push_zeros(mut out, 8 - (out.len() - start) % 8)
     }
-    let sum = std.crypto.sha1(out)
+    let sum = files.sha1.digest(out, "")
     out.push_bytes(sum)
     out
 }

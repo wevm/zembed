@@ -495,7 +495,7 @@ priv fn radix_sort(mut lines: Vec<Line>, text: [u8], bytes: bool) {
             while end < r.end && lines[end].rank == lines[start].rank { end += 1 }
             let offset = r.offset + 8
             if end - start < 2 {} else if !bytes || end - start < 32 || ended(lines[start..end], offset) {
-                std.slice.sort_by(mut lines[start..end], |a, b| std.bytes.cmp(a.of(text), b.of(text)))
+                files.sort_by(mut lines[start..end], |a, b| std.bytes.cmp(a.of(text), b.of(text)))
             } else {
                 for k in start..end {
                     let line = lines[k].of(text)
@@ -520,7 +520,7 @@ priv fn order_lines(mut lines: Vec<Line>, o: Options, text: [u8]) {
     let g = o.global
     let whole = o.keys.is_empty() && !(g.general || g.human || g.month || g.version || g.random || g.filters())
     if !whole || g.numeric && (o.stable || o.unique) {
-        std.slice.sort_by(mut lines, |a, b| ordering(o.compare(a.of(text), b.of(text))))
+        files.sort_by(mut lines, |a, b| ordering(o.compare(a.of(text), b.of(text))))
         return
     }
     for k in 0..lines.len() {

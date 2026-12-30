@@ -1,4 +1,4 @@
-namespace sdk.sha1
+namespace files.sha1
 
 test "the small SHA-1 is std's at each length of the last block" {
     let data: Vec<u8> = []

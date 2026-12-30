@@ -127,7 +127,7 @@ priv fn Repo.ref_names(r: Repo, mut sh: shell.Shell, dir: [u8]) -> Vec<Vec<u8>> 
             if sh.is_dir(r.path(under(dir, path))) { stack.push(path) } else { out.push(path) }
         }
     }
-    out.sort()
+    shell.sort_bytes(mut out)
     out
 }
 

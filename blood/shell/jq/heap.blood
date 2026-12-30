@@ -216,7 +216,7 @@ fn Heap.sorted_keys(h: Heap, s: Span) -> Vec<u32> {
     let out: Vec<u32> = Vec.with_capacity(s.n.to_u64())
     for i in 0..s.n { out.push(i) }
     let members = h.members(s)
-    out.sort_by({ x, y => std.bytes.cmp(h.text(members[x].key), h.text(members[y].key)) })
+    files.sort_by(mut out, |x, y| std.bytes.cmp(h.text(members[x].key), h.text(members[y].key)))
     out
 }
 

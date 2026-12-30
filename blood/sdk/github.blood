@@ -384,7 +384,7 @@ fn entries_of(dir: [u8], tree: Tree) -> Vec<Entry> fails { files.Error } {
 
 fn GitHub.add_entries(mut g: GitHub, move entries: Vec<Entry>) {
     for e in move entries { g.entries.push(move e) }
-    g.entries.sort_by { a, b => sdk.history.order(a.path, b.path) }
+    files.sort_by(mut g.entries, |a, b| sdk.history.order(a.path, b.path))
 }
 
 /// The first entry whose path is not before `name`.

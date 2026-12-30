@@ -50,7 +50,7 @@ priv fn whole(kind: Kind, data: [u8]) -> Vec<u8> {
 }
 
 /// The name of an object.
-pub fn name(kind: Kind, data: [u8]) -> [u8; 20] { std.crypto.sha1(whole(kind, data)) }
+pub fn name(kind: Kind, data: [u8]) -> [u8; 20] { files.sha1.digest(whole(kind, data), "") }
 
 /// The file of a loose object: a zlib stream in stored blocks.
 pub fn deflate(kind: Kind, data: [u8]) -> Vec<u8> {
@@ -75,10 +75,9 @@ pub fn deflate(kind: Kind, data: [u8]) -> Vec<u8> {
 pub fn inflate(file: [u8]) -> Object fails { Corrupt } {
     if file.len() < 2 || file[0] & 15 != 8 || file[0] >> 4 > 7 { fail Corrupt {} }
     let plain: Vec<u8> = []
-    let options = std.compress.deflate.Options { max_out: MAX_OBJECT + 32 }
-    let read = try std.compress.deflate.inflate_consumed_into(file[2..], options, 32768, mut plain)
-    let .Ok(end) = read else { fail Corrupt {} }
-    if end.consumed + 6 > file.len() { fail Corrupt {} }
+    let raw = python.deflate.Window { format: .Raw, bits: 15 }
+    let .End(used) = python.deflate.inflate(file[2..], raw, "", 0, .Some(MAX_OBJECT + 33), mut plain).ended else { fail Corrupt {} }
+    if plain.len() > MAX_OBJECT + 32 || used + 6 > file.len() { fail Corrupt {} }
     let nul = shell.find_or_end(plain, 0, 0)
     let space = shell.find_or_end(plain[..nul], 0, ' ')
     if nul == plain.len() || space == nul { fail Corrupt {} }
@@ -133,7 +132,7 @@ fn push_octal(mut out: Vec<u8>, v: u32) {
 
 /// The bytes of a tree with entries in any order.
 pub fn encode_tree(mut entries: Vec<TreeEntry>) -> Vec<u8> {
-    entries.sort_by({ x, y => entry_order(x, y) })
+    files.sort_by(mut entries, |x, y| entry_order(x, y))
     let out: Vec<u8> = []
     for e in entries {
         push_octal(mut out, e.mode)

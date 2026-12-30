@@ -663,4 +663,6 @@ priv fn key_values(v: Var, letter: u8, star: bool) -> Val {
 pub fn options_var(name: [u8]) -> bool { name == b"SHELLOPTS" || name == b"BASHOPTS" }
 
 /// Sorts by bytes. Equal items stay in order.
-pub fn sort_bytes(mut list: Vec<Vec<u8>>) { std.slice.sort(mut list) }
+pub fn sort_bytes(mut list: Vec<Vec<u8>>) {
+    if files.SPEED { std.slice.sort(mut list) } else { files.sort_by(mut list, |a, b| std.bytes.cmp(a, b)) }
+}

@@ -95,7 +95,7 @@ pub fn deflate(data: [u8], o: Options, flushes: [u64], finish: bool) -> Vec<u8> 
         match o.format {
             .Zlib => done.push_u32_be(std.compress.deflate.adler32(data)),
             .Gzip => {
-                done.push_u32_le(std.hash.crc32(data))
+                done.push_u32_le(files.crc32(data))
                 done.push_u32_le((data.len() & 0xffff_ffff).to_u32())
             },
             _ => {},

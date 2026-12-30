@@ -442,7 +442,7 @@ fn Doc.find_repeat(d: Doc, holder: u32) -> bool {
         keys.push((js.wyhash.hash(d.key(a), 0), a))
         a = d.next(holder, a)
     }
-    keys.sort_by { x, y => x.0.cmp(y.0) }
+    files.sort_by(mut keys, |x, y| x.0.cmp(y.0))
     for i in 1..keys.len() {
         let j = i
         while j > 0 && keys[j - 1].0 == keys[i].0 {

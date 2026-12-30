@@ -1614,7 +1614,7 @@ priv fn Shell.pathnames(mut sh: Shell, bytes: [u8], flags: [u8]) -> Vec<Vec<u8>>
         paths = sh.glob_ignore(paths)?
     }
     if sh.dictionary_locale() {
-        std.slice.sort_by(mut paths, |a, b| if dictionary_less(a, b) { std.Ordering.Less } else if dictionary_less(b, a) { std.Ordering.Greater } else { std.Ordering.Equal })
+        files.sort_by(mut paths, |a, b| if dictionary_less(a, b) { std.Ordering.Less } else if dictionary_less(b, a) { std.Ordering.Greater } else { std.Ordering.Equal })
     } else {
         sort_bytes(mut paths)
     }
