@@ -420,7 +420,7 @@ priv fn Shell.call_host(mut sh: Shell, x: u64, argv: [Vec<u8>], move refused: Re
     let from: u64 = if input is .Some(i) { sh.k.ins[i].pos } else { 0 }
     let stdin: Vec<u8> = if input is .Some(i) { sh.take_in(i, std.u64.MAX) } else { [] }
     if input is .Some(i) { sh.k.ins[i].pos = from }
-    sh.k.call = .Some(HostCall { argv: argv.to_vec(), cwd: sh.env.cwd.clone(), stdin, env: sh.exported(), memory: sh.memory / 2 })
+    sh.k.call = .Some(HostCall { argv: argv.to_vec(), cwd: sh.env.cwd.clone(), stdin, env: sh.exported(), fuel: sh.k.fuel, memory: sh.memory / 2 })
     sh.execs[x].parked = .Some(Resume { argv: argv.to_vec(), host: .Some(refused) })
     sh.execs[x].phase = 5
     sh.p.state = .Host

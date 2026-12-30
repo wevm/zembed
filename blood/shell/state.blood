@@ -501,7 +501,7 @@ pub struct SavedStatus { pid: u32, ppid: u32, status: u8 }
 pub struct Entry { name: Vec<u8>, value: Vec<u8> }
 
 /// A command for the host.
-pub struct HostCall { argv: Vec<Vec<u8>>, cwd: Vec<u8>, stdin: Vec<u8>, env: Vec<Entry>, memory: u64 }
+pub struct HostCall { argv: Vec<Vec<u8>>, cwd: Vec<u8>, stdin: Vec<u8>, env: Vec<Entry>, fuel: u64, memory: u64 }
 
 /// The host's answer. A `status` of `None` means it has no such command.
 pub struct HostReply {

@@ -1,4 +1,4 @@
-// Runs the shell on each case of a file, for `shell-probe run FILE [quiet|slices] [ROUNDS]`. A case is
+// Runs the shell on each case of a file, for `shell-probe run FILE [quiet|slices|host] [ROUNDS]`. A case is
 // NUL-separated: the argument count, the arguments, the input, the file count, and then a path
 // and its contents for each file.
 namespace shell_probe
@@ -91,7 +91,45 @@ fn seed(mut v: files.Volume, path: [u8], data: [u8]) needs { files.Host } fails 
 
 fn entry(name: [u8], value: [u8]) -> shell.Entry { shell.Entry { name: name.to_vec(), value: value.to_vec() } }
 
-fn run_case(mut f: Fields, args: u64, n: u64, quiet: bool, steps: Option<u64>, mut w: Vec<u8>) needs { files.Host } fails { files.Error } {
+/// Answers a few names, as the SDK's host does for `python3`, `node` and `curl`.
+fn answer(call: shell.HostCall) -> shell.HostReply {
+    let name = call.argv[0][..]
+    let out: Vec<u8> = []
+    let r = shell.HostReply { status: .Some(0) }
+    if name == b"hcat" || name == b"curl" || shell.ends(name, ".py") {
+        for a in call.argv { out.push_bytes(a); out.push(' ') }
+        out.push(':')
+        out.push_bytes(call.stdin)
+        out.push('\n')
+    } else if name == b"hleave" {
+        out.push_bytes("left ")
+        out.push_u64(call.stdin.len())
+        out.push('\n')
+        r.unread = true
+    } else if name == b"herr" {
+        out.push_bytes("partial\n")
+        r.stderr = b"bad\n".to_vec()
+        r.status = .Some(7)
+    } else if name == b"henv" {
+        for e in call.env {
+            out.push_bytes(e.name)
+            out.push('=')
+            out.push_bytes(e.value)
+            out.push('\n')
+        }
+        out.push_bytes("cwd ")
+        out.push_bytes(call.cwd)
+        out.push_bytes(" memory ")
+        out.push_u64(call.memory)
+        out.push('\n')
+    } else if name == b"hfuel" {
+        r.fuel = .Some(call.fuel.saturating_sub(1000))
+    } else { r.status = .None }
+    r.stdout = out
+    r
+}
+
+fn run_case(mut f: Fields, args: u64, n: u64, quiet: bool, host: bool, steps: Option<u64>, mut w: Vec<u8>) needs { files.Host } fails { files.Error } {
     let argv: Vec<Vec<u8>> = []
     for _ in 0..args { argv.push(f.next().to_vec()) }
     let stdin = f.next().to_vec()
@@ -109,9 +147,12 @@ fn run_case(mut f: Fields, args: u64, n: u64, quiet: bool, steps: Option<u64>, m
         argv, name: b"bash".to_vec(), stdin
         env: [entry("PATH", "/usr/bin:/bin"), entry("HOME", "/work/home"), entry("PWD", "/work/case"), entry("LANG", "C.UTF-8")]
         volume: .Some(v), cwd: b"/work/case".to_vec(), read: b"/work".to_vec(), write: b"/work".to_vec(), tmp: b"/work/tmp".to_vec()
-        fuel: FUEL, memory: 256 << 20
+        fuel: FUEL, memory: 256 << 20, host
     })
-    while !p.advance(steps) {}
+    while !p.advance(steps) {
+        let reply: Option<shell.HostReply> = match p.asks() { .Some(call) => .Some(answer(call)), .None => .None }
+        if reply is .Some(r) { p.answer(r) }
+    }
     let r = p.result()
     if quiet { return }
     w.push_str("== ")
@@ -134,7 +175,7 @@ fn run_case(mut f: Fields, args: u64, n: u64, quiet: bool, steps: Option<u64>, m
     if std.mem.take(mut r.volume) is .Some(left) { put_files(mut w, mut left, "/work") }
 }
 
-fn run_cases(all: [u8], quiet: bool, steps: Option<u64>, rounds: u64, mut w: Vec<u8>) needs { files.Host } fails { files.Error } {
+fn run_cases(all: [u8], quiet: bool, host: bool, steps: Option<u64>, rounds: u64, mut w: Vec<u8>) needs { files.Host } fails { files.Error } {
     let n: u64 = 0
     for _ in 0..rounds {
         let f = Fields { all, at: 0 }
@@ -142,7 +183,7 @@ fn run_cases(all: [u8], quiet: bool, steps: Option<u64>, rounds: u64, mut w: Vec
         while f.at < all.len() {
             n += 1
             let args = f.count()
-            run_case(mut f, args, n, quiet, steps, mut w)?
+            run_case(mut f, args, n, quiet, host, steps, mut w)?
         }
     }
     if quiet { w.push_u64(n); w.push_str(" cases\n") }
