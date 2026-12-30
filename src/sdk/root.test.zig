@@ -8899,3 +8899,22 @@ test "sh: touch refuses a time its files cannot hold" {
         \\
     , "");
 }
+
+test "sh: inspect reports a command with an empty name" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh(), sdk.python() } });
+    defer box.deinit();
+    for ([_][]const u8{
+        "if ''; then echo a; fi",     "\"\" x > out",     "while ! ''; do break; done",
+        "f() { '' a; }; f; cd /; ''", "'' | '' & x=1 ''", "echo x > a; cp a b; '' b",
+    }) |source| {
+        for ([_]bool{ false, true }) |exec| {
+            var inspection = try box.sh.inspect(source, .{ .exec = exec });
+            defer inspection.deinit();
+            const empty = for (inspection.report.commands) |c| {
+                if (c.name) |name| if (name.len == 0) break c;
+            } else return error.Missing;
+            try expectEqual(.unknown, empty.kind);
+        }
+    }
+    try expectScript(box.sh, "if ''; then echo a; else echo $?; fi", 0, "127\n", "sh: line 1: : command not found\n");
+}
