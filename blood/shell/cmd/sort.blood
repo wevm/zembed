@@ -240,9 +240,7 @@ priv fn suffix_start(s: [u8]) -> u64 {
 }
 
 priv fn by_bytes(a: [u8], b: [u8]) -> i64 {
-    let n = std.num.min(a.len(), b.len())
-    for i in 0..n { if a[i] != b[i] { return if a[i] < b[i] { -1 } else { 1 } } }
-    if a.len() == b.len() { 0 } else if a.len() < b.len() { -1 } else { 1 }
+    match std.bytes.cmp(a, b) { .Less => -1, .Equal => 0, .Greater => 1 }
 }
 
 /// Compares two file names by their versions, as gnulib's `filevercmp` does.
@@ -454,7 +452,7 @@ priv fn order_lines(mut lines: Vec<Line>, o: Options, text: [u8]) {
         lines[k].rank = if g.numeric { number_rank(numeric(line)) } else { head_rank(line) }
     }
     std.slice.sort_by(mut lines, |a, b| {
-        if a.rank < b.rank { Ordering.Less } else if a.rank > b.rank { Ordering.Greater } else { ordering(by_bytes(a.of(text), b.of(text))) }
+        if a.rank < b.rank { Ordering.Less } else if a.rank > b.rank { Ordering.Greater } else { std.bytes.cmp(a.of(text), b.of(text)) }
     })
     let n = lines.len()
     if g.reverse { for k in 0..n / 2 { std.slice.swap(mut lines, k, n - 1 - k) } }
