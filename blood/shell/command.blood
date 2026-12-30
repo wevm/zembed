@@ -255,9 +255,13 @@ pub fn Shell.probe_arguments(mut sh: Shell, argv: [Vec<u8>]) -> Option<bool> nee
     let now = sh.now
     let signal = sh.signal
     let status = sh.status
+    // Without files, a volume that refuses every request stands in, so the first one shows.
+    let bare = !sh.has_volume()
+    if bare { sh.k.volume.push(files.Volume.new()) }
     sh.probe = true
     sh.probed = false
     let done = try sh.probe_utility(name, named)
+    if bare { sh.k.volume.clear() }
     let probed = sh.probed
     sh.probe = false
     sh.probed = false
