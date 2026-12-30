@@ -8169,3 +8169,24 @@ test "py: _lzma encodes LZMA1 without literal context" {
     , 0, "003099abd6190d36fff3210000 b'abc'\n003099abd6190d36fff3210000 b'abc'\n" ++
         "0030994dd89588a4fff66f4000 b'abc'\n", "");
 }
+
+test "sh: date carries months past 1,200 and refuses times out of range" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
+    defer box.deinit();
+    // GNU coreutils 9.7 printed the `-d` lines, and `-v` sets a month as BSD date does.
+    try expectScript(box.sh,
+        \\export TZ=UTC
+        \\date -d '2024-01-31 1300 months' +%F
+        \\date -d '2024-01-31 200 years ago' +%F
+        \\date -d '2024-01-31 999999999 years' +%Y
+        \\date -d '2024-01-31 99999999999 years' +%F 2>&1
+        \\date -d '2024-01-31 9223372036854775807 months ago' +%F 2>&1
+        \\date -d '@9223372036854775807' +%F 2>&1
+        \\date -r 0 -v 2024m +%F
+        \\date -r 0 -v +9223372036854775807y +%F 2>&1
+    , 1, "2132-05-31\n1824-01-31\n1000002023\n" ++
+        "date: invalid date ‘2024-01-31 99999999999 years’\n" ++
+        "date: invalid date ‘2024-01-31 9223372036854775807 months ago’\n" ++
+        "date: invalid date ‘@9223372036854775807’\n" ++
+        "2138-08-01\ndate: +9223372036854775807y: illegal time adjustment\n", "");
+}
