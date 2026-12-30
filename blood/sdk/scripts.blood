@@ -470,7 +470,7 @@ fn Cell.step_live(mut c: Cell, i: u64) -> Option<Vec<u8>> needs { Host, files.Ho
     let policy = c.policy
     let answer = std.mem.replace(mut live.answer, .None)
     // The work of a run without a journal stamps the runtime's clock, where Python is linked.
-    let time: i64 = if python.AVAILABLE { file_time(c.rt.setup.with { s => s.clock }) } else { 0 }
+    let time: i64 = if python.host.AVAILABLE { file_time(c.rt.setup.with { s => s.clock }) } else { 0 }
     let pass = c.rt.script_pass(policy, ScriptPass { job: c.rt.tool_job(policy), exec: true, live: true, answer, time })
     let a = c.asking(i, move pass)
     let end: Result<SliceEnd, Error> = .Ok(.Sliced)
@@ -534,7 +534,7 @@ fn Runtime.locked_slice(rt: Runtime, a: Asking, policy: u64, mut running: shell.
 
 /// Runs the script from its first line to its next call without an answer, or to its end.
 fn Cell.journal_pass(mut c: Cell, i: u64, request: ScriptRequest) -> Option<Vec<u8>> needs { Host, files.Host } fails { Error } {
-    if request.argv.len() > python.MAX_ARGV || request.host_commands.len() > MAX_HOST_COMMANDS { fail .Unsupported }
+    if request.argv.len() > python.host.MAX_ARGV || request.host_commands.len() > MAX_HOST_COMMANDS { fail .Unsupported }
     c.rt.live(c.policy)?
     let policy = c.policy
     // A wait can exchange edits through private overlays. A writable backend would publish effects
@@ -830,7 +830,7 @@ pub fn Runtime.inspect_script(rt: Runtime, policy: u64, source: [u8], exec: bool
         hidden: host_commands.clone()
     }
     let options = shell.InspectOptions {
-        registered: rt.script_tools(rt.tool_job(policy)), hosts: grants.net.clone(), python: python.AVAILABLE && contains(grants.languages, "py")
+        registered: rt.script_tools(rt.tool_job(policy)), hosts: grants.net.clone(), python: python.host.AVAILABLE && contains(grants.languages, "py")
     }
     let done = rt.core.with_mutex { mut c => provide { shell.Commands.None } { try shell.inspect(made, mut c.tree, source, options) } }
     match done {
