@@ -16,7 +16,7 @@ pub fn Shell.dispatch(mut sh: Shell, x: u64, tree: syntax.Tree, argv: [Vec<u8>],
     if o.functions && !special && sh.env.functions.find(name) is .Some(i) {
         return sh.call_function(x, sh.env.functions.value(i), argv)?
     }
-    if o.builtins && find_builtin(name) is .Some(id) && !sh.is_disabled(name) {
+    if o.builtins && sh.recent_builtin(name) is .Some(id) && !sh.is_disabled(name) {
         sh.special_error = false
         sh.bad_write = false
         let done = cmd.help.option(mut sh, argv)?

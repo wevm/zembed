@@ -84,6 +84,20 @@ pub fn Shell.write_owned(mut sh: Shell, fd: u32, move bytes: Vec<u8>) needs { Ho
     sh.write(fd, bytes)?
 }
 
+/// Appends part of a file to output `o`, which standard output writes to. A pipe with room takes the
+/// bytes with one copy. Returns their count.
+pub fn Shell.write_range(mut sh: Shell, o: u32, full: [u8], from: u64, len: u64) -> u64 needs { Host } fails { Error } {
+    let r = sh.apply(files.Request { op: .Read, path: full, start: from.to_u32(), end: len.to_u32(), output: .Runs })?
+    let n = sh.k.volume[0].data_len(r)
+    let out = sh.k.outs[o]
+    let fits = out.data.len() + n <= std.num.min(out.limit, OUTPUT_LIMIT)
+    let direct = out.kind is .Capture && !sh.endless && !out.closed && out.stop_count is .None && fits
+    let data: Vec<u8> = if direct { std.mem.take(mut sh.k.outs[o].data) } else { [] }
+    sh.k.volume[0].append_data(r, mut data)
+    if direct { sh.k.outs[o].data = data } else { sh.write(1, data)? }
+    n
+}
+
 /// How much of a write still reaches a pipe whose `head` stops after `n` lines or bytes, or `None`
 /// while the reader stays. A pipe holds 64 KiB past the 8 KiB blocks the reader took.
 priv fn reader_gone(mut o: Out, n: u64, bytes: [u8]) -> Option<u64> {

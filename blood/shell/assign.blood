@@ -227,7 +227,14 @@ pub fn Shell.set_plain(mut sh: Shell, name: [u8], value: [u8]) needs { Host } {
 }
 
 /// Sets `$_`, which a command does not export.
-fn Shell.bind_last(mut sh: Shell, value: [u8]) needs { Host } {
+fn Shell.bind_last(mut sh: Shell, move value: Vec<u8>) needs { Host } {
+    if !sh.env.options.allexport && sh.env.vars.find_near("_", sh.last_at) is .Some(i) && plain(sh.env.vars.at(i)) {
+        sh.last_at = i
+        let before = std.mem.take(mut sh.env.vars.map.entries[i].value.text)
+        sh.env.vars.map.entries[i].value.move_scalar(value)
+        sh.env.vars.map.entries[i].value.attrs.exported = false
+        return sh.recycle(before)
+    }
     sh.set_plain("_", value)
     if sh.env.vars.find("_") is .Some(i) { sh.env.vars.map.entries[i].value.attrs.exported = false }
 }
@@ -273,6 +280,7 @@ fn Shell.expand_simple(mut sh: Shell, x: u64, mut tree: syntax.Tree, cmd: syntax
         argv = sh.fields(tree, subs, rest, true)?
     }
     if argv.is_empty() {
+        sh.recycle_argv(argv)
         sh.execs[x].expanded = true
         return sh.assign_only(x, tree, subs, syntax.List { at: words.at, n: assigns })?
     }
@@ -280,7 +288,7 @@ fn Shell.expand_simple(mut sh: Shell, x: u64, mut tree: syntax.Tree, cmd: syntax
         for k in 0u32..assigns { sh.trace_assign(subs, tree.word(words, k), tree)? }
         sh.trace(argv)?
     }
-    sh.execs[x].called = argv[0].clone()
+    sh.execs[x].called = sh.copy_word(argv[0])
     sh.execs[x].argv = argv
     sh.execs[x].expanded = true
 }
@@ -340,7 +348,7 @@ fn Shell.simple(mut sh: Shell, x: u64, tree: syntax.Tree, words: syntax.List<syn
     } else if argv.len() == 1 {
         sh.execs[x].last_called = true
     } else {
-        sh.execs[x].last = .Some(argv[argv.len() - 1].clone())
+        sh.execs[x].last = .Some(sh.copy_word(argv[argv.len() - 1]))
     }
     if assigns > 0 {
         sh.env.vars.enter_temp()
@@ -358,4 +366,5 @@ fn Shell.simple(mut sh: Shell, x: u64, tree: syntax.Tree, words: syntax.List<syn
         if done is .Err(e) && (!(e is .Readonly) || sh.env.options.posix) { fail e }
     }
     sh.dispatch(x, tree, argv, Lookup {})?
+    sh.recycle_argv(argv)
 }

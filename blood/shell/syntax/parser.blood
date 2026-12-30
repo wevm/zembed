@@ -103,18 +103,24 @@ enum Fed {
     End
 }
 
-/// The words that start or continue a compound command, or stand before a pipeline.
-const COMMAND_WORDS: [[u8]; 21] = [
-    b"!", b"time", b"-p", b"coproc", b"}", b"then", b"elif", b"else", b"fi", b"do", b"done", b"esac", b"{", b"if",
-    b"while", b"until", b"for", b"select", b"case", b"function", b"[[",
-]
 const OPENERS: [[u8]; 8] = [b"{", b"if", b"while", b"until", b"for", b"select", b"case", b"[["]
 const CLOSERS: [[u8]; 8] = [b"}", b"then", b"elif", b"else", b"fi", b"do", b"done", b"esac"]
 /// The builtins whose arguments bash's parser reads as assignments (PST_ASSIGNOK).
 const DECLARATIONS: [[u8]; 8] = [b"alias", b"declare", b"eval", b"export", b"let", b"local", b"readonly", b"typeset"]
 
-@inline
-priv fn is_command_word(t: [u8]) -> bool { t.len() <= 8 && shell.among(t, COMMAND_WORDS) }
+/// Whether a word starts or continues a compound command, or stands before a pipeline.
+priv fn is_command_word(t: [u8]) -> bool {
+    match t.len() {
+        1 => t[0] == '!' || t[0] == '{' || t[0] == '}'
+        2 => shell.among(t, ["fi", "do", "if", "[[", "-p"])
+        3 => t == b"for"
+        4 => shell.among(t, ["then", "done", "else", "elif", "time", "case", "esac"])
+        5 => t == b"while" || t == b"until"
+        6 => t == b"coproc" || t == b"select"
+        8 => t == b"function"
+        _ => false
+    }
+}
 priv fn is_opener(t: [u8]) -> bool { shell.among(t, OPENERS) }
 priv fn is_closer(t: [u8]) -> bool { shell.among(t, CLOSERS) }
 
@@ -251,17 +257,26 @@ priv fn add_words(mut tree: Tree, words: [Word]) -> List<Word> {
     List { at, n: words.len().to_u32() }
 }
 
+// Empties the root block, whose clauses, items and patterns are never used, and keeps its memory.
+priv fn restart_root(mut b: Block, line: u32) {
+    b.line = line
+    b.list.clear()
+    b.pending = .None
+    b.redirects.clear()
+    b.words.clear()
+    b.building = false
+    b.redirect_after_word = false
+    b.need = false
+    b.prefix = Prefix {}
+}
+
 /// The next complete command list, or none at the end of input. `aliases` expand in command
 /// position, and the table is empty when `expand_aliases` is off. After a `Syntax` failure,
 /// `failure` names the token, or the lexer's `unclosed` the byte the end of input cut off.
 pub fn Parser.next(mut p: Parser, mut tree: Tree, aliases: shell.Table<Vec<u8>>) -> Option<List<Command>> fails { shell.Error } {
     p.blocks.truncate(1)
     if p.blocks.is_empty() { p.blocks.push(Block { kind: .Root, line: 0 }) }
-    let words = std.mem.take(mut p.blocks[0].words)
-    let list = std.mem.take(mut p.blocks[0].list)
-    words.clear()
-    list.clear()
-    p.blocks[0] = Block { kind: .Root, line: p.lex.line, words, list }
+    restart_root(mut p.blocks[0], p.lex.line)
     let bound = p.lex.src.n.to_u64() * 4 + 16
     for _ in 0..bound {
         let b = top(p)
