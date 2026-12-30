@@ -63,7 +63,7 @@ priv fn at_most(mut vm: python.Vm, a: python.call.Args, name: [u8], max: u64) fa
 /// before the bytes are built. It ends as the allocation of the string would.
 priv fn need_room(mut vm: python.Vm, n: u64) fails { python.Error } {
     if n > 0xFFFF_FFBF { fail vm.raise_msg(.MemoryError, b"") }
-    if n > vm.heap.bytes.len() { let _ = vm.heap.bump(.Str, vm.class(.Str), 40 + n.to_u32())? }
+    if n > vm.heap.end.to_u64() { let _ = vm.heap.bump(.Str, vm.class(.Str), 40 + n.to_u32())? }
 }
 
 /// `v` itself when it is an exact str, else its text as one.
