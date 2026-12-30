@@ -1,0 +1,223 @@
+// Ports src/python/astwire.zig at 540b43a6.
+//
+// The wire between the syntax tree in `python.ast` and the node classes of the `ast` module. A
+// program is a flat list in postfix order: each value, then each list of `count` items, then each
+// node after its fields, with four location numbers after a located node. `_ast` builds node
+// objects from a program, and serializes a tree it compiles into one, which `decode`
+// reads back.
+namespace python.astencode
+
+/// The node classes of CPython 3.15's `ast` module. A program names a class by its index.
+@derive(Copy, Eq, Show, std.EnumTag)
+@repr(u8)
+pub enum Cls {
+    Module
+    Interactive
+    Expression
+    FunctionType
+    FunctionDef
+    AsyncFunctionDef
+    ClassDef
+    Return
+    Delete
+    Assign
+    TypeAlias
+    AugAssign
+    AnnAssign
+    For
+    AsyncFor
+    While
+    If
+    With
+    AsyncWith
+    Match
+    Raise
+    Try
+    TryStar
+    Assert
+    Import
+    ImportFrom
+    Global
+    Nonlocal
+    Expr
+    Pass
+    Break
+    Continue
+    BoolOp
+    NamedExpr
+    BinOp
+    UnaryOp
+    Lambda
+    IfExp
+    Dict
+    Set
+    ListComp
+    SetComp
+    DictComp
+    GeneratorExp
+    Await
+    Yield
+    YieldFrom
+    Compare
+    Call
+    FormattedValue
+    Interpolation
+    JoinedStr
+    TemplateStr
+    Constant
+    Attribute
+    Subscript
+    Starred
+    Name
+    List
+    Tuple
+    Slice
+    Load
+    Store
+    Del
+    And
+    Or
+    Add
+    Sub
+    Mult
+    MatMult
+    Div
+    Mod
+    Pow
+    LShift
+    RShift
+    BitOr
+    BitXor
+    BitAnd
+    FloorDiv
+    Invert
+    Not
+    UAdd
+    USub
+    Eq
+    NotEq
+    Lt
+    LtE
+    Gt
+    GtE
+    Is
+    IsNot
+    In
+    NotIn
+    Comprehension
+    ExceptHandler
+    Arguments
+    Arg
+    Keyword
+    Alias
+    WithItem
+    MatchCase
+    MatchValue
+    MatchSingleton
+    MatchSequence
+    MatchMapping
+    MatchClass
+    MatchStar
+    MatchAs
+    MatchOr
+    TypeIgnore
+    TypeVar
+    ParamSpec
+    TypeVarTuple
+}
+
+const CLASSES: [Cls; 113] = [
+    .Module, .Interactive, .Expression, .FunctionType, .FunctionDef, .AsyncFunctionDef, .ClassDef,
+    .Return, .Delete, .Assign, .TypeAlias, .AugAssign, .AnnAssign, .For, .AsyncFor, .While, .If,
+    .With, .AsyncWith, .Match, .Raise, .Try, .TryStar, .Assert, .Import, .ImportFrom, .Global,
+    .Nonlocal, .Expr, .Pass, .Break, .Continue, .BoolOp, .NamedExpr, .BinOp, .UnaryOp, .Lambda,
+    .IfExp, .Dict, .Set, .ListComp, .SetComp, .DictComp, .GeneratorExp, .Await, .Yield, .YieldFrom,
+    .Compare, .Call, .FormattedValue, .Interpolation, .JoinedStr, .TemplateStr, .Constant,
+    .Attribute, .Subscript, .Starred, .Name, .List, .Tuple, .Slice, .Load, .Store, .Del, .And, .Or,
+    .Add, .Sub, .Mult, .MatMult, .Div, .Mod, .Pow, .LShift, .RShift, .BitOr, .BitXor, .BitAnd,
+    .FloorDiv, .Invert, .Not, .UAdd, .USub, .Eq, .NotEq, .Lt, .LtE, .Gt, .GtE, .Is, .IsNot, .In,
+    .NotIn, .Comprehension, .ExceptHandler, .Arguments, .Arg, .Keyword, .Alias, .WithItem,
+    .MatchCase, .MatchValue, .MatchSingleton, .MatchSequence, .MatchMapping, .MatchClass,
+    .MatchStar, .MatchAs, .MatchOr, .TypeIgnore, .TypeVar, .ParamSpec, .TypeVarTuple,
+]
+
+/// The name of each class.
+const NAMES: [str; 113] = [
+    "Module", "Interactive", "Expression", "FunctionType", "FunctionDef", "AsyncFunctionDef",
+    "ClassDef", "Return", "Delete", "Assign", "TypeAlias", "AugAssign", "AnnAssign", "For",
+    "AsyncFor", "While", "If", "With", "AsyncWith", "Match", "Raise", "Try", "TryStar", "Assert",
+    "Import", "ImportFrom", "Global", "Nonlocal", "Expr", "Pass", "Break", "Continue", "BoolOp",
+    "NamedExpr", "BinOp", "UnaryOp", "Lambda", "IfExp", "Dict", "Set", "ListComp", "SetComp",
+    "DictComp", "GeneratorExp", "Await", "Yield", "YieldFrom", "Compare", "Call", "FormattedValue",
+    "Interpolation", "JoinedStr", "TemplateStr", "Constant", "Attribute", "Subscript", "Starred",
+    "Name", "List", "Tuple", "Slice", "Load", "Store", "Del", "And", "Or", "Add", "Sub", "Mult",
+    "MatMult", "Div", "Mod", "Pow", "LShift", "RShift", "BitOr", "BitXor", "BitAnd", "FloorDiv",
+    "Invert", "Not", "UAdd", "USub", "Eq", "NotEq", "Lt", "LtE", "Gt", "GtE", "Is", "IsNot", "In",
+    "NotIn", "comprehension", "ExceptHandler", "arguments", "arg", "keyword", "alias", "withitem",
+    "match_case", "MatchValue", "MatchSingleton", "MatchSequence", "MatchMapping", "MatchClass",
+    "MatchStar", "MatchAs", "MatchOr", "TypeIgnore", "TypeVar", "ParamSpec", "TypeVarTuple",
+]
+
+/// How many fields each class names in `_fields`.
+const FIELDS: [u8; 113] = [
+    2, 1, 1, 2, 7, 7, 6, 1, 1, 3, 3, 3, 4, 5, 5, 3, 3, 3, 3, 2, 2, 4, 4, 2, 2, 4, 1, 1, 1, 0, 0, 0,
+    2, 2, 3, 2, 2, 3, 2, 1, 2, 2, 3, 2, 1, 1, 1, 3, 3, 3, 4, 1, 1, 2, 3, 3, 2, 2, 2, 2, 3, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 3, 7,
+    3, 2, 2, 2, 3, 1, 1, 1, 3, 4, 1, 2, 1, 2, 3, 2, 2,
+]
+
+pub const COUNT: u32 = 113
+
+/// The class with the index `i`, which is below `COUNT`.
+pub fn cls_at(i: u32) -> Cls { CLASSES[i] }
+
+pub fn Cls.name(c: Cls) -> str { NAMES[c.tag()] }
+
+pub fn Cls.fields(c: Cls) -> u32 { FIELDS[c.tag()].to_u32() }
+
+pub fn Cls.is_stmt(c: Cls) -> bool { c.tag() >= Cls.FunctionDef.tag() && c.tag() <= Cls.Continue.tag() }
+
+pub fn Cls.is_expr(c: Cls) -> bool { c.tag() >= Cls.BoolOp.tag() && c.tag() <= Cls.Slice.tag() }
+
+/// Whether the class carries `lineno`, `col_offset`, `end_lineno` and `end_col_offset`.
+pub fn Cls.is_located(c: Cls) -> bool {
+    c.is_stmt() || c.is_expr() || match c {
+        .ExceptHandler | .Arg | .Keyword | .Alias | .TypeVar | .ParamSpec | .TypeVarTuple => true,
+        .MatchValue | .MatchSingleton | .MatchSequence | .MatchMapping | .MatchClass => true,
+        .MatchStar | .MatchAs | .MatchOr => true,
+        _ => false,
+    }
+}
+
+// Opcodes below zero. A class index is zero or more.
+
+pub const OP_INT: i64 = -1
+pub const OP_LIST: i64 = -2
+/// Decoding only: an int constant whose decimal digits follow as a str.
+pub const OP_DIGITS: i64 = -3
+/// Decoding only: a complex constant whose real and imaginary parts follow as floats.
+pub const OP_COMPLEX: i64 = -4
+/// Decoding only: a tuple constant of `count` constants, which precede it.
+pub const OP_TUPLE: i64 = -5
+/// Decoding only: a frozenset constant of `count` constants, which precede it.
+pub const OP_FROZENSET: i64 = -6
+/// Encoding only: an identifier that is not ASCII, which `_ast` normalizes to NFKC.
+pub const OP_IDENT: i64 = -7
+
+@derive(Copy, Eq, Show)
+pub struct Loc { pub line: u32 = 0, pub col: u32 = 0, pub end_line: u32 = 0, pub end_col: u32 = 0 }
+
+/// An entry of a program the encoder writes.
+@derive(Copy)
+pub enum Item {
+    /// A node, with its position when the class is located.
+    Node(Cls, Loc)
+    /// A list of the items before it.
+    List(u32)
+    Constant(python.ast.Constant)
+    Int(i64)
+    /// The `kind` of a string literal with a `u` prefix.
+    Kind
+    /// An identifier that is not ASCII.
+    Ident(python.Text)
+}

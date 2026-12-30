@@ -1,7 +1,401 @@
-// Will port src/python/nat_io.zig at 540b43a6.
+// Ports src/python/nat_io.zig at 540b43a6.
+//
+// The text file fast paths behind the prelude's `open()` and `lib/_io.py`. A text file keeps a
+// state list with its UTF-8 text and a byte cursor: the prelude's file holds its decoded text, and
+// a read-only UTF-8 `TextIOWrapper` over a `FileIO` reads the rest of its file once and checks the
+// bytes. Lines, `readline` and `read` then come from that text with CPython's newline rules. Each
+// call charges `n / 16 + 1` units of fuel for the `n` bytes it scans.
 namespace python.nat_io
+
+/// The place of each field in the state list `_fast`, which the prelude's `_File` and `_io.py`'s
+/// `_fast_enter` build. This one is the text: a string, or bytes of the file from the position
+/// where the state began.
+const DATA: u32 = 0
+/// The byte offset in the text of the next character, or -1 when only `CHARS` holds the position.
+pub const POS: u32 = 1
+/// The newline mode, a `Mode`, or -1 for a file that reads through Python.
+const MODE: u32 = 2
+/// 1 while a `next()` call has disabled `tell()`, as CPython's `telling` flag does.
+pub const ITERATING: u32 = 3
+/// 1 when every byte of a bytes text is ASCII, so a slice's byte count is its length.
+const ASCII: u32 = 5
+/// The index of the next character of a string text, which the prelude's file reports.
+const CHARS: u32 = 6
+const FIELDS: u32 = 7
+
+/// How a text file reads line endings, in the order `_io.py` numbers them.
+@derive(Copy, Eq, Show)
+pub enum Mode {
+    /// `newline=None`: `\n`, `\r` and `\r\n` end a line and read as `\n`.
+    Translate
+    /// `newline=''`: `\n`, `\r` and `\r\n` end a line and read as written.
+    Universal
+    Lf
+    Cr
+    Crlf
+}
+
+const MODES: [Mode; 5] = [.Translate, .Universal, .Lf, .Cr, .Crlf]
+
+/// One line of a text: its characters run from `start` to `end` and its ending from `end` to
+/// `next`. A last line without an ending has `next == end`.
+@derive(Copy, Eq, Show)
+pub struct Line { pub start: u32, pub end: u32, pub next: u32 }
+
+/// The first place at or after `from` that holds `a` or `b`.
+@inline
+pub fn find_either(data: [u8], from: u32, a: u8, b: u8) -> Option<u32> {
+    let len = data.len()
+    let hit = std.bytes.find_byte2(data, from.to_u64(), len, a, b)
+    if hit < len { .Some(hit.to_u32()) } else { .None }
+}
+
+@inline
+priv fn find_one(data: [u8], from: u32, c: u8) -> Option<u32> {
+    let len = data.len()
+    let hit = std.bytes.find_byte(data, from.to_u64(), len, c)
+    if hit < len { .Some(hit.to_u32()) } else { .None }
+}
+
+/// Whether the `\r` at `at` starts a `\r\n`.
+@inline
+priv fn is_pair(data: [u8], at: u32) -> bool {
+    at.to_u64() + 1 < data.len() && data[at + 1] == '\n'
+}
+
+priv fn find_crlf(data: [u8], from: u32) -> Option<u32> {
+    let i = from
+    while find_one(data, i, '\r') is .Some(at) {
+        if is_pair(data, at) { return .Some(at) }
+        i = at + 1
+    }
+    .None
+}
+
+/// The line that starts at `pos`, or none at the end of the text.
+pub fn find_line(data: [u8], pos: u32, mode: Mode) -> Option<Line> {
+    let len = data.len().to_u32()
+    if pos == len { return .None }
+    let hit = match mode {
+        .Translate | .Universal => find_either(data, pos, '\n', '\r'),
+        .Lf => find_one(data, pos, '\n'),
+        .Cr => find_one(data, pos, '\r'),
+        .Crlf => find_crlf(data, pos),
+    }
+    let .Some(end) = hit else { return .Some(Line { start: pos, end: len, next: len }) }
+    let is_wide = match mode {
+        .Crlf => true,
+        .Translate | .Universal => data[end] == '\r' && is_pair(data, end),
+        .Lf | .Cr => false,
+    }
+    .Some(Line { start: pos, end, next: end + (if is_wide { 2 } else { 1 }) })
+}
+
+/// The byte offset after the first `n` characters of `text`, or its length when it has fewer.
+priv fn chars_end(text: [u8], n: u64, ascii: bool) -> u32 {
+    if ascii { return std.num.min(n, text.len()).to_u32() }
+    let i: u64 = 0
+    let left = n
+    while left > 0 && i < text.len() {
+        i += python.text.cp_len(text[i])
+        left -= 1
+    }
+    i.to_u32()
+}
+
+/// Appends up to `n` characters of `src` with `\r\n` and `\r` read as `\n`, and returns how many
+/// bytes of `src` they took.
+priv fn translate(src: [u8], n: u64, mut out: Vec<u8>) -> u32 {
+    let i: u32 = 0
+    let left = n
+    let len = src.len().to_u32()
+    while left > 0 && i < len {
+        let stop = find_one(src, i, '\r').unwrap_or(len)
+        let end = i + chars_end(src[i..stop], left, false)
+        left -= python.text.count_chars(src[i..end]).to_u64()
+        out.push_bytes(src[i..end])
+        i = end
+        if left == 0 || i == len { break }
+        out.push('\n')
+        left -= 1
+        i += if is_pair(src, i) { 2 } else { 1 }
+    }
+    i
+}
+
+/// Whether `data` is all ASCII, or none when a strict UTF-8 decoder rejects it.
+pub fn utf8_kind(data: [u8]) -> Option<bool> {
+    if std.bytes.is_ascii(data) { return .Some(true) }
+    if std.bytes.is_valid_utf8(data) { .Some(false) } else { .None }
+}
+
+/// The fast state of a text file, read once from its list. The list and the text stay in place
+/// until the next collection.
+@derive(Copy)
+pub struct Text {
+    items: python.Vals
+    /// The place of the text's bytes.
+    pub data: python.Span
+    /// Whether the text is a string, whose character index the state keeps too.
+    is_str: bool
+    /// Whether every byte is ASCII, so a slice's byte count is its length.
+    pub ascii: bool
+    pub mode: Mode
+}
+
+/// The state of the text file `file`, or none when it reads through Python.
+pub fn file_state(mut vm: python.Vm, file: python.Value) -> Option<Text> fails { python.Error } {
+    let key = vm.name(.Fast)
+    let .Some(v) = python.object.instance_get(mut vm, file, key)? else { return .None }
+    state_of(mut vm, v)
+}
+
+/// The state list `v` with its byte cursor found, or none for any other value or a state that
+/// reads through Python.
+pub fn state_of(mut vm: python.Vm, v: python.Value) -> Option<Text> {
+    if python.nat_bin.kind_of(vm, v) != .Some(.List) { return .None }
+    let items = python.coll.list_items(vm, v.as_ref())
+    if items.n != FIELDS { return .None }
+    let m = vm.heap.at(items, MODE)
+    let pos = vm.heap.at(items, POS)
+    let chars = vm.heap.at(items, CHARS)
+    if !m.is_small() || m.as_small() < 0 { return .None }
+    if !pos.is_small() || !chars.is_small() { return .None }
+    if m.as_small() >= MODES.len().to_i64() { return .None }
+    let d = vm.heap.at(items, DATA)
+    let is_str = python.text.is_str(vm, d)
+    if !is_str && python.nat_bin.kind_of(vm, d) != .Some(.Bytes) { return .None }
+    let data = if is_str { python.text.slice(vm, d) } else { python.seq.bytes_of(vm, d) }
+    let ascii = if is_str { python.text.len(vm, d) == data.n } else { vm.heap.at(items, ASCII) == python.int(1) }
+    let at = pos.as_small()
+    if at < 0 {
+        // Python moved the file by characters: find the byte where that character starts.
+        at = python.text.offset_in(vm.heap.view(data), std.num.max(chars.as_small(), 0).to_u32()).to_i64()
+        vm.heap.put(items, POS, python.int(at))
+    }
+    assert at <= data.n.to_i64()
+    .Some(Text { items, data, is_str, ascii, mode: MODES[m.as_small().to_u64()] })
+}
+
+/// A field of the state that holds a count.
+@inline
+pub fn Text.field(t: Text, vm: python.Vm, i: u32) -> u32 { vm.heap.at(t.items, i).as_small().to_u32() }
+
+@inline
+pub fn Text.set_field(t: Text, mut vm: python.Vm, i: u32, n: u32) { vm.heap.put(t.items, i, python.int(n.to_i64())) }
+
+/// The line at the cursor, or none at the end of the text.
+@inline
+pub fn Text.line(t: Text, vm: python.Vm) -> Option<Line> { find_line(vm.heap.view(t.data), t.field(vm, POS), t.mode) }
+
+/// Moves the cursor to the byte `next`, and the character index with it.
+pub fn Text.advance(t: Text, mut vm: python.Vm, next: u32) {
+    let pos = t.field(vm, POS)
+    assert next >= pos
+    if t.is_str {
+        let n = if t.ascii { next - pos } else { python.text.count_chars(vm.heap.view(t.data.sub(pos, next))) }
+        t.set_field(mut vm, CHARS, t.field(vm, CHARS) + n)
+    }
+    t.set_field(mut vm, POS, next)
+}
+
+/// The line `l` as a string: its text, then `\n` for any ending under universal newlines, or its
+/// ending as written in the other modes.
+pub fn Text.line_str(t: Text, mut vm: python.Vm, l: Line) -> python.Value fails { python.Error } {
+    if t.mode != .Translate || l.end == l.next || vm.heap.byte(t.data, l.end) == '\n' {
+        return python.text.new_sub_at(mut vm, t.data.sub(l.start, l.next), t.ascii)?
+    }
+    let body = t.data.sub(l.start, l.end)
+    let chars = if t.ascii { body.n } else { python.text.count_chars(vm.heap.view(body)) }
+    let cell = python.text.new_blank(mut vm, body.n.to_u64() + 1, chars.to_u64() + 1)?
+    let out = vm.heap.text(cell)
+    vm.heap.copy_span(out.sub(0, body.n), body)
+    vm.heap.put_byte(out, body.n, '\n')
+    python.ref(cell)
+}
+
+/// Where a line ends when `readline` takes at most `n` characters of it: `l.next` for the whole
+/// line, a place inside its text, or one inside a two-byte ending that reads as written.
+priv fn Text.cut(t: Text, vm: python.Vm, l: Line, n: u64) -> u32 {
+    let body = vm.heap.view(t.data.sub(l.start, l.end))
+    let chars = if t.ascii { body.len() } else { python.text.count_chars(body).to_u64() }
+    let width = l.next - l.end
+    let ending = if t.mode == .Translate { std.num.min(width, 1) } else { width }
+    if n >= chars + ending.to_u64() { return l.next }
+    if n <= chars { return l.start + chars_end(body, n, t.ascii) }
+    assert ending == 2
+    l.end + (n - chars).to_u32()
+}
+
+/// `TextIOWrapper.__next__`: the next line of the fast state, or the Python method `_next_slow`
+/// when the file has none. The end of the file enables `tell()` again.
+priv fn text_next(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    if a.count() != 1 {
+        let n = a.count().saturating_sub(1)
+        let message = "expected 0 arguments, got $n"
+        fail vm.type_error(message)
+    }
+    let file = a.at(vm, 0)
+    let .Some(t) = file_state(mut vm, file)? else { return next_slow(mut vm, file)? }
+    let .Some(l) = t.line(vm) else {
+        vm.charge(1)?
+        t.set_field(mut vm, ITERATING, 0)
+        fail vm.raise_with(.StopIteration, python.NO_VALS)
+    }
+    let line = t.line_str(mut vm, l)?
+    vm.charge(((l.next - l.start) / 16 + 1).to_u64())?
+    t.advance(mut vm, l.next)
+    t.set_field(mut vm, ITERATING, 1)
+    line
+}
+
+/// Calls the Python method that steps a text file without a fast state.
+pub fn next_slow(mut vm: python.Vm, file: python.Value) -> python.Value fails { python.Error } {
+    let key = vm.name(.NextSlow)
+    let cls = python.object.class_of(vm, file)
+    let .Some(f) = python.object.lookup_class(mut vm, cls, key)? else {
+        let message = python.cat([b"'", vm.heap.view(python.object.type_name(vm, file)), b"' object is not an iterator"])
+        fail vm.type_error(message)
+    }
+    let args = vm.vals([file])
+    fail vm.tail_call(f, args, python.NONE)
+}
+
+priv fn state_arg(mut vm: python.Vm, v: python.Value) -> Text fails { python.Error } {
+    let .Some(t) = state_of(mut vm, v) else { fail vm.type_error(b"bad text file state") }
+    t
+}
+
+/// The size argument of `readline` and `read`: none for a negative size, which reads to the end.
+priv fn size_arg(mut vm: python.Vm, v: python.Value) -> Option<u64> fails { python.Error } {
+    let .Some(n) = python.num.to_i64(vm, v) else { fail vm.raise_msg(.OverflowError, b"size is too large") }
+    if n < 0 { .None } else { .Some(n.to_u64()) }
+}
+
+/// `io_text_readline(st, size)`: the next line, cut to `size` characters when `size` is not
+/// negative, or '' at the end of the file.
+priv fn text_readline(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"io_text_readline", 2, 2)?
+    let t = state_arg(mut vm, a.at(vm, 0))?
+    let limit = size_arg(mut vm, a.at(vm, 1))?
+    let .Some(l) = t.line(vm) else { return python.text.new_str(mut vm, b"")? }
+    let next = match limit {
+        .Some(n) => t.cut(vm, l, n),
+        .None => l.next,
+    }
+    let line = if next == l.next {
+        t.line_str(mut vm, l)?
+    } else {
+        python.text.new_sub_at(mut vm, t.data.sub(l.start, next), t.ascii)?
+    }
+    vm.charge(((next - l.start) / 16 + 1).to_u64())?
+    t.advance(mut vm, next)
+    line
+}
+
+/// `io_text_read(st, size)`: the next `size` characters, or the rest of the file when `size` is
+/// negative.
+priv fn text_read(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"io_text_read", 2, 2)?
+    let t = state_arg(mut vm, a.at(vm, 0))?
+    let n = size_arg(mut vm, a.at(vm, 1))?.unwrap_or(std.u64.MAX)
+    let pos = t.field(vm, POS)
+    let rest = t.data.from(pos)
+    let is_plain = t.mode != .Translate || find_one(vm.heap.view(rest), 0, '\r').is_none()
+    let (used, s) = if is_plain {
+        let end = chars_end(vm.heap.view(rest), n, t.ascii)
+        (end, python.text.new_sub_at(mut vm, rest.sub(0, end), t.ascii)?)
+    } else {
+        let out: Vec<u8> = []
+        let end = translate(vm.heap.view(rest), n, mut out)
+        (end, python.text.new_str(mut vm, out)?)
+    }
+    vm.charge((used / 16 + 1).to_u64())?
+    t.advance(mut vm, pos + used)
+    s
+}
+
+/// `io_utf8_check(data)`: 1 when every byte is ASCII, 0 for other valid UTF-8, and -1 for bytes
+/// that a strict UTF-8 decoder rejects.
+priv fn utf8_check(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"io_utf8_check", 1, 1)?
+    let v = a.at(vm, 0)
+    if python.nat_bin.kind_of(vm, v) != .Some(.Bytes) { fail vm.type_error(b"bytes expected") }
+    let data = python.seq.bytes_of(vm, v)
+    vm.charge((data.n / 16 + 1).to_u64())?
+    python.int(match utf8_kind(vm.heap.view(data)) {
+        .Some(true) => 1,
+        .Some(false) => 0,
+        .None => -1,
+    })
+}
+
+/// The items of a `BytesIO` state list `[buffer, pos]`: a bytearray and its small position, or none
+/// for any other value, which the caller leaves to Python.
+priv fn bytes_state(vm: python.Vm, v: python.Value) -> Option<python.Vals> {
+    if python.nat_bin.kind_of(vm, v) != .Some(.List) { return .None }
+    let items = python.coll.list_items(vm, v.as_ref())
+    if items.n != 2 { return .None }
+    if python.nat_bin.kind_of(vm, vm.heap.at(items, 0)) != .Some(.Bytearray) { return .None }
+    let pos = vm.heap.at(items, 1)
+    if !pos.is_small() || pos.as_small() < 0 { return .None }
+    .Some(items)
+}
+
+/// `io_bytes_read(state, n)`: the next `n` bytes of a `BytesIO`, or the rest for a negative `n`.
+/// None for a state or size that Python reads. It is one step, so a green thread never sees half
+/// a read.
+priv fn bytes_read(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"io_bytes_read", 2, 2)?
+    let .Some(items) = bytes_state(vm, a.at(vm, 0)) else { return python.NONE }
+    if !a.at(vm, 1).is_small() { return python.NONE }
+    let n = a.at(vm, 1).as_small()
+    let data = python.seq.bytes_of(vm, vm.heap.at(items, 0))
+    let len = data.n.to_i64()
+    let pos = vm.heap.at(items, 1).as_small()
+    if pos >= len { return python.seq.new_bytes(mut vm, b"")? }
+    let end = if n < 0 { len } else { std.num.min(len, pos + n) }
+    vm.charge(((end - pos) / 16 + 1).to_u64())?
+    let out = python.nat_bin.new_bytes_at(mut vm, data.sub(pos.to_u32(), end.to_u32()))?
+    vm.heap.put(items, 1, python.int(end))
+    out
+}
+
+/// `io_bytes_write(state, data)`: writes bytes or a bytearray other than the buffer at the position
+/// of a `BytesIO`, pads a gap with zero bytes, and returns the count. It reserves the buffer before
+/// any change, so a failed reservation leaves the state as it was. None for what Python writes.
+priv fn bytes_write(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"io_bytes_write", 2, 2)?
+    let .Some(items) = bytes_state(vm, a.at(vm, 0)) else { return python.NONE }
+    let src = a.at(vm, 1)
+    let buffer = vm.heap.at(items, 0)
+    let kind = python.nat_bin.kind_of(vm, src)
+    if src == buffer || kind != .Some(.Bytes) && kind != .Some(.Bytearray) { return python.NONE }
+    let n = python.seq.bytes_of(vm, src).n
+    let pos = vm.heap.at(items, 1).as_small()
+    let len = python.seq.bytes_of(vm, buffer).n
+    let end = pos + n.to_i64()
+    if n == 0 { return python.int(0) }
+    if python.small(end).is_none() { return python.NONE }
+    vm.charge((n / 16 + 1).to_u64())?
+    python.seq.bytearray_reserve(mut vm, buffer.as_ref(), std.num.max(len.to_i64(), end).to_u64())?
+    let dst = vm.heap.data(vm.heap.get(buffer.as_ref(), 1).as_ref())
+    if pos > len.to_i64() { vm.heap.fill_bytes(dst.sub(len, pos.to_u32()), 0) }
+    vm.heap.copy_span(dst.sub(pos.to_u32(), end.to_u32()), python.seq.bytes_of(vm, src))
+    if end > len.to_i64() { python.seq.bytearray_set_len(mut vm, buffer.as_ref(), end.to_u64()) }
+    vm.heap.put(items, 1, python.int(end))
+    python.int(n.to_i64())
+}
 
 /// Runs the native at `id` among this file's entries.
 pub fn native(mut vm: python.Vm, id: u32, a: python.call.Args) -> python.Value fails { python.Error } {
-    fail python.natives.missing(mut vm, id, a)
+    match id {
+        0 => text_next(mut vm, a)?,
+        1 => text_readline(mut vm, a)?,
+        2 => text_read(mut vm, a)?,
+        3 => utf8_check(mut vm, a)?,
+        4 => bytes_read(mut vm, a)?,
+        5 => bytes_write(mut vm, a)?,
+        _ => fail python.natives.missing(mut vm, id, a),
+    }
 }

@@ -1,5 +1,8 @@
-// Will port src/python/astencode.zig at 540b43a6, which encodes a syntax tree that the parser built
-// for `ast` as a wire program. Only the tree's root type stands here, which the parser returns.
+// Ports src/python/astencode.zig at 540b43a6.
+//
+// Encodes a syntax tree that the parser built for `ast` as a wire program (`astwire.blood`). The
+// walk keeps its own stack: it writes each node, then visits its fields right to left, so the
+// items come out in the reverse of the program's order.
 namespace python.astencode
 
 @derive(Copy)
@@ -15,4 +18,324 @@ pub enum Root {
     Interactive(python.List<u32>)
     Expression(u32)
     FuncType(RootFuncType)
+}
+
+/// A part of the tree still to write. Lists hold runs in the arena.
+@derive(Copy)
+enum Work {
+    Item(Item)
+    /// An expression in the context `Load`, `Store` or `Del`.
+    Expr(u32, Cls)
+    Exprs(python.List<u32>, Cls)
+    OptExpr(Option<u32>)
+    OptExprs(python.List<Option<u32>>)
+    Stmt(u32)
+    Stmts(python.List<u32>)
+    Id(python.Text)
+    OptId(Option<python.Text>)
+    Ids(python.List<python.Text>)
+    Arg(python.ast.Arg)
+    OptArg(Option<python.ast.Arg>)
+    Args(python.List<python.ast.Arg>)
+    Arguments(u32)
+    Keyword(python.ast.Keyword)
+    Keywords(python.List<python.ast.Keyword>)
+    Alias(python.ast.Alias)
+    Aliases(python.List<python.ast.Alias>)
+    Comprehension(python.ast.Comprehension)
+    Comprehensions(python.List<python.ast.Comprehension>)
+    Handler(python.ast.Handler)
+    Handlers(python.List<python.ast.Handler>)
+    WithItem(python.ast.WithItem)
+    WithItems(python.List<python.ast.WithItem>)
+    Case(python.ast.Case)
+    Cases(python.List<python.ast.Case>)
+    Pattern(u32)
+    Patterns(python.List<u32>)
+    TypeParam(python.ast.TypeParam)
+    TypeParams(python.List<python.ast.TypeParam>)
+    CmpOps(python.List<python.ast.CmpOp>)
+    /// A piece of a JoinedStr, or of a TemplateStr when set.
+    Part(python.ast.FString, bool)
+    Parts(python.List<python.ast.FString>, bool)
+    /// The target of `:=`, which the tree holds as a string.
+    Target(python.Text, Loc)
+}
+
+const NONE: Work = .Item(.Constant(.None))
+
+priv fn int(n: i64) -> Work { .Item(.Int(n)) }
+
+priv fn flag(b: bool) -> Work { int(if b { 1 } else { 0 }) }
+
+/// A node without fields or a position, such as an operator or a context.
+priv fn single(cls: Cls) -> Work { .Item(.Node(cls, Loc {})) }
+
+priv fn load(e: u32) -> Work { .Expr(e, .Load) }
+
+priv fn loads(es: python.List<u32>) -> Work { .Exprs(es, .Load) }
+
+priv fn at(line: u32, s: python.ast.Span) -> Loc { Loc { line, col: s.col, end_line: s.end_line, end_col: s.end_col } }
+
+/// An identifier, which CPython's parser normalizes to NFKC when it is not ASCII.
+priv fn identifier(a: python.Arena, s: python.Text) -> Item {
+    if std.bytes.is_ascii(a.view(s)) { .Constant(.Str(s)) } else { .Ident(s) }
+}
+
+priv fn binop_cls(op: python.ast.BinOp) -> Cls {
+    match op {
+        .Add => .Add,
+        .Sub => .Sub,
+        .Mul => .Mult,
+        .Matmul => .MatMult,
+        .Div => .Div,
+        .Floordiv => .FloorDiv,
+        .Mod => .Mod,
+        .Pow => .Pow,
+        .Lshift => .LShift,
+        .Rshift => .RShift,
+        .Bitor => .BitOr,
+        .Bitxor => .BitXor,
+        .Bitand => .BitAnd,
+    }
+}
+
+priv fn unary_cls(op: python.ast.UnaryOp) -> Cls {
+    match op {
+        .Neg => .USub,
+        .Pos => .UAdd,
+        .Invert => .Invert,
+        .Not => .Not,
+    }
+}
+
+priv fn cmp_cls(op: python.ast.CmpOp) -> Cls {
+    match op {
+        .Lt => .Lt,
+        .Le => .LtE,
+        .Gt => .Gt,
+        .Ge => .GtE,
+        .Eq => .Eq,
+        .Ne => .NotEq,
+        .Is => .Is,
+        .IsNot => .IsNot,
+        .In => .In,
+        .NotIn => .NotIn,
+    }
+}
+
+/// The items of the program for `root`, last first.
+pub fn encode(a: python.Arena, root: Root) -> Vec<Item> {
+    let enc = Encoder {}
+    let nowhere = Loc {}
+    match root {
+        .Module(body) => enc.emit(.Module, nowhere, [.Stmts(body), .Item(.List(0))]),
+        .Interactive(body) => enc.emit(.Interactive, nowhere, [.Stmts(body)]),
+        .Expression(e) => enc.emit(.Expression, nowhere, [load(e)]),
+        .FuncType(f) => enc.emit(.FunctionType, nowhere, [loads(f.argtypes), load(f.returns)]),
+    }
+    // Each pass writes one part, so the loop ends after one pass per part of the tree.
+    while !enc.work.is_empty() {
+        let w = enc.work[enc.work.len() - 1]
+        enc.work.truncate(enc.work.len() - 1)
+        enc.visit(a, w)
+    }
+    enc.items
+}
+
+struct Encoder { items: Vec<Item> = [], work: Vec<Work> = [] }
+
+/// Writes a node, then queues its fields, which the program holds before it.
+priv fn Encoder.emit(mut enc: Encoder, cls: Cls, loc: Loc, fields: [Work]) {
+    enc.items.push(.Node(cls, loc))
+    for f in fields { enc.work.push(f) }
+}
+
+/// Writes the list of the run `l` of `pool`, and queues what `part` makes of each item.
+priv fn Encoder.queue<T: std.Copy>(mut enc: Encoder, pool: [T], l: python.List<T>, part: T -> Work) {
+    enc.items.push(.List(l.n))
+    for i in l.at..l.at + l.n { enc.work.push(part(pool[i])) }
+}
+
+priv fn Encoder.visit(mut enc: Encoder, a: python.Arena, w: Work) {
+    match w {
+        .Item(i) => enc.items.push(i),
+        .Expr(e, ctx) => enc.expr(a, e, ctx),
+        .Exprs(l, ctx) => {
+            enc.items.push(.List(l.n))
+            for i in l.at..l.at + l.n { enc.work.push(.Expr(a.ids[i], ctx)) }
+        },
+        .OptExpr(x) => enc.work.push(if x is .Some(e) { load(e) } else { NONE }),
+        .OptExprs(l) => enc.queue(a.opt_ids, l, |x| Work.OptExpr(x)),
+        .Stmt(s) => enc.stmt(a, s),
+        .Stmts(l) => enc.queue(a.ids, l, |x| Work.Stmt(x)),
+        .Id(s) => enc.items.push(identifier(a, s)),
+        .OptId(x) => enc.items.push(if x is .Some(s) { identifier(a, s) } else { Item.Constant(.None) }),
+        .Ids(l) => enc.queue(a.names, l, |x| Work.Id(x)),
+        .Arg(x) => enc.emit(.Arg, at(x.line, x.span), [.Id(x.name), .OptExpr(x.annotation), NONE]),
+        .OptArg(x) => enc.work.push(if x is .Some(y) { Work.Arg(y) } else { NONE }),
+        .Args(l) => enc.queue(a.args, l, |x| Work.Arg(x)),
+        .Arguments(i) => {
+            let x = a.arguments[i]
+            enc.emit(.Arguments, Loc {}, [
+                .Args(x.posonly), .Args(x.args), .OptArg(x.vararg), .Args(x.kwonly), .OptExprs(x.kw_defaults),
+                .OptArg(x.kwarg), loads(x.defaults),
+            ])
+        },
+        .Keyword(x) => enc.emit(.Keyword, at(x.line, x.span), [.OptId(x.name), load(x.value)]),
+        .Keywords(l) => enc.queue(a.keywords, l, |x| Work.Keyword(x)),
+        .Alias(x) => enc.emit(.Alias, at(x.line, x.span), [.Id(x.name), .OptId(x.asname)]),
+        .Aliases(l) => enc.queue(a.aliases, l, |x| Work.Alias(x)),
+        .Comprehension(x) => enc.emit(.Comprehension, Loc {}, [
+            .Expr(x.target, .Store), load(x.iter), loads(x.ifs), flag(x.is_async),
+        ]),
+        .Comprehensions(l) => enc.queue(a.comprehensions, l, |x| Work.Comprehension(x)),
+        .Handler(x) => enc.emit(.ExceptHandler, at(x.line, x.span), [.OptExpr(x.type_), .OptId(x.name), .Stmts(x.body)]),
+        .Handlers(l) => enc.queue(a.handlers, l, |x| Work.Handler(x)),
+        .WithItem(x) => {
+            let vars = if x.vars is .Some(v) { Work.Expr(v, .Store) } else { NONE }
+            enc.emit(.WithItem, Loc {}, [load(x.context), vars])
+        },
+        .WithItems(l) => enc.queue(a.with_items, l, |x| Work.WithItem(x)),
+        .Case(x) => enc.emit(.MatchCase, Loc {}, [.Pattern(x.pattern), .OptExpr(x.guard), .Stmts(x.body)]),
+        .Cases(l) => enc.queue(a.cases, l, |x| Work.Case(x)),
+        .Pattern(p) => enc.pattern(a.patterns[p]),
+        .Patterns(l) => enc.queue(a.ids, l, |x| Work.Pattern(x)),
+        .TypeParam(t) => enc.type_param(t),
+        .TypeParams(l) => enc.queue(a.type_params, l, |x| Work.TypeParam(x)),
+        .CmpOps(l) => enc.queue(a.cmp_ops, l, |x| single(cmp_cls(x))),
+        .Part(p, template) => enc.part(p, template),
+        .Parts(l, template) => {
+            enc.items.push(.List(l.n))
+            for i in l.at..l.at + l.n { enc.work.push(.Part(a.f_strings[i], template)) }
+        },
+        .Target(name, loc) => enc.emit(.Name, loc, [.Id(name), single(.Store)]),
+    }
+}
+
+priv fn Encoder.part(mut enc: Encoder, p: python.ast.FString, template: bool) {
+    match p {
+        .Literal(l) => enc.emit(.Constant, at(l.line, l.span), [.Id(l.text), NONE]),
+        .Field(f) => {
+            let conversion = int(if f.conversion == 0 { -1 } else { f.conversion.to_i64() })
+            let loc = at(f.line, f.span)
+            if template {
+                enc.emit(.Interpolation, loc, [load(f.value), .Id(f.source), conversion, .OptExpr(f.spec)])
+            } else { enc.emit(.FormattedValue, loc, [load(f.value), conversion, .OptExpr(f.spec)]) }
+        },
+    }
+}
+
+priv fn Encoder.type_param(mut enc: Encoder, t: python.ast.TypeParam) {
+    let loc = at(t.line, t.span)
+    match t.kind {
+        .Typevar => enc.emit(.TypeVar, loc, [.Id(t.name), .OptExpr(t.bound), .OptExpr(t.default)]),
+        .Paramspec => enc.emit(.ParamSpec, loc, [.Id(t.name), .OptExpr(t.default)]),
+        .Typevartuple => enc.emit(.TypeVarTuple, loc, [.Id(t.name), .OptExpr(t.default)]),
+    }
+}
+
+priv fn Encoder.pattern(mut enc: Encoder, p: python.ast.Pattern) {
+    let loc = at(p.line, p.span)
+    match p.kind {
+        .Value(e) => enc.emit(.MatchValue, loc, [load(e)]),
+        .Singleton(k) => enc.emit(.MatchSingleton, loc, [.Item(.Constant(k))]),
+        .Capture(name) => enc.emit(.MatchAs, loc, [NONE, .OptId(name)]),
+        .Sequence(l) => enc.emit(.MatchSequence, loc, [.Patterns(l)]),
+        .Star(name) => enc.emit(.MatchStar, loc, [.OptId(name)]),
+        .Mapping(m) => enc.emit(.MatchMapping, loc, [loads(m.keys), .Patterns(m.patterns), .OptId(m.rest)]),
+        .Class(c) => enc.emit(.MatchClass, loc, [
+            load(c.cls), .Patterns(c.patterns), .Ids(c.names), .Patterns(c.kw_patterns),
+        ]),
+        .As(x) => enc.emit(.MatchAs, loc, [if x.pattern is .Some(q) { Work.Pattern(q) } else { NONE }, .OptId(x.name)]),
+        .Alternatives(l) => enc.emit(.MatchOr, loc, [.Patterns(l)]),
+    }
+}
+
+priv fn Encoder.expr(mut enc: Encoder, a: python.Arena, i: u32, ctx: Cls) {
+    let e = a.exprs[i]
+    let loc = at(e.line, e.span)
+    match e.kind {
+        .Name(n) => enc.emit(.Name, loc, [.Id(n), single(ctx)]),
+        // The kind of a constant is `u` for a string literal with that prefix.
+        .Constant(k) => enc.emit(.Constant, loc, [.Item(.Constant(k)), if e.u_kind { Work.Item(.Kind) } else { NONE }]),
+        .Joined(l) => enc.emit(.JoinedStr, loc, [.Parts(l, false)]),
+        .Template(l) => enc.emit(.TemplateStr, loc, [.Parts(l, true)]),
+        .Binop(b) => enc.emit(.BinOp, loc, [load(b.left), single(binop_cls(b.op)), load(b.right)]),
+        .Unary(u) => enc.emit(.UnaryOp, loc, [single(unary_cls(u.op)), load(u.operand)]),
+        .Boolop(b) => enc.emit(.BoolOp, loc, [single(if b.is_and { Cls.And } else { Cls.Or }), loads(b.values)]),
+        .Compare(x) => enc.emit(.Compare, loc, [load(x.left), .CmpOps(x.ops), loads(x.rights)]),
+        .Call(x) => enc.emit(.Call, loc, [load(x.func), loads(x.args), .Keywords(x.keywords)]),
+        .Attribute(x) => enc.emit(.Attribute, loc, [load(x.value), .Id(x.name), single(ctx)]),
+        .Subscript(x) => enc.emit(.Subscript, loc, [load(x.value), load(x.index), single(ctx)]),
+        .Slice(s) => enc.emit(.Slice, loc, [.OptExpr(s.lower), .OptExpr(s.upper), .OptExpr(s.step)]),
+        .Starred(x) => enc.emit(.Starred, loc, [.Expr(x, ctx), single(ctx)]),
+        .List(l) => enc.emit(.List, loc, [.Exprs(l, ctx), single(ctx)]),
+        .Tuple(l) => enc.emit(.Tuple, loc, [.Exprs(l, ctx), single(ctx)]),
+        .Set(l) => enc.emit(.Set, loc, [loads(l)]),
+        .Dict(d) => enc.emit(.Dict, loc, [.OptExprs(d.keys), loads(d.values)]),
+        .ListComp(x) => enc.emit(.ListComp, loc, [load(x.elt), .Comprehensions(x.generators)]),
+        .SetComp(x) => enc.emit(.SetComp, loc, [load(x.elt), .Comprehensions(x.generators)]),
+        .Generator(x) => enc.emit(.GeneratorExp, loc, [load(x.elt), .Comprehensions(x.generators)]),
+        .DictComp(x) => enc.emit(.DictComp, loc, [load(x.key), load(x.value), .Comprehensions(x.generators)]),
+        .Lambda(x) => enc.emit(.Lambda, loc, [.Arguments(x.args), load(x.body)]),
+        .IfExp(x) => enc.emit(.IfExp, loc, [load(x.cond), load(x.body), load(x.else_body)]),
+        .Named(x) => {
+            let target = Loc { line: e.line, col: loc.col, end_line: e.line, end_col: loc.col + x.target.n }
+            enc.emit(.NamedExpr, loc, [.Target(x.target, target), load(x.value)])
+        },
+        .Yield(x) => enc.emit(.Yield, loc, [.OptExpr(x)]),
+        .YieldFrom(x) => enc.emit(.YieldFrom, loc, [load(x)]),
+        .Await(x) => enc.emit(.Await, loc, [load(x)]),
+    }
+}
+
+priv fn Encoder.stmt(mut enc: Encoder, a: python.Arena, i: u32) {
+    let s = a.stmts[i]
+    let loc = at(s.line, s.span)
+    match s.kind {
+        .Function(f) => {
+            let cls = if f.is_async { Cls.AsyncFunctionDef } else { Cls.FunctionDef }
+            enc.emit(cls, loc, [
+                .Id(f.name), .Arguments(f.args), .Stmts(f.body), loads(f.decorators), .OptExpr(f.returns), NONE,
+                .TypeParams(f.type_params),
+            ])
+        },
+        .Class(c) => enc.emit(.ClassDef, loc, [
+            .Id(c.name), loads(c.bases), .Keywords(c.keywords), .Stmts(c.body), loads(c.decorators),
+            .TypeParams(c.type_params),
+        ]),
+        .Return(v) => enc.emit(.Return, loc, [.OptExpr(v)]),
+        .Delete(l) => enc.emit(.Delete, loc, [.Exprs(l, .Del)]),
+        .Assign(x) => enc.emit(.Assign, loc, [.Exprs(x.targets, .Store), load(x.value), NONE]),
+        .TypeAlias(x) => enc.emit(.TypeAlias, loc, [.Expr(x.name, .Store), .TypeParams(x.params), load(x.value)]),
+        .AugAssign(x) => enc.emit(.AugAssign, loc, [.Expr(x.target, .Store), single(binop_cls(x.op)), load(x.value)]),
+        .AnnAssign(x) => enc.emit(.AnnAssign, loc, [
+            .Expr(x.target, .Store), load(x.annotation), .OptExpr(x.value), flag(x.simple),
+        ]),
+        .For(f) => enc.emit(if f.is_async { Cls.AsyncFor } else { Cls.For }, loc, [
+            .Expr(f.target, .Store), load(f.iter), .Stmts(f.body), .Stmts(f.else_body), NONE,
+        ]),
+        .While(w) => enc.emit(.While, loc, [load(w.cond), .Stmts(w.body), .Stmts(w.else_body)]),
+        .If(x) => enc.emit(.If, loc, [load(x.cond), .Stmts(x.body), .Stmts(x.else_body)]),
+        .With(w) => enc.emit(if w.is_async { Cls.AsyncWith } else { Cls.With }, loc, [
+            .WithItems(w.items), .Stmts(w.body), NONE,
+        ]),
+        .Match(m) => enc.emit(.Match, loc, [load(m.subject), .Cases(m.cases)]),
+        .Raise(r) => enc.emit(.Raise, loc, [.OptExpr(r.exc), .OptExpr(r.cause)]),
+        .Try(t) => enc.emit(if t.star { Cls.TryStar } else { Cls.Try }, loc, [
+            .Stmts(t.body), .Handlers(t.handlers), .Stmts(t.else_body), .Stmts(t.final),
+        ]),
+        .Assert(x) => enc.emit(.Assert, loc, [load(x.cond), .OptExpr(x.msg)]),
+        .Import(l) => enc.emit(.Import, loc, [.Aliases(l), flag(s.lazy)]),
+        .ImportFrom(f) => enc.emit(.ImportFrom, loc, [
+            .OptId(f.module), .Aliases(f.names), int(f.level.to_i64()), flag(s.lazy),
+        ]),
+        .Global(l) => enc.emit(.Global, loc, [.Ids(l)]),
+        .Nonlocal(l) => enc.emit(.Nonlocal, loc, [.Ids(l)]),
+        .Expr(e) => enc.emit(.Expr, loc, [load(e)]),
+        .Pass => enc.emit(.Pass, loc, []),
+        .Break => enc.emit(.Break, loc, []),
+        .Continue => enc.emit(.Continue, loc, []),
+    }
 }
