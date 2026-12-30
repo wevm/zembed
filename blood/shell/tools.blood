@@ -176,13 +176,15 @@ pub fn mode_string(mode: u32) -> Vec<u8> {
 /// The blocks of 512 bytes a file of `size` bytes takes, in pages of 4 KiB.
 pub fn block_count(size: u64) -> u64 { (size + 4095) / 4096 * 8 }
 
-/// The inode number of an entry, which stays the same while its metadata does. It hashes the
-/// fields in the order Zig stores them.
-pub fn inode_of(m: files.Meta) -> u64 {
+/// The inode number of an entry, which stays the same while its metadata does.
+pub fn inode_of(m: files.Meta) -> u64 { meta_hash(m) % 10_000_000 + 2 }
+
+/// A hash of an entry's metadata, over the fields in the order Zig stores them.
+pub fn meta_hash(m: files.Meta) -> u64 {
     let b: Vec<u8> = Vec.with_capacity(48)
     for t in [m.atime, m.mtime, m.ctime, m.birthtime] { for k in 0u64..8 { b.push((t >> (8 * k).to_i64() & 255).to_u8()) } }
     for n in [m.mode, m.uid, m.gid, m.nlink] { for k in 0u32..4 { b.push((n >> (8 * k)).to_u8()) } }
-    wyhash.hash(b, 0) % 10_000_000 + 2
+    wyhash.hash(b, 0)
 }
 
 /// A time in nanoseconds as `--full-time` shows it.
@@ -202,4 +204,32 @@ pub fn dir_name(path: [u8]) -> Option<[u8]> from { path } {
     let slash = last_index_of(bare, '/')?
     let dir = trim_right(bare[..slash], "/")
     .Some(if dir.is_empty() { path[..1] } else { dir })
+}
+
+/// A size in bytes, or in powers of 1024, rounded up, as `ls -h` and `du -h` show it.
+pub fn human_size(n: u64) -> Vec<u8> {
+    if n < 1024 { return number(n.to_i64()) }
+    let unit: u64 = 0
+    let scale: u64 = 1024
+    while n >= scale * 1024 && unit < 5 { scale *= 1024; unit += 1 }
+    let tenths = (n * 10 + scale - 1) / scale
+    let out: Vec<u8> = []
+    if tenths < 100 {
+        out.push_u64(tenths / 10)
+        out.push('.')
+        out.push_u64(tenths % 10)
+    } else { out.push_u64((n + scale - 1) / scale) }
+    out.push(b"KMGTPE"[unit])
+    out
+}
+
+/// Appends `n` in hexadecimal.
+pub fn push_hex(mut out: Vec<u8>, n: u64) {
+    let shift: u64 = 60
+    while shift > 0 && n >> shift == 0 { shift -= 4 }
+    while true {
+        out.push(b"0123456789abcdef"[n >> shift & 15])
+        if shift == 0 { return }
+        shift -= 4
+    }
 }

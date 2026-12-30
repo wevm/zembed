@@ -1,0 +1,198 @@
+// Ports `touch` of src/shell/meta.zig at 6818f0cd, and the dates only it reads. Its times are UTC.
+namespace shell.cmd.meta
+
+const NS_PER_S: i64 = 1_000_000_000
+const DAY: i64 = 86400
+
+struct TouchOptions {
+    create: bool = true
+    access: bool = false
+    modify: bool = false
+    /// `-h` sets the times of a link itself, and creates no file.
+    no_deref: bool = false
+    time: Option<i64> = Option.None
+}
+
+/// A number of at most two digits, as the fields of a date are.
+priv fn small(s: [u8]) -> Option<i64> {
+    let n = shell.parse_u64(s)?
+    if n > 255 { .None } else { .Some(n.to_i64()) }
+}
+
+/// The time of `touch -t [[CC]YY]MMDDhhmm[.ss]` in seconds since the epoch.
+priv fn stamp_time(text: [u8]) -> Option<i64> {
+    let dot = shell.find_or_end(text, 0, '.')
+    let secs: i64 = 0
+    if dot < text.len() {
+        secs = small(text[dot + 1..])?
+        if text.len() - dot != 3 { return .None }
+    }
+    let main = text[..dot]
+    if !shell.date.all_digits(main) { return .None }
+    let year: i64 = match main.len() {
+        8 => 1970
+        10 => { let yy = shell.parse_i64(main[..2])?; if yy >= 69 { 1900 + yy } else { 2000 + yy } }
+        12 => shell.parse_i64(main[..4])?
+        _ => return .None
+    }
+    let rest = main[main.len() - 8..]
+    let month = small(rest[..2])?
+    let day = small(rest[2..4])?
+    let hour = small(rest[4..6])?
+    let minute = small(rest[6..])?
+    if month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || secs > 60 { return .None }
+    .Some(shell.date.days_from(year, month, day) * DAY + hour * 3600 + minute * 60 + secs)
+}
+
+/// The dates that `touch -d` reads by itself: `@SECONDS`, an ISO date with an optional time, and
+/// forms such as `2 days ago`, in nanoseconds since the epoch.
+priv fn plain_date(text: [u8], now: i64) -> Option<i64> {
+    let t = shell.trim(text, " ")
+    if t.is_empty() { return .Some(shell.div_floor(now, NS_PER_S) * NS_PER_S) }
+    if t[0] == '@' { return in_ns(shell.parse_i64(t[1..])?, 0) }
+    if t == b"now" || t == b"today" { return .Some(now) }
+    if t == b"yesterday" { return .Some(now - DAY * NS_PER_S) }
+    if t == b"tomorrow" { return .Some(now + DAY * NS_PER_S) }
+    if relative_date(t, now) is .Some(at) { return .Some(at) }
+    iso_date(t)
+}
+
+/// Seconds as nanoseconds, or `None` past what a time holds.
+priv fn in_ns(secs: i64, ns: i64) -> Option<i64> {
+    if secs > 9_000_000_000 || secs < -9_000_000_000 { return .None }
+    .Some(secs * NS_PER_S + ns)
+}
+
+priv fn relative_date(t: [u8], now: i64) -> Option<i64> {
+    let words = shell.words_of(t, ' ')
+    let n = shell.parse_i64(words[0])?
+    if words.len() < 2 { return .None }
+    let ago = words.len() > 2 && words[2][..] == b"ago"
+    let units: [[u8]; 5] = [b"second", b"minute", b"hour", b"day", b"week"]
+    let secs: [i64; 5] = [1, 60, 3600, 86400, 604800]
+    for k in 0u64..5 {
+        if !shell.starts(words[1], units[k]) { continue }
+        if n > 9_000_000_000 / secs[k] || n < -9_000_000_000 / secs[k] { return .None }
+        let delta = n * secs[k] * NS_PER_S
+        return .Some(if ago { now.wrapping_sub(delta) } else { now.wrapping_add(delta) })
+    }
+    .None
+}
+
+priv fn iso_date(t: [u8]) -> Option<i64> {
+    if t.len() < 10 || t[4] != '-' || t[7] != '-' { return .None }
+    let year = shell.parse_i64(t[..4])?
+    let month = small(t[5..7])?
+    let day = small(t[8..10])?
+    if month < 1 || month > 12 || day < 1 || day > 31 { return .None }
+    let secs = shell.date.days_from(year, month, day) * DAY
+    if t.len() == 10 { return in_ns(secs, 0) }
+    if t[10] != ' ' && t[10] != 'T' { return .None }
+    let clock = shell.trim_right(t[11..], "Z")
+    if clock.len() < 5 || clock[2] != ':' { return .None }
+    secs += shell.parse_i64(clock[..2])? * 3600 + shell.parse_i64(clock[3..5])? * 60
+    let ns: i64 = 0
+    if clock.len() >= 8 && clock[5] == ':' {
+        secs += shell.parse_i64(clock[6..8])?
+        if clock.len() > 9 && clock[8] == '.' {
+            let digits = clock[9..std.num.min(clock.len(), 18)]
+            ns = shell.parse_i64(digits)?
+            for _ in digits.len()..9 { ns *= 10 }
+        }
+    } else if clock.len() != 5 { return .None }
+    in_ns(secs, ns)
+}
+
+pub fn touch(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } {
+    let o = TouchOptions {}
+    let names: Vec<Vec<u8>> = []
+    let done = false
+    let i: u64 = 1
+    while i < argv.len() {
+        let arg = argv[i][..]
+        i += 1
+        if done || arg.len() < 2 || arg[0] != '-' { names.push(arg.to_vec()); continue }
+        if arg == b"--" { done = true; continue }
+        for k in 1..arg.len() {
+            match arg[k] {
+                'c' => { o.create = false }
+                'a' => { o.access = true }
+                'm' => { o.modify = true }
+                'f' => {}
+                'h' => { o.no_deref = true }
+                't' | 'd' | 'r' => {
+                    let value = arg[k + 1..].to_vec()
+                    if value.is_empty() {
+                        if i >= argv.len() { return sh.try_help("touch", ["option requires an argument -- '", arg[k..k + 1], "'"], 1) }
+                        value = argv[i].clone()
+                        i += 1
+                    }
+                    o.time = touch_time(mut sh, arg[k], value)
+                    if o.time is .None { return 1 }
+                    break
+                }
+                _ => return sh.try_help("touch", ["invalid option -- '", arg[k..k + 1], "'"], 1)
+            }
+        }
+    }
+    if o.access == o.modify { o.access = true; o.modify = true }
+    if names.is_empty() { return sh.try_help("touch", ["missing file operand"], 1) }
+    let status: u8 = 0
+    for name in names { status |= touch_one(mut sh, o, name)? }
+    status
+}
+
+/// The time that `-t`, `-d` or `-r` names, or `None` after a message.
+priv fn touch_time(mut sh: shell.Shell, letter: u8, value: [u8]) -> Option<i64> needs { files.Host } {
+    if letter == 'r' {
+        if sh.stat(value) is .Some(st) { return .Some(st.meta.mtime) }
+        sh.usage(["touch: failed to get attributes of '", value, "': No such file or directory"])
+        return .None
+    }
+    let now = sh.clock_now()
+    let time = if letter == 't' {
+        if stamp_time(value) is .Some(t) { in_ns(t, 0) } else { .None }
+    } else {
+        let plain = plain_date(value, now)
+        if plain is .Some(_) { plain } else { instant_of(sh, value, now) }
+    }
+    if time is .None { sh.usage(["touch: invalid date format \u{2018}", value, "\u{2019}"]) }
+    time
+}
+
+/// The instant of a date string that `date -d` reads.
+priv fn instant_of(sh: shell.Shell, value: [u8], now: i64) -> Option<i64> {
+    let at = shell.date.parse(value, shell.date.Instant.of(now), shell.date.zone(sh.scalar_or("TZ", "UTC")))?
+    in_ns(at.t, at.ns)
+}
+
+priv fn not_touched(mut sh: shell.Shell, what: [u8], name: [u8], why: [u8]) -> u8 needs { files.Host } {
+    sh.usage(["touch: ", what, " '", name, "': ", why])
+    1
+}
+
+priv fn touch_one(mut sh: shell.Shell, o: TouchOptions, name: [u8]) -> u8 needs { files.Host } fails { shell.Error } {
+    let missing: [u8] = "No such file or directory"
+    // An empty name is no file, though the volume resolves it to the working directory.
+    if name.is_empty() { return if o.create { not_touched(mut sh, "cannot touch", name, missing) } else { 0 } }
+    let old = if o.no_deref { sh.lstat(name) } else { sh.stat(name) }
+    if old is .None {
+        if !o.create { return 0 }
+        if o.no_deref { return not_touched(mut sh, "setting times of", name, missing) }
+        let made = try sh.file_op(.Append, name, "")
+        if made is .Err(e) { return not_touched(mut sh, "cannot touch", name, shell.change_message(e)) }
+        if sh.env.umask != 18 {
+            let _ = sh.volume_op(files.Request { op: .Chmod, path: name, start: 438 & ~sh.env.umask })?
+        }
+        if o.time is .None { return 0 }
+    }
+    let t = match o.time { .Some(t) => t, .None => sh.tick() }
+    let found = if o.no_deref { sh.lstat(name) } else { sh.stat(name) }
+    let .Some(st) = found else { return 1 }
+    let set = try sh.volume_op(files.Request {
+        op: .Utimes, path: name, whole: o.no_deref, atime: if o.access { t } else { st.meta.atime }
+        mtime: if o.modify { t } else { st.meta.mtime }
+    })
+    if set is .Err(e) { return not_touched(mut sh, "setting times of", name, shell.change_message(e)) }
+    0
+}

@@ -86,7 +86,7 @@ priv fn Shell.newer(mut sh: Shell, l: [u8], r: [u8]) -> bool needs { files.Host 
 }
 
 /// The path a stat ends at, after links.
-priv fn Shell.stat_path(mut sh: Shell, path: [u8]) -> Vec<u8> needs { files.Host } {
+pub fn Shell.stat_path(mut sh: Shell, path: [u8]) -> Vec<u8> needs { files.Host } {
     let full = sh.resolve(path)
     match try sh.apply(files.Request { op: .Stat, path: full }) {
         .Ok(r) => sh.k.volume[0].path(r).to_vec()

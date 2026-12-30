@@ -463,21 +463,8 @@ priv fn push_left(mut out: Vec<u8>, text: [u8], width: u64) {
     for _ in text.len()..width + 1 { out.push(' ') }
 }
 
-/// A size in bytes, or with `-h` in powers of 1024, rounded up.
 priv fn size_text(o: Options, n: u64) -> Vec<u8> {
-    if !o.human || n < 1024 { return shell.number(n.to_i64()) }
-    let unit: u64 = 0
-    let scale: u64 = 1024
-    while n >= scale * 1024 && unit < 5 { scale *= 1024; unit += 1 }
-    let tenths = (n * 10 + scale - 1) / scale
-    let out: Vec<u8> = []
-    if tenths < 100 {
-        out.push_u64(tenths / 10)
-        out.push('.')
-        out.push_u64(tenths % 10)
-    } else { out.push_u64((n + scale - 1) / scale) }
-    out.push(b"KMGTPE"[unit])
-    out
+    if o.human { shell.human_size(n) } else { shell.number(n.to_i64()) }
 }
 
 priv fn push_time(mut out: Vec<u8>, o: Options, ns: i64, now: i64) {

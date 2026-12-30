@@ -1,0 +1,414 @@
+// Ports the parser of src/shell/sed.zig at 6818f0cd: a script as a flat list of commands, in which
+// `{`, `b`, `t` and `T` name the command they jump to.
+namespace shell.cmd.sed
+
+/// Which lines a command takes. A regex is an index of `Script.regexes`, or `None` for the last one
+/// that ran.
+@derive(Copy, Eq)
+enum Address { Line(u64), Last, Match(Option<u32>), Step { first: u64, step: u64 }, Plus(u64), Tilde(u64) }
+
+struct Command {
+    from: Option<Address> = Option.None
+    to: Option<Address> = Option.None
+    negate: bool = false
+    op: u8 = 0
+    text: Vec<u8> = []
+    regex: Option<u32> = Option.None
+    replacement: Vec<u8> = []
+    global: bool = false
+    print: bool = false
+    nth: u64 = 1
+    eval: bool = false
+    file: Vec<u8> = []
+    target: u64 = 0
+    exit: u8 = 0
+    /// The width of `l N`.
+    width: Option<u64> = Option.None
+}
+
+struct Script { cmds: Vec<Command> = [], regexes: Vec<shell.regex.Regex> = [] }
+
+struct Parser {
+    extended: bool
+    utf8: bool
+    i: u64 = 0
+    script: Script = Script {}
+    /// The open blocks, as indices of their commands.
+    blocks: Vec<u64> = []
+    last: Option<u32> = Option.None
+    /// What is wrong, other than an unknown command.
+    message: Vec<u8> = []
+}
+
+/// Whether the locale is one of UTF-8.
+fn utf8_locale(sh: shell.Shell) -> bool {
+    for name in ["LC_ALL", "LC_CTYPE", "LANG"] {
+        let v = sh.scalar_or(std.bytes.of_str(name), "")
+        if !v.is_empty() { return shell.find_folded(v, 0, "utf-8") is .Some(_) || shell.find_folded(v, 0, "utf8") is .Some(_) }
+    }
+    false
+}
+
+@inline
+priv fn Parser.peek(p: Parser, src: [u8]) -> u8 { if p.i < src.len() { src[p.i] } else { 0 } }
+
+priv fn Parser.skip_blanks(mut p: Parser, src: [u8]) { while p.i < src.len() && (src[p.i] == ' ' || src[p.i] == '\t') { p.i += 1 } }
+
+priv fn Parser.number(mut p: Parser, src: [u8]) -> u64 {
+    let n: u64 = 0
+    while p.i < src.len() && shell.is_digit(src[p.i]) {
+        n = n.saturating_mul(10).saturating_add((src[p.i] - '0').to_u64())
+        p.i += 1
+    }
+    n
+}
+
+/// The offset after the bracket expression at `open`.
+priv fn bracket_end(src: [u8], open: u64) -> u64 {
+    let i = open + 1
+    if i < src.len() && src[i] == '^' { i += 1 }
+    if i < src.len() && src[i] == ']' { i += 1 }
+    while i < src.len() {
+        if src[i] == '[' && i + 1 < src.len() && shell.has_byte(b":.=", src[i + 1]) {
+            let .Some(close) = shell.find_text(src, i + 2, [src[i + 1], ']']) else { return src.len() }
+            i = close + 2
+            continue
+        }
+        if src[i] == ']' { return i + 1 }
+        i += 1
+    }
+    src.len()
+}
+
+/// Reads up to `delim`, which a backslash takes the meaning of. Fails with `Syntax` without one.
+priv fn Parser.delimited(mut p: Parser, src: [u8], delim: u8) -> Vec<u8> fails { shell.Error } {
+    let out: Vec<u8> = []
+    while p.i < src.len() {
+        let c = src[p.i]
+        if c == delim { p.i += 1; return out }
+        if c == '\\' && p.i + 1 < src.len() {
+            let n = src[p.i + 1]
+            p.i += 2
+            if n == delim && delim != '&' { out.push(n); continue }
+            out.push('\\')
+            out.push(if n == '\n' { 'n' } else { n })
+            continue
+        }
+        if c == '[' && delim != '[' {
+            let end = bracket_end(src, p.i)
+            out.push_bytes(src[p.i..end])
+            p.i = end
+            continue
+        }
+        out.push(c)
+        p.i += 1
+    }
+    fail .Syntax
+}
+
+/// Compiles an expression. An empty one stands for the last that ran.
+priv fn Parser.regex(mut p: Parser, text: [u8], fold: bool, multiline: bool) -> Option<u32> fails { shell.Error } {
+    if text.is_empty() { return .None }
+    let extended = if p.extended { text.to_vec() } else { shell.regex.from_basic(text) }
+    let .Ok(re) = try shell.regex.compile_with(escapes(extended, true), fold, p.utf8) else { fail .Syntax }
+    re.multiline = multiline
+    p.script.regexes.push(re)
+    p.last = .Some(p.script.regexes.len().to_u32() - 1)
+    p.last
+}
+
+priv fn Parser.address(mut p: Parser, src: [u8]) -> Option<Address> fails { shell.Error } {
+    let c = p.peek(src)
+    if shell.is_digit(c) {
+        let n = p.number(src)
+        if p.peek(src) != '~' { return .Some(.Line(n)) }
+        p.i += 1
+        return .Some(.Step { first: n, step: p.number(src) })
+    }
+    if c == '$' { p.i += 1; return .Some(.Last) }
+    if c != '/' && c != '\\' { return .None }
+    p.i += 1
+    let delim: u8 = '/'
+    if c == '\\' {
+        if p.i >= src.len() { fail .Syntax }
+        delim = src[p.i]
+        p.i += 1
+    }
+    let text = p.delimited(src, delim)?
+    let fold = false
+    let multiline = false
+    while p.peek(src) == 'I' || p.peek(src) == 'M' {
+        if src[p.i] == 'I' { fold = true } else { multiline = true }
+        p.i += 1
+    }
+    .Some(.Match(p.regex(text, fold, multiline)?))
+}
+
+/// The byte an escape names, and how many bytes it takes after the backslash.
+struct Escape { byte: u8, len: u64 }
+
+/// Reads the escape whose letter is at `at`: `\n` and the like, `\cX`, `\dNNN`, `\oNNN` and `\xHH`.
+fn escape_at(text: [u8], at: u64) -> Option<Escape> {
+    let c = text[at]
+    let byte: u8 = match c {
+        'a' => 7
+        'f' => 12
+        'n' => 10
+        'r' => 13
+        't' => 9
+        'v' => 11
+        'c' => { if at + 1 < text.len() { return .Some(Escape { byte: shell.to_upper(text[at + 1]) ^ 64, len: 2 }) }; return .None }
+        'd' | 'o' | 'x' => {
+            let base: u32 = if c == 'd' { 10 } else if c == 'o' { 8 } else { 16 }
+            let most: u64 = if c == 'x' { 2 } else { 3 }
+            let value: u32 = 0
+            let k: u64 = 0
+            while k < most && at + 1 + k < text.len() {
+                let .Some(d) = shell.digit_value(text[at + 1 + k]) else { break }
+                if d >= base { break }
+                value = value * base + d
+                k += 1
+            }
+            return if k == 0 { .None } else { .Some(Escape { byte: (value & 255).to_u8(), len: 1 + k }) }
+        }
+        _ => return .None
+    }
+    .Some(Escape { byte, len: 1 })
+}
+
+/// Puts the bytes that escapes name in their place. In an expression, a backslash stays escaped and
+/// an operator is the operator, as in GNU sed.
+priv fn escapes(text: [u8], expression: bool) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(text.len())
+    let i: u64 = 0
+    while i < text.len() {
+        if text[i] != '\\' || i + 1 == text.len() { out.push(text[i]); i += 1; continue }
+        let .Some(e) = escape_at(text, i + 1) else {
+            out.push_bytes(text[i..i + 2])
+            i += 2
+            continue
+        }
+        if expression && e.byte == '\\' { out.push('\\') }
+        out.push(e.byte)
+        i += 1 + e.len
+    }
+    out
+}
+
+/// Parses the script. Returns a status after a message.
+fn Parser.parse(mut p: Parser, mut sh: shell.Shell, src: [u8]) -> Option<u8> needs { files.Host } fails { shell.Error } {
+    while true {
+        while p.i < src.len() && shell.has_byte(b" \t\n;", src[p.i]) { p.i += 1 }
+        if p.i >= src.len() { break }
+        let read = try p.command(mut sh, src)
+        if read is .Err(e) && !(e is .Syntax) { fail e }
+        if read is .Err(_) {
+            let why: [u8] = if p.message.is_empty() { "unknown command" } else { p.message[..] }
+            complain(mut sh, ["-e expression #1, char ", shell.number(p.i.to_i64())[..], ": ", why])
+            return .Some(1)
+        }
+    }
+    if !p.blocks.is_empty() { complain(mut sh, ["-e expression #1, char 0: unmatched `{'"]); return .Some(1) }
+    p.link(mut sh)
+}
+
+/// Finds the commands that jumps go to.
+priv fn Parser.link(mut p: Parser, mut sh: shell.Shell) -> Option<u8> needs { files.Host } {
+    let n = p.script.cmds.len()
+    for k in 0..n {
+        if !shell.has_byte(b"btT", p.script.cmds[k].op) { continue }
+        let name = p.script.cmds[k].text.clone()
+        let at: Option<u64> = if name.is_empty() { .Some(n) } else { .None }
+        for j in 0..n { if at is .None && p.script.cmds[j].op == ':' && p.script.cmds[j].text[..] == name[..] { at = .Some(j) } }
+        let .Some(target) = at else {
+            complain(mut sh, ["can't find label for jump to `", name[..], "'"])
+            return .Some(4)
+        }
+        p.script.cmds[k].target = target
+    }
+    .None
+}
+
+priv fn Parser.refuse(mut p: Parser, why: [[u8]]) fails { shell.Error } {
+    p.message = shell.concat(why)
+    fail .Syntax
+}
+
+/// Reads one command with its addresses.
+priv fn Parser.command(mut p: Parser, mut sh: shell.Shell, src: [u8]) needs { files.Host } fails { shell.Error } {
+    let cmd = Command { from: p.address(src)? }
+    if cmd.from is .Some(_) && p.peek(src) == ',' {
+        p.i += 1
+        let c = p.peek(src)
+        if c == '+' || c == '~' {
+            p.i += 1
+            let n = p.number(src)
+            cmd.to = .Some(if c == '+' { .Plus(n) } else { .Tilde(n) })
+        } else {
+            cmd.to = p.address(src)?
+            if cmd.to is .None { fail .Syntax }
+        }
+    }
+    p.skip_blanks(src)
+    if p.peek(src) == '!' {
+        cmd.negate = true
+        p.i += 1
+        p.skip_blanks(src)
+        if p.peek(src) == '!' { p.i += 1; p.refuse(["multiple `!'s"])? }
+    }
+    if p.i >= src.len() { fail .Syntax }
+    cmd.op = src[p.i]
+    p.i += 1
+    if cmd.from is .Some(_) {
+        if cmd.op == '#' { p.refuse(["comments don't accept any addresses"])? }
+        if cmd.op == ':' { p.refuse([": doesn't want any addresses"])? }
+        if (cmd.op == 'q' || cmd.op == 'Q') && cmd.to is .Some(_) { p.refuse(["command only uses one address"])? }
+    }
+    p.arguments(mut sh, src, mut cmd)?
+}
+
+/// Reads what follows the letter of a command, and adds it to the script.
+priv fn Parser.arguments(mut p: Parser, mut sh: shell.Shell, src: [u8], mut cmd: Command) needs { files.Host } fails { shell.Error } {
+    match cmd.op {
+        '{' => p.blocks.push(p.script.cmds.len())
+        '}' => {
+            let .Some(open) = p.blocks.try_pop() else { fail .Syntax }
+            p.script.cmds[open].target = p.script.cmds.len()
+            return
+        }
+        '=' | 'd' | 'D' | 'g' | 'G' | 'h' | 'H' | 'n' | 'N' | 'p' | 'P' | 'x' | 'z' | 'F' => p.end_command(src)?
+        'l' => {
+            p.skip_blanks(src)
+            if shell.is_digit(p.peek(src)) { cmd.width = .Some(p.number(src)) }
+            p.end_command(src)?
+        }
+        'q' | 'Q' => {
+            p.skip_blanks(src)
+            cmd.exit = (p.number(src) & 255).to_u8()
+            p.end_command(src)?
+        }
+        'a' | 'i' | 'c' => { cmd.text = p.text(src) }
+        ':' => {
+            cmd.text = p.label(src)
+            if cmd.text.is_empty() { fail .Syntax }
+        }
+        'b' | 't' | 'T' => { cmd.text = p.label(src) }
+        'r' | 'R' | 'w' | 'W' => { cmd.file = p.file(src) }
+        'e' => { cmd.text = p.file(src) }
+        's' => p.substitution(src, mut cmd)?
+        'y' => p.transliteration(mut sh, src, mut cmd)?
+        '#' => { p.i = shell.find_or_end(src, p.i, '\n'); return }
+        _ => fail .Syntax
+    }
+    p.script.cmds.push(std.mem.replace(mut cmd, Command {}))
+}
+
+priv fn Parser.end_command(mut p: Parser, src: [u8]) fails { shell.Error } {
+    p.skip_blanks(src)
+    if p.i >= src.len() || shell.has_byte(b"\n;}#", src[p.i]) { return }
+    p.i += 1
+    p.refuse(["extra characters after command"])?
+}
+
+priv fn Parser.label(mut p: Parser, src: [u8]) -> Vec<u8> {
+    p.skip_blanks(src)
+    let from = p.i
+    while p.i < src.len() && src[p.i] != '\n' && src[p.i] != ';' { p.i += 1 }
+    shell.trim(src[from..p.i], " \t").to_vec()
+}
+
+priv fn Parser.file(mut p: Parser, src: [u8]) -> Vec<u8> {
+    p.skip_blanks(src)
+    let from = p.i
+    p.i = shell.find_or_end(src, p.i, '\n')
+    src[from..p.i].to_vec()
+}
+
+/// Reads the text of `a`, `i` or `c`, on the same line or after a backslash and a newline.
+priv fn Parser.text(mut p: Parser, src: [u8]) -> Vec<u8> {
+    p.skip_blanks(src)
+    if p.peek(src) == '\\' {
+        p.i += 1
+        if p.peek(src) == '\n' { p.i += 1 }
+        // GNU sed ends the text at the newline after a second backslash.
+        if p.peek(src) == '\\' && p.i + 1 < src.len() && src[p.i + 1] == '\n' && src[p.i - 1] == '\\' { p.i += 1; return [] }
+    }
+    let out: Vec<u8> = []
+    while p.i < src.len() && src[p.i] != '\n' {
+        if src[p.i] == '\\' && p.i + 1 < src.len() { p.i += 1 }
+        out.push(src[p.i])
+        p.i += 1
+    }
+    out
+}
+
+priv fn Parser.substitution(mut p: Parser, src: [u8], mut cmd: Command) fails { shell.Error } {
+    if p.i >= src.len() { fail .Syntax }
+    let delim = src[p.i]
+    p.i += 1
+    let pattern = p.delimited(src, delim)?
+    while p.i < src.len() && src[p.i] != delim {
+        if src[p.i] == '\\' && p.i + 1 < src.len() {
+            p.i += 1
+            if src[p.i] != delim { cmd.replacement.push('\\') }
+        }
+        cmd.replacement.push(src[p.i])
+        p.i += 1
+    }
+    if p.i >= src.len() { fail .Syntax }
+    p.i += 1
+    let fold = false
+    let multiline = false
+    while p.i < src.len() {
+        let c = src[p.i]
+        if shell.is_digit(c) { cmd.nth = p.number(src); continue }
+        match c {
+            'g' => { cmd.global = true }
+            'p' => { cmd.print = true }
+            'i' | 'I' => { fold = true }
+            'm' | 'M' => { multiline = true }
+            'e' => { cmd.eval = true }
+            'w' => { p.i += 1; cmd.file = p.file(src); break }
+            _ => break
+        }
+        p.i += 1
+    }
+    cmd.regex = p.regex(pattern, fold, multiline)?
+    let .Some(last) = p.last else { fail .Syntax }
+    let groups = p.script.regexes[last].groups
+    let k: u64 = 0
+    while k + 1 < cmd.replacement.len() {
+        if cmd.replacement[k] == '\\' {
+            k += 1
+            let c = cmd.replacement[k]
+            if c >= '1' && c <= '9' && (c - '0').to_u32() > groups {
+                p.refuse(["invalid reference \\", [c][..], " on `s' command's RHS"])?
+            }
+        }
+        k += 1
+    }
+}
+
+/// The characters of `s`, or its bytes if it is not UTF-8.
+priv fn length_of(s: [u8]) -> u64 {
+    let i: u64 = 0
+    let n: u64 = 0
+    while i < s.len() {
+        let len = shell.sequence_len(s[i]).to_u64()
+        if len == 0 || i + len > s.len() || shell.decode_utf8(s[i..i + len]) is .None { return s.len() }
+        i += len
+        n += 1
+    }
+    n
+}
+
+priv fn Parser.transliteration(mut p: Parser, mut sh: shell.Shell, src: [u8], mut cmd: Command) needs { files.Host } fails { shell.Error } {
+    if p.i >= src.len() { fail .Syntax }
+    let delim = src[p.i]
+    p.i += 1
+    cmd.text = escapes(p.delimited(src, delim)?, false)
+    cmd.replacement = escapes(p.delimited(src, delim)?, false)
+    if length_of(cmd.text) == length_of(cmd.replacement) { return }
+    complain(mut sh, ["-e expression #1, char ", shell.number(p.i.to_i64())[..], ": strings for `y' command are different lengths"])
+    fail .Syntax
+}

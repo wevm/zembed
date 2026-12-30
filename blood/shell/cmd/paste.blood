@@ -1,4 +1,127 @@
-// A stub of src/shell/paste.zig at 6818f0cd, which has yet to be ported.
+// Ports `paste` of src/shell/paste.zig at 6818f0cd, as GNU coreutils 9.7 merges lines.
 namespace shell.cmd.paste
 
-pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } { shell.not_ported(mut sh, argv)? }
+const MAX_FILES: u64 = 1024
+
+struct Options { serial: bool = false, end: u8 = 10, list: Vec<u8>, files: Vec<Vec<u8>> = [] }
+
+/// A text and the offset of its next line. Each `-` stands for the same one.
+struct Input { data: Vec<u8>, pos: u64 = 0 }
+
+/// Appends the next line. Returns false at the end.
+priv fn Input.push_next(mut in: Input, end: u8, mut out: Vec<u8>) -> bool {
+    if in.pos >= in.data.len() { return false }
+    let stop = shell.find_or_end(in.data, in.pos, end)
+    out.push_bytes(in.data[in.pos..stop])
+    in.pos = stop + 1
+    true
+}
+
+priv fn parse(mut sh: shell.Shell, argv: [Vec<u8>], mut o: Options) -> Option<u8> needs { files.Host } {
+    let i: u64 = 1
+    while i < argv.len() {
+        let arg = argv[i][..]
+        i += 1
+        if arg.len() < 2 || arg[0] != '-' { o.files.push(arg.to_vec()); continue }
+        if arg == b"--" {
+            for rest in argv[i..] { o.files.push(rest.clone()) }
+            break
+        }
+        if arg[1] == '-' {
+            if arg == b"--serial" { o.serial = true }
+            if arg == b"--zero-terminated" { o.end = 0 }
+            if shell.starts(arg, "--delimiters=") { o.list = arg[13..].to_vec() }
+            if arg != b"--delimiters" { continue }
+            if i >= argv.len() { return .Some(sh.try_help("paste", ["option '--delimiters' requires an argument"], 1)) }
+            o.list = argv[i].clone()
+            i += 1
+            continue
+        }
+        for k in 1..arg.len() {
+            if arg[k] == 's' { o.serial = true; continue }
+            if arg[k] == 'z' { o.end = 0; continue }
+            if arg[k] != 'd' { return .Some(sh.try_help("paste", ["invalid option -- '", arg[k..k + 1], "'"], 1)) }
+            if k + 1 < arg.len() { o.list = arg[k + 1..].to_vec(); break }
+            if i >= argv.len() { return .Some(sh.try_help("paste", ["option requires an argument -- 'd'"], 1)) }
+            o.list = argv[i].clone()
+            i += 1
+            break
+        }
+    }
+    .None
+}
+
+/// The delimiters of a list, where `None` stands for `\0`, an empty one. `None` after a message.
+priv fn delimiters(mut sh: shell.Shell, list: [u8]) -> Option<Vec<Option<u8>>> needs { files.Host } {
+    let out: Vec<Option<u8>> = []
+    let i: u64 = 0
+    while i < list.len() {
+        let c = list[i]
+        i += 1
+        if c != '\\' { out.push(.Some(c)); continue }
+        if i == list.len() {
+            sh.usage(["paste: delimiter list ends with an unescaped backslash: ", list])
+            return .None
+        }
+        out.push(match list[i] { '0' => .None, 'n' => .Some(10), 't' => .Some(9), 'b' => .Some(8), 'f' => .Some(12), 'r' => .Some(13), 'v' => .Some(11), e => .Some(e) })
+        i += 1
+    }
+    if out.is_empty() { out.push(.None) }
+    .Some(out)
+}
+
+pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } {
+    let o = Options { list: b"\t".to_vec() }
+    if parse(mut sh, argv, mut o) is .Some(status) { return status }
+    let .Some(list) = delimiters(mut sh, o.list) else { return 1 }
+    if o.files.is_empty() { o.files.push(b"-".to_vec()) }
+    if o.files.len() > MAX_FILES { fail .Limit }
+    let inputs: Vec<Input> = []
+    // The input of each operand.
+    let order: Vec<u64> = []
+    let stdin: Option<u64> = .None
+    let status: u8 = 0
+    for path in o.files {
+        if path[..] == b"-" {
+            if stdin is .None {
+                stdin = .Some(inputs.len())
+                inputs.push(Input { data: sh.take_input() })
+            }
+            order.push(stdin ?? 0)
+            continue
+        }
+        // `paste -s` goes on after a file it cannot read, and without `-s` it reads none.
+        match try sh.read_path(path) {
+            .Ok(data) => { order.push(inputs.len()); inputs.push(Input { data }) }
+            .Err(e) => {
+                status = sh.tool_error("paste", path, e)
+                if !o.serial { return status }
+            }
+        }
+    }
+    let out: Vec<u8> = []
+    if o.serial {
+        for k in order {
+            let count: u64 = 0
+            while inputs[k].pos < inputs[k].data.len() {
+                if count > 0 && list[(count - 1) % list.len()] is .Some(d) { out.push(d) }
+                let _ = inputs[k].push_next(o.end, mut out)
+                count += 1
+            }
+            out.push(o.end)
+        }
+    } else {
+        while true {
+            let mark = out.len()
+            let any = false
+            for i in 0..order.len() {
+                if inputs[order[i]].push_next(o.end, mut out) { any = true }
+                if i + 1 < order.len() && list[i % list.len()] is .Some(d) { out.push(d) }
+            }
+            if !any { out.truncate(mark); break }
+            out.push(o.end)
+        }
+    }
+    sh.write(1, out)?
+    status
+}

@@ -1,0 +1,179 @@
+// Ports the patterns of src/shell/grep.zig at 6818f0cd: their errors, and the one expression that
+// they make together.
+namespace shell.cmd.grep
+
+/// The compiled patterns: one expression, or the strings of `-F`.
+struct Matcher {
+    re: Option<shell.regex.Regex> = Option.None
+    /// The group of `re` whose span is the match.
+    group: u64 = 0
+    fixed: Vec<Vec<u8>> = []
+    /// No pattern at all, which no line matches.
+    none: bool = false
+    fold: bool = false
+    word: bool = false
+    line: bool = false
+}
+
+/// The first match in `line` at or after `from`.
+fn Matcher.find(m: Matcher, line: [u8], from: u64) -> Option<shell.regex.Span> fails { shell.Error } {
+    if m.none || from > line.len() { return .None }
+    let .Some(re) = m.re else { return m.find_fixed(line, from) }
+    match re.search(line, from)? { .Some(spans) => spans[m.group], .None => .None }
+}
+
+fn Matcher.has(m: Matcher, line: [u8], from: u64) -> bool fails { shell.Error } {
+    if m.none || from > line.len() { return false }
+    match m.re { .Some(re) => re.matches(line, from)?, .None => m.find_fixed(line, from) is .Some(_) }
+}
+
+/// The leftmost of the strings in `line`, and the longest of those.
+priv fn Matcher.find_fixed(m: Matcher, line: [u8], from: u64) -> Option<shell.regex.Span> {
+    let best: Option<shell.regex.Span> = .None
+    for f in m.fixed {
+        let at = from
+        while at <= line.len() {
+            let hit = if m.fold { shell.find_folded(line, at, f) } else { shell.find_text(line, at, f) }
+            let .Some(start) = hit else { break }
+            let span = shell.regex.Span { start, end: start + f.len() }
+            if m.line && (start != 0 || span.end != line.len()) { break }
+            if m.word && !word_bounded(line, span) { at = start + 1; continue }
+            let better = match best { .Some(b) => start < b.start || start == b.start && span.end > b.end, .None => true }
+            if better { best = .Some(span) }
+            break
+        }
+    }
+    best
+}
+
+priv fn is_word(c: u8) -> bool { shell.is_alnum(c) || c == '_' }
+
+priv fn word_bounded(line: [u8], s: shell.regex.Span) -> bool {
+    !(s.start > 0 && is_word(line[s.start - 1])) && !(s.end < line.len() && is_word(line[s.end]))
+}
+
+/// Compiles the patterns. `None` after a message.
+fn compile(mut sh: shell.Shell, o: Options) -> Option<Matcher> needs { files.Host } fails { shell.Error } {
+    let m = Matcher { fold: o.fold, word: o.word, line: o.line }
+    let list: Vec<Vec<u8>> = []
+    for p in o.patterns {
+        let at: u64 = 0
+        while at <= p.len() {
+            let end = shell.find_or_end(p, at, '\n')
+            list.push(p[at..end].to_vec())
+            at = end + 1
+        }
+    }
+    if list.is_empty() { m.none = true; return .Some(m) }
+    // One pattern without special characters is a string in every syntax.
+    let plain = list.len() == 1 && !o.word && !o.line && !shell.has_any(list[0], "\\.[]*^$$+?(){}|")
+    if plain || o.syntax is .Fixed { m.fixed = list; return .Some(m) }
+    let src: Vec<u8> = []
+    // Each pattern is in a group of its own, after the group of `-x` or `-w`.
+    let groups: u32 = if o.line || o.word { 1 } else { 0 }
+    for k in 0..list.len() {
+        let p = list[k][..]
+        if pattern_error(o.syntax, p) is .Some(why) { sh.usage(["grep: ", why]); return .None }
+        if o.syntax is .Extended && !p.is_empty() && shell.has_byte(b"*+?", p[0]) {
+            sh.usage(["grep: warning: ", p[..1], " at start of expression"])
+            p = p[1..]
+        }
+        if k > 0 { src.push('|') }
+        let extended = match o.syntax {
+            .Basic => shell.regex.from_basic(p)
+            .Perl => shell.perl.to_extended(p) ?? p.to_vec()
+            _ => p.to_vec()
+        }
+        groups += 1
+        src.push('(')
+        let .Some(own) = push_shifted(mut src, extended, groups) else { sh.usage(["grep: Invalid back reference"]); return .None }
+        groups += own
+        src.push(')')
+    }
+    let whole = if o.line { shell.concat(["^(", src[..], ")$$"]) } else if o.word { shell.concat(["\\b(", src[..], ")\\b"]) } else { src }
+    m.group = if o.line || o.word { 1 } else { 0 }
+    let .Ok(re) = try shell.regex.compile(whole, o.fold) else { sh.usage(["grep: Unmatched ( or \\("]); return .None }
+    m.re = .Some(re)
+    .Some(m)
+}
+
+/// Appends an expression with each back reference moved past the `offset` groups before it. Returns
+/// the number of its own groups, or `None` for a reference past `\9`.
+priv fn push_shifted(mut out: Vec<u8>, src: [u8], offset: u32) -> Option<u32> {
+    let groups: u32 = 0
+    let bracket = false
+    let i: u64 = 0
+    while i < src.len() {
+        let c = src[i]
+        i += 1
+        if bracket {
+            if c == ']' { bracket = false }
+            out.push(c)
+            continue
+        }
+        if c == '\\' && i < src.len() {
+            let n = src[i]
+            i += 1
+            out.push(c)
+            if n < '1' || n > '9' { out.push(n); continue }
+            let own = (n - '0').to_u32()
+            if own > groups || own + offset > 9 { return .None }
+            out.push('0' + (own + offset).to_u8())
+            continue
+        }
+        if c == '(' { groups += 1 }
+        out.push(c)
+        if c != '[' { continue }
+        bracket = true
+        if i < src.len() && src[i] == '^' { out.push('^'); i += 1 }
+        // A `]` that comes first is a member of the set.
+        if i < src.len() && src[i] == ']' { out.push(']'); i += 1 }
+    }
+    .Some(groups)
+}
+
+/// What GNU grep says of a malformed pattern.
+priv fn pattern_error(syntax: Syntax, p: [u8]) -> Option<[u8]> {
+    if syntax is .Fixed | .Perl { return .None }
+    let basic = syntax is .Basic
+    let groups: u32 = 0
+    let i: u64 = 0
+    while i < p.len() {
+        let c = p[i]
+        let n: u8 = if i + 1 < p.len() { p[i + 1] } else { 0 }
+        if basic && c == '\\' && n == '{' {
+            let .Some(close) = shell.find_text(p, i + 2, "\\}") else { return .Some("Unmatched \\{") }
+            i = close + 2
+            continue
+        }
+        if if basic { c == '\\' && n == '(' } else { c == '(' } { groups += 1 }
+        if groups > 0 && if basic { c == '\\' && n == ')' } else { c == ')' } { groups -= 1 }
+        if c == '[' {
+            let .Some(end) = bracket_end(p, i) else { return .Some("Unmatched [, [^, [:, [., or [=") }
+            let inner = p[i + 1..end - 1]
+            if inner.len() >= 2 && inner[0] == ':' && inner[inner.len() - 1] == ':' {
+                return .Some("character class syntax is [[:space:]], not [:space:]")
+            }
+            i = end
+            continue
+        }
+        i += if c == '\\' { 2 } else { 1 }
+    }
+    if groups > 0 { .Some("Unmatched ( or \\(") } else { .None }
+}
+
+/// The offset after the bracket expression at `open`.
+priv fn bracket_end(p: [u8], open: u64) -> Option<u64> {
+    let j = open + 1
+    if j < p.len() && p[j] == '^' { j += 1 }
+    if j < p.len() && p[j] == ']' { j += 1 }
+    while j < p.len() {
+        if p[j] == ']' { return .Some(j + 1) }
+        if p[j] == '[' && j + 1 < p.len() && shell.has_byte(b":=.", p[j + 1]) {
+            j = shell.find_text(p, j + 2, [p[j + 1], ']'])? + 2
+            continue
+        }
+        j += 1
+    }
+    .None
+}

@@ -1,0 +1,314 @@
+// Ports the search of src/shell/grep.zig at 6818f0cd: the lines a text has for the patterns, with
+// their prefixes, contexts and colors.
+//
+// Most searches have an anchor, a text that each match holds. `scan_lines` finds it in the whole
+// text, and checks only the lines it is in.
+namespace shell.cmd.grep
+
+/// The colors of `Run.codes`: a selected match, a match in a context line, the two kinds of lines,
+/// and then the parts of a prefix.
+const MATCH: u64 = 0
+const CONTEXT_MATCH: u64 = 1
+const LINE: u64 = 2
+const CONTEXT: u64 = 3
+const FILE: u64 = 4
+const NUMBER: u64 = 5
+const OFFSET: u64 = 6
+const SEPARATOR: u64 = 7
+
+/// One command's search over its inputs, in turn.
+struct Run {
+    out: Vec<u8> = []
+    max: Option<u64>
+    /// An earlier input printed a line, so the next group needs a separator.
+    printed: bool = false
+    /// The codes of GREP_COLORS, or empty without colors.
+    codes: Vec<Vec<u8>> = []
+    /// The lines of a stream before this text.
+    line_base: u64 = 0
+}
+
+/// What a color starts with, for each color. The first of them holds the erase after each code.
+fn color_codes(text: [u8]) -> Vec<Vec<u8>> {
+    let codes: Vec<Vec<u8>> = []
+    for d in ["01;31", "01;31", "", "", "35", "32", "32", "36"] { codes.push(std.bytes.of_str(d)) }
+    let names: [[u8]; 8] = [b"ms", b"mc", b"sl", b"cx", b"fn", b"ln", b"bn", b"se"]
+    let plain = false
+    let at: u64 = 0
+    while at <= text.len() {
+        let end = shell.find_or_end(text, at, ':')
+        let item = text[at..end]
+        at = end + 1
+        if item == b"ne" { plain = true }
+        let .Some(eq) = shell.index_of(item, '=') else { continue }
+        let code = item[eq + 1..].to_vec()
+        if item[..eq] == b"mt" { codes[0] = code.clone(); codes[1] = code.clone() }
+        for k in 0u64..8 { if item[..eq] == names[k] { codes[k] = code.clone() } }
+    }
+    codes.push(if plain { [] } else { b"\x1b[K".to_vec() })
+    codes
+}
+
+priv fn Run.start_color(mut r: Run, color: u64) {
+    if r.codes.is_empty() || r.codes[color].is_empty() { return }
+    r.out.push_str("\x1b[")
+    r.out.push_bytes(r.codes[color])
+    r.out.push('m')
+    r.out.push_bytes(r.codes[8])
+}
+
+priv fn Run.end_color(mut r: Run, color: u64) {
+    if r.codes.is_empty() || r.codes[color].is_empty() { return }
+    r.out.push_str("\x1b[m")
+    r.out.push_bytes(r.codes[8])
+}
+
+/// Appends `text` in a color.
+fn Run.paint(mut r: Run, color: u64, text: [u8]) {
+    r.start_color(color)
+    r.out.push_bytes(text)
+    r.end_color(color)
+}
+
+/// Appends a line, with its matches in color.
+priv fn Run.line_text(mut r: Run, m: Matcher, line: [u8], selected: bool) fails { shell.Error } {
+    if r.codes.is_empty() { r.out.push_bytes(line); return }
+    let of_line = if selected { LINE } else { CONTEXT }
+    let of_match = if selected { MATCH } else { CONTEXT_MATCH }
+    let done: u64 = 0
+    let from: u64 = 0
+    while from <= line.len() {
+        let .Some(span) = m.find(line, from)? else { break }
+        if span.end == span.start { from = span.end + 1; continue }
+        r.start_color(of_line)
+        r.out.push_bytes(line[done..span.start])
+        r.paint(of_match, line[span.start..span.end])
+        done = span.end
+        from = span.end
+    }
+    if done < line.len() { r.paint(of_line, line[done..]) }
+}
+
+/// Appends what comes before line `n`, which starts at byte `offset`.
+priv fn Run.prefix(mut r: Run, o: Options, name: Option<[u8]>, n: u64, offset: u64, sep: u8) {
+    if name is .Some(f) {
+        r.paint(FILE, f)
+        if o.null_names { r.out.push(0) } else { r.paint(SEPARATOR, [sep]) }
+    }
+    if o.number {
+        r.start_color(NUMBER)
+        r.out.push_u64(n + r.line_base)
+        r.end_color(NUMBER)
+        r.paint(SEPARATOR, [sep])
+    }
+    if o.byte_offset {
+        r.start_color(OFFSET)
+        r.out.push_u64(offset)
+        r.end_color(OFFSET)
+        r.paint(SEPARATOR, [sep])
+    }
+}
+
+/// Appends a selected line: all of it, or each match of `-o`.
+priv fn Run.print_line(mut r: Run, o: Options, m: Matcher, line: [u8], name: Option<[u8]>, n: u64, offset: u64) fails { shell.Error } {
+    if !o.only || o.invert {
+        r.prefix(o, name, n, offset, ':')
+        r.line_text(m, line, true)?
+        r.out.push(o.delim())
+        return
+    }
+    let from: u64 = 0
+    while from <= line.len() {
+        let .Some(span) = m.find(line, from)? else { break }
+        if span.end == span.start { from = span.end + 1; continue }
+        r.prefix(o, name, n, offset + span.start, ':')
+        r.paint(MATCH, line[span.start..span.end])
+        r.out.push(o.delim())
+        from = span.end
+    }
+}
+
+/// A text that each selected line holds, and whether each match starts with it.
+struct Anchor { text: Vec<u8>, starts: bool }
+
+/// The anchor of a search, if one can find its lines: without context, and without `-i` for an
+/// expression. An inverted search takes it without `-o`, `-m` or colors, so the lines between two
+/// anchors print as they are.
+fn anchor(o: Options, m: Matcher, colors: bool) -> Option<Anchor> {
+    if o.context || m.none { return .None }
+    if o.invert && (o.only || o.max is .Some(_) || colors) { return .None }
+    let found = match m.re {
+        .Some(re) => {
+            if o.fold { return .None }
+            // A prefix half as long as the longest text filters about as well.
+            let starts = !re.prefix.is_empty() && re.prefix.len() * 2 >= re.required.len()
+            Anchor { text: if starts { re.prefix.clone() } else { re.required.clone() }, starts }
+        }
+        .None => Anchor { text: if m.fixed.len() == 1 { m.fixed[0].clone() } else { [] }, starts: true }
+    }
+    if found.text.is_empty() || shell.has_byte(found.text, o.delim()) { .None } else { .Some(found) }
+}
+
+/// Where a search over runs of lines stands.
+struct Scan {
+    count: u64 = 0
+    /// The lines before this run, for `-n`.
+    lines: u64 = 0
+    /// The offset of this run in its input.
+    base: u64 = 0
+    binary: bool = false
+}
+
+/// Selects the lines of `body`, which has no delimiter at its end.
+priv fn scan_lines(o: Options, m: Matcher, mut r: Run, a: Anchor, body: [u8], name: Option<[u8]>, mut st: Scan) fails { shell.Error } {
+    let exact = m.re is .None && !o.word && !o.line
+    let delim = o.delim()
+    let hidden = o.lines_hidden()
+    let k = st.lines
+    let counted: u64 = 0
+    let pos: u64 = 0
+    while pos <= body.len() {
+        if r.max is .Some(max) && st.count >= max { break }
+        let found = if o.fold { shell.find_folded(body, pos, a.text) } else { shell.find_text(body, pos, a.text) }
+        let .Some(hit) = found else {
+            // No line after `pos` holds the anchor, so `-v` selects them all.
+            if o.invert { invert_span(o, mut r, body, pos, body.len(), name, mut st, mut k, mut counted) }
+            break
+        }
+        let start = shell.line_start(body, pos, hit, delim)
+        let end = shell.find_or_end(body, hit, delim)
+        if o.invert && start > pos { invert_span(o, mut r, body, pos, start - 1, name, mut st, mut k, mut counted) }
+        pos = end + 1
+        let line = body[start..end]
+        // No match starts before the first place of a text that each match starts with.
+        let matched = exact || m.has(line, if a.starts { hit - start } else { 0 })?
+        if matched == o.invert { continue }
+        st.count += 1
+        if hidden { continue }
+        if o.number { k += shell.count_of(body[counted..start], delim) }
+        counted = start
+        r.print_line(o, m, line, name, k + 1, st.base + start)?
+        r.printed = true
+    }
+    if o.number { st.lines = k + shell.count_of(body[counted..], delim) + 1 }
+    st.base += body.len() + 1
+}
+
+/// Selects the lines of `body` from `from` to the delimiter at `to`, none of which holds the anchor.
+/// Without a prefix they are one copy.
+priv fn invert_span(o: Options, mut r: Run, body: [u8], from: u64, to: u64, name: Option<[u8]>, mut st: Scan, mut k: u64, mut counted: u64) {
+    let delim = o.delim()
+    st.count += shell.count_of(body[from..to], delim) + 1
+    if o.lines_hidden() { return }
+    r.printed = true
+    if name is .None && !o.number && !o.byte_offset {
+        r.out.push_bytes(body[from..to])
+        r.out.push(delim)
+        return
+    }
+    let at = from
+    while true {
+        let end = shell.find_or_end(body[..to], at, delim)
+        if o.number { k += shell.count_of(body[counted..at], delim) }
+        counted = at
+        r.prefix(o, name, k + 1, st.base + at, ':')
+        r.out.push_bytes(body[at..end])
+        r.out.push(delim)
+        if end >= to { break }
+        at = end + 1
+    }
+}
+
+const CHUNK: u64 = 128 << 10
+
+/// Searches a file of the volume in chunks. A line in two chunks moves to a buffer of its own.
+fn search_chunks(mut sh: shell.Shell, o: Options, m: Matcher, mut r: Run, a: Anchor, full: [u8], name: Option<[u8]>) -> Scan needs { files.Host } fails { shell.Error } {
+    let delim = o.delim()
+    let settled = (o.quiet || o.list != 0) && !o.count
+    let st = Scan {}
+    let carry: Vec<u8> = []
+    let offset: u64 = 0
+    while true {
+        let data = sh.read_range(full, offset, CHUNK)?
+        offset += data.len()
+        if !o.text && !o.null_data && !st.binary { st.binary = shell.index_of(data, 0) is .Some(_) }
+        if st.binary && o.skip_binary { return st }
+        let rest = data[..]
+        if !carry.is_empty() {
+            let head = shell.find_or_end(rest, 0, delim)
+            carry.push_bytes(rest[..head])
+            if head < rest.len() {
+                scan_lines(o, m, mut r, a, carry, name, mut st)?
+                carry.clear()
+                rest = rest[head + 1..]
+            } else { rest = rest[head..] }
+        }
+        let cut = shell.line_start(rest, 0, rest.len(), delim)
+        if cut > 0 { scan_lines(o, m, mut r, a, rest[..cut - 1], name, mut st)? }
+        carry.push_bytes(rest[cut..])
+        if r.max is .Some(max) && st.count >= max || settled && st.count > 0 { return st }
+        if data.len() < CHUNK { break }
+    }
+    if !carry.is_empty() { scan_lines(o, m, mut r, a, carry, name, mut st)? }
+    st
+}
+
+/// Searches one text. Returns the number of lines selected.
+fn search(o: Options, m: Matcher, mut r: Run, at: Option<Anchor>, data: [u8], name: Option<[u8]>) -> u64 fails { shell.Error } {
+    let delim = o.delim()
+    if at is .Some(a) {
+        let st = Scan {}
+        let ends = !data.is_empty() && data[data.len() - 1] == delim
+        if !data.is_empty() { scan_lines(o, m, mut r, a, if ends { data[..data.len() - 1] } else { data }, name, mut st)? }
+        return st.count
+    }
+    let lines = shell.line_spans(data, delim)
+    let count: u64 = 0
+    // The last line printed, and the context lines still to print after it.
+    let last: Option<u64> = .None
+    let after: u64 = 0
+    let hidden = o.lines_hidden()
+    for k in 0..lines.len() {
+        let full = r.max is .Some(max) && count >= max
+        if full && (after == 0 || hidden) { break }
+        let line = shell.part(data, lines[k])
+        let selected = m.has(line, 0)? != o.invert
+        if full && selected { break }
+        if !selected {
+            if after > 0 && !hidden {
+                r.separate(o, k, last)
+                r.context_line(o, m, data, lines, k, name)?
+                last = .Some(k)
+                after -= 1
+            }
+            continue
+        }
+        count += 1
+        if hidden { continue }
+        let from = k.saturating_sub(o.before)
+        if last is .Some(l) { from = std.num.max(from, l + 1) }
+        r.separate(o, from, last)
+        for j in from..k { r.context_line(o, m, data, lines, j, name)? }
+        r.print_line(o, m, line, name, k + 1, lines[k].at.to_u64())?
+        last = .Some(k)
+        after = o.after
+    }
+    if last is .Some(_) { r.printed = true }
+    count
+}
+
+/// Appends the separator of a group that starts at line `k`, if lines are left out before it.
+priv fn Run.separate(mut r: Run, o: Options, k: u64, last: Option<u64>) {
+    if !o.context { return }
+    let .Some(sep) = o.separator else { return }
+    let gap = match last { .Some(l) => k > l + 1, .None => r.printed }
+    if !gap { return }
+    r.paint(SEPARATOR, sep)
+    r.out.push('\n')
+}
+
+priv fn Run.context_line(mut r: Run, o: Options, m: Matcher, data: [u8], lines: [shell.syntax.Text], k: u64, name: Option<[u8]>) fails { shell.Error } {
+    r.prefix(o, name, k + 1, lines[k].at.to_u64(), '-')
+    r.line_text(m, shell.part(data, lines[k]), false)?
+    r.out.push('\n')
+}
