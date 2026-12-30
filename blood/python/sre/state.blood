@@ -1,0 +1,188 @@
+// Ports the opcodes and the match state of src/python/sre.zig at 540b43a6.
+namespace python.sre
+
+pub const MAGIC: u32 = 20230612
+pub const MAXREPEAT: u32 = 0xffff_ffff
+pub const MAXGROUPS: u32 = 0x3fff_ffff
+const NO_POS: u32 = 0xffff_ffff
+const NO_REPEAT: u32 = 0xffff_ffff
+
+/// The bytes the marks, repeat and context stacks of one state may hold together.
+const MAX_STACK_BYTES: u64 = 64 << 20
+
+// Opcodes, as `re/_constants.py` numbers them.
+const FAILURE: u32 = 0
+const SUCCESS: u32 = 1
+const ANY: u32 = 2
+const ANY_ALL: u32 = 3
+const ASSERT: u32 = 4
+const ASSERT_NOT: u32 = 5
+const AT: u32 = 6
+const BRANCH: u32 = 7
+const CATEGORY: u32 = 8
+const CHARSET: u32 = 9
+const BIGCHARSET: u32 = 10
+const GROUPREF: u32 = 11
+const GROUPREF_EXISTS: u32 = 12
+const IN: u32 = 13
+const INFO: u32 = 14
+const JUMP: u32 = 15
+const LITERAL: u32 = 16
+const MARK: u32 = 17
+const MAX_UNTIL: u32 = 18
+const MIN_UNTIL: u32 = 19
+const NOT_LITERAL: u32 = 20
+const NEGATE: u32 = 21
+const RANGE: u32 = 22
+const REPEAT: u32 = 23
+const REPEAT_ONE: u32 = 24
+const MIN_REPEAT_ONE: u32 = 26
+const ATOMIC_GROUP: u32 = 27
+const POSSESSIVE_REPEAT: u32 = 28
+const POSSESSIVE_REPEAT_ONE: u32 = 29
+const GROUPREF_IGNORE: u32 = 30
+const IN_IGNORE: u32 = 31
+const LITERAL_IGNORE: u32 = 32
+const NOT_LITERAL_IGNORE: u32 = 33
+const GROUPREF_LOC_IGNORE: u32 = 34
+const IN_LOC_IGNORE: u32 = 35
+const LITERAL_LOC_IGNORE: u32 = 36
+const NOT_LITERAL_LOC_IGNORE: u32 = 37
+const GROUPREF_UNI_IGNORE: u32 = 38
+const IN_UNI_IGNORE: u32 = 39
+const LITERAL_UNI_IGNORE: u32 = 40
+const NOT_LITERAL_UNI_IGNORE: u32 = 41
+const RANGE_UNI_IGNORE: u32 = 42
+
+/// Why a match gave up: the fuel ran out, or the stacks reached `MAX_STACK_BYTES`, which Python
+/// reports as MemoryError.
+@derive(Copy, Eq, Show)
+pub enum Stop { Fuel, Stack }
+
+/// One open REPEAT. `last` is where its latest iteration began, and `prev` the repeat around it.
+@derive(Copy)
+struct Repeat { count: i64, min: u32, max: u32, code: u32, last: u32, prev: u32 }
+
+const REPEAT_BYTES: u64 = 32
+const FRAME_BYTES: u64 = 32
+
+/// The marks, stacks and result of a match. A match runs from `start` to `pos`. `lastindex` is the
+/// group that closed last, or 0.
+pub struct State {
+    pub fuel: u64
+    pub start: u32
+    pub pos: u32
+    pub lastindex: u32
+    marks: Vec<u32>
+    marks_len: u32
+    saved: Vec<u32>
+    tops: Vec<u32>
+    repeats: Vec<Repeat>
+    frames: Vec<Frame>
+}
+
+/// A state for patterns of `groups` groups that may spend `fuel`.
+pub fn State.new(groups: u32, fuel: u64) -> State {
+    State {
+        fuel,
+        start: 0,
+        pos: 0,
+        lastindex: 0,
+        marks: Vec.filled(groups.to_u64() * 2, NO_POS),
+        marks_len: 0,
+        saved: [],
+        tops: [],
+        repeats: [],
+        frames: [],
+    }
+}
+
+/// The span of group `g`, counting from 1, when it took part.
+pub fn State.group(st: State, g: u32) -> Option<(u32, u32)> {
+    let i = g.to_u64() * 2
+    if g == 0 || i > st.marks.len() { return .None }
+    let span = (st.marks[i - 2], st.marks[i - 1])
+    if span.0 == NO_POS || span.1 == NO_POS { .None } else { .Some(span) }
+}
+
+@inline(always)
+fn State.charge(mut st: State, amount: u64) fails { Stop } {
+    if amount > st.fuel {
+        st.fuel = 0
+        fail Stop.Fuel
+    }
+    st.fuel -= amount
+}
+
+fn State.reset(mut st: State, start: u32) {
+    for i in 0..st.marks_len.to_u64() { st.marks[i] = NO_POS }
+    st.marks_len = 0
+    st.lastindex = 0
+    st.saved.clear()
+    st.tops.clear()
+    st.repeats.clear()
+    st.frames.clear()
+    st.start = start
+    st.pos = start
+}
+
+@inline(always)
+fn State.room(st: State) fails { Stop } {
+    let words = st.saved.len() + st.tops.len()
+    if words * 4 + st.repeats.len() * REPEAT_BYTES + st.frames.len() * FRAME_BYTES > MAX_STACK_BYTES {
+        fail Stop.Stack
+    }
+}
+
+fn State.set_mark(mut st: State, nr: u32, pos: u32) {
+    if nr.to_u64() >= st.marks.len() { return }
+    if nr & 1 != 0 { st.lastindex = nr / 2 + 1 }
+    st.marks[nr.to_u64()] = pos
+    st.marks_len = std.num.max(st.marks_len, nr + 1)
+}
+
+/// Saves the marks as one record: `lastindex`, the count, and the marks in use.
+fn State.push(mut st: State) fails { Stop } {
+    st.room()?
+    let n = st.marks_len
+    st.tops.push(st.saved.len().to_u32())
+    st.saved.push(st.lastindex)
+    st.saved.push(n)
+    for i in 0..n.to_u64() { st.saved.push(st.marks[i]) }
+}
+
+/// Reads the marks back from record `depth`, which stays.
+fn State.restore(mut st: State, depth: u64) {
+    let at = st.tops[depth].to_u64()
+    let n = st.saved[at + 1].to_u64()
+    for i in 0..n { st.marks[i] = st.saved[at + 2 + i] }
+    for i in n..std.num.max(n, st.marks_len.to_u64()) { st.marks[i] = NO_POS }
+    st.marks_len = n.to_u32()
+    st.lastindex = st.saved[at]
+}
+
+/// Drops the records from `depth` on.
+fn State.truncate(mut st: State, depth: u64) {
+    if depth >= st.tops.len() { return }
+    st.saved.truncate(st.tops[depth].to_u64())
+    st.tops.truncate(depth)
+}
+
+fn State.pop(mut st: State) {
+    st.pop_keep()
+    st.pop_discard()
+}
+
+fn State.pop_keep(mut st: State) {
+    if st.tops.len() > 0 { st.restore(st.tops.len() - 1) }
+}
+
+fn State.pop_discard(mut st: State) {
+    if st.tops.len() > 0 { st.truncate(st.tops.len() - 1) }
+}
+
+fn State.restore_to(mut st: State, depth: u32) {
+    if depth.to_u64() >= st.tops.len() { return }
+    st.restore(depth.to_u64())
+    st.truncate(depth.to_u64())
+}
