@@ -35,7 +35,11 @@ pub fn hash_of(mut vm: python.Vm, v: python.Value) -> Option<i64> fails { python
     if !v.is_ref() { return .Some((v.bits & 0xffff).to_i64() + 1000) }
     let off = v.as_ref()
     // A cell of kind str is an exact str, whose hash is cached after its first use.
-    if vm.heap.kind(off) == .Str { return .Some(python.text.hash_str(mut vm, off)) }
+    if vm.heap.kind(off) == .Str {
+        if vm.heap.flags(off) & python.HASHED != 0 { return .Some(vm.heap.hash(off)) }
+        vm.charge_pass(vm.heap.text(off).n.to_u64())?
+        return .Some(python.text.hash_str(mut vm, off))
+    }
     let cls = python.object.class_of(vm, v)
     if has_custom_eq(vm, cls) {
         refuse_unhashable(mut vm, v, cls)?
@@ -44,19 +48,23 @@ pub fn hash_of(mut vm: python.Vm, v: python.Value) -> Option<i64> fails { python
     match vm.heap.kind(off) {
         .Bytes => {
             if vm.heap.flags(off) & python.HASHED != 0 { return .Some(vm.heap.hash(off)) }
+            vm.charge_pass(vm.heap.data(off).n.to_u64())?
             let hash = python.text.hash_bytes(vm.heap.view(vm.heap.data(off)))
             vm.heap.set_hash(off, hash)
             vm.heap.set_flags(off, vm.heap.flags(off) | python.HASHED)
             .Some(hash)
         },
-        .Bigint => .Some(python.num.hash_int(vm, v)),
+        .Bigint => {
+            python.num.charge_pass(mut vm, vm.heap.limbs(off).n.to_u64(), 8)?
+            .Some(python.num.hash_int(vm, v))
+        },
         .Boxed | .Tuple | .Slice | .Method | .Native => {
             vm.enter_nested()?
             let hash = try nested_hash(mut vm, off)
             vm.leave_nested()
             hash?
         },
-        .Frozenset => frozenset_hash(mut vm, off),
+        .Frozenset => frozenset_hash(mut vm, off)?,
         .Complex => {
             let re = python.num.hash_float(vm.heap.get(off, 0).as_float()).to_u64()
             let im = python.num.hash_float(vm.heap.get(off, 1).as_float()).to_u64()
@@ -113,6 +121,7 @@ priv fn refuse_unhashable(mut vm: python.Vm, v: python.Value, cls: u32) fails { 
 /// CPython's tuple hash, an xxHash over the hashes of the items.
 priv fn tuple_hash(mut vm: python.Vm, off: u32) -> Option<i64> fails { python.Error } {
     let items = python.object.tuple_items(vm, off)
+    vm.charge_items(items.n.to_u64())?
     let acc = XX5
     for i in 0..items.n {
         let .Some(lane) = hash_of(mut vm, vm.heap.at(items, i))? else { return .None }
@@ -123,9 +132,10 @@ priv fn tuple_hash(mut vm: python.Vm, off: u32) -> Option<i64> fails { python.Er
     .Some(acc.to_i64())
 }
 
-priv fn frozenset_hash(mut vm: python.Vm, off: u32) -> Option<i64> {
+priv fn frozenset_hash(mut vm: python.Vm, off: u32) -> Option<i64> fails { python.Error } {
     let cached = vm.heap.get(off, python.coll.S_HASH)
     if cached != python.NONE { return .Some(cached.as_small()) }
+    vm.charge_items(python.coll.set_len(vm, off).to_u64())?
     let h: u64 = 0
     let keys = python.coll.SetIter { s: off }
     while keys.next(vm) is .Some(e) { h ^= shuffle(e.hash.to_u64()) }
@@ -149,6 +159,37 @@ priv fn unhashable(mut vm: python.Vm, v: python.Value) -> python.Error {
 }
 
 // Equality.
+
+/// Charges for the bytes that a comparison of `a` with `b` passes over: those before the first
+/// difference, counted in whole units of `Vm.charge_pass`.
+priv fn charge_common(mut vm: python.Vm, a: python.Span, b: python.Span) fails { python.Error } {
+    let n = std.num.min(a.n, b.n)
+    if n.to_u64() < python.LONG_PASS { return }
+    vm.charge_pass(common(vm.heap.view(a), vm.heap.view(b)))?
+}
+
+/// The bytes that `a` and `b` share at their start, rounded down to a unit unless one starts with
+/// the other.
+pub fn common(a: [u8], b: [u8]) -> u64 {
+    let n = std.num.min(a.len(), b.len())
+    let at: u64 = 0
+    while at + python.PASS_UNIT <= n {
+        if a[at..at + python.PASS_UNIT] != b[at..at + python.PASS_UNIT] { return at }
+        at += python.PASS_UNIT
+    }
+    if a[at..n] == b[at..n] { n } else { at }
+}
+
+priv fn bytes_equal(mut vm: python.Vm, a: python.Span, b: python.Span) -> bool fails { python.Error } {
+    if a.n != b.n { return false }
+    charge_common(mut vm, a, b)?
+    vm.heap.view(a) == vm.heap.view(b)
+}
+
+priv fn bytes_order(mut vm: python.Vm, a: python.Span, b: python.Span) -> NumOrder fails { python.Error } {
+    charge_common(mut vm, a, b)?
+    from_order(std.bytes.cmp(vm.heap.view(a), vm.heap.view(b)))
+}
 
 /// Native equality: none when an `__eq__` in Python must decide.
 pub fn eq_native(mut vm: python.Vm, a: python.Value, b: python.Value) -> Option<bool> fails { python.Error } {
@@ -181,8 +222,8 @@ priv fn cells_equal(mut vm: python.Vm, a: u32, b: u32) -> Option<bool> fails { p
     match kind {
         .Bytes | .Bytearray => {
             if other != .Bytes && other != .Bytearray { return .Some(false) }
-            let x = vm.heap.view(python.seq.bytes_of(vm, python.ref(a)))
-            return .Some(x == vm.heap.view(python.seq.bytes_of(vm, python.ref(b))))
+            let x = python.seq.bytes_of(vm, python.ref(a))
+            return .Some(bytes_equal(mut vm, x, python.seq.bytes_of(vm, python.ref(b)))?)
         },
         .Set | .Frozenset => {
             if other == .View { return .None }
@@ -199,7 +240,7 @@ priv fn cells_equal(mut vm: python.Vm, a: u32, b: u32) -> Option<bool> fails { p
         _ => if other != kind { return .Some(false) },
     }
     match kind {
-        .Str => .Some(vm.heap.view(vm.heap.text(a)) == vm.heap.view(vm.heap.text(b))),
+        .Str => .Some(bytes_equal(mut vm, vm.heap.text(a), vm.heap.text(b))?),
         .Tuple | .List | .Dict | .Slice => nested_eq(mut vm, kind, a, b)?,
         .Range => range_eq(mut vm, a, b)?,
         .Method => {
@@ -244,6 +285,7 @@ priv fn seq_eq(mut vm: python.Vm, a: python.Value, b: python.Value) -> Option<bo
 priv fn first_difference(mut vm: python.Vm, x: python.Vals, y: python.Vals) -> Option<u32> fails { python.Error } {
     let n = std.num.min(x.n, y.n)
     for i in 0..n {
+        vm.charge_step(i.to_u64())?
         let a = vm.heap.at(x, i)
         let b = vm.heap.at(y, i)
         // Identity implies equality here, as in CPython's `PyObject_RichCompare` callers, so
@@ -257,6 +299,7 @@ priv fn first_difference(mut vm: python.Vm, x: python.Vals, y: python.Vals) -> O
 
 priv fn dict_eq(mut vm: python.Vm, a: u32, b: u32) -> Option<bool> fails { python.Error } {
     if python.coll.dict_len(vm, a) != python.coll.dict_len(vm, b) { return .Some(false) }
+    vm.charge_items(python.coll.dict_len(vm, a).to_u64())?
     let it = python.coll.DictIter.init(vm, a)
     while it.next(vm) is .Some(e) {
         vm.eq_deferred = false
@@ -282,6 +325,7 @@ pub fn python_sets(vm: python.Vm, a: python.Value, b: python.Value) -> bool {
 
 /// True when every key of the set `a` is in the set `b`.
 pub fn subset(mut vm: python.Vm, a: u32, b: u32) -> bool fails { python.Error } {
+    vm.charge_items(python.coll.set_len(vm, a).to_u64())?
     let it = python.coll.SetIter { s: a }
     while it.next(vm) is .Some(e) { if python.coll.set_find(mut vm, b, e.key, e.hash)?.is_none() { return false } }
     true
@@ -363,7 +407,10 @@ priv fn num_cmp(mut vm: python.Vm, a: python.Value, b: python.Value) -> NumOrder
     if a.is_float() && b.is_float() { return float_order(a.as_float(), b.as_float()) }
     if a.is_float() { return invert_order(int_float_cmp(mut vm, b, a.as_float())?) }
     if b.is_float() { return int_float_cmp(mut vm, a, b.as_float())? }
-    from_order(python.num.cmp(vm, python.must(python.num.view_(mut vm, a)), python.must(python.num.view_(mut vm, b))))
+    let x = python.must(python.num.view_(mut vm, a))
+    let y = python.must(python.num.view_(mut vm, b))
+    python.num.charge_pass(mut vm, std.num.min(x.mag.n, y.mag.n).to_u64(), 1)?
+    from_order(python.num.cmp(vm, x, y))
 }
 
 pub fn from_order(o: Ordering) -> NumOrder {
@@ -1216,14 +1263,12 @@ pub fn native_compare(
     let .Some(ka) = kind_of(vm, a) else { return .None }
     let .Some(kb) = kind_of(vm, b) else { return .None }
     if ka == .Str && kb == .Str {
-        return .Some(python.boolean(cmp_result(op, from_order(std.bytes.cmp(
-            vm.heap.view(vm.heap.text(a.as_ref())), vm.heap.view(vm.heap.text(b.as_ref())),
-        )))))
+        let order = bytes_order(mut vm, vm.heap.text(a.as_ref()), vm.heap.text(b.as_ref()))?
+        return .Some(python.boolean(cmp_result(op, order)))
     }
     if (ka == .Bytes || ka == .Bytearray) && (kb == .Bytes || kb == .Bytearray) {
-        return .Some(python.boolean(cmp_result(op, from_order(std.bytes.cmp(
-            vm.heap.view(python.seq.bytes_of(vm, a)), vm.heap.view(python.seq.bytes_of(vm, b)),
-        )))))
+        let order = bytes_order(mut vm, python.seq.bytes_of(vm, a), python.seq.bytes_of(vm, b))?
+        return .Some(python.boolean(cmp_result(op, order)))
     }
     if (ka == .Set || ka == .Frozenset) && (kb == .Set || kb == .Frozenset) {
         return set_compare(mut vm, op, a, b)?

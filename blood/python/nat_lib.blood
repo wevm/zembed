@@ -323,12 +323,17 @@ priv fn bits_float(mut vm: python.Vm, a: python.call.Args) -> python.Value fails
 
 // The collector
 
+/// The fuel of a collection that a script asks for. It does not follow the live bytes, which can
+/// differ with where earlier collections fell.
+const COLLECT_COST: u64 = 1 << 14
+
 /// `gc_collect()`: the first call asks the run loop for a collection, which reruns the call. The
 /// loop runs the queued finalizers before the rerun, so while a collection kept objects that the
 /// full queue could not take, and their finalizers can run, another one starts.
 priv fn gc_collect(mut vm: python.Vm) -> python.Value fails { python.Error } {
     if vm.gc_requested && !(vm.final_deferred && vm.final_len == 0 && !vm.finalizing) {
         vm.gc_requested = false
+        vm.charge(COLLECT_COST)?
         return python.NONE
     }
     vm.gc_requested = true

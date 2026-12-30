@@ -1111,7 +1111,9 @@ priv fn checked_source(mut vm: python.Vm, v: python.Value, is_eval: bool) -> Vec
     if std.bytes.find_byte_opt(source, 0).is_some() {
         fail vm.raise_msg(.SyntaxError, b"source code string cannot contain null bytes")
     }
-    if is_eval { python.trim_start(source, b" \t").to_vec() } else { source.to_vec() }
+    let kept = if is_eval { python.trim_start(source, b" \t").to_vec() } else { source.to_vec() }
+    python.imports.charge_source(mut vm, source.len())?
+    kept
 }
 
 /// Tail-calls the prelude's `_ast_compile` with the arguments of `compile`.

@@ -288,6 +288,7 @@ priv fn bit_length(mut vm: python.Vm, a: python.call.Args) -> python.Value fails
 
 priv fn bit_count(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     let i = int_self(mut vm, a, b"bit_count")?
+    python.num.charge_pass(mut vm, i.mag.n.to_u64(), 1)?
     let n: u64 = 0
     for k in 0..i.mag.n { n += vm.heap.limb(i.mag, k).popcount() }
     python.num.from_u64(mut vm, n)?
@@ -339,6 +340,7 @@ priv fn to_bytes(mut vm: python.Vm, a: python.call.Args) -> python.Value fails {
     }
     let out = python.seq.new_bytes_len(mut vm, length.to_u64())?
     let d = vm.heap.data(out.as_ref())
+    python.num.charge_pass(mut vm, std.num.max(d.n / 8, i.mag.n).to_u64(), 8)?
     // Two's complement bytes, least significant first.
     let carry: u32 = 1
     let top: u8 = 0
@@ -368,6 +370,7 @@ priv fn from_bytes(mut vm: python.Vm, a: python.call.Args) -> python.Value fails
         fail vm.prelude_tail(b"_int_from_iterable_bytes", args)
     }
     let d = python.seq.bytes_of(vm, src)
+    python.num.charge_pass(mut vm, (d.n / 8).to_u64(), 8)?
     let off = vm.heap.new_big(vm.class(.Int), d.n / 8 + 2, false)?
     let l = vm.heap.limbs(off)
     vm.heap.fill_limbs(l, 0)
@@ -456,7 +459,7 @@ priv fn float_new(mut vm: python.Vm, a: python.call.Args) -> python.Value fails 
 /// The float the str, bytes or bytearray `x` spells.
 pub fn float_from_text(mut vm: python.Vm, x: python.Value) -> python.Value fails { python.Error } {
     let digits = ascii_digits(vm, x)
-    if python.num.parse_float(vm, digits) is .Some(f) { return python.float(f) }
+    if python.num.parse_float(mut vm, digits)? is .Some(f) { return python.float(f) }
     fail bad_text(mut vm, b"could not convert string to float: ", x)?
 }
 
@@ -814,7 +817,7 @@ priv fn base_text(
     let b = python.text.Buf.init(vm)
     if python.num.is_negative(vm, plain(v)) { b.byte('-') }
     b.add(prefix)
-    python.num.write_base(mut vm, mut b, plain(v), base)
+    python.num.write_base(mut vm, mut b, plain(v), base)?
     b.to_str(mut vm)?
 }
 

@@ -217,6 +217,37 @@ pub fn Vm.charge(mut vm: Vm, amount: u64) fails { Error } {
     vm.fuel -= amount
 }
 
+/// The bytes a native passes over for one unit of fuel.
+pub const PASS_UNIT: u64 = 256
+/// The bytes from which a native's pass costs more than its instruction.
+pub const LONG_PASS: u64 = 4096
+
+/// Charges a native's pass over `len` bytes that allocates none of them.
+@inline
+pub fn Vm.charge_pass(mut vm: Vm, len: u64) fails { Error } {
+    if len >= LONG_PASS { vm.charge(len / PASS_UNIT)? }
+}
+
+/// Charges a native's pass over `count` values.
+@inline
+pub fn Vm.charge_items(mut vm: Vm, count: u64) fails { Error } {
+    vm.charge_pass(count * 8)?
+}
+
+/// Charges a loop at its value `i`, once for each 1,024 values.
+@inline
+pub fn Vm.charge_step(mut vm: Vm, i: u64) fails { Error } {
+    if i % 1024 == 1023 { vm.charge_items(1024)? }
+}
+
+/// Charges the bytes an instruction wrote to the heap, which ended at `from` before it. Fuel that
+/// does not cover them ends the run at the next instruction.
+@inline
+pub fn Vm.charge_growth(mut vm: Vm, from: u32) {
+    let grown = vm.heap.top.saturating_sub(from).to_u64()
+    if grown >= LONG_PASS { vm.fuel = vm.fuel.saturating_sub(grown / PASS_UNIT) }
+}
+
 /// Enters a container that a native comparison or hash recurses into, and charges for it, so shared
 /// items that a comparison visits again and again use up the fuel. The bound is CPython's default
 /// recursion limit. A caller that enters leaves on every path, also on an error.
@@ -443,7 +474,9 @@ pub fn Vm.step(mut vm: Vm) fails { Error } {
     let op: python.code.Op = python.code.op_at(vm.heap.byte(bytes, pc).to_u32())
     let arg: u32 = if op.has_arg() { python.code.read_arg(vm.heap.view(bytes), pc) } else { 0 }
     let next = pc + op.size()
+    let top = vm.heap.top
     vm.exec(frame, c, op, arg, pc, next)?
+    vm.charge_growth(top)
     vm.retry_after_gc = false
 }
 

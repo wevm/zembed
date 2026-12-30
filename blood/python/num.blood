@@ -28,6 +28,14 @@ priv fn charge_linear(mut vm: python.Vm, limbs: u64) fails { python.Error } {
     vm.charge(limbs / 32)?
 }
 
+/// Charges a pass over `limbs` limbs that takes `weight` times as long as a copy.
+@inline
+pub fn charge_pass(mut vm: python.Vm, limbs: u64, weight: u64) fails { python.Error } {
+    assert limbs <= std.u32.MAX.to_u64()
+    assert weight > 0
+    vm.charge(limbs / 32 * weight)?
+}
+
 /// An integer as a sign and a magnitude. The magnitude may point into the heap.
 @derive(Copy)
 pub struct Int {
@@ -121,6 +129,7 @@ priv fn new_mag_uninit(mut vm: python.Vm, count: u64, negative: bool) -> u32 fai
 /// A copy of `mag` with sign `neg`.
 pub fn from_mag(mut vm: python.Vm, mag: python.Limbs, negative: bool) -> python.Value fails { python.Error } {
     let n = python.bigint.trimmed(vm, mag)
+    charge_linear(mut vm, n.to_u64())?
     let off = new_mag(mut vm, n.to_u64(), negative)?
     vm.heap.copy_limbs(vm.heap.limbs(off).sub(0, n), mag.sub(0, n))
     finish(mut vm, off)
@@ -490,6 +499,7 @@ priv fn count_digits(s: [u8], base: u32) -> Option<u64> {
 
 /// Parses an integer literal as `int(text, base)` does. Returns none when it is malformed.
 pub fn parse_int(mut vm: python.Vm, text: [u8], wanted: u32) -> Option<python.Value> fails { python.Error } {
+    vm.charge_pass(text.len())?
     if wanted == 10 {
         if small_decimal(text) is .Some(n) { if python.small(n) is .Some(v) { return .Some(v) } }
     }
@@ -519,16 +529,15 @@ pub fn parse_int(mut vm: python.Vm, text: [u8], wanted: u32) -> Option<python.Va
     let off = new_mag(mut vm, digits * 6 / 64 + 2, negative)?
     let l = vm.heap.limbs(off)
     vm.heap.fill_limbs(l, 0)
-    let is_power = base & (base - 1) == 0
     // The bits of a digit, rounded up.
     let bits = 32 - (base - 1).leading_zeros()
-    let filled = digits * bits.to_u64() / python.bigint.LIMB_BITS
-    if is_power {
-        charge_linear(mut vm, filled)?
+    if base & (base - 1) == 0 {
+        charge_pass(mut vm, digits / 16, 32)?
         pack_digits(mut vm, l, s, bits)
         return .Some(finish(mut vm, off))
     }
     // Each chunk below folds into every limb so far, so the work grows with the square.
+    let filled = digits * bits.to_u64() / python.bigint.LIMB_BITS
     charge_limbs(mut vm, filled * filled / 2)?
     let used: u64 = 1
     // Gather digits into one limb while base^k fits, then fold the chunk in with one pass.
@@ -799,7 +808,9 @@ pub fn is_negative(vm: python.Vm, v: python.Value) -> bool {
 }
 
 /// Digits in base 2, 8 or 16 without a prefix or sign.
-pub fn write_base(mut vm: python.Vm, mut b: python.text.Buf, v: python.Value, base: u8) {
+pub fn write_base(
+    mut vm: python.Vm, mut b: python.text.Buf, v: python.Value, base: u8,
+) fails { python.Error } {
     let i = python.must(view_(mut vm, v))
     let bits: u32 = match base {
         2 => 1,
@@ -807,5 +818,9 @@ pub fn write_base(mut vm: python.Vm, mut b: python.text.Buf, v: python.Value, ba
         16 => 4,
         _ => python.unreachable(),
     }
+    // The room for the digits, which a number of 64 bits passes in no base.
+    let room = python.bigint.bit_len(vm, i.mag) / bits.to_u64() + 2
+    // 16 digits take as long as a limb would at this weight.
+    if room > 66 { charge_pass(mut vm, room / 16, 64)? }
     b.add(python.bigint.to_base2k(vm, i.mag, bits))
 }

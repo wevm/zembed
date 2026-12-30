@@ -539,10 +539,12 @@ pub fn Vm.hot(mut vm: Vm, slice_floor: u64) fails { Error } {
         w.save(mut vm, pc, sp)
         vm.begin()
         vm.fuel = fuel - 1
+        let top = vm.heap.top
         match try vm.exec(frame, w.owner, op, arg, pc.to_u32(), pc.to_u32() + 8) {
             .Ok(_) => {},
             .Err(e) => fail vm.refund(e, fuel),
         }
+        vm.charge_growth(top)
         if vm.host.log.len() != 0 { vm.end_exchange() }
         fuel = vm.fuel
         vm.retry_after_gc = false

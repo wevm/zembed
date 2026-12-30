@@ -266,9 +266,13 @@ priv fn split(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { py
     let given = max_split(mut vm, a)?
     let limit = if given < 0 { std.u64.MAX } else { given.to_u64() }
     let all = python.text.slice(vm, v)
-    let pieces = if sep == python.NONE { split_words(vm.heap.view(all), limit) } else {
-        let between = str_arg(mut vm, sep, b"must be str or None, not")?
+    let between = python.Span { at: 0, n: 0 }
+    if sep != python.NONE {
+        between = str_arg(mut vm, sep, b"must be str or None, not")?
         if between.n == 0 { fail vm.raise_msg(.ValueError, b"empty separator") }
+    }
+    vm.charge_pass(all.n.to_u64())?
+    let pieces = if sep == python.NONE { split_words(vm.heap.view(all), limit) } else {
         split_at(vm.heap.view(all), vm.heap.view(between), limit)
     }
     let ascii = all.n == python.text.len(vm, v)
@@ -313,8 +317,9 @@ priv fn splitlines(mut vm: python.Vm, a: python.call.Args) -> python.Value fails
     let v = str_self(mut vm, a, b"splitlines")?
     at_most(mut vm, a, b"splitlines", 1)?
     let keep = python.ops.fast_truth(vm, python.natives.opt(vm, a, 1, b"keepends", python.FALSE)).unwrap_or(false)
-    let out = python.coll.new_list(mut vm, python.Vals { at: 0, n: 0 })?
     let s = python.text.slice(vm, v)
+    vm.charge_pass(s.n.to_u64())?
+    let out = python.coll.new_list(mut vm, python.Vals { at: 0, n: 0 })?
     let i: u64 = 0
     let start: u64 = 0
     while i < s.n.to_u64() {
@@ -343,6 +348,9 @@ priv fn strips(set: [u8], blanks: bool, c: u32) -> bool {
     false
 }
 
+/// The bytes of a `strip` set for one unit of fuel. Each stripped character searches the set.
+const SET_UNIT: u64 = 64
+
 priv fn strip(
     mut vm: python.Vm, a: python.call.Args, name: [u8], left: bool, right: bool,
 ) -> python.Value fails { python.Error } {
@@ -352,24 +360,27 @@ priv fn strip(
     if chars != python.NONE && !python.text.is_str(vm, chars) {
         fail refuse(mut vm, [name, b" arg must be None or str"])
     }
-    let bytes = vm.str_bytes(v)
+    let all = python.text.slice(vm, v)
     let blanks = chars == python.NONE
-    let set = if blanks { bytes } else { vm.str_bytes(chars) }
+    let set = if blanks { python.Span { at: 0, n: 0 } } else { python.text.slice(vm, chars) }
+    let cost = set.n.to_u64() / SET_UNIT
     let start: u64 = 0
-    let end = bytes.len()
+    let end = all.n.to_u64()
     while left && start < end {
         let j = start
-        if !strips(set, blanks, python.text.next_cp(bytes, mut j)) { break }
+        if !strips(vm.heap.view(set), blanks, python.text.next_cp(vm.heap.view(all), mut j)) { break }
+        vm.charge(cost)?
         start = j
     }
     while right && end > start {
-        let k = end - 1
-        while k > start && bytes[k] & 0xC0 == 0x80 { k -= 1 }
+        let k = python.text.before(vm.heap.view(all), end)
         let j = k
-        if !strips(set, blanks, python.text.next_cp(bytes, mut j)) { break }
+        if !strips(vm.heap.view(set), blanks, python.text.next_cp(vm.heap.view(all), mut j)) { break }
+        vm.charge(cost)?
         end = k
     }
-    if start == 0 && end == bytes.len() && python.text.is_exact_str(vm, v) { return v }
+    vm.charge_pass(all.n.to_u64() - (end - start))?
+    if start == 0 && end == all.n.to_u64() && python.text.is_exact_str(vm, v) { return v }
     python.text.new_str_from_heap(mut vm, v, start, end)?
 }
 
@@ -387,6 +398,7 @@ priv fn replace(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { 
     let all = python.text.slice(vm, v)
     let chars = python.text.len(vm, v).to_u64()
     if old.n == 0 { return spread(mut vm, all, new, std.num.min(limit, chars + 1))? }
+    vm.charge_pass(all.n.to_u64())?
     let found: Vec<u32> = []
     let i: u64 = 0
     while found.len() < limit {
@@ -466,7 +478,15 @@ priv fn search_bounds(
     end = std.num.min(end, n)
     if start > n || end < start { return .None }
     let bytes = vm.str_bytes(v)
-    .Some(Bounds { start: byte_at(bytes, n, start), end: byte_at(bytes, n, end), cstart: start })
+    let is_ascii = bytes.len() == n.to_u64()
+    let from = byte_at(bytes, n, start)
+    let to = byte_at(bytes, n, end)
+    // Text past ASCII has no index, so each walk to a character counts.
+    if !is_ascii {
+        vm.charge_pass(from)?
+        if end != n { vm.charge_pass(to)? }
+    }
+    .Some(Bounds { start: from, end: to, cstart: start })
 }
 
 /// The offset of character `i` of `bytes`, which hold `n` characters. The ends of the string need
@@ -491,6 +511,12 @@ priv fn find(
         } else {
             python.text.find(bytes[0..b.end], needle, b.start)
         }
+        // Only the bytes the search passed over count, so a scan from match to match stays linear.
+        vm.charge_pass(match at {
+            .Some(i) => if reverse { b.end - i } else { i - b.start },
+            .None => b.end - b.start,
+        })?
+        let bytes = vm.str_bytes(v)
         if at is .Some(found) {
             assert found >= b.start
             // An ASCII string indexes characters by byte. Otherwise count only from the start.
@@ -507,6 +533,7 @@ priv fn count(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { py
     python.natives.method_arity(mut vm, a, b"count", 1, 3)?
     let sub = str_arg(mut vm, a.at(vm, 1), b"")?
     let .Some(b) = search_bounds(mut vm, a, v, 2)? else { return python.int(0) }
+    vm.charge_pass(b.end - b.start)?
     let bytes = vm.str_bytes(v)[b.start..b.end]
     let needle = vm.heap.view(sub)
     if needle.is_empty() { return python.int(python.text.count_chars(bytes).to_i64() + 1) }
@@ -541,7 +568,7 @@ priv fn affix(
                 let shown = kept(vm, python.object.type_name(vm, w))
                 fail refuse(mut vm, [b"tuple for ", name, b" must only contain str, not ", shown])
             }
-            if has_affix(vm, within, python.text.slice(vm, w), end) { return python.TRUE }
+            if test_affix(mut vm, within, python.text.slice(vm, w), end)? { return python.TRUE }
         }
         return python.FALSE
     }
@@ -549,7 +576,14 @@ priv fn affix(
         let shown = kept(vm, python.object.type_name(vm, want))
         fail refuse(mut vm, [name, b" first arg must be str or a tuple of str, not ", shown])
     }
-    python.boolean(has_affix(vm, within, python.text.slice(vm, want), end))
+    python.boolean(test_affix(mut vm, within, python.text.slice(vm, want), end)?)
+}
+
+/// `has_affix` for a call that charges for the bytes it compares.
+@inline
+priv fn test_affix(mut vm: python.Vm, s: python.Span, p: python.Span, end: bool) -> bool fails { python.Error } {
+    vm.charge_pass(std.num.min(s.n, p.n).to_u64())?
+    has_affix(vm, s, p, end)
 }
 
 @inline
@@ -776,8 +810,10 @@ priv fn all_chars(
     python.natives.method_arity(mut vm, a, name, 0, 0)?
     let bytes = vm.str_bytes(v)
     let i: u64 = 0
-    while i < bytes.len() { if !pred(python.text.next_cp(bytes, mut i)) { return python.FALSE } }
-    python.boolean(i > 0)
+    let all = !bytes.is_empty()
+    while all && i < bytes.len() { all = pred(python.text.next_cp(bytes, mut i)) }
+    vm.charge_pass(i)?
+    python.boolean(all)
 }
 
 /// The ideographs from U+4E00 that stand for one to ten.
@@ -802,6 +838,7 @@ priv fn case_test(
 ) -> python.Value fails { python.Error } {
     let v = str_self(mut vm, a, name)?
     python.natives.method_arity(mut vm, a, name, 0, 0)?
+    vm.charge_pass(python.text.slice(vm, v).n.to_u64())?
     let bytes = vm.str_bytes(v)
     let cased = false
     let i: u64 = 0
@@ -818,6 +855,7 @@ priv fn case_test(
 priv fn istitle(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     let v = str_self(mut vm, a, b"istitle")?
     python.natives.method_arity(mut vm, a, b"istitle", 0, 0)?
+    vm.charge_pass(python.text.slice(vm, v).n.to_u64())?
     let bytes = vm.str_bytes(v)
     let cased = false
     let in_word = false
@@ -898,6 +936,7 @@ priv fn partition(
     let between = str_arg(mut vm, sep, b"")?
     if between.n == 0 { fail vm.raise_msg(.ValueError, b"empty separator") }
     let s = python.text.slice(vm, v)
+    vm.charge_pass(s.n.to_u64())?
     let found = if reverse { python.search.find_last(vm.heap.view(s), vm.heap.view(between)) } else {
         python.search.find(vm.heap.view(s), vm.heap.view(between), 0)
     }
@@ -1120,10 +1159,9 @@ priv fn bytes_find(mut vm: python.Vm, a: python.call.Args) -> python.Value fails
     let start = bytes_bound(vm, a, 2, n, 0)
     let end = std.num.min(bytes_bound(vm, a, 3, n, n), n)
     if start > end { return python.int(-1) }
-    match python.search.find(vm.heap.view(data)[..end.to_u64()], sub, start.to_u64()) {
-        .Some(at) => python.int(at.to_i64()),
-        .None => python.int(-1),
-    }
+    let found = python.search.find(vm.heap.view(data)[..end.to_u64()], sub, start.to_u64())
+    vm.charge_pass((found ?? end.to_u64()) - start.to_u64())?
+    python.int(if found is .Some(at) { at.to_i64() } else { -1 })
 }
 
 priv fn bytes_count(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
@@ -1133,6 +1171,7 @@ priv fn bytes_count(mut vm: python.Vm, a: python.call.Args) -> python.Value fail
     let start = bytes_bound(vm, a, 2, n, 0)
     let end = std.num.min(bytes_bound(vm, a, 3, n, n), n)
     if start > end { return python.int(0) }
+    vm.charge_pass((end - start).to_u64())?
     let sub = needle(mut vm, a.at(vm, 1))?
     python.int(python.search.count(vm.heap.view(data)[start.to_u64()..end.to_u64()], sub).to_i64())
 }
@@ -1159,7 +1198,7 @@ priv fn bytes_affix(
                 let shown = kept(vm, python.object.type_name(vm, w))
                 fail refuse(mut vm, [b"a bytes-like object is required, not '", shown, b"'"])
             }
-            if has_affix(vm, data, python.seq.bytes_of(vm, w), end) { return python.TRUE }
+            if test_affix(mut vm, data, python.seq.bytes_of(vm, w), end)? { return python.TRUE }
         }
         return python.FALSE
     }
@@ -1167,7 +1206,7 @@ priv fn bytes_affix(
         let shown = kept(vm, python.object.type_name(vm, want))
         fail refuse(mut vm, [name, b" first arg must be bytes or a tuple of bytes, not ", shown])
     }
-    python.boolean(has_affix(vm, data, python.seq.bytes_of(vm, want), end))
+    python.boolean(test_affix(mut vm, data, python.seq.bytes_of(vm, want), end)?)
 }
 
 /// The buffer of a bytearray, which holds its bytes and spare room.
@@ -1393,15 +1432,18 @@ priv fn method(mut vm: python.Vm, id: u32, a: python.call.Args) -> python.Value 
         48 => istitle(mut vm, a)?,
         49 => {
             let v = str_self(mut vm, a, b"isascii")?
+            vm.charge_pass(python.text.slice(vm, v).n.to_u64())?
             let bytes = vm.str_bytes(v)
             python.boolean(std.bytes.find_non_ascii(bytes, 0, bytes.len()) == bytes.len())
         },
         50 => {
             let v = str_self(mut vm, a, b"isidentifier")?
+            vm.charge_pass(python.text.slice(vm, v).n.to_u64())?
             python.boolean(python.nat_ucd.is_identifier(vm.str_bytes(v)))
         },
         51 => {
             let v = str_self(mut vm, a, b"isprintable")?
+            vm.charge_pass(python.text.slice(vm, v).n.to_u64())?
             let bytes = vm.str_bytes(v)
             let i: u64 = 0
             while i < bytes.len() {

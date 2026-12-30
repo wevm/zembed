@@ -291,6 +291,7 @@ priv fn list_insert(mut vm: python.Vm, a: python.call.Args) -> python.Value fail
     python.coll.list_reserve(mut vm, l, n + 1)?
     if i < 0 { i = std.num.max(0, i + n.to_i64()) }
     let at = std.num.min(i, n.to_i64()).to_u32()
+    vm.charge_items((n - at).to_u64())?
     let room = vm.heap.values(vm.heap.get(l, python.coll.L_ITEMS).as_ref())
     vm.heap.copy_vals(room.sub(at + 1, n + 1), room.sub(at, n))
     vm.heap.put(room, at, a.at(vm, 2))
@@ -298,10 +299,11 @@ priv fn list_insert(mut vm: python.Vm, a: python.call.Args) -> python.Value fail
     python.NONE
 }
 
-/// Removes item `at` of a list.
+/// Removes item `at` of a list, charged for the items that move down.
 @inline
-priv fn list_drop(mut vm: python.Vm, l: u32, at: u32) {
+priv fn list_drop(mut vm: python.Vm, l: u32, at: u32) fails { python.Error } {
     let items = python.coll.list_items(vm, l)
+    vm.charge_items((items.n - at).to_u64())?
     vm.heap.copy_vals(items.sub(at, items.n - 1), items.sub(at + 1, items.n))
     python.coll.list_set_len(mut vm, l, items.n - 1)
 }
@@ -312,6 +314,7 @@ priv fn list_remove(mut vm: python.Vm, a: python.call.Args) -> python.Value fail
     let x = a.at(vm, 1)
     let items = python.coll.list_items(vm, l)
     for i in 0..items.n {
+        vm.charge_step(i.to_u64())?
         let item = vm.heap.at(items, i)
         if item != x {
             let .Some(same) = python.ops.eq_native(mut vm, item, x)? else {
@@ -319,7 +322,7 @@ priv fn list_remove(mut vm: python.Vm, a: python.call.Args) -> python.Value fail
             }
             if !same { continue }
         }
-        list_drop(mut vm, l, i)
+        list_drop(mut vm, l, i)?
         return python.NONE
     }
     fail vm.raise_msg(.ValueError, b"list.remove(x): x not in list")
@@ -347,6 +350,7 @@ priv fn seq_index(mut vm: python.Vm, a: python.call.Args) -> python.Value fails 
     let stop = bound_of(vm, a, 3, n, n)
     let i = start
     while i < stop && i < n {
+        vm.charge_step((i - start).to_u64())?
         let item = vm.heap.at(items, i.to_u32())
         if item == x { return python.num.from_i64(mut vm, i)? }
         let .Some(same) = python.ops.eq_native(mut vm, item, x)? else {
@@ -371,6 +375,7 @@ priv fn seq_count(mut vm: python.Vm, a: python.call.Args) -> python.Value fails 
     let items = python.must(python.coll.fast_items(vm, python.ops.unbox(vm, s))?)
     let n: i64 = 0
     for i in 0..items.n {
+        vm.charge_step(i.to_u64())?
         let item = vm.heap.at(items, i)
         if item != x {
             let .Some(same) = python.ops.eq_native(mut vm, item, x)? else {
@@ -630,7 +635,7 @@ priv fn list_pop(mut vm: python.Vm, a: python.call.Args) -> python.Value fails {
     if i < 0 || i >= n.to_i64() { fail vm.raise_msg(.IndexError, b"pop index out of range") }
     let at = i.to_u32()
     let v = vm.heap.at(python.coll.list_items(vm, l), at)
-    list_drop(mut vm, l, at)
+    list_drop(mut vm, l, at)?
     v
 }
 
@@ -987,6 +992,7 @@ priv fn set_isdisjoint(mut vm: python.Vm, a: python.call.Args) -> python.Value f
     if !is_set(vm, other) || !python.coll.sets_native(vm, s, other.as_ref()) {
         fail slow(mut vm, b"_set_isdisjoint", [python.ref(s), other])
     }
+    vm.charge_items(python.coll.set_len(vm, s).to_u64())?
     let it = python.coll.SetIter { s }
     while it.next(vm) is .Some(e) {
         if python.coll.set_find(mut vm, other.as_ref(), e.key, e.hash)? is .Some(_) { return python.FALSE }

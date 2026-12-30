@@ -36,3 +36,5 @@ say(eval, r'"\N{KEYCAP DIGIT ONE}"')
 names = {}
 exec("\ufb01x = 1; \xe9 = 2; e\u0301 += 1", names)
 print(ascii(sorted(k for k in names if k[0] != "_")), names["\xe9"])
+marks = '\u0301\u0316\u0345\u031b\u0327' * 40
+print(ascii(U.normalize('NFC', 'e' + marks))[:40], ascii(U.normalize('NFD', marks[:31]))[-26:], len(U.normalize('NFD', '한é' * 50)))

@@ -37,6 +37,11 @@ const MODE_ALL: [Mode; 3] = [.Exec, .Eval, .Single]
 @inline
 pub fn mode_at(i: u32) -> Mode { MODE_ALL[i] }
 
+/// Charges for the compiler's work on `len` bytes of source. A short source costs only its instruction.
+pub fn charge_source(mut vm: python.Vm, len: u64) fails { python.Error } {
+    if len >= 1024 { vm.charge(len * 8)? }
+}
+
 /// Compile `source` in `mode` into a code object on the heap. `top_await` lets the module
 /// await at its top level.
 pub fn compile_mode(
