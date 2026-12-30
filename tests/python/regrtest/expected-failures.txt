@@ -6149,7 +6149,6 @@ test.test_sys.ExceptHookTest.test_original_excepthook
 test.test_sys.SysModuleTest.test_c_locale_surrogateescape
 test.test_sys.SysModuleTest.test_current_exceptions
 test.test_sys.SysModuleTest.test_exit
-test.test_sys.SysModuleTest.test_getframe
 test.test_sys.SysModuleTest.test_implementation
 test.test_sys.SysModuleTest.test_int_max_str_digits
 test.test_sys.SysModuleTest.test_intern

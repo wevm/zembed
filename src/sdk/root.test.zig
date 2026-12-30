@@ -8294,3 +8294,27 @@ test "py: assignments to a function or an exception check their type" {
         \\
     , "");
 }
+
+test "py: sys._getframe refuses a depth that is no integer" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // CPython 3.13 printed this, but for the wording of a depth past a C int.
+    try expectPython(box.py,
+        \\import sys
+        \\for args in ("a",), (1.5,), (None,), (1, 2), (10**30,), (50,):
+        \\    try:
+        \\        sys._getframe(*args)
+        \\    except (TypeError, ValueError, IndexError) as e:
+        \\        print(e)
+        \\print(sys._getframe(-1) is sys._getframe(), sys._getframe(True and 0).f_code.co_name)
+    , 0,
+        \\'str' object cannot be interpreted as an integer
+        \\'float' object cannot be interpreted as an integer
+        \\'NoneType' object cannot be interpreted as an integer
+        \\_getframe expected at most 1 argument, got 2
+        \\cannot fit 'int' into an index-sized integer
+        \\call stack is not deep enough
+        \\True <module>
+        \\
+    , "");
+}
