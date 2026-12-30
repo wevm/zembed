@@ -55,44 +55,50 @@ priv fn parse(argv: [Vec<u8>]) -> Option<Command> {
             break
         }
         if arg.len() < 2 || arg[0] != '-' { break }
-        if arg[1] != '-' {
-            let at: u64 = 1
-            while at < arg.len() && std.bytes.find_byte_opt(b"cmWX", arg[at]).is_none() {
-                match arg[at] {
-                    'I' => cmd.isolated = true,
-                    'E' => cmd.ignore_env = true,
-                    'P' => cmd.safe_path = true,
-                    _ => {},
-                }
-                at += 1
-            }
-            if at < arg.len() {
-                let value = arg[at + 1..].to_vec()
-                if value.is_empty() {
-                    i += 1
-                    if i >= argv.len() { return .None }
-                    value = argv[i].clone()
-                }
-                match arg[at] {
-                    'W' => cmd.warn.push(value),
-                    'X' => cmd.xopt.push(value),
-                    flag => {
-                        cmd.kind = if flag == 'c' { .Code } else { .Module }
-                        cmd.target = value
-                        cmd.rest = argv[i + 1..].to_vec()
-                        return .Some(cmd)
-                    },
-                }
-            }
-        }
         i += 1
+        if arg[1] == '-' { continue }
+        let at = cmd.take_flags(arg)
+        if at == arg.len() { continue }
+        // The rest of the argument is the option's value, or else the next argument is.
+        let value = arg[at + 1..].to_vec()
+        if value.is_empty() {
+            if i >= argv.len() { return .None }
+            value = argv[i].clone()
+            i += 1
+        }
+        match arg[at] {
+            'W' => cmd.warn.push(value),
+            'X' => cmd.xopt.push(value),
+            flag => {
+                cmd.kind = if flag == 'c' { .Code } else { .Module }
+                cmd.target = value
+                cmd.rest = argv[i..].to_vec()
+                return .Some(cmd)
+            },
+        }
     }
-    if i < argv.len() && argv[i] != b"-" {
-        cmd.kind = .Script
-        cmd.target = argv[i].clone()
+    if i < argv.len() {
+        if argv[i] != b"-" {
+            cmd.kind = .Script
+            cmd.target = argv[i].clone()
+        }
+        cmd.rest = argv[i + 1..].to_vec()
     }
-    if i < argv.len() { cmd.rest = argv[i + 1..].to_vec() }
     .Some(cmd)
+}
+
+/// Sets the flags without a value in `arg`, and returns where an option with one starts, or the end.
+priv fn Command.take_flags(mut cmd: Command, arg: [u8]) -> u64 {
+    for at in 1..arg.len() {
+        match arg[at] {
+            'c' | 'm' | 'W' | 'X' => return at,
+            'I' => cmd.isolated = true,
+            'E' => cmd.ignore_env = true,
+            'P' => cmd.safe_path = true,
+            _ => {},
+        }
+    }
+    arg.len()
 }
 
 /// The values that the entries `name=value` of `env` give, in order.
