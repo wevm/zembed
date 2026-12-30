@@ -330,6 +330,21 @@ priv fn enter_closure(mut vm: js.Vm, callee: js.Value, this: js.Value, ret_sp: u
         promise_at = p.payload()
     }
     let derived = if flags & (js.FRAME_JOB | js.FRAME_EXECUTOR) != 0 { vm.pending_derived } else { 0 }
+    push_frame(mut vm, callee, code, bound_this, ret_sp, args, argc)
+    let top = vm.top_frame()
+    vm.frames[top].rest = rest
+    vm.frames[top].promise = promise_at
+    vm.frames[top].derived = derived
+    vm.frames[top].args = args_obj
+    vm.frames[top].flags = flags
+}
+
+/// Pushes a plain frame of `callee`, whose code is `code` and whose `argc` arguments start at `args`.
+/// The caller checked that the frame and its stack fit.
+priv fn push_frame(mut vm: js.Vm, callee: js.Value, code: u32, this: js.Value, ret_sp: u32, args: u32, argc: u32) {
+    let c = vm.heap.code(code)
+    let nslots = c.nslots.to_u32()
+    let nparams = c.nparams.to_u32()
     let i = argc
     while i < nslots {
         vm.put(args + i, if i < nparams { js.UNDEFINED } else { js.HOLE })
@@ -339,17 +354,11 @@ priv fn enter_closure(mut vm: js.Vm, callee: js.Value, this: js.Value, ret_sp: u
     vm.frames[vm.fp.to_u64()] = js.Frame {
         closure: callee.payload(),
         code,
-        pc: 0,
         base: args,
         ret_sp,
-        this: bound_this,
-        rest,
-        promise: promise_at,
-        derived,
+        this,
         handlers: vm.nh,
         via: vm.via,
-        args: args_obj,
-        flags,
         ..js.EMPTY_FRAME
     }
     vm.fp += 1
