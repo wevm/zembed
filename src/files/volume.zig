@@ -1916,6 +1916,8 @@ pub const Volume = struct {
             const target = try self.remoteRead(current[0..link_end]);
             defer self.space.gpa.free(target);
             if (target.len == 0) return error.NotFound;
+            // The splice reuses `out`, so a stat kept by an address in it would name another path.
+            self.stat_hit = .{ null, null };
             current = try splice(self.space.gpa, current, link_end, target, out);
         }
         return current;

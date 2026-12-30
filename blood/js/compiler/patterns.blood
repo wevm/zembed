@@ -129,14 +129,11 @@ pub fn Compiler.skip_pattern(mut c: Compiler) fails { Error } {
         return
     }
     c.advance()?
-    let depth: u32 = 1
-    while depth > 0 {
-        if c.tok.kind == .Eof { fail c.unexpected() }
-        if c.is("[") || c.is("{") || c.is("(") { depth += 1 }
-        if c.is("]") || c.is("}") || c.is(")") { depth -= 1 }
-        if c.tok.kind == .TemplateHead { c.skip_template()? }
-        c.advance()?
+    while true {
+        c.skip_balanced()?
+        if !c.eat(",")? { break }
     }
+    c.advance()?
 }
 
 /// The scope that a declaration of `kind` in the current scope binds in.

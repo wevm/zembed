@@ -1,0 +1,511 @@
+// Ports src/intl/tz.zig at 6818f0cd: time zones for DateTimeFormat, their canonical names, the UTC
+// offset of a zone at an instant, and the names of its historical periods. `zones.zint` holds the
+// shared tables, which `src/intl/gen/dates.mjs` writes: every zone with its current POSIX rule,
+// the aliases ICU resolves, and a history of offsets and metazone names since 1800, varint coded.
+//
+// A history walks periods until the instant: each period holds a delta in hours, minutes or
+// seconds, and a type index, which repeats with the cycle.
+namespace intl.tz
+
+/// The shared tables.
+pub fn open(d: intl.data.Source) -> intl.data.File {
+    let f = intl.data.open(d.zones, intl.data.ZONES)
+    assert f is .Some(_)
+    f ?? intl.data.File { bytes: d.zones, strings: 0, ends: 0, pool: 0, tables: 0, directory: 0 }
+}
+
+/// The row of a zone's exact canonical name.
+fn zone_index(zones: intl.data.Table, name: [u8]) -> Option<u64> {
+    for r in 0..zones.rows { if zones.text(r, 0).eq(name) { return .Some(r) } }
+    .None
+}
+
+/// tzdata's POSIX-style US zones, which ICU keeps as their own IDs and names only by offset.
+const US_NAMES: [str; 4] = ["CST6CDT", "EST5EDT", "MST7MDT", "PST8PDT"]
+const US_RULE: str = ",M3.2.0,M11.1.0"
+
+/// The hours east of UTC of an Etc/GMT±N zone, case-insensitive, with POSIX signs: Etc/GMT+5 is
+/// UTC-5. N runs to 12 west and 14 east. Etc/GMT±0 is an alias of UTC instead.
+fn etc_gmt_hours(name: [u8]) -> Option<i64> {
+    if name.len() < 9 || !intl.eq_fold(name[0..7], "Etc/GMT") { return .None }
+    let digits = name[8..]
+    if digits.len() > 2 || digits[0] == '0' || !intl.all_digit(digits) { return .None }
+    let n = intl.parse_int(digits) ?? 0
+    if name[7] == '+' && n <= 12 { return .Some(-n) }
+    if name[7] == '-' && n <= 14 { return .Some(n) }
+    .None
+}
+
+/// Whether ICU resolves `name` to UTC but formats it with the Greenwich Mean Time names of
+/// Africa/Abidjan.
+pub fn is_greenwich(name: [u8]) -> bool {
+    for a in ["ETC/GMT0", "ETC/GMT+0", "ETC/GMT-0", "ETC/GREENWICH", "GREENWICH"] { if intl.eq_fold(a, name) { return true } }
+    false
+}
+
+/// The canonical name of a zone named case-insensitively by IANA name, alias or offset.
+pub fn canonical(d: intl.data.Source, name: [u8]) -> Option<Vec<u8>> {
+    if name.starts_with("+") || name.starts_with("-") { return offset_name(name) }
+    let f = open(d)
+    let aliases = f.known(intl.datedata.TZ_ALIASES)
+    for r in 0..aliases.rows { if intl.eq_fold(aliases.text(r, 0), name) { return .Some(aliases.text(r, 1).to_vec()) } }
+    let zones = f.known(intl.datedata.TZ_ZONES)
+    for r in 0..zones.rows { if intl.eq_fold(zones.text(r, 0), name) { return .Some(zones.text(r, 0).to_vec()) } }
+    for i in 0..US_NAMES.len() { if intl.eq_fold(US_NAMES[i], name) { return .Some(std.bytes.of_str(US_NAMES[i])) } }
+    if etc_gmt_hours(name) is .Some(h) {
+        let out = intl.Writer.new(64)
+        let _ = try out.put(if h < 0 { "Etc/GMT+" } else { "Etc/GMT-" })
+        let _ = try out.digits(h.unsigned_abs(), 1)
+        return .Some(out.bytes)
+    }
+    if name.len() > 32 { return .None }
+    let etc = if name.len() >= 4 && intl.eq_fold(name[0..4], "ETC/") { name[4..] } else { name }
+    for x in ["UTC", "GMT", "UCT", "ZULU", "UNIVERSAL", "GREENWICH", "GMT0", "GMT+0", "GMT-0"] {
+        if intl.eq_fold(x, etc) { return .Some(b"UTC") }
+    }
+    .None
+}
+
+/// An offset zone (+hh, +hhmm or +hh:mm) as +hh:mm.
+fn offset_name(name: [u8]) -> Option<Vec<u8>> {
+    let digits: Vec<u8> = []
+    let colon = false
+    for c in name[1..] {
+        if c == ':' {
+            colon = true
+            continue
+        }
+        if !intl.is_digit(c) || digits.len() == 8 { return .None }
+        digits.push(c)
+    }
+    if digits.len() == 2 { digits.push_bytes("00") } else if digits.len() != 4 { return .None }
+    if colon && !(name.len() == 6 && name[3] == ':') { return .None }
+    let hours = (digits[0] - '0') * 10 + (digits[1] - '0')
+    if hours > 23 || digits[2] > '5' { return .None }
+    // A zero offset reads +00:00, whatever its sign (ECMA-402's FormatOffsetTimeZoneIdentifier).
+    let zero = digits.view_of().eq("0000")
+    .Some([if zero { '+' } else { name[0] }, digits[0], digits[1], ':', digits[2], digits[3]])
+}
+
+@derive(Copy)
+enum Day {
+    /// Weekday `d` of week `w` of month `m`.
+    Month { m: u32, w: u32, d: u32 }
+    /// Day 1 to 365, which skips 29 February.
+    Julian(u32)
+    /// Day 0 to 365.
+    Zero(u32)
+}
+
+/// A transition: its day, and its wall time in seconds.
+@derive(Copy)
+struct Trans { day: Day, secs: i64 }
+
+@derive(Copy)
+struct Summer { off: i64, from: Trans, to: Trans }
+
+/// A POSIX zone rule.
+@derive(Copy)
+struct Rule { off: i64, summer: Option<Summer> }
+
+/// Reads a POSIX offset, or none when its digits lack. `i` moves past what it read.
+fn parse_offset(s: [u8], mut i: u64) -> Option<i64> {
+    let minus = i < s.len() && s[i] == '-'
+    if minus || (i < s.len() && s[i] == '+') { i += 1 }
+    let total: i64 = 0
+    for unit in [3600i64, 60, 1] {
+        if unit != 3600 {
+            if i >= s.len() || s[i] != ':' { break }
+            i += 1
+        }
+        let start = i
+        let part: i64 = 0
+        while i < s.len() && intl.is_digit(s[i]) {
+            part = part * 10 + (s[i] - '0').to_i64()
+            i += 1
+        }
+        if i == start { return .None }
+        total += part * unit
+    }
+    .Some(if minus { -total } else { total })
+}
+
+fn skip_name(s: [u8], mut i: u64) {
+    if i < s.len() && s[i] == '<' {
+        while i < s.len() && s[i] != '>' { i += 1 }
+        i += 1
+    } else {
+        while i < s.len() && intl.is_alpha(s[i]) { i += 1 }
+    }
+}
+
+fn read_number(s: [u8], mut i: u64) -> u32 {
+    let v: u32 = 0
+    while i < s.len() && intl.is_digit(s[i]) {
+        v = v.wrapping_mul(10).wrapping_add((s[i] - '0').to_u32())
+        i += 1
+    }
+    v
+}
+
+fn parse_trans(s: [u8], mut i: u64) -> Option<Trans> {
+    let kind: u8 = if i < s.len() { s[i] } else { 0 }
+    let day: Day = .Zero(0)
+    if kind == 'M' {
+        i += 1
+        let m = read_number(s, mut i)
+        i += 1
+        let w = read_number(s, mut i)
+        i += 1
+        let d = read_number(s, mut i)
+        day = .Month { m, w, d }
+    } else if kind == 'J' {
+        i += 1
+        day = .Julian(read_number(s, mut i))
+    } else {
+        day = .Zero(read_number(s, mut i))
+    }
+    let secs: i64 = 7200
+    if i < s.len() && s[i] == '/' {
+        i += 1
+        let .Some(own) = parse_offset(s, mut i) else { return .None }
+        secs = own
+    }
+    .Some(Trans { day, secs })
+}
+
+fn rule_of(posix: [u8]) -> Rule {
+    let i: u64 = 0
+    skip_name(posix, mut i)
+    let off = -(parse_offset(posix, mut i) ?? 0)
+    let plain = Rule { off, summer: .None }
+    if i >= posix.len() { return plain }
+    skip_name(posix, mut i)
+    let summer = off + 3600
+    if !(i < posix.len() && posix[i] == ',') {
+        if parse_offset(posix, mut i) is .Some(own) { summer = -own }
+    }
+    i += 1
+    let .Some(from) = parse_trans(posix, mut i) else { return plain }
+    if i >= posix.len() || posix[i] != ',' { return plain }
+    i += 1
+    let .Some(to) = parse_trans(posix, mut i) else { return plain }
+    Rule { off, summer: .Some(Summer { off: summer, from, to }) }
+}
+
+pub fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
+    assert m >= 1 && m <= 12
+    let yy = if m <= 2 { y - 1 } else { y }
+    let era = yy.div_floor(400)
+    let yoe = yy - era * 400
+    let mp = ((m + 9) % 12).to_i64()
+    let doy = (153 * mp + 2) / 5 + d.to_i64() - 1
+    era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468
+}
+
+/// A date of the proleptic Gregorian calendar.
+@derive(Copy, Eq, Show)
+pub struct Civil { y: i64, m: u32, d: u32 }
+
+/// The date `days` after 1970-01-01.
+pub fn civil(days: i64) -> Civil {
+    let z = days + 719_468
+    let era = z.div_floor(146_097)
+    let doe = z - era * 146_097
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let d = (doy - (153 * mp + 2) / 5 + 1).to_u32()
+    let m = (if mp < 10 { mp + 3 } else { mp - 9 }).to_u32()
+    Civil { y: yoe + era * 400 + if m <= 2 { 1 } else { 0 }, m, d }
+}
+
+pub fn is_leap(y: i64) -> bool { (y.rem_floor(4) == 0 && y.rem_floor(100) != 0) || y.rem_floor(400) == 0 }
+
+fn month_days(y: i64, m: u32) -> u32 {
+    match m { 2 => if is_leap(y) { 29 } else { 28 }, 4 | 6 | 9 | 11 => 30, _ => 31 }
+}
+
+/// Seconds since the epoch, in local wall time, of a transition in year `y`.
+fn trans_local(t: Trans, y: i64) -> i64 {
+    let day = match t.day {
+        .Month { m, w, d } => {
+            let month = std.num.min(std.num.max(m, 1), 12)
+            let first = days_from_civil(y, month, 1)
+            let weekday = (first + 4).rem_floor(7).to_u32()
+            let of_month = (d + 7 - weekday) % 7 + 1 + (std.num.max(w, 1) - 1) * 7
+            while of_month > month_days(y, month) { of_month -= 7 }
+            first + of_month.to_i64() - 1
+        },
+        .Julian(n) => days_from_civil(y, 1, 1) + n.to_i64() - 1 + if is_leap(y) && n >= 60 { 1 } else { 0 },
+        .Zero(n) => days_from_civil(y, 1, 1) + n.to_i64(),
+    }
+    day * 86_400 + t.secs
+}
+
+/// The offset of a zone at an instant: seconds east of UTC, whether daylight time holds, the
+/// zone's row, its historical name tuple (0 for the current names), and whether the instant falls
+/// in the hour that repeats when the offset next falls.
+@derive(Copy, Eq, Show)
+pub struct At { off: i64, dst: bool = false, zone: Option<u64> = .None, tuple: u32 = 0, overlap: bool = false }
+
+fn rule_offset(r: Rule, t: i64) -> (i64, bool) {
+    let .Some(s) = r.summer else { return (r.off, false) }
+    let y = civil((t + r.off).div_floor(86_400)).y
+    let start = trans_local(s.from, y) - r.off
+    let end = trans_local(s.to, y) - s.off
+    let summer = if start < end { t >= start && t < end } else { !(t >= end && t < start) }
+    if summer { (s.off, true) } else { (r.off, false) }
+}
+
+/// The zone at instant `t` in seconds. `gmt` reads Africa/Abidjan's history for a Greenwich alias.
+pub fn at(d: intl.data.Source, zone: [u8], t: i64, gmt: bool) -> At {
+    if zone.len() == 6 && (zone[0] == '+' || zone[0] == '-') {
+        let off = (intl.parse_int(zone[1..3]) ?? 0) * 3600 + (intl.parse_int(zone[4..6]) ?? 0) * 60
+        return At { off: if zone[0] == '-' { -off } else { off } }
+    }
+    if etc_gmt_hours(zone) is .Some(h) { return At { off: h * 3600 } }
+    let f = open(d)
+    let zones = f.known(intl.datedata.TZ_ZONES)
+    let row = zone_index(zones, zone)
+    let posix: Vec<u8> = []
+    let index: u64 = 0
+    if row is .Some(i) {
+        index = i
+        posix.push_bytes(zones.text(i, 1))
+    } else {
+        for k in 0..US_NAMES.len() {
+            if zone.eq(US_NAMES[k]) {
+                index = zones.rows + k
+                posix.push_bytes(zone)
+                posix.push_bytes(US_RULE)
+            }
+        }
+        if posix.is_empty() { return At { off: 0 } }
+    }
+    let r = rule_of(posix)
+    match period(f, if gmt { zones.rows + US_NAMES.len() } else { index }, t) {
+        .Held { kind, next } => {
+            let overlap = false
+            if next is .Some(n) {
+                let after = match n.kind {
+                    .Some(k) => k.off,
+                    .None => {
+                        let (off, _) = rule_offset(r, n.t)
+                        off
+                    },
+                }
+                overlap = after < kind.off && n.t - t <= kind.off - after
+            }
+            At { off: kind.off, dst: kind.dst, zone: row, tuple: kind.tuple, overlap }
+        },
+        .Rule => {
+            let (off, dst) = rule_offset(r, t)
+            let overlap = false
+            if r.summer is .Some(s) {
+                let y = civil((t + s.off).div_floor(86_400)).y
+                let end = trans_local(s.to, y) - s.off
+                overlap = t < end && end - t <= s.off - r.off
+            }
+            At { off, dst, zone: row, overlap }
+        },
+    }
+}
+
+const START_SECS: i64 = -5_364_662_400
+const MAX_TYPES: u64 = 64
+const MAX_CYCLE: u64 = 8
+
+@derive(Copy)
+struct Kind { off: i64 = 0, dst: bool = false, tuple: u32 = 0 }
+
+/// The period after one: its start, and its kind unless the current rule takes over.
+@derive(Copy)
+struct Next { t: i64, kind: Option<Kind> }
+
+@derive(Copy)
+enum Period { Held { kind: Kind, next: Option<Next> }, Rule }
+
+/// The bytes of a table that holds a byte string, whose length two meta columns state.
+fn bytes_of(f: intl.data.File, id: u32, len_column: u64) -> [u8] {
+    let t = f.known(id)
+    let len = f.known(intl.datedata.TZ_META).word(0, len_column).to_u64()
+    assert len <= t.rows * 2
+    f.bytes[t.at..t.at + len]
+}
+
+fn varint(b: [u8], mut i: u64) -> u64 {
+    let v: u64 = 0
+    let s: u32 = 0
+    while i < b.len() {
+        let x = b[i].to_u64()
+        i += 1
+        v |= (x & 0x7F) << s
+        if x < 0x80 || s >= 56 { return v }
+        s += 7
+    }
+    v
+}
+
+fn unzigzag(v: u64) -> i64 { (v >> 1).to_i64() ^ -((v & 1).to_i64()) }
+
+/// The period of zone `zone` (a row of the history's index) that holds instant `t`.
+fn period(f: intl.data.File, zone: u64, t: i64) -> Period {
+    let b = bytes_of(f, intl.datedata.TZ_HISTORY, 1)
+    let i = f.known(intl.datedata.TZ_INDEX).word(zone, 0).to_u64()
+    let n = std.num.min(varint(b, mut i), MAX_TYPES)
+    let types: Vec<Kind> = []
+    for _ in 0..n {
+        let o = varint(b, mut i)
+        let x = varint(b, mut i)
+        types.push(Kind {
+            off: unzigzag(o >> 1) * if o & 1 == 0 { 60 } else { 1 },
+            dst: x & 1 == 1,
+            tuple: ((x >> 1) & 0xFFFF).to_u32(),
+        })
+    }
+    let cycle = std.num.max(std.num.min(varint(b, mut i), MAX_CYCLE), 1)
+    let count = varint(b, mut i)
+    let deltas: [i64; 8] = [0; 8]
+    let indexes: [u64; 8] = [0; 8]
+    let start = START_SECS
+    let cur: u64 = 0
+    let p: u64 = 0
+    while p < count && i < b.len() {
+        let v = varint(b, mut i)
+        let k = p % cycle
+        let unit: i64 = match (v >> 1) & 3 { 0 => 3600, 1 => 60, _ => 1 }
+        let delta = unzigzag(v >> 3) * unit + if p >= cycle { deltas[k] } else { 0 }
+        let ty = indexes[k]
+        if v & 1 == 0 { ty = std.num.min(varint(b, mut i), MAX_TYPES) }
+        deltas[k] = delta
+        indexes[k] = ty
+        let next = start + delta
+        if next > t {
+            let kind: Option<Kind> = if ty < n { .Some(types[ty]) } else { .None }
+            return .Held { kind: kind_at(types, cur), next: .Some(Next { t: next, kind }) }
+        }
+        if ty == n { return .Rule }
+        start = next
+        cur = ty
+        p += 1
+    }
+    .Held { kind: kind_at(types, cur), next: .None }
+}
+
+fn kind_at(types: Vec<Kind>, i: u64) -> Kind { if i < types.len() { types[i] } else { Kind {} } }
+
+@derive(Copy)
+struct Tuple { names: [u32; 6], end: u64 }
+
+fn varint16(b: [u8], mut i: u64) -> u32 { (varint(b, mut i) & 0xFFFF).to_u32() }
+
+fn tuple_at(f: intl.data.File, n: u32) -> Tuple {
+    assert n >= 1
+    let b = bytes_of(f, intl.datedata.TZ_TUPLES, 3)
+    let i = f.known(intl.datedata.TZ_TUPLE_AT).word(n.to_u64() - 1, 0).to_u64()
+    let h = b[i]
+    i += 1
+    let short = if h & 1 != 0 { 0 } else { varint16(b, mut i) }
+    let long = if h & 2 != 0 { 1 } else { varint16(b, mut i) }
+    let generic = varint16(b, mut i)
+    let long_generic = if h & 4 != 0 { generic } else { varint16(b, mut i) }
+    let repeated = generic
+    let long_repeated = long_generic
+    if h & 8 == 0 {
+        repeated = varint16(b, mut i)
+        long_repeated = varint16(b, mut i)
+    }
+    Tuple { names: [short, long, generic, long_generic, repeated, long_repeated], end: i }
+}
+
+/// English name `e` of tuple `n`: short, long, short generic, long generic, then the generic pair
+/// for the repeated hour.
+pub fn tuple_name(f: intl.data.File, n: u32, e: u64) -> u32 { tuple_at(f, n).names[e] }
+
+/// Where a locale reads an element of a tuple's names from.
+@derive(Copy, Eq, Show)
+pub enum Src {
+    /// Slot `slot` of zone row `row` in the locale's zone names.
+    Slot { row: u64, slot: u64 }
+    /// The locale's GMT format.
+    Gmt
+    /// The zone's own current name.
+    Own
+    /// A name of the history.
+    Name(u32)
+}
+
+/// The index of a locale in the history's locale list.
+pub fn locale_index(f: intl.data.File, tag: [u8]) -> Option<u64> {
+    let t = f.known(intl.datedata.TZ_LOCALES)
+    for r in 0..t.rows { if t.text(r, 0).eq(tag) { return .Some(r) } }
+    .None
+}
+
+/// The source of element `e` of tuple `n`'s names in locale `locale`, and the name id of a suffix
+/// to append (a partial location such as " (Tunesien)").
+pub fn locale_src(f: intl.data.File, n: u32, locale: u64, e: u64) -> (Src, Option<u32>) {
+    assert e < 6
+    let t = tuple_at(f, n)
+    let b = bytes_of(f, intl.datedata.TZ_TUPLES, 3)
+    let i = t.end
+    let row = varint(b, mut i)
+    let shift: u32 = if e % 2 == 0 { 0 } else { 4 }
+    let default = (b[i + e / 2].to_u64() >> shift) & 15
+    let code = default
+    i += 3
+    let count = varint(b, mut i)
+    let k: u64 = 0
+    while k < count && i < b.len() {
+        let element = varint(b, mut i)
+        let own = varint(b, mut i)
+        if element == locale * 6 + e { code = own }
+        k += 1
+    }
+    let suffix: Option<u32> = .None
+    if code >= 11 && (code - 11) % 2 == 1 {
+        suffix = .Some(((code - 11) / 2).to_u32())
+        code = default
+    }
+    let src: Src = if code < 8 {
+        if row > 0 { .Slot { row: row - 1, slot: code } } else { .Gmt }
+    } else if code == 8 {
+        .Gmt
+    } else if code == 9 {
+        .Own
+    } else if code == 10 {
+        .Name(t.names[e])
+    } else {
+        .Name(((code - 11) / 2).to_u32())
+    }
+    (src, suffix)
+}
+
+/// Writes an offset in seconds without its sign: 5, 5:30 or, `long`, 05:30, with seconds when it
+/// has them.
+pub fn write_offset(mut w: intl.Writer, off: i64, long: bool) fails { intl.Error } {
+    let a = off.unsigned_abs()
+    w.digits(a / 3600, if long { 2 } else { 1 })?
+    if long || a % 3600 != 0 {
+        w.byte(':')?
+        w.digits(a / 60 % 60, 2)?
+    }
+    if a % 60 != 0 {
+        w.byte(':')?
+        w.digits(a % 60, 2)?
+    }
+}
+
+/// Writes the localized GMT format in English: GMT+5, GMT+05:30 long.
+pub fn write_gmt(mut w: intl.Writer, off: i64, long: bool) fails { intl.Error } {
+    w.put(if off < 0 { "GMT-" } else { "GMT+" })?
+    write_offset(mut w, off, long)?
+}
+
+/// Writes name `id` of the history: 0 and 1 are the GMT formats.
+pub fn write_name(f: intl.data.File, mut w: intl.Writer, id: u32, off: i64) fails { intl.Error } {
+    if id < 2 { return write_gmt(mut w, off, id == 1)? }
+    let t = f.known(intl.datedata.TZ_NAMES)
+    if id.to_u64() - 2 < t.rows { w.put(t.text(id.to_u64() - 2, 0))? }
+}

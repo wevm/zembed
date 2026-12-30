@@ -1,0 +1,126 @@
+// Ports src/intl/datedata.zig at 6818f0cd: the DateTimeFormat tables of the Intl files, as
+// `src/intl/gen/dates.mjs` writes them. A locale file with date data holds its names, its pattern
+// tables cut into rows of 16, its zone names, its calendars and its range tables. `en.zint` holds
+// English, which formats from its own tables, and `zones.zint` the tables every locale shares.
+//
+// A pattern cell is a string id, or `NONE`. A range cell is a string id in a pattern region, or a
+// pair index in an entry region, or `NONE`, or `SAME` (the start alone).
+namespace intl.datedata
+
+/// Table ids.
+const NAMES: u32 = 20
+const KEYS: u32 = 21
+const ROWS: u32 = 22
+const STYLES: u32 = 23
+pub const TIMEZ_EX: u32 = 24
+pub const WEEKDAY_EX: u32 = 25
+pub const ZONES: u32 = 26
+pub const LOCAL: u32 = 27
+pub const EN_DATE: u32 = 28
+pub const EN_TIME: u32 = 29
+pub const EN_STYLE: u32 = 30
+pub const EN_ZONES: u32 = 31
+pub const EN_ALT: u32 = 32
+pub const CAL_INFO: u32 = 40
+pub const CAL_NAMES: u32 = 41
+pub const RANGE_INFO: u32 = 50
+pub const RANGE_KEYS: u32 = 51
+pub const RANGE_ROWS: u32 = 52
+pub const RANGE_PAIRS: u32 = 53
+pub const TZ_ZONES: u32 = 60
+pub const TZ_ALIASES: u32 = 61
+pub const TZ_INDEX: u32 = 62
+pub const TZ_HISTORY: u32 = 63
+pub const TZ_TUPLE_AT: u32 = 64
+pub const TZ_TUPLES: u32 = 65
+pub const TZ_NAMES: u32 = 66
+pub const TZ_LOCALES: u32 = 67
+pub const TZ_META: u32 = 68
+pub const CHINESE: u32 = 70
+pub const DANGI: u32 = 71
+pub const UMALQURA: u32 = 72
+pub const ISLAMIC: u32 = 73
+
+pub const NONE: u32 = 0xFFFF
+pub const SAME: u32 = 0xFFFE
+
+/// Columns of the names row: months and days in six forms (format long, short, narrow, then
+/// stand-alone), eras and day periods in three widths, the two glue sets and the GMT format.
+pub const COL_MONTHS: u64 = 0
+pub const COL_DAYS: u64 = 72
+pub const COL_ERAS: u64 = 114
+pub const COL_AMPM: u64 = 120
+pub const COL_PERIODS: u64 = 122
+pub const COL_STYLE_GLUE: u64 = 200
+pub const COL_GLUE: u64 = 204
+pub const COL_GMT: u64 = 208
+
+/// Columns of the keys row: row indices of the date, datez, time and timez tables.
+pub const KEY_DATE: u64 = 0
+pub const KEY_DATEZ: u64 = 54
+pub const KEY_TIME: u64 = 108
+pub const KEY_TIMEZ: u64 = 297
+
+/// Columns of a calendar row.
+pub const CAL_ID: u64 = 0
+pub const CAL_HAS_TIME: u64 = 1
+pub const CAL_LEAP: u64 = 2
+pub const CAL_GLUE: u64 = 3
+pub const CAL_STYLE_GLUE: u64 = 7
+pub const CAL_STYLES: u64 = 11
+pub const CAL_MONTHS_AT: u64 = 15
+pub const CAL_MONTHS_LEN: u64 = 16
+pub const CAL_ERAS_AT: u64 = 17
+pub const CAL_ERAS_LEN: u64 = 18
+pub const CAL_YEARS_AT: u64 = 19
+pub const CAL_YEARS_LEN: u64 = 20
+pub const CAL_DATE: u64 = 21
+pub const CAL_DATEZ: u64 = 75
+pub const CAL_TIME: u64 = 129
+pub const CAL_TIMEZ: u64 = 318
+pub const CAL_TIME_STYLES: u64 = 507
+
+/// A file with date tables, and its names row.
+@derive(Copy)
+pub struct Locale { file: intl.data.File, names: intl.data.Table }
+
+pub fn open(file: intl.data.File) -> Option<Locale> {
+    let .Some(names) = file.table(NAMES) else { return .None }
+    .Some(Locale { file, names })
+}
+
+pub fn Locale.name(l: Locale, column: u64) -> [u8] { l.names.text(0, column) }
+
+/// The pattern in cell `k` of the table whose row indices start at keys column `at`.
+pub fn Locale.cell(l: Locale, at: u64, k: u64) -> Option<[u8]> {
+    let .Some(keys) = l.file.table(KEYS) else { return .None }
+    row_cell(l.file, keys.cell(0, at + (k >> 4)), k & 15)
+}
+
+pub fn Locale.style(l: Locale, i: u64) -> Option<[u8]> {
+    let .Some(t) = l.file.table(STYLES) else { return .None }
+    pattern(l.file, t.cell(0, i))
+}
+
+/// The pattern a cell names, or none for `NONE`.
+pub fn pattern(f: intl.data.File, id: u32) -> Option<[u8]> { if id == NONE { .None } else { .Some(f.string(id)) } }
+
+/// Cell `i` of pattern row `row` of a file's shared row table.
+pub fn row_cell(f: intl.data.File, row: u32, i: u64) -> Option<[u8]> {
+    assert i < 16
+    let .Some(t) = f.table(ROWS) else { return .None }
+    if row.to_u64() >= t.rows { return .None }
+    pattern(f, t.cell(row.to_u64(), i))
+}
+
+/// The pattern of a (key, pattern) table at key `k`.
+pub fn find(t: intl.data.Table, k: u32) -> Option<[u8]> {
+    for r in 0..t.rows { if t.cell(r, 0) == k { return pattern(t.file, t.cell(r, 1)) } }
+    .None
+}
+
+/// The pattern of a (kind, key, pattern) table at key `k` of `kind`.
+pub fn find_kind(t: intl.data.Table, kind: u32, k: u32) -> Option<[u8]> {
+    for r in 0..t.rows { if t.cell(r, 0) == kind && t.cell(r, 1) == k { return pattern(t.file, t.cell(r, 2)) } }
+    .None
+}

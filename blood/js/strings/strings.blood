@@ -8,7 +8,7 @@ namespace js.strings
 /// The most units a string that a native builds may hold.
 const MAX_UNITS: u64 = 0x3FFF_FFFF
 
-@inline
+@inline(always)
 priv fn num(x: u32) -> js.Value { js.Value.of_u32(x) }
 
 priv fn this_string(mut vm: js.Vm, this: js.Value) -> u32 fails { js.Error } {
@@ -35,7 +35,7 @@ priv fn value_of(mut vm: js.Vm, this: js.Value) -> js.Value fails { js.Error } {
     fail vm.throw_type("not a string")
 }
 
-@inline
+@inline(always)
 priv fn char_code(mut vm: js.Vm, v: js.Value) -> u16 fails { js.Error } {
     let x = vm.to_number(v)?
     js.number.to_uint32(x).to_u16()
@@ -96,14 +96,14 @@ priv fn from_code_point(mut vm: js.Vm, args: js.Args) -> js.Value fails { js.Err
 }
 
 /// ToIntegerOrInfinity.
-@inline
+@inline(always)
 priv fn position(mut vm: js.Vm, v: js.Value) -> f64 fails { js.Error } {
     let x = vm.to_number(v)?.trunc()
     if x != x { 0.0 } else { x }
 }
 
 /// The unit index `x` names in a string of `n` units, if any. `x` is not NaN.
-@inline
+@inline(always)
 priv fn index_in(x: f64, n: u32) -> Option<u32> {
     if x < 0.0 { return .None }
     if x >= n.to_f64() { return .None }
@@ -175,7 +175,7 @@ priv fn clamp_pos(mut vm: js.Vm, v: js.Value, n: u32, default: u32) -> u32 fails
     clamped(x, n)
 }
 
-@inline
+@inline(always)
 priv fn clamped(x: f64, n: u32) -> u32 {
     if x <= 0.0 { return 0 }
     if x >= n.to_f64() { return n }

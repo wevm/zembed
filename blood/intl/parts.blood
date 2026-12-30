@@ -1,0 +1,231 @@
+// Ports src/intl/parts.zig at 6818f0cd: the parts of a formatted value (ECMA-402 15.5.4,
+// PartitionNumberPattern). A part is a type and a span of the text. A formatter that runs out of
+// room reports `full`, and the caller refuses the value instead of writing a cut result.
+namespace intl.parts
+
+@derive(Copy, Eq, Show)
+pub enum Type {
+    Literal
+    Integer
+    Group
+    Decimal
+    Fraction
+    MinusSign
+    PlusSign
+    PercentSign
+    Currency
+    Unit
+    Compact
+    ExponentSeparator
+    ExponentMinusSign
+    ExponentInteger
+    Nan
+    Infinity
+    ApproximatelySign
+    Day
+    Month
+    Year
+    Weekday
+    Era
+    DayPeriod
+    Hour
+    Minute
+    Second
+    FractionalSecond
+    TimeZoneName
+    RelatedYear
+    YearName
+}
+
+/// The type's name in formatToParts.
+pub fn Type.name(t: Type) -> [u8] {
+    match t {
+        .Literal => "literal",
+        .Integer => "integer",
+        .Group => "group",
+        .Decimal => "decimal",
+        .Fraction => "fraction",
+        .MinusSign => "minusSign",
+        .PlusSign => "plusSign",
+        .PercentSign => "percentSign",
+        .Currency => "currency",
+        .Unit => "unit",
+        .Compact => "compact",
+        .ExponentSeparator => "exponentSeparator",
+        .ExponentMinusSign => "exponentMinusSign",
+        .ExponentInteger => "exponentInteger",
+        .Nan => "nan",
+        .Infinity => "infinity",
+        .ApproximatelySign => "approximatelySign",
+        .Day => "day",
+        .Month => "month",
+        .Year => "year",
+        .Weekday => "weekday",
+        .Era => "era",
+        .DayPeriod => "dayPeriod",
+        .Hour => "hour",
+        .Minute => "minute",
+        .Second => "second",
+        .FractionalSecond => "fractionalSecond",
+        .TimeZoneName => "timeZoneName",
+        .RelatedYear => "relatedYear",
+        .YearName => "yearName",
+    }
+}
+
+/// Where a part of a range comes from (formatRangeToParts' `source`).
+@derive(Copy, Eq, Show)
+pub enum From { None, StartRange, EndRange, Shared }
+
+@derive(Copy)
+pub struct Part { ty: Type, start: u64, len: u64, src: From = .None }
+
+pub const MAX_TEXT: u64 = 8192
+pub const MAX_ITEMS: u64 = 768
+
+pub struct Parts { text: Vec<u8> = [], items: Vec<Part> = [], full: bool = false }
+
+pub fn Parts.len(p: Parts) -> u64 { p.items.len() }
+
+pub fn Parts.value(p: Parts, i: u64) -> [u8] {
+    let it = p.items[i]
+    p.text[it.start..it.start + it.len]
+}
+
+/// Appends a part. An empty value adds nothing, and a literal joins a literal before it.
+pub fn Parts.push(mut p: Parts, ty: Type, v: [u8]) { p.push_from(ty, v, From.None) }
+
+pub fn Parts.push_from(mut p: Parts, ty: Type, v: [u8], src: From) {
+    if v.is_empty() { return }
+    let used = p.text.len()
+    let n = p.items.len()
+    if v.len() > MAX_TEXT - used || n == MAX_ITEMS {
+        p.full = true
+        return
+    }
+    p.text.push_bytes(v)
+    if ty == .Literal && n > 0 {
+        let last = p.items[n - 1]
+        if last.ty == .Literal && last.src == src && last.start + last.len == used {
+            p.items[n - 1].len = last.len + v.len()
+            return
+        }
+    }
+    p.items.push(Part { ty, start: used, len: v.len(), src })
+}
+
+pub fn Parts.extend(mut p: Parts, other: Parts) {
+    for i in 0..other.items.len() { p.push_from(other.items[i].ty, other.value(i), other.items[i].src) }
+    if other.full { p.full = true }
+}
+
+/// Appends parts `from` up to `to` of `other`, each marked with `src`.
+pub fn Parts.extend_range(mut p: Parts, other: Parts, from: u64, to: u64, src: From) {
+    assert from <= to
+    assert to <= other.items.len()
+    for i in from..to { p.push_from(other.items[i].ty, other.value(i), src) }
+}
+
+/// Appends a text whose outer spaces and bidi marks are literals and whose rest is a `ty`.
+pub fn Parts.push_trimmed(mut p: Parts, ty: Type, s: [u8]) {
+    let (from, to) = core(s)
+    if from == to { return p.push(.Literal, s) }
+    p.push(.Literal, s[..from])
+    p.push(ty, s[from..to])
+    p.push(.Literal, s[to..])
+}
+
+pub fn Parts.has(p: Parts, ty: Type) -> bool {
+    for it in p.items { if it.ty == ty { return true } }
+    false
+}
+
+/// Removes part `i`.
+pub fn Parts.remove(mut p: Parts, i: u64) {
+    let n = p.items.len()
+    assert i < n
+    p.items.copy_within(i, i + 1, n - i - 1)
+    p.items.truncate(n - 1)
+}
+
+/// Puts part `it` at `i`, moving the parts from there on.
+pub fn Parts.put_at(mut p: Parts, i: u64, it: Part) {
+    let n = p.items.len()
+    assert i <= n
+    p.items.push(it)
+    p.items.copy_within(i + 1, i, n - i)
+    p.items[i] = it
+}
+
+/// Inserts a part at `i` whose text goes to the end of the text.
+pub fn Parts.insert(mut p: Parts, i: u64, ty: Type, v: [u8]) {
+    let used = p.text.len()
+    if v.len() > MAX_TEXT - used || p.items.len() == MAX_ITEMS {
+        p.full = true
+        return
+    }
+    p.text.push_bytes(v)
+    p.put_at(i, Part { ty, start: used, len: v.len() })
+}
+
+/// Replaces the value of part `i`.
+pub fn Parts.set(mut p: Parts, i: u64, v: [u8]) {
+    let used = p.text.len()
+    if v.len() > MAX_TEXT - used {
+        p.full = true
+        return
+    }
+    p.text.push_bytes(v)
+    p.items[i].start = used
+    p.items[i].len = v.len()
+}
+
+pub fn Parts.write_text(p: Parts, mut w: intl.Writer) fails { intl.Error } {
+    for i in 0..p.items.len() { w.put(p.value(i))? }
+}
+
+/// The parts as `type U+0002 value` joined by U+0001, with `type U+0003 source` for a range.
+pub fn Parts.write_encoded(p: Parts, mut w: intl.Writer) fails { intl.Error } {
+    for i in 0..p.items.len() {
+        if i > 0 { w.byte(1)? }
+        w.put(p.items[i].ty.name())?
+        match p.items[i].src {
+            .None => {},
+            .StartRange => w.put("\x03startRange")?,
+            .EndRange => w.put("\x03endRange")?,
+            .Shared => w.put("\x03shared")?,
+        }
+        w.byte(2)?
+        w.put(p.value(i))?
+    }
+}
+
+pub fn Parts.text_eq(a: Parts, b: Parts) -> bool {
+    let x = intl.Writer.new(MAX_TEXT)
+    let y = intl.Writer.new(MAX_TEXT)
+    if (try a.write_text(mut x)) is .Err(_) { return false }
+    if (try b.write_text(mut y)) is .Err(_) { return false }
+    x.text().eq(y.text())
+}
+
+/// A bidi mark: LRM, RLM or ALM.
+pub fn is_bidi(c: u32) -> bool { c == 0x200E || c == 0x200F || c == 0x61C }
+
+fn is_edge(c: u32) -> bool { is_bidi(c) || c == ' ' || c == 0xA0 || c == 0x202F || c == '\t' }
+
+/// The span of `s` without the spaces and bidi marks at its ends.
+pub fn core(s: [u8]) -> (u64, u64) {
+    let start: u64 = 0
+    let end = s.len()
+    while start < end {
+        let .Some(c) = intl.scalar_at(s, start) else { break }
+        if !is_edge(c.cp) { break }
+        start += c.len
+    }
+    while end > start {
+        let .Some(c) = intl.scalar_before(s, end) else { break }
+        if !is_edge(c.cp) { break }
+        end -= c.len
+    }
+    (start, end)
+}

@@ -1,0 +1,192 @@
+// Ports src/intl/plural.zig at 6818f0cd: plural categories (ECMA-402 17, Intl.PluralRules) from
+// CLDR 48's rules, which ICU 78 evaluates. `locale.zint` holds every language's rules as text, and
+// this module evaluates them in place with CLDR's operands (UTS #35 part 3, Plural Operand
+// Meanings).
+//
+// ICU evaluates the rules on doubles: n is the whole value as a double, and i keeps the integer's
+// lowest 18 digits, rounded through a double past 2^53. The operand e is the exponent of a compact
+// or scientific number.
+namespace intl.plural
+
+@derive(Copy, Eq, Show, std.EnumTag)
+pub enum Category { Zero, One, Two, Few, Many, Other }
+
+pub fn Category.name(c: Category) -> [u8] {
+    match c { .Zero => "zero", .One => "one", .Two => "two", .Few => "few", .Many => "many", .Other => "other" }
+}
+
+/// The categories in CLDR's order, which a table's columns follow.
+pub const ALL: [Category; 6] = [.Zero, .One, .Two, .Few, .Many, .Other]
+
+fn category_of(name: [u8]) -> Option<Category> {
+    for c in ALL { if name.eq(c.name()) { return .Some(c) } }
+    .None
+}
+
+@derive(Copy)
+pub struct Operands { n: f64, i: f64, v: f64, w: f64, f: f64, t: f64, e: f64 }
+
+/// The operands of a rounded value times 10^e, the exponent ICU passes as e and c.
+pub fn operands(r: intl.decimal.Rounded, e: i64) -> Operands {
+    let d = r.dec
+    let visible = r.visible()
+    let whole: u64 = 0
+    for k in std.num.max(d.exp - 18, 0)..std.num.max(d.exp, 0) { whole = whole * 10 + d.digit(k).to_u64() }
+    let f: u64 = 0
+    let t: u64 = 0
+    let w: i64 = 0
+    for j in 0..std.num.min(visible, 18) {
+        let c = d.digit(d.exp + j).to_u64()
+        f = f * 10 + c
+        if c != 0 {
+            t = f
+            w = j + 1
+        }
+    }
+    Operands {
+        n: whole_value(d),
+        i: whole.to_f64(),
+        v: visible.to_f64(),
+        w: w.to_f64(),
+        f: f.to_f64(),
+        t: t.to_f64(),
+        e: e.to_f64(),
+    }
+}
+
+/// The absolute value as the nearest double.
+fn whole_value(d: intl.decimal.Dec) -> f64 {
+    if d.is_zero() { return 0.0 }
+    let w = intl.Writer.new(80)
+    let _ = try w.put("0.")
+    for k in 0..std.num.min(d.d.len(), 40) { let _ = try w.byte(d.d[k] + '0') }
+    let _ = try w.byte('e')
+    let _ = try w.int(d.exp)
+    let v = intl.parse_float(w.text())
+    if v.is_nan() { 0.0 } else { v }
+}
+
+/// The category of `ops` by the rules of `lang`, cardinal or ordinal. A language without rules has
+/// only other. ICU tests the rules in its resource order, which sorts the keywords, so fr's many
+/// (e != 0..5) wins over one (i = 0,1) for 5E-1. CLDR's own order lists one first.
+pub fn select(d: intl.data.Source, lang: [u8], ordinal: bool, ops: Operands) -> Category {
+    let .Some(rules) = rules_of(d, lang, ordinal) else { return .Other }
+    let order: [Category; 5] = [.Few, .Many, .One, .Two, .Zero]
+    for want in order {
+        let it = intl.Fields {}
+        while it.next(rules, ';') is .Some(rule) {
+            let .Some(colon) = std.bytes.find_byte_opt(rule, ':') else { continue }
+            if !rule[..colon].eq(want.name()) { continue }
+            if holds(rule[colon + 1..], ops) { return want }
+        }
+    }
+    .Other
+}
+
+/// The rules text of a language, "" for one with only other, or none for one CLDR lacks.
+pub fn rules_of(d: intl.data.Source, lang: [u8], ordinal: bool) -> Option<[u8]> {
+    if lang.len() > 12 { return .None }
+    let key: Vec<u8> = lang.to_vec()
+    key.push_bytes(if ordinal { "-o" } else { "-c" })
+    let table = intl.locale.table_text(d, intl.locale.PLURALS)
+    let hit = intl.locale.find(table, key)
+    if !hit.found { return .None }
+    let text = hit.of(table)
+    .Some(if text.eq("-") { text[1..] } else { text })
+}
+
+/// Whether the rules text of a language, as `rules_of` returns it, has category `c`. Every
+/// language has other.
+pub fn has_category(rules: [u8], c: Category) -> bool {
+    if c == .Other { return true }
+    let it = intl.Fields {}
+    while it.next(rules, ';') is .Some(rule) {
+        let .Some(colon) = std.bytes.find_byte_opt(rule, ':') else { continue }
+        if rule[..colon].eq(c.name()) { return true }
+    }
+    false
+}
+
+/// condition = and_condition ('or' and_condition)*
+fn holds(condition: [u8], ops: Operands) -> bool {
+    let at: u64 = 0
+    while at <= condition.len() {
+        let end = std.bytes.find(condition, at, condition.len(), " or ")
+        if all_hold(condition[at..end], ops) { return true }
+        at = end + 4
+    }
+    false
+}
+
+/// and_condition = relation ('and' relation)*
+fn all_hold(alternative: [u8], ops: Operands) -> bool {
+    let at: u64 = 0
+    while at <= alternative.len() {
+        let end = std.bytes.find(alternative, at, alternative.len(), " and ")
+        if !relation_holds(trimmed(alternative[at..end]), ops) { return false }
+        at = end + 5
+    }
+    true
+}
+
+fn trimmed(s: [u8]) -> [u8] {
+    let from: u64 = 0
+    let to = s.len()
+    while from < to && s[from] == ' ' { from += 1 }
+    while to > from && s[to - 1] == ' ' { to -= 1 }
+    s[from..to]
+}
+
+/// relation = operand ('%' value)? ('=' | '!=') range_list
+fn relation_holds(relation: [u8], ops: Operands) -> bool {
+    let neq = intl.find(relation, "!=")
+    let eq_at = neq ?? intl.end_of(relation, 0, '=')
+    if eq_at == relation.len() { return false }
+    let lhs = trimmed(relation[..eq_at])
+    let rhs = trimmed(relation[eq_at + if neq is .Some(_) { 2 } else { 1 }..])
+    if lhs.is_empty() { return false }
+    let x = match lhs[0] {
+        'n' => ops.n,
+        'i' => ops.i,
+        'v' => ops.v,
+        'w' => ops.w,
+        'f' => ops.f,
+        't' => ops.t,
+        'e' | 'c' => ops.e,
+        _ => { return false },
+    }
+    if std.bytes.find_byte_opt(lhs, '%') is .Some(m) {
+        let modulus = intl.parse_float(trimmed(lhs[m + 1..]))
+        if modulus.is_nan() { return false }
+        x = x.rem_euclid(modulus)
+    }
+    in_list(rhs, x) == (neq is .None)
+}
+
+fn in_list(list: [u8], x: f64) -> bool {
+    let it = intl.Fields {}
+    while it.next(list, ',') is .Some(item) {
+        if intl.find(item, "..") is .Some(dots) {
+            let low = intl.parse_float(item[..dots])
+            let high = intl.parse_float(item[dots + 2..])
+            if x == x.floor() && x >= low && x <= high { return true }
+        } else if x == intl.parse_float(item) {
+            return true
+        }
+    }
+    false
+}
+
+/// The category of a range by CLDR's plural ranges: a pair a language lacks is other.
+pub fn range(d: intl.data.Source, lang: [u8], start: Category, end: Category) -> Category {
+    let .Some(pairs) = intl.locale.lookup(d, intl.locale.PLURAL_RANGES, lang) else { return .Other }
+    let key: Vec<u8> = start.name().to_vec()
+    key.push('-')
+    key.push_bytes(end.name())
+    key.push(':')
+    let it = intl.Fields {}
+    while it.next(pairs, ';') is .Some(p) {
+        if p.starts_with(key) { return category_of(p[key.len()..]) ?? Category.Other }
+    }
+    .Other
+}

@@ -695,13 +695,14 @@ fn objectFields(ctx: *Ctx, comptime mode: Mode, at: u32) void {
                 const before = ctx.top;
                 value(ctx, mode, e);
                 // An element with an inline table is traced at once, while it is in cache, and
-                // pushes only its own values.
+                // pushes only its prototype and its own values.
                 if (ctx.top == before) continue;
                 const el = ctx.stack[before];
                 if (ctx.vm.heap.header(el).kind != .object) continue;
                 const eo = ctx.vm.heap.obj(el);
                 if (eo.class != .plain or eo.props != el + heap_mod.inline_props) continue;
                 ctx.top = before;
+                ref(ctx, mode, &ctx.vm.heap.objMut(el).proto);
                 inlineProps(ctx, mode, el);
             }
         } else ref(ctx, mode, &o.a),

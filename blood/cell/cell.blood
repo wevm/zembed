@@ -14,9 +14,9 @@
 // `the cell ran past its step budget` after `(Limits.max_checks + 1) * 10,000`.
 //
 // Differences from Zig. The cell is pure: `host.blood` states how the host answers it. A `Vm`
-// owns its buffers as vectors, so a cell copies the realm out of the program's read-only data,
-// where Zig maps the executable's pages copy-on-write. A program passes its `Image` to each
-// function that reads the realm, since a cell cannot hold a view of it.
+// owns its buffers as vectors, and the calls that decide when the system fills or takes back their
+// pages go through `Host`. A program passes its `Image` to each function that reads the realm,
+// since a cell cannot hold a view of it.
 namespace cell
 
 pub const EMPTY_CONTEXT: str = "{\"stored\":[],\"room\":1048576}"
@@ -128,6 +128,8 @@ pub struct Cell {
     /// The host's name for this cell's synchronous adapter, or none for a cell without one.
     priv sync_context: Option<u64> = .None
     priv image_id: u64
+    /// The heap's realm pages come from the program's file, so an unread page costs nothing.
+    priv mapped: bool = false
     priv scripts: bool
     priv formatter: bool
 }
@@ -140,6 +142,8 @@ const HANDLER_COUNT: u32 = 4096
 /// pages.
 const MARK_COUNT: u32 = 65_536
 const REGEXP_BYTES: u32 = 262_144
+/// The unit in which a recycled realm compares with its image.
+const PAGE: u64 = 4096
 
 /// The heap of the image's realm.
 fn Image.template(image: Image) -> [u8] { js.engine.stored_heap(image.stored) ?? "" }
@@ -181,12 +185,13 @@ pub fn Cell.open_isolated(memory: u64, fuel: u64, image: Image, locales: u64) ->
     c.isolated = true
     c.fuel = fuel
     c.vm.fuel = fuel
+    c.start_populating()
     c
 }
 
 /// A cell whose heap holds the realm as `js.engine.restore` leaves it, before `begin` changes it,
 /// as `thaw` needs it.
-fn Cell.create(limits: Limits, image: Image) -> Cell fails { Error } {
+fn Cell.create(limits: Limits, image: Image) -> Cell needs { Host } fails { Error } {
     let heap = limits.heap()?
     let vm = js.Vm.new(js.Sizes {
         heap,
@@ -196,7 +201,14 @@ fn Cell.create(limits: Limits, image: Image) -> Cell fails { Error } {
         marks: js.gc.mark_words(heap.to_u64(), MARK_COUNT).to_u32(),
         regexp_scratch: REGEXP_BYTES,
     })
-    restore(mut vm, image, .Image)?
+    // Only the linked image lies in the program's file.
+    let mapping: Mapping = if image.id != 0 {
+        .Copy
+    } else {
+        Host.map_realm(mut vm.heap.bytes.items.slice_mut(0, heap.to_u64()), image.template())
+    }
+    if mapping == .OutOfMemory { fail .OutOfMemory }
+    restore(mut vm, image, if mapping == .Mapped { .Held } else { .Image })?
     assert vm.pinned == vm.heap.top
     Cell {
         vm: move vm,
@@ -204,6 +216,7 @@ fn Cell.create(limits: Limits, image: Image) -> Cell fails { Error } {
         run: cell.run_protocol.State { slice: limits.slice },
         fuel: budget_of(limits.max_checks),
         image_id: image.id,
+        mapped: mapping == .Mapped,
         scripts: image.scripts,
         formatter: image.formatter,
     }
@@ -240,6 +253,7 @@ fn Cell.begin(mut c: Cell) needs { Host } fails { Error } {
     c.sync_context = .None
     c.bind()
     c.start_web()?
+    c.start_populating()
     assert c.vm.fp == 0
 }
 
@@ -268,32 +282,46 @@ pub fn Cell.recycle(mut c: Cell, mut trees: cell.budget.Trees, image: Image) nee
     let template = image.template()
     let len = template.len()
     // Small calls reuse the first page of each frame and register buffer. A deep call or a
-    // collection can touch the rest, so the heap then goes back to the system in one piece.
+    // collection can touch the rest, so those pages then go back to the system in bulk.
     let warm: u64 = if c.prepared.is_some() { 262_144 } else { 65_536 }
-    if c.vm.heap.top.to_u64() > len + warm || c.vm.collections != 0 {
-        c.renew()
-        restore(mut c.vm, image, .Image)?
-    } else {
-        if !c.restore_written(template) {
-            let from = c.vm.heap.frozen.to_u64()
+    let size = c.vm.heap.bytes.len()
+    let keep = std.num.min(size, js.align_up(len + warm, PAGE))
+    let held = true
+    if c.vm.heap.top.to_u64() > keep || c.vm.collections != 0 {
+        c.vm.renew_buffers()
+        held = Host.release(mut c.vm.heap.bytes.items.slice_mut(keep, size))
+        if !held {
+            // Without that call a new heap has untouched pages.
+            c.vm.heap.bytes = []
+            c.vm.heap.bytes = js.zeroed_heap(size.to_u32())
+            c.mapped = false
+        }
+    }
+    // A cell that ran without a collection changed only the realm pages it wrote. Comparing the
+    // pages of a mapped realm leaves the unread ones out of memory, where a copy writes them all.
+    if held && !c.restore_written(template) {
+        let from = c.vm.heap.frozen.to_u64()
+        if c.mapped {
+            c.restore_changed(template, from)
+        } else {
             c.vm.heap.bytes.copy_from_slice(from, template, from, len - from)
         }
-        restore(mut c.vm, image, .Held)?
     }
+    restore(mut c.vm, image, if held { .Held } else { .Image })?
     assert c.vm.heap.top.to_u64() == len
     c.vm.heap.track(len.to_u32())
     c.vm.sources[1].text = move prelude
     c.begin()?
 }
 
-/// Replaces the heap and the marks by untouched pages, freeing the old ones first.
-fn Cell.renew(mut c: Cell) {
-    let len = c.vm.heap.bytes.len()
-    let marks = c.vm.marks.len()
-    c.vm.heap.bytes = []
-    c.vm.heap.bytes = std.Vec.zeroed_u8(len)
-    c.vm.marks = []
-    c.vm.marks = Vec.filled(marks, 0)
+/// Copies back the pages of the realm from `from` up that differ from the image.
+fn Cell.restore_changed(mut c: Cell, template: [u8], from: u64) {
+    let at = from
+    while at < template.len() {
+        let end = std.num.min(js.align_up(at + 1, PAGE), template.len())
+        if c.vm.heap.bytes[at..end] != template[at..end] { c.vm.heap.bytes.copy_from_slice(at, template, at, end - at) }
+        at = end
+    }
 }
 
 /// Copies back the realm pages the finished cell wrote, and returns whether that restored the

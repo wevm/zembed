@@ -1,0 +1,97 @@
+namespace intl.data_tests
+
+/// Reads every string and cell of a file, which stay inside its bytes or trap.
+fn read_all(f: intl.data.File) -> u64 {
+    let sum = f.tag().len()
+    for i in 0..std.num.min(f.strings, 300) { sum += f.string(i.to_u32()).len() }
+    for id in 0..90u32 {
+        let .Some(t) = f.table(id) else { continue }
+        for r in 0..std.num.min(t.rows, 20) { for c in 0..std.num.min(t.columns, 20) { sum += t.text(r, c).len() } }
+    }
+    sum
+}
+
+/// A file with up to three tables of string ids and up to six strings, as `zint.mjs` lays one out.
+fn made(mut t: std.Tape) -> Vec<u8> {
+    let strings = t.uint_span(1, 6)
+    let out: Vec<u8> = Vec.filled(intl.data.HEADER_LEN, 0)
+    out.copy_from_slice(0, b"ZINT\x01\0\x01\0", 0, 8)
+    out.copy_from_slice(24, "de-AT", 0, 5)
+    let tables = t.pick(4)
+    let directory: Vec<u8> = []
+    for id in 0..tables {
+        let columns = t.uint_span(1, 3)
+        let cells = columns * t.pick(4)
+        directory.push_u16_le(id.to_u16() + 1)
+        directory.push_u16_le(columns.to_u16())
+        directory.push_u32_le(cells.to_u32())
+        directory.push_u32_le(out.len().to_u32())
+        for _ in 0..cells { out.push_u16_le(t.pick(strings + 1).to_u16()) }
+    }
+    let ends = out.len()
+    let pool: Vec<u8> = []
+    out.push_u32_le(0)
+    for _ in 0..strings {
+        pool.push_bytes(t.bytes(5))
+        out.push_u32_le(pool.len().to_u32())
+    }
+    out.put_u32_le(72, strings.to_u32())
+    out.put_u32_le(76, ends.to_u32())
+    out.put_u32_le(80, out.len().to_u32())
+    out.push_bytes(pool)
+    out.put_u32_le(84, tables.to_u32())
+    out.put_u32_le(88, out.len().to_u32())
+    out.push_bytes(directory)
+    out
+}
+
+test "an accepted file reads inside its bytes, whatever its header says" (seed: u64, mut t: std.Tape) {
+    let bytes = made(mut t)
+    assert intl.data.open(bytes, intl.data.LOCALE) is .Some(_)
+    for _ in 0..t.uint_span(0, 4) {
+        let at = if t.pick(3) == 0 { t.pick(bytes.len()) } else { 72 + t.pick(20) }
+        bytes[at] = if t.pick(2) == 0 { t.pick(256).to_u8() } else { t.pick(4).to_u8() }
+    }
+    if t.pick(4) == 0 { bytes.truncate(t.pick(bytes.len())) }
+    let sum = match intl.data.open(bytes, intl.data.LOCALE) { .Some(f) => read_all(f), .None => 0 }
+    // Every string is a part of the pool, so each of the 36,300 read is shorter than the file.
+    assert sum <= 36_316 * bytes.len()
+}
+
+test "a reader that trusts the pool's offset is caught" {
+    let proof = verify.check(.{ name: "data_pool", seed: 1, trials: 500 }) { mut t =>
+        let bytes = made(mut t)
+        let end = bytes.len().to_u32() + t.pick(3).to_u32() * 100
+        bytes.put_u32_le(80, end)
+        // The planted bug: a file whose pool starts past its end passes, as in src/intl/data.zig.
+        intl.data.open(bytes, intl.data.LOCALE) is .Some(_) || end.to_u64() <= bytes.len()
+    }
+    verify.breaks("pool", proof, .{}).assert_caught()
+}
+
+test "is_locale takes the repository's files and refuses a changed one" {
+    let world = provide { std.sys.SystemFs } { intl.world_tests.files("de de-AT") }
+    assert intl.data.is_locale(world.bytes[0], "de")
+    assert intl.data.is_locale(world.bytes[1], "de-AT")
+    assert !intl.data.is_locale(world.bytes[1], "de")
+    assert !intl.data.is_locale(world.zones, "")
+    let changed = world.bytes[0].clone()
+    let last = changed.len() - 1
+    changed[last] = changed[last] ^ 1
+    assert !intl.data.is_locale(changed, "de")
+}
+
+test "a supplied file replaces a linked one, and its language is present" {
+    let world = provide { std.sys.SystemFs } { intl.world_tests.files("en de") }
+    let linked: Vec<intl.data.Supplied> = [intl.data.Supplied { tag: "en", bytes: world.bytes[0] }]
+    let files: Vec<intl.data.Supplied> = [intl.data.Supplied { tag: "de", bytes: world.bytes[1] }]
+    let plain = intl.data.Source { english: world.english, locale_tables: world.locale, zones: world.zones, collation: world.collation, linked, files: [] }
+    let more = intl.data.Source { files, ..plain }
+    let request = intl.world_tests.request(["s", "de\nen-GB\nfr", "NumberFormat"])
+    let none: Vec<u8> = []
+    assert (intl.reply(plain, request, 100) ?? none.clone()).view_of().eq("ven-GB")
+    assert (intl.reply(more, request, 100) ?? none.clone()).view_of().eq("vde\nen-GB")
+    // The reply holds 9 bytes, and a room of 8 holds none of it.
+    assert intl.reply(more, request, 9) is .Some(_)
+    assert intl.reply(more, request, 8) is .None
+}

@@ -39,10 +39,6 @@ const ZERO: js.Value = js.Value { raw: 0 }
 @derive(Copy)
 pub enum Step { Called, Value(js.Value), Done }
 
-/// Whether an instruction that failed with `e` runs again, so a caller undoes what it changed.
-@inline
-fn retries(e: js.Error) -> bool { e == .NeedGc || e == .NeedJs }
-
 @inline
 fn state_of(vm: js.Vm, r: js.Value) -> u32 { vm.heap.obj(r.payload()).c }
 
@@ -122,7 +118,7 @@ pub fn advance_generator(mut vm: js.Vm, end: u32, pc: u32) -> Option<js.protocol
 pub fn start(mut vm: js.Vm, end: u32, method: js.Value, next: u32) fails { js.Error } {
     let v = vm.at(end - 1)
     assert vm.is_callable(method)
-    if vm.nh.to_u64() >= vm.handlers.len() { fail vm.throw_range("too many nested try blocks") }
+    if !vm.handlers_fit(1) { fail vm.throw_range("too many nested try blocks") }
     let r = vm.new_object(vm.realm.iterator, .Iter)?
     vm.heap.set_value(r.payload(), v)
     vm.heap.set_a(r.payload(), method.payload())
@@ -134,7 +130,7 @@ pub fn start(mut vm: js.Vm, end: u32, method: js.Value, next: u32) fails { js.Er
     match try js.run.invoke(mut vm, method, v, [], end, next, 0) {
         .Ok(_) => {},
         .Err(e) => {
-            if retries(e) {
+            if e.reruns() {
                 // Restore `[iterable]` so the instruction runs again from the start.
                 vm.nh -= 1
                 vm.sp = end
@@ -199,7 +195,7 @@ fn call_into(mut vm: js.Vm, end: u32, r: js.Value, f: js.Value, pc: u32, state: 
     match try js.run.invoke(mut vm, f, it, [], end - 1, pc, 0) {
         .Ok(_) => {},
         .Err(e) => {
-            if retries(e) { set_state(mut vm, r, before) }
+            if e.reruns() { set_state(mut vm, r, before) }
             fail e
         },
     }
@@ -241,7 +237,7 @@ fn finish_step(mut vm: js.Vm, end: u32, r: js.Value, list: Option<js.Value>, pc:
         },
         .Err(e) => {
             // The step runs again from the getter's value, so put the record back as it was.
-            if retries(e) {
+            if e.reruns() {
                 set_state(mut vm, r, state)
                 hold_result(mut vm, r, res)
             }
@@ -375,7 +371,7 @@ pub fn close_for_return(mut vm: js.Vm, at: u32, m: js.Value, pc: u32) fails { js
     match try js.run.invoke(mut vm, m, it, [], sp, pc, js.FRAME_DISCARD) {
         .Ok(_) => {},
         .Err(e) => {
-            if retries(e) { set_state(mut vm, r, USER_READY) }
+            if e.reruns() { set_state(mut vm, r, USER_READY) }
             fail e
         },
     }
@@ -465,7 +461,7 @@ fn delegate_call(mut vm: js.Vm, end: u32, r: js.Value, pc: u32) -> bool fails { 
     match called {
         .Ok(_) => true,
         .Err(e) => {
-            if retries(e) { set_state(mut vm, r, USER_READY) }
+            if e.reruns() { set_state(mut vm, r, USER_READY) }
             fail e
         },
     }

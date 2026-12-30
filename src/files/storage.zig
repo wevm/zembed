@@ -63,8 +63,11 @@ fn decodeMeta(r: *Reader, kind: u32) Error!fs.Meta {
     if (mode & ~@as(u32, fs.mode_type | 0o7777) != 0) return error.Corrupt;
     const directory = kind == fs.mode_directory;
     if (directory != (mode & fs.mode_type == fs.mode_directory)) return error.Corrupt;
-    if (!directory and mode & fs.mode_type != fs.mode_file and mode & fs.mode_type != fs.mode_link)
-        return error.Corrupt;
+    if (!directory) switch (mode & fs.mode_type) {
+        // A named pipe keeps its name and mode. Its bytes live in the run that opened it.
+        fs.mode_file, fs.mode_link, fs.mode_fifo => {},
+        else => return error.Corrupt,
+    };
     return .{
         .mode = mode,
         .uid = std.mem.readInt(u32, bytes[4..8], .little),

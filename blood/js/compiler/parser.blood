@@ -259,7 +259,9 @@ pub fn Compiler.skip_until(mut c: Compiler, stop: Stop) fails { Error } {
             }
             if s == '(' || s == '[' || s == '{' {
                 if depth < 64 {
-                    let bit: u64 = if opens_statement(c, prev, started, s) { 1 } else { 0 }
+                    // `o.if(x)` calls a method, so its `)` ends a value.
+                    let head = s == '{' || !prev_value
+                    let bit: u64 = if head && opens_statement(c, prev, started, s, stop == .Closing) { 1 } else { 0 }
                     regex_after = (regex_after & ~(1u64 << depth.to_u64())) | (bit << depth.to_u64())
                 }
                 depth += 1
@@ -271,7 +273,7 @@ pub fn Compiler.skip_until(mut c: Compiler, stop: Stop) fails { Error } {
             if s == '/' && !prev_value { c.tok = js.lexer.regexp(c.src, mut c.lex, t.start) }
         }
         if t.kind == .TemplateHead { c.skip_template()? }
-        prev_value = ends_value(c) && !closed_regex
+        prev_value = c.ends_value(prev, prev_value) && !closed_regex
         prev = c.tok
         started = true
         c.advance()?
@@ -280,10 +282,10 @@ pub fn Compiler.skip_until(mut c: Compiler, stop: Stop) fails { Error } {
 
 /// Whether bracket `open`, after token `prev`, closes before a statement: the head of an
 /// `if`, `while`, `for`, or `with`, or a block, which follows `)`, `{`, `}`, `;`, `=>`,
-/// `else`, `do`, `try`, or `finally`, or starts the skipped tokens.
-priv fn opens_statement(c: Compiler, prev: js.lexer.Token, started: bool, open: u8) -> bool {
+/// `else`, `do`, `try`, or `finally`, or starts skipped tokens that are a block's (`body`).
+priv fn opens_statement(c: Compiler, prev: js.lexer.Token, started: bool, open: u8, body: bool) -> bool {
     if open == '[' { return false }
-    if !started { return open == '{' }
+    if !started { return body && open == '{' }
     if prev.kind != .Ident && prev.kind != .Punct { return false }
     let word = c.src[prev.start.to_u64()..prev.end.to_u64()]
     if open == '(' {
@@ -309,14 +311,35 @@ pub fn Compiler.skip_template(mut c: Compiler) fails { Error } {
     }
 }
 
-/// Whether the current token can end an expression, so a `/` after it divides.
-priv fn ends_value(c: Compiler) -> bool {
+/// Whether an operand can follow the current word, so a `/` after it starts a regular expression.
+/// Sloppy code can bind the strict words, and `yield` stays an operator in every scan, since a
+/// skipped generator can hold one.
+priv fn starts_operand(c: Compiler) -> bool {
+    let name = known(c)
+    if name == YIELD { return true }
+    if name <= PUBLIC || c.is("this") || c.is("null") || c.is("true") || c.is("false") { return false }
+    is_reserved(name)
+}
+
+/// Whether the current token can end an expression, so a `/` after it divides. `prev` is the
+/// token before it, of kind `Eof` for none, and `value` holds whether that one ended an
+/// expression.
+pub fn Compiler.ends_value(c: Compiler, prev: js.lexer.Token, value: bool) -> bool {
     match c.tok.kind {
-        .Ident => !is_reserved(known(c)) || c.is("this") || c.is("null") || c.is("true") || c.is("false"),
-        .Number | .String | .TemplateFull | .Regexp | .BigInt | .EscapedIdent => true,
-        .Punct => c.is(")") || c.is("]") || c.is("}"),
+        .Ident => !starts_operand(c) || c.follows(prev, ".") || c.follows(prev, "?."),
+        .Number | .String | .TemplateFull | .Regexp | .BigInt | .EscapedIdent | .PrivateName => true,
+        .Punct => {
+            // An update operator after a value on its line is a postfix (ECMA-262 12.10.1).
+            let postfix = value && !c.tok.newline && (c.is("++") || c.is("--"))
+            postfix || c.is(")") || c.is("]") || c.is("}")
+        },
         _ => false,
     }
+}
+
+/// Whether `prev` is the punctuator `op`.
+pub fn Compiler.follows(c: Compiler, prev: js.lexer.Token, op: [u8]) -> bool {
+    prev.kind == .Punct && (prev.end - prev.start).to_u64() == op.len() && js.lexer.has(c.src, prev.start, op)
 }
 
 /// Skips a block and its braces.

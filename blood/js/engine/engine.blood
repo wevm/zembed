@@ -121,6 +121,9 @@ pub fn reset(mut vm: js.Vm) {
     vm.ask = .None
     vm.ask_value = js.UNDEFINED
     vm.answer = .None
+    vm.given = []
+    vm.given_at = 0
+    vm.answered = false
     vm.request = []
     vm.reply = .None
     vm.reply_blocked = false
@@ -132,7 +135,11 @@ pub fn reset(mut vm: js.Vm) {
     vm.gc_retry = false
     vm.extra_roots = [js.UNDEFINED; 4]
     vm.collections = 0
-    vm.collect_after = js.COLLECTION_WINDOW
+    vm.populated = 0
+    vm.pages_to = 0
+    vm.step_top = 0
+    vm.kept_edges = 0
+    vm.set_collect_after(js.COLLECTION_WINDOW)
     vm.grew = false
     vm.buffer_peak = 0
     vm.buffer_request = 0
