@@ -112,3 +112,52 @@ test "the Node library's fs module reads and changes the runtime's files" {
         std.test.assert_eq_str("text", std.text.from_utf8_lossy(out), r#"{"status":"ok","output":[{"type":"text","text":"[\"a\",\"b\"]"},{"type":"text","text":"hi"}],"logs":[],"stored":{}}"#)
     }
 }
+
+/// How many file calls view `id` makes before one fails, or 300.
+priv fn file_calls(rt: Runtime, id: u64) -> u64 needs { Host, files.Host } {
+    for i in 0..300 {
+        let out: Vec<u8> = []
+        match try rt.file_action(id, false, b"stat", b"{\"path\":\"a\"}", b"", mut out) {
+            .Ok(_) => {},
+            .Err(e) => {
+                assert e == .Limit
+                return i
+            },
+        }
+    }
+    300
+}
+
+/// The calls a run's first action makes.
+priv fn action_calls(image: cell.Image, rt: Runtime, mut s: Steps) -> u64 needs { Host, files.Host } fails { Error } {
+    let _ = s.step(image)?
+    for w in s.take_work() { if w.kind is .Tool { view, .. } { return file_calls(rt, view) } }
+    0
+}
+
+priv fn run_calls(image: cell.Image, rt: Runtime) -> u64 needs { Host, files.Host } fails { Error } {
+    let s = move rt.begin(rt.root(), image, "await tools.web.get(1)", parse_exec("")?)?
+    let done = try action_calls(image, rt, mut s)
+    s.release()
+    done?
+}
+
+priv fn metered(image: cell.Image) -> (u64, u64) needs { Host, files.Host } fails { Error } {
+    let rt = move test_runtime()?
+    let action = try run_calls(image, rt)
+    let owner = file_calls(rt, rt.root())
+    rt.release()
+    (action?, owner)
+}
+
+// The action itself holds one of the run's 256 calls.
+test "an action's file calls count against its run, and the owner's do not" {
+    provide { realm.Linked, Fixed, Absent } {
+        let remotes = Shared.new_mutex(Remotes {})
+        let done = provide { Served(remotes) } { lent { image => try metered(image) } }
+        remotes.release_mutex()
+        let (action, owner) = done?
+        assert action == 255
+        assert owner == 300
+    }
+}
