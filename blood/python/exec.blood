@@ -304,10 +304,7 @@ pub fn Vm.exec(mut vm: Vm, frame: u32, c: u32, op: python.code.Op, arg: u32, pc:
             let item = vm.build_class(frame)?
             vm.push1(0, item, next)
         },
-        .SetupClass => {
-            let outcome = python.object.setup_class(vm, vm.peek(1))
-            vm.dispatch(0, .Ok(outcome), next, pc)?
-        },
+        .SetupClass => vm.drop(0, next),
         .ReturnValue => vm.return_value(vm.peek(1))?,
         .ReturnConst => vm.return_value(vm.const_at(c, arg))?,
         .YieldValue => python.call.yield_value(mut vm, vm.peek(1)),

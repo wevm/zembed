@@ -1,0 +1,243 @@
+// The attributes an instance keeps, from src/python/object.zig at 540b43a6: inline values or a dict.
+namespace python.object
+
+// Inline values. An instance of a Python class with instance dicts starts with its
+// attributes inline, after its slot cells, as CPython's inline values and V8's hidden
+// classes keep them. Field 0 then holds the count `n` of attributes as a small integer,
+// and attribute `i` is named by key `i` of the class's shared keys (`K.keys`), so the
+// instance's insertion order is the keys' order. The instance materializes a dict, stored
+// in field 0 for good, when code reads `__dict__`, deletes an attribute, adds a key out of
+// the shared order or past its reserved values, uses a key that is not an exact string, or
+// changes its class. Field 0 holds `.empty` for a class without instance dicts.
+
+/// The most values an instance keeps inline.
+pub const MAX_INLINE: u32 = 30
+
+/// The index of an instance's first inline value: after its dict cell and its slot cells.
+pub fn inline_base(vm: python.Vm, cls: u32) -> u32 {
+    1 + python.slots.slot_count(vm, cls)
+}
+
+/// The attribute count of an instance whose attributes are inline, or null.
+pub fn inline_count(vm: python.Vm, off: u32) -> Option<u32> {
+    if vm.heap.kind(off) != .Instance { return .None }
+    let count = vm.heap.get(off, 0)
+    if count.is_small() { .Some(count.as_small().to_u32()) } else { .None }
+}
+
+/// The shared keys of a class's inline instances, oldest first.
+pub fn shared_keys(vm: python.Vm, cls: u32) -> python.Vals {
+    let keys = vm.heap.get(cls, python.K_KEYS)
+    if keys == python.NONE { python.NO_VALS } else { python.coll.list_items(vm, keys.as_ref()) }
+}
+
+/// Whether the shared key `k`, an interned string, names the attribute `key`, an exact string.
+priv fn same_key(mut vm: python.Vm, k: python.Value, key: python.Value) -> bool {
+    if k == key { return true }
+    if vm.heap.flags(key.as_ref()) & python.INTERNED != 0 { return false }
+    if python.text.hash_str(mut vm, k.as_ref()) != python.text.hash_str(mut vm, key.as_ref()) { return false }
+    vm.heap.view(python.text.slice(vm, k)) == vm.heap.view(python.text.slice(vm, key))
+}
+
+/// The position of `key`, an exact string, among the first `n` shared keys of `cls`.
+pub fn key_index(mut vm: python.Vm, cls: u32, n: u32, key: python.Value) -> Option<u32> {
+    assert python.text.is_exact_str(vm, key)
+    let keys = shared_keys(vm, cls).sub(0, n)
+    for i in 0..n { if vm.heap.at(keys, i) == key { return .Some(i) } }
+    if vm.heap.flags(key.as_ref()) & python.INTERNED != 0 { return .None }
+    for i in 0..n { if same_key(mut vm, vm.heap.at(keys, i), key) { return .Some(i) } }
+    .None
+}
+
+/// The inline values a new instance of `cls` reserves: the `store_attr` names of each
+/// `__init__` along its method resolution order, since an `__init__` usually calls its base's.
+/// An instance that outgrows them raises the count for later instances.
+pub fn inline_cap(mut vm: python.Vm, cls: u32) -> u32 fails { python.Error } {
+    let known = vm.heap.get(cls, python.K_INLINE_CAP)
+    if known.is_small() { return known.as_small().to_u32() }
+    let n: u32 = 0
+    let order = mro(vm, cls)
+    for i in 0..order.n {
+        let dict = vm.heap.get(vm.heap.at(order, i).as_ref(), python.K_DICT).as_ref()
+        let .Some(init) = python.coll.dict_get(mut vm, dict, vm.name(.Init))? else { continue }
+        if !is_kind(vm, init, .Function) { continue }
+        n += stored_names(vm, vm.heap.get(init.as_ref(), python.FN_CODE).as_ref())
+    }
+    n = std.num.min(n, MAX_INLINE)
+    vm.heap.set(cls, python.K_INLINE_CAP, python.int(n.to_i64()))
+    n
+}
+
+/// The count of distinct names a code's `store_attr` instructions store, at most `MAX_INLINE`.
+priv fn stored_names(vm: python.Vm, c: u32) -> u32 {
+    let bytes = vm.heap.view(vm.heap.data(vm.heap.get(c, python.C_BYTECODE).as_ref()))
+    let seen: Vec<u32> = []
+    let pc: u32 = 0
+    while pc.to_u64() < bytes.len() && seen.len() < MAX_INLINE.to_u64() {
+        let op = python.code.op_at(bytes[pc].to_u32())
+        if op == .StoreAttr {
+            let name = python.code.read_arg(bytes, pc)
+            if python.index_of(seen, name).is_none() { seen.push(name) }
+        }
+        pc += op.size()
+    }
+    seen.len().to_u32()
+}
+
+/// Raises the values that later instances of `cls` reserve, after one outgrew its own.
+priv fn grow_cap(mut vm: python.Vm, cls: u32, need: u32) {
+    let known = vm.heap.get(cls, python.K_INLINE_CAP)
+    let now = if known.is_small() { known.as_small() } else { 0 }
+    vm.heap.set(cls, python.K_INLINE_CAP, python.int(std.num.min(std.num.max(now, need.to_i64()), MAX_INLINE.to_i64())))
+}
+
+/// Moves an inline instance's attributes into a new dict in field 0, in insertion order,
+/// and clears the inline values. The allocation comes first, so a collection leaves the
+/// instance unchanged.
+priv fn materialize(mut vm: python.Vm, off: u32) -> u32 fails { python.Error } {
+    let n = python.must(inline_count(vm, off))
+    let d = python.coll.new_dict(mut vm, n)?.as_ref()
+    let cls = vm.heap.cls(off)
+    let keys = shared_keys(vm, cls)
+    let inline = vm.heap.values(off).from(inline_base(vm, cls))
+    for i in 0..n { python.coll.dict_set(mut vm, d, vm.heap.at(keys, i), vm.heap.at(inline, i))? }
+    vm.heap.fill_vals(inline, python.EMPTY)
+    vm.heap.set(off, 0, python.ref(d))
+    assert python.coll.dict_len(vm, d) == n
+    d
+}
+
+/// Appends `key` to the shared keys of `cls`, interned, and returns the stored key.
+priv fn add_shared_key(mut vm: python.Vm, cls: u32, key: python.Value) -> python.Value fails { python.Error } {
+    let shared = python.text.intern_at(mut vm, python.text.slice(vm, key))?
+    if vm.heap.get(cls, python.K_KEYS) == python.NONE {
+        vm.heap.set(cls, python.K_KEYS, python.coll.new_list(mut vm, python.NO_VALS)?)
+    }
+    python.coll.list_append(mut vm, vm.heap.get(cls, python.K_KEYS).as_ref(), shared)?
+    shared
+}
+
+/// Stores `obj.key = value` in an inline instance, or returns false when the instance must
+/// materialize its dict first. A new key extends the shared keys when the instance holds
+/// all of them, or matches the next one.
+pub fn inline_store(
+    mut vm: python.Vm, off: u32, key: python.Value, value: python.Value,
+) -> bool fails { python.Error } {
+    let n = python.must(inline_count(vm, off))
+    let cls = vm.heap.cls(off)
+    if !python.text.is_exact_str(vm, key) { return false }
+    let base = inline_base(vm, cls)
+    if key_index(mut vm, cls, n, key) is .Some(at) {
+        vm.heap.set(off, base + at, value)
+        return true
+    }
+    if n >= vm.heap.values(off).n - base {
+        grow_cap(mut vm, cls, n + 1)
+        return false
+    }
+    let keys = shared_keys(vm, cls)
+    if n < keys.n {
+        if !same_key(mut vm, vm.heap.at(keys, n), key) { return false }
+    } else {
+        assert n == keys.n
+        let _ = add_shared_key(mut vm, cls, key)?
+    }
+    vm.heap.set(off, base + n, value)
+    vm.heap.set(off, 0, python.int((n + 1).to_i64()))
+    true
+}
+
+/// `obj.key` from the instance's own attributes, inline or in its dict, or null.
+pub fn instance_get(
+    mut vm: python.Vm, obj: python.Value, key: python.Value,
+) -> Option<python.Value> fails { python.Error } {
+    if !obj.is_ref() { return .None }
+    let off = obj.as_ref()
+    if inline_count(vm, off) is .Some(n) {
+        if python.text.is_exact_str(vm, key) {
+            let cls = vm.heap.cls(off)
+            let .Some(at) = key_index(mut vm, cls, n, key) else { return .None }
+            return .Some(vm.heap.get(off, inline_base(vm, cls) + at))
+        }
+        let _ = materialize(mut vm, off)?
+    }
+    let .Some(d) = instance_dict(vm, obj) else { return .None }
+    python.coll.dict_get(mut vm, d, key)?
+}
+
+/// Deletes `obj.key` from the instance's own attributes. Returns null when the object keeps
+/// no attributes, else whether the key was there.
+pub fn instance_delete(mut vm: python.Vm, obj: python.Value, key: python.Value) -> Option<bool> fails { python.Error } {
+    if obj.is_ref() {
+        if inline_count(vm, obj.as_ref()) is .Some(n) {
+            let off = obj.as_ref()
+            let cls = vm.heap.cls(off)
+            if python.text.is_exact_str(vm, key) && key_index(mut vm, cls, n, key).is_none() { return .Some(false) }
+            let _ = materialize(mut vm, off)?
+        }
+    }
+    let .Some(d) = instance_dict(vm, obj) else { return .None }
+    .Some(python.coll.dict_delete(mut vm, d, key)?)
+}
+
+/// Gives an inline instance a dict before its class changes, since its shared keys belong
+/// to the old class.
+pub fn detach_keys(mut vm: python.Vm, obj: python.Value) fails { python.Error } {
+    if !obj.is_ref() { return }
+    if inline_count(vm, obj.as_ref()).is_none() { return }
+    let _ = materialize(mut vm, obj.as_ref())?
+    assert inline_count(vm, obj.as_ref()).is_none()
+}
+
+/// The index of the field that holds the object's instance dict, or none when it keeps none: a class
+/// whose `__slots__` leaves out `__dict__` uses the field for its slots.
+priv fn dict_field(vm: python.Vm, off: u32) -> Option<u32> {
+    match vm.heap.kind(off) {
+        .Instance | .Module => .Some(0),
+        .Function => .Some(python.FN_DICT),
+        .Exception => .Some(EX_DICT),
+        .Class => .Some(python.K_DICT),
+        _ => {
+            if vm.heap.flags(off) & python.HAS_DICT == 0 || dict_hidden(vm, off) { return .None }
+            .Some(vm.heap.values(off).n - 1)
+        },
+    }
+}
+
+/// Whether the dict cell of an object belongs to its slots.
+priv fn dict_hidden(vm: python.Vm, off: u32) -> bool {
+    layout(vm, vm.heap.cls(off)) & (python.BUILTIN_CLASS | python.INSTANCE_DICT) == 0
+}
+
+/// The instance dict of an object, or none when it has none or keeps its attributes inline.
+pub fn instance_dict(vm: python.Vm, v: python.Value) -> Option<u32> {
+    if !v.is_ref() { return .None }
+    let dict = vm.heap.get(v.as_ref(), dict_field(vm, v.as_ref())?)
+    if dict.is_ref() { .Some(dict.as_ref()) } else { .None }
+}
+
+/// The instance dict of an object, made on its first use, or none for an object that keeps none.
+pub fn ensure_dict(mut vm: python.Vm, v: python.Value) -> Option<u32> fails { python.Error } {
+    if instance_dict(vm, v) is .Some(d) { return .Some(d) }
+    if !v.is_ref() { return .None }
+    let off = v.as_ref()
+    if inline_count(vm, off).is_some() { return .Some(materialize(mut vm, off)?) }
+    if dict_hidden(vm, off) { return .None }
+    let .Some(field) = dict_field(vm, off) else { return .None }
+    if vm.heap.get(off, field) == python.EMPTY && vm.heap.kind(off) == .Instance { return .None }
+    let d = python.coll.new_dict(mut vm, 0)?
+    vm.heap.set(off, field, d)
+    .Some(d.as_ref())
+}
+
+/// `obj.__dict__ = value`: replaces the instance dict. Returns false for an object without one.
+pub fn set_instance_dict(mut vm: python.Vm, obj: python.Value, value: python.Value) -> bool fails { python.Error } {
+    if ensure_dict(mut vm, obj)?.is_none() { return false }
+    if !is_kind(vm, value, .Dict) {
+        fail vm.type_error(python.cat([
+            b"__dict__ must be set to a dictionary, not a '", vm.heap.view(type_name(vm, value)), b"'",
+        ]))
+    }
+    vm.heap.set(obj.as_ref(), python.must(dict_field(vm, obj.as_ref())), value)
+    true
+}

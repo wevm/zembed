@@ -1,0 +1,672 @@
+// Attribute lookup, assignment and deletion with descriptors, from src/python/object.zig at 540b43a6.
+namespace python.object
+
+/// True when the attribute is a data descriptor: a property, or a Python object whose class
+/// defines `__set__` or `__delete__`.
+priv fn is_data_descriptor(mut vm: python.Vm, attr: python.Value) -> bool fails { python.Error } {
+    if is_kind(vm, attr, .Property) { return true }
+    if !attr.is_ref() { return false }
+    if python.slots.is_member(vm, attr) { return true }
+    let cls = class_of(vm, attr)
+    if is_builtin_class(vm, cls) { return false }
+    if lookup_class(mut vm, cls, vm.name(.Set))?.is_some() { return true }
+    lookup_class(mut vm, cls, vm.name(.Delete))?.is_some()
+}
+
+priv fn has_get(mut vm: python.Vm, attr: python.Value) -> bool fails { python.Error } {
+    if !attr.is_ref() { return false }
+    let cls = class_of(vm, attr)
+    if is_builtin_class(vm, cls) { return false }
+    lookup_class(mut vm, cls, vm.name(.Get))?.is_some()
+}
+
+/// True for a function that binds its receiver when found on a class.
+priv fn is_method_function(vm: python.Vm, v: python.Value) -> bool {
+    is_kind(vm, v, .Function) && vm.heap.flags(v.as_ref()) & python.UNBOUND == 0
+}
+
+pub fn bind_method(mut vm: python.Vm, func: python.Value, self_: python.Value) -> python.Value fails { python.Error } {
+    let m = vm.heap.alloc_values(.Method, vm.class(.Method), 2, python.NONE)?
+    vm.heap.set(m, 0, func)
+    vm.heap.set(m, 1, self_)
+    python.ref(m)
+}
+
+/// True for an unbound native of a class, a method descriptor that binds its receiver. A
+/// builtin function stored on a class stays unbound, as in CPython.
+priv fn is_method_native(vm: python.Vm, v: python.Value) -> bool {
+    if !is_kind(vm, v, .Native) { return false }
+    if vm.heap.get(v.as_ref(), 1) != python.EMPTY { return false }
+    class_of(vm, v) == vm.class(.MethodDescriptor)
+}
+
+/// A method descriptor bound to `self`, as a builtin method.
+pub fn bind_native(
+    mut vm: python.Vm, native: python.Value, self_: python.Value,
+) -> python.Value fails { python.Error } {
+    let off = native.as_ref()
+    let n = vm.heap.alloc_values(.Native, vm.class(.BuiltinFunction), 3, python.NONE)?
+    vm.heap.set(n, 0, vm.heap.get(off, 0))
+    vm.heap.set(n, 1, self_)
+    vm.heap.set(n, 2, vm.heap.get(off, 2))
+    python.ref(n)
+}
+
+/// Apply the descriptor protocol to a class attribute found for `obj` of class `cls`.
+priv fn bind(
+    mut vm: python.Vm, attr: python.Value, obj: python.Value, cls: u32,
+) -> python.Outcome fails { python.Error } {
+    if !attr.is_ref() { return .Value(attr) }
+    let off = attr.as_ref()
+    match vm.heap.kind(off) {
+        .Function => .Value(if is_method_function(vm, attr) { bind_method(mut vm, attr, obj)? } else { attr }),
+        .Native => .Value(if is_method_native(vm, attr) { bind_native(mut vm, attr, obj)? } else { attr }),
+        .Classmethod => .Value(bind_any(mut vm, vm.heap.get(off, 0), python.ref(cls))?),
+        .Staticmethod => .Value(vm.heap.get(off, 0)),
+        .Property => {
+            let getter = vm.heap.get(off, 0)
+            if getter == python.NONE { fail vm.raise_msg(.AttributeError, b"property has no getter") }
+            python.call.prepare(mut vm, getter, python.EMPTY, vm.vals([obj]), python.NONE)?
+        },
+        _ => {
+            if python.slots.is_member(vm, attr) { return .Value(python.slots.get(mut vm, off, obj)?) }
+            call_get(mut vm, attr, obj, python.ref(cls))?
+        },
+    }
+}
+
+/// A descriptor's value for `obj`, through its `__get__` when its class has one.
+priv fn call_get(
+    mut vm: python.Vm, attr: python.Value, obj: python.Value, owner: python.Value,
+) -> python.Outcome fails { python.Error } {
+    if !has_get(mut vm, attr)? { return .Value(attr) }
+    vm.prelude_call(b"_descr_get", vm.vals([attr, obj, owner]))?
+}
+
+/// The attribute `attr` read from the class `owner` itself: class methods bind to it, and functions
+/// stay plain.
+priv fn bind_to_class(
+    mut vm: python.Vm, attr: python.Value, owner: python.Value,
+) -> python.Outcome fails { python.Error } {
+    if !attr.is_ref() { return .Value(attr) }
+    match vm.heap.kind(attr.as_ref()) {
+        .Classmethod => .Value(bind_any(mut vm, vm.heap.get(attr.as_ref(), 0), owner)?),
+        .Staticmethod => .Value(vm.heap.get(attr.as_ref(), 0)),
+        .Function | .Native | .Property => .Value(attr),
+        _ => call_get(mut vm, attr, python.NONE, owner)?,
+    }
+}
+
+priv fn bind_any(mut vm: python.Vm, func: python.Value, self_: python.Value) -> python.Value fails { python.Error } {
+    if is_kind(vm, func, .Native) && vm.heap.get(func.as_ref(), 1) == python.EMPTY {
+        return bind_native(mut vm, func, self_)?
+    }
+    bind_method(mut vm, func, self_)?
+}
+
+/// Whether `v` can be called, as `callable` reports.
+pub fn is_callable(mut vm: python.Vm, v: python.Value) -> bool fails { python.Error } {
+    if !v.is_ref() { return false }
+    match vm.heap.kind(v.as_ref()) {
+        .Function | .Method | .Native | .Class => true,
+        _ => lookup_class(mut vm, class_of(vm, v), vm.name(.Call))?.is_some(),
+    }
+}
+
+pub fn get_attr(mut vm: python.Vm, obj: python.Value, key: python.Value) -> python.Outcome fails { python.Error } {
+    vm.charge(1)?
+    if is_class(vm, obj) { return get_class_attr(mut vm, obj.as_ref(), key)? }
+    if is_kind(vm, obj, .Super) { return super_get_attr(mut vm, obj, key)? }
+    let cls = class_of(vm, obj)
+    let module = is_kind(vm, obj, .Module)
+    if !is_builtin_class(vm, cls) {
+        let ga = lookup_class(mut vm, cls, vm.name(.Getattribute))?
+        let custom = if ga is .Some(g) { !is_kind(vm, g, .Native) } else { false }
+        // An AttributeError from `__getattribute__` or a data descriptor falls back to
+        // `__getattr__`, as CPython's `slot_tp_getattr_hook`. A ModuleType subclass's hook
+        // follows the module's own lookup, which ends in its PEP 562 `__getattr__`.
+        if lookup_class(mut vm, cls, vm.name(.Getattr))? is .Some(hook) {
+            let attr: Option<python.Value> = if custom || module { .None } else { lookup_class(mut vm, cls, key)? }
+            let descriptor = if attr is .Some(a) { is_data_descriptor(mut vm, a)? } else { false }
+            if custom || descriptor || module {
+                return vm.prelude_call(b"_getattr_hooked", vm.vals([obj, key, hook]))?
+            }
+        } else if custom {
+            return vm.prelude_call(b"_getattribute_call", vm.vals([obj, key, python.must(ga)]))?
+        }
+    }
+    assert !is_class(vm, obj)
+    if module { return get_module_attr(mut vm, obj, key)? }
+    lookup_attr(mut vm, obj, key, true)?
+}
+
+/// Where `obj.key` lives when attribute access reads it straight from the instance. None when
+/// anything else could answer first or instead: a `__getattribute__` or `__getattr__` in Python, a
+/// data descriptor of that name, or a key that is not the dict's own interned entry. The answer
+/// holds while `vm.attr_epoch` stands, since class dicts and collections advance it.
+@derive(Copy)
+pub struct Plain {
+    cls: u32
+    /// The entry in the dict, the shared key of an inline value, or the field of a slot.
+    at: u32
+    /// The field of the first inline value, for `where_ == .Values`.
+    base: u32 = 0
+    where_: Where = .Dict
+}
+
+/// Where a plain attribute lives: an instance dict entry, an inline value, or a slot cell.
+/// A `Property` site records a class's property, whose getter a read calls.
+@derive(Copy, Eq, Show, std.EnumTag)
+@repr(u8)
+pub enum Where {
+    Dict
+    Values
+    Slot
+    Property
+}
+
+/// The class of `obj` when it is an instance of a class written in Python whose special method `hook`
+/// is native, and which has no `also` at all.
+priv fn plain_class(
+    mut vm: python.Vm, obj: python.Value, hook: python.Name, also: Option<python.Name>,
+) -> Option<u32> fails { python.Error } {
+    if !is_kind(vm, obj, .Instance) { return .None }
+    let cls = class_of(vm, obj)
+    if is_builtin_class(vm, cls) { return .None }
+    if lookup_class(mut vm, cls, vm.name(hook))? is .Some(method) {
+        if !is_kind(vm, method, .Native) { return .None }
+    }
+    if also is .Some(name) { if lookup_class(mut vm, cls, vm.name(name))?.is_some() { return .None } }
+    .Some(cls)
+}
+
+/// The slot cell of the member `attr`.
+priv fn plain_slot(vm: python.Vm, cls: u32, attr: python.Value) -> Option<Plain> {
+    .Some(Plain { cls, at: python.slots.cell_index(vm, attr.as_ref(), cls)?, where_: .Slot })
+}
+
+/// The inline value or the dict entry that holds `obj.key`.
+priv fn plain_value(
+    mut vm: python.Vm, obj: python.Value, cls: u32, key: python.Value,
+) -> Option<Plain> fails { python.Error } {
+    if inline_count(vm, obj.as_ref()) is .Some(n) {
+        if !python.text.is_exact_str(vm, key) { return .None }
+        let .Some(at) = key_index(mut vm, cls, n, key) else { return .None }
+        if vm.heap.at(shared_keys(vm, cls), at) != key { return .None }
+        return .Some(Plain { cls, at, base: inline_base(vm, cls), where_: .Values })
+    }
+    let .Some(d) = instance_dict(vm, obj) else { return .None }
+    if vm.heap.kind(d) != .Dict { return .None }
+    let .Some(at) = python.coll.dict_index(mut vm, d, key)? else { return .None }
+    if vm.heap.at(python.coll.entries(vm, d), at * 3 + 1) != key { return .None }
+    .Some(Plain { cls, at })
+}
+
+pub fn plain_instance_attr(
+    mut vm: python.Vm, obj: python.Value, key: python.Value,
+) -> Option<Plain> fails { python.Error } {
+    let .Some(cls) = plain_class(mut vm, obj, .Getattribute, .Some(.Getattr))? else { return .None }
+    if lookup_class(mut vm, cls, key)? is .Some(attr) {
+        if python.slots.is_member(vm, attr) { return plain_slot(vm, cls, attr) }
+        if is_data_descriptor(mut vm, attr)? { return .None }
+    }
+    if names(vm, key, b"__dict__") || names(vm, key, b"__weakref__") { return .None }
+    plain_value(mut vm, obj, cls, key)?
+}
+
+/// The property that answers `obj.key` by calling its getter, a Python function, as
+/// `get_attr` reaches it through `lookup_attr` and `bind`: an instance of a Python class with
+/// no Python `__getattribute__` or `__getattr__`. None otherwise. The answer depends on the
+/// class alone, since a data descriptor wins over the instance dict, and holds while
+/// `vm.attr_epoch` stands.
+pub fn plain_property(
+    mut vm: python.Vm, obj: python.Value, key: python.Value,
+) -> Option<python.Value> fails { python.Error } {
+    let .Some(cls) = plain_class(mut vm, obj, .Getattribute, .Some(.Getattr))? else { return .None }
+    let .Some(attr) = lookup_class(mut vm, cls, key)? else { return .None }
+    if !is_kind(vm, attr, .Property) { return .None }
+    if is_kind(vm, vm.heap.get(attr.as_ref(), 0), .Function) { .Some(attr) } else { .None }
+}
+
+/// Where `obj.key = value` lands when attribute assignment writes an existing entry of the
+/// instance. None when a `__setattr__` in Python or a data descriptor of that name would take the
+/// store, or the instance lacks the key. The answer holds while `vm.attr_epoch` stands.
+pub fn plain_instance_store(
+    mut vm: python.Vm, obj: python.Value, key: python.Value,
+) -> Option<Plain> fails { python.Error } {
+    let .Some(cls) = plain_class(mut vm, obj, .Setattr, .None)? else { return .None }
+    if lookup_class(mut vm, cls, key)? is .Some(attr) {
+        if python.slots.is_member(vm, attr) { return plain_slot(vm, cls, attr) }
+        if is_data_descriptor(mut vm, attr)? { return .None }
+    }
+    if names(vm, key, b"__dict__") { return .None }
+    plain_value(mut vm, obj, cls, key)?
+}
+
+/// Whether the string `key` reads `text`.
+pub fn names(vm: python.Vm, key: python.Value, text: [u8]) -> bool {
+    vm.heap.view(python.text.slice(vm, key)) == text
+}
+
+/// `object.__getattribute__`: data descriptors, the instance dict, then other class
+/// attributes. Unlike attribute access, it does not call `__getattr__`.
+pub fn generic_get_attr(
+    mut vm: python.Vm, obj: python.Value, key: python.Value,
+) -> python.Outcome fails { python.Error } {
+    lookup_attr(mut vm, obj, key, false)?
+}
+
+priv fn lookup_attr(
+    mut vm: python.Vm, obj: python.Value, key: python.Value, hooked: bool,
+) -> python.Outcome fails { python.Error } {
+    if is_class(vm, obj) { return get_class_attr(mut vm, obj.as_ref(), key)? }
+    if is_kind(vm, obj, .Module) { return get_module_attr(mut vm, obj, key)? }
+    let cls = class_of(vm, obj)
+    let attr = lookup_class(mut vm, cls, key)?
+    if attr is .Some(a) {
+        if is_data_descriptor(mut vm, a)? {
+            if is_kind(vm, a, .Property) { return bind(mut vm, a, obj, cls)? }
+            if python.slots.is_member(vm, a) { return .Value(python.slots.get(mut vm, a.as_ref(), obj)?) }
+            return vm.prelude_call(b"_descr_get", vm.vals([a, obj, python.ref(cls)]))?
+        }
+    }
+    if attr.is_none() && names(vm, key, b"__dict__") {
+        // The `__dict__` descriptor of every class whose instances carry a dict.
+        if ensure_dict(mut vm, obj)? is .Some(d) { return .Value(python.ref(d)) }
+    }
+    // The `__weakref__` descriptor of a class whose instances accept weak references.
+    if attr.is_none() && names(vm, key, b"__weakref__") {
+        if layout(vm, cls) & (python.BUILTIN_CLASS | python.WEAKREFABLE) == python.WEAKREFABLE {
+            return .Value(python.NONE)
+        }
+    }
+    if instance_get(mut vm, obj, key)? is .Some(v) { return .Value(v) }
+    if attr is .Some(a) { return bind(mut vm, a, obj, cls)? }
+    // A bound method forwards other attributes to its function, as CPython's
+    // `method_getattro`, so `obj.method.__code__` reads the function's code.
+    if is_kind(vm, obj, .Method) { return get_attr(mut vm, vm.heap.get(obj.as_ref(), 0), key)? }
+    if hooked && !is_builtin_class(vm, cls) {
+        if lookup_class(mut vm, cls, vm.name(.Getattr))? is .Some(hook) {
+            return vm.prelude_call(b"_getattr_hook", vm.vals([obj, key, hook]))?
+        }
+    }
+    fail attribute_error(mut vm, obj, key)
+}
+
+/// An attribute through `super`: the receiver type's MRO after the start class.
+pub fn super_get_attr(
+    mut vm: python.Vm, sup: python.Value, key: python.Value,
+) -> python.Outcome fails { python.Error } {
+    let obj = vm.heap.get(sup.as_ref(), 1)
+    let obj_type = vm.heap.get(sup.as_ref(), 2)
+    if super_find(mut vm, sup, key)? is .Some(attr) {
+        if obj == obj_type { return bind_to_class(mut vm, attr, obj)? }
+        return bind(mut vm, attr, obj, obj_type.as_ref())?
+    }
+    let cls = class_of(vm, sup)
+    if lookup_class(mut vm, cls, key)? is .Some(attr) { return bind(mut vm, attr, sup, cls)? }
+    fail vm.raise_fmt(.AttributeError, python.cat([
+        b"'super' object has no attribute '", vm.heap.view(python.text.slice(vm, key)), b"'",
+    ]))
+}
+
+/// The attribute `key` of the first class after the start class in the receiver type's
+/// order, or none. A super object without a receiver, and `__class__`, find nothing there.
+priv fn super_find(
+    mut vm: python.Vm, sup: python.Value, key: python.Value,
+) -> Option<python.Value> fails { python.Error } {
+    let start = vm.heap.get(sup.as_ref(), 0)
+    let obj_type = vm.heap.get(sup.as_ref(), 2)
+    if obj_type == python.NONE || names(vm, key, b"__class__") { return .None }
+    let order = mro(vm, obj_type.as_ref())
+    for i in 0..order.n { if vm.heap.at(order, i) == start { return first_in(mut vm, order.from(i + 1), key)? } }
+    .None
+}
+
+/// The function and receiver for `load_method` on a super object bound to an instance, when
+/// the attribute `superFind` finds is a method function. Null sends the lookup through
+/// `superGetAttr`, which would bind the same pair.
+pub fn super_method(
+    mut vm: python.Vm, sup: python.Value, key: python.Value,
+) -> Option<[python.Value; 2]> fails { python.Error } {
+    let obj = vm.heap.get(sup.as_ref(), 1)
+    if obj == vm.heap.get(sup.as_ref(), 2) { return .None }
+    let .Some(attr) = super_find(mut vm, sup, key)? else { return .None }
+    if is_method_function(vm, attr) { .Some([attr, obj]) } else { .None }
+}
+
+priv fn attribute_error(mut vm: python.Vm, obj: python.Value, key: python.Value) -> python.Error {
+    attribute_error_msg(mut vm, obj, key, python.cat([
+        b"'", vm.heap.view(type_name(vm, obj)), b"' object has no attribute '",
+        vm.heap.view(python.text.slice(vm, key)), b"'",
+    ]))
+}
+
+/// Raise AttributeError with `msg`, naming the attribute and the object for suggestions.
+priv fn attribute_error_msg(mut vm: python.Vm, obj: python.Value, key: python.Value, msg: [u8]) -> python.Error {
+    match try new_attribute_error(mut vm, obj, key, if msg.len() <= 512 { msg } else { b"attribute missing"[..] }) {
+        .Ok(e) => vm.throw(e),
+        .Err(e) => e,
+    }
+}
+
+priv fn new_attribute_error(
+    mut vm: python.Vm, obj: python.Value, key: python.Value, msg: [u8],
+) -> python.Value fails { python.Error } {
+    let message = python.text.new_str(mut vm, msg)?
+    let e = new_exception(mut vm, vm.class(.AttributeError), vm.vals([message]))?
+    set_exc_attr(mut vm, e, vm.name(.PlainName), key)?
+    let name = python.text.intern(mut vm, b"obj")?
+    set_exc_attr(mut vm, e, name, obj)?
+    e
+}
+
+/// A class's missing attribute, as CPython's `type_setattro` reports it, with the name and
+/// the class for suggestions.
+pub fn class_attribute_error(mut vm: python.Vm, obj: python.Value, key: python.Value) -> python.Error {
+    attribute_error_msg(mut vm, obj, key, python.cat([
+        b"type object '", vm.heap.view(class_name(vm, obj.as_ref())), b"' has no attribute '",
+        vm.heap.view(python.text.slice(vm, key)), b"'",
+    ]))
+}
+
+priv fn get_module_attr(
+    mut vm: python.Vm, obj: python.Value, key: python.Value,
+) -> python.Outcome fails { python.Error } {
+    let d = module_dict(vm, obj.as_ref())
+    if python.coll.dict_get(mut vm, d, key)? is .Some(v) {
+        // A lazy import the module binds imports on its first read from outside (PEP 810).
+        if vm.is_lazy_import(v)? {
+            return vm.prelude_call(b"_lazy_reify_attr", vm.vals([python.ref(d), key, v]))?
+        }
+        return .Value(v)
+    }
+    if names(vm, key, b"__dict__") { return .Value(python.ref(d)) }
+    if names(vm, key, b"__class__") { return .Value(python.ref(class_of(vm, obj))) }
+    // A module's annotations come from its `__annotate__` on first read (PEP 649).
+    if key == vm.name(.Annotations) || names(vm, key, b"__annotations__") {
+        return vm.prelude_call(b"_module_annotations", vm.vals([obj]))?
+    }
+    // The module type's attributes come next, as CPython's generic lookup finds `__dir__`.
+    let cls = class_of(vm, obj)
+    if lookup_class(mut vm, cls, key)? is .Some(a) { return bind(mut vm, a, obj, cls)? }
+    // A pending lazy submodule answers before the module's `__getattr__` (PEP 810).
+    if vm.lazy_imports {
+        return vm.prelude_call(b"_lazy_module_getattr", vm.vals([obj, key]))?
+    }
+    if python.coll.dict_get(mut vm, d, vm.name(.Getattr))? is .Some(hook) {
+        return python.call.prepare(mut vm, hook, python.EMPTY, vm.vals([key]), python.NONE)?
+    }
+    let module = python.coll.dict_get(mut vm, d, vm.name(.Name))? ?? python.NONE
+    let named = python.text.is_str(vm, module)
+    // A module with a spec names the likely cause in its message, as CPython's module getattr.
+    // The prelude's own start reads modules before it defines the helper.
+    let helper = vm.static_name(b"_module_getattr_error")?
+    if named && python.coll.dict_get(mut vm, d, vm.name(.Spec))?.is_some() {
+        let prelude = vm.roots.prelude
+        if python.coll.dict_get(mut vm, prelude, helper)?.is_some() {
+            return vm.prelude_call(b"_module_getattr_error", vm.vals([obj, key]))?
+        }
+    }
+    let shown = if named { vm.heap.view(python.text.slice(vm, module)) } else { b"?"[..] }
+    fail attribute_error_msg(mut vm, obj, key, python.cat([
+        b"module '", shown, b"' has no attribute '", vm.heap.view(python.text.slice(vm, key)), b"'",
+    ]))
+}
+
+priv fn get_class_attr(mut vm: python.Vm, cls: u32, key: python.Value) -> python.Outcome fails { python.Error } {
+    let meta = class_of(vm, python.ref(cls))
+    let meta_attr = lookup_class(mut vm, meta, key)?
+    if meta_attr is .Some(a) {
+        if is_data_descriptor(mut vm, a)? { return bind(mut vm, a, python.ref(cls), meta)? }
+    }
+    if lookup_class(mut vm, cls, key)? is .Some(a) { return bind_to_class(mut vm, a, python.ref(cls))? }
+    if meta_attr is .Some(a) { return bind(mut vm, a, python.ref(cls), meta)? }
+    if !is_builtin_class(vm, meta) {
+        if lookup_class(mut vm, meta, vm.name(.Getattr))? is .Some(hook) {
+            return python.call.prepare(mut vm, hook, python.EMPTY, vm.vals([python.ref(cls), key]), python.NONE)?
+        }
+    }
+    fail class_attribute_error(mut vm, python.ref(cls), key)
+}
+
+/// The attribute for `load_method`: a function or native method found on the class and not
+/// shadowed by the instance, to call with the receiver as its first argument. Null otherwise.
+pub fn lookup_method(
+    mut vm: python.Vm, receiver: python.Value, key: python.Value,
+) -> Option<python.Value> fails { python.Error } {
+    if is_class(vm, receiver) || is_kind(vm, receiver, .Module) { return .None }
+    // A super object finds attributes along its receiver's order, not its own class.
+    if is_kind(vm, receiver, .Super) { return .None }
+    let cls = class_of(vm, receiver)
+    if !is_builtin_class(vm, cls) {
+        if lookup_class(mut vm, cls, vm.name(.Getattribute))? is .Some(ga) {
+            if !is_kind(vm, ga, .Native) { return .None }
+        }
+    }
+    let .Some(attr) = lookup_class(mut vm, cls, key)? else { return .None }
+    if !is_method_function(vm, attr) && !is_method_native(vm, attr) { return .None }
+    if instance_get(mut vm, receiver, key)?.is_some() { .None } else { .Some(attr) }
+}
+
+/// A special method looked up on the type, bound to `obj`, as CPython's `_PyObject_LookupSpecial`.
+pub fn lookup_special(
+    mut vm: python.Vm, obj: python.Value, key: python.Value,
+) -> Option<python.Value> fails { python.Error } {
+    let cls = class_of(vm, obj)
+    let .Some(attr) = lookup_class(mut vm, cls, key)? else { return .None }
+    if !attr.is_ref() { return .Some(attr) }
+    match vm.heap.kind(attr.as_ref()) {
+        .Function => if is_method_function(vm, attr) { .Some(bind_method(mut vm, attr, obj)?) } else { .Some(attr) },
+        .Native => if is_method_native(vm, attr) { .Some(bind_native(mut vm, attr, obj)?) } else { .Some(attr) },
+        .Classmethod => .Some(bind_any(mut vm, vm.heap.get(attr.as_ref(), 0), python.ref(cls))?),
+        .Staticmethod => .Some(vm.heap.get(attr.as_ref(), 0)),
+        // Another descriptor binds when the call happens, through the prelude's `__get__` call.
+        _ => {
+            if !has_get(mut vm, attr)? { return .Some(attr) }
+            let target = new_tuple(mut vm, vm.vals([attr, obj, python.ref(cls)]))?
+            let bound = vm.prelude_value(b"_special_bound")?
+            .Some(bind_method(mut vm, bound, target)?)
+        },
+    }
+}
+
+/// The hook `name` that a class written in Python defines in Python.
+priv fn python_hook(mut vm: python.Vm, cls: u32, name: python.Name) -> Option<python.Value> fails { python.Error } {
+    if is_builtin_class(vm, cls) { return .None }
+    let .Some(hook) = lookup_class(mut vm, cls, vm.name(name))? else { return .None }
+    if is_kind(vm, hook, .Native) { .None } else { .Some(hook) }
+}
+
+pub fn set_attr(
+    mut vm: python.Vm, obj: python.Value, key: python.Value, value: python.Value,
+) -> python.Outcome fails { python.Error } {
+    vm.charge(1)?
+    let on_class = is_class(vm, obj)
+    if on_class && is_immutable_class(vm, obj.as_ref()) { fail immutable_type(mut vm, b"set", obj.as_ref(), key) }
+    // A metaclass's `__setattr__` takes a store on its class.
+    if python_hook(mut vm, class_of(vm, obj), .Setattr)? is .Some(hook) {
+        return python.call.prepare(mut vm, hook, python.EMPTY, vm.vals([obj, key, value]), python.NONE)?
+    }
+    if on_class { type_set_attr(mut vm, obj.as_ref(), key, value)? } else { generic_set_attr(mut vm, obj, key, value)? }
+}
+
+priv fn immutable_type(mut vm: python.Vm, verb: [u8], cls: u32, key: python.Value) -> python.Error {
+    vm.type_error(python.cat([
+        b"cannot ", verb, b" '", vm.heap.view(python.text.slice(vm, key)), b"' attribute of immutable type '",
+        vm.heap.view(class_name(vm, cls)), b"'",
+    ]))
+}
+
+/// `type.__setattr__` on a class that is not builtin, after any metaclass hook.
+pub fn type_set_attr(
+    mut vm: python.Vm, cls: u32, key: python.Value, value: python.Value,
+) -> python.Outcome fails { python.Error } {
+    assert !is_builtin_class(vm, cls)
+    assert python.text.is_str(vm, key)
+    // The class's abstract flag follows `__abstractmethods__`, which the prelude sets.
+    if names(vm, key, b"__abstractmethods__") {
+        let args = vm.vals([python.ref(cls), value])
+        return discard(vm.prelude_call(b"_type_abstract_set", args)?)
+    }
+    if set_class_name(mut vm, cls, key, value)? { return .None }
+    // A data descriptor of the metaclass takes the store, as `type.__annotate__` does.
+    let meta = class_of(vm, python.ref(cls))
+    if lookup_class(mut vm, meta, key)? is .Some(attr) {
+        if is_kind(vm, attr, .Property) {
+            let fset = vm.heap.get(attr.as_ref(), 1)
+            if fset != python.NONE {
+                let args = vm.vals([python.ref(cls), value])
+                return discard(python.call.prepare(mut vm, fset, python.EMPTY, args, python.NONE)?)
+            }
+        } else if !is_builtin_class(vm, meta) && is_data_descriptor(mut vm, attr)? {
+            return discard(vm.prelude_call(b"_descr_set", vm.vals([attr, python.ref(cls), value]))?)
+        }
+    }
+    python.coll.dict_set(mut vm, vm.heap.get(cls, python.K_DICT).as_ref(), key, value)?
+    note_special(mut vm, cls, key)
+    .None
+}
+
+/// Stores a class's `__name__` or `__qualname__` in the class, as CPython's type setters
+/// do, and keeps `__module__` in step with the dict. Returns false for other keys.
+priv fn set_class_name(
+    mut vm: python.Vm, cls: u32, key: python.Value, value: python.Value,
+) -> bool fails { python.Error } {
+    if names(vm, key, b"__dict__") {
+        fail vm.raise_msg(.AttributeError, b"attribute '__dict__' of 'type' objects is not writable")
+    }
+    if names(vm, key, b"__module__") { vm.heap.set(cls, python.K_MODULE, value) }
+    let is_name = names(vm, key, b"__name__")
+    if !is_name && !names(vm, key, b"__qualname__") { return false }
+    if !python.text.is_str(vm, value) {
+        fail vm.type_error(python.cat([
+            b"can only assign string to ", vm.heap.view(class_name(vm, cls)), b".",
+            vm.heap.view(python.text.slice(vm, key)), b", not '", vm.heap.view(type_name(vm, value)), b"'",
+        ]))
+    }
+    if is_name && std.bytes.find_byte_opt(vm.heap.view(python.text.slice(vm, value)), 0).is_some() {
+        fail vm.raise_msg(.ValueError, b"type name must not contain null characters")
+    }
+    // A new `__name__` is the whole name, as CPython's setter replaces `tp_name` too.
+    vm.heap.set(cls, if is_name { python.K_NAME } else { python.K_QUALNAME }, value)
+    true
+}
+
+/// `object.__setattr__`: data descriptors first, then the instance dict.
+pub fn generic_set_attr(
+    mut vm: python.Vm, obj: python.Value, key: python.Value, value: python.Value,
+) -> python.Outcome fails { python.Error } {
+    let cls = class_of(vm, obj)
+    if lookup_class(mut vm, cls, key)? is .Some(attr) {
+        if is_kind(vm, attr, .Property) {
+            let fset = vm.heap.get(attr.as_ref(), 1)
+            if fset == python.NONE { fail missing_accessor(mut vm, obj, key, b"setter") }
+            return discard(python.call.prepare(mut vm, fset, python.EMPTY, vm.vals([obj, value]), python.NONE)?)
+        }
+        if python.slots.is_member(vm, attr) {
+            python.slots.set(mut vm, attr.as_ref(), obj, value)?
+            return .None
+        }
+        if is_data_descriptor(mut vm, attr)? {
+            return discard(vm.prelude_call(b"_descr_set", vm.vals([attr, obj, value]))?)
+        }
+    }
+    if names(vm, key, b"__dict__") {
+        if set_instance_dict(mut vm, obj, value)? { return .None }
+        fail no_dict(mut vm, obj, key)
+    }
+    if obj.is_ref() && inline_count(vm, obj.as_ref()).is_some() {
+        if inline_store(mut vm, obj.as_ref(), key, value)? { return .None }
+    }
+    let .Some(d) = ensure_dict(mut vm, obj)? else { fail no_dict(mut vm, obj, key) }
+    python.coll.dict_set(mut vm, d, key, value)?
+    .None
+}
+
+/// The error for setting or deleting an attribute of an object without an instance dict.
+priv fn no_dict(mut vm: python.Vm, obj: python.Value, key: python.Value) -> python.Error {
+    assert !is_class(vm, obj)
+    vm.raise_fmt(.AttributeError, python.cat([
+        b"'", vm.heap.view(type_name(vm, obj)), b"' object has no attribute '", vm.heap.view(python.text.slice(vm, key)),
+        b"' and no __dict__ for setting new attributes",
+    ]))
+}
+
+/// The error of a property without the accessor that the operation calls.
+priv fn missing_accessor(mut vm: python.Vm, obj: python.Value, key: python.Value, accessor: [u8]) -> python.Error {
+    vm.raise_fmt(.AttributeError, python.cat([
+        b"property '", vm.heap.view(python.text.slice(vm, key)), b"' of '", vm.heap.view(type_name(vm, obj)),
+        b"' object has no ", accessor,
+    ]))
+}
+
+/// A setter's frame: its result is dropped, as a statement's.
+priv fn discard(outcome: python.Outcome) -> python.Outcome {
+    match outcome {
+        .Value(_) => .None,
+        _ => outcome,
+    }
+}
+
+/// Marks a class that gets an `__eq__` or a `__hash__`, so its instances compare in Python.
+pub fn note_special(mut vm: python.Vm, cls: u32, key: python.Value) {
+    if names(vm, key, b"__eq__") || names(vm, key, b"__hash__") {
+        vm.heap.set(cls, python.K_LAYOUT, python.int(layout(vm, cls) | python.CUSTOM_EQ))
+    }
+}
+
+pub fn del_attr(mut vm: python.Vm, obj: python.Value, key: python.Value) -> python.Outcome fails { python.Error } {
+    vm.charge(1)?
+    // A metaclass's own `__delattr__` deletes a class's attributes, as `EnumType`'s guards
+    // its members.
+    if python_hook(mut vm, class_of(vm, obj), .Delattr)? is .Some(hook) {
+        return discard(python.call.prepare(mut vm, hook, python.EMPTY, vm.vals([obj, key]), python.NONE)?)
+    }
+    if is_class(vm, obj) { delete_from_class(mut vm, obj, key)? } else { delete_from_object(mut vm, obj, key)? }
+}
+
+priv fn delete_from_class(
+    mut vm: python.Vm, obj: python.Value, key: python.Value,
+) -> python.Outcome fails { python.Error } {
+    if is_immutable_class(vm, obj.as_ref()) { fail immutable_type(mut vm, b"delete", obj.as_ref(), key) }
+    if names(vm, key, b"__name__") || names(vm, key, b"__qualname__") {
+        fail vm.type_error(python.cat([
+            b"cannot delete '", vm.heap.view(python.text.slice(vm, key)), b"' attribute of type '",
+            vm.heap.view(class_name(vm, obj.as_ref())), b"'",
+        ]))
+    }
+    if names(vm, key, b"__abstractmethods__") {
+        return discard(vm.prelude_call(b"_type_abstract_del", vm.vals([obj]))?)
+    }
+    if instance_delete(mut vm, obj, key)? != .Some(true) { fail class_attribute_error(mut vm, obj, key) }
+    .None
+}
+
+priv fn delete_from_object(
+    mut vm: python.Vm, obj: python.Value, key: python.Value,
+) -> python.Outcome fails { python.Error } {
+    if lookup_class(mut vm, class_of(vm, obj), key)? is .Some(attr) {
+        if python.slots.is_member(vm, attr) {
+            python.slots.set(mut vm, attr.as_ref(), obj, python.EMPTY)?
+            return .None
+        }
+        // A property on a builtin class, which the prelude installs, deletes through its fdel too.
+        if is_kind(vm, attr, .Property) {
+            let fdel = vm.heap.get(attr.as_ref(), 2)
+            if fdel == python.NONE { fail missing_accessor(mut vm, obj, key, b"deleter") }
+            return discard(python.call.prepare(mut vm, fdel, python.EMPTY, vm.vals([obj]), python.NONE)?)
+        }
+        if is_data_descriptor(mut vm, attr)? {
+            return discard(vm.prelude_call(b"_descr_delete", vm.vals([attr, obj]))?)
+        }
+    }
+    // Deleting `__dict__` leaves an empty one, as CPython creates on the next read.
+    if names(vm, key, b"__dict__") {
+        let empty = python.coll.new_dict(mut vm, 0)?
+        if set_instance_dict(mut vm, obj, empty)? { return .None }
+    }
+    let .Some(found) = instance_delete(mut vm, obj, key)? else { fail no_dict(mut vm, obj, key) }
+    if !found { fail attribute_error(mut vm, obj, key) }
+    .None
+}

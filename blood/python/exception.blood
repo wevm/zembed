@@ -1,0 +1,148 @@
+// Exceptions and their tracebacks, from src/python/object.zig at 540b43a6.
+namespace python.object
+
+// Exception fields.
+pub const EX_ARGS: u32 = 0
+pub const EX_TRACEBACK: u32 = 1
+pub const EX_CAUSE: u32 = 2
+pub const EX_CONTEXT: u32 = 3
+pub const EX_SUPPRESS: u32 = 4
+/// A dict of the attributes CPython keeps in slots, such as `errno` and `lineno`, which
+/// `__dict__` leaves out. None until the first is set.
+pub const EX_ATTRS: u32 = 5
+pub const EX_DICT: u32 = 6
+pub const EX_COUNT: u32 = 7
+
+// Traceback entries: a tuple of the frame, its line and the next entry.
+pub const TB_FRAME: u32 = 0
+pub const TB_LINE: u32 = 1
+pub const TB_NEXT: u32 = 2
+
+pub fn new_exception(mut vm: python.Vm, cls: u32, args: python.Vals) -> python.Value fails { python.Error } {
+    let t = new_tuple(mut vm, args)?
+    let e = vm.heap.alloc_values(.Exception, cls, EX_COUNT, python.NONE)?
+    vm.heap.set(e, EX_ARGS, t)
+    vm.heap.set(e, EX_SUPPRESS, python.FALSE)
+    python.ref(e)
+}
+
+/// Sets an exception's slot attribute in `EX.attrs`, or an attribute of another object in
+/// its `__dict__`.
+pub fn set_exc_attr(mut vm: python.Vm, e: python.Value, key: python.Value, value: python.Value) fails { python.Error } {
+    if is_exception(vm, e) {
+        let d = exc_attrs(mut vm, e.as_ref())?
+        return python.coll.dict_set(mut vm, d, key, value)?
+    }
+    let .Some(d) = ensure_dict(mut vm, e)? else { return }
+    python.coll.dict_set(mut vm, d, key, value)?
+}
+
+pub fn get_exc_attr(
+    mut vm: python.Vm, e: python.Value, key: python.Value,
+) -> Option<python.Value> fails { python.Error } {
+    if is_kind(vm, e, .Exception) {
+        let d = vm.heap.get(e.as_ref(), EX_ATTRS)
+        if d == python.NONE { return .None }
+        return python.coll.dict_get(mut vm, d.as_ref(), key)?
+    }
+    instance_get(mut vm, e, key)?
+}
+
+/// The dict of the exception's slot attributes, made on first use.
+pub fn exc_attrs(mut vm: python.Vm, e: u32) -> u32 fails { python.Error } {
+    assert vm.heap.kind(e) == .Exception
+    if vm.heap.get(e, EX_ATTRS) == python.NONE { vm.heap.set(e, EX_ATTRS, python.coll.new_dict(mut vm, 0)?) }
+    vm.heap.get(e, EX_ATTRS).as_ref()
+}
+
+pub fn is_exception(vm: python.Vm, v: python.Value) -> bool { is_kind(vm, v, .Exception) }
+
+/// The instance `raise` raises for `v`, or `EMPTY` when a class needs its Python constructor.
+pub fn make_exception(mut vm: python.Vm, v: python.Value) -> python.Value fails { python.Error } {
+    if is_exception(vm, v) { return v }
+    if !is_class(vm, v) || !is_subclass(vm, v.as_ref(), vm.class(.BaseException)) {
+        fail vm.raise_msg(.TypeError, b"exceptions must derive from BaseException")
+    }
+    let cls = v.as_ref()
+    if lookup_class(mut vm, cls, vm.name(.Init))? is .Some(init) {
+        if !is_kind(vm, init, .Native) { return python.EMPTY }
+    }
+    if lookup_class(mut vm, cls, vm.name(.New))? is .Some(new) {
+        if python.call.native_new(vm, new).is_none() { return python.EMPTY }
+    }
+    if layout_kind(vm, cls) != .Exception { return python.EMPTY }
+    new_exception(mut vm, cls, python.NO_VALS)?
+}
+
+pub fn set_cause(mut vm: python.Vm, e: python.Value, cause: python.Value) fails { python.Error } {
+    let instance = if cause == python.NONE { cause } else { make_exception(mut vm, cause)? }
+    if instance == python.EMPTY {
+        fail vm.raise_msg(.TypeError, b"exception causes must derive from BaseException")
+    }
+    vm.heap.set(e.as_ref(), EX_CAUSE, instance)
+    vm.heap.set(e.as_ref(), EX_SUPPRESS, python.TRUE)
+}
+
+/// Set `__context__` to the handled exception, breaking any cycle it would form.
+pub fn set_context(mut vm: python.Vm, e: python.Value, handled: python.Value) {
+    if !is_exception(vm, e) || !is_exception(vm, handled) || handled == e { return }
+    // Walk the handled exception's context chain and cut a link back to `e`.
+    let outer = handled
+    for _ in 0..1000 {
+        let context = vm.heap.get(outer.as_ref(), EX_CONTEXT)
+        if !is_exception(vm, context) { break }
+        if context == e {
+            vm.heap.set(outer.as_ref(), EX_CONTEXT, python.NONE)
+            break
+        }
+        outer = context
+    }
+    vm.heap.set(e.as_ref(), EX_CONTEXT, handled)
+}
+
+/// Prepend a traceback entry for `frame`, as an exception passes through it.
+pub fn add_traceback(mut vm: python.Vm, e: python.Value, frame: u32) fails { python.Error } {
+    if !is_exception(vm, e) { return }
+    // The prelude and the C API bridge's helpers stand for CPython's C code, whose calls
+    // leave no traceback entry.
+    let file = vm.heap.get(vm.code_of(frame), python.C_FILENAME)
+    if is_kind(vm, file, .Str) && names(vm, file, b"<prelude>") { return }
+    let entry = vm.heap.alloc_values(.Tuple, vm.class(.Traceback), 3, python.NONE)?
+    vm.heap.set_flags(frame, vm.heap.flags(frame) | python.ESCAPED)
+    vm.heap.set(entry, TB_FRAME, python.ref(frame))
+    vm.heap.set(entry, TB_LINE, python.int(vm.line_of(frame).to_i64()))
+    vm.heap.set(entry, TB_NEXT, vm.heap.get(e.as_ref(), EX_TRACEBACK))
+    vm.heap.set(e.as_ref(), EX_TRACEBACK, python.ref(entry))
+}
+
+/// `check_exc_match`: test the exception below the top against the class or tuple on top.
+pub fn exc_match_keep(mut vm: python.Vm, e: python.Value, spec: python.Value) -> python.Outcome fails { python.Error } {
+    let classes = if is_kind(vm, spec, .Tuple) { tuple_items(vm, spec.as_ref()) } else { vm.vals([spec]) }
+    for i in 0..classes.n {
+        let cls = vm.heap.at(classes, i)
+        if !is_class(vm, cls) || !is_subclass(vm, cls.as_ref(), vm.class(.BaseException)) {
+            fail vm.raise_msg(.TypeError, b"catching classes that do not inherit from BaseException is not allowed")
+        }
+    }
+    for i in 0..classes.n {
+        if is_instance(vm, e, vm.heap.at(classes, i).as_ref()) { return .Value(python.TRUE) }
+    }
+    .Value(python.FALSE)
+}
+
+/// The value of a StopIteration.
+pub fn stop_value(mut vm: python.Vm, e: python.Value) -> python.Value {
+    match try get_exc_attr(mut vm, e, vm.name(.Value)) {
+        .Ok(.Some(v)) => { return v }
+        _ => {}
+    }
+    let args = tuple_items(vm, vm.heap.get(e.as_ref(), EX_ARGS).as_ref())
+    if args.n > 0 { vm.heap.at(args, 0) } else { python.NONE }
+}
+
+pub fn exit_code(vm: python.Vm, e: python.Value) -> python.Value {
+    let args = tuple_items(vm, vm.heap.get(e.as_ref(), EX_ARGS).as_ref())
+    if args.n == 0 { return python.NONE }
+    if args.n == 1 { return vm.heap.at(args, 0) }
+    vm.heap.get(e.as_ref(), EX_ARGS)
+}
