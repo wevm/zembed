@@ -821,7 +821,11 @@ fn compileAll(sh: *Shell, a: Allocator, o: *const Options) Error!?Compiled {
         });
     }
     var ex: std.ArrayList(regex.Regex) = .empty;
-    for (o.excludes.items) |g| try ex.append(a, walk.compileGlob(a, g, false) catch |e| switch (e) {
+    // An empty glob matches every path, as the ignore crate reads the `!` fd makes of it.
+    for (o.excludes.items) |g| try ex.append(a, (if (g.len > 0)
+        walk.compileGlob(a, g, false)
+    else
+        regex.compile(a, "^", false)) catch |e| switch (e) {
         error.OutOfMemory => return error.OutOfMemory,
         else => {
             _ = fail(sh, "Malformed exclude pattern: error parsing glob '!{s}': unclosed " ++

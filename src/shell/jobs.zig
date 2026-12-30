@@ -1687,6 +1687,10 @@ pub fn wait(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     assert(index < sh.frames.items.len);
     assert(argv.len > 0);
     const o = waitOptions(sh, argv) orelse return 2;
+    if (o.report) |name| if (!builtins.validTarget(name)) {
+        report(sh, "wait", "`{s}': not a valid identifier", .{name});
+        return 1;
+    };
     const self = sh.proc orelse return 0;
     const k = sh.kernel.?;
     self.targets.clearRetainingCapacity();

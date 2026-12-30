@@ -406,7 +406,7 @@ fn invokers(s: *const State, a: Allocator, root: u16, f: u16) Error![]Bytes {
 
 /// Prints the key sequences of one function, as readline's rl_print_keybinding does.
 fn printFunction(sh: *Shell, list: []const Leaf, name: Bytes, readable: bool) Error!void {
-    assert(name.len > 0);
+    assert(name.len <= std.math.maxInt(u32));
     assert(list.len <= max_maps * (any_key + 1));
     const f = functionByName(name);
     var seqs: std.ArrayList(Bytes) = .empty;

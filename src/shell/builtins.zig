@@ -771,7 +771,7 @@ fn singleQuote(a: Allocator, s: Bytes) Allocator.Error!Bytes {
 
 /// Whether a name may receive an assignment: a name, or a name and a nonempty subscript
 /// whose brackets balance as an assignment's do, with quotes and escapes inside.
-fn validTarget(name: Bytes) bool {
+pub fn validTarget(name: Bytes) bool {
     assert(name.len <= max_len);
     const open = std.mem.findScalar(u8, name, '[') orelse return syntax.isName(name);
     if (!syntax.isName(name[0..open])) return false;
