@@ -48,7 +48,8 @@ pub fn open_sliced(memory: u32, max_checks: u64, slice: u64) -> u32 {
 
 fn opened(mut own: Instance, memory: u32, max_checks: u64, slice: u64) -> u32 needs { cell.Host } {
     let limits = cell.Limits { memory_bytes: memory.to_u64(), max_checks, slice }
-    match try cell.Cell.open(limits, image_of(own.linked, own.custom)) {
+    let memory = std.mem.replace(mut own.spare, cell.Memory {})
+    match try cell.Cell.open_on(limits, image_of(own.linked, own.custom), move memory) {
         .Ok(c) => own.add(move c),
         .Err(_) => 0,
     }
@@ -59,9 +60,12 @@ fn opened(mut own: Instance, memory: u32, max_checks: u64, slice: u64) -> u32 ne
 pub fn isolated(memory: u32, fuel: u64) -> u32 {
     provide { std.Unsafe } { provide { Shim, pages.Sys, realm.Linked } { provide { Imports } {
         if memory.to_u64() < cell.MIN_MEMORY || fuel == 0 { return 0 }
-        with(|mut own| match try cell.Cell.open_isolated(memory.to_u64(), fuel, image_of(own.linked, own.custom), 0) {
-            .Ok(c) => own.add(move c),
-            .Err(_) => 0,
+        with(|mut own| {
+            let held = std.mem.replace(mut own.spare, cell.Memory {})
+            match try cell.Cell.open_isolated(memory.to_u64(), fuel, image_of(own.linked, own.custom), 0, move held) {
+                .Ok(c) => own.add(move c),
+                .Err(_) => 0,
+            }
         })
     } } }
 }

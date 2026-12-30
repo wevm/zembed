@@ -172,7 +172,8 @@ fn Runtime.open_run(rt: Runtime, job: Job, image: cell.Image, source: [u8], opti
     let fuel = job.grants.fuel
     let opened: Result<cell.Cell, cell.TreeError> = provide { Plain } {
         if job.owns_meter {
-            match move try cell.Cell.open_isolated(memory, fuel, image, 0) {
+            let held = rt.core.with_mutex { mut c => std.mem.replace(mut c.heap, cell.Memory {}) }
+            match move try cell.Cell.open_isolated(memory, fuel, image, 0, move held) {
                 .Ok(raw) => .Ok(move raw),
                 .Err(_) => .Err(cell.TreeError.OutOfMemory),
             }

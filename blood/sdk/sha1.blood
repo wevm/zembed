@@ -1,0 +1,78 @@
+// The SHA-1 that names Git's objects, for a build that a page downloads. Blood's std unrolls its
+// rounds for three kinds of processor, 11 KB of code.
+namespace sdk.sha1
+
+/// Whether the build links std's SHA-1. `blood/tools/wasm/build.sh` turns this off.
+const SPEED: bool = true
+
+/// The SHA-1 of `first` and then `rest`.
+pub fn digest(first: [u8], rest: [u8]) -> [u8; 20] {
+    if !SPEED { return small(first, rest) }
+    let hash = std.crypto.Sha1.new()
+    hash.update(first)
+    hash.update(rest)
+    hash.finish()
+}
+
+fn small(first: [u8], rest: [u8]) -> [u8; 20] {
+    let s = Small { state: [0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0], block: [0; 64], len: 0 }
+    s.feed(first)
+    s.feed(rest)
+    let bits = s.len * 8
+    s.feed([0x80])
+    while s.len % 64 != 56 { s.feed([0]) }
+    for i in 0u64..8 { s.feed([(bits >> (56 - i * 8).to_u32() & 255).to_u8()]) }
+    let out: [u8; 20] = [0; 20]
+    for i in 0u64..20 { out[i] = (s.state[i / 4] >> (24 - i % 4 * 8).to_u32() & 255).to_u8() }
+    out
+}
+
+priv struct Small {
+    state: [u32; 5]
+    block: [u8; 64]
+    /// The bytes fed so far.
+    len: u64
+}
+
+priv fn Small.feed(mut s: Small, data: [u8]) {
+    for b in data {
+        s.block[s.len % 64] = b
+        s.len += 1
+        if s.len % 64 == 0 { s.mix() }
+    }
+}
+
+/// FIPS 180-4, section 6.1.3: the rounds over a window of 16 words.
+priv fn Small.mix(mut s: Small) {
+    let w: [u32; 16] = [0; 16]
+    for i in 0u64..16 { w[i] = std.bytes.load_u32_be(s.block, i * 4) }
+    let a = s.state[0]
+    let b = s.state[1]
+    let c = s.state[2]
+    let d = s.state[3]
+    let e = s.state[4]
+    for t in 0u64..80 {
+        if t >= 16 {
+            w[t % 16] = (w[(t + 13) % 16] ^ w[(t + 8) % 16] ^ w[(t + 2) % 16] ^ w[t % 16]).rotate_left(1)
+        }
+        let (f, k): (u32, u32) = match t / 20 {
+            0 => (b & c | ~b & d, 0x5A827999),
+            1 => (b ^ c ^ d, 0x6ED9EBA1),
+            2 => (b & c | b & d | c & d, 0x8F1BBCDC),
+            _ => (b ^ c ^ d, 0xCA62C1D6),
+        }
+        let next = a.rotate_left(5).wrapping_add(f).wrapping_add(e).wrapping_add(k).wrapping_add(w[t % 16])
+        e = d
+        d = c
+        c = b.rotate_left(30)
+        b = a
+        a = next
+    }
+    s.state = [
+        s.state[0].wrapping_add(a),
+        s.state[1].wrapping_add(b),
+        s.state[2].wrapping_add(c),
+        s.state[3].wrapping_add(d),
+        s.state[4].wrapping_add(e),
+    ]
+}

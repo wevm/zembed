@@ -437,9 +437,13 @@ pub struct Sizes {
 pub fn Vm.new(sizes: Sizes) -> Vm { Vm.over(sizes, []) }
 
 /// `Vm.new` whose heap starts with the bytes of `realm`, as `js.engine.restore` expects them held.
-pub fn Vm.over(sizes: Sizes, realm: [u8]) -> Vm {
+pub fn Vm.over(sizes: Sizes, realm: [u8]) -> Vm { Vm.on(sizes, Heap.over(sizes.heap, sizes.ceiling, realm)) }
+
+/// `Vm.new` on a heap of its size and ceiling.
+pub fn Vm.on(sizes: Sizes, move heap: Heap) -> Vm {
+    assert heap.len() == sizes.heap
     Vm {
-        heap: Heap.over(sizes.heap, sizes.ceiling, realm),
+        heap: move heap,
         stack: empty_stack(sizes.stack),
         stack_len: sizes.stack,
         spill_slots: [],
