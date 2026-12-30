@@ -22,7 +22,10 @@ git -C "$work/blood" checkout -q FETCH_HEAD
 dist=${1:-}
 if [ -z "$dist" ]; then
     dist=$work/dist
-    sh "$work/blood/tools/build-zembed-toolchain.sh" "$dist"
+    # The fork's branch and script had the name `zembed` until its rename to `dev-wevm`.
+    build=$work/blood/tools/build-wevm-toolchain.sh
+    [ -f "$build" ] || build=$work/blood/tools/build-zembed-toolchain.sh
+    sh "$build" "$dist"
 fi
 set -- "$dist"/blood-"$version"-*.tar.gz
 [ $# -eq 1 ] && [ -f "$1" ] || { echo "toolchain: no single archive in $dist" >&2; exit 1; }
@@ -31,6 +34,6 @@ rm -rf "$home"
 sh "$work/blood/tools/install/install.sh" --version "$version" --repo wevm/blood \
     --archive "$1" --checksums "$dist/SHA256SUMS.txt"
 case "$("$HOME/.blood/bin/blood" --version)" in
-    *"wevm/blood zembed"*) echo "$commit" >"$stamp" ;;
+    *"wevm/blood "*) echo "$commit" >"$stamp" ;;
     *) echo "toolchain: the installed compiler is not the fork" >&2; exit 1 ;;
 esac
