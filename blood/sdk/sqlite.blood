@@ -1,0 +1,217 @@
+// Ports src/sdk/sqlite.zig at 0d603e44: a dedicated SQLite connection for one store. The final
+// blocks and both witnesses commit with the head. The TypeScript adapter uses this schema and
+// token range too.
+//
+// The rules live here, and the program answers `Sqlite` with the library it links.
+//
+// Difference from Zig: a step binds its values itself, so SQLite never keeps an address after it.
+namespace sdk
+
+/// What one step of a statement returned.
+@derive(Copy, Eq, Show)
+pub enum Step { Row, Done, Failed }
+
+/// The program's SQLite. It numbers each connection and statement, and 0 names none.
+pub service Sqlite {
+    /// Opens or creates the file at `path`.
+    fn open(path: [u8]) -> u64;
+    /// Closes a connection without statements.
+    fn close(db: u64);
+    /// Runs statements that return nothing, and reports whether each ended well.
+    fn exec(db: u64, sql: str) -> bool;
+    fn prepare(db: u64, sql: str) -> u64;
+    fn finalize(stmt: u64);
+    /// Binds `id` to `?1`, `digest` to `?2` unless it is empty, `data` to `?3` in a statement that
+    /// has one and `token` to `?4` unless it is 0, then steps once.
+    fn step(stmt: u64, id: [u8], digest: [u8], data: [u8], token: u64) -> Step;
+    fn reset(stmt: u64) -> bool;
+    /// The rows the last statement changed.
+    fn changes(db: u64) -> u32;
+    /// The type code of a column in the row, and its length in bytes.
+    fn kind(stmt: u64, column: u32) -> u32;
+    fn size(stmt: u64, column: u32) -> i32;
+    fn integer(stmt: u64, column: u32) -> i64;
+    /// The `len` bytes of a column, or none when SQLite has no memory for them.
+    fn blob(stmt: u64, column: u32, len: u64) -> Option<Vec<u8>>;
+}
+
+const KIND_INTEGER: u32 = 1
+const KIND_BLOB: u32 = 4
+/// The largest token, which every host's number type holds.
+const MAX_ROW_TOKEN: i64 = 9007199254740991
+
+const SCHEMA: str = r#"PRAGMA busy_timeout=5000; PRAGMA synchronous=FULL;
+CREATE TABLE IF NOT EXISTS zembed_heads(
+ id BLOB PRIMARY KEY, token INTEGER NOT NULL, body BLOB NOT NULL, previous BLOB);
+CREATE TABLE IF NOT EXISTS zembed_blocks(
+ id BLOB, digest BLOB, data BLOB NOT NULL, PRIMARY KEY(id,digest)) WITHOUT ROWID;"#
+const SELECT_HEAD: str = "SELECT token,body,previous FROM zembed_heads WHERE id=?1"
+const SELECT_BLOCK: str = "SELECT data FROM zembed_blocks WHERE id=?1 AND digest=?2"
+const INSERT_BLOCK: str = "INSERT INTO zembed_blocks VALUES(?1,?2,?3) ON CONFLICT(id,digest) DO UPDATE SET data=excluded.data WHERE data=excluded.data"
+const INSERT_HEAD: str = "INSERT INTO zembed_heads VALUES(?1,?4,?3,NULL) ON CONFLICT(id) DO UPDATE SET token=excluded.token,previous=body,body=excluded.body"
+
+/// A local database for one tenant. The key that authenticates its heads stays outside the file.
+@derive(Copy)
+pub struct Database { db: u64 }
+
+/// Opens the database at `path`. The caller closes it after every owner stops.
+pub fn open_database(path: [u8]) -> Database needs { Sqlite } fails { files.Error } {
+    if path.is_empty() { fail .Unsupported }
+    let db = Sqlite.open(path)
+    if db == 0 { fail .Storage }
+    let d = Database { db }
+    let ready = try d.set_up()
+    if ready is .Err(e) {
+        d.close()
+        fail e
+    }
+    d
+}
+
+pub fn Database.close(d: Database) needs { Sqlite } { Sqlite.close(d.db) }
+
+fn Database.set_up(d: Database) needs { Sqlite } fails { files.Error } {
+    d.exec("PRAGMA busy_timeout=5000")?
+    let mode = d.prepare("PRAGMA journal_mode=WAL")?
+    let took = took_wal(mode)
+    Sqlite.finalize(mode)
+    if !took { fail .Storage }
+    d.exec(SCHEMA)?
+}
+
+fn took_wal(mode: u64) -> bool needs { Sqlite } {
+    if Sqlite.step(mode, "", "", "", 0) != .Row || Sqlite.size(mode, 0) != 3 { return false }
+    let .Some(name) = Sqlite.blob(mode, 0, 3) else { return false }
+    name == b"wal" && Sqlite.step(mode, "", "", "", 0) == .Done
+}
+
+fn Database.exec(d: Database, sql: str) needs { Sqlite } fails { files.Error } { if !Sqlite.exec(d.db, sql) { fail .Storage } }
+
+fn Database.prepare(d: Database, sql: str) -> u64 needs { Sqlite } fails { files.Error } {
+    let stmt = Sqlite.prepare(d.db, sql)
+    if stmt == 0 { fail .Storage }
+    stmt
+}
+
+/// The bytes of a column, of which a sound row holds 1 to `limit`.
+fn row_blob(stmt: u64, column: u32, limit: u64) -> Vec<u8> needs { Sqlite } fails { files.Error } {
+    if Sqlite.kind(stmt, column) != KIND_BLOB { fail .Corrupt }
+    let size = Sqlite.size(stmt, column)
+    if size <= 0 || size.to_u64() > limit { fail .Corrupt }
+    Sqlite.blob(stmt, column, size.to_u64()) ?? { fail .Storage }
+}
+
+fn row_token(stmt: u64) -> u64 needs { Sqlite } fails { files.Error } {
+    let n = Sqlite.integer(stmt, 0)
+    if Sqlite.kind(stmt, 0) != KIND_INTEGER || n < 1 || n > MAX_ROW_TOKEN { fail .Corrupt }
+    n.to_u64()
+}
+
+/// A statement at the head of `id`, which the caller finalizes, or 0 without one.
+fn Database.select(d: Database, id: [u8]) -> u64 needs { Sqlite } fails { files.Error } {
+    let stmt = d.prepare(SELECT_HEAD)?
+    let step = Sqlite.step(stmt, id, "", "", 0)
+    if step == .Row { return stmt }
+    Sqlite.finalize(stmt)
+    if step == .Failed { fail .Storage }
+    0
+}
+
+pub fn Database.load(d: Database, id: [u8]) -> Option<Head> needs { Sqlite } fails { files.Error } {
+    let stmt = d.select(id)?
+    if stmt == 0 { return .None }
+    let head = try row_head(stmt)
+    Sqlite.finalize(stmt)
+    match move head {
+        .Ok(found) => .Some(move found),
+        .Err(e) => { fail e },
+    }
+}
+
+fn row_head(stmt: u64) -> Head needs { Sqlite } fails { files.Error } {
+    let token = row_token(stmt)?
+    Head { token, bytes: row_blob(stmt, 1, files.MAX_HEAD)? }
+}
+
+pub fn Database.read(d: Database, id: [u8], digest: [u8; 32]) -> Vec<u8> needs { Sqlite } fails { files.Error } {
+    let stmt = d.prepare(SELECT_BLOCK)?
+    let data: Result<Vec<u8>, files.Error> = match Sqlite.step(stmt, id, digest, "", 0) {
+        .Row => try row_blob(stmt, 0, files.MAX_BLOCK),
+        .Done => .Err(.Corrupt),
+        .Failed => .Err(.Storage),
+    }
+    Sqlite.finalize(stmt)
+    match move data {
+        .Ok(bytes) => move bytes,
+        .Err(e) => { fail e },
+    }
+}
+
+/// Keeps the blocks `from` to `to` of the image's proposal in the open transaction.
+fn Database.insert(d: Database, id: [u8], image: files.Image, tree: files.Volume, from: u64, to: u64) needs { Sqlite } fails { files.Error } {
+    if from == to { return }
+    let stmt = d.prepare(INSERT_BLOCK)?
+    let done: Result<(), files.Error> = .Ok(())
+    for k in from..to {
+        let kept = Sqlite.step(stmt, id, image.batch[k].digest, image.block(tree, k), 0) == .Done && Sqlite.reset(stmt)
+        if !kept { done = .Err(.Storage) } else if Sqlite.changes(d.db) != 1 { done = .Err(.Corrupt) }
+        if done is .Err(_) { break }
+    }
+    Sqlite.finalize(stmt)
+    if done is .Err(e) { fail e }
+}
+
+fn Database.roll_back(d: Database) needs { Sqlite } { let _ = Sqlite.exec(d.db, "ROLLBACK") }
+
+pub fn Database.write(d: Database, id: [u8], image: files.Image, tree: files.Volume, from: u64, to: u64) needs { Sqlite } fails { files.Error } {
+    d.exec("BEGIN IMMEDIATE")?
+    let done = try d.insert(id, image, tree, from, to)
+    if done is .Ok(_) { if Sqlite.exec(d.db, "COMMIT") { return } }
+    d.roll_back()
+    if done is .Err(e) { fail e }
+    fail .Storage
+}
+
+/// Replaces the head with the image's when its token is still `expected`, with the blocks from
+/// `from` on, in one transaction.
+pub fn Database.exchange(d: Database, id: [u8], expected: u64, image: files.Image, tree: files.Volume, from: u64) -> Exchange needs { Sqlite } fails { files.Error } {
+    d.exec("BEGIN IMMEDIATE")?
+    let done = try d.swap(id, expected, image, tree, from)
+    if !(done is .Ok(.Stored(_))) { d.roll_back() }
+    match done {
+        .Ok(answer) => answer,
+        .Err(e) => { fail e },
+    }
+}
+
+fn Database.swap(d: Database, id: [u8], expected: u64, image: files.Image, tree: files.Volume, from: u64) -> Exchange needs { Sqlite } fails { files.Error } {
+    let current = d.select(id)?
+    if current != 0 {
+        let seen = try judge(current, expected, image.head())
+        Sqlite.finalize(current)
+        match seen {
+            .Ok(.None) => {},
+            .Ok(.Some(answer)) => { return answer },
+            .Err(e) => { fail e },
+        }
+    } else if expected != 0 { return .Uncertain }
+    if expected == MAX_ROW_TOKEN.to_u64() { fail .Limit }
+    d.insert(id, image, tree, from, image.batch.len())?
+    let stmt = d.prepare(INSERT_HEAD)?
+    let step = Sqlite.step(stmt, id, "", image.head(), expected + 1)
+    Sqlite.finalize(stmt)
+    if step != .Done { fail .Storage }
+    // The file may hold the head after a failed commit.
+    if !Sqlite.exec(d.db, "COMMIT") { fail .Uncertain }
+    .Stored(expected + 1)
+}
+
+/// The answer to a proposal over another token than `expected`, or none when it may go on. The
+/// row keeps the last two heads, which tell a repeated proposal from a lost one.
+fn judge(row: u64, expected: u64, head: [u8]) -> Option<Exchange> needs { Sqlite } fails { files.Error } {
+    let token = row_token(row)?
+    if token == expected { return .None }
+    if expected > token || token - expected > 2 { return .Some(.Uncertain) }
+    let old = row_blob(row, (token - expected).to_u32(), files.MAX_HEAD)?
+    .Some(if head == old { Exchange.Replayed } else { Exchange.Conflict })
+}

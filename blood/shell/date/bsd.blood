@@ -1,0 +1,134 @@
+// Ports BSD's edits of src/shell/date.zig at 540b43a6: the adjustments of `-v`, the operand of `-j`,
+// and the input format of `-f`.
+namespace shell.date
+
+/// The local fields of an instant.
+@derive(Copy)
+priv struct Fields { year: i64, month: i64, day: i64, hour: i64, minute: i64, second: i64 }
+
+priv fn Fields.of(t: i64, z: Zone) -> Fields {
+    let c = shell.civil(t.wrapping_add(z.offset(t)))
+    Fields { year: c.year, month: c.month.to_i64(), day: c.day, hour: c.hour, minute: c.minute, second: c.second }
+}
+
+/// The instant that the fields name, or nothing for one outside 64 bits.
+priv fn Fields.instant(f: Fields, z: Zone) -> Option<i64> {
+    let limit: i64 = 1 << 38
+    let wide = f.year.abs() > limit || f.month.abs() > limit || f.day.abs() > limit * 64
+    if wide || f.hour.abs() > limit * 4096 || f.minute.abs() > limit << 16 || f.second.abs() > limit << 22 { return .None }
+    let days = days_from(f.year, f.month, f.day)
+    if days.abs() > limit * 128 { return .None }
+    .Some(z.instant(days * DAY + f.hour * 3600 + f.minute * 60 + f.second))
+}
+
+/// Applies `[+|-]N[ymwdHMS]`: a sign adds, and no sign sets the field.
+pub fn adjust(spec: [u8], t: i64, z: Zone) -> Option<i64> {
+    if spec.len() < 2 { return .None }
+    let sets = spec[0] != '-' && spec[0] != '+'
+    let n = shell.parse_i64(spec[if sets { 0 } else { 1 }..spec.len() - 1])?
+    let f = Fields.of(t, z)
+    let unit = spec[spec.len() - 1]
+    if sets {
+        match unit {
+            'y' => f.year = if n < 100 { 2000 + n } else { n }
+            'm' => f.month = n
+            'd' => f.day = n
+            'H' => f.hour = n
+            'M' => f.minute = n
+            'S' => f.second = n
+            _ => return .None
+        }
+        return f.instant(z)
+    }
+    if n.abs() > 1 << 53 { return .None }
+    let by = if spec[0] == '-' { 0 - n } else { n }
+    match unit {
+        'y' | 'm' => {
+            let months = f.year * 12 + f.month - 1 + by * if unit == 'y' { 12 } else { 1 }
+            f.year = shell.div_floor(months, 12)
+            f.month = shell.mod_floor(months, 12) + 1
+            f.day = std.num.min(f.day, days_from(f.year, f.month + 1, 1) - days_from(f.year, f.month, 1))
+        }
+        'w' => f.day += by * 7
+        'd' => f.day += by
+        'H' => return later(t, by, 3600)
+        'M' => return later(t, by, 60)
+        'S' => return later(t, by, 1)
+        _ => return .None
+    }
+    f.instant(z)
+}
+
+/// The time `n` units of `size` seconds after `t`.
+priv fn later(t: i64, n: i64, size: i64) -> Option<i64> {
+    let moved = try { t.checked_add(n.checked_mul(size)?)? }
+    if moved is .Ok(v) { .Some(v) } else { .None }
+}
+
+/// Reads `[[[mm]dd]HH]MM[[cc]yy][.ss]` over the time `t`.
+pub fn operand(text: [u8], t: i64, z: Zone) -> Option<i64> {
+    let f = Fields.of(t, z)
+    let dot = shell.find_or_end(text, 0, '.')
+    let main = text[..dot]
+    let n = main.len()
+    if !all_digits(main) || n % 2 != 0 { return .None }
+    f.second = if dot < text.len() { shell.parse_i64(text[dot + 1..])? } else { 0 }
+    if n >= 8 {
+        f.month = two(main, 0)
+        f.day = two(main, 2)
+        f.hour = two(main, 4)
+        f.minute = two(main, 6)
+        if n == 10 { f.year = 2000 + two(main, 8) }
+        if n == 12 { f.year = two(main, 8) * 100 + two(main, 10) }
+    } else {
+        f.minute = two(main, n - 2)
+        if n >= 4 { f.hour = two(main, n - 4) }
+        if n >= 6 { f.day = two(main, n - 6) }
+    }
+    f.instant(z)
+}
+
+/// The number of the two digits at `i`.
+priv fn two(s: [u8], i: u64) -> i64 { (s[i] - '0').to_i64() * 10 + (s[i + 1] - '0').to_i64() }
+
+/// Reads `text` with a `strptime` format over the time `t`.
+pub fn strptime(fmt: [u8], text: [u8], t: i64, z: Zone) -> Option<i64> {
+    let f = Fields.of(t, z)
+    let i: u64 = 0
+    let k: u64 = 0
+    while i < fmt.len() {
+        if fmt[i] != '%' || i + 1 == fmt.len() {
+            if k >= text.len() || text[k] != fmt[i] { return .None }
+            k += 1
+            i += 1
+            continue
+        }
+        let c = fmt[i + 1]
+        i += 2
+        if c == 'b' || c == 'B' || c == 'h' {
+            f.month = month_of(text[k..std.num.min(k + 3, text.len())])?
+            k += 3
+            while k < text.len() && shell.is_alpha(text[k]) { k += 1 }
+            continue
+        }
+        let start = k
+        let widest: u64 = if c == 'Y' || c == 's' { 20 } else { 2 }
+        while k < text.len() && shell.is_digit(text[k]) && k - start < widest { k += 1 }
+        let v = shell.parse_i64(text[start..k])?
+        match c {
+            'Y' => f.year = v
+            'y' => f.year = if v < 69 { 2000 + v } else { 1900 + v }
+            'm' if v >= 1 && v <= 12 => f.month = v
+            'd' | 'e' if v >= 1 && v <= 31 => f.day = v
+            'H' => f.hour = v
+            'M' => f.minute = v
+            'S' => f.second = v
+            's' => return .Some(v)
+            _ => return .None
+        }
+    }
+    if k == text.len() { f.instant(z) } else { .None }
+}
+
+/// The usage that follows a time BSD's date does not read.
+pub const BSD_USAGE: str = "date: illegal time format\nusage: date [-jnRu] [-I[date|hours|minutes|seconds|ns]] [-f input_fmt]\n            [ -z output_zone ] [-r filename|seconds] [-v[+|-]val[y|m|w|d|H|M|S]]\n            [[[[mm]dd]HH]MM[[cc]yy][.SS] | new_date] [+output_fmt]\n"

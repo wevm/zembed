@@ -348,6 +348,7 @@ fn call_direct(mut vm: js.Vm, handler: js.Value, this: js.Value, args: [js.Value
     }
     let base = vm.sp
     let n = args.len().to_u32()
+    if !vm.stack_fits(base + n + 1) { fail vm.throw_range(js.TOO_DEEP) }
     vm.put(base, handler)
     for i in 0..args.len() { vm.put(base + 1 + i.to_u32(), args[i]) }
     vm.sp = base + 1 + n

@@ -133,7 +133,7 @@ int32_t EXPORT(zembed_wasm_fs_read)(zembed_runtime *view, const zembed_str *path
 }
 
 // Opens a store whose tenant lives in the host.
-int32_t EXPORT(zembed_store_external)(const uint8_t *key, zembed_store **out) { return store_of(key, 1, out); }
+int32_t EXPORT(zembed_store_external)(const uint8_t *key, zembed_store **out) { return store_of(NULL, key, 1, out); }
 
 // Feeds the store's head for `id`, or its absence when `bytes` is null.
 int32_t EXPORT(zembed_store_head)(zembed_store *store, const zembed_str *id, uint64_t token, const zembed_str *bytes) {

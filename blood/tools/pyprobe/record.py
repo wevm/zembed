@@ -1,6 +1,7 @@
-"""Records what Zig answers for each program in `programs`, as the vectors of `vm_tests.blood`.
+"""Records what Zig answers for each program in `programs`, as the vectors of `vm_tests.blood`, or in
+`natives`, as those of `native_tests.blood`.
 
-usage: python3 blood/tools/pyprobe/record.py PROBE
+usage: python3 blood/tools/pyprobe/record.py PROBE [natives]
 
 PROBE is the program that `pyprobe.zig` builds with the unchanged src/python. Run it again only when
 a program is new or src/python changed.
@@ -14,9 +15,11 @@ import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-OUT = os.path.join(HERE, "../../python/vm_vectors_tests.blood")
+GROUP = sys.argv[2] if len(sys.argv) > 2 else "programs"
+NAME = {"programs": "vm_vectors_tests", "natives": "native_vectors_tests"}[GROUP]
+OUT = os.path.join(HERE, f"../../python/{NAME}.blood")
 # A small heap forces collections in the programs that allocate much.
-RUNS = [(16777216, 5000000), (1703936, 5000000)]
+RUNS = [(16777216, 5000000), (1703936 if GROUP == "programs" else 4800000, 5000000)]
 
 
 def literal(data):
@@ -26,7 +29,7 @@ def literal(data):
 
 def main():
     probe = sys.argv[1]
-    paths = sorted(glob.glob(os.path.join(HERE, "programs/*.py")))
+    paths = sorted(glob.glob(os.path.join(HERE, GROUP, "*.py")))
     sources = [open(p, "rb").read() for p in paths]
     with tempfile.NamedTemporaryFile() as pack:
         pack.write(b"".join(b"m" + struct.pack("<I", len(s)) + s for s in sources))
@@ -62,13 +65,13 @@ def main():
     }},
 """)
     with open(OUT, "w") as f:
-        f.write(f"""// What the Zig engine of src/python answers for the programs in blood/tools/pyprobe/programs: the
+        f.write(f"""// What the Zig engine of src/python answers for the programs in blood/tools/pyprobe/{GROUP}: the
 // output, the fuel each used, the heap's top, the collections and a hash of the heap.
 //
 // Recorded by blood/tools/pyprobe/record.py at 540b43a6. Do not edit.
-namespace python.vm_vectors_tests
+namespace python.{NAME}
 
-@derive(Copy)
+@derive(Copy, Eq, Show)
 pub struct Run {{ memory: u32, status: u32, fuel: u64, top: u32, collections: u32, heap: u64 }}
 
 pub struct Vector {{ name: str, source: [u8], stdout: [u8], stderr: [u8], runs: [Run; 2] }}

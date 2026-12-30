@@ -1,0 +1,430 @@
+// Ports `pushProgram` to `endPipeline` of src/shell/interp.zig at 6818f0cd: a source that runs one
+// line of commands at a time, traps, syntax errors, and lists.
+namespace shell
+
+/// A tree with nothing in it and `text` as its first bytes.
+pub fn Shell.source_tree(mut sh: Shell, text: [u8]) -> u32 {
+    let id = match sh.k.free_trees.try_pop() {
+        .Some(id) => id
+        .None => {
+            sh.k.trees.push([])
+            sh.k.trees.len().to_u32() - 1
+        }
+    }
+    // The slot of a tree whose last step still runs is empty.
+    if sh.k.trees[id].is_empty() { sh.k.trees[id].push(syntax.Tree.new()) }
+    sh.k.trees[id][0].reset()
+    let _ = sh.k.trees[id][0].add_text(text)
+    id
+}
+
+pub fn Shell.free_tree(mut sh: Shell, id: u32) { sh.k.free_trees.push(id) }
+
+/// Runs the source `text`.
+pub fn Shell.push_program(mut sh: Shell, text: [u8], kind: ProgramKind) needs { Host } fails { Error } {
+    let id = sh.source_tree(text)
+    let src = syntax.Text { at: 0, n: text.len().to_u32() }
+    let parser = syntax.Parser.new(src)
+    if !(kind is .Main | .Source) { parser.lex.line = std.num.max(sh.line, 1) }
+    let mark = sh.k.trees[id][0].mark()
+    let outer = sh.tree
+    sh.tree = id
+    sh.programs.push(Program { parser, src, mark, kind })
+    let done = try sh.push(.Program, sh.programs.len() - 1)
+    sh.tree = outer
+    if done is .Err(e) { sh.free_tree(id); fail e }
+}
+
+/// The program on top of the stack of programs.
+@inline
+pub fn Shell.last_program(sh: Shell) -> u64 { sh.programs.len() - 1 }
+
+/// Runs the text of a trap, after which `$?` and `PIPESTATUS` are what they were.
+pub fn Shell.push_trap(mut sh: Shell, text: [u8]) needs { Host } fails { Error } {
+    sh.push_program(text, .Trap)?
+    sh.trap_depth += 1
+    let at = sh.last_program()
+    sh.programs[at].pipestatus = sh.pipestatus.clone()
+    sh.programs[at].status = sh.status
+}
+
+pub fn Shell.push_signal_trap(mut sh: Shell, text: [u8]) needs { Host } fails { Error } {
+    sh.push_trap(text)?
+    let at = sh.last_program()
+    sh.programs[at].parser.lex.line = 1
+}
+
+/// Runs PROMPT_COMMAND before a prompt. Returns false if there is nothing to run.
+priv fn Shell.prompt_command(mut sh: Shell) -> bool needs { Host } fails { Error } {
+    if sh.is_assoc("PROMPT_COMMAND") { return false }
+    let v = sh.lookup_var("PROMPT_COMMAND", .Some(b"@".to_vec()))?
+    let last = sh.scalar_or("_", "")
+    let started = false
+    let k = v.list.len()
+    while k > 0 {
+        k -= 1
+        if v.list[k].is_empty() { continue }
+        sh.push_trap(v.list[k])?
+        let at = sh.last_program()
+        sh.programs[at].underscore = .Some(last.clone())
+        started = true
+    }
+    started
+}
+
+priv fn Shell.end_program(mut sh: Shell) needs { Host } fails { Error } { if !sh.subshell_exit()? { sh.pop() } }
+
+fn Shell.step_program(mut sh: Shell, i: u64, mut tree: syntax.Tree) needs { Host } fails { Error } {
+    if sh.programs[i].ending { return sh.end_program()? }
+    if sh.programs[i].returned { return sh.pop() }
+    let kind = sh.programs[i].kind
+    let main = kind is .Main
+    if sh.programs[i].started && main && sh.env.options.onecmd { return sh.end_program()? }
+    // An alias or an edited line put the source in the tree again, which then grows to the end.
+    if sh.programs[i].started && sh.programs[i].parser.lex.src == sh.programs[i].src {
+        tree.cut(sh.programs[i].mark)
+        sh.programs[i].parser.restart()
+    }
+    if !sh.programs[i].started && sh.programs[i].load_history { sh.load_history() }
+    sh.programs[i].started = true
+    sh.programs[i].parser.extglob = sh.env.options.extglob
+    let reads = main && (sh.programs[i].prompts || sh.env.options.history && !sh.env.mode_c)
+    if main && sh.programs[i].prompts && !sh.programs[i].prompted {
+        sh.programs[i].prompted = true
+        if sh.prompt_command()? { return }
+    }
+    if reads && sh.env.options.histexpand { sh.expand_line(i, mut tree)? }
+    let from = sh.feed_in(i, tree)
+    let closed = sh.programs[i].feed is .Some(_) && sh.env.fd(0) is .Closed
+    let list: Option<syntax.List<syntax.Command>> = .None
+    if !closed {
+        match try sh.next_fed(i, mut tree) {
+            .Ok(l) => list = l
+            .Err(.Syntax) => return sh.syntax_error(i, tree)?
+            .Err(e) => fail e
+        }
+    }
+    if reads { sh.read_lines(i, tree, from, list is .None)? }
+    sh.programs[i].prompted = false
+    let .Some(cmds) = list else {
+        if main && sh.env.traps.has(0) {
+            sh.programs[i].ending = true
+            return
+        }
+        if kind is .Source && !sh.programs[i].returned {
+            sh.programs[i].returned = true
+            if sh.run_return()? { return }
+        }
+        return sh.pop()
+    }
+    if main && !sh.env.mode_c && !cmds.is_empty() { sh.env.commands = sh.env.commands.saturating_add(1) }
+    if sh.env.options.noexec { return }
+    if kind is .Sub && from == 0 && reads_file(tree, cmds) && !sh.under_psub(i) && sh.ends_here(i, tree) {
+        return sh.push_list(file_cat(mut tree, tree.command(cmds, 0)))?
+    }
+    sh.push_list(cmds)?
+}
+
+/// Whether only blanks follow the parsed commands of program `i`.
+priv fn Shell.ends_here(sh: Shell, i: u64, tree: syntax.Tree) -> bool {
+    let src = tree.view_text(sh.programs[i].parser.lex.src)
+    trim(src[std.num.min(sh.programs[i].parser.lex.i.to_u64(), src.len())..], " \t\n").is_empty()
+}
+
+priv fn Shell.under_psub(sh: Shell, i: u64) -> bool {
+    let n = sh.frames.len()
+    if n < 2 { return false }
+    let below = sh.frames[n - 2]
+    below.kind is .Capture && sh.captures[below.at].psub
+}
+
+/// Moves the parser past what commands read from the script's own input.
+priv fn Shell.feed_in(mut sh: Shell, i: u64, tree: syntax.Tree) -> u32 {
+    let here = sh.programs[i].parser.lex.i
+    let .Some(input) = sh.programs[i].feed else { return here }
+    if sh.programs[i].parser.lex.src != sh.programs[i].src { return here }
+    let base = sh.programs[i].feed_base
+    let at = std.num.min(sh.k.ins[input].pos, sh.in_data(input).len())
+    if at <= base + here.to_u64() { return here }
+    let src = tree.view_text(sh.programs[i].src)
+    let to = std.num.min(at - base, src.len())
+    sh.programs[i].parser.lex.line += count_lines(src[here.to_u64()..to])
+    sh.programs[i].parser.lex.i = to.to_u32()
+    to.to_u32()
+}
+
+/// Parses the next line, and moves the script's input past it.
+priv fn Shell.next_fed(mut sh: Shell, i: u64, mut tree: syntax.Tree) -> Option<syntax.List<syntax.Command>> fails { Error } {
+    let cmds = if sh.env.options.expand_aliases {
+        sh.programs[i].parser.next(mut tree, sh.env.aliases)?
+    } else {
+        let none: Table<Vec<u8>> = Table.new()
+        sh.programs[i].parser.next(mut tree, none)?
+    }
+    if sh.programs[i].feed is .Some(input) && sh.programs[i].parser.lex.src == sh.programs[i].src {
+        let to = sh.programs[i].feed_base + sh.programs[i].parser.lex.i.to_u64()
+        sh.k.ins[input].pos = std.num.max(sh.k.ins[input].pos, to)
+    }
+    cmds
+}
+
+/// Whether the commands are a lone `< file`, which `$(..)` reads.
+priv fn reads_file(tree: syntax.Tree, list: syntax.List<syntax.Command>) -> bool {
+    if list.n != 1 { return false }
+    let c = tree.command(list, 0)
+    let .Simple(words) = c.kind else { return false }
+    if !words.is_empty() || c.redirects.n != 1 { return false }
+    let r = tree.redirect(c.redirects, 0)
+    r.op is .Read && r.fd is .None
+}
+
+/// `command cat` with the redirection of `c`.
+priv fn file_cat(mut tree: syntax.Tree, c: syntax.Command) -> syntax.List<syntax.Command> {
+    let at = tree.words.len().to_u32()
+    let command = tree.add_text("command")
+    let cat = tree.add_text("cat")
+    tree.words.push(syntax.Word { raw: command, line: c.line })
+    tree.words.push(syntax.Word { raw: cat, line: c.line })
+    let copy = c
+    copy.kind = .Simple(syntax.List { at, n: 2 })
+    tree.commands.push(copy)
+    syntax.List { at: tree.commands.len().to_u32() - 1, n: 1 }
+}
+
+/// Applies history expansion to the next line, which bash does to each line it reads.
+priv fn Shell.expand_line(mut sh: Shell, i: u64, mut tree: syntax.Tree) needs { Host } fails { Error } {
+    let src = tree.view_text(sh.programs[i].parser.lex.src).to_vec()
+    let at = sh.programs[i].parser.lex.i.to_u64()
+    if at >= src.len() { return }
+    let end = find_or_end(src, at, '\n')
+    let .Ok(expanded) = try sh.expand_events(src[at..end]) else {
+        sh.programs[i].parser.lex.i = std.num.min(end + 1, src.len()).to_u32()
+        sh.status = 1
+        return
+    }
+    let .Some(line) = expanded else { return }
+    sh.print(2, [line[..], "\n"])?
+    sh.programs[i].parser.lex.src = tree.add_text(concat([src[..at], line[..], src[end..]]))
+}
+
+/// Echoes the lines just read with their prompts, as an interactive shell without a terminal does,
+/// and records them in the history.
+priv fn Shell.read_lines(mut sh: Shell, i: u64, tree: syntax.Tree, from: u32, end: bool) needs { Host } fails { Error } {
+    let src = tree.view_text(sh.programs[i].parser.lex.src)
+    let stop = std.num.min(sh.programs[i].parser.lex.i.to_u64(), src.len())
+    let text: [u8] = if from.to_u64() <= stop { src[from.to_u64()..stop] } else { "" }
+    if ends(text, "\n") { text = text[..text.len() - 1] }
+    if sh.programs[i].prompts { sh.echo_lines(text, end)? }
+    let entry = trim(text, "\n")
+    if sh.env.options.history && !end && !trim(entry, " \t").is_empty() { sh.record_line(join_lines(entry))? }
+}
+
+priv fn Shell.echo_lines(mut sh: Shell, text: [u8], end: bool) needs { Host } fails { Error } {
+    let first = true
+    let at: u64 = 0
+    while at <= text.len() && !(end && text.is_empty()) {
+        let to = find_or_end(text, at, '\n')
+        let line = text[at..to]
+        at = to + 1
+        let blank = trim(line, " \t").is_empty()
+        let ps = sh.scalar_or(if first || blank { "PS1" } else { "PS2" }, "")
+        let shown = sh.prompt_text(ps)?
+        sh.print(2, [shown[..], line, "\n"])?
+        if !blank { first = false }
+    }
+    if end {
+        let ps = sh.scalar_or("PS1", "")
+        let shown = sh.prompt_text(ps)?
+        sh.print(2, [shown[..], "exit\n"])?
+    }
+}
+
+/// Reports a syntax error and ends the program, or goes on after the line where bash does.
+priv fn Shell.syntax_error(mut sh: Shell, i: u64, tree: syntax.Tree) needs { Host } fails { Error } {
+    let kind = sh.programs[i].kind
+    let f = std.mem.replace(mut sh.programs[i].parser.failure, syntax.Failure {})
+    let src = tree.view_text(sh.programs[i].parser.lex.src)
+    sh.line = f.line
+    let unclosed = sh.programs[i].parser.lex.unclosed
+    if unclosed != 0 {
+        sh.line = sh.programs[i].parser.lex.unclosed_line
+        let byte = [unclosed]
+        sh.report_syntax(kind, ["unexpected EOF while looking for matching `", byte[..], "'"])
+    } else if f.eof {
+        if f.opener.is_empty() {
+            sh.report_syntax(kind, ["syntax error: unexpected end of file"])
+        } else {
+            let line = number(f.opened.to_i64())
+            sh.report_syntax(kind, ["syntax error: unexpected end of file from `", f.opener[..], "' command on line ", line[..]])
+        }
+    } else {
+        let looking: [u8] = if f.in_sub { " while looking for matching `)'" } else { "" }
+        sh.report_syntax(kind, ["syntax error near unexpected token `", f.token[..], "'", looking])
+        let first: u32 = if kind is .Main { 1 } else { std.num.max(sh.line, 1) }
+        sh.report_syntax(kind, ["`", line_of(src, f.line.saturating_sub(first)), "'"])
+    }
+    sh.status = 2
+    let interactive = sh.env.options.interactive
+    let main = kind is .Main
+    if main && (interactive && sh.top_level() && !f.eof || f.goes_on) {
+        let offset: u64 = 0
+        for _ in 0u32..f.line { offset = std.num.min(find_or_end(src, offset, '\n') + 1, src.len()) }
+        let parser = syntax.Parser.new(sh.programs[i].parser.lex.src)
+        parser.lex.i = offset.to_u32()
+        parser.lex.line = f.line + 1
+        sh.programs[i].parser = parser
+        return
+    }
+    if main {
+        sh.unwind = .Some(Unwind { kind: .Exit })
+        return
+    }
+    let fatal = sh.env.options.posix && !interactive && kind is .Source | .Eval
+    sh.pop()
+    if fatal { sh.unwind = .Some(Unwind { kind: .Exit }) }
+}
+
+/// Whether every command a list runs until a `;` or `&` is one the shell runs in the background.
+priv fn Shell.start_async(mut sh: Shell, i: u64, tree: syntax.Tree) -> bool needs { Host } fails { Error } {
+    let l = sh.lists[i]
+    if l.i > 0 && !(tree.command(l.cmds, l.i - 1).next is .Seq | .Background) { return false }
+    let k = l.i
+    while k + 1 < l.cmds.n && tree.command(l.cmds, k).next is .Pipe | .PipeBoth | .AndIf | .OrIf { k += 1 }
+    if !(tree.command(l.cmds, k).next is .Background) || tree.command(l.cmds, l.i).coproc is .Some(_) { return false }
+    let _ = sh.spawn(tree, syntax.List { at: l.cmds.at + l.i, n: k + 1 - l.i })?
+    sh.status = 0
+    sh.lists[i].i = k + 1
+    sh.lists[i].end = k + 1
+    true
+}
+
+fn Shell.step_list(mut sh: Shell, i: u64, tree: syntax.Tree) needs { Host } fails { Error } {
+    if sh.lists[i].exit_after {
+        sh.lists[i].exit_after = false
+        sh.unwind = .Some(Unwind { kind: .Exit })
+        return
+    }
+    if sh.lists[i].err_again is .Some(status) {
+        sh.lists[i].err_again = .None
+        sh.status = status
+        if sh.env.traps.has(TRAP_ERR) { return sh.push_err()? }
+    }
+    if sh.lists[i].running {
+        sh.lists[i].running = false
+        if sh.end_pipeline(i, tree)? { return }
+        sh.lists[i].i = sh.lists[i].end
+    }
+    let cmds = sh.lists[i].cmds
+    let at = sh.lists[i].i
+    if at >= cmds.n { return sh.pop() }
+    let end = at + 1
+    while end < cmds.n && tree.command(cmds, end - 1).next is .Pipe | .PipeBoth { end += 1 }
+    sh.lists[i].end = end
+    if at > 0 {
+        let link = tree.command(cmds, at - 1).next
+        let ok = sh.status == 0
+        if link is .AndIf && !ok || link is .OrIf && ok {
+            sh.lists[i].i = end
+            return
+        }
+    }
+    if sh.start_async(i, tree)? { return }
+    let first = tree.command(cmds, at)
+    let exempt = first.negate || tree.command(cmds, end - 1).next is .AndIf | .OrIf
+    sh.lists[i].negate = first.negate
+    sh.lists[i].timed = first.time
+    sh.lists[i].time_posix = first.time_posix
+    sh.lists[i].exempt = exempt
+    if exempt { sh.cond += 1 }
+    sh.lists[i].running = true
+    sh.lists[i].err_set = sh.env.traps.has(TRAP_ERR)
+    if first.coproc is .Some(name) && end - at == 1 {
+        sh.lists[i].running = false
+        if exempt { sh.cond -= 1 }
+        sh.lists[i].i = end
+        return sh.coproc(tree, cmds.at + at, name)?
+    }
+    if end - at > 1 {
+        sh.pipelines.push(Pipeline { cmds: syntax.List { at: cmds.at + at, n: end - at } })
+        return sh.push(.Pipeline, sh.pipelines.len() - 1)?
+    }
+    sh.push_exec(tree, cmds.at + at)?
+}
+
+priv fn Shell.push_err(mut sh: Shell) needs { Host } fails { Error } {
+    let trap: Vec<u8> = match sh.env.traps.at(TRAP_ERR) { .Some(t) => t.to_vec(), .None => [] }
+    sh.push_trap(trap)?
+    let at = sh.last_program()
+    sh.programs[at].err = true
+    sh.in_err = true
+}
+
+/// Applies `!`, `time`, the ERR trap and `set -e` to a pipeline that ended. Returns whether it
+/// started a trap or an exit.
+priv fn Shell.end_pipeline(mut sh: Shell, i: u64, tree: syntax.Tree) -> bool needs { Host } fails { Error } {
+    let l = sh.lists[i]
+    if l.negate { sh.status = if sh.status == 0 { 1 } else { 0 } }
+    if l.timed { sh.report_time(l.time_posix)? }
+    if l.exempt { sh.cond -= 1 }
+    let last = tree.command(l.cmds, l.end - 1)
+    if last.next is .Background {
+        sh.last_bg = .Some(4243)
+        sh.status = 0
+        return false
+    }
+    let redirect_failed = sh.redirect_failed
+    sh.redirect_failed = false
+    if sh.status == 0 || l.exempt || sh.cond != 0 { return false }
+    let simple = last.kind is .Simple(_)
+    let subshell = last.kind is .Subshell(_)
+    let many = l.end - l.i > 1
+    let checked = redirect_failed || many || simple || subshell || last.kind is .Arith(_) | .Cond(_)
+    if sh.env.traps.has(TRAP_ERR) && !sh.in_err && checked && l.err_set {
+        let n = sh.pipestatus.len()
+        if subshell && many && n > 1 && sh.pipestatus[n - 1] != 0 { sh.lists[i].err_again = .Some(sh.status) }
+        sh.lists[i].i = l.end
+        sh.lists[i].exit_after = sh.env.options.errexit
+        if simple { sh.line = last.line } else if redirect_failed { sh.line = sh.err_line }
+        sh.push_err()?
+        return true
+    }
+    if !sh.env.options.errexit || !checked { return false }
+    sh.unwind = .Some(Unwind { kind: .Exit })
+    true
+}
+
+/// Writes what `time` reports. Every time is zero.
+priv fn Shell.report_time(mut sh: Shell, posix: bool) needs { Host } fails { Error } {
+    let fmt: Vec<u8> = if posix { b"real %2R\nuser %2U\nsys %2S".to_vec() } else {
+        sh.scalar_or("TIMEFORMAT", "\nreal\t%3lR\nuser\t%3lU\nsys\t%3lS")
+    }
+    if fmt.is_empty() { return }
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < fmt.len() {
+        if fmt[i] != '%' || i + 1 >= fmt.len() {
+            out.push(fmt[i])
+            i += 1
+            continue
+        }
+        i += 1
+        if fmt[i] == '%' { out.push('%'); i += 1; continue }
+        if fmt[i] == 'P' { out.push_bytes("100.00"); i += 1; continue }
+        let digits: u8 = if is_digit(fmt[i]) { std.num.min(fmt[i] - '0', 3) } else { 3 }
+        if is_digit(fmt[i]) && i + 1 < fmt.len() { i += 1 }
+        let long = fmt[i] == 'l' && i + 1 < fmt.len()
+        if long { i += 1 }
+        if !has_byte("RUS", fmt[i]) {
+            let byte = [fmt[i]]
+            return sh.report(["TIMEFORMAT: `", byte[..], "': invalid format character"])
+        }
+        if long { out.push_bytes("0m") }
+        out.push('0')
+        if digits > 0 { out.push('.') }
+        for _ in 0u8..digits { out.push('0') }
+        if long { out.push('s') }
+        i += 1
+    }
+    out.push('\n')
+    sh.write(2, out)?
+}

@@ -1,7 +1,457 @@
-// Will port src/python/nat_csv.zig at 540b43a6.
+// Ports src/python/nat_csv.zig at 540b43a6.
+//
+// The natives behind `lib/_csv.py`, over the reader's state machine and the writer's quoting in
+// `python.csv`. The Python module keeps `Dialect`, the dialect registry, `field_size_limit` and the
+// argument checks, and builds the state list of each reader and writer that these natives read. The
+// reader's `__next__` reads lines straight from a list or tuple iterator, or from a text file's fast
+// state (`nat_io.blood`). Any other source runs `_next_slow` in Python, which parses each line here as
+// well. Each call charges `n / 16 + 1` units of fuel for the `n` bytes it reads or writes.
 namespace python.nat_csv
+
+// The fields of a reader's state list, which `_csv.reader` builds.
+
+/// The iterator of input lines.
+const SOURCE: u32 = 0
+const LINE_NUM: u32 = 1
+/// The dialect as a tuple of ints.
+const DIALECT: u32 = 2
+/// The fields of the record that `_next_slow` reads, or None between records.
+const RECORD: u32 = 3
+/// The text of the field that a record's next line continues.
+const OPEN: u32 = 4
+const STATE: u32 = 5
+const UNQUOTED: u32 = 6
+/// The module's one-item list that holds the field size limit.
+const LIMIT: u32 = 7
+/// The module's `Error` class.
+const ERROR: u32 = 8
+/// The fast state list of the text file that the source is, once `source_of` finds it.
+const FILE: u32 = 9
+const READER_FIELDS: u32 = 10
+
+// The fields of a writer's state list, which `_csv.writer` builds.
+const WRITER_DIALECT: u32 = 0
+const TERMINATOR: u32 = 1
+const WRITER_ERROR: u32 = 2
+const WRITER_FIELDS: u32 = 3
+
+/// The dialect from the tuple that `_csv._dialect_key` builds: delimiter, quotechar and escapechar as
+/// code points or -1, then doublequote, skipinitialspace, strict and quoting.
+priv fn dialect_of(mut vm: python.Vm, v: python.Value) -> python.csv.Dialect fails { python.Error } {
+    let n: [i64; 7] = [-1; 7]
+    if python.nat_bin.kind_of(vm, v) is .Some(.Tuple) {
+        let t = python.object.tuple_items(vm, v.as_ref())
+        if t.n == 7 { for i: u32 in 0..7 { if vm.heap.at(t, i).is_small() { n[i] = vm.heap.at(t, i).as_small() } } }
+    }
+    let are_characters = n[0] >= 0 && n[0] <= 0x10ffff && n[1] <= 0x10ffff && n[2] <= 0x10ffff
+    if !are_characters || n[6] < 0 || n[6] > python.csv.QUOTE_NOTNULL.to_i64() { fail bad_state(mut vm) }
+    python.csv.Dialect {
+        delimiter: n[0].to_u32(),
+        quote: character(n[1]),
+        escape: character(n[2]),
+        double_quote: n[3] != 0,
+        skip_space: n[4] != 0,
+        strict: n[5] != 0,
+        quoting: n[6].to_u8(),
+    }
+}
+
+@inline
+priv fn character(n: i64) -> u32 { if n < 0 { python.csv.UNSET } else { n.to_u32() } }
+
+/// The TypeError for a state that `lib/_csv.py` does not build.
+priv fn bad_state(mut vm: python.Vm) -> python.Error { vm.type_error(b"bad csv state") }
+
+/// The items of the list `v`, which must have `n` of them.
+priv fn list_of(mut vm: python.Vm, v: python.Value, n: u32) -> python.Vals fails { python.Error } {
+    if python.nat_bin.kind_of(vm, v) is .Some(.List) {
+        let items = python.coll.list_items(vm, v.as_ref())
+        if items.n == n { return items }
+    }
+    fail bad_state(mut vm)
+}
+
+/// The text of a field of a state.
+priv fn text_of(mut vm: python.Vm, v: python.Value) -> python.Span fails { python.Error } {
+    if python.text.is_str(vm, v) { python.text.slice(vm, v) } else { fail bad_state(mut vm) }
+}
+
+priv fn state_items(mut vm: python.Vm, st: python.Value) -> python.Vals fails { python.Error } {
+    if python.nat_bin.kind_of(vm, st) is .Some(.List) {
+        let items = python.coll.list_items(vm, st.as_ref())
+        if items.n == READER_FIELDS { return items }
+    }
+    fail vm.type_error(b"bad csv reader")
+}
+
+/// The reader's state list, which `_csv.reader` stores in `_st`, its first slot.
+priv fn state_of(mut vm: python.Vm, reader: python.Value) -> python.Vals fails { python.Error } {
+    let is_reader = python.nat_bin.kind_of(vm, reader) is .Some(.Instance)
+        && python.slots.slot_count(vm, python.object.class_of(vm, reader)) != 0
+    if !is_reader { fail vm.type_error(b"bad csv reader") }
+    // The first slot follows the cell of the instance's dict.
+    let cells = vm.heap.values(reader.as_ref())
+    state_items(mut vm, vm.heap.at(cells, 1))?
+}
+
+priv fn limit_of(mut vm: python.Vm, st: python.Vals) -> i64 fails { python.Error } {
+    let limits = list_of(mut vm, vm.heap.at(st, LIMIT), 1)?
+    let v = vm.heap.at(limits, 0)
+    let far = if python.num.is_negative(vm, v) { std.i64.MIN } else { std.i64.MAX }
+    python.num.to_i64(vm, v).unwrap_or(far)
+}
+
+// The source of lines
+
+/// Where a source finds its lines.
+@derive(Copy)
+enum Lines {
+    /// The cell of a list or tuple iterator.
+    Items(u32)
+    File(python.nat_io.Text)
+}
+
+/// A source that needs no Python. Reading advances only this copy, which `commit` stores, so a call that
+/// stops for a collection runs again from the same line.
+struct Source {
+    lines: Lines
+    /// The index of the next item, or the offset of the next byte.
+    at: u32
+    /// Whether every byte of the file is ASCII.
+    ascii: bool = false
+    /// The lines that count toward `line_num`.
+    taken: u32 = 0
+    /// The bytes read, which the call's fuel counts.
+    bytes: u64 = 0
+    ended: bool = false
+}
+
+/// What a source yields: a line, with a newline to add after it, an item that is no string, or its end.
+@derive(Copy)
+enum Taken { Line(python.Span, bool), NotStr(python.Value), End }
+
+/// The source that the reader with state `st` reads without Python, or none. The reader's state keeps a
+/// file's state list, so later calls skip the lookup. A file that leaves its fast state marks the list,
+/// which sends the reader back to the lookup.
+priv fn source_of(mut vm: python.Vm, st: python.Vals) -> Option<Source> fails { python.Error } {
+    let known = vm.heap.at(st, FILE)
+    if known != python.NONE {
+        if python.nat_io.state_of(mut vm, known) is .Some(t) { return .Some(file_source(vm, t)) }
+        vm.heap.put(st, FILE, python.NONE)
+    }
+    let v = vm.heap.at(st, SOURCE)
+    if !vm.heap.at(st, LINE_NUM).is_small() { fail bad_state(mut vm) }
+    match python.nat_bin.kind_of(vm, v) {
+        .Some(.Iterator) => {
+            let cls = python.object.class_of(vm, v)
+            if cls != vm.class(.ListIterator) && cls != vm.class(.TupleIterator) { return .None }
+            let cell = v.as_ref()
+            let at: u32 = if vm.heap.get(cell, python.ops.I_SOURCE) == python.NONE {
+                0
+            } else {
+                vm.heap.get(cell, python.ops.I_INDEX).as_small().to_u32()
+            }
+            .Some(Source { lines: .Items(cell), at })
+        },
+        .Some(.Instance) => file_of(mut vm, st, v)?,
+        _ => .None,
+    }
+}
+
+/// The source of a text file whose class keeps the native `__next__`.
+priv fn file_of(mut vm: python.Vm, st: python.Vals, v: python.Value) -> Option<Source> fails { python.Error } {
+    let cls = python.object.class_of(vm, v)
+    let next = vm.name(.Next)
+    let .Some(m) = python.object.lookup_class(mut vm, cls, next)? else { return .None }
+    if python.nat_bin.kind_of(vm, m) != .Some(.Native) { return .None }
+    if vm.heap.get(m.as_ref(), 0).as_small() != python.natives_table.NAT_IO.to_i64() { return .None }
+    let key = vm.name(.Fast)
+    let .Some(list) = python.object.instance_get(mut vm, v, key)? else { return .None }
+    let .Some(t) = python.nat_io.state_of(mut vm, list) else { return .None }
+    vm.heap.put(st, FILE, list)
+    .Some(file_source(vm, t))
+}
+
+priv fn file_source(vm: python.Vm, t: python.nat_io.Text) -> Source {
+    Source { lines: .File(t), at: t.field(vm, python.nat_io.POS), ascii: t.ascii }
+}
+
+/// The next line, which a file reads with its newline mode.
+priv fn Source.take(mut s: Source, vm: python.Vm) -> Taken fails { python.Error } {
+    match s.lines {
+        .Items(cell) => {
+            let from = vm.heap.get(cell, python.ops.I_SOURCE)
+            if from == python.NONE { return .End }
+            let .Some(items) = python.coll.fast_items(vm, from)? else { return .End }
+            if s.at >= items.n { return .End }
+            let v = vm.heap.at(items, s.at)
+            s.at += 1
+            if python.text.is_str(vm, v) { s.count(python.text.slice(vm, v), false) } else { .NotStr(v) }
+        },
+        .File(t) => {
+            let .Some(l) = python.nat_io.find_line(vm.heap.view(t.data), s.at, t.mode) else { return .End }
+            s.at = l.next
+            // Universal newlines read any ending as one newline.
+            if t.mode is .Translate {
+                s.count(t.data.sub(l.start, l.end), l.next > l.end)
+            } else {
+                s.count(t.data.sub(l.start, l.next), false)
+            }
+        },
+    }
+}
+
+priv fn Source.count(mut s: Source, line: python.Span, newline: bool) -> Taken {
+    s.taken += 1
+    s.bytes += line.n.to_u64()
+    .Line(line, newline)
+}
+
+/// Stores what a `__next__` call read: the source's position and the reader's line count.
+priv fn Source.commit(s: Source, mut vm: python.Vm, st: python.Vals) {
+    let lines = vm.heap.at(st, LINE_NUM).as_small() + s.taken.to_i64()
+    vm.heap.put(st, LINE_NUM, python.int(lines))
+    match s.lines {
+        .Items(cell) => {
+            if vm.heap.get(cell, python.ops.I_SOURCE) == python.NONE { return }
+            vm.heap.set(cell, python.ops.I_INDEX, python.int(s.at.to_i64()))
+            if s.ended { vm.heap.set(cell, python.ops.I_SOURCE, python.NONE) }
+        },
+        .File(t) => {
+            t.advance(mut vm, s.at)
+            t.set_field(mut vm, python.nat_io.ITERATING, if s.ended { 0 } else { 1 })
+        },
+    }
+}
+
+// The reader
+
+/// The values of a record so far, and the parser of its open field.
+struct Record { reader: python.csv.Reader, error: python.Value, values: Vec<python.Value> = [], start: u64 = 0 }
+
+priv fn Record.new(mut vm: python.Vm, st: python.Vals) -> Record fails { python.Error } {
+    let dialect = dialect_of(mut vm, vm.heap.at(st, DIALECT))?
+    let limit = limit_of(mut vm, st)?
+    Record { reader: python.csv.Reader { dialect, limit }, error: vm.heap.at(st, ERROR) }
+}
+
+/// Makes the values of the fields that ended, and then raises the parser's fault. CPython converts each
+/// number as its field ends, so a number that does not parse raises before a later fault.
+priv fn Record.settle(mut r: Record, mut vm: python.Vm, fault: Option<python.csv.Fault>) fails { python.Error } {
+    for f in r.reader.fields {
+        let text: [u8] = r.reader.text[r.start..f.end]
+        let v = field_value(mut vm, f.reading(r.reader.dialect.quoting), text, f.chars.to_u32())?
+        r.values.push(v)
+        r.start = f.end
+    }
+    r.reader.fields.clear()
+    if fault is .Some(f) { fail python.nat_bin.raise_in(mut vm, r.error, std.bytes.of_str(f.message)) }
+}
+
+priv fn field_value(mut vm: python.Vm, reading: python.csv.Reading, text: [u8], chars: u32) -> python.Value fails { python.Error } {
+    if reading is .Null { return python.NONE }
+    let s = python.text.new_str_chars(mut vm, text, chars)?
+    if reading is .Number { python.nat_num.float_from_text(mut vm, s)? } else { s }
+}
+
+/// Feeds one line of the heap to the parser.
+priv fn Record.line(mut r: Record, mut vm: python.Vm, line: python.Span, newline: bool) fails { python.Error } {
+    let fault: Option<python.csv.Fault> = match try r.reader.line(vm.heap.view(line), newline) {
+        .Ok(_) => .None,
+        .Err(f) => .Some(f),
+    }
+    r.settle(mut vm, fault)?
+}
+
+/// `reader.__next__`: the next record, read from the source without Python where `source_of` allows, or
+/// from `_next_slow` otherwise.
+priv fn reader_next(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    if a.count() != 1 {
+        let n = a.count().saturating_sub(1)
+        let message = "expected 0 arguments, got $n"
+        fail vm.type_error(message)
+    }
+    let reader = a.at(vm, 0)
+    let st = state_of(mut vm, reader)?
+    let .Some(source) = source_of(mut vm, st)? else { return python.nat_io.next_slow(mut vm, reader)? }
+    let record = match try read_record(mut vm, st, mut source) {
+        .Ok(v) => v,
+        .Err(e) => {
+            // CPython's reader keeps the lines that it read before an error, as the source does.
+            if e is .Raise { source.commit(mut vm, st) }
+            fail e
+        },
+    }
+    vm.charge(python.csv.cost(source.bytes))?
+    source.commit(mut vm, st)
+    record
+}
+
+/// The next record: a first line that `simple_record` reads whole, or the state machine over as many
+/// lines as the record takes.
+priv fn read_record(mut vm: python.Vm, st: python.Vals, mut source: Source) -> python.Value fails { python.Error } {
+    let next = source.take(vm)?
+    if next is .Line(line, _) {
+        if simple_record(mut vm, st, line, source.ascii)? is .Some(record) { return record }
+    }
+    let r = Record.new(mut vm, st)?
+    loop {
+        match next {
+            .Line(line, newline) => r.line(mut vm, line, newline)?,
+            .NotStr(v) => {
+                let shown = vm.heap.view(python.object.type_name(vm, v))
+                let start = b"iterator should return strings, not "
+                let message = python.cat([start, shown, b" (the file should be opened in text mode)"])
+                fail python.nat_bin.raise_in(mut vm, r.error, message[0..std.num.min(message.len(), 256)])
+            },
+            .End => {
+                source.ended = true
+                let fault: Option<python.csv.Fault> = match try r.reader.finish() {
+                    .Ok(true) => .None,
+                    .Ok(false) => fail vm.raise_with(.StopIteration, python.NO_VALS),
+                    .Err(f) => .Some(f.clone()),
+                }
+                r.settle(mut vm, fault)?
+                break
+            },
+        }
+        if r.reader.state is .StartRecord { break }
+        next = source.take(vm)?
+    }
+    python.nat_bin.new_list(mut vm, r.values)?
+}
+
+/// The record of one line that needs no state machine, or none for any other line.
+priv fn simple_record(
+    mut vm: python.Vm, st: python.Vals, line: python.Span, ascii: bool,
+) -> Option<python.Value> fails { python.Error } {
+    let d = dialect_of(mut vm, vm.heap.at(st, DIALECT))?
+    let limit = limit_of(mut vm, st)?
+    let ranges: Vec<(u64, u64)> = []
+    let is_simple = python.csv.split_simple(d, limit, vm.heap.view(line), mut ranges)
+    let values: Vec<python.Value> = Vec.with_capacity(ranges.len())
+    for (start, end) in ranges {
+        let field = python.csv.Field { end, chars: end - start, is_quoted: false }
+        let v = field_at(mut vm, field.reading(d.quoting), line.sub(start.to_u32(), end.to_u32()), ascii)?
+        values.push(v)
+    }
+    if !is_simple { return .None }
+    let list = python.nat_bin.new_list(mut vm, values)?
+    .Some(list)
+}
+
+priv fn field_at(mut vm: python.Vm, reading: python.csv.Reading, at: python.Span, ascii: bool) -> python.Value fails { python.Error } {
+    if reading is .Null { return python.NONE }
+    let s = python.text.new_sub_at(mut vm, at, ascii)?
+    if reading is .Number { python.nat_num.float_from_text(mut vm, s)? } else { s }
+}
+
+/// The parser's states in the order of their numbers in `_next_slow`'s state list.
+const STATES: [python.csv.State; 9] = [
+    .StartRecord, .StartField, .EscapedChar, .InField, .InQuotedField, .EscapeInQuotedField, .QuoteInQuotedField,
+    .EatLineBreak, .AfterEscapedLineBreak,
+]
+
+/// `csv_parse_line(st, line)`: feeds one line to the record that `_next_slow` reads, or ends its last
+/// field when `line` is None. Returns whether the record ended.
+priv fn parse_line(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"csv_parse_line", 2, 2)?
+    let st = state_items(mut vm, a.at(vm, 0))?
+    let r = Record.new(mut vm, st)?
+    let state = vm.heap.at(st, STATE)
+    let known = vm.heap.at(st, RECORD)
+    let is_built = state.is_small() && state.as_small() >= 0 && state.as_small() < STATES.len().to_i64()
+        && python.nat_bin.kind_of(vm, known) is .Some(.List)
+    if !is_built { fail bad_state(mut vm) }
+    r.reader.state = STATES[state.as_small().to_u64()]
+    r.reader.is_unquoted = vm.heap.at(st, UNQUOTED) == python.TRUE
+    let before = python.coll.list_items(vm, known.as_ref())
+    for i: u32 in 0..before.n { r.values.push(vm.heap.at(before, i)) }
+    let open = text_of(mut vm, vm.heap.at(st, OPEN))?
+    r.reader.text.push_bytes(vm.heap.view(open))
+    r.reader.chars = python.text.count_chars(vm.heap.view(open)).to_u64()
+    let line = if a.at(vm, 1) == python.NONE { python.NO_BYTES } else { text_of(mut vm, a.at(vm, 1))? }
+    if a.at(vm, 1) == python.NONE {
+        r.reader.save()
+        r.settle(mut vm, .None)?
+    } else {
+        r.line(mut vm, line, false)?
+    }
+    let values = python.nat_bin.new_list(mut vm, r.values)?
+    let rest = python.text.new_str_chars(mut vm, r.reader.text[r.start..], r.reader.chars.to_u32())?
+    vm.charge(python.csv.cost(line.n.to_u64()))?
+    let number: i64 = 0
+    while STATES[number.to_u64()] != r.reader.state { number += 1 }
+    vm.heap.put(st, RECORD, values)
+    vm.heap.put(st, OPEN, rest)
+    vm.heap.put(st, STATE, python.int(number))
+    vm.heap.put(st, UNQUOTED, python.boolean(r.reader.is_unquoted))
+    python.boolean(r.reader.state is .StartRecord)
+}
+
+// The writer
+
+/// Writes the text of `v` onto `out` and returns what it is, or none for a value whose `str` or number
+/// check needs Python.
+priv fn cell_text(mut vm: python.Vm, v: python.Value, mut out: python.text.Buf) -> Option<python.csv.Cell> fails { python.Error } {
+    if v == python.NONE { return .Some(.Null) }
+    if python.text.is_str(vm, v) {
+        out.add(vm.heap.view(python.text.slice(vm, v)))
+        return .Some(.Text)
+    }
+    let is_big = python.nat_bin.kind_of(vm, v) is .Some(.Bigint) && python.object.class_of(vm, v) == vm.class(.Int)
+    if v.is_bool() {
+        out.add(std.bytes.of_str(if v == python.TRUE { "True" } else { "False" }))
+    } else if v.is_small() || is_big {
+        if python.num.is_negative(vm, v) { out.byte('-') }
+        python.num.write_decimal(mut vm, mut out, v)?
+    } else if v.is_float() {
+        python.num.write_float_repr(mut out, v.as_float())?
+    } else {
+        return .None
+    }
+    .Some(.Number)
+}
+
+/// `csv_join(st, row, quoted)`: the record of the writer's dialect for the fields of a list or tuple, with
+/// its line terminator. With `quoted` None the fields must be strings, None, ints or floats, and each
+/// takes its quoting from the dialect's rule. Otherwise `row` holds strings and None and `quoted` a flag
+/// for each. Returns NotImplemented for a row that needs Python.
+priv fn join(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"csv_join", 3, 3)?
+    let st = list_of(mut vm, a.at(vm, 0), WRITER_FIELDS)?
+    let row = a.at(vm, 1)
+    let flags = a.at(vm, 2)
+    let cls = python.object.class_of(vm, row)
+    if cls != vm.class(.List) && cls != vm.class(.Tuple) { return python.NOT_IMPLEMENTED }
+    let d = dialect_of(mut vm, vm.heap.at(st, WRITER_DIALECT))?
+    let terminator = text_of(mut vm, vm.heap.at(st, TERMINATOR))?
+    let w = python.csv.Row.new(d, vm.heap.view(terminator))
+    let error = vm.heap.at(st, WRITER_ERROR)
+    let .Some(items) = python.coll.fast_items(vm, row)? else { return python.NOT_IMPLEMENTED }
+    let marks = if flags == python.NONE { python.NO_VALS } else { list_of(mut vm, flags, items.n)? }
+    let shown = python.text.Buf.init(vm)
+    for i: u32 in 0..items.n {
+        shown.list.clear()
+        let .Some(cell) = cell_text(mut vm, vm.heap.at(items, i), mut shown)? else { return python.NOT_IMPLEMENTED }
+        let is_quoted = if flags == python.NONE {
+            python.csv.quotes(d.quoting, cell)
+        } else {
+            vm.heap.at(marks, i) == python.TRUE
+        }
+        w.push(shown.items(), cell, is_quoted) catch { f => fail python.nat_bin.raise_in(mut vm, error, std.bytes.of_str(f.message)) }
+    }
+    w.finish() catch { f => fail python.nat_bin.raise_in(mut vm, error, std.bytes.of_str(f.message)) }
+    vm.charge(python.csv.cost(w.out.len()))?
+    python.text.new_str(mut vm, w.out)?
+}
 
 /// Runs the native at `id` among this file's entries.
 pub fn native(mut vm: python.Vm, id: u32, a: python.call.Args) -> python.Value fails { python.Error } {
-    fail python.natives.missing(mut vm, id, a)
+    match id {
+        0 => reader_next(mut vm, a)?,
+        1 => parse_line(mut vm, a)?,
+        2 => join(mut vm, a)?,
+        _ => fail python.natives.missing(mut vm, id, a),
+    }
 }

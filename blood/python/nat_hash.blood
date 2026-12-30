@@ -1,7 +1,158 @@
-// Will port src/python/nat_hash.zig at 540b43a6.
+// Ports src/python/nat_hash.zig at 540b43a6.
+//
+// The hash functions behind `_md5`, `_sha1`, `_sha2`, `_sha3` and `_blake2`. A hash object keeps its
+// state in a bytearray on the Python heap, so snapshots carry it. `python.digest` defines the state,
+// whose first byte names the algorithm. Each native copies the state out, runs the algorithm and
+// copies it back, and rejects a state of the wrong length or with an impossible field.
+// `scrypt_romix` runs scrypt's memory-hard mix (RFC 7914) in a bytearray that the caller sizes.
 namespace python.nat_hash
+
+/// The longest SHAKE output, which is CPython's limit.
+const SHAKE_MAX: u64 = (1 << 29) - 1
+
+priv fn algo_arg(mut vm: python.Vm, v: python.Value) -> u8 fails { python.Error } {
+    if python.num.to_i64(vm, v) is .Some(n) && n >= 0 && n < python.digest.ALGO_COUNT.to_i64() { return n.to_u8() }
+    fail vm.raise_msg(.ValueError, b"bad hash algorithm")
+}
+
+/// The bytes of a valid state, which must be a bytearray.
+priv fn state_arg(mut vm: python.Vm, v: python.Value) -> python.Span fails { python.Error } {
+    if python.nat_bin.kind_of(vm, v) is .Some(.Bytearray) {
+        let s = python.seq.bytes_of(vm, v)
+        let bytes = vm.heap.view(s)
+        if !bytes.is_empty() && bytes[0] < python.digest.ALGO_COUNT && bytes.len() == python.digest.state_len(bytes[0]) {
+            return s
+        }
+    }
+    fail invalid_state(mut vm)
+}
+
+priv fn invalid_state(mut vm: python.Vm) -> python.Error { vm.raise_msg(.ValueError, b"invalid hash state") }
+
+priv fn int_arg(mut vm: python.Vm, v: python.Value, max: u64) -> u64 fails { python.Error } {
+    if python.num.to_i64(vm, v) is .Some(n) && n >= 0 && n.to_u64() <= max { return n.to_u64() }
+    fail vm.raise_msg(.ValueError, b"bad hash parameter")
+}
+
+priv fn new_state(mut vm: python.Vm, state: [u8]) -> python.Value fails { python.Error } {
+    let cls = vm.class(.Bytearray)
+    python.seq.new_bytearray(mut vm, cls, state)?
+}
+
+/// `hash_new(algo)`: the state of a fresh hash. BLAKE2 takes `blake2_new` instead.
+priv fn hash_new(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"hash_new", 1, 1)?
+    let algo = algo_arg(mut vm, a.at(vm, 0))?
+    if algo >= python.digest.BLAKE2B { fail vm.raise_msg(.ValueError, b"bad hash algorithm") }
+    new_state(mut vm, python.digest.fresh(algo))?
+}
+
+/// `blake2_new(algo, digest_size, key, salt, person, fanout, depth, leaf_size, node_lo, node_hi,
+/// node_depth, inner_size, last_node)`: the state of a fresh BLAKE2 hash. The library module checks
+/// each parameter first and raises CPython's errors.
+priv fn blake2_new(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"blake2_new", 13, 13)?
+    let algo = algo_arg(mut vm, a.at(vm, 0))?
+    if algo < python.digest.BLAKE2B { fail vm.raise_msg(.ValueError, b"bad hash algorithm") }
+    let wide = algo == python.digest.BLAKE2B
+    let max: u64 = if wide { 64 } else { 32 }
+    let key = python.nat_bin.bytes_arg(mut vm, a.at(vm, 2))?
+    let salt = python.nat_bin.bytes_arg(mut vm, a.at(vm, 3))?
+    let person = python.nat_bin.bytes_arg(mut vm, a.at(vm, 4))?
+    if key.n.to_u64() > max || salt.n.to_u64() > max / 4 || person.n.to_u64() > max / 4 {
+        fail vm.raise_msg(.ValueError, b"bad hash parameter")
+    }
+    let node_high = int_arg(mut vm, a.at(vm, 9), if wide { 0xffff_ffff } else { 0xffff })?
+    let digest_size = std.num.max(1, int_arg(mut vm, a.at(vm, 1), max)?).to_u8()
+    let fanout = int_arg(mut vm, a.at(vm, 5), 255)?.to_u8()
+    let depth = int_arg(mut vm, a.at(vm, 6), 255)?.to_u8()
+    let leaf_size = int_arg(mut vm, a.at(vm, 7), 0xffff_ffff)?.to_u32()
+    let node_offset = int_arg(mut vm, a.at(vm, 8), 0xffff_ffff)? | node_high << 32
+    let node_depth = int_arg(mut vm, a.at(vm, 10), 255)?.to_u8()
+    let inner_size = int_arg(mut vm, a.at(vm, 11), max)?.to_u8()
+    let state = python.digest.blake2_fresh(algo, python.digest.Blake2Params {
+        digest_size,
+        key: vm.heap.view(key).to_vec(),
+        salt: vm.heap.view(salt).to_vec(),
+        person: vm.heap.view(person).to_vec(),
+        fanout,
+        depth,
+        leaf_size,
+        node_offset,
+        node_depth,
+        inner_size,
+        last_node: a.at(vm, 12) == python.TRUE,
+    })
+    new_state(mut vm, state)?
+}
+
+/// `hash_update(state, data)`: feeds `data` to the state in place.
+priv fn hash_update(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"hash_update", 2, 2)?
+    let at = state_arg(mut vm, a.at(vm, 0))?
+    let data = python.nat_bin.bytes_arg(mut vm, a.at(vm, 1))?
+    vm.charge(data.n.to_u64() / 64 + 1)?
+    let state = vm.heap.view(at).to_vec()
+    if !python.digest.is_valid(state) { fail invalid_state(mut vm) }
+    python.digest.update(mut state, vm.heap.view(data))
+    vm.heap.put_bytes(at, state)
+    python.NONE
+}
+
+/// `hash_digest(state, length)`: the digest, without changing the state. Only SHAKE reads `length`.
+priv fn hash_digest(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"hash_digest", 2, 2)?
+    let at = state_arg(mut vm, a.at(vm, 0))?
+    let state = vm.heap.view(at).to_vec()
+    if !python.digest.is_valid(state) { fail invalid_state(mut vm) }
+    let algo = state[0]
+    let len: u64 = match algo {
+        python.digest.SHAKE_128 | python.digest.SHAKE_256 => int_arg(mut vm, a.at(vm, 1), SHAKE_MAX)?,
+        python.digest.SHA3_224 => 28,
+        python.digest.SHA3_256 => 32,
+        python.digest.SHA3_384 => 48,
+        python.digest.SHA3_512 => 64,
+        _ => 0,
+    }
+    // Only the sponges cost fuel here, as their output has no fixed size. The result's room comes
+    // first, so an output that the heap cannot hold does no work.
+    if algo < python.digest.SHA3_224 || algo > python.digest.SHAKE_256 {
+        return python.seq.new_bytes(mut vm, python.digest.digest(state, 0))?
+    }
+    vm.charge(len / 64 + 1)?
+    let out = python.seq.new_bytes_len(mut vm, len)?
+    vm.heap.put_bytes(vm.heap.data(out.as_ref()), python.digest.digest(state, len))
+    out
+}
+
+/// `scrypt_romix(work, n)`: scryptROMix (RFC 7914, section 5) on the block at the start of `work`, a
+/// bytearray of `128 * r * (n + 2)` bytes that also holds the scratch. `n` is a power of two above 1.
+/// The result replaces the block.
+priv fn scrypt_romix(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"scrypt_romix", 2, 2)?
+    if !(python.nat_bin.kind_of(vm, a.at(vm, 0)) is .Some(.Bytearray)) {
+        fail vm.type_error(b"scrypt_romix() needs a bytearray")
+    }
+    let n = int_arg(mut vm, a.at(vm, 1), 1 << 30)?
+    if n < 2 || n & n - 1 != 0 { fail vm.raise_msg(.ValueError, b"n must be a power of 2") }
+    let work = python.seq.bytes_of(vm, a.at(vm, 0))
+    let unit = 128 * (n + 2)
+    let size = work.n.to_u64()
+    if size == 0 || size % unit != 0 { fail vm.raise_msg(.ValueError, b"bad scrypt work") }
+    vm.charge(n * (size / unit * 128) / 32)?
+    let at = work.at.to_u64()
+    python.digest.scrypt_romix(mut vm.heap.bytes.slice_mut(at, at + size), n)
+    python.NONE
+}
 
 /// Runs the native at `id` among this file's entries.
 pub fn native(mut vm: python.Vm, id: u32, a: python.call.Args) -> python.Value fails { python.Error } {
-    fail python.natives.missing(mut vm, id, a)
+    match id {
+        0 => hash_new(mut vm, a)?,
+        1 => blake2_new(mut vm, a)?,
+        2 => hash_update(mut vm, a)?,
+        3 => hash_digest(mut vm, a)?,
+        4 => scrypt_romix(mut vm, a)?,
+        _ => fail python.natives.missing(mut vm, id, a),
+    }
 }

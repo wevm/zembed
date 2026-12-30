@@ -1,0 +1,605 @@
+// Ports src/shell/glob.zig at 6818f0cd: shell patterns. bash 5.3 Reference Manual, section 3.5.8.1.
+//
+// A pattern compiles to a Thompson automaton whose states are indices, so a match takes time
+// linear in the text for each state and no pattern backtracks. `!(..)` runs its own simulation and
+// joins the outer one at each offset it does not match. A plain text and a text with one star at an
+// end skip the automaton.
+//
+// `flags` holds a byte for each byte of a pattern, whose bit 0 marks a quoted byte. An empty
+// `flags` marks none.
+namespace shell.glob
+
+/// A byte outside a valid sequence is a character past Unicode.
+const RAW: u32 = 0x110000
+const NONE: u32 = 0xffffffff
+const NAMES: [[u8]; 13] = [
+    "alnum", "alpha", "blank", "cntrl", "digit", "graph", "lower",
+    "print", "punct", "space", "upper", "xdigit", "word"
+]
+
+@derive(Copy)
+pub struct Mode { extglob: bool = false, bytes: bool = false }
+
+@derive(Copy)
+struct Char { c: u32, len: u64 }
+
+priv fn decode(s: [u8], i: u64, bytes: bool) -> Char {
+    let c = s[i]
+    if c < 0x80 { return Char { c: c.to_u32(), len: 1 } }
+    let raw = Char { c: RAW + c.to_u32(), len: 1 }
+    if bytes { return raw }
+    let n = shell.sequence_len(c).to_u64()
+    if n == 0 || i + n > s.len() { return raw }
+    let .Some(v) = shell.decode_utf8(s[i..i + n]) else { return raw }
+    Char { c: v, len: n }
+}
+
+@derive(Copy)
+struct Range { lo: u32, hi: u32 }
+
+/// `names` has a bit for each entry of `NAMES`.
+struct Class { ranges: Vec<Range> = [], names: u32 = 0, negate: bool = false }
+
+@derive(Copy)
+enum State {
+    /// Takes one character: any, one in a class, or itself.
+    Char(u32)
+    Any
+    Class(u32)
+    Split
+    Not
+    Submatch
+    Match
+}
+
+/// A state and the states after it. `b` is the second branch of `Split`, or the start of the
+/// pattern `Not` rejects.
+@derive(Copy)
+struct Node { state: State, a: u32 = 0, b: u32 = 0 }
+
+/// A pattern of one `*` at an end: the text before it, or after it if `lead`.
+@derive(Copy)
+struct Star { from: u64, to: u64, lead: bool }
+
+pub struct Pattern {
+    nodes: Vec<Node> = []
+    classes: Vec<Class> = []
+    start: u32 = 0
+    text: Vec<u8> = []
+    /// Whether `text` matches itself alone.
+    literal: bool = false
+    bytes: bool = false
+    star: Option<Star> = Option.None
+    /// Whether no byte of `text` is quoted.
+    bare: bool = false
+}
+
+@inline
+priv fn is_quoted(flags: [u8], i: u64) -> bool { i < flags.len() && flags[i] & 1 != 0 }
+
+/// Whether `text` has a pattern character outside quotes.
+pub fn special(text: [u8], flags: [u8], extglob: bool) -> bool {
+    let i: u64 = 0
+    let open = false
+    while i < text.len() {
+        if !is_quoted(flags, i) {
+            match text[i] {
+                '*' | '?' => return true
+                '[' => open = true
+                ']' => { if open { return true } }
+                '\\' => i += 1
+                '+' | '@' | '!' => { if extglob && i + 1 < text.len() && text[i + 1] == '(' { return true } }
+                _ => {}
+            }
+        }
+        i += 1
+    }
+    false
+}
+
+priv fn star_of(text: [u8], flags: [u8], extglob: bool) -> Option<Star> {
+    if text.len() < 2 { return .None }
+    let last = text.len() - 1
+    let lead = text[0] == '*' && !is_quoted(flags, 0)
+    let trail = text[last] == '*' && !is_quoted(flags, last)
+    if lead == trail { return .None }
+    let from: u64 = if lead { 1 } else { 0 }
+    let to = if lead { text.len() } else { last }
+    let marks: [u8] = if flags.is_empty() { flags } else { flags[from..to] }
+    if special(text[from..to], marks, extglob) { return .None }
+    for c in text[from..to] { if c >= 0x80 || c == '\\' || c == '(' || c == ')' || c == '|' { return .None } }
+    .Some(Star { from, to, lead })
+}
+
+@derive(Copy)
+enum Token {
+    Char(u32)
+    Any
+    Star
+    Class(u32)
+    Open(u8)
+    Alt
+    Close
+    // The operators of the postfix form.
+    Cat
+    Either
+    Empty
+    Group(u8)
+}
+
+struct Tokens { list: Vec<Token> = [], classes: Vec<Class> = [] }
+
+priv fn tokenize(text: [u8], flags: [u8], mode: Mode) -> Option<Tokens> {
+    let out = Tokens {}
+    let depth: u32 = 0
+    let i: u64 = 0
+    while i < text.len() {
+        let q = is_quoted(flags, i)
+        let c = text[i]
+        if !q && c == '\\' && i + 1 < text.len() {
+            let d = decode(text, i + 1, mode.bytes)
+            out.list.push(.Char(d.c))
+            i += 1 + d.len
+            continue
+        }
+        let opens = i + 1 < text.len() && text[i + 1] == '(' && shell.has_byte("?*+@!", c)
+        if !q && mode.extglob && opens {
+            out.list.push(.Open(c))
+            depth += 1
+            i += 2
+            continue
+        }
+        if !q && depth > 0 && (c == '|' || c == ')') {
+            out.list.push(if c == '|' { .Alt } else { .Close })
+            if c == ')' { depth -= 1 }
+            i += 1
+            continue
+        }
+        if !q && (c == '*' || c == '?') {
+            out.list.push(if c == '*' { .Star } else { .Any })
+            i += 1
+            continue
+        }
+        if !q && c == '[' {
+            let class = Class {}
+            let end = bracket(text, flags, i, mode.bytes, mut class)
+            if end > 0 {
+                out.list.push(.Class(out.classes.len().to_u32()))
+                out.classes.push(move class)
+                i = end
+                continue
+            }
+        }
+        let d = decode(text, i, mode.bytes)
+        out.list.push(.Char(d.c))
+        i += d.len
+    }
+    if depth == 0 { .Some(out) } else { .None }
+}
+
+/// Reads the bracket expression at `start` into `class` and returns its end, or 0 if it has none.
+priv fn bracket(text: [u8], flags: [u8], start: u64, bytes: bool, mut class: Class) -> u64 {
+    let i = start + 1
+    if i < text.len() && (text[i] == '!' || text[i] == '^') && !is_quoted(flags, i) {
+        class.negate = true
+        i += 1
+    }
+    let first = true
+    while i < text.len() {
+        let q = is_quoted(flags, i)
+        if !q && text[i] == ']' && !first { return i + 1 }
+        first = false
+        if !q && text[i] == '[' && i + 1 < text.len() && text[i + 1] == ':' {
+            if shell.find_text(text, i + 2, ":]") is .Some(e) {
+                for k in 0..NAMES.len() { if text[i + 2..e] == NAMES[k] { class.names |= 1 << k.to_u32() } }
+                i = e + 2
+                continue
+            }
+        }
+        let at = if !q && text[i] == '\\' && i + 1 < text.len() { i + 1 } else { i }
+        let lo = decode(text, at, bytes)
+        i = at + lo.len
+        let hi = lo.c
+        if i + 1 < text.len() && text[i] == '-' && text[i + 1] != ']' && !is_quoted(flags, i) {
+            let to = i + 1
+            if text[to] == '\\' && to + 1 < text.len() { to += 1 }
+            let h = decode(text, to, bytes)
+            hi = h.c
+            i = to + h.len
+        }
+        class.ranges.push(Range { lo: lo.c, hi })
+    }
+    0
+}
+
+priv fn in_class(class: Class, c: u32, nocase: bool) -> bool {
+    let hit = false
+    for r in class.ranges {
+        if c >= r.lo && c <= r.hi { hit = true }
+        if nocase && c < 128 {
+            let l = shell.to_lower(c.to_u8()).to_u32()
+            let u = shell.to_upper(c.to_u8()).to_u32()
+            if l >= r.lo && l <= r.hi || u >= r.lo && u <= r.hi { hit = true }
+        }
+    }
+    for k in 0..NAMES.len() { if class.names >> k.to_u32() & 1 != 0 && named_class(k, c) { hit = true } }
+    hit != class.negate
+}
+
+/// Whether `c` is in the class `NAMES[k]`.
+priv fn named_class(k: u64, c: u32) -> bool {
+    if c >= 128 { return k == 0 || k == 1 || k == 5 || k == 7 || k == 12 }
+    let b = c.to_u8()
+    match k {
+        0 => shell.is_alnum(b)
+        1 => shell.is_alpha(b)
+        2 => b == ' ' || b == '\t'
+        3 => b < 32 || b == 127
+        4 => shell.is_digit(b)
+        5 => b > 32 && b < 127
+        6 => shell.is_lower(b)
+        7 => b >= 32 && b < 127
+        8 => b > 32 && b < 127 && !shell.is_alnum(b)
+        9 => shell.is_space(b)
+        10 => shell.is_upper(b)
+        11 => shell.is_digit(b) || (b | 0x20) >= 'a' && (b | 0x20) <= 'f'
+        _ => shell.is_alnum(b) || b == '_'
+    }
+}
+
+@derive(Copy)
+struct Outer { alts: u32, atoms: u32, op: u8 }
+
+/// The tokens in postfix order, or `None` if a group closes without an opener.
+priv fn postfix(tokens: [Token]) -> Option<Vec<Token>> {
+    let out: Vec<Token> = []
+    let stack: Vec<Outer> = []
+    let alts: u32 = 0
+    let atoms: u32 = 0
+    for t in tokens {
+        match t {
+            .Open(op) => {
+                if atoms > 1 { atoms -= 1; out.push(.Cat) }
+                stack.push(Outer { alts, atoms, op })
+                alts = 0
+                atoms = 0
+            }
+            .Alt | .Close => {
+                if atoms == 0 { out.push(.Empty); atoms = 1 }
+                while atoms > 1 { out.push(.Cat); atoms -= 1 }
+                atoms = 0
+                alts += 1
+                if t is .Alt { continue }
+                while alts > 1 { out.push(.Either); alts -= 1 }
+                let .Some(outer) = stack.try_pop() else { return .None }
+                alts = outer.alts
+                atoms = outer.atoms + 1
+                out.push(.Group(outer.op))
+            }
+            _ => {
+                if atoms > 1 { atoms -= 1; out.push(.Cat) }
+                out.push(t)
+                atoms += 1
+            }
+        }
+    }
+    if atoms == 0 { out.push(.Empty) }
+    while atoms > 1 { out.push(.Cat); atoms -= 1 }
+    .Some(out)
+}
+
+/// A part of the automaton. `outs` names the links that leave it: a node's index times two, plus 1
+/// for link `b`.
+struct Fragment { start: u32, outs: Vec<u32> }
+
+priv fn patch(mut nodes: Vec<Node>, outs: [u32], to: u32) {
+    for o in outs {
+        let k = o >> 1
+        if o & 1 == 0 { nodes[k].a = to } else { nodes[k].b = to }
+    }
+}
+
+priv fn add(mut nodes: Vec<Node>, node: Node) -> u32 fails { shell.Error } {
+    if nodes.len() >= 1 << 20 { fail .Limit }
+    nodes.push(node)
+    nodes.len().to_u32() - 1
+}
+
+/// Pops a fragment. The postfix form never pops one too many.
+priv fn take_part(mut parts: Vec<Fragment>) -> Fragment {
+    assert !parts.is_empty()
+    parts.pop() ?? Fragment { start: 0, outs: [] }
+}
+
+priv fn build(mut nodes: Vec<Node>, mut parts: Vec<Fragment>, t: Token) fails { shell.Error } {
+    match t {
+        .Char(c) => {
+            let s = add(mut nodes, Node { state: .Char(c) })?
+            parts.push(Fragment { start: s, outs: [s * 2] })
+        }
+        .Any => {
+            let s = add(mut nodes, Node { state: .Any })?
+            parts.push(Fragment { start: s, outs: [s * 2] })
+        }
+        .Class(c) => {
+            let s = add(mut nodes, Node { state: .Class(c) })?
+            parts.push(Fragment { start: s, outs: [s * 2] })
+        }
+        .Star => {
+            let s = add(mut nodes, Node { state: .Split })?
+            nodes[s].a = add(mut nodes, Node { state: .Any, a: s })?
+            parts.push(Fragment { start: s, outs: [s * 2 + 1] })
+        }
+        .Empty => {
+            let s = add(mut nodes, Node { state: .Split })?
+            parts.push(Fragment { start: s, outs: [s * 2, s * 2 + 1] })
+        }
+        .Cat => {
+            let b = take_part(mut parts)
+            let a = take_part(mut parts)
+            patch(mut nodes, a.outs, b.start)
+            parts.push(Fragment { start: a.start, outs: b.outs })
+        }
+        .Either => {
+            let b = take_part(mut parts)
+            let a = take_part(mut parts)
+            let s = add(mut nodes, Node { state: .Split, a: a.start, b: b.start })?
+            let outs = a.outs
+            for o in b.outs { outs.push(o) }
+            parts.push(Fragment { start: s, outs })
+        }
+        .Group(op) => group(mut nodes, mut parts, op)?
+        .Open(_) | .Alt | .Close => assert false
+    }
+}
+
+priv fn group(mut nodes: Vec<Node>, mut parts: Vec<Fragment>, op: u8) fails { shell.Error } {
+    let e = take_part(mut parts)
+    match op {
+        '@' => parts.push(e)
+        '?' => {
+            let s = add(mut nodes, Node { state: .Split, a: e.start })?
+            let outs = e.outs
+            outs.push(s * 2 + 1)
+            parts.push(Fragment { start: s, outs })
+        }
+        '*' | '+' => {
+            let s = add(mut nodes, Node { state: .Split, a: e.start })?
+            patch(mut nodes, e.outs, s)
+            parts.push(Fragment { start: if op == '*' { s } else { e.start }, outs: [s * 2 + 1] })
+        }
+        _ => {
+            let sub = add(mut nodes, Node { state: .Submatch })?
+            patch(mut nodes, e.outs, sub)
+            let n = add(mut nodes, Node { state: .Not, b: e.start })?
+            parts.push(Fragment { start: n, outs: [n * 2] })
+        }
+    }
+}
+
+/// Compiles `text`, whose quoted bytes `flags` marks.
+pub fn compile(text: [u8], flags: [u8], mode: Mode) -> Pattern fails { shell.Error } {
+    if !special(text, flags, mode.extglob) && !shell.has_byte(text, '\\') {
+        return Pattern { text: text.to_vec(), literal: true }
+    }
+    // An unclosed group is plain text.
+    let tokens = tokenize(text, flags, mode) ?? tokenize(text, flags, Mode { bytes: mode.bytes }) ?? Tokens {}
+    let .Some(post) = postfix(tokens.list) else { fail .Limit }
+    let nodes: Vec<Node> = []
+    let parts: Vec<Fragment> = []
+    for t in post { build(mut nodes, mut parts, t)? }
+    let .Some(whole) = parts.try_pop() else { fail .Limit }
+    nodes.push(Node { state: .Match })
+    let end = nodes.len().to_u32() - 1
+    patch(mut nodes, whole.outs, end)
+    let bare = true
+    for f in flags { if f & 1 != 0 { bare = false; break } }
+    Pattern {
+        nodes, classes: tokens.classes, start: whole.start, text: text.to_vec(), bytes: mode.bytes
+        star: star_of(text, flags, mode.extglob), bare
+    }
+}
+
+@inline
+priv fn same_char(a: u32, b: u32, nocase: bool) -> bool {
+    if a == b { return true }
+    nocase && a < 128 && b < 128 && shell.to_lower(a.to_u8()) == shell.to_lower(b.to_u8())
+}
+
+priv fn same_text(a: [u8], b: [u8], nocase: bool) -> bool {
+    if a.len() != b.len() { return false }
+    if !nocase { return a == b }
+    for i in 0..a.len() { if !same_char(a[i].to_u32(), b[i].to_u32(), true) { return false } }
+    true
+}
+
+/// The states a step holds, and a mark for each state in it.
+struct Live { list: Vec<u32>, marks: Vec<u32>, turn: u32 }
+
+priv fn Live.new(n: u64) -> Live { Live { list: [], marks: Vec.filled(n, 0), turn: 1 } }
+
+@derive(Copy)
+struct Delayed { at: u64, state: u32 }
+
+struct Run { inner: bool, later: Vec<Delayed> = [], work: Vec<u32> = [] }
+
+/// Adds `start` and every state it reaches without a character. An end goes to `ends`.
+priv fn close(p: Pattern, s: [u8], nocase: bool, mut r: Run, mut live: Live, start: u32, at: u64, mut ends: Vec<u64>) {
+    r.work.clear()
+    r.work.push(start)
+    while r.work.try_pop() is .Some(id) {
+        if live.marks[id] == live.turn { continue }
+        live.marks[id] = live.turn
+        let node = p.nodes[id]
+        match node.state {
+            .Split => { r.work.push(node.b); r.work.push(node.a) }
+            .Match => { if !r.inner { ends.push(at) } }
+            .Submatch => { if r.inner { ends.push(at) } }
+            .Not => { if !r.inner { negated(p, s, nocase, mut r, node, at) } }
+            _ => live.list.push(id)
+        }
+    }
+}
+
+/// Joins the state after `!(..)` at each offset from `at` that the group does not match.
+priv fn negated(p: Pattern, s: [u8], nocase: bool, mut r: Run, node: Node, at: u64) {
+    let hits: Vec<u64> = []
+    simulate(p, s, nocase, true, node.b, at, mut hits)
+    let i = at
+    while true {
+        if !hits.contains(i) { r.later.push(Delayed { at: i, state: node.a }) }
+        if i >= s.len() { break }
+        i += decode(s, i, p.bytes).len
+    }
+}
+
+priv fn join_later(p: Pattern, s: [u8], nocase: bool, mut r: Run, mut live: Live, at: u64, mut ends: Vec<u64>) {
+    let i: u64 = 0
+    while i < r.later.len() {
+        let d = r.later[i]
+        if d.at != at { i += 1; continue }
+        let _ = r.later.swap_remove(i) ?? d
+        close(p, s, nocase, mut r, mut live, d.state, at, mut ends)
+    }
+}
+
+/// Appends each offset where the states from `start` at `from` end. The nesting is two: `!(..)`
+/// inside `!(..)` does not run, as in Zig.
+priv fn simulate(p: Pattern, s: [u8], nocase: bool, inner: bool, start: u32, from: u64, mut ends: Vec<u64>) {
+    let live = Live.new(p.nodes.len())
+    let next = Live.new(p.nodes.len())
+    let r = Run { inner }
+    close(p, s, nocase, mut r, mut live, start, from, mut ends)
+    let at = from
+    while true {
+        if !r.later.is_empty() { join_later(p, s, nocase, mut r, mut live, at, mut ends) }
+        if at >= s.len() { break }
+        if live.list.is_empty() && r.later.is_empty() { break }
+        let d = decode(s, at, p.bytes)
+        next.list.clear()
+        next.turn += 1
+        at += d.len
+        for k in 0..live.list.len() {
+            let node = p.nodes[live.list[k]]
+            let takes = match node.state {
+                .Char(c) => same_char(c, d.c, nocase)
+                .Any => true
+                .Class(c) => in_class(p.classes[c], d.c, nocase)
+                _ => false
+            }
+            if takes { close(p, s, nocase, mut r, mut next, node.a, at, mut ends) }
+        }
+        std.mem.swap(mut live, mut next)
+    }
+}
+
+/// Appends each offset where a match of `p` from `from` ends. An offset may repeat.
+pub fn ends_of(p: Pattern, s: [u8], from: u64, nocase: bool, mut out: Vec<u64>) {
+    if p.literal {
+        let end = from + p.text.len()
+        if end <= s.len() && same_text(p.text[..], s[from..end], nocase) { out.push(end) }
+        return
+    }
+    if p.star is .Some(star) {
+        let ascii = p.bytes
+        if !ascii {
+            ascii = true
+            for c in s[from..] { if c >= 0x80 { ascii = false; break } }
+        }
+        if ascii { return star_ends(p.text[star.from..star.to], star.lead, s, from, nocase, mut out) }
+    }
+    simulate(p, s, nocase, false, p.start, from, mut out)
+}
+
+priv fn star_ends(lit: [u8], lead: bool, s: [u8], from: u64, nocase: bool, mut out: Vec<u64>) {
+    let n = s.len()
+    let len = lit.len()
+    if n - from < len { return }
+    if !lead {
+        if !same_text(lit, s[from..from + len], nocase) { return }
+        for e in from + len..n + 1 { out.push(e) }
+        return
+    }
+    let e = from + len
+    while e <= n {
+        if same_text(lit, s[e - len..e], nocase) { out.push(e) }
+        e += 1
+    }
+}
+
+/// Whether `text` matches `s`, or `None` if only the automaton can tell.
+pub fn simple(text: [u8], flags: [u8], s: [u8], nocase: bool) -> Option<bool> {
+    for k in 0..text.len() {
+        let c = text[k]
+        if c >= 0x80 || c == '\\' || c == '(' || c == '|' { return .None }
+        let q = is_quoted(flags, k)
+        if q && shell.has_byte("*?[]-!^", c) { return .None }
+        if !q && c == '[' && nocase { return .None }
+    }
+    for c in s { if c >= 0x80 { return .None } }
+    let m = text.len()
+    let n = s.len()
+    let p: u64 = 0
+    let i: u64 = 0
+    let star = false
+    let star_at: u64 = 0
+    let resume_at: u64 = 0
+    while true {
+        if i == n {
+            while p < m && text[p] == '*' { p += 1 }
+            return .Some(p == m)
+        }
+        if p < m && text[p] == '*' {
+            star = true
+            star_at = p
+            p += 1
+            resume_at = i
+            continue
+        }
+        if p < m {
+            let len = simple_step(text, p, s[i], nocase)?
+            if len > 0 { p += len; i += 1; continue }
+        }
+        if !star { return .Some(false) }
+        p = star_at + 1
+        resume_at += 1
+        i = resume_at
+    }
+    .None
+}
+
+/// The length of the pattern character at `p` if it takes `c`, or 0. `None` is a bracket that the
+/// automaton must read.
+priv fn simple_step(text: [u8], p: u64, c: u8, nocase: bool) -> Option<u64> {
+    let t = text[p]
+    if t == '?' { return .Some(1) }
+    if t != '[' { return .Some(if same_char(t.to_u32(), c.to_u32(), nocase) { 1 } else { 0 }) }
+    let k = p + 1
+    let negate = k < text.len() && (text[k] == '!' || text[k] == '^')
+    if negate { k += 1 }
+    if k >= text.len() || text[k] == ']' { return .None }
+    let hit = false
+    while k < text.len() && text[k] != ']' {
+        let lo = text[k]
+        if lo == '[' { return .None }
+        if k + 2 < text.len() && text[k + 1] == '-' && text[k + 2] != ']' {
+            let hi = text[k + 2]
+            if hi == '[' || hi < lo { return .None }
+            hit = hit || c >= lo && c <= hi
+            k += 3
+        } else {
+            hit = hit || c == lo
+            k += 1
+        }
+    }
+    if k >= text.len() { return .None }
+    .Some(if hit != negate { k + 1 - p } else { 0 })
+}
+
+/// Whether `p` matches all of `s`.
+pub fn matches(p: Pattern, s: [u8], nocase: bool) -> bool {
+    if p.bare { if simple(p.text[..], [], s, nocase) is .Some(hit) { return hit } }
+    let ends: Vec<u64> = []
+    ends_of(p, s, 0, nocase, mut ends)
+    ends.contains(s.len())
+}

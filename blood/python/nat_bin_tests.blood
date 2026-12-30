@@ -1,0 +1,194 @@
+// The binary codecs of `binascii`: every decoder gives back what its encoder wrote, and the strict
+// base64 decoder accepts only that.
+namespace python.nat_bin
+
+fn options(strict: bool) -> Base64 {
+    Base64 { strict, padded: true, canonical: strict, table: reverse_table(STD_ALPHABET), ignore: .None }
+}
+
+fn decoded(text: [u8], o: Base64) -> Option<Vec<u8>> {
+    let out: Vec<u8> = []
+    if decode_base64(text, o, mut out) is .Some(_) { .None } else { .Some(out) }
+}
+
+/// Every text of up to `len` characters of `letters` that the strict decoder accepts is the text that
+/// the encoder writes for its bytes. Returns how many it accepts.
+fn accepted(letters: [u8], len: u64, canonical: bool) -> Option<u64> {
+    let o = options(true)
+    o.canonical = canonical
+    let count: u64 = 0
+    let texts: u64 = 1
+    for n in 0..len + 1 {
+        for code in 0..texts {
+            let text: Vec<u8> = []
+            let left = code
+            for _ in 0..n {
+                text.push(letters[left % letters.len()])
+                left /= letters.len()
+            }
+            let .Some(out) = decoded(text, o) else { continue }
+            count += 1
+            if encode_base64(out, STD_ALPHABET, true) != text { return .None }
+        }
+        texts *= letters.len()
+    }
+    .Some(count)
+}
+
+// Of the six bits of `A`, `Q` and `/`, the last four are zero in `A` and `Q`, and the last two too.
+// So a full group has 81 texts, one with `=` 9 * 2 and one with `==` 3 * 2, which is 105, and two groups
+// have 81 * 105.
+test "strict base64 accepts just what the encoder writes" {
+    assert accepted(b"AQ/=!", 8, true) == .Some(1 + 105 + 81 * 105)
+}
+
+test "a base64 decoder that ignores the padding bits is caught" {
+    assert accepted(b"AQ/=!", 4, false) == .None
+}
+
+// CPython's messages, for the first defect of each text. A lone data character has its own message, which
+// the native builds.
+test "strict base64 names the first defect" {
+    let cases: [(str, str); 12] = [
+        ("=", "Leading padding not allowed"), ("AAAA=", "Excess padding not allowed"), ("AA===", "Excess padding not allowed"),
+        ("AA==AA==", "Excess data after padding"), ("AA=A", "Discontinuous padding not allowed"), ("AA=", "Incorrect padding"),
+        ("AA", "Incorrect padding"), ("A*AA", "Only base64 data is allowed"), ("*=", "Only base64 data is allowed"), ("A", ""),
+        ("AB==", "Non-zero padding bits"), ("AAB=", "Non-zero padding bits"),
+    ]
+    for (text, message) in cases {
+        let out: Vec<u8> = []
+        assert (decode_base64(std.bytes.of_str(text), options(true), mut out) ?? "none") == message
+    }
+}
+
+const STRAY: [u8; 4] = b"!\n-*"
+
+test "base64 with stray bytes reads as the text without them" {
+    verify.property(seed: 1, trials: 500) { mut t =>
+        let data = t.bytes(40)
+        let noisy: Vec<u8> = []
+        for c in encode_base64(data, STD_ALPHABET, true) {
+            while t.pick(4) == 0 { noisy.push(STRAY[t.pick(4)]) }
+            noisy.push(c)
+        }
+        decoded(noisy, options(false)) == .Some(data)
+    }
+}
+
+test "base64 without padding reads back" {
+    verify.property(seed: 2, trials: 300) { mut t =>
+        let data = t.bytes(40)
+        let o = options(true)
+        o.padded = false
+        decoded(encode_base64(data, STD_ALPHABET, false), o) == .Some(data)
+    }
+}
+
+test "a uuencoded line reads back" {
+    verify.property(seed: 3, trials: 500) { mut t =>
+        let data = t.bytes(45)
+        let line = encode_uu(data, t.bool())
+        let back = decode_uu(line)
+        back.defect.is_none() && back.bytes == data
+    }
+}
+
+test "a uuencoded line always has the length its first byte names" {
+    verify.property(seed: 4, trials: 500) { mut t =>
+        let line = [32 + t.pick(64).to_u8()].to_vec()
+        line.push_bytes(t.bytes(70))
+        decode_uu(line).bytes.len() == ((line[0] - 32) & 63).to_u64()
+    }
+}
+
+test "hex reads back in either case with separators" {
+    verify.property(seed: 5, trials: 300) { mut t =>
+        let data = t.bytes(30)
+        let digits: [u8; 22] = b"0123456789abcdefABCDEF"
+        let text: Vec<u8> = []
+        for b in data {
+            for six in [b >> 4, b & 15] {
+                text.push(digits[if six > 9 && t.bool() { six + 6 } else { six }])
+                if t.pick(3) == 0 { text.push(':') }
+            }
+        }
+        decode_hex(text, byte_set(b":")) is .Ok(back) && back == data
+    }
+}
+
+// The check value of CRC-16/XMODEM.
+test "crc_hqx takes its check value in any number of parts" {
+    let text: [u8; 9] = b"123456789"
+    for cut in 0..10u64 { assert crc_hqx(text[cut..], crc_hqx(text[..cut], 0)) == 0x31c3 }
+}
+
+fn longest_line(text: [u8]) -> u64 {
+    let longest: u64 = 0
+    let start: u64 = 0
+    for i in 0..text.len() {
+        if text[i] == '\n' { start = i + 1 } else { longest = std.num.max(longest, i + 1 - start) }
+    }
+    longest
+}
+
+fn prose(mut t: std.Tape) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for _ in 0..t.uint_span(0, 200) {
+        out.push(match t.pick(12) {
+            0 => t.pick(256).to_u8(),
+            1 => '\n',
+            2 | 3 => ' ',
+            4 => '.',
+            5 => '=',
+            6 => '_',
+            7 => '\t',
+            _ => 'a',
+        })
+    }
+    out
+}
+
+// As in CPython, a byte just before a newline may take the last place of a line, and the `=` that splits
+// the line from the quoted newline is then character 77.
+test "quoted-printable reads back in lines of at most 76 characters" {
+    verify.property(seed: 6, trials: 500) { mut t =>
+        let data = prose(mut t)
+        let o = QpOptions { quote_tabs: t.bool(), is_text: false, header: t.bool(), crlf: t.bool() }
+        let text = encode_qp(data, o)
+        let bound = if std.bytes.find_byte(data, 0, data.len(), '\n') < data.len() { MAX_LINE + 1 } else { MAX_LINE }
+        if !o.crlf && longest_line(text) > bound { return false }
+        decode_qp(text, o.header) == data
+    }
+}
+
+test "quoted-printable text keeps its lines and leaves no space at an end" {
+    verify.property(seed: 7, trials: 500) { mut t =>
+        let data = prose(mut t)
+        for i in 0..data.len() { if data[i] == '\r' { data[i] = 'r' } }
+        let text = encode_qp(data, QpOptions { quote_tabs: false, is_text: true, header: false, crlf: false })
+        for i in 1..text.len() {
+            if text[i] == '\n' && (text[i - 1] == ' ' || text[i - 1] == '\t') { return false }
+        }
+        decode_qp(text, false) == data
+    }
+}
+
+fn is_bounded(mut t: std.Tape) -> bool {
+    let data = t.bytes(60)
+    for i in 0..data.len() { if t.bool() { data[i] = STD_ALPHABET[data[i] % 64] } }
+    let o = Base64 {
+        strict: t.bool(), padded: t.bool(), canonical: t.bool(), table: reverse_table(STD_ALPHABET),
+        ignore: if t.bool() { .Some(byte_set(t.bytes(3))) } else { .None },
+    }
+    let out: Vec<u8> = []
+    let _ = decode_base64(data, o, mut out)
+    let hex = match decode_hex(data, byte_set(t.bytes(3))) { .Ok(v) => v.len(), .Err(_) => 0 }
+    out.len() * 4 <= data.len() * 3 && hex * 2 <= data.len() && decode_qp(data, t.bool()).len() <= data.len()
+}
+
+test "a decoder writes no more than its input spells" { verify.property(seed: 8, trials: 1000) { mut t => is_bounded(mut t) } }
+
+test "any text has a bounded decoding" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    assert is_bounded(mut t)
+}

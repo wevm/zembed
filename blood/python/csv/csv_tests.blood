@@ -1,0 +1,139 @@
+namespace python.csv
+
+fn plain() -> Dialect {
+    Dialect {
+        delimiter: ',', quote: '"', escape: UNSET, double_quote: true, skip_space: false, strict: false,
+        quoting: QUOTE_MINIMAL,
+    }
+}
+
+const NO_LIMIT: i64 = 131072
+
+/// The texts of a record's fields, or none for a line that leaves the record open or fails.
+fn read(d: Dialect, line: [u8]) -> Option<Vec<Vec<u8>>> {
+    let r = Reader { dialect: d, limit: NO_LIMIT }
+    let done = try r.line(line, false)
+    if !(done is .Ok(_)) || !(r.state is .StartRecord) { return .None }
+    let out: Vec<Vec<u8>> = []
+    let from: u64 = 0
+    for f in r.fields {
+        out.push(r.text[from..f.end].to_vec())
+        from = f.end
+    }
+    .Some(out)
+}
+
+fn cell(mut t: std.Tape) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for _ in 0..t.pick(6) { out.push(",\"\\;' \nab".byte(t.pick(9))) }
+    out
+}
+
+fn rows_round_trip(bug: bool) -> verify.Proof<()> {
+    verify.check(.{ name: "rows", seed: 14, trials: 2000 }) { mut t =>
+        let d = plain()
+        d.delimiter = ",; ".byte(t.pick(3)).to_u32()
+        d.double_quote = t.bool()
+        if !d.double_quote || t.bool() { d.escape = '\\' }
+        d.quoting = [QUOTE_MINIMAL, QUOTE_ALL, QUOTE_NONE][t.pick(if d.escape == UNSET { 2 } else { 3 })]
+        let row: Vec<Vec<u8>> = []
+        for _ in 0..t.uint_span(1, 4) { row.push(cell(mut t)) }
+        let w = Row.new(d, "\r\n")
+        for text in row {
+            let put = try w.push(text, .Text, quotes(d.quoting, .Text))
+            if !(put is .Ok(_)) { return false }
+        }
+        let ended = try w.finish()
+        // Only a record of one empty field without quotes has no line of its own.
+        if !(ended is .Ok(_)) { return d.quoting == QUOTE_NONE && row.len() == 1 && row[0].len() == 0 }
+        if bug { d.delimiter = '\t' }
+        read(d, w.out) == .Some(row)
+    }
+}
+
+test "a reader reads what a writer wrote" { rows_round_trip(false).assert_ok() }
+
+test "the row law catches another delimiter" { verify.breaks("tab", rows_round_trip(true), .{}).assert_caught() }
+
+const PLAIN: [u32; 8] = [',', '"', ';', ' ', 10, 'a', 'b', 0xe9]
+const ODD: [u32; 9] = [',', '"', '\\', ' ', 10, 13, 'a', 0xe9, 0x1f600]
+
+// The fast split and the state machine read the same fields.
+fn paths_agree(bug: bool) -> verify.Proof<()> {
+    verify.check(.{ name: "paths", seed: 15, trials: 3000 }) { mut t =>
+        let line: Vec<u8> = []
+        for _ in 0..t.pick(12) { python.text.push_cp(mut line, PLAIN[t.pick(8)]) }
+        let d = plain()
+        if t.pick(4) == 0 { d.quoting = QUOTE_NONE }
+        let limit = t.pick(5).to_i64()
+        let spans: Vec<(u64, u64)> = []
+        if !split_simple(d, limit, line, mut spans) { return true }
+        if bug { d.delimiter = ';' }
+        let r = Reader { dialect: d, limit }
+        let done = try r.line(line, false)
+        if !(done is .Ok(_)) || r.fields.len() != spans.len() { return false }
+        let from: u64 = 0
+        for i in 0..spans.len() {
+            let (start, end) = spans[i]
+            if r.text[from..r.fields[i].end] != line[start..end] { return false }
+            from = r.fields[i].end
+        }
+        true
+    }
+}
+
+test "the fast split agrees with the machine" { paths_agree(false).assert_ok() }
+
+test "the comparison catches another delimiter" { verify.breaks("delimiter", paths_agree(true), .{}).assert_caught() }
+
+// The messages and results of Python 3's csv module.
+test "faults" {
+    let d = plain()
+    let long = Reader { dialect: d, limit: 2 }
+    assert (try long.line("ab,abc", false)) == .Err(Fault { message: "field larger than field limit (2)" })
+    let broken = Reader { dialect: d, limit: NO_LIMIT }
+    let seen = try broken.line("a\rb", false)
+    assert seen == .Err(Fault { message: "new-line character seen in unquoted field - do you need to open the file with newline=''?" })
+    d.strict = true
+    let strict = Reader { dialect: d, limit: NO_LIMIT }
+    assert (try strict.line("\"a\"b", false)) == .Err(Fault { message: "',' expected after '\"'" })
+    let open = Reader { dialect: d, limit: NO_LIMIT }
+    assert (try open.line("\"a", true)) is .Ok(_)
+    assert open.state is .InQuotedField
+    assert (try open.finish()) == .Err(Fault { message: "unexpected end of data" })
+    let w = Row.new(Dialect { delimiter: ',', quote: '"', escape: UNSET, double_quote: true, skip_space: false, strict: false, quoting: QUOTE_NONE }, "\n")
+    assert (try w.push("a,b", .Text, false)) == .Err(Fault { message: "need to escape, but no escapechar set" })
+}
+
+test "a quoted field spans lines" {
+    let r = Reader { dialect: plain(), limit: NO_LIMIT }
+    assert (try r.line("x,\"a\n", false)) is .Ok(_)
+    assert (try r.line("b\"\"c\",\n", false)) is .Ok(_)
+    assert r.state is .StartRecord
+    assert r.fields.len() == 3
+    assert r.text[0..].eq("xa\nb\"c")
+    assert r.fields[1] == Field { end: 6, chars: 5, is_quoted: true }
+    assert r.fields[1].reading(QUOTE_NONNUMERIC) is .Text
+    assert r.fields[2].reading(QUOTE_NOTNULL) is .Null
+    assert r.fields[0].reading(QUOTE_STRINGS) is .Number
+}
+
+test "any lines read or fault" (seed: u64, mut t: std.Tape) {
+    let d = plain()
+    d.quote = [UNSET, '"', 0xe9][t.pick(3)]
+    d.escape = [UNSET, '\\', '"'][t.pick(3)]
+    d.double_quote = t.bool()
+    d.skip_space = t.bool()
+    d.strict = t.bool()
+    d.quoting = t.pick(6).to_u8()
+    let r = Reader { dialect: d, limit: t.pick(9).to_i64() - 1 }
+    for _ in 0..t.pick(4) {
+        let line: Vec<u8> = []
+        for _ in 0..t.pick(14) { python.text.push_cp(mut line, ODD[t.pick(9)]) }
+        let done = try r.line(line, t.bool())
+        if done is .Err(_) { break }
+    }
+    let chars: u64 = r.chars
+    for f in r.fields { chars += f.chars }
+    assert chars == python.text.count_chars(r.text).to_u64()
+}

@@ -47,16 +47,16 @@ priv struct ImportBinding { local: u32, name: u32, at: u32 }
 pub fn Compiler.module_item(mut c: Compiler, item: bool) fails { Error } {
     let is_import = c.is("import")
     if is_import && import_ahead(mut c) {
-        if !c.modules && !c.image_import { fail c.err(c.tok.start, "unsupported syntax") }
+        if !c.modules() && !c.image_import { fail c.err(c.tok.start, "unsupported syntax") }
         c.expression_statement()?
         return
     }
-    let allowed = if c.modules { c.is_module && item } else { item || (!c.image_import && c.is_module && c.scopes[c.s].parent == NIL) }
+    let allowed = if c.modules() { c.is_module && item } else { item || (!c.image_import && c.is_module && c.scopes[c.s].parent == NIL) }
     if !allowed { fail c.err(c.tok.start, "unsupported syntax") }
-    if c.typed && c.ts_module_item(is_import)? { return }
+    if c.typed() && c.ts_module_item(is_import)? { return }
     if is_import {
         c.import_declaration()?
-    } else if c.modules {
+    } else if c.modules() {
         c.export_declaration()?
     } else {
         fail c.err(c.tok.start, "unsupported syntax")
@@ -117,7 +117,7 @@ priv fn import_ahead(mut c: Compiler) -> bool {
 
 /// Parse the bindings for a linker or image hook. Without either, record the failed load.
 pub fn Compiler.import_declaration(mut c: Compiler) fails { Error } {
-    if c.modules || c.image_import {
+    if c.modules() || c.image_import {
         c.module_import()?
         return
     }
@@ -150,10 +150,10 @@ priv fn image_imports(mut c: Compiler, bindings: [ImportBinding]) fails { Error 
 }
 
 pub fn Compiler.module_import(mut c: Compiler) fails { Error } {
-    if c.modules { c.meta.linked = true }
+    if c.modules() { c.meta.linked = true }
     c.advance()?
     if c.tok.kind == .String {
-        if !c.modules {
+        if !c.modules() {
             image_imports(mut c, [])?
             return
         }
@@ -200,7 +200,7 @@ pub fn Compiler.module_import(mut c: Compiler) fails { Error } {
 /// immutable declarations of the module's top level.
 priv fn import_from(mut c: Compiler, bindings: [ImportBinding], phase: Phase) fails { Error } {
     c.expect_word("from")?
-    if !c.modules {
+    if !c.modules() {
         if phase != .Evaluation { fail c.unexpected() }
         image_imports(mut c, bindings)?
         return
@@ -308,7 +308,7 @@ priv fn attributes(mut c: Compiler, mut request: Request) fails { Error } {
 
 /// An `export` declaration (ECMA-262 16.2.3).
 pub fn Compiler.export_declaration(mut c: Compiler) fails { Error } {
-    assert c.modules
+    assert c.modules()
     c.meta.linked = true
     let start = c.tok.start
     c.advance()?

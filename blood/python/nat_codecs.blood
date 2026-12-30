@@ -1,16 +1,31 @@
-// Will port src/python/nat_codecs.zig at 540b43a6.
+// Ports src/python/nat_codecs.zig at 540b43a6.
+//
+// The natives behind `_codecs`, `str.encode` and `bytes.decode`, over the codecs of `python.codecs`. A
+// decoder or encoder runs from a position and stops at the first error that its error handler cannot
+// settle there. `lib/_codecs.py` then builds the exception, calls the handler and resumes at the
+// position it returns.
 namespace python.nat_codecs
 
 /// A codec of `str.encode` and `bytes.decode` that runs without the registry.
 @derive(Copy)
-pub struct Builtin { bom: bool = false }
+pub struct Builtin { run: python.codecs.Builtin }
 
 /// Matches the names CPython's encoding fast paths and the matching `encodings` modules accept.
-///
-/// Not ported yet: it knows no codec, so each call takes the prelude's path.
 pub fn builtin_of(name: [u8]) -> Option<Builtin> {
-    let _ = name.len()
-    .None
+    let .Some(run) = python.codecs.builtin_named(name) else { return .None }
+    .Some(Builtin { run })
+}
+
+/// Whether text holds a lone surrogate, which starts with 0xED and a byte of at least 0xA0. No other
+/// character has that pair.
+priv fn has_surrogate(text: [u8]) -> bool {
+    let at: u64 = 0
+    loop {
+        at = std.bytes.find_byte(text, at, text.len(), 0xed)
+        if at == text.len() { return false }
+        if text[at + 1] >= 0xa0 { return true }
+        at += 3
+    }
 }
 
 /// Runs a built-in codec for `str.encode`: the bytes, or none when an error stopped it and
@@ -18,17 +33,318 @@ pub fn builtin_of(name: [u8]) -> Option<Builtin> {
 pub fn encode_str(
     mut vm: python.Vm, s: python.Value, codec: Builtin, errors: [u8],
 ) -> Option<python.Value> fails { python.Error } {
-    fail python.natives.missing(mut vm, 0, python.call.Args {})
+    let text = python.text.slice(vm, s)
+    let kind = codec.run.codec
+    let is_same = match kind {
+        .Utf8 => !has_surrogate(vm.heap.view(text)),
+        .Ascii | .Latin1 => text.n == python.text.len(vm, s),
+        _ => false,
+    }
+    vm.charge(python.codecs.cost(text.n.to_u64()))?
+    if is_same {
+        // The text is its own encoding.
+        let bytes = python.nat_bin.new_bytes_at(mut vm, text)?
+        return .Some(bytes)
+    }
+    let out: Vec<u8> = []
+    if codec.run.mark { python.codecs.push_mark(kind, mut out) }
+    let end = python.codecs.encode(kind, vm.heap.view(text), 0, python.codecs.Handler.named(errors), mut out)
+    if end.stop is .Some(_) { return .None }
+    let bytes = python.seq.new_bytes(mut vm, out)?
+    .Some(bytes)
 }
 
 /// Runs a built-in codec for `bytes.decode`: the text, or none as for `encode_str`.
 pub fn decode_bytes(
     mut vm: python.Vm, data: python.Span, codec: Builtin, errors: [u8],
 ) -> Option<python.Value> fails { python.Error } {
-    fail python.natives.missing(mut vm, 0, python.call.Args {})
+    let (kind, start) = codec.run.read_mark(vm.heap.view(data))
+    if kind is .Utf8 {
+        // Valid UTF-8 is its own text, so it becomes a string at once.
+        if python.nat_io.utf8_kind(vm.heap.view(data)) is .Some(ascii) {
+            vm.charge(python.codecs.cost(data.n.to_u64()))?
+            let s = python.text.new_sub_at(mut vm, data, ascii)?
+            return .Some(s)
+        }
+    }
+    let out: Vec<u8> = []
+    let end = decode(mut vm, kind, data, start, true, python.codecs.Handler.named(errors), mut out)?
+    if end.stop is .Some(_) { return .None }
+    let s = python.text.new_str(mut vm, out)?
+    .Some(s)
+}
+
+/// Decodes the bytes at `data` for their fuel, with the machine's index of names.
+priv fn decode(
+    mut vm: python.Vm, kind: python.codecs.Codec, data: python.Span, start: u64, final: bool,
+    handler: python.codecs.Handler, mut out: Vec<u8>,
+) -> python.codecs.Outcome fails { python.Error } {
+    vm.charge(python.codecs.cost(data.n.to_u64() - start))?
+    let names = python.nat_ucd.take(mut vm)
+    let end = python.codecs.decode(kind, vm.heap.view(data), start, final, handler, mut names.db, mut out)
+    python.nat_ucd.keep(mut vm, names)?
+    end
+}
+
+priv fn codec_arg(mut vm: python.Vm, v: python.Value) -> python.codecs.Codec fails { python.Error } {
+    if v.is_small() && v.as_small() >= 0 {
+        if python.codecs.Codec.of(v.as_small().to_u64()) is .Some(codec) { return codec }
+    }
+    fail vm.raise_msg(.ValueError, b"bad codec")
+}
+
+priv fn str_arg(mut vm: python.Vm, v: python.Value) -> python.Span fails { python.Error } {
+    if python.text.is_str(vm, v) { return python.text.slice(vm, v) }
+    fail vm.type_error(python.cat([b"expected str, not ", vm.heap.view(python.object.type_name(vm, v))]))
+}
+
+priv fn handler_arg(mut vm: python.Vm, v: python.Value) -> python.codecs.Handler fails { python.Error } {
+    let name = str_arg(mut vm, v)?
+    python.codecs.Handler.named(vm.heap.view(name))
+}
+
+priv fn position_arg(mut vm: python.Vm, v: python.Value, limit: u32) -> u64 fails { python.Error } {
+    if v.is_small() && v.as_small() >= 0 && v.as_small() <= limit.to_i64() { return v.as_small().to_u64() }
+    fail vm.raise_msg(.IndexError, b"position out of bounds")
+}
+
+/// The `(start, end, reason)` of a stop, or None.
+priv fn stop_value(mut vm: python.Vm, stop: Option<python.codecs.Stop>) -> python.Value fails { python.Error } {
+    let .Some(s) = stop else { return python.NONE }
+    let start = python.num.from_u64(mut vm, s.start)?
+    let end = python.num.from_u64(mut vm, s.end)?
+    let reason = python.text.new_str(mut vm, std.bytes.of_str(s.reason))?
+    python.nat_bin.new_tuple(mut vm, [start, end, reason])?
+}
+
+priv fn warning_value(warning: Option<u32>) -> python.Value {
+    python.int(if warning is .Some(c) { c.to_i64() } else { -1 })
+}
+
+/// `codec_decode(kind, data, errors, final, pos)`: `(text, pos, stop, warn)`, where `warn` is the first
+/// invalid escape that a unicode escape decoder met, or -1.
+priv fn codec_decode(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"codec_decode", 5, 5)?
+    let kind = codec_arg(mut vm, a.at(vm, 0))?
+    let data = python.nat_bin.bytes_arg(mut vm, a.at(vm, 1))?
+    let handler = handler_arg(mut vm, a.at(vm, 2))?
+    let start = position_arg(mut vm, a.at(vm, 4), data.n)?
+    let out: Vec<u8> = []
+    let end = decode(mut vm, kind, data, start, a.at(vm, 3) == python.TRUE, handler, mut out)?
+    let text = python.text.new_str(mut vm, out)?
+    let at = python.num.from_u64(mut vm, end.at)?
+    let stop = stop_value(mut vm, end.stop)?
+    python.nat_bin.new_tuple(mut vm, [text, at, stop, warning_value(end.warning)])?
+}
+
+/// `codec_encode(kind, text, errors, pos)`: `(bytes, pos, stop)`.
+priv fn codec_encode(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"codec_encode", 4, 4)?
+    let kind = codec_arg(mut vm, a.at(vm, 0))?
+    let text = str_arg(mut vm, a.at(vm, 1))?
+    let handler = handler_arg(mut vm, a.at(vm, 2))?
+    let start = position_arg(mut vm, a.at(vm, 3), python.text.len(vm, a.at(vm, 1)))?
+    vm.charge(python.codecs.cost(text.n.to_u64()))?
+    let out: Vec<u8> = []
+    let end = python.codecs.encode(kind, vm.heap.view(text), start, handler, mut out)
+    let bytes = python.seq.new_bytes(mut vm, out)?
+    outcome_value(mut vm, bytes, end)?
+}
+
+/// `(output, pos, stop)`.
+priv fn outcome_value(
+    mut vm: python.Vm, output: python.Value, end: python.codecs.Outcome,
+) -> python.Value fails { python.Error } {
+    let at = python.num.from_u64(mut vm, end.at)?
+    let stop = stop_value(mut vm, end.stop)?
+    python.nat_bin.new_tuple(mut vm, [output, at, stop])?
+}
+
+// Charmaps
+
+priv fn undefined(start: u64, end: u64) -> python.codecs.Outcome {
+    let reason = "character maps to <undefined>"
+    python.codecs.Outcome { at: start, stop: .Some(python.codecs.Stop { start, end, reason }) }
+}
+
+/// `charmap_decode(data, mapping, pos)`: `(text, pos, stop)`, for a str table or a dict.
+priv fn charmap_decode(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"charmap_decode", 3, 3)?
+    let data = python.nat_bin.bytes_arg(mut vm, a.at(vm, 0))?
+    let mapping = a.at(vm, 1)
+    if !python.text.is_str(vm, mapping) && !python.object.is_instance(vm, mapping, vm.class(.Dict)) {
+        fail vm.type_error(b"character mapping must be a str or a dict")
+    }
+    let start = position_arg(mut vm, a.at(vm, 2), data.n)?
+    vm.charge(data.n.to_u64() / 4 + 1)?
+    let out: Vec<u8> = []
+    let end = if python.text.is_str(vm, mapping) {
+        let table = vm.heap.view(python.text.slice(vm, mapping))
+        python.codecs.charmap_decode(vm.heap.view(data), table, start, mut out)
+    } else {
+        let at = start.to_u32()
+        while at < data.n {
+            if !dict_decode(mut vm, mapping.as_ref(), vm.heap.byte(data, at), mut out)? { break }
+            at += 1
+        }
+        let done = at.to_u64()
+        if at == data.n { python.codecs.Outcome { at: done } } else { undefined(done, done + 1) }
+    }
+    let text = python.text.new_str(mut vm, out)?
+    outcome_value(mut vm, text, end)?
+}
+
+/// Writes the character that the dict `d` holds for a byte. False when it holds none.
+priv fn dict_decode(mut vm: python.Vm, d: u32, b: u8, mut out: Vec<u8>) -> bool fails { python.Error } {
+    let .Some(v) = python.coll.dict_get(mut vm, d, python.int(b.to_i64()))? else { return false }
+    if v == python.NONE { return false }
+    if v.is_small() {
+        let n = v.as_small()
+        if n < 0 || n > 0x10ffff { fail vm.type_error(b"character mapping must be in range(0x110000)") }
+        if n == 0xfffe { return false }
+        python.text.push_cp(mut out, n.to_u32())
+        return true
+    }
+    if !python.text.is_str(vm, v) { fail vm.type_error(b"character mapping must return integer, None or str") }
+    let shown = vm.heap.view(python.text.slice(vm, v))
+    // U+FFFE marks a byte without a character.
+    if shown == b"\xef\xbf\xbe" { return false }
+    out.push_bytes(shown)
+    true
+}
+
+/// `charmap_build(table)`: the sorted `(code point, byte)` entries of an encoding map as bytes, three per
+/// entry, or None when CPython builds a dict for the table.
+priv fn charmap_build(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"charmap_build", 1, 1)?
+    let table = str_arg(mut vm, a.at(vm, 0))?
+    let .Some(map) = python.codecs.charmap_build(vm.heap.view(table)) else { return python.NONE }
+    python.seq.new_bytes(mut vm, map)?
+}
+
+/// `charmap_encode(text, mapping, pos)`: `(bytes, pos, stop)`, for an encoding map's bytes or a dict. A
+/// stop covers the run of characters that the mapping lacks.
+priv fn charmap_encode(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"charmap_encode", 3, 3)?
+    let text = str_arg(mut vm, a.at(vm, 0))?
+    let mapping = a.at(vm, 1)
+    let start = position_arg(mut vm, a.at(vm, 2), python.text.len(vm, a.at(vm, 0)))?
+    vm.charge(text.n.to_u64() / 4 + 1)?
+    let out: Vec<u8> = []
+    let end = if python.object.is_instance(vm, mapping, vm.class(.Dict)) {
+        dict_encode_all(mut vm, mapping.as_ref(), text, start, mut out)?
+    } else {
+        let table = python.nat_bin.bytes_arg(mut vm, mapping)?
+        let map = vm.heap.view(table)
+        python.codecs.charmap_encode(vm.heap.view(text), map, start, mut out)
+    }
+    let bytes = python.seq.new_bytes(mut vm, out)?
+    outcome_value(mut vm, bytes, end)?
+}
+
+/// Encodes the text from code point `start` with the dict `d`, up to a run of characters it lacks.
+priv fn dict_encode_all(
+    mut vm: python.Vm, d: u32, text: python.Span, start: u64, mut out: Vec<u8>,
+) -> python.codecs.Outcome fails { python.Error } {
+    let at = python.text.offset_in(vm.heap.view(text), start.to_u32())
+    let index = start
+    let is_done = true
+    while is_done && at < text.n.to_u64() {
+        let c = python.text.next_cp(vm.heap.view(text), mut at)
+        is_done = dict_encode(mut vm, d, c, mut out)?
+        if is_done { index += 1 }
+    }
+    if is_done { return python.codecs.Outcome { at: index } }
+    let end = index + 1
+    let probe: Vec<u8> = []
+    while at < text.n.to_u64() {
+        let c = python.text.next_cp(vm.heap.view(text), mut at)
+        if dict_encode(mut vm, d, c, mut probe)? { break }
+        end += 1
+    }
+    undefined(index, end)
+}
+
+/// Writes the bytes that the dict `d` holds for a character. False when it holds none.
+priv fn dict_encode(mut vm: python.Vm, d: u32, c: u32, mut out: Vec<u8>) -> bool fails { python.Error } {
+    let .Some(v) = python.coll.dict_get(mut vm, d, python.int(c.to_i64()))? else { return false }
+    if v == python.NONE { return false }
+    if v.is_small() {
+        let n = v.as_small()
+        if n < 0 || n > 255 { fail vm.type_error(b"character mapping must be in range(256)") }
+        out.push(n.to_u8())
+        return true
+    }
+    if python.nat_bin.kind_of(vm, v) != .Some(.Bytes) {
+        let shown = vm.heap.view(python.object.type_name(vm, v))
+        fail vm.type_error(python.cat([b"character mapping must return integer, bytes or None, not ", shown]))
+    }
+    out.push_bytes(vm.heap.view(python.seq.bytes_of(vm, v)))
+    true
+}
+
+// Escapes over bytes
+
+/// `escape_decode(data, errors)`: `(bytes, warn)`. A bad `\x` escape raises ValueError unless `errors`
+/// is `ignore` or `replace`.
+priv fn escape_decode(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"escape_decode", 2, 2)?
+    let data = python.nat_bin.bytes_arg(mut vm, a.at(vm, 0))?
+    let named: Option<python.Span> = if a.at(vm, 1) == python.NONE { .None } else { .Some(str_arg(mut vm, a.at(vm, 1))?) }
+    vm.charge(python.codecs.cost(data.n.to_u64()))?
+    let errors: [u8] = if named is .Some(s) { vm.heap.view(s) } else { b"strict" }
+    let out: Vec<u8> = []
+    let warning = match try python.codecs.escape_decode(vm.heap.view(data), errors, mut out) {
+        .Ok(w) => w,
+        .Err(refused) => fail vm.raise_fmt(.ValueError, refused.message),
+    }
+    let bytes = python.seq.new_bytes(mut vm, out)?
+    python.nat_bin.new_tuple(mut vm, [bytes, warning_value(warning)])?
+}
+
+/// `escape_encode(data)`: the bytes with quotes, backslashes and unprintable bytes escaped.
+priv fn escape_encode(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"escape_encode", 1, 1)?
+    let v = a.at(vm, 0)
+    if python.nat_bin.kind_of(vm, v) != .Some(.Bytes) {
+        let shown = vm.heap.view(python.object.type_name(vm, v))
+        fail vm.type_error(python.cat([b"escape_encode() argument must be bytes, not ", shown]))
+    }
+    let data = python.seq.bytes_of(vm, v)
+    vm.charge(python.codecs.cost(data.n.to_u64()))?
+    let out: Vec<u8> = []
+    python.codecs.escape_encode(vm.heap.view(data), mut out)
+    python.seq.new_bytes(mut vm, out)?
+}
+
+/// `normalize_encoding(name)`: runs of characters other than ASCII letters, digits and dots become one
+/// underscore, without one at either end.
+priv fn normalize_encoding(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"normalize_encoding", 1, 1)?
+    let name = str_arg(mut vm, a.at(vm, 0))?
+    let out: Vec<u8> = []
+    python.codecs.normalize_name(vm.heap.view(name), mut out)
+    python.text.new_str(mut vm, out)?
+}
+
+/// `cjk_data()`: the tables of the CJK codecs, which `lib/_multibytecodec.py` splits and inflates.
+priv fn cjk_data(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"cjk_data", 0, 0)?
+    python.seq.new_bytes(mut vm, python.cjk.TABLES)?
 }
 
 /// Runs the native at `id` among this file's entries.
 pub fn native(mut vm: python.Vm, id: u32, a: python.call.Args) -> python.Value fails { python.Error } {
-    fail python.natives.missing(mut vm, id, a)
+    match id {
+        0 => codec_decode(mut vm, a)?,
+        1 => codec_encode(mut vm, a)?,
+        2 => charmap_decode(mut vm, a)?,
+        3 => charmap_encode(mut vm, a)?,
+        4 => charmap_build(mut vm, a)?,
+        5 => escape_decode(mut vm, a)?,
+        6 => escape_encode(mut vm, a)?,
+        7 => normalize_encoding(mut vm, a)?,
+        8 => cjk_data(mut vm, a)?,
+        _ => fail python.natives.missing(mut vm, id, a),
+    }
 }

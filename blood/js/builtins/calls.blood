@@ -141,7 +141,7 @@ fn meets_proxy(vm: js.Vm, slot: u8, this: js.Value, args: js.Args) -> bool {
 /// the native's `this` and arguments.
 fn slow_call(mut vm: js.Vm, target: js.Value, this: js.Value, ret_sp: u32, args: u32, argc: u32, next: u32) fails { js.Error } {
     assert vm.is_class(target, .Closure)
-    if ret_sp + argc + 16 >= vm.stack_len { fail vm.throw_range(js.TOO_DEEP) }
+    if !vm.stack_fits(ret_sp + argc + 16) { fail vm.throw_range(js.TOO_DEEP) }
     let kept = save(mut vm, ret_sp)?
     vm.move_slots(ret_sp + 2, args, argc)
     vm.put(ret_sp, this)
@@ -176,10 +176,7 @@ fn save(mut vm: js.Vm, ret_sp: u32) -> Saved fails { js.Error } {
         return .Cell { at, n }
     }
     if vm.spilled + n <= js.SPILL_SLOTS {
-        let kept = js.Args { at: vm.stack_len + vm.spilled, n }
-        vm.move_slots(kept.at, ret_sp, n)
-        vm.spilled += n
-        return .Spill(kept)
+        return .Spill(vm.spill_slots_from(ret_sp, n))
     }
     let copy: Vec<js.Value> = Vec.with_capacity(n.to_u64())
     for i in 0..n { copy.push(vm.at(ret_sp + i)) }
@@ -190,7 +187,7 @@ fn save(mut vm: js.Vm, ret_sp: u32) -> Saved fails { js.Error } {
 fn restore(mut vm: js.Vm, kept: Saved, ret_sp: u32) {
     let n = match kept {
         .Spill(list) => {
-            vm.move_slots(ret_sp, list.at, list.n)
+            for i in 0..list.n { vm.put(ret_sp + i, vm.slot(list.at + i)) }
             list.n
         },
         .Copy(copy) => {
@@ -335,7 +332,7 @@ fn redirect(mut vm: js.Vm, id: u32, callee: js.Value, this: js.Value, ret_sp: u3
     }
     let n = extra + list.len()
     if n > MAX_ARGS { fail vm.throw_range(TOO_MANY_ARGS) }
-    if ret_sp + n + 16 >= vm.stack_len { fail vm.throw_range(js.TOO_DEEP) }
+    if !vm.stack_fits(ret_sp + n + 16) { fail vm.throw_range(js.TOO_DEEP) }
     let kept = save(mut vm, ret_sp)?
     // The list may lie in the stack above or below its place, so it moves first, and the
     // bound arguments, which lie in the heap, follow.
@@ -374,7 +371,7 @@ fn construct_with(mut vm: js.Vm, callee: js.Value, ret_sp: u32, args_at: u32, ar
         .Err(e) => fail e,
     }
     let n = list.len()
-    if ret_sp + n + 16 >= vm.stack_len { fail vm.throw_range(js.TOO_DEEP) }
+    if !vm.stack_fits(ret_sp + n + 16) { fail vm.throw_range(js.TOO_DEEP) }
     let kept = save(mut vm, ret_sp)?
     list.move_to(mut vm, ret_sp + 1)
     vm.put(ret_sp, target)

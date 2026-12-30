@@ -149,7 +149,7 @@ priv fn property(mut c: Compiler) -> Property fails { Error } {
     let raw_proto = is_proto_text(c.raw())
     let name = if name_tok.kind == .Ident { c.name() } else { EMPTY }
     let key = c.property_key()?
-    if c.typed && c.is("<") { c.ts_parameters()? }
+    if c.typed() && c.is("<") { c.ts_parameters()? }
     if (is_generator || is_async) && !c.is("(") { fail c.unexpected() }
     if kind != 0 || c.is("(") {
         options.loc = name_tok.loc
@@ -196,7 +196,7 @@ priv fn computed_property(mut c: Compiler, method: FnOptions) fails { Error } {
     c.assignment()?
     c.expect("]")?
     c.emit(.ToPropertyKey)
-    if c.typed && c.is("<") { c.ts_parameters()? }
+    if c.typed() && c.is("<") { c.ts_parameters()? }
     if c.is("(") {
         let options = method
         options.loc = c.tok.loc

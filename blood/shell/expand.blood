@@ -1,0 +1,1854 @@
+// Ports src/shell/expand.zig at 6818f0cd: the expansions of a word. bash 5.3 Reference Manual,
+// section 3.5.
+//
+// An expansion nests, as in `${a:-${b}}`, so it runs as a stack of tasks: a word, a parameter or an
+// arithmetic expression, each of which writes to a builder. A task's text is a span of the word as
+// written. A builder keeps a flag for each byte, which says whether splitting and patterns may use
+// it. Command substitutions ran before, and `subs` holds what they wrote.
+namespace shell
+
+/// The flags of an expanded byte: it stood in quotes, and an expansion wrote it.
+const QUOTED: u8 = 1
+const SPLIT: u8 = 2
+const MAX_TASKS: u64 = 256
+const MAX_BRACES: u64 = 1 << 16
+const MAX_GLOBSTAR: u64 = 1 << 16
+const EXPAND_STEPS: u64 = 1 << 24
+
+@derive(Copy, Eq)
+pub enum Mode { Fields, Text, Pattern, Heredoc, Arith }
+
+/// An empty quoted string at `at` of a field, which keeps the field even if it is empty.
+@derive(Copy)
+struct KeptMark { field: u32, at: u32 }
+
+/// The fields an expansion builds, end to end. `starts` holds where each field after the first
+/// begins.
+struct Builder { bytes: Vec<u8> = [], flags: Vec<u8> = [], marks: Vec<KeptMark> = [], starts: Vec<u32> = [] }
+
+/// Text with its flags, as patterns take it.
+pub struct Flagged { bytes: Vec<u8> = [], flags: Vec<u8> = [] }
+
+priv fn Builder.add(mut b: Builder, bytes: [u8], flag: u8) {
+    b.bytes.push_bytes(bytes)
+    b.flags.resize_u8(b.bytes.len(), flag)
+}
+priv fn Builder.keep(mut b: Builder) { b.marks.push(KeptMark { field: b.starts.len().to_u32(), at: b.bytes.len().to_u32() }) }
+priv fn Builder.split(mut b: Builder) { b.starts.push(b.bytes.len().to_u32()) }
+priv fn Builder.clear(mut b: Builder) { b.bytes.clear(); b.flags.clear(); b.marks.clear(); b.starts.clear() }
+
+/// The fields as one text with a space between them.
+priv fn Builder.joined(b: Builder) -> Flagged {
+    if b.starts.is_empty() { return Flagged { bytes: b.bytes.clone(), flags: b.flags.clone() } }
+    let out = Flagged {}
+    let from: u64 = 0
+    for k in 0..b.starts.len() + 1 {
+        let to = if k < b.starts.len() { b.starts[k].to_u64() } else { b.bytes.len() }
+        if k > 0 { out.bytes.push(' '); out.flags.push(QUOTED) }
+        out.bytes.push_bytes(b.bytes[from..to])
+        out.flags.push_bytes(b.flags[from..to])
+        from = to
+    }
+    out
+}
+
+@derive(Copy)
+struct WordTask {
+    raw: syntax.Text
+    i: u32 = 0
+    dq: bool = false
+    /// The whole text stands in quotes.
+    base: bool = false
+    out: u32
+    assign: bool = false
+    heredoc: bool = false
+    /// `"$@"` without arguments was the last thing in the quotes.
+    at_empty: bool = false
+    operand: bool = false
+    value_at: Option<u32> = Option.None
+}
+
+/// The operator of a `${..}`: one byte, or two. None is written as zeros.
+@derive(Copy, Eq)
+struct ParamOp { first: u8 = 0, second: u8 = 0 }
+
+priv fn param_op(s: [u8]) -> ParamOp { ParamOp { first: s[0], second: if s.len() > 1 { s[1] } else { 0 } } }
+@inline
+priv fn ParamOp.is_none(o: ParamOp) -> bool { o.first == 0 }
+@inline
+priv fn ParamOp.double(o: ParamOp) -> bool { o.second != 0 }
+@inline
+priv fn ParamOp.only(o: ParamOp, c: u8) -> bool { o.first == c && o.second == 0 }
+
+/// A parsed `${..}`. The texts are spans of the word.
+@derive(Copy)
+struct Spec {
+    length: bool = false
+    indirect: bool = false
+    name: syntax.Text
+    sub: Option<syntax.Text> = Option.None
+    op: ParamOp = ParamOp {}
+    arg: syntax.Text = syntax.Text {}
+    arg2: Option<syntax.Text> = Option.None
+}
+
+struct ParamTask {
+    spec: Spec
+    phase: u8 = 0
+    out: u32
+    dq: bool
+    tmp: u32 = 0
+    tmp2: u32 = 0
+    val: Val = Val {}
+    key: Option<Vec<u8>> = Option.None
+}
+
+@derive(Copy)
+struct ArithTask { text: syntax.Text, phase: u8 = 0, out: u32, dq: bool, tmp: u32 = 0 }
+
+@derive(Copy)
+enum TaskKind { Word, Param, Arith }
+
+/// The tasks of one expansion. `at` of a task indexes the stack of its kind.
+pub struct Expander {
+    mode: Mode = .Fields
+    kinds: Vec<TaskKind> = []
+    words: Vec<WordTask> = []
+    params: Vec<ParamTask> = []
+    ariths: Vec<ArithTask> = []
+    builders: Vec<Builder> = []
+    used: u32 = 0
+}
+
+/// What an expansion reads: the word, where it starts in its tree's text, and the substitutions.
+struct Source { raw: [u8], base: u32, subs: [Sub] }
+
+priv fn Expander.builder(mut e: Expander) -> u32 {
+    if e.used.to_u64() == e.builders.len() { e.builders.push(Builder {}) }
+    e.builders[e.used].clear()
+    e.used += 1
+    e.used - 1
+}
+
+priv fn Expander.push_word(mut e: Expander, w: WordTask) fails { Error } {
+    if e.kinds.len() >= MAX_TASKS { fail .Limit }
+    e.kinds.push(.Word)
+    e.words.push(w)
+}
+
+priv fn Expander.push_arith(mut e: Expander, t: ArithTask) fails { Error } {
+    if e.kinds.len() >= MAX_TASKS { fail .Limit }
+    e.kinds.push(.Arith)
+    e.ariths.push(t)
+}
+
+/// Starts the expansion of an operand of `${..}`.
+priv fn Expander.operand(mut e: Expander, raw: syntax.Text, out: u32, dq: bool) fails { Error } {
+    let assign = !dq && (e.kinds[0] is .Word) && e.words[0].assign
+    e.push_word(WordTask { raw, base: dq, out, operand: !dq, assign })?
+}
+
+/// Takes the shell's expander, whose buffers the last expansion left, or a new one inside another
+/// expansion.
+priv fn Shell.take_expander(mut sh: Shell, mode: Mode) -> Expander {
+    let e = std.mem.replace(mut sh.expander, Expander {})
+    e.mode = mode
+    e.used = 0
+    e
+}
+
+priv fn Shell.keep_expander(mut sh: Shell, move e: Expander) {
+    e.kinds.clear()
+    e.words.clear()
+    e.params.clear()
+    e.ariths.clear()
+    if e.builders.len() > 8 { e.builders.truncate(8) }
+    sh.expander = e
+}
+
+priv fn Shell.run_word(mut sh: Shell, mut e: Expander, src: Source, w: WordTask) needs { Host } fails { Error } {
+    let floor = e.kinds.len()
+    e.push_word(w)?
+    for _ in 0..EXPAND_STEPS {
+        let n = e.kinds.len()
+        if n == floor { return }
+        match e.kinds[n - 1] {
+            .Word => sh.step_word(mut e, src)?
+            .Param => sh.step_param(mut e, src)?
+            .Arith => sh.step_arith(mut e, src)?
+        }
+    }
+    fail .Limit
+}
+
+@inline
+pub fn is_special_param(c: u8) -> bool { is_digit(c) || has_byte("@*#?-$!", c) }
+@inline
+pub fn is_name_start(c: u8) -> bool { is_alpha(c) || c == '_' }
+@inline
+pub fn is_name_char(c: u8) -> bool { is_alnum(c) || c == '_' }
+
+pub fn name_end(raw: [u8], start: u64) -> u64 {
+    let j = start
+    while j < raw.len() && is_name_char(raw[j]) { j += 1 }
+    j
+}
+
+@inline
+priv fn Expander.exp_flag(e: Expander, dq: bool) -> u8 { if dq { QUOTED } else if e.mode is .Fields { SPLIT } else { 0 } }
+@inline
+priv fn lit_flag(dq: bool) -> u8 { if dq { QUOTED } else { 0 } }
+
+/// Expands characters of the top word until it ends or a nested task must run first.
+priv fn Shell.step_word(mut sh: Shell, mut e: Expander, src: Source) needs { Host } fails { Error } {
+    let at = e.words.len() - 1
+    let raw = part(src.raw, e.words[at].raw)
+    // Each character moves on, so the loop ends.
+    while true {
+        if e.words[at].i.to_u64() >= raw.len() {
+            e.words.truncate(at)
+            e.kinds.truncate(e.kinds.len() - 1)
+            return
+        }
+        if sh.word_char(mut e, src, raw, at)? { return }
+    }
+}
+
+priv fn Shell.word_char(mut sh: Shell, mut e: Expander, src: Source, raw: [u8], at: u64) -> bool needs { Host } fails { Error } {
+    let t = e.words[at]
+    let i = t.i.to_u64()
+    let dq = t.base || t.dq
+    if t.heredoc { return sh.heredoc_char(mut e, src, raw, at)? }
+    match raw[i] {
+        '\'' => if !dq {
+            let end = find_or_end(raw, i + 1, '\'')
+            e.builders[t.out].add(raw[i + 1..end], QUOTED)
+            e.builders[t.out].keep()
+            e.words[at].i = std.num.min(end + 1, raw.len()).to_u32()
+            return false
+        }
+        '"' => {
+            if t.dq && !t.at_empty { e.builders[t.out].keep() }
+            e.words[at].dq = !t.dq
+            e.words[at].at_empty = false
+            e.words[at].i += 1
+            return false
+        }
+        '\\' => { backslash(mut e, raw, at, dq); return false }
+        '$' => return sh.dollar(mut e, src, raw, at)?
+        '`' => {
+            let end = syntax.skip_one(raw, t.i, dq)?
+            emit_sub(mut e, src, t.raw.at + t.i, raw[i..end.to_u64()], t.out, dq)
+            e.words[at].i = end
+            return false
+        }
+        '~' => if !dq && tilde_start(t, raw) { sh.tilde(mut e, raw, at); return false }
+        '<' | '>' => if !dq && i + 1 < raw.len() && raw[i + 1] == '(' {
+            let end = syntax.balanced(raw, t.i + 1)?
+            e.builders[t.out].add(find_sub(src, t.raw.at + t.i, raw[i..end.to_u64()]), QUOTED)
+            e.words[at].i = end
+            return false
+        }
+        _ => {}
+    }
+    let j = i + 1
+    while j < raw.len() && !word_special(raw[j], dq) { j += 1 }
+    e.builders[t.out].add(raw[i..j], if t.operand && !dq { SPLIT } else { lit_flag(dq) })
+    e.words[at].i = j.to_u32()
+    false
+}
+
+@inline
+priv fn word_special(c: u8, dq: bool) -> bool {
+    match c {
+        '\\' | '$' | '`' | '"' => true
+        '\'' | '~' | ':' | '<' | '>' => !dq
+        _ => false
+    }
+}
+
+priv fn backslash(mut e: Expander, raw: [u8], at: u64, dq: bool) {
+    let t = e.words[at]
+    let i = t.i.to_u64()
+    if i + 1 >= raw.len() {
+        e.builders[t.out].add("\\", lit_flag(dq))
+        e.words[at].i += 1
+        return
+    }
+    let n = raw[i + 1]
+    e.words[at].i += 2
+    if n == '\n' { return }
+    let loose = t.base && (n == '}' || t.dq)
+    if dq && !loose && !has_byte("$`\"\\", n) {
+        e.builders[t.out].add("\\", QUOTED)
+        e.words[at].i -= 1
+        return
+    }
+    e.builders[t.out].add(raw[i + 1..i + 2], QUOTED)
+}
+
+/// Whether a `~` at the task's place starts a home directory.
+priv fn tilde_start(t: WordTask, raw: [u8]) -> bool {
+    if t.i == 0 || t.value_at is .Some(v) && t.i == v { return true }
+    t.assign && raw[t.i - 1] == ':'
+}
+
+priv fn Shell.tilde(mut sh: Shell, mut e: Expander, raw: [u8], at: u64) {
+    let t = e.words[at]
+    let i = t.i.to_u64()
+    let j = i + 1
+    while j < raw.len() && raw[j] != '/' && raw[j] != ':' {
+        if !is_name_char(raw[j]) && raw[j] != '+' && raw[j] != '-' && raw[j] != '.' {
+            e.builders[t.out].add("~", 0)
+            e.words[at].i += 1
+            return
+        }
+        j += 1
+    }
+    let user = raw[i + 1..j]
+    let dir: Option<[u8]> = if user.is_empty() {
+        .Some(sh.scalar("HOME") ?? "/work/home")
+    } else if user == b"+" {
+        sh.scalar("PWD")
+    } else if user == b"-" {
+        sh.scalar("OLDPWD")
+    } else if user == b"root" {
+        .Some("/root")
+    } else {
+        sh.stacked(user)
+    }
+    e.builders[t.out].add(dir ?? raw[i..j], QUOTED)
+    e.words[at].i = j.to_u32()
+}
+
+/// `~N`, `~+N` and `~-N`: an entry of the directory stack.
+priv fn Shell.stacked(sh: Shell, user: [u8]) -> Option<[u8]> from { sh } {
+    let digits: [u8] = if user[0] == '+' || user[0] == '-' { user[1..] } else { user }
+    let .Some(n) = parse_u32(digits) else { return .None }
+    let total = sh.env.dirs.len() + 1
+    if n.to_u64() >= total { return .None }
+    let entry = if user[0] == '-' { total - 1 - n.to_u64() } else { n.to_u64() }
+    if entry == 0 { .Some(sh.env.cwd[..]) } else { .Some(sh.env.dirs[total - 1 - entry][..]) }
+}
+
+/// The text of the substitution written at `at` of the word, or of one that reads the same.
+priv fn find_sub(src: Source, at: u32, text: [u8]) -> [u8] from { src } {
+    if src.base != DETACHED {
+        for i in 0..src.subs.len() { if src.subs[i].at == src.base + at { return src.subs[i].text[..] } }
+    }
+    for i in 0..src.subs.len() {
+        if !src.subs[i].src.is_empty() && src.subs[i].src[..] == text { return src.subs[i].text[..] }
+    }
+    ""
+}
+
+/// Adds a command substitution without its last newlines.
+priv fn emit_sub(mut e: Expander, src: Source, at: u32, text: [u8], out: u32, dq: bool) {
+    let flag = e.exp_flag(dq)
+    e.builders[out].add(trim_right(find_sub(src, at, text), "\n"), flag)
+}
+
+priv fn Shell.dollar(mut sh: Shell, mut e: Expander, src: Source, raw: [u8], at: u64) -> bool needs { Host } fails { Error } {
+    let t = e.words[at]
+    let i = t.i.to_u64()
+    let dq = t.base || t.dq
+    let n: u8 = if i + 1 < raw.len() { raw[i + 1] } else { 0 }
+    if is_name_start(n) {
+        let j = name_end(raw, i + 1)
+        sh.simple_param(mut e, at, raw[i + 1..j])?
+        e.words[at].i = j.to_u32()
+        return false
+    }
+    if e.mode is .Arith && !t.dq && (n == '\'' || n == '"') {
+        e.words[at].i += 1
+        return false
+    }
+    if n == '\'' && (!dq || t.base && !t.dq && sh.env.options.extquote) {
+        let end = syntax.skip_one(raw, t.i, false)?
+        e.builders[t.out].add(ansi(raw[i + 2..end.to_u64() - 1]), QUOTED)
+        e.builders[t.out].keep()
+        e.words[at].i = end
+        return false
+    }
+    if n == '"' && !dq {
+        e.words[at].i += 1
+        return false
+    }
+    if n == '(' || n == '{' { return sh.dollar_open(mut e, src, raw, at)? }
+    if n == '\\' && i + 2 < raw.len() && raw[i + 2] == '\n' { return sh.dollar_joined(mut e, raw, at)? }
+    if n == '[' {
+        if !has_byte(raw[i..], ']') { fail sh.unclosed("`]'", raw) }
+        if dq && !t.base {
+            if quote_end(raw, i) is .Some(q) && !has_byte(raw[i..q], ']') {
+                let open = if last_index_of(raw[..i], '"') is .Some(k) { k + 1 } else { 0 }
+                fail sh.unclosed("`]'", raw[open..q])
+            }
+        }
+        let skipped = try syntax.skip_one(raw, t.i, false)
+        if skipped is .Ok(end) && end > t.i + 2 && raw[end - 1] == ']' {
+            e.push_arith(ArithTask { text: t.raw.sub(t.i + 2, end - 1), out: t.out, dq })?
+            e.words[at].i = end
+            return true
+        }
+    }
+    if n != 0 && is_special_param(n) {
+        sh.simple_param(mut e, at, raw[i + 1..i + 2])?
+        e.words[at].i += 2
+        return false
+    }
+    e.builders[t.out].add("$", lit_flag(dq))
+    e.words[at].i += 1
+    false
+}
+
+/// The closing quote after `i`.
+priv fn quote_end(raw: [u8], i: u64) -> Option<u64> {
+    let k = i
+    while k < raw.len() {
+        if raw[k] == '\\' { k += 1 } else if raw[k] == '"' { return .Some(k) }
+        k += 1
+    }
+    .None
+}
+
+/// A parameter whose name continues over a joined line.
+priv fn Shell.dollar_joined(mut sh: Shell, mut e: Expander, raw: [u8], at: u64) -> bool needs { Host } fails { Error } {
+    let t = e.words[at]
+    let name: Vec<u8> = []
+    let k = t.i.to_u64() + 1
+    while k < raw.len() {
+        if raw[k] == '\\' && k + 1 < raw.len() && raw[k + 1] == '\n' { k += 2; continue }
+        let first = name.is_empty()
+        let ok = if first { is_name_start(raw[k]) || is_special_param(raw[k]) } else { is_name_char(raw[k]) }
+        if !ok { break }
+        name.push(raw[k])
+        k += 1
+        if first && !is_name_start(raw[k - 1]) { break }
+    }
+    if name.is_empty() {
+        e.builders[t.out].add("$", lit_flag(t.base || t.dq))
+        e.words[at].i += 1
+        return false
+    }
+    sh.simple_param(mut e, at, name)?
+    e.words[at].i = k.to_u32()
+    false
+}
+
+/// `$(..)`, `$((..))` and `${..}`.
+priv fn Shell.dollar_open(mut sh: Shell, mut e: Expander, src: Source, raw: [u8], at: u64) -> bool needs { Host } fails { Error } {
+    let t = e.words[at]
+    let i = t.i.to_u64()
+    let dq = t.base || t.dq
+    let double = raw.len() > i + 2 && raw[i + 2] == '('
+    let .Ok(end) = try syntax.skip_one(raw, t.i, dq) else {
+        if raw[i + 1] == '{' { fail sh.bad_sub(raw) }
+        if double { fail sh.unclosed("`)'", raw) }
+        fail sh.bad_sub(raw[i..])
+    }
+    let to = end.to_u64()
+    e.words[at].i = end
+    if raw[i + 1] == '(' {
+        if double && end >= t.i + 5 {
+            let .Ok(scan) = try syntax.arith_end(raw, t.i, dq) else { fail sh.bad_sub(raw) }
+            if !scan.fell {
+                e.push_arith(ArithTask { text: t.raw.sub(t.i + 3, end - 2), out: t.out, dq })?
+                return true
+            }
+        }
+        emit_sub(mut e, src, t.raw.at + t.i, raw[i..to], t.out, dq)
+        return false
+    }
+    if syntax.is_funsub(raw, t.i) {
+        if raw[i + 2] != '|' {
+            emit_sub(mut e, src, t.raw.at + t.i, raw[i..to], t.out, dq)
+        } else {
+            let flag = e.exp_flag(dq)
+            e.builders[t.out].add(find_sub(src, t.raw.at + t.i, raw[i..to]), flag)
+        }
+        return false
+    }
+    let .Some(spec) = parse_spec(src.raw, t.raw.sub(t.i + 2, end - 1)) else {
+        // The message shows the whole word, or the quoted part of it.
+        if !dq { fail sh.bad_sub(raw) }
+        let open = if last_index_of(raw[..i], '"') is .Some(k) { k + 1 } else { 0 }
+        fail sh.bad_sub(raw[open..find_or_end(raw, to, '"')])
+    }
+    if e.kinds.len() >= MAX_TASKS { fail .Limit }
+    e.kinds.push(.Param)
+    e.params.push(ParamTask { spec, out: t.out, dq })
+    true
+}
+
+priv fn Shell.unclosed(mut sh: Shell, close: [u8], text: [u8]) -> shell.Error needs { Host } {
+    sh.report(["bad substitution: no closing ", close, " in ", text])
+    .Expansion
+}
+
+priv fn Shell.bad_sub(mut sh: Shell, text: [u8]) -> shell.Error needs { Host } {
+    sh.report([text, ": bad substitution"])
+    .Expansion
+}
+
+/// `$name`, `$1` and `$?`.
+priv fn Shell.simple_param(mut sh: Shell, mut e: Expander, at: u64, name: [u8]) needs { Host } fails { Error } {
+    let t = e.words[at]
+    let dq = t.base || t.dq
+    let flag = e.exp_flag(dq)
+    // A plain variable or argument goes to the builder without a copy between.
+    if !is_upper(name[0]) {
+        if is_digit(name[0]) {
+            let n = parse_u32(name) ?? 0xffffffff
+            if n > 0 && n.to_u64() <= sh.env.positional.len() { e.builders[t.out].add(sh.env.positional[n - 1], flag); return }
+        } else if sh.env.vars.find(name) is .Some(i) {
+            let v = sh.env.vars.at(i)
+            if v.kind is .Scalar && !v.attrs.nameref && !v.attrs.unset { e.builders[t.out].add(v.text, flag); return }
+        }
+    }
+    let v = sh.lookup(name, .None)?
+    sh.check_set(name, v)?
+    if sh.emit(mut e, t.out, dq, v) { e.words[at].at_empty = true }
+}
+
+/// Fails on an unset parameter under `set -u`.
+priv fn Shell.check_set(mut sh: Shell, name: [u8], v: Val) needs { Host } fails { Error } {
+    if v.set || !sh.env.options.nounset || is_all(name) || ends(name, "[@]") || ends(name, "[*]") { return }
+    sh.report([name, ": unbound variable"])
+    fail .Fatal
+}
+
+/// Writes a value to builder `out`, and returns whether it was a quoted list without items.
+priv fn Shell.emit(sh: Shell, mut e: Expander, out: u32, dq: bool, v: Val) -> bool {
+    let flag = e.exp_flag(dq)
+    if !v.array {
+        if !v.list.is_empty() { e.builders[out].add(v.list[0], flag) }
+        return false
+    }
+    let ifs = sh.ifs()
+    let joins = v.star && !(v.empty_join is .Ifs) && ifs.is_empty()
+    if e.mode is .Fields && (!dq || !v.star) && !(joins && !dq) {
+        if v.list.is_empty() { return dq }
+        let hard = !dq && !ifs.is_empty() && !is_space(ifs[0])
+        for k in 0..v.list.len() {
+            if k > 0 && hard { e.builders[out].add(sh.ifs_join(), flag) }
+            if k > 0 && !hard { e.builders[out].split() }
+            e.builders[out].add(v.list[k], flag)
+            if dq { e.builders[out].keep() }
+        }
+        return false
+    }
+    let sep: [u8] = if !v.star { " " } else if joins && !dq { (if v.empty_join is .Space { " " } else { "" }) } else { sh.ifs_join() }
+    for k in 0..v.list.len() {
+        if k > 0 { e.builders[out].add(sep, flag) }
+        e.builders[out].add(v.list[k], flag)
+    }
+    false
+}
+
+priv fn Shell.heredoc_char(mut sh: Shell, mut e: Expander, src: Source, raw: [u8], at: u64) -> bool needs { Host } fails { Error } {
+    let t = e.words[at]
+    let i = t.i.to_u64()
+    let n: u8 = if i + 1 < raw.len() { raw[i + 1] } else { 0 }
+    match raw[i] {
+        '\\' => {
+            if n == '\n' {
+                e.words[at].i += 2
+            } else if n == '$' || n == '`' || n == '\\' {
+                e.builders[t.out].add(raw[i + 1..i + 2], QUOTED)
+                e.words[at].i += 2
+            } else {
+                e.builders[t.out].add("\\", QUOTED)
+                e.words[at].i += 1
+            }
+            return false
+        }
+        '$' => {
+            if n != '\'' && n != '"' { return sh.dollar(mut e, src, raw, at)? }
+            e.builders[t.out].add("$", QUOTED)
+            e.words[at].i += 1
+            return false
+        }
+        '`' => {
+            let .Ok(end) = try syntax.skip_one(raw, t.i, true) else { fail sh.unclosed("\"`\"", raw[i..]) }
+            emit_sub(mut e, src, t.raw.at + t.i, raw[i..end.to_u64()], t.out, true)
+            e.words[at].i = end
+            return false
+        }
+        _ => {}
+    }
+    let j = i + 1
+    while j < raw.len() && raw[j] != '\\' && raw[j] != '$' && raw[j] != '`' { j += 1 }
+    e.builders[t.out].add(raw[i..j], QUOTED)
+    e.words[at].i = j.to_u32()
+    false
+}
+
+/// The bytes of `$'..'`, up to the first NUL.
+pub fn ansi(text: [u8]) -> Vec<u8> {
+    let o: Vec<u8> = []
+    let i: u64 = 0
+    while i < text.len() {
+        let c = text[i]
+        i += 1
+        if c != '\\' || i >= text.len() { o.push(c); continue }
+        let n = text[i]
+        i += 1
+        match n {
+            'n' => o.push('\n')
+            't' => o.push('\t')
+            'r' => o.push('\r')
+            'a' => o.push(7)
+            'b' => o.push(8)
+            'e' | 'E' => o.push(27)
+            'f' => o.push(12)
+            'v' => o.push(11)
+            '\\' | '\'' | '"' | '?' => o.push(n)
+            '0' | '1' | '2' | '3' | '4' | '5' | '6' | '7' => {
+                let v = (n - '0').to_u32()
+                let k: u64 = 1
+                while k < 3 && i < text.len() && text[i] >= '0' && text[i] <= '7' {
+                    v = v * 8 + (text[i] - '0').to_u32()
+                    i += 1
+                    k += 1
+                }
+                o.push(v.to_u8())
+            }
+            'x' | 'u' | 'U' => {
+                let most: u64 = if n == 'x' { 2 } else if n == 'u' { 4 } else { 8 }
+                let v: u32 = 0
+                let k: u64 = 0
+                while k < most && i < text.len() {
+                    let d = digit_value(text[i]) ?? 99
+                    if d >= 16 { break }
+                    v = v.wrapping_mul(16).wrapping_add(d)
+                    i += 1
+                    k += 1
+                }
+                if k == 0 {
+                    o.push('\\')
+                    o.push(n)
+                } else if n == 'x' {
+                    o.push(v.to_u8())
+                } else {
+                    push_utf8(mut o, v)
+                }
+            }
+            'c' => {
+                if i < text.len() {
+                    o.push(if text[i] == '?' { 127 } else { to_upper(text[i]) & 31 })
+                    i += 1
+                } else {
+                    o.push_bytes("\\c")
+                }
+            }
+            _ => { o.push('\\'); o.push(n) }
+        }
+    }
+    o.truncate(find_or_end(o, 0, 0))
+    o
+}
+
+/// The operators of `${name..}`, the longer of two that begin alike first.
+const PARAM_OPERATORS: [[u8]; 24] = [
+    ":-", ":=", ":?", ":+", "-", "=", "?", "+", "##", "#", "%%", "%", "//", "/#", "/%", "/", "^^", "^", ",,", ",", "~~", "~", "@", ":"
+]
+
+priv fn name_at(inner: [u8], i: u64) -> u64 {
+    if i >= inner.len() { return i }
+    let c = inner[i]
+    if is_name_start(c) { return name_end(inner, i) }
+    if is_digit(c) {
+        let j = i
+        while j < inner.len() && is_digit(inner[j]) { j += 1 }
+        return j
+    }
+    if is_special_param(c) { i + 1 } else { i }
+}
+
+/// The end of the subscript that opens at `i`.
+priv fn sub_end(inner: [u8], i: u64) -> Option<u64> {
+    let depth: u32 = 0
+    let j = i
+    while j < inner.len() {
+        if inner[j] == '[' { depth += 1 }
+        if inner[j] == ']' {
+            depth -= 1
+            if depth == 0 { return .Some(j + 1) }
+        }
+        let .Ok(next) = try syntax.skip_one(inner, j.to_u32(), false) else { return .None }
+        j = next.to_u64()
+    }
+    .None
+}
+
+/// The first `sep` of `arg` outside quotes and substitutions. For a `:`, each `?` before it takes
+/// one with it.
+priv fn top_split(arg: [u8], sep: u8) -> Option<u32> {
+    let pending: u32 = 0
+    let j: u64 = 0
+    while j < arg.len() {
+        if sep == ':' && arg[j] == '?' { pending += 1 }
+        if arg[j] == sep {
+            if pending == 0 { return .Some(j.to_u32()) }
+            pending -= 1
+        }
+        let .Ok(next) = try syntax.skip_one(arg, j.to_u32(), false) else { return .None }
+        j = next.to_u64()
+    }
+    .None
+}
+
+/// Parses the text between `${` and `}`, or returns `None` if it is a bad substitution.
+priv fn parse_spec(raw: [u8], span: syntax.Text) -> Option<Spec> {
+    let inner = part(raw, span)
+    if inner.is_empty() { return .None }
+    let s = Spec { name: syntax.Text {} }
+    let i: u64 = 0
+    if inner[0] == '#' && inner.len() > 1 {
+        let j = name_at(inner, 1)
+        let k = j
+        if j > 1 && k < inner.len() && inner[k] == '[' { k = sub_end(inner, k)? }
+        if j > 1 && k == inner.len() { s.length = true; i = 1 }
+    } else if inner[0] == '!' && inner.len() > 1 && name_at(inner, 1) > 1 {
+        s.indirect = true
+        i = 1
+    }
+    let j = name_at(inner, i)
+    if j == i { return .None }
+    s.name = span.sub(i.to_u32(), j.to_u32())
+    let k = j
+    if k < inner.len() && inner[k] == '[' {
+        let end = sub_end(inner, k)?
+        if end == k + 2 { return .None }
+        s.sub = .Some(span.sub(k.to_u32() + 1, end.to_u32() - 1))
+        k = end
+    }
+    let rest = inner[k..]
+    if rest.is_empty() { return .Some(s) }
+    if s.length { return .None }
+    if s.indirect && s.sub is .None && is_all(rest) {
+        s.op = ParamOp { first: '!', second: rest[0] }
+        return .Some(s)
+    }
+    for op in PARAM_OPERATORS { if starts(rest, op) { s.op = param_op(op); break } }
+    if s.op.is_none() { return .None }
+    s.arg = span.sub((k + if s.op.double() { 2 } else { 1 }).to_u32(), span.n)
+    let arg = part(raw, s.arg)
+    if s.op.first == '/' {
+        let skips = (!s.op.double() || s.op.second == '/') && !arg.is_empty() && arg[0] == '/'
+        let from: u32 = if skips { 1 } else { 0 }
+        if top_split(arg[from.to_u64()..], '/') is .Some(slash) {
+            s.arg2 = .Some(s.arg.sub(from + slash + 1, s.arg.n))
+            s.arg = s.arg.sub(0, from + slash)
+        }
+    } else if s.op.only(':') {
+        if arg.is_empty() { return .None }
+        if top_split(arg, ':') is .Some(colon) {
+            s.arg2 = .Some(s.arg.sub(colon + 1, s.arg.n))
+            s.arg = s.arg.sub(0, colon)
+        }
+    } else if s.op.only('@') {
+        if arg.len() != 1 || !has_byte("QEPAaUuLKkb", arg[0]) { return .None }
+    }
+    .Some(s)
+}
+
+/// The value of a variable, an argument or a special parameter.
+priv fn Shell.lookup(mut sh: Shell, name: [u8], key: Option<Vec<u8>>) -> Val needs { Host } fails { Error } {
+    if is_digit(name[0]) {
+        let n = parse_u32(name) ?? 0xffffffff
+        if n == 0 { return one(sh.env.arg0.clone()) }
+        if n.to_u64() > sh.env.positional.len() { return Val {} }
+        return one(sh.env.positional[n - 1].clone())
+    }
+    if name.len() == 1 {
+        match name[0] {
+            '@' | '*' => return Val { list: sh.env.positional.clone(), set: true, array: true, star: name[0] == '*' }
+            '#' => return one_number(sh.env.positional.len().to_i64())
+            '?' => return one_number(sh.status.to_i64())
+            '-' => return one(sh.flags())
+            '$' => return one_number(sh.env.top.to_i64())
+            '!' => return if sh.last_bg is .Some(pid) { one_number(pid.to_i64()) } else { Val {} }
+            _ => {}
+        }
+    }
+    sh.lookup_var(name, key)?
+}
+
+priv fn Shell.step_param(mut sh: Shell, mut e: Expander, src: Source) needs { Host } fails { Error } {
+    let at = e.params.len() - 1
+    match e.params[at].phase {
+        0 => {
+            e.params[at].phase = 1
+            let .Some(sub) = e.params[at].spec.sub else { return }
+            if is_all(part(src.raw, sub)) {
+                e.params[at].key = .Some(part(src.raw, sub).to_vec())
+                return
+            }
+            let tmp = e.builder()
+            e.params[at].tmp = tmp
+            e.operand(sub, tmp, false)?
+        }
+        1 => sh.resolve_param(mut e, src, at)?
+        2 => sh.finish_assign(mut e, src, at)?
+        3 => sh.finish_error(e, src, at)?
+        4 => sh.finish_pattern(mut e, src, at)?
+        _ => pop_param(mut e, at)
+    }
+}
+
+priv fn pop_param(mut e: Expander, at: u64) {
+    e.params.truncate(at)
+    e.kinds.truncate(e.kinds.len() - 1)
+}
+
+@inline
+priv fn Expander.text(e: Expander, builder: u32) -> Vec<u8> { e.builders[builder].joined().bytes }
+
+/// Applies the operator, once the subscript is known.
+priv fn Shell.resolve_param(mut sh: Shell, mut e: Expander, src: Source, at: u64) needs { Host } fails { Error } {
+    let spec = e.params[at].spec
+    let dq = e.params[at].dq
+    let out = e.params[at].out
+    if spec.sub is .Some(_) && e.params[at].key is .None { e.params[at].key = .Some(e.text(e.params[at].tmp)) }
+    let key = e.params[at].key.clone()
+    let name = part(src.raw, spec.name)
+    let names = !spec.op.is_none() && spec.op.first == '!'
+    let v = if spec.indirect && !names { sh.indirect(src, spec, key)? } else { sh.lookup(name, key)? }
+    if spec.op.is_none() || spec.op.first == '@' || names || spec.length {
+        if !(spec.indirect && spec.sub is .Some(_) && v.array) { sh.check_set(shown_name(src, spec), v)? }
+        let done = sh.simple_op(src, spec, v, key)?
+        return sh.finish_param(mut e, at, done)
+    }
+    let c = spec.op.first
+    let colon = c == ':' && spec.op.double()
+    let kind = if colon { spec.op.second } else { c }
+    let whole: Vec<u8> = if key is .Some(k) { k.clone() } else { name.to_vec() }
+    let none = v.list.is_empty() && is_all(whole) && !spec.indirect
+    let through = spec.indirect && v.array && spec.sub is .None
+    let nulled = if through { v.list.is_empty() } else { is_null(v) || sh.star_null(v, dq) }
+    let empty = !v.set || colon && nulled || none || through && v.list.is_empty()
+    match kind {
+        '-' | '+' => {
+            if if kind == '-' { !empty } else { empty } {
+                let done = if kind == '-' { v } else if none { Val { array: true, star: whole[0] == '*' } } else { Val {} }
+                return sh.finish_param(mut e, at, done)
+            }
+            e.params[at].phase = 9
+            return e.operand(spec.arg, out, dq)?
+        }
+        '=' | '?' => {
+            if !empty { return sh.finish_param(mut e, at, v) }
+            e.params[at].phase = if kind == '=' { 2 } else { 3 }
+            let tmp = e.builder()
+            e.params[at].tmp = tmp
+            return e.operand(spec.arg, tmp, true)?
+        }
+        _ => {}
+    }
+    sh.check_set(shown_name(src, spec), v)?
+    e.params[at].val = v
+    e.params[at].phase = 4
+    let tmp = e.builder()
+    let tmp2 = e.builder()
+    e.params[at].tmp = tmp
+    e.params[at].tmp2 = tmp2
+    let slices = spec.op.only(':')
+    if spec.arg2 is .Some(r) { e.operand(r, tmp2, slices)? }
+    e.operand(spec.arg, tmp, slices)?
+}
+
+/// The parameter as a message names it.
+priv fn shown_name(src: Source, spec: Spec) -> Vec<u8> {
+    let out: Vec<u8> = []
+    if spec.indirect { out.push('!') }
+    out.push_bytes(part(src.raw, spec.name))
+    if spec.sub is .Some(sub) { out.push('['); out.push_bytes(part(src.raw, sub)); out.push(']') }
+    out
+}
+
+priv fn is_null(v: Val) -> bool {
+    if v.list.is_empty() { return true }
+    (!v.array || v.list.len() == 1) && v.list[0].is_empty()
+}
+
+/// Whether `"$*"` is empty: IFS joins nothing and every item is empty.
+priv fn Shell.star_null(sh: Shell, v: Val, dq: bool) -> bool {
+    if !dq || !v.array || !v.star || !sh.ifs().is_empty() { return false }
+    for s in v.list { if !s.is_empty() { return false } }
+    true
+}
+
+priv fn Shell.finish_param(sh: Shell, mut e: Expander, at: u64, v: Val) {
+    let out = e.params[at].out
+    let dq = e.params[at].dq
+    pop_param(mut e, at)
+    if !sh.emit(mut e, out, dq, v) { return }
+    let k = e.words.len()
+    while k > 0 { k -= 1; if e.words[k].out == out { e.words[k].at_empty = true; return } }
+}
+
+/// `${name=word}`.
+priv fn Shell.finish_assign(mut sh: Shell, mut e: Expander, src: Source, at: u64) needs { Host } fails { Error } {
+    let spec = e.params[at].spec
+    let value = e.text(e.params[at].tmp)
+    let name = part(src.raw, spec.name)
+    if is_digit(name[0]) || name.len() == 1 && is_special_param(name[0]) {
+        sh.report(["$", name, ": cannot assign in this way"])
+        fail .Expansion
+    }
+    let key = e.params[at].key.clone()
+    if spec.indirect {
+        let r = sh.lookup(name, key)?
+        let target = join(r.list, " ")
+        let end = name_at(target, 0)
+        let sub: Option<Vec<u8>> = if end < target.len() { .Some(target[end + 1..target.len() - 1].to_vec()) } else { .None }
+        sh.assign_key(target[..end], sub, value.clone())?
+    } else {
+        sh.assign_key(name, key, value.clone())?
+    }
+    sh.finish_param(mut e, at, one(value))
+}
+
+/// `${name?word}`.
+priv fn Shell.finish_error(mut sh: Shell, e: Expander, src: Source, at: u64) needs { Host } fails { Error } {
+    let spec = e.params[at].spec
+    let message = e.text(e.params[at].tmp)
+    let name = part(src.raw, spec.name)
+    let what: [u8] = if spec.op.double() { "parameter null or not set" } else { "parameter not set" }
+    sh.report([name, ": ", if message.is_empty() { what } else { message[..] }])
+    fail .Fatal
+}
+
+/// `${!name}`: the value of the variable that `name` names.
+priv fn Shell.indirect(mut sh: Shell, src: Source, spec: Spec, key: Option<Vec<u8>>) -> Val needs { Host } fails { Error } {
+    let name = part(src.raw, spec.name)
+    let all = key is .Some(k) && is_all(k)
+    if all && spec.op.is_none() { return sh.keys(name, key is .Some(k) && k[0] == '*') }
+    let known = sh.env.vars.find(name)
+    if key is .None && known is .Some(i) {
+        let attrs = sh.env.vars.at(i).attrs
+        if attrs.nameref && !attrs.unset {
+            let r = sh.resolve_ref(name)
+            return one(if r.key is .Some(k) { concat([r.name[..], "[", k, "]"]) } else { r.name })
+        }
+    }
+    let r = sh.lookup(name, key)?
+    if !r.set || r.list.is_empty() {
+        if known is .Some(_) { return Val {} }
+        let shown = name.to_vec()
+        if spec.sub is .Some(sub) { shown.push('['); shown.push_bytes(part(src.raw, sub)); shown.push(']') }
+        sh.report([shown[..], ": invalid indirect expansion"])
+        fail .Expansion
+    }
+    let target = if all { join(r.list, " ") } else { std.mem.take(mut r.list[0]) }
+    let end = name_at(target, 0)
+    if end > 0 && end == target.len() { return sh.lookup(target, .None)? }
+    if end == 0 || target[end] != '[' || target[target.len() - 1] != ']' {
+        sh.report([target[..], ": invalid variable name"])
+        fail .Expansion
+    }
+    let sub = sh.subscript_key(target[..end], target[end + 1..target.len() - 1])?
+    sh.lookup(target[..end], .Some(sub))?
+}
+
+/// `${#name}`, `${name}`, `${!prefix*}` and `${name@Q}`.
+priv fn Shell.simple_op(mut sh: Shell, src: Source, spec: Spec, move v: Val, key: Option<Vec<u8>>) -> Val needs { Host } fails { Error } {
+    let name = part(src.raw, spec.name)
+    if spec.op.double() && spec.op.first == '!' { return sh.names(name, spec.op.second == '*') }
+    if spec.length {
+        if v.array || key is .Some(k) && is_all(k) && !spec.indirect { return one_number(v.list.len().to_i64()) }
+        if v.list.is_empty() { return one_number(0) }
+        return one_number(if sh.byte_locale() { v.list[0].len() } else { char_count(v.list[0]) }.to_i64())
+    }
+    if spec.op.is_none() { return v }
+    let letter = part(src.raw, spec.arg)[0]
+    if letter == 'a' || letter == 'A' || letter == 'K' || letter == 'k' {
+        let none = !v.set && key is .Some(k) && !k.is_empty() && k[0] == '@' && !spec.indirect
+        if none && sh.env.vars.find(name) is .None { return Val { array: true } }
+        if !spec.indirect { return sh.describe(name, letter, v) }
+        let r = sh.lookup(name, key)?
+        let target = join(r.list, " ")
+        let end = name_at(target, 0)
+        if end == 0 { return Val {} }
+        return sh.describe(target[..end], letter, v)
+    }
+    if !v.set { return v }
+    for i in 0..v.list.len() {
+        let s = std.mem.take(mut v.list[i])
+        v.list[i] = sh.transform(s, letter)?
+    }
+    v
+}
+
+priv fn Shell.transform(mut sh: Shell, move s: Vec<u8>, letter: u8) -> Vec<u8> needs { Host } fails { Error } {
+    match letter {
+        'Q' => return quote(s)
+        'E' => return ansi(s)
+        'P' => return sh.prompt_text(s)?
+        'U' => { for i in 0..s.len() { s[i] = to_upper(s[i]) } }
+        'L' => { for i in 0..s.len() { s[i] = to_lower(s[i]) } }
+        'u' => { if !s.is_empty() { s[0] = to_upper(s[0]) } }
+        _ => {}
+    }
+    s
+}
+
+/// Whether the locale has single-byte characters.
+pub fn Shell.byte_locale(sh: Shell) -> bool {
+    for name in ["LC_ALL", "LC_CTYPE", "LANG"] {
+        let v = sh.scalar_or(name, "")
+        if v.is_empty() { continue }
+        for i in 0..v.len() { v[i] = to_lower(v[i]) }
+        return find_text(v, 0, "utf-8") is .None && find_text(v, 0, "utf8") is .None
+    }
+    true
+}
+
+priv fn push_octal(mut o: Vec<u8>, c: u8) {
+    o.push('\\')
+    o.push('0' + (c >> 6))
+    o.push('0' + (c >> 3 & 7))
+    o.push('0' + (c & 7))
+}
+
+/// `s` as `$'..'`.
+pub fn ansi_quote(s: [u8]) -> Vec<u8> {
+    let o: Vec<u8> = b"$'".to_vec()
+    let i: u64 = 0
+    while i < s.len() {
+        let c = s[i]
+        if c >= 0x80 {
+            let n = char_len(s, i)
+            if n == 1 { push_octal(mut o, c) } else { o.push_bytes(s[i..i + n]) }
+            i += n
+            continue
+        }
+        i += 1
+        match c {
+            7 => o.push_bytes("\\a")
+            8 => o.push_bytes("\\b")
+            12 => o.push_bytes("\\f")
+            '\n' => o.push_bytes("\\n")
+            '\r' => o.push_bytes("\\r")
+            '\t' => o.push_bytes("\\t")
+            11 => o.push_bytes("\\v")
+            27 => o.push_bytes("\\E")
+            '\'' => o.push_bytes("\\'")
+            '\\' => o.push_bytes("\\\\")
+            _ => if c < 0x20 || c == 0x7f { push_octal(mut o, c) } else { o.push(c) }
+        }
+    }
+    o.push('\'')
+    o
+}
+
+/// Whether `s` needs `$'..'` to be shown: it has a control character or bad UTF-8.
+pub fn has_control(s: [u8]) -> bool {
+    for c in s { if c < 0x20 || c == 0x7f { return true } }
+    !std.bytes.is_valid_utf8(s)
+}
+
+/// `s` in single quotes, as `${x@Q}` has it.
+pub fn quote(s: [u8]) -> Vec<u8> {
+    if has_control(s) { return ansi_quote(s) }
+    if s == b"'" { return b"\\'".to_vec() }
+    let o: Vec<u8> = Vec.with_capacity(s.len() + 2)
+    o.push('\'')
+    for c in s { if c == '\'' { o.push_bytes("'\\''") } else { o.push(c) } }
+    o.push('\'')
+    o
+}
+
+/// `s` in double quotes, as `declare -p` has it.
+pub fn dquote(s: [u8]) -> Vec<u8> {
+    if has_control(s) { return ansi_quote(s) }
+    let o: Vec<u8> = b"\"".to_vec()
+    for c in s {
+        if c == '"' || c == '\\' || c == '$' || c == '`' { o.push('\\') }
+        o.push(c)
+    }
+    o.push('"')
+    o
+}
+
+/// `${name#word}`, `${name%word}`, `${name/word/with}`, `${name^word}` and `${name:1:2}`.
+priv fn Shell.finish_pattern(mut sh: Shell, mut e: Expander, src: Source, at: u64) needs { Host } fails { Error } {
+    let spec = e.params[at].spec
+    let v = std.mem.replace(mut e.params[at].val, Val {})
+    let op = spec.op
+    if op.only(':') {
+        let offset = e.text(e.params[at].tmp)
+        let length: Option<Vec<u8>> = if spec.arg2 is .Some(_) { .Some(e.text(e.params[at].tmp2)) } else { .None }
+        let done = sh.substring(part(src.raw, spec.name), spec.indirect, v, offset, length)?
+        return sh.finish_param(mut e, at, done)
+    }
+    let f = e.builders[e.params[at].tmp].joined()
+    let with = e.builders[e.params[at].tmp2].joined()
+    let pat = glob.compile(f.bytes, f.flags, sh.glob_mode())?
+    let bytes = sh.byte_locale()
+    let o = sh.env.options
+    for i in 0..v.list.len() {
+        let s = v.list[i][..]
+        let next = match op.first {
+            '#' => remove_prefix(pat, s, op.double())
+            '%' => remove_suffix(pat, s, op.double())
+            '/' => replace(pat, f, with, o.patsub_replacement, o.nocasematch, op.second, s)
+            _ => case_mod(pat, f.bytes.is_empty(), bytes, op, s)
+        }
+        v.list[i] = next
+    }
+    sh.finish_param(mut e, at, v)
+}
+
+priv fn remove_prefix(pat: glob.Pattern, s: [u8], longest: bool) -> Vec<u8> {
+    let found: Vec<u64> = []
+    glob.ends_of(pat, s, 0, false, mut found)
+    if found.is_empty() { return s.to_vec() }
+    let best = found[0]
+    for x in found { best = if longest { std.num.max(best, x) } else { std.num.min(best, x) } }
+    s[best..].to_vec()
+}
+
+/// Whether the pattern matches from `from` to the end.
+priv fn matches_from(pat: glob.Pattern, s: [u8], from: u64, nocase: bool) -> bool {
+    let found: Vec<u64> = []
+    glob.ends_of(pat, s, from, nocase, mut found)
+    found.contains(s.len())
+}
+
+priv fn remove_suffix(pat: glob.Pattern, s: [u8], longest: bool) -> Vec<u8> {
+    let n = s.len()
+    let valid = std.bytes.is_valid_utf8(s)
+    for k in 0..n + 1 {
+        let from = if longest { k } else { n - k }
+        if valid && from < n && s[from] & 0xc0 == 0x80 { continue }
+        if matches_from(pat, s, from, false) { return s[..from].to_vec() }
+    }
+    s.to_vec()
+}
+
+/// Appends the replacement, where an unquoted `&` stands for the match.
+priv fn replacement(with: Flagged, on: bool, matched: [u8], mut o: Vec<u8>) {
+    let k: u64 = 0
+    while k < with.bytes.len() {
+        let c = with.bytes[k]
+        let bare = on && with.flags[k] & QUOTED == 0
+        let next: u8 = if k + 1 < with.bytes.len() { with.bytes[k + 1] } else { 0 }
+        if bare && c == '\\' && (next == '&' || next == '\\') {
+            k += 1
+            o.push(next)
+        } else if bare && c == '&' {
+            o.push_bytes(matched)
+        } else {
+            o.push(c)
+        }
+        k += 1
+    }
+}
+
+/// The characters every match of the pattern has, or `None` if matches differ in length. bash tries
+/// only that length then.
+priv fn fixed_len(f: Flagged, bytes_mode: bool) -> Option<u64> {
+    let t = f.bytes[..]
+    let n: u64 = 0
+    let i: u64 = 0
+    while i < t.len() {
+        let c = t[i]
+        let bare = f.flags[i] & QUOTED == 0
+        let paren = i + 1 < t.len() && t[i + 1] == '('
+        i += 1
+        if !bare {
+            if bytes_mode || c & 0xc0 != 0x80 { n += 1 }
+            continue
+        }
+        match c {
+            '*' => return .None
+            '\\' => { if i < t.len() { i += 1 }; n += 1 }
+            '?' | '+' | '!' | '@' => { if paren { return .None }; n += 1 }
+            '[' => {
+                let .Some(end) = bracket_end(f, i) else { return .Some(n + t.len() - i + 1) }
+                i = end
+                n += 1
+            }
+            _ => { if bytes_mode || c & 0xc0 != 0x80 { n += 1 } }
+        }
+    }
+    .Some(n)
+}
+
+priv fn bracket_end(f: Flagged, from: u64) -> Option<u64> {
+    let t = f.bytes[..]
+    let open: u8 = 0
+    let i = from
+    while i < t.len() {
+        let c = t[i]
+        let next: u8 = if i + 1 < t.len() { t[i + 1] } else { 0 }
+        i += 1
+        if f.flags[i - 1] & QUOTED != 0 { continue }
+        if c == '\\' { i += 1; continue }
+        if i > from + 1 && c == ']' && open == 0 { return .Some(i) }
+        if open == 0 && c == '[' && (next == ':' || next == '.' || next == '=') {
+            open = next
+            i += 1
+            if next != ':' && i < t.len() && t[i] == ']' { i += 1 }
+        } else if open != 0 && c == open && next == ']' {
+            open = 0
+            i += 1
+        }
+    }
+    .None
+}
+
+/// The end of the match at `from` that bash takes.
+priv fn match_end(pat: glob.Pattern, s: [u8], from: u64, fixed: Option<u64>, nocase: bool) -> Option<u64> {
+    let found: Vec<u64> = []
+    if fixed is .Some(n) {
+        let end = advance_chars(s, from, n, pat.bytes)?
+        glob.ends_of(pat, s, from, nocase, mut found)
+        return if found.contains(end) { .Some(end) } else { .None }
+    }
+    glob.ends_of(pat, s, from, nocase, mut found)
+    if found.is_empty() { return .None }
+    let best = found[0]
+    for x in found { best = std.num.max(best, x) }
+    .Some(best)
+}
+
+priv fn back_chars(s: [u8], n: u64, bytes_mode: bool) -> Option<u64> {
+    let i = s.len()
+    for _ in 0..n {
+        if i == 0 { return .None }
+        i -= 1
+        while !bytes_mode && i > 0 && s[i] & 0xc0 == 0x80 { i -= 1 }
+    }
+    .Some(i)
+}
+
+priv fn advance_chars(s: [u8], from: u64, n: u64, bytes_mode: bool) -> Option<u64> {
+    let i = from
+    for _ in 0..n {
+        if i >= s.len() { return .None }
+        i = std.num.min(i + if bytes_mode { 1 } else { announced_len(s, i) }, s.len())
+    }
+    .Some(i)
+}
+
+priv fn replace(pat: glob.Pattern, f: Flagged, with: Flagged, on: bool, nocase: bool, anchor: u8, s: [u8]) -> Vec<u8> {
+    if f.bytes.is_empty() && anchor != '#' && anchor != '%' { return s.to_vec() }
+    let o: Vec<u8> = []
+    let fixed = fixed_len(f, pat.bytes)
+    if anchor == '#' {
+        let .Some(end) = match_end(pat, s, 0, fixed, nocase) else { return s.to_vec() }
+        replacement(with, on, s[..end], mut o)
+        o.push_bytes(s[end..])
+        return o
+    }
+    if anchor == '%' {
+        let k: u64 = 0
+        if fixed is .Some(n) {
+            let .Some(at) = back_chars(s, n, pat.bytes) else { return s.to_vec() }
+            k = at
+        }
+        while k <= s.len() {
+            if matches_from(pat, s, k, nocase) {
+                o.push_bytes(s[..k])
+                replacement(with, on, s[k..], mut o)
+                return o
+            }
+            if fixed is .Some(_) { return s.to_vec() }
+            k += 1
+        }
+        return s.to_vec()
+    }
+    if s.is_empty() {
+        if matches_from(pat, s, 0, nocase) { replacement(with, on, s, mut o) }
+        return o
+    }
+    let i: u64 = 0
+    let done = false
+    while i < s.len() {
+        let end = if done { i } else { match_end(pat, s, i, fixed, nocase) ?? i }
+        if end == i { o.push(s[i]); i += 1; continue }
+        replacement(with, on, s[i..end], mut o)
+        i = end
+        done = anchor != '/'
+    }
+    o
+}
+
+priv fn case_mod(pat: glob.Pattern, any: bool, bytes: bool, op: ParamOp, s: [u8]) -> Vec<u8> {
+    let o: Vec<u8> = []
+    let all = op.double()
+    let i: u64 = 0
+    let first = true
+    while i < s.len() {
+        let end = std.num.min(i + if bytes { 1 } else { announced_len(s, i) }, s.len())
+        let char = s[i..end]
+        i = end
+        let pick = (first || all) && (any || glob.matches(pat, char, false))
+        first = false
+        if !pick { o.push_bytes(char); continue }
+        let .Some(cp) = decode_utf8(char) else { o.push_bytes(char); continue }
+        let up = case_rune(cp, true)
+        let down = case_rune(cp, false)
+        push_utf8(mut o, if op.first == '~' { if up != cp { up } else { down } } else if op.first == '^' { up } else { down })
+    }
+    o
+}
+
+/// The upper or lower case of a Latin, Greek or Cyrillic letter.
+priv fn case_rune(cp: u32, upper: bool) -> u32 {
+    if cp < 0x80 { return if upper { to_upper(cp.to_u8()) } else { to_lower(cp.to_u8()) }.to_u32() }
+    let big = cp >= 0xC0 && cp <= 0xDE && cp != 0xD7 || cp >= 0x391 && cp <= 0x3AB && cp != 0x3A2 || cp >= 0x410 && cp <= 0x42F
+    let small = cp >= 0xE0 && cp <= 0xFE && cp != 0xF7 || cp >= 0x3B1 && cp <= 0x3CB && cp != 0x3C2 || cp >= 0x430 && cp <= 0x44F
+    if big { return if upper { cp } else { cp + 0x20 } }
+    if small { return if upper { cp - 0x20 } else { cp } }
+    if cp >= 0x400 && cp <= 0x40F { return if upper { cp } else { cp + 0x50 } }
+    if cp >= 0x450 && cp <= 0x45F { return if upper { cp - 0x50 } else { cp } }
+    if cp == 0xFF { return if upper { 0x178 } else { cp } }
+    if cp == 0x131 { return if upper { 0x49 } else { cp } }
+    if cp == 0x178 { return if upper { cp } else { 0xFF } }
+    let shifted = cp >= 0x139 && cp <= 0x148 || cp >= 0x179 && cp <= 0x17E
+    let paired = cp >= 0x100 && cp <= 0x137 && cp != 0x130 && cp != 0x131 || cp >= 0x14A && cp <= 0x177 || shifted
+    if !paired { return cp }
+    let is_big = (cp % 2 == 0) != shifted
+    if is_big == upper { return cp }
+    if upper { cp - 1 } else { cp + 1 }
+}
+
+/// `${name:offset:length}`.
+priv fn Shell.substring(mut sh: Shell, name: [u8], indirect: bool, move v: Val, offset: [u8], length: Option<Vec<u8>>) -> Val needs { Host } fails { Error } {
+    let from = sh.arith(offset)?
+    let count: Option<i64> = if length is .Some(l) { .Some(sh.arith(l)?) } else { .None }
+    let stored = sh.env.vars.find(sh.target(name))
+    let scalar = stored is .Some(i) && sh.env.vars.at(i).kind is .Scalar
+    if v.array && !(scalar && !is_all(name)) { return sh.array_slice(name, indirect, v, from, count, length)? }
+    v.array = false
+    if v.list.is_empty() { return v }
+    let s = v.list[0][..]
+    let n = char_count(s).to_i64()
+    let off = if from < 0 { from + n } else { from }
+    if off < 0 || off > n { return one([]) }
+    let end = n
+    if count is .Some(len) {
+        end = if len < 0 { n + len } else { std.num.min(n, off.saturating_add(len)) }
+        if end < off { fail sh.negative(length) }
+    }
+    one(s[char_offset(s, off.to_u64())..char_offset(s, end.to_u64())].to_vec())
+}
+
+priv fn Shell.negative(mut sh: Shell, length: Option<Vec<u8>>) -> shell.Error needs { Host } {
+    if length is .Some(l) { sh.report([l[..], ": substring expression < 0"]) }
+    .Discard
+}
+
+/// The items of an array or of the arguments from an offset. An indexed array counts by index.
+priv fn Shell.array_slice(mut sh: Shell, name: [u8], indirect: bool, move v: Val, offset: i64, count: Option<i64>, length: Option<Vec<u8>>) -> Val needs { Host } fails { Error } {
+    let list = std.mem.take(mut v.list)
+    let keys: Vec<i64> = []
+    let indexed = false
+    let assoc = false
+    if is_all(name) {
+        let all: Vec<Vec<u8>> = [sh.env.arg0.clone()]
+        for i in 0..list.len() { all.push(std.mem.take(mut list[i])) }
+        list = all
+    } else if sh.env.vars.find(sh.target(name)) is .Some(i) {
+        let w = sh.env.vars.at(i)
+        assoc = w.kind is .Assoc && !indirect
+        if w.kind is .Indexed {
+            indexed = true
+            list = []
+            for item in w.items { list.push(item.value.clone()); keys.push(item.key) }
+        }
+    }
+    let n = list.len().to_i64()
+    let top = if !indexed { n } else if keys.is_empty() { 0 } else { keys[keys.len() - 1].wrapping_add(1) }
+    let off = if offset < 0 { offset.wrapping_add(top) } else { offset }
+    if assoc && offset > 0 { off = offset - 1 }
+    let past = if indexed { off >= top } else { off > n }
+    if n == 0 || off < 0 || past || assoc && off >= n { return Val { array: true, star: v.star, set: v.set } }
+    let first = off
+    if indexed {
+        first = 0
+        while first < n && keys[first.to_u64()] < off { first += 1 }
+    }
+    let end = n
+    if count is .Some(len) {
+        if len < 0 { fail sh.negative(length) }
+        end = std.num.min(n, first.saturating_add(len))
+    }
+    for i in first.to_u64()..end.to_u64() { v.list.push(std.mem.take(mut list[i])) }
+    v
+}
+
+/// Whether an expression needs no expansion.
+pub fn plain_arith(text: [u8]) -> bool { !has_any(text, "$`\"'\\") }
+
+priv fn Shell.step_arith(mut sh: Shell, mut e: Expander, src: Source) needs { Host } fails { Error } {
+    let at = e.ariths.len() - 1
+    let t = e.ariths[at]
+    let text = part(src.raw, t.text)
+    if t.phase == 0 && !plain_arith(text) {
+        let tmp = e.builder()
+        e.ariths[at].phase = 1
+        e.ariths[at].tmp = tmp
+        return e.operand(t.text, tmp, true)?
+    }
+    e.ariths.truncate(at)
+    e.kinds.truncate(e.kinds.len() - 1)
+    let value = if t.phase == 0 { sh.arith(text)? } else { sh.arith(e.text(t.tmp))? }
+    let flag = e.exp_flag(t.dq)
+    e.builders[t.out].add(number(value), flag)
+}
+
+struct BraceGroup { open: u64, close: u64, commas: Vec<u64> }
+
+/// Whether the brace at `i` belongs to `${`.
+priv fn param_open(raw: [u8], i: u64) -> bool {
+    if i == 0 || raw[i - 1] != '$' { return false }
+    let k = i - 1
+    while k > 0 && raw[k - 1] == '\\' { k -= 1 }
+    (i - 1 - k) % 2 == 0
+}
+
+/// The first `{a,b}` or `{1..3}`.
+priv fn brace_group(raw: [u8]) -> Option<BraceGroup> {
+    let i: u64 = 0
+    while i < raw.len() {
+        if raw[i] != '{' || param_open(raw, i) {
+            let .Ok(next) = try syntax.skip_one(raw, i.to_u32(), false) else { return .None }
+            i = next.to_u64()
+            continue
+        }
+        let commas: Vec<u64> = []
+        let depth: u32 = 1
+        let j = i + 1
+        while j < raw.len() {
+            if raw[j] == '{' && !param_open(raw, j) { depth += 1 }
+            if raw[j] == '}' { depth -= 1 }
+            if raw[j] == ',' && depth == 1 { commas.push(j) }
+            if depth == 0 { break }
+            let .Ok(next) = try syntax.skip_one(raw, j.to_u32(), false) else { return .None }
+            j = next.to_u64()
+        }
+        if depth == 0 && (!commas.is_empty() || sequence(raw[i + 1..j]) is .Some(_)) {
+            return .Some(BraceGroup { open: i, close: j, commas })
+        }
+        i += 1
+    }
+    .None
+}
+
+@derive(Copy)
+struct Sequence { first: i64, last: i64, step: i64, width: u64, letters: bool }
+
+priv fn sequence(body: [u8]) -> Option<Sequence> {
+    let dots = find_text(body, 0, "..")?
+    let a = body[..dots]
+    let rest = body[dots + 2..]
+    let b = rest
+    let step: i64 = 1
+    if find_text(rest, 0, "..") is .Some(k) {
+        b = rest[..k]
+        let c = rest[k + 2..]
+        if find_text(c, 0, "..") is .Some(_) { return .None }
+        step = parse_i64(c)?
+        if step == std.i64.MIN { return .None }
+    }
+    if a.len() == 1 && b.len() == 1 && is_alpha(a[0]) && is_alpha(b[0]) {
+        return .Some(Sequence { first: a[0].to_i64(), last: b[0].to_i64(), step, width: 0, letters: true })
+    }
+    let pad = zero_led(a) || zero_led(b)
+    let width = if pad { std.num.max(a.len(), b.len()) } else { 0 }
+    .Some(Sequence { first: parse_i64(a)?, last: parse_i64(b)?, step, width, letters: false })
+}
+
+priv fn zero_led(s: [u8]) -> bool { s.len() > 1 && s[0] == '0' || s.len() > 2 && s[0] == '-' && s[1] == '0' }
+
+priv fn sequence_items(s: Sequence, mut items: Vec<Vec<u8>>) fails { Error } {
+    let step: i64 = if s.step == 0 { 1 } else { s.step.abs() }
+    let v = s.first
+    let up = s.last >= s.first
+    for _ in 0..MAX_BRACES {
+        if up && v > s.last || !up && v < s.last { return }
+        if s.letters {
+            items.push([std.num.max(0, std.num.min(v, 255)).to_u8()])
+        } else {
+            let out: Vec<u8> = []
+            let digits: Vec<u8> = []
+            digits.push_u64(v.unsigned_abs())
+            if v < 0 { out.push('-') }
+            while out.len() + digits.len() < s.width { out.push('0') }
+            out.push_bytes(digits)
+            items.push(out)
+        }
+        let next = if up { try v.checked_add(step) } else { try v.checked_sub(step) }
+        match next { .Ok(n) => v = n, .Err(_) => return }
+    }
+    fail .Limit
+}
+
+/// The words a word with braces stands for.
+pub fn braces(raw: [u8]) -> Vec<Vec<u8>> fails { Error } {
+    let done: Vec<Vec<u8>> = []
+    let todo: Vec<Vec<u8>> = [raw.to_vec()]
+    for _ in 0..MAX_BRACES * 2 {
+        let .Some(word) = todo.try_pop() else { return done }
+        let .Some(g) = brace_group(word) else { done.push(word); continue }
+        let items: Vec<Vec<u8>> = []
+        if g.commas.is_empty() {
+            let .Some(s) = sequence(word[g.open + 1..g.close]) else { fail .Limit }
+            sequence_items(s, mut items)?
+        } else {
+            let start = g.open + 1
+            for comma in g.commas { items.push(word[start..comma].to_vec()); start = comma + 1 }
+            items.push(word[start..g.close].to_vec())
+        }
+        if done.len() + todo.len() + items.len() > MAX_BRACES { fail .Limit }
+        let k = items.len()
+        while k > 0 { k -= 1; todo.push(concat([word[..g.open], items[k][..], word[g.close + 1..]])) }
+    }
+    fail .Limit
+}
+
+/// The length of the IFS character at `i` that splits there, or 0.
+@inline
+priv fn ifs_at(ifs: [u8], bytes: [u8], flags: [u8], i: u64, end: u64) -> u64 {
+    if flags[i] & SPLIT == 0 { return 0 }
+    if bytes[i] >= 0x80 {
+        let n = sequence_len(bytes[i]).to_u64()
+        if n > 1 && i + n <= end && decode_utf8(bytes[i..i + n]) is .Some(_) {
+            return if find_text(ifs, 0, bytes[i..i + n]) is .Some(_) { n } else { 0 }
+        }
+    }
+    if has_byte(ifs, bytes[i]) { 1 } else { 0 }
+}
+
+/// Skips the IFS blanks from `start`, up to a mark.
+priv fn blanks(ifs: [u8], bytes: [u8], flags: [u8], start: u64, end: u64, mark: u64) -> u64 {
+    let i = start
+    while i < end && is_space(bytes[i]) && ifs_at(ifs, bytes, flags, i, end) > 0 {
+        i += 1
+        if i == mark { break }
+    }
+    i
+}
+
+@derive(Copy)
+struct Piece { from: u64, to: u64 }
+
+/// Splits field `k` of a builder at IFS. `next` is the first mark no earlier field took.
+priv fn split_field(ifs: [u8], b: Builder, k: u64, mut next: u64, mut pieces: Vec<Piece>) {
+    let from = if k == 0 { 0 } else { b.starts[k - 1].to_u64() }
+    let end = if k < b.starts.len() { b.starts[k].to_u64() } else { b.bytes.len() }
+    let bytes = b.bytes[..]
+    let flags = b.flags[..]
+    let m = next
+    let last = m
+    while last < b.marks.len() && b.marks[last].field.to_u64() == k { last += 1 }
+    next = last
+    let kept = false
+    let start = from
+    let i = from
+    while i < end {
+        while m < last && b.marks[m].at.to_u64() <= i { kept = true; m += 1 }
+        if ifs_at(ifs, bytes, flags, i, end) == 0 { i += 1; continue }
+        let stop = i
+        let mark = if m < last { b.marks[m].at.to_u64() } else { std.u64.MAX }
+        let hard = false
+        i = blanks(ifs, bytes, flags, i, end, mark)
+        if i < end && i != mark {
+            let n = ifs_at(ifs, bytes, flags, i, end)
+            if n > 0 {
+                hard = true
+                i += n
+                if i != mark { i = blanks(ifs, bytes, flags, i, end, mark) }
+            }
+        }
+        if stop > start || kept || hard { pieces.push(Piece { from: start, to: stop }) }
+        kept = false
+        start = i
+    }
+    if m < last { kept = true }
+    if end > start || kept { pieces.push(Piece { from: start, to: end }) }
+}
+
+/// The paths a pattern matches in order, or none.
+priv fn Shell.pathnames(mut sh: Shell, bytes: [u8], flags: [u8]) -> Vec<Vec<u8>> needs { Host } fails { Error } {
+    let rooted = !bytes.is_empty() && bytes[0] == '/'
+    let paths: Vec<Vec<u8>> = [if rooted { b"/".to_vec() } else { [] }]
+    let i: u64 = if rooted { 1 } else { 0 }
+    let check = false
+    let o = sh.env.options
+    while i <= bytes.len() {
+        let end = find_or_end(bytes, i, '/')
+        let comp = bytes[i..end]
+        let marks = flags[i..end]
+        let last = end == bytes.len()
+        if comp.is_empty() && !last { i = end + 1; continue }
+        if o.globstar && comp == b"**" && marks[0] & QUOTED == 0 && marks[1] & QUOTED == 0 {
+            check = false
+            paths = sh.globstar(paths, last)
+        } else if comp.is_empty() || !glob.special(comp, marks, o.extglob) {
+            let lit = unescape(comp, marks)
+            for k in 0..paths.len() {
+                let n = paths[k].len()
+                let slash = !last || comp.is_empty() && n > 0 && paths[k][n - 1] != '/'
+                paths[k].push_bytes(lit)
+                if slash { paths[k].push('/') }
+            }
+            check = true
+        } else {
+            check = false
+            paths = sh.match_dir(paths, comp, marks, !last)?
+        }
+        if paths.is_empty() || last { break }
+        i = end + 1
+    }
+    if check {
+        let there: Vec<Vec<u8>> = []
+        for p in paths { if !p.is_empty() && (sh.exists(p) || sh.lstat(p) is .Some(_)) { there.push(p.clone()) } }
+        paths = there
+    } else {
+        paths = sh.glob_ignore(paths)?
+    }
+    if sh.dictionary_locale() {
+        std.slice.sort_by(mut paths, |a, b| if dictionary_less(a, b) { std.Ordering.Less } else if dictionary_less(b, a) { std.Ordering.Greater } else { std.Ordering.Equal })
+    } else {
+        sort_bytes(mut paths)
+    }
+    paths
+}
+
+priv fn Shell.dictionary_locale(sh: Shell) -> bool {
+    for name in ["LC_ALL", "LC_COLLATE", "LANG"] {
+        let v = sh.scalar(name) ?? ""
+        if !v.is_empty() { return starts(v, "en_US") }
+    }
+    false
+}
+
+/// The order of en_US: letters and digits first, then case, then bytes.
+priv fn dictionary_less(x: [u8], y: [u8]) -> bool {
+    let i: u64 = 0
+    let j: u64 = 0
+    let case: i32 = 0
+    while true {
+        while i < x.len() && !is_alnum(x[i]) { i += 1 }
+        while j < y.len() && !is_alnum(y[j]) { j += 1 }
+        if i == x.len() || j == y.len() { break }
+        let a = to_lower(x[i])
+        let b = to_lower(y[j])
+        if a != b { return a < b }
+        if case == 0 && x[i] != y[j] { case = if is_lower(x[i]) { -1 } else { 1 } }
+        i += 1
+        j += 1
+    }
+    if i != x.len() || j != y.len() { return j != y.len() }
+    if case != 0 { return case < 0 }
+    less(x, y)
+}
+
+/// Drops the paths GLOBIGNORE names.
+priv fn Shell.glob_ignore(mut sh: Shell, move paths: Vec<Vec<u8>>) -> Vec<Vec<u8>> fails { Error } {
+    let spec = sh.scalar_or("GLOBIGNORE", "")
+    if spec.is_empty() { return paths }
+    let kept: Vec<Vec<u8>> = []
+    for path in paths {
+        let base = base_name(path)
+        let keep = base != b"." && base != b".."
+        let start: u64 = 0
+        while keep && start < spec.len() {
+            let end = ignore_end(spec, start)
+            if end > start && sh.path_match(spec[start..end], path)? { keep = false }
+            start = end + 1
+        }
+        if keep { kept.push(path.clone()) }
+    }
+    kept
+}
+
+priv fn ignore_end(spec: [u8], start: u64) -> u64 {
+    let i = start
+    while i < spec.len() {
+        if spec[i] == ':' { return i }
+        if spec[i] == '[' {
+            let j = i + 1
+            if j < spec.len() && (spec[j] == '!' || spec[j] == '^') { j += 1 }
+            if j < spec.len() && spec[j] == ']' { j += 1 }
+            while j < spec.len() && spec[j] != ']' {
+                if spec[j] == '[' && j + 1 < spec.len() && spec[j + 1] == ':' {
+                    let .Some(close) = find_text(spec, j + 2, ":]") else { break }
+                    j = close + 1
+                }
+                j += 1
+            }
+            if j < spec.len() { i = j }
+        }
+        i += 1
+    }
+    i
+}
+
+/// Whether each part of `path` matches the part of `spec` at its place.
+priv fn Shell.path_match(sh: Shell, spec: [u8], path: [u8]) -> bool fails { Error } {
+    let i: u64 = 0
+    let k: u64 = 0
+    while true {
+        let a = find_or_end(spec, i, '/')
+        let b = find_or_end(path, k, '/')
+        if (a == spec.len()) != (b == path.len()) { return false }
+        let pat = glob.compile(spec[i..a], [], sh.glob_mode())?
+        if !glob.matches(pat, path[k..b], sh.env.options.nocaseglob) { return false }
+        if a == spec.len() { return true }
+        i = a + 1
+        k = b + 1
+    }
+    true
+}
+
+/// A plain part of a pattern without its backslashes.
+priv fn unescape(comp: [u8], flags: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < comp.len() {
+        if comp[i] == '\\' && flags[i] & QUOTED == 0 && i + 1 < comp.len() { i += 1 }
+        out.push(comp[i])
+        i += 1
+    }
+    out
+}
+
+/// `**`: every directory below `dirs`, and every file if it is the last part.
+priv fn Shell.globstar(mut sh: Shell, dirs: [Vec<u8>], last: bool) -> Vec<Vec<u8>> needs { Host } {
+    let dotglob = sh.env.options.dotglob || !sh.scalar_or("GLOBIGNORE", "").is_empty()
+    let o: Vec<Vec<u8>> = []
+    let work: Vec<Vec<u8>> = []
+    let seen: Table<bool> = Table.new()
+    for d in dirs { if !seen.has(d) { let _ = seen.put(d, true); work.push(d.clone()) } }
+    let k: u64 = 0
+    while k < work.len() && k < MAX_GLOBSTAR {
+        let dir = work[k].clone()
+        if !last || !dir.is_empty() && k < dirs.len() { o.push(dir.clone()) }
+        for name in sh.list_dir(dir) {
+            if name[0] == '.' && !dotglob { continue }
+            let path = concat([dir[..], name[..]])
+            if last { o.push(path.clone()) }
+            if !sh.is_dir(path) { continue }
+            path.push('/')
+            if !seen.has(path) { let _ = seen.put(path, true); work.push(path) }
+        }
+        k += 1
+    }
+    o
+}
+
+/// The entries of `dirs` that match one part of a pattern.
+priv fn Shell.match_dir(mut sh: Shell, dirs: [Vec<u8>], comp: [u8], flags: [u8], dir_only: bool) -> Vec<Vec<u8>> needs { Host } fails { Error } {
+    let opts = sh.env.options
+    let dotglob = opts.dotglob || !sh.scalar_or("GLOBIGNORE", "").is_empty()
+    let o: Vec<Vec<u8>> = []
+    let pat = glob.compile(comp, flags, sh.glob_mode())?
+    let dot = comp[0] == '.' && flags[0] & QUOTED == 0
+    for dir in dirs {
+        let names: Vec<Vec<u8>> = if dot && !opts.globskipdots { [b".".to_vec(), b"..".to_vec()] } else { [] }
+        for name in sh.list_dir(dir) { names.push(name.clone()) }
+        for name in names {
+            if name[0] == '.' && !dot && !dotglob { continue }
+            if !glob.matches(pat, name, opts.nocaseglob) { continue }
+            let path = concat([dir[..], name[..]])
+            if dir_only { path.push('/') }
+            if dir_only && !sh.is_dir(path) { continue }
+            o.push(path)
+        }
+    }
+    o
+}
+
+/// Expands one word to fields and appends them.
+priv fn Shell.word_fields(mut sh: Shell, mut e: Expander, src: Source, arg: bool, mut o: Vec<Vec<u8>>) needs { Host } fails { Error } {
+    e.used = 0
+    let out = e.builder()
+    let eq = find_or_end(src.raw, 0, '=')
+    let like = arg && !sh.env.options.posix && eq < src.raw.len() && syntax.is_assignment(src.raw[..eq + 1])
+    sh.run_word(mut e, src, WordTask {
+        raw: syntax.Text { at: 0, n: src.raw.len().to_u32() }, out, assign: like
+        value_at: if like { .Some(eq.to_u32() + 1) } else { .None }
+    })?
+    let pieces: Vec<Piece> = []
+    let ifs = sh.ifs().to_vec()
+    let marks: u64 = 0
+    for k in 0..e.builders[out].starts.len() + 1 { split_field(ifs, e.builders[out], k, mut marks, mut pieces) }
+    let opts = sh.env.options
+    for p in pieces {
+        let bytes = e.builders[out].bytes[p.from..p.to]
+        let flags = e.builders[out].flags[p.from..p.to]
+        if opts.noglob || !glob.special(bytes, flags, opts.extglob) { o.push(bytes.to_vec()); continue }
+        let found = sh.pathnames(bytes, flags)?
+        if !found.is_empty() {
+            for path in found { o.push(path.clone()) }
+        } else if opts.failglob {
+            sh.report(["no match: ", bytes])
+            fail .Expansion
+        } else if !opts.nullglob {
+            o.push(bytes.to_vec())
+        }
+    }
+}
+
+/// The control characters and ``\"'`$~*?[]{}()``, one bit for each character of ASCII.
+const ACTIVE: [u64; 2] = [0x80000794ffffffff, 0xe800000138000000]
+
+/// Whether a word expands to itself.
+priv fn literal(raw: [u8]) -> bool {
+    for c in raw { if c < 128 && ACTIVE[c >> 6] >> (c & 63).to_u64() & 1 != 0 { return false } }
+    !raw.is_empty()
+}
+
+/// Expands the words of a tree to fields. With `arg` they are arguments, where `name=~` finds a
+/// home directory.
+pub fn Shell.fields(mut sh: Shell, tree: syntax.Tree, subs: [Sub], words: syntax.List<syntax.Word>, arg: bool) -> Vec<Vec<u8>> needs { Host } fails { Error } {
+    let o: Vec<Vec<u8>> = Vec.with_capacity(words.n.to_u64())
+    for i in 0..words.n { sh.push_fields(tree.raw(tree.word(words, i)), tree.word(words, i).raw.at, subs, arg, mut o)? }
+    o
+}
+
+/// Expands one word, which starts at `base` of its tree's text, and appends its fields.
+pub fn Shell.push_fields(mut sh: Shell, raw: [u8], base: u32, subs: [Sub], arg: bool, mut o: Vec<Vec<u8>>) needs { Host } fails { Error } {
+    if literal(raw) { o.push(raw.to_vec()); return }
+    let e = sh.take_expander(.Fields)
+    if sh.env.options.braceexpand && has_byte(raw, '{') {
+        let list = braces(raw)?
+        // One word comes back as it was, so its substitutions are still where they stood.
+        let whole = list.len() == 1 && list[0][..] == raw
+        for word in list { sh.word_fields(mut e, Source { raw: word, base: if whole { base } else { DETACHED }, subs }, arg, mut o)? }
+    } else {
+        sh.word_fields(mut e, Source { raw, base, subs }, arg, mut o)?
+    }
+    sh.keep_expander(e)
+}
+
+/// Expands text to one string with its flags.
+pub fn Shell.expand_flagged(mut sh: Shell, raw: [u8], base: u32, subs: [Sub], mode: Mode, assign: bool) -> Flagged needs { Host } fails { Error } {
+    let e = sh.take_expander(mode)
+    let out = e.builder()
+    let word = WordTask {
+        raw: syntax.Text { at: 0, n: raw.len().to_u32() }, base: mode is .Arith, out, assign, heredoc: mode is .Heredoc
+    }
+    sh.run_word(mut e, Source { raw, base, subs }, word)?
+    let f = if e.builders[out].starts.is_empty() {
+        Flagged { bytes: std.mem.take(mut e.builders[out].bytes), flags: std.mem.take(mut e.builders[out].flags) }
+    } else {
+        e.builders[out].joined()
+    }
+    sh.keep_expander(e)
+    f
+}
+
+/// Expands text to one string, without splitting and patterns.
+pub fn Shell.expand_text(mut sh: Shell, raw: [u8], base: u32, subs: [Sub], mode: Mode, assign: bool) -> Vec<u8> needs { Host } fails { Error } {
+    sh.expand_flagged(raw, base, subs, mode, assign)?.bytes
+}
+
+pub fn Shell.glob_mode(sh: Shell) -> glob.Mode { glob.Mode { extglob: sh.env.options.extglob, bytes: sh.byte_locale() } }

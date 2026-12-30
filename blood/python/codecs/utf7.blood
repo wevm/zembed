@@ -1,0 +1,148 @@
+// Ports the UTF-7 codec of src/python/nat_codecs.zig at 540b43a6. A `+` starts a shift sequence, which holds
+// UTF-16 units in base64 up to the first other character.
+namespace python.codecs
+
+const BASE64: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+fn is_base64(c: u8) -> bool { is_alphanumeric(c) || c == '+' || c == '/' }
+
+fn base64_value(c: u8) -> u32 {
+    let v = if c >= 'a' { c - 'a' + 26 } else if c >= 'A' { c - 'A' } else if c >= '0' { c - '0' + 52 } else if c == '+' { 62 } else { 63 }
+    v.to_u32()
+}
+
+/// A shift sequence: the bits that no unit has taken, a high surrogate that waits for its pair, and where
+/// the sequence starts in the input and the output.
+struct Shift { bits: u32 = 0, held: u32 = 0, surrogate: u32 = 0, start: u64 = 0, out_start: u64 = 0 }
+
+/// Takes one character of base64 and writes the unit it completes.
+fn Shift.take(mut s: Shift, c: u8, mut out: Vec<u8>) {
+    s.held = s.held << 6 | base64_value(c)
+    s.bits += 6
+    if s.bits < 16 { return }
+    s.bits -= 16
+    let u = s.held >> s.bits & 0xffff
+    s.held &= (1 << s.bits) - 1
+    if s.surrogate != 0 {
+        let high = s.surrogate
+        s.surrogate = 0
+        if u >= 0xdc00 && u <= 0xdfff {
+            python.text.push_cp(mut out, 0x10000 + (high - 0xd800 << 10) + (u - 0xdc00))
+            return
+        }
+        python.text.push_cp(mut out, high)
+    }
+    if u >= 0xd800 && u <= 0xdbff { s.surrogate = u } else { python.text.push_cp(mut out, u) }
+}
+
+fn decode_utf7(data: [u8], from: u64, is_final: bool, handler: Handler, mut out: Vec<u8>) -> Outcome {
+    let shift = Shift {}
+    let in_shift = false
+    let at = from
+    let start = from
+    while at < data.len() {
+        let c = data[at]
+        let reason = ""
+        if in_shift {
+            if is_base64(c) {
+                shift.take(c, mut out)
+                at += 1
+                continue
+            }
+            in_shift = false
+            if shift.bits >= 6 {
+                reason = "partial character in shift sequence"
+            } else if shift.held != 0 {
+                reason = "non-zero padding bits in shift sequence"
+            } else {
+                if shift.surrogate != 0 && c < 0x80 { python.text.push_cp(mut out, shift.surrogate) }
+                if c == '-' { at += 1 }
+                continue
+            }
+            at += 1
+        } else {
+            start = at
+            at += 1
+            if c == '+' {
+                if at < data.len() && data[at] == '-' {
+                    at += 1
+                    out.push('+')
+                    continue
+                }
+                if at >= data.len() || is_base64(data[at]) {
+                    in_shift = true
+                    shift = Shift { start, out_start: out.len() }
+                    continue
+                }
+                at += 1
+                reason = "ill-formed sequence"
+            } else {
+                if c < 0x80 {
+                    out.push(c)
+                    continue
+                }
+                reason = "unexpected special character"
+            }
+        }
+        let .Some(next) = settle(handler, .Utf7, data, start, at, mut out) else { return stopped(start, at, reason) }
+        at = next
+    }
+    if !in_shift { return Outcome { at: data.len() } }
+    if !is_final {
+        // An unfinished sequence stays unconsumed, with its output taken back.
+        out.truncate(shift.out_start)
+        return Outcome { at: shift.start }
+    }
+    if shift.surrogate != 0 || shift.bits >= 6 || shift.held != 0 {
+        if settle(handler, .Utf7, data, shift.start, data.len(), mut out) is .None {
+            return stopped(shift.start, data.len(), "unterminated shift sequence")
+        }
+    }
+    Outcome { at: data.len() }
+}
+
+/// Whether UTF-7 writes `cp` as itself. It shifts for the other ASCII characters.
+fn is_direct(cp: u32) -> bool { cp >= 32 && cp < 127 && cp != '\\' && cp != '~' && cp != '+' || cp == 9 || cp == 10 || cp == 13 }
+
+fn encode_utf7(text: [u8], mut out: Vec<u8>) {
+    let in_shift = false
+    let bits: u32 = 0
+    let held: u32 = 0
+    let at: u64 = 0
+    while at < text.len() {
+        let cp = python.text.next_cp(text, mut at)
+        if is_direct(cp) {
+            if in_shift {
+                if bits > 0 { out.push(base64_digit(held << (6 - bits))) }
+                bits = 0
+                held = 0
+                in_shift = false
+                if is_base64(cp.to_u8()) || cp == '-' { out.push('-') }
+            }
+            out.push(cp.to_u8())
+            continue
+        }
+        if !in_shift {
+            if cp == '+' {
+                out.push_bytes("+-")
+                continue
+            }
+            out.push('+')
+            in_shift = true
+        }
+        let units: [u32; 2] = if cp < 0x10000 { [0, cp] } else { [0xd800 + (cp - 0x10000 >> 10), 0xdc00 + (cp & 0x3ff)] }
+        let first: u64 = if cp < 0x10000 { 1 } else { 0 }
+        for i in first..2 {
+            held = held << 16 | units[i]
+            bits += 16
+            while bits >= 6 {
+                bits -= 6
+                out.push(base64_digit(held >> bits))
+            }
+        }
+    }
+    if bits > 0 { out.push(base64_digit(held << (6 - bits))) }
+    if in_shift { out.push('-') }
+}
+
+fn base64_digit(v: u32) -> u8 { BASE64.byte((v & 63).to_u64()) }

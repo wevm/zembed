@@ -1,0 +1,307 @@
+// Ports src/shell/git/branches.zig at 540b43a6: `git branch`, `checkout`, `switch` and `restore`. A move
+// to another commit keeps a local change of a file that both commits have alike. It refuses to overwrite
+// one of a file that they differ in, as git's unpack-trees.c does.
+namespace shell.git
+
+/// Items with a way to find one by its path.
+priv struct Listing { items: Vec<Item>, map: shell.Table<u64> }
+
+priv fn listing(move items: Vec<Item>) -> Listing {
+    let map = by_path(items)
+    Listing { items, map }
+}
+
+priv fn Listing.id(l: Listing, path: [u8]) -> Option<[u8; 20]> { match l.map.find(path) { .Some(at) => .Some(l.items[l.map.value(at)].id), .None => .None } }
+
+/// Moves the work tree and the index from the files of one tree to those of another. If local changes
+/// would be lost it changes nothing and returns their paths.
+priv fn Repo.move_tree(
+    r: Repo, mut sh: shell.Shell, from: Listing, to: Listing,
+) -> Vec<Vec<u8>> needs { shell.Host } fails { shell.Error, Corrupt, Missing } {
+    let index = listing(r.read_index(mut sh)?)
+    // The paths whose blobs differ, those of `from` first.
+    let changed: Vec<Vec<u8>> = []
+    for i in from.items { if from.id(i.path) != to.id(i.path) { changed.push(i.path.clone()) } }
+    for i in to.items { if from.id(i.path) is .None { changed.push(i.path.clone()) } }
+    let lost: Vec<Vec<u8>> = []
+    for p in changed {
+        let staged = index.id(p)
+        let here: Option<[u8; 20]> = match r.work_file(mut sh, p)? { .Some(f) => .Some(f.item.id), .None => .None }
+        let new = to.id(p)
+        if (staged != from.id(p) || here != staged) && (staged != new || here != new) { lost.push(p.clone()) }
+    }
+    if lost.len() > 0 { return lost }
+    let entries: Vec<Item> = []
+    for i in index.items { if from.id(i.path) == to.id(i.path) { entries.push(i.clone()) } }
+    for i in to.items { if from.id(i.path) != Option.Some(i.id) { entries.push(i.clone()) } }
+    for k in 0..entries.len() { entries[k].size = 0 }
+    for p in changed {
+        match to.id(p) { .Some(id) => r.check_out(mut sh, p, id)?, .None => remove_path(mut sh, r.work_path(p)?) }
+    }
+    r.write_index(mut sh, mut entries)?
+    []
+}
+
+/// Points HEAD at a branch, or at the commit without one, and moves the work tree. Returns a status if
+/// it refuses.
+priv fn Repo.move_head(
+    r: Repo, mut sh: shell.Shell, target: [u8; 20], ref: Option<Vec<u8>>,
+) -> Option<u8> needs { shell.Host } fails { shell.Error, Corrupt, Missing } {
+    let from = listing(r.head_items(mut sh)?)
+    let to = listing(r.tree_items(mut sh, target)?)
+    let lost = r.move_tree(mut sh, from, to)?
+    if lost.len() > 0 {
+        let out: Vec<u8> = b"error: Your local changes to the following files would be overwritten by checkout:\n".to_vec()
+        for p in lost { shell.diff.push_all(mut out, ["\t", p, "\n"]) }
+        out.push_bytes("Please commit your changes or stash them before you switch branches.\nAborting")
+        sh.usage([out])
+        return .Some(1)
+    }
+    write_file(mut sh, r.path("HEAD"), if ref is .Some(name) { shell.concat(["ref: ", name, "\n"]) } else { shell.concat([hex_of(target), "\n"]) })?
+    .None
+}
+
+priv fn branch_ref(name: [u8]) -> Vec<u8> { shell.concat(["refs/heads/", name]) }
+
+@derive(Copy, Eq)
+priv enum BranchMode { List, Current, Delete, Rename, Remotes, All }
+
+/// `git branch`: a list, `--show-current`, a new branch, `-d`, `-D` and `-m`.
+fn run_branch(mut sh: shell.Shell, overrides: [Override], args: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error, Corrupt, Missing } {
+    let .Some(r) = open(mut sh, overrides)? else { return 128 }
+    let words: Vec<Vec<u8>> = []
+    let mode: BranchMode = .List
+    for arg in args[1..] {
+        match word(arg) {
+            "--show-current" => mode = .Current
+            "-d" | "-D" | "--delete" => mode = .Delete
+            "-m" | "-M" | "--move" => mode = .Rename
+            "-r" | "--remotes" => mode = .Remotes
+            "-a" | "--all" => mode = .All
+            _ => if arg.len() > 0 && arg[0] != '-' { words.push(arg.clone()) }
+        }
+    }
+    match mode {
+        .Current => {
+            if r.head_ref(mut sh) is .Some(ref) { sh.print(1, [short_ref(ref), "\n"])? }
+            return 0
+        }
+        .Delete => return r.delete_branches(mut sh, words)?
+        .Rename => return r.rename_branch(mut sh, words)?
+        _ => if words.is_empty() { return r.list_branches(mut sh, mode)? }
+    }
+    let ref = branch_ref(words[0])
+    if r.resolve_ref(mut sh, ref) is .Some(_) { return fatal(mut sh, ["a branch named '", words[0], "' already exists"]) }
+    let start = if words.len() > 1 { r.resolve(mut sh, words[1])? } else { r.head(mut sh) }
+    let .Some(id) = start else { return fatal(mut sh, ["not a valid object name: '", if words.len() > 1 { words[1][..] } else { "HEAD" }, "'"]) }
+    r.update_ref(mut sh, ref, id)?
+    0
+}
+
+priv fn Repo.list_branches(r: Repo, mut sh: shell.Shell, mode: BranchMode) -> u8 needs { shell.Host } fails { shell.Error } {
+    let out: Vec<u8> = []
+    if mode != .Remotes {
+        let current = r.head_ref(mut sh)
+        if current is .None && r.head(mut sh) is .Some(id) { shell.diff.push_all(mut out, ["* (HEAD detached at ", r.abbrev(mut sh, id), ")\n"]) }
+        for name in r.ref_names(mut sh, "refs/heads")? {
+            let is_current = current is .Some(ref) && ref == branch_ref(name)
+            shell.diff.push_all(mut out, [if is_current { "* " } else { "  " }, name, "\n"])
+        }
+    }
+    // git leaves out `remotes/` for `-r`, and Zig's `git` prints it.
+    if mode != .List { for name in r.ref_names(mut sh, "refs/remotes")? { shell.diff.push_all(mut out, ["  remotes/", name, "\n"]) } }
+    sh.write(1, out)?
+    0
+}
+
+/// The names of the refs below a directory, sorted.
+priv fn Repo.ref_names(r: Repo, mut sh: shell.Shell, dir: [u8]) -> Vec<Vec<u8>> needs { shell.Host } fails { shell.Error } {
+    let out: Vec<Vec<u8>> = []
+    let stack: Vec<Vec<u8>> = [[]]
+    let steps: u64 = 0
+    while stack.try_pop() is .Some(sub) {
+        if steps >= MAX_COMMITS { fail .Limit }
+        steps += 1
+        for name in sh.list_dir(r.path(under(dir, sub))) {
+            let path = under(sub, name)
+            if sh.is_dir(r.path(under(dir, path))) { stack.push(path) } else { out.push(path) }
+        }
+    }
+    out.sort()
+    out
+}
+
+priv fn Repo.delete_branches(r: Repo, mut sh: shell.Shell, names: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error } {
+    let status: u8 = 0
+    for name in names {
+        let ref = branch_ref(name)
+        let .Some(id) = r.resolve_ref(mut sh, ref) else {
+            sh.usage(["error: branch '", name, "' not found"])
+            status = 1
+            continue
+        }
+        if r.head_ref(mut sh) is .Some(head) && head == ref {
+            sh.usage(["error: cannot delete branch '", name, "' used by worktree at '", r.work ?? r.dir, "'"])
+            status = 1
+            continue
+        }
+        remove_path(mut sh, r.path(ref))
+        let short = r.abbrev(mut sh, id)
+        sh.print(1, ["Deleted branch ", name, " (was ", short, ").\n"])?
+    }
+    status
+}
+
+priv fn Repo.rename_branch(r: Repo, mut sh: shell.Shell, names: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error } {
+    if names.is_empty() { return fatal(mut sh, ["branch name required"]) }
+    let old = names[0].clone()
+    if names.len() == 1 {
+        let .Some(ref) = r.head_ref(mut sh) else { return fatal(mut sh, ["cannot rename the current branch while not on any"]) }
+        old = short_ref(ref).to_vec()
+    }
+    let new = branch_ref(names[names.len() - 1])
+    let .Some(id) = r.resolve_ref(mut sh, branch_ref(old)) else { return fatal(mut sh, ["no branch named '", old, "'"]) }
+    r.update_ref(mut sh, new, id)?
+    remove_path(mut sh, r.path(branch_ref(old)))
+    if r.head_ref(mut sh) is .Some(ref) && ref == branch_ref(old) { write_file(mut sh, r.path("HEAD"), shell.concat(["ref: ", new, "\n"]))? }
+    0
+}
+
+/// The command line of `git checkout` and `git switch`.
+priv struct Move {
+    create: Option<Vec<u8>> = Option.None
+    force: bool = false
+    detach: bool = false
+    quiet: bool = false
+    target: Option<Vec<u8>> = Option.None
+    paths: Vec<Vec<u8>> = []
+    dash: bool = false
+}
+
+priv fn Move.read(mut m: Move, args: [Vec<u8>], create_flags: [[u8]]) {
+    let i: u64 = 1
+    while i < args.len() {
+        let arg: [u8] = args[i]
+        i += 1
+        if i < args.len() && shell.among(arg, create_flags) { m.create = .Some(args[i].clone()); i += 1; continue }
+        match word(arg) {
+            "--" => { m.dash = true; for p in args[i..] { m.paths.push(p.clone()) }; return }
+            "-q" | "--quiet" => m.quiet = true
+            "--detach" => m.detach = true
+            "-f" | "--force" => m.force = true
+            _ => if arg.len() > 0 && arg[0] != '-' { if m.target is .None { m.target = .Some(arg.to_vec()) } else { m.paths.push(arg.to_vec()) } }
+        }
+    }
+}
+
+/// `git checkout [-q] [-b NAME] [REV] [-- PATHS]`.
+fn run_checkout(mut sh: shell.Shell, overrides: [Override], args: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error, Corrupt, Missing } {
+    let m = Move {}
+    m.read(args, ["-b", "-B"])
+    let .Some(r) = open(mut sh, overrides)? else { return 128 }
+    let source = m.target.clone()
+    let is_path = if m.target is .Some(name) && !m.dash { r.is_path_only(mut sh, name)? } else { false }
+    if !m.dash && m.paths.is_empty() && !(is_path && m.create is .None) { return r.move_to(mut sh, m)? }
+    if is_path && m.target is .Some(name) { let _ = try m.paths.insert(0, name.clone()); source = .None }
+    let to_index = source is .Some(_)
+    r.restore_paths(mut sh, m.paths, source, true, to_index)?
+}
+
+/// Whether a name is no revision but a path.
+priv fn Repo.is_path_only(r: Repo, mut sh: shell.Shell, name: [u8]) -> bool needs { shell.Host } fails { Corrupt, Missing } {
+    r.resolve(mut sh, name)? is .None && r.work is .Some(_) && sh.exists(name)
+}
+
+/// `git switch [-q] [-c NAME] [--detach] BRANCH`.
+fn run_switch(mut sh: shell.Shell, overrides: [Override], args: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error, Corrupt, Missing } {
+    let m = Move {}
+    m.read(args, ["-c", "-C", "--create"])
+    let .Some(r) = open(mut sh, overrides)? else { return 128 }
+    if m.create is .None {
+        let .Some(name) = m.target else { return fatal(mut sh, ["missing branch or commit argument"]) }
+        if !m.detach && r.ref_of(mut sh, name) is .None { return fatal(mut sh, ["invalid reference: ", name]) }
+    }
+    r.move_to(mut sh, m)?
+}
+
+priv fn Repo.move_to(r: Repo, mut sh: shell.Shell, m: Move) -> u8 needs { shell.Host } fails { shell.Error, Corrupt, Missing } {
+    if m.create is .Some(name) {
+        let from: Vec<u8> = m.target ?? b"HEAD".to_vec()
+        let .Some(start) = r.resolve(mut sh, from)? else {
+            return fatal(mut sh, ["'", from, "' is not a commit and a branch '", name, "' cannot be created from it"])
+        }
+        let ref = branch_ref(name)
+        if r.resolve_ref(mut sh, ref) is .Some(_) && !m.force { return fatal(mut sh, ["a branch named '", name, "' already exists"]) }
+        if r.move_head(mut sh, start, .Some(ref.clone()))? is .Some(status) { return status }
+        r.update_ref(mut sh, ref, start)?
+        if !m.quiet { sh.usage(["Switched to a new branch '", name, "'"]) }
+        return 0
+    }
+    let .Some(name) = m.target else { return fatal(mut sh, ["you must specify a branch"]) }
+    let ref = branch_ref(name)
+    if !m.detach && r.resolve_ref(mut sh, ref) is .Some(id) {
+        if r.head_ref(mut sh) is .Some(head) && head == ref {
+            if !m.quiet { sh.usage(["Already on '", name, "'"]) }
+            return 0
+        }
+        if r.move_head(mut sh, id, .Some(ref))? is .Some(status) { return status }
+        if !m.quiet { sh.usage(["Switched to branch '", name, "'"]) }
+        return 0
+    }
+    let .Some(id) = r.resolve(mut sh, name)? else { return fatal(mut sh, ["invalid reference: ", name]) }
+    if r.move_head(mut sh, id, .None)? is .Some(status) { return status }
+    if !m.quiet {
+        let message = r.commit(mut sh, id)?.message
+        let short = r.abbrev(mut sh, id)
+        sh.usage(["HEAD is now at ", short, " ", subject(message)])
+    }
+    0
+}
+
+/// `git restore [--staged] [--worktree] [--source=REV] PATHS`.
+fn run_restore(mut sh: shell.Shell, overrides: [Override], args: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error, Corrupt, Missing } {
+    let staged = false
+    let worktree = false
+    let source: Option<Vec<u8>> = .None
+    let paths: Vec<Vec<u8>> = []
+    let i: u64 = 1
+    while i < args.len() {
+        let arg: [u8] = args[i]
+        i += 1
+        if i < args.len() && (arg == b"--source" || arg == b"-s") { source = .Some(args[i].clone()); i += 1; continue }
+        match word(arg) {
+            "--staged" | "-S" => staged = true
+            "--worktree" | "-W" => worktree = true
+            _ => if shell.starts(arg, "--source=") { source = .Some(arg[9..].to_vec()) } else if arg.len() > 0 && arg[0] != '-' { paths.push(arg.to_vec()) }
+        }
+    }
+    if paths.is_empty() { return fatal(mut sh, ["you must specify path(s) to restore"]) }
+    let .Some(r) = open(mut sh, overrides)? else { return 128 }
+    if source is .None && staged { source = .Some(b"HEAD".to_vec()) }
+    r.restore_paths(mut sh, paths, source, worktree || !staged, staged)?
+}
+
+/// Copies the named files of a revision, or of the index without one, to the index and the work tree.
+priv fn Repo.restore_paths(
+    r: Repo, mut sh: shell.Shell, paths: [Vec<u8>], source: Option<Vec<u8>>, to_work: bool, to_index: bool,
+) -> u8 needs { shell.Host } fails { shell.Error, Corrupt, Missing } {
+    let specs = r.pathspecs(sh, paths)?
+    let index = r.read_index(mut sh)?
+    let from = index.clone()
+    if source is .Some(name) {
+        let .Some(id) = r.resolve(mut sh, name)? else { return fatal(mut sh, ["invalid reference: ", name]) }
+        from = r.tree_items(mut sh, id)?
+    }
+    let entries: Vec<Item> = []
+    let hit = false
+    for e in index { if to_index && any_matches(specs, e.path) { hit = true } else { entries.push(e.clone()) } }
+    for item in from {
+        if !any_matches(specs, item.path) { continue }
+        hit = true
+        if to_index { entries.push(Item { path: item.path.clone(), id: item.id, mode: item.mode }) }
+        if to_work && !r.holds(mut sh, item)? { r.check_out(mut sh, item.path, item.id)? }
+    }
+    if !hit { return fatal(mut sh, ["pathspec '", if paths.is_empty() { "" } else { paths[0][..] }, "' did not match any file(s) known to git"]) }
+    if to_index { r.write_index(mut sh, mut entries)? }
+    0
+}

@@ -1,0 +1,295 @@
+// Ports the file calls of src/shell/interp.zig (`resolve` to `listDir`, `readPath`, `openError`)
+// at 6818f0cd. Every call of the shell on its volume goes through `Shell.apply`.
+namespace shell
+
+pub const ETC_PASSWD: [u8] = "root:x:0:0:root:/root:/bin/bash\ndaemon:x:1:1:daemon:/usr/sbin:/usr/sbin/nologin\nbin:x:2:2:bin:/bin:/usr/sbin/nologin\nsys:x:3:3:sys:/dev:/usr/sbin/nologin\nsync:x:4:65534:sync:/bin:/bin/sync\ngames:x:5:60:games:/usr/games:/usr/sbin/nologin\nman:x:6:12:man:/var/cache/man:/usr/sbin/nologin\nlp:x:7:7:lp:/var/spool/lpd:/usr/sbin/nologin\nmail:x:8:8:mail:/var/mail:/usr/sbin/nologin\nnews:x:9:9:news:/var/spool/news:/usr/sbin/nologin\nuucp:x:10:10:uucp:/var/spool/uucp:/usr/sbin/nologin\nproxy:x:13:13:proxy:/bin:/usr/sbin/nologin\nwww-data:x:33:33:www-data:/var/www:/usr/sbin/nologin\nbackup:x:34:34:backup:/var/backups:/usr/sbin/nologin\nlist:x:38:38:Mailing List Manager:/var/list:/usr/sbin/nologin\nirc:x:39:39:ircd:/run/ircd:/usr/sbin/nologin\n_apt:x:42:65534::/nonexistent:/usr/sbin/nologin\nnobody:x:65534:65534:nobody:/nonexistent:/usr/sbin/nologin\nspec:x:1000:1000::/home/spec:/bin/sh\n"
+/// The bytes one read of a device returns.
+const DEVICE_BYTES: u64 = (1 << 20) + 4096
+/// The clock moves this far for each write, so files differ in time.
+const TICK_NS: i64 = 1_000_000
+
+/// What `stat` returns of a path.
+@derive(Copy)
+pub struct Stat { directory: bool = false, size: u64 = 0, meta: files.Meta = files.Meta {}, revision: u32 = 0 }
+
+@inline
+pub fn Shell.has_volume(sh: Shell) -> bool { !sh.k.volume.is_empty() }
+
+/// Runs one request on the volume. The reply's bytes are read with `reply_data`.
+pub fn Shell.apply(mut sh: Shell, r: files.Request) -> files.Reply needs { Host } fails { Error } {
+    if sh.k.volume.is_empty() { fail .File(.Denied) }
+    let cwd: [u8] = match sh.env.phys { .Some(p) => p[..], .None => sh.env.cwd[..] }
+    let access = files.Access { cwd, read: sh.k.read[..], write: sh.k.write[..], anchor: sh.k.anchor[..] }
+    try { sh.k.volume[0].apply(access, r)? } catch { e => fail file_error(e) }
+}
+
+@inline
+pub fn Shell.reply_data(sh: Shell, reply: files.Reply) -> [u8] from { sh } { sh.k.volume[0].data(reply) }
+
+/// The absolute path in the volume that `path` names, without `.`, `..` and repeated slashes.
+pub fn Shell.resolve(sh: Shell, path: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(path.len() + 64)
+    if path.is_empty() || path[0] != '/' {
+        match sh.env.phys {
+            .Some(p) => push_path(mut out, p)
+            .None => push_path(mut out, sh.env.cwd)
+        }
+    }
+    push_path(mut out, path)
+    if out.is_empty() { out.push('/') }
+    if !sh.k.tmp.is_empty() && (out[..] == b"/tmp" || starts(out, "/tmp/")) { return concat([sh.k.tmp[..], out[4..]]) }
+    out
+}
+
+/// Appends the parts of `path` to the normal path `out`, where the root is empty.
+priv fn push_path(mut out: Vec<u8>, path: [u8]) {
+    let i: u64 = 0
+    while i < path.len() {
+        let end = find_or_end(path, i, '/')
+        let part = path[i..end]
+        i = end + 1
+        if part.is_empty() || part == b"." { continue }
+        if part == b".." {
+            let k = out.len()
+            while k > 0 && out[k - 1] != '/' { k -= 1 }
+            out.truncate(k.saturating_sub(1))
+            continue
+        }
+        out.push('/')
+        out.push_bytes(part)
+    }
+}
+
+/// The path a script sees for a path of the volume.
+pub fn Shell.logical(sh: Shell, path: [u8]) -> Vec<u8> {
+    let tmp = sh.k.tmp[..]
+    if tmp.is_empty() || !starts(path, tmp) { return path.to_vec() }
+    let rest = path[tmp.len()..]
+    if !rest.is_empty() && rest[0] != '/' { return path.to_vec() }
+    concat(["/tmp", rest])
+}
+
+pub fn Shell.clock_now(sh: Shell) -> i64 {
+    if sh.k.volume.is_empty() { sh.now } else { std.num.max(sh.now, sh.k.volume[0].now) }
+}
+
+/// Moves the clock one tick and returns it.
+pub fn Shell.tick(mut sh: Shell) -> i64 {
+    sh.now = sh.clock_now().saturating_add(TICK_NS)
+    sh.now
+}
+
+fn writes(op: files.Operation) -> bool { !(op is .Read | .Text | .Stat | .Lstat | .List | .Readlink | .Glob | .Scope) }
+
+/// Changes the file `path` names, at the shell's clock and with its umask.
+pub fn Shell.file_op(mut sh: Shell, op: files.Operation, path: [u8], data: [u8]) needs { Host } fails { Error } {
+    if sh.k.volume.is_empty() { fail .File(.Denied) }
+    let full = sh.resolve(path)
+    let time: Option<i64> = if writes(op) { .Some(sh.tick()) } else { .None }
+    let creates = op is .Put | .Append | .Create | .Mkdir
+    let fresh = false
+    if creates && sh.env.umask != 18 {
+        let there = try sh.apply(files.Request { op: .Lstat, path: full })
+        fresh = there is .Err(_)
+    }
+    let done = try sh.apply(files.Request { op, path: full, a: data, time })
+    let failed: Option<Error> = match done {
+        .Ok(reply) => if op is .Put && reply.status is .Conflict {
+            match try sh.apply(files.Request { op: .Overwrite, path: full, a: data, time }) { .Ok(_) => .None, .Err(e) => .Some(e) }
+        } else {
+            .None
+        }
+        .Err(e) => .Some(e)
+    }
+    if fresh {
+        let base: u32 = if op is .Mkdir { 511 } else { 438 }
+        let _ = try sh.apply(files.Request { op: .Chmod, path: full, start: base & ~sh.env.umask })
+    }
+    if failed is .Some(e) { fail e }
+}
+
+/// The volume's path of a regular file, or `None` for anything else.
+pub fn Shell.volume_file(mut sh: Shell, path: [u8]) -> Option<Vec<u8>> needs { Host } {
+    let full = sh.volume_path(path)?
+    let reply = try sh.apply(files.Request { op: .Stat, path: full })
+    if reply is .Ok(r) && r.meta.mode & files.MODE_TYPE == files.MODE_FILE { .Some(full) } else { .None }
+}
+
+/// The volume's path of `path`, or `None` for a device.
+pub fn Shell.volume_path(sh: Shell, path: [u8]) -> Option<Vec<u8>> {
+    let full = sh.resolve(path)
+    if starts(full, "/dev/") || starts(full, "/proc/") || full[..] == b"/etc/passwd" { return .None }
+    .Some(full)
+}
+
+/// Bytes `from` to `from + len` of a file of the volume.
+pub fn Shell.read_range(mut sh: Shell, full: [u8], from: u64, len: u64) -> Vec<u8> needs { Host } fails { Error } {
+    let r = sh.apply(files.Request { op: .Read, path: full, start: from.to_u32(), end: len.to_u32() })?
+    sh.reply_data(r).to_vec()
+}
+
+/// The bytes of a file of the volume.
+pub fn Shell.read_file(mut sh: Shell, path: [u8]) -> Vec<u8> needs { Host } fails { Error } {
+    let full = sh.resolve(path)
+    let r = sh.apply(files.Request { op: .Read, path: full, end: OUTPUT_LIMIT.to_u32(), output: .Runs })?
+    let out: Vec<u8> = Vec.with_capacity(sh.k.volume[0].data_len(r))
+    sh.k.volume[0].append_data(r, mut out)
+    out
+}
+
+/// The stat of a path, with the directories and utilities the shell stands for.
+pub fn Shell.stat(mut sh: Shell, path: [u8]) -> Option<Stat> needs { Host } {
+    if sh.k.volume.is_empty() { return .None }
+    let full = sh.resolve(path)
+    if among(full, ["/", "/dev", "/tmp", "/usr", "/bin", "/usr/bin", "/etc"]) {
+        let bits: u32 = if full[..] == b"/tmp" { 1023 } else { 493 }
+        return .Some(Stat { directory: true, meta: files.Meta { mode: files.MODE_DIRECTORY | bits, nlink: 2 } })
+    }
+    if sh.system_utility(full) { return .Some(Stat { meta: files.Meta { mode: 33261, nlink: 1 } }) }
+    if full[..] == b"/etc/passwd" {
+        return .Some(Stat { size: ETC_PASSWD.len(), meta: files.Meta { mode: 33188, nlink: 1 } })
+    }
+    if full[..] == b"/dev/null" || full[..] == b"/dev/full" { return .Some(Stat {}) }
+    let r = match try sh.apply(files.Request { op: .Stat, path: full }) { .Ok(r) => r, .Err(_) => return .None }
+    let meta = r.meta
+    if !sh.k.tmp.is_empty() && full[..] == sh.k.tmp[..] { meta.mode |= 1023 }
+    .Some(Stat { directory: r.whole, size: r.count.to_u64(), meta, revision: r.revision })
+}
+
+/// The stat of a path that does not follow a final link.
+pub fn Shell.lstat(mut sh: Shell, path: [u8]) -> Option<Stat> needs { Host } {
+    if sh.k.volume.is_empty() { return .None }
+    let full = sh.resolve(path)
+    let system = among(full, ["/", "/dev", "/dev/null", "/dev/full", "/tmp", "/usr", "/bin", "/usr/bin", "/etc", "/etc/passwd"])
+    if system || sh.system_utility(full) { return sh.stat(full) }
+    match try sh.apply(files.Request { op: .Lstat, path: full }) {
+        .Ok(r) => .Some(Stat { directory: r.whole, size: r.count.to_u64(), meta: r.meta, revision: r.revision })
+        .Err(_) => .None
+    }
+}
+
+/// Whether a path is one of the utilities in /bin or /usr/bin.
+pub fn Shell.system_utility(sh: Shell, full: [u8]) -> bool {
+    let base: [u8] = if starts(full, "/bin/") { full[5..] } else if starts(full, "/usr/bin/") { full[9..] } else { return false }
+    !base.is_empty() && !has_byte(base, '/') && sh.provides(base)
+}
+
+pub fn Shell.exists(mut sh: Shell, path: [u8]) -> bool needs { Host } {
+    sh.stat(if path.is_empty() { "." } else { path }) is .Some(_)
+}
+
+pub fn Shell.is_dir(mut sh: Shell, path: [u8]) -> bool needs { Host } {
+    sh.stat(if path.is_empty() { "." } else { path }) is .Some(st) && st.directory
+}
+
+/// An entry of a directory. `kind` is the volume's letter for it.
+pub struct Named { name: Vec<u8>, kind: u8 }
+
+/// The entries of a directory with their kinds.
+pub fn Shell.list_kinds(mut sh: Shell, dir: [u8]) -> Vec<Named> needs { Host } {
+    let out: Vec<Named> = []
+    if sh.k.volume.is_empty() { return out }
+    let full = sh.resolve(if dir.is_empty() { "." } else { dir })
+    let r = match try sh.apply(files.Request { op: .List, path: full, whole: true }) { .Ok(r) => r, .Err(_) => return out }
+    if r.count == 0 { return out }
+    let data = sh.reply_data(r)
+    let i: u64 = 0
+    while i < data.len() {
+        let end = find_or_end(data, i, 0)
+        out.push(Named { name: data[i + 1..end].to_vec(), kind: data[i] })
+        i = end + 1
+    }
+    out
+}
+
+/// The names in a directory, in byte order.
+pub fn Shell.list_dir(mut sh: Shell, dir: [u8]) -> Vec<Vec<u8>> needs { Host } {
+    let out: Vec<Vec<u8>> = []
+    if sh.k.volume.is_empty() { return out }
+    let full = sh.resolve(if dir.is_empty() { "." } else { dir })
+    let r = match try sh.apply(files.Request { op: .List, path: full }) { .Ok(r) => r, .Err(_) => return out }
+    if r.count == 0 { return out }
+    let data = sh.reply_data(r)
+    let i: u64 = 0
+    while i < data.len() {
+        let end = find_or_end(data, i, 0)
+        if end > i { out.push(data[i..end].to_vec()) }
+        i = end + 1
+    }
+    out
+}
+
+/// The descriptor a path under /dev names.
+pub fn dev_fd(path: [u8]) -> Option<u32> {
+    if !starts(path, "/dev/") { return .None }
+    if path == b"/dev/stdin" { return .Some(0) }
+    if path == b"/dev/stdout" { return .Some(1) }
+    if path == b"/dev/stderr" { return .Some(2) }
+    if starts(path, "/dev/fd/") { parse_u32(path[8..]) } else { .None }
+}
+
+pub fn Shell.open_fd(sh: Shell, path: [u8]) -> Open {
+    if dev_fd(path) is .Some(fd) && fd < MAX_FD { sh.env.fd(fd) } else { .Closed }
+}
+
+/// Reads all of the file, device or descriptor a path names.
+pub fn Shell.read_path(mut sh: Shell, path: [u8]) -> Vec<u8> needs { Host } fails { Error } {
+    if path == b"/dev/null" { return [] }
+    if starts(path, "/proc/") { return sh.read_proc(path)? }
+    if path == b"/etc/passwd" { return ETC_PASSWD.to_vec() }
+    let random = path == b"/dev/urandom" || path == b"/dev/random"
+    if random || path == b"/dev/zero" {
+        sh.endless = true
+        let bytes: Vec<u8> = Vec.filled(DEVICE_BYTES, 0)
+        let state: u32 = 24301
+        if random {
+            for i in 0..bytes.len() {
+                state = state.wrapping_mul(1103515245).wrapping_add(12345)
+                bytes[i] = (state >> 16).to_u8()
+            }
+        }
+        return bytes
+    }
+    if dev_fd(path) is .Some(fd) {
+        if fd >= MAX_FD { fail .File(.NotFound) }
+        return match sh.env.fd(fd) {
+            .In(i) => sh.take_in(i, std.u64.MAX)
+            .Both { in: i, .. } => sh.take_in(i, std.u64.MAX)
+            .Out(_) => []
+            .Closed => fail .File(.NotFound)
+        }
+    }
+    match try sh.read_file(path) {
+        .Ok(data) => data
+        .Err(e) => { if sh.is_dir(path) { fail .File(.IsDirectory) }; fail e }
+    }
+}
+
+/// Writes all of the file, device or descriptor a path names.
+pub fn Shell.write_path(mut sh: Shell, path: [u8], data: [u8], append: bool) needs { Host } fails { Error } {
+    if path.is_empty() { fail .File(.NotFound) }
+    if path == b"/dev/null" { return }
+    if dev_fd(path) is .Some(fd) {
+        if fd >= MAX_FD { fail .File(.NotFound) }
+        return sh.write(fd, data)?
+    }
+    if sh.is_dir(path) { fail .File(.IsDirectory) }
+    sh.file_op(if append { .Append } else { .Put }, path, data)?
+}
+
+/// Moves the working directory of the shell and its parents with a renamed directory above it.
+pub fn Shell.follow_rename(mut sh: Shell, from: [u8], to: [u8]) {
+    move_phys(mut sh.env, from, to)
+    for i in 0..sh.subshells.len() { move_phys(mut sh.subshells[i].saved, from, to) }
+    for i in 0..sh.captures.len() {
+        let .Some(env) = std.mem.take(mut sh.captures[i].saved) else { continue }
+        move_phys(mut env, from, to)
+        sh.captures[i].saved = .Some(env)
+    }
+}
+
+priv fn move_phys(mut env: Env, from: [u8], to: [u8]) {
+    let here = match env.phys { .Some(p) => p.clone(), .None => env.cwd.clone() }
+    if !starts(here, from) || here.len() > from.len() && here[from.len()] != '/' { return }
+    env.phys = .Some(concat([to, here[from.len()..]]))
+}

@@ -82,6 +82,7 @@ priv fn assemble(mut vm: js.Vm, c: Case) -> (u32, Vec<u32>) {
 /// The registers `prune_stack` keeps, or `prune_cell` for a suspended frame.
 priv fn solved(c: Case, in_heap: bool) -> Vec<bool> {
     let vm = js.graph_tests.new_vm(4096)
+    vm.ready_marks()
     let text = js.Value.string(js.graph_tests.text(mut vm, "live"))
     let (code, pcs) = assemble(mut vm, c)
     let kept: Vec<bool> = []

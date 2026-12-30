@@ -1,0 +1,245 @@
+// Ports the `.xz` container of src/python/nat_lzma.zig at 540b43a6. The decoder verifies every block check.
+// The encoder writes one block of LZMA2 chunks stored without compression, which every LZMA2 decoder reads.
+namespace python.lzma
+
+const MAGIC: [u8; 6] = [0xfd, 0x37, 0x7a, 0x58, 0x5a, 0]
+
+// The types of block check that this module verifies and writes.
+pub const CHECK_NONE: u8 = 0
+pub const CHECK_CRC32: u8 = 1
+pub const CHECK_CRC64: u8 = 4
+pub const CHECK_SHA256: u8 = 10
+
+/// The bytes of a block check of each type.
+const CHECK_LENS: [u8; 16] = [0, 4, 4, 4, 8, 8, 8, 16, 16, 16, 32, 32, 32, 64, 64, 64]
+
+/// Reads a buffer and fails with `More` past its end.
+struct Input { data: [u8], at: u64 = 0 }
+
+fn Input.take(mut r: Input, n: u64) -> [u8] from r fails { Fault } {
+    if r.data.len() - r.at < n { fail Fault.More }
+    r.at += n
+    r.data[r.at - n..r.at]
+}
+
+/// Reads a LEB128 number, whose zero bytes past the 64th bit are allowed.
+fn Input.number(mut r: Input) -> u64 fails { Fault } {
+    let v: u64 = 0
+    let shift: u64 = 0
+    let fits = true
+    while true {
+        if r.at >= r.data.len() { fail Fault.More }
+        let byte = r.data[r.at]
+        let bits = (byte & 127).to_u64()
+        r.at += 1
+        if shift < 63 {
+            v |= bits << shift
+        } else if shift == 63 && bits <= 1 {
+            v |= bits << 63
+        } else if bits != 0 {
+            fits = false
+        }
+        shift += 7
+        if byte < 128 { break }
+    }
+    if !fits { fail Fault.Corrupt }
+    v
+}
+
+/// Reads the zeros that pad what started at `start` to a multiple of 4 bytes.
+fn Input.padding(mut r: Input, start: u64) fails { Fault } {
+    let n = pad(r.at - start)
+    if r.data.len() - r.at < n { fail Fault.More }
+    for i in r.at..r.at + n { if r.data[i] != 0 { fail Fault.Corrupt } }
+    r.at += n
+}
+
+fn pad(n: u64) -> u64 { (4 - n % 4) % 4 }
+
+/// The position after a decoded stream, and its type of check.
+@derive(Copy, Eq, Show)
+pub struct Decoded { pub used: u64, pub check: u8 }
+
+struct Record { packed: u64, size: u64 }
+
+/// Decodes the `.xz` stream at the start of `data` onto `out`. When the input ends early, `out` keeps a
+/// prefix of the whole output.
+pub fn decode_xz(data: [u8], mut out: Vec<u8>) -> Decoded fails { Fault } {
+    if data.len() < 12 { fail Fault.More }
+    if data[0..6] != MAGIC { fail Fault.Unsupported }
+    if std.hash.crc32(data[6..8]) != std.bytes.load_u32_le(data, 8) { fail Fault.Corrupt }
+    if data[6] != 0 || data[7] > 15 { fail Fault.Unsupported }
+    let check = data[7]
+    let check_len = CHECK_LENS[check.to_u64()].to_u64()
+    let records: Vec<Record> = []
+    let r = Input { data, at: 12 }
+    while true {
+        if r.at >= data.len() { fail Fault.More }
+        if data[r.at] == 0 { break }
+        let start = r.at
+        let before = out.len()
+        read_block_header(mut r)?
+        r.at = decode_lzma2(data, r.at, mut out)?
+        let packed = r.at - start + check_len
+        r.padding(start)?
+        verify_check(mut r, check, out[before..])?
+        records.push(Record { packed, size: out.len() - before })
+    }
+    let index_size = read_index(mut r, records)?
+    read_footer(mut r, data[6..8], index_size)?
+    Decoded { used: r.at, check }
+}
+
+/// Reads one block header, whose one filter must be LZMA2.
+fn read_block_header(mut r: Input) fails { Fault } {
+    let size = (r.data[r.at].to_u64() + 1) * 4
+    if r.data.len() - r.at < size { fail Fault.More }
+    let start = r.at
+    r.at += size
+    let end = r.at - 4
+    if std.hash.crc32(r.data[start..end]) != std.bytes.load_u32_le(r.data, end) { fail Fault.Corrupt }
+    let h = Input { data: r.data[start + 1..end] }
+    let flags = h.data[0]
+    h.at = 1
+    if flags & 0x3f != 0 { fail Fault.Unsupported }
+    if flags & 0x40 != 0 { h.number()? }
+    if flags & 0x80 != 0 { h.number()? }
+    let filter = h.number()?
+    if filter != 0x21 { fail Fault.Unsupported }
+    let len = h.number()?
+    if len != 1 || h.at >= h.data.len() || h.data[h.at] > 40 { fail Fault.Corrupt }
+    for b in h.data[h.at + 1..] { if b != 0 { fail Fault.Corrupt } }
+}
+
+fn verify_check(mut r: Input, check: u8, made: [u8]) fails { Fault } {
+    let len = CHECK_LENS[check.to_u64()].to_u64()
+    if r.data.len() - r.at < len { fail Fault.More }
+    if check != CHECK_NONE && check != CHECK_CRC32 && check != CHECK_CRC64 && check != CHECK_SHA256 {
+        fail Fault.Unsupported
+    }
+    let sum: Vec<u8> = []
+    push_check(mut sum, check, made)
+    if r.data[r.at..r.at + len] != sum { fail Fault.Corrupt }
+    r.at += len
+}
+
+fn push_check(mut out: Vec<u8>, check: u8, data: [u8]) {
+    match check {
+        CHECK_CRC32 => out.push_u32_le(std.hash.crc32(data)),
+        CHECK_CRC64 => out.push_u64_le(crc64(data)),
+        CHECK_SHA256 => out.push_bytes(std.crypto.sha256(data)),
+        _ => {},
+    }
+}
+
+/// Reads the index, checks it against the blocks, and returns its size.
+fn read_index(mut r: Input, records: [Record]) -> u64 fails { Fault } {
+    let start = r.at
+    r.at += 1
+    let count = r.number()?
+    if count != records.len() { fail Fault.Corrupt }
+    for record in records {
+        let packed = r.number()?
+        if packed != record.packed { fail Fault.Corrupt }
+        let size = r.number()?
+        if size != record.size { fail Fault.Corrupt }
+    }
+    r.padding(start)?
+    if r.data.len() - r.at < 4 { fail Fault.More }
+    if std.hash.crc32(r.data[start..r.at]) != std.bytes.load_u32_le(r.data, r.at) { fail Fault.Corrupt }
+    r.at += 4
+    r.at - start
+}
+
+fn read_footer(mut r: Input, flags: [u8], index_size: u64) fails { Fault } {
+    if r.data.len() - r.at < 12 { fail Fault.More }
+    let foot = r.data[r.at..r.at + 12]
+    if std.hash.crc32(foot[4..10]) != std.bytes.load_u32_le(foot, 0) { fail Fault.Corrupt }
+    if (std.bytes.load_u32_le(foot, 4).to_u64() + 1) * 4 != index_size { fail Fault.Corrupt }
+    if foot[8..10] != flags || foot[10] != 0x59 || foot[11] != 0x5a { fail Fault.Corrupt }
+    r.at += 12
+}
+
+/// The longest LZMA2 chunk stored without compression.
+const CHUNK_MAX: u64 = 1 << 16
+
+/// Writes `data` as a raw LZMA2 stream of stored chunks.
+pub fn store_lzma2(mut out: Vec<u8>, data: [u8]) {
+    let at: u64 = 0
+    while at < data.len() {
+        let n = std.num.min(CHUNK_MAX, data.len() - at)
+        // The first chunk resets the dictionary.
+        out.push(if at == 0 { 1 } else { 2 })
+        out.push_u16_be((n - 1).to_u16())
+        out.push_bytes(data[at..at + n])
+        at += n
+    }
+    out.push(0)
+}
+
+fn push_number(mut out: Vec<u8>, value: u64) {
+    let v = value
+    while v >= 128 {
+        out.push((v & 127 | 128).to_u8())
+        v >>= 7
+    }
+    out.push(v.to_u8())
+}
+
+/// Writes a whole `.xz` stream of `data` with a check of one of the types above.
+pub fn encode_xz(mut out: Vec<u8>, data: [u8], check: u8) {
+    out.push_bytes(MAGIC)
+    let flags: [u8; 2] = [0, check]
+    out.push_bytes(flags)
+    out.push_u32_le(std.hash.crc32(flags))
+    let index: Vec<u8> = [0]
+    if data.len() == 0 {
+        index.push(0)
+    } else {
+        index.push(1)
+        push_number(mut index, write_block(mut out, data, check))
+        push_number(mut index, data.len())
+    }
+    for _ in 0..pad(index.len()) { index.push(0) }
+    out.push_bytes(index)
+    out.push_u32_le(std.hash.crc32(index))
+    let foot: Vec<u8> = []
+    foot.push_u32_le((index.len() / 4).to_u32())
+    foot.push_bytes(flags)
+    out.push_u32_le(std.hash.crc32(foot))
+    out.push_bytes(foot)
+    out.push_bytes("YZ")
+}
+
+/// Writes the block of `data` and returns its size without padding, which the index records.
+fn write_block(mut out: Vec<u8>, data: [u8], check: u8) -> u64 {
+    let start = out.len()
+    // One LZMA2 filter with an 8 MiB dictionary.
+    let header: [u8; 8] = [2, 0, 0x21, 1, 22, 0, 0, 0]
+    out.push_bytes(header)
+    out.push_u32_le(std.hash.crc32(header))
+    store_lzma2(mut out, data)
+    let packed = out.len() - start
+    for _ in 0..pad(packed) { out.push(0) }
+    push_check(mut out, check, data)
+    packed + CHECK_LENS[check.to_u64()].to_u64()
+}
+
+/// The CRC-64 of ECMA-182, reflected, as the `.xz` format uses it.
+fn crc64(data: [u8]) -> u64 {
+    let c: u64 = ~0
+    for b in data { c = CRC64_TABLE[(c & 255 ^ b.to_u64())] ^ c >> 8 }
+    ~c
+}
+
+const CRC64_TABLE: [u64; 256] = crc64_table()
+
+fn crc64_table() -> [u64; 256] {
+    let t: [u64; 256] = [0; 256]
+    for i in 0..256 {
+        let c: u64 = i
+        for _ in 0..8 { c = if c & 1 == 1 { c >> 1 ^ 0xc96c5795d7870f42 } else { c >> 1 } }
+        t[i] = c
+    }
+    t
+}

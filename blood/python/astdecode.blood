@@ -1,0 +1,694 @@
+// Ports src/python/astdecode.zig at 540b43a6.
+//
+// Reads the wire program (`astwire.blood`) that `_ast` serializes from a tree of node objects back
+// into the syntax tree in `python.ast`, which the compiler then compiles. `_ast` validates the tree
+// first, so a program that breaks a rule here is malformed, not a user error. The reader lowers
+// what the parser lowers for the compiler: type parameter lists and starred annotations.
+//
+// Difference from Zig: a node that ends on a line but starts on line 0, which a tree built by hand
+// can hold, compiles here. Zig's ReleaseSafe build stops the process on an assertion.
+namespace python.astencode
+
+/// Why a program has no tree: it breaks a rule, or the compiler's scratch is full.
+@derive(Copy, Eq, Show)
+pub enum Fault { Malformed, OutOfMemory }
+
+/// A value the program built, which a later node takes as a field.
+@derive(Copy)
+enum Slot {
+    None
+    True
+    False
+    Ellipsis
+    Int(i64)
+    Digits(python.Text)
+    Float(f64)
+    Complex(f64, f64)
+    Str(python.Text)
+    Bytes(python.Text)
+    /// A run of `Decoder.listed`.
+    List(u32, u32)
+    Single(Cls)
+    Expr(u32)
+    Stmt(u32)
+    Pattern(u32)
+    Arg(python.ast.Arg)
+    Arguments(u32)
+    Keyword(python.ast.Keyword)
+    Alias(python.ast.Alias)
+    Comprehension(python.ast.Comprehension)
+    Handler(python.ast.Handler)
+    WithItem(python.ast.WithItem)
+    Case(python.ast.Case)
+    TypeParam(python.ast.TypeParam)
+    Root(Root)
+}
+
+/// Reads the program `prog` into a tree in the arena `a`.
+pub fn decode(vm: python.Vm, mut a: python.Arena, prog: python.Vals) -> Root fails { Fault } {
+    let d = Decoder { prog }
+    // Each pass consumes at least one entry, so the loop ends within `prog.n` passes.
+    while d.at < prog.n { d.step(vm, mut a)? }
+    if d.stack.len() != 1 { fail .Malformed }
+    let .Root(root) = d.stack[0] else { fail .Malformed }
+    root
+}
+
+struct Decoder {
+    prog: python.Vals
+    at: u32 = 0
+    stack: Vec<Slot> = []
+    /// The items of the lists on the stack.
+    listed: Vec<Slot> = []
+}
+
+priv fn Decoder.next(mut d: Decoder, vm: python.Vm) -> python.Value fails { Fault } {
+    if d.at >= d.prog.n { fail .Malformed }
+    d.at += 1
+    vm.heap.at(d.prog, d.at - 1)
+}
+
+priv fn Decoder.int(mut d: Decoder, vm: python.Vm) -> i64 fails { Fault } {
+    let v = d.next(vm)?
+    if !v.is_small() { fail .Malformed }
+    v.as_small()
+}
+
+/// A location number. The validator lets a negative one through, which no line has, so the compiler
+/// reads it as zero.
+priv fn Decoder.place(mut d: Decoder, vm: python.Vm) -> u32 fails { Fault } {
+    let n = d.int(vm)?
+    if n > std.u32.MAX.to_i64() { fail .Malformed }
+    std.num.max(n, 0).to_u32()
+}
+
+priv fn Decoder.step(mut d: Decoder, vm: python.Vm, mut a: python.Arena) fails { Fault } {
+    let v = d.next(vm)?
+    if v.is_small() {
+        let op = v.as_small()
+        if op < 0 { return d.special(vm, mut a, op)? }
+        if op >= COUNT.to_i64() { fail .Malformed }
+        return d.node(vm, mut a, cls_at(op.to_u32()))?
+    }
+    let slot = if v.is_float() {
+        Slot.Float(v.as_float())
+    } else if v == python.NONE {
+        Slot.None
+    } else if v == python.TRUE {
+        Slot.True
+    } else if v == python.FALSE {
+        Slot.False
+    } else if v == python.ELLIPSIS {
+        Slot.Ellipsis
+    } else if python.text.is_str(vm, v) {
+        Slot.Str(a.text(vm.heap.view(python.text.slice(vm, v))))
+    } else if python.nat_bin.kind_of(vm, v) == .Some(.Bytes) {
+        Slot.Bytes(a.text(vm.heap.view(python.seq.bytes_of(vm, v))))
+    } else {
+        fail .Malformed
+    }
+    d.stack.push(slot)
+}
+
+priv fn Decoder.special(mut d: Decoder, vm: python.Vm, mut a: python.Arena, op: i64) fails { Fault } {
+    if op == OP_INT {
+        let n = d.int(vm)?
+        d.stack.push(.Int(n))
+    } else if op == OP_DIGITS {
+        let v = d.next(vm)?
+        if !python.text.is_str(vm, v) { fail .Malformed }
+        d.stack.push(.Digits(a.text(vm.heap.view(python.text.slice(vm, v)))))
+    } else if op == OP_COMPLEX {
+        let re = d.next(vm)?
+        let im = d.next(vm)?
+        if !re.is_float() || !im.is_float() { fail .Malformed }
+        d.stack.push(.Complex(re.as_float(), im.as_float()))
+    } else if op == OP_LIST || op == OP_TUPLE || op == OP_FROZENSET {
+        let n = d.int(vm)?
+        if n < 0 || n > d.stack.len().to_i64() { fail .Malformed }
+        let from = d.stack.len() - n.to_u64()
+        let at = d.listed.len().to_u32()
+        for i in from..d.stack.len() { d.listed.push(d.stack[i]) }
+        d.stack.truncate(from)
+        let list = Slot.List(at, n.to_u32())
+        d.stack.push(if op == OP_LIST {
+            list
+        } else {
+            Slot.Expr(d.constants(mut a, list, op == OP_FROZENSET)?)
+        })
+    } else { fail .Malformed }
+}
+
+/// Reads a node whose fields are on top of the stack, in the order the program pushed them.
+priv fn Decoder.node(mut d: Decoder, vm: python.Vm, mut a: python.Arena, cls: Cls) fails { Fault } {
+    let n = cls.fields().to_u64()
+    if d.stack.len() < n { fail .Malformed }
+    let from = d.stack.len() - n
+    let f: [Slot; 7] = [Slot.None; 7]
+    for i in 0..n { f[i] = d.stack[from + i] }
+    d.stack.truncate(from)
+    let loc = Loc {}
+    if cls.is_located() {
+        loc.line = d.place(vm)?
+        loc.col = d.place(vm)?
+        loc.end_line = d.place(vm)?
+        loc.end_col = d.place(vm)?
+    }
+    let built = d.build(mut a, cls, f, loc)?
+    d.stack.push(built)
+}
+
+priv fn Decoder.build(d: Decoder, mut a: python.Arena, cls: Cls, f: [Slot; 7], loc: Loc) -> Slot fails { Fault } {
+    if cls.is_stmt() { return .Stmt(d.stmt(mut a, cls, f, loc)?) }
+    if cls.is_expr() { return .Expr(d.expr(mut a, cls, f, loc)?) }
+    match cls {
+        .Module => .Root(.Module(d.stmts(mut a, f[0])?)),
+        .Interactive => .Root(.Interactive(d.stmts(mut a, f[0])?)),
+        .Expression => .Root(.Expression(expr_of(f[0])?)),
+        .Comprehension => .Comprehension(python.ast.Comprehension {
+            target: expr_of(f[0])?, iter: expr_of(f[1])?, ifs: d.exprs(mut a, f[2])?, is_async: flag_of(f[3])?,
+        }),
+        .ExceptHandler => .Handler(python.ast.Handler {
+            type_: opt_expr(f[0])?, name: opt_str(f[1])?, body: d.stmts(mut a, f[2])?, line: loc.line, span: span(loc),
+        }),
+        .Arguments => {
+            let made = python.ast.Arguments {
+                posonly: d.args(mut a, f[0])?, args: d.args(mut a, f[1])?, vararg: opt_arg(f[2])?,
+                kwonly: d.args(mut a, f[3])?, kw_defaults: d.opt_exprs(mut a, f[4])?, kwarg: opt_arg(f[5])?,
+                defaults: d.exprs(mut a, f[6])?,
+            }
+            let i = a.new_arguments()
+            a.arguments[i] = made
+            .Arguments(i)
+        },
+        .Arg => .Arg(python.ast.Arg {
+            name: str_of(f[0])?, annotation: unstarred(mut a, f[1])?, line: loc.line, span: span(loc),
+        }),
+        .Keyword => .Keyword(python.ast.Keyword {
+            name: opt_str(f[0])?, value: expr_of(f[1])?, line: loc.line, span: span(loc),
+        }),
+        .Alias => .Alias(python.ast.Alias {
+            name: str_of(f[0])?, asname: opt_str(f[1])?, line: loc.line, span: span(loc),
+        }),
+        .WithItem => .WithItem(python.ast.WithItem { context: expr_of(f[0])?, vars: opt_expr(f[1])? }),
+        .MatchCase => .Case(python.ast.Case {
+            pattern: pattern_of(f[0])?, guard: opt_expr(f[1])?, body: d.stmts(mut a, f[2])?,
+        }),
+        .TypeVar => .TypeParam(python.ast.TypeParam {
+            name: str_of(f[0])?, kind: .Typevar, bound: opt_expr(f[1])?, default: unstarred(mut a, f[2])?,
+            line: loc.line, span: span(loc),
+        }),
+        .ParamSpec | .TypeVarTuple => .TypeParam(python.ast.TypeParam {
+            name: str_of(f[0])?, kind: if cls == .ParamSpec { .Paramspec } else { .Typevartuple },
+            default: unstarred(mut a, f[1])?, line: loc.line, span: span(loc),
+        }),
+        .FunctionType | .TypeIgnore => fail .Malformed,
+        _ => {
+            if cls.is_located() { return .Pattern(d.pattern(mut a, cls, f, loc)?) }
+            .Single(cls)
+        },
+    }
+}
+
+priv fn span(l: Loc) -> python.ast.Span {
+    python.ast.Span { col: l.col, end_line: l.end_line, end_col: l.end_col }
+}
+
+priv fn expr_of(s: Slot) -> u32 fails { Fault } {
+    let .Expr(e) = s else { fail .Malformed }
+    e
+}
+
+priv fn opt_expr(s: Slot) -> Option<u32> fails { Fault } { if s is .None { .None } else { .Some(expr_of(s)?) } }
+
+priv fn stmt_of(s: Slot) -> u32 fails { Fault } {
+    let .Stmt(x) = s else { fail .Malformed }
+    x
+}
+
+priv fn pattern_of(s: Slot) -> u32 fails { Fault } {
+    let .Pattern(x) = s else { fail .Malformed }
+    x
+}
+
+priv fn str_of(s: Slot) -> python.Text fails { Fault } {
+    let .Str(x) = s else { fail .Malformed }
+    x
+}
+
+priv fn opt_str(s: Slot) -> Option<python.Text> fails { Fault } { if s is .None { .None } else { .Some(str_of(s)?) } }
+
+priv fn int_of(s: Slot) -> i64 fails { Fault } {
+    let .Int(x) = s else { fail .Malformed }
+    x
+}
+
+priv fn flag_of(s: Slot) -> bool fails { Fault } {
+    let n = int_of(s)?
+    if n != 0 && n != 1 { fail .Malformed }
+    n == 1
+}
+
+priv fn single_of(s: Slot) -> Cls fails { Fault } {
+    let .Single(x) = s else { fail .Malformed }
+    x
+}
+
+priv fn arg_of(s: Slot) -> python.ast.Arg fails { Fault } {
+    let .Arg(x) = s else { fail .Malformed }
+    x
+}
+
+priv fn opt_arg(s: Slot) -> Option<python.ast.Arg> fails { Fault } {
+    if s is .None { .None } else { .Some(arg_of(s)?) }
+}
+
+priv fn arguments_of(s: Slot) -> u32 fails { Fault } {
+    let .Arguments(x) = s else { fail .Malformed }
+    x
+}
+
+/// The optional expression `s`, with a starred one made the tuple item the parser makes of it.
+priv fn unstarred(mut a: python.Arena, s: Slot) -> Option<u32> fails { Fault } {
+    let .Some(e) = opt_expr(s)? else { return .None }
+    if a.exprs[e].kind is .Starred(_) { return .Some(python.parser.Parser.unstar(mut a, e)) }
+    .Some(e)
+}
+
+/// The result of a step that fails only when the compiler's scratch is full.
+priv fn scratch(made: std.Result<u32, python.Error>) -> u32 fails { Fault } {
+    let .Ok(i) = made else { fail .OutOfMemory }
+    i
+}
+
+/// The items of the list `s`.
+priv fn Decoder.items(d: Decoder, s: Slot) -> [Slot] from { d } fails { Fault } {
+    let .List(at, n) = s else { fail .Malformed }
+    d.listed[at..at + n]
+}
+
+/// What `item` reads from each of `slots`.
+priv fn each<T>(slots: [Slot], item: Slot -> T fails E) -> Vec<T> fails E {
+    let out: Vec<T> = []
+    for s in slots { out.push(item(s)?) }
+    out
+}
+
+priv fn Decoder.exprs(d: Decoder, mut a: python.Arena, s: Slot) -> python.List<u32> fails { Fault } {
+    a.list_ids(each(d.items(s)?, expr_of)?)
+}
+
+priv fn Decoder.opt_exprs(d: Decoder, mut a: python.Arena, s: Slot) -> python.List<Option<u32>> fails { Fault } {
+    a.list_opt_ids(each(d.items(s)?, opt_expr)?)
+}
+
+priv fn Decoder.stmts(d: Decoder, mut a: python.Arena, s: Slot) -> python.List<u32> fails { Fault } {
+    a.list_ids(each(d.items(s)?, stmt_of)?)
+}
+
+priv fn Decoder.patterns(d: Decoder, mut a: python.Arena, s: Slot) -> python.List<u32> fails { Fault } {
+    a.list_ids(each(d.items(s)?, pattern_of)?)
+}
+
+priv fn Decoder.names(d: Decoder, mut a: python.Arena, s: Slot) -> python.List<python.Text> fails { Fault } {
+    a.list_names(each(d.items(s)?, str_of)?)
+}
+
+priv fn Decoder.args(d: Decoder, mut a: python.Arena, s: Slot) -> python.List<python.ast.Arg> fails { Fault } {
+    a.list_args(each(d.items(s)?, arg_of)?)
+}
+
+priv fn Decoder.keywords(d: Decoder, mut a: python.Arena, s: Slot) -> python.List<python.ast.Keyword> fails { Fault } {
+    a.list_keywords(each(d.items(s)?, keyword_of)?)
+}
+
+priv fn keyword_of(s: Slot) -> python.ast.Keyword fails { Fault } {
+    let .Keyword(x) = s else { fail .Malformed }
+    x
+}
+
+priv fn Decoder.aliases(d: Decoder, mut a: python.Arena, s: Slot) -> python.List<python.ast.Alias> fails { Fault } {
+    a.list_aliases(each(d.items(s)?, alias_of)?)
+}
+
+priv fn alias_of(s: Slot) -> python.ast.Alias fails { Fault } {
+    let .Alias(x) = s else { fail .Malformed }
+    x
+}
+
+priv fn Decoder.generators(
+    d: Decoder, mut a: python.Arena, s: Slot,
+) -> python.List<python.ast.Comprehension> fails { Fault } {
+    a.list_comprehensions(each(d.items(s)?, comprehension_of)?)
+}
+
+priv fn comprehension_of(s: Slot) -> python.ast.Comprehension fails { Fault } {
+    let .Comprehension(x) = s else { fail .Malformed }
+    x
+}
+
+priv fn Decoder.type_params(
+    d: Decoder, mut a: python.Arena, s: Slot,
+) -> python.List<python.ast.TypeParam> fails { Fault } {
+    a.list_type_params(each(d.items(s)?, type_param_of)?)
+}
+
+priv fn type_param_of(s: Slot) -> python.ast.TypeParam fails { Fault } {
+    let .TypeParam(x) = s else { fail .Malformed }
+    x
+}
+
+priv fn handler_of(s: Slot) -> python.ast.Handler fails { Fault } {
+    let .Handler(x) = s else { fail .Malformed }
+    x
+}
+
+priv fn with_item_of(s: Slot) -> python.ast.WithItem fails { Fault } {
+    let .WithItem(x) = s else { fail .Malformed }
+    x
+}
+
+priv fn case_of(s: Slot) -> python.ast.Case fails { Fault } {
+    let .Case(x) = s else { fail .Malformed }
+    x
+}
+
+priv fn binop_of(s: Slot) -> python.ast.BinOp fails { Fault } {
+    match single_of(s)? {
+        .Add => .Add,
+        .Sub => .Sub,
+        .Mult => .Mul,
+        .MatMult => .Matmul,
+        .Div => .Div,
+        .FloorDiv => .Floordiv,
+        .Mod => .Mod,
+        .Pow => .Pow,
+        .LShift => .Lshift,
+        .RShift => .Rshift,
+        .BitOr => .Bitor,
+        .BitXor => .Bitxor,
+        .BitAnd => .Bitand,
+        _ => fail .Malformed,
+    }
+}
+
+priv fn unary_of(s: Slot) -> python.ast.UnaryOp fails { Fault } {
+    match single_of(s)? {
+        .Invert => .Invert,
+        .Not => .Not,
+        .UAdd => .Pos,
+        .USub => .Neg,
+        _ => fail .Malformed,
+    }
+}
+
+priv fn cmp_of(s: Slot) -> python.ast.CmpOp fails { Fault } {
+    match single_of(s)? {
+        .Lt => .Lt,
+        .LtE => .Le,
+        .Gt => .Gt,
+        .GtE => .Ge,
+        .Eq => .Eq,
+        .NotEq => .Ne,
+        .Is => .Is,
+        .IsNot => .IsNot,
+        .In => .In,
+        .NotIn => .NotIn,
+        _ => fail .Malformed,
+    }
+}
+
+priv fn new_expr(mut a: python.Arena, loc: Loc, kind: python.ast.ExprKind) -> u32 {
+    let i = a.new_expr()
+    a.exprs[i] = python.ast.Expr { line: loc.line, span: span(loc), kind }
+    i
+}
+
+priv fn new_stmt(mut a: python.Arena, loc: Loc, kind: python.ast.StmtKind) -> u32 {
+    let i = a.new_stmt()
+    a.stmts[i] = python.ast.Stmt { line: loc.line, span: span(loc), kind }
+    i
+}
+
+/// The definition `s` made by `kind` of its decorators. One with type parameters becomes its
+/// annotation scope, as the parser lowers it. The code of a decorated one starts at its first
+/// decorator.
+priv fn Decoder.definition(
+    d: Decoder, mut a: python.Arena, loc: Loc, decorators: Slot, params: python.List<python.ast.TypeParam>,
+    kind: python.ast.StmtKind,
+) -> u32 fails { Fault } {
+    let list = d.exprs(mut a, decorators)?
+    let s = new_stmt(mut a, loc, kind)
+    if list.n > 0 { a.stmts[s].line = a.exprs[a.ids[list.at]].line }
+    if params.n > 0 { return python.typeparams.wrap(mut a, params, s, list) }
+    match kind {
+        .Function(f) => {
+            let made = f
+            made.decorators = list
+            a.stmts[s].kind = .Function(made)
+        },
+        .Class(c) => {
+            let made = c
+            made.decorators = list
+            a.stmts[s].kind = .Class(made)
+        },
+        _ => fail .Malformed,
+    }
+    s
+}
+
+priv fn Decoder.stmt(d: Decoder, mut a: python.Arena, cls: Cls, f: [Slot; 7], loc: Loc) -> u32 fails { Fault } {
+    let nothing: python.List<u32> = python.List { at: 0, n: 0 }
+    let kind: python.ast.StmtKind = match cls {
+        .FunctionDef | .AsyncFunctionDef => {
+            let params = d.type_params(mut a, f[6])?
+            let made = python.ast.StmtKind.Function(python.ast.StmtFunction {
+                name: str_of(f[0])?, args: arguments_of(f[1])?, body: d.stmts(mut a, f[2])?, decorators: nothing,
+                returns: opt_expr(f[4])?, is_async: cls == .AsyncFunctionDef,
+            })
+            return d.definition(mut a, loc, f[3], params, made)?
+        },
+        .ClassDef => {
+            let params = d.type_params(mut a, f[5])?
+            let made = python.ast.StmtKind.Class(python.ast.StmtClass {
+                name: str_of(f[0])?, bases: d.exprs(mut a, f[1])?, keywords: d.keywords(mut a, f[2])?,
+                body: d.stmts(mut a, f[3])?, decorators: nothing,
+            })
+            return d.definition(mut a, loc, f[4], params, made)?
+        },
+        .TypeAlias => {
+            // The statement lowers to its annotation scope, as the parser lowers it.
+            let .Name(name) = a.exprs[expr_of(f[0])?].kind else { fail .Malformed }
+            let params = d.type_params(mut a, f[1])?
+            let value = expr_of(f[2])?
+            return python.typeparams.alias(mut a, name, params, value, std.num.max(loc.line, 1))
+        },
+        .Return => .Return(opt_expr(f[0])?),
+        .Delete => .Delete(d.exprs(mut a, f[0])?),
+        .Assign => .Assign(python.ast.StmtAssign { targets: d.exprs(mut a, f[0])?, value: expr_of(f[1])? }),
+        .AugAssign => .AugAssign(python.ast.StmtAugAssign {
+            target: expr_of(f[0])?, op: binop_of(f[1])?, value: expr_of(f[2])?,
+        }),
+        .AnnAssign => .AnnAssign(python.ast.StmtAnnAssign {
+            target: expr_of(f[0])?, annotation: expr_of(f[1])?, value: opt_expr(f[2])?, simple: int_of(f[3])? != 0,
+        }),
+        .For | .AsyncFor => .For(python.ast.StmtFor {
+            target: expr_of(f[0])?, iter: expr_of(f[1])?, body: d.stmts(mut a, f[2])?,
+            else_body: d.stmts(mut a, f[3])?, is_async: cls == .AsyncFor,
+        }),
+        .While => .While(python.ast.StmtWhile {
+            cond: expr_of(f[0])?, body: d.stmts(mut a, f[1])?, else_body: d.stmts(mut a, f[2])?,
+        }),
+        .If => .If(python.ast.StmtIf {
+            cond: expr_of(f[0])?, body: d.stmts(mut a, f[1])?, else_body: d.stmts(mut a, f[2])?,
+        }),
+        .With | .AsyncWith => .With(python.ast.StmtWith {
+            items: a.list_with_items(each(d.items(f[0])?, with_item_of)?), body: d.stmts(mut a, f[1])?,
+            is_async: cls == .AsyncWith,
+        }),
+        .Match => .Match(python.ast.StmtMatch {
+            subject: expr_of(f[0])?, cases: a.list_cases(each(d.items(f[1])?, case_of)?),
+        }),
+        .Raise => .Raise(python.ast.StmtRaise { exc: opt_expr(f[0])?, cause: opt_expr(f[1])? }),
+        .Try | .TryStar => .Try(python.ast.StmtTry {
+            body: d.stmts(mut a, f[0])?, handlers: a.list_handlers(each(d.items(f[1])?, handler_of)?),
+            else_body: d.stmts(mut a, f[2])?, final: d.stmts(mut a, f[3])?, star: cls == .TryStar,
+        }),
+        .Assert => .Assert(python.ast.StmtAssert { cond: expr_of(f[0])?, msg: opt_expr(f[1])? }),
+        .Import => .Import(d.aliases(mut a, f[0])?),
+        .ImportFrom => {
+            let level = int_of(f[2])?
+            if level < 0 || level > std.u32.MAX.to_i64() { fail .Malformed }
+            .ImportFrom(python.ast.StmtImportFrom {
+                module: opt_str(f[0])?, names: d.aliases(mut a, f[1])?, level: level.to_u32(),
+            })
+        },
+        .Global => .Global(d.names(mut a, f[0])?),
+        .Nonlocal => .Nonlocal(d.names(mut a, f[0])?),
+        .Expr => .Expr(expr_of(f[0])?),
+        .Pass => .Pass,
+        .Break => .Break,
+        .Continue => .Continue,
+        _ => fail .Malformed,
+    }
+    new_stmt(mut a, loc, kind)
+}
+
+/// The constant `s` as an expression. A complex with a real part has no literal, so it compiles as
+/// the sum of two.
+priv fn constant(mut a: python.Arena, s: Slot, loc: Loc) -> u32 fails { Fault } {
+    let value: python.ast.Constant = match s {
+        .None => .None,
+        .True => .True,
+        .False => .False,
+        .Ellipsis => .Ellipsis,
+        .Digits(x) => .Int(x),
+        .Float(x) => .Float(x),
+        .Str(x) => .Str(x),
+        .Bytes(x) => .Bytes(x),
+        .Complex(re, im) => {
+            if re.to_bits() != 0 {
+                let left = new_expr(mut a, loc, .Constant(.Float(re)))
+                let right = new_expr(mut a, loc, .Constant(.Imag(im)))
+                return new_expr(mut a, loc, .Binop(python.ast.ExprBinop { op: .Add, left, right }))
+            }
+            .Imag(im)
+        },
+        .Expr(e) => {
+            // A tuple or frozenset constant, whose items took no position of their own.
+            a.exprs[e].line = loc.line
+            a.exprs[e].span = span(loc)
+            return e
+        },
+        _ => fail .Malformed,
+    }
+    new_expr(mut a, loc, .Constant(value))
+}
+
+/// A tuple or frozenset constant of the items of `list` as the expression that builds it.
+priv fn Decoder.constants(d: Decoder, mut a: python.Arena, list: Slot, frozen: bool) -> u32 fails { Fault } {
+    let nowhere = Loc {}
+    let items: Vec<u32> = []
+    for s in d.items(list)? { items.push(constant(mut a, s, nowhere)?) }
+    let tuple = new_expr(mut a, nowhere, .Tuple(a.list_ids(items)))
+    if !frozen { return tuple }
+    let func = new_expr(mut a, nowhere, .Name(a.text(b"frozenset")))
+    let args = a.list_ids([tuple])
+    new_expr(mut a, nowhere, .Call(python.ast.ExprCall { func, args, keywords: python.List { at: 0, n: 0 } }))
+}
+
+/// The one part a FormattedValue or an Interpolation becomes.
+priv fn part(
+    mut a: python.Arena, value: Slot, source: python.Text, conversion: Slot, spec: Slot,
+) -> python.List<python.ast.FString> fails { Fault } {
+    let c = int_of(conversion)?
+    if c != -1 && std.bytes.find_byte(b"sra", 0, 3, std.num.clamp(c, 0, 255).to_u8()) == 3 { fail .Malformed }
+    a.list_f_strings([.Field(python.ast.FStringField {
+        value: expr_of(value)?, conversion: std.num.max(c, 0).to_u8(), spec: opt_expr(spec)?, source,
+    })])
+}
+
+/// The parts of a JoinedStr or a TemplateStr: str constants, and the one-part strings that
+/// FormattedValue and Interpolation nodes become.
+priv fn Decoder.parts(
+    d: Decoder, mut a: python.Arena, s: Slot, template: bool,
+) -> python.List<python.ast.FString> fails { Fault } {
+    let out: Vec<python.ast.FString> = []
+    for i in each(d.items(s)?, expr_of)? {
+        let e = a.exprs[i]
+        match e.kind {
+            .Constant(.Str(text)) => out.push(.Literal(python.ast.FStringLiteral { text, line: e.line, span: e.span })),
+            .Joined(l) if !template => a.list_f_strings_into(l, mut out),
+            .Template(l) if template => a.list_f_strings_into(l, mut out),
+            _ => fail .Malformed,
+        }
+    }
+    a.list_f_strings(out)
+}
+
+priv fn Decoder.comp(d: Decoder, mut a: python.Arena, f: [Slot; 7]) -> python.ast.ExprComp fails { Fault } {
+    python.ast.ExprComp { elt: expr_of(f[0])?, generators: d.generators(mut a, f[1])? }
+}
+
+priv fn Decoder.expr(d: Decoder, mut a: python.Arena, cls: Cls, f: [Slot; 7], loc: Loc) -> u32 fails { Fault } {
+    let kind: python.ast.ExprKind = match cls {
+        .BoolOp => {
+            let op = single_of(f[0])?
+            if op != .And && op != .Or { fail .Malformed }
+            .Boolop(python.ast.ExprBoolop { is_and: op == .And, values: d.exprs(mut a, f[1])? })
+        },
+        .NamedExpr => {
+            let .Name(target) = a.exprs[expr_of(f[0])?].kind else { fail .Malformed }
+            .Named(python.ast.ExprNamed { target, value: expr_of(f[1])? })
+        },
+        .BinOp => .Binop(python.ast.ExprBinop { left: expr_of(f[0])?, op: binop_of(f[1])?, right: expr_of(f[2])? }),
+        .UnaryOp => .Unary(python.ast.ExprUnary { op: unary_of(f[0])?, operand: expr_of(f[1])? }),
+        .Lambda => .Lambda(python.ast.ExprLambda { args: arguments_of(f[0])?, body: expr_of(f[1])? }),
+        .IfExp => .IfExp(python.ast.ExprIfExp {
+            cond: expr_of(f[0])?, body: expr_of(f[1])?, else_body: expr_of(f[2])?,
+        }),
+        .Dict => .Dict(python.ast.ExprDict { keys: d.opt_exprs(mut a, f[0])?, values: d.exprs(mut a, f[1])? }),
+        .Set => .Set(d.exprs(mut a, f[0])?),
+        .ListComp => .ListComp(d.comp(mut a, f)?),
+        .SetComp => .SetComp(d.comp(mut a, f)?),
+        .GeneratorExp => .Generator(d.comp(mut a, f)?),
+        .DictComp => .DictComp(python.ast.ExprDictComp {
+            key: expr_of(f[0])?, value: expr_of(f[1])?, generators: d.generators(mut a, f[2])?,
+        }),
+        .Await => .Await(expr_of(f[0])?),
+        .Yield => .Yield(opt_expr(f[0])?),
+        .YieldFrom => .YieldFrom(expr_of(f[0])?),
+        .Compare => .Compare(python.ast.ExprCompare {
+            left: expr_of(f[0])?, ops: a.list_cmp_ops(each(d.items(f[1])?, cmp_of)?), rights: d.exprs(mut a, f[2])?,
+        }),
+        .Call => .Call(python.ast.ExprCall {
+            func: expr_of(f[0])?, args: d.exprs(mut a, f[1])?, keywords: d.keywords(mut a, f[2])?,
+        }),
+        .FormattedValue => .Joined(part(mut a, f[0], python.NO_TEXT, f[1], f[2])?),
+        .Interpolation => .Template(part(mut a, f[0], str_of(f[1])?, f[2], f[3])?),
+        .JoinedStr => .Joined(d.parts(mut a, f[0], false)?),
+        .TemplateStr => .Template(d.parts(mut a, f[0], true)?),
+        .Constant => return constant(mut a, f[0], loc)?,
+        .Attribute => .Attribute(python.ast.ExprAttribute { value: expr_of(f[0])?, name: str_of(f[1])? }),
+        .Subscript => .Subscript(python.ast.ExprSubscript { value: expr_of(f[0])?, index: expr_of(f[1])? }),
+        .Starred => .Starred(expr_of(f[0])?),
+        .Name => .Name(str_of(f[0])?),
+        .List => .List(d.exprs(mut a, f[0])?),
+        .Tuple => .Tuple(d.exprs(mut a, f[0])?),
+        .Slice => .Slice(python.ast.ExprSlice { lower: opt_expr(f[0])?, upper: opt_expr(f[1])?, step: opt_expr(f[2])? }),
+        _ => fail .Malformed,
+    }
+    new_expr(mut a, loc, kind)
+}
+
+priv fn Decoder.pattern(d: Decoder, mut a: python.Arena, cls: Cls, f: [Slot; 7], loc: Loc) -> u32 fails { Fault } {
+    let kind: python.ast.PatternKind = match cls {
+        .MatchValue => .Value(expr_of(f[0])?),
+        .MatchSingleton => .Singleton(match f[0] {
+            .None => .None,
+            .True => .True,
+            .False => .False,
+            _ => fail .Malformed,
+        }),
+        .MatchSequence => .Sequence(d.patterns(mut a, f[0])?),
+        .MatchMapping => .Mapping(python.ast.PatternMapping {
+            keys: d.exprs(mut a, f[0])?, patterns: d.patterns(mut a, f[1])?, rest: opt_str(f[2])?,
+        }),
+        .MatchClass => .Class(python.ast.PatternClass {
+            cls: expr_of(f[0])?, patterns: d.patterns(mut a, f[1])?, names: d.names(mut a, f[2])?,
+            kw_patterns: d.patterns(mut a, f[3])?,
+        }),
+        .MatchStar => .Star(opt_str(f[0])?),
+        .MatchAs => {
+            let name = opt_str(f[1])?
+            if f[0] is .None { .Capture(name) } else {
+                .As(python.ast.PatternAs { pattern: .Some(pattern_of(f[0])?), name })
+            }
+        },
+        .MatchOr => .Alternatives(d.patterns(mut a, f[0])?),
+        _ => fail .Malformed,
+    }
+    let i = a.new_pattern()
+    a.patterns[i] = python.ast.Pattern { line: loc.line, span: span(loc), kind }
+    i
+}

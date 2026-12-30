@@ -1,0 +1,395 @@
+// Ports src/shell/awk/funcs.zig at 540b43a6: awk's builtin functions as in gawk 5.3. Lengths and
+// positions count characters.
+namespace shell.awk
+
+/// Runs a builtin function on the top `n` entries of the stack and pushes its result.
+fn Machine.builtin(mut m: Machine, mut sh: shell.Shell, which: Builtin, n: u64) needs { shell.Host } fails { shell.Error } {
+    let first = m.stack.len() - n
+    let args = m.stack[first..].to_vec()
+    m.stack.truncate(first)
+    let v = match which {
+        .Length => m.length(args)?
+        .Substr => text(m.substr(args)?)
+        .Index => {
+            let s = m.text_at(args, 0)?
+            let t = m.text_at(args, 1)?
+            let bytes = m.store.bytes(s)
+            if shell.find_text(bytes, 0, m.store.bytes(t)) is .Some(at) { count(char_count(bytes[..at]) + 1) } else { num(0.0) }
+        }
+        .Split => m.split_into(args)?
+        .Sub | .Gsub => m.substitute(args, which == .Gsub)?
+        .Match => m.match_into(args)?
+        .Sprintf => {
+            if args.is_empty() { fail m.fatal(["sprintf: no arguments"]) }
+            let values: Vec<Value> = []
+            for k in 1..args.len() { values.push(m.value_of(args[k])?) }
+            let convfmt = m.special(CONVFMT)?
+            let fmt = m.text_at(args, 0)?
+            let out: Vec<u8> = []
+            sprintf(mut out, m.store.bytes(fmt), values, m.store, m.store.bytes(convfmt))
+            text(m.store.put(out)?)
+        }
+        .Strftime => m.strftime(sh, args)?
+        .Systime => num(shell.div_floor(sh.clock_now(), 1_000_000_000).to_f64())
+        .Fflush => num(0.0)
+        .System => { let t = m.text_at(args, 0)?; num(run_command(mut sh, m.store.bytes(t), "")) }
+        .Close => { let t = m.text_at(args, 0)?; num(m.close(mut sh, m.store.bytes(t).to_vec())) }
+        .Gensub => m.gensub(args)?
+        .Asort | .Asorti => m.sort(args, which == .Asorti)?
+        .Typeof => { let name = m.type_of(args)?; text(m.store.put(name)?) }
+        .IsArray => flag(args.len() > 0 && m.array_if(args[0]) is .Some(_))
+        .ToLower | .ToUpper => {
+            let t = m.text_at(args, 0)?
+            let from = m.store.mark()
+            m.store.append(SCRATCH, t)
+            for i in from..m.store.mark() {
+                let c = m.store.segments[SCRATCH][i]
+                m.store.segments[SCRATCH][i] = if which == .ToUpper { shell.to_upper(c) } else { shell.to_lower(c) }
+            }
+            text(m.store.since(from)?)
+        }
+        .Mktime => { let t = m.text_at(args, 0)?; num(make_time(m.store.bytes(t))) }
+        .Strtonum => { let t = m.text_at(args, 0)?; num(strtonum(m.store.bytes(t))) }
+        .And | .Or | .Xor | .Lshift | .Rshift | .Compl => m.bits(which, args)?
+        _ => m.math(which, args)?
+    }
+    m.push_value(v)?
+}
+
+/// Argument `k`, which is empty if the call lacks it.
+@inline
+priv fn Machine.at(mut m: Machine, args: [Item], k: u64) -> Value fails { shell.Error } {
+    if k < args.len() { m.value_of(args[k])? } else { Value {} }
+}
+
+@inline
+priv fn Machine.text_at(mut m: Machine, args: [Item], k: u64) -> Text fails { shell.Error } {
+    let v = m.at(args, k)?
+    m.to_text(v)?
+}
+
+@inline
+priv fn Machine.number_at(mut m: Machine, args: [Item], k: u64) -> f64 fails { shell.Error } {
+    let v = m.at(args, k)?
+    m.store.number(v)
+}
+
+priv fn Machine.length(mut m: Machine, args: [Item]) -> Value fails { shell.Error } {
+    if args.is_empty() { return count(char_count(m.store.bytes(m.record))) }
+    if m.array_if(args[0]) is .Some(a) { return count(m.arrays[a].count) }
+    let t = m.text_at(args, 0)?
+    count(char_count(m.store.bytes(t)))
+}
+
+priv fn Machine.substr(mut m: Machine, args: [Item]) -> Text fails { shell.Error } {
+    let t = m.text_at(args, 0)?
+    let limit = char_count(m.store.bytes(t)).to_f64() + 1.0
+    let from = m.number_at(args, 1)?.round_ties_even()
+    // A start before the string clips to its first character and keeps the length, as in gawk 5.3.
+    let start = if from > 1.0 { from } else { 1.0 }
+    let end = limit
+    if args.len() > 2 {
+        let n = m.number_at(args, 2)?
+        if n.is_nan() { return Text {} }
+        end = (if from < 1.0 { start } else { from }) + n.round_ties_even()
+        if !(end < limit) { end = limit }
+    }
+    if !(end > start) { return Text {} }
+    let s = m.store.bytes(t)
+    let lo = char_offset(s, (start - 1.0).to_u64())
+    t.part(lo, lo + char_offset(s[lo..], (end - start).to_u64()))
+}
+
+/// The key of the number `k`, from 1.
+fn Machine.count_key(mut m: Machine, k: u64) -> (Text, u32) fails { shell.Error } {
+    while m.counts.len() < k {
+        let out: Vec<u8> = []
+        out.push_u64(m.counts.len() + 1)
+        let key = m.store.put_kept(out)?
+        m.counts.push((key, hash_of(out)))
+    }
+    m.counts[k - 1]
+}
+
+priv fn Machine.split_into(mut m: Machine, args: [Item]) -> Value fails { shell.Error } {
+    if args.len() < 2 { fail m.fatal(["split: requires at least two arguments"]) }
+    let t = m.text_at(args, 0)?
+    let array = m.array_of(args[1])?
+    if args.len() > 2 && args[2] is .Regex(k) {
+        let re = m.literal(k)?
+        m.parts.clear()
+        if t.n > 0 { m.split_by(t, re)? }
+    } else {
+        let fs = if args.len() > 2 { m.text_at(args, 2)? } else { m.special(FS)? }
+        // A separator that is a field splits the record into the parts first.
+        m.parts.clear()
+        m.split(t, fs, false)?
+    }
+    m.clear_array(array)
+    for k in 0..m.parts.len() {
+        let (key, hash) = m.count_key(k + 1)?
+        let v = m.keep(m.store.input(m.parts[k]))?
+        let _ = m.add_element(array, key, hash, v)?
+    }
+    count(m.parts.len())
+}
+
+priv fn Machine.substitute(mut m: Machine, args: [Item], global: bool) -> Value fails { shell.Error } {
+    if args.len() < 3 { fail m.fatal(["sub: requires two or three arguments"]) }
+    let re = m.regex_of(args[0])?
+    let with = m.text_at(args, 1)?
+    let t = m.text_at(args, 2)?
+    let len = t.n.to_u64()
+    let out: Vec<u8> = []
+    let n: u64 = 0
+    let at: u64 = 0
+    let last = std.u64.MAX
+    while at <= len {
+        let .Some(found) = m.find(re, t, at)? else { break }
+        let s = m.store.bytes(t)
+        if found.end == found.start && found.start == last {
+            // An empty match right after another match counts for nothing.
+            if last == len { break }
+            out.push(s[last])
+            at = last + 1
+            continue
+        }
+        out.push_bytes(s[at..found.start])
+        push_replacement(mut out, m.store.bytes(with), s[found.start..found.end])
+        n += 1
+        last = found.end
+        at = found.end
+        if found.end == found.start {
+            if found.start < len { out.push(s[found.start]) }
+            at += 1
+        }
+        if !global { break }
+    }
+    if n == 0 { return num(0.0) }
+    if at < len { out.push_bytes(m.store.bytes(t)[at..]) }
+    if args[2] is .Var(_) | .Elem { .. } | .Field(_) { let new = m.store.put(out)?; m.assign(args[2], text(new))? }
+    count(n)
+}
+
+/// Appends the replacement of `sub`: `&` is the match, and a backslash quotes `&` and itself.
+priv fn push_replacement(mut out: Vec<u8>, with: [u8], found: [u8]) {
+    let i: u64 = 0
+    while i < with.len() {
+        let c = with[i]
+        i += 1
+        if c == '&' { out.push_bytes(found); continue }
+        if c == '\\' && i < with.len() && (with[i] == '&' || with[i] == '\\') { out.push(with[i]); i += 1; continue }
+        out.push(c)
+    }
+}
+
+priv fn Machine.match_into(mut m: Machine, args: [Item]) -> Value fails { shell.Error } {
+    if args.len() < 2 { fail m.fatal(["match: requires two arguments"]) }
+    let t = m.text_at(args, 0)?
+    let re = m.regex_of(args[1])?
+    let array: Option<u32> = .None
+    if args.len() > 2 { let a = m.array_of(args[2])?; m.clear_array(a); array = .Some(a) }
+    let .Some(groups) = m.search(re, t, 0)? else {
+        m.set_global(RSTART, num(0.0))?
+        m.set_global(RLENGTH, num(-1.0))?
+        return num(0.0)
+    }
+    let (start, len) = m.span_of(t, groups[0])
+    m.set_global(RSTART, start)?
+    m.set_global(RLENGTH, len)?
+    let .Some(a) = array else { return start }
+    for k in 0..groups.len() {
+        let .Some(span) = groups[k] else { continue }
+        let separator = m.special(SUBSEP)?
+        let key: Vec<u8> = []
+        key.push_u64(k)
+        let (at, n) = m.span_of(t, .Some(span))
+        let whole = m.store.put(key)?
+        m.put_element(a, whole, m.store.input(t.part(span.start, span.end)))?
+        let parts = m.store.bytes(separator).to_vec()
+        let start_key = m.store.put(shell.concat([key, parts, "start"]))?
+        m.put_element(a, start_key, at)?
+        let length_key = m.store.put(shell.concat([key, parts, "length"]))?
+        m.put_element(a, length_key, n)?
+    }
+    start
+}
+
+/// Where a span of a text starts, from 1, and its length, in characters.
+priv fn Machine.span_of(m: Machine, t: Text, span: Option<shell.regex.Span>) -> (Value, Value) {
+    let .Some(at) = span else { return (num(0.0), num(-1.0)) }
+    let s = m.store.bytes(t)
+    (count(char_count(s[..at.start]) + 1), count(char_count(s[at.start..at.end])))
+}
+
+priv fn Machine.math(mut m: Machine, which: Builtin, args: [Item]) -> Value fails { shell.Error } {
+    let x = m.number_at(args, 0)?
+    num(match which {
+        .Sin => signed(x, js.natives.sin(x))
+        .Cos => signed(x, js.natives.cos(x))
+        .Atan2 => libm.atan2(x, m.number_at(args, 1)?)
+        .Exp => libm.exp(x)
+        .Log => signed(x, js.natives.log(x))
+        .Sqrt => x.sqrt()
+        .Int => x.trunc()
+        .Rand => m.rand()
+        _ => {
+            let old = m.seed
+            m.seed = if args.is_empty() { 0.0 } else { x.trunc() }
+            m.random = bound(m.seed, -9e18, 9e18).to_i64().to_u64()
+            old
+        }
+    })
+}
+
+/// A number in 0..1 from a linear congruential generator of 64 bits.
+@overflow(wrap)
+priv fn Machine.rand(mut m: Machine) -> f64 {
+    m.random = m.random * 6364136223846793005 + 1442695040888963407
+    (m.random >> 11).to_f64() / 9007199254740992.0
+}
+
+priv fn Machine.bits(mut m: Machine, which: Builtin, args: [Item]) -> Value fails { shell.Error } {
+    let x = to_bits(m.number_at(args, 0)?)
+    if which == .Compl { return count((x ^ std.u64.MAX) & (1 << 53) - 1) }
+    let y = to_bits(m.number_at(args, 1)?)
+    if which == .Lshift { return count(x << std.num.min(y, 63)) }
+    if which == .Rshift { return count(x >> std.num.min(y, 63)) }
+    for k in 1..args.len() {
+        let v = to_bits(m.number_at(args, k)?)
+        x = if which == .And { x & v } else if which == .Or { x | v } else { x ^ v }
+    }
+    count(x)
+}
+
+priv fn to_bits(x: f64) -> u64 { if !(x >= 0.0) || x.is_infinite() { 0 } else { x.trunc().min(1.8e19).to_u64() } }
+
+priv fn Machine.type_of(mut m: Machine, args: [Item]) -> str fails { shell.Error } {
+    if args.is_empty() { return "untyped" }
+    if m.array_if(args[0]) is .Some(_) { return "array" }
+    if args[0] is .Regex(_) { return "regexp" }
+    let v = m.value_of(args[0])?
+    match v.kind {
+        .Unset => if args[0] is .Elem { .. } { "unassigned" } else { "untyped" }
+        .Number => "number"
+        .Text => "string"
+        .Numeric => "strnum"
+    }
+}
+
+/// The number that a text starts with, which can be hexadecimal or octal.
+priv fn strtonum(text: [u8]) -> f64 {
+    let t = shell.trim(text, " \t\n")
+    let hex = t.len() > 2 && t[0] == '0' && (t[1] | 32) == 'x'
+    if !hex && !(t.len() > 1 && t[0] == '0' && shell.is_digit(t[1])) { return prefix_number(t) }
+    let base: u64 = if hex { 16 } else { 8 }
+    let i: u64 = if hex { 2 } else { 1 }
+    let n: u64 = 0
+    while i < t.len() {
+        let c = t[i] | 32
+        let digit = if shell.is_digit(t[i]) { t[i] - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10 } else { 16 }
+        if digit.to_u64() >= base { break }
+        if n >= 1 << 60 && n / (std.u64.MAX / base + 1) != 0 { return 0.0 }
+        n = n * base + digit.to_u64()
+        i += 1
+    }
+    n.to_f64()
+}
+
+priv fn Machine.strftime(mut m: Machine, sh: shell.Shell, args: [Item]) -> Value fails { shell.Error } {
+    let fmt = if args.is_empty() { b"%a %b %e %H:%M:%S %Z %Y".to_vec() } else { let t = m.text_at(args, 0)?; m.store.bytes(t).to_vec() }
+    let at = shell.div_floor(sh.clock_now(), 1_000_000_000)
+    if args.len() > 1 { at = bound(m.number_at(args, 1)?.trunc(), -1e15, 1e15).to_i64() }
+    let out: Vec<u8> = []
+    shell.strftime(mut out, fmt, at)
+    text(m.store.put(out)?)
+}
+
+/// The time of `YYYY MM DD HH MM SS`, or -1.
+@overflow(wrap)
+priv fn make_time(s: [u8]) -> f64 {
+    let parts: Vec<i64> = []
+    let i: u64 = 0
+    while parts.len() < 6 {
+        while i < s.len() && is_blank(s[i]) { i += 1 }
+        let from = i
+        while i < s.len() && !is_blank(s[i]) { i += 1 }
+        let .Some(n) = shell.parse_i64(s[from..i]) else { return -1.0 }
+        parts.push(n)
+    }
+    (shell.date.plain_day(parts[0], parts[1], parts[2]) * 86400 + parts[3] * 3600 + parts[4] * 60 + parts[5]).to_f64()
+}
+
+priv fn Machine.gensub(mut m: Machine, args: [Item]) -> Value fails { shell.Error } {
+    if args.len() < 3 { fail m.fatal(["gensub: requires three or four arguments"]) }
+    let re = m.regex_of(args[0])?
+    let with = m.text_at(args, 1)?
+    let how_text = m.text_at(args, 2)?
+    let t = if args.len() > 3 { m.text_at(args, 3)? } else { m.record }
+    let how = m.store.bytes(how_text)
+    let global = how.len() > 0 && (how[0] | 32) == 'g'
+    let which = if global { 0u64 } else { prefix_number(how).max(1.0).min(1e18).to_u64() }
+    let len = t.n.to_u64()
+    let out: Vec<u8> = []
+    let at: u64 = 0
+    let seen: u64 = 0
+    while at <= len {
+        let .Some(groups) = m.search(re, t, at)? else { break }
+        let .Some(found) = groups[0] else { break }
+        let s = m.store.bytes(t)
+        seen += 1
+        out.push_bytes(s[at..found.start])
+        if global || seen == which { push_general(mut out, m.store.bytes(with), s, groups) } else { out.push_bytes(s[found.start..found.end]) }
+        at = found.end
+        if found.end == found.start {
+            if found.start < len { out.push(s[found.start]) }
+            at += 1
+        }
+        if !global && seen >= which { break }
+    }
+    if at < len { out.push_bytes(m.store.bytes(t)[at..]) }
+    text(m.store.put(out)?)
+}
+
+/// Appends the replacement of `gensub`, where a backslash and a digit name a group.
+priv fn push_general(mut out: Vec<u8>, with: [u8], s: [u8], groups: [Option<shell.regex.Span>]) {
+    let i: u64 = 0
+    while i < with.len() {
+        let c = with[i]
+        i += 1
+        let group = if c == '&' { 0u64 } else { std.u64.MAX }
+        if c == '\\' && i < with.len() {
+            c = with[i]
+            i += 1
+            if shell.is_digit(c) { group = (c - '0').to_u64() }
+        }
+        if group == std.u64.MAX { out.push(c); continue }
+        if group < groups.len() && groups[group] is .Some(g) { out.push_bytes(s[g.start..g.end]) }
+    }
+}
+
+/// Fills an array with the sorted values or keys of another, under the keys 1 to n.
+priv fn Machine.sort(mut m: Machine, args: [Item], keys: bool) -> Value fails { shell.Error } {
+    if args.is_empty() { fail m.fatal(["asort: requires an array"]) }
+    let from = m.array_of(args[0])?
+    let to = if args.len() > 1 { m.array_of(args[1])? } else { from }
+    let values: Vec<Value> = []
+    for e in m.arrays[from].entries { if e.live { values.push(if keys { text(e.key) } else { e.value }) } }
+    values.sort_by({ x, y => sort_order(m.store, x, y) })
+    m.clear_array(to)
+    for k in 0..values.len() {
+        let (key, hash) = m.count_key(k + 1)?
+        let _ = m.add_element(to, key, hash, values[k])?
+    }
+    count(values.len())
+}
+
+/// Numbers come before strings.
+priv fn sort_order(s: Store, x: Value, y: Value) -> std.Ordering {
+    if (x.kind == .Text) != (y.kind == .Text) { return if y.kind == .Text { .Less } else { .Greater } }
+    s.compare(x, y, Text {})
+}
+
+/// The result of a function of `x`. awk prints the sign of a NaN: that of `x`, or the one that the
+/// processor sets when no result is valid.
+priv fn signed(x: f64, result: f64) -> f64 { if !result.is_nan() { result } else if x.is_nan() { x } else { f64.from_bits(0xfff8_0000_0000_0000) } }

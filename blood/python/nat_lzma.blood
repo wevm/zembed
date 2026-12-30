@@ -1,7 +1,116 @@
-// Will port src/python/nat_lzma.zig at 540b43a6.
+// Ports src/python/nat_lzma.zig at 540b43a6.
+//
+// The byte work behind `lib/_lzma.py`: the `.xz` and legacy `.lzma` formats and raw LZMA1 and LZMA2
+// streams, which `python.lzma` reads and writes. These natives keep no state between calls. A
+// decompressor object keeps the compressed input of its stream and decodes it again from the start.
 namespace python.nat_lzma
+
+// The formats, numbered as `lib/_lzma.py` passes them.
+const XZ: i64 = 1
+const ALONE: i64 = 2
+const RAW: i64 = 3
+
+/// The options of a raw LZMA1 stream.
+@derive(Copy)
+struct Lzma1 { props: python.lzma.Props, dict_size: u32 }
+
+/// The LZMA1 options `(lc, lp, pb, dict_size)`, or none for None.
+priv fn lzma1_arg(mut vm: python.Vm, v: python.Value) -> Option<Lzma1> fails { python.Error } {
+    if v == python.NONE { return .None }
+    if python.nat_bin.kind_of(vm, v) != .Some(.Tuple) { fail vm.type_error(b"LZMA1 options must be a tuple") }
+    let items = python.object.tuple_items(vm, v.as_ref())
+    if items.n != 4 { fail vm.type_error(b"LZMA1 options take 4 items") }
+    let n: [i64; 4] = [0; 4]
+    for i: u32 in 0..4 { n[i] = python.num.to_i64(vm, vm.heap.at(items, i)).unwrap_or(-1) }
+    let bits_fit = n[0] >= 0 && n[1] >= 0 && n[2] >= 0 && n[2] <= 4 && n[0] <= 4 && n[1] <= 4 && n[0] + n[1] <= 4
+    if !bits_fit || n[3] < 0 || n[3] > 0xffff_ffff {
+        fail vm.raise_msg(.ValueError, b"Invalid or unsupported options")
+    }
+    let props = python.lzma.Props { lc: n[0].to_u8(), lp: n[1].to_u8(), pb: n[2].to_u8() }
+    .Some(Lzma1 { props, dict_size: std.num.max(0x1000, n[3]).to_u32() })
+}
+
+/// `lzma_decode(data, format, lzma1)`: decodes the stream at the start of `data` and returns
+/// `(status, output, consumed, check)`. Status 0 means that the stream ended after `consumed` bytes, and
+/// 1 that it needs more input. -3 stands for invalid data, and -1 for a feature that the decoder lacks.
+priv fn decode(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"lzma_decode", 3, 3)?
+    let data = python.nat_bin.bytes_arg(mut vm, a.at(vm, 0))?
+    let format = python.num.to_i64(vm, a.at(vm, 1)).unwrap_or(0)
+    let options = lzma1_arg(mut vm, a.at(vm, 2))?
+    if format < XZ || format > RAW { fail vm.raise_msg(.ValueError, b"bad format") }
+    vm.charge(data.n.to_u64() / 2 + 16)?
+    let out: Vec<u8> = []
+    match try decode_as(vm.heap.view(data), format, options, mut out) {
+        .Ok(done) => result(mut vm, 0, out, done)?,
+        // The output so far stays a prefix of the whole, as liblzma emits it before a check.
+        .Err(.More) => result(mut vm, 1, out, NOTHING)?,
+        .Err(.Corrupt) => result(mut vm, -3, [], NOTHING)?,
+        .Err(.Unsupported) => result(mut vm, -1, [], NOTHING)?,
+    }
+}
+
+const NOTHING: python.lzma.Decoded = python.lzma.Decoded { used: 0, check: 0 }
+
+priv fn decode_as(
+    data: [u8], format: i64, options: Option<Lzma1>, mut out: Vec<u8>,
+) -> python.lzma.Decoded fails { python.lzma.Fault } {
+    if format == XZ { return python.lzma.decode_xz(data, mut out)? }
+    let used = if format == ALONE {
+        python.lzma.decode_alone(data, mut out)?
+    } else if options is .Some(o) {
+        python.lzma.decode_lzma1(data, 0, o.props, o.dict_size, mut out)?
+    } else {
+        python.lzma.decode_lzma2(data, 0, mut out)?
+    }
+    python.lzma.Decoded { used, check: 0 }
+}
+
+priv fn result(
+    mut vm: python.Vm, status: i64, out: [u8], done: python.lzma.Decoded,
+) -> python.Value fails { python.Error } {
+    let bytes = python.seq.new_bytes(mut vm, out)?
+    let used = python.num.from_u64(mut vm, done.used)?
+    python.nat_bin.new_tuple(mut vm, [python.int(status), bytes, used, python.int(done.check.to_i64())])?
+}
+
+/// `lzma_encode(data, format, check, lzma1)`: the whole stream of `data` in the `.xz` format, raw LZMA2
+/// for format 3, or with `lzma1` options a raw LZMA1 stream, or the legacy format 2 with its header.
+priv fn encode(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"lzma_encode", 4, 4)?
+    let data = python.nat_bin.bytes_arg(mut vm, a.at(vm, 0))?
+    let format = python.num.to_i64(vm, a.at(vm, 1)).unwrap_or(0)
+    let check = python.num.to_i64(vm, a.at(vm, 2)).unwrap_or(99)
+    let options = lzma1_arg(mut vm, a.at(vm, 3))?
+    if format < XZ || format > RAW || format == ALONE && options.is_none() {
+        fail vm.raise_msg(.ValueError, b"bad format")
+    }
+    if check != 0 && check != 1 && check != 4 && check != 10 { fail vm.raise_msg(.ValueError, b"bad check") }
+    vm.charge(data.n.to_u64() / 4 + 16)?
+    let out: Vec<u8> = []
+    let bytes = vm.heap.view(data)
+    if options is .Some(o) {
+        let p = o.props
+        if format == ALONE {
+            out.push((p.pb * 5 + p.lp) * 9 + p.lc)
+            out.push_u32_le(o.dict_size)
+            // The size is unknown, so the stream ends with a marker.
+            out.push_u64_le(~0)
+        }
+        python.lzma.encode_lzma1(mut out, bytes, p)
+    } else if format == RAW {
+        python.lzma.store_lzma2(mut out, bytes)
+    } else {
+        python.lzma.encode_xz(mut out, bytes, check.to_u8())
+    }
+    python.seq.new_bytes(mut vm, out)?
+}
 
 /// Runs the native at `id` among this file's entries.
 pub fn native(mut vm: python.Vm, id: u32, a: python.call.Args) -> python.Value fails { python.Error } {
-    fail python.natives.missing(mut vm, id, a)
+    match id {
+        0 => decode(mut vm, a)?,
+        1 => encode(mut vm, a)?,
+        _ => fail python.natives.missing(mut vm, id, a),
+    }
 }

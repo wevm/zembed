@@ -1,0 +1,159 @@
+namespace python.codecs
+
+fn text(mut t: std.Tape, surrogates: bool) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for _ in 0..t.uint_span(0, 30) {
+        python.text.push_cp(mut out, match t.pick(5) {
+            0 | 1 => t.uint_span(0, 0x7f).to_u32(),
+            2 => t.uint_span(0x80, 0xffff - 0x2000).to_u32() % 0xd800,
+            3 => t.uint_span(0x10000, 0x10ffff).to_u32(),
+            _ => if surrogates { t.uint_span(0xd800, 0xdfff).to_u32() } else { t.uint_span(0x5c, 0x7e).to_u32() },
+        })
+    }
+    out
+}
+
+const UNICODE: [Codec; 8] = [.Utf8, .Utf16Le, .Utf16Be, .Utf32Le, .Utf32Be, .Utf7, .UnicodeEscape, .RawUnicodeEscape]
+
+fn round_trips(bug: bool) -> verify.Proof<()> {
+    verify.check(.{ name: "codecs", seed: 31, trials: 1500 }) { mut t =>
+        let codec = UNICODE[t.pick(8)]
+        let plain = text(mut t, false)
+        // The raw codec leaves a backslash as it is, so `\u` in the text would change.
+        if codec is .RawUnicodeEscape { for i in 0..plain.len() { if plain[i] == '\\' { plain[i] = '/' } } }
+        let bytes: Vec<u8> = []
+        let packed = encode(codec, plain, 0, .Strict, mut bytes)
+        let names = python.ucd.Database {}
+        let back: Vec<u8> = []
+        if bug && codec is .Utf16Be { codec = .Utf16Le }
+        let read = decode(codec, bytes, 0, true, .Strict, mut names, mut back)
+        packed == Outcome { at: python.text.count_chars(plain).to_u64() } && read == Outcome { at: bytes.len() } && back == plain
+    }
+}
+
+test "decoding gives back encoded text" { round_trips(false).assert_ok() }
+
+test "the round trip catches swapped bytes" { verify.breaks("swap", round_trips(true), .{}).assert_caught() }
+
+// A decoder that reads its input in two parts, as a stream reader does, writes the same text.
+fn parts_agree(bug: bool) -> verify.Proof<()> {
+    verify.check(.{ name: "parts", seed: 32, trials: 1500 }) { mut t =>
+        let codec = UNICODE[t.pick(8)]
+        let bytes: Vec<u8> = []
+        let _ = encode(codec, text(mut t, true), 0, .SurrogatePass, mut bytes)
+        if t.bool() && bytes.len() > 0 { bytes[t.pick(bytes.len())] = t.pick(256).to_u8() }
+        let names = python.ucd.Database {}
+        let whole: Vec<u8> = []
+        let all = decode(codec, bytes, 0, true, .Strict, mut names, mut whole)
+        let parts: Vec<u8> = []
+        let cut = t.uint_span(0, bytes.len())
+        let first = decode(codec, bytes[0..cut], 0, bug, .Strict, mut names, mut parts)
+        if first.stop is .Some(_) { return bug == false && first.stop == all.stop && parts == whole || first.at == all.at }
+        let rest = decode(codec, bytes, first.at, true, .Strict, mut names, mut parts)
+        rest.at == all.at && rest.stop == all.stop && parts == whole
+    }
+}
+
+test "a cut sequence waits for the rest" { parts_agree(false).assert_ok() }
+
+test "the law of parts catches a decoder that ends at the cut" {
+    verify.breaks("final", parts_agree(true), .{}).assert_caught()
+}
+
+// Any bytes survive a decode and an encode under `surrogateescape` (PEP 383).
+test "surrogateescape keeps every byte" (seed: u64, mut t: std.Tape) {
+    let bytes = t.bytes(80)
+    let names = python.ucd.Database {}
+    for codec in [Codec.Utf8, Codec.Ascii] {
+        let middle: Vec<u8> = []
+        assert decode(codec, bytes, 0, true, .SurrogateEscape, mut names, mut middle) == Outcome { at: bytes.len() }
+        let back: Vec<u8> = []
+        assert encode(codec, middle, 0, .SurrogateEscape, mut back).stop is .None
+        assert back == bytes
+    }
+}
+
+test "any bytes decode or stop at an error" (seed: u64, mut t: std.Tape) {
+    let codec = UNICODE[t.pick(8)]
+    let data: Vec<u8> = []
+    for _ in 0..t.uint_span(0, 40) { data.push(if t.bool() { "\\xuUN{}+-0aF7".byte(t.pick(13)) } else { t.pick(256).to_u8() }) }
+    let handlers: [Handler; 5] = [.Strict, .Ignore, .Replace, .BackslashReplace, .SurrogatePass]
+    let names = python.ucd.Database {}
+    let out: Vec<u8> = []
+    let r = decode(codec, data, 0, t.bool(), handlers[t.pick(5)], mut names, mut out)
+    assert r.at <= data.len()
+    if r.stop is .Some(stop) { assert stop.start < stop.end && stop.end <= data.len() }
+    let again: Vec<u8> = []
+    assert encode(.Utf8, out, 0, .SurrogatePass, mut again).at == python.text.count_chars(out).to_u64()
+    assert again == out
+}
+
+// Python 3: `bytes(range(256)).decode('latin1')` and the messages of its codecs.
+test "errors name CPython's ranges and reasons" {
+    let names = python.ucd.Database {}
+    let out: Vec<u8> = []
+    let cases: [(Codec, str, u64, u64, str); 6] = [
+        (.Utf8, "a\u{e9}", 1, 2, "unexpected end of data"), (.Ascii, "a\u{e9}", 1, 2, "ordinal not in range(128)"),
+        (.Utf16Le, "abc", 2, 3, "truncated data"), (.UnicodeEscape, "a\\x1", 1, 4, "truncated \\xXX escape"),
+        (.UnicodeEscape, "\\N{NO SUCH}", 0, 11, "unknown Unicode character name"),
+        (.Utf7, "+A", 0, 2, "unterminated shift sequence"),
+    ]
+    for (codec, data, start, end, reason) in cases {
+        let bytes: Vec<u8> = []
+        bytes.push_bytes(data)
+        if codec is .Utf8 { bytes.truncate(bytes.len() - 1) }
+        let r = decode(codec, bytes, 0, true, .Strict, mut names, mut out)
+        let .Some(stop) = r.stop else { assert false
+            return }
+        assert stop.start == start
+        assert stop.end == end
+        assert stop.reason.eq(reason)
+    }
+}
+
+test "a charmap encodes what its table decodes" {
+    let table: Vec<u8> = []
+    for i in 0..256 { python.text.push_cp(mut table, if i < 128 { i.to_u32() } else { 0x400 + i.to_u32() }) }
+    let .Some(map) = charmap_build(table) else { assert false
+        return }
+    let out: Vec<u8> = []
+    let data: [u8; 4] = [0, 65, 128, 255]
+    assert charmap_decode(data, table, 0, mut out) == Outcome { at: 4 }
+    let back: Vec<u8> = []
+    assert charmap_encode(out, map, 0, mut back) == Outcome { at: 4 }
+    assert back == data.to_vec()
+    let stop = charmap_encode("ab\u{e9}\u{e8}c", map, 0, mut back).stop
+    assert stop == .Some(Stop { start: 2, end: 4, reason: "character maps to <undefined>" })
+}
+
+test "bytes escapes read back" (seed: u64, mut t: std.Tape) {
+    let data = t.bytes(60)
+    let shown: Vec<u8> = []
+    escape_encode(data, mut shown)
+    let back: Vec<u8> = []
+    assert (try escape_decode(shown, "strict", mut back)) == .Ok(.None)
+    assert back == data
+}
+
+test "encoding names" {
+    assert builtin_named("UTF-8") == .Some(Builtin { codec: .Utf8 })
+    assert builtin_named("utf_16") == .Some(Builtin { codec: .Utf16Le, mark: true })
+    assert builtin_named("latin 2") == .None
+    let out: Vec<u8> = []
+    normalize_name("--ISO 8859--1.x-", mut out)
+    assert out[0..].eq("ISO_8859_1.x")
+}
+
+test "the offset of a code point is where a walk reaches it" {
+    verify.property(seed: 35, trials: 1000) { mut t =>
+        let plain = text(mut t, true)
+        let at: u64 = 0
+        let index: u64 = 0
+        while at < plain.len() {
+            if python.text.offset_in(plain, index.to_u32()) != at { return false }
+            let _ = python.text.next_cp(plain, mut at)
+            index += 1
+        }
+        python.text.offset_in(plain, index.to_u32()) == plain.len() && python.text.offset_in(plain, (index + 9).to_u32()) == plain.len()
+    }
+}

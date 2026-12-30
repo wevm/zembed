@@ -174,6 +174,7 @@ fn json_member(vm: js.Vm, v: js.Value, i: u32) -> Option<js.Value> {
 }
 
 fn image_sha256(mut vm: js.Vm, input: js.Value) -> js.Value fails { js.Error } {
+    if !js.CUSTOM_IMAGE { fail vm.throw_type("no custom image") }
     if !js.typed.is_typed(vm, input) || js.typed.kind_of(vm, input) != .Uint8 {
         fail vm.throw_type("expected a Uint8Array")
     }

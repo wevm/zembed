@@ -285,8 +285,8 @@ pub struct Compiler {
     nesting: u32 = 0
     /// The source index each function records.
     source: u32 = 0
-    /// Whether the build compiles ES modules for a linker (`Vm.modules`).
-    modules: bool = false
+    /// `Vm.modules`, which `Compiler.modules` reads.
+    with_modules: bool = false
     /// Without an image hook, the source range of the first unavailable module's name, which a
     /// clean parse reports.
     import_from: u32 = 0xFFFF_FFFF
@@ -294,7 +294,7 @@ pub struct Compiler {
     image_import: bool = false
     image_bindings: Vec<ImageBinding> = []
     is_module: bool = false
-    typed: bool = false
+    types: bool = false
     /// Where the first arm of a ternary starts: a return annotation there competes with its
     /// colon.
     arm_start: u32 = 0xFFFF_FFFF
@@ -357,6 +357,14 @@ priv fn bytes_of(text: str) -> Vec<u8> {
 /// The key of `name` in scope or function `at`.
 @inline
 priv fn key_of(at: u64, name: u32) -> u64 { (at << 32) | name.to_u64() }
+
+/// Whether the source may hold TypeScript types.
+@inline(always)
+pub fn Compiler.typed(c: Compiler) -> bool { js.TYPESCRIPT && c.types }
+
+/// Whether the build compiles ES modules for a linker.
+@inline(always)
+pub fn Compiler.modules(c: Compiler) -> bool { js.MODULES && c.with_modules }
 
 /// The declaration of `name` in scope `s`, or `NONE`.
 @inline

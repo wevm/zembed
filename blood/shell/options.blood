@@ -1,0 +1,255 @@
+// The options of `set -o` and `shopt`: the parts of src/shell/builtins.zig and `setOption` to
+// `setFlag` of src/shell/interp.zig at 6818f0cd.
+namespace shell
+
+/// The names `set -o` lists, in order.
+pub const SET_OPTIONS: [[u8]; 27] = [
+    b"allexport", b"braceexpand", b"emacs", b"errexit", b"errtrace", b"functrace", b"hashall", b"histexpand",
+    b"history", b"ignoreeof", b"interactive-comments", b"keyword", b"monitor", b"noclobber", b"noexec", b"noglob",
+    b"nolog", b"notify", b"nounset", b"onecmd", b"physical", b"pipefail", b"posix", b"privileged", b"verbose",
+    b"vi", b"xtrace",
+]
+/// The names `shopt` lists, in order. An option without a field of `Options` has a bit of its
+/// place here, which says whether it differs from its default.
+pub const SHOPT_NAMES: [[u8]; 59] = [
+    b"array_expand_once", b"assoc_expand_once", b"autocd", b"bash_source_fullpath", b"cdable_vars", b"cdspell",
+    b"checkhash", b"checkjobs", b"checkwinsize", b"cmdhist", b"compat31", b"compat32", b"compat40", b"compat41",
+    b"compat42", b"compat43", b"compat44", b"complete_fullquote", b"direxpand", b"dirspell", b"dotglob",
+    b"execfail", b"expand_aliases", b"extdebug", b"extglob", b"extquote", b"failglob", b"force_fignore",
+    b"globasciiranges", b"globskipdots", b"globstar", b"gnu_errfmt", b"histappend", b"histreedit", b"histverify",
+    b"hostcomplete", b"huponexit", b"inherit_errexit", b"interactive_comments", b"lastpipe", b"lithist",
+    b"localvar_inherit", b"localvar_unset", b"login_shell", b"mailwarn", b"no_empty_cmd_completion", b"nocaseglob",
+    b"nocasematch", b"noexpand_translation", b"nullglob", b"patsub_replacement", b"progcomp", b"progcomp_alias",
+    b"promptvars", b"restricted_shell", b"shift_verbose", b"sourcepath", b"varredir_close", b"xpg_echo",
+]
+const SHOPT_DEFAULTS: [[u8]; 9] = [
+    b"checkwinsize", b"cmdhist", b"complete_fullquote", b"force_fignore", b"globasciiranges", b"hostcomplete",
+    b"interactive_comments", b"progcomp", b"promptvars",
+]
+
+/// Sets the field that option `name` has, or returns false.
+priv fn set_field(mut o: Options, name: [u8], on: bool) -> bool {
+    if name == b"errexit" { o.errexit = on; return true }
+    if name == b"nounset" { o.nounset = on; return true }
+    if name == b"xtrace" { o.xtrace = on; return true }
+    if name == b"pipefail" { o.pipefail = on; return true }
+    if name == b"noglob" { o.noglob = on; return true }
+    if name == b"noclobber" { o.noclobber = on; return true }
+    if name == b"allexport" { o.allexport = on; return true }
+    if name == b"verbose" { o.verbose = on; return true }
+    if name == b"noexec" { o.noexec = on; return true }
+    if name == b"posix" { o.posix = on; return true }
+    if name == b"braceexpand" { o.braceexpand = on; return true }
+    if name == b"hashall" { o.hashall = on; return true }
+    if name == b"errtrace" { o.errtrace = on; return true }
+    if name == b"functrace" { o.functrace = on; return true }
+    if name == b"keyword" { o.keyword = on; return true }
+    if name == b"onecmd" { o.onecmd = on; return true }
+    if name == b"physical" { o.physical = on; return true }
+    if name == b"notify" { o.notify = on; return true }
+    if name == b"privileged" { o.privileged = on; return true }
+    if name == b"monitor" { o.monitor = on; return true }
+    if name == b"histexpand" { o.histexpand = on; return true }
+    if name == b"history" { o.history = on; return true }
+    if name == b"dotglob" { o.dotglob = on; return true }
+    if name == b"expand_aliases" { o.expand_aliases = on; return true }
+    if name == b"extglob" { o.extglob = on; return true }
+    if name == b"extquote" { o.extquote = on; return true }
+    if name == b"failglob" { o.failglob = on; return true }
+    if name == b"globskipdots" { o.globskipdots = on; return true }
+    if name == b"globstar" { o.globstar = on; return true }
+    if name == b"inherit_errexit" { o.inherit_errexit = on; return true }
+    if name == b"lastpipe" { o.lastpipe = on; return true }
+    if name == b"nocaseglob" { o.nocaseglob = on; return true }
+    if name == b"nocasematch" { o.nocasematch = on; return true }
+    if name == b"nullglob" { o.nullglob = on; return true }
+    if name == b"patsub_replacement" { o.patsub_replacement = on; return true }
+    if name == b"shift_verbose" { o.shift_verbose = on; return true }
+    if name == b"sourcepath" { o.sourcepath = on; return true }
+    if name == b"xpg_echo" { o.xpg_echo = on; return true }
+    false
+}
+
+priv fn get_field(o: Options, name: [u8]) -> Option<bool> {
+    if name == b"errexit" { return .Some(o.errexit) }
+    if name == b"nounset" { return .Some(o.nounset) }
+    if name == b"xtrace" { return .Some(o.xtrace) }
+    if name == b"pipefail" { return .Some(o.pipefail) }
+    if name == b"noglob" { return .Some(o.noglob) }
+    if name == b"noclobber" { return .Some(o.noclobber) }
+    if name == b"allexport" { return .Some(o.allexport) }
+    if name == b"verbose" { return .Some(o.verbose) }
+    if name == b"noexec" { return .Some(o.noexec) }
+    if name == b"posix" { return .Some(o.posix) }
+    if name == b"braceexpand" { return .Some(o.braceexpand) }
+    if name == b"hashall" { return .Some(o.hashall) }
+    if name == b"errtrace" { return .Some(o.errtrace) }
+    if name == b"functrace" { return .Some(o.functrace) }
+    if name == b"keyword" { return .Some(o.keyword) }
+    if name == b"onecmd" { return .Some(o.onecmd) }
+    if name == b"physical" { return .Some(o.physical) }
+    if name == b"notify" { return .Some(o.notify) }
+    if name == b"privileged" { return .Some(o.privileged) }
+    if name == b"monitor" { return .Some(o.monitor) }
+    if name == b"histexpand" { return .Some(o.histexpand) }
+    if name == b"history" { return .Some(o.history) }
+    if name == b"emacs" { return .Some(o.emacs) }
+    if name == b"vi" { return .Some(o.vi) }
+    if name == b"dotglob" { return .Some(o.dotglob) }
+    if name == b"expand_aliases" { return .Some(o.expand_aliases) }
+    if name == b"extglob" { return .Some(o.extglob) }
+    if name == b"extquote" { return .Some(o.extquote) }
+    if name == b"failglob" { return .Some(o.failglob) }
+    if name == b"globskipdots" { return .Some(o.globskipdots) }
+    if name == b"globstar" { return .Some(o.globstar) }
+    if name == b"inherit_errexit" { return .Some(o.inherit_errexit) }
+    if name == b"lastpipe" { return .Some(o.lastpipe) }
+    if name == b"nocaseglob" { return .Some(o.nocaseglob) }
+    if name == b"nocasematch" { return .Some(o.nocasematch) }
+    if name == b"nullglob" { return .Some(o.nullglob) }
+    if name == b"patsub_replacement" { return .Some(o.patsub_replacement) }
+    if name == b"shift_verbose" { return .Some(o.shift_verbose) }
+    if name == b"sourcepath" { return .Some(o.sourcepath) }
+    if name == b"xpg_echo" { return .Some(o.xpg_echo) }
+    .None
+}
+
+priv fn is_shopt_field(name: [u8]) -> bool {
+    among(name, [
+        "dotglob", "expand_aliases", "extglob", "extquote", "failglob", "globskipdots", "globstar",
+        "inherit_errexit", "lastpipe", "nocaseglob", "nocasematch", "nullglob", "patsub_replacement",
+        "shift_verbose", "sourcepath", "xpg_echo",
+    ])
+}
+
+priv fn shopt_index(name: [u8]) -> Option<u64> {
+    for i in 0..SHOPT_NAMES.len() { if SHOPT_NAMES[i] == name { return .Some(i) } }
+    .None
+}
+
+pub fn shopt_known(name: [u8]) -> bool { shopt_index(name) is .Some(_) }
+
+/// Whether the `shopt` option `name` is on.
+pub fn Shell.shopt(sh: Shell, name: [u8]) -> bool {
+    if is_shopt_field(name) { return get_field(sh.env.options, name) ?? false }
+    let .Some(i) = shopt_index(name) else { return false }
+    (sh.env.options.bits >> i & 1 != 0) != among(name, SHOPT_DEFAULTS)
+}
+
+pub fn Shell.set_shopt(mut sh: Shell, name: [u8], on: bool) {
+    if is_shopt_field(name) { let _ = set_field(mut sh.env.options, name, on); return }
+    let .Some(i) = shopt_index(name) else { return }
+    if sh.shopt(name) != on { sh.env.options.bits ^= 1u64 << i }
+    if name == b"extdebug" {
+        sh.env.options.functrace = on
+        sh.env.options.errtrace = on
+    }
+}
+
+/// Whether the `set -o` option `name` is on.
+pub fn Shell.option_on(sh: Shell, name: [u8]) -> bool {
+    if is_shopt_field(name) { return false }
+    get_field(sh.env.options, name) ?? (name == b"interactive-comments")
+}
+
+/// Sets the `set -o` option `name`. Returns false if there is none.
+pub fn Shell.set_option(mut sh: Shell, name: [u8], on: bool) -> bool {
+    if name == b"vi" || name == b"emacs" {
+        sh.env.options.vi = name == b"vi" && on
+        sh.env.options.emacs = name == b"emacs" && on
+        return true
+    }
+    if among(name, ["ignoreeof", "interactive-comments", "nolog"]) { return true }
+    !is_shopt_field(name) && set_field(mut sh.env.options, name, on)
+}
+
+/// `$SHELLOPTS`.
+pub fn Shell.shell_opts(sh: Shell) -> Vec<u8> {
+    let parts: Vec<Vec<u8>> = []
+    for name in SET_OPTIONS { if sh.option_on(name) { parts.push(name.to_vec()) } }
+    join(parts, ":")
+}
+
+/// `$BASHOPTS`.
+pub fn Shell.bash_opts(sh: Shell) -> Vec<u8> {
+    let parts: Vec<Vec<u8>> = []
+    for name in SHOPT_NAMES { if sh.shopt(name) { parts.push(name.to_vec()) } }
+    join(parts, ":")
+}
+
+/// `set -r`, which no shell takes back.
+priv fn Shell.restrict(mut sh: Shell, on: bool) -> bool {
+    if !on { return !sh.env.options.restricted }
+    for name in [b"PATH"[..], b"SHELL"[..], b"ENV"[..], b"BASH_ENV"[..], b"HISTFILE"[..]] {
+        let i = sh.env.vars.ensure(name)
+        sh.env.vars.map.entries[i].value.attrs.readonly = true
+    }
+    sh.env.options.restricted = true
+    true
+}
+
+/// Sets the option of a letter of `set`. Returns false if there is none.
+pub fn Shell.set_flag(mut sh: Shell, c: u8, on: bool) -> bool {
+    let name: [u8] = match c {
+        'e' => "errexit"
+        'u' => "nounset"
+        'x' => "xtrace"
+        'f' => "noglob"
+        'C' => "noclobber"
+        'a' => "allexport"
+        'v' => "verbose"
+        'n' => "noexec"
+        'B' => "braceexpand"
+        'h' => "hashall"
+        'E' => "errtrace"
+        'T' => "functrace"
+        'k' => "keyword"
+        't' => "onecmd"
+        'P' => "physical"
+        'b' => "notify"
+        'p' => "privileged"
+        'm' => "monitor"
+        'H' => "histexpand"
+        'r' => return sh.restrict(on)
+        'i' => return true
+        _ => return false
+    }
+    sh.set_option(name, on)
+}
+
+/// `text` padded on the right to `width`.
+pub fn padded(text: [u8], width: u64) -> Vec<u8> {
+    let out = text.to_vec()
+    while out.len() < width { out.push(' ') }
+    out
+}
+
+/// Lists the `set -o` options, as commands if `plus`.
+fn Shell.list_options(mut sh: Shell, plus: bool) needs { Host } fails { Error } {
+    for name in SET_OPTIONS {
+        let on = sh.option_on(name)
+        if plus { sh.print(1, ["set ", if on { "-" } else { "+" }, "o ", name, "\n"])? } else {
+            sh.print(1, [padded(name, 15)[..], "\t", if on { "on" } else { "off" }, "\n"])?
+        }
+    }
+}
+
+/// One line of `shopt`.
+fn Shell.shopt_line(mut sh: Shell, name: [u8], on: bool, print: bool) needs { Host } fails { Error } {
+    if print { return sh.print(1, ["shopt ", if on { "-s" } else { "-u" }, " ", name, "\n"])? }
+    sh.print(1, [padded(name, 20)[..], "\t", if on { "on" } else { "off" }, "\n"])?
+}
+
+/// `bash -o`, `bash +o`, `bash -O` and `bash +O` without a name.
+fn Shell.list_invocation(mut sh: Shell, shell_options: bool, plus: bool) needs { Host } fails { Error } {
+    if shell_options {
+        for name in SHOPT_NAMES { sh.shopt_line(name, sh.shopt(name), plus)? }
+        return
+    }
+    // Line editing reads as on before startup ends.
+    let emacs = sh.env.options.emacs
+    if !sh.env.options.vi { sh.env.options.emacs = true }
+    let done = try sh.list_options(plus)
+    sh.env.options.emacs = emacs
+    done?
+}

@@ -375,7 +375,7 @@ pub fn read(mut vm: js.Vm, template: [u8], bytes: [u8]) fails { ReadError } {
     let top = r.word()?
     js.engine.reset(mut vm)
     read_scalars(mut vm, mut r)?
-    if vm.sp > vm.stack_len || vm.fp > vm.frame_limit { fail .OutOfMemory }
+    if vm.sp > 0 && !vm.stack_fits(vm.sp - 1) || vm.fp > vm.frame_limit { fail .OutOfMemory }
     if vm.nh > vm.handler_limit { fail .OutOfMemory }
     let _ = vm.frame_fits()
     let _ = vm.handlers_fit(0)
@@ -398,11 +398,12 @@ pub fn read(mut vm: js.Vm, template: [u8], bytes: [u8]) fails { ReadError } {
     vm.heap.top = top
     if r.at != body.len() { fail .Bad }
     if vm.job_head > vm.job_len || vm.realm.global == 0 { fail .Bad }
+    vm.ready_marks()
     let room = vm.marks.len().to_u32()
     let words = std.num.min((top / 16 + 31) / 32, room)
     let decoder = Decoder.new(words, room - words, top)
     if !js.gc.verify_decoding(mut vm, mut decoder) { fail .Bad }
-    if !valid(vm, decoder) { fail .Bad }
+    if !valid(mut vm, decoder) { fail .Bad }
     assert vm.heap.top == top
 }
 

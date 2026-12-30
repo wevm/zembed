@@ -353,7 +353,7 @@ priv fn scaled(q: u64, exp: i64, sticky: bool) -> f64 {
     let half = 1u64 << drop - 1
     let rest = q & (1u64 << drop) - 1
     if rest > half || rest == half && (sticky || mant & 1 == 1) { mant += 1 }
-    python.libm.ldexp(mant.to_f64(), (drop.to_i64() + exp).to_i32())
+    libm.ldexp(mant.to_f64(), (drop.to_i64() + exp).to_i32())
 }
 
 /// The integer as a float, correctly rounded. Raises OverflowError when it is too large.
@@ -712,7 +712,7 @@ pub fn hash_float(x: f64) -> i64 {
     if x.is_infinite() { return if x > 0.0 { 314159 } else { -314159 } }
     if x.is_nan() { return 0 }
     let p: u64 = (1u64 << 61) - 1
-    let (m, e0) = python.frexp(x)
+    let (m, e0) = libm.frexp(x)
     let e = e0.to_i64()
     let sign: i64 = 1
     if m < 0.0 {

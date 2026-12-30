@@ -24,7 +24,7 @@ layer Storing(kept: view Shared<Mutex<Fault>>): Host {
     fn bytes(len: u64) -> Option<Vec<u8>> { .Some(Vec.filled(len, 9)) }
     fn sync_tool(name: [u8], input: [u8]) -> Answer { .Value(input.to_vec()) }
     fn pause() {}
-    fn linked() -> Library { Library {} }
+    fn linked() -> Library { Library { lib: realm.LIB, intl: realm.INTL } }
     fn store_key() -> [u8; 32] { [7; 32] }
 
     fn store_load(id: [u8]) -> Option<Head> fails { files.Error } {

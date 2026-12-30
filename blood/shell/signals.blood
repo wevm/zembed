@@ -1,0 +1,171 @@
+// Ports the signal names, `trap` and `kill` of src/shell/builtins.zig at 6818f0cd.
+namespace shell
+
+const SIGNALS: [[u8]; 32] = [
+    b"EXIT", b"HUP", b"INT", b"QUIT", b"ILL", b"TRAP", b"ABRT", b"BUS", b"FPE", b"KILL", b"USR1", b"SEGV", b"USR2",
+    b"PIPE", b"ALRM", b"TERM", b"STKFLT", b"CHLD", b"CONT", b"STOP", b"TSTP", b"TTIN", b"TTOU", b"URG", b"XCPU",
+    b"XFSZ", b"VTALRM", b"PROF", b"WINCH", b"IO", b"PWR", b"SYS",
+]
+const TRAP_COUNT: u32 = 68
+
+/// The name `trap` prints for a signal or a pseudo signal.
+pub fn signal_name(n: u32) -> Vec<u8> {
+    if n == 0 { return b"EXIT".to_vec() }
+    if n == TRAP_DEBUG { return b"DEBUG".to_vec() }
+    if n == TRAP_ERR { return b"ERR".to_vec() }
+    if n == TRAP_RETURN { return b"RETURN".to_vec() }
+    if n < 32 { return concat(["SIG", SIGNALS[n]]) }
+    if n < 34 { return concat(["SIG", number(n.to_i64())[..]]) }
+    if n == 34 { return b"SIGRTMIN".to_vec() }
+    if n < 50 { return concat(["SIGRTMIN+", number(n.to_i64() - 34)[..]]) }
+    if n == 64 { return b"SIGRTMAX".to_vec() }
+    concat(["SIGRTMAX-", number(64 - n.to_i64())[..]])
+}
+
+/// The number of a signal given by number or by name.
+pub fn signal_number(spec: [u8]) -> Option<u32> {
+    if parse_u32(spec) is .Some(n) { return if n <= 64 { .Some(n) } else { .None } }
+    if spec.len() > 32 { return .None }
+    let up: Vec<u8> = []
+    for c in spec { up.push(to_upper(c)) }
+    let name = if starts(up, "SIG") { up[3..] } else { up[..] }
+    if name == b"DEBUG" { return .Some(TRAP_DEBUG) }
+    if name == b"ERR" { return .Some(TRAP_ERR) }
+    if name == b"RETURN" { return .Some(TRAP_RETURN) }
+    for k in 0u32..32 { if SIGNALS[k] == name { return .Some(k) } }
+    for k in 34u32..65 { if signal_name(k)[3..] == name { return .Some(k) } }
+    .None
+}
+
+priv fn Shell.list_signals(mut sh: Shell) needs { Host } fails { Error } {
+    let col: u32 = 0
+    for k in 1u32..65 {
+        if k == 32 || k == 33 { continue }
+        col += 1
+        sh.print(1, [if k < 10 { " " } else { "" }, number(k.to_i64())[..], ") ", signal_name(k)[..], if col % 5 == 0 || k == 64 { "\n" } else { "\t" }])?
+    }
+}
+
+priv fn Shell.print_trap(mut sh: Shell, n: u32, alone: bool) needs { Host } fails { Error } {
+    let text: Vec<u8> = if sh.env.traps.at(n) is .Some(t) { t.to_vec() } else if sh.env.inherited.at(n) is .Some(t) { t.to_vec() } else if sh.ignores(n) { [] } else { return }
+    if alone { return sh.print(1, [text[..], "\n"])? }
+    sh.print(1, ["trap -- ", single_quote(text)[..], " ", signal_name(n)[..], "\n"])?
+}
+
+/// The number of a signal, or `None` after a message.
+priv fn Shell.signal_or_fault(mut sh: Shell, name: [u8], spec: [u8]) -> Option<u32> needs { Host } {
+    let n = signal_number(spec)
+    if n is .None { sh.fault(name, [spec, ": invalid signal specification"]) }
+    n
+}
+
+pub fn Shell.builtin_trap(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { Host } fails { Error } {
+    let at: u64 = 1
+    let alone = at < argv.len() && argv[at][..] == b"-P"
+    if alone { at += 1 }
+    if at < argv.len() && argv[at][..] == b"-l" {
+        sh.list_signals()?
+        return .Some(0)
+    }
+    let print = alone
+    if at < argv.len() && argv[at][..] == b"-p" { print = true; at += 1 }
+    if at < argv.len() {
+        let first = argv[at][..]
+        if first == b"--" { at += 1 } else if first.len() > 1 && first[0] == '-' {
+            return .Some(sh.bad_letter("trap", first[1], "[-Plp] [[action] signal_spec ...]"))
+        }
+    }
+    let args = argv[at..]
+    let status: u8 = 0
+    if args.is_empty() {
+        for n in 0..TRAP_COUNT { sh.print_trap(n, alone)? }
+        return .Some(0)
+    }
+    if print {
+        for spec in args { if sh.signal_or_fault("trap", spec) is .Some(n) { sh.print_trap(n, alone)? } else { status = 1 } }
+        return .Some(status)
+    }
+    // A lone operand, or a number first, names signals to reset.
+    let resets = args.len() == 1 || parse_u32(args[0]) is .Some(_)
+    let clears = resets || args[0][..] == b"-"
+    for spec in args[if resets { 0 } else { 1 }..] {
+        let .Some(n) = sh.signal_or_fault("trap", spec) else {
+            status = 1
+            continue
+        }
+        sh.env.inherited = Traps {}
+        if sh.ignores(n) { continue }
+        if clears { let _ = sh.env.traps.take(n) } else { sh.env.traps.put(n, args[0]) }
+    }
+    .Some(status)
+}
+
+/// `kill -l NAME...`, which turns names into numbers and numbers and statuses into names.
+priv fn Shell.kill_list(mut sh: Shell, specs: [Vec<u8>]) -> u8 needs { Host } fails { Error } {
+    let status: u8 = 0
+    for spec in specs {
+        if parse_u32(spec) is .Some(p) {
+            let n = if p > 128 { p - 128 } else { p }
+            if n <= 64 && n != 32 && n != 33 {
+                let name = signal_name(n)
+                sh.print(1, [if starts(name, "SIG") { name[3..] } else { name[..] }, "\n"])?
+                continue
+            }
+        } else if signal_number(spec) is .Some(n) {
+            sh.print(1, [number(n.to_i64())[..], "\n"])?
+            continue
+        }
+        sh.fault("kill", [spec[..], ": invalid signal specification"])
+        status = 1
+    }
+    status
+}
+
+struct KillOptions { spec: Vec<u8> = [], listing: bool = false, at: u64 = 1 }
+
+/// The options of `kill`, or `None` after a message.
+priv fn Shell.kill_options(mut sh: Shell, argv: [Vec<u8>]) -> Option<KillOptions> needs { Host } {
+    let o = KillOptions { spec: b"TERM".to_vec() }
+    let seen = false
+    while o.at < argv.len() {
+        let w = argv[o.at][..]
+        o.at += 1
+        if w == b"-l" || w == b"-L" { o.listing = true; continue }
+        if w == b"-s" || w == b"-n" {
+            if o.at >= argv.len() {
+                sh.fault("kill", [w, ": option requires an argument"])
+                return .None
+            }
+            o.at += 1
+            o.spec = argv[o.at - 1].clone()
+        } else if w.len() > 2 && w[0] == '-' && (w[1] == 's' && is_alpha(w[2]) || w[1] == 'n' && is_digit(w[2])) {
+            o.spec = w[2..].to_vec()
+        } else if w == b"--" { break } else if !w.is_empty() && w[0] == '-' && !seen {
+            o.spec = w[1..].to_vec()
+        } else {
+            o.at -= 1
+            break
+        }
+        seen = true
+    }
+    .Some(o)
+}
+
+pub fn Shell.builtin_kill(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { Host } fails { Error } { .Some(sh.kill_tool(argv)?) }
+
+pub fn Shell.kill_tool(mut sh: Shell, argv: [Vec<u8>]) -> u8 needs { Host } fails { Error } {
+    let .Some(o) = sh.kill_options(argv) else { return 1 }
+    if o.listing {
+        if o.at < argv.len() { return sh.kill_list(argv[o.at..])? }
+        sh.list_signals()?
+        return 0
+    }
+    let .Some(sig) = sh.signal_or_fault("kill", o.spec) else { return 1 }
+    if o.at >= argv.len() {
+        sh.usage(["kill: usage: kill [-s sigspec | -n signum | -sigspec] pid | jobspec ... or kill -l [sigspec]"])
+        return 2
+    }
+    let status: u8 = 0
+    for pid in argv[o.at..] { if pid.is_empty() || !sh.kill(pid, sig) { status = 1 } }
+    status
+}

@@ -1,0 +1,352 @@
+// Ports the date strings of src/shell/date.zig at 540b43a6, which `date -d` and `touch -d` read as
+// GNU's parse_datetime does: absolute fields, offsets, and relative items.
+namespace shell.date
+
+/// What a date string sets.
+struct Parsed {
+    year: Option<i64> = Option.None
+    month: Option<i64> = Option.None
+    day: Option<i64> = Option.None
+    hour: Option<i64> = Option.None
+    minute: i64 = 0
+    second: i64 = 0
+    ns: i64 = 0
+    off: Option<i64> = Option.None
+    epoch: Option<i64> = Option.None
+    rel_months: i64 = 0
+    rel_days: i64 = 0
+    rel_secs: i64 = 0
+    weekday: Option<i64> = Option.None
+}
+
+/// An instant: seconds since the epoch and nanoseconds.
+@derive(Copy, Eq)
+pub struct Instant { t: i64, ns: i64 }
+
+/// The instant of a time in nanoseconds.
+pub fn Instant.of(ns: i64) -> Instant { Instant { t: shell.div_floor(ns, NS_PER_S), ns: shell.mod_floor(ns, NS_PER_S) } }
+
+/// The instant that a date string names from `now`, or nothing if it names no date.
+pub fn parse(text: [u8], now: Instant, z: Zone) -> Option<Instant> {
+    let p = Parsed {}
+    let read = try p.read(text)
+    if !(read is .Ok(true)) { return .None }
+    let found = try p.resolve(now.t, z)
+    let .Ok(t) = found else { return .None }
+    let timed = p.epoch is .Some(_) || p.hour is .Some(_) || p.year is .Some(_) || p.day is .Some(_)
+    .Some(Instant { t, ns: if timed { p.ns } else { now.ns } })
+}
+
+/// The instant that the fields name, from `now`. It fails for one outside 64 bits.
+priv fn Parsed.resolve(p: Parsed, now: i64, z: Zone) -> i64 fails { std.Overflow } {
+    let days = p.rel_days.checked_mul(DAY)?
+    if p.epoch is .Some(e) { return e.checked_add(p.rel_secs)?.checked_add(days)? }
+    let base = shell.civil(now.wrapping_add(z.offset(now)))
+    let dated = p.year is .Some(_) || p.month is .Some(_) || p.day is .Some(_)
+    let month = (p.month ?? base.month.to_i64()).checked_add(p.rel_months)?
+    let day = p.day ?? base.day
+    if !dated && p.weekday is .Some(w) { day += shell.mod_floor(w - base.weekday.to_i64(), 7) }
+    let secs = if dated || p.hour is .Some(_) {
+        (p.hour ?? 0) * 3600 + p.minute * 60 + p.second
+    } else {
+        base.hour * 3600 + base.minute * 60 + base.second
+    }
+    let year = p.year ?? base.year
+    // No date past this many years has seconds in 64 bits.
+    if std.num.max(year, month / 12) > 1 << 40 || std.num.min(year, month / 12) < -1 << 40 { fail std.Overflow {} }
+    let wall = days_from(year, month, day).checked_mul(DAY)?.checked_add(secs)?.checked_add(days)?
+    if wall > 1 << 62 || wall < -1 << 62 { fail std.Overflow {} }
+    let t = if p.off is .Some(off) { wall - off } else { z.instant(wall) }
+    t.checked_add(p.rel_secs)?
+}
+
+/// Reads the words of a date string. Returns false when a word means nothing.
+priv fn Parsed.read(mut p: Parsed, text: [u8]) -> bool fails { std.Overflow } {
+    let list: Vec<Vec<u8>> = []
+    let i: u64 = 0
+    while i < text.len() {
+        let from = i
+        while i < text.len() && !shell.has_byte(" \t,", text[i]) { i += 1 }
+        if i > from { list.push(text[from..i].to_vec()) }
+        i += 1
+    }
+    let k: u64 = 0
+    while k < list.len() {
+        let w: [u8] = list[k]
+        let next = if k + 1 < list.len() { lower(list[k + 1]) } else { [] }
+        let lw = lower(w)
+        k += 1
+        if w[0] == '@' {
+            let dot = shell.find_or_end(w, 0, '.')
+            let .Some(e) = shell.parse_i64(w[1..dot]) else { return false }
+            p.epoch = .Some(e)
+            if dot < w.len() { p.ns = fraction(w[dot + 1..]) }
+            continue
+        }
+        if p.calendar(w) || p.slash_date(w) { continue }
+        if shell.has_byte(w, ':') || is_meridian(lw) {
+            if !p.clock_time(w) { return false }
+            if p.meridian_word(next) {
+                k += 1
+            } else if numeric_zone(next) is .Some(off) {
+                p.off = .Some(off)
+                k += 1
+            }
+            continue
+        }
+        if named_offset(w) is .Some(off) { p.off = .Some(off); continue }
+        if lw == b"now" || lw == b"today" { continue }
+        if lw == b"yesterday" || lw == b"tomorrow" {
+            p.rel_days = p.rel_days.checked_add(if lw == b"tomorrow" { 1 } else { -1 })?
+            continue
+        }
+        if lw == b"ago" {
+            p.rel_months = 0i64.checked_sub(p.rel_months)?
+            p.rel_days = 0i64.checked_sub(p.rel_days)?
+            p.rel_secs = 0i64.checked_sub(p.rel_secs)?
+            continue
+        }
+        if lw == b"next" || lw == b"last" || lw == b"this" {
+            let n: i64 = if lw == b"next" { 1 } else if lw == b"last" { -1 } else { 0 }
+            if day_of(next) is .Some(d) {
+                p.weekday = .Some(d)
+                if n < 0 { p.rel_days = p.rel_days.checked_sub(7)? }
+            } else {
+                let .Some(unit) = unit_of(next) else { return false }
+                p.relative(n, unit)?
+            }
+            k += 1
+            continue
+        }
+        let third: [u8] = if k + 1 < list.len() { list[k + 1] } else { "" }
+        let used = p.quantity(lw, next, third)?
+        if used > 0 { k += used - 1; continue }
+        if month_of(lw) is .Some(m) { p.month = .Some(m); continue }
+        if day_of(lw) is .Some(d) { p.weekday = .Some(d); continue }
+        return false
+    }
+    true
+}
+
+priv fn lower(s: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(s.len())
+    for c in s { out.push(shell.to_lower(c)) }
+    out
+}
+
+/// Whether `word` is a name or its start, without regard to case.
+priv fn abbreviates(word: [u8], name: [u8]) -> bool {
+    if word.len() < 3 || word.len() > name.len() { return false }
+    for i in 0..word.len() { if shell.to_lower(word[i]) != shell.to_lower(name[i]) { return false } }
+    true
+}
+
+fn month_of(word: [u8]) -> Option<i64> {
+    for i in 0..12 { if abbreviates(word, shell.MONTH_NAMES[i]) { return .Some(i.to_i64() + 1) } }
+    .None
+}
+
+priv fn day_of(word: [u8]) -> Option<i64> {
+    for i in 0..7 { if abbreviates(word, shell.DAY_NAMES[i]) { return .Some(i.to_i64()) } }
+    .None
+}
+
+priv struct Offset { name: [u8], hours: i64 }
+
+const OFFSETS: [Offset; 16] = [
+    Offset { name: b"UTC", hours: 0 }, Offset { name: b"GMT", hours: 0 }, Offset { name: b"Z", hours: 0 },
+    Offset { name: b"UT", hours: 0 }, Offset { name: b"EST", hours: -5 }, Offset { name: b"EDT", hours: -4 },
+    Offset { name: b"CST", hours: -6 }, Offset { name: b"CDT", hours: -5 }, Offset { name: b"MST", hours: -7 },
+    Offset { name: b"MDT", hours: -6 }, Offset { name: b"PST", hours: -8 }, Offset { name: b"PDT", hours: -7 },
+    Offset { name: b"CET", hours: 1 }, Offset { name: b"CEST", hours: 2 }, Offset { name: b"BST", hours: 1 },
+    Offset { name: b"JST", hours: 9 },
+]
+
+priv fn named_offset(w: [u8]) -> Option<i64> {
+    for o in OFFSETS { if o.name == w { return .Some(o.hours * 3600) } }
+    .None
+}
+
+@derive(Copy, Eq)
+priv enum Unit { Seconds(i64), Days(i64), Months(i64) }
+
+priv fn unit_of(word: [u8]) -> Option<Unit> {
+    if unit_named(word) is .Some(u) { return .Some(u) }
+    if word.len() > 1 && word[word.len() - 1] == 's' { unit_named(word[..word.len() - 1]) } else { .None }
+}
+
+priv fn unit_named(word: [u8]) -> Option<Unit> {
+    if word == b"second" || word == b"sec" { return .Some(.Seconds(1)) }
+    if word == b"minute" || word == b"min" { return .Some(.Seconds(60)) }
+    if word == b"hour" { return .Some(.Seconds(3600)) }
+    if word == b"day" { return .Some(.Days(1)) }
+    if word == b"week" { return .Some(.Days(7)) }
+    if word == b"fortnight" { return .Some(.Days(14)) }
+    if word == b"month" { return .Some(.Months(1)) }
+    if word == b"year" { return .Some(.Months(12)) }
+    .None
+}
+
+/// Adds `count` units.
+priv fn Parsed.relative(mut p: Parsed, count: i64, unit: Unit) fails { std.Overflow } {
+    match unit {
+        .Seconds(n) => p.rel_secs = p.rel_secs.checked_add(count.checked_mul(n)?)?
+        .Days(n) => p.rel_days = p.rel_days.checked_add(count.checked_mul(n)?)?
+        .Months(n) => p.rel_months = p.rel_months.checked_add(count.checked_mul(n)?)?
+    }
+}
+
+/// Reads a number: a relative item with its unit, or a day or a year. `after` is the word that
+/// follows `next`. Returns how many words it takes, or 0 if the word is no number.
+priv fn Parsed.quantity(mut p: Parsed, lw: [u8], next: [u8], after: [u8]) -> u64 fails { std.Overflow } {
+    let alone = lw == b"+" || lw == b"-"
+    let signed = lw[0] == '+' || lw[0] == '-'
+    let digits: [u8] = if alone { next } else if signed { lw[1..] } else { lw }
+    if !all_digits(digits) { return 0 }
+    let .Some(n) = shell.parse_i64(digits) else { return 0 }
+    let word: [u8] = if alone { after } else { next }
+    if unit_of(lower(word[..std.num.min(word.len(), 16)])) is .Some(unit) {
+        p.relative(if lw[0] == '-' { 0 - n } else { n }, unit)?
+        return if alone { 3 } else { 2 }
+    }
+    if alone || lw[0] == '-' { return 0 }
+    if digits.len() == 4 && p.year is .None && (p.month is .Some(_) || p.day is .Some(_)) {
+        p.year = .Some(n)
+    } else if p.day is .None && n >= 1 && n <= 31 {
+        p.day = .Some(n)
+    } else if p.year is .None {
+        p.year = .Some(n)
+    } else {
+        return 0
+    }
+    1
+}
+
+/// Applies an `am` or `pm` that follows the time as its own word.
+priv fn Parsed.meridian_word(mut p: Parsed, word: [u8]) -> bool {
+    if word != b"am" && word != b"pm" { return false }
+    let .Some(h) = p.hour else { return false }
+    if h > 12 { return false }
+    p.hour = .Some(shell.mod_floor(h, 12) + if word[0] == 'p' { 12 } else { 0 })
+    true
+}
+
+priv fn is_meridian(w: [u8]) -> bool {
+    w.len() >= 3 && shell.is_digit(w[0]) && (shell.ends(w, "am") || shell.ends(w, "pm"))
+}
+
+pub fn all_digits(s: [u8]) -> bool {
+    for c in s { if !shell.is_digit(c) { return false } }
+    s.len() > 0
+}
+
+/// Nine digits of a fraction, as nanoseconds.
+priv fn fraction(s: [u8]) -> i64 {
+    let ns: i64 = 0
+    for k in 0u64..9 { ns = ns * 10 + if k < s.len() && shell.is_digit(s[k]) { (s[k] - '0').to_i64() } else { 0 } }
+    ns
+}
+
+/// Reads `H:MM[:SS[.frac]]` with an optional `am` or `pm`. Returns false on bad input.
+priv fn Parsed.clock_time(mut p: Parsed, word: [u8]) -> bool {
+    let rest = lower(word)
+    let half: u8 = 0
+    if shell.ends(rest, "am") || shell.ends(rest, "pm") { half = rest[rest.len() - 2]; rest.truncate(rest.len() - 2) }
+    let first = shell.find_or_end(rest, 0, ':')
+    let .Some(h) = shell.parse_i64(rest[..first]) else { return false }
+    let minutes: i64 = 0
+    let seconds: i64 = 0
+    if first < rest.len() {
+        let second = shell.find_or_end(rest, first + 1, ':')
+        let .Some(m) = shell.parse_i64(rest[first + 1..second]) else { return false }
+        minutes = m
+        if second < rest.len() {
+            let s: [u8] = rest[second + 1..shell.find_or_end(rest, second + 1, ':')]
+            let dot = std.num.min(shell.find_or_end(s, 0, '.'), shell.find_or_end(s, 0, ','))
+            let .Some(v) = shell.parse_i64(s[..dot]) else { return false }
+            seconds = v
+            if dot < s.len() { p.ns = fraction(s[dot + 1..]) }
+        }
+    }
+    // A sign can make a part negative. The bound keeps its seconds far from overflow.
+    if h > 24 || minutes > 59 || seconds > 60 || h < -MAX_PART || minutes < -MAX_PART || seconds < -MAX_PART { return false }
+    p.hour = .Some(if half == 'p' && h < 12 { h + 12 } else if half == 'a' && h == 12 { 0 } else { h })
+    p.minute = minutes
+    p.second = seconds
+    true
+}
+
+/// Reads `YYYY-MM-DD[THH:MM[:SS]][Z|+HH:MM]` or `YYYYMMDD`. A word that fails past its date leaves
+/// the fields it set.
+priv fn Parsed.calendar(mut p: Parsed, word: [u8]) -> bool {
+    if word.len() == 8 && all_digits(word) {
+        p.year = shell.parse_i64(word[..4])
+        p.month = shell.parse_i64(word[4..6])
+        p.day = shell.parse_i64(word[6..])
+        return true
+    }
+    if word.len() < 10 || word[4] != '-' || word[7] != '-' { return false }
+    let .Some(year) = shell.parse_i64(word[..4]) else { return false }
+    p.year = .Some(year)
+    let .Some(month) = shell.parse_i64(word[5..7]) else { return false }
+    p.month = .Some(month)
+    let .Some(day) = shell.parse_i64(word[8..10]) else { return false }
+    p.day = .Some(day)
+    if month < 1 || month > 12 || day < 1 || day > 31 { return false }
+    if word.len() == 10 { return true }
+    if word[10] != 'T' && word[10] != 't' { return false }
+    let z: u64 = 11
+    while z < word.len() && !shell.has_byte("Zz+-", word[z]) { z += 1 }
+    if !p.clock_time(word[11..z]) { return false }
+    if z == word.len() { return true }
+    let .Some(off) = numeric_zone(word[z..]) else { return false }
+    p.off = .Some(off)
+    true
+}
+
+/// Reads `YYYY/MM/DD`, `MM/DD/YY[YY]` or `MM/DD`. A first number of four digits is the year, and a
+/// year of two digits below 69 is in the 2000s.
+priv fn Parsed.slash_date(mut p: Parsed, word: [u8]) -> bool {
+    let nums: [i64; 3] = [0; 3]
+    let sizes: [u64; 3] = [0; 3]
+    let n: u64 = 0
+    let i: u64 = 0
+    while i <= word.len() {
+        let end = shell.find_or_end(word, i, '/')
+        if n == 3 || !all_digits(word[i..end]) { return false }
+        let .Some(v) = shell.parse_i64(word[i..end]) else { return false }
+        nums[n] = v
+        sizes[n] = end - i
+        n += 1
+        i = end + 1
+    }
+    if n < 2 { return false }
+    let year_first = n == 3 && sizes[0] >= 4
+    let month = if year_first { nums[1] } else { nums[0] }
+    let day = if year_first { nums[2] } else { nums[1] }
+    if month < 1 || month > 12 || day < 1 || day > 31 { return false }
+    p.month = .Some(month)
+    p.day = .Some(day)
+    if n == 2 { return true }
+    let year = if year_first { nums[0] } else { nums[2] }
+    let century: i64 = if year_first || sizes[2] > 2 { 0 } else if year < 69 { 2000 } else { 1900 }
+    p.year = .Some(year + century)
+    true
+}
+
+/// Reads `Z`, `+HH`, `+HHMM` or `+HH:MM` as seconds east of UTC.
+priv fn numeric_zone(s: [u8]) -> Option<i64> {
+    if s.len() == 1 && (s[0] == 'Z' || s[0] == 'z') { return .Some(0) }
+    if s.len() < 3 || s[0] != '+' && s[0] != '-' { return .None }
+    let digits: Vec<u8> = []
+    for c in s[1..] {
+        if c == ':' { continue }
+        if !shell.is_digit(c) || digits.len() == 4 { return .None }
+        digits.push(c)
+    }
+    if digits.len() != 2 && digits.len() != 4 { return .None }
+    let hours = shell.parse_i64(digits[..2])?
+    let minutes = if digits.len() == 4 { shell.parse_i64(digits[2..])? } else { 0 }
+    let v = hours * 3600 + minutes * 60
+    .Some(if s[0] == '-' { 0 - v } else { v })
+}

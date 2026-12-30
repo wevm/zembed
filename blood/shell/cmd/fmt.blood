@@ -1,0 +1,136 @@
+// Ports `fmt` of src/shell/utils/lines.zig at 6818f0cd. A paragraph breaks where the sum of the
+// squared shortfalls and differences of its lines is least, without GNU's penalties for punctuation.
+namespace shell.cmd.lines
+
+/// GNU's table holds 1000 words, two of them sentinels, and 5000 bytes.
+const MAX_WORDS: u64 = 998
+const MAX_BYTES: u64 = 5000
+
+/// A word of the paragraph, the columns after it, and the best line that starts with it.
+@derive(Copy)
+struct Word { text: shell.syntax.Text, gap: u64, next: u64 = 0, width: u64 = 0, cost: u64 = 18446744073709551615 }
+
+struct Layout { indent: u64 = 0, tabbed: bool = false, previous: u64 = 0 }
+
+/// Writes the space between two columns, with tabs where one saves a byte.
+priv fn Layout.space(l: Layout, mut w: shell.Sink, from: u64, to: u64) fails { shell.StreamError } {
+    let start = from
+    if l.tabbed && from + 1 < to - to % 8 {
+        w.fill('\t', to / 8 - from / 8)?
+        start = to - to % 8
+    }
+    w.fill(' ', to - start)?
+}
+
+/// Where a full table is cut: a later break is better by nine for each line.
+priv fn split_point(words: [Word]) -> u64 {
+    let split = words.len()
+    let best = std.u64.MAX
+    let i = words[0].next
+    while i < words.len() {
+        let next = words[i].next
+        let cost = words[i].cost - if next == words.len() { 0 } else { words[next].cost }
+        if cost < best { best = cost; split = i }
+        best = best.saturating_add(9)
+        i = next
+    }
+    split
+}
+
+@inline
+priv fn squared(a: u64, b: u64) -> u64 { let d = if a > b { a - b } else { b - a }; d * d }
+
+/// Writes the lines of a paragraph, or if `more` follows, those before the best cut. Returns the number
+/// of words written.
+priv fn paragraph(input: [u8], mut w: shell.Sink, mut words: Vec<Word>, mut l: Layout, width: u64, more: bool) -> u64 fails { shell.StreamError } {
+    let goal = width * 187 / 200
+    let n = words.len()
+    let i = n
+    while i > 0 {
+        i -= 1
+        words[i].next = 0
+        let len = l.indent
+        for next in i + 1..n + 1 {
+            let word = words[next - 1]
+            len += word.text.n.to_u64()
+            if len >= width && next != i + 1 { break }
+            let cost: u64 = 0
+            if next < n {
+                cost = words[next].cost.saturating_add(squared(goal, len) * 100)
+                if words[next].next < n { cost = cost.saturating_add(squared(len, words[next].width) * 50) }
+            }
+            if i == 0 && l.previous != 0 { cost = cost.saturating_add(squared(len, l.previous) * 50) }
+            if cost < words[i].cost || words[i].next == 0 {
+                words[i].cost = cost
+                words[i].next = next
+                words[i].width = len
+            }
+            len += word.gap
+        }
+        words[i].cost = words[i].cost.saturating_add(4900)
+        // A last line of one short word costs more.
+        if !more && i + 1 == n { words[i].cost = words[i].cost.saturating_add(22500 / (words[i].text.n.to_u64() + 2)) }
+    }
+    let split = if more { split_point(words) } else { n }
+    while i < split {
+        let stop = words[i].next
+        l.previous = words[i].width
+        let column = l.indent
+        l.space(mut w, 0, column)?
+        while i < stop {
+            let word = words[i]
+            w.put(shell.part(input, word.text))?
+            column += word.text.n.to_u64()
+            if i + 1 < stop { l.space(mut w, column, column + word.gap)? }
+            column += word.gap
+            i += 1
+        }
+        w.put_byte('\n')?
+    }
+    if !more { l.previous = 0 }
+    i
+}
+
+/// The columns after the blank `c` at `column`.
+@inline
+priv fn past(column: u64, c: u8) -> u64 { column + if c == '\t' { 8 - column % 8 } else { 1 } }
+
+fn fmt(input: [u8], o: Options, mut w: shell.Sink) fails { shell.StreamError } {
+    let words: Vec<Word> = []
+    let l = Layout {}
+    let bytes: u64 = 0
+    for t in shell.line_spans(input, '\n') {
+        let end = (t.at + t.n).to_u64()
+        let i = t.at.to_u64()
+        let column: u64 = 0
+        while i < end && shell.has_byte(BLANKS, input[i]) { column = past(column, input[i]); i += 1 }
+        if i == end || o.has('s') || column != l.indent {
+            let _ = paragraph(input, mut w, mut words, mut l, o.width, false)?
+            words.clear()
+            bytes = 0
+        }
+        if i == end { w.put_byte('\n')?; continue }
+        if shell.has_byte(shell.part(input, t), '\t') { l.tabbed = true }
+        l.indent = column
+        while i < end {
+            let from = i
+            while i < end && !shell.has_byte(BLANKS, input[i]) { i += 1 }
+            let len = i - from
+            column += len
+            let before = column
+            while i < end && shell.has_byte(BLANKS, input[i]) { column = past(column, input[i]); i += 1 }
+            let gap = column - before
+            if i == end || o.has('u') {
+                gap = if shell.has_byte(b".!?", input[from + len - 1]) && (gap > 1 || i == end) { 2 } else { 1 }
+            }
+            while !words.is_empty() && (words.len() == MAX_WORDS || bytes + len > MAX_BYTES) {
+                let n = paragraph(input, mut w, mut words, mut l, o.width, true)?
+                for used in words[..n] { bytes -= used.text.n.to_u64() }
+                words = words[n..].to_vec()
+            }
+            words.push(Word { text: shell.syntax.Text { at: from.to_u32(), n: len.to_u32() }, gap })
+            bytes += len
+        }
+    }
+    let _ = paragraph(input, mut w, mut words, mut l, o.width, false)?
+}

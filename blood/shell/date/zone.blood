@@ -1,0 +1,132 @@
+// Ports the time zones of src/shell/date.zig at 540b43a6: common zone names and POSIX `TZ` strings,
+// with the daylight saving rules of the US since 2007 and of the EU since 1996. Any other zone is UTC.
+namespace shell.date
+
+const DAY: i64 = 86400
+/// The most hours or minutes that a zone's text sets, which keeps offsets far from overflow.
+const MAX_PART: i64 = 1_000_000_000
+
+@derive(Copy, Eq)
+enum Rule { Fixed, Us, Eu }
+
+/// A zone: its offsets east of UTC in seconds, their names, and the rule that switches them.
+pub struct Zone {
+    std_off: i64 = 0
+    dst_off: i64 = 0
+    std_name: Vec<u8> = utc_name()
+    dst_name: Vec<u8> = []
+    rule: Rule = Rule.Fixed
+}
+
+fn utc_name() -> Vec<u8> { std.bytes.of_str("UTC") }
+
+priv struct Named { name: [u8], spec: [u8] }
+
+const NAMED: [Named; 26] = [
+    Named { name: b"America/New_York", spec: b"EST5EDT" }, Named { name: b"US/Eastern", spec: b"EST5EDT" },
+    Named { name: b"America/Chicago", spec: b"CST6CDT" }, Named { name: b"US/Central", spec: b"CST6CDT" },
+    Named { name: b"America/Denver", spec: b"MST7MDT" }, Named { name: b"America/Phoenix", spec: b"MST7" },
+    Named { name: b"America/Los_Angeles", spec: b"PST8PDT" }, Named { name: b"US/Pacific", spec: b"PST8PDT" },
+    Named { name: b"Europe/London", spec: b"GMT0BST,eu" }, Named { name: b"Europe/Dublin", spec: b"GMT0IST,eu" },
+    Named { name: b"Europe/Berlin", spec: b"CET-1CEST,eu" }, Named { name: b"Europe/Paris", spec: b"CET-1CEST,eu" },
+    Named { name: b"Europe/Madrid", spec: b"CET-1CEST,eu" }, Named { name: b"Europe/Rome", spec: b"CET-1CEST,eu" },
+    Named { name: b"Europe/Amsterdam", spec: b"CET-1CEST,eu" }, Named { name: b"CET", spec: b"CET-1CEST,eu" },
+    Named { name: b"Europe/Moscow", spec: b"MSK-3" }, Named { name: b"Asia/Kolkata", spec: b"IST-5:30" },
+    Named { name: b"Asia/Calcutta", spec: b"IST-5:30" }, Named { name: b"Asia/Tokyo", spec: b"JST-9" },
+    Named { name: b"Asia/Shanghai", spec: b"CST-8" }, Named { name: b"Asia/Singapore", spec: b"+08-8" },
+    Named { name: b"Australia/Sydney", spec: b"AEST-10" }, Named { name: b"UTC", spec: b"UTC0" },
+    Named { name: b"Etc/UTC", spec: b"UTC0" }, Named { name: b"GMT", spec: b"GMT0" },
+]
+
+/// The number of the digits at `i`, which moves past them.
+priv fn take_number(s: [u8], mut i: u64) -> i64 {
+    let v: i64 = 0
+    while i < s.len() && shell.is_digit(s[i]) {
+        v = std.num.min(v * 10 + (s[i] - '0').to_i64(), MAX_PART)
+        i += 1
+    }
+    v
+}
+
+/// The zone that `TZ` names: a zone's name, or NAME OFFSET [DSTNAME][,eu].
+pub fn zone(tz: [u8]) -> Zone {
+    for z in NAMED { if z.name == tz { return zone_of(z.spec) } }
+    zone_of(tz)
+}
+
+priv fn zone_of(spec: [u8]) -> Zone {
+    let i: u64 = 0
+    while i < spec.len() && (shell.is_alpha(spec[i]) || spec[i] == '+') { i += 1 }
+    if i == 0 || i == spec.len() { return Zone {} }
+    let z = Zone { std_name: spec[..i].to_vec() }
+    let sign: i64 = if spec[i] == '-' { 1 } else { -1 }
+    if spec[i] == '-' || spec[i] == '+' { i += 1 }
+    let hours = take_number(spec, mut i)
+    let minutes: i64 = 0
+    if i < spec.len() && spec[i] == ':' { i += 1; minutes = take_number(spec, mut i) }
+    z.std_off = sign * (hours * 3600 + minutes * 60)
+    z.dst_off = z.std_off
+    let start = i
+    while i < spec.len() && shell.is_alpha(spec[i]) { i += 1 }
+    if i > start {
+        z.dst_name = spec[start..i].to_vec()
+        z.dst_off = z.std_off + 3600
+        z.rule = if shell.ends(spec, ",eu") { .Eu } else { .Us }
+    }
+    z
+}
+
+/// The day number of `n`th Sunday of a month, or of its last one if `n` is 0.
+priv fn sunday(year: i64, month: i64, n: i64) -> i64 {
+    if n == 0 {
+        let last = days_from(year, month + 1, 1) - 1
+        return last - shell.mod_floor(last + 4, 7)
+    }
+    let first = days_from(year, month, 1)
+    first + shell.mod_floor(3 - first, 7) + 7 * (n - 1)
+}
+
+/// The days from the epoch to a date. The month can lie outside the year, and the day outside the
+/// month.
+fn days_from(year: i64, month: i64, day: i64) -> i64 {
+    let m = shell.mod_floor(month - 1, 12) + 1
+    let y = year + shell.div_floor(month - 1, 12) - if m <= 2 { 1 } else { 0 }
+    let era = shell.div_floor(y, 400)
+    let yoe = y - era * 400
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + day - 1
+    era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468
+}
+
+/// The days from the epoch to a date as awk and jq count them. A month past the year wraps around it,
+/// and the year stays.
+@overflow(wrap)
+fn plain_day(year: i64, month: i64, day: i64) -> i64 {
+    let y = if month <= 2 { year - 1 } else { year }
+    let era = shell.div_floor(y, 400)
+    let yoe = y - era * 400
+    let doy = (153 * shell.mod_floor(month + 9, 12) + 2) / 5 + day - 1
+    era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468
+}
+
+/// Whether daylight saving time holds at `t`, in seconds since the epoch. A time at the edge of 64
+/// bits wraps.
+@overflow(wrap)
+priv fn Zone.is_daylight(z: Zone, t: i64) -> bool {
+    if z.rule == .Fixed { return false }
+    let year = shell.civil(t + z.std_off).year
+    if z.rule == .Eu { return t >= sunday(year, 3, 0) * DAY + 3600 && t < sunday(year, 10, 0) * DAY + 3600 }
+    t >= sunday(year, 3, 2) * DAY + 7200 - z.std_off && t < sunday(year, 11, 1) * DAY + 7200 - z.dst_off
+}
+
+/// The offset east of UTC at `t`.
+pub fn Zone.offset(z: Zone, t: i64) -> i64 { if z.is_daylight(t) { z.dst_off } else { z.std_off } }
+
+/// The name of the zone at `t`.
+pub fn Zone.name(z: Zone, t: i64) -> [u8] from { z } { if z.is_daylight(t) { z.dst_name } else { z.std_name } }
+
+/// The instant that a local time names.
+@overflow(wrap)
+fn Zone.instant(z: Zone, wall: i64) -> i64 {
+    let guess = wall - z.std_off
+    if z.is_daylight(guess - (z.dst_off - z.std_off)) { wall - z.dst_off } else { guess }
+}

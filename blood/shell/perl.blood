@@ -1,0 +1,172 @@
+// Ports `Translator` of src/shell/rg.zig at 6818f0cd: a regex as Rust and Perl write it, as the
+// extended expression that `regex` compiles. `grep -P`, `rg` and `fd` read their patterns with it.
+namespace shell.perl
+
+/// Why a pattern is wrong, and where, in the pattern with `(?:` before it. An `end` of 0 stands for
+/// no place.
+pub struct Fault { message: [u8], start: u64 = 0, end: u64 = 0 }
+
+/// A group of the expression, and whether the pattern counts it.
+pub struct Group { capturing: bool, name: Option<Vec<u8>> = Option.None }
+
+pub struct Translator {
+    out: Vec<u8> = []
+    groups: Vec<Group> = []
+    multiline: bool
+    dotall: bool = false
+    fold: bool = false
+}
+
+pub const SPECIAL: [u8] = ".^$+()|{}[]\\*?"
+
+/// Appends one pattern. Returns what is wrong with it.
+pub fn Translator.add(mut t: Translator, src: [u8]) -> Option<Fault> {
+    let opens: u32 = 0
+    let bracket = false
+    let i: u64 = 0
+    while i < src.len() {
+        let c = src[i]
+        if c == '\\' {
+            if t.escape(src, mut i, bracket) is .Some(f) { return .Some(f) }
+        } else if bracket {
+            if c == '[' && i + 1 < src.len() && src[i + 1] == ':' {
+                let end = shell.find_text(src, i, ":]") ?? src.len() - 2
+                t.out.push_bytes(src[i..end + 2])
+                i = end + 2
+                continue
+            }
+            if c == ']' { bracket = false }
+            t.out.push(c)
+        } else {
+            match c {
+                '[' => {
+                    bracket = true
+                    t.out.push('[')
+                    if i + 1 < src.len() && src[i + 1] == '^' { i += 1; t.out.push('^') }
+                    if i + 1 < src.len() && src[i + 1] == ']' { i += 1; t.out.push(']') }
+                }
+                '(' => if t.group(src, mut i) { opens += 1 }
+                ')' => {
+                    if opens == 0 { return .Some(Fault { message: "unopened group", start: i + 3, end: i + 4 }) }
+                    opens -= 1
+                    t.out.push(')')
+                }
+                '.' => t.out.push_str(if t.dotall { "." } else { "[^\n]" })
+                '?' => if !is_lazy(src, i) { t.out.push('?') }
+                _ => t.out.push(c)
+            }
+        }
+        i += 1
+    }
+    if opens > 0 { return .Some(Fault { message: "unclosed group" }) }
+    if bracket { return .Some(Fault { message: "unclosed character class" }) }
+    .None
+}
+
+/// Whether the `?` at `i` follows a repetition, which it makes lazy.
+priv fn is_lazy(src: [u8], i: u64) -> bool {
+    i > 0 && shell.has_byte(b"*+?}", src[i - 1]) && !(i >= 2 && src[i - 2] == '\\')
+}
+
+/// Opens the group at `i`, and moves `i` to the end of what opens it. Returns false for flags such as
+/// `(?i)`, which open none.
+priv fn Translator.group(mut t: Translator, src: [u8], mut i: u64) -> bool {
+    let rest = src[i + 1..]
+    if rest.is_empty() || rest[0] != '?' {
+        t.groups.push(Group { capturing: true })
+        t.out.push('(')
+        return true
+    }
+    if rest.len() > 1 && (rest[1] == 'P' || rest[1] == '<') && shell.index_of(rest, '>') is .Some(close) {
+        let open = shell.index_of(rest, '<') ?? 1
+        let name: [u8] = if open < close { rest[open + 1..close] } else { "" }
+        t.groups.push(Group { capturing: true, name: .Some(name.to_vec()) })
+        i += close + 1
+        t.out.push('(')
+        return true
+    }
+    let end: u64 = 0
+    while end + 1 < rest.len() && rest[end] != ':' && rest[end] != ')' { end += 1 }
+    for f in rest[std.num.min(1, end)..end] {
+        if f == 'i' { t.fold = true }
+        if f == 's' { t.dotall = true }
+    }
+    i += end + 1
+    if rest[end] == ')' { return false }
+    t.groups.push(Group { capturing: false })
+    t.out.push('(')
+    true
+}
+
+/// Reads the escape at `i`, and moves `i` to its last byte.
+priv fn Translator.escape(mut t: Translator, src: [u8], mut i: u64, bracket: bool) -> Option<Fault> {
+    let at = i
+    if at + 1 >= src.len() { return .Some(Fault { message: "incomplete escape sequence", start: at + 3, end: at + 4 }) }
+    i += 1
+    let text: [u8] = match src[i] {
+        'd' => if bracket { "0-9" } else { "[0-9]" }
+        'D' => "[^0-9]"
+        'w' => if bracket { "[:alnum:]_" } else { "\\w" }
+        's' => if bracket { "[:space:]" } else { "\\s" }
+        't' => "\t"
+        'r' => "\r"
+        'A' => "^"
+        'z' => "$$"
+        'n' => {
+            if !t.multiline { return .Some(Fault { message: "\\n" }) }
+            "\n"
+        }
+        'p' | 'P' => return t.property(src, mut i)
+        'x' => {
+            let hex = src[at + 2..std.num.min(at + 4, src.len())]
+            let .Some(v) = shell.parse_u64_base(hex, 16) else {
+                return .Some(Fault { message: "invalid hexadecimal", start: at + 3, end: at + 5 })
+            }
+            i += 2
+            t.literal(v.to_u8())
+            return .None
+        }
+        c => {
+            if shell.is_alnum(c) && !shell.has_byte(b"WSbB", c) {
+                return .Some(Fault { message: "unrecognized escape sequence", start: at + 3, end: at + 5 })
+            }
+            src[at..at + 2]
+        }
+    }
+    t.out.push_bytes(text)
+    .None
+}
+
+/// Appends a byte that stands for itself.
+pub fn Translator.literal(mut t: Translator, c: u8) {
+    if shell.has_byte(SPECIAL, c) { t.out.push('\\') }
+    t.out.push(c)
+}
+
+/// Reads the name of a `\p` at `i`, and moves `i` to its last byte.
+priv fn Translator.property(mut t: Translator, src: [u8], mut i: u64) -> Option<Fault> {
+    let at = i - 1
+    let name: [u8] = if at + 2 < src.len() && src[at + 2] == '{' {
+        i = shell.index_from(src, at, '}') ?? src.len() - 1
+        src[at + 3..std.num.max(i, at + 3)]
+    } else {
+        i = std.num.min(at + 2, src.len() - 1)
+        src[i..i + 1]
+    }
+    let set: [u8] = match std.text.from_utf8_lossy(name) {
+        "L" | "Letter" => "[[:alpha:]]"
+        "N" | "Nd" => "[[:digit:]]"
+        "Lu" => "[[:upper:]]"
+        "Ll" => "[[:lower:]]"
+        _ => return .Some(Fault { message: "Unicode property not found", start: at + 3, end: i + 4 })
+    }
+    t.out.push_bytes(set)
+    .None
+}
+
+/// The pattern as `grep -P` takes it, or `None` for one that the translation rejects.
+pub fn to_extended(src: [u8]) -> Option<Vec<u8>> {
+    let t = Translator { multiline: true }
+    if t.add(src) is .Some(_) { return .None }
+    .Some(t.out.clone())
+}

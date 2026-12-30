@@ -929,11 +929,11 @@ priv fn float_pow(mut vm: python.Vm, x: f64, y: f64) -> python.Value fails { pyt
     if x == 0.0 && y < 0.0 && y.is_finite() { fail vm.raise_msg(.ZeroDivisionError, b"zero to a negative power") }
     if x < 0.0 && x.is_finite() && y.is_finite() && y.floor() != y {
         // A negative base with a fractional exponent gives a complex result.
-        let r = python.libm.pow(-x, y)
+        let r = libm.pow(-x, y)
         let theta = std.f64.PI * y
         return new_complex(mut vm, r * js.natives.cos(theta), r * js.natives.sin(theta))?
     }
-    let r = python.libm.pow(x, y)
+    let r = libm.pow(x, y)
     if r.is_infinite() && x.is_finite() && y.is_finite() {
         let message = python.text.new_str(mut vm, b"Numerical result out of range")?
         fail vm.raise_with(.OverflowError, vm.vals([python.int(34), message]))
@@ -990,12 +990,12 @@ priv fn Parts.power(z: Parts, exponent: i64) -> Parts {
 
 /// `a ** b` through the polar form.
 priv fn Parts.polar_power(a: Parts, b: Parts) -> Parts {
-    let size = python.libm.hypot(a.re, a.im)
-    let angle = python.libm.atan2(a.im, a.re)
-    let modulus = python.libm.pow(size, b.re)
+    let size = libm.hypot(a.re, a.im)
+    let angle = libm.atan2(a.im, a.re)
+    let modulus = libm.pow(size, b.re)
     let phase = angle * b.re
     if b.im != 0.0 {
-        modulus /= python.libm.exp(angle * b.im)
+        modulus /= libm.exp(angle * b.im)
         phase += b.im * js.natives.log(size)
     }
     Parts { re: modulus * js.natives.cos(phase), im: modulus * js.natives.sin(phase) }

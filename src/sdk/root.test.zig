@@ -1457,6 +1457,52 @@ test "py: guests run Python with their own view" {
     try expectEqualStrings("py.exec", diag.tool.?);
 }
 
+test "sh: mkfifo reads its mode as GNU coreutils 9.7 does" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
+    defer box.deinit();
+    // Each mode and message is what GNU `mkfifo` made or printed for the same arguments.
+    try expectScript(box.sh,
+        \\mkfifo -m 600 a; mkfifo -m601 b; mkfifo --mode=640 c; mkfifo --mode 604 d
+        \\mkfifo e -m 611; mkfifo -m 600 -m 644 f; mkfifo -m u=rw,g= g; mkfifo -- -m; mkfifo h i
+        \\umask 077; mkfifo j; mkfifo -m go+r k; mkfifo -m +x l; mkfifo -m =r m
+        \\stat -c '%n %a' *
+        \\[ -p a ] && [ -p m ] && echo pipes
+    , 0,
+        \\-m 644
+        \\a 600
+        \\b 601
+        \\c 640
+        \\d 604
+        \\e 611
+        \\f 644
+        \\g 606
+        \\h 644
+        \\i 644
+        \\j 600
+        \\k 666
+        \\l 766
+        \\m 400
+        \\pipes
+        \\
+    , "");
+    const help = "Try 'mkfifo --help' for more information.\n";
+    const bits = "mkfifo: mode must specify only file permission bits\n";
+    for ([_][2][]const u8{
+        .{ "mkfifo -m 999 x", "mkfifo: invalid mode\n" },
+        .{ "mkfifo -m 1600 x", bits },
+        .{ "mkfifo -m o+t x", bits },
+        .{ "mkfifo x -m", "mkfifo: option requires an argument -- 'm'\n" ++ help },
+        .{ "mkfifo x --mode", "mkfifo: option '--mode' requires an argument\n" ++ help },
+        .{ "mkfifo -q x", "mkfifo: invalid option -- 'q'\n" ++ help },
+        .{ "mkfifo --bogus x", "mkfifo: unrecognized option '--bogus'\n" ++ help },
+        .{ "mkfifo -m 600", "mkfifo: missing operand\n" ++ help },
+    }) |case| try expectScript(box.sh, case[0], 1, "", case[1]);
+    // An empty name once reached an assertion.
+    const none = "sh: line 1: mkfifo: cannot create fifo '': No such file or directory\n";
+    try expectScript(box.sh, "mkfifo ''", 1, "", none);
+    try expectScript(box.sh, "[ -e x ] || echo none", 0, "none\n", "");
+}
+
 test "sh: guests run scripts as sh.exec does with their own view" {
     var box = try Runtime.create(gpa, io, .{
         .tools = &.{ sdk.javascript(.{}), sdk.fs(.{}), sdk.sh() },

@@ -56,12 +56,13 @@ fn handler_kind(byte: u32) -> js.HandlerKind {
 /// Whether an activation of code cell `code` that saved `saved` slots fits at stack index `base`.
 /// A different caller can resume the activation. Reserve its largest register window, including
 /// the same scratch space as `run.enter`, even when few locals survived the pause.
-pub fn fits(vm: js.Vm, base: u32, code: u32, saved: u32) -> bool {
+fn fits(mut vm: js.Vm, base: u32, code: u32, saved: u32) -> bool {
     let c = vm.heap.code(code)
     let nslots = c.nslots.to_u32()
     assert base <= vm.stack_len
     assert saved >= nslots
-    std.num.max(saved + 64, nslots + c.stack + 16) < vm.stack_len - base
+    let need = std.num.max(saved + 64, nslots + c.stack + 16)
+    need < vm.stack_len - base && vm.stack_fits(base + need)
 }
 
 /// Pushes a frame from `activation` at the top of the stack, ready to step, with `flags` and
@@ -74,7 +75,8 @@ pub fn resume_frame(mut vm: js.Vm, activation: js.Value, flags: u8, derived: u32
     let nh = vm.heap.word_at(o.b, 2)
     let closure = vm.heap.value_at(o.a, 0).payload()
     let code = vm.heap.value_at(o.a, 1).payload()
-    if !vm.frame_fits() || !js.frames.fits(vm, vm.sp, code, n) || !vm.handlers_fit(nh) {
+    let sp = vm.sp
+    if !vm.frame_fits() || !js.frames.fits(mut vm, sp, code, n) || !vm.handlers_fit(nh) {
         fail vm.throw_range(js.TOO_DEEP)
     }
     let base = vm.sp

@@ -1,0 +1,233 @@
+// Ports src/shell/git/patch.zig at 540b43a6: the paths that differ between two sides and their output as
+// patches, `--stat` and `--check`, as git's diff.c prints them 80 columns wide. The caller reads the
+// files, so each function here takes the bytes of both sides.
+namespace shell.git
+
+/// A side of a pair: the mode and the name of its file.
+@derive(Copy)
+pub struct Side { mode: u32, id: [u8; 20] }
+
+/// A path that differs between two sides. A side that lacks it is none.
+pub struct Pair {
+    path: Vec<u8>
+    /// The old path of a rename.
+    from: Option<Vec<u8>> = Option.None
+    old: Option<Side> = Option.None
+    new: Option<Side> = Option.None
+}
+
+priv fn side(x: Item) -> Option<Side> { .Some(Side { mode: x.mode, id: x.id }) }
+
+/// The pairs of two sorted lists, in the order of their paths.
+pub fn compare(old: [Item], new: [Item]) -> Vec<Pair> {
+    let out: Vec<Pair> = []
+    let i: u64 = 0
+    let j: u64 = 0
+    while i < old.len() || j < new.len() {
+        let order: std.Ordering = if i == old.len() { .Greater } else if j == new.len() { .Less } else { std.bytes.cmp(old[i].path, new[j].path) }
+        match order {
+            .Less => { out.push(Pair { path: old[i].path.clone(), old: side(old[i]) }); i += 1 }
+            .Greater => { out.push(Pair { path: new[j].path.clone(), new: side(new[j]) }); j += 1 }
+            .Equal => {
+                if old[i].id != new[j].id || old[i].mode != new[j].mode {
+                    out.push(Pair { path: new[j].path.clone(), old: side(old[i]), new: side(new[j]) })
+                }
+                i += 1
+                j += 1
+            }
+        }
+    }
+    out
+}
+
+/// Joins a deleted and an added file with the same blob into a rename.
+pub fn renames(pairs: [Pair]) -> Vec<Pair> {
+    let is_used: Vec<bool> = Vec.filled(pairs.len(), false)
+    let is_renamed: Vec<u64> = Vec.filled(pairs.len(), pairs.len())
+    for k in 0..pairs.len() {
+        let .Some(added) = pairs[k].new else { continue }
+        if pairs[k].old is .Some(_) { continue }
+        for m in 0..pairs.len() {
+            if is_used[m] || pairs[m].new is .Some(_) { continue }
+            if pairs[m].old is .Some(old) && old.id == added.id { is_used[m] = true; is_renamed[k] = m; break }
+        }
+    }
+    let out: Vec<Pair> = []
+    for k in 0..pairs.len() {
+        if is_used[k] { continue }
+        let p = pairs[k].clone()
+        let m = is_renamed[k]
+        if m < pairs.len() { p.from = .Some(pairs[m].path.clone()); p.old = pairs[m].old }
+        out.push(p)
+    }
+    out.sort_by({ x, y => std.bytes.cmp(x.path, y.path) })
+    out
+}
+
+/// Whether git takes a file for binary.
+pub fn is_binary(data: [u8]) -> bool { shell.has_byte(data[..std.num.min(data.len(), 8000)], 0) }
+
+priv fn push_short(mut out: Vec<u8>, s: Option<Side>) {
+    let text: Vec<u8> = []
+    push_hex(mut text, if s is .Some(x) { x.id } else { ZERO })
+    out.push_bytes(text[..7])
+}
+
+priv fn push_mode(mut out: Vec<u8>, before: str, mode: u32) { out.push_bytes(before); push_octal(mut out, mode) }
+
+/// Appends the patch of a pair, whose sides have the bytes `old` and `new`.
+pub fn push_patch(mut out: Vec<u8>, p: Pair, old: [u8], new: [u8], context: u32) fails { shell.Error } {
+    let from: [u8] = p.from ?? p.path
+    shell.diff.push_all(mut out, ["diff --git a/", from, " b/", p.path, "\n"])
+    let kept: Option<u32> = .None
+    match (p.old, p.new) {
+        (.None, .Some(b)) => { push_mode(mut out, "new file mode ", b.mode); out.push('\n') }
+        (.Some(a), .None) => { push_mode(mut out, "deleted file mode ", a.mode); out.push('\n') }
+        (.Some(a), .Some(b)) if a.mode != b.mode => {
+            push_mode(mut out, "old mode ", a.mode)
+            push_mode(mut out, "\nnew mode ", b.mode)
+            out.push('\n')
+        }
+        (.Some(_), .Some(b)) => kept = .Some(b.mode)
+        _ => {}
+    }
+    if p.from is .Some(_) {
+        shell.diff.push_all(mut out, ["similarity index 100%\nrename from ", from, "\nrename to ", p.path, "\n"])
+        return
+    }
+    out.push_bytes("index ")
+    push_short(mut out, p.old)
+    out.push_bytes("..")
+    push_short(mut out, p.new)
+    if kept is .Some(mode) { push_mode(mut out, " ", mode) }
+    out.push('\n')
+    if old.is_empty() && new.is_empty() { return }
+    let a = if p.old is .None { b"/dev/null".to_vec() } else { shell.concat(["a/", from]) }
+    let b = if p.new is .None { b"/dev/null".to_vec() } else { shell.concat(["b/", p.path]) }
+    if is_binary(old) || is_binary(new) { shell.diff.push_all(mut out, ["Binary files ", a, " and ", b, " differ\n"]); return }
+    shell.diff.push_all(mut out, ["--- ", a, "\n+++ ", b, "\n"])
+    let h = shell.diff.hunks(old, new, context)?
+    out.push_bytes(h.text)
+}
+
+/// The lines that a file gained and lost. A binary file has none.
+pub fn line_counts(old: [u8], new: [u8]) -> (u64, u64) fails { shell.Error } {
+    if is_binary(old) || is_binary(new) { return (0, 0) }
+    let h = shell.diff.hunks(old, new, 3)?
+    (h.added, h.removed)
+}
+
+priv fn push_count(mut out: Vec<u8>, n: u64, what: str, after: str) {
+    out.push_u64(n)
+    out.push(' ')
+    out.push_bytes(what)
+    if n != 1 { out.push('s') }
+    out.push_bytes(after)
+}
+
+/// Appends the line that counts files, insertions and deletions.
+pub fn push_summary(mut out: Vec<u8>, files: u64, added: u64, removed: u64) {
+    out.push(' ')
+    push_count(mut out, files, "file", " changed")
+    if files > 0 {
+        if added > 0 || removed == 0 { out.push_bytes(", "); push_count(mut out, added, "insertion", "(+)") }
+        if removed > 0 || added == 0 { out.push_bytes(", "); push_count(mut out, removed, "deletion", "(-)") }
+    }
+    out.push('\n')
+}
+
+priv fn push_run(mut out: Vec<u8>, c: u8, n: u64) { for _ in 0..n { out.push(c) } }
+
+/// The columns of `n` lines in a graph of `width`.
+priv fn scaled(n: u64, width: u64, most: u64) -> u64 { if most <= width || n == 0 { n } else { 1 + n * (width - 1) / most } }
+
+/// Appends `--stat`: a line for each file with a graph, by the counts of each pair.
+pub fn push_stat(mut out: Vec<u8>, pairs: [Pair], counts: [(u64, u64)]) {
+    if pairs.is_empty() { return }
+    let names: Vec<Vec<u8>> = []
+    let name_width: u64 = 0
+    let most: u64 = 0
+    let added: u64 = 0
+    let removed: u64 = 0
+    for i in 0..pairs.len() {
+        names.push(if pairs[i].from is .Some(f) { shell.concat([f, " => ", pairs[i].path]) } else { pairs[i].path.clone() })
+        name_width = std.num.max(name_width, names[i].len())
+        most = std.num.max(most, counts[i].0 + counts[i].1)
+        added += counts[i].0
+        removed += counts[i].1
+    }
+    let digits: Vec<u8> = []
+    digits.push_u64(most)
+    let number_width = digits.len()
+    let graph = most
+    if name_width + number_width + 6 + graph > 80 {
+        // The graph takes at least 6 columns and at most what is left of three eighths.
+        let limit = 30u64.saturating_sub(number_width + 6)
+        if graph > limit { graph = std.num.max(limit, 6) }
+        let left = 80u64.saturating_sub(number_width + 6 + graph)
+        if name_width > left { name_width = left } else { graph = 80u64.saturating_sub(number_width + 6 + name_width) }
+    }
+    for i in 0..names.len() {
+        let name = names[i].clone()
+        if name.len() > name_width { name = shell.concat(["...", names[i][name.len() - (name_width - 3)..]]) }
+        out.push(' ')
+        out.push_bytes(name)
+        push_run(mut out, ' ', name_width - name.len())
+        out.push_bytes(" | ")
+        let (gained, lost) = counts[i]
+        shell.push_padded(mut out, (gained + lost).to_i64(), number_width, ' ')
+        if gained + lost > 0 { out.push(' ') }
+        push_run(mut out, '+', scaled(gained, graph, most))
+        push_run(mut out, '-', scaled(lost, graph, most))
+        out.push('\n')
+    }
+    push_summary(mut out, pairs.len(), added, removed)
+}
+
+/// Appends what `--check` finds in hunks: added lines that end in a blank, and blank lines at the end of
+/// the file. Returns whether it found any.
+pub fn push_check(mut out: Vec<u8>, path: [u8], hunks: [u8]) -> bool {
+    let is_bad = false
+    let number: u64 = 0
+    let blank: u64 = 0
+    let last: u64 = 0
+    let at: u64 = 0
+    while at < hunks.len() {
+        let end = shell.find_or_end(hunks, at, '\n')
+        let line = hunks[at..end]
+        at = end + 1
+        if line.is_empty() { continue }
+        if shell.starts(line, "@@") {
+            let plus = shell.find_or_end(line, 0, '+')
+            if plus == line.len() { continue }
+            let stop = plus
+            while stop < line.len() && line[stop] != ',' && line[stop] != ' ' { stop += 1 }
+            number = (shell.parse_u32(line[plus + 1..stop]) ?? 1).saturating_sub(1).to_u64()
+            continue
+        }
+        if line[0] == '-' || line[0] == '\\' { continue }
+        number += 1
+        if line[0] != '+' { blank = 0; continue }
+        let body = line[1..]
+        last = number
+        blank = if shell.trim(body, " \t").is_empty() { blank + 1 } else { 0 }
+        if body.len() > 0 && (body[body.len() - 1] == ' ' || body[body.len() - 1] == '\t') {
+            push_place(mut out, path, number)
+            shell.diff.push_all(mut out, ["trailing whitespace.\n", line, "\n"])
+            is_bad = true
+        }
+    }
+    if blank > 0 && last == number {
+        push_place(mut out, path, number - blank + 1)
+        out.push_bytes("new blank line at EOF.\n")
+        is_bad = true
+    }
+    is_bad
+}
+
+priv fn push_place(mut out: Vec<u8>, path: [u8], number: u64) {
+    out.push_bytes(path)
+    out.push(':')
+    out.push_u64(number)
+    out.push_bytes(": ")
+}

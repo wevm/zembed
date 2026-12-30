@@ -1,0 +1,139 @@
+namespace python.deflate
+
+fn sample(mut t: std.Tape, max: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for _ in 0..t.uint_span(0, 10) {
+        match t.pick(4) {
+            0 => out.push_bytes(t.bytes(60)),
+            1 => {
+                let b = t.pick(256).to_u8()
+                for _ in 0..t.uint_span(1, 700) { out.push(b) }
+            },
+            2 => for _ in 0..t.uint_span(1, 100) { out.push(t.pick(3).to_u8()) },
+            _ => {
+                let part = t.bytes(9)
+                for _ in 0..t.uint_span(1, 40) { out.push_bytes(part) }
+            },
+        }
+    }
+    out.truncate(std.num.min(out.len(), max))
+    out
+}
+
+fn options(mut t: std.Tape, format: Format) -> Options {
+    Options {
+        level: t.pick(10).to_u8(), format, window: if t.pick(4) == 0 { 9 } else { 15 }, huffman_only: t.pick(5) == 0,
+    }
+}
+
+fn flush_points(mut t: std.Tape, len: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let at: u64 = 0
+    for _ in 0..t.pick(4) {
+        at = t.uint_span(at, len)
+        out.push(at)
+    }
+    out
+}
+
+// Blood's own inflater is the reference reader of what this package writes.
+fn deflate_is_read(bug: bool) -> verify.Proof<()> {
+    verify.check(.{ name: "deflate", seed: 21, trials: 400 }) { mut t =>
+        let data = sample(mut t, 4000)
+        let flushes = flush_points(mut t, data.len())
+        let bytes = deflate(data, options(mut t, .Zlib), flushes, true)
+        if bug && data.len() > 0 { data[data.len() / 2] ^= 1 }
+        let got = try std.compress.deflate.inflate_zlib(bytes, .{ max_out: 10000 })
+        got is .Ok(out) && out == data
+    }
+}
+
+test "another inflater reads what deflate writes" { deflate_is_read(false).assert_ok() }
+
+test "the deflate law catches a changed byte" {
+    verify.breaks("byte", deflate_is_read(true), .{}).assert_caught()
+}
+
+// The other inflater refuses some codes that zlib allows, so the law covers what it reads.
+fn inflaters_agree(bug: bool) -> verify.Proof<()> {
+    verify.check(.{ name: "inflate", seed: 22, trials: 800 }) { mut t =>
+        let bytes = std.compress.deflate.deflate_level(sample(mut t, 3000), t.pick(10).to_u8())
+        for _ in 0..t.pick(3) { bytes[t.pick(bytes.len())] = t.pick(256).to_u8() }
+        let reference = try std.compress.deflate.inflate_raw(bytes, 1_000_000)
+        let out: Vec<u8> = []
+        let r = inflate(bytes, Window { format: .Raw, bits: 15 }, [], if bug { 1 } else { 0 }, .None, mut out)
+        match reference {
+            .Ok(expected) => r.ended is .End(_) && out == expected,
+            .Err(_) => true,
+        }
+    }
+}
+
+test "two inflaters read the same" { inflaters_agree(false).assert_ok() }
+
+test "the comparison catches a skipped byte" {
+    verify.breaks("skip", inflaters_agree(true), .{}).assert_caught()
+}
+
+// The output after each flush point is a whole prefix, and later input does not change it.
+test "a flush gives out all bytes so far" (seed: u64, mut t: std.Tape) {
+    let data = sample(mut t, 3000)
+    let o = options(mut t, .Raw)
+    let at = t.uint_span(0, data.len())
+    let first = deflate(data[0..at], o, [at], false)
+    let whole = deflate(data, o, [at], true)
+    assert whole[0..first.len()] == first
+    let out: Vec<u8> = []
+    let r = inflate(first, Window { format: .Raw, bits: 15 }, [], 0, .None, mut out)
+    assert r.ended == .More
+    assert out == data[0..at]
+}
+
+test "skip and limit select a part of the output" (seed: u64, mut t: std.Tape) {
+    let data = sample(mut t, 2000)
+    let bytes = deflate(data, options(mut t, .Gzip), [], true)
+    let skip = t.uint_span(0, data.len())
+    let limit = t.uint_span(0, 2100)
+    let out: Vec<u8> = []
+    let r = inflate(bytes, Window { format: .Auto, bits: 0 }, [], skip, .Some(limit), mut out)
+    let end = std.num.min(data.len(), skip + limit)
+    assert out == data[skip..end]
+    if skip + limit < data.len() { assert r.ended is .Limit(_) }
+    if skip + limit > data.len() { assert r.ended == .End(bytes.len()) }
+}
+
+test "a zlib stream names its dictionary" {
+    let out: Vec<u8> = []
+    let words: Vec<u8> = []
+    words.push_bytes("words")
+    let o = Options { level: 6, format: .Zlib, window: 15, dict: .Some(words) }
+    let bytes = deflate("some words", o, [], true)
+    let w = Window { format: .Zlib, bits: 15 }
+    assert inflate(bytes, w, [], 0, .None, mut out).ended == .NeedDictionary
+    assert inflate(bytes, w, "other", 0, .None, mut out).ended == .Bad("incorrect data check")
+    assert inflate(bytes, w, "words", 0, .None, mut out).ended == .End(bytes.len())
+    assert out[0..].eq("some words")
+}
+
+test "wbits select a container" {
+    let refused: [i64; 9] = [-16, -7, -1, 1, 7, 17, 23, 33, 48]
+    for wbits in refused { assert inflate_window(wbits) == .None }
+    assert inflate_window(0) == .Some(Window { format: .Zlib, bits: 0 })
+    assert inflate_window(-8) == .Some(Window { format: .Raw, bits: 8 })
+    assert inflate_window(31) == .Some(Window { format: .Gzip, bits: 15 })
+    assert inflate_window(47) == .Some(Window { format: .Auto, bits: 15 })
+}
+
+test "any bytes inflate, ask for more or are refused" (seed: u64, mut t: std.Tape) {
+    let bytes = if t.bool() { t.bytes(300) } else {
+        let whole = deflate(sample(mut t, 1000), options(mut t, .Gzip), [], true)
+        for _ in 0..t.uint_span(1, 3) { whole[t.pick(whole.len())] = t.pick(256).to_u8() }
+        whole
+    }
+    let formats: [Format; 4] = [.Raw, .Zlib, .Gzip, .Auto]
+    let out: Vec<u8> = []
+    let limit = t.uint_span(0, 5000)
+    let r = inflate(bytes, Window { format: formats[t.pick(4)], bits: 0 }, t.bytes(20), t.pick(3), .Some(limit), mut out)
+    if r.ended is .End(used) { assert used <= bytes.len() }
+    assert out.len() <= limit
+}

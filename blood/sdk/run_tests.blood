@@ -11,7 +11,7 @@ layer Fixed: Host {
     fn bytes(len: u64) -> Option<Vec<u8>> { .Some(Vec.filled(len, 9)) }
     fn sync_tool(name: [u8], input: [u8]) -> Answer { if name == b"calc.fail" { .Message(b"no".to_vec()) } else { .Value(input.to_vec()) } }
     fn pause() {}
-    fn linked() -> Library { Library {} }
+    fn linked() -> Library { Library { lib: realm.LIB, intl: realm.INTL } }
 }
 
 layer Absent: Backends { fn call(_op: u32, _path: [u8], _arg: [u8], mut _reply: Vec<u8>) -> u32 { 1 } }
@@ -100,5 +100,15 @@ test "a run settles its calls and names each operation" {
         let out = ran(r#"const a = await tools.web.get({ q: 1 }); await new Promise((r) => setTimeout(r, 5)); text(a.q); 3"#, r#"{"id":"r"}"#, mut trace)?
         std.test.assert_eq_str("text", std.text.from_utf8_lossy(trace), "web.get {\"q\":1} r/1\n")
         std.test.assert_eq_str("text", std.text.from_utf8_lossy(out), r#"{"status":"ok","output":[{"type":"text","text":"1"}],"logs":[],"stored":{},"value":3}"#)
+    }
+}
+
+// Only a build that links the Node library has the module, so the others check nothing here.
+test "the Node library's fs module reads and changes the runtime's files" {
+    if realm.LIB != 2 { return }
+    provide { realm.Linked } {
+        let trace: Vec<u8> = []
+        let out = ran(r#"const fs = require('node:fs'); fs.writeFileSync('b', 'one'); text(await tools.fs.readdir({path: '.'})); text(fs.readFileSync('a', 'utf8'))"#, r#"{"id":"r"}"#, mut trace)?
+        std.test.assert_eq_str("text", std.text.from_utf8_lossy(out), r#"{"status":"ok","output":[{"type":"text","text":"[\"a\",\"b\"]"},{"type":"text","text":"hi"}],"logs":[],"stored":{}}"#)
     }
 }

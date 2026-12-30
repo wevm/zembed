@@ -260,7 +260,7 @@ pub fn to_float(vm: python.Vm, m: python.Limbs) -> f64 {
     let top = funnel(vm, m, whole, shift % 64)
     let below = vm.heap.limb(m, whole) & ((1u64 << (shift % 64)) - 1)
     if below != 0 || trimmed(vm, m.sub(0, whole)) != 0 { top |= 1 }
-    python.libm.ldexp(top.to_f64(), shift.to_i32())
+    libm.ldexp(top.to_f64(), shift.to_i32())
 }
 
 /// The decimal digits of `m`, most significant first. `m` is destroyed.

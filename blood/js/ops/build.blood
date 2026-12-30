@@ -8,7 +8,7 @@ pub fn literal_array(mut vm: js.Vm, items: js.Args) -> js.Value fails { js.Error
     let cell = vm.obj(a).a
     let holey = false
     for i: u32 in 0..items.n {
-        let v = vm.at(items.at + i)
+        let v = vm.slot(items.at + i)
         if v == js.HOLE { holey = true }
         vm.heap.put_value(cell, i, v)
     }

@@ -9,9 +9,19 @@
 // A trap in the Blood half means that the core broke an invariant, so the process ends, as a
 // failed check in the core always did.
 #include <stdatomic.h>
+#if defined(__wasm__)
+// A Wasm module has no C library, and Blood's runtime defines these.
+#include <stddef.h>
+void *malloc(size_t size);
+void *calloc(size_t count, size_t size);
+void *realloc(void *ptr, size_t size);
+void free(void *ptr);
+#define memcpy __builtin_memcpy
+#else
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#endif
 
 #include "shim.h"
 
@@ -19,9 +29,11 @@
 #include <windows.h>
 #include <bcrypt.h>
 #elif defined(__wasm__)
-double zembed_wall_ms(void);
-double zembed_monotonic_ms(void);
-uint64_t zembed_seed(void);
+#define ENV(name) __attribute__((import_module("env"), import_name(#name))) name
+double ENV(zembed_wall_ms)(void);
+double ENV(zembed_monotonic_ms)(void);
+uint64_t ENV(zembed_seed)(void);
+#undef ENV
 #else
 #include <time.h>
 #include <unistd.h>
@@ -164,6 +176,15 @@ void zbs_pause(void) {
   sched_yield();
 #elif !defined(__wasm__)
   sched_yield();
+#endif
+}
+
+// A Wasm memory holds zeros it must write and never shrinks, so a cell's heap grows there.
+int32_t zbs_grows(void) {
+#if defined(__wasm__)
+  return 1;
+#else
+  return 0;
 #endif
 }
 
@@ -736,13 +757,25 @@ int32_t zembed_runtime_net(zembed_runtime *view, zembed_str action, zembed_str i
 
 // Stores.
 
-static int32_t store_of(const uint8_t *key, uint32_t external, zembed_store **out) {
+#include "sqlite.inc.h"
+
+// Opens a store in the SQLite file `path`, or without one in this process or a JavaScript host.
+static int32_t store_of(const char *path, const uint8_t *key, uint32_t external, zembed_store **out) {
   *out = NULL;
+#ifndef ZEMBED_SQLITE
+  if (path != NULL) return ZEMBED_STATUS_UNSUPPORTED;
+#endif
   zembed_store *store = malloc(sizeof(zembed_store));
   if (store == NULL) return ZEMBED_STATUS_OUT_OF_MEMORY;
   uint8_t drawn[32];
   if (key == NULL) zbs_entropy(drawn, sizeof(drawn));
-  int32_t code = zb_store_open(key == NULL ? drawn : key, 32, external, &store->raw);
+  if (key == NULL) key = drawn;
+#ifdef ZEMBED_SQLITE
+  int32_t code = path != NULL ? zb_store_sqlite((const uint8_t *)path, strlen(path), key, 32, &store->raw)
+                              : zb_store_open(key, 32, external, &store->raw);
+#else
+  int32_t code = zb_store_open(key, 32, external, &store->raw);
+#endif
   CHECK();
   if (code != 0) {
     free(store);
@@ -752,13 +785,9 @@ static int32_t store_of(const uint8_t *key, uint32_t external, zembed_store **ou
   return 0;
 }
 
-// A path opens SQLite, which this build does not link.
-int32_t zembed_store_open(const char *path, const uint8_t *key, zembed_store **out) {
-  *out = NULL;
-  return path != NULL ? ZEMBED_STATUS_UNSUPPORTED : store_of(key, 0, out);
-}
+int32_t zembed_store_open(const char *path, const uint8_t *key, zembed_store **out) { return store_of(path, key, 0, out); }
 
-int32_t zembed_store_memory(zembed_store **out) { return store_of(NULL, 0, out); }
+int32_t zembed_store_memory(zembed_store **out) { return store_of(NULL, NULL, 0, out); }
 
 void zembed_store_release(zembed_store *store) {
   zb_store_release(store->raw);

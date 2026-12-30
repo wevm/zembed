@@ -1,0 +1,143 @@
+// Ports the block writer of Zig 0.17.1's std.compress.flate.Compress, whose bytes
+// src/python/nat_zlib.zig at 540b43a6 returns.
+namespace python.deflate
+
+/// Writes bits from the least significant end of each byte. `count` bits below 8 wait in `held`.
+struct BitWriter { out: Vec<u8>, held: u64 = 0, count: u32 = 0 }
+
+/// Appends the low `n` bits of `bits`, whose other bits are 0. `n` is at most 56.
+@inline(always)
+fn BitWriter.put(mut w: BitWriter, bits: u64, n: u32) {
+    w.held |= bits << w.count.to_u64()
+    w.count += n
+    while w.count >= 8 {
+        w.out.push((w.held & 255).to_u8())
+        w.held >>= 8
+        w.count -= 8
+    }
+}
+
+/// Pads the last byte with zeros.
+fn BitWriter.align(mut w: BitWriter) {
+    if w.count > 0 { w.put(0, 8 - w.count) }
+}
+
+/// Fills the last byte with empty blocks: fixed ones, of 10 bits, or a stored one from an odd bit.
+fn BitWriter.align_with_blocks(mut w: BitWriter) {
+    if w.count & 1 == 1 {
+        w.stored_header([], 0, false)
+        return
+    }
+    while w.count > 0 { w.put(2, 10) }
+}
+
+/// The header of a stored block of `len` bytes, which follow it.
+fn BitWriter.stored_header(mut w: BitWriter, data: [u8], len: u16, final: bool) {
+    w.put(if final { 1 } else { 0 }, 3)
+    w.align()
+    w.out.push_u16_le(len)
+    w.out.push_u16_le(~len)
+    w.out.push_bytes(data)
+}
+
+/// The bits that a stored block of `len` bytes takes from here.
+fn BitWriter.stored_cost(w: BitWriter, len: u64) -> u32 { (8 - (w.count + 3) % 8) % 8 + 32 + len.to_u32() * 8 }
+
+/// The header of a block with dynamic codes: the lengths of the literal and distance codes, run-length
+/// coded and then Huffman coded.
+struct CodeHeader { runs: Vec<(u8, u8)>, codes: Codes, listed: u64, cost: u32 }
+
+/// The extra bits of a symbol that repeats a length.
+@inline(always)
+fn repeat_bits(symbol: u8) -> u32 {
+    match symbol {
+        16 => 2,
+        17 => 3,
+        18 => 7,
+        _ => 0,
+    }
+}
+
+fn build_header(lens: [u8]) -> CodeHeader {
+    let runs: Vec<(u8, u8)> = []
+    let freqs: [u16; 19] = [0; 19]
+    let cost: u32 = 0
+    let before: u8 = 0
+    let at: u64 = 0
+    while at < lens.len() {
+        let len = lens[at]
+        let most: u64 = if len == 0 { 138 } else if len != before { 1 } else { 6 }
+        before = len
+        let n: u64 = 1
+        while n < most && at + n < lens.len() && lens[at + n] == len { n += 1 }
+        at += n
+        let run: (u8, u8) = if n < 3 {
+            (len, 0)
+        } else if n > 10 {
+            (18, (n - 11).to_u8())
+        } else if len == 0 {
+            (17, (n - 3).to_u8())
+        } else {
+            (16, (n - 3).to_u8())
+        }
+        // Two of a length are two symbols.
+        let times: u64 = if n == 2 { 2 } else { 1 }
+        for _ in 0..times {
+            runs.push(run)
+            freqs[run.0.to_u64()] += 1
+            cost += repeat_bits(run.0)
+        }
+    }
+    let codes = build_codes(freqs, 7, false)
+    // The first four lengths are always listed.
+    let listed: u64 = 4
+    for i in 4..19 { if freqs[LENGTH_ORDER[i].to_u64()] != 0 { listed = i + 1 } }
+    cost += 14 + listed.to_u32() * 3 + codes.cost
+    CodeHeader { runs, codes, listed, cost }
+}
+
+fn BitWriter.dynamic_header(mut w: BitWriter, h: CodeHeader, literals: u64, distances: u64, final: bool) {
+    w.put(if final { 5 } else { 4 }, 3)
+    w.put(literals - 257, 5)
+    w.put(distances - 1, 5)
+    w.put(h.listed - 4, 4)
+    for i in 0..h.listed { w.put(h.codes.bits[LENGTH_ORDER[i].to_u64()].to_u64(), 3) }
+    for run in h.runs {
+        let symbol = run.0.to_u64()
+        w.put(h.codes.codes[symbol].to_u64(), h.codes.bits[symbol].to_u32())
+        w.put(run.1.to_u64(), repeat_bits(run.0))
+    }
+}
+
+/// Writes `data`, at most 65,534 bytes, as one block without matches: stored, or with fixed or dynamic
+/// codes, whichever is shortest.
+fn BitWriter.literal_block(mut w: BitWriter, data: [u8], final: bool) {
+    let freqs: [u16; 257] = [0; 257]
+    freqs[256] = 1
+    for b in data { freqs[b.to_u64()] += 1 }
+    let literals = build_codes(freqs, 15, true)
+    let lens = literals.bits.clone()
+    // The one distance code that the format asks for.
+    lens.push(1)
+    let header = build_header(lens)
+    let dynamic = header.cost + literals.cost
+    let fixed = 7 + data.len().to_u32() * 8
+    for i in 144..256 { fixed += freqs[i].to_u32() }
+    if w.stored_cost(data.len()) <= std.num.min(dynamic, fixed) {
+        w.stored_header(data, data.len().to_u16(), final)
+        return
+    }
+    if fixed <= dynamic {
+        w.put(if final { 3 } else { 2 }, 3)
+        w.literals(data, FIXED_LITERAL_CODES, FIXED_LITERAL_BITS)
+    } else {
+        w.dynamic_header(header, 257, 1, final)
+        w.literals(data, literals.codes, literals.bits)
+    }
+}
+
+/// Writes each byte and the end of the block.
+fn BitWriter.literals(mut w: BitWriter, data: [u8], codes: [u16], bits: [u8]) {
+    for b in data { w.put(codes[b.to_u64()].to_u64(), bits[b.to_u64()].to_u32()) }
+    w.put(codes[256].to_u64(), bits[256].to_u32())
+}

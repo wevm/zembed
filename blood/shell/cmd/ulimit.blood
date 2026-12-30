@@ -1,0 +1,137 @@
+// The `ulimit` builtin over the limits each process holds. Ports src/shell/ulimit.zig at 6818f0cd.
+// A subshell or job copies its shell's limits, and a change in one stays there.
+namespace shell.cmd.ulimit
+
+struct Resource { opt: u8, label: [u8], unit: [u8] }
+
+/// The resources in the order `ulimit -a` lists them and `shell.Limits` holds them.
+const RESOURCES: [Resource; 17] = [
+    Resource { opt: 'R', label: b"real-time non-blocking time", unit: b"microseconds" }
+    Resource { opt: 'c', label: b"core file size", unit: b"blocks" }
+    Resource { opt: 'd', label: b"data seg size", unit: b"kbytes" }
+    Resource { opt: 'e', label: b"scheduling priority", unit: b"" }
+    Resource { opt: 'f', label: b"file size", unit: b"blocks" }
+    Resource { opt: 'i', label: b"pending signals", unit: b"" }
+    Resource { opt: 'l', label: b"max locked memory", unit: b"kbytes" }
+    Resource { opt: 'm', label: b"max memory size", unit: b"kbytes" }
+    Resource { opt: 'n', label: b"open files", unit: b"" }
+    Resource { opt: 'p', label: b"pipe size", unit: b"512 bytes" }
+    Resource { opt: 'q', label: b"POSIX message queues", unit: b"bytes" }
+    Resource { opt: 'r', label: b"real-time priority", unit: b"" }
+    Resource { opt: 's', label: b"stack size", unit: b"kbytes" }
+    Resource { opt: 't', label: b"cpu time", unit: b"seconds" }
+    Resource { opt: 'u', label: b"max user processes", unit: b"" }
+    Resource { opt: 'v', label: b"virtual memory", unit: b"kbytes" }
+    Resource { opt: 'x', label: b"file locks", unit: b"" }
+]
+/// The place of `-f`, which a limit without an option sets.
+const FILE_SIZE: u64 = 4
+
+/// One resource a command line names, with the value it sets, if any.
+struct Item { res: u64, value: Option<Vec<u8>> = Option.None }
+
+struct Parsed { items: Vec<Item> = [], soft: bool = false, hard: bool = false, all: bool = false }
+
+priv fn resource(opt: u8) -> Option<u64> {
+    for i in 0u64..17 { if RESOURCES[i].opt == opt { return .Some(i) } }
+    .None
+}
+
+priv fn invalid(mut sh: shell.Shell, opt: [u8]) needs { shell.Host } {
+    sh.report(["ulimit: ", opt, ": invalid option"])
+    sh.usage(["ulimit: usage: ulimit [-SHabcdefiklmnpqrstuvxPRT] [limit]"])
+}
+
+/// A command line names at most two items for each resource.
+fn Parsed.add(mut p: Parsed, move item: Item) { if p.items.len() < 34 { p.items.push(item) } }
+
+/// Reads the options: a resource takes a value attached or in the next operand that does not start
+/// with `-`. Returns `None` after a message.
+priv fn parse(mut sh: shell.Shell, argv: [Vec<u8>]) -> Option<Parsed> needs { shell.Host } {
+    let p = Parsed {}
+    let i: u64 = 1
+    while i < argv.len() {
+        let arg = argv[i][..]
+        i += 1
+        if arg == b"--" { break }
+        if arg.len() < 2 || arg[0] != '-' { i -= 1; break }
+        if arg[1] == '-' { invalid(mut sh, "--"); return .None }
+        for k in 1..arg.len() {
+            let c = arg[k]
+            if c == 'S' { p.soft = true; continue }
+            if c == 'H' { p.hard = true; continue }
+            if c == 'a' { p.all = true; continue }
+            let .Some(res) = resource(c) else { invalid(mut sh, shell.concat(["-", [c][..]])); return .None }
+            if k + 1 < arg.len() && shell.is_digit(arg[k + 1]) {
+                p.add(Item { res, value: .Some(arg[k + 1..].to_vec()) })
+                break
+            }
+            let next: [u8] = if i < argv.len() { argv[i][..] } else { "" }
+            if !next.is_empty() && next[0] != '-' {
+                p.add(Item { res, value: .Some(next.to_vec()) })
+                i += 1
+                break
+            }
+            if next.len() > 1 && shell.is_digit(next[1]) { invalid(mut sh, next); return .None }
+            p.add(Item { res })
+        }
+    }
+    if p.items.is_empty() && (i < argv.len() || !p.all) { p.add(Item { res: FILE_SIZE }) }
+    let last = p.items.len()
+    if i < argv.len() && p.items[last - 1].value is .None { p.items[last - 1].value = .Some(argv[i].clone()) }
+    .Some(p)
+}
+
+pub fn run(mut sh: shell.Shell, tree: shell.syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { shell.Host } fails { shell.Error } {
+    let .Some(p) = parse(mut sh, argv) else { return .Some(2) }
+    if p.all { for res in 0u64..17 { show(mut sh, p.hard, res, true)? } }
+    let labeled = p.items.len() > 1 || p.all
+    let status: u8 = 0
+    for item in p.items {
+        if item.value is .Some(v) { if !set(mut sh, p, item.res, v) { status = 1 } } else if !p.all {
+            show(mut sh, p.hard && !p.soft, item.res, labeled)?
+        }
+    }
+    .Some(status)
+}
+
+/// Sets a limit. Returns false after a message.
+priv fn set(mut sh: shell.Shell, p: Parsed, res: u64, text: [u8]) -> bool needs { shell.Host } {
+    let hard = sh.env.limits.hard[res]
+    let value = if text == b"unlimited" { shell.UNLIMITED } else if text == b"soft" { sh.env.limits.soft[res] } else if text == b"hard" { hard } else {
+        let .Some(n) = shell.parse_u64(text) else {
+            sh.report(["ulimit: ", text, ": invalid number"])
+            return false
+        }
+        n
+    }
+    // bash scales a size to bytes and refuses a value that overflows (ulimit.def).
+    let r = RESOURCES[res]
+    let scaled = r.unit == b"kbytes" || r.unit == b"blocks"
+    if scaled && value != shell.UNLIMITED && value > std.u64.MAX / 1024 {
+        sh.report(["ulimit: ", text, ": limit out of range"])
+        return false
+    }
+    let both = p.soft == p.hard
+    if value > hard {
+        let why: [u8] = if p.hard || both { "Operation not permitted" } else { "Invalid argument" }
+        sh.report(["ulimit: ", r.label, ": cannot modify limit: ", why])
+        return false
+    }
+    if p.hard || both { sh.env.limits.hard[res] = value }
+    if p.soft || both { sh.env.limits.soft[res] = value }
+    true
+}
+
+priv fn show(mut sh: shell.Shell, hard: bool, res: u64, labeled: bool) needs { shell.Host } fails { shell.Error } {
+    let v = if hard { sh.env.limits.hard[res] } else { sh.env.limits.soft[res] }
+    let value: Vec<u8> = []
+    if v == shell.UNLIMITED { value.push_str("unlimited") } else { value.push_u64(v) }
+    if !labeled { return sh.print(1, [value[..], "\n"])? }
+    let r = RESOURCES[res]
+    let unit = if r.unit.is_empty() { shell.concat(["(-", [r.opt][..], ") "]) } else { shell.concat(["(", r.unit, ", -", [r.opt][..], ") "]) }
+    let line = shell.padded(r.label, 20)
+    line.push(' ')
+    for _ in unit.len()..std.num.max(unit.len(), 20) { line.push(' ') }
+    sh.print(1, [line[..], unit[..], value[..], "\n"])?
+}

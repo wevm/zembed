@@ -1,0 +1,263 @@
+// Ports src/shell/awk/value.zig at 540b43a6 and the memory that src/shell/awk/vm.zig keeps values
+// in: numbers, strings, and the strings from input that look numeric and so compare as numbers.
+//
+// A string is a span of a segment. Segment 0 is scratch, which empties after each record. The others
+// grow and never move a span, so a span of them outlives the record without a copy.
+namespace shell.awk
+
+/// The bytes `at..at + n` of a segment.
+@derive(Copy, Eq)
+struct Text { segment: u32 = 1, at: u32 = 0, n: u32 = 0 }
+
+const SCRATCH: u32 = 0
+const KEPT: u32 = 1
+
+struct Store {
+    segments: Vec<Vec<u8>> = two_segments()
+    /// The most bytes of a segment, at most those that a text counts.
+    limit: u64 = 0xffff_ffff
+}
+
+fn two_segments() -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    out.push([])
+    out.push([])
+    out
+}
+
+@inline
+fn Store.bytes(s: Store, t: Text) -> [u8] from { s } { s.segments[t.segment][t.at.to_u64()..t.at.to_u64() + t.n.to_u64()] }
+
+/// Adds a segment of its own for `data`.
+fn Store.add(mut s: Store, move data: Vec<u8>) -> u32 {
+    s.segments.push(data)
+    s.segments.len().to_u32() - 1
+}
+
+/// Where the text that scratch gets next begins.
+@inline
+fn Store.mark(s: Store) -> u64 { s.segments[SCRATCH].len() }
+
+/// The scratch text since `from`.
+@inline
+fn Store.since(s: Store, from: u64) -> Text fails { shell.Error } {
+    let end = s.segments[SCRATCH].len()
+    if end > s.limit { fail .OutOfMemory }
+    Text { segment: SCRATCH, at: from.to_u32(), n: (end - from).to_u32() }
+}
+
+/// Appends a text to segment `to`.
+fn Store.append(mut s: Store, to: u32, t: Text) {
+    let out = std.mem.take(mut s.segments[to])
+    if t.segment == to {
+        let end = out.len()
+        out.resize_u8(end + t.n.to_u64(), 0)
+        out.copy_within(end, t.at.to_u64(), t.n.to_u64())
+    } else {
+        out.push_bytes(s.bytes(t))
+    }
+    s.segments[to] = out
+}
+
+/// Copies bytes into scratch.
+fn Store.put(mut s: Store, bytes: [u8]) -> Text fails { shell.Error } {
+    let from = s.mark()
+    s.segments[SCRATCH].push_bytes(bytes)
+    s.since(from)?
+}
+
+/// Copies bytes into the segment that outlives the records.
+fn Store.put_kept(mut s: Store, bytes: [u8]) -> Text fails { shell.Error } {
+    let at = s.segments[KEPT].len()
+    if at + bytes.len() > s.limit { fail .OutOfMemory }
+    s.segments[KEPT].push_bytes(bytes)
+    Text { segment: KEPT, at: at.to_u32(), n: bytes.len().to_u32() }
+}
+
+/// The text of `x` and then `y`. If `x` ends scratch, only `y` is copied.
+fn Store.concat(mut s: Store, x: Text, y: Text) -> Text fails { shell.Error } {
+    let from = s.mark()
+    if x.segment == SCRATCH && x.at.to_u64() + x.n.to_u64() == from && x.n > 0 {
+        s.append(SCRATCH, y)
+        return s.since(x.at.to_u64())?
+    }
+    s.append(SCRATCH, x)
+    s.append(SCRATCH, y)
+    s.since(from)?
+}
+
+/// A text with the same bytes that outlives the record.
+@inline
+fn Store.keep(mut s: Store, t: Text) -> Text fails { shell.Error } {
+    if t.segment != SCRATCH || t.n == 0 { return if t.n == 0 { Text {} } else { t } }
+    let at = s.segments[KEPT].len()
+    if at + t.n.to_u64() > s.limit { fail .OutOfMemory }
+    s.append(KEPT, t)
+    Text { segment: KEPT, at: at.to_u32(), n: t.n }
+}
+
+@derive(Copy, Eq)
+enum Kind {
+    Unset
+    Number
+    Text
+    /// A string from input that reads as a number.
+    Numeric
+}
+
+@derive(Copy)
+struct Value { kind: Kind = Kind.Unset, n: f64 = 0.0, s: Text = Text {} }
+
+@inline
+fn num(n: f64) -> Value { Value { kind: .Number, n } }
+
+@inline
+fn count(n: u64) -> Value { Value { kind: .Number, n: n.to_f64() } }
+
+@inline
+fn flag(b: bool) -> Value { num(if b { 1.0 } else { 0.0 }) }
+
+@inline
+fn text(s: Text) -> Value { Value { kind: .Text, s } }
+
+/// The value of a string from input.
+@inline
+fn Store.input(s: Store, t: Text) -> Value {
+    if whole_number(s.bytes(t)) is .Some(n) { Value { kind: .Numeric, n, s: t } } else { text(t) }
+}
+
+@inline
+fn Store.number(s: Store, v: Value) -> f64 {
+    match v.kind {
+        .Unset => 0.0
+        .Number | .Numeric => v.n
+        .Text => prefix_number(s.bytes(v.s))
+    }
+}
+
+@inline
+fn Value.is_true(v: Value) -> bool {
+    match v.kind {
+        .Unset => false
+        .Number | .Numeric => v.n != 0.0
+        .Text => v.s.n > 0
+    }
+}
+
+/// Appends a value as text. A number that is no integer takes `fmt`.
+@inline
+fn Store.push_value(s: Store, mut out: Vec<u8>, v: Value, fmt: Text) {
+    if v.kind == .Number { push_number(mut out, v.n, s.bytes(fmt)) } else { out.push_bytes(s.bytes(v.s)) }
+}
+
+/// Orders two values: by number if both compare as numbers, and otherwise by bytes. A NaN comes after
+/// any number, as in gawk.
+fn Store.compare(s: Store, x: Value, y: Value, convfmt: Text) -> std.Ordering {
+    if x.kind != .Text && y.kind != .Text { return if x.n < y.n { .Less } else if x.n == y.n { .Equal } else { .Greater } }
+    if x.kind != .Number && y.kind != .Number { return std.bytes.cmp(s.bytes(x.s), s.bytes(y.s)) }
+    let a: Vec<u8> = []
+    let b: Vec<u8> = []
+    s.push_value(mut a, x, convfmt)
+    s.push_value(mut b, y, convfmt)
+    std.bytes.cmp(a, b)
+}
+
+/// Appends a number: an integer in full, and any other in the format `fmt`.
+fn push_number(mut out: Vec<u8>, n: f64, fmt: [u8]) {
+    if n == n.trunc() && n.abs() < 1e18 { out.push_i64(n.to_i64()); return }
+    if n.is_nan() { out.push_bytes(if n.to_bits() >> 63 != 0 { "-nan" } else { "+nan" }); return }
+    if n.is_infinite() { out.push_bytes(if n < 0.0 { "-inf" } else { "+inf" }); return }
+    if n != n.trunc() { sprintf(mut out, fmt, [num(n)], Store {}, "%.6g"); return }
+    if n < 0.0 { out.push('-') }
+    push_whole(mut out, n.abs())
+}
+
+/// Appends an integer of at least 1e18. Past 128 bits, zeros follow its shortest digits.
+fn push_whole(mut out: Vec<u8>, n: f64) {
+    if n >= 1.7e38 { shell.push_fixed(mut out, n, 0); return }
+    let bits = n.to_bits()
+    let shift = (bits >> 52) - 1075
+    let m = bits & 0xf_ffff_ffff_ffff | 1 << 52
+    let limbs: [u64; 5] = [0; 5]
+    limbs[shift / 32] = m << (shift % 32) & 0xffff_ffff
+    limbs[shift / 32 + 1] = m >> (32 - shift % 32) & 0xffff_ffff
+    limbs[shift / 32 + 2] = if shift % 32 == 0 { 0 } else { m >> (64 - shift % 32) }
+    let parts: Vec<u64> = []
+    while limbs != [0; 5] {
+        let rest: u64 = 0
+        for k in 0u64..5 {
+            let v = rest << 32 | limbs[4 - k]
+            limbs[4 - k] = v / 1_000_000_000
+            rest = v % 1_000_000_000
+        }
+        parts.push(rest)
+    }
+    for k in 0..parts.len() {
+        let part = parts[parts.len() - 1 - k]
+        if k == 0 { out.push_u64(part) } else { shell.push_padded(mut out, part.to_i64(), 9, '0') }
+    }
+}
+
+/// An array in the order of its insertions. A deleted entry stays until the next rehash.
+struct Array { entries: Vec<ArrayEntry> = [], slots: Vec<u32> = [], count: u64 = 0 }
+
+@derive(Copy)
+struct ArrayEntry { key: Text, hash: u32, live: bool, value: Value }
+
+@inline
+fn hash_of(key: [u8]) -> u32 { std.hash.wyhash(key, 0).to_u32() }
+
+/// The index of the entry for `key`.
+@inline
+fn Array.find(a: Array, s: Store, key: [u8], hash: u32) -> Option<u64> {
+    if a.slots.is_empty() { return .None }
+    let mask = a.slots.len() - 1
+    let at = hash.to_u64() & mask
+    while a.slots[at] != 0 {
+        let i = a.slots[at].to_u64() - 1
+        let e = a.entries[i]
+        if e.hash == hash && e.live && s.bytes(e.key) == key { return .Some(i) }
+        at = (at + 1) & mask
+    }
+    .None
+}
+
+/// Adds an entry for a key that the array lacks and that outlives the record. Returns its index.
+fn Array.add(mut a: Array, key: Text, hash: u32, value: Value) -> u64 {
+    if (a.entries.len() + 1) * 2 > a.slots.len() { a.rehash() }
+    a.entries.push(ArrayEntry { key, hash, live: true, value })
+    a.count += 1
+    a.place(a.entries.len() - 1)
+    a.entries.len() - 1
+}
+
+priv fn Array.place(mut a: Array, i: u64) {
+    let mask = a.slots.len() - 1
+    let at = a.entries[i].hash.to_u64() & mask
+    while a.slots[at] != 0 { at = (at + 1) & mask }
+    a.slots[at] = i.to_u32() + 1
+}
+
+/// Drops the deleted entries and makes room for as many entries again.
+priv fn Array.rehash(mut a: Array) {
+    if a.count < a.entries.len() {
+        let kept: Vec<ArrayEntry> = Vec.with_capacity(a.count)
+        for e in a.entries { if e.live { kept.push(e) } }
+        a.entries = kept
+    }
+    let size: u64 = 8
+    while size < (a.count + 1) * 4 { size *= 2 }
+    a.slots = Vec.filled(size, 0)
+    for i in 0..a.entries.len() { a.place(i) }
+}
+
+fn Array.remove(mut a: Array, i: u64) {
+    a.entries[i].live = false
+    a.count -= 1
+}
+
+fn Array.clear(mut a: Array) {
+    a.entries.clear()
+    for i in 0..a.slots.len() { a.slots[i] = 0 }
+    a.count = 0
+}

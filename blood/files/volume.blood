@@ -441,7 +441,7 @@ priv fn missing(v: Volume, path: [u8]) -> Error {
 
 /// Runs one request. Reply data lasts until the next call. The host answers for mounts.
 pub fn Volume.apply(mut v: Volume, access: Access, r: Request) -> Reply needs { Host } fails { Error } {
-    if v.mounts.len() == 0 && !v.traced { return v.apply_private(access, r)? }
+    if !Host.mounts() || (v.mounts.len() == 0 && !v.traced) { return v.apply_private(access, r)? }
     apply_mounted(mut v, access, r)?
 }
 

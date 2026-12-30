@@ -1,0 +1,228 @@
+// The commands that run another command: `env`, `nice`, `nohup` and `stdbuf`. Ports
+// src/shell/runners.zig at 6818f0cd.
+//
+// Each writes its command as a script that runs in a subshell, so its changes to the environment and
+// the directory end with the command. `command` runs it, which skips functions as an exec does.
+namespace shell.cmd.runners
+
+/// Runs `command WORD...` after the start of a subshell in `s`. An environment without `_` runs the
+/// program through `exec`, which passes none.
+priv fn start(mut sh: shell.Shell, move s: Vec<u8>, command: [Vec<u8>], bare: bool) needs { shell.Host } fails { shell.Error } {
+    s.push_str(if bare { "exec " } else { "command " })
+    for arg in command {
+        s.push_bytes(shell.shell_quote(arg))
+        s.push(' ')
+    }
+    s.push_str(")\n")
+    sh.push_program(s, .Eval)?
+}
+
+/// `nohup` runs its command as it is, since no descriptor is a terminal.
+pub fn nohup(mut sh: shell.Shell, argv: [Vec<u8>]) -> Option<u8> needs { shell.Host } fails { shell.Error } {
+    let k: u64 = if argv.len() > 1 && argv[1][..] == b"--" { 2 } else { 1 }
+    if k >= argv.len() { return .Some(sh.try_help("nohup", ["missing operand"], 125)) }
+    start(mut sh, b"( ".to_vec(), argv[k..], false)?
+    .None
+}
+
+/// `nice` and `stdbuf`, whose effects the shell does not model. `nice` alone prints 0.
+pub fn nice(mut sh: shell.Shell, argv: [Vec<u8>]) -> Option<u8> needs { shell.Host } fails { shell.Error } {
+    let stdbuf = argv[0][..] == b"stdbuf"
+    let k: u64 = 1
+    while k < argv.len() && argv[k].len() > 1 && argv[k][0] == '-' {
+        let arg = argv[k][..]
+        k += 1
+        if arg == b"--" { break }
+        if arg == b"-n" || stdbuf && arg.len() == 2 { k += 1 }
+    }
+    if k >= argv.len() {
+        if stdbuf { return .Some(sh.try_help("stdbuf", ["missing operand"], 125)) }
+        sh.write(1, "0\n")?
+        return .Some(0)
+    }
+    start(mut sh, b"( ".to_vec(), argv[k..], false)?
+    .None
+}
+
+/// What `env` changes before its command runs.
+struct EnvPlan {
+    clear: bool = false
+    nul: bool = false
+    dir: Option<Vec<u8>> = Option.None
+    unsets: Vec<Vec<u8>> = []
+    assigns: Vec<Vec<u8>> = []
+    command: Vec<Vec<u8>> = []
+}
+
+/// `env` prints the environment, or runs a command in a changed one.
+pub fn env(mut sh: shell.Shell, tree: shell.syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { shell.Host } fails { shell.Error } {
+    let .Some(e) = env_args(mut sh, argv) else { return .Some(125) }
+    if e.command.is_empty() {
+        if e.dir is .Some(_) { return .Some(sh.try_help("env", ["must specify command with --chdir (-C)"], 125)) }
+        print_env(mut sh, tree, e)?
+        return .Some(0)
+    }
+    let s = b"( ".to_vec()
+    if e.clear {
+        for at in 0..sh.env.vars.map.slots() {
+            let .Some(i) = sh.env.vars.map.entry_at(at) else { continue }
+            if sh.env.vars.at(i).attrs.exported { s.push_bytes(shell.concat(["unset -v ", sh.env.vars.name(i), "; "])) }
+        }
+    }
+    let drops = e.clear
+    for name in e.unsets {
+        s.push_bytes(shell.concat(["unset -v ", shell.shell_quote(name)[..], "; "]))
+        drops = drops || name[..] == b"_"
+    }
+    let path_set = !e.clear
+    for item in e.assigns {
+        path_set = path_set || shell.starts(item, "PATH=")
+        s.push_bytes(shell.concat(["export ", shell.shell_quote(item)[..], "; "]))
+    }
+    if e.dir is .Some(dir) {
+        let why = shell.concat(["env: cannot change directory to '", dir[..], "': No such file or directory"])
+        s.push_bytes(shell.concat(["cd -- ", shell.shell_quote(dir)[..], " 2>/dev/null || { printf '%s\\n' ", shell.shell_quote(why)[..], " >&2; exit 125; }; "]))
+    }
+    let command = e.command.clone()
+    // With PATH unset, the C library searches its default path.
+    if !path_set && !shell.has_byte(command[0], '/') && shell.is_provided(command[0]) { command[0] = shell.concat(["/usr/bin/", command[0][..]]) }
+    start(mut sh, s, command, drops)?
+    .None
+}
+
+priv fn sets(item: [u8], name: [u8]) -> bool { item.len() > name.len() && item[name.len()] == '=' && shell.starts(item, name) }
+
+priv fn print_env(mut sh: shell.Shell, tree: shell.syntax.Tree, e: EnvPlan) needs { shell.Host } fails { shell.Error } {
+    let out: Vec<u8> = []
+    let end: u8 = if e.nul { 0 } else { '\n' }
+    if !e.clear {
+        for v in sh.program_env() {
+            let dropped = false
+            for u in e.unsets { dropped = dropped || u[..] == v.name[..] }
+            for item in e.assigns { dropped = dropped || sets(item, v.name) }
+            if dropped { continue }
+            out.push_bytes(v.name)
+            out.push('=')
+            out.push_bytes(v.value)
+            out.push(end)
+        }
+    }
+    for item in e.assigns {
+        out.push_bytes(item)
+        out.push(end)
+    }
+    if !e.clear { exported_functions(mut sh, tree, mut out, end)? }
+    sh.write(1, out)?
+}
+
+/// Lists each exported function as bash passes it to a child: `BASH_FUNC_NAME%%=() {...}`.
+priv fn exported_functions(mut sh: shell.Shell, tree: shell.syntax.Tree, mut out: Vec<u8>, end: u8) needs { shell.Host } fails { shell.Error } {
+    for at in 0..sh.env.functions.slots() {
+        let .Some(i) = sh.env.functions.entry_at(at) else { continue }
+        let f = sh.env.functions.value(i)
+        if !f.exported { continue }
+        let name = sh.env.functions.key(i).to_vec()
+        let text = sh.function_text(tree, name, f)?
+        out.push_bytes(shell.concat(["BASH_FUNC_", name[..], "%%=() ", text[shell.index_of(text, '{') ?? 0..]]))
+        out.push(end)
+    }
+}
+
+/// Reads env's options, assignments and command. The words of `-S` take the place of the option.
+/// Returns `None` after a message.
+priv fn env_args(mut sh: shell.Shell, argv: [Vec<u8>]) -> Option<EnvPlan> needs { shell.Host } {
+    let e = EnvPlan {}
+    let words = argv[1..].to_vec()
+    let k: u64 = 0
+    // An `-S` may name itself through a variable, so the words that are read have a bound.
+    for _ in 0u32..4096 {
+        if k >= words.len() { break }
+        let w = words[k].clone()
+        k += 1
+        if w[..] == b"--" { break }
+        if shell.among(w, ["-", "-i", "--ignore-environment"]) { e.clear = true; continue }
+        if shell.among(w, ["-0", "--null"]) { e.nul = true; continue }
+        // The trace GNU env writes to standard error is not modeled.
+        if shell.among(w, ["-v", "--debug"]) { continue }
+        if w.len() < 2 || w[0] != '-' { k -= 1; break }
+        let letter = if w[1] == '-' { long_letter(w) } else { w[1] }
+        if !shell.has_byte("uCS", letter) {
+            let _ = sh.try_help("env", ["invalid option -- '", w[1..], "'"], 125)
+            return .None
+        }
+        let value: Vec<u8> = []
+        if attached(w) is .Some(v) { value = v.to_vec() } else {
+            if k >= words.len() {
+                let _ = sh.try_help("env", ["option requires an argument -- '", [letter][..], "'"], 125)
+                return .None
+            }
+            value = words[k].clone()
+            k += 1
+        }
+        if letter == 'u' { e.unsets.push(value); continue }
+        if letter == 'C' { e.dir = .Some(value); continue }
+        let at = k - 1
+        let rest = words[k..].to_vec()
+        words.truncate(at)
+        for word in split_string(sh, value) { words.push(word.clone()) }
+        for word in rest { words.push(word.clone()) }
+        k = at
+    }
+    while k < words.len() && (shell.index_of(words[k], '=') ?? 0) > 0 {
+        e.assigns.push(words[k].clone())
+        k += 1
+    }
+    e.command = words[std.num.min(k, words.len())..].to_vec()
+    .Some(e)
+}
+
+priv fn long_letter(w: [u8]) -> u8 {
+    if shell.starts(w, "--unset") { return 'u' }
+    if shell.starts(w, "--chdir") { return 'C' }
+    if shell.starts(w, "--split-string") { 'S' } else { 0 }
+}
+
+/// The value in the word of an option.
+priv fn attached(w: [u8]) -> Option<[u8]> from { w } {
+    if w[1] == '-' { return .Some(w[shell.index_of(w, '=')? + 1..]) }
+    if w.len() > 2 { .Some(w[2..]) } else { .None }
+}
+
+/// Splits an `-S` string into words: blanks separate, quotes group, backslashes escape, `${NAME}`
+/// expands, `#` at the start of a word begins a comment, and `\c` ends the string.
+priv fn split_string(sh: shell.Shell, text: [u8]) -> Vec<Vec<u8>> {
+    let words: Vec<Vec<u8>> = []
+    let cur: Vec<u8> = []
+    let has = false
+    let quote: u8 = 0
+    let i: u64 = 0
+    while i < text.len() {
+        let c = text[i]
+        i += 1
+        if quote == '\'' && c != '\'' { cur.push(c); continue }
+        if quote == 0 && (c == ' ' || c == '\t' || c == '\n') {
+            if has { words.push(std.mem.take(mut cur)) }
+            has = false
+            continue
+        }
+        if quote == 0 && c == '#' && !has { break }
+        has = true
+        if c == '\'' || c == '"' {
+            if quote == c { quote = 0 } else if quote == 0 { quote = c } else { cur.push(c) }
+            continue
+        }
+        if c == '$' && i < text.len() && text[i] == '{' {
+            let close = shell.find_or_end(text, i, '}')
+            if sh.scalar(text[i + 1..close]) is .Some(v) { cur.push_bytes(v) }
+            i = close + 1
+            continue
+        }
+        if c != '\\' || i >= text.len() { cur.push(c); continue }
+        let e = text[i]
+        i += 1
+        if e == 'c' { break }
+        cur.push(match e { '_' => ' ', 't' => '\t', 'n' => '\n', 'r' => '\r', 'f' => 12, 'v' => 11, _ => e })
+    }
+    if has { words.push(cur) }
+    words
+}

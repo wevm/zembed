@@ -1,0 +1,37 @@
+// The vector map of `tr` against the table byte by byte.
+namespace shell.cmd.tr
+
+/// A map that moves the bytes from `low` to `high` by `by`, and sometimes one more byte besides.
+fn draw_map(mut t: std.Tape) -> [u8; 256] {
+    let map: [u8; 256] = [0; 256]
+    for c in 0u32..256 { map[c] = c.to_u8() }
+    let low = t.pick(256)
+    let high = low + t.pick(256 - low)
+    let by = t.pick(256).to_u8()
+    for c in low..high + 1 { map[c] = c.to_u8().wrapping_add(by) }
+    if t.pick(4) == 0 { map[t.pick(256)] = t.pick(256).to_u8() }
+    map
+}
+
+/// Whether the mapped front of random bytes is what the table gives, where the table loses the
+/// highest byte it moves if `short`.
+fn maps(mut t: std.Tape, short: bool) -> bool {
+    let map = draw_map(mut t)
+    let data: Vec<u8> = []
+    for _ in 0..t.pick(200) { data.push(t.pick(256).to_u8()) }
+    let before = data.clone()
+    let n = shift_range(map, mut data)
+    if short {
+        let high: u64 = 255
+        while high > 0 && map[high].to_u64() == high { high -= 1 }
+        map[high] = high.to_u8()
+    }
+    for i in 0..data.len() { if data[i] != (if i < n { map[before[i]] } else { before[i] }) { return false } }
+    true
+}
+
+test "a range moves as its table says" (seed: u64) {
+    verify.property(seed: seed, trials: 400) { mut t => maps(mut t, false) }
+    let proof = verify.check(.{ name: "shift", seed: 1, trials: 400 }) { mut t => maps(mut t, true) }
+    verify.breaks("the vector map moves one byte value more than the table", proof, .{}).assert_caught()
+}

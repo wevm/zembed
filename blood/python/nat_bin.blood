@@ -1,7 +1,571 @@
-// Will port src/python/nat_bin.zig at 540b43a6.
+// Ports src/python/nat_bin.zig at 540b43a6.
+//
+// The byte work behind `lib/binascii.py`: hex, base64, uuencode and quoted-printable
+// conversions and the CRC-32 and CRC-CCITT checksums, as CPython 3.15's `binascii` computes
+// them. The Python module checks and converts arguments. Each native here takes bytes, returns
+// bytes or an int, and raises the module's `Error` class, its first argument, with CPython's
+// messages.
+//
+// The conversions are functions over bytes. `native` reads the arguments and builds the result.
 namespace python.nat_bin
+
+const PAD: u8 = '='
+const STD_ALPHABET: [u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+const NOT_DATA: u8 = 255
+
+// What the library natives share.
+
+/// The bytes of a bytes or bytearray argument. The span stays valid until the next collection,
+/// which no allocation in a native triggers.
+pub fn bytes_arg(mut vm: python.Vm, v: python.Value) -> python.Span fails { python.Error } {
+    if !is_bytes(vm, v) {
+        let shown = vm.heap.view(python.object.type_name(vm, v))
+        let message = python.cat([b"a bytes-like object is required, not '", shown, b"'"])
+        fail vm.type_error(message)
+    }
+    python.seq.bytes_of(vm, v)
+}
+
+/// The kind of a value's cell.
+@inline
+pub fn kind_of(vm: python.Vm, v: python.Value) -> Option<python.Kind> {
+    if v.is_ref() { .Some(vm.heap.kind(v.as_ref())) } else { .None }
+}
+
+/// Whether `v` has the layout of a bytes or bytearray object, or of a subclass of one.
+@inline
+pub fn is_bytes(vm: python.Vm, v: python.Value) -> bool {
+    match kind_of(vm, python.ops.unbox(vm, v)) { .Some(k) => k == .Bytes || k == .Bytearray, .None => false }
+}
+
+/// The optional bytes argument: None reads as `.None`.
+pub fn opt_bytes(mut vm: python.Vm, v: python.Value) -> Option<python.Span> fails { python.Error } {
+    if v == python.NONE { return .None }
+    let s = bytes_arg(mut vm, v)?
+    .Some(s)
+}
+
+/// An instance of the exception class `cls` with `message` as its only argument, thrown.
+pub fn raise_in(mut vm: python.Vm, cls: python.Value, message: [u8]) -> python.Error {
+    if !python.object.is_class(vm, cls) { return vm.raise_msg(.TypeError, b"an exception class is required") }
+    let s = match try python.text.new_str(mut vm, message) { .Ok(v) => v, .Err(e) => { return e } }
+    let args = vm.vals([s])
+    match try python.object.new_exception(mut vm, cls.as_ref(), args) {
+        .Ok(e) => vm.throw(e),
+        .Err(e) => e,
+    }
+}
+
+/// The truth of a bool or int flag the Python module passed. Any other value is false.
+pub fn flag(v: python.Value) -> bool {
+    if v.is_small() { v.as_small() != 0 } else { v == python.TRUE }
+}
+
+/// A tuple of `xs`, of any length.
+pub fn new_tuple(mut vm: python.Vm, xs: [python.Value]) -> python.Value fails { python.Error } {
+    if xs.is_empty() { return python.object.new_tuple(mut vm, python.NO_VALS)? }
+    let t = vm.heap.alloc_values(.Tuple, vm.class(.Tuple), xs.len().to_u32(), python.NONE)?
+    fill(mut vm, vm.heap.values(t), xs)
+    python.ref(t)
+}
+
+/// A list of `xs`, of any length.
+pub fn new_list(mut vm: python.Vm, xs: [python.Value]) -> python.Value fails { python.Error } {
+    if xs.is_empty() { return python.coll.new_list(mut vm, python.NO_VALS)? }
+    let items = vm.heap.alloc_values(.Array, 0, xs.len().to_u32(), python.NONE)?
+    fill(mut vm, vm.heap.values(items), xs)
+    let l = vm.heap.alloc_values(.List, vm.class(.List), 2, python.NONE)?
+    vm.heap.set(l, python.coll.L_LEN, python.int(xs.len().to_i64()))
+    vm.heap.set(l, python.coll.L_ITEMS, python.ref(items))
+    python.ref(l)
+}
+
+/// Stores `xs` in the slots `at`.
+pub fn fill(mut vm: python.Vm, at: python.Vals, xs: [python.Value]) {
+    assert at.n.to_u64() == xs.len()
+    for i: u32 in 0..at.n { vm.heap.put(at, i, xs[i]) }
+}
+
+/// A bytes object with the heap's bytes at `s`.
+pub fn new_bytes_at(mut vm: python.Vm, s: python.Span) -> python.Value fails { python.Error } {
+    let off = vm.heap.new_raw(.Bytes, vm.class(.Bytes), s.n)?
+    vm.heap.copy_span(vm.heap.data(off), s)
+    python.ref(off)
+}
+
+/// A non-negative int argument.
+priv fn u64_arg(mut vm: python.Vm, v: python.Value) -> u64 fails { python.Error } {
+    let .Some(i) = python.num.to_i64(vm, v) else { fail vm.type_error(b"an int is required") }
+    if i < 0 { fail vm.raise_msg(.ValueError, b"a non-negative int is required") }
+    i.to_u64()
+}
+
+/// The value of a hexadecimal digit.
+priv fn hex_value(c: u8) -> Option<u8> { python.char_to_digit(c, 16) }
+
+// uuencode
+
+/// A decoded line, or the message of the defect that stopped it. `bytes` always has the length
+/// that the line's first byte names.
+struct Line { bytes: Vec<u8>, defect: Option<str> }
+
+/// Decodes one line of uuencoded data, which is not empty.
+priv fn decode_uu(data: [u8]) -> Line {
+    let want = ((data[0].wrapping_sub(' ')) & 0x3f).to_u64()
+    let bytes = Vec.filled(want, 0u8)
+    let i: u64 = 1
+    let acc: u32 = 0
+    let bits: u32 = 0
+    let o: u64 = 0
+    while o < want {
+        let six: u32 = 0
+        if i < data.len() && data[i] != '\n' && data[i] != '\r' {
+            let c = data[i]
+            if c < ' ' || c > ' ' + 64 { return Line { bytes, defect: .Some("Illegal char") } }
+            six = ((c - ' ') & 0x3f).to_u32()
+        }
+        i += 1
+        acc = acc << 6 | six
+        bits += 6
+        if bits >= 8 {
+            bits -= 8
+            bytes[o] = (acc >> bits).to_u8()
+            o += 1
+            acc &= (1u32 << bits) - 1
+        }
+    }
+    while i < data.len() {
+        let c = data[i]
+        if c != ' ' && c != ' ' + 64 && c != '\n' && c != '\r' {
+            return Line { bytes, defect: .Some("Trailing garbage") }
+        }
+        i += 1
+    }
+    Line { bytes, defect: .None }
+}
+
+/// At most 45 bytes as one uuencoded line.
+priv fn encode_uu(data: [u8], backtick: bool) -> Vec<u8> {
+    assert data.len() <= 45
+    let out: Vec<u8> = Vec.with_capacity(62)
+    out.push(uu_digit(data.len().to_u8(), backtick))
+    let i: u64 = 0
+    while i < data.len() {
+        let v = group_at(data, i)
+        for shift in [18u32, 12, 6, 0] { out.push(uu_digit((v >> shift & 0x3f).to_u8(), backtick)) }
+        i += 3
+    }
+    out.push('\n')
+    out
+}
+
+@inline
+priv fn uu_digit(six: u8, backtick: bool) -> u8 { if backtick && six == 0 { '`' } else { six + ' ' } }
+
+/// The three bytes from `i` as one number, with zeros past the end.
+@inline
+priv fn group_at(data: [u8], i: u64) -> u32 {
+    byte_or_zero(data, i) << 16 | byte_or_zero(data, i + 1) << 8 | byte_or_zero(data, i + 2)
+}
+
+@inline
+priv fn byte_or_zero(data: [u8], i: u64) -> u32 { if i < data.len() { data[i].to_u32() } else { 0 } }
+
+// base64
+
+/// The options of one base64 decode, as `lib/binascii.py` settled them. `table` gives a byte's
+/// six bits, 64 for the pad, or 255 for a byte outside the alphabet.
+struct Base64 { strict: bool, padded: bool, canonical: bool, table: [u8; 256], ignore: Option<[bool; 256]> }
+
+@inline
+priv fn Base64.ignored(o: Base64, c: u8) -> bool { if o.ignore is .Some(set) { set[c] } else { false } }
+
+priv fn reverse_table(alphabet: [u8]) -> [u8; 256] {
+    assert alphabet.len() == 64
+    let t: [u8; 256] = [NOT_DATA; 256]
+    for i in 0..64u64 { t[alphabet[i]] = i.to_u8() }
+    t[PAD] = 64
+    t
+}
+
+priv fn byte_set(chars: [u8]) -> [bool; 256] {
+    let set: [bool; 256] = [false; 256]
+    for c in chars { set[c] = true }
+    set
+}
+
+/// Decodes base64 into `out` as CPython's slow path does. Returns the message of the first
+/// defect, which is empty for one data character past the last group.
+priv fn decode_base64(data: [u8], o: Base64, mut out: Vec<u8>) -> Option<str> {
+    // `place` counts the characters of the open group, and `held` its bits not yet written.
+    let place: u32 = 0
+    let held: u32 = 0
+    let pads: u32 = 0
+    for c in data {
+        if o.padded && c == PAD {
+            pads += 1
+            if place >= 2 && place + pads <= 4 { continue }
+            if !o.strict || o.ignored(PAD) { continue }
+            if place == 1 { break }
+            return .Some(if place == 0 && out.is_empty() {
+                "Leading padding not allowed"
+            } else {
+                "Excess padding not allowed"
+            })
+        }
+        let v = o.table[c]
+        if v >= 64 {
+            if o.strict && !o.ignored(c) {
+                return .Some(if c == PAD { "Padding not allowed" } else { "Only base64 data is allowed" })
+            }
+            continue
+        }
+        if pads != 0 && o.strict && !o.ignored(PAD) {
+            return .Some(if place + pads == 4 {
+                "Excess data after padding"
+            } else {
+                "Discontinuous padding not allowed"
+            })
+        }
+        pads = 0
+        held = held << 6 | v.to_u32()
+        if place > 0 {
+            let rest = 6 - 2 * place
+            out.push((held >> rest).to_u8())
+            held &= (1u32 << rest) - 1
+        }
+        place = (place + 1) % 4
+    }
+    if place == 1 { return .Some("") }
+    if o.padded && place != 0 && place + pads < 4 { return .Some("Incorrect padding") }
+    if o.canonical && held != 0 { return .Some("Non-zero padding bits") }
+    .None
+}
+
+/// Base64 of `data`, padded to whole groups when asked.
+priv fn encode_base64(data: [u8], alphabet: [u8], padded: bool) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(data.len() / 3 * 4 + 5)
+    let i: u64 = 0
+    while i + 3 <= data.len() {
+        let v = data[i].to_u32() << 16 | data[i + 1].to_u32() << 8 | data[i + 2].to_u32()
+        out.push(alphabet[v >> 18])
+        out.push(alphabet[v >> 12 & 0x3f])
+        out.push(alphabet[v >> 6 & 0x3f])
+        out.push(alphabet[v & 0x3f])
+        i += 3
+    }
+    let rest = data.len() - i
+    if rest == 0 { return out }
+    let v = group_at(data, i)
+    out.push(alphabet[v >> 18])
+    out.push(alphabet[v >> 12 & 0x3f])
+    if rest == 2 { out.push(alphabet[v >> 6 & 0x3f]) } else if padded { out.push(PAD) }
+    if padded { out.push(PAD) }
+    out
+}
+
+/// `text` with a newline after every `width` bytes but the last line.
+priv fn wrap_lines(text: [u8], width: u64) -> Vec<u8> {
+    assert width > 0
+    let out: Vec<u8> = Vec.with_capacity(text.len() + text.len() / width + 1)
+    let i: u64 = 0
+    while i < text.len() {
+        if i > 0 { out.push('\n') }
+        let end = i + std.num.min(width, text.len() - i)
+        out.push_bytes(text[i..end])
+        i = end
+    }
+    out
+}
+
+// Hex and checksums
+
+/// The bytes of hex digits, skipping the bytes in `ignore`, or the message of the first defect.
+priv fn decode_hex(data: [u8], ignore: [bool; 256]) -> std.Result<Vec<u8>, str> {
+    let out: Vec<u8> = Vec.with_capacity(data.len() / 2)
+    let high: Option<u8> = .None
+    for c in data {
+        let .Some(d) = hex_value(c) else {
+            if !ignore[c] { return .Err("Non-hexadecimal digit found") }
+            continue
+        }
+        if high is .Some(h) {
+            out.push(h << 4 | d)
+            high = .None
+        } else {
+            high = .Some(d)
+        }
+    }
+    if high.is_some() { .Err("Odd number of hexadecimal digits") } else { .Ok(out) }
+}
+
+/// The CRC-CCITT (XMODEM) of `data`, continuing from `start`.
+priv fn crc_hqx(data: [u8], start: u32) -> u32 {
+    let crc = start
+    for b in data {
+        crc ^= b.to_u32() << 8
+        for _ in 0..8 { crc = crc << 1 ^ (if crc & 0x8000 != 0 { 0x1021 } else { 0 }) }
+        crc &= 0xffff
+    }
+    crc
+}
+
+// Quoted-printable
+
+priv fn decode_qp(data: [u8], header: bool) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(data.len())
+    let n = data.len()
+    let i: u64 = 0
+    while i < n {
+        let c = data[i]
+        i += 1
+        if c != '=' {
+            out.push(if c == '_' && header { ' ' } else { c })
+            continue
+        }
+        if i >= n { break }
+        if data[i] == '\n' || data[i] == '\r' {
+            // A soft line break, up to and with the newline.
+            while i < n && data[i] != '\n' { i += 1 }
+            if i < n { i += 1 }
+        } else if data[i] == '=' {
+            out.push('=')
+            i += 1
+        } else if hex_pair(data, i) is .Some(b) {
+            out.push(b)
+            i += 2
+        } else {
+            out.push('=')
+        }
+    }
+    out
+}
+
+/// The byte that two hex digits from `i` spell.
+priv fn hex_pair(data: [u8], i: u64) -> Option<u8> {
+    if i + 1 >= data.len() { return .None }
+    let .Some(high) = hex_value(data[i]) else { return .None }
+    let .Some(low) = hex_value(data[i + 1]) else { return .None }
+    .Some(high << 4 | low)
+}
+
+const MAX_LINE: u64 = 76
+
+@derive(Copy)
+struct QpOptions { quote_tabs: bool, is_text: bool, header: bool, crlf: bool }
+
+/// Whether the byte at `i` becomes `=XX`.
+priv fn needs_quote(data: [u8], i: u64, line: u64, o: QpOptions) -> bool {
+    let c = data[i]
+    let last = i + 1 == data.len()
+    if c > 126 || c == '=' || (o.header && c == '_') { return true }
+    // A dot alone on a line would end an SMTP message.
+    if c == '.' && line == 0 && (last || data[i + 1] == '\n' || data[i + 1] == '\r' || data[i + 1] == 0) { return true }
+    if !o.is_text && (c == '\r' || c == '\n') { return true }
+    if (c == '\t' || c == ' ') && last { return true }
+    c < 33 && c != '\r' && c != '\n' && (o.quote_tabs || (c != '\t' && c != ' '))
+}
+
+priv fn push_quoted(mut out: Vec<u8>, c: u8) {
+    let digits: [u8; 16] = b"0123456789ABCDEF"
+    out.push('=')
+    out.push(digits[c >> 4])
+    out.push(digits[c & 15])
+}
+
+priv fn push_newline(mut out: Vec<u8>, crlf: bool) {
+    if crlf { out.push('\r') }
+    out.push('\n')
+}
+
+priv fn encode_qp(data: [u8], o: QpOptions) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(data.len() + data.len() / 8)
+    let n = data.len()
+    let line: u64 = 0
+    let i: u64 = 0
+    while i < n {
+        if needs_quote(data, i, line, o) {
+            if line + 3 >= MAX_LINE {
+                out.push('=')
+                push_newline(mut out, o.crlf)
+                line = 0
+            }
+            push_quoted(mut out, data[i])
+            i += 1
+            line += 3
+        } else if o.is_text && (data[i] == '\n' || (i + 1 < n && data[i] == '\r' && data[i + 1] == '\n')) {
+            line = 0
+            // Whitespace at a line's end does not survive transport, so it is quoted.
+            if out.len() > 0 && (out[out.len() - 1] == ' ' || out[out.len() - 1] == '\t') {
+                let space = out[out.len() - 1]
+                out.truncate(out.len() - 1)
+                push_quoted(mut out, space)
+            }
+            push_newline(mut out, o.crlf)
+            i += if data[i] == '\r' { 2 } else { 1 }
+        } else {
+            if i + 1 != n && data[i + 1] != '\n' && line + 1 >= MAX_LINE {
+                out.push('=')
+                push_newline(mut out, o.crlf)
+                line = 0
+            }
+            line += 1
+            out.push(if o.header && data[i] == ' ' { '_' } else { data[i] })
+            i += 1
+        }
+    }
+    out
+}
+
+// The natives
+
+/// `bin_a2b_uu(Error, data)`
+priv fn a2b_uu(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"bin_a2b_uu", 2, 2)?
+    let data = bytes_arg(mut vm, a.at(vm, 1))?
+    if data.n == 0 { fail raise_in(mut vm, a.at(vm, 0), b"Missing length byte") }
+    let line = decode_uu(vm.heap.view(data))
+    // The cell exists before a defect is known, so it takes its place in the heap either way.
+    let out = python.seq.new_bytes(mut vm, line.bytes)?
+    if line.defect is .Some(message) { fail raise_in(mut vm, a.at(vm, 0), message) }
+    out
+}
+
+/// `bin_b2a_uu(Error, data, backtick)`
+priv fn b2a_uu(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"bin_b2a_uu", 3, 3)?
+    let data = bytes_arg(mut vm, a.at(vm, 1))?
+    let backtick = flag(a.at(vm, 2))
+    if data.n > 45 { fail raise_in(mut vm, a.at(vm, 0), b"At most 45 bytes at once") }
+    let out = encode_uu(vm.heap.view(data), backtick)
+    python.seq.new_bytes(mut vm, out)?
+}
+
+/// The 64 characters of an alphabet argument, or the standard ones for None.
+priv fn alphabet_arg(mut vm: python.Vm, v: python.Value) -> Vec<u8> fails { python.Error } {
+    let .Some(s) = opt_bytes(mut vm, v)? else { return STD_ALPHABET.to_vec() }
+    vm.heap.view(s).to_vec()
+}
+
+/// `bin_a2b_base64(Error, data, strict, padded, alphabet, ignorechars, canonical)`
+priv fn a2b_base64(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"bin_a2b_base64", 7, 7)?
+    let data = bytes_arg(mut vm, a.at(vm, 1))?
+    let alphabet = alphabet_arg(mut vm, a.at(vm, 4))?
+    if alphabet.len() != 64 { fail vm.raise_msg(.ValueError, b"alphabet must have length 64") }
+    let ignore = opt_bytes(mut vm, a.at(vm, 5))?
+    let strict = flag(a.at(vm, 2))
+    let o = Base64 {
+        strict,
+        padded: flag(a.at(vm, 3)),
+        canonical: flag(a.at(vm, 6)),
+        table: reverse_table(alphabet),
+        ignore: match ignore {
+            .Some(s) => if strict && s.n > 0 { .Some(byte_set(vm.heap.view(s))) } else { .None },
+            .None => .None,
+        },
+    }
+    vm.charge((data.n / 16 + 1).to_u64())?
+    let out: Vec<u8> = Vec.with_capacity((data.n / 4 * 3 + 3).to_u64())
+    let .Some(message) = decode_base64(vm.heap.view(data), o, mut out) else {
+        return python.seq.new_bytes(mut vm, out)?
+    }
+    if message.is_empty() {
+        let long = python.cat([
+            b"Invalid base64-encoded string: number of data characters (", python.dec(out.len() / 3 * 4 + 1),
+            b") cannot be 1 more than a multiple of 4",
+        ])
+        fail raise_in(mut vm, a.at(vm, 0), long)
+    }
+    fail raise_in(mut vm, a.at(vm, 0), message)
+}
+
+/// `bin_b2a_base64(data, padded, wrapcol, newline, alphabet)`: a line holds `wrapcol`
+/// characters, rounded down to whole groups.
+priv fn b2a_base64(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"bin_b2a_base64", 5, 5)?
+    let data = bytes_arg(mut vm, a.at(vm, 0))?
+    let padded = flag(a.at(vm, 1))
+    let wrap = u64_arg(mut vm, a.at(vm, 2))?
+    let alphabet = alphabet_arg(mut vm, a.at(vm, 4))?
+    if alphabet.len() != 64 { fail vm.raise_msg(.ValueError, b"alphabet must have length 64") }
+    vm.charge((data.n / 16 + 1).to_u64())?
+    let out = encode_base64(vm.heap.view(data), alphabet, padded)
+    if wrap != 0 {
+        let width = std.num.max(wrap, 4) / 4 * 4
+        if out.len() > width { out = wrap_lines(out, width) }
+    }
+    if flag(a.at(vm, 3)) { out.push('\n') }
+    python.seq.new_bytes(mut vm, out)?
+}
+
+/// `bin_a2b_hex(Error, data, ignorechars)`
+priv fn a2b_hex(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"bin_a2b_hex", 3, 3)?
+    let data = bytes_arg(mut vm, a.at(vm, 1))?
+    let ignore = opt_bytes(mut vm, a.at(vm, 2))?
+    vm.charge((data.n / 16 + 1).to_u64())?
+    let set = byte_set(vm.heap.view(ignore.unwrap_or(python.NO_BYTES)))
+    match decode_hex(vm.heap.view(data), set) {
+        .Ok(out) => python.seq.new_bytes(mut vm, out)?,
+        .Err(message) => fail raise_in(mut vm, a.at(vm, 0), message),
+    }
+}
+
+/// `bin_crc32(data, crc)`
+priv fn crc32(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"bin_crc32", 2, 2)?
+    let data = bytes_arg(mut vm, a.at(vm, 0))?
+    let start = u64_arg(mut vm, a.at(vm, 1))?
+    if start > 0xffff_ffff { fail vm.raise_msg(.ValueError, b"crc out of range") }
+    vm.charge((data.n / 64 + 1).to_u64())?
+    python.int(std.hash.crc32_from(start.to_u32(), vm.heap.view(data)).to_i64())
+}
+
+/// `bin_crc_hqx(data, crc)`
+priv fn hqx(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"bin_crc_hqx", 2, 2)?
+    let data = bytes_arg(mut vm, a.at(vm, 0))?
+    let start = u64_arg(mut vm, a.at(vm, 1))?
+    vm.charge((data.n / 64 + 1).to_u64())?
+    python.int(crc_hqx(vm.heap.view(data), (start & 0xffff).to_u32()).to_i64())
+}
+
+/// `bin_a2b_qp(data, header)`
+priv fn a2b_qp(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"bin_a2b_qp", 2, 2)?
+    let data = bytes_arg(mut vm, a.at(vm, 0))?
+    let header = flag(a.at(vm, 1))
+    vm.charge((data.n / 16 + 1).to_u64())?
+    let out = decode_qp(vm.heap.view(data), header)
+    python.seq.new_bytes(mut vm, out)?
+}
+
+/// `bin_b2a_qp(data, quotetabs, istext, header)`. The first newline decides whether the
+/// output's lines end in a carriage return too.
+priv fn b2a_qp(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"bin_b2a_qp", 4, 4)?
+    let data = bytes_arg(mut vm, a.at(vm, 0))?
+    let bytes = vm.heap.view(data)
+    let crlf = if python.find_byte(bytes, 0, '\n') is .Some(p) { p > 0 && bytes[p - 1] == '\r' } else { false }
+    let o = QpOptions { quote_tabs: flag(a.at(vm, 1)), is_text: flag(a.at(vm, 2)), header: flag(a.at(vm, 3)), crlf }
+    vm.charge((data.n / 16 + 1).to_u64())?
+    let out = encode_qp(vm.heap.view(data), o)
+    python.seq.new_bytes(mut vm, out)?
+}
 
 /// Runs the native at `id` among this file's entries.
 pub fn native(mut vm: python.Vm, id: u32, a: python.call.Args) -> python.Value fails { python.Error } {
-    fail python.natives.missing(mut vm, id, a)
+    match id {
+        0 => a2b_uu(mut vm, a)?,
+        1 => b2a_uu(mut vm, a)?,
+        2 => a2b_base64(mut vm, a)?,
+        3 => b2a_base64(mut vm, a)?,
+        4 => a2b_hex(mut vm, a)?,
+        5 => crc32(mut vm, a)?,
+        6 => hqx(mut vm, a)?,
+        7 => a2b_qp(mut vm, a)?,
+        8 => b2a_qp(mut vm, a)?,
+        _ => fail python.natives.missing(mut vm, id, a),
+    }
 }

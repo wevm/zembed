@@ -1,0 +1,170 @@
+namespace shell.git
+
+fn hex_name(id: [u8; 20]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    push_hex(mut out, id)
+    out
+}
+
+fn from_hex(text: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..text.len() / 2 {
+        let high = shell.digit_value(text.byte(i * 2)) ?? 0
+        out.push((high * 16 + (shell.digit_value(text.byte(i * 2 + 1)) ?? 0)).to_u8())
+    }
+    out
+}
+
+// git 2 wrote these objects.
+const TREE: str = "313030363434206100ce013625030ba8dba906f756967f9e9ca394464a343030303020612e6400a1dffc7a64c0b2d395484bf452e9aeb1da3a18f2313030363434206200f49c05212f6ce2413e7f92ce0406637826d22f4c"
+const BLOB: str = "78014bcac94f523063c848cdc9c9e702001dc50414"
+const COMMIT: [u8] = b"tree 3ab91ab2f927eccee15660472c5f02bc827eebf8\nauthor A U Thor <a@b.c> 1700000000 -0330\ncommitter A U Thor <a@b.c> 1700000000 +0100\n\nfirst\n"
+
+test "objects that git wrote" {
+    let blob = inflate(from_hex(BLOB))?
+    assert blob.kind == .Blob
+    assert blob.data == b"hello\n"
+    assert hex_name(name(.Blob, blob.data)) == b"ce013625030ba8dba906f756967f9e9ca394464a"
+    let tree = from_hex(TREE)
+    assert hex_name(name(.Tree, tree)) == b"3ab91ab2f927eccee15660472c5f02bc827eebf8"
+    let entries = parse_tree(tree)?
+    assert entries.len() == 3
+    assert entries[1].mode == MODE_TREE
+    assert entries[1].name == b"a.d"
+    let turned = [entries[2].clone(), entries[1].clone(), entries[0].clone()].to_vec()
+    assert encode_tree(mut turned) == tree
+    let c = parse_commit(COMMIT)?
+    assert c.author.offset == -210
+    assert c.committer.name == b"A U Thor"
+    assert encode_commit(c) == COMMIT
+}
+
+test "a tree sorts as if it ended in a slash" {
+    let entries: Vec<TreeEntry> = []
+    for (mode, name) in [(MODE_TREE, "a"), (MODE_FILE, "a.c"), (MODE_FILE, "a0"), (MODE_FILE, "a-b")] {
+        entries.push(TreeEntry { mode, name: std.bytes.of_str(name), id: ZERO })
+    }
+    let _ = encode_tree(mut entries)
+    let order: Vec<u8> = []
+    for e in entries { order.push_bytes(e.name); order.push(' ') }
+    assert order == b"a-b a.c a a0 "
+}
+
+fn bytes_of(mut t: std.Tape, most: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for _ in 0..t.pick(most) { out.push(t.pick(256).to_u8()) }
+    out
+}
+
+fn objects_read_back(bug: bool) -> verify.Proof<()> {
+    verify.check(.{ name: "objects", seed: 24, trials: 800 }) { mut t =>
+        let kind: Kind = match t.pick(4) { 0 => .Blob, 1 => .Tree, 2 => .Commit, _ => .Tag }
+        let data = bytes_of(mut t, 300)
+        // Some objects take more than one stored block.
+        if t.pick(20) == 0 { for i in 0..70000u64 { data.push((i % 251).to_u8()) } }
+        let file = deflate(kind, data)
+        if bug { file.truncate(file.len() - 1) }
+        let read = try inflate(file)
+        if read is .Ok(o) { o.kind == kind && o.data == data } else { false }
+    }
+}
+
+test "an object reads back" { objects_read_back(false).assert_ok() }
+
+test "the object law catches a cut checksum" { verify.breaks("cut", objects_read_back(true), .{}).assert_caught() }
+
+fn items_of(mut t: std.Tape) -> Vec<Item> {
+    let out: Vec<Item> = []
+    for path in ["a", "a.c", "b/c", "b/d", "nine/char", "z"] {
+        if t.bool() {
+            let id: [u8; 20] = [t.pick(3).to_u8() + 1; 20]
+            out.push(Item { path: std.bytes.of_str(path), id, mode: if t.pick(4) == 0 { MODE_PROGRAM } else { MODE_FILE }, size: t.pick(9).to_u32() })
+        }
+    }
+    out
+}
+
+fn same(x: [Item], y: [Item]) -> bool {
+    if x.len() != y.len() { return false }
+    for i in 0..x.len() { if x[i].path != y[i].path || x[i].id != y[i].id || x[i].mode != y[i].mode || x[i].size != y[i].size { return false } }
+    true
+}
+
+fn indexes_read_back(bug: bool) -> verify.Proof<()> {
+    verify.check(.{ name: "indexes", seed: 25, trials: 1000 }) { mut t =>
+        let items = items_of(mut t)
+        let mixed = items.clone()
+        mixed.reverse()
+        let file = encode_index(mut mixed)
+        if bug && items.len() > 0 { file[12 + 39] ^= 1 }
+        let read = try parse_index(file)
+        let .Ok(back) = read else { return false }
+        for i in 0..items.len() { if find(back, items[i].path) != (i, true) { return false } }
+        same(back, items) && !find(back, "m").1
+    }
+}
+
+test "an index reads back" { indexes_read_back(false).assert_ok() }
+
+test "the index law catches a changed size" { verify.breaks("size", indexes_read_back(true), .{}).assert_caught() }
+
+/// Applies pairs to the old side: what a pair removes goes, and what it adds comes.
+fn applied(old: [Item], pairs: [Pair]) -> Vec<Item> {
+    let out: Vec<Item> = []
+    for x in old {
+        let is_gone = false
+        for p in pairs { if p.path == x.path || (p.from ?? []) == x.path { is_gone = true } }
+        if !is_gone { out.push(x.clone()) }
+    }
+    for p in pairs { if p.new is .Some(s) { out.push(Item { path: p.path.clone(), id: s.id, mode: s.mode }) } }
+    out.sort_by({ x, y => std.bytes.cmp(x.path, y.path) })
+    out
+}
+
+fn pairs_lead_over(bug: bool) -> verify.Proof<()> {
+    verify.check(.{ name: "pairs", seed: 26, trials: 2000 }) { mut t =>
+        let old = items_of(mut t)
+        let new = items_of(mut t)
+        for x in 0..old.len() { old[x].size = 0 }
+        for x in 0..new.len() { new[x].size = 0 }
+        let pairs = renames(compare(old, new))
+        if bug && pairs.len() > 0 { let _ = pairs.try_pop() }
+        // No deletion is left beside an addition of the same blob.
+        for p in pairs {
+            for q in pairs {
+                if p.new is .None && q.old is .None && p.old is .Some(a) && q.new is .Some(b) && a.id == b.id { return false }
+            }
+        }
+        same(applied(old, pairs), new)
+    }
+}
+
+test "pairs lead from the old side to the new" { pairs_lead_over(false).assert_ok() }
+
+test "the pair law catches a lost pair" { verify.breaks("lost", pairs_lead_over(true), .{}).assert_caught() }
+
+// `git diff -M`, `--stat` and `--check` print these.
+test "patches as git prints them" {
+    let id: [u8; 20] = parse_hex("ce013625030ba8dba906f756967f9e9ca394464a") ?? ZERO
+    let next: [u8; 20] = parse_hex("f1923e0000000000000000000000000000000000") ?? ZERO
+    let old = [Item { path: b"a".to_vec(), id, mode: MODE_FILE }, Item { path: b"b".to_vec(), id: [7; 20], mode: MODE_FILE }]
+    let new = [Item { path: b"a".to_vec(), id: next, mode: MODE_FILE }, Item { path: b"c".to_vec(), id: [7; 20], mode: MODE_FILE }]
+    let pairs = renames(compare(old, new))
+    let out: Vec<u8> = []
+    push_patch(mut out, pairs[0], "hello\n", "hello\nmore \n\n", 3)?
+    push_patch(mut out, pairs[1], "x", "x", 3)?
+    push_stat(mut out, pairs, [(2, 0), (0, 0)])
+    let h = shell.diff.hunks("hello\n", "hello\nmore \n\n", 3)?
+    assert push_check(mut out, "a", h.text)
+    assert out == b"diff --git a/a b/a\nindex ce01362..f1923e0 100644\n--- a/a\n+++ b/a\n@@ -1 +1,3 @@\n hello\n+more \n+\ndiff --git a/b b/c\nsimilarity index 100%\nrename from b\nrename to c\n a      | 2 ++\n b => c | 0\n 2 files changed, 2 insertions(+)\na:2: trailing whitespace.\n+more \na:3: new blank line at EOF.\n"
+}
+
+test "bytes that are no object" {
+    assert (try inflate("")) is .Err(_)
+    assert (try inflate(deflate(.Blob, "x")[..12])) is .Err(_)
+    assert (try parse_tree("100644 a\0short")) is .Err(_)
+    assert (try parse_tree("9 a\0aaaaaaaaaaaaaaaaaaaa")) is .Err(_)
+    assert (try parse_commit("tree x\n\nm")) is .Err(_)
+    assert (try parse_index("DIRC")) is .Err(_)
+    assert parse_signature("a <b> 1 +000") is .None
+}

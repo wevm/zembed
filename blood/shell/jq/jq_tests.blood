@@ -1,0 +1,160 @@
+namespace shell.jq
+
+/// What `script` writes to standard output, and its status.
+fn ran(script: [u8], input: [u8]) -> (Vec<u8>, u8) {
+    provide { files.Host.None, shell.Commands.None } {
+        let v = files.Volume.new()
+        let made = try v.apply(files.Access { read: b"/work", write: b"/work" }, files.Request { op: .Mkdir, path: b"/work", whole: true })
+        assert made is .Ok(_)
+        let p = shell.Process.new(shell.Config {
+            argv: [b"-c".to_vec(), script.to_vec()], name: b"bash".to_vec(), stdin: input.to_vec()
+            env: [shell.Entry { name: b"PATH".to_vec(), value: b"/bin".to_vec() }], volume: .Some(v), cwd: b"/work".to_vec()
+            read: b"/work".to_vec(), write: b"/work".to_vec(), tmp: b"/work".to_vec(), fuel: 20_000_000, memory: 64 << 20
+        })
+        let _ = p.advance(.None)
+        let r = p.result()
+        (r.stdout, r.status)
+    }
+}
+
+/// A command line of `tool` with one quoted argument.
+fn line_of(tool: str, program: [u8]) -> Vec<u8> {
+    let out = std.bytes.of_str(tool)
+    out.push('\'')
+    for c in program { if c == '\'' { out.push_bytes("'\\''") } else { out.push(c) } }
+    out.push('\'')
+    out
+}
+
+// jq 1.7 prints these with -c for {"a":"x","b":[1,2,3]}.
+const FILTERS: [(str, str, u8); 34] = [
+    (".a", "\"x\"\n", 0),
+    (".[1:]?", "", 0),
+    ("[.[] | select(type == \"number\")]", "[]\n", 0),
+    ("to_entries | map(.key) | join(\"-\")", "\"a-b\"\n", 0),
+    (".b | map(. * 2 | tostring) | add", "\"246\"\n", 0),
+    (".b as [$$x, $$y] | {$$x, y: $$y, z: (.a // \"none\")}", "{\"x\":1,\"y\":2,\"z\":\"x\"}\n", 0),
+    ("reduce .b[] as $$n (0; . + $$n)", "6\n", 0),
+    ("[foreach .b[] as $$n (0; . + $$n; [$$n, .])]", "[[1,1],[2,3],[3,6]]\n", 0),
+    ("[limit(3; range(10))], [range(0; 10; 4)], first(range(5; 9))", "[0,1,2]\n[0,4,8]\n5\n", 0),
+    (".b[1:] = [\"x\"] | del(.a)", "{\"b\":[1,\"x\"]}\n", 0),
+    ("path(..)", "[]\n[\"a\"]\n[\"b\"]\n[\"b\",0]\n[\"b\",1]\n[\"b\",2]\n", 0),
+    ("[.. | numbers]", "[1,2,3]\n", 0),
+    ("try error(\"bad\") catch .", "\"bad\"\n", 0),
+    (".a?.b?, (.a | length)", "1\n", 0),
+    ("\"\\(.b | length) items \\(.a)\"", "\"3 items x\"\n", 0),
+    (".b | (max, min, sort, reverse, unique | tojson)", "\"3\"\n\"1\"\n\"[1,2,3]\"\n\"[3,2,1]\"\n\"[1,2,3]\"\n", 0),
+    ("[.b[] | if . > 2 then \"big\" elif . == 2 then \"two\" else \"small\" end]", "[\"small\",\"two\",\"big\"]\n", 0),
+    ("def f($$n): if $$n == 0 then 1 else $$n * f($$n - 1) end; f(5), f(20)", "120\n2432902008176640000\n", 0),
+    ("\"a,b, c\" | split(\", \"), split(\", *\"; null), test(\"B\"; \"i\"), sub(\"(?<x>b)\"; \"<\\(.x)>\"), ascii_downcase", "[\"a,b\",\"c\"]\n[\"a\",\"b\",\"c\"]\ntrue\n\"a,<b>, c\"\n\"a,b, c\"\n", 0),
+    ("[1, 1.5, 1e100, -0, 0.1 + 0.2, 1e-7, 100000000000000000000]", "[1,1.5,1E+100,-0,0.30000000000000004,1E-7,100000000000000000000]\n", 0),
+    ("\"\\u00e9\\ud83d\\ude00\" | length, utf8bytelength, explode, @json, @uri, @base64, (@base64 | @base64d)", "2\n6\n[233,128512]\n\"\\\"é😀\\\"\"\n\"%C3%A9%F0%9F%98%80\"\n\"w6nwn5iA\"\n\"é😀\"\n", 0),
+    ("[3, null, \"a\", [], {}, true, false, 1] | sort", "[null,false,true,1,3,\"a\",[],{}]\n", 0),
+    ("{a: 1, b: {c: 2}} * {b: {d: 3}} | ., keys, has(\"a\"), (.b | to_entries)", "{\"a\":1,\"b\":{\"c\":2,\"d\":3}}\n[\"a\",\"b\"]\ntrue\n[{\"key\":\"c\",\"value\":2},{\"key\":\"d\",\"value\":3}]\n", 0),
+    ("[1, 2] - [2], [1, 2] + null, {} + {a: 1}, 7 % 3, -7 % 3, 5 / 2", "[1]\n[1,2]\n{\"a\":1}\n1\n-1\n2.5\n", 0),
+    ("label $$out | 1, break $$out, 2", "1\n", 0),
+    ("[splits(\"a\"; \"b\")]?, ([.b[] | tostring] | @csv, @tsv, @sh, @html)", "\"\\\"1\\\",\\\"2\\\",\\\"3\\\"\"\n\"1\\t2\\t3\"\n\"'1' '2' '3'\"\n\"[&quot;1&quot;,&quot;2&quot;,&quot;3&quot;]\"\n", 0),
+    ("0 | todate, (1700000000 | strftime(\"%Y-%m-%dT%H:%M:%SZ %a %j\")), (\"2015-03-05T23:51:47Z\" | fromdate)", "\"1970-01-01T00:00:00Z\"\n\"2023-11-14T22:13:20Z Tue 318\"\n1425599507\n", 0),
+    (".b[0] |= . + 10 | .b[1] += 1 | .c //= 5", "{\"a\":\"x\",\"b\":[11,3,3],\"c\":5}\n", 0),
+    ("{} | .a.b.c = 1 | tostream", "[[\"a\",\"b\",\"c\"],1]\n[[\"a\",\"b\",\"c\"]]\n[[\"a\",\"b\"]]\n[[\"a\"]]\n", 0),
+    ("[.b[] as $$x | $$x * 10] | @text, (tojson | fromjson)", "\"[10,20,30]\"\n[10,20,30]\n", 0),
+    (".a.b", "", 5),
+    ("1 / 0", "", 5),
+    ("{a:1} | .[0]", "", 5),
+    ("[] | implode, first?, last", "\"\"\nnull\nnull\n", 0),
+]
+
+test "filters as jq runs them" {
+    for (filter, wanted, status) in FILTERS {
+        assert ran(line_of("jq -c ", std.bytes.of_str(filter)), "{\"a\":\"x\",\"b\":[1,2,3]}") == (std.bytes.of_str(wanted), status)
+    }
+}
+
+test "filters that do not compile" {
+    for filter in [".[", "if . then 1", "foo", ".a as x | x", "{a:}", "\"\\(1\"", "def f: 1", "break $$x"] {
+        assert ran(line_of("jq ", std.bytes.of_str(filter)), "1").1 == 3
+    }
+}
+
+/// Appends a value as `jq -S -c` writes it.
+fn grow(mut t: std.Tape, mut out: Vec<u8>, depth: u64) {
+    match t.pick(if depth == 0 { 5 } else { 7 }) {
+        0 => out.push_bytes(["null", "true", "false"][t.pick(3)])
+        1 => out.push_i64(t.uint_span(0, 2000).to_i64() - 1000)
+        2 => { out.push_u64(t.pick(1000)); out.push_bytes([".5", ".25", ".125"][t.pick(3)]) }
+        3 | 4 => push_word(mut t, mut out)
+        5 => {
+            out.push('[')
+            for i in 0..t.pick(4) { if i > 0 { out.push(',') }; grow(mut t, mut out, depth - 1) }
+            out.push(']')
+        }
+        _ => {
+            out.push('{')
+            let is_first = true
+            for key in ["a", "b", "ba", "z"] {
+                if t.bool() { continue }
+                if !is_first { out.push(',') }
+                is_first = false
+                out.push('"')
+                out.push_bytes(key)
+                out.push_bytes("\":")
+                grow(mut t, mut out, depth - 1)
+            }
+            out.push('}')
+        }
+    }
+}
+
+fn push_word(mut t: std.Tape, mut out: Vec<u8>) {
+    out.push('"')
+    for _ in 0..t.pick(6) { out.push_bytes(["a", "\\n", "\\\"", "\\\\", "é", "\\u001f", "😀", " "][t.pick(8)]) }
+    out.push('"')
+}
+
+fn values_read_back(bug: bool) -> verify.Proof<()> {
+    verify.check(.{ name: "values", seed: 32, trials: 250 }) { mut t =>
+        let text: Vec<u8> = []
+        grow(mut t, mut text, 3)
+        let filter = [".", "tojson | fromjson", "[.] | .[0]", "path(.) as $$p | getpath($$p)", "if . then . else . end"][t.pick(5)]
+        let (out, status) = ran(line_of("jq -S -c ", std.bytes.of_str(filter)), text)
+        if bug { text.push(' ') }
+        text.push('\n')
+        status == 0 && out == text
+    }
+}
+
+test "a value reads back" { values_read_back(false).assert_ok() }
+
+test "the value law catches an added space" { verify.breaks("space", values_read_back(true), .{}).assert_caught() }
+
+fn sorts_agree(bug: bool) -> verify.Proof<()> {
+    verify.check(.{ name: "sorts", seed: 33, trials: 120 }) { mut t =>
+        let numbers: Vec<i64> = []
+        for _ in 0..t.pick(30) { numbers.push(t.pick(20).to_i64() - 10) }
+        let list = array_of(numbers)
+        numbers.sort()
+        let wanted = array_of(numbers)
+        wanted.push('\n')
+        numbers.dedup()
+        wanted.push_bytes(array_of(numbers))
+        wanted.push('\n')
+        let filter: [u8] = if bug { "reverse, unique" } else { "sort, unique" }
+        ran(line_of("jq -c ", filter), list) == (wanted, 0)
+    }
+}
+
+fn array_of(numbers: [i64]) -> Vec<u8> {
+    let out: Vec<u8> = ['[']
+    for i in 0..numbers.len() { if i > 0 { out.push(',') }; out.push_i64(numbers[i]) }
+    out.push(']')
+    out
+}
+
+test "sorts agree with a reference" { sorts_agree(false).assert_ok() }
+
+test "the sort law catches a reversal" { verify.breaks("reverse", sorts_agree(true), .{}).assert_caught() }
+
+test "a value that doubles ends the run, not the process" {
+    assert ran(line_of("jq -n ", "[0, 1] | until(false; . + .)"), "").1 == 2
+    assert ran(line_of("jq -n ", "\"abcdefgh\" | until(false; . + .)"), "").1 == 2
+}

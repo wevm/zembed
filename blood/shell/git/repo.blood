@@ -1,0 +1,297 @@
+// Ports src/shell/git/repo.zig at 540b43a6: a repository on the volume. It covers the search for one
+// from a directory up, as git's setup.c does it, loose objects, refs, HEAD and the config file.
+namespace shell.git
+
+/// A revision, a config section or a work tree that is not there.
+pub struct Missing {}
+
+/// The most directories that `discover` climbs.
+const MAX_CLIMB: u32 = 256
+/// The most links that a symbolic ref follows.
+const MAX_LINKS: u32 = 5
+
+/// A value that `-c` sets for one command.
+pub struct Override { key: Vec<u8>, value: Vec<u8> }
+
+pub struct Repo {
+    /// The absolute path of the `.git` directory, or of a bare repository.
+    dir: Vec<u8>
+    /// The absolute path of the work tree. A bare repository has none.
+    work: Option<Vec<u8>> = Option.None
+    /// The working directory from the top of the work tree, with a `/` at its end, or nothing.
+    prefix: Vec<u8> = []
+    overrides: Vec<Override> = []
+    /// The commits of `.git/shallow`, whose parents the repository lacks.
+    shallow: Vec<[u8; 20]> = []
+}
+
+/// The part of `text` from `at` to the next `delim`. `at` moves past it.
+fn next_part(text: [u8], mut at: u64, delim: u8) -> Option<[u8]> from { text } {
+    if at > text.len() { return .None }
+    let start = at
+    let end = shell.find_or_end(text, at, delim)
+    at = end + 1
+    .Some(text[start..end])
+}
+
+/// An argument as text to match on. An argument that is no UTF-8 is no option either.
+fn word(arg: [u8]) -> str { std.text.from_utf8_slice(arg) ?? "" }
+
+fn hex_of(id: [u8; 20]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(40)
+    push_hex(mut out, id)
+    out
+}
+
+fn Repo.path(r: Repo, name: [u8]) -> Vec<u8> { shell.concat([r.dir, "/", name]) }
+
+/// The absolute path of a path from the top of the work tree.
+fn Repo.work_path(r: Repo, name: [u8]) -> Vec<u8> fails { Missing } {
+    let .Some(top) = r.work else { fail Missing {} }
+    if name.is_empty() { return top.clone() }
+    shell.concat([if top == b"/" { b"" } else { top[..] }, "/", name])
+}
+
+/// The bytes of a file, or nothing if it cannot be read.
+fn read_whole(mut sh: shell.Shell, path: [u8]) -> Option<Vec<u8>> needs { shell.Host } { (try sh.read_file(path)).ok() }
+
+fn read_link(mut sh: shell.Shell, path: [u8]) -> Option<Vec<u8>> needs { shell.Host } {
+    match try sh.volume_op(files.Request { op: .Readlink, path }) { .Ok(r) => .Some(sh.reply_data(r).to_vec()), .Err(_) => .None }
+}
+
+fn make_dirs(mut sh: shell.Shell, path: [u8]) needs { shell.Host } fails { shell.Error } {
+    if sh.is_dir(path) { return }
+    match try sh.volume_op(files.Request { op: .Mkdir, path, whole: true }) {
+        .Ok(_) | .Err(.File(.Exists)) => {}
+        .Err(e) => fail e
+    }
+}
+
+fn write_file(mut sh: shell.Shell, path: [u8], data: [u8]) needs { shell.Host } fails { shell.Error } {
+    if shell.dir_name(path) is .Some(dir) { make_dirs(mut sh, dir)? }
+    sh.file_op(.Put, path, data)?
+}
+
+/// Removes a file or a directory. A path that is not there stays so.
+fn remove_path(mut sh: shell.Shell, path: [u8]) needs { shell.Host } {
+    let _ = try sh.volume_op(files.Request { op: .Remove, path, start: 1 })
+}
+
+fn Repo.object_path(r: Repo, id: [u8; 20]) -> Vec<u8> {
+    let h = hex_of(id)
+    shell.concat([r.dir, "/objects/", h[..2], "/", h[2..]])
+}
+
+fn Repo.has_object(r: Repo, mut sh: shell.Shell, id: [u8; 20]) -> bool needs { shell.Host } { sh.exists(r.object_path(id)) }
+
+fn Repo.read_object(r: Repo, mut sh: shell.Shell, id: [u8; 20]) -> Object needs { shell.Host } fails { Corrupt, Missing } {
+    let .Some(file) = read_whole(mut sh, r.object_path(id)) else { fail Missing {} }
+    inflate(file)?
+}
+
+fn Repo.write_object(r: Repo, mut sh: shell.Shell, kind: Kind, data: [u8]) -> [u8; 20] needs { shell.Host } fails { shell.Error } {
+    let id = name(kind, data)
+    let path = r.object_path(id)
+    if !sh.exists(path) { write_file(mut sh, path, deflate(kind, data))? }
+    id
+}
+
+/// The bytes of an object that must be of one kind.
+fn Repo.read(r: Repo, mut sh: shell.Shell, id: [u8; 20], kind: Kind) -> Vec<u8> needs { shell.Host } fails { Corrupt, Missing } {
+    let o = r.read_object(mut sh, id)?
+    if o.kind != kind { fail Corrupt {} }
+    o.data
+}
+
+fn Repo.commit(r: Repo, mut sh: shell.Shell, id: [u8; 20]) -> Commit needs { shell.Host } fails { Corrupt, Missing } {
+    let c = parse_commit(r.read(mut sh, id, .Commit)?)?
+    if r.shallow.contains(id) { c.parents = [] }
+    c
+}
+
+/// What a ref file holds: the name of another ref or an object's name.
+priv enum Target { Ref(Vec<u8>), Id(Option<[u8; 20]>) }
+
+priv fn target_of(text: [u8]) -> Target {
+    let line = shell.trim_right(text, "\n")
+    if shell.starts(line, "ref: ") { .Ref(line[5..].to_vec()) } else { .Id(parse_hex(line)) }
+}
+
+/// The object that a ref leads to.
+fn Repo.resolve_ref(r: Repo, mut sh: shell.Shell, ref: [u8]) -> Option<[u8; 20]> needs { shell.Host } {
+    let at = ref.to_vec()
+    for _ in 0..MAX_LINKS {
+        let .Some(text) = read_whole(mut sh, r.path(at)) else { return r.packed_ref(mut sh, at) }
+        match target_of(text) {
+            .Ref(next) => at = next
+            .Id(id) => return id
+        }
+    }
+    .None
+}
+
+priv fn Repo.packed_ref(r: Repo, mut sh: shell.Shell, ref: [u8]) -> Option<[u8; 20]> needs { shell.Host } {
+    let text = read_whole(mut sh, r.path("packed-refs"))?
+    let at: u64 = 0
+    while next_part(text, mut at, '\n') is .Some(line) {
+        if line.len() < 42 || line[0] == '#' || line[0] == '^' { continue }
+        if line[41..] == ref { return parse_hex(line[..40]) }
+    }
+    .None
+}
+
+fn Repo.update_ref(r: Repo, mut sh: shell.Shell, ref: [u8], id: [u8; 20]) needs { shell.Host } fails { shell.Error } {
+    write_file(mut sh, r.path(ref), shell.concat([hex_of(id), "\n"]))?
+}
+
+/// The branch that HEAD names, such as `refs/heads/main`. A detached HEAD names none.
+fn Repo.head_ref(r: Repo, mut sh: shell.Shell) -> Option<Vec<u8>> needs { shell.Host } {
+    match target_of(read_whole(mut sh, r.path("HEAD"))?) { .Ref(to) => .Some(to), .Id(_) => .None }
+}
+
+fn Repo.head(r: Repo, mut sh: shell.Shell) -> Option<[u8; 20]> needs { shell.Host } { r.resolve_ref(mut sh, "HEAD") }
+
+/// Points HEAD's branch, or a detached HEAD itself, at a commit.
+fn Repo.advance(r: Repo, mut sh: shell.Shell, id: [u8; 20]) needs { shell.Host } fails { shell.Error } {
+    let ref = r.head_ref(mut sh) ?? b"HEAD".to_vec()
+    r.update_ref(mut sh, ref, id)?
+}
+
+fn Repo.read_index(r: Repo, mut sh: shell.Shell) -> Vec<Item> needs { shell.Host } fails { Corrupt } {
+    let .Some(data) = read_whole(mut sh, r.path("index")) else { return [] }
+    parse_index(data)?
+}
+
+fn Repo.write_index(r: Repo, mut sh: shell.Shell, mut items: Vec<Item>) needs { shell.Host } fails { shell.Error } {
+    write_file(mut sh, r.path("index"), encode_index(mut items))?
+}
+
+/// The value of a config name with dots: that of `-c`, or that of the repository's file.
+fn Repo.config(r: Repo, mut sh: shell.Shell, key: [u8]) -> Option<Vec<u8>> needs { shell.Host } {
+    let i = r.overrides.len()
+    while i > 0 {
+        i -= 1
+        if same_word(r.overrides[i].key, key) { return .Some(r.overrides[i].value.clone()) }
+    }
+    config_value(read_whole(mut sh, r.path("config"))?, key)
+}
+
+/// Sets a config value in the first section of its name, or in a new one.
+fn Repo.set_config(r: Repo, mut sh: shell.Shell, key: [u8], value: [u8]) needs { shell.Host } fails { shell.Error, Missing } {
+    let text = read_whole(mut sh, r.path("config")) ?? []
+    let .Some(dot) = shell.last_index_of(key, '.') else { fail Missing {} }
+    let section = match shell.index_of(key[..dot], '.') {
+        .Some(k) => shell.concat(["[", key[..k], " \"", key[k + 1..dot], "\"]\n"])
+        .None => shell.concat(["[", key[..dot], "]\n"])
+    }
+    let line = shell.concat(["\t", key[dot + 1..], " = ", value, "\n"])
+    let out = shell.concat([text, section, line])
+    if shell.find_text(text, 0, section) is .Some(k) {
+        out = text[..k + section.len()].to_vec()
+        shell.diff.push_all(mut out, [line, text[k + section.len()..]])
+    }
+    write_file(mut sh, r.path("config"), out)?
+}
+
+/// A line of a config file: a section's name, or a variable of the section above it.
+enum ConfigLine { Section(Vec<u8>), Value { name: Vec<u8>, value: Vec<u8> }, Nothing }
+
+/// Reads a line. A section without its `]` is `broken`.
+fn config_line(raw: [u8], move broken: ConfigLine) -> ConfigLine {
+    let line = shell.trim(raw, " \t\r")
+    if line.is_empty() || line[0] == '#' || line[0] == ';' { return .Nothing }
+    if line[0] == '[' {
+        let .Some(close) = shell.last_index_of(line, ']') else { return broken }
+        let inner = line[1..close]
+        let space = shell.find_or_end(inner, 0, ' ')
+        if space == inner.len() { return .Section(inner.to_vec()) }
+        return .Section(shell.concat([inner[..space], ".", shell.trim(inner[space + 1..], " \"")]))
+    }
+    let eq = shell.find_or_end(line, 0, '=')
+    .Value {
+        name: shell.trim(line[..eq], " \t").to_vec()
+        value: if eq < line.len() { shell.trim(line[eq + 1..], " \t").to_vec() } else { b"true".to_vec() }
+    }
+}
+
+/// A value of a config file. The last line that sets the name counts.
+fn config_value(text: [u8], key: [u8]) -> Option<Vec<u8>> {
+    let section: Vec<u8> = []
+    let found: Option<Vec<u8>> = .None
+    let at: u64 = 0
+    while next_part(text, mut at, '\n') is .Some(raw) {
+        match config_line(raw, .Section([])) {
+            .Section(s) => section = s
+            .Value { name, value } => if same_key(shell.concat([section, ".", name]), key) {
+                let n = value.len()
+                found = .Some(if n >= 2 && value[0] == '"' && value[n - 1] == '"' { value[1..n - 1].to_vec() } else { value })
+            }
+            .Nothing => {}
+        }
+    }
+    found
+}
+
+/// Whether two words are the same without regard to case.
+fn same_word(x: [u8], y: [u8]) -> bool {
+    if x.len() != y.len() { return false }
+    for i in 0..x.len() { if shell.to_lower(x[i]) != shell.to_lower(y[i]) { return false } }
+    true
+}
+
+/// Whether two config names are the same. Only the subsection between the first dot and the last has a case.
+priv fn same_key(x: [u8], y: [u8]) -> bool {
+    if x.len() != y.len() { return false }
+    let first = shell.find_or_end(x, 0, '.')
+    let last = shell.last_index_of(x, '.') ?? x.len()
+    same_word(x[..first], y[..first]) && x[first..last] == y[first..last] && same_word(x[last..], y[last..])
+}
+
+/// Finds the repository of a directory: a `.git` in it or above it, or a bare repository there.
+fn discover(mut sh: shell.Shell, start: [u8]) -> Option<Repo> needs { shell.Host } fails { Corrupt } {
+    let ceilings = sh.scalar_or("GIT_CEILING_DIRECTORIES", "")
+    let dir = start.to_vec()
+    for _ in 0..MAX_CLIMB {
+        let dot = shell.concat([if dir == b"/" { b"" } else { dir[..] }, "/.git"])
+        if sh.is_dir(dot) && is_git_dir(mut sh, dot) {
+            let prefix: Vec<u8> = []
+            if dir.len() < start.len() {
+                prefix = start[if dir.len() == 1 { 1 } else { dir.len() + 1 }..].to_vec()
+                if prefix.len() > 0 { prefix.push('/') }
+            }
+            return .Some(with_shallow(mut sh, Repo { dir: dot, work: .Some(dir), prefix })?)
+        }
+        if is_git_dir(mut sh, dir) { return .Some(with_shallow(mut sh, Repo { dir })?) }
+        if dir == b"/" { return .None }
+        let parent: Vec<u8> = (shell.dir_name(dir) ?? "/").to_vec()
+        if is_ceiling(ceilings, parent) { return .None }
+        dir = parent
+    }
+    .None
+}
+
+priv fn with_shallow(mut sh: shell.Shell, move r: Repo) -> Repo needs { shell.Host } fails { Corrupt } {
+    let .Some(text) = read_whole(mut sh, r.path("shallow")) else { return r }
+    let at: u64 = 0
+    while next_part(text, mut at, '\n') is .Some(line) {
+        if line.is_empty() { continue }
+        let .Some(id) = parse_hex(line) else { fail Corrupt {} }
+        r.shallow.push(id)
+    }
+    r
+}
+
+/// Whether the search stops below `dir`. Only the first entry of the list that names it counts.
+priv fn is_ceiling(list: [u8], dir: [u8]) -> bool {
+    let at: u64 = 0
+    while next_part(list, mut at, ':') is .Some(c) {
+        if shell.trim_right(c, "/") == shell.trim_right(dir, "/") { return c.len() > 0 }
+    }
+    false
+}
+
+priv fn is_git_dir(mut sh: shell.Shell, dir: [u8]) -> bool needs { shell.Host } {
+    let base: [u8] = if dir == b"/" { "" } else { dir }
+    let head = shell.concat([base, "/HEAD"])
+    sh.exists(head) && !sh.is_dir(head) && sh.is_dir(shell.concat([base, "/objects"]))
+}

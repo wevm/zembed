@@ -1,6 +1,8 @@
-/// The shell the runtime runs `sh` scripts with. This build has none: every script is refused.
+/// The shell: bash's language and the utilities scripts call, over the volume of `files`. Pure: a
+/// command that only the host can run leaves the shell as a request in its mailbox.
 Package {
     name: "shell"
     caps: []
-    deps: [Dep { name: "files" }]
+    deps: [Dep { name: "files" }, Dep { name: "js" }, Dep { name: "libm" }, Dep { name: "python" }]
+    test_deps: [Dep { name: "verify", source: .Blood }]
 }

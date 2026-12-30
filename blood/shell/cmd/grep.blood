@@ -1,0 +1,431 @@
+// Ports `grep` of src/shell/grep.zig at 6818f0cd, as GNU grep 3.11 behaves: its options, its inputs
+// and a recursive search. grep_patterns.blood compiles the patterns and grep_search.blood searches
+// one text. Each command compiles its patterns once.
+namespace shell.cmd.grep
+
+@derive(Copy, Eq)
+enum Syntax { Basic, Extended, Fixed, Perl }
+
+/// An `--include` or an `--exclude`.
+struct Filter { pattern: shell.glob.Pattern, include: bool }
+
+struct Options {
+    syntax: Syntax = .Basic
+    fold: bool = false
+    invert: bool = false
+    word: bool = false
+    line: bool = false
+    count: bool = false
+    /// `l` or `L`, or 0.
+    list: u8 = 0
+    number: bool = false
+    names: Option<bool> = Option.None
+    only: bool = false
+    quiet: bool = false
+    silent: bool = false
+    max: Option<u64> = Option.None
+    before: u64 = 0
+    after: u64 = 0
+    recursive: bool = false
+    /// `-R` follows each symbolic link, and `-r` only those on the command line.
+    deref: bool = false
+    byte_offset: bool = false
+    null_data: bool = false
+    filters: Vec<Filter> = []
+    exclude_dir: Vec<shell.glob.Pattern> = []
+    patterns: Vec<Vec<u8>> = []
+    files: Vec<Vec<u8>> = []
+    explicit: bool = false
+    /// A context option came, so groups have separators.
+    context: bool = false
+    text: bool = false
+    skip_binary: bool = false
+    skip_dirs: bool = false
+    separator: Option<Vec<u8>>
+    null_names: bool = false
+    label: Vec<u8>
+    color: bool = false
+}
+
+/// Whether only counts, names or the status come out.
+@inline
+fn Options.lines_hidden(o: Options) -> bool { o.count || o.quiet || o.list != 0 }
+
+@inline
+fn Options.delim(o: Options) -> u8 { if o.null_data { 0 } else { '\n' } }
+
+/// What reading an option came to. `Bad` follows a message.
+@derive(Copy)
+enum Taken { Unknown, Bad, Words(u64) }
+
+const LONG: [[u8]; 23] = [
+    b"extended-regexp", b"fixed-strings", b"basic-regexp", b"ignore-case", b"invert-match", b"word-regexp"
+    b"line-regexp", b"count", b"files-with-matches", b"files-without-match", b"line-number", b"with-filename"
+    b"no-filename", b"only-matching", b"quiet", b"silent", b"no-messages", b"recursive", b"dereference-recursive"
+    b"text", b"byte-offset", b"null-data", b"perl-regexp"
+]
+const LONG_LETTERS: [u8] = "EFGivwxclLnHhoqqsrRabzP"
+const VALUED: [[u8]; 7] = [
+    b"regexp", b"file", b"max-count", b"after-context", b"before-context", b"context", b"directories"
+]
+const VALUED_LETTERS: [u8] = "efmABCd"
+
+priv fn usage(mut sh: shell.Shell) -> u8 needs { shell.Host } {
+    sh.usage(["Usage: grep [OPTION]... PATTERNS [FILE]...\nTry 'grep --help' for more information."])
+    2
+}
+
+priv fn Options.set(mut o: Options, c: u8) -> bool {
+    match c {
+        'E' => { o.syntax = .Extended }
+        'P' => { o.syntax = .Perl }
+        'F' => { o.syntax = .Fixed }
+        'G' => { o.syntax = .Basic }
+        'i' | 'y' => { o.fold = true }
+        'v' => { o.invert = true }
+        'w' => { o.word = true }
+        'x' => { o.line = true }
+        'c' => { o.count = true }
+        'l' | 'L' => { o.list = c }
+        'n' => { o.number = true }
+        'H' => { o.names = .Some(true) }
+        'h' => { o.names = .Some(false) }
+        'o' => { o.only = true }
+        'q' => { o.quiet = true }
+        's' => { o.silent = true }
+        'r' => { o.recursive = true }
+        'R' => { o.recursive = true; o.deref = true }
+        'b' => { o.byte_offset = true }
+        'z' => { o.null_data = true }
+        'Z' => { o.null_names = true }
+        'a' => { o.text = true }
+        'I' => { o.skip_binary = true }
+        'U' => {}
+        _ => return false
+    }
+    true
+}
+
+/// Sets an option with a value. Returns false after a message.
+priv fn valued(mut sh: shell.Shell, mut o: Options, c: u8, v: [u8]) -> bool needs { shell.Host } {
+    match c {
+        'd' => {
+            if v == b"skip" { o.skip_dirs = true }
+            if v == b"recurse" { o.recursive = true }
+        }
+        'e' => { o.patterns.push(v.to_vec()); o.explicit = true }
+        'f' => {
+            let data = if v == b"-" { sh.take_input() } else {
+                let .Ok(data) = try sh.read_path(v) else {
+                    sh.usage(["grep: ", v, ": No such file or directory"])
+                    return false
+                }
+                data
+            }
+            for t in shell.line_spans(data, '\n') { o.patterns.push(shell.part(data, t).to_vec()) }
+            o.explicit = true
+        }
+        _ => {
+            let .Some(n) = shell.parse_u32(v) else {
+                sh.usage(["grep: ", v, ": invalid ", if c == 'm' { "max count" } else { "context length" }, " argument"])
+                return false
+            }
+            if c == 'm' { o.max = .Some(n.to_u64()); return true }
+            if c != 'B' { o.after = n.to_u64() }
+            if c != 'A' { o.before = n.to_u64() }
+            o.context = true
+        }
+    }
+    true
+}
+
+/// Reads a long option.
+priv fn long(mut sh: shell.Shell, mut o: Options, arg: [u8], next: Option<Vec<u8>>) -> Taken needs { shell.Host } fails { shell.Error } {
+    let f = shell.long_flag(arg)
+    let name = f.name[..]
+    for k in 0u64..23 { if name == LONG[k] { let _ = o.set(LONG_LETTERS[k]); return .Words(0) } }
+    // `auto` finds no terminal.
+    if name == b"color" || name == b"colour" { o.color = f.value is .Some(v) && v[..] == b"always"; return .Words(0) }
+    if name == b"line-buffered" || name == b"binary-files" { return .Words(0) }
+    if name == b"no-group-separator" { o.separator = .None; return .Words(0) }
+    if name == b"null" { o.null_names = true; return .Words(0) }
+    if f.value is .Some(v) {
+        if name == b"group-separator" { o.separator = .Some(v.clone()); return .Words(0) }
+        if name == b"label" { o.label = v.clone(); return .Words(0) }
+    }
+    let letter: u8 = 0
+    for k in 0u64..7 { if name == VALUED[k] { letter = VALUED_LETTERS[k] } }
+    if letter == 0 && !shell.among(name, ["include", "exclude", "exclude-dir"]) { return .Unknown }
+    let used: u64 = if f.value is .None { 1 } else { 0 }
+    let v: Vec<u8> = match f.value { .Some(v) => v.clone(), .None => match next { .Some(n) => n.clone(), .None => return .Unknown } }
+    if letter != 0 { return if valued(mut sh, mut o, letter, v) { .Words(used) } else { .Bad } }
+    let pattern = shell.glob.compile(v, [], shell.glob.Mode {})?
+    if name == b"exclude-dir" { o.exclude_dir.push(pattern) } else {
+        o.filters.push(Filter { pattern, include: name == b"include" })
+    }
+    .Words(used)
+}
+
+/// Reads a word of short options.
+priv fn short(mut sh: shell.Shell, mut o: Options, arg: [u8], next: Option<Vec<u8>>) -> Taken needs { shell.Host } {
+    let k: u64 = 1
+    while k < arg.len() {
+        let c = arg[k]
+        if shell.has_byte(VALUED_LETTERS, c) {
+            if k + 1 < arg.len() { return if valued(mut sh, mut o, c, arg[k + 1..]) { .Words(0) } else { .Bad } }
+            let .Some(v) = next else {
+                sh.usage(["grep: option requires an argument -- '", [c][..], "'"])
+                return .Unknown
+            }
+            return if valued(mut sh, mut o, c, v) { .Words(1) } else { .Bad }
+        }
+        if shell.is_digit(c) {
+            let from = k
+            while k < arg.len() && shell.is_digit(arg[k]) { k += 1 }
+            let .Some(n) = shell.parse_u32(arg[from..k]) else { return .Unknown }
+            o.after = n.to_u64()
+            o.before = o.after
+            o.context = true
+            continue
+        }
+        if !o.set(c) {
+            sh.usage(["grep: invalid option -- '", [c][..], "'"])
+            return .Unknown
+        }
+        k += 1
+    }
+    .Words(0)
+}
+
+/// Reads the command line. Returns a status after a message.
+priv fn parse(mut sh: shell.Shell, argv: [Vec<u8>], mut o: Options) -> Option<u8> needs { shell.Host } fails { shell.Error } {
+    let i: u64 = 1
+    while i < argv.len() {
+        let arg = argv[i][..]
+        i += 1
+        if arg.len() < 2 || arg[0] != '-' { o.files.push(arg.to_vec()); continue }
+        if arg == b"--" {
+            for rest in argv[i..] { o.files.push(rest.clone()) }
+            break
+        }
+        let next: Option<Vec<u8>> = if i < argv.len() { .Some(argv[i].clone()) } else { .None }
+        let taken = if arg[1] == '-' { long(mut sh, mut o, arg, next)? } else { short(mut sh, mut o, arg, next) }
+        match taken {
+            .Words(n) => { i += n }
+            .Bad => return .Some(2)
+            .Unknown => {
+                if arg[1] == '-' { sh.usage(["grep: unrecognized option '", arg, "'"]) }
+                return .Some(usage(mut sh))
+            }
+        }
+    }
+    if o.explicit { return .None }
+    if o.files.is_empty() { return .Some(usage(mut sh)) }
+    let first = o.files.try_remove(0) ?? []
+    o.patterns.push(first)
+    .None
+}
+
+/// An input, and whether the walk found it to be a regular file.
+struct Input { path: Vec<u8>, regular: bool }
+
+/// Whether the filters keep a file: the last one that matches decides, and else the first one keeps
+/// it if it is an exclude.
+priv fn wanted(o: Options, name: [u8]) -> bool {
+    if o.filters.is_empty() { return true }
+    let keep = !o.filters[0].include
+    for f in o.filters { if shell.glob.matches(f.pattern, name, false) { keep = f.include } }
+    keep
+}
+
+priv fn skips_dir(o: Options, name: [u8]) -> bool {
+    for p in o.exclude_dir { if shell.glob.matches(p, name, false) { return true } }
+    false
+}
+
+/// Pushes the files below `root`, in the order of their names.
+priv fn walk(mut sh: shell.Shell, o: Options, root: [u8], mut out: Vec<Input>) needs { shell.Host } fails { shell.Error } {
+    let todo: Vec<Vec<u8>> = [root.to_vec()]
+    for _ in 0u32..1 << 16 {
+        let .Some(dir) = todo.try_pop() else { return }
+        let subdirs: Vec<Vec<u8>> = []
+        for e in sh.list_kinds(dir) {
+            let path = shell.concat([shell.trim_right(dir, "/"), "/", e.name[..]])
+            // Only a link that `-R` follows needs a stat.
+            if e.kind == 'l' && !o.deref { continue }
+            let is_dir = if e.kind == 'l' { sh.stat(path) is .Some(st) && st.directory } else { e.kind == 'd' }
+            if is_dir {
+                if !skips_dir(o, e.name) { subdirs.push(path) }
+            } else if wanted(o, e.name) { out.push(Input { path, regular: e.kind == 'f' }) }
+        }
+        while subdirs.try_pop() is .Some(d) { todo.push(d) }
+    }
+    fail .Limit
+}
+
+/// The inputs of a command, and whether their names come before their lines.
+struct Inputs { list: Vec<Input> = [], many: bool = false }
+
+priv fn inputs_of(mut sh: shell.Shell, o: Options) -> Inputs needs { shell.Host } fails { shell.Error } {
+    let list: Vec<Input> = []
+    if o.files.is_empty() {
+        if !o.recursive { return Inputs { list: [Input { path: b"-".to_vec(), regular: false }] } }
+        walk(mut sh, o, ".", mut list)?
+        // The files of the implied operand have no `./` before them.
+        for k in 0..list.len() { if shell.starts(list[k].path, "./") { list[k].path = list[k].path[2..].to_vec() } }
+        return Inputs { list, many: true }
+    }
+    let dirs = false
+    for f in o.files {
+        if o.recursive && sh.is_dir(f) {
+            dirs = true
+            walk(mut sh, o, f, mut list)?
+        } else if wanted(o, f) { list.push(Input { path: f.clone(), regular: false }) }
+    }
+    let many = list.len() > 1 || dirs || o.files.len() > 1
+    Inputs { list, many }
+}
+
+/// Whether no line can match, as with `-m 0` or an empty pattern file.
+priv fn hopeless(o: Options, m: Matcher) -> bool {
+    if o.list == 'L' { return false }
+    o.max is .Some(0) || m.none && !o.invert && !o.line && !o.word
+}
+
+pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error } {
+    let o = Options { separator: .Some(b"--".to_vec()), label: b"(standard input)".to_vec() }
+    if argv[0][..] == b"egrep" { o.syntax = .Extended }
+    if argv[0][..] == b"fgrep" { o.syntax = .Fixed }
+    if parse(mut sh, argv, mut o)? is .Some(status) { return status }
+    let .Some(m) = compile(mut sh, o)? else { return 2 }
+    if hopeless(o, m) { return 1 }
+    let r = Run { max: o.max }
+    if o.color { r.codes = color_codes(sh.scalar_or("GREP_COLORS", "")) }
+    let inputs = inputs_of(mut sh, o)?
+    if on_pipe(mut sh, o, m, mut r, argv, inputs)? is .Some(status) { return status }
+    let at = anchor(o, m, !r.codes.is_empty())
+    let status: u8 = 1
+    let failed = false
+    for f in inputs.list {
+        let stdin = f.path[..] == b"-"
+        let label = if stdin { o.label[..] } else { f.path[..] }
+        if !stdin && !f.regular && sh.is_dir(f.path) {
+            if o.skip_dirs { continue }
+            if !o.silent { sh.usage(["grep: ", f.path[..], ": Is a directory"]) }
+            failed = true
+            continue
+        }
+        let show = o.names ?? inputs.many
+        let name: Option<[u8]> = if show { .Some(label) } else { .None }
+        let mark = r.out.len()
+        if at is .Some(a) && !stdin {
+            let full = if f.regular { sh.volume_path(f.path) } else { sh.volume_file(f.path) }
+            if full is .Some(path) {
+                let st = search_chunks(mut sh, o, m, mut r, a, path, name)?
+                if st.binary && o.skip_binary { r.out.truncate(mark); continue }
+                if settle(mut sh, o, mut r, label, show, st.count, st.binary, mark)? { status = 0 }
+                if o.quiet && st.count > 0 { break }
+                continue
+            }
+        }
+        let read: Result<Vec<u8>, shell.Error> = if stdin { .Ok(sh.take_input()) } else { try sh.read_path(f.path) }
+        let .Ok(data) = read else {
+            if !o.silent { sh.usage(["grep: ", f.path[..], ": No such file or directory"]) }
+            failed = true
+            continue
+        }
+        let binary = !o.text && !o.null_data && shell.index_of(data, 0) is .Some(_)
+        if binary && o.skip_binary { continue }
+        let count = search(o, m, mut r, at, data, name)?
+        if settle(mut sh, o, mut r, label, show, count, binary, mark)? { status = 0 }
+        if o.quiet && count > 0 { break }
+    }
+    sh.write(1, r.out)?
+    if failed && !(o.quiet && status == 0) { 2 } else { status }
+}
+
+/// Reads a pipe that a process still writes to. Standard input alone, without context, offsets or
+/// NUL lines, streams, and any other inputs wait for the end. `None` is for inputs to read whole.
+priv fn on_pipe(mut sh: shell.Shell, o: Options, m: Matcher, mut r: Run, argv: [Vec<u8>], inputs: Inputs) -> Option<u8> needs { shell.Host } fails { shell.Error } {
+    let resumed = sh.unpark()
+    let alone = inputs.list.len() == 1 && inputs.list[0].path[..] == b"-" && !o.recursive
+    let plain = o.before == 0 && o.after == 0 && !o.byte_offset && !o.null_data
+    if alone && plain && (resumed is .Some(_) || !sh.input_ended()) {
+        return .Some(stream(mut sh, o, m, mut r, argv, o.names ?? inputs.many, resumed)?)
+    }
+    let names = false
+    for f in inputs.list { if f.path[..] == b"-" { names = true } }
+    if !names || !sh.read_waits(.End) { return .None }
+    sh.parking = .Some(shell.Resume { tool: .Grep, argv: argv.to_vec() })
+    .Some(0)
+}
+
+/// Searches standard input as its pipe fills. `values` of a parked call are the lines selected, the
+/// lines before, whether a NUL byte came, and the lines selected since. A last line without its
+/// newline waits in the pipe. An input that turned out binary prints no more lines.
+priv fn stream(mut sh: shell.Shell, o: Options, m: Matcher, mut r: Run, argv: [Vec<u8>], show: bool, resumed: Option<shell.Resume>) -> u8 needs { shell.Host } fails { shell.Error } {
+    let v: [u64; 6] = match resumed { .Some(p) => p.values, .None => [0, 0, 0, 0, 0, 0] }
+    let name: Option<[u8]> = if show { .Some(o.label[..]) } else { .None }
+    let at = anchor(o, m, !r.codes.is_empty())
+    let lines = !o.lines_hidden()
+    while true {
+        let taken = sh.take_input()
+        let ended = sh.input() is .None || sh.input_ended()
+        let cut = if ended { taken.len() } else { match shell.last_index_of(taken, '\n') { .Some(k) => k + 1, .None => 0 } }
+        if cut < taken.len() { sh.give_back(taken.len() - cut) }
+        let data = taken[..cut]
+        if !data.is_empty() {
+            r.max = match o.max { .Some(max) => .Some(max - v[0]), .None => .None }
+            r.line_base = v[1]
+            let binary = !o.text && shell.index_of(data, 0) is .Some(_)
+            if binary && o.skip_binary { return if v[0] > 0 { 0 } else { 1 } }
+            if binary { v[2] = 1 }
+            let count = search(o, m, mut r, at, data, name)?
+            v[0] += count
+            if v[2] != 0 { v[3] += count }
+            v[1] += shell.count_of(data, '\n')
+            if v[2] != 0 && lines { r.out.clear() }
+            sh.write(1, r.out)?
+            r.out.clear()
+        }
+        let done = o.quiet && v[0] > 0 || o.max is .Some(max) && v[0] >= max
+        if done || ended { break }
+        if sh.write_blocks() || sh.read_waits(.Line) {
+            sh.parking = .Some(shell.Resume { tool: .Grep, argv: argv.to_vec(), values: v })
+            return 0
+        }
+    }
+    if v[2] != 0 && lines && v[3] > 0 { sh.usage(["grep: ", o.label[..], ": binary file matches"]) }
+    report(o, mut r, o.label, show, v[0])
+    sh.write(1, r.out)?
+    if v[0] > 0 { 0 } else { 1 }
+}
+
+/// Ends one input: a message in place of a binary file's lines, then the count or the name. Returns
+/// whether it had a selected line.
+priv fn settle(mut sh: shell.Shell, o: Options, mut r: Run, label: [u8], show: bool, count: u64, binary: bool, mark: u64) -> bool needs { shell.Host } fails { shell.Error } {
+    if binary && !o.lines_hidden() && count > 0 {
+        r.out.truncate(mark)
+        sh.write(1, r.out)?
+        r.out.clear()
+        sh.usage(["grep: ", label, ": binary file matches"])
+    }
+    report(o, mut r, label, show, count)
+    count > 0
+}
+
+priv fn report(o: Options, mut r: Run, label: [u8], show: bool, count: u64) {
+    if o.quiet { return }
+    if o.list == 'l' && count > 0 || o.list == 'L' && count == 0 {
+        r.paint(FILE, label)
+        r.out.push(if o.null_names { 0 } else { '\n' })
+        return
+    }
+    if !o.count || o.list != 0 { return }
+    if show {
+        r.paint(FILE, label)
+        if o.null_names { r.out.push(0) } else { r.paint(SEPARATOR, ":") }
+    }
+    r.out.push_u64(count)
+    r.out.push('\n')
+}

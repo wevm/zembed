@@ -1,0 +1,133 @@
+// Ports the entry points of src/python/sre.zig at 540b43a6: a match at one position, and the searches
+// that use what the INFO block says about a pattern's start.
+namespace python.sre
+
+const INFO_PREFIX: u32 = 1
+const INFO_LITERAL: u32 = 2
+const INFO_CHARSET: u32 = 4
+
+/// A match anchored at `e.start`, as `SRE(match)` at the top level. The result is in `st`.
+pub fn Request.match_at<T: Unit>(e: Request<T>, mut st: State) -> bool fails { Stop } {
+    st.reset(e.start)
+    e.run(mut st, Frame { pos: e.start, code: 0, toplevel: true })?
+}
+
+/// The first match at or after `request.start`, as `SRE(search)`. The result is in `st`.
+pub fn Request.search<T: Unit>(request: Request<T>, mut st: State) -> bool fails { Stop } {
+    let e = request
+    st.reset(e.start)
+    let f = Frame { pos: e.start, code: 0, toplevel: true }
+    let last = e.end
+    if e.code.at(0) == INFO {
+        let min = e.peek(f, 3)
+        if e.end - f.pos < min { return false }
+        if min > 1 { last -= min - 1 }
+        let flags = e.peek(f, 2)
+        if flags & INFO_PREFIX != 0 { return e.search_literal(mut st, f, flags & INFO_LITERAL != 0)? }
+        if flags & INFO_CHARSET != 0 { return e.search_charset(mut st, f)? }
+        e.skip_from(mut f, 1)
+    }
+    let first = e.run(mut st, f)?
+    if first { return true }
+    if e.code.at(f.code) == AT && (e.peek(f, 1) == 0 || e.peek(f, 1) == 2) { return false }
+    e.must_advance = false
+    f.toplevel = false
+    while e.start < last {
+        e.start += 1
+        st.reset(e.start)
+        f.pos = e.start
+        let found = e.run(mut st, f)?
+        if found { return true }
+    }
+    false
+}
+
+/// Search for a pattern that starts with a known prefix:
+/// `<INFO> <skip> <flags> <min> <max> <len> <prefix skip> <prefix> <overlap>`.
+fn Request.search_literal<T: Unit>(request: Request<T>, mut st: State, root: Frame, whole: bool) -> bool fails { Stop } {
+    let e = request
+    let f = root
+    let len = e.peek(f, 5)
+    let skip = e.peek(f, 6)
+    let prefix = f.code.saturating_add(7)
+    let overlap = prefix.saturating_add(len).saturating_sub(1)
+    if len == 0 { return false }
+    e.skip_from(mut f, 1)
+    f.code = f.code.saturating_add(skip.saturating_mul(2))
+    e.must_advance = false
+    let first = e.code.at(prefix)
+    let scanned: u32 = 0
+    while f.pos < e.end {
+        let from = f.pos
+        while f.pos < e.end && e.char(f.pos) != first { f.pos += 1 }
+        scanned += f.pos - from
+        if f.pos >= e.end { break }
+        if len == 1 {
+            let found = e.try_prefix(mut st, f, f.pos, skip, whole)?
+            if found { return true }
+            f.pos += 1
+            continue
+        }
+        f.pos += 1
+        if f.pos >= e.end { break }
+        let i: u32 = 1
+        while true {
+            scanned += 1
+            if e.char(f.pos) == e.code.at(prefix.saturating_add(i)) {
+                i += 1
+                if i != len {
+                    f.pos += 1
+                    if f.pos >= e.end { break }
+                    continue
+                }
+                if f.pos + 1 < len { break }
+                let found = e.try_prefix(mut st, f, f.pos - (len - 1), skip, whole)?
+                if found { return true }
+                f.pos += 1
+                if f.pos >= e.end { break }
+            }
+            // The overlap table falls back to a shorter prefix, so the loop ends.
+            let next = e.code.at(overlap.saturating_add(i))
+            if next == 0 || next >= i { break }
+            i = next
+        }
+        if scanned >= 1024 && f.pos < e.end {
+            st.charge((scanned / 32).to_u64())?
+            scanned = 0
+        }
+    }
+    st.charge((scanned / 32).to_u64())?
+    false
+}
+
+/// A candidate start found by the prefix scan: the tail match after the prefix.
+fn Request.try_prefix<T: Unit>(
+    mut e: Request<T>, mut st: State, tail: Frame, start: u32, skip: u32, whole: bool,
+) -> bool fails { Stop } {
+    e.start = start
+    st.reset(start)
+    st.pos = std.num.min(start.saturating_add(skip), e.end)
+    if whole { return true }
+    e.run(mut st, Frame { pos: st.pos, ..tail })?
+}
+
+/// Search for a pattern whose first character belongs to a set.
+fn Request.search_charset<T: Unit>(request: Request<T>, mut st: State, root: Frame) -> bool fails { Stop } {
+    let e = request
+    let f = root
+    let set = f.code.saturating_add(5)
+    e.skip_from(mut f, 1)
+    e.must_advance = false
+    while true {
+        let from = f.pos
+        while f.pos < e.end && !e.code.charset(set, e.char(f.pos)) { f.pos += 1 }
+        st.charge(((f.pos - from) / 32).to_u64())?
+        if f.pos >= e.end { return false }
+        e.start = f.pos
+        st.reset(f.pos)
+        let found = e.run(mut st, f)?
+        if found { return true }
+        f.pos += 1
+    }
+    false
+}

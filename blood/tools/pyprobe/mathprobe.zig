@@ -1,4 +1,4 @@
-//! Writes the vectors of `blood/python/libm_tests.blood`: for each function, a hash of its results
+//! Writes the vectors of `blood/libm/libm_tests.blood`: for each function, a hash of its results
 //! over seeded inputs.
 //!
 //! usage: zig run -OReleaseSafe blood/tools/pyprobe/mathprobe.zig [-- FUNCTION INDEX]
@@ -29,7 +29,7 @@ fn draw(state: *u64) f64 {
     };
 }
 
-const names = [_][]const u8{ "pow", "hypot", "atan2", "exp", "atan", "ldexp", "sin", "cos", "log" };
+const names = [_][]const u8{ "pow", "hypot", "atan2", "exp", "atan", "ldexp", "sin", "cos", "log", "exp2" };
 
 fn apply(f: usize, x: f64, y: f64) f64 {
     return switch (f) {
@@ -42,7 +42,8 @@ fn apply(f: usize, x: f64, y: f64) f64 {
         5 => if (x == 0) x else std.math.scalbn(x, @as(i32, @intCast(@as(u64, @bitCast(y)) % 4400)) - 2200),
         6 => @sin(x),
         7 => @cos(x),
-        else => @log(x),
+        8 => @log(x),
+        else => @exp2(x),
     };
 }
 

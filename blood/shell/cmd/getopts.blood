@@ -1,0 +1,111 @@
+// Ports src/shell/getopts.zig at 6818f0cd: the `getopts` builtin, whose place in the arguments is
+// `Env.getopt`.
+namespace shell.cmd.getopts
+
+const USAGE: [u8] = b"getopts: usage: getopts optstring name [arg ...]"
+
+/// An option: its letter, or `?` or `:` for a bad one, `None` at the end. `letter` is the option
+/// as given.
+struct Found { c: Option<u8> = Option.None, value: Option<Vec<u8>> = Option.None, letter: u8 = 63 }
+
+priv fn scan(mut sh: shell.Shell, argv: [Vec<u8>], spec: [u8], reports: bool) -> Found needs { shell.Host } fails { shell.Error } {
+    let st = sh.env.getopt
+    let argc = argv.len().to_u32()
+    if st.index >= argc {
+        sh.env.getopt.index = argc
+        return Found {}
+    }
+    if st.index == 0 { st.index = 1; st.char = 0 }
+    if st.char == 0 || st.cur >= argc || st.char.to_u64() >= argv[st.cur].len() {
+        sh.env.getopt = st
+        if st.index >= argc { return Found {} }
+        let word = argv[st.index][..]
+        if word == b"--" {
+            sh.env.getopt.index += 1
+            return Found {}
+        }
+        if word.len() < 2 || word[0] != '-' { return Found {} }
+        st.cur = st.index
+        st.char = 1
+    }
+    let word = argv[st.cur][..]
+    let c = word[st.char]
+    st.char += 1
+    if st.char.to_u64() >= word.len() { st.index += 1; st.char = 0 }
+    let at: Option<u64> = if c == ':' { .None } else { shell.index_of(spec, c) }
+    let .Some(k) = at else {
+        sh.env.getopt = st
+        if reports { sh.print(2, [argv[0][..], ": illegal option -- ", [c][..], "\n"])? }
+        return Found { c: .Some('?'), letter: c }
+    }
+    if k + 1 >= spec.len() || spec[k + 1] != ':' {
+        sh.env.getopt = st
+        return Found { c: .Some(c), letter: c }
+    }
+    if st.char != 0 {
+        let value = word[st.char.to_u64()..].to_vec()
+        st.index += 1
+        st.char = 0
+        sh.env.getopt = st
+        return Found { c: .Some(c), value: .Some(value), letter: c }
+    }
+    if st.index == argc {
+        sh.env.getopt = st
+        if reports { sh.print(2, [argv[0][..], ": option requires an argument -- ", [c][..], "\n"])? }
+        return Found { c: .Some(if shell.starts(spec, ":") { ':' } else { '?' }), value: .Some([]), letter: c }
+    }
+    st.index += 1
+    sh.env.getopt = st
+    Found { c: .Some(c), value: .Some(argv[st.index - 1].clone()), letter: c }
+}
+
+/// Sets the variable of the option. Returns the status.
+priv fn bind(mut sh: shell.Shell, name: [u8], c: u8) -> u8 needs { shell.Host } fails { shell.Error } {
+    if !shell.is_name(name) {
+        sh.fault("getopts", ["`", name, "': not a valid identifier"])
+        return 1
+    }
+    match try sh.set_var(name, [c], shell.SetOptions {}) {
+        .Ok(_) => 0
+        .Err(.Readonly) => 2
+        .Err(e) => fail e
+    }
+}
+
+pub fn run(mut sh: shell.Shell, tree: shell.syntax.Tree, all: [Vec<u8>]) -> Option<u8> needs { shell.Host } fails { shell.Error } {
+    let argv = all[1..]
+    if !argv.is_empty() && argv[0].len() > 1 && argv[0][0] == '-' {
+        if argv[0][..] == b"--help" {
+            sh.write(1, "getopts: getopts optstring name [arg ...]\n")?
+            return .Some(2)
+        }
+        if argv[0][..] != b"--" { return .Some(sh.bad_letter("getopts", argv[0][1], "optstring name [arg ...]")) }
+        argv = argv[1..]
+    }
+    if argv.len() < 2 {
+        sh.usage([USAGE])
+        return .Some(2)
+    }
+    let silent = shell.starts(argv[0], ":")
+    let spec = argv[0][if silent { 1 } else { 0 }..]
+    let name = argv[1][..]
+    let words: Vec<Vec<u8>> = [sh.env.arg0.clone()]
+    if argv.len() > 2 { for w in argv[2..] { words.push(w.clone()) } } else { for w in sh.env.positional { words.push(w.clone()) } }
+    let reports = !silent && (shell.parse_i64(sh.scalar_or("OPTERR", "1")) ?? 0) != 0
+    let r = scan(mut sh, words, spec, reports)?
+    let index = shell.number(sh.env.getopt.index.to_i64())
+    sh.set_var("OPTIND", index, shell.SetOptions { getopts: true })?
+    let .Some(c) = r.c else {
+        sh.env.vars.remove("OPTARG")
+        let _ = bind(mut sh, name, '?')?
+        return .Some(1)
+    }
+    let missing = if r.value is .Some(v) { v.is_empty() } else { false }
+    if c == '?' && (r.value is .None || missing) {
+        let status = bind(mut sh, name, if silent && missing { ':' } else { '?' })?
+        if silent { sh.set_var("OPTARG", [r.letter], shell.SetOptions {})? } else { sh.env.vars.remove("OPTARG") }
+        return .Some(status)
+    }
+    if r.value is .Some(v) { sh.set_var("OPTARG", v.clone(), shell.SetOptions {})? } else { sh.env.vars.remove("OPTARG") }
+    .Some(bind(mut sh, name, c)?)
+}

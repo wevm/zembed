@@ -147,7 +147,7 @@ priv fn binary(op: js.Op, x: f64, y: f64) -> js.Value {
 
 /// Counts a back edge, and returns whether the loop is worth a probe for a register loop.
 @inline
-priv fn hot_edge(mut edges: u32, is_generator: bool) -> bool {
+fn hot_edge(mut edges: u32, is_generator: bool) -> bool {
     assert edges < 61
     edges += 1
     if edges == 61 { edges = 0 }
@@ -602,7 +602,7 @@ priv fn fast(mut vm: js.Vm, floor: u32, mut edges: u32, mut memo: Memo) -> Exit 
                 // Keep short traces intact. Deep calls share portable dispatch's frame reuse.
                 if vm.fp >= 32 && returns_call(vm, at, (at.ip + 2 - at.code).to_u32()) { break }
                 if vm.fp.to_u64() >= vm.frames.len() { break }
-                if args + (last.nslots + last.depth).to_u64() + 16 >= vm.stack_len.to_u64() { break }
+                if args + (last.nslots + last.depth).to_u64() + 16 >= vm.stack.len() { break }
                 if vm.fuel == 0 {
                     exit = .OutOfFuel
                     break

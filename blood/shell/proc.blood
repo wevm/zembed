@@ -1,0 +1,101 @@
+// Ports src/shell/proc.zig at 6818f0cd: `/proc/PID/stat` and `/proc/PID/status` of the run's
+// processes.
+namespace shell
+
+struct ProcInfo { pid: u32, ppid: u32, pgid: u32, comm: Vec<u8>, ignored: u64, caught: u64, umask: u32 }
+
+/// The first 15 bytes of a program's name.
+priv fn comm_name(name: [u8]) -> Vec<u8> {
+    let base = base_name(name)
+    base[..std.num.min(base.len(), 15)].to_vec()
+}
+
+/// The signals a shell ignores, as bits. Signals 32 and 33 are always among them.
+priv fn Shell.ignored_bits(sh: Shell) -> u64 {
+    let out = sh.env.ignored | 3u64 << 32
+    for n in 1u32..64 {
+        let bit = 1u64 << n.to_u64()
+        match sh.env.traps.at(n) {
+            .Some(t) => { if t.is_empty() { out |= bit } }
+            .None => { if sh.env.async_ignored & bit != 0 { out |= bit } }
+        }
+    }
+    if sh.env.tty_ignored { out |= 7u64 << 20 }
+    out
+}
+
+priv fn Shell.shell_info(sh: Shell) -> ProcInfo {
+    let caught: u64 = 1 << 17
+    for n in 1u32..64 { if sh.env.traps.at(n) is .Some(t) && !t.is_empty() { caught |= 1u64 << n.to_u64() } }
+    ProcInfo {
+        pid: sh.env.pid, ppid: sh.env.ppid, pgid: sh.env.pgid, comm: comm_name(sh.env.arg0)
+        ignored: sh.ignored_bits() & ~caught, caught, umask: sh.env.umask
+    }
+}
+
+/// The process that reads: the program of the command, or the shell for a builtin.
+priv fn Shell.reader_info(sh: Shell) -> ProcInfo {
+    let name = sh.forked_program()
+    if name.is_empty() { return sh.shell_info() }
+    let next = sh.k.next_pid
+    ProcInfo {
+        pid: next, ppid: sh.env.pid, pgid: if sh.env.options.monitor && sh.subshell == 0 { next } else { sh.env.pgid }
+        comm: comm_name(name), ignored: sh.ignored_bits(), caught: 0, umask: sh.env.umask
+    }
+}
+
+priv fn Shell.process_info(sh: Shell, who: [u8]) -> Option<ProcInfo> {
+    let me = sh.reader_info()
+    if who == b"self" { return .Some(me) }
+    let pid = parse_u32(who)?
+    if pid == me.pid { return .Some(me) }
+    if pid == sh.env.pid { return .Some(sh.shell_info()) }
+    let i = sh.find_proc(pid)?
+    if sh.proc(i).p.state is .Done { .None } else { .Some(sh.proc(i).shell_info()) }
+}
+
+fn Shell.read_proc(sh: Shell, path: [u8]) -> Vec<u8> fails { Error } {
+    let rest = path["/proc/".len()..]
+    let .Some(slash) = index_of(rest, '/') else { fail .File(.NotFound) }
+    let file = rest[slash + 1..]
+    if file != b"stat" && file != b"status" { fail .File(.NotFound) }
+    let .Some(info) = sh.process_info(rest[..slash]) else { fail .File(.NotFound) }
+    if file == b"stat" { proc_stat(info) } else { proc_status(info) }
+}
+
+priv fn proc_stat(p: ProcInfo) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_u64(p.pid.to_u64())
+    out.push_bytes(concat([" (", p.comm[..], ") R "]))
+    for n in [p.ppid, p.pgid, MAIN_PID] { out.push_u64(n.to_u64()); out.push(' ') }
+    out.push_str("0 -1 4194304 0 0 0 0 0 0 0 0 20 0 1 0 0 0 0 18446744073709551615 0 0 0 0 0 0 0 ")
+    out.push_u64(p.ignored >> 1)
+    out.push(' ')
+    out.push_u64(p.caught >> 1)
+    out.push_str(" 0 0 0 17 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n")
+    out
+}
+
+priv fn push_hex16(mut out: Vec<u8>, n: u64) {
+    for k in 0u64..16 { out.push(b"0123456789abcdef"[n >> (60 - 4 * k) & 15]) }
+    out.push('\n')
+}
+
+priv fn proc_status(p: ProcInfo) -> Vec<u8> {
+    let out = concat(["Name:\t", p.comm[..], "\nUmask:\t"])
+    push_octal_padded(mut out, p.umask.to_u64(), 4, '0')
+    let pid = number(p.pid.to_i64())
+    out.push_bytes(concat([
+        "\nState:\tR (running)\nTgid:\t", pid[..], "\nNgid:\t0\nPid:\t", pid[..], "\nPPid:\t", number(p.ppid.to_i64())[..]
+        "\nTracerPid:\t0\nUid:\t1000\t1000\t1000\t1000\nGid:\t1000\t1000\t1000\t1000\nFDSize:\t64\nGroups:\t1000 \nNStgid:\t"
+        pid[..], "\nNSpid:\t", pid[..], "\nNSpgid:\t", number(p.pgid.to_i64())[..], "\nNSsid:\t", number(MAIN_PID.to_i64())[..]
+        "\nThreads:\t1\nSigQ:\t0/31413\nSigPnd:\t0000000000000000\nShdPnd:\t0000000000000000\nSigBlk:\t0000000000000000\nSigIgn:\t"
+    ]))
+    push_hex16(mut out, p.ignored >> 1)
+    out.push_str("SigCgt:\t")
+    push_hex16(mut out, p.caught >> 1)
+    out.push_str("CapInh:\t0000000000000000\nCapPrm:\t0000000000000000\nCapEff:\t0000000000000000\n")
+    out.push_str("CapBnd:\t000001ffffffffff\nCapAmb:\t0000000000000000\nNoNewPrivs:\t0\nSeccomp:\t0\n")
+    out.push_str("voluntary_ctxt_switches:\t1\nnonvoluntary_ctxt_switches:\t0\n")
+    out
+}

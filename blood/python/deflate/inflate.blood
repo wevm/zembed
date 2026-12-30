@@ -1,0 +1,327 @@
+// Ports the inflater that src/python/nat_zlib.zig at 540b43a6 drives, Zig 0.17.1's
+// std.compress.flate.Decompress. It decodes from the start of a stream at each call and stops at the
+// same byte and for the same reason, which the zlib messages name.
+namespace python.deflate
+
+/// Why a body stopped before its end: the input ran out, or it is not a deflate stream.
+@derive(Copy, Eq, Show)
+enum Fault {
+    More
+    BlockType
+    StoredLength
+    Distance
+    Code
+    Repeat
+    Lengths
+    NoEndOfBlock
+}
+
+/// The zlib message of a fault.
+fn Fault.message(fault: Fault) -> str {
+    match fault {
+        .More => "",
+        .BlockType => "invalid block type",
+        .StoredLength => "invalid stored block lengths",
+        .Distance => "invalid distance too far back",
+        .Code => "invalid literal/length code",
+        .Repeat => "invalid bit length repeat",
+        .Lengths => "invalid code lengths set",
+        .NoEndOfBlock => "invalid code -- missing end-of-block",
+    }
+}
+
+/// Reads bits from the least significant end of each byte.
+struct Bits { data: [u8], pos: u64 }
+
+/// The next bits, at least 24 of them, with zeros past the input.
+@inline(always)
+fn Bits.peek(r: Bits) -> u32 {
+    let at = r.pos >> 3
+    let shift = r.pos.to_u32() & 7
+    if at + 4 <= r.data.len() { return std.bytes.load_u32_le(r.data, at) >> shift }
+    let word: u32 = 0
+    for i in at..r.data.len() { word |= r.data[i].to_u32() << ((i - at) * 8).to_u32() }
+    word >> shift
+}
+
+@inline(always)
+fn Bits.toss(mut r: Bits, n: u32) fails { Fault } {
+    if r.pos + n.to_u64() > r.data.len() * 8 { fail Fault.More }
+    r.pos += n.to_u64()
+}
+
+@inline(always)
+fn Bits.take(mut r: Bits, n: u32) -> u32 fails { Fault } {
+    let word = r.peek()
+    r.toss(n)?
+    word & ((1 << n) - 1)
+}
+
+/// The bytes that the bits read so far touch.
+@inline(always)
+fn Bits.bytes(r: Bits) -> u64 { (r.pos + 7) >> 3 }
+
+const FAST_BITS: u32 = 9
+const NO_CODE: u16 = 0xffff
+
+/// A canonical Huffman code. `fast` maps the next 9 bits to a symbol and its length in the low 4 bits.
+/// A length of 0 means a longer code, found by walking the canonical order from `first`.
+struct Decoder {
+    fast: [u16; 512] = [NO_CODE; 512]
+    counts: [u32; 16] = [0; 16]
+    symbols: [u16; 288] = [0; 288]
+}
+
+/// Checks that `lens` describe a complete code. A single code of one bit may stay incomplete where
+/// `lone` allows it, and so may no code at all.
+fn Decoder.read(mut d: Decoder, lens: [u8], lone: bool) fails { Fault } {
+    d.counts = [0; 16]
+    for len in lens { d.counts[len.to_u64()] += 1 }
+    d.counts[0] = 0
+    d.fast = [NO_CODE; 512]
+    let max: u64 = 0
+    let left: i32 = 1
+    let next: [u32; 17] = [0; 17]
+    for len in 1..16 {
+        left = left * 2 - d.counts[len].to_i32()
+        if left < 0 { fail Fault.Lengths }
+        next[len + 1] = next[len] + d.counts[len]
+        if d.counts[len] > 0 { max = len }
+    }
+    if left > 0 && max > 0 && !(lone && max == 1 && d.counts[1] == 1) { fail Fault.Lengths }
+    // The code of the first symbol of each length.
+    let code: [u32; 17] = [0; 17]
+    for len in 1..16 { code[len + 1] = (code[len] + d.counts[len]) * 2 }
+    for i in 0..lens.len() {
+        let len = lens[i].to_u64()
+        if len == 0 { continue }
+        d.symbols[next[len].to_u64()] = i.to_u16()
+        next[len] += 1
+        let c = code[len]
+        code[len] += 1
+        let entry = if len <= 9 { i.to_u16() << 4 | len.to_u16() } else { 0 }
+        let bits = std.num.min(len, 9)
+        let at = reverse(c >> (len - bits).to_u32(), bits.to_u32()).to_u64()
+        while at < 512 {
+            d.fast[at] = entry
+            at += 1 << bits
+        }
+    }
+}
+
+/// The low `n` bits of `x` in the other order.
+fn reverse(x: u32, n: u32) -> u32 {
+    let out: u32 = 0
+    for i in 0..n { out |= (x >> i & 1) << (n - 1 - i) }
+    out
+}
+
+@inline(always)
+fn Decoder.symbol(d: Decoder, mut r: Bits) -> u32 fails { Fault } {
+    let word = r.peek()
+    let entry = d.fast[(word & 511).to_u64()].to_u32()
+    if entry & 15 != 0 && entry != NO_CODE.to_u32() {
+        r.toss(entry & 15)?
+        return entry >> 4
+    }
+    if entry == NO_CODE.to_u32() { fail Fault.Code }
+    d.long_symbol(mut r, word)?
+}
+
+/// A code longer than 9 bits, read a bit at a time through the canonical order.
+fn Decoder.long_symbol(d: Decoder, mut r: Bits, word: u32) -> u32 fails { Fault } {
+    let code: u32 = 0
+    let first: u32 = 0
+    let index: u32 = 0
+    for len: u32 in 1..16 {
+        code |= word >> (len - 1) & 1
+        let count = d.counts[len.to_u64()]
+        if code < first + count {
+            r.toss(len)?
+            return d.symbols[(index + code - first).to_u64()].to_u32()
+        }
+        index += count
+        first = (first + count) * 2
+        code *= 2
+    }
+    fail Fault.Code
+}
+
+/// The least length less 3 of a length code, with no extra bits set, and the count of those bits.
+@inline(always)
+fn length_code(code: u32) -> (u32, u32) {
+    if code == 28 { return (255, 0) }
+    if code < 8 { return (code, 0) }
+    let extra = (code >> 2) - 1
+    ((4 | code & 3) << extra, extra)
+}
+
+/// The least distance less 1 of a distance code, and the count of its extra bits.
+@inline(always)
+fn distance_code(code: u32) -> (u32, u32) {
+    if code < 4 { return (code, 0) }
+    let extra = (code >> 1) - 1
+    ((2 | code & 1) << extra, extra)
+}
+
+/// The order in which a block lists the lengths of its length codes.
+const LENGTH_ORDER: [u8; 19] = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
+
+/// Reads the two codes of a dynamic block.
+fn read_codes(mut r: Bits, mut literals: Decoder, mut distances: Decoder) fails { Fault } {
+    let literal_count = r.take(5)?.to_u64() + 257
+    let distance_count = r.take(5)?.to_u64() + 1
+    let length_count = r.take(4)?.to_u64() + 4
+    if literal_count > 286 || distance_count > 30 { fail Fault.Repeat }
+    let short: [u8; 19] = [0; 19]
+    for i in 0..length_count { short[LENGTH_ORDER[i].to_u64()] = r.take(3)?.to_u8() }
+    let codes = Decoder {}
+    codes.read(short, false)?
+    let lens: [u8; 316] = [0; 316]
+    let total = literal_count + distance_count
+    let at: u64 = 0
+    while at < total {
+        let symbol = codes.symbol(mut r)?
+        if symbol < 16 {
+            lens[at] = symbol.to_u8()
+            at += 1
+        } else if symbol == 16 {
+            let n = r.take(2)?.to_u64() + 3
+            if at == 0 || at + n > 316 { fail Fault.Repeat }
+            for i in at..at + n { lens[i] = lens[at - 1] }
+            at += n
+        } else {
+            at += if symbol == 17 { r.take(3)?.to_u64() + 3 } else { r.take(7)?.to_u64() + 11 }
+        }
+    }
+    if at > total { fail Fault.Repeat }
+    if lens[256] == 0 { fail Fault.NoEndOfBlock }
+    literals.read(lens[0..literal_count], true)?
+    distances.read(lens[literal_count..total], true)?
+}
+
+fn fixed_codes(mut literals: Decoder, mut distances: Decoder) fails { Fault } {
+    let lens: [u8; 288] = [8; 288]
+    for i in 144..256 { lens[i] = 9 }
+    for i in 256..280 { lens[i] = 7 }
+    literals.read(lens, true)?
+    let same: [u8; 32] = [5; 32]
+    distances.read(same, true)?
+}
+
+/// How a body ended: at its last block, or at the limit. Each holds the bytes of input it used.
+@derive(Copy)
+enum Body { End(u64), Limit(u64) }
+
+/// Decodes a deflate body onto `out`, whose `out.len()` bytes so far serve as history, until the stream
+/// ends or `limit` bytes follow them.
+fn inflate_body(data: [u8], limit: u64, mut out: Vec<u8>) -> Body fails { Fault } {
+    let r = Bits { data, pos: 0 }
+    if limit == 0 { return .Limit(0) }
+    let max = out.len().saturating_add(limit)
+    let literals = Decoder {}
+    let distances = Decoder {}
+    while true {
+        let last = r.take(1)? == 1
+        match r.take(2)? {
+            0 => {
+                let full = stored_block(mut r, max, mut out)?
+                if full { return .Limit(r.bytes()) }
+            },
+            3 => fail Fault.BlockType,
+            kind => {
+                if kind == 1 {
+                    fixed_codes(mut literals, mut distances)?
+                } else {
+                    read_codes(mut r, mut literals, mut distances)?
+                }
+                let full = coded_block(mut r, literals, distances, max, mut out)?
+                if full { return .Limit(r.bytes()) }
+            },
+        }
+        if last { return .End(r.bytes()) }
+    }
+    .End(r.bytes())
+}
+
+/// Copies a stored block, and returns whether `out` reached `max`.
+fn stored_block(mut r: Bits, max: u64, mut out: Vec<u8>) -> bool fails { Fault } {
+    let at = r.bytes()
+    if at + 4 > r.data.len() { fail Fault.More }
+    let len = std.bytes.load_u16_le(r.data, at)
+    if len != ~std.bytes.load_u16_le(r.data, at + 2) { fail Fault.StoredLength }
+    at += 4
+    let n = std.num.min(len.to_u64(), max - out.len())
+    let there = std.num.min(n, r.data.len() - at)
+    out.push_bytes(r.data[at..at + there])
+    r.pos = (at + there) * 8
+    if there < n { fail Fault.More }
+    out.len() >= max
+}
+
+/// The bytes past the output that a decoded symbol may write: the longest match, and a word that its last
+/// step overruns.
+const SLACK: u64 = MAX_MATCH + 8
+
+/// Decodes a block of literals and matches, and returns whether the limit stopped it. The limit stops it
+/// at the first literal or match that does not fit, so a stream that ends at the limit ends.
+fn coded_block(
+    mut r: Bits, literals: Decoder, distances: Decoder, max: u64, mut out: Vec<u8>,
+) -> bool fails { Fault } {
+    // `out` runs ahead of its end while the block decodes, so that a symbol writes without growing it.
+    let at = out.len()
+    let full = try decode_symbols(mut r, literals, distances, max, mut out, mut at)
+    out.truncate(at)
+    full?
+}
+
+@inline(always)
+fn decode_symbols(
+    mut r: Bits, literals: Decoder, distances: Decoder, max: u64, mut out: Vec<u8>, mut at: u64,
+) -> bool fails { Fault } {
+    while true {
+        if at + SLACK > out.len() {
+            let ahead = std.num.min((r.data.len() - (r.pos >> 3)) * 4, 65_536)
+            out.resize_u8(at + SLACK + ahead, 0)
+        }
+        let symbol = literals.symbol(mut r)?
+        if symbol < 256 {
+            if at >= max { return true }
+            out[at] = symbol.to_u8()
+            at += 1
+            continue
+        }
+        if symbol == 256 { return false }
+        if symbol > 285 { fail Fault.Code }
+        let (base, extra) = length_code(symbol - 257)
+        let length = (base + r.take(extra)? + 3).to_u64()
+        let code = distances.symbol(mut r)?
+        if code > 29 { fail Fault.Code }
+        let (near, more) = distance_code(code)
+        let distance = (near + r.take(more)? + 1).to_u64()
+        let n = std.num.min(length, max - at)
+        if n > 0 {
+            if distance > at { fail Fault.Distance }
+            copy_back(mut out, at, distance, n)
+            at += n
+        }
+        if n < length { return true }
+    }
+    false
+}
+
+/// Repeats at `at` the `n` bytes that start `distance` back, which may overlap what they write. May write
+/// up to 7 bytes more.
+@inline(always)
+fn copy_back(mut out: [u8], at: u64, distance: u64, n: u64) {
+    if distance >= 8 {
+        let i: u64 = 0
+        while i < n {
+            let word = std.bytes.load_u64_le(out, at + i - distance)
+            std.bytes.store_u64_le_slice(mut out, at + i, word)
+            i += 8
+        }
+        return
+    }
+    for i in at..at + n { out[i] = out[i - distance] }
+}

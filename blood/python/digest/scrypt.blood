@@ -1,0 +1,61 @@
+// Ports scrypt's memory-hard mix from src/python/nat_hash.zig at 540b43a6 (RFC 7914).
+namespace python.digest
+
+/// Salsa20/8's core on 16 words in place.
+@overflow(wrap)
+fn salsa8(mut t: [u32; 16]) {
+    let x = t
+    for _ in 0..4 {
+        quarter(mut x, 0, 4, 8, 12)
+        quarter(mut x, 5, 9, 13, 1)
+        quarter(mut x, 10, 14, 2, 6)
+        quarter(mut x, 15, 3, 7, 11)
+        quarter(mut x, 0, 1, 2, 3)
+        quarter(mut x, 5, 6, 7, 4)
+        quarter(mut x, 10, 11, 8, 9)
+        quarter(mut x, 15, 12, 13, 14)
+    }
+    for i in 0..16 { t[i] += x[i] }
+}
+
+/// One quarter round: each word takes the rotated sum of the two before it.
+@inline(always)
+@overflow(wrap)
+fn quarter(mut x: [u32; 16], a: u64, b: u64, c: u64, d: u64) {
+    x[b] ^= (x[a] + x[d]).rotate_left(7)
+    x[c] ^= (x[b] + x[a]).rotate_left(9)
+    x[d] ^= (x[c] + x[b]).rotate_left(13)
+    x[a] ^= (x[d] + x[c]).rotate_left(18)
+}
+
+/// scryptBlockMix: mixes the blocks of 64 bytes in `work[0..len]` through `work[len..2 * len]`. Even
+/// blocks of the result come first.
+fn block_mix(mut work: [u8], len: u64) {
+    let t: [u32; 16] = [0; 16]
+    for i in 0..16 { t[i] = std.bytes.load_u32_le(work, len - 64 + i * 4) }
+    for block in 0..len / 64 {
+        for i in 0..16 { t[i] ^= std.bytes.load_u32_le(work, block * 64 + i * 4) }
+        salsa8(mut t)
+        let at = len + block / 2 * 64 + (if block % 2 == 0 { 0 } else { len / 2 })
+        for i in 0..16 { std.bytes.store_u32_le_slice(mut work, at + i * 4, t[i]) }
+    }
+    std.slice.copy_within(mut work, 0, len, len)
+}
+
+/// scryptROMix on the block B at the start of `work`, which holds `128 * r * (n + 2)` bytes: B, a
+/// scratch block, and `n` blocks. `n` is a power of two above 1. The result replaces B.
+pub fn scrypt_romix(mut work: [u8], n: u64) {
+    let len = work.len() / (n + 2)
+    for i in 0..n {
+        std.slice.copy_within(mut work, (i + 2) * len, 0, len)
+        block_mix(mut work, len)
+    }
+    for _ in 0..n {
+        let from = ((std.bytes.load_u64_le(work, len - 64) & (n - 1)) + 2) * len
+        for i in 0..len / 8 {
+            let x = std.bytes.load_u64_le(work, i * 8) ^ std.bytes.load_u64_le(work, from + i * 8)
+            std.bytes.store_u64_le_slice(mut work, i * 8, x)
+        }
+        block_mix(mut work, len)
+    }
+}
