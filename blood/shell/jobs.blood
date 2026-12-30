@@ -270,7 +270,7 @@ priv fn Shell.share_frames(sh: Shell, mut child: Shell) {
     for f in sh.frames {
         if f.kind is .Call {
             let c = sh.calls[f.at]
-            child.calls.push(Call {
+            child.calls.push(FunctionCall {
                 positional: c.positional.clone(), name: c.name.clone(), loops: c.loops, line: c.line, file: c.file.clone()
                 hidden: c.hidden
             })

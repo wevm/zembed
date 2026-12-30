@@ -1,0 +1,363 @@
+// Ports `Cell.Loop` of src/sdk/root.zig at 6818f0cd: a manual cell whose supplied tools and
+// timers the runtime runs, and whose other calls its host answers.
+//
+// The loop never lends the cell's budget, since a lending cell cannot snapshot. A nested run
+// takes its own budget from the runtime's limits.
+namespace sdk
+
+const LEAF_END: u32 = 0xC0000000
+
+/// A journaled reply to a saved call. The first pass delivers these in order.
+pub struct Delivery { id: u32, value: Vec<u8> = [], message: Option<Vec<u8>> = .None, now: Option<f64> = .None }
+
+/// What a loop gathered since its last return.
+pub struct Pass {
+    /// Set after a pass returns, so the next pass starts with no events.
+    returned: bool = true
+    events: Vec<Event> = []
+    replies: Vec<Delivery> = []
+    /// The leaves of the tree while nested runs wait.
+    pending: Vec<Call> = []
+    /// The pending calls of the last idle pass with their operation ids.
+    listed: Option<Vec<Call>> = .None
+    manual_timers: bool = false
+    yielded: Option<u64> = .None
+    done: bool = false
+    taken: bool = false
+    /// Set when a pass fails. Only a release remains valid.
+    broken: bool = false
+    /// The revision of the volume at the last idle pass.
+    revision: Option<u64> = .None
+}
+
+fn Pass.begin(mut p: Pass) {
+    if !p.returned { return }
+    p.events = []
+    p.listed = .None
+    p.returned = false
+}
+
+/// A manual cell. Its loop starts with the first step.
+pub fn manual_machine(move c: Cell) -> Machine {
+    let policy = c.policy
+    let rt = c.rt.share()
+    let m = machine_of(rt, move c, Job { policy, meter: 0, grants: Capabilities {} })
+    rt.release()
+    m
+}
+
+/// The cell of a manual machine.
+pub fn Machine.root(m: view Machine) -> view Cell from { m } { m.nodes[0].cell }
+
+fn Machine.start(mut m: Machine) needs { Host } fails { Error } {
+    if m.nodes[0].cell.poisoned { fail .Closed }
+    if m.looped { return }
+    m.rt.granted(m.nodes[0].cell.policy)?
+    if m.nodes[0].cell.run_id.is_empty() && !m.nodes[0].cell.unnamed { m.nodes[0].cell.set_name(run_name(.None)?) }
+    m.nodes[0].job = m.rt.borrow_job(m.nodes[0].cell.policy)
+    m.pass.manual_timers = m.nodes[0].cell.manual_timers
+    m.looped = true
+}
+
+/// One step for a host that runs the work itself. After each step it runs the work and settles
+/// each token. At `Idle` the state is the pass's, and at `Done` the outcome is ready.
+pub fn Machine.advance_cell(mut m: Machine, image: cell.Image) -> Progress needs { Host, files.Host } fails { Error } {
+    m.start()?
+    if m.pass.broken { fail .Closed }
+    if m.pass.done { return .Done }
+    m.rt.check_owner(m.nodes[0].cell.recovering)?
+    match try m.run_pass(image) {
+        .Ok(progress) => progress,
+        .Err(e) => {
+            m.pass.broken = true
+            fail e
+        },
+    }
+}
+
+fn Machine.run_pass(mut m: Machine, image: cell.Image) -> Progress needs { Host, files.Host } fails { Error } {
+    for reply in move std.mem.replace(mut m.pass.replies, []) {
+        match reply.message {
+            .Some(text) => m.reject_call(reply.id, text, reply.now)?,
+            .None => m.resolve_call(reply.id, reply.value, reply.now)?,
+        }
+    }
+    if m.nodes[0].cell.recovering is .Some(_) { for i in 0..m.nodes.len() { if m.nodes[i].seen != m.nodes[i].cell.steps { m.nodes[0].cell.recovering = .None } } }
+    m.pass.begin()
+    let progress = m.step(image)?
+    if progress == .Done { m.pass.done = true }
+    if progress == .Idle {
+        // Only the host's calls remain. Each pass needs at least one answer.
+        let settled = m.nodes[0].cell.settled
+        if m.pass.yielded == .Some(settled) { fail .Unanswered }
+        m.expose()?
+        m.list_calls()
+        m.pass.yielded = .Some(settled)
+        m.pass.revision = m.rt.core.with_mutex { mut c => c.revision() }
+        m.pass.returned = true
+    }
+    progress
+}
+
+/// Publishes only leaves. A nested call hides the parent that waits for it.
+fn Machine.expose(mut m: Machine) fails { Error } {
+    m.pass.pending = []
+    if m.nodes.len() == 1 { return }
+    for i in 0..m.nodes.len() {
+        let number = m.nodes[i].number
+        for k in 0..m.nodes[i].cell.calls.len() {
+            if !m.nodes[i].cell.calls[k].live() { continue }
+            let id = m.nodes[i].cell.calls[k].id
+            if m.flying(number, id) { continue }
+            let leaf = m.nodes[i].cell.calls[k].clone()
+            if m.nodes[i].parent.is_some() { leaf.id = m.leaf_id(i, id)? }
+            if m.pass.pending.len() == MAX_PENDING.to_u64() { fail .Limit }
+            m.pass.pending.push(move leaf)
+        }
+    }
+}
+
+/// The number the root shows for call `local` of node `i`. A child keeps its numbers across
+/// sibling waits.
+fn Machine.leaf_id(mut m: Machine, i: u64, local: u32) -> u32 fails { Error } {
+    for l in m.nodes[i].links { if l.local == local { return l.id } }
+    let id = m.nodes[0].cell.new_leaf()?
+    if m.nodes[0].cell.records {
+        // A replay sees only the outermost `js.exec`, even for a grandchild's call.
+        let at = i
+        while m.nodes[at].parent is .Some(parent) {
+            if parent == m.nodes[0].number { break }
+            at = m.at(parent)
+        }
+        let input: Vec<u8> = []
+        sdk.json.push_u64(mut input, m.nodes[at].call.to_u64())
+        let kept = Answered { sync: true, call: Call { id: 0, tool: b"js.leaf".to_vec(), input: move input } }
+        m.nodes[0].cell.bridge.with_mutex { mut b => b.tape.keep(kept.clone()) }
+    }
+    m.nodes[i].links.push(Link { local, id })
+    id
+}
+
+fn Cell.new_leaf(mut c: Cell) -> u32 fails { Error } {
+    if c.next_leaf >= LEAF_END { fail .Limit }
+    c.next_leaf += 1
+    c.next_leaf - 1
+}
+
+/// Each pending tool call carries the operation id of its node and local call.
+fn Machine.list_calls(mut m: Machine) {
+    let listed: Vec<Call> = []
+    for call in m.pending_calls() {
+        let named = call.clone()
+        if call.timer_ms.is_none() {
+            let (i, local) = m.target(call.id)
+            named.operation_id = m.operation(i, local)
+        }
+        listed.push(move named)
+    }
+    m.pass.listed = .Some(move listed)
+}
+
+fn Machine.pending_calls(m: Machine) -> Vec<Call> {
+    if m.nodes.len() > 1 { return m.pass.pending.clone() }
+    let out: Vec<Call> = []
+    if m.nodes[0].cell.current.status != .Waiting && m.nodes[0].cell.current.status != .Paused { return out }
+    for call in m.nodes[0].cell.calls { if call.live() { out.push(call.clone()) } }
+    out
+}
+
+/// The node and the local number of the call the root shows as `id`.
+fn Machine.target(m: Machine, id: u32) -> (u64, u32) {
+    for i in 1..m.nodes.len() { for l in m.nodes[i].links { if l.id == id { return (i, l.local) } } }
+    (0, id)
+}
+
+/// Drops every shown call whose owner went away. A reply can clear other timers or finish an
+/// entire subtree.
+fn Machine.prune(mut m: Machine) {
+    for i in 1..m.nodes.len() {
+        let kept: Vec<Link> = []
+        for l in m.nodes[i].links { if m.nodes[i].cell.find(l.local).is_some() { kept.push(l) } }
+        m.nodes[i].links = move kept
+    }
+    let kept: Vec<Call> = []
+    for call in move std.mem.replace(mut m.pass.pending, []) {
+        let (i, local) = m.target(call.id)
+        if m.nodes[i].cell.find(local).is_some() { kept.push(move call) }
+    }
+    m.pass.pending = move kept
+}
+
+fn Event.named(e: Event, move operation: Vec<u8>) -> Event {
+    match e {
+        .Call(call) => .Call(Call { operation_id: move operation, ..call.clone() }),
+        _ => e.clone(),
+    }
+}
+
+/// Copies the root's events into the pass, since the cell's own state still lists them. A manual
+/// cell's messages charge nothing.
+fn Machine.gather(mut m: Machine) -> bool {
+    let events = std.mem.replace(mut m.nodes[0].cell.current.events, [])
+    let whole = true
+    for event in events {
+        let operation: Vec<u8> = if event is .Call(call) { if call.timer_ms.is_none() { m.operation(0, call.id) } else { [] } } else { [] }
+        m.pass.events.push(event.named(move operation))
+        if event is .Message { .. } { continue }
+        if !m.take_event(0, event) {
+            whole = false
+            break
+        }
+    }
+    m.nodes[0].cell.current.events = move events
+    whole
+}
+
+/// Takes a manual child's events, of which only messages reach the pass.
+fn Machine.collect(mut m: Machine, i: u64) -> bool {
+    let events = std.mem.replace(mut m.nodes[i].cell.current.events, [])
+    for event in events { if event is .Message { .. } { m.pass.events.push(event.clone()) } else if !m.take_event(i, event) { return false } }
+    true
+}
+
+/// Settles one call of a manual cell with a JSON value.
+pub fn Machine.resolve_call(mut m: Machine, id: u32, value: [u8], now: Option<f64>) needs { Host, files.Host } fails { Error } {
+    if !sdk.json.valid(value) { fail .InvalidJson }
+    m.settle_call(id, value, .None, now)?
+}
+
+/// Rejects one call of a manual cell with a plain message.
+pub fn Machine.reject_call(mut m: Machine, id: u32, text: [u8], now: Option<f64>) needs { Host, files.Host } fails { Error } {
+    if !std.bytes.is_valid_utf8(text) { fail .InvalidJson }
+    let encoded: Vec<u8> = []
+    sdk.json.push_text(mut encoded, text)
+    m.settle_call(id, encoded, .Some(text), now)?
+}
+
+fn Machine.settle_call(mut m: Machine, id: u32, value: [u8], text: Option<[u8]>, now: Option<f64>) needs { Host, files.Host } fails { Error } {
+    if !m.looped { return m.nodes[0].cell.settle(id, value, text, now)? }
+    if m.pass.broken { fail .Closed }
+    if !m.pass.replies.is_empty() { fail .Busy }
+    let (i, local) = m.target(id)
+    if m.flying(m.nodes[i].number, local) { fail .UnknownCall }
+    let done = if i == 0 { try m.settle_local(0, local, value, text, now) } else { try m.settle_child(i, local, value, text, now) }
+    m.prune()
+    if done is .Err(e) { fail e }
+}
+
+/// Settles a call of a nested run. Finished runs reach their parents in the order of the answers,
+/// before a later sibling can win the same race. No new host work starts until the next pass.
+fn Machine.settle_child(mut m: Machine, i: u64, local: u32, value: [u8], text: Option<[u8]>, now: Option<f64>) needs { Host, files.Host } fails { Error } {
+    if m.nodes[0].cell.current.status != .Waiting { fail .UnknownCall }
+    m.rt.check_owner(m.nodes[0].cell.recovering)?
+    let before = m.nodes[i].cell.settled
+    if (try m.settle_local(i, local, value, text, now)) is .Err(e) {
+        if m.nodes[i].cell.settled != before || m.nodes[i].cell.poisoned { m.pass.broken = true }
+        fail e
+    }
+    m.nodes[0].cell.settled += 1
+    m.pass.begin()
+    let number = m.nodes[i].number
+    while number != m.nodes[0].number {
+        let at = m.at(number)
+        let status = m.nodes[at].cell.current.status
+        let goes_on = status == .Waiting || status == .Paused
+        if m.collect(at) && goes_on { break }
+        let parent = m.nodes[at].parent ?? 0
+        m.end(at)
+        m.nodes[0].cell.mark_revision()
+        if (try m.sweep()) is .Err(e) {
+            m.pass.broken = true
+            fail e
+        }
+        number = parent
+    }
+    m.nodes[0].cell.mark_revision()
+}
+
+fn Cell.mark_revision(c: Cell) { if c.recovering is .Some(meter) { c.rt.core.with_mutex { mut core => core.mark_revision(meter) } } }
+
+/// Continues a paused manual cell with its next slice.
+pub fn Machine.proceed_cell(mut m: Machine) needs { Host, files.Host } fails { Error } {
+    if m.looped && m.pass.broken { fail .Closed }
+    m.nodes[0].cell.proceed()?
+}
+
+/// Whether the host holds a work token it has not settled. A snapshot would miss that answer.
+pub fn Machine.busy(m: Machine) -> bool { m.looped && (!m.pass.replies.is_empty() || m.waiting()) }
+
+/// Appends the outcome once a step returned `Done`. It takes the outcome, so a second call fails.
+pub fn Machine.push_result(mut m: Machine, mut out: Vec<u8>) fails { Error } {
+    if !m.looped { fail .NotPaused }
+    if m.pass.broken { fail .Closed }
+    if !m.pass.done || m.pass.taken { fail .NotPaused }
+    m.pass.taken = true
+    m.take_outcome().write(mut out)
+}
+
+/// Appends the state of a manual cell. `idle` reports the last pass with its events, and `cursor`
+/// moves with an incremental read.
+pub fn Machine.push_cell_state(mut m: Machine, idle: bool, mut cursor: Option<Option<Cursor>>, mut out: Vec<u8>) {
+    if idle {
+        let events = m.pass.events.clone()
+        let calls = m.pass.listed.clone() ?? m.pending_calls()
+        return m.nodes[0].cell.push_listed(calls, events, mut out)
+    }
+    if m.nodes.len() > 1 {
+        if cursor is .Some(_) { cursor = .Some(.None) }
+        let calls: Vec<Call> = []
+        for call in m.pass.pending {
+            let (i, local) = m.target(call.id)
+            let operation: Vec<u8> = if call.timer_ms.is_none() { m.operation(i, local) } else { [] }
+            calls.push(Call { operation_id: move operation, ..call.clone() })
+        }
+        let events: Vec<Event> = []
+        for e in m.nodes[0].cell.current.events {
+            let operation: Vec<u8> = if e is .Call(call) { if call.timer_ms.is_none() { m.operation(0, call.id) } else { [] } } else { [] }
+            events.push(e.named(move operation))
+        }
+        return m.nodes[0].cell.push_listed(calls, events, mut out)
+    }
+    if cursor is .Some(held) {
+        let at = held
+        let edit = m.nodes[0].cell.delta(mut at)
+        cursor = .Some(at)
+        m.nodes[0].cell.push_state(edit, mut out)
+    } else {
+        m.nodes[0].cell.push_state(Delta {}, mut out)
+    }
+}
+
+/// Appends a snapshot of the cell alone. A call the host still runs would answer into a cell the
+/// snapshot no longer holds.
+pub fn Machine.snapshot(mut m: Machine, image: cell.Image, mut out: Vec<u8>) fails { Error } {
+    if m.rt.is_closed() || (m.looped && m.pass.broken) { fail .Closed }
+    let status = m.nodes[0].cell.current.status
+    if status != .Paused && status != .Waiting { fail .NotPaused }
+    if m.busy() { fail .Busy }
+    if m.nodes.len() > 1 { fail .Unsupported }
+    if m.nodes[0].cell.poisoned { fail .InvalidLimit }
+    m.nodes[0].cell.raw[0].snapshot(image, mut out) catch { _ => { fail .InvalidLimit } }
+    m.rt.push_locales(mut out)
+}
+
+/// Moves out the answers settled since the last take, as `Cell.take_answers` does.
+pub fn Machine.take_answers(mut m: Machine) -> Vec<Answered> { m.nodes[0].cell.take_answers() }
+
+/// Ends the machine and returns the engine of its cell, when a new cell may take its memory.
+pub fn Machine.surrender(move m: Machine) -> Option<cell.Cell> {
+    let lends = !m.looped && m.nodes[0].cell.lends()
+    let .Some(own) = move m.into_cell() else { return .None }
+    let raw = own.surrender()
+    if lends { move raw } else { .None }
+}
+
+/// Settles one token of a manual cell's work. An unknown or settled token changes nothing.
+pub fn Machine.settle_work(mut m: Machine, token: u64, move reply: Reply) needs { Host, files.Host } fails { Error } {
+    if !m.looped { fail .UnknownCall }
+    if m.pass.broken { fail .Closed }
+    if (try m.settle(token, move reply)) is .Err(e) {
+        m.pass.broken = true
+        fail e
+    }
+}

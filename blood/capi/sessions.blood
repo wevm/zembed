@@ -1,0 +1,290 @@
+// The sessions of the C ABI, and the turn that borrows each. A turn of `zembed_session_exec`
+// holds the session until its job goes, and a manual turn until it ends. Abandoning a manual turn
+// at a pause or wait, or a close, refuses every later call as `Closed`.
+namespace capi
+
+linear struct Seat {
+    /// None once the host released the session.
+    session: Vec<sdk.Session>
+    home: View
+    /// The session's own share, and one for each manual turn's job.
+    shares: u32 = 1
+    /// The last loan, and the one that holds the session, or 0.
+    loans: u64 = 0
+    lent: u64 = 0
+    /// The loan is a manual turn, which ends with its run.
+    manual: bool = false
+    closed: bool = false
+}
+
+fn seat_of(raw: u64) -> Seat needs { Shim } {
+    loop {
+        if move std.hot.try_box_take<Seat>(raw) is .Some(taken) { return move taken }
+        Shim.pause()
+    }
+}
+
+fn Seat.drop(move s: Seat) needs { Shim } {
+    let Seat { session, home, .. } = move s
+    for own in move session { own.release() }
+    home.drop()
+}
+
+/// Puts a session's box back, or frees it once nothing refers to it.
+fn seat_back(raw: u64, move s: Seat) needs { Shim } {
+    let gone = s.shares == 0
+    if move std.hot.try_box_put(raw, move s) is .Some(back) { back.drop() }
+    if gone { if move std.hot.try_box_into_inner<Seat>(raw) is .Some(last) { last.drop() } }
+}
+
+fn box_seat(move s: Seat, mut out: u64) -> i32 needs { Shim } {
+    match move std.hot.try_box_new_shared<Seat>(move s) {
+        .Ok(raw) => {
+            out = raw
+            0
+        },
+        .Err(back) => {
+            back.drop()
+            sdk.Error.OutOfMemory.status()
+        },
+    }
+}
+
+/// The machine of the manual turn `generation`, while it is the session's.
+fn Seat.machine_for(mut s: Seat, generation: u64) -> Option<sdk.Machine> {
+    if s.session.is_empty() { return .None }
+    s.session[0].lend(generation)
+}
+
+fn Seat.keep_machine(mut s: Seat, move m: sdk.Machine) {
+    assert !s.session.is_empty()
+    s.session[0].keep(move m)
+}
+
+/// The error that refuses a call on the session, or none when it is free. A manual turn that ended
+/// returns the session, and its job stays the host's.
+fn Seat.refusal(mut s: Seat) -> Option<sdk.Error> {
+    if s.closed || s.session.is_empty() { return .Some(.Closed) }
+    if s.lent == 0 { return .None }
+    if s.manual && !s.session[0].current() {
+        s.lent = 0
+        return .None
+    }
+    .Some(.Busy)
+}
+
+fn Seat.loan(mut s: Seat, manual: bool) -> u64 {
+    assert s.lent == 0
+    s.loans += 1
+    s.lent = s.loans
+    s.manual = manual
+    s.loans
+}
+
+/// Ends a manual turn's job. A turn abandoned at a pause or wait leaves its realm mid-turn.
+fn leave_turn(raw: u64, loan: u64, generation: u64) needs { Shim } {
+    if raw == 0 { return }
+    let s = seat_of(raw)
+    if !s.session.is_empty() {
+        if loan != 0 && s.lent == loan {
+            if s.session[0].current() { s.closed = true }
+            s.lent = 0
+        }
+        s.session[0].abandon(generation)
+    }
+    s.shares -= 1
+    seat_back(raw, move s)
+}
+
+/// Ends an automatic turn's job, whose cell goes back to the session.
+fn leave_steps(raw: u64, loan: u64, move kept: Option<sdk.Returned>) needs { Shim } {
+    let s = seat_of(raw)
+    s.receive(move kept)
+    if s.lent == loan { s.lent = 0 }
+    s.shares -= 1
+    seat_back(raw, move s)
+}
+
+fn Seat.receive(mut s: Seat, move kept: Option<sdk.Returned>) {
+    match move kept {
+        .Some(r) => { if s.session.is_empty() { r.release() } else { s.session[0].take_back(move r) } },
+        .None => {},
+    }
+}
+
+@export("zb_session_create")
+pub fn session_create(view: u64, options: [u8], mut out: u64) -> i32 {
+    provide { std.Unsafe } { provide { Shim, realm.Linked } {
+        let v = view_of(view)
+        let made = provide { Program(v.host), Storage(v.host) } {
+            provide { sdk.Served(v.remotes) } { with_realm(v.image) { image => try created(v, image, options) } }
+        }
+        seated(move v, move made, mut out)
+    } }
+}
+
+fn created(v: View, image: cell.Image, options: [u8]) -> sdk.Session needs { sdk.Host, files.Host } fails { sdk.Error } {
+    if !v.owner { fail .Unsupported }
+    v.rt.open_session(v.policy, image, sdk.parse_session(options)?)?
+}
+
+@export("zb_session_restore")
+pub fn session_restore(view: u64, snapshot: [u8], options: [u8], mut out: u64) -> i32 {
+    provide { std.Unsafe } { provide { Shim, realm.Linked } {
+        let v = view_of(view)
+        let made = provide { Program(v.host), Storage(v.host) } {
+            provide { sdk.Served(v.remotes) } { with_realm(v.image) { image => try reopened(v, image, snapshot, options) } }
+        }
+        seated(move v, move made, mut out)
+    } }
+}
+
+fn reopened(v: View, image: cell.Image, snapshot: [u8], options: [u8]) -> sdk.Session needs { sdk.Host, files.Host } fails { sdk.Error } {
+    if !v.owner { fail .Unsupported }
+    v.rt.restore_session(v.policy, image, snapshot, sdk.parse_restore(options)?)?
+}
+
+fn seated(move v: View, move made: Result<sdk.Session, sdk.Error>, mut out: u64) -> i32 needs { Shim } {
+    match move made {
+        .Ok(own) => box_seat(Seat { session: [move own], home: move v }, mut out),
+        .Err(e) => {
+            v.drop()
+            e.cell_status()
+        },
+    }
+}
+
+@export("zb_session_release")
+pub fn session_release(session: u64) {
+    provide { std.Unsafe } { provide { Shim } {
+        let s = seat_of(session)
+        for own in move std.mem.replace(mut s.session, []) { own.release() }
+        s.shares -= 1
+        seat_back(session, move s)
+    } }
+}
+
+/// Refuses every later call on the session, or fails while a turn holds it.
+@export("zb_session_close")
+pub fn session_close(session: u64) -> i32 {
+    provide { std.Unsafe } { provide { Shim } {
+        let s = seat_of(session)
+        let refused = s.refusal()
+        let busy = refused == .Some(.Busy)
+        if !busy { s.closed = true }
+        seat_back(session, move s)
+        if busy { sdk.Error.Busy.status() } else { 0 }
+    } }
+}
+
+@export("zb_session_snapshot")
+pub fn session_snapshot(session: u64, reply: u64) -> i32 {
+    provide { std.Unsafe } { provide { Shim, realm.Linked } {
+        let s = seat_of(session)
+        let out: Vec<u8> = []
+        // A session writes its active manual turn, so only a close refuses here.
+        let done: Result<(), sdk.Error> = if s.closed || s.session.is_empty() {
+            .Err(.Closed)
+        } else {
+            let setup = s.home.image.share()
+            let taken = with_realm(setup) { image => try s.session[0].snapshot(image, mut out) }
+            setup.release()
+            taken
+        }
+        seat_back(session, move s)
+        if done is .Err(e) { e.status() } else { snapshotted(reply, out) }
+    } }
+}
+
+/// Claims the manual turn a restored session holds at a pause or wait.
+@export("zb_session_current")
+pub fn session_current(session: u64, mut out: u64) -> i32 {
+    provide { std.Unsafe } { provide { Shim } {
+        let s = seat_of(session)
+        let refused = s.refusal()
+        if refused is .None { if !s.session[0].current() { refused = .Some(.NotPaused) } }
+        if refused is .Some(e) {
+            seat_back(session, move s)
+            return e.status()
+        }
+        s.turn_job(session, s.session[0].generation, true, mut out)
+        seat_back(session, move s)
+        if out == 0 { sdk.Error.OutOfMemory.status() } else { 0 }
+    } }
+}
+
+/// Boxes the job of the manual turn `generation`. A turn that ended during its first pass never
+/// holds the session.
+fn Seat.turn_job(mut s: Seat, raw: u64, generation: u64, holds: bool, mut out: u64) needs { Shim } {
+    let j = Job { kind: .Turn, generation, home: s.home.share(), seat: raw }
+    if holds { j.loan = s.loan(true) }
+    s.shares += 1
+    out = 0
+    match move std.hot.try_box_new_shared<Job>(move j) {
+        .Ok(made) => { out = made },
+        .Err(back) => {
+            // The job goes without its turn, which this call still holds.
+            let lost = move back
+            lost.kind = .Cell
+            lost.drop()
+            s.shares -= 1
+            s.lent = 0
+        },
+    }
+}
+
+@export("zb_session_spawn")
+pub fn session_spawn(session: u64, source: [u8], options: [u8], mut out: u64) -> i32 {
+    provide { std.Unsafe } { provide { Shim, realm.Linked } {
+        let s = seat_of(session)
+        if s.refusal() is .Some(e) {
+            seat_back(session, move s)
+            return e.status()
+        }
+        let made = provide { Program(s.home.host), Storage(s.home.host) } {
+            provide { sdk.Served(s.home.remotes) } { try turned(mut s.session[0], source, options) }
+        }
+        match made {
+            .Ok(generation) => {
+                let holds = s.session[0].current()
+                s.turn_job(session, generation, holds, mut out)
+                seat_back(session, move s)
+                if out == 0 { sdk.Error.OutOfMemory.status() } else { 0 }
+            },
+            .Err(e) => {
+                seat_back(session, move s)
+                e.cell_status()
+            },
+        }
+    } }
+}
+
+fn turned(mut s: sdk.Session, source: [u8], options: [u8]) -> u64 needs { sdk.Host, files.Host } fails { sdk.Error } { s.spawn(source, sdk.parse_turn(options)?)? }
+
+@export("zb_session_exec")
+pub fn session_exec(session: u64, source: [u8], options: [u8], mut out: u64) -> i32 {
+    provide { std.Unsafe } { provide { Shim, realm.Linked } {
+        let s = seat_of(session)
+        if s.refusal() is .Some(e) {
+            seat_back(session, move s)
+            return e.status()
+        }
+        let made = provide { Program(s.home.host), Storage(s.home.host) } {
+            provide { sdk.Served(s.home.remotes) } { try begun(mut s.session[0], source, options) }
+        }
+        match move made {
+            .Ok(steps) => {
+                let j = Job { kind: .Steps, runs: [move steps], home: s.home.share(), seat: session, loan: s.loan(false) }
+                s.shares += 1
+                seat_back(session, move s)
+                box_job(move j, mut out)
+            },
+            .Err(e) => {
+                seat_back(session, move s)
+                e.cell_status()
+            },
+        }
+    } }
+}
+
+fn begun(mut s: sdk.Session, source: [u8], options: [u8]) -> sdk.Steps needs { sdk.Host, files.Host } fails { sdk.Error } { s.begin(source, sdk.parse_turn(options)?)? }

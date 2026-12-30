@@ -378,7 +378,7 @@ Citation keys, all under [`anomalyco/blood` at `v0.0.26`](https://github.com/ano
 
 ### Blood toolchain
 
-- **Pin the fork, on 0.0.26.** Zembed builds with [`wevm/blood`](https://github.com/wevm/blood/tree/zembed), branch `zembed`: release 0.0.26 plus the fixes upstream has not shipped. `blood/tools/toolchain.sh` names the commit and installs it. The fork keeps the version number, so `toolchain: "0.0.26"` in `blood/workspace.blood` accepts the stock release too. Check that `blood --version` prints `wevm/blood zembed` before a measurement.
+- **Pin the fork, on 0.0.26.** Zembed builds with [`wevm/blood`](https://github.com/wevm/blood/tree/dev-wevm), branch `dev-wevm`: release 0.0.26 plus the fixes upstream has not shipped. `blood/tools/toolchain.sh` names the commit and installs it. The fork keeps the version number, so `toolchain: "0.0.26"` in `blood/workspace.blood` accepts the stock release too. Check that `blood --version` prints `wevm/blood` before a measurement.
 - **A bump is its own change.** Blood is a pre-alpha without backward compatibility before 1.0 (BA). A bump runs `blood rewrite --to` for a new release, the oracle suites and the benchmarks. Drop the fork once a release holds every fix on it. Report Zig, stock Blood and the fork apart in a final comparison.
 - **Install Clang 22 and `wasm-ld`.** Set `BLOOD_CC` and `BLOOD_WASM_LD`. Blood needs Clang 16 or later, and Zig 0.17.1 also uses LLVM 22, so both cores share one optimizer.
 - **Run `blood check` and `blood lint` from `blood/`.** `blood test` checks only reached code (LANG, Tests). Run it for the inner loop and `check` for the gate (BA, Workflow).
@@ -393,6 +393,7 @@ blood/js/               the engine: values, heap, compiler, dispatch, builtins (
 blood/cell/             the run protocol and the cell on the engine (pure)
 blood/files/            the volume, blocks and overlay (pure)
 blood/pages/            the host's page mapping, commit and release, in C
+blood/realm/            the realm image and locale files a program links, in C
 blood/sh/               the shell and its utilities (pure)
 blood/py/               the Python interpreter (pure)
 blood/runtime/          the Runtime: tools, sessions, stores, journal
@@ -419,7 +420,8 @@ blood/apps/             the programs: zembed-cell and the oracle tools
 
 - **The heap is a `Vec<u8>` addressed by `u32` offsets.** Read and write fields through typed accessors over `std.bytes.load_*_le` and `store_*_le_slice`. The cell layout stays byte for byte the Zig layout, so images and snapshots cross between the cores.
 - **No `std.Unsafe` outside `capi` and `apps`.** Blood's repository allows none (BA, Zero `unsafe`). **Probed:** a property loop ran in 1.74 s on a bounds-checked `Vec<u8>` and in 1.96 to 2.11 s through `MutPtr`, 400 million steps on one orb.
-- **`blood/pages` is the one library that declares `ffi`.** Its C maps the realm from the program's file, commits heap pages ahead of the top and releases them, and takes whole slices, so no caller needs `std.Unsafe`. Add no second one.
+- **`blood/pages` and `blood/realm` are the libraries that declare `ffi`.** The C of `pages` maps the realm from the program's file, commits heap pages ahead of the top and releases them, and takes whole slices, so no caller needs `std.Unsafe`. The C of `realm` holds linked files. Add no third one.
+- **Link a large file with `#embed`, and lend it.** A Blood byte string costs about 170 bytes of compiler memory for each byte: the 36 MB Intl image needed over 6 GB. `realm.c` embeds each file as read-only data, and `realm.Linked.image { stored => ... }` lends it as a `[u8]` that cannot leave the block. The block may capture and call services, but it cannot `fail`, so it assigns a `Result`. Name such a file `*.inc`, since Blood's cache of compiled C watches it like a header.
 - **Pure packages reach a system call through a service.** A library cannot `provide` an extern service (`provide it at the root`), so `js` sets `Vm.ask`, `cell` calls `cell.Host`, and the program's layer calls `pages.Sys`. A program that provides it declares `ffi: Ffi {}`.
 - **Keep a buffer's unused pages untouched.** `Vec.filled` takes zeroed pages from the system only for a scalar zero, and fills a vector of structs. **Probed:** filling the VM's stack, frames and handlers touched 225 pages for each cell. Hold bits as `Vec<u64>`, or reserve with `with_capacity` and push.
 - **Borrow an aligned constant as a view.** `@repr(C) @align(4096)` places a constant struct, and `let v: view T = CONST` keeps its address. `CONST.field` alone passes a copy at another address. Without `@repr(C)` the compiler reorders the fields.

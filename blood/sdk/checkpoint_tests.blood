@@ -1,0 +1,212 @@
+// A cell driven by a host that saves a checkpoint at each wait and resumes from it in a fresh
+// runtime, and the refusals of damaged or foreign bytes.
+namespace sdk
+
+const LOOP_TOOLS: str = r#"{"lite":true,"tools":[{"type":"javascript"},{"type":"fs"},{"type":"tool","name":"web","actions":[{"name":"get"}]}]}"#
+
+/// A nested run, a file write, a tool and two calls that only the host answers.
+const LOOP_CELL: str = r#"
+const inner = tools.js.exec('text(await tools.host.a(1)); text(await tools.web.get(2))')
+await tools.fs.writeFile({ path: 'k', data: 'v' })
+text(await tools.host.b(3))
+store('s', [1])
+text(await inner)
+text(await tools.fs.readText({ path: 'k' }))
+"#
+
+priv fn loop_runtime(text: str) -> Runtime needs { Host, files.Host } fails { Error } {
+    let named: Vec<Slot> = []
+    let options = parse_create(text, false, 0, mut named)?
+    let remotes = Shared.new_mutex(Remotes {})
+    let made = try sdk.create(move options, remotes)
+    remotes.release_mutex()
+    match move made {
+        .Ok(rt) => move rt,
+        .Err(e) => { fail e },
+    }
+}
+
+/// Steps until the cell waits on the host or ends. Tools echo their input.
+priv fn settle_all(image: cell.Image, mut m: Machine) -> Progress needs { Host, files.Host } fails { Error } {
+    for _ in 0..50 {
+        let progress = m.advance_cell(image)?
+        if progress != .Waiting { return progress }
+        for w in m.take_work() {
+            match w.kind {
+                .Tool { input, .. } => m.settle_work(w.token, .Answer(.Value(input.clone())))?,
+                _ => m.settle_work(w.token, .Fired)?,
+            }
+        }
+    }
+    fail .Limited
+}
+
+/// The state of a cell with its events.
+priv fn state_text(mut m: Machine) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let cursor: Option<Option<Cursor>> = .None
+    m.push_cell_state(true, mut cursor, mut out)
+    out
+}
+
+/// Answers the oldest host call through the state's order, until the cell ends.
+priv fn finish_cell(image: cell.Image, mut m: Machine, mut trace: Vec<u8>, resume: bool, setup: str) needs { Host, files.Host } fails { Error } {
+    for _ in 0..20 {
+        let progress = settle_all(image, mut m)?
+        trace.push_bytes(state_text(mut m))
+        trace.push('\n')
+        if progress == .Done { return }
+        let calls = m.pending_calls()
+        if calls.is_empty() { fail .Limited }
+        let reply = Delivery { id: calls[0].id, value: calls[0].input.clone() }
+        if resume {
+            let saved: Vec<u8> = []
+            m.checkpoint(image, mut saved)?
+            let rt = move loop_runtime(setup)?
+            let next = try rt.restore_checkpoint(rt.root(), image, saved, [reply])
+            rt.release()
+            let resumed = move next?
+            std.mem.swap(mut m, mut resumed)
+            resumed.release()
+        } else {
+            m.resolve_call(reply.id, reply.value, .None)?
+        }
+    }
+    fail .Limited
+}
+
+priv fn looped(image: cell.Image, resume: bool, setup: str, mut trace: Vec<u8>) needs { Host, files.Host } fails { Error } {
+    let options = parse_spawn("{\"id\":\"m\"}")?
+    let rt = move loop_runtime(setup)?
+    let made = try rt.spawn(rt.root(), image, LOOP_CELL, move options.cell, .None)
+    rt.release()
+    let m = manual_machine(move made?)
+    let done = try finish_cell(image, mut m, mut trace, resume, setup)
+    m.release()
+    done?
+}
+
+priv fn traced(resume: bool, setup: str) -> Vec<u8> needs { realm.Linked } {
+    let trace: Vec<u8> = []
+    provide { Fixed, Absent } {
+        let remotes = Shared.new_mutex(Remotes {})
+        let done = provide { Served(remotes) } { lent { image => try looped(image, resume, setup, mut trace) } }
+        remotes.release_mutex()
+        if done is .Err(e) { trace.push_bytes("$e") }
+    }
+    trace
+}
+
+test "a cell resumed from a checkpoint at each wait ends as one that never stopped" {
+    provide { realm.Linked } {
+        let straight = traced(false, LOOP_TOOLS)
+        assert std.text.from_utf8_lossy(straight).contains("\"status\":\"ok\"")
+        assert std.text.from_utf8_lossy(straight).contains("\"status\":\"ok\"")
+        std.test.assert_eq_str("trace", std.text.from_utf8_lossy(traced(true, LOOP_TOOLS)), std.text.from_utf8_lossy(straight))
+    }
+}
+
+/// Recomputes the digest over all but the last 32 bytes, so a changed header passes it.
+priv fn resealed(bytes: Vec<u8>) -> Vec<u8> {
+    let end = bytes.len() - 32
+    let out = bytes[..end].to_vec()
+    out.push_bytes(files.digest(bytes[..end]))
+    out
+}
+
+/// The name of the error a restore of `bytes` refuses with, or `ok`.
+priv fn refusal_of(image: cell.Image, rt: Runtime, bytes: Vec<u8>) -> Vec<u8> needs { Host, files.Host } {
+    match move try rt.restore_checkpoint(rt.root(), image, bytes, []) {
+        .Ok(m) => {
+            m.release()
+            b"ok".to_vec()
+        },
+        .Err(e) => {
+            let out: Vec<u8> = []
+            out.push_bytes("$e")
+            out
+        },
+    }
+}
+
+/// The checkpoint of a cell at its first wait.
+priv fn first_wait(image: cell.Image, rt: Runtime) -> Vec<u8> needs { Host, files.Host } fails { Error } {
+    let options = parse_spawn("{\"id\":\"m\"}")?
+    let m = manual_machine(move rt.spawn(rt.root(), image, LOOP_CELL, move options.cell, .None)?)
+    let done = try settle_all(image, mut m)
+    let out: Vec<u8> = []
+    let saved = try m.checkpoint(image, mut out)
+    m.release()
+    done?
+    saved?
+    out
+}
+
+/// The refusal of each change to a checkpoint's header, of a damaged byte and of a runtime with
+/// other tools.
+priv fn refusals(image: cell.Image, mut log: Vec<u8>) needs { Host, files.Host } fails { Error } {
+    let rt = move loop_runtime(LOOP_TOOLS)?
+    let made = try first_wait(image, rt)
+    if made is .Ok(saved) {
+        let marks: [(u64, u8, bool); 7] = [(3, 1, false), (4, 1, false), (4, 1, true), (8, 1, true), (0, 1, true), (900, 1, false), (16, 0, false)]
+        for (at, flip, seal) in marks {
+            let copy = saved.clone()
+            copy[at] = copy[at] ^ flip
+            log.push_bytes(refusal_of(image, rt, if seal { resealed(copy) } else { copy }))
+            log.push('\n')
+        }
+    }
+    rt.release()
+    let saved = made?
+    let other = move loop_runtime(r#"{"lite":true,"tools":[{"type":"javascript"},{"type":"fs"},{"type":"tool","name":"web","actions":[{"name":"put"}]}]}"#)?
+    log.push_bytes(refusal_of(image, other, saved))
+    other.release()
+}
+
+test "a checkpoint of another release, damaged bytes and other tools name their refusal" {
+    let log: Vec<u8> = []
+    provide { realm.Linked } { provide { Fixed, Absent } {
+        let remotes = Shared.new_mutex(Remotes {})
+        let done = provide { Served(remotes) } { lent { image => try refusals(image, mut log) } }
+        remotes.release_mutex()
+        if done is .Err(e) { log.push_bytes("$e") }
+    } }
+    std.test.assert_eq_str("refusals", std.text.from_utf8_lossy(log), "Error.IncompatibleFormat\nError.InvalidSnapshot\nError.IncompatibleSpecVersion\nError.IncompatibleFingerprint\nError.InvalidSnapshot\nError.InvalidSnapshot\nok\nError.StaleSnapshot")
+}
+
+/// Bytes another program wrote read as one frame that writes back alike, or refuse. The least
+/// frame has every table empty.
+test "a frame reads back what it wrote" (word: u64, mut t: std.Tape) {
+    let seed = (word & 0xFFFFFFFF).to_u32()
+    let bytes: Vec<u8> = []
+    for _ in 0..t.pick(40) { bytes.push(t.pick(256).to_u8()) }
+    let f = Frame { binding: [(seed & 255).to_u8(); 32], run: b"r".to_vec(), next_leaf: seed, deterministic: seed & 1 == 1, memory: seed, manual_timers: false, settled: 3, remaining: 5, vm: bytes.clone() }
+    if seed & 2 != 0 { f.loan = .Some(seed.to_u64()) }
+    for b in bytes {
+        f.pending.push(b.to_u32())
+        f.links.push(Link { local: b.to_u32(), id: seed })
+        f.logs.push((LEVEL_TAGS[(b % 5).to_u64()], b"x".to_vec()))
+    }
+    f.output.push(.Image { url: b"u".to_vec(), detail: b"d".to_vec() })
+    f.answers.push(Answered { call: Call { id: 1, tool: b"t".to_vec(), input: b"1".to_vec(), timer_ms: .Some(seed) }, value: b"2".to_vec(), clock: [ClockRun { ms: 1.0, count: 2 }] })
+    let out: Vec<u8> = []
+    f.push(mut out)
+    push_block(mut out, f.vm)
+    let r = FrameReader { data: out.clone() }
+    let back = r.frame()?
+    assert r.left() == 0
+    let again: Vec<u8> = []
+    back.push(mut again)
+    push_block(mut again, back.vm)
+    assert again == out
+    // A damaged frame refuses or reads as another frame, and never reads past its end.
+    if !bytes.is_empty() {
+        let hurt = out.clone()
+        for i in 0..bytes.len() { hurt[(seed.to_u64() + i * 7919) % out.len()] = bytes[i] }
+        let q = FrameReader { data: hurt }
+        match try q.frame() {
+            .Ok(got) => assert got.pending.len() * 4 <= out.len(),
+            .Err(e) => assert e == .InvalidSnapshot,
+        }
+    }
+}

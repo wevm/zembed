@@ -4,5 +4,5 @@ Package {
     entry: "cell_snap.main"
     caps: [.Clock, .Env, .Fs, .Random, .Stdio]
     ffi: Ffi {}
-    deps: [Dep { name: "cell" }, Dep { name: "pages", allow_ffi: true }, Dep { name: "realm" }]
+    deps: [Dep { name: "cell" }, Dep { name: "pages", allow_ffi: true }, Dep { name: "realm", allow_ffi: true }]
 }

@@ -9,9 +9,9 @@ const FREE: u8 = 0
 const TOMBSTONE: u8 = 1
 const USED: u8 = 0x80
 
-struct Entry<V> { key: Vec<u8>, slot: u32, hash: u64, value: V }
+struct TableEntry<V> { key: Vec<u8>, slot: u32, hash: u64, value: V }
 
-pub struct Table<V> { marks: Vec<u8> = [], refs: Vec<u32> = [], entries: Vec<Entry<V>> = [], available: u32 = 0 }
+pub struct Table<V> { marks: Vec<u8> = [], refs: Vec<u32> = [], entries: Vec<TableEntry<V>> = [], available: u32 = 0 }
 
 pub fn Table.new<V>() -> Table<V> { Table {} }
 
@@ -75,7 +75,7 @@ pub fn Table.put<V>(mut t: Table<V>, key: [u8], move value: V) -> u64 {
     let at = t.entries.len()
     t.marks[i] = USED | (hash >> 57).to_u8()
     t.refs[i] = at.to_u32()
-    t.entries.push(Entry { key: key.to_vec(), slot: i.to_u32(), hash, value })
+    t.entries.push(TableEntry { key: key.to_vec(), slot: i.to_u32(), hash, value })
     at
 }
 

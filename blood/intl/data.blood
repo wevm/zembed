@@ -101,8 +101,11 @@ pub fn open(bytes: [u8], kind: u16) -> Option<File> {
 }
 
 /// The tag in the header, such as `de-AT`.
-pub fn File.tag(f: File) -> [u8] {
-    let raw = f.bytes[TAG_AT..TAG_AT + TAG_LEN]
+pub fn File.tag(f: File) -> [u8] { tag_of(f.bytes) }
+
+/// The tag in the header of a whole file.
+pub fn tag_of(bytes: [u8]) -> [u8] {
+    let raw = bytes[TAG_AT..TAG_AT + TAG_LEN]
     raw[..intl.end_of(raw, 0, 0)]
 }
 

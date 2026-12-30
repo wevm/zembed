@@ -89,7 +89,7 @@ fn seed(mut v: files.Volume, path: [u8], data: [u8]) needs { files.Host } fails 
     let _ = v.apply(access, files.Request { op: .Put, path, a: data })?
 }
 
-fn entry(name: [u8], value: [u8]) -> shell.Entry2 { shell.Entry2 { name: name.to_vec(), value: value.to_vec() } }
+fn entry(name: [u8], value: [u8]) -> shell.Entry { shell.Entry { name: name.to_vec(), value: value.to_vec() } }
 
 fn run_case(mut f: Fields, args: u64, n: u64, quiet: bool, steps: Option<u64>, mut w: Vec<u8>) needs { files.Host } fails { files.Error } {
     let argv: Vec<Vec<u8>> = []

@@ -222,7 +222,7 @@ pub fn Shell.builtin_source(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -
     if i + 1 < argv.len() {
         // A hidden call restores the parameters when the source ends.
         let outer = std.mem.replace(mut sh.env.positional, argv[i + 1..].to_vec())
-        sh.calls.push(Call { positional: outer, name: b"source".to_vec(), loops: sh.loops, hidden: true })
+        sh.calls.push(FunctionCall { positional: outer, name: b"source".to_vec(), loops: sh.loops, hidden: true })
         sh.push(.Call, sh.calls.len() - 1)?
         sh.env.vars.enter()
     }

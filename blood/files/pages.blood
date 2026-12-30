@@ -2,6 +2,7 @@
 //
 // Pages have fixed numbers, and a page's bytes never move while a file holds it, so the number
 // stands for Zig's page address. Pages lie in slabs, and neighbors in one slab read as one run.
+// Where pages lie shows in no result: a borrow gathers a file whose pages are apart.
 namespace files
 
 const PAGE: u64 = 4096
@@ -62,6 +63,25 @@ priv fn take_page(mut s: Space) -> u32 {
     let page = s.free
     s.free = s.next[page.to_u64()]
     page
+}
+
+/// Prepares the free list for a run of `n` pages. A list that ends before it needs a new slab
+/// anyway, so the run starts there and reads in place, where Zig splits it over two slabs and
+/// gathers a copy at each borrow. The pages left over follow the new ones.
+priv fn keep_together(mut s: Space, n: u32) {
+    if s.free == NO_PAGE || n > SLAB_PAGES { return }
+    let page = s.free
+    for _ in 1..n {
+        page = s.next[page.to_u64()]
+        if page == NO_PAGE {
+            let rest = s.free
+            grow_slab(mut s)
+            let last = s.next.len() - 1
+            assert s.next[last] == NO_PAGE
+            s.next[last] = rest
+            return
+        }
+    }
 }
 
 // Frees the pages in reverse, so the next overwrite reuses the run in its physical order.

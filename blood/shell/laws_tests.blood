@@ -16,7 +16,7 @@ fn finish_script(script: [u8], stdin: [u8], fuel: u64, steps: Option<u64>) -> Ou
     assert made is .Ok(_)
     let p = Process.new(Config {
         argv: [b"-c".to_vec(), script.to_vec()], name: b"bash".to_vec(), stdin: stdin.to_vec(), volume: .Some(v), cwd: b"/work/case".to_vec()
-        env: [Entry2 { name: b"PATH".to_vec(), value: b"/usr/bin:/bin".to_vec() }], read: b"/work".to_vec(), write: b"/work".to_vec()
+        env: [Entry { name: b"PATH".to_vec(), value: b"/usr/bin:/bin".to_vec() }], read: b"/work".to_vec(), write: b"/work".to_vec()
         fuel, memory: 64 << 20
     })
     while !p.advance(steps) { assert p.asks() is .None }

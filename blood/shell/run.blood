@@ -127,7 +127,7 @@ priv fn Shell.leave_exec(mut sh: Shell, at: u64) {
     if sh.execs[at].repeats && sh.execs[at].phase >= 4 { sh.loops = sh.loops.saturating_sub(1) }
 }
 
-priv fn Shell.leave_call(mut sh: Shell, move c: Call) {
+priv fn Shell.leave_call(mut sh: Shell, move c: FunctionCall) {
     sh.env.vars.leave()
     sh.env.positional = c.positional
     sh.loops = c.loops

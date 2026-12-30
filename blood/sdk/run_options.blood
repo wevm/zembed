@@ -1,0 +1,180 @@
+// Ports `parseExec`, `parseSession`, `parseTurn`, `parseReply` and `deliveries` of
+// src/abi/wire.zig at 6818f0cd: the options of runs and turns, and the host's answers.
+namespace sdk
+
+/// The options of a fresh run.
+pub struct Exec {
+    /// Names the run and starts each operation id of its calls.
+    id: Option<Vec<u8>> = .None
+    context: Option<Vec<u8>> = .None
+    handles: Vec<Handle> = []
+    tools: Option<Vec<Vec<u8>>> = .None
+    fuel: Option<u64> = .None
+    memory_bytes: Option<u32> = .None
+}
+
+/// The options of one turn, which keeps its session's heap.
+pub struct TurnOptions {
+    /// Erase TypeScript types before the turn. None follows the JavaScript tool.
+    typescript: Option<bool> = .None
+    max_checks: Option<u64> = .None
+    slice: Option<u64> = .None
+    /// The tools the turn keeps.
+    tools: Option<Vec<Vec<u8>>> = .None
+}
+
+struct ExecJson {
+    id: Option<Vec<u8>>
+    context: Option<u32>
+    bytes: Option<u32>
+    tools: Option<Vec<Vec<u8>>>
+    limits: Option<u32>
+}
+
+fn read_exec(d: sdk.json.Doc) -> ExecJson fails { sdk.json.Refusal } {
+    let f = d.fields(0, ["id", "context", "bytes", "tools", "limits"], false)?
+    let out = ExecJson {
+        id: optional_text(d, f[0])?,
+        context: raw_value(d, f[1])?,
+        bytes: raw_value(d, f[2])?,
+        tools: optional_list(d, f[3])?,
+        limits: raw_value(d, f[4])?,
+    }
+    d.finish()?
+    out
+}
+
+/// Reads a run's options as strictly as a view's.
+pub fn parse_exec(source: [u8]) -> Exec fails { Error } {
+    if source.is_empty() { return Exec {} }
+    let d = sdk.json.parse(source)
+    let read = read_exec(d) catch { e => { fail strict_error(e, .Unsupported) } }
+    let (fuel, memory) = scope_limits(d, read.limits)?
+    let context: Option<Vec<u8>> = if read.context is .Some(n) { .Some(d.to_text(n)) } else { .None }
+    Exec { id: move read.id, context: move context, handles: byte_handles(d, read.bytes)?, tools: move read.tools, fuel, memory_bytes: memory }
+}
+
+struct SessionJson {
+    tools: Option<u32>
+    context: Option<u32>
+    bytes: Option<u32>
+    limits: Option<u32>
+    stored: Option<u32>
+    storage: Option<u32>
+}
+
+fn read_session(d: sdk.json.Doc) -> SessionJson fails { sdk.json.Refusal } {
+    let f = d.fields(0, ["allTools", "context", "bytes", "limits", "stored", "storageBytes", "timers"], false)?
+    let out = SessionJson {
+        tools: raw_value(d, f[0])?,
+        context: raw_value(d, f[1])?,
+        bytes: raw_value(d, f[2])?,
+        limits: raw_value(d, f[3])?,
+        stored: raw_value(d, f[4])?,
+        storage: if given(d, f[5]) is .Some(n) { .Some(d.u32_of(n)?) } else { .None },
+    }
+    // Each driver of a turn fires its timers, so a session accepts this option and ignores it.
+    let _ = optional_text(d, f[6])?
+    d.finish()?
+    out
+}
+
+/// Reads a session's options.
+pub fn parse_session(source: [u8]) -> Spawn fails { Error } {
+    if source.is_empty() { return Spawn {} }
+    let d = sdk.json.parse(source)
+    let read = read_session(d) catch { e => { fail strict_error(e, .InvalidPolicy) } }
+    let limits = cell_limits(d, read.limits, true)?
+    let out = Spawn { handles: byte_handles(d, read.bytes)?, limits, stored: stored_values(d, read.stored)?, storage_bytes: read.storage }
+    if read.tools is .Some(n) { out.all_tools = d.to_text(n) }
+    if read.context is .Some(n) { out.context = .Some(d.to_text(n)) }
+    out
+}
+
+struct TurnJson { typescript: Option<bool>, tools: Option<Vec<Vec<u8>>>, limits: Option<u32> }
+
+fn read_turn(d: sdk.json.Doc) -> TurnJson fails { sdk.json.Refusal } {
+    let f = d.fields(0, ["typescript", "tools", "limits"], false)?
+    let out = TurnJson {
+        typescript: if given(d, f[0]) is .Some(n) { .Some(d.boolean(n)?) } else { .None },
+        tools: optional_list(d, f[1])?,
+        limits: raw_value(d, f[2])?,
+    }
+    d.finish()?
+    out
+}
+
+/// Reads a turn's options. Its tool list names each tool once, and no name is empty.
+pub fn parse_turn(source: [u8]) -> TurnOptions fails { Error } {
+    if source.is_empty() { return TurnOptions {} }
+    let d = sdk.json.parse(source)
+    let read = read_turn(d) catch { e => { fail strict_error(e, .InvalidPolicy) } }
+    let limits = cell_limits(d, read.limits, false)?
+    if read.tools is .Some(names) { validate_names(names) catch { _ => { fail .InvalidPolicy } } }
+    TurnOptions { typescript: read.typescript, max_checks: limits.max_checks, slice: limits.slice, tools: move read.tools }
+}
+
+/// A text that holds one JSON value and nothing after it.
+fn one_value(source: [u8]) -> sdk.json.Doc fails { Error } {
+    let d = sdk.json.parse(source)
+    let _ = d.value(0) catch { _ => { fail .InvalidJson } }
+    d.finish() catch { _ => { fail .InvalidJson } }
+    d
+}
+
+/// Fails unless the member `n` is `true`.
+fn check_true(d: sdk.json.Doc, n: u32) fails { Error } { if d.kind(n) != .True { fail .InvalidJson } }
+
+/// Reads the reply to one work item.
+pub fn parse_reply(source: [u8]) -> Reply fails { Error } {
+    let d = one_value(source)?
+    if d.kind(0) != .Object { fail .InvalidJson }
+    if d.get(0, "fired") != NONE { return .Fired }
+    // The core writes the text of a host's failure, so every host reports it alike.
+    let failed = d.get(0, "failed")
+    if failed != NONE {
+        check_true(d, failed)?
+        return .Answer(message("Tool failed"))
+    }
+    let unsupported = d.get(0, "unsupported")
+    if unsupported != NONE {
+        check_true(d, unsupported)?
+        return .Refused(b"Unsupported".to_vec())
+    }
+    let status = d.get(0, "status")
+    let given = d.get(0, "message")
+    if given != NONE {
+        let text = plain_text(d, given)?
+        return if status != NONE { .Refused(move text) } else { .Answer(.Message(move text)) }
+    }
+    if status != NONE {
+        if d.kind(status) != .Integer || d.integer(status) < 0 || d.integer(status) > 999 { fail .InvalidJson }
+        let body = sdk.json.decode_base64(text_or_none(d, d.get(0, "body"))) ?? { fail .InvalidJson }
+        return .Response { status: d.integer(status).to_u32(), location: text_or_none(d, d.get(0, "location")), body: move body }
+    }
+    let value = d.get(0, "value")
+    .Answer(.Value(if value == NONE { b"null".to_vec() } else { d.to_text(value) }))
+}
+
+fn text_or_none(d: sdk.json.Doc, n: u32) -> Vec<u8> { if n == NONE { [] } else if d.kind(n) == .String { d.string_of(n).to_vec() } else { [] } }
+
+/// Reads the journaled replies a restored cell takes.
+pub fn parse_deliveries(source: [u8]) -> Vec<Delivery> fails { Error } {
+    let out: Vec<Delivery> = []
+    if source.is_empty() { return out }
+    let d = one_value(source)?
+    if d.kind(0) != .Array { fail .InvalidJson }
+    let i = d.first(0)
+    while i != NONE {
+        if d.kind(i) != .Object { fail .InvalidJson }
+        let entry = Delivery { id: plain_u32(d, required_member(d, i, "id")?)? }
+        let now = d.get(i, "now")
+        if now != NONE { entry.now = .Some(plain_number(d, now)?) }
+        if d.count(i) != (if now == NONE { 2 } else { 3 }) { fail .InvalidJson }
+        let text = d.get(i, "message")
+        if text != NONE { entry.message = .Some(plain_text(d, text)?) } else { entry.value = d.to_text(required_member(d, i, "value")?) }
+        out.push(move entry)
+        i = d.next(0, i)
+    }
+    out
+}

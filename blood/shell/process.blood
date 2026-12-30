@@ -7,7 +7,7 @@ pub struct Config {
     argv: Vec<Vec<u8>> = []
     name: Vec<u8> = []
     stdin: Vec<u8> = []
-    env: Vec<Entry2> = []
+    env: Vec<Entry> = []
     volume: Option<files.Volume> = Option.None
     cwd: Vec<u8> = []
     /// The roots of `files.Access`, and the directory that `/tmp` stands for.
