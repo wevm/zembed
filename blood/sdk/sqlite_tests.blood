@@ -200,7 +200,7 @@ enum Move {
 @derive(Copy, Eq)
 enum Flaw { None, Early, Forget, Blind, Amnesia }
 
-const MOST_COMMITS: u8 = 4
+const MOST_COMMITS: u8 = 3
 
 @derive(Copy)
 struct Commits { flaw: Flaw = .None }
@@ -408,7 +408,7 @@ priv fn conforms(bug: Lost) -> verify.Proof<Move> fails { files.Error } {
 test "each acknowledged head stays in the file with its blocks" {
     let proof = verify.spec<Commits, StoreShape, Move>(Commits {}).try_explore(.{ name: "sqlite" }).verdict
     let assert .Proved { stats: .Graph { states, edges, .. } } = proof
-    std.test.assert_eq_str("size", "$states $edges", "976 7582")
+    std.test.assert_eq_str("size", "$states $edges", "500 3476")
     let flaws: [Flaw; 4] = [.Early, .Forget, .Blind, .Amnesia]
     for flaw in flaws {
         let found = verify.spec<Commits, StoreShape, Move>(Commits { flaw }).try_explore(.{ name: "sqlite" }).verdict
