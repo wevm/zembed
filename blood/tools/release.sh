@@ -55,6 +55,21 @@ set -- -std=gnu23 -O2 -ffunction-sections -fdata-sections -Wall -I"$root/include
 headers=$(zig env | sed -n 's/^ *\.lib_dir = "\(.*\)",$/\1/p')/libc/include
 
 if [ $format = elf ]; then
+  arch=${target%%-*}
+  if [ "${target##*-}" = gnu ] && [ "$(uname -sm)" != "Linux $arch" ]; then
+    # Blood compiles the C of its packages with this system's headers, which serve one processor.
+    mkdir "$work/cc"
+    {
+      echo '#!/bin/sh'
+      echo "exec $clang \"\$@\" -Wno-unused-command-line-argument -D__GLIBC_MINOR__=17 \\"
+      for name in "$arch-linux-gnu" generic-glibc "$arch-linux-any" any-linux-any; do
+        echo "  -isystem '$headers/$name' \\"
+      done
+      echo
+    } >"$work/cc/clang"
+    chmod +x "$work/cc/clang"
+    export BLOOD_CC="$work/cc/clang"
+  fi
   (cd "$root/blood" && blood build capi --release --emit staticlib --rt-prefix zembed --target "$target" -o "$work/blood.a")
   zig cc -target "$triple" -mcpu=baseline -fPIC -fno-sanitize=all "$@" -c "$root/blood/capi/abi.c" -o "$work/objects/abi.o"
 else
