@@ -1,0 +1,280 @@
+// Ports tests/sim/store.zig at 22f80cc7: owners of one stored machine (specs/core/007-takeover) over a
+// store in memory, one schedule per seed. A step runs a named fetch, takes the head over, ends an
+// owner, writes a file, lists the uncertain hops or settles one from what the transport sent. A
+// fenced owner keeps running, so its attempts reach the store.
+//
+// The simulation keeps its own record of each effect and owner, and every answer must match it:
+// - A fenced owner's run reads `OwnershipLost`, its write and settlement fail, and none sends.
+// - A request leaves at most once until evidence releases it (G3).
+// - A rerun of a saved hop reads the saved reply (G4), and of a claimed one `Uncertain`.
+// - `uncertain` lists the hops that fenced generations claimed, and only those settle.
+// - Receipts outlive commits of files and takeovers under stable ids (G6).
+namespace sdk
+
+const EFFECTS: u64 = 4
+const MAX_OWNERS: u64 = 3
+const STEPS: u64 = 48
+
+/// Where the transport stops a hop, as the kill of its process would.
+@derive(Copy, Eq)
+enum Cut { Dispatch, Send, Receipt, None }
+
+/// The newest receipt of an effect, as the simulation expects it.
+@derive(Eq)
+enum Expected { None, Claimed(u64), Saved(str), Released }
+
+linear struct Tenant { rt: Runtime, slot: u64, generation: u64 }
+
+struct Effects {
+    kept: Vec<Expected> = [.None, .None, .None, .None]
+    /// The requests that left, those settlements released, and those sent since the last release.
+    sent: [u64; 4] = [0; 4]
+    released: [u64; 4] = [0; 4]
+    logged: [u64; 4] = [0; 4]
+}
+
+/// What the seeds reached.
+@derive(Copy)
+struct Totals { cuts: [u64; 4] = [0; 4], takeovers: u64 = 0, fenced: u64 = 0, uncertain: u64 = 0, saved: u64 = 0, settled: u64 = 0, released: u64 = 0, resent: u64 = 0, refused: u64 = 0 }
+
+/// An entry of the list of uncertain hops.
+@derive(std.Json)
+struct Hop { id: str, generation: u64 }
+
+linear struct Owners { list: Vec<Tenant>, head: u64, d: draws.Draws, effects: Effects, totals: Totals }
+
+priv fn effect_id(k: u64) -> str { std.text.from_utf8_lossy(sdk.journal.hex(files.digest("run-$k\n0\n0"))) }
+
+/// Fails the test that runs a seed, with what went wrong.
+priv fn expect(what: str, got: str, want: str) { assert "$what: $got" == "$what: $want" }
+
+/// The text of a run that fetches effect `k`, and whether its request left. The transport ends the
+/// hop at `cut`.
+priv fn fetched(image: cell.Image, rt: Runtime, k: u64, cut: Cut) -> (str, bool) needs { Host, files.Host } fails { Error } {
+    let source = "text(await tools.net.fetch({url:'https://ok.dev/e$k'}).then((r) => r.body, (e) => e.message))"
+    let s = move rt.begin(rt.root(), image, source, parse_exec("{\"id\":\"run-$k\"}")?)?
+    let asked = false
+    let log: Vec<u8> = []
+    let done = try carried(image, mut s, k, cut, mut asked, mut log)
+    s.release()
+    if done is .Err(e) { fail e }
+    let text = std.text.from_utf8_lossy(log)
+    let from = text.find("\"text\":\"") ?? { fail .Other }
+    let rest = text[from + 8..]
+    let end = rest.find("\"") ?? { fail .Other }
+    (rest[..end].clone(), asked && cut != .Dispatch)
+}
+
+priv fn carried(image: cell.Image, mut s: Steps, k: u64, cut: Cut, mut asked: bool, mut log: Vec<u8>) needs { Host, files.Host } fails { Error } {
+    while s.step(image)? != .Done {
+        for w in s.take_work() {
+            asked = true
+            let reply: Reply = if cut is .Dispatch | .Send { .Refused(b"Tool failed".to_vec()) } else {
+                .Response { status: 200, location: [], body: std.bytes.of_str("r$k") }
+            }
+            s.settle(w.token, reply)?
+        }
+    }
+    s.push_result(mut log)?
+}
+
+priv fn Owners.is_fenced(o: Owners, i: u64) -> bool { o.list[i].generation < o.head }
+
+/// Runs a fetch of effect `k`. The record decides the answer before the run.
+priv fn Owners.run(mut o: Owners, image: cell.Image, i: u64, k: u64) needs { Host, files.Host } fails { Error } {
+    let cuts: [Cut; 4] = [.Dispatch, .Send, .Receipt, .None]
+    let at = o.d.below_64(4)
+    let cut = cuts[at]
+    let fenced = o.is_fenced(i)
+    let answers = cut is .Receipt | .None
+    let (want, sends) = if fenced { ("OwnershipLost", false) } else {
+        match o.effects.kept[k] {
+            .Saved(text) => (text.clone(), false)
+            .Claimed(_) => ("Uncertain", false)
+            .None | .Released => (if answers { "r$k" } else { "Tool failed" }, cut != .Dispatch)
+        }
+    }
+    let (got, left) = fetched(image, o.list[i].rt, k, cut)?
+    expect("a run of e$k", got, want)
+    assert left == sends
+    if left {
+        o.effects.sent[k] += 1
+        o.effects.logged[k] += 1
+    }
+    assert o.effects.sent[k] <= o.effects.released[k] + 1
+    if fenced { o.totals.fenced += 1; return }
+    match o.effects.kept[k] {
+        .Saved(_) => o.totals.saved += 1
+        .Claimed(_) => o.totals.uncertain += 1
+        .None | .Released => {
+            if o.effects.kept[k] is .Released && left { o.totals.resent += 1 }
+            o.totals.cuts[at] += 1
+            o.effects.kept[k] = if answers { .Saved("r$k") } else { .Claimed(o.list[i].generation) }
+        }
+    }
+    // The reply is saved, and the owner ends before it reads the reply.
+    if cut is .Receipt { o.end(i) }
+}
+
+priv fn Owners.in_slot(o: Owners, slot: u64) -> Option<u64> {
+    for i in 0..o.list.len() { if o.list[i].slot == slot { return .Some(i) } }
+    .None
+}
+
+/// Draws an owner in the order of the slots.
+priv fn Owners.pick(mut o: Owners) -> u64 {
+    let left = o.d.below(o.list.len(), 8)
+    for slot in 0..MAX_OWNERS {
+        let .Some(i) = o.in_slot(slot) else { continue }
+        if left == 0 { return i }
+        left -= 1
+    }
+    0
+}
+
+priv fn Owners.end(mut o: Owners, i: u64) {
+    if move o.list.try_remove(i) is .Some(t) {
+        let Tenant { rt, .. } = move t
+        rt.release()
+    }
+}
+
+priv fn Owners.take_over(mut o: Owners) needs { Host, files.Host } fails { Error } {
+    if o.list.len() == MAX_OWNERS { return }
+    let slot: u64 = 0
+    while o.in_slot(slot) is .Some(_) { slot += 1 }
+    let rt = move stored_runtime(true, "")?
+    o.head += 1
+    o.totals.takeovers += 1
+    o.list.push(move Tenant { rt: move rt, slot, generation: o.head })
+}
+
+priv fn Owners.write(o: Owners, i: u64) needs { Host, files.Host } {
+    let rt = o.list[i].rt
+    let out: Vec<u8> = []
+    let done = try rt.file_action(rt.root(), false, "writeFile", r#"{"path":"note","data":"x"}"#, "", mut out)
+    expect("a write", match done { .Ok(_) => "ok", .Err(e) => "$e" }, if o.is_fenced(i) { "Error.OwnershipLost" } else { "ok" })
+}
+
+priv fn Owners.list_lost(o: Owners, i: u64) needs { Host } fails { Error } {
+    if o.is_fenced(i) { return }
+    let out: Vec<u8> = []
+    o.list[i].rt.net_action("uncertain", "", mut out)?
+    let found = std.json.decode<Vec<Hop>>(std.text.from_utf8_lossy(out)) catch { _ => { fail .Other } }
+    let want: u64 = 0
+    for k in 0..EFFECTS {
+        let .Claimed(claimant) = o.effects.kept[k] else { continue }
+        if claimant >= o.list[i].generation { continue }
+        want += 1
+        let id = effect_id(k)
+        let listed = false
+        for hop in found { if hop.id == id { listed = hop.generation == claimant } }
+        assert listed
+    }
+    assert found.len() == want
+}
+
+/// Settles effect `k` from the provider's log: a reply if the request arrived, and null if not.
+priv fn Owners.settle(mut o: Owners, i: u64, k: u64) needs { Host } {
+    let arrived = o.effects.logged[k] > 0
+    let body: Vec<u8> = []
+    sdk.json.push_base64(mut body, "v$k")
+    let reply = if arrived { "{\"status\":200,\"body\":\"${std.text.from_utf8_lossy(body)}\"}" } else { "null" }
+    let refusal = if o.is_fenced(i) { "Error.OwnershipLost" } else {
+        match o.effects.kept[k] {
+            .None => "Error.NotFound"
+            .Saved(_) | .Released => "Error.AlreadyExists"
+            .Claimed(g) => if g == o.list[i].generation { "Error.Denied" } else { "" }
+        }
+    }
+    let out: Vec<u8> = []
+    let done = try o.list[i].rt.net_action("reconcile", "{\"id\":\"${effect_id(k)}\",\"reply\":$reply}", mut out)
+    expect("a settlement of e$k", match done { .Ok(_) => "", .Err(e) => "$e" }, refusal)
+    if refusal != "" { o.totals.refused += 1; return }
+    if arrived {
+        o.effects.kept[k] = .Saved("v$k")
+        o.totals.settled += 1
+    } else {
+        o.effects.kept[k] = .Released
+        o.effects.released[k] += 1
+        o.totals.released += 1
+    }
+    o.effects.logged[k] = 0
+}
+
+priv fn Owners.act(mut o: Owners, image: cell.Image) needs { Host, files.Host } fails { Error } {
+    let k = o.d.below(EFFECTS, 8)
+    if o.list.is_empty() { return o.take_over()? }
+    let i = o.pick()
+    match o.d.below(10, 8) {
+        0 | 1 | 2 | 3 => o.run(image, i, k)?
+        4 => o.take_over()?
+        5 => o.end(i)
+        6 => o.write(i)
+        7 => o.list_lost(i)?
+        _ => o.settle(i, k)
+    }
+}
+
+/// Plays the schedule of a seed on a fresh store, and adds what it reached to `totals`.
+priv fn schedule(image: cell.Image, seed: u64, mut totals: Totals) needs { Host, files.Host } fails { Error } {
+    let d = draws.seeded(seed)
+    // Zig draws the key of its store first.
+    for _ in 0..4 { let _ = d.next() }
+    let o = Owners { list: [Tenant { rt: move stored_runtime(false, "")?, slot: 0, generation: 1 }], head: 1, d, effects: Effects {}, totals }
+    let failed: Option<Error> = .None
+    for _ in 0..STEPS { if (try o.act(image)) is .Err(e) { failed = .Some(e); break } }
+    while !o.list.is_empty() { o.end(0) }
+    totals = o.totals
+    let Owners { list, .. } = move o
+    for t in move list {
+        let Tenant { rt, .. } = move t
+        rt.release()
+    }
+    if failed is .Some(e) { fail e }
+}
+
+/// The line that `store_sim $first 25` prints in Zig, from its counts on.
+priv fn Totals.line(t: Totals) -> str {
+    let cuts = t.cuts
+    "before dispatch ${cuts[0]}, after send ${cuts[1]}, after receipt ${cuts[2]}, uncut ${cuts[3]}; ${t.takeovers} takeovers; ${t.fenced} fenced runs; ${t.uncertain} uncertain and ${t.saved} saved reruns; ${t.settled} settled by reply, ${t.released} released, ${t.resent} resent; ${t.refused} refused settlements"
+}
+
+/// Plays 25 seeds from `first`, which must reach what Zig's simulation reaches.
+priv fn check_owners(first: u64, reached: str) needs { realm.Linked } {
+    let totals = Totals {}
+    for seed in first..first + 25 {
+        let kept = Shared.new_mutex(Fault {})
+        let remotes = Shared.new_mutex(Remotes {})
+        let done = provide { Storing(kept), Absent } { provide { Served(remotes) } { lent { image => try schedule(image, seed, mut totals) } } }
+        remotes.release_mutex()
+        kept.release_mutex()
+        assert done is .Ok(_)
+    }
+    assert totals.line() == reached
+}
+
+test "owners of one machine answer as their receipts and claims say: seeds 0 to 24" {
+    provide { realm.Linked } { check_owners(0, "before dispatch 24, after send 22, after receipt 26, uncut 28; 188 takeovers; 195 fenced runs; 48 uncertain and 110 saved reruns; 11 settled by reply, 11 released, 5 resent; 198 refused settlements") }
+}
+test "owners of one machine answer as their receipts and claims say: seeds 25 to 49" {
+    provide { realm.Linked } { check_owners(25, "before dispatch 21, after send 19, after receipt 27, uncut 28; 209 takeovers; 181 fenced runs; 51 uncertain and 100 saved reruns; 11 settled by reply, 12 released, 4 resent; 185 refused settlements") }
+}
+test "owners of one machine answer as their receipts and claims say: seeds 50 to 74" {
+    provide { realm.Linked } { check_owners(50, "before dispatch 22, after send 18, after receipt 25, uncut 25; 187 takeovers; 199 fenced runs; 46 uncertain and 79 saved reruns; 9 settled by reply, 9 released, 4 resent; 211 refused settlements") }
+}
+test "owners of one machine answer as their receipts and claims say: seeds 75 to 99" {
+    provide { realm.Linked } { check_owners(75, "before dispatch 25, after send 28, after receipt 20, uncut 27; 172 takeovers; 208 fenced runs; 70 uncertain and 71 saved reruns; 9 settled by reply, 13 released, 6 resent; 189 refused settlements") }
+}
+test "owners of one machine answer as their receipts and claims say: seeds 100 to 124" {
+    provide { realm.Linked } { check_owners(100, "before dispatch 29, after send 20, after receipt 29, uncut 18; 193 takeovers; 178 fenced runs; 71 uncertain and 100 saved reruns; 9 settled by reply, 12 released, 5 resent; 188 refused settlements") }
+}
+test "owners of one machine answer as their receipts and claims say: seeds 125 to 149" {
+    provide { realm.Linked } { check_owners(125, "before dispatch 28, after send 24, after receipt 31, uncut 24; 208 takeovers; 153 fenced runs; 80 uncertain and 104 saved reruns; 9 settled by reply, 16 released, 8 resent; 194 refused settlements") }
+}
+test "owners of one machine answer as their receipts and claims say: seeds 150 to 174" {
+    provide { realm.Linked } { check_owners(150, "before dispatch 16, after send 27, after receipt 19, uncut 29; 186 takeovers; 167 fenced runs; 69 uncertain and 102 saved reruns; 12 settled by reply, 6 released, 3 resent; 212 refused settlements") }
+}
+test "owners of one machine answer as their receipts and claims say: seeds 175 to 199" {
+    provide { realm.Linked } { check_owners(175, "before dispatch 28, after send 22, after receipt 26, uncut 23; 183 takeovers; 164 fenced runs; 70 uncertain and 109 saved reruns; 12 settled by reply, 15 released, 4 resent; 199 refused settlements") }
+}

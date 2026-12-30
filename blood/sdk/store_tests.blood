@@ -52,7 +52,7 @@ layer Storing(kept: view Shared<Mutex<Fault>>): Host {
 }
 
 /// Opens the runtime `id`, or claims it, and returns the error's name when it refuses.
-priv fn stored_runtime(claim: bool, extra: str) -> Runtime needs { Host, files.Host } fails { Error } {
+fn stored_runtime(claim: bool, extra: str) -> Runtime needs { Host, files.Host } fails { Error } {
     let text: Vec<u8> = []
     text.push_bytes(STORE_TOOLS)
     if claim { text.push_bytes(",\"restore\":true") }
@@ -240,7 +240,7 @@ priv fn sent(image: cell.Image, rt: Runtime, status: u32, mut log: Vec<u8>) need
     log.push('\n')
 }
 
-priv fn fetched_once(image: cell.Image, rt: Runtime, source: str, options: str, status: u32, mut log: Vec<u8>) needs { Host, files.Host } fails { Error } {
+fn fetched_once(image: cell.Image, rt: Runtime, source: str, options: str, status: u32, mut log: Vec<u8>) needs { Host, files.Host } fails { Error } {
     let s = move rt.begin(rt.root(), image, source, parse_exec(options)?)?
     let done = try steps_of(image, mut s, status, mut log)
     s.release()
