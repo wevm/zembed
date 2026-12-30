@@ -200,10 +200,8 @@ enum Move {
 @derive(Copy, Eq)
 enum Flaw { None, Early, Forget, Blind, Amnesia }
 
-const MOST_COMMITS: u8 = 3
-
 @derive(Copy)
-struct Commits { flaw: Flaw = .None }
+struct Commits { flaw: Flaw = .None, most: u8 = 3 }
 
 /// The answer to owner `o`'s proposal over `over`, and the file after it.
 priv fn Commits.answer(m: Commits, s: StoreShape, o: u8, over: u8) -> (Told, StoreShape) {
@@ -230,7 +228,7 @@ priv fn Commits.sent(m: Commits, s: StoreShape, o: u8, over: u8, silent: bool) -
 }
 
 priv fn Commits.advance(m: Commits, s: StoreShape, a: Move) -> Option<StoreShape> {
-    let room = s.token < MOST_COMMITS
+    let room = s.token < m.most
     match a {
         .Claim(o) => {
             let next = s
@@ -398,8 +396,9 @@ impl verify.Sut<StoreShape, Move> for Real {
     }
 }
 
+/// Two commits fill both heads, and a third costs minutes under `--guard`.
 priv fn conforms(bug: Lost) -> verify.Proof<Move> fails { files.Error } {
-    let sp = verify.spec<Commits, StoreShape, Move>(Commits {})
+    let sp = verify.spec<Commits, StoreShape, Move>(Commits { most: 2 })
     let found = sp.try_explore(.{ name: "sqlite" })
     let real = Real { disk: Disk { bug }, drafts: [draft("one")?, draft("two")?] }
     sp.try_conform(found.space, mut real, .{ name: "sqlite" })
