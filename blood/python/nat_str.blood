@@ -1666,17 +1666,14 @@ pub fn percent_fast(
     .Some(out.to_str(mut vm)?)
 }
 
-test "upper and lower case map mixed text as one code point at a time does" (seed: u64, mut t: std.Tape) {
-    let picks: [u32] = [
-        'a', 'Z', '0', 0xB5, 0xBF, 0xC0, 0xD7, 0xDE, 0xDF, 0xE0, 0xF7, 0xFE, 0xFF, 0x100, 0x3B1, 0x430,
-        0x800, 0x65E5, 0xEFFF, 0xF000, 0xFF21, 0xFF5A, 0x1F600, 0x10FFFF,
-    ]
-    let source: Vec<u8> = []
+const CASES: [u32; 24] = [
+    'a', 'Z', '0', 0xB5, 0xBF, 0xC0, 0xD7, 0xDE, 0xDF, 0xE0, 0xF7, 0xFE, 0xFF, 0x100, 0x3B1, 0x430,
+    0x800, 0x65E5, 0xEFFF, 0xF000, 0xFF21, 0xFF5A, 0x1F600, 0x10FFFF,
+]
+
+/// Fails unless both cases of `source` are what a map of one code point at a time makes.
+priv fn check_cases(source: [u8]) needs { std.test.Asserts } {
     let tmp: [u8; 4] = [0; 4]
-    for _ in 0..t.uint_span(0, 60) {
-        let c = if t.bool() { picks[t.uint_span(0, 23)] } else { t.uint_span(1, 0x17F).to_u32() }
-        source.push_bytes(tmp[..python.text.encode_cp(c, mut tmp)])
-    }
     for upper in [false, true] {
         let want: Vec<u8> = []
         let i: u64 = 0
@@ -1695,6 +1692,30 @@ test "upper and lower case map mixed text as one code point at a time does" (see
         let (text, chars) = case_map(if upper { .Upper } else { .Lower }, source)
         assert(text == want)
         assert(chars == count)
+    }
+}
+
+test "upper and lower case map mixed text as one code point at a time does" (seed: u64, mut t: std.Tape) {
+    let source: Vec<u8> = []
+    let tmp: [u8; 4] = [0; 4]
+    for _ in 0..t.uint_span(0, 60) {
+        let c = if t.bool() { CASES[t.uint_span(0, 23)] } else { t.uint_span(1, 0x17F).to_u32() }
+        source.push_bytes(tmp[..python.text.encode_cp(c, mut tmp)])
+    }
+    check_cases(source)
+}
+
+test "upper and lower case map a code point at each place in sixteen bytes" {
+    let tmp: [u8; 4] = [0; 4]
+    for c in CASES {
+        for before: u64 in 0..17 {
+            let source: Vec<u8> = Vec.filled(before, 'q')
+            source.push_bytes(tmp[..python.text.encode_cp(c, mut tmp)])
+            source.push_bytes(std.bytes.of_str("àÀa"))
+            check_cases(source)
+            source.push_bytes(std.bytes.of_str("ÿqqqqqqqqqqqqqqqqq"))
+            check_cases(source)
+        }
     }
 }
 
