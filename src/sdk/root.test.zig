@@ -9241,3 +9241,64 @@ test "py: a native charges for the text, bytes and items it passes over" {
         \\print(n, sum(w in "a b c" for w in "abcd" * 1000))
     , 0, "200000 3000\n", "");
 }
+
+test "py: compile takes a tree with any position it may hold" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // CPython 3.13 printed this.
+    try expectPython(box.py,
+        \\import ast
+        \\def shown(tree, mode="exec", **at):
+        \\    for node in ast.walk(tree):
+        \\        for name in node._attributes: setattr(node, name, at.get(name, 0))
+        \\    names = {"a": 1}
+        \\    try: exec(compile(tree, "f", mode), names)
+        \\    except Exception as e: return "%s: %s" % (type(e).__name__, e)
+        \\    return names.get("b")
+        \\pattern = "match a:\n    case 2 | -3: pass\n    case [x, *y] | {'k': x, **y}: pass\n    case c: b = c"
+        \\source = ["b = a", "b = [x for x in (a,)]", pattern, "def f[*T](*a: *T): return 5\nb = f()", "type b[T] = T; b = 6"]
+        \\for text in source:
+        \\    print(shown(ast.parse(text)), shown(ast.parse(text), end_lineno=1, end_col_offset=1), shown(ast.parse(text), lineno=-1, end_lineno=-1))
+        \\one = dict(lineno=0, col_offset=0, end_lineno=1, end_col_offset=1)
+        \\print(eval(compile(ast.Expression(ast.Constant((1, 2j), **one)), "f", "eval")))
+        \\empty = ast.JoinedStr([ast.JoinedStr([], **one)], **one)
+        \\print(repr(eval(compile(ast.Expression(empty), "f", "eval"))))
+        \\print([eval(compile(ast.fix_missing_locations(ast.Expression(node([]))), "f", "eval")) for node in (ast.Set, ast.List, ast.Tuple)])
+        \\print(shown(ast.parse("match a:\n    case x: pass\n    case y: pass")), shown(ast.parse("b = a"), lineno=2))
+    , 0,
+        \\1 1 1
+        \\[1] [1] [1]
+        \\1 1 1
+        \\5 5 5
+        \\6 6 6
+        \\(1, 2j)
+        \\''
+        \\[set(), [], ()]
+        \\SyntaxError: name capture 'x' makes remaining patterns unreachable (f, line 0) ValueError: AST node line range (2, 0) is not valid
+        \\
+    , "");
+}
+
+test "py: compile refuses a tree without the lists it needs" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // The library checks a tree first, and a script can replace that check.
+    try expectPython(box.py,
+        \\import _ast, ast
+        \\for name in list(vars(_ast)):
+        \\    if name.startswith("_validate"): setattr(_ast, name, lambda *a: None)
+        \\def empty(text, node, field, value=()):
+        \\    tree = ast.parse(text)
+        \\    for n in ast.walk(tree):
+        \\        if type(n).__name__ == node: setattr(n, field, list(value))
+        \\    try: compile(tree, "f", "exec")
+        \\    except SystemError as e: return
+        \\    print(text, "compiled")
+        \\for case in [("a and b", "BoolOp", "values"), ("a < b", "Compare", "ops"), ("{1: 2}", "Dict", "keys"), ("[x for x in a]", "ListComp", "generators"),
+        \\    ("def f(): pass", "FunctionDef", "body"), ("class A: pass", "ClassDef", "body"), ("try: pass\nexcept: pass", "Try", "handlers"),
+        \\    ("match a:\n    case 1 | 2: pass", "MatchOr", "patterns"), ("match a:\n    case {1: b}: pass", "MatchMapping", "keys"),
+        \\    ("match a:\n    case A(b=c): pass", "MatchClass", "kwd_attrs"), ("a = 1", "Assign", "targets"), ("del a", "Delete", "targets"),
+        \\    ("with a: pass", "With", "items"), ("import a", "Import", "names"), ("def f(*, a): pass", "arguments", "kw_defaults")]: empty(*case)
+        \\print("refused")
+    , 0, "refused\n", "");
+}

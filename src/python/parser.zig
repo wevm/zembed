@@ -684,7 +684,6 @@ pub const Parser = struct {
             .span = starred.span,
             .kind = .{ .subscript = .{ .value = tuple, .index = zero } },
         };
-        assert(index.line != 0 or starred.line == 0);
         return index;
     }
 
