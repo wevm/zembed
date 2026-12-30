@@ -199,28 +199,51 @@ pub fn Shell.take_input(mut sh: Shell) -> Vec<u8> {
     sh.take_in(i, std.u64.MAX)
 }
 
-/// Writes what standard input holds to standard output. Returns whether it held anything. A pipe
-/// lends its bytes for the write, so they move from one pipe to the next with one copy.
+/// Writes what standard input holds to standard output. Returns whether it held anything.
 pub fn Shell.copy_input(mut sh: Shell) -> bool needs { Host } fails { Error } {
     let .Some(i) = sh.input() else { return false }
+    let n = sh.in_rest(i).len()
+    if sh.k.ins[i].pipe_id == NO_ID {
+        let data = sh.take_input()
+        sh.write_owned(1, data)?
+    } else {
+        sh.pass_input(n)?
+    }
+    n > 0
+}
+
+/// Writes the next `n` bytes of standard input, which holds them, to standard output. A pipe lends
+/// its bytes for the write, so they move from one pipe to the next with one copy.
+pub fn Shell.pass_input(mut sh: Shell, n: u64) needs { Host } fails { Error } {
+    let .Some(i) = sh.input() else { return }
     let pipe = sh.k.ins[i].pipe_id
     if pipe != NO_ID && sh.env.fd(1) is .Out(to) {
         let from = sh.k.pipes[pipe].out
         if to != from {
             let held = std.mem.take(mut sh.k.outs[from].data)
             let at = std.num.min(sh.k.ins[i].pos, held.len())
-            sh.k.ins[i].pos = held.len()
-            let any = at < held.len()
-            let wrote = try sh.write(1, held[at..])
+            sh.k.ins[i].pos = at + n
+            let wrote = try sh.write(1, held[at..at + n])
             sh.k.outs[from].data = held
             if wrote is .Err(e) { fail e }
-            return any
+            return
         }
     }
-    let data = sh.take_input()
-    let any = !data.is_empty()
+    let data = sh.take_in(i, n)
     sh.write_owned(1, data)?
-    any
+}
+
+/// Reads the next `n` bytes of standard input, which holds them, without a use for them.
+pub fn Shell.skip_input(mut sh: Shell, n: u64) {
+    if sh.input() is .Some(i) {
+        assert n <= sh.in_rest(i).len()
+        sh.k.ins[i].pos += n
+    }
+}
+
+/// What standard input holds and no command read yet.
+pub fn Shell.held_input(sh: Shell) -> [u8] from { sh } {
+    match sh.input() { .Some(i) => sh.in_rest(i), .None => "" }
 }
 
 /// Reads at most `n` bytes of standard input.

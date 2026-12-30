@@ -88,7 +88,14 @@ priv fn Shell.prepare(mut sh: Shell, x: u64, mut tree: syntax.Tree, cmd: syntax.
 /// Goes on with a tool that waited, or answers what the host said.
 priv fn Shell.go_on(mut sh: Shell, x: u64, tree: syntax.Tree, move parked: Option<Resume>) needs { Host } fails { Error } {
     let .Some(r) = parked else { return sh.finish(0) }
-    if r.host is .Some(_) { return sh.host_answer(x, tree, r)? }
+    if r.host is .Some(_) {
+        // After `exec` the answer ends the shell too.
+        let exits = sh.execs[x].exit_after
+        let depth = sh.frames.len()
+        sh.host_answer(x, tree, r)?
+        if exits && sh.frames.len() < depth { sh.unwind = .Some(Unwind { kind: .Exit }) }
+        return
+    }
     let argv = r.argv.clone()
     let tool = r.tool
     sh.resuming = .Some(r)

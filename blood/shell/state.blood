@@ -390,6 +390,8 @@ pub struct Exec {
     debugged: bool = false
     /// The value of `$_` after the command.
     last: Option<Vec<u8>> = Option.None
+    /// `$_` is `called` instead, since the command is one word.
+    last_called: bool = false
     argv: Vec<Vec<u8>> = []
     expanded: bool = false
     outsubs: Vec<OutSub> = []

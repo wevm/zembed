@@ -131,7 +131,7 @@ pub fn Shell.read_range(mut sh: Shell, full: [u8], from: u64, len: u64) -> Vec<u
 /// The bytes of a file of the volume.
 pub fn Shell.read_file(mut sh: Shell, path: [u8]) -> Vec<u8> needs { Host } fails { Error } {
     let full = sh.resolve(path)
-    let r = sh.apply(files.Request { op: .Read, path: full, end: OUTPUT_LIMIT.to_u32() })?
+    let r = sh.apply(files.Request { op: .Read, path: full, end: OUTPUT_LIMIT.to_u32(), output: .Runs })?
     let out: Vec<u8> = Vec.with_capacity(sh.k.volume[0].data_len(r))
     sh.k.volume[0].append_data(r, mut out)
     out

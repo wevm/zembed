@@ -333,13 +333,15 @@ fn Shell.simple(mut sh: Shell, x: u64, tree: syntax.Tree, words: syntax.List<syn
     }
     let assigns = leading_assigns(tree, words)
     let declares = assigns < words.n && is_declaration(tree.raw(tree.word(words, assigns))) && !sh.env.functions.has(tree.raw(tree.word(words, assigns)))
-    let last = if declares {
+    if declares {
         let w = tree.word(words, words.n - 1)
-        sh.declaration_last(w, tree.raw(w), subs)?
+        let last = sh.declaration_last(w, tree.raw(w), subs)?
+        sh.execs[x].last = .Some(last)
+    } else if argv.len() == 1 {
+        sh.execs[x].last_called = true
     } else {
-        argv[argv.len() - 1].clone()
+        sh.execs[x].last = .Some(argv[argv.len() - 1].clone())
     }
-    sh.execs[x].last = .Some(last)
     if assigns > 0 {
         sh.env.vars.enter_temp()
         sh.execs[x].scoped = true

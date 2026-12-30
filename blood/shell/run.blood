@@ -98,7 +98,7 @@ priv fn Shell.end_program_frame(mut sh: Shell, move p: Program, tree: u32) needs
 priv fn Shell.end_exec(mut sh: Shell) needs { Host } {
     let at = sh.execs.len() - 1
     let outsubs = std.mem.take(mut sh.execs[at].outsubs)
-    let last = std.mem.take(mut sh.execs[at].last)
+    let last: Option<Vec<u8>> = if sh.execs[at].last_called { .Some(std.mem.take(mut sh.execs[at].called)) } else { std.mem.take(mut sh.execs[at].last) }
     let single = sh.execs[at].single
     sh.leave_exec(at)
     sh.execs.truncate(at)

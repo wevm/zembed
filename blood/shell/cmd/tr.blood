@@ -312,11 +312,35 @@ priv fn byte_plan(p: Plan) -> Option<BytePlan> {
     .Some(t)
 }
 
+/// Maps `data` 32 bytes at a time if `map` moves one range of bytes by the same distance, as
+/// `a-z A-Z` does. Returns how many bytes it mapped.
+fn shift_range(map: [u8; 256], mut data: Vec<u8>) -> u64 {
+    let low: u64 = 0
+    while low < 256 && map[low].to_u64() == low { low += 1 }
+    if low == 256 { return data.len() }
+    let high: u64 = 255
+    while map[high].to_u64() == high { high -= 1 }
+    let by = map[low].wrapping_sub(low.to_u8())
+    for c in low..high + 1 { if map[c] != c.to_u8().wrapping_add(by) { return 0 } }
+    let first = std.simd.u8x32.splat(low.to_u8())
+    let last = std.simd.u8x32.splat(high.to_u8())
+    let distance = std.simd.u8x32.splat(by)
+    let at: u64 = 0
+    while at + 32 <= data.len() {
+        let v = std.simd.u8x32.load(data, at)
+        let moved = std.simd.u8x32.select((v >= first) & (v <= last), v.wrapping_add(distance), v)
+        moved.store(mut data, at)
+        at += 32
+    }
+    at
+}
+
 priv fn BytePlan.run(t: BytePlan, move data: Vec<u8>) -> Vec<u8> {
     let plain = true
     for c in 0u64..128 { if t.delete[c] || t.squeeze[c] { plain = false } }
     if plain {
-        for i in 0..data.len() { data[i] = t.map[data[i]] }
+        let i = shift_range(t.map, mut data)
+        while i < data.len() { data[i] = t.map[data[i]]; i += 1 }
         return data
     }
     let out: Vec<u8> = Vec.with_capacity(data.len())

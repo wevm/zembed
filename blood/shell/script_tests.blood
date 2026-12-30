@@ -94,8 +94,8 @@ fn seed_file(mut v: files.Volume, path: str, data: str) needs { Host } {
     assert done is .Ok(_)
 }
 
-/// Runs a row in slices of `steps`.
-fn replay(row: (str, str, str, str, str), steps: Option<u64>) -> Outcome needs { Host } {
+/// Runs a row in slices of `steps`. With `host`, `Commands` answers the names that bash does not find.
+fn replay(row: (str, str, str, str, str), steps: Option<u64>, host: bool = false) -> Outcome needs { Host } {
     let v = files.Volume.new()
     v.now = 1_767_225_600_000_000_000
     let access = files.Access { read: b"/work", write: b"/work" }
@@ -113,9 +113,15 @@ fn replay(row: (str, str, str, str, str), steps: Option<u64>) -> Outcome needs {
     let p = Process.new(Config {
         argv: [b"-c".to_vec(), std.bytes.of_str(row.0)], name: b"bash".to_vec(), stdin: std.bytes.of_str(row.1), env, volume: .Some(v)
         cwd: b"/work/case".to_vec(), read: b"/work".to_vec(), write: b"/work".to_vec(), tmp: b"/work/tmp".to_vec(), fuel: 2_000_000_000
-        memory: 256 << 20
+        memory: 256 << 20, host
     })
-    while !p.advance(steps) { assert p.asks() is .None }
+    while !p.advance(steps) {
+        let reply: Option<HostReply> = match p.asks() { .Some(call) => .Some(Commands.run(call)), .None => .None }
+        if reply is .Some(r) {
+            assert host
+            p.answer(r)
+        }
+    }
     p.result()
 }
 

@@ -161,7 +161,7 @@ priv fn stream(mut sh: shell.Shell, argv: [Vec<u8>], shown: [bool; 5], from: she
     let v = from.values
     let carry = Carry { inside: v[5] & 1 != 0, column: v[5] >> 1 }
     loop {
-        let data = sh.take_input()
+        let data = sh.held_input()
         let c = if shown[4] { count_from(data, mut carry) } else {
             let c = count(data, shown)
             if !data.is_empty() {
@@ -170,6 +170,7 @@ priv fn stream(mut sh: shell.Shell, argv: [Vec<u8>], shown: [bool; 5], from: she
             }
             c
         }
+        sh.skip_input(data.len())
         for k in 0u64..4 { v[k] += c.n[k] }
         v[4] = std.num.max(v[4], c.n[4])
         v[5] = (if carry.inside { 1 } else { 0 }) | carry.column << 1

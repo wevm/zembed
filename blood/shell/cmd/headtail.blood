@@ -189,17 +189,22 @@ priv fn head_stream(mut sh: shell.Shell, o: Options, argv: [Vec<u8>], from: shel
     let need = from.values[0]
     let before = from.values[1]
     loop {
-        let data = if o.bytes { sh.take_some(need) } else { sh.take_some(std.u64.MAX) }
-        let end = if o.bytes { data.len() } else { shell.after_nth(data, o.end, need) }
-        sh.write(1, data[..end])?
-        let passed = if o.bytes { end } else { shell.count_of(data[..end], o.end) }
-        if passed >= need {
-            let read = std.num.min(before + data.len(), (before + end + BLOCK - 1) / BLOCK * BLOCK)
-            if !o.bytes { sh.give_back(before + data.len() - read) }
+        let held = sh.held_input().len()
+        // The lines count once: the end of the last one matters only where enough arrived.
+        let there = if o.bytes { std.num.min(held, need) } else { shell.count_of(sh.held_input(), o.end) }
+        let passed = std.num.min(there, need)
+        let end = if o.bytes { passed } else if there < need { held } else { shell.after_nth(sh.held_input(), o.end, need) }
+        sh.pass_input(end)?
+        if passed == need {
+            if !o.bytes {
+                // `head` reads whole blocks, and the next command finds what follows them.
+                let read = std.num.min(before + held, (before + end + BLOCK - 1) / BLOCK * BLOCK)
+                sh.skip_input(read - before - end)
+            }
             return 0
         }
         need -= passed
-        before += data.len()
+        before += end
         if sh.write_blocks() || sh.read_waits(.Some) {
             sh.parking = .Some(shell.Resume { tool: .HeadtailHead, argv: argv.to_vec(), values: [need, before, 0, 0, 0, 0] })
             return 0
@@ -209,9 +214,7 @@ priv fn head_stream(mut sh: shell.Shell, o: Options, argv: [Vec<u8>], from: shel
 }
 
 /// Whether standard input holds nothing more. The reads here keep the input, since `give_back` needs it.
-priv fn at_end(sh: shell.Shell) -> bool {
-    match sh.input() { .Some(i) => sh.in_rest(i).is_empty(), .None => true }
-}
+priv fn at_end(sh: shell.Shell) -> bool { sh.held_input().is_empty() }
 
 pub fn tail(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error } {
     let o = Options { tail: true }

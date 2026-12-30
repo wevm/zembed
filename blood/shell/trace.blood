@@ -32,19 +32,24 @@ fn Shell.trace_assign(mut sh: Shell, subs: [Sub], w: syntax.Word, tree: syntax.T
     sh.print(sh.trace_fd(), [ps4[..], raw[..from.to_u64()], trace_word(text)[..], "\n"])?
 }
 
-/// The text of a simple command for `$BASH_COMMAND`.
-priv fn command_text(tree: syntax.Tree, at: u32) -> Vec<u8> fails { Error } {
-    let c = tree.commands[at]
+/// Whether the text of a simple command is that of its words with a space between them.
+priv fn is_plain(tree: syntax.Tree, c: syntax.Command) -> bool {
+    if c.time || c.negate || !c.redirects.is_empty() { return false }
     let words = simple_words(tree, c)
-    let plain = !c.time && !c.negate && c.redirects.is_empty() && !words.is_empty()
-    for k in 0u32..words.n { if plain && has_any(tree.raw(tree.word(words, k)), "\n(`") { plain = false } }
-    if !plain { return print_job(tree, syntax.List { at, n: 1 })? }
-    let out: Vec<u8> = []
+    for k in 0u32..words.n { if has_any(tree.raw(tree.word(words, k)), "\n(`") { return false } }
+    !words.is_empty()
+}
+
+/// Sets `$BASH_COMMAND` to the words of a plain command, in the buffer of the value before.
+priv fn Shell.set_plain_text(mut sh: Shell, tree: syntax.Tree, words: syntax.List<syntax.Word>) {
+    let i = sh.env.vars.ensure("BASH_COMMAND")
+    let text = std.mem.take(mut sh.env.vars.map.entries[i].value.text)
+    text.clear()
     for k in 0u32..words.n {
-        if k > 0 { out.push(' ') }
-        out.push_bytes(tree.raw(tree.word(words, k)))
+        if k > 0 { text.push(' ') }
+        text.push_bytes(tree.raw(tree.word(words, k)))
     }
-    out
+    sh.env.vars.map.entries[i].value.move_scalar(text)
 }
 
 priv fn Shell.set_command_text(mut sh: Shell, move text: Vec<u8>) {
@@ -61,7 +66,12 @@ fn Shell.debug_trap(mut sh: Shell, tree: syntax.Tree, at: u32) -> bool needs { H
     }
     let c = tree.commands[at]
     let text = match c.kind {
-        .Simple(_) => command_text(tree, at)?
+        .Simple(words) if is_plain(tree, c) => {
+            if sh.trap_depth == 0 { sh.set_plain_text(tree, words) }
+            sh.line = sh.command_line(c.line)
+            return sh.run_debug()?
+        }
+        .Simple(_) => print_job(tree, syntax.List { at, n: 1 })?
         .Arith(e) => concat(["((", tree.view_text(e), "))"])
         .Cond(tokens) => {
             let o = b"[[".to_vec()
