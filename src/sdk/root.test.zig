@@ -9145,3 +9145,24 @@ test "py: a float with a million decimals takes no time for its zeros" {
         \\
     , "");
 }
+
+test "py: a call on a huge int charges for its size" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // Each loop passes over 1 GB of an int or its digits, which the fuel must bound.
+    const view = try box.scope(.{ .limits = .{ .fuel = 1 << 18 } });
+    for ([_][]const u8{
+        "-n",                "abs(m)", "+True + ~n", "hash(n)", "n.bit_count()", "n == k",   "n < k",      "n.to_bytes(1000001)",
+        "int.from_bytes(b)", "hex(n)", "oct(n)",     "bin(n)",  "f'{n:x}'",      "'%x' % n", "int(s, 16)", "n.conjugate() | n",
+    }) |call| {
+        var buf: [256]u8 = undefined;
+        const source = try std.fmt.bufPrint(&buf,
+            \\n = 1 << 8000000; k = n + 0 + (1 << 3); m = -n; b = bytes(1000000); s = "f" * 2000000
+            \\for i in range(1000): {s}
+        , .{call});
+        expectError(error.Limit, view.py.exec(source, .{})) catch |err| {
+            std.debug.print("{s} charged too little\n", .{call});
+            return err;
+        };
+    }
+}

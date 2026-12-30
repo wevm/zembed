@@ -67,7 +67,10 @@ pub fn hashOf(vm: *Vm, v: Value) Err!?i64 {
             vm.heap.header(off).flags |= heap_mod.hashed;
             return hv;
         },
-        .bigint => return num.hashInt(vm, v),
+        .bigint => {
+            try num.chargePass(vm, vm.heap.limbs(off).len, 8);
+            return num.hashInt(vm, v);
+        },
         .boxed => {
             try vm.enterNested();
             defer vm.leaveNested();
@@ -364,7 +367,10 @@ fn numCmp(vm: *Vm, a0: Value, b0: Value) Err!NumOrder {
     if (b.isFloat()) return try intFloatCmp(vm, a, b.asFloat());
     var ba: num.Small = undefined;
     var bb: num.Small = undefined;
-    return fromOrder(num.cmp(num.view(vm, a, &ba).?, num.view(vm, b, &bb).?));
+    const x = num.view(vm, a, &ba).?;
+    const y = num.view(vm, b, &bb).?;
+    try num.chargePass(vm, @min(x.mag.len, y.mag.len), 1);
+    return fromOrder(num.cmp(x, y));
 }
 
 fn complexPartsNoRaise(vm: *Vm, v: Value) ?struct { f64, f64 } {
