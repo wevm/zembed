@@ -284,7 +284,9 @@ pub struct Setup {
 
 /// What the lock orders: file calls, admissions and revocations.
 pub struct Core {
-    tree: files.Volume
+    /// The private files, in a vector of one. A mutex moves the value it guards out and back, and
+    /// the volume alone takes over 900 bytes.
+    tree: Vec<files.Volume>
     has_tree: bool = false
     policies: Vec<Policy> = []
     /// The slots that ended runs and actions gave back.

@@ -134,7 +134,7 @@ fn Core.open_stored(mut c: Core, id: [u8], claim: bool, scope: Scope, remotes: S
         }
     }
     let machine = c.machine()
-    let owner = match try Owner.open(id, machine, files.Access { cwd, read, write }, mut c.tree, claim) {
+    let owner = match try Owner.open(id, machine, files.Access { cwd, read, write }, mut c.tree[0], claim) {
         .Ok(o) => o,
         .Err(e) => { fail file_error(e) },
     }
@@ -153,10 +153,10 @@ fn Core.store_overlays(mut c: Core, id: [u8], claim: bool, remotes: Shared<Mutex
     for i in 0..c.overlay_paths.len() {
         let name = mount_id(id, c.overlay_paths[i])
         if name.len() > 512 + files.MAX_PATH { fail .Limit }
-        let made = provide { files.Host.None } { try Owner.open(name, machine, files.Access {}, mut c.tree.overlays[i].upper, claim) }
+        let made = provide { files.Host.None } { try Owner.open(name, machine, files.Access {}, mut c.tree[0].overlays[i].upper, claim) }
         // A mount that a stored runtime did not have starts empty.
         if claim && made is .Err(.NotFound) {
-            made = provide { files.Host.None } { try Owner.open(name, machine, files.Access {}, mut c.tree.overlays[i].upper, false) }
+            made = provide { files.Host.None } { try Owner.open(name, machine, files.Access {}, mut c.tree[0].overlays[i].upper, false) }
         }
         match made {
             .Ok(o) => opened.push(o),
@@ -164,9 +164,9 @@ fn Core.store_overlays(mut c: Core, id: [u8], claim: bool, remotes: Shared<Mutex
         }
     }
     for i in 0..opened.len() {
-        opened[i].publish(c.tree.overlays[i].upper)?
-        c.tree.overlays[i].commits = true
-        let place = c.tree.overlays[i].lower
+        opened[i].publish(c.tree[0].overlays[i].upper)?
+        c.tree[0].overlays[i].commits = true
+        let place = c.tree[0].overlays[i].lower
         let own = std.mem.replace(mut opened[i], Owner { id: [], image: opened[i].image.clone() })
         remotes.with_mutex { mut all => {
             let at = all.at(place)
@@ -178,14 +178,14 @@ fn Core.store_overlays(mut c: Core, id: [u8], claim: bool, remotes: Shared<Mutex
 /// Publishes the first head of a new or claimed volume once the runtime is whole.
 fn Core.publish_stored(mut c: Core) needs { Host } fails { Error } {
     if c.stored.is_empty() { return }
-    if (try c.stored[0].publish(c.tree)) is .Err(e) { fail file_error(e) }
+    if (try c.stored[0].publish(c.tree[0])) is .Err(e) { fail file_error(e) }
 }
 
 /// Publishes a script's edits before its result, wait or checkpoint leaves the runtime. A fenced
 /// owner fails here (009-durability D1, D2, D3).
 fn Core.commit_scripts(mut c: Core) needs { Host } fails { Error } {
     if c.stored.is_empty() { return }
-    match try c.stored[0].sync(c.tree) {
+    match try c.stored[0].sync(c.tree[0]) {
         .Ok(_) => {},
         .Err(.Limit) => { fail .Limit },
         .Err(e) => { fail owner_error(e) },
