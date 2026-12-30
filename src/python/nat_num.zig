@@ -540,6 +540,7 @@ fn bitLength(vm: *Vm, a: Args) Err!Value {
 fn bitCount(vm: *Vm, a: Args) Err!Value {
     var buf: num.Small = undefined;
     const i = num.view(vm, a.at(0), &buf) orelse return vm.typeError("descriptor 'bit_count' requires an 'int' object", .{});
+    try num.chargePass(vm, i.mag.len, 1);
     var n: u64 = 0;
     for (i.mag) |l| n += @popCount(l);
     return num.fromU64(vm, n);
@@ -578,6 +579,7 @@ fn toBytes(vm: *Vm, a: Args) Err!Value {
     if (i.neg and !signed and big.trimmed(i.mag) != 0) return vm.raiseMsg(.OverflowError, "can't convert negative int to unsigned");
     const n: usize = @intCast(length);
     const out = try seq.newBytesLen(vm, n);
+    try num.chargePass(vm, @max(n / 8, i.mag.len), 8);
     const d = vm.heap.data(out.asRef());
     // Two's complement bytes, least significant first, then the overflow check.
     var carry: u16 = 1;
@@ -626,6 +628,7 @@ fn fromBytes(vm: *Vm, a: Args) Err!Value {
     }
     const data = seq.bytesOf(vm, src);
     const n = data.len;
+    try num.chargePass(vm, n / 8, 8);
     const off = try vm.heap.newBig(vm.class(.int), @intCast(n / 8 + 2), false);
     const l = vm.heap.limbs(off);
     @memset(l, 0);

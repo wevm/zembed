@@ -35,6 +35,14 @@ fn chargeLinear(vm: *Vm, limbs: u64) Err!void {
     try vm.charge(limbs / 32);
 }
 
+/// Charges a pass over `limbs` limbs that takes `weight` times as long as a copy. An int below
+/// 2,048 bits costs nothing here, so its instruction alone pays for it.
+pub fn chargePass(vm: *Vm, limbs: u64, weight: u32) Err!void {
+    assert(limbs <= std.math.maxInt(u32));
+    assert(weight > 0);
+    try vm.charge(limbs / 32 * weight);
+}
+
 /// An integer as a sign and a magnitude. The magnitude may point into the heap.
 pub const Int = struct {
     neg: bool,
@@ -162,6 +170,7 @@ fn newMagUninit(vm: *Vm, count: usize, negative: bool) Err!u32 {
 /// A copy of `mag` with sign `neg`.
 pub fn fromMag(vm: *Vm, mag: []const u64, negative: bool) Err!Value {
     const n = big.trimmed(mag);
+    try chargeLinear(vm, n);
     const off = try newMag(vm, n, negative);
     @memcpy(vm.heap.limbs(off)[0..n], mag[0..n]);
     return finish(vm, off);
@@ -617,6 +626,8 @@ pub fn writeBase(vm: *Vm, b: *text.Buf, v: Value, base: u8) Err!void {
     // A 64-bit magnitude fits the stack, and longer ones take the scratch allocator.
     var small: [66]u8 = undefined;
     if (n <= small.len) return b.add(big.toBase2k(small[0..n], i.mag, bits));
+    // 16 digits take as long as a limb would at this weight.
+    try chargePass(vm, n / 16, 64);
     const out = vm.gpa.alloc(u8, n) catch return vm.raiseMsg(.MemoryError, "");
     defer vm.gpa.free(out);
     try b.add(big.toBase2k(out, i.mag, bits));
@@ -697,13 +708,13 @@ pub fn parseInt(vm: *Vm, s0: []const u8, base0: u32) Err!?Value {
     // Accumulate into a cell sized for the digits: each digit adds at most 6 bits.
     const limbs = digits * 6 / 64 + 2;
     const off = try newMag(vm, limbs, negative);
-    const filled = @as(u64, digits) * std.math.log2_int_ceil(u32, base) / big.limb_bits;
     if (std.math.isPowerOfTwo(base)) {
-        try chargeLinear(vm, filled);
+        try chargePass(vm, digits / 16, 32);
         packDigits(vm.heap.limbs(off), s, std.math.log2_int(u32, base));
         return finish(vm, off);
     }
     // Each chunk below folds into every limb so far, so the work grows with the square.
+    const filled = @as(u64, digits) * std.math.log2_int_ceil(u32, base) / big.limb_bits;
     try chargeLimbs(vm, filled * filled / 2);
     const l = vm.heap.limbs(off);
     @memset(l, 0);
