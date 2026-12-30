@@ -60,7 +60,7 @@ fn gzip_header(data: [u8]) -> Header {
     }
     if flags & GZIP_HEADER_CRC != 0 {
         if n < at + 2 { return .More }
-        if std.bytes.load_u16_le(data, at).to_u32() != std.hash.crc32(data[0..at]) & 0xffff {
+        if std.bytes.load_u16_le(data, at).to_u32() != files.crc32(data[0..at]) & 0xffff {
             return .Bad("header crc mismatch")
         }
         at += 2
@@ -115,7 +115,7 @@ fn check_trailer(format: Format, data: [u8], at: u64, made: [u8]) -> Inflated {
         },
         .Gzip => {
             if data.len() < at + 8 { return .More }
-            if std.bytes.load_u32_le(data, at) != std.hash.crc32(made) { return .Bad("incorrect data check") }
+            if std.bytes.load_u32_le(data, at) != files.crc32(made) { return .Bad("incorrect data check") }
             let len = (made.len() & 0xffff_ffff).to_u32()
             if std.bytes.load_u32_le(data, at + 4) != len { return .Bad("incorrect length check") }
             .End(at + 8)

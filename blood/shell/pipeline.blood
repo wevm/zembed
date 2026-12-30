@@ -10,6 +10,8 @@ const UNREAD_LIMIT: u64 = 64 << 10
 const STREAMING: [[u8]; 6] = [b"cat", b"tee", b"tr", b"cut", b"grep", b"sed"]
 
 fn Shell.end_pipeline_frame(mut sh: Shell, move p: Pipeline) needs { Host } {
+    // `break`, `return` or an error can end a last command that still reads from the input.
+    if p.saved is .Some(fds) { for fd in 0u32..3 { sh.env.set_fd(fd, fds[fd]) } }
     if p.out is .Some(o) { sh.free_out(o) }
     if p.input is .Some(i) { sh.free_in(i) }
     for st in p.stages { if st.pid != 0 { sh.kill_stage(st.pid) } }
@@ -183,7 +185,6 @@ fn Shell.step_pipeline(mut sh: Shell, at: u64, tree: syntax.Tree) needs { Host }
 priv fn Shell.finish_pipeline(mut sh: Shell, at: u64) needs { Host } fails { Error } {
     sh.pipelines[at].ending = true
     if sh.reap_stages(at)? { return }
-    if sh.pipelines[at].saved is .Some(fds) { for fd in 0u32..3 { sh.env.set_fd(fd, fds[fd]) } }
     sh.pipestatus = sh.pipelines[at].statuses.clone()
     let status = sh.pipestatus[sh.pipestatus.len() - 1]
     if sh.env.options.pipefail { for st in sh.pipestatus { if st != 0 { status = st } } }

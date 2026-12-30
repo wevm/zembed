@@ -52,7 +52,7 @@ priv fn sort_names(mut v: Volume) -> bool {
         i = names_next(v.names, i + 1)
     }
     let text: [u8] = v.text
-    v.sorted.sort_unstable_by { a, b => std.bytes.cmp(slice_of(text, a), slice_of(text, b)) }
+    sort_unstable_by(mut v.sorted, |a, b| std.bytes.cmp(slice_of(text, a), slice_of(text, b)))
     v.sorted_at = v.changes
     true
 }

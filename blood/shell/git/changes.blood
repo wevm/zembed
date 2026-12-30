@@ -91,7 +91,7 @@ priv fn Repo.status_lines(
         let _ = known.put(p.path, out.len())
         out.push(StatusLine { x: ' ', y, path: p.path.clone() })
     }
-    out.sort_by({ x, y => std.bytes.cmp(x.path, y.path) })
+    files.sort_by(mut out, |x, y| std.bytes.cmp(x.path, y.path))
     if untracked {
         for path in r.untracked(mut sh, index)? { if any_matches(specs, path) { out.push(StatusLine { x: '?', y: '?', path: path.clone() }) } }
     }

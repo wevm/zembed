@@ -156,7 +156,7 @@ fn record(d: sdk.json.Doc, n: u32) -> files.Changes fails { Error } {
         let .Some(data) = sdk.json.decode_base64(text) else { fail .Unsupported }
         written.push(files.ChangedFile { path: move path, data: move data })
     }
-    written.sort_by { a, b => a.path.cmp(b.path) }
+    files.sort_by(mut written, |a, b| a.path.cmp(b.path))
     // A mode at a written file's path is the file's, and the rest are directories'.
     let dirs: Vec<files.ChangedMode> = []
     if f[5] != sdk.json.NONE_INDEX {

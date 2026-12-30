@@ -99,6 +99,10 @@ pub fn run(mut sh: shell.Shell, tree: shell.syntax.Tree, argv: [Vec<u8>]) -> Opt
 
 /// Looks a name up again. Returns false after a message if nothing has it.
 priv fn learn(mut sh: shell.Shell, name: [u8]) -> bool needs { shell.Host } fails { shell.Error } {
+    if name.is_empty() {
+        sh.fault("hash", [": not found"])
+        return false
+    }
     if shell.has_byte(name, '/') || shell.is_builtin(name) || sh.env.functions.has(name) { return true }
     let _ = remove(mut sh, name)
     if sh.look_path(name)? is .Some(found) {

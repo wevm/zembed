@@ -126,25 +126,7 @@ priv fn remote_bytes(mut v: Volume, path: [u8], size: u64, r: Request) needs { H
 }
 
 // A version names exact bytes, so an unchanged file keeps its version across calls.
-priv fn checksum(data: [u8]) -> u32 { (if SPEED { std.hash.crc32(data) } else { small_crc32(data) }) | 1 }
-
-// The remainder of each four bits by CRC-32's reflected polynomial, 0xedb88320.
-const NIBBLES: [u32; 16] = [
-    0x00000000, 0x1db71064, 0x3b6e20c8, 0x26d930ac,
-    0x76dc4190, 0x6b6b51f4, 0x4db26158, 0x5005713c,
-    0xedb88320, 0xf00f9344, 0xd6d6a3e8, 0xcb61b38c,
-    0x9b64c2b0, 0x86d3d2d4, 0xa00ae278, 0xbdbdf21c,
-]
-
-priv fn small_crc32(data: [u8]) -> u32 {
-    let crc: u32 = 0xffffffff
-    for byte in data {
-        crc ^= byte.to_u32()
-        crc = crc >> 4 ^ NIBBLES[(crc & 15).to_u64()]
-        crc = crc >> 4 ^ NIBBLES[(crc & 15).to_u64()]
-    }
-    crc ^ 0xffffffff
-}
+priv fn checksum(data: [u8]) -> u32 { crc32(data) | 1 }
 
 // The entry for a request that can read it, so a file past the read limit refuses.
 priv fn remote_stat(mut v: Volume, path: [u8]) -> Option<Stat> needs { Host } fails { Error } {

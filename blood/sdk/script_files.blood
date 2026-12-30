@@ -247,8 +247,10 @@ fn ScriptPass.record(mut p: ScriptPass, tape: Shared<Mutex<Bridge>>, reply: Scri
     }
 }
 
-/// Surrounds each file call of a journaled script. The other calls reach the runtime's backends.
+/// Surrounds each file call of a journaled script, whose volume is `traced`. The other calls reach the
+/// runtime's backends.
 layer Journaled(a: view Asking): files.Host needs { files.Host } {
+    fn mounts() -> bool { files.Host.mounts() }
     fn before(access: files.Access, request: files.Request) -> Option<files.Replay> fails { files.Error } { a.before(access, request)? }
     fn after(volume: files.Volume, result: Result<files.Reply, files.Error>) fails { files.Error } { a.after(volume, result)? }
 

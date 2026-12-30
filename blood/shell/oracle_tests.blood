@@ -1,28 +1,101 @@
-// Scripts whose output seq, rg 14.1.0, git 2.55.0 and jq 1.7 printed. The rows are those of the Zig tests
-// in src/sdk/root.test.zig at 3f7b3592.
+// Scripts whose output bash 5.2.37, GNU coreutils 9.7, sed 4.9 and diff, rg 14.1.0, git 2.55.0 and jq 1.7
+// printed. The rows are those of the Zig tests in src/sdk/root.test.zig at 669296ea.
 namespace shell
 
-const ORACLE_ROWS: [(str, str, str, str, str); 5] = [
+const ORACLE_ROWS: [(str, str, str, str, str); 23] = [
     ("seq 1; seq 50000 | wc -l\n/usr/bin/seq 50000 | wc -l\nseq 50000 | tail -n 1", "", "1\n50000\n50000\n50000\n", "", "0"),
     ("printf 'foo boo\\nbar oo\\n' > f\nrg -U 'o+' f; rg -nU 'oo\\nbar|oo' f", "", "foo boo\nbar oo\n1:foo boo\n2:bar oo\n", "", "0"),
     ("{\nexport GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@b GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@b\ngit init -q -b main r; cd r\ngit commit --amend; echo \"amend $$?\"\necho a > a; git add a; git commit -qm one\nmkdir -p .git/logs/refs; git rev-parse HEAD > .git/refs/stash\nprintf '%040d %s a <a@b> 1 +0000\\tx\\n' 0 $$(git rev-parse HEAD) > .git/logs/refs/stash\nfor c in show pop apply; do git stash $$c; echo \"stash $$c $$?\"; done\ngit rev-parse --short=50 HEAD | wc -c\n} 2>&1", "", "fatal: You have nothing to amend.\namend 128\nfatal: 'refs/stash@{0}' is not a stash-like commit\nstash show 128\nfatal: 'refs/stash@{0}' is not a stash-like commit\nstash pop 128\nfatal: 'refs/stash@{0}' is not a stash-like commit\nstash apply 128\n41\n", "", "0"),
     ("{\nexport GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@b GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@b\ngit init -q -b main r; git init -q -b main --bare b; cd r\necho a > a; git add a; git commit -qm one\ngit remote add o ../b; git push -q o main 2> /dev/null; cd ../b\nfor c in 'commit -a -m y' 'commit --amend -m y' 'checkout main' 'checkout -b x' \\\n    'switch -c x' 'add a' 'rm a' 'mv a b' 'restore a' stash 'stash list' 'rebase main' \\\n    status diff 'diff HEAD' 'grep a' 'ls-files -m' 'ls-files -o' 'ls-files -d'; do\n  said=$$(git $$c 2>&1); echo \"$$? $$said\"\ndone | sort | uniq -c\ngit ls-files; echo \"ls $$?\"; git log --format=%s\n} 2>&1", "", "     19 128 fatal: this operation must be run in a work tree\nls 0\none\n", "", "0"),
     ("jq -nc '[nan,1,nan,2]|sort, ([1,nan]|min), ([nan,1]|max), ([nan,nan,1]|unique|length)'\njq -nc '[nan<nan, nan==nan, nan>nan, 1<nan, nan<=nan, nan>=nan, nan!=nan, [nan]<[nan]]'\njq -nc '([nan,nan]|group_by(.)|length), ([nan,1]|sort_by(.)), ([[nan,1],[nan,0]]|sort)'\njq -nc '[range(40)|if . % 3 == 0 then nan else 40 - . end]|sort|.[14:18]'", "", "[null,null,1,2]\nnull\n1\n3\n[true,false,false,false,true,false,true,true]\n2\n[null,1]\n[[null,1],[null,0]]\n[2,3,5,6]\n", "", "0"),
+    ("shopt -s lastpipe\nexec <<END\none\ntwo\nthree\nEND\necho a | while read l; do [[ $${l:0:1e} == x ]]; done 2>/dev/null\nread x; echo \"$$? [$$x]\"\nfor i in 1 2; do echo b | { read y; break; }; done\nread x; echo \"$$? [$$x] $$i $$y\"\nf() { echo c | { read y; return 3; }; }\nf; echo $$?\nread x; echo \"$$? [$$x] $$y\"\necho d | cat", "", "0 [one]\n0 [two] 1 b\n3\n0 [three] c\nd\n", "", "0"),
+    ("f() { echo $$# $$2; }; f a b", "", "2 b\n", "", "0"),
+    ("mkdir z; cd z\ntouch -d @9223372036 last && stat -c %Y last\ntouch -d @-9223372036 first && stat -c %Y first\ntouch -d 2262-04-11T23:47:16Z iso && stat -c %Y iso\nfor t in @9223372037 @68719476736 @-9223372037 9999-01-01 2262-04-11T23:47:17Z '9999999999 days ago' '99999999999999 weeks'\ndo touch -d \"$$t\" q 2>&1; done\ntouch -t 999901010000 q 2>&1\nls", "", "9223372036\n-9223372036\n9223372036\ntouch: invalid date format ‘@9223372037’\ntouch: invalid date format ‘@68719476736’\ntouch: invalid date format ‘@-9223372037’\ntouch: invalid date format ‘9999-01-01’\ntouch: invalid date format ‘2262-04-11T23:47:17Z’\ntouch: invalid date format ‘9999999999 days ago’\ntouch: invalid date format ‘99999999999999 weeks’\ntouch: invalid date format ‘999901010000’\nfirst\niso\nlast\n", "", "0"),
+    ("if ''; then echo a; else echo $$?; fi", "", "127\n", "bash: line 1: : command not found\n", "0"),
+    ("exec 2>&1\nhash ''; echo $$?\ntest -v ''; echo $$?; [[ -v '' ]]; echo $$?; [[ -v '[1]' ]]; echo $$?\nset -o posix; '' a; echo $$?; f() { ''; }; f; echo $$?", "", "bash: line 2: hash: : not found\n1\n1\n1\n1\nbash: line 4: : command not found\n127\nbash: line 4: : command not found\n127\n", "", "0"),
+    ("echo a > f; cat '' f; echo $$?", "", "a\n1\n", "cat: '': No such file or directory\n", "0"),
+    ("exec 2>&1\nwait 0; echo $$?\ncd /work; pushd +0; pushd +-0; echo $$?\npushd --9223372036854775807; echo $$?\nset -- a b; shift 4294967296; echo $$? $$#\nshopt -s shift_verbose; shift 9223372036854775807; echo $$?\ncaller 4294967295; echo $$?", "", "bash: line 2: wait: pid 0 is not a child of this shell\n127\n/work\n/work\n0\nbash: line 4: pushd: directory stack empty\n1\n1 2\nbash: line 6: shift: 9223372036854775807: shift count out of range\n1\n1\n", "", "0"),
+    ("x=hello; echo $${x:1:9223372036854775807} $${x: -2:9223372036854775807}", "", "ello lo\n", "", "0"),
+    ("seq 5 | sed -n '4,+18446744073709551615p'\nseq 5 | sed -n '3,~18446744073709551615p' | wc -l\nseq 5 | sed -n '2,~4p' | tr '\\n' ' '", "", "4\n5\n3\n2 3 4 ", "", "0"),
+    ("seq 9 > a; seq 9 | sed '1d;9d' > b\ndiff -U 4294967295 a b | tail -n +3 | tr '\\n' ' '\ndiff -C 4294967295 a b | tail -n +3 | head -n 3 | tr '\\n' ' '", "", "@@ -1,9 +1,7 @@ -1  2  3  4  5  6  7  8 -9 *************** *** 1,9 **** - 1 ", "", "0"),
+    ("printf '%s\\n' nan -nan 1 -0 x inf -inf 0 | sort -g | tr '\\n' ' '\nprintf '%s\\n' nan -nan 1 -0 x inf -inf 0 | sort -gr | tr '\\n' ' '", "", "x -nan nan -inf -0 0 1 inf inf 1 0 -0 -inf nan -nan x ", "", "0"),
+    ("exec 2>&1\n300>&1 echo a; echo $$?\n{ echo b; } 1000000>&1; echo $$?\necho x > f; cat 300<f; echo $$?\n255>&1 echo c; 300>&- echo d", "", "bash: line 2: 1: Bad file descriptor\n1\nbash: line 3: 1: Bad file descriptor\n1\nbash: line 4: 300: Bad file descriptor\n1\nc\nd\n", "", "0"),
+    ("a=([9223372036854775807]=x y); echo $${#a[@]} $${a[-1]} $${a[9223372036854775807]}\nb[9223372036854775807]=1; b+=(2); echo $${#b[@]}\nb[-1]=3; echo $${b[9223372036854775807]}; unset 'b[-1]'; echo $${#b[@]}\nc=(1 2 3); c[-1]=9; echo $${c[@]} $${c[-3]}; c+=(4 [-1]=5); echo $${c[@]}", "", "2 x x\n2\n3\n1\n1 2 9 1\n1 2 9 5\n", "", "0"),
+    ("echo abcd | tr a-d '[x*3]y'; echo abcd | tr a-c 'xyz[-*]'", "", "xxxy\nxyzd\n", "", "0"),
+    ("printf %0200000d 7 | sed 's/0/힣/g' | tr 'Ā-￿' x | cut -c199998-", "", "xx7\n", "", "0"),
+    ("seq 400000 > f; rg -B 200000 zz f; rg -B 300000 '^400000$$' f | cksum\nseq 20 > s; rg -n -B 2 '^(5|6|12|20)$$' s | tr '\\n' ' '; echo\nrg -U '1\\n' f | cksum; rg -Un '9\\n1|7' s | tr '\\n' ' '; echo\ntr '\\n' ' ' < f > g; rg -Uo '9 ' g | wc -l", "", "1121926857 2100007\n3-3 4-4 5:5 6:6 -- 10-10 11-11 12:12 -- 18-18 19-19 20:20 \n2978388568 268889\n7:7 9:9 10:10 17:17 \n40000\n", "", "0"),
+    ("printf '%s\\n' -nan ' nan' 1 nan | sort -g | tr '\\n' ,; printf %5.1f, -nan; echo -nan | awk '{ print $$1 + 0 }'", "", " nan,-nan,nan,1,  nan,0\n", "", "0"),
+    ("pushd d >/dev/null; pushd --9223372036854775807; echo $$?; pushd +-9223372036854775808; echo $$?", "", "1\n1\n", "bash: line 1: pushd: --9223372036854775807: directory stack index out of range\nbash: line 1: pushd: +-9223372036854775808: directory stack index out of range\n", "0"),
 ]
 
-fn check_oracle(k: u64) {
-    let r = provide { files.Host.None, Commands.None } { replay(ORACLE_ROWS[k], .None) }
-    assert std.text.from_utf8_lossy(r.stdout) == ORACLE_ROWS[k].2
-    assert std.text.from_utf8_lossy(r.stderr) == ORACLE_ROWS[k].3
-    assert shell.number(r.status.to_i64()) == std.bytes.of_str(ORACLE_ROWS[k].4)
+fn check_oracle(rows: [u64]) {
+    for k in rows {
+        let r = provide { files.Host.None, Commands.None } { replay(ORACLE_ROWS[k], .None) }
+        assert std.text.from_utf8_lossy(r.stdout) == ORACLE_ROWS[k].2
+        assert std.text.from_utf8_lossy(r.stderr) == ORACLE_ROWS[k].3
+        assert shell.number(r.status.to_i64()) == std.bytes.of_str(ORACLE_ROWS[k].4)
+        assert !r.limited
+    }
 }
 
-test "a tool that the command hash finds waits on a full pipe" { check_oracle(0) }
+test "a tool that the command hash finds waits on a full pipe" { check_oracle([0]) }
 
-test "rg shows a line with two multiline matches once" { check_oracle(1) }
+test "rg shows a line with two multiline matches once" { check_oracle([1]) }
 
-test "git reports a commit or a stash without parents" { check_oracle(2) }
+test "git reports a commit or a stash without parents" { check_oracle([2]) }
 
-test "git refuses each work tree command in a bare repository" { check_oracle(3) }
+test "git refuses each work tree command in a bare repository" { check_oracle([3]) }
 
-test "jq orders a NaN below every number" { check_oracle(4) }
+test "a NaN has no sign" { check_oracle([21]) }
+
+test "jq orders a NaN below every number" { check_oracle([4]) }
+
+test "a last pipeline command that ends early gives back the shell's input" { check_oracle([5]) }
+
+test "a function with arguments that nests too deep ends with its limit" { check_oracle([6]) }
+
+test "touch refuses a time its files cannot hold" { check_oracle([7]) }
+
+test "inspect reports a command with an empty name" { check_oracle([8]) }
+
+test "an empty name is no command, variable or hashed tool" { check_oracle([9]) }
+
+test "cat reports an empty operand" { check_oracle([10]) }
+
+test "wait, pushd, shift and caller take numbers outside their range" { check_oracle([11, 22]) }
+
+test "a substring takes the longest length" { check_oracle([12]) }
+
+test "sed takes a range of any length" { check_oracle([13]) }
+
+test "diff takes a context longer than its files" { check_oracle([14]) }
+
+test "sort -g orders a NaN below every number" { check_oracle([15]) }
+
+test "a redirection refuses a descriptor past the table" { check_oracle([16]) }
+
+test "an array's index wraps past the largest one" { check_oracle([17]) }
+
+test "tr bounds the characters of a set and looks each up once" { check_oracle([18, 19]) }
+
+test "rg passes over its input once with -B and -U" { check_oracle([20]) }
+
+test "a set of tr or a call past its bound ends the script with its limit" {
+    for script in ["echo abc | tr a-c '[x*65536]y'", "f() { f a b; }; f a", "f() { f a b; }; x=1 f a"] {
+        let r = provide { files.Host.None, Commands.None } { replay((script.clone(), "", "", "", "0"), .None) }
+        assert r.limited
+    }
+}
+
+test "a width, a precision or a jq program past the memory of the run ends it" {
+    let scripts = [
+        "printf %4294967295d 1", "printf %.4294967295d 1", "printf %.4294967295f 1", "printf -v x %200000000s a", "seq -f %1000000000g 1"
+        "jq -n '[range(1e18)] | length'", "jq -n 'reduce range(1e18) as $$i (0; . + 1)'"
+        "seq 3 > a; seq 2 4 > b; diff -y -W 4294967295 a b > c"
+    ]
+    for script in scripts {
+        let r = provide { files.Host.None, Commands.None } { replay((script.clone(), "", "", "", "0"), .None) }
+        assert r.limited
+        assert std.text.from_utf8_lossy(r.stderr) == "bash: line 1: out of memory\n"
+    }
+}

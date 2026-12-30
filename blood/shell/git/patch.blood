@@ -60,7 +60,7 @@ pub fn renames(pairs: [Pair]) -> Vec<Pair> {
         if m < pairs.len() { p.from = .Some(pairs[m].path.clone()); p.old = pairs[m].old }
         out.push(p)
     }
-    out.sort_by({ x, y => std.bytes.cmp(x.path, y.path) })
+    files.sort_by(mut out, |x, y| std.bytes.cmp(x.path, y.path))
     out
 }
 

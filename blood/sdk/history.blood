@@ -56,7 +56,7 @@ fn header(kind: Kind, len: u64) -> Vec<u8> {
 
 /// The name Git gives an object: the SHA-1 of its header and its bytes.
 pub fn name(kind: Kind, data: [u8]) -> [u8; 20] {
-    sdk.sha1.digest(header(kind, data.len()), data)
+    files.sha1.digest(header(kind, data.len()), data)
 }
 
 fn hex_digit(b: u8) -> Option<u8> {
@@ -289,7 +289,7 @@ fn push_octal(mut out: Vec<u8>, n: u32) {
 /// A tree object of `entries`, in the order Git keeps them.
 pub fn tree_text(move entries: Vec<Entry>) -> Vec<u8> {
     let list = move entries
-    list.sort_by { a, b => before(a, b) }
+    files.sort_by(mut list, |a, b| before(a, b))
     let out: Vec<u8> = []
     for e in list {
         push_octal(mut out, e.mode)
@@ -398,6 +398,6 @@ pub fn push_staged(mut out: Vec<u8>, path: [u8], mode: u32, size: u32, oid: [u8;
 }
 
 pub fn index_finish(mut out: Vec<u8>) {
-    let sum = sdk.sha1.digest(out, [])
+    let sum = files.sha1.digest(out, [])
     out.push_bytes(sum)
 }

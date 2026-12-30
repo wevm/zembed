@@ -2,6 +2,6 @@
 // `js/features.blood`, since a page downloads every byte.
 namespace files
 
-/// Checksums run through std's tables, which take 20 KB that no packer compresses. A build without
-/// them computes the same CRC-32 four bits at a time.
-const SPEED: bool = true
+/// Checksums and hashes run through std's tables and unrolled rounds, which take 18 KB for CRC-32,
+/// 11 KB for SHA-1 and 36 KB for SHA-512. A build without them computes the same in loops.
+pub const SPEED: bool = true

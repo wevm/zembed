@@ -1,0 +1,50 @@
+// A stable sort in the size that `SPEED` allows. Each comparison that std sorts by compiles the sort
+// again, 5 KB of Wasm, and the programs here sort by some thirty.
+namespace files
+
+/// Sorts `items` by `cmp`. Equal items keep their order.
+pub fn sort_by<T>(mut items: [T], cmp: |T, T| -> std.Ordering) {
+    if SPEED { std.slice.sort_by(mut items, cmp) } else { small_sort_by(mut items, cmp) }
+}
+
+/// Sorts `items` by `cmp`, where equal items can change places.
+fn sort_unstable_by<T>(mut items: [T], cmp: |T, T| -> std.Ordering) {
+    if SPEED { std.slice.sort_unstable_by(mut items, cmp) } else { small_sort_by(mut items, cmp) }
+}
+
+/// Merges runs of indices, each round twice as long, and then moves every item once.
+fn small_sort_by<T>(mut items: [T], cmp: |T, T| -> std.Ordering) {
+    let n = items.len()
+    let order: Vec<u64> = Vec.with_capacity(n)
+    for i in 0..n { order.push(i) }
+    let width: u64 = 1
+    while width < n {
+        let merged: Vec<u64> = Vec.with_capacity(n)
+        let from: u64 = 0
+        while from < n {
+            let middle = std.num.min(from + width, n)
+            let end = std.num.min(middle + width, n)
+            let a = from
+            let b = middle
+            while a < middle || b < end {
+                let second = a == middle || b < end && cmp(items[order[b]], items[order[a]]) == .Less
+                merged.push(if second { order[b] } else { order[a] })
+                if second { b += 1 } else { a += 1 }
+            }
+            from = end
+        }
+        order = merged
+        width *= 2
+    }
+    for i in 0..n {
+        // The items of a cycle change places until the first one is where it goes.
+        let at = i
+        while order[at] != i {
+            let next = order[at]
+            std.slice.swap(mut items, at, next)
+            order[at] = at
+            at = next
+        }
+        order[at] = at
+    }
+}

@@ -117,7 +117,7 @@ fn compare_paths(tools: Vec<sdk.Tool>, a: Entry, b: Entry) -> std.Ordering {
 
 fn by_path(tools: Vec<sdk.Tool>, entries: Vec<Entry>) -> Vec<Entry> {
     let out = entries.clone()
-    out.sort_by { a, b => compare_paths(tools, a, b) }
+    files.sort_by(mut out, |a, b| compare_paths(tools, a, b))
     out
 }
 
@@ -171,7 +171,7 @@ fn rank(tools: Vec<sdk.Tool>, entries: Vec<Entry>, terms: Vec<Vec<u8>>) -> Vec<E
         if scores[i] <= 0.0 { continue }
         scored.push((entries[i], scores[i] * (1.0 + 0.5 / std.num.max(1, documents[i].name_words).to_f64())))
     }
-    scored.sort_by { a, b => if a.1 > b.1 { .Less } else if a.1 < b.1 { .Greater } else { compare_paths(tools, a.0, b.0) } }
+    files.sort_by(mut scored, |a, b| if a.1 > b.1 { .Less } else if a.1 < b.1 { .Greater } else { compare_paths(tools, a.0, b.0) })
     let out: Vec<Entry> = []
     for s in scored { out.push(s.0) }
     out

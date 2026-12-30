@@ -262,7 +262,7 @@ priv fn Heap.splice(mut h: Heap, s: Span, lo: u64, hi: u64, new: Span) -> Span f
 /// Deletes the values at each path, the last in jq's order first.
 fn Heap.delete_paths(mut h: Heap, v: Value, paths: Span) -> Value fails { Stop } {
     let sorted = h.list(paths).to_vec()
-    sorted.sort_by({ x, y => h.sort_order(y, x) })
+    files.sort_by(mut sorted, |x, y| h.sort_order(y, x))
     let at = v
     for p in sorted {
         let .Array(path) = p else { fail h.raise(["Path must be specified as an array"]) }
@@ -374,7 +374,7 @@ fn Heap.contains(mut h: Heap, x: Value, y: Value) -> bool fails { Stop } {
 
 fn Heap.sort(mut h: Heap, s: Span) -> Span fails { Stop } {
     let out = h.list(s).to_vec()
-    out.sort_by({ x, y => h.sort_order(x, y) })
+    files.sort_by(mut out, |x, y| h.sort_order(x, y))
     h.put_list(out)?
 }
 
@@ -383,6 +383,6 @@ fn Heap.order_by(h: Heap, by: Span) -> Vec<u32> {
     let out: Vec<u32> = []
     for i in 0..by.n { out.push(i) }
     let keys = h.list(by)
-    out.sort_by({ x, y => h.sort_order(keys[x], keys[y]) })
+    files.sort_by(mut out, |x, y| h.sort_order(keys[x], keys[y]))
     out
 }

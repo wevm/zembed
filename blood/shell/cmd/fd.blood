@@ -607,7 +607,7 @@ pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { shell.Host } fail
             return 1
         }
     }
-    std.slice.sort_by(mut hits, |a, b| path_order(a.path, b.path))
+    files.sort_by(mut hits, |a, b| path_order(a.path, b.path))
     finish(mut sh, o, hits, implicit)?
 }
 

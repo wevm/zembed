@@ -392,6 +392,8 @@ priv fn Inspector.stand(ins: Inspector, mut sh: shell.Shell) {
 /// Why the file a name resolves to may differ when the command runs: the working directory is unknown,
 /// or an earlier command may create a file PATH finds first.
 priv fn Inspector.depends(ins: Inspector, mut sh: shell.Shell, name: [u8]) -> Option<Reason> {
+    // An empty name searches nothing.
+    if name.is_empty() { return .None }
     let lost = ins.state.cwd is .None
     if shell.has_byte(name, '/') {
         if name[0] != '/' && lost { return .Some(.Directory) }

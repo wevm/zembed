@@ -99,12 +99,12 @@ pub fn Overlay.changes(mut o: Overlay) -> Changes needs { Host } fails { Error }
         o.upper.append_data(reply, mut data)
         if link { out.links.push(ChangedLink { path, target: data }) } else { out.files.push(ChangedFile { path, data, mode }) }
     }
-    out.files.sort_unstable_by { a, b => std.bytes.cmp(a.path, b.path) }
-    out.directories.sort_unstable_by { a, b => std.bytes.cmp(a, b) }
-    out.deleted.sort_unstable_by { a, b => std.bytes.cmp(a, b) }
-    out.links.sort_unstable_by { a, b => std.bytes.cmp(a.path, b.path) }
-    out.modes.sort_unstable_by { a, b => std.bytes.cmp(a.path, b.path) }
-    out.moved.sort_unstable_by { a, b => std.bytes.cmp(a.to, b.to) }
+    sort_unstable_by(mut out.files, |a, b| std.bytes.cmp(a.path, b.path))
+    sort_unstable_by(mut out.directories, |a, b| std.bytes.cmp(a, b))
+    sort_unstable_by(mut out.deleted, |a, b| std.bytes.cmp(a, b))
+    sort_unstable_by(mut out.links, |a, b| std.bytes.cmp(a.path, b.path))
+    sort_unstable_by(mut out.modes, |a, b| std.bytes.cmp(a.path, b.path))
+    sort_unstable_by(mut out.moved, |a, b| std.bytes.cmp(a.to, b.to))
     out.version = o.lower_version()?
     out
 }
@@ -301,7 +301,7 @@ pub fn Overlay.merge(mut o: Overlay, theirs: Changes, base: Changes) -> Merge ne
     collect(theirs, mut paths)
     collect(base, mut paths)
     collect(own, mut paths)
-    paths.sort_unstable_by { x, y => std.bytes.cmp(x, y) }
+    sort_unstable_by(mut paths, |x, y| std.bytes.cmp(x, y))
     let out = Merge { version: current }
     for i in 0..paths.len() {
         if i != 0 && paths[i - 1] == paths[i] { continue }

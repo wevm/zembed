@@ -137,6 +137,10 @@ struct Printf {
     stop: bool = false
     /// The output goes to standard output, so a message follows what the format printed before.
     flush: bool = false
+    /// The bytes that the output can hold.
+    limit: u64
+    /// The output would pass `limit`, which ends the run.
+    full: bool = false
 }
 
 priv fn Printf.arg(mut p: Printf) -> Option<Vec<u8>> {
@@ -145,8 +149,17 @@ priv fn Printf.arg(mut p: Printf) -> Option<Vec<u8>> {
     .Some(p.args[p.next - 1].clone())
 }
 
+/// Whether the output has room for `n` bytes more. Without it the format ends here.
+priv fn Printf.fits(mut p: Printf, n: u64) -> bool {
+    if n <= p.limit.saturating_sub(p.o.len()) { return true }
+    p.full = true
+    p.stop = true
+    false
+}
+
 /// Appends `body` in the width of `spec`.
 priv fn Printf.pad(mut p: Printf, spec: PrintSpec, body: [u8], zero_ok: bool) {
+    if !p.fits(std.num.max(spec.width, body.len())) { return }
     let fill = spec.width.saturating_sub(body.len())
     if fill == 0 { return p.o.push_bytes(body) }
     if spec.minus {
@@ -221,6 +234,7 @@ priv fn Shell.printf_integer(mut sh: Shell, mut p: Printf, spec: PrintSpec, conv
     if spec.precision is .Some(n) {
         if n == 0 && mag == 0 { digits.clear() }
         if digits.len() < n {
+            if !p.fits(n) { return }
             let long: Vec<u8> = Vec.filled(n - digits.len(), '0')
             long.push_bytes(digits)
             digits = long
@@ -244,6 +258,7 @@ priv fn Shell.printf_float(mut sh: Shell, mut p: Printf, spec: PrintSpec, conv: 
             strto_int(t, false).bits.to_i64().to_f64()
         }
     }
+    if v.is_finite() && !p.fits(spec.precision ?? 0) { return }
     let body = format_float(v, conv, spec.precision ?? 6, spec.alt)
     let sign: [u8] = if !(v >= 0.0) || v.to_bits() >> 63 != 0 { "" } else if spec.plus { "+" } else if spec.space { " " } else { "" }
     p.pad(spec, concat([sign, body[..]]), v.is_finite())
@@ -443,8 +458,9 @@ pub fn Shell.builtin_printf(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -
         return .Some(2)
     }
     let fmt = argv[i][..]
-    let p = Printf { args: argv[i + 1..].to_vec(), flush: target is .None }
+    let p = Printf { args: argv[i + 1..].to_vec(), flush: target is .None, limit: sh.memory / 4 }
     for _ in 0u64..1 << 20 {
+        if !p.fits(fmt.len()) { break }
         let before = p.next
         let at: u64 = 0
         while at < fmt.len() && !p.stop {
@@ -456,6 +472,7 @@ pub fn Shell.builtin_printf(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -
         }
         if p.stop || p.next == p.args.len() || p.next == before { break }
     }
+    if p.full { fail .OutOfMemory }
     let .Some(name) = target else {
         sh.write(1, p.o)?
         return .Some(p.status)

@@ -110,7 +110,8 @@ priv fn Shell.is_set(mut sh: Shell, raw: [u8]) -> bool needs { Host } fails { Er
         name = raw[..open]
         key = .Some(raw[open + 1..raw.len() - 1].to_vec())
     }
-    if !name.is_empty() && (name.len() == 1 || is_digit(name[0])) {
+    if name.is_empty() { return false }
+    if name.len() == 1 || is_digit(name[0]) {
         if parse_u32(name) is .Some(n) { return n.to_u64() <= sh.env.positional.len() }
     }
     if key is .None && sh.resolve_ref(name).key is .Some(_) { return false }

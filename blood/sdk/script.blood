@@ -110,6 +110,10 @@ struct ScriptPass {
     /// The script runs as `sh.exec` does.
     exec: bool = false
     live: bool = false
+    /// A live shell runs a command inside a utility that keeps no frames, so no call can wait.
+    held: bool = false
+    /// The shell only reads a script, so no command reaches the runtime.
+    surveys: bool = false
     /// The script answers a call of an engine, whose scheduler settles the tape in order.
     nested: bool = false
     /// The commands the script leaves to the host.
@@ -151,6 +155,7 @@ fn ScriptPass.stop(mut p: ScriptPass, failure: Option<Error>) {
 /// left out, which reads as `null`.
 fn ScriptPass.request(mut p: ScriptPass, tape: Shared<Mutex<Bridge>>, kind: CallKind, name: [u8], input: [u8]) -> Option<ScriptReply> fails { Error } {
     if p.live {
+        if p.held { return .Some(ScriptReply { value: b"\"cannot wait inside another command\"".to_vec(), failed: true }) }
         if p.answer.is_some() { return std.mem.replace(mut p.answer, .None) }
         assert p.waits.is_none()
         return p.issue(tape, kind, name, input)?
@@ -304,11 +309,11 @@ fn Asking.stopped(a: Asking) -> bool { a.pass.with_mutex { mut p => p.stopped } 
 fn Asking.waits(a: Asking) -> bool { a.pass.with_mutex { mut p => p.stopped || p.waits.is_some() } }
 
 /// Answers a command. None when the script waits for the answer, its slice ended in the `python3` that
-/// `nested` holds, or its pass ended. `apart` marks a command that a utility runs, which no live
-/// script can wait for.
+/// `nested` holds, or its pass ended. `apart` marks a command that a utility runs.
 fn Asking.execute(a: Asking, call: shell.Call, apart: bool, mut nested: Vec<Nested>, mut tree: Vec<files.Volume>) -> Option<shell.Answer> needs { Host, files.Host } {
-    let (stopped, exec, left, live, py) = a.pass.with_mutex { mut p =>
-        (p.stopped, p.exec, contains(p.left, call.argv[0]), p.live, contains(p.job.grants.languages, "py"))
+    let (stopped, exec, left, py) = a.pass.with_mutex { mut p =>
+        p.held = apart && p.live
+        (p.stopped, p.exec, contains(p.left, call.argv[0]), contains(p.job.grants.languages, "py"))
     }
     if stopped { return .None }
     let done: Result<Option<shell.Answer>, Error> = if left {
@@ -318,7 +323,7 @@ fn Asking.execute(a: Asking, call: shell.Call, apart: bool, mut nested: Vec<Nest
         if tree.is_empty() { tree.push(files.Volume.new()) }
         try a.run_python(call, apart, mut nested, mut tree[0])
     } else {
-        try a.dispatch(call, exec, live && apart, mut tree)
+        try a.dispatch(call, exec, mut tree)
     }
     match move done {
         .Ok(.Some(answer)) => .Some(answer),
@@ -333,13 +338,12 @@ fn Asking.execute(a: Asking, call: shell.Call, apart: bool, mut nested: Vec<Nest
     }
 }
 
-fn Asking.dispatch(a: Asking, call: shell.Call, exec: bool, alone: bool, mut tree: Vec<files.Volume>) -> Option<shell.Answer> needs { files.Host } fails { Error } {
+fn Asking.dispatch(a: Asking, call: shell.Call, exec: bool, mut tree: Vec<files.Volume>) -> Option<shell.Answer> needs { files.Host } fails { Error } {
     let name: [u8] = call.argv[0]
-    if a.registered(name) { return a.call_tool(call, alone)? }
+    if a.registered(name) { return a.call_tool(call)? }
     if name == b"curl" && a.registered("net.fetch") {
         match shell.curl_command(call.argv) {
             .Get { url, quiet, show_error, fail_on_error, output } => {
-                if alone { return .Some(.Unknown) }
                 let asked = Curl { url, shown: !quiet || show_error, fails: fail_on_error, output }
                 return a.fetch(call, asked, mut tree)?
             },
@@ -384,10 +388,9 @@ fn Asking.ask(a: Asking, call: shell.Call) -> Option<shell.Answer> fails { Error
 /// A tool named as a command takes the input JavaScript gives it: its one argument read as JSON or,
 /// when it is not JSON, as text. Text prints as it is, another result as JSON, and `null` prints
 /// nothing. A loop that reads its lines from standard input keeps them.
-fn Asking.call_tool(a: Asking, call: shell.Call, alone: bool) -> Option<shell.Answer> fails { Error } {
+fn Asking.call_tool(a: Asking, call: shell.Call) -> Option<shell.Answer> fails { Error } {
     let name: [u8] = call.argv[0]
     if call.argv.len() > 2 { return .Some(answered(call, 2, "", [name, ": takes one argument, as JSON or text\n"], true)) }
-    if alone { return .Some(.Unknown) }
     let input: Vec<u8> = []
     if call.argv.len() == 2 {
         if sdk.json.valid(call.argv[1]) { input = call.argv[1].clone() } else { sdk.json.push_text(mut input, call.argv[1]) }
@@ -505,9 +508,9 @@ fn ScriptRun.finish(move s: ScriptRun) -> Ran fails { Error } {
 }
 
 /// Runs one slice of the script, and answers its calls. A live script that waits goes on once the
-/// answer is there. The caller holds the volume's lock.
+/// answer is there. The caller holds the volume's lock and provides `Journaled`.
 fn Asking.slice(a: Asking, mut s: ScriptRun, mut tree: files.Volume) -> SliceEnd needs { Host, files.Host } {
-    if s.shell.is_empty() { a.python_slice(mut s.python[0], false, mut tree) } else { a.shell_slice(mut s.shell[0], mut tree) }
+    if s.shell.is_empty() { a.python_slice(mut s.python[0], mut tree) } else { a.shell_slice(mut s.shell[0], mut tree) }
 }
 
 fn Asking.shell_slice(a: Asking, mut s: ShellRun, mut tree: files.Volume) -> SliceEnd needs { Host, files.Host } {
@@ -546,15 +549,20 @@ fn Asking.shell_slice(a: Asking, mut s: ShellRun, mut tree: files.Volume) -> Sli
     }
 }
 
-/// Answers the commands that run inside a utility.
+/// Answers the commands that run inside a utility. Every caller of the shell provides this layer over
+/// `Journaled`, since each other pair of layers compiles the whole shell again: 600 KB of Wasm.
 layer Called(a: view Asking): shell.Commands needs { Host, files.Host } {
     fn run(call: shell.HostCall, mut volume: Vec<files.Volume>) -> shell.HostReply {
+        let surveys = a.pass.with_mutex { mut p => p.surveys }
+        if surveys { return shell.HostReply { status: .None } }
         let asked = shell.Call {
             argv: call.argv.clone(), cwd: call.cwd.clone(), stdin: call.stdin.clone(), env: call.env.clone(), fuel: call.fuel
             memory: std.num.min(call.memory, 4294967295).to_u32(), room: call.room
         }
         let nested: Vec<Nested> = []
-        match move a.execute(asked, true, mut nested, mut volume) {
+        let answer = a.execute(asked, true, mut nested, mut volume)
+        a.pass.with_mutex { mut p => p.held = false }
+        match move answer {
             .None => shell.HostReply { status: .None, stopped: true },
             .Some(.Unknown) => shell.HostReply { status: .None },
             .Some(.Ran { status, stdout, stderr, fuel, unread }) => shell.HostReply { status: .Some(status), stdout, stderr, unread, fuel: .Some(fuel) },

@@ -11,21 +11,18 @@ struct Options { complement: bool = false, delete: bool = false, squeeze: bool =
 struct Set { items: Vec<u32> = [], fill: Option<u64> = Option.None, fill_char: u32 = 0 }
 
 /// A map from characters to characters.
-struct Table { fast: [Option<u32>; 256], keys: Vec<u32> = [], values: Vec<u32> = [] }
+struct Table { fast: [Option<u32>; 256], rest: std.Map<u32, u32> = std.Map.new() }
 
 priv fn table() -> Table { Table { fast: [Option.None; 256] } }
 
 priv fn Table.put(mut t: Table, key: u32, value: u32) {
     if key < 256 { t.fast[key] = .Some(value); return }
-    for i in 0..t.keys.len() { if t.keys[i] == key { t.values[i] = value; return } }
-    t.keys.push(key)
-    t.values.push(value)
+    t.rest.insert(key, value)
 }
 
 priv fn Table.at(t: Table, key: u32) -> Option<u32> {
     if key < 256 { return t.fast[key] }
-    for i in 0..t.keys.len() { if t.keys[i] == key { return .Some(t.values[i]) } }
-    .None
+    (try t.rest.get(key)).ok()
 }
 
 priv fn Table.has(t: Table, key: u32) -> bool { t.at(key) is .Some(_) }
@@ -33,7 +30,7 @@ priv fn Table.has(t: Table, key: u32) -> bool { t.at(key) is .Some(_) }
 /// Whether the map has only ASCII keys.
 priv fn Table.ascii(t: Table) -> bool {
     for c in 128u64..256 { if t.fast[c] is .Some(_) { return false } }
-    t.keys.is_empty()
+    t.rest.is_empty()
 }
 
 priv fn members(items: [u32]) -> Table {
@@ -207,6 +204,7 @@ priv fn expand(mut sh: shell.Shell, s: [u8], second: bool) -> Option<Set> needs 
         if (hi - lo).to_u64() > MAX_SET { fail .Limit }
         for c in lo..hi + 1 { set.items.push(c) }
     }
+    if set.items.len() > MAX_SET { fail .Limit }
     .Some(set)
 }
 
