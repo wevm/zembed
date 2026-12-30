@@ -8739,3 +8739,13 @@ test "py: a power of 0, 1 or -1 takes no time for its exponent" {
         \\
     , "");
 }
+
+test "py: an empty bytes repeated takes no time for its count" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // CPython 3.13 printed this. One step for each repetition would take minutes.
+    try expectPython(box.py,
+        \\n = 10 ** 12
+        \\print(b"" * n, bytearray() * n, "" * n, () * n, [] * n, b"ab" * 0, bytearray(b"ab") * 2)
+    , 0, "b'' bytearray(b'')  () [] b'' bytearray(b'abab')\n", "");
+}
