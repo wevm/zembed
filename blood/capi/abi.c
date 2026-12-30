@@ -34,18 +34,22 @@ uint64_t zembed_seed(void);
 #endif
 #endif
 
+#if defined(__wasm__)
+// A trap in a Wasm module ends the call by itself.
+#define abort __builtin_trap
+#define CHECK() do {} while (0)
+#else
 extern int32_t zembed_last_trap_code(void);
 extern const char *zembed_last_trap_msg(void);
 
 static void stop(void) {
-#if !defined(__wasm__)
   const char *text = zembed_last_trap_msg();
   fprintf(stderr, "zembed: %s\n", text == NULL ? "trap" : text);
-#endif
   abort();
 }
 
 #define CHECK() do { if (zembed_last_trap_code() != 0) stop(); } while (0)
+#endif
 
 // One host record. Each handle and each job of its runtime holds a share.
 typedef struct {

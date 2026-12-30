@@ -2,8 +2,8 @@
 // numbers, not function pointers, so each record gets callbacks that call the imports of the
 // module "zembed" with the host's own number.
 //
-// Departures from src/abi/exports.zig: an upload and a span read each copy the bytes once more,
-// through one buffer of this file. `zcc_unpack` is absent, since no packer runs on this module.
+// Departure from src/abi/exports.zig: an upload and a span read each copy the bytes once more,
+// through one buffer of this file.
 #define IMPORT(name) __attribute__((import_module("zembed"), import_name(#name))) name
 #define EXPORT(name) __attribute__((export_name(#name))) name
 
@@ -15,6 +15,39 @@ int32_t IMPORT(host_sync)(uint32_t context, const zembed_str *name, const zembed
 void IMPORT(host_upload)(uint8_t *dest, uint32_t start, uint32_t len);
 uint32_t IMPORT(host_backend)(uint32_t context, uint32_t op, const uint8_t *path, uint32_t path_len, const uint8_t *arg, uint32_t arg_len,
                               zembed_sink *sink);
+
+// The count in a token's nibble, with its extension bytes.
+static uint32_t js_count(const uint8_t *data, uint32_t *in, uint32_t nibble) {
+  uint32_t count = nibble;
+  if (nibble != 15) return count;
+  uint8_t more;
+  do {
+    more = data[(*in)++];
+    count += more;
+  } while (more == 255);
+  return count;
+}
+
+// The packer (`tools/pack.zig`) makes this the start function and removes its export. It expands
+// the data segments in place, which start above the 16 MiB stack, and calls nothing that reads
+// them.
+void EXPORT(zcc_unpack)(void) {
+  uint8_t *data = (uint8_t *)((uintptr_t)16 << 20);
+  uint32_t in, end, out = 0;
+  __builtin_memcpy(&in, data, 4);
+  __builtin_memcpy(&end, data + 4, 4);
+  while (in < end) {
+    uint32_t token = data[in++];
+    uint32_t literals = js_count(data, &in, token >> 4);
+    __builtin_memmove(data + out, data + in, literals);
+    in += literals;
+    out += literals;
+    uint32_t offset = data[in] | (uint32_t)data[in + 1] << 8;
+    in += 2;
+    uint32_t len = 4 + js_count(data, &in, token & 15);
+    for (uint32_t i = 0; i < len; i++, out++) data[out] = data[out - offset];
+  }
+}
 
 #define NUMBER(context) ((uint32_t)(uintptr_t)(context))
 static double js_wall(void *context) { return host_wall(NUMBER(context)); }
@@ -39,8 +72,18 @@ static uint8_t *js_reserve(void *context, uint32_t len) {
   return js_room;
 }
 
-// Reserves `len` bytes for a call's input, aligned for a string or a buffer.
-void *EXPORT(zembed_alloc)(size_t len) { return malloc(len ? len : 1); }
+extern void __wasm_call_ctors(void);
+
+// Reserves `len` bytes for a call's input, aligned for a string or a buffer. Every call that
+// passes one starts here, so the first runs the module's constructors.
+void *EXPORT(zembed_alloc)(size_t len) {
+  static bool ready;
+  if (!ready) {
+    ready = true;
+    __wasm_call_ctors();
+  }
+  return malloc(len ? len : 1);
+}
 void EXPORT(zembed_dealloc)(void *ptr, size_t len) {
   (void)len;
   free(ptr);
