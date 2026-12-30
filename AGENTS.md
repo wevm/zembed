@@ -428,6 +428,8 @@ blood/apps/             the programs: zembed-cell and the oracle tools
 - **Pass state down as `mut vm: Vm`.** There are no mutable globals (G:ffi, Exports). A handle that lives between C calls is a `std.hot.try_box_new_shared` box behind an opaque `u64`.
 - **Copy scalars out before a mutation.** A live view blocks writes to its place (G:ownership, rule 4). Offsets are `Copy`, so read the offset, end the view, then write.
 - **Borrow first, move second, clone last** (G:ownership, Clone ladder). `v.get(i)`, `Map.get`, `Vec.slice` and `Vec.filter` clone. Use `v[i]`, `get_view`, range slices and `retain`.
+- **Never pass a field of a returned view to a call.** `f(vars.at(i).items)` copies the whole field, also with `[..]`. A copy per append took a 50,000-element shell array from 0.25 to 72 s. Pass the place, `vars.map.entries[i].value.items`, or bind the view with `let` first.
+- **Run the whole benchmark before a port merges.** Tests and vectors compare results, not time, so they passed on that array.
 - **Take `[T]`, `[u8]` or `str` parameters**, not `Vec<T>` (ST 1).
 - **Reuse buffers with `clear()`** and reserve with `with_capacity`. Prove a hot path allocation-free with `@budget(max_heap_allocs: 0)` on a private test wrapper, since a budget stops inlining (G:perf).
 - **Annotate string slices** as `let tail: view str = s[a..b]`. Without the annotation Blood builds an owned `str` (TRAP).

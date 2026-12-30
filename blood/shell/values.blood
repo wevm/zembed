@@ -546,7 +546,7 @@ priv fn Shell.set_element(mut sh: Shell, name: [u8], key: [u8], value: [u8]) nee
     let index = sh.arith(key)?
     let at = sh.env.vars.ensure(name)
     if index < 0 {
-        index = index.wrapping_add(after(sh.env.vars.at(at).items))
+        index = index.wrapping_add(sh.env.vars.after(at))
         if index < 0 {
             sh.report([name, "[", key, "]: bad array subscript"])
             fail .Expansion

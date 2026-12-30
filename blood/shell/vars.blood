@@ -208,6 +208,9 @@ pub fn Vars.find_near(s: Vars, name: [u8], near: u64) -> Option<u64> {
 @inline
 pub fn Vars.at(s: Vars, i: u64) -> view Var { s.map.entries[i].value }
 
+/// `after` for variable `i`. It reads the table's place, since a field of `at(i)` copies as an argument.
+pub fn Vars.after(s: Vars, i: u64) -> i64 { after(s.map.entries[i].value.items) }
+
 @inline
 pub fn Vars.name(s: Vars, i: u64) -> [u8] { s.map.entries[i].key }
 
