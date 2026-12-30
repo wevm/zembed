@@ -42,6 +42,7 @@ int32_t zb_job_answers(uint64_t job, uint64_t reply);
 int32_t zb_declarations(uint64_t view, uint64_t reply);
 int32_t zb_exec(uint64_t view, const uint8_t *source, size_t source_len, const uint8_t *options, size_t options_len, uint64_t *out);
 int32_t zb_sh(uint64_t view, const uint8_t *source, size_t source_len, uint64_t *out);
+int32_t zb_py(uint64_t view, const uint8_t *source, size_t source_len, const uint8_t *options, size_t options_len, uint64_t *out);
 int32_t zb_sh_inspect(uint64_t view, const uint8_t *source, size_t source_len, const uint8_t *options, size_t options_len, uint64_t reply);
 int32_t zb_invoke(uint64_t view, const uint8_t *name, size_t name_len, const uint8_t *input, size_t input_len, uint64_t *out);
 int32_t zb_job_step(uint64_t job, uint64_t reply);

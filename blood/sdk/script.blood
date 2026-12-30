@@ -1,4 +1,4 @@
-// Ports `Pass` of src/sdk/script.zig at 6818f0cd: what a shell script asks of the runtime while
+// Ports `Pass` of src/sdk/script.zig at 3f7b3592: what a script asks of the runtime while
 // it runs, and the journal that repeats a script up to its next call without an answer.
 //
 // A script runs in one of two ways. A journaled script keeps no interpreter while it waits. Its
@@ -6,9 +6,10 @@
 // the earlier passes made, failed writes included, so no effect happens twice. A live script,
 // whose cell no checkpoint and no replay needs, keeps its interpreter in place.
 //
-// `Asking` holds what a script's calls share. The shell reaches it through two layers: `Journaled`
-// surrounds each file call of a journaled pass, and `Called` answers a command that a utility
-// runs, as `awk`'s `system` does. `Asking.slice` answers the script's own commands.
+// `Asking` holds what a script's calls share. An interpreter reaches it through two layers:
+// `Journaled` surrounds each file call of a journaled pass, and `Called` answers a command that a
+// shell's utility runs, as `awk`'s `system` does. `Asking.slice` answers the script's own calls.
+// python_runs.blood holds what Python alone needs.
 namespace sdk
 
 /// The most commands one script leaves to the host.
@@ -123,10 +124,17 @@ struct ScriptPass {
     waits: Option<(CallKind, Call)> = .None
     /// The answer a live script's command goes on with.
     answer: Option<ScriptReply> = .None
-    /// The roots a file that `curl` writes may lie under, and the time it takes.
+    /// The view's files: whether it has any, its directory and the roots it reads and writes.
+    files: bool = false
+    cwd: Vec<u8> = []
     read: Vec<u8> = []
     write: Vec<u8> = []
+    /// The time a written file takes. A journaled pass has none, so it repeats alike.
     time: i64 = 0
+    /// The `NAME=VALUE` strings Python's `os.environ` holds.
+    environ: Vec<Vec<u8>> = []
+    /// The script's level in the runtime's call tree.
+    depth: u32 = 0
     /// The quoted digest of the file call that runs.
     file: Vec<u8> = []
     stopped: bool = false
@@ -292,12 +300,26 @@ fn Runtime.answers(rt: Runtime, job: Job, name: [u8]) -> bool {
 
 fn Asking.stopped(a: Asking) -> bool { a.pass.with_mutex { mut p => p.stopped } }
 
-/// Answers a command. None when the script waits for the answer, or its pass ended. `apart` marks a
-/// command that a utility runs, which no live script can wait for.
-fn Asking.execute(a: Asking, call: shell.Call, apart: bool, mut tree: Vec<files.Volume>) -> Option<shell.Answer> needs { files.Host } {
-    let (stopped, exec, left, live) = a.pass.with_mutex { mut p => (p.stopped, p.exec, contains(p.left, call.argv[0]), p.live) }
+/// Whether the script waits for an answer, or its pass ended.
+fn Asking.waits(a: Asking) -> bool { a.pass.with_mutex { mut p => p.stopped || p.waits.is_some() } }
+
+/// Answers a command. None when the script waits for the answer, its slice ended in the `python3` that
+/// `nested` holds, or its pass ended. `apart` marks a command that a utility runs, which no live
+/// script can wait for.
+fn Asking.execute(a: Asking, call: shell.Call, apart: bool, mut nested: Vec<Nested>, mut tree: Vec<files.Volume>) -> Option<shell.Answer> needs { Host, files.Host } {
+    let (stopped, exec, left, live, py) = a.pass.with_mutex { mut p =>
+        (p.stopped, p.exec, contains(p.left, call.argv[0]), p.live, contains(p.job.grants.languages, "py"))
+    }
     if stopped { return .None }
-    let done: Result<Option<shell.Answer>, Error> = if left { try a.ask(call) } else { try a.dispatch(call, exec, live && apart, mut tree) }
+    let done: Result<Option<shell.Answer>, Error> = if left {
+        try a.ask(call)
+    } else if py && shell.python_command(call.argv) {
+        // A shell without the view's files hands on an empty volume.
+        if tree.is_empty() { tree.push(files.Volume.new()) }
+        try a.run_python(call, apart, mut nested, mut tree[0])
+    } else {
+        try a.dispatch(call, exec, live && apart, mut tree)
+    }
     match move done {
         .Ok(.Some(answer)) => .Some(answer),
         .Ok(.None) => {
@@ -454,52 +476,85 @@ fn Asking.save(a: Asking, cwd: [u8], path: [u8], body: [u8], mut tree: Vec<files
 @derive(Copy, Eq)
 enum SliceEnd { Ended, Sliced, Waits }
 
-/// Runs one slice of the script, and answers its commands. `asked` is the command a live script
-/// waits on, which goes on once the answer is there. The caller holds the volume's lock.
-fn Asking.slice(a: Asking, mut running: shell.Running, mut asked: Option<shell.Call>, mut tree: files.Volume) -> SliceEnd needs { files.Host } {
+/// A shell, the command it waits on and the `python3` it runs.
+struct ShellRun {
+    running: shell.Running
+    asked: Option<shell.Call> = .None
+    nested: Vec<Nested> = []
+    /// How often the shell asked the command again. Each time costs it a step.
+    again: u64 = 0
+}
+
+/// The fuel the shell has left. It pays for a `python3` when that ends, so one that did not still
+/// owes its part.
+fn ShellRun.fuel_left(s: ShellRun) -> u64 {
+    let owed = s.again + if s.nested.is_empty() { 0 } else { s.nested[0].spent() }
+    s.running.fuel_left().saturating_sub(owed)
+}
+
+/// A script's interpreter: a shell or a Python run.
+struct ScriptRun { shell: Vec<ShellRun> = [], python: Vec<PythonRun> = [] }
+
+fn ScriptRun.fuel_left(s: ScriptRun) -> u64 { if s.shell.is_empty() { s.python[0].running.fuel_left() } else { s.shell[0].fuel_left() } }
+
+/// The status and streams of a script that ended. A script that met a bound fails.
+fn ScriptRun.finish(move s: ScriptRun) -> Ran fails { Error } {
+    let ScriptRun { shell: shells, python: pythons } = s
+    if shells.try_pop() is .Some(run) { return ended_shell(move run.running)? }
+    ended_python(python.must(pythons.try_pop()))?
+}
+
+/// Runs one slice of the script, and answers its calls. A live script that waits goes on once the
+/// answer is there. The caller holds the volume's lock.
+fn Asking.slice(a: Asking, mut s: ScriptRun, mut tree: files.Volume) -> SliceEnd needs { Host, files.Host } {
+    if s.shell.is_empty() { a.python_slice(mut s.python[0], false, mut tree) } else { a.shell_slice(mut s.shell[0], mut tree) }
+}
+
+fn Asking.shell_slice(a: Asking, mut s: ShellRun, mut tree: files.Volume) -> SliceEnd needs { Host, files.Host } {
     let steps = SHELL_STEPS
+    if s.asked.is_some() { s.again += 1 }
     loop {
-        let waited = asked.is_some()
-        let call: shell.Call = match std.mem.replace(mut asked, .None) {
+        let call: shell.Call = match std.mem.replace(mut s.asked, .None) {
             .Some(c) => c,
             .None => {
-                let stop = provide { Called(a) } { running.advance(mut tree, .Some(steps)) }
+                let stop = provide { Called(a) } { s.running.advance(mut tree, .Some(steps)) }
                 match stop {
                     .Ended => { return .Ended },
                     .Sliced => { return .Sliced },
                     // A host's answer within the step costs no step of the slice.
                     .Command(c) => {
-                        steps = running.steps_left() + 1
+                        steps = s.running.steps_left() + 1
                         c
                     },
                 }
             },
         }
         let own: Vec<files.Volume> = [std.mem.replace(mut tree, files.Volume.new())]
-        let answer = a.execute(call, false, mut own)
+        let answer = a.execute(call, false, mut s.nested, mut own)
         if own.try_pop() is .Some(v) { tree = v }
         match move answer {
             .None => {
-                asked = .Some(call)
-                return .Waits
+                s.asked = .Some(call)
+                return if a.waits() { .Waits } else { .Sliced }
             },
-            // A live script's command runs again to take its answer, which costs one more step.
             .Some(.Ran { status, stdout, stderr, fuel, unread }) => {
-                running.answer(.Ran { status, stdout, stderr, fuel: if waited { fuel.saturating_sub(1) } else { fuel }, unread })
+                s.running.answer(.Ran { status, stdout, stderr, fuel: fuel.saturating_sub(s.again), unread })
             },
-            .Some(.Unknown) => running.answer(.Unknown),
+            .Some(.Unknown) => s.running.answer(.Unknown),
         }
+        s.again = 0
     }
 }
 
 /// Answers the commands that run inside a utility.
-layer Called(a: view Asking): shell.Commands needs { files.Host } {
+layer Called(a: view Asking): shell.Commands needs { Host, files.Host } {
     fn run(call: shell.HostCall, mut volume: Vec<files.Volume>) -> shell.HostReply {
         let asked = shell.Call {
             argv: call.argv.clone(), cwd: call.cwd.clone(), stdin: call.stdin.clone(), env: call.env.clone(), fuel: call.fuel
-            memory: std.num.min(call.memory, 4294967295).to_u32()
+            memory: std.num.min(call.memory, 4294967295).to_u32(), room: call.room
         }
-        match move a.execute(asked, true, mut volume) {
+        let nested: Vec<Nested> = []
+        match move a.execute(asked, true, mut nested, mut volume) {
             .None => shell.HostReply { status: .None, stopped: true },
             .Some(.Unknown) => shell.HostReply { status: .None },
             .Some(.Ran { status, stdout, stderr, fuel, unread }) => shell.HostReply { status: .Some(status), stdout, stderr, unread, fuel: .Some(fuel) },

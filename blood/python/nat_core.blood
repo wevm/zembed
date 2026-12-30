@@ -1263,7 +1263,7 @@ priv fn tool(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { pyt
     if a.count() == 0 { return python.boolean(vm.host.serves.tools) }
     if !vm.host.serves.tools { fail vm.raise_msg(.RuntimeError, b"No tool host") }
     // A nested interpreter runs inside one instruction of its parent, which cannot pause.
-    if vm.nest > 0 { fail vm.raise_msg(.RuntimeError, b"a tool call cannot run inside a Python subprocess") }
+    if vm.nest > 0 && vm.host.serves.tools_wait { fail vm.raise_msg(.RuntimeError, b"a tool call cannot run inside a Python subprocess") }
     if a.count() < 2 || a.count() > 3 || !python.text.is_str(vm, a.at(vm, 0)) {
         fail vm.type_error(b"Invalid tool")
     }

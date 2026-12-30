@@ -216,7 +216,7 @@ priv fn start(mut vm: python.Vm, a: python.call.Args) -> Option<(i64, Vec<u8>)> 
     }
     // The child's heap comes out of the parent's budget: the room above the parent's live cells. Each
     // level then holds less, so a chain of runs stays within the memory of the outermost one.
-    let memory = (vm.heap.bytes.len().to_u32() - vm.heap.top) & 0xFFFF_FFF8
+    let memory = (vm.heap.end - vm.heap.top) & 0xFFFF_FFF8
     if memory < MIN_HEAP { fail vm.raise_msg(.MemoryError, b"") }
     let source = source_of(mut vm, cmd, cwd, stdin)?
     let child = python.Vm.new(python.Options {

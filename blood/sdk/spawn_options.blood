@@ -117,24 +117,24 @@ pub fn parse_spawn(source: [u8]) -> SpawnOptions fails { Error } {
     SpawnOptions { cell: move out }
 }
 
-/// What `zembed_runtime_sh_inspect` reads.
-pub struct InspectRequest { exec: bool = false, host_commands: Vec<Vec<u8>> = [] }
+/// The options of `zembed_runtime_sh_inspect` and `zembed_runtime_py`, which read alike.
+pub struct ScriptOptions { argv: Vec<Vec<u8>> = [], exec: bool = false, host_commands: Vec<Vec<u8>> = [], stdin: Vec<u8> = [] }
 
-/// Reads `{"exec":bool,"hostCommands":[string]}`. Each field is optional, and others change nothing
-/// unless they are a Python run's of the wrong type.
-pub fn parse_inspect(source: [u8]) -> InspectRequest fails { Error } {
-    if source.is_empty() { return InspectRequest {} }
+/// Reads `{"argv":[string],"exec":bool,"hostCommands":[string],"stdin":string}`. Each field is
+/// optional, and others change nothing.
+pub fn parse_script(source: [u8]) -> ScriptOptions fails { Error } {
+    if source.is_empty() { return ScriptOptions {} }
     let d = sdk.json.parse(source)
-    d.inspect_request() catch { _ => { fail .InvalidJson } }
+    d.script_options() catch { _ => { fail .InvalidJson } }
 }
 
-fn sdk.json.Doc.inspect_request(d: sdk.json.Doc) -> InspectRequest fails { sdk.json.Refusal } {
+fn sdk.json.Doc.script_options(d: sdk.json.Doc) -> ScriptOptions fails { sdk.json.Refusal } {
     let f = d.fields(0, ["argv", "exec", "hostCommands", "stdin"], true)?
-    let out = InspectRequest {}
-    if f[0] != NONE { let _ = d.names(f[0])? }
+    let out = ScriptOptions {}
+    if f[0] != NONE { out.argv = d.names(f[0])? }
     if f[1] != NONE { out.exec = d.boolean(f[1])? }
     if f[2] != NONE { out.host_commands = d.names(f[2])? }
-    if f[3] != NONE { let _ = d.bytes(f[3])? }
+    if f[3] != NONE { out.stdin = d.bytes(f[3])? }
     d.finish()?
     out
 }

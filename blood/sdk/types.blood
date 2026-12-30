@@ -42,6 +42,8 @@ pub service Host {
     fn now() -> i64;
     /// The system's monotonic clock in nanoseconds.
     fn awake() -> i64;
+    /// The processor time the process spent, or this thread with `thread`, in nanoseconds.
+    fn cpu(thread: bool) -> i64 { 0 }
     /// `len` bytes of the system's entropy.
     fn entropy(len: u64) -> Vec<u8>;
     /// The clock that replaces the system's, in milliseconds, when `Setup.clock` is set.

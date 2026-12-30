@@ -1,9 +1,9 @@
 // Ports `Script`, `Cell.enter`, `Cell.runScript` and the budgets of a script (`Lender`,
-// `scriptBudget`) of src/sdk/root.zig at 6818f0cd: the shell scripts of a cell.
+// `scriptBudget`) of src/sdk/root.zig at 3f7b3592: the shell and Python scripts of a cell.
 //
-// A script is the root of a cell without an engine, or it answers a guest's `sh.exec` call. Its
-// parent's wait lives in the guest's heap, and the cell shows the script's own call, its leaf, in
-// place of that wait. script.blood describes the two ways a script runs.
+// A script is the root of a cell without an engine, or it answers a guest's `sh.exec` or `py.exec`
+// call. Its parent's wait lives in the guest's heap, and the cell shows the script's own call, its
+// leaf, in place of that wait. script.blood describes the two ways a script runs.
 //
 // A pass and a slice each hold the volume's lock. A close or a revocation gets in between two
 // slices and ends the run.
@@ -51,10 +51,11 @@ struct CellScript {
 
 /// A script that keeps its interpreter at a wait.
 struct LiveScript {
-    running: shell.Running
+    script: ScriptRun
     budget: Budget
-    /// The command that waits for its answer, and the answer once it is there.
-    asked: Option<shell.Call> = .None
+    /// The time the files it writes take.
+    time: i64
+    /// The answer to the call it waits on, once it is there.
     answer: Option<ScriptReply> = .None
 }
 
@@ -176,19 +177,23 @@ fn Runtime.exported(rt: Runtime, granted: Vec<Vec<u8>>) -> Vec<shell.Entry> {
     }
 }
 
-/// Starts a shell on the view `policy` with no step run.
-fn Runtime.open_shell(rt: Runtime, policy: u64, budget: Budget, request: ScriptRequest) -> shell.Running needs { files.Host } fails { Error } {
-    let (names, on_files, cwd, read, write) = rt.core.with_mutex { mut c =>
-        let p: view Policy = c.policies[slot_of(policy)]
-        (p.grants.env.clone(), p.files && c.has_tree, p.access.cwd.clone(), p.access.read.clone(), p.access.write.clone())
-    }
+/// Starts a script with no slice run.
+fn Asking.open(a: Asking, language: Interpreter, budget: Budget, request: ScriptRequest) -> ScriptRun needs { files.Host } fails { Error } {
+    if language == .Py { return ScriptRun { python: [a.open_python(budget, request)?] } }
     let argv: Vec<Vec<u8>> = [b"-c".to_vec(), request.source.clone()]
     for arg in request.argv { argv.push(arg.clone()) }
-    let made = shell.Invocation {
-        argv, env: rt.exported(names), stdin: request.stdin.clone(), files: on_files, cwd, read, write, fuel: budget.fuel, memory: budget.memory
-        hidden: request.host_commands.clone()
+    let granted = a.pass.with_mutex { mut p => p.job.grants.env.clone() }
+    let env = a.rt.exported(granted)
+    let made = a.pass.with_mutex { mut p =>
+        shell.Invocation {
+            argv, env, stdin: request.stdin.clone(), files: p.files, cwd: p.cwd.clone(), read: p.read.clone(), write: p.write.clone()
+            fuel: budget.fuel, memory: budget.memory, hidden: request.host_commands.clone()
+        }
     }
-    provide { shell.Commands.None } { shell.Running.create(made) catch { e => { fail if e is .OutOfMemory { Error.OutOfMemory } else { Error.Limit } } } }
+    let running = provide { shell.Commands.None } {
+        shell.Running.create(made) catch { e => { fail if e is .OutOfMemory { Error.OutOfMemory } else { Error.Limit } } }
+    }
+    ScriptRun { shell: [ShellRun { running }] }
 }
 
 /// The job that names the tools of a script on the view `policy`.
@@ -199,9 +204,9 @@ fn Runtime.tool_job(rt: Runtime, policy: u64) -> Job {
     }
 }
 
-fn push_streams(done: shell.Execution, mut out: Vec<u8>) {
+fn push_streams(done: Ran, mut out: Vec<u8>) {
     out.push_bytes("{\"exitCode\":")
-    sdk.json.push_u64(mut out, done.exit_code.to_u64())
+    sdk.json.push_u64(mut out, done.status.to_u64())
     out.push_bytes(",\"stderr\":")
     sdk.json.push_text(mut out, done.stderr)
     out.push_bytes(",\"stdout\":")
@@ -210,10 +215,10 @@ fn push_streams(done: shell.Execution, mut out: Vec<u8>) {
 }
 
 /// Ends a shell. As a Python run that spends its fuel, a script that met a bound fails.
-fn ended_shell(move running: shell.Running) -> shell.Execution fails { Error } {
+fn ended_shell(move running: shell.Running) -> Ran fails { Error } {
     let done = running.finish() catch { e => { fail if e is .OutOfMemory { Error.OutOfMemory } else { Error.Limit } } }
     if done.limited { fail .Limit }
-    done
+    Ran { status: done.exit_code, stdout: done.stdout, stderr: done.stderr }
 }
 
 /// Reads a script's saved input. A nested shell script's is its source as a JSON string.
@@ -230,6 +235,21 @@ fn sdk.json.Doc.script(d: sdk.json.Doc) -> ScriptRequest fails { sdk.json.Refusa
     if f[2] != NONE { out.argv = d.names(f[2])? }
     if f[3] != NONE && !d.is_null(f[3]) { out.exec = .Some(d.boolean(f[3])?) }
     if f[4] != NONE { out.host_commands = d.optional_names(f[4])? ?? [] }
+    d.finish()?
+    out
+}
+
+/// Reads the input of a guest's `py.exec`.
+fn read_python(input: [u8]) -> ScriptRequest fails { Error } {
+    let d = sdk.json.parse(input)
+    d.python() catch { _ => { fail .Unsupported } }
+}
+
+fn sdk.json.Doc.python(d: sdk.json.Doc) -> ScriptRequest fails { sdk.json.Refusal } {
+    let f = d.fields(0, ["source", "stdin", "argv"], true)?
+    let out = ScriptRequest { source: d.bytes(d.required(f[0])?)? }
+    if f[1] != NONE { out.stdin = d.bytes(f[1])? }
+    if f[2] != NONE { out.argv = d.names(f[2])? }
     d.finish()?
     out
 }
@@ -284,7 +304,7 @@ fn Cell.add_script(mut c: Cell, language: Interpreter, parent: Option<u32>, move
 fn Cell.drop_script(mut c: Cell, i: u64) {
     let .Some(gone) = c.scripts.try_remove(i) else { return }
     let .Some(live) = gone.live else { return }
-    c.rt.core.with_mutex { mut core => core.give_back(mut c.raw, live.budget, live.running.fuel_left()) }
+    c.rt.core.with_mutex { mut core => core.give_back(mut c.raw, live.budget, live.script.fuel_left()) }
 }
 
 /// Enters the call at `index` as a script, whose calls and loads then wait as the cell's.
@@ -433,8 +453,8 @@ fn Cell.begin_live(mut c: Cell, i: u64, request: ScriptRequest) -> bool needs { 
     let lazy = c.rt.core.with_mutex { mut core => core.lazy(policy) }
     if c.records || lazy { return false }
     let budget = c.borrow(true)?
-    match move try c.rt.open_shell(policy, budget, request) {
-        .Ok(running) => { c.scripts[i].live = .Some(LiveScript { running, budget }) },
+    match move try c.rt.start_live(c.bridge, policy, c.scripts[i].language, budget, request) {
+        .Ok(live) => { c.scripts[i].live = .Some(live) },
         .Err(e) => {
             c.rt.core.with_mutex { mut core => core.give_back(mut c.raw, budget, budget.fuel) }
             fail e
@@ -443,11 +463,44 @@ fn Cell.begin_live(mut c: Cell, i: u64, request: ScriptRequest) -> bool needs { 
     true
 }
 
+/// Starts a script that keeps its interpreter. Its work stamps the runtime's clock.
+fn Runtime.start_live(rt: Runtime, bridge: Shared<Mutex<Bridge>>, policy: u64, language: Interpreter, budget: Budget, request: ScriptRequest) -> LiveScript needs { Host, files.Host } fails { Error } {
+    let time = file_time(rt.setup.with { s => s.clock })
+    let a = rt.asking(bridge, policy, ScriptPass { job: rt.tool_job(policy), exec: true, live: true, time, depth: budget.depth })
+    let made = try a.open(language, budget, request)
+    let _ = move a.finish()
+    match move made {
+        .Ok(script) => LiveScript { script, budget, time },
+        .Err(e) => { fail e },
+    }
+}
+
+/// What the next slice of a live script starts with, its answer included.
+fn LiveScript.pass(mut l: LiveScript, move job: Job) -> ScriptPass {
+    ScriptPass { job: move job, exec: true, live: true, answer: std.mem.replace(mut l.answer, .None), time: l.time, depth: l.budget.depth }
+}
+
 /// The calls of script `i` for one pass or step.
 fn Cell.asking(c: Cell, i: u64, move pass: ScriptPass) -> Asking {
     pass.nested = c.scripts[i].parent.is_some()
     pass.next_leaf = c.next_leaf
-    Asking { rt: c.rt.share(), bridge: c.bridge.share(), pass: Shared.new_mutex(move pass) }
+    c.rt.asking(c.bridge, c.policy, move pass)
+}
+
+/// The calls of a script on the view `policy`, whose files and variables `pass` takes.
+fn Runtime.asking(rt: Runtime, bridge: Shared<Mutex<Bridge>>, policy: u64, move pass: ScriptPass) -> Asking {
+    let (on_files, cwd, read, write) = rt.core.with_mutex { mut c =>
+        let p: view Policy = c.policies[slot_of(policy)]
+        (p.files && c.has_tree, p.access.cwd.clone(), p.access.read.clone(), p.access.write.clone())
+    }
+    pass.files = on_files
+    pass.cwd = cwd
+    pass.read = read
+    pass.write = write
+    if contains(pass.job.grants.languages, "py") {
+        for v in rt.exported(pass.job.grants.env.clone()) { pass.environ.push(python.cat([v.name, "=", v.value])) }
+    }
+    Asking { rt: rt.share(), bridge: bridge.share(), pass: Shared.new_mutex(move pass) }
 }
 
 /// Takes back what the calls left: the last number, the answers from the tape, and the call the
@@ -468,14 +521,10 @@ fn Cell.step_live(mut c: Cell, i: u64) -> Option<Vec<u8>> needs { Host, files.Ho
     let live = std.mem.replace(mut c.scripts[i].live, .None) ?? { fail .Closed }
     c.scripts[i].sliced = false
     let policy = c.policy
-    let answer = std.mem.replace(mut live.answer, .None)
-    // The work of a run without a journal stamps the runtime's clock, where Python is linked.
-    let time: i64 = if python.host.AVAILABLE { file_time(c.rt.setup.with { s => s.clock }) } else { 0 }
-    let pass = c.rt.script_pass(policy, ScriptPass { job: c.rt.tool_job(policy), exec: true, live: true, answer, time })
-    let a = c.asking(i, move pass)
+    let a = c.asking(i, move live.pass(c.rt.tool_job(policy)))
     let end: Result<SliceEnd, Error> = .Ok(.Sliced)
     loop {
-        end = c.rt.locked_slice(a, policy, mut live.running, mut live.asked, false)
+        end = c.rt.locked_slice(a, policy, mut live.script, false)
         if end != .Ok(.Sliced) || c.scripts[i].parent is .None { break }
     }
     let p = move a.finish()
@@ -495,10 +544,10 @@ fn Cell.step_live(mut c: Cell, i: u64) -> Option<Vec<u8>> needs { Host, files.Ho
 
 fn Cell.finish_live(mut c: Cell, i: u64) -> Option<Vec<u8>> fails { Error } {
     let .Some(live) = std.mem.replace(mut c.scripts[i].live, .None) else { return .None }
-    let left = live.running.fuel_left()
+    let left = live.script.fuel_left()
     c.rt.core.with_mutex { mut core => core.give_back(mut c.raw, live.budget, left) }
     let out: Vec<u8> = []
-    push_streams(ended_shell(move live.running)?, mut out)
+    push_streams(live.script.finish()?, mut out)
     if c.scripts[i].parent is .None { c.streams = .Some(out.clone()) }
     .Some(out)
 }
@@ -508,25 +557,14 @@ fn Runtime.commit_edits(rt: Runtime) needs { Host } fails { Error } {
     if done is .Err(e) { fail e }
 }
 
-/// Fills in what `curl` writes files with.
-fn Runtime.script_pass(rt: Runtime, policy: u64, move pass: ScriptPass) -> ScriptPass {
-    let (read, write) = rt.core.with_mutex { mut c =>
-        let p: view Policy = c.policies[slot_of(policy)]
-        (p.access.read.clone(), p.access.write.clone())
-    }
-    pass.read = read
-    pass.write = write
-    pass
-}
-
 /// Runs one slice under the lock, or fails once the view ended.
-fn Runtime.locked_slice(rt: Runtime, a: Asking, policy: u64, mut running: shell.Running, mut asked: Option<shell.Call>, journaled: bool) -> Result<SliceEnd, Error> needs { files.Host } {
+fn Runtime.locked_slice(rt: Runtime, a: Asking, policy: u64, mut script: ScriptRun, journaled: bool) -> Result<SliceEnd, Error> needs { Host, files.Host } {
     let closed = rt.is_closed()
     rt.core.with_mutex { mut c =>
         if closed || c.ended(policy) { return .Err(Error.Closed) }
-        if !journaled { return .Ok(a.slice(mut running, mut asked, mut c.tree)) }
+        if !journaled { return .Ok(a.slice(mut script, mut c.tree)) }
         c.tree.traced = true
-        let end = provide { Journaled(a) } { a.slice(mut running, mut asked, mut c.tree) }
+        let end = provide { Journaled(a) } { a.slice(mut script, mut c.tree) }
         c.tree.traced = false
         .Ok(end)
     }
@@ -545,28 +583,20 @@ fn Cell.journal_pass(mut c: Cell, i: u64, request: ScriptRequest) -> Option<Vec<
     if !served { fail .Unsupported }
     // A pass repeats the passes before it, so only the pass that ends keeps what it spent.
     let budget = c.borrow(false)?
-    let running = match move try c.rt.open_shell(policy, budget, request) {
-        .Ok(made) => made,
-        .Err(e) => {
-            c.rt.core.with_mutex { mut core => core.give_back(mut c.raw, budget, budget.fuel) }
-            fail e
-        },
-    }
     let seen = std.mem.replace(mut c.scripts[i].seen, Observations {})
     let known = seen.effects.len()
     let exec = request.exec ?? false
-    let pass = c.rt.script_pass(policy, ScriptPass { job: c.rt.tool_job(policy), exec, left: request.host_commands.clone(), seen, known })
+    let pass = ScriptPass { job: c.rt.tool_job(policy), exec, left: request.host_commands.clone(), seen, known, depth: budget.depth }
     let a = c.asking(i, move pass)
-    let asked: Option<shell.Call> = .None
-    let end: Result<SliceEnd, Error> = .Ok(.Sliced)
-    while end == .Ok(.Sliced) { end = c.rt.locked_slice(a, policy, mut running, mut asked, true) }
+    let left = budget.fuel
+    let spawned = c.scripts[i].parent is .None
+    let end = try a.run_pass(c.scripts[i].language, budget, request, spawned && !exec, mut left)
     let p = move a.finish()
     c.scripts[i].seen = std.mem.replace(mut p.seen, Observations {})
-    let waits = end is .Ok(_) && p.stopped && p.failure is .None
-    let left = if waits { budget.fuel } else { running.fuel_left() }
+    // A pass that stops at a wait runs again from the start, so it spends nothing yet.
+    if end is .Ok(_) && p.stopped && p.failure is .None { left = budget.fuel }
     c.rt.core.with_mutex { mut core => core.give_back(mut c.raw, budget, left) }
-    if end is .Err(e) { fail e }
-    let done: Option<shell.Execution> = if p.stopped { .None } else { .Some(ended_shell(move running)?) }
+    let done = match move end { .Ok(ran) => ran, .Err(e) => { fail e } }
     if p.failure is .Some(e) { fail e }
     if p.at != p.known { fail .Diverged }
     c.settle_pass(i, mut p)?
@@ -574,8 +604,27 @@ fn Cell.journal_pass(mut c: Cell, i: u64, request: ScriptRequest) -> Option<Vec<
     let .Some(ran) = done else { return .None }
     let out: Vec<u8> = []
     push_streams(ran, mut out)
-    if exec && c.scripts[i].parent is .None { c.streams = .Some(out.clone()) }
+    if exec && spawned { c.streams = .Some(out.clone()) }
     .Some(out)
+}
+
+/// Runs a whole pass, and leaves its fuel in `left`. None when the pass stopped. `offers` sends a
+/// Python script whose modules the machine lacks to the host.
+fn Asking.run_pass(a: Asking, language: Interpreter, budget: Budget, request: ScriptRequest, offers: bool, mut left: u64) -> Option<Ran> needs { Host, files.Host } fails { Error } {
+    let script = a.open(language, budget, request)?
+    if offers && language == .Py {
+        if a.escalate(mut script.python[0], request)? is .Some(ran) { return .Some(ran) }
+        if a.stopped() { return .None }
+    }
+    let policy = a.pass.with_mutex { mut p => p.job.policy }
+    let end: Result<SliceEnd, Error> = .Ok(.Sliced)
+    while end == .Ok(.Sliced) { end = a.rt.locked_slice(a, policy, mut script, true) }
+    left = script.fuel_left()
+    if end is .Err(e) { fail e }
+    // Python runs on past a file call that ended the pass, so its own bound comes first.
+    if end == .Ok(.Waits) || language == .Sh && a.stopped() { return .None }
+    let ran = script.finish()?
+    if a.stopped() { .None } else { .Some(ran) }
 }
 
 /// Gives the script at `i` the answer to its leaf, and runs it on.
@@ -670,7 +719,8 @@ fn Cell.first_pass(mut c: Cell, request: ScriptRequest, move options: Spawn) nee
 
 /// Whether a script of the view can wait, at a tool the runtime answers or at a lazy file. Any other
 /// script runs in place.
-pub fn Runtime.script_waits(rt: Runtime, policy: u64, language: Interpreter) -> bool fails { Error } {
+pub fn Runtime.script_waits(rt: Runtime, policy: u64, language: Interpreter, request: ScriptRequest) -> bool fails { Error } {
+    if request.argv.len() > python.host.MAX_ARGV { fail .Unsupported }
     rt.check_script(policy, language)?
     rt.can_wait(policy)
 }
@@ -691,25 +741,30 @@ fn Runtime.check_script(rt: Runtime, policy: u64, language: Interpreter) fails {
     if refused is .Some(e) { fail e }
 }
 
-/// A shell that calls no tool, which runs one slice per step. A close or a revocation between two
+/// A script that calls no tool, which runs one slice per step. A close or a revocation between two
 /// slices ends it, so a script that never ends never holds its host.
 pub linear struct Stepping {
     rt: Runtime
     policy: u64
+    /// Answers no call, since no call leaves the script.
+    bridge: Shared<Mutex<Bridge>>
     budget: Budget
     /// None once it ended.
-    running: Option<shell.Running>
+    live: Option<LiveScript>
     left: u64
     failure: Error = .Closed
 }
 
-/// Starts `source` on the view `policy`. A guest's script borrows from the cell in `raw`.
-fn Runtime.begin_quiet(rt: Runtime, mut raw: Vec<cell.Cell>, policy: u64, image: u64, source: [u8]) -> Stepping needs { Host, files.Host } fails { Error } {
-    rt.check_script(policy, .Sh)?
+/// Starts a script on the view `policy`. A guest's script borrows from the cell in `raw`.
+fn Runtime.begin_quiet(rt: Runtime, mut raw: Vec<cell.Cell>, policy: u64, image: u64, language: Interpreter, request: ScriptRequest) -> Stepping needs { Host, files.Host } fails { Error } {
+    if request.argv.len() > python.host.MAX_ARGV { fail .Unsupported }
+    rt.check_script(policy, language)?
     let budget = rt.borrow_from(mut raw, policy, image, raw.is_empty(), false)?
-    match move try rt.open_shell(policy, budget, ScriptRequest { source: source.to_vec() }) {
-        .Ok(running) => Stepping { rt: rt.share(), policy, budget, running: .Some(running), left: budget.fuel },
+    let bridge = Shared.new_mutex(Bridge { policy, manual: true })
+    match move try rt.start_live(bridge, policy, language, budget, request) {
+        .Ok(live) => Stepping { rt: rt.share(), policy, bridge: move bridge, budget, live: .Some(live), left: budget.fuel },
         .Err(e) => {
+            bridge.release_mutex()
             rt.core.with_mutex { mut c => c.give_back(mut raw, budget, budget.fuel) }
             fail e
         },
@@ -717,25 +772,30 @@ fn Runtime.begin_quiet(rt: Runtime, mut raw: Vec<cell.Cell>, policy: u64, image:
 }
 
 /// Starts a script of the view `policy` that cannot wait.
-pub fn Runtime.begin_script(rt: Runtime, policy: u64, image: cell.Image, source: [u8]) -> Stepping needs { Host, files.Host } fails { Error } {
+pub fn Runtime.begin_script(rt: Runtime, policy: u64, image: cell.Image, language: Interpreter, request: ScriptRequest) -> Stepping needs { Host, files.Host } fails { Error } {
     let none: Vec<cell.Cell> = []
-    rt.begin_quiet(mut none, policy, image.id, source)?
+    rt.begin_quiet(mut none, policy, image.id, language, request)?
 }
 
 /// Runs one slice. Appends the streams and returns true at the end.
 pub fn Stepping.step(mut s: Stepping, mut out: Vec<u8>) -> bool needs { Host, files.Host } fails { Error } {
-    let .Some(running) = std.mem.replace(mut s.running, .None) else { fail s.failure }
-    let policy = s.policy
-    let closed = s.rt.is_closed()
-    let ended: Option<bool> = s.rt.core.with_mutex { mut c => if closed || c.ended(policy) { .None } else { .Some(quiet_slice(mut running, mut c.tree)) } }
-    s.left = running.fuel_left()
-    if ended != .Some(true) {
-        s.running = .Some(running)
-        if ended is .None { fail .Closed }
+    let .Some(live) = std.mem.replace(mut s.live, .None) else { fail s.failure }
+    let a = s.rt.asking(s.bridge, s.policy, move live.pass(s.rt.tool_job(s.policy)))
+    let end = s.rt.locked_slice(a, s.policy, mut live.script, false)
+    let p = move a.finish()
+    s.left = live.script.fuel_left()
+    if p.failure is .Some(e) {
+        s.failure = e
+        fail e
+    }
+    if end != .Ok(.Ended) {
+        assert end != .Ok(.Waits)
+        s.live = .Some(live)
+        if end is .Err(e) { fail e }
         return false
     }
     s.rt.commit_edits()?
-    match try ended_shell(move running) {
+    match try live.script.finish() {
         .Ok(done) => {
             push_streams(done, mut out)
             true
@@ -747,25 +807,11 @@ pub fn Stepping.step(mut s: Stepping, mut out: Vec<u8>) -> bool needs { Host, fi
     }
 }
 
-/// Runs one slice of a shell whose unknown commands fail as in bash. Returns whether it ended.
-fn quiet_slice(mut running: shell.Running, mut tree: files.Volume) -> bool needs { files.Host } {
-    let steps = SHELL_STEPS
-    loop {
-        match provide { shell.Commands.None } { running.advance(mut tree, .Some(steps)) } {
-            .Ended => { return true },
-            .Sliced => { return false },
-            .Command(_) => {
-                steps = running.steps_left() + 1
-                running.answer(.Unknown)
-            },
-        }
-    }
-}
-
 /// Ends the run, and repays its loan to the cell in `raw` or to the view's budget.
 fn Stepping.give_back(move s: Stepping, mut raw: Vec<cell.Cell>) {
-    let Stepping { rt, budget, left, .. } = move s
+    let Stepping { rt, bridge, budget, left, .. } = move s
     rt.core.with_mutex { mut c => c.give_back(mut raw, budget, left) }
+    bridge.release_mutex()
     rt.release()
 }
 
@@ -793,10 +839,8 @@ fn Machine.interpret(mut m: Machine, i: u64, call: Call, language: Interpreter) 
 }
 
 fn Runtime.run_quiet(rt: Runtime, mut raw: Vec<cell.Cell>, policy: u64, language: Interpreter, input: [u8]) -> Vec<u8> needs { Host, files.Host } fails { Error } {
-    // The runtime never grants Python in a build without it.
-    if language != .Sh { fail .Unsupported }
-    let source = read_text(input)?
-    let s = move rt.begin_quiet(mut raw, policy, 0, source)?
+    let request = if language == .Py { read_python(input)? } else { ScriptRequest { source: read_text(input)? } }
+    let s = move rt.begin_quiet(mut raw, policy, 0, language, request)?
     let out: Vec<u8> = []
     let done: Result<bool, Error> = .Ok(false)
     while done == .Ok(false) { done = try s.step(mut out) }

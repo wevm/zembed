@@ -92,31 +92,32 @@ priv fn Machine.set_sys(mut m: Machine, filename: [u8]) fails { Error } {
     python.coll.dict_set(mut m.vm, m.vm.roots.sys, path_name, path)?
 }
 
-/// The top-level modules that the import statements of `source` name and the machine cannot
-/// import. Call it after `start`, which sets `sys.path`, and before `run`. A lookup that asks the
-/// host or raises counts as importable, so the run reports the failure itself.
-pub fn Machine.missing_modules(mut m: Machine, source: [u8]) -> Vec<Vec<u8>> {
-    let missing: Vec<Vec<u8>> = []
-    for name in python.imports.imported(source) {
-        if !m.importable(name) { missing.push(name.clone()) }
-    }
-    assert m.vm.roots.exc == NONE
-    missing
-}
-
-priv fn Machine.importable(mut m: Machine, name: [u8]) -> bool {
+/// Whether the machine can import the top-level module `name`, or none while it asks its host. Then
+/// answer `vm.question` and call it again. A lookup that raises counts as importable, so the run
+/// reports the failure itself. Call it after `start`, which sets `sys.path`, and before `run`.
+pub fn Machine.importable(mut m: Machine, name: [u8]) -> Option<bool> {
+    // One collection makes all the room there is.
+    let found = true
     for _ in 0..2 {
+        m.vm.begin()
         match try python.imports.importable(mut m.vm, name) {
-            .Ok(v) => return v,
-            .Err(.NeedGc) => python.gc.collect(mut m.vm),
-            .Err(.Raise) => {
-                m.vm.roots.exc = NONE
-                return true
+            .Ok(v) => found = v,
+            .Err(.NeedHost) => {
+                m.vm.withdraw()
+                return .None
             },
-            .Err(_) => return true,
+            .Err(.NeedGc) => {
+                python.gc.collect(mut m.vm)
+                m.vm.host.next = 0
+                continue
+            },
+            .Err(_) => m.vm.roots.exc = NONE,
         }
+        break
     }
-    true
+    m.vm.end_exchange()
+    assert m.vm.roots.exc == NONE
+    .Some(found)
 }
 
 /// Runs up to `slice` units of fuel.

@@ -99,6 +99,8 @@ pub struct Serves {
     readlink: bool = false
     link: bool = false
     tools: bool = false
+    /// A tool's answer comes after the host ran other work, so no nested run may ask for one.
+    tools_wait: bool = false
     clock: bool = false
 }
 
