@@ -611,3 +611,13 @@ test "the comparison catches a word of the command before" {
     let proof = verify.check_compare<Vec<u64>, str>(.{ name: "lines", seed: 1, trials: 100 }, { mut t => draw_batch(mut t) }, { l => lines_together(l, false) }, { l => lines_apart(l) })
     verify.breaks("$$_ of the command before", proof, .{}).assert_caught()
 }
+
+// A file's time is an `i64` of nanoseconds, so its last whole seconds are 9223372036 and -9223372036.
+test "touch takes each second a time holds and no other" {
+    for (date, want) in [("@9060407104", "9060407104\n"), ("@9223372036", "9223372036\n"), ("@-9223372036", "-9223372036\n")] {
+        assert output_of(concat(["touch -d '", date, "' q; stat -c %Y q"]), "", 100000, .None) == want
+    }
+    for date in ["@9223372037", "@-9223372037", "@68719476736", "15000000 week", "9223372036854775807 week ago"] {
+        assert output_of(concat(["touch -d '", date, "' q 2>/dev/null; echo $$?"]), "", 100000, .None) == "1\n"
+    }
+}
