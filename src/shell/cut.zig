@@ -148,6 +148,8 @@ fn shorts(sh: *Shell, o: *Options, argv: []const Bytes, i: *u32) Error!?u8 {
     var k: u32 = 1;
     while (k < arg.len) : (k += 1) {
         const key = arg[k];
+        // These two stand for long options, which have no letter.
+        if (key == 'C' or key == 'O') return try usage(sh, "invalid option");
         if (std.mem.findScalar(u8, "bcfd", key) == null) {
             if (try apply(sh, o, key, null)) |s| return s;
             continue;
