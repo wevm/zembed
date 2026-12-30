@@ -1,0 +1,115 @@
+// `conform --python` runs one Python program for a Zig driver on the other end of its standard
+// streams. The driver owns the files, the clocks and the limits: `serveEngine` of tools/pyregr.zig
+// for CPython's own tests. Integers are little-endian, and a text is its length in 32 bits and its
+// bytes.
+namespace conform.pyregr
+
+/// What the driver serves, as `Disk.files` of tools/pyregr.zig does.
+const SERVES: python.Serves = python.Serves {
+    files: true, utime: true, read_range: true, write_at: true, lstat: true, chmod: true, symlink: true, readlink: true,
+    link: true, clock: true,
+}
+
+/// The errors of a reply by their position, counted from 1.
+const ERRORS: [python.Error; 13] = [
+    .NotFound, .Exists, .Denied, .IsDirectory, .NotDirectory, .NotEmpty, .NoSpace, .OutOfMemory, .Invalid, .NotPermitted,
+    .Loop, .CrossDevice, .NameTooLong,
+]
+
+/// The requests that follow those of `python.AskOp`.
+const OUTPUT: u8 = 19
+const DONE: u8 = 20
+
+/// The bytes of a failed run's error output that its last line quotes.
+const TAIL: u64 = 400
+
+fn send(op: u8, path: [u8], data: [u8], a: i64, b: i64) needs { std.sys.Stdio } fails { conform.replay.Cut } {
+    let out: Vec<u8> = [op]
+    for text in [path, data] {
+        out.push_u32_le(text.len().to_u32())
+        out.push_bytes(text)
+    }
+    out.push_u64_le(a.to_u64())
+    out.push_u64_le(b.to_u64())
+    std.sys.Stdio.write_out(out) catch { _ => { fail .Cut } }
+}
+
+fn read_stat(mut r: conform.replay.Reader) -> python.Stat needs { std.sys.Stdio } fails { conform.replay.Cut } {
+    let directory = r.byte()? == 1
+    let link = r.byte()? == 1
+    let has_atime = r.byte()? == 1
+    let size = r.long()?
+    let mtime_ns = r.long()?.to_i64()
+    let atime = r.long()?.to_i64()
+    let ino = r.long()?
+    let mode = r.word()?
+    python.Stat { directory, link, size, mtime_ns, mode, ino, nlink: r.word()?, atime_ns: if has_atime { .Some(atime) } else { .None } }
+}
+
+/// Sends a question to the driver and reads its answer.
+fn ask(q: python.Ask, mut r: conform.replay.Reader) -> python.Reply needs { std.sys.Stdio } fails { conform.replay.Cut } {
+    send(q.op.tag().to_u8(), q.path, q.data, q.a, q.b)?
+    let failure = r.byte()?
+    if failure != 0 { return python.Reply { error: .Some(ERRORS[failure - 1]) } }
+    match q.op {
+        .Stat | .Lstat => python.Reply { stat: read_stat(mut r)? },
+        .List => {
+            let names: Vec<Vec<u8>> = []
+            for _ in 0..r.word()? { names.push(r.text()?) }
+            python.Reply { names }
+        },
+        .Clock => python.Reply { value: r.long()?.to_i64() },
+        _ => python.Reply { bytes: r.text()? },
+    }
+}
+
+fn limit_name(l: Option<python.Limit>) -> str {
+    match l {
+        .None => "",
+        .Some(.Fuel) => "fuel",
+        .Some(.Memory) => "memory",
+    }
+}
+
+/// Runs the program that the driver sends and returns this program's exit code.
+pub fn run() -> u8 needs { std.sys.Stdio } {
+    match try serve() {
+        .Ok(_) => 0,
+        .Err(_) => {
+            std.sys.Stdio.eprintln("conform: the driver's stream ended")
+            1
+        },
+    }
+}
+
+fn serve() needs { std.sys.Stdio } fails { conform.replay.Cut } {
+    let r = conform.replay.Reader { input: std.bytes.Bytes.new() }
+    let memory = r.long()?.to_u32()
+    let marks = r.long()?.to_u32()
+    let fuel = r.long()?
+    let slice = r.long()?
+    let source = r.text()?
+    let filename = r.text()?
+    let options = python.Options { memory, marks, fuel, serves: SERVES, cwd: r.text()?, argv: [] }
+    for _ in 0..r.word()? { options.argv.push(r.text()?) }
+    let m = python.Machine.new(options) catch { _ => { fail .Cut } }
+    if !m.start(source, filename) { fail .Cut }
+    let written: u64 = 0
+    loop {
+        let stop = m.run(slice)
+        if stop is .Asking {
+            let reply = match m.vm.question() {
+                .Some(q) => ask(q, mut r)?,
+                .None => python.unreachable(),
+            }
+            m.vm.answer(reply)
+            continue
+        }
+        send(OUTPUT, [], m.vm.stdout[written..], 0, 0)?
+        written = m.vm.stdout.len()
+        if stop is .Done(end) {
+            let errors = m.vm.stderr[m.vm.stderr.len().saturating_sub(TAIL)..]
+            return send(DONE, std.bytes.of_str(limit_name(end.limited)), errors, end.status.to_i64(), m.vm.fuel.to_i64())?
+        }
+    }
+}

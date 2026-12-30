@@ -1000,6 +1000,8 @@ pub fn build(b: *std.Build) void {
         if (b.option([]const u8, "pyregr-only", "Run the regrtest modules whose name starts with one of the comma-separated PREFIXES")) |prefix| regr_run.addArgs(&.{ "--only", prefix });
         if (b.option([]const u8, "pyregr-shard", "Run one shard of the regrtest modules: K/N")) |shard| regr_run.addArgs(&.{ "--shard", shard });
         if (b.option([]const u8, "pyregr-jobs", "Regrtest workers (default 2)")) |jobs| regr_run.addArgs(&.{ "--jobs", jobs });
+        if (b.option([]const u8, "pyregr-engine", "Run the regrtest modules on the machine of this program, such as blood/apps/conform")) |engine| regr_run.addArgs(&.{ "--engine", engine });
+        if (b.option([]const u8, "pyregr-out", "Keep each regrtest module's lines in this directory")) |dir| regr_run.addArgs(&.{ "--out", dir });
         b.step("test:python:regrtest", "Run CPython's tests against RustPython's passes").dependOn(&regr_run.step);
     }
 

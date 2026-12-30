@@ -14,8 +14,12 @@
 //! rewrites the list and `score.md`. `left-out.txt` names the modules that neither run nor
 //! count, each with its reason.
 //!
-//! pyregr ROOT LIB [--update] [--only PREFIX,...] [--jobs N] [--shard K/N]
-//! pyregr --module ROOT LIB NAME OUT
+//! `--engine PROGRAM` runs each module on the machine of another program, which asks this one's
+//! host over its standard streams (`serveEngine`). The modules, limits, files, clocks and lists stay
+//! the same. `--out DIR` keeps each module's lines, so two engines compare test by test.
+//!
+//! pyregr ROOT LIB [--update] [--only PREFIX,...] [--jobs N] [--shard K/N] [--engine PROGRAM] [--out DIR]
+//! pyregr --module ROOT LIB NAME OUT [PROGRAM]
 const std = @import("std");
 const assert = std.debug.assert;
 const python = @import("python");
@@ -458,13 +462,18 @@ fn entropy(context: *anyopaque, out: []u8) bool {
 }
 
 /// Runs one test module in this process and writes its result lines to stdout.
-fn runModule(io: std.Io, gpa: Allocator, lib: Bytes, name: Bytes, out_path: Bytes) !void {
+fn runModule(io: std.Io, gpa: Allocator, lib: Bytes, name: Bytes, out_path: Bytes, engine: ?Bytes) !void {
     var scratch_buf: [256]u8 = undefined;
     const scratch = try std.fmt.bufPrint(&scratch_buf, "/tmp/zembed-pyregr/{s}", .{name});
     std.Io.Dir.cwd().deleteTree(io, scratch) catch {};
     try std.Io.Dir.cwd().createDirPath(io, scratch);
     defer std.Io.Dir.cwd().deleteTree(io, scratch) catch {};
     var disk: Disk = .{ .io = io, .scratch = scratch, .rng = .init(std.hash.Wyhash.hash(0, name)) };
+    var buf: [4096]u8 = undefined;
+    var file = try std.Io.Dir.cwd().createFile(io, out_path, .{});
+    defer file.close(io);
+    var w = file.writer(io, &buf);
+    if (engine) |program| return serveEngine(io, gpa, &disk, program, &.{ "regrtest", lib, name }, &w.interface);
     // A raw allocation reserves the heap without the safe modes' fill, so a run touches
     // only the pages it uses.
     const memory_ptr = std.heap.page_allocator.rawAlloc(heap_bytes, .@"8", @returnAddress()) orelse return error.OutOfMemory;
@@ -486,10 +495,6 @@ fn runModule(io: std.Io, gpa: Allocator, lib: Bytes, name: Bytes, out_path: Byte
     });
     defer machine.deinit();
     try machine.start(runner, "regrtest");
-    var buf: [4096]u8 = undefined;
-    var file = try std.Io.Dir.cwd().createFile(io, out_path, .{});
-    defer file.close(io);
-    var w = file.writer(io, &buf);
     // Each slice's output reaches the file, so a module the parent kills keeps its passes.
     var written: usize = 0;
     var slices: u64 = 0;
@@ -504,18 +509,146 @@ fn runModule(io: std.Io, gpa: Allocator, lib: Bytes, name: Bytes, out_path: Byte
             .done => |r| break r,
         }
     };
+    try finish(&w.interface, result, machine.stderr(), slices, machine.vm.fuel);
+}
+
+/// Writes a module's last lines: why it stopped, and its fuel.
+fn finish(w: *std.Io.Writer, result: python.Result, err: Bytes, slices: u64, left: u64) !void {
+    assert(slices > 0);
+    assert(left <= module_fuel);
     if (result.limited) |l| {
-        try w.interface.print("\x1eMODULE-ERROR limit {t}\n", .{l});
+        try w.print("\x1eMODULE-ERROR limit {t}\n", .{l});
     } else if (result.status != 0) {
-        const err = machine.stderr();
         const tail = err[err.len -| 400..];
-        try w.interface.print("\x1eMODULE-ERROR status {d}\n", .{result.status});
-        for (tail) |c| try w.interface.writeByte(if (c == '\n' or c == 0x1e) ' ' else c);
-        try w.interface.writeByte('\n');
+        try w.print("\x1eMODULE-ERROR status {d}\n", .{result.status});
+        for (tail) |c| try w.writeByte(if (c == '\n' or c == 0x1e) ' ' else c);
+        try w.writeByte('\n');
     }
+    try w.print("\x1eFUEL {d}\n", .{module_fuel - left});
     // The fuel slices the module started, which bound its fuel from above.
-    try w.interface.print("\x1eSLICES {d}\n", .{slices});
-    try w.interface.flush();
+    try w.print("\x1eSLICES {d}\n", .{slices});
+    try w.flush();
+}
+
+/// What another engine sends: the operations of `python.Files` and `python.Host` in the order of
+/// `AskOp` in blood/python/ask.blood, then a slice's output and the end of the run.
+const Request = enum(u8) { read, read_range, write, write_at, stat, lstat, list, remove, mkdir, rename, utime, chmod, chown, symlink, readlink, link, clock, entropy, tool, output, done };
+
+/// The errors of a reply by their position here, counted from 1. 0 is success.
+const file_errors = [_]python.FileError{ error.NotFound, error.Exists, error.Denied, error.IsDirectory, error.NotDirectory, error.NotEmpty, error.NoSpace, error.OutOfMemory, error.Invalid, error.NotPermitted, error.Loop, error.CrossDevice, error.NameTooLong };
+
+/// The two ends of another engine's standard streams. Integers are little-endian, and a text is
+/// its length in 32 bits and its bytes.
+const Wire = struct {
+    in: *std.Io.Reader,
+    out: *std.Io.Writer,
+
+    fn text(w: Wire, arena: Allocator) !Bytes {
+        const bytes = try arena.alloc(u8, try w.in.takeInt(u32, .little));
+        try w.in.readSliceAll(bytes);
+        return bytes;
+    }
+
+    fn sendText(w: Wire, bytes: Bytes) !void {
+        try w.out.writeInt(u32, @intCast(bytes.len), .little);
+        try w.out.writeAll(bytes);
+    }
+
+    fn sendStat(w: Wire, st: python.Stat) !void {
+        try w.out.writeAll(&.{ @intFromBool(st.directory), @intFromBool(st.link), @intFromBool(st.atime_ns != null) });
+        for ([_]u64{ st.size, @bitCast(st.mtime_ns), @bitCast(st.atime_ns orelse 0), st.ino }) |n| try w.out.writeInt(u64, n, .little);
+        for ([_]u32{ st.mode, st.nlink }) |n| try w.out.writeInt(u32, n, .little);
+    }
+};
+
+/// Runs the module on `program`'s machine and answers what it asks from `d`, until it ends.
+fn serveEngine(io: std.Io, gpa: Allocator, d: *Disk, program: Bytes, argv: []const Bytes, w: *std.Io.Writer) !void {
+    var child = try std.process.spawn(io, .{ .argv = &.{ program, "--python" }, .stdin = .pipe, .stdout = .pipe });
+    var in_buf: [1 << 16]u8 = undefined;
+    var out_buf: [1 << 16]u8 = undefined;
+    var in = child.stdout.?.reader(io, &in_buf);
+    var out = child.stdin.?.writer(io, &out_buf);
+    const wire: Wire = .{ .in = &in.interface, .out = &out.interface };
+    for ([_]u64{ heap_bytes, mark_slots, module_fuel, slice_fuel }) |n| try wire.out.writeInt(u64, n, .little);
+    for ([_]Bytes{ runner, "regrtest", d.scratch }) |t| try wire.sendText(t);
+    try wire.out.writeInt(u32, @intCast(argv.len), .little);
+    for (argv) |arg| try wire.sendText(arg);
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    var slices: u64 = 0;
+    while (true) {
+        try wire.out.flush();
+        _ = arena.reset(.retain_capacity);
+        const request = try wire.in.takeEnum(Request, .little);
+        const path = try wire.text(arena.allocator());
+        const data = try wire.text(arena.allocator());
+        const a = try wire.in.takeInt(i64, .little);
+        const b = try wire.in.takeInt(i64, .little);
+        switch (request) {
+            .output => {
+                slices += 1;
+                try w.writeAll(data);
+                try w.flush();
+            },
+            .done => {
+                const limited: ?python.Limit = if (path.len == 0) null else std.meta.stringToEnum(python.Limit, path).?;
+                try finish(w, .{ .status = @intCast(a), .limited = limited }, data, slices, @intCast(b));
+                _ = try child.wait(io);
+                return;
+            },
+            else => answer(d, wire, arena.allocator(), request, path, data, a, b) catch |err| {
+                const at = for (file_errors, 1..) |e, i| {
+                    if (e == err) break i;
+                } else return err;
+                try wire.out.writeByte(@intCast(at));
+            },
+        }
+    }
+}
+
+/// Answers one operation: 0 and its result, or the error it fails with, before a byte is sent.
+fn answer(d: *Disk, wire: Wire, arena: Allocator, request: Request, path: Bytes, data: Bytes, a: i64, b: i64) !void {
+    var bytes: std.ArrayList(u8) = .empty;
+    var names: std.ArrayList(Bytes) = .empty;
+    const f = d.files();
+    switch (request) {
+        .read => try f.read(d, path, &bytes, arena),
+        .read_range => try f.read_range.?(d, path, @intCast(a), @intCast(b), &bytes, arena),
+        .write => try f.write(d, path, data, a == 1),
+        .write_at => try f.write_at.?(d, path, @intCast(a), data),
+        .stat, .lstat => {
+            const st = try if (request == .stat) f.stat(d, path) else f.lstat.?(d, path);
+            try wire.out.writeByte(0);
+            return wire.sendStat(st);
+        },
+        .list => {
+            try f.list(d, path, &names, arena);
+            try wire.out.writeByte(0);
+            try wire.out.writeInt(u32, @intCast(names.items.len), .little);
+            for (names.items) |name| try wire.sendText(name);
+            return;
+        },
+        .remove => try f.remove(d, path, a == 1),
+        .mkdir => try f.mkdir(d, path),
+        .rename => try f.rename(d, path, data),
+        .utime => try f.utime.?(d, path, a, b),
+        .chmod => try f.chmod.?(d, path, @intCast(a)),
+        .symlink => try f.symlink.?(d, data, path),
+        .readlink => try f.readlink.?(d, path, &bytes, arena),
+        .link => try f.link.?(d, path, data),
+        .clock => {
+            try wire.out.writeByte(0);
+            return wire.out.writeInt(i64, clock(d, @fromBackingInt(@intCast(a))), .little);
+        },
+        .entropy => {
+            try bytes.resize(arena, @intCast(a));
+            assert(entropy(d, bytes.items));
+        },
+        // The host serves neither, so the engine never asks.
+        .chown, .tool, .output, .done => unreachable,
+    }
+    try wire.out.writeByte(0);
+    try wire.sendText(bytes.items);
 }
 
 const Outcome = struct { passed: std.StringHashMapUnmanaged(void) = .empty, errors: std.ArrayList(Bytes) = .empty };
@@ -558,22 +691,26 @@ fn readLines(io: std.Io, arena: Allocator, path: Bytes) ![]const Bytes {
 /// A module's child process and the file it writes its lines to.
 const Running = struct { pid: std.posix.pid_t, name: Bytes, out: Bytes, ticks: u32 = 0 };
 
+/// This program, the directories of the lists and of `Lib`, another engine's program, and where
+/// the modules' lines stay.
+const Where = struct { self: Bytes, root: Bytes, lib: Bytes, engine: ?Bytes, out: ?Bytes };
+
 /// Runs `names` in child processes, `jobs` at a time, and gathers each module's passes. The
 /// parent polls every child, so a slow module holds only its own slot, and a module still
 /// running after `module_timeout_ms` is killed.
-fn runAll(io: std.Io, arena: Allocator, self_path: Bytes, root: Bytes, lib: Bytes, names: []const Bytes, jobs: u32, out: *Outcome) !void {
+fn runAll(io: std.Io, arena: Allocator, where: Where, names: []const Bytes, jobs: u32, out: *Outcome) !void {
     // Each run owns its output directory, so two runs on one machine keep their results.
-    const work = try arena.print("/tmp/zembed-pyregr-out-{d}", .{std.c.getpid()});
+    const work = where.out orelse try arena.print("/tmp/zembed-pyregr-out-{d}", .{std.c.getpid()});
     std.Io.Dir.cwd().deleteTree(io, work) catch {};
     try std.Io.Dir.cwd().createDirPath(io, work);
-    defer std.Io.Dir.cwd().deleteTree(io, work) catch {};
+    defer if (where.out == null) std.Io.Dir.cwd().deleteTree(io, work) catch {};
     var next: usize = 0;
     var running: std.ArrayList(Running) = .empty;
     while (next < names.len or running.items.len > 0) {
         while (running.items.len < jobs and next < names.len) : (next += 1) {
             const file = try arena.print("{s}/{s}", .{ work, names[next] });
             const child = try std.process.spawn(io, .{
-                .argv = &.{ self_path, "--module", root, lib, names[next], file },
+                .argv = if (where.engine) |e| &.{ where.self, "--module", where.root, where.lib, names[next], file, e } else &.{ where.self, "--module", where.root, where.lib, names[next], file },
                 .stdout = .ignore,
                 .stderr = .ignore,
                 .pgid = 0,
@@ -637,7 +774,7 @@ pub fn main(init: std.process.Init) !void {
     const io = init.io;
     const arena = init.arena.allocator();
     const args = try init.minimal.args.toSlice(arena);
-    if (args.len >= 6 and std.mem.eql(u8, args[1], "--module")) return runModule(io, init.gpa, args[3], args[4], args[5]);
+    if (args.len >= 6 and std.mem.eql(u8, args[1], "--module")) return runModule(io, init.gpa, args[3], args[4], args[5], if (args.len > 6) args[6] else null);
     if (args.len < 3) return error.Usage;
     const root = args[1];
     // The machine's working directory is the worker's scratch, so `Lib` goes in absolute.
@@ -647,6 +784,8 @@ pub fn main(init: std.process.Init) !void {
     var jobs: u32 = 2;
     var shard_k: u32 = 0;
     var shard_n: u32 = 1;
+    var engine: ?Bytes = null;
+    var kept: ?Bytes = null;
     var i: usize = 3;
     while (i < args.len) : (i += 1) {
         const a = args[i];
@@ -658,6 +797,12 @@ pub fn main(init: std.process.Init) !void {
         } else if (std.mem.eql(u8, a, "--jobs") and i + 1 < args.len) {
             i += 1;
             jobs = try std.fmt.parseInt(u32, args[i], 10);
+        } else if (std.mem.eql(u8, a, "--engine") and i + 1 < args.len) {
+            i += 1;
+            engine = args[i];
+        } else if (std.mem.eql(u8, a, "--out") and i + 1 < args.len) {
+            i += 1;
+            kept = args[i];
         } else if (std.mem.eql(u8, a, "--shard") and i + 1 < args.len) {
             i += 1;
             const slash = std.mem.indexOfScalar(u8, args[i], '/') orelse return error.Usage;
@@ -667,7 +812,7 @@ pub fn main(init: std.process.Init) !void {
     }
     assert(jobs >= 1);
     assert(shard_k < shard_n);
-    const self_path = try std.process.executablePathAlloc(io, arena);
+    const where: Where = .{ .self = try std.process.executablePathAlloc(io, arena), .root = root, .lib = lib, .engine = engine, .out = kept };
     const all_modules = try readLines(io, arena, try std.fs.path.join(arena, &.{ root, "modules.txt" }));
     const left_out = try leftOut(io, arena, root);
     var names: std.ArrayList(Bytes) = .empty;
@@ -682,7 +827,7 @@ pub fn main(init: std.process.Init) !void {
         }
     }
     var out: Outcome = .{};
-    try runAll(io, arena, self_path, root, lib, names.items, jobs, &out);
+    try runAll(io, arena, where, names.items, jobs, &out);
     try report(io, arena, root, names.items, &out, update);
 }
 
