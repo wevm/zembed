@@ -6,9 +6,6 @@
 // floats the module's Python code converted and raise as CPython's `math` does. A file native
 // takes an absolute path and returns an errno as a small int on failure, which the prelude raises
 // as the matching OSError.
-//
-// Difference from Zig: a path that is not absolute raises ValueError. It stops Zig's ReleaseSafe
-// build on an assertion.
 namespace python.nat_lib
 
 // Floats

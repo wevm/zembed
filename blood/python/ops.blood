@@ -899,16 +899,19 @@ priv fn int_pow(mut vm: python.Vm, a: python.Value, b: python.Value) -> python.V
         let y = python.must(python.num.view_(mut vm, b))
         return python.int(if vm.heap.limb(y.mag, 0) & 1 == 1 { -1 } else { 1 })
     }
-    if a.is_small() && word_power(a.as_small(), e) is .Some(r) { return python.num.from_i64(mut vm, r)? }
+    // The powers of 0, 1 and -1 never pass the bound of `word_power`, so `num.pow` reads their exponent.
+    if a.is_small() && python.abs(a.as_small()) > 1 && word_power(a.as_small(), e) is .Some(r) {
+        return python.num.from_i64(mut vm, r)?
+    }
     python.num.pow(mut vm, a, e.to_u64())?
 }
 
-/// `x ** e` when neither it nor a step to it passes 2 ** 62. Zig multiplies `e` times for a base of -1,
-/// 0 or 1 too, so its host hangs on `1 ** 10 ** 18`.
+/// `x ** e` when neither it nor a step to it passes 2 ** 62, for a base past 1 or -1.
 priv fn word_power(x: i64, e: i64) -> Option<i64> {
-    if python.abs(x) <= 1 { return .Some(if e == 0 || x == -1 && e % 2 == 0 { 1 } else { x }) }
+    assert python.abs(x) > 1
     let r: i64 = 1
-    for _ in 0..e {
+    for k in 0..e {
+        assert k < 64
         let p = python.abs(r).mul_wide(python.abs(x))
         if p.hi != 0 || p.lo > 1u64 << 62 { return .None }
         r *= x
