@@ -453,6 +453,20 @@ pub fn Heap.at(h: Heap, v: Vals, i: u32) -> Value { h.value(v.slot(i)) }
 @inline(always)
 pub fn Heap.put(mut h: Heap, v: Vals, i: u32, x: Value) { h.put_value(v.slot(i), x) }
 
+/// Stores `head` at the start of `dst` behind one bounds check.
+@inline(always)
+pub fn Heap.put_head(mut h: Heap, dst: Vals, head: [Value; 13]) {
+    assert dst.n >= 13
+    let at = dst.at.to_u64()
+    store_head(mut h.bytes.slice_mut(at, at + 104), head)
+}
+
+@inline(always)
+priv fn store_head(mut out: [u8], head: [Value; 13]) {
+    assert out.len() == 104
+    for i: u64 in 0..13 { std.bytes.store_u64_le_slice(mut out, i * 8, head[i].bits) }
+}
+
 /// Copies the values of `src` over `dst`, which may overlap it.
 @inline
 pub fn Heap.copy_vals(mut h: Heap, dst: Vals, src: Vals) {

@@ -896,7 +896,7 @@ pub fn dirname(path: [u8]) -> [u8] from { path } {
 
 /// Library modules that stand in for CPython's pure-Python modules of the same name.
 const STAND_INS: [str; 32] = [
-    "collections", "collections.abc", "csv", "linecache", "token", "tokenize", "_py_warnings", "warnings", "hashli",
+    "collections", "collections.abc", "csv", "linecache", "token", "tokenize", "_py_warnings", "warnings", "hashlib",
     "heapq", "io", "os", "platform", "posixpath", "random", "string", "struct", "types", "json", "json.decoder",
     "json.encoder", "json.scanner", "re", "re._casefix", "re._compiler", "re._constants", "re._parser", "ctypes",
     "asyncio", "traceback", "weakref", "pydoc",

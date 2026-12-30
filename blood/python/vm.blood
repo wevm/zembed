@@ -5358,7 +5358,7 @@ pub struct Regs {
     s: u32
 }
 
-@inline
+@inline(always)
 priv fn Regs.load(vm: Vm) -> Regs {
     let frame = vm.roots.frame
     assert frame != 0
@@ -5371,7 +5371,7 @@ priv fn Regs.load(vm: Vm) -> Regs {
 }
 
 /// The registers of a frame that has not run, whose code has the values `cv`.
-@inline
+@inline(always)
 priv fn Regs.of(vm: Vm, cv: Vals, vals: Vals) -> Regs {
     assert cv.n == C_COUNT
     let lay = vm.cell_bytes(Vm.ref_of(vm.heap.at(cv, C_LAYOUT))).at
@@ -5640,20 +5640,11 @@ priv fn Vm.push_frame(
     }
     let v = Vals { at: at + HEADER_SIZE, n: count }
     assert lay.stack_base <= count
-    let zero = int(0)
-    vm.heap.put(v, F_CODE, Vm.make_ref(c))
-    vm.heap.put(v, F_GLOBALS, globals)
-    vm.heap.put(v, F_LOCALS, NONE)
-    vm.heap.put(v, F_BACK, NONE)
-    vm.heap.put(v, F_PC, zero)
-    vm.heap.put(v, F_SP, int(lay.stack_base.to_i64()))
-    vm.heap.put(v, F_BP, zero)
-    vm.heap.put(v, F_MODE, int(Mode.Call.tag().to_i64()))
-    vm.heap.put(v, F_ARG, zero)
-    vm.heap.put(v, F_EXTRA, NONE)
-    vm.heap.put(v, F_GEN, NONE)
-    vm.heap.put(v, F_TLINE, int(AT_RESUME.to_i64()))
-    vm.heap.put(v, F_TPC, zero)
+    // The fields from `F_CODE` to `F_TPC`, in order.
+    vm.heap.put_head(v, [
+        Vm.make_ref(c), globals, NONE, NONE, int(0), int(lay.stack_base.to_i64()), int(0),
+        int(Mode.Call.tag().to_i64()), int(0), NONE, NONE, int(AT_RESUME.to_i64()), int(0),
+    ])
     // The parameters take the arguments and then the defaults, and every other value
     // below the stack starts empty.
     let filled = lay.locals_base + args.n + defaults.n

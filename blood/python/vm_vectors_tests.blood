@@ -9,7 +9,7 @@ pub struct Run { memory: u32, status: u32, fuel: u64, top: u32, collections: u32
 
 pub struct Vector { name: str, source: [u8], stdout: [u8], stderr: [u8], runs: [Run; 2] }
 
-pub const VECTORS: [Vector; 14] = [
+pub const VECTORS: [Vector; 15] = [
     Vector {
         name: "arithmetic",
         source: b"print(7 + 3, 7 - 9, 7 * 6, 7 // 2, -7 // 2, 7 % -3, 7 / 2, 2 ** 10, 2 ** -1)\nprint(1 << 70, -(1 << 70) >> 3, 5 & 3, 5 | 8, 5 ^ 1, ~5, -5, +5, not 5)\nprint(0.1 + 0.2, 1e308 * 10, 7.5 // 2, -7.5 % 2, 3 * 1.5, (1 + 2j) * (3 - 1j))\nprint(1 < 2 < 3, 1 == 1.0, 2 != 2, 3 is None, 'a' in 'cat', 3 not in (1, 2))\nx = 5\nx += 2; x *= 3; x -= 1; x //= 2; x **= 2; x %= 7; x <<= 3; x |= 1\nprint(x, 12345678901234567890 * 98765432109876543210, -17 // 5, divmod(17, -5))\n",
@@ -108,6 +108,16 @@ pub const VECTORS: [Vector; 14] = [
         runs: [
             Run { memory: 16777216, status: 0, fuel: 618, top: 1587392, collections: 0, heap: 0x6c60f0c4740c37e0 },
             Run { memory: 1703936, status: 0, fuel: 618, top: 1587392, collections: 0, heap: 0x6c60f0c4740c37e0 },
+        ],
+    },
+    Vector {
+        name: "library",
+        source: b"import _native, sys\nprint(_native.library_names())\nprint(sys.builtin_module_names)\nprint([n for n in (\"hashlib\", \"json\", \"enum\", \"_socket\", \"nope\") if _native.is_library(n)])\n",
+        stdout: b"('_abc', '_ast', '_asyncio', '_bisect', '_blake2', '_bz2', '_codecs', '_codecs_cn', '_codecs_hk', '_codecs_iso2022', '_codecs_jp', '_codecs_kr', '_codecs_tw', '_collections', '_contextvars', '_csv', '_datetime', '_functools', '_hashlib', '_heapq', '_imp', '_interpqueues', '_interpreters', '_io', '_json', '_lzma', '_md5', '_multibytecodec', '_opcode', '_operator', '_pickle', '_posixsubprocess', '_queue', '_random', '_remote_debugging', '_sha1', '_sha2', '_sha3', '_signal', '_socket', '_sre', '_string', '_struct', '_suggestions', '_sysconfigdata__linux_x86_64-linux-gnu', '_thread', '_tokenize', '_types', '_typing', '_uuid', '_warnings', '_weakref', 'array', 'atexit', 'binascii', 'cmath', 'errno', 'faulthandler', 'gc', 'itertools', 'marshal', 'math', 'mmap', 'posix', 'pyexpat', 'resource', 'select', 'string.templatelib', 'termios', 'time', 'unicodedata', 'zlib')\n('_abc', '_ast', '_asyncio', '_bisect', '_blake2', '_bz2', '_codecs', '_codecs_cn', '_codecs_hk', '_codecs_iso2022', '_codecs_jp', '_codecs_kr', '_codecs_tw', '_collections', '_contextvars', '_csv', '_datetime', '_functools', '_hashlib', '_heapq', '_imp', '_imp', '_interpqueues', '_interpreters', '_io', '_json', '_lzma', '_md5', '_multibytecodec', '_native', '_opcode', '_operator', '_pickle', '_posixsubprocess', '_queue', '_random', '_remote_debugging', '_sha1', '_sha2', '_sha3', '_signal', '_socket', '_sre', '_string', '_struct', '_suggestions', '_sysconfigdata__linux_x86_64-linux-gnu', '_thread', '_tokenize', '_types', '_typing', '_uuid', '_warnings', '_weakref', 'array', 'atexit', 'binascii', 'builtins', 'cmath', 'errno', 'faulthandler', 'gc', 'itertools', 'marshal', 'math', 'mmap', 'posix', 'pyexpat', 'resource', 'select', 'string.templatelib', 'sys', 'termios', 'time', 'unicodedata', 'zlib')\n['_socket']\n",
+        stderr: b"",
+        runs: [
+            Run { memory: 16777216, status: 0, fuel: 144, top: 1582832, collections: 0, heap: 0x5672fb71018b14b3 },
+            Run { memory: 1703936, status: 0, fuel: 144, top: 1582832, collections: 0, heap: 0x5672fb71018b14b3 },
         ],
     },
     Vector {
