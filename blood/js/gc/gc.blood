@@ -134,6 +134,7 @@ pub fn Retry.round(mut retry: Retry, mut vm: js.Vm) -> bool {
 }
 
 fn compact_heap(mut vm: js.Vm) {
+    vm.ready_marks()
     vm.mark_top = 0
     for i in 0..vm.fp {
         let f = vm.frames[i.to_u64()]

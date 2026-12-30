@@ -16,6 +16,7 @@ pub fn verify_decoding(mut vm: js.Vm, mut d: js.snapshot.Decoder) -> bool { chec
 
 fn check_heap(mut vm: js.Vm, mut d: js.snapshot.Decoder, decoding: bool) -> bool {
     let top = vm.heap.top
+    vm.ready_marks()
     // A reference into a cell's payload can find a byte there that reads as `TRACED`, so a
     // bitmap of the cell starts decides, where the mark buffer holds one.
     let words = (top / 16 + 31) / 32

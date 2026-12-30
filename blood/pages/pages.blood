@@ -12,16 +12,19 @@
 // library asks for these services through its own service, as `cell.Host` does.
 //
 // Differences from Zig. The image's offset in the file comes from the program's own ELF header,
-// which is in memory, where Zig reads `/proc/self/maps` once and keeps the answer. An allocator
+// which is in memory, where Zig reads `/proc/self/maps` once and keeps the answer. A program maps
+// `/proc/self/exe`, as Zig does. A shared object has another file, so C asks the loader for its
+// path, compares the image in that file with the one in memory once, and maps it later only while
+// `fstat` answers the same. A replaced or edited library is copied from memory again. An allocator
 // returns no page-aligned slice, so the image and the memory only need to start at the same
 // offset in a page: C copies the bytes before the first page boundary and after the last one,
 // and maps the pages between.
 namespace pages
 
 pub extern service Sys {
-    /// Puts `image`, a constant of the running program, at the start of `memory` by mapping its
-    /// pages from the program's file. Returns 1, 0 when the caller must copy it instead, or -1
-    /// when the system has no memory left. For 0 the bytes of `memory` are unchanged or zero.
+    /// Puts `image`, a constant of the running program or shared object, at the start of `memory`
+    /// by mapping its pages from that file. Returns 1, 0 when the caller must copy it instead, or
+    /// -1 when the system has no memory left. For 0 the bytes of `memory` are unchanged or zero.
     fn map(mut memory: [u8], image: [u8]) -> i32 = "zembed_pages_map"
     /// Makes the pages of `bytes` resident in one call. The bytes keep their values.
     fn commit(mut bytes: [u8]) = "zembed_pages_commit"
