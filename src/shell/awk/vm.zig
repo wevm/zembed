@@ -450,7 +450,7 @@ pub const Vm = struct {
         assert(vm.stack.items.len <= 1 << 20);
         assert(vm.frames.items.len <= max_depth);
         try vm.ensureSplit();
-        if (n < 0 or n > 1 << 20) return vm.fatal("NF set to negative value", .{});
+        if (!(n >= 0) or n > 1 << 20) return vm.fatal("NF set to negative value", .{});
         const count: u32 = @intFromFloat(n);
         while (vm.fields.items.len < count) try vm.fields.append(vm.keep, .{});
         vm.fields.shrinkRetainingCapacity(count);
@@ -474,7 +474,11 @@ pub const Vm = struct {
         assert(vm.stack.items.len <= 1 << 20);
         assert(vm.frames.items.len <= max_depth);
         const n = v.toNum();
-        if (n < 0) return vm.fatal("attempt to access field {d}", .{@as(i64, @intFromFloat(n))});
+        if (!(n >= 0)) {
+            // A NaN and a number below the C int's range name its lowest value.
+            const shown: i64 = if (n > std.math.minInt(i32)) @intFromFloat(n) else std.math.minInt(i32);
+            return vm.fatal("attempt to access field {d}", .{shown});
+        }
         if (n > 1 << 20) return vm.fatal("field index too large", .{});
         return @intFromFloat(n);
     }
@@ -683,10 +687,10 @@ pub const Vm = struct {
                 const x = try vm.popVal();
                 const c = try value.compare(vm.a, x, y, try vm.special(slot.convfmt));
                 try vm.pushVal(boolean(switch (inst.op) {
-                    .lt => c < 0,
-                    .le => c <= 0,
-                    .gt => c > 0,
-                    .ge => c >= 0,
+                    .lt => c == -1,
+                    .le => c == -1 or c == 0,
+                    .gt => c == 1,
+                    .ge => c == 1 or c == 0,
                     .eq => c == 0,
                     else => c != 0,
                 }));
