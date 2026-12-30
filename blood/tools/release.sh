@@ -79,6 +79,12 @@ if [ $format = elf ]; then
     } >"$work/cc/clang"
     chmod +x "$work/cc/clang"
     export BLOOD_CC="$work/cc/clang"
+  elif [ "${target##*-}" = musl ] && [ -z "${BLOOD_MUSL_SYSROOT:-}" ]; then
+    # No system holds musl's headers for every processor.
+    export BLOOD_MUSL_SYSROOT="$work/musl"
+    mkdir -p "$work/musl/usr/include"
+    cp -R "$headers/generic-musl" "$work/musl/usr/include/$arch-linux-musl"
+    cp -R "$headers/$arch-linux-musl/." "$work/musl/usr/include/$arch-linux-musl"
   fi
   (cd "$blood" && blood build capi --release --emit staticlib --rt-prefix zembed --target "$target" -o "$work/blood.a")
   zig cc -target "$triple" -mcpu=baseline -fPIC -fno-sanitize=all "$@" -c "$root/blood/capi/abi.c" -o "$work/objects/abi.o"
