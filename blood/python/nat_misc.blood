@@ -1565,6 +1565,8 @@ priv fn of_code(mut vm: python.Vm, id: u32, a: python.call.Args) -> python.Value
         181 => trace_pause(mut vm, a)?,
         182 => trace_opcodes(mut vm, a)?,
         183 => frame_jump(mut vm, a)?,
+        184 => python.nested.run_python(mut vm, a)?,
+        185 => python.nested.spawn_env(mut vm, a)?,
         186 => trace_rethrow(mut vm, a)?,
         _ => fail python.natives.missing(mut vm, id, a),
     }

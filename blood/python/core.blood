@@ -309,24 +309,6 @@ pub fn Limbs.sub(v: Limbs, i: u32, j: u32) -> Limbs {
     Limbs { at: v.at + i * 8, n: j - i }
 }
 
-/// `x` times 2 to the power `e`, rounded once.
-pub fn ldexp(x: f64, e: i32) -> f64 {
-    let y = x
-    let n = e
-    while n > 1023 {
-        y *= std.f64.from_bits(0x7FE0_0000_0000_0000)
-        n -= 1023
-        if n > 4000 { n = 4000 }
-    }
-    // Each step but the last keeps a normal number normal, so only the last one rounds.
-    while n < -1022 {
-        y *= std.f64.from_bits(0x0360_0000_0000_0000)
-        n += 969
-        if n < -4000 { n = -4000 }
-    }
-    y * std.f64.from_bits((n + 1023).to_u64() << 52)
-}
-
 /// The significand of `x` in [0.5, 1) with its sign, and the exponent. Zero, infinity and NaN
 /// return themselves with 0.
 pub fn frexp(x: f64) -> (f64, i32) {

@@ -8,7 +8,8 @@ namespace python.libm
 
 const INF: f64 = std.f64.INFINITY
 
-/// `x * 2^n`, rounded once.
+/// `x * 2^n`, rounded once. A zero stays, where Zig's `ldexp` makes a power of two or an infinity of
+/// it for some `n`. No caller passes one there.
 pub fn ldexp(x: f64, n: i32) -> f64 {
     if !x.is_finite() { return x }
     let bits = x.to_bits()
@@ -36,18 +37,6 @@ pub fn ldexp(x: f64, n: i32) -> f64 {
     let rounded = ((whole >> (shift - 1)) + 1) >> 1
     if tie { rounded &= 0xFFFF_FFFF_FFFF_FFFE }
     std.f64.from_bits(rounded | sign)
-}
-
-/// The significand in [0.5, 1) and the exponent of a finite number other than zero.
-pub fn frexp(x: f64) -> (f64, i32) {
-    let bits = x.to_bits()
-    let lift: i32 = 0
-    if bits << 1 >> 53 == 0 {
-        bits = (x * 18014398509481984.0).to_bits()
-        lift = 54
-    }
-    let exponent = (bits << 1 >> 53).to_i32() - 1022 - lift
-    (std.f64.from_bits(bits & 0x800F_FFFF_FFFF_FFFF | 0x3FE0_0000_0000_0000), exponent)
 }
 
 const EXP_P: [f64; 5] = [
@@ -138,7 +127,7 @@ pub fn pow(x: f64, y: f64) -> f64 {
         }
         a = exp(part * js.natives.log(x))
     }
-    let (m, e) = frexp(x)
+    let (m, e) = python.frexp(x)
     let sum: i32 = 0
     let i = whole.to_i64()
     while i != 0 {

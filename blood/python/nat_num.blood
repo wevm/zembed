@@ -486,7 +486,7 @@ priv fn float_ratio(mut vm: python.Vm, a: python.call.Args) -> python.Value fail
     let x = float_self(mut vm, a)?
     if x.is_nan() { fail vm.raise_msg(.ValueError, b"cannot convert NaN to integer ratio") }
     if x.is_infinite() { fail vm.raise_msg(.OverflowError, b"cannot convert Infinity to integer ratio") }
-    let (m, e) = python.libm.frexp(x)
+    let (m, e) = python.frexp(x)
     for _ in 0..300 {
         if m == m.floor() { break }
         m *= 2.0

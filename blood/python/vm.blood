@@ -677,6 +677,8 @@ pub struct Vm {
     level: u8 = 0
     /// A nested run's stderr goes to its stdout, as `stderr=STDOUT` asks.
     stderr_to_stdout: bool = false
+    /// The nested run that waits for the answer to its question, at most one.
+    child: Vec<python.nested.Child> = []
     stdout: Vec<u8> = []
     stderr: Vec<u8> = []
     /// The decomposition table `unicodedata` parses on first use, from `vm.gpa`.

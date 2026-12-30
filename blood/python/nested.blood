@@ -1,0 +1,469 @@
+// Ports src/python/nested.zig at 540b43a6.
+//
+// Nested runs of the interpreter. `subprocess` starts `sys.executable` as a fresh machine inside its
+// parent, so a child shares its parent's files and clock and spends its fuel. The child parses
+// CPython's command line, runs to its end, and returns its exit status and output.
+//
+// A child that asks the host stays in `vm.child` while its parent's instruction waits for the
+// answer, and the parent asks in its name. Zig starts the child before it reads the script, and this
+// port after, since a question repeats what came before it.
+namespace python.nested
+
+/// The deepest chain of nested runs.
+const MAX_NEST: u8 = 4
+/// The deepest level of the runtime's call tree, `max_depth` in src/abi/contract.zon.
+const MAX_LEVEL: u8 = 16
+/// The most fuel a child spends after its prelude. A child runs inside one call of its parent, where
+/// no alarm interrupts it, so a child that never ends stops here as if killed.
+const CHILD_FUEL: u64 = 100_000_000
+/// The smallest heap a child starts in. Its realm image alone takes about a megabyte.
+const MIN_HEAP: u32 = 1 << 20
+
+/// A child in the middle of its run, and the questions its parent's instruction has asked.
+pub struct Child { vm: python.Vm, asked: u64, fuel: u64 }
+
+@derive(Copy, Eq)
+enum Kind { Code, Script, Module, Stdin }
+
+/// What the command line asks the child to run.
+struct Command {
+    /// `-c` source, a script path, a module name, or empty for standard input.
+    target: Vec<u8> = []
+    kind: Kind = .Stdin
+    /// The arguments after the target, which become `sys.argv[1:]`.
+    rest: Vec<Vec<u8>> = []
+    warn: Vec<Vec<u8>> = []
+    xopt: Vec<Vec<u8>> = []
+    isolated: bool = false
+    ignore_env: bool = false
+    safe_path: bool = false
+}
+
+/// Parses CPython's options from `argv[1..]`, or returns None when an option lacks its argument.
+/// Single-letter flags combine, and `-c`, `-m`, `-W` and `-X` take the rest of their argument or
+/// the next one.
+priv fn parse(argv: [Vec<u8>]) -> Option<Command> {
+    let cmd = Command {}
+    let i: u64 = 1
+    while i < argv.len() {
+        let arg: [u8] = argv[i]
+        if std.bytes.eq(arg, b"--") {
+            i += 1
+            break
+        }
+        if arg.len() < 2 || arg[0] != '-' { break }
+        if arg[1] != '-' {
+            let at: u64 = 1
+            while at < arg.len() && std.bytes.find_byte_opt(b"cmWX", arg[at]).is_none() {
+                match arg[at] {
+                    'I' => cmd.isolated = true,
+                    'E' => cmd.ignore_env = true,
+                    'P' => cmd.safe_path = true,
+                    _ => {},
+                }
+                at += 1
+            }
+            if at < arg.len() {
+                let value = arg[at + 1..].to_vec()
+                if value.is_empty() {
+                    i += 1
+                    if i >= argv.len() { return .None }
+                    value = argv[i].clone()
+                }
+                match arg[at] {
+                    'W' => cmd.warn.push(value),
+                    'X' => cmd.xopt.push(value),
+                    flag => {
+                        cmd.kind = if flag == 'c' { .Code } else { .Module }
+                        cmd.target = value
+                        cmd.rest = argv[i + 1..].to_vec()
+                        return .Some(cmd)
+                    },
+                }
+            }
+        }
+        i += 1
+    }
+    if i < argv.len() && !std.bytes.eq(argv[i], b"-") {
+        cmd.kind = .Script
+        cmd.target = argv[i].clone()
+    }
+    if i < argv.len() { cmd.rest = argv[i + 1..].to_vec() }
+    .Some(cmd)
+}
+
+/// The values that the entries `name=value` of `env` give, in order.
+priv fn settings(env: [Vec<u8>], name: [u8]) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    for entry in env {
+        if entry.len() > name.len() && std.bytes.starts_with(entry, name) && entry[name.len()] == '=' {
+            out.push(entry[name.len() + 1..].to_vec())
+        }
+    }
+    out
+}
+
+/// The lazy imports mode the command line or `PYTHON_LAZY_IMPORTS` selects (PEP 810), and the name
+/// of its source for a message.
+priv fn lazy_mode(cmd: Command, env: [Vec<u8>]) -> Option<(Vec<u8>, str)> {
+    let mode: Option<(Vec<u8>, str)> = .None
+    if !cmd.isolated && !cmd.ignore_env {
+        for value in settings(env, b"PYTHON_LAZY_IMPORTS") {
+            if !value.is_empty() { mode = .Some((value.clone(), "PYTHON_LAZY_IMPORTS")) }
+        }
+    }
+    for value in settings(cmd.xopt, b"lazy_imports") { mode = .Some((value.clone(), "-X lazy_imports")) }
+    mode
+}
+
+/// Copies of the strings in a list or tuple.
+priv fn strings(mut vm: python.Vm, v: python.Value) -> Vec<Vec<u8>> fails { python.Error } {
+    let items = match python.seq.kind_of(vm, v) {
+        .Some(.List) => python.coll.list_items(vm, v.as_ref()),
+        .Some(.Tuple) => python.object.tuple_items(vm, v.as_ref()),
+        _ => fail vm.type_error(b"expected a list of str"),
+    }
+    let out: Vec<Vec<u8>> = []
+    for i in 0..items.n {
+        let item = vm.heap.at(items, i)
+        if !python.text.is_str(vm, item) { fail vm.type_error(b"expected a list of str") }
+        out.push(vm.heap.view(python.text.slice(vm, item)).to_vec())
+    }
+    out
+}
+
+/// `run_python(argv, cwd, env, stdin, merge, path)`: runs `argv` as a nested interpreter and returns
+/// `(status, stdout, stderr)`. `env` holds `KEY=VALUE` strings, `path` the parent's library
+/// directories, and `merge` sends the child's stderr to its stdout.
+pub fn run_python(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    if a.count() != 6 { fail vm.type_error(b"run_python() takes 6 arguments") }
+    if vm.child.is_empty() {
+        if start(mut vm, a)? is .Some(early) {
+            let (status, message) = early
+            return outcome(mut vm, status, b"", message)?
+        }
+    }
+    let child = vm.child.pop() catch { _ => python.unreachable() }
+    vm.host.next = child.asked
+    loop {
+        match child.vm.run(child.vm.fuel) {
+            .Paused => {},
+            .Asking => {
+                let reply = match child.vm.question() {
+                    .Some(q) => try vm.host_call(python.Ask {
+                        op: q.op, path: q.path.clone(), data: q.data.clone(), a: q.a, b: q.b,
+                    }),
+                    .None => python.unreachable(),
+                }
+                match reply {
+                    .Ok(r) => child.vm.answer(r),
+                    .Err(e) => {
+                        child.asked = vm.host.next
+                        vm.child.push(child)
+                        fail e
+                    },
+                }
+            },
+            .Done(r) => {
+                vm.fuel = vm.fuel.saturating_sub(child.fuel - child.vm.fuel)
+                // A child that runs out of fuel ends as if killed.
+                let status = if r.limited.is_some() { -9 } else { r.status.to_i64() }
+                return outcome(mut vm, status, child.vm.stdout, child.vm.stderr)?
+            },
+        }
+    }
+}
+
+priv fn outcome(mut vm: python.Vm, status: i64, out: [u8], err: [u8]) -> python.Value fails { python.Error } {
+    let o = python.seq.new_bytes(mut vm, out)?
+    let e = python.seq.new_bytes(mut vm, err)?
+    let items = vm.vals([python.int(status), o, e])
+    python.object.new_tuple(mut vm, items)?
+}
+
+/// Puts the child of a `run_python` call in `vm.child`, ready to run, or returns the status and the
+/// message of a command line that no child runs for. The parent pays for the child's start as for the
+/// work of copying its realm image: one unit per 8 bytes of the heap the start leaves.
+priv fn start(mut vm: python.Vm, a: python.call.Args) -> Option<(i64, Vec<u8>)> fails { python.Error } {
+    if vm.nest >= MAX_NEST { fail vm.raise_msg(.BlockingIOError, b"[Errno 11] Resource temporarily unavailable") }
+    // A nested run is one more level of the runtime's call tree, as a child cell is.
+    if vm.level >= MAX_LEVEL { fail .Limit }
+    let argv = strings(mut vm, a.at(vm, 0))?
+    let dir = a.at(vm, 1)
+    let cwd = if python.text.is_str(vm, dir) { vm.heap.view(python.text.slice(vm, dir)).to_vec() } else { vm.cwd.clone() }
+    let env = strings(mut vm, a.at(vm, 2))?
+    let stdin = vm.heap.view(python.seq.bytes_of(vm, a.at(vm, 3))).to_vec()
+    let path = strings(mut vm, a.at(vm, 5))?
+    if argv.is_empty() { fail vm.raise_msg(.ValueError, b"argv must not be empty") }
+    let .Some(cmd) = parse(argv) else { return .Some((2, b"Argument expected for the option\n".to_vec())) }
+    if lazy_mode(cmd, env) is .Some(mode) {
+        let (value, source) = mode
+        if !std.bytes.eq(value, b"all") && !std.bytes.eq(value, b"normal") {
+            return .Some((1, python.cat([
+                b"Fatal Python error: config_init_lazy_imports: ", source,
+                b": invalid value; expected 'all' or 'normal'\nPython runtime state: preinitialized\n\n",
+            ])))
+        }
+    }
+    // The child's heap comes out of the parent's budget: the room above the parent's live cells. Each
+    // level then holds less, so a chain of runs stays within the memory of the outermost one.
+    let memory = (vm.heap.bytes.len().to_u32() - vm.heap.top) & 0xFFFF_FFF8
+    if memory < MIN_HEAP { fail vm.raise_msg(.MemoryError, b"") }
+    let source = source_of(mut vm, cmd, cwd, stdin)?
+    let child = python.Vm.new(python.Options {
+        memory, marks: vm.marks.len().to_u32(), fuel: python.image.PRELUDE_FUEL, serves: vm.host.serves, argv, stdin, cwd, env,
+    })
+    child.nest = vm.nest + 1
+    child.level = vm.level + 1
+    child.stderr_to_stdout = a.at(vm, 4) == python.TRUE
+    match try python.image.start(mut child) {
+        .Ok(_) => {},
+        .Err(.OutOfMemory) => fail vm.raise_msg(.MemoryError, b""),
+        .Err(_) => fail vm.raise_msg(.OSError, b"the nested interpreter failed to start"),
+    }
+    let started = python.image.PRELUDE_FUEL.saturating_sub(child.fuel)
+    match try vm.charge(started + child.heap.top.to_u64() / 8) {
+        .Ok(_) => {},
+        .Err(_) => fail .Limit,
+    }
+    child.fuel = std.num.min(vm.fuel, CHILD_FUEL)
+    let fuel = child.fuel
+    if !begin(mut child, cmd, path, source) { fail vm.raise_msg(.MemoryError, b"") }
+    vm.child.push(Child { vm: child, asked: vm.host.next, fuel })
+    .None
+}
+
+/// Sets the child's `sys` and compiles its source. Returns false when its heap has no room.
+priv fn begin(mut child: python.Vm, cmd: Command, path: [Vec<u8>], source: [u8]) -> bool {
+    let filename = match cmd.kind {
+        .Code => b"<string>".to_vec(),
+        .Script => cmd.target.clone(),
+        .Module => b"<run_module>".to_vec(),
+        .Stdin => b"<stdin>".to_vec(),
+    }
+    for _ in 0..2 {
+        let done = match try setup(mut child, cmd, path) {
+            .Ok(_) => try child.start(source, filename),
+            .Err(e) => Result<(), python.Error>.Err(e),
+        }
+        match done {
+            .Ok(_) => return true,
+            .Err(.NeedGc) => python.gc.collect(mut child),
+            .Err(_) => return false,
+        }
+    }
+    false
+}
+
+/// `s` as `std.json` prints it, which Python reads as the same string. Bytes that are no UTF-8
+/// become a list of numbers.
+priv fn quoted(s: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    if !std.bytes.is_valid_utf8(s) {
+        out.push('[')
+        for i in 0..s.len() {
+            if i != 0 { out.push(',') }
+            out.push_bytes(python.dec(s[i].to_u64()))
+        }
+        out.push(']')
+        return out
+    }
+    out.push('"')
+    for c in s {
+        match c {
+            '"' => out.push_bytes(b"\\\""),
+            '\\' => out.push_bytes(b"\\\\"),
+            '\n' => out.push_bytes(b"\\n"),
+            '\r' => out.push_bytes(b"\\r"),
+            '\t' => out.push_bytes(b"\\t"),
+            8 => out.push_bytes(b"\\b"),
+            12 => out.push_bytes(b"\\f"),
+            _ => if c < 0x20 {
+                out.push_bytes(b"\\u00")
+                for d in [c >> 4, c & 15] { out.push(b"0123456789abcdef"[d.to_u64()]) }
+            } else { out.push(c) },
+        }
+    }
+    out.push('"')
+    out
+}
+
+/// The child's main source: the `-c` text, the script, a call of `runpy` for `-m`, or stdin.
+priv fn source_of(mut vm: python.Vm, cmd: Command, cwd: [u8], stdin: [u8]) -> Vec<u8> fails { python.Error } {
+    match cmd.kind {
+        .Code => return cmd.target.clone(),
+        .Stdin => return stdin.to_vec(),
+        .Module => return python.cat([b"import runpy\nrunpy._run_module_as_main(", quoted(cmd.target), b")\n"]),
+        .Script => {},
+    }
+    if !vm.host.serves.files { return [] }
+    let full = cmd.target.clone()
+    if full.is_empty() || full[0] != '/' {
+        full = cwd.to_vec()
+        if !cwd.is_empty() && !cmd.target.is_empty() && cwd[cwd.len() - 1] != '/' { full.push('/') }
+        full.push_bytes(cmd.target)
+    }
+    let reply = vm.host_call(python.Ask { op: .Read, path: full.clone() })?
+    if reply.error is .Some(e) {
+        if e == .IsDirectory || e == .NotDirectory && in_zip(mut vm, full)? { return main_of(cmd, full) }
+        let message = python.cat([b"python: can't open file ", full, b": [Errno 2] No such file or directory\n"])
+        return python.cat([b"import sys\nsys.stderr.write(", quoted(message), b")\nsys.exit(2)\n"])
+    }
+    if std.bytes.starts_with(reply.bytes, b"PK\x03\x04") { return main_of(cmd, full) }
+    // A script that declares its encoding runs through `runpy`, whose `compile` decodes it.
+    let arena = python.Arena.new()
+    let text = arena.text(reply.bytes)
+    if python.compiler.declares_encoding(arena, text) {
+        return python.cat([b"import runpy\nrunpy.run_path(", quoted(full), b", run_name='__main__')\n"])
+    }
+    reply.bytes.clone()
+}
+
+/// Whether `full` names a directory inside a zip file, as `archive.zip/package` does, which
+/// `zipimport` reads. Checks at most 16 parent paths.
+priv fn in_zip(mut vm: python.Vm, full: [u8]) -> bool fails { python.Error } {
+    let p = full
+    for _ in 0..16 {
+        p = python.imports.dirname(p)
+        if p.is_empty() { return false }
+        let st = vm.host_call(python.Ask { op: .Stat, path: p.to_vec() })?
+        if st.error is .Some(e) {
+            if e == .NotDirectory { continue }
+            return false
+        }
+        if st.stat.directory { return false }
+        let reply = vm.host_call(python.Ask { op: .Read, path: p.to_vec() })?
+        return reply.error.is_none() && std.bytes.starts_with(reply.bytes, b"PK\x03\x04")
+    }
+    false
+}
+
+/// The source that runs a directory's or a zip file's `__main__` module, as CPython does when its
+/// script argument names one. The path itself becomes `sys.path[0]`, in place of the script's
+/// directory, so the import system finds `__main__` there.
+priv fn main_of(cmd: Command, full: [u8]) -> Vec<u8> {
+    assert cmd.kind == .Script
+    let replace = !cmd.isolated && !cmd.safe_path
+    python.cat([
+        b"import sys, runpy\n", if replace { b"sys.path[0] = "[..] } else { b"sys.path.insert(0, "[..] }, quoted(full),
+        if replace { b"\n" } else { b")\n" }, b"runpy._run_module_as_main('__main__', False)\n",
+    ])
+}
+
+priv fn push_str(mut child: python.Vm, list: python.Value, s: [u8]) fails { python.Error } {
+    let v = python.text.new_str(mut child, s)?
+    python.coll.list_append(mut child, list.as_ref(), v)?
+}
+
+priv fn set_sys(mut child: python.Vm, name: [u8], v: python.Value) fails { python.Error } {
+    let key = python.text.intern(mut child, name)?
+    let sys = child.roots.sys
+    python.coll.dict_set(mut child, sys, key, v)?
+}
+
+/// Appends the parts of each `name=` entry of the child's environment that are not empty.
+priv fn push_parts(mut child: python.Vm, list: python.Value, name: [u8], sep: u8) fails { python.Error } {
+    for value in settings(child.env, name) {
+        let from_: u64 = 0
+        while from_ <= value.len() {
+            let end = std.bytes.find_byte(value, from_, value.len(), sep)
+            if end > from_ { push_str(mut child, list, value[from_..end])? }
+            from_ = end + 1
+        }
+    }
+}
+
+/// Sets the child's `sys.argv`, `sys.path`, `sys.warnoptions` and `sys._xoptions`.
+priv fn setup(mut child: python.Vm, cmd: Command, path: [Vec<u8>]) fails { python.Error } {
+    let none = python.Vals { at: 0, n: 0 }
+    let argv = python.coll.new_list(mut child, none)?
+    push_str(mut child, argv, match cmd.kind {
+        .Code => b"-c"[..],
+        .Module => b"-m"[..],
+        .Script => cmd.target[..],
+        .Stdin => b"-"[..0],
+    })?
+    for arg in cmd.rest { push_str(mut child, argv, arg)? }
+    set_sys(mut child, b"argv", argv)?
+    let list = python.coll.new_list(mut child, none)?
+    if !cmd.isolated && !cmd.safe_path {
+        let dir = if cmd.kind == .Script { python.imports.dirname(cmd.target).to_vec() } else { [] }
+        if dir.is_empty() { dir = child.cwd.clone() }
+        let first = python.text.new_str(mut child, dir)?
+        python.coll.list_append(mut child, list.as_ref(), first)?
+        // The module getattr error compares a module's directory with this first entry.
+        let key = python.text.intern(mut child, b"_path0")?
+        let prelude = child.roots.prelude
+        python.coll.dict_set(mut child, prelude, key, first)?
+    }
+    let reads_env = !cmd.isolated && !cmd.ignore_env
+    if reads_env { push_parts(mut child, list, b"PYTHONPATH", ':')? }
+    for p in path { push_str(mut child, list, p)? }
+    set_sys(mut child, b"path", list)?
+    let warn = python.coll.new_list(mut child, none)?
+    if reads_env { push_parts(mut child, warn, b"PYTHONWARNINGS", ',')? }
+    for w in cmd.warn { push_str(mut child, warn, w)? }
+    set_sys(mut child, b"warnoptions", warn)?
+    let xopt = python.coll.new_dict(mut child, 4)?
+    for x in cmd.xopt {
+        let end = std.bytes.find_byte(x, 0, x.len(), '=')
+        let key = python.text.new_str(mut child, x[..end])?
+        let v = if end == x.len() { python.TRUE } else { python.text.new_str(mut child, x[end + 1..])? }
+        python.coll.dict_set(mut child, xopt.as_ref(), key, v)?
+    }
+    set_sys(mut child, b"_xoptions", xopt)?
+    if lazy_mode(cmd, child.env) is .Some(mode) {
+        // The prelude's `_lazy_state` holds whether the mode is "all" and its name.
+        let (value, _) = mode
+        let name = python.text.new_str(mut child, value)?
+        let state = child.prelude_value(b"_lazy_state")?
+        let items = python.coll.list_items(child, state.as_ref())
+        assert items.n == 3
+        child.heap.put(items, 0, python.boolean(std.bytes.eq(value, b"all")))
+        child.heap.put(items, 1, name)
+    }
+    set_flags(mut child, cmd)?
+}
+
+/// Sets the child's `sys.flags` from its command line and environment, as CPython's start does: `-I`
+/// isolates it, `-E` or `-I` ignores the environment, `-P`, `-I` or `PYTHONSAFEPATH` keeps the
+/// script's directory off the path, and `-X dev` or `PYTHONDEVMODE` selects the development mode. The
+/// image holds the flags of a run that ignores its environment.
+priv fn set_flags(mut child: python.Vm, cmd: Command) fails { python.Error } {
+    let key = python.text.intern(mut child, b"flags")?
+    let sys = child.roots.sys
+    let .Some(flags) = python.coll.dict_get(mut child, sys, key)? else { return }
+    if python.seq.kind_of(child, flags) != .Some(.Tuple) { return }
+    let items = python.object.tuple_items(child, flags.as_ref())
+    assert items.n > 16
+    let ignore_env = cmd.isolated || cmd.ignore_env
+    let dev = !ignore_env && env_set(child, b"PYTHONDEVMODE")
+    for x in cmd.xopt { if std.bytes.eq(x, b"dev") { dev = true } }
+    let safe = cmd.isolated || cmd.safe_path || !ignore_env && env_set(child, b"PYTHONSAFEPATH")
+    // The fields of `_sys_setup` in the prelude: ignore_environment, isolated, dev_mode and safe_path.
+    child.heap.put(items, 7, python.int(if ignore_env { 1 } else { 0 }))
+    child.heap.put(items, 12, python.int(if cmd.isolated { 1 } else { 0 }))
+    child.heap.put(items, 13, python.boolean(dev))
+    child.heap.put(items, 16, python.boolean(safe))
+}
+
+/// Whether the child's environment sets `name` to a value that is not empty.
+priv fn env_set(child: python.Vm, name: [u8]) -> bool {
+    for value in settings(child.env, name) { if !value.is_empty() { return true } }
+    false
+}
+
+/// `spawn_env()`: the environment a nested run received, as a dict of bytes, as POSIX's
+/// `posix.environ` holds it.
+pub fn spawn_env(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    assert a.count() == 0
+    let d = python.coll.new_dict(mut vm, vm.env.len().to_u32())?
+    for i in 0..vm.env.len() {
+        let entry = vm.env[i].clone()
+        let .Some(eq) = std.bytes.find_byte_opt(entry, '=') else { continue }
+        let key = python.seq.new_bytes(mut vm, entry[..eq])?
+        let value = python.seq.new_bytes(mut vm, entry[eq + 1..])?
+        python.coll.dict_set(mut vm, d.as_ref(), key, value)?
+    }
+    d
+}

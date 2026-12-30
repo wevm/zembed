@@ -38,7 +38,8 @@ fn apply(f: usize, x: f64, y: f64) f64 {
         2 => std.math.atan2(y, x),
         3 => @exp(x),
         4 => std.math.atan(x),
-        5 => std.math.scalbn(x, @as(i32, @intCast(@as(u64, @bitCast(y)) % 4400)) - 2200),
+        // Zig scales a zero to an infinity or a power of two, and no caller passes one.
+        5 => if (x == 0) x else std.math.scalbn(x, @as(i32, @intCast(@as(u64, @bitCast(y)) % 4400)) - 2200),
         6 => @sin(x),
         7 => @cos(x),
         else => @log(x),

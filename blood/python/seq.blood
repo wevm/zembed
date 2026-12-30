@@ -5,7 +5,7 @@
 // order CPython's `setobject.c` builds its tables.
 namespace python.seq
 
-priv fn kind_of(vm: python.Vm, v: python.Value) -> Option<python.Kind> {
+pub fn kind_of(vm: python.Vm, v: python.Value) -> Option<python.Kind> {
     if !v.is_ref() {
         return .None
     }

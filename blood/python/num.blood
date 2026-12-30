@@ -401,7 +401,7 @@ pub fn true_div(mut vm: python.Vm, a: Int, b: Int) -> f64 fails { python.Error }
         mant += 1
     }
     let exp: i32 = (drop.to_i64() - shift).to_i32()
-    let x = python.ldexp(mant.to_f64(), exp)
+    let x = python.libm.ldexp(mant.to_f64(), exp)
     if x.is_infinite() {
         fail vm.raise_msg(.OverflowError, b"integer division result too large for a float")
     }
