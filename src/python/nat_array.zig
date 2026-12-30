@@ -619,6 +619,7 @@ fn swap(vm: *Vm, a: Args) Err!Value {
     const c = try codeArg(vm, a.at(1));
     const part: usize = if (familyOf(c) == .complex) sizeOf(c) / 2 else sizeOf(c);
     const data = itemsOf(vm, ba);
+    if (data.len % part != 0) return vm.raiseMsg(.ValueError, "bytes length not a multiple of item size");
     try vm.charge(data.len / 64 + 1);
     var at: usize = 0;
     while (at + part <= data.len) : (at += part) std.mem.reverse(u8, data[at..][0..part]);
