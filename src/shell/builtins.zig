@@ -692,22 +692,47 @@ pub fn formatFloat(a: Allocator, v: f64, conv: u8, prec: u32, alt: bool) Allocat
     const lower = std.ascii.toLower(conv);
     // `%#.0f` keeps the decimal point.
     if (lower == 'f') {
-        const body = try a.print("{d:.[1]}", .{ v, prec });
+        const body = try fixed(a, v, prec);
         if (!alt or prec != 0) return body;
         return std.mem.concat(a, u8, &.{ body, "." });
     }
     if (lower == 'e' or lower == 'a') return expForm(a, v, prec, upper);
-    const p: u32 = if (prec == 0) 1 else prec;
+    // `%g` drops the zeros at the end, so it writes none past the last digit.
+    const longest: u32 = if (alt) max_precision else 2 * max_decimals;
+    const p = @min(@max(prec, 1), longest);
     const exp: i32 = if (v == 0) 0 else @intFromFloat(@floor(@log10(@abs(v))));
     var body: Bytes = undefined;
     if (exp < -4 or exp >= p) {
         body = try expForm(a, v, p - 1, upper);
     } else {
-        const decimals: u32 = @intCast(@max(@as(i32, @intCast(p)) - 1 - exp, 0));
-        body = try a.print("{d:.[1]}", .{ v, decimals });
+        const decimals: u32 = @intCast(@max(@as(i64, p) - 1 - exp, 0));
+        body = try fixed(a, v, decimals);
     }
     if (alt) return body;
     return trimZeros(a, body);
+}
+
+/// The longest precision `%#g` writes, which leaves room for the zeros of a small number.
+const max_precision = std.math.maxInt(u32) - max_decimals;
+
+/// The shortest digits of a double end within this many decimals, and zeros follow them.
+const max_decimals = 324;
+
+/// `v` with `decimals` digits after its point. std's own writer holds 347 bytes, which a large
+/// number or a long precision passes.
+fn fixed(a: Allocator, v: f64, decimals: u32) Allocator.Error!Bytes {
+    assert(std.math.isFinite(v));
+    var buf: [max_decimals + 320]u8 = undefined;
+    const digits = std.fmt.float.render(&buf, v, .{
+        .mode = .decimal,
+        .precision = @min(decimals, max_decimals),
+    }) catch unreachable;
+    const len = std.math.add(usize, digits.len, decimals -| max_decimals) catch
+        return error.OutOfMemory;
+    const out = try a.alloc(u8, len);
+    @memcpy(out[0..digits.len], digits);
+    @memset(out[digits.len..], '0');
+    return out;
 }
 
 fn trimZeros(a: Allocator, body: Bytes) Allocator.Error!Bytes {
@@ -725,12 +750,16 @@ fn trimZeros(a: Allocator, body: Bytes) Allocator.Error!Bytes {
 
 fn expForm(a: Allocator, v: f64, prec: u32, upper: bool) Allocator.Error!Bytes {
     var exp: i32 = if (v == 0) 0 else @intFromFloat(@floor(@log10(@abs(v))));
-    var mant = if (v == 0) 0 else v / std.math.pow(f64, 10, @floatFromInt(exp));
-    var digits = try a.print("{d:.[1]}", .{ mant, prec });
+    // A power of ten below the smallest normal double loses its digits, so a subnormal number
+    // scales up first.
+    const up: i32 = if (exp < -307) 300 else 0;
+    const scaled = v * std.math.pow(f64, 10, @floatFromInt(up));
+    var mant = if (v == 0) 0 else scaled / std.math.pow(f64, 10, @floatFromInt(exp + up));
+    var digits = try fixed(a, mant, prec);
     if (std.mem.startsWith(u8, std.mem.trimStart(u8, digits, "-"), "10")) {
         exp += 1;
         mant /= 10;
-        digits = try a.print("{d:.[1]}", .{ mant, prec });
+        digits = try fixed(a, mant, prec);
     }
     const sign: u8 = if (exp < 0) '-' else '+';
     const e: u8 = if (upper) 'E' else 'e';
