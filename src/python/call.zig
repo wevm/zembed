@@ -298,18 +298,29 @@ pub fn callFunction(vm: *Vm, func: u32, self: Value, a: Args) Err!Outcome {
     const frame = try newFrame(vm, c, vm.heap.field(func, Fn.globals).asRef(), .none);
     try bind(vm, func, c, frame, self, a);
     try makeCells(vm, func, c, frame);
-    const flags: u32 = vm.codeInt(c, C.flags);
-    if (flags & (code.flags.generator | code.flags.coroutine | code.flags.async_generator) != 0) {
-        const cls: vm_mod.Cls = if (flags & code.flags.coroutine != 0) .coroutine else if (flags & code.flags.async_generator != 0) .async_generator else .generator;
-        const g = try vm.heap.allocValues(.generator, vm.class(cls), G.count, .none);
-        vm.heap.field(g, G.frame).* = .ref(frame);
-        vm.heap.field(g, G.name).* = vm.heap.field(func, Fn.name).*;
-        vm.heap.field(g, G.qualname).* = vm.heap.field(func, Fn.qualname).*;
-        vm.heap.field(g, G.state).* = Value.small(created).?;
-        vm.heap.field(frame, F.gen).* = .ref(g);
-        return .{ .value = .ref(g) };
-    }
+    const names = [_]Value{ vm.heap.field(func, Fn.name).*, vm.heap.field(func, Fn.qualname).* };
+    if (try lazyResult(vm, frame, names)) |g| return .{ .value = g };
     return .{ .frame = frame };
+}
+
+/// The generator that runs `frame` when the frame's code yields or awaits, or null for a frame
+/// that runs at once. `names` holds the generator's `__name__` and `__qualname__`.
+pub fn lazyResult(vm: *Vm, frame: u32, names: [2]Value) Err!?Value {
+    assert(vm.heap.kind(frame) == .frame);
+    assert(vm.heap.field(frame, F.gen).* == .none);
+    const flags = vm.codeInt(vm.codeOf(frame), C.flags);
+    const lazy = code.flags.generator | code.flags.coroutine | code.flags.async_generator;
+    if (flags & lazy == 0) return null;
+    const cls: vm_mod.Cls = if (flags & code.flags.coroutine != 0)
+        .coroutine
+    else if (flags & code.flags.async_generator != 0) .async_generator else .generator;
+    const g = try vm.heap.allocValues(.generator, vm.class(cls), G.count, .none);
+    vm.heap.field(g, G.frame).* = .ref(frame);
+    vm.heap.field(g, G.name).* = names[0];
+    vm.heap.field(g, G.qualname).* = names[1];
+    vm.heap.field(g, G.state).* = Value.small(created).?;
+    vm.heap.field(frame, F.gen).* = .ref(g);
+    return .ref(g);
 }
 
 /// A frame for code `c`. Its handler blocks, locals and cells start as `empty`,
