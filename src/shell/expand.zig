@@ -1844,7 +1844,7 @@ fn substring(e: *Expander, p: ParamTask) Error!Val {
     if (off < 0 or off > n) return one(e.a, "");
     var end = n;
     if (length) |len| {
-        end = if (len < 0) n + len else @min(n, off + len);
+        end = if (len < 0) n + len else @min(n, off +| len);
         if (end < off) {
             e.sh.report("{s}: substring expression < 0", .{try textOf(e, p.tmp2)});
             return error.Discard;

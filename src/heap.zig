@@ -407,6 +407,11 @@ pub const Heap = struct {
         return end <= next;
     }
 
+    /// Whether a collection can still lengthen `bytes`.
+    pub fn growable(heap: *const Heap) bool {
+        return heap.growth.grow != null and heap.bytes.len < heap.growth.ceiling;
+    }
+
     /// A new cell of `kind` with `payload` bytes after its header, zeroed.
     pub fn alloc(heap: *Heap, kind: Kind, payload: u32) callconv(hot) Error!u32 {
         return heap.allocate(kind, payload, true);

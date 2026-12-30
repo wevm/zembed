@@ -527,7 +527,8 @@ fn static(a: Allocator, raw: Bytes) Error!bool {
 /// operands and so writes no file (`utils/root.zig`). BSD base64's `-o` is the exception,
 /// which the shell opens as a redirection.
 fn pure(name: Bytes) bool {
-    assert(name.len > 0);
+    assert(name.len <= max_len);
+    // An empty name, as in `''`, finds no command.
     if (std.mem.findScalar(u8, name, '/') != null or eql(name, "base64")) return false;
     if (builtins.findTool(name) != null or builtins.findRunner(name) != null) return false;
     return utils.stream(name);
@@ -536,7 +537,7 @@ fn pure(name: Bytes) bool {
 /// Whether `name` may write files its arguments do not name: a copy of a directory's
 /// contents, a checkout, an awk or sed program's own output files, or a temporary name.
 fn computes(name: Bytes) bool {
-    assert(name.len > 0);
+    assert(name.len <= max_len);
     const slash = std.mem.findScalarLast(u8, name, '/');
     const base = if (slash) |k| name[k + 1 ..] else name;
     assert(base.len <= name.len);
@@ -1058,6 +1059,7 @@ const Inspector = struct {
 
     fn registered(ins: *const Inspector, name: Bytes) bool {
         assert(name.len <= max_len);
+        if (name.len == 0) return false;
         const check = ins.options.registered orelse return false;
         return check(ins.options.context, name);
     }
@@ -1065,7 +1067,9 @@ const Inspector = struct {
     /// Why the file a name resolves to may differ when the command runs: the working
     /// directory is unknown, or an earlier command may create a file PATH finds first.
     fn depends(ins: *Inspector, name: Bytes) Error!?Reason {
-        assert(name.len > 0);
+        assert(name.len <= max_len);
+        // An empty name, as in `''`, searches nothing.
+        if (name.len == 0) return null;
         const sh = ins.sh;
         const a = sh.alloc();
         if (std.mem.findScalar(u8, name, '/') != null) {
@@ -1262,7 +1266,7 @@ fn device(target: Bytes) bool {
 
 /// The other command a command runs, which inspection does not resolve.
 fn nests(name: Bytes, argv: ?[]const Bytes) ?Reason {
-    assert(name.len > 0);
+    assert(name.len <= max_len);
     if (eql(name, "eval") or eql(name, "source") or eql(name, ".")) return .eval;
     const base = name[(std.mem.findScalarLast(u8, name, '/') orelse 0)..];
     const shell = eql(base, "bash") or eql(base, "sh") or eql(base, "/bash") or eql(base, "/sh");

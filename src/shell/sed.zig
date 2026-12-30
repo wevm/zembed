@@ -750,11 +750,11 @@ fn selectRange(x: *Exec, cmd: *Cmd) Error!bool {
             cmd.active = false;
         },
         .plus => |n| {
-            cmd.end = x.lineno + n;
+            cmd.end = x.lineno +| n;
             if (n == 0) cmd.active = false;
         },
         .tilde => |n| {
-            cmd.end = if (n == 0) x.lineno else (x.lineno + n - 1) / n * n;
+            cmd.end = if (n == 0) x.lineno else if (n > x.lineno) n else (x.lineno + n - 1) / n * n;
             if (cmd.end <= x.lineno) cmd.active = false;
         },
         .last => if (try x.isLast()) {

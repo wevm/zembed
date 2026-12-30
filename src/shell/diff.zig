@@ -469,7 +469,7 @@ fn hunkEnd(list: []const Change, from: u32, lines: u32) u32 {
     assert(list.len <= max_len);
     assert(from < list.len);
     var end = from + 1;
-    while (end < list.len and list[end].a0 - list[end - 1].a1 <= 2 * lines) end += 1;
+    while (end < list.len and list[end].a0 - list[end - 1].a1 <= 2 *| lines) end += 1;
     return end;
 }
 
@@ -512,7 +512,7 @@ fn unified(d: *Diff, x: Text, y: Text, list: []const Change) Error!void {
         const first = list[h];
         const last = list[end - 1];
         const a_lo = first.a0 -| ctx;
-        const a_hi = @min(x.lines.len, last.a1 + ctx);
+        const a_hi = @min(x.lines.len, last.a1 +| ctx);
         const b_lo = first.b0 - (first.a0 - a_lo);
         const b_hi = last.b1 + (a_hi - last.a1);
         try d.out.appendSlice(d.a, "@@ -");
@@ -545,7 +545,7 @@ fn context(d: *Diff, x: Text, y: Text, list: []const Change) Error!void {
         const group = list[h..end];
         assert(group.len <= list.len);
         const a_lo = group[0].a0 -| ctx;
-        const a_hi = @min(x.lines.len, group[group.len - 1].a1 + ctx);
+        const a_hi = @min(x.lines.len, group[group.len - 1].a1 +| ctx);
         const b_lo = group[0].b0 - (group[0].a0 - a_lo);
         const b_hi = group[group.len - 1].b1 + (a_hi - group[group.len - 1].a1);
         try d.out.appendSlice(d.a, "***************");
@@ -673,7 +673,10 @@ pub fn diff(sh: *Shell, argv: []const Bytes) Error!u8 {
     var d: Diff = .{ .sh = sh, .a = a, .o = &o };
     var names: [2]Bytes = .{ operands[0], operands[1] };
     var dirs: [2]bool = undefined;
-    for (names, 0..) |name, k| dirs[k] = !eql(name, "-") and sh.isDir(a, name);
+    // No file has an empty name.
+    for (names, 0..) |name, k| {
+        dirs[k] = name.len > 0 and !eql(name, "-") and sh.isDir(a, name);
+    }
     if (dirs[0] and dirs[1]) {
         const differ = try tree(&d, names);
         try sh.write(1, try painted(a, &o, d.out.items));
@@ -747,7 +750,8 @@ fn read(d: *Diff, name: Bytes, other: Bytes) Error!?Bytes {
     assert(other.len <= max_len);
     if (eql(name, "-")) return d.sh.takeInput();
     return d.sh.readPath(d.a, name) catch |e| {
-        if (e == error.NotFound and d.o.new_file and d.sh.exists(d.a, other)) return "";
+        const there = other.len > 0 and d.sh.exists(d.a, other);
+        if (e == error.NotFound and d.o.new_file and there) return "";
         return if (fail(d.sh, "{s}: No such file or directory", .{name}) == 2) null else null;
     };
 }

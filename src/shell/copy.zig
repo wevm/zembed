@@ -114,7 +114,12 @@ fn flag(sh: *Shell, name: Bytes, o: *Options, c: u8) Error!bool {
         'P', 'd' => o.links = true,
         'L' => o.follow = true,
         'H' => {},
-        'l' => o.hard = true,
+        'l' => if (is_cp) {
+            o.hard = true;
+        } else {
+            _ = usage(sh, name, "invalid option -- 'l'", .{});
+            return false;
+        },
         's' => o.soft = true,
         'b' => o.backup = true,
         'T' => o.no_dir = true,

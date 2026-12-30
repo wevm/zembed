@@ -1832,11 +1832,15 @@ fn cellWasm(
     cell_wasm.entry = .disabled;
     cell_wasm.rdynamic = true;
     cell_wasm.wasi_exec_model = .reactor;
-    // Hoist repeated constants into locals before the final function ordering.
+    // Flat code lays out its blocks again, which saves 5,800 bytes. Hoist repeated constants
+    // into locals before the final function ordering.
     const run = b.addSystemCommand(&.{
-        wasm_opt,                            "-Oz",                             "--converge",              "--strip-debug",       "--strip-producers",
-        "--enable-bulk-memory-opt",          "--enable-call-indirect-overlong", "--enable-extended-const", "--enable-multivalue", "--enable-mutable-globals",
-        "--enable-nontrapping-float-to-int", "--enable-sign-ext",               "--const-hoisting",        "--reorder-functions",
+        wasm_opt,                            "--flatten",                "--rereloop",
+        "-Oz",                               "--converge",               "--strip-debug",
+        "--strip-producers",                 "--enable-bulk-memory-opt", "--enable-call-indirect-overlong",
+        "--enable-extended-const",           "--enable-multivalue",      "--enable-mutable-globals",
+        "--enable-nontrapping-float-to-int", "--enable-sign-ext",        "--const-hoisting",
+        "--reorder-functions",
     });
     run.addArtifactArg(cell_wasm);
     run.addArg("-o");
@@ -2178,14 +2182,20 @@ fn coreWasm(
     // KiB unused and hoist repeated constants before the final function ordering.
     // A function with one caller inlines only below 400 nodes, so a Wasm engine optimizes
     // the hot paths of a dispatch loop without compiling every cold path inside it.
-    const run = b.addSystemCommand(&.{
-        wasm_opt,                            "-Oz",                 "-ocimfs",                         "400",
-        "--converge",                        "--strip-debug",       "--strip-producers",               "--enable-simd",
-        "--enable-bulk-memory",              "--enable-sign-ext",   "--enable-mutable-globals",        "--enable-extended-const",
-        "--enable-nontrapping-float-to-int", "--enable-multivalue", "--enable-call-indirect-overlong", "--const-hoisting",
-        "--reorder-functions",               "--reorder-locals",    "--low-memory-unused",
+    // Flat code lays out its blocks again, which saves 3,700 bytes. Binaryen cannot flatten
+    // the exception handlers of the C extensions.
+    const exceptions = with_python and extensions != null;
+    const run = b.addSystemCommand(&.{wasm_opt});
+    if (!exceptions) run.addArgs(&.{ "--flatten", "--rereloop" });
+    run.addArgs(&.{
+        "-Oz",                      "-ocimfs",                         "400",
+        "--converge",               "--strip-debug",                   "--strip-producers",
+        "--enable-simd",            "--enable-bulk-memory",            "--enable-sign-ext",
+        "--enable-mutable-globals", "--enable-extended-const",         "--enable-nontrapping-float-to-int",
+        "--enable-multivalue",      "--enable-call-indirect-overlong", "--const-hoisting",
+        "--reorder-functions",      "--reorder-locals",                "--low-memory-unused",
     });
-    if (with_python and extensions != null) run.addArg("--enable-exception-handling");
+    if (exceptions) run.addArg("--enable-exception-handling");
     run.addArtifactArg(core_wasm);
     run.addArg("-o");
     const file = b.fmt("{s}.wasm", .{name});

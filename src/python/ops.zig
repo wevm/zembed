@@ -43,7 +43,12 @@ const xx5: u64 = 2870177450012600261;
 /// TypeError for an unhashable builtin.
 pub fn hashOf(vm: *Vm, v: Value) Err!?i64 {
     // A cell of kind str is an exact str, whose hash is cached after its first use.
-    if (v.isRef() and vm.heap.kind(v.asRef()) == .str) return text.hashStr(vm, v.asRef());
+    if (v.isRef() and vm.heap.kind(v.asRef()) == .str) {
+        const s = vm.heap.str(v.asRef());
+        if (vm.heap.header(v.asRef()).flags & heap_mod.hashed != 0) return s.hash;
+        try vm.chargePass(s.len);
+        return text.hashStr(vm, v.asRef());
+    }
     if (v.isSmall()) return num.hashInt(vm, v);
     if (v.isFloat()) return num.hashFloat(v.asFloat());
     if (v.isBool()) return @intFromBool(v == .true);
@@ -62,12 +67,16 @@ pub fn hashOf(vm: *Vm, v: Value) Err!?i64 {
         .bytes => {
             const r = vm.heap.raw(off);
             if (vm.heap.header(off).flags & heap_mod.hashed != 0) return r.hash;
+            try vm.chargePass(vm.heap.data(off).len);
             const hv = text.hashBytes(vm.heap.data(off));
             vm.heap.raw(off).hash = hv;
             vm.heap.header(off).flags |= heap_mod.hashed;
             return hv;
         },
-        .bigint => return num.hashInt(vm, v),
+        .bigint => {
+            try num.chargePass(vm, vm.heap.limbs(off).len, 8);
+            return num.hashInt(vm, v);
+        },
         .boxed => {
             try vm.enterNested();
             defer vm.leaveNested();
@@ -79,6 +88,7 @@ pub fn hashOf(vm: *Vm, v: Value) Err!?i64 {
             defer vm.leaveNested();
             var acc: u64 = xx5;
             const n = object.tupleLen(vm, off);
+            try vm.chargeItems(n);
             var i: u32 = 0;
             while (i < n) : (i += 1) {
                 const item = object.tupleItems(vm, off)[i];
@@ -136,6 +146,7 @@ pub fn hashOf(vm: *Vm, v: Value) Err!?i64 {
 fn frozensetHash(vm: *Vm, off: u32) Err!?i64 {
     const cached = vm.heap.field(off, coll.S.hash).*;
     if (cached != .none) return cached.asSmall();
+    try vm.chargeItems(coll.setLen(vm, off));
     var h: u64 = 0;
     var it: coll.SetIter = .{ .s = off };
     while (it.next(vm)) |e| h ^= shuffle(@bitCast(e.hash));
@@ -157,6 +168,18 @@ fn unhashable(vm: *Vm, v: Value) Err {
 }
 
 // Equality.
+
+fn eqBytes(vm: *Vm, a: []const u8, b: []const u8) Err!bool {
+    if (a.len != b.len) return false;
+    if (a.len >= vm_mod.free_pass) try vm.chargePass(std.mem.indexOfDiff(u8, a, b) orelse a.len);
+    return std.mem.eql(u8, a, b);
+}
+
+fn orderBytes(vm: *Vm, a: []const u8, b: []const u8) Err!NumOrder {
+    const short = @min(a.len, b.len);
+    if (short >= vm_mod.free_pass) try vm.chargePass(std.mem.indexOfDiff(u8, a, b) orelse short);
+    return fromOrder(std.mem.order(u8, a, b));
+}
 
 /// Native equality: null when an `__eq__` in Python must decide.
 pub fn eqNative(vm: *Vm, a: Value, b: Value) Err!?bool {
@@ -185,10 +208,13 @@ pub fn eqNative(vm: *Vm, a: Value, b: Value) Err!?bool {
     const ka = kindOf(vm, a) orelse return false;
     const kb = kindOf(vm, b) orelse return false;
     switch (ka) {
-        .str => return kb == .str and std.mem.eql(u8, vm.heap.text(a.asRef()), vm.heap.text(b.asRef())),
+        .str => {
+            if (kb != .str) return false;
+            return try eqBytes(vm, vm.heap.text(a.asRef()), vm.heap.text(b.asRef()));
+        },
         .bytes, .bytearray => {
             if (kb != .bytes and kb != .bytearray) return false;
-            return std.mem.eql(u8, seq.bytesOf(vm, a), seq.bytesOf(vm, b));
+            return try eqBytes(vm, seq.bytesOf(vm, a), seq.bytesOf(vm, b));
         },
         .tuple, .list => {
             if (kb != ka) return false;
@@ -251,6 +277,7 @@ fn seqEq(vm: *Vm, a: Value, b: Value) Err!?bool {
         const x = (try coll.fastItems(vm, a)).?;
         const y = (try coll.fastItems(vm, b)).?;
         if (i >= x.len or i >= y.len) return false;
+        try vm.chargeStep(i);
         // Identity implies equality here, as in CPython's `PyObject_RichCompare` callers, so
         // a NaN equals itself inside a container.
         if (x[i] == y[i]) continue;
@@ -262,6 +289,7 @@ fn seqEq(vm: *Vm, a: Value, b: Value) Err!?bool {
 
 fn dictEq(vm: *Vm, a: u32, b: u32) Err!?bool {
     if (coll.dictLen(vm, a) != coll.dictLen(vm, b)) return false;
+    try vm.chargeItems(coll.dictLen(vm, a));
     var it = coll.DictIter.init(vm, a);
     while (it.next(vm)) |e| {
         vm.eq_deferred = false;
@@ -287,6 +315,7 @@ pub fn pythonSets(vm: *const Vm, a: Value, b: Value) bool {
 
 /// True when every key of the set `a` is in the set `b`.
 pub fn subset(vm: *Vm, a: u32, b: u32) Err!bool {
+    try vm.chargeItems(coll.setLen(vm, a));
     var it: coll.SetIter = .{ .s = a };
     while (it.next(vm)) |e| {
         if (try coll.setFind(vm, b, e.key, e.hash) == null) return false;
@@ -364,7 +393,10 @@ fn numCmp(vm: *Vm, a0: Value, b0: Value) Err!NumOrder {
     if (b.isFloat()) return try intFloatCmp(vm, a, b.asFloat());
     var ba: num.Small = undefined;
     var bb: num.Small = undefined;
-    return fromOrder(num.cmp(num.view(vm, a, &ba).?, num.view(vm, b, &bb).?));
+    const x = num.view(vm, a, &ba).?;
+    const y = num.view(vm, b, &bb).?;
+    try num.chargePass(vm, @min(x.mag.len, y.mag.len), 1);
+    return fromOrder(num.cmp(x, y));
 }
 
 fn complexPartsNoRaise(vm: *Vm, v: Value) ?struct { f64, f64 } {
@@ -1194,10 +1226,10 @@ pub fn nativeCompare(vm: *Vm, op: CmpOp, a0: Value, b0: Value) Err!?Value {
     const ka = kindOf(vm, a) orelse return null;
     const kb = kindOf(vm, b) orelse return null;
     if (ka == .str and kb == .str) {
-        return .boolean(cmpResult(op, fromOrder(std.mem.order(u8, vm.heap.text(a.asRef()), vm.heap.text(b.asRef())))));
+        return .boolean(cmpResult(op, try orderBytes(vm, vm.heap.text(a.asRef()), vm.heap.text(b.asRef()))));
     }
     if ((ka == .bytes or ka == .bytearray) and (kb == .bytes or kb == .bytearray)) {
-        return .boolean(cmpResult(op, fromOrder(std.mem.order(u8, seq.bytesOf(vm, a), seq.bytesOf(vm, b)))));
+        return .boolean(cmpResult(op, try orderBytes(vm, seq.bytesOf(vm, a), seq.bytesOf(vm, b))));
     }
     if ((ka == .set or ka == .frozenset) and (kb == .set or kb == .frozenset)) {
         return setCompare(vm, op, a, b);
@@ -1232,6 +1264,7 @@ fn seqCompare(vm: *Vm, op: CmpOp, a: Value, b: Value) Err!?Value {
     if ((op == .eq or op == .ne) and la != lb) return .boolean(op == .ne);
     var i: usize = 0;
     while (i < la and i < lb) : (i += 1) {
+        try vm.chargeStep(i);
         const x = (try coll.fastItems(vm, a)).?[i];
         const y = (try coll.fastItems(vm, b)).?[i];
         // Identity implies equality, as in `seqEq`.

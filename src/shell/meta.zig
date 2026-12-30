@@ -635,7 +635,7 @@ pub fn parseDate(text: Bytes, current: i64) ?i64 {
     if (t.len == 0) return @divFloor(current, ns_per_s) * ns_per_s;
     if (t[0] == '@') {
         const secs = std.fmt.parseInt(i64, t[1..], 10) catch return null;
-        return secs * ns_per_s;
+        return nanoseconds(secs, 0);
     }
     if (eql(t, "now") or eql(t, "today")) return current;
     if (eql(t, "yesterday")) return current - 86400 * ns_per_s;
@@ -657,8 +657,10 @@ fn relativeDate(t: Bytes, current: i64) ?i64 {
         .{ .name = "week", .secs = 604800 },
     };
     for (units) |u| if (std.mem.startsWith(u8, unit, u.name)) {
-        const delta = n * u.secs * ns_per_s;
-        return if (ago) current - delta else current + delta;
+        const secs = std.math.mul(i64, n, u.secs) catch return null;
+        const delta = nanoseconds(secs, 0) orelse return null;
+        const at = if (ago) std.math.sub(i64, current, delta) else std.math.add(i64, current, delta);
+        return at catch null;
     };
     return null;
 }
@@ -690,7 +692,16 @@ fn isoDate(t: Bytes) ?i64 {
         } else if (clock.len != 5) return null;
         secs += h * 3600 + m * 60 + s;
     }
-    return secs * ns_per_s + frac;
+    return nanoseconds(secs, frac);
+}
+
+/// The time `frac` nanoseconds after `secs` seconds, or null outside the years 1677 to 2262, which
+/// the volume's 64-bit times hold.
+fn nanoseconds(secs: i64, frac: i64) ?i64 {
+    assert(frac >= 0);
+    assert(frac < ns_per_s);
+    const whole = std.math.mul(i64, secs, ns_per_s) catch return null;
+    return std.math.add(i64, whole, frac) catch null;
 }
 
 const TouchOptions = struct {
@@ -760,7 +771,7 @@ fn touchTime(sh: *Shell, letter: u8, value: Bytes) Error!?i64 {
     assert(value.len <= max_len);
     assert(letter != 0);
     switch (letter) {
-        't' => if (stampTime(value)) |s| return s * ns_per_s,
+        't' => if (stampTime(value)) |s| if (nanoseconds(s, 0)) |t| return t,
         'd' => {
             if (parseDate(value, now(sh))) |t| return t;
             if (try dates.instantOf(sh, value, now(sh))) |t| return t;

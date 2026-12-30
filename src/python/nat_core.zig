@@ -1008,6 +1008,7 @@ fn compile(vm: *Vm, a: Args) Err!Value {
     }
     if (std.mem.indexOfScalar(u8, source, 0) != null) return vm.raiseMsg(.SyntaxError, "source code string cannot contain null bytes");
     const trimmed = if (m == .eval) std.mem.trimStart(u8, source, " \t") else source;
+    try imports.chargeSource(vm, source.len);
     return .ref(try imports.compileMode(vm, trimmed, fname, m, flags & top_level_await != 0));
 }
 
@@ -1058,6 +1059,7 @@ fn execOrEval(vm: *Vm, a: Args, is_eval: bool) Err!Value {
             return vm.raiseMsg(.SyntaxError, "source code string cannot contain null bytes");
         }
         const trimmed = if (is_eval) std.mem.trimStart(u8, source, " \t") else source;
+        try imports.chargeSource(vm, source.len);
         code_obj = try imports.compileSource(vm, trimmed, if (is_eval) "<string>" else "<string>", is_eval);
     }
     const f = try call_mod.newFrame(vm, code_obj, g.asRef(), if (l == .none or l == g) .none else l);

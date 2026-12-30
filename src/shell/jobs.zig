@@ -1687,6 +1687,10 @@ pub fn wait(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     assert(index < sh.frames.items.len);
     assert(argv.len > 0);
     const o = waitOptions(sh, argv) orelse return 2;
+    if (o.report) |name| if (!builtins.validTarget(name)) {
+        report(sh, "wait", "`{s}': not a valid identifier", .{name});
+        return 1;
+    };
     const self = sh.proc orelse return 0;
     const k = sh.kernel.?;
     self.targets.clearRetainingCapacity();
@@ -1734,7 +1738,7 @@ pub fn wait(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
 
 fn savedStatus(k: *Kernel, ppid: u32, pid: u32) ?u8 {
     assert(k.saved.items.len <= max_procs);
-    assert(pid > 0);
+    assert(ppid > 0);
     for (k.saved.items) |q| {
         if (q.pid == pid and q.ppid == ppid) return q.status;
     }

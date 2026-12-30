@@ -190,6 +190,16 @@ fn order3(x: anytype, y: @TypeOf(x)) i32 {
     return 0;
 }
 
+/// Orders two numbers of `-g`. As in GNU sort, a NaN is below every number, and a NaN with a
+/// sign is below one without.
+fn orderGeneral(x: f64, y: f64) i32 {
+    const known = order3(@intFromBool(!std.math.isNan(x)), @intFromBool(!std.math.isNan(y)));
+    if (known != 0) return known;
+    if (!std.math.isNan(x)) return order3(x, y);
+    assert(std.math.isNan(y));
+    return order3(@intFromBool(!std.math.signbit(x)), @intFromBool(!std.math.signbit(y)));
+}
+
 /// Parses the number at the start of a key, after blanks, as `-n` reads it.
 fn numeric(s: Bytes) f64 {
     assert(s.len <= max_len);
@@ -355,7 +365,7 @@ fn compareKey(a: Allocator, x: Bytes, y: Bytes, o: Order) Allocator.Error!i32 {
                 @intFromBool(gx != null),
                 @intFromBool(gy != null),
             );
-            break :blk order3(gx.?, gy.?);
+            break :blk orderGeneral(gx.?, gy.?);
         }
         if (o.human) {
             const hx = human(x);

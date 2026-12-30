@@ -69,7 +69,7 @@ Three workflows split the checks.
 
 | Workflow | Trigger | Runs |
 | --- | --- | --- |
-| Verify (`verify.yml`) | each push and pull request | tidy, laws, examples, jsdiff, benchmark smoke, the Zig SDK suite, TypeScript lint and types, Rust, Swift tests, and a sample of test262, shell and Python |
+| Verify (`verify.yml`) | each push and pull request | tidy, laws, examples, jsdiff, benchmark smoke, the committed checkpoints of each release, the Zig SDK suite, TypeScript lint and types, Rust, Swift tests, and a sample of test262, shell and Python |
 | Nightly (`nightly.yml`) | daily at 15:41 UTC, and dispatch | everything else: full test262, shell and Python under kcov, coverage, corpora, simulations, size budgets, the TypeScript suites and SDK parity on the shipped core modules, macOS, Swift parity and iOS, models, proofs, mutations, fuzzing, regrtest, numpy and pandas tests, and metrics |
 | Release (`release.yml`) | Verify passing on a push to `main`, and dispatch | the SDK assets of the commit that passed, then the tag, npm, the GitHub release and crates.io |
 

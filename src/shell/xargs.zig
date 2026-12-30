@@ -248,10 +248,18 @@ pub fn xargs(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     var s: std.ArrayList(u8) = .empty;
     try s.appendSlice(a, "( __xargs_status=0\n");
     if (o.replace) |r| {
+        // An empty replacement string stands once in an empty argument and without end in any
+        // other, which GNU xargs refuses. It never stands in the command's name.
         for (items) |item| {
             var line: std.ArrayList(Bytes) = .empty;
-            for (o.command) |arg| {
-                try line.append(a, try std.mem.replaceOwned(u8, a, arg, r, item.text));
+            for (o.command, 0..) |arg, k| {
+                if (r.len > 0) {
+                    try line.append(a, try std.mem.replaceOwned(u8, a, arg, r, item.text));
+                } else if (k == 0) {
+                    try line.append(a, arg);
+                } else if (arg.len == 0) {
+                    try line.append(a, item.text);
+                } else return fail(sh, "command too long", .{});
             }
             try command(a, &s, line.items, &.{}, o);
         }

@@ -566,7 +566,8 @@ const Streamed = enum { done, parked, none };
 /// volume file or standard output is a file, which a chunk could be read back from.
 fn catStream(sh: *Shell, path: Bytes, offset: *u32) Error!Streamed {
     assert(sh.frames.items.len <= interp.max_frames);
-    assert(path.len > 0);
+    assert(path.len <= std.math.maxInt(u32));
+    if (path.len == 0) return .none;
     const open = sh.env.fds[1] orelse return .none;
     if (open != .out or open.out.kind != .capture) return .none;
     const full = sh.volumeFile(sh.alloc(), path) orelse return .none;
