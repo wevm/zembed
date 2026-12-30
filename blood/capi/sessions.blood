@@ -156,7 +156,7 @@ fn seated(move v: View, move made: Result<sdk.Session, sdk.Error>, mut out: u64)
 
 @export("zb_session_release")
 pub fn session_release(session: u64) {
-    provide { std.Unsafe } { provide { Shim, realm.Linked } {
+    provide { std.Unsafe } { provide { Shim } {
         let s = seat_of(session)
         for own in move std.mem.replace(mut s.session, []) { own.release() }
         s.shares -= 1
@@ -167,7 +167,7 @@ pub fn session_release(session: u64) {
 /// Refuses every later call on the session, or fails while a turn holds it.
 @export("zb_session_close")
 pub fn session_close(session: u64) -> i32 {
-    provide { std.Unsafe } { provide { Shim, realm.Linked } {
+    provide { std.Unsafe } { provide { Shim } {
         let s = seat_of(session)
         let refused = s.refusal()
         let busy = refused == .Some(.Busy)
@@ -199,7 +199,7 @@ pub fn session_snapshot(session: u64, reply: u64) -> i32 {
 /// Claims the manual turn a restored session holds at a pause or wait.
 @export("zb_session_current")
 pub fn session_current(session: u64, mut out: u64) -> i32 {
-    provide { std.Unsafe } { provide { Shim, realm.Linked } {
+    provide { std.Unsafe } { provide { Shim } {
         let s = seat_of(session)
         let refused = s.refusal()
         if refused is .None { if !s.session[0].current() { refused = .Some(.NotPaused) } }

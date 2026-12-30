@@ -51,7 +51,10 @@ const SERVES_BYTES: u32 = 4
 const SERVES_FILES: u32 = 8
 const SERVES_STORE: u32 = 16
 
-layer Program(host: u64): sdk.Host needs { Shim } {
+/// The longest reply of the Intl formatter the engine reads.
+const MAX_FORMATTED: u64 = 1_048_576
+
+layer Program(host: u64): sdk.Host needs { realm.Linked, Shim } {
     fn now() -> i64 { Shim.now() }
     fn awake() -> i64 { Shim.awake() }
 
@@ -83,7 +86,10 @@ layer Program(host: u64): sdk.Host needs { Shim } {
     }
 
     fn pause() { Shim.pause() }
-    fn linked() -> sdk.Library { sdk.Library {} }
+    fn linked() -> sdk.Library { sdk.Library { lib: realm.LIB, intl: realm.INTL } }
+    fn linked_locales() -> Vec<u8> { realm.LOCALE_SUMS.to_vec() }
+    fn format(files: [intl.data.Supplied], every: bool, request: [u8]) -> Option<Vec<u8>> { realm.format(files, every, request, MAX_FORMATTED) }
+    fn image_script(request: [u8]) -> Option<Vec<u8>> { cell.deferred_script(realm.SCRIPTS, request) }
     fn store_key() -> [u8; 32] { vault_key(Shim.store(host)) }
     fn store_load(id: [u8]) -> Option<sdk.Head> fails { files.Error } { vault_load(Shim.store(host), id)? }
     fn store_read(id: [u8], digest: [u8; 32]) -> Vec<u8> fails { files.Error } { vault_read(Shim.store(host), id, digest)? }

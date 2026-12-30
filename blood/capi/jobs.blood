@@ -169,12 +169,12 @@ fn restored(v: View, image: cell.Image, snapshot: [u8], options: [u8]) -> sdk.Ce
 
 @export("zb_job_release")
 pub fn job_release(job: u64) {
-    provide { std.Unsafe } { provide { Shim, realm.Linked } { if move std.hot.try_box_into_inner<Job>(job) is .Some(j) { j.drop() } } }
+    provide { std.Unsafe } { provide { Shim } { if move std.hot.try_box_into_inner<Job>(job) is .Some(j) { j.drop() } } }
 }
 
 @export("zb_job_state")
 pub fn job_state(job: u64, incremental: u32, reply: u64) -> i32 {
-    provide { std.Unsafe } { provide { Shim, realm.Linked } {
+    provide { std.Unsafe } { provide { Shim } {
         let j = job_of(job)
         match move try j.open() {
             .Ok(opened) => {
@@ -205,7 +205,7 @@ fn moment(now: f64) -> Option<f64> { if now.is_nan() { .None } else { .Some(now)
 /// What a host does to a job's cell between steps.
 enum Move { Resolve(u32), Reject(u32), Proceed }
 
-fn change(job: u64, act: Move, text: [u8], now: f64) -> i32 needs { Shim } {
+fn change(job: u64, act: Move, text: [u8], now: f64) -> i32 needs { realm.Linked, Shim } {
     let j = job_of(job)
     match move try j.open() {
         .Ok(opened) => {
@@ -322,7 +322,7 @@ fn snapshotted(reply: u64, out: [u8]) -> i32 needs { Shim } { if out.len() > cel
 
 @export("zb_job_answers")
 pub fn job_answers(job: u64, reply: u64) -> i32 {
-    provide { std.Unsafe } { provide { Shim, realm.Linked } {
+    provide { std.Unsafe } { provide { Shim } {
         let j = job_of(job)
         let out: Vec<u8> = []
         let done: Result<(), sdk.Error> = match move try j.open() {

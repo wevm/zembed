@@ -57,6 +57,15 @@ pub service Host {
     fn pause();
     /// What the linked image serves.
     fn linked() -> Library;
+    /// The trailer entry of each locale file the program links or names, sorted by tag, or empty
+    /// for a program that links English alone. Each is a zero-padded tag of 16 bytes and the
+    /// SHA-256 of the file's body.
+    fn linked_locales() -> Vec<u8> { [] }
+    /// The Intl formatter's reply to `request` over `files` and the linked files, all of them or,
+    /// without `every`, English alone. A program without Intl returns none.
+    fn format(files: [intl.data.Supplied], every: bool, request: [u8]) -> Option<Vec<u8>> { .None }
+    /// The source of the image's deferred script `request` names, or none.
+    fn image_script(request: [u8]) -> Option<Vec<u8>> { .None }
     /// The key that authenticates the heads of the runtime's store. A runtime calls this and the
     /// store calls below only when it opened with a store.
     fn store_key() -> [u8; 32] { [0; 32] }
@@ -260,6 +269,7 @@ pub struct Setup {
     stored: bool = false
     /// The owner's own policy.
     root: u64 = 0
+    locales: Locales = Locales {}
 }
 
 /// What the lock orders: file calls, admissions and revocations.

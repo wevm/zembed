@@ -338,6 +338,7 @@ pub fn Machine.snapshot(mut m: Machine, image: cell.Image, mut out: Vec<u8>) fai
     if m.nodes.len() > 1 { fail .Unsupported }
     if m.nodes[0].cell.poisoned { fail .InvalidLimit }
     m.nodes[0].cell.raw[0].snapshot(image, mut out) catch { _ => { fail .InvalidLimit } }
+    m.rt.push_locales(mut out)
 }
 
 /// Moves out the answers settled since the last take, as `Cell.take_answers` does.

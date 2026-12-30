@@ -172,6 +172,7 @@ pub fn Session.snapshot(mut s: Session, image: cell.Image, mut out: Vec<u8>) fai
     if s.unavailable || s.held.is_empty() { fail .SessionUnavailable }
     if s.held[0].nodes[0].cell.raw[0].run.phase != .Done && !s.current() { fail .SessionUnavailable }
     s.held[0].nodes[0].cell.raw[0].snapshot(image, mut out) catch { _ => { fail .SessionUnavailable } }
+    s.rt.push_locales(mut out)
 }
 
 /// Abandons the manual turn of `generation`. An active one leaves the realm mid-turn.

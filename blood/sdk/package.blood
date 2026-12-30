@@ -6,6 +6,7 @@ Package {
     deps: [
         Dep { name: "cell" },
         Dep { name: "files" },
+        Dep { name: "intl" },
         Dep { name: "js" },
         Dep { name: "python" },
         Dep { name: "shell" },

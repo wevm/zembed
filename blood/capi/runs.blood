@@ -44,7 +44,7 @@ pub fn invoke(view: u64, name: [u8], input: [u8], mut out: u64) -> i32 {
 
 @export("zb_declarations")
 pub fn declarations(view: u64, reply: u64) -> i32 {
-    provide { std.Unsafe } { provide { Shim, realm.Linked } {
+    provide { std.Unsafe } { provide { Shim } {
         let v = view_of(view)
         let text = try v.rt.declarations(v.policy)
         v.drop()
@@ -267,7 +267,7 @@ fn Job.settle(mut j: Job, token: u64, move reply: sdk.Reply) needs { sdk.Host, f
 /// Cancels a run of `zembed_runtime_exec` or `zembed_session_exec`.
 @export("zb_job_cancel")
 pub fn job_cancel(job: u64) -> i32 {
-    provide { std.Unsafe } { provide { Shim, realm.Linked } {
+    provide { std.Unsafe } { provide { Shim } {
         let j = job_of(job)
         let runs = j.kind == .Steps
         if runs { j.runs[0].cancel() }
@@ -279,7 +279,7 @@ pub fn job_cancel(job: u64) -> i32 {
 /// Writes the result the `done` step reported.
 @export("zb_job_result")
 pub fn job_result(job: u64, reply: u64) -> i32 {
-    provide { std.Unsafe } { provide { Shim, realm.Linked } {
+    provide { std.Unsafe } { provide { Shim } {
         let j = job_of(job)
         let result = j.result.clone()
         put_back(job, move j)
