@@ -583,6 +583,14 @@ zig-out/bin/record-types 3>&1 >/dev/null | /tmp/conform --replay
 zig-out/bin/record-syntax 0 20000 3>&1 >/dev/null | /tmp/conform --replay
 printf '#!/bin/sh\nexec "$PWD/zig-out/bin/record-pairs" 3>>/tmp/pairs.bin\n' > /tmp/pairs && chmod +x /tmp/pairs
 node tests/migration/parity.mjs /tmp/pairs 0 4096 && /tmp/conform --replay < /tmp/pairs.bin
+
+# Python: the 820 cases of tests/python on both engines, against CPython's goldens and each other.
+# IMAGE holds what tools/pyimage.zig records, as build.zig passes it to the python module.
+(cd blood && blood build apps/py_probe --release --target x86_64-unknown-linux-musl -o /tmp/py-blood)
+zig build-exe -OReleaseSafe -femit-bin=/tmp/py-zig --dep python -Mroot=blood/tools/pyprobe/pyprobe.zig \
+  --dep python_image --dep python_capi -Mpython=src/python/root.zig -Mpython_image=$IMAGE/image.zig \
+  -Mpython_capi=$IMAGE/capi.zig
+python3 blood/tools/pyprobe/conform.py /tmp/py-zig /tmp/py-blood
 ```
 
 ## Host APIs
