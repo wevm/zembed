@@ -469,7 +469,7 @@ pub fn Shell.call_function(mut sh: Shell, x: u64, f: Function, argv: [Vec<u8>]) 
 
 /// The file a function came from. A function that runs has its tree out of the kernel, but then
 /// its call has the name.
-priv fn Shell.function_file(sh: Shell, f: Function) -> Vec<u8> {
+fn Shell.function_file(sh: Shell, f: Function) -> Vec<u8> {
     if !sh.k.trees[f.tree].is_empty() { return sh.k.trees[f.tree][0].view_text(f.file).to_vec() }
     sh.current_file().to_vec()
 }

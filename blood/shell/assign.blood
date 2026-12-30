@@ -259,6 +259,7 @@ fn Shell.expand_simple(mut sh: Shell, x: u64, mut tree: syntax.Tree, cmd: syntax
         while lead < rest.n && tree.raw(tree.word(rest, lead)) == b"command" { lead += 1 }
     }
     let argv: Vec<Vec<u8>> = []
+    if !sh.decls.list.is_empty() { sh.decls = Decls {} }
     if lead < rest.n && is_declaration(tree.raw(tree.word(rest, lead))) && !sh.env.functions.has(tree.raw(tree.word(rest, lead))) {
         argv = sh.fields(tree, subs, syntax.List { at: rest.at, n: lead }, true)?
         sh.declaration_args(tree, subs, syntax.List { at: rest.at + lead, n: rest.n - lead }, mut argv)?

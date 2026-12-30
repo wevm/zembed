@@ -1,0 +1,297 @@
+// Ports the builtins `unset`, `set` and `shopt` of src/shell/builtins.zig at 6818f0cd.
+namespace shell
+
+const SET_USAGE: [u8] = "set: usage: set [-abefhkmnptuvxBCEHPT] [-o option-name] [--] [-] [arg ...]"
+
+pub fn Shell.builtin_unset(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { Error } {
+    let mode: u8 = 0
+    let i: u64 = 1
+    while i < argv.len() && argv[i].len() > 1 && argv[i][0] == '-' {
+        i += 1
+        if argv[i - 1][..] == b"--" { break }
+        for c in argv[i - 1][1..] {
+            if !has_byte("fvn", c) { return .Some(sh.bad_letter("unset", c, "[-f] [-v] [-n] [name ...]")) }
+            if c == 'f' && mode == 'v' || c == 'v' && mode == 'f' {
+                sh.fault("unset", ["cannot simultaneously unset a function and a variable"])
+                return .Some(1)
+            }
+            mode = c
+        }
+    }
+    let status: u8 = 0
+    for name in argv[i..] {
+        if mode == 'f' || mode == 0 && !unset_name(name) {
+            status |= sh.unset_function(name)
+            continue
+        }
+        status |= sh.unset_var(name, mode == 'n')?
+        if mode == 0 && sh.env.vars.find(name) is .None { status |= sh.unset_function(name) }
+    }
+    .Some(status)
+}
+
+priv fn Shell.unset_function(mut sh: Shell, name: [u8]) -> u8 needs { files.Host } {
+    let .Some(i) = sh.env.functions.find(name) else { return 0 }
+    if sh.env.functions.value(i).readonly {
+        sh.fault("unset", [name, ": cannot unset: readonly function"])
+        return 1
+    }
+    let _ = sh.env.functions.remove(name)
+    0
+}
+
+/// Whether `raw` is a name, or a name with a subscript.
+priv fn unset_name(raw: [u8]) -> bool {
+    let .Some(open) = index_of(raw, '[') else { return is_name(raw) }
+    raw[raw.len() - 1] == ']' && is_name(raw[..open])
+}
+
+priv fn Shell.unset_var(mut sh: Shell, raw: [u8], nameref: bool) -> u8 needs { files.Host } fails { Error } {
+    let name = raw.to_vec()
+    let key: Option<Vec<u8>> = .None
+    if index_of(raw, '[') is .Some(open) && raw[raw.len() - 1] == ']' {
+        name.truncate(open)
+        key = .Some(raw[open + 1..raw.len() - 1].to_vec())
+    }
+    if !is_name(name) {
+        sh.fault("unset", ["`", raw, "': not a valid identifier"])
+        sh.special_error = true
+        return 1
+    }
+    if among(name, ["BASH_SOURCE", "BASH_LINENO", "BASH_ARGV"]) {
+        sh.fault("unset", [name[..], ": cannot unset"])
+        return 1
+    }
+    if !nameref {
+        let r = sh.resolve_ref(name)
+        name = r.name
+        if key is .None { key = r.key }
+    }
+    let found = sh.env.vars.find(name)
+    let readonly = found is .Some(i) && sh.env.vars.at(i).attrs.readonly && !(nameref && !sh.env.vars.at(i).attrs.nameref)
+    if options_var(name) || readonly {
+        sh.fault("unset", [name[..], ": cannot unset: readonly variable"])
+        sh.special_error = true
+        return 1
+    }
+    let .Some(i) = found else { return 0 }
+    if nameref && !sh.env.vars.at(i).attrs.nameref { return 0 }
+    match key {
+        .Some(k) => sh.unset_element(name, i, k)?
+        .None => { sh.env.vars.remove(name); 0 }
+    }
+}
+
+priv fn Shell.unset_element(mut sh: Shell, name: [u8], i: u64, key: [u8]) -> u8 needs { files.Host } fails { Error } {
+    let kind = sh.env.vars.at(i).kind
+    if is_all(key) && kind is .Indexed {
+        sh.env.vars.map.entries[i].value.clear_array()
+        return 0
+    }
+    if kind is .Assoc {
+        let k = sh.runtime_string(key, .Text)?
+        // The expansion can move the variable in the table.
+        if sh.env.vars.find(name) is .Some(at) { sh.env.vars.map.entries[at].value.unset_key(k) }
+        return 0
+    }
+    let bad = is_all(key)
+    let index: i64 = if bad { 0 } else { sh.subscript_index(key)? }
+    if kind is .Scalar {
+        if bad || index != 0 {
+            sh.fault("unset", [name, ": not an array variable"])
+            return 1
+        }
+        sh.env.vars.remove(name)
+        return 0
+    }
+    let at = sh.env.vars.find(name) ?? i
+    let n = sh.env.vars.at(at).items.len()
+    if index < 0 && n > 0 { index += sh.env.vars.at(at).items[n - 1].key + 1 }
+    if index < 0 {
+        sh.fault("unset", ["[", key, "]: bad array subscript"])
+        return 1
+    }
+    sh.env.vars.map.entries[at].value.unset_index(index)
+    0
+}
+
+priv fn not_option(word: [u8]) -> bool { word.len() < 2 || word[0] != '-' && word[0] != '+' }
+
+/// Checks every option of `set` before the first takes effect.
+priv fn Shell.set_check(mut sh: Shell, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } {
+    let i: u64 = 1
+    while i < argv.len() {
+        let w = argv[i][..]
+        if not_option(w) || w == b"--" { return .None }
+        i += 1
+        for k in 1..w.len() {
+            if w[k] == 'o' {
+                // The name follows in its own word.
+                if k + 1 == w.len() && i < argv.len() && not_option(argv[i]) { i += 1 }
+                break
+            }
+            if w[k] == 'i' || !has_byte("abefhkmnprtuvxBCEHPT", w[k]) {
+                sh.fault("set", [w[..1], w[k..k + 1], ": invalid option"])
+                sh.usage([SET_USAGE])
+                return .Some(2)
+            }
+        }
+    }
+    .None
+}
+
+pub fn Shell.builtin_set(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { Error } {
+    if argv.len() == 1 {
+        sh.print_variables()?
+        return .Some(0)
+    }
+    if sh.set_check(argv) is .Some(status) { return .Some(status) }
+    let i: u64 = 1
+    let replace = false
+    while i < argv.len() {
+        let arg = argv[i][..]
+        if arg == b"-" || arg == b"--" {
+            replace = arg.len() == 2
+            if !replace {
+                sh.env.options.xtrace = false
+                sh.env.options.verbose = false
+            }
+            i += 1
+            break
+        }
+        if arg.is_empty() || arg[0] != '-' && arg[0] != '+' { break }
+        let on = arg[0] == '-'
+        for c in arg[1..] {
+            if c != 'o' {
+                if sh.set_flag(c, on) { continue }
+                sh.fault("set", [arg[..1], [c][..], ": invalid option"])
+                sh.usage([SET_USAGE])
+                return .Some(1)
+            }
+            if i + 1 >= argv.len() || argv[i + 1].is_empty() || has_byte("-+", argv[i + 1][0]) {
+                sh.list_options(!on)?
+                continue
+            }
+            i += 1
+            if !sh.set_option(argv[i], on) {
+                sh.fault("set", [argv[i][..], ": invalid option name"])
+                return .Some(2)
+            }
+        }
+        i += 1
+    }
+    if i < argv.len() || replace { sh.env.positional = argv[std.num.min(i, argv.len())..].to_vec() }
+    .Some(0)
+}
+
+fn Shell.sorted_names(sh: Shell) -> Vec<Vec<u8>> {
+    let list: Vec<Vec<u8>> = []
+    for i in 0..sh.env.vars.map.entries.len() { list.push(sh.env.vars.name(i).to_vec()) }
+    sort_bytes(mut list)
+    list
+}
+
+fn Shell.print_variables(mut sh: Shell) needs { files.Host } fails { Error } {
+    for name in sh.sorted_names() {
+        let .Some(i) = sh.env.vars.find(name) else { continue }
+        if sh.env.vars.at(i).attrs.unset { continue }
+        let value = if sh.env.vars.at(i).kind is .Scalar { set_quote(sh.env.vars.at(i).text) } else { array_body(sh.env.vars.at(i)) }
+        sh.print(1, [name[..], "=", value[..], "\n"])?
+    }
+}
+
+/// Quotes a value as `set` prints it.
+priv fn set_quote(s: [u8]) -> Vec<u8> { if shell_metas(s) || has_control(s) { quote(s) } else { s.to_vec() } }
+
+/// Whether any byte of `s` means something to the shell.
+priv fn shell_metas(s: [u8]) -> bool {
+    for i in 0..s.len() {
+        if has_byte(" \t\n'\"\\|&;()<>!{}*[]?^$`", s[i]) { return true }
+        if s[i] == '~' && (i == 0 || s[i - 1] == '=' || s[i - 1] == ':') || s[i] == '#' && i == 0 { return true }
+    }
+    false
+}
+
+/// The `([KEY]=".." ..)` of an array.
+fn array_body(v: Var) -> Vec<u8> {
+    let o: Vec<u8> = [40]
+    for k in 0..v.items.len() {
+        if k > 0 { o.push(' ') }
+        o.push('[')
+        o.push_i64(v.items[k].key)
+        o.push_str("]=")
+        o.push_bytes(dquote(v.items[k].value))
+    }
+    for p in v.pairs {
+        o.push('[')
+        o.push_bytes(assoc_key(p.key))
+        o.push_str("]=")
+        o.push_bytes(dquote(p.value))
+        o.push(' ')
+    }
+    o.push(')')
+    o
+}
+
+priv fn assoc_key(k: [u8]) -> Vec<u8> {
+    if has_control(k) { return quote(k) }
+    if is_all(k) || shell_metas(k) { dquote(k) } else { k.to_vec() }
+}
+
+pub fn Shell.builtin_shopt(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { Error } {
+    let .Some(l) = sh.letters(argv, "suqpo", "[-pqsu] [-o] [optname ...]") else { return .Some(2) }
+    if l.has('s') && l.has('u') {
+        sh.fault("shopt", ["cannot set and unset shell options simultaneously"])
+        return .Some(1)
+    }
+    let mode: u8 = if l.has('s') { 's' } else if l.has('u') { 'u' } else { 0 }
+    let quiet = l.has('q')
+    let print = l.has('p')
+    let names = argv[l.at..]
+    if l.has('o') { return .Some(sh.shopt_set(names, mode, quiet, print)?) }
+    if names.is_empty() {
+        for name in SHOPT_NAMES {
+            let on = sh.shopt(name)
+            if mode == 's' && !on || mode == 'u' && on { continue }
+            sh.shopt_line(name, on, print || mode != 0)?
+        }
+        return .Some(0)
+    }
+    let status: u8 = 0
+    for name in names {
+        if !shopt_known(name) {
+            sh.fault("shopt", [name[..], ": invalid shell option name"])
+            status = 1
+            continue
+        }
+        if mode != 0 { sh.set_shopt(name, mode == 's'); continue }
+        let on = sh.shopt(name)
+        if !on { status = 1 }
+        if !quiet { sh.shopt_line(name, on, print)? }
+    }
+    .Some(status)
+}
+
+/// `shopt -o`, which works on the options of `set -o`.
+priv fn Shell.shopt_set(mut sh: Shell, names: [Vec<u8>], mode: u8, quiet: bool, print: bool) -> u8 needs { files.Host } fails { Error } {
+    if names.is_empty() {
+        sh.list_options(print)?
+        return 0
+    }
+    let status: u8 = 0
+    for name in names {
+        let known = if mode != 0 { sh.set_option(name, mode == 's') } else { among(name, SET_OPTIONS) }
+        if !known {
+            sh.fault("shopt", [name[..], ": invalid option name"])
+            status = 1
+        }
+        if !known || mode != 0 { continue }
+        let on = sh.option_on(name)
+        if !on { status = 1 }
+        if quiet { continue }
+        if print { sh.print(1, ["set ", if on { "-" } else { "+" }, "o ", name[..], "\n"])? } else {
+            sh.print(1, [padded(name, 20)[..], "\t", if on { "on" } else { "off" }, "\n"])?
+        }
+    }
+    status
+}

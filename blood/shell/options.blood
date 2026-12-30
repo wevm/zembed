@@ -225,7 +225,7 @@ pub fn padded(text: [u8], width: u64) -> Vec<u8> {
 }
 
 /// Lists the `set -o` options, as commands if `plus`.
-priv fn Shell.list_options(mut sh: Shell, plus: bool) needs { files.Host } fails { Error } {
+fn Shell.list_options(mut sh: Shell, plus: bool) needs { files.Host } fails { Error } {
     for name in SET_OPTIONS {
         let on = sh.option_on(name)
         if plus { sh.print(1, ["set ", if on { "-" } else { "+" }, "o ", name, "\n"])? } else {
@@ -235,7 +235,7 @@ priv fn Shell.list_options(mut sh: Shell, plus: bool) needs { files.Host } fails
 }
 
 /// One line of `shopt`.
-priv fn Shell.shopt_line(mut sh: Shell, name: [u8], on: bool, print: bool) needs { files.Host } fails { Error } {
+fn Shell.shopt_line(mut sh: Shell, name: [u8], on: bool, print: bool) needs { files.Host } fails { Error } {
     if print { return sh.print(1, ["shopt ", if on { "-s" } else { "-u" }, " ", name, "\n"])? }
     sh.print(1, [padded(name, 20)[..], "\t", if on { "on" } else { "off" }, "\n"])?
 }
