@@ -8982,3 +8982,14 @@ test "sh: a substring takes the longest length" {
     defer box.deinit();
     try expectScript(box.sh, "x=hello; echo ${x:1:9223372036854775807} ${x: -2:9223372036854775807}", 0, "ello lo\n", "");
 }
+
+test "sh: sed takes a range of any length" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
+    defer box.deinit();
+    // GNU sed 4.9 printed this.
+    try expectScript(box.sh,
+        \\seq 5 | sed -n '4,+18446744073709551615p'
+        \\seq 5 | sed -n '3,~18446744073709551615p' | wc -l
+        \\seq 5 | sed -n '2,~4p' | tr '\n' ' '
+    , 0, "4\n5\n3\n2 3 4 ", "");
+}
