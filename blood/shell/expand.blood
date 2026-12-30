@@ -1797,9 +1797,12 @@ priv fn Shell.word_fields(mut sh: Shell, mut e: Expander, src: Source, arg: bool
     }
 }
 
+/// The control characters and ``\"'`$~*?[]{}()``, one bit for each character of ASCII.
+const ACTIVE: [u64; 2] = [0x80000794ffffffff, 0xe800000138000000]
+
 /// Whether a word expands to itself.
 priv fn literal(raw: [u8]) -> bool {
-    for c in raw { if c < 0x20 || c == 0x7f || has_byte("\\\"'`$~*?[]{}()", c) { return false } }
+    for c in raw { if c < 128 && ACTIVE[c >> 6] >> (c & 63).to_u64() & 1 != 0 { return false } }
     !raw.is_empty()
 }
 

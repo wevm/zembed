@@ -89,10 +89,20 @@ pub fn parse_clamped(s: [u8]) -> Option<u64> {
 @inline
 pub fn count_of(s: [u8], c: u8) -> u64 { std.bytes.count_byte(s, c) }
 
+/// The bytes that `after_nth` counts at once.
+const NTH_BLOCK: u64 = 4096
+
 /// The offset after the `n`th `c` of `s`, or its length if it holds fewer.
 pub fn after_nth(s: [u8], c: u8, n: u64) -> u64 {
     let at: u64 = 0
     let left = n
+    // Whole blocks go by their count, and a search ends in the block that holds the last one.
+    while left > 0 && s.len() - at > NTH_BLOCK {
+        let count = std.bytes.count_byte(s[at..at + NTH_BLOCK], c)
+        if count >= left { break }
+        left -= count
+        at += NTH_BLOCK
+    }
     while left > 0 && at < s.len() {
         let end = find_or_end(s, at, c)
         if end == s.len() { return end }
@@ -106,6 +116,12 @@ pub fn after_nth(s: [u8], c: u8, n: u64) -> u64 {
 pub fn after_nth_last(s: [u8], c: u8, n: u64) -> u64 {
     let left = n
     let at = s.len()
+    while at > NTH_BLOCK {
+        let count = std.bytes.count_byte(s[at - NTH_BLOCK..at], c)
+        if count >= left { break }
+        left -= count
+        at -= NTH_BLOCK
+    }
     while at > 0 {
         if s[at - 1] == c {
             left -= 1

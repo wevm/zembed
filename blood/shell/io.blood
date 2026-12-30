@@ -77,11 +77,9 @@ priv fn reader_gone(mut o: Out, n: u64, bytes: [u8]) -> Option<u64> {
         } else if n == 0 {
             o.stop_at = .Some(0)
         } else if !o.stop_bytes {
-            for i in 0..bytes.len() {
-                if bytes[i] != '\n' { continue }
-                o.stop_lines += 1
-                if o.stop_lines == n { o.stop_at = .Some(held + i + 1); break }
-            }
+            let lines = count_of(bytes, '\n')
+            if o.stop_lines + lines >= n { o.stop_at = .Some(held + after_nth(bytes, '\n', n - o.stop_lines)) }
+            o.stop_lines += lines
         }
     }
     let at = o.stop_at?

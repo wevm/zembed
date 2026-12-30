@@ -65,7 +65,12 @@ pub fn has_any(s: [u8], set: [u8]) -> bool {
 
 /// Whether `names` holds `word`.
 pub fn among(word: [u8], names: [[u8]]) -> bool {
-    for n in names { if n == word { return true } }
+    if word.is_empty() {
+        for n in names { if n.is_empty() { return true } }
+        return false
+    }
+    let first = word[0]
+    for n in names { if n.len() == word.len() && n[0] == first && n == word { return true } }
     false
 }
 

@@ -216,7 +216,7 @@ priv fn write(mut sh: shell.Shell, argv: [Vec<u8>], plan: Plan) -> u8 needs { fi
     let out: Vec<u8> = Vec.with_capacity(4200)
     let written: u64 = 0
     for i in from..count {
-        if i > 0 { out.push_bytes(plan.separator) }
+        if i > 0 { if plan.separator.len() == 1 { out.push(plan.separator[0]) } else { out.push_bytes(plan.separator) } }
         if simple {
             if i > from { count_up(mut up) }
             out.push_bytes(up)

@@ -9,7 +9,7 @@ struct Fields { all: [u8], at: u64 }
 
 fn Fields.next(mut f: Fields) -> [u8] {
     let from = f.at
-    while f.at < f.all.len() && f.all[f.at] != 0 { f.at += 1 }
+    f.at = std.bytes.find_byte(f.all, from, f.all.len(), 0)
     f.at += 1
     f.all[from..f.at - 1]
 }
