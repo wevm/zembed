@@ -91,6 +91,19 @@ const TABLE_HEAD: [u8] = "These shell commands are defined internally.  Type `he
 
 const USAGE: [u8] = "help: usage: help [-dms] [pattern ...]"
 
+/// How a builtin is called.
+pub fn synopsis(name: [u8]) -> Option<[u8]> {
+    for t in TOPICS { if t.name == name { return .Some(t.synopsis) } }
+    .None
+}
+
+/// The names of the topics, in order.
+pub fn topics() -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    for t in TOPICS { out.push(t.name.to_vec()) }
+    out
+}
+
 pub fn run(mut sh: shell.Shell, tree: shell.syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { shell.Error } {
     let i: u64 = 1
     let short = false

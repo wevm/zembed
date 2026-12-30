@@ -1,10 +1,775 @@
-// A stub of src/shell/complete.zig at 6818f0cd, which has yet to be ported.
+// The builtins of programmable completion, `compgen`, `complete` and `compopt`, and `enable`, whose
+// state `compgen -A enabled` reads. bash 5.3 Reference Manual, section 8.6. Ports
+// src/shell/complete.zig at 6818f0cd.
+//
+// `complete` keeps a specification per command name, in the order it defined them. `compgen` makes
+// the matches of one from its actions, glob, word list, function and command, filters them by `-X`,
+// and adds `-P` and `-S`. A builtin cannot wait for shell code, so a function or a command runs in
+// a script that `compgen` pushes, and the script calls `compgen` again with a marker to finish.
 namespace shell.cmd.complete
 
-pub fn enable(mut sh: shell.Shell, tree: shell.syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { shell.Error } { .Some(shell.not_ported(mut sh, argv)?) }
+/// An action and its letter, or 0.
+struct Action { name: [u8], letter: u8 }
 
-pub fn compgen(mut sh: shell.Shell, tree: shell.syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { shell.Error } { .Some(shell.not_ported(mut sh, argv)?) }
+/// The actions in the order `complete -p` prints them, those with a letter first.
+const ACTIONS: [Action; 24] = [
+    Action { name: b"alias", letter: 'a' }, Action { name: b"builtin", letter: 'b' },
+    Action { name: b"command", letter: 'c' }, Action { name: b"directory", letter: 'd' },
+    Action { name: b"export", letter: 'e' }, Action { name: b"file", letter: 'f' },
+    Action { name: b"group", letter: 'g' }, Action { name: b"job", letter: 'j' },
+    Action { name: b"keyword", letter: 'k' }, Action { name: b"service", letter: 's' },
+    Action { name: b"user", letter: 'u' }, Action { name: b"variable", letter: 'v' },
+    Action { name: b"arrayvar", letter: 0 }, Action { name: b"binding", letter: 0 },
+    Action { name: b"disabled", letter: 0 }, Action { name: b"enabled", letter: 0 },
+    Action { name: b"function", letter: 0 }, Action { name: b"helptopic", letter: 0 },
+    Action { name: b"hostname", letter: 0 }, Action { name: b"running", letter: 0 },
+    Action { name: b"setopt", letter: 0 }, Action { name: b"shopt", letter: 0 },
+    Action { name: b"signal", letter: 0 }, Action { name: b"stopped", letter: 0 },
+]
 
-pub fn run(mut sh: shell.Shell, tree: shell.syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { shell.Error } { .Some(shell.not_ported(mut sh, argv)?) }
+/// The order in which bash's gen_action_completions runs the actions.
+const GENERATED: [str; 24] = [
+    "alias", "arrayvar", "binding", "builtin", "disabled", "enabled", "export", "function", "helptopic",
+    "hostname", "jo", "keyword", "running", "setopt", "shopt", "signal", "stopped", "variable", "command",
+    "file", "user", "group", "service", "directory",
+]
 
-pub fn compopt(mut sh: shell.Shell, tree: shell.syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { shell.Error } { .Some(shell.not_ported(mut sh, argv)?) }
+/// The `-o` options in the order `complete -p` prints them.
+const OPTIONS: [[u8]; 9] = [
+    b"bashdefault", b"default", b"dirnames", b"filenames", b"fullquote", b"noquote", b"nosort", b"nospace", b"plusdirs",
+]
+const DEFAULT: u64 = 1
+const DIRNAMES: u64 = 2
+const PLUSDIRS: u64 = 8
+
+/// The readline commands that `compgen -A binding` lists.
+const BINDINGS: [[u8]; 27] = [
+    b"abort", b"accept-line", b"backward-char", b"backward-delete-char", b"backward-kill-line", b"backward-kill-word",
+    b"backward-word", b"beginning-of-history", b"beginning-of-line", b"complete", b"delete-char", b"end-of-history",
+    b"end-of-line", b"forward-char", b"forward-word", b"history-search-backward", b"history-search-forward",
+    b"kill-line", b"kill-word", b"next-history", b"previous-history", b"tab-insert", b"transpose-chars", b"undo",
+    b"unix-line-discard", b"unix-word-rubout", b"yank",
+]
+
+/// The first byte of the word that marks the call which finishes a `compgen`.
+const FINISH: u8 = 1
+/// The variable that holds the output of a `-C` command until `compgen` finishes.
+const COMMAND_OUTPUT: [u8] = "__zembed_compgen"
+const COMP_VARS: [[u8]; 7] = [
+    b"COMP_LINE", b"COMP_POINT", b"COMP_KEY", b"COMP_TYPE", b"COMP_CWORD", b"COMP_WORDS", b"__zembed_compgen",
+]
+
+/// One completion specification.
+pub struct Spec {
+    actions: [bool; 24] = [false; 24]
+    options: [bool; 9] = [false; 9]
+    glob: Option<Vec<u8>> = Option.None
+    words: Option<Vec<u8>> = Option.None
+    prefix: Option<Vec<u8>> = Option.None
+    suffix: Option<Vec<u8>> = Option.None
+    filter: Option<Vec<u8>> = Option.None
+    command: Option<Vec<u8>> = Option.None
+    function: Option<Vec<u8>> = Option.None
+    /// The array that `compgen -V` stores the matches in instead of printing them.
+    array: Option<Vec<u8>> = Option.None
+}
+
+/// The specification of a command name.
+pub struct Named { name: Vec<u8>, spec: Spec }
+
+/// The specifications in the order of their definition.
+pub struct Specs {
+    list: Vec<Named> = []
+    /// Whether one was ever defined, before which `complete -r NAME` succeeds.
+    defined: bool = false
+}
+
+priv fn Specs.find(s: Specs, name: [u8]) -> Option<u64> {
+    for i in 0..s.list.len() { if s.list[i].name[..] == name { return .Some(i) } }
+    .None
+}
+
+/// What a command line holds besides its specification.
+struct Request {
+    spec: Spec = Spec {}
+    print: bool = false
+    remove: bool = false
+    /// The letter of `-D`, `-E` or `-I`, or 0.
+    special: u8 = 0
+    rest: Vec<Vec<u8>> = []
+    /// Whether an option came, without which `compgen` succeeds at once.
+    given: bool = false
+}
+
+/// The status of a wrong command line, whose message is written.
+struct Refused { status: u8 }
+
+priv fn action_index(name: [u8]) -> Option<u64> {
+    for i in 0..ACTIONS.len() { if ACTIONS[i].name == name { return .Some(i) } }
+    .None
+}
+
+priv fn option_index(name: [u8]) -> Option<u64> {
+    for i in 0..OPTIONS.len() { if OPTIONS[i] == name { return .Some(i) } }
+    .None
+}
+
+priv fn usage(mut sh: shell.Shell, name: [u8]) needs { files.Host } {
+    if shell.cmd.help.synopsis(name) is .Some(s) { sh.usage([name, ": usage: ", s]) }
+}
+
+priv fn bad_option(mut sh: shell.Shell, name: [u8], c: u8) -> Refused needs { files.Host } {
+    sh.report([name, ": -", [c][..], ": invalid option"])
+    usage(mut sh, name)
+    Refused { status: 2 }
+}
+
+/// Reads the command line of `complete` or `compgen`.
+priv fn parse(mut sh: shell.Shell, name: [u8], argv: [Vec<u8>]) -> Request needs { files.Host } fails { Refused } {
+    let r = Request {}
+    let i: u64 = 1
+    while i < argv.len() {
+        let arg = argv[i][..]
+        i += 1
+        if arg == b"--" { break }
+        if arg.len() < 2 || arg[0] != '-' && arg[0] != '+' { i -= 1; break }
+        r.given = true
+        for k in 1..arg.len() {
+            let c = arg[k]
+            if !shell.has_byte("oAGWFCXPSV", c) {
+                if !flag(mut r, c, name == b"complete") { fail bad_option(mut sh, name, c) }
+                continue
+            }
+            let attached = k + 1 < arg.len()
+            if !attached && i >= argv.len() {
+                sh.report([name, ": -", [c][..], ": option requires an argument"])
+                usage(mut sh, name)
+                fail Refused { status: 2 }
+            }
+            let value = if attached { arg[k + 1..] } else { argv[i][..] }
+            if !attached { i += 1 }
+            valued(mut sh, name, mut r.spec, c, value, arg[0] == '+')?
+            break
+        }
+    }
+    r.rest = argv[i..].to_vec()
+    r
+}
+
+/// Applies an option without a value. Returns whether the builtin has it.
+priv fn flag(mut r: Request, c: u8, complete: bool) -> bool {
+    match c {
+        'p' => { r.print = complete }
+        'r' => { r.remove = complete }
+        'D' | 'E' | 'I' => { r.special = first_special(r.special, c) }
+        _ => {
+            for i in 0..ACTIONS.len() { if ACTIONS[i].letter == c { r.spec.actions[i] = true; return true } }
+            return false
+        }
+    }
+    complete
+}
+
+priv fn valued(mut sh: shell.Shell, name: [u8], mut spec: Spec, c: u8, value: [u8], off: bool) needs { files.Host } fails { Refused } {
+    match c {
+        'o' => {
+            let .Some(k) = option_index(value) else {
+                sh.report([name, ": ", value, ": invalid option name"])
+                fail Refused { status: 2 }
+            }
+            spec.options[k] = !off
+        }
+        'A' => {
+            let .Some(k) = action_index(value) else {
+                sh.report([name, ": ", value, ": invalid action name"])
+                fail Refused { status: 2 }
+            }
+            spec.actions[k] = true
+        }
+        'G' => { spec.glob = .Some(value.to_vec()) }
+        'W' => { spec.words = .Some(value.to_vec()) }
+        'F' => {
+            // bash's build_actions refuses a name with a byte that breaks words.
+            if shell.has_any(value, "()<>;&| \t\n") {
+                sh.report([name, ": `", value, "': not a valid identifier"])
+                fail Refused { status: 2 }
+            }
+            spec.function = .Some(value.to_vec())
+        }
+        'C' => { spec.command = .Some(value.to_vec()) }
+        'X' => { spec.filter = .Some(value.to_vec()) }
+        'P' => { spec.prefix = .Some(value.to_vec()) }
+        'S' => { spec.suffix = .Some(value.to_vec()) }
+        _ => {
+            if name != b"compgen" { fail bad_option(mut sh, name, c) }
+            spec.array = .Some(value.to_vec())
+        }
+    }
+}
+
+/// The one of `-D`, `-E` and `-I` that wins, since bash checks them in that order.
+priv fn first_special(old: u8, c: u8) -> u8 { if old == 0 || c < old { c } else { old } }
+
+/// The name bash keeps a special specification under.
+priv fn special_name(c: u8) -> Vec<u8> {
+    match c { 'D' => b"_DefaultCmD_".to_vec(), 'E' => b"_EmptycmD_".to_vec(), _ => b"_InitialWorD_".to_vec() }
+}
+
+/// The names a command line works on.
+priv fn names_of(special: u8, rest: [Vec<u8>]) -> Vec<Vec<u8>> { if special != 0 { [special_name(special)] } else { rest.to_vec() } }
+
+pub fn run(mut sh: shell.Shell, tree: shell.syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { shell.Error } {
+    let r = match try parse(mut sh, "complete", argv) { .Ok(r) => r, .Err(e) => return .Some(e.status) }
+    let names = names_of(r.special, r.rest)
+    // As in bash's complete_builtin, `-p` wins over `-r`, and a bare `complete` prints all.
+    if r.print || names.is_empty() && !r.given { return .Some(print_specs(mut sh, names)?) }
+    if r.remove { return .Some(remove(mut sh, names)) }
+    if names.is_empty() {
+        usage(mut sh, "complete")
+        return .Some(2)
+    }
+    sh.completion.defined = true
+    for name in names {
+        if sh.completion.find(name) is .Some(k) {
+            sh.completion.list[k].spec = r.spec.clone()
+        } else { sh.completion.list.push(Named { name: name.clone(), spec: r.spec.clone() }) }
+    }
+    .Some(0)
+}
+
+priv fn unknown(mut sh: shell.Shell, tool: [u8], name: [u8]) needs { files.Host } {
+    sh.report([tool, ": ", name, ": no completion specification"])
+}
+
+priv fn remove(mut sh: shell.Shell, names: [Vec<u8>]) -> u8 needs { files.Host } {
+    if names.is_empty() { sh.completion.list.clear() }
+    if !sh.completion.defined { return 0 }
+    let status: u8 = 0
+    for name in names {
+        if sh.completion.find(name) is .Some(k) {
+            let _ = try sh.completion.list.remove(k)
+        } else {
+            unknown(mut sh, "complete", name)
+            status = 1
+        }
+    }
+    status
+}
+
+priv fn print_specs(mut sh: shell.Shell, names: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } {
+    if names.is_empty() {
+        for i in 0..sh.completion.list.len() { sh.write(1, spec_line(sh.completion.list[i].name, sh.completion.list[i].spec))? }
+        return 0
+    }
+    let status: u8 = 0
+    for raw in names {
+        let special = raw.len() == 2 && raw[0] == '-' && shell.has_byte("DEI", raw[1])
+        let name = if special { special_name(raw[1]) } else { raw.clone() }
+        if sh.completion.find(name) is .Some(k) {
+            sh.write(1, spec_line(name, sh.completion.list[k].spec))?
+        } else {
+            unknown(mut sh, "complete", name)
+            status = 1
+        }
+    }
+    status
+}
+
+/// The command that defines a specification again.
+priv fn spec_line(name: [u8], spec: Spec) -> Vec<u8> {
+    let out = b"complete ".to_vec()
+    for i in 0..OPTIONS.len() { if spec.options[i] { out.push_bytes(shell.concat(["-o ", OPTIONS[i], " "])) } }
+    for i in 0..ACTIONS.len() {
+        if spec.actions[i] && ACTIONS[i].letter != 0 { out.push_bytes(shell.concat(["-", [ACTIONS[i].letter][..], " "])) }
+    }
+    for i in 0..ACTIONS.len() {
+        if spec.actions[i] && ACTIONS[i].letter == 0 { out.push_bytes(shell.concat(["-A ", ACTIONS[i].name, " "])) }
+    }
+    push_value(mut out, "-G ", spec.glob)
+    push_value(mut out, "-W ", spec.words)
+    push_value(mut out, "-P ", spec.prefix)
+    push_value(mut out, "-S ", spec.suffix)
+    push_value(mut out, "-X ", spec.filter)
+    push_value(mut out, "-C ", spec.command)
+    if spec.function is .Some(f) { out.push_bytes(shell.concat(["-F ", meta_quoted(f)[..], " "])) }
+    out.push_bytes(shown_name(name))
+    out.push('\n')
+    out
+}
+
+priv fn push_value(mut out: Vec<u8>, option: [u8], value: Option<Vec<u8>>) {
+    if value is .Some(v) { out.push_bytes(shell.concat([option, single(v)[..], " "])) }
+}
+
+/// A specification's name as bash's print_cmd_name prints it.
+priv fn shown_name(name: [u8]) -> Vec<u8> {
+    for c in b"DEI" { if special_name(c)[..] == name { return ['-', c] } }
+    if name.is_empty() { b"''".to_vec() } else { meta_quoted(name) }
+}
+
+/// Quotes `s` when it holds a shell metacharacter, as bash's sh_contains_shell_metas finds one:
+/// a `~` counts at the start or after `=` or `:`, and a `#` only at the start.
+priv fn meta_quoted(s: [u8]) -> Vec<u8> {
+    for i in 0..s.len() {
+        let c = s[i]
+        let tilde = c == '~' && (i == 0 || s[i - 1] == '=' || s[i - 1] == ':')
+        if tilde || c == '#' && i == 0 || shell.has_byte(" \t\n'\"\\|&;()<>!{}*[?]^$$`", c) { return single(s) }
+    }
+    s.to_vec()
+}
+
+/// `s` in single quotes.
+priv fn single(s: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = ['\'']
+    for c in s { if c == '\'' { out.push_bytes(b"'\\''") } else { out.push(c) } }
+    out.push('\'')
+    out
+}
+
+/// Outside a completion function, `compopt` changes named specifications.
+pub fn compopt(mut sh: shell.Shell, tree: shell.syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { shell.Error } {
+    let on = [false; 9]
+    let off = [false; 9]
+    let changes = false
+    let special: u8 = 0
+    let i: u64 = 1
+    while i < argv.len() && argv[i].len() > 1 && (argv[i][0] == '-' || argv[i][0] == '+') {
+        let arg = argv[i][..]
+        i += 1
+        if arg == b"--" { break }
+        if shell.has_byte("DEI", arg[1]) { special = first_special(special, arg[1]); continue }
+        let attached = arg.len() > 2
+        if arg[1] != 'o' || !attached && i >= argv.len() {
+            sh.report(["compopt: ", arg, ": invalid option"])
+            usage(mut sh, "compopt")
+            return .Some(2)
+        }
+        let value = if attached { arg[2..] } else { argv[i][..] }
+        if !attached { i += 1 }
+        let .Some(k) = option_index(value) else {
+            sh.report(["compopt: ", value, ": invalid option name"])
+            return .Some(2)
+        }
+        changes = true
+        if arg[0] == '-' { on[k] = true } else { off[k] = true }
+    }
+    let names = names_of(special, argv[i..])
+    if names.is_empty() {
+        sh.report(["compopt: not currently executing completion function"])
+        return .Some(1)
+    }
+    let status: u8 = 0
+    for name in names {
+        let .Some(k) = sh.completion.find(name) else {
+            unknown(mut sh, "compopt", name)
+            status = 1
+            continue
+        }
+        if !changes { sh.write(1, options_line(name, sh.completion.list[k].spec))?; continue }
+        // `+o` wins over `-o`, as bash's compopt_builtin applies them.
+        for o in 0..OPTIONS.len() {
+            if off[o] { sh.completion.list[k].spec.options[o] = false } else if on[o] { sh.completion.list[k].spec.options[o] = true }
+        }
+    }
+    .Some(status)
+}
+
+/// The command that sets every option of a specification again.
+priv fn options_line(name: [u8], spec: Spec) -> Vec<u8> {
+    let out = b"compopt ".to_vec()
+    for i in 0..OPTIONS.len() { out.push_bytes(shell.concat([if spec.options[i] { "-o " } else { "+o " }, OPTIONS[i], " "])) }
+    out.push_bytes(shown_name(name))
+    out.push('\n')
+    out
+}
+
+/// Prints the matches of a specification for one word.
+pub fn compgen(mut sh: shell.Shell, tree: shell.syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { shell.Error } {
+    let finishing = argv.len() > 1 && !argv[1].is_empty() && argv[1][0] == FINISH
+    let args = if finishing { argv[1..] } else { argv }
+    let r = match try parse(mut sh, "compgen", args) { .Ok(r) => r, .Err(e) => return .Some(e.status) }
+    if !r.given { return .Some(0) }
+    let word: Vec<u8> = if r.rest.is_empty() { [] } else { r.rest[0].clone() }
+    if (r.spec.function is .Some(_) || r.spec.command is .Some(_)) && !finishing {
+        push_script(mut sh, r.spec, args, word)?
+        return .None
+    }
+    // The marker carries the function's status. 124 asks to start again, which `compgen` ignores
+    // with the function's matches.
+    let ran: Vec<Vec<u8>> = if finishing { collected(mut sh, r.spec, argv[1][1..] == b"124")? } else { [] }
+    let all = matches(mut sh, r.spec, word, ran)?
+    let status: u8 = if all.is_empty() { 1 } else { 0 }
+    if r.spec.array is .Some(name) {
+        let v = sh.env.vars.ensure(sh.target(name))
+        sh.env.vars.map.entries[v].value.clear_array()
+        for i in 0..all.len() { sh.env.vars.map.entries[v].value.set_index(i.to_i64(), all[i]) }
+    } else {
+        for m in all { sh.print(1, [m[..], "\n"])? }
+    }
+    .Some(status)
+}
+
+/// Pushes the script that runs a function and a command on the empty line that `compgen` completes,
+/// and then finishes `compgen` with the same options.
+priv fn push_script(mut sh: shell.Shell, spec: Spec, args: [Vec<u8>], word: [u8]) needs { files.Host } fails { shell.Error } {
+    let s = b"COMP_LINE= COMP_POINT=0 COMP_KEY=0 COMP_TYPE=0 COMP_CWORD=-1 COMP_WORDS=()\n".to_vec()
+    let call = shell.concat([" compgen ", shell.quote(word)[..], " ''"])
+    if spec.function is .Some(_) { sh.report(["compgen: warning: -F option may not work as you expect"]) }
+    if spec.command is .Some(c) {
+        sh.report(["compgen: warning: -C option may not work as you expect"])
+        s.push_bytes(shell.concat([COMMAND_OUTPUT, "=$$(", c[..], call[..], ")\n"]))
+    }
+    // The function runs last, so that the finishing call reads its status from `$?`.
+    if spec.function is .Some(f) { s.push_bytes(shell.concat([shell.quote(f)[..], call[..], "\n"])) }
+    s.push_bytes("compgen $$'\\001'$$?")
+    for arg in args[1..] { s.push_bytes(shell.concat([" ", shell.quote(arg)[..]])) }
+    s.push('\n')
+    sh.push_program(s, .Eval)?
+}
+
+/// The matches that a function left in COMPREPLY and a command printed, one per line.
+priv fn collected(mut sh: shell.Shell, spec: Spec, restart: bool) -> Vec<Vec<u8>> needs { files.Host } fails { shell.Error } {
+    let out: Vec<Vec<u8>> = []
+    if spec.function is .Some(_) && !restart {
+        for item in sh.lookup_var("COMPREPLY", .Some(b"@".to_vec()))?.list { out.push(item.clone()) }
+    }
+    if spec.command is .Some(_) {
+        for line in shell.words_of(sh.scalar_or(COMMAND_OUTPUT, ""), '\n') { out.push(line.clone()) }
+    }
+    for name in COMP_VARS {
+        let readonly = sh.env.vars.get(name) is .Some(v) && v.attrs.readonly
+        if !readonly { sh.env.vars.remove(name) }
+    }
+    out
+}
+
+/// The matches of a specification. `-P` and `-S` decorate all but the directories and files that
+/// `-o plusdirs`, `-o dirnames` and `-o default` add.
+priv fn matches(mut sh: shell.Shell, spec: Spec, word: [u8], ran: [Vec<u8>]) -> Vec<Vec<u8>> needs { files.Host } fails { shell.Error } {
+    let found: Vec<Vec<u8>> = []
+    for act in GENERATED {
+        if action_index(std.bytes.of_str(act)) is .Some(k) && spec.actions[k] {
+            for item in action_items(mut sh, act, word) { if shell.starts(item, word) { found.push(item.clone()) } }
+        }
+    }
+    if spec.glob is .Some(g) { push_glob(mut sh, g, mut found)? }
+    if spec.words is .Some(w) { push_words(mut sh, w, word, mut found)? }
+    for item in ran { found.push(item.clone()) }
+    if spec.filter is .Some(f) { found = kept(mut sh, found, f, word)? }
+    let out: Vec<Vec<u8>> = []
+    let prefix: [u8] = match spec.prefix { .Some(p) => p[..], .None => "" }
+    let suffix: [u8] = match spec.suffix { .Some(s) => s[..], .None => "" }
+    for item in found { out.push(shell.concat([prefix, item[..], suffix])) }
+    if spec.options[PLUSDIRS] || spec.options[DIRNAMES] && out.is_empty() {
+        for d in paths(mut sh, word, true) { out.push(d.clone()) }
+    }
+    if spec.options[DEFAULT] && out.is_empty() { for d in paths(mut sh, word, false) { out.push(d.clone()) } }
+    out
+}
+
+/// Adds the words of a `-W` list that start with the word. bash splits the list at IFS first and
+/// then expands each piece, without pathnames (`split_at_delims`, `expand_words_shellexp`).
+priv fn push_words(mut sh: shell.Shell, list: [u8], word: [u8], mut out: Vec<Vec<u8>>) needs { files.Host } fails { shell.Error } {
+    let noglob = sh.env.options.noglob
+    sh.env.options.noglob = true
+    let items: Vec<Vec<u8>> = []
+    let done = try expand_words(mut sh, list, mut items)
+    sh.env.options.noglob = noglob
+    if done is .Err(e) { fail e }
+    for item in items { if shell.starts(item, word) { out.push(item.clone()) } }
+}
+
+priv fn expand_words(mut sh: shell.Shell, list: [u8], mut out: Vec<Vec<u8>>) needs { files.Host } fails { shell.Error } {
+    let ifs = sh.ifs().to_vec()
+    for piece in split_words(list, ifs) {
+        for b in shell.braces(plain_dollars(piece))? {
+            let subs = sh.runtime_subs(b, false)
+            sh.push_fields(b, 0, subs, false, mut out)?
+        }
+    }
+}
+
+/// Escapes each unquoted `$` before a quote. The words of a `-W` list expand without the parser that
+/// reads `$'...'` and `$"..."`, so bash keeps that `$` as text.
+priv fn plain_dollars(word: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let quote: u8 = 0
+    let depth: u32 = 0
+    let tick = false
+    let i: u64 = 0
+    while i < word.len() {
+        let c = word[i]
+        let next: u8 = if i + 1 < word.len() { word[i + 1] } else { 0 }
+        let pair = c == '\\' && quote != '\'' && next != 0 || quote == 0 && c == '$' && next == '$'
+        if pair {
+            out.push_bytes(word[i..i + 2])
+            i += 2
+            continue
+        }
+        // The parser of a substitution reads its own `$'...'`, so its text stays.
+        if quote == 0 && c == '`' { tick = !tick }
+        if quote == 0 && c == '$' && next == '(' { depth += 1 }
+        if quote == 0 && c == ')' && depth > 0 { depth -= 1 }
+        let plain = depth == 0 && !tick
+        if plain && quote == 0 && c == '$' && (next == '\'' || next == '"') { out.push('\\') }
+        if plain && (c == '\'' || c == '"') { if quote == 0 { quote = c } else if quote == c { quote = 0 } }
+        out.push(c)
+        i += 1
+    }
+    out
+}
+
+/// Splits a `-W` list at IFS outside quotes and substitutions, as bash's split_at_delims does. A
+/// quote left open closes at the end. A substitution left open stays open for its expansion to
+/// refuse. A backslash at the end outside single quotes is dropped.
+priv fn split_words(list: [u8], ifs: [u8]) -> Vec<Vec<u8>> {
+    let words: Vec<Vec<u8>> = []
+    let word: Vec<u8> = []
+    let quote: u8 = 0
+    let depth: u32 = 0
+    let i: u64 = 0
+    while i < list.len() {
+        let c = list[i]
+        i += 1
+        if quote == 0 && depth == 0 && shell.has_byte(ifs, c) {
+            if !word.is_empty() { words.push(std.mem.take(mut word)) }
+            continue
+        }
+        if c == '\\' && quote != '\'' {
+            if i >= list.len() { break }
+            word.push_bytes(list[i - 1..i + 1])
+            i += 1
+            continue
+        }
+        word.push(c)
+        if quote != 0 {
+            if c == quote { quote = 0 }
+        } else if c == '\'' || c == '"' || c == '`' {
+            quote = c
+        } else if c == '$' && i < list.len() && list[i] == '(' {
+            depth += 1
+            word.push('(')
+            i += 1
+        } else if c == ')' && depth > 0 { depth -= 1 }
+    }
+    if quote != 0 { word.push(quote) }
+    if !word.is_empty() { words.push(word) }
+    words
+}
+
+/// The items that a `-X` pattern leaves. An unescaped `&` in it stands for the word, and a `!` in
+/// front keeps the matches instead.
+priv fn kept(mut sh: shell.Shell, items: [Vec<u8>], raw: [u8], word: [u8]) -> Vec<Vec<u8>> fails { shell.Error } {
+    let ext = sh.env.options.extglob && raw.len() > 1 && raw[1] == '('
+    let negate = !raw.is_empty() && raw[0] == '!' && !ext
+    let body = if negate { raw[1..] } else { raw }
+    let text: Vec<u8> = []
+    let i: u64 = 0
+    while i < body.len() {
+        if body[i] == '\\' && i + 1 < body.len() {
+            text.push_bytes(body[i..i + 2])
+            i += 2
+            continue
+        }
+        if body[i] == '&' { text.push_bytes(word) } else { text.push(body[i]) }
+        i += 1
+    }
+    let p = shell.glob.compile(text, "", shell.glob.Mode { extglob: sh.env.options.extglob })?
+    let out: Vec<Vec<u8>> = []
+    for item in items { if shell.glob.matches(p, item, false) == negate { out.push(item.clone()) } }
+    out
+}
+
+/// Adds the names of the working directory that a `-G` pattern matches.
+priv fn push_glob(mut sh: shell.Shell, text: [u8], mut out: Vec<Vec<u8>>) needs { files.Host } fails { shell.Error } {
+    let p = shell.glob.compile(text, "", shell.glob.Mode { extglob: sh.env.options.extglob })?
+    for name in sh.list_dir(".") {
+        if name[0] == '.' && !text.is_empty() && text[0] != '.' { continue }
+        if shell.glob.matches(p, name, false) { out.push(name.clone()) }
+    }
+}
+
+/// The paths that complete a word, or only the directories. bash expands a tilde and variables in
+/// the directory it lists and shows the word as typed (bash_directory_completion_hook).
+priv fn paths(mut sh: shell.Shell, word: [u8], dirs: bool) -> Vec<Vec<u8>> needs { files.Host } {
+    let out: Vec<Vec<u8>> = []
+    let slash = shell.last_index_of(word, '/')
+    let head: [u8] = match slash { .Some(s) => word[..s + 1], .None => "" }
+    let base = word[head.len()..]
+    let dir: [u8] = if head.is_empty() { "." } else if head.len() == 1 { "/" } else { word[..head.len() - 1] }
+    let real = expand_dir(mut sh, dir)
+    if !head.is_empty() && !sh.is_dir(real) { return out }
+    let sep: [u8] = if shell.ends(real, "/") { "" } else { "/" }
+    for name in sh.list_dir(real) {
+        if !shell.starts(name, base) { continue }
+        if dirs && !sh.is_dir(shell.concat([real[..], sep, name[..]])) { continue }
+        out.push(shell.concat([head, name[..]]))
+    }
+    shell.sort_bytes(mut out)
+    out
+}
+
+/// `dir` with a leading `~` and its variables expanded.
+priv fn expand_dir(mut sh: shell.Shell, dir: [u8]) -> Vec<u8> needs { files.Host } {
+    let tilde = dir[0] == '~' && (dir.len() == 1 || dir[1] == '/')
+    let home: Vec<u8> = if tilde { sh.scalar_or("HOME", "") } else { [] }
+    let rest = if tilde { dir[1..] } else { dir }
+    if shell.has_byte(rest, '$') {
+        let .Ok(text) = try sh.expand_text(rest, 0, [], .Text, false) else { return dir.to_vec() }
+        home.push_bytes(text)
+    } else { home.push_bytes(rest) }
+    home
+}
+
+priv fn listed(names: [[u8]]) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    for n in names { out.push(n.to_vec()) }
+    out
+}
+
+/// The builtins that are off or on.
+priv fn builtins(sh: shell.Shell, off: bool) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    for b in shell.BUILTINS { if sh.is_disabled(b.name) == off { out.push(b.name.to_vec()) } }
+    out
+}
+
+priv fn aliases(sh: shell.Shell) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    for e in sh.env.aliases.entries { out.push(e.key.clone()) }
+    shell.sort_bytes(mut out)
+    out
+}
+
+priv fn functions(sh: shell.Shell) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    for e in sh.env.functions.entries { out.push(e.key.clone()) }
+    shell.sort_bytes(mut out)
+    out
+}
+
+/// Everything an action offers. bash keeps the order of its own tables and sorts the rest.
+priv fn action_items(mut sh: shell.Shell, name: str, word: [u8]) -> Vec<Vec<u8>> needs { files.Host } {
+    match name {
+        "alias" => aliases(sh)
+        "builtin" | "enabled" => builtins(sh, false)
+        "disabled" => builtins(sh, true)
+        "function" => functions(sh)
+        "variable" | "export" | "arrayvar" => variables(sh, std.bytes.of_str(name))
+        "keyword" => listed(shell.KEYWORDS)
+        "setopt" => listed(shell.SET_OPTIONS)
+        "shopt" => listed(shell.SHOPT_NAMES)
+        "signal" => signals()
+        "binding" => listed(BINDINGS)
+        "helptopic" => shell.cmd.help.topics()
+        "file" => paths(mut sh, word, false)
+        "directory" => paths(mut sh, word, true)
+        "command" => commands(mut sh, word)
+        "user" => {
+            // getpwent reads the users in the file's order.
+            let out: Vec<Vec<u8>> = []
+            for line in shell.words_of(shell.ETC_PASSWD, '\n') { out.push(line[..shell.find_or_end(line, 0, ':')].to_vec()) }
+            out
+        }
+        _ => []
+    }
+}
+
+priv fn signals() -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = [b"EXIT".to_vec()]
+    for n in 1u32..65 { if n != 32 && n != 33 { out.push(shell.signal_name(n)) } }
+    out.push(b"DEBUG".to_vec())
+    out.push(b"ERR".to_vec())
+    out.push(b"RETURN".to_vec())
+    out
+}
+
+priv fn variables(sh: shell.Shell, action: [u8]) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    for e in sh.env.vars.map.entries {
+        let scalar = e.value.kind is .Scalar
+        if e.value.attrs.unset && scalar { continue }
+        if action == b"export" && !e.value.attrs.exported || action == b"arrayvar" && scalar { continue }
+        out.push(e.key.clone())
+    }
+    shell.sort_bytes(mut out)
+    out
+}
+
+/// The names that can start a command: aliases, builtins, functions, keywords, and the programs of
+/// PATH or, for a word with a slash, the paths that complete it.
+priv fn commands(mut sh: shell.Shell, word: [u8]) -> Vec<Vec<u8>> needs { files.Host } {
+    let out = aliases(sh)
+    for b in builtins(sh, false) { out.push(b.clone()) }
+    for f in functions(sh) { out.push(f.clone()) }
+    for k in shell.KEYWORDS { out.push(k.to_vec()) }
+    if shell.has_byte(word, '/') {
+        for p in paths(mut sh, word, false) { out.push(p.clone()) }
+        return out
+    }
+    let path = sh.scalar_or("PATH", "")
+    for dir in shell.words_of(path, ':') {
+        if dir[..] == b"/usr/bin" || dir[..] == b"/bin" {
+            for n in shell.provided_names() { if sh.provides(n) { out.push(n.clone()) } }
+            continue
+        }
+        for n in sh.list_dir(dir) {
+            let .Some(st) = sh.stat(shell.concat([dir[..], "/", n[..]])) else { continue }
+            if !st.directory && st.meta.mode & 0o111 != 0 { out.push(n.clone()) }
+        }
+    }
+    out
+}
+
+/// Turns builtins off with `-n` and on again, and lists them.
+pub fn enable(mut sh: shell.Shell, tree: shell.syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { shell.Error } {
+    let off = false
+    let all = false
+    let special = false
+    let i: u64 = 1
+    while i < argv.len() && argv[i].len() > 1 && argv[i][0] == '-' {
+        i += 1
+        if argv[i - 1][..] == b"--" { break }
+        for c in argv[i - 1][1..] {
+            match c {
+                'n' => { off = true }
+                'a' => { all = true }
+                's' => { special = true }
+                'p' => {}
+                _ => {
+                    sh.report(["enable: -", [c][..], ": invalid option"])
+                    usage(mut sh, "enable")
+                    return .Some(2)
+                }
+            }
+        }
+    }
+    if i >= argv.len() {
+        for b in shell.BUILTINS {
+            let is_off = sh.is_disabled(b.name)
+            if !all && is_off != off || special && !shell.is_special(b.name) { continue }
+            sh.print(1, [if is_off { "enable -n " } else { "enable " }, b.name, "\n"])?
+        }
+        return .Some(0)
+    }
+    let status: u8 = 0
+    for name in argv[i..] {
+        if !shell.is_builtin(name) {
+            sh.report(["enable: ", name[..], ": not a shell builtin"])
+            status = 1
+            continue
+        }
+        set_disabled(mut sh, name, off)
+    }
+    .Some(status)
+}
+
+priv fn set_disabled(mut sh: shell.Shell, name: [u8], off: bool) {
+    for i in 0..sh.disabled.len() {
+        if sh.disabled[i][..] == name {
+            if !off { let _ = try sh.disabled.remove(i) }
+            return
+        }
+    }
+    if off { sh.disabled.push(name.to_vec()) }
+}

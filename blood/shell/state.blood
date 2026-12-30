@@ -623,6 +623,8 @@ pub struct Shell {
     decls: Decls = Decls {}
     /// The builtins that `enable -n` turned off.
     disabled: Vec<Vec<u8>> = []
+    completion: cmd.complete.Specs = cmd.complete.Specs {}
+    keymaps: cmd.bind.Keymaps = cmd.bind.Keymaps {}
 }
 
 pub fn Shell.new() -> Shell { Shell { env: Env.new() } }
