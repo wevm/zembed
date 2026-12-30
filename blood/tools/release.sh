@@ -9,12 +9,13 @@
 #   x86_64-unknown-linux-musl   ios-arm64               wasm32-unknown-unknown
 #   aarch64-unknown-linux-musl  ios-arm64-simulator     (the npm package's module)
 #
-# Run it from anywhere, on Linux or a Mac, after `zig build realm` and blood/tools/realm/realm.zig,
-# which select the image the library holds. It needs the pinned `blood` (blood/tools/toolchain.sh)
-# and `zig`, whose C headers stand in for Apple's and Microsoft's SDKs, on PATH, and LLVM 22's tools.
+# Run it from anywhere, on Linux or a Mac, after `zig build realm`, blood/tools/realm/realm.zig and
+# blood/tools/pylib/pylib.py, the first two of which select the image the library holds. It needs the
+# pinned `blood` (blood/tools/toolchain.sh) and `zig` on PATH, whose C headers stand in for Apple's
+# and Microsoft's SDKs, and LLVM 22's tools.
 # ZEMBED_SQLITE=1 or 0 overrides whether the library opens SQLite stores.
 set -eu
-[ $# -eq 2 ] || { sed -n '2,16s/^# \{0,1\}//p' "$0" >&2; exit 1; }
+[ $# -eq 2 ] || { sed -n '2,17s/^# \{0,1\}//p' "$0" >&2; exit 1; }
 tools=$(CDPATH='' cd "$(dirname "$0")" && pwd)
 root=$(CDPATH='' cd "$tools/../.." && pwd)
 case $2 in /*) out=$2 ;; *) out=$PWD/$2 ;; esac
@@ -66,12 +67,15 @@ else
   else
     # Blood links for Apple systems with the programs of a Mac, and the iOS SDK it asks for
     # supplies no file. Each object is complete before that link, so the wrapper keeps them. It also
-    # changes the versions of the target, which Blood's cache does not see.
+    # changes the versions of the target, which Blood's cache does not see, and names Zig's headers,
+    # in whose place Clang would read those of this system.
     export ZEMBED_OBJECTS="$work/apple" ZEMBED_TRIPLE="$triple" BLOOD_CACHE_DIR="$work/cache"
     export BLOOD_IOS_SDK="$work/sdk" BLOOD_IOS_SIMULATOR_SDK="$work/sdk"
+    export ZEMBED_HEADERS="$headers/any-darwin-any"
     mkdir -p "$work/apple" "$work/sdk/usr/include"
-    # An iOS app links static libraries alone, which Blood refuses to build for an Intel Mac.
-    case $target in ios-*) emit=staticlib ;; *) emit=cdylib ;; esac
+    # Blood refuses a static library for an Intel Mac and a shared one for iOS. For an arm64 Mac, a
+    # shared one stops at the missing `/usr/bin/clang`.
+    case $target in macos-x64) emit=cdylib ;; *) emit=staticlib ;; esac
     echo '{"CanonicalName":"iphoneos17.4","Version":"17.4","MaximumDeploymentTarget":"17.4.99"}' >"$work/sdk/SDKSettings.json"
     (cd "$root/blood" && blood build capi --release --lto off --emit $emit --rt-prefix zembed --target "$target" -o "$work/linked") >"$log" 2>&1 ||
       grep -Eq 'native link failed|codesign' "$log" || { cat "$log" >&2; exit 1; }
