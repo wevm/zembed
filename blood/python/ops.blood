@@ -340,7 +340,7 @@ priv fn num_eq(mut vm: python.Vm, a: python.Value, b: python.Value) -> bool fail
     num_cmp(mut vm, a, b)? == .Eq
 }
 
-/// Compares two numbers exactly. NaN compares as `null` order, reported as `.unordered`.
+/// Compares two numbers exactly. NaN has no order.
 @derive(Copy, Eq, Show, std.EnumTag)
 @repr(u8)
 pub enum NumOrder {
@@ -441,17 +441,15 @@ priv fn plain_dunder(vm: python.Vm, f: python.Value) -> bool {
 }
 
 /// Calls the special method `name` of `o`'s class as `f(o, *args)`, as the prelude's
-/// `_getitem` and `_call_dunder` call it, when the method is plain. Returns null when the
+/// `_getitem` and `_call_dunder` call it, when the method is plain. Returns none when the
 /// prelude must bind it or raise.
 priv fn call_special(
     mut vm: python.Vm, o: python.Value, name: python.Name, args: python.Vals,
 ) -> Option<python.Outcome> fails { python.Error } {
     assert !is_builtin(vm, o)
-    let .Some(f) = python.object.lookup_class(mut vm, python.object.class_of(
-        vm, o,
-    ), vm.name(name))? else { return .None }
+    let cls = python.object.class_of(vm, o)
+    let .Some(f) = python.object.lookup_class(mut vm, cls, vm.name(name))? else { return .None }
     if !plain_dunder(vm, f) { return .None }
-    assert f.is_ref()
     .Some(python.call.prepare(mut vm, f, o, args, python.NONE)?)
 }
 
@@ -668,93 +666,118 @@ priv fn is_sequence(vm: python.Vm, v: python.Value) -> bool {
 priv fn small_binary(
     mut vm: python.Vm, op: python.code.BinOp, x: i64, y: i64,
 ) -> Option<python.Value> fails { python.Error } {
-    match op {
-        .Add => return .Some(python.num.from_i64(mut vm, x + y)?),
-        .Sub => return .Some(python.num.from_i64(mut vm, x - y)?),
-        .Mul => return .Some(python.num.product(mut vm, x, y)?),
-        .Floordiv => {
-            if y == 0 { fail vm.raise_msg(.ZeroDivisionError, b"division by zero") }
-            return .Some(python.num.from_i64(mut vm, python.div_floor(x, y))?)
-        },
-        .Mod => {
-            if y == 0 { fail vm.raise_msg(.ZeroDivisionError, b"division by zero") }
-            return .Some(python.num.from_i64(mut vm, python.mod_floor(x, y))?)
-        },
-        .And => return .Some(python.int(x & y)),
-        .Or => return .Some(python.int(x | y)),
-        .Xor => return .Some(python.int(x ^ y)),
+    if y == 0 && divides(op) { fail zero_division(mut vm) }
+    let r = match op {
+        .Add => python.num.from_i64(mut vm, x + y)?,
+        .Sub => python.num.from_i64(mut vm, x - y)?,
+        .Mul => python.num.product(mut vm, x, y)?,
+        .Floordiv => python.num.from_i64(mut vm, python.div_floor(x, y))?,
+        .Mod => python.num.from_i64(mut vm, python.mod_floor(x, y))?,
+        .And => python.int(x & y),
+        .Or => python.int(x | y),
+        .Xor => python.int(x ^ y),
         .Lshift => {
             if y < 0 { fail vm.raise_msg(.ValueError, b"negative shift count") }
-            if y < 19 && python.abs(x) < 1u64 << 44 { return .Some(python.num.from_i64(mut vm, x << y)?) }
-            return .None
+            if y >= 19 || python.abs(x) >= 1u64 << 44 { return .None }
+            python.num.from_i64(mut vm, x << y)?
         },
         .Rshift => {
             if y < 0 { fail vm.raise_msg(.ValueError, b"negative shift count") }
-            return .Some(python.int(x >> std.num.min(y, 63)))
+            python.int(x >> std.num.min(y, 63))
         },
         .Truediv => {
-            if y == 0 { fail vm.raise_msg(.ZeroDivisionError, b"division by zero") }
-            if python.abs(x) < 1u64 << 53 && python.abs(y) < 1u64 << 53 {
-                return .Some(python.float(x.to_f64() / y.to_f64()))
-            }
-            return .None
+            // Integers that a float holds divide as floats.
+            if python.abs(x) >= 1u64 << 53 || python.abs(y) >= 1u64 << 53 { return .None }
+            python.float(x.to_f64() / y.to_f64())
         },
-        _ => return .None,
+        .Pow | .Matmul => return .None,
     }
+    .Some(r)
+}
+
+@inline
+priv fn divides(op: python.code.BinOp) -> bool { op == .Floordiv || op == .Mod || op == .Truediv }
+
+@cold
+priv fn zero_division(mut vm: python.Vm) -> python.Error {
+    vm.raise_msg(.ZeroDivisionError, b"division by zero")
 }
 
 priv fn inplace_native(
     mut vm: python.Vm, op: python.code.BinOp, a: python.Value, b: python.Value,
 ) -> Option<python.Value> fails { python.Error } {
-    let .Some(ka) = kind_of(vm, a) else { return .None }
-    if ka == .List && op == .Add {
-        if python.coll.iter_items(mut vm, b)?.is_some() {
-            let _ = python.coll.list_extend_value(mut vm, a, b)?
-            return .Some(a)
-        }
-        return .None
+    let .Some(kind) = kind_of(vm, a) else { return .None }
+    let done = match kind {
+        .List => list_in_place(mut vm, op, a, b)?,
+        .Set => set_in_place(mut vm, op, a.as_ref(), b)?,
+        .Bytearray => bytearray_in_place(mut vm, op, a, b)?,
+        .Dict => {
+            if op != .Or || kind_of(vm, b) != .Some(.Dict) { return .None }
+            let _ = python.coll.dict_update_value(mut vm, a, b)?
+            true
+        },
+        _ => false,
     }
-    if ka == .List && op == .Mul {
-        let .Some(n) = python.num.to_i64(vm, b) else { return .None }
-        python.seq.list_repeat_in_place(mut vm, a.as_ref(), n)?
-        return .Some(a)
-    }
-    if ka == .Set {
-        let .Some(kb) = kind_of(vm, b) else { return .None }
-        if kb != .Set && kb != .Frozenset { return .None }
-        if !python.coll.sets_native(vm, a.as_ref(), b.as_ref()) { return .None }
-        match op {
-            .Or => python.coll.set_merge(mut vm, a.as_ref(), b.as_ref())?,
-            .And => python.seq.set_intersect_in_place(mut vm, a.as_ref(), b.as_ref())?,
-            .Sub => python.seq.set_difference_in_place(mut vm, a.as_ref(), b.as_ref())?,
-            .Xor => python.seq.set_symmetric_in_place(mut vm, a.as_ref(), b.as_ref())?,
-            _ => return .None,
-        }
-        return .Some(a)
-    }
-    if ka == .Dict && op == .Or {
-        if kind_of(vm, b) != .Some(.Dict) { return .None }
-        let _ = python.coll.dict_update_value(mut vm, a, b)?
-        return .Some(a)
-    }
-    if ka == .Bytearray && op == .Mul {
-        let .Some(n) = int_arg(vm, b) else { return .None }
-        python.seq.bytearray_repeat_in_place(mut vm, a.as_ref(), n)?
-        return .Some(a)
-    }
-    if ka == .Bytearray && op == .Add {
-        let .Some(kb) = kind_of(vm, b) else { return .None }
-        if kb != .Bytes && kb != .Bytearray { return .None }
-        // CPython exports the right operand's buffer before it resizes the left, so
-        // `b += b` finds its own export.
-        if a == b { fail vm.raise_msg(.BufferError, b"Existing exports of data: object cannot be re-sized") }
-        python.seq.bytearray_extend(mut vm, a.as_ref(), b)?
-        return .Some(a)
-    }
-    .None
+    if done { .Some(a) } else { .None }
 }
 
-/// The native result of `a op b` for builtin operands, or null when neither type supports it.
+/// Whether `a op= b` ran on the list `a`.
+priv fn list_in_place(
+    mut vm: python.Vm, op: python.code.BinOp, a: python.Value, b: python.Value,
+) -> bool fails { python.Error } {
+    if op == .Add {
+        if python.coll.iter_items(mut vm, b)?.is_none() { return false }
+        let _ = python.coll.list_extend_value(mut vm, a, b)?
+        return true
+    }
+    if op != .Mul { return false }
+    let .Some(n) = python.num.to_i64(vm, b) else { return false }
+    python.seq.list_repeat_in_place(mut vm, a.as_ref(), n)?
+    true
+}
+
+/// Whether `a op= b` ran on the set `a`.
+priv fn set_in_place(
+    mut vm: python.Vm, op: python.code.BinOp, a: u32, b: python.Value,
+) -> bool fails { python.Error } {
+    if !is_set(kind_of(vm, b)) || !python.coll.sets_native(vm, a, b.as_ref()) { return false }
+    match op {
+        .Or => python.coll.set_merge(mut vm, a, b.as_ref())?,
+        .And => python.seq.set_intersect_in_place(mut vm, a, b.as_ref())?,
+        .Sub => python.seq.set_difference_in_place(mut vm, a, b.as_ref())?,
+        .Xor => python.seq.set_symmetric_in_place(mut vm, a, b.as_ref())?,
+        _ => return false,
+    }
+    true
+}
+
+/// Whether `a op= b` ran on the bytearray `a`.
+priv fn bytearray_in_place(
+    mut vm: python.Vm, op: python.code.BinOp, a: python.Value, b: python.Value,
+) -> bool fails { python.Error } {
+    if op == .Mul {
+        let .Some(n) = int_arg(vm, b) else { return false }
+        python.seq.bytearray_repeat_in_place(mut vm, a.as_ref(), n)?
+        return true
+    }
+    if op != .Add || !is_bytes(kind_of(vm, b)) { return false }
+    // CPython exports the right operand's buffer before it resizes the left, so `b += b` finds its
+    // own export.
+    if a == b { fail vm.raise_msg(.BufferError, b"Existing exports of data: object cannot be re-sized") }
+    python.seq.bytearray_extend(mut vm, a.as_ref(), b)?
+    true
+}
+
+@inline
+priv fn is_set(kind: Option<python.Kind>) -> bool { kind == .Some(.Set) || kind == .Some(.Frozenset) }
+
+@inline
+priv fn is_bytes(kind: Option<python.Kind>) -> bool { kind == .Some(.Bytes) || kind == .Some(.Bytearray) }
+
+@inline
+priv fn is_list(kind: Option<python.Kind>) -> bool { kind == .Some(.List) || kind == .Some(.Tuple) }
+
+/// The native result of `a op b` for builtin operands, or none when neither type supports it.
 pub fn native_binary(
     mut vm: python.Vm, op: python.code.BinOp, a: python.Value, b: python.Value,
 ) -> Option<python.Value> fails { python.Error } {
@@ -772,46 +795,22 @@ pub fn native_binary(
     if is_number(vm, a) && is_number(vm, b) { return num_binary(mut vm, op, a, b)? }
     let ka = kind_of(vm, a)
     let kb = kind_of(vm, b)
-    if ka == .Some(.Str) {
-        if op == .Add && kb == .Some(.Str) { return .Some(python.text.concat(mut vm, a, b)?) }
-        if op == .Mul {
-            if int_arg(vm, b) is .Some(n) { return .Some(python.seq.repeat_str(mut vm, a, n)?) }
-        }
+    if op == .Mul {
+        // The sequence on the left repeats when both operands are one.
+        if repeats(ka) { return repeat(mut vm, a, b)? }
+        if repeats(kb) { return repeat(mut vm, b, a)? }
         return .None
     }
-    if kb == .Some(.Str) && op == .Mul {
-        if int_arg(vm, a) is .Some(n) { return .Some(python.seq.repeat_str(mut vm, b, n)?) }
+    if op == .Add {
+        if ka == .Some(.Str) && kb == .Some(.Str) { return .Some(python.text.concat(mut vm, a, b)?) }
+        if is_list(ka) && kb == ka { return .Some(python.seq.concat(mut vm, a, b)?) }
+        if is_bytes(ka) && is_bytes(kb) { return .Some(python.seq.bytes_concat(mut vm, a, b)?) }
     }
-    if ka == .Some(.List) || ka == .Some(.Tuple) {
-        if op == .Add && kb == ka { return .Some(python.seq.concat(mut vm, a, b)?) }
-        if op == .Mul {
-            if int_arg(vm, b) is .Some(n) { return .Some(python.seq.repeat(mut vm, a, n)?) }
-        }
-        return .None
-    }
-    if (kb == .Some(.List) || kb == .Some(.Tuple)) && op == .Mul {
-        if int_arg(vm, a) is .Some(n) { return .Some(python.seq.repeat(mut vm, b, n)?) }
-    }
-    if ka == .Some(.Bytes) || ka == .Some(.Bytearray) {
-        if op == .Add && (kb == .Some(.Bytes) || kb == .Some(.Bytearray)) {
-            return .Some(python.seq.bytes_concat(mut vm, a, b)?)
-        }
-        if op == .Mul {
-            if int_arg(vm, b) is .Some(n) { return .Some(python.seq.bytes_repeat(mut vm, a, n)?) }
-        }
-        return .None
-    }
-    if (kb == .Some(.Bytes) || kb == .Some(.Bytearray)) && op == .Mul {
-        if int_arg(vm, a) is .Some(n) { return .Some(python.seq.bytes_repeat(mut vm, b, n)?) }
-    }
-    if (ka == .Some(.Set) || ka == .Some(.Frozenset)) && (kb == .Some(.Set) || kb == .Some(.Frozenset)) {
+    if is_set(ka) && is_set(kb) {
         if !python.coll.sets_native(vm, a.as_ref(), b.as_ref()) { return .None }
         return python.seq.set_op(mut vm, op, a, b)?
     }
-    if (ka == .Some(.View) || kb == .Some(.View)) && (op == .And || op == .Or || op == .Sub || op == .Xor) {
-        return .None
-    }
-    if ka == .Some(.Dict) && kb == .Some(.Dict) && op == .Or {
+    if op == .Or && ka == .Some(.Dict) && kb == .Some(.Dict) {
         let d = python.coll.copy_dict(mut vm, a.as_ref())?
         let _ = python.coll.dict_update_value(mut vm, d, b)?
         return .Some(d)
@@ -819,61 +818,70 @@ pub fn native_binary(
     .None
 }
 
+@inline
+priv fn repeats(kind: Option<python.Kind>) -> bool { kind == .Some(.Str) || is_list(kind) || is_bytes(kind) }
+
+/// The str, list, tuple, bytes or bytearray `v`, `times` over, or none when `times` is no int.
+priv fn repeat(
+    mut vm: python.Vm, v: python.Value, times: python.Value,
+) -> Option<python.Value> fails { python.Error } {
+    let .Some(n) = int_arg(vm, times) else { return .None }
+    .Some(match vm.heap.kind(v.as_ref()) {
+        .Str => python.seq.repeat_str(mut vm, v, n)?,
+        .List | .Tuple => python.seq.repeat(mut vm, v, n)?,
+        _ => python.seq.bytes_repeat(mut vm, v, n)?,
+    })
+}
+
 priv fn int_arg(vm: python.Vm, v: python.Value) -> Option<i64> {
     let u = unbox(vm, v)
     if !python.num.is_int(vm, u) { return .None }
-    match python.num.to_i64(vm, u) {
-        .Some(v) => .Some(v),
-        .None => if python.num.is_negative(vm, u) { .Some(-1) } else { .Some(0x7fffffffffffffff) },
-    }
+    if python.num.to_i64(vm, u) is .Some(n) { return .Some(n) }
+    .Some(if python.num.is_negative(vm, u) { -1 } else { std.i64.MAX })
 }
 
 priv fn num_binary(
     mut vm: python.Vm, op: python.code.BinOp, a: python.Value, b: python.Value,
 ) -> Option<python.Value> fails { python.Error } {
     if is_complex(vm, a) || is_complex(vm, b) { return complex_binary(mut vm, op, a, b)? }
+    if op == .Matmul { return .None }
     if a.is_float() || b.is_float() {
-        if op == .Lshift || op == .Rshift || op == .And || op == .Or || op == .Xor || op == .Matmul { return .None }
+        if op == .Lshift || op == .Rshift || op == .And || op == .Or || op == .Xor { return .None }
         let x = if a.is_float() { a.as_float() } else { python.num.to_float(mut vm, a)? }
         let y = if b.is_float() { b.as_float() } else { python.num.to_float(mut vm, b)? }
         return .Some(float_binary(mut vm, op, x, y)?)
     }
     let x = python.must(python.num.view_(mut vm, a))
     let y = python.must(python.num.view_(mut vm, b))
-    match op {
-        .Add => return .Some(python.num.add(mut vm, x, y)?),
-        .Sub => return .Some(python.num.sub(mut vm, x, y)?),
-        .Mul => return .Some(python.num.mul(mut vm, x, y)?),
-        .Floordiv | .Mod => {
-            if python.num.to_i64(vm, b) == .Some(0) { fail vm.raise_msg(.ZeroDivisionError, b"division by zero") }
-            if op == .Floordiv { return .Some(python.num.floor_div(mut vm, x, y)?) }
-            return .Some(python.num.mod(mut vm, x, y)?)
-        },
-        .Truediv => {
-            if python.num.to_i64(vm, b) == .Some(0) { fail vm.raise_msg(.ZeroDivisionError, b"division by zero") }
-            return .Some(python.float(python.num.true_div(mut vm, x, y)?))
-        },
-        .Pow => return .Some(int_pow(mut vm, a, b)?),
-        .Lshift | .Rshift => {
-            if y.neg && python.num.to_i64(vm, b) != .Some(0) {
-                fail vm.raise_msg(.ValueError, b"negative shift count")
-            }
-            let n = match python.num.to_i64(vm, b) {
-                .Some(v) => v,
-                .None => {
-                    if op == .Rshift { return .Some(python.int(if x.neg { -1 } else { 0 })) }
-                    if python.num.to_i64(vm, a) == .Some(0) { return .Some(python.int(0)) }
-                    fail vm.raise_msg(.OverflowError, b"too many digits in integer")
-                },
-            }
-            if op == .Lshift { return .Some(python.num.shl(mut vm, x, n.to_u64())?) }
-            return .Some(python.num.shr(mut vm, x, n.to_u64())?)
-        },
-        .And => return .Some(python.num.bitwise(mut vm, .And, x, y)?),
-        .Or => return .Some(python.num.bitwise(mut vm, .Or, x, y)?),
-        .Xor => return .Some(python.num.bitwise(mut vm, .Xor, x, y)?),
-        .Matmul => return .None,
+    if divides(op) && python.num.to_i64(vm, b) == .Some(0) { fail zero_division(mut vm) }
+    .Some(match op {
+        .Add => python.num.add(mut vm, x, y)?,
+        .Sub => python.num.sub(mut vm, x, y)?,
+        .Mul => python.num.mul(mut vm, x, y)?,
+        .Floordiv => python.num.floor_div(mut vm, x, y)?,
+        .Mod => python.num.mod(mut vm, x, y)?,
+        .Truediv => python.float(python.num.true_div(mut vm, x, y)?),
+        .Pow => int_pow(mut vm, a, b)?,
+        .Lshift | .Rshift => int_shift(mut vm, op, a, b)?,
+        .And => python.num.bitwise(mut vm, .And, x, y)?,
+        .Or => python.num.bitwise(mut vm, .Or, x, y)?,
+        .Xor => python.num.bitwise(mut vm, .Xor, x, y)?,
+        .Matmul => python.unreachable(),
+    })
+}
+
+priv fn int_shift(
+    mut vm: python.Vm, op: python.code.BinOp, a: python.Value, b: python.Value,
+) -> python.Value fails { python.Error } {
+    if python.num.is_negative(vm, b) { fail vm.raise_msg(.ValueError, b"negative shift count") }
+    let x = python.must(python.num.view_(mut vm, a))
+    let .Some(n) = python.num.to_i64(vm, b) else {
+        if op == .Rshift { return python.int(if x.neg { -1 } else { 0 }) }
+        if python.num.to_i64(vm, a) == .Some(0) { return python.int(0) }
+        fail vm.raise_msg(.OverflowError, b"too many digits in integer")
     }
+    if op == .Lshift { return python.num.shl(mut vm, x, n.to_u64())? }
+    python.num.shr(mut vm, x, n.to_u64())?
 }
 
 priv fn int_pow(mut vm: python.Vm, a: python.Value, b: python.Value) -> python.Value fails { python.Error } {
@@ -883,52 +891,41 @@ priv fn int_pow(mut vm: python.Vm, a: python.Value, b: python.Value) -> python.V
         if x == 0.0 { fail vm.raise_msg(.ZeroDivisionError, b"zero to a negative power") }
         return float_binary(mut vm, .Pow, x, y)?
     }
-    let e = match python.num.to_i64(vm, b) {
-        .Some(v) => v,
-        .None => {
-            let ai = python.num.to_i64(vm, a)
-            if ai == .Some(0) || ai == .Some(1) { return a }
-            if ai == .Some(-1) {
-                let y = python.must(python.num.view_(mut vm, b))
-                return python.int(if vm.heap.limb(y.mag, 0) & 1 == 1 { -1 } else { 1 })
-            }
-            fail vm.raise_msg(.MemoryError, b"")
-        },
+    let base = python.num.to_i64(vm, a)
+    let .Some(e) = python.num.to_i64(vm, b) else {
+        // Only these bases have a power this high that fits in memory.
+        if base == .Some(0) || base == .Some(1) { return a }
+        if base != .Some(-1) { fail vm.raise_msg(.MemoryError, b"") }
+        let y = python.must(python.num.view_(mut vm, b))
+        return python.int(if vm.heap.limb(y.mag, 0) & 1 == 1 { -1 } else { 1 })
     }
-    if a.is_small() {
-        let x = a.as_small()
-        let r: i64 = 1
-        let ok = true
-        let k: i64 = 0
-        while ok && k < e {
-            let p = python.abs(r).mul_wide(python.abs(x))
-            ok = p.hi == 0 && p.lo <= 1u64 << 62
-            if ok { r *= x }
-            k += 1
-        }
-        if ok { return python.num.from_i64(mut vm, r)? }
-    }
+    if a.is_small() && word_power(a.as_small(), e) is .Some(r) { return python.num.from_i64(mut vm, r)? }
     python.num.pow(mut vm, a, e.to_u64())?
 }
 
+/// `x ** e` when neither it nor a step to it passes 2 ** 62. Zig multiplies `e` times for a base of -1,
+/// 0 or 1 too, so its host hangs on `1 ** 10 ** 18`.
+priv fn word_power(x: i64, e: i64) -> Option<i64> {
+    if python.abs(x) <= 1 { return .Some(if e == 0 || x == -1 && e % 2 == 0 { 1 } else { x }) }
+    let r: i64 = 1
+    for _ in 0..e {
+        let p = python.abs(r).mul_wide(python.abs(x))
+        if p.hi != 0 || p.lo > 1u64 << 62 { return .None }
+        r *= x
+    }
+    .Some(r)
+}
+
 pub fn float_binary(mut vm: python.Vm, op: python.code.BinOp, x: f64, y: f64) -> python.Value fails { python.Error } {
+    if y == 0.0 && divides(op) { fail zero_division(mut vm) }
     match op {
-        .Add => return python.float(x + y),
-        .Sub => return python.float(x - y),
-        .Mul => return python.float(x * y),
-        .Truediv => {
-            if y == 0.0 { fail vm.raise_msg(.ZeroDivisionError, b"division by zero") }
-            return python.float(x / y)
-        },
-        .Floordiv => {
-            if y == 0.0 { fail vm.raise_msg(.ZeroDivisionError, b"division by zero") }
-            return python.float(python.num.float_floor_div(x, y))
-        },
-        .Mod => {
-            if y == 0.0 { fail vm.raise_msg(.ZeroDivisionError, b"division by zero") }
-            return python.float(python.num.float_mod(x, y))
-        },
-        .Pow => return float_pow(mut vm, x, y)?,
+        .Add => python.float(x + y),
+        .Sub => python.float(x - y),
+        .Mul => python.float(x * y),
+        .Truediv => python.float(x / y),
+        .Floordiv => python.float(python.num.float_floor_div(x, y)),
+        .Mod => python.float(python.num.float_mod(x, y)),
+        .Pow => float_pow(mut vm, x, y)?,
         _ => python.unreachable(),
     }
 }
@@ -1022,7 +1019,7 @@ priv fn complex_binary(
         .Sub => Parts { re: x.re - y.re, im: x.im - y.im },
         .Mul => x.mul(y),
         .Truediv => {
-            if y.is_zero() { fail vm.raise_msg(.ZeroDivisionError, b"division by zero") }
+            if y.is_zero() { fail zero_division(mut vm) }
             x.div(y)
         },
         .Pow => complex_pow(mut vm, x, y)?,
@@ -1202,7 +1199,7 @@ pub fn cmp_result(op: python.code.CmpOp, o: NumOrder) -> bool {
     }
 }
 
-/// The native result of a comparison, or null when Python must decide or no order exists.
+/// The native result of a comparison, or none when Python must decide or no order exists.
 pub fn native_compare(
     mut vm: python.Vm, op: python.code.CmpOp, a: python.Value, b: python.Value,
 ) -> Option<python.Value> fails { python.Error } {
@@ -1232,7 +1229,7 @@ pub fn native_compare(
     .None
 }
 
-/// The comparison of two sets, of any class, whose keys need no Python, or null otherwise.
+/// The comparison of two sets, of any class, whose keys need no Python, or none otherwise.
 /// It reads only the keys, as CPython's `set_richcompare` does for any set subclass.
 pub fn set_compare(
     mut vm: python.Vm, op: python.code.CmpOp, a: python.Value, b: python.Value,
@@ -1273,11 +1270,6 @@ priv fn seq_order(
     native_compare(mut vm, op, vm.heap.at(x, i), vm.heap.at(y, i))?
 }
 
-@inline
-pub fn identical(vm: python.Vm, a: python.Value, b: python.Value) -> bool {
-    a == b
-}
-
 // Truth and length.
 
 /// The truth of `v` when no `__bool__` or `__len__` in Python decides it.
@@ -1306,7 +1298,7 @@ pub fn fast_truth(vm: python.Vm, v: python.Value) -> Option<bool> {
     }
 }
 
-/// The length of a builtin container, or null.
+/// The length of a builtin container, or none.
 pub fn len(vm: python.Vm, v: python.Value) -> Option<u64> {
     if !v.is_ref() { return .None }
     let off = v.as_ref()
@@ -1337,24 +1329,20 @@ pub fn len_value(mut vm: python.Vm, v: python.Value) -> python.Outcome fails { p
 /// sequence's native subscript cannot call, so the prelude converts the slice first.
 priv fn index_slice(vm: python.Vm, k: python.Value) -> bool {
     if !python.object.is_kind(vm, k, .Slice) { return false }
-    let items = vm.heap.values(k.as_ref()).sub(0, 3)
-    for i in 0..items.n {
-        let b = vm.heap.at(items, i)
-        if b == python.NONE || b.is_small() || b.is_bool() || python.num.is_int(vm, b) { continue }
-        return true
+    let bounds = vm.heap.values(k.as_ref()).sub(0, 3)
+    for i in 0..bounds.n {
+        let v = vm.heap.at(bounds, i)
+        if v != python.NONE && !python.num.is_int(vm, v) { return true }
     }
     false
 }
 
 pub fn get_item(mut vm: python.Vm, o: python.Value, k: python.Value) -> python.Outcome fails { python.Error } {
     vm.charge(1)?
-    if is_builtin(vm, o) && index_slice(vm, k) {
-        return vm.prelude_call(b"_slice_getitem", vm.vals([o, k]))?
-    }
     if is_builtin(vm, o) {
+        if index_slice(vm, k) { return vm.prelude_call(b"_slice_getitem", vm.vals([o, k]))? }
         if python.seq.native_get_item(mut vm, o, k)? is .Some(r) { return .Value(r) }
-    }
-    if !is_builtin(vm, o) && !python.object.is_class(vm, o) {
+    } else if !python.object.is_class(vm, o) {
         if call_special(mut vm, o, .Getitem, vm.vals([k]))? is .Some(outcome) { return outcome }
     }
     vm.prelude_call(b"_getitem", vm.vals([o, k]))?
@@ -1364,28 +1352,22 @@ pub fn set_item(
     mut vm: python.Vm, o: python.Value, k: python.Value, v: python.Value,
 ) -> python.Outcome fails { python.Error } {
     vm.charge(1)?
-    if is_builtin(vm, o) && index_slice(vm, k) {
-        return discard(vm.prelude_call(b"_slice_setitem", vm.vals([o, k, v]))?)
-    }
     if is_builtin(vm, o) {
+        if index_slice(vm, k) { return discard(vm.prelude_call(b"_slice_setitem", vm.vals([o, k, v]))?) }
         if python.seq.native_set_item(mut vm, o, k, v)? { return .None }
-    }
-    if !is_builtin(vm, o) {
-        if call_special(mut vm, o, .Setitem, vm.vals([k, v]))? is .Some(outcome) { return discard(outcome) }
+    } else if call_special(mut vm, o, .Setitem, vm.vals([k, v]))? is .Some(outcome) {
+        return discard(outcome)
     }
     discard(vm.prelude_call(b"_setitem", vm.vals([o, k, v]))?)
 }
 
 pub fn del_item(mut vm: python.Vm, o: python.Value, k: python.Value) -> python.Outcome fails { python.Error } {
     vm.charge(1)?
-    if is_builtin(vm, o) && index_slice(vm, k) {
-        return discard(vm.prelude_call(b"_slice_delitem", vm.vals([o, k]))?)
-    }
     if is_builtin(vm, o) {
+        if index_slice(vm, k) { return discard(vm.prelude_call(b"_slice_delitem", vm.vals([o, k]))?) }
         if python.seq.native_del_item(mut vm, o, k)? { return .None }
-    }
-    if !is_builtin(vm, o) {
-        if call_special(mut vm, o, .Delitem, vm.vals([k]))? is .Some(outcome) { return discard(outcome) }
+    } else if call_special(mut vm, o, .Delitem, vm.vals([k]))? is .Some(outcome) {
+        return discard(outcome)
     }
     discard(vm.prelude_call(b"_delitem", vm.vals([o, k]))?)
 }

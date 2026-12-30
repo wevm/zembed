@@ -147,3 +147,7 @@ test "a guest never imports the library's natives" {
     assert printed(b"import gc\nn = gc._native\ntry: n.class_layout()\nexcept TypeError as e: print(e)")
         == b"class_layout() takes 1 arguments (0 given)\n"
 }
+
+test "a power of -1, 0 or 1 takes no step for each unit of the exponent" {
+    assert printed(b"n = 10 ** 18\nfor a in (-1, 0, 1): print(a ** (n + 1), a ** n, a ** 0)") == b"-1 1 1\n0 0 1\n1 1 1\n"
+}
