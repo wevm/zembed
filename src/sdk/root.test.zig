@@ -9374,3 +9374,37 @@ test "create: refuses a locale file whose offsets lie outside it" {
         try expectError(error.InvalidLocale, Runtime.create(gpa, io, .{ .tools = &.{localeTool(locales)} }));
     }
 }
+
+test "sh: wait, xargs, fd, bind and diff take an empty word" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
+    defer box.deinit();
+    // bash 5.2.37, GNU findutils 4.10 and the matcher of ripgrep printed this.
+    try expectScript(box.sh,
+        \\exec 2>&1
+        \\sleep 0 & wait -p '' $!; echo $?; wait -p 'a b'; echo $?; wait; echo $?
+        \\echo a | xargs -I '' echo b; echo $?; echo a | xargs -I '' echo ''; echo a | xargs -I ''
+        \\mkdir d; > d/f; fd -E ''; echo $?; fd -E x; bind -p '' 2> /dev/null
+        \\diff '' ''; echo $?; diff -N '' ''; echo $?; diff -N '' nofile; echo $?
+    , 0,
+        \\sh: line 2: wait: `': not a valid identifier
+        \\1
+        \\sh: line 2: wait: `a b': not a valid identifier
+        \\1
+        \\0
+        \\xargs: command too long
+        \\1
+        \\a
+        \\
+        \\0
+        \\d/
+        \\d/f
+        \\#  (not bound)
+        \\diff: : No such file or directory
+        \\2
+        \\diff: : No such file or directory
+        \\2
+        \\diff: : No such file or directory
+        \\2
+        \\
+    , "");
+}

@@ -673,7 +673,10 @@ pub fn diff(sh: *Shell, argv: []const Bytes) Error!u8 {
     var d: Diff = .{ .sh = sh, .a = a, .o = &o };
     var names: [2]Bytes = .{ operands[0], operands[1] };
     var dirs: [2]bool = undefined;
-    for (names, 0..) |name, k| dirs[k] = !eql(name, "-") and sh.isDir(a, name);
+    // No file has an empty name.
+    for (names, 0..) |name, k| {
+        dirs[k] = name.len > 0 and !eql(name, "-") and sh.isDir(a, name);
+    }
     if (dirs[0] and dirs[1]) {
         const differ = try tree(&d, names);
         try sh.write(1, try painted(a, &o, d.out.items));
@@ -747,7 +750,8 @@ fn read(d: *Diff, name: Bytes, other: Bytes) Error!?Bytes {
     assert(other.len <= max_len);
     if (eql(name, "-")) return d.sh.takeInput();
     return d.sh.readPath(d.a, name) catch |e| {
-        if (e == error.NotFound and d.o.new_file and d.sh.exists(d.a, other)) return "";
+        const there = other.len > 0 and d.sh.exists(d.a, other);
+        if (e == error.NotFound and d.o.new_file and there) return "";
         return if (fail(d.sh, "{s}: No such file or directory", .{name}) == 2) null else null;
     };
 }
