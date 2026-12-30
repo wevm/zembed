@@ -90,6 +90,24 @@ copy:
 declare void @llvm.lifetime.start.p0(ptr)
 declare void @llvm.lifetime.end.p0(ptr)
 
+; Waits for a lock that no other thread opens.
+define hidden fastcc void @"blood$std.sync.mutex_lock_slow_inner$0"(i32 %at) #1 {
+entry:
+  %done = icmp eq i32 %at, 0
+  br i1 %done, label %free, label %held
+
+held:
+  ret void
+
+free:
+  ret void
+}
+
+define void @locked(i32 %at) {
+  call fastcc void @"blood$std.sync.mutex_lock_slow_inner$0"(i32 %at)
+  ret void
+}
+
 attributes #0 = { noinline nounwind willreturn memory(none) }
 attributes #1 = { noinline nounwind }
 !0 = !{}

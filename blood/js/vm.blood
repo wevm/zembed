@@ -425,9 +425,12 @@ pub struct Sizes {
     regexp_scratch: u32
 }
 
-pub fn Vm.new(sizes: Sizes) -> Vm {
+pub fn Vm.new(sizes: Sizes) -> Vm { Vm.over(sizes, []) }
+
+/// `Vm.new` whose heap starts with the bytes of `realm`, as `js.engine.restore` expects them held.
+pub fn Vm.over(sizes: Sizes, realm: [u8]) -> Vm {
     Vm {
-        heap: Heap.new(sizes.heap, sizes.ceiling),
+        heap: Heap.over(sizes.heap, sizes.ceiling, realm),
         stack: Vec.filled((sizes.stack + SPILL_SLOTS).to_u64(), 0),
         stack_len: sizes.stack,
         spilled: 0,

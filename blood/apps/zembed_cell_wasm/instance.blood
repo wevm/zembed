@@ -69,7 +69,7 @@ struct Instance {
 
 fn Instance.new() -> Instance needs { realm.Linked } {
     let linked: Vec<u8> = []
-    realm.Linked.packed { packed => linked = cell.unpack_image(packed, realm.PACKED_PRELUDE, realm.PRELUDE) }
+    realm.lend_packed { packed => linked = cell.unpack_image(packed, realm.PACKED_PRELUDE, realm.PRELUDE) }
     Instance { cells: [], trees: cell.budget.Trees.new(), linked, custom: [] }
 }
 

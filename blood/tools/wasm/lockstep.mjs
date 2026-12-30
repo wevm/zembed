@@ -111,7 +111,6 @@ const answer = (call) => [JSON.stringify(JSON.parse(call.input)), call.tool === 
 
 function runCase(name, source) {
   count.cases++
-  if (process.env.TRACE) console.error(Date.now() % 1e6, name)
   const cells = both((side) => side.vm.zcc_open(memory, checks))
   let state = both((side, i) => side.call('zcc_start', cells[i], empty, source))
   const queue = []

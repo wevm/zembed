@@ -8,6 +8,9 @@ namespace js
 /// the realm's JavaScript or a plainer loop also does. A build without them charges the fuel that the
 /// Zig cell for Wasm charges.
 pub const SPEED: bool = true
+/// A build without `SPEED` still runs a hot numeric loop as a register loop, as the Zig core for
+/// JavaScript hosts does. The cell's module leaves it out.
+pub const LOOPS: bool = true
 /// The library links the realm's image as cells restore it. A build without this links it compressed
 /// and unpacks it once.
 pub const STORED_IMAGE: bool = true

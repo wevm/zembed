@@ -34,6 +34,11 @@ pub fn lend<T: std.Storable + ?Discard>(body: [u8] -> T from {}) -> T needs { Li
     only(move made)
 }
 
+/// Lends the compressed image to `body`, as `Linked.packed` does. For Wasm, Blood links the C files of a
+/// package only when the program calls a Blood function of it, so this one stays a call.
+@inline(never)
+pub fn lend_packed(body: [u8] -> ()) needs { Linked } { Linked.packed { packed => body(packed) } }
+
 /// The one value of `made`, which a body that C called once pushed.
 pub fn only<T: std.Storable + ?Discard>(move made: Vec<T>) -> T {
     assert made.len() == 1

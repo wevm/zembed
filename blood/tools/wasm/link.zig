@@ -12,6 +12,18 @@
 //!   header. Blood copies the header to a stack slot around each call, about 45 bytes of code, where
 //!   the header's own address does.
 //!
+//! The fourth edit is a choice of speed. `--opt z` ignores `@inline(always)` in the interpreter's
+//! dispatch loop too, where five small calls then cost more than an instruction does. The functions
+//! in `loop` compile without `minsize`, and inline their calls of `inlined`.
+//!
+//! The fifth edit drops the wait for a lock. A module has one thread, so a lock that is held when it is
+//! asked for never opens. `mutex_lock_slow_inner` of Blood's std traps instead of parking the thread,
+//! which leaves out its scheduler, 38 KB of the runtime core.
+//!
+//! `ZEMBED_LINK_EXPORTS` names a file with one export a line. The module exports those functions and
+//! no other, so the optimizer drops what only Blood's own exports reach, such as the last trap's
+//! record. `ZEMBED_LINK_EXTRA` names bitcode that links with the program.
+//!
 //! It gives the module the 16 MiB stack that `cellWasm` in `build.zig` gives the Zig module, since
 //! `ld_flags` admits no stack size. `link --self-test` runs each edit on a small module.
 
@@ -24,6 +36,10 @@ const features = "+simd128,+bulk-memory,+mutable-globals,+sign-ext,+nontrapping-
 const pair = "{ i64, i64 }";
 const second = "@blood_second";
 const stack = "stack-size=16777216";
+
+/// The dispatch loop of `blood/js/run/run.blood`.
+const loop = [_][]const u8{ "run.run", "run.run_frames", "run.step_once", "run.step" };
+const inlined = [_][]const u8{ "run.step_once", "run.current", "Vm.frame", "Op.info" };
 
 const Tools = struct {
     init: std.process.Init,
@@ -75,10 +91,25 @@ pub fn main(init: std.process.Init) !void {
     for (args[1..]) |arg| {
         if (std.mem.eql(u8, arg, "--version")) return tools.run("wasm-ld", args[1..]);
     }
-    try link(&tools, args[1..]);
+    try link(&tools, try expand(&tools, args[1..]));
+}
+
+/// `args` with each `@FILE` replaced by the arguments of that response file, one a line.
+fn expand(tools: *const Tools, args: []const []const u8) ![]const []const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    for (args) |arg| {
+        if (!std.mem.startsWith(u8, arg, "@")) {
+            try out.append(tools.arena, arg);
+            continue;
+        }
+        var lines = std.mem.tokenizeScalar(u8, try tools.read(arg[1..]), '\n');
+        while (lines.next()) |line| try out.append(tools.arena, std.mem.trim(u8, line, "\"' "));
+    }
+    return out.items;
 }
 
 fn link(tools: *const Tools, args: []const []const u8) !void {
+    try tools.write(try tools.path("arguments"), try std.mem.join(tools.arena, "\n", args));
     var bitcode: std.ArrayList([]const u8) = .empty;
     var rest: std.ArrayList([]const u8) = .empty;
     var output: ?[]const u8 = null;
@@ -96,14 +127,23 @@ fn link(tools: *const Tools, args: []const []const u8) !void {
     }
     // Zig's module exports its stack pointer, so this one does too.
     try rest.appendSlice(tools.arena, &.{ "-z", stack, "--export=__stack_pointer" });
+    if (tools.init.environ_map.get("ZEMBED_LINK_EXTRA")) |extra| try bitcode.append(tools.arena, extra);
+    const listed = tools.init.environ_map.get("ZEMBED_LINK_EXPORTS") orelse return error.MissingExports;
+    const exports = try tools.read(listed);
+    var names = std.mem.tokenizeScalar(u8, exports, '\n');
+    while (names.next()) |name| try rest.append(tools.arena, try tools.arena.print("--export={s}", .{name}));
     if (bitcode.items.len == 0) return error.NoBitcode;
     const out = output orelse return error.NoOutput;
 
     const joined = try tools.path("joined.ll");
+    const text = try tools.path("edited.ll");
     const edited = try tools.path("edited.bc");
     try tools.run("llvm-link", try concat(tools, &.{ "-S", "-o", joined }, bitcode.items));
-    const headers = try editText(tools, joined, keepHeaders);
-    try tools.run("llvm-as", &.{ joined, "-o", edited });
+    _ = try editText(tools, joined, text, hideExports);
+    if (try editText(tools, text, text, inlineLoop) == 0) return error.NoLoop;
+    _ = try editText(tools, text, text, dropWaits);
+    const headers = try editText(tools, text, text, keepHeaders);
+    try tools.run("llvm-as", &.{ text, "-o", edited });
 
     // The first link optimizes the program with only its exports visible, and saves that module.
     const first = try tools.path("first.wasm");
@@ -112,11 +152,12 @@ fn link(tools: *const Tools, args: []const []const u8) !void {
     const small = try tools.path("small.ll");
     const passes = "-passes=default<Oz>,mergefunc";
     try tools.run("opt", &.{ whole, "-S", passes, "-o", small });
-    const calls = try editText(tools, small, passPairs);
+    const calls = try editText(tools, small, small, passPairs);
     const object = try tools.path("small.o");
+    // `mergeicmps` crashes when the module defines a `memcmp` of another type than C's.
     try tools.run("llc", &.{
-        "-O2", "-filetype=obj", "-function-sections", "-data-sections", "-mattr=" ++ features,
-        small, "-o",            object,
+        "-O2", "--disable-mergeicmps", "-filetype=obj", "-function-sections", "-data-sections", "-mattr=" ++ features,
+        small, "-o",                   object,
     });
     try tools.run("wasm-ld", try concat(tools, rest.items, &.{ object, "-o", out }));
     std.debug.print("link: {d} headers kept in place, {d} pairs returned\n", .{ headers, calls });
@@ -135,12 +176,119 @@ fn isBitcode(tools: *const Tools, name: []const u8) !bool {
     return count == 4 and std.mem.eql(u8, &magic, "BC\xc0\xde");
 }
 
-fn editText(tools: *const Tools, name: []const u8, comptime edit: anytype) !u32 {
-    const text = try tools.read(name);
+/// Makes the function that waits for a lock trap. Returns the functions changed.
+fn dropWaits(_: Allocator, text: []const u8, w: *Writer) !u32 {
+    var changed: u32 = 0;
+    var inside = false;
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |line| {
+        if (inside) {
+            inside = !std.mem.eql(u8, line, "}");
+            continue;
+        }
+        try w.print("{s}\n", .{line});
+        if (!std.mem.startsWith(u8, line, "define ")) continue;
+        if (std.mem.indexOf(u8, line, "@\"blood$std.sync.mutex_lock_slow_inner$") == null) continue;
+        assert(std.mem.endsWith(u8, line, "{"));
+        try w.writeAll("  call void @llvm.trap()\n  unreachable\n}\n");
+        inside = true;
+        changed += 1;
+    }
+    const known = std.mem.indexOf(u8, text, "\ndeclare void @llvm.trap()") != null;
+    if (changed != 0 and !known) try w.writeAll("declare void @llvm.trap()\n");
+    return changed;
+}
+
+/// Writes the text of `from` to `to`, edited.
+fn editText(tools: *const Tools, from: []const u8, to: []const u8, comptime edit: anytype) !u32 {
+    const text = try tools.read(from);
     var out: Writer.Allocating = try .initCapacity(tools.arena, text.len + text.len / 4);
     const count = try edit(tools.arena, text, &out.writer);
-    try tools.write(name, out.written());
+    try tools.write(to, out.written());
     return count;
+}
+
+/// Removes the marks that export a function, since the command line names every export. Returns the
+/// marks removed.
+fn hideExports(_: Allocator, text: []const u8, w: *Writer) !u32 {
+    const mark = "\"wasm-export-name\"=\"";
+    var removed: u32 = 0;
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |line| {
+        if (std.mem.startsWith(u8, line, "@llvm.used = ")) continue;
+        var rest = line;
+        while (std.mem.indexOf(u8, rest, mark)) |at| {
+            const end = std.mem.indexOfScalarPos(u8, rest, at + mark.len, '"') orelse return error.UnreadableExport;
+            try w.writeAll(rest[0..at]);
+            rest = rest[end + 1 ..];
+            removed += 1;
+        }
+        try w.print("{s}\n", .{rest});
+    }
+    return removed;
+}
+
+/// Compiles the functions of `loop` for speed. Returns the calls it inlines.
+fn inlineLoop(arena: Allocator, text: []const u8, w: *Writer) !u32 {
+    var groups: std.StringHashMapUnmanaged(void) = .empty;
+    var inside = false;
+    var calls: u32 = 0;
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |line| {
+        if (std.mem.startsWith(u8, line, "define ")) {
+            inside = isOneOf(line, &loop);
+            if (inside) {
+                const at = std.mem.lastIndexOf(u8, line, ") ") orelse return error.UnreadableFunction;
+                const mark = std.mem.indexOfPos(u8, line, at, " #") orelse return error.UnreadableFunction;
+                const end = std.mem.indexOfScalarPos(u8, line, mark + 1, ' ') orelse return error.UnreadableFunction;
+                try groups.put(arena, line[mark + 2 .. end], {});
+                try w.print("{s} #{s}{s}{s}\n", .{ line[0..mark], fast, line[mark + 2 .. end], line[end..] });
+                continue;
+            }
+        }
+        if (inside and std.mem.indexOf(u8, line, "call ") != null and isOneOf(line, &inlined)) {
+            const open = argumentsAt(line, std.mem.indexOf(u8, line, "@\"").?) orelse return error.UnreadableCall;
+            const close = closing(line, open) orelse return error.UnreadableCall;
+            try w.print("{s} alwaysinline{s}\n", .{ line[0 .. close + 1], line[close + 1 ..] });
+            calls += 1;
+            continue;
+        }
+        try w.print("{s}\n", .{line});
+        const prefix = "attributes #";
+        if (!std.mem.startsWith(u8, line, prefix)) continue;
+        const end = std.mem.indexOfScalar(u8, line, '=').?;
+        if (!groups.contains(line[prefix.len .. end - 1])) continue;
+        const large = try std.mem.replaceOwned(u8, arena, line[prefix.len..], "minsize ", "");
+        const plain = try std.mem.replaceOwned(u8, arena, large, "optsize ", "");
+        if (plain.len == line.len - prefix.len) return error.NoSizeAttribute;
+        try w.print("{s}{s}{s}\n", .{ prefix, fast, plain });
+    }
+    return calls;
+}
+
+/// Starts the number of each attribute group `inlineLoop` adds.
+const fast = "90000";
+
+/// Whether the function a line defines or calls is one of `js_js`'s `names`.
+fn isOneOf(line: []const u8, names: []const []const u8) bool {
+    const mark = "@\"blood$js_js.";
+    const at = (std.mem.indexOf(u8, line, mark) orelse return false) + mark.len;
+    const end = std.mem.indexOfScalarPos(u8, line, at, '$') orelse return false;
+    for (names) |name| if (std.mem.eql(u8, line[at..end], name)) return true;
+    return false;
+}
+
+fn closing(line: []const u8, open: usize) ?usize {
+    var depth: u32 = 0;
+    for (line[open..], open..) |c, at| switch (c) {
+        '(' => depth += 1,
+        ')' => {
+            depth -= 1;
+            if (depth == 0) return at;
+        },
+        else => {},
+    };
+    return null;
 }
 
 /// Rewrites the returns, calls, and small integers of `fastcc` functions. Returns the calls changed.
@@ -422,16 +570,20 @@ const check =
     \\}
     \\for (let a = 0; a < 255; a++) equal(e.compare(a + 512), a > 200 ? 1 : 0);
     \\equal(e.moved(21n), 63n);
+    \\let trapped = false;
+    \\try { e.locked(1); } catch (error) { trapped = error instanceof WebAssembly.RuntimeError; }
+    \\equal(trapped, true);
 ;
 
 /// Runs both edits on `self.ll`, whose results are known.
 fn selfTest(tools: *const Tools) !void {
     const source = try tools.path("self.ll");
     try tools.write(source, @embedFile("self.ll"));
-    if (try editText(tools, source, keepHeaders) != 1) return error.HeaderNotKept;
+    if (try editText(tools, source, source, dropWaits) != 1) return error.WaitNotDropped;
+    if (try editText(tools, source, source, keepHeaders) != 1) return error.HeaderNotKept;
     const text = try tools.read(source);
     if (std.mem.indexOf(u8, text, "@__blood_buf_cow_test(ptr nonnull %place, ") == null) return error.HeaderNotKept;
-    if (try editText(tools, source, passPairs) != 3) return error.PairNotReturned;
+    if (try editText(tools, source, source, passPairs) != 3) return error.PairNotReturned;
     const object = try tools.path("self.o");
     const module = try tools.path("self.wasm");
     try tools.run("llc", &.{ "-O2", "-filetype=obj", "-mattr=" ++ features, source, "-o", object });

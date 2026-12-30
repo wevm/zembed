@@ -9,9 +9,19 @@
 // A trap in the Blood half means that the core broke an invariant, so the process ends, as a
 // failed check in the core always did.
 #include <stdatomic.h>
+#if defined(__wasm__)
+// A Wasm module has no C library, and Blood's runtime defines these.
+#include <stddef.h>
+void *malloc(size_t size);
+void *calloc(size_t count, size_t size);
+void *realloc(void *ptr, size_t size);
+void free(void *ptr);
+#define memcpy __builtin_memcpy
+#else
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#endif
 
 #include "shim.h"
 
@@ -19,9 +29,11 @@
 #include <windows.h>
 #include <bcrypt.h>
 #elif defined(__wasm__)
-double zembed_wall_ms(void);
-double zembed_monotonic_ms(void);
-uint64_t zembed_seed(void);
+#define ENV(name) __attribute__((import_module("env"), import_name(#name))) name
+double ENV(zembed_wall_ms)(void);
+double ENV(zembed_monotonic_ms)(void);
+uint64_t ENV(zembed_seed)(void);
+#undef ENV
 #else
 #include <time.h>
 #include <unistd.h>
