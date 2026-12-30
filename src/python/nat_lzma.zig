@@ -1,15 +1,15 @@
 //! The byte work behind `lib/_lzma.py`: the `.xz` container and the legacy `.lzma` format
-//! over `std.compress.lzma` and `std.compress.lzma2`, with every block check verified. These
-//! natives keep no state between calls, as `nat_zlib.zig` keeps none. A decompressor object
-//! keeps its stream's input and decodes it again from the start at each call.
+//! over the decoder of `unlzma.zig`, with every block check verified. These natives keep no
+//! state between calls, as `nat_zlib.zig` keeps none. A decompressor object keeps its
+//! stream's input and decodes it again from the start at each call. The output of a call is at
+//! most the machine's heap, which has to hold it.
 //!
 //! The `.xz` encoder writes one block of LZMA2 chunks stored without compression, a form
 //! every LZMA2 decoder reads. The LZMA1 encoder writes each byte as a literal through the
 //! range coder, then the end marker, so a stream with no repeats matches liblzma's bytes.
 const std = @import("std");
 const assert = std.debug.assert;
-const lzma = std.compress.lzma;
-const lzma2 = std.compress.lzma2;
+const unlzma = @import("unlzma.zig");
 const vm_mod = @import("vm.zig");
 const heap_mod = @import("heap.zig");
 const natives = @import("natives.zig");
@@ -24,6 +24,7 @@ const Err = vm_mod.Err;
 const Args = natives.Args;
 const Entry = natives.Entry;
 const Reader = std.Io.Reader;
+const Output = std.ArrayList(u8);
 const Allocating = std.Io.Writer.Allocating;
 const Crc32 = std.hash.Crc32;
 const Crc64 = std.hash.crc.@"CRC-64/XZ";
@@ -114,7 +115,8 @@ fn blockHeader(in: *Reader, first: u8) Failure!u64 {
 }
 
 /// Decodes one `.xz` stream from `in` into `out`.
-fn decodeXz(in: *Reader, out: *Allocating) Failure!Decoded {
+fn decodeXz(d: *unlzma.Decoder, in: *Reader) Failure!Decoded {
+    const out = d.out;
     const head = in.take(12) catch |e| return failure(e);
     if (!std.mem.eql(u8, head[0..6], &magic)) return error.Unsupported;
     if (Crc32.hash(head[6..8]) != std.mem.readInt(u32, head[8..12], .little)) return error.Corrupt;
@@ -122,22 +124,20 @@ fn decodeXz(in: *Reader, out: *Allocating) Failure!Decoded {
     const check: u4 = @intCast(head[7] & 0x0f);
     var blocks: u64 = 0;
     var records: std.ArrayList([2]u64) = .empty;
-    defer records.deinit(out.allocator);
+    defer records.deinit(d.gpa);
     while (true) {
         const first = in.peekByte() catch |e| return failure(e);
         if (first == 0) break;
         const start = in.seek;
         const size = try blockHeader(in, first);
-        var lz = lzma2.Decode.init(out.allocator) catch return error.OutOfMemory;
-        defer lz.deinit(out.allocator);
-        const before = out.writer.end;
-        _ = lz.decompress(in, out) catch |e| return failure(e);
+        const before = out.items.len;
+        in.toss(try d.lzma2(in.buffered()));
         const packed_end = in.seek;
         const pad = (4 - (packed_end - start) % 4) % 4;
         for (in.take(@intCast(pad)) catch |e| return failure(e)) |b| if (b != 0) return error.Corrupt;
-        try verifyCheck(in, check, out.writer.buffer[before..out.writer.end]);
+        try verifyCheck(in, check, out.items[before..]);
         const unpadded = packed_end - start + checkLen(check);
-        records.append(out.allocator, .{ unpadded, out.writer.end - before }) catch
+        records.append(d.gpa, .{ unpadded, out.items.len - before }) catch
             return error.OutOfMemory;
         blocks += 1;
         assert(size > 0);
@@ -175,59 +175,32 @@ fn decodeFooter(in: *Reader, flags: []const u8, index_size: u64) Failure!void {
     if (!std.mem.eql(u8, foot[10..12], "YZ")) return error.Corrupt;
 }
 
-/// Decodes a legacy `.lzma` stream: a 13-byte header, then LZMA1 data.
-fn decodeAlone(in: *Reader, out: *Allocating) Failure!Decoded {
-    const gpa = out.allocator;
-    _ = in.peek(13) catch |e| return failure(e);
-    const params = lzma.Decode.Params.readHeader(in, .{}) catch |e| return failure(e);
-    if (params.unpacked_size == null) return decodeLzma1(in, out, params);
-    var d = lzma.Decompress.initParams(in, gpa, &.{}, params, std.math.maxInt(usize)) catch |e|
-        return failure(e);
-    defer d.deinit();
-    _ = d.reader.streamRemaining(&out.writer) catch |e| switch (e) {
-        error.WriteFailed => return error.OutOfMemory,
-        error.ReadFailed => return failure(d.err orelse error.CorruptInput),
-    };
+/// Decodes a legacy `.lzma` stream: a 13-byte header, then LZMA1 data. A size of all ones
+/// means that an end marker ends the stream.
+fn decodeAlone(d: *unlzma.Decoder, in: *Reader) Failure!Decoded {
+    const head = in.takeArray(13) catch |e| return failure(e);
+    d.props = unlzma.Props.unpack(head[0]) orelse return error.Unsupported;
+    d.dict_size = @max(min_dict, std.mem.readInt(u32, head[1..5], .little));
+    const size = std.mem.readInt(u64, head[5..13], .little);
+    in.toss(try d.lzma1(in.buffered(), if (size == std.math.maxInt(u64)) null else size));
     return .{ .consumed = in.seek, .check = 0 };
 }
 
-/// Decodes a raw LZMA1 stream with `params` up to its end marker. The loop drives
-/// `Decode.process` itself, since `Decompress` takes a range code of 0 as the end, which a
-/// stream of zeros reaches at its start.
-fn decodeLzma1(in: *Reader, out: *Allocating, params: lzma.Decode.Params) Failure!Decoded {
-    const gpa = out.allocator;
-    var rd = lzma.RangeDecoder.init(in) catch |e| return failure(e);
-    var dec = lzma.Decode.init(gpa, params.properties) catch return error.OutOfMemory;
-    defer dec.deinit(gpa);
-    var buf = lzma.Decode.CircularBuffer.init(params.dict_size, std.math.maxInt(usize));
-    defer buf.deinit(gpa);
-    var n: u64 = 0;
-    while (true) {
-        const status = dec.process(in, out, &buf, &rd, &n) catch |e| {
-            // The output so far goes out with a request for more input.
-            buf.finish(&out.writer) catch return error.OutOfMemory;
-            return failure(e);
-        };
-        if (status == .finished) break;
-    }
-    buf.finish(&out.writer) catch return error.OutOfMemory;
+/// Decodes a raw LZMA1 stream up to its end marker, or a raw LZMA2 stream.
+fn decodeRaw(d: *unlzma.Decoder, in: *Reader, coder: enum { lzma1, lzma2 }) Failure!Decoded {
+    in.toss(switch (coder) {
+        .lzma1 => try d.lzma1(in.buffered(), null),
+        .lzma2 => try d.lzma2(in.buffered()),
+    });
     assert(in.seek <= in.end);
-    return .{ .consumed = in.seek, .check = 0 };
-}
-
-/// Decodes a raw LZMA2 stream, which ends at its end marker.
-fn decodeRaw(in: *Reader, out: *Allocating) Failure!Decoded {
-    var lz = lzma2.Decode.init(out.allocator) catch return error.OutOfMemory;
-    defer lz.deinit(out.allocator);
-    _ = lz.decompress(in, out) catch |e| return failure(e);
     return .{ .consumed = in.seek, .check = 0 };
 }
 
 /// `lzma_decode(data, format, lzma1)`: decodes the stream at the start of `data`, raw LZMA1
 /// when format 3 has `lzma1` options, and returns
 /// `(status, output, consumed, check)`. Status 0 means the stream ended after `consumed`
-/// bytes and 1 that it needs more input after the output so far. Status -1 means unsupported options and -3 invalid
-/// data, with no output.
+/// bytes and 1 that it needs more input after the output so far. Status -1 means unsupported
+/// options and -3 invalid data, with no output.
 fn decode(vm: *Vm, a: Args) Err!Value {
     try natives.arity(vm, a, "lzma_decode", 3, 3);
     const data = try nat_bin.bytesArg(vm, a.at(0));
@@ -235,24 +208,30 @@ fn decode(vm: *Vm, a: Args) Err!Value {
     const params = try lzma1Arg(vm, a.at(2));
     if (format < 1 or format > 3) return vm.raiseMsg(.ValueError, "bad format");
     try vm.charge(data.len / 2 + 16);
-    var out = Allocating.initCapacity(vm.gpa, @max(64, data.len * 2)) catch
-        return vm.raiseMsg(.MemoryError, "");
-    defer out.deinit();
+    var out: Output = .empty;
+    defer out.deinit(vm.gpa);
+    var d = unlzma.Decoder.init(vm.gpa, &out, .{
+        // An `.xz` block and a legacy header name their own properties.
+        .props = if (params) |p| p.props else .{ .lc = 0, .lp = 0, .pb = 0 },
+        .dict_size = if (params) |p| p.dict_size else std.math.maxInt(u32),
+        .cap = vm.heap.bytes.len,
+    }) catch return vm.raiseMsg(.MemoryError, "");
+    defer d.deinit();
     var in: Reader = .fixed(data);
     const fmt: Format = @fromBackingInt(@as(u8, @intCast(format)));
     const done = switch (fmt) {
-        .xz => decodeXz(&in, &out),
-        .alone => decodeAlone(&in, &out),
-        .raw => if (params) |p| decodeLzma1(&in, &out, p) else decodeRaw(&in, &out),
+        .xz => decodeXz(&d, &in),
+        .alone => decodeAlone(&d, &in),
+        .raw => decodeRaw(&d, &in, if (params == null) .lzma2 else .lzma1),
     } catch |e| switch (e) {
         // The output so far stays a prefix of the whole, as liblzma emits it before a check.
-        error.More => return result(vm, 1, out.written(), 0, 0),
+        error.More => return result(vm, 1, out.items, 0, 0),
         error.Corrupt => return result(vm, -3, "", 0, 0),
         error.Unsupported => return result(vm, -1, "", 0, 0),
         error.OutOfMemory => return vm.raiseMsg(.MemoryError, ""),
     };
     assert(done.consumed <= data.len);
-    return result(vm, 0, out.written(), done.consumed, done.check);
+    return result(vm, 0, out.items, done.consumed, done.check);
 }
 
 fn result(vm: *Vm, status: i64, out: []const u8, consumed: u64, check: u4) Err!Value {
@@ -392,12 +371,15 @@ const RangeEncoder = struct {
     }
 };
 
-/// The literal coder's properties of a raw LZMA1 stream.
-const Lzma1Props = struct { lc: u4, lp: u3, pb: u3 };
+/// The least dictionary liblzma gives a stream.
+const min_dict = 4096;
+
+/// The filter options of a raw LZMA1 stream.
+const Lzma1 = struct { props: unlzma.Props, dict_size: u32 };
 
 /// Writes `data` as a raw LZMA1 stream of literals only, then the end marker. Each literal
 /// costs about as much as its entropy under the adaptive model, and liblzma reads it.
-fn writeLzma1(gpa: std.mem.Allocator, w: *std.Io.Writer, data: []const u8, p: Lzma1Props) !void {
+fn writeLzma1(gpa: std.mem.Allocator, w: *std.Io.Writer, data: []const u8, p: unlzma.Props) !void {
     const lit_states = @as(usize, 1) << (@as(u5, p.lc) + p.lp);
     const literal = try gpa.alloc(u16, 0x300 * lit_states);
     defer gpa.free(literal);
@@ -443,7 +425,7 @@ fn writeLzma1(gpa: std.mem.Allocator, w: *std.Io.Writer, data: []const u8, p: Lz
 }
 
 /// Reads `(lc, lp, pb, dict_size)` for a raw LZMA1 stream, or null for None.
-fn lzma1Arg(vm: *Vm, v: Value) Err!?lzma.Decode.Params {
+fn lzma1Arg(vm: *Vm, v: Value) Err!?Lzma1 {
     if (v == .none) return null;
     if (!v.isRef() or vm.heap.kind(v.asRef()) != .tuple) return vm.typeError("LZMA1 options must be a tuple", .{});
     const items = object.tupleItems(vm, v.asRef());
@@ -454,9 +436,8 @@ fn lzma1Arg(vm: *Vm, v: Value) Err!?lzma.Decode.Params {
         return vm.raiseMsg(.ValueError, "Invalid or unsupported options");
     if (n[3] < 0 or n[3] > 0xFFFF_FFFF) return vm.raiseMsg(.ValueError, "Invalid or unsupported options");
     return .{
-        .properties = .{ .lc = @intCast(n[0]), .lp = @intCast(n[1]), .pb = @intCast(n[2]) },
-        .dict_size = @max(0x1000, @as(u32, @intCast(n[3]))),
-        .unpacked_size = null,
+        .props = .{ .lc = @intCast(n[0]), .lp = @intCast(n[1]), .pb = @intCast(n[2]) },
+        .dict_size = @max(min_dict, @as(u32, @intCast(n[3]))),
     };
 }
 
@@ -480,13 +461,13 @@ fn encode(vm: *Vm, a: Args) Err!Value {
     const w = &out.writer;
     const written = blk: {
         if (params) |pa| {
-            const pr = pa.properties;
+            const pr = pa.props;
             if (format == 2) {
                 w.writeByte((@as(u8, pr.pb) * 5 + pr.lp) * 9 + pr.lc) catch |e| break :blk e;
                 w.writeInt(u32, pa.dict_size, .little) catch |e| break :blk e;
                 w.writeInt(u64, std.math.maxInt(u64), .little) catch |e| break :blk e;
             }
-            break :blk writeLzma1(vm.gpa, w, data, .{ .lc = pr.lc, .lp = pr.lp, .pb = pr.pb });
+            break :blk writeLzma1(vm.gpa, w, data, pr);
         }
         break :blk if (format == 3) storeChunks(w, data) else writeXz(w, data, @intCast(check));
     };

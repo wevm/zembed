@@ -19,6 +19,7 @@ const ast = @import("ast.zig");
 const natives = @import("natives.zig");
 const parser = @import("parser.zig");
 const nat_ucd = @import("nat_ucd.zig");
+const unlzma = @import("unlzma.zig");
 const capi = @import("capi/capi.zig");
 
 const Allocator = std.mem.Allocator;
@@ -662,20 +663,16 @@ fn unpack(vm: *Vm, p: Packed) Err![]const u8 {
     try vm.charge(p.size / 64 + 1);
     const out = vm.gpa.alloc(u8, p.size + p.extra.len) catch return vm.raiseMsg(.MemoryError, "");
     errdefer vm.gpa.free(out);
-    var in: std.Io.Reader = .fixed(p.data);
-    var w: std.Io.Writer = .fixed(out);
-    const params: std.compress.lzma.Decode.Params = .{
-        .properties = .{ .lc = 3, .lp = 0, .pb = 0 },
-        .dict_size = @max(p.size, 4096),
-        .unpacked_size = p.size,
-    };
-    const limit = std.math.maxInt(usize);
-    var d = std.compress.lzma.Decompress.initParams(&in, vm.gpa, &.{}, params, limit) catch
-        return vm.raiseMsg(.MemoryError, "");
+    var source: std.ArrayList(u8) = .initBuffer(out[0..p.size]);
+    var d = unlzma.Decoder.init(vm.gpa, &source, .{
+        .props = .{ .lc = 3, .lp = 0, .pb = 0 },
+        .dict_size = std.math.maxInt(u32),
+        .cap = p.size,
+    }) catch return vm.raiseMsg(.MemoryError, "");
     defer d.deinit();
-    d.reader.streamExact(&w, p.size) catch
-        return vm.raiseMsg(.ImportError, "corrupt packed module");
-    assert(w.end == p.size);
+    _ = d.lzma1(p.data, p.size) catch return vm.raiseMsg(.ImportError, "corrupt packed module");
+    assert(source.items.len == p.size);
+    assert(source.items.ptr == out.ptr);
     @memcpy(out[p.size..], p.extra);
     return out;
 }

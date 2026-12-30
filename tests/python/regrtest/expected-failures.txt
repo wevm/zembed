@@ -3011,7 +3011,6 @@ test.test_long.LongTest.test_from_bytes
 test.test_long.LongTest.test_logs
 test.test_long.LongTest.test_long
 test.test_long.LongTest.test_round
-test.test_lzma.CompressorDecompressorTestCase.test_decompressor_chunks_maxsize
 test.test_lzma.FileTestCase.test_decompress_limited
 test.test_mailbox.TestMMDF.test_lock_conflict
 test.test_mailbox.TestMbox.test_lock_conflict
