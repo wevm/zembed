@@ -47,6 +47,7 @@ test "each function rounds as Zig's does" {
     assert hash(3, { x, _ => libm.exp(x) }) == 0x5FA0_7211_E331_02E0
     assert hash(4, { x, _ => libm.atan(x) }) == 0x5A05_988B_DD5C_C863
     assert hash(5, { x, y => libm.ldexp(x, (y.to_bits() % 4400).to_i32() - 2200) }) == 0x75A4_7CC4_98A9_89CB
+    assert hash(9, { x, _ => libm.exp2(x) }) == 0xF453_308C_8018_60C3
 }
 
 test "the hashes catch a function of another library" {
