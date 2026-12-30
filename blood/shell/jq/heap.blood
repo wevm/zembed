@@ -33,7 +33,13 @@ enum Stop {
     Unknown
 }
 
-struct Heap { bytes: Vec<u8> = [], values: Vec<Value> = [], pairs: Vec<Pair> = [] }
+struct Heap {
+    bytes: Vec<u8> = []
+    values: Vec<Value> = []
+    pairs: Vec<Pair> = []
+    /// The most bytes that one of the lists takes, at most those that a span counts.
+    limit: u64 = 0xffff_ffff
+}
 
 /// The sizes of a heap, to which it can shrink again.
 @derive(Copy)
@@ -68,19 +74,20 @@ fn Heap.list(h: Heap, s: Span) -> [Value] from { h } { let (from, to) = s.range(
 fn Heap.members(h: Heap, s: Span) -> [Pair] from { h } { let (from, to) = s.range(); h.pairs[from..to] }
 
 @inline
-priv fn span(from: u64, to: u64) -> Span fails { Stop } {
-    if to > 0xffff_ffff { fail .Limit }
+priv fn Heap.span(h: Heap, from: u64, to: u64) -> Span fails { Stop } {
+    // A value takes 24 bytes and a member 32, the size of the larger here for both.
+    if h.bytes.len() > h.limit || (h.values.len() + h.pairs.len()) * 32 > h.limit { fail .Limit }
     Span { at: from.to_u32(), n: (to - from).to_u32() }
 }
 
 /// The bytes since `from` as a span.
 @inline
-fn Heap.since(h: Heap, from: u64) -> Span fails { Stop } { span(from, h.bytes.len())? }
+fn Heap.since(h: Heap, from: u64) -> Span fails { Stop } { h.span(from, h.bytes.len())? }
 
 fn Heap.put(mut h: Heap, bytes: [u8]) -> Span fails { Stop } {
     let from = h.bytes.len()
     h.bytes.push_bytes(bytes)
-    span(from, h.bytes.len())?
+    h.span(from, h.bytes.len())?
 }
 
 fn Heap.put_text(mut h: Heap, bytes: [u8]) -> Value fails { Stop } { .Text(h.put(bytes)?) }
@@ -88,13 +95,13 @@ fn Heap.put_text(mut h: Heap, bytes: [u8]) -> Value fails { Stop } { .Text(h.put
 fn Heap.put_list(mut h: Heap, values: [Value]) -> Span fails { Stop } {
     let from = h.values.len()
     for v in values { h.values.push(v) }
-    span(from, h.values.len())?
+    h.span(from, h.values.len())?
 }
 
 fn Heap.put_pairs(mut h: Heap, pairs: [Pair]) -> Span fails { Stop } {
     let from = h.pairs.len()
     for p in pairs { h.pairs.push(p) }
-    span(from, h.pairs.len())?
+    h.span(from, h.pairs.len())?
 }
 
 /// The text of `x` and then `y`. If `x` ends the heap, only `y` is copied.
@@ -102,7 +109,7 @@ fn Heap.join_texts(mut h: Heap, x: Span, y: Span) -> Span fails { Stop } {
     let from = x.at.to_u64()
     if x.range().1 != h.bytes.len() { from = h.bytes.len(); h.copy_bytes(x) }
     h.copy_bytes(y)
-    span(from, h.bytes.len())?
+    h.span(from, h.bytes.len())?
 }
 
 priv fn Heap.copy_bytes(mut h: Heap, s: Span) {
@@ -119,7 +126,7 @@ fn Heap.join_lists(mut h: Heap, x: Span, y: Span) -> Span fails { Stop } {
         for i in x.range().0..x.range().1 { h.values.push(h.values[i]) }
     }
     for i in y.range().0..y.range().1 { h.values.push(h.values[i]) }
-    span(from, h.values.len())?
+    h.span(from, h.values.len())?
 }
 
 /// The members `x` with those of `y` in place of theirs or after them.
@@ -129,7 +136,7 @@ fn Heap.join_members(mut h: Heap, x: Span, y: Span) -> Span fails { Stop } {
         // The copy is the last span, so each member below goes into it.
         let from = h.pairs.len()
         for i in x.range().0..x.range().1 { h.pairs.push(h.pairs[i]) }
-        out = span(from, h.pairs.len())?
+        out = h.span(from, h.pairs.len())?
     }
     for i in y.range().0..y.range().1 {
         let p = h.pairs[i]
@@ -155,12 +162,12 @@ fn Heap.with_member(mut h: Heap, s: Span, key: Span, value: Value) -> Span fails
     let found = h.find(s, h.text(key))
     if found is .None && s.range().1 == h.pairs.len() {
         h.pairs.push(Pair { key, value })
-        return span(s.at.to_u64(), h.pairs.len())?
+        return h.span(s.at.to_u64(), h.pairs.len())?
     }
     let from = h.pairs.len()
     for i in s.range().0..s.range().1 { h.pairs.push(h.pairs[i]) }
     if found is .Some(k) { h.pairs[from + k].value = value } else { h.pairs.push(Pair { key, value }) }
-    span(from, h.pairs.len())?
+    h.span(from, h.pairs.len())?
 }
 
 fn Heap.mark(h: Heap) -> Mark { Mark { bytes: h.bytes.len(), values: h.values.len(), pairs: h.pairs.len() } }

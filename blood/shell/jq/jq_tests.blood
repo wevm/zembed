@@ -153,3 +153,8 @@ fn array_of(numbers: [i64]) -> Vec<u8> {
 test "sorts agree with a reference" { sorts_agree(false).assert_ok() }
 
 test "the sort law catches a reversal" { verify.breaks("reverse", sorts_agree(true), .{}).assert_caught() }
+
+test "a value that doubles ends the run, not the process" {
+    assert ran(line_of("jq -n ", "[0, 1] | until(false; . + .)"), "").1 == 2
+    assert ran(line_of("jq -n ", "\"abcdefgh\" | until(false; . + .)"), "").1 == 2
+}
