@@ -271,7 +271,7 @@ priv fn arguments_of(s: Slot) -> u32 fails { Fault } {
 /// The optional expression `s`, with a starred one made the tuple item the parser makes of it.
 priv fn unstarred(mut a: python.Arena, s: Slot) -> Option<u32> fails { Fault } {
     let .Some(e) = opt_expr(s)? else { return .None }
-    if a.exprs[e].kind is .Starred(_) { return .Some(scratch(try python.parser.Parser.unstar(mut a, e))?) }
+    if a.exprs[e].kind is .Starred(_) { return .Some(python.parser.Parser.unstar(mut a, e)) }
     .Some(e)
 }
 
