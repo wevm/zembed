@@ -28,9 +28,10 @@ pub fn images_build(scripts: [u8], reply: u64) -> i32 {
         match made {
             .Ok(bytes) => give(reply, bytes),
             .Err(e) => {
-                let text = "{e}"
+                let text = "$e"
                 let out: Vec<u8> = []
-                out.push_bytes(text)
+                // `Show` writes the type before the name.
+                out.push_bytes(text["Error.".len()..])
                 out.push_bytes(": ")
                 out.push_bytes(message)
                 let _ = give(reply, out)
