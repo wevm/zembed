@@ -172,3 +172,18 @@ test "quoted-printable text keeps its lines and leaves no space at an end" {
         decode_qp(text, false) == data
     }
 }
+
+test "a decoder writes no more than its input spells" {
+    verify.property(seed: 8, trials: 1000) { mut t =>
+        let data = t.bytes(60)
+        for i in 0..data.len() { if t.bool() { data[i] = STD_ALPHABET[data[i] % 64] } }
+        let o = Base64 {
+            strict: t.bool(), padded: t.bool(), canonical: t.bool(), table: reverse_table(STD_ALPHABET),
+            ignore: if t.bool() { .Some(byte_set(t.bytes(3))) } else { .None },
+        }
+        let out: Vec<u8> = []
+        let _ = decode_base64(data, o, mut out)
+        let hex = match decode_hex(data, byte_set(t.bytes(3))) { .Ok(v) => v.len(), .Err(_) => 0 }
+        out.len() * 4 <= data.len() * 3 && hex * 2 <= data.len() && decode_qp(data, t.bool()).len() <= data.len()
+    }
+}
