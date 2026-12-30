@@ -8215,3 +8215,20 @@ test "sh: seq counts past 128 bits" {
         "170141183460469231731687303715884105727\n170141183460469231731687303715884105728\n" ++
         "170141183460469231731687303715884105729\n1\n2\n", "");
 }
+
+test "sh: jq refuses a date out of range" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
+    defer box.deinit();
+    // jq 1.7.1 printed this.
+    try expectScript(box.sh,
+        \\for q in '1e300|gmtime' 'nan|gmtime' '1e300|todate' '1e12|gmtime|.[0]' \
+        \\  '[1e300,0,1,0,0,0]|mktime' '[2024,1e10,1,0,0,0]|mktime' '[1e300,0,1,0,0,0]|strftime("%Y")'; do
+        \\  jq -nc "try ($q) catch ."
+        \\done
+    , 0, "\"error converting number of seconds since epoch to datetime\"\n" ++
+        "\"error converting number of seconds since epoch to datetime\"\n" ++
+        "\"error converting number of seconds since epoch to datetime\"\n" ++ "33658\n" ++
+        "\"mktime requires parsed datetime inputs\"\n" ++
+        "\"mktime requires parsed datetime inputs\"\n" ++
+        "\"strftime/1 requires parsed datetime inputs\"\n", "");
+}
