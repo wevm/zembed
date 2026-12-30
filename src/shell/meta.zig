@@ -28,7 +28,7 @@ fn eql(x: Bytes, y: Bytes) bool {
 }
 
 /// Writes `NAME: MESSAGE` to standard error and returns `status`.
-fn fail(sh: *Shell, name: Bytes, status: u8, comptime fmt: Bytes, args: anytype) u8 {
+pub fn fail(sh: *Shell, name: Bytes, status: u8, comptime fmt: Bytes, args: anytype) u8 {
     assert(name.len > 0);
     assert(status > 0);
     const text = sh.alloc().print(fmt, args) catch return status;
@@ -37,7 +37,7 @@ fn fail(sh: *Shell, name: Bytes, status: u8, comptime fmt: Bytes, args: anytype)
 }
 
 /// Reports a usage error with GNU's pointer to `--help`.
-fn usage(sh: *Shell, name: Bytes, comptime fmt: Bytes, args: anytype) u8 {
+pub fn usage(sh: *Shell, name: Bytes, comptime fmt: Bytes, args: anytype) u8 {
     assert(name.len > 0);
     _ = fail(sh, name, 1, fmt, args);
     sh.print(2, "Try '{s} --help' for more information.\n", .{name}) catch {};
