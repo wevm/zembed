@@ -1,5 +1,7 @@
 namespace python.lzma
 
+const CAP: u64 = 1_000_000
+
 fn sample(mut t: std.Tape, max: u64) -> Vec<u8> {
     let out: Vec<u8> = []
     for _ in 0..t.uint_span(0, 8) {
@@ -32,7 +34,7 @@ fn literals_round_trip(bug: bool) -> verify.Proof<()> {
         encode_lzma1(mut packed, data, props)
         if bug { props.pb = (props.pb + 1) % 5 }
         let out: Vec<u8> = []
-        let end = try decode_lzma1(packed, 0, props, 4096, mut out)
+        let end = try decode_lzma1(packed, 0, props, 4096, CAP, mut out)
         end is .Ok(used) && used == packed.len() && out == data
     }
 }
@@ -55,7 +57,7 @@ fn containers_round_trip(bug: bool) -> verify.Proof<()> {
         if bug && data.len() > 0 { packed[27] ^= 1 }
         packed.push_bytes("after")
         let out: Vec<u8> = []
-        let end = try decode_xz(packed, mut out)
+        let end = try decode_xz(packed, CAP, mut out)
         end is .Ok(d) && d.used == len && d.check == check && out == data
     }
 }
@@ -73,10 +75,10 @@ test "a short count in the index is corrupt" {
         let changed = packed.clone()
         changed[at] ^= 0x10
         let out: Vec<u8> = []
-        let end = try decode_xz(changed, mut out)
+        let end = try decode_xz(changed, CAP, mut out)
         assert !(end is .Ok(_))
         let cut: Vec<u8> = []
-        let short = try decode_xz(packed[0..at], mut cut)
+        let short = try decode_xz(packed[0..at], CAP, mut cut)
         assert short is .Err(.More)
     }
 }
@@ -107,11 +109,11 @@ fn plain() -> Vec<u8> {
 
 test "matches from liblzma decode" {
     let out: Vec<u8> = []
-    let end = try decode_alone(ALONE, mut out)
+    let end = try decode_alone(ALONE, CAP, mut out)
     assert end == .Ok(ALONE.len())
     assert out == plain()
     let again: Vec<u8> = []
-    let whole = try decode_xz(XZ, mut again)
+    let whole = try decode_xz(XZ, CAP, mut again)
     assert whole == .Ok(Decoded { used: XZ.len(), check: CHECK_SHA256 })
     assert again == plain()
 }
@@ -121,25 +123,30 @@ test "a stream of a known size ends at it" {
     for i in 5..13 { sized[i] = 0 }
     sized[5] = plain().len().to_u8()
     let out: Vec<u8> = []
-    let end = try decode_alone(sized, mut out)
+    let end = try decode_alone(sized, CAP, mut out)
     assert end is .Ok(_)
     assert out == plain()
     // One byte less falls inside the last match.
     sized[5] -= 1
     let short: Vec<u8> = []
-    let wrong = try decode_alone(sized, mut short)
+    let wrong = try decode_alone(sized, CAP, mut short)
     assert wrong == .Err(.Corrupt)
+    // One byte more meets the end marker first.
+    sized[5] += 2
+    let long: Vec<u8> = []
+    let marked = try decode_alone(sized, CAP, mut long)
+    assert marked == .Err(.Corrupt)
 }
 
 test "a match reaches no further than the dictionary" {
     let out: Vec<u8> = Vec.filled(5000, 7)
-    let w = Window { base: 0, size: 4096 }
+    let w = Window { base: 0, size: 4096, cap: CAP }
     let near = try repeat(mut out, w, 4096, 3)
     assert near is .Ok(_)
     assert out.len() == 5003
     let far = try repeat(mut out, w, 4097, 3)
     assert far == .Err(.Corrupt)
-    let reset = Window { base: 5000, size: ~0 }
+    let reset = Window { base: 5000, size: ~0, cap: CAP }
     let before = try repeat(mut out, reset, 4, 1)
     assert before == .Err(.Corrupt)
 }
@@ -153,10 +160,42 @@ test "any bytes decode, ask for more or are refused" (seed: u64, mut t: std.Tape
     }
     let out: Vec<u8> = []
     let end = match kind {
-        0 => match try decode_xz(bytes, mut out) { .Ok(d) => d.used, .Err(_) => 0 },
-        1 => match try decode_alone(bytes, mut out) { .Ok(at) => at, .Err(_) => 0 },
-        2 => match try decode_lzma2(bytes, 0, mut out) { .Ok(at) => at, .Err(_) => 0 },
-        _ => match try decode_lzma1(bytes, 0, Props { lc: 3, lp: 1, pb: 4 }, 0, mut out) { .Ok(at) => at, .Err(_) => 0 },
+        0 => match try decode_xz(bytes, CAP, mut out) { .Ok(d) => d.used, .Err(_) => 0 },
+        1 => match try decode_alone(bytes, CAP, mut out) { .Ok(at) => at, .Err(_) => 0 },
+        2 => match try decode_lzma2(bytes, 0, CAP, mut out) { .Ok(at) => at, .Err(_) => 0 },
+        _ => match try decode_lzma1(bytes, 0, Props { lc: 3, lp: 1, pb: 4 }, 0, CAP, mut out) { .Ok(at) => at, .Err(_) => 0 },
     }
     assert end <= bytes.len()
+}
+
+test "the output stops at its cap" {
+    let packed: Vec<u8> = []
+    encode_xz(mut packed, plain(), CHECK_NONE)
+    for whole in [XZ.to_vec(), packed] {
+        let out: Vec<u8> = []
+        let exact = try decode_xz(whole, plain().len(), mut out)
+        assert exact is .Ok(_)
+        for cap in 0..plain().len() {
+            let less: Vec<u8> = []
+            let end = try decode_xz(whole, cap, mut less)
+            assert end == .Err(.Full)
+            assert less.len() <= cap
+        }
+    }
+}
+
+test "LZMA2 starts with a dictionary and names its properties" {
+    let cases: [([u8], Fault); 6] = [
+        // A chunk that keeps a dictionary there is none of, and a packed chunk without properties.
+        (b"\x02\0\0a\0", .Corrupt), (b"\xc0\0\0\0\x05\x5d\0\0\0\0\0\0", .Corrupt),
+        (b"\x01\0\0a\xa0\0\0\0\x05\0\0\0\0\0\0", .Corrupt),
+        // Five literal bits in all, and input that ends in a stored chunk or before the end marker.
+        (b"\xe0\0\0\0\x05\x0d\0\0\0\0\0\0", .Corrupt), (b"\x01\0\x05abc", .More), (b"\x01\0\x02abc", .More),
+    ]
+    for (data, fault) in cases {
+        let out: Vec<u8> = []
+        let end = try decode_lzma2(data, 0, CAP, mut out)
+        assert end == .Err(fault)
+        if fault == .More { assert out == b"abc" }
+    }
 }

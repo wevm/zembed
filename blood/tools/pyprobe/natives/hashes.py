@@ -1,4 +1,5 @@
-import _native as N
+import gc
+N = gc._native
 import hashlib
 
 

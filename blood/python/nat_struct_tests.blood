@@ -21,40 +21,32 @@ fn a_format(mut t: std.Tape) -> Vec<u8> {
     out
 }
 
-test "a compiled format passes its own check, and just for its size" {
+test "a compiled format passes its own check" {
     verify.property(seed: 1, trials: 3000) { mut t =>
-        let format = a_format(mut t)
-        let .Some((desc, size)) = compiled(t.pick(3).to_u8(), format) else { return true }
-        if !is_layout(desc, size) { return false }
-        if size == 0 { return true }
-        // Padding ends some formats, and no item reads it.
-        let count = python.structs.item_count(desc)
-        if count == 0 { return true }
-        let item = python.structs.item_at(desc, count - 1)
-        let end = item.offset + item.repeat * item.size
-        end == 0 || !is_layout(desc, end - 1)
+        let .Some((desc, _)) = compiled(t.pick(3).to_u8(), a_format(mut t)) else { return true }
+        is_layout(desc)
     }
 }
 
-// The interpreter reads and writes at the places a format names, so no bytes may name one outside.
+// The natives add an item's sizes to its offset, so no bytes may name one past the largest size.
 fn stays_within(mut t: std.Tape) -> bool {
-    let .Some((desc, size)) = compiled(t.pick(3).to_u8(), a_format(mut t)) else { return true }
-    for _ in 0..t.uint_span(1, 3) { desc[t.pick(desc.len())] = [0u8, 1, 8, 255, 'q', 's'][t.pick(6)] }
-    if !is_layout(desc, size) { return true }
+    let .Some((desc, _)) = compiled(t.pick(3).to_u8(), a_format(mut t)) else { return true }
+    for _ in 0..t.uint_span(1, 3) { desc[t.pick(desc.len())] = [0u8, 1, 8, 127, 128, 255, 'q', 's', 'x'][t.pick(9)] }
+    if !is_layout(desc) { return true }
     for i in 0..python.structs.item_count(desc) {
         let item = python.structs.item_at(desc, i)
-        for k in [0u64, item.repeat - std.num.min(item.repeat, 1)] {
-            if item.repeat > 0 && item.offset + k * item.size + item.size > size { return false }
-        }
+        if item.kind == 'x' || item.repeat == 0 || item.size == 0 && !is_text(item.kind) { return false }
+        let room = MAX_SIZE.checked_sub(item.offset) ?? return false
+        if item.size > 0 && item.repeat > room / item.size { return false }
     }
     true
 }
 
-test "a format of any bytes that passes the check stays within its size" {
+test "a format of any bytes that passes the check stays within the largest size" {
     verify.property(seed: 2, trials: 3000) { mut t => stays_within(mut t) }
 }
 
-test "any layout is refused or stays within its size" (seed: u64, mut t: std.Tape) {
+test "any layout is refused or stays within the largest size" (seed: u64, mut t: std.Tape) {
     let _ = seed
     assert stays_within(mut t)
 }

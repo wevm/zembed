@@ -1,4 +1,4 @@
-// Ports src/python/nat_struct.zig at 540b43a6.
+// Ports src/python/nat_struct.zig at 4e1e466a.
 //
 // The byte work behind `lib/_struct.py`: compiling a struct format, packing values into bytes
 // and unpacking them, with the sizes, alignment and byte order of CPython 3.15 on x86_64 Linux.
@@ -13,30 +13,32 @@ const MAX_SIZE: u64 = 0x7fff_ffff_ffff_ffff
 
 priv fn is_text(c: u8) -> bool { c == 's' || c == 'p' }
 
-/// Whether `layout` is a format that `python.structs` can write, whose items all end within `size` bytes.
-/// The natives also take bytes that a program made itself.
-fn is_layout(layout: [u8], size: u64) -> bool {
+/// Whether `layout` is a format that `python.structs` can write. A program can replace the one that a
+/// `Struct` keeps, so each native checks it.
+fn is_layout(layout: [u8]) -> bool {
     if layout.len() % python.structs.ITEM_LEN != 1 || layout[0] > python.structs.BIG { return false }
     for i in 0..python.structs.item_count(layout) {
         let item = python.structs.item_at(layout, i)
         let .Some(kind) = python.structs.kind_of(item.kind) else { return false }
-        if item.offset > size { return false }
+        if item.kind == 'x' || item.repeat == 0 || item.offset > MAX_SIZE { return false }
         if is_text(item.kind) {
-            if item.repeat != 1 || item.size > size - item.offset { return false }
+            if item.repeat != 1 || item.size > MAX_SIZE - item.offset { return false }
             continue
         }
         let want = if layout[0] == python.structs.NATIVE { kind.size } else { kind.standard }
-        if want == 0 || item.size != want || item.repeat > (size - item.offset) / want { return false }
+        if want == 0 || item.size != want || item.repeat > (MAX_SIZE - item.offset) / want { return false }
     }
     true
 }
 
 /// The compiled format in a bytes argument.
-priv fn format_arg(mut vm: python.Vm, v: python.Value, size: u64) -> python.Span fails { python.Error } {
+priv fn format_arg(mut vm: python.Vm, v: python.Value) -> python.Span fails { python.Error } {
     let desc = python.nat_bin.bytes_arg(mut vm, v)?
-    if !is_layout(vm.heap.view(desc), size) { fail vm.raise_msg(.ValueError, b"bad compiled format") }
+    if !is_layout(vm.heap.view(desc)) { fail bad_codes(mut vm) }
     desc
 }
+
+priv fn bad_codes(mut vm: python.Vm) -> python.Error { vm.raise_msg(.ValueError, b"bad struct codes") }
 
 /// `struct_compile(error, format)`: `(codes, size, count)` for a str format.
 priv fn compile(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
@@ -61,7 +63,7 @@ priv fn compile(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { 
 /// conversions.
 priv fn kinds_of(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     python.natives.arity(mut vm, a, b"struct_kinds", 1, 1)?
-    let desc = format_arg(mut vm, a.at(vm, 0), MAX_SIZE)?
+    let desc = format_arg(mut vm, a.at(vm, 0))?
     let kinds: Vec<u8> = []
     for i in 0..python.structs.item_count(vm.heap.view(desc)) {
         let item = python.structs.item_at(vm.heap.view(desc), i)
@@ -137,7 +139,8 @@ priv fn Pack.one(
 ) -> Packed fails { python.Error } {
     match c {
         'c' => {
-            let data = if python.nat_bin.is_bytes(vm, v) { python.seq.bytes_of(vm, v) } else { python.NO_BYTES }
+            let is_fixed = python.nat_bin.is_bytes(vm, v) && !python.object.is_kind(vm, v, .Bytearray)
+            let data = if is_fixed { python.seq.bytes_of(vm, v) } else { python.NO_BYTES }
             if data.n != 1 {
                 fail python.nat_bin.raise_in(mut vm, p.err, b"char format requires a bytes object of length 1")
             }
@@ -194,8 +197,9 @@ priv fn Pack.all(
         let item = python.structs.item_at(vm.heap.view(desc), i)
         vm.charge(item.repeat / 16 + 1)?
         for k in 0..item.repeat {
-            if next >= values.n { fail vm.raise_msg(.SystemError, b"struct value count mismatch") }
-            let at = (item.offset + k * item.size).to_u32()
+            let end = item.offset + (k + 1) * item.size
+            if next >= values.n || end > out.n.to_u64() { fail bad_codes(mut vm) }
+            let at = (end - item.size).to_u32()
             let slot = out.sub(at, at + item.size.to_u32())
             let v = vm.heap.at(values, next)
             next += 1
@@ -207,7 +211,7 @@ priv fn Pack.all(
             if packed == .Convert { return .Convert }
         }
     }
-    if next != values.n { fail vm.raise_msg(.SystemError, b"struct value count mismatch") }
+    if next != values.n { fail bad_codes(mut vm) }
     .Done
 }
 
@@ -216,15 +220,16 @@ priv fn Pack.all(
 /// value needs a Python conversion first.
 priv fn pack(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     python.natives.arity(mut vm, a, b"struct_pack", 6, 6)?
+    let desc = format_arg(mut vm, a.at(vm, 1))?
     let .Some(size) = python.num.to_i64(vm, a.at(vm, 2)) else { fail vm.raise_msg(.OverflowError, b"size") }
     let tuple = a.at(vm, 3)
     if !tuple.is_ref() || vm.heap.kind(tuple.as_ref()) != .Tuple { fail vm.type_error(b"values must be a tuple") }
     if size < 0 { fail vm.raise_msg(.ValueError, b"negative size") }
     let values = python.object.tuple_items(vm, tuple.as_ref())
-    let desc = format_arg(mut vm, a.at(vm, 1), size.to_u64())?
     let p = Pack { err: a.at(vm, 0), order: vm.heap.byte(desc, 0) }
     let target = a.at(vm, 4)
     if target == python.NONE {
+        if size > std.u32.MAX.to_i64() { fail vm.raise_msg(.MemoryError, b"") }
         let out = python.seq.new_bytes_len(mut vm, size.to_u64())?
         let packed = p.all(mut vm, desc, values, python.seq.bytes_of(vm, out))?
         return if packed == .Done { out } else { python.FALSE }
@@ -269,11 +274,12 @@ priv fn unpack_one(
 /// from `buffer` at `offset`. The caller checked the bounds.
 priv fn unpack(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     python.natives.arity(mut vm, a, b"struct_unpack", 4, 4)?
-    let desc = format_arg(mut vm, a.at(vm, 0), MAX_SIZE)?
+    let desc = format_arg(mut vm, a.at(vm, 0))?
     let count = python.num.to_i64(vm, a.at(vm, 1)).unwrap_or(-1)
     let buf = python.nat_bin.bytes_arg(mut vm, a.at(vm, 2))?
     let offset = python.num.to_i64(vm, a.at(vm, 3)).unwrap_or(-1)
     if count < 0 || offset < 0 || offset > buf.n.to_i64() { fail vm.raise_msg(.ValueError, b"bad unpack") }
+    if count > std.u32.MAX.to_i64() { fail vm.raise_msg(.MemoryError, b"") }
     let order = vm.heap.byte(desc, 0)
     let items: Vec<python.Value> = []
     for i in 0..python.structs.item_count(vm.heap.view(desc)) {

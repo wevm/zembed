@@ -33,6 +33,31 @@ def rows_of(path):
         return [line.split(" ") for line in f.read().splitlines()]
 
 
+def snake(name):
+    return re.sub(r"[^a-z0-9]", "", name.lower())
+
+
+def argument_rows(names):
+    """The packed argument row of each native, from `nat_args.zig`: the count plus one in four bits,
+    then five bits for each kind. A native without a row holds 0."""
+    with open(os.path.join(ROOT, "../../src/python/nat_args.zig")) as f:
+        text = f.read()
+    body = text[text.index("const Kind = enum {"):text.index("fn holds(")]
+    tags = re.findall(r"^    (\w+),$", body, re.M)
+    with open(os.path.join(ROOT, "nat_args.blood")) as f:
+        listed = re.search(r"const KIND_ALL[^=]*= \[(.*?)\]", f.read(), re.S).group(1)
+    assert [snake(t) for t in tags] == [snake(t) for t in re.findall(r"\w+", listed)]
+    rows = {}
+    for name, kinds in re.findall(r'\.name = "(\w+)", \.args = &\.\{(.*?)\} \}', text, re.S):
+        found = re.findall(r"\.(\w+)", kinds)
+        row = len(found) + 1
+        for i, kind in enumerate(found):
+            row |= tags.index(kind) << 4 + 5 * i
+        rows[name] = row
+    assert set(rows) <= set(n for n in names if n), set(rows) - set(names)
+    return [rows.get(n, 0) for n in names]
+
+
 def array(items):
     text = ", ".join(map(str, items))
     return textwrap.fill(text, 96, initial_indent="    ", subsequent_indent="    ") + ",\n]\n"
@@ -41,7 +66,7 @@ def array(items):
 def main():
     rows = rows_of(sys.argv[1])
     n = len(rows)
-    with open(os.path.join(ROOT, "vm.blood")) as f:
+    with open(os.path.join(ROOT, "names.blood")) as f:
         listed = re.search(r"const CLS_TEXT: \[str; \d+\] = \[(.*?)\]", f.read(), re.S).group(1)
     classes = re.findall(r'"([^"]*)"', listed)
     keys = [" ".join(r[:3]) for r in rows]
@@ -71,6 +96,9 @@ namespace python.natives_table
     out += f"pub const KINDS: [u8; {n}] = [\n" + array(KINDS.index(r[3]) for r in rows)
     out += "\n/// The fewest arguments each native reads, counting a method's receiver.\n"
     out += f"pub const MINS: [u8; {n}] = [\n" + array(r[4] for r in rows)
+    given = argument_rows([r[2] if r[0] == "native" else "" for r in rows])
+    out += "\n/// The arguments of each `_native` function (`nat_args.blood`), or 0 for one that checks its own.\n"
+    out += f"pub const ARGS: [u64; {n}] = [\n" + array(given)
     out += f"\npub const NAMES: [str; {n}] = [\n" + array(f'"{r[2]}"' for r in rows)
     with open(os.path.join(ROOT, "natives_table.blood"), "w") as f:
         f.write(out)

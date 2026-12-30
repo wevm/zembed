@@ -50,12 +50,10 @@ pub fn hash_of(mut vm: python.Vm, v: python.Value) -> Option<i64> fails { python
             .Some(hash)
         },
         .Bigint => .Some(python.num.hash_int(vm, v)),
-        .Boxed => hash_of(mut vm, vm.heap.get(off, 0))?,
-        .Tuple => {
-            if vm.nested >= MAX_NEST { fail vm.raise_msg(.RecursionError, b"maximum recursion depth exceeded") }
-            vm.nested += 1
-            let hash = try tuple_hash(mut vm, off)
-            vm.nested -= 1
+        .Boxed | .Tuple | .Slice | .Method | .Native => {
+            vm.enter_nested()?
+            let hash = try nested_hash(mut vm, off)
+            vm.leave_nested()
             hash?
         },
         .Frozenset => frozenset_hash(mut vm, off),
@@ -66,28 +64,36 @@ pub fn hash_of(mut vm: python.Vm, v: python.Value) -> Option<i64> fails { python
             .Some(if hash == -1 { -2 } else { hash })
         },
         .List | .Dict | .Set | .Bytearray => fail unhashable(mut vm, v),
-        .Slice => {
-            let parts = vm.heap.values(off).sub(0, 3)
-            for i in 0..parts.n { if hash_of(mut vm, vm.heap.at(parts, i))?.is_none() { return .None } }
-            let key = python.object.new_tuple(mut vm, parts)?
-            hash_of(mut vm, key)?
-        },
         .Range => {
             let r = vm.heap.values(off)
             let parts = vm.vals([vm.heap.at(r, 3), vm.heap.at(r, 0), vm.heap.at(r, 2)])
             let key = python.object.new_tuple(mut vm, parts)?
             hash_of(mut vm, key)?
         },
-        .Method | .Native => {
+        _ => {
+            refuse_unhashable(mut vm, v, cls)?
+            .Some(vm.heap.identity(off).to_i64() * 16 + 8)
+        },
+    }
+}
+
+/// The hash of a cell that hashes the values it holds.
+priv fn nested_hash(mut vm: python.Vm, off: u32) -> Option<i64> fails { python.Error } {
+    match vm.heap.kind(off) {
+        .Boxed => hash_of(mut vm, vm.heap.get(off, 0))?,
+        .Tuple => tuple_hash(mut vm, off)?,
+        .Slice => {
+            let parts = vm.heap.values(off).sub(0, 3)
+            for i in 0..parts.n { if hash_of(mut vm, vm.heap.at(parts, i))?.is_none() { return .None } }
+            let key = python.object.new_tuple(mut vm, parts)?
+            hash_of(mut vm, key)?
+        },
+        _ => {
             // Equal bound methods hash alike: the receiver's identity and the function's hash.
             let .Some(func) = hash_of(mut vm, vm.heap.get(off, 0))? else { return .None }
             let bound = vm.heap.get(off, 1)
             let id = if bound.is_ref() { vm.heap.identity(bound.as_ref()).to_i64() } else { 0 }
             .Some(func ^ id * 16)
-        },
-        _ => {
-            refuse_unhashable(mut vm, v, cls)?
-            .Some(vm.heap.identity(off).to_i64() * 16 + 8)
         },
     }
 }
@@ -153,7 +159,12 @@ pub fn eq_native(mut vm: python.Vm, a: python.Value, b: python.Value) -> Option<
         }
         let x = unbox(vm, a)
         let y = unbox(vm, b)
-        if x != a || y != b { return eq_native(mut vm, x, y)? }
+        if x != a || y != b {
+            vm.enter_nested()?
+            let equal = try eq_native(mut vm, x, y)
+            vm.leave_nested()
+            return equal?
+        }
         // A user instance with no `__eq__` of a builtin container subclass compares as its base.
         if !a.is_ref() || !b.is_ref() { return .Some(false) }
         if vm.heap.kind(a.as_ref()) == .Instance || vm.heap.kind(b.as_ref()) == .Instance { return .Some(false) }
@@ -178,7 +189,10 @@ priv fn cells_equal(mut vm: python.Vm, a: u32, b: u32) -> Option<bool> fails { p
             if other != .Set && other != .Frozenset { return .Some(false) }
             if python.coll.set_len(vm, a) != python.coll.set_len(vm, b) { return .Some(false) }
             if !python.coll.sets_native(vm, a, b) { return .None }
-            return .Some(subset(mut vm, a, b)?)
+            vm.enter_nested()?
+            let equal = try subset(mut vm, a, b)
+            vm.leave_nested()
+            return .Some(equal?)
         },
         // Keys and items views compare with sets and views in the prelude.
         .View => return .None,
@@ -186,38 +200,35 @@ priv fn cells_equal(mut vm: python.Vm, a: u32, b: u32) -> Option<bool> fails { p
     }
     match kind {
         .Str => .Some(vm.heap.view(vm.heap.text(a)) == vm.heap.view(vm.heap.text(b))),
-        .Tuple | .List | .Dict => nested_eq(mut vm, python.ref(a), python.ref(b))?,
+        .Tuple | .List | .Dict | .Slice => nested_eq(mut vm, kind, a, b)?,
         .Range => range_eq(mut vm, a, b)?,
         .Method => {
             // Bound methods compare their functions by equality and receivers by identity.
             if vm.heap.get(a, 1) != vm.heap.get(b, 1) { return .Some(false) }
-            eq_native(mut vm, vm.heap.get(a, 0), vm.heap.get(b, 0))?
+            nested_eq(mut vm, kind, a, b)?
         },
         .Native => .Some(vm.heap.get(a, 0) == vm.heap.get(b, 0) && vm.heap.get(a, 1) == vm.heap.get(b, 1)),
-        .Slice => {
-            let x = python.object.new_tuple(mut vm, vm.heap.values(a).sub(0, 3))?
-            let y = python.object.new_tuple(mut vm, vm.heap.values(b).sub(0, 3))?
-            nested_eq(mut vm, x, y)?
-        },
         _ => .Some(false),
     }
 }
 
-/// The deepest nesting that one comparison or hash follows. Zig has no bound, so two equal lists that
-/// hold themselves overflow its host's stack. CPython raises as this port does.
-const MAX_NEST: u32 = 1_000
-
-/// The equality of two sequences or two dicts, one level down.
-priv fn nested_eq(mut vm: python.Vm, a: python.Value, b: python.Value) -> Option<bool> fails { python.Error } {
-    if vm.nested >= MAX_NEST { fail vm.raise_msg(.RecursionError, b"maximum recursion depth exceeded in comparison") }
-    vm.nested += 1
-    let r = if vm.heap.kind(a.as_ref()) == .Dict {
-        try dict_eq(mut vm, a.as_ref(), b.as_ref())
-    } else {
-        try seq_eq(mut vm, a, b)
+/// The equality of two cells of one kind that compare the values they hold.
+priv fn nested_eq(mut vm: python.Vm, kind: python.Kind, a: u32, b: u32) -> Option<bool> fails { python.Error } {
+    vm.enter_nested()?
+    let equal = match kind {
+        .Dict => try dict_eq(mut vm, a, b),
+        .Method => try eq_native(mut vm, vm.heap.get(a, 0), vm.heap.get(b, 0)),
+        .Slice => try slice_eq(mut vm, a, b),
+        _ => try seq_eq(mut vm, python.ref(a), python.ref(b)),
     }
-    vm.nested -= 1
-    r?
+    vm.leave_nested()
+    equal?
+}
+
+priv fn slice_eq(mut vm: python.Vm, a: u32, b: u32) -> Option<bool> fails { python.Error } {
+    let x = python.object.new_tuple(mut vm, vm.heap.values(a).sub(0, 3))?
+    let y = python.object.new_tuple(mut vm, vm.heap.values(b).sub(0, 3))?
+    seq_eq(mut vm, x, y)?
 }
 
 priv fn seq_eq(mut vm: python.Vm, a: python.Value, b: python.Value) -> Option<bool> fails { python.Error } {
@@ -1241,6 +1252,15 @@ pub fn set_compare(
 }
 
 priv fn seq_compare(
+    mut vm: python.Vm, op: python.code.CmpOp, a: python.Value, b: python.Value,
+) -> Option<python.Value> fails { python.Error } {
+    vm.enter_nested()?
+    let result = try seq_order(mut vm, op, a, b)
+    vm.leave_nested()
+    result?
+}
+
+priv fn seq_order(
     mut vm: python.Vm, op: python.code.CmpOp, a: python.Value, b: python.Value,
 ) -> Option<python.Value> fails { python.Error } {
     let x = python.must(python.coll.fast_items(vm, a)?)
