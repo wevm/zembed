@@ -302,6 +302,43 @@ priv fn abs(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { pyth
     plain(v)
 }
 
+priv fn is_real(vm: python.Vm, v: python.Value) -> bool { python.num.is_int(vm, v) || v.is_float() }
+
+/// `(x // y, x % y)` of two numbers, or none when one is no int or float.
+priv fn divmod_native(
+    mut vm: python.Vm, x0: python.Value, y0: python.Value,
+) -> Option<python.Value> fails { python.Error } {
+    let x = python.ops.unbox(vm, x0)
+    let y = python.ops.unbox(vm, y0)
+    if !is_real(vm, x) || !is_real(vm, y) { return .None }
+    if x.is_float() || y.is_float() {
+        let fx = if x.is_float() { x.as_float() } else { python.num.to_float(mut vm, x)? }
+        let fy = if y.is_float() { y.as_float() } else { python.num.to_float(mut vm, y)? }
+        if fy == 0.0 { fail vm.raise_msg(.ZeroDivisionError, b"division by zero") }
+        let floats = vm.vals([
+            python.float(python.num.float_floor_div(fx, fy)), python.float(python.num.float_mod(fx, fy)),
+        ])
+        return .Some(python.object.new_tuple(mut vm, floats)?)
+    }
+    if python.num.to_i64(vm, y) == .Some(0) { fail vm.raise_msg(.ZeroDivisionError, b"division by zero") }
+    let bx = python.must(python.num.view_(mut vm, x))
+    let by = python.must(python.num.view_(mut vm, y))
+    let dm = python.num.divmod(mut vm, bx, by)?
+    let ints = vm.vals([dm.q, dm.r])
+    .Some(python.object.new_tuple(mut vm, ints)?)
+}
+
+priv fn divmod(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"divmod", 2, 2)?
+    let x = a.at(vm, 0)
+    let y = a.at(vm, 1)
+    if python.ops.is_builtin(vm, x) && python.ops.is_builtin(vm, y) {
+        if divmod_native(mut vm, x, y)? is .Some(r) { return r }
+    }
+    let args = vm.vals([x, y])
+    fail vm.prelude_tail(b"_divmod", args)
+}
+
 priv fn chr(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     python.natives.arity(mut vm, a, b"chr", 1, 1)?
     let v = python.ops.unbox(vm, a.at(vm, 0))
@@ -387,6 +424,7 @@ pub fn native(mut vm: python.Vm, id: u32, a: python.call.Args) -> python.Value f
         31 => bool_new(mut vm, a)?,
         39 => float_new(mut vm, a)?,
         72 => abs(mut vm, a)?,
+        73 => divmod(mut vm, a)?,
         76 => chr(mut vm, a)?,
         77 => ord(mut vm, a)?,
         78 => base_text(mut vm, a, b"hex", 16, b"0x")?,

@@ -161,6 +161,34 @@ priv fn fn_field(mut vm: python.Vm, a: python.call.Args, field: u32) -> python.V
     vm.heap.get(f.as_ref(), field)
 }
 
+priv fn function_get(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    let obj = if a.count() > 1 { a.at(vm, 1) } else { python.NONE }
+    if obj == python.NONE { return a.at(vm, 0) }
+    python.object.bind_method(mut vm, a.at(vm, 0), obj)?
+}
+
+/// `send(value)`, and `__next__` with None: resumes the generator, whose frame the machine enters.
+priv fn gen_resume(
+    mut vm: python.Vm, a: python.call.Args, value: python.Value,
+) -> python.Value fails { python.Error } {
+    let .Some(frame) = python.call.resume_gen(mut vm, a.at(vm, 0).as_ref(), value)? else {
+        fail vm.raise_with(.StopIteration, python.Vals { at: 0, n: 0 })
+    }
+    vm.tail_frame = frame
+    fail .TailCall
+}
+
+priv fn gen_send(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    if !is_kind(vm, a.at(vm, 0), .Generator) { fail vm.type_error(b"descriptor requires a generator") }
+    python.natives.method_arity(mut vm, a, b"send", 1, 1)?
+    gen_resume(mut vm, a, a.at(vm, 1))?
+}
+
+priv fn gen_next(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    if !is_kind(vm, a.at(vm, 0), .Generator) { fail vm.type_error(b"descriptor requires a generator") }
+    gen_resume(mut vm, a, python.NONE)?
+}
+
 priv fn gen_repr(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     let g = a.at(vm, 0)
     if !is_kind(vm, g, .Generator) { fail vm.type_error(b"descriptor requires a generator") }
@@ -211,6 +239,41 @@ priv fn property_init(mut vm: python.Vm, a: python.call.Args) -> python.Value fa
     if doc == python.NONE && is_kind(vm, fget, .Function) { doc = vm.heap.get(fget.as_ref(), python.FN_DOC) }
     vm.heap.set(p, 3, doc)
     python.NONE
+}
+
+/// Calls the function in slot `slot` of a property, or raises that the property has no `what`.
+priv fn property_call(
+    mut vm: python.Vm, a: python.call.Args, slot: u32, what: [u8], args: python.Vals,
+) -> python.Value fails { python.Error } {
+    let f = vm.heap.get(a.at(vm, 0).as_ref(), slot)
+    if f == python.NONE {
+        let message = python.cat([b"property has no ", what])
+        fail vm.raise_msg(.AttributeError, message)
+    }
+    fail vm.tail_call(f, args, python.NONE)
+}
+
+priv fn property_get(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    if a.count() < 2 || a.at(vm, 1) == python.NONE { return a.at(vm, 0) }
+    let args = vm.vals([a.at(vm, 1)])
+    property_call(mut vm, a, 0, b"getter", args)?
+}
+
+priv fn property_set(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    let args = vm.vals([a.at(vm, 1), a.at(vm, 2)])
+    property_call(mut vm, a, 1, b"setter", args)?
+}
+
+priv fn property_delete(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    let args = vm.vals([a.at(vm, 1)])
+    property_call(mut vm, a, 2, b"deleter", args)?
+}
+
+priv fn classmethod_get(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    let f = vm.heap.get(a.at(vm, 0).as_ref(), 0)
+    let owner = if a.count() > 2 { a.at(vm, 2) } else { python.NONE }
+    if owner == python.NONE { owner = python.ref(python.object.class_of(vm, a.at(vm, 1))) }
+    python.object.bind_method(mut vm, f, owner)?
 }
 
 priv fn property_set_name(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
@@ -362,17 +425,27 @@ pub fn native(mut vm: python.Vm, id: u32, a: python.call.Args) -> python.Value f
         14 => exc_dict(mut vm, a)?,
         19 => key_error_str(mut vm, a)?,
         20 => stop_value(mut vm, a)?,
+        24 => function_get(mut vm, a)?,
         26 => fn_field(mut vm, a, python.FN_NAME)?,
         27 => fn_field(mut vm, a, python.FN_QUALNAME)?,
         31 => fn_field(mut vm, a, python.FN_GLOBALS)?,
-        76 => gen_repr(mut vm, a)?,
+        34 => fn_field(mut vm, a, python.FN_MODULE)?,
+        71 | 84 | 95 => gen_send(mut vm, a)?,
+        74 => gen_next(mut vm, a)?,
+        75 => a.at(vm, 0),
+        76 | 87 | 94 => gen_repr(mut vm, a)?,
         103 => property_new(mut vm, a)?,
         105 => property_init(mut vm, a)?,
+        106 | 119 => property_get(mut vm, a)?,
+        107 | 120 => property_set(mut vm, a)?,
+        108 | 121 => property_delete(mut vm, a)?,
         127 => property_set_name(mut vm, a)?,
         128 => wrapper_new(mut vm, a, .Staticmethod, b"staticmethod")?,
         129 | 136 => python.NONE,
+        130 | 131 | 132 | 138 | 139 => vm.heap.get(a.at(vm, 0).as_ref(), 0),
         134 | 141 => wrapped_dict(mut vm, a)?,
         135 => wrapper_new(mut vm, a, .Classmethod, b"classmethod")?,
+        137 => classmethod_get(mut vm, a)?,
         178 => unbound(mut vm, a)?,
         209 => sum_items(mut vm, a)?,
         214 => traceback_entries(mut vm, a)?,
