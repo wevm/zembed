@@ -1,0 +1,356 @@
+// How the hot loop enters and leaves frames, from the `quick` handlers of src/python/vm.zig at
+// 540b43a6: calls of plain functions and classes, returns, operators that call a method, properties
+// and generators.
+//
+// Each function returns none or false for a case that the slow path must decide, and changes
+// nothing then. On success the frame that was left holds its program counter and stack pointer, and
+// `Roots.frame` names the frame that runs.
+namespace python
+
+/// The flags of a code object whose call packs arguments or makes a generator.
+const PACKS: u32 = python.code.FLAGS_VARARGS | python.code.FLAGS_VARKEYWORDS | python.code.FLAGS_GENERATOR
+    | python.code.FLAGS_COROUTINE | python.code.FLAGS_ASYNC_GENERATOR
+/// The bytes of a cell object, which holds one value.
+const CELL_SIZE: u32 = HEADER_SIZE + 8
+const PLAIN_CALL: Value = int(Mode.Call.tag().to_i64())
+
+/// Enters `func` with the arguments `args` from the window `w`, whose stack drops to `base` and
+/// which resumes at `next`.
+@inline(always)
+pub fn Vm.enter_function(mut vm: Vm, w: Window, func: u32, args: Vals, base: u64, next: u64) -> Option<Window> {
+    let parts = vm.cell_values(func)
+    // A `__code__` assignment stores any value, so the kind of the code is checked.
+    let code = vm.heap.at(parts, FN_CODE)
+    if !code.is_ref() || vm.heap.kind(Vm.ref_of(code)) != .Code { return .None }
+    let owner = Vm.ref_of(code)
+    let layout = vm.code_layout(vm.cell_values(owner))
+    if layout.flags & PACKS != 0 || layout.kwonly != 0 || args.n > layout.argcount { return .None }
+    let defaults = NO_VALS
+    if args.n < layout.argcount {
+        let .Some(last) = vm.last_defaults(vm.heap.at(parts, FN_DEFAULTS), layout.argcount - args.n) else { return .None }
+        defaults = last
+    }
+    // The cells come first, so a frame that does not fit drops them with it.
+    let top = vm.heap.top
+    let cells: u32 = 0
+    if layout.ncells != 0 {
+        let .Some(first) = vm.new_cells(layout.ncells) else { return .None }
+        cells = first
+    }
+    let .Some(frame) = vm.push_frame(owner, layout, vm.heap.at(parts, FN_GLOBALS), args, defaults) else {
+        vm.heap.top = top
+        return .None
+    }
+    let vals = vm.cell_values(frame)
+    if cells != 0 { vm.bind_cells(owner, vals, layout, cells) }
+    let closure = vm.heap.at(parts, FN_CLOSURE)
+    if closure != NONE {
+        let free = vm.tuple_values(Vm.ref_of(closure))
+        let at = layout.cells_base + layout.ncells
+        vm.copy_values(vals.sub(at, at + free.n), free)
+    }
+    w.save(mut vm, next, base)
+    assert vm.throw_into == NONE
+    vm.heap.put(vals, F_BACK, Vm.make_ref(vm.roots.frame))
+    vm.roots.frame = frame
+    vm.depth += 1
+    .Some(vm.window_of(owner, vals))
+}
+
+/// `enter_function` for the callers whose own work costs more than the call.
+@inline(never)
+priv fn Vm.enter_method(mut vm: Vm, w: Window, func: u32, args: Vals, base: u64, next: u64) -> bool {
+    vm.enter_function(w, func, args, base, next).is_some()
+}
+
+/// The last `missing` defaults of a function. A `__defaults__` assignment stores any value.
+@inline(always)
+priv fn Vm.last_defaults(vm: Vm, defaults: Value, missing: u32) -> Option<Vals> {
+    if !defaults.is_ref() || vm.heap.kind(Vm.ref_of(defaults)) != .Tuple { return .None }
+    let items = vm.tuple_values(Vm.ref_of(defaults))
+    if items.n < missing { return .None }
+    .Some(items.from(items.n - missing))
+}
+
+/// Allocates `n` empty cells side by side and returns the first.
+priv fn Vm.new_cells(mut vm: Vm, n: u32) -> Option<u32> {
+    if n > 8 { return .None }
+    let first = vm.heap.top
+    for _ in 0..n {
+        let .Some(cell) = vm.heap.try_bump(.Cell, vm.class(.Cell), CELL_SIZE) else {
+            vm.heap.top = first
+            return .None
+        }
+        vm.heap.put_value(cell + HEADER_SIZE, EMPTY)
+    }
+    .Some(first)
+}
+
+/// Stores the new cells from `first` on in the frame `vals` and moves each parameter that is a cell
+/// variable into its cell, as `call.fillCells` does.
+priv fn Vm.bind_cells(mut vm: Vm, code: u32, vals: Vals, layout: python.code.Layout, first: u32) {
+    let params = vm.heap.at(vm.cell_values(code), C_CELL_PARAMS)
+    let starts = if params == NONE { NO_BYTES } else { vm.cell_bytes(Vm.ref_of(params)) }
+    for i in 0..layout.ncells {
+        let cell = first + i * CELL_SIZE
+        if starts.n >= (i + 1) * 4 {
+            let param = vm.heap.read_i32(starts, i * 4)
+            if param >= 0 {
+                vm.heap.put_value(cell + HEADER_SIZE, vm.heap.at(vals, layout.locals_base + param.to_u32()))
+            }
+        }
+        vm.heap.put(vals, layout.cells_base + i, Vm.make_ref(cell))
+    }
+}
+
+/// A frame of the code object `code` with its parameters bound to `args` and then `defaults`, as
+/// `call.newFrame` and `call.bind` build it with the mode `Call`.
+@inline(always)
+priv fn Vm.push_frame(
+    mut vm: Vm, code: u32, layout: python.code.Layout, globals: Value, args: Vals, defaults: Vals,
+) -> Option<u32> {
+    let size = HEADER_SIZE + layout.frame_size * 8
+    let class = vm.class(.Frame)
+    let frame = vm.heap.take_frame(size, class) ?? vm.heap.try_bump(.Frame, class, size)?
+    let vals = Vals { at: frame + HEADER_SIZE, n: layout.frame_size }
+    // The fields from `F_CODE` to `F_TPC`, in order.
+    vm.heap.put_head(vals, [
+        Vm.make_ref(code), globals, NONE, NONE, int(0), int(layout.stack_base.to_i64()), int(0), PLAIN_CALL,
+        int(0), NONE, NONE, int(AT_RESUME.to_i64()), int(0),
+    ])
+    // The parameters take the arguments and then the defaults, and every other value below the
+    // stack starts empty.
+    let locals = layout.locals_base
+    let bound = locals + args.n + defaults.n
+    assert F_HEAD <= locals
+    assert bound <= layout.stack_base
+    for i in F_HEAD..locals { vm.heap.put(vals, i, EMPTY) }
+    for i in 0..args.n { vm.heap.put(vals, locals + i, vm.heap.at(args, i)) }
+    for i in 0..defaults.n { vm.heap.put(vals, locals + args.n + i, vm.heap.at(defaults, i)) }
+    for i in bound..layout.stack_base { vm.heap.put(vals, i, EMPTY) }
+    .Some(frame)
+}
+
+/// Copies a few values between runs of one length that do not overlap.
+@inline(always)
+pub fn Vm.copy_values(mut vm: Vm, dst: Vals, src: Vals) {
+    assert dst.n == src.n
+    for i in 0..src.n { vm.heap.put(dst, i, vm.heap.at(src, i)) }
+}
+
+/// Leaves the frame of `w` with `value` and returns what its caller pushes, with the count of values
+/// that it replaces in `replaced`.
+@inline(always)
+pub fn Vm.leave(mut vm: Vm, w: Window, value: Value, mut replaced: u64) -> Option<Value> {
+    if w.at(vm, F_GEN.to_u64()) != NONE { return .None }
+    let mode = w.at(vm, F_MODE.to_u64())
+    let result = value
+    if mode != PLAIN_CALL { result = vm.protocol_result(w, mode_at(mode.as_small().to_u32()), value, mut replaced)? }
+    let back = w.at(vm, F_BACK.to_u64())
+    if back == NONE { return .None }
+    let frame = vm.roots.frame
+    w.put(mut vm, F_BACK.to_u64(), NONE)
+    vm.roots.frame = Vm.ref_of(back)
+    vm.depth -= 1
+    vm.reclaim_left(frame, w.count)
+    .Some(result)
+}
+
+/// The result of a frame that a protocol entered. An `__init__` frame returns its instance, and
+/// `deliver` raises for any value but None. A `First` frame's result replaces the operands, and
+/// NotImplemented goes on with the protocol in `deliver`. A `Hash` frame returns the hash of its
+/// result, when that is its own hash.
+priv fn Vm.protocol_result(vm: Vm, w: Window, mode: Mode, value: Value, mut replaced: u64) -> Option<Value> {
+    match mode {
+        .Init => if value == NONE { .Some(w.at(vm, F_EXTRA.to_u64())) } else { .None },
+        .First => {
+            if value == NOT_IMPLEMENTED { return .None }
+            replaced = 2
+            .Some(value)
+        },
+        .Hash => {
+            if value == int(-1) { return .Some(int(-2)) }
+            if value.is_small() { return .Some(value) }
+            // An exact int that fits a machine word is its own hash, as `ops.hashResult` has it.
+            if !value.is_ref() || vm.heap.kind(Vm.ref_of(value)) != .Bigint { return .None }
+            if vm.heap.cls(Vm.ref_of(value)) != vm.class(.Int) || python.num.to_i64(vm, value).is_none() { return .None }
+            .Some(value)
+        },
+        _ => .None,
+    }
+}
+
+/// `reclaim` for a frame of `count` values that belongs to no generator.
+@inline(always)
+priv fn Vm.reclaim_left(mut vm: Vm, frame: u32, count: u32) {
+    if vm.tail_frame != 0 { return }
+    assert vm.heap.kind(frame) == .Frame
+    if vm.heap.flags(frame) & ESCAPED != 0 || vm.heap.id(frame) != 0 { return }
+    if frame + HEADER_SIZE + count * 8 == vm.heap.top {
+        vm.heap.top = frame
+    } else {
+        vm.heap.keep_frame(frame)
+    }
+}
+
+/// `len(x)` of a builtin container, as the native computes it.
+pub fn Vm.quick_len(vm: Vm, native: u32, args: Vals) -> Option<Value> {
+    if args.n != 1 { return .None }
+    let parts = vm.cell_values(native)
+    if vm.heap.at(parts, 1) != EMPTY || !python.natives.is_len(vm.heap.at(parts, 0).as_small().to_u32()) { return .None }
+    small_u(python.ops.len(vm, vm.heap.at(args, 0))?)
+}
+
+/// Calls the class at `base` when its `__new__` is `object.__new__` and its `__init__` is a Python
+/// function, as `call.callClassInner` does. The new instance replaces the class on the stack, so it
+/// and the arguments are what `__init__` takes.
+pub fn Vm.enter_init(mut vm: Vm, w: Window, cls: u32, base: u64, pc: u64, sp: u64) -> bool {
+    let .Some(init) = vm.cached_init(cls, w.owner, pc.to_u32()) else { return false }
+    // A class's own class changes without a change to a class's dict, so a hit checks it again.
+    if vm.heap.cls(cls) != vm.class(.Type) { return false }
+    let top = vm.heap.top
+    let .Ok(instance) = try python.object.new_instance(mut vm, cls) else { return false }
+    w.put(mut vm, base, instance)
+    if !vm.enter_method(w, Vm.ref_of(init), w.range(base, sp), base, pc + 8) {
+        vm.heap.top = top
+        w.put(mut vm, base, ref(cls))
+        return false
+    }
+    let vals = vm.cell_values(vm.roots.frame)
+    vm.heap.put(vals, F_MODE, int(Mode.Init.tag().to_i64()))
+    vm.heap.put(vals, F_EXTRA, instance)
+    true
+}
+
+/// Runs an instruction that an arm of the loop declined and that enters a frame: an operator on two
+/// instances, a loop over a generator, a `send` or a property. Returns the fuel it charges, or 0.
+@inline(never)
+pub fn Vm.framed(mut vm: Vm, op: python.code.Op, w: Window, pc: u64, sp: u64, arg: u32) -> u64 {
+    match op {
+        .BinaryOp | .InplaceOp | .CompareOp => if vm.enter_operator(op, w, pc, sp, arg.to_u8()) { 2 } else { 0 },
+        .ForIter => {
+            let it = w.at(vm, sp.wrapping_sub(1))
+            if !vm.is_generator(it) || vm.heap.cls(Vm.ref_of(it)) != vm.class(.Generator) { return 0 }
+            if vm.resume(w, Vm.ref_of(it), NONE, .Iternext, arg, pc, sp) { 2 } else { 0 }
+        },
+        .Send => {
+            let it = w.at(vm, sp.wrapping_sub(2))
+            if !vm.is_generator(it) { return 0 }
+            let sent = w.at(vm, sp.wrapping_sub(1))
+            if vm.resume(w, Vm.ref_of(it), sent, .Send, arg, pc, sp - 1) { 1 } else { 0 }
+        },
+        .LoadAttr => if vm.enter_property(w, pc, sp) { 2 } else { 0 },
+        _ => 0,
+    }
+}
+
+@inline(always)
+priv fn Vm.is_generator(vm: Vm, v: Value) -> bool { v.is_ref() && vm.heap.kind(Vm.ref_of(v)) == .Generator }
+
+/// Enters the getter of the property that the site of a `load_attr` found, as `object.getAttr`
+/// prepares it.
+priv fn Vm.enter_property(mut vm: Vm, w: Window, pc: u64, sp: u64) -> bool {
+    let o = w.at(vm, sp.wrapping_sub(1))
+    if !o.is_ref() || vm.depth >= MAX_DEPTH || vm.heap.kind(Vm.ref_of(o)) != .Instance { return false }
+    let .Some(site) = vm.attr_site(w.owner, pc.to_u32(), vm.heap.cls(Vm.ref_of(o))) else { return false }
+    if site.where_ != .Property { return false }
+    // The getter is read at each hit, since `property.__init__` may run again.
+    let getter = vm.heap.at(vm.cell_values(Vm.ref_of(site.key)), 0)
+    if !getter.is_ref() || vm.heap.kind(Vm.ref_of(getter)) != .Function { return false }
+    vm.enter_method(w, Vm.ref_of(getter), w.range(sp - 1, sp), sp - 1, pc + 8)
+}
+
+/// Resumes the generator `gen` with the value `sent`, as `call.resumeGen` and `enter` do, from the
+/// window `w` with its stack at `sp`. The slow path takes a generator that runs or ended, that
+/// refuses the value, or that stopped inside a block, whose exception state `call.enterExcState`
+/// moves.
+priv fn Vm.resume(mut vm: Vm, w: Window, gen: u32, sent: Value, mode: Mode, target: u32, pc: u64, sp: u64) -> bool {
+    assert vm.throw_into == NONE
+    let state_of = vm.cell_values(gen)
+    let state = vm.heap.at(state_of, python.call.G_STATE).as_small()
+    let fresh = state == python.call.CREATED
+    if !fresh && state != python.call.SUSPENDED { return false }
+    if fresh && sent != NONE { return false }
+    let frame = Vm.ref_of(vm.heap.at(state_of, python.call.G_FRAME))
+    let vals = vm.cell_values(frame)
+    if vm.heap.at(vals, F_BP) != int(0) { return false }
+    w.save(mut vm, pc + 8, sp)
+    if !fresh {
+        let top = vm.heap.at(vals, F_SP).as_small()
+        vm.heap.put(vals, top.to_u32(), sent)
+        vm.heap.put(vals, F_SP, int(top + 1))
+    }
+    vm.heap.put(state_of, python.call.G_STATE, int(python.call.RUNNING))
+    vm.heap.put(vals, F_MODE, int(mode.tag().to_i64()))
+    vm.heap.put(vals, F_ARG, int(target.to_i64()))
+    vm.heap.put(vals, F_BACK, Vm.make_ref(vm.roots.frame))
+    vm.roots.frame = frame
+    vm.depth += 1
+    true
+}
+
+/// Suspends a generator's frame outside any block at a `yield`, as `call.yieldValue` does, and
+/// returns the value that its caller pushes.
+pub fn Vm.suspend(mut vm: Vm, w: Window, pc: u64, sp: u64) -> Option<Value> {
+    let gen = w.at(vm, F_GEN.to_u64())
+    let back = w.at(vm, F_BACK.to_u64())
+    if gen == NONE || back == NONE || w.at(vm, F_BP.to_u64()) != int(0) { return .None }
+    let frame = vm.roots.frame
+    let value = w.at(vm, sp.wrapping_sub(1))
+    w.save(mut vm, pc + 8, sp - 1)
+    vm.heap.put(vm.cell_values(Vm.ref_of(gen)), python.call.G_STATE, int(python.call.SUSPENDED))
+    // A resumed generator reports a new call and a new return to tracing.
+    vm.heap.set_flags(frame, vm.heap.flags(frame) & ~(TRACED_CALL | TRACED_RET))
+    w.put(mut vm, F_BACK.to_u64(), NONE)
+    vm.roots.frame = Vm.ref_of(back)
+    vm.depth -= 1
+    .Some(value)
+}
+
+/// Enters the method that a binary operator, an inplace operator or a comparison on two instances of
+/// one Python class calls first, when it is a plain function, as `ops.binaryFirst` and
+/// `ops.compareFirst` do. Its frame runs in the mode `First` above the operands.
+priv fn Vm.enter_operator(mut vm: Vm, op: python.code.Op, w: Window, pc: u64, sp: u64, operator: u8) -> bool {
+    let a = w.at(vm, sp.wrapping_sub(2))
+    let b = w.at(vm, sp.wrapping_sub(1))
+    if !a.is_ref() || !b.is_ref() || vm.depth >= MAX_DEPTH { return false }
+    let cls = vm.heap.cls(Vm.ref_of(a))
+    if vm.heap.kind(Vm.ref_of(a)) != .Instance || vm.heap.cls(Vm.ref_of(b)) != cls { return false }
+    if python.object.is_builtin_class(vm, cls) { return false }
+    let .Some((method, first)) = vm.operator_method(op, operator, cls) else { return false }
+    if !vm.enter_method(w, Vm.ref_of(method), w.range(sp - 2, sp), sp, pc + 8) { return false }
+    let vals = vm.cell_values(vm.roots.frame)
+    vm.heap.put(vals, F_MODE, int(Mode.First.tag().to_i64()))
+    vm.heap.put(vals, F_ARG, int(first.to_i64()))
+    true
+}
+
+/// The plain function that the operator calls first and its `ops.first_arg`.
+priv fn Vm.operator_method(mut vm: Vm, op: python.code.Op, o: u8, cls: u32) -> Option<(Value, u32)> {
+    if op == .CompareOp {
+        let method = vm.plain_method(cls, vm.name(python.ops.CMP_NAMES[o][0]))?
+        return .Some((method, python.ops.first_arg(true, o, false, 2)))
+    }
+    // An inplace method comes first, and a class without one takes stage 3 as well.
+    if op == .InplaceOp {
+        let .Ok(name) = try vm.static_name(python.ops.BIN_NAMES[o][2]) else { return .None }
+        let .Ok(found) = try python.object.lookup_class(mut vm, cls, name) else { return .None }
+        if found is .Some(method) {
+            if method != NONE {
+                if !method.is_ref() || vm.heap.kind(Vm.ref_of(method)) != .Function { return .None }
+                return .Some((method, python.ops.first_arg(false, o, true, 1)))
+            }
+        }
+    }
+    let .Ok(name) = try vm.static_name(python.ops.BIN_NAMES[o][0]) else { return .None }
+    let method = vm.plain_method(cls, name)?
+    .Some((method, python.ops.first_arg(false, o, op == .InplaceOp, 3)))
+}
+
+/// The attribute `key` of the class `cls` when it is a plain function.
+pub fn Vm.plain_method(mut vm: Vm, cls: u32, key: Value) -> Option<Value> {
+    let .Ok(found) = try python.object.lookup_class(mut vm, cls, key) else { return .None }
+    let method = found?
+    if !method.is_ref() || vm.heap.kind(Vm.ref_of(method)) != .Function { return .None }
+    .Some(method)
+}

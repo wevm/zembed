@@ -37,9 +37,7 @@ pub fn tuple_items(vm: python.Vm, t: u32) -> python.Vals {
 }
 
 pub fn new_tuple(mut vm: python.Vm, items: python.Vals) -> python.Value fails { python.Error } {
-    if items.n == 0 && vm.roots.empty_tuple != 0 {
-        return python.ref(vm.roots.empty_tuple)
-    }
+    if items.n == 0 && vm.roots.empty_tuple != 0 { return python.ref(vm.roots.empty_tuple) }
     let t = vm.heap.alloc_values(.Tuple, vm.class(.Tuple), items.n, python.NONE)?
     vm.heap.copy_vals(vm.heap.values(t), items)
     python.ref(t)
@@ -65,9 +63,7 @@ pub fn module_dict(vm: python.Vm, m: u32) -> u32 {
 
 @inline
 pub fn class_of(vm: python.Vm, v: python.Value) -> u32 {
-    if v.is_float() {
-        return vm.class(.Float)
-    }
+    if v.is_float() { return vm.class(.Float) }
     match python.must(v.tag_of()) {
         .Int => vm.class(.Int),
         .Boolean => vm.class(.Bool),
@@ -111,15 +107,11 @@ pub fn mro(vm: python.Vm, cls: u32) -> python.Vals {
 }
 
 pub fn is_subclass(vm: python.Vm, cls: u32, base: u32) -> bool {
-    if cls == base {
-        return true
-    }
+    if cls == base { return true }
     let items = mro(vm, cls)
     for i: u32 in 0..items.n {
         let c = vm.heap.at(items, i)
-        if c.as_ref() == base {
-            return true
-        }
+        if c.as_ref() == base { return true }
     }
     false
 }
@@ -136,9 +128,7 @@ pub fn is_class(vm: python.Vm, v: python.Value) -> bool {
 pub fn lookup_class(mut vm: python.Vm, cls: u32, key: python.Value) -> Option<python.Value> fails { python.Error } {
     let cached = key.is_ref() && vm.heap.kind(key.as_ref()) == .Str
         && vm.heap.flags(key.as_ref()) & python.INTERNED != 0
-    if !cached {
-        return lookup_mro(mut vm, cls, key)?
-    }
+    if !cached { return lookup_mro(mut vm, cls, key)? }
     let name = key.as_ref()
     // Two ways per set: a hit in either answers, and a miss moves the first way's entry to
     // the second, so two lookups that share a set both stay.
@@ -190,37 +180,25 @@ pub fn inline_base(vm: python.Vm, cls: u32) -> u32 {
 
 /// The attribute count of an instance whose attributes are inline, or null.
 pub fn inline_count(vm: python.Vm, off: u32) -> Option<u32> {
-    if vm.heap.kind(off) != .Instance {
-        return .None
-    }
+    if vm.heap.kind(off) != .Instance { return .None }
     let f0 = vm.heap.get(off, 0)
-    if !f0.is_small() {
-        return .None
-    }
+    if !f0.is_small() { return .None }
     .Some(f0.as_small().to_u32())
 }
 
 /// The shared keys of a class's inline instances, oldest first.
 pub fn shared_keys(vm: python.Vm, cls: u32) -> python.Vals {
     let l = vm.heap.get(cls, python.K_KEYS)
-    if l == python.NONE {
-        return python.Vals { at: 0, n: 0 }
-    }
+    if l == python.NONE { return python.NO_VALS }
     python.coll.list_items(vm, l.as_ref())
 }
 
 /// Whether the shared key `k`, an interned string, names the attribute `key`, an exact string.
 priv fn same_key(mut vm: python.Vm, k: python.Value, key: python.Value) -> bool {
-    if k == key {
-        return true
-    }
-    if vm.heap.flags(key.as_ref()) & python.INTERNED != 0 {
-        return false
-    }
-    if python.text.hash_str(mut vm, k.as_ref()) != python.text.hash_str(mut vm, key.as_ref()) {
-        return false
-    }
-    std.bytes.eq(vm.heap.view(python.text.slice(vm, k)), vm.heap.view(python.text.slice(vm, key)))
+    if k == key { return true }
+    if vm.heap.flags(key.as_ref()) & python.INTERNED != 0 { return false }
+    if python.text.hash_str(mut vm, k.as_ref()) != python.text.hash_str(mut vm, key.as_ref()) { return false }
+    vm.heap.view(python.text.slice(vm, k)) == vm.heap.view(python.text.slice(vm, key))
 }
 
 /// The position of `key`, an exact string, among the first `n` shared keys of `cls`.
@@ -231,19 +209,13 @@ priv fn key_index(mut vm: python.Vm, cls: u32, n: u32, key: python.Value) -> Opt
     let items = keys.sub(0, n)
     for i: u32 in 0..items.n {
         let k = vm.heap.at(items, i)
-        if k == key {
-            return .Some(i)
-        }
+        if k == key { return .Some(i) }
     }
-    if vm.heap.flags(key.as_ref()) & python.INTERNED != 0 {
-        return .None
-    }
+    if vm.heap.flags(key.as_ref()) & python.INTERNED != 0 { return .None }
     let items = keys.sub(0, n)
     for i: u32 in 0..items.n {
         let k = vm.heap.at(items, i)
-        if same_key(mut vm, k, key) {
-            return .Some(i)
-        }
+        if same_key(mut vm, k, key) { return .Some(i) }
     }
     .None
 }
@@ -253,18 +225,14 @@ priv fn key_index(mut vm: python.Vm, cls: u32, n: u32, key: python.Value) -> Opt
 /// An instance that outgrows them raises the count for later instances.
 priv fn inline_cap(mut vm: python.Vm, cls: u32) -> u32 fails { python.Error } {
     let known = vm.heap.get(cls, python.K_INLINE_CAP)
-    if known.is_small() {
-        return known.as_small().to_u32()
-    }
+    if known.is_small() { return known.as_small().to_u32() }
     let n: u32 = 0
     let items = mro(vm, cls)
     for i: u32 in 0..items.n {
         let c = vm.heap.at(items, i)
         let d = vm.heap.get(c.as_ref(), python.K_DICT).as_ref()
         let .Some(init) = python.coll.dict_get(mut vm, d, vm.name(.Init))? else { continue }
-        if !is_kind(vm, init, .Function) {
-            continue
-        }
+        if !is_kind(vm, init, .Function) { continue }
         n += stored_names(vm, vm.heap.get(init.as_ref(), python.FN_CODE).as_ref())
     }
     n = std.num.min(n, MAX_INLINE)
@@ -332,7 +300,7 @@ priv fn materialize(mut vm: python.Vm, off: u32) -> u32 fails { python.Error } {
 priv fn add_shared_key(mut vm: python.Vm, cls: u32, key: python.Value) -> python.Value fails { python.Error } {
     let k = python.text.intern_at(mut vm, python.text.slice(vm, key))?
     if vm.heap.get(cls, python.K_KEYS) == python.NONE {
-        let l = python.coll.new_list(mut vm, python.Vals { at: 0, n: 0 })?
+        let l = python.coll.new_list(mut vm, python.NO_VALS)?
         vm.heap.set(cls, python.K_KEYS, l)
     }
     python.coll.list_append(mut vm, vm.heap.get(cls, python.K_KEYS).as_ref(), k)?
@@ -348,9 +316,7 @@ priv fn inline_store(
 ) -> bool fails { python.Error } {
     let n = python.must(inline_count(vm, off))
     let cls = vm.heap.cls(off)
-    if !python.text.is_exact_str(vm, key) {
-        return false
-    }
+    if !python.text.is_exact_str(vm, key) { return false }
     let base = inline_base(vm, cls)
     if key_index(mut vm, cls, n, key) is .Some(at) {
         vm.heap.set(off, base + at, value)
@@ -363,9 +329,7 @@ priv fn inline_store(
     }
     let keys = shared_keys(vm, cls)
     if n < keys.n {
-        if !same_key(mut vm, vm.heap.at(keys, n), key) {
-            return false
-        }
+        if !same_key(mut vm, vm.heap.at(keys, n), key) { return false }
     } else {
         assert n == keys.n
         let _ = add_shared_key(mut vm, cls, key)?
@@ -379,9 +343,7 @@ priv fn inline_store(
 pub fn instance_get(
     mut vm: python.Vm, obj: python.Value, key: python.Value,
 ) -> Option<python.Value> fails { python.Error } {
-    if !obj.is_ref() {
-        return .None
-    }
+    if !obj.is_ref() { return .None }
     let off = obj.as_ref()
     if inline_count(vm, off) is .Some(n) {
         if python.text.is_exact_str(vm, key) {
@@ -402,9 +364,7 @@ pub fn instance_delete(mut vm: python.Vm, obj: python.Value, key: python.Value) 
         if inline_count(vm, obj.as_ref()) is .Some(n) {
             let off = obj.as_ref()
             let cls = vm.heap.cls(off)
-            if python.text.is_exact_str(vm, key) && key_index(mut vm, cls, n, key).is_none() {
-                return .Some(false)
-            }
+            if python.text.is_exact_str(vm, key) && key_index(mut vm, cls, n, key).is_none() { return .Some(false) }
             let _ = materialize(mut vm, off)?
         }
     }
@@ -415,21 +375,15 @@ pub fn instance_delete(mut vm: python.Vm, obj: python.Value, key: python.Value) 
 /// Gives an inline instance a dict before its class changes, since its shared keys belong
 /// to the old class.
 pub fn detach_keys(mut vm: python.Vm, obj: python.Value) fails { python.Error } {
-    if !obj.is_ref() {
-        return
-    }
-    if inline_count(vm, obj.as_ref()).is_none() {
-        return
-    }
+    if !obj.is_ref() { return }
+    if inline_count(vm, obj.as_ref()).is_none() { return }
     let _ = materialize(mut vm, obj.as_ref())?
     assert inline_count(vm, obj.as_ref()).is_none()
 }
 
 /// The instance dict of an object, or null when it has none or keeps its attributes inline.
 pub fn instance_dict(vm: python.Vm, v: python.Value) -> Option<u32> {
-    if !v.is_ref() {
-        return .None
-    }
+    if !v.is_ref() { return .None }
     let off = v.as_ref()
     let hd = off
     let d = match vm.heap.kind(hd) {
@@ -438,16 +392,12 @@ pub fn instance_dict(vm: python.Vm, v: python.Value) -> Option<u32> {
         .Exception => vm.heap.get(off, EX_DICT),
         .Class => vm.heap.get(off, python.K_DICT),
         _ => if vm.heap.flags(hd) & python.HAS_DICT != 0 {
-            if dict_hidden(vm, off) {
-                return .None
-            }
+            if dict_hidden(vm, off) { return .None }
             let all_ = vm.heap.values(off)
             vm.heap.at(all_, all_.n - 1)
         } else { return .None },
     }
-    if !d.is_ref() {
-        return .None
-    }
+    if !d.is_ref() { return .None }
     .Some(d.as_ref())
 }
 
@@ -460,20 +410,12 @@ priv fn dict_hidden(vm: python.Vm, off: u32) -> bool {
 }
 
 pub fn ensure_dict(mut vm: python.Vm, v: python.Value) -> Option<u32> fails { python.Error } {
-    if instance_dict(vm, v) is .Some(d) {
-        return .Some(d)
-    }
-    if !v.is_ref() {
-        return .None
-    }
+    if instance_dict(vm, v) is .Some(d) { return .Some(d) }
+    if !v.is_ref() { return .None }
     let off = v.as_ref()
-    if inline_count(vm, off).is_some() {
-        return .Some(materialize(mut vm, off)?)
-    }
+    if inline_count(vm, off).is_some() { return .Some(materialize(mut vm, off)?) }
     let hd = off
-    if vm.heap.kind(hd) != .Class && dict_hidden(vm, off) {
-        return .None
-    }
+    if vm.heap.kind(hd) != .Class && dict_hidden(vm, off) { return .None }
     let slot = match vm.heap.kind(hd) {
         .Instance | .Module => vm.heap.field(off, 0),
         .Function => vm.heap.field(off, python.FN_DICT),
@@ -483,9 +425,7 @@ pub fn ensure_dict(mut vm: python.Vm, v: python.Value) -> Option<u32> fails { py
             all_.slot(all_.n - 1)
         } else { return .None },
     }
-    if vm.heap.value(slot) == python.EMPTY && vm.heap.kind(hd) == .Instance {
-        return .None
-    }
+    if vm.heap.value(slot) == python.EMPTY && vm.heap.kind(hd) == .Instance { return .None }
     let d = python.coll.new_dict(mut vm, 0)?
     // Re-read the slot: the allocation does not move cells, but keep the order explicit.
     match vm.heap.kind(hd) {
@@ -544,33 +484,19 @@ priv fn is_kind(vm: python.Vm, v: python.Value, k: python.Kind) -> bool {
 /// True when the attribute is a data descriptor: a property, or a Python object whose class
 /// defines `__set__` or `__delete__`.
 priv fn is_data_descriptor(mut vm: python.Vm, attr: python.Value) -> bool fails { python.Error } {
-    if is_kind(vm, attr, .Property) {
-        return true
-    }
-    if !attr.is_ref() {
-        return false
-    }
-    if python.slots.is_member(vm, attr) {
-        return true
-    }
+    if is_kind(vm, attr, .Property) { return true }
+    if !attr.is_ref() { return false }
+    if python.slots.is_member(vm, attr) { return true }
     let cls = class_of(vm, attr)
-    if is_builtin_class(vm, cls) {
-        return false
-    }
-    if lookup_class(mut vm, cls, vm.name(.Set))?.is_some() {
-        return true
-    }
+    if is_builtin_class(vm, cls) { return false }
+    if lookup_class(mut vm, cls, vm.name(.Set))?.is_some() { return true }
     lookup_class(mut vm, cls, vm.name(.Delete))?.is_some()
 }
 
 priv fn has_get(mut vm: python.Vm, attr: python.Value) -> bool fails { python.Error } {
-    if !attr.is_ref() {
-        return false
-    }
+    if !attr.is_ref() { return false }
     let cls = class_of(vm, attr)
-    if is_builtin_class(vm, cls) {
-        return false
-    }
+    if is_builtin_class(vm, cls) { return false }
     lookup_class(mut vm, cls, vm.name(.Get))?.is_some()
 }
 
@@ -589,12 +515,8 @@ pub fn bind_method(mut vm: python.Vm, func: python.Value, self_: python.Value) -
 /// True for an unbound native of a class, a method descriptor that binds its receiver. A
 /// builtin function stored on a class stays unbound, as in CPython.
 priv fn is_method_native(vm: python.Vm, v: python.Value) -> bool {
-    if !is_kind(vm, v, .Native) {
-        return false
-    }
-    if vm.heap.get(v.as_ref(), 1) != python.EMPTY {
-        return false
-    }
+    if !is_kind(vm, v, .Native) { return false }
+    if vm.heap.get(v.as_ref(), 1) != python.EMPTY { return false }
     class_of(vm, v) == vm.class(.MethodDescriptor)
 }
 
@@ -614,31 +536,23 @@ pub fn bind_native(
 priv fn bind(
     mut vm: python.Vm, attr: python.Value, obj: python.Value, cls: u32,
 ) -> python.Outcome fails { python.Error } {
-    if !attr.is_ref() {
-        return .Value(attr)
-    }
+    if !attr.is_ref() { return .Value(attr) }
     match vm.heap.kind(attr.as_ref()) {
         .Function => return .Value(if !is_method_function(vm, attr) { attr } else { bind_method(mut vm, attr, obj)? }),
         .Native => {
-            if !is_method_native(vm, attr) {
-                return .Value(attr)
-            }
+            if !is_method_native(vm, attr) { return .Value(attr) }
             return .Value(bind_native(mut vm, attr, obj)?)
         },
         .Classmethod => return .Value(bind_any(mut vm, vm.heap.get(attr.as_ref(), 0), python.ref(cls))?),
         .Staticmethod => return .Value(vm.heap.get(attr.as_ref(), 0)),
         .Property => {
             let fget = vm.heap.get(attr.as_ref(), 0)
-            if fget == python.NONE {
-                fail vm.raise_msg(.AttributeError, b"property has no getter")
-            }
+            if fget == python.NONE { fail vm.raise_msg(.AttributeError, b"property has no getter") }
             let args = vm.vals([obj])
             return python.call.prepare(mut vm, fget, python.EMPTY, args, python.NONE)?
         },
         _ => {
-            if python.slots.is_member(vm, attr) {
-                return .Value(python.slots.get(mut vm, attr.as_ref(), obj)?)
-            }
+            if python.slots.is_member(vm, attr) { return .Value(python.slots.get(mut vm, attr.as_ref(), obj)?) }
             if has_get(mut vm, attr)? {
                 let args = vm.vals([attr, obj, python.ref(cls)])
                 return vm.prelude_call(b"_descr_get", args)?
@@ -657,9 +571,7 @@ priv fn bind_any(mut vm: python.Vm, func: python.Value, self_: python.Value) -> 
 
 /// Whether `v` can be called, as `callable` reports.
 pub fn is_callable(mut vm: python.Vm, v: python.Value) -> bool fails { python.Error } {
-    if !v.is_ref() {
-        return false
-    }
+    if !v.is_ref() { return false }
     match vm.heap.kind(v.as_ref()) {
         .Function | .Method | .Native | .Class => true,
         _ => lookup_class(mut vm, class_of(vm, v), vm.name(.Call))?.is_some(),
@@ -668,12 +580,8 @@ pub fn is_callable(mut vm: python.Vm, v: python.Value) -> bool fails { python.Er
 
 pub fn get_attr(mut vm: python.Vm, obj: python.Value, key: python.Value) -> python.Outcome fails { python.Error } {
     vm.charge(1)?
-    if is_class(vm, obj) {
-        return get_class_attr(mut vm, obj.as_ref(), key)?
-    }
-    if is_kind(vm, obj, .Super) {
-        return super_get_attr(mut vm, obj, key)?
-    }
+    if is_class(vm, obj) { return get_class_attr(mut vm, obj.as_ref(), key)? }
+    if is_kind(vm, obj, .Super) { return super_get_attr(mut vm, obj, key)? }
     let cls = class_of(vm, obj)
     let module = is_kind(vm, obj, .Module)
     if !is_builtin_class(vm, cls) {
@@ -695,9 +603,7 @@ pub fn get_attr(mut vm: python.Vm, obj: python.Value, key: python.Value) -> pyth
         }
     }
     assert !is_class(vm, obj)
-    if module {
-        return get_module_attr(mut vm, obj, key)?
-    }
+    if module { return get_module_attr(mut vm, obj, key)? }
     lookup_attr(mut vm, obj, key, true)?
 }
 
@@ -746,60 +652,36 @@ priv fn plain_cell(
         }
     }
     let .Some(n) = inline_count(vm, off) else { return .None }
-    if !python.text.is_exact_str(vm, key) {
-        return .None
-    }
+    if !python.text.is_exact_str(vm, key) { return .None }
     let .Some(at) = key_index(mut vm, cls, n, key) else { return .None }
-    if vm.heap.at(shared_keys(vm, cls), at) != key {
-        return .None
-    }
+    if vm.heap.at(shared_keys(vm, cls), at) != key { return .None }
     .Some(Plain { cls, at, base: inline_base(vm, cls), where_: .Values })
 }
 
 pub fn plain_instance_attr(
     mut vm: python.Vm, obj: python.Value, key: python.Value,
 ) -> Option<Plain> fails { python.Error } {
-    if !obj.is_ref() || vm.heap.kind(obj.as_ref()) != .Instance {
-        return .None
-    }
+    if !obj.is_ref() || vm.heap.kind(obj.as_ref()) != .Instance { return .None }
     let cls = class_of(vm, obj)
-    if is_builtin_class(vm, cls) {
-        return .None
-    }
+    if is_builtin_class(vm, cls) { return .None }
     if lookup_class(mut vm, cls, vm.name(.Getattribute))? is .Some(g) {
-        if !is_kind(vm, g, .Native) {
-            return .None
-        }
+        if !is_kind(vm, g, .Native) { return .None }
     }
-    if lookup_class(mut vm, cls, vm.name(.Getattr))?.is_some() {
-        return .None
-    }
+    if lookup_class(mut vm, cls, vm.name(.Getattr))?.is_some() { return .None }
     let attr = lookup_class(mut vm, cls, key)?
     if attr is .Some(a) {
-        if python.slots.is_member(vm, a) {
-            return plain_cell(mut vm, obj, key, .Some(a))
-        }
+        if python.slots.is_member(vm, a) { return plain_cell(mut vm, obj, key, .Some(a)) }
     }
     if attr is .Some(a) {
-        if is_data_descriptor(mut vm, a)? {
-            return .None
-        }
+        if is_data_descriptor(mut vm, a)? { return .None }
     }
     let name = python.text.slice(vm, key)
-    if std.bytes.eq(vm.heap.view(name), b"__dict__") || std.bytes.eq(vm.heap.view(name), b"__weakref__") {
-        return .None
-    }
-    if inline_count(vm, obj.as_ref()).is_some() {
-        return plain_cell(mut vm, obj, key, .None)
-    }
+    if vm.heap.view(name) == b"__dict__" || vm.heap.view(name) == b"__weakref__" { return .None }
+    if inline_count(vm, obj.as_ref()).is_some() { return plain_cell(mut vm, obj, key, .None) }
     let .Some(d) = instance_dict(vm, obj) else { return .None }
-    if vm.heap.kind(d) != .Dict {
-        return .None
-    }
+    if vm.heap.kind(d) != .Dict { return .None }
     let .Some(at) = python.coll.dict_index(mut vm, d, key)? else { return .None }
-    if vm.heap.at(python.coll.entries(vm, d), at * 3 + 1) != key {
-        return .None
-    }
+    if vm.heap.at(python.coll.entries(vm, d), at * 3 + 1) != key { return .None }
     .Some(Plain { cls, at })
 }
 
@@ -811,29 +693,17 @@ pub fn plain_instance_attr(
 pub fn plain_property(
     mut vm: python.Vm, obj: python.Value, key: python.Value,
 ) -> Option<python.Value> fails { python.Error } {
-    if !obj.is_ref() || vm.heap.kind(obj.as_ref()) != .Instance {
-        return .None
-    }
+    if !obj.is_ref() || vm.heap.kind(obj.as_ref()) != .Instance { return .None }
     let cls = class_of(vm, obj)
-    if is_builtin_class(vm, cls) {
-        return .None
-    }
+    if is_builtin_class(vm, cls) { return .None }
     let ga = lookup_class(mut vm, cls, vm.name(.Getattribute))?
     if ga is .Some(g) {
-        if !is_kind(vm, g, .Native) {
-            return .None
-        }
+        if !is_kind(vm, g, .Native) { return .None }
     }
-    if lookup_class(mut vm, cls, vm.name(.Getattr))?.is_some() {
-        return .None
-    }
+    if lookup_class(mut vm, cls, vm.name(.Getattr))?.is_some() { return .None }
     let .Some(attr) = lookup_class(mut vm, cls, key)? else { return .None }
-    if !is_kind(vm, attr, .Property) {
-        return .None
-    }
-    if !is_kind(vm, vm.heap.get(attr.as_ref(), 0), .Function) {
-        return .None
-    }
+    if !is_kind(vm, attr, .Property) { return .None }
+    if !is_kind(vm, vm.heap.get(attr.as_ref(), 0), .Function) { return .None }
     .Some(attr)
 }
 
@@ -844,40 +714,22 @@ pub fn plain_property(
 pub fn plain_instance_store(
     mut vm: python.Vm, obj: python.Value, key: python.Value,
 ) -> Option<Plain> fails { python.Error } {
-    if !obj.is_ref() || vm.heap.kind(obj.as_ref()) != .Instance {
-        return .None
-    }
+    if !obj.is_ref() || vm.heap.kind(obj.as_ref()) != .Instance { return .None }
     let cls = class_of(vm, obj)
-    if is_builtin_class(vm, cls) {
-        return .None
-    }
+    if is_builtin_class(vm, cls) { return .None }
     if lookup_class(mut vm, cls, vm.name(.Setattr))? is .Some(h) {
-        if !is_kind(vm, h, .Native) {
-            return .None
-        }
+        if !is_kind(vm, h, .Native) { return .None }
     }
     if lookup_class(mut vm, cls, key)? is .Some(a) {
-        if python.slots.is_member(vm, a) {
-            return plain_cell(mut vm, obj, key, .Some(a))
-        }
-        if is_kind(vm, a, .Property) || is_data_descriptor(mut vm, a)? {
-            return .None
-        }
+        if python.slots.is_member(vm, a) { return plain_cell(mut vm, obj, key, .Some(a)) }
+        if is_kind(vm, a, .Property) || is_data_descriptor(mut vm, a)? { return .None }
     }
-    if std.bytes.eq(vm.heap.view(python.text.slice(vm, key)), b"__dict__") {
-        return .None
-    }
-    if inline_count(vm, obj.as_ref()).is_some() {
-        return plain_cell(mut vm, obj, key, .None)
-    }
+    if vm.heap.view(python.text.slice(vm, key)) == b"__dict__" { return .None }
+    if inline_count(vm, obj.as_ref()).is_some() { return plain_cell(mut vm, obj, key, .None) }
     let .Some(d) = instance_dict(vm, obj) else { return .None }
-    if vm.heap.kind(d) != .Dict {
-        return .None
-    }
+    if vm.heap.kind(d) != .Dict { return .None }
     let .Some(at) = python.coll.dict_index(mut vm, d, key)? else { return .None }
-    if vm.heap.at(python.coll.entries(vm, d), at * 3 + 1) != key {
-        return .None
-    }
+    if vm.heap.at(python.coll.entries(vm, d), at * 3 + 1) != key { return .None }
     .Some(Plain { cls, at })
 }
 
@@ -892,51 +744,33 @@ pub fn generic_get_attr(
 priv fn lookup_attr(
     mut vm: python.Vm, obj: python.Value, key: python.Value, hooked: bool,
 ) -> python.Outcome fails { python.Error } {
-    if is_class(vm, obj) {
-        return get_class_attr(mut vm, obj.as_ref(), key)?
-    }
-    if is_kind(vm, obj, .Module) {
-        return get_module_attr(mut vm, obj, key)?
-    }
+    if is_class(vm, obj) { return get_class_attr(mut vm, obj.as_ref(), key)? }
+    if is_kind(vm, obj, .Module) { return get_module_attr(mut vm, obj, key)? }
     let cls = class_of(vm, obj)
     let attr = lookup_class(mut vm, cls, key)?
     if attr is .Some(a) {
         if is_data_descriptor(mut vm, a)? {
-            if is_kind(vm, a, .Property) {
-                return bind(mut vm, a, obj, cls)?
-            }
-            if python.slots.is_member(vm, a) {
-                return .Value(python.slots.get(mut vm, a.as_ref(), obj)?)
-            }
+            if is_kind(vm, a, .Property) { return bind(mut vm, a, obj, cls)? }
+            if python.slots.is_member(vm, a) { return .Value(python.slots.get(mut vm, a.as_ref(), obj)?) }
             let args = vm.vals([a, obj, python.ref(cls)])
             return vm.prelude_call(b"_descr_get", args)?
         }
     }
-    if attr.is_none() && std.bytes.eq(vm.heap.view(python.text.slice(vm, key)), b"__dict__") {
+    if attr.is_none() && vm.heap.view(python.text.slice(vm, key)) == b"__dict__" {
         // The `__dict__` descriptor of every class whose instances carry a dict.
-        if ensure_dict(mut vm, obj)? is .Some(d) {
-            return .Value(python.ref(d))
-        }
+        if ensure_dict(mut vm, obj)? is .Some(d) { return .Value(python.ref(d)) }
     }
     // The `__weakref__` descriptor of a class whose instances accept weak references.
-    if attr.is_none() && std.bytes.eq(vm.heap.view(python.text.slice(vm, key)), b"__weakref__") {
+    if attr.is_none() && vm.heap.view(python.text.slice(vm, key)) == b"__weakref__" {
         let l = layout(vm, cls)
         let weak = l & python.WEAKREFABLE != 0
-        if l & python.BUILTIN_CLASS == 0 && weak {
-            return .Value(python.NONE)
-        }
+        if l & python.BUILTIN_CLASS == 0 && weak { return .Value(python.NONE) }
     }
-    if instance_get(mut vm, obj, key)? is .Some(v) {
-        return .Value(v)
-    }
-    if attr is .Some(a) {
-        return bind(mut vm, a, obj, cls)?
-    }
+    if instance_get(mut vm, obj, key)? is .Some(v) { return .Value(v) }
+    if attr is .Some(a) { return bind(mut vm, a, obj, cls)? }
     // A bound method forwards other attributes to its function, as CPython's
     // `method_getattro`, so `obj.method.__code__` reads the function's code.
-    if is_kind(vm, obj, .Method) {
-        return get_attr(mut vm, vm.heap.get(obj.as_ref(), 0), key)?
-    }
+    if is_kind(vm, obj, .Method) { return get_attr(mut vm, vm.heap.get(obj.as_ref(), 0), key)? }
     if hooked && !is_builtin_class(vm, cls) {
         if lookup_class(mut vm, cls, vm.name(.Getattr))? is .Some(hook) {
             let args = vm.vals([obj, key, hook])
@@ -954,9 +788,7 @@ pub fn super_get_attr(
     let obj = vm.heap.at(f, 1)
     let obj_type = vm.heap.at(f, 2)
     if super_find(mut vm, sup, key)? is .Some(a) {
-        if !a.is_ref() {
-            return .Value(a)
-        }
+        if !a.is_ref() { return .Value(a) }
         // A class receiver binds class methods to itself and leaves functions plain.
         if obj == obj_type {
             return match vm.heap.kind(a.as_ref()) {
@@ -969,9 +801,7 @@ pub fn super_get_attr(
         return bind(mut vm, a, obj, obj_type.as_ref())?
     }
     let cls = class_of(vm, sup)
-    if lookup_class(mut vm, cls, key)? is .Some(a) {
-        return bind(mut vm, a, sup, cls)?
-    }
+    if lookup_class(mut vm, cls, key)? is .Some(a) { return bind(mut vm, a, sup, cls)? }
     let message = python.cat([b"'super' object has no attribute '", vm.heap.view(python.text.slice(vm, key)), b"'"])
     fail vm.raise_fmt(.AttributeError, message)
 }
@@ -991,9 +821,7 @@ priv fn super_find(
     let start = vm.heap.at(f, 0)
     let obj_type = vm.heap.at(f, 2)
     assert is_kind(vm, sup, .Super)
-    if obj_type == python.NONE || std.bytes.eq(vm.heap.view(python.text.slice(vm, key)), b"__class__") {
-        return .None
-    }
+    if obj_type == python.NONE || vm.heap.view(python.text.slice(vm, key)) == b"__class__" { return .None }
     let order = mro(vm, obj_type.as_ref())
     let i: u64 = (match index_in(vm, order, start) {
             .Some(v) => v,
@@ -1018,13 +846,9 @@ pub fn super_method(
 ) -> Option<[python.Value; 2]> fails { python.Error } {
     let f = vm.heap.values(sup.as_ref())
     let obj = vm.heap.at(f, 1)
-    if obj == vm.heap.at(f, 2) {
-        return .None
-    }
+    if obj == vm.heap.at(f, 2) { return .None }
     let .Some(a) = super_find(mut vm, sup, key)? else { return .None }
-    if !is_method_function(vm, a) {
-        return .None
-    }
+    if !is_method_function(vm, a) { return .None }
     assert obj != python.NONE
     .Some([a, obj])
 }
@@ -1090,22 +914,16 @@ priv fn get_module_attr(
         }
         return .Value(v)
     }
-    if std.bytes.eq(vm.heap.view(python.text.slice(vm, key)), b"__dict__") {
-        return .Value(python.ref(d))
-    }
-    if std.bytes.eq(vm.heap.view(python.text.slice(vm, key)), b"__class__") {
-        return .Value(python.ref(class_of(vm, obj)))
-    }
+    if vm.heap.view(python.text.slice(vm, key)) == b"__dict__" { return .Value(python.ref(d)) }
+    if vm.heap.view(python.text.slice(vm, key)) == b"__class__" { return .Value(python.ref(class_of(vm, obj))) }
     // A module's annotations come from its `__annotate__` on first read (PEP 649).
-    if key == vm.name(.Annotations) || std.bytes.eq(vm.heap.view(python.text.slice(vm, key)), b"__annotations__") {
+    if key == vm.name(.Annotations) || vm.heap.view(python.text.slice(vm, key)) == b"__annotations__" {
         let args = vm.vals([obj])
         return vm.prelude_call(b"_module_annotations", args)?
     }
     // The module type's attributes come next, as CPython's generic lookup finds `__dir__`.
     let cls = class_of(vm, obj)
-    if lookup_class(mut vm, cls, key)? is .Some(a) {
-        return bind(mut vm, a, obj, cls)?
-    }
+    if lookup_class(mut vm, cls, key)? is .Some(a) { return bind(mut vm, a, obj, cls)? }
     // A pending lazy submodule answers before the module's `__getattr__` (PEP 810).
     if vm.lazy_imports {
         let args = vm.vals([obj, key])
@@ -1135,14 +953,10 @@ priv fn get_class_attr(mut vm: python.Vm, cls: u32, key: python.Value) -> python
     let meta = class_of(vm, python.ref(cls))
     let meta_attr = lookup_class(mut vm, meta, key)?
     if meta_attr is .Some(a) {
-        if is_data_descriptor(mut vm, a)? {
-            return bind(mut vm, a, python.ref(cls), meta)?
-        }
+        if is_data_descriptor(mut vm, a)? { return bind(mut vm, a, python.ref(cls), meta)? }
     }
     if lookup_class(mut vm, cls, key)? is .Some(a) {
-        if !a.is_ref() {
-            return .Value(a)
-        }
+        if !a.is_ref() { return .Value(a) }
         return match vm.heap.kind(a.as_ref()) {
             .Classmethod => .Value(bind_any(mut vm, vm.heap.get(a.as_ref(), 0), python.ref(cls))?),
             .Staticmethod => .Value(vm.heap.get(a.as_ref(), 0)),
@@ -1151,9 +965,7 @@ priv fn get_class_attr(mut vm: python.Vm, cls: u32, key: python.Value) -> python
                 vm.prelude_call(b"_descr_get", args)? } else { .Value(a) },
         }
     }
-    if meta_attr is .Some(a) {
-        return bind(mut vm, a, python.ref(cls), meta)?
-    }
+    if meta_attr is .Some(a) { return bind(mut vm, a, python.ref(cls), meta)? }
     if !is_builtin_class(vm, meta) {
         if lookup_class(mut vm, meta, vm.name(.Getattr))? is .Some(hook) {
             let args = vm.vals([python.ref(cls), key])
@@ -1172,29 +984,19 @@ priv fn get_class_attr(mut vm: python.Vm, cls: u32, key: python.Value) -> python
 pub fn lookup_method(
     mut vm: python.Vm, receiver: python.Value, key: python.Value,
 ) -> Option<python.Value> fails { python.Error } {
-    if is_class(vm, receiver) || is_kind(vm, receiver, .Module) {
-        return .None
-    }
+    if is_class(vm, receiver) || is_kind(vm, receiver, .Module) { return .None }
     // A super object finds attributes along its receiver's order, not its own class.
-    if is_kind(vm, receiver, .Super) {
-        return .None
-    }
+    if is_kind(vm, receiver, .Super) { return .None }
     let cls = class_of(vm, receiver)
     if !is_builtin_class(vm, cls) {
         if lookup_class(mut vm, cls, vm.name(.Getattribute))? is .Some(ga) {
-            if !is_kind(vm, ga, .Native) {
-                return .None
-            }
+            if !is_kind(vm, ga, .Native) { return .None }
         }
     }
     let .Some(attr) = lookup_class(mut vm, cls, key)? else { return .None }
     let is_method = is_method_function(vm, attr) || is_method_native(vm, attr)
-    if !is_method {
-        return .None
-    }
-    if instance_get(mut vm, receiver, key)?.is_some() {
-        return .None
-    }
+    if !is_method { return .None }
+    if instance_get(mut vm, receiver, key)?.is_some() { return .None }
     .Some(attr)
 }
 
@@ -1204,9 +1006,7 @@ pub fn lookup_special(
 ) -> Option<python.Value> fails { python.Error } {
     let cls = class_of(vm, obj)
     let .Some(attr) = lookup_class(mut vm, cls, key)? else { return .None }
-    if !attr.is_ref() {
-        return .Some(attr)
-    }
+    if !attr.is_ref() { return .Some(attr) }
     match vm.heap.kind(attr.as_ref()) {
         .Function => if is_method_function(vm, attr) { .Some(bind_method(mut vm, attr, obj)?) } else { .Some(attr) },
         .Native => if is_method_native(vm, attr) { .Some(bind_native(mut vm, attr, obj)?) } else { .Some(attr) },
@@ -1214,9 +1014,7 @@ pub fn lookup_special(
         .Staticmethod => .Some(vm.heap.get(attr.as_ref(), 0)),
         // Another descriptor binds when the call happens, through the prelude's `__get__` call.
         _ => .Some({
-                if !has_get(mut vm, attr)? {
-                    return .Some(attr)
-                }
+                if !has_get(mut vm, attr)? { return .Some(attr) }
                 let args = vm.vals([attr, obj, python.ref(cls)])
                 let target = new_tuple(mut vm, args)?
                 let item = vm.prelude_value(b"_special_bound")?
@@ -1268,13 +1066,11 @@ pub fn type_set_attr(
     assert !is_builtin_class(vm, cls)
     assert python.text.is_str(vm, key)
     // The class's abstract flag follows `__abstractmethods__`, which the prelude sets.
-    if std.bytes.eq(vm.heap.view(python.text.slice(vm, key)), b"__abstractmethods__") {
+    if vm.heap.view(python.text.slice(vm, key)) == b"__abstractmethods__" {
         let args = vm.vals([python.ref(cls), value])
         return discard(vm.prelude_call(b"_type_abstract_set", args)?)
     }
-    if set_class_name(mut vm, cls, key, value)? {
-        return .None
-    }
+    if set_class_name(mut vm, cls, key, value)? { return .None }
     // A data descriptor of the metaclass takes the store, as `type.__annotate__` does.
     let meta = class_of(vm, python.ref(cls))
     if lookup_class(mut vm, meta, key)? is .Some(attr) {
@@ -1300,16 +1096,16 @@ priv fn set_class_name(
     mut vm: python.Vm, cls: u32, key: python.Value, value: python.Value,
 ) -> bool fails { python.Error } {
     let k = python.text.slice(vm, key)
-    if std.bytes.eq(vm.heap.view(k), b"__dict__") {
+    if vm.heap.view(k) == b"__dict__" {
         fail vm.raise_msg(.AttributeError, b"attribute '__dict__' of 'type' objects is not writable")
     }
-    if std.bytes.eq(vm.heap.view(k), b"__module__") {
+    if vm.heap.view(k) == b"__module__" {
         vm.heap.set(cls, python.K_MODULE, value)
         return false
     }
-    let field: u32 = if std.bytes.eq(vm.heap.view(k), b"__name__") {
+    let field: u32 = if vm.heap.view(k) == b"__name__" {
         python.K_NAME
-    } else if std.bytes.eq(vm.heap.view(k), b"__qualname__") {
+    } else if vm.heap.view(k) == b"__qualname__" {
         python.K_QUALNAME
     } else {
         return false
@@ -1338,9 +1134,7 @@ pub fn generic_set_attr(
     if lookup_class(mut vm, cls, key)? is .Some(attr) {
         if is_kind(vm, attr, .Property) {
             let fset = vm.heap.get(attr.as_ref(), 1)
-            if fset == python.NONE {
-                fail read_only(mut vm, obj, key, attr)
-            }
+            if fset == python.NONE { fail read_only(mut vm, obj, key, attr) }
             let args = vm.vals([obj, value])
             return discard(python.call.prepare(mut vm, fset, python.EMPTY, args, python.NONE)?)
         }
@@ -1353,16 +1147,12 @@ pub fn generic_set_attr(
             return discard(vm.prelude_call(b"_descr_set", args)?)
         }
     }
-    if std.bytes.eq(vm.heap.view(python.text.slice(vm, key)), b"__dict__") {
-        if set_instance_dict(mut vm, obj, value)? {
-            return .None
-        }
+    if vm.heap.view(python.text.slice(vm, key)) == b"__dict__" {
+        if set_instance_dict(mut vm, obj, value)? { return .None }
         fail no_dict(mut vm, obj, key)
     }
     if obj.is_ref() && inline_count(vm, obj.as_ref()).is_some() {
-        if inline_store(mut vm, obj.as_ref(), key, value)? {
-            return .None
-        }
+        if inline_store(mut vm, obj.as_ref(), key, value)? { return .None }
     }
     let .Some(d) = ensure_dict(mut vm, obj)? else { fail no_dict(mut vm, obj, key) }
     python.coll.dict_set(mut vm, d, key, value)?
@@ -1401,7 +1191,7 @@ pub fn note_special_public(mut vm: python.Vm, cls: u32, key: python.Value) {
 
 priv fn note_special(mut vm: python.Vm, cls: u32, key: python.Value) {
     let n = python.text.slice(vm, key)
-    if std.bytes.eq(vm.heap.view(n), b"__eq__") || std.bytes.eq(vm.heap.view(n), b"__hash__") {
+    if vm.heap.view(n) == b"__eq__" || vm.heap.view(n) == b"__hash__" {
         let f = vm.heap.field(cls, python.K_LAYOUT)
         vm.heap.put_value(f, python.int(vm.heap.value(f).as_small() | python.CUSTOM_EQ))
     }
@@ -1466,7 +1256,7 @@ pub fn del_attr(mut vm: python.Vm, obj: python.Value, key: python.Value) -> pyth
     }
     if is_class(vm, obj) {
         let k = python.text.slice(vm, key)
-        if std.bytes.eq(vm.heap.view(k), b"__name__") || std.bytes.eq(vm.heap.view(k), b"__qualname__") {
+        if vm.heap.view(k) == b"__name__" || vm.heap.view(k) == b"__qualname__" {
             let shown = class_name(vm, obj.as_ref())
             let message = python.cat([
                 b"cannot delete '", vm.heap.view(k), b"' attribute of type '", vm.heap.view(shown), b"'",
@@ -1474,32 +1264,24 @@ pub fn del_attr(mut vm: python.Vm, obj: python.Value, key: python.Value) -> pyth
             fail vm.type_error(message)
         }
     }
-    if is_class(vm, obj) && std.bytes.eq(vm.heap.view(python.text.slice(vm, key)), b"__abstractmethods__") {
+    if is_class(vm, obj) && vm.heap.view(python.text.slice(vm, key)) == b"__abstractmethods__" {
         let args = vm.vals([obj])
         return discard(vm.prelude_call(b"_type_abstract_del", args)?)
     }
     // Deleting `__dict__` leaves an empty one, as CPython creates on the next read.
-    if !is_class(vm, obj) && std.bytes.eq(vm.heap.view(python.text.slice(vm, key)), b"__dict__") {
+    if !is_class(vm, obj) && vm.heap.view(python.text.slice(vm, key)) == b"__dict__" {
         let item = python.coll.new_dict(mut vm, 0)?
-        if set_instance_dict(mut vm, obj, item)? {
-            return .None
-        }
+        if set_instance_dict(mut vm, obj, item)? { return .None }
     }
     let found = match instance_delete(mut vm, obj, key)? {
         .Some(v) => v,
         .None => {
-            if is_class(vm, obj) {
-                fail class_attribute_error(mut vm, obj, key)
-            }
+            if is_class(vm, obj) { fail class_attribute_error(mut vm, obj, key) }
             fail no_dict(mut vm, obj, key)
         },
     }
-    if !found && is_class(vm, obj) {
-        fail class_attribute_error(mut vm, obj, key)
-    }
-    if !found {
-        fail attribute_error(mut vm, obj, key)
-    }
+    if !found && is_class(vm, obj) { fail class_attribute_error(mut vm, obj, key) }
+    if !found { fail attribute_error(mut vm, obj, key) }
     .None
 }
 
@@ -1557,11 +1339,9 @@ pub fn setup_class(vm: python.Vm, cls: python.Value) -> python.Outcome {
 
 /// The C3 linearization of a new class with `bases`.
 pub fn compute_mro(mut vm: python.Vm, cls: u32, bases: python.Vals) -> python.Value fails { python.Error } {
-    let seqs: [python.Vals; 32] = [python.Vals { at: 0, n: 0 }; 32]
+    let seqs: [python.Vals; 32] = [python.NO_VALS; 32]
     let starts: [u32; 32] = [0; 32]
-    if bases.n + 1 > 32 {
-        fail vm.raise_msg(.TypeError, b"too many base classes")
-    }
+    if bases.n + 1 > 32 { fail vm.raise_msg(.TypeError, b"too many base classes") }
     // A base listed twice is refused before any merge, as CPython's `check_duplicates`.
     for i: u32 in 0..bases.n {
         let b = vm.heap.at(bases, i)
@@ -1586,9 +1366,7 @@ pub fn compute_mro(mut vm: python.Vm, cls: u32, bases: python.Vals) -> python.Va
     loop {
         let candidate: Option<python.Value> = .None
         for i: u32 in 0..nseq {
-            if starts[i] >= seqs[i].n {
-                continue
-            }
+            if starts[i] >= seqs[i].n { continue }
             let head = vm.heap.at(seqs[i], starts[i])
             let in_tail = false
             for j: u32 in 0..nseq {
@@ -1614,15 +1392,11 @@ pub fn compute_mro(mut vm: python.Vm, cls: u32, bases: python.Vals) -> python.Va
                         remaining = true
                     }
                 }
-                if !remaining {
-                    break
-                }
+                if !remaining { break }
                 fail mro_conflict(mut vm, bases)
             },
         }
-        if n == 128 {
-            fail vm.raise_msg(.TypeError, b"class hierarchy too deep")
-        }
+        if n == 128 { fail vm.raise_msg(.TypeError, b"class hierarchy too deep") }
         out[n] = head
         n += 1
         for i: u32 in 0..nseq {
@@ -1665,9 +1439,7 @@ pub fn new_class(
     let flags: i64 = 0
     for i: u32 in 0..bases.n {
         let b = vm.heap.at(bases, i)
-        if !is_class(vm, b) {
-            fail vm.type_error(b"bases must be types")
-        }
+        if !is_class(vm, b) { fail vm.type_error(b"bases must be types") }
         let bl = layout(vm, b.as_ref())
         if bl & python.FINAL_CLASS != 0 {
             let message = python.cat([b"type '", vm.heap.view(class_name(
@@ -1738,16 +1510,10 @@ pub fn new_class(
 /// A class namespace without `__module__` takes the `__name__` of the caller's globals, as
 /// CPython's `type_new` does.
 priv fn default_module(mut vm: python.Vm, d: u32) fails { python.Error } {
-    if python.coll.dict_get(mut vm, d, vm.name(.Module))?.is_some() {
-        return
-    }
-    if vm.roots.frame == 0 {
-        return
-    }
+    if python.coll.dict_get(mut vm, d, vm.name(.Module))?.is_some() { return }
+    if vm.roots.frame == 0 { return }
     let globals = vm.heap.get(vm.roots.frame, python.F_GLOBALS)
-    if !globals.is_ref() || vm.heap.kind(globals.as_ref()) != .Dict {
-        return
-    }
+    if !globals.is_ref() || vm.heap.kind(globals.as_ref()) != .Dict { return }
     let .Some(mod) = python.coll.dict_get(mut vm, globals.as_ref(), vm.name(.Name))? else { return }
     python.coll.dict_set(mut vm, d, vm.name(.Module), mod)?
     assert vm.heap.kind(d) == .Dict
@@ -1759,7 +1525,7 @@ priv fn add_subclass(mut vm: python.Vm, base: u32, cls: u32) fails { python.Erro
     let cell = vm.heap.alloc_values(.Weakcell, 0, 1, python.NONE)?
     vm.heap.set(cell, 0, python.ref(cls))
     if vm.heap.get(base, python.K_SUBCLASSES) == python.NONE {
-        let l = python.coll.new_list(mut vm, python.Vals { at: 0, n: 0 })?
+        let l = python.coll.new_list(mut vm, python.NO_VALS)?
         vm.heap.set(base, python.K_SUBCLASSES, l)
     }
     python.coll.list_append(mut vm, vm.heap.get(base, python.K_SUBCLASSES).as_ref(), python.ref(cell))?
@@ -1767,11 +1533,9 @@ priv fn add_subclass(mut vm: python.Vm, base: u32, cls: u32) fails { python.Erro
 
 /// `type.__subclasses__()`: the live classes that name `cls` as a base, oldest first.
 pub fn subclasses(mut vm: python.Vm, cls: u32) -> python.Value fails { python.Error } {
-    let out = python.coll.new_list(mut vm, python.Vals { at: 0, n: 0 })?
+    let out = python.coll.new_list(mut vm, python.NO_VALS)?
     let l = vm.heap.get(cls, python.K_SUBCLASSES)
-    if l == python.NONE {
-        return out
-    }
+    if l == python.NONE { return out }
     let i: u32 = 0
     while i < python.coll.list_len(vm, l.as_ref()) {
         let sub = vm.heap.get(vm.heap.at(python.coll.list_items(vm, l.as_ref()), i).as_ref(), 0)
@@ -1782,9 +1546,7 @@ pub fn subclasses(mut vm: python.Vm, cls: u32) -> python.Value fails { python.Er
         let items = python.coll.list_items(vm, out.as_ref())
         let seen = for i1: u32 in 0..items.n {
             let x = vm.heap.at(items, i1)
-            if x == sub {
-                break true
-            }
+            if x == sub { break true }
         } else {
             false
         }
@@ -1871,9 +1633,7 @@ pub fn get_exc_attr(
 ) -> Option<python.Value> fails { python.Error } {
     if is_kind(vm, e, .Exception) {
         let d = vm.heap.get(e.as_ref(), EX_ATTRS)
-        if d == python.NONE {
-            return .None
-        }
+        if d == python.NONE { return .None }
         return python.coll.dict_get(mut vm, d.as_ref(), key)?
     }
     instance_get(mut vm, e, key)?
@@ -1897,9 +1657,7 @@ pub fn is_exception(vm: python.Vm, v: python.Value) -> bool {
 
 /// The instance `raise` raises for `v`, or `.empty` when a class needs its Python constructor.
 pub fn make_exception(mut vm: python.Vm, v: python.Value) -> python.Value fails { python.Error } {
-    if is_exception(vm, v) {
-        return v
-    }
+    if is_exception(vm, v) { return v }
     if is_class(vm, v) && is_subclass(vm, v.as_ref(), vm.class(.BaseException)) {
         let init = lookup_class(mut vm, v.as_ref(), vm.name(.Init))?
         let new = lookup_class(mut vm, v.as_ref(), vm.name(.New))?
@@ -1908,7 +1666,7 @@ pub fn make_exception(mut vm: python.Vm, v: python.Value) -> python.Value fails 
             || is_kind(vm, python.must(new), .Staticmethod)
             && is_kind(vm, vm.heap.get(python.must(new).as_ref(), 0), .Native)
         if plain_init && plain_new && layout_kind(vm, v.as_ref()) == .Exception {
-            return new_exception(mut vm, v.as_ref(), python.Vals { at: 0, n: 0 })?
+            return new_exception(mut vm, v.as_ref(), python.NO_VALS)?
         }
         return python.EMPTY
     }
@@ -1922,29 +1680,21 @@ pub fn set_cause(mut vm: python.Vm, e: python.Value, cause: python.Value) fails 
         return
     }
     let c = make_exception(mut vm, cause)?
-    if c == python.EMPTY {
-        fail vm.raise_msg(.TypeError, b"exception causes must derive from BaseException")
-    }
+    if c == python.EMPTY { fail vm.raise_msg(.TypeError, b"exception causes must derive from BaseException") }
     vm.heap.set(e.as_ref(), EX_CAUSE, c)
     vm.heap.set(e.as_ref(), EX_SUPPRESS, python.TRUE)
 }
 
 /// Set `__context__` to the handled exception, breaking any cycle it would form.
 pub fn set_context(mut vm: python.Vm, e: python.Value, handled: python.Value) {
-    if !is_exception(vm, e) || handled == python.NONE || handled == e {
-        return
-    }
-    if !is_exception(vm, handled) {
-        return
-    }
+    if !is_exception(vm, e) || handled == python.NONE || handled == e { return }
+    if !is_exception(vm, handled) { return }
     // Walk the handled exception's context chain and cut a link back to `e`.
     let o = handled
     let steps: u32 = 0
     while steps < 1000 {
         let ctx = vm.heap.get(o.as_ref(), EX_CONTEXT)
-        if ctx == python.NONE || !is_exception(vm, ctx) {
-            break
-        }
+        if ctx == python.NONE || !is_exception(vm, ctx) { break }
         if ctx == e {
             vm.heap.set(o.as_ref(), EX_CONTEXT, python.NONE)
             break
@@ -1957,17 +1707,13 @@ pub fn set_context(mut vm: python.Vm, e: python.Value, handled: python.Value) {
 
 /// Prepend a traceback entry for `frame`, as an exception passes through it.
 pub fn add_traceback(mut vm: python.Vm, e: python.Value, frame: u32) fails { python.Error } {
-    if !is_exception(vm, e) {
-        return
-    }
+    if !is_exception(vm, e) { return }
     // The prelude and the C API bridge's helpers stand for CPython's C code, whose calls
     // leave no traceback entry.
     let file = vm.heap.get(vm.code_of(frame), python.C_FILENAME)
     if file.is_ref() && vm.heap.kind(file.as_ref()) == .Str {
         let name = vm.heap.text(file.as_ref())
-        if std.bytes.eq(vm.heap.view(name), b"<prelude>") {
-            return
-        }
+        if vm.heap.view(name) == b"<prelude>" { return }
     }
     let entry = vm.heap.alloc_values(.Tuple, vm.class(.Traceback), 3, python.NONE)?
     vm.heap.set_flags(frame, vm.heap.flags(frame) | python.ESCAPED)
@@ -1997,9 +1743,7 @@ pub fn exc_match_keep(mut vm: python.Vm, e: python.Value, spec: python.Value) ->
         let items = tuple_items(vm, spec.as_ref())
         for i: u32 in 0..items.n {
             let item = vm.heap.at(items, i)
-            if is_instance(vm, e, item.as_ref()) {
-                return .Value(python.TRUE)
-            }
+            if is_instance(vm, e, item.as_ref()) { return .Value(python.TRUE) }
         }
         return .Value(python.FALSE)
     }
@@ -2017,12 +1761,8 @@ pub fn stop_value(mut vm: python.Vm, e: python.Value) -> python.Value {
 
 pub fn exit_code(vm: python.Vm, e: python.Value) -> python.Value {
     let args = tuple_items(vm, vm.heap.get(e.as_ref(), EX_ARGS).as_ref())
-    if args.n == 0 {
-        return python.NONE
-    }
-    if args.n == 1 {
-        return vm.heap.at(args, 0)
-    }
+    if args.n == 0 { return python.NONE }
+    if args.n == 1 { return vm.heap.at(args, 0) }
     vm.heap.get(e.as_ref(), EX_ARGS)
 }
 
@@ -2030,9 +1770,7 @@ pub fn exit_code(vm: python.Vm, e: python.Value) -> python.Value {
 
 pub fn is_mapping(mut vm: python.Vm, v: python.Value) -> bool {
     let cls = class_of(vm, v)
-    if is_subclass(vm, cls, vm.class(.Dict)) {
-        return true
-    }
+    if is_subclass(vm, cls, vm.class(.Dict)) { return true }
     let item = match try python.text.intern(mut vm, b"_Mapping") {
         .Ok(v) => v,
         .Err(_) => return false,
@@ -2042,9 +1780,7 @@ pub fn is_mapping(mut vm: python.Vm, v: python.Value) -> bool {
         .Err(_) => return false,
     }
     if abc is .Some(m) {
-        if is_class(vm, m) {
-            return is_subclass(vm, cls, m.as_ref())
-        }
+        if is_class(vm, m) { return is_subclass(vm, cls, m.as_ref()) }
     }
     false
 }
@@ -2054,16 +1790,8 @@ const SEQUENCE_CLASSES: [python.Cls; 4] = [.List, .Tuple, .Range, .Memoryview]
 
 pub fn is_sequence(mut vm: python.Vm, v: python.Value) -> bool {
     let cls = class_of(vm, v)
-    for c in TEXT_CLASSES {
-        if is_subclass(vm, cls, vm.class(c)) {
-            return false
-        }
-    }
-    for c in SEQUENCE_CLASSES {
-        if is_subclass(vm, cls, vm.class(c)) {
-            return true
-        }
-    }
+    for c in TEXT_CLASSES { if is_subclass(vm, cls, vm.class(c)) { return false } }
+    for c in SEQUENCE_CLASSES { if is_subclass(vm, cls, vm.class(c)) { return true } }
     let item = match try python.text.intern(mut vm, b"_Sequence") {
         .Ok(v) => v,
         .Err(_) => return false,
@@ -2073,9 +1801,7 @@ pub fn is_sequence(mut vm: python.Vm, v: python.Value) -> bool {
         .Err(_) => return false,
     }
     if abc is .Some(m) {
-        if is_class(vm, m) {
-            return is_subclass(vm, cls, m.as_ref())
-        }
+        if is_class(vm, m) { return is_subclass(vm, cls, m.as_ref()) }
     }
     false
 }

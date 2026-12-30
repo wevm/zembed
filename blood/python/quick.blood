@@ -1,0 +1,310 @@
+// What the hot loop computes on builtin containers without a frame, from the `quick` handlers of
+// src/python/vm.zig at 540b43a6: subscripts, membership, iteration, appends, slices and `super()`.
+//
+// Each function returns none or false for a case that the slow path must decide, and changes
+// nothing then.
+namespace python
+
+/// Whether `is` compares the value by its bits: no number, whose identity is its value's.
+@inline(always)
+pub fn has_identity(v: Value) -> bool { !v.is_float() && !v.is_small() }
+
+/// Whether `v` hashes without running Python: a small int or an exact str.
+@inline(always)
+priv fn Vm.is_plain_key(vm: Vm, v: Value) -> bool {
+    v.is_small() || (v.is_ref() && vm.heap.kind(Vm.ref_of(v)) == .Str)
+}
+
+/// The items of the exact list at `off`.
+@inline(always)
+priv fn Vm.list_values(vm: Vm, off: u32) -> Vals {
+    let fields = vm.cell_values(off)
+    let n = vm.heap.at(fields, python.coll.L_LEN).as_small().to_u32()
+    if n == 0 { return NO_VALS }
+    vm.cell_values(Vm.ref_of(vm.heap.at(fields, python.coll.L_ITEMS))).sub(0, n)
+}
+
+/// The items of the tuple at `off`, without the dict of an instance of a subclass.
+@inline(always)
+pub fn Vm.tuple_values(vm: Vm, off: u32) -> Vals {
+    assert vm.heap.kind(off) == .Tuple
+    let items = vm.cell_values(off)
+    items.sub(0, items.n - bit(vm.heap.flags(off) & HAS_DICT != 0))
+}
+
+/// The items of an exact list, or of an exact tuple when `tuples` holds.
+@inline(always)
+pub fn Vm.exact_items(vm: Vm, o: Value, tuples: bool) -> Option<Vals> {
+    if !o.is_ref() { return .None }
+    let cls = vm.heap.cls(Vm.ref_of(o))
+    if cls == vm.class(.List) { return .Some(vm.list_values(Vm.ref_of(o))) }
+    if tuples && cls == vm.class(.Tuple) { return .Some(vm.cell_values(Vm.ref_of(o))) }
+    .None
+}
+
+/// The byte offset of `o[k]` in an exact list, tuple or dict. A store takes no tuple.
+@inline(always)
+pub fn Vm.item_slot(mut vm: Vm, o: Value, k: Value, store: bool) -> Option<u32> {
+    let .Some(items) = vm.exact_items(o, !store) else { return vm.dict_item_slot(o, k, store) }
+    if !k.is_small() { return .None }
+    let i = k.as_small()
+    if i < 0 { i += items.n.to_i64() }
+    // A negative index past the start is larger than any length here.
+    if i.to_u64() >= items.n.to_u64() { return .None }
+    .Some(items.slot(i.to_u32()))
+}
+
+/// The value slot of the key `k`, a small int or an exact str, in the exact dict `d`. A store leaves
+/// a class's dict, whose changes the class lookups track, to the slow path.
+priv fn Vm.dict_item_slot(mut vm: Vm, d: Value, k: Value, store: bool) -> Option<u32> {
+    if !d.is_ref() || !vm.is_plain_key(k) { return .None }
+    let dict = Vm.ref_of(d)
+    if vm.heap.cls(dict) != vm.class(.Dict) { return .None }
+    if store && vm.heap.flags(dict) & CLASS_DICT != 0 { return .None }
+    let hash = vm.plain_hash(k)
+    python.coll.dict_value_slot(mut vm, dict, k, hash)
+}
+
+/// The hash of a plain key.
+@inline(always)
+priv fn Vm.plain_hash(mut vm: Vm, k: Value) -> i64 {
+    if k.is_small() { return python.num.hash_small(k.as_small()) }
+    python.text.hash_str(mut vm, Vm.ref_of(k))
+}
+
+/// Whether an exact set, frozenset or dict holds the plain key `item`. The slow path takes a set with
+/// keys that compare in Python and a dict probe that met such a key.
+pub fn Vm.quick_contains(mut vm: Vm, container: Value, item: Value) -> Option<bool> {
+    if !container.is_ref() || !vm.is_plain_key(item) { return .None }
+    let off = Vm.ref_of(container)
+    let cls = vm.heap.cls(off)
+    let is_set = cls == vm.class(.Set) || cls == vm.class(.Frozenset)
+    if !is_set && cls != vm.class(.Dict) { return .None }
+    let hash = vm.plain_hash(item)
+    if is_set {
+        if python.coll.set_python_keys(vm, off) { return .None }
+        let .Ok(at) = try python.coll.set_find(mut vm, off, item, hash) else { return .None }
+        return .Some(at.is_some())
+    }
+    vm.eq_deferred = false
+    let .Ok(found) = try python.coll.dict_get_hashed(mut vm, off, item, hash) else { return .None }
+    if found.is_none() && vm.eq_deferred { return .None }
+    .Some(found.is_some())
+}
+
+/// The next value of a range or list iterator, or `EMPTY` at its end.
+@inline(always)
+pub fn Vm.next_item(mut vm: Vm, it: Value) -> Option<Value> {
+    if !it.is_ref() || vm.heap.kind(Vm.ref_of(it)) != .Iterator { return .None }
+    let cls = vm.heap.cls(Vm.ref_of(it))
+    let fields = vm.cell_values(Vm.ref_of(it))
+    if cls == vm.class(.RangeIterator) {
+        let at = vm.heap.at(fields, python.ops.I_INDEX)
+        let stop = vm.heap.at(fields, python.ops.I_STOP).as_small()
+        let step = vm.heap.at(fields, python.ops.I_STEP).as_small()
+        let i = at.as_small()
+        if (step > 0 && i >= stop) || (step < 0 && i <= stop) { return .Some(EMPTY) }
+        // Past the range of small ints lies the end.
+        vm.heap.put(fields, python.ops.I_INDEX, small(i + step) ?? int(stop))
+        return .Some(at)
+    }
+    if cls != vm.class(.ListIterator) { return .None }
+    let source = vm.heap.at(fields, python.ops.I_SOURCE)
+    if source == NONE { return .Some(EMPTY) }
+    let items = vm.list_values(Vm.ref_of(source))
+    let i = vm.heap.at(fields, python.ops.I_INDEX).as_small()
+    if i >= items.n.to_i64() {
+        vm.heap.put(fields, python.ops.I_SOURCE, NONE)
+        return .Some(EMPTY)
+    }
+    vm.heap.put(fields, python.ops.I_INDEX, int(i + 1))
+    .Some(vm.heap.at(items, i.to_u32()))
+}
+
+/// Appends `item` to a list whose array has room for it, as `coll.listAppend` does. The compiler
+/// emits `list_append` only on a list that `build_list` made.
+@inline(always)
+pub fn Vm.append_in_place(mut vm: Vm, list: Value, item: Value) -> bool {
+    let fields = vm.cell_values(Vm.ref_of(list))
+    let array = vm.heap.at(fields, python.coll.L_ITEMS)
+    if array == NONE { return false }
+    let items = vm.cell_values(Vm.ref_of(array))
+    let n = vm.heap.at(fields, python.coll.L_LEN).as_small()
+    if n >= items.n.to_i64() { return false }
+    vm.heap.put(items, n.to_u32(), item)
+    vm.heap.put(fields, python.coll.L_LEN, int(n + 1))
+    true
+}
+
+// Slices.
+
+/// The bounds of a slice whose start, stop and step are small ints or None.
+@derive(Copy)
+priv struct SliceBounds { start: Option<i64>, stop: Option<i64>, step: i64 }
+
+/// The bounds that `parts` hold. A small int lies within the range `seq.sliceBound` clamps to.
+priv fn Vm.slice_bounds(vm: Vm, parts: Vals) -> Option<SliceBounds> {
+    assert parts.n == 2 || parts.n == 3
+    let bounds: [Option<i64>; 3] = [.None; 3]
+    for i in 0..parts.n {
+        let part = vm.heap.at(parts, i)
+        if part.is_small() {
+            bounds[i] = .Some(part.as_small())
+        } else if part != NONE {
+            return .None
+        }
+    }
+    let step = bounds[2] ?? 1
+    if step == 0 { return .None }
+    .Some(SliceBounds { start: bounds[0], stop: bounds[1], step })
+}
+
+/// Runs a `build_slice` and the subscript after it with no slice object: a read of a slice of an
+/// exact list or tuple, or a store of one to a slice of an exact list. Returns the new stack top.
+pub fn Vm.quick_slice(mut vm: Vm, w: Window, pc: u64, sp: u64, parts: u64) -> Option<u64> {
+    if pc + 16 > w.code_len.to_u64() { return .None }
+    let next: python.code.Op = OPS[w.word(vm, pc + 8) & 0xFF]
+    if next != .BinarySubscr && next != .StoreSubscr { return .None }
+    let bounds = vm.slice_bounds(w.range(sp - parts, sp))?
+    let at = sp - parts - 1
+    let o = w.at(vm, at)
+    if next == .BinarySubscr {
+        let v = vm.read_slice(o, bounds)?
+        w.put(mut vm, at, v)
+        return .Some(at + 1)
+    }
+    if !vm.write_slice(o, w.at(vm, at - 1), bounds) { return .None }
+    .Some(at - 1)
+}
+
+/// `o[slice]` for an exact list or tuple, as `seq.nativeGetItem` builds it.
+priv fn Vm.read_slice(mut vm: Vm, o: Value, b: SliceBounds) -> Option<Value> {
+    if !o.is_ref() { return .None }
+    let cls = vm.heap.cls(Vm.ref_of(o))
+    let is_list = cls == vm.class(.List)
+    if !is_list && cls != vm.class(.Tuple) { return .None }
+    let items = if is_list { vm.list_values(Vm.ref_of(o)) } else { vm.tuple_values(Vm.ref_of(o)) }
+    let range = python.seq.adjust_indices(b.start, b.stop, b.step, items.n.to_u64())
+    let n = range.len.to_u32()
+    if !is_list {
+        // A whole exact tuple is itself, and an empty one is shared, as the slow path has it.
+        if range.step == 1 && n == items.n { return .Some(o) }
+        if n == 0 { return .None }
+        let .Ok(tuple) = try vm.heap.alloc_values(.Tuple, cls, n, NONE) else { return .None }
+        vm.copy_every(vm.cell_values(tuple), items, range.start, range.step)
+        return .Some(Vm.make_ref(tuple))
+    }
+    let top = vm.heap.top
+    let array = NONE
+    if n != 0 {
+        // The room that `seq.sliceSeq` reserves, so a later append fits as it fits there.
+        let .Ok(cell) = try vm.heap.alloc_values(.Array, 0, python.coll.grown_capacity(n), NONE) else { return .None }
+        vm.copy_every(vm.cell_values(cell).sub(0, n), items, range.start, range.step)
+        array = Vm.make_ref(cell)
+    }
+    let .Ok(list) = try vm.heap.alloc_values(.List, cls, 2, NONE) else {
+        vm.heap.top = top
+        return .None
+    }
+    let fields = vm.cell_values(list)
+    vm.heap.put(fields, python.coll.L_LEN, int(n.to_i64()))
+    vm.heap.put(fields, python.coll.L_ITEMS, array)
+    .Some(Vm.make_ref(list))
+}
+
+/// Fills `dst` with the items of `src` from `start` on, `step` apart.
+priv fn Vm.copy_every(mut vm: Vm, dst: Vals, src: Vals, start: i64, step: i64) {
+    let at = start
+    for i in 0..dst.n {
+        vm.heap.put(dst, i, vm.heap.at(src, at.to_u32()))
+        at += step
+    }
+}
+
+/// `list[slice] = value` for an exact list and another exact list or tuple, as `seq.listSetSlice`
+/// assigns it, when the list's array holds the result.
+priv fn Vm.write_slice(mut vm: Vm, list: Value, value: Value, b: SliceBounds) -> bool {
+    if !list.is_ref() || list == value || vm.heap.cls(Vm.ref_of(list)) != vm.class(.List) { return false }
+    let .Some(items) = vm.exact_items(value, true) else { return false }
+    let fields = vm.cell_values(Vm.ref_of(list))
+    let n = vm.heap.at(fields, python.coll.L_LEN).as_small().to_u32()
+    if n == 0 && items.n == 0 { return true }
+    if vm.heap.at(fields, python.coll.L_ITEMS) == NONE { return false }
+    let array = vm.cell_values(Vm.ref_of(vm.heap.at(fields, python.coll.L_ITEMS)))
+    // Two lists never share an array.
+    assert items.n == 0 || items != array
+    let range = python.seq.adjust_indices(b.start, b.stop, b.step, n.to_u64())
+    if range.step != 1 {
+        if items.n.to_u64() != range.len { return false }
+        let at = range.start
+        for i in 0..items.n {
+            vm.heap.put(array, at.to_u32(), vm.heap.at(items, i))
+            at += range.step
+        }
+        return true
+    }
+    let from = range.start.to_u32()
+    let to = std.num.max(range.start, range.stop).to_u32()
+    let len = n - (to - from) + items.n
+    if len > array.n { return false }
+    if items.n != to - from { vm.heap.copy_vals(array.sub(from + items.n, len), array.sub(to, n)) }
+    vm.heap.copy_vals(array.sub(from, from + items.n), items)
+    if len < n { vm.heap.fill_vals(array.sub(len, n), NONE) }
+    vm.heap.put(fields, python.coll.L_LEN, int(len.to_i64()))
+    true
+}
+
+// `super()`.
+
+/// Runs a `super()` call and the `load_method` after it with no super object: the method and the
+/// frame's first argument replace the call, as `loadMethod` pushes them through `superMethod`. The
+/// slow path takes a first argument in a cell, a class as the receiver and any attribute but a
+/// method function.
+pub fn Vm.quick_super(mut vm: Vm, w: Window, pc: u64, sp: u64) -> bool {
+    if w.at(vm, sp.wrapping_sub(1)) != Vm.make_ref(vm.class(.Super)) { return false }
+    let next = w.word(vm, pc + 8)
+    if OPS[next & 0xFF] != python.code.Op.LoadMethod { return false }
+    let layout = vm.code_layout(vm.cell_values(w.owner))
+    if layout.argcount == 0 || layout.ncells != 0 { return false }
+    let o = w.at(vm, layout.locals_base.to_u64())
+    if o == EMPTY || python.object.is_class(vm, o) { return false }
+    let .Some(cls) = vm.enclosing_class(w, layout) else { return false }
+    if !python.object.is_class(vm, cls) || !python.object.is_instance(vm, o, Vm.ref_of(cls)) { return false }
+    let key = vm.name_at(w.owner, (next >> 32).to_u32())
+    if vm.is_class_name(key) { return false }
+    let .Some(method) = vm.method_after(cls, o, key) else { return false }
+    if !method.is_ref() || vm.heap.kind(Vm.ref_of(method)) != .Function { return false }
+    if vm.heap.flags(Vm.ref_of(method)) & UNBOUND != 0 { return false }
+    w.put(mut vm, sp - 1, method)
+    w.put(mut vm, sp, o)
+    true
+}
+
+priv fn Vm.is_class_name(vm: Vm, name: Value) -> bool {
+    vm.heap.view(python.text.slice(vm, name)) == b"__class__"
+}
+
+/// The value of the free variable `__class__` of the frame of `w`.
+priv fn Vm.enclosing_class(vm: Vm, w: Window, layout: python.code.Layout) -> Option<Value> {
+    let free = vm.tuple_values(Vm.ref_of(vm.heap.get(w.owner, C_FREEVARS)))
+    for i in 0..free.n {
+        if !vm.is_class_name(vm.heap.at(free, i)) { continue }
+        let cell = w.at(vm, (layout.cells_base + i).to_u64())
+        if !cell.is_ref() { return .None }
+        return .Some(vm.heap.at(vm.cell_values(Vm.ref_of(cell)), 0))
+    }
+    .None
+}
+
+/// The attribute `key` of the first class after `cls` in the order of the class of `o`.
+priv fn Vm.method_after(mut vm: Vm, cls: Value, o: Value, key: Value) -> Option<Value> {
+    let order = python.object.mro(vm, python.object.class_of(vm, o))
+    let at: u32 = 0
+    while at < order.n && vm.heap.at(order, at) != cls { at += 1 }
+    for i in at + 1..order.n {
+        let dict = vm.heap.get(Vm.ref_of(vm.heap.at(order, i)), K_DICT)
+        let .Ok(found) = try python.coll.dict_get(mut vm, Vm.ref_of(dict), key) else { return .None }
+        if found.is_some() { return found }
+    }
+    .None
+}

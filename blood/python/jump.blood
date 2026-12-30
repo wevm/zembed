@@ -19,19 +19,13 @@ pub const MAX_ENTRIES: u32 = 21
 pub const UNINITIALIZED: i64 = -2
 pub const OVERFLOWED: i64 = -1
 priv fn push(stack: i64, kind: u32) -> i64 {
-    if stack < 0 {
-        return stack
-    }
-    if depth(stack) >= MAX_ENTRIES {
-        return OVERFLOWED
-    }
+    if stack < 0 { return stack }
+    if depth(stack) >= MAX_ENTRIES { return OVERFLOWED }
     stack << BITS.to_i64() | kind.to_i64()
 }
 
 priv fn pop(stack: i64) -> i64 {
-    if stack < 0 {
-        return stack
-    }
+    if stack < 0 { return stack }
     assert stack > 0
     stack >> BITS.to_i64()
 }
@@ -60,9 +54,7 @@ priv fn peek(stack: i64, n: u32) -> u32 {
 }
 
 priv fn swap(stack: i64, n: u32) -> i64 {
-    if stack < 0 {
-        return stack
-    }
+    if stack < 0 { return stack }
     assert n >= 2
     let shift: u32 = BITS * (n - 1)
     let deep: i64 = stack >> shift.to_i64() & 7
@@ -72,25 +64,17 @@ priv fn swap(stack: i64, n: u32) -> i64 {
 }
 
 priv fn compatible_kind(from_: u32, to: u32) -> bool {
-    if to == OBJECT_KIND {
-        return true
-    }
+    if to == OBJECT_KIND { return true }
     from_ == to
 }
 
 priv fn compatible(from_stack: i64, to_stack: i64) -> bool {
-    if from_stack < 0 || to_stack < 0 {
-        return false
-    }
+    if from_stack < 0 || to_stack < 0 { return false }
     let from_ = from_stack
     let to = to_stack
-    while depth(from_) > depth(to) {
-        from_ = pop(from_)
-    }
+    while depth(from_) > depth(to) { from_ = pop(from_) }
     while from_ != 0 {
-        if to == 0 || !compatible_kind(top(from_), top(to)) {
-            return false
-        }
+        if to == 0 || !compatible_kind(top(from_), top(to)) { return false }
         from_ = pop(from_)
         to = pop(to)
     }
@@ -98,12 +82,8 @@ priv fn compatible(from_stack: i64, to_stack: i64) -> bool {
 }
 
 priv fn explain(to: i64) -> str {
-    if to == OVERFLOWED {
-        return "stack is too deep to analyze"
-    }
-    if to == UNINITIALIZED {
-        return "can't jump into an exception handler, or code may be unreachable"
-    }
+    if to == OVERFLOWED { return "stack is too deep to analyze" }
+    if to == UNINITIALIZED { return "can't jump into an exception handler, or code may be unreachable" }
     match top(to) {
         EXCEPT => "can't jump into an 'except' block as there's no exception",
         ITERATOR => "can't jump into the body of a for loop",
@@ -129,9 +109,7 @@ pub struct Model {
 
 priv fn Model.set(mut m: Model, pc: u32, stack: i64, block: u32) {
     assert pc.to_u64() < m.stacks.len()
-    if m.stacks[pc] != UNINITIALIZED {
-        return
-    }
+    if m.stacks[pc] != UNINITIALIZED { return }
     m.stacks[pc] = stack
     m.blocks[pc] = block
     m.work.push(pc)
@@ -265,9 +243,7 @@ pub fn set_line(mut vm: python.Vm, frame: u32, line: i64, commit: bool) -> u32 f
         }
     }
     let .Some(new_line) = best_line else {
-        let msg3 = python.cat([
-            b"line ", python.dec_i(line), b" comes after the current code block",
-        ])
+        let msg3 = python.cat([b"line ", python.dec_i(line), b" comes after the current code block"])
                 fail vm.raise_fmt(.ValueError, msg3)
     }
     let m = Model { stacks: Vec.filled(bytes.n.to_u64(), UNINITIALIZED), blocks: Vec.filled(
@@ -283,9 +259,7 @@ pub fn set_line(mut vm: python.Vm, frame: u32, line: i64, commit: bool) -> u32 f
     let refused = false
     for i: u64 in 0..starts.len() {
         let s = starts[i]
-        if s != .Some(new_line) {
-            continue
-        }
+        if s != .Some(new_line) { continue }
         let to = m.stacks[i]
         if compatible(start, to) {
             if target.is_none() || to > python.must(target).stack {
@@ -306,9 +280,7 @@ pub fn set_line(mut vm: python.Vm, frame: u32, line: i64, commit: bool) -> u32 f
     if chain(m, m.blocks[pc]).len().to_u32() != vm.frame_int(frame, python.F_BP) {
         fail vm.raise_msg(.ValueError, b"can't jump from inside a block the analysis does not model")
     }
-    if !commit {
-        return unbound_locals(mut vm, frame, c, false)
-    }
+    if !commit { return unbound_locals(mut vm, frame, c, false) }
     let _ = unbound_locals(mut vm, frame, c, true)
     move_(mut vm, frame, m, m.blocks[pc], t)
     0
@@ -321,9 +293,7 @@ priv fn unbound_locals(mut vm: python.Vm, frame: u32, c: u32, bind: bool) -> u32
     let locals = vm.frame_values(frame).sub(layout.locals_base, layout.cells_base)
     let n: u32 = 0
     for i: u32 in 0..locals.n {
-        if vm.heap.value(locals.slot(i)) != python.EMPTY {
-            continue
-        }
+        if vm.heap.value(locals.slot(i)) != python.EMPTY { continue }
         n += 1
         if bind {
             vm.heap.put_value(locals.slot(i), python.NONE)
@@ -339,9 +309,7 @@ priv fn move_(mut vm: python.Vm, frame: u32, m: Model, from_block: u32, t: Targe
     let from_ = chain(m, from_block)
     let to = chain(m, t.block)
     let common: u32 = 0
-    while common < from_.len().to_u32() && common < to.len().to_u32() && from_[common] == to[common] {
-        common += 1
-    }
+    while common < from_.len().to_u32() && common < to.len().to_u32() && from_[common] == to[common] { common += 1 }
     let bp = vm.frame_int(frame, python.F_BP)
     assert bp == from_.len().to_u32()
     assert to.len() <= 64

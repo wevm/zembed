@@ -1,0 +1,570 @@
+// What an instruction found the last time it ran, from the caches of src/python/vm.zig at 540b43a6:
+// globals, instance attributes, methods and classes by code object and program counter.
+//
+// No entry is trusted past its epoch. `move_epoch` advances at each collection, which moves cells,
+// and `attr_epoch` also at each change to a class's dict. A hit checks the rest again, so a program
+// cannot observe a cache, and fuel does not depend on one.
+namespace python
+
+pub const ATTR_CACHE_LEN: u32 = 1024
+
+/// One class attribute lookup by class and interned name: `value` is `EMPTY` when the class has no
+/// such name.
+@derive(Copy)
+pub struct AttrEntry {
+    epoch: u64 = 0
+    cls: u32 = 0
+    name: u32 = 0
+    value: Value = EMPTY
+}
+
+const GLOBAL_CACHE_LEN: u32 = 512
+/// `GlobalEntry.at` for a name that the builtins hold.
+const IN_BUILTINS: u32 = 0xFFFF_FFFF
+
+/// Where a `load_global` found its name: an entry of the globals, or of the builtins.
+@derive(Copy)
+pub struct GlobalEntry {
+    epoch: u64 = 0
+    code: u32 = 0
+    pc: u32 = 0
+    /// The instruction's name, which never changes for one code object and program counter.
+    key: Value = EMPTY
+    globals: u32 = 0
+    entries: u32 = 0
+    at: u32 = 0
+    /// For a builtin: the globals' entry count, which a new global would raise.
+    count: u32 = 0
+    /// For a builtin: the entry of `__builtins__` in the globals and the dict it names.
+    builtins_at: u32 = 0
+    builtins: u32 = 0
+    builtins_entries: u32 = 0
+    builtin_at: u32 = 0
+}
+
+const NEW_SITE_LEN: u32 = 64
+
+/// A call of a class that has `object.__new__` and `init`, a Python function.
+@derive(Copy)
+pub struct NewSite {
+    epoch: u64 = 0
+    code: u32 = 0
+    pc: u32 = 0
+    cls: u32 = 0
+    init: Value = EMPTY
+}
+
+const CLASS_SITE_LEN: u32 = 32
+
+/// A class whose call runs its native `__new__` and `__init__`, which `call_builtin_class` found.
+@derive(Copy)
+pub struct ClassSite {
+    epoch: u64 = 0
+    cls: u32 = 0
+    new: Value = EMPTY
+    /// The native `__init__`, or `EMPTY` for `object.__init__`.
+    init: Value = EMPTY
+}
+
+const ATTR_SITE_LEN: u32 = 512
+
+/// Where a `load_attr` or a `store_attr` found an instance attribute: the object's class and the
+/// place that `object.Plain` describes. Instances of one class share places.
+@derive(Copy)
+pub struct AttrSite {
+    epoch: u64 = 0
+    code: u32 = 0
+    pc: u32 = 0
+    key: Value = EMPTY
+    cls: u32 = 0
+    at: u32 = 0
+    base: u32 = 0
+    where_: python.object.Where = .Dict
+}
+
+const METHOD_SITE_LEN: u32 = 512
+/// `MethodSite.at` for a receiver of an exact builtin class.
+const BUILTIN_RECEIVER: u32 = 0xFFFF_FFFF
+
+/// Where a `load_method` found its attribute: an entry of a module's dict, or a method of the
+/// receiver's class that no inline attribute shadowed.
+@derive(Copy)
+pub struct MethodSite {
+    epoch: u64 = 0
+    code: u32 = 0
+    pc: u32 = 0
+    key: Value = EMPTY
+    /// The module's dict, or the receiver's class.
+    owner: u32 = 0
+    /// For a module: the dict's entries.
+    entries: u32 = 0
+    /// For a module: the entry's position. For a class: how many inline attributes leave the method
+    /// unshadowed.
+    at: u32 = 0
+    /// For a class: the method. `EMPTY` for a module's entry.
+    method: Value = EMPTY
+}
+
+/// An instruction: its code object, its program counter and that of the next.
+@derive(Copy)
+pub struct Site {
+    code: u32
+    pc: u32
+    next: u32
+}
+
+/// The slot of the pair `a`, `b` in a cache of `len` entries, for offsets of 8-byte aligned cells
+/// such as a code object, and a program counter. The two mix before a multiplication, whose top bits
+/// spread consecutive program counters of one code object over distinct slots.
+@inline(always)
+pub fn cache_slot(a: u32, b: u32, len: u32) -> u32 {
+    let x = ((a >> 3).wrapping_mul(0x9E3779B1) ^ (b >> 3)).wrapping_mul(0x85EBCA77)
+    x >> (32 - len.trailing_zeros())
+}
+
+/// The ways of a set, newest first. One site holds an entry for each class it met.
+const WAYS: u32 = 4
+
+/// The first way of the site at `code` and `pc` in a cache of `len` entries.
+@inline(always)
+priv fn site_base(code: u32, pc: u32, len: u32) -> u32 { cache_slot(code, pc, len / WAYS) * WAYS }
+
+// Globals.
+
+/// The home entry of a global's site. Every read and write of a module-level name takes this, so the
+/// hash is two independent products. Their top bits pick the entry, since the low bits put
+/// consecutive sites of one code object in a quarter of the table. A site whose home another site
+/// holds takes the neighbor, `home ^ 1`.
+@inline(always)
+priv fn global_home(code: u32, pc: u32) -> u32 {
+    (code.wrapping_mul(0x9E3779B1) ^ pc.wrapping_mul(0x85EBCA77)) >> (32 - GLOBAL_CACHE_LEN.trailing_zeros())
+}
+
+/// The entry of the global's site at `code` and `pc`, or another site's.
+@inline(always)
+priv fn Vm.global_way(vm: Vm, code: u32, pc: u32) -> u32 {
+    let home = global_home(code, pc)
+    let e: view GlobalEntry = vm.global_cache[home]
+    if e.code == code && e.pc == pc { home } else { home ^ 1 }
+}
+
+/// Whether the entry `e` still holds for the site and its globals: no collection moved a cell and
+/// the dict kept the array that the entry indexes.
+@inline(always)
+priv fn Vm.global_holds(vm: Vm, e: view GlobalEntry, globals: u32, code: u32, pc: u32) -> bool {
+    e.epoch == vm.move_epoch && e.code == code && e.pc == pc && e.globals == globals
+        && vm.heap.at(vm.cell_values(globals), python.coll.D_ENTRIES) == Vm.make_ref(e.entries)
+}
+
+/// The byte offset of the value of entry `at` in a dict's `entries`, when it still holds `key`.
+@inline(always)
+priv fn Vm.entry_slot(vm: Vm, entries: Vals, at: u32, key: Value) -> Option<u32> {
+    let i = at.to_u64() * 3
+    if i + 2 >= entries.n.to_u64() { return .None }
+    let slot = entries.at + (i * 8).to_u32()
+    if vm.heap.value(slot + 8) != key { return .None }
+    .Some(slot + 16)
+}
+
+/// The value that the `load_global` at `pc` finds where it found it before.
+@inline(always)
+pub fn Vm.cached_global(vm: Vm, globals: u32, code: u32, pc: u32) -> Option<Value> {
+    let e: view GlobalEntry = vm.global_cache[vm.global_way(code, pc)]
+    if !vm.global_holds(e, globals, code, pc) { return .None }
+    let v = if e.at == IN_BUILTINS { vm.cached_builtin(e)? } else {
+        vm.heap.value(vm.entry_slot(vm.cell_values(e.entries), e.at, e.key)?)
+    }
+    // A `lazy_import` is an instance, and a read imports it first (PEP 810).
+    if vm.lazy_imports && v.is_ref() && vm.heap.kind(Vm.ref_of(v)) == .Instance { return .None }
+    .Some(v)
+}
+
+/// A builtin holds while no global was added and `__builtins__` names the same dict.
+@inline(always)
+priv fn Vm.cached_builtin(vm: Vm, e: view GlobalEntry) -> Option<Value> {
+    if vm.heap.at(vm.cell_values(e.globals), python.coll.D_COUNT) != int(e.count.to_i64()) { return .None }
+    let slot = vm.entry_slot(vm.cell_values(e.entries), e.builtins_at, vm.name(.Builtins))?
+    // `__builtins__` names a module whose dict holds the builtins, or the dict itself.
+    let named = vm.heap.value(slot)
+    if !named.is_ref() { return .None }
+    let owner = match vm.heap.kind(Vm.ref_of(named)) {
+        .Module => vm.heap.at(vm.cell_values(Vm.ref_of(named)), 0),
+        .Dict => named,
+        _ => return .None,
+    }
+    if owner != Vm.make_ref(e.builtins) { return .None }
+    let entries = vm.heap.at(vm.cell_values(e.builtins), python.coll.D_ENTRIES)
+    if entries != Vm.make_ref(e.builtins_entries) { return .None }
+    .Some(vm.heap.value(vm.entry_slot(vm.cell_values(e.builtins_entries), e.builtin_at, e.key)?))
+}
+
+/// The value slot that a store at `pc` writes, when the globals still hold its key there.
+@inline(always)
+pub fn Vm.cached_slot(vm: Vm, globals: u32, code: u32, pc: u32) -> Option<u32> {
+    let e: view GlobalEntry = vm.global_cache[vm.global_way(code, pc)]
+    if !vm.global_holds(e, globals, code, pc) || e.at == IN_BUILTINS { return .None }
+    vm.entry_slot(vm.cell_values(e.entries), e.at, e.key)
+}
+
+/// Whether the names of a frame are its globals, as in module code, where `load_name` and
+/// `store_name` act as `load_global` and `store_global`.
+@inline(always)
+pub fn Window.names_are_globals(w: Window, vm: Vm, globals: Value) -> bool {
+    let names = w.at(vm, F_LOCALS.to_u64())
+    !names.is_ref() || names == globals
+}
+
+/// The dict that a `__builtins__` value names: a module's or the value itself, else 0.
+priv fn Vm.builtins_dict(vm: Vm, v: Value) -> u32 {
+    if !v.is_ref() { return 0 }
+    match vm.heap.kind(v.as_ref()) {
+        .Module => python.object.module_dict(vm, v.as_ref()),
+        .Dict => v.as_ref(),
+        _ => 0,
+    }
+}
+
+/// Records where `key` lives for the `load_global` at `site`. Only an exact dict whose entry holds
+/// the same interned key counts, so a hit needs no hash and no `__eq__`.
+pub fn Vm.remember_global(mut vm: Vm, globals: u32, site: Site, key: Value) fails { Error } {
+    let entries = vm.heap.get(globals, python.coll.D_ENTRIES)
+    if entries == NONE { return }
+    let e = GlobalEntry {
+        epoch: vm.move_epoch,
+        code: site.code,
+        pc: site.pc,
+        key,
+        globals,
+        entries: entries.as_ref(),
+        at: IN_BUILTINS,
+    }
+    if python.coll.dict_index(mut vm, globals, key)? is .Some(at) {
+        e.at = at
+        if vm.entry_slot(vm.heap.values(e.entries), at, key).is_none() { return }
+    } else {
+        // A deleted global that `coll.reusesTail` may restore leaves the count as it is.
+        if python.coll.tail_holds(vm, globals, key) { return }
+        let .Some(named) = python.coll.dict_index(mut vm, globals, vm.name(.Builtins))? else { return }
+        let builtins = vm.builtins_dict(vm.heap.at(python.coll.entries(vm, globals), named * 3 + 2))
+        if builtins == 0 || vm.heap.cls(builtins) != vm.class(.Dict) { return }
+        let found = vm.heap.get(builtins, python.coll.D_ENTRIES)
+        if found == NONE { return }
+        let .Some(at) = python.coll.dict_index(mut vm, builtins, key)? else { return }
+        if vm.entry_slot(vm.heap.values(found.as_ref()), at, key).is_none() { return }
+        e.count = python.coll.dict_count(vm, globals)
+        e.builtins_at = named
+        e.builtins = builtins
+        e.builtins_entries = found.as_ref()
+        e.builtin_at = at
+    }
+    // The lookups allocate nothing, so no collection moved what the entry names.
+    assert e.epoch == vm.move_epoch
+    vm.claim_global(e)
+}
+
+/// Stores `e`. A live entry of another site in the home moves to the neighbor, so the newest site
+/// keeps the home.
+priv fn Vm.claim_global(mut vm: Vm, e: GlobalEntry) {
+    let home = global_home(e.code, e.pc)
+    let near = vm.global_cache[home ^ 1]
+    if near.code == e.code && near.pc == e.pc {
+        vm.global_cache[home ^ 1] = e
+        return
+    }
+    let old = vm.global_cache[home]
+    if old.epoch == vm.move_epoch && old.code != 0 && (old.code != e.code || old.pc != e.pc) {
+        vm.global_cache[home ^ 1] = old
+    }
+    vm.global_cache[home] = e
+}
+
+// Instance attributes.
+
+/// The way that holds the live entry of the attribute site at `code` and `pc` for the class `cls`.
+@inline(always)
+priv fn Vm.attr_way(vm: Vm, code: u32, pc: u32, cls: u32) -> Option<u32> {
+    let base = site_base(code, pc, ATTR_SITE_LEN)
+    for way in base..base + WAYS {
+        let e: view AttrSite = vm.attr_sites[way]
+        if e.cls == cls && e.pc == pc && e.code == code && e.epoch == vm.attr_epoch { return .Some(way) }
+    }
+    .None
+}
+
+pub fn Vm.attr_site(vm: Vm, code: u32, pc: u32, cls: u32) -> Option<AttrSite> {
+    .Some(vm.attr_sites[vm.attr_way(code, pc, cls)?])
+}
+
+/// The byte offset of the value of an attribute that lies in the dict of an instance with `fields`,
+/// when the dict still holds the site's key in the same entry.
+priv fn Vm.dict_attr(vm: Vm, fields: Vals, at: u32, key: Value) -> Option<u32> {
+    let dict = vm.heap.at(fields, 0)
+    if !dict.is_ref() || vm.heap.kind(Vm.ref_of(dict)) != .Dict { return .None }
+    vm.entry_slot(python.coll.entries(vm, Vm.ref_of(dict)), at, key)
+}
+
+/// The instance attribute that a `load_attr` at `pc` read before, when the object has the same
+/// class and the attribute is in the same place: an inline value below the instance's count, a slot
+/// that is set, or the same dict entry.
+@inline(always)
+pub fn Vm.cached_attr(vm: Vm, o: Value, code: u32, pc: u32) -> Option<Value> {
+    if !o.is_ref() || vm.heap.kind(Vm.ref_of(o)) != .Instance { return .None }
+    let e: view AttrSite = vm.attr_sites[vm.attr_way(code, pc, vm.heap.cls(Vm.ref_of(o)))?]
+    let fields = vm.cell_values(Vm.ref_of(o))
+    match e.where_ {
+        .Values => {
+            let count = vm.heap.at(fields, 0)
+            if !count.is_small() || e.at.to_i64() >= count.as_small() { return .None }
+            .Some(vm.heap.at(fields, e.base + e.at))
+        },
+        .Slot => {
+            if e.at >= fields.n { return .None }
+            let v = vm.heap.at(fields, e.at)
+            if v == EMPTY { .None } else { .Some(v) }
+        },
+        .Dict => .Some(vm.heap.value(vm.dict_attr(fields, e.at, e.key)?)),
+        // The getter runs in a frame, which `enter_property` enters.
+        .Property => .None,
+    }
+}
+
+/// The value slot of the instance attribute that a `store_attr` at `pc` wrote before. An inline
+/// instance that holds exactly the keys before the site's key and has room appends it, as the slow
+/// path does, since a class's shared keys only grow.
+@inline(always)
+pub fn Vm.cached_store(mut vm: Vm, o: Value, code: u32, pc: u32) -> Option<u32> {
+    if !o.is_ref() || vm.heap.kind(Vm.ref_of(o)) != .Instance { return .None }
+    let e = vm.attr_sites[vm.attr_way(code, pc, vm.heap.cls(Vm.ref_of(o)))?]
+    let fields = vm.cell_values(Vm.ref_of(o))
+    match e.where_ {
+        .Values => {
+            let count = vm.heap.at(fields, 0)
+            if !count.is_small() { return .None }
+            let n = count.as_small()
+            let i = e.base + e.at
+            if e.at.to_i64() >= n {
+                if e.at.to_i64() != n || i >= fields.n { return .None }
+                vm.heap.put(fields, 0, int(n + 1))
+            }
+            .Some(fields.slot(i))
+        },
+        .Slot => if e.at < fields.n { .Some(fields.slot(e.at)) } else { .None },
+        .Dict => vm.dict_attr(fields, e.at, e.key),
+        .Property => .None,
+    }
+}
+
+/// Records where `o.key` lives for the `load_attr` at `pc`, when the instance or a property of its
+/// class answers it. The lookups allocate nothing.
+pub fn Vm.remember_attr(mut vm: Vm, o: Value, key: Value, code: u32, pc: u32) fails { Error } {
+    let epoch = vm.attr_epoch
+    if python.object.plain_instance_attr(mut vm, o, key)? is .Some(plain) {
+        vm.claim_plain(plain, key, code, pc, epoch)
+        return
+    }
+    if !o.is_ref() { return }
+    let cls = vm.heap.cls(Vm.ref_of(o))
+    // A live property entry stays, so a read that its getter left to the slow path does not look the
+    // property up again.
+    if vm.attr_site(code, pc, cls) is .Some(site) {
+        if site.where_ == .Property { return }
+    }
+    let .Some(property) = python.object.plain_property(mut vm, o, key)? else { return }
+    if vm.attr_epoch != epoch { return }
+    vm.claim_attr_site(AttrSite { epoch, code, pc, key: property, cls, where_: .Property })
+}
+
+/// Records the entry that a `store_attr` at `pc` wrote. A site whose entry is live keeps it, so
+/// stores that insert a new key into each fresh instance look it up once per epoch.
+pub fn Vm.remember_store(mut vm: Vm, o: Value, key: Value, code: u32, pc: u32) fails { Error } {
+    let epoch = vm.attr_epoch
+    if !o.is_ref() || vm.attr_way(code, pc, vm.heap.cls(Vm.ref_of(o))).is_some() { return }
+    let .Some(plain) = python.object.plain_instance_store(mut vm, o, key)? else { return }
+    vm.claim_plain(plain, key, code, pc, epoch)
+}
+
+/// Records the place `plain` that a lookup found, unless a class changed since `epoch`.
+priv fn Vm.claim_plain(mut vm: Vm, plain: python.object.Plain, key: Value, code: u32, pc: u32, epoch: u64) {
+    if vm.attr_epoch != epoch { return }
+    vm.claim_attr_site(AttrSite {
+        epoch, code, pc, key, cls: plain.cls, at: plain.at, base: plain.base, where_: plain.where_,
+    })
+}
+
+/// Stores `e` in the way that holds its site and class, or else in the newest after the others age
+/// by one.
+priv fn Vm.claim_attr_site(mut vm: Vm, e: AttrSite) {
+    let base = site_base(e.code, e.pc, ATTR_SITE_LEN)
+    let way = base
+    while way < base + WAYS - 1 {
+        let old: view AttrSite = vm.attr_sites[way]
+        if old.code == e.code && old.pc == e.pc && old.cls == e.cls { break }
+        way += 1
+    }
+    let last: view AttrSite = vm.attr_sites[way]
+    if last.code != e.code || last.pc != e.pc || last.cls != e.cls {
+        while way > base {
+            vm.attr_sites[way] = vm.attr_sites[way - 1]
+            way -= 1
+        }
+    }
+    vm.attr_sites[way] = e
+}
+
+// Methods.
+
+/// What `load_method` pushes: a method and its receiver, or a module's attribute and `EMPTY`.
+@derive(Copy)
+priv struct Bound { method: Value, receiver: Value }
+
+/// What a `load_method` at `pc` found before for a receiver of the same class or the same module.
+@inline(always)
+pub fn Vm.cached_method(vm: Vm, o: Value, code: u32, pc: u32) -> Option<Bound> {
+    if !o.is_ref() { return .None }
+    let cls = vm.heap.cls(Vm.ref_of(o))
+    let base = site_base(code, pc, METHOD_SITE_LEN)
+    for way in base..base + WAYS {
+        let e: view MethodSite = vm.method_sites[way]
+        if e.epoch != vm.attr_epoch || e.code != code || e.pc != pc { continue }
+        if e.method == EMPTY {
+            if vm.module_entry(e, o) is .Some(v) { return .Some(Bound { method: v, receiver: EMPTY }) }
+        } else if e.owner == cls && vm.unshadowed(e, Vm.ref_of(o)) {
+            return .Some(Bound { method: e.method, receiver: o })
+        }
+    }
+    .None
+}
+
+/// The attribute of the module `o` that the entry `e` names, when `o` is the entry's module.
+priv fn Vm.module_entry(vm: Vm, e: view MethodSite, o: Value) -> Option<Value> {
+    let module = Vm.ref_of(o)
+    if vm.heap.kind(module) != .Module || vm.heap.at(vm.cell_values(module), 0) != Vm.make_ref(e.owner) { return .None }
+    if vm.heap.at(vm.cell_values(e.owner), python.coll.D_ENTRIES) != Vm.make_ref(e.entries) { return .None }
+    .Some(vm.heap.value(vm.entry_slot(vm.cell_values(e.entries), e.at, e.key)?))
+}
+
+/// Whether no attribute of `o`, whose class is the entry's, shadows its method. An instance has at
+/// most the inline attributes that the entry allows. One whose attributes moved to a dict takes the
+/// slow path.
+@inline(always)
+priv fn Vm.unshadowed(vm: Vm, e: view MethodSite, o: u32) -> bool {
+    let head = vm.heap.head(o)
+    if (head & 0xFF).to_u8() != Kind.Instance.byte() {
+        return e.at == BUILTIN_RECEIVER && (head >> 16).to_u16() & HAS_DICT == 0
+    }
+    if e.at == BUILTIN_RECEIVER { return false }
+    let count = vm.heap.at(vm.cell_values(o), 0)
+    count == EMPTY || (count.is_small() && count.as_small() <= e.at.to_i64())
+}
+
+/// Records the method that a `load_method` found for `o`. An `epoch` from before the lookup detects
+/// one that ran Python.
+pub fn Vm.remember_method(mut vm: Vm, o: Value, key: Value, method: Value, site: Site, epoch: u64) {
+    if !o.is_ref() { return }
+    let cls = vm.heap.cls(Vm.ref_of(o))
+    let at = if vm.heap.kind(Vm.ref_of(o)) == .Instance {
+        vm.place_of(python.object.shared_keys(vm, cls), key)
+    } else if vm.has_plain_methods(Vm.ref_of(o)) {
+        BUILTIN_RECEIVER
+    } else {
+        return
+    }
+    if !python.text.is_exact_str(vm, key) || vm.heap.flags(Vm.ref_of(key)) & INTERNED == 0 { return }
+    if vm.attr_epoch != epoch { return }
+    vm.claim_method_site(MethodSite { epoch, code: site.code, pc: site.pc, key, owner: cls, at, method })
+}
+
+/// The last place of `key` among `keys`, or their count.
+priv fn Vm.place_of(vm: Vm, keys: Vals, key: Value) -> u32 {
+    let at = keys.n
+    for i in 0..keys.n {
+        if vm.heap.at(keys, i) == key { at = i }
+    }
+    at
+}
+
+/// Whether `o` is a container or a string of an exact builtin class, which has no attributes of its
+/// own to shadow a method.
+priv fn Vm.has_plain_methods(vm: Vm, o: u32) -> bool {
+    match vm.heap.kind(o) {
+        .Str | .Bytes | .Tuple | .List | .Dict | .Set | .Frozenset => {
+            vm.heap.flags(o) & HAS_DICT == 0 && python.object.is_builtin_class(vm, vm.heap.cls(o))
+        },
+        _ => false,
+    }
+}
+
+/// Records where the attribute of a module that `load_method` read lives in the module's dict, when
+/// the dict holds the same interned key there.
+pub fn Vm.remember_module_attr(mut vm: Vm, o: Value, key: Value, site: Site) fails { Error } {
+    if !o.is_ref() || vm.heap.kind(Vm.ref_of(o)) != .Module { return }
+    let dict = python.object.module_dict(vm, Vm.ref_of(o))
+    let entries = vm.heap.get(dict, python.coll.D_ENTRIES)
+    if entries == NONE { return }
+    let .Some(at) = python.coll.dict_index(mut vm, dict, key)? else { return }
+    if vm.entry_slot(vm.heap.values(entries.as_ref()), at, key).is_none() { return }
+    vm.claim_method_site(MethodSite {
+        epoch: vm.attr_epoch, code: site.code, pc: site.pc, key, owner: dict, entries: entries.as_ref(), at,
+    })
+}
+
+/// `claim_attr_site` for a method's site.
+priv fn Vm.claim_method_site(mut vm: Vm, e: MethodSite) {
+    let base = site_base(e.code, e.pc, METHOD_SITE_LEN)
+    let way = base
+    while way < base + WAYS - 1 {
+        let old: view MethodSite = vm.method_sites[way]
+        if old.code == e.code && old.pc == e.pc && old.owner == e.owner { break }
+        way += 1
+    }
+    let last: view MethodSite = vm.method_sites[way]
+    if last.code != e.code || last.pc != e.pc || last.owner != e.owner {
+        while way > base {
+            vm.method_sites[way] = vm.method_sites[way - 1]
+            way -= 1
+        }
+    }
+    vm.method_sites[way] = e
+}
+
+// Classes.
+
+/// The `__init__` of `cls`, when a call at `pc` may enter it at once: `cls` is a plain class with
+/// instance layout, `object.__new__` and a Python `__init__`.
+pub fn Vm.cached_init(mut vm: Vm, cls: u32, code: u32, pc: u32) -> Option<Value> {
+    let set = cache_slot(code, pc, NEW_SITE_LEN / 2) * 2
+    for way in set..set + 2 {
+        let e: view NewSite = vm.new_sites[way]
+        if e.code == code && e.pc == pc && e.cls == cls && e.epoch == vm.attr_epoch { return .Some(e.init) }
+    }
+    vm.find_init(cls, code, pc)
+}
+
+/// Looks up what `cached_init` returns and records it. The lookups run no Python.
+priv fn Vm.find_init(mut vm: Vm, cls: u32, code: u32, pc: u32) -> Option<Value> {
+    let epoch = vm.attr_epoch
+    if cls == vm.class(.Type) || vm.heap.cls(cls) != vm.class(.Type) { return .None }
+    if python.object.layout_kind(vm, cls) != .Instance { return .None }
+    if python.object.layout(vm, cls) & ABSTRACT_CLASS != 0 { return .None }
+    let .Ok(found) = try python.object.lookup_class(mut vm, cls, vm.name(.New)) else { return .None }
+    let new = found?
+    if !new.is_ref() { return .None }
+    if vm.heap.kind(Vm.ref_of(new)) == .Staticmethod { new = vm.heap.at(vm.cell_values(Vm.ref_of(new)), 0) }
+    if !new.is_ref() || vm.heap.kind(Vm.ref_of(new)) != .Native { return .None }
+    let native = vm.heap.at(vm.cell_values(Vm.ref_of(new)), 0)
+    if !native.is_small() || !python.natives.is_object_new(native.as_small().to_u32()) { return .None }
+    let init = vm.plain_method(cls, vm.name(.Init))?
+    if vm.attr_epoch == epoch { vm.claim_new_site(NewSite { epoch, code, pc, cls, init }) }
+    .Some(init)
+}
+
+/// Stores `e` in the way that holds its site, or else in the first after its entry moves to the
+/// second.
+priv fn Vm.claim_new_site(mut vm: Vm, e: NewSite) {
+    let set = cache_slot(e.code, e.pc, NEW_SITE_LEN / 2) * 2
+    let first = vm.new_sites[set]
+    let second = vm.new_sites[set + 1]
+    let way = if second.code == e.code && second.pc == e.pc { set + 1 } else { set }
+    if way == set && (first.code != e.code || first.pc != e.pc) { vm.new_sites[set + 1] = first }
+    vm.new_sites[way] = e
+}

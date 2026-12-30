@@ -10,9 +10,9 @@ namespace python.call
 @derive(Copy)
 pub struct Args {
     self_: python.Value = python.EMPTY
-    pos: python.Vals = python.Vals { at: 0, n: 0 }
-    names: python.Vals = python.Vals { at: 0, n: 0 }
-    kw: python.Vals = python.Vals { at: 0, n: 0 }
+    pos: python.Vals = python.NO_VALS
+    names: python.Vals = python.NO_VALS
+    kw: python.Vals = python.NO_VALS
 }
 
 pub fn Args.count(a: Args) -> u64 {
@@ -22,9 +22,7 @@ pub fn Args.count(a: Args) -> u64 {
 /// Positional argument `i`, counting a bound receiver as the first.
 pub fn Args.at(a: Args, vm: python.Vm, i: u64) -> python.Value {
     if a.self_ != python.EMPTY {
-        if i == 0 {
-            return a.self_
-        }
+        if i == 0 { return a.self_ }
         return vm.heap.at(a.pos, (i - 1).to_u32())
     }
     vm.heap.at(a.pos, i.to_u32())
@@ -34,9 +32,7 @@ pub fn Args.kwarg(a: Args, vm: python.Vm, key: [u8]) -> Option<python.Value> {
     for i: u32 in 0..a.names.n {
         let n = vm.heap.at(a.names, i)
         let v = vm.heap.at(a.kw, i)
-        if std.bytes.eq(vm.heap.view(python.text.slice(vm, n)), key) {
-            return .Some(v)
-        }
+        if vm.heap.view(python.text.slice(vm, n)) == key { return .Some(v) }
     }
     .None
 }
@@ -59,9 +55,7 @@ pub const G_COUNT: u32 = 5
 pub fn prepare_stack(
     mut vm: python.Vm, callee: python.Value, self_: python.Value, args: python.Vals, names: python.Value,
 ) -> python.Outcome fails { python.Error } {
-    if names == python.NONE {
-        return prepare_with(mut vm, callee, self_, Args { pos: args })?
-    }
+    if names == python.NONE { return prepare_with(mut vm, callee, self_, Args { pos: args })? }
     let n = python.object.tuple_items(vm, names.as_ref())
     let pos = args.sub(0, args.n - n.n)
     prepare_with(mut vm, callee, self_, Args { pos, names: n, kw: args.from(args.n - n.n) })?
@@ -71,9 +65,7 @@ pub fn prepare_stack(
 pub fn prepare(
     mut vm: python.Vm, callee: python.Value, self_: python.Value, args: python.Vals, kwargs: python.Value,
 ) -> python.Outcome fails { python.Error } {
-    if kwargs == python.NONE {
-        return prepare_with(mut vm, callee, self_, Args { pos: args })?
-    }
+    if kwargs == python.NONE { return prepare_with(mut vm, callee, self_, Args { pos: args })? }
     if !kwargs.is_ref() || vm.heap.kind(kwargs.as_ref()) != .Dict {
         let message = python.cat([
             b"Value after ** must be a mapping, not ", vm.heap.view(python.object.type_name(vm, kwargs)),
@@ -88,9 +80,7 @@ pub fn prepare(
     let i: u32 = 0
     let it = python.coll.DictIter.init(vm, kwargs.as_ref())
     while it.next(vm) is .Some(entry) {
-        if !python.text.is_str(vm, entry.key) {
-            fail vm.raise_msg(.TypeError, b"keywords must be strings")
-        }
+        if !python.text.is_str(vm, entry.key) { fail vm.raise_msg(.TypeError, b"keywords must be strings") }
         vm.heap.put(names, i, entry.key)
         vm.heap.put(values, i, entry.value)
         i += 1
@@ -113,9 +103,7 @@ pub fn prepend(
 
 /// `n` slots, in `buf` when they fit, else in a fresh tuple's items.
 pub fn scratch(mut vm: python.Vm, buf: python.Vals, n: u32) -> python.Vals fails { python.Error } {
-    if n <= buf.n {
-        return buf.sub(0, n)
-    }
+    if n <= buf.n { return buf.sub(0, n) }
     let t = vm.heap.alloc_values(.Tuple, vm.class(.Tuple), n, python.NONE)?
     let out = vm.heap.values(t)
     assert out.n == n
@@ -125,9 +113,7 @@ pub fn scratch(mut vm: python.Vm, buf: python.Vals, n: u32) -> python.Vals fails
 pub fn prepare_with(
     mut vm: python.Vm, callee: python.Value, self_: python.Value, a: Args,
 ) -> python.Outcome fails { python.Error } {
-    if !callee.is_ref() {
-        fail not_callable(mut vm, callee)
-    }
+    if !callee.is_ref() { fail not_callable(mut vm, callee) }
     let off = callee.as_ref()
     match vm.heap.kind(off) {
         .Function => return call_function(mut vm, off, self_, a)?,
@@ -249,12 +235,8 @@ priv fn call_class_inner(
         }
     }
     let instance = python.natives.construct(mut vm, new_fn, cls, a, init_is_object)?
-    if !python.object.is_instance(vm, instance, cls) {
-        return .Value(instance)
-    }
-    if init_is_object {
-        return .Value(instance)
-    }
+    if !python.object.is_instance(vm, instance, cls) { return .Value(instance) }
+    if init_is_object { return .Value(instance) }
     let init_fn = python.must(init)
     if init_fn.is_ref() && vm.heap.kind(init_fn.as_ref()) == .Function {
         let outcome = call_function(mut vm, init_fn.as_ref(), instance, a)?
@@ -295,16 +277,12 @@ priv fn is_native(vm: python.Vm, v: python.Value) -> bool {
 }
 
 priv fn is_object_init(vm: python.Vm, init: python.Value) -> bool {
-    if !is_native(vm, init) {
-        return false
-    }
+    if !is_native(vm, init) { return false }
     python.natives.is_object_init(vm.heap.get(init.as_ref(), 0).as_small().to_u32())
 }
 
 pub fn kw_dict(mut vm: python.Vm, a: Args) -> python.Value fails { python.Error } {
-    if a.names.n == 0 {
-        return python.NONE
-    }
+    if a.names.n == 0 { return python.NONE }
     let d = python.coll.new_dict(mut vm, a.names.n)?
     for i: u32 in 0..a.names.n {
         let n = vm.heap.at(a.names, i)
@@ -414,18 +392,14 @@ priv fn bind(mut vm: python.Vm, func: u32, c: u32, frame: u32, self_: python.Val
     let npos: u32 = a.count().to_u32()
     let take = std.num.min(npos, argcount)
     let locals = vm.heap.values(frame).from(base)
-    for i: u32 in 0..take {
-        vm.heap.put(locals, i, a.at(vm, i.to_u64()))
-    }
+    for i: u32 in 0..take { vm.heap.put(locals, i, a.at(vm, i.to_u64())) }
     let slot = argcount + kwonly
     if flags & python.code.FLAGS_VARARGS != 0 {
         let n = npos.saturating_sub(argcount)
-        let t = if n == 0 { python.object.new_tuple(mut vm, python.Vals { at: 0, n: 0 })? } else {
+        let t = if n == 0 { python.object.new_tuple(mut vm, python.NO_VALS)? } else {
             let r = vm.heap.alloc_values(.Tuple, vm.class(.Tuple), n, python.NONE)?
             let items = vm.heap.values(r)
-            for i: u32 in 0..items.n {
-                vm.heap.put_value(items.slot(i), a.at(vm, (argcount + i).to_u64()))
-            }
+            for i: u32 in 0..items.n { vm.heap.put_value(items.slot(i), a.at(vm, (argcount + i).to_u64())) }
             python.ref(r)
         }
         vm.heap.put(vm.heap.values(frame), base + slot, t)
@@ -489,16 +463,12 @@ priv fn find_param(vm: python.Vm, c: u32, key: python.Value, from_: u32, to: u32
     for i1: u32 in 0..items.n {
         let name = vm.heap.at(items, i1)
         let at = from_ + i1
-        if name == key {
-            return .Some(at)
-        }
+        if name == key { return .Some(at) }
     }
     let k = python.text.slice(vm, key)
     let i = from_
     while i < to {
-        if std.bytes.eq(vm.heap.view(python.text.slice(vm, vm.heap.at(names, i))), vm.heap.view(k)) {
-            return .Some(i)
-        }
+        if vm.heap.view(python.text.slice(vm, vm.heap.at(names, i))) == vm.heap.view(k) { return .Some(i) }
         i += 1
     }
     .None
@@ -515,9 +485,7 @@ priv fn fill_defaults(
     for idx: u32 in 0..argcount {
         let i: u32 = idx
         let dest = vm.heap.values(frame).slot(base + i)
-        if vm.heap.value(dest) != python.EMPTY {
-            continue
-        }
+        if vm.heap.value(dest) != python.EMPTY { continue }
         if i >= argcount - nd {
             vm.heap.put_value(dest, vm.heap.at(python.object.tuple_items(vm, defaults.as_ref()), i - (argcount - nd)))
         } else if nmissing < 64 {
@@ -525,16 +493,12 @@ priv fn fill_defaults(
             nmissing += 1
         }
     }
-    if nmissing > 0 {
-        fail missing_args(mut vm, func, c, missing[..nmissing.to_u64()], b"positional")
-    }
+    if nmissing > 0 { fail missing_args(mut vm, func, c, missing[..nmissing.to_u64()], b"positional") }
     let kwdefaults = vm.heap.get(func, python.FN_KWDEFAULTS)
     for idx: u32 in argcount..argcount + kwonly {
         let i: u32 = idx
         let dest = vm.heap.values(frame).slot(base + i)
-        if vm.heap.value(dest) != python.EMPTY {
-            continue
-        }
+        if vm.heap.value(dest) != python.EMPTY { continue }
         if kwdefaults != python.NONE {
             if python.coll.dict_get(mut vm, kwdefaults.as_ref(), varname(vm, c, i))? is .Some(v) {
                 vm.heap.put_value(dest, v)
@@ -546,9 +510,7 @@ priv fn fill_defaults(
             nmissing += 1
         }
     }
-    if nmissing > 0 {
-        fail missing_args(mut vm, func, c, missing[..nmissing.to_u64()], b"keyword-only")
-    }
+    if nmissing > 0 { fail missing_args(mut vm, func, c, missing[..nmissing.to_u64()], b"keyword-only") }
 }
 
 priv fn missing_args(mut vm: python.Vm, func: u32, c: u32, missing: [u32], kind: [u8]) -> python.Error {
@@ -718,12 +680,8 @@ priv fn leave_exc_state(mut vm: python.Vm, g: u32, frame: u32) {
 
 priv fn gen_word(vm: python.Vm, g: u32) -> [u8] {
     let cls = python.object.class_of(vm, python.ref(g))
-    if cls == vm.class(.Coroutine) {
-        return b"coroutine"
-    }
-    if cls == vm.class(.AsyncGenerator) {
-        return b"async generator"
-    }
+    if cls == vm.class(.Coroutine) { return b"coroutine" }
+    if cls == vm.class(.AsyncGenerator) { return b"async generator" }
     b"generator"
 }
 
@@ -731,7 +689,7 @@ pub fn yield_value(mut vm: python.Vm, value: python.Value) {
     let frame = vm.roots.frame
     let g = gen_of(vm, frame)
     let pc = vm.frame_int(frame, python.F_PC)
-    vm.commit(1, python.Vals { at: 0, n: 0 }, pc + python.code.Op.YieldValue.size())
+    vm.commit(1, python.NO_VALS, pc + python.code.Op.YieldValue.size())
     vm.heap.set(g, G_STATE, python.int(SUSPENDED))
     leave_exc_state(mut vm, g, frame)
     // A resumed generator reports a new call and a new return to tracing.
@@ -755,7 +713,7 @@ pub fn generator_return(mut vm: python.Vm, value: python.Value) fails { python.E
         // Build the StopIteration before leaving, so a failed allocation retries the return.
         let cls: python.Cls = if is_async { .StopAsyncIteration } else { .StopIteration }
         let e = if value == python.NONE || is_async { python.object.new_exception(
-            mut vm, vm.class(cls), python.Vals { at: 0, n: 0 },
+            mut vm, vm.class(cls), python.NO_VALS,
         )? } else { let key = vm.class(cls)
             let args = vm.vals([value])
             python.object.new_exception(mut vm, key, args)? }
@@ -771,7 +729,7 @@ pub fn generator_return(mut vm: python.Vm, value: python.Value) fails { python.E
         // The event reports at the loop's own line, so the frame jumps to the exit after it.
         let here = vm.frame_int(vm.roots.frame, python.F_PC)
         if mode == .Iternext {
-            vm.commit(1, python.Vals { at: 0, n: 0 }, here)
+            vm.commit(1, python.NO_VALS, here)
         } else {
             let args = vm.vals([value])
             vm.commit(1, args, here)
@@ -780,7 +738,7 @@ pub fn generator_return(mut vm: python.Vm, value: python.Value) fails { python.E
     }
     match mode {
         .Iternext => {
-            vm.commit(1, python.Vals { at: 0, n: 0 }, arg)
+            vm.commit(1, python.NO_VALS, arg)
         },
         .Send => {
             let args = vm.vals([value])
@@ -832,7 +790,7 @@ pub fn send(mut vm: python.Vm, target: u32, next: u32) fails { python.Error } {
             let args = vm.vals([python.NONE])
             return vm.commit(2, args, target)
         }
-        vm.commit(1, python.Vals { at: 0, n: 0 }, next)
+        vm.commit(1, python.NO_VALS, next)
         vm.enter(frame, .Send, target)
         return
     }
@@ -854,7 +812,7 @@ pub fn send(mut vm: python.Vm, target: u32, next: u32) fails { python.Error } {
             vm.commit(1, args, next)
         },
         .Frame(f) => {
-            vm.commit(1, python.Vals { at: 0, n: 0 }, next)
+            vm.commit(1, python.NO_VALS, next)
             vm.enter(f, .Send, target)
         },
         .None => python.unreachable(),
