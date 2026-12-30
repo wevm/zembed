@@ -135,6 +135,11 @@ priv fn every_cmp_op() -> [python.code.CmpOp; 256] {
     all
 }
 
+/// The opcodes that run with the instruction before them.
+const JUMP_IF_FALSE: u64 = python.code.Op.PopJumpIfFalse.tag()
+const JUMP_IF_TRUE: u64 = python.code.Op.PopJumpIfTrue.tag()
+const STORE_FAST: u64 = python.code.Op.StoreFast.tag()
+
 /// The most fuel any instruction charges in the loop.
 const MAX_COST: u64 = 2
 /// The fuel of a `build_slice` and the subscript after it, which run as one: one unit for the slice
@@ -284,6 +289,14 @@ pub fn Vm.hot(mut vm: Vm, slice_floor: u64) fails { Error } {
                     w.put(mut vm, sp.wrapping_sub(1), v)
                     pc += 8
                     left = left.wrapping_sub(2)
+                    // So does the store of the result in a local.
+                    let next = w.word(vm, pc)
+                    if left >> 63 == 0 && next & 0xFF == STORE_FAST {
+                        sp = sp.wrapping_sub(1)
+                        w.put(mut vm, next >> 32, v)
+                        pc += 8
+                        left = left.wrapping_sub(1)
+                    }
                 },
                 .CompareOp => {
                     let a = w.at(vm, sp.wrapping_sub(2))
@@ -293,6 +306,14 @@ pub fn Vm.hot(mut vm: Vm, slice_floor: u64) fails { Error } {
                     w.put(mut vm, sp.wrapping_sub(1), boolean(holds))
                     pc += 8
                     left = left.wrapping_sub(2)
+                    // A jump that tests the answer runs with it when the fuel covers both.
+                    let next = w.word(vm, pc)
+                    let follow = next & 0xFF
+                    if left >> 63 == 0 && (follow == JUMP_IF_FALSE || follow == JUMP_IF_TRUE) {
+                        sp = sp.wrapping_sub(1)
+                        pc = if holds == (follow == JUMP_IF_TRUE) { jump_to(next >> 32) } else { pc + 8 }
+                        left = left.wrapping_sub(1)
+                    }
                 },
                 .UnaryOp => {
                     let v = w.at(vm, sp.wrapping_sub(1))
