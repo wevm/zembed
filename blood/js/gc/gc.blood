@@ -195,7 +195,7 @@ fn demote_mutable(mut vm: js.Vm, mut m: Marker) -> u32 {
                 m.bad = 0
                 if h.kind != js.KIND_OBJECT { fields(mut vm, mut m, .Taint, at) }
                 if h.kind == js.KIND_OBJECT || m.bad != 0 {
-                    fill(mut vm, at, h.size, false)
+                    fill(mut vm.marks, at, h.size, false)
                     changed = true
                     count += 1
                 }
