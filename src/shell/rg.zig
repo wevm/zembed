@@ -1251,7 +1251,8 @@ fn searchMultiline(st: *State, t: Target, data: Bytes, print: bool) Error!Counts
         assert(start <= m.start);
         assert(end <= data.len);
         const n = std.mem.count(u8, data[0..start], "\n") + 1;
-        lines += std.mem.count(u8, data[@max(start, shown_to)..end], "\n") + 1;
+        // A second match on the last line shown adds no line.
+        if (shown_to <= end) lines += std.mem.count(u8, data[@max(start, shown_to)..end], "\n") + 1;
         if (!print) continue;
         if (o.only) {
             try prefix(st, t, n, m.start - start + 1, ':');

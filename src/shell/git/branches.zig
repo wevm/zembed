@@ -311,7 +311,7 @@ pub fn checkout(c: *Ctx, args: []const Bytes) Error!u8 {
     assert(args.len > 0);
     var m: Move = .{};
     try moveArgs(c, args, &m, &.{ "-b", "-B" });
-    var r = (try c.need()) orelse return 128;
+    var r = (try c.needWork()) orelse return 128;
     const lone_path = m.target != null and m.create == null and
         try isPathNotRev(&r, m.target.?);
     if (m.dash or m.paths.items.len > 0 or lone_path) {
@@ -339,7 +339,7 @@ pub fn switchBranch(c: *Ctx, args: []const Bytes) Error!u8 {
     assert(args.len > 0);
     var m: Move = .{};
     try moveArgs(c, args, &m, &.{ "-c", "-C", "--create" });
-    var r = (try c.need()) orelse return 128;
+    var r = (try c.needWork()) orelse return 128;
     if (m.target == null and m.create == null) return c.fatal(
         "missing branch or commit argument",
         .{},
@@ -421,7 +421,7 @@ pub fn restore(c: *Ctx, args: []const Bytes) Error!u8 {
         } else if (arg.len > 0 and arg[0] != '-') try paths.append(c.a, arg);
     }
     if (paths.items.len == 0) return c.fatal("you must specify path(s) to restore", .{});
-    var r = (try c.need()) orelse return 128;
+    var r = (try c.needWork()) orelse return 128;
     if (!staged) worktree = true;
     const from = if (source == null and staged) "HEAD" else source;
     return restorePaths(c, &r, paths.items, from, worktree, staged);

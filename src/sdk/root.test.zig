@@ -4699,7 +4699,7 @@ test "checkpoint: refuse another release's format, spec version and fingerprint 
     const saved = try order.checkpoint();
     defer gpa.free(saved);
     try expectEqualStrings("ZCP5", saved[0..4]);
-    try expectEqual(9, sdk.spec_version);
+    try expectEqual(10, sdk.spec_version);
     try expectEqual(sdk.spec_version, std.mem.readInt(u32, saved[4..8], .little));
     try expectEqual(sdk.fingerprint, std.mem.readInt(u64, saved[8..16], .little));
     try expect(sdk.fingerprint != 0);
@@ -8560,4 +8560,211 @@ test "py: a subclass of int or str is not bytes" {
         \\b'ab\x00'
         \\
     , "");
+}
+
+test "py: the methods of a property check their argument count" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // CPython 3.13 printed this.
+    try expectPython(box.py,
+        \\p = property(lambda self: 1, lambda self, v: None, lambda self: None)
+        \\for name in "__set__", "__delete__", "getter", "setter", "deleter":
+        \\    for args in (), (1,), (1, 2), (1, 2, 3):
+        \\        try:
+        \\            print(name, len(args), type(getattr(p, name)(*args)).__name__)
+        \\        except TypeError as e:
+        \\            print(name, len(args), e)
+    , 0,
+        \\__set__ 0  expected 2 arguments, got 0
+        \\__set__ 1  expected 2 arguments, got 1
+        \\__set__ 2 NoneType
+        \\__set__ 3  expected 2 arguments, got 3
+        \\__delete__ 0 expected 1 argument, got 0
+        \\__delete__ 1 NoneType
+        \\__delete__ 2 expected 1 argument, got 2
+        \\__delete__ 3 expected 1 argument, got 3
+        \\getter 0 property.getter() takes exactly one argument (0 given)
+        \\getter 1 property
+        \\getter 2 property.getter() takes exactly one argument (2 given)
+        \\getter 3 property.getter() takes exactly one argument (3 given)
+        \\setter 0 property.setter() takes exactly one argument (0 given)
+        \\setter 1 property
+        \\setter 2 property.setter() takes exactly one argument (2 given)
+        \\setter 3 property.setter() takes exactly one argument (3 given)
+        \\deleter 0 property.deleter() takes exactly one argument (0 given)
+        \\deleter 1 property
+        \\deleter 2 property.deleter() takes exactly one argument (2 given)
+        \\deleter 3 property.deleter() takes exactly one argument (3 given)
+        \\
+    , "");
+}
+
+test "py: a weak cell has a class to show" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // CPython has no such cell, so this is the machine's own answer.
+    try expectPython(box.py,
+        \\import weakref
+        \\class A:
+        \\    pass
+        \\a = A()
+        \\cell = weakref.ref(a)._wr_cell
+        \\print(type(cell), isinstance(cell, object))
+    , 0, "<class 'object'> True\n", "");
+}
+
+test "sh: a tool that the command hash finds waits on a full pipe" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
+    defer box.deinit();
+    // The first call hashes the tool, and the next finds it by its hash.
+    try expectScript(box.sh,
+        \\seq 1; seq 50000 | wc -l
+        \\/usr/bin/seq 50000 | wc -l
+        \\seq 50000 | tail -n 1
+    , 0,
+        \\1
+        \\50000
+        \\50000
+        \\50000
+        \\
+    , "");
+}
+
+test "sh: rg shows a line with two multiline matches once" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
+    defer box.deinit();
+    // ripgrep 14.1.0 printed this.
+    try expectScript(box.sh,
+        \\printf 'foo boo\nbar oo\n' > f
+        \\rg -U 'o+' f; rg -nU 'oo\nbar|oo' f
+    , 0,
+        \\foo boo
+        \\bar oo
+        \\1:foo boo
+        \\2:bar oo
+        \\
+    , "");
+}
+
+test "sh: git reports a commit or a stash without parents" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
+    defer box.deinit();
+    // git 2.55.0 printed this.
+    try expectScript(box.sh,
+        \\{
+        \\export GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@b GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@b
+        \\git init -q -b main r; cd r
+        \\git commit --amend; echo "amend $?"
+        \\echo a > a; git add a; git commit -qm one
+        \\mkdir -p .git/logs/refs; git rev-parse HEAD > .git/refs/stash
+        \\printf '%040d %s a <a@b> 1 +0000\tx\n' 0 $(git rev-parse HEAD) > .git/logs/refs/stash
+        \\for c in show pop apply; do git stash $c; echo "stash $c $?"; done
+        \\git rev-parse --short=50 HEAD | wc -c
+        \\} 2>&1
+    , 0,
+        \\fatal: You have nothing to amend.
+        \\amend 128
+        \\fatal: 'refs/stash@{0}' is not a stash-like commit
+        \\stash show 128
+        \\fatal: 'refs/stash@{0}' is not a stash-like commit
+        \\stash pop 128
+        \\fatal: 'refs/stash@{0}' is not a stash-like commit
+        \\stash apply 128
+        \\41
+        \\
+    , "");
+}
+
+test "sh: git refuses each work tree command in a bare repository" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
+    defer box.deinit();
+    // git 2.55.0 printed this.
+    try expectScript(box.sh,
+        \\{
+        \\export GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@b GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@b
+        \\git init -q -b main r; git init -q -b main --bare b; cd r
+        \\echo a > a; git add a; git commit -qm one
+        \\git remote add o ../b; git push -q o main 2> /dev/null; cd ../b
+        \\for c in 'commit -a -m y' 'commit --amend -m y' 'checkout main' 'checkout -b x' \
+        \\    'switch -c x' 'add a' 'rm a' 'mv a b' 'restore a' stash 'stash list' 'rebase main' \
+        \\    status diff 'diff HEAD' 'grep a' 'ls-files -m' 'ls-files -o' 'ls-files -d'; do
+        \\  said=$(git $c 2>&1); echo "$? $said"
+        \\done | sort | uniq -c
+        \\git ls-files; echo "ls $?"; git log --format=%s
+        \\} 2>&1
+    , 0,
+        \\     19 128 fatal: this operation must be run in a work tree
+        \\ls 0
+        \\one
+        \\
+    , "");
+}
+
+test "sh: jq orders a NaN below every number" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
+    defer box.deinit();
+    // jq 1.7 printed this. A NaN is also below another NaN on its right, so none equals itself.
+    try expectScript(box.sh,
+        \\jq -nc '[nan,1,nan,2]|sort, ([1,nan]|min), ([nan,1]|max), ([nan,nan,1]|unique|length)'
+        \\jq -nc '[nan<nan, nan==nan, nan>nan, 1<nan, nan<=nan, nan>=nan, nan!=nan, [nan]<[nan]]'
+        \\jq -nc '([nan,nan]|group_by(.)|length), ([nan,1]|sort_by(.)), ([[nan,1],[nan,0]]|sort)'
+        \\jq -nc '[range(40)|if . % 3 == 0 then nan else 40 - . end]|sort|.[14:18]'
+    , 0,
+        \\[null,null,1,2]
+        \\null
+        \\1
+        \\3
+        \\[true,false,false,false,true,false,true,true]
+        \\2
+        \\[null,1]
+        \\[[null,1],[null,0]]
+        \\[2,3,5,6]
+        \\
+    , "");
+}
+
+test "py: a power of 0, 1 or -1 takes no time for its exponent" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // CPython 3.13 printed this. One step for each unit of the exponent would take minutes.
+    try expectPython(box.py,
+        \\n = 10 ** 12
+        \\print(1 ** n, 0 ** n, (-1) ** n, (-1) ** (n + 1), 0 ** 0, True ** n)
+        \\print((1).__pow__(n), pow(-1, n + 1), pow(-1, n + 1, 7), pow(0, n, 7), n.__rpow__(1))
+        \\print(2 ** 62, (-2) ** 63, 3 ** 40)
+    , 0,
+        \\1 0 1 -1 1 1
+        \\1 -1 6 0 1
+        \\4611686018427387904 -9223372036854775808 12157665459056928801
+        \\
+    , "");
+}
+
+test "py: an empty bytes repeated takes no time for its count" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // CPython 3.13 printed this. One step for each repetition would take minutes.
+    try expectPython(box.py,
+        \\n = 10 ** 12
+        \\print(b"" * n, bytearray() * n, "" * n, () * n, [] * n, b"ab" * 0, bytearray(b"ab") * 2)
+    , 0, "b'' bytearray(b'')  () [] b'' bytearray(b'abab')\n", "");
+}
+
+test "py: int reads long digits in linear time or charges for them" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    const view = try box.scope(.{ .limits = .{ .fuel = 1 << 24 } });
+    // CPython 3.13 printed this. A digit of base 32 or 8 crosses limbs.
+    try expectPython(view.py,
+        \\s = "f1_e0" + "9a" * 1000000
+        \\print(hex(int(s, 16)) == "0x" + s.replace("_", ""))
+        \\print(int("vutsr0123456789", 32), int("-0o7654321076543210765432107", 0), int("1" * 70, 2))
+        \\print(int("z" * 1000, 36) == 36 ** 1000 - 1)
+    , 0,
+        \\True
+        \\37739618817081529801993 -37007935826994711114823 1180591620717411303423
+        \\True
+        \\
+    , "");
+    try expectError(error.Limit, view.py.exec("int('1' * 2000000, 36)", .{}));
 }
