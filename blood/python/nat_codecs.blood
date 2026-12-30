@@ -172,6 +172,9 @@ priv fn charmap_decode(mut vm: python.Vm, a: python.call.Args) -> python.Value f
     python.natives.arity(mut vm, a, b"charmap_decode", 3, 3)?
     let data = python.nat_bin.bytes_arg(mut vm, a.at(vm, 0))?
     let mapping = a.at(vm, 1)
+    if !python.text.is_str(vm, mapping) && !python.object.is_instance(vm, mapping, vm.class(.Dict)) {
+        fail vm.type_error(b"character mapping must be a str or a dict")
+    }
     let start = position_arg(mut vm, a.at(vm, 2), data.n)?
     vm.charge(data.n.to_u64() / 4 + 1)?
     let out: Vec<u8> = []
@@ -231,7 +234,8 @@ priv fn charmap_encode(mut vm: python.Vm, a: python.call.Args) -> python.Value f
     let end = if python.object.is_instance(vm, mapping, vm.class(.Dict)) {
         dict_encode_all(mut vm, mapping.as_ref(), text, start, mut out)?
     } else {
-        let map = vm.heap.view(python.seq.bytes_of(vm, mapping))
+        let table = python.nat_bin.bytes_arg(mut vm, mapping)?
+        let map = vm.heap.view(table)
         python.codecs.charmap_encode(vm.heap.view(text), map, start, mut out)
     }
     let bytes = python.seq.new_bytes(mut vm, out)?

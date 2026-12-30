@@ -35,7 +35,7 @@ pub fn kind_of(vm: python.Vm, v: python.Value) -> Option<python.Kind> {
 /// Whether `v` has the layout of a bytes or bytearray object, or of a subclass of one.
 @inline
 pub fn is_bytes(vm: python.Vm, v: python.Value) -> bool {
-    match kind_of(vm, v) { .Some(k) => k == .Bytes || k == .Bytearray || k == .Boxed, .None => false }
+    match kind_of(vm, python.ops.unbox(vm, v)) { .Some(k) => k == .Bytes || k == .Bytearray, .None => false }
 }
 
 /// The optional bytes argument: None reads as `.None`.
@@ -56,9 +56,8 @@ pub fn raise_in(mut vm: python.Vm, cls: python.Value, message: [u8]) -> python.E
     }
 }
 
-/// The truth of a bool or int flag the Python module passed.
+/// The truth of a bool or int flag the Python module passed. Any other value is false.
 pub fn flag(v: python.Value) -> bool {
-    assert v.is_bool() || v.is_small() || v == python.NONE
     if v.is_small() { v.as_small() != 0 } else { v == python.TRUE }
 }
 

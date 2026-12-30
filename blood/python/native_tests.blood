@@ -1,0 +1,72 @@
+// The native modules: programs over the library's native functions answer as the Zig engine does, with
+// valid input, malformed input and arguments of the wrong type, on a wide heap and on one that collects.
+namespace python.native_tests
+
+priv const FUEL: u64 = 5_000_000
+
+priv fn boot(memory: u32, source: [u8]) -> python.Machine {
+    let m = python.world_tests.started(python.Options { memory, fuel: FUEL })
+    assert m.start(source, b"main.py")
+    m
+}
+
+/// The hash the recording takes: the heap with the slots above each stack pointer zeroed.
+priv fn heap_hash(mut m: python.Machine) -> u64 {
+    let at = python.HEAP_FIRST
+    while at < m.vm.heap.top {
+        let size = m.vm.heap.size(at)
+        if m.vm.heap.kind(at) == .Frame {
+            let sp = m.vm.heap.get(at, python.F_SP).as_small().to_u32()
+            m.vm.heap.zero(at + python.HEADER_SIZE + 8 * sp, at + size)
+        }
+        at += size
+    }
+    js.wyhash.hash(m.vm.heap.bytes[..m.vm.heap.top], 0)
+}
+
+/// Runs a program in slices of `slice` units of fuel. Returns how what it leaves differs from the
+/// recording, or nothing.
+priv fn difference(v: python.native_vectors_tests.Vector, run: python.native_vectors_tests.Run, slice: u64) -> str {
+    let m = boot(run.memory, v.source)
+    let r = loop { if m.run(slice) is .Done(done) { break done } }
+    let status = r.status.to_u32()
+    let name = v.name
+    if m.vm.stdout != v.stdout { return "$name writes ${first_change(m.vm.stdout, v.stdout)} for ${first_change(v.stdout, m.vm.stdout)}" }
+    if m.vm.stderr != v.stderr { return "$name raises ${first_change(m.vm.stderr, v.stderr)}" }
+    let used = FUEL - m.vm.fuel
+    let collections = m.vm.collections
+    let top = m.vm.heap.top
+    let left = python.native_vectors_tests.Run { memory: run.memory, status, fuel: used, top, collections, heap: heap_hash(mut m) }
+    if left != run { return "$name leaves $left for $run" }
+    if python.gc.verify(m.vm) { "" } else { "$name breaks the heap" }
+}
+
+/// The line of `a` that first differs from `b`.
+priv fn first_change(a: [u8], b: [u8]) -> str {
+    let start: u64 = 0
+    for i in 0..a.len() {
+        if i >= b.len() || a[i] != b[i] { break }
+        if a[i] == '\n' { start = i + 1 }
+    }
+    str.from_utf8_lossy(a[start..std.num.min(a.len(), start + 200)])
+}
+
+priv fn differences(at: u64, slice: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    for v in python.native_vectors_tests.VECTORS {
+        let d = difference(v, v.runs[at], slice)
+        if !d.is_empty() { out.push(d) }
+    }
+    out
+}
+
+/// Fails with the first of `found`.
+priv fn expect_none(found: [str]) needs { std.test.Asserts } { if !found.is_empty() { std.test.fail_msg(found[0]) } }
+
+test "each program answers as Zig does" {
+    expect_none(differences(0, FUEL))
+}
+
+test "each program in slices on a small heap answers as Zig does" {
+    expect_none(differences(1, 997))
+}

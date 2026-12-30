@@ -48,7 +48,7 @@ priv fn unpack(mut vm: python.Vm, v: python.Value) -> Packed fails { python.Erro
     let data = if python.nat_bin.kind_of(vm, v) == .Some(.Bytes) { vm.heap.data(v.as_ref()) } else { python.NO_BYTES }
     if data.n < 4 || data.n % 4 != 0 { fail vm.type_error(b"expected a packed pattern") }
     let groups = vm.heap.read_u32(data, 0)
-    assert groups.to_i64() < MAX_GROUPS
+    if groups.to_i64() >= MAX_GROUPS { fail vm.type_error(b"expected a packed pattern") }
     Packed { groups, code: data.from(4) }
 }
 
@@ -96,7 +96,7 @@ priv fn result(mut vm: python.Vm, st: python.sre.State, groups: u32) -> python.V
     let at = vm.heap.values(t)
     vm.heap.put(at, 0, python.int(st.start.to_i64()))
     vm.heap.put(at, 1, python.int(st.pos.to_i64()))
-    vm.heap.put(at, 2, python.int(st.lastindex.to_i64()))
+    vm.heap.put(at, 2, python.int(if st.lastindex == 0 { -1 } else { st.lastindex.to_i64() }))
     for g in 1..groups + 1 {
         let (from, to): (i64, i64) = match st.group(g) {
             .Some((i, j)) => (i.to_i64(), j.to_i64()),

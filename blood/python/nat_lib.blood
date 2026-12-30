@@ -370,6 +370,7 @@ priv fn agen_hooked(mut vm: python.Vm, a: python.call.Args) -> python.Value fail
 /// `weak_new(obj)`: a weak cell referring to `obj`. Values with no heap cell never die, so the
 /// cell holds them as they are.
 priv fn weak_new(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"weak_new", 1, 1)?
     let cell = vm.heap.alloc_values(.Weakcell, 0, 1, python.NONE)?
     vm.heap.set(cell, 0, a.at(vm, 0))
     python.ref(cell)
@@ -377,6 +378,7 @@ priv fn weak_new(mut vm: python.Vm, a: python.call.Args) -> python.Value fails {
 
 /// `weak_get(cell)`: the referent, or None once the collector found it unreachable.
 priv fn weak_get(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"weak_get", 1, 1)?
     let cell = a.at(vm, 0)
     if python.nat_bin.kind_of(vm, cell) != .Some(.Weakcell) { fail vm.type_error(b"expected a weak cell") }
     vm.heap.get(cell.as_ref(), 0)
@@ -385,6 +387,8 @@ priv fn weak_get(mut vm: python.Vm, a: python.call.Args) -> python.Value fails {
 /// `range_raw(start, stop, step, length)`: a range of integers of any size, which the prelude
 /// computes for bounds outside 64 bits.
 priv fn range_raw(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"range_raw", 4, 4)?
+    for i in 0..4u64 { if !python.num.is_int(vm, a.at(vm, i)) { fail vm.type_error(b"an integer is required") } }
     let r = vm.heap.alloc_values(.Range, vm.class(.Range), 4, python.NONE)?
     for i: u32 in 0..4 { vm.heap.set(r, i, a.at(vm, i.to_u64())) }
     python.ref(r)
@@ -628,6 +632,7 @@ priv fn getcwd(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { p
 /// `clock_ns(clock)`: nanoseconds on a `python.Clock` by its number. Without a host's clock the
 /// wall clock reads 0 and the others advance 1 µs per read.
 priv fn clock_ns(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"clock_ns", 1, 1)?
     let .Some(clock) = python.num.to_i64(vm, a.at(vm, 0)) else { fail vm.type_error(b"clock must be int") }
     if clock < 0 || clock >= python.CLOCK_ALL.len().to_i64() { fail vm.raise_msg(.ValueError, b"unknown clock") }
     if vm.host.serves.clock {
@@ -641,6 +646,7 @@ priv fn clock_ns(mut vm: python.Vm, a: python.call.Args) -> python.Value fails {
 
 /// `urandom(n)`: `n` bytes of the host's entropy, or None when it has none.
 priv fn urandom(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"urandom", 1, 1)?
     let n = int_arg(mut vm, a.at(vm, 0))?
     if n < 0 { fail vm.raise_msg(.ValueError, b"negative argument not allowed") }
     if !vm.host.serves.clock { return python.NONE }

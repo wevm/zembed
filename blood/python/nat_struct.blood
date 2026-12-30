@@ -65,9 +65,29 @@ priv fn code_at(desc: [u8], i: u64) -> Code {
     }
 }
 
-priv fn code_count(desc: [u8]) -> u64 {
-    assert desc.len() % CODE_LEN == 1
-    (desc.len() - 1) / CODE_LEN
+priv fn code_count(desc: [u8]) -> u64 { (desc.len() - 1) / CODE_LEN }
+
+/// Whether `desc` is a format that `compile` can write, whose items all end within `size` bytes. The
+/// natives also take bytes that a program made itself.
+priv fn is_format(desc: [u8], size: u64) -> bool {
+    if desc.len() % CODE_LEN != 1 || desc[0] > BIG { return false }
+    for i in 0..code_count(desc) {
+        let code = code_at(desc, i)
+        let .Some(def) = def_of(code.c) else { return false }
+        let fits = if is_text(code.c) { code.repeat == 1 } else { code.size == (if desc[0] == NATIVE { def.size } else { def.standard }) }
+        if !fits || code.offset > size || code.size > size { return false }
+        if code.size > 0 && code.repeat > (size - code.offset) / code.size { return false }
+        // A place between two items of size 0 reads no bytes, so only sized items count values.
+        if code.size == 0 && !is_text(code.c) { return false }
+    }
+    true
+}
+
+/// The compiled format in a bytes argument.
+priv fn format_arg(mut vm: python.Vm, v: python.Value, size: u64) -> python.Span fails { python.Error } {
+    let desc = python.nat_bin.bytes_arg(mut vm, v)?
+    if !is_format(vm.heap.view(desc), size) { fail vm.raise_msg(.ValueError, b"bad compiled format") }
+    desc
 }
 
 /// The state of one walk over a format: where it stands, and the bytes and values so far.
@@ -173,7 +193,7 @@ priv fn compile(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { 
 /// conversions.
 priv fn kinds_of(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     python.natives.arity(mut vm, a, b"struct_kinds", 1, 1)?
-    let desc = python.nat_bin.bytes_arg(mut vm, a.at(vm, 0))?
+    let desc = format_arg(mut vm, a.at(vm, 0), MAX_SIZE)?
     let kinds: Vec<u8> = []
     for i in 0..code_count(vm.heap.view(desc)) {
         let code = code_at(vm.heap.view(desc), i)
@@ -418,7 +438,7 @@ priv fn Pack.all(
             if packed == .Convert { return .Convert }
         }
     }
-    assert next == values.n
+    if next != values.n { fail vm.raise_msg(.SystemError, b"struct value count mismatch") }
     .Done
 }
 
@@ -427,14 +447,13 @@ priv fn Pack.all(
 /// value needs a Python conversion first.
 priv fn pack(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     python.natives.arity(mut vm, a, b"struct_pack", 6, 6)?
-    let desc = python.nat_bin.bytes_arg(mut vm, a.at(vm, 1))?
     let .Some(size) = python.num.to_i64(vm, a.at(vm, 2)) else { fail vm.raise_msg(.OverflowError, b"size") }
     let tuple = a.at(vm, 3)
     if !tuple.is_ref() || vm.heap.kind(tuple.as_ref()) != .Tuple { fail vm.type_error(b"values must be a tuple") }
     if size < 0 { fail vm.raise_msg(.ValueError, b"negative size") }
     let values = python.object.tuple_items(vm, tuple.as_ref())
+    let desc = format_arg(mut vm, a.at(vm, 1), size.to_u64())?
     let p = Pack { err: a.at(vm, 0), table: vm.heap.byte(desc, 0) }
-    assert p.table <= BIG
     let target = a.at(vm, 4)
     if target == python.NONE {
         let out = python.seq.new_bytes_len(mut vm, size.to_u64())?
@@ -500,7 +519,7 @@ priv fn unpack_one(
 /// from `buffer` at `offset`. The caller checked the bounds.
 priv fn unpack(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     python.natives.arity(mut vm, a, b"struct_unpack", 4, 4)?
-    let desc = python.nat_bin.bytes_arg(mut vm, a.at(vm, 0))?
+    let desc = format_arg(mut vm, a.at(vm, 0), MAX_SIZE)?
     let count = python.num.to_i64(vm, a.at(vm, 1)).unwrap_or(-1)
     let buf = python.nat_bin.bytes_arg(mut vm, a.at(vm, 2))?
     let offset = python.num.to_i64(vm, a.at(vm, 3)).unwrap_or(-1)

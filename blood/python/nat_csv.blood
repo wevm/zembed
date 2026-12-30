@@ -33,25 +33,48 @@ const READER_FIELDS: u32 = 10
 const WRITER_DIALECT: u32 = 0
 const TERMINATOR: u32 = 1
 const WRITER_ERROR: u32 = 2
+const WRITER_FIELDS: u32 = 3
 
 /// The dialect from the tuple that `_csv._dialect_key` builds: delimiter, quotechar and escapechar as
 /// code points or -1, then doublequote, skipinitialspace, strict and quoting.
-priv fn dialect_of(vm: python.Vm, v: python.Value) -> python.csv.Dialect {
-    let t = python.object.tuple_items(vm, v.as_ref())
-    assert t.n == 7
+priv fn dialect_of(mut vm: python.Vm, v: python.Value) -> python.csv.Dialect fails { python.Error } {
+    let n: [i64; 7] = [-1; 7]
+    if python.nat_bin.kind_of(vm, v) is .Some(.Tuple) {
+        let t = python.object.tuple_items(vm, v.as_ref())
+        if t.n == 7 { for i: u32 in 0..7 { if vm.heap.at(t, i).is_small() { n[i] = vm.heap.at(t, i).as_small() } } }
+    }
+    let are_characters = n[0] >= 0 && n[0] <= 0x10ffff && n[1] <= 0x10ffff && n[2] <= 0x10ffff
+    if !are_characters || n[6] < 0 || n[6] > python.csv.QUOTE_NOTNULL.to_i64() { fail bad_state(mut vm) }
     python.csv.Dialect {
-        delimiter: character(vm.heap.at(t, 0)),
-        quote: character(vm.heap.at(t, 1)),
-        escape: character(vm.heap.at(t, 2)),
-        double_quote: vm.heap.at(t, 3).as_small() != 0,
-        skip_space: vm.heap.at(t, 4).as_small() != 0,
-        strict: vm.heap.at(t, 5).as_small() != 0,
-        quoting: vm.heap.at(t, 6).as_small().to_u8(),
+        delimiter: n[0].to_u32(),
+        quote: character(n[1]),
+        escape: character(n[2]),
+        double_quote: n[3] != 0,
+        skip_space: n[4] != 0,
+        strict: n[5] != 0,
+        quoting: n[6].to_u8(),
     }
 }
 
 @inline
-priv fn character(v: python.Value) -> u32 { if v.as_small() < 0 { python.csv.UNSET } else { v.as_small().to_u32() } }
+priv fn character(n: i64) -> u32 { if n < 0 { python.csv.UNSET } else { n.to_u32() } }
+
+/// The TypeError for a state that `lib/_csv.py` does not build.
+priv fn bad_state(mut vm: python.Vm) -> python.Error { vm.type_error(b"bad csv state") }
+
+/// The items of the list `v`, which must have `n` of them.
+priv fn list_of(mut vm: python.Vm, v: python.Value, n: u32) -> python.Vals fails { python.Error } {
+    if python.nat_bin.kind_of(vm, v) is .Some(.List) {
+        let items = python.coll.list_items(vm, v.as_ref())
+        if items.n == n { return items }
+    }
+    fail bad_state(mut vm)
+}
+
+/// The text of a field of a state.
+priv fn text_of(mut vm: python.Vm, v: python.Value) -> python.Span fails { python.Error } {
+    if python.text.is_str(vm, v) { python.text.slice(vm, v) } else { fail bad_state(mut vm) }
+}
 
 priv fn state_items(mut vm: python.Vm, st: python.Value) -> python.Vals fails { python.Error } {
     if python.nat_bin.kind_of(vm, st) is .Some(.List) {
@@ -71,9 +94,8 @@ priv fn state_of(mut vm: python.Vm, reader: python.Value) -> python.Vals fails {
     state_items(mut vm, vm.heap.at(cells, 1))?
 }
 
-priv fn limit_of(vm: python.Vm, st: python.Vals) -> i64 {
-    let limits = python.coll.list_items(vm, vm.heap.at(st, LIMIT).as_ref())
-    assert limits.n == 1
+priv fn limit_of(mut vm: python.Vm, st: python.Vals) -> i64 fails { python.Error } {
+    let limits = list_of(mut vm, vm.heap.at(st, LIMIT), 1)?
     let v = vm.heap.at(limits, 0)
     let far = if python.num.is_negative(vm, v) { std.i64.MIN } else { std.i64.MAX }
     python.num.to_i64(vm, v).unwrap_or(far)
@@ -118,6 +140,7 @@ priv fn source_of(mut vm: python.Vm, st: python.Vals) -> Option<Source> fails { 
         vm.heap.put(st, FILE, python.NONE)
     }
     let v = vm.heap.at(st, SOURCE)
+    if !vm.heap.at(st, LINE_NUM).is_small() { fail bad_state(mut vm) }
     match python.nat_bin.kind_of(vm, v) {
         .Some(.Iterator) => {
             let cls = python.object.class_of(vm, v)
@@ -206,9 +229,10 @@ priv fn Source.commit(s: Source, mut vm: python.Vm, st: python.Vals) {
 /// The values of a record so far, and the parser of its open field.
 struct Record { reader: python.csv.Reader, error: python.Value, values: Vec<python.Value> = [], start: u64 = 0 }
 
-priv fn Record.new(vm: python.Vm, st: python.Vals) -> Record {
-    let reader = python.csv.Reader { dialect: dialect_of(vm, vm.heap.at(st, DIALECT)), limit: limit_of(vm, st) }
-    Record { reader, error: vm.heap.at(st, ERROR) }
+priv fn Record.new(mut vm: python.Vm, st: python.Vals) -> Record fails { python.Error } {
+    let dialect = dialect_of(mut vm, vm.heap.at(st, DIALECT))?
+    let limit = limit_of(mut vm, st)?
+    Record { reader: python.csv.Reader { dialect, limit }, error: vm.heap.at(st, ERROR) }
 }
 
 /// Makes the values of the fields that ended, and then raises the parser's fault. CPython converts each
@@ -270,7 +294,7 @@ priv fn read_record(mut vm: python.Vm, st: python.Vals, mut source: Source) -> p
     if next is .Line(line, _) {
         if simple_record(mut vm, st, line, source.ascii)? is .Some(record) { return record }
     }
-    let r = Record.new(vm, st)
+    let r = Record.new(mut vm, st)?
     loop {
         match next {
             .Line(line, newline) => r.line(mut vm, line, newline)?,
@@ -301,9 +325,10 @@ priv fn read_record(mut vm: python.Vm, st: python.Vals, mut source: Source) -> p
 priv fn simple_record(
     mut vm: python.Vm, st: python.Vals, line: python.Span, ascii: bool,
 ) -> Option<python.Value> fails { python.Error } {
-    let d = dialect_of(vm, vm.heap.at(st, DIALECT))
+    let d = dialect_of(mut vm, vm.heap.at(st, DIALECT))?
+    let limit = limit_of(mut vm, st)?
     let ranges: Vec<(u64, u64)> = []
-    let is_simple = python.csv.split_simple(d, limit_of(vm, st), vm.heap.view(line), mut ranges)
+    let is_simple = python.csv.split_simple(d, limit, vm.heap.view(line), mut ranges)
     let values: Vec<python.Value> = Vec.with_capacity(ranges.len())
     for (start, end) in ranges {
         let field = python.csv.Field { end, chars: end - start, is_quoted: false }
@@ -332,15 +357,20 @@ const STATES: [python.csv.State; 9] = [
 priv fn parse_line(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     python.natives.arity(mut vm, a, b"csv_parse_line", 2, 2)?
     let st = state_items(mut vm, a.at(vm, 0))?
-    let r = Record.new(vm, st)
-    r.reader.state = STATES[vm.heap.at(st, STATE).as_small().to_u64()]
+    let r = Record.new(mut vm, st)?
+    let state = vm.heap.at(st, STATE)
+    let known = vm.heap.at(st, RECORD)
+    let is_built = state.is_small() && state.as_small() >= 0 && state.as_small() < STATES.len().to_i64()
+        && python.nat_bin.kind_of(vm, known) is .Some(.List)
+    if !is_built { fail bad_state(mut vm) }
+    r.reader.state = STATES[state.as_small().to_u64()]
     r.reader.is_unquoted = vm.heap.at(st, UNQUOTED) == python.TRUE
-    let before = python.coll.list_items(vm, vm.heap.at(st, RECORD).as_ref())
+    let before = python.coll.list_items(vm, known.as_ref())
     for i: u32 in 0..before.n { r.values.push(vm.heap.at(before, i)) }
-    let open = python.text.slice(vm, vm.heap.at(st, OPEN))
+    let open = text_of(mut vm, vm.heap.at(st, OPEN))?
     r.reader.text.push_bytes(vm.heap.view(open))
     r.reader.chars = python.text.count_chars(vm.heap.view(open)).to_u64()
-    let line = python.text.slice(vm, a.at(vm, 1))
+    let line = if a.at(vm, 1) == python.NONE { python.NO_BYTES } else { text_of(mut vm, a.at(vm, 1))? }
     if a.at(vm, 1) == python.NONE {
         r.reader.save()
         r.settle(mut vm, .None)?
@@ -389,15 +419,17 @@ priv fn cell_text(mut vm: python.Vm, v: python.Value, mut out: python.text.Buf) 
 /// for each. Returns NotImplemented for a row that needs Python.
 priv fn join(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     python.natives.arity(mut vm, a, b"csv_join", 3, 3)?
-    let st = python.coll.list_items(vm, a.at(vm, 0).as_ref())
+    let st = list_of(mut vm, a.at(vm, 0), WRITER_FIELDS)?
     let row = a.at(vm, 1)
     let flags = a.at(vm, 2)
     let cls = python.object.class_of(vm, row)
     if cls != vm.class(.List) && cls != vm.class(.Tuple) { return python.NOT_IMPLEMENTED }
-    let d = dialect_of(vm, vm.heap.at(st, WRITER_DIALECT))
-    let w = python.csv.Row.new(d, vm.heap.view(python.text.slice(vm, vm.heap.at(st, TERMINATOR))))
+    let d = dialect_of(mut vm, vm.heap.at(st, WRITER_DIALECT))?
+    let terminator = text_of(mut vm, vm.heap.at(st, TERMINATOR))?
+    let w = python.csv.Row.new(d, vm.heap.view(terminator))
     let error = vm.heap.at(st, WRITER_ERROR)
     let .Some(items) = python.coll.fast_items(vm, row)? else { return python.NOT_IMPLEMENTED }
+    let marks = if flags == python.NONE { python.NO_VALS } else { list_of(mut vm, flags, items.n)? }
     let shown = python.text.Buf.init(vm)
     for i: u32 in 0..items.n {
         shown.list.clear()
@@ -405,7 +437,7 @@ priv fn join(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { pyt
         let is_quoted = if flags == python.NONE {
             python.csv.quotes(d.quoting, cell)
         } else {
-            vm.heap.at(python.coll.list_items(vm, flags.as_ref()), i) == python.TRUE
+            vm.heap.at(marks, i) == python.TRUE
         }
         w.push(shown.items(), cell, is_quoted) catch { f => fail python.nat_bin.raise_in(mut vm, error, std.bytes.of_str(f.message)) }
     }
