@@ -125,7 +125,13 @@ pub fn call(vm: *Vm, index: u32, a: Args) Err!Value {
         return vm.typeError("unbound method {s}.{s}() needs an argument", .{ owner, e.name });
     }
     if (a.count() < e.min) return tooFew(vm, e, a.count());
-    if (e.kind == .method and e.owner == .class and !object.isInstance(vm, a.at(0), vm.class(e.owner.class))) {
+    // The accessors of a property read a receiver, and a setter a value. A guest reaches them
+    // without the property's checks through its `fget`, `fset` and `fdel`.
+    const accessor = e.kind == .property or e.kind == .setter or e.kind == .deleter;
+    if (accessor and a.count() < @as(u8, if (e.kind == .setter) 2 else 1)) {
+        return vm.typeError("descriptor '{s}' needs more arguments", .{e.name});
+    }
+    if ((e.kind == .method or accessor) and e.owner == .class and !object.isInstance(vm, a.at(0), vm.class(e.owner.class))) {
         // A method reads its receiver's layout, so a receiver of another class stops here.
         const owner = object.className(vm, vm.class(e.owner.class));
         const shown = object.typeName(vm, a.at(0));

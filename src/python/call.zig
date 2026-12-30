@@ -424,8 +424,10 @@ fn fillDefaults(vm: *Vm, func: u32, c: u32, frame: u32, argcount: u32, kwonly: u
         const i: u32 = @intCast(idx);
         const dest = &vm.heap.values(frame)[base + i];
         if (dest.* != .empty) continue;
-        if (i >= argcount - nd) {
-            dest.* = object.tupleItems(vm, defaults.asRef())[i - (argcount - nd)];
+        // A guest may assign more defaults than the function has parameters, and the last count.
+        const after = argcount - i;
+        if (after <= nd) {
+            dest.* = object.tupleItems(vm, defaults.asRef())[nd - after];
         } else if (nmissing < missing.len) {
             missing[nmissing] = i;
             nmissing += 1;
@@ -477,7 +479,7 @@ fn tooMany(vm: *Vm, func: u32, c: u32, n: TooMany) Err {
     const nd: u32 = if (defaults == .none) 0 else object.tupleLen(vm, defaults.asRef());
     var sig_buf: [48]u8 = undefined;
     const sig = if (nd > 0)
-        std.fmt.bufPrint(&sig_buf, "from {d} to {d}", .{ argcount - nd, argcount }) catch ""
+        std.fmt.bufPrint(&sig_buf, "from {d} to {d}", .{ @as(i64, argcount) - nd, argcount }) catch ""
     else
         std.fmt.bufPrint(&sig_buf, "{d}", .{argcount}) catch "";
     const plural: []const u8 = if (nd > 0 or argcount != 1) "s" else "";
