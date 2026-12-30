@@ -1381,7 +1381,10 @@ pub const Parser = struct {
         var gens: std.ArrayList(ast.Comprehension) = .empty;
         while (true) {
             const is_async = try p.takeWord("async");
-            if (!try p.takeWord("for")) break;
+            if (!try p.takeWord("for")) {
+                if (is_async) return p.fail("invalid syntax");
+                break;
+            }
             const t = try p.targetList();
             try p.expectWord("in");
             const iter = try p.disjunction();

@@ -8386,3 +8386,24 @@ test "py: a set keeps each member when it grows" {
         \\
     , "");
 }
+
+test "py: async without for in a comprehension is a syntax error" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // CPython 3.13 printed this.
+    try expectPython(box.py,
+        \\for source in "[x async y]", "{x async y}", "(x async y)", "f(x async y)", "{x: 1 async y}", "[x for y in z async w]":
+        \\    try:
+        \\        compile(source, "", "eval")
+        \\    except SyntaxError as e:
+        \\        print(e.msg, e.offset)
+    , 0,
+        \\invalid syntax 10
+        \\invalid syntax 10
+        \\invalid syntax 10
+        \\invalid syntax 11
+        \\invalid syntax 13
+        \\invalid syntax 21
+        \\
+    , "");
+}
