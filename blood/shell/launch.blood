@@ -43,7 +43,8 @@ priv fn usage_text(name: [u8]) -> Vec<u8> { concat(["Usage:\t", name, " [GNU lon
 
 priv fn Shell.bad_option(mut sh: Shell, arg: [u8]) needs { Host } fails { Error } {
     let name = sh.env.arg0.clone()
-    sh.print(2, [name[..], ": ", arg, ": invalid option\n", usage_text(name)[..]])?
+    sh.print(2, [name[..], ": ", arg, ": invalid option\n"])?
+    sh.write(2, usage_text(name))?
 }
 
 /// Reads the arguments of a shell. `None` means that they are wrong and it said so.
@@ -130,7 +131,9 @@ priv fn Shell.dump_strings(mut sh: Shell, src: [u8]) needs { Host } fails { Erro
 priv fn Shell.usage_launch(mut sh: Shell, f: Flags) -> Launch needs { Host } fails { Error } {
     let name = sh.env.arg0.clone()
     if f.version { sh.print(1, [VERSION_LINE, LICENSE_TEXT])? } else {
-        sh.print(1, ["GNU bash, version 5.3.9(1)-release-(", MACHINE, ")\n", usage_text(name)[..], HELP_1, name[..], HELP_2, name[..], HELP_3])?
+        sh.print(1, ["GNU bash, version 5.3.9(1)-release-(", MACHINE, ")\n"])?
+        sh.write(1, usage_text(name))?
+        sh.print(1, [HELP_1, name[..], HELP_2, name[..], HELP_3])?
     }
     sh.launch_rest([], Flags { command: .Some([]) })?
 }

@@ -33,14 +33,14 @@ pub fn mktemp(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { shell.Host } f
                 'p' | 't' => {
                     let v = arg[k + 1..].to_vec()
                     if v.is_empty() {
-                        if i >= argv.len() { return sh.try_help("mktemp", ["option requires an argument -- '", arg[k..k + 1], "'"], 1) }
+                        if i >= argv.len() { return sh.try_help_apart("mktemp", ["option requires an argument -- '", arg[k..k + 1], "'"], 1) }
                         v = argv[i].clone()
                         i += 1
                     }
                     if arg[k] == 'p' { o.tmpdir = .Some(v) } else { o.prefix = .Some(v) }
                     break
                 }
-                _ => return sh.try_help("mktemp", ["invalid option -- '", arg[k..k + 1], "'"], 1)
+                _ => return sh.try_help_apart("mktemp", ["invalid option -- '", arg[k..k + 1], "'"], 1)
             }
         }
     }

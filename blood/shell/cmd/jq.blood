@@ -19,10 +19,8 @@ priv struct Line {
 }
 
 priv fn refuse(mut sh: shell.Shell, parts: [[u8]]) -> Option<u8> needs { shell.Host } {
-    sh.usage([
-        shell.concat(parts), "\nUse jq --help for help with command-line options,\n",
-        "or see the jq manpage, or online docs  at https://jqlang.github.io/jq",
-    ])
+    sh.usage(parts)
+    sh.usage(["Use jq --help for help with command-line options,\nor see the jq manpage, or online docs  at https://jqlang.github.io/jq"])
     .Some(2)
 }
 

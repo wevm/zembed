@@ -117,7 +117,7 @@ pub fn stat(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { shell.Host } fai
             format = .Some(arg[9..].to_vec())
             printf = arg[2] == 'p'
         } else if arg == b"-c" || arg == b"--format" || arg == b"--printf" {
-            if i >= argv.len() { return sh.try_help("stat", ["option requires an argument -- 'c'"], 1) }
+            if i >= argv.len() { return sh.try_help_apart("stat", ["option requires an argument -- 'c'"], 1) }
             format = .Some(argv[i].clone())
             printf = arg == b"--printf"
             i += 1
@@ -125,7 +125,7 @@ pub fn stat(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { shell.Host } fai
             terse = true
         } else if arg == b"-f" { format = .Some(b"%n".to_vec()) } else { names.push(arg.to_vec()) }
     }
-    if names.is_empty() { return sh.try_help("stat", ["missing operand"], 1) }
+    if names.is_empty() { return sh.try_help_apart("stat", ["missing operand"], 1) }
     if format is .None && terse { format = .Some(TERSE.to_vec()) }
     let status: u8 = 0
     for name in names {
@@ -200,7 +200,7 @@ pub fn du(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { shell.Host } fails
                     o.depth = .Some(shell.parse_u32(v) ?? 0)
                     break
                 }
-                _ => return sh.try_help("du", ["invalid option -- '", arg[k..k + 1], "'"], 1)
+                _ => return sh.try_help_apart("du", ["invalid option -- '", arg[k..k + 1], "'"], 1)
             }
         }
     }

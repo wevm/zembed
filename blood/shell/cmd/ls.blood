@@ -320,12 +320,10 @@ priv fn mark(o: Options, i: Item) -> [u8] {
     if i.target is .Some(_) { "@" } else if i.st.meta.mode & 73 != 0 { "*" } else { "" }
 }
 
-priv fn push_total(mut out: Vec<u8>, items: [Item]) {
+priv fn print_total(mut sh: shell.Shell, items: [Item]) needs { shell.Host } fails { shell.Error } {
     let sum: u64 = 0
     for i in items { sum += i.pages() }
-    out.push_str("total ")
-    out.push_u64(sum)
-    out.push('\n')
+    sh.write(1, shell.concat(["total ", shell.number(sum.to_i64()), "\n"]))?
 }
 
 priv fn print_items(mut sh: shell.Shell, o: Options, items: [Item], listing: bool) needs { shell.Host } fails { shell.Error } {
@@ -339,14 +337,13 @@ priv fn print_items(mut sh: shell.Shell, o: Options, items: [Item], listing: boo
         text.push_bytes(mark(o, i))
         shown.push(text)
     }
-    let out: Vec<u8> = []
-    if listing && o.blocks { push_total(mut out, items) }
+    if listing && o.blocks { print_total(mut sh, items)? }
     match o.layout {
-        .Columns | .Across => push_grid(mut out, o, shown)
-        .Commas => push_commas(mut out, o, shown)
-        _ => { for s in shown { out.push_bytes(s); out.push('\n') } }
+        .Columns | .Across => print_grid(mut sh, o, shown)?
+        .Commas => print_commas(mut sh, o, shown)?
+        // A write for each line, which each move the clock of a file they go to.
+        _ => { for s in mut shown { s.push('\n'); sh.write(1, s)? } }
     }
-    sh.write(1, out)?
 }
 
 /// The widths of `cols` columns, each two wider than its longest name except the last.
@@ -363,7 +360,7 @@ priv fn column_widths(o: Options, names: [Vec<u8>], cols: u64) -> Vec<u64> {
     widths
 }
 
-priv fn push_grid(mut out: Vec<u8>, o: Options, names: [Vec<u8>]) {
+priv fn print_grid(mut sh: shell.Shell, o: Options, names: [Vec<u8>]) needs { shell.Host } fails { shell.Error } {
     if names.is_empty() { return }
     let cols = names.len()
     let widths = column_widths(o, names, cols)
@@ -376,6 +373,7 @@ priv fn push_grid(mut out: Vec<u8>, o: Options, names: [Vec<u8>]) {
     }
     let rows = (names.len() + cols - 1) / cols
     for r in 0..rows {
+        let out: Vec<u8> = []
         let at: u64 = 0
         let next: u64 = 0
         for c in 0..widths.len() {
@@ -387,6 +385,7 @@ priv fn push_grid(mut out: Vec<u8>, o: Options, names: [Vec<u8>]) {
             next += widths[c]
         }
         out.push('\n')
+        sh.write(1, out)?
     }
 }
 
@@ -398,7 +397,8 @@ priv fn indent(mut out: Vec<u8>, from: u64, to: u64) {
     }
 }
 
-priv fn push_commas(mut out: Vec<u8>, o: Options, names: [Vec<u8>]) {
+priv fn print_commas(mut sh: shell.Shell, o: Options, names: [Vec<u8>]) needs { shell.Host } fails { shell.Error } {
+    let out: Vec<u8> = []
     let at: u64 = 0
     for k in 0..names.len() {
         let n = names[k].len()
@@ -409,14 +409,14 @@ priv fn push_commas(mut out: Vec<u8>, o: Options, names: [Vec<u8>]) {
         at += n
     }
     if !names.is_empty() { out.push('\n') }
+    sh.write(1, out)?
 }
 
 /// The columns of a long line whose widths depend on the other lines.
 struct Columns { links: Vec<u8>, owner: Vec<u8>, group: Vec<u8>, size: Vec<u8> }
 
 priv fn print_long(mut sh: shell.Shell, o: Options, items: [Item], listing: bool) needs { shell.Host } fails { shell.Error } {
-    let out: Vec<u8> = []
-    if listing { push_total(mut out, items) }
+    if listing { print_total(mut sh, items)? }
     let list: Vec<Columns> = []
     let w: [u64; 4] = [0, 0, 0, 0]
     for i in items {
@@ -432,8 +432,10 @@ priv fn print_long(mut sh: shell.Shell, o: Options, items: [Item], listing: bool
         list.push(c)
     }
     let now = sh.clock_now().div_floor(1_000_000_000)
+    let out: Vec<u8> = []
     for k in 0..items.len() {
         let m = items[k].st.meta
+        out.clear()
         if o.inode { out.push_u64(shell.inode_of(m)); out.push(' ') }
         if o.blocks { out.push_u64(items[k].pages()); out.push(' ') }
         out.push_bytes(shell.mode_string(m.mode))
@@ -448,8 +450,8 @@ priv fn print_long(mut sh: shell.Shell, o: Options, items: [Item], listing: bool
         out.push_bytes(mark(o, items[k]))
         if items[k].target is .Some(t) { out.push_str(" -> "); out.push_bytes(t) }
         out.push('\n')
+        sh.write(1, out)?
     }
-    sh.write(1, out)?
 }
 
 priv fn push_right(mut out: Vec<u8>, text: [u8], width: u64) {

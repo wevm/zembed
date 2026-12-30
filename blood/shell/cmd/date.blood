@@ -17,7 +17,7 @@ struct Options {
     adjust: Vec<Vec<u8>> = []
 }
 
-priv fn refuse(mut sh: shell.Shell, parts: [[u8]]) -> Option<u8> needs { shell.Host } { .Some(sh.try_help("date", parts, 1)) }
+priv fn refuse(mut sh: shell.Shell, parts: [[u8]]) -> Option<u8> needs { shell.Host } { .Some(sh.try_help_apart("date", parts, 1)) }
 
 /// Reads the command line. Returns a status if it is wrong.
 priv fn Options.read(mut o: Options, mut sh: shell.Shell, argv: [Vec<u8>]) -> Option<u8> needs { shell.Host } {

@@ -11,9 +11,9 @@ struct Options {
 }
 
 priv fn refuse(mut sh: shell.Shell, parts: [[u8]]) -> Option<u8> needs { shell.Host } {
-    let text = shell.concat(parts)
     let form = "Usage: awk [POSIX or GNU style options] "
-    sh.usage(["awk: ", text, "\n", form, "-f progfile [--] file ...\n", form, "[--] 'program' file ..."])
+    sh.usage(["awk: ", shell.concat(parts)])
+    sh.usage([form, "-f progfile [--] file ...\n", form, "[--] 'program' file ..."])
     .Some(1)
 }
 

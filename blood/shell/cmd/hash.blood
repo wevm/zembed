@@ -118,16 +118,17 @@ priv fn learn(mut sh: shell.Shell, name: [u8]) -> bool needs { shell.Host } fail
 
 priv fn list(mut sh: shell.Shell, reuse: bool) needs { shell.Host } fails { shell.Error } {
     if sh.env.hashed.is_empty() { return sh.write(1, "hash: hash table empty\n")? }
-    let out: Vec<u8> = []
-    if !reuse { out.push_str("hits\tcommand\n") }
+    if !reuse { sh.write(1, "hits\tcommand\n")? }
+    let rows: Vec<Vec<u8>> = []
     for h in sh.env.hashed {
         if reuse {
             let quoted = if shell.has_any(h.path, " \t\n'\"\\|&;()<>!{}*[?]^$`~#") { shell.quote(h.path) } else { h.path.clone() }
-            out.push_bytes(shell.concat(["builtin hash -p ", quoted[..], " ", h.name[..], "\n"]))
+            rows.push(shell.concat(["builtin hash -p ", quoted[..], " ", h.name[..], "\n"]))
         } else {
-            shell.push_padded(mut out, h.hits.to_i64(), 4, ' ')
-            out.push_bytes(shell.concat(["\t", h.path[..], "\n"]))
+            let hits: Vec<u8> = []
+            shell.push_padded(mut hits, h.hits.to_i64(), 4, ' ')
+            rows.push(shell.concat([hits[..], "\t", h.path[..], "\n"]))
         }
     }
-    sh.write(1, out)?
+    for row in rows { sh.write(1, row)? }
 }

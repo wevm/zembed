@@ -172,18 +172,19 @@ priv fn topic_table(mut sh: shell.Shell) needs { shell.Host } fails { shell.Erro
     width = std.num.min(width / 2, 128)
     if width <= 3 { width = 40 }
     let wide = !sh.byte_locale()
-    let out = shell.concat([shell.VERSION_LINE, "\n", TABLE_HEAD])
+    sh.print(1, [shell.VERSION_LINE, "\n", TABLE_HEAD])?
     let n = TOPICS.len()
     let height = (n + 1) / 2
     for row in 0..height {
+        let out: Vec<u8> = []
         let used = cell(sh, mut out, TOPICS[row], width, wide, false)
         if row * 2 < n && row + height < n {
             for _ in used..std.num.max(width, used) { out.push(' ') }
             let _ = cell(sh, mut out, TOPICS[row + height], width, wide, true)
         }
         out.push('\n')
+        sh.write(1, out)?
     }
-    sh.write(1, out)?
 }
 
 /// Appends a synopsis, cut to the column with a `>` as bash's `dispcolumn` and `wdispcolumn` cut

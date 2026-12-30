@@ -54,7 +54,7 @@ priv fn parse(mut sh: shell.Shell, argv: [Vec<u8>], mut o: Options) -> Option<Ve
             if arg[k] == 't' {
                 if k + 1 < arg.len() { o.dir = .Some(arg[k + 1..].to_vec()); break }
                 if i >= argv.len() {
-                    let _ = sh.try_help(o.name, ["option requires an argument -- 't'"], 1)
+                    let _ = sh.try_help_apart(o.name, ["option requires an argument -- 't'"], 1)
                     return .None
                 }
                 o.dir = .Some(argv[i].clone())
@@ -62,7 +62,7 @@ priv fn parse(mut sh: shell.Shell, argv: [Vec<u8>], mut o: Options) -> Option<Ve
                 break
             }
             if !o.set(arg[k]) {
-                let _ = sh.try_help(o.name, ["invalid option -- '", arg[k..k + 1], "'"], 1)
+                let _ = sh.try_help_apart(o.name, ["invalid option -- '", arg[k..k + 1], "'"], 1)
                 return .None
             }
         }
@@ -97,7 +97,7 @@ priv fn Options.set(mut o: Options, c: u8) -> bool {
 /// Pairs each source with its destination. `None` after a message.
 priv fn plan(mut sh: shell.Shell, o: Options, words: [Vec<u8>]) -> Option<Vec<Pair>> needs { shell.Host } {
     if words.is_empty() {
-        let _ = sh.try_help(o.name, ["missing file operand"], 1)
+        let _ = sh.try_help_apart(o.name, ["missing file operand"], 1)
         return .None
     }
     let out: Vec<Pair> = []
@@ -106,7 +106,7 @@ priv fn plan(mut sh: shell.Shell, o: Options, words: [Vec<u8>]) -> Option<Vec<Pa
         return .Some(out)
     }
     if words.len() == 1 {
-        let _ = sh.try_help(o.name, ["missing destination file operand after '", words[0][..], "'"], 1)
+        let _ = sh.try_help_apart(o.name, ["missing destination file operand after '", words[0][..], "'"], 1)
         return .None
     }
     let last = words[words.len() - 1][..]

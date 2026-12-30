@@ -55,7 +55,9 @@ struct Stop { status: u8 }
 /// Reports a wrong command line as clap words it.
 priv fn clap(mut sh: shell.Shell, parts: [[u8]], usage: [u8]) -> Option<Stop> needs { shell.Host } {
     let tail = if usage.is_empty() { [] } else { shell.concat(["Usage: ", usage, "\n\n"]) }
-    sh.usage(["error: ", shell.concat(parts)[..], "\n\n", tail[..], "For more information, try '--help'."])
+    sh.usage(["error: ", shell.concat(parts)[..], "\n"])
+    if !tail.is_empty() { sh.usage([tail[..tail.len() - 1]]) }
+    sh.usage(["For more information, try '--help'."])
     .Some(Stop { status: 2 })
 }
 

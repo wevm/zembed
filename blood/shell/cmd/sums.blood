@@ -170,7 +170,7 @@ priv fn check(mut sh: shell.Shell, o: Options, path: [u8]) -> bool needs { shell
     }
     let warnings: Vec<u8> = []
     if !o.status { t.push_warnings(mut warnings, o.name) }
-    sh.write(2, warnings)?
+    for line in shell.split(warnings, '\n') { if !line.is_empty() { sh.usage([line]) } }
     t.passed(o.strict)
 }
 
