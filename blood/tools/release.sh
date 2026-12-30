@@ -13,9 +13,10 @@
 # blood/tools/pylib/pylib.py, the first two of which select the image the library holds. It needs the
 # pinned `blood` (blood/tools/toolchain.sh) and `zig` on PATH, whose C headers stand in for Apple's
 # and Microsoft's SDKs, and LLVM 22's tools.
-# ZEMBED_SQLITE=1 or 0 overrides whether the library opens SQLite stores.
+# ZEMBED_SQLITE=1 or 0 overrides whether the library opens SQLite stores. ZEMBED_INTERPRETERS=none or
+# sh leaves the shell and Python, or Python alone, out of the library (blood/tools/without/apply.sh).
 set -eu
-[ $# -eq 2 ] || { sed -n '2,17s/^# \{0,1\}//p' "$0" >&2; exit 1; }
+[ $# -eq 2 ] || { sed -n '2,18s/^# \{0,1\}//p' "$0" >&2; exit 1; }
 tools=$(CDPATH='' cd "$(dirname "$0")" && pwd)
 root=$(CDPATH='' cd "$tools/../.." && pwd)
 case $2 in /*) out=$2 ;; *) out=$PWD/$2 ;; esac
@@ -38,7 +39,10 @@ ios-arm64) format=macho target=ios-arm64 triple=arm64-apple-ios17.0.0 sqlite=1 ;
 ios-arm64-simulator) format=macho target=ios-sim-arm64 triple=arm64-apple-ios17.0.0-simulator sqlite=1 ;;
 x86_64-pc-windows-msvc) format=coff target=windows-x64 triple=x86_64-w64-windows-gnu ;;
 aarch64-pc-windows-msvc) format=coff target=windows-arm64 triple=aarch64-w64-windows-gnu ;;
-wasm32-unknown-unknown) exec "$tools/wasm/build.sh" core "$out" ;;
+wasm32-unknown-unknown)
+  case ${ZEMBED_INTERPRETERS:-none} in none) module=core ;; *) module=core-$ZEMBED_INTERPRETERS ;; esac
+  exec "$tools/wasm/build.sh" "$module" "$out"
+  ;;
 *) echo "release: no library for target $1" >&2; exit 1 ;;
 esac
 sqlite=${ZEMBED_SQLITE:-$sqlite}
@@ -47,6 +51,12 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/zembed-release.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 trap 'exit 130' INT TERM
 mkdir "$work/objects"
+blood=$root/blood
+if [ "${ZEMBED_INTERPRETERS:-py}" != py ]; then
+  blood=$work/blood
+  cp -R "$root/blood" "$blood"
+  "$tools/without/apply.sh" "$blood" "$ZEMBED_INTERPRETERS"
+fi
 
 # A library runs on every processor of its architecture, as the Zig one does.
 export BLOOD_CPU=generic
@@ -55,7 +65,7 @@ set -- -std=gnu23 -O2 -ffunction-sections -fdata-sections -Wall -I"$root/include
 headers=$(zig env | sed -n 's/^ *\.lib_dir = "\(.*\)",$/\1/p')/libc/include
 
 if [ $format = elf ]; then
-  (cd "$root/blood" && blood build capi --release --emit staticlib --rt-prefix zembed --target "$target" -o "$work/blood.a")
+  (cd "$blood" && blood build capi --release --emit staticlib --rt-prefix zembed --target "$target" -o "$work/blood.a")
   zig cc -target "$triple" -mcpu=baseline -fPIC -fno-sanitize=all "$@" -c "$root/blood/capi/abi.c" -o "$work/objects/abi.o"
 else
   # `--lto` would leave bitcode of LLVM 22 in a library for Apple systems, whose linker does not
@@ -63,7 +73,7 @@ else
   log=$work/log
   export BLOOD_CC="$tools/link/clang"
   if [ $format = coff ]; then
-    (cd "$root/blood" && blood build capi --release --lto off --emit cdylib --rt-prefix zembed --target "$target" -o "$work/blood.a")
+    (cd "$blood" && blood build capi --release --lto off --emit cdylib --rt-prefix zembed --target "$target" -o "$work/blood.a")
   else
     # Blood links for Apple systems with the programs of a Mac, and the iOS SDK it asks for
     # supplies no file. Each object is complete before that link, so the wrapper keeps them. It also
@@ -77,7 +87,7 @@ else
     # shared one stops at the missing `/usr/bin/clang`.
     case $target in macos-x64) emit=cdylib ;; *) emit=staticlib ;; esac
     echo '{"CanonicalName":"iphoneos17.4","Version":"17.4","MaximumDeploymentTarget":"17.4.99"}' >"$work/sdk/SDKSettings.json"
-    (cd "$root/blood" && blood build capi --release --lto off --emit $emit --rt-prefix zembed --target "$target" -o "$work/linked") >"$log" 2>&1 ||
+    (cd "$blood" && blood build capi --release --lto off --emit $emit --rt-prefix zembed --target "$target" -o "$work/linked") >"$log" 2>&1 ||
       grep -Eq 'native link failed|codesign' "$log" || { cat "$log" >&2; exit 1; }
     "$ar" rcsD "$work/blood.a" "$work"/apple/*
   fi

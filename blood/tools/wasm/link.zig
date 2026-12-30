@@ -862,6 +862,8 @@ const check =
     \\equal(e.dropped(8n, 1n), 11n);
     \\equal(e.dropped_header(20n, 0n), 11n);
     \\equal(e.dropped_header(20n, 9n), 31n);
+    \\equal(e.told(0n, 0n), 0n);
+    \\equal(e.told(0n, 9n), 1n);
     \\let trapped = false;
     \\try { e.locked(1); } catch (error) { trapped = error instanceof WebAssembly.RuntimeError; }
     \\equal(trapped, true);

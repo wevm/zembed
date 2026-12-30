@@ -1,0 +1,98 @@
+// The package `shell` of a library without the shell, as src/shell/none.zig is for Zig. apply.sh puts
+// it in place of the package's files. It has the names the runtime uses, and a script that cannot
+// start. With the real types, the code that copies and drops a shell would still link, 20 KB of the
+// core for JavaScript hosts.
+namespace shell
+
+pub const AVAILABLE: bool = false
+
+pub enum Error { OutOfMemory, Limit }
+
+pub struct Entry { name: Vec<u8>, value: Vec<u8> }
+
+pub struct HostCall { argv: Vec<Vec<u8>>, cwd: Vec<u8>, stdin: Vec<u8>, env: Vec<Entry>, fuel: u64, memory: u64, room: u64 }
+
+pub struct HostReply {
+    status: Option<u8>
+    stdout: Vec<u8> = []
+    stderr: Vec<u8> = []
+    unread: bool = false
+    fuel: Option<u64> = Option.None
+    stopped: bool = false
+}
+
+pub service Commands default Commands.None {
+    fn run(call: HostCall, mut volume: Vec<files.Volume>) -> HostReply;
+    fn stopped() -> bool { false }
+}
+
+pub layer Commands.None: Commands {
+    fn run(call: HostCall, mut volume: Vec<files.Volume>) -> HostReply { HostReply { status: .None } }
+}
+
+pub bundle Host = { files.Host, Commands }
+
+pub struct Invocation {
+    argv: Vec<Vec<u8>>
+    env: Vec<Entry> = []
+    stdin: Vec<u8> = []
+    files: bool = false
+    cwd: Vec<u8> = []
+    read: Vec<u8> = []
+    write: Vec<u8> = []
+    fuel: u64
+    memory: u64
+    hidden: Vec<Vec<u8>> = []
+}
+
+pub struct Execution {
+    stdout: Vec<u8> = []
+    stderr: Vec<u8> = []
+    exit_code: u8 = 0
+    signal: u8 = 0
+    limited: bool = false
+    fuel_left: u64 = 0
+}
+
+pub struct Call {
+    argv: Vec<Vec<u8>>
+    cwd: Vec<u8>
+    stdin: Vec<u8>
+    env: Vec<Entry>
+    fuel: u64
+    memory: u32
+    room: u64
+}
+
+pub enum Answer {
+    Unknown
+    Ran { status: u8, stdout: Vec<u8>, stderr: Vec<u8>, fuel: u64, unread: bool }
+}
+
+pub enum Stop { Ended, Sliced, Command(Call) }
+
+pub struct Running {}
+
+pub fn Running.create(move invocation: Invocation) -> Running needs { Host } fails { Error } { fail .Limit }
+pub fn Running.advance(mut r: Running, mut tree: files.Volume, steps: Option<u64>) -> Stop needs { Host } { .Ended }
+pub fn Running.answer(mut r: Running, move answer: Answer) {}
+pub fn Running.finish(move r: Running) -> Execution fails { Error } { fail .Limit }
+pub fn Running.fuel_left(r: Running) -> u64 { 0 }
+pub fn Running.steps_left(r: Running) -> u64 { 0 }
+
+pub fn python_command(argv: Vec<Vec<u8>>) -> bool { false }
+
+pub enum Curl {
+    Unsupported(Vec<u8>)
+    Get { url: Vec<u8>, quiet: bool, show_error: bool, fail_on_error: bool, output: Option<Vec<u8>> }
+}
+
+pub fn curl_command(argv: Vec<Vec<u8>>) -> Curl { .Unsupported([]) }
+
+pub struct InspectOptions {
+    registered: Vec<Vec<u8>> = []
+    hosts: Vec<Vec<u8>> = []
+    python: bool = false
+}
+
+pub fn inspect(move invocation: Invocation, mut tree: files.Volume, source: [u8], options: InspectOptions) -> Vec<u8> needs { Host } fails { Error } { fail .Limit }

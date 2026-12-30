@@ -1,9 +1,10 @@
 #!/bin/sh
-# blood/tools/wasm/build.sh cell|core OUT - build a module for JavaScript hosts from Blood, a drop-in
-# for the Zig one: `zembed-cell.wasm`, or `zembed-core.wasm` without the shell and Python (`cellWasm`
-# and `coreWasm` in build.zig).
+# blood/tools/wasm/build.sh cell|core|core-sh|core-py OUT - build a module for JavaScript hosts from
+# Blood, a drop-in for the Zig one: `zembed-cell.wasm`, or `zembed-core.wasm` without the shell and
+# Python, with the shell, or with both (`cellWasm` and `coreWasm` in build.zig).
 #
-# Run it from anywhere after `zig build realm` and blood/tools/realm/realm.zig, with BLOOD_CC, zig and
+# Run it from anywhere after `zig build realm` and blood/tools/realm/realm.zig, and for `core-py`
+# blood/tools/pylib/pylib.py, with BLOOD_CC, zig and
 # wasm-opt 133 on the machine, and LLVM's tools in ZEMBED_LLVM_BIN (/usr/lib/llvm-22/bin). It takes
 # about two minutes. ZEMBED_RAW names a file that receives the linked module with its symbol names,
 # before wasm-opt and the packer, and ZEMBED_LINK_DIR a directory that keeps what link.zig writes.
@@ -12,14 +13,14 @@
 # leaves out. `--opt z` compiles each function for size and ignores `@inline(always)`, which the
 # native build needs and which costs the cell 350 KB.
 set -eu
-usage() { echo "usage: blood/tools/wasm/build.sh cell|core OUT" >&2; exit 1; }
+usage() { echo "usage: blood/tools/wasm/build.sh cell|core|core-sh|core-py OUT" >&2; exit 1; }
 [ $# -eq 2 ] || usage
 tools=$(CDPATH='' cd "$(dirname "$0")" && pwd)
 root=$(CDPATH='' cd "$tools/../../.." && pwd)
 case $2 in /*) out=$2 ;; *) out=$PWD/$2 ;; esac
 case $1 in
 cell) entry=apps/zembed_cell_wasm off='[A-Z_]*' ;;
-core) entry=capi off='SPEED\|STORED_IMAGE\|REUSE_MODULES' ;;
+core | core-sh | core-py) entry=capi off='SPEED\|STORED_IMAGE\|REUSE_MODULES' ;;
 *) usage ;;
 esac
 
@@ -31,6 +32,10 @@ sed "s/^pub const \($off\): bool = true$/pub const \1: bool = false/" "$root/blo
 for file in files/features sdk/sha1; do
   sed "s/^const SPEED: bool = true\$/const SPEED: bool = false/" "$root/blood/$file.blood" >"$tree/$file.blood"
 done
+case $1 in
+core) "$tools/../without/apply.sh" "$tree" none ;;
+core-sh) "$tools/../without/apply.sh" "$tree" sh ;;
+esac
 work=$(mktemp -d "${TMPDIR:-/tmp}/zembed-wasm.XXXXXX")
 trap 'rm -rf "$work" "$tree"' EXIT
 
