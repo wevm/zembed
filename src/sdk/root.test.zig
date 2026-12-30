@@ -8976,3 +8976,9 @@ test "sh: wait, pushd, shift and caller take numbers outside their range" {
         \\
     , "");
 }
+
+test "sh: a substring takes the longest length" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
+    defer box.deinit();
+    try expectScript(box.sh, "x=hello; echo ${x:1:9223372036854775807} ${x: -2:9223372036854775807}", 0, "ello lo\n", "");
+}
