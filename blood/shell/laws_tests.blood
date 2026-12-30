@@ -478,3 +478,50 @@ test "any script ends" (seed: u64, mut t: std.Tape) {
     }
     let _ = output_of(script, "", 20000, .None)
 }
+
+// The search for the nth line end, which counts whole blocks before it looks at bytes.
+
+@derive(Show)
+struct Lines { size: u64, gap: u64, n: u64, back: bool }
+
+fn draw_lines(mut t: std.Tape) -> Lines {
+    let gap = 1 + t.pick(60)
+    Lines { size: t.pick(20000), gap, n: 1 + t.pick(20000 / gap), back: t.pick(2) == 1 }
+}
+
+/// Lines of `gap` bytes or a few more.
+fn lines_text(l: Lines) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let left = l.gap
+    for i in 0..l.size {
+        left -= 1
+        if left == 0 { out.push('\n'); left = l.gap + i % 3 } else { out.push('x') }
+    }
+    out
+}
+
+fn nth_fast(l: Lines) -> u64 {
+    let s = lines_text(l)
+    if l.back { after_nth_last(s, '\n', l.n) } else { after_nth(s, '\n', l.n) }
+}
+
+/// The same byte by byte, `off` places away for a planted bug.
+fn nth_slow(l: Lines, off: u64) -> u64 {
+    let s = lines_text(l)
+    let seen: u64 = 0
+    for k in 0..s.len() {
+        let i = if l.back { s.len() - 1 - k } else { k }
+        if s[i] == '\n' { seen += 1 }
+        if seen == l.n { return i + 1 + (if s.len() > 9000 { off } else { 0 }) }
+    }
+    if l.back { 0 } else { s.len() }
+}
+
+test "the nth line end is where a count of bytes finds it" (seed: u64) {
+    verify.compare<Lines, u64>(.{ name: "lines", seed, trials: 60 }, { mut t => draw_lines(mut t) }, { l => nth_fast(l) }, { l => nth_slow(l, 0) })
+}
+
+test "the comparison catches a search that ends one byte late past two blocks" {
+    let proof = verify.check_compare<Lines, u64>(.{ name: "lines", seed: 1, trials: 60 }, { mut t => draw_lines(mut t) }, { l => nth_fast(l) }, { l => nth_slow(l, 1) })
+    verify.breaks("the end is one byte late", proof, .{}).assert_caught()
+}
