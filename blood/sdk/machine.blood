@@ -140,7 +140,10 @@ pub fn Machine.into_cell(move m: Machine) -> Option<Cell> {
     out
 }
 
-fn Machine.drop_flights(mut m: Machine) { for f in move std.mem.replace(mut m.flights, []) { m.rt.drop_flight(f) } }
+fn Machine.drop_flights(mut m: Machine) {
+    for w in m.take_work() { if w.kind is .Tool { view, .. } { m.rt.drop_view(view) } }
+    for f in move std.mem.replace(mut m.flights, []) { m.rt.drop_flight(f) }
+}
 
 /// Gives back what a flight holds: its view, or its admission.
 fn Runtime.drop_flight(rt: Runtime, f: Flight) {

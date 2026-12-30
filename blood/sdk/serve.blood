@@ -95,6 +95,8 @@ fn Machine.tool(mut m: Machine, i: u64, move call: Call) -> bool needs { Host, f
             return m.reply(i, call.id, refusal(e))?
         },
     }
+    // The run can end before its host takes the work, whose view must still name its grants.
+    m.rt.hold_view(view)
     let number = m.nodes[i].number
     let Call { id, tool, input, omitted, .. } = move call
     m.issue(number, id, .Tool(.Some(view)), .Tool { view, id, name: move tool, input: move input, omitted, operation: move operation })

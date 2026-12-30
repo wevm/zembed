@@ -66,8 +66,9 @@ fn Runtime.refused(rt: Runtime, job: Job) -> Error { if rt.ended(job.policy) { .
 /// Whether the view that admitted the call ended, so its answer can never arrive.
 pub fn Invoking.ended(i: Invoking) -> bool { i.rt.ended(i.job.policy) }
 
-/// The host work of the call, under token 1.
+/// The host work of the call, under token 1. Its taker gives the view back with `drop_view`.
 pub fn Invoking.work(i: Invoking) -> Work {
+    i.rt.hold_view(i.view)
     let kind = WorkKind.Tool {
         view: i.view,
         id: DIRECT,

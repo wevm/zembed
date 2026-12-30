@@ -184,5 +184,5 @@ pub fn Steps.release(move s: Steps) {
     rt.release()
 }
 
-/// The work reported since the last call.
+/// The work reported since the last call. Each tool's view is a handle for `drop_view`.
 pub fn Machine.take_work(mut m: Machine) -> Vec<Work> { std.mem.replace(mut m.work, []) }
