@@ -8190,3 +8190,15 @@ test "sh: date carries months past 1,200 and refuses times out of range" {
         "date: invalid date ‘@9223372036854775807’\n" ++
         "2138-08-01\ndate: +9223372036854775807y: illegal time adjustment\n", "");
 }
+
+test "sh: diff refuses a width of 0" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
+    defer box.deinit();
+    // GNU diffutils 3.10 printed this.
+    try expectScript(box.sh,
+        \\printf 'a\nb\n' > one; printf 'a\nc\n' > two
+        \\diff -y -W 0 one two 2>&1
+        \\diff -y -W 1 one two
+    , 1, "diff: invalid width '0'\ndiff: Try 'diff --help' for more information.\n" ++
+        " \n|\n", "");
+}

@@ -204,8 +204,11 @@ fn option(sh: *Shell, o: *Options, c: u8, value: ?Bytes) Error!?u8 {
         'y' => o.format = .side,
         'S' => o.suppress_common = true,
         'l' => o.left_column = true,
-        'W' => o.width = std.fmt.parseInt(u32, value.?, 10) catch
-            return usage(sh, "invalid width '{s}'", .{value.?}),
+        'W' => {
+            const width = std.fmt.parseInt(u32, value.?, 10) catch 0;
+            if (width == 0) return usage(sh, "invalid width '{s}'", .{value.?});
+            o.width = @min(width, max_width);
+        },
         'I' => {
             const src = try regex.fromBasic(sh.alloc(), value.?);
             o.ignore = regex.compile(sh.alloc(), src, false) catch
@@ -881,7 +884,12 @@ fn entry(
 /// column starts. GNU diff's `side.c`, with tabs every 8 columns.
 const Columns = struct { half: u32, right: u32 };
 
+/// The widest output, so sums of columns stay in 32 bits. No line reaches it.
+const max_width = 1 << 30;
+
 fn columns(width: u32) Columns {
+    assert(width >= 1);
+    assert(width <= max_width);
     const off = (width + 8 + 3) / 16 * 8;
     const half = @min(off -| 3, width -| off);
     assert(half <= width);
