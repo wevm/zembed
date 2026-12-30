@@ -47,8 +47,7 @@ priv fn Window.literal(w: Window, vm: Vm, i: u64) -> Value {
 /// lies before the code, and the end of the slice checks that none lies past it.
 @inline(always)
 pub fn Window.word(w: Window, vm: Vm, pc: u64) -> u64 {
-    let at = w.code + pc
-    std.bytes.load_u64_le(vm.heap.bytes[..w.code_end][at..at + 8], 0)
+    std.bytes.load_u64_le(vm.heap.bytes[..w.code_end], w.code.wrapping_add(pc))
 }
 
 /// The values from index `from` to `to`.
