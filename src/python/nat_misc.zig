@@ -1183,18 +1183,29 @@ fn propertyGet(vm: *Vm, a: Args) Err!Value {
 }
 
 fn propertySet(vm: *Vm, a: Args) Err!Value {
+    if (a.count() != 3) {
+        // CPython's message starts with a space, where the name of a slot is missing.
+        return vm.typeError(" expected 2 arguments, got {d}", .{a.count() - 1});
+    }
     const fset = vm.heap.field(a.at(0).asRef(), 1).*;
     if (fset == .none) return vm.raiseMsg(.AttributeError, "property has no setter");
     return vm.tailCall(fset, &.{ a.at(1), a.at(2) }, .none);
 }
 
 fn propertyDelete(vm: *Vm, a: Args) Err!Value {
+    if (a.count() != 2) return vm.typeError("expected 1 argument, got {d}", .{a.count() - 1});
     const fdel = vm.heap.field(a.at(0).asRef(), 2).*;
     if (fdel == .none) return vm.raiseMsg(.AttributeError, "property has no deleter");
     return vm.tailCall(fdel, &.{a.at(1)}, .none);
 }
 
 fn propertyCopy(vm: *Vm, a: Args, slot: u32) Err!Value {
+    assert(slot < 3);
+    if (a.count() != 2) {
+        const names = [_][]const u8{ "getter", "setter", "deleter" };
+        const format = "property.{s}() takes exactly one argument ({d} given)";
+        return vm.typeError(format, .{ names[slot], a.count() - 1 });
+    }
     const old = a.at(0).asRef();
     const p = (try newProperty(vm, object.classOf(vm, a.at(0)))).asRef();
     @memcpy(vm.heap.values(p)[0..5], vm.heap.values(old)[0..5]);
