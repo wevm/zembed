@@ -108,7 +108,8 @@ priv fn Repo.list_branches(r: Repo, mut sh: shell.Shell, mode: BranchMode) -> u8
             shell.diff.push_all(mut out, [if is_current { "* " } else { "  " }, name, "\n"])
         }
     }
-    if mode != .List { for name in r.ref_names(mut sh, "refs/remotes")? { shell.diff.push_all(mut out, [if mode == .All { "  remotes/" } else { "  " }, name, "\n"]) } }
+    // git leaves out `remotes/` for `-r`, and Zig's `git` prints it.
+    if mode != .List { for name in r.ref_names(mut sh, "refs/remotes")? { shell.diff.push_all(mut out, ["  remotes/", name, "\n"]) } }
     sh.write(1, out)?
     0
 }

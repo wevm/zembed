@@ -42,8 +42,8 @@ fn run_status(mut sh: shell.Shell, overrides: [Override], args: [Vec<u8>]) -> u8
         match word(arg) {
             "-s" | "--short" => format = .Short
             "--porcelain" | "--porcelain=v1" => format = .Porcelain
-            "-" | "--branch" => branch = true
-            "-s" | "-bs" => { format = .Short; branch = true }
+            "-b" | "--branch" => branch = true
+            "-sb" | "-bs" => { format = .Short; branch = true }
             "-uno" | "--untracked-files=no" => untracked = false
             _ => if arg.len() > 0 && arg[0] != '-' { paths.push(arg.clone()) }
         }

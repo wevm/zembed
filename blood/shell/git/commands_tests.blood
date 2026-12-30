@@ -40,10 +40,10 @@ const SCRIPT: [str; 11] = [
     "printf 'zz\\n' >> t.txt; git stash -q; git stash list; git status -s; git stash pop -q; git diff --numstat\n",
     "git checkout main 2>&1; git restore t.txt; git checkout -q main; git branch; git ls-files; git grep -n t\n",
     "git rev-parse --short HEAD; git rev-parse --abbrev-ref HEAD\n",
-    "echo n > n; git add n; git commit -qm third; git checkout -q topic/x; git rebase -q main; git log --oneline -n 3; git status\n",
+    "echo n > n; git add n; git commit -qm third; git checkout -q topic/x; git rebase -q main; git log --oneline -n 3; git status; git status -sb; git status -s -b src\n",
 ]
 
-const WANTED: [str; 57] = [
+const WANTED: [str; 60] = [
     "[main (root-commit) f47484e] first\n",
     " 3 files changed, 7 insertions(+)\n",
     " create mode 100644 .gitignore\n",
@@ -101,6 +101,9 @@ const WANTED: [str; 57] = [
     "\tkeep.o\n",
     "\n",
     "nothing added to commit but untracked files present (use \"git add\" to track)\n",
+    "## topic/x\n",
+    "?? keep.o\n",
+    "## topic/x\n",
 ]
 
 test "a day of work as git prints it" {
