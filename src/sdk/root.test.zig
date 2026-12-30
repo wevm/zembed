@@ -8081,3 +8081,40 @@ test "py: ctypes holds the simple C types and their sizes, without foreign calls
         \\
     , "");
 }
+
+test "py: _lzma decodes a stream longer than its dictionary" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // liblzma wrote the first stream from 10,240 bytes with a dictionary of 4,096. The second
+    // reaches 5,008 bytes back, and its header here names the smaller dictionary, which
+    // CPython refuses too.
+    try expectPython(box.py,
+        \\import _lzma, binascii
+        \\data = binascii.a2b_base64(b'EgAQAAD//////////wAAAEJERYGVD0JzxCnS/fGLqIOesKowdQse85NmtBf5'
+        \\                           b'ALSeeJ6YvEdDgvkoz+N2IsJahvubeRNHZnehpp7YWrxKuqd788tPJbNa84Ne'
+        \\                           b'Sim2nCa3S/vFHfEU9EzQjToXP/JbhBSxXfzC3Rr///vv4AA=')
+        \\want = bytes(range(64)) * 160
+        \\d = _lzma.LZMADecompressor()
+        \\print(d.decompress(data) == want, d.eof)
+        \\f = [{'id': _lzma.FILTER_LZMA1, 'dict_size': 4096, 'lc': 0, 'lp': 2, 'pb': 0}]
+        \\print(_lzma.LZMADecompressor(_lzma.FORMAT_RAW, filters=f).decompress(data[13:]) == want)
+        \\far = binascii.a2b_base64(b'XQAAAQD//////////wAzGEqmJ001+k/rtVvsnGYrunnn0tOGz5bMXs439xOR'
+        \\                          b'+SUHWGo6l8B2o///8SVXwA==')
+        \\print(_lzma.LZMADecompressor().decompress(far) == b'far away' + bytes(5000) + b'far away')
+        \\try:
+        \\    _lzma.LZMADecompressor().decompress(far[:1] + b'\0\x10\0\0' + far[5:])
+        \\except _lzma.LZMAError as e:
+        \\    print(e)
+    , 0, "True True\nTrue\nTrue\nCorrupt input data\n", "");
+}
+
+test "sh: awk keeps the last record for END after a rule rebuilds it" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
+    defer box.deinit();
+    // gawk 5.2.1 printed this. Each `$0` is long enough to live outside the first scratch block.
+    try expectScript(box.sh,
+        \\seq 1 3 | awk '{ $0 = $0 sprintf("%03000d", $1); $2 = "end" } END { print length($0), substr($1, 1, 3), $2 }'
+        \\printf 'a b\nc d\n' | awk '{ $2 = $2 "x" } END { s = "12345678" "9"; print $0; print $2, NF, s }'
+        \\printf 'a1b\n' | awk -v FS=1 '{ $0 = $0 "1c" } END { print $3; print gensub(/[a-c]/, "<&>", "g") }'
+    , 0, "3005 300 end\nc dx\ndx 2 123456789\nc\n<a>1<b>1<c>\n", "");
+}
