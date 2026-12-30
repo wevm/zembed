@@ -10,7 +10,7 @@ pub enum Error { OutOfMemory, Limit }
 
 pub struct Entry { name: Vec<u8>, value: Vec<u8> }
 
-pub struct HostCall { argv: Vec<Vec<u8>>, cwd: Vec<u8>, stdin: Vec<u8>, env: Vec<Entry>, fuel: u64, memory: u64 }
+pub struct HostCall { argv: Vec<Vec<u8>>, cwd: Vec<u8>, stdin: Vec<u8>, env: Vec<Entry>, fuel: u64, memory: u64, room: u64 }
 
 pub struct HostReply {
     status: Option<u8>
@@ -61,6 +61,7 @@ pub struct Call {
     env: Vec<Entry>
     fuel: u64
     memory: u32
+    room: u64
 }
 
 pub enum Answer {

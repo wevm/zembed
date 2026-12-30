@@ -1,0 +1,23 @@
+// The package `python` of a module without Python, as src/python/none.zig is for Zig. build.sh puts
+// it in place of the package's files, beside `deflate`, which the shell inflates with, and
+// no_python_host.blood. It has the names the runtime and the shell use.
+namespace python
+
+@derive(Copy, Eq, Show)
+pub enum Clock { Realtime, Monotonic, Process, Thread }
+
+pub fn cat(parts: [[u8]]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for p in parts { out.push_bytes(p) }
+    out
+}
+
+pub fn must<T: std.Storable>(move x: Option<T>) -> T {
+    match x {
+        .Some(v) => v,
+        .None => {
+            assert false
+            must(x)
+        },
+    }
+}

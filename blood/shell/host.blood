@@ -45,6 +45,8 @@ pub struct Call {
     /// The fuel and memory a nested interpreter may take. `Answer.fuel` returns what is left.
     fuel: u64
     memory: u32
+    /// The memory the shell has free for it.
+    room: u64
 }
 
 /// The host's reply to a command.
@@ -88,7 +90,7 @@ pub fn Running.advance(mut r: Running, mut tree: files.Volume, steps: Option<u64
     match r.p.asks() {
         .None => .Sliced
         .Some(c) => .Command(Call {
-            argv: c.argv.clone(), cwd: c.cwd.clone(), stdin: c.stdin.clone(), env: c.env.clone(), fuel, memory: std.num.min(c.memory, 0xffffffff).to_u32()
+            argv: c.argv.clone(), cwd: c.cwd.clone(), stdin: c.stdin.clone(), env: c.env.clone(), fuel, memory: std.num.min(c.memory, 0xffffffff).to_u32(), room: c.room
         })
     }
 }

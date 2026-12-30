@@ -42,7 +42,7 @@ priv fn decode(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { p
     if format < XZ || format > RAW { fail vm.raise_msg(.ValueError, b"bad format") }
     vm.charge(data.n.to_u64() / 2 + 16)?
     let out: Vec<u8> = []
-    let cap = vm.heap.bytes.len()
+    let cap = vm.heap.end.to_u64()
     match try decode_as(vm.heap.view(data), format, options, cap, mut out) {
         .Ok(done) => result(mut vm, 0, out, done)?,
         // The output so far stays a prefix of the whole, as liblzma emits it before a check.

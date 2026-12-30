@@ -8,6 +8,7 @@ extern service Shim {
     fn drop(host: u64) = "zbs_drop"
     fn now() -> i64 = "zbs_now"
     fn awake() -> i64 = "zbs_awake"
+    fn cpu(thread: u32) -> i64 = "zbs_cpu"
     fn entropy(mut out: [u8]) = "zbs_entropy"
     fn pause() = "zbs_pause"
     fn grows() -> i32 = "zbs_grows"
@@ -58,6 +59,7 @@ const MAX_FORMATTED: u64 = 1_048_576
 layer Program(host: u64): sdk.Host needs { pages.Sys, realm.Linked, Shim } {
     fn now() -> i64 { Shim.now() }
     fn awake() -> i64 { Shim.awake() }
+    fn cpu(thread: bool) -> i64 { Shim.cpu(if thread { 1 } else { 0 }) }
 
     fn entropy(len: u64) -> Vec<u8> {
         let out = std.Vec.zeroed_u8(len)

@@ -166,6 +166,25 @@ int64_t zbs_awake(void) {
 #endif
 }
 
+// The processor time of the process or this thread. A WebAssembly module has no such clock.
+int64_t zbs_cpu(uint32_t thread) {
+#if defined(__wasm__)
+  (void)thread;
+  return zbs_awake();
+#elif defined(_WIN32)
+  FILETIME created, exited, kernel, user;
+  BOOL read = thread ? GetThreadTimes(GetCurrentThread(), &created, &exited, &kernel, &user)
+                     : GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user);
+  if (!read) return 0;
+  uint64_t ticks = ((uint64_t)kernel.dwHighDateTime << 32 | kernel.dwLowDateTime) + ((uint64_t)user.dwHighDateTime << 32 | user.dwLowDateTime);
+  return (int64_t)ticks * 100;
+#else
+  struct timespec t;
+  clock_gettime(thread ? CLOCK_THREAD_CPUTIME_ID : CLOCK_PROCESS_CPUTIME_ID, &t);
+  return (int64_t)t.tv_sec * 1000000000 + t.tv_nsec;
+#endif
+}
+
 void zbs_entropy(uint8_t *out, size_t len) {
 #if defined(__wasm__)
   for (size_t i = 0; i < len;) {
@@ -863,12 +882,13 @@ int32_t zembed_runtime_sh_inspect(zembed_runtime *view, zembed_str source, zembe
   return code;
 }
 
-// A build without Python grants no view its language.
 int32_t zembed_runtime_py(zembed_runtime *view, zembed_str source, zembed_str options, zembed_job **out) {
-  (void)source, (void)options;
   REFUSE_HELD(view->host);
   *out = NULL;
-  return ZEMBED_STATUS_DENIED;
+  uint64_t raw = 0;
+  int32_t code = zb_py(view->raw, STR(source), STR(options), &raw);
+  CHECK();
+  return code != 0 ? code : job_of(raw, view->host, out);
 }
 
 // Images.

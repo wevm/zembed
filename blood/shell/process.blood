@@ -49,6 +49,7 @@ pub fn Process.new(move c: Config) -> Process needs { Host } {
     sh.k.host = c.host
     sh.k.procs.push(Shell.new())
     sh.memory = c.memory
+    sh.k.memory = c.memory
     sh.stdout = sh.new_out(Out {})
     sh.stderr = sh.new_out(Out {})
     sh.stdin = sh.new_in(In { data: c.stdin })

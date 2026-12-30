@@ -45,35 +45,50 @@ pub fn invoke(view: u64, name: [u8], input: [u8], mut out: u64) -> i32 {
 /// A job whose result is a shell script's streams. It is a cell when the script can wait.
 @export("zb_sh")
 pub fn sh(view: u64, source: [u8], mut out: u64) -> i32 {
+    provide { std.Unsafe } { provide { Shim, realm.Linked, pages.Sys } { run_script(view, .Sh, sdk.ScriptRequest { source: source.to_vec() }, mut out) } }
+}
+
+/// A job whose result is a Python script's streams, as `zb_sh` starts a shell's.
+@export("zb_py")
+pub fn py(view: u64, source: [u8], options: [u8], mut out: u64) -> i32 {
     provide { std.Unsafe } { provide { Shim, realm.Linked, pages.Sys } {
-        let v = view_of(view)
-        let made = provide { Program(v.host), Storage(v.host) } {
-            provide { sdk.Served(v.remotes) } { with_realm(v.image) { image => try begin_script(v, image, source) } }
+        let read = match try sdk.parse_script(options) {
+            .Ok(read) => read,
+            .Err(e) => return e.status(),
         }
-        match move made {
-            .Ok(.Cell(m)) => box_job(Job { kind: .Cell, cells: [move m], exec: true, home: move v }, mut out),
-            .Ok(.Steps(s)) => box_job(Job { kind: .Script, scripts: [move s], home: move v }, mut out),
-            .Err(e) => {
-                v.drop()
-                e.status()
-            },
-        }
+        run_script(view, .Py, sdk.ScriptRequest { source: source.to_vec(), stdin: read.stdin, argv: read.argv }, mut out)
     } }
+}
+
+fn run_script(view: u64, language: sdk.Interpreter, move request: sdk.ScriptRequest, mut out: u64) -> i32 needs { Shim, realm.Linked, pages.Sys, std.Unsafe } {
+    let v = view_of(view)
+    let made = provide { Program(v.host), Storage(v.host) } {
+        provide { sdk.Served(v.remotes) } { with_realm(v.image) { image => try begin_script(v, image, language, request) } }
+    }
+    match move made {
+        .Ok(.Cell(m)) => box_job(Job { kind: .Cell, cells: [move m], exec: true, home: move v }, mut out),
+        .Ok(.Steps(s)) => box_job(Job { kind: .Script, scripts: [move s], home: move v }, mut out),
+        .Err(e) => {
+            v.drop()
+            e.status()
+        },
+    }
 }
 
 linear enum Begun { Cell(sdk.Machine), Steps(sdk.Stepping) }
 
-fn begin_script(v: View, image: cell.Image, source: [u8]) -> Begun needs { sdk.Host, files.Host } fails { sdk.Error } {
-    if !v.rt.script_waits(v.policy, .Sh)? { return .Steps(move v.rt.begin_script(v.policy, image, source)?) }
-    let request = sdk.ScriptRequest { source: source.to_vec(), exec: .Some(true) }
-    .Cell(sdk.manual_machine(move v.rt.spawn_script(v.policy, .Sh, request, sdk.Spawn {}, image)?))
+fn begin_script(v: View, image: cell.Image, language: sdk.Interpreter, asked: sdk.ScriptRequest) -> Begun needs { sdk.Host, files.Host } fails { sdk.Error } {
+    let request = asked.clone()
+    if !v.rt.script_waits(v.policy, language, request)? { return .Steps(move v.rt.begin_script(v.policy, image, language, request)?) }
+    request.exec = .Some(true)
+    .Cell(sdk.manual_machine(move v.rt.spawn_script(v.policy, language, request, sdk.Spawn {}, image)?))
 }
 
 /// Writes the JSON report of each command `source` can run on the view, without running any.
 @export("zb_sh_inspect")
 pub fn sh_inspect(view: u64, source: [u8], options: [u8], reply: u64) -> i32 {
     provide { std.Unsafe } { provide { Shim, realm.Linked, pages.Sys } {
-        let read = match try sdk.parse_inspect(options) {
+        let read = match try sdk.parse_script(options) {
             .Ok(read) => read,
             .Err(e) => return e.status(),
         }

@@ -505,7 +505,16 @@ pub struct SavedStatus { pid: u32, ppid: u32, status: u8 }
 pub struct Entry { name: Vec<u8>, value: Vec<u8> }
 
 /// A command for the host.
-pub struct HostCall { argv: Vec<Vec<u8>>, cwd: Vec<u8>, stdin: Vec<u8>, env: Vec<Entry>, fuel: u64, memory: u64 }
+pub struct HostCall {
+    argv: Vec<Vec<u8>>
+    cwd: Vec<u8>
+    stdin: Vec<u8>
+    env: Vec<Entry>
+    fuel: u64
+    /// The most memory a nested interpreter may take, and what the run has free for it.
+    memory: u64
+    room: u64
+}
 
 /// The host's answer. A `status` of `None` means it has no such command.
 pub struct HostReply {
@@ -540,6 +549,8 @@ pub bundle Host = { files.Host, Commands }
 
 /// What the processes of one run share. It is inside the shell that runs.
 pub struct Kernel {
+    /// The bytes the run's processes share.
+    memory: u64 = 0
     /// The processes in the order they started. The slot of the running one is vacant.
     procs: Vec<Shell> = []
     at: u64 = 0

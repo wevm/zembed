@@ -181,7 +181,8 @@ priv fn Shell.run_path(mut sh: Shell, x: u64, tree: syntax.Tree, argv: [Vec<u8>]
         return sh.finish(126)
     }
     let full = sh.resolve(name)
-    if there is .Some(_) && !sh.system_utility(full) {
+    // A second look, as Zig takes: a journal holds each one.
+    if !sh.system_utility(full) && sh.exists(name) {
         if sh.foreign_script(name) && sh.call_host(x, argv, .Script { name: name.to_vec(), args: argv.to_vec() })? { return }
         return sh.nested_shell(tree, name, argv)?
     }
@@ -481,6 +482,17 @@ pub fn Shell.program_env(mut sh: Shell) -> Vec<Entry> {
     list
 }
 
+/// What the scratch buffers of Zig's processes leave of the run's memory: half of it for the main
+/// process, and an eighth of its starter's for each job, at most 2 MiB.
+priv fn Shell.room(sh: Shell) -> u64 {
+    let left = sh.k.memory / 2
+    for i in 1..sh.k.procs.len() {
+        let p = sh.proc(i)
+        if !(p.p.state is .Done) { left = left.saturating_sub(std.num.min(p.memory / 4, 2097152)) }
+    }
+    left
+}
+
 /// Asks the host to run `argv`. Returns false if the run has no host. The command goes on in
 /// `host_answer`, with `refused` if the host has no such command.
 priv fn Shell.call_host(mut sh: Shell, x: u64, argv: [Vec<u8>], move refused: Refused) -> bool needs { Host } fails { Error } {
@@ -489,7 +501,7 @@ priv fn Shell.call_host(mut sh: Shell, x: u64, argv: [Vec<u8>], move refused: Re
     let from: u64 = if input is .Some(i) { sh.k.ins[i].pos } else { 0 }
     let stdin: Vec<u8> = if input is .Some(i) { sh.take_in(i, std.u64.MAX) } else { [] }
     if input is .Some(i) { sh.k.ins[i].pos = from }
-    sh.k.call = .Some(HostCall { argv: argv.to_vec(), cwd: sh.env.cwd.clone(), stdin, env: sh.exported(), fuel: sh.k.fuel, memory: sh.memory / 2 })
+    sh.k.call = .Some(HostCall { argv: argv.to_vec(), cwd: sh.env.cwd.clone(), stdin, env: sh.exported(), fuel: sh.k.fuel, memory: sh.memory / 2, room: sh.room() })
     sh.execs[x].parked = .Some(Resume { argv: argv.to_vec(), host: .Some(refused) })
     sh.execs[x].phase = 5
     sh.p.state = .Host
@@ -504,6 +516,8 @@ fn Shell.host_answer(mut sh: Shell, x: u64, tree: syntax.Tree, move r: Resume) n
     if reply.fuel is .Some(left) { sh.k.fuel = std.num.min(left, sh.k.fuel) }
     let .Some(status) = reply.status else {
         if r.host is .Some(.Script { name, args }) {
+            // The nested shell's status is the command's.
+            sh.execs[x].phase = 4
             return sh.nested_shell(tree, name, args)?
         }
         return sh.not_found(r.argv[0])

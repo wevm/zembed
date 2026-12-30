@@ -1,7 +1,8 @@
 #!/bin/sh
-# blood/tools/wasm/build.sh cell|core|core-sh OUT - build a module for JavaScript hosts from Blood, a
-# drop-in for the Zig one: `zembed-cell.wasm`, `zembed-core.wasm` without the shell and Python, or
-# `zembed-core-sh.wasm` with the shell (`cellWasm` and `coreWasm` in build.zig).
+# blood/tools/wasm/build.sh cell|core|core-sh|core-py OUT - build a module for JavaScript hosts from
+# Blood, a drop-in for the Zig one: `zembed-cell.wasm`, `zembed-core.wasm` without the shell and
+# Python, `zembed-core-sh.wasm` with the shell, or `zembed-core-py.wasm` with both (`cellWasm` and
+# `coreWasm` in build.zig).
 #
 # Run it from anywhere after `zig build realm` and blood/tools/realm/realm.zig, with BLOOD_CC, zig and
 # wasm-opt 133 on the machine, and LLVM's tools in ZEMBED_LLVM_BIN (/usr/lib/llvm-22/bin). It takes
@@ -12,14 +13,14 @@
 # leaves out. The copy only hints at each inline that the native build forces, since they cost the
 # cell 350 KB at `--opt z`. link.zig forces the few that a hot loop needs.
 set -eu
-usage() { echo "usage: blood/tools/wasm/build.sh cell|core|core-sh OUT" >&2; exit 1; }
+usage() { echo "usage: blood/tools/wasm/build.sh cell|core|core-sh|core-py OUT" >&2; exit 1; }
 [ $# -eq 2 ] || usage
 tools=$(CDPATH='' cd "$(dirname "$0")" && pwd)
 root=$(CDPATH='' cd "$tools/../../.." && pwd)
 case $2 in /*) out=$2 ;; *) out=$PWD/$2 ;; esac
 case $1 in
 cell) entry=apps/zembed_cell_wasm off='[A-Z_]*' ;;
-core | core-sh) entry=capi off='SPEED\|STORED_IMAGE\|REUSE_MODULES' ;;
+core | core-sh | core-py) entry=capi off='SPEED\|STORED_IMAGE\|REUSE_MODULES' ;;
 *) usage ;;
 esac
 
@@ -31,13 +32,21 @@ sed "s/^pub const \($off\): bool = true$/pub const \1: bool = false/" "$root/blo
 for file in files/features sdk/sha1; do
   sed "s/^const SPEED: bool = true\$/const SPEED: bool = false/" "$root/blood/$file.blood" >"$tree/$file.blood"
 done
+if [ "$1" = core ] || [ "$1" = core-sh ]; then
+  # Python leaves its `deflate`, which the shell inflates with.
+  rm -rf "$tree/apps/py_probe"
+  find "$tree/python" -mindepth 1 -maxdepth 1 ! -name package.blood ! -name deflate -exec rm -rf {} +
+  mv "$tree/tools/wasm/no_python.blood" "$tree/python/python.blood"
+  mv "$tree/tools/wasm/no_python_host.blood" "$tree/python/host.blood"
+  sed 's#"apps/py_probe", ##' "$root/blood/workspace.blood" >"$tree/workspace.blood"
+fi
 if [ "$1" = core ]; then
   # Nothing but the package's file stays of the shell, so its test program goes too.
   rm -rf "$tree/apps/shell_probe" "$tree/shell"
   mkdir "$tree/shell"
   cp "$root/blood/shell/package.blood" "$tree/shell/package.blood"
   mv "$tree/tools/wasm/no_shell.blood" "$tree/shell/shell.blood"
-  sed 's#"apps/shell_probe", ##' "$root/blood/workspace.blood" >"$tree/workspace.blood"
+  sed 's#"apps/shell_probe", ##; s#"apps/py_probe", ##' "$root/blood/workspace.blood" >"$tree/workspace.blood"
 fi
 grep -rl --include='*.blood' '^ *@inline(always)$' "$tree" | while read -r file; do
   sed 's/^\( *\)@inline(always)$/\1@inline/' "$file" >"$file.hint"
