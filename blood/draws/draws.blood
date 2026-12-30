@@ -1,0 +1,56 @@
+// `std.Random.DefaultPrng` of Zig 0.17.1 (lib/std/Random.zig and Random/Xoshiro256.zig): xoshiro256++
+// seeded by SplitMix64, and Lemire's reduction to a range.
+namespace draws
+
+pub struct Draws { s: [u64; 4] }
+
+pub fn seeded(seed: u64) -> Draws {
+    let mix = std.rand.seeded(seed)
+    let s: [u64; 4] = [0; 4]
+    for i in 0..4 { s[i] = mix.next() }
+    Draws { s }
+}
+
+pub fn Draws.next(mut d: Draws) -> u64 {
+    let out = d.s[0].wrapping_add(d.s[3]).rotate_left(23).wrapping_add(d.s[0])
+    let t = d.s[1] << 17
+    d.s[2] ^= d.s[0]
+    d.s[3] ^= d.s[1]
+    d.s[1] ^= d.s[2]
+    d.s[0] ^= d.s[3]
+    d.s[2] ^= t
+    d.s[3] = d.s[3].rotate_left(45)
+    out
+}
+
+/// `uintLessThan` of an integer of `bits` bits, 8 or 32.
+pub fn Draws.below(mut d: Draws, n: u64, bits: u64 = 32) -> u64 {
+    let mask = (1 << bits) - 1
+    assert n > 0 && n <= mask
+    let m = (d.next() & mask) * n
+    if m & mask < n {
+        let least = (mask + 1 - n) % n
+        while m & mask < least { m = (d.next() & mask) * n }
+    }
+    m >> bits
+}
+
+/// `below` for Zig's `usize`.
+pub fn Draws.below_64(mut d: Draws, n: u64) -> u64 {
+    assert n > 0
+    let least = 0u64.wrapping_sub(n) % n
+    let m = std.u64.mul_wide(d.next(), n)
+    while m.lo < least { m = std.u64.mul_wide(d.next(), n) }
+    m.hi
+}
+
+pub fn Draws.coin(mut d: Draws) -> bool { d.next() & 1 != 0 }
+
+pub fn Draws.shuffle(mut d: Draws, mut list: [u32]) {
+    for i in 0..list.len().saturating_sub(1) {
+        let j = i + d.below_64(list.len() - i)
+        let kept = list[i]
+        list[i] = list[j]
+        list[j] = kept
+    }
+}

@@ -1,0 +1,5 @@
+/// The random numbers of the Zig simulations, so that a seed draws the same script in both engines.
+Package {
+    name: "draws"
+    caps: []
+}

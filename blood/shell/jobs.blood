@@ -648,8 +648,7 @@ pub fn Shell.input_ended(sh: Shell) -> bool {
 /// Runs the processes until the first one ends (true), or until the steps are spent or the host
 /// has to answer (false).
 pub fn Shell.schedule(mut sh: Shell) -> bool needs { Host } fails { Error } {
-    // The first process runs first on each call.
-    let current: u32 = MAIN_PID
+    let current = sh.k.first
     let asked = false
     for i in 0..sh.k.procs.len() {
         if sh.proc(i).p.state is .Host {
