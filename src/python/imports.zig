@@ -333,12 +333,28 @@ fn halted(vm: *Vm, name: []const u8) Err {
 /// The import's result when every module it needs is loaded, or the first missing name.
 const Resolution = union(enum) { value: Value, missing: []const u8 };
 
+/// Whether `globals` belong to a module of this library, by their `__name__`. A guest can
+/// forge the name, and then reaches what `gc._native` already gives it.
+fn ofLibrary(vm: *Vm, globals: u32) Err!bool {
+    const v = try coll.dictGet(vm, globals, vm.name(.__name__)) orelse return false;
+    if (!text.isStr(vm, v)) return false;
+    const name = text.slice(vm, v);
+    for (library_names) |n| if (std.mem.eql(u8, n, name)) return true;
+    // The C API's helpers, and the part of `urllib.request` that this library adds.
+    return std.mem.eql(u8, name, "_capi") or std.mem.eql(u8, name, "urllib.request");
+}
+
 fn resolve(vm: *Vm, globals: u32, name_v: Value, fromlist: Value, level_v: Value, buf: []u8) Err!Resolution {
     if (!text.isStr(vm, name_v)) return vm.typeError("module name must be str, not {s}", .{object.typeName(vm, name_v)});
     const level: i64 = if (level_v.isSmall()) level_v.asSmall() else 0;
     if (level < 0) return vm.raiseMsg(.ValueError, "level must be >= 0");
     const name = text.slice(vm, name_v);
     const abs = try absolute(vm, globals, name, level, buf);
+    // Only a library module imports `_native`. For a guest the name is free, so its own
+    // `_native.py` loads as any other module.
+    if (std.mem.eql(u8, abs, "_native") and try ofLibrary(vm, globals)) {
+        return .{ .value = vm.roots.native };
+    }
     // Each prefix of the dotted name must be loaded, parents first.
     var end: usize = 0;
     while (end < abs.len) {

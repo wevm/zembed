@@ -397,7 +397,7 @@ fn writeLzma1(gpa: std.mem.Allocator, w: *std.Io.Writer, data: []const u8, p: un
     // Only literals: the state stays 0, so each probability array has one row.
     for (data, 0..) |byte, pos| {
         try e.bit(&is_match[pos & pb_mask], 0);
-        const lit = ((pos & lp_mask) << p.lc) + (prev >> @intCast(@as(u4, 8) - p.lc));
+        const lit = ((pos & lp_mask) << p.lc) + (@as(usize, prev) >> (@as(u4, 8) - p.lc));
         try e.tree(literal[lit * 0x300 ..][0..0x300], 8, byte);
         prev = byte;
     }

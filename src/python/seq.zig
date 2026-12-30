@@ -24,9 +24,18 @@ fn kindOf(vm: *const Vm, v: Value) ?heap_mod.Kind {
 
 // Bytes and bytearrays. A bytearray holds its length and a raw buffer with spare room.
 
+/// Whether `v` is bytes or a bytearray, or an instance of a subclass.
+pub fn isBytes(vm: *const Vm, v: Value) bool {
+    const inner = if (kindOf(vm, v) == .boxed) vm.heap.field(v.asRef(), 0).* else v;
+    const kind = kindOf(vm, inner) orelse return false;
+    assert(kind != .boxed);
+    return kind == .bytes or kind == .bytearray;
+}
+
 pub fn bytesOf(vm: *const Vm, v0: Value) []u8 {
     var v = v0;
     if (kindOf(vm, v) == .boxed) v = vm.heap.field(v.asRef(), 0).*;
+    if (!v.isRef()) return &.{};
     const off = v.asRef();
     return switch (vm.heap.kind(off)) {
         .bytes => vm.heap.data(off),

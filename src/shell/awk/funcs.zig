@@ -427,7 +427,8 @@ fn mktime(vm: *Vm, spec: Bytes) Error!Value {
     var k: u32 = 0;
     while (it.next()) |w| : (k += 1) {
         if (k >= 6) break;
-        parts[k] = std.fmt.parseInt(i64, w, 10) catch return num(-1);
+        // C's `struct tm` holds each part in an int, so gawk refuses a larger one too.
+        parts[k] = std.fmt.parseInt(i32, w, 10) catch return num(-1);
     }
     if (k < 6) return num(-1);
     const days = daysFromCivil(parts[0], parts[1], parts[2]);
@@ -455,7 +456,10 @@ fn gensub(vm: *Vm, args: []const Item) Error!Value {
     const how = try argStr(vm, args, 2);
     const s = if (args.len > 3) try argStr(vm, args, 3) else vm.record;
     const global = how.len > 0 and (how[0] == 'g' or how[0] == 'G');
-    const which: u32 = if (global) 0 else @intFromFloat(@max(lex.prefixNumber(how), 1));
+    // No text holds more matches than a u32 counts, so a larger count replaces none.
+    const which: u32 = if (global) 0 else @intFromFloat(
+        std.math.clamp(lex.prefixNumber(how), 1, max_len),
+    );
     var out: std.ArrayList(u8) = .empty;
     var pos: u32 = 0;
     var seen: u32 = 0;
@@ -533,5 +537,9 @@ fn order(vm: *Vm, p: Value, q: Value) i32 {
     const qn = q.tag == .num or q.tag == .strnum or q.tag == .uninit;
     if (pn and !qn) return -1;
     if (qn and !pn) return 1;
+    // A NaN sorts after every other number, as gawk's `cmp_doubles` sorts it.
+    const p_nan = pn and std.math.isNan(p.toNum());
+    const q_nan = qn and std.math.isNan(q.toNum());
+    if (p_nan or q_nan) return @as(i32, @intFromBool(p_nan)) - @intFromBool(q_nan);
     return value.compare(vm.a, p, q, "%.6g") catch 0;
 }

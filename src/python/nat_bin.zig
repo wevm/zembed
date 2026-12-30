@@ -44,8 +44,7 @@ const std_alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz012345
 /// The bytes of a bytes or bytearray argument. The slice stays valid until the next
 /// collection, which no allocation in a native triggers.
 pub fn bytesArg(vm: *Vm, v: Value) Err![]const u8 {
-    const k = if (v.isRef()) vm.heap.kind(v.asRef()) else null;
-    if (k != .bytes and k != .bytearray and k != .boxed) {
+    if (!seq.isBytes(vm, v)) {
         const name = object.typeName(vm, v);
         return vm.typeError("a bytes-like object is required, not '{s}'", .{name});
     }
@@ -66,7 +65,12 @@ fn optBytes(vm: *Vm, v: Value) Err!?[]const u8 {
 
 /// Raises an instance of the exception class `cls` with `msg` as its only argument.
 pub fn raiseIn(vm: *Vm, cls: Value, msg: []const u8) Err {
-    if (!object.isClass(vm, cls)) return vm.raiseMsg(.TypeError, "an exception class is required");
+    // The heap cell of an exception under any other class would break what reads that class.
+    if (!object.isClass(vm, cls) or
+        !object.isSubclass(vm, cls.asRef(), vm.class(.BaseException)))
+    {
+        return vm.raiseMsg(.TypeError, "an exception class is required");
+    }
     assert(cls.isRef());
     const s = try text.newStr(vm, msg);
     const e = try object.newException(vm, cls.asRef(), &.{s});
@@ -85,9 +89,7 @@ pub fn raiseInFmt(vm: *Vm, cls: Value, comptime fmt: []const u8, args: anytype) 
 
 /// The truth of a bool or int flag the Python module passed.
 fn flag(v: Value) bool {
-    assert(v.isBool() or v.isSmall() or v == .none);
     if (v.isSmall()) return v.asSmall() != 0;
-    assert(!v.isSmall());
     return v == .true;
 }
 

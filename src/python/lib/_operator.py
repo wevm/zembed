@@ -46,7 +46,7 @@ def _compare_digest(a, b, /):
 # builtins do, so `operator.add` stays unbound on a class.
 from builtins import abs as _abs
 import _native
-_prelude_index = _native.prelude["_index"]
+_prelude_index = _native.index
 
 
 def lt(a, b):
