@@ -1,6 +1,390 @@
-// A stub of src/shell/headtail.zig at 6818f0cd, which has yet to be ported.
+// Ports src/shell/headtail.zig at 6818f0cd: `head` and `tail` of GNU coreutils 9.4.
 namespace shell.cmd.headtail
 
-pub fn head(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } { shell.not_ported(mut sh, argv)? }
+/// The bytes one read of a file takes.
+const CHUNK: u64 = 128 << 10
+/// The bytes `head` reads of a pipe at once, so that the rest stays for the next command.
+const BLOCK: u64 = 8192
 
-pub fn tail(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } { shell.not_ported(mut sh, argv)? }
+struct Options {
+    tail: bool
+    bytes: bool = false
+    count: u64 = 10
+    /// Counts from the other end: all but the last for `head`, from the `count`th for `tail`.
+    other_end: bool = false
+    quiet: bool = false
+    verbose: bool = false
+    follow: bool = false
+    end: u8 = 10
+    paths: Vec<Vec<u8>> = []
+}
+
+@derive(Copy)
+struct Cut { from: u64, to: u64 }
+
+priv fn Options.name(o: Options) -> [u8] { if o.tail { "tail" } else { "head" } }
+
+/// The bytes of a suffix such as `k`, `kB` and `KiB`.
+priv fn multiplier(suffix: [u8]) -> Option<u64> {
+    if suffix == b"b" { return .Some(512) }
+    let power: u32 = match shell.to_lower(suffix[0]) {
+        'k' => 1
+        'm' => 2
+        'g' => 3
+        't' => 4
+        'p' => 5
+        'e' => 6
+        _ => return .None
+    }
+    let rest = suffix[1..]
+    let base: u64 = if rest == b"B" { 1000 } else if rest.is_empty() || rest == b"iB" { 1024 } else { return .None }
+    let value: u64 = 1
+    for _ in 0..power { value *= base }
+    .Some(value)
+}
+
+/// Where the digits of `s` end.
+priv fn digits_end(s: [u8]) -> u64 {
+    for i in 0..s.len() { if !shell.is_digit(s[i]) { return i } }
+    s.len()
+}
+
+/// Reads the value of `-n` or `-c`. Returns whether it is a count.
+priv fn set_count(mut sh: shell.Shell, mut o: Options, text: [u8]) -> bool needs { files.Host } {
+    let signed = !text.is_empty() && (text[0] == '+' || text[0] == '-')
+    o.other_end = signed && (text[0] == '+') == o.tail
+    let digits = if signed { text[1..] } else { text }
+    let stop = digits_end(digits)
+    let scale: Option<u64> = if stop == digits.len() { .Some(1) } else { multiplier(digits[stop..]) }
+    if stop > 0 && scale is .Some(k) {
+        o.count = (shell.parse_clamped(digits[..stop]) ?? std.u64.MAX).saturating_mul(k)
+        return true
+    }
+    sh.usage([o.name(), ": invalid number of ", if o.bytes { "bytes" } else { "lines" }, ": \u{2018}", text, "\u{2019}"])
+    false
+}
+
+/// Reads an old form such as `-5`, `+5` and `-5c`.
+priv fn old_form(mut o: Options, arg: [u8]) -> bool {
+    if arg.len() < 2 || arg[0] != '-' && !(o.tail && arg[0] == '+') { return false }
+    let digits = arg[1..]
+    if digits[digits.len() - 1] == 'c' {
+        o.bytes = true
+        digits = digits[..digits.len() - 1]
+    }
+    if digits.is_empty() || digits_end(digits) < digits.len() { return false }
+    o.count = shell.parse_clamped(digits) ?? std.u64.MAX
+    o.other_end = arg[0] == '+'
+    true
+}
+
+priv fn long_letter(name: [u8]) -> Option<u8> {
+    let names: [[u8]; 10] = [
+        b"lines", b"bytes", b"quiet", b"silent", b"verbose", b"zero-terminated", b"follow", b"retry", b"pid", b"sleep-interval"
+    ]
+    for i in 0u64..10 { if names[i] == name { return .Some(b"ncqqvzfxps"[i]) } }
+    .None
+}
+
+priv fn Options.set(mut o: Options, c: u8) -> bool {
+    match c {
+        'q' => { o.quiet = true }
+        'v' => { o.verbose = true }
+        'z' => { o.end = 0 }
+        'f' => { o.follow = o.tail }
+        _ => return false
+    }
+    true
+}
+
+/// Reads the long option at `i`, and moves `i` past a value of its own. Returns a status that
+/// ends the command.
+priv fn long(mut sh: shell.Shell, argv: [Vec<u8>], mut i: u64, mut o: Options) -> Option<u8> needs { files.Host } {
+    let arg = argv[i][..]
+    let f = shell.long_flag(arg)
+    let .Some(c) = long_letter(f.name) else { return .Some(sh.try_help(o.name(), ["unrecognized option '", arg, "'"], 1)) }
+    if o.set(c) || c == 'x' { return .None }
+    let value = f.value ?? {
+        i += 1
+        if i >= argv.len() { return .Some(sh.try_help(o.name(), ["option '--", f.name[..], "' requires an argument"], 1)) }
+        argv[i].clone()
+    }
+    if c != 'n' && c != 'c' { return .None }
+    o.bytes = c == 'c'
+    if set_count(mut sh, mut o, value) { .None } else { .Some(1) }
+}
+
+/// Reads the cluster of letters at `i`.
+priv fn short(mut sh: shell.Shell, argv: [Vec<u8>], mut i: u64, mut o: Options) -> Option<u8> needs { files.Host } {
+    let arg = argv[i][..]
+    for k in 1..arg.len() {
+        let c = arg[k]
+        if o.set(if c == 'F' { 'f' } else { c }) { continue }
+        if c != 'n' && c != 'c' && c != 's' { return .Some(sh.try_help(o.name(), ["invalid option -- '", [c][..], "'"], 1)) }
+        let value = arg[k + 1..]
+        if value.is_empty() {
+            i += 1
+            if i >= argv.len() { return .Some(sh.try_help(o.name(), ["option requires an argument -- '", [c][..], "'"], 1)) }
+            value = argv[i][..]
+        }
+        if c == 's' { return .None }
+        o.bytes = c == 'c'
+        return if set_count(mut sh, mut o, value) { .None } else { .Some(1) }
+    }
+    .None
+}
+
+/// Whether `tail` takes an old form before these operands.
+priv fn old_fits(argv: [Vec<u8>]) -> bool {
+    if argv.len() == 2 { return true }
+    let next = argv[2][..]
+    if argv.len() == 3 && !(next.len() > 1 && next[0] == '-') { return true }
+    argv.len() <= 4 && next == b"--"
+}
+
+priv fn parse(mut sh: shell.Shell, argv: [Vec<u8>], mut o: Options) -> Option<u8> needs { files.Host } {
+    let i: u64 = 1
+    if argv.len() > 1 && old_form(mut o, argv[1]) { i = 2 }
+    if i == 2 && o.tail && !old_fits(argv) {
+        sh.usage(["tail: option used in invalid context -- ", [argv[1][1]][..]])
+        return .Some(1)
+    }
+    let done = false
+    while i < argv.len() {
+        let arg = argv[i][..]
+        if done || arg.len() < 2 || arg[0] != '-' {
+            o.paths.push(arg.to_vec())
+        } else if arg == b"--" {
+            done = true
+        } else {
+            let ended = if arg[1] == '-' { long(mut sh, argv, mut i, mut o) } else { short(mut sh, argv, mut i, mut o) }
+            if ended is .Some(_) { return ended }
+        }
+        i += 1
+    }
+    .None
+}
+
+/// Whether the command reads only standard input.
+priv fn Options.alone(o: Options) -> bool { o.paths.is_empty() || o.paths.len() == 1 && o.paths[0][..] == b"-" }
+
+pub fn head(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } {
+    let o = Options { tail: false }
+    let resumed = sh.unpark()
+    if parse(mut sh, argv, mut o) is .Some(status) { return status }
+    let ahead = !o.other_end && o.count > 0 && !o.verbose
+    if o.alone() && ahead && (resumed is .Some(_) || !sh.input_ended()) {
+        return head_stream(mut sh, o, argv, resumed ?? shell.Resume { values: [o.count, 0, 0, 0, 0, 0] })?
+    }
+    if (o.paths.is_empty() || shell.names_stdin(o.paths)) && sh.read_waits(.End) {
+        sh.parking = .Some(shell.Resume { tool: .HeadtailHead, argv: argv.to_vec() })
+        return 0
+    }
+    run(mut sh, o)?
+}
+
+/// Passes on the first lines or bytes of a pipe as they arrive. `values` holds what is still to
+/// pass and the bytes read.
+priv fn head_stream(mut sh: shell.Shell, o: Options, argv: [Vec<u8>], from: shell.Resume) -> u8 needs { files.Host } fails { shell.Error } {
+    let need = from.values[0]
+    let before = from.values[1]
+    loop {
+        let data = if o.bytes { sh.take_some(need) } else { sh.take_input() }
+        let end = if o.bytes { data.len() } else { shell.after_nth(data, o.end, need) }
+        sh.write(1, data[..end])?
+        let passed = if o.bytes { end } else { shell.count_of(data[..end], o.end) }
+        if passed >= need {
+            let read = std.num.min(before + data.len(), (before + end + BLOCK - 1) / BLOCK * BLOCK)
+            if !o.bytes { sh.give_back(before + data.len() - read) }
+            return 0
+        }
+        need -= passed
+        before += data.len()
+        if sh.write_blocks() || sh.read_waits(.Some) {
+            sh.parking = .Some(shell.Resume { tool: .HeadtailHead, argv: argv.to_vec(), values: [need, before, 0, 0, 0, 0] })
+            return 0
+        }
+        if at_end(sh) { return 0 }
+    }
+}
+
+priv fn at_end(sh: shell.Shell) -> bool {
+    match sh.input() { .Some(i) => sh.in_rest(i).is_empty(), .None => true }
+}
+
+pub fn tail(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } {
+    let o = Options { tail: true }
+    let resumed = sh.unpark()
+    if parse(mut sh, argv, mut o) is .Some(status) { return status }
+    if o.alone() && !o.verbose && (resumed is .Some(_) || !sh.input_ended()) {
+        if o.other_end {
+            return tail_from(mut sh, o, argv, if resumed is .Some(r) { r.values[0] } else { o.count.saturating_sub(1) })?
+        }
+        return tail_window(mut sh, o, argv, resumed is .Some(r) && r.values[0] == 1)?
+    }
+    if (o.paths.is_empty() || shell.names_stdin(o.paths)) && sh.read_waits(.End) {
+        sh.parking = .Some(shell.Resume { tool: .HeadtailTail, argv: argv.to_vec() })
+        return 0
+    }
+    run(mut sh, o)?
+}
+
+/// Keeps the last lines or bytes of a pipe until its writers end, and then passes them on in
+/// blocks. `printing` is whether it passes them on already.
+priv fn tail_window(mut sh: shell.Shell, o: Options, argv: [Vec<u8>], printing: bool) -> u8 needs { files.Host } fails { shell.Error } {
+    let ended = printing || sh.input_ended()
+    let data = sh.take_input()
+    let at = if printing { 0 } else { slice(o, data).from }
+    if !ended {
+        sh.give_back(data.len() - at)
+        if sh.read_waits(.Past(data.len() - at)) {
+            sh.parking = .Some(shell.Resume { tool: .HeadtailTail, argv: argv.to_vec() })
+            return 0
+        }
+        let _ = sh.take_input()
+    }
+    loop {
+        let end = std.num.min(data.len(), at + shell.PARK_BYTES)
+        sh.write(1, data[at..end])?
+        at = end
+        if at == data.len() { return 0 }
+        if sh.write_blocks() {
+            sh.give_back(data.len() - at)
+            sh.parking = .Some(shell.Resume { tool: .HeadtailTail, argv: argv.to_vec(), values: [1, 0, 0, 0, 0, 0] })
+            return 0
+        }
+    }
+}
+
+/// Drops the first `skip` lines or bytes of a pipe and passes on the rest as it arrives.
+priv fn tail_from(mut sh: shell.Shell, o: Options, argv: [Vec<u8>], skip: u64) -> u8 needs { files.Host } fails { shell.Error } {
+    let left = skip
+    loop {
+        let data = sh.take_input()
+        let start = if o.bytes { std.num.min(data.len(), left) } else { shell.after_nth(data, o.end, left) }
+        left -= if o.bytes { start } else { shell.count_of(data[..start], o.end) }
+        sh.write(1, data[start..])?
+        if sh.write_blocks() || sh.read_waits(.Some) {
+            sh.parking = .Some(shell.Resume { tool: .HeadtailTail, argv: argv.to_vec(), values: [left, 0, 0, 0, 0, 0] })
+            return 0
+        }
+        if at_end(sh) { return 0 }
+    }
+}
+
+/// Reads one operand. `None` after a message.
+priv fn read(mut sh: shell.Shell, o: Options, path: [u8]) -> Option<Vec<u8>> needs { files.Host } {
+    match try sh.read_path(path) {
+        .Ok(data) => .Some(data)
+        .Err(e) => {
+            if e is .File(.IsDirectory) && !path.is_empty() {
+                sh.usage([o.name(), ": error reading '", path, "': Is a directory"])
+                return .None
+            }
+            let missing = e is .File(.NotFound) || path.is_empty()
+            let why: [u8] = if missing { "No such file or directory" } else { "Input/output error" }
+            sh.usage([o.name(), ": cannot open '", path, "' for reading: ", why])
+            .None
+        }
+    }
+}
+
+/// Runs over files and an input that has ended.
+priv fn run(mut sh: shell.Shell, move o: Options) -> u8 needs { files.Host } fails { shell.Error } {
+    if o.paths.is_empty() { o.paths.push(b"-".to_vec()) }
+    let headers = o.verbose || o.paths.len() > 1 && !o.quiet
+    let status: u8 = 0
+    let shown: u64 = 0
+    let follow = false
+    for path in o.paths {
+        let stdin = path[..] == b"-"
+        let ranged: Option<Vec<u8>> = if stdin || o.other_end { .None } else { ends(mut sh, o, path)? }
+        let whole = ranged is .Some(_)
+        let data = if ranged is .Some(d) { d } else if stdin {
+            if !o.tail && o.bytes && !o.other_end { sh.take_some(o.count) } else { sh.take_input() }
+        } else {
+            let .Some(d) = read(mut sh, o, path) else { status = 1; continue }
+            d
+        }
+        if !stdin { follow = true }
+        if headers {
+            sh.print(1, [if shown > 0 { "\n" } else { "" }, "==> ", if stdin { "standard input" } else { path[..] }, " <==\n"])?
+        }
+        shown += 1
+        let part = if whole { Cut { from: 0, to: data.len() } } else { slice(o, data) }
+        if stdin && !o.tail && !o.other_end && !o.bytes { sh.give_back(unread(sh, data.len(), part.to)) }
+        sh.write(1, data[part.from..part.to])?
+    }
+    if o.follow && follow { return shell.cmd.timeout.sleep(mut sh, [b"sleep".to_vec(), b"inf".to_vec()])? }
+    status
+}
+
+/// Reads only the end of a file of the volume that the command shows, or `None` for a device.
+priv fn ends(mut sh: shell.Shell, o: Options, path: [u8]) -> Option<Vec<u8>> needs { files.Host } fails { shell.Error } {
+    let .Some(full) = sh.volume_file(path) else { return .None }
+    if !o.tail { return .Some(first(mut sh, o, full)?) }
+    let .Some(st) = sh.stat(full) else { return .None }
+    if o.bytes {
+        let begin = st.size.saturating_sub(o.count)
+        return .Some(if begin == st.size { [] } else { sh.read_range(full, begin, st.size - begin)? })
+    }
+    let span = CHUNK
+    loop {
+        let begin = st.size.saturating_sub(span)
+        if begin == st.size { return .Some([]) }
+        let data = sh.read_range(full, begin, st.size - begin)?
+        let cut = backward(data, o.count, o.end)
+        if begin == 0 || cut > 0 { return .Some(data[cut..].to_vec()) }
+        span *= 2
+    }
+}
+
+/// Reads the first lines or bytes of a file.
+priv fn first(mut sh: shell.Shell, o: Options, full: [u8]) -> Vec<u8> needs { files.Host } fails { shell.Error } {
+    let out: Vec<u8> = []
+    let left = o.count
+    let offset: u64 = 0
+    while left > 0 {
+        let data = sh.read_range(full, offset, CHUNK)?
+        offset += data.len()
+        let records = if o.bytes { data.len() } else { shell.count_of(data, o.end) }
+        if records >= left {
+            out.push_bytes(data[..if o.bytes { left } else { shell.after_nth(data, o.end, left) }])
+            break
+        }
+        out.push_bytes(data)
+        left -= records
+        if data.len() < CHUNK { break }
+    }
+    out
+}
+
+/// How much of standard input `head` leaves: all it did not show, or a pipe's bytes past the last
+/// block it read.
+priv fn unread(sh: shell.Shell, len: u64, used: u64) -> u64 {
+    let .Some(i) = sh.input() else { return 0 }
+    if !sh.k.ins[i].pipe { return len - used }
+    len - std.num.min(len, (used + BLOCK - 1) / BLOCK * BLOCK)
+}
+
+/// Where the last `n` lines start.
+priv fn backward(data: [u8], n: u64, end: u8) -> u64 {
+    if n == 0 || data.is_empty() { return data.len() }
+    shell.after_nth_last(data[..data.len() - 1], end, n)
+}
+
+/// The part of `data` the command shows.
+priv fn slice(o: Options, data: [u8]) -> Cut {
+    let len = data.len()
+    let n = o.count
+    if !o.tail {
+        let to = if o.bytes {
+            if o.other_end { len.saturating_sub(n) } else { std.num.min(len, n) }
+        } else if o.other_end { backward(data, n, o.end) } else { shell.after_nth(data, o.end, n) }
+        return Cut { from: 0, to }
+    }
+    let from = if o.bytes {
+        if o.other_end { std.num.min(len, n.saturating_sub(1)) } else { len.saturating_sub(n) }
+    } else if o.other_end { shell.after_nth(data, o.end, n.saturating_sub(1)) } else { backward(data, n, o.end) }
+    Cut { from, to: len }
+}

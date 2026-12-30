@@ -1,4 +1,474 @@
-// A stub of src/shell/sort.zig at 6818f0cd, which has yet to be ported.
+// Ports src/shell/sort.zig at 6818f0cd: `sort` of GNU coreutils 9.4 in the C locale.
 namespace shell.cmd.sort
 
-pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } { shell.not_ported(mut sh, argv)? }
+/// How a key compares.
+@derive(Copy)
+struct Order {
+    numeric: bool = false
+    general: bool = false
+    human: bool = false
+    month: bool = false
+    version: bool = false
+    random: bool = false
+    dictionary: bool = false
+    fold: bool = false
+    printable: bool = false
+    reverse: bool = false
+    blanks: bool = false
+}
+
+/// Whether the text of a line only changes which bytes count.
+priv fn Order.filters(o: Order) -> bool { o.dictionary || o.fold || o.printable }
+
+priv fn Order.is_set(o: Order) -> bool {
+    o.numeric || o.general || o.human || o.month || o.version || o.random || o.filters() || o.reverse || o.blanks
+}
+
+priv fn Order.set(mut o: Order, c: u8) -> bool {
+    match c {
+        'n' => { o.numeric = true }
+        'g' => { o.general = true }
+        'h' => { o.human = true }
+        'M' => { o.month = true }
+        'V' => { o.version = true }
+        'R' => { o.random = true }
+        'd' => { o.dictionary = true }
+        'f' => { o.fold = true }
+        'i' => { o.printable = true }
+        'r' => { o.reverse = true }
+        'b' => { o.blanks = true }
+        _ => return false
+    }
+    true
+}
+
+/// A key: fields and characters counted from 1, where 0 is unset.
+@derive(Copy)
+struct Key { sfield: u64, schar: u64 = 0, efield: u64 = 0, echar: u64 = 0, order: Order = Order {}, eblanks: bool = false }
+
+struct Options {
+    global: Order = Order {}
+    keys: Vec<Key> = []
+    sep: Option<u8> = Option.None
+    unique: bool = false
+    stable: bool = false
+    /// `c`, `C` or 0.
+    check: u8 = 0
+    zero: bool = false
+    output: Option<Vec<u8>> = Option.None
+    paths: Vec<Vec<u8>> = []
+}
+
+/// Reads digits at `i` as 32 bits.
+priv fn digits(s: [u8], mut i: u64) -> Option<u64> {
+    let start = i
+    while i < s.len() && shell.is_digit(s[i]) { i += 1 }
+    .Some(shell.parse_u32(s[start..i])?.to_u64())
+}
+
+priv fn parse_key(spec: [u8]) -> Option<Key> {
+    let i: u64 = 0
+    let k = Key { sfield: digits(spec, mut i)? }
+    if k.sfield == 0 { return .None }
+    if i < spec.len() && spec[i] == '.' { i += 1; k.schar = digits(spec, mut i)? }
+    while i < spec.len() && spec[i] != ',' {
+        if !k.order.set(spec[i]) { return .None }
+        i += 1
+    }
+    if i == spec.len() { return .Some(k) }
+    i += 1
+    k.efield = digits(spec, mut i)?
+    if i < spec.len() && spec[i] == '.' { i += 1; k.echar = digits(spec, mut i)? }
+    for c in spec[i..] {
+        if c == 'b' { k.eblanks = true }
+        if !k.order.set(c) { return .None }
+    }
+    .Some(k)
+}
+
+priv fn blank(c: u8) -> bool { c == ' ' || c == '\t' }
+
+priv fn skip_blanks(line: [u8], from: u64) -> u64 {
+    let i = from
+    while i < line.len() && blank(line[i]) { i += 1 }
+    i
+}
+
+/// Where field `f` starts.
+priv fn field_start(line: [u8], f: u64, sep: Option<u8>) -> u64 {
+    let i: u64 = 0
+    let n: u64 = 1
+    while n < f && i < line.len() {
+        i = field_end(line, i, sep)
+        if sep is .Some(_) {
+            if i == line.len() { return i }
+            i += 1
+        }
+        n += 1
+    }
+    i
+}
+
+/// Where the field from `start` ends. Without a separator, the blanks before a field are its own.
+priv fn field_end(line: [u8], start: u64, sep: Option<u8>) -> u64 {
+    if sep is .Some(s) { return shell.find_or_end(line, start, s) }
+    let i = skip_blanks(line, start)
+    while i < line.len() && !blank(line[i]) { i += 1 }
+    i
+}
+
+priv fn key_text(line: [u8], k: Key, sep: Option<u8>) -> [u8] from { line } {
+    let s = field_start(line, k.sfield, sep)
+    if k.order.blanks { s = skip_blanks(line, s) }
+    if k.schar > 1 { s = std.num.min(line.len(), s + k.schar - 1) }
+    let e = line.len()
+    if k.efield > 0 {
+        let from = field_start(line, k.efield, sep)
+        if k.echar == 0 { e = field_end(line, from, sep) } else {
+            e = std.num.min(line.len(), (if k.eblanks { skip_blanks(line, from) } else { from }) + k.echar)
+        }
+    }
+    line[std.num.min(s, e)..e]
+}
+
+/// Where the number `numeric` reads ends.
+priv fn number_end(s: [u8], from: u64) -> u64 {
+    let i = from
+    if i < s.len() && s[i] == '-' { i += 1 }
+    while i < s.len() && (shell.is_digit(s[i]) || s[i] == '.') { i += 1 }
+    i
+}
+
+priv fn numeric(s: [u8]) -> f64 {
+    let from = skip_blanks(s, 0)
+    let end = number_end(s, from)
+    // Most numbers are short and whole.
+    if end - from <= 15 && end > from {
+        let n: u64 = 0
+        let whole = true
+        for c in s[from..end] { if shell.is_digit(c) { n = n * 10 + (c - '0').to_u64() } else { whole = false; break } }
+        if whole { return n.to_f64() }
+    }
+    shell.parse_float(s[from..end]) ?? 0.0
+}
+
+/// The longest number at the start of `s`.
+priv fn general(s: [u8]) -> Option<f64> {
+    let t = shell.trim(s, " \t")
+    let end = t.len()
+    while end > 0 {
+        if shell.parse_float(t[..end]) is .Some(v) { return .Some(v) }
+        end -= 1
+    }
+    .None
+}
+
+@derive(Copy)
+struct Human { suffix: i64, value: f64 }
+
+priv fn human(s: [u8]) -> Human {
+    let from = skip_blanks(s, 0)
+    let end = number_end(s, from)
+    let value = shell.parse_float(s[from..end]) ?? 0.0
+    let suffix: i64 = 0
+    if end < s.len() && shell.index_of(b"KMGTPEZYRQ", shell.to_upper(s[end])) is .Some(k) { suffix = k.to_i64() + 1 }
+    Human { suffix: if value < 0.0 { 0 - suffix } else { suffix }, value }
+}
+
+priv fn month(s: [u8]) -> i64 {
+    let t = shell.trim_left(s, " \t")
+    if t.len() < 3 { return 0 }
+    let names = b"JANFEBMARAPRMAYJUNJULAUGSEPOCTNOVDEC"
+    for k in 0u64..12 {
+        if shell.to_upper(t[0]) == names[k * 3] && shell.to_upper(t[1]) == names[k * 3 + 1] && shell.to_upper(t[2]) == names[k * 3 + 2] {
+            return k.to_i64() + 1
+        }
+    }
+    0
+}
+
+/// The rank of the byte at `i` between digits of a version, where the end is with the digits.
+priv fn version_rank(s: [u8], i: u64) -> i64 {
+    if i >= s.len() || shell.is_digit(s[i]) { return 0 }
+    if s[i] == '~' { return -1 }
+    if shell.is_alpha(s[i]) { s[i].to_i64() } else { s[i].to_i64() + 256 }
+}
+
+priv fn at_digit(s: [u8], i: u64) -> bool { i < s.len() && shell.is_digit(s[i]) }
+
+/// Compares two versions as dpkg does: runs of text by rank, runs of digits by value.
+priv fn compare_versions(a: [u8], b: [u8]) -> i64 {
+    let i: u64 = 0
+    let j: u64 = 0
+    while i < a.len() || j < b.len() {
+        while i < a.len() && !shell.is_digit(a[i]) || j < b.len() && !shell.is_digit(b[j]) {
+            let d = version_rank(a, i) - version_rank(b, j)
+            if d != 0 { return d }
+            i += 1
+            j += 1
+        }
+        while i < a.len() && a[i] == '0' { i += 1 }
+        while j < b.len() && b[j] == '0' { j += 1 }
+        let first: i64 = 0
+        while at_digit(a, i) && at_digit(b, j) {
+            if first == 0 { first = a[i].to_i64() - b[j].to_i64() }
+            i += 1
+            j += 1
+        }
+        if at_digit(a, i) { return 1 }
+        if at_digit(b, j) { return -1 }
+        if first != 0 { return first }
+    }
+    0
+}
+
+/// Where the suffixes of a file name start, such as `.tar.gz`.
+priv fn suffix_start(s: [u8]) -> u64 {
+    let at = s.len()
+    let inside = false
+    for i in 0..s.len() {
+        let c = s[i]
+        if c == '.' && i + 1 < s.len() && (shell.is_alpha(s[i + 1]) || s[i + 1] == '~') {
+            if !inside { at = i }
+            inside = true
+        } else if !(inside && (shell.is_alnum(c) || c == '~')) {
+            inside = false
+            at = s.len()
+        }
+    }
+    at
+}
+
+priv fn by_bytes(a: [u8], b: [u8]) -> i64 {
+    let n = std.num.min(a.len(), b.len())
+    for i in 0..n { if a[i] != b[i] { return if a[i] < b[i] { -1 } else { 1 } } }
+    if a.len() == b.len() { 0 } else if a.len() < b.len() { -1 } else { 1 }
+}
+
+/// Compares two file names by their versions, as gnulib's `filevercmp` does.
+pub fn compare_file_versions(a: [u8], b: [u8]) -> i64 {
+    if a == b { return 0 }
+    let x = a[..suffix_start(a)]
+    let y = b[..suffix_start(b)]
+    let r = if x == y { compare_versions(a, b) } else { compare_versions(x, y) }
+    if r != 0 { r } else { by_bytes(a, b) }
+}
+
+/// The next byte of a text that counts, folded, or 256 at its end. Moves `i` past it.
+priv fn next_byte(s: [u8], mut i: u64, o: Order) -> i64 {
+    while i < s.len() {
+        let c = s[i]
+        i += 1
+        if o.dictionary && !shell.is_alnum(c) && !blank(c) || o.printable && !shell.is_print(c) { continue }
+        return (if o.fold { shell.to_upper(c) } else { c }).to_i64()
+    }
+    -1
+}
+
+priv fn by_filtered(a: [u8], b: [u8], o: Order) -> i64 {
+    let i: u64 = 0
+    let j: u64 = 0
+    loop {
+        let x = next_byte(a, mut i, o)
+        let y = next_byte(b, mut j, o)
+        if x != y || x < 0 { return x - y }
+    }
+}
+
+/// -1, 0 or 1. A NaN equals everything.
+priv fn by_float(x: f64, y: f64) -> i64 { if x < y { -1 } else if x > y { 1 } else { 0 } }
+
+priv fn compare_key(x: [u8], y: [u8], o: Order) -> i64 {
+    let r = if o.numeric { by_float(numeric(x), numeric(y)) } else if o.general {
+        let a = general(x)
+        let b = general(y)
+        if a is .Some(m) && b is .Some(n) { by_float(m, n) } else { (if a is .Some(_) { 1 } else { 0 }) - (if b is .Some(_) { 1 } else { 0 }) }
+    } else if o.human {
+        let a = human(x)
+        let b = human(y)
+        if a.suffix != b.suffix { a.suffix - b.suffix } else { by_float(a.value, b.value) }
+    } else if o.month { month(x) - month(y) } else if o.version { compare_file_versions(x, y) } else if o.filters() { by_filtered(x, y, o) } else { by_bytes(x, y) }
+    if o.reverse { 0 - r } else { r }
+}
+
+/// Compares two lines by the keys, and then as a whole unless `-s` or `-u` is set.
+priv fn Options.compare(o: Options, x: [u8], y: [u8]) -> i64 {
+    for k in o.keys {
+        let order = if k.order.is_set() { k.order } else { o.global }
+        let key = k
+        key.order = order
+        let r = compare_key(key_text(x, key, o.sep), key_text(y, key, o.sep), order)
+        if r != 0 { return r }
+    }
+    if o.keys.is_empty() {
+        let r = compare_key(x, y, o.global)
+        if r != 0 { return r }
+    }
+    if o.stable || o.unique { return 0 }
+    let r = by_bytes(x, y)
+    if o.global.reverse { 0 - r } else { r }
+}
+
+priv fn usage(mut sh: shell.Shell, parts: [[u8]]) -> Option<u8> needs { files.Host } { .Some(sh.try_help("sort", parts, 2)) }
+
+priv fn long(mut sh: shell.Shell, arg: [u8], mut o: Options) -> Option<u8> needs { files.Host } {
+    let f = shell.long_flag(arg)
+    let name = f.name[..]
+    let value = f.value ?? []
+    if name == b"sort" {
+        let names: [[u8]; 6] = [b"numeric", b"general-numeric", b"human-numeric", b"month", b"version", b"random"]
+        for k in 0u64..6 { if names[k] == value[..] { let _ = o.global.set(b"nghMVR"[k]) } }
+    } else if name == b"reverse" { o.global.reverse = true } else if name == b"unique" { o.unique = true } else if name == b"numeric-sort" {
+        o.global.numeric = true
+    } else if name == b"stable" { o.stable = true } else if name == b"version-sort" { o.global.version = true } else if name == b"zero-terminated" {
+        o.zero = true
+    } else if name == b"output" { o.output = .Some(value) } else if name == b"check" {
+        o.check = if value[..] == b"quiet" || value[..] == b"silent" { 'C' } else { 'c' }
+    } else if !shell.among(name, ["parallel", "buffer-size", "merge"]) { return usage(mut sh, ["unrecognized option '", arg, "'"]) }
+    .None
+}
+
+/// Reads the cluster of letters at `i`.
+priv fn short(mut sh: shell.Shell, argv: [Vec<u8>], mut i: u64, mut o: Options) -> Option<u8> needs { files.Host } {
+    let arg = argv[i][..]
+    for k in 1..arg.len() {
+        let c = arg[k]
+        if o.global.set(c) { continue }
+        match c {
+            'u' => { o.unique = true; continue }
+            's' => { o.stable = true; continue }
+            'z' => { o.zero = true; continue }
+            'm' => continue
+            'c' | 'C' => { o.check = c; continue }
+            'k' | 't' | 'o' | 'S' | 'T' => {}
+            _ => return usage(mut sh, ["invalid option -- '", [c][..], "'"])
+        }
+        let v = arg[k + 1..]
+        if v.is_empty() {
+            i += 1
+            if i >= argv.len() { return usage(mut sh, ["option requires an argument -- '", [c][..], "'"]) }
+            v = argv[i][..]
+        }
+        if c == 'k' {
+            let .Some(key) = parse_key(v) else {
+                return usage(mut sh, ["invalid number at field start: invalid count at start of '", v, "'"])
+            }
+            o.keys.push(key)
+        } else if c == 't' {
+            if v.len() > 1 { sh.usage(["sort: multi-character tab \u{2018}", v, "\u{2019}"]); return .Some(2) }
+            o.sep = if v.is_empty() { .None } else { .Some(v[0]) }
+        } else if c == 'o' { o.output = .Some(v.to_vec()) }
+        return .None
+    }
+    .None
+}
+
+/// A line by the text it is in and its place there.
+@derive(Copy)
+struct Line { rank: u64, at: u32, n: u32 }
+
+priv fn Line.of(l: Line, text: [u8]) -> [u8] from { text } { text[l.at.to_u64()..l.at.to_u64() + l.n.to_u64()] }
+
+pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } {
+    let o = Options {}
+    let done = false
+    let i: u64 = 1
+    while i < argv.len() {
+        let arg = argv[i][..]
+        if done || arg.len() < 2 || arg[0] != '-' { o.paths.push(arg.to_vec()) } else if arg == b"--" { done = true } else {
+            let ended = if arg[1] == '-' { long(mut sh, arg, mut o) } else { short(mut sh, argv, mut i, mut o) }
+            if ended is .Some(status) { return status }
+        }
+        i += 1
+    }
+    if o.paths.is_empty() { o.paths.push(b"-".to_vec()) }
+    if o.check != 0 && o.paths.len() > 1 {
+        sh.usage(["sort: extra operand '", o.paths[1][..], "' not allowed with -", [o.check][..]])
+        return 2
+    }
+    let end: u8 = if o.zero { 0 } else { '\n' }
+    let text: Vec<u8> = []
+    let lines: Vec<Line> = []
+    for path in o.paths {
+        let from = text.len()
+        if path[..] == b"-" { push_text(mut text, sh.take_input()) } else {
+            match try sh.read_path(path) {
+                .Ok(data) => push_text(mut text, data)
+                .Err(_) => {
+                    sh.usage(["sort: cannot read: ", path[..], ": No such file or directory"])
+                    return 2
+                }
+            }
+        }
+        let at = from
+        while at < text.len() {
+            let stop = shell.find_or_end(text, at, end)
+            lines.push(Line { rank: 0, at: at.to_u32(), n: (stop - at).to_u32() })
+            at = stop + 1
+        }
+    }
+    if o.check != 0 { return check(mut sh, o, text, lines) }
+    order_lines(mut lines, o, text)
+    let out: Vec<u8> = Vec.with_capacity(text.len() + 1)
+    for k in 0..lines.len() {
+        let line = lines[k].of(text)
+        if o.unique && k > 0 && o.compare(lines[k - 1].of(text), line) == 0 { continue }
+        out.push_bytes(line)
+        out.push(end)
+    }
+    if o.output is .Some(path) {
+        let wrote = try sh.write_path(path, out, false)
+        return if wrote is .Err(e) { sh.tool_error("sort", path, e) } else { 0 }
+    }
+    sh.write(1, out)?
+    0
+}
+
+/// Appends a text, or takes it whole if it is the first.
+priv fn push_text(mut out: Vec<u8>, move data: Vec<u8>) { if out.is_empty() { out = data } else { out.push_bytes(data) } }
+
+/// The first eight bytes of a line as a number that sorts as they do.
+priv fn head_rank(line: [u8]) -> u64 {
+    let v: u64 = 0
+    let n = std.num.min(line.len(), 8)
+    for k in 0..n { v = v << 8 | line[k].to_u64() }
+    if n == 0 { 0 } else { v << (64 - 8 * n) }
+}
+
+/// A number that sorts as `v` does.
+priv fn number_rank(v: f64) -> u64 {
+    let bits = (if v == 0.0 { 0.0 } else { v }).to_bits()
+    if bits >> 63 != 0 { ~bits } else { bits | 1 << 63 }
+}
+
+/// Sorts the lines. Whole lines sort by a rank and then by their bytes, and `-r` reverses that.
+priv fn order_lines(mut lines: Vec<Line>, o: Options, text: [u8]) {
+    let g = o.global
+    let whole = o.keys.is_empty() && !(g.general || g.human || g.month || g.version || g.random || g.filters())
+    if !whole || g.numeric && (o.stable || o.unique) {
+        std.slice.sort_by(mut lines, |a, b| ordering(o.compare(a.of(text), b.of(text))))
+        return
+    }
+    for k in 0..lines.len() {
+        let line = lines[k].of(text)
+        lines[k].rank = if g.numeric { number_rank(numeric(line)) } else { head_rank(line) }
+    }
+    std.slice.sort_by(mut lines, |a, b| {
+        if a.rank < b.rank { Ordering.Less } else if a.rank > b.rank { Ordering.Greater } else { ordering(by_bytes(a.of(text), b.of(text))) }
+    })
+    let n = lines.len()
+    if g.reverse { for k in 0..n / 2 { std.slice.swap(mut lines, k, n - 1 - k) } }
+}
+
+priv fn ordering(r: i64) -> Ordering { if r < 0 { .Less } else if r > 0 { .Greater } else { .Equal } }
+
+priv fn check(mut sh: shell.Shell, o: Options, text: [u8], lines: [Line]) -> u8 needs { files.Host } {
+    for k in 1..std.num.max(lines.len(), 1) {
+        let line = lines[k].of(text)
+        let r = o.compare(lines[k - 1].of(text), line)
+        if r < 0 || r == 0 && !o.unique { continue }
+        if o.check == 'c' { sh.usage(["sort: ", o.paths[0][..], ":", shell.number(k.to_i64() + 1)[..], ": disorder: ", line]) }
+        return 1
+    }
+    0
+}

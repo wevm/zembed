@@ -13,7 +13,7 @@ const MAX_PIPES: u64 = 64
 const QUANTUM: u32 = 4096
 const QUANTUM_NS: i64 = 10_000_000
 /// A writer waits while its pipe holds this much.
-const PARK_BYTES: u64 = 64 << 10
+pub const PARK_BYTES: u64 = 64 << 10
 const CHILD_SEED: u32 = 0x9e3779b9
 
 /// Process `i`.

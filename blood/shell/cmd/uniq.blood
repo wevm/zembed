@@ -1,4 +1,191 @@
-// A stub of src/shell/uniq.zig at 6818f0cd, which has yet to be ported.
+// Ports src/shell/uniq.zig at 6818f0cd: `uniq` of GNU coreutils 9.4.
 namespace shell.cmd.uniq
 
-pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } { shell.not_ported(mut sh, argv)? }
+const LARGEST: u64 = 0xffffffff
+
+/// Where an empty line stands around groups.
+@derive(Copy, Eq)
+enum Separate { None, Prepend, Append, Separate, Both }
+
+struct Options {
+    count: bool = false
+    repeated: bool = false
+    unique: bool = false
+    all: Option<Separate> = Option.None
+    group: Option<Separate> = Option.None
+    fields: u64 = 0
+    chars: u64 = 0
+    width: u64 = 4294967295
+    fold: bool = false
+    end: u8 = 10
+    operands: Vec<Vec<u8>> = []
+}
+
+priv fn mode(text: [u8], grouping: bool) -> Option<Separate> {
+    if text == b"none" && !grouping { return .Some(.None) }
+    if text == b"prepend" { return .Some(.Prepend) }
+    if text == b"separate" { return .Some(.Separate) }
+    if text == b"append" && grouping { return .Some(.Append) }
+    if text == b"both" && grouping { return .Some(.Both) }
+    .None
+}
+
+priv fn set_number(mut sh: shell.Shell, mut o: Options, which: u8, text: [u8]) -> bool needs { files.Host } {
+    let what: [u8] = match which { 'f' => "fields to skip", 's' => "bytes to skip", _ => "bytes to compare" }
+    let .Some(n) = shell.parse_clamped(text) else {
+        sh.usage(["uniq: ", text, ": invalid number of ", what])
+        return false
+    }
+    let value = std.num.min(n, LARGEST)
+    match which { 'f' => { o.fields = value }, 's' => { o.chars = value }, _ => { o.width = value } }
+    true
+}
+
+priv fn Options.set(mut o: Options, c: u8) -> bool {
+    match c {
+        'c' => { o.count = true }
+        'd' => { o.repeated = true }
+        'u' => { o.unique = true }
+        'D' => { o.all = .Some(.None) }
+        'i' => { o.fold = true }
+        'z' => { o.end = 0 }
+        _ => return false
+    }
+    true
+}
+
+/// Reads the long option at `i`, and moves `i` past a value of its own.
+priv fn long(mut sh: shell.Shell, argv: [Vec<u8>], mut i: u64, mut o: Options) -> Option<u8> needs { files.Host } {
+    let arg = argv[i][..]
+    let f = shell.long_flag(arg)
+    let names: [[u8]; 10] = [
+        b"count", b"repeated", b"unique", b"ignore-case", b"zero-terminated", b"group", b"all-repeated", b"skip-fields", b"skip-chars"
+        b"check-chars"
+    ]
+    let which: u8 = 0
+    for k in 0u64..10 { if names[k] == f.name[..] { which = b"cduizgDfsw"[k] } }
+    if which == 0 { return .Some(sh.try_help("uniq", ["unrecognized option '", arg, "'"], 1)) }
+    if which == 'g' {
+        o.group = mode(f.value ?? b"separate".to_vec(), true)
+        return if o.group is .None { .Some(sh.try_help("uniq", ["invalid argument for '--group'"], 1)) } else { .None }
+    }
+    if which == 'D' {
+        o.all = mode(f.value ?? b"none".to_vec(), false)
+        return if o.all is .None { .Some(sh.try_help("uniq", ["invalid argument for '--all-repeated'"], 1)) } else { .None }
+    }
+    if o.set(which) { return .None }
+    let value = f.value ?? {
+        i += 1
+        if i >= argv.len() { return .Some(sh.try_help("uniq", ["option '--", f.name[..], "' requires an argument"], 1)) }
+        argv[i].clone()
+    }
+    if set_number(mut sh, mut o, which, value) { .None } else { .Some(1) }
+}
+
+priv fn short(mut sh: shell.Shell, argv: [Vec<u8>], mut i: u64, mut o: Options) -> Option<u8> needs { files.Host } {
+    let arg = argv[i][..]
+    for k in 1..arg.len() {
+        let c = arg[k]
+        if o.set(c) { continue }
+        if c != 'f' && c != 's' && c != 'w' { return .Some(sh.try_help("uniq", ["invalid option -- '", [c][..], "'"], 1)) }
+        let value = arg[k + 1..]
+        if value.is_empty() {
+            i += 1
+            if i >= argv.len() { return .Some(sh.try_help("uniq", ["option requires an argument -- '", [c][..], "'"], 1)) }
+            value = argv[i][..]
+        }
+        return if set_number(mut sh, mut o, c, value) { .None } else { .Some(1) }
+    }
+    .None
+}
+
+priv fn parse(mut sh: shell.Shell, argv: [Vec<u8>], mut o: Options) -> Option<u8> needs { files.Host } {
+    let done = false
+    let i: u64 = 1
+    while i < argv.len() {
+        let arg = argv[i][..]
+        if done || arg.len() < 2 || arg[0] != '-' { o.operands.push(arg.to_vec()) } else if arg == b"--" { done = true } else {
+            let ended = if arg[1] == '-' { long(mut sh, argv, mut i, mut o) } else { short(mut sh, argv, mut i, mut o) }
+            if ended is .Some(_) { return ended }
+        }
+        i += 1
+    }
+    if o.operands.len() > 2 { return .Some(sh.try_help("uniq", ["extra operand '", o.operands[2][..], "'"], 1)) }
+    if o.group is .Some(_) && (o.count || o.repeated || o.unique || o.all is .Some(_)) {
+        return .Some(sh.try_help("uniq", ["--group is mutually exclusive with -c/-d/-D/-u"], 1))
+    }
+    if o.count && o.all is .Some(_) {
+        return .Some(sh.try_help("uniq", ["printing all duplicated lines and repeat counts is meaningless"], 1))
+    }
+    .None
+}
+
+/// The part of a line that counts.
+priv fn key(o: Options, line: [u8]) -> [u8] from { line } {
+    let i: u64 = 0
+    let field: u64 = 0
+    while field < o.fields && i < line.len() {
+        while i < line.len() && (line[i] == ' ' || line[i] == '\t') { i += 1 }
+        while i < line.len() && line[i] != ' ' && line[i] != '\t' { i += 1 }
+        field += 1
+    }
+    let rest = line[std.num.min(line.len(), i + o.chars)..]
+    rest[..std.num.min(rest.len(), o.width)]
+}
+
+priv fn same(o: Options, a: [u8], b: [u8]) -> bool {
+    if !o.fold || a.len() != b.len() { return a == b }
+    for i in 0..a.len() { if shell.to_lower(a[i]) != shell.to_lower(b[i]) { return false } }
+    true
+}
+
+pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } {
+    let o = Options {}
+    if parse(mut sh, argv, mut o) is .Some(status) { return status }
+    let data = if o.operands.is_empty() || o.operands[0][..] == b"-" { sh.take_input() } else {
+        match try sh.read_path(o.operands[0]) {
+            .Ok(data) => data
+            .Err(e) => return sh.tool_error("uniq", o.operands[0], e)
+        }
+    }
+    let out = filter(o, data)
+    if o.operands.len() < 2 || o.operands[1][..] == b"-" {
+        sh.write(1, out)?
+        return 0
+    }
+    match try sh.file_op(.Put, o.operands[1], out) {
+        .Ok(_) => 0
+        .Err(e) => sh.tool_error("uniq", o.operands[1], e)
+    }
+}
+
+priv fn filter(o: Options, data: [u8]) -> Vec<u8> {
+    let lines = shell.line_spans(data, o.end)
+    let out: Vec<u8> = []
+    let start: u64 = 0
+    let groups: u64 = 0
+    while start < lines.len() {
+        let stop = start + 1
+        let first = key(o, shell.part(data, lines[start]))
+        while stop < lines.len() && same(o, first, key(o, shell.part(data, lines[stop]))) { stop += 1 }
+        push_group(mut out, o, data, lines[start..stop], groups)
+        if o.group is .Some(_) || o.all is .Some(_) && stop - start > 1 { groups += 1 }
+        start = stop
+    }
+    if groups > 0 && o.group is .Some(g) && (g is .Append | .Both) { out.push(o.end) }
+    out
+}
+
+priv fn push_group(mut out: Vec<u8>, o: Options, data: [u8], lines: [shell.syntax.Text], index: u64) {
+    let apart = if o.group is .Some(_) { o.group } else { o.all }
+    if apart is .Some(s) {
+        if o.all is .Some(_) && lines.len() == 1 { return }
+        if s is .Prepend | .Both || index > 0 && (s is .Separate | .Append) { out.push(o.end) }
+        for l in lines { out.push_bytes(shell.part(data, l)); out.push(o.end) }
+        return
+    }
+    if if lines.len() == 1 { o.repeated } else { o.unique } { return }
+    if o.count { shell.push_padded(mut out, lines.len().to_i64(), 7, ' '); out.push(' ') }
+    out.push_bytes(shell.part(data, lines[0]))
+    out.push(o.end)
+}
