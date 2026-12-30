@@ -604,6 +604,8 @@ python3 blood/tools/pyprobe/conform.py /tmp/py-zig /tmp/py-blood
 
 # CPython's own tests. LIB is RustPython's Lib at the commit in `oracle.lock`. The runner serves files,
 # clocks and entropy to the engine, and each directory keeps every test's result and each module's fuel.
+# Directory times are the host's own, so test_tarfile's messages and the fuel of about ten modules move
+# between two runs of one engine.
 zig build test:python:regrtest -Dpyregr-lib=$LIB -Dpyregr-out=/tmp/regr-zig
 zig build test:python:regrtest -Dpyregr-lib=$LIB -Dpyregr-out=/tmp/regr-blood -Dpyregr-engine=/tmp/conform
 diff -r /tmp/regr-zig /tmp/regr-blood
