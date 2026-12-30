@@ -68,23 +68,7 @@ struct Instance {
 }
 
 fn Instance.new() -> Instance {
-    Instance { cells: [], trees: cell.budget.Trees.new(), linked: unpack_realm(), custom: [] }
-}
-
-/// The linked realm as a stored image, from the compressed one a page downloads.
-fn unpack_realm() -> Vec<u8> {
-    let packed: [u8] = realm.PACKED
-    let header = js.engine.IMAGE_HEADER.to_u64()
-    let heap = js.realm.decode(packed[header..]) ?? []
-    let at = js.engine.STORED_HEAP_OFFSET.to_u64()
-    let out = std.Vec.zeroed_u8(at + heap.len())
-    out.copy_from_slice(4, packed, 4, header - 4)
-    out.put_u32_le(0, js.engine.IMAGE_MAGIC_STORED)
-    let source: [u8] = realm.PACKED_PRELUDE
-    let unpacked = js.lz.decompress(source, mut out.slice_mut(header, header + realm.PRELUDE.to_u64()))
-    assert unpacked
-    out.copy_from_slice(at, heap, 0, heap.len())
-    out
+    Instance { cells: [], trees: cell.budget.Trees.new(), linked: cell.unpack_image(realm.PACKED, realm.PACKED_PRELUDE, realm.PRELUDE), custom: [] }
 }
 
 fn image_of(linked: [u8], custom: [u8]) -> cell.Image from { linked, custom } {

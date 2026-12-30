@@ -39,6 +39,25 @@ pub fn check_image(linked: Image, bytes: [u8]) fails { ImageError } {
     if js.wyhash.hash(linked.template(), STAMP_SEED) != std.bytes.load_u64_le(bytes, at + 16) { fail .InvalidImage }
 }
 
+/// The stored image of the realm that `packed` (`js.engine.encode_stored_image`) and `prelude`
+/// (`js.lz`) hold compressed, as a module that a page downloads links it. `len` is the length of the
+/// prelude's source. Traps on other bytes, since only linked ones reach it.
+pub fn unpack_image(packed: [u8], prelude: [u8], len: u32) -> Vec<u8> {
+    let header = js.engine.IMAGE_HEADER.to_u64()
+    let heap_at = js.engine.STORED_HEAP_OFFSET.to_u64()
+    let .Some(heap) = js.realm.decode(packed[header..]) else {
+        assert false
+        return []
+    }
+    let out: Vec<u8> = Vec.with_capacity<u8>(heap_at + heap.len())
+    out.push_u32_le(js.engine.IMAGE_MAGIC_STORED)
+    out.push_bytes(packed[4..header])
+    out.resize_u8(heap_at, 0)
+    assert js.lz.decompress(prelude, mut out.slice_mut(header, header + len.to_u64()))
+    out.push_bytes(heap)
+    out
+}
+
 /// The stamp of an image whose heap is `heap`.
 fn stamp(linked: Image, heap: [u8]) -> Vec<u8> {
     let out: Vec<u8> = Vec.with_capacity<u8>(STAMP_SIZE)

@@ -52,4 +52,39 @@ uint64_t zembed_wasm_give(const uint8_t *bytes, size_t len) {
   return (uint64_t)len << 32 | (uint32_t)(uintptr_t)to;
 }
 
+// The linker's first data byte, which `-z stack-size` puts after the stack.
+extern unsigned char __global_base[];
+
+static size_t count(const unsigned char *data, size_t *at, size_t nibble) {
+  size_t n = nibble;
+  if (nibble != 15) return n;
+  for (;;) {
+    const unsigned char byte = data[(*at)++];
+    n += byte;
+    if (byte != 255) return n;
+  }
+}
+
+// Ports `unpack` of src/lz.zig: restores the data segments that tools/pack.zig compressed. The packer
+// makes this the module's start function, drops the export, and checks every byte before it writes the
+// module. It overwrites Blood's own statics, so it is C and uses none of them.
+EXPORT("zcc_unpack") void unpack(void) {
+  unsigned char *data = __global_base;
+  size_t in = *(const uint32_t *)data;
+  const size_t end = *(const uint32_t *)(data + 4);
+  size_t out = 0;
+  while (in < end) {
+    const unsigned token = data[in++];
+    const size_t literals = count(data, &in, token >> 4);
+    __builtin_memmove(data + out, data + in, literals);
+    in += literals;
+    out += literals;
+    const unsigned char *from = data + out - (data[in] | (size_t)data[in + 1] << 8);
+    in += 2;
+    size_t len = 4 + count(data, &in, token & 15);
+    // A match may repeat bytes that it writes, so it goes forward a byte at a time.
+    while (len--) data[out++] = *from++;
+  }
+}
+
 EXPORT("_initialize") void initialize(void) { __wasm_call_ctors(); }

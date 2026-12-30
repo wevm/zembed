@@ -4,6 +4,10 @@
 // byte. A constant that is false folds each branch it guards, so the code behind it never links.
 namespace js
 
+/// Paths that only save time: threaded dispatch with its register loops, and second copies of what
+/// the realm's JavaScript or a plainer loop also does. A build without them charges the fuel that the
+/// Zig cell for Wasm charges.
+pub const SPEED: bool = true
 /// The parser accepts and erases TypeScript types.
 pub const TYPESCRIPT: bool = true
 /// The compiler and the natives serve ES modules, in a VM that sets `Vm.modules`.

@@ -67,7 +67,7 @@ struct Parser {
 
 @inline(always)
 priv fn record(mut vm: js.Vm, mut p: Parser, token: js.Value) {
-    if p.tape_len == 0 { return }
+    if !js.SPEED || p.tape_len == 0 { return }
     if p.recorded == p.tape_len {
         p.tape_len = 0
         return
@@ -113,7 +113,7 @@ priv fn text_of(vm: js.Vm, p: Parser) -> [u8] from { vm } {
 @overflow(wrap)
 priv fn intern(mut vm: js.Vm, mut p: Parser, start: u32, end: u32) -> u32 fails { js.Error } {
     let n = end - start
-    if n == 0 || n > 24 { return vm.heap.substring(p.s, start, end)? }
+    if !js.SPEED || n == 0 || n > 24 { return vm.heap.substring(p.s, start, end)? }
     let first = vm.heap.bytes[p.base + start.to_u64()]
     let last = vm.heap.bytes[p.base + end.to_u64() - 1]
     let slot = (((first * 31) ^ last).to_u64() ^ (n.to_u64() * 7)) % 64
@@ -132,7 +132,7 @@ priv fn remember_key(mut p: Parser, vm: js.Vm, k: u32) {
     let i = (p.next_key % 8).to_u64()
     p.keys[i] = k
     p.next_key += 1
-    if !p.narrow { return }
+    if !js.SPEED || !p.narrow { return }
     // An escaped key has no reusable spelling in the unescaped cache.
     if p.tok.end - p.tok.start != vm.heap.str_len(k) + 2 {
         p.spellings = [Spelling {}; 8]
@@ -325,7 +325,7 @@ priv fn next(mut vm: js.Vm, mut p: Parser) fails { js.Error } {
 @inline
 priv fn after_value(mut vm: js.Vm, mut p: Parser) fails { js.Error } {
     let i = p.at
-    if p.narrow && i < p.len {
+    if js.SPEED && p.narrow && i < p.len {
         let c = vm.heap.bytes[p.base + i.to_u64()]
         if c == ',' || c == ']' || c == '}' {
             p.at = i + 1
@@ -551,10 +551,10 @@ pub fn parse(mut vm: js.Vm, s: u32) -> js.Value fails { js.Error } {
 }
 
 priv fn parse_text(mut vm: js.Vm, mut p: Parser) -> js.Value fails { js.Error } {
-    if p.narrow && p.len >= 1024 {
+    if js.SPEED && p.narrow && p.len >= 1024 {
         if integer_array(mut vm, p.s)? is .Some(array) { return array }
     }
-    if p.len >= 1024 && !vm.gc_retry && vm.heap.inject == 0 {
+    if js.SPEED && p.len >= 1024 && !vm.gc_retry && vm.heap.inject == 0 {
         let cache = vm.json_tokens
         let current = cache.epoch == vm.collections
         let same = current && cache.source != 0 && vm.heap.str_eq(cache.source, p.s)
@@ -882,7 +882,7 @@ priv fn ident_is(vm: js.Vm, p: Parser, word: [u8]) -> bool {
 /// can skip the scan.
 priv fn object_key(mut vm: js.Vm, mut p: Parser, start: u32) -> bool fails { js.Error } {
     let n = p.used - start
-    if p.narrow && p.at + 2 < p.len {
+    if js.SPEED && p.narrow && p.at + 2 < p.len {
         if known_key(vm, p) is .Some(i) {
             p.at += p.spellings[i].len
             next(mut vm, mut p)?

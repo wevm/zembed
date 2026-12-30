@@ -121,7 +121,7 @@ priv fn run_frames(mut vm: js.Vm, floor: u32) -> js.Status {
         if vm.realm.primary != 0 {
             let home = vm.heap.obj(vm.frame().closure).pad2
             vm.select_realm(home)
-        } else if !vm.gc_retry && vm.answer.is_none() {
+        } else if js.SPEED && !vm.gc_retry && vm.answer.is_none() {
             match fast(mut vm, floor, mut edges, mut memo) {
                 .Step => {},
                 .Collect => {

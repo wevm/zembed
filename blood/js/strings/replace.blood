@@ -45,9 +45,11 @@ priv fn replace_native(mut vm: js.Vm, args: js.Args) -> js.Value fails { js.Erro
         let dollar = vm.key("$$")?
         let first = find(vm, rep, dollar, 0)
         if first is .Some(at) {
-            let refs: Vec<Reference> = []
-            if push_references(vm, rep, groups_of(vm, pattern), at, mut refs) {
-                return replace_spans(mut vm, pattern, s, rep, refs)?
+            if js.SPEED {
+                let refs: Vec<Reference> = []
+                if push_references(vm, rep, groups_of(vm, pattern), at, mut refs) {
+                    return replace_spans(mut vm, pattern, s, rep, refs)?
+                }
             }
         } else {
             return replace_spans(mut vm, pattern, s, rep, [])?
@@ -157,7 +159,7 @@ priv fn push_references(vm: js.Vm, rep: u32, groups: u32, first: u32, mut refs: 
 /// A key for the match spans of a template that references these groups, or 0 for a call that
 /// keeps none. A leading sentinel distinguishes a reference to group 0 from no reference.
 priv fn span_key(refs: [Reference], n: u32, budget: u64) -> u64 {
-    if refs.len() >= 8 || n < 1024 || budget == std.u64.MAX { return 0 }
+    if !js.SPEED || refs.len() >= 8 || n < 1024 || budget == std.u64.MAX { return 0 }
     let key: u64 = 1
     for one in refs { key = (key << 8) | one.group.to_u64() }
     key

@@ -185,3 +185,8 @@ test "a growing heap holds no more than its cell needs" {
         assert full.limit == .Memory && full.vm.heap.bytes.len() == 5 << 20
     } }
 }
+
+test "the compressed realm unpacks to the stored one" {
+    let linked: view realm.Aligned = realm.IMAGE
+    assert cell.unpack_image(realm.PACKED, realm.PACKED_PRELUDE, realm.PRELUDE) == linked.bytes
+}

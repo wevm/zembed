@@ -105,7 +105,7 @@ struct Matcher {
 /// Finds the first match at or after `start`, or at `start` only when `sticky`.
 fn Matcher.scan(mut m: Matcher, start: u32, sticky: bool) -> Exec {
     let at = start
-    let skips = m.s.wide && !m.s.pairs && !sticky
+    let skips = js.SPEED && m.s.wide && !m.s.pairs && !sticky
     while true {
         if skips { at = m.skip_wide(at) }
         let matched = match try m.attempt(at) {
@@ -528,7 +528,7 @@ fn Matcher.loop_tail(mut m: Matcher) -> bool fails { Stop } {
 fn Matcher.scan_run(m: Matcher, pc: u32, limit: u32) -> u32 {
     let code = m.code
     let s = m.s
-    if s.pairs || code[pc.to_u64() + 1] & (MODE_BACKWARD | MODE_ICASE) != 0 { return NONE }
+    if !js.SPEED || s.pairs || code[pc.to_u64() + 1] & (MODE_BACKWARD | MODE_ICASE) != 0 { return NONE }
     let pos = m.pos
     let end = pos + std.num.min(limit, s.len - pos)
     let op = code[pc.to_u64()]
