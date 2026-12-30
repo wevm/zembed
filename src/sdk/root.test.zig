@@ -8674,3 +8674,28 @@ test "sh: git reports a commit or a stash without parents" {
         \\
     , "");
 }
+
+test "sh: git refuses each work tree command in a bare repository" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
+    defer box.deinit();
+    // git 2.55.0 printed this.
+    try expectScript(box.sh,
+        \\{
+        \\export GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@b GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@b
+        \\git init -q -b main r; git init -q -b main --bare b; cd r
+        \\echo a > a; git add a; git commit -qm one
+        \\git remote add o ../b; git push -q o main 2> /dev/null; cd ../b
+        \\for c in 'commit -a -m y' 'commit --amend -m y' 'checkout main' 'checkout -b x' \
+        \\    'switch -c x' 'add a' 'rm a' 'mv a b' 'restore a' stash 'stash list' 'rebase main' \
+        \\    status diff 'diff HEAD' 'grep a' 'ls-files -m' 'ls-files -o' 'ls-files -d'; do
+        \\  said=$(git $c 2>&1); echo "$? $said"
+        \\done | sort | uniq -c
+        \\git ls-files; echo "ls $?"; git log --format=%s
+        \\} 2>&1
+    , 0,
+        \\     19 128 fatal: this operation must be run in a work tree
+        \\ls 0
+        \\one
+        \\
+    , "");
+}

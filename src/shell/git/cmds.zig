@@ -213,8 +213,7 @@ pub fn add(c: *Ctx, args: []const Bytes) Error!u8 {
             update = true;
         } else if (arg.len > 0 and (arg[0] != '-' or eq(arg, "-"))) try paths.append(c.a, arg);
     }
-    var r = (try c.need()) orelse return 128;
-    if (r.work == null) return c.fatal("this operation must be run in a work tree", .{});
+    var r = (try c.needWork()) orelse return 128;
     if (paths.items.len == 0 and !all and !update) {
         c.err(
             "Nothing specified, nothing added.\nhint: Maybe you wanted to say 'git add .'?\n",
@@ -289,7 +288,7 @@ pub fn rm(c: *Ctx, args: []const Bytes) Error!u8 {
             if (std.mem.findScalar(u8, arg, 'r') != null) recursive = true;
         } else if (arg.len > 0 and arg[0] != '-') try paths.append(c.a, arg);
     }
-    var r = (try c.need()) orelse return 128;
+    var r = (try c.needWork()) orelse return 128;
     var s = try Stage.load(&r);
     var removed: std.ArrayList(Bytes) = .empty;
     for (paths.items) |p| {
@@ -326,7 +325,7 @@ pub fn mv(c: *Ctx, args: []const Bytes) Error!u8 {
         c.err("usage: git mv [<options>] <source>... <destination>\n", .{});
         return 129;
     }
-    var r = (try c.need()) orelse return 128;
+    var r = (try c.needWork()) orelse return 128;
     var s = try Stage.load(&r);
     const dest = paths.items[paths.items.len - 1];
     const into = c.sh.isDir(c.a, try c.absolute(dest));
@@ -459,13 +458,13 @@ pub fn commit(c: *Ctx, args: []const Bytes) Error!u8 {
     assert(args.len > 0);
     var o: CommitOptions = .{};
     if (try commitArgs(c, args, &o)) |code| return code;
-    var r = (try c.need()) orelse return 128;
+    var r = (try c.needWork()) orelse return 128;
     var s = try Stage.load(&r);
     if (o.all) try stageMatching(&r, &s, .{ .items = &.{}, .globs = &.{} }, true);
     const items = try s.items();
     const tree = try work.writeTree(&r, items);
-    if (o.amend and head == null) return c.fatal("You have nothing to amend.", .{});
     const head = r.head();
+    if (o.amend and head == null) return c.fatal("You have nothing to amend.", .{});
     const parents: []const Oid = if (o.amend and head != null) (try r.commit(
         head.?,
     )).parents else if (head) |h| &.{h} else &.{};
