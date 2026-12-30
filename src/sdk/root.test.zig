@@ -8645,3 +8645,32 @@ test "sh: rg shows a line with two multiline matches once" {
         \\
     , "");
 }
+
+test "sh: git reports a commit or a stash without parents" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
+    defer box.deinit();
+    // git 2.55.0 printed this.
+    try expectScript(box.sh,
+        \\{
+        \\export GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@b GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@b
+        \\git init -q -b main r; cd r
+        \\git commit --amend; echo "amend $?"
+        \\echo a > a; git add a; git commit -qm one
+        \\mkdir -p .git/logs/refs; git rev-parse HEAD > .git/refs/stash
+        \\printf '%040d %s a <a@b> 1 +0000\tx\n' 0 $(git rev-parse HEAD) > .git/logs/refs/stash
+        \\for c in show pop apply; do git stash $c; echo "stash $c $?"; done
+        \\git rev-parse --short=50 HEAD | wc -c
+        \\} 2>&1
+    , 0,
+        \\fatal: You have nothing to amend.
+        \\amend 128
+        \\fatal: 'refs/stash@{0}' is not a stash-like commit
+        \\stash show 128
+        \\fatal: 'refs/stash@{0}' is not a stash-like commit
+        \\stash pop 128
+        \\fatal: 'refs/stash@{0}' is not a stash-like commit
+        \\stash apply 128
+        \\41
+        \\
+    , "");
+}
