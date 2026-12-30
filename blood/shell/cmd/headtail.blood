@@ -189,7 +189,7 @@ priv fn head_stream(mut sh: shell.Shell, o: Options, argv: [Vec<u8>], from: shel
     let need = from.values[0]
     let before = from.values[1]
     loop {
-        let data = if o.bytes { sh.take_some(need) } else { sh.take_input() }
+        let data = if o.bytes { sh.take_some(need) } else { sh.take_some(std.u64.MAX) }
         let end = if o.bytes { data.len() } else { shell.after_nth(data, o.end, need) }
         sh.write(1, data[..end])?
         let passed = if o.bytes { end } else { shell.count_of(data[..end], o.end) }
@@ -208,6 +208,7 @@ priv fn head_stream(mut sh: shell.Shell, o: Options, argv: [Vec<u8>], from: shel
     }
 }
 
+/// Whether standard input holds nothing more. The reads here keep the input, since `give_back` needs it.
 priv fn at_end(sh: shell.Shell) -> bool {
     match sh.input() { .Some(i) => sh.in_rest(i).is_empty(), .None => true }
 }
@@ -233,7 +234,7 @@ pub fn tail(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fai
 /// blocks. `printing` is whether it passes them on already.
 priv fn tail_window(mut sh: shell.Shell, o: Options, argv: [Vec<u8>], printing: bool) -> u8 needs { files.Host } fails { shell.Error } {
     let ended = printing || sh.input_ended()
-    let data = sh.take_input()
+    let data = sh.take_some(std.u64.MAX)
     let at = if printing { 0 } else { slice(o, data).from }
     if !ended {
         sh.give_back(data.len() - at)
@@ -241,7 +242,7 @@ priv fn tail_window(mut sh: shell.Shell, o: Options, argv: [Vec<u8>], printing: 
             sh.parking = .Some(shell.Resume { tool: .HeadtailTail, argv: argv.to_vec() })
             return 0
         }
-        let _ = sh.take_input()
+        let _ = sh.take_some(std.u64.MAX)
     }
     loop {
         let end = std.num.min(data.len(), at + shell.PARK_BYTES)
@@ -260,7 +261,7 @@ priv fn tail_window(mut sh: shell.Shell, o: Options, argv: [Vec<u8>], printing: 
 priv fn tail_from(mut sh: shell.Shell, o: Options, argv: [Vec<u8>], skip: u64) -> u8 needs { files.Host } fails { shell.Error } {
     let left = skip
     loop {
-        let data = sh.take_input()
+        let data = sh.take_some(std.u64.MAX)
         let start = if o.bytes { std.num.min(data.len(), left) } else { shell.after_nth(data, o.end, left) }
         left -= if o.bytes { start } else { shell.count_of(data[..start], o.end) }
         sh.write(1, data[start..])?
@@ -301,7 +302,7 @@ priv fn run(mut sh: shell.Shell, move o: Options) -> u8 needs { files.Host } fai
         let ranged: Option<Vec<u8>> = if stdin || o.other_end { .None } else { ends(mut sh, o, path)? }
         let whole = ranged is .Some(_)
         let data = if ranged is .Some(d) { d } else if stdin {
-            if !o.tail && o.bytes && !o.other_end { sh.take_some(o.count) } else { sh.take_input() }
+            if !o.tail && o.bytes && !o.other_end { sh.take_some(o.count) } else { sh.take_some(std.u64.MAX) }
         } else {
             let .Some(d) = read(mut sh, o, path) else { status = 1; continue }
             d
