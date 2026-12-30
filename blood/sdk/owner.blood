@@ -24,7 +24,7 @@ fn Owner.open(id: [u8], nonce: [u8; 16], access: files.Access, mut tree: files.V
     o
 }
 
-fn Owner.rebuild(mut o: Owner, mut tree: files.Volume) needs { Host } fails { files.Error } {
+fn Owner.rebuild(mut o: Owner, mut tree: files.Volume) needs { Host, files.Host } fails { files.Error } {
     let .Some(head) = Host.store_load(o.id)? else { fail .NotFound }
     if head.token == 0 { fail .Corrupt }
     o.image.begin(head.bytes)?

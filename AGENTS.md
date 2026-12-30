@@ -601,6 +601,26 @@ zig build-exe -OReleaseSafe -femit-bin=/tmp/py-zig --dep python -Mroot=blood/too
   --dep python_image --dep python_capi -Mpython=src/python/root.zig -Mpython_image=$IMAGE/image.zig \
   -Mpython_capi=$IMAGE/capi.zig
 python3 blood/tools/pyprobe/conform.py /tmp/py-zig /tmp/py-blood
+
+# CPython's own tests. LIB is RustPython's Lib at the commit in `oracle.lock`. The runner serves files,
+# clocks and entropy to the engine, and each directory keeps every test's result and each module's fuel.
+zig build test:python:regrtest -Dpyregr-lib=$LIB -Dpyregr-out=/tmp/regr-zig
+zig build test:python:regrtest -Dpyregr-lib=$LIB -Dpyregr-out=/tmp/regr-blood -Dpyregr-engine=/tmp/conform
+diff -r /tmp/regr-zig /tmp/regr-blood
+
+# Drawn inputs of `fuzz-python`: 1,000 for each of the seeds 0 to 99, then the same for `run` and `lzma`.
+python3 blood/tools/pyprobe/fuzz.py /tmp/py-zig /tmp/py-blood compile 1000 0 99
+
+# The shell and Python schedules of `sim-durability` and `sim-budget`, over the C library of each engine.
+zig build core --prefix /tmp/core
+blood/tools/release.sh x86_64-unknown-linux-gnu /tmp/core/blood.a
+cc -shared -o /tmp/zig.so -Wl,--whole-archive /tmp/core/lib/libzembedcore.a -Wl,--no-whole-archive
+cc -shared -o /tmp/blood.so -Wl,--whole-archive /tmp/core/blood.a -Wl,--no-whole-archive -lm -lpthread
+for engine in zig blood; do
+  python3 blood/tools/pyprobe/sims.py /tmp/$engine.so durability 0 62 --trace > /tmp/$engine.sim
+  python3 blood/tools/pyprobe/sims.py /tmp/$engine.so budget 0 90 --trace >> /tmp/$engine.sim
+done
+diff /tmp/zig.sim /tmp/blood.sim
 ```
 
 ## Host APIs

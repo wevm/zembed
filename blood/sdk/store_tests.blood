@@ -2,7 +2,7 @@
 // the head, and the receipts of network calls.
 namespace sdk
 
-const STORE_TOOLS: str = r#"{"lite":true,"tools":[{"type":"javascript"},{"type":"fs"},{"type":"network"}],"permissions":{"net":["ok.dev"]}"#
+const STORE_TOOLS: str = r#"{"lite":true,"tools":[{"type":"javascript"},{"type":"fs","mounts":["/repo"],"readOnly":[0]},{"type":"network"}],"permissions":{"net":["ok.dev"]}"#
 
 /// Which store call a test loses, and how many calls remain before it.
 struct Fault { store: Memory = Memory {}, left: u32 = 4294967295, bug: u32 = 0 }
@@ -59,7 +59,7 @@ priv fn stored_runtime(claim: bool, extra: str) -> Runtime needs { Host, files.H
     text.push_bytes(extra)
     text.push('}')
     let named: Vec<Slot> = []
-    let options = parse_create(text, false, 0, mut named)?
+    let options = parse_create(text, true, 0, mut named)?
     options.store = true
     let remotes = Shared.new_mutex(Remotes {})
     let made = try sdk.create(move options, remotes)
