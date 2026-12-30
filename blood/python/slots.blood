@@ -641,8 +641,8 @@ priv fn install(mut vm: python.Vm, options: Install) -> u32 fails { python.Error
     for key in items {
         if python.coll.dict_get(mut vm, d, key)?.is_some() {
             let shown = python.text.slice(vm, key)
-            let fmt = b"'{s}' in __slots__ conflicts with class variable"
-            fail vm.raise_fmt(.ValueError, b"")
+            let message = python.cat([b"'", vm.heap.view(shown), b"' in __slots__ conflicts with class variable"])
+            fail vm.raise_fmt(.ValueError, message)
         }
     }
     let base = options.first

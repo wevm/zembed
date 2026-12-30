@@ -1685,6 +1685,7 @@ priv fn class_dict_set(mut vm: python.Vm, a: python.call.Args) -> python.Value f
         let key = python.text.slice(vm, a.at(vm, 1))
         if was.len() > 0 && (was[0] == '_' || was[0] == '<') && !std.bytes.eq(was, vm.heap.view(key)) {
             let q = python.cat([vm.heap.view(python.object.class_name(vm, cls)), b".", vm.heap.view(key)])
+            if q.len() > 256 { q = vm.heap.view(key).to_vec() }
             let qs = python.text.new_str(mut vm, q)?
             vm.heap.set(f.as_ref(), python.FN_NAME, a.at(vm, 1))
             vm.heap.set(f.as_ref(), python.FN_QUALNAME, qs)

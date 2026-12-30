@@ -2,9 +2,10 @@
 // input, so a byte comparison of their output proves a part of the port.
 //
 // py-probe compile PACK [START]   compiles each source of PACK and writes its code or its error
-// py-probe run PACK START MEMORY FUEL SLICE [trace]
+// py-probe run PACK START MEMORY FUEL SLICE [trace | dump]
 //     runs each module of PACK in slices and writes its status, its output, its fuel, the heap's top,
-//     the count of collections and a hash of the heap. `trace` writes the state after each slice.
+//     the count of collections and a hash of the heap. `trace` writes the state after each slice, and
+//     `dump` writes the heap's bytes after the output.
 // py-probe image                  boots a machine and writes its startup image
 namespace py_probe
 
@@ -129,7 +130,18 @@ fn compile(pack: [u8], start: u64) needs { std.sys.Stdio } fails { Fault } {
     std.sys.Stdio.write_out(out) catch { _ => { fail .File } }
 }
 
-fn hash_of(m: python.Machine) -> Vec<u8> {
+/// A hash of the heap. It first zeroes the slots above each frame's stack pointer, which a frame
+/// leaves as the arena held them and nothing reads.
+fn hash_of(mut m: python.Machine) -> Vec<u8> {
+    let at = python.HEAP_FIRST
+    while at < m.vm.heap.top {
+        let size = m.vm.heap.size(at)
+        if m.vm.heap.kind(at) == .Frame {
+            let sp = m.vm.heap.get(at, python.F_SP).as_small().to_u32()
+            m.vm.heap.zero(at + python.HEADER_SIZE + 8 * sp, at + size)
+        }
+        at += size
+    }
     python.digits(js.wyhash.hash(m.vm.heap.bytes[..m.vm.heap.top], 0), 16, 1)
 }
 
@@ -139,7 +151,7 @@ fn write(mut out: Vec<u8>) needs { std.sys.Stdio } fails { Fault } {
 }
 
 @derive(Copy)
-struct Plan { start: u64, memory: u32, fuel: u64, slice: u64, trace: bool }
+struct Plan { start: u64, memory: u32, fuel: u64, slice: u64, trace: bool, dump: bool }
 
 fn limit_name(l: Option<python.Limit>) -> str {
     match l {
@@ -170,19 +182,22 @@ fn runs(pack: [u8], plan: Plan) needs { std.sys.Stdio } fails { Fault } {
         while status.is_none() {
             let stop = m.run(plan.slice)
             if plan.trace {
+                let hash = hash_of(mut m)
                 out.push_bytes(python.cat([
-                    python.dec(m.vm.fuel), b" ", python.dec(m.vm.heap.top.to_u64()), b" ", hash_of(m), b"\n",
+                    python.dec(m.vm.fuel), b" ", python.dec(m.vm.heap.top.to_u64()), b" ", hash, b"\n",
                 ]))
             }
             if stop is .Done(r) { status = .Some(r) }
         }
         let .Some(r) = status else { continue }
+        let hash = hash_of(mut m)
         out.push_bytes(python.cat([
             b"status ", python.dec(r.status.to_u64()), b" ", limit_name(r.limited), b" fuel ", python.dec(m.vm.fuel),
             b" top ", python.dec(m.vm.heap.top.to_u64()), b" ids ", python.dec(m.vm.heap.ids.to_u64()), b" collections ",
-            python.dec(m.vm.collections.to_u64()), b" heap ", hash_of(m), b"\nstdout ", python.dec(m.vm.stdout.len()), b"\n",
+            python.dec(m.vm.collections.to_u64()), b" heap ", hash, b"\nstdout ", python.dec(m.vm.stdout.len()), b"\n",
             m.vm.stdout, b"\nstderr ", python.dec(m.vm.stderr.len()), b"\n", m.vm.stderr, b"\n",
         ]))
+        if plan.dump { out.push_bytes(m.vm.heap.bytes[..m.vm.heap.top]) }
     }
     write(mut out)?
 }
@@ -200,7 +215,7 @@ fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Fault } {
         let pack = std.sys.Fs.read(args[1]) catch { _ => { fail .File } }
         let plan = Plan {
             start: number(args[2])?, memory: number(args[3])?.to_u32(), fuel: number(args[4])?, slice: number(args[5])?,
-            trace: args.len() > 6,
+            trace: args.len() > 6 && args[6] == "trace", dump: args.len() > 6 && args[6] == "dump",
         }
         return runs(pack, plan)?
     }

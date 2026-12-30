@@ -1040,7 +1040,8 @@ priv fn attribute_error(mut vm: python.Vm, obj: python.Value, key: python.Value)
 /// Raise AttributeError with `msg`, naming the attribute and the object for suggestions.
 priv fn attribute_error_msg(mut vm: python.Vm, obj: python.Value, key: python.Value, msg: [u8]) -> python.Error {
     assert msg.len() > 0
-    let s = match try python.text.new_str(mut vm, msg) {
+    let shown = if msg.len() <= 512 { msg } else { b"attribute missing"[..] }
+    let s = match try python.text.new_str(mut vm, shown) {
         .Ok(v) => v,
         .Err(e) => return e,
     }
@@ -1370,9 +1371,12 @@ pub fn generic_set_attr(
 
 /// The error for setting or deleting an attribute of an object without an instance dict.
 priv fn no_dict(mut vm: python.Vm, obj: python.Value, key: python.Value) -> python.Error {
-    let fmt = b"'{s}' object has no attribute '{s}' and no __dict__ for setting new attributes"
     assert !is_class(vm, obj)
-    vm.raise_fmt(.AttributeError, b"")
+    let message = python.cat([
+        b"'", vm.heap.view(type_name(vm, obj)), b"' object has no attribute '", vm.heap.view(python.text.slice(vm, key)),
+        b"' and no __dict__ for setting new attributes",
+    ])
+    vm.raise_fmt(.AttributeError, message)
 }
 
 priv fn read_only(mut vm: python.Vm, obj: python.Value, key: python.Value, attr: python.Value) -> python.Error {

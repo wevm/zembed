@@ -4003,7 +4003,7 @@ priv fn Vm.for_iter(mut vm: Vm, target: u32, next: u32) fails { Error } {
         },
         .Frame(f) => {
             vm.commit(0, Vals { at: 0, n: 0 }, next)
-            let mode: Mode = if vm.heap.get(f, F_GEN) != NONE { .Iternext } else { .Iternext }
+            let mode: Mode = .Iternext
             vm.enter(f, mode, target)
         },
         .None => python.unreachable(),
@@ -4011,7 +4011,6 @@ priv fn Vm.for_iter(mut vm: Vm, target: u32, next: u32) fails { Error } {
 }
 
 priv fn Vm.call_op(mut vm: Vm, argc: u32, names: Option<u32>, next: u32) fails { Error } {
-    let kwn: u32 = if names is .Some(n) { python.object.tuple_len(vm, n) } else { 0 }
     let extra: u32 = bit(names.is_some())
     let all_ = vm.top(argc + 1 + extra)
     let callee = vm.heap.at(all_, 0)

@@ -1127,8 +1127,8 @@ priv fn Parser.expr_stmt(mut p: Parser) -> u32 fails { python.Error } {
     let single = targets.len() == 1 && !(p.a.exprs[value].kind is .Tuple(_)) && !(p.a.exprs[value].kind is .Starred(_))
     if single {
         if Parser.here_name(mut p.a, first) is .Some(what) {
-            let fmt = b"cannot assign to {s} here. Maybe you meant '==' instead of '='?"
-            fail p.fail_pos(Parser.start_of(p.a, first), b"")
+            let message = python.cat([b"cannot assign to ", p.a.view(what), b" here. Maybe you meant '==' instead of '='?"])
+            fail p.fail_pos(Parser.start_of(p.a, first), message)
         }
     }
     for t in targets {
@@ -1350,8 +1350,8 @@ priv fn Parser.aug_fail(mut p: Parser, e: u32) -> python.Error {
             text } else { let text = p.a.text(b"tuple")
             text },
     }
-    let fmt = b"'{s}' is an illegal expression for augmented assignment"
-    p.fail_pos(Parser.start_of(p.a, e), b"")
+    let message = python.cat([b"'", p.a.view(what), b"' is an illegal expression for augmented assignment"])
+    p.fail_pos(Parser.start_of(p.a, e), message)
 }
 
 priv fn Parser.target_list(mut p: Parser) -> u32 fails { python.Error } {
@@ -2446,8 +2446,9 @@ priv fn Parser.conversion_of(
         if conversion == ':' || conversion == '}' {
             fail p.fail_(b"f-string: missing conversion character")
         }
-        let fmt = b"f-string: invalid conversion character '{c}': expected 's', 'r', or 'a'"
-        fail p.fail_(b"")
+        fail p.fail_(python.cat([
+            b"f-string: invalid conversion character '", [conversion], b"': expected 's', 'r', or 'a'",
+        ]))
     }
     let k = j + 2
     while k < body.n && (p.a.byte(body, k) == ' ' || p.a.byte(body, k) == '\t' || p.a.byte(body, k) == 12) {

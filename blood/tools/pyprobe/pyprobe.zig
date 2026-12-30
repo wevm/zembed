@@ -2,9 +2,10 @@
 //! write the same bytes for the same input.
 //!
 //! pyprobe compile PACK [START]   compiles each source of PACK and writes its code or its error
-//! pyprobe run PACK START MEMORY FUEL SLICE [trace]
+//! pyprobe run PACK START MEMORY FUEL SLICE [trace | dump]
 //!     runs each module of PACK in slices and writes its status, its output, its fuel, the heap's top,
-//!     the count of collections and a hash of the heap. `trace` writes the state after each slice.
+//!     the count of collections and a hash of the heap. `trace` writes the state after each slice, and
+//!     `dump` writes the heap's bytes after the output.
 //! pyprobe image                  boots a machine and writes its startup image
 //!
 //! A pack is a run of records: a mode byte (`m` module, `e` eval, `s` single), a `u32` length and
@@ -71,7 +72,8 @@ fn runs(out: *Writer, pack: []const u8, start: usize, args: []const [:0]const u8
     const memory_len: usize = @intCast(try number(args[4]));
     const fuel = try number(args[5]);
     const slice = try number(args[6]);
-    const trace = args.len > 7;
+    const trace = args.len > 7 and std.mem.eql(u8, args[7], "trace");
+    const dump = args.len > 7 and std.mem.eql(u8, args[7], "dump");
     var at: usize = 0;
     var index: usize = 0;
     while (at < pack.len) : (index += 1) {
@@ -107,12 +109,26 @@ fn runs(out: *Writer, pack: []const u8, start: usize, args: []const [:0]const u8
             status.status, limited, m.vm.fuel, m.vm.heap.top, m.vm.heap.ids, m.vm.collections, hashOf(m),
         });
         try out.print("stdout {d}\n{s}\nstderr {d}\n{s}\n", .{ m.stdout().len, m.stdout(), m.stderr().len, m.stderr() });
+        if (dump) try out.writeAll(m.vm.heap.bytes[0..m.vm.heap.top]);
     }
     try out.flush();
 }
 
-fn hashOf(m: *const python.Machine) u64 {
-    return std.hash.Wyhash.hash(0, m.vm.heap.bytes[0..m.vm.heap.top]);
+/// A hash of the heap. It first zeroes the slots above each frame's stack pointer, which a frame
+/// leaves as the arena held them and nothing reads.
+fn hashOf(m: *python.Machine) u64 {
+    const bytes = m.vm.heap.bytes[0..m.vm.heap.top];
+    var at: usize = 8;
+    while (at < bytes.len) {
+        const size = std.mem.readInt(u32, bytes[at + 4 ..][0..4], .little);
+        // A frame is kind 18, and its stack pointer is value 5 after the header of 24 bytes.
+        if (bytes[at] == 18) {
+            const sp: u32 = @intCast(m.vm.heap.field(@intCast(at), 5).asSmall());
+            @memset(bytes[at + 24 + 8 * sp .. at + size], 0);
+        }
+        at += size;
+    }
+    return std.hash.Wyhash.hash(0, bytes);
 }
 
 fn texts(out: *Writer, name: []const u8, list: []const []const u8) !void {
