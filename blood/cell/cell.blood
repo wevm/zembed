@@ -128,6 +128,8 @@ pub struct Cell {
     /// The host's name for this cell's synchronous adapter, or none for a cell without one.
     priv sync_context: Option<u64> = .None
     priv image_id: u64
+    /// The heap's size before it grew.
+    priv opened: u32
     /// The heap's realm pages come from the program's file, so an unread page costs nothing.
     priv mapped: bool = false
     priv scripts: bool
@@ -144,6 +146,12 @@ const MARK_COUNT: u32 = 65_536
 /// What a small run allocates above the realm (`first_heap`).
 const FIRST_ROOM: u64 = 262_144
 const REGEXP_BYTES: u32 = 262_144
+/// The heap of a closed cell, or no bytes.
+pub struct Memory {
+    bytes: Vec<u8> = []
+    frozen: u32 = 0
+}
+
 /// The unit in which a recycled realm compares with its image.
 const PAGE: u64 = 4096
 
@@ -169,17 +177,24 @@ fn Limits.heap(limits: Limits) -> u32 fails { Error } {
 }
 
 pub fn Cell.open(limits: Limits, image: Image) -> Cell needs { Host } fails { Error } {
-    let c = Cell.create(limits, image)?
+    Cell.open_on(limits, image, Memory {})?
+}
+
+/// `Cell.open` on the memory of a cell that closed, which a host whose memory comes in use keeps
+/// for the next cell. The realm's frozen cells still lie there, and nothing clears the rest.
+pub fn Cell.open_on(limits: Limits, image: Image, move memory: Memory) -> Cell needs { Host } fails { Error } {
+    let c = Cell.create(limits, image, move memory)?
     c.begin()?
     c
 }
 
 /// Starts a fresh machine run with fresh globals. It reads the system clocks and draws a seed, as
-/// a session does, until `set_sources` replaces them. The fuel cap includes the prelude.
-pub fn Cell.open_isolated(memory: u64, fuel: u64, image: Image, locales: u64) -> Cell needs { Host } fails { Error } {
+/// a session does, until `set_sources` replaces them. The fuel cap includes the prelude. `held` is as
+/// in `open_on`.
+pub fn Cell.open_isolated(memory: u64, fuel: u64, image: Image, locales: u64, move held: Memory) -> Cell needs { Host } fails { Error } {
     assert memory >= MIN_MEMORY
     assert fuel > 0
-    let c = Cell.create(Limits { memory_bytes: memory, slice: 10_000, seed: 1, locales }, image)?
+    let c = Cell.create(Limits { memory_bytes: memory, slice: 10_000, seed: 1, locales }, image, move held)?
     c.vm.compiles = true
     c.vm.random_state = draw_seed()
     c.bind()
@@ -193,14 +208,14 @@ pub fn Cell.open_isolated(memory: u64, fuel: u64, image: Image, locales: u64) ->
 
 /// A cell whose heap holds the realm as `js.engine.restore` leaves it, before `begin` changes it,
 /// as `thaw` needs it.
-fn Cell.create(limits: Limits, image: Image) -> Cell needs { Host } fails { Error } {
+fn Cell.create(limits: Limits, image: Image, move memory: Memory) -> Cell needs { Host } fails { Error } {
     let ceiling = limits.heap()?
     let grows = Host.grows()
     let heap = if grows { first_heap(ceiling, image.template().len()) } else { ceiling }
     let mark_stack = if grows { js.gc.GROWABLE_STACK } else { MARK_COUNT }
     // Only the linked image's template is the heap that `restore` would copy.
     let held: [u8] = if grows && image.id == 0 { image.template() } else { [] }
-    let vm = js.Vm.over(js.Sizes {
+    let sizes = js.Sizes {
         heap,
         ceiling: if grows { ceiling } else { 0 },
         stack: STACK_VALUES,
@@ -208,7 +223,10 @@ fn Cell.create(limits: Limits, image: Image) -> Cell needs { Host } fails { Erro
         handlers: HANDLER_COUNT,
         marks: js.gc.mark_words(heap.to_u64(), mark_stack).to_u32(),
         regexp_scratch: REGEXP_BYTES,
-    }, held)
+    }
+    let reused = !held.is_empty() && memory.bytes.len() == heap.to_u64()
+    if reused { memory.bytes.copy_from_slice(memory.frozen.to_u64(), held, memory.frozen.to_u64(), held.len() - memory.frozen.to_u64()) }
+    let vm = if reused { js.Vm.on(sizes, js.Heap.of(move memory.bytes, sizes.ceiling)) } else { js.Vm.over(sizes, held) }
     // Only the linked image lies in the program's file.
     let mapping: Mapping = if image.id != 0 {
         .Copy
@@ -225,6 +243,7 @@ fn Cell.create(limits: Limits, image: Image) -> Cell needs { Host } fails { Erro
         run: cell.run_protocol.State { slice: limits.slice },
         fuel: budget_of(limits.max_checks),
         image_id: image.id,
+        opened: heap,
         mapped: mapping == .Mapped,
         scripts: image.scripts,
         formatter: image.formatter,
@@ -379,6 +398,14 @@ pub fn Cell.ceiling(c: Cell) -> u64 {
 /// Ends the cell's part in its tree. The memory goes with the value.
 pub fn Cell.close(mut c: Cell, mut trees: cell.budget.Trees) {
     c.detach(mut trees)
+}
+
+/// The heap of a closed cell for `Cell.open_on`, or nothing for one that grew, that cannot grow, or
+/// that ran a setup image. A cell never writes the realm's frozen cells.
+pub fn Cell.memory(move c: Cell) -> Memory {
+    if c.vm.heap.ceiling == 0 || c.image_id != 0 || c.vm.heap.bytes.len() != c.opened.to_u64() { return Memory {} }
+    let frozen = c.vm.heap.frozen
+    Memory { bytes: std.mem.replace(mut c.vm.heap.bytes, []), frozen }
 }
 
 /// JSON of the last start or resolve. Valid until the cell's next call.

@@ -88,7 +88,7 @@ pub fn Cell.open_child(mut trees: cell.budget.Trees, parent: cell.budget.Id, mem
 /// the frozen image aside.
 fn open_lent(node: cell.budget.Node, lent: u64, memory: u64, image: Image) -> Cell needs { Host } fails { TreeError } {
     if lent < MIN_CHILD_HEAP { fail .OutOfMemory }
-    match try Cell.open_isolated(memory, node.fuel, image, node.locales) {
+    match try Cell.open_isolated(memory, node.fuel, image, node.locales, Memory {}) {
         .Ok(c) => {
             if lent < c.used() { fail .OutOfMemory }
             c

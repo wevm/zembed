@@ -60,6 +60,8 @@ layer Imports: cell.Host needs { pages.Sys, Shim } {
 struct Instance {
     /// An empty box is a free slot that keeps its memory for the next cell.
     cells: Vec<Box<cell.Cell>>
+    /// The heap of the last cell that closed, which the next one opens on.
+    spare: cell.Memory
     trees: cell.budget.Trees
     /// The linked realm as a stored image.
     linked: Vec<u8>
@@ -70,7 +72,7 @@ struct Instance {
 fn Instance.new() -> Instance needs { realm.Linked } {
     let linked: Vec<u8> = []
     realm.lend_packed { packed => linked = cell.unpack_image(packed, realm.PACKED_PRELUDE, realm.PRELUDE) }
-    Instance { cells: [], trees: cell.budget.Trees.new(), linked, custom: [] }
+    Instance { cells: [], spare: cell.Memory {}, trees: cell.budget.Trees.new(), linked, custom: [] }
 }
 
 fn image_of(linked: [u8], custom: [u8]) -> cell.Image from { linked, custom } {
@@ -106,6 +108,7 @@ fn Instance.add(mut own: Instance, move c: cell.Cell) -> u32 {
 fn Instance.close(mut own: Instance, handle: u32) {
     let c = own.cells[index_of(handle)].take()
     c.close(mut own.trees)
+    own.spare = (move c).memory()
 }
 
 /// Lends a cell of a tree the tree's fuel and spare heap for one call. The instance runs one cell

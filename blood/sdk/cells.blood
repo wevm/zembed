@@ -233,8 +233,16 @@ fn Cell.closed(c: Cell) -> bool { c.poisoned }
 
 /// Gives back the runtime and the engine's memory.
 pub fn Cell.release(move c: Cell) {
-    let raw = c.surrender()
-    if raw is .Some(_) {}
+    let Cell { rt, bridge, raw, .. } = move c
+    bridge.release_mutex()
+    if move raw.try_pop() is .Some(last) {
+        let engine = move last
+        rt.core.with_mutex { mut core =>
+            engine.close(mut core.trees)
+            core.heap = (move engine).memory()
+        }
+    }
+    rt.release()
 }
 
 /// Ends the cell and returns its engine, whose memory a new cell may take.
