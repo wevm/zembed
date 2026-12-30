@@ -1,12 +1,12 @@
 // The jobs of the C ABI: a cell its host drives by answers, a run or a turn it drives by step and
-// settle, and a direct call of an action.
+// settle, a script, and a direct call of an action.
 //
 // A manual turn's job refers to its session's box, which it takes out for each call. The box
 // outlives the session until the last job that borrowed it goes.
 namespace capi
 
 @derive(Copy, Eq, Show)
-enum Kind { Cell, Steps, Turn, Invoke }
+enum Kind { Cell, Steps, Turn, Invoke, Script }
 
 linear struct Job {
     kind: Kind
@@ -15,6 +15,9 @@ linear struct Job {
     cells: Vec<sdk.Machine> = []
     runs: Vec<sdk.Steps> = []
     calls: Vec<sdk.Invoking> = []
+    scripts: Vec<sdk.Stepping> = []
+    /// The cell runs a script as `exec` does, so its result is the script's streams.
+    exec: bool = false
     /// The session's generation when the job is a manual turn.
     generation: u64 = 0
     home: View
@@ -61,9 +64,10 @@ fn job_of(raw: u64) -> Job needs { Shim } {
 fn put_back(raw: u64, move j: Job) needs { Shim } { if move std.hot.try_box_put(raw, move j) is .Some(back) { back.drop() } }
 
 fn Job.drop(move j: Job) needs { Shim } {
-    let Job { kind, cells, runs, calls, generation, home, seat, loan, .. } = move j
+    let Job { kind, cells, runs, calls, scripts, generation, home, seat, loan, .. } = move j
     for m in move cells { m.release() }
     for call in move calls { call.release() }
+    for script in move scripts { script.release() }
     for run in move runs {
         let s = move run
         if seat != 0 { leave_steps(seat, loan, move s.give_back(false)) }
@@ -141,9 +145,9 @@ fn spare_of(previous: u64, v: View) -> Option<cell.Cell> needs { Shim } {
 
 fn spawned(v: View, image: cell.Image, source: [u8], options: [u8], move spare: Option<cell.Cell>) -> sdk.Cell needs { sdk.Host, files.Host } fails { sdk.Error } {
     let read = sdk.parse_spawn(options)?
-    // No interpreter of scripts runs in this build.
-    if read.language != .Js { fail .CapabilityDenied }
-    v.rt.spawn(v.policy, image, source, move read.cell, move spare)?
+    if read.language == .Js { return move v.rt.spawn(v.policy, image, source, move read.cell, move spare)? }
+    let request = sdk.ScriptRequest { source: source.to_vec(), stdin: read.stdin, argv: read.argv, host_commands: read.host_commands }
+    v.rt.spawn_script(v.policy, read.language, request, move read.cell, image)?
 }
 
 @export("zb_restore")
@@ -309,12 +313,9 @@ pub fn restore_checkpoint(view: u64, language: [u8], checkpoint: [u8], replies: 
 
 fn resumed(v: View, image: cell.Image, language: [u8], checkpoint: [u8], replies: [u8]) -> sdk.Machine needs { sdk.Host, files.Host } fails { sdk.Error } {
     if !v.owner { fail .Unsupported }
-    let script = language == b"sh" || language == b"py"
-    if language != b"js" && !script { fail .Unsupported }
+    let named: sdk.Interpreter = if language == b"js" { .Js } else if language == b"sh" { .Sh } else if language == b"py" { .Py } else { fail .Unsupported }
     let queued = sdk.parse_deliveries(replies)?
-    // No interpreter of scripts runs in this build.
-    if script { fail .CapabilityDenied }
-    v.rt.restore_checkpoint(v.policy, image, checkpoint, move queued)?
+    v.rt.restore_checkpoint(v.policy, named, image, checkpoint, move queued)?
 }
 
 /// Every host refuses a snapshot past the shared bound, as the cell process does.

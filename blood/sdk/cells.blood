@@ -12,6 +12,14 @@ pub linear struct Cell {
     /// The engine's cell, or none for a script at the root.
     raw: Vec<cell.Cell>
     policy: u64
+    /// The language of the root script, or JavaScript for an engine's cell.
+    language: Interpreter = .Js
+    /// The scripts that wait in the cell.
+    scripts: Vec<CellScript> = []
+    /// The JSON streams of a finished `exec` script at the root.
+    streams: Option<Vec<u8>> = .None
+    /// The meter of the job that drives the cell, which a nested script's reply charges.
+    meter: Option<u32> = .None
     /// The run's id, which starts every operation id of its calls.
     run_id: Vec<u8> = []
     /// A raw restore's run keeps no name, so its calls carry no operation id instead of a fresh
@@ -239,6 +247,7 @@ pub fn Cell.release(move c: Cell) {
 
 /// Ends the cell and returns its engine, whose memory a new cell may take.
 pub fn Cell.surrender(move c: Cell) -> Option<cell.Cell> {
+    while !c.scripts.is_empty() { c.drop_script(c.scripts.len() - 1) }
     let Cell { rt, bridge, raw, .. } = move c
     bridge.release_mutex()
     let out: Option<cell.Cell> = .None

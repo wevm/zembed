@@ -5,7 +5,8 @@
 // takes its own budget from the runtime's limits.
 namespace sdk
 
-const LEAF_END: u32 = 0xC0000000
+// Scripts and nested runs share the ids from FIRST_LEAF in each cell.
+const LEAF_END: u32 = FIRST_LEAF + MAX_PENDING
 
 /// A journaled reply to a saved call. The first pass delivers these in order.
 pub struct Delivery { id: u32, value: Vec<u8> = [], message: Option<Vec<u8>> = .None, now: Option<f64> = .None }
@@ -52,9 +53,10 @@ pub fn Machine.root(m: view Machine) -> view Cell from { m } { m.nodes[0].cell }
 fn Machine.start(mut m: Machine) needs { Host } fails { Error } {
     if m.nodes[0].cell.poisoned { fail .Closed }
     if m.looped { return }
-    m.rt.granted(m.nodes[0].cell.policy)?
+    m.nodes[0].cell.allowed()?
     if m.nodes[0].cell.run_id.is_empty() && !m.nodes[0].cell.unnamed { m.nodes[0].cell.set_name(run_name(.None)?) }
     m.nodes[0].job = m.rt.borrow_job(m.nodes[0].cell.policy)
+    m.nodes[0].cell.meter = .Some(m.nodes[0].job.meter)
     m.pass.manual_timers = m.nodes[0].cell.manual_timers
     m.looped = true
 }
@@ -335,7 +337,7 @@ pub fn Machine.snapshot(mut m: Machine, image: cell.Image, mut out: Vec<u8>) fai
     let status = m.nodes[0].cell.current.status
     if status != .Paused && status != .Waiting { fail .NotPaused }
     if m.busy() { fail .Busy }
-    if m.nodes.len() > 1 { fail .Unsupported }
+    if m.nodes[0].cell.raw.is_empty() || !m.nodes[0].cell.scripts.is_empty() || m.nodes.len() > 1 { fail .Unsupported }
     if m.nodes[0].cell.poisoned { fail .InvalidLimit }
     m.nodes[0].cell.raw[0].snapshot(image, mut out) catch { _ => { fail .InvalidLimit } }
     m.rt.push_locales(mut out)

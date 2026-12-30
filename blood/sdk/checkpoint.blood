@@ -175,13 +175,14 @@ fn Core.install(mut c: Core, bytes: [u8]) fails { Error } {
 
 /// Appends the last clean wait, with the gathered result and the unread answers.
 pub fn Machine.checkpoint(mut m: Machine, image: cell.Image, mut out: Vec<u8>) needs { Host, files.Host } fails { Error } {
-    m.rt.granted(m.nodes[0].cell.policy)?
+    m.nodes[0].cell.allowed()?
     if m.nodes[0].cell.poisoned || (m.looped && m.pass.broken) { fail .Closed }
-    if m.nodes[0].cell.raw[0].in_session() { fail .Unsupported }
+    let engine = !m.nodes[0].cell.raw.is_empty()
+    if engine && m.nodes[0].cell.raw[0].in_session() || m.nodes[0].cell.has_live() { fail .Unsupported }
     if !m.looped { fail .NotPaused }
     if m.busy() { fail .Busy }
     // Answers a blocked cell holds settle only after its blocked call, outside any snapshot.
-    if m.nodes[0].cell.raw[0].holds_answers() { fail .Busy }
+    if engine && m.nodes[0].cell.raw[0].holds_answers() { fail .Busy }
     let settled = m.nodes[0].cell.settled
     if m.nodes[0].cell.current.status != .Waiting || !m.pass.returned || m.pass.yielded != .Some(settled) { fail .NotPaused }
     let revision = m.pass.revision
@@ -194,7 +195,8 @@ pub fn Machine.checkpoint(mut m: Machine, image: cell.Image, mut out: Vec<u8>) n
     let start = out.len()
     out.push_bytes(CHECKPOINT_MAGIC)
     push_le32(mut out, SPEC_VERSION)
-    push_le64(mut out, image.fingerprint())
+    // A lone shell script runs again from its source and depends on no engine's layout.
+    push_le64(mut out, if engine || m.nodes.len() > 1 { image.fingerprint() } else { 0 })
     push_le32(mut out, m.nodes.len().to_u32())
     for i in 0..m.nodes.len() { m.save_frame(i, image, binding, if i == 0 { workspace.view_of() } else { "" }, start, mut out)? }
     let sum = files.digest(out[start..])
@@ -230,7 +232,7 @@ fn Machine.save_frame(mut m: Machine, i: u64, image: cell.Image, binding: [u8; 3
         links: m.nodes[i].links.clone(),
         next_leaf: m.nodes[i].cell.next_leaf,
         deterministic: m.nodes[i].cell.records,
-        memory: m.nodes[i].cell.raw[0].ceiling().to_u32(),
+        memory: if m.nodes[i].cell.raw.is_empty() { 0 } else { m.nodes[i].cell.raw[0].ceiling().to_u32() },
         manual_timers: m.nodes[i].cell.manual_timers,
         settled: m.nodes[i].cell.settled,
         calls,
@@ -241,13 +243,16 @@ fn Machine.save_frame(mut m: Machine, i: u64, image: cell.Image, binding: [u8; 3
         stored: m.nodes[i].outcome.stored.clone(),
     }
     for call in m.nodes[i].cell.calls { f.pending.push(call.id) }
+    for s in m.nodes[i].cell.scripts { f.scripts.push(s.save()?) }
     if f.deterministic { f.answers = m.nodes[i].cell.bridge.with_mutex { mut b => b.tape.answers.clone() } }
     f.push(mut out)
     let at = out.len()
     if at - start > cell.MAX_SNAPSHOT_BYTES { fail .Limit }
     push_le32(mut out, 0)
-    m.nodes[i].cell.raw[0].snapshot_branch(image, mut out) catch { _ => { fail .Limit } }
-    m.rt.push_locales(mut out)
+    if !m.nodes[i].cell.raw.is_empty() {
+        m.nodes[i].cell.raw[0].snapshot_branch(image, mut out) catch { _ => { fail .Limit } }
+        m.rt.push_locales(mut out)
+    }
     if out.len() - start + 32 > cell.MAX_SNAPSHOT_BYTES { fail .Limit }
     let size = (out.len() - at - 4).to_u32()
     std.bytes.store_u32_le_slice(mut out, at, size)
@@ -270,8 +275,8 @@ fn check_checkpoint(data: [u8], image: cell.Image) -> u32 fails { Error } {
 
 /// Opens the cell a checkpoint holds with its nested runs. The first step delivers `replies` in
 /// order, before any other work.
-pub fn Runtime.restore_checkpoint(rt: Runtime, policy: u64, image: cell.Image, data: [u8], move replies: Vec<Delivery>) -> Machine needs { Host, files.Host } fails { Error } {
-    rt.granted(policy)?
+pub fn Runtime.restore_checkpoint(rt: Runtime, policy: u64, language: Interpreter, image: cell.Image, data: [u8], move replies: Vec<Delivery>) -> Machine needs { Host, files.Host } fails { Error } {
+    if language == .Js { let _ = rt.granted(policy)? } else { rt.interprets(policy, language)? }
     let count = check_checkpoint(data, image)?
     let r = FrameReader { data: data[CHECKPOINT_HEADER..data.len() - 32].to_vec() }
     let saved = r.frame()?
@@ -279,9 +284,9 @@ pub fn Runtime.restore_checkpoint(rt: Runtime, policy: u64, image: cell.Image, d
     if saved.call != 0 || saved.parent != 0 || !saved.links.is_empty() { fail .InvalidSnapshot }
     if !saved.run.is_empty() && !valid_name_text(saved.run) { fail .InvalidSnapshot }
     // A checkpoint records the fingerprint exactly when one of its frames holds a realm.
-    if std.bytes.load_u64_le(data, 8) == 0 || saved.vm.is_empty() { fail .InvalidSnapshot }
+    if (std.bytes.load_u64_le(data, 8) != 0) != (!saved.vm.is_empty() || count > 1) { fail .InvalidSnapshot }
     let base = rt.setup.with { s => s.script.limits }
-    let c = move rt.open_frame(policy, base, image, saved)?
+    let c = move rt.open_frame(policy, language, base, image, saved)?
     if saved.run.is_empty() { c.unnamed = true } else { c.set_name(saved.run) }
     let m = manual_machine(move c)
     match try m.rebuild(image, saved, count, mut r, move replies) {
@@ -294,12 +299,22 @@ pub fn Runtime.restore_checkpoint(rt: Runtime, policy: u64, image: cell.Image, d
 }
 
 /// The cell of one frame, which waits on the calls the frame lists.
-fn Runtime.open_frame(rt: Runtime, policy: u64, base: Limits, image: cell.Image, f: Frame) -> Cell needs { Host, files.Host } fails { Error } {
+fn Runtime.open_frame(rt: Runtime, policy: u64, language: Interpreter, base: Limits, image: cell.Image, f: Frame) -> Cell needs { Host, files.Host } fails { Error } {
     if f.calls > MAX_PENDING || f.bytes > MAX_EXCHANGE || f.remaining.to_u64() > MAX_OUTPUT { fail .InvalidSnapshot }
     if f.settled > std.u32.MAX.to_u64() { fail .InvalidSnapshot }
     if f.next_leaf < FIRST_LEAF || f.next_leaf > LEAF_END { fail .InvalidSnapshot }
-    if f.pending.len() > MAX_PENDING.to_u64() { fail .InvalidSnapshot }
-    let c = move rt.thaw_cell(policy, base, image, f.vm, Limits { memory_bytes: .Some(f.memory.to_u64()) }, false)?
+    if f.pending.len() > MAX_PENDING.to_u64() || f.scripts.len() > f.pending.len() { fail .InvalidSnapshot }
+    let c = if language == .Js {
+        move rt.thaw_cell(policy, base, image, f.vm, Limits { memory_bytes: .Some(f.memory.to_u64()) }, false)?
+    } else {
+        if !f.vm.is_empty() || f.scripts.len() != 1 { fail .InvalidSnapshot }
+        if f.scripts[0].language != language { fail .InvalidSnapshot }
+        let made = rt.bare_cell(policy, language)
+        made.current.status = .Waiting
+        made.steps = 1
+        if f.deterministic { made.record([]) }
+        move made
+    }
     match try c.take_frame(f) {
         .Ok(_) => move c,
         .Err(e) => {
@@ -312,6 +327,7 @@ fn Runtime.open_frame(rt: Runtime, policy: u64, base: Limits, image: cell.Image,
 fn Cell.take_frame(mut c: Cell, f: Frame) fails { Error } {
     if c.current.status != .Waiting || c.records != f.deterministic { fail .InvalidSnapshot }
     c.next_leaf = f.next_leaf
+    for s in f.scripts { c.restore_script(s)? }
     // A sibling can advance more than once. Its new leaf follows all older calls, whatever the
     // order in which the parent started its children.
     c.compact()
@@ -411,7 +427,7 @@ fn Machine.adopt(mut m: Machine, i: u64, image: cell.Image, f: Frame) needs { Ho
         m.rt.leave_job(job)
         fail .InvalidSnapshot
     }
-    let opened = try m.rt.open_frame(job.policy, Limits {}, image, f)
+    let opened = try m.rt.open_frame(job.policy, .Js, Limits {}, image, f)
     match move opened {
         .Ok(made) => {
             let c = move made
@@ -449,6 +465,7 @@ fn Machine.add_child(mut m: Machine, i: u64, call: u32, move job: Job, move c: C
     let number = m.numbers
     m.numbers += 1
     let parent = m.nodes[i].number
+    c.meter = .Some(job.meter)
     m.nodes.push(Node { number, job: move job, cell: move c, parent: .Some(parent), call })
     let token = m.rt.core.with_mutex { mut core =>
         core.tokens += 1
