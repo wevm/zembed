@@ -21,7 +21,8 @@ pub const max_entries = 1024;
 /// bash's HASH_CHKDOT, so a later run checks `./name` first.
 const Entry = struct { name: []u8, path: []u8, hits: u32, dot: bool = false };
 
-/// The recorded paths, in the order the names entered the table.
+/// The recorded paths, in the order the names entered the table. `hash -p` records any name for
+/// any path, and either may be empty.
 pub const Table = struct {
     items: std.ArrayList(Entry) = .empty,
 
@@ -57,7 +58,7 @@ pub const Table = struct {
 
     pub fn get(t: *Table, name: Bytes) ?*Entry {
         assert(t.items.items.len <= max_entries);
-        assert(name.len > 0);
+        assert(name.len <= std.math.maxInt(u32));
         for (t.items.items) |*e| {
             if (std.mem.eql(u8, e.name, name)) return e;
         }
@@ -66,7 +67,7 @@ pub const Table = struct {
 
     /// Records `path` for `name` with `hits`, keeping the name's place when it has one.
     pub fn put(t: *Table, gpa: Allocator, name: Bytes, path: Bytes, hits: u32) Error!void {
-        assert(name.len > 0);
+        assert(name.len <= std.math.maxInt(u32));
         assert(t.items.items.len <= max_entries);
         const copy = try gpa.dupe(u8, path);
         errdefer gpa.free(copy);
@@ -83,7 +84,7 @@ pub const Table = struct {
     }
 
     pub fn remove(t: *Table, gpa: Allocator, name: Bytes) bool {
-        assert(name.len > 0);
+        assert(name.len <= std.math.maxInt(u32));
         assert(t.items.items.len <= max_entries);
         for (t.items.items, 0..) |e, i| {
             if (!std.mem.eql(u8, e.name, name)) continue;
@@ -118,7 +119,7 @@ fn executable(sh: *Shell, path: Bytes) bool {
 /// found after the working directory in PATH, runs as `./PATH` or `./NAME` when that file
 /// is executable. Returns null when the name must be searched for again.
 pub fn search(sh: *Shell, name: Bytes) Error!?Bytes {
-    assert(name.len > 0);
+    assert(name.len <= std.math.maxInt(u32));
     assert(sh.env.hashed.items.items.len <= max_entries);
     const e = sh.env.hashed.get(name) orelse return null;
     const relative = e.path.len == 0 or e.path[0] != '/';
@@ -207,7 +208,7 @@ pub fn hash(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     var status: u8 = 0;
     for (o.names) |name| {
         if (o.path) |path| {
-            if (sh.isDir(sh.alloc(), path)) {
+            if (path.len > 0 and sh.isDir(sh.alloc(), path)) {
                 fail(sh, "{s}: Is a directory", .{path});
                 status = 1;
                 continue;
@@ -236,8 +237,8 @@ pub fn hash(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
 const Show = struct { reuse: bool, named: bool };
 
 fn show(sh: *Shell, e: *const Entry, path: Bytes, options: Show) Error!void {
-    assert(e.name.len > 0);
-    assert(path.len > 0);
+    assert(e.name.len <= std.math.maxInt(u32));
+    assert(path.len <= std.math.maxInt(u32));
     // bash quotes the path in the full listing, not for `-t -l`.
     if (options.reuse) return sh.print(1, "builtin hash -p {s} {s}\n", .{ path, e.name });
     if (options.named) return sh.print(1, "{s}\t{s}\n", .{ e.name, path });
@@ -269,7 +270,6 @@ fn learn(sh: *Shell, name: Bytes) Error!bool {
 
 /// Quotes a path that holds a shell metacharacter, as bash's `sh_contains_shell_metas` decides.
 fn reusable(a: Allocator, path: Bytes) Error!Bytes {
-    assert(path.len > 0);
     assert(path.len <= std.math.maxInt(u32));
     const metas = " \t\n'\"\\|&;()<>!{}*[?]^$`~#";
     if (std.mem.findAny(u8, path, metas) == null) return path;

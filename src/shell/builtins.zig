@@ -2435,7 +2435,7 @@ fn printDynamic(sh: *Shell, name: Bytes) Error!void {
 /// Prints a call-stack array the shell computes, as `declare -p` shows it. Returns false for
 /// any other name.
 fn printStack(sh: *Shell, name: Bytes) Error!bool {
-    assert(name.len > 0);
+    assert(name.len <= max_len);
     assert(sh.frames.items.len <= interp.max_frames);
     const stack = eql(name, "FUNCNAME") or eql(name, "BASH_SOURCE") or
         eql(name, "BASH_LINENO") or eql(name, "BASH_ARGV") or eql(name, "BASH_ARGC");
@@ -2458,7 +2458,7 @@ fn printStack(sh: *Shell, name: Bytes) Error!bool {
 /// Prints `$SHELLOPTS` or `$BASHOPTS`, which the shell computes, as bash's readonly
 /// variables. Returns false for any other name.
 fn printOptions(sh: *Shell, name: Bytes) Error!bool {
-    assert(name.len > 0);
+    assert(name.len <= max_len);
     assert(sh.frames.items.len <= interp.max_frames);
     const options = eql(name, "SHELLOPTS") or eql(name, "BASHOPTS");
     if (!options) return false;
@@ -2898,7 +2898,6 @@ const Kind = enum { alias, keyword, function, builtin, file, none };
 fn kindOf(sh: *Shell, name: Bytes, functions: bool) Kind {
     assert(sh.frames.items.len <= interp.max_frames);
     assert(sh.timeout_count <= interp.max_timeouts);
-    if (name.len == 0) return .none;
     if (sh.env.options.expand_aliases and sh.env.aliases.contains(name)) return .alias;
     if (keywords.has(name)) return .keyword;
     // POSIX mode finds a special builtin before a function (execute_cmd.c).
@@ -2913,7 +2912,7 @@ fn kindOf(sh: *Shell, name: Bytes, functions: bool) Kind {
 /// The path a command found in PATH reports, as `type` and `command -v` print it.
 fn commandPath(sh: *Shell, name: Bytes) ?Bytes {
     assert(sh.frames.items.len <= interp.max_frames);
-    assert(name.len > 0);
+    assert(name.len <= max_len);
     if (std.mem.findScalar(u8, name, '/') != null) {
         // A path names a command only as an executable file, as bash's `file_status` checks.
         if (sh.stat(sh.alloc(), name)) |st| {
@@ -2980,7 +2979,6 @@ fn typeAll(sh: *Shell, name: Bytes, mode: u8, functions: bool) Error!bool {
     assert(sh.frames.items.len <= interp.max_frames);
     assert(sh.timeout_count <= interp.max_timeouts);
     var found = false;
-    if (name.len == 0) return false;
     const kinds = [_]Kind{ .alias, .keyword, .function, .builtin };
     const present = [_]bool{
         sh.env.options.expand_aliases and sh.env.aliases.contains(name),

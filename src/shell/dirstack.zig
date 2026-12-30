@@ -283,7 +283,9 @@ fn printOne(sh: *Shell, view: View, at: i64, word: Bytes) Error!u8 {
     if (at < 0) return rangeError(sh, "dirs", word);
     const dir = if (at == 0) sh.env.cwd else list[list.len - @as(usize, @intCast(at))];
     const text = entry(sh, dir, view.long);
-    if (view.numbered) try sh.print(1, "{d:>2}  {s}\n", .{ at, text }) else {
+    // A signed number of a set width prints its sign.
+    const index: u64 = @intCast(at);
+    if (view.numbered) try sh.print(1, "{d:>2}  {s}\n", .{ index, text }) else {
         try sh.print(1, "{s}\n", .{text});
     }
     return 0;

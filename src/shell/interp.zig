@@ -5832,12 +5832,19 @@ pub const Shell = struct {
     }
 
     /// Runs a command named by a path: a script on the volume or a utility in a system directory.
+    /// `hash -p` records a path without a slash, which names a file here.
     /// `shown` is the name the command was given, which `reached` reports.
     fn runPath(sh: *Shell, index: u32, argv: []const Bytes, shown: Bytes) Error!void {
         assert(argv.len > 0);
-        assert(std.mem.findScalar(u8, argv[0], '/') != null);
+        assert(index < sh.frames.items.len);
         const a = sh.alloc();
         const name = argv[0];
+        // `hash -p ''` records an empty path, and no file has an empty name.
+        if (name.len == 0) {
+            sh.reached(.path, shown, argv);
+            sh.report(": No such file or directory", .{});
+            return sh.finish(127);
+        }
         if (sh.isDir(a, name)) {
             sh.reached(.path, shown, argv);
             sh.report("{s}: Is a directory", .{name});
@@ -5866,6 +5873,7 @@ pub const Shell = struct {
             copy[0] = base;
             sh.program = if (sh.bare) "" else name;
             sh.bare = false;
+            if (isShell(base)) return sh.nestedShell(name, argv[1..]);
             if (builtins.findRunner(base)) |r| return sh.runner(index, r, copy);
             if (builtins.findTool(base)) |tool| return sh.runTool(index, tool, copy);
             return sh.utility(index, copy);
@@ -5888,7 +5896,8 @@ pub const Shell = struct {
         sh.childEnded();
         const a = sh.alloc();
         const name = argv[0];
-        if (name.len == 0) {
+        // An empty name runs only by the path `hash -p` recorded for it.
+        if (name.len == 0 and try hash.search(sh, name) == null) {
             sh.reached(.missing, name, argv);
             sh.report(": command not found", .{});
             return sh.finish(127);
@@ -5993,9 +6002,9 @@ pub const Shell = struct {
     /// Every executable file PATH holds for `name`, in order, as bash's user_command_matches
     /// lists them for `type -a`.
     pub fn lookPaths(sh: *Shell, a: Allocator, name: Bytes) Error![]const Bytes {
-        assert(name.len > 0);
         assert(sh.frames.items.len <= max_frames);
         var list: std.ArrayList(Bytes) = .empty;
+        if (name.len == 0) return list.items;
         if (std.mem.findScalar(u8, name, '/') != null) {
             const st = sh.stat(a, name) orelse return list.items;
             if (!st.whole and st.meta.mode & 0o111 != 0) try list.append(a, name);
