@@ -487,3 +487,114 @@ test "github: git compares a file past the read limit by its name" {
     );
     try expectEqual(2, recorded.asked.items.len);
 }
+
+/// The replies of a repository whose one commit GitHub signed over `payload`, and its name.
+const Signed = struct {
+    oid: [40]u8,
+    replies: [2]Recorded.Reply,
+
+    fn of(arena: std.mem.Allocator, payload: []const u8) !Signed {
+        const split = std.mem.indexOf(u8, payload, "\n\n").?;
+        const text = try arena.print("{s}\ngpgsig SIG{s}", .{ payload[0..split], payload[split..] });
+        const object = try arena.print("commit {d}\x00{s}", .{ text.len, text });
+        var sum: [20]u8 = undefined;
+        std.crypto.hash.Sha1.hash(object, &sum, .{});
+        const oid = std.fmt.bytesToHex(sum, .lower);
+        const page =
+            \\[{{"sha":"{s}","commit":{{"author":{{"date":"2023-11-14T22:20:00Z"}},
+            \\"committer":{{"date":"2023-11-14T22:20:00Z"}},"message":"m",
+            \\"tree":{{"sha":"1111111111111111111111111111111111111111"}},
+            \\"verification":{{"payload":{f},"signature":"SIG"}}}},"parents":[]}}]
+        ;
+        return .{ .oid = oid, .replies = .{
+            .{
+                .url = try arena.print(api ++ "/git/trees/{s}?recursive=1", .{&oid}),
+                .body = "{\"tree\":[]}",
+            },
+            .{
+                .url = try arena.print(api ++ "/commits?sha={s}&per_page=1&page=1", .{&oid}),
+                .body = try arena.print(page, .{ &oid, std.json.fmt(payload, .{}) }),
+            },
+        } };
+    }
+};
+
+test "github: history refuses a signed payload that is no commit" {
+    var scratch: std.heap.ArenaAllocator = .init(gpa);
+    defer scratch.deinit();
+    const tree = "tree 1111111111111111111111111111111111111111\n";
+    for ([_][]const u8{ "note\n\nm", tree ++ "parent main\n\nm" }) |payload| {
+        const signed: Signed = try .of(scratch.allocator(), payload);
+        var recorded: Recorded = .{ .replies = &signed.replies };
+        defer recorded.deinit();
+        var repo = try sdk.github.GitHub.init(gpa, .{
+            .owner = "wevm",
+            .repo = "demo",
+            .ref = &signed.oid,
+            .history = 1,
+        }, recorded.fetcher());
+        defer repo.deinit();
+        try expectError(error.Storage, Runtime.create(gpa, io, .{
+            .tools = &.{sdk.fs(.{ .mounts = &.{.{ .path = "/repo", .backend = repo.backend() }} })},
+        }));
+    }
+}
+
+test "github: history refuses a page longer than it asked for" {
+    var scratch: std.heap.ArenaAllocator = .init(gpa);
+    defer scratch.deinit();
+    const arena = scratch.allocator();
+    var page: std.ArrayList(u8) = .empty;
+    for (0..101) |i| try page.print(arena,
+        \\{c}{{"sha":"{x:0>40}","commit":{{"author":{{"date":"2023-11-14T22:20:00Z"}},
+        \\"committer":{{"date":"2023-11-14T22:20:00Z"}},"message":"m",
+        \\"tree":{{"sha":"1111111111111111111111111111111111111111"}}}},"parents":[]}}
+    , .{ @as(u8, if (i == 0) '[' else ','), i });
+    try page.append(arena, ']');
+    const head: *const [40]u8 = &@as([40]u8, @splat('0'));
+    var recorded: Recorded = .{ .replies = &.{
+        .{ .url = api ++ "/git/trees/" ++ head ++ "?recursive=1", .body = "{\"tree\":[]}" },
+        .{ .url = api ++ "/commits?sha=" ++ head ++ "&per_page=100&page=1", .body = page.items },
+    } };
+    defer recorded.deinit();
+    var repo = try sdk.github.GitHub.init(gpa, .{
+        .owner = "wevm",
+        .repo = "demo",
+        .ref = head,
+        .history = 250,
+    }, recorded.fetcher());
+    defer repo.deinit();
+    try expectError(error.Storage, Runtime.create(gpa, io, .{
+        .tools = &.{sdk.fs(.{ .mounts = &.{.{ .path = "/repo", .backend = repo.backend() }} })},
+    }));
+}
+
+test "github: a refused tree leaves no file for the next one to repeat" {
+    const url = api ++ "/git/trees/" ++ commit ++ "?recursive=1";
+    const bad = recursive_tree[0 .. recursive_tree.len - 2] ++
+        ",{\"path\":\"z\",\"type\":\"blob\",\"sha\":\"short\"}]}";
+    var recorded: Recorded = .{ .replies = &.{.{ .url = url, .body = bad }} };
+    defer recorded.deinit();
+    var repo = try sdk.github.GitHub.init(
+        gpa,
+        .{ .owner = "wevm", .repo = "demo", .ref = commit },
+        recorded.fetcher(),
+    );
+    defer repo.deinit();
+    const tools: []const Runtime.Tool = &.{
+        sdk.fs(.{ .mounts = &.{.{ .path = "/repo", .backend = repo.backend() }} }), sdk.sh(),
+    };
+    try expectError(error.Storage, Runtime.create(gpa, io, .{ .tools = tools }));
+    recorded.replies = &.{.{ .url = url, .body = recursive_tree }};
+    var box = try Runtime.create(gpa, io, .{ .tools = tools });
+    defer box.deinit();
+    try expectShell(&box, "ls . src",
+        \\.:
+        \\README.md
+        \\src
+        \\
+        \\src:
+        \\a.ts
+        \\
+    );
+}
