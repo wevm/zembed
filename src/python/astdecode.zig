@@ -1,7 +1,8 @@
 //! Reads the wire program (`astwire.zig`) that `_ast` serializes from a tree of node objects
 //! back into the syntax tree in `ast.zig`, which the compiler then compiles. `_ast` validates
-//! the tree first, so a program that breaks a rule here is malformed, not a user error. The
-//! reader lowers what the parser lowers for the compiler: type parameter lists and starred
+//! the tree first, so a program that breaks a rule here is malformed, not a user error. A guest
+//! can replace that check, so this one also refuses a tree whose lists the compiler cannot walk.
+//! The reader lowers what the parser lowers for the compiler: type parameter lists and starred
 //! annotations.
 const std = @import("std");
 const assert = std.debug.assert;
@@ -89,7 +90,7 @@ const Decoder = struct {
     }
 
     /// A location number. The validator lets a negative one through, which no line has, so
-    /// the compiler reads it as zero.
+    /// the compiler reads it as zero. A guest sets each one, so none bounds another.
     fn nextLoc(d: *Decoder) Error!u32 {
         const n = try d.nextInt();
         if (n < 0) return 0;
@@ -178,7 +179,6 @@ const Decoder = struct {
     }
 
     fn newExpr(d: *Decoder, loc: Loc, kind: @FieldType(Expr, "kind")) Error!Slot {
-        assert(loc.line != 0 or loc.end_line == 0);
         return .{ .expr = try d.create(Expr, .{
             .line = loc.line,
             .span = span(loc),
@@ -187,7 +187,6 @@ const Decoder = struct {
     }
 
     fn newStmt(d: *Decoder, loc: Loc, kind: @FieldType(Stmt, "kind")) Error!Slot {
-        assert(loc.line != 0 or loc.end_line == 0);
         return .{ .stmt = try d.create(Stmt, .{
             .line = loc.line,
             .span = span(loc),
@@ -196,7 +195,6 @@ const Decoder = struct {
     }
 
     fn newPattern(d: *Decoder, loc: Loc, kind: @FieldType(ast.Pattern, "kind")) Error!Slot {
-        assert(loc.line != 0 or loc.end_line == 0);
         return .{ .pattern = try d.create(ast.Pattern, .{
             .line = loc.line,
             .span = span(loc),
@@ -223,6 +221,27 @@ const Decoder = struct {
 
     fn exprs(d: *Decoder, s: Slot) Error![]*Expr {
         return d.listOf(*Expr, s, getExpr);
+    }
+
+    fn someExprs(d: *Decoder, s: Slot, least: u32) Error![]*Expr {
+        const list = try d.exprs(s);
+        return if (list.len < least) error.Malformed else list;
+    }
+
+    fn someStmts(d: *Decoder, s: Slot) Error![]*Stmt {
+        const list = try d.stmts(s);
+        return if (list.len == 0) error.Malformed else list;
+    }
+
+    /// Converts a list that holds at least one item, as `listOf` does.
+    fn someOf(
+        d: *Decoder,
+        comptime T: type,
+        s: Slot,
+        comptime get: fn (*Decoder, Slot) Error!T,
+    ) Error![]T {
+        const list = try d.listOf(T, s, get);
+        return if (list.len == 0) error.Malformed else list;
     }
 
     fn stmts(d: *Decoder, s: Slot) Error![]*Stmt {
@@ -377,7 +396,7 @@ fn buildStmt(d: *Decoder, cls: Cls, f: []Slot, loc: Loc) Error!Slot {
                     .arguments => |a| a,
                     else => return error.Malformed,
                 },
-                .body = try d.stmts(f[2]),
+                .body = try d.someStmts(f[2]),
                 .decorators = decorators,
                 .returns = try getOptExpr(d, f[4]),
                 .is_async = cls == .AsyncFunctionDef,
@@ -391,15 +410,15 @@ fn buildStmt(d: *Decoder, cls: Cls, f: []Slot, loc: Loc) Error!Slot {
                 .name = try getStr(d, f[0]),
                 .bases = try d.exprs(f[1]),
                 .keywords = try d.listOf(ast.Keyword, f[2], getKeyword),
-                .body = try d.stmts(f[3]),
+                .body = try d.someStmts(f[3]),
                 .decorators = decorators,
             } })).stmt;
             return definition(d, s, decorators, params);
         },
         .Return => return d.newStmt(loc, .{ .@"return" = try getOptExpr(d, f[0]) }),
-        .Delete => return d.newStmt(loc, .{ .delete = try d.exprs(f[0]) }),
+        .Delete => return d.newStmt(loc, .{ .delete = try d.someExprs(f[0], 1) }),
         .Assign => return d.newStmt(loc, .{ .assign = .{
-            .targets = try d.exprs(f[0]),
+            .targets = try d.someExprs(f[0], 1),
             .value = try getExpr(d, f[1]),
         } }),
         .TypeAlias => {
@@ -424,7 +443,7 @@ fn buildStmt(d: *Decoder, cls: Cls, f: []Slot, loc: Loc) Error!Slot {
         .For, .AsyncFor => return d.newStmt(loc, .{ .@"for" = .{
             .target = try getExpr(d, f[0]),
             .iter = try getExpr(d, f[1]),
-            .body = try d.stmts(f[2]),
+            .body = try d.someStmts(f[2]),
             .else_body = try d.stmts(f[3]),
             .is_async = cls == .AsyncFor,
         } }),
@@ -436,7 +455,7 @@ fn buildStmtMore(d: *Decoder, cls: Cls, f: []Slot, loc: Loc) Error!Slot {
     switch (cls) {
         .While, .If => {
             const cond = try getExpr(d, f[0]);
-            const body = try d.stmts(f[1]);
+            const body = try d.someStmts(f[1]);
             const else_body = try d.stmts(f[2]);
             if (cls == .If) return d.newStmt(loc, .{ .@"if" = .{
                 .cond = cond,
@@ -450,37 +469,43 @@ fn buildStmtMore(d: *Decoder, cls: Cls, f: []Slot, loc: Loc) Error!Slot {
             } });
         },
         .With, .AsyncWith => return d.newStmt(loc, .{ .with = .{
-            .items = try d.listOf(ast.WithItem, f[0], getWithItem),
-            .body = try d.stmts(f[1]),
+            .items = try d.someOf(ast.WithItem, f[0], getWithItem),
+            .body = try d.someStmts(f[1]),
             .is_async = cls == .AsyncWith,
         } }),
         .Match => return d.newStmt(loc, .{ .match = .{
             .subject = try getExpr(d, f[0]),
-            .cases = try d.listOf(ast.Case, f[1], getCase),
+            .cases = try d.someOf(ast.Case, f[1], getCase),
         } }),
         .Raise => return d.newStmt(loc, .{ .raise = .{
             .exc = try getOptExpr(d, f[0]),
             .cause = try getOptExpr(d, f[1]),
         } }),
-        .Try, .TryStar => return d.newStmt(loc, .{ .@"try" = .{
-            .body = try d.stmts(f[0]),
-            .handlers = try d.listOf(ast.Handler, f[1], getHandler),
-            .else_body = try d.stmts(f[2]),
-            .final = try d.stmts(f[3]),
-            .star = cls == .TryStar,
-        } }),
+        .Try, .TryStar => {
+            const handlers = try d.listOf(ast.Handler, f[1], getHandler);
+            const else_body = try d.stmts(f[2]);
+            const final = try d.stmts(f[3]);
+            if (handlers.len == 0 and (else_body.len > 0 or final.len == 0)) return error.Malformed;
+            return d.newStmt(loc, .{ .@"try" = .{
+                .body = try d.someStmts(f[0]),
+                .handlers = handlers,
+                .else_body = else_body,
+                .final = final,
+                .star = cls == .TryStar,
+            } });
+        },
         .Assert => return d.newStmt(loc, .{ .assert = .{
             .cond = try getExpr(d, f[0]),
             .msg = try getOptExpr(d, f[1]),
         } }),
-        .Import => return d.newStmt(loc, .{ .import = try d.listOf(ast.Alias, f[0], getAlias) }),
+        .Import => return d.newStmt(loc, .{ .import = try d.someOf(ast.Alias, f[0], getAlias) }),
         .ImportFrom => return d.newStmt(loc, .{ .import_from = .{
             .module = try getOptStr(d, f[0]),
-            .names = try d.listOf(ast.Alias, f[1], getAlias),
+            .names = try d.someOf(ast.Alias, f[1], getAlias),
             .level = std.math.cast(u32, try getInt(d, f[2])) orelse return error.Malformed,
         } }),
-        .Global => return d.newStmt(loc, .{ .global = try d.listOf([]const u8, f[0], getStr) }),
-        .Nonlocal => return d.newStmt(loc, .{ .nonlocal = try d.listOf([]const u8, f[0], getStr) }),
+        .Global => return d.newStmt(loc, .{ .global = try d.someOf([]const u8, f[0], getStr) }),
+        .Nonlocal => return d.newStmt(loc, .{ .nonlocal = try d.someOf([]const u8, f[0], getStr) }),
         .Expr => return d.newStmt(loc, .{ .expr = try getExpr(d, f[0]) }),
         .Pass => return d.newStmt(loc, .pass),
         .Break => return d.newStmt(loc, .@"break"),
@@ -557,7 +582,6 @@ fn parts(d: *Decoder, s: Slot, template: bool) Error![]ast.FString {
         .template => |x| if (!template) return error.Malformed else try out.appendSlice(d.gpa, x),
         else => return error.Malformed,
     };
-    assert(out.items.len >= values.len);
     return out.items;
 }
 
@@ -580,7 +604,7 @@ fn buildExpr(d: *Decoder, cls: Cls, f: []Slot, loc: Loc) Error!Slot {
                 .Or => false,
                 else => return error.Malformed,
             },
-            .values = try d.exprs(f[1]),
+            .values = try d.someExprs(f[1], 2),
         } }),
         .NamedExpr => {
             const target = try getExpr(d, f[0]);
@@ -617,15 +641,17 @@ fn buildExpr(d: *Decoder, cls: Cls, f: []Slot, loc: Loc) Error!Slot {
             .body = try getExpr(d, f[1]),
             .else_body = try getExpr(d, f[2]),
         } }),
-        .Dict => return d.newExpr(loc, .{ .dict = .{
-            .keys = try d.listOf(?*Expr, f[0], getOptExpr),
-            .values = try d.exprs(f[1]),
-        } }),
+        .Dict => {
+            const keys = try d.listOf(?*Expr, f[0], getOptExpr);
+            const values = try d.exprs(f[1]);
+            if (keys.len != values.len) return error.Malformed;
+            return d.newExpr(loc, .{ .dict = .{ .keys = keys, .values = values } });
+        },
         .Set => return d.newExpr(loc, .{ .set = try d.exprs(f[0]) }),
         .ListComp, .SetComp, .GeneratorExp => {
             const comp: Expr.Comp = .{
                 .elt = try getExpr(d, f[0]),
-                .generators = try d.listOf(ast.Comprehension, f[1], getComprehension),
+                .generators = try d.someOf(ast.Comprehension, f[1], getComprehension),
             };
             return d.newExpr(loc, switch (cls) {
                 .ListComp => .{ .list_comp = comp },
@@ -642,16 +668,21 @@ fn buildExprMore(d: *Decoder, cls: Cls, f: []Slot, loc: Loc) Error!Slot {
         .DictComp => return d.newExpr(loc, .{ .dict_comp = .{
             .key = try getExpr(d, f[0]),
             .value = try getExpr(d, f[1]),
-            .generators = try d.listOf(ast.Comprehension, f[2], getComprehension),
+            .generators = try d.someOf(ast.Comprehension, f[2], getComprehension),
         } }),
         .Await => return d.newExpr(loc, .{ .await = try getExpr(d, f[0]) }),
         .Yield => return d.newExpr(loc, .{ .yield = try getOptExpr(d, f[0]) }),
         .YieldFrom => return d.newExpr(loc, .{ .yield_from = try getExpr(d, f[0]) }),
-        .Compare => return d.newExpr(loc, .{ .compare = .{
-            .left = try getExpr(d, f[0]),
-            .ops = try d.listOf(ast.CmpOp, f[1], cmpOp),
-            .rights = try d.exprs(f[2]),
-        } }),
+        .Compare => {
+            const ops = try d.someOf(ast.CmpOp, f[1], cmpOp);
+            const rights = try d.exprs(f[2]);
+            if (ops.len != rights.len) return error.Malformed;
+            return d.newExpr(loc, .{ .compare = .{
+                .left = try getExpr(d, f[0]),
+                .ops = ops,
+                .rights = rights,
+            } });
+        },
         .Call => return d.newExpr(loc, .{ .call = .{
             .func = try getExpr(d, f[0]),
             .args = try d.exprs(f[1]),
@@ -697,19 +728,24 @@ fn buildOther(d: *Decoder, cls: Cls, f: []Slot, loc: Loc) Error!Slot {
         .ExceptHandler => return .{ .handler = try d.create(ast.Handler, .{
             .type = try getOptExpr(d, f[0]),
             .name = try getOptStr(d, f[1]),
-            .body = try d.stmts(f[2]),
+            .body = try d.someStmts(f[2]),
             .line = loc.line,
             .span = span(loc),
         }) },
-        .arguments => return .{ .arguments = try d.create(ast.Arguments, .{
-            .posonly = try d.listOf(ast.Arg, f[0], getArg),
-            .args = try d.listOf(ast.Arg, f[1], getArg),
-            .vararg = try getOptArg(d, f[2]),
-            .kwonly = try d.listOf(ast.Arg, f[3], getArg),
-            .kw_defaults = try d.listOf(?*Expr, f[4], getOptExpr),
-            .kwarg = try getOptArg(d, f[5]),
-            .defaults = try d.exprs(f[6]),
-        }) },
+        .arguments => {
+            const a = try d.create(ast.Arguments, .{
+                .posonly = try d.listOf(ast.Arg, f[0], getArg),
+                .args = try d.listOf(ast.Arg, f[1], getArg),
+                .vararg = try getOptArg(d, f[2]),
+                .kwonly = try d.listOf(ast.Arg, f[3], getArg),
+                .kw_defaults = try d.listOf(?*Expr, f[4], getOptExpr),
+                .kwarg = try getOptArg(d, f[5]),
+                .defaults = try d.exprs(f[6]),
+            });
+            if (a.kwonly.len != a.kw_defaults.len) return error.Malformed;
+            if (a.defaults.len > a.posonly.len + a.args.len) return error.Malformed;
+            return .{ .arguments = a };
+        },
         .arg => {
             var annotation = try getOptExpr(d, f[1]);
             if (annotation) |a| if (a.kind == .starred) {
@@ -741,7 +777,7 @@ fn buildOther(d: *Decoder, cls: Cls, f: []Slot, loc: Loc) Error!Slot {
         .match_case => return .{ .case = try d.create(ast.Case, .{
             .pattern = try getPattern(d, f[0]),
             .guard = try getOptExpr(d, f[1]),
-            .body = try d.stmts(f[2]),
+            .body = try d.someStmts(f[2]),
         }) },
         .TypeVar, .ParamSpec, .TypeVarTuple => return buildTypeParam(d, cls, f, loc),
         else => return buildPattern(d, cls, f, loc),
@@ -777,17 +813,27 @@ fn buildPattern(d: *Decoder, cls: Cls, f: []Slot, loc: Loc) Error!Slot {
             else => return error.Malformed,
         } }),
         .MatchSequence => return d.newPattern(loc, .{ .sequence = try patterns(d, f[0]) }),
-        .MatchMapping => return d.newPattern(loc, .{ .mapping = .{
-            .keys = try d.exprs(f[0]),
-            .patterns = try d.listOf(*ast.Pattern, f[1], getPattern),
-            .rest = try getOptStr(d, f[2]),
-        } }),
-        .MatchClass => return d.newPattern(loc, .{ .class = .{
-            .cls = try getExpr(d, f[0]),
-            .patterns = try d.listOf(*ast.Pattern, f[1], getPattern),
-            .names = try d.listOf([]const u8, f[2], getStr),
-            .kw_patterns = try d.listOf(*ast.Pattern, f[3], getPattern),
-        } }),
+        .MatchMapping => {
+            const keys = try d.exprs(f[0]);
+            const values = try patterns(d, f[1]);
+            if (keys.len != values.len) return error.Malformed;
+            return d.newPattern(loc, .{ .mapping = .{
+                .keys = keys,
+                .patterns = values,
+                .rest = try getOptStr(d, f[2]),
+            } });
+        },
+        .MatchClass => {
+            const names = try d.listOf([]const u8, f[2], getStr);
+            const values = try patterns(d, f[3]);
+            if (names.len != values.len) return error.Malformed;
+            return d.newPattern(loc, .{ .class = .{
+                .cls = try getExpr(d, f[0]),
+                .patterns = try patterns(d, f[1]),
+                .names = names,
+                .kw_patterns = values,
+            } });
+        },
         .MatchStar => return d.newPattern(loc, .{ .star = try getOptStr(d, f[0]) }),
         .MatchAs => {
             const name = try getOptStr(d, f[1]);
@@ -797,7 +843,11 @@ fn buildPattern(d: *Decoder, cls: Cls, f: []Slot, loc: Loc) Error!Slot {
                 .name = name,
             } });
         },
-        .MatchOr => return d.newPattern(loc, .{ .alternatives = try patterns(d, f[0]) }),
+        .MatchOr => {
+            const alternatives = try patterns(d, f[0]);
+            if (alternatives.len < 2) return error.Malformed;
+            return d.newPattern(loc, .{ .alternatives = alternatives });
+        },
         else => return error.Malformed,
     }
 }
