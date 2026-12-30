@@ -1,0 +1,555 @@
+// The hot loop of src/python/vm.zig at 540b43a6: `hot` and the handlers it calls `quick`.
+//
+// The loop keeps the program counter, the stack pointer and the fuel in locals, and where the
+// frame's parts lie in a `Window`, which changes only with the frame. Each arm runs one instruction
+// and goes on, or breaks and changes nothing, which leaves the instruction to `slow`. A handler that
+// changes the frame saves the registers in the frame it leaves, and the loop loads the window of
+// the frame that runs.
+//
+// Every read of a frame's value checks the index against the frame's size, and the arena checks the
+// offset. An index that wraps below zero fails the first check, so the stack pointer wraps.
+namespace python
+
+/// Where the parts of the running frame lie: byte offsets into the arena and how many each holds.
+@derive(Copy)
+pub struct Window {
+    /// The code object, which names the caches' sites.
+    owner: u32
+    code: u64
+    code_end: u64
+    vals: u32
+    count: u32
+    consts: u32
+    const_count: u32
+    /// The index of the operand stack's first value.
+    stack: u32
+}
+
+@inline(always)
+pub fn Window.at(w: Window, vm: Vm, i: u64) -> Value {
+    assert i < w.count.to_u64()
+    Value { bits: vm.heap.load(w.vals.to_u64() + i * 8) }
+}
+
+@inline(always)
+pub fn Window.put(w: Window, mut vm: Vm, i: u64, v: Value) {
+    assert i < w.count.to_u64()
+    vm.heap.store(w.vals.to_u64() + i * 8, v.bits)
+}
+
+@inline(always)
+priv fn Window.literal(w: Window, vm: Vm, i: u64) -> Value {
+    assert i < w.const_count.to_u64()
+    Value { bits: vm.heap.load(w.consts.to_u64() + i * 8) }
+}
+
+/// The instruction word at `pc`: the opcode in its low byte and the operand in its high half. No `pc`
+/// lies before the code, and the end of the slice checks that none lies past it.
+@inline(always)
+pub fn Window.word(w: Window, vm: Vm, pc: u64) -> u64 {
+    std.bytes.load_u64_le(vm.heap.bytes[..w.code_end], w.code.wrapping_add(pc))
+}
+
+/// The values from index `from` to `to`.
+@inline(always)
+pub fn Window.range(w: Window, from: u64, to: u64) -> Vals {
+    assert from <= to
+    assert to <= w.count.to_u64()
+    Vals { at: w.vals + from.to_u32() * 8, n: (to - from).to_u32() }
+}
+
+/// Saves the registers in the frame, where the slow path and a later return read them.
+@inline(always)
+pub fn Window.save(w: Window, mut vm: Vm, pc: u64, sp: u64) {
+    w.put(mut vm, F_PC.to_u64(), int(pc.to_i64()))
+    w.put(mut vm, F_SP.to_u64(), int(sp.to_i64()))
+}
+
+@inline(always)
+priv fn Window.saved_pc(w: Window, vm: Vm) -> u64 { jump_to(w.at(vm, F_PC.to_u64()).as_small().to_u64()) }
+
+/// The program counter `pc`, at which an instruction must start.
+@inline(always)
+priv fn jump_to(pc: u64) -> u64 {
+    assert pc % 8 == 0
+    pc
+}
+
+@inline(always)
+priv fn Window.saved_sp(w: Window, vm: Vm) -> u64 { w.at(vm, F_SP.to_u64()).as_small().to_u64() }
+
+/// The window of the frame that runs. A window that a call returns costs a stalled load, since the
+/// caller copies the fields in wider pieces than the callee stores.
+@inline(always)
+priv fn Vm.window(mut vm: Vm) -> Window {
+    let frame = vm.roots.frame
+    assert frame != 0
+    let vals = vm.cell_values(frame)
+    let code = vm.code_site(Vm.ref_of(vm.heap.at(vals, F_CODE)))
+    vm.window_of(code, vals)
+}
+
+/// The window of a frame with the values `vals` that runs the code object of `code_sites[site]`.
+@inline(always)
+pub fn Vm.window_of(vm: Vm, site: u32, vals: Vals) -> Window {
+    let e: view CodeSite = vm.code_sites[site]
+    assert e.layout.frame_size <= vals.n
+    Window {
+        owner: e.code,
+        code: e.bytecode.at.to_u64(),
+        code_end: e.bytecode.at.to_u64() + e.bytecode.n.to_u64(),
+        vals: vals.at,
+        count: vals.n,
+        consts: e.consts.at,
+        const_count: e.consts.n,
+        stack: e.layout.stack_base,
+    }
+}
+
+/// The instruction of each byte, and `STOP` for each byte with the bit `OUT_OF_FUEL`. The compiler
+/// writes no byte past the last instruction, and a masked lookup needs no bounds check.
+pub const OPS: [python.code.Op; 512] = every_op()
+
+/// An instruction that the hot loop leaves to `exec`.
+const STOP: python.code.Op = python.code.Op.SetupClass
+const OUT_OF_FUEL: u64 = 256
+
+priv fn every_op() -> [python.code.Op; 512] {
+    let all: [python.code.Op; 512] = [STOP; 512]
+    for i: u32 in 0..python.code.OP_COUNT { all[i.to_u64()] = python.code.op_at(i) }
+    all
+}
+
+/// The operator of each operand byte, as `OPS`.
+priv const BIN_OPS: [python.code.BinOp; 256] = every_bin_op()
+priv const CMP_OPS: [python.code.CmpOp; 256] = every_cmp_op()
+
+priv fn every_bin_op() -> [python.code.BinOp; 256] {
+    let all: [python.code.BinOp; 256] = [python.code.BinOp.Matmul; 256]
+    for i: u32 in 0..13 { all[i.to_u64()] = python.code.bin_op_at(i) }
+    all
+}
+
+priv fn every_cmp_op() -> [python.code.CmpOp; 256] {
+    let all: [python.code.CmpOp; 256] = [python.code.CmpOp.Eq; 256]
+    for i: u32 in 0..6 { all[i.to_u64()] = python.code.cmp_op_at(i) }
+    all
+}
+
+/// The opcodes that run with the instruction before them.
+const JUMP_IF_FALSE: u64 = python.code.Op.PopJumpIfFalse.tag()
+const JUMP_IF_TRUE: u64 = python.code.Op.PopJumpIfTrue.tag()
+const STORE_FAST: u64 = python.code.Op.StoreFast.tag()
+
+/// The most fuel any instruction charges in the loop.
+const MAX_COST: u64 = 2
+/// The fuel of a `build_slice` and the subscript after it, which run as one: one unit for the slice
+/// and two for the subscript, as `exec` and `ops` charge them.
+const SLICE_COST: u64 = 3
+/// The fuel of a `super()` call and the `load_method` after it, which run as one: one unit in the
+/// loop and one for each of `super.__new__` and `super.__init__`, and one in the loop and the one
+/// that `load_method` charges for a super method.
+const SUPER_COST: u64 = 5
+
+/// Runs instructions until the slice ends at `slice_floor`, the run ends or an instruction fails.
+/// Each instruction charges the fuel `step` charges, so slices pause at the same instruction.
+pub fn Vm.hot(mut vm: Vm, slice_floor: u64) fails { Error } {
+    assert vm.fuel > slice_floor
+    if vm.throw_into != NONE { return vm.step1()? }
+    // A retry after a collection runs alone, so its success clears the retry flag.
+    let retrying = vm.retry_after_gc
+    let floor = if retrying { std.num.max(slice_floor, vm.fuel - 1) } else { slice_floor }
+    // Above `fast_floor` the fuel covers any instruction, so an arm needs no check of its own. The
+    // last unit, when the slice may spend it, goes to `exec`, which charges what an arm charges.
+    let fast_floor = std.num.max(floor, MAX_COST - 1)
+    let w = vm.window()
+    let pc = w.saved_pc(vm)
+    let sp = w.saved_sp(vm)
+    let fuel = vm.fuel
+    // A borrow, since each jump would copy an array it indexes.
+    let ops: view [python.code.Op; 512] = OPS
+    loop {
+        // The compiler gives each arm its own jump to the next one, which needs a loop with no
+        // branch before the `match`. So the fuel that ran out turns the opcode into `STOP`, and
+        // the slice checks the bounds. `jump_to` checks the alignment, which the arms keep.
+        // `left` is the fuel above `fast_floor + 1`, and wraps below zero when it runs out.
+        let left = fuel.wrapping_sub(fast_floor + 1)
+        while true {
+            let word = w.word(vm, pc)
+            let arg = word >> 32
+            let stop = left >> 55 & OUT_OF_FUEL
+            let op: python.code.Op = ops[word & 0xFF | stop]
+            match op {
+                .Nop => {
+                    pc += 8
+                    left = left.wrapping_sub(1)
+                },
+                .PopTop => {
+                    sp = sp.wrapping_sub(1)
+                    pc += 8
+                    left = left.wrapping_sub(1)
+                },
+                .Copy => {
+                    let v = w.at(vm, sp.wrapping_sub(arg))
+                    w.put(mut vm, sp, v)
+                    sp += 1
+                    pc += 8
+                    left = left.wrapping_sub(1)
+                },
+                .Swap => {
+                    let top = w.at(vm, sp.wrapping_sub(1))
+                    let v = w.at(vm, sp.wrapping_sub(arg))
+                    w.put(mut vm, sp.wrapping_sub(1), v)
+                    w.put(mut vm, sp.wrapping_sub(arg), top)
+                    pc += 8
+                    left = left.wrapping_sub(1)
+                },
+                .LoadConst => {
+                    let v = w.literal(vm, arg)
+                    w.put(mut vm, sp, v)
+                    sp += 1
+                    pc += 8
+                    left = left.wrapping_sub(1)
+                },
+                .LoadFast => {
+                    let v = w.at(vm, arg)
+                    if v == EMPTY { break }
+                    w.put(mut vm, sp, v)
+                    sp += 1
+                    pc += 8
+                    left = left.wrapping_sub(1)
+                },
+                .StoreFast => {
+                    sp = sp.wrapping_sub(1)
+                    let v = w.at(vm, sp)
+                    w.put(mut vm, arg, v)
+                    pc += 8
+                    left = left.wrapping_sub(1)
+                },
+                .LoadDeref => {
+                    let cell = w.at(vm, arg)
+                    if !cell.is_ref() { break }
+                    let v = vm.heap.at(vm.cell_values(Vm.ref_of(cell)), 0)
+                    if v == EMPTY { break }
+                    w.put(mut vm, sp, v)
+                    sp += 1
+                    pc += 8
+                    left = left.wrapping_sub(1)
+                },
+                .StoreDeref => {
+                    let cell = w.at(vm, arg)
+                    if !cell.is_ref() { break }
+                    sp = sp.wrapping_sub(1)
+                    let v = w.at(vm, sp)
+                    vm.heap.put(vm.cell_values(Vm.ref_of(cell)), 0, v)
+                    pc += 8
+                    left = left.wrapping_sub(1)
+                },
+                .Jump => {
+                    pc = jump_to(arg)
+                    left = left.wrapping_sub(1)
+                },
+                .PopJumpIfFalse | .PopJumpIfTrue => {
+                    let v = w.at(vm, sp.wrapping_sub(1))
+                    let truth = if v == TRUE { true } else if v == FALSE { false } else {
+                        let .Some(t) = python.num_fast.truth(v) else { break }
+                        t
+                    }
+                    sp = sp.wrapping_sub(1)
+                    pc = if truth == (op == .PopJumpIfTrue) { jump_to(arg) } else { pc + 8 }
+                    left = left.wrapping_sub(1)
+                },
+                .PopJumpIfNone | .PopJumpIfNotNone => {
+                    sp = sp.wrapping_sub(1)
+                    let is_none = w.at(vm, sp) == NONE
+                    pc = if is_none == (op == .PopJumpIfNone) { jump_to(arg) } else { pc + 8 }
+                    left = left.wrapping_sub(1)
+                },
+                .IsOp => {
+                    let a = w.at(vm, sp.wrapping_sub(2))
+                    let b = w.at(vm, sp.wrapping_sub(1))
+                    if !has_identity(a) || !has_identity(b) { break }
+                    sp = sp.wrapping_sub(1)
+                    w.put(mut vm, sp.wrapping_sub(1), boolean((a == b) != (arg == 1)))
+                    pc += 8
+                    left = left.wrapping_sub(1)
+                },
+                .BinaryOp | .InplaceOp => {
+                    let a = w.at(vm, sp.wrapping_sub(2))
+                    let b = w.at(vm, sp.wrapping_sub(1))
+                    let operator = BIN_OPS[arg & 0xFF]
+                    let answer = if python.num_fast.both_small(a, b) {
+                        python.num_fast.int_binary(operator, python.num_fast.small_bits(a), python.num_fast.small_bits(b))
+                    } else if a.is_float() && b.is_float() {
+                        python.num_fast.float_binary(operator, a.as_float(), b.as_float())
+                    } else {
+                        python.num_fast.mixed_binary(operator, a, b)
+                    }
+                    let .Some(v) = answer else { break }
+                    sp = sp.wrapping_sub(1)
+                    w.put(mut vm, sp.wrapping_sub(1), v)
+                    pc += 8
+                    left = left.wrapping_sub(2)
+                    // So does the store of the result in a local.
+                    let next = w.word(vm, pc)
+                    if left >> 63 == 0 && next & 0xFF == STORE_FAST {
+                        sp = sp.wrapping_sub(1)
+                        w.put(mut vm, next >> 32, v)
+                        pc += 8
+                        left = left.wrapping_sub(1)
+                    }
+                },
+                .CompareOp => {
+                    let a = w.at(vm, sp.wrapping_sub(2))
+                    let b = w.at(vm, sp.wrapping_sub(1))
+                    let .Some(holds) = python.num_fast.compare(CMP_OPS[arg & 0xFF], a, b) else { break }
+                    sp = sp.wrapping_sub(1)
+                    w.put(mut vm, sp.wrapping_sub(1), boolean(holds))
+                    pc += 8
+                    left = left.wrapping_sub(2)
+                    // A jump that tests the answer runs with it when the fuel covers both.
+                    let next = w.word(vm, pc)
+                    let follow = next & 0xFF
+                    if left >> 63 == 0 && (follow == JUMP_IF_FALSE || follow == JUMP_IF_TRUE) {
+                        sp = sp.wrapping_sub(1)
+                        pc = if holds == (follow == JUMP_IF_TRUE) { jump_to(next >> 32) } else { pc + 8 }
+                        left = left.wrapping_sub(1)
+                    }
+                },
+                .UnaryOp => {
+                    let v = w.at(vm, sp.wrapping_sub(1))
+                    let .Some(r) = python.num_fast.unary(python.code.unary_op_at(arg.to_u8().to_u32()), v) else { break }
+                    w.put(mut vm, sp.wrapping_sub(1), r)
+                    pc += 8
+                    left = left.wrapping_sub(2)
+                },
+                .ContainsOp => {
+                    let container = w.at(vm, sp.wrapping_sub(1))
+                    let item = w.at(vm, sp.wrapping_sub(2))
+                    let .Some(found) = vm.quick_contains(container, item) else { break }
+                    sp = sp.wrapping_sub(1)
+                    w.put(mut vm, sp.wrapping_sub(1), boolean(found != (arg == 1)))
+                    pc += 8
+                    left = left.wrapping_sub(2)
+                },
+                .LoadGlobal | .LoadName => {
+                    let globals = w.at(vm, F_GLOBALS.to_u64())
+                    if op == .LoadName && !w.names_are_globals(vm, globals) { break }
+                    let .Some(v) = vm.cached_global(Vm.ref_of(globals), w.owner, pc.to_u32()) else { break }
+                    w.put(mut vm, sp, v)
+                    sp += 1
+                    pc += 8
+                    left = left.wrapping_sub(1)
+                },
+                .StoreGlobal | .StoreName => {
+                    let globals = w.at(vm, F_GLOBALS.to_u64())
+                    if op == .StoreName && !w.names_are_globals(vm, globals) { break }
+                    let .Some(slot) = vm.cached_slot(Vm.ref_of(globals), w.owner, pc.to_u32()) else { break }
+                    sp = sp.wrapping_sub(1)
+                    vm.heap.put_value(slot, w.at(vm, sp))
+                    pc += 8
+                    left = left.wrapping_sub(1)
+                },
+                .LoadAttr => {
+                    let o = w.at(vm, sp.wrapping_sub(1))
+                    let .Some(v) = vm.cached_attr(o, w.owner, pc.to_u32()) else { break }
+                    w.put(mut vm, sp.wrapping_sub(1), v)
+                    pc += 8
+                    left = left.wrapping_sub(2)
+                },
+                .StoreAttr => {
+                    let o = w.at(vm, sp.wrapping_sub(1))
+                    let .Some(slot) = vm.cached_store(o, w.owner, pc.to_u32()) else { break }
+                    sp = sp.wrapping_sub(2)
+                    vm.heap.put_value(slot, w.at(vm, sp))
+                    pc += 8
+                    left = left.wrapping_sub(2)
+                },
+                .LoadMethod => {
+                    let o = w.at(vm, sp.wrapping_sub(1))
+                    let .Some(found) = vm.cached_method(o, w.owner, pc.to_u32()) else { break }
+                    w.put(mut vm, sp.wrapping_sub(1), found.method)
+                    w.put(mut vm, sp, found.receiver)
+                    sp += 1
+                    pc += 8
+                    // A module's attribute costs a unit more, as `object.getAttr` charges it.
+                    left = left.wrapping_sub(if found.receiver == EMPTY { 2 } else { 1 })
+                },
+                .BinarySubscr => {
+                    let o = w.at(vm, sp.wrapping_sub(2))
+                    let k = w.at(vm, sp.wrapping_sub(1))
+                    let .Some(slot) = vm.item_slot(o, k, false) else { break }
+                    sp = sp.wrapping_sub(1)
+                    w.put(mut vm, sp.wrapping_sub(1), vm.heap.value(slot))
+                    pc += 8
+                    left = left.wrapping_sub(2)
+                },
+                .StoreSubscr => {
+                    let o = w.at(vm, sp.wrapping_sub(2))
+                    let k = w.at(vm, sp.wrapping_sub(1))
+                    let .Some(slot) = vm.item_slot(o, k, true) else { break }
+                    sp = sp.wrapping_sub(3)
+                    vm.heap.put_value(slot, w.at(vm, sp))
+                    pc += 8
+                    left = left.wrapping_sub(2)
+                },
+                .ListAppend => {
+                    if !vm.append_in_place(w.at(vm, sp.wrapping_sub(1 + arg)), w.at(vm, sp.wrapping_sub(1))) { break }
+                    sp = sp.wrapping_sub(1)
+                    pc += 8
+                    left = left.wrapping_sub(1)
+                },
+                .BuildTuple => {
+                    if arg == 0 { break }
+                    let items = w.range(sp.wrapping_sub(arg), sp)
+                    let .Some(t) = vm.heap.try_bump(.Tuple, vm.class(.Tuple), HEADER_SIZE + items.n * 8) else { break }
+                    vm.copy_values(vm.cell_values(t), items)
+                    sp = sp - arg + 1
+                    w.put(mut vm, sp - 1, Vm.make_ref(t))
+                    pc += 8
+                    left = left.wrapping_sub(1)
+                },
+                .UnpackSequence => {
+                    // The items replace the sequence, the first on top, as `unpack` pushes them.
+                    let .Some(items) = vm.exact_items(w.at(vm, sp.wrapping_sub(1)), true) else { break }
+                    if items.n.to_u64() != arg { break }
+                    sp = sp.wrapping_sub(1)
+                    let i = items.n
+                    while i != 0 {
+                        i -= 1
+                        w.put(mut vm, sp, vm.heap.at(items, i))
+                        sp += 1
+                    }
+                    pc += 8
+                    left = left.wrapping_sub(1)
+                },
+                .ForIter => {
+                    let .Some(v) = vm.next_item(w.at(vm, sp.wrapping_sub(1))) else { break }
+                    left = left.wrapping_sub(2)
+                    if v == EMPTY {
+                        sp = sp.wrapping_sub(1)
+                        pc = jump_to(arg)
+                        continue
+                    }
+                    w.put(mut vm, sp, v)
+                    sp += 1
+                    pc += 8
+                },
+                .Call | .CallMethod => {
+                    let method = op == .CallMethod
+                    let base = sp.wrapping_sub(arg + if method { 2 } else { 1 })
+                    let callee = w.at(vm, base)
+                    if !callee.is_ref() || vm.depth >= vm.recursion_limit { break }
+                    let first = if method && w.at(vm, base + 1) == EMPTY { base + 2 } else { base + 1 }
+                    let target = Vm.ref_of(callee)
+                    let kind = vm.heap.kind(target)
+                    if kind == .Function {
+                        let .Some(next) = vm.enter_function(w, target, w.range(first, sp), base, pc + 8) else { break }
+                        w = next
+                        sp = w.stack.to_u64()
+                        pc = 0
+                        left = left.wrapping_sub(1)
+                        continue
+                    }
+                    if kind == .Native {
+                        let .Some(n) = vm.quick_len(target, w.range(first, sp)) else { break }
+                        w.put(mut vm, base, n)
+                        sp = base + 1
+                        pc += 8
+                        left = left.wrapping_sub(2)
+                        continue
+                    }
+                    if kind != .Class || method { break }
+                    if arg == 1 && target == vm.class(.Type) {
+                        // `type(x)` needs no lookup, as `call.callClassInner` answers it.
+                        w.put(mut vm, base, Vm.make_ref(python.object.class_of(vm, w.at(vm, base + 1))))
+                        sp = base + 1
+                        pc += 8
+                        left = left.wrapping_sub(1)
+                        continue
+                    }
+                    if !vm.enter_init(w, target, base, pc, sp) { break }
+                    w = vm.window()
+                    pc = 0
+                    sp = w.stack.to_u64()
+                    left = left.wrapping_sub(2)
+                },
+                .ReturnValue | .ReturnConst => {
+                    let v = if op == .ReturnValue { w.at(vm, sp.wrapping_sub(1)) } else { w.literal(vm, arg) }
+                    let replaced: u64 = 0
+                    let .Some(result) = vm.leave(w, v, mut replaced) else { break }
+                    w = vm.window()
+                    pc = w.saved_pc(vm)
+                    sp = w.saved_sp(vm) - replaced
+                    w.put(mut vm, sp, result)
+                    sp += 1
+                    left = left.wrapping_sub(1)
+                },
+                .YieldValue => {
+                    let .Some(v) = vm.suspend(w, pc, sp) else { break }
+                    w = vm.window()
+                    pc = w.saved_pc(vm)
+                    sp = w.saved_sp(vm)
+                    w.put(mut vm, sp, v)
+                    sp += 1
+                    left = left.wrapping_sub(1)
+                },
+                _ => break,
+            }
+        }
+        fuel = left.wrapping_add(fast_floor + 1)
+        // The slice ended, or an arm declined the instruction.
+        if fuel <= floor { break }
+        assert pc % 8 == 0
+        let word = w.word(vm, pc)
+        let arg = (word >> 32).to_u32()
+        let op: python.code.Op = OPS[word & 0xFF]
+        if fuel > fast_floor {
+            match vm.framed(op, w, pc, sp, arg) {
+                0 => {},
+                cost => {
+                    fuel -= cost
+                    w = vm.window()
+                    pc = w.saved_pc(vm)
+                    sp = w.saved_sp(vm)
+                    continue
+                },
+            }
+            if op == .BuildSlice && fuel >= fast_floor + SLICE_COST {
+                if vm.quick_slice(w, pc, sp, arg.to_u64()) is .Some(top) {
+                    fuel -= SLICE_COST
+                    pc += 16
+                    sp = top
+                    continue
+                }
+            }
+            if op == .Call && fuel >= fast_floor + SUPER_COST {
+                if arg == 0 && vm.quick_super(w, pc, sp) {
+                    fuel -= SUPER_COST
+                    pc += 16
+                    sp += 1
+                    continue
+                }
+            }
+        }
+        let frame = vm.roots.frame
+        w.save(mut vm, pc, sp)
+        vm.begin()
+        vm.fuel = fuel - 1
+        match try vm.exec(frame, w.owner, op, arg, pc.to_u32(), pc.to_u32() + 8) {
+            .Ok(_) => {},
+            .Err(e) => fail vm.refund(e, fuel),
+        }
+        if vm.host.log.len() != 0 { vm.end_exchange() }
+        fuel = vm.fuel
+        vm.retry_after_gc = false
+        if vm.done.is_some() || vm.unwinding || vm.throw_into != NONE { return }
+        if vm.switch_pending || vm.trace_set { return }
+        if vm.roots.frame != frame { w = vm.window() }
+        pc = w.saved_pc(vm)
+        sp = w.saved_sp(vm)
+    }
+    vm.fuel = fuel
+    w.save(mut vm, pc, sp)
+    if retrying { vm.retry_after_gc = false }
+}

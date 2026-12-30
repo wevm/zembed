@@ -21,6 +21,7 @@ pub fn frexp(x: f64) -> (f64, i32) {
     frexp_normal(x)
 }
 
+@inline
 priv fn frexp_normal(x: f64) -> (f64, i32) {
     let bits = x.to_bits()
     let e = (bits >> 52 & 0x7FF).to_i32()
@@ -132,6 +133,7 @@ priv fn hypot_fused(x: f64, y: f64) -> f64 {
 }
 
 /// Whether `y` is an odd integer. Each float of at least 2^53 is even.
+@inline
 priv fn is_odd(y: f64) -> bool {
     if y.abs() >= 9007199254740992.0 || y.trunc() != y { return false }
     y.to_i64() & 1 == 1
@@ -193,6 +195,7 @@ pub fn pow(x: f64, y: f64) -> f64 {
 }
 
 /// `pow(-0.0, y)` for a finite `y` other than zero and one.
+@inline
 priv fn pow_zero(y: f64) -> f64 {
     if y == 1.0 { return -0.0 }
     if y > 0.0 { return if is_odd(y) { -0.0 } else { 0.0 } }
@@ -239,6 +242,7 @@ pub fn atan(x: f64) -> f64 {
     if negative { -angle } else { angle }
 }
 
+@inline
 priv fn with_sign(negative: bool, x: f64) -> f64 { if negative { -x } else { x } }
 
 const PI_LO: f64 = 1.2246467991473531772e-16

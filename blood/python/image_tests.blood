@@ -22,7 +22,7 @@ test "a restored machine writes the image it came from" {
     assert python.gc.verify(vm)
     let again = write(vm)
     assert again.len() == image.len()
-    assert std.bytes.eq(again, image)
+    assert again == image
 }
 
 test "the key and the count of natives are those of the recorded image" {

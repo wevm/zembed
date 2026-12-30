@@ -6,30 +6,10 @@
 // rest of the builtins in Python.
 namespace python.builtins
 
-const OBJECT: [python.Cls; 1] = [.Object]
-
-const NO_BASES: [python.Cls; 0] = []
-const INT_BASE: [python.Cls; 1] = [.Int]
-const TUPLE_BASE: [python.Cls; 1] = [.Tuple]
-const BASE_EXCEPTION_BASE: [python.Cls; 1] = [.BaseException]
-const ARITHMETIC_ERROR_BASE: [python.Cls; 1] = [.ArithmeticError]
-const BASE_EXCEPTION_GROUP_EXCEPTION_BASE: [python.Cls; 2] = [.BaseExceptionGroup, .Exception]
-const IMPORT_ERROR_BASE: [python.Cls; 1] = [.ImportError]
-const LOOKUP_ERROR_BASE: [python.Cls; 1] = [.LookupError]
-const NAME_ERROR_BASE: [python.Cls; 1] = [.NameError]
-const OS_ERROR_BASE: [python.Cls; 1] = [.OSError]
-const CONNECTION_ERROR_BASE: [python.Cls; 1] = [.ConnectionError]
-const SYNTAX_ERROR_BASE: [python.Cls; 1] = [.SyntaxError]
-const RUNTIME_ERROR_BASE: [python.Cls; 1] = [.RuntimeError]
-const INDENTATION_ERROR_BASE: [python.Cls; 1] = [.IndentationError]
-const VALUE_ERROR_BASE: [python.Cls; 1] = [.ValueError]
-const UNICODE_ERROR_BASE: [python.Cls; 1] = [.UnicodeError]
-const WARNING_BASE: [python.Cls; 1] = [.Warning]
-const EXCEPTION_BASE: [python.Cls; 1] = [.Exception]
-
+/// A builtin class.
 struct Spec {
     name: str
-    bases: Vec<python.Cls>
+    base: python.Cls = .Object
     kind: python.Kind = .Instance
     /// Subclasses are refused, as CPython refuses them for `bool` and `function`.
     final: bool = true
@@ -37,95 +17,100 @@ struct Spec {
     public: bool = false
 }
 
+/// A public class that subclasses may extend.
+priv fn open(move name: str, kind: python.Kind) -> Spec { Spec { name, kind, final: false, public: true } }
+
+/// A class that only the machine makes instances of.
+priv fn sealed(move name: str, kind: python.Kind) -> Spec { Spec { name, kind } }
+
 priv fn spec(c: python.Cls) -> Spec {
     match c {
-        .Object => Spec { name: "object", bases: NO_BASES.to_vec(), final: false, public: true },
-        .Type => Spec { name: "type", bases: OBJECT.to_vec(), kind: .Class, final: false, public: true },
-        .Int => Spec { name: "int", bases: OBJECT.to_vec(), kind: .Boxed, final: false, public: true },
-        .Bool => Spec { name: "bool", bases: INT_BASE.to_vec(), kind: .Boxed, public: true },
-        .Float => Spec { name: "float", bases: OBJECT.to_vec(), kind: .Boxed, final: false, public: true },
-        .Complex => Spec { name: "complex", bases: OBJECT.to_vec(), kind: .Complex, final: false, public: true },
-        .Str => Spec { name: "str", bases: OBJECT.to_vec(), kind: .Boxed, final: false, public: true },
-        .Bytes => Spec { name: "bytes", bases: OBJECT.to_vec(), kind: .Boxed, final: false, public: true },
-        .Bytearray => Spec { name: "bytearray", bases: OBJECT.to_vec(), kind: .Bytearray, final: false, public: true },
-        .List => Spec { name: "list", bases: OBJECT.to_vec(), kind: .List, final: false, public: true },
-        .Tuple => Spec { name: "tuple", bases: OBJECT.to_vec(), kind: .Tuple, final: false, public: true },
-        .Dict => Spec { name: "dict", bases: OBJECT.to_vec(), kind: .Dict, final: false, public: true },
-        .Set => Spec { name: "set", bases: OBJECT.to_vec(), kind: .Set, final: false, public: true },
-        .Frozenset => Spec { name: "frozenset", bases: OBJECT.to_vec(), kind: .Frozenset, final: false, public: true },
-        .NoneType => Spec { name: "NoneType", bases: OBJECT.to_vec() },
-        .NotImplementedType => Spec { name: "NotImplementedType", bases: OBJECT.to_vec() },
-        .Ellipsis => Spec { name: "ellipsis", bases: OBJECT.to_vec() },
-        .Function => Spec { name: "function", bases: OBJECT.to_vec(), kind: .Function },
-        .BuiltinFunction => Spec { name: "builtin_function_or_method", bases: OBJECT.to_vec(), kind: .Native },
-        .Method => Spec { name: "method", bases: OBJECT.to_vec(), kind: .Method },
-        .Module => Spec { name: "module", bases: OBJECT.to_vec(), kind: .Module, final: false },
-        .Code => Spec { name: "code", bases: OBJECT.to_vec(), kind: .Code },
-        .Cell => Spec { name: "cell", bases: OBJECT.to_vec(), kind: .Cell },
-        .Frame => Spec { name: "frame", bases: OBJECT.to_vec(), kind: .Frame },
-        .Generator => Spec { name: "generator", bases: OBJECT.to_vec(), kind: .Generator },
-        .Coroutine => Spec { name: "coroutine", bases: OBJECT.to_vec(), kind: .Generator },
-        .AsyncGenerator => Spec { name: "async_generator", bases: OBJECT.to_vec(), kind: .Generator },
-        .AsyncGenWrapped => Spec { name: "async_generator_wrapped_value", bases: TUPLE_BASE.to_vec(), kind: .Tuple },
-        .Range => Spec { name: "range", bases: OBJECT.to_vec(), kind: .Range, public: true },
-        .Slice => Spec { name: "slice", bases: OBJECT.to_vec(), kind: .Slice, public: true },
-        .Property => Spec { name: "property", bases: OBJECT.to_vec(), kind: .Property, final: false, public: true },
-        .Staticmethod => Spec {
-            name: "staticmethod", bases: OBJECT.to_vec(), kind: .Staticmethod, final: false, public: true,
-        },
-        .Classmethod => Spec {
-            name: "classmethod", bases: OBJECT.to_vec(), kind: .Classmethod, final: false, public: true,
-        },
-        .Super => Spec { name: "super", bases: OBJECT.to_vec(), kind: .Super, final: false, public: true },
-        .Iterator => Spec { name: "iterator", bases: OBJECT.to_vec(), kind: .Iterator },
-        .DictKeys => Spec { name: "dict_keys", bases: OBJECT.to_vec(), kind: .View },
-        .DictValues => Spec { name: "dict_values", bases: OBJECT.to_vec(), kind: .View },
-        .DictItems => Spec { name: "dict_items", bases: OBJECT.to_vec(), kind: .View },
-        .Traceback => Spec { name: "traceback", bases: OBJECT.to_vec(), kind: .Tuple },
-        .Memoryview => Spec { name: "memoryview", bases: OBJECT.to_vec(), kind: .Memoryview, public: true },
-        .ListIterator => Spec { name: "list_iterator", bases: OBJECT.to_vec(), kind: .Iterator },
-        .TupleIterator => Spec { name: "tuple_iterator", bases: OBJECT.to_vec(), kind: .Iterator },
-        .StrIterator => Spec { name: "str_ascii_iterator", bases: OBJECT.to_vec(), kind: .Iterator },
-        .BytesIterator => Spec { name: "bytes_iterator", bases: OBJECT.to_vec(), kind: .Iterator },
-        .RangeIterator => Spec { name: "range_iterator", bases: OBJECT.to_vec(), kind: .Iterator },
-        .DictKeyiterator => Spec { name: "dict_keyiterator", bases: OBJECT.to_vec(), kind: .Iterator },
-        .DictValueiterator => Spec { name: "dict_valueiterator", bases: OBJECT.to_vec(), kind: .Iterator },
-        .DictItemiterator => Spec { name: "dict_itemiterator", bases: OBJECT.to_vec(), kind: .Iterator },
-        .SetIterator => Spec { name: "set_iterator", bases: OBJECT.to_vec(), kind: .Iterator },
-        .ListReverseiterator => Spec { name: "list_reverseiterator", bases: OBJECT.to_vec(), kind: .Iterator },
-        .Enumerate => Spec { name: "enumerate", bases: OBJECT.to_vec(), kind: .Iterator, final: false, public: true },
-        .MethodDescriptor => Spec { name: "method_descriptor", bases: OBJECT.to_vec(), kind: .Native },
-        .MemberDescriptor => Spec { name: "member_descriptor", bases: OBJECT.to_vec() },
-        .GetsetDescriptor => Spec { name: "getset_descriptor", bases: OBJECT.to_vec(), kind: .Property },
-        _ => exception_spec(c),
+        .Object => open("object", .Instance),
+        .Type => open("type", .Class),
+        .Int => open("int", .Boxed),
+        .Bool => Spec { name: "bool", base: .Int, kind: .Boxed, public: true },
+        .Float => open("float", .Boxed),
+        .Complex => open("complex", .Complex),
+        .Str => open("str", .Boxed),
+        .Bytes => open("bytes", .Boxed),
+        .Bytearray => open("bytearray", .Bytearray),
+        .List => open("list", .List),
+        .Tuple => open("tuple", .Tuple),
+        .Dict => open("dict", .Dict),
+        .Set => open("set", .Set),
+        .Frozenset => open("frozenset", .Frozenset),
+        .NoneType => sealed("NoneType", .Instance),
+        .NotImplementedType => sealed("NotImplementedType", .Instance),
+        .Ellipsis => sealed("ellipsis", .Instance),
+        .Function => sealed("function", .Function),
+        .BuiltinFunction => sealed("builtin_function_or_method", .Native),
+        .Method => sealed("method", .Method),
+        .Module => Spec { name: "module", kind: .Module, final: false },
+        .Code => sealed("code", .Code),
+        .Cell => sealed("cell", .Cell),
+        .Frame => sealed("frame", .Frame),
+        .Generator => sealed("generator", .Generator),
+        .Coroutine => sealed("coroutine", .Generator),
+        .AsyncGenerator => sealed("async_generator", .Generator),
+        .AsyncGenWrapped => Spec { name: "async_generator_wrapped_value", base: .Tuple, kind: .Tuple },
+        .Range => Spec { name: "range", kind: .Range, public: true },
+        .Slice => Spec { name: "slice", kind: .Slice, public: true },
+        .Property => open("property", .Property),
+        .Staticmethod => open("staticmethod", .Staticmethod),
+        .Classmethod => open("classmethod", .Classmethod),
+        .Super => open("super", .Super),
+        .Iterator => sealed("iterator", .Iterator),
+        .DictKeys => sealed("dict_keys", .View),
+        .DictValues => sealed("dict_values", .View),
+        .DictItems => sealed("dict_items", .View),
+        .Traceback => sealed("traceback", .Tuple),
+        .Memoryview => Spec { name: "memoryview", kind: .Memoryview, public: true },
+        .ListIterator => sealed("list_iterator", .Iterator),
+        .TupleIterator => sealed("tuple_iterator", .Iterator),
+        .StrIterator => sealed("str_ascii_iterator", .Iterator),
+        .BytesIterator => sealed("bytes_iterator", .Iterator),
+        .RangeIterator => sealed("range_iterator", .Iterator),
+        .DictKeyiterator => sealed("dict_keyiterator", .Iterator),
+        .DictValueiterator => sealed("dict_valueiterator", .Iterator),
+        .DictItemiterator => sealed("dict_itemiterator", .Iterator),
+        .SetIterator => sealed("set_iterator", .Iterator),
+        .ListReverseiterator => sealed("list_reverseiterator", .Iterator),
+        .Enumerate => open("enumerate", .Iterator),
+        .MethodDescriptor => sealed("method_descriptor", .Native),
+        .MemberDescriptor => sealed("member_descriptor", .Instance),
+        .GetsetDescriptor => sealed("getset_descriptor", .Property),
+        _ => Spec { name: c.name(), base: exception_base(c), kind: .Exception, final: false, public: true },
     }
 }
 
-priv fn exception_spec(c: python.Cls) -> Spec {
-    let bases = match c {
-        .BaseException => OBJECT.to_vec(),
-        .BaseExceptionGroup | .GeneratorExit | .KeyboardInterrupt | .SystemExit | .Exception => BASE_EXCEPTION_BASE.to_vec(),
-        .FloatingPointError | .OverflowError | .ZeroDivisionError => ARITHMETIC_ERROR_BASE.to_vec(),
-        .ExceptionGroup => BASE_EXCEPTION_GROUP_EXCEPTION_BASE.to_vec(),
-        .ModuleNotFoundError | .ImportCycleError => IMPORT_ERROR_BASE.to_vec(),
-        .IndexError | .KeyError => LOOKUP_ERROR_BASE.to_vec(),
-        .UnboundLocalError => NAME_ERROR_BASE.to_vec(),
-        .FileExistsError | .FileNotFoundError | .IsADirectoryError | .NotADirectoryError | .PermissionError | .TimeoutError => OS_ERROR_BASE.to_vec(),
-        .BlockingIOError | .ChildProcessError | .InterruptedError | .ProcessLookupError | .ConnectionError => OS_ERROR_BASE.to_vec(),
-        .BrokenPipeError | .ConnectionAbortedError | .ConnectionRefusedError | .ConnectionResetError => CONNECTION_ERROR_BASE.to_vec(),
-        .IncompleteInputError => SYNTAX_ERROR_BASE.to_vec(),
-        .NotImplementedError | .RecursionError | .PythonFinalizationError => RUNTIME_ERROR_BASE.to_vec(),
-        .IndentationError => SYNTAX_ERROR_BASE.to_vec(),
-        .TabError => INDENTATION_ERROR_BASE.to_vec(),
-        .UnicodeError => VALUE_ERROR_BASE.to_vec(),
-        .UnicodeDecodeError | .UnicodeEncodeError | .UnicodeTranslateError => UNICODE_ERROR_BASE.to_vec(),
-        .BytesWarning | .DeprecationWarning | .EncodingWarning | .FutureWarning | .ImportWarning | .PendingDeprecationWarning | .ResourceWarning | .RuntimeWarning | .SyntaxWarning | .UnicodeWarning | .UserWarning => WARNING_BASE.to_vec(),
-        _ => EXCEPTION_BASE.to_vec(),
+/// The first base of an exception. `ExceptionGroup` has `Exception` as its second.
+priv fn exception_base(c: python.Cls) -> python.Cls {
+    match c {
+        .BaseException => .Object,
+        .BaseExceptionGroup | .GeneratorExit | .KeyboardInterrupt | .SystemExit | .Exception => .BaseException,
+        .FloatingPointError | .OverflowError | .ZeroDivisionError => .ArithmeticError,
+        .ExceptionGroup => .BaseExceptionGroup,
+        .ModuleNotFoundError | .ImportCycleError => .ImportError,
+        .IndexError | .KeyError => .LookupError,
+        .UnboundLocalError => .NameError,
+        .FileExistsError | .FileNotFoundError | .IsADirectoryError | .NotADirectoryError |
+        .PermissionError | .TimeoutError => .OSError,
+        .BlockingIOError | .ChildProcessError | .InterruptedError | .ProcessLookupError | .ConnectionError => .OSError,
+        .BrokenPipeError | .ConnectionAbortedError | .ConnectionRefusedError | .ConnectionResetError => .ConnectionError,
+        .IncompleteInputError => .SyntaxError,
+        .NotImplementedError | .RecursionError | .PythonFinalizationError => .RuntimeError,
+        .IndentationError => .SyntaxError,
+        .TabError => .IndentationError,
+        .UnicodeError => .ValueError,
+        .UnicodeDecodeError | .UnicodeEncodeError | .UnicodeTranslateError => .UnicodeError,
+        .BytesWarning | .DeprecationWarning | .EncodingWarning | .FutureWarning | .ImportWarning |
+        .PendingDeprecationWarning | .ResourceWarning | .RuntimeWarning | .SyntaxWarning |
+        .UnicodeWarning | .UserWarning => .Warning,
+        _ => .Exception,
     }
-    Spec { name: c.name(), bases, kind: .Exception, final: false, public: true }
 }
 
-/// Build the classes, names, natives and modules. The prelude runs separately (`loadPrelude`).
+/// Build the classes, names, natives and modules. The prelude runs separately (`load_prelude`).
 pub fn init(mut vm: python.Vm) fails { python.Error } {
     // Class cells first: strings and dicts need their classes to exist.
     for i in 0..python.CLASS_COUNT {
@@ -134,9 +119,7 @@ pub fn init(mut vm: python.Vm) fails { python.Error } {
     let type_cls = vm.class(.Type)
     for i in 0..python.CLASS_COUNT { vm.heap.set_cls(vm.roots.classes[i], type_cls) }
     // Hashing and lookups read layouts, so they precede the first string.
-    for c in python.CLS_ALL {
-        vm.heap.set(vm.class(c), python.K_LAYOUT, python.int(layout_of(spec(c))))
-    }
+    for c in python.CLS_ALL { vm.heap.set(vm.class(c), python.K_LAYOUT, python.int(layout_of(spec(c)))) }
     vm.roots.interned = python.coll.new_dict(mut vm, 64)?.as_ref()
     vm.roots.empty_str = vm.heap.new_str(vm.class(.Str), b"", 0)?
     for i: u32 in 0..128 {
@@ -149,9 +132,7 @@ pub fn init(mut vm: python.Vm) fails { python.Error } {
         vm.roots.names[i] = python.text.intern(mut vm, n.name())?.as_ref()
     }
     let builtins_name = python.text.intern(mut vm, b"builtins")?
-    for c in python.CLS_ALL {
-        fill_class(mut vm, c, builtins_name)?
-    }
+    for c in python.CLS_ALL { fill_class(mut vm, c, builtins_name)? }
     vm.roots.builtins = python.coll.new_dict(mut vm, 256)?.as_ref()
     vm.roots.sys = python.coll.new_dict(mut vm, 64)?.as_ref()
     vm.roots.prelude = python.coll.new_dict(mut vm, 512)?.as_ref()
@@ -160,69 +141,58 @@ pub fn init(mut vm: python.Vm) fails { python.Error } {
     install_natives(mut vm, native_dict)?
     for c in python.CLS_ALL {
         if spec(c).public {
-            python.coll.dict_set(mut vm, vm.roots.builtins, vm.heap.get(
-                vm.class(c), python.K_NAME,
-            ), python.ref(vm.class(c)))?
+            let name = vm.heap.get(vm.class(c), python.K_NAME)
+            python.coll.dict_set(mut vm, vm.roots.builtins, name, python.ref(vm.class(c)))?
         }
     }
     let b = new_module(mut vm, b"builtins", vm.roots.builtins)?
     let sys = new_module(mut vm, b"sys", vm.roots.sys)?
     let native = new_module(mut vm, b"_native", native_dict)?
-    let item = python.text.intern(mut vm, b"None")?
-    python.coll.dict_set(mut vm, vm.roots.builtins, item, python.NONE)?
-    let item = python.text.intern(mut vm, b"Ellipsis")?
-    python.coll.dict_set(mut vm, vm.roots.builtins, item, python.ELLIPSIS)?
-    let item = python.text.intern(mut vm, b"NotImplemented")?
-    python.coll.dict_set(mut vm, vm.roots.builtins, item, python.NOT_IMPLEMENTED)?
-    let item = python.text.intern(mut vm, b"True")?
-    python.coll.dict_set(mut vm, vm.roots.builtins, item, python.TRUE)?
-    let item = python.text.intern(mut vm, b"False")?
-    python.coll.dict_set(mut vm, vm.roots.builtins, item, python.FALSE)?
+    define(mut vm, vm.roots.builtins, b"None", python.NONE)?
+    define(mut vm, vm.roots.builtins, b"Ellipsis", python.ELLIPSIS)?
+    define(mut vm, vm.roots.builtins, b"NotImplemented", python.NOT_IMPLEMENTED)?
+    define(mut vm, vm.roots.builtins, b"True", python.TRUE)?
+    define(mut vm, vm.roots.builtins, b"False", python.FALSE)?
     python.coll.dict_set(mut vm, vm.roots.builtins, vm.name(.Debug), python.TRUE)?
-    let item = python.text.intern(mut vm, b"modules")?
-    python.coll.dict_set(mut vm, vm.roots.sys, item, python.ref(vm.roots.modules))?
+    define(mut vm, vm.roots.sys, b"modules", python.ref(vm.roots.modules))?
     python.coll.dict_set(mut vm, native_dict, builtins_name, b)?
-    let item = python.text.intern(mut vm, b"sys")?
-    python.coll.dict_set(mut vm, native_dict, item, sys)?
-    let item = python.text.intern(mut vm, b"prelude")?
-    python.coll.dict_set(mut vm, native_dict, item, python.ref(vm.roots.prelude))?
-    let item = python.text.intern(mut vm, b"_native")?
-    python.coll.dict_set(mut vm, vm.roots.modules, item, native)?
+    define(mut vm, native_dict, b"sys", sys)?
+    define(mut vm, native_dict, b"prelude", python.ref(vm.roots.prelude))?
+    define(mut vm, vm.roots.modules, b"_native", native)?
     python.coll.dict_set(mut vm, vm.roots.prelude, vm.name(.Name), builtins_name)?
     python.coll.dict_set(mut vm, vm.roots.prelude, vm.name(.Builtins), b)?
-    let item = python.text.intern(mut vm, b"_native")?
-    python.coll.dict_set(mut vm, vm.roots.prelude, item, native)?
+    define(mut vm, vm.roots.prelude, b"_native", native)?
     let _ = python.text.new_str(mut vm, b"")?
     vm.roots.memory_error = python.object.new_exception(mut vm, vm.class(.MemoryError), python.Vals { at: 0, n: 0 })?
     let rec = python.text.new_str(mut vm, b"maximum recursion depth exceeded")?
-    let value = vm.class(.RecursionError)
-    let args = vm.vals([rec])
-    vm.roots.recursion_error = python.object.new_exception(mut vm, value, args)?
+    vm.roots.recursion_error = python.object.new_exception(mut vm, vm.class(.RecursionError), vm.vals([rec]))?
+}
+
+/// Sets the interned `name` in dict `d`.
+priv fn define(mut vm: python.Vm, d: u32, name: [u8], v: python.Value) fails { python.Error } {
+    let key = python.text.intern(mut vm, name)?
+    python.coll.dict_set(mut vm, d, key, v)?
 }
 
 priv fn fill_class(mut vm: python.Vm, c: python.Cls, module: python.Value) fails { python.Error } {
     let s = spec(c)
     let cls = vm.class(c)
     let name = python.text.intern(mut vm, s.name)?
-    let bases: [python.Value; 2] = [python.NONE; 2]
-    for i: u64 in 0..s.bases.len() {
-        let base = s.bases[i]
-        bases[i] = python.ref(vm.class(base))
-    }
-    let args = vm.vals(bases[..s.bases.len()])
-    let bases_tuple = python.object.new_tuple(mut vm, args)?
+    // Only `object` has no base.
+    let bases = [python.ref(vm.class(s.base)), python.ref(vm.class(.Exception))]
+    let count: u64 = if c == .Object { 0 } else if c == .ExceptionGroup { 2 } else { 1 }
+    let bases_tuple = python.object.new_tuple(mut vm, vm.vals(bases[..count]))?
     let d = python.coll.new_dict(mut vm, 8)?
-    let layout = layout_of(s)
-    let mro = if s.bases.len() == 0 { let args = vm.vals([python.ref(cls)])
-        python.object.new_tuple(mut vm, args)? } else { let args = vm.vals(bases[..s.bases.len()])
-        python.object.compute_mro(mut vm, cls, args)? }
+    let mro = if count == 0 {
+        python.object.new_tuple(mut vm, vm.vals([python.ref(cls)]))?
+    } else { python.object.compute_mro(mut vm, cls, vm.vals(bases[..count]))? }
     let v = vm.heap.values(cls)
     vm.heap.put(v, python.K_NAME, name)
     vm.heap.put(v, python.K_QUALNAME, name)
     vm.heap.put(v, python.K_BASES, bases_tuple)
     vm.heap.put(v, python.K_DICT, d)
     vm.heap.set_flags(d.as_ref(), vm.heap.flags(d.as_ref()) | python.CLASS_DICT)
-    vm.heap.put(v, python.K_LAYOUT, python.int(layout))
+    vm.heap.put(v, python.K_LAYOUT, python.int(layout_of(s)))
     vm.heap.put(v, python.K_MODULE, module)
     vm.heap.put(v, python.K_MRO, mro)
     // `__module__` stays out of the dict, as in CPython, so instances do not see it.
@@ -231,21 +201,13 @@ priv fn fill_class(mut vm: python.Vm, c: python.Cls, module: python.Value) fails
 
 priv fn layout_of(s: Spec) -> i64 {
     let layout: i64 = s.kind.tag().to_u32().to_i64() | python.BUILTIN_CLASS
-    if s.final {
-        layout |= python.FINAL_CLASS
-    }
+    if s.final { layout |= python.FINAL_CLASS }
     // Exceptions and modules keep instance dicts, and sets accept weak references, so a
     // subclass's `__slots__` may not name them again.
     match s.kind {
-        .Exception | .Module => {
-            layout |= python.INSTANCE_DICT
-        },
-        .Set | .Frozenset => {
-            layout |= python.WEAKREFABLE
-        },
-        _ => {
-
-        },
+        .Exception | .Module => layout |= python.INSTANCE_DICT,
+        .Set | .Frozenset => layout |= python.WEAKREFABLE,
+        _ => {},
     }
     layout
 }
@@ -256,8 +218,8 @@ priv fn new_module(mut vm: python.Vm, name: [u8], d: u32) -> python.Value fails 
     let n = python.text.intern(mut vm, name)?
     python.coll.dict_set(mut vm, d, vm.name(.Name), n)?
     python.coll.dict_set(mut vm, d, vm.name(.Doc), python.NONE)?
-    let item = python.text.intern(mut vm, b"")?
-    python.coll.dict_set(mut vm, d, vm.name(.Package), item)?
+    let package = python.text.intern(mut vm, b"")?
+    python.coll.dict_set(mut vm, d, vm.name(.Package), package)?
     python.coll.dict_set(mut vm, d, vm.name(.Spec), python.NONE)?
     python.coll.dict_set(mut vm, d, vm.name(.Loader), python.NONE)?
     python.coll.dict_set(mut vm, vm.roots.modules, n, python.ref(m))?
@@ -302,23 +264,14 @@ priv fn install_natives(mut vm: python.Vm, native_dict: u32) fails { python.Erro
                 let p = vm.heap.alloc_values(.Property, vm.class(.GetsetDescriptor), 5, python.NONE)?
                 vm.heap.set(p, 0, cell)
                 vm.heap.set(p, 4, name)
-                if e.owner is .Class(_) {
-                    vm.heap.set(p, 3, python.ref(vm.class(e.owner.as_class())))
-                }
+                if e.owner is .Class(_) { vm.heap.set(p, 3, python.ref(vm.class(e.owner.as_class()))) }
                 python.ref(p)
             },
-            .Setter => {
-                // The getter entry precedes its setter, so the property exists.
+            .Setter | .Deleter => {
+                // The getter entry precedes both, so the property exists.
                 let p = python.must(python.coll.dict_get(mut vm, d, name)?)
                 assert vm.heap.kind(p.as_ref()) == .Property
-                vm.heap.set(p.as_ref(), 1, cell)
-                continue
-            },
-            .Deleter => {
-                // The getter entry precedes its deleter, so the property exists.
-                let p = python.must(python.coll.dict_get(mut vm, d, name)?)
-                assert vm.heap.kind(p.as_ref()) == .Property
-                vm.heap.set(p.as_ref(), 2, cell)
+                vm.heap.set(p.as_ref(), if e.kind == .Setter { 1 } else { 2 }, cell)
                 continue
             },
         }
@@ -340,13 +293,11 @@ pub fn main_module(mut vm: python.Vm, filename: [u8]) -> python.Value fails { py
     let d = python.coll.new_dict(mut vm, 16)?.as_ref()
     let m = new_module(mut vm, b"__main__", d)?
     python.coll.dict_set(mut vm, d, vm.name(.Package), python.NONE)?
-    let value = vm.name(.Builtins)
-    let t1 = python.text.intern(mut vm, b"builtins")?
-    let t3 = python.must(python.coll.dict_get(mut vm, vm.roots.modules, t1)?)
-    python.coll.dict_set(mut vm, d, value, t3)?
+    let name = python.text.intern(mut vm, b"builtins")?
+    let builtins = python.must(python.coll.dict_get(mut vm, vm.roots.modules, name)?)
+    python.coll.dict_set(mut vm, d, vm.name(.Builtins), builtins)?
     if filename.len() > 0 && filename[0] != '<' {
-        let t4 = python.text.new_str(mut vm, filename)?
-        python.coll.dict_set(mut vm, d, vm.name(.File), t4)?
+        python.coll.dict_set(mut vm, d, vm.name(.File), python.text.new_str(mut vm, filename)?)?
     }
     m
 }

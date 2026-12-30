@@ -1,86 +1,68 @@
 // Ports src/python/coll.zig at 540b43a6.
 //
-// Lists, dicts and sets. A dict keeps insertion order in an entries array, with an index
-// table of `u32` slots once it outgrows `small_cap` entries or deletes one. A smaller dict
-// scans its entries. A set follows CPython's `setobject.c` probe sequence, resize rule and
-// merge paths exactly, since a set's iteration order is its table order.
+// Lists. `dict.blood` holds the dicts of that file, and `set.blood` its sets.
 namespace python.coll
-
-/// The hash as the tables store it: its low 44 bits, sign-extended, so it fits an immediate
-/// and keeps the low bits that pick a slot.
-pub fn fold(h: i64) -> i64 {
-    let bits: u64 = h.to_u64()
-    (bits << 20).to_i64() >> 20
-}
 
 // Lists: [len, array]. The array holds the items and spare capacity.
 
 pub const L_LEN: u32 = 0
 pub const L_ITEMS: u32 = 1
 
-pub fn list_len(vm: python.Vm, l: u32) -> u32 {
-    vm.heap.get(l, L_LEN).as_small().to_u32()
-}
+@inline
+pub fn list_len(vm: python.Vm, l: u32) -> u32 { vm.heap.get(l, L_LEN).as_small().to_u32() }
 
+@inline
 pub fn list_items(vm: python.Vm, l: u32) -> python.Vals {
     let n = list_len(vm, l)
-    if n == 0 {
-        return python.Vals { at: 0, n: 0 }
-    }
+    if n == 0 { return python.NO_VALS }
     vm.heap.values(vm.heap.get(l, L_ITEMS).as_ref()).sub(0, n)
 }
 
+@inline
 pub fn list_capacity(vm: python.Vm, l: u32) -> u32 {
     let a = vm.heap.get(l, L_ITEMS)
-    if a == python.NONE {
-        return 0
-    }
+    if a == python.NONE { return 0 }
     vm.heap.values(a.as_ref()).n
 }
 
 pub fn new_list_cls(
     mut vm: python.Vm, cls: u32, items: python.Vals, extra_dict: bool,
 ) -> python.Value fails { python.Error } {
-    let n: u32 = items.n
-    let arr = if n == 0 { python.NONE } else {
-        let a = vm.heap.alloc_values(.Array, 0, n, python.NONE)?
+    let array = python.NONE
+    if items.n != 0 {
+        let a = vm.heap.alloc_values(.Array, 0, items.n, python.NONE)?
         vm.heap.copy_vals(vm.heap.values(a), items)
-        python.ref(a)
+        array = python.ref(a)
     }
     let l = vm.heap.alloc_values(.List, cls, if extra_dict { 3 } else { 2 }, python.NONE)?
-    vm.heap.set(l, L_LEN, python.int(n.to_i64()))
-    vm.heap.set(l, L_ITEMS, arr)
-    if extra_dict {
-        vm.heap.set_flags(l, vm.heap.flags(l) | python.HAS_DICT)
-    }
+    vm.heap.set(l, L_LEN, python.int(items.n.to_i64()))
+    vm.heap.set(l, L_ITEMS, array)
+    if extra_dict { vm.heap.set_flags(l, vm.heap.flags(l) | python.HAS_DICT) }
     python.ref(l)
 }
 
+@inline
 pub fn new_list(mut vm: python.Vm, items: python.Vals) -> python.Value fails { python.Error } {
     new_list_cls(mut vm, vm.class(.List), items, false)?
 }
 
-/// The capacity `listReserve` gives an array that must hold `need` items, which is less than
+/// The most values an array holds.
+const MOST_ITEMS: u64 = 268_435_455
+
+/// The capacity `list_reserve` gives an array that must hold `need` items, which is less than
 /// `need` only past the largest array the heap holds.
 @inline
 pub fn grown_capacity(need: u32) -> u32 {
-    let grown: u32 = std.num.min(
-        need.to_u64() + (need >> 3).to_u64() + (if need < 9 { 3 } else { 6 }), 268435455,
-    ).to_u32()
-    assert grown <= 268435455
-    grown
+    let spare = (need >> 3) + if need < 9 { 3 } else { 6 }
+    std.num.min(need.to_u64() + spare.to_u64(), MOST_ITEMS).to_u32()
 }
 
 /// Grow the list's array to hold `need` items, following CPython's growth pattern.
 pub fn list_reserve(mut vm: python.Vm, l: u32, need: u32) fails { python.Error } {
     let cap = list_capacity(vm, l)
-    if need <= cap {
-        return
-    }
+    if need <= cap { return }
     let grown = grown_capacity(need)
-    if grown < need {
-        fail .NeedGc
-    }
+    if grown < need { fail .NeedGc }
     let a = vm.heap.alloc_values(.Array, 0, grown, python.NONE)?
     let old = list_items(vm, l)
     vm.heap.copy_vals(vm.heap.values(a).sub(0, old.n), old)
@@ -104,11 +86,9 @@ pub fn list_set_len(mut vm: python.Vm, l: u32, n: u32) {
     vm.heap.set(l, L_LEN, python.int(n.to_i64()))
 }
 
-/// The items of a tuple or list, or null for other kinds.
+/// The items of a tuple or list, or none for other kinds.
 pub fn fast_items(vm: python.Vm, v: python.Value) -> Option<python.Vals> fails { python.Error } {
-    if !v.is_ref() {
-        return .None
-    }
+    if !v.is_ref() { return .None }
     match vm.heap.kind(v.as_ref()) {
         .Tuple => .Some(python.object.tuple_items(vm, v.as_ref())),
         .List => .Some(list_items(vm, v.as_ref())),
@@ -116,12 +96,10 @@ pub fn fast_items(vm: python.Vm, v: python.Value) -> Option<python.Vals> fails {
     }
 }
 
-/// The items of a tuple or list that iteration would yield: null for a subclass whose
+/// The items of a tuple or list that iteration would yield: none for a subclass whose
 /// `__iter__` differs from its base's, as CPython iterates all but an exact tuple or list.
 pub fn iter_items(mut vm: python.Vm, v: python.Value) -> Option<python.Vals> fails { python.Error } {
-    if !v.is_ref() {
-        return .None
-    }
+    if !v.is_ref() { return .None }
     let base = match vm.heap.kind(v.as_ref()) {
         .Tuple => vm.class(.Tuple),
         .List => vm.class(.List),
@@ -132,24 +110,24 @@ pub fn iter_items(mut vm: python.Vm, v: python.Value) -> Option<python.Vals> fai
         let own = python.object.lookup_class(mut vm, cls, vm.name(.Iter))?
         let inherited = python.object.lookup_class(mut vm, base, vm.name(.Iter))?
         assert inherited.is_some()
-        if own.is_none() || python.must(own) != python.must(inherited) {
-            return .None
-        }
+        if own != inherited { return .None }
     }
-    assert v.is_ref()
     fast_items(vm, v)?
 }
 
-priv fn is_exact_dict(vm: python.Vm, v: python.Value) -> bool {
-    v.is_ref() && vm.heap.kind(v.as_ref()) == .Dict && python.object.class_of(vm, v) == vm.class(.Dict)
+@inline
+pub fn is_exact_dict(vm: python.Vm, v: python.Value) -> bool {
+    python.object.is_kind(vm, v, .Dict) && python.object.class_of(vm, v) == vm.class(.Dict)
 }
 
-/// Whether `listExtendValue` copies `v` natively in one step: a tuple or list that iterates
+/// Whether `list_extend_value` copies `v` natively in one step: a tuple or list that iterates
 /// as its base, or an exact dict.
+@inline
 pub fn extends_natively(mut vm: python.Vm, v: python.Value) -> bool fails { python.Error } {
     is_exact_dict(vm, v) || iter_items(mut vm, v)?.is_some()
 }
 
+@inline
 pub fn list_extend_value(
     mut vm: python.Vm, list: python.Value, iterable: python.Value,
 ) -> python.Outcome fails { python.Error } {
@@ -158,6 +136,7 @@ pub fn list_extend_value(
 
 /// Extends a list with the iterable of a `*` unpacking, whose slow path names the unpacking
 /// in its TypeError for a value that is not iterable.
+@inline
 pub fn star_extend_value(
     mut vm: python.Vm, list: python.Value, iterable: python.Value,
 ) -> python.Outcome fails { python.Error } {
@@ -169,14 +148,13 @@ priv fn extend_with(
 ) -> python.Outcome fails { python.Error } {
     let l = list.as_ref()
     if iter_items(mut vm, iterable)? is .Some(items) {
-        if items.n == 0 {
-            return .None
-        }
+        if items.n == 0 { return .None }
         let n = list_len(vm, l)
         list_reserve(mut vm, l, n + items.n)?
+        // A list that extends itself reads its new array.
         let again = python.must(fast_items(vm, iterable)?)
-        let arr = vm.heap.values(vm.heap.get(l, L_ITEMS).as_ref())
-        vm.heap.copy_vals(arr.sub(n, n + again.n), again)
+        let array = vm.heap.values(vm.heap.get(l, L_ITEMS).as_ref())
+        vm.heap.copy_vals(array.sub(n, n + again.n), again)
         vm.heap.set(l, L_LEN, python.int((n + again.n).to_i64()))
         return .None
     }
@@ -184,1335 +162,19 @@ priv fn extend_with(
     // another thread's insert cannot interleave with `list(d)`.
     if is_exact_dict(vm, iterable) {
         let d = iterable.as_ref()
-        if dict_len(vm, d) == 0 {
-            return .None
-        }
-        let n = list_len(vm, l)
-        list_reserve(mut vm, l, n + dict_len(vm, d))?
-        let arr = vm.heap.values(vm.heap.get(l, L_ITEMS).as_ref())
-        let at = n
-        let it = DictIter.init(vm, d)
-        while it.next(vm) is .Some(entry) {
-            vm.heap.put(arr, at, entry.key)
+        if dict_len(vm, d) == 0 { return .None }
+        let at = list_len(vm, l)
+        let end = at + dict_len(vm, d)
+        list_reserve(mut vm, l, end)?
+        let array = vm.heap.values(vm.heap.get(l, L_ITEMS).as_ref())
+        let entries = DictIter.init(vm, d)
+        while entries.next(vm) is .Some(entry) {
+            vm.heap.put(array, at, entry.key)
             at += 1
         }
-        assert at == n + dict_len(vm, d)
+        assert at == end
         vm.heap.set(l, L_LEN, python.int(at.to_i64()))
         return .None
     }
-    let args = vm.vals([list, iterable])
-    vm.prelude_call(helper, args)?
+    vm.prelude_call(helper, vm.vals([list, iterable]))?
 }
-
-// Dicts: [used, entries, index, count]. `entries` holds hash, key and value triples, `count`
-// of them in use counting deleted ones, whose key is `empty`. `index` is a raw cell of `u32`
-// slots: 0 is free, `deleted` a deleted entry, else the entry number plus one.
-
-pub const D_USED: u32 = 0
-pub const D_ENTRIES: u32 = 1
-pub const D_INDEX: u32 = 2
-pub const D_COUNT: u32 = 3
-pub const D_FIELDS: u32 = 4
-
-pub const DELETED: u32 = 0xffffffff
-pub fn dict_len(vm: python.Vm, d: u32) -> u32 {
-    vm.heap.get(d, D_USED).as_small().to_u32()
-}
-
-/// The number of entries appended since the entries array was allocated. A new key raises
-/// it, and a rebuild allocates a new array, so an unchanged pair proves no key was added.
-pub fn dict_count(vm: python.Vm, d: u32) -> u32 {
-    vm.heap.get(d, D_COUNT).as_small().to_u32()
-}
-
-/// The entries array as hash, key and value triples, empty before the first insert.
-pub fn entries(vm: python.Vm, d: u32) -> python.Vals {
-    let e = vm.heap.get(d, D_ENTRIES)
-    if e == python.NONE {
-        return python.Vals { at: 0, n: 0 }
-    }
-    vm.heap.values(e.as_ref())
-}
-
-/// The most entries a dict holds without an index table. Such a dict scans its entries, which
-/// for a few keys costs about what a probe does and saves the table's cell, as 200,000 small
-/// records need. A small dict has no deleted entry before the next insert, which rebuilds it
-/// with an index, so keys of one hash lie in the order a probe chain visits them, and a
-/// Python `__eq__` runs in CPython's order.
-pub const SMALL_CAP: u32 = 5
-/// The first entry at or after `from` whose hash is `hash`, in a dict without an index table,
-/// or null when none of its `count` entries matches.
-priv fn scan_small(vm: python.Vm, e: python.Vals, count: u32, from_: u32, hash: i64) -> Option<u32> {
-    assert count * 3 <= e.n
-    assert count <= SMALL_CAP
-    let at = from_
-    while at < count {
-        if vm.heap.at(e, at * 3 + 1) != python.EMPTY && vm.heap.at(e, at * 3).as_small() == hash {
-            return .Some(at)
-        }
-        at += 1
-    }
-    .None
-}
-
-priv fn slots(vm: python.Vm, d: u32) -> python.Words {
-    let ix = vm.heap.get(d, D_INDEX)
-    if ix == python.NONE {
-        return python.Words { at: 0, n: 0 }
-    }
-    let bytes = vm.heap.data(ix.as_ref())
-    python.Words { at: bytes.at, n: bytes.n / 4 }
-}
-
-pub fn new_dict_cls(
-    mut vm: python.Vm, cls: u32, capacity: u32, extra_dict: bool,
-) -> python.Value fails { python.Error } {
-    let d = vm.heap.alloc_values(.Dict, cls, if extra_dict { D_FIELDS + 1 } else { D_FIELDS }, python.NONE)?
-    vm.heap.set(d, D_USED, python.int(0))
-    vm.heap.set(d, D_COUNT, python.int(0))
-    if extra_dict {
-        vm.heap.set_flags(d, vm.heap.flags(d) | python.HAS_DICT)
-    }
-    if capacity > SMALL_CAP {
-        dict_resize(mut vm, d, capacity)?
-    } else if capacity > 0 {
-        grow_small(mut vm, d, capacity)?
-    }
-    python.ref(d)
-}
-
-/// Give a small dict with a deleted entry the index table of 8 slots that CPython's dict
-/// of that size has, with its entries at `small_cap`. Each entry takes the first free slot of
-/// its probe sequence in order, and a deleted one leaves a dummy, so the next insert reuses
-/// the slot as CPython's `find_empty_slot` does.
-priv fn index_small(mut vm: python.Vm, d: u32) fails { python.Error } {
-    assert slots(vm, d).n == 0
-    if entries(vm, d).n / 3 < SMALL_CAP {
-        grow_small(mut vm, d, SMALL_CAP)?
-    }
-    let ix = vm.heap.new_raw(.Raw, 0, 32)?
-    let table = python.Words { at: vm.heap.data(ix).at, n: 8 }
-    let e = entries(vm, d)
-    let count = dict_count(vm, d)
-    assert count <= SMALL_CAP
-    let i: u32 = 0
-    while i < count {
-        let slot = probe_free(vm, table, vm.heap.at(e, i * 3).as_small())
-        vm.heap.put_word(table, slot, if vm.heap.at(e, i * 3 + 1) == python.EMPTY { DELETED } else { i + 1 })
-        i += 1
-    }
-    vm.heap.set(d, D_INDEX, python.ref(ix))
-}
-
-/// Move the entries of a dict without an index table to an array of `cap` entries, which
-/// keeps each entry's position.
-priv fn grow_small(mut vm: python.Vm, d: u32, cap: u32) fails { python.Error } {
-    assert cap <= SMALL_CAP
-    assert slots(vm, d).n == 0
-    let e = vm.heap.alloc_values(.Array, 0, cap * 3, python.EMPTY)?
-    let old = entries(vm, d)
-    let count = dict_count(vm, d)
-    assert count <= cap
-    vm.heap.copy_vals(vm.heap.values(e).sub(0, count * 3), old.sub(0, count * 3))
-    vm.heap.set(d, D_ENTRIES, python.ref(e))
-}
-
-pub fn new_dict(mut vm: python.Vm, capacity: u32) -> python.Value fails { python.Error } {
-    new_dict_cls(mut vm, vm.class(.Dict), capacity, false)?
-}
-
-// Rebuild the dict with room for `need` live entries, dropping deleted ones.
-priv fn dict_resize(mut vm: python.Vm, d: u32, need: u32) fails { python.Error } {
-    let nslots: u32 = 8
-    while nslots * 2 < need * 3 {
-        nslots *= 2
-    }
-    let cap = nslots * 2 / 3
-    let e = vm.heap.alloc_values(.Array, 0, cap * 3, python.EMPTY)?
-    let ix = vm.heap.new_raw(.Raw, 0, nslots * 4)?
-    let old = entries(vm, d)
-    let count = dict_count(vm, d)
-    let new_entries = vm.heap.values(e)
-    let table = python.Words { at: vm.heap.data(ix).at, n: nslots }
-    let n: u32 = 0
-    let i: u32 = 0
-    while i < count {
-        let key = vm.heap.at(old, i * 3 + 1)
-        if key == python.EMPTY {
-            i += 1
-            continue
-        }
-        vm.heap.put(new_entries, n * 3, vm.heap.at(old, i * 3))
-        vm.heap.put(new_entries, n * 3 + 1, key)
-        vm.heap.put(new_entries, n * 3 + 2, vm.heap.at(old, i * 3 + 2))
-        let hash = vm.heap.at(old, i * 3).as_small()
-        let slot = probe_free(vm, table, hash)
-        vm.heap.put_word(table, slot, n + 1)
-        n += 1
-        i += 1
-    }
-    vm.heap.set(d, D_ENTRIES, python.ref(e))
-    vm.heap.set(d, D_INDEX, python.ref(ix))
-    vm.heap.set(d, D_COUNT, python.int(n.to_i64()))
-}
-
-priv fn probe_free(vm: python.Vm, table: python.Words, hash_in: i64) -> u32 {
-    let hash = fold(hash_in)
-    let mask: u64 = (table.n - 1).to_u64()
-    let perturb: u64 = hash.to_u64()
-    let i: u64 = perturb & mask
-    while vm.heap.word(table, i.to_u32()) != 0 {
-        perturb >>= 5
-        i = i * 5 + perturb + 1 & mask
-    }
-    i.to_u32()
-}
-
-/// The slot a new key takes: the first free or deleted slot along its probe sequence, as
-/// CPython's `find_empty_slot` reuses dummies. A delete and insert of one key, as `del e`
-/// after `except ... as e` runs, then leave the chains no longer.
-priv fn probe_insert(vm: python.Vm, table: python.Words, hash_in: i64) -> u32 {
-    assert table.n != 0
-    assert table.n.popcount() == 1
-    let hash = fold(hash_in)
-    let mask: u64 = (table.n - 1).to_u64()
-    let perturb: u64 = hash.to_u64()
-    let i: u64 = perturb & mask
-    while vm.heap.word(table, i.to_u32()) != 0 && vm.heap.word(table, i.to_u32()) != DELETED {
-        perturb >>= 5
-        i = i * 5 + perturb + 1 & mask
-    }
-    i.to_u32()
-}
-
-/// Find the entry for `key` with `hash`, or null. Keys compare natively.
-priv fn find(mut vm: python.Vm, d: u32, key: python.Value, hash_in: i64) -> Option<u32> fails { python.Error } {
-    let hash = fold(hash_in)
-    let table = slots(vm, d)
-    let e = entries(vm, d)
-    if table.n == 0 {
-        let from_: u32 = 0
-        while scan_small(vm, e, dict_count(vm, d), from_, hash) is .Some(at) {
-            let k = vm.heap.at(e, at * 3 + 1)
-            if k == key {
-                return .Some(at)
-            }
-            let eq = python.ops.eq_native(mut vm, k, key)?
-            if eq == .Some(true) {
-                return .Some(at)
-            }
-            if eq.is_none() {
-                vm.eq_deferred = true
-            }
-            from_ = at + 1
-        }
-        return .None
-    }
-    let mask: u64 = (table.n - 1).to_u64()
-    let perturb: u64 = hash.to_u64()
-    let i: u64 = perturb & mask
-    loop {
-        let s = vm.heap.word(table, i.to_u32())
-        if s == 0 {
-            return .None
-        }
-        if s != DELETED {
-            let at = s - 1
-            if vm.heap.at(e, at * 3).as_small() == hash {
-                let k = vm.heap.at(e, at * 3 + 1)
-                if k == key {
-                    return .Some(at)
-                }
-                let eq = python.ops.eq_native(mut vm, k, key)?
-                if eq == .Some(true) {
-                    return .Some(at)
-                }
-                if eq.is_none() {
-                    vm.eq_deferred = true
-                }
-            }
-        }
-        perturb >>= 5
-        i = i * 5 + perturb + 1 & mask
-    }
-}
-
-/// Append to `out` the keys along the probe sequence of the folded `hash` whose stored hash
-/// matches, in probe order, for a lookup whose keys compare in Python. Only that sequence can
-/// hold the key, so the work is the chain's length, not the dict's.
-pub fn dict_candidates(mut vm: python.Vm, d: u32, hash: i64, out: u32) fails { python.Error } {
-    let table = slots(vm, d)
-    if table.n == 0 {
-        let from_: u32 = 0
-        while scan_small(vm, entries(vm, d), dict_count(vm, d), from_, hash) is .Some(at) {
-            list_append(mut vm, out, vm.heap.at(entries(vm, d), at * 3 + 1))?
-            from_ = at + 1
-        }
-        return
-    }
-    let mask: u64 = (table.n - 1).to_u64()
-    let perturb: u64 = hash.to_u64()
-    let i: u64 = perturb & mask
-    // Once `perturb` reaches zero, after 13 rounds, the probe visits every slot, and a table
-    // always keeps an empty one, so `mask + 64` rounds reach the end of the chain.
-    let round: u64 = 0
-    while round <= mask + 64 {
-        let at = vm.heap.word(table, i.to_u32())
-        if at == 0 {
-            return
-        }
-        if at != DELETED {
-            let e = entries(vm, d)
-            if vm.heap.at(e, (at - 1) * 3).as_small() == hash {
-                list_append(mut vm, out, vm.heap.at(e, (at - 1) * 3 + 1))?
-            }
-        }
-        perturb >>= 5
-        i = i * 5 + perturb + 1 & mask
-        round += 1
-    }
-}
-
-/// The value slot of `key` in dict `d`, or null when `d` lacks it or the probe fails, which
-/// a caller's slow path then repeats. Allocates nothing.
-pub fn dict_value_slot(mut vm: python.Vm, d: u32, key: python.Value, hash: i64) -> Option<u32> {
-    let .Some(at) = match try find(mut vm, d, key, fold(hash)) {
-        .Ok(v) => v,
-        .Err(_) => return .None,
-    } else { return .None }
-    .Some(entries(vm, d).slot(at * 3 + 2))
-}
-
-/// Store `value` under `key` unless a key of the same hash needs a Python `__eq__` to tell,
-/// and report whether it stored. A false return leaves the dict unchanged.
-pub fn dict_set_if_native(
-    mut vm: python.Vm, d: u32, key: python.Value, value: python.Value, hash: i64,
-) -> bool fails { python.Error } {
-    vm.eq_deferred = false
-    if dict_len(vm, d) != 0 && find(mut vm, d, key, fold(hash))?.is_none() && vm.eq_deferred {
-        return false
-    }
-    dict_set_hashed(mut vm, d, key, value, hash)?
-    true
-}
-
-/// The key equal to the string `bytes` with hash `h`, for interning without a new cell.
-pub fn dict_find_str(vm: python.Vm, d: u32, bytes: [u8], hash_in: i64) -> Option<python.Value> {
-    let hash = fold(hash_in)
-    let table = slots(vm, d)
-    let e = entries(vm, d)
-    if table.n == 0 {
-        let from_: u32 = 0
-        while scan_small(vm, e, dict_count(vm, d), from_, hash) is .Some(at) {
-            let k = vm.heap.at(e, at * 3 + 1)
-            if python.text.is_exact_str(vm, k) && std.bytes.eq(vm.heap.view(python.text.slice(vm, k)), bytes) {
-                return .Some(k)
-            }
-            from_ = at + 1
-        }
-        return .None
-    }
-    let mask: u64 = (table.n - 1).to_u64()
-    let perturb: u64 = hash.to_u64()
-    let i: u64 = perturb & mask
-    loop {
-        let s = vm.heap.word(table, i.to_u32())
-        if s == 0 {
-            return .None
-        }
-        if s != DELETED {
-            let at = s - 1
-            if vm.heap.at(e, at * 3).as_small() == hash {
-                let k = vm.heap.at(e, at * 3 + 1)
-                if python.text.is_exact_str(vm, k) && std.bytes.eq(vm.heap.view(python.text.slice(vm, k)), bytes) {
-                    return .Some(k)
-                }
-            }
-        }
-        perturb >>= 5
-        i = i * 5 + perturb + 1 & mask
-    }
-}
-
-/// Marks the index slot of entry `at` deleted, in a dict that has an index table.
-priv fn unindex(mut vm: python.Vm, d: u32, at: u32, hash: i64) {
-    if slots(vm, d).n == 0 {
-        return
-    }
-    vm.heap.put_word(slots(vm, d), slot_of(vm, d, at, hash), DELETED)
-}
-
-priv fn slot_of(vm: python.Vm, d: u32, entry: u32, hash_in: i64) -> u32 {
-    let hash = fold(hash_in)
-    let table = slots(vm, d)
-    let mask: u64 = (table.n - 1).to_u64()
-    let perturb: u64 = hash.to_u64()
-    let i: u64 = perturb & mask
-    while vm.heap.word(table, i.to_u32()) != entry + 1 {
-        perturb >>= 5
-        i = i * 5 + perturb + 1 & mask
-    }
-    i.to_u32()
-}
-
-/// The hash of a key that hashes natively. Callers with arbitrary keys use `ops.hashOf`.
-priv fn native_hash(mut vm: python.Vm, key: python.Value) -> i64 fails { python.Error } {
-    match python.ops.hash_of(mut vm, key)? {
-        .Some(v) => v,
-        .None => fail vm.raise_msg(.SystemError, b"a dict key needs a Python hash here"),
-    }
-}
-
-pub fn dict_get_hashed(
-    mut vm: python.Vm, d: u32, key: python.Value, hash_in: i64,
-) -> Option<python.Value> fails { python.Error } {
-    let hash = fold(hash_in)
-    if dict_len(vm, d) == 0 {
-        return .None
-    }
-    let .Some(at) = find(mut vm, d, key, hash)? else { return .None }
-    .Some(vm.heap.at(entries(vm, d), at * 3 + 2))
-}
-
-pub fn dict_delete_hashed(mut vm: python.Vm, d: u32, key: python.Value, hash_in: i64) -> bool fails { python.Error } {
-    touch(mut vm, d)
-    let hash = fold(hash_in)
-    if dict_len(vm, d) == 0 {
-        return false
-    }
-    let .Some(at) = find(mut vm, d, key, hash)? else { return false }
-    unindex(mut vm, d, at, hash)
-    clear_entry(mut vm, entries(vm, d), at)
-    vm.heap.set(d, D_USED, python.int((dict_len(vm, d) - 1).to_i64()))
-    true
-}
-
-/// The position of `key`'s entry, for a cache that later checks the key at that position.
-pub fn dict_index(mut vm: python.Vm, d: u32, key: python.Value) -> Option<u32> fails { python.Error } {
-    if dict_len(vm, d) == 0 {
-        return .None
-    }
-    let item = native_hash(mut vm, key)?
-    find(mut vm, d, key, item)?
-}
-
-pub fn dict_get(mut vm: python.Vm, d: u32, key: python.Value) -> Option<python.Value> fails { python.Error } {
-    if dict_len(vm, d) == 0 {
-        return .None
-    }
-    let hash = native_hash(mut vm, key)?
-    let .Some(at) = find(mut vm, d, key, hash)? else { return .None }
-    .Some(vm.heap.at(entries(vm, d), at * 3 + 2))
-}
-
-/// A namespace read that also accepts a dict subclass.
-pub fn dict_get_any(mut vm: python.Vm, d: u32, key: python.Value) -> Option<python.Value> fails { python.Error } {
-    if vm.heap.kind(d) != .Dict {
-        return .None
-    }
-    dict_get(mut vm, d, key)?
-}
-
-/// Clears the attribute cache when `d` is a class's dict.
-@inline
-priv fn touch(mut vm: python.Vm, d: u32) {
-    if vm.heap.flags(d) & python.CLASS_DICT != 0 {
-        vm.attr_epoch = vm.attr_epoch.wrapping_add(1)
-    }
-}
-
-pub fn dict_set_hashed(
-    mut vm: python.Vm, d: u32, key: python.Value, value: python.Value, hash_in: i64,
-) fails { python.Error } {
-    touch(mut vm, d)
-    let hash = fold(hash_in)
-    if find(mut vm, d, key, hash)? is .Some(at) {
-        vm.heap.put(entries(vm, d), at * 3 + 2, value)
-        return
-    }
-    if reuses_tail(mut vm, d, key, value, hash) {
-        return
-    }
-    let count = dict_count(vm, d)
-    if slots(vm, d).n == 0 && count != dict_len(vm, d) {
-        index_small(mut vm, d)?
-    }
-    let room: u32 = entries(vm, d).n / 3
-    if slots(vm, d).n == 0 && count == room && count < SMALL_CAP {
-        grow_small(mut vm, d, std.num.min(SMALL_CAP, std.num.max(2, count * 2)))?
-    } else if count == room {
-        dict_resize(mut vm, d, dict_len(vm, d) + 1 + (dict_len(vm, d) >> 1))?
-        count = dict_count(vm, d)
-    }
-    let e = entries(vm, d)
-    vm.heap.put(e, count * 3, python.int(hash))
-    vm.heap.put(e, count * 3 + 1, key)
-    vm.heap.put(e, count * 3 + 2, value)
-    if slots(vm, d).n != 0 {
-        vm.heap.put_word(slots(vm, d), probe_insert(vm, slots(vm, d), hash), count + 1)
-    }
-    vm.heap.set(d, D_COUNT, python.int((count + 1).to_i64()))
-    vm.heap.set(d, D_USED, python.int((dict_len(vm, d) + 1).to_i64()))
-}
-
-/// Store `key`, absent from the dict, in the last entry when a delete of the same string left
-/// it, as `del e` after `except ... as e` and the next `e` do. The entry keeps its number,
-/// so the entries array does not fill and caches of the other entries hold. The count stays,
-/// which `Vm.cachedBuiltin` reads as no new key: the key returns to its old entry, and
-/// `Vm.rememberGlobal` records no builtin that such an entry names.
-priv fn reuses_tail(mut vm: python.Vm, d: u32, key: python.Value, value: python.Value, hash: i64) -> bool {
-    let count = dict_count(vm, d)
-    if count == 0 || !python.text.is_exact_str(vm, key) {
-        return false
-    }
-    let e = entries(vm, d)
-    let t = (count - 1) * 3
-    if vm.heap.at(e, t + 1) != python.EMPTY || vm.heap.at(e, t + 2) != key || vm.heap.at(e, t).as_small() != hash {
-        return false
-    }
-    // A small dict with another deleted entry takes an index first, as `small_cap` requires.
-    if slots(vm, d).n == 0 && dict_len(vm, d) + 1 != count {
-        return false
-    }
-    vm.heap.put(e, t + 1, key)
-    vm.heap.put(e, t + 2, value)
-    if slots(vm, d).n != 0 {
-        vm.heap.put_word(slots(vm, d), probe_insert(vm, slots(vm, d), hash), count)
-    }
-    vm.heap.set(d, D_USED, python.int((dict_len(vm, d) + 1).to_i64()))
-    assert dict_len(vm, d) <= count
-    true
-}
-
-/// Whether the last entry is a deleted `key` that `reusesTail` may restore.
-pub fn tail_holds(vm: python.Vm, d: u32, key: python.Value) -> bool {
-    let count = dict_count(vm, d)
-    if count == 0 {
-        return false
-    }
-    let e = entries(vm, d)
-    vm.heap.at(e, (count - 1) * 3 + 1) == python.EMPTY && vm.heap.at(e, (count - 1) * 3 + 2) == key
-}
-
-/// Clears the deleted entry `at`. An exact string key stays in its value field, so
-/// `reusesTail` can restore the entry. Strings have no finalizers, and other keys go at
-/// once, as CPython drops them.
-priv fn clear_entry(mut vm: python.Vm, e: python.Vals, at: u32) {
-    let key = vm.heap.at(e, at * 3 + 1)
-    assert key != python.EMPTY
-    vm.heap.put(e, at * 3 + 1, python.EMPTY)
-    vm.heap.put(e, at * 3 + 2, if python.text.is_exact_str(vm, key) { key } else { python.NONE })
-}
-
-pub fn dict_set(mut vm: python.Vm, d: u32, key: python.Value, value: python.Value) fails { python.Error } {
-    let hash = native_hash(mut vm, key)?
-    dict_set_hashed(mut vm, d, key, value, hash)?
-}
-
-pub fn dict_delete(mut vm: python.Vm, d: u32, key: python.Value) -> bool fails { python.Error } {
-    touch(mut vm, d)
-    if dict_len(vm, d) == 0 {
-        return false
-    }
-    let hash = native_hash(mut vm, key)?
-    let .Some(at) = find(mut vm, d, key, hash)? else { return false }
-    unindex(mut vm, d, at, hash)
-    clear_entry(mut vm, entries(vm, d), at)
-    vm.heap.set(d, D_USED, python.int((dict_len(vm, d) - 1).to_i64()))
-    true
-}
-
-@derive(Copy)
-pub struct Entry {
-    key: python.Value
-    value: python.Value
-    hash: i64
-}
-
-/// Iterates a dict's live entries in insertion order. The dict must not change meanwhile.
-@derive(Copy)
-pub struct DictIter {
-    d: u32
-    i: u32 = 0
-}
-
-pub fn DictIter.init(vm: python.Vm, d: u32) -> DictIter {
-    DictIter { d }
-}
-
-pub fn DictIter.next(mut it: DictIter, vm: python.Vm) -> Option<Entry> {
-    let e = entries(vm, it.d)
-    let count = dict_count(vm, it.d)
-    while it.i < count {
-        let at = it.i
-        it.i += 1
-        let key = vm.heap.at(e, at * 3 + 1)
-        if key == python.EMPTY {
-            continue
-        }
-        return .Some(Entry { key, value: vm.heap.at(e, at * 3 + 2), hash: vm.heap.at(e, at * 3).as_small() })
-    }
-    .None
-}
-
-/// The entry at position `pos` or later, for iterators: returns the entry and the next position.
-pub fn dict_entry_at(vm: python.Vm, d: u32, pos: u32) -> Option<(Entry, u32)> {
-    let e = entries(vm, d)
-    let count = dict_count(vm, d)
-    let i = pos
-    while i < count {
-        let key = vm.heap.at(e, i * 3 + 1)
-        if key == python.EMPTY {
-            i += 1
-            continue
-        }
-        return .Some((Entry { key, value: vm.heap.at(e, i * 3 + 2), hash: vm.heap.at(e, i * 3).as_small() }, i + 1))
-    }
-    .None
-}
-
-pub fn copy_dict(mut vm: python.Vm, d: u32) -> python.Value fails { python.Error } {
-    let out = new_dict(mut vm, dict_len(vm, d))?
-    let it = DictIter.init(vm, d)
-    while it.next(vm) is .Some(entry) {
-        dict_set_hashed(mut vm, out.as_ref(), entry.key, entry.value, entry.hash)?
-    }
-    out
-}
-
-pub fn dict_clear(mut vm: python.Vm, d: u32) {
-    touch(mut vm, d)
-    vm.heap.set(d, D_USED, python.int(0))
-    vm.heap.set(d, D_COUNT, python.int(0))
-    vm.heap.set(d, D_ENTRIES, python.NONE)
-    vm.heap.set(d, D_INDEX, python.NONE)
-}
-
-/// The keys of a `build_map` hash natively, or the prelude builds the dict.
-pub fn new_dict_from(mut vm: python.Vm, items: python.Vals) -> python.Outcome fails { python.Error } {
-    let n: u32 = items.n / 2
-    let i: u32 = 0
-    while i < n {
-        if python.ops.hash_of(mut vm, vm.heap.at(items, i * 2))?.is_none() {
-            let t = python.object.new_tuple(mut vm, items)?
-            let args = vm.vals([t])
-            return vm.prelude_call(b"_dict_from_pairs", args)?
-        }
-        i += 1
-    }
-    let d = new_dict(mut vm, n)?
-    i = 0
-    while i < n {
-        dict_set(mut vm, d.as_ref(), vm.heap.at(items, i * 2), vm.heap.at(items, i * 2 + 1))?
-        i += 1
-    }
-    .Value(d)
-}
-
-pub fn dict_set_value(
-    mut vm: python.Vm, dict: python.Value, key: python.Value, value: python.Value,
-) -> python.Outcome fails { python.Error } {
-    let .Some(hash) = python.ops.hash_of(mut vm, key)? else {
-        let args = vm.vals([dict, key, value])
-        return vm.prelude_call(b"_setitem_slow", args)?
-    }
-    dict_set_hashed(mut vm, dict.as_ref(), key, value, hash)?
-    .None
-}
-
-pub fn dict_update_value(
-    mut vm: python.Vm, dict: python.Value, other: python.Value,
-) -> python.Outcome fails { python.Error } {
-    if other.is_ref() && vm.heap.kind(other.as_ref()) == .Dict && python.object.class_of(vm, other) == vm.class(.Dict) {
-        // A key whose equality needs Python sends the whole update there. Storing a key
-        // again stores the same value, so the keys stored before stay as they were.
-        let it = DictIter.init(vm, other.as_ref())
-        while it.next(vm) is .Some(entry) {
-            if !dict_set_if_native(mut vm, dict.as_ref(), entry.key, entry.value, entry.hash)? {
-                let args = vm.vals([dict, other])
-                return vm.prelude_call(b"_dict_update", args)?
-            }
-        }
-        return .None
-    }
-    let v1 = vm.vals([dict, other])
-    vm.prelude_call(b"_dict_update", v1)?
-}
-
-/// Merge keywords for a call, refusing a name given twice.
-pub fn dict_merge_value(
-    mut vm: python.Vm, dict: python.Value, other: python.Value,
-) -> python.Outcome fails { python.Error } {
-    if other.is_ref() && vm.heap.kind(other.as_ref()) == .Dict {
-        // A collection runs the instruction again from its start, so every key is checked and
-        // the room reserved before the first insert. A partial merge would make the retry see
-        // its own keys as given twice.
-        let d = dict.as_ref()
-        let check = DictIter.init(vm, other.as_ref())
-        while check.next(vm) is .Some(entry) {
-            if !python.text.is_str(vm, entry.key) {
-                fail vm.raise_msg(.TypeError, b"keywords must be strings")
-            }
-            if dict_get_hashed(mut vm, d, entry.key, entry.hash)?.is_some() {
-                let message = python.cat([
-                    b"got multiple values for keyword argument '", vm.heap.view(python.text.slice(vm, entry.key)), b"'",
-                ])
-                fail vm.type_error(message)
-            }
-        }
-        let added = dict_len(vm, other.as_ref())
-        // A small dict with a deleted entry takes its index table here as well.
-        if slots(vm, d).n == 0 && dict_count(vm, d) != dict_len(vm, d) {
-            index_small(mut vm, d)?
-        }
-        if dict_count(vm, d) + added > entries(vm, d).n / 3 {
-            dict_resize(mut vm, d, dict_len(vm, d) + added)?
-        }
-        let before = dict_len(vm, d)
-        let it = DictIter.init(vm, other.as_ref())
-        while it.next(vm) is .Some(entry) {
-            dict_set_hashed(mut vm, d, entry.key, entry.value, entry.hash)?
-        }
-        assert dict_len(vm, d) == before + added
-        return .None
-    }
-    let args = vm.vals([dict, other])
-    vm.prelude_call(b"_dict_merge", args)?
-}
-
-// Sets: [used, fill, mask, table, finger]. The table holds hash and key pairs: a free slot
-// has key `empty`, a deleted one `dummy` with hash -1.
-
-pub const S_USED: u32 = 0
-pub const S_FILL: u32 = 1
-pub const S_MASK: u32 = 2
-pub const S_TABLE: u32 = 3
-pub const S_FINGER: u32 = 4
-pub const S_HASH: u32 = 5
-pub const S_FIELDS: u32 = 6
-
-pub const LINEAR_PROBES: u32 = 9
-pub const MIN_SIZE: u32 = 8
-
-@inline(always)
-priv fn s_int(vm: python.Vm, s: u32, f: u32) -> u32 {
-    vm.heap.get(s, f).as_small().to_u32()
-}
-
-@inline(always)
-priv fn s_set(mut vm: python.Vm, s: u32, f: u32, v: u64) {
-    vm.heap.set(s, f, python.int(v.to_i64()))
-}
-
-pub fn set_len(vm: python.Vm, s: u32) -> u32 {
-    s_int(vm, s, S_USED)
-}
-
-priv fn set_table(vm: python.Vm, s: u32) -> python.Vals {
-    vm.heap.values(vm.heap.get(s, S_TABLE).as_ref())
-}
-
-pub fn new_set_cls(mut vm: python.Vm, cls: u32, frozen: bool, extra_dict: bool) -> python.Value fails { python.Error } {
-    let table = vm.heap.alloc_values(.Array, 0, 2 * MIN_SIZE, python.EMPTY)?
-    let s = vm.heap.alloc_values(
-        if is_frozen_cls(vm, cls) { .Frozenset } else { .Set }, cls, if extra_dict { S_FIELDS + 1 } else { S_FIELDS },
-        python.NONE,
-    )?
-    if extra_dict {
-        vm.heap.set_flags(s, vm.heap.flags(s) | python.HAS_DICT)
-    }
-    s_set(mut vm, s, S_USED, 0)
-    s_set(mut vm, s, S_FILL, 0)
-    s_set(mut vm, s, S_MASK, (MIN_SIZE - 1).to_u64())
-    s_set(mut vm, s, S_FINGER, 0)
-    vm.heap.set(s, S_TABLE, python.ref(table))
-    vm.heap.set(s, S_HASH, python.NONE)
-    python.ref(s)
-}
-
-priv fn is_frozen_cls(vm: python.Vm, cls: u32) -> bool {
-    python.object.is_subclass(vm, cls, vm.class(.Frozenset))
-}
-
-pub fn new_set(mut vm: python.Vm) -> python.Value fails { python.Error } {
-    new_set_cls(mut vm, vm.class(.Set), false, false)?
-}
-
-/// Inserts into a table without deleted slots or an equal key.
-///
-/// After a full run of probes it goes on from the start of the run, as CPython and `set_find` do. Zig's
-/// `insertClean` goes on from the end, so `{n << 20 for n in range(24)}` loses members there.
-priv fn insert_clean(mut vm: python.Vm, table: python.Vals, mask: u64, key: python.Value, hash_in: i64) {
-    let hash = fold(hash_in)
-    let perturb: u64 = hash.to_u64()
-    let i: u64 = perturb & mask
-    loop {
-        if vm.heap.at(table, (2 * i + 1).to_u32()) == python.EMPTY {
-            break
-        }
-        if i + LINEAR_PROBES.to_u64() <= mask {
-            let end = i + LINEAR_PROBES.to_u64()
-            let at = i + 1
-            while at <= end && vm.heap.at(table, (2 * at + 1).to_u32()) != python.EMPTY { at += 1 }
-            if at <= end {
-                i = at
-                break
-            }
-        }
-        perturb >>= 5
-        i = i * 5 + 1 + perturb & mask
-    }
-    vm.heap.put(table, (2 * i).to_u32(), python.int(hash))
-    vm.heap.put(table, (2 * i + 1).to_u32(), key)
-}
-
-priv fn set_resize(mut vm: python.Vm, s: u32, minused: u64) fails { python.Error } {
-    let size: u64 = MIN_SIZE.to_u64()
-    while size <= minused {
-        size <<= 1
-    }
-    let fill = s_int(vm, s, S_FILL)
-    let used = s_int(vm, s, S_USED)
-    let old_mask = s_int(vm, s, S_MASK)
-    if size == MIN_SIZE.to_u64() && old_mask == MIN_SIZE - 1 && fill == used {
-        return
-    }
-    let table = vm.heap.alloc_values(.Array, 0, (2 * size).to_u32(), python.EMPTY)?
-    let old = set_table(vm, s)
-    let new = vm.heap.values(table)
-    for i: u32 in 0..old_mask + 1 {
-        let key = vm.heap.at(old, 2 * i + 1)
-        if key == python.EMPTY || key == python.DUMMY {
-            continue
-        }
-        insert_clean(mut vm, new, size - 1, key, vm.heap.at(old, 2 * i).as_small())
-    }
-    vm.heap.set(s, S_TABLE, python.ref(table))
-    s_set(mut vm, s, S_MASK, size - 1)
-    s_set(mut vm, s, S_FILL, used.to_u64())
-}
-
-/// True when `s` may hold a key whose equality runs in Python.
-pub fn set_python_keys(vm: python.Vm, s: u32) -> bool {
-    vm.heap.flags(s) & python.PYTHON_KEYS != 0
-}
-
-// The most keys inside one tuple key that `comparesInPython` inspects before it assumes one
-// of them compares in Python.
-pub const SCAN_MAX: u32 = 32
-/// True when comparing `key` for equality may run a Python `__eq__`: an instance of a class
-/// that defines one, or a tuple or frozenset that may hold one. A tuple nested past
-/// `scan_max` keys counts as Python, which only sends its set down the slow path.
-pub fn compares_in_python(vm: python.Vm, key: python.Value) -> bool {
-    let stack: [python.Value; 32] = [python.NONE; 32]
-    let len: u32 = 1
-    stack[0] = key
-    let seen: u32 = 0
-    while len > 0 {
-        len -= 1
-        let v = stack[len]
-        if !v.is_ref() {
-            continue
-        }
-        let kind = vm.heap.kind(v.as_ref())
-        if kind == .Str {
-            continue
-        }
-        seen += 1
-        if seen > SCAN_MAX {
-            return true
-        }
-        let cls = python.object.class_of(vm, v)
-        if !python.object.is_builtin_class(vm, cls) {
-            if python.object.layout(vm, cls) & python.CUSTOM_EQ != 0 {
-                return true
-            }
-        }
-        match kind {
-            .Frozenset | .Set => {
-                if set_python_keys(vm, v.as_ref()) {
-                    return true
-                }
-            },
-            .Tuple => {
-                let items = python.object.tuple_items(vm, v.as_ref())
-                for i: u32 in 0..items.n {
-                    let item = vm.heap.at(items, i)
-                    if !item.is_ref() {
-                        continue
-                    }
-                    if len == SCAN_MAX {
-                        return true
-                    }
-                    stack[len] = item
-                    len += 1
-                }
-            },
-            _ => {
-
-            },
-        }
-    }
-    assert seen <= SCAN_MAX
-    false
-}
-
-priv fn mark_key(mut vm: python.Vm, s: u32, key: python.Value) {
-    if !key.is_ref() || set_python_keys(vm, s) {
-        return
-    }
-    if compares_in_python(vm, key) {
-        vm.heap.set_flags(s, vm.heap.flags(s) | python.PYTHON_KEYS)
-    }
-}
-
-/// `set_add_entry`. Keys compare natively, so a caller sends a set with
-/// `setPythonKeys` or a key that `comparesInPython` through the prelude instead.
-pub fn set_add_hashed(mut vm: python.Vm, s: u32, key: python.Value, hash_in: i64) fails { python.Error } {
-    let hash = fold(hash_in)
-    // Reserve a resize before touching the table, so a failed allocation changes nothing.
-    let fill = s_int(vm, s, S_FILL)
-    let mask = s_int(vm, s, S_MASK)
-    if (fill + 1).to_u64() * 5 >= mask.to_u64() * 3 {
-        if set_find(mut vm, s, key, hash)?.is_some() {
-            return
-        }
-        let used = s_int(vm, s, S_USED) + 1
-        // Insert into a copy of the table that has room, then resize as CPython does after it.
-        set_resize_after_add(
-            mut vm, s, key, hash, if used > 50000 { (used * 2).to_u64() } else { (used * 4).to_u64() },
-        )?
-        return
-    }
-    let _ = set_insert(mut vm, s, key, hash)?
-}
-
-// The insert that pushes `fill` past the threshold: insert, then resize. The resize result is
-// the same as resizing after an in-place insert, which is what CPython does.
-priv fn set_resize_after_add(
-    mut vm: python.Vm, s: u32, key: python.Value, hash_in: i64, minused: u64,
-) fails { python.Error } {
-    let hash = fold(hash_in)
-    let size: u64 = MIN_SIZE.to_u64()
-    while size <= minused {
-        size <<= 1
-    }
-    let table = vm.heap.alloc_values(.Array, 0, (2 * size).to_u32(), python.EMPTY)?
-    // Insert in place first, as CPython does, so the old table order decides the new one.
-    let fill = s_int(vm, s, S_FILL)
-    let inserted = set_insert(mut vm, s, key, hash)?
-    assert inserted
-    // A key that took a deleted slot leaves `fill` alone, and CPython then skips the resize.
-    if s_int(vm, s, S_FILL) == fill {
-        return
-    }
-    let old = set_table(vm, s)
-    let new = vm.heap.values(table)
-    let old_mask = s_int(vm, s, S_MASK)
-    for i: u32 in 0..old_mask + 1 {
-        let k = vm.heap.at(old, 2 * i + 1)
-        if k == python.EMPTY || k == python.DUMMY {
-            continue
-        }
-        insert_clean(mut vm, new, size - 1, k, vm.heap.at(old, 2 * i).as_small())
-    }
-    vm.heap.set(s, S_TABLE, python.ref(table))
-    s_set(mut vm, s, S_MASK, size - 1)
-    s_set(mut vm, s, S_FILL, s_int(vm, s, S_USED).to_u64())
-}
-
-// Insert without resizing. Returns false when the key was present.
-priv fn set_insert(mut vm: python.Vm, s: u32, key: python.Value, hash_in: i64) -> bool fails { python.Error } {
-    let hash = fold(hash_in)
-    let mask: u64 = s_int(vm, s, S_MASK).to_u64()
-    let perturb: u64 = hash.to_u64()
-    let i: u64 = perturb & mask
-    let freeslot: Option<u64> = .None
-    let table = set_table(vm, s)
-    loop {
-        let probes: u32 = if i + LINEAR_PROBES.to_u64() <= mask { LINEAR_PROBES } else { 0 }
-        let j = i
-        loop {
-            let k = vm.heap.at(table, (2 * j + 1).to_u32())
-            if k == python.EMPTY {
-                let slot = match freeslot {
-                    .Some(v) => v,
-                    .None => j,
-                }
-                vm.heap.put(table, (2 * slot).to_u32(), python.int(hash))
-                vm.heap.put(table, (2 * slot + 1).to_u32(), key)
-                let used = s_int(vm, s, S_USED)
-                s_set(mut vm, s, S_USED, (used + 1).to_u64())
-                if freeslot.is_none() {
-                    let fill = s_int(vm, s, S_FILL)
-                    s_set(mut vm, s, S_FILL, (fill + 1).to_u64())
-                }
-                mark_key(mut vm, s, key)
-                return true
-            }
-            let h = vm.heap.at(table, (2 * j).to_u32()).as_small()
-            if h == hash && k != python.DUMMY {
-                if k == key || python.ops.eq_native(mut vm, k, key)? == .Some(true) {
-                    return false
-                }
-            } else if h == -1 && k == python.DUMMY {
-                freeslot = .Some(j)
-            }
-            if probes == 0 {
-                break
-            }
-            probes -= 1
-            j += 1
-        }
-        perturb >>= 5
-        i = i * 5 + 1 + perturb & mask
-    }
-}
-
-/// The table slot holding `key`, or null.
-pub fn set_find(mut vm: python.Vm, s: u32, key: python.Value, hash_in: i64) -> Option<u32> fails { python.Error } {
-    let hash = fold(hash_in)
-    let mask: u64 = s_int(vm, s, S_MASK).to_u64()
-    let perturb: u64 = hash.to_u64()
-    let i: u64 = perturb & mask
-    let table = set_table(vm, s)
-    loop {
-        let probes: u32 = if i + LINEAR_PROBES.to_u64() <= mask { LINEAR_PROBES } else { 0 }
-        let j = i
-        loop {
-            let k = vm.heap.at(table, (2 * j + 1).to_u32())
-            if k == python.EMPTY {
-                return .None
-            }
-            if vm.heap.at(table, (2 * j).to_u32()).as_small() == hash && k != python.DUMMY {
-                if k == key || python.ops.eq_native(mut vm, k, key)? == .Some(true) {
-                    return .Some(j.to_u32())
-                }
-            }
-            if probes == 0 {
-                break
-            }
-            probes -= 1
-            j += 1
-        }
-        perturb >>= 5
-        i = i * 5 + 1 + perturb & mask
-    }
-}
-
-pub fn set_discard_hashed(mut vm: python.Vm, s: u32, key: python.Value, hash_in: i64) -> bool fails { python.Error } {
-    let hash = fold(hash_in)
-    let .Some(slot) = set_find(mut vm, s, key, hash)? else { return false }
-    let table = set_table(vm, s)
-    vm.heap.put(table, 2 * slot, python.int(-1))
-    vm.heap.put(table, 2 * slot + 1, python.DUMMY)
-    s_set(mut vm, s, S_USED, (s_int(vm, s, S_USED) - 1).to_u64())
-    true
-}
-
-/// Iterates a set's keys in table order.
-/// Append to `out` the keys along the probe sequence of the folded `hash` whose stored hash
-/// matches, in the order `setFind` visits them.
-pub fn set_candidates(mut vm: python.Vm, s: u32, hash: i64, out: u32) fails { python.Error } {
-    let mask: u64 = s_int(vm, s, S_MASK).to_u64()
-    let perturb: u64 = hash.to_u64()
-    let i: u64 = perturb & mask
-    // The rounds reach an empty slot for the reason `dictCandidates` states.
-    let round: u64 = 0
-    while round <= mask + 64 {
-        let probes: u32 = if i + LINEAR_PROBES.to_u64() <= mask { LINEAR_PROBES } else { 0 }
-        let j = i
-        loop {
-            let table = set_table(vm, s)
-            let k = vm.heap.at(table, (2 * j + 1).to_u32())
-            if k == python.EMPTY {
-                return
-            }
-            if k != python.DUMMY && vm.heap.at(table, (2 * j).to_u32()).as_small() == hash {
-                list_append(mut vm, out, k)?
-            }
-            if probes == 0 {
-                break
-            }
-            probes -= 1
-            j += 1
-        }
-        perturb >>= 5
-        i = i * 5 + 1 + perturb & mask
-        round += 1
-    }
-}
-
-@derive(Copy)
-pub struct SetIter {
-    s: u32
-    i: u32 = 0
-}
-
-pub fn SetIter.next(mut it: SetIter, vm: python.Vm) -> Option<Entry> {
-    let table = set_table(vm, it.s)
-    let size = s_int(vm, it.s, S_MASK) + 1
-    while it.i < size {
-        let at = it.i
-        it.i += 1
-        let k = vm.heap.at(table, 2 * at + 1)
-        if k == python.EMPTY || k == python.DUMMY {
-            continue
-        }
-        return .Some(Entry { key: k, value: python.NONE, hash: vm.heap.at(table, 2 * at).as_small() })
-    }
-    .None
-}
-
-/// True when set algebra on `a` and `b` may compare their keys natively.
-pub fn sets_native(vm: python.Vm, a: u32, b: u32) -> bool {
-    !set_python_keys(vm, a) && !set_python_keys(vm, b)
-}
-
-/// `set_merge`: add every key of the set `other` to `s`. Merging into a nonempty `s` needs
-/// `setsNative`, since its keys compare natively.
-pub fn set_merge(mut vm: python.Vm, s: u32, other: u32) fails { python.Error } {
-    if s == other || set_len(vm, other) == 0 {
-        return
-    }
-    assert s_int(vm, s, S_FILL) == 0 || sets_native(vm, s, other)
-    vm.heap.set_flags(s, vm.heap.flags(s) | vm.heap.flags(other) & python.PYTHON_KEYS)
-    let fill = s_int(vm, s, S_FILL)
-    let ou = set_len(vm, other)
-    if (fill + ou).to_u64() * 5 >= s_int(vm, s, S_MASK).to_u64() * 3 {
-        set_resize(mut vm, s, (s_int(vm, s, S_USED) + ou).to_u64() * 2)?
-    }
-    let mask = s_int(vm, s, S_MASK)
-    let omask = s_int(vm, other, S_MASK)
-    if s_int(vm, s, S_FILL) == 0 && mask == omask && s_int(vm, other, S_FILL) == ou {
-        let dst = set_table(vm, s)
-        let src = set_table(vm, other)
-        for i: u32 in 0..mask + 1 {
-            if vm.heap.at(src, 2 * i + 1) == python.EMPTY {
-                continue
-            }
-            vm.heap.put(dst, 2 * i, vm.heap.at(src, 2 * i))
-            vm.heap.put(dst, 2 * i + 1, vm.heap.at(src, 2 * i + 1))
-        }
-        s_set(mut vm, s, S_FILL, s_int(vm, other, S_FILL).to_u64())
-        s_set(mut vm, s, S_USED, ou.to_u64())
-        return
-    }
-    if s_int(vm, s, S_FILL) == 0 {
-        let dst = set_table(vm, s)
-        let src = set_table(vm, other)
-        for i: u32 in 0..omask + 1 {
-            let k = vm.heap.at(src, 2 * i + 1)
-            if k == python.EMPTY || k == python.DUMMY {
-                continue
-            }
-            insert_clean(mut vm, dst, mask.to_u64(), k, vm.heap.at(src, 2 * i).as_small())
-        }
-        s_set(mut vm, s, S_FILL, ou.to_u64())
-        s_set(mut vm, s, S_USED, ou.to_u64())
-        return
-    }
-    let i: u32 = 0
-    while i <= omask {
-        let src = set_table(vm, other)
-        let k = vm.heap.at(src, 2 * i + 1)
-        if k == python.EMPTY || k == python.DUMMY {
-            i += 1
-            continue
-        }
-        set_add_hashed(mut vm, s, k, vm.heap.at(src, 2 * i).as_small())?
-        i += 1
-    }
-}
-
-/// `set_update_dict`: add a dict's keys after one resize.
-pub fn set_update_dict(mut vm: python.Vm, s: u32, d: u32) fails { python.Error } {
-    let n = dict_len(vm, d)
-    if (s_int(vm, s, S_FILL) + n).to_u64() * 5 >= s_int(vm, s, S_MASK).to_u64() * 3 {
-        set_resize(mut vm, s, (s_int(vm, s, S_USED) + n).to_u64() * 2)?
-    }
-    let it = DictIter.init(vm, d)
-    while it.next(vm) is .Some(entry) {
-        set_add_hashed(mut vm, s, entry.key, entry.hash)?
-    }
-}
-
-pub fn set_add_value(mut vm: python.Vm, set: python.Value, key: python.Value) -> python.Outcome fails { python.Error } {
-    let .Some(hash) = python.ops.hash_of(mut vm, key)? else {
-        let args = vm.vals([set, key])
-        return vm.prelude_call(b"_set_add_slow", args)?
-    }
-    if set_python_keys(vm, set.as_ref()) {
-        let args = vm.vals([set, key])
-        return vm.prelude_call(b"_set_add_slow", args)?
-    }
-    set_add_hashed(mut vm, set.as_ref(), key, hash)?
-    .None
-}
-
-pub fn set_update_value(
-    mut vm: python.Vm, set: python.Value, other: python.Value,
-) -> python.Outcome fails { python.Error } {
-    if s_int(vm, set.as_ref(), S_FILL) > 0 && set_python_keys(vm, set.as_ref()) {
-        let args = vm.vals([set, other])
-        return vm.prelude_call(b"_set_update", args)?
-    }
-    if other.is_ref() {
-        let k = vm.heap.kind(other.as_ref())
-        if k == .Set || k == .Frozenset {
-            if s_int(vm, set.as_ref(), S_FILL) > 0 && set_python_keys(vm, other.as_ref()) {
-                let args = vm.vals([set, other])
-                return vm.prelude_call(b"_set_update", args)?
-            }
-            set_merge(mut vm, set.as_ref(), other.as_ref())?
-            return .None
-        }
-        if k == .Dict && python.object.class_of(vm, other) == vm.class(.Dict) {
-            set_update_dict(mut vm, set.as_ref(), other.as_ref())?
-            return .None
-        }
-    }
-    if other.is_ref() && vm.heap.kind(other.as_ref()) == .Range {
-        if set_update_range(mut vm, set.as_ref(), other.as_ref())? {
-            return .None
-        }
-    }
-    if iter_items(mut vm, other)? is .Some(items) {
-        for i3: u32 in 0..items.n {
-            let item = vm.heap.at(items, i3)
-            if python.ops.hash_of(mut vm, item)?.is_none() {
-                let args = vm.vals([set, other])
-                return vm.prelude_call(b"_set_update", args)?
-            }
-        }
-        let i: u64 = 0
-        while i < items.n.to_u64() {
-            let again = python.must(fast_items(vm, other)?)
-            let item = vm.heap.at(again, i.to_u32())
-            let entry = python.must(python.ops.hash_of(mut vm, item)?)
-            set_add_hashed(mut vm, set.as_ref(), item, entry)?
-            i += 1
-        }
-        return .None
-    }
-    if python.text.is_str(vm, other) {
-        let args = vm.vals([set, other])
-        return vm.prelude_call(b"_set_update", args)?
-    }
-    let args = vm.vals([set, other])
-    vm.prelude_call(b"_set_update", args)?
-}
-
-/// Adds the ints of a range with small bounds to the set `s` in the range's order, as
-/// `_set_update` adds them, and returns false for other bounds. A retry after a failed
-/// allocation adds the same ints again, which changes nothing. It charges `n / 16 + 1` units
-/// of fuel for `n` ints, as `sum_items` charges for its additions.
-priv fn set_update_range(mut vm: python.Vm, s: u32, r: u32) -> bool fails { python.Error } {
-    let f = vm.heap.values(r)
-    let items = f.sub(0, 3)
-    for i: u32 in 0..items.n {
-        let b = vm.heap.at(items, i)
-        if !b.is_small() {
-            return false
-        }
-    }
-    let start = vm.heap.at(f, 0).as_small()
-    let stop = vm.heap.at(f, 1).as_small()
-    let step = vm.heap.at(f, 2).as_small()
-    assert step != 0
-    let span: i64 = if step > 0 { stop - start } else { start - stop }
-    let stride: i64 = python.abs(step).to_i64()
-    let n: u64 = if span <= 0 { 0 } else { (python.div_floor(span - 1, stride) + 1).to_u64() }
-    vm.charge(n / 16 + 1)?
-    let k: u64 = 0
-    while k < n {
-        let v = python.int(start + k.to_i64() * step)
-        let item = python.must(python.ops.hash_of(mut vm, v)?)
-        set_add_hashed(mut vm, s, v, item)?
-        k += 1
-    }
-    assert k == n
-    true
-}
-
-pub fn new_set_from(mut vm: python.Vm, items: python.Vals) -> python.Outcome fails { python.Error } {
-    for i: u32 in 0..items.n {
-        let item = vm.heap.at(items, i)
-        if python.ops.hash_of(mut vm, item)?.is_none() {
-            let t = python.object.new_tuple(mut vm, items)?
-            let args = vm.vals([t])
-            return vm.prelude_call(b"_set_from", args)?
-        }
-    }
-    let s = new_set(mut vm)?
-    for i: u32 in 0..items.n {
-        let item = vm.heap.at(items, i)
-        let entry = python.must(python.ops.hash_of(mut vm, item)?)
-        set_add_hashed(mut vm, s.as_ref(), item, entry)?
-    }
-    .Value(s)
-}
-
-/// Empties a set, as `set.clear()`: a fresh minimal table.
-pub fn set_clear(mut vm: python.Vm, s: u32) fails { python.Error } {
-    let table = vm.heap.alloc_values(.Array, 0, 2 * MIN_SIZE, python.EMPTY)?
-    vm.heap.set(s, S_TABLE, python.ref(table))
-    s_set(mut vm, s, S_USED, 0)
-    s_set(mut vm, s, S_FILL, 0)
-    s_set(mut vm, s, S_MASK, (MIN_SIZE - 1).to_u64())
-}
-
-/// Moves the table of `from` into `s`, for operations that build their result aside.
-pub fn set_replace(mut vm: python.Vm, s: u32, from_: u32) {
-    for i: u64 in 0..[S_USED, S_FILL, S_MASK, S_TABLE].len() {
-        let f = [S_USED, S_FILL, S_MASK, S_TABLE][i]
-        vm.heap.set(s, f, vm.heap.get(from_, f))
-    }
-}
-
-/// Resizes away dummies when more than a quarter of the table holds them, as
-/// `set_difference_update` does.
-pub fn set_shrink_dummies(mut vm: python.Vm, s: u32) fails { python.Error } {
-    let fill = s_int(vm, s, S_FILL)
-    let used = s_int(vm, s, S_USED)
-    if fill - used <= s_int(vm, s, S_MASK) / 4 {
-        return
-    }
-    set_resize(mut vm, s, if used > 50000 { used.to_u64() * 2 } else { used.to_u64() * 4 })?
-}
-
-/// The last live entry of a dict, for `popitem`.
-pub fn dict_last_entry(vm: python.Vm, d: u32) -> Option<Entry> {
-    let e = entries(vm, d)
-    let i = dict_count(vm, d)
-    while i > 0 {
-        i -= 1
-        let key = vm.heap.at(e, i * 3 + 1)
-        if key == python.EMPTY {
-            continue
-        }
-        return .Some(Entry { key, value: vm.heap.at(e, i * 3 + 2), hash: vm.heap.at(e, i * 3).as_small() })
-    }
-    .None
-}
-
-/// `set.pop()`: the first live slot at or after the finger, as CPython's `set_pop`.
-pub fn set_pop(mut vm: python.Vm, s: u32) -> python.Value {
-    assert set_len(vm, s) > 0
-    let mask = s_int(vm, s, S_MASK)
-    let table = set_table(vm, s)
-    let i = s_int(vm, s, S_FINGER) & mask
-    while vm.heap.at(table, 2 * i + 1) == python.EMPTY || vm.heap.at(table, 2 * i + 1) == python.DUMMY {
-        i += 1
-        if i > mask {
-            i = 0
-        }
-    }
-    let key = vm.heap.at(table, 2 * i + 1)
-    vm.heap.put(table, 2 * i, python.int(-1))
-    vm.heap.put(table, 2 * i + 1, python.DUMMY)
-    s_set(mut vm, s, S_USED, (s_int(vm, s, S_USED) - 1).to_u64())
-    s_set(mut vm, s, S_FINGER, (i + 1).to_u64())
-    key
-}
-

@@ -75,18 +75,23 @@ pub struct Arena {
     attr_lists: Vec<Vec<Text>> = []
 }
 
+@inline
 pub fn Arena.new() -> Arena { Arena {} }
 
 /// The key of a scope an expression opens. The keys of the three kinds of owner never collide.
+@inline
 pub fn expr_key(e: u32) -> u64 { e.to_u64() * 4 }
 
 /// The key of a scope a statement opens.
+@inline
 pub fn stmt_key(s: u32) -> u64 { s.to_u64() * 4 + 1 }
 
 /// The key of the scope that evaluates the annotations of scope `owner`.
+@inline
 pub fn annotate_key(owner: u32) -> u64 { owner.to_u64() * 4 + 2 }
 
 /// Copies `s` into the arena.
+@inline
 pub fn Arena.text(mut a: Arena, s: [u8]) -> Text {
     let at = a.bytes.len().to_u32()
     a.bytes.push_bytes(s)
@@ -106,23 +111,27 @@ pub fn Arena.byte(a: Arena, t: Text, i: u32) -> u8 {
 @inline
 pub fn Arena.same(a: Arena, x: Text, y: Text) -> bool {
     if x.n != y.n { return false }
-    x.at == y.at || std.bytes.eq(a.view(x), a.view(y))
+    x.at == y.at || a.view(x) == a.view(y)
 }
 
+@inline
 pub fn Arena.trim_start(a: Arena, t: Text, set: [u8]) -> Text {
     t.from(t.n - python.trim_start(a.view(t), set).len().to_u32())
 }
 
+@inline
 pub fn Arena.trim_end(a: Arena, t: Text, set: [u8]) -> Text {
     t.sub(0, python.trim_end(a.view(t), set).len().to_u32())
 }
 
+@inline
 pub fn Arena.trim(a: Arena, t: Text, set: [u8]) -> Text {
     let u = a.trim_start(t, set)
     a.trim_end(u, set)
 }
 
 /// The index of a new expr, for the caller to fill.
+@inline
 pub fn Arena.new_expr(mut a: Arena) -> u32 {
     let i = a.exprs.len().to_u32()
     a.exprs.push(python.ast.Expr { line: 0, kind: .Name(NO_TEXT) })
@@ -130,6 +139,7 @@ pub fn Arena.new_expr(mut a: Arena) -> u32 {
 }
 
 /// The index of a new stmt, for the caller to fill.
+@inline
 pub fn Arena.new_stmt(mut a: Arena) -> u32 {
     let i = a.stmts.len().to_u32()
     a.stmts.push(python.ast.Stmt { line: 0, kind: .Pass })
@@ -137,6 +147,7 @@ pub fn Arena.new_stmt(mut a: Arena) -> u32 {
 }
 
 /// The index of a new pattern, for the caller to fill.
+@inline
 pub fn Arena.new_pattern(mut a: Arena) -> u32 {
     let i = a.patterns.len().to_u32()
     a.patterns.push(python.ast.Pattern { line: 0, kind: .Capture(.None) })
@@ -144,6 +155,7 @@ pub fn Arena.new_pattern(mut a: Arena) -> u32 {
 }
 
 /// The index of a new arguments, for the caller to fill.
+@inline
 pub fn Arena.new_arguments(mut a: Arena) -> u32 {
     let i = a.arguments.len().to_u32()
     a.arguments.push(python.ast.Arguments {})
@@ -151,6 +163,7 @@ pub fn Arena.new_arguments(mut a: Arena) -> u32 {
 }
 
 /// The index of a new scope, for the caller to fill.
+@inline
 pub fn Arena.new_scope(mut a: Arena) -> u32 {
     let i = a.scopes.len().to_u32()
     a.scopes.push(python.symtable.Scope { kind: .Module, name: NO_TEXT, parent: .None })
@@ -158,6 +171,7 @@ pub fn Arena.new_scope(mut a: Arena) -> u32 {
 }
 
 /// The index of a new unit, for the caller to fill.
+@inline
 pub fn Arena.new_unit(mut a: Arena) -> u32 {
     let i = a.units.len().to_u32()
     a.units.push(python.compiler.Unit { name: NO_TEXT, qualname: NO_TEXT, first_line: 0 })
@@ -362,8 +376,10 @@ pub struct NameMap<V> { keys: Vec<Text> = [], values: Vec<V> = [], index: Vec<u3
 /// The most entries a map scans before it builds an index.
 const SCAN_MAX: u64 = 8
 
+@inline
 pub fn NameMap.new<V>() -> NameMap<V> { NameMap { keys: [], values: [], index: [] } }
 
+@inline
 pub fn NameMap.len<V>(m: NameMap<V>) -> u64 { m.keys.len() }
 
 @overflow(wrap)
@@ -378,7 +394,7 @@ priv fn text_of(bytes: [u8], t: Text) -> [u8] from { bytes } { bytes[t.at..t.at 
 
 @inline
 priv fn same(bytes: [u8], x: Text, y: Text) -> bool {
-    x.n == y.n && (x.at == y.at || std.bytes.eq(text_of(bytes, x), text_of(bytes, y)))
+    x.n == y.n && (x.at == y.at || text_of(bytes, x) == text_of(bytes, y))
 }
 
 /// The position of `name`, or none. `bytes` holds the texts, which are `Arena.bytes`.
@@ -399,6 +415,7 @@ pub fn NameMap.find<V>(m: NameMap<V>, bytes: [u8], name: Text) -> Option<u64> {
     .None
 }
 
+@inline
 pub fn NameMap.contains<V>(m: NameMap<V>, bytes: [u8], name: Text) -> bool { m.find(bytes, name).is_some() }
 
 pub fn NameMap.get<V: std.Copy>(m: NameMap<V>, bytes: [u8], name: Text) -> Option<V> {
@@ -428,6 +445,7 @@ pub fn NameMap.entry<V: std.Copy>(mut m: NameMap<V>, bytes: [u8], name: Text, mo
     (n - 1, false)
 }
 
+@inline
 pub fn NameMap.put<V: std.Copy>(mut m: NameMap<V>, bytes: [u8], name: Text, move value: V) {
     let at = m.entry(bytes, name, value).0
     m.values[at] = value

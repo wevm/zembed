@@ -130,6 +130,7 @@ pub fn write(vm: python.Vm) -> Vec<u8> {
     out
 }
 
+@inline
 priv fn push_word(mut out: Vec<u8>, x: u64) {
     let at = out.len()
     out.push_bytes([0; 8])
@@ -158,12 +159,14 @@ priv fn push_roots(mut out: Vec<u8>, r: python.Roots) {
 /// Reads the roots of an image in the order `push_roots` writes them.
 struct Reader { at: u64 }
 
+@inline
 priv fn Reader.word(mut r: Reader, image: [u8]) -> u64 {
     let x = std.bytes.load_u64_le(image, r.at)
     r.at += 8
     x
 }
 
+@inline
 priv fn Reader.value(mut r: Reader, image: [u8]) -> python.Value { python.Value { bits: r.word(image) } }
 
 priv fn Reader.offset(mut r: Reader, image: [u8]) -> u32 fails { StartError } {
@@ -212,6 +215,7 @@ priv fn read_roots(mut to: python.Roots, image: [u8]) fails { StartError } {
 
 /// Restores `image` into a machine whose fields hold their defaults, or reports that the image
 /// does not belong to this code or does not fit the heap.
+@inline
 pub fn restore(mut vm: python.Vm, image: [u8]) fails { StartError } { restore_from(mut vm, image, b"", false)? }
 
 /// `restore`, where the build's own recording comes from the program's read-only data, so only an

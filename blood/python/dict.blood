@@ -1,0 +1,605 @@
+// The dicts of src/python/coll.zig at 540b43a6: [used, entries, index, count].
+//
+// `entries` holds a hash, a key and a value for each entry in insertion order, `count` of them in
+// use. A deleted entry counts, and its key is `EMPTY`. `index` is a raw cell of `u32` slots that a
+// hash probes: 0 is free, `DELETED` a deleted entry, and any other the entry's number plus one. A
+// dict of at most `SMALL_CAP` entries scans them and has no index until it deletes one.
+//
+// A key compares natively here. `eq_deferred` tells a caller that a probe met a key which only
+// Python can compare, so a miss is not final.
+namespace python.coll
+
+pub const D_USED: u32 = 0
+pub const D_ENTRIES: u32 = 1
+pub const D_INDEX: u32 = 2
+pub const D_COUNT: u32 = 3
+pub const D_FIELDS: u32 = 4
+
+pub const DELETED: u32 = 0xFFFF_FFFF
+
+/// The most entries a dict holds without an index. For a few keys a scan costs about what a probe
+/// does and saves the index's cell. A small dict has no deleted entry before the next insert, which
+/// gives it an index, so keys of one hash lie in the order a probe visits them, and a Python
+/// `__eq__` runs in CPython's order.
+pub const SMALL_CAP: u32 = 5
+
+/// The hash as the tables store it: its low 44 bits, sign-extended, so it fits an immediate and
+/// keeps the low bits that pick a slot.
+@inline(always)
+pub fn fold(h: i64) -> i64 { (h.to_u64() << 20).to_i64() >> 20 }
+
+/// The slots of a table of a power of two that a hash visits, as CPython's dicts and sets do: each
+/// step mixes in five more bits of the hash. Once those run out, after 13 steps, it visits every
+/// slot, and a table always keeps a free one.
+@derive(Copy)
+pub struct Probe { at: u64, perturb: u64, mask: u64 }
+
+@inline(always)
+pub fn Probe.new(hash: i64, size: u32) -> Probe {
+    assert size != 0
+    let mask = size.to_u64() - 1
+    Probe { at: hash.to_u64() & mask, perturb: hash.to_u64(), mask }
+}
+
+@inline(always)
+pub fn Probe.next(mut p: Probe) {
+    p.perturb >>= 5
+    p.at = p.at.wrapping_mul(5).wrapping_add(p.perturb + 1) & p.mask
+}
+
+@inline(always)
+pub fn Probe.slot(p: Probe) -> u32 { p.at.to_u32() }
+
+@inline(always)
+pub fn dict_len(vm: python.Vm, d: u32) -> u32 { vm.heap.get(d, D_USED).as_small().to_u32() }
+
+/// The entries appended since the entries were allocated. A new key raises it, and a rebuild
+/// allocates new entries, so an unchanged pair proves that no key was added.
+@inline(always)
+pub fn dict_count(vm: python.Vm, d: u32) -> u32 { vm.heap.get(d, D_COUNT).as_small().to_u32() }
+
+/// The hashes, keys and values of all entries and the room after them.
+@inline(always)
+pub fn entries(vm: python.Vm, d: u32) -> python.Vals {
+    let cell = vm.heap.get(d, D_ENTRIES)
+    if cell == python.NONE { python.NO_VALS } else { vm.heap.values(cell.as_ref()) }
+}
+
+/// The index, whose length is 0 in a small dict.
+@inline(always)
+priv fn index_of(vm: python.Vm, d: u32) -> python.Words {
+    let cell = vm.heap.get(d, D_INDEX)
+    if cell == python.NONE { return python.Words { at: 0, n: 0 } }
+    let bytes = vm.heap.data(cell.as_ref())
+    python.Words { at: bytes.at, n: bytes.n / 4 }
+}
+
+/// An entry of a dict. A set's entry has no value.
+@derive(Copy)
+pub struct Entry { key: python.Value, value: python.Value, hash: i64 }
+
+@inline(always)
+priv fn entry_hash(vm: python.Vm, e: python.Vals, at: u32) -> python.Value { vm.heap.at(e, at * 3) }
+
+@inline(always)
+priv fn entry_key(vm: python.Vm, e: python.Vals, at: u32) -> python.Value { vm.heap.at(e, at * 3 + 1) }
+
+@inline(always)
+priv fn entry_value(vm: python.Vm, e: python.Vals, at: u32) -> python.Value { vm.heap.at(e, at * 3 + 2) }
+
+@inline(always)
+priv fn entry_at(vm: python.Vm, e: python.Vals, at: u32) -> Entry {
+    Entry { key: entry_key(vm, e, at), value: entry_value(vm, e, at), hash: entry_hash(vm, e, at).as_small() }
+}
+
+@inline(always)
+priv fn put_entry(mut vm: python.Vm, e: python.Vals, at: u32, hash: python.Value, key: python.Value, value: python.Value) {
+    let i = at * 3
+    assert i + 2 < e.n
+    vm.heap.put(e, i, hash)
+    vm.heap.put(e, i + 1, key)
+    vm.heap.put(e, i + 2, value)
+}
+
+@inline(always)
+priv fn set_used(mut vm: python.Vm, d: u32, n: u32) { vm.heap.set(d, D_USED, python.int(n.to_i64())) }
+
+// Making and growing.
+
+@inline
+pub fn new_dict(mut vm: python.Vm, capacity: u32) -> python.Value fails { python.Error } {
+    new_dict_cls(mut vm, vm.class(.Dict), capacity, false)?
+}
+
+/// A dict of the class `cls` with room for `capacity` entries. An instance of a subclass keeps its
+/// attributes in one more field.
+pub fn new_dict_cls(
+    mut vm: python.Vm, cls: u32, capacity: u32, extra_dict: bool,
+) -> python.Value fails { python.Error } {
+    let d = vm.heap.alloc_values(.Dict, cls, D_FIELDS + python.bit(extra_dict), python.NONE)?
+    set_used(mut vm, d, 0)
+    vm.heap.set(d, D_COUNT, python.int(0))
+    if extra_dict { vm.heap.set_flags(d, vm.heap.flags(d) | python.HAS_DICT) }
+    if capacity > SMALL_CAP {
+        rebuild(mut vm, d, capacity)?
+    } else if capacity > 0 {
+        grow_small(mut vm, d, capacity)?
+    }
+    python.ref(d)
+}
+
+/// Moves the entries of a small dict to an array of `capacity` entries, where each keeps its number.
+priv fn grow_small(mut vm: python.Vm, d: u32, capacity: u32) fails { python.Error } {
+    assert capacity <= SMALL_CAP
+    assert index_of(vm, d).n == 0
+    let cell = vm.heap.alloc_values(.Array, 0, capacity * 3, python.EMPTY)?
+    let n = dict_count(vm, d) * 3
+    vm.heap.copy_vals(vm.heap.values(cell).sub(0, n), entries(vm, d).sub(0, n))
+    vm.heap.set(d, D_ENTRIES, python.ref(cell))
+}
+
+/// Gives a small dict with a deleted entry the index of 8 slots that CPython's dict of that size
+/// has. Each entry takes the first free slot of its probe in order, and a deleted one leaves
+/// `DELETED`, so the next insert takes the slot that CPython's `find_empty_slot` takes.
+priv fn index_small(mut vm: python.Vm, d: u32) fails { python.Error } {
+    assert index_of(vm, d).n == 0
+    if entries(vm, d).n / 3 < SMALL_CAP { grow_small(mut vm, d, SMALL_CAP)? }
+    let cell = vm.heap.new_raw(.Raw, 0, 32)?
+    let index = python.Words { at: vm.heap.data(cell).at, n: 8 }
+    let e = entries(vm, d)
+    let count = dict_count(vm, d)
+    assert count <= SMALL_CAP
+    for at in 0..count {
+        let slot = free_slot(vm, index, entry_hash(vm, e, at).as_small())
+        vm.heap.put_word(index, slot, if entry_key(vm, e, at) == python.EMPTY { DELETED } else { at + 1 })
+    }
+    vm.heap.set(d, D_INDEX, python.ref(cell))
+}
+
+/// Rebuilds the dict with room for `need` live entries and without its deleted ones.
+priv fn rebuild(mut vm: python.Vm, d: u32, need: u32) fails { python.Error } {
+    let size: u32 = 8
+    while size * 2 < need * 3 { size *= 2 }
+    let cell = vm.heap.alloc_values(.Array, 0, size * 2 / 3 * 3, python.EMPTY)?
+    let raw = vm.heap.new_raw(.Raw, 0, size * 4)?
+    let old = entries(vm, d)
+    let new = vm.heap.values(cell)
+    let index = python.Words { at: vm.heap.data(raw).at, n: size }
+    let n: u32 = 0
+    for at in 0..dict_count(vm, d) {
+        let key = entry_key(vm, old, at)
+        if key == python.EMPTY { continue }
+        let hash = entry_hash(vm, old, at)
+        put_entry(mut vm, new, n, hash, key, entry_value(vm, old, at))
+        n += 1
+        vm.heap.put_word(index, free_slot(vm, index, hash.as_small()), n)
+    }
+    vm.heap.set(d, D_ENTRIES, python.ref(cell))
+    vm.heap.set(d, D_INDEX, python.ref(raw))
+    vm.heap.set(d, D_COUNT, python.int(n.to_i64()))
+}
+
+/// The first slot of the probe of `hash` that no entry ever took.
+@inline(always)
+priv fn free_slot(vm: python.Vm, index: python.Words, hash: i64) -> u32 {
+    let probe = Probe.new(hash, index.n)
+    while vm.heap.word(index, probe.slot()) != 0 { probe.next() }
+    probe.slot()
+}
+
+/// The slot a new key takes: the first free or deleted one, as CPython's `find_empty_slot` reuses
+/// dummies. A delete and an insert of one key, as `del e` after `except ... as e` runs, then leave
+/// the probes no longer.
+@inline(always)
+priv fn insert_slot(vm: python.Vm, index: python.Words, hash: i64) -> u32 {
+    let probe = Probe.new(hash, index.n)
+    loop {
+        let entry = vm.heap.word(index, probe.slot())
+        if entry == 0 || entry == DELETED { return probe.slot() }
+        probe.next()
+    }
+}
+
+// Lookups.
+
+/// Whether two keys of one hash are equal, or none when only Python can tell.
+@inline(always)
+pub fn same_key(mut vm: python.Vm, a: python.Value, b: python.Value) -> Option<bool> fails { python.Error } {
+    if a == b { return .Some(true) }
+    if a.is_ref() && b.is_ref() && vm.heap.kind(a.as_ref()) == .Str && vm.heap.kind(b.as_ref()) == .Str {
+        return .Some(vm.heap.view(vm.heap.text(a.as_ref())) == vm.heap.view(vm.heap.text(b.as_ref())))
+    }
+    python.ops.eq_native(mut vm, a, b)?
+}
+
+/// The number of the entry for `key`, whose folded hash is `hash`.
+priv fn find(mut vm: python.Vm, d: u32, key: python.Value, hash: i64) -> Option<u32> fails { python.Error } {
+    let index = index_of(vm, d)
+    let e = entries(vm, d)
+    if index.n == 0 { return find_small(mut vm, d, e, key, hash)? }
+    let want = python.int(hash)
+    let probe = Probe.new(hash, index.n)
+    loop {
+        let entry = vm.heap.word(index, probe.slot())
+        if entry == 0 { return .None }
+        if entry != DELETED && entry_hash(vm, e, entry - 1) == want {
+            match same_key(mut vm, entry_key(vm, e, entry - 1), key)? {
+                .Some(true) => return .Some(entry - 1),
+                .Some(false) => {},
+                .None => vm.eq_deferred = true,
+            }
+        }
+        probe.next()
+    }
+}
+
+priv fn find_small(
+    mut vm: python.Vm, d: u32, e: python.Vals, key: python.Value, hash: i64,
+) -> Option<u32> fails { python.Error } {
+    let want = python.int(hash)
+    for at in 0..dict_count(vm, d) {
+        if entry_hash(vm, e, at) != want { continue }
+        let k = entry_key(vm, e, at)
+        if k == python.EMPTY { continue }
+        match same_key(mut vm, k, key)? {
+            .Some(true) => return .Some(at),
+            .Some(false) => {},
+            .None => vm.eq_deferred = true,
+        }
+    }
+    .None
+}
+
+/// Appends to `out` the keys that the probe of the folded `hash` visits and whose hash matches, for
+/// a lookup whose keys compare in Python. Only that probe can meet the key, so the work is its
+/// length and not the dict's.
+pub fn dict_candidates(mut vm: python.Vm, d: u32, hash: i64, out: u32) fails { python.Error } {
+    let index = index_of(vm, d)
+    let e = entries(vm, d)
+    let want = python.int(hash)
+    if index.n == 0 {
+        for at in 0..dict_count(vm, d) {
+            let key = entry_key(vm, e, at)
+            if key != python.EMPTY && entry_hash(vm, e, at) == want { list_append(mut vm, out, key)? }
+        }
+        return
+    }
+    let probe = Probe.new(hash, index.n)
+    for _ in 0..index.n + 64 {
+        let entry = vm.heap.word(index, probe.slot())
+        if entry == 0 { return }
+        if entry != DELETED && entry_hash(vm, e, entry - 1) == want {
+            list_append(mut vm, out, entry_key(vm, e, entry - 1))?
+        }
+        probe.next()
+    }
+}
+
+/// The byte offset of the value of `key`, or none when the dict lacks it or the probe fails, which a
+/// caller's slow path then repeats.
+pub fn dict_value_slot(mut vm: python.Vm, d: u32, key: python.Value, hash: i64) -> Option<u32> {
+    let .Ok(found) = try find(mut vm, d, key, fold(hash)) else { return .None }
+    .Some(entries(vm, d).slot(found? * 3 + 2))
+}
+
+/// The key that is the string `bytes` with the hash `hash`, for interning without a new cell.
+pub fn dict_find_str(vm: python.Vm, d: u32, bytes: [u8], hash: i64) -> Option<python.Value> {
+    let index = index_of(vm, d)
+    let e = entries(vm, d)
+    let want = python.int(fold(hash))
+    if index.n == 0 {
+        for at in 0..dict_count(vm, d) {
+            let key = entry_key(vm, e, at)
+            if entry_hash(vm, e, at) == want && is_text(vm, key, bytes) { return .Some(key) }
+        }
+        return .None
+    }
+    let probe = Probe.new(fold(hash), index.n)
+    loop {
+        let entry = vm.heap.word(index, probe.slot())
+        if entry == 0 { return .None }
+        if entry != DELETED && entry_hash(vm, e, entry - 1) == want {
+            let key = entry_key(vm, e, entry - 1)
+            if is_text(vm, key, bytes) { return .Some(key) }
+        }
+        probe.next()
+    }
+}
+
+@inline
+priv fn is_text(vm: python.Vm, key: python.Value, bytes: [u8]) -> bool {
+    python.text.is_exact_str(vm, key) && vm.heap.view(vm.heap.text(key.as_ref())) == bytes
+}
+
+/// The hash of a key that hashes natively. A caller with any other key uses `ops.hash_of`.
+priv fn native_hash(mut vm: python.Vm, key: python.Value) -> i64 fails { python.Error } {
+    match python.ops.hash_of(mut vm, key)? {
+        .Some(h) => h,
+        .None => fail vm.raise_msg(.SystemError, b"a dict key needs a Python hash here"),
+    }
+}
+
+pub fn dict_get_hashed(
+    mut vm: python.Vm, d: u32, key: python.Value, hash: i64,
+) -> Option<python.Value> fails { python.Error } {
+    if dict_len(vm, d) == 0 { return .None }
+    let .Some(at) = find(mut vm, d, key, fold(hash))? else { return .None }
+    .Some(entry_value(vm, entries(vm, d), at))
+}
+
+/// The number of the entry for `key`, for a cache that later checks the key there.
+@inline
+pub fn dict_index(mut vm: python.Vm, d: u32, key: python.Value) -> Option<u32> fails { python.Error } {
+    if dict_len(vm, d) == 0 { return .None }
+    let hash = native_hash(mut vm, key)?
+    find(mut vm, d, key, fold(hash))?
+}
+
+@inline
+pub fn dict_get(mut vm: python.Vm, d: u32, key: python.Value) -> Option<python.Value> fails { python.Error } {
+    if dict_len(vm, d) == 0 { return .None }
+    let hash = native_hash(mut vm, key)?
+    dict_get_hashed(mut vm, d, key, hash)?
+}
+
+/// A read of a namespace, which may be no dict.
+@inline
+pub fn dict_get_any(mut vm: python.Vm, d: u32, key: python.Value) -> Option<python.Value> fails { python.Error } {
+    if vm.heap.kind(d) != .Dict { return .None }
+    dict_get(mut vm, d, key)?
+}
+
+// Stores.
+
+/// Ends the attribute caches' epoch when `d` is a class's dict.
+@inline(always)
+priv fn touch(mut vm: python.Vm, d: u32) {
+    if vm.heap.flags(d) & python.CLASS_DICT != 0 { vm.attr_epoch = vm.attr_epoch.wrapping_add(1) }
+}
+
+@inline
+pub fn dict_set(mut vm: python.Vm, d: u32, key: python.Value, value: python.Value) fails { python.Error } {
+    let hash = native_hash(mut vm, key)?
+    dict_set_hashed(mut vm, d, key, value, hash)?
+}
+
+pub fn dict_set_hashed(
+    mut vm: python.Vm, d: u32, key: python.Value, value: python.Value, hash: i64,
+) fails { python.Error } {
+    touch(mut vm, d)
+    if find(mut vm, d, key, fold(hash))? is .Some(at) {
+        vm.heap.put(entries(vm, d), at * 3 + 2, value)
+        return
+    }
+    insert_absent(mut vm, d, key, value, fold(hash))?
+}
+
+/// Stores `value` under `key` and returns true, unless only a Python `__eq__` can tell whether the
+/// dict holds the key. Then the dict stays as it was.
+pub fn dict_set_if_native(
+    mut vm: python.Vm, d: u32, key: python.Value, value: python.Value, hash: i64,
+) -> bool fails { python.Error } {
+    vm.eq_deferred = false
+    if dict_len(vm, d) != 0 && find(mut vm, d, key, fold(hash))?.is_none() && vm.eq_deferred { return false }
+    dict_set_hashed(mut vm, d, key, value, hash)?
+    true
+}
+
+/// Appends an entry for a key that the dict lacks.
+priv fn insert_absent(
+    mut vm: python.Vm, d: u32, key: python.Value, value: python.Value, hash: i64,
+) fails { python.Error } {
+    if reuses_tail(mut vm, d, key, value, hash) { return }
+    let used = dict_len(vm, d)
+    let count = dict_count(vm, d)
+    if index_of(vm, d).n == 0 && count != used { index_small(mut vm, d)? }
+    if count == entries(vm, d).n / 3 {
+        if index_of(vm, d).n == 0 && count < SMALL_CAP {
+            grow_small(mut vm, d, std.num.min(SMALL_CAP, std.num.max(2, count * 2)))?
+        } else {
+            rebuild(mut vm, d, used + 1 + (used >> 1))?
+            count = dict_count(vm, d)
+        }
+    }
+    put_entry(mut vm, entries(vm, d), count, python.int(hash), key, value)
+    let index = index_of(vm, d)
+    if index.n != 0 { vm.heap.put_word(index, insert_slot(vm, index, hash), count + 1) }
+    vm.heap.set(d, D_COUNT, python.int((count + 1).to_i64()))
+    set_used(mut vm, d, used + 1)
+}
+
+/// Stores the absent `key` in the last entry when a delete of the same string left it, as `del e`
+/// after `except ... as e` and the next `e` do. The entry keeps its number, so the entries do not
+/// fill and the caches of the other entries hold. The count stays, which `Vm.cached_builtin` reads
+/// as no new key: `Vm.remember_global` records no builtin that such an entry names.
+priv fn reuses_tail(mut vm: python.Vm, d: u32, key: python.Value, value: python.Value, hash: i64) -> bool {
+    let count = dict_count(vm, d)
+    if count == 0 { return false }
+    let e = entries(vm, d)
+    let last = count - 1
+    if entry_key(vm, e, last) != python.EMPTY || entry_value(vm, e, last) != key { return false }
+    if !python.text.is_exact_str(vm, key) || entry_hash(vm, e, last) != python.int(hash) { return false }
+    let used = dict_len(vm, d)
+    let index = index_of(vm, d)
+    // A small dict with another deleted entry takes an index first, as `SMALL_CAP` requires.
+    if index.n == 0 && used + 1 != count { return false }
+    put_entry(mut vm, e, last, python.int(hash), key, value)
+    if index.n != 0 { vm.heap.put_word(index, insert_slot(vm, index, hash), count) }
+    set_used(mut vm, d, used + 1)
+    assert used < count
+    true
+}
+
+/// Whether the last entry is a deleted `key` that `reuses_tail` may restore.
+pub fn tail_holds(vm: python.Vm, d: u32, key: python.Value) -> bool {
+    let count = dict_count(vm, d)
+    if count == 0 { return false }
+    let e = entries(vm, d)
+    entry_key(vm, e, count - 1) == python.EMPTY && entry_value(vm, e, count - 1) == key
+}
+
+pub fn dict_delete(mut vm: python.Vm, d: u32, key: python.Value) -> bool fails { python.Error } {
+    touch(mut vm, d)
+    if dict_len(vm, d) == 0 { return false }
+    let hash = native_hash(mut vm, key)?
+    delete_hashed(mut vm, d, key, fold(hash))?
+}
+
+@inline
+pub fn dict_delete_hashed(mut vm: python.Vm, d: u32, key: python.Value, hash: i64) -> bool fails { python.Error } {
+    touch(mut vm, d)
+    delete_hashed(mut vm, d, key, fold(hash))?
+}
+
+priv fn delete_hashed(mut vm: python.Vm, d: u32, key: python.Value, hash: i64) -> bool fails { python.Error } {
+    let used = dict_len(vm, d)
+    if used == 0 { return false }
+    let .Some(at) = find(mut vm, d, key, hash)? else { return false }
+    let index = index_of(vm, d)
+    if index.n != 0 {
+        let probe = Probe.new(hash, index.n)
+        while vm.heap.word(index, probe.slot()) != at + 1 { probe.next() }
+        vm.heap.put_word(index, probe.slot(), DELETED)
+    }
+    // An exact string stays in the value, so `reuses_tail` can restore the entry. A string has no
+    // finalizer, and other keys go at once, as CPython drops them.
+    let e = entries(vm, d)
+    let held = entry_key(vm, e, at)
+    assert held != python.EMPTY
+    vm.heap.put(e, at * 3 + 1, python.EMPTY)
+    vm.heap.put(e, at * 3 + 2, if python.text.is_exact_str(vm, held) { held } else { python.NONE })
+    set_used(mut vm, d, used - 1)
+    true
+}
+
+pub fn dict_clear(mut vm: python.Vm, d: u32) {
+    touch(mut vm, d)
+    set_used(mut vm, d, 0)
+    vm.heap.set(d, D_COUNT, python.int(0))
+    vm.heap.set(d, D_ENTRIES, python.NONE)
+    vm.heap.set(d, D_INDEX, python.NONE)
+}
+
+// Iteration.
+
+/// The live entries of a dict in insertion order. The dict must not change meanwhile.
+@derive(Copy)
+pub struct DictIter { d: u32, at: u32 = 0 }
+
+@inline
+pub fn DictIter.init(vm: python.Vm, d: u32) -> DictIter { DictIter { d } }
+
+@inline
+pub fn DictIter.next(mut it: DictIter, vm: python.Vm) -> Option<Entry> {
+    let (entry, after) = dict_entry_at(vm, it.d, it.at)?
+    it.at = after
+    .Some(entry)
+}
+
+/// The first live entry from number `from` on, and the number after it.
+@inline
+pub fn dict_entry_at(vm: python.Vm, d: u32, from: u32) -> Option<(Entry, u32)> {
+    let e = entries(vm, d)
+    for at in from..dict_count(vm, d) {
+        if entry_key(vm, e, at) != python.EMPTY { return .Some((entry_at(vm, e, at), at + 1)) }
+    }
+    .None
+}
+
+/// The last live entry, for `popitem`.
+pub fn dict_last_entry(vm: python.Vm, d: u32) -> Option<Entry> {
+    let e = entries(vm, d)
+    let at = dict_count(vm, d)
+    while at > 0 {
+        at -= 1
+        if entry_key(vm, e, at) != python.EMPTY { return .Some(entry_at(vm, e, at)) }
+    }
+    .None
+}
+
+// What instructions and natives call.
+
+pub fn copy_dict(mut vm: python.Vm, d: u32) -> python.Value fails { python.Error } {
+    let out = new_dict(mut vm, dict_len(vm, d))?
+    let it = DictIter.init(vm, d)
+    while it.next(vm) is .Some(entry) { dict_set_hashed(mut vm, out.as_ref(), entry.key, entry.value, entry.hash)? }
+    out
+}
+
+/// The dict of the keys and values that `items` alternates. The prelude builds one whose keys do not
+/// all hash natively.
+pub fn new_dict_from(mut vm: python.Vm, items: python.Vals) -> python.Outcome fails { python.Error } {
+    let n = items.n / 2
+    for i in 0..n {
+        if python.ops.hash_of(mut vm, vm.heap.at(items, i * 2))?.is_some() { continue }
+        let pairs = python.object.new_tuple(mut vm, items)?
+        let args = vm.vals([pairs])
+        return vm.prelude_call(b"_dict_from_pairs", args)?
+    }
+    let d = new_dict(mut vm, n)?
+    for i in 0..n { dict_set(mut vm, d.as_ref(), vm.heap.at(items, i * 2), vm.heap.at(items, i * 2 + 1))? }
+    .Value(d)
+}
+
+pub fn dict_set_value(
+    mut vm: python.Vm, dict: python.Value, key: python.Value, value: python.Value,
+) -> python.Outcome fails { python.Error } {
+    let .Some(hash) = python.ops.hash_of(mut vm, key)? else {
+        let args = vm.vals([dict, key, value])
+        return vm.prelude_call(b"_setitem_slow", args)?
+    }
+    dict_set_hashed(mut vm, dict.as_ref(), key, value, hash)?
+    .None
+}
+
+/// `dict.update(other)`. A key whose equality needs Python sends the whole update there. Storing a
+/// key again stores the same value, so the keys stored before stay as they were.
+pub fn dict_update_value(
+    mut vm: python.Vm, dict: python.Value, other: python.Value,
+) -> python.Outcome fails { python.Error } {
+    let is_native = is_exact_dict(vm, other)
+    if is_native {
+        let it = DictIter.init(vm, other.as_ref())
+        while it.next(vm) is .Some(entry) {
+            if !dict_set_if_native(mut vm, dict.as_ref(), entry.key, entry.value, entry.hash)? {
+                is_native = false
+                break
+            }
+        }
+    }
+    if is_native { return .None }
+    let args = vm.vals([dict, other])
+    vm.prelude_call(b"_dict_update", args)?
+}
+
+/// Merges keywords for a call and refuses a name given twice.
+///
+/// A collection runs the instruction again from its start, so this checks every key and reserves the
+/// room before the first insert. A partial merge would make the retry find its own keys given twice.
+pub fn dict_merge_value(
+    mut vm: python.Vm, dict: python.Value, other: python.Value,
+) -> python.Outcome fails { python.Error } {
+    if !python.object.is_kind(vm, other, .Dict) {
+        let args = vm.vals([dict, other])
+        return vm.prelude_call(b"_dict_merge", args)?
+    }
+    let d = dict.as_ref()
+    let check = DictIter.init(vm, other.as_ref())
+    while check.next(vm) is .Some(entry) {
+        if !python.text.is_str(vm, entry.key) { fail vm.raise_msg(.TypeError, b"keywords must be strings") }
+        if dict_get_hashed(mut vm, d, entry.key, entry.hash)?.is_some() {
+            let name = vm.str_bytes(entry.key)
+            let message = python.cat([b"got multiple values for keyword argument '", name, b"'"])
+            fail vm.type_error(message)
+        }
+    }
+    let before = dict_len(vm, d)
+    let added = dict_len(vm, other.as_ref())
+    // A small dict with a deleted entry takes its index here as well.
+    if index_of(vm, d).n == 0 && dict_count(vm, d) != before { index_small(mut vm, d)? }
+    if dict_count(vm, d) + added > entries(vm, d).n / 3 { rebuild(mut vm, d, before + added)? }
+    let it = DictIter.init(vm, other.as_ref())
+    while it.next(vm) is .Some(entry) { dict_set_hashed(mut vm, d, entry.key, entry.value, entry.hash)? }
+    assert dict_len(vm, d) == before + added
+    .None
+}

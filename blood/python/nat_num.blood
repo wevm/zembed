@@ -6,20 +6,24 @@
 // `bin_dunder` and `compare_at` take the operator, which `native` reads from the id.
 namespace python.nat_num
 
+@inline
 priv fn refuse(mut vm: python.Vm, parts: [[u8]]) -> python.Error {
     let message = python.cat(parts)
     vm.type_error(message)
 }
 
+@inline
 priv fn kept(vm: python.Vm, s: python.Span) -> Vec<u8> { vm.heap.view(s).to_vec() }
 
 /// The int a bool stands for, and any other value itself.
+@inline
 priv fn plain(v: python.Value) -> python.Value {
     if v == python.TRUE { return python.int(1) }
     if v == python.FALSE { return python.int(0) }
     v
 }
 
+@inline
 priv fn is_bytes(vm: python.Vm, v: python.Value) -> bool {
     if !v.is_ref() { return false }
     let k = vm.heap.kind(v.as_ref())
@@ -78,7 +82,7 @@ priv fn bad_text(mut vm: python.Vm, head: [u8], x: python.Value) -> python.Error
     let b = python.text.Buf.init(vm)
     b.add(head)
     if python.text.is_str(vm, x) {
-        python.text.write_repr(mut b, vm.heap.view(python.text.slice(vm, x)), false)
+        python.text.write_repr(mut b, vm.str_bytes(x), false)
     } else {
         python.seq.write_bytes_repr(mut b, vm.heap.view(python.seq.bytes_of(vm, x)))
     }
@@ -124,9 +128,7 @@ priv fn int_new(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { 
     let base = if n >= 2 { a.at(vm, 2) } else { python.EMPTY }
     for i in 0..a.names.n {
         let key = kept(vm, python.text.slice(vm, vm.heap.at(a.names, i)))
-        if !std.bytes.eq(key, b"base") {
-            fail refuse(mut vm, [b"int() got an unexpected keyword argument '", key, b"'"])
-        }
+        if key != b"base" { fail refuse(mut vm, [b"int() got an unexpected keyword argument '", key, b"'"]) }
         base = vm.heap.at(a.kw, i)
     }
     if n > 2 { fail refuse(mut vm, [b"int() takes at most 2 arguments (", python.dec(n), b" given)"]) }
@@ -160,10 +162,7 @@ priv fn num_format(mut vm: python.Vm, a: python.call.Args) -> python.Value fails
     let wanted = kept(vm, python.text.slice(vm, spec))
     let v = python.ops.unbox(vm, a.at(vm, 0))
     // An empty spec formats a subclass's instance as `str` does, through its own `__str__`.
-    if wanted.is_empty() && v != a.at(vm, 0) {
-        let args = vm.vals([a.at(vm, 0)])
-        fail vm.prelude_tail(b"str", args)
-    }
+    if wanted.is_empty() && v != a.at(vm, 0) { fail vm.prelude_tail(b"str", vm.vals([a.at(vm, 0)])) }
     if wanted.is_empty() && v == python.TRUE { return python.text.new_str(mut vm, b"True")? }
     if wanted.is_empty() && v == python.FALSE { return python.text.new_str(mut vm, b"False")? }
     if python.num.format(mut vm, plain(v), wanted)? is .Some(s) { return s }
@@ -180,7 +179,7 @@ priv fn num_float(mut vm: python.Vm, a: python.call.Args) -> python.Value fails 
 priv fn num_abs(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     let v = python.ops.unbox(vm, a.at(vm, 0))
     if v.is_float() { return python.float(v.as_float().abs()) }
-    if v.is_ref() && vm.heap.kind(v.as_ref()) == .Complex {
+    if python.object.is_kind(vm, v, .Complex) {
         let re = vm.heap.get(v.as_ref(), 0).as_float()
         let im = vm.heap.get(v.as_ref(), 1).as_float()
         let r = libm.hypot(re, im)
@@ -206,12 +205,14 @@ priv fn num_repr(mut vm: python.Vm, a: python.call.Args) -> python.Value fails {
     fail vm.type_error(b"descriptor '__repr__' requires a number")
 }
 
+@inline
 priv fn num_hash(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     let v = python.ops.unbox(vm, a.at(vm, 0))
     let h = python.must(python.ops.hash_of(mut vm, v)?)
     python.num.from_i64(mut vm, h)?
 }
 
+@inline
 priv fn num_bool(vm: python.Vm, a: python.call.Args) -> python.Value {
     python.boolean(python.must(python.ops.fast_truth(vm, python.ops.unbox(vm, a.at(vm, 0)))))
 }
@@ -228,6 +229,7 @@ priv fn divmod_dunder(
     divmod_native(mut vm, x, y)?.unwrap_or(python.NOT_IMPLEMENTED)
 }
 
+@inline
 priv fn getnewargs(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     let items = vm.vals([python.ops.unbox(vm, a.at(vm, 0))])
     python.object.new_tuple(mut vm, items)?
@@ -262,6 +264,7 @@ priv fn round_int(
     python.num.mul(mut vm, q, unit)?
 }
 
+@inline
 priv fn int_round(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     let v = python.ops.unbox(vm, a.at(vm, 0))
     round_int(mut vm, v, python.natives.opt(vm, a, 1, b"ndigits", python.NONE))?
@@ -276,6 +279,7 @@ priv fn int_self(
     fail refuse(mut vm, [b"descriptor '", name, b"' requires an 'int' object"])
 }
 
+@inline
 priv fn bit_length(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     let i = int_self(mut vm, a, b"bit_length")?
     let n = python.bigint.bit_len(vm, i.mag)
@@ -291,6 +295,7 @@ priv fn bit_count(mut vm: python.Vm, a: python.call.Args) -> python.Value fails 
 
 /// `int.__sizeof__()`: the bytes CPython's integer of this magnitude takes, a 24-byte header
 /// and one 4-byte digit per 30 bits, with at least one digit.
+@inline
 priv fn int_sizeof(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     let i = int_self(mut vm, a, b"__sizeof__")?
     let digits = std.num.max(1, (python.bigint.bit_len(vm, i.mag) + 29) / 30)
@@ -305,13 +310,14 @@ priv fn little_arg(mut vm: python.Vm, a: python.call.Args) -> bool fails { pytho
         let shown = kept(vm, python.object.type_name(vm, order))
         fail refuse(mut vm, [b"to_bytes() argument 'byteorder' must be str, not ", shown])
     }
-    let s = vm.heap.view(python.text.slice(vm, order))
-    if std.bytes.eq(s, b"little") { return true }
-    if std.bytes.eq(s, b"big") { return false }
+    let s = vm.str_bytes(order)
+    if s == b"little" { return true }
+    if s == b"big" { return false }
     fail vm.raise_msg(.ValueError, b"byteorder must be either 'little' or 'big'")
 }
 
 /// Byte `k` of a magnitude, from the least significant.
+@inline
 priv fn mag_byte(vm: python.Vm, mag: python.Limbs, k: u32) -> u8 {
     if k / 8 >= mag.n { return 0 }
     (vm.heap.limb(mag, k / 8) >> (8 * (k % 8)).to_u64()).to_u8()
@@ -347,9 +353,7 @@ priv fn to_bytes(mut vm: python.Vm, a: python.call.Args) -> python.Value fails {
     }
     // The sign bit must equal the sign. A negative power of two such as -128 fits exactly.
     let wrong_sign = signed && d.n > 0 && bits != 0 && (top & 0x80 != 0) != i.neg
-    if bits > 8 * d.n.to_u64() || wrong_sign {
-        fail vm.raise_msg(.OverflowError, b"int too big to convert")
-    }
+    if bits > 8 * d.n.to_u64() || wrong_sign { fail vm.raise_msg(.OverflowError, b"int too big to convert") }
     out
 }
 
@@ -392,10 +396,10 @@ priv fn from_bytes(mut vm: python.Vm, a: python.call.Args) -> python.Value fails
     }
     let v = python.num.finish(mut vm, off)
     if cls.as_ref() == vm.class(.Int) { return v }
-    let args = vm.vals([cls, v])
-    fail vm.prelude_tail(b"_call", args)
+    fail vm.prelude_tail(b"_call", vm.vals([cls, v]))
 }
 
+@inline
 priv fn int_ratio(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     let v = int_int(mut vm, a)?
     let items = vm.vals([v, python.int(1)])
@@ -420,8 +424,7 @@ priv fn bool_new(mut vm: python.Vm, a: python.call.Args) -> python.Value fails {
     if a.count() == 1 { return python.FALSE }
     let v = a.at(vm, 1)
     if python.ops.fast_truth(vm, v) is .Some(t) { return python.boolean(t) }
-    let args = vm.vals([v])
-    fail vm.prelude_tail(b"_truth", args)
+    fail vm.prelude_tail(b"_truth", vm.vals([v]))
 }
 
 // float
@@ -447,8 +450,7 @@ priv fn float_new(mut vm: python.Vm, a: python.call.Args) -> python.Value fails 
         let f = float_from_text(mut vm, x)?
         return box_as(mut vm, cls, f)?
     }
-    let args = vm.vals([python.ref(cls), x0])
-    fail vm.prelude_tail(b"_float_slow", args)
+    fail vm.prelude_tail(b"_float_slow", vm.vals([python.ref(cls), x0]))
 }
 
 /// The float the str, bytes or bytearray `x` spells.
@@ -529,9 +531,9 @@ priv fn complex_new(mut vm: python.Vm, a: python.call.Args) -> python.Value fail
     let im = if a.count() > 2 { a.at(vm, 2) } else { python.EMPTY }
     for i in 0..a.names.n {
         let key = kept(vm, python.text.slice(vm, vm.heap.at(a.names, i)))
-        if std.bytes.eq(key, b"real") {
+        if key == b"real" {
             re = vm.heap.at(a.kw, i)
-        } else if std.bytes.eq(key, b"imag") {
+        } else if key == b"imag" {
             im = vm.heap.at(a.kw, i)
         } else {
             fail refuse(mut vm, [b"complex() got an unexpected keyword argument '", key, b"'"])
@@ -556,7 +558,7 @@ priv fn complex_new(mut vm: python.Vm, a: python.call.Args) -> python.Value fail
 /// The real and the imaginary part of the receiver.
 priv fn complex_self(mut vm: python.Vm, a: python.call.Args) -> (f64, f64) fails { python.Error } {
     let v = python.ops.unbox(vm, a.at(vm, 0))
-    if !v.is_ref() || vm.heap.kind(v.as_ref()) != .Complex {
+    if !python.object.is_kind(vm, v, .Complex) {
         fail vm.type_error(b"descriptor requires a 'complex' object")
     }
     (vm.heap.get(v.as_ref(), 0).as_float(), vm.heap.get(v.as_ref(), 1).as_float())
@@ -565,8 +567,7 @@ priv fn complex_self(mut vm: python.Vm, a: python.call.Args) -> (f64, f64) fails
 priv fn complex_format(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     let spec = a.at(vm, 1)
     if python.text.slice(vm, spec).n == 0 { return num_repr(mut vm, a)? }
-    let args = vm.vals([a.at(vm, 0), spec])
-    fail vm.prelude_tail(b"_complex_format", args)
+    fail vm.prelude_tail(b"_complex_format", vm.vals([a.at(vm, 0), spec]))
 }
 
 // Operators.
@@ -575,6 +576,7 @@ priv fn complex_format(mut vm: python.Vm, a: python.call.Args) -> python.Value f
 const INT_OPS: [python.code.BinOp; 12] = [
     .Add, .Sub, .Mul, .Truediv, .Floordiv, .Mod, .Pow, .Lshift, .Rshift, .And, .Or, .Xor,
 ]
+
 const COMPLEX_OPS: [python.code.BinOp; 5] = [.Add, .Sub, .Mul, .Truediv, .Pow]
 
 /// The operator method of `op`, or its reflection such as `__radd__`.
@@ -593,29 +595,26 @@ pub fn bin_dunder(
         for i in 0..3 {
             if !python.num.is_int(vm, python.ops.unbox(vm, a.at(vm, i))) { return python.NOT_IMPLEMENTED }
         }
-        let args = vm.vals([x, y, a.at(vm, 2)])
-        fail vm.prelude_tail(b"_int_pow_mod", args)
+        fail vm.prelude_tail(b"_int_pow_mod", vm.vals([x, y, a.at(vm, 2)]))
     }
     if op == .Mod && !reflected && python.text.is_str(vm, x) {
         if python.nat_str.percent_fast(mut vm, x, y)? is .Some(r) { return r }
-        let args = vm.vals([x, y])
-        fail vm.prelude_tail(b"_str_mod", args)
+        fail vm.prelude_tail(b"_str_mod", vm.vals([x, y]))
     }
     let of_sets = op == .Or || op == .And || op == .Sub || op == .Xor
     if of_sets && python.ops.python_sets(vm, x, y) {
-        let args = vm.vals([x, y, python.int(op.tag().to_i64()), python.FALSE])
-        fail vm.prelude_tail(b"_set_binop", args)
+        fail vm.prelude_tail(b"_set_binop", vm.vals([x, y, python.int(op.tag().to_i64()), python.FALSE]))
     }
     if python.ops.native_binary(mut vm, op, x, y)? is .Some(r) { return r }
     // `bytes + x` concatenates any `x` that exports a buffer, as an array does.
-    if op == .Add && !reflected && is_bytes(vm, x) && y.is_ref() && vm.heap.kind(y.as_ref()) == .Instance {
-        let args = vm.vals([x, y])
-        fail vm.prelude_tail(b"_bytes_add_buffer", args)
+    if op == .Add && !reflected && is_bytes(vm, x) && python.object.is_kind(vm, y, .Instance) {
+        fail vm.prelude_tail(b"_bytes_add_buffer", vm.vals([x, y]))
     }
     python.NOT_IMPLEMENTED
 }
 
 /// The operator method `i` entries into the run that `ops` generates.
+@inline
 priv fn bin_at(
     mut vm: python.Vm, a: python.call.Args, ops: [python.code.BinOp], i: u32,
 ) -> python.Value fails { python.Error } {
@@ -696,10 +695,10 @@ priv fn abs(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { pyth
     python.natives.arity(mut vm, a, b"abs", 1, 1)?
     let v = a.at(vm, 0)
     if python.ops.is_number(vm, v) && python.ops.is_builtin(vm, v) { return num_abs(mut vm, a)? }
-    let args = vm.vals([v])
-    fail vm.prelude_tail(b"_abs", args)
+    fail vm.prelude_tail(b"_abs", vm.vals([v]))
 }
 
+@inline
 priv fn is_real(vm: python.Vm, v: python.Value) -> bool { python.num.is_int(vm, v) || v.is_float() }
 
 /// `(x // y, x % y)` of two numbers, or none when one is no int or float.
@@ -733,8 +732,7 @@ priv fn divmod(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { p
     if python.ops.is_builtin(vm, x) && python.ops.is_builtin(vm, y) {
         if divmod_native(mut vm, x, y)? is .Some(r) { return r }
     }
-    let args = vm.vals([x, y])
-    fail vm.prelude_tail(b"_divmod", args)
+    fail vm.prelude_tail(b"_divmod", vm.vals([x, y]))
 }
 
 priv fn pow(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
@@ -745,15 +743,11 @@ priv fn pow(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { pyth
     let base = a.at(vm, 0)
     let exp = a.at(vm, 1)
     let mod = python.natives.opt(vm, a, 2, b"mod", python.NONE)
-    if mod != python.NONE {
-        let args = vm.vals([base, exp, mod])
-        fail vm.prelude_tail(b"_pow3", args)
-    }
+    if mod != python.NONE { fail vm.prelude_tail(b"_pow3", vm.vals([base, exp, mod])) }
     if python.ops.is_builtin(vm, base) && python.ops.is_builtin(vm, exp) {
         if python.ops.native_binary(mut vm, .Pow, base, exp)? is .Some(r) { return r }
     }
-    let args = vm.vals([base, exp])
-    fail vm.prelude_tail(b"_pow2", args)
+    fail vm.prelude_tail(b"_pow2", vm.vals([base, exp]))
 }
 
 priv fn round(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
@@ -770,8 +764,7 @@ priv fn round(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { py
         if u.is_float() { return round_float(mut vm, u.as_float(), nd)? }
         if python.num.is_int(vm, u) { return round_int(mut vm, plain(u), nd)? }
     }
-    let args = vm.vals([x, nd])
-    fail vm.prelude_tail(b"_round", args)
+    fail vm.prelude_tail(b"_round", vm.vals([x, nd]))
 }
 
 priv fn chr(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
@@ -779,8 +772,7 @@ priv fn chr(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { pyth
     let v = python.ops.unbox(vm, a.at(vm, 0))
     if !python.num.is_int(vm, v) {
         if v.is_float() { fail vm.type_error(b"'float' object cannot be interpreted as an integer") }
-        let args = vm.vals([a.at(vm, 0)])
-        fail vm.prelude_tail(b"_chr", args)
+        fail vm.prelude_tail(b"_chr", vm.vals([a.at(vm, 0)]))
     }
     let .Some(i) = python.num.to_i64(vm, v) else {
         fail vm.raise_msg(.OverflowError, b"Python int too large to convert to C int")
@@ -817,8 +809,7 @@ priv fn base_text(
     python.natives.arity(mut vm, a, name, 1, 1)?
     let v = python.ops.unbox(vm, a.at(vm, 0))
     if !python.num.is_int(vm, v) {
-        let args = vm.vals([a.at(vm, 0), python.int(base.to_i64())])
-        fail vm.prelude_tail(b"_index_text", args)
+        fail vm.prelude_tail(b"_index_text", vm.vals([a.at(vm, 0), python.int(base.to_i64())]))
     }
     let b = python.text.Buf.init(vm)
     if python.num.is_negative(vm, plain(v)) { b.byte('-') }
@@ -841,12 +832,11 @@ priv fn format(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { p
             let s = kept(vm, python.text.slice(vm, v))
             return python.text.format_str(mut vm, s, wanted)?
         }
-        if v.is_small() || v.is_float() || (v.is_ref() && vm.heap.kind(v.as_ref()) == .Bigint) {
+        if v.is_small() || v.is_float() || (python.object.is_kind(vm, v, .Bigint)) {
             if python.num.format(mut vm, v, wanted)? is .Some(s) { return s }
         }
     }
-    let args = vm.vals([v, spec])
-    fail vm.prelude_tail(b"_format", args)
+    fail vm.prelude_tail(b"_format", vm.vals([v, spec]))
 }
 
 /// The natives at 82 to 88, which only the prelude calls.

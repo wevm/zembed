@@ -9,35 +9,29 @@
 namespace python.search
 
 /// The shortest needle the two-way search handles.
-pub const TWO_WAY_MIN: u32 = 16
-/// The byte index of `needle` in `hay` at or after `from`, or null.
-pub fn find(hay: [u8], needle: [u8], from_: u64) -> Option<u64> {
-    if from_ > hay.len() {
-        return .None
-    }
-    if needle.len() < TWO_WAY_MIN.to_u64() {
-        return find_short(hay, needle, from_)
-    }
-    let .Some(at) = two_way(false, hay[from_..], needle) else { return .None }
-    assert std.bytes.eq(hay[from_ + at..from_ + at + needle.len()], needle)
-    .Some(from_ + at)
+pub const TWO_WAY_MIN: u64 = 16
+
+/// The byte index of `needle` in `hay` at or after `start`, or none.
+pub fn find(hay: [u8], needle: [u8], start: u64) -> Option<u64> {
+    if start > hay.len() { return .None }
+    if needle.len() < TWO_WAY_MIN { return find_short(hay, needle, start) }
+    let at = start + two_way(false, hay[start..], needle)?
+    assert hay[at..at + needle.len()] == needle
+    .Some(at)
 }
 
-/// The byte index of the last `needle` in `hay`, or null.
+/// The byte index of the last `needle` in `hay`, or none.
 pub fn find_last(hay: [u8], needle: [u8]) -> Option<u64> {
-    if needle.len() < TWO_WAY_MIN.to_u64() {
-        return std.bytes.rfind(hay, needle)
-    }
-    let .Some(at) = two_way(true, hay, needle) else { return .None }
+    if needle.len() < TWO_WAY_MIN { return std.bytes.rfind(hay, needle) }
+    let at = two_way(true, hay, needle)?
     assert at + needle.len() <= hay.len()
     .Some(hay.len() - needle.len() - at)
 }
 
 /// The number of non-overlapping `needle`s in `hay`. An empty needle counts every gap.
 pub fn count(hay: [u8], needle: [u8]) -> u64 {
-    if needle.len() == 0 {
-        return hay.len() + 1
-    }
+    if needle.len() == 0 { return hay.len() + 1 }
+    if needle.len() == 1 { return std.bytes.count_byte(hay, needle[0]) }
     let n: u64 = 0
     let i: u64 = 0
     while find(hay, needle, i) is .Some(at) {
@@ -93,13 +87,11 @@ priv fn max_suffix(reverse: bool, x: [u8], flip: bool) -> Factor {
     Factor { ell: ms, period: p }
 }
 
-/// The offset of the first `x` in `y`, both read from the end when `reverse`, or null.
+/// The offset of the first `x` in `y`, both read from the end when `reverse`, or none.
 priv fn two_way(reverse: bool, y: [u8], x: [u8]) -> Option<u64> {
-    assert x.len() >= TWO_WAY_MIN.to_u64()
+    assert x.len() >= TWO_WAY_MIN
     let m = x.len()
-    if y.len() < m {
-        return .None
-    }
+    if y.len() < m { return .None }
     let less = max_suffix(reverse, x, false)
     let greater = max_suffix(reverse, x, true)
     let crit: Factor = if less.ell > greater.ell { less } else { greater }
@@ -109,14 +101,10 @@ priv fn two_way(reverse: bool, y: [u8], x: [u8]) -> Option<u64> {
     let periodic = crit.period + ell <= m
     let i: u64 = 0
     while periodic && i < ell {
-        if byte_at(reverse, x, i) != byte_at(reverse, x, i + crit.period) {
-            periodic = false
-        }
+        if byte_at(reverse, x, i) != byte_at(reverse, x, i + crit.period) { periodic = false }
         i += 1
     }
-    if periodic {
-        return search_periodic(reverse, y, x, ell, crit.period)
-    }
+    if periodic { return search_periodic(reverse, y, x, ell, crit.period) }
     search_aperiodic(reverse, y, x, ell, std.num.max(ell, m - ell) + 1)
 }
 
@@ -129,21 +117,15 @@ priv fn search_periodic(reverse: bool, y: [u8], x: [u8], ell: u64, period: u64) 
     let j: u64 = 0
     while j <= y.len() - m {
         let i = std.num.max(ell, memory)
-        while i < m && byte_at(reverse, x, i) == byte_at(reverse, y, i + j) {
-            i += 1
-        }
+        while i < m && byte_at(reverse, x, i) == byte_at(reverse, y, i + j) { i += 1 }
         if i < m {
             j += i - ell + 1
             memory = 0
             continue
         }
         let left = ell
-        while left > memory && byte_at(reverse, x, left - 1) == byte_at(reverse, y, left - 1 + j) {
-            left -= 1
-        }
-        if left <= memory {
-            return .Some(j)
-        }
+        while left > memory && byte_at(reverse, x, left - 1) == byte_at(reverse, y, left - 1 + j) { left -= 1 }
+        if left <= memory { return .Some(j) }
         j += period
         memory = m - period
     }
@@ -159,43 +141,36 @@ priv fn search_aperiodic(reverse: bool, y: [u8], x: [u8], ell: u64, shift: u64) 
     let j: u64 = 0
     while j <= y.len() - m {
         let i = ell
-        while i < m && byte_at(reverse, x, i) == byte_at(reverse, y, i + j) {
-            i += 1
-        }
+        while i < m && byte_at(reverse, x, i) == byte_at(reverse, y, i + j) { i += 1 }
         if i < m {
             j += i - ell + 1
             continue
         }
         let left = ell
-        while left > 0 && byte_at(reverse, x, left - 1) == byte_at(reverse, y, left - 1 + j) {
-            left -= 1
-        }
-        if left == 0 {
-            return .Some(j)
-        }
+        while left > 0 && byte_at(reverse, x, left - 1) == byte_at(reverse, y, left - 1 + j) { left -= 1 }
+        if left == 0 { return .Some(j) }
         j += shift
     }
     assert j > y.len() - m
     .None
 }
 
-
-/// The byte index of a needle shorter than `TWO_WAY_MIN` in `hay` at or after `from_`. A scan for
+/// The byte index of a needle shorter than `TWO_WAY_MIN` in `hay` at or after `start`. A scan for
 /// the needle's last byte, which in UTF-8 text is a continuation byte rarer than a lead byte, finds
 /// each candidate, and then the whole needle compares. The comparisons stay below
 /// `needle.len * n`.
-priv fn find_short(hay: [u8], needle: [u8], from_: u64) -> Option<u64> {
-    assert needle.len() < TWO_WAY_MIN.to_u64()
-    if needle.len() == 0 { return if from_ <= hay.len() { .Some(from_) } else { .None } }
-    if needle.len() > hay.len() || from_ > hay.len() - needle.len() { return .None }
+priv fn find_short(hay: [u8], needle: [u8], start: u64) -> Option<u64> {
+    assert needle.len() < TWO_WAY_MIN
+    if needle.len() == 0 { return if start <= hay.len() { .Some(start) } else { .None } }
+    if needle.len() > hay.len() || start > hay.len() - needle.len() { return .None }
     let last = needle.len() - 1
     let first = needle[0]
-    let i = from_ + last
+    let i = start + last
     while true {
         i = std.bytes.find_byte(hay, i, hay.len(), needle[last])
         if i == hay.len() { return .None }
-        let start = i - last
-        if hay[start] == first && std.bytes.eq(hay[start..i], needle[..last]) { return .Some(start) }
+        let at = i - last
+        if hay[at] == first && hay[at..i] == needle[..last] { return .Some(at) }
         i += 1
     }
     .None

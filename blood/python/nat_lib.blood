@@ -636,7 +636,7 @@ priv fn getcwd(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { p
 priv fn clock_ns(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     python.natives.arity(mut vm, a, b"clock_ns", 1, 1)?
     let .Some(clock) = python.num.to_i64(vm, a.at(vm, 0)) else { fail vm.type_error(b"clock must be int") }
-    if clock < 0 || clock >= python.CLOCK_ALL.len().to_i64() { fail vm.raise_msg(.ValueError, b"unknown clock") }
+    if clock < 0 || clock > python.Clock.Thread.tag().to_i64() { fail vm.raise_msg(.ValueError, b"unknown clock") }
     if vm.host.serves.clock {
         let reply = vm.host_call(python.Ask { op: .Clock, a: clock })?
         return python.num.from_i64(mut vm, reply.value)?

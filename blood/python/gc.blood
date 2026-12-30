@@ -39,11 +39,13 @@ struct Marker {
 @inline
 priv fn Marker.room(m: Marker) -> bool { (m.len + m.slots).to_u64() != m.stack.len() }
 
-@inline
-priv fn Marker.mark(mut m: Marker, mut h: python.Heap, offset: u32) {
+/// Marks the young cell at `offset` and leaves it on the stack to be scanned.
+@inline(always)
+priv fn Marker.mark(mut m: Marker, mut mem: [u8], offset: u32) {
     if offset < m.floor { return }
-    if h.mark(offset) != 0 { return }
-    h.set_mark(offset, 1)
+    let head = word(mem, offset)
+    if head & MARKED != 0 { return }
+    put_word(mut mem, offset, head | MARKED)
     if !m.room() {
         m.overflow = true
         return
@@ -64,64 +66,146 @@ priv fn Marker.record(mut m: Marker, slot: u32, tag: u32) {
     m.stack[m.stack.len() - m.slots.to_u64()] = slot | tag
 }
 
+@inline(always)
+priv fn Marker.mark_value(mut m: Marker, mut mem: [u8], v: python.Value) {
+    if v.is_ref() { m.mark(mut mem, v.as_ref()) }
+}
+
+/// Marks what the cell at `offset` refers to.
 @inline
-priv fn Marker.mark_value(mut m: Marker, mut h: python.Heap, v: python.Value) {
-    if v.is_ref() { m.mark(mut h, v.as_ref()) }
-}
-
-priv fn Marker.scan(mut m: Marker, mut h: python.Heap, offset: u32) {
-    m.mark(mut h, h.cls(offset))
+priv fn Marker.scan(mut m: Marker, mut mem: [u8], offset: u32) {
+    m.mark(mut mem, class_in(mem, offset))
     // A string view keeps its buffer, and every other cell's link is 0.
-    m.mark(mut h, h.link(offset))
-    let kind = h.kind(offset)
-    if !kind.traced() || kind == .Weakcell { return }
-    let live = live_values(h, offset)
-    for i in 0..live.n { m.mark_value(mut h, h.at(live, i)) }
-}
-
-priv fn Marker.drain(mut m: Marker, mut h: python.Heap) {
-    while m.len > 0 {
-        m.len -= 1
-        m.scan(mut h, m.stack[m.len])
+    m.mark(mut mem, link_in(mem, offset))
+    let head = word(mem, offset)
+    if !is_traced(head) || is_weak(head) { return }
+    let end = live_end(mem, offset, head)
+    let slot = offset + python.HEADER_SIZE
+    while slot < end {
+        m.mark_value(mut mem, value_in(mem, slot))
+        slot += 8
     }
 }
 
-/// Drain the mark stack, and after an overflow rescan marked cells until no mark is lost.
-priv fn Marker.mark_all(mut m: Marker, mut h: python.Heap) {
-    m.drain(mut h)
+priv fn Marker.drain(mut m: Marker, mut mem: [u8]) {
+    while m.len > 0 {
+        m.len -= 1
+        m.scan(mut mem, m.stack[m.len])
+    }
+}
+
+/// Drains the mark stack, and after an overflow scans the marked cells below `top` again until no
+/// mark is lost.
+priv fn Marker.mark_all(mut m: Marker, mut mem: [u8], top: u32) {
+    m.drain(mut mem)
     let rounds: u32 = 0
     while m.overflow && rounds < 1 << 20 {
         rounds += 1
         m.overflow = false
         let off = m.floor
-        while off < h.top {
-            if h.mark(off) != 0 {
-                m.scan(mut h, off)
-                m.drain(mut h)
+        while off < top {
+            let head = word(mem, off)
+            if head & MARKED != 0 {
+                m.scan(mut mem, off)
+                m.drain(mut mem)
             }
-            off += h.size(off)
+            off += size_in(head)
         }
     }
     assert !m.overflow
     assert m.len == 0
 }
 
+// The collector's passes read the heap through one view of its bytes, whose place and length stay
+// in registers from cell to cell, and test the first word of each header once.
+
+/// The mark in a header's first word.
+const MARKED: u64 = 1 << 8
+
+@inline(always)
+priv fn word(mem: [u8], at: u32) -> u64 {
+    let from = at.to_u64()
+    std.bytes.load_u64_le(mem[from..from + 8], 0)
+}
+
+@inline(always)
+priv fn put_word(mut mem: [u8], at: u32, x: u64) {
+    let from = at.to_u64()
+    std.bytes.store_u64_le_slice(mut mem[from..from + 8], 0, x)
+}
+
+@inline(always)
+priv fn value_in(mem: [u8], slot: u32) -> python.Value { python.Value { bits: word(mem, slot) } }
+
+@inline(always)
+priv fn half(mem: [u8], at: u32) -> u32 {
+    let from = at.to_u64()
+    std.bytes.load_u32_le(mem[from..from + 4], 0)
+}
+
+@inline(always)
+priv fn put_half(mut mem: [u8], at: u32, x: u32) {
+    let from = at.to_u64()
+    std.bytes.store_u32_le_slice(mut mem[from..from + 4], 0, x)
+}
+
+@inline(always)
+priv fn class_in(mem: [u8], off: u32) -> u32 { half(mem, off + 8) }
+
+@inline(always)
+priv fn forward_in(mem: [u8], off: u32) -> u32 { half(mem, off + 12) }
+
+@inline(always)
+priv fn link_in(mem: [u8], off: u32) -> u32 { half(mem, off + 20) }
+
+@inline(always)
+priv fn size_in(head: u64) -> u32 { (head >> 32).to_u32() }
+
+@inline(always)
+priv fn is_traced(head: u64) -> bool { head & 0xFF > 3 }
+
+@inline(always)
+priv fn is_weak(head: u64) -> bool { head & 0xFF == python.Kind.Weakcell.tag() }
+
+/// Where the live values of the traced cell at `off` end. A frame's slots above its stack pointer
+/// hold popped values, which are garbage.
+@inline(always)
+priv fn live_end(mem: [u8], off: u32, head: u64) -> u32 {
+    let end = off + size_in(head)
+    if head & 0xFF != python.Kind.Frame.tag() { return end }
+    let first = off + python.HEADER_SIZE
+    let sp = value_in(mem, first + python.F_SP * 8).as_small()
+    assert sp >= 0
+    assert sp <= ((end - first) / 8).to_i64()
+    first + sp.to_u32() * 8
+}
+
+/// Empties the values from `from` to the end of a cell.
+@inline(always)
+priv fn empty_slots(mut mem: [u8], from: u32, end: u32) {
+    let slot = from
+    while slot < end {
+        put_word(mut mem, slot, python.EMPTY.bits)
+        slot += 8
+    }
+}
+
 /// The roots that hold a cell's offset, or 0 for none.
-priv fn mark_roots(vm: python.Vm, mut m: Marker, mut h: python.Heap) {
+priv fn mark_roots(vm: python.Vm, mut m: Marker, mut mem: [u8]) {
     let r = vm.roots
     for off in [r.frame, r.builtins, r.modules, r.interned, r.prelude, r.empty_tuple, r.sys, r.empty_str] {
-        m.mark(mut h, off)
+        m.mark(mut mem, off)
     }
     for v in [r.exc, r.handled, r.tail_callee, r.tail_args, r.tail_kwargs, r.memory_error, r.recursion_error,
         r.switch_save, r.switch_load, r.preempt_fn, r.preempt_globals, r.alarm_fn] {
-        m.mark_value(mut h, v)
+        m.mark_value(mut mem, v)
     }
-    for off in r.classes { m.mark(mut h, off) }
-    for off in r.names { m.mark(mut h, off) }
-    for off in r.chars { m.mark(mut h, off) }
-    for v in r.scratch { m.mark_value(mut h, v) }
-    for v in vm.extra_roots { m.mark_value(mut h, v) }
-    for i in 0..vm.final_len { m.mark(mut h, vm.final_queue[i]) }
+    for off in r.classes { m.mark(mut mem, off) }
+    for off in r.names { m.mark(mut mem, off) }
+    for off in r.chars { m.mark(mut mem, off) }
+    for v in r.scratch { m.mark_value(mut mem, v) }
+    for v in vm.extra_roots { m.mark_value(mut mem, v) }
+    for i in 0..vm.final_len { m.mark(mut mem, vm.final_queue[i]) }
 }
 
 /// Points every root at its cell's new offset.
@@ -165,13 +249,6 @@ priv fn live_values(h: python.Heap, off: u32) -> python.Vals {
     all_.sub(0, sp.to_u32())
 }
 
-/// Empties the values of the traced cell at `off` above its `live` ones.
-@inline
-priv fn empty_rest(mut h: python.Heap, off: u32, live: python.Vals) {
-    let all_ = h.values(off)
-    if live.n < all_.n { h.fill_vals(all_.from(live.n), python.EMPTY) }
-}
-
 const WEAK_SLOT: u32 = 1
 const CLASS_SLOT: u32 = 2
 const LINK_SLOT: u32 = 4
@@ -196,6 +273,7 @@ priv fn Plan.forward(p: Plan, h: python.Heap, offset: u32) -> u32 {
     h.forward(offset)
 }
 
+@inline
 priv fn Plan.root(p: Plan, h: python.Heap, offset: u32) -> u32 { if offset == 0 { 0 } else { p.forward(h, offset) } }
 
 @inline
@@ -203,21 +281,27 @@ priv fn Plan.value(p: Plan, h: python.Heap, v: python.Value) -> python.Value {
     if v.is_ref() { python.ref(p.forward(h, v.as_ref())) } else { v }
 }
 
-/// Clear a live weak cell whose referent no mark reached. Marks are complete by then, and
+/// `forward` in a view of the heap.
+@inline(always)
+priv fn Plan.moved(p: Plan, mem: [u8], offset: u32) -> u32 {
+    if offset < p.fixed { offset } else { forward_in(mem, offset) }
+}
+
+/// Clears a live weak cell whose referent no mark reached. Marks are complete by then, and
 /// the cells below `fixed` are live though their marks are already cleared.
-priv fn Plan.clear_dead(p: Plan, mut h: python.Heap, cell: u32) {
-    let v = h.get(cell, 0)
+priv fn Plan.clear_dead(p: Plan, mut mem: [u8], cell: u32) {
+    let slot = cell + python.HEADER_SIZE
+    let v = value_in(mem, slot)
     if !v.is_ref() || v.as_ref() < p.fixed { return }
-    if h.mark(v.as_ref()) == 0 { h.set(cell, 0, python.NONE) }
+    if word(mem, v.as_ref()) & MARKED == 0 { put_word(mut mem, slot, python.NONE.bits) }
 }
 
 /// The offset of the cell after a dead cell at `off`. After a sweep that resurrected
 /// nothing, the first dead cell of each run of dead cells holds in `forward` the offset of
 /// the next live cell, so the later passes step over a whole run of garbage at once.
-@inline
-priv fn Plan.skip_dead(p: Plan, h: python.Heap, off: u32) -> u32 {
-    assert h.mark(off) == 0
-    let next = if p.skips { h.forward(off) } else { off + h.size(off) }
+@inline(always)
+priv fn Plan.skip_dead(p: Plan, mem: [u8], off: u32, head: u64) -> u32 {
+    let next = if p.skips { forward_in(mem, off) } else { off + size_in(head) }
     assert next > off
     next
 }
@@ -258,25 +342,25 @@ priv fn collect_cells(mut vm: python.Vm, minor: bool) {
     // The kept frames are garbage, which this collection frees or, below `old`, keeps dead.
     vm.heap.frames = [0; 16]
     let m = Marker { stack: std.mem.take(mut vm.marks) }
-    if minor { scan_old(mut vm.heap, mut m) }
+    let top = vm.heap.top
+    if minor { scan_old(mut vm.heap.bytes[..], mut m, vm.heap.old, top) }
     // The heap leaves the machine while the roots are read, since both are its parts.
     let h = std.mem.replace(mut vm.heap, python.Heap.none())
-    mark_roots(vm, mut m, mut h)
-    m.mark_all(mut h)
+    mark_roots(vm, mut m, mut h.bytes[..])
+    m.mark_all(mut h.bytes[..], top)
     std.mem.swap(mut vm.heap, mut h)
     let plan = sweep(mut vm, mut m)
     // A resurrection can mark cells the sweep passed as dead, so offsets are assigned again
     // and the later passes walk every cell.
     if !plan.skips { plan.to = assign_forward(mut vm.heap, plan.start) }
     if minor && m.slots_lost { fix_old(mut vm.heap, plan) } else { fix_slots(mut vm.heap, plan, m) }
-    fix_references(mut vm.heap, plan)
+    fix_references(mut vm.heap.bytes[..], plan, top)
     fix_roots(mut vm, plan)
-    let old_top = vm.heap.top
-    slide(mut vm.heap, plan)
+    slide(mut vm.heap.bytes[..], plan, top)
     vm.heap.top = plan.to
     vm.heap.old = plan.old
     vm.heap.aged = plan.to
-    assert vm.heap.top <= old_top
+    assert vm.heap.top <= top
     // Lookups during the collection cached offsets from before the slide.
     vm.attr_epoch = vm.attr_epoch.wrapping_add(1)
     vm.move_epoch = vm.move_epoch.wrapping_add(1)
@@ -287,35 +371,47 @@ priv fn collect_cells(mut vm: python.Vm, minor: bool) {
 /// slots. A weak cell's referent is recorded, not marked. Popped frame slots are emptied, as
 /// the fix pass empties them in a full collection. Leaves the floor at the first young offset, which
 /// a cell allocated over a reclaimed frame can push past `Heap.old`.
-priv fn scan_old(mut h: python.Heap, mut m: Marker) {
-    m.floor = h.old
+priv fn scan_old(mut mem: [u8], mut m: Marker, old: u32, top: u32) {
+    m.floor = old
     let off = python.HEAP_FIRST
-    while off < m.floor && off < h.top {
-        if h.cls(off) >= m.floor {
-            m.mark(mut h, h.cls(off))
+    while off < old && off < top {
+        let cls = class_in(mem, off)
+        if cls >= old {
+            m.mark(mut mem, cls)
             m.record(off, CLASS_SLOT)
         }
         // A string view's buffer can be younger than the view.
-        if h.link(off) >= m.floor {
-            m.mark(mut h, h.link(off))
+        let link = link_in(mem, off)
+        if link >= old {
+            m.mark(mut mem, link)
             m.record(off, LINK_SLOT)
         }
-        let kind = h.kind(off)
-        if kind.traced() {
-            let live = live_values(h, off)
-            empty_rest(mut h, off, live)
-            let weak = kind == .Weakcell
-            for i in 0..live.n {
-                let v = h.at(live, i)
-                if !v.is_ref() || v.as_ref() < m.floor { continue }
-                if !weak { m.mark(mut h, v.as_ref()) }
-                m.record(live.at + i * 8, if weak { WEAK_SLOT } else { 0 })
-            }
+        let head = word(mem, off)
+        let next = off + size_in(head)
+        if is_traced(head) {
+            let end = live_end(mem, off, head)
+            empty_slots(mut mem, end, next)
+            m.scan_slots(mut mem, off + python.HEADER_SIZE, end, is_weak(head))
         }
-        off += h.size(off)
+        off = next
     }
-    assert off <= h.top
+    assert off <= top
     m.floor = off
+}
+
+/// Marks the young cells that the values of an old cell from `from` to `end` refer to and records
+/// the slots.
+@inline
+priv fn Marker.scan_slots(mut m: Marker, mut mem: [u8], from: u32, end: u32, weak: bool) {
+    let slot = from
+    while slot < end {
+        let v = value_in(mem, slot)
+        if v.is_ref() && v.as_ref() >= m.floor {
+            if !weak { m.mark(mut mem, v.as_ref()) }
+            m.record(slot, if weak { WEAK_SLOT } else { 0 })
+        }
+        slot += 8
+    }
 }
 
 /// Point each recorded old slot at its young referent's new offset, or clear a weak one
@@ -391,8 +487,8 @@ priv fn sweep(mut vm: python.Vm, mut m: Marker) -> Plan {
             } else {
                 vm.final_deferred = true
             }
-            m.mark(mut vm.heap, off)
-            m.mark_all(mut vm.heap)
+            m.mark(mut vm.heap.bytes[..], off)
+            m.mark_all(mut vm.heap.bytes[..], top)
             resurrected = true
         }
         if vm.heap.mark(off) != 0 {
@@ -433,77 +529,87 @@ priv fn assign_forward(mut h: python.Heap, start: u32) -> u32 {
 /// Point every reference of each live cell at its referent's new offset, clear dead weak
 /// referents, and empty the popped slots of frames. A cell below `fixed` stays where it is,
 /// so its mark clears here and the slide skips it.
-priv fn fix_references(mut h: python.Heap, p: Plan) {
+priv fn fix_references(mut mem: [u8], p: Plan, top: u32) {
     let off = p.start
-    while off < h.top {
-        if h.mark(off) == 0 {
-            off = p.skip_dead(h, off)
+    while off < top {
+        let head = word(mem, off)
+        if head & MARKED == 0 {
+            off = p.skip_dead(mem, off, head)
             continue
         }
-        if h.cls(off) != 0 { h.set_cls(off, p.forward(h, h.cls(off))) }
-        if h.link(off) != 0 { h.set_link(off, p.forward(h, h.link(off))) }
-        let kind = h.kind(off)
-        if kind == .Weakcell { p.clear_dead(mut h, off) }
-        if kind.traced() {
-            let live = live_values(h, off)
-            for i in 0..live.n {
-                let v = h.at(live, i)
-                if v.is_ref() { h.put(live, i, python.ref(p.forward(h, v.as_ref()))) }
+        let cls = class_in(mem, off)
+        if cls != 0 { put_half(mut mem, off + 8, p.moved(mem, cls)) }
+        let link = link_in(mem, off)
+        if link != 0 { put_half(mut mem, off + 20, p.moved(mem, link)) }
+        let next = off + size_in(head)
+        if is_traced(head) {
+            if is_weak(head) { p.clear_dead(mut mem, off) }
+            let end = live_end(mem, off, head)
+            let slot = off + python.HEADER_SIZE
+            while slot < end {
+                let v = value_in(mem, slot)
+                if v.is_ref() { put_word(mut mem, slot, python.ref(p.moved(mem, v.as_ref())).bits) }
+                slot += 8
             }
-            empty_rest(mut h, off, live)
+            empty_slots(mut mem, end, next)
         }
         if off < p.fixed {
-            assert h.forward(off) == off
-            h.set_mark(off, 0)
-            h.set_forward(off, 0)
+            assert forward_in(mem, off) == off
+            unmark(mut mem, off, head)
         }
-        off += h.size(off)
+        off = next
     }
-    assert off == h.top
+    assert off == top
 }
 
-/// Slide each live cell down to its new offset in heap order and clear its mark. A cell
-/// never moves up, so a copy never overwrites a cell the walk has not reached.
-priv fn slide(mut h: python.Heap, p: Plan) {
+/// Clears the mark and the new offset of a cell whose header starts with `head`.
+@inline(always)
+priv fn unmark(mut mem: [u8], off: u32, head: u64) {
+    put_word(mut mem, off, head & ~MARKED)
+    put_half(mut mem, off + 12, 0)
+}
+
+/// Slides each live cell down to its new offset in heap order and clears its mark. A cell never
+/// moves up, so a copy never overwrites a cell the walk has not reached.
+priv fn slide(mut mem: [u8], p: Plan, top: u32) {
     let off = p.fixed
-    let top = h.top
     // Live cells that sit next to each other move together, so each run of them costs one
     // copy. A run keeps the distance between its old and new offsets.
     let run_from = off
     let run_to = off
     let run_len: u32 = 0
     while off < top {
-        if h.mark(off) == 0 {
-            off = p.skip_dead(h, off)
+        let head = word(mem, off)
+        if head & MARKED == 0 {
+            off = p.skip_dead(mem, off, head)
             continue
         }
-        let size = h.size(off)
-        let dest = h.forward(off)
+        let size = size_in(head)
+        let dest = forward_in(mem, off)
         assert dest <= off
-        h.set_mark(off, 0)
-        h.set_forward(off, 0)
+        unmark(mut mem, off, head)
         if run_len != 0 && run_from + run_len == off {
             // Cells that sat next to each other land next to each other.
             assert run_to + run_len == dest
             run_len += size
         } else {
-            move_run(mut h, run_to, run_from, run_len)
+            move_run(mut mem, run_to, run_from, run_len)
             run_from = off
             run_to = dest
             run_len = size
         }
         off += size
     }
-    move_run(mut h, run_to, run_from, run_len)
+    move_run(mut mem, run_to, run_from, run_len)
     assert off == top
 }
 
-/// Moves `len` bytes from `from_` down to `to`, where the ranges may overlap.
-priv fn move_run(mut h: python.Heap, to: u32, from_: u32, len: u32) {
-    assert to <= from_
-    assert from_ + len <= h.top
-    if len == 0 || to == from_ { return }
-    h.copy_span(python.Span { at: to, n: len }, python.Span { at: from_, n: len })
+/// Moves the `len` bytes at `from` down to `to`, where the ranges may overlap.
+@inline
+priv fn move_run(mut mem: [u8], to: u32, from: u32, len: u32) {
+    assert to <= from
+    if len == 0 || to == from { return }
+    std.slice.copy_within(mut mem, to.to_u64(), from.to_u64(), len.to_u64())
 }
 
 /// Decides whether an unreachable cell needs a finalizer, with a memo of recent classes.
@@ -547,21 +653,25 @@ priv fn defines_del(mut vm: python.Vm, cls: u32) -> bool {
     false
 }
 
+@inline
 priv fn state_is(vm: python.Vm, g: u32, state: i64) -> bool {
     vm.heap.get(g, python.call.G_STATE) == python.int(state)
 }
 
 /// Whether a coroutine never started, so its finalizer warns that it was never awaited.
+@inline
 priv fn unawaited(vm: python.Vm, g: u32) -> bool {
     vm.heap.cls(g) == vm.class(.Coroutine) && state_is(vm, g, python.call.CREATED)
 }
 
 /// Whether an async generator that ran its firstiter hook has not finished.
+@inline
 priv fn hooked_open(vm: python.Vm, g: u32) -> bool {
     vm.heap.flags(g) & python.HOOKED != 0 && !state_is(vm, g, python.call.CLOSED)
 }
 
 /// Whether a generator is suspended inside a `try` or `with` block, so closing it runs code.
+@inline
 priv fn suspended_in_try(vm: python.Vm, g: u32) -> bool {
     if !state_is(vm, g, python.call.SUSPENDED) { return false }
     let frame = vm.heap.get(g, python.call.G_FRAME)
@@ -601,6 +711,7 @@ pub fn verify(vm: python.Vm) -> bool {
     cells > 0
 }
 
+@inline
 priv fn in_heap(h: python.Heap, offset: u32) -> bool {
     offset >= python.HEAP_FIRST && offset < h.top && offset % 8 == 0
 }

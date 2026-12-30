@@ -182,8 +182,10 @@ const OP_ALL: [Op; 101] = [
 ]
 
 /// The Op whose tag is `i`.
+@inline
 pub fn op_at(i: u32) -> Op { OP_ALL[i] }
 
+@inline
 pub fn Op.has_arg(op: Op) -> bool {
     OP_ARG_TABLE[op.tag().to_u32()]
 }
@@ -203,6 +205,7 @@ priv fn Op.arg_of(op: Op) -> bool {
     }
 }
 
+@inline
 pub fn Op.size(op: Op) -> u32 {
     INST_SIZE
 }
@@ -289,6 +292,7 @@ const BIN_OP_ALL: [BinOp; 13] = [
 ]
 
 /// The BinOp whose tag is `i`.
+@inline
 pub fn bin_op_at(i: u32) -> BinOp { BIN_OP_ALL[i] }
 
 @derive(Copy, Eq, Show, std.EnumTag)
@@ -303,6 +307,7 @@ pub enum UnaryOp {
 const UNARY_OP_ALL: [UnaryOp; 4] = [.Neg, .Pos, .Invert, .Not]
 
 /// The UnaryOp whose tag is `i`.
+@inline
 pub fn unary_op_at(i: u32) -> UnaryOp { UNARY_OP_ALL[i] }
 
 @derive(Copy, Eq, Show, std.EnumTag)
@@ -319,6 +324,7 @@ pub enum CmpOp {
 const CMP_OP_ALL: [CmpOp; 6] = [.Lt, .Le, .Eq, .Ne, .Gt, .Ge]
 
 /// The CmpOp whose tag is `i`.
+@inline
 pub fn cmp_op_at(i: u32) -> CmpOp { CMP_OP_ALL[i] }
 
 // The flags of a code object.
@@ -369,6 +375,7 @@ pub fn bind_slots(mut vm: python.Vm, bytes: python.Span, locals_base: u32, cells
 pub const INST_SIZE: u32 = 8
 /// The byte offset of an instruction's operand within its word.
 pub const ARG_OFFSET: u32 = 4
+@inline
 pub fn read_arg(bytes: [u8], pc: u32) -> u32 {
     assert pc % INST_SIZE == 0
     assert (pc + INST_SIZE).to_u64() <= bytes.len()

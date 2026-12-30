@@ -11,11 +11,14 @@ namespace python.nested
 
 /// The deepest chain of nested runs.
 const MAX_NEST: u8 = 4
+
 /// The deepest level of the runtime's call tree, `max_depth` in src/abi/contract.zon.
 const MAX_LEVEL: u8 = 16
+
 /// The most fuel a child spends after its prelude. A child runs inside one call of its parent, where
 /// no alarm interrupts it, so a child that never ends stops here as if killed.
 const CHILD_FUEL: u64 = 100_000_000
+
 /// The smallest heap a child starts in. Its realm image alone takes about a megabyte.
 const MIN_HEAP: u32 = 1 << 20
 
@@ -47,49 +50,55 @@ priv fn parse(argv: [Vec<u8>]) -> Option<Command> {
     let i: u64 = 1
     while i < argv.len() {
         let arg: [u8] = argv[i]
-        if std.bytes.eq(arg, b"--") {
+        if arg == b"--" {
             i += 1
             break
         }
         if arg.len() < 2 || arg[0] != '-' { break }
-        if arg[1] != '-' {
-            let at: u64 = 1
-            while at < arg.len() && std.bytes.find_byte_opt(b"cmWX", arg[at]).is_none() {
-                match arg[at] {
-                    'I' => cmd.isolated = true,
-                    'E' => cmd.ignore_env = true,
-                    'P' => cmd.safe_path = true,
-                    _ => {},
-                }
-                at += 1
-            }
-            if at < arg.len() {
-                let value = arg[at + 1..].to_vec()
-                if value.is_empty() {
-                    i += 1
-                    if i >= argv.len() { return .None }
-                    value = argv[i].clone()
-                }
-                match arg[at] {
-                    'W' => cmd.warn.push(value),
-                    'X' => cmd.xopt.push(value),
-                    flag => {
-                        cmd.kind = if flag == 'c' { .Code } else { .Module }
-                        cmd.target = value
-                        cmd.rest = argv[i + 1..].to_vec()
-                        return .Some(cmd)
-                    },
-                }
-            }
-        }
         i += 1
+        if arg[1] == '-' { continue }
+        let at = cmd.take_flags(arg)
+        if at == arg.len() { continue }
+        // The rest of the argument is the option's value, or else the next argument is.
+        let value = arg[at + 1..].to_vec()
+        if value.is_empty() {
+            if i >= argv.len() { return .None }
+            value = argv[i].clone()
+            i += 1
+        }
+        match arg[at] {
+            'W' => cmd.warn.push(value),
+            'X' => cmd.xopt.push(value),
+            flag => {
+                cmd.kind = if flag == 'c' { .Code } else { .Module }
+                cmd.target = value
+                cmd.rest = argv[i..].to_vec()
+                return .Some(cmd)
+            },
+        }
     }
-    if i < argv.len() && !std.bytes.eq(argv[i], b"-") {
-        cmd.kind = .Script
-        cmd.target = argv[i].clone()
+    if i < argv.len() {
+        if argv[i] != b"-" {
+            cmd.kind = .Script
+            cmd.target = argv[i].clone()
+        }
+        cmd.rest = argv[i + 1..].to_vec()
     }
-    if i < argv.len() { cmd.rest = argv[i + 1..].to_vec() }
     .Some(cmd)
+}
+
+/// Sets the flags without a value in `arg`, and returns where an option with one starts, or the end.
+priv fn Command.take_flags(mut cmd: Command, arg: [u8]) -> u64 {
+    for at in 1..arg.len() {
+        match arg[at] {
+            'c' | 'm' | 'W' | 'X' => return at,
+            'I' => cmd.isolated = true,
+            'E' => cmd.ignore_env = true,
+            'P' => cmd.safe_path = true,
+            _ => {},
+        }
+    }
+    arg.len()
 }
 
 /// The values that the entries `name=value` of `env` give, in order.
@@ -127,7 +136,7 @@ priv fn strings(mut vm: python.Vm, v: python.Value) -> Vec<Vec<u8>> fails { pyth
     for i in 0..items.n {
         let item = vm.heap.at(items, i)
         if !python.text.is_str(vm, item) { fail vm.type_error(b"expected a list of str") }
-        out.push(vm.heap.view(python.text.slice(vm, item)).to_vec())
+        out.push(vm.str_bytes(item).to_vec())
     }
     out
 }
@@ -190,7 +199,7 @@ priv fn start(mut vm: python.Vm, a: python.call.Args) -> Option<(i64, Vec<u8>)> 
     if vm.level >= MAX_LEVEL { fail .Limit }
     let argv = strings(mut vm, a.at(vm, 0))?
     let dir = a.at(vm, 1)
-    let cwd = if python.text.is_str(vm, dir) { vm.heap.view(python.text.slice(vm, dir)).to_vec() } else { vm.cwd.clone() }
+    let cwd = if python.text.is_str(vm, dir) { vm.str_bytes(dir).to_vec() } else { vm.cwd.clone() }
     let env = strings(mut vm, a.at(vm, 2))?
     let stdin = vm.heap.view(python.seq.bytes_of(vm, a.at(vm, 3))).to_vec()
     let path = strings(mut vm, a.at(vm, 5))?
@@ -198,7 +207,7 @@ priv fn start(mut vm: python.Vm, a: python.call.Args) -> Option<(i64, Vec<u8>)> 
     let .Some(cmd) = parse(argv) else { return .Some((2, b"Argument expected for the option\n".to_vec())) }
     if lazy_mode(cmd, env) is .Some(mode) {
         let (value, source) = mode
-        if !std.bytes.eq(value, b"all") && !std.bytes.eq(value, b"normal") {
+        if value != b"all" && value != b"normal" {
             return .Some((1, python.cat([
                 b"Fatal Python error: config_init_lazy_imports: ", source,
                 b": invalid value; expected 'all' or 'normal'\nPython runtime state: preinitialized\n\n",
@@ -350,11 +359,13 @@ priv fn main_of(cmd: Command, full: [u8]) -> Vec<u8> {
     ])
 }
 
+@inline
 priv fn push_str(mut child: python.Vm, list: python.Value, s: [u8]) fails { python.Error } {
     let v = python.text.new_str(mut child, s)?
     python.coll.list_append(mut child, list.as_ref(), v)?
 }
 
+@inline
 priv fn set_sys(mut child: python.Vm, name: [u8], v: python.Value) fails { python.Error } {
     let key = python.text.intern(mut child, name)?
     let sys = child.roots.sys
@@ -419,7 +430,7 @@ priv fn setup(mut child: python.Vm, cmd: Command, path: [Vec<u8>]) fails { pytho
         let state = child.prelude_value(b"_lazy_state")?
         let items = python.coll.list_items(child, state.as_ref())
         assert items.n == 3
-        child.heap.put(items, 0, python.boolean(std.bytes.eq(value, b"all")))
+        child.heap.put(items, 0, python.boolean(value == b"all"))
         child.heap.put(items, 1, name)
     }
     set_flags(mut child, cmd)?
@@ -438,7 +449,7 @@ priv fn set_flags(mut child: python.Vm, cmd: Command) fails { python.Error } {
     assert items.n > 16
     let ignore_env = cmd.isolated || cmd.ignore_env
     let dev = !ignore_env && env_set(child, b"PYTHONDEVMODE")
-    for x in cmd.xopt { if std.bytes.eq(x, b"dev") { dev = true } }
+    for x in cmd.xopt { if x == b"dev" { dev = true } }
     let safe = cmd.isolated || cmd.safe_path || !ignore_env && env_set(child, b"PYTHONSAFEPATH")
     // The fields of `_sys_setup` in the prelude: ignore_environment, isolated, dev_mode and safe_path.
     child.heap.put(items, 7, python.int(if ignore_env { 1 } else { 0 }))

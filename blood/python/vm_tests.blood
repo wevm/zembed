@@ -34,7 +34,7 @@ fn heap_hash(mut m: python.Machine) -> u64 {
 }
 
 fn answers(mut m: python.Machine, status: u32, v: python.vm_vectors_tests.Vector, run: python.vm_vectors_tests.Run) -> bool {
-    status == run.status && std.bytes.eq(m.vm.stdout, v.stdout) && std.bytes.eq(m.vm.stderr, v.stderr)
+    status == run.status && m.vm.stdout == v.stdout && m.vm.stderr == v.stderr
         && 5_000_000 - m.vm.fuel == run.fuel && python.gc.verify(m.vm)
 }
 
@@ -89,13 +89,11 @@ fn swapped(v: python.vm_vectors_tests.Vector, from: u8, to: u8) -> Vec<u8> {
 }
 
 test "the vectors catch a wrong instruction" {
-    for v in python.vm_vectors_tests.VECTORS {
-        if v.name == "arithmetic" {
-            assert !whole(v, swapped(v, '-', '+'), v.runs[0])
-            assert !whole(v, swapped(v, '<', '>'), v.runs[0])
-            assert !whole(v, swapped(v, '&', '|'), v.runs[0])
-        }
-    }
+    let v = python.vm_vectors_tests.VECTORS[0]
+    assert v.name == "arithmetic"
+    assert !whole(v, swapped(v, '-', '+'), v.runs[0])
+    assert !whole(v, swapped(v, '<', '>'), v.runs[0])
+    assert !whole(v, swapped(v, '&', '|'), v.runs[0])
 }
 
 priv fn proof(bug: Bug) -> verify.Proof<()> {
@@ -126,6 +124,11 @@ test "values that stop the Zig engine's host raise" {
     assert printed(b"try: compile('[x async y]', 'f', 'eval')\nexcept SyntaxError as e: print(e)") == b"invalid syntax (f, line 1)\n"
     assert printed(b"import sys\ntry: sys._getframe('a')\nexcept TypeError as e: print(e)")
         == b"'str' object cannot be interpreted as an integer\n"
+}
+
+test "a property's slots called without their arguments raise" {
+    assert printed(b"p = property(len, len, len)\nfor n in ('__set__', '__delete__', 'setter'):\n  try: getattr(p, n)()\n  except TypeError as e: print(e)")
+        == b"expected 2 arguments, got 0\nexpected 1 argument, got 0\nexpected 1 argument, got 0\n"
 }
 
 test "a comparison that fails leaves the next one its whole depth" {

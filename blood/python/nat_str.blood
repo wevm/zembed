@@ -8,11 +8,13 @@
 // that dead cell holds the mapping cut to the size.
 namespace python.nat_str
 
+@inline
 priv fn refuse(mut vm: python.Vm, parts: [[u8]]) -> python.Error {
     let message = python.cat(parts)
     vm.type_error(message)
 }
 
+@inline
 priv fn kept(vm: python.Vm, s: python.Span) -> Vec<u8> { vm.heap.view(s).to_vec() }
 
 /// The str receiver of the method `name`.
@@ -65,6 +67,7 @@ priv fn need_room(mut vm: python.Vm, n: u64) fails { python.Error } {
 }
 
 /// `v` itself when it is an exact str, else its text as one.
+@inline
 priv fn exact(mut vm: python.Vm, v: python.Value) -> python.Value fails { python.Error } {
     if python.text.is_exact_str(vm, v) { return v }
     python.text.new_str_at(mut vm, python.text.slice(vm, v))?
@@ -95,11 +98,11 @@ priv fn str_new(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { 
     for i in 0..a.names.n {
         let key = kept(vm, python.text.slice(vm, vm.heap.at(a.names, i)))
         let v = vm.heap.at(a.kw, i)
-        if std.bytes.eq(key, b"object") {
+        if key == b"object" {
             x = v
-        } else if std.bytes.eq(key, b"encoding") {
+        } else if key == b"encoding" {
             encoding = v
-        } else if std.bytes.eq(key, b"errors") {
+        } else if key == b"errors" {
             errors = v
         } else {
             fail refuse(mut vm, [b"str() got an unexpected keyword argument '", key, b"'"])
@@ -120,8 +123,7 @@ priv fn str_new(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { 
         // A subclass of str converts through its own `__str__`, which may override str's.
         r = python.text.new_str_at(mut vm, python.text.slice(vm, x))?
     } else {
-        let args = vm.vals([cls, x])
-        fail vm.prelude_tail(b"_str_slow", args)
+        fail vm.prelude_tail(b"_str_slow", vm.vals([cls, x]))
     }
     python.nat_num.box_as(mut vm, cls.as_ref(), r)?
 }
@@ -132,8 +134,7 @@ priv fn str_format(mut vm: python.Vm, a: python.call.Args) -> python.Value fails
     let spec = a.at(vm, 1)
     // An empty spec formats a subclass's instance through its own `__str__`.
     if !python.text.is_exact_str(vm, v) && python.text.is_str(vm, spec) && python.text.slice(vm, spec).n == 0 {
-        let args = vm.vals([v])
-        fail vm.prelude_tail(b"str", args)
+        fail vm.prelude_tail(b"str", vm.vals([v]))
     }
     let wanted = kept(vm, str_arg(mut vm, spec, b"format spec")?)
     let s = kept(vm, python.text.slice(vm, v))
@@ -145,8 +146,7 @@ priv fn str_join(mut vm: python.Vm, a: python.call.Args) -> python.Value fails {
     python.natives.method_arity(mut vm, a, b"join", 1, 1)?
     let it = a.at(vm, 1)
     let .Some(items) = python.coll.iter_items(mut vm, it)? else {
-        let args = vm.vals([sep, it])
-        fail vm.prelude_tail(b"_str_join", args)
+        fail vm.prelude_tail(b"_str_join", vm.vals([sep, it]))
     }
     let between = items.n.saturating_sub(1).to_u64()
     let total = python.text.slice(vm, sep).n.to_u64() * between
@@ -182,10 +182,26 @@ priv fn str_join(mut vm: python.Vm, a: python.call.Args) -> python.Value fails {
     python.ref(cell)
 }
 
+/// What a byte says of the code point it starts: ASCII that is no space, an ASCII space, or a code
+/// point above ASCII.
+const WORD: u8 = 0
+const SPACE: u8 = 1
+const WIDE: u8 = 2
+const BYTES: [u8; 256] = byte_classes()
+
+priv fn byte_classes() -> [u8; 256] {
+    let all: [u8; 256] = [WORD; 256]
+    for i: u64 in 0..256 {
+        if i >= 0x80 { all[i] = WIDE } else if python.text.is_space(i.to_u32()) { all[i] = SPACE }
+    }
+    all
+}
+
 /// The bytes of the whitespace code point at `i`, or 0 when it is not whitespace.
+@inline
 priv fn space_at(bytes: [u8], i: u64) -> u64 {
-    let b = bytes[i]
-    if b < 0x80 { return if b == ' ' || b >= 9 && b <= 13 || b >= 0x1C && b <= 0x1F { 1 } else { 0 } }
+    let class = BYTES[bytes[i]]
+    if class != WIDE { return if class == SPACE { 1 } else { 0 } }
     let j = i
     if !python.text.is_space(python.text.next_cp(bytes, mut j)) { return 0 }
     j - i
@@ -208,7 +224,7 @@ priv fn split_at(bytes: [u8], sep: [u8], limit: u64) -> Vec<(u32, u32)> {
 /// The ends of the words of `bytes`, at most `limit` splits. The rest keeps its trailing
 /// whitespace, as CPython's split_whitespace keeps it.
 priv fn split_words(bytes: [u8], limit: u64) -> Vec<(u32, u32)> {
-    let out: Vec<(u32, u32)> = []
+    let out: Vec<(u32, u32)> = Vec.with_capacity(std.num.min(limit, bytes.len() / 8 + 1))
     let i: u64 = 0
     loop {
         while i < bytes.len() {
@@ -222,11 +238,16 @@ priv fn split_words(bytes: [u8], limit: u64) -> Vec<(u32, u32)> {
             return out
         }
         let start = i
-        while i < bytes.len() && space_at(bytes, i) == 0 { i += python.text.cp_len(bytes[i]) }
+        loop {
+            while i < bytes.len() && BYTES[bytes[i]] == WORD { i += 1 }
+            if i >= bytes.len() || space_at(bytes, i) != 0 { break }
+            i += python.text.cp_len(bytes[i])
+        }
         out.push((start.to_u32(), i.to_u32()))
     }
 }
 
+@inline
 priv fn max_split(mut vm: python.Vm, a: python.call.Args) -> i64 fails { python.Error } {
     let v = python.natives.opt(vm, a, 2, b"maxsplit", python.int(-1))
     int_arg(mut vm, v)?
@@ -273,8 +294,7 @@ priv fn rsplit(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { p
     let symmetric = sep == python.NONE || python.text.is_str(vm, sep) && python.text.slice(vm, sep).n == 1
     if limit < 0 && symmetric { return split(mut vm, a)? }
     let count = python.num.from_i64(mut vm, limit)?
-    let args = vm.vals([v, sep, count])
-    fail vm.prelude_tail(b"_str_rsplit", args)
+    fail vm.prelude_tail(b"_str_rsplit", vm.vals([v, sep, count]))
 }
 
 priv fn is_line_break(c: u32) -> bool {
@@ -327,9 +347,9 @@ priv fn strip(
     if chars != python.NONE && !python.text.is_str(vm, chars) {
         fail refuse(mut vm, [name, b" arg must be None or str"])
     }
-    let bytes = vm.heap.view(python.text.slice(vm, v))
+    let bytes = vm.str_bytes(v)
     let blanks = chars == python.NONE
-    let set = if blanks { bytes } else { vm.heap.view(python.text.slice(vm, chars)) }
+    let set = if blanks { bytes } else { vm.str_bytes(chars) }
     let start: u64 = 0
     let end = bytes.len()
     while left && start < end {
@@ -440,7 +460,7 @@ priv fn search_bounds(
     if end < 0 { end = std.num.max(end + n, 0) }
     end = std.num.min(end, n)
     if start > n || end < start { return .None }
-    let bytes = vm.heap.view(python.text.slice(vm, v))
+    let bytes = vm.str_bytes(v)
     .Some(Bounds { start: byte_at(bytes, n, start), end: byte_at(bytes, n, end), cstart: start })
 }
 
@@ -459,7 +479,7 @@ priv fn find(
     python.natives.method_arity(mut vm, a, name, 1, 3)?
     let sub = str_arg(mut vm, a.at(vm, 1), b"")?
     if search_bounds(mut vm, a, v, 2)? is .Some(b) {
-        let bytes = vm.heap.view(python.text.slice(vm, v))
+        let bytes = vm.str_bytes(v)
         let needle = vm.heap.view(sub)
         let at = if reverse {
             python.search.find_last(bytes[b.start..b.end], needle).map({ move i => b.start + i })
@@ -482,7 +502,7 @@ priv fn count(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { py
     python.natives.method_arity(mut vm, a, b"count", 1, 3)?
     let sub = str_arg(mut vm, a.at(vm, 1), b"")?
     let .Some(b) = search_bounds(mut vm, a, v, 2)? else { return python.int(0) }
-    let bytes = vm.heap.view(python.text.slice(vm, v))[b.start..b.end]
+    let bytes = vm.str_bytes(v)[b.start..b.end]
     let needle = vm.heap.view(sub)
     if needle.is_empty() { return python.int(python.text.count_chars(bytes).to_i64() + 1) }
     let n: i64 = 0
@@ -508,7 +528,7 @@ priv fn affix(
     }
     let span = python.text.slice(vm, v)
     let within = python.Span { at: span.at + b.start.to_u32(), n: (b.end - b.start).to_u32() }
-    if want.is_ref() && vm.heap.kind(want.as_ref()) == .Tuple {
+    if python.object.is_kind(vm, want, .Tuple) {
         let items = python.object.tuple_items(vm, want.as_ref())
         for i in 0..items.n {
             let w = vm.heap.at(items, i)
@@ -527,6 +547,7 @@ priv fn affix(
     python.boolean(has_affix(vm, within, python.text.slice(vm, want), end))
 }
 
+@inline
 priv fn has_affix(vm: python.Vm, s: python.Span, p: python.Span, end: bool) -> bool {
     let bytes = vm.heap.view(s)
     let part = vm.heap.view(p)
@@ -539,6 +560,7 @@ priv fn has_affix(vm: python.Vm, s: python.Span, p: python.Span, end: bool) -> b
 enum Case { Upper, Lower, Swap, Capitalize, Title }
 
 /// Whether a code point is a letter with a case, as `title` takes the end of a word.
+@inline
 priv fn is_cased(c: u32) -> bool {
     python.text.is_alpha_cp(c) && (python.text.is_upper_cp(c) || python.text.is_lower_cp(c) || c > 0x7F)
 }
@@ -568,10 +590,12 @@ priv fn case_map(mode: Case, bytes: [u8]) -> (Vec<u8>, u64) {
     while i < bytes.len() {
         if simple && bytes[i] < 0x80 {
             // ASCII maps by one bit and leaves the code point count alone.
-            let n = ascii_run(bytes, i)
-            ascii_case(mut out, bytes[i..i + n], mode == .Upper)
-            i += n
-            chars += n
+            let end = std.bytes.find_non_ascii(bytes, i, bytes.len())
+            let at = out.len()
+            out.push_bytes(bytes[i..end])
+            ascii_case(mut out[..], at, at, end - i, mode == .Upper)
+            chars += end - i
+            i = end
             continue
         }
         let c = python.text.next_cp(bytes, mut i)
@@ -591,31 +615,22 @@ priv fn case_map(mode: Case, bytes: [u8]) -> (Vec<u8>, u64) {
     (out, chars)
 }
 
-/// The count of ASCII bytes of `bytes` from `i`.
-priv fn ascii_run(bytes: [u8], i: u64) -> u64 {
-    let j = i
-    while j + 16 <= bytes.len() {
-        let high = (std.simd.u8x16.load(bytes, j) >= std.simd.u8x16.splat(0x80)).bitmask()
-        if high != 0 { return j - i + high.trailing_zeros().to_u64() }
-        j += 16
-    }
-    while j < bytes.len() && bytes[j] < 0x80 { j += 1 }
-    j - i
-}
-
-/// Appends the ASCII `src` in upper or lower case, sixteen bytes at a time.
-priv fn ascii_case(mut out: Vec<u8>, src: [u8], upper: bool) {
-    let from: u8 = if upper { 'a' } else { 'A' }
+/// Copies `n` ASCII bytes of `mem` in upper or lower case, sixteen at a time.
+priv fn ascii_case(mut mem: [u8], to: u64, from: u64, n: u64, upper: bool) {
+    let first: u8 = if upper { 'a' } else { 'A' }
     let i: u64 = 0
-    while i + 16 <= src.len() {
-        let x = std.simd.u8x16.load(src, i)
-        let flip = std.simd.u8x16.select(
-            std.simd.u8x16.in_range(x, from, from + 25), std.simd.u8x16.splat(0x20), std.simd.u8x16.splat(0),
-        )
-        out.push_bytes((x ^ flip).to_array())
+    while i + 16 <= n {
+        let x = std.simd.u8x16.load_slice(mem, from + i)
+        let letters = std.simd.u8x16.in_range(x, first, first + 25)
+        let flip = std.simd.u8x16.select(letters, std.simd.u8x16.splat(0x20), std.simd.u8x16.splat(0))
+        std.simd.u8x16.store_slice(x ^ flip, mut mem, to + i)
         i += 16
     }
-    for b in src[i..] { out.push(if b >= from && b <= from + 25 { b ^ 0x20 } else { b }) }
+    while i < n {
+        let b = mem[from + i]
+        mem[to + i] = if b >= first && b <= first + 25 { b ^ 0x20 } else { b }
+        i += 1
+    }
 }
 
 priv fn map_case(
@@ -628,6 +643,12 @@ priv fn map_case(
     // Most mappings keep each code point's byte length or shorten it, so the cell has the source's
     // size and gives back what it did not use. A longer result takes a second cell.
     let cell = python.text.new_blank(mut vm, s.n.to_u64(), 0)?
+    if s.n == python.text.len(vm, v) && (mode == .Upper || mode == .Lower) {
+        let to = vm.heap.text(cell).at.to_u64()
+        ascii_case(mut vm.heap.bytes[..], to, s.at.to_u64(), s.n.to_u64(), mode == .Upper)
+        vm.heap.set_chars(cell, s.n)
+        return python.ref(cell)
+    }
     let (mapped, chars) = case_map(mode, vm.heap.view(s))
     let size = mapped.len().to_u32()
     if size <= s.n {
@@ -645,7 +666,7 @@ priv fn map_case(
 
 priv fn casefold(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     let v = map_case(mut vm, a, b"casefold", .Lower)?
-    let bytes = vm.heap.view(python.text.slice(vm, v))
+    let bytes = vm.str_bytes(v)
     let sharp: [u8] = b"\xc3\x9f"
     if python.text.find(bytes, sharp, 0) is .None { return v }
     let b = python.text.Buf.init(vm)
@@ -667,7 +688,7 @@ priv fn all_chars(
 ) -> python.Value fails { python.Error } {
     let v = str_self(mut vm, a, name)?
     python.natives.method_arity(mut vm, a, name, 0, 0)?
-    let bytes = vm.heap.view(python.text.slice(vm, v))
+    let bytes = vm.str_bytes(v)
     let i: u64 = 0
     while i < bytes.len() { if !pred(python.text.next_cp(bytes, mut i)) { return python.FALSE } }
     python.boolean(i > 0)
@@ -695,7 +716,7 @@ priv fn case_test(
 ) -> python.Value fails { python.Error } {
     let v = str_self(mut vm, a, name)?
     python.natives.method_arity(mut vm, a, name, 0, 0)?
-    let bytes = vm.heap.view(python.text.slice(vm, v))
+    let bytes = vm.str_bytes(v)
     let cased = false
     let i: u64 = 0
     while i < bytes.len() {
@@ -711,7 +732,7 @@ priv fn case_test(
 priv fn istitle(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     let v = str_self(mut vm, a, b"istitle")?
     python.natives.method_arity(mut vm, a, b"istitle", 0, 0)?
-    let bytes = vm.heap.view(python.text.slice(vm, v))
+    let bytes = vm.str_bytes(v)
     let cased = false
     let in_word = false
     let i: u64 = 0
@@ -745,7 +766,7 @@ priv fn pad(
             fail vm.type_error(b"The fill character must be exactly one character long")
         }
         let i: u64 = 0
-        fill = python.text.next_cp(vm.heap.view(python.text.slice(vm, f)), mut i)
+        fill = python.text.next_cp(vm.str_bytes(f), mut i)
     }
     let n = python.text.len(vm, v).to_i64()
     if width <= n { return exact(mut vm, v)? }
@@ -759,7 +780,7 @@ priv fn pad(
     need_room(mut vm, extra)?
     let b = python.text.Buf.init(vm)
     b.repeat(fill, left)
-    b.add(vm.heap.view(python.text.slice(vm, v)))
+    b.add(vm.str_bytes(v))
     b.repeat(fill, extra - left)
     b.to_str(mut vm)?
 }
@@ -871,8 +892,7 @@ priv fn encode(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { p
     if python.nat_codecs.builtin_of(name) is .Some(codec) {
         if python.nat_codecs.encode_str(mut vm, v, codec, handler)? is .Some(r) { return r }
     }
-    let args = vm.vals([v, encoding, errors])
-    fail vm.prelude_tail(b"_encode", args)
+    fail vm.prelude_tail(b"_encode", vm.vals([v, encoding, errors]))
 }
 
 priv fn decode(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
@@ -887,12 +907,12 @@ priv fn decode(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { p
         if python.nat_codecs.decode_bytes(mut vm, data, codec, handler)? is .Some(r) { return r }
     }
     if encoding == python.NONE { encoding = python.text.new_str(mut vm, b"utf-8")? }
-    let args = vm.vals([v, encoding, errors])
-    fail vm.prelude_tail(b"_decode", args)
+    fail vm.prelude_tail(b"_decode", vm.vals([v, encoding, errors]))
 }
 
 // bytes and bytearray
 
+@inline
 priv fn is_bytes(vm: python.Vm, v: python.Value) -> bool {
     v.is_ref() && (vm.heap.kind(v.as_ref()) == .Bytes || vm.heap.kind(v.as_ref()) == .Bytearray)
 }
@@ -944,17 +964,16 @@ priv fn bytes_new(mut vm: python.Vm, a: python.call.Args) -> python.Value fails 
         r = .Some(python.seq.new_bytes(mut vm, data)?)
     }
     if r is .Some(v) { return python.nat_num.box_as(mut vm, cls.as_ref(), v)? }
-    let args = vm.vals([cls, x, encoding, errors])
-    fail vm.prelude_tail(b"_bytes_new", args)
+    fail vm.prelude_tail(b"_bytes_new", vm.vals([cls, x, encoding, errors]))
 }
 
 priv fn bytes_repr(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     let v = a.at(vm, 0)
-    let is_array = v.is_ref() && vm.heap.kind(v.as_ref()) == .Bytearray
+    let is_array = python.object.is_kind(vm, v, .Bytearray)
     let b = python.text.Buf.init(vm)
     // A subclass shows its own name, as CPython's tp_name.
     if is_array {
-        b.add(vm.heap.view(python.object.type_name(vm, v)))
+        b.add(vm.type_name(v))
         b.byte('(')
     }
     python.seq.write_bytes_repr(mut b, vm.heap.view(python.seq.bytes_of(vm, v)))
@@ -966,16 +985,14 @@ priv fn bytes_getitem(mut vm: python.Vm, a: python.call.Args) -> python.Value fa
     let k = a.at(vm, 1)
     let data = python.ops.unbox(vm, a.at(vm, 0))
     if python.seq.native_get_item(mut vm, data, k)? is .Some(v) { return v }
-    let args = vm.vals([a.at(vm, 0), k])
-    fail vm.prelude_tail(b"_index_getitem", args)
+    fail vm.prelude_tail(b"_index_getitem", vm.vals([a.at(vm, 0), k]))
 }
 
 priv fn bytes_contains(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     let data = python.ops.unbox(vm, a.at(vm, 0))
     let item = a.at(vm, 1)
     if python.seq.native_contains(mut vm, data, item)? is .Some(found) { return python.boolean(found) }
-    let args = vm.vals([data, item])
-    fail vm.prelude_tail(b"_bytes_contains_buffer", args)
+    fail vm.prelude_tail(b"_bytes_contains_buffer", vm.vals([data, item]))
 }
 
 priv fn bytes_hex(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
@@ -983,8 +1000,7 @@ priv fn bytes_hex(mut vm: python.Vm, a: python.call.Args) -> python.Value fails 
     let sep = python.natives.opt(vm, a, 1, b"sep", python.EMPTY)
     if sep != python.EMPTY {
         let per = python.natives.opt(vm, a, 2, b"bytes_per_sep", python.int(1))
-        let args = vm.vals([a.at(vm, 0), sep, per])
-        fail vm.prelude_tail(b"_bytes_hex_sep", args)
+        fail vm.prelude_tail(b"_bytes_hex_sep", vm.vals([a.at(vm, 0), sep, per]))
     }
     let digits: [u8] = b"0123456789abcdef"
     let b = python.text.Buf.init(vm)
@@ -1049,7 +1065,7 @@ priv fn bytes_affix(
         fail vm.prelude_tail(b"_bytes_affix", args)
     }
     let data = python.seq.bytes_of(vm, a.at(vm, 0))
-    if want.is_ref() && vm.heap.kind(want.as_ref()) == .Tuple {
+    if python.object.is_kind(vm, want, .Tuple) {
         let items = python.object.tuple_items(vm, want.as_ref())
         for i in 0..items.n {
             let w = vm.heap.at(items, i)
@@ -1069,6 +1085,7 @@ priv fn bytes_affix(
 }
 
 /// The buffer of a bytearray, which holds its bytes and spare room.
+@inline
 priv fn room_of(vm: python.Vm, ba: u32) -> python.Span { vm.heap.data(vm.heap.get(ba, 1).as_ref()) }
 
 priv fn bytearray_new(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
@@ -1099,10 +1116,7 @@ priv fn bytearray_append(mut vm: python.Vm, a: python.call.Args) -> python.Value
     python.natives.method_arity(mut vm, a, b"append", 1, 1)?
     let ba = a.at(vm, 0)
     let item = a.at(vm, 1)
-    if !python.num.is_int(vm, item) {
-        let args = vm.vals([ba, item])
-        fail vm.prelude_tail(b"_ba_append", args)
-    }
+    if !python.num.is_int(vm, item) { fail vm.prelude_tail(b"_ba_append", vm.vals([ba, item])) }
     let b = python.seq.byte_value(mut vm, item)?
     let n = python.seq.bytes_of(vm, ba).n
     python.seq.bytearray_reserve(mut vm, ba.as_ref(), n.to_u64() + 1)?
@@ -1115,10 +1129,7 @@ priv fn bytearray_extend(mut vm: python.Vm, a: python.call.Args) -> python.Value
     python.natives.method_arity(mut vm, a, b"extend", 1, 1)?
     let ba = a.at(vm, 0)
     let other = a.at(vm, 1)
-    if !is_bytes(vm, other) {
-        let args = vm.vals([ba, other])
-        fail vm.prelude_tail(b"_bytearray_extend", args)
-    }
+    if !is_bytes(vm, other) { fail vm.prelude_tail(b"_bytearray_extend", vm.vals([ba, other])) }
     python.seq.bytearray_extend(mut vm, ba.as_ref(), other)?
     python.NONE
 }
@@ -1158,8 +1169,7 @@ priv fn bytearray_setitem(mut vm: python.Vm, a: python.call.Args) -> python.Valu
     let v = a.at(vm, 2)
     if python.seq.bytearray_set_slice(mut vm, ba, k, v)? { return python.NONE }
     let .Some(i) = python.seq.index_arg(mut vm, k)? else {
-        let args = vm.vals([ba, k, v])
-        fail vm.prelude_tail(b"_ba_setitem", args)
+        fail vm.prelude_tail(b"_ba_setitem", vm.vals([ba, k, v]))
     }
     let b = python.seq.byte_value(mut vm, v)?
     let data = python.seq.bytes_of(vm, ba)
@@ -1173,8 +1183,7 @@ priv fn bytearray_delitem(mut vm: python.Vm, a: python.call.Args) -> python.Valu
     let ba = a.at(vm, 0)
     let k = a.at(vm, 1)
     let .Some(i) = python.seq.index_arg(mut vm, k)? else {
-        let args = vm.vals([ba, k])
-        fail vm.prelude_tail(b"_ba_delitem", args)
+        fail vm.prelude_tail(b"_ba_delitem", vm.vals([ba, k]))
     }
     let at = byte_index(mut vm, i, python.seq.bytes_of(vm, ba).n, b"bytearray index out of range")?
     bytearray_drop(mut vm, ba, at)
@@ -1232,8 +1241,7 @@ priv fn dunder(mut vm: python.Vm, id: u32, a: python.call.Args) -> python.Value 
             let v = python.ops.unbox(vm, str_self(mut vm, a, b"__getitem__")?)
             let k = a.at(vm, 1)
             if python.seq.native_get_item(mut vm, v, k)? is .Some(r) { return r }
-            let args = vm.vals([v, k])
-            fail vm.prelude_tail(b"_index_getitem", args)
+            fail vm.prelude_tail(b"_index_getitem", vm.vals([v, k]))
         },
         7 => {
             let v = python.ops.unbox(vm, str_self(mut vm, a, b"__contains__")?)
@@ -1250,6 +1258,7 @@ priv fn dunder(mut vm: python.Vm, id: u32, a: python.call.Args) -> python.Value 
 }
 
 /// `__hash__` of str and bytes.
+@inline
 priv fn text_hash(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     let v = python.ops.unbox(vm, a.at(vm, 0))
     let h = python.must(python.ops.hash_of(mut vm, v)?)
@@ -1257,6 +1266,7 @@ priv fn text_hash(mut vm: python.Vm, a: python.call.Args) -> python.Value fails 
 }
 
 /// `__iter__` of str, bytes and bytearray.
+@inline
 priv fn text_iter(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     let v = python.ops.unbox(vm, a.at(vm, 0))
     python.must(python.ops.native_iter_of(mut vm, v)?)
@@ -1297,16 +1307,16 @@ priv fn method(mut vm: python.Vm, id: u32, a: python.call.Args) -> python.Value 
         48 => istitle(mut vm, a)?,
         49 => {
             let v = str_self(mut vm, a, b"isascii")?
-            let bytes = vm.heap.view(python.text.slice(vm, v))
-            python.boolean(ascii_run(bytes, 0) == bytes.len())
+            let bytes = vm.str_bytes(v)
+            python.boolean(std.bytes.find_non_ascii(bytes, 0, bytes.len()) == bytes.len())
         },
         50 => {
             let v = str_self(mut vm, a, b"isidentifier")?
-            python.boolean(python.nat_ucd.is_identifier(vm.heap.view(python.text.slice(vm, v))))
+            python.boolean(python.nat_ucd.is_identifier(vm.str_bytes(v)))
         },
         51 => {
             let v = str_self(mut vm, a, b"isprintable")?
-            let bytes = vm.heap.view(python.text.slice(vm, v))
+            let bytes = vm.str_bytes(v)
             let i: u64 = 0
             while i < bytes.len() {
                 let c = python.text.next_cp(bytes, mut i)
@@ -1401,7 +1411,7 @@ priv fn helper(mut vm: python.Vm, id: u32, a: python.call.Args) -> python.Value 
             let v = a.at(vm, 0)
             if !python.text.is_str(vm, v) { fail vm.type_error(b"str_ascii() takes a str") }
             let out = python.text.Buf.init(vm)
-            write_ascii(mut out, vm.heap.view(python.text.slice(vm, v)))
+            write_ascii(mut out, vm.str_bytes(v))
             out.to_str(mut vm)?
         },
         112 => {
@@ -1446,8 +1456,9 @@ priv fn write_ascii(mut out: python.text.Buf, bytes: [u8]) {
     }
 }
 
+@inline
 priv fn exact_int(vm: python.Vm, v: python.Value) -> bool {
-    v.is_small() || v.is_ref() && vm.heap.kind(v.as_ref()) == .Bigint
+    v.is_small() || python.object.is_kind(vm, v, .Bigint)
 }
 
 priv fn has_byte(bytes: [u8], c: u8) -> bool {
@@ -1510,7 +1521,7 @@ priv fn converted(
         's' | 'r' | 'a' => if python.text.is_exact_str(vm, v) {
             if c.kind == 's' { return .Some(kept(vm, python.text.slice(vm, v))) }
             let r = python.text.repr_of(mut vm, v)?
-            let shown = vm.heap.view(python.text.slice(vm, r))
+            let shown = vm.str_bytes(r)
             if c.kind == 'a' { write_ascii(mut body, shown) } else { body.add(shown) }
             return .Some(body.items().to_vec())
         },

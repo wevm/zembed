@@ -1,0 +1,472 @@
+// The sets of src/python/coll.zig at 540b43a6: [used, fill, mask, table, finger, hash].
+//
+// The table holds a hash and a key for each slot. A free slot's key is `EMPTY`, and a deleted one's
+// is `DUMMY` with the hash -1. A set's order is its table's, so the probes, the sizes and the merges
+// follow CPython's `setobject.c` exactly.
+//
+// A key compares natively here. A set with `PYTHON_KEYS` may hold a key whose equality runs in
+// Python, and its callers go through the prelude.
+namespace python.coll
+
+pub const S_USED: u32 = 0
+pub const S_FILL: u32 = 1
+pub const S_MASK: u32 = 2
+pub const S_TABLE: u32 = 3
+pub const S_FINGER: u32 = 4
+pub const S_HASH: u32 = 5
+pub const S_FIELDS: u32 = 6
+
+/// The neighbors that a probe visits after a slot, when that many follow it in the table.
+const LINEAR_PROBES: u64 = 9
+const MIN_SIZE: u32 = 8
+
+/// The slots that a hash visits in a set's table: `Probe`, with a run of neighbors after each slot.
+@derive(Copy)
+priv struct Walk { probe: Probe, past: u64, run: u64 }
+
+@inline(always)
+priv fn Walk.new(hash: i64, size: u32) -> Walk {
+    let probe = Probe.new(hash, size)
+    Walk { probe, past: 0, run: run_from(probe) }
+}
+
+@inline(always)
+priv fn run_from(probe: Probe) -> u64 { if probe.at + LINEAR_PROBES <= probe.mask { LINEAR_PROBES } else { 0 } }
+
+@inline(always)
+priv fn Walk.next(mut w: Walk) {
+    if w.past < w.run {
+        w.past += 1
+        return
+    }
+    w.probe.next()
+    w.past = 0
+    w.run = run_from(w.probe)
+}
+
+@inline(always)
+priv fn Walk.slot(w: Walk) -> u32 { (w.probe.at + w.past).to_u32() }
+
+@inline(always)
+priv fn count_in(vm: python.Vm, s: u32, field: u32) -> u32 { vm.heap.get(s, field).as_small().to_u32() }
+
+@inline(always)
+priv fn put_count(mut vm: python.Vm, s: u32, field: u32, n: u32) { vm.heap.set(s, field, python.int(n.to_i64())) }
+
+@inline(always)
+pub fn set_len(vm: python.Vm, s: u32) -> u32 { count_in(vm, s, S_USED) }
+
+@inline(always)
+priv fn table_of(vm: python.Vm, s: u32) -> python.Vals { vm.heap.values(vm.heap.get(s, S_TABLE).as_ref()) }
+
+@inline(always)
+priv fn slot_hash(vm: python.Vm, table: python.Vals, slot: u32) -> python.Value { vm.heap.at(table, 2 * slot) }
+
+@inline(always)
+priv fn slot_key(vm: python.Vm, table: python.Vals, slot: u32) -> python.Value { vm.heap.at(table, 2 * slot + 1) }
+
+@inline(always)
+priv fn put_slot(mut vm: python.Vm, table: python.Vals, slot: u32, hash: python.Value, key: python.Value) {
+    vm.heap.put(table, 2 * slot, hash)
+    vm.heap.put(table, 2 * slot + 1, key)
+}
+
+@inline(always)
+priv fn is_live(key: python.Value) -> bool { key != python.EMPTY && key != python.DUMMY }
+
+/// Whether `fill` keys in a table of `mask + 1` slots ask for a larger one.
+@inline(always)
+priv fn is_crowded(fill: u32, mask: u32) -> bool { fill.to_u64() * 5 >= mask.to_u64() * 3 }
+
+// Making and growing.
+
+@inline
+pub fn new_set(mut vm: python.Vm) -> python.Value fails { python.Error } {
+    new_set_cls(mut vm, vm.class(.Set), false, false)?
+}
+
+pub fn new_set_cls(mut vm: python.Vm, cls: u32, frozen: bool, extra_dict: bool) -> python.Value fails { python.Error } {
+    let table = vm.heap.alloc_values(.Array, 0, 2 * MIN_SIZE, python.EMPTY)?
+    let kind: python.Kind = if python.object.is_subclass(vm, cls, vm.class(.Frozenset)) { .Frozenset } else { .Set }
+    let s = vm.heap.alloc_values(kind, cls, S_FIELDS + python.bit(extra_dict), python.NONE)?
+    if extra_dict { vm.heap.set_flags(s, vm.heap.flags(s) | python.HAS_DICT) }
+    reset(mut vm, s, table)
+    put_count(mut vm, s, S_FINGER, 0)
+    python.ref(s)
+}
+
+/// Gives the set an empty table of the least size.
+priv fn reset(mut vm: python.Vm, s: u32, table: u32) {
+    vm.heap.set(s, S_TABLE, python.ref(table))
+    put_count(mut vm, s, S_USED, 0)
+    put_count(mut vm, s, S_FILL, 0)
+    put_count(mut vm, s, S_MASK, MIN_SIZE - 1)
+}
+
+/// Empties a set, as `set.clear()` does.
+@inline
+pub fn set_clear(mut vm: python.Vm, s: u32) fails { python.Error } {
+    let table = vm.heap.alloc_values(.Array, 0, 2 * MIN_SIZE, python.EMPTY)?
+    reset(mut vm, s, table)
+}
+
+/// The least table size above `minused`.
+priv fn size_above(minused: u64) -> u64 {
+    let size = MIN_SIZE.to_u64()
+    while size <= minused { size <<= 1 }
+    size
+}
+
+/// Puts a key in a table that holds no equal key and no deleted slot.
+///
+/// After a full run of neighbors it goes on from the start of the run, as CPython and `set_find` do.
+/// `insertClean` goes on from the end, so `{n << 20 for n in range(24)}` loses members there.
+@inline(always)
+priv fn insert_clean(mut vm: python.Vm, table: python.Vals, hash: python.Value, key: python.Value) {
+    let walk = Walk.new(hash.as_small(), table.n / 2)
+    while slot_key(vm, table, walk.slot()) != python.EMPTY { walk.next() }
+    put_slot(mut vm, table, walk.slot(), hash, key)
+}
+
+/// Copies the live keys of the table `from` into the clean table `to`.
+priv fn copy_live(mut vm: python.Vm, to: python.Vals, from: python.Vals) {
+    for slot in 0..from.n / 2 {
+        let key = slot_key(vm, from, slot)
+        if is_live(key) { insert_clean(mut vm, to, slot_hash(vm, from, slot), key) }
+    }
+}
+
+/// Moves the live keys to the empty table `table`.
+priv fn move_to(mut vm: python.Vm, s: u32, table: u32) {
+    let to = vm.heap.values(table)
+    copy_live(mut vm, to, table_of(vm, s))
+    vm.heap.set(s, S_TABLE, python.ref(table))
+    put_count(mut vm, s, S_MASK, to.n / 2 - 1)
+    put_count(mut vm, s, S_FILL, set_len(vm, s))
+}
+
+priv fn set_resize(mut vm: python.Vm, s: u32, minused: u64) fails { python.Error } {
+    let size = size_above(minused)
+    let least = MIN_SIZE.to_u64()
+    if size == least && count_in(vm, s, S_MASK) == MIN_SIZE - 1 && count_in(vm, s, S_FILL) == set_len(vm, s) { return }
+    let table = vm.heap.alloc_values(.Array, 0, (2 * size).to_u32(), python.EMPTY)?
+    move_to(mut vm, s, table)
+}
+
+/// Resizes deleted slots away when they fill more than a quarter of the table, as
+/// `set_difference_update` does.
+@inline
+pub fn set_shrink_dummies(mut vm: python.Vm, s: u32) fails { python.Error } {
+    let used = set_len(vm, s)
+    if count_in(vm, s, S_FILL) - used <= count_in(vm, s, S_MASK) / 4 { return }
+    set_resize(mut vm, s, growth(used))?
+}
+
+/// The count of keys that a set of `used` keys makes room for.
+@inline
+priv fn growth(used: u32) -> u64 { if used > 50000 { used.to_u64() * 2 } else { used.to_u64() * 4 } }
+
+// Keys that compare in Python.
+
+/// Whether `s` may hold a key whose equality runs in Python.
+@inline(always)
+pub fn set_python_keys(vm: python.Vm, s: u32) -> bool { vm.heap.flags(s) & python.PYTHON_KEYS != 0 }
+
+/// Whether set algebra on `a` and `b` may compare their keys natively.
+@inline
+pub fn sets_native(vm: python.Vm, a: u32, b: u32) -> bool { !set_python_keys(vm, a) && !set_python_keys(vm, b) }
+
+/// The most keys inside one tuple key that `compares_in_python` inspects.
+const SCAN_MAX: u32 = 32
+
+/// Whether an equality of `key` may run a Python `__eq__`: an instance of a class that defines one,
+/// or a tuple or frozenset that may hold one. A tuple that nests past `SCAN_MAX` keys counts as one,
+/// which only sends its set down the slow path.
+pub fn compares_in_python(vm: python.Vm, key: python.Value) -> bool {
+    if is_simple(vm, key) { return false }
+    let pending: [python.Value; 32] = [python.NONE; 32]
+    pending[0] = key
+    let n: u32 = 1
+    let seen: u32 = 0
+    while n > 0 {
+        n -= 1
+        if is_simple(vm, pending[n]) { continue }
+        let v = pending[n].as_ref()
+        seen += 1
+        if seen > SCAN_MAX { return true }
+        let cls = python.object.class_of(vm, pending[n])
+        if !python.object.is_builtin_class(vm, cls) && python.object.layout(vm, cls) & python.CUSTOM_EQ != 0 { return true }
+        let kind = vm.heap.kind(v)
+        if (kind == .Frozenset || kind == .Set) && set_python_keys(vm, v) { return true }
+        if kind != .Tuple { continue }
+        let items = python.object.tuple_items(vm, v)
+        for i in 0..items.n {
+            let item = vm.heap.at(items, i)
+            if !item.is_ref() { continue }
+            if n == SCAN_MAX { return true }
+            pending[n] = item
+            n += 1
+        }
+    }
+    false
+}
+
+/// Whether `v` is an immediate or an exact str.
+@inline(always)
+priv fn is_simple(vm: python.Vm, v: python.Value) -> bool { !v.is_ref() || vm.heap.kind(v.as_ref()) == .Str }
+
+// Lookups and stores.
+
+/// The slot that holds `key`.
+pub fn set_find(mut vm: python.Vm, s: u32, key: python.Value, hash: i64) -> Option<u32> fails { python.Error } {
+    let table = table_of(vm, s)
+    let want = python.int(fold(hash))
+    let walk = Walk.new(fold(hash), table.n / 2)
+    loop {
+        let k = slot_key(vm, table, walk.slot())
+        if k == python.EMPTY { return .None }
+        if slot_hash(vm, table, walk.slot()) == want && k != python.DUMMY && same_key(mut vm, k, key)? == .Some(true) {
+            return .Some(walk.slot())
+        }
+        walk.next()
+    }
+}
+
+/// `set_add_entry`. A caller sends a set with `PYTHON_KEYS`, or a key that `compares_in_python`,
+/// through the prelude instead.
+pub fn set_add_hashed(mut vm: python.Vm, s: u32, key: python.Value, hash: i64) fails { python.Error } {
+    let folded = fold(hash)
+    let fill = count_in(vm, s, S_FILL)
+    if !is_crowded(fill + 1, count_in(vm, s, S_MASK)) {
+        let _ = set_insert(mut vm, s, key, folded)?
+        return
+    }
+    // The table for a resize comes first, so a failed allocation changes nothing.
+    if set_find(mut vm, s, key, folded)?.is_some() { return }
+    let size = size_above(growth(set_len(vm, s) + 1))
+    let table = vm.heap.alloc_values(.Array, 0, (2 * size).to_u32(), python.EMPTY)?
+    // The key goes into the old table before the resize, as in CPython, so that table's order
+    // decides the new one.
+    let inserted = set_insert(mut vm, s, key, folded)?
+    assert inserted
+    // A key that took a deleted slot leaves `fill` alone, and CPython then skips the resize.
+    if count_in(vm, s, S_FILL) != fill { move_to(mut vm, s, table) }
+}
+
+/// Inserts without a resize. Returns false when the set held the key.
+priv fn set_insert(mut vm: python.Vm, s: u32, key: python.Value, hash: i64) -> bool fails { python.Error } {
+    let table = table_of(vm, s)
+    let want = python.int(hash)
+    let walk = Walk.new(hash, table.n / 2)
+    // The last deleted slot on the way, which the key takes.
+    let freed: Option<u32> = .None
+    loop {
+        let k = slot_key(vm, table, walk.slot())
+        if k == python.EMPTY { break }
+        let h = slot_hash(vm, table, walk.slot())
+        if k == python.DUMMY {
+            if h == python.int(-1) { freed = .Some(walk.slot()) }
+        } else if h == want && same_key(mut vm, k, key)? == .Some(true) {
+            return false
+        }
+        walk.next()
+    }
+    put_slot(mut vm, table, freed ?? walk.slot(), want, key)
+    put_count(mut vm, s, S_USED, set_len(vm, s) + 1)
+    if freed.is_none() { put_count(mut vm, s, S_FILL, count_in(vm, s, S_FILL) + 1) }
+    if !is_simple(vm, key) && compares_in_python(vm, key) { vm.heap.set_flags(s, vm.heap.flags(s) | python.PYTHON_KEYS) }
+    true
+}
+
+@inline
+pub fn set_discard_hashed(mut vm: python.Vm, s: u32, key: python.Value, hash: i64) -> bool fails { python.Error } {
+    let .Some(slot) = set_find(mut vm, s, key, hash)? else { return false }
+    drop_slot(mut vm, s, slot)
+    true
+}
+
+@inline
+priv fn drop_slot(mut vm: python.Vm, s: u32, slot: u32) {
+    put_slot(mut vm, table_of(vm, s), slot, python.int(-1), python.DUMMY)
+    put_count(mut vm, s, S_USED, set_len(vm, s) - 1)
+}
+
+/// `set.pop()`: the first live key at or after the finger, as CPython's `set_pop` takes it.
+pub fn set_pop(mut vm: python.Vm, s: u32) -> python.Value {
+    assert set_len(vm, s) > 0
+    let mask = count_in(vm, s, S_MASK)
+    let table = table_of(vm, s)
+    let slot = count_in(vm, s, S_FINGER) & mask
+    while !is_live(slot_key(vm, table, slot)) { slot = if slot == mask { 0 } else { slot + 1 } }
+    let key = slot_key(vm, table, slot)
+    drop_slot(mut vm, s, slot)
+    put_count(mut vm, s, S_FINGER, slot + 1)
+    key
+}
+
+/// Appends to `out` the keys that the probe of the folded `hash` visits and whose hash matches, in
+/// the order `set_find` visits them.
+pub fn set_candidates(mut vm: python.Vm, s: u32, hash: i64, out: u32) fails { python.Error } {
+    let table = table_of(vm, s)
+    let want = python.int(hash)
+    let walk = Walk.new(hash, table.n / 2)
+    // A table always has a free slot, and this many steps reach it as `Probe` states.
+    for _ in 0..(table.n / 2 + 64) * 10 {
+        let k = slot_key(vm, table, walk.slot())
+        if k == python.EMPTY { return }
+        if k != python.DUMMY && slot_hash(vm, table, walk.slot()) == want { list_append(mut vm, out, k)? }
+        walk.next()
+    }
+}
+
+/// The keys of a set in table order. The set must not change meanwhile.
+@derive(Copy)
+pub struct SetIter { s: u32, i: u32 = 0 }
+
+pub fn SetIter.next(mut it: SetIter, vm: python.Vm) -> Option<Entry> {
+    let table = table_of(vm, it.s)
+    for slot in it.i..table.n / 2 {
+        let key = slot_key(vm, table, slot)
+        if !is_live(key) { continue }
+        it.i = slot + 1
+        return .Some(Entry { key, value: python.NONE, hash: slot_hash(vm, table, slot).as_small() })
+    }
+    it.i = table.n / 2
+    .None
+}
+
+// Merges.
+
+/// `set_merge`: adds every key of the set `other` to `s`. A merge into a set with keys needs
+/// `sets_native`, since those compare natively.
+pub fn set_merge(mut vm: python.Vm, s: u32, other: u32) fails { python.Error } {
+    let added = set_len(vm, other)
+    if s == other || added == 0 { return }
+    let fill = count_in(vm, s, S_FILL)
+    assert fill == 0 || sets_native(vm, s, other)
+    vm.heap.set_flags(s, vm.heap.flags(s) | vm.heap.flags(other) & python.PYTHON_KEYS)
+    if is_crowded(fill + added, count_in(vm, s, S_MASK)) { set_resize(mut vm, s, (set_len(vm, s) + added).to_u64() * 2)? }
+    let from = table_of(vm, other)
+    if count_in(vm, s, S_FILL) != 0 {
+        for slot in 0..from.n / 2 {
+            let key = slot_key(vm, from, slot)
+            if is_live(key) { set_add_hashed(mut vm, s, key, slot_hash(vm, from, slot).as_small())? }
+        }
+        return
+    }
+    let to = table_of(vm, s)
+    if to.n == from.n && count_in(vm, other, S_FILL) == added {
+        // Tables of one size without deleted slots hold the same keys in the same slots.
+        for slot in 0..from.n / 2 {
+            let key = slot_key(vm, from, slot)
+            if key != python.EMPTY { put_slot(mut vm, to, slot, slot_hash(vm, from, slot), key) }
+        }
+    } else {
+        copy_live(mut vm, to, from)
+    }
+    put_count(mut vm, s, S_FILL, added)
+    put_count(mut vm, s, S_USED, added)
+}
+
+/// `set_update_dict`: adds a dict's keys after one resize.
+pub fn set_update_dict(mut vm: python.Vm, s: u32, d: u32) fails { python.Error } {
+    let n = dict_len(vm, d)
+    if is_crowded(count_in(vm, s, S_FILL) + n, count_in(vm, s, S_MASK)) {
+        set_resize(mut vm, s, (set_len(vm, s) + n).to_u64() * 2)?
+    }
+    let it = DictIter.init(vm, d)
+    while it.next(vm) is .Some(entry) { set_add_hashed(mut vm, s, entry.key, entry.hash)? }
+}
+
+/// Moves the table of `from` into `s`, for operations that build their result aside.
+pub fn set_replace(mut vm: python.Vm, s: u32, from: u32) {
+    for field in [S_USED, S_FILL, S_MASK, S_TABLE] { vm.heap.set(s, field, vm.heap.get(from, field)) }
+}
+
+// What instructions and natives call.
+
+pub fn set_add_value(mut vm: python.Vm, set: python.Value, key: python.Value) -> python.Outcome fails { python.Error } {
+    let hash = python.ops.hash_of(mut vm, key)?
+    if hash.is_none() || set_python_keys(vm, set.as_ref()) {
+        let args = vm.vals([set, key])
+        return vm.prelude_call(b"_set_add_slow", args)?
+    }
+    set_add_hashed(mut vm, set.as_ref(), key, python.must(hash))?
+    .None
+}
+
+@inline
+pub fn set_update_value(mut vm: python.Vm, set: python.Value, other: python.Value) -> python.Outcome fails { python.Error } {
+    if update_native(mut vm, set.as_ref(), other)? { return .None }
+    let args = vm.vals([set, other])
+    vm.prelude_call(b"_set_update", args)?
+}
+
+/// Adds the items of a container of an exact builtin class, or returns false and changes nothing
+/// when the prelude must iterate or compare.
+priv fn update_native(mut vm: python.Vm, s: u32, other: python.Value) -> bool fails { python.Error } {
+    let has_keys = count_in(vm, s, S_FILL) > 0
+    if has_keys && set_python_keys(vm, s) { return false }
+    if !other.is_ref() { return false }
+    let from = other.as_ref()
+    let kind = vm.heap.kind(from)
+    if kind == .Set || kind == .Frozenset {
+        if has_keys && set_python_keys(vm, from) { return false }
+        set_merge(mut vm, s, from)?
+        return true
+    }
+    if is_exact_dict(vm, other) {
+        set_update_dict(mut vm, s, from)?
+        return true
+    }
+    if kind == .Range && add_range(mut vm, s, from)? { return true }
+    let .Some(items) = iter_items(mut vm, other)? else { return false }
+    if !hash_natively(mut vm, items)? { return false }
+    add_items(mut vm, s, items)?
+    true
+}
+
+priv fn hash_natively(mut vm: python.Vm, items: python.Vals) -> bool fails { python.Error } {
+    for i in 0..items.n { if python.ops.hash_of(mut vm, vm.heap.at(items, i))?.is_none() { return false } }
+    true
+}
+
+priv fn add_items(mut vm: python.Vm, s: u32, items: python.Vals) fails { python.Error } {
+    for i in 0..items.n {
+        let item = vm.heap.at(items, i)
+        let hash = python.must(python.ops.hash_of(mut vm, item)?)
+        set_add_hashed(mut vm, s, item, hash)?
+    }
+}
+
+/// Adds the ints of a range with small bounds in the range's order, as `_set_update` does, and
+/// returns false for other bounds. A retry after a failed allocation adds the same ints again, which
+/// changes nothing. It charges `n / 16 + 1` units for `n` ints, as `sum_items` does.
+priv fn add_range(mut vm: python.Vm, s: u32, range: u32) -> bool fails { python.Error } {
+    let bounds = vm.heap.values(range)
+    for i: u32 in 0..3 { if !vm.heap.at(bounds, i).is_small() { return false } }
+    let start = vm.heap.at(bounds, 0).as_small()
+    let stop = vm.heap.at(bounds, 1).as_small()
+    let step = vm.heap.at(bounds, 2).as_small()
+    assert step != 0
+    let span = if step > 0 { stop - start } else { start - stop }
+    let n = if span <= 0 { 0 } else { python.div_floor(span - 1, step.abs()) + 1 }
+    vm.charge(n.to_u64() / 16 + 1)?
+    for k in 0..n {
+        let i = start + k * step
+        set_add_hashed(mut vm, s, python.int(i), python.num.hash_small(i))?
+    }
+    true
+}
+
+/// The set of `items`. The prelude builds one whose items do not all hash natively.
+pub fn new_set_from(mut vm: python.Vm, items: python.Vals) -> python.Outcome fails { python.Error } {
+    if !hash_natively(mut vm, items)? {
+        let tuple = python.object.new_tuple(mut vm, items)?
+        let args = vm.vals([tuple])
+        return vm.prelude_call(b"_set_from", args)?
+    }
+    let s = new_set(mut vm)?
+    add_items(mut vm, s.as_ref(), items)?
+    .Value(s)
+}

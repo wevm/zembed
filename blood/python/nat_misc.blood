@@ -9,17 +9,15 @@
 namespace python.nat_misc
 
 /// A message built from parts, raised as a TypeError.
+@inline
 priv fn refuse(mut vm: python.Vm, parts: [[u8]]) -> python.Error {
     let message = python.cat(parts)
     vm.type_error(message)
 }
 
 /// `vm.heap.view(s)` as bytes that outlive the next change of the heap.
+@inline
 priv fn kept(vm: python.Vm, s: python.Span) -> Vec<u8> { vm.heap.view(s).to_vec() }
-
-priv fn is_kind(vm: python.Vm, v: python.Value, k: python.Kind) -> bool {
-    v.is_ref() && vm.heap.kind(v.as_ref()) == k
-}
 
 /// The dict in slot `field` of cell `c`, made on its first read. A program can store another value
 /// there, as `f.__dict__ = 5` does.
@@ -32,6 +30,7 @@ priv fn dict_at(mut vm: python.Vm, c: u32, field: u32) -> python.Value fails { p
 }
 
 /// Field `field` of the receiver, whose class the call checked.
+@inline
 priv fn field(vm: python.Vm, a: python.call.Args, field: u32) -> python.Value {
     vm.heap.get(a.at(vm, 0).as_ref(), field)
 }
@@ -42,7 +41,7 @@ priv fn set_call_field(
     mut vm: python.Vm, a: python.call.Args, field: u32, kind: python.Kind, message: [u8],
 ) -> python.Value fails { python.Error } {
     let v = a.at(vm, 1)
-    if !is_kind(vm, v, kind) && (v != python.NONE || kind == .Code) { fail vm.type_error(message) }
+    if !python.object.is_kind(vm, v, kind) && (v != python.NONE || kind == .Code) { fail vm.type_error(message) }
     set_field(mut vm, a, .Function, field, v)?
 }
 
@@ -51,7 +50,7 @@ priv fn set_field(
     mut vm: python.Vm, a: python.call.Args, kind: python.Kind, field: u32, v: python.Value,
 ) -> python.Value fails { python.Error } {
     let o = a.at(vm, 0)
-    if !is_kind(vm, o, kind) { fail vm.type_error(b"descriptor applied to the wrong type") }
+    if !python.object.is_kind(vm, o, kind) { fail vm.type_error(b"descriptor applied to the wrong type") }
     vm.heap.set(o.as_ref(), field, v)
     python.NONE
 }
@@ -65,6 +64,7 @@ priv fn qual_repr(mut vm: python.Vm, what: [u8], name: python.Value, c: u32) -> 
 }
 
 /// Hands the call to the prelude's `name` with `args`.
+@inline
 priv fn slow(mut vm: python.Vm, name: [u8], args: [python.Value]) -> python.Error {
     let given = vm.vals(args)
     vm.prelude_tail(name, given)
@@ -74,24 +74,25 @@ priv fn slow(mut vm: python.Vm, name: [u8], args: [python.Value]) -> python.Erro
 
 priv fn exc_self(mut vm: python.Vm, a: python.call.Args) -> u32 fails { python.Error } {
     let e = a.at(vm, 0)
-    if !is_kind(vm, e, .Exception) {
+    if !python.object.is_kind(vm, e, .Exception) {
         let shown = kept(vm, python.object.type_name(vm, e))
         fail refuse(mut vm, [b"descriptor requires a 'BaseException' object but received '", shown, b"'"])
     }
     e.as_ref()
 }
 
+@inline
 priv fn under(vm: python.Vm, cls: u32, base: python.Cls) -> bool {
     python.object.is_subclass(vm, cls, vm.class(base))
 }
 
 /// Whether an exception of class `cls` takes the keyword `key` and keeps it as an attribute.
 priv fn takes_keyword(vm: python.Vm, cls: u32, key: [u8]) -> bool {
-    if std.bytes.eq(key, b"name") {
+    if key == b"name" {
         return under(vm, cls, .NameError) || under(vm, cls, .AttributeError) || under(vm, cls, .ImportError)
     }
-    if std.bytes.eq(key, b"obj") { return under(vm, cls, .AttributeError) }
-    if std.bytes.eq(key, b"path") || std.bytes.eq(key, b"name_from") { return under(vm, cls, .ImportError) }
+    if key == b"obj" { return under(vm, cls, .AttributeError) }
+    if key == b"path" || key == b"name_from" { return under(vm, cls, .ImportError) }
     false
 }
 
@@ -150,6 +151,7 @@ priv fn exc_str(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { 
     fail vm.prelude_tail(b"repr", given)
 }
 
+@inline
 priv fn exc_field(mut vm: python.Vm, a: python.call.Args, field: u32) -> python.Value fails { python.Error } {
     let e = exc_self(mut vm, a)?
     vm.heap.get(e, field)
@@ -158,7 +160,7 @@ priv fn exc_field(mut vm: python.Vm, a: python.call.Args, field: u32) -> python.
 priv fn exc_set_dict(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     let e = exc_self(mut vm, a)?
     let d = a.at(vm, 1)
-    if !is_kind(vm, d, .Dict) {
+    if !python.object.is_kind(vm, d, .Dict) {
         let shown = kept(vm, python.object.type_name(vm, d))
         fail refuse(mut vm, [b"__dict__ must be a dictionary, not a '", shown, b"'"])
     }
@@ -169,7 +171,7 @@ priv fn exc_set_dict(mut vm: python.Vm, a: python.call.Args) -> python.Value fai
 priv fn exc_set_args(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     let e = exc_self(mut vm, a)?
     let v = a.at(vm, 1)
-    if !is_kind(vm, v, .Tuple) { fail slow(mut vm, b"_exc_set_args", [python.ref(e), v]) }
+    if !python.object.is_kind(vm, v, .Tuple) { fail slow(mut vm, b"_exc_set_args", [python.ref(e), v]) }
     vm.heap.set(e, python.object.EX_ARGS, v)
     python.NONE
 }
@@ -240,10 +242,11 @@ priv fn traceback_entries(mut vm: python.Vm, a: python.call.Args) -> python.Valu
 
 priv fn fn_field(mut vm: python.Vm, a: python.call.Args, field: u32) -> python.Value fails { python.Error } {
     let f = a.at(vm, 0)
-    if !is_kind(vm, f, .Function) { fail vm.type_error(b"descriptor requires a 'function' object") }
+    if !python.object.is_kind(vm, f, .Function) { fail vm.type_error(b"descriptor requires a 'function' object") }
     vm.heap.get(f.as_ref(), field)
 }
 
+@inline
 priv fn function_get(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     let obj = if a.count() > 1 { a.at(vm, 1) } else { python.NONE }
     if obj == python.NONE { return a.at(vm, 0) }
@@ -252,7 +255,7 @@ priv fn function_get(mut vm: python.Vm, a: python.call.Args) -> python.Value fai
 
 /// Raises TypeError unless argument `v` of `function()` is None or a cell of `kind`.
 priv fn none_or(mut vm: python.Vm, v: python.Value, kind: python.Kind, message: [u8]) fails { python.Error } {
-    if v != python.NONE && !is_kind(vm, v, kind) { fail vm.type_error(message) }
+    if v != python.NONE && !python.object.is_kind(vm, v, kind) { fail vm.type_error(message) }
 }
 
 /// `function(code, globals, name=None, argdefs=None, closure=None, kwdefaults=None)`.
@@ -266,11 +269,11 @@ priv fn function_new(mut vm: python.Vm, a: python.call.Args) -> python.Value fai
     let argdefs = python.natives.opt(vm, a, 4, b"argdefs", python.NONE)
     let closure = python.natives.opt(vm, a, 5, b"closure", python.NONE)
     let kwdefaults = python.natives.opt(vm, a, 6, b"kwdefaults", python.NONE)
-    if !is_kind(vm, code, .Code) {
+    if !python.object.is_kind(vm, code, .Code) {
         let shown = kept(vm, python.object.type_name(vm, code))
         fail refuse(mut vm, [b"function() argument 'code' must be code, not ", shown])
     }
-    if !is_kind(vm, globals, .Dict) {
+    if !python.object.is_kind(vm, globals, .Dict) {
         let shown = kept(vm, python.object.type_name(vm, globals))
         fail refuse(mut vm, [b"function() argument 'globals' must be dict, not ", shown])
     }
@@ -283,11 +286,10 @@ priv fn function_new(mut vm: python.Vm, a: python.call.Args) -> python.Value fai
     let free = python.object.tuple_len(vm, vm.heap.get(code.as_ref(), python.C_FREEVARS).as_ref())
     let cells = if closure == python.NONE { 0 } else { python.object.tuple_len(vm, closure.as_ref()) }
     if cells != free {
-        let message = python.cat([
-            vm.heap.view(python.text.slice(vm, vm.heap.get(code.as_ref(), python.C_NAME))),
+        fail vm.raise_fmt(.ValueError, python.cat([
+            vm.str_bytes(vm.heap.get(code.as_ref(), python.C_NAME)),
             b" requires closure of length ", python.dec(free.to_u64()), b", not ", python.dec(cells.to_u64()),
-        ])
-        fail vm.raise_fmt(.ValueError, message)
+        ]))
     }
     let f = vm.heap.alloc_values(.Function, vm.class(.Function), python.FN_COUNT, python.NONE)?
     vm.heap.set(f, python.FN_CODE, code)
@@ -312,13 +314,13 @@ priv fn function_builtins(mut vm: python.Vm, a: python.call.Args) -> python.Valu
         found = python.coll.dict_get(mut vm, vm.roots.modules, key)?
     }
     let .Some(b) = found else { return python.NONE }
-    if is_kind(vm, b, .Module) { return python.ref(python.object.module_dict(vm, b.as_ref())) }
+    if python.object.is_kind(vm, b, .Module) { return python.ref(python.object.module_dict(vm, b.as_ref())) }
     b
 }
 
 /// Setting `__annotate__` drops the annotations it built, as CPython does.
 priv fn function_set_annotate(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
-    if !is_kind(vm, a.at(vm, 0), .Function) { fail vm.type_error(b"descriptor applied to the wrong type") }
+    if !python.object.is_kind(vm, a.at(vm, 0), .Function) { fail vm.type_error(b"descriptor applied to the wrong type") }
     let v = a.at(vm, 1)
     if v != python.NONE && !python.object.is_callable(mut vm, v)? {
         fail vm.type_error(b"__annotate__ must be callable or None")
@@ -333,7 +335,7 @@ priv fn function_set_annotate(mut vm: python.Vm, a: python.call.Args) -> python.
 priv fn function_set_annotations(
     mut vm: python.Vm, a: python.call.Args,
 ) -> python.Value fails { python.Error } {
-    if !is_kind(vm, a.at(vm, 0), .Function) { fail vm.type_error(b"descriptor applied to the wrong type") }
+    if !python.object.is_kind(vm, a.at(vm, 0), .Function) { fail vm.type_error(b"descriptor applied to the wrong type") }
     let v = a.at(vm, 1)
     none_or(mut vm, v, .Dict, b"__annotations__ must be set to a dict object")?
     let f = a.at(vm, 0).as_ref()
@@ -351,7 +353,7 @@ priv fn function_annotations(mut vm: python.Vm, a: python.call.Args) -> python.V
         }
         return dict_at(mut vm, f, python.FN_ANNOTATIONS)?
     }
-    if !is_kind(vm, held, .Tuple) { return held }
+    if !python.object.is_kind(vm, held, .Tuple) { return held }
     // Annotations compile to a flat tuple of names and values.
     let items = python.object.tuple_items(vm, held.as_ref())
     let d = python.coll.new_dict(mut vm, items.n / 2)?
@@ -376,7 +378,7 @@ priv fn method_new(mut vm: python.Vm, a: python.call.Args) -> python.Value fails
 
 priv fn method_eq(vm: python.Vm, a: python.call.Args) -> python.Value {
     let y = a.at(vm, 1)
-    if !is_kind(vm, y, .Method) { return python.NOT_IMPLEMENTED }
+    if !python.object.is_kind(vm, y, .Method) { return python.NOT_IMPLEMENTED }
     let same = field(vm, a, 0) == vm.heap.get(y.as_ref(), 0) && field(vm, a, 1) == vm.heap.get(y.as_ref(), 1)
     python.boolean(same)
 }
@@ -387,20 +389,23 @@ priv fn method_hash(mut vm: python.Vm, a: python.call.Args) -> python.Value fail
     python.num.from_i64(mut vm, h)?
 }
 
+@inline
 priv fn method_doc(vm: python.Vm, a: python.call.Args) -> python.Value {
     let f = field(vm, a, 0)
-    if is_kind(vm, f, .Function) { vm.heap.get(f.as_ref(), python.FN_DOC) } else { python.NONE }
+    if python.object.is_kind(vm, f, .Function) { vm.heap.get(f.as_ref(), python.FN_DOC) } else { python.NONE }
 }
 
 // Native functions and method descriptors.
 
 /// The registry's entry of the native function `f`.
+@inline
 priv fn entry_of(vm: python.Vm, f: python.Value) -> python.natives.Entry {
     python.natives.entry(vm.heap.get(f.as_ref(), 0).as_small().to_u32())
 }
 
 /// The class that owns a native. A method of the `_native` module belongs to no builtin class
 /// and reports `object`.
+@inline
 priv fn owner_class(vm: python.Vm, e: python.natives.Entry) -> u32 {
     if e.owner is .Class(c) { vm.class(c) } else { vm.class(.Object) }
 }
@@ -409,7 +414,7 @@ priv fn owner_class(vm: python.Vm, e: python.natives.Entry) -> u32 {
 /// `'builtins'` for a builtin function, or None for anything else.
 priv fn native_owner(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     python.natives.arity(mut vm, a, b"native_owner", 1, 1)?
-    if !is_kind(vm, a.at(vm, 0), .Native) { return python.NONE }
+    if !python.object.is_kind(vm, a.at(vm, 0), .Native) { return python.NONE }
     match entry_of(vm, a.at(vm, 0)).owner {
         .Class(c) => python.ref(vm.class(c)),
         .Builtins => python.text.intern(mut vm, b"builtins")?,
@@ -421,18 +426,19 @@ priv fn builtin_repr(mut vm: python.Vm, a: python.call.Args) -> python.Value fai
     let name = entry_of(vm, a.at(vm, 0)).name
     let bound = field(vm, a, 1)
     if bound == python.EMPTY || bound == python.NONE || python.object.is_class(vm, bound)
-        || is_kind(vm, bound, .Module)
+        || python.object.is_kind(vm, bound, .Module)
     {
         return python.text.new_str(mut vm, python.cat([b"<built-in function ", name, b">"]))?
     }
     let ident: u64 = if bound.is_ref() { vm.heap.identity(bound.as_ref()).to_u64() } else { 0 }
     let shown = python.cat([
-        b"<built-in method ", name, b" of ", vm.heap.view(python.object.type_name(vm, bound)),
+        b"<built-in method ", name, b" of ", vm.type_name(bound),
         b" object at 0x7f", python.digits(ident * 16, 16, 10), b">",
     ])
     python.text.new_str(mut vm, shown)?
 }
 
+@inline
 priv fn builtin_name(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     let name = entry_of(vm, a.at(vm, 0)).name
     python.text.intern(mut vm, name)?
@@ -490,12 +496,14 @@ priv fn gen_resume(
     fail .TailCall
 }
 
+@inline
 priv fn gen_send(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     let _ = gen_self(mut vm, a)?
     python.natives.method_arity(mut vm, a, b"send", 1, 1)?
     gen_resume(mut vm, a, a.at(vm, 1))?
 }
 
+@inline
 priv fn gen_next(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     let _ = gen_self(mut vm, a)?
     gen_resume(mut vm, a, python.NONE)?
@@ -504,16 +512,18 @@ priv fn gen_next(mut vm: python.Vm, a: python.call.Args) -> python.Value fails {
 /// The receiver of a generator's method.
 priv fn gen_self(mut vm: python.Vm, a: python.call.Args) -> u32 fails { python.Error } {
     let g = a.at(vm, 0)
-    if !is_kind(vm, g, .Generator) { fail vm.type_error(b"descriptor requires a generator") }
+    if !python.object.is_kind(vm, g, .Generator) { fail vm.type_error(b"descriptor requires a generator") }
     g.as_ref()
 }
 
+@inline
 priv fn gen_field(mut vm: python.Vm, a: python.call.Args, field: u32) -> python.Value fails { python.Error } {
     let g = gen_self(mut vm, a)?
     vm.heap.get(g, field)
 }
 
 /// Whether the generator's state is `state`.
+@inline
 priv fn gen_in(mut vm: python.Vm, a: python.call.Args, state: i64) -> bool fails { python.Error } {
     gen_field(mut vm, a, python.call.G_STATE)?.as_small() == state
 }
@@ -551,8 +561,7 @@ priv fn gen_throw(mut vm: python.Vm, a: python.call.Args) -> python.Value fails 
     if target != python.NONE {
         let rest = thrown(mut vm, a)?
         let f = vm.prelude_value(b"_gen_throw_yf")?
-        let args = vm.vals([target, rest])
-        let via = python.call.prepare(mut vm, f, python.EMPTY, args, python.NONE)?
+        let via = python.call.prepare(mut vm, f, python.EMPTY, vm.vals([target, rest]), python.NONE)?
         // The arguments as given decide the walk in `Vm.delegate_throw`, and only a marker
         // stands in for None, since `throw_into` set to None delivers nothing.
         fail enter_thrown(mut vm, g, if exc == python.NONE { python.FALSE } else { exc }, via.as_value())
@@ -617,6 +626,7 @@ priv fn gen_repr(mut vm: python.Vm, a: python.call.Args) -> python.Value fails {
 }
 
 /// The generator's frame, or None once it has ended.
+@inline
 priv fn gen_frame(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     if gen_in(mut vm, a, python.call.CLOSED)? { return python.NONE }
     field(vm, a, python.call.G_FRAME)
@@ -625,6 +635,7 @@ priv fn gen_frame(mut vm: python.Vm, a: python.call.Args) -> python.Value fails 
 /// `gi_yieldfrom`: the iterator that a suspended `yield from` or `await` delegates to, or
 /// None. The delegation loop suspends with the iterator on top of the stack and a `jump`
 /// back to its `send` at the frame's next instruction.
+@inline
 priv fn gen_yieldfrom(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     if !gen_in(mut vm, a, python.call.SUSPENDED)? { return python.NONE }
     vm.delegate_of(field(vm, a, python.call.G_FRAME).as_ref())
@@ -633,7 +644,7 @@ priv fn gen_yieldfrom(mut vm: python.Vm, a: python.call.Args) -> python.Value fa
 /// `unbound(function)`: keep `function` unbound when a class stores it, as a C module's
 /// builtin function stays. Returns the function.
 priv fn unbound(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
-    if a.count() != 1 || !is_kind(vm, a.at(vm, 0), .Function) { fail vm.type_error(b"unbound() takes a function") }
+    if a.count() != 1 || !python.object.is_kind(vm, a.at(vm, 0), .Function) { fail vm.type_error(b"unbound() takes a function") }
     let f = a.at(vm, 0).as_ref()
     vm.heap.set_flags(f, vm.heap.flags(f) | python.UNBOUND)
     python.ref(f)
@@ -659,47 +670,54 @@ priv fn property_init(mut vm: python.Vm, a: python.call.Args) -> python.Value fa
     vm.heap.set(p, 0, fget)
     vm.heap.set(p, 1, python.natives.opt(vm, a, 2, b"fset", python.NONE))
     vm.heap.set(p, 2, python.natives.opt(vm, a, 3, b"fdel", python.NONE))
-    if doc == python.NONE && is_kind(vm, fget, .Function) { doc = vm.heap.get(fget.as_ref(), python.FN_DOC) }
+    if doc == python.NONE && python.object.is_kind(vm, fget, .Function) { doc = vm.heap.get(fget.as_ref(), python.FN_DOC) }
     vm.heap.set(p, 3, doc)
     python.NONE
 }
 
 /// Calls the function in slot `slot` of a property, or raises that the property has no `what`.
 priv fn property_call(
-    mut vm: python.Vm, a: python.call.Args, slot: u32, what: [u8], args: python.Vals,
+    mut vm: python.Vm, a: python.call.Args, slot: u32, what: [u8], want: u64,
 ) -> python.Value fails { python.Error } {
     let f = vm.heap.get(a.at(vm, 0).as_ref(), slot)
-    if f == python.NONE {
-        let message = python.cat([b"property has no ", what])
-        fail vm.raise_msg(.AttributeError, message)
-    }
+    if f == python.NONE { fail vm.raise_msg(.AttributeError, python.cat([b"property has no ", what])) }
+    takes(mut vm, a, want)?
+    let args = if want == 1 { vm.vals([a.at(vm, 1)]) } else { vm.vals([a.at(vm, 1), a.at(vm, 2)]) }
     fail vm.tail_call(f, args, python.NONE)
 }
 
 priv fn property_get(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     if a.count() < 2 || a.at(vm, 1) == python.NONE { return a.at(vm, 0) }
-    let args = vm.vals([a.at(vm, 1)])
-    property_call(mut vm, a, 0, b"getter", args)?
+    property_call(mut vm, a, 0, b"getter", 1)?
 }
 
+@inline
 priv fn property_set(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
-    let args = vm.vals([a.at(vm, 1), a.at(vm, 2)])
-    property_call(mut vm, a, 1, b"setter", args)?
+    property_call(mut vm, a, 1, b"setter", 2)?
 }
 
+@inline
 priv fn property_delete(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
-    let args = vm.vals([a.at(vm, 1)])
-    property_call(mut vm, a, 2, b"deleter", args)?
+    property_call(mut vm, a, 2, b"deleter", 1)?
+}
+
+/// Raises CPython's error of a slot wrapper that lacks one of the `want` arguments after its receiver,
+/// which stops the Zig engine's host.
+priv fn takes(mut vm: python.Vm, a: python.call.Args, want: u64) fails { python.Error } {
+    if a.count() > want { return }
+    let plural = if want == 1 { b" argument, got "[..] } else { b" arguments, got "[..] }
+    fail vm.type_error(python.cat([b"expected ", python.dec(want), plural, python.dec(a.count().saturating_sub(1))]))
 }
 
 /// A copy of the property with argument 1 in slot `slot`.
 priv fn property_copy(mut vm: python.Vm, a: python.call.Args, slot: u32) -> python.Value fails { python.Error } {
+    takes(mut vm, a, 1)?
     let old = a.at(vm, 0)
     let p = new_property(mut vm, python.object.class_of(vm, old))?.as_ref()
     vm.heap.copy_vals(vm.heap.values(p).sub(0, 5), vm.heap.values(old.as_ref()).sub(0, 5))
     let f = a.at(vm, 1)
     vm.heap.set(p, slot, f)
-    if slot == 0 && is_kind(vm, f, .Function) {
+    if slot == 0 && python.object.is_kind(vm, f, .Function) {
         let doc = vm.heap.get(f.as_ref(), python.FN_DOC)
         if doc != python.NONE { vm.heap.set(p, 3, doc) }
     }
@@ -734,7 +752,7 @@ priv fn getset_new(mut vm: python.Vm, a: python.call.Args) -> python.Value fails
 
 /// Raises TypeError unless the receiver holds a property's cell.
 priv fn getset_self(mut vm: python.Vm, a: python.call.Args) fails { python.Error } {
-    if !is_kind(vm, a.at(vm, 0), .Property) { fail vm.type_error(b"descriptor needs a getset_descriptor") }
+    if !python.object.is_kind(vm, a.at(vm, 0), .Property) { fail vm.type_error(b"descriptor needs a getset_descriptor") }
 }
 
 priv fn getset_repr(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
@@ -742,9 +760,9 @@ priv fn getset_repr(mut vm: python.Vm, a: python.call.Args) -> python.Value fail
     let name = field(vm, a, 4)
     let owner = field(vm, a, 3)
     let shown = b"<getset_descriptor object>".to_vec()
-    if is_kind(vm, name, .Str) && python.object.is_class(vm, owner) {
+    if python.object.is_kind(vm, name, .Str) && python.object.is_class(vm, owner) {
         let full = python.cat([
-            b"<attribute '", vm.heap.view(python.text.slice(vm, name)), b"' of '",
+            b"<attribute '", vm.str_bytes(name), b"' of '",
             vm.heap.view(python.object.class_name(vm, owner.as_ref())), b"' objects>",
         ])
         // Zig writes it into a buffer of this size.
@@ -754,10 +772,10 @@ priv fn getset_repr(mut vm: python.Vm, a: python.call.Args) -> python.Value fail
 }
 
 /// Raises that the class of `v` has no `__dict__`.
+@inline
 priv fn no_dict(mut vm: python.Vm, v: python.Value) -> python.Error {
     let shown = kept(vm, python.object.type_name(vm, v))
-    let message = python.cat([b"'", shown, b"' object has no attribute '__dict__'"])
-    vm.raise_fmt(.AttributeError, message)
+    vm.raise_fmt(.AttributeError, python.cat([b"'", shown, b"' object has no attribute '__dict__'"]))
 }
 
 /// The getter of the `__dict__` descriptor: the instance dict, created on first read.
@@ -819,6 +837,7 @@ priv fn wrapper_new(
 
 // Modules and cells.
 
+@inline
 priv fn module_new(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     let m = vm.heap.alloc_values(.Module, a.at(vm, 0).as_ref(), 1, python.NONE)?
     let _ = dict_at(mut vm, m, 0)?
@@ -840,21 +859,20 @@ priv fn module_repr(mut vm: python.Vm, a: python.call.Args) -> python.Value fail
     let spec = python.coll.dict_get(mut vm, d, vm.name(.Spec))?.unwrap_or(python.NONE)
     if spec != python.NONE {
         let f = vm.prelude_value(b"_module_repr_spec")?
-        let args = vm.vals([m, spec])
-        fail vm.tail_call(f, args, python.NONE)
+        fail vm.tail_call(f, vm.vals([m, spec]), python.NONE)
     }
     let name = python.coll.dict_get(mut vm, d, vm.name(.Name))?.unwrap_or(python.NONE)
     let file = python.coll.dict_get(mut vm, d, vm.name(.File))?.unwrap_or(python.NONE)
     let b = python.text.Buf.init(vm)
     b.add(b"<module ")
     if python.text.is_str(vm, name) {
-        python.text.write_repr(mut b, vm.heap.view(python.text.slice(vm, name)), false)
+        python.text.write_repr(mut b, vm.str_bytes(name), false)
     } else {
         b.add(b"'?'")
     }
     if python.text.is_str(vm, file) {
         b.add(b" from ")
-        python.text.write_repr(mut b, vm.heap.view(python.text.slice(vm, file)), false)
+        python.text.write_repr(mut b, vm.str_bytes(file), false)
     } else {
         b.add(b" (built-in)")
     }
@@ -888,9 +906,11 @@ priv fn cell_contents(mut vm: python.Vm, a: python.call.Args) -> python.Value fa
 // Code objects.
 
 /// The bytes of a raw field of the code object `c`.
+@inline
 priv fn raw(vm: python.Vm, c: u32, field: u32) -> python.Span { vm.heap.data(vm.heap.get(c, field).as_ref()) }
 
 /// A bytes object that copies `s`.
+@inline
 priv fn bytes_copy(mut vm: python.Vm, s: python.Span) -> python.Value fails { python.Error } {
     let out = python.seq.new_bytes_len(mut vm, s.n.to_u64())?
     vm.heap.copy_span(vm.heap.data(out.as_ref()), s)
@@ -980,10 +1000,10 @@ priv fn code_parts(mut vm: python.Vm, a: python.call.Args) -> python.Value fails
 /// that this process wrote, which an authentication tag proves.
 priv fn code_make(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     let t = a.at(vm, 0)
-    let whole = is_kind(vm, t, .Tuple) && python.object.tuple_len(vm, t.as_ref()) == python.C_COUNT
+    let whole = python.object.is_kind(vm, t, .Tuple) && python.object.tuple_len(vm, t.as_ref()) == python.C_COUNT
     if whole {
         let parts = python.object.tuple_items(vm, t.as_ref())
-        for i in RAW_FIELDS { if !is_kind(vm, vm.heap.at(parts, i), .Bytes) { whole = false } }
+        for i in RAW_FIELDS { if !python.object.is_kind(vm, vm.heap.at(parts, i), .Bytes) { whole = false } }
     }
     if !whole { fail vm.raise_msg(.ValueError, b"bad marshal data (code fields)") }
     let parts = python.object.tuple_items(vm, t.as_ref())
@@ -1008,7 +1028,7 @@ priv fn compile(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { 
     let is_str = python.text.is_str(vm, src)
     let source = kept(vm, if is_str { python.text.slice(vm, src) } else { python.seq.bytes_of(vm, src) })
     let filename = kept(vm, python.text.slice(vm, a.at(vm, 1)))
-    let eval = std.bytes.eq(vm.heap.view(python.text.slice(vm, a.at(vm, 2))), b"eval")
+    let eval = std.bytes.eq(vm.str_bytes(a.at(vm, 2)), b"eval")
     let c = python.imports.compile_source(mut vm, source, filename, eval)?
     python.ref(c)
 }
@@ -1045,6 +1065,7 @@ priv fn frame_back(mut vm: python.Vm, a: python.call.Args) -> python.Value {
 }
 
 /// Sets `flags` in the header of cell `c`.
+@inline
 priv fn mark(mut vm: python.Vm, c: u32, flags: u16) { vm.heap.set_flags(c, vm.heap.flags(c) | flags) }
 
 // Threads, alarms and tracing.
@@ -1054,7 +1075,7 @@ priv fn mark(mut vm: python.Vm, c: u32, flags: u16) { vm.heap.set_flags(c, vm.he
 priv fn thread_frame(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     if a.count() != 2 { fail vm.type_error(b"thread_frame() takes 2 arguments") }
     let t = a.at(vm, 1)
-    if !is_kind(vm, t, .Tuple) { fail vm.type_error(b"thread_frame() needs a tuple of arguments") }
+    if !python.object.is_kind(vm, t, .Tuple) { fail vm.type_error(b"thread_frame() needs a tuple of arguments") }
     let args = python.object.tuple_items(vm, t.as_ref())
     let outcome = match try python.call.prepare(mut vm, a.at(vm, 0), python.EMPTY, args, python.NONE) {
         .Ok(o) => o,
@@ -1073,7 +1094,7 @@ priv fn thread_switch(mut vm: python.Vm, a: python.call.Args) -> python.Value fa
     if a.count() != 2 { fail vm.type_error(b"thread_switch() takes 2 arguments") }
     for i in 0..2 {
         let r = a.at(vm, i)
-        if !is_kind(vm, r, .List) || python.coll.list_len(vm, r.as_ref()) != 4 {
+        if !python.object.is_kind(vm, r, .List) || python.coll.list_len(vm, r.as_ref()) != 4 {
             fail vm.raise_msg(.SystemError, b"a thread record is a list of four")
         }
     }
@@ -1084,7 +1105,7 @@ priv fn thread_switch(mut vm: python.Vm, a: python.call.Args) -> python.Value fa
         fail vm.raise_msg(.SystemError, b"a thread record has no depth")
     }
     let frame = vm.heap.at(load, 0)
-    if !is_kind(vm, frame, .Frame) || vm.heap.flags(frame.as_ref()) & python.PARKED == 0 {
+    if !python.object.is_kind(vm, frame, .Frame) || vm.heap.flags(frame.as_ref()) & python.PARKED == 0 {
         fail vm.raise_msg(.SystemError, b"the thread has no frame to run")
     }
     vm.roots.switch_save = a.at(vm, 0)
@@ -1136,11 +1157,10 @@ priv fn recursion_limit(mut vm: python.Vm, a: python.call.Args) -> python.Value 
     let n = a.at(vm, 0).as_small()
     let depth = vm.depth.to_i64() - 1
     if n <= depth {
-        let message = python.cat([
+        fail vm.raise_fmt(.RecursionError, python.cat([
             b"cannot set the recursion limit to ", python.dec_i(n), b" at the recursion depth ",
             python.dec_i(depth), b": the limit is too low",
-        ])
-        fail vm.raise_fmt(.RecursionError, message)
+        ]))
     }
     vm.recursion_limit = std.num.min(n, python.MAX_DEPTH.to_i64()).to_u32()
     python.NONE
@@ -1176,7 +1196,7 @@ priv fn trace_pause(mut vm: python.Vm, a: python.call.Args) -> python.Value fail
 
 /// `trace_opcodes(frame, on)`: report an 'opcode' event before each instruction of `frame`.
 priv fn trace_opcodes(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
-    if a.count() != 2 || !is_kind(vm, a.at(vm, 0), .Frame) {
+    if a.count() != 2 || !python.object.is_kind(vm, a.at(vm, 0), .Frame) {
         fail vm.type_error(b"trace_opcodes() takes a frame and a bool")
     }
     let frame = a.at(vm, 0).as_ref()
@@ -1188,7 +1208,7 @@ priv fn trace_opcodes(mut vm: python.Vm, a: python.call.Args) -> python.Value fa
 /// `frame_jump(frame, line, commit)`: check a jump of `frame` to `line` from a trace
 /// function and return the count of unbound locals it binds, or make the jump.
 priv fn frame_jump(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
-    if a.count() != 3 || !is_kind(vm, a.at(vm, 0), .Frame) {
+    if a.count() != 3 || !python.object.is_kind(vm, a.at(vm, 0), .Frame) {
         fail vm.type_error(b"frame_jump() takes a frame, a line and a bool")
     }
     let line = a.at(vm, 1)
@@ -1199,10 +1219,10 @@ priv fn frame_jump(mut vm: python.Vm, a: python.call.Args) -> python.Value fails
     if vm.trace_paused == 0 {
         fail vm.raise_msg(.ValueError, b"f_lineno can only be set in a trace function")
     }
-    if std.bytes.eq(vm.trace_event, b"call") {
+    if vm.trace_event == b"call" {
         fail vm.raise_msg(.ValueError, b"can't jump from the 'call' trace event of a new frame")
     }
-    if !std.bytes.eq(vm.trace_event, b"line") {
+    if vm.trace_event != b"line" {
         fail vm.raise_msg(.ValueError, b"can only jump from a 'line' trace event")
     }
     let n = python.jump.set_line(mut vm, a.at(vm, 0).as_ref(), line.as_small(), a.at(vm, 2) == python.TRUE)?
@@ -1326,6 +1346,7 @@ priv fn hash_arg(mut vm: python.Vm, a: python.call.Args) -> i64 fails { python.E
 }
 
 /// Sets or clears `flag` in the layout word of class `cls`.
+@inline
 priv fn set_layout(mut vm: python.Vm, cls: u32, flag: i64, on: bool) {
     let layout = vm.heap.get(cls, python.K_LAYOUT).as_small()
     let rest = if layout & flag != 0 { layout - flag } else { layout }

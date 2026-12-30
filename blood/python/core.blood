@@ -10,6 +10,7 @@ pub fn cat(parts: [[u8]]) -> Vec<u8> {
 }
 
 /// A count in decimal.
+@inline
 pub fn dec(n: u64) -> Vec<u8> {
     let out: Vec<u8> = []
     out.push_u64(n)
@@ -17,6 +18,7 @@ pub fn dec(n: u64) -> Vec<u8> {
 }
 
 /// A signed integer in decimal.
+@inline
 pub fn dec_i(n: i64) -> Vec<u8> {
     let out: Vec<u8> = []
     out.push_i64(n)
@@ -41,8 +43,10 @@ pub fn digits(n: u64, base: u64, width: u64) -> Vec<u8> {
 /// A message buffer of a fixed size, which drops the bytes that do not fit.
 pub struct Fixed { list: Vec<u8>, size: u64 }
 
+@inline
 pub fn Fixed.new(size: u64) -> Fixed { Fixed { list: [], size } }
 
+@inline
 pub fn Fixed.add(mut f: Fixed, bytes: [u8]) {
     let room = f.size - f.list.len()
     let n = std.num.min(room, bytes.len())
@@ -56,11 +60,13 @@ pub fn bit(b: bool) -> u32 { if b { 1 } else { 0 } }
 @inline
 pub fn abs(n: i64) -> u64 { if n < 0 { n.to_u64().wrapping_neg() } else { n.to_u64() } }
 
+@inline
 pub fn mod_floor(a: i64, b: i64) -> i64 {
     let r = a % b
     if r != 0 && (r < 0) != (b < 0) { r + b } else { r }
 }
 
+@inline
 pub fn div_floor(a: i64, b: i64) -> i64 {
     let q = a / b
     if a % b != 0 && (a < 0) != (b < 0) { q - 1 } else { q }
@@ -87,11 +93,14 @@ pub fn mul_with_overflow(a: i64, b: i64) -> (i64, u32) {
     (r, bit(!fits))
 }
 
+@inline
 pub fn signbit(x: f64) -> bool { x.to_bits() >> 63 != 0 }
 
 /// The order of two floats that are not NaN.
+@inline
 pub fn order(a: f64, b: f64) -> Ordering { if a < b { .Less } else if a > b { .Greater } else { .Equal } }
 
+@inline
 pub fn cast_u32(n: u64) -> Option<u32> { if n > 0xFFFF_FFFF { .None } else { .Some(n.to_u32()) } }
 
 /// The value of an option known to hold one.
@@ -106,11 +115,17 @@ pub fn must<T: std.Storable>(move x: Option<T>) -> T {
     }
 }
 
+@inline
 pub fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+@inline
 pub fn is_alphabetic(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') }
+@inline
 pub fn is_alphanumeric(c: u8) -> bool { is_digit(c) || is_alphabetic(c) }
+@inline
 pub fn is_hex(c: u8) -> bool { is_digit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F') }
+@inline
 pub fn ascii_lower(c: u8) -> u8 { if c >= 'A' && c <= 'Z' { c + 32 } else { c } }
+@inline
 pub fn ascii_upper(c: u8) -> u8 { if c >= 'a' && c <= 'z' { c - 32 } else { c } }
 
 /// The value of digit `c` in `base`, or none.
@@ -127,6 +142,7 @@ pub fn char_to_digit(c: u8, base: u8) -> Option<u8> {
     if v >= base { .None } else { .Some(v) }
 }
 
+@inline
 pub fn find_byte(s: [u8], from: u64, c: u8) -> Option<u64> {
     if from >= s.len() { return .None }
     let at = std.bytes.find_byte(s, from, s.len(), c)
@@ -179,6 +195,7 @@ pub fn trim_end(s: [u8], set: [u8]) -> [u8] from { s } {
     s[..n]
 }
 
+@inline
 pub fn trim(s: [u8], set: [u8]) -> [u8] from { s } { trim_start(trim_end(s, set), set) }
 
 /// Copies `src` over `dst` from index `at`.

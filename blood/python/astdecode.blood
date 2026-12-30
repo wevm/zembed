@@ -440,7 +440,7 @@ priv fn Decoder.definition(
     let list = d.exprs(mut a, decorators)?
     let s = new_stmt(mut a, loc, kind)
     if list.n > 0 { a.stmts[s].line = a.exprs[a.ids[list.at]].line }
-    if params.n > 0 { return scratch(try python.typeparams.wrap(mut a, params, s, list))? }
+    if params.n > 0 { return python.typeparams.wrap(mut a, params, s, list) }
     match kind {
         .Function(f) => {
             let made = f
@@ -481,7 +481,7 @@ priv fn Decoder.stmt(d: Decoder, mut a: python.Arena, cls: Cls, f: [Slot; 7], lo
             let .Name(name) = a.exprs[expr_of(f[0])?].kind else { fail .Malformed }
             let params = d.type_params(mut a, f[1])?
             let value = expr_of(f[2])?
-            return scratch(try python.typeparams.alias(mut a, name, params, value, std.num.max(loc.line, 1)))?
+            return python.typeparams.alias(mut a, name, params, value, std.num.max(loc.line, 1))
         },
         .Return => .Return(opt_expr(f[0])?),
         .Delete => .Delete(d.exprs(mut a, f[0])?),

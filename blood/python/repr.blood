@@ -1,0 +1,211 @@
+// The text of builtin values that need no Python, from src/python/ops.zig at 540b43a6.
+namespace python.ops
+
+/// `str(v)` when no `__str__` or `__repr__` in Python is involved, else none.
+pub fn native_str(mut vm: python.Vm, v: python.Value) -> Option<python.Value> fails { python.Error } {
+    if python.text.is_exact_str(vm, v) { return .Some(v) }
+    if v.is_small() || v.is_bool() || kind_of(vm, v) == .Some(.Bigint) {
+        return .Some(python.num.int_str(mut vm, v)?)
+    }
+    if v.is_float() { return .Some(python.num.float_repr(mut vm, v.as_float())?) }
+    if v == python.NONE { return .Some(python.text.intern(mut vm, b"None")?) }
+    if kind_of(vm, v) == .Some(.Exception) { return .None }
+    if kind_of(vm, v) == .Some(.Str) || kind_of(vm, v) == .Some(.Bytes) || kind_of(vm, v) == .Some(.Boxed) {
+        return .None
+    }
+    native_repr(mut vm, v)?
+}
+
+/// `repr(v)` for values whose repr needs no Python, else none.
+@inline
+pub fn native_repr(mut vm: python.Vm, v: python.Value) -> Option<python.Value> fails { python.Error } {
+    let b = python.text.Buf {}
+    if write_repr(mut vm, mut b, v, 0)? { .Some(b.to_str(mut vm)?) } else { .None }
+}
+
+/// Writes `repr(v)` into `b`, or returns false when some part needs Python.
+pub fn write_repr(
+    mut vm: python.Vm, mut b: python.text.Buf, v: python.Value, depth: u32,
+) -> bool fails { python.Error } {
+    if depth > 200 { return false }
+    if !v.is_ref() { return write_plain_repr(mut vm, mut b, v)? }
+    let off = v.as_ref()
+    match vm.heap.kind(off) {
+        .Bigint => {
+            write_int(mut vm, mut b, v)?
+            return true
+        },
+        _ => if !python.object.is_builtin_class(vm, python.object.class_of(vm, v)) { return false },
+    }
+    match vm.heap.kind(off) {
+        .Str => python.text.write_repr(mut b, vm.heap.view(vm.heap.text(off)), false),
+        .Bytes => python.seq.write_bytes_repr(mut b, vm.heap.view(vm.heap.data(off))),
+        .Complex => write_complex_repr(vm, mut b, vm.heap.get(off, 0).as_float(), vm.heap.get(off, 1).as_float())?,
+        .List | .Tuple | .Dict => return write_nested_repr(mut vm, mut b, off, depth)?,
+        .Set | .Frozenset => return write_set_repr(mut vm, mut b, off, depth)?,
+        .Range => return write_range_repr(mut vm, mut b, vm.heap.values(off), depth)?,
+        .Class => {
+            b.add(b"<class '")
+            let module = vm.heap.get(off, python.K_MODULE)
+            if python.text.is_str(vm, module) {
+                let name = vm.str_bytes(module)
+                if name != b"builtins" { b.add(python.cat([name, b"."])) }
+            }
+            b.add(vm.str_bytes(vm.heap.get(off, python.K_QUALNAME)))
+            b.add(b"'>")
+        },
+        _ => return false,
+    }
+    true
+}
+
+@inline
+priv fn write_int(mut vm: python.Vm, mut b: python.text.Buf, v: python.Value) fails { python.Error } {
+    if python.num.is_negative(vm, v) { b.byte('-') }
+    python.num.write_decimal(mut vm, mut b, v)?
+}
+
+/// The repr of a value that is no heap cell.
+priv fn write_plain_repr(mut vm: python.Vm, mut b: python.text.Buf, v: python.Value) -> bool fails { python.Error } {
+    if v.is_small() {
+        write_int(mut vm, mut b, v)?
+        return true
+    }
+    if v.is_float() {
+        python.num.write_float_repr(mut b, v.as_float())?
+        return true
+    }
+    let names = [
+        (python.TRUE, b"True"[..]), (python.FALSE, b"False"[..]), (python.NONE, b"None"[..]),
+        (python.ELLIPSIS, b"Ellipsis"[..]), (python.NOT_IMPLEMENTED, b"NotImplemented"[..]),
+    ]
+    for (constant, name) in names {
+        if v == constant {
+            b.add(name)
+            return true
+        }
+    }
+    false
+}
+
+/// The brackets of a container's repr and what stands for the container inside itself.
+priv fn brackets(kind: python.Kind) -> (u8, u8, [u8]) {
+    match kind {
+        .List => ('[', ']', b"[...]"),
+        .Tuple => ('(', ')', b"(...)"),
+        _ => ('{', '}', b"{...}"),
+    }
+}
+
+/// Writes a list, tuple or dict, or its short form when it is one of the containers around it.
+priv fn write_nested_repr(
+    mut vm: python.Vm, mut b: python.text.Buf, off: u32, depth: u32,
+) -> bool fails { python.Error } {
+    let kind = vm.heap.kind(off)
+    let (open, close, short) = brackets(kind)
+    for i in 0..vm.repr_depth {
+        if vm.repr_stack[i] == off {
+            b.add(short)
+            return true
+        }
+    }
+    if vm.repr_depth == 64 { return false }
+    let mark = b.list.len()
+    b.byte(open)
+    vm.repr_stack[vm.repr_depth] = off
+    vm.repr_depth += 1
+    let result = if kind == .Dict {
+        try write_pairs(mut vm, mut b, off, depth)
+    } else {
+        try write_items(mut vm, mut b, off, depth)
+    }
+    vm.repr_depth -= 1
+    let written = result?
+    if written { b.byte(close) } else { b.list.truncate(mark) }
+    written
+}
+
+priv fn write_items(mut vm: python.Vm, mut b: python.text.Buf, off: u32, depth: u32) -> bool fails { python.Error } {
+    let items = python.must(python.coll.fast_items(vm, python.ref(off))?)
+    for i in 0..items.n {
+        if i > 0 { b.add(b", ") }
+        if !write_repr(mut vm, mut b, vm.heap.at(items, i), depth + 1)? { return false }
+    }
+    if items.n == 1 && vm.heap.kind(off) == .Tuple { b.byte(',') }
+    true
+}
+
+priv fn write_pairs(mut vm: python.Vm, mut b: python.text.Buf, off: u32, depth: u32) -> bool fails { python.Error } {
+    let entries = python.coll.DictIter.init(vm, off)
+    let first = true
+    while entries.next(vm) is .Some(e) {
+        if !first { b.add(b", ") }
+        first = false
+        if !write_repr(mut vm, mut b, e.key, depth + 1)? { return false }
+        b.add(b": ")
+        if !write_repr(mut vm, mut b, e.value, depth + 1)? { return false }
+    }
+    true
+}
+
+priv fn write_set_repr(mut vm: python.Vm, mut b: python.text.Buf, off: u32, depth: u32) -> bool fails { python.Error } {
+    let frozen = vm.heap.kind(off) == .Frozenset
+    if python.coll.set_len(vm, off) == 0 {
+        b.add(if frozen { b"frozenset()"[..] } else { b"set()"[..] })
+        return true
+    }
+    let mark = b.list.len()
+    b.add(if frozen { b"frozenset({"[..] } else { b"{"[..] })
+    let keys = python.coll.SetIter { s: off }
+    let first = true
+    while keys.next(vm) is .Some(e) {
+        if !first { b.add(b", ") }
+        first = false
+        if !write_repr(mut vm, mut b, e.key, depth + 1)? {
+            b.list.truncate(mark)
+            return false
+        }
+    }
+    b.add(if frozen { b"})"[..] } else { b"}"[..] })
+    true
+}
+
+priv fn write_range_repr(
+    mut vm: python.Vm, mut b: python.text.Buf, range: python.Vals, depth: u32,
+) -> bool fails { python.Error } {
+    b.add(b"range(")
+    if !write_repr(mut vm, mut b, vm.heap.at(range, 0), depth + 1)? { return false }
+    b.add(b", ")
+    if !write_repr(mut vm, mut b, vm.heap.at(range, 1), depth + 1)? { return false }
+    let step = vm.heap.at(range, 2)
+    if step != python.int(1) {
+        b.add(b", ")
+        if !write_repr(mut vm, mut b, step, depth + 1)? { return false }
+    }
+    b.byte(')')
+    true
+}
+
+pub fn write_complex_repr(vm: python.Vm, mut b: python.text.Buf, re: f64, im: f64) fails { python.Error } {
+    if re == 0.0 && !python.signbit(re) {
+        write_complex_part(vm, mut b, im, false)?
+        b.byte('j')
+        return
+    }
+    b.byte('(')
+    write_complex_part(vm, mut b, re, false)?
+    write_complex_part(vm, mut b, im, true)?
+    b.add(b"j)")
+}
+
+priv fn write_complex_part(vm: python.Vm, mut b: python.text.Buf, x: f64, sign: bool) fails { python.Error } {
+    if sign && (!python.signbit(x) || x.is_nan()) { b.byte('+') }
+    if x.is_nan() { return b.add(b"nan") }
+    if x.is_infinite() { return b.add(if x < 0.0 { b"-inf"[..] } else { b"inf"[..] }) }
+    let tmp = python.text.Buf {}
+    python.num.write_float_repr(mut tmp, x)?
+    let s = tmp.items()
+    // A complex part drops the ".0" that float repr adds.
+    if std.bytes.ends_with(s, b".0") { return b.add(s[..s.len() - 2]) }
+    b.add(s)
+}

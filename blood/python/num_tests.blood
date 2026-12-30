@@ -147,7 +147,7 @@ fn texts(mut t: std.Tape, drop: u64) -> bool fails { python.Error } {
     let vm = python.world_tests.machine(65_536)
     let a = whole(mut t, 20).value(mut vm)?
     let decimal = int_str(mut vm, a)?
-    let digits = vm.heap.view(python.text.slice(vm, decimal)).to_vec()
+    let digits = vm.str_bytes(decimal).to_vec()
     if digits.len() > 40 { digits.truncate(digits.len() - drop) }
     let .Some(back) = parse_int(mut vm, digits, 10)? else { return false }
     let hex = python.text.Buf.init(vm)
@@ -194,7 +194,7 @@ fn shows_float(mut t: std.Tape, wrong: bool) -> bool fails { python.Error } {
     }
     if x.is_nan() { return true }
     let shown = float_repr(mut vm, x)?
-    let text = vm.heap.view(python.text.slice(vm, shown)).to_vec()
+    let text = vm.str_bytes(shown).to_vec()
     if wrong && text.len() > 12 { text = python.cat([text[..3], text[4..]]) }
     let .Some(back) = parse_float(vm, text) else { return false }
     // An integer reaches a float and back through its limbs.
@@ -212,4 +212,20 @@ test "a float text without a digit is caught" {
         python.world_tests.passes(try shows_float(mut t, true))
     }
     verify.breaks("digit", proof, .{}).assert_caught()
+}
+
+// A float near a power of two whose exponent makes the product's cut fall in either word, or with
+// few digits, where the scaled value is often a half.
+fn rounded(mut t: std.Tape) -> bool {
+    let x = if t.bool() {
+        f64.from_bits(t.uint_span(1023 - 130, 1023 + 60) << 52 | t.draw<u64>() >> 12)
+    } else {
+        t.uint_span(1, 100_000).to_f64() / (1u64 << t.uint_span(0, 20)).to_f64()
+    }
+    let s = t.uint_span(0, 19).to_i32()
+    round_scaled(x, s) == round_expanded(x, s)
+}
+
+test "the product of two words rounds as every digit of the float does" {
+    verify.property(seed: 5, trials: 4_000) { mut t => rounded(mut t) }
 }
