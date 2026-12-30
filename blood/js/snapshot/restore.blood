@@ -378,7 +378,7 @@ fn valid(vm: js.Vm, d: Decoder) -> bool {
 }
 
 /// The natives of this build (`js.builtins`).
-fn native_count(vm: js.Vm) -> u32 { if vm.modules { js.builtins.ALL_NATIVES } else { js.builtins.NATIVE_COUNT } }
+fn native_count(vm: js.Vm) -> u32 { if js.MODULES && vm.modules { js.builtins.ALL_NATIVES } else { js.builtins.NATIVE_COUNT } }
 
 fn cell_valid(vm: js.Vm, at: u32) -> bool {
     let h: view js.Heap = vm.heap

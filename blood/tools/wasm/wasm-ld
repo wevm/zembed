@@ -1,0 +1,11 @@
+#!/bin/sh
+# Stands in for BLOOD_WASM_LD: links with the 16 MiB stack that `src/build` gives the Zig module,
+# since `ld_flags` admits no stack size. ZEMBED_KEEP names a directory that receives the inputs.
+set -eu
+ld=${ZEMBED_WASM_LD:-/usr/lib/llvm-22/bin/wasm-ld}
+case " $* " in *" --version "*) exec "$ld" "$@" ;; esac
+if [ -n "${ZEMBED_KEEP:-}" ]; then
+  mkdir -p "$ZEMBED_KEEP"
+  exec "$ld" "$@" -z stack-size=16777216 --reproduce="$ZEMBED_KEEP/link.tar"
+fi
+exec "$ld" "$@" -z stack-size=16777216

@@ -85,6 +85,9 @@ pub service Host {
     /// Gives the whole pages of `bytes` back to the system, whatever they then hold. Returns
     /// false on a host that cannot, and the cell then replaces its heap.
     fn release(mut bytes: [u8]) -> bool { false }
+    /// Whether each heap starts small and grows, for a host whose memory never shrinks. The heap then
+    /// moves as it grows, and a recycled cell keeps it.
+    fn grows() -> bool { false }
     /// Whether the host has `commit`, so a growing heap asks for its pages ahead of its top.
     fn commits() -> bool { false }
     /// Makes the pages of `bytes` resident in one call, where touching them would fault one at a

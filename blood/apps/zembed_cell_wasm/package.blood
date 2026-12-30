@@ -1,0 +1,11 @@
+/// The module `zembed-cell.wasm`: cells for a JavaScript host, behind the exports of
+/// `src/cell/wasm.zig`. `sh blood/tools/wasm/build.sh` builds it from the repository root.
+Package {
+    name: "zembed_cell_wasm"
+    caps: []
+    ffi: Ffi {
+        symbols: ["zcc_*", "zembed_wasm_*"]
+        common: Link { c_sources: ["shim.c"], c_flags: ["-O2"] }
+    }
+    deps: [Dep { name: "cell" }, Dep { name: "js" }, Dep { name: "pages", allow_ffi: true }, Dep { name: "realm" }]
+}

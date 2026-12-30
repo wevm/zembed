@@ -1,0 +1,14 @@
+// What a build of the engine links. The Zig engine asks its root module for the same choices.
+//
+// A module for Wasm overlays this file (`blood/tools/wasm/build.sh`), since a page downloads every
+// byte. A constant that is false folds each branch it guards, so the code behind it never links.
+namespace js
+
+/// The parser accepts and erases TypeScript types.
+pub const TYPESCRIPT: bool = true
+/// The compiler and the natives serve ES modules, in a VM that sets `Vm.modules`.
+pub const MODULES: bool = true
+/// Setup scripts may hash bytes with `%ImageSha256%`.
+pub const CUSTOM_IMAGE: bool = true
+/// A cell keeps the compiled module of a repeated source.
+pub const REUSE_MODULES: bool = true

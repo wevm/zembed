@@ -32,7 +32,7 @@ priv fn begin(vm: js.Vm, move src: Vec<u8>, source: u32) -> Compiler {
         src: move src,
         texts: Texts.new(),
         source,
-        modules: vm.modules,
+        with_modules: vm.modules,
     }
 }
 
@@ -75,7 +75,7 @@ priv fn program(mut vm: js.Vm, mut c: Compiler, kind: Kind, image_import: bool) 
     c.is_module = !kind.is_script()
     c.is_script = kind.is_script()
     c.lex.module = c.is_module
-    c.typed = kind == .TypescriptModule || kind == .TypescriptAsyncScript
+    c.types = kind == .TypescriptModule || kind == .TypescriptAsyncScript
     c.type_work = std.num.min(c.src.len() * 16 + 256, 0xFFFF_FFFF).to_u32()
     c.advance()?
     // A turn's closures can outlive the host's input and their source slot. Retain one
@@ -86,7 +86,7 @@ priv fn program(mut vm: js.Vm, mut c: Compiler, kind: Kind, image_import: bool) 
     if async_top { c.declare_completion()? }
     while c.tok.kind != .Eof {
         // Session turns keep script globals but allow imports at the top level.
-        c.item = !c.modules && c.image_import && async_top
+        c.item = !c.modules() && c.image_import && async_top
         c.top_start = c.tok.start
         c.top_nesting = 0
         c.statement()?
@@ -97,7 +97,7 @@ priv fn program(mut vm: js.Vm, mut c: Compiler, kind: Kind, image_import: bool) 
     }
     if async_top { c.emit_ref(COMPLETION, .Get)? } else { c.emit(.PushUndefined) }
     c.close_top(top)?
-    if c.modules && c.meta.linked {
+    if c.modules() && c.meta.linked {
         c.diag = Diagnostic { message: bytes_of("a module with imports or exports needs a module loader"), bare: true }
         fail .Syntax
     }

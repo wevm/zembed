@@ -281,7 +281,7 @@ pub fn Heap.len(h: Heap) -> u32 { h.end }
 pub fn align_up(x: u64, to: u64) -> u64 { (x + to - 1) / to * to }
 
 /// Grows a growable heap so cells up to `want` and the reserve fit, and returns whether they
-/// fit. A collection or a host calls it between instructions.
+/// fit. `js.gc.grow` calls it between instructions.
 pub fn Heap.expand(mut h: Heap, want: u64) -> bool {
     let end = want + RESERVE.to_u64()
     let len = h.bytes.len()
@@ -291,7 +291,10 @@ pub fn Heap.expand(mut h: Heap, want: u64) -> bool {
     let private = len - h.skip.to_u64()
     let step = align_up(std.num.max(end, len + private / 2), GROW_PAGE.to_u64())
     let next = std.num.min(step, h.ceiling.to_u64())
-    h.bytes.resize_u8(next, 0)
+    // A resize would double the block, which a host whose memory never shrinks keeps for good.
+    let grown = zeroed_heap(next.to_u32())
+    grown.copy_from_slice(0, h.bytes, 0, h.top.to_u64())
+    h.bytes = move grown
     h.end = next.to_u32()
     h.limit = h.end - RESERVE
     end <= next

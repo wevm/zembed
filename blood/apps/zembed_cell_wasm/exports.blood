@@ -1,0 +1,367 @@
+// Ports src/cell/wasm.zig at 6818f0cd: the exports of `zembed-cell.wasm`.
+//
+// Every size and address is a `u32` offset into the module's memory, and a handle is a nonzero
+// `u32`. 0 means out of memory. A host frees a returned `(len << 32) | address` with `zcc_free`.
+// `shim.c` holds the exports that only move memory.
+//
+// This build links no TypeScript parser: `zcc_turn` refuses typed source, and `zcc_image_build`
+// returns 0.
+//
+// Differences from Zig: a handle is a number, not the cell's address, and a call on a closed
+// cell traps.
+namespace zembed_cell_wasm
+
+/// A snapshot that another build or image wrote. No handle is 1.
+const STALE: u32 = 1
+const NO_FUEL: u32 = 0xFFFF_FFFF
+
+/// Runs `f` on the instance, which the first call makes.
+fn with<R>(f: |mut Instance| -> R from { f }) -> R needs { Shim } {
+    let root = Shim.root()
+    if root == 0 {
+        root = std.hot.box_new(Instance.new())
+        Shim.set_root(root)
+    }
+    std.hot.with_box_mut<Instance, R>(root, f)
+}
+
+fn state_of(result: Result<cell.State, cell.Error>) -> i32 {
+    match result {
+        .Ok(state) => state.byte().to_i32(),
+        .Err(_) => -1,
+    }
+}
+
+@export("zcc_open")
+pub fn open(memory: u32, max_checks: u64) -> u32 {
+    provide { std.Unsafe } { provide { Shim, pages.Sys } { provide { Imports } {
+        with(|mut own| opened(mut own, memory, max_checks, 0))
+    } } }
+}
+/// A cell that pauses after each `slice` of fuel.
+@export("zcc_open_sliced")
+pub fn open_sliced(memory: u32, max_checks: u64, slice: u64) -> u32 {
+    provide { std.Unsafe } { provide { Shim, pages.Sys } { provide { Imports } {
+        with(|mut own| opened(mut own, memory, max_checks, slice))
+    } } }
+}
+
+fn opened(mut own: Instance, memory: u32, max_checks: u64, slice: u64) -> u32 needs { cell.Host } {
+    let limits = cell.Limits { memory_bytes: memory.to_u64(), max_checks, slice }
+    match try cell.Cell.open(limits, image_of(own.linked, own.custom)) {
+        .Ok(c) => own.add(move c),
+        .Err(_) => 0,
+    }
+}
+
+/// A fresh cell on the host's clock and a drawn seed.
+@export("zcc_isolated")
+pub fn isolated(memory: u32, fuel: u64) -> u32 {
+    provide { std.Unsafe } { provide { Shim, pages.Sys } { provide { Imports } {
+        if memory.to_u64() < cell.MIN_MEMORY || fuel == 0 { return 0 }
+        with(|mut own| match try cell.Cell.open_isolated(memory.to_u64(), fuel, image_of(own.linked, own.custom), 0) {
+            .Ok(c) => own.add(move c),
+            .Err(_) => 0,
+        })
+    } } }
+}
+
+/// Replaces both clocks and `Math.random` with `zembed.journal`, or takes them back.
+@export("zcc_journal")
+pub fn journal(handle: u32, on: u32) {
+    provide { std.Unsafe } { provide { Shim, pages.Sys } { provide { Imports } {
+        let sources: Option<cell.Sources> = if on == 0 {
+            .None
+        } else {
+            .Some(cell.Sources { context: handle.to_u64(), wall: true, monotonic: true, number: true })
+        }
+        with(|mut own| {
+            let slot = own.cells[index_of(handle)].view_of_mut()
+            slot[0].set_sources(sources)
+        })
+    } } }
+}
+
+/// Reads a deterministic cell's clock from `zembed.journal`. Other cells ignore it.
+@export("zcc_clock")
+pub fn clock(handle: u32, on: u32) {
+    provide { std.Unsafe } { provide { Shim, pages.Sys } { provide { Imports } {
+        let clock: Option<u64> = if on == 0 { .None } else { .Some(handle.to_u64() | DETERMINISTIC) }
+        with(|mut own| {
+            let slot = own.cells[index_of(handle)].view_of_mut()
+            slot[0].set_clock(clock)
+        })
+    } } }
+}
+
+/// Seeds a fresh cell's clock and generator. Returns -1 for a zero seed, an invalid start time or a
+/// cell that already ran.
+@export("zcc_deterministic")
+pub fn deterministic(handle: u32, seed: u64, started_at: f64) -> i32 {
+    provide { std.Unsafe } { provide { Shim, pages.Sys } { provide { Imports } {
+        if seed == 0 || !started_at.is_finite() || started_at < 0.0 { return -1 }
+        with(|mut own| {
+            let slot = own.cells[index_of(handle)].view_of_mut()
+            if slot[0].run.phase != .Idle { return -1 }
+            slot[0].set_deterministic(seed, started_at)
+            0
+        })
+    } } }
+}
+
+/// Moves a deterministic cell's clock before the next settlement. Other cells ignore it.
+@export("zcc_advance")
+pub fn advance(handle: u32, now: f64) {
+    provide { std.Unsafe } { provide { Shim, pages.Sys } { provide { Imports } {
+        with(|mut own| {
+            let slot = own.cells[index_of(handle)].view_of_mut()
+            slot[0].advance(now)
+        })
+    } } }
+}
+
+/// 1 for a run that ended on fuel, 2 on heap and 0 on its own failure.
+@export("zcc_limit")
+pub fn limit(handle: u32) -> u32 {
+    provide { std.Unsafe } { provide { Shim, pages.Sys } { provide { Imports } {
+        with(|mut own| {
+            let slot = own.cells[index_of(handle)].view_of_mut()
+            match slot[0].limit {
+                .None => 0,
+                .Fuel => 1,
+                .Memory => 2,
+            }
+        })
+    } } }
+}
+
+/// The tree of a waiting cell, for children to borrow from, or 0.
+@export("zcc_share")
+pub fn share(handle: u32) -> u32 {
+    provide { std.Unsafe } { provide { Shim, pages.Sys } { provide { Imports } {
+        with(|mut own| {
+            let slot = own.cells[index_of(handle)].view_of_mut()
+            match try slot[0].share(mut own.trees) {
+                .Ok(id) => handle_of(id.index()),
+                .Err(_) => 0,
+            }
+        })
+    } } }
+}
+
+/// A tree the host owns until `zcc_release`.
+@export("zcc_tree")
+pub fn tree(memory: u32, fuel: u64) -> u32 {
+    provide { std.Unsafe } { provide { Shim, pages.Sys } { provide { Imports } {
+        with(|mut own| handle_of(own.trees.root(memory.to_u64(), fuel, image_of(own.linked, own.custom).id, 0).index()))
+    } } }
+}
+
+@export("zcc_release")
+pub fn release(tree: u32) {
+    provide { std.Unsafe } { provide { Shim, pages.Sys } { provide { Imports } {
+        with(|mut own| own.trees.release(cell.budget.Id.of(index_of(tree))))
+    } } }
+}
+
+/// A cell on a budget borrowed from `tree`, or -1 for a tree without fuel.
+@export("zcc_child")
+pub fn child(tree: u32, memory: u32, fuel: u64) -> u32 {
+    provide { std.Unsafe } { provide { Shim, pages.Sys } { provide { Imports } {
+        with(|mut own| {
+            let parent = cell.budget.Id.of(index_of(tree))
+            let made = try cell.Cell.open_child(mut own.trees, parent, memory.to_u64(), fuel, image_of(own.linked, own.custom))
+            match move made {
+                .Ok(c) => own.add(move c),
+                .Err(e) => if e == .NoFuel { NO_FUEL } else { 0 },
+            }
+        })
+    } } }
+}
+
+/// Continues a paused cell, or returns -1 at any other stop.
+@export("zcc_proceed")
+pub fn proceed(handle: u32) -> i32 {
+    provide { std.Unsafe } { provide { Shim, pages.Sys } { provide { Imports } {
+        with(|mut own| {
+            own.enter(handle)
+            let slot = own.cells[index_of(handle)].view_of_mut()
+            let state = state_of(try slot[0].proceed())
+            own.leave(handle)
+            state
+        })
+    } } }
+}
+
+/// Makes a cell that ended a fresh one with the same limits, or returns -1 and the host closes it.
+@export("zcc_recycle")
+pub fn recycle(handle: u32) -> i32 {
+    provide { std.Unsafe } { provide { Shim, pages.Sys } { provide { Imports } {
+        with(|mut own| {
+            let slot = own.cells[index_of(handle)].view_of_mut()
+            match try slot[0].recycle(mut own.trees, image_of(own.linked, own.custom)) {
+                .Ok(_) => 0,
+                .Err(_) => -1,
+            }
+        })
+    } } }
+}
+
+@export("zcc_close")
+pub fn close(handle: u32) {
+    provide { std.Unsafe } { provide { Shim, pages.Sys } { provide { Imports } {
+        with(|mut own| own.close(handle))
+    } } }
+}
+
+/// Runs the prelude once, for a session's turns.
+@export("zcc_session_init")
+pub fn session_init(handle: u32, context: [u8]) -> i32 {
+    provide { std.Unsafe } { provide { Shim, pages.Sys } { provide { Imports } {
+        with(|mut own| {
+            let slot = own.cells[index_of(handle)].view_of_mut()
+            if slot[0].run.phase != .Idle { return -1 }
+            slot[0].init_session(image_of(own.linked, own.custom), context).byte().to_i32()
+        })
+    } } }
+}
+
+/// Runs a session's next turn, or returns -1 while the last one has not ended.
+@export("zcc_turn")
+pub fn turn(handle: u32, source: [u8], typed: u32, checks: u64, slice: u64, grants: [u8]) -> i32 {
+    provide { std.Unsafe } { provide { Shim, pages.Sys } { provide { Imports } {
+        if typed != 0 { return -1 }
+        with(|mut own| {
+            let slot = own.cells[index_of(handle)].view_of_mut()
+            match slot[0].turn(mut own.trees, source, .Js, checks, slice, grants) {
+                .Some(state) => state.byte().to_i32(),
+                .None => -1,
+            }
+        })
+    } } }
+}
+
+@export("zcc_start")
+pub fn start(handle: u32, context: [u8], source: [u8]) -> i32 {
+    provide { std.Unsafe } { provide { Shim, pages.Sys } { provide { Imports } {
+        with(|mut own| {
+            own.enter(handle)
+            let slot = own.cells[index_of(handle)].view_of_mut()
+            let state = slot[0].start(image_of(own.linked, own.custom), context, source).byte().to_i32()
+            own.leave(handle)
+            state
+        })
+    } } }
+}
+
+/// Settles call `id` with a JSON value, or returns -1 for a call the cell does not wait on.
+@export("zcc_resolve")
+pub fn resolve(handle: u32, id: u32, json: [u8], failed: u32) -> i32 {
+    provide { std.Unsafe } { provide { Shim, pages.Sys } { provide { Imports } {
+        with(|mut own| {
+            own.enter(handle)
+            let slot = own.cells[index_of(handle)].view_of_mut()
+            let state = state_of(try slot[0].resolve(id, json, failed != 0))
+            own.leave(handle)
+            state
+        })
+    } } }
+}
+
+/// The address of the report, valid until the cell's next call.
+@export("zcc_report")
+pub fn report(handle: u32) -> u32 {
+    provide { std.Unsafe } { provide { Shim, pages.Sys } { provide { Imports } {
+        with(|mut own| {
+            let slot = own.cells[index_of(handle)].view_of_mut()
+            Shim.address(slot[0].report())
+        })
+    } } }
+}
+
+@export("zcc_report_len")
+pub fn report_len(handle: u32) -> u32 {
+    provide { std.Unsafe } { provide { Shim, pages.Sys } { provide { Imports } {
+        with(|mut own| {
+            let slot = own.cells[index_of(handle)].view_of_mut()
+            slot[0].report().len().to_u32()
+        })
+    } } }
+}
+
+/// Replaces the report with every call a waiting cell has out, or returns -1.
+@export("zcc_waiting")
+pub fn waiting(handle: u32) -> i32 {
+    provide { std.Unsafe } { provide { Shim, pages.Sys } { provide { Imports } {
+        with(|mut own| {
+            let slot = own.cells[index_of(handle)].view_of_mut()
+            if slot[0].write_waiting() { 0 } else { -1 }
+        })
+    } } }
+}
+
+/// A waiting or paused cell as `(len << 32) | address`, or 0 when it cannot be written.
+@export("zcc_snapshot")
+pub fn snapshot(handle: u32) -> u64 {
+    provide { std.Unsafe } { provide { Shim, pages.Sys } { provide { Imports } {
+        with(|mut own| {
+            let bytes: Vec<u8> = []
+            let slot = own.cells[index_of(handle)].view_of_mut()
+            if (try slot[0].snapshot(image_of(own.linked, own.custom), mut bytes)) is .Err(_) { return 0 }
+            if bytes.len() > cell.MAX_SNAPSHOT_BYTES { return 0 }
+            Shim.give(bytes)
+        })
+    } } }
+}
+
+/// The cell of a snapshot, 0 for bytes it refuses, or `STALE`. Its report lists every call it waits
+/// on. A paused cell has no report.
+@export("zcc_thaw")
+pub fn thaw(memory: u32, max_checks: u64, bytes: [u8]) -> u32 {
+    provide { std.Unsafe } { provide { Shim, pages.Sys } { provide { Imports } {
+        with(|mut own| thawed(mut own, memory, max_checks, bytes, false))
+    } } }
+}
+
+@export("zcc_session_thaw")
+pub fn session_thaw(memory: u32, max_checks: u64, bytes: [u8]) -> u32 {
+    provide { std.Unsafe } { provide { Shim, pages.Sys } { provide { Imports } {
+        with(|mut own| thawed(mut own, memory, max_checks, bytes, true))
+    } } }
+}
+
+fn thawed(mut own: Instance, memory: u32, max_checks: u64, bytes: [u8], session: bool) -> u32 needs { cell.Host } {
+    let limits = cell.Limits { memory_bytes: memory.to_u64(), max_checks }
+    let image = image_of(own.linked, own.custom)
+    let c = match if session { try cell.Cell.thaw_session(limits, image, bytes) } else { try cell.Cell.thaw(limits, image, bytes) } {
+        .Ok(c) => c,
+        .Err(e) => return if e == .StaleSnapshot { STALE } else { 0 },
+    }
+    c.clamp(0)
+    let waits = c.run.phase != .Paused && !(session && c.run.phase == .Done)
+    if waits && !c.write_waiting() { return 0 }
+    own.add(move c)
+}
+
+/// Makes every later cell restore the setup image `bytes`, once for each instance. Returns -1 for
+/// bytes it refuses. The instance owns the buffer from then on.
+@export("zcc_image")
+pub fn image(bytes: [u8]) -> i32 {
+    provide { std.Unsafe } { provide { Shim, pages.Sys } { provide { Imports } {
+        with(|mut own| {
+            if !own.custom.is_empty() || Shim.address(bytes) % 16 != 0 { return -1 }
+            match try cell.check_image(image_of(own.linked, ""), bytes) {
+                .Ok(_) => {
+                    own.custom = bytes.to_vec()
+                    0
+                },
+                .Err(.OutOfMemory) => -2,
+                .Err(.InvalidImage) => -1,
+            }
+        })
+    } } }
+}
+
+/// Only a module with both parsers builds images, and a host checks for 0.
+@export("zcc_image_build")
+pub fn image_build(memory: u32, scripts: [u8]) -> u64 { 0 }

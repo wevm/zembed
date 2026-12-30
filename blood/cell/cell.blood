@@ -192,13 +192,17 @@ pub fn Cell.open_isolated(memory: u64, fuel: u64, image: Image, locales: u64) ->
 /// A cell whose heap holds the realm as `js.engine.restore` leaves it, before `begin` changes it,
 /// as `thaw` needs it.
 fn Cell.create(limits: Limits, image: Image) -> Cell needs { Host } fails { Error } {
-    let heap = limits.heap()?
+    let ceiling = limits.heap()?
+    let grows = Host.grows()
+    let heap = if grows { first_heap(ceiling, image.template().len()) } else { ceiling }
+    let mark_stack = if grows { js.gc.GROWABLE_STACK } else { MARK_COUNT }
     let vm = js.Vm.new(js.Sizes {
         heap,
+        ceiling: if grows { ceiling } else { 0 },
         stack: STACK_VALUES,
         frames: FRAME_COUNT,
         handlers: HANDLER_COUNT,
-        marks: js.gc.mark_words(heap.to_u64(), MARK_COUNT).to_u32(),
+        marks: js.gc.mark_words(heap.to_u64(), mark_stack).to_u32(),
         regexp_scratch: REGEXP_BYTES,
     })
     // Only the linked image lies in the program's file.
@@ -210,6 +214,7 @@ fn Cell.create(limits: Limits, image: Image) -> Cell needs { Host } fails { Erro
     if mapping == .OutOfMemory { fail .OutOfMemory }
     restore(mut vm, image, if mapping == .Mapped { .Held } else { .Image })?
     assert vm.pinned == vm.heap.top
+    vm.heap.skip = vm.heap.frozen
     Cell {
         vm: move vm,
         limits,
@@ -220,6 +225,13 @@ fn Cell.create(limits: Limits, image: Image) -> Cell needs { Host } fails { Erro
         scripts: image.scripts,
         formatter: image.formatter,
     }
+}
+
+/// The heap a growing cell starts with: room for the realm, the reserve, and two collection windows,
+/// the budget a loop that fills an array may reach before its first collection.
+fn first_heap(ceiling: u32, realm: u64) -> u32 {
+    let wanted = realm + 2 * js.COLLECTION_WINDOW.to_u64() + js.RESERVE.to_u64()
+    std.num.min(js.align_up(wanted, js.GROW_PAGE.to_u64()), ceiling.to_u64()).to_u32()
 }
 
 fn restore(mut vm: js.Vm, image: Image, from: js.engine.Source) fails { Error } {
@@ -266,7 +278,7 @@ pub fn Cell.recycle(mut c: Cell, mut trees: cell.budget.Trees, image: Image) nee
     c.detach(mut trees)
     c.report_bytes.clear()
     c.stored = []
-    c.source = if c.vm.sources[2].text.len() > 16_384 {
+    c.source = if !js.REUSE_MODULES || c.vm.sources[2].text.len() > 16_384 {
         []
     } else {
         std.mem.replace(mut c.vm.sources[2].text, [])
@@ -287,7 +299,7 @@ pub fn Cell.recycle(mut c: Cell, mut trees: cell.budget.Trees, image: Image) nee
     let size = c.vm.heap.bytes.len()
     let keep = std.num.min(size, js.align_up(len + warm, PAGE))
     let held = true
-    if c.vm.heap.top.to_u64() > keep || c.vm.collections != 0 {
+    if !Host.grows() && (c.vm.heap.top.to_u64() > keep || c.vm.collections != 0) {
         c.vm.renew_buffers()
         held = Host.release(mut c.vm.heap.bytes.items.slice_mut(keep, size))
         if !held {
@@ -325,10 +337,11 @@ fn Cell.restore_changed(mut c: Cell, template: [u8], from: u64) {
 }
 
 /// Copies back the realm pages the finished cell wrote, and returns whether that restored the
-/// realm. A write past the pages the marks cover leaves the copy to the caller.
+/// realm. A collection moves cells, so a cell that collected takes the whole copy, as one that wrote
+/// past the pages the marks cover does.
 fn Cell.restore_written(mut c: Cell, template: [u8]) -> bool {
     let len = template.len()
-    if c.vm.heap.pinned.to_u64() != len || c.vm.heap.written_all { return false }
+    if c.vm.heap.pinned.to_u64() != len || c.vm.heap.written_all || c.vm.collections != 0 { return false }
     let frozen = c.vm.heap.frozen.to_u64()
     assert frozen <= len
     for w in 0..c.vm.heap.written.len() {
