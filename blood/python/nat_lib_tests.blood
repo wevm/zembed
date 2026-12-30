@@ -1,0 +1,193 @@
+// The file, clock and entropy natives against a host that holds its files in a list.
+namespace python.nat_lib
+
+struct File { path: Vec<u8>, data: Vec<u8>, directory: bool, link: bool, mode: u32, mtime: i64 }
+
+struct Host { files: Vec<File>, clock: i64 = 0, asks: u64 = 0 }
+
+fn Host.find(h: Host, path: [u8]) -> Option<u64> {
+    for i in 0..h.files.len() { if h.files[i].path == path { return .Some(i) } }
+    .None
+}
+
+fn failed(e: python.Error) -> python.Reply { python.Reply { error: .Some(e) } }
+
+fn Host.add(mut h: Host, path: [u8], data: [u8], directory: bool, link: bool) -> python.Reply {
+    if h.find(path).is_some() { return failed(.Exists) }
+    h.files.push(File { path: path.to_vec(), data: data.to_vec(), directory, link, mode: 0x1A4, mtime: 7 })
+    python.Reply {}
+}
+
+fn Host.serve(mut h: Host, q: python.Ask) -> python.Reply {
+    h.asks += 1
+    let at = h.find(q.path)
+    match q.op {
+        .Clock => {
+            h.clock += 5
+            return python.Reply { value: h.clock + 1000 * q.a }
+        },
+        .Entropy => return python.Reply { bytes: Vec.filled(q.a.to_u64(), 7u8) },
+        .Mkdir => return h.add(q.path, [], true, false),
+        .Symlink => return h.add(q.path, q.data, false, true),
+        .Write => if at.is_none() { let _ = h.add(q.path, [], false, false) },
+        _ => {},
+    }
+    let .Some(i) = h.find(q.path) else { return failed(.NotFound) }
+    match q.op {
+        .Read => if h.files[i].directory { failed(.IsDirectory) } else { python.Reply { bytes: h.files[i].data.clone() } },
+        .ReadRange => {
+            let n = h.files[i].data.len()
+            let from = std.num.min(q.a.to_u64(), n)
+            python.Reply { bytes: h.files[i].data[from..from + std.num.min(q.b.to_u64(), n - from)].to_vec() }
+        },
+        .Write => {
+            if q.a == 0 { h.files[i].data.clear() }
+            h.files[i].data.push_bytes(q.data)
+            python.Reply {}
+        },
+        .WriteAt => {
+            for k in 0..q.data.len() {
+                let to = q.a.to_u64() + k
+                if to < h.files[i].data.len() { h.files[i].data[to] = q.data[k] } else { h.files[i].data.push(q.data[k]) }
+            }
+            python.Reply {}
+        },
+        .Stat | .Lstat => {
+            let f = h.files[i]
+            let stat = python.Stat {
+                directory: f.directory, size: f.data.len(), mtime_ns: f.mtime, mode: f.mode, link: f.link && q.op == .Lstat,
+            }
+            python.Reply { stat }
+        },
+        .List => {
+            let names: Vec<Vec<u8>> = []
+            // In reverse, so that the sorted answer comes from the native.
+            for k in 0..h.files.len() {
+                let p = h.files[h.files.len() - 1 - k].path
+                if p.len() > q.path.len() + 1 && std.bytes.eq(p[..q.path.len()], q.path) { names.push(p[q.path.len() + 1..].to_vec()) }
+            }
+            python.Reply { names }
+        },
+        .Remove => {
+            if h.files[i].directory != (q.a == 1) { return failed(if q.a == 1 { .NotDirectory } else { .IsDirectory }) }
+            let _ = try h.files.remove(i)
+            python.Reply {}
+        },
+        .Rename => {
+            h.files[i].path = q.data.clone()
+            python.Reply {}
+        },
+        .Utime => {
+            h.files[i].mtime = q.b
+            python.Reply {}
+        },
+        .Chmod => {
+            h.files[i].mode = q.a.to_u32()
+            python.Reply {}
+        },
+        .Readlink => if h.files[i].link { python.Reply { bytes: h.files[i].data.clone() } } else { failed(.Invalid) },
+        _ => failed(.Invalid),
+    }
+}
+
+const ALL: python.Serves = python.Serves {
+    files: true, utime: true, read_range: true, write_at: true, lstat: true, chmod: true, chown: true, symlink: true,
+    readlink: true, link: true, clock: true,
+}
+
+struct Ran { out: Vec<u8>, fuel: u64, asks: u64 }
+
+fn ran(program: str, serves: python.Serves, slice: u64) -> Ran {
+    let m = python.world_tests.started(python.Options { memory: 4_000_000, serves })
+    let source = python.cat([b"import _native as N\n", std.bytes.of_str(program)])
+    assert m.start(source, b"main.py")
+    let h = Host { files: [] }
+    loop {
+        match m.run(slice) {
+            .Paused => {},
+            .Asking => {
+                let reply = match m.vm.question() {
+                    .Some(q) => h.serve(q),
+                    .None => failed(.Invalid),
+                }
+                m.vm.answer(reply)
+            },
+            .Done(_) => break,
+        }
+    }
+    Ran { out: python.cat([m.vm.stdout, m.vm.stderr]), fuel: m.vm.fuel, asks: h.asks }
+}
+
+fn shows(program: str, serves: python.Serves, want: str) needs { std.test.Asserts } {
+    let whole = ran(program, serves, 1_000_000)
+    let got = str.from_utf8_lossy(whole.out)
+    if got != want { std.test.fail_msg("got $got") }
+    // A question costs no fuel, and a slice asks none again.
+    let parts = ran(program, serves, 7)
+    assert parts.out == whole.out
+    assert parts.fuel == whole.fuel
+    assert parts.asks == whole.asks
+}
+
+const FILES: str = """
+print(N.file_mkdir("/d"), N.file_mkdir("/d"), N.file_write("/d/b", b"hello", False), N.file_write("/d/b", b"!", True))
+print(N.file_write("/d/a", bytearray(b"xyz"), False), N.file_list("/d"), N.file_list("/e"))
+print(N.file_read("/d/b"), N.file_read("/d/b", 2), N.file_read("/d/b", 1, 3), N.file_read("/d/b", 9, 3), N.file_read("/d"))
+print(N.file_write_at("/d/b", 4, b"OK"), N.file_read("/d/b"), N.file_rename("/d/b", "/d/c"), N.file_read("/d/b"))
+print(N.file_chmod("/d/c", 0o7755), N.file_utime("/d/c", 1, 2), N.file_stat("/d/c"), N.file_stat("/d")[0])
+print(N.file_symlink("c", "/d/l"), N.file_readlink("/d/l"), N.file_readlink("/d/c"), N.file_lstat("/d/l")[4], N.file_stat("/d/l")[4])
+print(N.file_remove("/d", False), N.file_remove("/d/c", True), N.file_remove("/d/c", False), N.file_remove("/d/c", False))
+print(N.clock_ns(1) < N.clock_ns(1), N.urandom(3))
+"""
+
+test "the file natives ask the host and shape its answers" {
+    shows(FILES, ALL, """
+None 17 None None
+None ['a', 'b'] 2
+b'hello!' b'llo!' b'ell' b'' 21
+None b'hellOK' None 2
+None None (False, 6, 2, 4077, False, 2, 2, 1, 0, 0, 0) True
+None c 22 True False
+21 20 None 2
+True b'\\x07\\x07\\x07'
+
+""")
+}
+
+test "a host that serves only whole files takes the fallbacks" {
+    shows("""
+print(N.file_write("/f", b"hello", False), N.file_read("/f", 1, 3), N.file_write_at("/f", 1, b"E"), N.file_utime("/f", 1, 2))
+print(N.file_chmod("/f", 1), N.file_chown("/f", 1, 1), N.file_symlink("a", "/l"), N.file_link("/f", "/g"), N.file_readlink("/f"), N.file_readlink("/g"))
+print(N.file_lstat("/f")[1], N.clock_ns(0), N.clock_ns(1), N.clock_ns(1), N.urandom(2))
+""", python.Serves { files: true }, """
+None b'ell' False None
+1 1 1 1 22 2
+5 0 1000 2000 None
+
+""")
+}
+
+test "without files every path is refused" {
+    shows("""
+print(N.file_read("/f"), N.file_stat("/f"), N.file_list("/"), N.file_mkdir("/d"), N.file_write("/f", b"", False))
+""", python.Serves {}, "13 13 13 13 13\n")
+}
+
+// Zig's host stops on the first two values, which no library module passes.
+test "a wrong argument raises" {
+    shows("""
+for f, *a in (N.file_write, "/f", 5, False), (N.file_write_at, "/f", 0, "s"), (N.file_read, "f"), (N.file_read, 1), (N.file_read, "/f", -1), (N.urandom, -1), (N.clock_ns, 9), (N.file_chown, "/f", "a", 1):
+    try: print(f(*a))
+    except Exception as e: print(type(e).__name__, e)
+""", ALL, """
+TypeError a bytes-like object is required, not 'int'
+TypeError a bytes-like object is required, not 'str'
+ValueError path must be absolute
+TypeError path must be str
+ValueError a read starts at a non-negative offset
+ValueError negative argument not allowed
+ValueError unknown clock
+TypeError an integer is required
+
+""")
+}

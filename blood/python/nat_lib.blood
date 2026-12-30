@@ -464,7 +464,8 @@ priv fn file_read(mut vm: python.Vm, a: python.call.Args) -> python.Value fails 
 priv fn file_write(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     python.natives.arity(mut vm, a, b"file_write", 3, 3)?
     let path = path_arg(mut vm, a.at(vm, 0))?
-    let data = vm.heap.view(python.seq.bytes_of(vm, a.at(vm, 1))).to_vec()
+    let source = python.nat_bin.bytes_arg(mut vm, a.at(vm, 1))?
+    let data = vm.heap.view(source).to_vec()
     if !vm.host.serves.files { return EACCES }
     request(mut vm, python.Ask { op: .Write, path, data, a: if a.at(vm, 2) == python.TRUE { 1 } else { 0 } })?
 }
@@ -618,7 +619,8 @@ priv fn file_write_at(mut vm: python.Vm, a: python.call.Args) -> python.Value fa
     if start < 0 { fail vm.raise_msg(.ValueError, b"a write starts at a non-negative offset") }
     if !vm.host.serves.files { return EACCES }
     if !vm.host.serves.write_at { return python.FALSE }
-    let data = vm.heap.view(python.seq.bytes_of(vm, a.at(vm, 2))).to_vec()
+    let source = python.nat_bin.bytes_arg(mut vm, a.at(vm, 2))?
+    let data = vm.heap.view(source).to_vec()
     request(mut vm, python.Ask { op: .WriteAt, path, data, a: start })?
 }
 
