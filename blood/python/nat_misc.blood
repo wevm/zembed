@@ -1,7 +1,380 @@
-// Will port src/python/nat_misc.zig at 540b43a6.
+// Ports part of src/python/nat_misc.zig at 540b43a6.
+//
+// Natives of exceptions, functions, methods, generators, descriptors, modules, cells, code
+// and frame objects, and the singletons `None`, `NotImplemented` and `Ellipsis`.
+//
+// Only the natives that `native` lists are ported: what a traceback, a class statement, a
+// property and `sum` need. Each other id raises NotImplementedError through `missing`.
 namespace python.nat_misc
+
+/// A message built from parts, raised as a TypeError.
+priv fn refuse(mut vm: python.Vm, parts: [[u8]]) -> python.Error {
+    let message = python.cat(parts)
+    vm.type_error(message)
+}
+
+/// `vm.heap.view(s)` as bytes that outlive the next change of the heap.
+priv fn kept(vm: python.Vm, s: python.Span) -> Vec<u8> { vm.heap.view(s).to_vec() }
+
+priv fn is_kind(vm: python.Vm, v: python.Value, k: python.Kind) -> bool {
+    v.is_ref() && vm.heap.kind(v.as_ref()) == k
+}
+
+// Exceptions.
+
+priv fn exc_self(mut vm: python.Vm, a: python.call.Args) -> u32 fails { python.Error } {
+    let e = a.at(vm, 0)
+    if !is_kind(vm, e, .Exception) {
+        let shown = kept(vm, python.object.type_name(vm, e))
+        fail refuse(mut vm, [b"descriptor requires a 'BaseException' object but received '", shown, b"'"])
+    }
+    e.as_ref()
+}
+
+/// Whether an exception of class `cls` takes the keyword `key` and keeps it as an attribute.
+priv fn takes_keyword(vm: python.Vm, cls: u32, key: [u8]) -> bool {
+    let of = { c => python.object.is_subclass(vm, cls, vm.class(c)) }
+    if std.bytes.eq(key, b"name") { return of(.NameError) || of(.AttributeError) || of(.ImportError) }
+    if std.bytes.eq(key, b"obj") { return of(.AttributeError) }
+    if std.bytes.eq(key, b"path") || std.bytes.eq(key, b"name_from") { return of(.ImportError) }
+    false
+}
+
+/// Keyword arguments some exception classes accept, kept among its slot attributes.
+priv fn exc_keywords(mut vm: python.Vm, e: python.Value, a: python.call.Args) fails { python.Error } {
+    let cls = python.object.class_of(vm, e)
+    for i in 0..a.names.n {
+        let name = vm.heap.at(a.names, i)
+        let key = kept(vm, python.text.slice(vm, name))
+        if !takes_keyword(vm, cls, key) {
+            let bases: [python.Cls; 3] = [.ImportError, .AttributeError, .NameError]
+            for b in bases {
+                let base = vm.class(b)
+                if python.object.is_subclass(vm, cls, base) {
+                    let shown = kept(vm, python.object.class_name(vm, base))
+                    fail refuse(mut vm, [shown, b"() got an unexpected keyword argument '", key, b"'"])
+                }
+            }
+            let shown = kept(vm, python.object.class_name(vm, cls))
+            fail refuse(mut vm, [shown, b"() takes no keyword arguments"])
+        }
+        python.object.set_exc_attr(mut vm, e, name, vm.heap.at(a.kw, i))?
+    }
+}
+
+priv fn exc_new(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    let cls = a.at(vm, 0)
+    if !python.object.is_class(vm, cls) || !python.object.is_subclass(vm, cls.as_ref(), vm.class(.BaseException)) {
+        fail vm.type_error(b"BaseException.__new__(X): X is not a subtype of BaseException")
+    }
+    // Keywords are `__init__`'s to check, so a subclass whose `__init__` takes them works.
+    python.object.new_exception(mut vm, cls.as_ref(), a.pos.from(1))?
+}
+
+priv fn exc_init(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    let e = exc_self(mut vm, a)?
+    let t = python.object.new_tuple(mut vm, if a.self_ != python.EMPTY { a.pos } else { a.pos.from(1) })?
+    vm.heap.set(e, python.object.EX_ARGS, t)
+    exc_keywords(mut vm, python.ref(e), a)?
+    python.NONE
+}
+
+priv fn exc_str(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    let e = exc_self(mut vm, a)?
+    let held = vm.heap.get(e, python.object.EX_ARGS)
+    let args = python.object.tuple_items(vm, held.as_ref())
+    if args.n == 0 { return python.text.new_str(mut vm, b"")? }
+    if args.n == 1 {
+        let only = vm.heap.at(args, 0)
+        if python.ops.native_str(mut vm, only)? is .Some(s) { return s }
+        let given = vm.vals([only])
+        fail vm.prelude_tail(b"str", given)
+    }
+    if python.ops.native_repr(mut vm, held)? is .Some(s) { return s }
+    let given = vm.vals([held])
+    fail vm.prelude_tail(b"repr", given)
+}
+
+priv fn exc_field(mut vm: python.Vm, a: python.call.Args, field: u32) -> python.Value fails { python.Error } {
+    let e = exc_self(mut vm, a)?
+    vm.heap.get(e, field)
+}
+
+/// `__dict__` of an exception: its instance dict, made on first read.
+priv fn exc_dict(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    let e = exc_self(mut vm, a)?
+    if vm.heap.get(e, python.object.EX_DICT) == python.NONE {
+        let d = python.coll.new_dict(mut vm, 0)?
+        vm.heap.set(e, python.object.EX_DICT, d)
+    }
+    let d = vm.heap.get(e, python.object.EX_DICT)
+    assert is_kind(vm, d, .Dict)
+    d
+}
+
+priv fn key_error_str(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    let e = exc_self(mut vm, a)?
+    let args = python.object.tuple_items(vm, vm.heap.get(e, python.object.EX_ARGS).as_ref())
+    if args.n != 1 { return exc_str(mut vm, a)? }
+    let only = vm.heap.at(args, 0)
+    if python.ops.native_repr(mut vm, only)? is .Some(s) { return s }
+    let given = vm.vals([only])
+    fail vm.prelude_tail(b"repr", given)
+}
+
+priv fn stop_value(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    let e = exc_self(mut vm, a)?
+    if python.object.get_exc_attr(mut vm, python.ref(e), vm.name(.Value))? is .Some(v) { return v }
+    let args = python.object.tuple_items(vm, vm.heap.get(e, python.object.EX_ARGS).as_ref())
+    if args.n > 0 { vm.heap.at(args, 0) } else { python.NONE }
+}
+
+/// `traceback_entries(tb)`: a list of (filename, line, name) tuples, outermost first.
+priv fn traceback_entries(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    let out = python.coll.new_list(mut vm, python.Vals { at: 0, n: 0 })?
+    let tb = a.at(vm, 0)
+    let steps: u32 = 0
+    while tb != python.NONE && steps < 10_000 {
+        let f = vm.heap.get(tb.as_ref(), python.object.TB_FRAME).as_ref()
+        let c = vm.heap.get(f, python.F_CODE).as_ref()
+        let row = vm.vals([
+            vm.heap.get(c, python.C_FILENAME), vm.heap.get(tb.as_ref(), python.object.TB_LINE), vm.heap.get(c, python.C_NAME),
+        ])
+        let t = python.object.new_tuple(mut vm, row)?
+        python.coll.list_append(mut vm, out.as_ref(), t)?
+        tb = vm.heap.get(tb.as_ref(), python.object.TB_NEXT)
+        steps += 1
+    }
+    out
+}
+
+// Functions and generators.
+
+priv fn fn_field(mut vm: python.Vm, a: python.call.Args, field: u32) -> python.Value fails { python.Error } {
+    let f = a.at(vm, 0)
+    if !is_kind(vm, f, .Function) { fail vm.type_error(b"descriptor requires a 'function' object") }
+    vm.heap.get(f.as_ref(), field)
+}
+
+priv fn gen_repr(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    let g = a.at(vm, 0)
+    if !is_kind(vm, g, .Generator) { fail vm.type_error(b"descriptor requires a generator") }
+    let cls = python.object.class_of(vm, g)
+    let what = if cls == vm.class(.Coroutine) {
+        b"coroutine object"[..]
+    } else if cls == vm.class(.AsyncGenerator) {
+        b"async_generator object"[..]
+    } else {
+        b"generator object"[..]
+    }
+    let name = kept(vm, python.text.slice(vm, vm.heap.get(g.as_ref(), python.call.G_QUALNAME)))
+    let ident = vm.heap.identity(g.as_ref()).to_u64()
+    let shown = python.cat([b"<", what, b" ", name, b" at 0x7f", python.digits(ident * 16, 16, 10), b">"])
+    python.text.new_str(mut vm, shown)?
+}
+
+/// `unbound(function)`: keep `function` unbound when a class stores it, as a C module's
+/// builtin function stays. Returns the function.
+priv fn unbound(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    if a.count() != 1 || !is_kind(vm, a.at(vm, 0), .Function) { fail vm.type_error(b"unbound() takes a function") }
+    let f = a.at(vm, 0).as_ref()
+    vm.heap.set_flags(f, vm.heap.flags(f) | python.UNBOUND)
+    python.ref(f)
+}
+
+// Descriptors.
+
+/// A property of class `cls` with no functions. An instance of a subclass also holds a
+/// dict, as in CPython.
+priv fn property_new(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    let cls = a.at(vm, 0).as_ref()
+    let sub = cls != vm.class(.Property)
+    let p = vm.heap.alloc_values(.Property, cls, if sub { 6 } else { 5 }, python.NONE)?
+    if sub { vm.heap.set_flags(p, vm.heap.flags(p) | python.HAS_DICT) }
+    assert vm.heap.values(p).n >= 5
+    python.ref(p)
+}
+
+priv fn property_init(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.keywords(mut vm, a, b"property", [b"fget", b"fset", b"fdel", b"doc"])?
+    let p = a.at(vm, 0).as_ref()
+    let fget = python.natives.opt(vm, a, 1, b"fget", python.NONE)
+    let doc = python.natives.opt(vm, a, 4, b"doc", python.NONE)
+    vm.heap.set(p, 0, fget)
+    vm.heap.set(p, 1, python.natives.opt(vm, a, 2, b"fset", python.NONE))
+    vm.heap.set(p, 2, python.natives.opt(vm, a, 3, b"fdel", python.NONE))
+    if doc == python.NONE && is_kind(vm, fget, .Function) { doc = vm.heap.get(fget.as_ref(), python.FN_DOC) }
+    vm.heap.set(p, 3, doc)
+    python.NONE
+}
+
+priv fn property_set_name(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    let p = a.at(vm, 0).as_ref()
+    assert vm.heap.kind(p) == .Property
+    if a.count() != 3 {
+        let n = python.dec(a.count() - 1)
+        fail refuse(mut vm, [b"__set_name__() takes 2 positional arguments but ", n, b" were given"])
+    }
+    vm.heap.set(p, 4, a.at(vm, 2))
+    python.NONE
+}
+
+/// A static or class method over argument 1, with a slot for its `__dict__`.
+priv fn wrapper_new(
+    mut vm: python.Vm, a: python.call.Args, kind: python.Kind, name: [u8],
+) -> python.Value fails { python.Error } {
+    if a.count() != 2 {
+        let n = python.dec(a.count() - 1)
+        fail refuse(mut vm, [name, b" expected 1 argument, got ", n])
+    }
+    let s = vm.heap.alloc_values(kind, a.at(vm, 0).as_ref(), 2, python.NONE)?
+    vm.heap.set_flags(s, vm.heap.flags(s) | python.HAS_DICT)
+    vm.heap.set(s, 0, a.at(vm, 1))
+    python.ref(s)
+}
+
+/// `__dict__` of a static or class method: its second slot, made on first read.
+priv fn wrapped_dict(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    let w = a.at(vm, 0).as_ref()
+    assert vm.heap.kind(w) == .Staticmethod || vm.heap.kind(w) == .Classmethod
+    if vm.heap.get(w, 1) == python.NONE {
+        let d = python.coll.new_dict(mut vm, 0)?
+        vm.heap.set(w, 1, d)
+    }
+    assert is_kind(vm, vm.heap.get(w, 1), .Dict)
+    vm.heap.get(w, 1)
+}
+
+// Helpers of the prelude.
+
+/// An int or bool item as a machine integer, or none.
+priv fn sum_int(v: python.Value) -> Option<i64> {
+    if v.is_small() { return .Some(v.as_small()) }
+    if v == python.TRUE { return .Some(1) }
+    if v == python.FALSE { return .Some(0) }
+    .None
+}
+
+/// `sum` over an exact list or tuple of ints, bools and floats from an int or float start,
+/// in the steps CPython's `builtin_sum_impl` takes: a machine-integer total, then once a
+/// float appears, Neumaier's compensated float total. Returns None for any other input or
+/// an integer overflow, and the caller then sums generically from the start.
+priv fn sum_items(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    let o = a.at(vm, 0)
+    if !o.is_ref() { return python.NONE }
+    let cls = vm.heap.cls(o.as_ref())
+    let items = if cls == vm.class(.List) {
+        python.coll.list_items(vm, o.as_ref())
+    } else if cls == vm.class(.Tuple) {
+        python.object.tuple_items(vm, o.as_ref())
+    } else {
+        return python.NONE
+    }
+    vm.charge(items.n.to_u64() / 16 + 1)?
+    let start = a.at(vm, 1)
+    let i: u32 = 0
+    let f: f64 = 0.0
+    if start.is_small() {
+        let total = start.as_small()
+        while i < items.n {
+            let .Some(n) = sum_int(vm.heap.at(items, i)) else { break }
+            total = total.checked_add(n) catch { _ => return python.NONE }
+            i += 1
+        }
+        if i == items.n { return python.num.from_i64(mut vm, total)? }
+        let first = vm.heap.at(items, i)
+        if !first.is_float() { return python.NONE }
+        f = total.to_f64() + first.as_float()
+        i += 1
+    } else if start.is_float() {
+        f = start.as_float()
+    } else {
+        return python.NONE
+    }
+    let c: f64 = 0.0
+    while i < items.n {
+        let item = vm.heap.at(items, i)
+        let x = if item.is_float() {
+            item.as_float()
+        } else {
+            let .Some(n) = sum_int(item) else { return python.NONE }
+            n.to_f64()
+        }
+        let t = f + x
+        c += if f.abs() >= x.abs() { (f - t) + x } else { (x - t) + f }
+        f = t
+        i += 1
+    }
+    assert i == items.n
+    // Adding the compensation must not turn an infinite or overflowed total into a NaN.
+    if c != 0.0 && c.is_finite() { f += c }
+    python.float(f)
+}
+
+/// `class_body(func, ns)`: run a class body function with `ns` as its names.
+priv fn class_body(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    let func = a.at(vm, 0).as_ref()
+    match python.call.call_function(mut vm, func, python.EMPTY, python.call.Args {})? {
+        .Frame(frame) => {
+            vm.heap.set(frame, python.F_LOCALS, a.at(vm, 1))
+            vm.tail_frame = frame
+            fail .TailCall
+        },
+        _ => fail vm.type_error(b"a class body must be a plain function"),
+    }
+}
+
+/// `candidates(container, hash)`: the keys of a dict or set whose stored hash matches, for
+/// lookups whose keys compare in Python.
+priv fn candidates(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    let c = a.at(vm, 0).as_ref()
+    let .Some(hash) = python.num.to_i64(vm, a.at(vm, 1)) else {
+        fail vm.raise_msg(.OverflowError, b"hash out of range")
+    }
+    let want = python.coll.fold(hash)
+    let out = python.coll.new_list(mut vm, python.Vals { at: 0, n: 0 })?
+    match vm.heap.kind(c) {
+        .Dict => if python.coll.dict_len(vm, c) != 0 {
+            python.coll.dict_candidates(mut vm, c, want, out.as_ref())?
+        },
+        .Set | .Frozenset => python.coll.set_candidates(mut vm, c, want, out.as_ref())?,
+        _ => fail vm.type_error(b"candidates() needs a dict or a set"),
+    }
+    out
+}
 
 /// Runs the native at `id` among this file's entries.
 pub fn native(mut vm: python.Vm, id: u32, a: python.call.Args) -> python.Value fails { python.Error } {
-    fail python.natives.missing(mut vm, id, a)
+    match id {
+        0 => exc_new(mut vm, a)?,
+        1 => exc_init(mut vm, a)?,
+        2 => exc_str(mut vm, a)?,
+        4 => exc_field(mut vm, a, python.object.EX_ARGS)?,
+        5 => exc_field(mut vm, a, python.object.EX_TRACEBACK)?,
+        6 => exc_field(mut vm, a, python.object.EX_CAUSE)?,
+        7 => exc_field(mut vm, a, python.object.EX_CONTEXT)?,
+        8 => exc_field(mut vm, a, python.object.EX_SUPPRESS)?,
+        14 => exc_dict(mut vm, a)?,
+        19 => key_error_str(mut vm, a)?,
+        20 => stop_value(mut vm, a)?,
+        26 => fn_field(mut vm, a, python.FN_NAME)?,
+        27 => fn_field(mut vm, a, python.FN_QUALNAME)?,
+        31 => fn_field(mut vm, a, python.FN_GLOBALS)?,
+        76 => gen_repr(mut vm, a)?,
+        103 => property_new(mut vm, a)?,
+        105 => property_init(mut vm, a)?,
+        127 => property_set_name(mut vm, a)?,
+        128 => wrapper_new(mut vm, a, .Staticmethod, b"staticmethod")?,
+        129 | 136 => python.NONE,
+        134 | 141 => wrapped_dict(mut vm, a)?,
+        135 => wrapper_new(mut vm, a, .Classmethod, b"classmethod")?,
+        178 => unbound(mut vm, a)?,
+        209 => sum_items(mut vm, a)?,
+        214 => traceback_entries(mut vm, a)?,
+        216 => python.imports.import_step(mut vm, a)?,
+        223 => class_body(mut vm, a)?,
+        224 => candidates(mut vm, a)?,
+        228 => vm.heap.get(a.at(vm, 0).as_ref(), python.K_DICT),
+        _ => fail python.natives.missing(mut vm, id, a),
+    }
 }

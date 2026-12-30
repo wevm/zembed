@@ -6,13 +6,17 @@ namespace python.nat_ucd
 pub struct Found { cps: [u32; 8], len: u32 }
 
 /// Finds a character by its name in any case, or a named sequence too with `sequences`.
+///
+/// Not ported yet: it finds no name.
 pub fn lookup_key(raw: [u8], sequences: bool) -> Option<Found> {
     let _ = raw.len()
     let _ = sequences
     .None
 }
 
-/// The interned string of an identifier in its NFKC form. The stub leaves the text as it is.
+/// The interned string of an identifier in its NFKC form.
+///
+/// Not ported yet: it leaves the text as it is.
 pub fn identifier(mut vm: python.Vm, s: [u8]) -> python.Value fails { python.Error } { python.text.intern(mut vm, s)? }
 
 /// Whether `s` is an identifier. The stub takes each character past ASCII as a letter.

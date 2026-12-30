@@ -1,7 +1,400 @@
-// Will port src/python/nat_num.zig at 540b43a6.
+// Ports part of src/python/nat_num.zig at 540b43a6.
+//
+// Natives of `int`, `bool`, `float` and `complex`, and the numeric builtins.
+//
+// Only the natives that `native` lists are ported: the constructors, the comparisons of `int`
+// and `float`, and the builtins on exact numbers. Each other id raises NotImplementedError
+// through `missing`.
 namespace python.nat_num
+
+priv fn refuse(mut vm: python.Vm, parts: [[u8]]) -> python.Error {
+    let message = python.cat(parts)
+    vm.type_error(message)
+}
+
+priv fn kept(vm: python.Vm, s: python.Span) -> Vec<u8> { vm.heap.view(s).to_vec() }
+
+/// The int a bool stands for, and any other value itself.
+priv fn plain(v: python.Value) -> python.Value {
+    if v == python.TRUE { return python.int(1) }
+    if v == python.FALSE { return python.int(0) }
+    v
+}
+
+priv fn is_bytes(vm: python.Vm, v: python.Value) -> bool {
+    if !v.is_ref() { return false }
+    let k = vm.heap.kind(v.as_ref())
+    k == .Bytes || k == .Bytearray
+}
+
+/// A value of builtin `v` as an instance of `cls`: the value itself for the builtin class,
+/// else a boxed cell with a dict.
+pub fn box_as(mut vm: python.Vm, cls: u32, v: python.Value) -> python.Value fails { python.Error } {
+    if python.object.class_of(vm, v) == cls { return v }
+    // The second slot holds the subclass instance's `__dict__`, made on its first attribute.
+    let b = vm.heap.alloc_values(.Boxed, cls, 2, python.NONE)?
+    vm.heap.set_flags(b, vm.heap.flags(b) | python.HAS_DICT)
+    vm.heap.set(b, 0, v)
+    python.ref(b)
+}
+
+priv fn cls_arg(mut vm: python.Vm, a: python.call.Args, builtin: python.Cls) -> u32 fails { python.Error } {
+    let cls = a.at(vm, 0)
+    let base = vm.class(builtin)
+    if !python.object.is_class(vm, cls) || !python.object.is_subclass(vm, cls.as_ref(), base) {
+        let name = kept(vm, python.object.class_name(vm, base))
+        fail refuse(mut vm, [name, b".__new__(X): X is not a subtype of ", name])
+    }
+    cls.as_ref()
+}
+
+/// The text of the str, bytes or bytearray `x` with decimal digits from other scripts and
+/// Unicode spaces as ASCII, as CPython reads them. Bytes are not text, so each of their bytes
+/// past ASCII reads as an invalid character.
+priv fn ascii_digits(vm: python.Vm, x: python.Value) -> Vec<u8> {
+    let is_str = python.text.is_str(vm, x)
+    let s = vm.heap.view(if is_str { python.text.slice(vm, x) } else { python.seq.bytes_of(vm, x) })
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < s.len() {
+        if s[i] < 0x80 {
+            out.push(s[i])
+            i += 1
+        } else if !is_str {
+            out.push('?')
+            i += 1
+        } else {
+            let cp = python.text.next_cp(s, mut i)
+            out.push(match python.text.digit_value(cp) {
+                .Some(d) => '0' + d,
+                .None => if python.text.is_space(cp) { ' ' } else { '?' },
+            })
+        }
+    }
+    out
+}
+
+/// A ValueError of `head` and the repr of the text `x`.
+priv fn bad_text(mut vm: python.Vm, head: [u8], x: python.Value) -> python.Error fails { python.Error } {
+    let b = python.text.Buf.init(vm)
+    b.add(head)
+    if python.text.is_str(vm, x) {
+        python.text.write_repr(mut b, vm.heap.view(python.text.slice(vm, x)), false)?
+    } else {
+        python.seq.write_bytes_repr(mut b, vm.heap.view(python.seq.bytes_of(vm, x)))?
+    }
+    vm.raise_msg(.ValueError, b.items())
+}
+
+// int
+
+/// `int(x, base)` natively, or none when `x` needs a dunder in Python.
+priv fn int_of(
+    mut vm: python.Vm, x0: python.Value, base_v: python.Value,
+) -> Option<python.Value> fails { python.Error } {
+    let x = python.ops.unbox(vm, x0)
+    if base_v == python.EMPTY && python.ops.is_builtin(vm, x0) {
+        if python.num.is_int(vm, x) { return .Some(plain(x)) }
+        if x.is_float() { return .Some(python.num.from_float(mut vm, x.as_float())?) }
+    }
+    let is_text = python.text.is_str(vm, x) || is_bytes(vm, x)
+    if !is_text && base_v == python.EMPTY { return .None }
+    // CPython checks the base before the type of `x`, so `int(None, 1)` raises ValueError.
+    let base: i64 = 10
+    if base_v != python.EMPTY {
+        let .Some(b) = python.num.to_i64(vm, python.ops.unbox(vm, base_v)) else {
+            let shown = kept(vm, python.object.type_name(vm, base_v))
+            fail refuse(mut vm, [b"'", shown, b"' object cannot be interpreted as an integer"])
+        }
+        base = b
+        if base != 0 && (base < 2 || base > 36) {
+            fail vm.raise_msg(.ValueError, b"int() base must be >= 2 and <= 36, or 0")
+        }
+    }
+    if !is_text { fail vm.type_error(b"int() can't convert non-string with explicit base") }
+    let digits = ascii_digits(vm, x)
+    if python.num.parse_int(mut vm, digits, base.to_u32())? is .Some(v) { return .Some(v) }
+    let head = python.cat([b"invalid literal for int() with base ", python.dec(base.to_u64()), b": "])
+    fail bad_text(mut vm, head, x)?
+}
+
+priv fn int_new(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    let cls = cls_arg(mut vm, a, .Int)?
+    let n = a.count() - 1
+    let x = if n >= 1 { a.at(vm, 1) } else { python.EMPTY }
+    let base = if n >= 2 { a.at(vm, 2) } else { python.EMPTY }
+    for i in 0..a.names.n {
+        let key = kept(vm, python.text.slice(vm, vm.heap.at(a.names, i)))
+        if !std.bytes.eq(key, b"base") {
+            fail refuse(mut vm, [b"int() got an unexpected keyword argument '", key, b"'"])
+        }
+        base = vm.heap.at(a.kw, i)
+    }
+    if n > 2 { fail refuse(mut vm, [b"int() takes at most 2 arguments (", python.dec(n), b" given)"]) }
+    if x == python.EMPTY {
+        if base != python.EMPTY { fail vm.type_error(b"int() missing string argument") }
+        return box_as(mut vm, cls, python.int(0))?
+    }
+    let .Some(result) = int_of(mut vm, x, base)? else {
+        let args = vm.vals([python.ref(cls), x, if base == python.EMPTY { python.NONE } else { base }])
+        fail vm.prelude_tail(b"_int_slow", args)
+    }
+    box_as(mut vm, cls, result)?
+}
+
+priv fn int_int(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    let v = python.ops.unbox(vm, a.at(vm, 0))
+    if !python.num.is_int(vm, v) {
+        let shown = kept(vm, python.object.type_name(vm, v))
+        fail refuse(mut vm, [b"descriptor requires an 'int' object but received '", shown, b"'"])
+    }
+    plain(v)
+}
+
+priv fn num_format(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"__format__", 2, 2)?
+    let spec = a.at(vm, 1)
+    if !python.text.is_str(vm, spec) {
+        let shown = kept(vm, python.object.type_name(vm, spec))
+        fail refuse(mut vm, [b"format() argument 2 must be str, not ", shown])
+    }
+    let wanted = kept(vm, python.text.slice(vm, spec))
+    let v = python.ops.unbox(vm, a.at(vm, 0))
+    // An empty spec formats a subclass's instance as `str` does, through its own `__str__`.
+    if wanted.is_empty() && v != a.at(vm, 0) {
+        let args = vm.vals([a.at(vm, 0)])
+        fail vm.prelude_tail(b"str", args)
+    }
+    if wanted.is_empty() && v == python.TRUE { return python.text.new_str(mut vm, b"True")? }
+    if wanted.is_empty() && v == python.FALSE { return python.text.new_str(mut vm, b"False")? }
+    if python.num.format(mut vm, plain(v), wanted)? is .Some(s) { return s }
+    fail vm.type_error(b"unsupported format")
+}
+
+priv fn num_float(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    let v = python.ops.unbox(vm, a.at(vm, 0))
+    if v.is_float() { return v }
+    let f = python.num.to_float(mut vm, plain(v))?
+    python.float(f)
+}
+
+priv fn bool_new(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    if a.count() > 2 {
+        let n = python.dec(a.count() - 1)
+        fail refuse(mut vm, [b"bool expected at most 1 argument, got ", n])
+    }
+    if a.names.n > 0 { fail vm.type_error(b"bool() takes no keyword arguments") }
+    if a.count() == 1 { return python.FALSE }
+    let v = a.at(vm, 1)
+    if python.ops.fast_truth(vm, v) is .Some(t) { return python.boolean(t) }
+    let args = vm.vals([v])
+    fail vm.prelude_tail(b"_truth", args)
+}
+
+// float
+
+priv fn float_new(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    let cls = cls_arg(mut vm, a, .Float)?
+    if a.names.n > 0 { fail vm.type_error(b"float() takes no keyword arguments") }
+    if a.count() > 2 {
+        let n = python.dec(a.count() - 1)
+        fail refuse(mut vm, [b"float expected at most 1 argument, got ", n])
+    }
+    if a.count() == 1 { return box_as(mut vm, cls, python.float(0.0))? }
+    let x0 = a.at(vm, 1)
+    let x = python.ops.unbox(vm, x0)
+    if python.ops.is_builtin(vm, x0) || x0 != x {
+        if x.is_float() { return box_as(mut vm, cls, x)? }
+        if python.num.is_int(vm, x) {
+            let f = python.num.to_float(mut vm, plain(x))?
+            return box_as(mut vm, cls, python.float(f))?
+        }
+    }
+    if python.text.is_str(vm, x) || is_bytes(vm, x) {
+        let f = float_from_text(mut vm, x)?
+        return box_as(mut vm, cls, f)?
+    }
+    let args = vm.vals([python.ref(cls), x0])
+    fail vm.prelude_tail(b"_float_slow", args)
+}
+
+/// The float the str, bytes or bytearray `x` spells.
+pub fn float_from_text(mut vm: python.Vm, x: python.Value) -> python.Value fails { python.Error } {
+    let digits = ascii_digits(vm, x)
+    if python.num.parse_float(vm, digits)? is .Some(f) { return python.float(f) }
+    fail bad_text(mut vm, b"could not convert string to float: ", x)?
+}
+
+// Operators.
+
+/// A comparison method: the native comparison, then the containers whose items compare in
+/// Python.
+pub fn compare(
+    mut vm: python.Vm, a: python.call.Args, op: python.code.CmpOp,
+) -> python.Value fails { python.Error } {
+    if a.count() != 2 {
+        let n = python.dec(a.count().saturating_sub(1))
+        fail refuse(mut vm, [b"expected 1 argument, got ", n])
+    }
+    let x = a.at(vm, 0)
+    let y = a.at(vm, 1)
+    let ux = python.ops.unbox(vm, x)
+    let uy = python.ops.unbox(vm, y)
+    if python.ops.native_compare(mut vm, op, ux, uy)? is .Some(r) { return r }
+    if is_bytes(vm, ux) && is_bytes(vm, uy) {
+        // An instance of a bytes or bytearray subclass compares by its bytes.
+        let bx = vm.heap.view(python.seq.bytes_of(vm, ux))
+        let by = vm.heap.view(python.seq.bytes_of(vm, uy))
+        return python.boolean(python.ops.cmp_result(op, python.ops.from_order(std.bytes.cmp(bx, by))))
+    }
+    let given = [x, y, python.int(op.tag().to_i64())]
+    if python.ops.python_sets(vm, x, y) {
+        let args = vm.vals(given)
+        fail vm.prelude_tail(b"_set_compare", args)
+    }
+    if !x.is_ref() || !y.is_ref() { return python.NOT_IMPLEMENTED }
+    let kx = vm.heap.kind(x.as_ref())
+    let ky = vm.heap.kind(y.as_ref())
+    // A set subclass's instance orders against any set by its keys.
+    if (kx == .Set || kx == .Frozenset) && (ky == .Set || ky == .Frozenset) {
+        if python.ops.set_compare(mut vm, op, x, y)? is .Some(r) { return r }
+    }
+    if (kx == .List || kx == .Tuple) && kx == ky {
+        let args = vm.vals(given)
+        fail vm.prelude_tail(b"_seq_compare", args)
+    }
+    if (op == .Eq || op == .Ne) && kx == ky && (kx == .Dict || kx == .Set || kx == .Frozenset) {
+        if python.ops.eq_native(mut vm, ux, uy)? is .Some(r) { return python.boolean(r == (op == .Eq)) }
+        let args = vm.vals(given)
+        fail vm.prelude_tail(b"_container_eq", args)
+    }
+    python.NOT_IMPLEMENTED
+}
+
+/// The comparison whose method lies `i` entries into a run `__lt__` to `__ge__`.
+pub fn compare_at(
+    mut vm: python.Vm, a: python.call.Args, i: u32,
+) -> python.Value fails { python.Error } {
+    let ops: [python.code.CmpOp; 6] = [.Lt, .Le, .Eq, .Ne, .Gt, .Ge]
+    compare(mut vm, a, ops[i])?
+}
+
+// Builtin functions.
+
+priv fn abs(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"abs", 1, 1)?
+    let v = a.at(vm, 0)
+    if !python.ops.is_number(vm, v) || !python.ops.is_builtin(vm, v) {
+        let args = vm.vals([v])
+        fail vm.prelude_tail(b"_abs", args)
+    }
+    if v.is_float() { return python.float(v.as_float().abs()) }
+    if v.is_ref() && vm.heap.kind(v.as_ref()) == .Complex {
+        let re = vm.heap.get(v.as_ref(), 0).as_float()
+        let im = vm.heap.get(v.as_ref(), 1).as_float()
+        let r = js.libm.hypot(re, im)
+        if r.is_infinite() && re.is_finite() && im.is_finite() {
+            fail vm.raise_msg(.OverflowError, b"absolute value too large")
+        }
+        return python.float(r)
+    }
+    if python.num.is_negative(vm, v) { return python.must(python.ops.native_unary(mut vm, .Neg, v)?) }
+    plain(v)
+}
+
+priv fn chr(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"chr", 1, 1)?
+    let v = python.ops.unbox(vm, a.at(vm, 0))
+    if !python.num.is_int(vm, v) {
+        if v.is_float() { fail vm.type_error(b"'float' object cannot be interpreted as an integer") }
+        let args = vm.vals([a.at(vm, 0)])
+        fail vm.prelude_tail(b"_chr", args)
+    }
+    let .Some(i) = python.num.to_i64(vm, v) else {
+        fail vm.raise_msg(.OverflowError, b"Python int too large to convert to C int")
+    }
+    if i < 0 || i > 0x10FFFF { fail vm.raise_msg(.ValueError, b"chr() arg not in range(0x110000)") }
+    let b = python.text.Buf.init(vm)
+    b.cp(i.to_u32())
+    python.text.new_str_chars(mut vm, b.items(), 1)?
+}
+
+priv fn ord(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"ord", 1, 1)?
+    let v = a.at(vm, 0)
+    let is_str = python.text.is_str(vm, v)
+    if !is_str && !is_bytes(vm, v) {
+        let shown = kept(vm, python.object.type_name(vm, v))
+        fail refuse(mut vm, [b"ord() expected string of length 1, but ", shown, b" found"])
+    }
+    let s = if is_str { python.text.slice(vm, v) } else { python.seq.bytes_of(vm, v) }
+    let n = if is_str { python.text.len(vm, v) } else { s.n }
+    if n != 1 {
+        let shown = python.dec(n.to_u64())
+        fail refuse(mut vm, [b"ord() expected a character, but string of length ", shown, b" found"])
+    }
+    if !is_str { return python.int(vm.heap.byte(s, 0).to_i64()) }
+    let i: u64 = 0
+    python.int(python.text.next_cp(vm.heap.view(s), mut i).to_i64())
+}
+
+/// `hex`, `oct` or `bin` by `base`.
+priv fn base_text(
+    mut vm: python.Vm, a: python.call.Args, name: [u8], base: u8, prefix: [u8],
+) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, name, 1, 1)?
+    let v = python.ops.unbox(vm, a.at(vm, 0))
+    if !python.num.is_int(vm, v) {
+        let args = vm.vals([a.at(vm, 0), python.int(base.to_i64())])
+        fail vm.prelude_tail(b"_index_text", args)
+    }
+    let b = python.text.Buf.init(vm)
+    if python.num.is_negative(vm, plain(v)) { b.byte('-') }
+    b.add(prefix)
+    python.num.write_base(mut vm, mut b, plain(v), base)?
+    b.to_str(mut vm)?
+}
+
+priv fn format(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"format", 1, 2)?
+    let v = a.at(vm, 0)
+    let spec = if a.count() > 1 { a.at(vm, 1) } else { python.text.new_str(mut vm, b"")? }
+    if !python.text.is_str(vm, spec) {
+        let shown = kept(vm, python.object.type_name(vm, spec))
+        fail refuse(mut vm, [b"format() argument 2 must be str, not ", shown])
+    }
+    if python.ops.is_builtin(vm, v) {
+        let wanted = kept(vm, python.text.slice(vm, spec))
+        if python.text.is_exact_str(vm, v) {
+            let s = kept(vm, python.text.slice(vm, v))
+            return python.text.format_str(mut vm, s, wanted)?
+        }
+        if v.is_small() || v.is_float() || (v.is_ref() && vm.heap.kind(v.as_ref()) == .Bigint) {
+            if python.num.format(mut vm, v, wanted)? is .Some(s) { return s }
+        }
+    }
+    let args = vm.vals([v, spec])
+    fail vm.prelude_tail(b"_format", args)
+}
 
 /// Runs the native at `id` among this file's entries.
 pub fn native(mut vm: python.Vm, id: u32, a: python.call.Args) -> python.Value fails { python.Error } {
-    fail python.natives.missing(mut vm, id, a)
+    match id {
+        0 => int_new(mut vm, a)?,
+        4 | 5 | 7 | 8 | 9 | 25 | 27 | 29 => int_int(mut vm, a)?,
+        6 | 44 | 57 | 59 => num_float(mut vm, a)?,
+        15 | 52 => num_format(mut vm, a)?,
+        31 => bool_new(mut vm, a)?,
+        39 => float_new(mut vm, a)?,
+        72 => abs(mut vm, a)?,
+        76 => chr(mut vm, a)?,
+        77 => ord(mut vm, a)?,
+        78 => base_text(mut vm, a, b"hex", 16, b"0x")?,
+        79 => base_text(mut vm, a, b"oct", 8, b"0o")?,
+        80 => base_text(mut vm, a, b"bin", 2, b"0b")?,
+        81 => format(mut vm, a)?,
+        113 | 114 | 115 | 116 | 117 | 118 => compare_at(mut vm, a, id - 113)?,
+        133 | 134 | 135 | 136 | 137 | 138 => compare_at(mut vm, a, id - 133)?,
+        _ => fail python.natives.missing(mut vm, id, a),
+    }
 }

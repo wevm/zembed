@@ -401,7 +401,7 @@ pub fn is_number(vm: python.Vm, v: python.Value) -> bool {
     false
 }
 
-priv fn unbox(vm: python.Vm, v: python.Value) -> python.Value {
+pub fn unbox(vm: python.Vm, v: python.Value) -> python.Value {
     if kind_of(vm, v) == .Some(.Boxed) {
         return vm.heap.get(v.as_ref(), 0)
     }

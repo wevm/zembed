@@ -1,9 +1,311 @@
-// Will port src/python/nat_str.zig at 540b43a6.
+// Ports part of src/python/nat_str.zig at 540b43a6.
+//
+// Natives of `str`, `bytes` and `bytearray`.
+//
+// Only the natives that `native` lists are ported: the constructor of `str`, `join`, the
+// searches, the comparisons, and the repr of bytes. Each other id raises NotImplementedError
+// through `missing`.
 namespace python.nat_str
+
+priv fn refuse(mut vm: python.Vm, parts: [[u8]]) -> python.Error {
+    let message = python.cat(parts)
+    vm.type_error(message)
+}
+
+priv fn kept(vm: python.Vm, s: python.Span) -> Vec<u8> { vm.heap.view(s).to_vec() }
+
+/// The str receiver of the method `name`.
+priv fn str_self(mut vm: python.Vm, a: python.call.Args, name: [u8]) -> python.Value fails { python.Error } {
+    if a.count() == 0 { fail refuse(mut vm, [b"unbound method str.", name, b"() needs an argument"]) }
+    let v = a.at(vm, 0)
+    if !python.text.is_str(vm, v) {
+        let shown = kept(vm, python.object.type_name(vm, v))
+        fail refuse(mut vm, [
+            b"descriptor '", name, b"' for 'str' objects doesn't apply to a '", shown, b"' object",
+        ])
+    }
+    v
+}
+
+/// The bytes of the str argument `v`, which `what` names in the error.
+priv fn str_arg(mut vm: python.Vm, v: python.Value, what: [u8]) -> python.Span fails { python.Error } {
+    if !python.text.is_str(vm, v) {
+        let shown = kept(vm, python.object.type_name(vm, v))
+        let gap: [u8] = if what.is_empty() { b"" } else { b" " }
+        fail refuse(mut vm, [what, gap, b"must be str, not ", shown])
+    }
+    python.text.slice(vm, v)
+}
+
+/// Whether the class of `v` takes `__str__` from `str` itself rather than from Python or
+/// from `object`, whose `__str__` reads `__repr__`.
+priv fn own_str(mut vm: python.Vm, v: python.Value) -> bool fails { python.Error } {
+    let cls = python.object.class_of(vm, v)
+    let .Some(found) = python.object.lookup_class(mut vm, cls, vm.name(.Str))? else { return true }
+    let .Some(own) = python.object.lookup_class(mut vm, vm.class(.Str), vm.name(.Str))? else { return false }
+    assert own.is_ref()
+    found == own
+}
+
+priv fn str_new(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    let cls = a.at(vm, 0)
+    if !python.object.is_class(vm, cls) || !python.object.is_subclass(vm, cls.as_ref(), vm.class(.Str)) {
+        fail vm.type_error(b"str.__new__(X): X is not a subtype of str")
+    }
+    if a.count() > 4 {
+        let n = python.dec(a.count() - 1)
+        fail refuse(mut vm, [b"str() takes at most 3 arguments (", n, b" given)"])
+    }
+    let x = if a.count() > 1 { a.at(vm, 1) } else { python.EMPTY }
+    let encoding = if a.count() > 2 { a.at(vm, 2) } else { python.EMPTY }
+    let errors = if a.count() > 3 { a.at(vm, 3) } else { python.EMPTY }
+    for i in 0..a.names.n {
+        let key = kept(vm, python.text.slice(vm, vm.heap.at(a.names, i)))
+        let v = vm.heap.at(a.kw, i)
+        if std.bytes.eq(key, b"object") {
+            x = v
+        } else if std.bytes.eq(key, b"encoding") {
+            encoding = v
+        } else if std.bytes.eq(key, b"errors") {
+            errors = v
+        } else {
+            fail refuse(mut vm, [b"str() got an unexpected keyword argument '", key, b"'"])
+        }
+    }
+    let r = python.EMPTY
+    if x == python.EMPTY {
+        r = python.text.new_str(mut vm, b"")?
+    } else if encoding != python.EMPTY || errors != python.EMPTY {
+        let args = vm.vals([
+            cls, x, if encoding == python.EMPTY { python.NONE } else { encoding },
+            if errors == python.EMPTY { python.NONE } else { errors },
+        ])
+        fail vm.prelude_tail(b"_str_decode", args)
+    } else if python.ops.native_str(mut vm, x)? is .Some(s) {
+        r = s
+    } else if python.text.is_str(vm, x) && own_str(mut vm, x)? {
+        // A subclass of str converts through its own `__str__`, which may override str's.
+        r = python.text.new_str_at(mut vm, python.text.slice(vm, x))?
+    } else {
+        let args = vm.vals([cls, x])
+        fail vm.prelude_tail(b"_str_slow", args)
+    }
+    python.nat_num.box_as(mut vm, cls.as_ref(), r)?
+}
+
+priv fn str_format(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    let v = str_self(mut vm, a, b"__format__")?
+    python.natives.method_arity(mut vm, a, b"__format__", 1, 1)?
+    let spec = a.at(vm, 1)
+    // An empty spec formats a subclass's instance through its own `__str__`.
+    if !python.text.is_exact_str(vm, v) && python.text.is_str(vm, spec) && python.text.slice(vm, spec).n == 0 {
+        let args = vm.vals([v])
+        fail vm.prelude_tail(b"str", args)
+    }
+    let wanted = kept(vm, str_arg(mut vm, spec, b"format spec")?)
+    let s = kept(vm, python.text.slice(vm, v))
+    python.text.format_str(mut vm, s, wanted)?
+}
+
+priv fn str_join(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    let sep = str_self(mut vm, a, b"join")?
+    python.natives.method_arity(mut vm, a, b"join", 1, 1)?
+    let it = a.at(vm, 1)
+    let .Some(items) = python.coll.iter_items(mut vm, it)? else {
+        let args = vm.vals([sep, it])
+        fail vm.prelude_tail(b"_str_join", args)
+    }
+    let between = items.n.saturating_sub(1).to_u64()
+    let total = python.text.slice(vm, sep).n.to_u64() * between
+    let chars = python.text.len(vm, sep).to_u64() * between
+    for i in 0..items.n {
+        let item = vm.heap.at(items, i)
+        if !python.text.is_str(vm, item) {
+            let shown = kept(vm, python.object.type_name(vm, item))
+            let at = python.dec(i.to_u64())
+            fail refuse(mut vm, [b"sequence item ", at, b": expected str instance, ", shown, b" found"])
+        }
+        total += python.text.slice(vm, item).n.to_u64()
+        chars += python.text.len(vm, item).to_u64()
+    }
+    if items.n == 1 && python.text.is_exact_str(vm, vm.heap.at(items, 0)) { return vm.heap.at(items, 0) }
+    // An empty result is the shared empty string. A result of one character is a new
+    // string, as CPython's join builds it.
+    if total == 0 { return python.text.new_str(mut vm, b"")? }
+    let cell = python.text.new_blank(mut vm, total, chars)?
+    let out = vm.heap.text(cell)
+    let gap = python.text.slice(vm, sep)
+    let at: u32 = 0
+    for i in 0..items.n {
+        if i > 0 {
+            vm.heap.copy_span(python.Span { at: out.at + at, n: gap.n }, gap)
+            at += gap.n
+        }
+        let s = python.text.slice(vm, vm.heap.at(items, i))
+        vm.heap.copy_span(python.Span { at: out.at + at, n: s.n }, s)
+        at += s.n
+    }
+    assert at.to_u64() == total
+    python.ref(cell)
+}
+
+// Searches.
+
+/// The byte range a search covers, and the characters before it.
+@derive(Copy)
+struct Bounds { start: u64, end: u64, cstart: i64 }
+
+/// A search bound: an int, clamped to `i64` as CPython clamps it to `Py_ssize_t`.
+priv fn bound_arg(mut vm: python.Vm, v: python.Value) -> i64 fails { python.Error } {
+    let x = python.ops.unbox(vm, v)
+    if python.num.to_i64(vm, x) is .Some(n) { return n }
+    if !python.num.is_int(vm, x) {
+        fail vm.type_error(b"slice indices must be integers or have an __index__ method")
+    }
+    assert !x.is_small()
+    if python.num.is_negative(vm, x) { std.i64.MIN } else { std.i64.MAX }
+}
+
+/// Byte bounds of the code point range `[start:end]` that find-like methods take from `pos`.
+priv fn search_bounds(
+    mut vm: python.Vm, a: python.call.Args, v: python.Value, pos: u64,
+) -> Option<Bounds> fails { python.Error } {
+    let n = python.text.len(vm, v).to_i64()
+    let sv = python.natives.opt(vm, a, pos, b"", python.NONE)
+    let ev = python.natives.opt(vm, a, pos + 1, b"", python.NONE)
+    let start = if sv == python.NONE { 0 } else { bound_arg(mut vm, sv)? }
+    let end = if ev == python.NONE { n } else { bound_arg(mut vm, ev)? }
+    if start < 0 { start = std.num.max(start + n, 0) }
+    if end < 0 { end = std.num.max(end + n, 0) }
+    end = std.num.min(end, n)
+    if start > n || end < start { return .None }
+    let bytes = vm.heap.view(python.text.slice(vm, v))
+    .Some(Bounds { start: byte_at(bytes, n, start), end: byte_at(bytes, n, end), cstart: start })
+}
+
+/// The offset of character `i` of `bytes`, which hold `n` characters. The ends of the string need
+/// no walk over its code points.
+priv fn byte_at(bytes: [u8], n: i64, i: i64) -> u64 {
+    if bytes.len() == n.to_u64() || i == 0 { return i.to_u64() }
+    if i == n { bytes.len() } else { python.text.offset_in(bytes, i.to_u32()) }
+}
+
+/// `find`, `rfind`, `index` and `rindex`.
+priv fn find(
+    mut vm: python.Vm, a: python.call.Args, name: [u8], reverse: bool, raise: bool,
+) -> python.Value fails { python.Error } {
+    let v = str_self(mut vm, a, name)?
+    python.natives.method_arity(mut vm, a, name, 1, 3)?
+    let sub = str_arg(mut vm, a.at(vm, 1), b"")?
+    if search_bounds(mut vm, a, v, 2)? is .Some(b) {
+        let bytes = vm.heap.view(python.text.slice(vm, v))
+        let needle = vm.heap.view(sub)
+        let at = if reverse {
+            python.search.find_last(bytes[b.start..b.end], needle).map({ move i => b.start + i })
+        } else {
+            python.text.find(bytes[0..b.end], needle, b.start)
+        }
+        if at is .Some(found) {
+            assert found >= b.start
+            // An ASCII string indexes characters by byte. Otherwise count only from the start.
+            if bytes.len() == python.text.len(vm, v).to_u64() { return python.int(found.to_i64()) }
+            return python.int(b.cstart + python.text.count_chars(bytes[b.start..found]).to_i64())
+        }
+    }
+    if raise { fail vm.raise_msg(.ValueError, b"substring not found") }
+    python.int(-1)
+}
+
+priv fn count(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    let v = str_self(mut vm, a, b"count")?
+    python.natives.method_arity(mut vm, a, b"count", 1, 3)?
+    let sub = str_arg(mut vm, a.at(vm, 1), b"")?
+    let .Some(b) = search_bounds(mut vm, a, v, 2)? else { return python.int(0) }
+    let bytes = vm.heap.view(python.text.slice(vm, v))[b.start..b.end]
+    let needle = vm.heap.view(sub)
+    if needle.is_empty() { return python.int(python.text.count_chars(bytes).to_i64() + 1) }
+    let n: i64 = 0
+    let i: u64 = 0
+    while python.text.find(bytes, needle, i) is .Some(at) {
+        n += 1
+        i = at + needle.len()
+    }
+    python.int(n)
+}
+
+/// `startswith`, or `endswith` when `end` is set.
+priv fn affix(
+    mut vm: python.Vm, a: python.call.Args, name: [u8], end: bool,
+) -> python.Value fails { python.Error } {
+    let v = str_self(mut vm, a, name)?
+    python.natives.method_arity(mut vm, a, name, 1, 3)?
+    let want = a.at(vm, 1)
+    let b = Bounds { start: 0, end: python.text.slice(vm, v).n.to_u64(), cstart: 0 }
+    if a.count() > 2 {
+        let .Some(given) = search_bounds(mut vm, a, v, 2)? else { return python.FALSE }
+        b = given
+    }
+    let span = python.text.slice(vm, v)
+    let within = python.Span { at: span.at + b.start.to_u32(), n: (b.end - b.start).to_u32() }
+    if want.is_ref() && vm.heap.kind(want.as_ref()) == .Tuple {
+        let items = python.object.tuple_items(vm, want.as_ref())
+        for i in 0..items.n {
+            let w = vm.heap.at(items, i)
+            if !python.text.is_str(vm, w) {
+                let shown = kept(vm, python.object.type_name(vm, w))
+                fail refuse(mut vm, [b"tuple for ", name, b" must only contain str, not ", shown])
+            }
+            if has_affix(vm, within, python.text.slice(vm, w), end) { return python.TRUE }
+        }
+        return python.FALSE
+    }
+    if !python.text.is_str(vm, want) {
+        let shown = kept(vm, python.object.type_name(vm, want))
+        fail refuse(mut vm, [name, b" first arg must be str or a tuple of str, not ", shown])
+    }
+    python.boolean(has_affix(vm, within, python.text.slice(vm, want), end))
+}
+
+priv fn has_affix(vm: python.Vm, s: python.Span, p: python.Span, end: bool) -> bool {
+    let bytes = vm.heap.view(s)
+    let part = vm.heap.view(p)
+    if end { std.bytes.ends_with(bytes, part) } else { std.bytes.starts_with(bytes, part) }
+}
+
+// bytes and bytearray
+
+priv fn bytes_repr(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    let v = a.at(vm, 0)
+    let is_array = v.is_ref() && vm.heap.kind(v.as_ref()) == .Bytearray
+    let b = python.text.Buf.init(vm)
+    // A subclass shows its own name, as CPython's tp_name.
+    if is_array {
+        b.add(vm.heap.view(python.object.type_name(vm, v)))
+        b.byte('(')
+    }
+    python.seq.write_bytes_repr(mut b, vm.heap.view(python.seq.bytes_of(vm, v)))?
+    if is_array { b.byte(')') }
+    b.to_str(mut vm)?
+}
 
 /// Runs the native at `id` among this file's entries.
 pub fn native(mut vm: python.Vm, id: u32, a: python.call.Args) -> python.Value fails { python.Error } {
-    fail python.natives.missing(mut vm, id, a)
+    match id {
+        0 => str_new(mut vm, a)?,
+        5 => str_format(mut vm, a)?,
+        13 | 14 | 15 | 16 | 17 | 18 => python.nat_num.compare_at(mut vm, a, id - 13)?,
+        19 => str_join(mut vm, a)?,
+        27 => find(mut vm, a, b"find", false, false)?,
+        28 => find(mut vm, a, b"rfind", true, false)?,
+        29 => find(mut vm, a, b"index", false, true)?,
+        30 => find(mut vm, a, b"rindex", true, true)?,
+        31 => count(mut vm, a)?,
+        32 => affix(mut vm, a, b"startswith", false)?,
+        33 => affix(mut vm, a, b"endswith", true)?,
+        63 | 64 | 90 => bytes_repr(mut vm, a)?,
+        73 | 74 | 75 | 76 | 77 | 78 => python.nat_num.compare_at(mut vm, a, id - 73)?,
+        _ => fail python.natives.missing(mut vm, id, a),
+    }
 }
 
 /// `fmt % args` for the common specs, or null to leave the rest to the prelude's `_percent`:
