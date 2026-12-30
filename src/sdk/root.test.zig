@@ -9166,3 +9166,78 @@ test "py: a call on a huge int charges for its size" {
         };
     }
 }
+
+test "py: a native charges for the text, bytes and items it passes over" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // Each loop but the first passes over most of a gigabyte or more, which the fuel must bound.
+    const view = try box.scope(.{ .limits = .{ .fuel = 1 << 20 } });
+    for ([_][]const u8{
+        "pass",
+        "s + 'b'",
+        "s.upper()",
+        "s.find('b')",
+        "s.rfind('b')",
+        "s.count('b')",
+        "'b' in s",
+        "s.isalpha()",
+        "s.isascii()",
+        "s.islower()",
+        "s.replace('b', 'c')",
+        "s.split('b')",
+        "s.partition('b')",
+        "s.strip('a')",
+        "s == q",
+        "s < q",
+        "s.startswith(q)",
+        "int(s, 9)",
+        "float(' ' + s)",
+        "b.find(1)",
+        "b.count(1)",
+        "1 in b",
+        "b == bytes(c)",
+        "b.startswith(b)",
+        "b.replace(b'1', b'')",
+        "-1 in l",
+        "l.count(-1)",
+        "l == k",
+        "t == u",
+        "hash(t)",
+        "l.insert(0, l.pop())",
+        "f'{1:500000}'",
+        "'%.99999f' % 1",
+        "l.append(l.pop(0))",
+        "l + l",
+        "d == e",
+        "x <= y",
+        "s[::-1]",
+        "('\u{e9}' * 99999)[::2]",
+        "gc.collect()",
+        "compile('a=1\\n' * 5000, '', 'exec')",
+    }) |call| {
+        var buf: [512]u8 = undefined;
+        const source = try std.fmt.bufPrint(&buf,
+            \\import gc
+            \\s = "a" * 250000; q = "a" * 249999 + "a"; b = c = bytes(250000)
+            \\l = list(range(20000)); k = l[:]; t = tuple(l); u = tuple(l)
+            \\d = dict.fromkeys(l); e = dict(d); x = set(l); y = set(l)
+            \\for i in range(5000):
+            \\    try: {s}
+            \\    except ValueError: pass
+        , .{call});
+        if (std.mem.eql(u8, call, "pass")) {
+            try expectPython(view.py, source, 0, "", "");
+            continue;
+        }
+        expectError(error.Limit, view.py.exec(source, .{})) catch |err| {
+            std.debug.print("{s} charged too little\n", .{call});
+            return err;
+        };
+    }
+    // A short text and a scan from match to match cost what they did.
+    try expectPython(box.py,
+        \\s = "word " * 200000; i = n = 0
+        \\while (i := s.find(" ", i) + 1): n += 1
+        \\print(n, sum(w in "a b c" for w in "abcd" * 1000))
+    , 0, "200000 3000\n", "");
+}

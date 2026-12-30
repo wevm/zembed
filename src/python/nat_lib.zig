@@ -399,6 +399,10 @@ fn getcwd(vm: *Vm, a: Args) Err!Value {
     return text.newStr(vm, vm.cwd);
 }
 
+/// The fuel of a collection a script asks for. It does not follow the live bytes, since those
+/// can differ with where earlier collections fell.
+const collect_cost = 1 << 14;
+
 /// `gc_collect()`: the first call asks the run loop for a collection, which reruns the call.
 /// The loop runs the queued finalizers before the rerun, so while a collection kept objects
 /// that the full queue could not take, and their finalizers can run, another one starts.
@@ -407,6 +411,7 @@ fn gcCollect(vm: *Vm, a: Args) Err!Value {
     if (vm.gc_requested) {
         if (vm.final_deferred and vm.final_len == 0 and !vm.finalizing) return error.NeedGc;
         vm.gc_requested = false;
+        try vm.charge(collect_cost);
         return .none;
     }
     vm.gc_requested = true;

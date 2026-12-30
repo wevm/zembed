@@ -45,6 +45,13 @@ pub fn compileSource(vm: *Vm, source: []const u8, filename: []const u8, eval: bo
     return compileMode(vm, source, filename, if (eval) .eval else .exec, false);
 }
 
+/// Charges for the compiler's work on `len` bytes of source. A short source costs nothing more
+/// than its instruction.
+pub fn chargeSource(vm: *Vm, len: usize) Err!void {
+    if (len < 1024) return;
+    try vm.charge(len * 8);
+}
+
 /// The modes of `compile`.
 pub const Mode = enum { exec, eval, single };
 

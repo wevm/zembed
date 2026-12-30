@@ -660,6 +660,7 @@ fn isAsciiSpace(c: u8) bool {
 
 /// Parses an integer literal as `int(text, base)` does. Returns null when it is malformed.
 pub fn parseInt(vm: *Vm, s0: []const u8, base0: u32) Err!?Value {
+    try vm.chargePass(s0.len);
     if (base0 == 10) if (smallDecimal(s0)) |n| if (Value.small(n)) |v| return v;
     var s = std.mem.trim(u8, s0, " \t\n\r\x0b\x0c");
     var negative = false;
@@ -1263,6 +1264,8 @@ pub fn roundFloat(vm: *Vm, x: f64, ndigits: i64) Err!f64 {
 
 /// Parses `float(text)`. Returns null when it is malformed.
 pub fn parseFloat(vm: *Vm, s0: []const u8) Err!?f64 {
+    // Rounding a long text reads its digits more than once.
+    try vm.chargePass(s0.len *| 8);
     const s = std.mem.trim(u8, s0, " \t\n\r\x0b\x0c");
     var i: usize = 0;
     var negative = false;
