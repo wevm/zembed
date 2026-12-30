@@ -67,11 +67,23 @@ priv fn count(data: [u8], shown: [bool; 5]) -> Counts {
     ] }
 }
 
-/// The runs of bytes other than blanks and line ends.
+/// The runs of bytes other than blanks and line ends, 32 bytes at a time. A run starts at a byte
+/// after a blank.
 priv fn count_words(s: [u8]) -> u64 {
     let n: u64 = 0
-    let inside = false
-    for c in s {
+    // Bit 0 holds whether the byte before is a blank.
+    let before: u32 = 1
+    let at: u64 = 0
+    while at + 32 <= s.len() {
+        let v = std.simd.u8x32.load(s, at)
+        let control = std.simd.boolx32.bitmask(v >= std.simd.u8x32.splat(9)) & std.simd.boolx32.bitmask(v <= std.simd.u8x32.splat(13))
+        let blank = std.simd.boolx32.bitmask(v == std.simd.u8x32.splat(' ')) | control
+        n += (~blank & ((blank & 0x7fff_ffff) << 1 | before)).popcount().to_u64()
+        before = blank >> 31
+        at += 32
+    }
+    let inside = before == 0
+    for c in s[at..] {
         let word = !shell.is_space(c)
         if word && !inside { n += 1 }
         inside = word
@@ -82,7 +94,14 @@ priv fn count_words(s: [u8]) -> u64 {
 /// The bytes that do not continue a UTF-8 sequence.
 priv fn count_chars(s: [u8]) -> u64 {
     let n: u64 = 0
-    for c in s { if c & 0xc0 != 0x80 { n += 1 } }
+    let at: u64 = 0
+    let top = std.simd.u8x32.splat(0xc0)
+    while at + 32 <= s.len() {
+        let v = std.simd.u8x32.load(s, at)
+        n += std.simd.boolx32.bitmask(v & top != std.simd.u8x32.splat(0x80)).popcount().to_u64()
+        at += 32
+    }
+    for c in s[at..] { if c & 0xc0 != 0x80 { n += 1 } }
     n
 }
 

@@ -263,8 +263,9 @@ pub fn replace_all(text: [u8], from: [u8], with: [u8]) -> Vec<u8> {
     out
 }
 
-/// Whether two texts of one length are equal without ASCII case.
+/// Whether two texts are equal without ASCII case.
 pub fn same_folded(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
     for i in 0..a.len() { if to_lower(a[i]) != to_lower(b[i]) { return false } }
     true
 }

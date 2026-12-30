@@ -427,9 +427,10 @@ priv fn push_text(mut out: Vec<u8>, move data: Vec<u8>) { if out.is_empty() { ou
 
 /// The first eight bytes of a line as a number that sorts as they do.
 priv fn head_rank(line: [u8]) -> u64 {
+    if line.len() >= 8 { return std.bytes.load_u64_be(line, 0) }
     let v: u64 = 0
-    let n = std.num.min(line.len(), 8)
-    for k in 0..n { v = v << 8 | line[k].to_u64() }
+    let n = line.len()
+    for c in line { v = v << 8 | c.to_u64() }
     if n == 0 { 0 } else { v << (64 - 8 * n) }
 }
 
@@ -437,6 +438,76 @@ priv fn head_rank(line: [u8]) -> u64 {
 priv fn number_rank(v: f64) -> u64 {
     let bits = (if v == 0.0 { 0.0 } else { v }).to_bits()
     if bits >> 63 != 0 { ~bits } else { bits | 1 << 63 }
+}
+
+/// Sorts `items` by their ranks, a byte at a time from the lowest, and keeps the order of equal
+/// ones. `spare` has the same length and holds each second pass. A byte that all ranks share costs
+/// no pass.
+priv fn radix_pass(mut items: [Line], mut spare: [Line]) {
+    let counts: [u32; 2048] = [0; 2048]
+    for l in items { for b in 0..8 { counts[b << 8 | l.rank >> (b << 3) & 255] += 1 } }
+    let moved = false
+    for b in 0..8 {
+        let sum: u32 = 0
+        let shared = false
+        for d in b << 8..(b + 1) << 8 {
+            let n = counts[d]
+            shared = shared || n.to_u64() == items.len()
+            counts[d] = sum
+            sum += n
+        }
+        if shared { continue }
+        if moved { scatter(spare, mut items, mut counts, b) } else { scatter(items, mut spare, mut counts, b) }
+        moved = !moved
+    }
+    if moved { for k in 0..items.len() { items[k] = spare[k] } }
+}
+
+/// Moves each item to the next place of its rank's byte `b`, which `counts` holds.
+priv fn scatter(from: [Line], mut to: [Line], mut counts: [u32; 2048], b: u64) {
+    let shift = b << 3
+    for l in from {
+        let d = b << 8 | l.rank >> shift & 255
+        to[counts[d]] = l
+        counts[d] += 1
+    }
+}
+
+/// A run of lines that share their first `offset` bytes.
+@derive(Copy)
+struct Run { start: u64, end: u64, offset: u64 }
+
+/// Sorts ranked lines. With `bytes`, a long run of lines that share a rank and go on past it is
+/// ranked again by its next eight bytes. A comparison sorts the other runs.
+priv fn radix_sort(mut lines: Vec<Line>, text: [u8], bytes: bool) {
+    let spare = lines.clone()
+    radix_pass(mut lines[..], mut spare[..])
+    let todo: Vec<Run> = [Run { start: 0, end: lines.len(), offset: 0 }]
+    while todo.try_pop() is .Some(r) {
+        let start = r.start
+        while start < r.end {
+            let end = start + 1
+            while end < r.end && lines[end].rank == lines[start].rank { end += 1 }
+            let offset = r.offset + 8
+            if end - start < 2 {} else if !bytes || end - start < 32 || ended(lines[start..end], offset) {
+                std.slice.sort_by(mut lines[start..end], |a, b| std.bytes.cmp(a.of(text), b.of(text)))
+            } else {
+                for k in start..end {
+                    let line = lines[k].of(text)
+                    lines[k].rank = head_rank(line[std.num.min(offset, line.len())..])
+                }
+                radix_pass(mut lines[start..end], mut spare[start..end])
+                todo.push(Run { start, end, offset })
+            }
+            start = end
+        }
+    }
+}
+
+/// Whether every line ends within its first `offset` bytes.
+priv fn ended(lines: [Line], offset: u64) -> bool {
+    for l in lines { if l.n.to_u64() > offset { return false } }
+    true
 }
 
 /// Sorts the lines. Whole lines sort by a rank and then by their bytes, and `-r` reverses that.
@@ -451,9 +522,7 @@ priv fn order_lines(mut lines: Vec<Line>, o: Options, text: [u8]) {
         let line = lines[k].of(text)
         lines[k].rank = if g.numeric { number_rank(numeric(line)) } else { head_rank(line) }
     }
-    std.slice.sort_by(mut lines, |a, b| {
-        if a.rank < b.rank { Ordering.Less } else if a.rank > b.rank { Ordering.Greater } else { std.bytes.cmp(a.of(text), b.of(text)) }
-    })
+    radix_sort(mut lines, text, !g.numeric)
     let n = lines.len()
     if g.reverse { for k in 0..n / 2 { std.slice.swap(mut lines, k, n - 1 - k) } }
 }
