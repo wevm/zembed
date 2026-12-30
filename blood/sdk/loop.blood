@@ -195,16 +195,22 @@ fn Event.named(e: Event, move operation: Vec<u8>) -> Event {
     }
 }
 
-/// Takes the root's events into the pass. A manual cell's messages charge nothing.
+/// Copies the root's events into the pass, since the cell's own state still lists them. A manual
+/// cell's messages charge nothing.
 fn Machine.gather(mut m: Machine) -> bool {
     let events = std.mem.replace(mut m.nodes[0].cell.current.events, [])
+    let whole = true
     for event in events {
         let operation: Vec<u8> = if event is .Call(call) { if call.timer_ms.is_none() { m.operation(0, call.id) } else { [] } } else { [] }
         m.pass.events.push(event.named(move operation))
         if event is .Message { .. } { continue }
-        if !m.take_event(0, event) { return false }
+        if !m.take_event(0, event) {
+            whole = false
+            break
+        }
     }
-    true
+    m.nodes[0].cell.current.events = move events
+    whole
 }
 
 /// Takes a manual child's events, of which only messages reach the pass.

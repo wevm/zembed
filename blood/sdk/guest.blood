@@ -171,7 +171,8 @@ fn Core.guest_described(mut c: Core, who: Caller, shape: Shape, name: [u8], d: s
     if name == b"readlink" {
         let reply = c.file(who, files.Request { op: .Readlink, path, output: .Within(4096) })?
         // The host reads the raw target, and a guest reads it as Node decodes it.
-        if shape.host { sdk.json.push_text(mut out, c.tree.data(reply)) } else { sdk.json.push_string(mut out, node_text(c.tree.data(reply))) }
+        let target = reply_bytes(c.tree, reply)
+        if shape.host { sdk.json.push_text(mut out, target) } else { sdk.json.push_string(mut out, node_text(target)) }
         return true
     }
     let op: files.Operation = if name == b"mkdtemp" { .Mkdtemp } else { .Stat }
@@ -299,7 +300,7 @@ fn Core.guest_text(mut c: Core, who: Caller, shape: Shape, name: [u8], d: sdk.js
         let count = u32_at(d, f[2], 4294967295)?
         let reply = c.file(who, files.Request { op: .Text, path, start, end: count, output: .Within(shape.size) })?
         let version = Version { machine: c.machine(), revision: reply.revision }
-        let data = c.tree.data(reply)
+        let data = reply_bytes(c.tree, reply)
         out.push_bytes("{\"file\":{\"path\":")
         sdk.json.push_text(mut out, c.tree.path(reply))
         out.push_bytes(",\"version\":\"")
@@ -424,7 +425,7 @@ enum Format { Glob, Names, Typed, Workspace }
 fn Core.push_list(mut c: Core, who: Caller, size: u32, path: [u8], format: Format, mut out: Vec<u8>) needs { Host, files.Host } fails { Error } {
     let op: files.Operation = if format == .Glob { .Glob } else { .List }
     let reply = c.file(who, files.Request { op, path, output: .Within(size) })?
-    let names = c.tree.data(reply).to_vec()
+    let names = reply_bytes(c.tree, reply)
     out.push('[')
     let from: u64 = 0
     let first = true

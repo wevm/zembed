@@ -91,7 +91,7 @@ fn Runtime.bind(rt: Runtime, mut c: Core, policy: u64, before: Option<u64>) -> [
         let record: Vec<u8> = []
         if before == .Some(i) {
             let found = files.landed(mut c.tree.overlays[i].upper)
-            if found is .Some(reply) { record = c.tree.overlays[i].upper.data(reply).to_vec() }
+            if found is .Some(reply) { record = reply_bytes(c.tree.overlays[i].upper, reply) }
             if record.len() != LANDED_BYTES { fail .StaleSnapshot }
         }
         let place = c.tree.overlays[i].lower
@@ -120,7 +120,7 @@ fn Runtime.landed(rt: Runtime, mut c: Core, policy: u64, binding: [u8; 32]) -> [
         for i in 0..c.overlay_paths.len() {
             let found = files.landed(mut c.tree.overlays[i].upper)
             let .Some(reply) = found else { continue }
-            let record = c.tree.overlays[i].upper.data(reply).to_vec()
+            let record = reply_bytes(c.tree.overlays[i].upper, reply)
             if record.len() != LANDED_BYTES { continue }
             if rt.bind(mut c, policy, .Some(i))? != binding { continue }
             let note: [u8; 32] = [0; 32]

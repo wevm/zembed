@@ -143,6 +143,7 @@ pub fn scope(view: u64, options: [u8], mut out: u64) -> i32 {
             .Ok(policy) => {
                 v.policy = policy
                 v.owner = false
+                v.rt.hold_view(policy)
                 box_view(move v, mut out)
             },
             .Err(e) => {
@@ -176,7 +177,10 @@ pub fn revoke(view: u64) {
 @export("zb_release")
 pub fn release(view: u64) {
     provide { std.Unsafe } { provide { Shim } {
-        if move std.hot.try_box_into_inner<View>(view) is .Some(v) { v.drop() }
+        if move std.hot.try_box_into_inner<View>(view) is .Some(v) {
+            if !v.owner { v.rt.drop_view(v.policy) }
+            v.drop()
+        }
     } }
 }
 

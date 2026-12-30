@@ -142,7 +142,7 @@ fn spare_of(previous: u64, v: View) -> Option<cell.Cell> needs { Shim } {
 fn spawned(v: View, image: cell.Image, source: [u8], options: [u8], move spare: Option<cell.Cell>) -> sdk.Cell needs { sdk.Host, files.Host } fails { sdk.Error } {
     let read = sdk.parse_spawn(options)?
     // No interpreter of scripts runs in this build.
-    if read.language != .Js { fail .Unsupported }
+    if read.language != .Js { fail .CapabilityDenied }
     v.rt.spawn(v.policy, image, source, move read.cell, move spare)?
 }
 

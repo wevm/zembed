@@ -198,11 +198,16 @@ fn lend_view(home: View, policy: u64) -> u64 needs { Shim } fails { sdk.Error } 
     let v = home.share()
     v.policy = policy
     v.owner = false
+    v.rt.hold_view(policy)
     let raw: u64 = 0
-    if box_view(move v, mut raw) != 0 { fail .OutOfMemory }
+    if box_view(move v, mut raw) != 0 {
+        home.rt.drop_view(policy)
+        fail .OutOfMemory
+    }
     let handle = Shim.handle(raw, home.host)
     if handle == 0 {
         if move std.hot.try_box_into_inner<View>(raw) is .Some(back) { back.drop() }
+        home.rt.drop_view(policy)
         fail .OutOfMemory
     }
     handle

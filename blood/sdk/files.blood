@@ -61,6 +61,13 @@ pub fn Core.file(mut c: Core, who: Caller, r: files.Request) -> files.Reply need
     }
 }
 
+/// The reply's bytes, whatever form the volume lends them in.
+fn reply_bytes(tree: files.Volume, reply: files.Reply) -> Vec<u8> {
+    let out: Vec<u8> = []
+    tree.append_data(reply, mut out)
+    out
+}
+
 /// A version of one of the runtime's files.
 @derive(Copy)
 pub struct Version { machine: [u8; 16] = [0; 16], revision: u32 = 0 }

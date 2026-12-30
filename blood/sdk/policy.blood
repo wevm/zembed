@@ -34,6 +34,8 @@ pub struct Policy {
     revoked: bool = false
     /// The run or the action that held the slot ended.
     gone: bool = false
+    /// The host's handles of the view. The slot takes no other policy while one lives.
+    handles: u32 = 0
     grants: Capabilities
     files: bool = false
     access: Access
@@ -68,14 +70,38 @@ fn Core.keep(mut c: Core, move p: Policy) -> u64 {
     c.policies.len() - 1
 }
 
-/// Ends the policy `id` and gives its slot back. Every view of it then reads as closed.
+/// Ends the policy `id`, whose views then read as closed but still name their grants. The slot
+/// goes back once the host holds no view of it.
 fn Core.forget(mut c: Core, id: u64) {
     let i = slot_of(id)
     assert c.policies[i].past.to_u64() == id >> 32
     c.policies[i].revoked = true
     c.policies[i].gone = true
+    c.recycle_slot(i)
+}
+
+fn Core.recycle_slot(mut c: Core, i: u64) {
+    if !c.policies[i].gone || c.policies[i].handles != 0 { return }
     c.policies[i].grants = Capabilities {}
     if c.policies[i].past < std.u32.MAX { c.spare.push(i.to_u32()) }
+}
+
+/// Counts one more handle of the view `id`, which must still hold its slot.
+pub fn Runtime.hold_view(rt: Runtime, id: u64) {
+    rt.core.with_mutex { mut c => {
+        assert c.policies[slot_of(id)].past.to_u64() == id >> 32
+        c.policies[slot_of(id)].handles += 1
+    } }
+}
+
+/// Gives back a handle that `hold_view` counted.
+pub fn Runtime.drop_view(rt: Runtime, id: u64) {
+    rt.core.with_mutex { mut c => {
+        let i = slot_of(id)
+        assert c.policies[i].past.to_u64() == id >> 32 && c.policies[i].handles != 0
+        c.policies[i].handles -= 1
+        c.recycle_slot(i)
+    } }
 }
 
 /// Naming `read` or `write` replaces both file lists. The others inherit when left out.
@@ -304,7 +330,7 @@ pub fn Runtime.capabilities(rt: Runtime, id: u64) -> Vec<u8> fails { Error } {
     let out: Vec<u8> = []
     let held = rt.core.with_mutex { mut c =>
         let p: view Policy = c.policies[slot_of(id)]
-        let same = p.past.to_u64() == id >> 32 && !p.gone
+        let same = p.past.to_u64() == id >> 32
         if same { p.grants.write(mut out) }
         same
     }
@@ -332,7 +358,7 @@ pub fn Runtime.refusal(rt: Runtime) -> Vec<u8> { rt.core.with_mutex { mut c => c
 pub fn Runtime.declarations(rt: Runtime, id: u64) -> Vec<u8> fails { Error } {
     let grants: Option<Capabilities> = rt.core.with_mutex { mut c =>
         let p: view Policy = c.policies[slot_of(id)]
-        if p.past.to_u64() == id >> 32 && !p.gone { .Some(p.grants.clone()) } else { .None }
+        if p.past.to_u64() == id >> 32 { .Some(p.grants.clone()) } else { .None }
     }
     let .Some(g) = grants else { fail .Closed }
     let held = sdk.declarations.Grants {
