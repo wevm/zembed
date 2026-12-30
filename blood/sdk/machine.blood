@@ -396,6 +396,9 @@ fn Machine.dispatch(mut m: Machine, i: u64, image: cell.Image) needs { Host, fil
     let nested = m.nodes[i].parent.is_some()
     let owner = m.looped && (!nested || m.nodes[i].cell.manual)
     let queued = std.mem.replace(mut m.nodes[i].queued, [])
+    // A waiting script holds up to half the cell's fuel, so the cell's next one starts when it ends
+    // and borrows from what is left, as if neither had waited.
+    let held: Vec<u32> = []
     for k in 0..queued.len() {
         let id = queued[k]
         let .Some(index) = m.nodes[i].cell.find(id) else { continue }
@@ -405,9 +408,23 @@ fn Machine.dispatch(mut m: Machine, i: u64, image: cell.Image) needs { Host, fil
             m.issue(number, id, .Timer, .Timer(delay))
             continue
         }
+        if owner && m.nodes[i].cell.manual && !m.nodes[i].cell.raw.is_empty() && id < FIRST_LEAF {
+            if script_language(call.tool) is .Some(language) {
+                if contains(m.nodes[i].job.grants.languages, language.name()) {
+                    m.keep_queue(i, held, queued, k + 1)
+                    if !m.rt.charge(m.nodes[i].job, call.input.len(), true) {
+                        m.nodes[i].job.stop = .Some(.Limited(.Operations))
+                        m.end(i)
+                        return
+                    }
+                    return m.nodes[i].cell.enter_script(index, language)?
+                }
+            }
+        }
         let .Some(route) = m.rt.route(m.nodes[i].job, call.tool) else {
             // A nested run cannot offer the host a grant it lost as a new tool.
-            if owner && nested && m.rt.route(m.nodes[0].job, call.tool) is .Some(_) {
+            let script = script_language(call.tool).is_some() && id < FIRST_LEAF
+            if owner && nested && (script || m.rt.route(m.nodes[0].job, call.tool) is .Some(_)) {
                 m.nodes[i].job.stop = .Some(.Denied(move call.tool))
                 m.end(i)
                 return
@@ -415,9 +432,13 @@ fn Machine.dispatch(mut m: Machine, i: u64, image: cell.Image) needs { Host, fil
             if owner || !m.nodes[i].job.session { continue }
             let text: Vec<u8> = b"Unknown tool: ".to_vec()
             text.push_bytes(call.tool)
-            m.keep_queue(i, queued, k + 1)
+            m.keep_queue(i, held, queued, k + 1)
             m.answer(i, id, .Message(move text))?
             return
+        }
+        if route is .Script(_) && m.nodes[i].cell.has_live() {
+            held.push(id)
+            continue
         }
         if owner && !m.admit(i, call) {
             m.end(i)
@@ -430,22 +451,31 @@ fn Machine.dispatch(mut m: Machine, i: u64, image: cell.Image) needs { Host, fil
                 true
             },
             .Exec => m.spawn(i, call, image)?,
-            .Script(_) => m.reply(i, id, refusal(.Unsupported))?,
+            .Script(language) => {
+                // The script enters the cell, so its calls and loads wait as the cell's.
+                if m.waits(i) {
+                    m.keep_queue(i, held, queued, k + 1)
+                    return m.nodes[i].cell.enter_script(index, language)?
+                }
+                m.interpret(i, call, language)?
+            },
             .Net => m.fetch(i, call)?,
             .Search => m.search(i, call)?,
             .Custom => m.tool(i, move call)?,
         }
         if settled {
-            m.keep_queue(i, queued, k + 1)
+            m.keep_queue(i, held, queued, k + 1)
             return
         }
     }
+    m.nodes[i].queued = move held
 }
 
-/// Puts back the calls from `from` on, ahead of those an answer queued.
-fn Machine.keep_queue(mut m: Machine, i: u64, queued: Vec<u32>, from: u64) {
+/// Puts back the calls from `from` on, ahead of those an answer queued and of the held ones.
+fn Machine.keep_queue(mut m: Machine, i: u64, held: Vec<u32>, queued: Vec<u32>, from: u64) {
     let rest: Vec<u32> = queued[from..].to_vec()
     rest.append_copy(m.nodes[i].queued)
+    rest.append_copy(held)
     m.nodes[i].queued = move rest
 }
 

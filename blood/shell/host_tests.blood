@@ -81,7 +81,7 @@ fn answer(call: HostCall) -> HostReply {
 }
 
 layer Answers: Commands {
-    fn run(call: HostCall) -> HostReply { answer(call) }
+    fn run(call: HostCall, mut volume: Vec<files.Volume>) -> HostReply { answer(call) }
 }
 
 fn host_holds(i: u64, steps: Option<u64>, extra: str) -> bool {

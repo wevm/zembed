@@ -118,8 +118,7 @@ pub fn status(c: *Ctx, args: []const Bytes) Error!u8 {
             o.untracked = false;
         } else if (!eq(arg, "--") and arg.len > 0 and arg[0] != '-') try o.paths.append(c.a, arg);
     }
-    var r = (try c.need()) orelse return 128;
-    if (r.work == null) return c.fatal("this operation must be run in a work tree", .{});
+    var r = (try c.needWork()) orelse return 128;
     assert(r.work != null);
     const lines = try statusLines(&r, &o);
     var out: std.ArrayList(u8) = .empty;
@@ -391,6 +390,10 @@ fn diffSides(c: *Ctx, r: *Repo, o: *const DiffOptions, names: []const Bytes) Err
             .sources = .{ .objects, .objects },
         };
     }
+    if (r.work == null and !o.cached) {
+        _ = c.fatal("this operation must be run in a work tree", .{});
+        return null;
+    }
     if (names.len == 1) {
         const oid = (try revs.resolve(r, names[0])) orelse return badRevision(c, names[0]);
         const old = try work.treeItems(r, oid);
@@ -400,10 +403,6 @@ fn diffSides(c: *Ctx, r: *Repo, o: *const DiffOptions, names: []const Bytes) Err
     }
     if (o.cached) {
         return .{ .old = try work.headItems(r), .new = idx, .sources = .{ .objects, .objects } };
-    }
-    if (r.work == null) {
-        _ = c.fatal("this operation must be run in a work tree", .{});
-        return null;
     }
     return .{ .old = idx, .new = try workItems(r, idx), .sources = .{ .objects, .work } };
 }
@@ -472,6 +471,9 @@ pub fn lsFiles(c: *Ctx, args: []const Bytes) Error!u8 {
         } else if (arg.len > 0 and arg[0] != '-') try paths.append(c.a, arg);
     }
     var r = (try c.need()) orelse return 128;
+    if (r.work == null and (others or modified or deleted)) {
+        return c.fatal("this operation must be run in a work tree", .{});
+    }
     const idx = try work.indexItems(c.a, try r.readIndex());
     const spec = try work.pathspec(&r, paths.items);
     var list: std.ArrayList(Bytes) = .empty;
@@ -544,7 +546,7 @@ pub fn grep(c: *Ctx, args: []const Bytes) Error!u8 {
     var o: GrepOptions = .{};
     try grepArgs(c, args, &o);
     const pattern = o.pattern orelse return c.fatal("no pattern given", .{});
-    var r = (try c.need()) orelse return 128;
+    var r = (try c.needWork()) orelse return 128;
     const source = if (o.fixed) try escapeFixed(
         c.a,
         pattern,

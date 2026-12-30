@@ -148,10 +148,12 @@ pub fn Shell.run_apart(mut sh: Shell, text: [u8], stdin: [u8]) -> Outcome needs 
     }
     let p = Process.new(c)
     while !p.advance(.None) {
-        let reply = match p.asks() { .Some(call) => Commands.run(call), .None => break }
+        let .Some(call) = std.mem.take(mut p.sh.k.call) else { break }
+        let reply = Commands.run(call, mut p.sh.k.volume)
         if reply.stopped { sh.k.stopped = true; break }
         p.answer(reply)
     }
+    if p.sh.k.stopped { sh.k.stopped = true }
     let r = p.result()
     sh.k.fuel = r.fuel_left
     if std.mem.take(mut r.volume) is .Some(v) { sh.k.volume.push(v) }

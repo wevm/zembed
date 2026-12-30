@@ -5864,9 +5864,7 @@ pub const Shell = struct {
             sh.program = if (sh.bare) "" else name;
             sh.bare = false;
             if (builtins.findRunner(base)) |r| return sh.runner(index, r, copy);
-            if (builtins.findTool(base)) |tool| {
-                return sh.finish(try sh.checkToolWrite(base, try tool(sh, copy)));
-            }
+            if (builtins.findTool(base)) |tool| return sh.runTool(index, tool, copy);
             return sh.utility(index, copy);
         }
         sh.reached(.path, shown, argv);
@@ -5937,13 +5935,7 @@ pub const Shell = struct {
             const runs = builtins.findRunner(name) != null or builtins.findTool(name) != null;
             if (runs or utils.stream(name)) sh.reached(.utility, name, argv);
             if (builtins.findRunner(name)) |r| return sh.runner(index, r, argv);
-            if (builtins.findTool(name)) |tool| {
-                assert(sh.parking == null);
-                const mark: u32 = @intCast(sh.temp.end_index);
-                const status = try tool(sh, argv);
-                if (sh.park(index, mark)) return;
-                return sh.finish(try sh.checkToolWrite(name, status));
-            }
+            if (builtins.findTool(name)) |tool| return sh.runTool(index, tool, argv);
             if (utils.stream(name)) return sh.utility(index, argv);
         }
         if (try sh.callHost(index, argv)) {
@@ -5952,6 +5944,16 @@ pub const Shell = struct {
         }
         sh.reached(.missing, name, argv);
         return sh.notFound(name);
+    }
+
+    /// Runs a tool until it ends or parks on a full or empty pipe.
+    fn runTool(sh: *Shell, index: u32, tool: builtins.Tool, argv: []const Bytes) Error!void {
+        assert(argv.len > 0);
+        assert(sh.parking == null);
+        const mark: u32 = @intCast(sh.temp.end_index);
+        const status = try tool(sh, argv);
+        if (sh.park(index, mark)) return;
+        return sh.finish(try sh.checkToolWrite(argv[0], status));
     }
 
     /// Reports a command PATH did not find and ends it with status 127. bash's

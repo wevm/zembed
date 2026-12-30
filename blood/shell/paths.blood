@@ -24,7 +24,13 @@ pub fn Shell.apply(mut sh: Shell, r: files.Request) -> files.Reply needs { Host 
     if sh.k.volume.is_empty() { fail .File(.Denied) }
     let cwd: [u8] = match sh.env.phys { .Some(p) => p[..], .None => sh.env.cwd[..] }
     let access = files.Access { cwd, read: sh.k.read[..], write: sh.k.write[..], anchor: sh.k.anchor[..] }
-    try { sh.k.volume[0].apply(access, r)? } catch { e => fail file_error(e) }
+    try { sh.k.volume[0].apply(access, r)? } catch { e => fail sh.refused(e) }
+}
+
+/// The failure of a file call, after which an owner that ended the run stops the shell.
+pub fn Shell.refused(mut sh: Shell, e: files.Error) -> Error needs { Host } {
+    if Commands.stopped() { sh.k.stopped = true }
+    file_error(e)
 }
 
 @inline

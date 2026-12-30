@@ -62,7 +62,14 @@ fn push_complement(mut out: Vec<js.unicode.Range>, ranges: [js.unicode.Range]) {
 fn normalize(mut list: Vec<js.unicode.Range>) {
     let sorted = true
     for i in 1..std.num.max(list.len(), 1) { sorted = sorted && list[i - 1].low <= list[i].low }
-    if !sorted { list.sort_by_key { r => r.low } }
+    if !sorted {
+        let keys: Vec<u64> = Vec.with_capacity(list.len())
+        for r in list { keys.push(r.low.to_u64() << 32 | r.high.to_u64()) }
+        js.sort.merge_runs(mut keys)
+        for i in 0..list.len() {
+            list[i] = js.unicode.Range { low: (keys[i] >> 32).to_u32(), high: (keys[i] & 0xFFFF_FFFF).to_u32() }
+        }
+    }
     let out: u64 = 0
     for i in 0..list.len() {
         let r = list[i]
@@ -188,7 +195,7 @@ fn string_order(a: [u32], b: [u32]) -> Ordering {
 
 /// Sorts the strings and drops duplicates.
 fn sort_strings(mut list: Vec<Vec<u32>>) {
-    list.sort_unstable_by { a, b => string_order(a, b) }
+    js.sort.heap_sort(mut list) { a, b => string_order(a, b) == .Less }
     let out: u64 = 0
     for i in 0..list.len() {
         if out > 0 && string_order(list[out - 1], list[i]) == .Equal { continue }

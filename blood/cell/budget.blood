@@ -70,6 +70,9 @@ pub fn Trees.at(t: Trees, id: Id) -> Node {
     n
 }
 
+/// Whether a cell of the node's tree runs a slice, which holds all of that cell's fuel.
+pub fn Trees.runs(t: Trees, id: Id) -> bool { t.nodes[t.at(id).root.raw.to_u64()].running }
+
 /// How many nodes hold a reference.
 pub fn Trees.live(t: Trees) -> u64 {
     let n: u64 = 0

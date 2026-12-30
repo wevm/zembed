@@ -131,8 +131,9 @@ pub fn bytesRepeat(vm: *Vm, a: Value, count: i64) Err!Value {
     const is_array = kindOf(vm, a) == .bytearray;
     const out = if (is_array) try newBytearray(vm, vm.class(.bytearray), "") else try newBytesLen(vm, total);
     if (is_array) try bytearrayReserve(vm, out.asRef(), total);
-    var none: [0]u8 = .{};
-    const d: []u8 = if (is_array) (if (total == 0) &none else vm.heap.data(vm.heap.field(out.asRef(), 1).asRef())) else vm.heap.data(out.asRef());
+    // Nothing repeated `count` times is nothing, and an empty bytearray has no data cell.
+    if (total == 0) return out;
+    const d = vm.heap.data(if (is_array) vm.heap.field(out.asRef(), 1).asRef() else out.asRef());
     const src = bytesOf(vm, a);
     var i: usize = 0;
     while (i < n) : (i += 1) @memcpy(d[i * unit .. (i + 1) * unit], src);

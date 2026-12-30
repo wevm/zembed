@@ -121,6 +121,7 @@ priv fn delete(mut sh: shell.Shell, mut f: Finder, at: Entry) -> bool needs { sh
     let r = files.Request { op: .Remove, path: full, start: if at.directory { 4 } else { 2 } }
     let access = files.Access { cwd: sh.env.cwd[..], read: sh.k.read[..], write: sh.k.write[..], anchor: sh.k.anchor[..] }
     let .Err(e) = try sh.k.volume[0].apply(access, r) else { return true }
+    let _ = sh.refused(e)
     let why: [u8] = if e is .NotEmpty { "Directory not empty" } else { "Permission denied" }
     complain(mut sh, ["cannot delete ‘", at.path[..], "’: ", why])
     f.status = 1

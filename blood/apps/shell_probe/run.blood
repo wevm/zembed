@@ -153,7 +153,7 @@ fn answer(call: shell.HostCall) -> shell.HostReply {
 }
 
 layer Answers: shell.Commands {
-    fn run(call: shell.HostCall) -> shell.HostReply { answer(call) }
+    fn run(call: shell.HostCall, mut volume: Vec<files.Volume>) -> shell.HostReply { answer(call) }
 }
 
 fn names(list: [[u8]]) -> Vec<Vec<u8>> {

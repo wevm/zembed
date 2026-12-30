@@ -1,13 +1,18 @@
 //! Writes `functions.txt`, the link order of the program `zembed-cell`: the functions that the
-//! bench's scripts and a session with tool calls enter, those of every run first. It needs Linux
-//! on x86-64 and a static program with symbols:
+//! bench's scripts and a session with tool calls enter, those of every run first. The mark `*`
+//! follows a function that takes a share of the time of a script or of a line of `natives.js`.
+//! `clang` beside this file compiles the others for size. A function that the present list marks
+//! keeps its mark, since it may be fast only for having one: record a second time on a program built
+//! with the new list. This needs Linux on x86-64 and static programs with symbols:
 //!
-//! (cd blood && blood build apps/zembed_cell --release --symbols \
-//!     --target x86_64-unknown-linux-musl -o /tmp/cell)
-//! zig run --dep cells -Mroot=blood/tools/order/order.zig -Mcells=bench/cells.zig -- /tmp/cell
+//! (cd blood && for app in zembed_cell cell_snap; do blood build apps/$app --release --symbols \
+//!     --target x86_64-unknown-linux-musl -o /tmp/$app; done)
+//! zig run --dep cells -Mroot=blood/tools/order/order.zig -Mcells=bench/cells.zig -- \
+//!     /tmp/zembed_cell /tmp/cell_snap
 //!
 //! Each function of the program starts with a breakpoint, which its first call removes, so a
-//! script runs at nearly its own speed. A sampling profiler misses what runs once.
+//! script runs at nearly its own speed. A sampling profiler misses what runs once, so it only
+//! sets the marks.
 const std = @import("std");
 const cells = @import("cells");
 const assert = std.debug.assert;
@@ -17,6 +22,13 @@ const output = "blood/tools/order/functions.txt";
 const breakpoint: u8 = 0xCC;
 /// Where `PTRACE_GETREGS` puts the instruction pointer on x86-64.
 const rip = 16;
+const sample_gap_ns = 50_000;
+/// How many samples a script takes at least, and the part of them that makes a function fast.
+const Sampling = struct { samples: u32, share: u32 };
+const bench: Sampling = .{ .samples = 10_000, .share = 1000 };
+/// The bench is what must not slow down. Elsewhere only the loops matter, which the compiler unrolls
+/// and turns into vectors for speed and not for size.
+const natives: Sampling = .{ .samples = 1000, .share = 50 };
 
 /// What the scripts leave out: stored values, a second cell in the same process, a yield, and tool
 /// calls in turn, at once and failed. The answers can wait in the input, since a cell numbers its
@@ -33,6 +45,16 @@ const session =
     \\
 ;
 
+/// What `cell-snap` writes to a snapshot and thaws, where the time goes to the heap's checks.
+const snapshot =
+    \\const data = []
+    \\for (let i = 0; i < 20000; i++) data.push({ i, s: 'item ' + i })
+    \\const names = new Map(data.map(x => [x.s, () => x.i]))
+    \\const v = await tools.wait(1)
+    \\text(data.length + names.size + v)
+;
+const scratch = "/tmp/zembed-order";
+
 const Function = struct {
     at: u64,
     name: []const u8,
@@ -42,6 +64,9 @@ const Function = struct {
     last: u32 = std.math.maxInt(u32),
     /// Its place among the first calls of all runs.
     place: u32 = 0,
+    /// The samples of the present script that found it, and whether some script made it fast.
+    found: u32 = 0,
+    fast: bool = false,
 
     fn before(_: void, a: Function, b: Function) bool {
         return a.at < b.at;
@@ -58,26 +83,54 @@ const Function = struct {
 pub fn main(init: std.process.Init) !void {
     const arena = init.arena.allocator();
     const args = try init.minimal.args.toSlice(arena);
-    if (args.len != 2) return error.InvalidArguments;
+    if (args.len != 3) return error.InvalidArguments;
+    const cell: Command = &.{ args[1], null };
     const image = try std.Io.Dir.cwd().readFileAlloc(init.io, args[1], arena, .unlimited);
     const functions = try symbols(arena, image);
     var place: u32 = 0;
     for (cells.scripts, 0..) |script, i| {
         const request = try std.fmt.allocPrint(arena, "{f}\n", .{std.json.fmt(.{ .id = "c0", .source = script.source }, .{})});
-        try trace(functions, args[1], request, @intCast(i), &place);
+        try trace(functions, cell, request, @intCast(i), &place);
+        try sample(functions, cell, request, bench);
         std.log.info("{s}", .{script.name});
     }
-    try trace(functions, args[1], session, cells.scripts.len, &place);
-
-    std.mem.sort(Function, functions, {}, Function.sooner);
-    var out: std.Io.Writer.Allocating = .init(arena);
-    var seen: std.StringHashMapUnmanaged(void) = .empty;
-    for (functions) |f| {
-        if (f.runs == 0) break;
-        const entry = try seen.getOrPut(arena, stem(f.name));
-        if (!entry.found_existing) try out.writer.print("{s}\n", .{stem(f.name)});
+    try trace(functions, cell, session, cells.scripts.len, &place);
+    try sample(functions, cell, session, bench);
+    const list = try std.Io.Dir.cwd().readFileAlloc(init.io, "blood/tools/order/natives.js", arena, .unlimited);
+    var scripts = std.mem.tokenizeScalar(u8, list, '\n');
+    while (scripts.next()) |source| {
+        if (std.mem.startsWith(u8, source, "//")) continue;
+        const request = try std.fmt.allocPrint(arena, "{f}\n", .{std.json.fmt(.{ .id = "c0", .source = source }, .{})});
+        try sample(functions, cell, request, natives);
     }
-    try std.Io.Dir.cwd().writeFile(init.io, .{ .sub_path = output, .data = out.written() });
+
+    const dir = std.Io.Dir.cwd();
+    try dir.writeFile(init.io, .{ .sub_path = scratch ++ ".js", .data = snapshot });
+    const others = try symbols(arena, try dir.readFileAlloc(init.io, args[2], arena, .unlimited));
+    try sample(others, &.{ args[2], "write", scratch ++ ".js", scratch ++ ".snap", null }, "", bench);
+    try sample(others, &.{ args[2], "resume", scratch ++ ".snap", null }, "", bench);
+
+    var fast: std.StringHashMapUnmanaged(void) = .empty;
+    const present = try dir.readFileAlloc(init.io, output, arena, .unlimited);
+    var lines = std.mem.tokenizeScalar(u8, present, '\n');
+    while (lines.next()) |line| {
+        if (std.mem.endsWith(u8, line, " *")) try fast.put(arena, line[0 .. line.len - 2], {});
+    }
+    // Functions that share a stem share its mark.
+    std.mem.sort(Function, functions, {}, Function.sooner);
+    const all = try std.mem.concat(arena, Function, &.{ functions, others });
+    for (all) |f| {
+        if (f.fast) try fast.put(arena, stem(f.name), {});
+    }
+    var out: std.Io.Writer.Allocating = .init(arena);
+    var listed: std.StringHashMapUnmanaged(void) = .empty;
+    for (all) |f| {
+        const name = stem(f.name);
+        if (f.runs == 0 and !fast.contains(name)) continue;
+        const entry = try listed.getOrPut(arena, name);
+        if (!entry.found_existing) try out.writer.print("{s}{s}\n", .{ name, if (fast.contains(name)) " *" else "" });
+    }
+    try dir.writeFile(init.io, .{ .sub_path = output, .data = out.written() });
 }
 
 /// A symbol without the hashes Blood ends it in, as `clang` beside this file reads one.
@@ -117,8 +170,11 @@ fn check(rc: usize) !usize {
     return rc;
 }
 
-/// Runs `request` on the program at `path` and counts run `index` for each function it enters.
-fn trace(functions: []Function, path: [:0]const u8, request: []const u8, index: u32, place: *u32) !void {
+/// A program's path, its arguments, and a null.
+const Command = [*:null]const ?[*:0]const u8;
+
+/// Starts `command` on the input `request` and leaves it stopped before its first instruction.
+fn start(command: Command, request: []const u8) !i32 {
     const input: i32 = @intCast(try check(linux.memfd_create("request", 0)));
     defer _ = linux.close(input);
     if (try check(linux.pwrite(input, request.ptr, request.len, 0)) != request.len) return error.ShortWrite;
@@ -130,11 +186,52 @@ fn trace(functions: []Function, path: [:0]const u8, request: []const u8, index: 
         _ = linux.dup2(input, 0);
         _ = linux.dup2(sink, 1);
         _ = linux.ptrace(linux.PTRACE.TRACEME, 0, 0, 0, 0);
-        _ = linux.execve(path, &.{ path, null }, &.{null});
+        _ = linux.execve(command[0].?, command, &.{null});
         linux.exit_group(127);
     }
     var status: i32 = 0;
     _ = try check(linux.waitpid(pid, &status, 0));
+    return pid;
+}
+
+/// Runs `command` on `request` until its runs hold enough samples, and marks the functions with a share of them.
+fn sample(functions: []Function, command: Command, request: []const u8, how: Sampling) !void {
+    for (functions) |*f| f.found = 0;
+    var total: u32 = 0;
+    while (total < how.samples) {
+        const pid = try start(command, request);
+        while (true) {
+            _ = try check(linux.ptrace(linux.PTRACE.CONT, pid, 0, 0, 0));
+            const gap: linux.timespec = .{ .sec = 0, .nsec = sample_gap_ns };
+            _ = linux.nanosleep(&gap, null);
+            // A program that has ended keeps its number until the wait below.
+            _ = try check(linux.kill(pid, .STOP));
+            var status: i32 = 0;
+            _ = try check(linux.waitpid(pid, &status, 0));
+            if (status & 0xFF != 0x7F) {
+                if (status != 0) return error.ScriptFailed;
+                break;
+            }
+            const names = around(functions, (try registersOf(pid))[rip]);
+            for (names) |*f| f.found += 1;
+            total += 1;
+        }
+    }
+    for (functions) |*f| {
+        if (f.found >= total / how.share) f.fast = true;
+    }
+}
+
+fn registersOf(pid: i32) ![27]u64 {
+    var registers: [27]u64 = undefined;
+    _ = try check(linux.ptrace(linux.PTRACE.GETREGS, pid, 0, @intFromPtr(&registers), 0));
+    return registers;
+}
+
+/// Runs `command` on `request` and counts run `index` for each function it enters.
+fn trace(functions: []Function, command: Command, request: []const u8, index: u32, place: *u32) !void {
+    const pid = try start(command, request);
+    var status: i32 = 0;
     var name: [32]u8 = undefined;
     const memory: i32 = @intCast(try check(linux.open(try std.fmt.bufPrintSentinel(&name, "/proc/{d}/mem", .{pid}, 0), .{ .ACCMODE = .RDWR }, 0)));
     defer _ = linux.close(memory);
@@ -154,8 +251,7 @@ fn trace(functions: []Function, path: [:0]const u8, request: []const u8, index: 
         signal = @intCast((status >> 8) & 0xFF);
         if (signal != @backingInt(linux.SIG.TRAP)) continue;
         signal = 0;
-        var registers: [27]u64 = undefined;
-        _ = try check(linux.ptrace(linux.PTRACE.GETREGS, pid, 0, @intFromPtr(&registers), 0));
+        var registers = try registersOf(pid);
         const names = at(functions, registers[rip] - 1);
         if (names.len == 0) return error.UnknownStop;
         _ = try check(linux.pwrite(memory, @ptrCast(&names[0].byte), 1, @intCast(names[0].at)));
@@ -170,6 +266,16 @@ fn trace(functions: []Function, path: [:0]const u8, request: []const u8, index: 
         place.* += 1;
     }
     if (status != 0) return error.ScriptFailed;
+}
+
+/// The functions whose code holds `address`.
+fn around(functions: []Function, address: u64) []Function {
+    const after = std.sort.upperBound(Function, functions, address, struct {
+        fn order(key: u64, f: Function) std.math.Order {
+            return std.math.order(key, f.at);
+        }
+    }.order);
+    return if (after == 0) functions[0..0] else at(functions, functions[after - 1].at);
 }
 
 /// The functions at `address`.

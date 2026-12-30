@@ -1,0 +1,151 @@
+// Shell scripts through the runtime: a cell that saves a checkpoint at each wait, a guest that
+// nests a script, and a script that cannot wait.
+namespace sdk
+
+const SCRIPT_TOOLS: str = r#"{"lite":true,"tools":[{"type":"javascript"},{"type":"sh"},{"type":"fs"},{"type":"tool","name":"web","actions":[{"name":"get"}]}]}"#
+
+const SCRIPT: str = r#"echo A >> log; x=$(pack one); web.get "$x" >> log
+for i in 1 2; do pack $i || echo "no $i" >> log; done; pack 3 < log; cat log"#
+
+/// The answer to the oldest call, which only the host settles.
+priv fn script_reply(call: Call) -> Delivery {
+    let twice = std.text.from_utf8_lossy(call.input).contains("\"2\"")
+    Delivery { id: call.id, value: if twice { b"{\"status\":3}".to_vec() } else { b"{\"status\":0,\"stdout\":\"ok\\n\"}".to_vec() } }
+}
+
+/// Drives a script's cell to its end, through a checkpoint at each wait when `resume` is set.
+priv fn script_trace(image: cell.Image, source: str, language: Interpreter, resume: bool) -> Vec<u8> needs { Host, files.Host } fails { Error } {
+    let rt = move loop_runtime(SCRIPT_TOOLS)?
+    let options = Spawn { id: .Some(b"s".to_vec()) }
+    let made = if language == .Js {
+        try rt.spawn(rt.root(), image, source, options, .None)
+    } else {
+        try rt.spawn_script(rt.root(), language, ScriptRequest { source: std.bytes.of_str(source) }, options, image)
+    }
+    rt.release()
+    let m = manual_machine(move made?)
+    let trace: Vec<u8> = []
+    let done = try script_steps(image, mut m, language, resume, mut trace)
+    m.release()
+    if done is .Err(e) { fail e }
+    trace
+}
+
+priv fn script_steps(image: cell.Image, mut m: Machine, language: Interpreter, resume: bool, mut trace: Vec<u8>) needs { Host, files.Host } fails { Error } {
+    for _ in 0..20 {
+        let progress = settle_all(image, mut m)?
+        trace.push_bytes(state_text(mut m))
+        trace.push('\n')
+        if progress == .Done { return m.push_result(mut trace)? }
+        let calls = m.pending_calls()
+        if calls.is_empty() { fail .Limited }
+        let reply = script_reply(calls[0])
+        if !resume {
+            m.resolve_call(reply.id, reply.value, .None)?
+            continue
+        }
+        let saved: Vec<u8> = []
+        m.checkpoint(image, mut saved)?
+        let rt = move loop_runtime(SCRIPT_TOOLS)?
+        let next = try rt.restore_checkpoint(rt.root(), language, image, saved, [reply])
+        rt.release()
+        let resumed = move next?
+        std.mem.swap(mut m, mut resumed)
+        resumed.release()
+    }
+    fail .Limited
+}
+
+priv fn scripted(source: str, language: Interpreter, resume: bool) -> Vec<u8> needs { realm.Linked } fails { Error } {
+    provide { Fixed, Absent } {
+        let remotes = Shared.new_mutex(Remotes {})
+        let done = provide { Served(remotes) } { lent { image => try script_trace(image, source, language, resume) } }
+        remotes.release_mutex()
+        done?
+    }
+}
+
+test "a script resumes from a checkpoint at each wait without repeating a file change" {
+    provide { realm.Linked } {
+        let whole = std.text.from_utf8_lossy(scripted(SCRIPT, .Sh, false)?)
+        std.test.assert_eq_str("trace", std.text.from_utf8_lossy(scripted(SCRIPT, .Sh, true)?), whole)
+        assert whole.contains("A\\nok\\nno 2\\n")
+    }
+}
+
+test "a guest's script waits as the guest's own call and resumes from a checkpoint" {
+    provide { realm.Linked } {
+        let source = r#"const r = await tools.sh.exec('echo B > log; pack 1; cat log; exit 4'); text(r)"#
+        let whole = std.text.from_utf8_lossy(scripted(source, .Js, false)?)
+        std.test.assert_eq_str("trace", std.text.from_utf8_lossy(scripted(source, .Js, true)?), whole)
+        assert whole.contains("ok\\\\nB")
+    }
+}
+
+priv fn quiet_text(image: cell.Image, source: str, closes: bool) -> Vec<u8> needs { Host, files.Host } fails { Error } {
+    let rt = move loop_runtime(SCRIPT_TOOLS)?
+    let started = try rt.begin_script(rt.root(), image, source)
+    if closes { rt.close() }
+    rt.release()
+    let s = move started?
+    let out: Vec<u8> = []
+    let done: Result<bool, Error> = .Ok(false)
+    while done == .Ok(false) { done = try s.step(mut out) }
+    s.release()
+    if done is .Err(e) { fail e }
+    out
+}
+
+test "a script that cannot wait runs in slices, and a close ends it" {
+    provide { realm.Linked, Fixed, Absent } {
+        let remotes = Shared.new_mutex(Remotes {})
+        let (ran, closed) = provide { Served(remotes) } {
+            lent { image => (try quiet_text(image, "seq 1 30000 | tail -n 1; nosuch", false), try quiet_text(image, "while :; do :; done", true)) }
+        }
+        remotes.release_mutex()
+        std.test.assert_eq_str("streams", std.text.from_utf8_lossy(ran?), r#"{"exitCode":127,"stderr":"sh: line 1: nosuch: command not found\n","stdout":"30000\n"}"#)
+        assert closed is .Err(.Closed)
+    }
+}
+
+/// Restores a script's checkpoint with one byte changed, for bytes across the whole record. Returns
+/// how many damaged ones a runtime took. Each of those waits on one call, as the whole one does.
+priv fn damaged(image: cell.Image) -> u64 needs { Host, files.Host } fails { Error } {
+    let rt = move loop_runtime(SCRIPT_TOOLS)?
+    let made = try rt.spawn_script(rt.root(), .Sh, ScriptRequest { source: std.bytes.of_str(SCRIPT) }, Spawn {}, image)
+    rt.release()
+    let m = manual_machine(move made?)
+    let saved: Vec<u8> = []
+    let done: Result<(), Error> = match try settle_all(image, mut m) {
+        .Ok(_) => try m.checkpoint(image, mut saved),
+        .Err(e) => .Err(e),
+    }
+    m.release()
+    done?
+    let taken: u64 = 0
+    let at: u64 = 0
+    while at < saved.len() - 32 {
+        let copy = saved.clone()
+        copy[at] = copy[at] ^ (1 << (at % 8)).to_u8()
+        let next = move loop_runtime(SCRIPT_TOOLS)?
+        let opened = try next.restore_checkpoint(next.root(), .Sh, image, resealed(copy), [])
+        next.release()
+        if move opened is .Ok(back) {
+            let resumed = move back
+            assert resumed.pending_calls().len() == 1
+            resumed.release()
+            taken += 1
+        }
+        at += 7
+    }
+    taken
+}
+
+test "a damaged checkpoint of a script fails or still waits on one call" {
+    provide { realm.Linked, Fixed, Absent } {
+        let remotes = Shared.new_mutex(Remotes {})
+        let taken = provide { Served(remotes) } { lent { image => try damaged(image) } }
+        remotes.release_mutex()
+        assert taken? > 0
+    }
+}

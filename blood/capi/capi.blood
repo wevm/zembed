@@ -136,7 +136,7 @@ fn check_setup(image: [u8]) needs { realm.Linked } fails { sdk.Error } {
 
 @export("zb_open")
 pub fn open(options: [u8], host: u64, serves: u32, slots: u32, mut out: u64) -> i32 {
-    provide { std.Unsafe } { provide { Shim, realm.Linked } {
+    provide { std.Unsafe } { provide { Shim, realm.Linked, pages.Sys } {
         let remotes = Shared.new_mutex(sdk.Remotes {})
         let made = provide { Program(host), Storage(host) } {
             provide { sdk.Served(remotes) } { try opened(options, host, serves, slots, remotes) }
@@ -178,7 +178,7 @@ fn opened(options: [u8], host: u64, serves: u32, slots: u32, remotes: Shared<Mut
 
 @export("zb_scope")
 pub fn scope(view: u64, options: [u8], mut out: u64) -> i32 {
-    provide { std.Unsafe } { provide { Shim, realm.Linked } {
+    provide { std.Unsafe } { provide { Shim, realm.Linked, pages.Sys } {
         let v = view_of(view)
         let made = provide { Program(v.host), Storage(v.host) } { provide { sdk.Served(v.remotes) } { try scoped(v, options) } }
         match made {
