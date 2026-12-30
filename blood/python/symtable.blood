@@ -869,10 +869,6 @@ priv fn Table.expr(mut t: Table, e: u32) fails { python.Error } {
                         b"assignment expression cannot rebind comprehension iteration variable '",
                         t.a.view(named.target), b"'",
                     ]))
-                    let text = t.a.text(python.cat([
-                        b"assignment expression cannot rebind comprehension iteration variable '",
-                        t.a.view(named.target), b"'",
-                    ]))
                     fail t.fail_(text, t.a.exprs[e].line)
                 }
                 inside = python.must(t.a.scopes[inside].parent)
