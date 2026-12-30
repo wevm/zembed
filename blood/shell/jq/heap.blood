@@ -1,0 +1,272 @@
+// Ports the values of src/shell/jq/json.zig at 540b43a6. Objects keep the order of their keys, and a
+// number keeps the text of its literal until arithmetic replaces it, as in jq 1.7.1.
+//
+// Every value is plain data. Its text, elements or members are a span of one of the lists of a `Heap`,
+// which only grow, so values share their parts and a copy of one is a copy of its span.
+namespace shell.jq
+
+@derive(Copy, Eq)
+struct Span { at: u32 = 0, n: u32 = 0 }
+
+@derive(Copy)
+enum Value {
+    Null
+    False
+    True
+    /// The text is empty unless a literal spells the number.
+    Number { f: f64, text: Span }
+    Text(Span)
+    Array(Span)
+    Object(Span)
+}
+
+@derive(Copy)
+struct Pair { key: Span, value: Value }
+
+/// Why a filter stops: an error that it can catch, or the end of the run.
+@derive(Copy)
+enum Stop {
+    Raise(Value)
+    Limit
+    Halt
+    /// The program uses a name that it lacks, and the message is written.
+    Unknown
+}
+
+struct Heap { bytes: Vec<u8> = [], values: Vec<Value> = [], pairs: Vec<Pair> = [] }
+
+/// The sizes of a heap, to which it can shrink again.
+@derive(Copy)
+struct Mark { bytes: u64, values: u64, pairs: u64 }
+
+@inline
+fn num(f: f64) -> Value { .Number { f, text: Span {} } }
+
+@inline
+fn count(n: u64) -> Value { num(n.to_f64()) }
+
+@inline
+fn flag(b: bool) -> Value { if b { .True } else { .False } }
+
+@inline
+fn Value.is_true(v: Value) -> bool { !(v is .Null | .False) }
+
+@inline
+fn Span.range(s: Span) -> (u64, u64) { (s.at.to_u64(), s.at.to_u64() + s.n.to_u64()) }
+
+/// The part `from..to` of a span.
+@inline
+fn Span.part(s: Span, from: u64, to: u64) -> Span { Span { at: s.at + from.to_u32(), n: (to - from).to_u32() } }
+
+@inline
+fn Heap.text(h: Heap, s: Span) -> [u8] from { h } { let (from, to) = s.range(); h.bytes[from..to] }
+
+@inline
+fn Heap.list(h: Heap, s: Span) -> [Value] from { h } { let (from, to) = s.range(); h.values[from..to] }
+
+@inline
+fn Heap.members(h: Heap, s: Span) -> [Pair] from { h } { let (from, to) = s.range(); h.pairs[from..to] }
+
+@inline
+priv fn span(from: u64, to: u64) -> Span fails { Stop } {
+    if to > 0xffff_ffff { fail .Limit }
+    Span { at: from.to_u32(), n: (to - from).to_u32() }
+}
+
+/// The bytes since `from` as a span.
+@inline
+fn Heap.since(h: Heap, from: u64) -> Span fails { Stop } { span(from, h.bytes.len())? }
+
+fn Heap.put(mut h: Heap, bytes: [u8]) -> Span fails { Stop } {
+    let from = h.bytes.len()
+    h.bytes.push_bytes(bytes)
+    span(from, h.bytes.len())?
+}
+
+fn Heap.put_text(mut h: Heap, bytes: [u8]) -> Value fails { Stop } { .Text(h.put(bytes)?) }
+
+fn Heap.put_list(mut h: Heap, values: [Value]) -> Span fails { Stop } {
+    let from = h.values.len()
+    for v in values { h.values.push(v) }
+    span(from, h.values.len())?
+}
+
+fn Heap.put_pairs(mut h: Heap, pairs: [Pair]) -> Span fails { Stop } {
+    let from = h.pairs.len()
+    for p in pairs { h.pairs.push(p) }
+    span(from, h.pairs.len())?
+}
+
+/// The text of `x` and then `y`. If `x` ends the heap, only `y` is copied.
+fn Heap.join_texts(mut h: Heap, x: Span, y: Span) -> Span fails { Stop } {
+    let from = x.at.to_u64()
+    if x.range().1 != h.bytes.len() { from = h.bytes.len(); h.copy_bytes(x) }
+    h.copy_bytes(y)
+    span(from, h.bytes.len())?
+}
+
+priv fn Heap.copy_bytes(mut h: Heap, s: Span) {
+    let end = h.bytes.len()
+    h.bytes.resize_u8(end + s.n.to_u64(), 0)
+    h.bytes.copy_within(end, s.at.to_u64(), s.n.to_u64())
+}
+
+/// The elements of `x` and then `y`. If `x` ends the heap, only `y` is copied.
+fn Heap.join_lists(mut h: Heap, x: Span, y: Span) -> Span fails { Stop } {
+    let from = x.at.to_u64()
+    if x.range().1 != h.values.len() {
+        from = h.values.len()
+        for i in x.range().0..x.range().1 { h.values.push(h.values[i]) }
+    }
+    for i in y.range().0..y.range().1 { h.values.push(h.values[i]) }
+    span(from, h.values.len())?
+}
+
+/// The members `x` with those of `y` in place of theirs or after them.
+fn Heap.join_members(mut h: Heap, x: Span, y: Span) -> Span fails { Stop } {
+    let out = x
+    if y.n > 1 {
+        // The copy is the last span, so each member below goes into it.
+        let from = h.pairs.len()
+        for i in x.range().0..x.range().1 { h.pairs.push(h.pairs[i]) }
+        out = span(from, h.pairs.len())?
+    }
+    for i in y.range().0..y.range().1 {
+        let p = h.pairs[i]
+        if y.n > 1 && h.find(out, h.text(p.key)) is .Some(k) { h.pairs[out.at.to_u64() + k].value = p.value } else { out = h.with_member(out, p.key, p.value)? }
+    }
+    out
+}
+
+/// The index of the first member with a key.
+fn Heap.find(h: Heap, s: Span, key: [u8]) -> Option<u64> {
+    let (from, to) = s.range()
+    for i in from..to { if h.pairs[i].key.n.to_u64() == key.len() && h.text(h.pairs[i].key) == key { return .Some(i - from) } }
+    .None
+}
+
+/// The value of a key.
+fn Heap.get(h: Heap, s: Span, key: [u8]) -> Option<Value> {
+    if h.find(s, key) is .Some(i) { .Some(h.pairs[s.at.to_u64() + i].value) } else { .None }
+}
+
+/// The members with `key` set to `value`.
+fn Heap.with_member(mut h: Heap, s: Span, key: Span, value: Value) -> Span fails { Stop } {
+    let found = h.find(s, h.text(key))
+    if found is .None && s.range().1 == h.pairs.len() {
+        h.pairs.push(Pair { key, value })
+        return span(s.at.to_u64(), h.pairs.len())?
+    }
+    let from = h.pairs.len()
+    for i in s.range().0..s.range().1 { h.pairs.push(h.pairs[i]) }
+    if found is .Some(k) { h.pairs[from + k].value = value } else { h.pairs.push(Pair { key, value }) }
+    span(from, h.pairs.len())?
+}
+
+fn Heap.mark(h: Heap) -> Mark { Mark { bytes: h.bytes.len(), values: h.values.len(), pairs: h.pairs.len() } }
+
+/// Drops what the heap got since a mark.
+fn Heap.shrink(mut h: Heap, m: Mark) {
+    h.bytes.truncate(m.bytes)
+    h.values.truncate(m.values)
+    h.pairs.truncate(m.pairs)
+}
+
+/// The error whose message is `parts`.
+@cold
+fn Heap.raise(mut h: Heap, parts: [[u8]]) -> Stop {
+    let text = try h.put_text(shell.concat(parts))
+    if text is .Ok(v) { .Raise(v) } else { .Limit }
+}
+
+/// jq's name for the type of a value.
+fn type_name(v: Value) -> str {
+    match v {
+        .Null => "null"
+        .False | .True => "boolean"
+        .Number { .. } => "number"
+        .Text(_) => "string"
+        .Array(_) => "array"
+        .Object(_) => "object"
+    }
+}
+
+/// The place of a value's type in the order of types.
+fn type_order(v: Value) -> u32 {
+    match v {
+        .Null => 0
+        .False => 1
+        .True => 2
+        .Number { .. } => 3
+        .Text(_) => 4
+        .Array(_) => 5
+        .Object(_) => 6
+    }
+}
+
+/// The indexes of members in the order of their keys.
+fn Heap.sorted_keys(h: Heap, s: Span) -> Vec<u32> {
+    let out: Vec<u32> = Vec.with_capacity(s.n.to_u64())
+    for i in 0..s.n { out.push(i) }
+    let members = h.members(s)
+    out.sort_by({ x, y => std.bytes.cmp(h.text(members[x].key), h.text(members[y].key)) })
+    out
+}
+
+/// The order of two values when neither holds others.
+@inline
+priv fn Heap.scalar_order(h: Heap, x: Value, y: Value) -> Option<std.Ordering> {
+    let (tx, ty) = (type_order(x), type_order(y))
+    if tx != ty { return .Some(if tx < ty { .Less } else { .Greater }) }
+    match (x, y) {
+        (.Number { f: a, .. }, .Number { f: b, .. }) => .Some(if a < b { .Less } else if a > b { .Greater } else { .Equal })
+        (.Text(a), .Text(b)) => .Some(std.bytes.cmp(h.text(a), h.text(b)))
+        (.Array(_), _) | (.Object(_), _) => .None
+        _ => .Some(.Equal)
+    }
+}
+
+priv enum Task { Values(Value, Value), Sizes(u32, u32) }
+
+/// Orders two values as jq sorts them: by type, arrays by their elements, and objects by their sorted
+/// keys and then their values.
+fn Heap.compare(h: Heap, x: Value, y: Value) -> std.Ordering {
+    if h.scalar_order(x, y) is .Some(order) { return order }
+    let stack: Vec<Task> = [.Values(x, y)]
+    while stack.try_pop() is .Some(task) {
+        match task {
+            .Sizes(a, b) => if a != b { return if a < b { .Less } else { .Greater } }
+            .Values(.Array(a), .Array(b)) => {
+                let (xs, ys) = (h.list(a), h.list(b))
+                let shared = std.num.min(xs.len(), ys.len())
+                let k: u64 = 0
+                // The first elements often decide, and need no task.
+                while k < shared {
+                    let .Some(order) = h.scalar_order(xs[k], ys[k]) else { break }
+                    if order != .Equal { return order }
+                    k += 1
+                }
+                stack.push(.Sizes(a.n, b.n))
+                for i in 0..shared - k { stack.push(.Values(xs[shared - 1 - i], ys[shared - 1 - i])) }
+            }
+            .Values(.Object(a), .Object(b)) => {
+                let (xs, ys) = (h.members(a), h.members(b))
+                let (p, q) = (h.sorted_keys(a), h.sorted_keys(b))
+                for k in 0..std.num.min(p.len(), q.len()) {
+                    let order = std.bytes.cmp(h.text(xs[p[k]].key), h.text(ys[q[k]].key))
+                    if order != .Equal { return order }
+                }
+                if a.n != b.n { return if a.n < b.n { .Less } else { .Greater } }
+                for i in 0..p.len() {
+                    let k = p.len() - 1 - i
+                    stack.push(.Values(xs[p[k]].value, ys[q[k]].value))
+                }
+            }
+            .Values(a, b) => if h.scalar_order(a, b) is .Some(order) && order != .Equal { return order }
+        }
+    }
+    .Equal
+}
+
+@inline
+fn Heap.equal(h: Heap, x: Value, y: Value) -> bool { h.compare(x, y) == .Equal }

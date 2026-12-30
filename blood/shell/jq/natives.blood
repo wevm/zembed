@@ -1,0 +1,390 @@
+// Ports the operators and the paths of src/shell/jq/natives.zig at 540b43a6, as jq 1.7.1 defines them
+// (src/builtin.c). Nested values are walked with stacks in place of recursion.
+namespace shell.jq
+
+/// The most rounds that a nested merge or check takes.
+const MAX_ROUNDS: u64 = 1 << 24
+
+fn Heap.to_text(mut h: Heap, v: Value) -> Value fails { Stop } {
+    if v is .Text(_) { return v }
+    h.put_text(h.json(v))?
+}
+
+/// Applies a comparison or an arithmetic operator.
+fn Heap.operate(mut h: Heap, op: Tag, x: Value, y: Value) -> Value fails { Stop } {
+    match op {
+        .Eq => flag(h.compare(x, y) == .Equal)
+        .Ne => flag(h.compare(x, y) != .Equal)
+        .Lt => flag(h.compare(x, y) == .Less)
+        .Le => flag(h.compare(x, y) != .Greater)
+        .Gt => flag(h.compare(x, y) == .Greater)
+        .Ge => flag(h.compare(x, y) != .Less)
+        .Plus => h.add(x, y)?
+        .Minus => h.subtract(x, y)?
+        .Star => h.multiply(x, y)?
+        _ => h.divide(op, x, y)?
+    }
+}
+
+@cold
+priv fn Heap.refuse(mut h: Heap, x: Value, y: Value, why: str) -> Stop {
+    h.raise([type_name(x), " (", h.brief(x), ") and ", type_name(y), " (", h.brief(y), ") cannot be ", why])
+}
+
+priv fn Heap.add(mut h: Heap, x: Value, y: Value) -> Value fails { Stop } {
+    match (x, y) {
+        (.Null, _) => y
+        (_, .Null) => x
+        (.Number { f: a, .. }, .Number { f: b, .. }) => num(a + b)
+        (.Text(a), .Text(b)) => .Text(h.join_texts(a, b)?)
+        (.Array(a), .Array(b)) => .Array(h.join_lists(a, b)?)
+        (.Object(a), .Object(b)) => .Object(h.join_members(a, b)?)
+        _ => fail h.refuse(x, y, "added")
+    }
+}
+
+priv fn Heap.subtract(mut h: Heap, x: Value, y: Value) -> Value fails { Stop } {
+    match (x, y) {
+        (.Number { f: a, .. }, .Number { f: b, .. }) => num(a - b)
+        (.Array(a), .Array(b)) => {
+            let out: Vec<Value> = []
+            for e in h.list(a) {
+                let is_dropped = false
+                for r in h.list(b) { if h.equal(e, r) { is_dropped = true; break } }
+                if !is_dropped { out.push(e) }
+            }
+            .Array(h.put_list(out)?)
+        }
+        _ => fail h.refuse(x, y, "subtracted")
+    }
+}
+
+priv fn Heap.multiply(mut h: Heap, x: Value, y: Value) -> Value fails { Stop } {
+    match (x, y) {
+        (.Number { f: a, .. }, .Number { f: b, .. }) => num(a * b)
+        (.Text(s), .Number { f: n, .. }) | (.Number { f: n, .. }, .Text(s)) => {
+            if n <= 0.0 { return .Null }
+            let times = n.ceil().min(MAX_ROUNDS.to_f64()).to_u64()
+            let from = h.bytes.len()
+            if from + times * s.n.to_u64() > 0xffff_ffff { fail .Limit }
+            let piece = h.text(s).to_vec()
+            for _ in 0..times { h.bytes.push_bytes(piece) }
+            .Text(h.since(from)?)
+        }
+        (.Object(a), .Object(b)) => .Object(h.merge(a, b)?)
+        _ => fail h.refuse(x, y, "multiplied")
+    }
+}
+
+@derive(Copy)
+priv struct Level { members: Span, from: Span, at: u32 = 0, key: Span = Span {} }
+
+/// Merges objects and the objects in them, as `*` does.
+priv fn Heap.merge(mut h: Heap, x: Span, y: Span) -> Span fails { Stop } {
+    let stack: Vec<Level> = [Level { members: x, from: y }]
+    for _ in 0..MAX_ROUNDS {
+        let k = stack.len() - 1
+        let top = stack[k]
+        if top.at == top.from.n {
+            stack.truncate(k)
+            if k == 0 { return top.members }
+            stack[k - 1].members = h.with_member(stack[k - 1].members, top.key, .Object(top.members))?
+            continue
+        }
+        let p = h.pairs[top.from.at + top.at]
+        stack[k].at += 1
+        if p.value is .Object(inner) && h.get(top.members, h.text(p.key)) is .Some(.Object(old)) {
+            stack.push(Level { members: old, from: inner, key: p.key })
+            continue
+        }
+        stack[k].members = h.with_member(top.members, p.key, p.value)?
+    }
+    fail .Limit
+}
+
+priv fn Heap.divide(mut h: Heap, op: Tag, x: Value, y: Value) -> Value fails { Stop } {
+    let by_zero = "divided because the divisor is zero"
+    match (x, y) {
+        (.Number { f: a, .. }, .Number { f: b, .. }) => {
+            if op == .Slash {
+                if b == 0.0 { fail h.refuse(x, y, by_zero) }
+                return num(a / b)
+            }
+            let divisor = to_int(b).abs()
+            if divisor == 0 { fail h.refuse(x, y, by_zero) }
+            num((to_int(a) % divisor).to_f64())
+        }
+        (.Text(a), .Text(b)) if op == .Slash => .Array(h.split(a, b)?)
+        _ => fail h.refuse(x, y, "divided")
+    }
+}
+
+/// The whole part of a number, within the range of 64 bits.
+fn to_int(f: f64) -> i64 { if f.is_nan() { 0 } else { f.trunc().max(-9.2e18).min(9.2e18).to_i64() } }
+
+/// Whether a key is the `{"start": ..., "end": ...}` of a slice, and its bounds.
+priv fn Heap.slice_of(h: Heap, key: Value) -> Option<(Value, Value)> {
+    let .Object(s) = key else { return .None }
+    if s.n != 2 || h.text(h.pairs[s.at].key) != b"start" { return .None }
+    .Some((h.pairs[s.at].value, h.pairs[s.at + 1].value))
+}
+
+/// The value that `.[key]` returns for a string, a number, a slice, or an array to search for.
+fn Heap.index(mut h: Heap, target: Value, key: Value) -> Value fails { Stop } {
+    match (target, key) {
+        (.Object(s), .Text(k)) => return h.get(s, h.text(k)) ?? .Null
+        (.Array(s), .Number { f, .. }) => {
+            let k = to_int(f.floor())
+            if k < 0 { k += s.n.to_i64() }
+            return if k < 0 || k >= s.n.to_i64() { .Null } else { h.list(s)[k.to_u64()] }
+        }
+        (.Null, .Text(_) | .Number { .. } | .Null) => return .Null
+        (.Array(s), .Array(part)) => return h.places(s, part)?
+        _ => {}
+    }
+    if h.slice_of(key) is .Some((from, to)) { return h.slice(target, from, to)? }
+    if key is .Text(k) { fail h.raise(["Cannot index ", type_name(target), " with \"", h.text(k).to_vec(), "\""]) }
+    fail h.raise(["Cannot index ", type_name(target), " with ", type_name(key)])
+}
+
+/// The places where the elements `part` follow each other in a list.
+fn Heap.places(mut h: Heap, s: Span, part: Span) -> Value fails { Stop } {
+    if part.n == 0 { return .Null }
+    let out: Vec<Value> = []
+    let (xs, ys) = (h.list(s), h.list(part))
+    let k: u64 = 0
+    while k + ys.len() <= xs.len() {
+        let j: u64 = 0
+        while j < ys.len() && h.equal(xs[k + j], ys[j]) { j += 1 }
+        if j == ys.len() { out.push(count(k)) }
+        k += 1
+    }
+    .Array(h.put_list(out)?)
+}
+
+/// The bounds of a slice of `n` parts. A negative one counts from the end.
+priv fn bounds(n: u64, from: Value, to: Value) -> (u64, u64) {
+    let size = n.to_f64()
+    let lo = if from is .Number { f, .. } { f.floor() } else { 0.0 }
+    let hi = if to is .Number { f, .. } { f.ceil() } else { size }
+    if lo < 0.0 { lo += size }
+    if hi < 0.0 { hi += size }
+    // A NaN is the upper bound, as in Zig's clamp.
+    let low = if lo < 0.0 { 0u64 } else if lo < size { lo.to_u64() } else { n }
+    let high = if hi < 0.0 { 0u64 } else if hi < size { hi.to_u64() } else { n }
+    (low, std.num.max(low, high))
+}
+
+priv fn Heap.slice(mut h: Heap, target: Value, from: Value, to: Value) -> Value fails { Stop } {
+    if !(from is .Null | .Number { .. }) || !(to is .Null | .Number { .. }) {
+        fail h.raise(["Start and end indices of an array slice must be numbers"])
+    }
+    match target {
+        .Null => .Null
+        .Array(s) => { let (lo, hi) = bounds(s.n.to_u64(), from, to); .Array(s.part(lo, hi)) }
+        .Text(s) => {
+            let text = h.text(s)
+            let (lo, hi) = bounds(shell.awk.char_count(text), from, to)
+            let start = shell.awk.char_offset(text, lo)
+            .Text(s.part(start, start + shell.awk.char_offset(text[start..], hi - lo)))
+        }
+        _ => fail h.raise(["Cannot index ", type_name(target), " with object"])
+    }
+}
+
+/// The value at a path, or null where one is missing.
+fn Heap.get_path(mut h: Heap, v: Value, path: Span) -> Value fails { Stop } {
+    let at = v
+    for i in 0..path.n {
+        if at is .Null { return .Null }
+        at = h.index(at, h.values[path.at + i])?
+    }
+    at
+}
+
+/// `v` with the value at a path replaced. Containers that are missing appear.
+fn Heap.set_path(mut h: Heap, v: Value, path: Span, new: Value) -> Value fails { Stop } {
+    let parents: Vec<Value> = []
+    let at = v
+    for i in 0..path.n { parents.push(at); at = h.index(at, h.values[path.at + i])? }
+    let value = new
+    for i in 0..path.n {
+        let k = path.n - 1 - i
+        value = h.set(parents[k], h.values[path.at + k], value)?
+    }
+    value
+}
+
+/// A container with the value of one key replaced.
+priv fn Heap.set(mut h: Heap, container: Value, key: Value, v: Value) -> Value fails { Stop } {
+    match key {
+        .Text(k) => {
+            let members = match container {
+                .Object(s) => s
+                .Null => Span {}
+                _ => fail h.raise(["Cannot index ", type_name(container), " with \"", h.text(k).to_vec(), "\""])
+            }
+            .Object(h.with_member(members, k, v)?)
+        }
+        .Number { f, .. } => {
+            let s = match container {
+                .Array(s) => s
+                .Null => Span {}
+                _ => fail h.raise(["Cannot index ", type_name(container), " with number"])
+            }
+            let i = to_int(f.floor())
+            if i < 0 { i += s.n.to_i64() }
+            if i < 0 { fail h.raise(["Out of bounds negative array index"]) }
+            if i > MAX_ROUNDS.to_i64() { fail h.raise(["Array index too large"]) }
+            let from = h.values.len()
+            let old = h.join_lists(Span { at: from.to_u32() }, s)?
+            while h.values.len() - from <= i.to_u64() { h.values.push(.Null) }
+            h.values[from + i.to_u64()] = v
+            .Array(Span { at: old.at, n: (h.values.len() - from).to_u32() })
+        }
+        .Object(_) if container is .Array(_) | .Null => {
+            let s = if container is .Array(s) { s } else { Span {} }
+            let (from, to) = h.slice_of(key) ?? (.Null, .Null)
+            let (lo, hi) = bounds(s.n.to_u64(), from, to)
+            let .Array(new) = v else { fail h.raise(["A slice of an array can only be assigned another array"]) }
+            .Array(h.splice(s, lo, hi, new)?)
+        }
+        _ => fail h.raise(["Invalid path component"])
+    }
+}
+
+/// A list with `new` in place of its elements `lo..hi`.
+priv fn Heap.splice(mut h: Heap, s: Span, lo: u64, hi: u64, new: Span) -> Span fails { Stop } {
+    let from = h.values.len().to_u32()
+    let start = h.join_lists(Span { at: from }, s.part(0, lo))?
+    let middle = h.join_lists(Span { at: from, n: start.n }, new)?
+    h.join_lists(Span { at: from, n: middle.n }, s.part(hi, s.n.to_u64()))?
+}
+
+/// Deletes the values at each path, the last in jq's order first.
+fn Heap.delete_paths(mut h: Heap, v: Value, paths: Span) -> Value fails { Stop } {
+    let sorted = h.list(paths).to_vec()
+    sorted.sort_by({ x, y => h.compare(y, x) })
+    let at = v
+    for p in sorted {
+        let .Array(path) = p else { fail h.raise(["Path must be specified as an array"]) }
+        at = h.delete_path(at, path)?
+    }
+    at
+}
+
+priv fn Heap.delete_path(mut h: Heap, v: Value, path: Span) -> Value fails { Stop } {
+    if path.n == 0 { return .Null }
+    let above = Span { at: path.at, n: path.n - 1 }
+    let parent = h.get_path(v, above)?
+    let key = h.values[path.at + path.n - 1]
+    let changed: Value = match parent {
+        .Null => return v
+        .Object(s) => {
+            let .Text(k) = key else { fail h.raise(["Cannot delete field at index of object"]) }
+            let out: Vec<Pair> = []
+            for p in h.members(s) { if h.text(p.key) != h.text(k) { out.push(p) } }
+            Value.Object(h.put_pairs(out)?)
+        }
+        .Array(s) => match key {
+            .Object(_) => {
+                let (from, to) = h.slice_of(key) ?? (.Null, .Null)
+                let (lo, hi) = bounds(s.n.to_u64(), from, to)
+                .Array(h.splice(s, lo, hi, Span {})?)
+            }
+            .Number { f, .. } => {
+                let i = to_int(f.floor())
+                if i < 0 { i += s.n.to_i64() }
+                if i < 0 || i >= s.n.to_i64() { return v }
+                .Array(h.splice(s, i.to_u64(), i.to_u64() + 1, Span {})?)
+            }
+            _ => fail h.raise(["Cannot delete field at object index of array"])
+        }
+        _ => fail h.raise(["Cannot delete field at index of ", type_name(parent)])
+    }
+    h.set_path(v, above, changed)?
+}
+
+fn Heap.keys(mut h: Heap, v: Value, is_sorted: bool) -> Value fails { Stop } {
+    let out: Vec<Value> = []
+    match v {
+        .Object(s) => {
+            let members = h.members(s)
+            if is_sorted { for i in h.sorted_keys(s) { out.push(.Text(members[i].key)) } } else { for p in members { out.push(.Text(p.key)) } }
+        }
+        .Array(s) => for k in 0..s.n.to_u64() { out.push(count(k)) }
+        _ => fail h.raise([type_name(v), " (", h.brief(v), ") has no keys"])
+    }
+    .Array(h.put_list(out)?)
+}
+
+/// A check of `contains`: the pairs left to check, and the array whose elements it searches.
+priv struct Check { tasks: Vec<(Value, Value)>, wanted: Span = Span {}, have: Span = Span {}, e: u32 = 0, c: u32 = 0, is_scanning: bool = false }
+
+/// Whether `x` contains `y`. Each element of an array of `y` must be in some element of `x`, and an
+/// error in that search counts as no match.
+fn Heap.contains(mut h: Heap, x: Value, y: Value) -> bool fails { Stop } {
+    let checks: Vec<Check> = [Check { tasks: [(x, y)] }]
+    for _ in 0..MAX_ROUNDS {
+        let k = checks.len() - 1
+        if checks[k].is_scanning {
+            let (e, c) = (checks[k].e, checks[k].c)
+            if e == checks[k].wanted.n { checks[k].is_scanning = false; continue }
+            if c < checks[k].have.n {
+                let pair = (h.values[checks[k].have.at + c], h.values[checks[k].wanted.at + e])
+                checks.push(Check { tasks: [pair] })
+                continue
+            }
+        }
+        // What this check answers, if it ends here.
+        let answer: Option<bool> = if checks[k].is_scanning { .Some(false) } else { .None }
+        if answer is .None {
+            if checks[k].tasks.try_pop() is .Some((p, q)) {
+                let same = type_order(p) == type_order(q) || p is .True | .False || q is .True | .False
+                if !same {
+                    let stop = h.raise([type_name(p), " (", h.brief(p), ") and ", type_name(q), " (", h.brief(q), ") cannot have their containment checked"])
+                    if k == 0 { fail stop }
+                    answer = .Some(false)
+                } else {
+                    match (p, q) {
+                        (.Object(a), .Object(b)) => for i in 0..b.n {
+                            let wanted = h.pairs[b.at + i]
+                            if h.get(a, h.text(wanted.key)) is .Some(have) { checks[k].tasks.push((have, wanted.value)) } else { answer = .Some(false); break }
+                        }
+                        (.Array(a), .Array(b)) => {
+                            checks[k].wanted = b
+                            checks[k].have = a
+                            checks[k].e = 0
+                            checks[k].c = 0
+                            checks[k].is_scanning = b.n > 0
+                        }
+                        (.Text(a), .Text(b)) => if shell.find_text(h.text(a), 0, h.text(b)) is .None { answer = .Some(false) }
+                        _ => if !h.equal(p, q) { answer = .Some(false) }
+                    }
+                }
+            } else {
+                answer = .Some(true)
+            }
+        }
+        let .Some(found) = answer else { continue }
+        checks.truncate(k)
+        if k == 0 { return found }
+        if found { checks[k - 1].e += 1; checks[k - 1].c = 0 } else { checks[k - 1].c += 1 }
+    }
+    fail .Limit
+}
+
+fn Heap.sort(mut h: Heap, s: Span) -> Span fails { Stop } {
+    let out = h.list(s).to_vec()
+    out.sort_by({ x, y => h.compare(x, y) })
+    h.put_list(out)?
+}
+
+/// The indexes of the elements in the order of the keys `by`.
+fn Heap.order_by(h: Heap, by: Span) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for i in 0..by.n { out.push(i) }
+    let keys = h.list(by)
+    out.sort_by({ x, y => h.compare(keys[x], keys[y]) })
+    out
+}

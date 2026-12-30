@@ -1,0 +1,203 @@
+// Ports the printer of src/shell/jq/json.zig at 540b43a6: JSON as jq 1.7.1 prints it, with a stack of
+// open containers in place of recursion.
+namespace shell.jq
+
+struct Style {
+    /// The width of an indent. At 0, and without `tab`, a value prints on one line.
+    indent: u64 = 0
+    tab: bool = false
+    sort: bool = false
+    ascii: bool = false
+    color: bool = false
+}
+
+const BOX: str = "\x1b[1;39m"
+const RESET: str = "\x1b[0m"
+const HEX: str = "0123456789abcdef"
+
+priv struct Printing { v: Value, at: u64 = 0, order: Vec<u32> = [] }
+
+/// A number as jq's jvp_dtoa_fmt prints it: the shortest digits that read back, with an exponent only
+/// if it is small or large.
+fn push_number(mut out: Vec<u8>, f: f64) {
+    if f.is_nan() { out.push_bytes("null"); return }
+    let x = f.max(-std.f64.MAX).min(std.f64.MAX)
+    if x == x.trunc() && x.abs() < 1e15 {
+        if x == 0.0 && x.to_bits() >> 63 != 0 { out.push('-') }
+        out.push_i64(x.to_i64())
+        return
+    }
+    if x < 0.0 { out.push('-') }
+    let text = ""
+    text.push_f64_shortest_compact(x.abs())
+    // The digits of the text, and where their decimal point is.
+    let digits: Vec<u8> = []
+    let point: i64 = 0
+    let is_fraction = false
+    let i: u64 = 0
+    while i < text.len() && text.byte(i) != 'e' {
+        let c = text.byte(i)
+        i += 1
+        if c == '.' { is_fraction = true; continue }
+        if digits.is_empty() && c == '0' { if is_fraction { point -= 1 }; continue }
+        digits.push(c)
+        if !is_fraction { point += 1 }
+    }
+    if i < text.len() { point += shell.parse_i64(std.bytes.of_str(text)[i + 1..]) ?? 0 }
+    while digits.len() > 1 && digits[digits.len() - 1] == '0' { digits.truncate(digits.len() - 1) }
+    let n = digits.len().to_i64()
+    if point <= -4 || point > n + 15 {
+        out.push(digits[0])
+        if n > 1 { out.push('.'); out.push_bytes(digits[1..]) }
+        out.push('e')
+        out.push(if point < 1 { '-' } else { '+' })
+        let e = (point - 1).abs()
+        if e < 10 { out.push('0') }
+        out.push_i64(e)
+    } else if point <= 0 {
+        out.push_bytes("0.")
+        for _ in 0..-point { out.push('0') }
+        out.push_bytes(digits)
+    } else {
+        for k in 0..std.num.max(n, point) {
+            if k == point { out.push('.') }
+            out.push(if k < n { digits[k.to_u64()] } else { '0' })
+        }
+    }
+}
+
+priv fn push_unit(mut out: Vec<u8>, v: u32) {
+    out.push_bytes("\\u")
+    for shift in [12u32, 8, 4, 0] { out.push(HEX.byte((v >> shift & 15).to_u64())) }
+}
+
+/// Appends a string with jq's escapes. A byte outside a valid sequence prints as U+FFFD.
+fn push_string(mut out: Vec<u8>, s: [u8], ascii: bool) {
+    out.push('"')
+    let i: u64 = 0
+    while i < s.len() {
+        // Most runs need no escape.
+        let from = i
+        while i < s.len() && s[i] >= 0x20 && s[i] < 0x7f && s[i] != '"' && s[i] != '\\' { i += 1 }
+        if i > from { out.push_bytes(s[from..i]) }
+        if i == s.len() { break }
+        let c = s[i]
+        if c < 0x80 {
+            i += 1
+            match c {
+                '"' => out.push_bytes("\\\"")
+                '\\' => out.push_bytes("\\\\")
+                '\n' => out.push_bytes("\\n")
+                '\t' => out.push_bytes("\\t")
+                '\r' => out.push_bytes("\\r")
+                8 => out.push_bytes("\\b")
+                12 => out.push_bytes("\\f")
+                _ => push_unit(mut out, c.to_u32())
+            }
+            continue
+        }
+        let n = shell.char_len(s, i)
+        let code = shell.decode_utf8(s[i..i + n]) ?? 0xfffd
+        i += n
+        if !ascii { shell.push_utf8(mut out, code); continue }
+        if code >= 0x10000 {
+            push_unit(mut out, 0xd800 + (code - 0x10000 >> 10))
+            push_unit(mut out, 0xdc00 + (code - 0x10000 & 0x3ff))
+        } else {
+            push_unit(mut out, code)
+        }
+    }
+    out.push('"')
+}
+
+/// Appends a value as JSON.
+fn Heap.write(h: Heap, mut out: Vec<u8>, root: Value, o: Style) {
+    let open: Vec<Printing> = []
+    h.write_start(mut out, mut open, root, o)
+    let pretty = o.tab || o.indent > 0
+    while open.len() > 0 {
+        let k = open.len() - 1
+        let v = open[k].v
+        let at = open[k].at
+        let n = match v { .Array(s) | .Object(s) => s.n.to_u64(), _ => 0 }
+        if at == n {
+            push_line(mut out, k, o)
+            if o.color { out.push_bytes(BOX) }
+            out.push(if v is .Array(_) { ']' } else { '}' })
+            if o.color { out.push_bytes(RESET) }
+            open.truncate(k)
+            if o.color && k > 0 { out.push_bytes(BOX) }
+            continue
+        }
+        if at > 0 { out.push(','); push_line(mut out, k + 1, o) }
+        open[k].at = at + 1
+        let child = Value.Null
+        match v {
+            .Object(s) => {
+                let index = if open[k].order.is_empty() { at } else { open[k].order[at].to_u64() }
+                let p = h.members(s)[index]
+                if o.color { out.push_bytes(RESET); out.push_bytes("\x1b[1;34m") }
+                push_string(mut out, h.text(p.key), o.ascii)
+                if o.color { out.push_bytes(RESET); out.push_bytes(BOX) }
+                out.push_bytes(if pretty { ": " } else { ":" })
+                if o.color { out.push_bytes(RESET) }
+                child = p.value
+            }
+            .Array(s) => child = h.list(s)[at]
+            _ => {}
+        }
+        h.write_start(mut out, mut open, child, o)
+        if o.color && open.len() == k + 1 { out.push_bytes(BOX) }
+    }
+}
+
+/// Starts a line at a depth.
+priv fn push_line(mut out: Vec<u8>, depth: u64, o: Style) {
+    if !o.tab && o.indent == 0 { return }
+    out.push('\n')
+    for _ in 0..if o.tab { depth } else { depth * o.indent } { out.push(if o.tab { '\t' } else { ' ' }) }
+}
+
+/// Appends a value without parts, or the start of one with parts.
+@inline
+priv fn Heap.write_start(h: Heap, mut out: Vec<u8>, mut open: Vec<Printing>, v: Value, o: Style) {
+    if o.color {
+        out.push_bytes(match v {
+            .Null => "\x1b[0;90m"
+            .Text(_) => "\x1b[0;32m"
+            .Array(_) | .Object(_) => BOX
+            _ => "\x1b[0;39m"
+        })
+    }
+    match v {
+        .Null => out.push_bytes("null")
+        .False => out.push_bytes("false")
+        .True => out.push_bytes("true")
+        .Number { f, text } => if text.n > 0 { out.push_bytes(h.text(text)) } else { push_number(mut out, f) }
+        .Text(s) => push_string(mut out, h.text(s), o.ascii)
+        .Array(s) if s.n == 0 => out.push_bytes("[]")
+        .Object(s) if s.n == 0 => out.push_bytes("{}")
+        .Array(s) | .Object(s) => {
+            let is_object = v is .Object(_)
+            out.push(if is_object { '{' } else { '[' })
+            open.push(Printing { v, order: if is_object && o.sort { h.sorted_keys(s) } else { [] } })
+            push_line(mut out, open.len(), o)
+            return
+        }
+    }
+    if o.color { out.push_bytes(RESET) }
+}
+
+/// A value on one line.
+fn Heap.json(h: Heap, v: Value) -> Vec<u8> {
+    let out: Vec<u8> = []
+    h.write(mut out, v, Style {})
+    out
+}
+
+/// jq's short form of a value in a message: at most 11 bytes.
+fn Heap.brief(h: Heap, v: Value) -> Vec<u8> {
+    let out = h.json(v)
+    if out.len() > 11 { out.truncate(10); out.push_bytes("...") }
+    out
+}

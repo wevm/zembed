@@ -1,0 +1,189 @@
+// Ports src/shell/jq/lex.zig at 540b43a6: the tokens of a jq program as jq 1.7.1's lexer reads them.
+// A string with interpolations becomes `TextStart`, the tokens of each `\(...)`, `TextMiddle` between
+// them, and `TextEnd`.
+namespace shell.jq
+
+@derive(Copy, Eq)
+enum Tag {
+    Eof, Dot, DotDot, Field, LeftBracket, RightBracket, LeftBrace, RightBrace, LeftParen, RightParen, Pipe, Comma, Colon
+    Semicolon, Assign, Eq, Ne, Lt, Le, Gt, Ge, Plus, Minus, Star, Slash, Percent, PlusAssign, MinusAssign, StarAssign
+    SlashAssign, PercentAssign, Alternative, AlternativeAssign, Update, Question, AlternativePattern, Number, Text, TextStart
+    TextMiddle, TextEnd, Word, Variable, Format
+}
+
+/// A token. Its text is in the heap.
+@derive(Copy)
+struct Token { tag: Tag, text: Span = Span {}, line: u64 = 1 }
+
+struct SyntaxError {}
+
+priv struct Lexer {
+    source: Span
+    i: u64 = 0
+    line: u64 = 1
+    /// The open parentheses of each open interpolation.
+    depths: Vec<u32> = []
+}
+
+/// The tokens of the text `source` of a heap.
+fn tokenize(mut h: Heap, source: Span) -> Vec<Token> fails { SyntaxError } {
+    let x = Lexer { source }
+    let out: Vec<Token> = []
+    while out.is_empty() || out[out.len() - 1].tag != .Eof {
+        let t = x.next(mut h)?
+        out.push(t)
+    }
+    if !x.depths.is_empty() { fail SyntaxError {} }
+    out
+}
+
+/// The byte `k` after the next one, or 0 past the end.
+@inline
+priv fn Lexer.peek(x: Lexer, h: Heap, k: u64) -> u8 {
+    if x.i + k < x.source.n.to_u64() { h.bytes[x.source.at.to_u64() + x.i + k] } else { 0 }
+}
+
+@inline
+priv fn Lexer.ended(x: Lexer) -> bool { x.i >= x.source.n.to_u64() }
+
+priv fn Lexer.skip(mut x: Lexer, h: Heap) {
+    while !x.ended() {
+        match x.peek(h, 0) {
+            '\n' => x.line += 1
+            ' ' | '\t' | '\r' => {}
+            '#' => { while !x.ended() && x.peek(h, 0) != '\n' { x.i += 1 }; continue }
+            _ => return
+        }
+        x.i += 1
+    }
+}
+
+priv fn Lexer.next(mut x: Lexer, mut h: Heap) -> Token fails { SyntaxError } {
+    x.skip(h)
+    if x.ended() { return Token { tag: .Eof, line: x.line } }
+    let c = x.peek(h, 0)
+    let d = x.peek(h, 1)
+    if c == '"' { x.i += 1; return x.string(mut h, true)? }
+    if x.depths.len() > 0 {
+        let k = x.depths.len() - 1
+        if c == ')' && x.depths[k] == 0 { x.depths.truncate(k); x.i += 1; return x.string(mut h, false)? }
+        if c == '(' { x.depths[k] += 1 }
+        if c == ')' { x.depths[k] -= 1 }
+    }
+    if shell.is_digit(c) || c == '.' && shell.is_digit(d) { return Token { tag: .Number, text: x.number(h), line: x.line } }
+    if c == '.' && (shell.is_alpha(d) || d == '_') { x.i += 1; return Token { tag: .Field, text: x.word(h), line: x.line } }
+    if shell.is_alpha(c) || c == '_' { return Token { tag: .Word, text: x.word(h), line: x.line } }
+    if c == '$' || c == '@' {
+        x.i += 1
+        let text = x.word(h)
+        if text.n == 0 { fail SyntaxError {} }
+        return Token { tag: if c == '$' { .Variable } else { .Format }, text, line: x.line }
+    }
+    let (tag, n) = operator(c, d, x.peek(h, 2))
+    if tag == .Eof { fail SyntaxError {} }
+    x.i += n
+    Token { tag, line: x.line }
+}
+
+priv fn Lexer.word(mut x: Lexer, h: Heap) -> Span {
+    let from = x.i
+    while !x.ended() {
+        let c = x.peek(h, 0)
+        if shell.is_alnum(c) || c == '_' { x.i += 1 } else if c == ':' && x.peek(h, 1) == ':' { x.i += 2 } else { break }
+    }
+    x.source.part(from, x.i)
+}
+
+priv fn Lexer.number(mut x: Lexer, h: Heap) -> Span {
+    let from = x.i
+    while shell.is_digit(x.peek(h, 0)) || x.peek(h, 0) == '.' { x.i += 1 }
+    if (x.peek(h, 0) | 32) == 'e' {
+        let digit: u64 = if x.peek(h, 1) == '+' || x.peek(h, 1) == '-' { 2 } else { 1 }
+        if shell.is_digit(x.peek(h, digit)) {
+            x.i += digit
+            while shell.is_digit(x.peek(h, 0)) { x.i += 1 }
+        }
+    }
+    x.source.part(from, x.i)
+}
+
+/// Reads the text of a string up to its end or its next interpolation.
+priv fn Lexer.string(mut x: Lexer, mut h: Heap, first: bool) -> Token fails { SyntaxError } {
+    let out: Vec<u8> = []
+    while !x.ended() {
+        let c = x.peek(h, 0)
+        x.i += 1
+        if c == '\n' { x.line += 1 }
+        let tag = Tag.Eof
+        if c == '"' {
+            tag = if first { .Text } else { .TextEnd }
+        } else if c != '\\' {
+            out.push(c)
+        } else {
+            if x.ended() { fail SyntaxError {} }
+            let e = x.peek(h, 0)
+            x.i += 1
+            if e == '(' {
+                x.depths.push(0)
+                tag = if first { .TextStart } else { .TextMiddle }
+            } else if e == 'u' {
+                let .Some(code) = escaped_code(h.text(x.source), mut x.i) else { fail SyntaxError {} }
+                shell.push_utf8(mut out, code)
+            } else {
+                let .Some(d) = simple_escape(e) else { fail SyntaxError {} }
+                out.push(d)
+            }
+        }
+        if tag != .Eof {
+            let .Ok(text) = try h.put(out) else { fail SyntaxError {} }
+            return Token { tag, text, line: x.line }
+        }
+    }
+    fail SyntaxError {}
+}
+
+/// The operator that starts with `c`, `d` and `e`, and its length.
+priv fn operator(c: u8, d: u8, e: u8) -> (Tag, u64) {
+    if c == '?' && d == '/' && e == '/' { return (.AlternativePattern, 3) }
+    if c == '/' && d == '/' { return if e == '=' { (.AlternativeAssign, 3) } else { (.Alternative, 2) } }
+    if c == '.' && d == '.' { return (.DotDot, 2) }
+    if d == '=' {
+        match c {
+            '=' => return (.Eq, 2)
+            '!' => return (.Ne, 2)
+            '<' => return (.Le, 2)
+            '>' => return (.Ge, 2)
+            '+' => return (.PlusAssign, 2)
+            '-' => return (.MinusAssign, 2)
+            '*' => return (.StarAssign, 2)
+            '/' => return (.SlashAssign, 2)
+            '%' => return (.PercentAssign, 2)
+            '|' => return (.Update, 2)
+            _ => {}
+        }
+    }
+    let tag: Tag = match c {
+        '.' => .Dot
+        '[' => .LeftBracket
+        ']' => .RightBracket
+        '{' => .LeftBrace
+        '}' => .RightBrace
+        '(' => .LeftParen
+        ')' => .RightParen
+        '|' => .Pipe
+        ',' => .Comma
+        ':' => .Colon
+        ';' => .Semicolon
+        '=' => .Assign
+        '<' => .Lt
+        '>' => .Gt
+        '+' => .Plus
+        '-' => .Minus
+        '*' => .Star
+        '/' => .Slash
+        '%' => .Percent
+        '?' => .Question
+        _ => .Eof
+    }
+    (tag, 1)
+}
