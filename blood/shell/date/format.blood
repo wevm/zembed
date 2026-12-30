@@ -1,0 +1,193 @@
+// Ports the output of src/shell/date.zig at 540b43a6: GNU date's conversions with their flags and
+// widths.
+namespace shell.date
+
+const NS_PER_S: i64 = 1_000_000_000
+/// The widest field. GNU's date stops for memory long before it.
+const MAX_WIDTH: u64 = 1 << 26
+
+/// A time to format: seconds since the epoch, nanoseconds, and the offset and name of its zone.
+pub struct Moment { t: i64, ns: i64, off: i64, name: Vec<u8> }
+
+pub fn Moment.of(z: Zone, t: i64, ns: i64) -> Moment { Moment { t, ns, off: z.offset(t), name: z.name(t).to_vec() } }
+
+@derive(Copy)
+priv struct Spec { flag: u8 = 0, width: u64 = 0, colons: u64 = 0, upper: bool = false, swap: bool = false }
+
+/// Appends `fmt` with each conversion replaced.
+pub fn format(mut out: Vec<u8>, fmt: [u8], m: Moment) fails { shell.Error } {
+    let t = shell.civil(m.t.wrapping_add(m.off))
+    let i: u64 = 0
+    while i < fmt.len() {
+        if fmt[i] != '%' || i + 1 == fmt.len() { out.push(fmt[i]); i += 1; continue }
+        let spec = Spec {}
+        i += 1
+        while i < fmt.len() && shell.has_byte("-_0^#", fmt[i]) {
+            match fmt[i] {
+                '^' => spec.upper = true
+                '#' => spec.swap = true
+                c => spec.flag = c
+            }
+            i += 1
+        }
+        while i < fmt.len() && shell.is_digit(fmt[i]) {
+            spec.width = spec.width * 10 + (fmt[i] - '0').to_u64()
+            if spec.width > MAX_WIDTH { fail .OutOfMemory }
+            i += 1
+        }
+        while i < fmt.len() && fmt[i] == ':' { spec.colons += 1; i += 1 }
+        if i == fmt.len() { break }
+        if composite(fmt[i]) is .Some(parts) {
+            let nested: Vec<u8> = []
+            for k in 0..parts.len() {
+                if parts.byte(k) == '%' { continue }
+                if k > 0 && parts.byte(k - 1) == '%' { convert(mut nested, parts.byte(k), Spec {}, m, t) } else { nested.push(parts.byte(k)) }
+            }
+            push_text(mut out, nested, spec)
+        } else {
+            convert(mut out, fmt[i], spec, m, t)
+        }
+        i += 1
+    }
+}
+
+/// The conversions that a composite one stands for.
+priv fn composite(c: u8) -> Option<str> {
+    .Some(match c {
+        'F' => "%Y-%m-%d"
+        'T' | 'X' => "%H:%M:%S"
+        'D' | 'x' => "%m/%d/%y"
+        'R' => "%H:%M"
+        'r' => "%I:%M:%S %p"
+        'c' => "%a %b %e %H:%M:%S %Y"
+        _ => return .None
+    })
+}
+
+/// Appends one conversion that is not composite.
+priv fn convert(mut out: Vec<u8>, c: u8, spec: Spec, m: Moment, t: shell.Civil) {
+    match c {
+        'Y' => push_number(mut out, t.year, 4, '0', spec)
+        'C' => push_number(mut out, shell.div_floor(t.year, 100), 2, '0', spec)
+        'y' => push_number(mut out, shell.mod_floor(t.year, 100), 2, '0', spec)
+        'G' => push_number(mut out, iso_week(t).0, 4, '0', spec)
+        'g' => push_number(mut out, shell.mod_floor(iso_week(t).0, 100), 2, '0', spec)
+        'V' => push_number(mut out, iso_week(t).1, 2, '0', spec)
+        'm' => push_number(mut out, t.month.to_i64(), 2, '0', spec)
+        'd' => push_number(mut out, t.day, 2, '0', spec)
+        'e' => push_number(mut out, t.day, 2, ' ', spec)
+        'H' => push_number(mut out, t.hour, 2, '0', spec)
+        'k' => push_number(mut out, t.hour, 2, ' ', spec)
+        'I' => push_number(mut out, (t.hour + 11) % 12 + 1, 2, '0', spec)
+        'l' => push_number(mut out, (t.hour + 11) % 12 + 1, 2, ' ', spec)
+        'M' => push_number(mut out, t.minute, 2, '0', spec)
+        'S' => push_number(mut out, t.second, 2, '0', spec)
+        'j' => push_number(mut out, t.yday + 1, 3, '0', spec)
+        'u' => push_number(mut out, (t.weekday.to_i64() + 6) % 7 + 1, 1, '0', spec)
+        'w' => push_number(mut out, t.weekday.to_i64(), 1, '0', spec)
+        'U' => push_number(mut out, (t.yday + 7 - t.weekday.to_i64()) / 7, 2, '0', spec)
+        'W' => push_number(mut out, (t.yday + 7 - (t.weekday.to_i64() + 6) % 7) / 7, 2, '0', spec)
+        'q' => push_number(mut out, (t.month.to_i64() - 1) / 3 + 1, 1, '0', spec)
+        's' => push_number(mut out, m.t, 1, '0', spec)
+        _ => push_named(mut out, c, spec, m, t)
+    }
+}
+
+/// Appends a number, padded with `pad` to the width of `spec`, or to `width` if it sets none.
+priv fn push_number(mut out: Vec<u8>, v: i64, width: u64, pad: u8, spec: Spec) {
+    let digits: Vec<u8> = []
+    digits.push_i64(v)
+    let text: [u8] = if v < 0 { digits[1..] } else { digits }
+    let wide = if spec.width > 0 { spec.width } else { width }
+    let fill = if wide > digits.len() { wide - digits.len() } else { 0 }
+    let with = if spec.flag == '_' { ' ' } else if spec.flag == 0 { pad } else { spec.flag }
+    if with == ' ' { for _ in 0..fill { out.push(' ') } }
+    if v < 0 { out.push('-') }
+    if with == '0' { for _ in 0..fill { out.push('0') } }
+    out.push_bytes(text)
+}
+
+/// Appends text with the case and the width of `spec`.
+priv fn push_text(mut out: Vec<u8>, s: [u8], spec: Spec) {
+    if spec.width > s.len() && spec.flag != '-' {
+        for _ in 0..spec.width - s.len() { out.push(if spec.flag == '0' { '0' } else { ' ' }) }
+    }
+    let lower = false
+    for c in s { lower = lower || shell.is_lower(c) }
+    for c in s {
+        out.push(if spec.upper || spec.swap && lower { shell.to_upper(c) } else if spec.swap { shell.to_lower(c) } else { c })
+    }
+}
+
+priv fn push_named(mut out: Vec<u8>, c: u8, spec: Spec, m: Moment, t: shell.Civil) {
+    let s: Vec<u8> = []
+    match c {
+        'a' => s.push_bytes(shell.DAY_NAMES[t.weekday][..3])
+        'A' => s.push_bytes(shell.DAY_NAMES[t.weekday])
+        'b' | 'h' => s.push_bytes(shell.MONTH_NAMES[t.month - 1][..3])
+        'B' => s.push_bytes(shell.MONTH_NAMES[t.month - 1])
+        'p' => s.push_bytes(if t.hour < 12 { "AM" } else { "PM" })
+        'P' => s.push_bytes(if t.hour < 12 { "am" } else { "pm" })
+        'Z' => s.push_bytes(m.name)
+        'z' => push_offset(mut s, m.off, spec.colons)
+        'N' => {
+            shell.push_padded(mut s, m.ns, 9, '0')
+            if spec.width > 0 && spec.width < 9 { s.truncate(spec.width) }
+            let bare = spec
+            bare.width = 0
+            push_text(mut out, s, bare)
+            return
+        }
+        'n' => s.push('\n')
+        't' => s.push('\t')
+        '%' => s.push('%')
+        _ => { s.push('%'); s.push(c) }
+    }
+    push_text(mut out, s, spec)
+}
+
+/// Appends an offset from UTC as `%z` has it with that many colons.
+priv fn push_offset(mut out: Vec<u8>, off: i64, colons: u64) {
+    let size = if off < 0 { 0 - off } else { off }
+    let minutes = size / 60 % 60
+    let seconds = size % 60
+    out.push(if off < 0 { '-' } else { '+' })
+    shell.push_padded(mut out, size / 3600, 2, '0')
+    if colons > 2 && minutes == 0 && seconds == 0 { return }
+    if colons > 0 { out.push(':') }
+    shell.push_padded(mut out, minutes, 2, '0')
+    if colons == 2 { out.push(':'); shell.push_padded(mut out, seconds, 2, '0') }
+}
+
+/// The ISO 8601 year and week, whose weeks start on Monday and whose week 1 has a Thursday.
+priv fn iso_week(t: shell.Civil) -> (i64, i64) {
+    let day = (t.weekday.to_i64() + 6) % 7 + 1
+    let week = (t.yday - day + 10) / 7
+    if week < 1 {
+        let days: i64 = if shell.is_leap(t.year - 1) { 366 } else { 365 }
+        return (t.year - 1, (t.yday + days - day + 10) / 7)
+    }
+    let days: i64 = if shell.is_leap(t.year) { 366 } else { 365 }
+    if week == 53 && t.yday - day + 4 >= days { return (t.year + 1, 1) }
+    (t.year, week)
+}
+
+/// The format of `-I`, `--iso-8601`, `--rfc-3339` or `-R` with its argument.
+pub fn iso(spec: [u8]) -> Option<str> {
+    if spec.is_empty() || spec == b"date" { return .Some("%Y-%m-%d") }
+    if spec == b"hours" { return .Some("%Y-%m-%dT%H%:z") }
+    if spec == b"minutes" { return .Some("%Y-%m-%dT%H:%M%:z") }
+    if spec == b"seconds" { return .Some("%Y-%m-%dT%H:%M:%S%:z") }
+    if spec == b"ns" { return .Some("%Y-%m-%dT%H:%M:%S,%N%:z") }
+    .None
+}
+
+pub fn rfc3339(spec: [u8]) -> Option<str> {
+    if spec == b"date" { return .Some("%Y-%m-%d") }
+    if spec == b"seconds" { return .Some("%Y-%m-%d %H:%M:%S%:z") }
+    if spec == b"ns" { return .Some("%Y-%m-%d %H:%M:%S.%N%:z") }
+    .None
+}
+
+pub const RFC_EMAIL: str = "%a, %d %b %Y %H:%M:%S %z"
+pub const DEFAULT: str = "%a %b %e %H:%M:%S %Z %Y"
