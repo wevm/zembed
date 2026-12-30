@@ -278,13 +278,13 @@ fn zeros(comptime count: u32) *const [count]u8 {
 }
 
 /// Rewrites a module written by hand. Its first function adds one constant of 6 bytes four times and
-/// a vector of zeros. Its second holds the constant behind a table of 32 arms, which the reader must
-/// pass, beside a constant of 2 bytes that stays.
+/// a vector of zeros. Its second holds the constant behind a table of 32 arms, beside a constant of 2
+/// bytes that stays. The table's last label would read as an `f64.const`. No engine loads the module.
 fn selfTest(arena: Allocator) !void {
     const mark = "\x42\x80\x80\x80\x80\x70";
     const types = "\x01\x05\x01\x60\x00\x01\x7e" ++ "\x03\x03\x02\x00\x00";
-    const table = "\x00\x02\x40\x41\x00\x0e\x20" ++ zeros(33) ++ "\x0b" ++ mark ++ "\x0b";
-    const pooled = "\x00\x02\x40\x41\x00\x0e\x20" ++ zeros(33) ++ "\x0b" ++ "\x23\x01" ++ "\x0b";
+    const table = "\x00\x02\x40\x41\x00\x0e\x20" ++ zeros(32) ++ "\x44" ++ "\x0b" ++ mark ++ "\x0b";
+    const pooled = "\x00\x02\x40\x41\x00\x0e\x20" ++ zeros(32) ++ "\x44" ++ "\x0b" ++ "\x23\x01" ++ "\x0b";
     const sum = "\x7c";
     const before = "\x00" ++ "\xfd\x0c" ++ zeros(16) ++ "\xfd\x1d\x00" ++ mark ++ sum ++ mark ++ sum ++ mark ++ sum ++ mark ++ sum ++ "\x0b";
     const after = "\x00" ++ "\x42\x00\xfd\x12" ++ "\xfd\x1d\x00" ++ "\x23\x01\x7c\x23\x01\x7c\x23\x01\x7c\x23\x01\x7c" ++ "\x0b";

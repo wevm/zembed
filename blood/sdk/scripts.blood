@@ -9,6 +9,10 @@
 // slices and ends the run.
 namespace sdk
 
+/// Whether the build holds an interpreter. One without grants no language, and
+/// each entry of this file stops at this test, so no code of a script links.
+const HAS_SCRIPTS: bool = shell.AVAILABLE || python.host.AVAILABLE
+
 /// The least heap a loan runs a script in, as a nested cell needs.
 const LEAST_HEAP: u64 = 2097152
 /// What a waiting script leaves of the heap it could borrow, at most half of it.
@@ -61,6 +65,7 @@ struct LiveScript {
 
 /// The language of the call that starts a script.
 fn script_language(tool: [u8]) -> Option<Interpreter> {
+    if !HAS_SCRIPTS { return .None }
     if tool == b"sh.exec" { return .Some(.Sh) }
     if tool == b"py.exec" { return .Some(.Py) }
     .None
@@ -284,6 +289,7 @@ fn Cell.has_live(c: Cell) -> bool {
 
 /// The script that waits on the call `id`.
 fn Cell.script_at(c: Cell, id: u32) -> Option<u64> {
+    if !HAS_SCRIPTS { return .None }
     for i in 0..c.scripts.len() { if c.scripts[i].leaf is .Some(leaf) { if leaf.id == id { return .Some(i) } } }
     .None
 }
@@ -302,6 +308,7 @@ fn Cell.add_script(mut c: Cell, language: Interpreter, parent: Option<u32>, move
 
 /// Drops a script, which repays what a live one borrowed.
 fn Cell.drop_script(mut c: Cell, i: u64) {
+    if !HAS_SCRIPTS { return }
     let .Some(gone) = c.scripts.try_remove(i) else { return }
     let .Some(live) = gone.live else { return }
     c.rt.core.with_mutex { mut core => core.give_back(mut c.raw, live.budget, live.script.fuel_left()) }
@@ -309,6 +316,7 @@ fn Cell.drop_script(mut c: Cell, i: u64) {
 
 /// Enters the call at `index` as a script, whose calls and loads then wait as the cell's.
 fn Cell.enter_script(mut c: Cell, index: u64, language: Interpreter) needs { Host, files.Host } fails { Error } {
+    if !HAS_SCRIPTS { fail .Unsupported }
     let call = c.calls[index].clone()
     c.add_script(language, .Some(call.id), call.input.clone())?
     if c.records {
@@ -346,6 +354,7 @@ fn push_call_json(call: Call, mut out: Vec<u8>) {
 /// Runs a script to its next call or its end, and reports it as the cell's state. A script that
 /// ended answers its parent's call.
 fn Cell.run_script(mut c: Cell, i: u64) needs { Host, files.Host } fails { Error } {
+    if !HAS_SCRIPTS { fail .Unsupported }
     if (try c.advance_script(i)) is .Err(e) {
         c.poisoned = true
         fail e
@@ -643,6 +652,7 @@ fn Cell.answer_script(mut c: Cell, i: u64, value: [u8], failed: bool) fails { Er
 
 /// The script as a checkpoint keeps it.
 fn CellScript.save(s: CellScript) -> SavedScript fails { Error } {
+    if !HAS_SCRIPTS { fail .Unsupported }
     let leaf = s.leaf.clone() ?? { fail .Unsupported }
     let history: Vec<Seen> = []
     for e in s.seen.effects { history.push(Seen { key: e.key, reply: ScriptReply { value: e.reply.value.clone(), failed: e.reply.failed } }) }
@@ -651,6 +661,7 @@ fn CellScript.save(s: CellScript) -> SavedScript fails { Error } {
 
 /// Puts a saved script back in place of its parent's call, without running it.
 fn Cell.restore_script(mut c: Cell, s: SavedScript) fails { Error } {
+    if !HAS_SCRIPTS { fail .InvalidSnapshot }
     if s.kind == .File || s.leaf.timer_ms.is_some() || s.leaf.id < FIRST_LEAF || !sdk.json.valid(s.leaf.input) { fail .InvalidSnapshot }
     if s.leaf.id >= c.next_leaf || c.find(s.leaf.id).is_some() { fail .InvalidSnapshot }
     match s.parent {
@@ -688,6 +699,7 @@ fn Runtime.bare_cell(rt: Runtime, policy: u64, language: Interpreter) -> Cell {
 /// for the host.
 pub fn Runtime.spawn_script(rt: Runtime, policy: u64, language: Interpreter, request: ScriptRequest, move options: Spawn, image: cell.Image) -> Cell needs { Host, files.Host } fails { Error } {
     if request.exec.is_none() { rt.interprets(policy, language)? }
+    if !HAS_SCRIPTS { fail .Unsupported }
     if request.host_commands.len() > MAX_HOST_COMMANDS || !request.host_commands.is_empty() && language != .Sh { fail .Unsupported }
     if !options.answers.is_empty() {
         if options.deterministic is .None { fail .Limit }
@@ -707,6 +719,7 @@ pub fn Runtime.spawn_script(rt: Runtime, policy: u64, language: Interpreter, req
 }
 
 fn Cell.first_pass(mut c: Cell, request: ScriptRequest, move options: Spawn) needs { Host, files.Host } fails { Error } {
+    if !HAS_SCRIPTS { fail .Unsupported }
     c.set_name(run_name(options.id)?)
     if options.deterministic is .Some(d) {
         if d.seed == 0 || !d.started_at.is_finite() || d.started_at < 0.0 { fail .Limit }
@@ -759,6 +772,7 @@ pub linear struct Stepping {
 fn Runtime.begin_quiet(rt: Runtime, mut raw: Vec<cell.Cell>, policy: u64, image: u64, language: Interpreter, request: ScriptRequest) -> Stepping needs { Host, files.Host } fails { Error } {
     if request.argv.len() > python.host.MAX_ARGV { fail .Unsupported }
     rt.check_script(policy, language)?
+    if !HAS_SCRIPTS { fail .Unsupported }
     let budget = rt.borrow_from(mut raw, policy, image, raw.is_empty(), false)?
     let bridge = Shared.new_mutex(Bridge { policy, manual: true })
     match move try rt.start_live(bridge, policy, language, budget, request) {
@@ -779,6 +793,7 @@ pub fn Runtime.begin_script(rt: Runtime, policy: u64, image: cell.Image, languag
 
 /// Runs one slice. Appends the streams and returns true at the end.
 pub fn Stepping.step(mut s: Stepping, mut out: Vec<u8>) -> bool needs { Host, files.Host } fails { Error } {
+    if !HAS_SCRIPTS { fail .Unsupported }
     let .Some(live) = std.mem.replace(mut s.live, .None) else { fail s.failure }
     let a = s.rt.asking(s.bridge, s.policy, move live.pass(s.rt.tool_job(s.policy)))
     let end = s.rt.locked_slice(a, s.policy, mut live.script, false)
@@ -839,6 +854,7 @@ fn Machine.interpret(mut m: Machine, i: u64, call: Call, language: Interpreter) 
 }
 
 fn Runtime.run_quiet(rt: Runtime, mut raw: Vec<cell.Cell>, policy: u64, language: Interpreter, input: [u8]) -> Vec<u8> needs { Host, files.Host } fails { Error } {
+    if !HAS_SCRIPTS { fail .Unsupported }
     let request = if language == .Py { read_python(input)? } else { ScriptRequest { source: read_text(input)? } }
     let s = move rt.begin_quiet(mut raw, policy, 0, language, request)?
     let out: Vec<u8> = []
@@ -863,6 +879,7 @@ pub fn Machine.push_streams(m: Machine, mut out: Vec<u8>) fails { Error } {
 /// leaves no command to the host, so it takes no list of them.
 pub fn Runtime.inspect_script(rt: Runtime, policy: u64, source: [u8], exec: bool, host_commands: Vec<Vec<u8>>, mut out: Vec<u8>) needs { files.Host } fails { Error } {
     rt.check_script(policy, .Sh)?
+    if !HAS_SCRIPTS { fail .Unsupported }
     if host_commands.len() > MAX_HOST_COMMANDS || exec && !host_commands.is_empty() { fail .Unsupported }
     let (grants, on_files, access) = rt.core.with_mutex { mut c =>
         let p: view Policy = c.policies[slot_of(policy)]
