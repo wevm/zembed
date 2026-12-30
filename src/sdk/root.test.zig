@@ -8993,3 +8993,13 @@ test "sh: sed takes a range of any length" {
         \\seq 5 | sed -n '2,~4p' | tr '\n' ' '
     , 0, "4\n5\n3\n2 3 4 ", "");
 }
+
+test "sh: diff takes a context longer than its files" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
+    defer box.deinit();
+    try expectScript(box.sh,
+        \\seq 9 > a; seq 9 | sed '1d;9d' > b
+        \\diff -U 4294967295 a b | tail -n +3 | tr '\n' ' '
+        \\diff -C 4294967295 a b | tail -n +3 | head -n 3 | tr '\n' ' '
+    , 0, "@@ -1,9 +1,7 @@ -1  2  3  4  5  6  7  8 -9 *************** *** 1,9 **** - 1 ", "");
+}
