@@ -98,7 +98,7 @@ for name, *a in (
     ("csv_parse_line", [], 2), ("csv_parse_line", reader(), 2), ("csv_parse_line", reader(_1=1 << 41), "a"),
     ("csv_parse_line", reader(_5=9), "a"), ("csv_parse_line", reader(_7=[None]), "a"), ("csv_parse_line", reader(_2=D[1:]), "a"),
     ("zlib_adler32", I(5), 1), ("sre_pack", [1], 1 << 40), ("hash_update", bytearray(3), b""), ("lzma_decode", b"", 9, None),
-    ("mt_random", bytearray(9)), ("array_get", b"abc", "i", 0), ("weak_new",), ("range_raw", 1), ("range_raw", 0, 5, 0, 5),
+    ("mt_random", bytearray(9)), ("array_get", b"abc", "i", 0), ("array_swap", bytearray(9), "d"), ("weak_new",), ("range_raw", 1), ("range_raw", 0, 5, 0, 5),
     ("range_raw", 0, 1 << 70, 1 << 69, 3), ("range_raw", 0, 1 << 70, 1 << 69, 2), ("range_raw", 1 << 70, 0, -(1 << 69), 2),
     ("range_raw", 5, 0, 1, 0), ("range_raw", I(0), 5, 1, 5), ("ast_compile", [99999], "a", "exec"), ("bz2_decode", b"", 0, 0, 0),
 ):
@@ -140,6 +140,7 @@ hash_update ValueError invalid hash state
 lzma_decode ValueError bad format
 mt_random ValueError generator state has the wrong size
 array_get TypeError array buffer must be a bytearray
+array_swap ValueError bytes length not a multiple of item size
 weak_new TypeError weak_new() takes 1 arguments (0 given)
 range_raw TypeError range_raw() takes 4 arguments (1 given)
 range_raw ValueError range() arg 3 must not be zero

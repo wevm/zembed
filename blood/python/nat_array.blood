@@ -485,6 +485,7 @@ priv fn swap(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { pyt
     let c = code_arg(mut vm, a.at(vm, 1))?
     let part = if c.family == .Complex { c.size / 2 } else { c.size }
     let data = items_of(vm, ba)
+    if data.n % part != 0 { fail vm.raise_msg(.ValueError, b"bytes length not a multiple of item size") }
     vm.charge((data.n / 64 + 1).to_u64())?
     for k in 0..data.n / part {
         let slot = item(data, part, k)
