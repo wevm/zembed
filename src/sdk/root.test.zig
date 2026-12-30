@@ -8941,3 +8941,10 @@ test "sh: an empty name is no command, variable or hashed tool" {
         \\
     , "");
 }
+
+test "sh: cat reports an empty operand" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
+    defer box.deinit();
+    const missing = "cat: '': No such file or directory\n";
+    try expectScript(box.sh, "echo a > f; cat '' f; echo $?", 0, "a\n1\n", missing);
+}

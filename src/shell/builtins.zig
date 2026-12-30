@@ -4061,7 +4061,9 @@ pub fn toolError(sh: *Shell, name: Bytes, path: Bytes, err: Error) u8 {
         error.Denied => "Permission denied",
         else => "Input/output error",
     };
-    sh.write(2, sh.alloc().print("{s}: {s}: {s}\n", .{ name, path, what }) catch return 1) catch {};
+    const shown = if (path.len == 0) "''" else path;
+    const text = sh.alloc().print("{s}: {s}: {s}\n", .{ name, shown, what }) catch return 1;
+    sh.write(2, text) catch {};
     return 1;
 }
 
