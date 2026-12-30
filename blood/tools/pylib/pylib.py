@@ -1,10 +1,11 @@
 """Writes blood/pylib/lib.blood and image.blood from the Zig sources and a recorded image, and
 blood/python/docs.blood from src/python/docs.bin.
 
-usage: python3 blood/tools/pylib/pylib.py IMAGE
+usage: python3 blood/tools/pylib/pylib.py [IMAGE]
 
-IMAGE is the startup image that `tools/pyimage.zig` records. `src/python/imports.zig` names the
-library modules, so the order and the names come from there.
+IMAGE is the startup image that `blood/apps/pyimage` records. Without it, a program links an empty one,
+from which no machine starts, but `pyimage` boots without it. `blood/tools/images.sh python` runs both.
+`src/python/imports.zig` names the library modules, so the order and the names come from there.
 """
 import os
 import re
@@ -86,8 +87,10 @@ def main():
     out += "".join(f"    {text(read(f'lib/{n}.py'))},\n" for n in library) + "]\n"
     with open(os.path.join(OUT, "lib.blood"), "w") as f:
         f.write(out)
-    with open(sys.argv[1], "rb") as f:
-        image = f.read()
+    image = b""
+    if len(sys.argv) > 1:
+        with open(sys.argv[1], "rb") as f:
+            image = f.read()
     with open(os.path.join(OUT, "image.blood"), "w") as f:
         f.write(HEAD + const("IMAGE", image[:LIMIT], "The startup image (`src/python/image.zig`), its first part."))
         f.write(const("IMAGE_REST", image[LIMIT:], "The rest of the startup image."))

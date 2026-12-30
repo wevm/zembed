@@ -1,0 +1,60 @@
+// The library scripts of an image, joined as `imageScripts` of build.zig joins them.
+namespace jsimage
+
+/// The library an image holds: 0 for esnext, 1 for web and 2 for node, as `realm.LIB` counts them.
+@derive(Copy)
+struct Image { lib: u32, intl: bool }
+
+const LIBRARIES: [str; 3] = ["esnext", "web", "node"]
+
+/// The image that `name` states, such as `web-intl`.
+fn image_named(name: str) -> Image fails { Fault } {
+    let (library, intl) = match try std.text.strip_suffix(name, "-intl") {
+        .Ok(library) => (library, true),
+        .Err(_) => (name.clone(), false),
+    }
+    for lib in 0..LIBRARIES.len() {
+        if LIBRARIES[lib] == library { return Image { lib: lib.to_u32(), intl } }
+    }
+    fail .UnknownImage
+}
+
+// `native.js` replaces a part of the polyfill with the engine's formatter, so it runs after it.
+const INTL_FILES: [str; 3] = ["runtime", "native", "warm"]
+const WEB_FILES: [str; 8] = ["bind", "utf8", "console", "random", "noble/crypto", "idna/data", "web", "bytes"]
+const NODE_FILES: [str; 19] = [
+    "buffer", "host", "events", "process", "path", "fs", "util", "assert", "child-process", "crypto", "module", "os",
+    "querystring", "string-decoder", "timers", "timers-promises", "url", "zlib", "globals",
+]
+
+/// The library's setup scripts in the order they run. One scope holds the library's internals, apart
+/// from a host's own scripts.
+fn library_scripts(root: str, image: Image) -> Vec<Script> needs { std.sys.Fs } fails { Fault } {
+    let out: Vec<Script> = []
+    if image.intl {
+        for name in INTL_FILES {
+            let path = "${root}/src/lib/intl/${name}.js"
+            let text = read(path)?
+            out.push(Script { path, text })
+        }
+    }
+    if image.lib == 0 { return out }
+    let decoder: Vec<u8> = []
+    decoder.push_bytes(DEFERRED)
+    decoder.push_bytes("Object.defineProperty(globalThis, 'WebAssembly', { writable: true, configurable: true, value: (function(WebAssembly) {\n")
+    decoder.push_bytes(read("${root}/src/lib/wasm/runtime.js")?)
+    decoder.push_bytes("\n})({}) });")
+    out.push(Script { path: "decoder.js", text: decoder })
+    let library: Vec<u8> = []
+    library.push_bytes("(() => { 'use strict';\n")
+    library.push_bytes(read("${root}/src/lib/wasm/load.js")?)
+    let files = WEB_FILES.to_vec()
+    if image.lib == 2 { for name in NODE_FILES { files.push(name.clone()) } }
+    for name in files {
+        library.push('\n')
+        library.push_bytes(read("${root}/src/lib/${name}.js")?)
+    }
+    library.push_bytes("\n})();")
+    out.push(Script { path: "library.js", text: library })
+    out
+}

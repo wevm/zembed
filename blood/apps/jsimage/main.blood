@@ -1,33 +1,44 @@
-// Ports tools/jsimage.zig at 6818f0cd.
+// Ports tools/jsimage.zig and tools/jsencode.zig at 6818f0cd, and the joining of library scripts from
+// build.zig.
 //
-// `jsimage` records the realm image of the engine: it builds a realm with `js.engine.init`, which
-// runs `builtins.js`, compiles the cell's prelude as source 1, runs the setup scripts and writes
-// the stored image to STORED. A cell then restores the realm instead of building it.
+// `jsimage record` records the realm image of the engine: it builds a realm with `js.engine.init`,
+// which runs `builtins.js`, compiles the cell's prelude as source 1, runs the setup scripts and
+// writes the image. A cell then restores the realm instead of building it. DIR receives the files
+// that `zig build realm` installs:
 //
-// ENGINE receives the realm's digest before any library script runs, as a little-endian u64. The
-// cell folds it into the checkpoint fingerprint (specs/core/010-versioning). COMPRESSED receives
-// the prelude's source for Wasm cells, and DEFERRED the scripts a cell compiles on first use, each
-// after its length and its compressed length.
+//   realm.stored  the image a native cell maps
+//   realm.img     the image coded for a Wasm cell
+//   prelude.lz    the prelude's source, for a Wasm cell
+//   engine.sum    the realm's digest before any library script runs, as a little-endian u64, which
+//                 the cell folds into the checkpoint fingerprint (specs/core/010-versioning)
+//   scripts.lz    the scripts a cell compiles on first use, each after its two lengths
 //
-// jsimage LOCALES STORED PRELUDE COMPRESSED ENGINE [DEFERRED [CONTRACT SCRIPT...]]
+// `jsimage link` writes what the package `realm` links from those files. `blood/tools/images.sh` runs
+// both. ROOT is the repository. IMAGE is esnext, web or node, and `-intl` after it adds Intl and
+// Temporal. CONTRACT names the host's operations, which a snapshot of a custom image binds.
 //
-// Difference from Zig: LOCALES is the directory of the locale files (`src/intl/data`), which the
-// Zig tool embeds.
+//   jsimage record ROOT IMAGE DIR [CONTRACT [SCRIPT...]]
+//   jsimage link ROOT IMAGE DIR [english]
+//
+// Difference from Zig: the tool reads the locale files and the library's scripts from ROOT, which
+// the Zig build embeds.
 namespace jsimage
 
 @derive(Copy)
-enum Fault { Usage, File, OutOfMemory, ScriptFailed, MutableConstant, PreludeTooLong }
+enum Fault { Usage, File, OutOfMemory, ScriptFailed, MutableConstant, PreludeTooLong, UnknownImage, BadImage }
 
 const HEAP: u32 = 64 << 20
 
 fn message_of(fault: Fault) -> str {
     match fault {
-        .Usage => "usage: jsimage LOCALES STORED PRELUDE COMPRESSED ENGINE [DEFERRED [CONTRACT SCRIPT...]]",
+        .Usage => "usage: jsimage record ROOT IMAGE DIR [CONTRACT [SCRIPT...]]\n       jsimage link ROOT IMAGE DIR [english]",
         .File => "jsimage: a file cannot be read or written",
         .OutOfMemory => "jsimage: out of memory",
         .ScriptFailed => "jsimage: a script failed",
         .MutableConstant => "jsimage: a builtin constant is mutable",
         .PreludeTooLong => "jsimage: the prelude does not fit before the heap",
+        .UnknownImage => "jsimage: the image is none of esnext, web and node, with or without -intl",
+        .BadImage => "jsimage: a recorded file is damaged",
     }
 }
 
@@ -94,20 +105,34 @@ fn digest(heap: [u8]) -> u64 {
     js.wyhash.hash(bytes, js.engine.LAYOUT)
 }
 
-fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Fault } {
-    let args = std.os.args()
-    if args.len() < 5 { fail .Usage }
-    let scripts: Vec<Script> = []
-    for path in args[std.num.min(7, args.len())..] { scripts.push(Script { path: path.clone(), text: read(path)? }) }
-    let locales = if scripts.is_empty() { Locales {} } else { read_locales(args[0])? }
-    let contract = if args.len() > 6 { args[6].clone() } else { "" }
-    let made = record(read(args[2])?, contract, scripts, locales)?
+fn record_files(root: str, name: str, dir: str, contract: str, custom: [str]) needs { std.sys.Fs, std.sys.Stdio } fails { Fault } {
+    let image = image_named(name)?
+    let scripts = library_scripts(root, image)?
+    for path in custom { scripts.push(Script { path: path.clone(), text: read(path)? }) }
+    let locales = if scripts.is_empty() { Locales {} } else { read_locales("${root}/src/intl/data")? }
+    let made = record(read("${root}/src/cell/prelude.js")?, contract, scripts, locales)?
     let engine: Vec<u8> = []
     engine.push_u64_le(made.engine)
-    write(args[4], engine)?
-    if args.len() > 5 { write(args[5], made.deferred)? }
-    write(args[3], js.lz.compress_image(made.prelude))?
-    write(args[1], made.stored)?
+    let .Some(coded) = js.engine.encode_stored_image(made.stored) else { fail .BadImage }
+    // A cell may thaw a native snapshot on Wasm. Both must hash the same realm.
+    let .Some(decoded) = js.realm.decode(coded[js.engine.IMAGE_HEADER.to_u64()..]) else { fail .BadImage }
+    if decoded != made.stored[js.engine.STORED_HEAP_OFFSET.to_u64()..] { fail .BadImage }
+    write("${dir}/engine.sum", engine)?
+    write("${dir}/scripts.lz", made.deferred)?
+    write("${dir}/prelude.lz", js.lz.compress_image(made.prelude))?
+    write("${dir}/realm.img", coded)?
+    write("${dir}/realm.stored", made.stored)?
+}
+
+fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Fault } {
+    let args = std.os.args()
+    if args.len() < 4 { fail .Usage }
+    if args[0] == "record" {
+        let contract = if args.len() > 4 { args[4].clone() } else { "" }
+        return record_files(args[1], args[2], args[3], contract, args[std.num.min(5, args.len())..])?
+    }
+    if args[0] != "link" || args.len() > 5 || (args.len() == 5 && args[4] != "english") { fail .Usage }
+    link_files(args[1], args[2], args[3], args.len() == 5)?
 }
 
 /// Runs the prelude as source 1 and keeps the factory it defines in the realm. The cell passes the

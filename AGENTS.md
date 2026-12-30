@@ -504,6 +504,7 @@ These bugs are open on 0.0.26, and most pass `blood check`. Write the safe form 
 
 ### Blood targets
 
+- **Record the images with Blood alone.** `blood/tools/images.sh realm IMAGE` and `images.sh python` write what `blood/realm` and `blood/pylib` link, through `blood/apps/jsimage` and `blood/apps/pyimage`. Neither runs the Zig engine. The realm files equal those of `zig build realm`, and the Python image that of `tools/pyimage.zig`. After a change to an image, compare them: `ZEMBED_REALM_DIR=DIR` keeps the recorded files.
 - **`blood/tools/release.sh TARGET OUT` builds the core library of each target**: the six Rust targets, the four Swift ones, both musl ones and the npm module. `--emit staticlib` covers Linux alone here: it refuses Windows and Intel Macs, and runs a Mac's `/usr/bin/ld` for the rest (TGT, #354, #4565).
 - **Leave an interpreter out with `ZEMBED_INTERPRETERS=none` or `sh`**, as `-Dcore-interpreters` does for the Zig library. `blood/tools/without/apply.sh` puts a stand-in in place of the package `shell` or `python` in a copy of the tree. Its `AVAILABLE` is false, so the runtime refuses the tool. A new name that `sdk` calls in either package goes into its stand-in too.
 - **Archive the final link for the rest.** `blood/tools/link/clang` stands in for the compiler of `--emit cdylib` and writes the objects to an archive. release.sh then renames each symbol that `include/zembed.h` lacks, since `--rt-prefix` acts on the link that the archive replaces.

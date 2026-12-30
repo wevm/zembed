@@ -1,0 +1,8 @@
+/// The program `pyimage`, which records the Python startup image as the Zig build's tool does.
+Package {
+    name: "pyimage"
+    entry: "pyimage.main"
+    caps: [.Env, .Fs, .Stdio]
+    ffi: Ffi {}
+    deps: [Dep { name: "python" }]
+}

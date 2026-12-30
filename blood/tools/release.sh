@@ -9,10 +9,10 @@
 #   x86_64-unknown-linux-musl   ios-arm64               wasm32-unknown-unknown
 #   aarch64-unknown-linux-musl  ios-arm64-simulator     (the npm package's module)
 #
-# Run it from anywhere, on Linux or a Mac, after `zig build realm`, blood/tools/realm/realm.zig and
-# blood/tools/pylib/pylib.py, the first two of which select the image the library holds. It needs the
-# pinned `blood` (blood/tools/toolchain.sh) and `zig` on PATH, whose C headers stand in for Apple's
-# and Microsoft's SDKs, and LLVM 22's tools.
+# Run it from anywhere, on Linux or a Mac, after `blood/tools/images.sh realm IMAGE`, which selects the
+# image the library holds, and `blood/tools/images.sh python`. It needs the pinned `blood`
+# (blood/tools/toolchain.sh) and `zig` on PATH, whose C headers stand in for Apple's and Microsoft's
+# SDKs, and LLVM 22's tools.
 # ZEMBED_SQLITE=1 or 0 overrides whether the library opens SQLite stores. ZEMBED_INTERPRETERS=none or
 # sh leaves the shell and Python, or Python alone, out of the library (blood/tools/without/apply.sh).
 set -eu

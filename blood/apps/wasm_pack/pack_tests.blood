@@ -1,0 +1,95 @@
+namespace wasm_pack.pack_tests
+
+/// Data with repeats, as a module's tables have.
+fn data(mut t: std.Tape) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let runs = 4 + t.pick(24)
+    for _ in 0..runs {
+        let byte = t.pick(256).to_u8()
+        let len = 1 + t.pick(700)
+        for i in 0..len { out.push(if i % 3 == 0 { byte } else { byte ^ (i % 5).to_u8() }) }
+    }
+    out
+}
+
+/// `forgets` plants a packer that drops the bytes after the last match, which the stream leaves out.
+fn restores(mut t: std.Tape, forgets: bool) -> bool {
+    let original = data(mut t)
+    let packed = match try wasm_pack.pack(original) {
+        .Ok(p) => p,
+        .Err(fault) => return fault == .NoSavings,
+    }
+    let bytes = packed.bytes
+    if forgets { for i in std.bytes.load_u32_le(bytes, 4).to_u64()..bytes.len() { bytes[i] = 0 } }
+    wasm_pack.unpack(mut bytes)
+    bytes == original
+}
+
+test "packed data unpacks in place to the original" {
+    verify.property(seed: 11, trials: 300) { mut t => restores(mut t, false) }
+    let proof = verify.check(.{ name: "tail", seed: 11, trials: 100, shrink_replays: 20 }) { mut t => restores(mut t, true) }
+    verify.breaks("no tail", proof, .{}).assert_caught()
+}
+
+fn number(n: u32) -> Vec<u8> {
+    let out: Vec<u8> = []
+    wasm_pack.push_number(mut out, n.to_u64())
+    out
+}
+
+/// A module with one export besides `zcc_unpack` and the segments of `parts`, each at its address.
+fn module(parts: [(u32, Vec<u8>)]) -> Vec<u8> {
+    let out: Vec<u8> = [0, 'a', 's', 'm', 1, 0, 0, 0]
+    let exports: Vec<u8> = [2]
+    for (name, index) in [("run", 3u8), ("zcc_unpack", 7)] {
+        exports.push(name.len().to_u8())
+        exports.push_bytes(name)
+        exports.push(0)
+        exports.push(index)
+    }
+    wasm_pack.push_section(mut out, 7, exports)
+    wasm_pack.push_section(mut out, 12, number(parts.len().to_u32()))
+    let segments = number(parts.len().to_u32())
+    for (at, bytes) in parts { wasm_pack.push_segment(mut segments, at, bytes) }
+    wasm_pack.push_section(mut out, 11, segments)
+    out
+}
+
+const BASE: u32 = 65_536
+
+test "a packed module starts with zcc_unpack and exports the rest" {
+    let zeros: Vec<u8> = Vec.filled(2000, 0)
+    let out = wasm_pack.packed_module(module([(BASE, zeros.clone()), (BASE + 4000, Vec.filled(900, 7))]), BASE)?
+    // The export section with `run` alone, then the start section, then two segments.
+    assert out[8..18].eq([7, 7, 1, 3, 'r', 'u', 'n', 0, 3, 8])
+    assert out[18..23].eq([1, 7, 12, 1, 2])
+    assert out.len() < 200
+}
+
+test "a segment out of order, below the base or without the start is refused" {
+    let some: Vec<u8> = Vec.filled(500, 7)
+    let below = try wasm_pack.packed_module(module([(BASE - 1, some.clone())]), BASE)
+    assert below is .Err(.UnsupportedSegment)
+    let crossed = try wasm_pack.packed_module(module([(BASE + 400, some.clone()), (BASE, some.clone())]), BASE)
+    assert crossed is .Err(.UnsupportedSegment)
+    let bare = module([(BASE, some.clone())])
+    // The name of the second export follows the section's header, the count and the first export.
+    let at: u64 = 8 + 2 + 1 + 6 + 1
+    assert bare[at] == 'z'
+    bare[at] = 'y'
+    let missing = try wasm_pack.packed_module(bare, BASE)
+    assert missing is .Err(.MissingStart)
+}
+
+test "damaged modules are refused or packed, and never trap" {
+    verify.property(seed: 12, trials: 400) { mut t =>
+        let bytes = module([(BASE, data(mut t))])
+        for _ in 0..1 + t.pick(4) {
+            let at = t.pick(std.num.min(bytes.len(), 64))
+            bytes[at] = t.pick(256).to_u8()
+        }
+        if t.bool() { bytes.truncate(t.pick(bytes.len())) }
+        let done = try wasm_pack.packed_module(bytes, BASE)
+        done is .Ok(_) || done is .Err(_)
+    }
+}
