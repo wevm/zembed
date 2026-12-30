@@ -9,12 +9,13 @@
 #   x86_64-unknown-linux-musl   ios-arm64               wasm32-unknown-unknown
 #   aarch64-unknown-linux-musl  ios-arm64-simulator     (the npm package's module)
 #
-# Run it from anywhere, on Linux or a Mac, after `zig build realm` and blood/tools/realm/realm.zig,
-# which select the image the library holds. It needs the pinned `blood` (blood/tools/toolchain.sh)
-# and `zig`, whose C headers stand in for Apple's and Microsoft's SDKs, on PATH, and LLVM 22's tools.
+# Run it from anywhere, on Linux or a Mac, after `zig build realm`, blood/tools/realm/realm.zig and
+# blood/tools/pylib/pylib.py, the first two of which select the image the library holds. It needs the
+# pinned `blood` (blood/tools/toolchain.sh) and `zig` on PATH, whose C headers stand in for Apple's
+# and Microsoft's SDKs, and LLVM 22's tools.
 # ZEMBED_SQLITE=1 or 0 overrides whether the library opens SQLite stores.
 set -eu
-[ $# -eq 2 ] || { sed -n '2,16s/^# \{0,1\}//p' "$0" >&2; exit 1; }
+[ $# -eq 2 ] || { sed -n '2,17s/^# \{0,1\}//p' "$0" >&2; exit 1; }
 tools=$(CDPATH='' cd "$(dirname "$0")" && pwd)
 root=$(CDPATH='' cd "$tools/../.." && pwd)
 case $2 in /*) out=$2 ;; *) out=$PWD/$2 ;; esac
