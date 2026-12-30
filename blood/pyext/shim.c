@@ -56,6 +56,7 @@ static const char helpers_source[] = {
 /* What each binding of `zembed_types` names. */
 static const char bind_source[] =
     "_none = type(None)\n"
+    "_twin = object.__new__\n"
     "class _C:\n    x = property()\n    def f(self): pass\n"
     "def _g(): yield\n"
     "async def _a(): pass\n"
@@ -194,7 +195,7 @@ PyObject *PyErr_NoMemory(void) { set_error(px_root(B.vm, 2)); return NULL; }
 
 static uint32_t handle_of(PyObject *o);
 static PyObject *mirror_of(uint32_t h);
-static uint32_t static_handle(const void *p, int fallback);
+static uint32_t static_handle(const void *p);
 
 /* Values in: the mirror of a guest value. Each function takes the handle over. */
 static PyObject *object(size_t n, PyTypeObject *t) {
@@ -306,7 +307,11 @@ static PyObject *mirror_of(uint32_t h) {
         if (s.kind == LIST && !sync_list(o)) return NULL;
         return Py_NewRef(o);
     }
-    if (s.kind == CLASS) { o = (PyObject *)type_of(s.id); px_free(B.vm, h); return Py_NewRef(o); }
+    if (s.kind == CLASS) {
+        o = (PyObject *)type_of(s.id);
+        if (ours(o) && !BLOCK(o)->handle) BLOCK(o)->handle = h; else px_free(B.vm, h);
+        return Py_NewRef(o);
+    }
     PyTypeObject *t = type_of(s.cls);
     switch (s.kind) {
     case STR: { uint8_t *u = malloc(s.len + 1); px_bytes(B.vm, h, u, s.len); o = text_object(u, s.len); free(u); break; }
@@ -361,8 +366,14 @@ void zembed_mirror_dealloc(PyObject *o) {
 void _Py_Dealloc(PyObject *o) { Py_TYPE(o)->tp_dealloc(o); }
 
 /* Values out: a handle of the guest value of `o`, which stays with `o`. */
+static uint32_t twin_of(PyObject *o);
+static uint32_t convert(PyObject *o);
 static uint32_t handle_of(PyObject *o) {
-    if (!ours(o)) return static_handle(o, 1);
+    uint32_t h = ours(o) ? convert(o) : static_handle(o);
+    if (!h && !B.error) PyErr_Format(PyExc_SystemError, "a '%s' object of C has no Python value", Py_TYPE(o)->tp_name);
+    return h;
+}
+static uint32_t convert(PyObject *o) {
     Block *b = BLOCK(o);
     if (b->handle) return b->handle;
     PyTypeObject *t = Py_TYPE(o);
@@ -382,7 +393,7 @@ static uint32_t handle_of(PyObject *o) {
         if (!status) status = px_gather(B.vm, t == &PyTuple_Type ? TUPLE : LIST, hs, n, &h);
         free(hs);
         if (status < 0) return 0;
-    }
+    } else return twin_of(o);
     if (status == 1) { if (h) set_error(h); return 0; }
     b->handle = h; b->mirror = 1;
     Shape s; px_shape(B.vm, h, &s);
@@ -416,6 +427,22 @@ static PyObject *help(const char *name, int n, ...) {
     PyObject *r = call_handles(f, hs, n, 0);
     px_free(B.vm, f);
     return r;
+}
+/* Makes the guest object of an instance that C built. The guest's reference to `o` is never given
+   back, since the slice has no twin pass (law X3). */
+static uint32_t twin_of(PyObject *o) {
+    uint32_t cls = PyType_Check(o) ? 0 : handle_of((PyObject *)Py_TYPE(o)), h = 0;
+    if (!cls) return 0;
+    uint32_t f = px_find(B.vm, B.helpers, (const uint8_t *)"_twin", 5), via = helper("call");
+    settle();
+    int32_t status = px_call(B.vm, f, &cls, 1, 0, via, &h);
+    while (status == ASKING) { serve(); status = px_resume(B.vm, &h); }
+    px_free(B.vm, f); px_free(B.vm, via);
+    if (status != RETURNED) { if (status == RAISED) set_error(h); return 0; }
+    Shape s; px_shape(B.vm, h, &s);
+    BLOCK(o)->handle = h; BLOCK(o)->id = s.id;
+    learn(s.id, Py_NewRef(o));
+    return h;
 }
 static int done(PyObject *r) { if (!r) return -1; Py_DECREF(r); return 0; }
 static int truth(PyObject *r) { if (!r) return -1; int t = r == Py_True; Py_DECREF(r); return t; }
@@ -518,7 +545,7 @@ static void bind(PyTypeObject *t, uint32_t h, uint32_t *slot) {
     if (!known(s.id)) learn(s.id, t);
     *slot = h;
 }
-static uint32_t static_handle(const void *p, int fallback) {
+static uint32_t static_handle(const void *p) {
     PyObject *const constants[] = {Py_None, Py_True, Py_False, Py_Ellipsis, Py_NotImplemented};
     for (int i = 0; i < 5; i++) if (p == constants[i]) return B.constants[i];
     for (int i = 0; zembed_types[i].type; i++) if (p == zembed_types[i].type) return B.types[i];
@@ -653,6 +680,7 @@ const char *PyUnicode_AsUTF8AndSize(PyObject *o, Py_ssize_t *n) {
 }
 const char *PyUnicode_AsUTF8(PyObject *o) { return PyUnicode_AsUTF8AndSize(o, NULL); }
 Py_ssize_t PyUnicode_GetLength(PyObject *o) { charge(1); return ((PyASCIIObject *)o)->length; }
+PyObject *_PyObject_New(PyTypeObject *t) { charge(1); return object(t->tp_basicsize, t); }
 PyObject *PyBytes_FromStringAndSize(const char *p, Py_ssize_t n) {
     charge(1);
     PyObject *o = object(offsetof(PyBytesObject, ob_sval) + n + 1, &PyBytes_Type);
@@ -668,6 +696,11 @@ int PyBytes_AsStringAndSize(PyObject *o, char **p, Py_ssize_t *n) {
 }
 PyObject *PyTuple_New(Py_ssize_t n) { charge(1); return tuple_object(n); }
 PyObject *PyList_New(Py_ssize_t n) { charge(1); return list_object(n); }
+PyObject *PyList_AsTuple(PyObject *l) {
+    PyObject *t = PyTuple_New(Py_SIZE(l));
+    if (t) for (Py_ssize_t i = 0; i < Py_SIZE(l); i++) ((PyTupleObject *)t)->ob_item[i] = Py_XNewRef(((PyListObject *)l)->ob_item[i]);
+    return t;
+}
 int PyList_Append(PyObject *l, PyObject *v) {
     if (!handle_of(l) || done(help("list_append", 2, l, v)) < 0) return -1;
     return sync_list(l) ? 0 : -1;
@@ -766,6 +799,30 @@ int PyType_Ready(PyTypeObject *t) {
 }
 
 static Extra *extra(PyObject *m) { return (Extra *)(m + 1); }
+int PyModule_AddFunctions(PyObject *m, PyMethodDef *f) {
+    const char *module = extra(m)->def->m_name;
+    PyObject *owner = PyUnicode_FromString(module);
+    int ok = owner != NULL;
+    for (; ok && f && f->ml_name; f++) {
+        if (B.count == B.room) B.functions = realloc(B.functions, (B.room = B.room ? 2 * B.room : 256) * sizeof(Function));
+        B.functions[B.count++] = (Function){f};
+        charge(1);
+        uint32_t h;
+        if (px_function(B.vm, BLOCK(m)->handle, (const uint8_t *)f->ml_name, strlen(f->ml_name), &h)) { set_error(h); ok = 0; break; }
+        PyObject *o = mirror_of(h);
+        if (!o) { ok = 0; break; }
+        *(PyMethodDef **)(o + 1) = f;
+        ok = done(help("set_builtin_module", 2, o, owner)) == 0 && PyObject_SetAttrString(m, f->ml_name, o) == 0;
+        if (ok && f->ml_doc) {
+            PyObject *key = PyUnicode_FromFormat("%s.%s", module, f->ml_name), *doc = PyUnicode_FromString(f->ml_doc);
+            ok = key && doc && done(help("register_doc", 2, key, doc)) == 0;
+            Py_XDECREF(key); Py_XDECREF(doc);
+        }
+        Py_DECREF(o);
+    }
+    Py_XDECREF(owner);
+    return ok ? 0 : -1;
+}
 PyObject *PyModule_Create2(PyModuleDef *def, int version) {
     charge(1);
     uint32_t h;
@@ -774,25 +831,7 @@ PyObject *PyModule_Create2(PyModuleDef *def, int version) {
     extra(m)->def = def;
     if (def->m_size > 0) extra(m)->state = PyObject_Calloc(1, def->m_size);
     if (def->m_doc) { PyObject *d = PyUnicode_FromString(def->m_doc); PyObject_SetAttrString(m, "__doc__", d); Py_DECREF(d); }
-    PyObject *owner = PyUnicode_FromString(def->m_name);
-    for (PyMethodDef *f = def->m_methods; f && f->ml_name; f++) {
-        if (B.count == B.room) B.functions = realloc(B.functions, (B.room = B.room ? 2 * B.room : 256) * sizeof(Function));
-        B.functions[B.count++] = (Function){f};
-        charge(1);
-        if (px_function(B.vm, BLOCK(m)->handle, (const uint8_t *)f->ml_name, strlen(f->ml_name), &h)) { set_error(h); return NULL; }
-        PyObject *o = mirror_of(h);
-        *(PyMethodDef **)(o + 1) = f;
-        done(help("set_builtin_module", 2, o, owner));
-        if (PyObject_SetAttrString(m, f->ml_name, o) < 0) return NULL;
-        if (f->ml_doc) {
-            PyObject *key = PyUnicode_FromFormat("%s.%s", def->m_name, f->ml_name), *doc = PyUnicode_FromString(f->ml_doc);
-            done(help("register_doc", 2, key, doc));
-            Py_DECREF(key); Py_DECREF(doc);
-        }
-        Py_DECREF(o);
-    }
-    Py_DECREF(owner);
-    return m;
+    return PyModule_AddFunctions(m, def->m_methods) < 0 ? NULL : m;
 }
 void *PyModule_GetState(PyObject *m) { return extra(m)->state; }
 PyModuleDef *PyModule_GetDef(PyObject *m) { return extra(m)->def; }

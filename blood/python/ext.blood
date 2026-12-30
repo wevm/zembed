@@ -169,15 +169,17 @@ priv fn Vm.ext_prepare(mut vm: Vm, f: u32, args: [u32], kwargs: u32, helper: u32
     let kw = if kwargs == 0 { NONE } else { vm.held(kwargs) }
     if is_direct(vm, callee) {
         let before = vm.fuel
-        match try python.call.prepare(mut vm, callee, EMPTY, pos, kw) {
+        // The exchange belongs to the instruction that called C, which this call must not answer from.
+        let outer = std.mem.replace(mut vm.host, Exchange { serves: vm.host.serves })
+        let prepared = try python.call.prepare(mut vm, callee, EMPTY, pos, kw)
+        vm.host = outer
+        match prepared {
             .Ok(o) => {
                 let .Frame(frame) = o else { return o }
                 if vm.prepared_mode(frame) == .Call { return o }
             },
             // The native needs Python or the host, so it runs as an instruction of the helper.
             .Err(.TailCall) | .Err(.NeedHost) => {
-                vm.host.ask = .None
-                vm.host.next = 0
                 vm.tail_frame = 0
                 vm.roots.tail_callee = NONE
                 vm.roots.tail_args = NONE

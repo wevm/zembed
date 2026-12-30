@@ -31,14 +31,12 @@ void PyImport_ImportModuleLevelObject(void) { pc_unported("PyImport_ImportModule
 void PyInterpreterState_Get(void) { pc_unported("PyInterpreterState_Get"); }
 void PyInterpreterState_Main(void) { pc_unported("PyInterpreterState_Main"); }
 void PyIter_Next(void) { pc_unported("PyIter_Next"); }
-void PyList_AsTuple(void) { pc_unported("PyList_AsTuple"); }
 void PyLong_AsUnsignedLongLongMask(void) { pc_unported("PyLong_AsUnsignedLongLongMask"); }
 void PyLong_AsUnsignedLongMask(void) { pc_unported("PyLong_AsUnsignedLongMask"); }
 void PyLong_FromUnicodeObject(void) { pc_unported("PyLong_FromUnicodeObject"); }
 void PyMapping_Check(void) { pc_unported("PyMapping_Check"); }
 void PyMemoryView_FromObject(void) { pc_unported("PyMemoryView_FromObject"); }
 void PyMethod_New(void) { pc_unported("PyMethod_New"); }
-void PyModule_AddFunctions(void) { pc_unported("PyModule_AddFunctions"); }
 void PyNumber_Absolute(void) { pc_unported("PyNumber_Absolute"); }
 void PyNumber_And(void) { pc_unported("PyNumber_And"); }
 void PyNumber_Divmod(void) { pc_unported("PyNumber_Divmod"); }
@@ -118,7 +116,6 @@ void Py_CompileStringExFlags(void) { pc_unported("Py_CompileStringExFlags"); }
 void Py_GenericAlias(void) { pc_unported("Py_GenericAlias"); }
 void _PyLong_Sign(void) { pc_unported("_PyLong_Sign"); }
 void _PyMemoryView_GetBuffer(void) { pc_unported("_PyMemoryView_GetBuffer"); }
-void _PyObject_New(void) { pc_unported("_PyObject_New"); }
 void _PyUnicode_IsWhitespace(void) { pc_unported("_PyUnicode_IsWhitespace"); }
 void _Py_HashDouble(void) { pc_unported("_Py_HashDouble"); }
 void zembed_datetime_capi(void) { pc_unported("zembed_datetime_capi"); }
