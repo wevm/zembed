@@ -1,7 +1,5 @@
 #!/bin/sh
 # Writes the objects a linker command names, directly or in a response file, to its output.
-# ZEMBED_ARCHIVE names a second copy: Blood signs a macOS output with `codesign`, which fails
-# off a Mac and removes the output, and the copy stays.
 set -eu
 out=
 prev=
@@ -21,4 +19,3 @@ for arg in "$@"; do
 done
 rm -f "$out"
 "${ZEMBED_AR:-llvm-ar-22}" rcsD "$out" "@$list"
-if [ -n "${ZEMBED_ARCHIVE:-}" ]; then cp "$out" "$ZEMBED_ARCHIVE"; fi

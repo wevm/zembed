@@ -373,7 +373,10 @@ pub fn Vm.hot(mut vm: Vm, slice_floor: u64) fails { Error } {
                     sp += 1
                     pc += 8
                     // A module's attribute costs a unit more, as `object.getAttr` charges it.
-                    left = left.wrapping_sub(if found.receiver == EMPTY { 2 } else { 1 })
+                    // The choice comes before `left` is read. A register that lives across a branch into
+                    // the end of an arm keeps the compiler from giving each arm its own jump.
+                    let cost: u64 = if found.receiver == EMPTY { 2 } else { 1 }
+                    left = left.wrapping_sub(cost)
                 },
                 .BinarySubscr => {
                     let o = w.at(vm, sp.wrapping_sub(2))

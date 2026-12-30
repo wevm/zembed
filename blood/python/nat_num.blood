@@ -852,25 +852,25 @@ priv fn helper(mut vm: python.Vm, id: u32, a: python.call.Args) -> python.Value 
             float_from_text(mut vm, x)?
         },
         84 => {
+            // `box(cls, v)`: an instance of `cls` that holds a value of the builtin class it extends.
+            let cls = a.at(vm, 0).as_ref()
             let v = a.at(vm, 1)
-            box_as(mut vm, a.at(vm, 0).as_ref(), v)?
+            let inner = python.object.class_of(vm, v)
+            let builtin = python.object.is_builtin_class(vm, inner) && inner != vm.class(.Object)
+            let extends = python.object.layout_kind(vm, cls) == .Boxed && python.object.is_subclass(vm, cls, inner)
+            if inner != cls && !(builtin && extends) {
+                fail vm.type_error(b"box() needs a value of the class's base")
+            }
+            box_as(mut vm, cls, v)?
         },
         85 => {
             python.natives.arity(mut vm, a, b"hash_int", 1, 1)?
             let r = a.at(vm, 0)
             python.ops.hash_result(mut vm, r)?.unwrap_or(python.NONE)
         },
-        86 => python.ops.unbox(vm, a.at(vm, 0)),
-        87 => {
-            let r = python.num.round_float(mut vm, a.at(vm, 0).as_float(), a.at(vm, 1).as_small())?
-            python.float(r)
-        },
         _ => {
-            // `format_float(x, spec)`: a float through the format mini-language, for `%`.
-            assert id == 88
-            let spec = kept(vm, python.text.slice(vm, a.at(vm, 1)))
-            let x = a.at(vm, 0)
-            python.num.format(mut vm, x, spec)?.unwrap_or(python.NONE)
+            assert id == 86
+            python.ops.unbox(vm, a.at(vm, 0))
         },
     }
 }
@@ -954,13 +954,13 @@ pub fn native(mut vm: python.Vm, id: u32, a: python.call.Args) -> python.Value f
         79 => base_text(mut vm, a, b"oct", 8, b"0o")?,
         80 => base_text(mut vm, a, b"bin", 2, b"0b")?,
         81 => format(mut vm, a)?,
-        i if i >= 82 && i <= 88 => helper(mut vm, id, a)?,
-        i if i >= 89 && i <= 112 => bin_at(mut vm, a, INT_OPS, id - 89)?,
-        i if i >= 113 && i <= 118 => compare_at(mut vm, a, id - 113)?,
-        i if i >= 119 && i <= 132 => bin_at(mut vm, a, INT_OPS, id - 119)?,
-        i if i >= 133 && i <= 138 => compare_at(mut vm, a, id - 133)?,
-        i if i >= 139 && i <= 148 => bin_at(mut vm, a, COMPLEX_OPS, id - 139)?,
-        i if i >= 149 && i <= 154 => compare_at(mut vm, a, id - 149)?,
+        i if i >= 82 && i <= 86 => helper(mut vm, id, a)?,
+        i if i >= 87 && i <= 110 => bin_at(mut vm, a, INT_OPS, id - 87)?,
+        i if i >= 111 && i <= 116 => compare_at(mut vm, a, id - 111)?,
+        i if i >= 117 && i <= 130 => bin_at(mut vm, a, INT_OPS, id - 117)?,
+        i if i >= 131 && i <= 136 => compare_at(mut vm, a, id - 131)?,
+        i if i >= 137 && i <= 146 => bin_at(mut vm, a, COMPLEX_OPS, id - 137)?,
+        i if i >= 147 && i <= 152 => compare_at(mut vm, a, id - 147)?,
         _ => fail python.natives.missing(mut vm, id, a),
     }
 }

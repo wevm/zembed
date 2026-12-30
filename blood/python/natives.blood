@@ -10,7 +10,8 @@ namespace python.natives
 pub enum Owner {
     Builtins
     Sys
-    /// A module the prelude imports as `_native`, for helpers Python code calls.
+    /// A module that only library modules import, for helpers Python code calls. `nat_args` checks
+    /// the arguments of each.
     Native
     Class(python.Cls)
 }
@@ -98,14 +99,19 @@ priv fn is_slot_name(name: str) -> bool {
 pub fn call(mut vm: python.Vm, index: u32, a: python.call.Args) -> python.Value fails { python.Error } {
     vm.charge(1)?
     if !accepts(vm, index, a) { fail refusal(mut vm, index, a) }
+    if python.natives_table.OWNERS[index] == NATIVE { python.nat_args.check(mut vm, index, a)? }
     run(mut vm, index, a)?
 }
+
+/// `OWNERS` of `_native`.
+const NATIVE: u8 = 2
 
 /// `OWNERS` of the first class. The owners below it are modules.
 const FIRST_CLASS: u8 = 3
 
 /// Whether the native takes the arguments: enough of them, a receiver of the class whose layout a
-/// method reads, and for a `__new__` a class that it may instantiate.
+/// method or an accessor reads, and for a `__new__` a class that it may instantiate. A guest reaches
+/// the accessors of a property without the property's checks through its `fget`, `fset` and `fdel`.
 @inline
 priv fn accepts(vm: python.Vm, index: u32, a: python.call.Args) -> bool {
     let n = a.count()
@@ -114,7 +120,8 @@ priv fn accepts(vm: python.Vm, index: u32, a: python.call.Args) -> bool {
     if owner < FIRST_CLASS { return true }
     let cls = vm.class(python.cls_at((owner - FIRST_CLASS).to_u32()))
     match KIND_ALL[python.natives_table.KINDS[index]] {
-        .Method => n > 0 && python.object.is_instance(vm, a.at(vm, 0), cls),
+        .Method | .Property | .Deleter => n > 0 && python.object.is_instance(vm, a.at(vm, 0), cls),
+        .Setter => n > 1 && python.object.is_instance(vm, a.at(vm, 0), cls),
         .Static => n == 0 || python.natives_table.NAMES[index] != "__new__" || makes(vm, a.at(vm, 0), cls),
         _ => true,
     }
@@ -132,6 +139,14 @@ priv fn refusal(mut vm: python.Vm, index: u32, a: python.call.Args) -> python.Er
     let e = entry(index)
     let owned = e.owner is .Class(_)
     if a.count() < e.min.to_u64() && !(owned && e.kind == .Method && a.count() == 0) { return too_few(mut vm, e, a.count()) }
+    let needs: u64 = match e.kind {
+        .Property | .Deleter => 1,
+        .Setter => 2,
+        _ => 0,
+    }
+    if a.count() < needs {
+        return vm.type_error(python.cat([b"descriptor '", e.name, b"' needs more arguments"]))
+    }
     let base = vm.class(e.owner.as_class())
     let owner = python.object.class_name(vm, base)
     if a.count() == 0 {

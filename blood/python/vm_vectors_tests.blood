@@ -1,23 +1,23 @@
 // What the Zig engine of src/python answers for the programs in blood/tools/pyprobe/programs: the
 // output, the fuel each used, the heap's top, the collections and a hash of the heap.
 //
-// Recorded by blood/tools/pyprobe/record.py at 540b43a6. Do not edit.
+// Recorded by blood/tools/pyprobe/record.py at 7ce9d207. Do not edit.
 namespace python.vm_vectors_tests
 
-@derive(Copy)
+@derive(Copy, Eq, Show)
 pub struct Run { memory: u32, status: u32, fuel: u64, top: u32, collections: u32, heap: u64 }
 
 pub struct Vector { name: str, source: [u8], stdout: [u8], stderr: [u8], runs: [Run; 2] }
 
-pub const VECTORS: [Vector; 15] = [
+pub const VECTORS: [Vector; 16] = [
     Vector {
         name: "arithmetic",
         source: b"print(7 + 3, 7 - 9, 7 * 6, 7 // 2, -7 // 2, 7 % -3, 7 / 2, 2 ** 10, 2 ** -1)\nprint(1 << 70, -(1 << 70) >> 3, 5 & 3, 5 | 8, 5 ^ 1, ~5, -5, +5, not 5)\nprint(0.1 + 0.2, 1e308 * 10, 7.5 // 2, -7.5 % 2, 3 * 1.5, (1 + 2j) * (3 - 1j))\nprint(1 < 2 < 3, 1 == 1.0, 2 != 2, 3 is None, 'a' in 'cat', 3 not in (1, 2))\nx = 5\nx += 2; x *= 3; x -= 1; x //= 2; x **= 2; x %= 7; x <<= 3; x |= 1\nprint(x, 12345678901234567890 * 98765432109876543210, -17 // 5, divmod(17, -5))\n",
         stdout: b"10 -2 42 3 -4 -2 3.5 1024 0.5\n1180591620717411303424 -147573952589676412928 1 13 4 -6 -5 5 False\n0.30000000000000004 inf 3.0 0.5 4.5 (5+5j)\nTrue True False False True True\n17 1219326311370217952237463801111263526900 -4 (-4, -3)\n",
         stderr: b"",
         runs: [
-            Run { memory: 16777216, status: 0, fuel: 239, top: 1583920, collections: 0, heap: 0x75d4429ec6182b3b },
-            Run { memory: 1703936, status: 0, fuel: 239, top: 1583920, collections: 0, heap: 0x75d4429ec6182b3b },
+            Run { memory: 16777216, status: 0, fuel: 239, top: 1582232, collections: 0, heap: 0x486a46e2825367c6 },
+            Run { memory: 1703936, status: 0, fuel: 239, top: 1582232, collections: 0, heap: 0x486a46e2825367c6 },
         ],
     },
     Vector {
@@ -26,8 +26,8 @@ pub const VECTORS: [Vector; 15] = [
         stdout: b"28 8 3 10 5 True True\n3 True True A! True True\n1 False 9\nFalse\n",
         stderr: b"",
         runs: [
-            Run { memory: 16777216, status: 0, fuel: 2100, top: 1607720, collections: 0, heap: 0xb8eb997a813eb10 },
-            Run { memory: 1703936, status: 0, fuel: 2100, top: 1607720, collections: 0, heap: 0xb8eb997a813eb10 },
+            Run { memory: 16777216, status: 0, fuel: 2100, top: 1606032, collections: 0, heap: 0xb60b4503c6ec5fd },
+            Run { memory: 1703936, status: 0, fuel: 2100, top: 1606032, collections: 0, heap: 0xb60b4503c6ec5fd },
         ],
     },
     Vector {
@@ -36,8 +36,8 @@ pub const VECTORS: [Vector; 15] = [
         stdout: b"(3, 7, 1) (3, 17, 10)\n(1, 2, (), 5, {}) (1, 3, (4, 5), 6, {'m': 7}) (1, 2, (3,), 5, {'q': 1})\n4\n2432902008176640000\n",
         stderr: b"",
         runs: [
-            Run { memory: 16777216, status: 0, fuel: 484, top: 1588392, collections: 0, heap: 0x6277d94539529b82 },
-            Run { memory: 1703936, status: 0, fuel: 484, top: 1588392, collections: 0, heap: 0x6277d94539529b82 },
+            Run { memory: 16777216, status: 0, fuel: 484, top: 1586704, collections: 0, heap: 0xb1bc80a56a4859e9 },
+            Run { memory: 1703936, status: 0, fuel: 484, top: 1586704, collections: 0, heap: 0xb1bc80a56a4859e9 },
         ],
     },
     Vector {
@@ -46,8 +46,8 @@ pub const VECTORS: [Vector; 15] = [
         stdout: b"[0, 97, 194, 291, 388] True\n350 v1753 1750\n1090 8\xc3\xa9299\n928612402\n",
         stderr: b"",
         runs: [
-            Run { memory: 16777216, status: 0, fuel: 76659, top: 2226544, collections: 0, heap: 0xa850a3e48c7c9b6 },
-            Run { memory: 1703936, status: 0, fuel: 76659, top: 1671576, collections: 7, heap: 0x24c4a3bd5f1818a2 },
+            Run { memory: 16777216, status: 0, fuel: 81961, top: 2224856, collections: 0, heap: 0x173761ddf31a5a3b },
+            Run { memory: 1703936, status: 0, fuel: 81961, top: 1656624, collections: 7, heap: 0x4c9afe7a0ffa6f4d },
         ],
     },
     Vector {
@@ -56,8 +56,8 @@ pub const VECTORS: [Vector; 15] = [
         stdout: b"[9, 7, 4] [4, 7, 9] [7, 4] (2, 3) ell \xc3\xa9 98\n{'a': 2, None: (1,), 'z': [9, 7, 4]} 3 True {'a': 2, None: (1,), 'z': [9, 7, 4], 'k': 1} [9, 7, 4, 1, 2] {1, 2, 3}\n1 2 3 a ['b', 'c'] d [0, 0, 0, 1] (1, 1) ababab\nTrue True True True\n",
         stderr: b"",
         runs: [
-            Run { memory: 16777216, status: 0, fuel: 310, top: 1586952, collections: 0, heap: 0x8486c9a4561b3cbe },
-            Run { memory: 1703936, status: 0, fuel: 310, top: 1586952, collections: 0, heap: 0x8486c9a4561b3cbe },
+            Run { memory: 16777216, status: 0, fuel: 313, top: 1585264, collections: 0, heap: 0x25b78909f4c684a4 },
+            Run { memory: 1703936, status: 0, fuel: 313, top: 1585264, collections: 0, heap: 0x25b78909f4c684a4 },
         ],
     },
     Vector {
@@ -66,8 +66,8 @@ pub const VECTORS: [Vector; 15] = [
         stdout: b"done 5\n25 yes 7 x 0\n",
         stderr: b"",
         runs: [
-            Run { memory: 16777216, status: 0, fuel: 288, top: 1580576, collections: 0, heap: 0x954a891583e71fc3 },
-            Run { memory: 1703936, status: 0, fuel: 288, top: 1580576, collections: 0, heap: 0x954a891583e71fc3 },
+            Run { memory: 16777216, status: 0, fuel: 288, top: 1578888, collections: 0, heap: 0x770a9a2ac2931f5b },
+            Run { memory: 1703936, status: 0, fuel: 288, top: 1578888, collections: 0, heap: 0x770a9a2ac2931f5b },
         ],
     },
     Vector {
@@ -76,8 +76,8 @@ pub const VECTORS: [Vector; 15] = [
         stdout: b"fin 0\nfin 1\nfin 2\nfin 3\nV True False ok\nTrue True\n0\n1\n2\n",
         stderr: b"",
         runs: [
-            Run { memory: 16777216, status: 0, fuel: 710, top: 1590576, collections: 0, heap: 0xbe16afcd566eae53 },
-            Run { memory: 1703936, status: 0, fuel: 710, top: 1590576, collections: 0, heap: 0xbe16afcd566eae53 },
+            Run { memory: 16777216, status: 0, fuel: 710, top: 1588888, collections: 0, heap: 0xaa7996133cbdfe2f },
+            Run { memory: 1703936, status: 0, fuel: 710, top: 1588888, collections: 0, heap: 0xaa7996133cbdfe2f },
         ],
     },
     Vector {
@@ -86,8 +86,8 @@ pub const VECTORS: [Vector; 15] = [
         stdout: b"0 0\n0 1\n1 0\n1 1\n2 0\n(2, 0)\n300 299 43\n200\n1000 bab\n",
         stderr: b"",
         runs: [
-            Run { memory: 16777216, status: 0, fuel: 11996, top: 1795816, collections: 0, heap: 0x7658888bb86d2eff },
-            Run { memory: 1703936, status: 0, fuel: 11996, top: 1678112, collections: 1, heap: 0x8c03afa609b908c4 },
+            Run { memory: 16777216, status: 0, fuel: 11996, top: 1794128, collections: 0, heap: 0x518086ebee5d68d1 },
+            Run { memory: 1703936, status: 0, fuel: 11996, top: 1673856, collections: 1, heap: 0xaac7f5931019149d },
         ],
     },
     Vector {
@@ -96,8 +96,8 @@ pub const VECTORS: [Vector; 15] = [
         stdout: b"42     42|42    |  42  |000042 2a 0b101010 42 \"a'b\" 3.14 3.141590e+00      3.142|  42\n1e+16 1000000000000000.0 0.0001 1e-05 100.0 0.3333333333333333 -0.0 inf n=42\n1234567.891 5e-324 1.7976931348623157e+308 0.1 2.5 1.2345678901234568e+17\n12_345_678 0XFF -5 +5 150.000000% 3.14159 ***x***\n",
         stderr: b"",
         runs: [
-            Run { memory: 16777216, status: 0, fuel: 264, top: 1584392, collections: 0, heap: 0x62d87a8df10adeb9 },
-            Run { memory: 1703936, status: 0, fuel: 264, top: 1584392, collections: 0, heap: 0x62d87a8df10adeb9 },
+            Run { memory: 16777216, status: 0, fuel: 264, top: 1582704, collections: 0, heap: 0x480d34d7286b2fa },
+            Run { memory: 1703936, status: 0, fuel: 264, top: 1582704, collections: 0, heap: 0x480d34d7286b2fa },
         ],
     },
     Vector {
@@ -106,18 +106,28 @@ pub const VECTORS: [Vector; 15] = [
         stdout: b"0\n1\nclosed\nend\n9\nclosed\n0 1 [2, 3, 4] 0 1\n[0, 0, 0, 2, 0, 2] {0: 1, 1: 2, 2: 3} {0, 1}\n0\n",
         stderr: b"",
         runs: [
-            Run { memory: 16777216, status: 0, fuel: 618, top: 1587392, collections: 0, heap: 0x6c60f0c4740c37e0 },
-            Run { memory: 1703936, status: 0, fuel: 618, top: 1587392, collections: 0, heap: 0x6c60f0c4740c37e0 },
+            Run { memory: 16777216, status: 0, fuel: 618, top: 1585704, collections: 0, heap: 0xbb20434d88b4a8d2 },
+            Run { memory: 1703936, status: 0, fuel: 618, top: 1585704, collections: 0, heap: 0xbb20434d88b4a8d2 },
         ],
     },
     Vector {
         name: "library",
         source: b"import _native, sys\nprint(_native.library_names())\nprint(sys.builtin_module_names)\nprint([n for n in (\"hashlib\", \"json\", \"enum\", \"_socket\", \"nope\") if _native.is_library(n)])\n",
-        stdout: b"('_abc', '_ast', '_asyncio', '_bisect', '_blake2', '_bz2', '_codecs', '_codecs_cn', '_codecs_hk', '_codecs_iso2022', '_codecs_jp', '_codecs_kr', '_codecs_tw', '_collections', '_contextvars', '_csv', '_datetime', '_functools', '_hashlib', '_heapq', '_imp', '_interpqueues', '_interpreters', '_io', '_json', '_lzma', '_md5', '_multibytecodec', '_opcode', '_operator', '_pickle', '_posixsubprocess', '_queue', '_random', '_remote_debugging', '_sha1', '_sha2', '_sha3', '_signal', '_socket', '_sre', '_string', '_struct', '_suggestions', '_sysconfigdata__linux_x86_64-linux-gnu', '_thread', '_tokenize', '_types', '_typing', '_uuid', '_warnings', '_weakref', 'array', 'atexit', 'binascii', 'cmath', 'errno', 'faulthandler', 'gc', 'itertools', 'marshal', 'math', 'mmap', 'posix', 'pyexpat', 'resource', 'select', 'string.templatelib', 'termios', 'time', 'unicodedata', 'zlib')\n('_abc', '_ast', '_asyncio', '_bisect', '_blake2', '_bz2', '_codecs', '_codecs_cn', '_codecs_hk', '_codecs_iso2022', '_codecs_jp', '_codecs_kr', '_codecs_tw', '_collections', '_contextvars', '_csv', '_datetime', '_functools', '_hashlib', '_heapq', '_imp', '_imp', '_interpqueues', '_interpreters', '_io', '_json', '_lzma', '_md5', '_multibytecodec', '_native', '_opcode', '_operator', '_pickle', '_posixsubprocess', '_queue', '_random', '_remote_debugging', '_sha1', '_sha2', '_sha3', '_signal', '_socket', '_sre', '_string', '_struct', '_suggestions', '_sysconfigdata__linux_x86_64-linux-gnu', '_thread', '_tokenize', '_types', '_typing', '_uuid', '_warnings', '_weakref', 'array', 'atexit', 'binascii', 'builtins', 'cmath', 'errno', 'faulthandler', 'gc', 'itertools', 'marshal', 'math', 'mmap', 'posix', 'pyexpat', 'resource', 'select', 'string.templatelib', 'sys', 'termios', 'time', 'unicodedata', 'zlib')\n['_socket']\n",
-        stderr: b"",
+        stdout: b"",
+        stderr: b"Traceback (most recent call last):\n  File \"main.py\", line 1, in <module>\nModuleNotFoundError: No module named '_native'\n",
         runs: [
-            Run { memory: 16777216, status: 0, fuel: 144, top: 1582832, collections: 0, heap: 0x5672fb71018b14b3 },
-            Run { memory: 1703936, status: 0, fuel: 144, top: 1582832, collections: 0, heap: 0x5672fb71018b14b3 },
+            Run { memory: 16777216, status: 1, fuel: 379, top: 1582384, collections: 0, heap: 0x804bacccc9682c28 },
+            Run { memory: 1703936, status: 1, fuel: 379, top: 1582384, collections: 0, heap: 0x804bacccc9682c28 },
+        ],
+    },
+    Vector {
+        name: "library_natives",
+        source: b"# `_native` stays out of a guest's imports, and a call that reaches it through a library module's\n# globals has its arguments checked.\nimport gc\nimport sys\n\n\ndef attempt(f, *args):\n    try:\n        print(f(*args))\n    except Exception as e:\n        print(type(e).__name__, e)\n\n\nattempt(__import__, \"_native\")\nprint(\"_native\" in sys.modules, hasattr(gc._native, \"prelude\"))\nnative = gc._native\nattempt(native.class_layout)\nattempt(native.class_layout, 1)\nattempt(native.gen_state, len)\nattempt(native.write, 3, \"x\")\nattempt(native.box, int, \"a\")\nattempt(native.sort, [2, 1], [1], False)\nattempt(native.bytearray_splice, bytearray(b\"abc\"), 2, 1, b\"\")\nattempt(native.code_make, (1, 2))\n\n\ndef f(a, b=2):\n    return a, b\n\n\nf.__defaults__ = (1, 2, 3, 4)\nprint(f(), f(9))\nattempt(f.__code__.replace, 1)\nattempt(type(f).__dict__[\"__code__\"].fset, f)\nprint(type(eval((x for x in ()).gi_code, {\".0\": iter([])})).__name__)\n\n\ndef helper_globals():\n    return sorted(map(lambda _: globals() is f.__globals__, [1]))\n\n\nprint(helper_globals())\ndeep = ()\nfor _ in range(3000):\n    deep = (deep,)\nattempt(hash, deep)\n",
+        stdout: b"ModuleNotFoundError No module named '_native'\nFalse False\nTypeError class_layout() takes 1 arguments (0 given)\nTypeError class_layout() argument 1 must not be int\nTypeError gen_state() argument 1 must not be builtin_function_or_method\nValueError write() takes stdout or stderr\nTypeError box() needs a value of the class's base\nValueError sort() needs a key for each item\nIndexError bytearray_splice() slice out of range\nValueError bad marshal data (code fields)\n(3, 4) (9, 4)\nTypeError replace() takes no positional arguments\n",
+        stderr: b"Traceback (most recent call last):\n  File \"main.py\", line 34, in <module>\nAttributeError: 'getset_descriptor' object has no attribute 'fset'\n",
+        runs: [
+            Run { memory: 16777216, status: 1, fuel: 4173, top: 1623024, collections: 0, heap: 0xb12bc5897a873a45 },
+            Run { memory: 1703936, status: 1, fuel: 4173, top: 1623024, collections: 0, heap: 0xb12bc5897a873a45 },
         ],
     },
     Vector {
@@ -126,8 +136,8 @@ pub const VECTORS: [Vector; 15] = [
         stdout: b"small\nbig\n(1, 2)\n[2, 3]\n(4, {'z': 5})\n7\nP\ns\nnone\nother\n",
         stderr: b"",
         runs: [
-            Run { memory: 16777216, status: 0, fuel: 2472, top: 1595216, collections: 0, heap: 0x8e5f9558ec863ce0 },
-            Run { memory: 1703936, status: 0, fuel: 2472, top: 1595216, collections: 0, heap: 0x8e5f9558ec863ce0 },
+            Run { memory: 16777216, status: 0, fuel: 2472, top: 1593528, collections: 0, heap: 0x6759fa8ebfcca7b5 },
+            Run { memory: 1703936, status: 0, fuel: 2472, top: 1593528, collections: 0, heap: 0x6759fa8ebfcca7b5 },
         ],
     },
     Vector {
@@ -136,8 +146,8 @@ pub const VECTORS: [Vector; 15] = [
         stdout: b"",
         stderr: b"  File \"main.py\", line 2\n    def f(:\nSyntaxError: invalid syntax\n",
         runs: [
-            Run { memory: 16777216, status: 1, fuel: 294, top: 1581472, collections: 0, heap: 0xf8dbb1806a043c34 },
-            Run { memory: 1703936, status: 1, fuel: 294, top: 1581472, collections: 0, heap: 0xf8dbb1806a043c34 },
+            Run { memory: 16777216, status: 1, fuel: 294, top: 1579784, collections: 0, heap: 0xf59b5ad1f978a5ed },
+            Run { memory: 1703936, status: 1, fuel: 294, top: 1579784, collections: 0, heap: 0xf59b5ad1f978a5ed },
         ],
     },
     Vector {
@@ -146,8 +156,8 @@ pub const VECTORS: [Vector; 15] = [
         stdout: b"",
         stderr: b"Traceback (most recent call last):\n  File \"main.py\", line 8, in <module>\n  File \"main.py\", line 2, in a\n  File \"main.py\", line 5, in b\nIndexError: list index out of range\n\nThe above exception was the direct cause of the following exception:\n\nTraceback (most recent call last):\n  File \"main.py\", line 10, in <module>\nTypeError: outer\n",
         runs: [
-            Run { memory: 16777216, status: 1, fuel: 755, top: 1588080, collections: 0, heap: 0x3792c1ab6eace331 },
-            Run { memory: 1703936, status: 1, fuel: 755, top: 1588080, collections: 0, heap: 0x3792c1ab6eace331 },
+            Run { memory: 16777216, status: 1, fuel: 755, top: 1586392, collections: 0, heap: 0xa15dadcc1fa8f023 },
+            Run { memory: 1703936, status: 1, fuel: 755, top: 1586392, collections: 0, heap: 0xa15dadcc1fa8f023 },
         ],
     },
     Vector {
@@ -156,8 +166,8 @@ pub const VECTORS: [Vector; 15] = [
         stdout: b"in 1\nin 2\n1\nout 2 False\nout 1 True\nafter\nw\n42\n",
         stderr: b"",
         runs: [
-            Run { memory: 16777216, status: 0, fuel: 1133, top: 1595840, collections: 0, heap: 0xe02d965e97a7f448 },
-            Run { memory: 1703936, status: 0, fuel: 1133, top: 1595840, collections: 0, heap: 0xe02d965e97a7f448 },
+            Run { memory: 16777216, status: 0, fuel: 1133, top: 1594152, collections: 0, heap: 0xc4384b58c7173ceb },
+            Run { memory: 1703936, status: 0, fuel: 1133, top: 1594152, collections: 0, heap: 0xc4384b58c7173ceb },
         ],
     },
 ]

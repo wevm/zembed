@@ -434,6 +434,8 @@ pub const Roots = struct {
     frame: u32 = 0,
     builtins: u32 = 0,
     modules: u32 = 0,
+    /// The `_native` module, which only library modules import.
+    native: Value = .none,
     interned: u32 = 0,
     /// The exception being raised while frames unwind, or None.
     exc: Value = .none,
@@ -752,6 +754,9 @@ pub const MethodSite = struct {
     method: Value = .empty,
 };
 
+/// The most containers a native comparison or hash enters at once.
+const max_nested = 1000;
+
 pub const Vm = struct {
     heap: Heap,
     marks: []u32,
@@ -830,6 +835,8 @@ pub const Vm = struct {
     /// How `object.__new__` treats arguments: a class call that keeps `object.__init__`
     /// refuses them, another class call accepts them, and a direct call checks the class.
     new_mode: enum { direct, lenient, strict } = .direct,
+    /// Containers that a native comparison or hash is inside of, which `enterNested` bounds.
+    nested: u32 = 0,
     /// Containers whose repr is running, for `[...]` on recursion.
     repr_stack: [64]u32 = undefined,
     repr_depth: u32 = 0,
@@ -856,6 +863,8 @@ pub const Vm = struct {
     trace_event: []const u8 = "",
     /// `thread_switch` returned, so the loop swaps threads before the next instruction.
     switch_pending: bool = false,
+    /// The key that signs the code objects `marshal` writes, once drawn from the host.
+    code_key: ?[32]u8 = null,
     /// With more than one thread, a preemption runs every `preempt_slice` units of fuel,
     /// when the fuel falls to `preempt_at`. Zero turns preemption off.
     preempt_slice: u64 = 0,
@@ -898,6 +907,25 @@ pub const Vm = struct {
             return error.Limit;
         }
         vm.fuel -= amount;
+    }
+
+    /// Enters a container that a native comparison or hash recurses into, and charges for it,
+    /// so shared items that a comparison visits again and again use up the fuel. The caller
+    /// defers `leaveNested`. The bound is CPython's default recursion limit, which fits the native
+    /// stack of every host with less than 256 KB.
+    pub fn enterNested(vm: *Vm) Err!void {
+        assert(vm.nested <= max_nested);
+        try vm.charge(1);
+        if (vm.nested == max_nested) {
+            return vm.raiseMsg(.RecursionError, "maximum recursion depth exceeded in comparison");
+        }
+        vm.nested += 1;
+    }
+
+    pub fn leaveNested(vm: *Vm) void {
+        assert(vm.nested > 0);
+        vm.nested -= 1;
+        assert(vm.nested < max_nested);
     }
 
     // Frame access. Offsets move at a collection, so these read the heap each time. Every
@@ -1042,13 +1070,11 @@ pub const Vm = struct {
         vm.heap.header(frame).flags &= ~heap_mod.parked;
         vm.roots.frame = frame;
         vm.roots.handled = load[1];
-        if (load[3] == .true) {
-            vm.depth = @intCast(load[2].asSmall());
-        } else {
-            vm.heap.field(frame, F.back).* = .none;
-            vm.setFrameInt(frame, F.mode, @backingInt(Mode.discard));
-            vm.depth = 1;
-        }
+        // The chain's own length, since a guest can write another depth into the record.
+        vm.depth = 1;
+        var back = vm.heap.field(frame, F.back).*;
+        while (back != .none) : (back = vm.heap.field(back.asRef(), F.back).*) vm.depth += 1;
+        assert(vm.depth <= max_depth);
         load[0] = .none;
         load[1] = .none;
     }

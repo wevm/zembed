@@ -388,6 +388,16 @@ pub enum Resolution {
     Missing(Vec<u8>)
 }
 
+/// Whether `globals` belong to a module of this library, by their `__name__`. A guest can forge the
+/// name, and then reaches what `gc._native` already gives it.
+priv fn of_library(mut vm: python.Vm, globals: u32) -> bool fails { python.Error } {
+    let .Some(v) = python.coll.dict_get(mut vm, globals, vm.name(.Name))? else { return false }
+    if !python.text.is_str(vm, v) { return false }
+    let name = vm.str_bytes(v)
+    // The C API's helpers, and the part of `urllib.request` that this library adds.
+    library(name).is_some() || name == b"_capi" || name == b"urllib.request"
+}
+
 priv fn resolve(
     mut vm: python.Vm, globals: u32, name_v: python.Value, fromlist: python.Value, level_v: python.Value,
 ) -> Resolution fails { python.Error } {
@@ -398,6 +408,9 @@ priv fn resolve(
     if level < 0 { fail vm.raise_msg(.ValueError, b"level must be >= 0") }
     let name = vm.str_bytes(name_v).to_vec()
     let abs = absolute(mut vm, globals, name, level)?
+    // Only a library module imports `_native`. For a guest the name is free, so its own `_native.py`
+    // loads as any other module.
+    if abs == b"_native" && of_library(mut vm, globals)? { return .Value(vm.roots.native) }
     // Each prefix of the dotted name must be loaded, parents first.
     let end: u64 = 0
     while end < abs.len() {

@@ -83,7 +83,41 @@ fn writeCode(out: *Buf, code: Code) Err!void {
     try out.add(&b);
 }
 
-/// Code `i` of a compiled format. The format came from `compile`, so it is well formed.
+/// Whether `desc` is a format `compile` could have written. A guest can replace the one a
+/// `Struct` keeps, so each native checks it before `readCode` relies on it.
+fn wellFormed(desc: []const u8) bool {
+    if (desc.len % code_len != 1) return false;
+    if (desc[0] > @backingInt(Table.big)) return false;
+    const table: Table = @fromBackingInt(desc[0]);
+    var i: u64 = 0;
+    while (i < codeCount(desc)) : (i += 1) {
+        const at: usize = @intCast(1 + i * code_len);
+        const def = defOf(desc[at]) orelse return false;
+        const code = readCode(desc, i);
+        if (code.offset > max_size or code.size > max_size or code.repeat == 0) return false;
+        const room = max_size - code.offset;
+        switch (code.c) {
+            'x' => return false,
+            's', 'p' => if (code.repeat != 1 or code.size > room) return false,
+            else => {
+                const size: u64 = if (table == .native) def.size else def.standard_size;
+                if (size == 0 or code.size != size or code.repeat > room / size) return false;
+            },
+        }
+    }
+    assert(i == codeCount(desc));
+    return true;
+}
+
+/// The compiled format in argument `v`, or ValueError when it is damaged.
+fn descArg(vm: *Vm, v: Value) Err![]const u8 {
+    const desc = try nat_bin.bytesArg(vm, v);
+    if (!wellFormed(desc)) return vm.raiseMsg(.ValueError, "bad struct codes");
+    assert(desc.len >= 1);
+    return desc;
+}
+
+/// Code `i` of a compiled format, which `wellFormed` checks.
 fn readCode(desc: []const u8, i: u64) Code {
     assert(desc.len % code_len == 1);
     const b = desc[@intCast(1 + i * code_len)..][0..code_len];
@@ -222,7 +256,7 @@ fn compile(vm: *Vm, a: Args) Err!Value {
 /// conversions.
 fn kindsOf(vm: *Vm, a: Args) Err!Value {
     try natives.arity(vm, a, "struct_kinds", 1, 1);
-    const desc = try nat_bin.bytesArg(vm, a.at(0));
+    const desc = try descArg(vm, a.at(0));
     var kinds = Buf.init(vm);
     defer kinds.deinit();
     var i: u64 = 0;
@@ -233,7 +267,7 @@ fn kindsOf(vm: *Vm, a: Args) Err!Value {
         while (k < code.repeat) : (k += 1) try kinds.byte(code.c);
     }
     assert(i == codeCount(desc));
-    assert(desc.len == 0 or desc[0] <= 2);
+    assert(desc[0] <= 2);
     return text.newStr(vm, kinds.items());
 }
 
@@ -443,7 +477,7 @@ fn packOne(vm: *Vm, ctx: PackCtx, c: u8, v: Value, out: []u8) Err!Packed {
     switch (c) {
         'c' => {
             const k = if (v.isRef()) vm.heap.kind(v.asRef()) else null;
-            const ok = (k == .bytes or k == .boxed) and seq.bytesOf(vm, v).len == 1;
+            const ok = k != .bytearray and seq.isBytes(vm, v) and seq.bytesOf(vm, v).len == 1;
             if (!ok) return raiseIn(vm, ctx.err, "char format requires a bytes object of length 1");
             out[0] = seq.bytesOf(vm, v)[0];
         },
@@ -475,8 +509,7 @@ fn packOne(vm: *Vm, ctx: PackCtx, c: u8, v: Value, out: []u8) Err!Packed {
 /// Packs the bytes of an `s` or `p` value into `out`, which the caller zeroed.
 fn packText(vm: *Vm, err: Value, c: u8, v: Value, out: []u8) Err!void {
     assert(c == 's' or c == 'p');
-    const k = if (v.isRef()) vm.heap.kind(v.asRef()) else null;
-    if (k != .bytes and k != .bytearray and k != .boxed) {
+    if (!seq.isBytes(vm, v)) {
         return raiseInFmt(vm, err, "argument for '{c}' must be a bytes object", .{c});
     }
     const data = seq.bytesOf(vm, v);
@@ -504,7 +537,10 @@ fn packAll(vm: *Vm, err: Value, desc: []const u8, values: []const Value, out: []
         try vm.charge(code.repeat / 16 + 1);
         var k: u64 = 0;
         while (k < code.repeat) : (k += 1) {
-            if (vi >= values.len) return vm.raiseMsg(.SystemError, "struct value count mismatch");
+            const end = code.offset + (k + 1) * code.size;
+            if (vi >= values.len or end > out.len) {
+                return vm.raiseMsg(.ValueError, "bad struct codes");
+            }
             const slot = out[@intCast(code.offset + k * code.size)..][0..@intCast(code.size)];
             const v = values[@intCast(vi)];
             vi += 1;
@@ -513,7 +549,8 @@ fn packAll(vm: *Vm, err: Value, desc: []const u8, values: []const Value, out: []
             } else if (try packOne(vm, ctx, code.c, v, slot) == .convert) return .convert;
         }
     }
-    assert(vi == values.len);
+    if (vi != values.len) return vm.raiseMsg(.ValueError, "bad struct codes");
+    assert(vi <= values.len);
     return .done;
 }
 
@@ -522,7 +559,7 @@ fn packAll(vm: *Vm, err: Value, desc: []const u8, values: []const Value, out: []
 /// value needs a Python conversion first.
 fn pack(vm: *Vm, a: Args) Err!Value {
     try natives.arity(vm, a, "struct_pack", 6, 6);
-    const desc = try nat_bin.bytesArg(vm, a.at(1));
+    const desc = try descArg(vm, a.at(1));
     const size = num.toI64(vm, a.at(2)) orelse return vm.raiseMsg(.OverflowError, "size");
     const vt = a.at(3);
     if (!vt.isRef() or vm.heap.kind(vt.asRef()) != .tuple) {
@@ -530,6 +567,7 @@ fn pack(vm: *Vm, a: Args) Err!Value {
     }
     if (size < 0) return vm.raiseMsg(.ValueError, "negative size");
     if (a.at(4) == .none) {
+        if (size > std.math.maxInt(u32)) return vm.raiseMsg(.MemoryError, "");
         const out_v = try seq.newBytesLen(vm, @intCast(size));
         const values = object.tupleItems(vm, vt.asRef());
         const r = try packAll(vm, a.at(0), desc, values, seq.bytesOf(vm, out_v));
@@ -541,7 +579,7 @@ fn pack(vm: *Vm, a: Args) Err!Value {
     }
     const buf = seq.bytesOf(vm, target);
     const offset = num.toI64(vm, a.at(5)) orelse -1;
-    if (offset < 0 or offset + size > buf.len) {
+    if (offset < 0 or size > buf.len or offset > buf.len - @as(usize, @intCast(size))) {
         return vm.raiseMsg(.ValueError, "pack offset out of range");
     }
     const values = object.tupleItems(vm, vt.asRef());
@@ -602,11 +640,12 @@ fn unpackOne(vm: *Vm, table: Table, c: u8, in: []const u8) Err!Value {
 /// reads from `buffer` at `offset`. The caller checked the bounds.
 fn unpack(vm: *Vm, a: Args) Err!Value {
     try natives.arity(vm, a, "struct_unpack", 4, 4);
-    const desc = try nat_bin.bytesArg(vm, a.at(0));
+    const desc = try descArg(vm, a.at(0));
     const count = num.toI64(vm, a.at(1)) orelse -1;
     const buf = try nat_bin.bytesArg(vm, a.at(2));
     const offset = num.toI64(vm, a.at(3)) orelse -1;
     if (count < 0 or offset < 0 or offset > buf.len) return vm.raiseMsg(.ValueError, "bad unpack");
+    if (count > std.math.maxInt(u32)) return vm.raiseMsg(.MemoryError, "");
     const table: Table = @fromBackingInt(desc[0]);
     const items = vm.gpa.alloc(Value, @intCast(count)) catch return vm.raiseMsg(.MemoryError, "");
     defer vm.gpa.free(items);

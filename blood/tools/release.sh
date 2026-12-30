@@ -1,0 +1,131 @@
+#!/bin/sh
+# blood/tools/release.sh TARGET OUT - build the runtime core as the library one SDK links.
+#
+# TARGET is a Rust target, whose library `bindings/rust` links, or a Swift one, whose library goes
+# into the xcframework with SQLite:
+#
+#   x86_64-unknown-linux-gnu    x86_64-apple-darwin     x86_64-pc-windows-msvc     macos-arm64
+#   aarch64-unknown-linux-gnu   aarch64-apple-darwin    aarch64-pc-windows-msvc    macos-x86_64
+#   x86_64-unknown-linux-musl   ios-arm64               wasm32-unknown-unknown
+#   aarch64-unknown-linux-musl  ios-arm64-simulator     (the npm package's module)
+#
+# Run it from anywhere, on Linux or a Mac, after `zig build realm` and blood/tools/realm/realm.zig,
+# which select the image the library holds. It needs the pinned `blood` (blood/tools/toolchain.sh)
+# and `zig`, whose C headers stand in for Apple's and Microsoft's SDKs, on PATH, and LLVM 22's tools.
+# ZEMBED_SQLITE=1 or 0 overrides whether the library opens SQLite stores.
+set -eu
+[ $# -eq 2 ] || { sed -n '2,16s/^# \{0,1\}//p' "$0" >&2; exit 1; }
+tools=$(CDPATH='' cd "$(dirname "$0")" && pwd)
+root=$(CDPATH='' cd "$tools/../.." && pwd)
+case $2 in /*) out=$2 ;; *) out=$PWD/$2 ;; esac
+clang=${ZEMBED_CLANG:-clang-22}
+nm=${ZEMBED_NM:-llvm-nm-22}
+ar=${ZEMBED_AR:-llvm-ar-22}
+objcopy=${ZEMBED_OBJCOPY:-llvm-objcopy-22}
+
+# `target` is Blood's name, `format` the object format, and `triple` Clang's for `abi.c`. The macOS
+# and iOS versions are those of the Zig libraries.
+sqlite=0
+case $1 in
+x86_64-unknown-linux-gnu | x86_64-unknown-linux-musl) format=elf target=$1 triple=x86_64-linux-${1##*-} ;;
+aarch64-unknown-linux-gnu | aarch64-unknown-linux-musl) format=elf target=$1 triple=aarch64-linux-${1##*-} ;;
+x86_64-apple-darwin) format=macho target=macos-x64 triple=x86_64-apple-macosx11.0.0 ;;
+aarch64-apple-darwin) format=macho target=macos-arm64 triple=arm64-apple-macosx11.0.0 ;;
+macos-x86_64) format=macho target=macos-x64 triple=x86_64-apple-macosx14.0.0 sqlite=1 ;;
+macos-arm64) format=macho target=macos-arm64 triple=arm64-apple-macosx14.0.0 sqlite=1 ;;
+ios-arm64) format=macho target=ios-arm64 triple=arm64-apple-ios17.0.0 sqlite=1 ;;
+ios-arm64-simulator) format=macho target=ios-sim-arm64 triple=arm64-apple-ios17.0.0-simulator sqlite=1 ;;
+x86_64-pc-windows-msvc) format=coff target=windows-x64 triple=x86_64-w64-windows-gnu ;;
+aarch64-pc-windows-msvc) format=coff target=windows-arm64 triple=aarch64-w64-windows-gnu ;;
+wasm32-unknown-unknown) exec "$tools/wasm/build.sh" core "$out" ;;
+*) echo "release: no library for target $1" >&2; exit 1 ;;
+esac
+sqlite=${ZEMBED_SQLITE:-$sqlite}
+
+work=$(mktemp -d "${TMPDIR:-/tmp}/zembed-release.XXXXXX")
+trap 'rm -rf "$work"' EXIT
+trap 'exit 130' INT TERM
+mkdir "$work/objects"
+
+# A library runs on every processor of its architecture, as the Zig one does.
+export BLOOD_CPU=generic
+set -- -std=gnu23 -O2 -ffunction-sections -fdata-sections -Wall -I"$root/include"
+[ "$sqlite" = 0 ] || set -- "$@" -DZEMBED_SQLITE
+headers=$(zig env | sed -n 's/^ *\.lib_dir = "\(.*\)",$/\1/p')/libc/include
+
+if [ $format = elf ]; then
+  (cd "$root/blood" && blood build capi --release --emit staticlib --rt-prefix zembed --target "$target" -o "$work/blood.a")
+  zig cc -target "$triple" -mcpu=baseline -fPIC -fno-sanitize=all "$@" -c "$root/blood/capi/abi.c" -o "$work/objects/abi.o"
+else
+  # `--lto` would leave bitcode of LLVM 22 in a library for Apple systems, whose linker does not
+  # read it.
+  log=$work/log
+  export BLOOD_CC="$tools/link/clang"
+  if [ $format = coff ]; then
+    (cd "$root/blood" && blood build capi --release --lto off --emit cdylib --rt-prefix zembed --target "$target" -o "$work/blood.a")
+  else
+    # Blood links for Apple systems with the programs of a Mac, and the iOS SDK it asks for
+    # supplies no file. Each object is complete before that link, so the wrapper keeps them. It also
+    # changes the versions of the target, which Blood's cache does not see.
+    export ZEMBED_OBJECTS="$work/apple" ZEMBED_TRIPLE="$triple" BLOOD_CACHE_DIR="$work/cache"
+    export BLOOD_IOS_SDK="$work/sdk" BLOOD_IOS_SIMULATOR_SDK="$work/sdk"
+    mkdir -p "$work/apple" "$work/sdk/usr/include"
+    # An iOS app links static libraries alone, which Blood refuses to build for an Intel Mac.
+    case $target in ios-*) emit=staticlib ;; *) emit=cdylib ;; esac
+    echo '{"CanonicalName":"iphoneos17.4","Version":"17.4","MaximumDeploymentTarget":"17.4.99"}' >"$work/sdk/SDKSettings.json"
+    (cd "$root/blood" && blood build capi --release --lto off --emit $emit --rt-prefix zembed --target "$target" -o "$work/linked") >"$log" 2>&1 ||
+      grep -Eq 'native link failed|codesign' "$log" || { cat "$log" >&2; exit 1; }
+    "$ar" rcsD "$work/blood.a" "$work"/apple/*
+  fi
+  # Blood renames its runtime for `--rt-prefix` in the link that the archive replaces.
+  set -- "$@" -Dzembed_last_trap_code=blood_last_trap_code -Dzembed_last_trap_msg=blood_last_trap_msg
+  if [ $format = coff ]; then
+    # Zig's headers are MinGW's, which Clang reads for that target alone. The calls and the names
+    # of its C functions match MSVC's.
+    set -- "$@" -D_UCRT -fms-extensions -isystem "$headers/any-windows-any"
+  else
+    set -- "$@" -isystem "$headers/any-darwin-any"
+  fi
+  "$clang" --target="$triple" "$@" -c "$root/blood/capi/abi.c" -o "$work/objects/abi.o"
+  [ $format = coff ] || "$clang" --target="$triple" "$@" -c "$root/blood/capi/wait.c" -o "$work/objects/wait.o"
+fi
+
+ls "$work/objects" >"$work/own"
+count=$("$ar" t "$work/blood.a" | cat - "$work/own" | wc -l)
+(cd "$work/objects" && "$ar" x "$work/blood.a")
+[ "$(ls "$work/objects" | wc -l)" -eq "$count" ] || { echo "release: two objects share a name" >&2; exit 1; }
+
+# Only the symbols of include/zembed.h keep their names, so a program can link a second library
+# that Blood built.
+prefix=
+[ $format != macho ] || prefix=_
+grep -ohE '\bzembed_[a-z_]+\(' "$root/include/zembed.h" | sed "s/^/$prefix/; s/($//" | sort -u >"$work/kept"
+"$nm" --defined-only --extern-only --just-symbol-name "$work"/objects/* 2>/dev/null |
+  sed '/:$/d; /^$/d' | sort -u >"$work/defined"
+[ -z "$(comm -13 "$work/defined" "$work/kept")" ] || { echo "release: the library lacks a symbol of zembed.h" >&2; exit 1; }
+"$nm" --undefined-only --just-symbol-name "$work"/objects/* 2>/dev/null | sed '/:$/d; /^$/d' | sort -u >"$work/undefined"
+if comm -23 "$work/undefined" "$work/defined" | grep -E '^_*(\.|blood[$_]|qconst|zbs?_|zembed)' | grep -vE '^blood_(rt_scope_unwind|restore_abnormal_exit(_async)?)$' >"$work/missing"; then
+  echo "release: the library lacks symbols of its own:" >&2
+  head "$work/missing" >&2
+  exit 1
+fi
+comm -23 "$work/defined" "$work/kept" | sed 's/.*/& zembedcore.&/' >"$work/names"
+set -- --strip-debug
+if [ $format = coff ]; then
+  # Directives in Blood's objects export each symbol by its old name, ask for one build of the C
+  # library, and name the default of each hook that a host may replace. The hooks take their
+  # defaults here.
+  sed -n 's/^__blood_default_\(.*\)/\1 zembedcore.__blood_default_\1/p' "$work/defined" |
+    awk 'NR == FNR { own[$1]; next } !($1 in own)' "$work/defined" - >>"$work/names"
+  set -- "$@" --remove-section=.drectve
+  "$objcopy" --redefine-syms="$work/names" "$work/objects/abi.o" "$work/abi.o"
+fi
+for object in "$work"/objects/*; do "$objcopy" "$@" --redefine-syms="$work/names" "$object"; done
+[ $format != coff ] || mv "$work/abi.o" "$work/objects/abi.o"
+
+rm -f "$out"
+if [ $format = coff ]; then
+  "${ZEMBED_LIB:-llvm-lib-22}" /nologo "/out:$out" "$work"/objects/*
+else
+  "$ar" rcsD "$out" "$work"/objects/*
+fi

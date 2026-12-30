@@ -98,7 +98,9 @@ priv fn Shell.end_program_frame(mut sh: Shell, move p: Program, tree: u32) needs
 priv fn Shell.end_exec(mut sh: Shell) needs { Host } {
     let at = sh.execs.len() - 1
     let outsubs = std.mem.take(mut sh.execs[at].outsubs)
-    let last: Option<Vec<u8>> = if sh.execs[at].last_called { .Some(std.mem.take(mut sh.execs[at].called)) } else { std.mem.take(mut sh.execs[at].last) }
+    let called = std.mem.take(mut sh.execs[at].called)
+    let last = std.mem.take(mut sh.execs[at].last)
+    let same = sh.execs[at].last_called
     let single = sh.execs[at].single
     sh.leave_exec(at)
     sh.execs.truncate(at)
@@ -109,7 +111,10 @@ priv fn Shell.end_exec(mut sh: Shell) needs { Host } {
     for i in 0..outsubs.len() {
         sh.spawn_out_sub(OutSub { text: std.mem.take(mut outsubs[i].text), out: outsubs[i].out })
     }
-    if last is .Some(text) { sh.bind_last(text) }
+    if same { sh.bind_last(called) } else {
+        sh.recycle(called)
+        if last is .Some(text) { sh.bind_last(text) }
+    }
     if !sh.timeouts.is_empty() && sh.timeouts[sh.timeouts.len() - 1].frame == sh.frames.len() { sh.end_timeout() }
 }
 

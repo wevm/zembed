@@ -202,6 +202,8 @@ fn time0(m: *Machine, name: Bytes, v: Value, k: ?*const K) Error!Step {
         if (v != .number) return raise(m, "gmtime() requires a number", .{});
         const t = v.number.f;
         const secs = @floor(t);
+        // Past this second the year no longer fits C's `struct tm`. A NaN fails this too.
+        if (!(@abs(secs) < max_secs)) return raise(m, bad_epoch, .{});
         const c = clock.civil(@intFromFloat(secs));
         const out = try a.alloc(Value, 8);
         assert(out.len == 8);
@@ -223,14 +225,29 @@ fn time0(m: *Machine, name: Bytes, v: Value, k: ?*const K) Error!Step {
             "mktime requires array of 6 numbers",
             .{},
         );
-        var f: [6]i64 = undefined;
-        for (&f, 0..) |*x, i| x.* = natives.toInt(
-            if (v.array[i] == .number) v.array[i].number.f else 0,
-        );
-        const days = daysFromCivil(f[0], f[1] + 1, f[2]);
-        return ok(Value.num(@floatFromInt(days * 86400 + f[3] * 3600 + f[4] * 60 + f[5])), k);
+        const secs = epochOf(v.array) orelse
+            return raise(m, "mktime requires parsed datetime inputs", .{});
+        return ok(Value.num(@floatFromInt(secs)), k);
     }
     return m.compileError("{s}/0 is not defined", .{name});
+}
+
+/// The first second whose year less 1900 no longer fits a C int.
+const max_secs = 67_768_036_191_676_800;
+const bad_epoch = "error converting number of seconds since epoch to datetime";
+
+/// The second since the epoch that a broken-down time names, or null when a part does not
+/// fit the C int that jq keeps it in.
+fn epochOf(parts: []const Value) ?i64 {
+    assert(parts.len >= 6);
+    var f: [6]i64 = undefined;
+    for (&f, parts[0..6]) |*x, part| {
+        x.* = natives.toInt(if (part == .number) part.number.f else 0);
+        if (@abs(x.*) > std.math.maxInt(i32)) return null;
+    }
+    const secs = daysFromCivil(f[0], f[1] + 1, f[2]) * 86400 + f[3] * 3600 + f[4] * 60 + f[5];
+    assert(@abs(secs) < 1 << 58);
+    return secs;
 }
 
 /// Days since 1970-01-01 of a proleptic Gregorian date (Howard Hinnant's algorithm).
@@ -344,12 +361,14 @@ fn strftime(m: *Machine, v: Value, f: Value, k: ?*const K) Error!Step {
     assert(m.next_id > 0);
     if (f != .string) return raise(m, "strftime/1 requires a string format", .{});
     const epoch: i64 = switch (v) {
-        .number => |n| natives.toInt(@floor(n.f)),
+        .number => |n| blk: {
+            if (!(@abs(@floor(n.f)) < max_secs)) return raise(m, bad_epoch, .{});
+            break :blk natives.toInt(@floor(n.f));
+        },
         .array => |xs| blk: {
             if (xs.len < 6) return raise(m, "strftime/1 requires parsed datetime inputs", .{});
-            var p: [6]i64 = undefined;
-            for (&p, 0..) |*x, i| x.* = natives.toInt(if (xs[i] == .number) xs[i].number.f else 0);
-            break :blk daysFromCivil(p[0], p[1] + 1, p[2]) * 86400 + p[3] * 3600 + p[4] * 60 + p[5];
+            break :blk epochOf(xs) orelse
+                return raise(m, "strftime/1 requires parsed datetime inputs", .{});
         },
         else => return raise(m, "strftime/1 requires parsed datetime inputs", .{}),
     };

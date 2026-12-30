@@ -218,6 +218,7 @@ priv fn fix_roots(mut vm: python.Vm, p: Plan) {
     vm.roots.empty_tuple = p.root(vm.heap, vm.roots.empty_tuple)
     vm.roots.sys = p.root(vm.heap, vm.roots.sys)
     vm.roots.empty_str = p.root(vm.heap, vm.roots.empty_str)
+    vm.roots.native = p.value(vm.heap, vm.roots.native)
     vm.roots.exc = p.value(vm.heap, vm.roots.exc)
     vm.roots.handled = p.value(vm.heap, vm.roots.handled)
     vm.roots.tail_callee = p.value(vm.heap, vm.roots.tail_callee)

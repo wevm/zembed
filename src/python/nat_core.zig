@@ -115,12 +115,6 @@ pub const entries = [_]Entry{
     .{ .owner = .native, .name = "tool", .func = tool, .kind = .function },
     .{ .owner = .sys, .name = "_getframe", .func = getframe, .kind = .function },
     .{ .owner = .{ .class = .type }, .name = "__subclasses__", .func = typeSubclasses },
-    .{ .owner = .native, .name = "new_class", .func = newClassNative, .kind = .function },
-    .{ .owner = .native, .name = "native_repr", .func = nativeRepr, .kind = .function },
-    .{ .owner = .native, .name = "object_repr", .func = objectRepr, .kind = .function },
-    .{ .owner = .native, .name = "frame_caller", .func = frameCaller, .kind = .function },
-    .{ .owner = .native, .name = "set_class", .func = setClass, .kind = .function },
-    .{ .owner = .native, .name = "set_qualname", .func = setQualname, .kind = .function },
     .{ .owner = .native, .name = "fuel", .func = fuel, .kind = .function },
     .{ .owner = .native, .name = "lookup", .func = lookup, .kind = .function },
     .{ .owner = .native, .name = "class_dict_set", .func = classDictSet, .kind = .function },
@@ -690,11 +684,6 @@ fn repr(vm: *Vm, a: Args) Err!Value {
     return vm.preludeTail("_repr", &.{a.at(0)});
 }
 
-fn nativeRepr(vm: *Vm, a: Args) Err!Value {
-    if (try ops.nativeRepr(vm, a.at(0))) |r| return r;
-    return .none;
-}
-
 fn isinstance(vm: *Vm, a: Args) Err!Value {
     try natives.arity(vm, a, "isinstance", 2, 2);
     const obj = a.at(0);
@@ -873,12 +862,49 @@ fn next(vm: *Vm, a: Args) Err!Value {
 
 fn globals(vm: *Vm, a: Args) Err!Value {
     try natives.arity(vm, a, "globals", 0, 0);
-    return vm.heap.field(vm.roots.frame, F.globals).*;
+    return globalsOf(vm, vm.heap.field(callerFrame(vm), F.globals).asRef());
+}
+
+const module_flag = @import("code.zig").flags.module;
+
+/// The frame whose names a builtin such as `globals` reads: the innermost one outside the
+/// prelude, since CPython runs the prelude's functions in C, which leaves no frame. The
+/// prelude's own module code reads its own.
+fn callerFrame(vm: *Vm) u32 {
+    var frame = vm.roots.frame;
+    while (vm.heap.field(frame, F.globals).asRef() == vm.roots.prelude) {
+        if (vm.codeInt(vm.codeOf(frame), C.flags) & module_flag != 0) return frame;
+        const back = vm.heap.field(frame, F.back).*;
+        if (back == .none) break;
+        frame = back.asRef();
+    }
+    assert(vm.heap.kind(frame) == .frame);
+    return frame;
+}
+
+/// What a guest receives for the globals dict `d`: `d` itself, or for the prelude's a copy
+/// of its public names. Natives call the prelude's helpers by name and rely on what they
+/// return, so a guest never holds the dict.
+pub fn globalsOf(vm: *Vm, d: u32) Err!Value {
+    if (d != vm.roots.prelude) return .ref(d);
+    const c = vm.codeOf(vm.roots.frame);
+    const own = vm.heap.field(vm.roots.frame, F.globals).asRef() == d;
+    if (own and vm.codeInt(c, C.flags) & module_flag != 0) return .ref(d);
+    try vm.charge(coll.dictLen(vm, d) / 16 + 1);
+    const out = try coll.newDict(vm, 0);
+    var it = coll.DictIter.init(vm, d);
+    while (it.next(vm)) |e| {
+        const name = if (text.isStr(vm, e.key)) text.slice(vm, e.key) else continue;
+        if (std.mem.startsWith(u8, name, "_") and !std.mem.startsWith(u8, name, "__")) continue;
+        try coll.dictSetHashed(vm, out.asRef(), e.key, e.value, e.hash);
+    }
+    assert(out.asRef() != d);
+    return out;
 }
 
 fn locals(vm: *Vm, a: Args) Err!Value {
     try natives.arity(vm, a, "locals", 0, 0);
-    return localsOf(vm, vm.roots.frame);
+    return localsOf(vm, callerFrame(vm));
 }
 
 /// A frame's locals: its names dict, its globals for module code, or a snapshot of a
@@ -888,7 +914,7 @@ pub fn localsOf(vm: *Vm, frame: u32) Err!Value {
     const c = vm.codeOf(frame);
     if (l != .none) return withHidden(vm, frame, l);
     if (vm.codeInt(c, C.flags) & @import("code.zig").flags.optimized == 0) {
-        return withHidden(vm, frame, vm.heap.field(frame, F.globals).*);
+        return withHidden(vm, frame, try globalsOf(vm, vm.heap.field(frame, F.globals).asRef()));
     }
     // A function's locals snapshot: its bound locals and cells.
     const d = try coll.newDict(vm, 0);
@@ -1000,9 +1026,9 @@ fn execOrEval(vm: *Vm, a: Args, is_eval: bool) Err!Value {
     const src = a.at(0);
     var g = natives.opt(vm, a, 1, "globals", .none);
     var l = natives.opt(vm, a, 2, "locals", .none);
-    const frame = vm.roots.frame;
+    const frame = callerFrame(vm);
     if (g == .none) {
-        g = vm.heap.field(frame, F.globals).*;
+        g = try globalsOf(vm, vm.heap.field(frame, F.globals).asRef());
         if (l == .none) {
             const fl = vm.heap.field(frame, F.locals).*;
             l = if (fl != .none) fl else if (vm.codeInt(vm.codeOf(frame), C.flags) & @import("code.zig").flags.optimized != 0) try locals(vm, .{}) else .none;
@@ -1049,6 +1075,9 @@ fn execOrEval(vm: *Vm, a: Args, is_eval: bool) Err!Value {
         return vm.typeError("code object requires a closure of exactly length {d}", .{nfree});
     }
     try call_mod.fillCells(vm, code_obj, f, closure);
+    // The code of a generator function runs only when its generator does.
+    const names = [_]Value{ vm.heap.field(code_obj, C.name).*, vm.heap.field(code_obj, C.qualname).* };
+    if (try call_mod.lazyResult(vm, f, names)) |lazy| return if (is_eval) lazy else .none;
     if (!is_eval) {
         // `exec` returns None whatever the code returns, as an import pushes `extra`.
         vm.setFrameInt(f, F.mode, @backingInt(vm_mod.Mode.import));
@@ -1078,6 +1107,9 @@ fn import_(vm: *Vm, a: Args) Err!Value {
 fn write(vm: *Vm, a: Args) Err!Value {
     const fd = a.at(0);
     const s = a.at(1);
+    if (fd.asSmall() != 1 and fd.asSmall() != 2) {
+        return vm.raiseMsg(.ValueError, "write() takes stdout or stderr");
+    }
     const data: []const u8 = if (text.isStr(vm, s)) text.slice(vm, s) else seq.bytesOf(vm, s);
     try vm.write(@intCast(fd.asSmall()), data);
     return num.fromU64(vm, if (text.isStr(vm, s)) text.len(vm, s) else data.len);
@@ -1171,18 +1203,6 @@ fn readStdin(vm: *Vm, a: Args) Err!Value {
     return result;
 }
 
-fn newClassNative(vm: *Vm, a: Args) Err!Value {
-    return object.newClass(vm, a.at(0).asRef(), a.at(1), a.at(2), a.at(3).asRef());
-}
-
-fn frameCaller(vm: *Vm, a: Args) Err!Value {
-    _ = a;
-    const f = vm.roots.frame;
-    const back = vm.heap.field(f, F.back).*;
-    if (back != .none) vm.heap.header(back.asRef()).flags |= heap_mod.escaped;
-    return back;
-}
-
 fn objectSubclasshook(vm: *Vm, a: Args) Err!Value {
     _ = vm;
     _ = a;
@@ -1197,29 +1217,19 @@ fn typeSubclasses(vm: *Vm, a: Args) Err!Value {
 /// `sys._getframe(depth=0)`: the frame `depth` calls above the caller. A native runs in its
 /// caller's frame, so depth 0 is the current frame. The frame escapes its return.
 fn getframe(vm: *Vm, a: Args) Err!Value {
-    var depth: i64 = if (a.count() > 0) a.at(0).asSmall() else 0;
+    try natives.arity(vm, a, "_getframe", 0, 1);
+    const n = if (a.count() > 0) a.at(0) else Value.small(0).?;
+    if (!n.isBool() and !num.isInt(vm, n)) {
+        const got = object.typeName(vm, n);
+        return vm.typeError("'{s}' object cannot be interpreted as an integer", .{got});
+    }
+    var depth = try seq.indexArg(vm, n) orelse 0;
     var f: Value = .ref(vm.roots.frame);
     while (depth > 0 and f != .none) : (depth -= 1) f = vm.heap.field(f.asRef(), F.back).*;
     if (f == .none) return vm.raiseMsg(.ValueError, "call stack is not deep enough");
     assert(vm.heap.kind(f.asRef()) == .frame);
     vm.heap.header(f.asRef()).flags |= heap_mod.escaped;
     return f;
-}
-
-fn setClass(vm: *Vm, a: Args) Err!Value {
-    const obj = a.at(0);
-    const cls = a.at(1);
-    if (!obj.isRef() or !object.isClass(vm, cls)) return vm.typeError("__class__ assignment only supported for mutable types or ModuleType subclasses", .{});
-    try object.detachKeys(vm, obj);
-    vm.heap.header(obj.asRef()).cls = cls.asRef();
-    return .none;
-}
-
-fn setQualname(vm: *Vm, a: Args) Err!Value {
-    const cls = a.at(0);
-    vm.heap.field(cls.asRef(), K.qualname).* = a.at(1);
-    if (a.count() > 2) vm.heap.field(cls.asRef(), K.name).* = a.at(2);
-    return .none;
 }
 
 fn fuel(vm: *Vm, a: Args) Err!Value {

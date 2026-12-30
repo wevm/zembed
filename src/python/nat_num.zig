@@ -248,8 +248,6 @@ pub const entries = [_]Entry{
     .{ .owner = .native, .name = "box", .func = box, .kind = .function },
     .{ .owner = .native, .name = "hash_int", .func = hashInt, .kind = .function },
     .{ .owner = .native, .name = "unbox", .func = unboxNative, .kind = .function },
-    .{ .owner = .native, .name = "float_round", .func = floatRoundNative, .kind = .function },
-    .{ .owner = .native, .name = "format_float", .func = formatFloatNative, .kind = .function },
 } ++ operatorEntries(.int, &all_ops, true, false) ++ operatorEntries(.float, &float_ops, true, false) ++
     operatorEntries(.complex, &complex_ops, true, false);
 
@@ -298,7 +296,13 @@ fn hashInt(vm: *Vm, a: Args) Err!Value {
 }
 
 fn box(vm: *Vm, a: Args) Err!Value {
-    return boxAs(vm, a.at(0).asRef(), a.at(1));
+    const cls = a.at(0).asRef();
+    const inner = object.classOf(vm, a.at(1));
+    // A boxed cell holds a value of the builtin class that its own class extends.
+    const builtin = object.isBuiltinClass(vm, inner) and inner != vm.class(.object);
+    const extends = object.layoutKind(vm, cls) == .boxed and object.isSubclass(vm, cls, inner);
+    if (inner != cls and !(builtin and extends)) return vm.typeError("box() needs a value of the class's base", .{});
+    return boxAs(vm, cls, a.at(1));
 }
 
 fn unboxNative(vm: *Vm, a: Args) Err!Value {
@@ -747,15 +751,6 @@ fn floatRound(vm: *Vm, a: Args) Err!Value {
     }
     const n = num.toI64(vm, unboxed(vm, nd)) orelse (if (num.isNegative(vm, unboxed(vm, nd))) @as(i64, -1000) else 1000);
     return Value.float(try num.roundFloat(vm, x, n));
-}
-
-fn floatRoundNative(vm: *Vm, a: Args) Err!Value {
-    return Value.float(try num.roundFloat(vm, a.at(0).asFloat(), a.at(1).asSmall()));
-}
-
-fn formatFloatNative(vm: *Vm, a: Args) Err!Value {
-    // `format_float(x, spec)`: a float through the format mini-language, for `%` formatting.
-    return try num.format(vm, a.at(0), text.slice(vm, a.at(1))) orelse .none;
 }
 
 fn floatIsInteger(vm: *Vm, a: Args) Err!Value {

@@ -198,7 +198,7 @@ pub fn Vm.exec(mut vm: Vm, frame: u32, c: u32, op: python.code.Op, arg: u32, pc:
             vm.dispatch(2, outcome, next, pc)?
         },
         .IsOp => {
-            let same = python.ops.identical(vm, vm.peek(2), vm.peek(1))
+            let same = vm.peek(2) == vm.peek(1)
             vm.push1(2, boolean(same != (arg == 1)), next)
         },
         .ContainsOp => vm.contains_op(arg == 1, next, pc)?,

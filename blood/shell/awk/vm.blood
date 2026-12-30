@@ -400,7 +400,7 @@ fn Machine.set_field(mut m: Machine, i: u32, v: Value) fails { shell.Error } {
 priv fn Machine.set_count(mut m: Machine, v: Value) fails { shell.Error } {
     let n = m.store.number(v)
     m.split_record()?
-    if n < 0.0 || n > MAX_FIELDS { fail m.fatal(["NF set to negative value"]) }
+    if !(n >= 0.0) || n > MAX_FIELDS { fail m.fatal(["NF set to negative value"]) }
     while m.fields.len() < n.to_u64() { m.fields.push(Value {}) }
     m.fields.truncate(n.to_u64())
     m.join_fields()?
@@ -420,9 +420,11 @@ priv fn Machine.join_fields(mut m: Machine) fails { shell.Error } {
 
 fn Machine.field_number(mut m: Machine, v: Value) -> u32 fails { shell.Error } {
     let n = m.store.number(v)
-    if n < 0.0 {
+    if !(n >= 0.0) {
         let text: Vec<u8> = []
-        text.push_i64(n.to_i64())
+        // A NaN and a number below the C int's range name its lowest value.
+        let least = std.i32.MIN.to_i64()
+        text.push_i64(if n > least.to_f64() { n.to_i64() } else { least })
         fail m.fatal(["attempt to access field ", text])
     }
     if n > MAX_FIELDS { fail m.fatal(["field index too large"]) }

@@ -315,7 +315,11 @@ priv fn run(mut sh: shell.Shell, move o: Options) -> u8 needs { shell.Host } fai
             sh.print(1, [if shown > 0 { "\n" } else { "" }, "==> ", if stdin { "standard input" } else { path[..] }, " <==\n"])?
         }
         shown += 1
-        let part = if whole { Cut { from: 0, to: data.len() } } else { slice(o, data) }
+        if whole {
+            sh.write_owned(1, data)?
+            continue
+        }
+        let part = slice(o, data)
         if stdin && !o.tail && !o.other_end && !o.bytes { sh.give_back(unread(sh, data.len(), part.to)) }
         sh.write(1, data[part.from..part.to])?
     }
@@ -338,6 +342,7 @@ priv fn ends(mut sh: shell.Shell, o: Options, path: [u8]) -> Option<Vec<u8>> nee
         if begin == st.size { return .Some([]) }
         let data = sh.read_range(full, begin, st.size - begin)?
         let cut = backward(data, o.count, o.end)
+        if begin == 0 && cut == 0 { return .Some(data) }
         if begin == 0 || cut > 0 { return .Some(data[cut..].to_vec()) }
         span *= 2
     }

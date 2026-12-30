@@ -71,6 +71,7 @@ pub fn Row.push(mut w: Row, text: [u8], cell: Cell, is_quoted: bool) fails { Fau
     }
     w.out.push_bytes(text[from..])
     if quoted {
+        if d.quote == UNSET { fail Fault { message: "quotechar must be set if quoting enabled", is_type_error: true } }
         let mark: Vec<u8> = []
         python.text.push_cp(mut mark, d.quote)
         w.out.push_bytes(mark)

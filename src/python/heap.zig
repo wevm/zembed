@@ -448,7 +448,8 @@ pub const Heap = struct {
         const hd = h.header(offset);
         assert(hd.kind.traced());
         const count = (hd.size - @sizeOf(Header)) / 8;
-        const base: [*]Value = @ptrCast(@alignCast(&h.bytes[offset + @sizeOf(Header)]));
+        // A cell without values may end at the heap's last byte, which no index names.
+        const base: [*]Value = @ptrCast(@alignCast(h.bytes[offset + @sizeOf(Header) ..].ptr));
         return base[0..count];
     }
 

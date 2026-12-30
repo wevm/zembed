@@ -55,11 +55,7 @@ pub fn class_of(vm: python.Vm, v: python.Value) -> u32 {
         } else {
             vm.class(.Object)
         },
-        .Ref => {
-            let cls = vm.heap.cls(v.as_ref())
-            // A weak cell has no class of its own. Library code can still hold one and print it.
-            if cls != 0 { cls } else { vm.class(.Object) }
-        },
+        .Ref => vm.heap.cls(v.as_ref()),
     }
 }
 
