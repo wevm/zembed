@@ -72,10 +72,10 @@ const NAMES: [str; 12] = [
 pub fn kind_from(i: u32) -> js.typed.Kind { KINDS[i.to_u64()] }
 
 /// The bytes of one element.
-@inline
+@inline(always)
 pub fn Kind.size(k: js.typed.Kind) -> u32 { SIZES[k.tag()].to_u32() }
 
-@inline
+@inline(always)
 pub fn Kind.is_big(k: js.typed.Kind) -> bool { k == .BigInt64 || k == .BigUint64 }
 
 /// The realm's prototype for kind `k`.
@@ -96,10 +96,10 @@ priv fn kind_proto(vm: js.Vm, k: js.typed.Kind) -> u32 {
     }
 }
 
-@inline
+@inline(always)
 pub fn is_typed(vm: js.Vm, v: js.Value) -> bool { vm.is_class(v, .Typed) }
 
-@inline
+@inline(always)
 pub fn kind_of(vm: js.Vm, ta: js.Value) -> js.typed.Kind {
     assert is_typed(vm, ta)
     KINDS[vm.obj(ta).c.to_u64()]
@@ -143,7 +143,7 @@ priv fn out_of_bounds(mut vm: js.Vm) -> js.Error { vm.throw_type("ArrayBuffer is
 pub fn is_immutable(vm: js.Vm, view: js.Value) -> bool { vm.obj(vm.obj(view).value).d & BUFFER_IMMUTABLE != 0 }
 
 /// The little-endian integer of `size` bytes at heap offset `at`.
-@inline
+@inline(always)
 priv fn read_bits(h: js.Heap, size: u32, at: u32) -> u64 {
     let from = at.to_u64()
     match size {
@@ -219,13 +219,13 @@ priv fn value_of(mut vm: js.Vm, k: js.typed.Kind, bits: u64) -> js.Value fails {
 
 /// The bits that kind `k` stores for `v`, already a number for the number kinds or a BigInt for
 /// the 64-bit kinds.
-@inline
+@inline(always)
 priv fn bits_of(vm: js.Vm, k: js.typed.Kind, v: js.Value) -> u64 {
     if k.is_big() { low64(vm, v) } else { number_bits(k, v.as_number()) }
 }
 
 /// Element `i` of the elements at `at` as `k` stores it.
-@inline
+@inline(always)
 pub fn load(mut vm: js.Vm, k: js.typed.Kind, at: u32, i: u32) -> js.Value fails { js.Error } {
     let size = k.size()
     let bits = read_bits(vm.heap, size, at + i * size)
@@ -233,7 +233,7 @@ pub fn load(mut vm: js.Vm, k: js.typed.Kind, at: u32, i: u32) -> js.Value fails 
 }
 
 /// Stores `v`, already converted by `coerce`, as element `i` of the elements at `at`.
-@inline
+@inline(always)
 pub fn store(mut vm: js.Vm, k: js.typed.Kind, at: u32, i: u32, v: js.Value) {
     let size = k.size()
     let bits = bits_of(vm, k, v)
@@ -254,13 +254,13 @@ priv fn from_magnitude(mut vm: js.Vm, x: u64, negative: bool) -> js.Value fails 
 }
 
 /// How many 32-bit limbs BigInt `v` has.
-@inline
+@inline(always)
 priv fn limb_count(vm: js.Vm, v: js.Value) -> u32 {
     assert v.is_bigint()
     vm.heap.cell_len(v.payload()) / 4
 }
 
-@inline
+@inline(always)
 priv fn is_negative(vm: js.Vm, v: js.Value) -> bool { vm.heap.bytes[v.payload().to_u64() + 3] == 1 }
 
 /// The low 64 bits of a BigInt's magnitude.
@@ -381,7 +381,7 @@ priv fn args_need_js(mut vm: js.Vm, args: js.Args, first: u32) -> bool fails { j
     false
 }
 
-@inline
+@inline(always)
 priv fn num(x: u32) -> js.Value { js.Value.of_u32(x) }
 
 pub fn native(mut vm: js.Vm, id: u32, this: js.Value, args: js.Args) -> js.Value fails { js.Error } {

@@ -25,7 +25,7 @@ const WORD_RANGES: [js.unicode.Range; 6] = [
 ]
 const MAX_CP: u32 = 0x10FFFF
 
-@inline
+@inline(always)
 fn push_range(mut list: Vec<js.unicode.Range>, low: u32, high: u32) { list.push(js.unicode.Range { low, high }) }
 
 fn push_ranges(mut list: Vec<js.unicode.Range>, more: [js.unicode.Range]) {

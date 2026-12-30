@@ -59,6 +59,9 @@ pub enum Ask {
     /// The source of the module whose key is `Vm.request`. The host answers 1 with the source in
     /// `Vm.reply`, or 0 when the module has none.
     ModuleSource
+    /// The pages of the heap past `Vm.populated`. A loop's back edge asks, the host commits them
+    /// and calls `Vm.committed`, and the run goes on. It takes no answer.
+    Pages
 }
 
 /// Which readings the host serves. A reading it lacks comes from `Vm.now_ms` or the seed.
@@ -276,17 +279,26 @@ pub struct Joined { epoch: u32, source: u32, array: u32 }
 pub const COLLECTION_WINDOW: u32 = 917_504
 /// Stack slots past `Vm.stack_len` that hold the arguments of a native called without a frame.
 pub const SPILL_SLOTS: u32 = 1024
+/// The frames and handlers a VM starts with, which take two pages.
+const FIRST_FRAMES: u32 = 48
+const EMPTY_HANDLER: Handler = Handler { kind: .Catch, pc: 0, sp: 0 }
 
 pub struct Vm {
     heap: Heap
-    /// `stack_len` slots, then `SPILL_SLOTS` more that `Vm.spill` lends.
-    stack: Vec<Value>
+    /// The bits of `stack_len` slots, then of `SPILL_SLOTS` more that `Vm.spill` lends. A vector of
+    /// `u64` zeros comes from the system as untouched pages, where one of `Value` is filled.
+    stack: Vec<u64>
     stack_len: u32
     spilled: u32
     sp: u32
+    /// The frames a run reached so far, of at most `frame_limit`. The vector reserves them all, so
+    /// it never moves and the pages past its end stay untouched.
     frames: Vec<Frame>
+    frame_limit: u32
     fp: u32
+    /// Grows as `frames` does, up to `handler_limit`.
     handlers: Vec<Handler>
+    handler_limit: u32
     nh: u32
     realm: Realm
     /// The job queue: a raw cell of `Value` groups, `job_head` of them done.
@@ -341,6 +353,18 @@ pub struct Vm {
     extra_roots: [Value; 4]
     collections: u32
     collect_after: u32
+    /// Where a loop's back edge next leaves dispatch, above the realm: at `collect_after`, or
+    /// before it at the end of the pages the host committed. One compare thus serves both.
+    leave_after: u32
+    /// The end of the heap's pages that the host committed ahead of its top, or 0 for a host that
+    /// commits none.
+    populated: u32
+    /// How far the host commits for the next `Ask.Pages` at least.
+    pages_to: u32
+    /// The heap's top when the instruction that `step` runs started, or 0 outside one.
+    step_top: u32
+    /// The back edges `run` counted when it asked for pages, plus 1, which its next call takes up.
+    kept_edges: u32
     /// Whether the last collection kept more than four fifths of the heap.
     grew: bool
     /// Largest successful projection of heap use above the realm for a large buffer.
@@ -394,13 +418,15 @@ pub struct Sizes {
 pub fn Vm.new(sizes: Sizes) -> Vm {
     Vm {
         heap: Heap.new(sizes.heap, sizes.ceiling),
-        stack: Vec.filled((sizes.stack + SPILL_SLOTS).to_u64(), UNDEFINED),
+        stack: Vec.filled((sizes.stack + SPILL_SLOTS).to_u64(), 0),
         stack_len: sizes.stack,
         spilled: 0,
         sp: 0,
-        frames: Vec.filled(sizes.frames.to_u64(), EMPTY_FRAME),
+        frames: empty_frames(sizes.frames),
+        frame_limit: sizes.frames,
         fp: 0,
-        handlers: Vec.filled(sizes.handlers.to_u64(), Handler { kind: .Catch, pc: 0, sp: 0 }),
+        handlers: empty_handlers(sizes.handlers),
+        handler_limit: sizes.handlers,
         nh: 0,
         realm: Realm {},
         jobs: 0,
@@ -443,6 +469,11 @@ pub fn Vm.new(sizes: Sizes) -> Vm {
         extra_roots: [UNDEFINED; 4],
         collections: 0,
         collect_after: COLLECTION_WINDOW,
+        leave_after: COLLECTION_WINDOW,
+        populated: 0,
+        pages_to: 0,
+        step_top: 0,
+        kept_edges: 0,
         grew: false,
         buffer_peak: 0,
         buffer_request: 0,
@@ -465,17 +496,79 @@ pub fn Vm.new(sizes: Sizes) -> Vm {
     }
 }
 
-/// The slot at stack index `i`.
-@inline
-pub fn Vm.at(vm: Vm, i: u32) -> Value { vm.stack[i.to_u64()] }
+/// The first of `limit` frames, with room for them all.
+fn empty_frames(limit: u32) -> Vec<Frame> {
+    let out: Vec<Frame> = Vec.with_capacity<Frame>(limit.to_u64())
+    for _ in 0..std.num.min(limit, FIRST_FRAMES) { out.push(EMPTY_FRAME) }
+    out
+}
 
+fn empty_handlers(limit: u32) -> Vec<Handler> {
+    let out: Vec<Handler> = Vec.with_capacity<Handler>(limit.to_u64())
+    for _ in 0..std.num.min(limit, FIRST_FRAMES) { out.push(EMPTY_HANDLER) }
+    out
+}
+
+/// Whether the VM may push a frame. It then holds that frame.
 @inline
-pub fn Vm.put(mut vm: Vm, i: u32, v: Value) { vm.stack[i.to_u64()] = v }
+pub fn Vm.frame_fits(mut vm: Vm) -> bool {
+    vm.fp.to_u64() < vm.frames.len() || vm.grow_frames()
+}
+
+@cold
+fn Vm.grow_frames(mut vm: Vm) -> bool {
+    let len = vm.frames.len()
+    let want = std.num.max(len * 2, vm.fp.to_u64() + 1)
+    for _ in len..std.num.min(want, vm.frame_limit.to_u64()) { vm.frames.push(EMPTY_FRAME) }
+    vm.fp < vm.frame_limit
+}
+
+/// Whether the VM may push `n` handlers. It then holds them.
+@inline
+pub fn Vm.handlers_fit(mut vm: Vm, n: u32) -> bool {
+    (vm.nh + n).to_u64() <= vm.handlers.len() || vm.grow_handlers(n)
+}
+
+@cold
+fn Vm.grow_handlers(mut vm: Vm, n: u32) -> bool {
+    let want = vm.nh.to_u64() + n.to_u64()
+    if want > vm.handler_limit.to_u64() { return false }
+    let len = vm.handlers.len()
+    for _ in len..std.num.min(std.num.max(len * 2, want), vm.handler_limit.to_u64()) { vm.handlers.push(EMPTY_HANDLER) }
+    true
+}
+
+/// Drops the pages of every buffer but the heap that a deep run or a collection reached. The run
+/// is over, so nothing reads the buffers before the next one writes them.
+pub fn Vm.renew_buffers(mut vm: Vm) {
+    vm.fp = 0
+    vm.nh = 0
+    vm.stack = []
+    vm.stack = Vec.filled((vm.stack_len + SPILL_SLOTS).to_u64(), 0)
+    let marks = vm.marks.len()
+    vm.marks = []
+    vm.marks = Vec.filled(marks, 0)
+    if vm.frames.len() > FIRST_FRAMES.to_u64() {
+        vm.frames = []
+        vm.frames = empty_frames(vm.frame_limit)
+    }
+    if vm.handlers.len() > FIRST_FRAMES.to_u64() {
+        vm.handlers = []
+        vm.handlers = empty_handlers(vm.handler_limit)
+    }
+}
+
+/// The slot at stack index `i`.
+@inline(always)
+pub fn Vm.at(vm: Vm, i: u32) -> Value { Value { raw: vm.stack[i.to_u64()] } }
+
+@inline(always)
+pub fn Vm.put(mut vm: Vm, i: u32, v: Value) { vm.stack[i.to_u64()] = v.raw }
 
 /// Argument `i`, or undefined past the last one.
-@inline
+@inline(always)
 pub fn Vm.arg(vm: Vm, args: Args, i: u32) -> Value {
-    if i < args.n { vm.stack[(args.at + i).to_u64()] } else { UNDEFINED }
+    if i < args.n { vm.at(args.at + i) } else { UNDEFINED }
 }
 
 /// Copies `values` past the stack, where a native reads them as its arguments. The caller saves
@@ -484,50 +577,50 @@ pub fn Vm.spill(mut vm: Vm, values: [Value]) -> Args {
     let at = vm.stack_len + vm.spilled
     let n = values.len().to_u32()
     assert vm.spilled + n <= SPILL_SLOTS
-    for i in 0..values.len() { vm.stack[at.to_u64() + i] = values[i] }
+    for i in 0..values.len() { vm.stack[at.to_u64() + i] = values[i].raw }
     vm.spilled += n
     Args { at, n }
 }
 
 /// Moves `n` stack slots from `src` to `dst`, which may overlap.
-@inline
+@inline(always)
 pub fn Vm.move_slots(mut vm: Vm, dst: u32, src: u32, n: u32) {
     vm.stack.copy_within(dst.to_u64(), src.to_u64(), n.to_u64())
 }
 
 /// Copies `n` stack slots from `src` into entries `to..` of a raw cell of values.
 pub fn Vm.store_slots(mut vm: Vm, cell: u32, to: u32, src: u32, n: u32) {
-    for i in 0..n { vm.heap.put_value(cell, to + i, vm.stack[(src + i).to_u64()]) }
+    for i in 0..n { vm.heap.put_value(cell, to + i, vm.at(src + i)) }
 }
 
 /// Copies `n` entries `from..` of a raw cell of values into stack slots at `dst`.
 pub fn Vm.load_slots(mut vm: Vm, dst: u32, cell: u32, from: u32, n: u32) {
-    for i in 0..n { vm.stack[(dst + i).to_u64()] = vm.heap.value_at(cell, from + i) }
+    for i in 0..n { vm.put(dst + i, vm.heap.value_at(cell, from + i)) }
 }
 
 /// Publishes a result only after all fallible work on its operands succeeds.
-@inline
+@inline(always)
 pub fn Vm.land(mut vm: Vm, dst: u32, result: Value) {
     assert dst < vm.stack_len
-    vm.stack[dst.to_u64()] = result
+    vm.stack[dst.to_u64()] = result.raw
     vm.sp = dst + 1
 }
 
 /// A copy of the current frame. Write a field through `vm.frames[vm.top_frame()]`.
-@inline
+@inline(always)
 pub fn Vm.frame(vm: Vm) -> Frame {
     assert vm.fp > 0
     vm.frames[(vm.fp - 1).to_u64()]
 }
 
 /// The index of the current frame in `Vm.frames`.
-@inline
+@inline(always)
 pub fn Vm.top_frame(vm: Vm) -> u64 {
     assert vm.fp > 0
     (vm.fp - 1).to_u64()
 }
 
-@inline
+@inline(always)
 pub fn Vm.set_pc(mut vm: Vm, pc: u32) {
     let i = vm.top_frame()
     vm.frames[i].pc = pc
@@ -549,7 +642,7 @@ pub fn Vm.save_realm(mut vm: Vm) {
 }
 
 /// Makes the realm in cell `target` active. 0 names the primary realm.
-@inline
+@inline(always)
 pub fn Vm.select_realm(mut vm: Vm, target: u32) {
     if vm.realm.active != target { vm.switch_realm(target) }
 }
@@ -568,14 +661,14 @@ fn Vm.switch_realm(mut vm: Vm, target: u32) {
 }
 
 /// Object `v`, a copy of its fields.
-@inline
+@inline(always)
 pub fn Vm.obj(vm: Vm, v: Value) -> Object {
     assert v.is_object()
     vm.heap.obj(v.payload())
 }
 
 /// Whether `v` is an object of class `c`.
-@inline
+@inline(always)
 pub fn Vm.is_class(vm: Vm, v: Value, c: Class) -> bool { v.is_object() && vm.heap.class(v.payload()) == c }
 
 /// Asks for slow path `name` of `builtins.js` to run in place of the current native, with the
@@ -681,18 +774,18 @@ pub fn Vm.new_array(mut vm: Vm, n: u32) -> Value fails { Error } {
 }
 
 /// How many elements of `array` have a buffer slot.
-@inline
+@inline(always)
 pub fn Vm.buffered(vm: Vm, array: Value) -> u32 { vm.obj(array).buffered() }
 
 /// Slot `i` of `array`'s element buffer, below `Vm.buffered`.
-@inline
+@inline(always)
 pub fn Vm.element(vm: Vm, array: Value, i: u32) -> Value {
     let o = vm.obj(array)
     assert i < o.buffered()
     vm.heap.value_at(o.a, i)
 }
 
-@inline
+@inline(always)
 pub fn Vm.put_element(mut vm: Vm, array: Value, i: u32, v: Value) {
     let o = vm.obj(array)
     assert i < o.buffered()
@@ -706,6 +799,7 @@ pub fn Vm.reserve(mut vm: Vm, a: Value, n: u32) fails { Error } {
     if n > MAX_ELEMENTS { fail vm.throw_range("invalid array length") }
     let cap = std.num.min(std.num.max(n, o.c * 2), MAX_ELEMENTS)
     assert cap >= n
+    vm.ask_pages(cap * 8 + 16)?
     let elems = vm.heap.value_buffer(cap)?
     let old = o.buffered()
     vm.heap.move_bytes(elems + 16, o.a + 16, old * 8)
@@ -729,6 +823,42 @@ pub fn Vm.set_length(mut vm: Vm, a: Value, n: u32) {
     vm.heap.fill_values(o.a, o.buffered(), std.num.min(n, o.c), HOLE)
     vm.heap.set_bits(a.payload(), o.bits | HOLEY)
     vm.heap.set_b(a.payload(), n)
+}
+
+/// Sets the soft limit on the heap above the realm, past which a back edge collects.
+pub fn Vm.set_collect_after(mut vm: Vm, after: u32) {
+    vm.collect_after = after
+    vm.leave_after = if vm.populated == 0 { after } else { std.num.min(after, vm.populated - vm.pinned) }
+}
+
+/// Records that the host committed the heap's pages up to `end`, so the run next asks past it.
+pub fn Vm.committed(mut vm: Vm, end: u32) {
+    assert end >= vm.pinned
+    vm.populated = end
+    vm.pages_to = 0
+    vm.set_collect_after(vm.collect_after)
+}
+
+/// Whether a back edge left dispatch for pages, not for a collection. Pages past the end of the
+/// heap do not exist, so a run asks at most once for each step the heap takes.
+@inline
+pub fn Vm.wants_pages(vm: Vm) -> bool {
+    vm.populated != 0 && vm.heap.top > vm.populated && vm.heap.top - vm.pinned <= vm.collect_after
+}
+
+/// The least size of a cell whose pages are worth a stop.
+const LARGE_CELL: u32 = 131_072
+
+/// Asks for the pages of a large cell of `size` bytes before `step` allocates it, by failing the
+/// instruction, which then runs again. An instruction that allocated already would leave that
+/// cell behind, so its pages fault in as it touches them.
+pub fn Vm.ask_pages(mut vm: Vm, size: u32) fails { Error } {
+    if vm.populated == 0 || size < LARGE_CELL || vm.step_top != vm.heap.top { return }
+    let end = vm.heap.top.to_u64() + size.to_u64()
+    if end <= vm.populated.to_u64() || end > vm.heap.limit.to_u64() { return }
+    vm.pages_to = end.to_u32()
+    vm.ask = .Pages
+    fail .NeedHost
 }
 
 /// Takes the host's answer to `ask`, or records the question and stops the run.

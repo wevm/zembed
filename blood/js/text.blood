@@ -2,7 +2,7 @@
 namespace js
 
 /// A string of `len` code units, narrow or wide, its units zero.
-@inline
+@inline(always)
 pub fn Heap.new_string(mut h: Heap, len: u32, is_wide: bool) -> u32 fails { Error } {
     assert len <= 0x7FFF_FFFF
     let at = h.alloc(.String, if is_wide { len * 2 } else { len })?
@@ -11,24 +11,49 @@ pub fn Heap.new_string(mut h: Heap, len: u32, is_wide: bool) -> u32 fails { Erro
     at
 }
 
+/// A new string of narrow string `s` and then the digits of `x`, an integer of at most 2^53 in
+/// magnitude, in one cell.
 @inline
+pub fn Heap.append_integer(mut h: Heap, s: u32, x: f64) -> u32 fails { Error } {
+    let len = h.str_len(s)
+    assert len <= (1 << 30) - 32
+    // The word may pass the end of the cell, whose bytes past the digits are 0. While the VM builds
+    // an out-of-memory error, no reserve follows a cell.
+    let fits = h.top.to_u64() + len.to_u64() + 64 <= h.bytes.len()
+    if fits && x >= 0.0 && x < 100000000.0 {
+        let (word, count) = js.number.short_digits(x.to_u32())
+        let at = h.new_string(len + count, false)?
+        h.move_bytes(at + 16, s + 16, len)
+        std.bytes.store_u64_le_slice(mut h.bytes, (at + 16 + len).to_u64(), word)
+        return at
+    }
+    let digits: [u8; 24] = [0; 24]
+    let first = js.number.integer_text(x, mut digits)
+    assert first < 24
+    let at = h.new_string(len + (24 - first).to_u32(), false)?
+    h.move_bytes(at + 16, s + 16, len)
+    js.copy_in(mut h.bytes, (at + 16 + len).to_u64(), digits[first..24])
+    at
+}
+
+@inline(always)
 pub fn Heap.str_len(h: Heap, at: u32) -> u32 {
     assert h.bytes[at.to_u64()] == KIND_STRING
     h.cell_len(at)
 }
 
-@inline
+@inline(always)
 pub fn Heap.is_wide(h: Heap, at: u32) -> bool { h.cell_flags(at) & WIDE != 0 }
 
 /// The Latin-1 bytes of narrow string `at`.
-@inline
+@inline(always)
 pub fn Heap.narrow(h: Heap, at: u32) -> [u8] {
     assert !h.is_wide(at)
     let from = at.to_u64() + 16
     h.bytes[from..from + h.str_len(at).to_u64()]
 }
 
-@inline
+@inline(always)
 pub fn Heap.narrow_mut(mut h: Heap, at: u32) -> [u8] {
     assert !h.is_wide(at)
     let len = h.str_len(at)
@@ -38,7 +63,7 @@ pub fn Heap.narrow_mut(mut h: Heap, at: u32) -> [u8] {
 }
 
 /// The bytes of string `at`'s units, two per unit for a wide string.
-@inline
+@inline(always)
 pub fn Heap.unit_bytes(h: Heap, at: u32) -> [u8] {
     let len = h.str_len(at).to_u64()
     let from = at.to_u64() + 16
@@ -46,7 +71,7 @@ pub fn Heap.unit_bytes(h: Heap, at: u32) -> [u8] {
 }
 
 /// Code unit `i` of string `at`.
-@inline
+@inline(always)
 pub fn Heap.unit(h: Heap, at: u32, i: u32) -> u16 {
     assert i < h.str_len(at)
     let from = at.to_u64() + 16
@@ -55,7 +80,7 @@ pub fn Heap.unit(h: Heap, at: u32, i: u32) -> u16 {
 }
 
 /// Writes code unit `i` of string `at`, which the caller just allocated.
-@inline
+@inline(always)
 pub fn Heap.put_unit(mut h: Heap, at: u32, i: u32, u: u16) {
     let from = at.to_u64() + 16
     if h.is_wide(at) {
@@ -69,7 +94,7 @@ pub fn Heap.put_unit(mut h: Heap, at: u32, i: u32, u: u16) {
 /// A string from ASCII or Latin-1 bytes. `text` lies outside the heap.
 pub fn Heap.latin1(mut h: Heap, text: [u8]) -> u32 fails { Error } {
     let at = h.new_string(text.len().to_u32(), false)?
-    h.bytes.copy_from_slice(at.to_u64() + 16, text, 0, text.len())
+    copy_in(mut h.bytes, at.to_u64() + 16, text)
     at
 }
 
@@ -140,7 +165,7 @@ pub fn Heap.str_eq(h: Heap, a: u32, b: u32) -> bool {
 }
 
 /// Whether string cell `at` is a symbol.
-@inline
+@inline(always)
 pub fn Heap.is_sym(h: Heap, at: u32) -> bool { h.cell_flags(at) & SYMBOL_FLAG != 0 }
 
 /// Whether string `at` equals the ASCII `text`. A symbol equals no text.

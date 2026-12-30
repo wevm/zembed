@@ -16,8 +16,9 @@ test "the recorded image is the one the Zig tool records" {
         let made = jsimage.record(prelude, "", [], jsimage.Locales {})?
         assert made.engine == realm.ENGINE
         assert made.prelude.len() == realm.PRELUDE.to_u64()
-        assert first_difference(made.stored, realm.IMAGE) == realm.IMAGE.len()
-        assert made.stored.len() == realm.IMAGE.len()
+        let linked: view realm.Aligned = realm.IMAGE
+        assert first_difference(made.stored, linked.bytes) == linked.bytes.len()
+        assert made.stored.len() == linked.bytes.len()
         assert made.deferred.is_empty()
     }
 }

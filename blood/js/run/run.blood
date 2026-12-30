@@ -47,7 +47,7 @@ priv fn frame_regs(mut vm: js.Vm, i: u64) -> Regs {
 }
 
 /// The registers of the current frame.
-@inline
+@inline(always)
 priv fn current(mut vm: js.Vm) -> Regs {
     let i = vm.top_frame()
     frame_regs(mut vm, i)
@@ -82,10 +82,10 @@ priv enum Exit { Step, Collect, OutOfFuel, Thrown }
 @derive(Copy)
 priv struct Spent { fuel: u64, overdraft: u64, charged: u64 }
 
-@inline
+@inline(always)
 priv fn spent(vm: js.Vm) -> Spent { Spent { fuel: vm.fuel, overdraft: vm.fuel_overdraft, charged: vm.fuel_charged } }
 
-@inline
+@inline(always)
 priv fn refund(mut vm: js.Vm, s: Spent) {
     vm.fuel = s.fuel
     vm.fuel_overdraft = s.overdraft
@@ -103,7 +103,14 @@ pub fn run(mut vm: js.Vm, floor: u32) -> js.Status {
 priv fn run_frames(mut vm: js.Vm, floor: u32) -> js.Status {
     // A resumed frame already spent a slice. Probe its first back edge rather than warming up
     // again at each fuel boundary.
-    let edges: u32 = if vm.fp > floor && vm.frame().pc != 0 { 60 } else { 0 }
+    let edges: u32 = if vm.kept_edges != 0 {
+        vm.kept_edges - 1
+    } else if vm.fp > floor && vm.frame().pc != 0 {
+        60
+    } else {
+        0
+    }
+    vm.kept_edges = 0
     // The collections for the interrupted instruction's retries.
     let retry = js.gc.Retry {}
     let memo = new_memo()
@@ -118,6 +125,11 @@ priv fn run_frames(mut vm: js.Vm, floor: u32) -> js.Status {
             match fast(mut vm, floor, mut edges, mut memo) {
                 .Step => {},
                 .Collect => {
+                    if vm.wants_pages() {
+                        vm.ask = .Pages
+                        vm.kept_edges = edges + 1
+                        return .Asking
+                    }
                     js.gc.collect(mut vm)
                     continue
                 },
@@ -154,7 +166,10 @@ priv fn step_once(mut vm: js.Vm, floor: u32, mut edges: u32, mut retry: js.gc.Re
         if vm.fuel == 0 { return .Some(.OutOfFuel) }
         vm.fuel -= 1
     }
-    match try step(mut vm, at, pc, op) {
+    vm.step_top = vm.heap.top
+    let ran = try step(mut vm, at, pc, op)
+    vm.step_top = 0
+    match ran {
         .Ok(_) => {},
         .Err(e) => match e {
             // The blocked call runs again once the host continues, and spends its fuel then. The
@@ -162,7 +177,9 @@ priv fn step_once(mut vm: js.Vm, floor: u32, mut edges: u32, mut retry: js.gc.Re
             // fuel.
             .NeedHost => {
                 refund(mut vm, before)
-                vm.gc_retry = false
+                // Pages change nothing, so an instruction that retries after a collection keeps
+                // its place.
+                if vm.ask != .Pages { vm.gc_retry = false }
                 assert vm.fp == depth
                 return .Some(if vm.ask == .None { .OutOfFuel } else { .Asking })
             },
@@ -383,7 +400,7 @@ priv fn step(mut vm: js.Vm, at: Regs, pc: u32, op: js.Op) fails { js.Error } {
         },
         .Throw => fail vm.throw_value(vm.at(end - 1)),
         .TryBegin | .TryFinally => {
-            if vm.nh.to_u64() >= vm.handlers.len() { fail vm.throw_range("too many nested try blocks") }
+            if !vm.handlers_fit(1) { fail vm.throw_range("too many nested try blocks") }
             let kind: js.HandlerKind = if op == .TryFinally { .Finally } else { .Catch }
             vm.handlers[vm.nh.to_u64()] = js.Handler { kind, pc: target, sp: end }
             vm.nh += 1

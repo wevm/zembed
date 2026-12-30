@@ -3,6 +3,9 @@
 // `builtins.js`'s `mergeSort` drives a stable bottom-up merge sort with `sort_step`. A state
 // array holds `SORT_HEAD` registers and then a buffer as long as the items. Each pass merges
 // between the items and that buffer. No native calls back into the interpreter.
+//
+// Difference from Zig, which walks the comparator's bytecode and prefetches the objects it reads:
+// `sort_steps` decodes the comparator once, and `SortFields` keeps the numbers it reads.
 namespace js.natives
 
 /// The slots of a sort's state array before its buffer: the operands of the pending
@@ -64,6 +67,49 @@ fn load_merge(vm: js.Vm, cells: u32) -> Merge {
     }
 }
 
+/// The numbers that a comparator read from fields of the items, so later passes compare without a
+/// visit to each object. A sort visits its objects in no order the processor predicts, and most
+/// of them miss its caches. Nothing in one `sort_step` changes an item.
+struct SortFields {
+    /// Each item's number per column by its first position, `HOLE` while no comparison read it.
+    cells: Vec<u64>
+    /// The first position of each value of the source and of the destination.
+    from: Vec<u32>
+    to: Vec<u32>
+}
+
+/// The fewest and the most items whose fields a sort keeps. Fewer stay in the processor's caches,
+/// and the most bounds the memory at 24 bytes an item.
+const SORT_KEEP: u32 = 256
+const SORT_KEEP_MAX: u32 = 1 << 20
+
+/// The fields a sort keeps: a comparator reads at most this many keys through them.
+const SORT_COLUMNS: u32 = 2
+
+fn sort_fields(n: u32) -> SortFields {
+    if n < SORT_KEEP || n > SORT_KEEP_MAX { return SortFields { cells: [], from: [], to: [] } }
+    let from: Vec<u32> = Vec.with_capacity(n.to_u64())
+    for i in 0..n { from.push(i) }
+    SortFields {
+        cells: Vec.filled((n * SORT_COLUMNS).to_u64(), js.HOLE.raw),
+        from,
+        to: Vec.filled(n.to_u64(), 0),
+    }
+}
+
+/// The number in the field `f` reads of `v`, whose first position is `row`, or another value when
+/// the comparator must leave it to the interpreter.
+@inline(always)
+fn kept_field(mut vm: js.Vm, mut kept: SortFields, row: u32, v: js.Value, f: FieldStep) -> js.Value {
+    let at = (row * SORT_COLUMNS + f.column).to_u64()
+    if f.column >= SORT_COLUMNS || at >= kept.cells.len() { return sort_field(mut vm, v, f.key) }
+    let raw = kept.cells[at]
+    if raw != js.HOLE.raw { return js.Value { raw } }
+    let found = sort_field(mut vm, v, f.key)
+    if found.is_number() { kept.cells[at] = found.raw }
+    found
+}
+
 /// `__intrinsics.sortStep(state, r)`: applies `r`, the pending comparison's result as a
 /// number, then merges until the next comparison that needs JavaScript. It returns true with
 /// the operands in slots 0 and 1, or false once sorted, with the array cut to the sorted items.
@@ -85,14 +131,18 @@ fn sort_step(mut vm: js.Vm, st: js.Value, r: js.Value) -> js.Value {
     // snapshot bytes. Leave short sorts and the rest of a declined sort to mergeSort.
     let cmp: Option<SortCompare> = .None
     if m.pending == 0 && n >= SORT_HEAD { cmp = sort_compare(vm) }
+    let kept = sort_fields(if cmp is .Some(c) && c.reads { n } else { 0 })
+    let keeps = kept.cells.len() != 0
     while m.width < n {
         while m.i < m.mid && m.j < m.hi {
             let left = js.Value { raw: vm.heap.u64_at(src + m.i * 8) }
             let right = js.Value { raw: vm.heap.u64_at(src + m.j * 8) }
             let before = false
             if cmp is .Some(c) {
-                let .Some(first) = right_first(mut vm, c, right, left) else { break }
+                let rows: [u32; 2] = if keeps { [kept.from[m.j.to_u64()], kept.from[m.i.to_u64()]] } else { [0, 0] }
+                let .Some(first) = right_first(mut vm, c, mut kept, rows, right, left) else { break }
                 before = first
+                if keeps { kept.to[m.k.to_u64()] = if first { rows[0] } else { rows[1] } }
             } else {
                 if m.pending == 0 { break }
                 m.pending = 0
@@ -115,11 +165,13 @@ fn sort_step(mut vm: js.Vm, st: js.Value, r: js.Value) -> js.Value {
         let end = if m.i < m.mid { m.mid } else { m.hi }
         assert end - tail == m.hi - m.k
         vm.heap.move_bytes(dst + m.k * 8, src + tail * 8, (end - tail) * 8)
+        if keeps { for i in 0..end - tail { kept.to[(m.k + i).to_u64()] = kept.from[(tail + i).to_u64()] } }
         m.lo = m.hi
         if m.lo >= n {
             // The pass is done: the buffer becomes the source of the next, twice as wide.
             m.from = 1 - m.from
             std.mem.swap(mut src, mut dst)
+            std.mem.swap(mut kept.from, mut kept.to)
             m.width = m.width * 2
             m.lo = 0
         }
@@ -135,21 +187,45 @@ fn sort_step(mut vm: js.Vm, st: js.Value, r: js.Value) -> js.Value {
     js.FALSE
 }
 
-/// The pure numeric part of a comparator. Nothing here allocates or calls JavaScript.
+/// The pure numeric part of a comparator. Nothing here allocates in the heap or calls JavaScript.
 /// An unsupported operation, even halfway through a comparison, leaves its pair and fuel
-/// untouched for `mergeSort`. The bytecode and constants last only until this native returns.
-@derive(Copy)
+/// untouched for `mergeSort`. The steps last only until this native returns.
 struct SortCompare {
-    /// The comparator's bytecode in the heap, and its length.
-    at: u32
-    len: u32
-    consts: u32
+    steps: Vec<Step>
     /// The stack index of the locals of `mergeSort`.
     locals: u32
     cost: u32
     /// The comparator returns the difference of its arguments.
     difference: bool
+    /// The comparator reads a field of its arguments.
+    reads: bool
 }
+
+/// One operation of a comparator on its stack of numbers.
+@derive(Copy)
+enum Step {
+    /// Pushes argument `0` or `1`.
+    Argument(u32)
+    Field(FieldStep)
+    Constant(f64)
+    /// Pushes the result of an operation on two arguments.
+    Pair(PairStep)
+    Arithmetic(js.Op)
+    /// Continues at a later step when the top is truthy, and keeps it.
+    JumpTrue(u32)
+    Pop
+    Return
+    /// Leaves the comparison to the interpreter.
+    Stop
+}
+
+/// A read of property `key` of argument `slot`, which a sort keeps in `column` when that is below
+/// `SORT_COLUMNS`.
+@derive(Copy)
+struct FieldStep { slot: u32, key: u32, column: u32 }
+
+@derive(Copy)
+struct PairStep { op: js.Op, left: u32, right: u32 }
 
 /// The most values a comparator's stack holds.
 const SORT_DEPTH: u32 = 8
@@ -167,7 +243,7 @@ fn sort_compare(vm: js.Vm) -> Option<SortCompare> {
     let c = vm.heap.code(vm.obj(cmp).a)
     if c.flags & ~(js.CODE_ARROW | js.CODE_METHOD | js.CODE_NAMED) != 0 { return .None }
     if c.nparams != 2 || c.stack > SORT_DEPTH { return .None }
-    if vm.fp.to_u64() >= vm.frames.len() { return .None }
+    if vm.fp >= vm.frame_limit { return .None }
     if vm.sp - 2 + c.nslots.to_u32() + c.stack + 16 >= vm.stack_len { return .None }
     let len = vm.heap.cell_len(c.code)
     if len > 96 { return .None }
@@ -189,13 +265,87 @@ fn sort_compare(vm: js.Vm) -> Option<SortCompare> {
         && js.read_u16(bytes, 4) == 1
         && js.op_of(bytes[6]) == .Sub
         && js.op_of(bytes[7]) == .Ret
-    .Some(SortCompare { at: c.code + 16, len, consts: c.consts, locals: f.base, cost, difference })
+    let steps = sort_steps(vm, bytes, c.consts)
+    let reads = false
+    for step in steps { if step is .Field(_) { reads = true } }
+    .Some(SortCompare { steps, locals: f.base, cost, difference, reads })
+}
+
+/// The steps of comparator `code`, ending in a `Stop`.
+fn sort_steps(vm: js.Vm, code: [u8], consts: u32) -> Vec<Step> {
+    let steps: Vec<Step> = Vec.with_capacity(16)
+    // The step of each byte that starts an operation. Any other byte leads to the last `Stop`.
+    let starts: [u8; 97] = [255; 97]
+    let keys: [u32; 2] = [0; 2]
+    let columns: u32 = 0
+    let len = code.len().to_u32()
+    assert len <= 96
+    let pc: u32 = 0
+    while pc < len {
+        let op = js.op_of(code[pc.to_u64()])
+        let at = pc + 1
+        starts[pc.to_u64()] = steps.len().to_u8()
+        pc += op.size()
+        steps.push(match op {
+            .RegMath => {
+                let left = code[at.to_u64()].to_u32()
+                let right = code[(at + 1).to_u64()].to_u32()
+                let math = js.op_of(code[(at + 2).to_u64()])
+                if left > 1 || right > 1 { .Stop } else { .Pair(.{ op: math, left, right }) }
+            },
+            .GetLoc | .RegPair => {
+                let slot = js.read_u16(code, at).to_u32()
+                if pc < len && js.op_of(code[pc.to_u64()]) == .GetField {
+                    let key = vm.heap.value_at(consts, js.read_u16(code, pc + 1).to_u32()).payload()
+                    pc += js.Op.GetField.size()
+                    let column: u32 = 0
+                    while column < columns && keys[column.to_u64()] != key { column += 1 }
+                    if column == columns && column < SORT_COLUMNS {
+                        keys[column.to_u64()] = key
+                        columns += 1
+                    }
+                    if slot > 1 { .Stop } else { .Field(.{ slot, key, column }) }
+                } else {
+                    if slot > 1 { .Stop } else { .Argument(slot) }
+                }
+            },
+            .PushI8 => .Constant(code[at.to_u64()].to_i8().to_f64()),
+            .PushConst => {
+                let v = vm.heap.value_at(consts, js.read_u16(code, at).to_u32())
+                if v.is_number() { .Constant(v.as_number()) } else { .Stop }
+            },
+            .Add | .Sub | .Mul | .Div | .Mod => .Arithmetic(op),
+            .JumpTrueKeep => {
+                let delta = js.read_i32(code, at)
+                if delta < 0 { .Stop } else { .JumpTrue(std.num.min(pc + delta.to_u32(), 96)) }
+            },
+            .Pop => .Pop,
+            .Ret => .Return,
+            _ => .Stop,
+        })
+    }
+    steps.push(.Stop)
+    let last = steps.len() - 1
+    // A jump goes to a step instead of a byte.
+    for i in 0..steps.len() {
+        if steps[i] is .JumpTrue(to) {
+            steps[i] = .JumpTrue(std.num.min(starts[to.to_u64()].to_u64(), last).to_u32())
+        }
+    }
+    steps
 }
 
 /// Whether the right operand `a` comes before the left one `b`, or none when JavaScript decides.
 @inline
-fn right_first(mut vm: js.Vm, c: SortCompare, a: js.Value, b: js.Value) -> Option<bool> {
-    if !c.difference || !a.is_number() || !b.is_number() { return compare(mut vm, c, a, b) }
+fn right_first(
+    mut vm: js.Vm,
+    c: SortCompare,
+    mut kept: SortFields,
+    rows: [u32; 2],
+    a: js.Value,
+    b: js.Value,
+) -> Option<bool> {
+    if !c.difference || !a.is_number() || !b.is_number() { return compare(mut vm, c, mut kept, rows, a, b) }
     if vm.fuel < c.cost.to_u64() { return .None }
     .Some(finish(mut vm, c, c.cost, a.as_number() - b.as_number()))
 }
@@ -226,75 +376,71 @@ fn sort_field(mut vm: js.Vm, v: js.Value, k: u32) -> js.Value {
 }
 
 /// Runs the comparator on `a` and `b`: whether its result is negative, or none for a step it
-/// leaves to the interpreter.
-fn compare(mut vm: js.Vm, c: SortCompare, a: js.Value, b: js.Value) -> Option<bool> {
+/// leaves to the interpreter. `rows` holds the first positions of both items in `kept`.
+fn compare(
+    mut vm: js.Vm,
+    c: SortCompare,
+    mut kept: SortFields,
+    rows: [u32; 2],
+    a: js.Value,
+    b: js.Value,
+) -> Option<bool> {
     let stack: [f64; 9] = [0.0; 9]
     let sp: u64 = 0
-    let pc: u32 = 0
+    let at: u64 = 0
     let cost = c.cost
-    // Only forward branches over tie breakers. Each step consumes at least one byte.
-    while pc < c.len {
-        let op = js.op_of(vm.heap.bytes[(c.at + pc).to_u64()])
-        let at = (c.at + pc + 1).to_u64()
-        pc += op.size()
-        match op {
-            .RegMath => {
-                let x = vm.heap.bytes[at]
-                let y = vm.heap.bytes[at + 1]
-                if x > 1 || y > 1 || !a.is_number() || !b.is_number() { return .None }
-                let left = if x == 0 { a.as_number() } else { b.as_number() }
-                let right = if y == 0 { a.as_number() } else { b.as_number() }
-                let .Some(z) = arithmetic(js.op_of(vm.heap.bytes[at + 2]), left, right) else { return .None }
+    // Only forward jumps over tie breakers, so each step runs at most once.
+    while at < c.steps.len() {
+        let step = c.steps[at]
+        at += 1
+        match step {
+            .Field(f) => {
+                let v = kept_field(mut vm, mut kept, rows[f.slot.to_u64()], if f.slot == 0 { a } else { b }, f)
+                if !v.is_number() { return .None }
+                stack[sp] = v.as_number()
+                sp += 1
+            },
+            .Argument(slot) => {
+                let v = if slot == 0 { a } else { b }
+                if !v.is_number() { return .None }
+                stack[sp] = v.as_number()
+                sp += 1
+            },
+            .Constant(x) => {
+                stack[sp] = x
+                sp += 1
+            },
+            .Pair(p) => {
+                if !a.is_number() || !b.is_number() { return .None }
+                let left = if p.left == 0 { a.as_number() } else { b.as_number() }
+                let right = if p.right == 0 { a.as_number() } else { b.as_number() }
+                let .Some(z) = arithmetic(p.op, left, right) else { return .None }
                 stack[sp] = z
                 sp += 1
             },
-            .GetLoc | .RegPair => {
-                let slot = std.bytes.load_u16_le(vm.heap.bytes, at)
-                if slot > 1 { return .None }
-                let v = if slot == 0 { a } else { b }
-                if pc < c.len && js.op_of(vm.heap.bytes[(c.at + pc).to_u64()]) == .GetField {
-                    let i = std.bytes.load_u16_le(vm.heap.bytes, (c.at + pc + 1).to_u64())
-                    v = sort_field(mut vm, v, vm.heap.value_at(c.consts, i.to_u32()).payload())
-                    pc += js.Op.GetField.size()
-                }
-                if !v.is_number() { return .None }
-                stack[sp] = v.as_number()
-                sp += 1
-            },
-            .PushI8 => {
-                stack[sp] = vm.heap.bytes[at].to_i8().to_f64()
-                sp += 1
-            },
-            .PushConst => {
-                let v = vm.heap.value_at(c.consts, std.bytes.load_u16_le(vm.heap.bytes, at).to_u32())
-                if !v.is_number() { return .None }
-                stack[sp] = v.as_number()
-                sp += 1
-            },
-            .Add | .Sub | .Mul | .Div | .Mod => {
+            .Arithmetic(op) => {
                 let .Some(z) = arithmetic(op, stack[sp - 2], stack[sp - 1]) else { return .None }
                 stack[sp - 2] = z
                 sp -= 1
             },
-            .JumpTrueKeep => {
-                let delta = std.bytes.load_i32_le(vm.heap.bytes, at)
-                if delta < 0 { return .None }
+            .JumpTrue(to) => {
                 let x = stack[sp - 1]
-                if x != 0.0 && !x.is_nan() { pc += delta.to_u32() }
+                if x != 0.0 && !x.is_nan() { at = to.to_u64() }
                 cost += 1
             },
             .Pop => sp -= 1,
-            .Ret => {
+            .Return => {
                 if vm.fuel < cost.to_u64() { return .None }
                 return .Some(finish(mut vm, c, cost, stack[sp - 1]))
             },
-            _ => return .None,
+            .Stop => return .None,
         }
     }
     .None
 }
 
 /// The result of arithmetic operation `op`, or none for another one.
+@inline(always)
 fn arithmetic(op: js.Op, x: f64, y: f64) -> Option<f64> {
     match op {
         .Add => .Some(x + y),

@@ -1,0 +1,153 @@
+// The memory services of a host decide when the system fills a cell's pages. Everything a cell
+// computes, down to the bytes of its heap, must stay what a host without them gives.
+namespace zembed_cell.memory_tests
+
+/// What a host does with the memory a cell lends it.
+@derive(Copy, Eq, Show)
+priv enum Mode {
+    /// The defaults of `cell.Host`: a copied realm and a new heap for a used one.
+    Plain
+    /// The calls of `blood/pages`, as the program makes them.
+    Paged
+    /// Fills released memory with other bytes, as `Host.release` allows, and lays the realm out
+    /// itself where the test's allocator leaves no place to map it.
+    Junk
+    /// Planted: a mapped realm with one wrong byte.
+    MapWrong
+    /// Planted: a commit that clears the start of what the run already wrote.
+    CommitClears
+}
+
+priv layer Memory(mode: Mode): cell.Host needs { pages.Sys } {
+    fn wall_ms() -> f64 { 1_700_000_000_000.0 }
+    fn monotonic_ms() -> f64 { 5.0 }
+    fn seed() -> u64 { 7 }
+
+    fn map_realm(mut heap: [u8], realm: [u8]) -> cell.Mapping {
+        if mode == .Plain || mode == .CommitClears { return .Copy }
+        if mode == .Paged { return if pages.Sys.map(mut heap, realm) == 1 { .Mapped } else { .Copy } }
+        for i in 0..realm.len() { heap[i] = realm[i] }
+        if mode == .MapWrong { heap[realm.len() - 24] ^= 1 }
+        .Mapped
+    }
+
+    fn release(mut bytes: [u8]) -> bool {
+        if mode == .Plain { return false }
+        if mode == .Paged { return pages.Sys.release(mut bytes) != 0 }
+        // The first MiB is more than a small run reads by mistake.
+        for i in 0..std.num.min(bytes.len(), 1 << 20) { bytes[i] = 0xEE }
+        true
+    }
+
+    fn commits() -> bool { mode != .Plain }
+
+    fn commit(mut bytes: [u8]) {
+        if mode == .CommitClears { for i in 0..4096u64 { bytes[i] = 0 } }
+        pages.Sys.commit(mut bytes)
+    }
+}
+
+/// Runs that use little, reach deep frames and handlers, fail there, grow the heap past the first
+/// commit, and collect with much and with nothing alive.
+priv const SOURCES: [str; 10] = [
+    "return 1 + 1",
+    "const f = n => n ? 1 + f(n - 1) : 0\nreturn f(3000)",
+    "const f = () => f() + 1\ntry { f() } catch (e) { return e.message }",
+    "const f = n => { try { return n ? f(n - 1) : null.x } catch (e) { if (n % 7) throw e; return n } finally { globalThis.last = n } }\nreturn [f(400), last]",
+    "const a = []\nfor (let i = 0; i < 40000; i++) a.push({ i, s: 'x' + i })\nreturn a.length + a[777].s",
+    "let s = 0\nfor (let i = 0; i < 60000; i++) { const o = { i, t: [i] }; s += o.t[0] }\nreturn s",
+    "Array.prototype.extra = 5\nObject.prototype.toString = () => 'changed'\nreturn String({}) + [].extra",
+    "const a = []\nfor (let i = 0; i < 30000; i++) a.push([i])\nconst r = await tools.echo(a.length)\nreturn [r, a[29999][0]]",
+    "const b = new Uint8Array(2 << 20).fill(7)\nlet n = 0\nfor (let i = 0; i < b.length; i += 64) n += b[i]\nreturn n",
+    "const all = []\nfor (let i = 1; i < 30; i++) all.push(new Uint8Array(100000).fill(i))\nlet n = 0\nfor (const b of all) for (let i = 0; i < b.length; i += 8) n += b[i]\nreturn n",
+]
+
+priv fn push_state(c: cell.Cell, mut seen: Vec<u8>) {
+    let top = c.vm.heap.top.to_u64()
+    seen.push(c.run.phase.byte())
+    seen.push_bytes(c.report())
+    seen.push_u64_le(c.vm.fuel.saturating_add(c.vm.fuel_overdraft))
+    seen.push_u64_le(top)
+    seen.push_u64_le(c.vm.collections.to_u64())
+    seen.push_u64_le(js.wyhash.hash(c.vm.heap.bytes[0..top], 1))
+}
+
+/// Everything about one cell that runs each source of `order` in turn, recycled between them. The
+/// call of the last source goes through a snapshot, whose bytes count too.
+priv fn life(image: cell.Image, order: [u64]) -> Vec<u8> needs { cell.Host } fails { cell.Error } {
+    let seen: Vec<u8> = []
+    let trees = cell.budget.Trees.new()
+    let c = cell.Cell.open(cell.Limits { memory_bytes: 1 << 24 }, image)?
+    for at in order {
+        if c.run.phase != .Idle { c.recycle(mut trees, image)? }
+        push_state(c, mut seen)
+        let state = c.start(image, cell.EMPTY_CONTEXT, SOURCES[at])
+        push_state(c, mut seen)
+        if state != .Waiting { continue }
+        let bytes: Vec<u8> = []
+        assert (try c.snapshot(image, mut bytes)) is .Ok(_)
+        seen.push_bytes(bytes)
+        let .Ok(thawed) = try cell.Cell.thaw(cell.Limits { memory_bytes: 1 << 24 }, image, bytes) else {
+            assert false
+            return seen
+        }
+        let next = move thawed
+        let _ = next.resolve(1, "8", false)?
+        push_state(next, mut seen)
+        let _ = c.resolve(1, "8", false)?
+        push_state(c, mut seen)
+    }
+    seen
+}
+
+priv fn life_in(mode: Mode, image: cell.Image, order: [u64]) -> Vec<u8> needs { pages.Sys } fails { cell.Error } {
+    provide { Memory(mode) } { life(image, order)? }
+}
+
+test "memory services change no byte of a cell's life" (seed: u64, mut t: std.Tape) {
+    let linked: view realm.Aligned = realm.IMAGE
+    let image = cell.Image { stored: linked.bytes, linked: linked.bytes, engine: realm.ENGINE, prelude: realm.PRELUDE }
+    provide { pages.Sys } {
+        let order: Vec<u64> = [t.pick(10), t.pick(10), t.pick(10), t.pick(10)]
+        let plain = life_in(.Plain, image, order)?
+        assert life_in(.Paged, image, order)? == plain
+        assert life_in(.Junk, image, order)? == plain
+    }
+}
+
+test "every source runs alike, and a wrong service shows" {
+    let linked: view realm.Aligned = realm.IMAGE
+    let image = cell.Image { stored: linked.bytes, linked: linked.bytes, engine: realm.ENGINE, prelude: realm.PRELUDE }
+    provide { pages.Sys } {
+        let order: [u64; 11] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0]
+        let plain = life_in(.Plain, image, order)?
+        assert life_in(.Paged, image, order)? == plain
+        assert life_in(.Junk, image, order)? == plain
+        assert life_in(.MapWrong, image, [0])? != life_in(.Plain, image, [0])?
+        assert life_in(.CommitClears, image, [9])? != life_in(.Plain, image, [9])?
+    }
+}
+
+test "a heap commits its pages in steps that stay near its top" {
+    let linked: view realm.Aligned = realm.IMAGE
+    let image = cell.Image { stored: linked.bytes, linked: linked.bytes, engine: realm.ENGINE, prelude: realm.PRELUDE }
+    provide { pages.Sys } {
+        provide { Memory(.Paged) } {
+            let small = cell.Cell.open(cell.Limits {}, image)?
+            let first = small.vm.populated
+            assert first >= small.vm.pinned + 1_048_576
+            let _ = small.start(image, cell.EMPTY_CONTEXT, SOURCES[0])
+            assert small.vm.populated == first
+            let large = cell.Cell.open(cell.Limits {}, image)?
+            let _ = large.start(image, cell.EMPTY_CONTEXT, SOURCES[4])
+            assert large.vm.populated > first
+            let most = std.num.max(large.vm.heap.top - large.vm.pinned, large.vm.collect_after)
+            assert large.vm.populated - large.vm.pinned <= most + most / 32 + 131_072 + 65_536
+        }
+        provide { Memory(.Plain) } {
+            let c = cell.Cell.open(cell.Limits {}, image)?
+            let _ = c.start(image, cell.EMPTY_CONTEXT, SOURCES[4])
+            assert c.vm.populated == 0
+        }
+    }
+}

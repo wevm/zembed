@@ -65,12 +65,20 @@ pub fn main(init: std.process.Init) !void {
         \\pub const INTL: bool = {}
         \\/// The image has deferred scripts.
         \\pub const HAS_SCRIPTS: bool = {}
-        \\/// The stored image (`js.engine.stored_image`).
-        \\
-    , .{ std.mem.readInt(u64, digest[0..8], .little), prelude, lib, has_intl, scripts.len != 0 });
-    try bytes(w, "IMAGE", stored);
+        \\/// The stored image (`js.engine.stored_image`), whose heap starts 16 bytes into a page, where an
+        \\/// allocator starts a cell's heap. A program can then map the one over the other (`blood/pages`).
+        \\/// Borrow `IMAGE` as a view, since reading its field alone copies the bytes.
+        \\@repr(C) @align(4096)
+        \\pub struct Aligned {{ priv offset: [u8; 16], bytes: [u8; {d}] }}
+        \\pub const IMAGE: Aligned = Aligned {{ offset: [0; 16], bytes: b"
+    , .{ std.mem.readInt(u64, digest[0..8], .little), prelude, lib, has_intl, scripts.len != 0, stored.len });
+    try bytes(w, stored);
+    try w.writeAll("\" }\n");
+    const deferred = if (scripts.len == 0) "\x00" else scripts;
     try w.writeAll("/// The image's deferred scripts, each compressed after its two lengths, or a zero byte.\n");
-    try bytes(w, "SCRIPTS", if (scripts.len == 0) "\x00" else scripts);
+    try w.print("pub const SCRIPTS: [u8; {d}] = b\"", .{deferred.len});
+    try bytes(w, deferred);
+    try w.writeAll("\"\n");
     try std.Io.Dir.cwd().writeFile(init.io, .{ .sub_path = output, .data = out.written() });
     try writeLocales(init.io, arena, has_intl, args.len == 3);
 }
@@ -153,12 +161,14 @@ fn locale(io: std.Io, arena: std.mem.Allocator, dir: std.Io.Dir, w: *std.Io.Writ
     try constant(w, "const", try constantName(arena, tag), data);
 }
 
-fn bytes(w: *std.Io.Writer, name: []const u8, data: []const u8) !void {
-    try constant(w, "pub const", name, data);
-}
-
 fn constant(w: *std.Io.Writer, keyword: []const u8, name: []const u8, data: []const u8) !void {
     try w.print("{s} {s}: [u8; {d}] = b\"", .{ keyword, name, data.len });
+    try bytes(w, data);
+    try w.writeAll("\"\n");
+}
+
+/// Writes the inside of a byte string literal.
+fn bytes(w: *std.Io.Writer, data: []const u8) !void {
     for (data) |b| switch (b) {
         0 => try w.writeAll("\\0"),
         '\n' => try w.writeAll("\\n"),
@@ -167,5 +177,4 @@ fn constant(w: *std.Io.Writer, keyword: []const u8, name: []const u8, data: []co
         ' ', '!', '#'...'[', ']'...'~' => try w.writeByte(b),
         else => try w.print("\\x{x:0>2}", .{b}),
     };
-    try w.writeAll("\"\n");
 }

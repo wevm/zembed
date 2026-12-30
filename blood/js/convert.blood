@@ -166,7 +166,7 @@ pub fn type_name(v: Value) -> str {
 
 /// Whether `v` is a function: a closure, a native, or a proxy whose target was one when it was
 /// made, which keeps its `c` set.
-@inline
+@inline(always)
 pub fn Vm.is_callable(vm: Vm, v: Value) -> bool {
     if !v.is_object() { return false }
     let o = vm.obj(v)
@@ -191,7 +191,7 @@ pub fn Vm.type_of(vm: Vm, v: Value) -> str {
     }
 }
 
-@inline
+@inline(always)
 pub fn Vm.to_bool(vm: Vm, v: Value) -> bool {
     if v == TRUE { return true }
     if v == FALSE { return false }
@@ -239,6 +239,9 @@ pub fn Vm.to_number(mut vm: Vm, value: Value) -> f64 fails { Error } {
 
 pub fn Vm.number_string(mut vm: Vm, x: f64) -> u32 fails { Error } {
     // An index is by far the most common number to print.
+    let digits: [u8; 24] = [0; 24]
+    let first = js.number.integer_text(x, mut digits)
+    if first < 24 { return vm.heap.latin1(digits[first..24])? }
     let text: Vec<u8> = Vec.with_capacity(24)
     js.number.push_number(mut text, x)
     vm.heap.latin1(text)?
@@ -527,7 +530,7 @@ fn Vm.join_narrow(mut vm: Vm, a: Value, sep: u32) -> Option<u32> fails { Error }
     .Some(out)
 }
 
-@inline
+@inline(always)
 pub fn Vm.strict_equals(vm: Vm, a: Value, b: Value) -> bool {
     if a.is_number() && b.is_number() { return a.as_number() == b.as_number() }
     if a.is_string() && b.is_string() { return vm.heap.str_eq(a.payload(), b.payload()) }

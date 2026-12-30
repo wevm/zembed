@@ -74,7 +74,7 @@ pub fn resume_frame(mut vm: js.Vm, activation: js.Value, flags: u8, derived: u32
     let nh = vm.heap.word_at(o.b, 2)
     let closure = vm.heap.value_at(o.a, 0).payload()
     let code = vm.heap.value_at(o.a, 1).payload()
-    if vm.fp.to_u64() >= vm.frames.len() || !js.frames.fits(vm, vm.sp, code, n) || (vm.nh + nh).to_u64() > vm.handlers.len() {
+    if !vm.frame_fits() || !js.frames.fits(vm, vm.sp, code, n) || !vm.handlers_fit(nh) {
         fail vm.throw_range(js.TOO_DEEP)
     }
     let base = vm.sp
