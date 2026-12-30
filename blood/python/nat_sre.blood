@@ -127,7 +127,7 @@ priv fn run(mut vm: python.Vm, p: Packed, subject: Subject, ask: Ask, mut st: py
     vm.fuel = st.fuel
     match found {
         .Ok(b) => b,
-        .Err(.Stack) => fail vm.raise_msg(.MemoryError, b""),
+        .Err(.Stack) => fail vm.raise_msg(.MemoryError, b"regular expression stack overflow"),
         .Err(.Fuel) => {
             // The engine left no fuel, so this charge reports the limit as any other does.
             vm.charge(1)?
