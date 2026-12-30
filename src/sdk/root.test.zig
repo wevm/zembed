@@ -8202,3 +8202,16 @@ test "sh: diff refuses a width of 0" {
     , 1, "diff: invalid width '0'\ndiff: Try 'diff --help' for more information.\n" ++
         " \n|\n", "");
 }
+
+test "sh: seq counts past 128 bits" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
+    defer box.deinit();
+    // GNU coreutils 9.7 printed this.
+    try expectScript(box.sh,
+        \\seq 170141183460469231731687303715884105728 170141183460469231731687303715884105728
+        \\seq 170141183460469231731687303715884105727 170141183460469231731687303715884105729
+        \\seq 170141183460469231731687303715884105728 | head -n 2
+    , 0, "170141183460469231731687303715884105728\n" ++
+        "170141183460469231731687303715884105727\n170141183460469231731687303715884105728\n" ++
+        "170141183460469231731687303715884105729\n1\n2\n", "");
+}
