@@ -8081,3 +8081,29 @@ test "py: ctypes holds the simple C types and their sizes, without foreign calls
         \\
     , "");
 }
+
+test "py: _lzma decodes a stream longer than its dictionary" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // liblzma wrote the first stream from 10,240 bytes with a dictionary of 4,096. The second
+    // reaches 5,008 bytes back, and its header here names the smaller dictionary, which
+    // CPython refuses too.
+    try expectPython(box.py,
+        \\import _lzma, binascii
+        \\data = binascii.a2b_base64(b'EgAQAAD//////////wAAAEJERYGVD0JzxCnS/fGLqIOesKowdQse85NmtBf5'
+        \\                           b'ALSeeJ6YvEdDgvkoz+N2IsJahvubeRNHZnehpp7YWrxKuqd788tPJbNa84Ne'
+        \\                           b'Sim2nCa3S/vFHfEU9EzQjToXP/JbhBSxXfzC3Rr///vv4AA=')
+        \\want = bytes(range(64)) * 160
+        \\d = _lzma.LZMADecompressor()
+        \\print(d.decompress(data) == want, d.eof)
+        \\f = [{'id': _lzma.FILTER_LZMA1, 'dict_size': 4096, 'lc': 0, 'lp': 2, 'pb': 0}]
+        \\print(_lzma.LZMADecompressor(_lzma.FORMAT_RAW, filters=f).decompress(data[13:]) == want)
+        \\far = binascii.a2b_base64(b'XQAAAQD//////////wAzGEqmJ001+k/rtVvsnGYrunnn0tOGz5bMXs439xOR'
+        \\                          b'+SUHWGo6l8B2o///8SVXwA==')
+        \\print(_lzma.LZMADecompressor().decompress(far) == b'far away' + bytes(5000) + b'far away')
+        \\try:
+        \\    _lzma.LZMADecompressor().decompress(far[:1] + b'\0\x10\0\0' + far[5:])
+        \\except _lzma.LZMAError as e:
+        \\    print(e)
+    , 0, "True True\nTrue\nTrue\nCorrupt input data\n", "");
+}
