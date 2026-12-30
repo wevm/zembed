@@ -139,3 +139,7 @@ test "a comparison that fails leaves the next one its whole depth" {
 test "a set keeps its members past a full run of slots" {
     assert printed(b"s = {n << 20 for n in range(24)}\nprint(len(s), all(n << 20 in s for n in range(24)))") == b"24 True\n"
 }
+
+test "a power of -1, 0 or 1 takes no step for each unit of the exponent" {
+    assert printed(b"n = 10 ** 18\nfor a in (-1, 0, 1): print(a ** (n + 1), a ** n, a ** 0)") == b"-1 1 1\n0 0 1\n1 1 1\n"
+}
