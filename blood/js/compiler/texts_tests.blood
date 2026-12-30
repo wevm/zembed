@@ -1,0 +1,18 @@
+// The word table that the compiler builds once must be the one that adding each word builds.
+namespace js.compiler.texts_tests
+
+test "a new pool holds each word under its number" {
+    let t = js.compiler.Texts.new()
+    let built = js.compiler.Texts { bytes: [], starts: [0], wide: [], cells: [], slots: Vec.filled(512, 0) }
+    for i in 0..js.compiler.WORDS.len() {
+        assert t.find(js.compiler.WORDS[i]) == i.to_u32()
+        assert built.put(js.compiler.WORDS[i], false) == i.to_u32()
+    }
+    assert t.count() == js.compiler.WORDS.len().to_u32()
+    assert t.bytes == built.bytes
+    assert t.starts == built.starts
+    assert t.wide == built.wide
+    assert t.cells == built.cells
+    assert t.slots == built.slots
+    assert t.find("valu") == js.compiler.NO_TEXT
+}

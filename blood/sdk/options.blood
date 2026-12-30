@@ -1,0 +1,484 @@
+// Ports the option parsers of src/abi/wire.zig at 6818f0cd: a runtime's, a view's and a restored
+// cell's options as JSON in the TypeScript SDK's shapes.
+//
+// A typed read fails before any option is judged, in the document's order, as Zig's typed parse
+// does. So `CreateJson` holds what the text says, and `resolve` decides what it means.
+namespace sdk
+
+/// One action a tool names.
+struct ActionJson { name: Vec<u8> = [], description: Vec<u8> = [], schema: Option<u32> = .None, sync: bool = false }
+
+struct LocaleJson { tag: Vec<u8>, data: Vec<u8> }
+
+/// One entry of `tools`, whose fields other kinds of tools ignore.
+struct ToolJson {
+    kind: Vec<u8> = []
+    typescript: bool = true
+    lib: Vec<Vec<u8>> = []
+    image: Option<Vec<u8>> = .None
+    locales: Vec<LocaleJson> = []
+    name: Vec<u8> = []
+    actions: Vec<ActionJson> = []
+    root: Vec<u8> = [47, 119, 111, 114, 107]
+    backend: bool = false
+    mounts: Vec<Vec<u8>> = []
+    read_only: Vec<u32> = []
+    github: Vec<Repository> = []
+    live: Vec<u32> = []
+    bindings: Vec<Vec<u8>> = []
+    live_bytes: Vec<u32> = []
+    limits: Option<u32> = .None
+    storage: Option<u32> = .None
+}
+
+struct FileJson { path: Vec<u8>, data: Vec<u8> = [], slot: Option<u32> = .None }
+
+const CREATE_FIELDS: [str; 9] = ["tools", "files", "cwd", "permissions", "limits", "env", "id", "lite", "restore"]
+const TOOL_FIELDS: [str; 18] = [
+    "type", "typescript", "lib", "image", "locales", "name", "actions", "root", "backend", "mounts", "readOnly", "github",
+    "live", "liveBindings", "liveBytes", "limits", "storageBytes", "",
+]
+const NONE: u32 = sdk.json.NONE_INDEX
+
+/// A member that is there and is not `null`.
+fn given(d: sdk.json.Doc, m: u32) -> Option<u32> { if m == NONE || d.is_null(m) { .None } else { .Some(m) } }
+
+fn numbers(d: sdk.json.Doc, m: u32) -> Vec<u32> fails { sdk.json.Refusal } {
+    let out: Vec<u32> = []
+    if m == NONE { return out }
+    if d.kind(m) != .Array { fail .Mismatch }
+    let i = d.first(m)
+    while i != NONE {
+        out.push(d.u32_of(i)?)
+        i = d.next(m, i)
+    }
+    out
+}
+
+fn texts(d: sdk.json.Doc, m: u32) -> Vec<Vec<u8>> fails { sdk.json.Refusal } { if m == NONE { [] } else { d.names(m)? } }
+
+fn text(d: sdk.json.Doc, m: u32) -> Vec<u8> fails { sdk.json.Refusal } { if m == NONE { [] } else { d.bytes(m)? } }
+
+fn flag(d: sdk.json.Doc, m: u32, otherwise: bool) -> bool fails { sdk.json.Refusal } {
+    if m == NONE { otherwise } else { d.boolean(m)? }
+}
+
+/// A member of any type, which no object in it may repeat a key of.
+fn raw_value(d: sdk.json.Doc, m: u32) -> Option<u32> fails { sdk.json.Refusal } {
+    if m == NONE { return .None }
+    let n = d.value(m)?
+    if d.is_null(n) { .None } else { .Some(n) }
+}
+
+fn read_action(d: sdk.json.Doc, n: u32) -> ActionJson fails { sdk.json.Refusal } {
+    let f = d.fields(n, ["name", "description", "schema", "sync"], true)?
+    ActionJson {
+        name: d.bytes(d.required(f[0])?)?,
+        description: text(d, f[1])?,
+        schema: raw_value(d, f[2])?,
+        sync: flag(d, f[3], false)?,
+    }
+}
+
+fn read_locale(d: sdk.json.Doc, n: u32) -> LocaleJson fails { sdk.json.Refusal } {
+    let f = d.fields(n, ["tag", "data"], true)?
+    let data = d.required(f[1])?
+    if d.kind(data) != .String { fail .Mismatch }
+    LocaleJson { tag: d.bytes(d.required(f[0])?)?, data: d.bytes(data)? }
+}
+
+fn read_repository(d: sdk.json.Doc, n: u32) -> Repository fails { sdk.json.Refusal } {
+    let f = d.fields(n, ["place", "owner", "repo", "ref", "token", "preload", "history"], true)?
+    let out = Repository {
+        place: d.u32_of(d.required(f[0])?)?,
+        options: sdk.github.Options { owner: d.bytes(d.required(f[1])?)?, repo: d.bytes(d.required(f[2])?)? },
+    }
+    if f[3] != NONE { out.options.ref = d.bytes(f[3])? }
+    if given(d, f[4]) is .Some(m) { out.options.token = .Some(d.bytes(m)?) }
+    out.options.preload = texts(d, f[5])?
+    if f[6] != NONE { out.options.history = d.u32_of(f[6])? }
+    out
+}
+
+fn read_tool(d: sdk.json.Doc, n: u32) -> ToolJson fails { sdk.json.Refusal } {
+    let f = d.fields(n, TOOL_FIELDS, true)?
+    let out = ToolJson { kind: d.bytes(d.required(f[0])?)?, typescript: flag(d, f[1], true)?, lib: texts(d, f[2])? }
+    if given(d, f[3]) is .Some(m) { out.image = .Some(d.bytes(m)?) }
+    if f[4] != NONE {
+        if d.kind(f[4]) != .Array { fail .Mismatch }
+        let i = d.first(f[4])
+        while i != NONE {
+            out.locales.push(read_locale(d, i)?)
+            i = d.next(f[4], i)
+        }
+    }
+    out.name = text(d, f[5])?
+    if f[6] != NONE {
+        if d.kind(f[6]) != .Array { fail .Mismatch }
+        let i = d.first(f[6])
+        while i != NONE {
+            out.actions.push(read_action(d, i)?)
+            i = d.next(f[6], i)
+        }
+    }
+    if f[7] != NONE { out.root = d.bytes(f[7])? }
+    out.backend = flag(d, f[8], false)?
+    out.mounts = texts(d, f[9])?
+    out.read_only = numbers(d, f[10])?
+    if f[11] != NONE {
+        if d.kind(f[11]) != .Array { fail .Mismatch }
+        let i = d.first(f[11])
+        while i != NONE {
+            out.github.push(read_repository(d, i)?)
+            i = d.next(f[11], i)
+        }
+    }
+    out.live = numbers(d, f[12])?
+    out.bindings = texts(d, f[13])?
+    out.live_bytes = numbers(d, f[14])?
+    out.limits = raw_value(d, f[15])?
+    if given(d, f[16]) is .Some(m) { out.storage = .Some(d.u32_of(m)?) }
+    out
+}
+
+fn read_tools(d: sdk.json.Doc, m: u32) -> Vec<ToolJson> fails { sdk.json.Refusal } {
+    let out: Vec<ToolJson> = []
+    if m == NONE { return out }
+    if d.kind(m) != .Array { fail .Mismatch }
+    let i = d.first(m)
+    while i != NONE {
+        out.push(read_tool(d, i)?)
+        i = d.next(m, i)
+    }
+    out
+}
+
+fn read_files(d: sdk.json.Doc, m: u32) -> Vec<FileJson> fails { sdk.json.Refusal } {
+    let out: Vec<FileJson> = []
+    if m == NONE { return out }
+    if d.kind(m) != .Array { fail .Mismatch }
+    let i = d.first(m)
+    while i != NONE {
+        let f = d.fields(i, ["path", "data", "slot"], true)?
+        let entry = FileJson { path: d.bytes(d.required(f[0])?)?, data: text(d, f[1])? }
+        if given(d, f[2]) is .Some(s) { entry.slot = .Some(d.u32_of(s)?) }
+        out.push(move entry)
+        i = d.next(m, i)
+    }
+    out
+}
+
+fn read_env(d: sdk.json.Doc, m: u32) -> Vec<Variable> fails { sdk.json.Refusal } {
+    let out: Vec<Variable> = []
+    if m == NONE { return out }
+    if d.kind(m) != .Array { fail .Mismatch }
+    let i = d.first(m)
+    while i != NONE {
+        let f = d.fields(i, ["name", "value"], true)?
+        out.push(Variable { name: d.bytes(d.required(f[0])?)?, value: d.bytes(d.required(f[1])?)? })
+        i = d.next(m, i)
+    }
+    out
+}
+
+fn optional_text(d: sdk.json.Doc, m: u32) -> Option<Vec<u8>> fails { sdk.json.Refusal } {
+    if given(d, m) is .Some(n) { .Some(d.bytes(n)?) } else { .None }
+}
+
+/// A runtime's or a view's grants. A key other than read, write, env and net, or a list that is
+/// not of strings, is an option the runtime does not support.
+fn permissions(d: sdk.json.Doc, m: Option<u32>) -> Option<Permissions> fails { Error } {
+    let .Some(n) = m else { return .None }
+    .Some(read_permissions(d, n) catch { _ => { fail .Unsupported } })
+}
+
+fn read_permissions(d: sdk.json.Doc, n: u32) -> Permissions fails { sdk.json.Refusal } {
+    let f = d.fields(n, ["read", "write", "env", "net"], false)?
+    let out = Permissions {}
+    if f[0] != NONE { out.read = d.optional_names(f[0])? }
+    if f[1] != NONE { out.write = d.optional_names(f[1])? }
+    if f[2] != NONE { out.env = d.optional_names(f[2])? }
+    if f[3] != NONE { out.net = d.optional_names(f[3])? }
+    out
+}
+
+/// A run's, a view's or a runtime's limits. An unknown key is an option the runtime does not
+/// support, and a value that is not a whole number in range is a limit it refuses.
+fn scope_limits(d: sdk.json.Doc, m: Option<u32>) -> (Option<u64>, Option<u32>) fails { Error } {
+    let .Some(n) = m else { return (.None, .None) }
+    if d.kind(n) != .Object { fail .Unsupported }
+    let fuel: Option<u64> = .None
+    let memory: Option<u32> = .None
+    let i = d.first(n)
+    while i != NONE {
+        if d.key(i) == b"fuel" {
+            fuel = .Some(whole_number(d, i, std.u64.MAX) ?? { fail .Limit })
+        } else if d.key(i) == b"memoryBytes" {
+            memory = .Some((whole_number(d, i, 4294967295) ?? { fail .Limit }).to_u32())
+        } else {
+            fail .Unsupported
+        }
+        i = d.next(n, i)
+    }
+    (fuel, memory)
+}
+
+/// A JSON number that is a whole number from 0 to `max`, or none. A host may write a whole number
+/// as a float, as Swift's encoder of doubles does.
+fn whole_number(d: sdk.json.Doc, n: u32, max: u64) -> Option<u64> {
+    match d.kind(n) {
+        .Integer => {
+            let v = d.integer(n)
+            if v >= 0 && v.to_u64() <= max { .Some(v.to_u64()) } else { .None }
+        },
+        .Float => {
+            let f = d.float(n)
+            if !(f >= 0.0) || f > max.to_f64() || f.trunc() != f { return .None }
+            .Some(if f >= 18446744073709551616.0 { max } else { std.num.min(max, f.to_u64()) })
+        },
+        .Number => {
+            let .Some(v) = sdk.json.read_unsigned(d.string_of(n)) else { return .None }
+            if v <= max { .Some(v) } else { .None }
+        },
+        _ => .None,
+    }
+}
+
+/// A cell's limits. An unknown key is an invalid policy, and a value that is not an integer from
+/// 0 to 2^32 - 1 is an invalid limit. A turn keeps its session's heap, so it passes `heap` false.
+fn cell_limits(d: sdk.json.Doc, m: Option<u32>, heap: bool) -> Limits fails { Error } {
+    let out = Limits {}
+    let .Some(n) = m else { return out }
+    if d.kind(n) != .Object { fail .InvalidPolicy }
+    let i = d.first(n)
+    while i != NONE {
+        let key = d.key(i)
+        let known = heap && key == b"memoryBytes" || key == b"maxChecks" || key == b"slice"
+        if !known { fail .InvalidPolicy }
+        let amount = whole_number(d, i, 4294967295) ?? { fail .InvalidLimit }
+        if key == b"memoryBytes" {
+            out.memory_bytes = .Some(amount)
+        } else if key == b"maxChecks" {
+            out.max_checks = .Some(amount)
+        } else {
+            out.slice = .Some(amount)
+        }
+        i = d.next(n, i)
+    }
+    out
+}
+
+/// The most mounts a host numbers, since the callback's operation keeps their place in 24 bits.
+const MAX_PLACES: u64 = 16777216
+
+/// The backend at `place`. A read-only one shows through an overlay.
+fn mounted(item: ToolJson, place: u32) -> files.Backend {
+    let writable = true
+    for p in item.read_only { if p == place { writable = false } }
+    for r in item.github { if r.place == place { writable = false } }
+    files.Backend { source: .Host(place), writable, version: true }
+}
+
+fn live_at(item: ToolJson, place: u64) -> Option<u64> {
+    for n in 0..item.live.len() { if item.live[n].to_u64() == place { return .Some(n) } }
+    .None
+}
+
+fn filesystem(item: ToolJson, serves: bool) -> Filesystem fails { Error } {
+    if !serves {
+        if item.backend || !item.mounts.is_empty() { fail .Unsupported }
+        return Filesystem { root: item.root.clone() }
+    }
+    if item.bindings.len() != item.live.len() * 4 || item.live_bytes.len() != item.live.len() { fail .Unsupported }
+    if item.mounts.len() >= MAX_PLACES { fail .Unsupported }
+    let places = if item.backend { 1 } else { item.mounts.len() }
+    for r in item.github {
+        if r.place.to_u64() >= places { fail .Unsupported }
+        if r.options.owner.is_empty() || r.options.repo.is_empty() || r.options.ref.is_empty() { fail .Unsupported }
+        if r.options.history > sdk.github.MAX_HISTORY { fail .Unsupported }
+    }
+    for place in item.live { if item.backend || place.to_u64() >= item.mounts.len() { fail .Unsupported } }
+    let mounts: Vec<files.Mount> = []
+    let lives: Vec<Live> = []
+    let repos: Vec<Repository> = []
+    for r in item.github {
+        // The first entry of a place serves it. A live mount keeps its worker.
+        let taken = !item.backend && live_at(item, r.place.to_u64()).is_some()
+        for own in repos { if own.place == r.place { taken = true } }
+        if !taken { repos.push(r.clone()) }
+    }
+    for i in 0..item.mounts.len() {
+        let path = item.mounts[i].clone()
+        if live_at(item, i) is .Some(n) {
+            // Guest calls never reach the worker, so its backend refuses each one.
+            mounts.push(files.Mount { path: path.clone(), backend: files.Backend.host(i.to_u32()) })
+            // Four empty parts name a mount without a binding.
+            let parts = item.bindings[n * 4..n * 4 + 4].to_vec()
+            let bound = false
+            for part in parts { if !part.is_empty() { bound = true } }
+            if !bound { parts = [] }
+            lives.push(Live { path: move path, place: i.to_u32(), binding: move parts, limit: item.live_bytes[n] })
+        } else {
+            mounts.push(files.Mount { path: move path, backend: mounted(item, i.to_u32()) })
+        }
+    }
+    Filesystem {
+        backend: if item.backend { .Some(mounted(item, 0)) } else { .None },
+        root: item.root.clone(),
+        mounts: move mounts,
+        lives: move lives,
+        repos: move repos,
+    }
+}
+
+const LIBRARIES: [str; 5] = ["esnext", "esnext.intl", "esnext.temporal", "web", "node"]
+
+fn javascript(d: sdk.json.Doc, move item: ToolJson) -> JavaScript fails { Error } {
+    for name in item.lib { if !among(LIBRARIES, name) { fail .Unsupported } }
+    let files = std.mem.replace(mut item.locales, [])
+    let locales: Vec<Locale> = []
+    for entry in move files {
+        let LocaleJson { tag, data } = move entry
+        locales.push(Locale { tag: move tag, bytes: sdk.json.decode_base64(data) ?? { fail .InvalidLocale } })
+    }
+    // The tool refuses any other key or value as its policy.
+    let limits = cell_limits(d, item.limits, true) catch { _ => { fail .InvalidPolicy } }
+    if limits.memory_bytes is .Some(n) { if n < 1048576 { fail .InvalidPolicy } }
+    JavaScript { typescript: item.typescript, libraries: move item.lib, locales: move locales, limits, storage_bytes: item.storage }
+}
+
+fn custom(d: sdk.json.Doc, move item: ToolJson) -> Tool fails { Error } {
+    // The core marks a whole tool synchronous, so its actions agree or the tool fails.
+    let sync = !item.actions.is_empty() && item.actions[0].sync
+    let actions: Vec<Action> = []
+    for a in move item.actions {
+        if a.sync != sync { fail .Unsupported }
+        let schema: Option<Vec<u8>> = .None
+        // A schema arrives as a JSON value, or as JSON text that keeps its key order in any host.
+        if a.schema is .Some(n) { schema = .Some(if d.kind(n) == .String { d.string_of(n).to_vec() } else { d.to_text(n) }) }
+        actions.push(Action { name: a.name.clone(), description: a.description.clone(), schema: move schema })
+    }
+    Tool { name: move item.name, actions: move actions, sync }
+}
+
+fn install(d: sdk.json.Doc, move item: ToolJson, serves: bool) -> Install fails { Error } {
+    if item.kind == b"javascript" { return .Js(javascript(d, move item)?) }
+    if item.kind == b"fs" { return .Fs(filesystem(item, serves)?) }
+    if item.kind == b"sh" { return .Sh }
+    if item.kind == b"py" { return .Py }
+    if item.kind == b"network" { return .Net }
+    if item.kind == b"search" { return .Search }
+    if item.kind != b"tool" { fail .Unsupported }
+    .Custom(custom(d, move item)?)
+}
+
+/// What a runtime's options say, with its files' bytes by slot.
+pub struct Slot { at: u64, slot: u32 }
+
+/// Reads a runtime's options. `serves` states whether the host answers backend calls. A file that
+/// names one of the host's `slots` binary files has no bytes in the result, and `named` lists its
+/// place, so the caller puts the bytes in.
+pub fn parse_create(source: [u8], serves: bool, slots: u32, mut named: Vec<Slot>) -> Create fails { Error } {
+    let d = sdk.json.parse(source)
+    let f = d.fields(0, CREATE_FIELDS, true) catch { _ => { fail .InvalidJson } }
+    let tools = read_tools(d, f[0]) catch { _ => { fail .InvalidJson } }
+    let seeds = read_files(d, f[1]) catch { _ => { fail .InvalidJson } }
+    let cwd = optional_text(d, f[2]) catch { _ => { fail .InvalidJson } }
+    let grants = raw_value(d, f[3]) catch { _ => { fail .InvalidJson } }
+    let bounds = raw_value(d, f[4]) catch { _ => { fail .InvalidJson } }
+    let env = read_env(d, f[5]) catch { _ => { fail .InvalidJson } }
+    let id = optional_text(d, f[6]) catch { _ => { fail .InvalidJson } }
+    let lite = flag(d, f[7], false) catch { _ => { fail .InvalidJson } }
+    let restore = flag(d, f[8], false) catch { _ => { fail .InvalidJson } }
+    d.finish() catch { _ => { fail .InvalidJson } }
+    // Nested tools keep keys an older core ignores, so only the top level refuses one.
+    let known = d.fields(0, CREATE_FIELDS, false) catch { _ => { fail .Unsupported } }
+    assert known.len() == f.len()
+    let (fuel, memory) = scope_limits(d, bounds)?
+    let list: Vec<Install> = []
+    let image: Vec<u8> = []
+    for item in move tools {
+        let text: Option<Vec<u8>> = if item.kind == b"javascript" { std.mem.replace(mut item.image, .None) } else { .None }
+        list.push(install(d, move item, serves)?)
+        if text is .Some(data) { image = sdk.json.decode_base64(data) ?? { fail .InvalidJson } }
+    }
+    let files: Vec<Seed> = []
+    for item in move seeds {
+        let FileJson { path, data, slot } = move item
+        if slot is .Some(s) {
+            // A slot names the host's bytes, so a file never carries both forms.
+            if !data.is_empty() || s >= slots { fail .InvalidJson }
+            named.push(Slot { at: files.len(), slot: s })
+            files.push(Seed { path: move path, data: [] })
+            continue
+        }
+        files.push(Seed { path: move path, data: sdk.json.decode_base64(data) ?? { fail .InvalidJson } })
+    }
+    Create {
+        tools: move list,
+        files: move files,
+        scope: Scope { cwd: move cwd, permissions: permissions(d, grants)?, fuel, memory_bytes: memory },
+        env: move env,
+        id: move id,
+        lite,
+        restore,
+        image: move image,
+    }
+}
+
+/// Reads options as strictly as `refuse` says: an unknown key or a value of the wrong type fails
+/// with it, and only text that is not JSON reads as such. Empty text is no options.
+fn strict_fields(d: sdk.json.Doc, known: [str], refuse: Error) -> Vec<u32> fails { Error } {
+    d.fields(0, known, false) catch { e => { fail strict_error(e, refuse) } }
+}
+
+fn strict_error(e: sdk.json.Refusal, refuse: Error) -> Error { if e == .Broken { .InvalidJson } else { refuse } }
+
+/// A view's options.
+pub fn parse_scope(source: [u8]) -> Scope fails { Error } {
+    if source.is_empty() { return Scope {} }
+    let d = sdk.json.parse(source)
+    let f = strict_fields(d, ["cwd", "permissions", "tools", "limits"], .Unsupported)?
+    let cwd = optional_text(d, f[0]) catch { e => { fail strict_error(e, .Unsupported) } }
+    let grants = raw_value(d, f[1]) catch { e => { fail strict_error(e, .Unsupported) } }
+    let tools: Option<Vec<Vec<u8>>> = .None
+    if given(d, f[2]) is .Some(m) { tools = .Some(d.names(m) catch { e => { fail strict_error(e, .Unsupported) } }) }
+    let bounds = raw_value(d, f[3]) catch { e => { fail strict_error(e, .Unsupported) } }
+    d.finish() catch { _ => { fail .InvalidJson } }
+    let (fuel, memory) = scope_limits(d, bounds)?
+    Scope { cwd: move cwd, permissions: permissions(d, grants)?, tools: move tools, fuel, memory_bytes: memory }
+}
+
+/// The heap size and the tighter budgets of a restored cell.
+pub fn parse_restore(source: [u8]) -> Limits fails { Error } {
+    if source.is_empty() { return Limits {} }
+    let d = sdk.json.parse(source)
+    let f = strict_fields(d, ["limits"], .InvalidPolicy)?
+    let bounds = raw_value(d, f[0]) catch { e => { fail strict_error(e, .InvalidPolicy) } }
+    d.finish() catch { _ => { fail .InvalidJson } }
+    cell_limits(d, bounds, true)?
+}
+
+/// The options of a setup image.
+pub struct Build { scripts: Vec<Vec<u8>>, memory_bytes: u64 = 67108864 }
+
+/// Reads a JSON list of scripts, or `{"scripts":[...],"memoryBytes":n}`.
+pub fn parse_build(source: [u8]) -> Build fails { Error } {
+    let d = sdk.json.parse(source)
+    let out = read_build(d) catch { _ => { fail .InvalidJson } }
+    if out.memory_bytes < 2097152 || out.memory_bytes > 4294967295 { fail .Limit }
+    out
+}
+
+fn read_build(d: sdk.json.Doc) -> Build fails { sdk.json.Refusal } {
+    if !d.is_empty() && d.kind(0) == .Array {
+        let scripts = d.names(0)?
+        d.finish()?
+        return Build { scripts: move scripts }
+    }
+    let f = d.fields(0, ["scripts", "memoryBytes"], false)?
+    let out = Build { scripts: d.names(d.required(f[0])?)? }
+    if f[1] != NONE { out.memory_bytes = d.unsigned(f[1], std.u64.MAX)? }
+    d.finish()?
+    out
+}

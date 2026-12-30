@@ -7,7 +7,7 @@ const MAX_CHLD: u32 = 1024
 
 /// Puts a frame on the stack. `at` is its place in the stack of its kind, whose entry the caller
 /// pushed just before.
-pub fn Shell.push(mut sh: Shell, kind: FrameKind, at: u64) needs { files.Host } fails { Error } {
+pub fn Shell.push(mut sh: Shell, kind: FrameKind, at: u64) needs { Host } fails { Error } {
     if sh.frames.len() >= MAX_FRAMES {
         sh.drop_entry(kind)
         sh.report(["maximum nesting level exceeded (4096)"])
@@ -28,7 +28,7 @@ priv fn Shell.drop_entry(mut sh: Shell, kind: FrameKind) {
     }
 }
 
-pub fn Shell.push_list(mut sh: Shell, cmds: syntax.List<syntax.Command>) needs { files.Host } fails { Error } {
+pub fn Shell.push_list(mut sh: Shell, cmds: syntax.List<syntax.Command>) needs { Host } fails { Error } {
     sh.lists.push(ListRun { cmds })
     sh.push(.List, sh.lists.len() - 1)?
 }
@@ -40,20 +40,20 @@ pub fn repeats(c: syntax.Command) -> bool { c.kind is .Loop(_) | .For(_) | .Arit
 pub fn is_single(c: syntax.Command) -> bool { c.kind is .Simple(_) | .Arith(_) | .Cond(_) | .Subshell(_) }
 
 /// Starts command `cmd` of the tree.
-pub fn Shell.push_exec(mut sh: Shell, tree: syntax.Tree, cmd: u32) needs { files.Host } fails { Error } {
+pub fn Shell.push_exec(mut sh: Shell, tree: syntax.Tree, cmd: u32) needs { Host } fails { Error } {
     let c = tree.commands[cmd]
     sh.execs.push(Exec { cmd, repeats: repeats(c), single: is_single(c) })
     sh.push(.Exec, sh.execs.len() - 1)?
 }
 
 /// Ends the top frame and undoes what it set.
-pub fn Shell.pop(mut sh: Shell) needs { files.Host } {
+pub fn Shell.pop(mut sh: Shell) needs { Host } {
     let .Some(f) = sh.frames.try_pop() else { return }
     match f.kind {
         .Program => { if sh.programs.try_pop() is .Some(p) { sh.end_program_frame(p, f.tree) } }
         .List => { let _ = sh.lists.try_pop() }
         .Pipeline => { if sh.pipelines.try_pop() is .Some(p) { sh.end_pipeline_frame(p) } }
-        .Exec => { if sh.execs.try_pop() is .Some(x) { sh.end_exec(x) } }
+        .Exec => { if !sh.execs.is_empty() { sh.end_exec() } }
         .Call => { if sh.calls.try_pop() is .Some(c) { sh.leave_call(c) } }
         .Capture => {
             if sh.captures.try_pop() is .Some(c) {
@@ -77,7 +77,7 @@ pub fn Shell.pop(mut sh: Shell) needs { files.Host } {
     sh.cond = f.cond
 }
 
-priv fn Shell.end_program_frame(mut sh: Shell, move p: Program, tree: u32) needs { files.Host } {
+priv fn Shell.end_program_frame(mut sh: Shell, move p: Program, tree: u32) needs { Host } {
     if p.debug { sh.debug_status = sh.status }
     if p.kind is .Trap {
         sh.pipestatus = p.pipestatus
@@ -89,35 +89,46 @@ priv fn Shell.end_program_frame(mut sh: Shell, move p: Program, tree: u32) needs
     if p.ret { sh.in_return = false }
     if p.underscore is .Some(last) { sh.set_plain("_", last) }
     if p.debug { sh.in_debug = false }
+    if p.kind is .Main && sh.top_level() { sh.save_history(sh.shopt("histappend")) }
     sh.free_tree(tree)
 }
 
-priv fn Shell.end_exec(mut sh: Shell, move x: Exec) needs { files.Host } {
-    if x.single && sh.unwind is .None {
+/// Ends the innermost command. It takes what the end needs and drops the rest in place, since a
+/// move of a whole `Exec` shows in the time of a short command.
+priv fn Shell.end_exec(mut sh: Shell) needs { Host } {
+    let at = sh.execs.len() - 1
+    let outsubs = std.mem.take(mut sh.execs[at].outsubs)
+    let last: Option<Vec<u8>> = if sh.execs[at].last_called { .Some(std.mem.take(mut sh.execs[at].called)) } else { std.mem.take(mut sh.execs[at].last) }
+    let single = sh.execs[at].single
+    sh.leave_exec(at)
+    sh.execs.truncate(at)
+    if single && sh.unwind is .None {
         sh.pipestatus.clear()
         sh.pipestatus.push(sh.status)
     }
-    sh.leave_exec(mut x)
-    for i in 0..x.outsubs.len() {
-        sh.spawn_out_sub(OutSub { text: std.mem.take(mut x.outsubs[i].text), out: x.outsubs[i].out })
+    for i in 0..outsubs.len() {
+        sh.spawn_out_sub(OutSub { text: std.mem.take(mut outsubs[i].text), out: outsubs[i].out })
     }
-    if x.last is .Some(last) { sh.bind_last(last) }
+    if last is .Some(text) { sh.bind_last(text) }
     if !sh.timeouts.is_empty() && sh.timeouts[sh.timeouts.len() - 1].frame == sh.frames.len() { sh.end_timeout() }
 }
 
-priv fn Shell.leave_exec(mut sh: Shell, mut x: Exec) {
-    if x.keep_fds {
-        for o in x.owned { sh.persist.push(o) }
+/// Gives back the descriptors, the scope and the loop of command `at`.
+priv fn Shell.leave_exec(mut sh: Shell, at: u64) {
+    let owned = std.mem.take(mut sh.execs[at].owned)
+    if sh.execs[at].keep_fds {
+        for o in owned { sh.persist.push(o) }
     } else {
-        let k = x.saved.len()
-        while k > 0 { k -= 1; sh.env.set_fd(x.saved[k].fd, x.saved[k].open) }
-        for o in x.owned { sh.free_open(o) }
+        let saved = std.mem.take(mut sh.execs[at].saved)
+        let k = saved.len()
+        while k > 0 { k -= 1; sh.env.set_fd(saved[k].fd, saved[k].open) }
+        for o in owned { sh.free_open(o) }
     }
-    if x.scoped { sh.env.vars.leave() }
-    if x.repeats && x.phase >= 4 { sh.loops = sh.loops.saturating_sub(1) }
+    if sh.execs[at].scoped { sh.env.vars.leave() }
+    if sh.execs[at].repeats && sh.execs[at].phase >= 4 { sh.loops = sh.loops.saturating_sub(1) }
 }
 
-priv fn Shell.leave_call(mut sh: Shell, move c: Call) {
+priv fn Shell.leave_call(mut sh: Shell, move c: FunctionCall) {
     sh.env.vars.leave()
     sh.env.positional = c.positional
     sh.loops = c.loops
@@ -162,7 +173,7 @@ pub fn Shell.restore(mut sh: Shell, move saved: Env) {
 }
 
 /// Ends every frame of this shell, but not those its parent shares.
-pub fn Shell.abort(mut sh: Shell) needs { files.Host } {
+pub fn Shell.abort(mut sh: Shell) needs { Host } {
     while sh.frames.len() > sh.base { sh.pop() }
     sh.frames.clear()
     sh.calls.clear()
@@ -175,7 +186,7 @@ pub fn Shell.child_ended(mut sh: Shell) {
     if sh.env.traps.has(17) && sh.env.chld < MAX_CHLD { sh.env.chld += 1 }
 }
 
-priv fn Shell.chld_trap(mut sh: Shell) -> bool needs { files.Host } fails { Error } {
+priv fn Shell.chld_trap(mut sh: Shell) -> bool needs { Host } fails { Error } {
     if sh.env.chld == 0 || sh.trap_depth > 0 { return false }
     let kind = sh.top_frame().kind
     if !(kind is .List | .Program) { return false }
@@ -190,7 +201,7 @@ priv fn Shell.chld_trap(mut sh: Shell) -> bool needs { files.Host } fails { Erro
 }
 
 /// Runs the shell until its frames end, its process waits, or the steps of this call are spent.
-pub fn Shell.run(mut sh: Shell) needs { files.Host } fails { Error } {
+pub fn Shell.run(mut sh: Shell) needs { Host } fails { Error } {
     while sh.frames.len() > sh.base {
         if sh.k.stopped || !(sh.p.state is .Run) { return }
         if sh.k.fuel == 0 { fail .Limit }
@@ -216,7 +227,7 @@ pub fn Shell.run(mut sh: Shell) needs { files.Host } fails { Error } {
 
 /// Takes one step of the top frame. The frame's tree leaves the kernel for the step, so the step
 /// can read it while it changes the shell.
-priv fn Shell.step(mut sh: Shell) needs { files.Host } fails { Error } {
+priv fn Shell.step(mut sh: Shell) needs { Host } fails { Error } {
     let f = sh.top_frame()
     sh.tree = f.tree
     match f.kind {
@@ -241,7 +252,7 @@ priv fn Shell.step(mut sh: Shell) needs { files.Host } fails { Error } {
     }
 }
 
-priv fn Shell.step_source(mut sh: Shell, f: Frame, mut tree: syntax.Tree) needs { files.Host } fails { Error } {
+priv fn Shell.step_source(mut sh: Shell, f: Frame, mut tree: syntax.Tree) needs { Host } fails { Error } {
     let at = f.at.to_u64()
     match f.kind {
         .Program => sh.step_program(at, mut tree)?
@@ -259,7 +270,7 @@ priv fn Shell.step_source(mut sh: Shell, f: Frame, mut tree: syntax.Tree) needs 
 }
 
 /// Runs the EXIT trap of a subshell that ends. Returns false if it has none.
-fn Shell.subshell_exit(mut sh: Shell) -> bool needs { files.Host } fails { Error } {
+fn Shell.subshell_exit(mut sh: Shell) -> bool needs { Host } fails { Error } {
     let .Some(trap) = sh.env.traps.take(0) else { return false }
     sh.push_trap(trap)?
     sh.programs[sh.programs.len() - 1].on_exit = true
@@ -267,7 +278,7 @@ fn Shell.subshell_exit(mut sh: Shell) -> bool needs { files.Host } fails { Error
 }
 
 /// Decides what a failed command ends: itself, the line, or the shell.
-priv fn Shell.failed(mut sh: Shell, tree: syntax.Tree, e: Error) needs { files.Host } fails { Error } {
+priv fn Shell.failed(mut sh: Shell, tree: syntax.Tree, e: Error) needs { Host } fails { Error } {
     let interactive = sh.env.options.interactive
     match e {
         .OutOfMemory | .Limit => fail e
@@ -292,14 +303,14 @@ priv fn Shell.failed(mut sh: Shell, tree: syntax.Tree, e: Error) needs { files.H
     }
 }
 
-priv fn Shell.report_failure(mut sh: Shell, e: Error) needs { files.Host } {
+priv fn Shell.report_failure(mut sh: Shell, e: Error) needs { Host } {
     let called: Vec<u8> = match sh.top_exec() { .Some(x) => sh.execs[x].called.clone(), .None => [] }
     if called.is_empty() { return sh.report([io_message(e)]) }
     sh.report([called[..], ": ", io_message(e)])
 }
 
 /// Whether the command names a special builtin, whose redirection error ends a POSIX shell.
-priv fn Shell.names_special(mut sh: Shell, tree: syntax.Tree) -> bool needs { files.Host } {
+priv fn Shell.names_special(mut sh: Shell, tree: syntax.Tree) -> bool needs { Host } {
     if !sh.env.options.posix || sh.env.options.interactive { return false }
     let .Some(x) = sh.top_exec() else { return false }
     let .Simple(words) = tree.commands[sh.execs[x].cmd].kind else { return false }
@@ -314,7 +325,7 @@ priv fn Shell.names_special(mut sh: Shell, tree: syntax.Tree) -> bool needs { fi
 }
 
 /// Ends the top frame for a `break`, `continue`, `return` or `exit`, unless the frame takes it.
-priv fn Shell.unwind_step(mut sh: Shell, u: Unwind) needs { files.Host } {
+priv fn Shell.unwind_step(mut sh: Shell, u: Unwind) needs { Host } {
     let f = sh.top_frame()
     let at = f.at.to_u64()
     let looping = u.kind is .Break | .Continue

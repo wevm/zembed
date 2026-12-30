@@ -20,6 +20,10 @@ struct Marker {
     /// The cells on the mark stack, and the most it holds.
     top: u32 = 0
     room: u32 = 0
+    /// `Vm.buffer_request` when marking began.
+    request: u32 = 0
+    /// The bitmap words up to the heap's top.
+    used: u32 = 0
     overflow: bool = false
     /// Whether the table holds the pending bits: one at the start of each cell marked while the
     /// stack was full, which marking traces before the table is built.
@@ -59,18 +63,31 @@ fn put(mut vm: js.Vm, at: u32, x: u32) { std.bytes.store_u32_le_slice(mut vm.hea
 fn low_mask(n: u32) -> u32 { (1u32 << n) - 1 }
 
 @inline(always)
-fn marked(vm: js.Vm, m: Marker, at: u32) -> bool {
-    vm.marks[(at >> 9).to_u64()] >> ((at >> 4) & 31) & 1 != 0
-}
+fn marked(vm: js.Vm, m: Marker, at: u32) -> bool { is_marked(vm.marks, at) }
+
+@inline(always)
+fn is_marked(bits: [u32], at: u32) -> bool { bits[(at >> 9).to_u64()] >> ((at >> 4) & 31) & 1 != 0 }
 
 /// The offset a live cell at `at` slides to.
 @inline(always)
-fn forward(vm: js.Vm, m: Marker, at: u32) -> u32 {
-    if at < m.stable { return at }
+fn forward(vm: js.Vm, m: Marker, at: u32) -> u32 { m.slide().of(vm.marks, at) }
+
+/// What `forward` reads of a `Marker`, as a copy that a loop keeps in registers.
+@derive(Copy)
+struct Slide { words: u32, stable: u32, gap_cell: u32, gap_extra: u32 }
+
+@inline(always)
+fn Marker.slide(m: Marker) -> Slide {
+    Slide { words: m.words, stable: m.stable, gap_cell: m.gap_cell, gap_extra: m.gap_extra }
+}
+
+@inline(always)
+fn Slide.of(s: Slide, marks: [u32], at: u32) -> u32 {
+    if at < s.stable { return at }
     let w = (at >> 9).to_u64()
-    let below = vm.marks[w] & low_mask((at >> 4) & 31)
-    let to = vm.marks[m.words.to_u64() + w] + 16 * below.popcount()
-    if at >= m.gap_cell { to + m.gap_extra } else { to }
+    let below = marks[w] & low_mask((at >> 4) & 31)
+    let to = marks[s.words.to_u64() + w] + 16 * below.popcount()
+    if at >= s.gap_cell { to + s.gap_extra } else { to }
 }
 
 /// The first live cell at or past `from`, a cell boundary, or the top when none is below it.
@@ -91,33 +108,33 @@ fn next_live(vm: js.Vm, from: u32) -> u32 {
 
 /// Sets or clears the bits of the 16-byte granules a cell of `size` bytes at `at` spans.
 @inline
-fn fill(mut vm: js.Vm, at: u32, size: u32, set: bool) {
+fn fill(mut bits: [u32], at: u32, size: u32, set: bool) {
     assert size >= 16
     let g = at >> 4
     let n = size >> 4
     let off = g & 31
     // Most cells span granules of one word.
     if off + n < 32 {
-        fill_word(mut vm, g >> 5, low_mask(n) << off, set)
+        fill_word(mut bits, g >> 5, low_mask(n) << off, set)
         return
     }
-    fill_words(mut vm, g, g + n, set)
+    fill_words(mut bits, g, g + n, set)
 }
 
 @inline(always)
-fn fill_word(mut vm: js.Vm, w: u32, mask: u32, set: bool) {
+fn fill_word(mut bits: [u32], w: u32, mask: u32, set: bool) {
     let i = w.to_u64()
-    if set { vm.marks[i] |= mask } else { vm.marks[i] &= ~mask }
+    if set { bits[i] |= mask } else { bits[i] &= ~mask }
 }
 
 @inline(never)
-fn fill_words(mut vm: js.Vm, from: u32, end: u32, set: bool) {
+fn fill_words(mut bits: [u32], from: u32, end: u32, set: bool) {
     let g = from
     while g < end {
         let off = g & 31
         let n = std.num.min(32 - off, end - g)
         let mask = if n == 32 { 0xFFFF_FFFF } else { low_mask(n) << off }
-        fill_word(mut vm, g >> 5, mask, set)
+        fill_word(mut bits, g >> 5, mask, set)
         g += n
     }
 }
@@ -127,6 +144,7 @@ fn fill_words(mut vm: js.Vm, from: u32, end: u32, set: bool) {
 fn begin_mark(mut vm: js.Vm) -> Marker {
     // The bitmap and the table cover the whole heap, so the stack holds the words a host sized
     // it for. Only the words up to the top need clearing.
+    vm.ready_marks()
     let len = vm.heap.bytes.len()
     let words = (len >> 9) + 1
     assert vm.marks.len() >= mark_words(len, MIN_STACK)
@@ -134,6 +152,8 @@ fn begin_mark(mut vm: js.Vm) -> Marker {
     Marker {
         words: words.to_u32(),
         room: (vm.marks.len() - 2 * words).to_u32(),
+        request: vm.buffer_request,
+        used: (vm.heap.top >> 9) + 1,
         frozen: vm.heap.frozen,
         base: std.num.max(vm.pinned, 16),
         stores: [0; 4],
@@ -225,7 +245,7 @@ fn is_cell(v: js.Value) -> bool { v.raw >> 34 == 0x3FFE_4001 }
 fn target(mut vm: js.Vm, mut m: Marker, mode: Mode, at: u32) -> u32 {
     match mode {
         .Mark => {
-            if at >= m.frozen && !marked(vm, m, at) { mark_cell(mut vm, mut m, at) }
+            mark_target(vm.heap.bytes, mut vm.marks, mut m, at)
             at
         },
         .Update => forward(vm, m, at),
@@ -273,42 +293,99 @@ fn value(mut vm: js.Vm, mut m: Marker, mode: Mode, at: u32) {
     if (mode == .Update || mode == .Relink) && to != x { put(mut vm, at, to) }
 }
 
+@inline(always)
+fn mark_target(heap: [u8], mut marks: [u32], mut m: Marker, at: u32) {
+    if at >= m.frozen && !is_marked(marks, at) { mark_cell(heap, mut marks, mut m, at) }
+}
+
 /// Marks a mutable cell no earlier visit marked, and queues it unless it holds no reference.
 @inline(never)
-fn mark_cell(mut vm: js.Vm, mut m: Marker, at: u32) {
+fn mark_cell(heap: [u8], mut marks: [u32], mut m: Marker, at: u32) {
     assert at >= m.frozen
-    let head = vm.heap.u64_at(at)
+    let head = std.bytes.load_u64_le(heap, at.to_u64())
     let kind = head.to_u8()
     let flags = (head >> 8).to_u8()
     let size = (head >> 32).to_u32()
-    fill(mut vm, at, size, true)
+    fill(mut marks, at, size, true)
     // Only symbols can act as weak keys among leaves. Keep those on the stack so `ephemerons`
     // detects progress when a value makes another key live.
     if kind == js.KIND_STRING && flags & js.SYMBOL_FLAG == 0 { return }
     if kind == js.KIND_RAW && flags == js.RAW_BYTES {
         // A store that may keep its offset behind a gap for a buffer about to retry.
-        if vm.buffer_request != 0 && size >= js.COLLECTION_WINDOW && m.store_count < 4 {
+        if m.request != 0 && size >= js.COLLECTION_WINDOW && m.store_count < 4 {
             m.stores[m.store_count.to_u64()] = at
             m.store_count += 1
         }
         return
     }
     if m.top < m.room {
-        vm.marks[(2 * m.words + m.top).to_u64()] = at
+        marks[(2 * m.words + m.top).to_u64()] = at
         m.top += 1
         return
     }
-    defer_cell(mut vm, mut m, at)
+    defer_cell(mut marks, mut m, at)
 }
 
 /// Records a marked cell in the table's pending bits, since the mark stack is full.
 @inline(never)
-fn defer_cell(mut vm: js.Vm, mut m: Marker, at: u32) {
+fn defer_cell(mut marks: [u32], mut m: Marker, at: u32) {
     let table = m.words.to_u64()
-    if !m.pending { std.slice.fill(mut vm.marks.slice_mut(table, table + (vm.heap.top >> 9).to_u64() + 1), 0) }
+    if !m.pending {
+        for w in 0..m.used.to_u64() { marks[table + w] = 0 }
+    }
     m.pending = true
     m.overflow = true
-    vm.marks[table + (at >> 9).to_u64()] |= 1u32 << ((at >> 4) & 31)
+    marks[table + (at >> 9).to_u64()] |= 1u32 << ((at >> 4) & 31)
+}
+
+/// Marks what the values of `cell` name, and its keys when `keyed`, where every other word is a
+/// property's key and flags.
+@inline
+fn mark_refs(heap: [u8], cell: [u8], mut marks: [u32], mut m: Marker, keyed: bool) {
+    let i: u64 = 0
+    while i + 8 <= cell.len() {
+        let word = std.bytes.load_u64_le(cell, i)
+        let key = keyed && i % 16 == 0
+        i += 8
+        if !key && !is_cell(js.Value { raw: word }) { continue }
+        let at = word.to_u32()
+        if at != 0 { mark_target(heap, mut marks, mut m, at) }
+    }
+}
+
+/// Points what `mark_refs` marks at the cells' new offsets.
+@inline
+fn update_refs(mut cell: [u8], marks: [u32], s: Slide, keyed: bool) {
+    let i: u64 = 0
+    while i + 8 <= cell.len() {
+        let word = std.bytes.load_u64_le(cell, i)
+        let key = keyed && i % 16 == 0
+        i += 8
+        if !key && !is_cell(js.Value { raw: word }) { continue }
+        let at = word.to_u32()
+        if at == 0 { continue }
+        let to = s.of(marks, at)
+        // The offset is the word's low half.
+        if to != at { std.bytes.store_u32_le_slice(mut cell, i - 8, to) }
+    }
+}
+
+/// Visits the words at `from..end` as `mark_refs` does.
+@inline(always)
+fn refs(mut vm: js.Vm, mut m: Marker, mode: Mode, from: u32, end: u32, keyed: bool) {
+    let a = from.to_u64()
+    let b = end.to_u64()
+    if mode == .Mark {
+        mark_refs(vm.heap.bytes, vm.heap.bytes[a..b], mut vm.marks, mut m, keyed)
+    } else if mode == .Update {
+        update_refs(mut vm.heap.bytes.slice_mut(a, b), vm.marks, m.slide(), keyed)
+    } else {
+        let i = from
+        while i < end {
+            if keyed && (i - from) % 16 == 0 { ref_at(mut vm, mut m, mode, i) } else { value(mut vm, mut m, mode, i) }
+            i += 8
+        }
+    }
 }
 
 /// Traces every marked cell, rescanning the marked cells after the mark stack overflowed.
@@ -364,21 +441,8 @@ fn visit_fields(mut vm: js.Vm, mut m: Marker, mode: Mode, at: u32) {
     match head.to_u8() {
         3 => match (head >> 8).to_u8() {
             0 => {},
-            1 => {
-                let i = at + 16
-                while i < end {
-                    value(mut vm, mut m, mode, i)
-                    i += 8
-                }
-            },
-            2 => {
-                let i = at + 16
-                while i < end {
-                    ref_at(mut vm, mut m, mode, i)
-                    value(mut vm, mut m, mode, i + 8)
-                    i += 16
-                }
-            },
+            1 => refs(mut vm, mut m, mode, at + 16, end, false),
+            2 => refs(mut vm, mut m, mode, at + 16, end, true),
             _ => { assert false },
         },
         4 => {
@@ -401,7 +465,7 @@ fn mark_owned(mut vm: js.Vm, m: Marker, at: u32) {
     assert at >= m.frozen
     assert !marked(vm, m, at)
     let size = vm.heap.cell_size(at)
-    fill(mut vm, at, size, true)
+    fill(mut vm.marks, at, size, true)
 }
 
 // The offsets of an object's fields in its cell (`js.Object`).
@@ -496,19 +560,37 @@ fn mark_array(mut vm: js.Vm, mut m: Marker, at: u32, a: u32) {
     assert o.c <= slots
     let used = o.buffered()
     vm.heap.fill_values(a, used, slots, js.HOLE)
-    let stack = 2 * m.words
-    for i in 0..used {
-        let before = m.top
-        value(mut vm, mut m, .Mark, a + 16 + i * 8)
-        // An element with an inline table is traced at once, while it is in cache, and pushes
-        // only its own prototype and values.
-        if m.top == before { continue }
-        let el = vm.marks[(stack + before).to_u64()]
-        if vm.heap.u64_at(el).to_u8() != js.KIND_OBJECT { continue }
-        if vm.heap.class(el) != .Plain || vm.heap.u32_at(el + PROPS) != el + js.INLINE_PROPS { continue }
-        m.top = before
-        ref_at(mut vm, mut m, .Mark, el + PROTO)
-        inline_props(mut vm, mut m, .Mark, el)
+    let from = a.to_u64() + 16
+    mark_elements(vm.heap.bytes, vm.heap.bytes[from..from + used.to_u64() * 8], mut vm.marks, mut m)
+}
+
+/// Marks the elements `cell` of an array. An element with an inline table is traced at once, while
+/// it is in cache, and pushes only its own prototype and values.
+fn mark_elements(heap: [u8], cell: [u8], mut marks: [u32], mut m: Marker) {
+    let i: u64 = 0
+    while i + 8 <= cell.len() {
+        let v = js.Value { raw: std.bytes.load_u64_le(cell, i) }
+        i += 8
+        if !is_cell(v) { continue }
+        let at = v.raw.to_u32()
+        if at == 0 || at < m.frozen || is_marked(marks, at) { continue }
+        let from = at.to_u64()
+        if heap[from] != js.KIND_OBJECT || m.top == m.room {
+            mark_cell(heap, mut marks, mut m, at)
+            continue
+        }
+        let head: [u8] = heap[from..from + 32]
+        if head[16] != js.Class.Plain.byte() || std.bytes.load_u32_le(head, PROPS.to_u64()) != at + js.INLINE_PROPS {
+            mark_cell(heap, mut marks, mut m, at)
+            continue
+        }
+        let size = std.bytes.load_u32_le(head, 4)
+        fill(mut marks, at, size, true)
+        let proto = std.bytes.load_u32_le(head, PROTO.to_u64())
+        if proto != 0 { mark_target(heap, mut marks, mut m, proto) }
+        let len = std.bytes.load_u32_le(head, COUNT.to_u64()).to_u64() * 16
+        assert len + 32 <= size.to_u64()
+        mark_refs(heap, heap[from + 32..from + 32 + len], mut marks, mut m, true)
     }
 }
 
@@ -534,13 +616,7 @@ fn inline_props(mut vm: js.Vm, mut m: Marker, mode: Mode, at: u32) {
         m.bad += 1
         return
     }
-    let i = at + 32
-    let end = i + count * 16
-    while i < end {
-        ref_at(mut vm, mut m, mode, i)
-        value(mut vm, mut m, mode, i + 8)
-        i += 16
-    }
+    refs(mut vm, mut m, mode, at + 32, at + 32 + count * 16, true)
     if mode == .Update {
         let to = forward(vm, m, at)
         put(mut vm, at + PROPS, to + js.INLINE_PROPS)

@@ -2,7 +2,7 @@
 namespace shell
 
 /// Starts command `x` once its words and redirections are ready.
-fn Shell.begin(mut sh: Shell, x: u64, mut tree: syntax.Tree, cmd: syntax.Command, mut subs: Vec<Sub>) needs { files.Host } fails { Error } {
+fn Shell.begin(mut sh: Shell, x: u64, mut tree: syntax.Tree, cmd: syntax.Command, mut subs: Vec<Sub>) needs { Host } fails { Error } {
     match cmd.kind {
         .Simple(words) => sh.simple(x, tree, words, subs)?
         .Group(body) => sh.push_list(body)?
@@ -41,7 +41,7 @@ fn Shell.begin(mut sh: Shell, x: u64, mut tree: syntax.Tree, cmd: syntax.Command
 }
 
 /// Goes on with a compound command after a list of it ended.
-fn Shell.resume(mut sh: Shell, x: u64, tree: syntax.Tree, cmd: syntax.Command, mut subs: Vec<Sub>) needs { files.Host } fails { Error } {
+fn Shell.resume(mut sh: Shell, x: u64, tree: syntax.Tree, cmd: syntax.Command, mut subs: Vec<Sub>) needs { Host } fails { Error } {
     match cmd.kind {
         .If(at) => sh.step_if(x, tree, tree.ifs[at])?
         .Loop(at) => sh.step_loop(x, tree.loops[at])?
@@ -56,7 +56,7 @@ fn Shell.resume(mut sh: Shell, x: u64, tree: syntax.Tree, cmd: syntax.Command, m
     }
 }
 
-priv fn Shell.step_if(mut sh: Shell, x: u64, tree: syntax.Tree, c: syntax.If) needs { files.Host } fails { Error } {
+priv fn Shell.step_if(mut sh: Shell, x: u64, tree: syntax.Tree, c: syntax.If) needs { Host } fails { Error } {
     let index = sh.execs[x].index
     match sh.execs[x].step {
         0 => {
@@ -85,7 +85,7 @@ priv fn Shell.step_if(mut sh: Shell, x: u64, tree: syntax.Tree, c: syntax.If) ne
 }
 
 /// `index` holds the status of the last body.
-priv fn Shell.step_loop(mut sh: Shell, x: u64, c: syntax.Loop) needs { files.Host } fails { Error } {
+priv fn Shell.step_loop(mut sh: Shell, x: u64, c: syntax.Loop) needs { Host } fails { Error } {
     match sh.execs[x].step {
         0 => {
             sh.execs[x].step = 1
@@ -108,7 +108,7 @@ priv fn Shell.step_loop(mut sh: Shell, x: u64, c: syntax.Loop) needs { files.Hos
     }
 }
 
-priv fn Shell.step_for(mut sh: Shell, x: u64, tree: syntax.Tree, f: syntax.For, subs: [Sub]) needs { files.Host } fails { Error } {
+priv fn Shell.step_for(mut sh: Shell, x: u64, tree: syntax.Tree, f: syntax.For, subs: [Sub]) needs { Host } fails { Error } {
     let name = tree.view_text(f.name)
     if sh.execs[x].step == 0 {
         sh.execs[x].step = 1
@@ -151,12 +151,12 @@ priv fn Shell.step_for(mut sh: Shell, x: u64, tree: syntax.Tree, f: syntax.For, 
 }
 
 /// An expression with its substitutions and quotes done.
-priv fn Shell.arith_words(mut sh: Shell, tree: syntax.Tree, text: syntax.Text, subs: [Sub]) -> Vec<u8> needs { files.Host } fails { Error } {
+priv fn Shell.arith_words(mut sh: Shell, tree: syntax.Tree, text: syntax.Text, subs: [Sub]) -> Vec<u8> needs { Host } fails { Error } {
     let raw = tree.view_text(text)
     if plain_arith(raw) { raw.to_vec() } else { sh.expand_text(raw, text.at, subs, .Arith, false)? }
 }
 
-priv fn Shell.arith_part(mut sh: Shell, tree: syntax.Tree, text: syntax.Text, subs: [Sub]) -> i64 needs { files.Host } fails { Error } {
+priv fn Shell.arith_part(mut sh: Shell, tree: syntax.Tree, text: syntax.Text, subs: [Sub]) -> i64 needs { Host } fails { Error } {
     let expr = sh.arith_words(tree, text, subs)?
     sh.arith_label = b"((".to_vec()
     sh.arith(expr)?
@@ -166,7 +166,7 @@ priv fn blank(tree: syntax.Tree, t: syntax.Text) -> bool { trim(tree.view_text(t
 
 /// `step` is 0 before the first expression, 5 to run it, 1 before the condition, 6 to run it, 2
 /// after the body, and 7 to run the last expression. The DEBUG trap runs between them.
-priv fn Shell.step_arith_for(mut sh: Shell, x: u64, tree: syntax.Tree, cmd: syntax.Command, c: syntax.ArithFor, subs: [Sub]) needs { files.Host } fails { Error } {
+priv fn Shell.step_arith_for(mut sh: Shell, x: u64, tree: syntax.Tree, cmd: syntax.Command, c: syntax.ArithFor, subs: [Sub]) needs { Host } fails { Error } {
     sh.line = sh.command_line(cmd.line)
     match sh.execs[x].step {
         0 => {
@@ -201,7 +201,7 @@ priv fn Shell.step_arith_for(mut sh: Shell, x: u64, tree: syntax.Tree, cmd: synt
 }
 
 /// `items[0]` is the word, and `index` the clause to try or to run next.
-priv fn Shell.step_case(mut sh: Shell, x: u64, tree: syntax.Tree, c: syntax.Case, subs: [Sub]) needs { files.Host } fails { Error } {
+priv fn Shell.step_case(mut sh: Shell, x: u64, tree: syntax.Tree, c: syntax.Case, subs: [Sub]) needs { Host } fails { Error } {
     if sh.execs[x].step == 0 {
         let subject = sh.expand_text(tree.raw(c.word), c.word.raw.at, subs, .Text, false)?
         sh.execs[x].items = [subject]
@@ -241,7 +241,7 @@ priv fn Shell.step_case(mut sh: Shell, x: u64, tree: syntax.Tree, c: syntax.Case
 }
 
 /// `name() ..`: keeps the body as a source of its own.
-priv fn Shell.define_function(mut sh: Shell, tree: syntax.Tree, f: syntax.Function) needs { files.Host } fails { Error } {
+priv fn Shell.define_function(mut sh: Shell, tree: syntax.Tree, f: syntax.Function) needs { Host } fails { Error } {
     let name = tree.view_text(f.name)
     let posix = sh.env.options.posix
     let interactive = sh.env.options.interactive
@@ -279,7 +279,7 @@ priv fn Shell.define_function(mut sh: Shell, tree: syntax.Tree, f: syntax.Functi
 }
 
 /// Defines function `name` by its body `source`.
-pub fn Shell.define(mut sh: Shell, name: [u8], source: [u8]) needs { files.Host } fails { Error } {
+pub fn Shell.define(mut sh: Shell, name: [u8], source: [u8]) needs { Host } fails { Error } {
     let old = Function { tree: 0, body: 0, line: 0, source: syntax.Text {}, file: syntax.Text {} }
     if sh.env.functions.find(name) is .Some(i) {
         old = sh.env.functions.value(i)

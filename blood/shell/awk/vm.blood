@@ -39,6 +39,11 @@ const MAX_DEPTH: u64 = 4096
 /// The highest number of a field.
 const MAX_FIELDS: f64 = 1048576.0
 const NONE: u32 = 0xffff_ffff
+/// What an element takes with its share of the slots, and while its array grows. With these two
+/// a run holds at least as many elements as src/shell/awk holds in the same memory.
+const ELEMENT_BYTES: u64 = 128
+/// What an array takes without its elements.
+const ARRAY_BYTES: u64 = 224
 
 struct Machine {
     p: Program
@@ -47,6 +52,8 @@ struct Machine {
     globals: Vec<Cell> = []
     locals: Vec<Cell> = []
     arrays: Vec<Array> = []
+    /// The bytes that the arrays and their elements take, which count against memory as texts do.
+    held: u64 = 0
     stack: Vec<Item> = []
     frames: Vec<Frame> = []
     loops: Vec<Loop> = []
@@ -291,7 +298,27 @@ fn Machine.slot(mut m: Machine, array: u32, key: Text) -> u64 fails { shell.Erro
     let hash = hash_of(m.store.bytes(key))
     if m.arrays[array].find(m.store, m.store.bytes(key), hash) is .Some(i) { return i }
     let kept = m.store.keep(key)?
-    m.arrays[array].add(kept, hash, Value {})
+    m.add_element(array, kept, hash, Value {})?
+}
+
+/// Adds an element that the array lacks. Its key and value outlive the record.
+fn Machine.add_element(mut m: Machine, array: u32, key: Text, hash: u32, v: Value) -> u64 fails { shell.Error } {
+    m.hold(ELEMENT_BYTES)?
+    let i = m.arrays[array].entries.len()
+    let at = m.arrays[array].add(key, hash, v)
+    // A rehash drops the deleted elements.
+    m.held -= (i - at) * ELEMENT_BYTES
+    at
+}
+
+priv fn Machine.hold(mut m: Machine, bytes: u64) fails { shell.Error } {
+    if m.held + bytes > m.store.limit { fail .OutOfMemory }
+    m.held += bytes
+}
+
+fn Machine.clear_array(mut m: Machine, array: u32) {
+    m.held -= m.arrays[array].entries.len() * ELEMENT_BYTES
+    m.arrays[array].clear()
 }
 
 fn Machine.put_element(mut m: Machine, array: u32, key: Text, v: Value) fails { shell.Error } {
@@ -323,6 +350,7 @@ fn Machine.array_of(mut m: Machine, item: Item) -> u32 fails { shell.Error } {
         .Val(v) if v.kind == .Unset => {}
         _ => fail m.fatal(["attempt to use scalar as array"])
     }
+    m.hold(ARRAY_BYTES)?
     m.arrays.push(Array {})
     let a = m.arrays.len().to_u32() - 1
     m.set_cell(end, .Arr(a))

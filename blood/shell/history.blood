@@ -1,0 +1,204 @@
+// The command history: what the shell records from the lines it reads, history expansion, and the
+// history file. Ports src/shell/history.zig at 6818f0cd. cmd/history.blood has `history` and `fc`.
+namespace shell
+
+/// The most lines the list holds.
+const MAX_HISTORY: u64 = 4096
+
+/// The lines of the history, the oldest first. `base` is the number of the first.
+pub struct History {
+    lines: Vec<Vec<u8>> = []
+    base: u32 = 1
+    /// The lines the shell added since the history file last took them. Those read from a file do
+    /// not count.
+    session: u32 = 0
+    /// The lines of the history file that the list has read, which `history -n` skips.
+    in_file: u32 = 0
+    /// Whether the line the shell read last went into the list, so `fc` skips that one.
+    last_added: bool = false
+}
+
+pub fn History.remove(mut h: History, at: u64) { let _ = try h.lines.remove(at) }
+
+/// Drops the oldest line.
+priv fn History.shift(mut h: History) { h.remove(0); h.base += 1 }
+
+/// The number of lines before the current one.
+pub fn History.before(h: History) -> u64 { if h.last_added && !h.lines.is_empty() { h.lines.len() - 1 } else { h.lines.len() } }
+
+/// Whether HISTCONTROL holds a word, which `ignoreboth` does for all but `erasedups`.
+priv fn Shell.history_control(sh: Shell, word: [u8]) -> bool {
+    for part in words_of(sh.scalar_or("HISTCONTROL", ""), ':') { if part[..] == word || part[..] == b"ignoreboth" && word != b"erasedups" { return true } }
+    false
+}
+
+/// Whether HISTIGNORE leaves a line out, where `&` stands for the line before it.
+priv fn Shell.history_ignores(sh: Shell, line: [u8]) -> bool fails { Error } {
+    for text in words_of(sh.scalar_or("HISTIGNORE", ""), ':') {
+        if text[..] == b"&" {
+            if sh.is_last_line(line) { return true }
+            continue
+        }
+        if glob.matches(glob.compile(text, "", glob.Mode { extglob: sh.env.options.extglob })?, line, false) { return true }
+    }
+    false
+}
+
+priv fn Shell.is_last_line(sh: Shell, line: [u8]) -> bool {
+    let n = sh.history.lines.len()
+    n > 0 && sh.history.lines[n - 1][..] == line
+}
+
+/// Adds a line the shell read, unless HISTCONTROL or HISTIGNORE leaves it out.
+pub fn Shell.record_line(mut sh: Shell, line: [u8]) fails { Error } {
+    if line.is_empty() { return }
+    sh.history.last_added = false
+    if line[0] == ' ' && sh.history_control("ignorespace") { return }
+    if sh.is_last_line(line) && sh.history_control("ignoredups") { return }
+    if sh.history_ignores(line)? { return }
+    if sh.history_control("erasedups") { sh.history.lines.retain(|l| l[..] != line) }
+    sh.add_line(line)
+    sh.history.session = sh.history.session.saturating_add(1)
+    sh.history.last_added = true
+}
+
+pub fn Shell.add_line(mut sh: Shell, line: [u8]) {
+    if sh.history.lines.len() >= MAX_HISTORY { sh.history.shift() }
+    sh.history.lines.push(line.to_vec())
+    sh.trim_history()
+}
+
+/// Drops the oldest lines past HISTSIZE.
+pub fn Shell.trim_history(mut sh: Shell) {
+    let .Some(size) = parse_u32(sh.scalar_or("HISTSIZE", "")) else { return }
+    while sh.history.lines.len() > size.to_u64() { sh.history.shift() }
+}
+
+/// The lines of a file, without the empty one after the last newline.
+pub fn file_lines(data: [u8]) -> Vec<Vec<u8>> {
+    let lines = split(data, '\n')
+    if ends(data, "\n") || data.is_empty() { let _ = lines.try_pop() }
+    lines
+}
+
+/// Reads the history file into an empty list, without its timestamps.
+pub fn Shell.load_history(mut sh: Shell) needs { Host } {
+    let path = sh.scalar_or("HISTFILE", "")
+    if path.is_empty() || !sh.history.lines.is_empty() { return }
+    let .Ok(data) = try sh.read_path(path) else { return }
+    for line in file_lines(data) { if !(line.len() > 1 && line[0] == '#' && is_digit(line[1])) { sh.add_line(line) } }
+    sh.history.session = 0
+}
+
+/// Saves the session's lines as a shell that exits does: it appends them, or writes the whole list
+/// where the session added more than the list holds and `append` is false.
+pub fn Shell.save_history(mut sh: Shell, append: bool) needs { Host } {
+    let path = sh.scalar_or("HISTFILE", "")
+    if !sh.env.options.history || path.is_empty() || sh.history.session == 0 { return }
+    if sh.history.session.to_u64() > sh.history.lines.len() && !append {
+        sh.write_history(path)
+        sh.history.session = 0
+    } else { sh.append_history(path) }
+    sh.size_history_file()
+}
+
+/// Keeps the last HISTFILESIZE lines of the history file.
+pub fn Shell.size_history_file(mut sh: Shell) needs { Host } {
+    let .Some(size) = parse_u32(sh.scalar_or("HISTFILESIZE", "")) else { return }
+    let path = sh.scalar_or("HISTFILE", "")
+    if path.is_empty() { return }
+    let .Ok(data) = try sh.read_path(path) else { return }
+    let lines = count_of(data, '\n') + if data.is_empty() || ends(data, "\n") { 0 } else { 1 }
+    if lines <= size.to_u64() { return }
+    let from = after_nth(data, '\n', lines - size.to_u64())
+    let _ = try sh.file_op(.Put, path, data[from..])
+}
+
+/// Writes the whole list to a file.
+pub fn Shell.write_history(mut sh: Shell, path: [u8]) needs { Host } {
+    let out: Vec<u8> = []
+    for l in sh.history.lines { out.push_bytes(l); out.push('\n') }
+    let _ = try sh.file_op(.Put, path, out)
+}
+
+/// Appends the last lines that the session added to a file.
+pub fn Shell.append_history(mut sh: Shell, path: [u8]) needs { Host } {
+    let n = sh.history.lines.len()
+    let out: Vec<u8> = []
+    for l in sh.history.lines[n.saturating_sub(sh.history.session.to_u64())..] { out.push_bytes(l); out.push('\n') }
+    if !out.is_empty() {
+        let whole = try { sh.read_path(path)? } catch { _ => [] }
+        whole.push_bytes(out)
+        let _ = try sh.file_op(.Put, path, whole)
+    }
+    sh.history.session = 0
+}
+
+/// The line a designator without its `!` names: `!`, a number, a number back from the end, or the
+/// start of the newest line.
+priv fn Shell.history_event(sh: Shell, spec: [u8]) -> Option<Vec<u8>> {
+    let lines = sh.history.lines[..]
+    let count = lines.len().to_i64()
+    if count == 0 { return .None }
+    if spec == b"!" { return .Some(lines[lines.len() - 1].clone()) }
+    if parse_i64(spec) is .Some(n) {
+        let at = if n < 0 { count.saturating_add(n) } else { n - sh.history.base.to_i64() }
+        return if at < 0 || at >= count { .None } else { .Some(lines[at.to_u64()].clone()) }
+    }
+    let k = lines.len()
+    while k > 0 {
+        k -= 1
+        if starts(lines[k], spec) { return .Some(lines[k].clone()) }
+    }
+    .None
+}
+
+/// Expands `!!`, `!N`, `!-N` and `!PREFIX` in a line. Returns `None` where the line has none.
+pub fn Shell.expand_events(mut sh: Shell, line: [u8]) -> Option<Vec<u8>> needs { Host } fails { Error } {
+    if !has_byte(line, '!') { return .None }
+    let out: Vec<u8> = []
+    let changed = false
+    let quoted = false
+    let i: u64 = 0
+    while i < line.len() {
+        let c = line[i]
+        i += 1
+        if c == '\'' { quoted = !quoted }
+        let next: u8 = if i < line.len() { line[i] } else { 0 }
+        if quoted || c != '!' || next == 0 || has_byte(" =(\t", next) { out.push(c); continue }
+        let from = i
+        i += 1
+        if next != '!' {
+            if next != '-' { i = from }
+            while i < line.len() && !is_space(line[i]) && line[i] != ';' { i += 1 }
+        }
+        let .Some(found) = sh.history_event(line[from..i]) else {
+            sh.report([line[from - 1..i], ": event not found"])
+            fail .Expansion
+        }
+        out.push_bytes(found)
+        changed = true
+    }
+    if changed { .Some(out) } else { .None }
+}
+
+/// Joins the lines of a command as `cmdhist` saves them: with `; `, or with a space after a line that
+/// ends in a keyword or an operator.
+pub fn join_lines(text: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let before: [u8] = ""
+    let at: u64 = 0
+    while at <= text.len() {
+        let end = find_or_end(text, at, '\n')
+        if !out.is_empty() {
+            let t = trim_right(before, " \t")
+            let goes_on = false
+            for word in ["do", "then", "else", "{", "|", "&&", "||", "in", "("] { goes_on = goes_on || ends(t, std.bytes.of_str(word)) }
+            out.push_str(if goes_on { " " } else { "; " })
+        }
+        before = text[at..end]
+        out.push_bytes(before)
+        at = end + 1
+    }
+    out
+}

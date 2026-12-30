@@ -1,0 +1,414 @@
+// Ports the run of src/shell/sed.zig at 6818f0cd: each line of an input goes through the commands of
+// a script, with a pattern space and a hold space.
+namespace shell.cmd.sed
+
+/// The name of the file that starts at `line` of a joined input.
+struct Bound { line: u64, name: Vec<u8> }
+
+/// A file of the volume read in chunks as its lines are needed, so a script that quits reads no more.
+struct Lazy { full: Vec<u8>, offset: u64 = 0, done: bool = false }
+
+const CHUNK: u64 = 128 << 10
+
+/// An input, whose lines are found one at a time.
+struct Input {
+    /// The lines, without a delimiter after the last one unless the input is lazy.
+    body: Vec<u8> = []
+    count: u64 = 0
+    /// The offset of the next line.
+    at: u64 = 0
+    /// The last line has no delimiter.
+    bare_end: bool = false
+    name: Vec<u8> = []
+    bounds: Vec<Bound> = []
+    lazy: Option<Lazy> = Option.None
+}
+
+fn Input.of(data: [u8], delim: u8, name: [u8]) -> Input {
+    if data.is_empty() { return Input { name: name.to_vec() } }
+    let ends = data[data.len() - 1] == delim
+    let body = if ends { data[..data.len() - 1] } else { data }
+    Input { body: body.to_vec(), count: shell.count_of(body, delim) + 1, bare_end: !ends, name: name.to_vec() }
+}
+
+/// Whether the range of a command is open, and the line that ends one of `+N` or `~N`.
+@derive(Copy)
+struct Range { active: bool = false, end: u64 = 0 }
+
+/// A file that `R` reads a line at a time.
+struct Reader { path: Vec<u8>, data: Vec<u8>, pos: u64 = 0 }
+
+/// What a command does to the cycle.
+@derive(Copy, Eq)
+enum Flow { Next, EndPrint, EndQuiet, Restart, Quit }
+
+struct Exec {
+    input: Input = Input {}
+    delim: u8
+    /// The ranges of the commands, by index.
+    ranges: Vec<Range>
+    pos: u64 = 0
+    line: u64 = 0
+    /// The output, or the file of `-i`, whose standard output is `stdout`.
+    out: Vec<u8> = []
+    stdout: Vec<u8> = []
+    pattern: Vec<u8> = []
+    /// Where `s` builds the next pattern space.
+    spare: Vec<u8> = []
+    hold: Vec<u8> = []
+    /// What `a`, `r` and `R` put after the line.
+    queue: Vec<u8> = []
+    last: Option<u32> = Option.None
+    replaced: bool = false
+    quit: Option<u8> = Option.None
+    /// The files of `w`, which are written at the end.
+    writes: Vec<shell.Entry> = []
+    /// The last output has no delimiter, which goes before the next.
+    missing: bool = false
+    readers: Vec<Reader> = []
+}
+
+/// Reads the next chunk of a lazy input.
+priv fn Exec.load(mut x: Exec, mut sh: shell.Shell) needs { shell.Host } fails { shell.Error } {
+    let .Some(l) = x.input.lazy else { return }
+    let data = sh.read_range(l.full, l.offset, CHUNK)?
+    x.input.body.push_bytes(data)
+    x.input.lazy = .Some(Lazy { full: l.full.clone(), offset: l.offset + data.len(), done: data.len() < CHUNK })
+}
+
+@inline
+priv fn Exec.loaded(x: Exec) -> bool { match x.input.lazy { .Some(l) => l.done, .None => true } }
+
+priv fn Exec.at_last(mut x: Exec, mut sh: shell.Shell) -> bool needs { shell.Host } fails { shell.Error } {
+    if x.input.lazy is .None { return x.pos >= x.input.count }
+    while !x.loaded() && x.input.at >= x.input.body.len() { x.load(mut sh)? }
+    x.input.at >= x.input.body.len()
+}
+
+priv fn Exec.emit(mut x: Exec, text: [u8], newline: bool) {
+    if x.missing { x.out.push(x.delim) }
+    x.out.push_bytes(text)
+    if newline { x.out.push(x.delim) }
+    x.missing = !newline
+}
+
+/// Prints the pattern space, without the newline that the last line lacks.
+priv fn Exec.emit_pattern(mut x: Exec, mut sh: shell.Shell) needs { shell.Host } fails { shell.Error } {
+    let last = x.at_last(mut sh)?
+    let n = x.input.body.len()
+    let bare = last && if x.input.lazy is .Some(_) { n > 0 && x.input.body[n - 1] != x.delim } else { x.input.bare_end }
+    if x.missing { x.out.push(x.delim) }
+    x.out.push_bytes(x.pattern)
+    if !bare { x.out.push(x.delim) }
+    x.missing = bare
+}
+
+/// The file the line came from.
+priv fn Exec.file_name(x: Exec) -> Vec<u8> {
+    let k = x.input.bounds.len()
+    while k > 0 {
+        k -= 1
+        if x.input.bounds[k].line < x.pos { return x.input.bounds[k].name.clone() }
+    }
+    x.input.name.clone()
+}
+
+priv fn Exec.matches(mut x: Exec, mut sh: shell.Shell, script: Script, a: Address) -> bool needs { shell.Host } fails { shell.Error } {
+    match a {
+        .Line(n) => x.line == n
+        .Last => x.at_last(mut sh)?
+        .Match(re) => {
+            if re is .Some(_) { x.last = re }
+            let .Some(k) = x.last else { return false }
+            script.regexes[k].matches(x.pattern, 0)?
+        }
+        .Step { first, step } => if step == 0 { x.line == first } else { x.line >= first && (x.line - first) % step == 0 }
+        .Plus(_) | .Tilde(_) => false
+    }
+}
+
+/// Whether the addresses of command `k` take the line.
+priv fn Exec.selects(mut x: Exec, mut sh: shell.Shell, script: Script, k: u64) -> bool needs { shell.Host } fails { shell.Error } {
+    let cmd = script.cmds[k]
+    let .Some(from) = cmd.from else { return true }
+    let .Some(to) = cmd.to else { return x.matches(mut sh, script, from)? }
+    if x.ranges[k].active {
+        let done = match to {
+            .Line(n) => x.line >= n
+            .Plus(_) | .Tilde(_) => x.line >= x.ranges[k].end
+            _ => x.matches(mut sh, script, to)?
+        }
+        if done { x.ranges[k].active = false }
+        if to is .Line(n) && x.line > n { return x.matches(mut sh, script, from)? }
+        return true
+    }
+    // Address 0 opens the range before the first line.
+    let zero = from is .Line(0)
+    if zero && x.line != 1 || !zero && !x.matches(mut sh, script, from)? { return false }
+    let open = match to {
+        .Line(n) => n > x.line
+        .Plus(n) => { x.ranges[k].end = x.line.saturating_add(n); n > 0 }
+        .Tilde(n) => {
+            x.ranges[k].end = if n == 0 { x.line } else { (x.line + n - 1) / n * n }
+            x.ranges[k].end > x.line
+        }
+        .Last => !x.at_last(mut sh)?
+        _ => !(zero && x.matches(mut sh, script, to)?)
+    }
+    x.ranges[k].active = open
+    true
+}
+
+/// The case that `\U`, `\L`, `\u` and `\l` of a replacement ask for.
+struct Case { mode: u8 = 0, once: u8 = 0 }
+
+priv fn push_cased(mut out: Vec<u8>, text: [u8], mut c: Case) {
+    if text.is_empty() { return }
+    if c.mode == 0 && c.once == 0 { out.push_bytes(text); return }
+    let first = if c.once != 0 { c.once } else { c.mode }
+    for i in 0..text.len() {
+        let how = if i == 0 { first } else { c.mode }
+        out.push(match how { 'u' | 'U' => shell.to_upper(text[i]), 'l' | 'L' => shell.to_lower(text[i]), _ => text[i] })
+    }
+    c.once = 0
+}
+
+/// Appends the replacement of a match of `s`.
+priv fn push_replacement(mut out: Vec<u8>, s: [u8], repl: [u8], spans: [Option<shell.regex.Span>]) {
+    let case = Case {}
+    let i: u64 = 0
+    while i < repl.len() {
+        let c = repl[i]
+        i += 1
+        if c == '&' {
+            if spans[0] is .Some(at) { push_cased(mut out, s[at.start..at.end], mut case) }
+            continue
+        }
+        if c != '\\' || i == repl.len() { push_cased(mut out, [c], mut case); continue }
+        let n = repl[i]
+        i += 1
+        match n {
+            'L' | 'U' => { case.mode = n }
+            'E' => { case.mode = 0 }
+            'l' | 'u' => { case.once = n }
+            _ => if shell.is_digit(n) {
+                let g = (n - '0').to_u64()
+                if g < spans.len() && spans[g] is .Some(at) { push_cased(mut out, s[at.start..at.end], mut case) }
+            } else if escape_at(repl, i - 1) is .Some(e) { out.push(e.byte); i += e.len - 1 } else { push_cased(mut out, [n], mut case) }
+        }
+    }
+}
+
+/// Runs an `s`. Returns whether it replaced anything.
+priv fn Exec.substitute(mut x: Exec, mut sh: shell.Shell, script: Script, cmd: Command) -> bool needs { shell.Host } fails { shell.Error } {
+    if cmd.regex is .Some(_) { x.last = cmd.regex }
+    let .Some(re) = x.last else { return false }
+    let s = x.pattern[..]
+    let out = std.mem.take(mut x.spare)
+    out.clear()
+    let from: u64 = 0
+    let copied: u64 = 0
+    let count: u64 = 0
+    let before: Option<u64> = .None
+    let done = false
+    while from <= s.len() {
+        let .Some(spans) = script.regexes[re].search(s, from)? else { break }
+        let .Some(span) = spans[0] else { break }
+        if span.start == span.end && before is .Some(end) && span.start == end { from = span.start + 1; continue }
+        count += 1
+        if count >= cmd.nth {
+            out.push_bytes(s[copied..span.start])
+            push_replacement(mut out, s, cmd.replacement, spans)
+            copied = span.end
+            done = true
+            if !cmd.global { break }
+        }
+        before = .Some(span.end)
+        from = if span.end == span.start { span.end + 1 } else { span.end }
+    }
+    if !done { x.spare = out; return false }
+    out.push_bytes(s[copied..])
+    x.spare = std.mem.replace(mut x.pattern, out)
+    if cmd.eval { x.run_pattern(mut sh) }
+    true
+}
+
+/// Runs the pattern space as a script and takes its output, without one last newline.
+priv fn Exec.run_pattern(mut x: Exec, mut sh: shell.Shell) needs { shell.Host } {
+    let r = sh.run_apart(x.pattern, "")
+    x.pattern = r.stdout.clone()
+    if !x.pattern.is_empty() && x.pattern[x.pattern.len() - 1] == '\n' { x.pattern.truncate(x.pattern.len() - 1) }
+}
+
+/// Prints the pattern space in the form of `l`.
+priv fn Exec.list(mut x: Exec, o: Options, width: Option<u64>) {
+    let wrap = width ?? o.line_length
+    let limit = if wrap <= 1 { std.u64.MAX } else { wrap - 1 }
+    let line: Vec<u8> = []
+    let used: u64 = 0
+    for c in x.pattern {
+        let piece: Vec<u8> = []
+        let letter: u8 = match c { '\\' => '\\', 7 => 'a', 8 => 'b', 12 => 'f', 10 => 'n', 13 => 'r', 9 => 't', 11 => 'v', _ => 0 }
+        if letter != 0 { piece.push('\\'); piece.push(letter) } else if shell.is_print(c) { piece.push(c) } else {
+            piece.push('\\')
+            shell.push_octal_padded(mut piece, c.to_u64(), 3, '0')
+        }
+        if used + piece.len() > limit { line.push_str("\\\n"); used = 0 }
+        line.push_bytes(piece)
+        used += piece.len()
+    }
+    line.push('$')
+    x.emit(line, true)
+}
+
+/// Writes a line for `w`.
+priv fn Exec.write_to(mut x: Exec, mut sh: shell.Shell, o: Options, path: [u8], len: u64) needs { shell.Host } fails { shell.Error } {
+    if path == b"/dev/stdout" {
+        // With `-i` the output goes to the file, and this path is still sed's own output.
+        if o.in_place is .Some(_) { x.stdout.push_bytes(x.pattern[..len]); x.stdout.push(x.delim) } else { x.out.push_bytes(x.pattern[..len]); x.out.push(x.delim) }
+        return
+    }
+    if path == b"/dev/stderr" { sh.print(2, [x.pattern[..len], "\n"])?; return }
+    let k: u64 = 0
+    while k < x.writes.len() && x.writes[k].name[..] != path { k += 1 }
+    if k == x.writes.len() { x.writes.push(shell.Entry { name: path.to_vec(), value: [] }) }
+    x.writes[k].value.push_bytes(x.pattern[..len])
+    x.writes[k].value.push('\n')
+}
+
+/// The length of the first line of the pattern space.
+priv fn Exec.first_line(x: Exec) -> u64 { shell.find_or_end(x.pattern, 0, '\n') }
+
+/// Runs the command at `pc`, and moves `pc` to the next one.
+priv fn Exec.step(mut x: Exec, mut sh: shell.Shell, o: Options, script: Script, mut pc: u64) -> Flow needs { shell.Host } fails { shell.Error } {
+    let k = pc
+    let cmd = script.cmds[k]
+    if x.selects(mut sh, script, k)? == cmd.negate {
+        pc = if cmd.op == '{' { cmd.target } else { k + 1 }
+        return .Next
+    }
+    pc = k + 1
+    match cmd.op {
+        '=' => x.emit(shell.number(x.line.to_i64()), true)
+        'a' => { x.queue.push_bytes(cmd.text); x.queue.push('\n') }
+        'i' => x.emit(cmd.text, true)
+        'c' => {
+            if cmd.to is .None || !x.ranges[k].active || cmd.negate { x.emit(cmd.text, true) }
+            return .EndQuiet
+        }
+        'b' => { pc = cmd.target }
+        't' | 'T' => if x.replaced == (cmd.op == 't') { x.replaced = false; pc = cmd.target }
+        'd' => return .EndQuiet
+        'D' => {
+            let end = x.first_line()
+            if end == x.pattern.len() { return .EndQuiet }
+            x.pattern = x.pattern[end + 1..].to_vec()
+            return .Restart
+        }
+        'g' => { x.pattern = x.hold.clone() }
+        'G' => { x.pattern.push('\n'); x.pattern.push_bytes(x.hold) }
+        'h' => { x.hold = x.pattern.clone() }
+        'H' => { x.hold.push('\n'); x.hold.push_bytes(x.pattern) }
+        'x' => { x.hold = std.mem.replace(mut x.pattern, std.mem.take(mut x.hold)) }
+        'z' => x.pattern.clear()
+        'l' => x.list(o, cmd.width)
+        'e' => if cmd.text.is_empty() { x.run_pattern(mut sh) } else {
+            let r = sh.run_apart(cmd.text, "")
+            if x.missing { x.out.push(x.delim) }
+            x.missing = false
+            x.out.push_bytes(r.stdout)
+        }
+        'p' => x.emit_pattern(mut sh)?
+        'P' => {
+            let end = x.first_line()
+            x.emit(x.pattern[..end].to_vec(), true)
+        }
+        'n' | 'N' => {
+            if x.at_last(mut sh)? { return if o.posix { .EndQuiet } else { .EndPrint } }
+            if cmd.op == 'n' {
+                if !o.quiet { x.emit_pattern(mut sh)? }
+                x.flush()
+            }
+            x.read_line(mut sh, cmd.op == 'N')?
+        }
+        'q' => { x.quit = .Some(cmd.exit); return .Quit }
+        'Q' => { x.quit = .Some(cmd.exit); return .EndQuiet }
+        's' => if x.substitute(mut sh, script, cmd)? {
+            x.replaced = true
+            if cmd.print { x.emit_pattern(mut sh)? }
+            if !cmd.file.is_empty() { x.write_to(mut sh, o, cmd.file, x.pattern.len())? }
+        }
+        'y' => for i in 0..x.pattern.len() {
+            if shell.index_of(cmd.text, x.pattern[i]) is .Some(at) && at < cmd.replacement.len() { x.pattern[i] = cmd.replacement[at] }
+        }
+        'w' => x.write_to(mut sh, o, cmd.file, x.pattern.len())?
+        'W' => x.write_to(mut sh, o, cmd.file, x.first_line())?
+        'r' => match try sh.read_path(cmd.file) { .Ok(data) => x.queue.push_bytes(data), .Err(_) => {} }
+        'F' => x.emit(x.file_name(), true)
+        'R' => x.read_one(mut sh, cmd.file)
+        _ => {}
+    }
+    .Next
+}
+
+/// Puts the next line of a file after the line, for `R`.
+priv fn Exec.read_one(mut x: Exec, mut sh: shell.Shell, path: [u8]) needs { shell.Host } {
+    let k: u64 = 0
+    while k < x.readers.len() && x.readers[k].path[..] != path { k += 1 }
+    if k == x.readers.len() {
+        let data = match try sh.read_path(path) { .Ok(data) => data, .Err(_) => [] }
+        x.readers.push(Reader { path: path.to_vec(), data })
+    }
+    let pos = x.readers[k].pos
+    let n = x.readers[k].data.len()
+    if pos >= n { return }
+    let end = shell.find_or_end(x.readers[k].data, pos, '\n')
+    x.queue.push_bytes(x.readers[k].data[pos..end])
+    x.queue.push('\n')
+    x.readers[k].pos = std.num.min(end + 1, n)
+}
+
+/// Reads the next line into the pattern space, after what it holds if `append`.
+priv fn Exec.read_line(mut x: Exec, mut sh: shell.Shell, append: bool) needs { shell.Host } fails { shell.Error } {
+    let end = shell.find_or_end(x.input.body, x.input.at, x.delim)
+    while end == x.input.body.len() && !x.loaded() {
+        x.load(mut sh)?
+        end = shell.find_or_end(x.input.body, end, x.delim)
+    }
+    if append { x.pattern.push('\n') } else { x.pattern.clear() }
+    x.pattern.push_bytes(x.input.body[x.input.at..end])
+    x.input.at = end + 1
+    x.pos += 1
+    x.line += 1
+}
+
+priv fn Exec.flush(mut x: Exec) {
+    if x.queue.is_empty() { return }
+    if x.missing { x.out.push(x.delim) }
+    x.missing = false
+    x.out.push_bytes(x.queue)
+    x.queue.clear()
+}
+
+/// Runs the script over the input.
+fn Exec.run(mut x: Exec, mut sh: shell.Shell, o: Options, script: Script) needs { shell.Host } fails { shell.Error } {
+    let restart = false
+    let bound = (script.cmds.len() * 64 + 1024) * (x.input.count + 1)
+    while restart || !x.at_last(mut sh)? {
+        if !restart { x.read_line(mut sh, false)? }
+        restart = false
+        x.replaced = false
+        let pc: u64 = 0
+        let flow: Flow = .Next
+        let steps: u64 = 0
+        while pc < script.cmds.len() && flow is .Next {
+            if steps > bound { fail .Limit }
+            steps += 1
+            flow = x.step(mut sh, o, script, mut pc)?
+        }
+        if !o.quiet && !(flow is .EndQuiet | .Restart) { x.emit_pattern(mut sh)? }
+        x.flush()
+        restart = flow is .Restart && !x.pattern.is_empty()
+        if x.quit is .Some(_) { return }
+    }
+}

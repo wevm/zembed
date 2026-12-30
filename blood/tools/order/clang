@@ -1,0 +1,29 @@
+#!/bin/sh
+# Stands in for BLOOD_CC. Compiles as Clang does, and links with the functions of `functions.txt`
+# first and in its order, so a cell touches fewer than half of the text's pages, not nearly all. A
+# name that no longer exists, or a new function that the list lacks, changes only where the linker
+# puts it. `order.zig` writes the list.
+set -eu
+clang=${ZEMBED_CLANG:-clang-22}
+case " $* " in
+  *" -c "* | *" -v "* | *" --version "* | *" --print-targets "*) exec "$clang" "$@" ;;
+esac
+here=$(dirname "$0")
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+for arg in "$@"; do
+  case "$arg" in
+    @*) grep -E '\.o"?$' "${arg#@}" >>"$work/objects" || true ;;
+    -*) ;;
+    *.o) printf '%s\n' "$arg" >>"$work/objects" ;;
+  esac
+done
+# Blood ends a symbol in a hash of the function, which the list leaves out. A name of the C library
+# has none and stands for itself.
+"${ZEMBED_NM:-llvm-nm-22}" --defined-only --just-symbol-name "@$work/objects" 2>/dev/null |
+  awk 'NR == FNR {
+      if ($0 !~ /^(__)?blood/) next
+      stem = $0; sub(/[_$][0-9a-f]+$/, "", stem); sub(/_[0-9a-f]+$/, "", stem)
+      names[stem] = names[stem] $0 "\n"; next }
+    { printf "%s", ($0 in names) ? names[$0] : $0 "\n" }' - "$here/functions.txt" >"$work/order"
+"$clang" "$@" "-Wl,--symbol-ordering-file=$work/order" -Wl,--no-warn-symbol-ordering

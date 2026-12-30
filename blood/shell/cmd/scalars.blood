@@ -1,15 +1,18 @@
-// Ports src/shell/utils/scalars.zig at 6818f0cd: `basename`, `dirname` and `expr`. `factor` and
-// `numfmt` have yet to be ported, and take no arguments until then.
+// Ports src/shell/utils/scalars.zig at 6818f0cd: `basename`, `dirname` and `expr`. numfmt.blood holds
+// `factor` and `numfmt`.
 namespace shell.cmd.scalars
 
 pub fn accepts(name: [u8], args: [Vec<u8>]) -> bool {
     if name == b"expr" { return expression(args) is .Some(_) }
     if name == b"basename" || name == b"dirname" { return parse_paths(args, name == b"basename") is .Some(_) }
-    false
+    if name == b"factor" { return parse_factor(args) is .Some(_) }
+    name == b"numfmt" && parse_format(args) is .Some(_)
 }
 
 pub fn run(name: [u8], s: shell.Stream, mut w: shell.Sink) -> u8 fails { shell.StreamError } {
     let args = s.args
+    if name == b"factor" { return write_factors(s, mut w)? }
+    if name == b"numfmt" { return write_formatted(s, mut w)? }
     if name != b"expr" {
         let .Some(p) = parse_paths(args, name == b"basename") else { fail .Unsupported }
         return write_paths(mut w, p, args)?
@@ -121,7 +124,7 @@ priv fn Value.truth(v: Value) -> bool {
 }
 
 /// Digits after an optional `-`, at most 20 bytes in all.
-priv fn integer(s: [u8]) -> Option<i64> {
+fn integer(s: [u8]) -> Option<i64> {
     if s.is_empty() || s.len() > 20 { return .None }
     for c in s[if s[0] == '-' { 1 } else { 0 }..] { if !shell.is_digit(c) { return .None } }
     shell.parse_i64(s)
@@ -237,7 +240,7 @@ priv fn expression(input: [Vec<u8>]) -> Option<Value> {
                 let .Some(l) = values.try_pop() else { return .None }
                 values.push(combine(l, op, r)?)
             }
-            if end { 
+            if end {
                 if !ops.is_empty() || values.len() != 1 { return .None }
                 return values.try_pop()
             }

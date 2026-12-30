@@ -1,19 +1,27 @@
 namespace shell.awk
 
+const MEMORY: u64 = 64 << 20
+
 /// What `script` writes to standard output, and its status.
 fn ran(script: [u8], input: [u8]) -> (Vec<u8>, u8) {
-    provide { files.Host.None } {
+    let (out, _, status) = streams(script, input)
+    (out, status)
+}
+
+/// What `script` writes to standard output and to standard error, and its status.
+fn streams(script: [u8], input: [u8], memory: u64 = MEMORY) -> (Vec<u8>, Vec<u8>, u8) {
+    provide { files.Host.None, shell.Commands.None } {
         let v = files.Volume.new()
         let made = try v.apply(files.Access { read: b"/work", write: b"/work" }, files.Request { op: .Mkdir, path: b"/work", whole: true })
         assert made is .Ok(_)
         let p = shell.Process.new(shell.Config {
             argv: [b"-c".to_vec(), script.to_vec()], name: b"bash".to_vec(), stdin: input.to_vec()
-            env: [shell.Entry2 { name: b"PATH".to_vec(), value: b"/bin".to_vec() }], volume: .Some(v), cwd: b"/work".to_vec()
-            read: b"/work".to_vec(), write: b"/work".to_vec(), tmp: b"/work".to_vec(), fuel: 20_000_000, memory: 64 << 20
+            env: [shell.Entry { name: b"PATH".to_vec(), value: b"/bin".to_vec() }], volume: .Some(v), cwd: b"/work".to_vec()
+            read: b"/work".to_vec(), write: b"/work".to_vec(), tmp: b"/work".to_vec(), fuel: 20_000_000, memory
         })
         let _ = p.advance(.None)
         let r = p.result()
-        (r.stdout, r.status)
+        (r.stdout, r.stderr, r.status)
     }
 }
 
@@ -119,4 +127,15 @@ test "the expression law catches a value off by one" { verify.breaks("one", sums
 
 test "a string that doubles ends the run, not the process" {
     assert ran(line_of("awk ", "BEGIN { x = \"abcdefgh\"; while (1) x = x x }"), "").1 == 2
+}
+
+// Each program reaches 8 MiB through elements alone, or stays below them by its deletions. A larger
+// memory holds more arrays than the guarded allocator has pages for.
+test "elements count against memory" {
+    for program in ["BEGIN { while (1) a[++i] = i }", "function f(i, a) { a[1]; return i } BEGIN { while (1) n += f(1) }"] {
+        assert streams(line_of("awk ", std.bytes.of_str(program)), "", 8 << 20).1 == b"bash: line 1: out of memory\n"
+    }
+    let bounded = "BEGIN { for (i = 0; i < 400000; i++) { a[i % 9]; if (i % 9 == 8) delete a; b[i % 5]; delete b[i % 5] } print length(a), length(b) }"
+    let (out, _, status) = streams(line_of("awk ", std.bytes.of_str(bounded)), "", 8 << 20)
+    assert (out, status) == (b"4 0\n".to_vec(), 0)
 }

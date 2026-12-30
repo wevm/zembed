@@ -1,20 +1,258 @@
-// A stub of src/shell/meta.zig at 6818f0cd, which has yet to be ported.
+// Ports `chmod`, `mkdir` and the modes of src/shell/meta.zig at 6818f0cd. touch.blood, stat.blood,
+// ln.blood and mktemp.blood hold its other commands, and links.blood holds `canonical`.
 namespace shell.cmd.meta
 
-pub fn mkdir(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } { shell.not_ported(mut sh, argv)? }
+/// Every permission, with the bits for the user, the group and others to run as and `t`.
+const ALL_BITS: u32 = 4095
 
-pub fn touch(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } { shell.not_ported(mut sh, argv)? }
+/// The mode a text such as `755` or `u+x,go=r` makes of `old`.
+pub fn parse_mode(text: [u8], old: u32, umask: u32, dir: bool) -> Option<u32> {
+    if text.is_empty() { return .None }
+    if shell.is_digit(text[0]) {
+        if text.len() > 4 { return .None }
+        return .Some(shell.parse_u64_base(text, 8)?.to_u32() & ALL_BITS)
+    }
+    let mode = old & ALL_BITS
+    let at: u64 = 0
+    while at <= text.len() {
+        let end = shell.find_or_end(text, at, ',')
+        mode = apply_clause(text[at..end], mode, umask, dir)?
+        at = end + 1
+    }
+    .Some(mode)
+}
 
-pub fn chmod(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } { shell.not_ported(mut sh, argv)? }
+priv fn apply_clause(clause: [u8], start: u32, umask: u32, dir: bool) -> Option<u32> {
+    let who: u32 = 0
+    let i: u64 = 0
+    while i < clause.len() {
+        who |= match clause[i] { 'u' => 2496, 'g' => 1080, 'o' => 519, 'a' => 4095, _ => break }
+        i += 1
+    }
+    if i >= clause.len() { return .None }
+    let mode = start
+    while i < clause.len() {
+        let op = clause[i]
+        if op != '+' && op != '-' && op != '=' { return .None }
+        i += 1
+        let from = i
+        while i < clause.len() && !shell.has_byte(b"+-=", clause[i]) { i += 1 }
+        let bits = permissions(clause[from..i], mode, start, dir)?
+        let v = bits & if who == 0 { ALL_BITS & ~umask } else { who }
+        match op {
+            '+' => { mode |= v }
+            '-' => { mode &= ~v }
+            _ => { mode = mode & ~(if who == 0 { ALL_BITS } else { who }) | v }
+        }
+    }
+    .Some(mode)
+}
 
-pub fn stat(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } { shell.not_ported(mut sh, argv)? }
+/// The bits of letters such as `rwX`, or of another class's own.
+priv fn permissions(letters: [u8], mode: u32, start: u32, dir: bool) -> Option<u32> {
+    if letters.len() == 1 && shell.has_byte(b"ugo", letters[0]) {
+        let shift: u32 = match letters[0] { 'u' => 6, 'g' => 3, _ => 0 }
+        return .Some((mode >> shift & 7) * 73)
+    }
+    let v: u32 = 0
+    for c in letters {
+        v |= match c {
+            'r' => 292
+            'w' => 146
+            'x' => 73
+            'X' => if dir || start & 73 != 0 { 73 } else { 0 }
+            's' => 3072
+            't' => 512
+            _ => return .None
+        }
+    }
+    .Some(v)
+}
 
-pub fn du(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } { shell.not_ported(mut sh, argv)? }
+pub fn mkdir(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error } {
+    let parents = false
+    let verbose = false
+    let text: Option<Vec<u8>> = .None
+    let names: Vec<Vec<u8>> = []
+    let done = false
+    let i: u64 = 1
+    while i < argv.len() {
+        let arg = argv[i][..]
+        i += 1
+        if done || arg.len() < 2 || arg[0] != '-' { names.push(arg.to_vec()); continue }
+        if arg == b"--" { done = true; continue }
+        if arg == b"--parents" { parents = true; continue }
+        if arg == b"--verbose" { verbose = true; continue }
+        if shell.starts(arg, "--mode=") { text = .Some(arg[7..].to_vec()); continue }
+        for k in 1..arg.len() {
+            if arg[k] == 'p' { parents = true; continue }
+            if arg[k] == 'v' { verbose = true; continue }
+            if arg[k] != 'm' { return sh.try_help("mkdir", ["invalid option -- '", arg[k..k + 1], "'"], 1) }
+            if k + 1 < arg.len() { text = .Some(arg[k + 1..].to_vec()); break }
+            if i >= argv.len() { return sh.try_help("mkdir", ["option requires an argument -- 'm'"], 1) }
+            text = .Some(argv[i].clone())
+            i += 1
+            break
+        }
+    }
+    let mode: Option<u32> = .None
+    if text is .Some(t) {
+        mode = parse_mode(t, 511, 0, true)
+        if mode is .None { sh.usage(["mkdir: invalid mode \u{2018}", t[..], "\u{2019}"]); return 1 }
+    }
+    if names.is_empty() { return sh.try_help("mkdir", ["missing operand"], 1) }
+    let status: u8 = 0
+    for name in names {
+        status |= if name.is_empty() { not_made(mut sh, name, .File(.NotFound)) } else if parents {
+            make_parents(mut sh, name, mode, verbose)?
+        } else {
+            make_one(mut sh, name, mode, verbose)?
+        }
+    }
+    status
+}
 
-pub fn realpath(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } { shell.not_ported(mut sh, argv)? }
+priv fn not_made(mut sh: shell.Shell, name: [u8], e: shell.Error) -> u8 needs { shell.Host } {
+    sh.usage(["mkdir: cannot create directory \u{2018}", name, "\u{2019}: ", shell.change_message(e)])
+    1
+}
 
-pub fn readlink(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } { shell.not_ported(mut sh, argv)? }
+priv fn make_one(mut sh: shell.Shell, name: [u8], mode: Option<u32>, verbose: bool) -> u8 needs { shell.Host } fails { shell.Error } {
+    let made = try sh.volume_op(files.Request { op: .Mkdir, path: name })
+    if made is .Err(e) { return not_made(mut sh, name, e) }
+    let want = mode ?? 511 & ~sh.env.umask
+    if want != 493 { let _ = sh.volume_op(files.Request { op: .Chmod, path: name, start: want })? }
+    if verbose { sh.print(1, ["mkdir: created directory '", name, "'\n"])? }
+    0
+}
 
-pub fn ln(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } { shell.not_ported(mut sh, argv)? }
+/// Makes each directory of a path that is missing. The ones above the last keep `u+wx`.
+priv fn make_parents(mut sh: shell.Shell, name: [u8], mode: Option<u32>, verbose: bool) -> u8 needs { shell.Host } fails { shell.Error } {
+    let end: u64 = 0
+    let steps: u64 = 0
+    while end < name.len() {
+        if steps >= 4096 { fail .Limit }
+        steps += 1
+        while end < name.len() && name[end] == '/' { end += 1 }
+        while end < name.len() && name[end] != '/' { end += 1 }
+        let prefix = shell.trim_right(name[..end], "/")
+        if prefix.is_empty() { continue }
+        let last = shell.trim_left(name[end..], "/").is_empty()
+        if sh.stat(prefix) is .Some(st) {
+            if st.directory { continue }
+            return not_made(mut sh, prefix, .File(if last { .Exists } else { .NotDirectory }))
+        }
+        let above: Option<u32> = .Some(511 & ~sh.env.umask | 192)
+        let status = make_one(mut sh, prefix, if last { mode } else { above }, verbose)?
+        if status != 0 { return status }
+    }
+    0
+}
 
-pub fn mktemp(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } { shell.not_ported(mut sh, argv)? }
+/// Whether an argument with a `-` is a mode, as in `chmod -x f`.
+priv fn mode_like(arg: [u8]) -> bool {
+    for c in arg[1..] { if !shell.has_byte(b"rwxXstugo,+-=", c) { return false } }
+    true
+}
+
+struct ChmodOptions { recursive: bool = false, verbose: bool = false, changes: bool = false, quiet: bool = false }
+
+priv fn ChmodOptions.set(mut o: ChmodOptions, c: u8) -> bool {
+    match c {
+        'R' => { o.recursive = true }
+        'v' => { o.verbose = true }
+        'c' => { o.changes = true }
+        'f' => { o.quiet = true }
+        _ => return false
+    }
+    true
+}
+
+pub fn chmod(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error } {
+    let o = ChmodOptions {}
+    let words: Vec<Vec<u8>> = []
+    let reference: Option<Vec<u8>> = .None
+    let done = false
+    for arg in argv[1..] {
+        if done || arg.len() < 2 || arg[0] != '-' || mode_like(arg) { words.push(arg.clone()); continue }
+        if arg[..] == b"--" { done = true; continue }
+        if shell.starts(arg, "--reference=") { reference = .Some(arg[12..].to_vec()); continue }
+        if arg[..] == b"--recursive" { o.recursive = true; continue }
+        if arg[..] == b"--verbose" { o.verbose = true; continue }
+        if arg[..] == b"--changes" { o.changes = true; continue }
+        if arg[..] == b"--silent" || arg[..] == b"--quiet" { o.quiet = true; continue }
+        for k in 1..arg.len() {
+            if !o.set(arg[k]) { return sh.try_help("chmod", ["invalid option -- '", arg[k..k + 1], "'"], 1) }
+        }
+    }
+    if words.is_empty() { return sh.try_help("chmod", ["missing operand"], 1) }
+    let mode: Vec<u8> = []
+    let from: u64 = 0
+    if reference is .Some(path) {
+        let .Some(st) = sh.stat(path) else {
+            sh.usage(["chmod: failed to get attributes of '", path[..], "': No such file or directory"])
+            return 1
+        }
+        shell.push_octal_padded(mut mode, (st.meta.mode & ALL_BITS).to_u64(), 0, '0')
+    } else {
+        mode = words[0].clone()
+        from = 1
+        if words.len() == 1 { return sh.try_help("chmod", ["missing operand after \u{2018}", mode[..], "\u{2019}"], 1) }
+        if parse_mode(mode, 420, sh.env.umask, false) is .None {
+            return sh.try_help("chmod", ["invalid mode: \u{2018}", mode[..], "\u{2019}"], 1)
+        }
+    }
+    let status: u8 = 0
+    for path in words[from..] { status |= chmod_tree(mut sh, o, mode, path)? }
+    status
+}
+
+/// Changes one operand, and with `-R` each entry below it. It does not follow the links inside.
+priv fn chmod_tree(mut sh: shell.Shell, o: ChmodOptions, mode: [u8], root: [u8]) -> u8 needs { shell.Host } fails { shell.Error } {
+    let pending: Vec<Vec<u8>> = [root.to_vec()]
+    let status: u8 = 0
+    let steps: u32 = 0
+    while pending.try_pop() is .Some(path) {
+        if steps >= 4096 * 64 { fail .Limit }
+        steps += 1
+        if path[..] != root && sh.lstat(path) is .Some(l) && shell.is_link(l.meta.mode) { continue }
+        let .Some(st) = sh.stat(path) else {
+            if !o.quiet { sh.usage(["chmod: cannot access '", path[..], "': No such file or directory"]) }
+            status = 1
+            continue
+        }
+        let old = st.meta.mode & ALL_BITS
+        let new = parse_mode(mode, old, sh.env.umask, st.directory) ?? old
+        let done = try sh.volume_op(files.Request { op: .Chmod, path, start: new })
+        if done is .Err(e) {
+            if !o.quiet { sh.usage(["chmod: changing permissions of '", path[..], "': ", shell.change_message(e)]) }
+            status = 1
+            continue
+        }
+        report_mode(mut sh, o, path, old, new, st.meta.mode & files.MODE_TYPE)?
+        if !o.recursive || !st.directory { continue }
+        let names = sh.list_dir(path)
+        let k = names.len()
+        while k > 0 {
+            k -= 1
+            pending.push(shell.concat([path[..], "/", names[k][..]]))
+        }
+    }
+    status
+}
+
+/// A mode as `0644 (rw-r--r--)`.
+priv fn mode_text(kind: u32, mode: u32) -> Vec<u8> {
+    let out: Vec<u8> = []
+    shell.push_octal_padded(mut out, mode.to_u64(), 4, '0')
+    out.push_str(" (")
+    out.push_bytes(shell.mode_string(kind | mode)[1..])
+    out.push(')')
+    out
+}
+
+priv fn report_mode(mut sh: shell.Shell, o: ChmodOptions, path: [u8], old: u32, new: u32, kind: u32) needs { shell.Host } fails { shell.Error } {
+    if !o.verbose && (!o.changes || old == new) { return }
+    if old == new { sh.print(1, ["mode of '", path, "' retained as ", mode_text(kind, new)[..], "\n"])?; return }
+    sh.print(1, ["mode of '", path, "' changed from ", mode_text(kind, old)[..], " to ", mode_text(kind, new)[..], "\n"])?
+}

@@ -1,0 +1,260 @@
+// Ports src/abi/exports.zig at 6818f0cd: the runtimes, jobs and files behind the C ABI
+// (specs/core/006-host-abi). Each export translates JSON and handles onto `sdk` and never decides
+// a rule itself.
+//
+// `abi.c` defines the symbols a host links and calls the functions here. A handle is a box of
+// `std.hot`. A runtime's box holds a share that each call copies out, so calls of several
+// threads meet only at the runtime's own locks. A job's box stays out for the whole call, since
+// one consumer drives each job.
+namespace capi
+
+/// A runtime or one of its views.
+linear struct View {
+    rt: sdk.Runtime
+    /// The view's grants, or the owner's.
+    policy: u64
+    owner: bool
+    host: u64
+    /// The answers of the host's file storage.
+    remotes: Shared<Mutex<sdk.Remotes>>
+    /// The setup image of the runtime's cells, or empty for the linked one.
+    image: Shared<Vec<u8>>
+}
+
+fn View.share(v: View) -> View needs { Shim } {
+    Shim.retain(v.host)
+    View {
+        rt: v.rt.share(),
+        policy: v.policy,
+        owner: v.owner,
+        host: v.host,
+        remotes: v.remotes.share(),
+        image: v.image.share(),
+    }
+}
+
+fn View.drop(move v: View) needs { Shim } {
+    let View { rt, host, remotes, image, .. } = move v
+    rt.release()
+    remotes.release_mutex()
+    image.release()
+    Shim.drop(host)
+}
+
+/// A share of the view behind `raw`. Another thread holds the box only while it copies a share.
+fn view_of(raw: u64) -> View needs { Shim } {
+    loop {
+        if move std.hot.try_box_take<View>(raw) is .Some(taken) {
+            let own = taken.share()
+            if move std.hot.try_box_put(raw, move taken) is .Some(back) { back.drop() }
+            return move own
+        }
+        Shim.pause()
+    }
+}
+
+fn box_view(move v: View, mut out: u64) -> i32 needs { Shim } {
+    match move std.hot.try_box_new_shared<View>(move v) {
+        .Ok(raw) => {
+            out = raw
+            0
+        },
+        .Err(back) => {
+            back.drop()
+            sdk.Error.OutOfMemory.status()
+        },
+    }
+}
+
+fn give(reply: u64, bytes: [u8]) -> i32 needs { Shim } {
+    if Shim.give(reply, bytes) == 0 { sdk.Error.OutOfMemory.status() } else { 0 }
+}
+
+fn code_of(result: Result<(), sdk.Error>) -> i32 {
+    match result {
+        .Ok(_) => 0,
+        .Err(e) => e.status(),
+    }
+}
+
+fn cell_code(result: Result<(), sdk.Error>) -> i32 {
+    match result {
+        .Ok(_) => 0,
+        .Err(e) => e.cell_status(),
+    }
+}
+
+/// Lends `body` the stored image, which a build without `js.STORED_IMAGE` unpacks on the first call.
+fn with_stored<T: std.Storable + ?Discard>(body: [u8] -> T from {}) -> T needs { realm.Linked } {
+    if js.STORED_IMAGE { return realm.lend(body) }
+    unpack_once()
+    let made: Vec<T> = []
+    let _ = realm.Linked.kept { stored => made.push(body(stored)) }
+    realm.only(move made)
+}
+
+@inline(never)
+fn unpack_once() needs { realm.Linked } {
+    if realm.Linked.kept({ _ => }) == 1 { return }
+    let stored: Vec<u8> = []
+    realm.lend_packed { packed => stored = cell.unpack_image(packed, realm.PACKED_PRELUDE, realm.PRELUDE) }
+    assert realm.Linked.keep(stored) == 1
+}
+
+/// Lends `body` the realm the program links.
+fn with_linked<T: std.Storable + ?Discard>(body: cell.Image -> T from {}) -> T needs { realm.Linked } {
+    with_stored { linked =>
+        body(cell.Image {
+            stored: linked,
+            linked,
+            engine: realm.ENGINE,
+            prelude: realm.PRELUDE,
+            lib: realm.LIB,
+            intl: realm.INTL,
+            scripts: realm.HAS_SCRIPTS,
+            formatter: realm.INTL,
+        })
+    }
+}
+
+/// Lends `body` the realm a runtime's cells restore: `own`, its setup image, or for an empty one
+/// the program's.
+fn with_realm<T: std.Storable + ?Discard>(own: Shared<Vec<u8>>, body: cell.Image -> T from {}) -> T needs { realm.Linked } {
+    with_linked { image => own.with { set => body(if set.is_empty() { image } else { cell.Image { stored: set, id: 1, ..image } }) } }
+}
+
+/// Refuses bytes that are no setup image of the program's realm.
+fn check_setup(image: [u8]) needs { realm.Linked } fails { sdk.Error } {
+    match with_linked({ linked => try cell.check_image(linked, image) }) {
+        .Ok(_) => {},
+        .Err(.OutOfMemory) => { fail .OutOfMemory },
+        .Err(.InvalidImage) => { fail .InvalidImage },
+    }
+}
+
+// ## Runtimes
+
+@export("zb_open")
+pub fn open(options: [u8], host: u64, serves: u32, slots: u32, mut out: u64) -> i32 {
+    provide { std.Unsafe } { provide { Shim, realm.Linked } {
+        let remotes = Shared.new_mutex(sdk.Remotes {})
+        let made = provide { Program(host), Storage(host) } {
+            provide { sdk.Served(remotes) } { try opened(options, host, serves, slots, remotes) }
+        }
+        match move made {
+            .Ok(pair) => {
+                let (rt, image) = move pair
+                let policy = rt.root()
+                Shim.retain(host)
+                box_view(View { rt: move rt, policy, owner: true, host, remotes: move remotes, image: Shared.new(move image) }, mut out)
+            },
+            .Err(e) => {
+                remotes.release_mutex()
+                e.status()
+            },
+        }
+    } }
+}
+
+fn opened(options: [u8], host: u64, serves: u32, slots: u32, remotes: Shared<Mutex<sdk.Remotes>>) -> (sdk.Runtime, Vec<u8>) needs { sdk.Host, files.Host, realm.Linked, Shim } fails { sdk.Error } {
+    let named: Vec<sdk.Slot> = []
+    let create = sdk.parse_create(options, serves & SERVES_FILES != 0, slots, mut named)?
+    for item in named {
+        let data = std.Vec.zeroed_u8(Shim.slot(host, item.slot))
+        Shim.slot_copy(host, item.slot, mut data)
+        create.files[item.at].data = move data
+    }
+    create.clock = serves & SERVES_CLOCK != 0
+    create.store = serves & SERVES_STORE != 0
+    create.random = serves & SERVES_BYTES != 0
+    create.number = serves & SERVES_NUMBER != 0
+    let image = std.mem.replace(mut create.image, [])
+    if !image.is_empty() {
+        check_setup(image)?
+    }
+    let rt = sdk.create(move create, remotes)?
+    (move rt, move image)
+}
+
+@export("zb_scope")
+pub fn scope(view: u64, options: [u8], mut out: u64) -> i32 {
+    provide { std.Unsafe } { provide { Shim, realm.Linked } {
+        let v = view_of(view)
+        let made = provide { Program(v.host), Storage(v.host) } { provide { sdk.Served(v.remotes) } { try scoped(v, options) } }
+        match made {
+            .Ok(policy) => {
+                v.policy = policy
+                v.owner = false
+                v.rt.hold_view(policy)
+                box_view(move v, mut out)
+            },
+            .Err(e) => {
+                v.drop()
+                e.status()
+            },
+        }
+    } }
+}
+
+fn scoped(v: View, options: [u8]) -> u64 needs { files.Host } fails { sdk.Error } { v.rt.scope(v.policy, sdk.parse_scope(options)?)? }
+
+@export("zb_close")
+pub fn close(view: u64) {
+    provide { std.Unsafe } { provide { Shim } {
+        let v = view_of(view)
+        v.rt.close()
+        v.drop()
+    } }
+}
+
+@export("zb_revoke")
+pub fn revoke(view: u64) {
+    provide { std.Unsafe } { provide { Shim } {
+        let v = view_of(view)
+        v.rt.revoke(v.policy)
+        v.drop()
+    } }
+}
+
+@export("zb_release")
+pub fn release(view: u64) {
+    provide { std.Unsafe } { provide { Shim } {
+        if move std.hot.try_box_into_inner<View>(view) is .Some(v) {
+            if !v.owner { v.rt.drop_view(v.policy) }
+            v.drop()
+        }
+    } }
+}
+
+@export("zb_capabilities")
+pub fn capabilities(view: u64, reply: u64) -> i32 {
+    provide { std.Unsafe } { provide { Shim } {
+        let v = view_of(view)
+        let text = try v.rt.capabilities(v.policy)
+        v.drop()
+        match text {
+            .Ok(grants) => give(reply, grants),
+            .Err(e) => e.status(),
+        }
+    } }
+}
+
+@export("zb_refusal")
+pub fn refusal(view: u64, reply: u64) -> i32 {
+    provide { std.Unsafe } { provide { Shim } {
+        let v = view_of(view)
+        let text = v.rt.refusal()
+        v.drop()
+        give(reply, text)
+    } }
+}
+
+@export("zb_backend_answer")
+pub fn backend_answer(view: u64, op: u32, path: [u8], arg: [u8], code: u32, reply: [u8]) -> i32 {
+    provide { std.Unsafe } { provide { Shim } {
+        let v = view_of(view)
+        let kept = v.remotes.with_mutex { mut all => try all.answer(op, path, arg, code, reply) }
+        v.drop()
+        code_of(kept)
+    } }
+}

@@ -10,7 +10,7 @@ struct Options {
     operands: Vec<Vec<u8>> = []
 }
 
-priv fn refuse(mut sh: shell.Shell, parts: [[u8]]) -> Option<u8> needs { files.Host } {
+priv fn refuse(mut sh: shell.Shell, parts: [[u8]]) -> Option<u8> needs { shell.Host } {
     let text = shell.concat(parts)
     let form = "Usage: awk [POSIX or GNU style options] "
     sh.usage(["awk: ", text, "\n", form, "-f progfile [--] file ...\n", form, "[--] 'program' file ..."])
@@ -18,7 +18,7 @@ priv fn refuse(mut sh: shell.Shell, parts: [[u8]]) -> Option<u8> needs { files.H
 }
 
 /// Reads the command line. Returns a status if it ends the command.
-priv fn Options.read(mut o: Options, mut sh: shell.Shell, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { shell.Error } {
+priv fn Options.read(mut o: Options, mut sh: shell.Shell, argv: [Vec<u8>]) -> Option<u8> needs { shell.Host } fails { shell.Error } {
     let i: u64 = 1
     while i < argv.len() {
         let arg: [u8] = argv[i]
@@ -50,7 +50,7 @@ priv fn Options.read(mut o: Options, mut sh: shell.Shell, argv: [Vec<u8>]) -> Op
     .None
 }
 
-pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } {
+pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error } {
     let o = Options {}
     if o.read(mut sh, argv)? is .Some(status) { return status }
     let source: Vec<u8> = []
@@ -84,7 +84,7 @@ pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fail
     }
 }
 
-priv fn execute(mut m: shell.awk.Machine, mut sh: shell.Shell, o: Options) -> u8 needs { files.Host } fails { shell.Error } {
+priv fn execute(mut m: shell.awk.Machine, mut sh: shell.Shell, o: Options) -> u8 needs { shell.Host } fails { shell.Error } {
     m.set_up(sh, if o.fs is .Some(fs) { shell.awk.unescape(fs) } else { b" ".to_vec() }, o.operands)?
     for text in o.assigns {
         if !m.set_operand(text)? { return refuse(mut sh, ["`", text, "' argument to `-v' not in `var=value' form"]) ?? 1 }

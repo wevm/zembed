@@ -91,7 +91,20 @@ const TABLE_HEAD: [u8] = "These shell commands are defined internally.  Type `he
 
 const USAGE: [u8] = "help: usage: help [-dms] [pattern ...]"
 
-pub fn run(mut sh: shell.Shell, tree: shell.syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { shell.Error } {
+/// How a builtin is called.
+pub fn synopsis(name: [u8]) -> Option<[u8]> {
+    for t in TOPICS { if t.name == name { return .Some(t.synopsis) } }
+    .None
+}
+
+/// The names of the topics, in order.
+pub fn topics() -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    for t in TOPICS { out.push(t.name.to_vec()) }
+    out
+}
+
+pub fn run(mut sh: shell.Shell, tree: shell.syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { shell.Host } fails { shell.Error } {
     let i: u64 = 1
     let short = false
     while i < argv.len() && argv[i].len() >= 2 && argv[i][0] == '-' {
@@ -122,7 +135,7 @@ pub fn run(mut sh: shell.Shell, tree: shell.syntax.Tree, argv: [Vec<u8>]) -> Opt
 }
 
 /// Prints the topics `pattern` names, or else those it begins. Returns whether there were any.
-priv fn show_topics(mut sh: shell.Shell, pattern: [u8], short: bool) -> bool needs { files.Host } fails { shell.Error } {
+priv fn show_topics(mut sh: shell.Shell, pattern: [u8], short: bool) -> bool needs { shell.Host } fails { shell.Error } {
     let compiled = shell.glob.compile(pattern, [], shell.glob.Mode { extglob: true })?
     let found = false
     for t in TOPICS {
@@ -139,7 +152,7 @@ priv fn show_topics(mut sh: shell.Shell, pattern: [u8], short: bool) -> bool nee
     found
 }
 
-priv fn show_topic(mut sh: shell.Shell, t: Topic, short: bool) needs { files.Host } fails { shell.Error } {
+priv fn show_topic(mut sh: shell.Shell, t: Topic, short: bool) needs { shell.Host } fails { shell.Error } {
     sh.print(1, [t.name, ": ", t.synopsis, "\n"])?
     if short || t.name != b"help" { return }
     let at: u64 = 0
@@ -151,7 +164,7 @@ priv fn show_topic(mut sh: shell.Shell, t: Topic, short: bool) needs { files.Hos
 }
 
 /// Prints each synopsis in two columns, with a star before a builtin that is off.
-priv fn topic_table(mut sh: shell.Shell) needs { files.Host } fails { shell.Error } {
+priv fn topic_table(mut sh: shell.Shell) needs { shell.Host } fails { shell.Error } {
     let width: u64 = 80
     if sh.scalar("COLUMNS") is .Some(v) {
         if shell.parse_i64(shell.trim(v, " ")) is .Some(n) { if n > 0 && n <= 0x7fffffff { width = n.to_u64() } }
@@ -200,7 +213,7 @@ priv fn cell(sh: shell.Shell, mut line: Vec<u8>, t: Topic, width: u64, wide: boo
 }
 
 /// Answers `NAME --help` for a builtin that reads options: its synopsis and status 2.
-pub fn option(mut sh: shell.Shell, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { shell.Error } {
+pub fn option(mut sh: shell.Shell, argv: [Vec<u8>]) -> Option<u8> needs { shell.Host } fails { shell.Error } {
     if argv.len() < 2 || argv[1][..] != b"--help" { return .None }
     if shell.among(argv[0], [":", "[", "bind", "echo", "false", "test", "true"]) { return .None }
     for t in TOPICS {

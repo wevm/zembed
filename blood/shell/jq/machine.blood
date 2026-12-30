@@ -140,7 +140,7 @@ fn yield(v: Value, next: u32) -> Step { .Return { item: Item { v }, next } }
 priv fn Machine.enter(mut m: Machine, node: u32, input: Item, env: u32, k: Next) -> Step { .Eval { node, input, env, next: m.add_next(k) } }
 
 /// Runs the program on one input to its last output. Returns the error that nothing caught.
-fn Machine.run(mut m: Machine, mut r: Runner, mut sh: shell.Shell, input: Value) -> Option<Value> needs { files.Host } fails { Stop } {
+fn Machine.run(mut m: Machine, mut r: Runner, mut sh: shell.Shell, input: Value) -> Option<Value> needs { shell.Host } fails { Stop } {
     m.choices.clear()
     m.guards = NONE
     m.nexts.clear()
@@ -201,7 +201,7 @@ priv fn Machine.define(mut m: Machine, i: u32, env: u32) -> u32 {
     m.bind(Binding { name: n.name, kind: .Function, arity: n.n, node: i, target: at, next: env })
 }
 
-priv fn Machine.eval(mut m: Machine, mut r: Runner, mut sh: shell.Shell, i: u32, input: Item, env: u32, next: u32) -> Step needs { files.Host } fails { Stop } {
+priv fn Machine.eval(mut m: Machine, mut r: Runner, mut sh: shell.Shell, i: u32, input: Item, env: u32, next: u32) -> Step needs { shell.Host } fails { Stop } {
     let n = m.tree.nodes[i]
     let plain = Item { v: input.v }
     match n.kind {
@@ -284,7 +284,7 @@ priv fn Machine.eval(mut m: Machine, mut r: Runner, mut sh: shell.Shell, i: u32,
 
 /// Reports a name that the program lacks.
 @cold
-fn Machine.unknown(mut m: Machine, mut r: Runner, mut sh: shell.Shell, parts: [[u8]]) -> Stop needs { files.Host } {
+fn Machine.unknown(mut m: Machine, mut r: Runner, mut sh: shell.Shell, parts: [[u8]]) -> Stop needs { shell.Host } {
     r.message(mut sh, ["jq: error: ", shell.concat(parts), " is not defined at <top-level>, line 1:\njq: 1 compile error\n"])
     .Unknown
 }
@@ -392,7 +392,7 @@ priv fn Machine.catch_error(mut m: Machine, error: Value) -> Step {
 }
 
 /// Gives a value to what follows it.
-priv fn Machine.follow(mut m: Machine, mut r: Runner, mut sh: shell.Shell, item: Item, at: u32) -> Step needs { files.Host } fails { Stop } {
+priv fn Machine.follow(mut m: Machine, mut r: Runner, mut sh: shell.Shell, item: Item, at: u32) -> Step needs { shell.Host } fails { Stop } {
     let k = m.nexts[at]
     let v = item.v
     match k.then {
@@ -563,7 +563,7 @@ priv fn Machine.resolve(mut m: Machine, i: u32, env: u32) -> u32 {
     e
 }
 
-priv fn Machine.call(mut m: Machine, mut r: Runner, mut sh: shell.Shell, i: u32, input: Item, env: u32, next: u32) -> Step needs { files.Host } fails { Stop } {
+priv fn Machine.call(mut m: Machine, mut r: Runner, mut sh: shell.Shell, i: u32, input: Item, env: u32, next: u32) -> Step needs { shell.Host } fails { Stop } {
     let n = m.tree.nodes[i]
     let found = m.resolve(i, env)
     if found != NONE {
@@ -590,14 +590,14 @@ priv fn Machine.call(mut m: Machine, mut r: Runner, mut sh: shell.Shell, i: u32,
 }
 
 @cold
-fn Machine.unknown_call(mut m: Machine, mut r: Runner, mut sh: shell.Shell, name: u32, arity: u32) -> Stop needs { files.Host } {
+fn Machine.unknown_call(mut m: Machine, mut r: Runner, mut sh: shell.Shell, name: u32, arity: u32) -> Stop needs { shell.Host } {
     let n: Vec<u8> = []
     n.push_u64(arity.to_u64())
     m.unknown(mut r, mut sh, [m.tree.names[name].clone(), "/", n])
 }
 
 /// Gathers the arguments of a native function, the last one in the outermost loop.
-priv fn Machine.argument(mut m: Machine, mut r: Runner, mut sh: shell.Shell, v: Value, k: Next) -> Step needs { files.Host } fails { Stop } {
+priv fn Machine.argument(mut m: Machine, mut r: Runner, mut sh: shell.Shell, v: Value, k: Next) -> Step needs { shell.Host } fails { Stop } {
     let n = m.tree.nodes[k.node]
     let .Array(got) = k.data else { return .Back }
     let first = m.h.put_list([v])?

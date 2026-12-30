@@ -34,7 +34,7 @@ struct Declare {
 priv fn is_compound(value: [u8]) -> bool { value.len() >= 2 && value[0] == '(' && value[value.len() - 1] == ')' }
 
 /// Expands the operands of a declaration, whose assignments expand as such. `argv` takes them.
-fn Shell.declaration_args(mut sh: Shell, tree: syntax.Tree, subs: [Sub], words: syntax.List<syntax.Word>, mut argv: Vec<Vec<u8>>) needs { files.Host } fails { Error } {
+fn Shell.declaration_args(mut sh: Shell, tree: syntax.Tree, subs: [Sub], words: syntax.List<syntax.Word>, mut argv: Vec<Vec<u8>>) needs { Host } fails { Error } {
     argv.push(tree.raw(tree.word(words, 0)).to_vec())
     // The index of each operand in `argv` until the length is known.
     let list: Vec<Decl> = []
@@ -115,7 +115,7 @@ priv fn Attrs.set_letter(mut a: Attrs, c: u8) -> bool {
 }
 
 /// Reads the options. Returns the index of the first operand, or `None` after a message.
-priv fn Shell.declare_options(mut sh: Shell, argv: [Vec<u8>], mut o: Declare) -> Option<u64> needs { files.Host } {
+priv fn Shell.declare_options(mut sh: Shell, argv: [Vec<u8>], mut o: Declare) -> Option<u64> needs { Host } {
     let name = argv[0][..]
     let i: u64 = 1
     while i < argv.len() {
@@ -143,7 +143,7 @@ priv fn Shell.declare_options(mut sh: Shell, argv: [Vec<u8>], mut o: Declare) ->
 }
 
 /// Refuses an option `export` lacks before any takes effect.
-priv fn Shell.export_options(mut sh: Shell, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } {
+priv fn Shell.export_options(mut sh: Shell, argv: [Vec<u8>]) -> Option<u8> needs { Host } {
     for i in 1..argv.len() {
         let arg = argv[i][..]
         if arg == b"--" || arg.len() < 2 || arg[0] != '-' || sh.decl_of(argv, i) is .Some(_) { return .None }
@@ -157,7 +157,7 @@ priv fn Shell.export_options(mut sh: Shell, argv: [Vec<u8>]) -> Option<u8> needs
     .None
 }
 
-pub fn Shell.builtin_declare(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { Error } {
+pub fn Shell.builtin_declare(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { Host } fails { Error } {
     let name = argv[0][..]
     let export = name == b"export"
     let readonly = name == b"readonly"
@@ -203,7 +203,7 @@ pub fn Shell.builtin_declare(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) 
 }
 
 /// Whether the options ask for two kinds of array, or for one and against it.
-priv fn Shell.bad_combination(mut sh: Shell, argv: [Vec<u8>], from: u64, o: Declare) -> bool needs { files.Host } fails { Error } {
+priv fn Shell.bad_combination(mut sh: Shell, argv: [Vec<u8>], from: u64, o: Declare) -> bool needs { Host } fails { Error } {
     let assoc = o.on.assoc && o.off.assoc
     if !assoc && !(o.on.indexed && (o.off.indexed || o.on.assoc)) { return false }
     if o.on.assoc && o.on.indexed {
@@ -232,7 +232,7 @@ priv fn subscript_after(name: [u8], open: u64) -> u64 {
 }
 
 /// Reports an operand that would make a nameref of a bad name.
-priv fn Shell.bad_reference(mut sh: Shell, argv: [Vec<u8>], i: u64, name: [u8], o: Declare) -> bool needs { files.Host } {
+priv fn Shell.bad_reference(mut sh: Shell, argv: [Vec<u8>], i: u64, name: [u8], o: Declare) -> bool needs { Host } {
     let builtin = argv[0][..]
     let old = sh.env.vars.find(name)
     let decl = sh.decl_of(argv, i)
@@ -265,7 +265,7 @@ priv fn Shell.bad_reference(mut sh: Shell, argv: [Vec<u8>], i: u64, name: [u8], 
 struct Operand { name: Vec<u8>, eq: Option<u64>, subscripted: bool }
 
 /// Checks and applies operand `i`. Returns its status.
-priv fn Shell.declare_one(mut sh: Shell, argv: [Vec<u8>], i: u64, options: Declare, local: bool) -> u8 needs { files.Host } fails { Error } {
+priv fn Shell.declare_one(mut sh: Shell, argv: [Vec<u8>], i: u64, options: Declare, local: bool) -> u8 needs { Host } fails { Error } {
     let builtin = argv[0][..]
     let arg = argv[i][..]
     let o = Declare { on: options.on, off: options.off, global: options.global, inherit: options.inherit }
@@ -306,7 +306,7 @@ priv fn Shell.declare_one(mut sh: Shell, argv: [Vec<u8>], i: u64, options: Decla
 }
 
 /// Makes the local variable an operand needs, or works on the global one for `-g`.
-priv fn Shell.declare_scoped(mut sh: Shell, argv: [Vec<u8>], i: u64, mut o: Declare, word: Operand, local: bool) -> u8 needs { files.Host } fails { Error } {
+priv fn Shell.declare_scoped(mut sh: Shell, argv: [Vec<u8>], i: u64, mut o: Declare, word: Operand, local: bool) -> u8 needs { Host } fails { Error } {
     let name = word.name[..]
     if local && !sh.env.vars.is_local(name) {
         if sh.env.vars.find(name) is .Some(v) && sh.env.vars.at(v).attrs.readonly {
@@ -323,7 +323,7 @@ priv fn Shell.declare_scoped(mut sh: Shell, argv: [Vec<u8>], i: u64, mut o: Decl
     done?
 }
 
-priv fn Shell.declare_value(mut sh: Shell, argv: [Vec<u8>], i: u64, mut o: Declare, word: Operand, local: bool) -> u8 needs { files.Host } fails { Error } {
+priv fn Shell.declare_value(mut sh: Shell, argv: [Vec<u8>], i: u64, mut o: Declare, word: Operand, local: bool) -> u8 needs { Host } fails { Error } {
     let builtin = argv[0][..]
     let name = word.name[..]
     let fixed = builtin == b"export" || builtin == b"readonly"
@@ -371,7 +371,7 @@ priv fn Shell.declare_value(mut sh: Shell, argv: [Vec<u8>], i: u64, mut o: Decla
 }
 
 /// Runs the assignment of operand `i` to variable `v`.
-priv fn Shell.declare_assign(mut sh: Shell, argv: [Vec<u8>], i: u64, o: Declare, name: [u8], v: u64) needs { files.Host } fails { Error } {
+priv fn Shell.declare_assign(mut sh: Shell, argv: [Vec<u8>], i: u64, o: Declare, name: [u8], v: u64) needs { Host } fails { Error } {
     let arg = argv[i][..]
     let mode = AssignMode { direct: sh.env.vars.at(v).attrs.nameref, again: true }
     let .Some(d) = sh.decl_of(argv, i) else {
@@ -400,7 +400,7 @@ priv fn Shell.declare_assign(mut sh: Shell, argv: [Vec<u8>], i: u64, o: Declare,
 }
 
 /// Turns a variable into the array its options ask for.
-priv fn Shell.convert(mut sh: Shell, builtin: [u8], name: [u8], v: u64, o: Declare) -> bool needs { files.Host } {
+priv fn Shell.convert(mut sh: Shell, builtin: [u8], name: [u8], v: u64, o: Declare) -> bool needs { Host } {
     let kind = sh.env.vars.at(v).kind
     if o.on.assoc && kind is .Indexed && !sh.env.vars.at(v).items.is_empty() {
         sh.fault(builtin, [name, ": cannot convert indexed to associative array"])
@@ -445,7 +445,7 @@ priv fn shares(a: Attrs, b: Attrs) -> bool {
         || a.capitalize && b.capitalize || a.trace && b.trace
 }
 
-priv fn Shell.print_declarations(mut sh: Shell, builtin: [u8], o: Declare) needs { files.Host } fails { Error } {
+priv fn Shell.print_declarations(mut sh: Shell, builtin: [u8], o: Declare) needs { Host } fails { Error } {
     let export = builtin == b"export"
     let readonly = builtin == b"readonly"
     let named = o.print || export || readonly
@@ -500,7 +500,7 @@ const DYNAMIC_VARS: [DynamicVar; 21] = [
     DynamicVar { name: b"SRANDOM", letters: b"-i" },
 ]
 
-priv fn Shell.print_dynamic(mut sh: Shell, name: [u8]) needs { files.Host } fails { Error } {
+priv fn Shell.print_dynamic(mut sh: Shell, name: [u8]) needs { Host } fails { Error } {
     if sh.print_stack(name)? || sh.print_options(name)? { return }
     for d in DYNAMIC_VARS {
         if d.name != name { continue }
@@ -510,7 +510,7 @@ priv fn Shell.print_dynamic(mut sh: Shell, name: [u8]) needs { files.Host } fail
 }
 
 /// Prints `FUNCNAME` and the other arrays of the call stack. Returns false for another name.
-priv fn Shell.print_stack(mut sh: Shell, name: [u8]) -> bool needs { files.Host } fails { Error } {
+priv fn Shell.print_stack(mut sh: Shell, name: [u8]) -> bool needs { Host } fails { Error } {
     if !among(name, ["FUNCNAME", "BASH_SOURCE", "BASH_LINENO", "BASH_ARGV", "BASH_ARGC"]) { return false }
     if sh.env.vars.find(name) is .Some(_) { return false }
     let v = sh.lookup_var(name, .Some(b"@".to_vec()))?
@@ -527,7 +527,7 @@ priv fn Shell.print_stack(mut sh: Shell, name: [u8]) -> bool needs { files.Host 
     true
 }
 
-priv fn Shell.print_options(mut sh: Shell, name: [u8]) -> bool needs { files.Host } fails { Error } {
+priv fn Shell.print_options(mut sh: Shell, name: [u8]) -> bool needs { Host } fails { Error } {
     if !options_var(name) { return false }
     let exported = sh.env.vars.find(name) is .Some(i) && sh.env.vars.at(i).attrs.exported
     sh.print(1, ["declare -r", if exported { "x" } else { "" }, " ", name, "=\"", sh.options_value(name)[..], "\"\n"])?
@@ -535,7 +535,7 @@ priv fn Shell.print_options(mut sh: Shell, name: [u8]) -> bool needs { files.Hos
 }
 
 /// `declare -p NAME ..`.
-priv fn Shell.print_named(mut sh: Shell, argv: [Vec<u8>], from: u64) -> u8 needs { files.Host } fails { Error } {
+priv fn Shell.print_named(mut sh: Shell, argv: [Vec<u8>], from: u64) -> u8 needs { Host } fails { Error } {
     let status: u8 = 0
     for i in from..argv.len() {
         let name = argv[i][..]
@@ -562,7 +562,7 @@ fn Shell.function_text(sh: Shell, tree: syntax.Tree, name: [u8], f: Function) ->
 }
 
 /// `declare -f` and `declare -F`.
-priv fn Shell.declare_functions(mut sh: Shell, tree: syntax.Tree, builtin: [u8], names: [Vec<u8>], o: Declare) -> u8 needs { files.Host } fails { Error } {
+priv fn Shell.declare_functions(mut sh: Shell, tree: syntax.Tree, builtin: [u8], names: [Vec<u8>], o: Declare) -> u8 needs { Host } fails { Error } {
     let sets = o.on.exported || o.off.exported || o.on.trace || o.off.trace || o.on.readonly
     let list = names.to_vec()
     if names.is_empty() {

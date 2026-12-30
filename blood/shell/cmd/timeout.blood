@@ -23,11 +23,11 @@ priv fn duration(text: [u8]) -> Option<u64> {
     .Some(if ns < MAX_NS { ns.floor().to_u64() } else { 9_200_000_000_000_000_000 })
 }
 
-priv fn usage(mut sh: shell.Shell, name: [u8], parts: [[u8]], status: u8) -> u8 needs { files.Host } {
+priv fn usage(mut sh: shell.Shell, name: [u8], parts: [[u8]], status: u8) -> u8 needs { shell.Host } {
     sh.try_help(name, parts, status)
 }
 
-pub fn sleep(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } {
+pub fn sleep(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error } {
     if argv.len() == 1 { return usage(mut sh, "sleep", ["missing operand"], 1) }
     let total: u64 = 0
     for arg in argv[if argv[1][..] == b"--" { 2 } else { 1 }..] {
@@ -61,7 +61,7 @@ priv fn option_letter(arg: [u8]) -> Option<u8> {
     if arg[1] == 's' || arg[1] == 'k' { .Some(arg[1]) } else { .None }
 }
 
-pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { shell.Error } {
+pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> Option<u8> needs { shell.Host } fails { shell.Error } {
     let sig: u32 = 15
     let preserve = false
     let k: u64 = 1

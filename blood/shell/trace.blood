@@ -3,7 +3,7 @@
 namespace shell
 
 /// `set -x`: shows a command after PS4, whose first character shows how many captures enclose it.
-pub fn Shell.trace(mut sh: Shell, argv: [Vec<u8>]) needs { files.Host } fails { Error } {
+pub fn Shell.trace(mut sh: Shell, argv: [Vec<u8>]) needs { Host } fails { Error } {
     let ps4 = sh.scalar_or("PS4", "+ ")
     let text: Vec<u8> = []
     if !ps4.is_empty() { for f in sh.frames { if f.kind is .Capture { text.push(ps4[0]) } } }
@@ -22,7 +22,7 @@ priv fn Shell.trace_fd(sh: Shell) -> u32 {
     if fd >= MAX_FD || sh.env.fd(fd) is .Closed { 2 } else { fd }
 }
 
-fn Shell.trace_assign(mut sh: Shell, subs: [Sub], w: syntax.Word, tree: syntax.Tree) needs { files.Host } fails { Error } {
+fn Shell.trace_assign(mut sh: Shell, subs: [Sub], w: syntax.Word, tree: syntax.Tree) needs { Host } fails { Error } {
     let raw = tree.raw(w)
     let from = (assign_eq(raw) ?? 0) + 1
     let value = raw[from.to_u64()..]
@@ -32,28 +32,33 @@ fn Shell.trace_assign(mut sh: Shell, subs: [Sub], w: syntax.Word, tree: syntax.T
     sh.print(sh.trace_fd(), [ps4[..], raw[..from.to_u64()], trace_word(text)[..], "\n"])?
 }
 
-/// The text of a simple command for `$BASH_COMMAND`.
-priv fn command_text(tree: syntax.Tree, at: u32) -> Vec<u8> fails { Error } {
-    let c = tree.commands[at]
+/// Whether the text of a simple command is that of its words with a space between them.
+priv fn is_plain(tree: syntax.Tree, c: syntax.Command) -> bool {
+    if c.time || c.negate || !c.redirects.is_empty() { return false }
     let words = simple_words(tree, c)
-    let plain = !c.time && !c.negate && c.redirects.is_empty() && !words.is_empty()
-    for k in 0u32..words.n { if plain && has_any(tree.raw(tree.word(words, k)), "\n(`") { plain = false } }
-    if !plain { return print_job(tree, syntax.List { at, n: 1 })? }
-    let out: Vec<u8> = []
-    for k in 0u32..words.n {
-        if k > 0 { out.push(' ') }
-        out.push_bytes(tree.raw(tree.word(words, k)))
-    }
-    out
+    for k in 0u32..words.n { if has_any(tree.raw(tree.word(words, k)), "\n(`") { return false } }
+    !words.is_empty()
 }
 
-priv fn Shell.set_command_text(mut sh: Shell, text: [u8]) {
+/// Sets `$BASH_COMMAND` to the words of a plain command, in the buffer of the value before.
+priv fn Shell.set_plain_text(mut sh: Shell, tree: syntax.Tree, words: syntax.List<syntax.Word>) {
     let i = sh.env.vars.ensure("BASH_COMMAND")
-    sh.env.vars.map.entries[i].value.set_scalar(text)
+    let text = std.mem.take(mut sh.env.vars.map.entries[i].value.text)
+    text.clear()
+    for k in 0u32..words.n {
+        if k > 0 { text.push(' ') }
+        text.push_bytes(tree.raw(tree.word(words, k)))
+    }
+    sh.env.vars.map.entries[i].value.move_scalar(text)
+}
+
+priv fn Shell.set_command_text(mut sh: Shell, move text: Vec<u8>) {
+    let i = sh.env.vars.ensure("BASH_COMMAND")
+    sh.env.vars.map.entries[i].value.move_scalar(text)
 }
 
 /// Sets `$BASH_COMMAND` and runs the DEBUG trap before command `at`. Returns whether a trap runs.
-fn Shell.debug_trap(mut sh: Shell, tree: syntax.Tree, at: u32) -> bool needs { files.Host } fails { Error } {
+fn Shell.debug_trap(mut sh: Shell, tree: syntax.Tree, at: u32) -> bool needs { Host } fails { Error } {
     if sh.in_debug { return false }
     if sh.debug_ran {
         sh.debug_ran = false
@@ -61,7 +66,12 @@ fn Shell.debug_trap(mut sh: Shell, tree: syntax.Tree, at: u32) -> bool needs { f
     }
     let c = tree.commands[at]
     let text = match c.kind {
-        .Simple(_) => command_text(tree, at)?
+        .Simple(words) if is_plain(tree, c) => {
+            if sh.trap_depth == 0 { sh.set_plain_text(tree, words) }
+            sh.line = sh.command_line(c.line)
+            return sh.run_debug()?
+        }
+        .Simple(_) => print_job(tree, syntax.List { at, n: 1 })?
         .Arith(e) => concat(["((", tree.view_text(e), "))"])
         .Cond(tokens) => {
             let o = b"[[".to_vec()
@@ -81,7 +91,7 @@ fn Shell.debug_trap(mut sh: Shell, tree: syntax.Tree, at: u32) -> bool needs { f
 }
 
 /// Runs the RETURN trap. Returns whether it has one.
-pub fn Shell.run_return(mut sh: Shell) -> bool needs { files.Host } fails { Error } {
+pub fn Shell.run_return(mut sh: Shell) -> bool needs { Host } fails { Error } {
     let before = sh.before_return
     sh.before_return = .None
     let trap: Vec<u8> = match sh.env.traps.at(TRAP_RETURN) { .Some(t) => t.to_vec(), .None => return false }
@@ -95,7 +105,7 @@ pub fn Shell.run_return(mut sh: Shell) -> bool needs { files.Host } fails { Erro
 }
 
 /// Runs the DEBUG trap, which functions do not inherit without `functrace`.
-pub fn Shell.run_debug(mut sh: Shell) -> bool needs { files.Host } fails { Error } {
+pub fn Shell.run_debug(mut sh: Shell) -> bool needs { Host } fails { Error } {
     let trap: Vec<u8> = match sh.env.traps.at(TRAP_DEBUG) { .Some(t) => t.to_vec(), .None => return false }
     if !sh.env.options.functrace { for f in sh.frames { if f.kind is .Call { return false } } }
     sh.push_trap(trap)?
@@ -116,14 +126,14 @@ fn Shell.debug_verdict(mut sh: Shell) -> Verdict {
     .Skip
 }
 
-fn Shell.debug_arith(mut sh: Shell, tree: syntax.Tree, cmd: syntax.Command, text: syntax.Text) -> bool needs { files.Host } fails { Error } {
+fn Shell.debug_arith(mut sh: Shell, tree: syntax.Tree, cmd: syntax.Command, text: syntax.Text) -> bool needs { Host } fails { Error } {
     if sh.in_debug || !sh.env.traps.has(TRAP_DEBUG) || blank(tree, text) { return false }
     if sh.trap_depth == 0 { sh.set_command_text(concat(["((", tree.view_text(text), "))"])) }
     sh.line = sh.command_line(cmd.line)
     sh.run_debug()?
 }
 
-fn Shell.debug_for(mut sh: Shell, tree: syntax.Tree, at: u32, f: syntax.For) -> bool needs { files.Host } fails { Error } {
+fn Shell.debug_for(mut sh: Shell, tree: syntax.Tree, at: u32, f: syntax.For) -> bool needs { Host } fails { Error } {
     if sh.in_debug || !sh.env.traps.has(TRAP_DEBUG) { return false }
     let text = concat(["for ", tree.view_text(f.name)])
     if f.words is .Some(words) {
@@ -142,7 +152,7 @@ fn Shell.debug_for(mut sh: Shell, tree: syntax.Tree, at: u32, f: syntax.For) -> 
 pub fn Shell.set_signal(mut sh: Shell, sig: u32) { if sig != 0 { sh.signal = sig } }
 
 /// Acts on the signal the shell got: its trap, or the default.
-fn Shell.deliver_signal(mut sh: Shell) needs { files.Host } fails { Error } {
+fn Shell.deliver_signal(mut sh: Shell) needs { Host } fails { Error } {
     let sig = sh.signal
     sh.signal = 0
     if sh.ignores(sig) { return }

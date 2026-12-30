@@ -1,0 +1,244 @@
+// Ports src/sdk/checkpoint.zig at 6818f0cd: the portable driver state before a cell's VM image.
+// Counts and byte lengths are little-endian `u32`s. The reader bounds each table by its least
+// size on the wire, since the bytes come from outside.
+namespace sdk
+
+/// One cell of a checkpoint. The VM already owns the pending calls, the clock, the generator, the
+/// input handles and the unused fuel.
+struct Frame {
+    binding: [u8; 32]
+    workspace: Vec<u8> = []
+    /// The root's run id. Child frames save none.
+    run: Vec<u8> = []
+    parent: u32 = 0
+    call: u32 = 0
+    loan: Option<u64> = .None
+    links: Vec<Link> = []
+    next_leaf: u32
+    deterministic: bool
+    memory: u32
+    manual_timers: bool
+    settled: u64
+    calls: u32 = 0
+    bytes: u64 = 0
+    remaining: u32
+    pending: Vec<u32> = []
+    output: Vec<Output> = []
+    logs: Vec<(Level, Vec<u8>)> = []
+    stored: Vec<Stored> = []
+    answers: Vec<Answered> = []
+    vm: Vec<u8> = []
+}
+
+fn push_flag(mut out: Vec<u8>, b: bool) { out.push(if b { 1 } else { 0 }) }
+
+fn push_block(mut out: Vec<u8>, bytes: [u8]) {
+    push_le32(mut out, bytes.len().to_u32())
+    out.push_bytes(bytes)
+}
+
+fn write_call(mut out: Vec<u8>, c: Call) {
+    push_le32(mut out, c.id)
+    push_block(mut out, c.tool)
+    push_block(mut out, c.input)
+    push_flag(mut out, c.omitted)
+    push_flag(mut out, c.timer_ms.is_some())
+    if c.timer_ms is .Some(ms) { push_le32(mut out, ms) }
+}
+
+fn write_answer(mut out: Vec<u8>, a: Answered) {
+    write_call(mut out, a.call)
+    push_block(mut out, a.value)
+    push_flag(mut out, a.message.is_some())
+    if a.message is .Some(text) { push_block(mut out, text) }
+    push_flag(mut out, a.now.is_some())
+    if a.now is .Some(time) { push_le64(mut out, time.to_bits()) }
+    push_flag(mut out, a.sync)
+    push_le32(mut out, a.clock.len().to_u32())
+    for run in a.clock {
+        push_le64(mut out, run.ms.to_bits())
+        push_le32(mut out, run.count)
+    }
+}
+
+/// Appends the frame up to its VM image.
+fn Frame.push(f: Frame, mut out: Vec<u8>) {
+    out.push_bytes(f.binding)
+    push_block(mut out, f.workspace)
+    push_block(mut out, f.run)
+    push_le32(mut out, f.parent)
+    push_le32(mut out, f.call)
+    push_flag(mut out, f.loan.is_some())
+    if f.loan is .Some(fuel) { push_le64(mut out, fuel) }
+    push_le32(mut out, f.links.len().to_u32())
+    for l in f.links {
+        push_le32(mut out, l.local)
+        push_le32(mut out, l.id)
+    }
+    push_le32(mut out, f.next_leaf)
+    push_flag(mut out, f.deterministic)
+    push_le32(mut out, f.memory)
+    push_flag(mut out, f.manual_timers)
+    push_le64(mut out, f.settled)
+    push_le32(mut out, f.calls)
+    push_le64(mut out, f.bytes)
+    push_le32(mut out, f.remaining)
+    push_le32(mut out, f.pending.len().to_u32())
+    for id in f.pending { push_le32(mut out, id) }
+    push_le32(mut out, f.output.len().to_u32())
+    for item in f.output {
+        match item {
+            .Text(text) => {
+                out.push(0)
+                push_block(mut out, text)
+            },
+            .Image { url, detail } => {
+                out.push(1)
+                push_block(mut out, url)
+                push_block(mut out, detail)
+            },
+            .Audio(url) => {
+                out.push(2)
+                push_block(mut out, url)
+            },
+        }
+    }
+    push_le32(mut out, f.logs.len().to_u32())
+    for i in 0..f.logs.len() {
+        out.push(f.logs[i].0.tag().to_u8())
+        push_block(mut out, f.logs[i].1)
+    }
+    push_le32(mut out, f.stored.len().to_u32())
+    for entry in f.stored {
+        push_block(mut out, entry.key)
+        push_block(mut out, entry.value)
+    }
+    push_le32(mut out, f.answers.len().to_u32())
+    for a in f.answers { write_answer(mut out, a) }
+    // No script runs in this build.
+    push_le32(mut out, 0)
+}
+
+struct FrameReader { data: Vec<u8>, at: u64 = 0 }
+
+fn FrameReader.left(r: FrameReader) -> u64 { r.data.len() - r.at }
+
+fn FrameReader.skip(mut r: FrameReader, n: u64) -> u64 fails { Error } {
+    if n > r.left() { fail .InvalidSnapshot }
+    r.at += n
+    r.at - n
+}
+
+fn FrameReader.u32(mut r: FrameReader) -> u32 fails { Error } {
+    let at = r.skip(4)?
+    std.bytes.load_u32_le(r.data, at)
+}
+
+fn FrameReader.u64(mut r: FrameReader) -> u64 fails { Error } {
+    let at = r.skip(8)?
+    std.bytes.load_u64_le(r.data, at)
+}
+
+fn FrameReader.byte(mut r: FrameReader, bound: u8) -> u8 fails { Error } {
+    let at = r.skip(1)?
+    if r.data[at] >= bound { fail .InvalidSnapshot }
+    r.data[at]
+}
+
+fn FrameReader.flag(mut r: FrameReader) -> bool fails { Error } { r.byte(2)? == 1 }
+
+fn FrameReader.block(mut r: FrameReader) -> Vec<u8> fails { Error } {
+    let n = r.u32()?.to_u64()
+    let at = r.skip(n)?
+    r.data[at..at + n].to_vec()
+}
+
+fn FrameReader.text(mut r: FrameReader) -> Vec<u8> fails { Error } {
+    let out = r.block()?
+    if !std.bytes.is_valid_utf8(out) { fail .InvalidSnapshot }
+    out
+}
+
+/// The length of a table whose rows take at least `least` bytes.
+fn FrameReader.table(mut r: FrameReader, least: u64) -> u32 fails { Error } {
+    let n = r.u32()?
+    if n.to_u64() > r.left() / least { fail .InvalidSnapshot }
+    n
+}
+
+fn FrameReader.call(mut r: FrameReader) -> Call fails { Error } {
+    let id = r.u32()?
+    let tool = r.text()?
+    let input = r.text()?
+    let omitted = r.flag()?
+    let timer_ms: Option<u32> = if r.flag()? { .Some(r.u32()?) } else { .None }
+    Call { id, tool, input, omitted, timer_ms }
+}
+
+fn FrameReader.answer(mut r: FrameReader) -> Answered fails { Error } {
+    let call = r.call()?
+    let value = r.text()?
+    let message: Option<Vec<u8>> = if r.flag()? { .Some(r.text()?) } else { .None }
+    let now: Option<f64> = if r.flag()? { .Some(std.f64.from_bits(r.u64()?)) } else { .None }
+    let sync = r.flag()?
+    let clock: Vec<ClockRun> = []
+    for _ in 0..r.table(12)? {
+        let ms = std.f64.from_bits(r.u64()?)
+        let count = r.u32()?
+        if !ms.is_finite() || ms < 0.0 || count == 0 { fail .InvalidSnapshot }
+        clock.push(ClockRun { ms, count })
+    }
+    Answered { call, value, message, now, sync, clock }
+}
+
+fn FrameReader.output(mut r: FrameReader) -> Output fails { Error } {
+    match r.byte(3)? {
+        0 => .Text(r.text()?),
+        1 => {
+            let url = r.text()?
+            .Image { url, detail: r.text()? }
+        },
+        _ => .Audio(r.text()?),
+    }
+}
+
+const LEVEL_TAGS: [Level; 5] = [.Debug, .Error, .Info, .Log, .Warn]
+
+/// Reads one frame. Parents come before their children.
+fn FrameReader.frame(mut r: FrameReader) -> Frame fails { Error } {
+    let at = r.skip(32)?
+    let binding: [u8; 32] = [0; 32]
+    for i in 0..32 { binding[i] = r.data[at + i] }
+    let out = Frame { binding, next_leaf: 0, deterministic: false, memory: 0, manual_timers: false, settled: 0, remaining: 0 }
+    out.workspace = r.block()?
+    out.run = r.text()?
+    out.parent = r.u32()?
+    out.call = r.u32()?
+    if r.flag()? { out.loan = .Some(r.u64()?) }
+    for _ in 0..r.table(8)? {
+        let local = r.u32()?
+        out.links.push(Link { local, id: r.u32()? })
+    }
+    out.next_leaf = r.u32()?
+    out.deterministic = r.flag()?
+    out.memory = r.u32()?
+    out.manual_timers = r.flag()?
+    out.settled = r.u64()?
+    out.calls = r.u32()?
+    out.bytes = r.u64()?
+    out.remaining = r.u32()?
+    for _ in 0..r.table(4)? { out.pending.push(r.u32()?) }
+    for _ in 0..r.table(5)? { out.output.push(r.output()?) }
+    for _ in 0..r.table(5)? {
+        let level = LEVEL_TAGS[r.byte(5)?.to_u64()]
+        out.logs.push((level, r.text()?))
+    }
+    for _ in 0..r.table(8)? {
+        let key = r.text()?
+        out.stored.push(Stored { key, value: r.text()? })
+    }
+    for _ in 0..r.table(25)? { out.answers.push(r.answer()?) }
+    if r.u32()? != 0 { fail .InvalidSnapshot }
+    out.vm = r.block()?
+    out
+}

@@ -10,7 +10,7 @@ pub struct Lookup { functions: bool = true, builtins: bool = true }
 pub struct Found { path: Vec<u8>, script: bool, dot: bool = false }
 
 /// Runs the command `argv` as command `x`.
-pub fn Shell.dispatch(mut sh: Shell, x: u64, tree: syntax.Tree, argv: [Vec<u8>], o: Lookup) needs { files.Host } fails { Error } {
+pub fn Shell.dispatch(mut sh: Shell, x: u64, tree: syntax.Tree, argv: [Vec<u8>], o: Lookup) needs { Host } fails { Error } {
     let name = argv[0][..]
     let special = sh.env.options.posix && is_special(name) && !sh.is_disabled(name)
     if o.functions && !special && sh.env.functions.find(name) is .Some(i) {
@@ -42,7 +42,7 @@ priv fn Shell.stdout_id(sh: Shell) -> Option<u32> {
 }
 
 /// Reports a write that failed. Returns the status that remains.
-fn Shell.check_write(mut sh: Shell, name: [u8], status: u8) -> u8 needs { files.Host } {
+fn Shell.check_write(mut sh: Shell, name: [u8], status: u8) -> u8 needs { Host } {
     let .Some(o) = sh.stdout_id() else {
         if !sh.bad_write || !(sh.env.fd(1) is .In(_)) { return status }
         sh.bad_write = false
@@ -59,7 +59,7 @@ fn Shell.check_write(mut sh: Shell, name: [u8], status: u8) -> u8 needs { files.
 }
 
 /// The same for a tool, whose message has no prefix.
-fn Shell.check_tool_write(mut sh: Shell, name: [u8], status: u8) -> u8 needs { files.Host } fails { Error } {
+fn Shell.check_tool_write(mut sh: Shell, name: [u8], status: u8) -> u8 needs { Host } fails { Error } {
     let .Some(o) = sh.stdout_id() else { return status }
     if !sh.k.outs[o].failed { return status }
     sh.k.outs[o].failed = false
@@ -94,7 +94,7 @@ pub fn Shell.forked_program(sh: Shell) -> [u8] from { sh } {
 }
 
 /// Ends the top command with `status`.
-pub fn Shell.finish(mut sh: Shell, status: u8) needs { files.Host } {
+pub fn Shell.finish(mut sh: Shell, status: u8) needs { Host } {
     sh.status = status
     if sh.signal == 13 && !sh.forked_program().is_empty() {
         sh.signal = 0
@@ -104,7 +104,7 @@ pub fn Shell.finish(mut sh: Shell, status: u8) needs { files.Host } {
 }
 
 /// Warns of a locale that an assignment before the command names and the shell lacks.
-priv fn Shell.locale_warning(mut sh: Shell, x: u64, tree: syntax.Tree) needs { files.Host } {
+priv fn Shell.locale_warning(mut sh: Shell, x: u64, tree: syntax.Tree) needs { Host } {
     if x >= sh.execs.len() { return }
     let .Simple(words) = tree.commands[sh.execs[x].cmd].kind else { return }
     if words.is_empty() || !has_byte(tree.raw(tree.word(words, 0)), '=') { return }
@@ -150,7 +150,7 @@ priv fn Shell.after_newline(sh: Shell, f: Frame) -> bool {
 }
 
 /// Whether a script starts with `#!` and another program than a shell.
-priv fn Shell.foreign_script(mut sh: Shell, path: [u8]) -> bool needs { files.Host } {
+priv fn Shell.foreign_script(mut sh: Shell, path: [u8]) -> bool needs { Host } {
     let data = match try sh.read_path(path) { .Ok(d) => d, .Err(_) => return false }
     if !starts(data, "#!") { return false }
     let line = data[2..find_or_end(data, 0, '\n')]
@@ -169,7 +169,7 @@ priv fn Shell.foreign_script(mut sh: Shell, path: [u8]) -> bool needs { files.Ho
 }
 
 /// Runs a command that names a path.
-priv fn Shell.run_path(mut sh: Shell, x: u64, tree: syntax.Tree, argv: [Vec<u8>], shown: [u8]) needs { files.Host } fails { Error } {
+priv fn Shell.run_path(mut sh: Shell, x: u64, tree: syntax.Tree, argv: [Vec<u8>], shown: [u8]) needs { Host } fails { Error } {
     let name = argv[0][..]
     if sh.is_dir(name) {
         sh.report([name, ": Is a directory"])
@@ -191,7 +191,7 @@ priv fn Shell.run_path(mut sh: Shell, x: u64, tree: syntax.Tree, argv: [Vec<u8>]
         copy[0] = base.to_vec()
         sh.program = if sh.bare { [] } else { name.to_vec() }
         sh.bare = false
-        return sh.run_provided(x, base, copy)?
+        return sh.run_provided(x, tree, base, copy)?
     }
     let at: u64 = 0
     while at <= name.len() {
@@ -207,9 +207,9 @@ priv fn Shell.run_path(mut sh: Shell, x: u64, tree: syntax.Tree, argv: [Vec<u8>]
 }
 
 /// Runs one of the shell's own programs.
-priv fn Shell.run_provided(mut sh: Shell, x: u64, name: [u8], argv: [Vec<u8>]) needs { files.Host } fails { Error } {
+priv fn Shell.run_provided(mut sh: Shell, x: u64, tree: syntax.Tree, name: [u8], argv: [Vec<u8>]) needs { Host } fails { Error } {
     if find_runner(name) is .Some(id) {
-        if sh.run_runner(id, argv)? is .Some(status) { sh.finish(status) }
+        if sh.run_runner(id, tree, argv)? is .Some(status) { sh.finish(status) }
         return
     }
     if find_tool(name) is .Some(id) {
@@ -222,7 +222,7 @@ priv fn Shell.run_provided(mut sh: Shell, x: u64, name: [u8], argv: [Vec<u8>]) n
 }
 
 /// Runs a command that is no function and no builtin.
-priv fn Shell.external(mut sh: Shell, x: u64, tree: syntax.Tree, argv: [Vec<u8>]) needs { files.Host } fails { Error } {
+priv fn Shell.external(mut sh: Shell, x: u64, tree: syntax.Tree, argv: [Vec<u8>]) needs { Host } fails { Error } {
     sh.child_ended()
     let name = argv[0][..]
     if name.is_empty() {
@@ -266,14 +266,14 @@ priv fn Shell.external(mut sh: Shell, x: u64, tree: syntax.Tree, argv: [Vec<u8>]
         sh.program = if sh.bare { [] } else { found.path.clone() }
         sh.bare = false
         if find_runner(name) is .Some(_) || find_tool(name) is .Some(_) || find_stream(name) is .Some(_) {
-            return sh.run_provided(x, name, argv)?
+            return sh.run_provided(x, tree, name, argv)?
         }
     }
     if sh.call_host(x, argv, .Missing)? { return }
     sh.not_found(name)
 }
 
-priv fn Shell.not_found(mut sh: Shell, name: [u8]) needs { files.Host } {
+priv fn Shell.not_found(mut sh: Shell, name: [u8]) needs { Host } {
     let shown = if has_control(name) || !std.bytes.is_valid_utf8(name) { ansi_quote(name) } else { name.to_vec() }
     sh.report([shown[..], ": command not found"])
     sh.finish(127)
@@ -299,7 +299,7 @@ pub fn Shell.put_hashed(mut sh: Shell, name: [u8], path: [u8], hits: u32, dot: b
 }
 
 /// The path `hash` keeps for `name`, checked again if it was relative.
-pub fn Shell.hashed_path(mut sh: Shell, name: [u8]) -> Option<Vec<u8>> needs { files.Host } {
+pub fn Shell.hashed_path(mut sh: Shell, name: [u8]) -> Option<Vec<u8>> needs { Host } {
     let at: Option<u64> = .None
     for i in 0..sh.env.hashed.len() { if sh.env.hashed[i].name[..] == name { at = .Some(i); break } }
     let i = at?
@@ -315,7 +315,7 @@ pub fn Shell.hashed_path(mut sh: Shell, name: [u8]) -> Option<Vec<u8>> needs { f
 }
 
 /// Whether `dir` is the working directory.
-pub fn Shell.same_dir(mut sh: Shell, dir: [u8]) -> bool needs { files.Host } {
+pub fn Shell.same_dir(mut sh: Shell, dir: [u8]) -> bool needs { Host } {
     let .Some(here) = sh.real_path(".") else { return false }
     let .Some(there) = sh.real_path(if dir.is_empty() { "." } else { dir }) else { return false }
     here[..] == there[..]
@@ -329,7 +329,7 @@ pub fn Shell.provides(sh: Shell, name: [u8]) -> bool {
 priv fn in_dir(dir: [u8], name: [u8]) -> Vec<u8> { concat([dir, if ends(dir, "/") { "" } else { "/" }, name]) }
 
 /// Every program of this name on PATH.
-pub fn Shell.look_paths(mut sh: Shell, name: [u8]) -> Vec<Vec<u8>> needs { files.Host } {
+pub fn Shell.look_paths(mut sh: Shell, name: [u8]) -> Vec<Vec<u8>> needs { Host } {
     let list: Vec<Vec<u8>> = []
     if has_byte(name, '/') {
         if sh.stat(name) is .Some(st) && !st.directory && st.meta.mode & 73 != 0 { list.push(name.to_vec()) }
@@ -354,7 +354,7 @@ pub fn Shell.look_paths(mut sh: Shell, name: [u8]) -> Vec<Vec<u8>> needs { files
 }
 
 /// The program PATH leads to, or a file without the execute bit if there is no other.
-pub fn Shell.look_path(mut sh: Shell, name: [u8]) -> Option<Found> needs { files.Host } fails { Error } {
+pub fn Shell.look_path(mut sh: Shell, name: [u8]) -> Option<Found> needs { Host } fails { Error } {
     let path: Vec<u8> = if sh.default_path { b"/bin:/usr/bin".to_vec() } else {
         match sh.scalar("PATH") {
             .Some(p) => p.to_vec()
@@ -385,15 +385,15 @@ pub fn Shell.look_path(mut sh: Shell, name: [u8]) -> Option<Found> needs { files
 }
 
 /// The exported variables, in the order of the table.
-pub fn Shell.exported(sh: Shell) -> Vec<Entry2> {
-    let list: Vec<Entry2> = []
+pub fn Shell.exported(sh: Shell) -> Vec<Entry> {
+    let list: Vec<Entry> = []
     for s in 0..sh.env.vars.map.slots() {
         let .Some(i) = sh.env.vars.map.entry_at(s) else { continue }
         let v = sh.env.vars.at(i)
         let name = sh.env.vars.name(i)
         let options = options_var(name)
         if !v.attrs.exported || !(v.kind is .Scalar) || v.attrs.unset && !options { continue }
-        list.push(Entry2 { name: name.to_vec(), value: if options { sh.options_value(name) } else { v.text.clone() } })
+        list.push(Entry { name: name.to_vec(), value: if options { sh.options_value(name) } else { v.text.clone() } })
     }
     list
 }
@@ -403,24 +403,24 @@ fn Shell.options_value(sh: Shell, name: [u8]) -> Vec<u8> {
 }
 
 /// The environment of a program, whose `_` is its path.
-pub fn Shell.program_env(mut sh: Shell) -> Vec<Entry2> {
+pub fn Shell.program_env(mut sh: Shell) -> Vec<Entry> {
     let list = sh.exported()
     let program = std.mem.take(mut sh.program)
     if program.is_empty() { return list }
     list.retain(|e| e.name[..] != b"_")
-    list.push(Entry2 { name: b"_".to_vec(), value: program })
+    list.push(Entry { name: b"_".to_vec(), value: program })
     list
 }
 
 /// Asks the host to run `argv`. Returns false if the run has no host. The command goes on in
 /// `host_answer`, with `refused` if the host has no such command.
-priv fn Shell.call_host(mut sh: Shell, x: u64, argv: [Vec<u8>], move refused: Refused) -> bool needs { files.Host } fails { Error } {
+priv fn Shell.call_host(mut sh: Shell, x: u64, argv: [Vec<u8>], move refused: Refused) -> bool needs { Host } fails { Error } {
     if !sh.k.host { return false }
     let input = sh.input()
     let from: u64 = if input is .Some(i) { sh.k.ins[i].pos } else { 0 }
     let stdin: Vec<u8> = if input is .Some(i) { sh.take_in(i, std.u64.MAX) } else { [] }
     if input is .Some(i) { sh.k.ins[i].pos = from }
-    sh.k.call = .Some(HostCall { argv: argv.to_vec(), cwd: sh.env.cwd.clone(), stdin, env: sh.exported(), memory: sh.memory / 2 })
+    sh.k.call = .Some(HostCall { argv: argv.to_vec(), cwd: sh.env.cwd.clone(), stdin, env: sh.exported(), fuel: sh.k.fuel, memory: sh.memory / 2 })
     sh.execs[x].parked = .Some(Resume { argv: argv.to_vec(), host: .Some(refused) })
     sh.execs[x].phase = 5
     sh.p.state = .Host
@@ -430,8 +430,9 @@ priv fn Shell.call_host(mut sh: Shell, x: u64, argv: [Vec<u8>], move refused: Re
 }
 
 /// Goes on with a command the host answered.
-fn Shell.host_answer(mut sh: Shell, x: u64, tree: syntax.Tree, move r: Resume) needs { files.Host } fails { Error } {
+fn Shell.host_answer(mut sh: Shell, x: u64, tree: syntax.Tree, move r: Resume) needs { Host } fails { Error } {
     let reply = std.mem.take(mut sh.k.reply) ?? HostReply { status: .None }
+    if reply.fuel is .Some(left) { sh.k.fuel = std.num.min(left, sh.k.fuel) }
     let .Some(status) = reply.status else {
         if r.host is .Some(.Script { name, args }) {
             return sh.nested_shell(tree, name, args)?
@@ -445,7 +446,7 @@ fn Shell.host_answer(mut sh: Shell, x: u64, tree: syntax.Tree, move r: Resume) n
 }
 
 /// Runs function `f` with the arguments after its name.
-pub fn Shell.call_function(mut sh: Shell, x: u64, f: Function, argv: [Vec<u8>]) needs { files.Host } fails { Error } {
+pub fn Shell.call_function(mut sh: Shell, x: u64, f: Function, argv: [Vec<u8>]) needs { Host } fails { Error } {
     let merge = sh.execs.len() == x + 1 && sh.execs[x].scoped
     let positional = argv[1..].to_vec()
     let keep_return = (sh.env.options.functrace || f.trace) && !sh.in_debug
@@ -453,7 +454,7 @@ pub fn Shell.call_function(mut sh: Shell, x: u64, f: Function, argv: [Vec<u8>]) 
     let return_trap: Option<Vec<u8>> = if keep_return { .None } else { sh.env.traps.take(TRAP_RETURN) }
     let file = sh.function_file(f)
     let outer = std.mem.replace(mut sh.env.positional, positional)
-    sh.calls.push(Call { positional: outer, name: argv[0].clone(), loops: sh.loops, line: sh.line, file, err_trap, return_trap })
+    sh.calls.push(FunctionCall { positional: outer, name: argv[0].clone(), loops: sh.loops, line: sh.line, file, err_trap, return_trap })
     sh.push(.Call, sh.calls.len() - 1)?
     if merge { sh.env.vars.merge_temp() }
     sh.env.vars.enter()
@@ -474,7 +475,7 @@ fn Shell.function_file(sh: Shell, f: Function) -> Vec<u8> {
     sh.current_file().to_vec()
 }
 
-priv fn Shell.push_exec_kind(mut sh: Shell, f: Function) needs { files.Host } fails { Error } {
+priv fn Shell.push_exec_kind(mut sh: Shell, f: Function) needs { Host } fails { Error } {
     sh.execs.push(Exec { cmd: f.body, repeats: f.repeats, single: f.single })
     sh.push(.Exec, sh.execs.len() - 1)?
 }

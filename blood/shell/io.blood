@@ -3,7 +3,7 @@ namespace shell
 
 /// Writes `bytes` to descriptor `fd`. A write that fails marks its output, and the command that
 /// wrote reports it when it ends.
-pub fn Shell.write(mut sh: Shell, fd: u32, bytes: [u8]) needs { files.Host } fails { Error } {
+pub fn Shell.write(mut sh: Shell, fd: u32, bytes: [u8]) needs { Host } fails { Error } {
     if bytes.is_empty() { return }
     let id = match sh.env.fd(fd) {
         .Out(o) => o
@@ -32,7 +32,7 @@ pub fn Shell.write(mut sh: Shell, fd: u32, bytes: [u8]) needs { files.Host } fai
     }
 }
 
-priv fn Shell.write_file(mut sh: Shell, id: u32, bytes: [u8]) needs { files.Host } fails { Error } {
+priv fn Shell.write_file(mut sh: Shell, id: u32, bytes: [u8]) needs { Host } fails { Error } {
     let path = std.mem.take(mut sh.k.outs[id].path)
     let wrote = if sh.k.outs[id].offset is .Some(at) {
         sh.k.outs[id].offset = .Some(at + bytes.len())
@@ -67,6 +67,19 @@ priv fn Shell.capture(mut sh: Shell, id: u32, bytes: [u8]) fails { Error } {
     sh.k.outs[id].data.push_bytes(bytes)
 }
 
+/// `write` for bytes that the caller owns, which an empty pipe takes without a copy.
+pub fn Shell.write_owned(mut sh: Shell, fd: u32, move bytes: Vec<u8>) needs { Host } fails { Error } {
+    if sh.env.fd(fd) is .Out(o) && !sh.endless && !bytes.is_empty() {
+        let out = sh.k.outs[o]
+        let fits = bytes.len() <= std.num.min(out.limit, OUTPUT_LIMIT)
+        if out.kind is .Capture && out.data.is_empty() && !out.closed && out.stop_count is .None && fits {
+            sh.k.outs[o].data = bytes
+            return
+        }
+    }
+    sh.write(fd, bytes)?
+}
+
 /// How much of a write still reaches a pipe whose `head` stops after `n` lines or bytes, or `None`
 /// while the reader stays. A pipe holds 64 KiB past the 8 KiB blocks the reader took.
 priv fn reader_gone(mut o: Out, n: u64, bytes: [u8]) -> Option<u64> {
@@ -77,11 +90,9 @@ priv fn reader_gone(mut o: Out, n: u64, bytes: [u8]) -> Option<u64> {
         } else if n == 0 {
             o.stop_at = .Some(0)
         } else if !o.stop_bytes {
-            for i in 0..bytes.len() {
-                if bytes[i] != '\n' { continue }
-                o.stop_lines += 1
-                if o.stop_lines == n { o.stop_at = .Some(held + i + 1); break }
-            }
+            let lines = count_of(bytes, '\n')
+            if o.stop_lines + lines >= n { o.stop_at = .Some(held + after_nth(bytes, '\n', n - o.stop_lines)) }
+            o.stop_lines += lines
         }
     }
     let at = o.stop_at?
@@ -101,7 +112,7 @@ priv fn Shell.broke_pipe(mut sh: Shell, id: u32) {
 }
 
 /// Writes at an offset of a file that `>` opened, which another writer may have grown.
-priv fn Shell.write_offset(mut sh: Shell, path: [u8], at: u64, bytes: [u8]) needs { files.Host } fails { Error } {
+priv fn Shell.write_offset(mut sh: Shell, path: [u8], at: u64, bytes: [u8]) needs { Host } fails { Error } {
     let size: u64 = if sh.stat(path) is .Some(st) { st.size } else { 0 }
     if size == at { return sh.file_op(.Append, path, bytes)? }
     let old = sh.read_path(path)?
@@ -113,7 +124,7 @@ priv fn Shell.write_offset(mut sh: Shell, path: [u8], at: u64, bytes: [u8]) need
 }
 
 /// Writes at the read position of a file that `<>` opened.
-priv fn Shell.write_at(mut sh: Shell, o: u32, i: u32, bytes: [u8]) needs { files.Host } fails { Error } {
+priv fn Shell.write_at(mut sh: Shell, o: u32, i: u32, bytes: [u8]) needs { Host } fails { Error } {
     let path = sh.k.outs[o].path.clone()
     let old = try { sh.read_path(path)? } catch { _ => sh.k.ins[i].data.clone() }
     let at = std.num.min(sh.k.ins[i].pos, old.len())
@@ -130,12 +141,12 @@ priv fn Shell.write_at(mut sh: Shell, o: u32, i: u32, bytes: [u8]) needs { files
 }
 
 /// Writes the parts to `fd`.
-pub fn Shell.print(mut sh: Shell, fd: u32, parts: [[u8]]) needs { files.Host } fails { Error } {
+pub fn Shell.print(mut sh: Shell, fd: u32, parts: [[u8]]) needs { Host } fails { Error } {
     sh.write(fd, concat(parts))?
 }
 
 /// Writes a message with bash's prefix: the script's name and the line.
-pub fn Shell.report(mut sh: Shell, parts: [[u8]]) needs { files.Host } {
+pub fn Shell.report(mut sh: Shell, parts: [[u8]]) needs { Host } {
     let text = if sh.env.options.interactive {
         concat([sh.env.arg0[..], ": "])
     } else {
@@ -147,7 +158,7 @@ pub fn Shell.report(mut sh: Shell, parts: [[u8]]) needs { files.Host } {
 }
 
 /// Reports a syntax error of a source of `kind`, as `bash -c` and an interactive `source` name it.
-pub fn Shell.report_syntax(mut sh: Shell, kind: ProgramKind, parts: [[u8]]) needs { files.Host } {
+pub fn Shell.report_syntax(mut sh: Shell, kind: ProgramKind, parts: [[u8]]) needs { Host } {
     let interactive = sh.env.options.interactive
     let sourced = interactive && kind is .Source
     if !sourced && (!(sh.env.mode_c && kind is .Main) || interactive) { return sh.report(parts) }
@@ -164,7 +175,7 @@ priv fn Shell.error_name(sh: Shell) -> [u8] from { sh } {
 }
 
 /// Writes a line to standard error without a prefix.
-pub fn Shell.usage(mut sh: Shell, parts: [[u8]]) needs { files.Host } {
+pub fn Shell.usage(mut sh: Shell, parts: [[u8]]) needs { Host } {
     let text = concat(parts)
     text.push('\n')
     sh.write(2, text) ?? ()
@@ -186,6 +197,53 @@ pub fn Shell.take_input(mut sh: Shell) -> Vec<u8> {
     let own = sh.k.ins[i].pipe && sh.k.ins[i].pipe_id == NO_ID && !sh.k.ins[i].feed && sh.k.ins[i].pos == 0
     if own { return std.mem.take(mut sh.k.ins[i].data) }
     sh.take_in(i, std.u64.MAX)
+}
+
+/// Writes what standard input holds to standard output. Returns whether it held anything.
+pub fn Shell.copy_input(mut sh: Shell) -> bool needs { Host } fails { Error } {
+    let .Some(i) = sh.input() else { return false }
+    let n = sh.in_rest(i).len()
+    if sh.k.ins[i].pipe_id == NO_ID {
+        let data = sh.take_input()
+        sh.write_owned(1, data)?
+    } else {
+        sh.pass_input(n)?
+    }
+    n > 0
+}
+
+/// Writes the next `n` bytes of standard input, which holds them, to standard output. A pipe lends
+/// its bytes for the write, so they move from one pipe to the next with one copy.
+pub fn Shell.pass_input(mut sh: Shell, n: u64) needs { Host } fails { Error } {
+    let .Some(i) = sh.input() else { return }
+    let pipe = sh.k.ins[i].pipe_id
+    if pipe != NO_ID && sh.env.fd(1) is .Out(to) {
+        let from = sh.k.pipes[pipe].out
+        if to != from {
+            let held = std.mem.take(mut sh.k.outs[from].data)
+            let at = std.num.min(sh.k.ins[i].pos, held.len())
+            sh.k.ins[i].pos = at + n
+            let wrote = try sh.write(1, held[at..at + n])
+            sh.k.outs[from].data = held
+            if wrote is .Err(e) { fail e }
+            return
+        }
+    }
+    let data = sh.take_in(i, n)
+    sh.write_owned(1, data)?
+}
+
+/// Reads the next `n` bytes of standard input, which holds them, without a use for them.
+pub fn Shell.skip_input(mut sh: Shell, n: u64) {
+    if sh.input() is .Some(i) {
+        assert n <= sh.in_rest(i).len()
+        sh.k.ins[i].pos += n
+    }
+}
+
+/// What standard input holds and no command read yet.
+pub fn Shell.held_input(sh: Shell) -> [u8] from { sh } {
+    match sh.input() { .Some(i) => sh.in_rest(i), .None => "" }
 }
 
 /// Reads at most `n` bytes of standard input.

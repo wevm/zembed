@@ -11,7 +11,7 @@ pub enum Need { All, Parent, Nothing }
 pub fn is_link(mode: u32) -> bool { mode & files.MODE_TYPE == files.MODE_LINK }
 
 /// The physical path of `path` from the working directory, with links followed if `follow`.
-pub fn Shell.canonical(mut sh: Shell, path: [u8], need: Need, follow: bool) -> Vec<u8> needs { files.Host } fails { Error } {
+pub fn Shell.canonical(mut sh: Shell, path: [u8], need: Need, follow: bool) -> Vec<u8> needs { Host } fails { Error } {
     let full = if !path.is_empty() && path[0] == '/' { path.to_vec() } else {
         concat([match sh.env.phys { .Some(p) => p[..], .None => sh.env.cwd[..] }, "/", path])
     }
@@ -65,6 +65,6 @@ priv fn push_parts(mut rest: Vec<Vec<u8>>, path: [u8]) {
 }
 
 /// The physical path of something that exists.
-pub fn Shell.real_path(mut sh: Shell, path: [u8]) -> Option<Vec<u8>> needs { files.Host } {
+pub fn Shell.real_path(mut sh: Shell, path: [u8]) -> Option<Vec<u8>> needs { Host } {
     match try sh.canonical(path, .All, true) { .Ok(p) => .Some(p), .Err(_) => .None }
 }

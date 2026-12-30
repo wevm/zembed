@@ -1,4 +1,386 @@
-// A stub of src/shell/rg.zig at 6818f0cd, which has yet to be ported.
+// The `rg` command, as ripgrep 15.2.0 behaves where its output is no terminal. Ports the options and
+// the run of src/shell/rg.zig at 6818f0cd.
+//
+// `rg_search.blood` finds the files and searches them in path order, and `rg_json.blood` writes the
+// messages of `--json`. A Rust regex becomes the shell's own, so a match is the longest one where
+// ripgrep takes the first alternative.
 namespace shell.cmd.rg
 
-pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } { shell.not_ported(mut sh, argv)? }
+@derive(Copy, Eq)
+enum Case { Exact, Fold, Smart }
+
+struct Glob { text: Vec<u8>, fold: bool }
+
+struct Options {
+    patterns: Vec<Vec<u8>> = []
+    pattern_given: bool = false
+    paths: Vec<Vec<u8>> = []
+    case: Case = .Exact
+    fixed: bool = false
+    word: bool = false
+    line: bool = false
+    invert: bool = false
+    count: bool = false
+    count_matches: bool = false
+    list: bool = false
+    without: bool = false
+    only: bool = false
+    replace: Option<Vec<u8>> = Option.None
+    max_count: Option<u64> = Option.None
+    before: u32 = 0
+    after: u32 = 0
+    number: Option<bool> = Option.None
+    filename: Option<bool> = Option.None
+    heading: bool = false
+    column: bool = false
+    vimgrep: bool = false
+    nul: bool = false
+    quiet: bool = false
+    no_messages: bool = false
+    files: bool = false
+    reverse: bool = false
+    unrestricted: u32 = 0
+    globs: Vec<Glob> = []
+    select: Vec<Vec<u8>> = []
+    negate: Vec<Vec<u8>> = []
+    added: Vec<Vec<u8>> = []
+    multiline: bool = false
+    dotall: bool = false
+    text: bool = false
+    binary: bool = false
+    trim: bool = false
+    max_columns: Option<u64> = Option.None
+    preview: bool = false
+    passthru: bool = false
+    nul_data: bool = false
+    color: bool = false
+    /// The color of a match, as the code after `3`.
+    match_color: u8 = '1'
+    type_list: bool = false
+    separator: Vec<u8> = []
+    json: bool = false
+    walk: shell.walk.Options = shell.walk.Options { own: ".rgignore" }
+}
+
+/// Why the options end the command: with this status, after what it printed.
+struct Stop { status: u8 }
+
+fn complain(mut sh: shell.Shell, parts: [[u8]]) needs { shell.Host } { sh.usage(["rg: ", shell.concat(parts)[..]]) }
+
+priv fn wrong(mut sh: shell.Shell, parts: [[u8]]) -> Option<Stop> needs { shell.Host } {
+    complain(mut sh, parts)
+    .Some(Stop { status: 2 })
+}
+
+/// Applies an option without a value. Returns false for an unknown one.
+priv fn set_flag(mut o: Options, name: [u8]) -> bool {
+    if name == b"fixed-strings" { o.fixed = true } else if name == b"word-regexp" { o.word = true } else if name == b"line-regexp" { o.line = true } else if name == b"invert-match" {
+        o.invert = true
+    } else if name == b"count-matches" { o.count_matches = true } else if name == b"files-with-matches" { o.list = true } else if name == b"files-without-match" {
+        o.without = true
+    } else if name == b"only-matching" { o.only = true } else if name == b"heading" || name == b"no-heading" { o.heading = name[0] == 'h' } else if name == b"vimgrep" {
+        o.vimgrep = true
+    } else if name == b"null" { o.nul = true } else if name == b"quiet" { o.quiet = true } else if name == b"no-messages" { o.no_messages = true } else if name == b"files" {
+        o.files = true
+    } else if name == b"multiline" { o.multiline = true } else if name == b"multiline-dotall" { o.dotall = true } else if name == b"text" { o.text = true } else if name == b"binary" {
+        o.binary = true
+    } else if name == b"trim" { o.trim = true } else if name == b"max-columns-preview" { o.preview = true } else if name == b"passthru" { o.passthru = true } else if name == b"null-data" {
+        o.nul_data = true
+    } else if name == b"type-list" { o.type_list = true } else if name == b"count" { o.count = true } else if name == b"json" { o.json = true } else if name == b"ignore-case" {
+        o.case = .Fold
+    } else if name == b"case-sensitive" { o.case = .Exact } else if name == b"smart-case" { o.case = .Smart } else if name == b"line-number" { o.number = .Some(true) } else if name == b"no-line-number" {
+        o.number = .Some(false)
+    } else if name == b"with-filename" { o.filename = .Some(true) } else if name == b"no-filename" { o.filename = .Some(false) } else if name == b"column" { o.column = true } else {
+        return set_walk_flag(mut o, name)
+    }
+    true
+}
+
+priv fn set_walk_flag(mut o: Options, name: [u8]) -> bool {
+    if name == b"hidden" || name == b"no-hidden" { o.walk.hidden = name[0] == 'h' } else if name == b"no-ignore" { ignore_nothing(mut o) } else if name == b"no-ignore-vcs" {
+        o.walk.vcs = false
+    } else if name == b"no-ignore-dot" { o.walk.dot = false } else if name == b"no-ignore-parent" { o.walk.parent = false } else if name == b"no-require-git" {
+        o.walk.require_git = false
+    } else if name == b"unrestricted" {
+        o.unrestricted += 1
+        match o.unrestricted { 1 => ignore_nothing(mut o), 2 => { o.walk.hidden = true }, _ => { o.binary = true } }
+    } else if name == b"pretty" {
+        o.color = true
+        o.heading = true
+        o.number = .Some(true)
+    } else if name == b"follow" || name == b"no-follow" { o.walk.follow = name[0] == 'f' } else {
+        return shell.among(name, ["no-config", "line-buffered", "block-buffered", "pcre2", "no-pcre2", "crlf", "search-zip", "mmap", "no-mmap"])
+    }
+    true
+}
+
+priv fn ignore_nothing(mut o: Options) {
+    o.walk.vcs = false
+    o.walk.dot = false
+    o.walk.parent = false
+}
+
+/// The long name of an option's letter. Those of the second list take a value.
+priv fn long_name(c: u8) -> [u8] {
+    match c {
+        'a' => "text"
+        'i' => "ignore-case"
+        'I' => "no-filename"
+        's' => "case-sensitive"
+        'S' => "smart-case"
+        'F' => "fixed-strings"
+        'w' => "word-regexp"
+        'x' => "line-regexp"
+        'v' => "invert-match"
+        'c' => "count"
+        'l' => "files-with-matches"
+        'o' => "only-matching"
+        'n' => "line-number"
+        'N' => "no-line-number"
+        'H' => "with-filename"
+        'q' => "quiet"
+        'L' => "follow"
+        'U' => "multiline"
+        '0' => "null"
+        'p' => "pretty"
+        'u' => "unrestricted"
+        '.' => "hidden"
+        'z' => "search-zip"
+        'e' => "regexp"
+        'f' => "file"
+        'g' => "glob"
+        't' => "type"
+        'T' => "type-not"
+        'C' => "context"
+        'A' => "after-context"
+        'B' => "before-context"
+        'm' => "max-count"
+        'r' => "replace"
+        'j' => "threads"
+        'M' => "max-columns"
+        'E' => "encoding"
+        'd' => "max-depth"
+        _ => ""
+    }
+}
+
+priv fn takes_value(name: [u8]) -> bool {
+    shell.among(name, [
+        "regexp", "file", "glob", "iglob", "type", "type-not", "type-add", "replace", "context", "after-context", "before-context"
+        "max-count", "max-columns", "max-depth", "threads", "sort", "sortr", "color", "colors", "encoding", "context-separator"
+        "max-filesize", "engine", "path-separator"
+    ])
+}
+
+/// Applies an option with a value. Returns what ends the command.
+priv fn set_value(mut sh: shell.Shell, mut o: Options, name: [u8], v: [u8]) -> Option<Stop> needs { shell.Host } {
+    if name == b"regexp" {
+        o.patterns.push(v.to_vec())
+        o.pattern_given = true
+    } else if name == b"file" {
+        let data: Vec<u8> = []
+        if v == b"-" { data = sh.take_input() } else {
+            let .Ok(d) = try sh.read_path(v) else { return wrong(mut sh, [v, ": No such file or directory (os error 2)"]) }
+            data = d
+        }
+        let list = shell.split(data, '\n')
+        // A newline at the end starts no pattern.
+        let n = list.len()
+        if n > 0 && list[n - 1].is_empty() { n -= 1 }
+        for p in list[..n] { o.patterns.push(p.clone()) }
+        o.pattern_given = true
+    } else if name == b"glob" || name == b"iglob" { o.globs.push(Glob { text: v.to_vec(), fold: name[0] == 'i' }) } else if name == b"type" {
+        o.select.push(v.to_vec())
+    } else if name == b"type-not" { o.negate.push(v.to_vec()) } else if name == b"type-add" { o.added.push(v.to_vec()) } else if name == b"replace" {
+        o.replace = .Some(v.to_vec())
+    } else if name == b"context-separator" { o.separator = v.to_vec() } else if name == b"colors" {
+        let names: [[u8]; 6] = ["red", "green", "yellow", "blue", "magenta", "cyan"]
+        if shell.starts(v, "match:fg:") { for k in 0u64..6 { if names[k] == v[9..] { o.match_color = b"123456"[k] } } }
+    } else if name == b"color" { o.color = v == b"always" || v == b"ansi" } else if name == b"sort" || name == b"sortr" { o.reverse = name.len() == 5 && v != b"none" } else {
+        return set_number(mut sh, mut o, name, v)
+    }
+    .None
+}
+
+priv fn set_number(mut sh: shell.Shell, mut o: Options, name: [u8], v: [u8]) -> Option<Stop> needs { shell.Host } {
+    if shell.among(name, ["threads", "encoding", "max-filesize", "engine", "path-separator"]) { return .None }
+    let .Some(n) = shell.parse_u64(v) else { return wrong(mut sh, ["invalid value '", v, "' for flag ", name]) }
+    let small = std.num.min(n, 0xffffffff).to_u32()
+    if name == b"context" { o.before = small; o.after = small } else if name == b"after-context" { o.after = small } else if name == b"before-context" { o.before = small } else if name == b"max-count" {
+        o.max_count = .Some(n)
+    } else if name == b"max-columns" { o.max_columns = .Some(n) } else { o.walk.max_depth = .Some(small) }
+    .None
+}
+
+/// Reads the options and operands.
+priv fn parse(mut sh: shell.Shell, argv: [Vec<u8>], mut o: Options) -> Option<Stop> needs { shell.Host } fails { shell.Error } {
+    let operands: Vec<Vec<u8>> = []
+    let i: u64 = 0
+    let ended = false
+    while i < argv.len() {
+        let arg = argv[i][..]
+        i += 1
+        if ended || arg.len() < 2 || arg[0] != '-' { operands.push(arg.to_vec()); continue }
+        if arg == b"--" { ended = true; continue }
+        let stop = if arg[1] == '-' { long(mut sh, mut o, argv, mut i)? } else { letters(mut sh, mut o, argv, mut i)? }
+        if stop is .Some(_) { return stop }
+    }
+    let first: u64 = 0
+    if !o.type_list && !o.files && !o.pattern_given {
+        if operands.is_empty() { return wrong(mut sh, ["ripgrep requires at least one pattern to execute a search"]) }
+        o.patterns.push(operands[0].clone())
+        first = 1
+    }
+    o.paths = operands[first..].to_vec()
+    .None
+}
+
+/// Reads the long option before `i`.
+priv fn long(mut sh: shell.Shell, mut o: Options, argv: [Vec<u8>], mut i: u64) -> Option<Stop> needs { shell.Host } fails { shell.Error } {
+    let f = shell.long_flag(argv[i - 1])
+    let name = f.name[..]
+    if name == b"version" { sh.write(1, "ripgrep 15.2.0\n\nfeatures:+pcre2\n")?; return .Some(Stop { status: 0 }) }
+    if name == b"help" { shell.texts.write(mut sh, shell.texts.RG_LONG)?; return .Some(Stop { status: 0 }) }
+    if !takes_value(name) {
+        if f.value is .None && set_flag(mut o, name) { return .None }
+        return wrong(mut sh, ["unrecognized flag --", name])
+    }
+    if f.value is .Some(v) { return set_value(mut sh, mut o, name, v) }
+    if i >= argv.len() { return wrong(mut sh, ["missing value for flag --", name, ": missing argument for option '--", name, "'"]) }
+    i += 1
+    set_value(mut sh, mut o, name, argv[i - 1])
+}
+
+/// Reads the letters of the word before `i`.
+priv fn letters(mut sh: shell.Shell, mut o: Options, argv: [Vec<u8>], mut i: u64) -> Option<Stop> needs { shell.Host } fails { shell.Error } {
+    let arg = argv[i - 1][..]
+    for k in 1..arg.len() {
+        let c = arg[k]
+        if c == 'h' { shell.texts.write(mut sh, shell.texts.RG_SHORT)?; return .Some(Stop { status: 0 }) }
+        if c == 'V' { sh.write(1, "ripgrep 15.2.0\n")?; return .Some(Stop { status: 0 }) }
+        let name = long_name(c)
+        if name.is_empty() { return wrong(mut sh, ["unrecognized flag -", [c][..]]) }
+        if !takes_value(name) { let _ = set_flag(mut o, name); continue }
+        if k + 1 < arg.len() { return set_value(mut sh, mut o, name, arg[k + 1..]) }
+        if i >= argv.len() { return wrong(mut sh, ["missing value for flag -", [c][..], ": missing argument for option '-", [c][..], "'"]) }
+        i += 1
+        return set_value(mut sh, mut o, name, argv[i - 1])
+    }
+    .None
+}
+
+/// The arguments after those of the file RIPGREP_CONFIG_PATH names.
+priv fn configured(mut sh: shell.Shell, argv: [Vec<u8>]) -> Vec<Vec<u8>> needs { shell.Host } {
+    for arg in argv { if arg[..] == b"--no-config" { return argv.to_vec() } }
+    let path = sh.scalar_or("RIPGREP_CONFIG_PATH", "")
+    if path.is_empty() { return argv.to_vec() }
+    let .Ok(text) = try sh.read_path(path) else {
+        complain(mut sh, ["failed to read the file specified in RIPGREP_CONFIG_PATH: ", path[..], ": No such file or directory (os error 2)"])
+        return argv.to_vec()
+    }
+    let list: Vec<Vec<u8>> = []
+    for raw in shell.words_of(text, '\n') {
+        let line = shell.trim(raw, " \t\r")
+        if !line.is_empty() && line[0] != '#' { list.push(line.to_vec()) }
+    }
+    for arg in argv { list.push(arg.clone()) }
+    list
+}
+
+/// The compiled search: the expression, and the groups of the pattern with their numbers in it.
+struct Search { re: shell.regex.Regex, groups: Vec<(u64, Option<Vec<u8>>)> = [] }
+
+/// Compiles the patterns into one expression. Returns `None` after a message.
+priv fn compile(mut sh: shell.Shell, o: Options) -> Option<Search> needs { shell.Host } {
+    let t = shell.perl.Translator { multiline: o.multiline, dotall: o.dotall }
+    let upper = false
+    for k in 0..o.patterns.len() {
+        let p = o.patterns[k][..]
+        upper = upper || shell.cmd.fd.has_upper(p)
+        t.out.push_str(if k > 0 { "|(" } else { "(" })
+        t.groups.push(shell.perl.Group { capturing: false })
+        if o.line { t.out.push('^') }
+        if o.word {
+            t.out.push_str("\\b(")
+            t.groups.push(shell.perl.Group { capturing: false })
+        }
+        let text: Vec<u8> = []
+        if o.fixed { for c in p { shell.walk.push_literal(mut text, c) } } else { text.push_bytes(p) }
+        if t.add(text) is .Some(f) { report_pattern(mut sh, text, f); return .None }
+        if o.word { t.out.push_str(")\\b") }
+        t.out.push_str(if o.line { "$$)" } else { ")" })
+    }
+    if o.patterns.is_empty() { t.out.push_str("()") }
+    let fold = t.fold || match o.case { .Exact => false, .Fold => true, .Smart => !upper }
+    let .Ok(re) = try shell.regex.compile(t.out, fold) else {
+        complain(mut sh, ["regex parse error:\n    ", o.patterns[0][..], "\nerror: unsupported"])
+        return .None
+    }
+    let s = Search { re }
+    for g in 0..t.groups.len() { if t.groups[g].capturing { s.groups.push((g + 1, t.groups[g].name.clone())) } }
+    .Some(s)
+}
+
+/// Prints what is wrong with a pattern, with carets under the place.
+priv fn report_pattern(mut sh: shell.Shell, p: [u8], f: shell.perl.Fault) needs { shell.Host } {
+    if f.message == b"\\n" {
+        sh.usage([
+            "rg: the literal \"\\n\" is not allowed in a regex\n\nConsider enabling multiline mode with the --multiline flag (or -U for short).\nWhen multiline mode is enabled, new line characters can be matched."
+        ])
+        return
+    }
+    let shown = shell.concat(["(?:", p, ")"])
+    let start = f.start
+    let end = f.end
+    if end == 0 {
+        // The first group that stays open.
+        let open: Vec<u64> = []
+        let k: u64 = 0
+        while k < shown.len() {
+            match shown[k] { '\\' => { k += 1 }, '(' => open.push(k), ')' => { let _ = open.try_pop() }, _ => {} }
+            k += 1
+        }
+        start = if open.is_empty() { 0 } else { open[0] }
+        end = start + 1
+    }
+    let carets: Vec<u8> = []
+    for _ in 0..start { carets.push(' ') }
+    for _ in start..std.num.max(end, start + 1) { carets.push('^') }
+    complain(mut sh, ["regex parse error:\n    ", shown[..], "\n    ", carets[..], "\nerror: ", f.message])
+}
+
+pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error } {
+    let o = Options { separator: b"--".to_vec() }
+    let args = configured(mut sh, argv[1..])
+    if parse(mut sh, args, mut o)? is .Some(stop) { return stop.status }
+    let r = Run {}
+    if o.type_list {
+        for t in shell.texts.TYPES { r.out.push_bytes(t); r.out.push('\n') }
+        let _ = r.flush(mut sh)
+        return 0
+    }
+    let .Some(rules) = parse_rules(mut sh, o) else { return 2 }
+    let compiled: Option<Search> = .None
+    if !o.files {
+        compiled = compile(mut sh, o)
+        if compiled is .None { return 2 }
+    }
+    let targets = r.targets(mut sh, o, rules)?
+    let .Some(s) = compiled else {
+        for t in targets { r.out.push_bytes(t.shown); r.out.push(if o.nul { 0 } else { '\n' }) }
+        let _ = r.flush(mut sh)
+        return if r.failed { 2 } else if targets.is_empty() { 1 } else { 0 }
+    }
+    for t in targets {
+        if !r.search(mut sh, o, s, t)? { return 0 }
+        if o.quiet && r.found { return 0 }
+        if !r.flush(mut sh) { return 0 }
+    }
+    if o.json { r.push_summary() }
+    let _ = r.flush(mut sh)
+    if r.searched == 0 && !r.failed && o.paths.is_empty() {
+        sh.usage(["rg: No files were searched, which means ripgrep probably applied a filter you didn't expect.\nRunning with --debug will show why files are being skipped."])
+        return 2
+    }
+    if r.failed { 2 } else if r.found { 0 } else { 1 }
+}

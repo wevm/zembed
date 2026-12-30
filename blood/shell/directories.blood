@@ -2,7 +2,7 @@
 namespace shell
 
 /// Moves the shell to `resolved`, a path of the volume.
-pub fn Shell.set_pwd(mut sh: Shell, resolved: [u8]) needs { files.Host } fails { Error } {
+pub fn Shell.set_pwd(mut sh: Shell, resolved: [u8]) needs { Host } fails { Error } {
     let dir = sh.logical(resolved)
     let old = std.mem.replace(mut sh.env.cwd, dir.clone())
     sh.env.phys = .None
@@ -11,14 +11,14 @@ pub fn Shell.set_pwd(mut sh: Shell, resolved: [u8]) needs { files.Host } fails {
 }
 
 /// Reads `-L` and `-P`. Returns the index of the first operand.
-priv fn Shell.link_options(mut sh: Shell, argv: [Vec<u8>], mut physical: bool, usage: [u8]) -> Option<u64> needs { files.Host } {
+priv fn Shell.link_options(mut sh: Shell, argv: [Vec<u8>], mut physical: bool, usage: [u8]) -> Option<u64> needs { Host } {
     let l = sh.letters(argv, "LPe@", usage)?
     for c in l.seen { if c == 'L' { physical = false } else if c == 'P' { physical = true } }
     .Some(l.at)
 }
 
 /// Whether each `..` of `dir` follows a directory.
-priv fn Shell.dots_valid(mut sh: Shell, dir: [u8]) -> bool needs { files.Host } {
+priv fn Shell.dots_valid(mut sh: Shell, dir: [u8]) -> bool needs { Host } {
     let at: u64 = 0
     while find_text(dir, at, "..") is .Some(k) {
         at = k + 2
@@ -28,7 +28,7 @@ priv fn Shell.dots_valid(mut sh: Shell, dir: [u8]) -> bool needs { files.Host } 
     true
 }
 
-pub fn Shell.builtin_cd(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { Error } {
+pub fn Shell.builtin_cd(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { Host } fails { Error } {
     if sh.env.options.restricted {
         sh.fault("cd", ["restricted"])
         return .Some(1)
@@ -71,7 +71,7 @@ pub fn Shell.builtin_cd(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Op
 /// A directory found through CDPATH, and whether `cd` prints it.
 struct CdFound { dir: Vec<u8>, shown: bool }
 
-priv fn Shell.cd_path(mut sh: Shell, dir: [u8]) -> Option<CdFound> needs { files.Host } {
+priv fn Shell.cd_path(mut sh: Shell, dir: [u8]) -> Option<CdFound> needs { Host } {
     let list = sh.scalar("CDPATH")?.to_vec()
     let dots = dir == b"." || dir == b".." || starts(dir, "./") || starts(dir, "../")
     if dir[0] == '/' || dots || list.is_empty() { return .None }
@@ -86,13 +86,13 @@ priv fn Shell.cd_path(mut sh: Shell, dir: [u8]) -> Option<CdFound> needs { files
     .None
 }
 
-pub fn Shell.builtin_pwd(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { Error } {
+pub fn Shell.builtin_pwd(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { Host } fails { Error } {
     let physical = sh.env.options.physical
     if sh.link_options(argv, mut physical, "[-LP]") is .None { return .Some(2) }
     .Some(sh.print_pwd(physical)?)
 }
 
-priv fn Shell.print_pwd(mut sh: Shell, physical: bool) -> u8 needs { files.Host } fails { Error } {
+priv fn Shell.print_pwd(mut sh: Shell, physical: bool) -> u8 needs { Host } fails { Error } {
     let cwd = sh.env.cwd.clone()
     if physical {
         let .Some(p) = sh.real_path(".") else {
@@ -106,7 +106,7 @@ priv fn Shell.print_pwd(mut sh: Shell, physical: bool) -> u8 needs { files.Host 
 }
 
 /// The program /bin/pwd, which reads the directory from the volume unless `-L` asks for `$PWD`.
-pub fn Shell.pwd_tool(mut sh: Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { Error } {
+pub fn Shell.pwd_tool(mut sh: Shell, argv: [Vec<u8>]) -> u8 needs { Host } fails { Error } {
     let physical = true
     if sh.link_options(argv, mut physical, "[-LP]") is .None { return 2 }
     sh.print_pwd(physical)?

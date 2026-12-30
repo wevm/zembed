@@ -1,4 +1,356 @@
-// A stub of src/shell/tr.zig at 6818f0cd, which has yet to be ported.
+// Ports src/shell/tr.zig at 6818f0cd: `tr` of GNU coreutils 9.4, on characters as macOS has it.
 namespace shell.cmd.tr
 
-pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } { shell.not_ported(mut sh, argv)? }
+/// A byte outside UTF-8 is a character of its own past the last scalar value.
+const RAW_BASE: u32 = 0x110000
+const MAX_SET: u64 = 1 << 16
+
+struct Options { complement: bool = false, delete: bool = false, squeeze: bool = false, truncate: bool = false, operands: Vec<Vec<u8>> = [] }
+
+/// The characters of a set in order. `fill` is where `[c*]` pads the second set with `fill_char`.
+struct Set { items: Vec<u32> = [], fill: Option<u64> = Option.None, fill_char: u32 = 0 }
+
+/// A map from characters to characters.
+struct Table { fast: [Option<u32>; 256], keys: Vec<u32> = [], values: Vec<u32> = [] }
+
+priv fn table() -> Table { Table { fast: [Option.None; 256] } }
+
+priv fn Table.put(mut t: Table, key: u32, value: u32) {
+    if key < 256 { t.fast[key] = .Some(value); return }
+    for i in 0..t.keys.len() { if t.keys[i] == key { t.values[i] = value; return } }
+    t.keys.push(key)
+    t.values.push(value)
+}
+
+priv fn Table.at(t: Table, key: u32) -> Option<u32> {
+    if key < 256 { return t.fast[key] }
+    for i in 0..t.keys.len() { if t.keys[i] == key { return .Some(t.values[i]) } }
+    .None
+}
+
+priv fn Table.has(t: Table, key: u32) -> bool { t.at(key) is .Some(_) }
+
+/// Whether the map has only ASCII keys.
+priv fn Table.ascii(t: Table) -> bool {
+    for c in 128u64..256 { if t.fast[c] is .Some(_) { return false } }
+    t.keys.is_empty()
+}
+
+priv fn members(items: [u32]) -> Table {
+    let t = table()
+    for c in items { t.put(c, 1) }
+    t
+}
+
+priv fn complain(mut sh: shell.Shell, parts: [[u8]]) needs { shell.Host } { sh.usage(["tr: ", shell.concat(parts)[..]]) }
+
+priv fn parse(mut sh: shell.Shell, argv: [Vec<u8>], mut o: Options) -> Option<u8> needs { shell.Host } {
+    let longs: [[u8]; 4] = [b"--complement", b"--delete", b"--squeeze-repeats", b"--truncate-set1"]
+    let operands = false
+    for arg in argv[1..] {
+        if operands || arg.len() < 2 || arg[0] != '-' {
+            o.operands.push(arg.clone())
+            operands = true
+            continue
+        }
+        if arg[..] == b"--" { operands = true; continue }
+        let cluster = arg[1..].to_vec()
+        if arg[1] == '-' {
+            cluster.clear()
+            for k in 0u64..4 { if longs[k] == arg[..] { cluster.push(b"cdst"[k]) } }
+            if cluster.is_empty() { return .Some(sh.try_help("tr", ["unrecognized option '", arg[..], "'"], 1)) }
+        }
+        for c in cluster {
+            match c {
+                'c' | 'C' => { o.complement = true }
+                'd' => { o.delete = true }
+                's' => { o.squeeze = true }
+                't' => { o.truncate = true }
+                _ => return .Some(sh.try_help("tr", ["invalid option -- '", [c][..], "'"], 1))
+            }
+        }
+    }
+    operand_error(mut sh, o)
+}
+
+priv fn operand_error(mut sh: shell.Shell, o: Options) -> Option<u8> needs { shell.Host } {
+    let n = o.operands.len()
+    if n == 0 { return .Some(sh.try_help("tr", ["missing operand"], 1)) }
+    let two = !(o.delete && !o.squeeze) && !(o.squeeze && !o.delete && n == 1)
+    if n == 1 && two {
+        let why: [u8] = if o.delete { "deleting and squeezing repeats" } else { "translating" }
+        return .Some(sh.try_help("tr", [
+            "missing operand after \u{2018}", o.operands[0][..], "\u{2019}\nTwo strings must be given when ", why, "."
+        ], 1))
+    }
+    let most: u64 = if o.delete && !o.squeeze { 1 } else { 2 }
+    if n <= most { return .None }
+    let why: [u8] = if most == 1 { "\nOnly one string may be given when deleting without squeezing repeats." } else { "" }
+    .Some(sh.try_help("tr", ["extra operand \u{2018}", o.operands[most][..], "\u{2019}", why], 1))
+}
+
+/// The character at `i`, which moves past it: a valid sequence, or one byte.
+priv fn unit(s: [u8], mut i: u64) -> u32 {
+    let c = s[i]
+    let n = shell.char_len(s, i)
+    i += n
+    if n > 1 { return shell.decode_utf8(s[i - n..i]) ?? 0 }
+    if c < 128 { c.to_u32() } else { RAW_BASE + c.to_u32() }
+}
+
+/// The character at `i` of a set, where a backslash escapes.
+priv fn decode(s: [u8], mut i: u64) -> u32 {
+    if s[i] != '\\' || i + 1 >= s.len() { return unit(s, mut i) }
+    i += 1
+    let e = s[i]
+    if e >= '0' && e <= '7' {
+        let v: u32 = 0
+        let k: u32 = 0
+        while k < 3 && i < s.len() && s[i] >= '0' && s[i] <= '7' {
+            v = v * 8 + (s[i] - '0').to_u32()
+            i += 1
+            k += 1
+        }
+        return v & 0xff
+    }
+    i += 1
+    match e { 'a' => 7, 'b' => 8, 'f' => 12, 'n' => 10, 'r' => 13, 't' => 9, 'v' => 11, _ => e.to_u32() }
+}
+
+/// Whether `c` is in the class `name`, or `None` for an unknown one.
+priv fn in_class(name: [u8], c: u8) -> Option<bool> {
+    let print = shell.is_print(c)
+    if name == b"alnum" { return .Some(shell.is_alnum(c)) }
+    if name == b"alpha" { return .Some(shell.is_alpha(c)) }
+    if name == b"blank" { return .Some(c == ' ' || c == '\t') }
+    if name == b"cntrl" { return .Some(!print) }
+    if name == b"digit" { return .Some(shell.is_digit(c)) }
+    if name == b"graph" { return .Some(print && c != ' ') }
+    if name == b"lower" { return .Some(shell.is_lower(c)) }
+    if name == b"print" { return .Some(print) }
+    if name == b"punct" { return .Some(print && !shell.is_alnum(c) && c != ' ') }
+    if name == b"space" { return .Some(shell.is_space(c)) }
+    if name == b"upper" { return .Some(shell.is_upper(c)) }
+    if name == b"xdigit" { return .Some(shell.is_digit(c) || shell.is_alpha(c) && shell.to_lower(c) <= 'f') }
+    .None
+}
+
+/// Reads `[:class:]`, `[=c=]` or `[c*n]` at `i`. False if the bracket is an ordinary character,
+/// and `None` after a message.
+priv fn bracket(mut sh: shell.Shell, s: [u8], mut i: u64, mut set: Set, second: bool) -> Option<bool> needs { shell.Host } fails { shell.Error } {
+    let at = i
+    if at + 1 >= s.len() { return .Some(false) }
+    let kind = s[at + 1]
+    if kind == ':' || kind == '=' {
+        let .Some(end) = shell.find_text(s, at + 2, [kind, ']']) else { return .Some(false) }
+        let inner = s[at + 2..end]
+        if kind == '=' {
+            if inner.is_empty() { return .Some(false) }
+            let k: u64 = 0
+            set.items.push(decode(inner, mut k))
+        } else {
+            if in_class(inner, 'a') is .None {
+                complain(mut sh, ["invalid character class \u{2018}", inner, "\u{2019}"])
+                return .None
+            }
+            for c in 0u8..128 { if in_class(inner, c) ?? false { set.items.push(c.to_u32()) } }
+        }
+        i = end + 2
+        return .Some(true)
+    }
+    let k = at + 1
+    let c = decode(s, mut k)
+    if k >= s.len() || s[k] != '*' { return .Some(false) }
+    let .Some(close) = shell.index_from(s, k, ']') else { return .Some(false) }
+    let digits = s[k + 1..close]
+    for d in digits { if !shell.is_digit(d) { return .Some(false) } }
+    let count: u64 = 0
+    if !digits.is_empty() {
+        let .Some(n) = shell.parse_u64_base(digits, if digits[0] == '0' { 8 } else { 10 }) else { return .Some(false) }
+        if n > 0xffffffff { return .Some(false) }
+        count = n
+    }
+    if count == 0 {
+        if !second {
+            complain(mut sh, ["the [c*] repeat construct may not appear in string1"])
+            return .None
+        }
+        set.fill = .Some(set.items.len())
+        set.fill_char = c
+    } else {
+        if count > MAX_SET { fail .Limit }
+        for _ in 0..count { set.items.push(c) }
+    }
+    i = close + 1
+    .Some(true)
+}
+
+/// Reads a set. `None` after a message.
+priv fn expand(mut sh: shell.Shell, s: [u8], second: bool) -> Option<Set> needs { shell.Host } fails { shell.Error } {
+    let set = Set {}
+    let i: u64 = 0
+    while i < s.len() {
+        if set.items.len() > MAX_SET { fail .Limit }
+        if s[i] == '[' {
+            let .Some(done) = bracket(mut sh, s, mut i, mut set, second)? else { return .None }
+            if done { continue }
+        }
+        let start = i
+        let lo = decode(s, mut i)
+        if i + 1 >= s.len() || s[i] != '-' { set.items.push(lo); continue }
+        i += 1
+        let hi = decode(s, mut i)
+        if hi < lo {
+            complain(mut sh, ["range-endpoints of '", s[start..i], "' are in reverse collating sequence order"])
+            return .None
+        }
+        if (hi - lo).to_u64() > MAX_SET { fail .Limit }
+        for c in lo..hi + 1 { set.items.push(c) }
+    }
+    .Some(set)
+}
+
+struct Plan {
+    o: Options
+    map: Option<Table>
+    first: Table
+    squeezed: Table
+    squeeze_complement: bool
+    /// What a character outside a complemented first set turns into.
+    last: u32
+}
+
+pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error } {
+    let o = Options {}
+    if parse(mut sh, argv, mut o) is .Some(status) { return status }
+    let .Some(one) = expand(mut sh, o.operands[0], false)? else { return 1 }
+    let two: Option<Set> = .None
+    if o.operands.len() > 1 {
+        two = expand(mut sh, o.operands[1], true)?
+        if two is .None { return 1 }
+    }
+    let map: Option<Table> = .None
+    if !o.delete && two is .Some(t) {
+        map = build_map(mut sh, o, one, t)?
+        if map is .None { return 1 }
+    }
+    let last = match two { .Some(t) => if t.items.is_empty() { t.fill_char } else { t.items[t.items.len() - 1] }, .None => 0 }
+    let squeezed = match two { .Some(t) => members(t.items), .None => members(one.items) }
+    let squeeze_complement = o.complement && two is .None
+    let plan = Plan { o, map, first: members(one.items), squeezed, squeeze_complement, last }
+    let data = sh.take_input()
+    let out = if byte_plan(plan) is .Some(b) { b.run(data) } else { plan.run(data) }
+    sh.write_owned(1, out)?
+    0
+}
+
+/// The map from the first set to the second. `None` after a message.
+priv fn build_map(mut sh: shell.Shell, o: Options, one: Set, two: Set) -> Option<Table> needs { shell.Host } fails { shell.Error } {
+    let from: Vec<u32> = []
+    if o.complement {
+        let member = members(one.items)
+        for c in 0u32..256 { if !member.has(c) { from.push(c) } }
+    } else { for c in one.items { from.push(c) } }
+    let to: Vec<u32> = []
+    let at = two.fill ?? two.items.len()
+    for k in 0..at { to.push(two.items[k]) }
+    if two.fill is .Some(_) {
+        let room = from.len().saturating_sub(two.items.len())
+        if room > MAX_SET { fail .Limit }
+        for _ in 0..room { to.push(two.fill_char) }
+    }
+    for k in at..two.items.len() { to.push(two.items[k]) }
+    if to.is_empty() && !from.is_empty() && !o.truncate {
+        complain(mut sh, ["when not truncating set1, string2 must be non-empty"])
+        return .None
+    }
+    let map = table()
+    for k in 0..from.len() {
+        if k >= to.len() && o.truncate { break }
+        map.put(from[k], to[std.num.min(k, to.len() - 1)])
+    }
+    .Some(map)
+}
+
+/// Runs over the characters of `data`.
+priv fn Plan.run(p: Plan, data: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(data.len())
+    let prev: Option<u32> = .None
+    let i: u64 = 0
+    while i < data.len() {
+        let u = unit(data, mut i)
+        let in_first = p.first.has(u) != p.o.complement
+        if p.o.delete && in_first { continue }
+        if p.map is .Some(m) { u = m.at(u) ?? if in_first && p.o.complement { p.last } else { u } }
+        if p.o.squeeze && p.squeezed.has(u) != p.squeeze_complement && prev is .Some(b) && b == u { continue }
+        prev = .Some(u)
+        if u >= RAW_BASE { out.push((u - RAW_BASE).to_u8()) } else if u >= 0xd800 && u < 0xe000 { out.push('?') } else { shell.push_utf8(mut out, u) }
+    }
+    out
+}
+
+/// A plan that only maps ASCII to ASCII, byte by byte.
+struct BytePlan { map: [u8; 256], delete: [bool; 256], squeeze: [bool; 256] }
+
+priv fn byte_plan(p: Plan) -> Option<BytePlan> {
+    if p.o.complement || p.squeeze_complement || !p.first.ascii() || !p.squeezed.ascii() { return .None }
+    let t = BytePlan { map: [0; 256], delete: [false; 256], squeeze: [false; 256] }
+    for c in 0u32..256 { t.map[c] = c.to_u8() }
+    for c in 0u32..128 {
+        t.delete[c] = p.o.delete && p.first.has(c)
+        t.squeeze[c] = p.o.squeeze && p.squeezed.has(c)
+    }
+    if p.map is .Some(m) {
+        if !m.ascii() { return .None }
+        for c in 0u32..128 {
+            if m.at(c) is .Some(v) {
+                if v >= 128 { return .None }
+                t.map[c] = v.to_u8()
+            }
+        }
+    }
+    .Some(t)
+}
+
+/// Maps `data` 32 bytes at a time if `map` moves one range of bytes by the same distance, as
+/// `a-z A-Z` does. Returns how many bytes it mapped.
+fn shift_range(map: [u8; 256], mut data: Vec<u8>) -> u64 {
+    let low: u64 = 0
+    while low < 256 && map[low].to_u64() == low { low += 1 }
+    if low == 256 { return data.len() }
+    let high: u64 = 255
+    while map[high].to_u64() == high { high -= 1 }
+    let by = map[low].wrapping_sub(low.to_u8())
+    for c in low..high + 1 { if map[c] != c.to_u8().wrapping_add(by) { return 0 } }
+    let first = std.simd.u8x32.splat(low.to_u8())
+    let last = std.simd.u8x32.splat(high.to_u8())
+    let distance = std.simd.u8x32.splat(by)
+    let at: u64 = 0
+    while at + 32 <= data.len() {
+        let v = std.simd.u8x32.load(data, at)
+        let moved = std.simd.u8x32.select((v >= first) & (v <= last), v.wrapping_add(distance), v)
+        moved.store(mut data, at)
+        at += 32
+    }
+    at
+}
+
+priv fn BytePlan.run(t: BytePlan, move data: Vec<u8>) -> Vec<u8> {
+    let plain = true
+    for c in 0u64..128 { if t.delete[c] || t.squeeze[c] { plain = false } }
+    if plain {
+        let i = shift_range(t.map, mut data)
+        while i < data.len() { data[i] = t.map[data[i]]; i += 1 }
+        return data
+    }
+    let out: Vec<u8> = Vec.with_capacity(data.len())
+    let prev: Option<u8> = .None
+    for c in data {
+        if t.delete[c] { continue }
+        let u = t.map[c]
+        if t.squeeze[u] && prev is .Some(b) && b == u { continue }
+        prev = .Some(u)
+        out.push(u)
+    }
+    out
+}

@@ -39,6 +39,26 @@ pub fn check_image(linked: Image, bytes: [u8]) fails { ImageError } {
     if js.wyhash.hash(linked.template(), STAMP_SEED) != std.bytes.load_u64_le(bytes, at + 16) { fail .InvalidImage }
 }
 
+/// The stored image of the realm that `both` holds compressed, as a module that a page downloads
+/// links it: the image (`js.engine.encode_stored_image`), and from `prelude_at` the prelude
+/// (`js.lz`), whose source takes `len` bytes. Traps on other bytes, since only linked ones reach it.
+pub fn unpack_image(both: [u8], prelude_at: u32, len: u32) -> Vec<u8> {
+    let header = js.engine.IMAGE_HEADER.to_u64()
+    let heap_at = js.engine.STORED_HEAP_OFFSET.to_u64()
+    let packed = both[0..prelude_at.to_u64()]
+    let .Some(heap) = js.realm.decode(packed[header..]) else {
+        assert false
+        return []
+    }
+    let out: Vec<u8> = Vec.with_capacity<u8>(heap_at + heap.len())
+    out.push_u32_le(js.engine.IMAGE_MAGIC_STORED)
+    out.push_bytes(packed[4..header])
+    out.resize_u8(heap_at, 0)
+    assert js.lz.decompress(both[prelude_at.to_u64()..], mut out.slice_mut(header, header + len.to_u64()))
+    out.push_bytes(heap)
+    out
+}
+
 /// The stamp of an image whose heap is `heap`.
 fn stamp(linked: Image, heap: [u8]) -> Vec<u8> {
     let out: Vec<u8> = Vec.with_capacity<u8>(STAMP_SIZE)
@@ -54,7 +74,7 @@ fn stamp(linked: Image, heap: [u8]) -> Vec<u8> {
 /// Runs trusted `scripts` in order on the linked realm, as `zig build -Dimage-script` does, and
 /// returns the result as a stored image. A heap of `memory_bytes` holds the setup. `message`
 /// receives a script's syntax error or exception.
-pub fn build_image(linked: Image, memory_bytes: u64, scripts: [[u8]], mut message: Vec<u8>) -> Vec<u8> needs { Host } fails { js.setup.Error } {
+pub fn build_image(linked: Image, memory_bytes: u64, scripts: Vec<Vec<u8>>, mut message: Vec<u8>) -> Vec<u8> needs { Host } fails { js.setup.Error } {
     let c = match try Cell.create(Limits { memory_bytes }, linked) {
         .Ok(made) => made,
         .Err(_) => { fail .OutOfMemory },

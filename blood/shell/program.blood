@@ -21,7 +21,7 @@ pub fn Shell.source_tree(mut sh: Shell, text: [u8]) -> u32 {
 pub fn Shell.free_tree(mut sh: Shell, id: u32) { sh.k.free_trees.push(id) }
 
 /// Runs the source `text`.
-pub fn Shell.push_program(mut sh: Shell, text: [u8], kind: ProgramKind) needs { files.Host } fails { Error } {
+pub fn Shell.push_program(mut sh: Shell, text: [u8], kind: ProgramKind) needs { Host } fails { Error } {
     let id = sh.source_tree(text)
     let src = syntax.Text { at: 0, n: text.len().to_u32() }
     let parser = syntax.Parser.new(src)
@@ -40,7 +40,7 @@ pub fn Shell.push_program(mut sh: Shell, text: [u8], kind: ProgramKind) needs { 
 pub fn Shell.last_program(sh: Shell) -> u64 { sh.programs.len() - 1 }
 
 /// Runs the text of a trap, after which `$?` and `PIPESTATUS` are what they were.
-pub fn Shell.push_trap(mut sh: Shell, text: [u8]) needs { files.Host } fails { Error } {
+pub fn Shell.push_trap(mut sh: Shell, text: [u8]) needs { Host } fails { Error } {
     sh.push_program(text, .Trap)?
     sh.trap_depth += 1
     let at = sh.last_program()
@@ -48,14 +48,14 @@ pub fn Shell.push_trap(mut sh: Shell, text: [u8]) needs { files.Host } fails { E
     sh.programs[at].status = sh.status
 }
 
-pub fn Shell.push_signal_trap(mut sh: Shell, text: [u8]) needs { files.Host } fails { Error } {
+pub fn Shell.push_signal_trap(mut sh: Shell, text: [u8]) needs { Host } fails { Error } {
     sh.push_trap(text)?
     let at = sh.last_program()
     sh.programs[at].parser.lex.line = 1
 }
 
 /// Runs PROMPT_COMMAND before a prompt. Returns false if there is nothing to run.
-priv fn Shell.prompt_command(mut sh: Shell) -> bool needs { files.Host } fails { Error } {
+priv fn Shell.prompt_command(mut sh: Shell) -> bool needs { Host } fails { Error } {
     if sh.is_assoc("PROMPT_COMMAND") { return false }
     let v = sh.lookup_var("PROMPT_COMMAND", .Some(b"@".to_vec()))?
     let last = sh.scalar_or("_", "")
@@ -72,9 +72,9 @@ priv fn Shell.prompt_command(mut sh: Shell) -> bool needs { files.Host } fails {
     started
 }
 
-priv fn Shell.end_program(mut sh: Shell) needs { files.Host } fails { Error } { if !sh.subshell_exit()? { sh.pop() } }
+priv fn Shell.end_program(mut sh: Shell) needs { Host } fails { Error } { if !sh.subshell_exit()? { sh.pop() } }
 
-fn Shell.step_program(mut sh: Shell, i: u64, mut tree: syntax.Tree) needs { files.Host } fails { Error } {
+fn Shell.step_program(mut sh: Shell, i: u64, mut tree: syntax.Tree) needs { Host } fails { Error } {
     if sh.programs[i].ending { return sh.end_program()? }
     if sh.programs[i].returned { return sh.pop() }
     let kind = sh.programs[i].kind
@@ -85,6 +85,7 @@ fn Shell.step_program(mut sh: Shell, i: u64, mut tree: syntax.Tree) needs { file
         tree.cut(sh.programs[i].mark)
         sh.programs[i].parser.restart()
     }
+    if !sh.programs[i].started && sh.programs[i].load_history { sh.load_history() }
     sh.programs[i].started = true
     sh.programs[i].parser.extglob = sh.env.options.extglob
     let reads = main && (sh.programs[i].prompts || sh.env.options.history && !sh.env.mode_c)
@@ -92,6 +93,7 @@ fn Shell.step_program(mut sh: Shell, i: u64, mut tree: syntax.Tree) needs { file
         sh.programs[i].prompted = true
         if sh.prompt_command()? { return }
     }
+    if reads && sh.env.options.histexpand { sh.expand_line(i, mut tree)? }
     let from = sh.feed_in(i, tree)
     let closed = sh.programs[i].feed is .Some(_) && sh.env.fd(0) is .Closed
     let list: Option<syntax.List<syntax.Command>> = .None
@@ -189,13 +191,35 @@ priv fn file_cat(mut tree: syntax.Tree, c: syntax.Command) -> syntax.List<syntax
     syntax.List { at: tree.commands.len().to_u32() - 1, n: 1 }
 }
 
-/// Echoes the lines just read with their prompts, as an interactive shell without a terminal does.
-priv fn Shell.read_lines(mut sh: Shell, i: u64, tree: syntax.Tree, from: u32, end: bool) needs { files.Host } fails { Error } {
-    if !sh.programs[i].prompts { return }
+/// Applies history expansion to the next line, which bash does to each line it reads.
+priv fn Shell.expand_line(mut sh: Shell, i: u64, mut tree: syntax.Tree) needs { Host } fails { Error } {
+    let src = tree.view_text(sh.programs[i].parser.lex.src).to_vec()
+    let at = sh.programs[i].parser.lex.i.to_u64()
+    if at >= src.len() { return }
+    let end = find_or_end(src, at, '\n')
+    let .Ok(expanded) = try sh.expand_events(src[at..end]) else {
+        sh.programs[i].parser.lex.i = std.num.min(end + 1, src.len()).to_u32()
+        sh.status = 1
+        return
+    }
+    let .Some(line) = expanded else { return }
+    sh.print(2, [line[..], "\n"])?
+    sh.programs[i].parser.lex.src = tree.add_text(concat([src[..at], line[..], src[end..]]))
+}
+
+/// Echoes the lines just read with their prompts, as an interactive shell without a terminal does,
+/// and records them in the history.
+priv fn Shell.read_lines(mut sh: Shell, i: u64, tree: syntax.Tree, from: u32, end: bool) needs { Host } fails { Error } {
     let src = tree.view_text(sh.programs[i].parser.lex.src)
     let stop = std.num.min(sh.programs[i].parser.lex.i.to_u64(), src.len())
     let text: [u8] = if from.to_u64() <= stop { src[from.to_u64()..stop] } else { "" }
     if ends(text, "\n") { text = text[..text.len() - 1] }
+    if sh.programs[i].prompts { sh.echo_lines(text, end)? }
+    let entry = trim(text, "\n")
+    if sh.env.options.history && !end && !trim(entry, " \t").is_empty() { sh.record_line(join_lines(entry))? }
+}
+
+priv fn Shell.echo_lines(mut sh: Shell, text: [u8], end: bool) needs { Host } fails { Error } {
     let first = true
     let at: u64 = 0
     while at <= text.len() && !(end && text.is_empty()) {
@@ -213,11 +237,10 @@ priv fn Shell.read_lines(mut sh: Shell, i: u64, tree: syntax.Tree, from: u32, en
         let shown = sh.prompt_text(ps)?
         sh.print(2, [shown[..], "exit\n"])?
     }
-    // history.blood records the lines here.
 }
 
 /// Reports a syntax error and ends the program, or goes on after the line where bash does.
-priv fn Shell.syntax_error(mut sh: Shell, i: u64, tree: syntax.Tree) needs { files.Host } fails { Error } {
+priv fn Shell.syntax_error(mut sh: Shell, i: u64, tree: syntax.Tree) needs { Host } fails { Error } {
     let kind = sh.programs[i].kind
     let f = std.mem.replace(mut sh.programs[i].parser.failure, syntax.Failure {})
     let src = tree.view_text(sh.programs[i].parser.lex.src)
@@ -262,7 +285,7 @@ priv fn Shell.syntax_error(mut sh: Shell, i: u64, tree: syntax.Tree) needs { fil
 }
 
 /// Whether every command a list runs until a `;` or `&` is one the shell runs in the background.
-priv fn Shell.start_async(mut sh: Shell, i: u64, tree: syntax.Tree) -> bool needs { files.Host } fails { Error } {
+priv fn Shell.start_async(mut sh: Shell, i: u64, tree: syntax.Tree) -> bool needs { Host } fails { Error } {
     let l = sh.lists[i]
     if l.i > 0 && !(tree.command(l.cmds, l.i - 1).next is .Seq | .Background) { return false }
     let k = l.i
@@ -275,7 +298,7 @@ priv fn Shell.start_async(mut sh: Shell, i: u64, tree: syntax.Tree) -> bool need
     true
 }
 
-fn Shell.step_list(mut sh: Shell, i: u64, tree: syntax.Tree) needs { files.Host } fails { Error } {
+fn Shell.step_list(mut sh: Shell, i: u64, tree: syntax.Tree) needs { Host } fails { Error } {
     if sh.lists[i].exit_after {
         sh.lists[i].exit_after = false
         sh.unwind = .Some(Unwind { kind: .Exit })
@@ -328,7 +351,7 @@ fn Shell.step_list(mut sh: Shell, i: u64, tree: syntax.Tree) needs { files.Host 
     sh.push_exec(tree, cmds.at + at)?
 }
 
-priv fn Shell.push_err(mut sh: Shell) needs { files.Host } fails { Error } {
+priv fn Shell.push_err(mut sh: Shell) needs { Host } fails { Error } {
     let trap: Vec<u8> = match sh.env.traps.at(TRAP_ERR) { .Some(t) => t.to_vec(), .None => [] }
     sh.push_trap(trap)?
     let at = sh.last_program()
@@ -338,7 +361,7 @@ priv fn Shell.push_err(mut sh: Shell) needs { files.Host } fails { Error } {
 
 /// Applies `!`, `time`, the ERR trap and `set -e` to a pipeline that ended. Returns whether it
 /// started a trap or an exit.
-priv fn Shell.end_pipeline(mut sh: Shell, i: u64, tree: syntax.Tree) -> bool needs { files.Host } fails { Error } {
+priv fn Shell.end_pipeline(mut sh: Shell, i: u64, tree: syntax.Tree) -> bool needs { Host } fails { Error } {
     let l = sh.lists[i]
     if l.negate { sh.status = if sh.status == 0 { 1 } else { 0 } }
     if l.timed { sh.report_time(l.time_posix)? }
@@ -371,7 +394,7 @@ priv fn Shell.end_pipeline(mut sh: Shell, i: u64, tree: syntax.Tree) -> bool nee
 }
 
 /// Writes what `time` reports. Every time is zero.
-priv fn Shell.report_time(mut sh: Shell, posix: bool) needs { files.Host } fails { Error } {
+priv fn Shell.report_time(mut sh: Shell, posix: bool) needs { Host } fails { Error } {
     let fmt: Vec<u8> = if posix { b"real %2R\nuser %2U\nsys %2S".to_vec() } else {
         sh.scalar_or("TIMEFORMAT", "\nreal\t%3lR\nuser\t%3lU\nsys\t%3lS")
     }

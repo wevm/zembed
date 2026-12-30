@@ -215,10 +215,22 @@ pub struct Env {
     phys: Option<Vec<u8>> = Option.None
     tty_ignored: bool = false
     commands: u32 = 1
-    /// The soft limit of open files. ulimit.blood adds the others.
-    open_files: u64 = 1048576
+    limits: Limits = Limits {}
     inherited: Traps = Traps {}
     hashed: Vec<Hashed> = []
+}
+
+/// The value of a limit without a bound.
+pub const UNLIMITED: u64 = std.u64.MAX
+/// The place of `ulimit -n` in `Limits`.
+pub const OPEN_FILES: u64 = 8
+
+/// The limits `ulimit` shows and sets, in the order of `cmd/ulimit.blood`. They start as those of
+/// the host the goldens come from.
+@derive(Copy)
+pub struct Limits {
+    soft: [u64; 17] = [UNLIMITED, 0, UNLIMITED, 0, UNLIMITED, 31328, UNLIMITED, UNLIMITED, 1048576, 8, 819200, 0, 8192, UNLIMITED, UNLIMITED, UNLIMITED, UNLIMITED]
+    hard: [u64; 17] = [UNLIMITED, UNLIMITED, UNLIMITED, 0, UNLIMITED, 31328, UNLIMITED, UNLIMITED, 1048576, 8, 819200, 0, 8192, UNLIMITED, UNLIMITED, UNLIMITED, UNLIMITED]
 }
 
 pub fn Env.new() -> Env { Env { vars: Vars {}, functions: Table.new(), aliases: Table.new() } }
@@ -244,7 +256,7 @@ pub fn Env.duplicate(e: Env) -> Env {
         fds: e.fds.clone(), dirs: e.dirs.clone(), umask: e.umask, arg0: e.arg0.clone(), mode_c: e.mode_c
         script: e.script, pid: e.pid, ppid: e.ppid, top: e.top, owner: e.owner, exec: e.exec
         ignored: e.ignored, async_ignored: e.async_ignored, pgid: e.pgid, phys: e.phys.clone()
-        tty_ignored: e.tty_ignored, commands: e.commands, open_files: e.open_files
+        tty_ignored: e.tty_ignored, commands: e.commands, limits: e.limits
         inherited: e.inherited.clone(), hashed: e.hashed.clone()
     }
 }
@@ -378,13 +390,16 @@ pub struct Exec {
     debugged: bool = false
     /// The value of `$_` after the command.
     last: Option<Vec<u8>> = Option.None
+    /// `$_` is `called` instead, since the command is one word.
+    last_called: bool = false
     argv: Vec<Vec<u8>> = []
     expanded: bool = false
     outsubs: Vec<OutSub> = []
     parked: Option<Resume> = Option.None
 }
 
-pub struct Call {
+/// A function call, or a sourced file, that runs.
+pub struct FunctionCall {
     positional: Vec<Vec<u8>>
     name: Vec<u8>
     loops: u32
@@ -485,10 +500,10 @@ pub struct Pending { pid: u32, sig: u32 }
 pub struct SavedStatus { pid: u32, ppid: u32, status: u8 }
 
 /// A name and its value.
-pub struct Entry2 { name: Vec<u8>, value: Vec<u8> }
+pub struct Entry { name: Vec<u8>, value: Vec<u8> }
 
 /// A command for the host.
-pub struct HostCall { argv: Vec<Vec<u8>>, cwd: Vec<u8>, stdin: Vec<u8>, env: Vec<Entry2>, memory: u64 }
+pub struct HostCall { argv: Vec<Vec<u8>>, cwd: Vec<u8>, stdin: Vec<u8>, env: Vec<Entry>, fuel: u64, memory: u64 }
 
 /// The host's answer. A `status` of `None` means it has no such command.
 pub struct HostReply {
@@ -497,7 +512,25 @@ pub struct HostReply {
     stderr: Vec<u8> = []
     /// The command left its input unread.
     unread: bool = false
+    /// The run's fuel after a command that spent from it.
+    fuel: Option<u64> = Option.None
+    /// The run ends here, since its owner will start it again with the answer.
+    stopped: bool = false
 }
+
+/// Runs a command for a shell that the shell started inside one step, as `awk`'s `system` and
+/// `fd -x` do. That step cannot wait for `Process.asks`, so the command runs at once.
+pub service Commands default Commands.None {
+    fn run(call: HostCall) -> HostReply;
+}
+
+/// No such command.
+pub layer Commands.None: Commands {
+    fn run(call: HostCall) -> HostReply { HostReply { status: .None } }
+}
+
+/// What a step of the shell may reach outside of it.
+pub bundle Host = { files.Host, Commands }
 
 /// What the processes of one run share. It is inside the shell that runs.
 pub struct Kernel {
@@ -546,7 +579,7 @@ pub struct Shell {
     lists: Vec<ListRun> = []
     pipelines: Vec<Pipeline> = []
     execs: Vec<Exec> = []
-    calls: Vec<Call> = []
+    calls: Vec<FunctionCall> = []
     captures: Vec<Capture> = []
     subshells: Vec<Subshell> = []
     /// The tree of the frame that runs, which new frames share.
@@ -603,10 +636,13 @@ pub struct Shell {
     resuming: Option<Resume> = Option.None
     parking: Option<Resume> = Option.None
     expander: Expander = Expander {}
+    history: History = History {}
     /// The operands of the declaration builtin that runs.
     decls: Decls = Decls {}
     /// The builtins that `enable -n` turned off.
     disabled: Vec<Vec<u8>> = []
+    completion: cmd.complete.Specs = cmd.complete.Specs {}
+    keymaps: cmd.bind.Keymaps = cmd.bind.Keymaps {}
 }
 
 pub fn Shell.new() -> Shell { Shell { env: Env.new() } }

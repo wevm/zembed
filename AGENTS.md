@@ -378,7 +378,7 @@ Citation keys, all under [`anomalyco/blood` at `v0.0.26`](https://github.com/ano
 
 ### Blood toolchain
 
-- **Pin the fork, on 0.0.26.** Zembed builds with [`wevm/blood`](https://github.com/wevm/blood/tree/zembed), branch `zembed`: release 0.0.26 plus the fixes upstream has not shipped. `blood/tools/toolchain.sh` names the commit and installs it. The fork keeps the version number, so `toolchain: "0.0.26"` in `blood/workspace.blood` accepts the stock release too. Check that `blood --version` prints `wevm/blood zembed` before a measurement.
+- **Pin the fork, on 0.0.26.** Zembed builds with [`wevm/blood`](https://github.com/wevm/blood/tree/dev-wevm), branch `dev-wevm`: release 0.0.26 plus the fixes upstream has not shipped. `blood/tools/toolchain.sh` names the commit and installs it. The fork keeps the version number, so `toolchain: "0.0.26"` in `blood/workspace.blood` accepts the stock release too. Check that `blood --version` prints `wevm/blood` before a measurement.
 - **A bump is its own change.** Blood is a pre-alpha without backward compatibility before 1.0 (BA). A bump runs `blood rewrite --to` for a new release, the oracle suites and the benchmarks. Drop the fork once a release holds every fix on it. Report Zig, stock Blood and the fork apart in a final comparison.
 - **Install Clang 22 and `wasm-ld`.** Set `BLOOD_CC` and `BLOOD_WASM_LD`. Blood needs Clang 16 or later, and Zig 0.17.1 also uses LLVM 22, so both cores share one optimizer.
 - **Run `blood check` and `blood lint` from `blood/`.** `blood test` checks only reached code (LANG, Tests). Run it for the inner loop and `check` for the gate (BA, Workflow).
@@ -393,6 +393,7 @@ blood/js/               the engine: values, heap, compiler, dispatch, builtins (
 blood/cell/             the run protocol and the cell on the engine (pure)
 blood/files/            the volume, blocks and overlay (pure)
 blood/pages/            the host's page mapping, commit and release, in C
+blood/realm/            the realm image and locale files a program links, in C
 blood/sh/               the shell and its utilities (pure)
 blood/py/               the Python interpreter (pure)
 blood/runtime/          the Runtime: tools, sessions, stores, journal
@@ -419,7 +420,8 @@ blood/apps/             the programs: zembed-cell and the oracle tools
 
 - **The heap is a `Vec<u8>` addressed by `u32` offsets.** Read and write fields through typed accessors over `std.bytes.load_*_le` and `store_*_le_slice`. The cell layout stays byte for byte the Zig layout, so images and snapshots cross between the cores.
 - **No `std.Unsafe` outside `capi` and `apps`.** Blood's repository allows none (BA, Zero `unsafe`). **Probed:** a property loop ran in 1.74 s on a bounds-checked `Vec<u8>` and in 1.96 to 2.11 s through `MutPtr`, 400 million steps on one orb.
-- **`blood/pages` is the one library that declares `ffi`.** Its C maps the realm from the program's file, commits heap pages ahead of the top and releases them, and takes whole slices, so no caller needs `std.Unsafe`. Add no second one.
+- **`blood/pages` and `blood/realm` are the libraries that declare `ffi`.** The C of `pages` maps the realm from the program's file, commits heap pages ahead of the top and releases them, and takes whole slices, so no caller needs `std.Unsafe`. The C of `realm` holds linked files. Add no third one.
+- **Link a large file with `#embed`, and lend it.** A Blood byte string costs about 170 bytes of compiler memory for each byte: the 36 MB Intl image needed over 6 GB. `realm.c` embeds each file as read-only data, and `realm.Linked.image { stored => ... }` lends it as a `[u8]` that cannot leave the block. The block may capture and call services, but it cannot `fail`, so it assigns a `Result`. Name such a file `*.inc`, since Blood's cache of compiled C watches it like a header.
 - **Pure packages reach a system call through a service.** A library cannot `provide` an extern service (`provide it at the root`), so `js` sets `Vm.ask`, `cell` calls `cell.Host`, and the program's layer calls `pages.Sys`. A program that provides it declares `ffi: Ffi {}`.
 - **Keep a buffer's unused pages untouched.** `Vec.filled` takes zeroed pages from the system only for a scalar zero, and fills a vector of structs. **Probed:** filling the VM's stack, frames and handlers touched 225 pages for each cell. Hold bits as `Vec<u64>`, or reserve with `with_capacity` and push.
 - **Borrow an aligned constant as a view.** `@repr(C) @align(4096)` places a constant struct, and `let v: view T = CONST` keeps its address. `CONST.field` alone passes a copy at another address. Without `@repr(C)` the compiler reorders the fields.
@@ -480,8 +482,13 @@ These bugs are open on 0.0.26, and most pass `blood check`. Write the safe form 
 - **Credit a design to the design.** On a test kernel, decoded and fused instructions ran at 0.69 and 0.70 times Zig ReleaseSafe. The same design in Zig ran at 0.55 and 0.50, so it does not show that Blood is faster.
 - **Read bytecode through plain checked slices.** A small interpreter kernel on Blood `dev` 45b62828a ran at 1.13 and 1.21 times Zig ReleaseSafe with unchecked reads. Zig with the same checks ran at 1.08 and 1.21. `Ptr.read_at` was slower, at 1.17 and 1.29, and eight-byte loads were within noise.
 - **Do not work around the shared dispatch jump.** `while true { match op }` compiles to one indirect jump. Editing the compiler's output to give each opcode its own jump reached 1.03 and 1.06 on that kernel, so the fix belongs in Blood.
-- **Build wasm with `--opt s --strip-blame --lto full`, then `wasm-opt -O2`.** The ported heap and strings took 13,567 bytes at `--opt s` and 17,263 at `--opt 3` with the same other flags. `--opt z` ignores `@inline(always)` (#10103), which slowed a tokenizer. `--strip-blame` drops source locations from trap messages.
+- **Build a Wasm module with `blood/tools/wasm/build.sh cell|core OUT`.** It turns off the paths of `blood/js/features.blood` that the Zig module leaves out (`cellWasm` and `coreWasm` in `build.zig`). It compiles with `--opt z --strip-blame --lto full` and packs the data as Zig's build does. `--opt z` ignores `@inline(always)` (#10103), which would cost the cell 350 KB.
+- **`blood/tools/wasm/link.zig` is the linker of both modules.** It edits Blood's LLVM IR and optimizes the program twice. Its header states each edit and why, and `self.ll` holds the minimal cases that its self-test runs.
+- **Call an `@inline(never)` Blood function of each package whose C a Wasm program needs.** Blood drops the `c_sources` of a package without one. `realm.lend_packed` and `pages.serves` are such functions.
+- **Compare a Wasm module with the Zig one through `blood/tools/wasm/lockstep.mjs EXPECTED ACTUAL`.** It checks replies, waiting lists, snapshots, and thaws across the two modules.
+- **Do not use LLVM 22's `experimental-mv` ABI.** It reads the second result of a call before the call when the first result is used to its right. `digit` in `blood/tools/wasm/self.ll` is the case.
 - **Build Linux programs for `x86_64-unknown-linux-musl`.** Zembed's Zig programs are static too. An empty static program started in 0.11 ms with 155 KB resident, against 0.59 ms and 1,564 KB with glibc and 0.17 ms and 428 KB in Zig.
+- **Link `zembed-cell` in the order of its calls.** `BLOOD_CC=$PWD/tools/order/clang` puts the functions of `blood/tools/order/functions.txt` first. The kernel maps text in 64 KB windows, so one cell held 1,760 KB of the text without the order and 676 KB with it. A stale list costs only pages, and `blood/tools/order/order.zig` records a new one.
 - **Measure copies on musl.** Its `memcpy` ran 2.6 to 6.7 times slower than Zig's, and it frees blocks of about 8 KB and up slowly (#9187). Reuse large buffers.
 - **Keep `u64` indexes in loops.** `u32` indexes ran 15% to 33% slower in two of three loops.
 - **Take one local view of the bytecode.** Repeated `s.byte(i)` on an owned `str` checks where the text lives each time (G:perf).
@@ -546,7 +553,7 @@ zig build jsmod
 /tmp/conform --jsmod tests/js/modules.txt
 
 # JavaScript cases and typed cells, which take any program that speaks the cell's protocol.
-(cd blood && blood build apps/zembed_cell --release --target x86_64-unknown-linux-musl -o /tmp/cell)
+(cd blood && BLOOD_CC=$PWD/tools/order/clang blood build apps/zembed_cell --release --target x86_64-unknown-linux-musl -o /tmp/cell)
 zig build jsdiff wasm wasm-ts
 J=$(ls -t .zig-cache/o/*/jsdiff | head -1)
 "$J" /tmp/cell tests/js --departures tests/js/departures.txt

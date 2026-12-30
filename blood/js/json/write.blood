@@ -236,6 +236,10 @@ priv fn walk(
     levels.push(opened)
     while levels.len() > 0 {
         if sink.failed { return .Written }
+        if sink.mode == .Direct && options.gap == 0 {
+            write_run(mut vm.heap.bytes, mut levels, mut sink)
+            if levels.is_empty() { break }
+        }
         let depth = levels.len()
         let member = next_child(mut vm, mut levels[depth - 1], options, gap_str, depth.to_u32(), mut sink)?
         match member {
@@ -394,7 +398,7 @@ priv fn quote(mut vm: js.Vm, s: u32, mut sink: Sink) {
 /// fits. Returns whether it did.
 @inline
 priv fn quote_plain(mut vm: js.Vm, s: u32, mut sink: Sink) -> bool {
-    if sink.mode != .Direct || vm.heap.is_wide(s) { return false }
+    if !js.SPEED || sink.mode != .Direct || vm.heap.is_wide(s) { return false }
     let n = vm.heap.str_len(s)
     if (sink.cap - sink.len).to_u64() < n.to_u64() + 2 { return false }
     let start = s.to_u64() + 16
@@ -504,7 +508,7 @@ priv fn plain_data(vm: js.Vm, v: js.Value, sink: Sink) -> bool {
         let p = vm.heap.prop(o.props, i)
         if p.flags & js.PROP_ACCESSOR != 0 { return false }
         // A direct walk only writes keys of plain data objects, never index keys.
-        if sink.prefixes[prefix_slot(p.key)].key == p.key { continue }
+        if js.SPEED && sink.prefixes[prefix_slot(p.key)].key == p.key { continue }
         if vm.array_index(p.key).is_some() { return false }
     }
     true
@@ -534,7 +538,7 @@ priv fn write_key(mut vm: js.Vm, mut sink: Sink, k: u32) {
     let slot = prefix_slot(k)
     let start = sink.len
     let known = sink.prefixes[slot]
-    if sink.mode == .Direct && known.key == k {
+    if js.SPEED && sink.mode == .Direct && known.key == k {
         assert known.start + known.len <= start
         let from = sink.base + known.start.to_u64()
         // Copy a short prefix in two fixed-width moves. The ranges within each prefix may overlap,
@@ -554,7 +558,7 @@ priv fn write_key(mut vm: js.Vm, mut sink: Sink, k: u32) {
     }
     quote(mut vm, k, mut sink)
     put_unit(mut vm, mut sink, ':')
-    if sink.mode == .Direct && !sink.failed {
+    if js.SPEED && sink.mode == .Direct && !sink.failed {
         sink.prefixes[slot] = Prefix { key: k, start, len: sink.len - start }
     }
 }

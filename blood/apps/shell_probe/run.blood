@@ -1,4 +1,4 @@
-// Runs the shell on each case of a file, for `shell-probe run FILE [quiet] [ROUNDS]`. A case is
+// Runs the shell on each case of a file, for `shell-probe run FILE [quiet|slices|host] [ROUNDS]`. A case is
 // NUL-separated: the argument count, the arguments, the input, the file count, and then a path
 // and its contents for each file.
 namespace shell_probe
@@ -9,7 +9,7 @@ struct Fields { all: [u8], at: u64 }
 
 fn Fields.next(mut f: Fields) -> [u8] {
     let from = f.at
-    while f.at < f.all.len() && f.all[f.at] != 0 { f.at += 1 }
+    f.at = std.bytes.find_byte(f.all, from, f.all.len(), 0)
     f.at += 1
     f.all[from..f.at - 1]
 }
@@ -36,7 +36,7 @@ fn put_octal(mut w: Vec<u8>, n: u32) {
 }
 
 /// Prints each entry below `dir` with its metadata and contents.
-fn put_files(mut w: Vec<u8>, mut v: files.Volume, dir: [u8]) needs { files.Host } {
+fn put_files(mut w: Vec<u8>, mut v: files.Volume, dir: [u8]) needs { shell.Host } {
     let access = files.Access { read: b"/work", write: b"/work" }
     let r = match try v.apply(access, files.Request { op: .List, path: dir }) { .Ok(r) => r, .Err(_) => return }
     if r.count == 0 { return }
@@ -81,7 +81,7 @@ fn put_files(mut w: Vec<u8>, mut v: files.Volume, dir: [u8]) needs { files.Host 
     }
 }
 
-fn seed(mut v: files.Volume, path: [u8], data: [u8]) needs { files.Host } fails { files.Error } {
+fn seed(mut v: files.Volume, path: [u8], data: [u8]) needs { shell.Host } fails { files.Error } {
     let access = files.Access { read: b"/work", write: b"/work" }
     let slash = path.len()
     while slash > 0 && path[slash - 1] != '/' { slash -= 1 }
@@ -89,9 +89,69 @@ fn seed(mut v: files.Volume, path: [u8], data: [u8]) needs { files.Host } fails 
     let _ = v.apply(access, files.Request { op: .Put, path, a: data })?
 }
 
-fn entry(name: [u8], value: [u8]) -> shell.Entry2 { shell.Entry2 { name: name.to_vec(), value: value.to_vec() } }
+fn entry(name: [u8], value: [u8]) -> shell.Entry { shell.Entry { name: name.to_vec(), value: value.to_vec() } }
 
-fn run_case(mut f: Fields, args: u64, n: u64, quiet: bool, mut w: Vec<u8>) needs { files.Host } fails { files.Error } {
+/// Answers a few names, as the SDK's host does for `python3`, `node` and `curl`.
+fn answer(call: shell.HostCall) -> shell.HostReply {
+    let name = call.argv[0][..]
+    let out: Vec<u8> = []
+    let r = shell.HostReply { status: .Some(0) }
+    if name == b"curl" {
+        if shell.curl_command(call.argv) is .Get { url, quiet, show_error, fail_on_error, output } {
+            out.push_bytes("url=")
+            out.push_bytes(url)
+            out.push_bytes(" out=")
+            out.push_bytes(output ?? b"<none>".to_vec())
+            out.push_bytes(" f=")
+            put_flag(mut out, fail_on_error)
+            out.push_bytes(" quiet=")
+            put_flag(mut out, quiet)
+            out.push_bytes(" show=")
+            put_flag(mut out, show_error)
+            out.push('\n')
+        } else { r.status = .None }
+    } else if shell.starts(name, "python") {
+        out.push_bytes("python ")
+        put_flag(mut out, shell.python_command(call.argv))
+        out.push('\n')
+    } else if name == b"hcat" || shell.ends(name, ".py") {
+        for a in call.argv { out.push_bytes(a); out.push(' ') }
+        out.push(':')
+        out.push_bytes(call.stdin)
+        out.push('\n')
+    } else if name == b"hleave" {
+        out.push_bytes("left ")
+        out.push_u64(call.stdin.len())
+        out.push('\n')
+        r.unread = true
+    } else if name == b"herr" {
+        out.push_bytes("partial\n")
+        r.stderr = b"bad\n".to_vec()
+        r.status = .Some(7)
+    } else if name == b"henv" {
+        for e in call.env {
+            out.push_bytes(e.name)
+            out.push('=')
+            out.push_bytes(e.value)
+            out.push('\n')
+        }
+        out.push_bytes("cwd ")
+        out.push_bytes(call.cwd)
+        out.push_bytes(" memory ")
+        out.push_u64(call.memory)
+        out.push('\n')
+    } else if name == b"hfuel" {
+        r.fuel = .Some(call.fuel.saturating_sub(1000))
+    } else { r.status = .None }
+    r.stdout = out
+    r
+}
+
+layer Answers: shell.Commands {
+    fn run(call: shell.HostCall) -> shell.HostReply { answer(call) }
+}
+
+fn run_case(mut f: Fields, args: u64, n: u64, quiet: bool, host: bool, steps: Option<u64>, mut w: Vec<u8>) needs { shell.Host } fails { files.Error } {
     let argv: Vec<Vec<u8>> = []
     for _ in 0..args { argv.push(f.next().to_vec()) }
     let stdin = f.next().to_vec()
@@ -109,9 +169,12 @@ fn run_case(mut f: Fields, args: u64, n: u64, quiet: bool, mut w: Vec<u8>) needs
         argv, name: b"bash".to_vec(), stdin
         env: [entry("PATH", "/usr/bin:/bin"), entry("HOME", "/work/home"), entry("PWD", "/work/case"), entry("LANG", "C.UTF-8")]
         volume: .Some(v), cwd: b"/work/case".to_vec(), read: b"/work".to_vec(), write: b"/work".to_vec(), tmp: b"/work/tmp".to_vec()
-        fuel: FUEL, memory: 256 << 20
+        fuel: FUEL, memory: 256 << 20, host
     })
-    let _ = p.advance(.None)
+    while !p.advance(steps) {
+        let reply: Option<shell.HostReply> = match p.asks() { .Some(call) => .Some(answer(call)), .None => .None }
+        if reply is .Some(r) { p.answer(r) }
+    }
     let r = p.result()
     if quiet { return }
     w.push_str("== ")
@@ -134,7 +197,7 @@ fn run_case(mut f: Fields, args: u64, n: u64, quiet: bool, mut w: Vec<u8>) needs
     if std.mem.take(mut r.volume) is .Some(left) { put_files(mut w, mut left, "/work") }
 }
 
-fn run_cases(all: [u8], quiet: bool, rounds: u64, mut w: Vec<u8>) needs { files.Host } fails { files.Error } {
+fn run_cases(all: [u8], quiet: bool, host: bool, steps: Option<u64>, rounds: u64, mut w: Vec<u8>) needs { shell.Host } fails { files.Error } {
     let n: u64 = 0
     for _ in 0..rounds {
         let f = Fields { all, at: 0 }
@@ -142,7 +205,7 @@ fn run_cases(all: [u8], quiet: bool, rounds: u64, mut w: Vec<u8>) needs { files.
         while f.at < all.len() {
             n += 1
             let args = f.count()
-            run_case(mut f, args, n, quiet, mut w)?
+            run_case(mut f, args, n, quiet, host, steps, mut w)?
         }
     }
     if quiet { w.push_u64(n); w.push_str(" cases\n") }

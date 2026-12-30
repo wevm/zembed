@@ -1,4 +1,659 @@
-// A stub of src/shell/bind.zig at 6818f0cd, which has yet to be ported.
+// The `bind` builtin over readline's keymaps, as bash 5.3's builtins/bind.def drives readline 8.3
+// (lib/readline/bind.c). Ports src/shell/bind.zig at 6818f0cd. The shell has no line editor, so
+// `bind` warns that editing is off, as a shell without a terminal does, and keeps the keymaps only
+// for `bind` to list and change.
+//
+// A keymap is readline's: a slot per key and one more, ANYOTHERKEY, for what the key does when the
+// next one continues no longer sequence. A slot names a function by its place in `FUNCTIONS`, a
+// macro or a command by its place in `Keymaps.texts`, and a keymap by its place in `Keymaps.maps`.
 namespace shell.cmd.bind
 
-pub fn run(mut sh: shell.Shell, tree: shell.syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { shell.Error } { .Some(shell.not_ported(mut sh, argv)?) }
+/// What a key does. `Null` is readline's _rl_null_function, which stays when a keymap's own key is
+/// unbound.
+@derive(Copy, Eq)
+enum Binding { Unbound, Null, Function(u16), Macro(u16), Command(u16), Keymap(u16) }
+
+/// The slot of ANYOTHERKEY.
+const ANY_KEY: u64 = 256
+/// The most keymaps and texts that one shell holds.
+const MAX_MAPS: u64 = 512
+const MAX_TEXTS: u64 = 4096
+/// The longest key sequence that `bind` takes.
+const MAX_KEYS: u64 = 64
+
+const EMACS: u16 = 0
+const VI_INSERT: u16 = 1
+const VI_COMMAND: u16 = 2
+
+/// The keymaps and variables of one shell. They are empty until the first `bind`.
+pub struct Keymaps {
+    maps: Vec<[Binding; 257]> = []
+    texts: Vec<Vec<u8>> = []
+    current: u16 = 0
+    switches: Vec<bool> = []
+    settings: Vec<Vec<u8>> = []
+}
+
+/// The names that readline's rl_get_keymap_by_name takes, in its order.
+const KEYMAPS: [[u8]; 8] = [
+    b"emacs", b"emacs-standard", b"emacs-meta", b"emacs-ctlx", b"vi", b"vi-move", b"vi-command", b"vi-insert",
+]
+
+/// The function a name names, which readline finds without case.
+priv fn function_named(name: [u8]) -> Option<u16> {
+    // funmap.c's `vi-bword` and `vi-fword` and bashline.c's `insert-last-argument` run the function
+    // of another name.
+    let real: [u8] = if shell.same_folded(name, "vi-bword") { "vi-backward-word" } else if shell.same_folded(name, "vi-fword") {
+        "vi-forward-word"
+    } else if shell.same_folded(name, "insert-last-argument") { "yank-last-arg" } else { name }
+    for i in 0..FUNCTIONS.len() { if shell.same_folded(FUNCTIONS[i], real) { return .Some(i.to_u16()) } }
+    .None
+}
+
+/// The binding of a function by its name.
+priv fn function(name: [u8]) -> Binding { match function_named(name) { .Some(f) => .Function(f), .None => .Unbound } }
+
+/// The keymaps with bash 5.3's default bindings.
+priv fn Keymaps.new() -> Keymaps fails { shell.Error } {
+    let s = Keymaps {}
+    for w in SWITCHES { s.switches.push(w.on) }
+    for t in SETTINGS { s.settings.push(t.start.to_vec()) }
+    for _ in 0..3 { let _ = s.add_map()? }
+    let insert = function("self-insert")
+    for c in 1..ANY_KEY {
+        if c >= 0x20 && c != 0x7f { s.maps[EMACS][c] = insert }
+        s.maps[VI_INSERT][c] = insert
+    }
+    let lower = function("do-lowercase-version")
+    for c in b"ABCDEFGHIJKLMNOPQRSTUVWXYZ" {
+        s.put(EMACS, [0x18, c], lower)?
+        s.put(EMACS, [0x1b, c], lower)?
+    }
+    s.load(EMACS, EMACS_KEYS)?
+    s.load(VI_INSERT, INSERT_KEYS)?
+    s.load(VI_COMMAND, COMMAND_KEYS)?
+    s
+}
+
+priv fn Keymaps.load(mut s: Keymaps, root: u16, table: [Default]) fails { shell.Error } {
+    for d in table { if translate(d.keys, MAX_KEYS) is .Some(keys) { s.put(root, keys, function(d.run))? } }
+}
+
+priv fn Keymaps.add_map(mut s: Keymaps) -> u16 fails { shell.Error } {
+    if s.maps.len() == MAX_MAPS { fail .Limit }
+    s.maps.push([.Unbound; 257])
+    (s.maps.len() - 1).to_u16()
+}
+
+/// Stores the text of a macro or a command.
+priv fn Keymaps.store(mut s: Keymaps, move text: Vec<u8>) -> u16 fails { shell.Error } {
+    if s.texts.len() == MAX_TEXTS { fail .Limit }
+    s.texts.push(text)
+    (s.texts.len() - 1).to_u16()
+}
+
+/// The keymap a key of the emacs keymap opens.
+priv fn Keymaps.under(s: Keymaps, key: u64) -> Option<u16> { if s.maps[EMACS][key] is .Keymap(m) { .Some(m) } else { .None } }
+
+priv fn Keymaps.named(s: Keymaps, name: [u8]) -> Option<u16> {
+    for i in 0..KEYMAPS.len() {
+        if !shell.same_folded(KEYMAPS[i], name) { continue }
+        return match i {
+            0 | 1 => .Some(EMACS)
+            2 => s.under(0x1b)
+            3 => s.under(0x18)
+            7 => .Some(VI_INSERT)
+            _ => .Some(VI_COMMAND)
+        }
+    }
+    .None
+}
+
+/// The first name that readline's table has for the current keymap.
+priv fn Keymaps.name(s: Keymaps) -> [u8] {
+    match s.current {
+        0 => "emacs"
+        1 => "vi-insert"
+        2 => "vi"
+        _ => if s.under(0x1b) == .Some(s.current) { "emacs-meta" } else if s.under(0x18) == .Some(s.current) { "emacs-ctlx" } else { "" }
+    }
+}
+
+/// Binds `keys` in the keymap `root` and makes keymaps as needed, as readline's rl_generic_bind
+/// does. A keymap that shadows a function keeps it in ANYOTHERKEY. Unbinding the last key of a
+/// keymap one level down folds that keymap back.
+priv fn Keymaps.put(mut s: Keymaps, root: u16, keys: [u8], binding: Binding) fails { shell.Error } {
+    let map = root
+    let from = root
+    let from_key = keys[0]
+    let last = keys.len() - 1
+    for c in keys[..last] {
+        let old = s.maps[map][c]
+        if !(old is .Keymap(_)) {
+            let new = s.add_map()?
+            s.maps[map][c] = .Keymap(new)
+            if old != .Unbound && old != function("do-lowercase-version") { s.maps[new][ANY_KEY] = old }
+        }
+        from = map
+        from_key = c
+        if s.maps[map][c] is .Keymap(m) { map = m }
+    }
+    if s.maps[map][keys[last]] is .Keymap(m) {
+        from = map
+        from_key = keys[last]
+        map = m
+        s.maps[map][ANY_KEY] = if binding is .Unbound { .Null } else { binding }
+    } else { s.maps[map][keys[last]] = binding }
+    if !(binding is .Unbound) || map == root || s.maps[from][from_key] != .Keymap(map) { return }
+    let other = s.maps[map][ANY_KEY]
+    if other is .Macro(_) || other is .Keymap(_) { return }
+    for k in 0..ANY_KEY { if s.maps[map][k] != .Unbound { return } }
+    s.maps[from][from_key] = other
+}
+
+/// Reads a key sequence as readline's rl_translate_keyseq does: the prefixes `\C-` and `\M-`, the
+/// escapes of `echo -e`, `\d` for rubout, and octal and hexadecimal bytes. None when it is longer
+/// than `most`.
+priv fn translate(seq: [u8], most: u64) -> Option<Vec<u8>> {
+    let out: Vec<u8> = []
+    let control = false
+    let meta = false
+    let i: u64 = 0
+    while i < seq.len() || control || meta {
+        let c: u8 = if i < seq.len() { seq[i] } else { 0 }
+        i += 1
+        if c == '\\' && i < seq.len() {
+            c = seq[i]
+            if (c == 'C' || c == 'M') && i + 1 < seq.len() && seq[i + 1] == '-' {
+                if c == 'C' { control = true } else { meta = true }
+                i += 2
+                continue
+            }
+            c = escape(seq, mut i)
+        }
+        if control { c = if c == '?' { 0x7f } else { shell.to_upper(c) & 0x1f } }
+        if meta { c |= 0x80 }
+        control = false
+        meta = false
+        if out.len() == most { return .None }
+        out.push(c)
+    }
+    .Some(out)
+}
+
+/// The byte of the escape whose letter `seq[i]` holds. Leaves `i` after the escape.
+priv fn escape(seq: [u8], mut i: u64) -> u8 {
+    let c = seq[i]
+    i += 1
+    match c {
+        'a' => 7
+        'b' => 8
+        'd' => 0x7f
+        'e' => 0x1b
+        'f' => 12
+        'n' => '\n'
+        'r' => '\r'
+        't' => '\t'
+        'v' => 11
+        '0' | '1' | '2' | '3' | '4' | '5' | '6' | '7' => { i -= 1; (digits(seq, mut i, 8, 3) & 0xff).to_u8() }
+        'x' => {
+            let start = i
+            let v = digits(seq, mut i, 16, 2)
+            if i == start { 'x' } else { v.to_u8() }
+        }
+        _ => c
+    }
+}
+
+/// The number that up to `most` digits at `i` spell. Leaves `i` after them.
+priv fn digits(seq: [u8], mut i: u64, base: u32, most: u64) -> u32 {
+    let v: u32 = 0
+    for _ in 0..most {
+        if i >= seq.len() { break }
+        let .Some(d) = shell.digit_value(seq[i]) else { break }
+        if d >= base { break }
+        v = v * base + d
+        i += 1
+    }
+    v
+}
+
+/// Appends a key's name as readline's _rl_get_keyname writes it into an inputrc line.
+priv fn push_key(mut out: Vec<u8>, key: u64) {
+    if key == ANY_KEY { return }
+    let c = key.to_u8()
+    if c == 0x1b { out.push_bytes("\\e"); return }
+    if c < 0x20 || c == 0x7f {
+        out.push_bytes("\\C-")
+        c = if c == 0x7f { '?' } else { shell.to_lower(c | 0x40) }
+    }
+    if c >= 128 {
+        out.push('\\')
+        out.push('0' + (c >> 6))
+        out.push('0' + (c >> 3 & 7))
+        c = '0' + (c & 7)
+    }
+    if c == '\\' || c == '"' { out.push('\\') }
+    out.push(c)
+}
+
+/// A macro's bytes as readline's _rl_untranslate_macro_value prints them.
+priv fn untranslate(value: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for byte in value {
+        if byte >= 0x80 { out.push_bytes("\\M-") }
+        push_key(mut out, (byte & 0x7f).to_u64())
+    }
+    out
+}
+
+/// A key sequence and what it does.
+struct Leaf { seq: Vec<u8>, binding: Binding }
+
+/// A keymap on the way down, the next key in it, and how much of the sequence leads to it.
+@derive(Copy)
+struct Level { map: u16, key: u64, len: u64 }
+
+/// Every bound key sequence below the current keymap, in the order that readline's
+/// rl_invoking_keyseqs visits them: by key, a keymap in its key's place, ANYOTHERKEY last.
+priv fn Keymaps.leaves(s: Keymaps) -> Vec<Leaf> {
+    let out: Vec<Leaf> = []
+    let stack: Vec<Level> = [Level { map: s.current, key: 0, len: 0 }]
+    let seq: Vec<u8> = []
+    while !stack.is_empty() {
+        let top = stack.len() - 1
+        let l = stack[top]
+        if l.key > ANY_KEY { stack.truncate(top); continue }
+        stack[top].key += 1
+        let b = s.maps[l.map][l.key]
+        if b is .Unbound { continue }
+        seq.truncate(l.len)
+        push_key(mut seq, l.key)
+        if b is .Keymap(m) {
+            if stack.len() < MAX_KEYS { stack.push(Level { map: m, key: 0, len: seq.len() }) }
+        } else { out.push(Leaf { seq: seq.clone(), binding: b }) }
+    }
+    out
+}
+
+/// The key sequences among `list` that run a function.
+priv fn invokers(list: [Leaf], f: u16) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    for l in list { if l.binding == .Function(f) { out.push(l.seq.clone()) } }
+    out
+}
+
+/// Prints the key sequences of one function, as readline's rl_print_keybinding does.
+priv fn print_function(mut sh: shell.Shell, list: [Leaf], name: [u8], readable: bool) needs { shell.Host } fails { shell.Error } {
+    let found: Vec<Vec<u8>> = match function_named(name) { .Some(f) => invokers(list, f), .None => [] }
+    if readable {
+        if found.is_empty() { sh.print(1, ["# ", name, " (not bound)\n"])? }
+        for seq in found { sh.print(1, ["\"", seq[..], "\": ", name, "\n"])? }
+        return
+    }
+    if found.is_empty() { sh.print(1, [name, " is not bound to any keys\n"])?; return }
+    sh.print(1, [name, " can be found on "])?
+    print_sequences(mut sh, found)?
+}
+
+/// Prints up to five key sequences, and `...` when more follow.
+priv fn print_sequences(mut sh: shell.Shell, list: [Vec<u8>]) needs { shell.Host } fails { shell.Error } {
+    for i in 0..std.num.min(list.len(), 5) { sh.print(1, ["\"", list[i][..], if i + 1 < list.len() { "\", " } else { "\".\n" }])? }
+    if list.len() > 5 { sh.print(1, ["...\n"])? }
+}
+
+/// `-s`, `-S` and `-X` print the macros or the commands.
+priv fn print_texts(mut sh: shell.Shell, s: Keymaps, commands: bool, readable: bool) needs { shell.Host } fails { shell.Error } {
+    for l in s.leaves() {
+        let text = match l.binding {
+            .Macro(t) => if commands { continue } else { t }
+            .Command(t) => if commands { t } else { continue }
+            _ => continue
+        }
+        let value = untranslate(s.texts[text])
+        if !readable {
+            sh.print(1, [l.seq[..], " outputs ", value[..], "\n"])?
+        } else { sh.print(1, ["\"", l.seq[..], if commands { "\" \"" } else { "\": \"" }, value[..], "\"\n"])? }
+    }
+}
+
+/// `-v` and `-V` print each variable (rl_variable_dumper).
+priv fn print_variables(mut sh: shell.Shell, s: Keymaps, readable: bool) needs { shell.Host } fails { shell.Error } {
+    for i in 0..SWITCHES.len() { print_variable(mut sh, SWITCHES[i].name, if s.switches[i] { "on" } else { "off" }, readable)? }
+    for i in 0..SETTINGS.len() {
+        let name = SETTINGS[i].name
+        print_variable(mut sh, name, if name == b"keymap" { s.name() } else { s.settings[i][..] }, readable)?
+    }
+}
+
+priv fn print_variable(mut sh: shell.Shell, name: [u8], value: [u8], readable: bool) needs { shell.Host } fails { shell.Error } {
+    if readable { sh.print(1, ["set ", name, " ", value, "\n"])? } else { sh.print(1, [name, " is set to `", value, "'\n"])? }
+}
+
+/// The function an option names, or none after a message.
+priv fn wanted(mut sh: shell.Shell, name: [u8]) -> Option<u16> needs { shell.Host } {
+    let f = function_named(name)
+    if f is .None { sh.report(["bind: `", name, "': unknown function name"]) }
+    f
+}
+
+/// `-q NAME` (query_bindings in bind.def).
+priv fn query(mut sh: shell.Shell, s: Keymaps, name: [u8]) -> u8 needs { shell.Host } fails { shell.Error } {
+    let .Some(f) = wanted(mut sh, name) else { return 1 }
+    let found = invokers(s.leaves(), f)
+    if found.is_empty() {
+        sh.print(1, [name, " is not bound to any keys.\n"])?
+        return 1
+    }
+    sh.print(1, [name, " can be invoked via "])?
+    print_sequences(mut sh, found)?
+    0
+}
+
+/// `-u NAME` unbinds every key sequence of a function (rl_unbind_function_in_map).
+priv fn unbind_function(mut sh: shell.Shell, mut s: Keymaps, name: [u8]) -> u8 needs { shell.Host } {
+    let .Some(f) = wanted(mut sh, name) else { return 1 }
+    let stack = [s.current].to_vec()
+    while stack.try_pop() is .Some(map) {
+        for k in 0..ANY_KEY + 1 {
+            let b = s.maps[map][k]
+            if b == .Function(f) { s.maps[map][k] = .Unbound }
+            if b is .Keymap(m) { stack.push(m) }
+        }
+    }
+    0
+}
+
+/// `-r SEQ` unbinds one key sequence (unbind_keyseq in bind.def).
+priv fn unbind_sequence(mut sh: shell.Shell, mut s: Keymaps, seq: [u8]) -> u8 needs { shell.Host } fails { shell.Error } {
+    let .Some(keys) = translate(seq, MAX_KEYS) else {
+        sh.report(["bind: `", seq, "': cannot unbind"])
+        return 1
+    }
+    if keys.is_empty() { return 0 }
+    let map = s.current
+    for i in 0..keys.len() - 1 {
+        let .Keymap(m) = s.maps[map][keys[i]] else { return 0 }
+        map = m
+    }
+    if s.maps[map][keys[keys.len() - 1]] is .Unbound { return 0 }
+    s.put(s.current, keys, .Unbound)?
+    0
+}
+
+priv fn is_blank(c: u8) -> bool { c == ' ' || c == '\t' }
+
+/// The end of the text at `start`, past each backslash and the byte after it.
+priv fn skip_to(line: [u8], start: u64, delim: u8) -> u64 {
+    let i = start
+    while i < line.len() && line[i] != delim {
+        if line[i] == '\\' && i + 1 < line.len() { i += 1 }
+        i += 1
+    }
+    i
+}
+
+/// The first separator at or after `start`.
+priv fn separator(line: [u8], start: u64) -> u64 {
+    let i = start
+    while i < line.len() && line[i] != ':' && !is_blank(line[i]) { i += 1 }
+    i
+}
+
+priv fn skip_blanks(line: [u8], start: u64) -> u64 {
+    let i = start
+    while i < line.len() && is_blank(line[i]) { i += 1 }
+    i
+}
+
+/// The quote at `i`, or 0.
+priv fn quote_at(line: [u8], i: u64) -> u8 { if i < line.len() && (line[i] == '"' || line[i] == '\'') { line[i] } else { 0 } }
+
+/// `-x '"SEQ": COMMAND'` (bind_keyseq_to_unix_command in bashline.c).
+priv fn bind_command(mut sh: shell.Shell, mut s: Keymaps, line: [u8]) -> u8 needs { shell.Host } fails { shell.Error } {
+    let start = skip_blanks(line, 0)
+    if start >= line.len() || line[start] != '"' {
+        sh.report(["bind: ", line, ": first non-whitespace character is not `\"'"])
+        return 1
+    }
+    let end = skip_to(line, start + 1, '"')
+    if end >= line.len() {
+        sh.report(["bind: no closing `\"' in ", line])
+        return 1
+    }
+    let sep = separator(line, end)
+    if sep >= line.len() {
+        sh.report(["bind: ", line, ": missing separator"])
+        return 1
+    }
+    let raw = line[sep] == ':'
+    let i = skip_blanks(line, sep + 1)
+    let quote = quote_at(line, i)
+    // isolate_sequence wants the command in double quotes after a blank.
+    if !raw && quote != '"' {
+        sh.report(["bind: ", line, ": first non-whitespace character is not `\"'"])
+        return 1
+    }
+    let stop = line.len()
+    if quote != 0 {
+        i += 1
+        stop = skip_to(line, i, quote)
+        if stop >= line.len() {
+            sh.report(["bind: no closing `", [quote][..], "' in ", line])
+            return 1
+        }
+    }
+    let .Some(keys) = translate(line[start + 1..end], MAX_KEYS) else { return 1 }
+    if keys.is_empty() { return 1 }
+    let text = if raw { line[i..stop].to_vec() } else { translate(line[i..stop], line.len()) ?? [] }
+    let at = s.store(text)?
+    s.put(s.current, keys, .Command(at))?
+    0
+}
+
+/// Carries out one line of an inputrc: `set NAME VALUE`, `"SEQ": FUNCTION`, `"SEQ": "MACRO"` or
+/// `KEYNAME: FUNCTION`, as readline's rl_parse_and_bind reads it.
+priv fn bind_line(mut sh: shell.Shell, mut s: Keymaps, text: [u8]) needs { shell.Host } fails { shell.Error } {
+    let line = shell.trim_left(text, " \t")
+    if line.is_empty() || line[0] == '#' || line[0] == '$' { return }
+    let end: u64 = 0
+    if line[0] == '"' {
+        end = skip_to(line, 1, '"') + 1
+        if end > line.len() { return }
+    }
+    end = separator(line, end)
+    if end == 0 { return }
+    let key = line[..end]
+    let after = std.num.min(end + 1, line.len())
+    if shell.same_folded(key, "set") { set_variable(mut sh, mut s, line[after..]); return }
+    let start = skip_blanks(line, after)
+    let quote = quote_at(line, start)
+    let i = start
+    if quote != 0 {
+        i = skip_to(line, i + 1, quote) + 1
+        if i > line.len() { return }
+    }
+    while i < line.len() && !is_blank(line[i]) { i += 1 }
+    if end >= line.len() { return }
+    let target = line[start..i]
+    let found = if key[0] == '"' { translate(key[1..skip_to(key, 1, '"')], MAX_KEYS) } else { old_key(key) }
+    let .Some(keys) = found else { return }
+    if keys.is_empty() { return }
+    if quote == 0 { s.put(s.current, keys, function(target))?; return }
+    let closed = target.len() > 1 && target[target.len() - 1] == quote
+    let body = target[1..if closed { target.len() - 1 } else { target.len() }]
+    let at = s.store(translate(body, line.len()) ?? [])?
+    s.put(s.current, keys, .Macro(at))?
+}
+
+@derive(Copy)
+struct KeyName { name: [u8], key: u8 }
+
+const KEY_NAMES: [KeyName; 11] = [
+    KeyName { name: b"DEL", key: 0x7f }, KeyName { name: b"ESC", key: 0x1b }, KeyName { name: b"Escape", key: 0x1b },
+    KeyName { name: b"LFD", key: '\n' }, KeyName { name: b"Newline", key: '\n' }, KeyName { name: b"RET", key: '\r' },
+    KeyName { name: b"Return", key: '\r' }, KeyName { name: b"Rubout", key: 0x7f }, KeyName { name: b"SPC", key: ' ' },
+    KeyName { name: b"Space", key: ' ' }, KeyName { name: b"Tab", key: '\t' },
+]
+
+priv fn mentions(name: [u8], part: [u8]) -> bool { shell.find_folded(name, 0, part) is .Some(_) }
+
+/// The key of an old name such as `Control-u` or `Meta-Rubout`.
+priv fn old_key(name: [u8]) -> Option<Vec<u8>> {
+    let dash = shell.last_index_of(name, '-')
+    let base = match dash { .Some(d) => name[d + 1..], .None => name }
+    if base.is_empty() { return .None }
+    let key = base[0]
+    for k in KEY_NAMES { if shell.same_folded(base, k.name) { key = k.key } }
+    let control = mentions(name, "Control-") || mentions(name, "C-") || mentions(name, "CTRL-")
+    let meta = mentions(name, "Meta") || mentions(name, "M-")
+    if dash is .Some(_) && !control && !meta { return .None }
+    if control { key = shell.to_upper(key) & 0x1f }
+    if meta { key |= 0x80 }
+    .Some([key])
+}
+
+/// `set NAME VALUE` (rl_variable_bind). A switch takes `on`, `1` or nothing for on.
+priv fn set_variable(mut sh: shell.Shell, mut s: Keymaps, text: [u8]) needs { shell.Host } {
+    let line = shell.trim_left(text, " \t")
+    if line.is_empty() { return }
+    let end: u64 = 0
+    while end < line.len() && !is_blank(line[end]) { end += 1 }
+    let name = line[..end]
+    let rest = shell.trim(line[end..], " \t")
+    for i in 0..SWITCHES.len() {
+        if !shell.same_folded(SWITCHES[i].name, name) { continue }
+        let n: u64 = 0
+        while n < rest.len() && !is_blank(rest[n]) { n += 1 }
+        s.switches[i] = n == 0 || shell.same_folded(rest[..n], "on") || rest[..n] == b"1"
+        return
+    }
+    for i in 0..SETTINGS.len() {
+        let setting = SETTINGS[i].name
+        if !shell.same_folded(setting, name) { continue }
+        let quoted = !rest.is_empty() && rest[0] == '"'
+        let value = if quoted { rest[1..skip_to(rest, 1, '"')] } else { rest }
+        if setting == b"keymap" {
+            if s.named(value) is .Some(map) { s.current = map }
+            return
+        }
+        if setting == b"editing-mode" {
+            if value != b"vi" && value != b"emacs" { return }
+            s.current = if value == b"vi" { VI_INSERT } else { EMACS }
+        }
+        s.settings[i] = value.to_vec()
+        return
+    }
+    sh.report(["bind: ", name, ": unknown variable name"])
+}
+
+/// The options of one call.
+struct Options {
+    set: [bool; 128] = [false; 128]
+    keymap: Option<Vec<u8>> = Option.None
+    file: Option<Vec<u8>> = Option.None
+    query: Option<Vec<u8>> = Option.None
+    unbind: Option<Vec<u8>> = Option.None
+    remove: Option<Vec<u8>> = Option.None
+    command: Option<Vec<u8>> = Option.None
+    operands: Vec<Vec<u8>> = []
+}
+
+priv fn usage(mut sh: shell.Shell) needs { shell.Host } {
+    if shell.cmd.help.synopsis("bind") is .Some(s) { sh.usage(["bind: usage: ", s]) }
+}
+
+/// Reads the options as bash's internal_getopt reads `lvpVPsSXf:q:u:m:r:x:`. None after a message.
+priv fn parse(mut sh: shell.Shell, argv: [Vec<u8>]) -> Option<Options> needs { shell.Host } {
+    let o = Options {}
+    let i: u64 = 1
+    while i < argv.len() && argv[i].len() > 1 && argv[i][0] == '-' {
+        let word = argv[i][..]
+        i += 1
+        if word == b"--" { break }
+        for k in 1..word.len() {
+            let c = word[k]
+            if !shell.has_byte("lvpVPsSXfqumrx", c) {
+                sh.report(["bind: -", [c][..], ": invalid option"])
+                usage(mut sh)
+                return .None
+            }
+            o.set[c] = true
+            if !shell.has_byte("fqumrx", c) { continue }
+            let attached = k + 1 < word.len()
+            if !attached && i >= argv.len() {
+                sh.report(["bind: -", [c][..], ": option requires an argument"])
+                usage(mut sh)
+                return .None
+            }
+            let value = if attached { word[k + 1..].to_vec() } else { argv[i].clone() }
+            if !attached { i += 1 }
+            match c {
+                'f' => { o.file = .Some(value) }
+                'q' => { o.query = .Some(value) }
+                'u' => { o.unbind = .Some(value) }
+                'm' => { o.keymap = .Some(value) }
+                'r' => { o.remove = .Some(value) }
+                _ => { o.command = .Some(value) }
+            }
+            break
+        }
+    }
+    o.operands = argv[i..].to_vec()
+    .Some(o)
+}
+
+pub fn run(mut sh: shell.Shell, tree: shell.syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { shell.Host } fails { shell.Error } {
+    sh.report(["bind: warning: line editing not enabled"])
+    let .Some(o) = parse(mut sh, argv) else { return .Some(2) }
+    let s = std.mem.replace(mut sh.keymaps, Keymaps {})
+    if s.maps.is_empty() { s = Keymaps.new()? }
+    let saved = s.current
+    let status: u8 = 1
+    let found: Option<u16> = match o.keymap { .Some(name) => s.named(name), .None => .Some(saved) }
+    if found is .Some(map) {
+        s.current = map
+        let done = try carry_out(mut sh, mut s, o)
+        if o.keymap is .Some(_) { s.current = saved }
+        if done is .Err(e) { sh.keymaps = s; fail e }
+        if done is .Ok(code) { status = code }
+    } else if o.keymap is .Some(name) { sh.report(["bind: `", name[..], "': invalid keymap name"]) }
+    sh.keymaps = s
+    .Some(status)
+}
+
+/// Carries out the options in bind.def's order and then binds each operand.
+priv fn carry_out(mut sh: shell.Shell, mut s: Keymaps, o: Options) -> u8 needs { shell.Host } fails { shell.Error } {
+    let bound = true
+    if o.set['l'] { for name in FUNCTIONS { sh.print(1, [name, "\n"])? } }
+    for c in b"pP" {
+        if !o.set[c] { continue }
+        let list = s.leaves()
+        if o.operands.is_empty() {
+            sh.print(1, ["\n"])?
+            for name in FUNCTIONS { print_function(mut sh, list, name, c == 'p')? }
+            continue
+        }
+        for name in o.operands { print_function(mut sh, list, name, c == 'p')? }
+        if c == 'p' && !o.set['P'] { bound = false }
+    }
+    if o.set['s'] { print_texts(mut sh, s, false, true)? }
+    if o.set['S'] { print_texts(mut sh, s, false, false)? }
+    if o.set['v'] { print_variables(mut sh, s, true)? }
+    if o.set['V'] { print_variables(mut sh, s, false)? }
+    if o.file is .Some(path) {
+        let .Ok(text) = try sh.read_path(path) else {
+            sh.report(["bind: ", path[..], ": cannot read: No such file or directory"])
+            return 1
+        }
+        for line in shell.split(text, '\n') { bind_line(mut sh, mut s, line)? }
+    }
+    let status: u8 = 0
+    if o.query is .Some(name) { status = query(mut sh, s, name)? }
+    if o.unbind is .Some(name) { status = unbind_function(mut sh, mut s, name) }
+    if o.remove is .Some(seq) { return unbind_sequence(mut sh, mut s, seq)? }
+    if o.command is .Some(line) { status = bind_command(mut sh, mut s, line)? }
+    if o.set['X'] { print_texts(mut sh, s, true, true)? }
+    if bound { for line in o.operands { bind_line(mut sh, mut s, line)? } }
+    status
+}

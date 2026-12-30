@@ -30,7 +30,7 @@ const MIN_STACK: u32 = 64
 
 /// The `u32` words a heap of `len` bytes needs in `Vm.marks`: a bitmap word per 512 bytes, an
 /// offset table word per bitmap word, and `stack` words of mark stack. A longer stack only spares
-/// the collector rescans when it overflows. A growable heap needs the words of its ceiling.
+/// the collector rescans when it overflows. `grow` adds the words a growing heap needs.
 pub fn mark_words(len: u64, stack: u32) -> u64 {
     assert stack >= MIN_STACK
     assert len <= 0xFFFF_FFFF
@@ -93,6 +93,24 @@ fn sat_add(a: u32, b: u32) -> u32 { std.num.min(a.to_u64() + b.to_u64(), 0xFFFF_
 @inline(always)
 fn sat_sub(a: u32, b: u32) -> u32 { if a > b { a - b } else { 0 } }
 
+/// The mark stack words a growable heap keeps, a quarter of a fixed heap's, since they grow with it.
+pub const GROWABLE_STACK: u32 = 16_384
+
+/// Grows the heap so cells up to `want` and the reserve fit, with the mark words that the grown heap
+/// needs, and returns whether they fit.
+pub fn grow(mut vm: js.Vm, want: u64) -> bool {
+    let fits = vm.heap.expand(want)
+    if vm.heap.ceiling != 0 {
+        let words = mark_words(vm.heap.bytes.len(), GROWABLE_STACK)
+        // The words hold nothing between two collections.
+        if vm.marks.len() < words {
+            vm.marks = []
+            vm.marks = Vec.filled(words, 0)
+        }
+    }
+    fits
+}
+
 pub fn collect(mut vm: js.Vm) {
     let need = vm.heap.need
     vm.heap.need = 0
@@ -101,13 +119,13 @@ pub fn collect(mut vm: js.Vm) {
     // it.
     if need != 0 && sat_add(vm.heap.top - vm.pinned, need) <= vm.collect_after {
         let want = sat_add(vm.heap.top, need).to_u64()
-        if vm.heap.expand(want) { return }
+        if grow(mut vm, want) { return }
     }
     compact_heap(mut vm)
     // After a collection, a growable heap makes room for the failed allocation. It grows toward
     // the next collection's budget only as the cell allocates.
     let want = sat_add(vm.heap.top, need).to_u64()
-    let _ = vm.heap.expand(want)
+    let _ = grow(mut vm, want)
     assert vm.heap.need == 0
     // An out-of-memory error and its stack can stay live in the reserve past `limit`.
     assert vm.heap.top <= vm.heap.len()
@@ -134,6 +152,7 @@ pub fn Retry.round(mut retry: Retry, mut vm: js.Vm) -> bool {
 }
 
 fn compact_heap(mut vm: js.Vm) {
+    vm.ready_marks()
     vm.mark_top = 0
     for i in 0..vm.fp {
         let f = vm.frames[i.to_u64()]
@@ -195,7 +214,7 @@ fn demote_mutable(mut vm: js.Vm, mut m: Marker) -> u32 {
                 m.bad = 0
                 if h.kind != js.KIND_OBJECT { fields(mut vm, mut m, .Taint, at) }
                 if h.kind == js.KIND_OBJECT || m.bad != 0 {
-                    fill(mut vm, at, h.size, false)
+                    fill(mut vm.marks, at, h.size, false)
                     changed = true
                     count += 1
                 }

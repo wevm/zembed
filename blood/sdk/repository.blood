@@ -1,0 +1,82 @@
+// Ports `Remote.fetcher` of src/abi/backend.zig and `githubOf` of src/abi/exports.zig at
+// 0d603e44: the repositories a runtime serves itself, each fetching through the host's one
+// callback.
+//
+// A call takes the repository out of `Remotes` and puts it back at its end, so no lock is held
+// while the host fetches. The runtime's lock orders the calls.
+namespace sdk
+
+/// A repository, and its place among the mounts.
+pub struct Repository { place: u32, options: sdk.github.Options }
+
+/// Sends each GET to the host as a `Fetch` call at `place`.
+layer Fetching(remotes: view Shared<Mutex<Remotes>>, place: u32): sdk.github.Fetcher needs { Backends } {
+    fn fetch(url: [u8], headers: [u8], mut out: Vec<u8>) -> u32 fails { files.Error } {
+        let reply: Vec<u8> = []
+        request(remotes, place, OP_FETCH, url, headers, mut reply)?
+        if reply.len() < 2 { fail .Storage }
+        out.push_bytes(reply[2..])
+        reply[0].to_u32() | reply[1].to_u32() << 8
+    }
+}
+
+fn Remotes.serve(mut all: Remotes, r: Repository) {
+    let i = all.at(r.place)
+    all.all[i].repo = [sdk.github.GitHub.new(r.options.clone())]
+}
+
+fn Remotes.take_repository(mut all: Remotes, place: u32) -> Vec<sdk.github.GitHub> {
+    let i = all.at(place)
+    assert all.all[i].repo.len() == 1
+    std.mem.replace(mut all.all[i].repo, [])
+}
+
+fn Remotes.put_repository(mut all: Remotes, place: u32, move repo: Vec<sdk.github.GitHub>) {
+    let i = all.at(place)
+    all.all[i].repo = move repo
+}
+
+fn serves_repository(remotes: Shared<Mutex<Remotes>>, place: u32) -> bool {
+    remotes.with_mutex { mut all => {
+        for r in all.all { if r.place == place { return !r.repo.is_empty() } }
+        false
+    } }
+}
+
+fn repository_read(remotes: Shared<Mutex<Remotes>>, place: u32, path: [u8], mut out: Vec<u8>) needs { Backends } fails { files.Error } {
+    let repo = move remotes.with_mutex { mut all => move all.take_repository(place) }
+    let done = provide { Fetching(remotes, place) } { try repo[0].read(path, mut out) }
+    remotes.with_mutex { mut all => all.put_repository(place, move repo) }
+    if done is .Err(e) { fail e }
+}
+
+fn repository_list(remotes: Shared<Mutex<Remotes>>, place: u32, path: [u8], mut entries: files.Entries) needs { Backends } fails { files.Error } {
+    let repo = move remotes.with_mutex { mut all => move all.take_repository(place) }
+    let done = provide { Fetching(remotes, place) } { try repo[0].list(path, mut entries) }
+    remotes.with_mutex { mut all => all.put_repository(place, move repo) }
+    if done is .Err(e) { fail e }
+}
+
+fn repository_stat(remotes: Shared<Mutex<Remotes>>, place: u32, path: [u8]) -> files.Stat needs { Backends } fails { files.Error } {
+    let repo = move remotes.with_mutex { mut all => move all.take_repository(place) }
+    let done = provide { Fetching(remotes, place) } { try repo[0].stat(path) }
+    remotes.with_mutex { mut all => all.put_repository(place, move repo) }
+    match done {
+        .Ok(found) => found,
+        .Err(e) => { fail e },
+    }
+}
+
+fn repository_version(remotes: Shared<Mutex<Remotes>>, place: u32, mut out: Vec<u8>) needs { Backends } fails { files.Error } {
+    let repo = move remotes.with_mutex { mut all => move all.take_repository(place) }
+    let done = provide { Fetching(remotes, place) } { try repo[0].version(mut out) }
+    remotes.with_mutex { mut all => all.put_repository(place, move repo) }
+    if done is .Err(e) { fail e }
+}
+
+fn repository_prepare(remotes: Shared<Mutex<Remotes>>, place: u32) needs { Backends } fails { files.Error } {
+    let repo = move remotes.with_mutex { mut all => move all.take_repository(place) }
+    let done = provide { Fetching(remotes, place) } { try repo[0].prepare() }
+    remotes.with_mutex { mut all => all.put_repository(place, move repo) }
+    if done is .Err(e) { fail e }
+}

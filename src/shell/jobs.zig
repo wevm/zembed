@@ -21,6 +21,7 @@ const syntax = @import("syntax.zig");
 const name_map = @import("names.zig");
 const files = @import("files");
 const builtins = @import("builtins.zig");
+const metadata = @import("meta.zig");
 const Allocator = std.mem.Allocator;
 const Bytes = []const u8;
 const Shell = interp.Shell;
@@ -681,19 +682,77 @@ pub fn reopen(sh: *Shell, path: Bytes) Error!?*Pipe {
     return pipe;
 }
 
-/// The `mkfifo` utility: a named pipe the shell's processes share, over an empty file.
+/// Moves the names of `argv` into `names` and returns the last mode option's text, or null
+/// for none. Returns `error.Usage` once it reported an option that `mkfifo` lacks.
+fn fifoOptions(
+    sh: *Shell,
+    argv: []const Bytes,
+    names: *std.ArrayList(Bytes),
+) (Error || error{Usage})!?Bytes {
+    assert(argv.len > 0);
+    assert(names.items.len == 0);
+    var mode: ?Bytes = null;
+    var i: u32 = 1;
+    while (i < argv.len) : (i += 1) {
+        const arg = argv[i];
+        if (eql(arg, "--")) {
+            try names.appendSlice(sh.alloc(), argv[i + 1 ..]);
+            break;
+        }
+        if (arg.len < 2 or arg[0] != '-') {
+            try names.append(sh.alloc(), arg);
+        } else if (std.mem.startsWith(u8, arg, "--mode=")) {
+            mode = arg["--mode=".len..];
+        } else if (eql(arg, "-m") or eql(arg, "--mode")) {
+            i += 1;
+            if (i < argv.len) {
+                mode = argv[i];
+                continue;
+            }
+            if (arg.len == 2) {
+                _ = metadata.usage(sh, "mkfifo", "option requires an argument -- 'm'", .{});
+            } else _ = metadata.usage(sh, "mkfifo", "option '--mode' requires an argument", .{});
+            return error.Usage;
+        } else if (arg[1] == 'm') {
+            mode = arg[2..];
+        } else {
+            if (arg[1] == '-') {
+                _ = metadata.usage(sh, "mkfifo", "unrecognized option '{s}'", .{arg});
+            } else _ = metadata.usage(sh, "mkfifo", "invalid option -- '{c}'", .{arg[1]});
+            return error.Usage;
+        }
+    }
+    return mode;
+}
+
+/// `mkfifo [-m MODE] NAME...`: a named pipe the shell's processes share, over an empty file.
+/// A symbolic mode starts from `a=rw`, and only a pipe without `-m` takes the umask's bits off.
 pub fn mkfifo(sh: *Shell, argv: []const Bytes) Error!u8 {
     assert(argv.len > 0);
     const k = sh.kernel orelse return 1;
+    var names: std.ArrayList(Bytes) = .empty;
+    const text = fifoOptions(sh, argv, &names) catch |e| switch (e) {
+        error.Usage => return 1,
+        else => |failure| return failure,
+    };
+    if (names.items.len == 0) return metadata.usage(sh, "mkfifo", "missing operand", .{});
+    const mode = if (text) |t| metadata.parseMode(t, 0o666, sh.env.umask, false) orelse
+        return metadata.fail(sh, "mkfifo", 1, "invalid mode", .{}) else 0o666 & ~sh.env.umask;
+    if (mode & ~@as(u32, 0o777) != 0) {
+        const why = "mode must specify only file permission bits";
+        return metadata.fail(sh, "mkfifo", 1, why, .{});
+    }
     var status: u8 = 0;
-    for (argv[1..]) |arg| {
-        if (arg.len > 1 and arg[0] == '-') continue;
-        if (try fifo(sh, arg) != null or sh.exists(sh.alloc(), arg)) {
+    for (names.items) |arg| {
+        const named = arg.len > 0;
+        if (named and (try fifo(sh, arg) != null or sh.exists(sh.alloc(), arg))) {
             sh.report("mkfifo: cannot create fifo '{s}': File exists", .{arg});
             status = 1;
             continue;
         }
-        _ = sh.fileOp(.put, arg, "") catch |e| {
+        // An empty name is no file, though the volume resolves it to the working directory.
+        const made: Error!Bytes = if (named) sh.fileOp(.put, arg, "") else error.NotFound;
+        _ = made catch |e| {
             const why = if (e == error.NotFound)
                 "No such file or directory"
             else
@@ -704,8 +763,8 @@ pub fn mkfifo(sh: *Shell, argv: []const Bytes) Error!u8 {
         };
         const full = try sh.resolve(sh.alloc(), arg);
         if (sh.tree) |tree| {
-            const mode = files.mode_fifo | 0o644;
-            const r: files.Request = .{ .op = .chmod, .path = full, .start = mode, .whole = true };
+            const start = files.mode_fifo | mode;
+            const r: files.Request = .{ .op = .chmod, .path = full, .start = start, .whole = true };
             _ = tree.apply(sh.access, r) catch {};
         }
         const pipe = try newPipe(k);

@@ -1,11 +1,12 @@
 /// The program `zembed-cell`, which runs cells in their own process. It links the generated
 /// package `realm`. A static build starts fastest, as the Zig program's does:
-/// `blood build apps/zembed_cell --release --target x86_64-unknown-linux-musl`.
+/// `blood build apps/zembed_cell --release --target x86_64-unknown-linux-musl`. With
+/// `BLOOD_CC=$PWD/tools/order/clang` it also holds fewer pages of its text.
 Package {
     name: "zembed_cell"
     entry: "zembed_cell.main"
-    caps: [.Clock, .Env, .Random, .Stdio]
+    caps: [.Clock, .Env, .Process, .Random, .Stdio]
     ffi: Ffi {}
-    deps: [Dep { name: "cell" }, Dep { name: "js" }, Dep { name: "pages", allow_ffi: true }, Dep { name: "realm" }]
+    deps: [Dep { name: "cell" }, Dep { name: "js" }, Dep { name: "pages", allow_ffi: true }, Dep { name: "realm", allow_ffi: true }]
     test_deps: [Dep { name: "verify", source: .Blood }]
 }

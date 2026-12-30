@@ -1,4 +1,194 @@
-// A stub of src/shell/nl.zig at 6818f0cd, which has yet to be ported.
+// Ports `nl` of src/shell/nl.zig at 6818f0cd, as GNU coreutils 9.7 numbers lines. A line of `\:`
+// delimiters starts a header, a body or a footer, each with its own style. The numbers go on from
+// one file to the next.
 namespace shell.cmd.nl
 
-pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } { shell.not_ported(mut sh, argv)? }
+const MAX_WIDTH: i64 = 1 << 16
+
+/// Which lines of a section have numbers: all, those with text, none, or those a pattern matches.
+enum Style { All, Text, None, Match(shell.regex.Regex) }
+
+struct Options {
+    header: Style = .None
+    body: Style = .Text
+    footer: Style = .None
+    delim: Vec<u8>
+    increment: i64 = 1
+    blanks: i64 = 1
+    /// `l`, `r`, or `z` for zeros.
+    format: u8 = 'r'
+    renumber: bool = true
+    separator: Vec<u8>
+    start: i64 = 1
+    width: i64 = 6
+    files: Vec<Vec<u8>> = []
+}
+
+priv fn style(text: [u8]) -> Option<Style> {
+    if text == b"a" { return .Some(.All) }
+    if text == b"t" { return .Some(.Text) }
+    if text == b"n" { return .Some(.None) }
+    if text.is_empty() || text[0] != 'p' { return .None }
+    match try shell.regex.compile(shell.regex.from_basic(text[1..]), false) { .Ok(re) => .Some(.Match(re)), .Err(_) => .None }
+}
+
+/// Sets an option with a value. Returns a status after a message.
+priv fn set(mut sh: shell.Shell, mut o: Options, which: u8, text: [u8]) -> Option<u8> needs { shell.Host } {
+    match which {
+        'b' | 'h' | 'f' => {
+            let .Some(made) = style(text) else {
+                let name: [u8] = match which { 'h' => "header", 'b' => "body", _ => "footer" }
+                return .Some(sh.try_help("nl", ["invalid ", name, " numbering style: \u{2018}", text, "\u{2019}"], 1))
+            }
+            match which { 'h' => { o.header = made }, 'b' => { o.body = made }, _ => { o.footer = made } }
+        }
+        'd' => {
+            if text.len() > 0 { o.delim[0] = text[0] }
+            if text.len() > 1 { o.delim[1] = text[1] }
+            if text.is_empty() { o.delim.clear() }
+        }
+        'n' => {
+            if !shell.among(text, ["ln", "rn", "rz"]) {
+                return .Some(sh.try_help("nl", ["invalid line numbering format: \u{2018}", text, "\u{2019}"], 1))
+            }
+            o.format = if text == b"rz" { 'z' } else { text[0] }
+        }
+        's' => { o.separator = text.to_vec() }
+        _ => {
+            let low: i64 = if which == 'l' || which == 'w' { 1 } else { std.i64.MIN + 1 }
+            let n = shell.parse_i64(text) ?? low - 1
+            if n < low || which == 'w' && n > MAX_WIDTH {
+                let what: [u8] = match which {
+                    'i' => "line number increment", 'l' => "line number of blank lines", 'v' => "starting line number"
+                    _ => "line number field width"
+                }
+                sh.usage(["nl: invalid ", what, ": \u{2018}", text, "\u{2019}"])
+                return .Some(1)
+            }
+            match which { 'i' => { o.increment = n }, 'l' => { o.blanks = n }, 'v' => { o.start = n }, _ => { o.width = n } }
+        }
+    }
+    .None
+}
+
+const LONG: [[u8]; 11] = [
+    b"body-numbering", b"header-numbering", b"footer-numbering", b"section-delimiter", b"line-increment", b"join-blank-lines"
+    b"number-format", b"no-renumber", b"number-separator", b"starting-line-number", b"number-width"
+]
+
+priv fn parse(mut sh: shell.Shell, argv: [Vec<u8>], mut o: Options) -> Option<u8> needs { shell.Host } {
+    let i: u64 = 1
+    while i < argv.len() {
+        let arg = argv[i][..]
+        i += 1
+        if arg.len() < 2 || arg[0] != '-' { o.files.push(arg.to_vec()); continue }
+        if arg == b"--" {
+            for rest in argv[i..] { o.files.push(rest.clone()) }
+            break
+        }
+        let which: u8 = 0
+        let text: Option<Vec<u8>> = .None
+        let needs: Vec<u8> = []
+        if arg[1] == '-' {
+            let f = shell.long_flag(arg)
+            for k in 0u64..11 { if f.name[..] == LONG[k] { which = b"bhfdilnpsvw"[k] } }
+            if which == 0 { return .Some(sh.try_help("nl", ["unrecognized option '", arg, "'"], 1)) }
+            if which == 'p' { o.renumber = false; continue }
+            text = f.value.clone()
+            needs = shell.concat(["option '--", f.name[..], "' requires an argument"])
+        } else {
+            let k: u64 = 1
+            while k < arg.len() && arg[k] == 'p' { o.renumber = false; k += 1 }
+            if k == arg.len() { continue }
+            which = arg[k]
+            if !shell.has_byte(b"bhfdilnsvw", which) { return .Some(sh.try_help("nl", ["invalid option -- '", [which][..], "'"], 1)) }
+            if k + 1 < arg.len() { text = .Some(arg[k + 1..].to_vec()) }
+            needs = shell.concat(["option requires an argument -- '", [which][..], "'"])
+        }
+        if text is .None {
+            if i >= argv.len() { return .Some(sh.try_help("nl", [needs[..]], 1)) }
+            text = .Some(argv[i].clone())
+            i += 1
+        }
+        if set(mut sh, mut o, which, text ?? []) is .Some(status) { return .Some(status) }
+    }
+    .None
+}
+
+/// The section, the next number, and the empty lines since the last one with a number.
+struct State { section: u64 = 1, line: i64, blanks: i64 = 0 }
+
+/// The section that a line of delimiters starts: 0 for the header, 1 for the body, 2 for the footer.
+priv fn section_of(o: Options, line: [u8]) -> Option<u64> {
+    let n = o.delim.len()
+    if n == 0 || line.is_empty() || line.len() % n != 0 || line.len() / n > 3 { return .None }
+    for i in 0..line.len() { if line[i] != o.delim[i % n] { return .None } }
+    .Some(3 - line.len() / n)
+}
+
+priv fn State.has_number(mut s: State, o: Options, line: [u8]) -> bool fails { shell.Error } {
+    match if s.section == 0 { o.header } else if s.section == 1 { o.body } else { o.footer } {
+        .All => {
+            if line.is_empty() {
+                s.blanks += 1
+                if s.blanks < o.blanks { return false }
+            }
+            s.blanks = 0
+            true
+        }
+        .Text => !line.is_empty()
+        .Match(re) => re.matches(line, 0)?
+        .None => false
+    }
+}
+
+priv fn State.push(mut s: State, mut out: Vec<u8>, o: Options, line: [u8]) fails { shell.Error } {
+    if section_of(o, line) is .Some(section) {
+        s.section = section
+        if o.renumber { s.line = o.start }
+        s.blanks = 0
+        out.push('\n')
+        return
+    }
+    let width = o.width.to_u64()
+    if s.has_number(o, line)? {
+        let text = shell.number(s.line)
+        let pad = width.saturating_sub(text.len())
+        if o.format == 'z' {
+            let sign: u64 = if s.line < 0 { 1 } else { 0 }
+            out.push_bytes(text[..sign])
+            for _ in 0..pad { out.push('0') }
+            out.push_bytes(text[sign..])
+        } else {
+            if o.format == 'r' { for _ in 0..pad { out.push(' ') } }
+            out.push_bytes(text)
+            if o.format == 'l' { for _ in 0..pad { out.push(' ') } }
+        }
+        out.push_bytes(o.separator)
+        s.line = s.line.wrapping_add(o.increment)
+    } else {
+        for _ in 0..width + o.separator.len() { out.push(' ') }
+    }
+    out.push_bytes(line)
+    out.push('\n')
+}
+
+pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error } {
+    let o = Options { delim: b"\\:".to_vec(), separator: b"\t".to_vec() }
+    if parse(mut sh, argv, mut o) is .Some(status) { return status }
+    if o.files.is_empty() { o.files.push(b"-".to_vec()) }
+    let s = State { line: o.start }
+    let status: u8 = 0
+    for path in o.files {
+        let read: Result<Vec<u8>, shell.Error> = if path[..] == b"-" { .Ok(sh.take_input()) } else { try sh.read_path(path) }
+        match read {
+            .Ok(data) => {
+                let out: Vec<u8> = []
+                for t in shell.line_spans(data, '\n') { s.push(mut out, o, shell.part(data, t))? }
+                sh.write(1, out)?
+            }
+            .Err(e) => { status = sh.tool_error("nl", path, e) }
+        }
+    }
+    status
+}

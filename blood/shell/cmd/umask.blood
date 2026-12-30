@@ -3,7 +3,7 @@ namespace shell.cmd.umask
 
 const ALL: u32 = 511
 
-pub fn run(mut sh: shell.Shell, tree: shell.syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { shell.Error } {
+pub fn run(mut sh: shell.Shell, tree: shell.syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { shell.Host } fails { shell.Error } {
     let .Some(l) = sh.letters(argv, "Sp", "[-p] [-S] [mode]") else { return .Some(2) }
     let symbolic = l.has('S')
     if l.at >= argv.len() {
@@ -37,7 +37,7 @@ pub fn run(mut sh: shell.Shell, tree: shell.syntax.Tree, argv: [Vec<u8>]) -> Opt
 }
 
 /// Prints the mask as the permissions it leaves.
-priv fn show(mut sh: shell.Shell) needs { files.Host } fails { shell.Error } {
+priv fn show(mut sh: shell.Shell) needs { shell.Host } fails { shell.Error } {
     let out: Vec<u8> = []
     for k in 0u32..3 {
         if k > 0 { out.push(',') }

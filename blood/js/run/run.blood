@@ -121,14 +121,12 @@ priv fn run_frames(mut vm: js.Vm, floor: u32) -> js.Status {
         if vm.realm.primary != 0 {
             let home = vm.heap.obj(vm.frame().closure).pad2
             vm.select_realm(home)
-        } else if !vm.gc_retry && vm.answer.is_none() {
+        } else if js.SPEED && !vm.gc_retry && vm.answer.is_none() {
             match fast(mut vm, floor, mut edges, mut memo) {
                 .Step => {},
                 .Collect => {
                     if vm.wants_pages() {
-                        vm.ask = .Pages
-                        vm.kept_edges = edges + 1
-                        return .Asking
+                        return ask_pages(mut vm, edges)
                     }
                     js.gc.collect(mut vm)
                     continue
@@ -184,6 +182,7 @@ priv fn step_once(mut vm: js.Vm, floor: u32, mut edges: u32, mut retry: js.gc.Re
         if vm.fuel == 0 { return .Some(.OutOfFuel) }
         vm.fuel -= 1
     }
+    if js.LOOPS && !js.SPEED && op == .Jump { run_hot_loop(mut vm, at, pc, mut edges) }
     vm.step_top = vm.heap.top
     let ran = try step(mut vm, at, pc, op)
     vm.step_top = 0
@@ -241,7 +240,31 @@ priv fn step_once(mut vm: js.Vm, floor: u32, mut edges: u32, mut retry: js.gc.Re
     if vm.realm.converted != 0 { forget(mut vm, depth, pc) }
     vm.gc_retry = false
     vm.heap.inject_hold = false
+    // A native can grow the heap past the committed pages with no back edge.
+    if vm.heap.top - vm.pinned > vm.leave_after && vm.fp > floor && vm.wants_pages() {
+        return .Some(ask_pages(mut vm, edges))
+    }
     .None
+}
+
+/// Runs the whole iterations that a register loop covers before the back edge at `pc` jumps. The jump
+/// then enters the loop's test as it would have without them.
+@inline(never)
+priv fn run_hot_loop(mut vm: js.Vm, at: Regs, pc: u32, mut edges: u32) {
+    let back = -i32_at(vm, at.ip + 1).to_i64() - js.Op.Jump.info().size.to_i64()
+    if back <= 0 || !hot_edge(mut edges, vm.frame().flags == js.FRAME_GENERATOR) { return }
+    let before = vm.fuel
+    js.loop.run(mut vm, pc - back.to_u32(), pc)
+    if vm.fuel != before { edges = 60 }
+    // The check after this instruction asks for the pages the loop waits for.
+    vm.loop_waits = false
+}
+
+/// Stops between two instructions for the host to commit pages, and keeps the count of back edges.
+priv fn ask_pages(mut vm: js.Vm, edges: u32) -> js.Status {
+    vm.ask = .Pages
+    vm.kept_edges = edges + 1
+    .Asking
 }
 
 /// Makes the out-of-memory error. Only allocator failures carry the tag in `a`, even if a guest

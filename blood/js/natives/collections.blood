@@ -298,6 +298,17 @@ struct Probe {
     vacant: u32
 }
 
+/// SameValueZero for an entry's key and `k`. Most probes that fail compare two numbers.
+@inline(always)
+priv fn same_key(vm: js.Vm, have: js.Value, k: js.Value) -> bool {
+    if have.is_number() && k.is_number() {
+        let x = have.as_number()
+        let y = k.as_number()
+        return x == y || (x != x && y != y)
+    }
+    vm.same_value_zero(have, k)
+}
+
 fn find(mut vm: js.Vm, c: js.Value, k: js.Value) -> Option<u32> { probe(mut vm, c, k).entry }
 
 fn probe(mut vm: js.Vm, c: js.Value, k: js.Value) -> Probe {
@@ -313,14 +324,18 @@ fn probe(mut vm: js.Vm, c: js.Value, k: js.Value) -> Probe {
     }
     let slots = entry_room(vm, o) * 2
     let at = key_hash(vm, k) & (slots - 1)
+    let words = cell.to_u64() + 16
+    let index: [u8] = vm.heap.bytes[words..words + slots.to_u64() * 4]
+    let first = o.a.to_u64() + 16
+    let entries: [u8] = vm.heap.bytes[first..first + o.b.to_u64() * 16]
     let probes: u32 = 0
     while probes < slots {
-        let slot = vm.heap.word_at(cell, at)
+        let slot = std.bytes.load_u32_le(index, at.to_u64() * 4)
         if slot == 0 { return Probe { entry: .None, vacant: cell + 16 + at * 4 } }
         let i = slot - 1
         if i < o.b {
-            let have = vm.heap.value_at(o.a, i * 2)
-            if have != js.HOLE && (have == k || vm.same_value_zero(have, k)) {
+            let have = js.Value { raw: std.bytes.load_u64_le(entries, i.to_u64() * 16) }
+            if have != js.HOLE && (have == k || same_key(vm, have, k)) {
                 return Probe { entry: .Some(i), vacant: 0 }
             }
         }
@@ -349,6 +364,7 @@ fn put(mut vm: js.Vm, c: js.Value, k: js.Value, v: js.Value) fails { js.Error } 
     let vacant = place.vacant
     let o = vm.obj(c)
     let cap = entry_room(vm, o)
+    let entries = o.a
     if o.b == cap {
         let cell = vm.heap.raw_cell(js.RAW_VALUES, std.num.max(8, cap * 2) * 16)?
         if o.a != 0 { vm.heap.move_bytes(cell + 16, o.a + 16, o.b * 16) }
@@ -357,8 +373,8 @@ fn put(mut vm: js.Vm, c: js.Value, k: js.Value, v: js.Value) fails { js.Error } 
         // The index has the old capacity's slots: the next lookup builds one for the new.
         vm.heap.set_d(c.payload(), 0)
         vacant = 0
+        entries = cell
     }
-    let entries = vm.obj(c).a
     vm.heap.put_value(entries, o.b * 2, key)
     vm.heap.put_value(entries, o.b * 2 + 1, v)
     if vacant != 0 { vm.heap.put_u32(vacant, o.b + 1) }

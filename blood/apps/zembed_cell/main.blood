@@ -21,7 +21,7 @@ const MAX_LINE: u64 = 16_777_216
 const MAX_REPLY: u64 = 1_048_576
 
 /// The system's clocks and entropy for every cell of the process.
-layer SystemHost: cell.Host needs { pages.Sys, std.sys.Clock, std.sys.Random } {
+layer SystemHost: cell.Host needs { pages.Sys, realm.Linked, std.sys.Clock, std.sys.Random } {
     fn wall_ms() -> f64 {
         let ns = std.sys.Clock.wall().ns
         if ns < 0 { 0.0 } else { (ns / 1_000_000).to_f64() }
@@ -92,13 +92,14 @@ fn read_u64(text: [u8]) -> Option<u64> {
     if negative && value != 0 { .None } else { .Some(value) }
 }
 
-fn run() needs { cell.Host, std.sys.Env, std.sys.Stdio } fails { Fault } {
+/// Serves requests until the input ends, and ends the process then. The system frees the cells with
+/// the process, in one call where a return would unmap each buffer.
+fn run(stored: [u8]) needs { cell.Host, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { Fault } {
     let args = std.os.args()
     let server = Server.new(read_limits(args)?)
-    let linked: view realm.Aligned = realm.IMAGE
     let image = cell.Image {
-        stored: linked.bytes,
-        linked: linked.bytes,
+        stored: stored,
+        linked: stored,
         engine: realm.ENGINE,
         prelude: realm.PRELUDE,
         lib: realm.LIB,
@@ -111,8 +112,7 @@ fn run() needs { cell.Host, std.sys.Env, std.sys.Stdio } fails { Fault } {
     // Where the unread input starts, and how far a search for its newline went.
     let from: u64 = 0
     let seen: u64 = 0
-    let open = true
-    while open {
+    loop {
         let len = input.len()
         let end = std.bytes.find(input.view_of(), seen, len, "\n")
         if end - from >= MAX_LINE {
@@ -126,8 +126,12 @@ fn run() needs { cell.Host, std.sys.Env, std.sys.Stdio } fails { Fault } {
             seen = input.len()
             let more = std.sys.Stdio.read_in(mut input) catch { _ => { fail .ReadFailed } }
             if more != 0 { continue }
-            open = false
-            if seen == 0 { return }
+            if seen == 0 {
+                std.sys.Process.exit(0)
+                // This use, which never runs, keeps the cells alive up to the exit.
+                server = Server.new(server.limits)
+                return
+            }
             end = seen
         }
         let served = try server.serve(image, input.view_range(from, end), mut out)
@@ -145,8 +149,11 @@ fn write(bytes: [u8]) needs { std.sys.Stdio } fails { Fault } {
     std.sys.Stdio.write_out(bytes) catch { _ => { fail .WriteFailed } }
 }
 
-pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Random, std.sys.Stdio } {
-    let ran = provide { pages.Sys } { provide { SystemHost } { try run() } }
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Stdio } {
+    let ran: Result<(), Fault> = .Ok(())
+    provide { pages.Sys, realm.Linked } {
+        provide { SystemHost } { realm.Linked.image { stored => ran = try run(stored) } }
+    }
     match ran {
         .Ok(_) => 0,
         .Err(fault) => {

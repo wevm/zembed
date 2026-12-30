@@ -1,0 +1,161 @@
+// Ports `Tape` of src/sdk/root.zig at 6818f0cd: a deterministic cell's answers and its replay.
+//
+// Settlements, synchronous calls and clock reads share one tape, in the order the run makes
+// them. A replay takes each recorded answer at the point the run asks for it, and a call or a
+// reading at another point means that the run diverged. A run then never repeats an effect.
+namespace sdk
+
+pub struct Tape {
+    answers: Vec<Answered> = []
+    /// The answers a spawn replays, until it returns.
+    replay: Vec<Answered> = []
+    /// The next answer to replay. A clock run advances it after its last reading.
+    cursor: u64 = 0
+    /// The reading of the clock run at the cursor that the next read replays, and the reads of
+    /// that reading already replayed.
+    reading: u64 = 0
+    used: u32 = 0
+    /// A synchronous call or a clock read differed from the answer at the cursor. The replay
+    /// fails after the step.
+    diverged: bool = false
+    /// A synchronous observation failed to record, so the answers no longer repeat the run.
+    lost: bool = false
+    /// The last answer is a clock run that the next read extends.
+    open: bool = false
+}
+
+/// Appends an answer, which closes the open clock run.
+fn Tape.keep(mut t: Tape, move answer: Answered) {
+    assert answer.clock.is_empty()
+    t.open = false
+    answer.call.operation_id = []
+    t.answers.push(move answer)
+}
+
+fn Tape.replaying(t: Tape) -> bool { t.cursor < t.replay.len() }
+
+/// The recorded answer to the synchronous call `made`. Synchronous calls can follow the last
+/// settlement in the same step. Until the spawn returns, an extra call means divergence, never
+/// permission to run a new effect.
+fn Tape.sync_reply(mut t: Tape, made: Call) -> Answered fails { Error } {
+    assert made.id == 0
+    assert !t.replay.is_empty()
+    if t.diverged || !t.replaying() || !t.replay[t.cursor].sync || t.replay[t.cursor].call.id != 0 {
+        t.diverged = true
+        fail .Diverged
+    }
+    match try same_call(made, t.replay[t.cursor].call) {
+        .Ok(true) => {},
+        .Ok(false) => {
+            t.diverged = true
+            fail .Diverged
+        },
+        .Err(e) => {
+            t.diverged = true
+            fail e
+        },
+    }
+    let recorded = t.replay[t.cursor].clone()
+    t.keep(recorded.clone())
+    t.cursor += 1
+    recorded
+}
+
+/// Whether a replay recorded a wait at the cursor: an answer to a call, which the replay settles
+/// once the cell reports the call. A synchronous answer there answers at once.
+fn Tape.recorded_wait(t: Tape) -> bool {
+    assert !t.replay.is_empty()
+    if !t.replaying() { return false }
+    let at: view Answered = t.replay[t.cursor]
+    !at.sync && at.call.id != 0 && at.clock.is_empty()
+}
+
+/// The next reading of the cell's clock. A replay returns the recorded readings in order, and
+/// the host's clock runs past them.
+fn Tape.read(mut t: Tape, clock: bool) -> f64 needs { Host } {
+    let replayed: Option<f64> = if t.replaying() { t.replayed() } else { .None }
+    let ms = replayed ?? whole_ms(clock)
+    assert ms.is_finite()
+    assert ms >= 0.0
+    t.record(ms)
+    ms
+}
+
+/// The runtime's clock in whole milliseconds, so the reads within one share a reading.
+fn whole_ms(clock: bool) -> f64 needs { Host } {
+    let ms = if clock { Host.wall().floor() } else { (Host.now() / 1000000).to_f64() }
+    if ms.is_finite() && ms >= 0.0 { ms } else { 0.0 }
+}
+
+/// The recorded reading at the cursor. A read where the answers hold another kind of answer, or
+/// a reading past the clock run, diverged. It then reads the host's clock, so a busy loop still
+/// ends before the replay fails.
+fn Tape.replayed(mut t: Tape) -> Option<f64> {
+    if t.diverged { return .None }
+    let len = t.replay[t.cursor].clock.len()
+    if t.reading >= len {
+        t.diverged = true
+        return .None
+    }
+    let r = t.replay[t.cursor].clock[t.reading]
+    if r.count == 0 || !r.ms.is_finite() || r.ms < 0.0 {
+        t.diverged = true
+        return .None
+    }
+    t.used += 1
+    if t.used == r.count {
+        t.used = 0
+        t.reading += 1
+    }
+    if t.reading == len {
+        t.reading = 0
+        t.cursor += 1
+    }
+    .Some(r.ms)
+}
+
+/// Reads in a row that return one millisecond share a reading, so a busy loop adds at most one
+/// reading for each millisecond it runs.
+fn Tape.record(mut t: Tape, ms: f64) {
+    if !t.open {
+        t.answers.push(Answered { clock: [ClockRun { ms, count: 1 }] })
+        t.open = true
+        return
+    }
+    let last = t.answers.len() - 1
+    let at = t.answers[last].clock.len() - 1
+    let run = t.answers[last].clock[at]
+    if run.ms == ms && run.count < std.u32.MAX {
+        t.answers[last].clock[at] = ClockRun { ms, count: run.count + 1 }
+    } else {
+        t.answers[last].clock.push(ClockRun { ms, count: 1 })
+    }
+}
+
+/// Moves out the answers since the last take. The next read opens a new clock run, since the
+/// taken one belongs to the caller.
+fn Tape.take(mut t: Tape) -> Vec<Answered> {
+    t.open = false
+    std.mem.replace(mut t.answers, [])
+}
+
+fn same_call(call: Call, recorded: Call) -> bool fails { Error } {
+    if call.timer_ms.is_some() || recorded.timer_ms.is_some() { return call.timer_ms == recorded.timer_ms }
+    if call.tool != recorded.tool || call.omitted != recorded.omitted { return false }
+    json_equal(call.input, recorded.input)?
+}
+
+/// Stored answers may have passed through another JSON writer, so this compares values.
+fn json_equal(a: [u8], b: [u8]) -> bool fails { Error } {
+    if a == b { return true }
+    let left = canonical(a)?
+    let right = canonical(b)?
+    left == right
+}
+
+fn canonical(text: [u8]) -> Vec<u8> fails { Error } {
+    let d = sdk.json.parse(text)
+    if d.is_empty() || d.broken { fail .InvalidJson }
+    let n = d.value(0) catch { _ => { fail .InvalidJson } }
+    d.to_text(n)
+}

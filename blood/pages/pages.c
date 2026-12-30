@@ -1,6 +1,7 @@
 // The system calls behind `pages.blood`. Each function keeps every byte it is lent readable and
 // writable, so the caller's slices stay valid whatever the system answers. Only Linux has them,
 // and every other target gets functions that do nothing.
+#define _GNU_SOURCE
 #include <stddef.h>
 #include <stdint.h>
 
@@ -8,8 +9,11 @@
 #include <elf.h>
 #include <fcntl.h>
 #include <link.h>
+#include <stdatomic.h>
 #include <string.h>
+#include <sys/auxv.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #define EDGE 64
@@ -22,10 +26,11 @@ static uintptr_t page_size(void) { return (uintptr_t)sysconf(_SC_PAGESIZE); }
 static uintptr_t down(uintptr_t x, uintptr_t to) { return x & ~(to - 1); }
 static uintptr_t up(uintptr_t x, uintptr_t to) { return down(x + to - 1, to); }
 
-// The start of the program's own file in memory, which the linker names.
+// The start in memory of the file that holds this code, a program or a shared object, which the
+// linker names.
 extern const ElfW(Ehdr) __ehdr_start __attribute__((weak, visibility("hidden")));
 
-// Finds the offset in the program's file of the `len` bytes at `at`, from the segments the
+// Finds the offset in that file of the `len` bytes at `at`, from the segments the
 // program was loaded from. Returns 0 when no segment's file bytes hold them all.
 static int file_offset(uintptr_t at, size_t len, off_t *out) {
     const ElfW(Ehdr) *head = &__ehdr_start;
@@ -52,6 +57,73 @@ static int file_offset(uintptr_t at, size_t len, off_t *out) {
     return 0;
 }
 
+// Whether this code belongs to the program itself, not to a shared object it loaded.
+static int in_program(void) {
+    const ElfW(Ehdr) *head = &__ehdr_start;
+    return getauxval(AT_PHDR) == (uintptr_t)head + head->e_phoff;
+}
+
+// The file of a shared object: the path it was loaded from, and what `fstat` answers for it as
+// long as nobody writes it or puts another file there. `UNKNOWN` moves once, to `BUSY` and then to
+// `KNOWN` or `ABSENT`, and `BUSY` lets one thread write the rest.
+enum { UNKNOWN, BUSY, KNOWN, ABSENT };
+static atomic_int object_state;
+static char object_path[1024];
+static struct stat object_stat;
+
+static int same_file(const struct stat *a, const struct stat *b) {
+    return a->st_dev == b->st_dev && a->st_ino == b->st_ino && a->st_size == b->st_size &&
+           a->st_mtim.tv_sec == b->st_mtim.tv_sec && a->st_mtim.tv_nsec == b->st_mtim.tv_nsec &&
+           a->st_ctim.tv_sec == b->st_ctim.tv_sec && a->st_ctim.tv_nsec == b->st_ctim.tv_nsec;
+}
+
+// Stores the path of the object whose program headers start at `headers`.
+static int keep_path(struct dl_phdr_info *info, size_t size, void *headers) {
+    (void)size;
+    if (info->dlpi_phdr != headers || info->dlpi_name == NULL) return 0;
+    const size_t len = strlen(info->dlpi_name);
+    if (len == 0 || len >= sizeof object_path) return 0;
+    memcpy(object_path, info->dlpi_name, len + 1);
+    return 1;
+}
+
+// Whether the `size` bytes at `offset` of `fd` are those at `want`. A file that is too short has
+// no page to read there, so the caller checks its size first.
+static int holds(int fd, off_t offset, const unsigned char *want, size_t size) {
+    void *got = mmap(NULL, size, PROT_READ, MAP_PRIVATE, fd, offset);
+    if (got == MAP_FAILED) return 0;
+    const int same = memcmp(got, want, size) == 0;
+    munmap(got, size);
+    return same;
+}
+
+// Opens the shared object's file, or returns -1. The first call compares the image in it with the
+// one in memory, and each later call proves that the file is still that one.
+static int open_object(off_t offset, const unsigned char *want, size_t size) {
+    int state = atomic_load_explicit(&object_state, memory_order_acquire);
+    if (state == UNKNOWN && atomic_compare_exchange_strong(&object_state, &state, BUSY)) {
+        int fd = -1;
+        if (dl_iterate_phdr(keep_path, (void *)((uintptr_t)&__ehdr_start + __ehdr_start.e_phoff))) {
+            fd = open(object_path, O_RDONLY | O_CLOEXEC);
+        }
+        if (fd >= 0 && (fstat(fd, &object_stat) != 0 || object_stat.st_size < offset ||
+                        (size_t)(object_stat.st_size - offset) < size || !holds(fd, offset, want, size))) {
+            close(fd);
+            fd = -1;
+        }
+        atomic_store_explicit(&object_state, fd >= 0 ? KNOWN : ABSENT, memory_order_release);
+        return fd;
+    }
+    if (state != KNOWN) return -1;
+    const int fd = open(object_path, O_RDONLY | O_CLOEXEC);
+    struct stat now;
+    if (fd >= 0 && (fstat(fd, &now) != 0 || !same_file(&now, &object_stat))) {
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
 int zembed_pages_map(unsigned char *memory, size_t memory_len, const unsigned char *image, size_t len) {
     const uintptr_t page = page_size();
     const uintptr_t to = (uintptr_t)memory;
@@ -62,10 +134,10 @@ int zembed_pages_map(unsigned char *memory, size_t memory_len, const unsigned ch
     const size_t size = down(len - head, page);
     off_t offset;
     if (!file_offset(from + head, size, &offset) || (uintptr_t)offset % page != 0) return 0;
-    const int fd = open("/proc/self/exe", O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return 0;
     unsigned char *at = memory + head;
     const unsigned char *want = image + head;
+    const int fd = in_program() ? open("/proc/self/exe", O_RDONLY | O_CLOEXEC) : open_object(offset, want, size);
+    if (fd < 0) return 0;
     void *got = mmap(at, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_FIXED, fd, offset);
     close(fd);
     // An install can put another file at the program's path, and only the inode it runs from has

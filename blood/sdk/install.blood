@@ -1,0 +1,310 @@
+// Ports `Runtime.install`, `register`, `environment`, `hosts` and `configure` of
+// src/sdk/root.zig at 6818f0cd.
+namespace sdk
+
+/// What an fs tool mounts.
+pub struct Filesystem {
+    /// Host storage in place of the private tree at `root`.
+    backend: Option<files.Backend> = .None
+    root: Vec<u8> = [47, 119, 111, 114, 107]
+    mounts: Vec<files.Mount> = []
+    /// The mounts whose files belong to a worker, which `mounts` lists too.
+    lives: Vec<Live> = []
+    /// The repositories the runtime serves itself.
+    repos: Vec<Repository> = []
+}
+
+pub struct JavaScript {
+    typescript: bool = true
+    /// Libraries the guest needs, by tsconfig name.
+    libraries: Vec<Vec<u8>> = []
+    /// The host's locale files, unchecked.
+    locales: Vec<Locale> = []
+    limits: Limits = Limits {}
+    storage_bytes: Option<u32> = .None
+}
+
+pub enum Install {
+    Js(JavaScript)
+    Fs(Filesystem)
+    Sh
+    Py
+    Net
+    Search
+    Custom(Tool)
+}
+
+pub struct Seed { path: Vec<u8>, data: Vec<u8> }
+
+pub struct Create {
+    tools: Vec<Install> = []
+    files: Vec<Seed> = []
+    scope: Scope = Scope {}
+    env: Vec<Variable> = []
+    id: Option<Vec<u8>> = .None
+    /// The host keeps the private files in a store.
+    store: bool = false
+    /// Install only the tools the options name.
+    lite: bool = false
+    /// Claim a stored volume.
+    restore: bool = false
+    clock: bool = false
+    random: bool = false
+    number: bool = false
+    /// The setup image its cells restore, or empty for the linked one. The caller keeps it.
+    image: Vec<u8> = []
+}
+
+fn is_alpha(b: u8) -> bool { b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' }
+
+fn is_num(b: u8) -> bool { b >= '0' && b <= '9' }
+
+/// The names the prelude's proxy reserves.
+const RESERVED: [str; 13] = [
+    "then", "__proto__", "constructor", "toString", "valueOf", "hasOwnProperty", "propertyIsEnumerable",
+    "isPrototypeOf", "toLocaleString", "__defineGetter__", "__defineSetter__", "__lookupGetter__", "__lookupSetter__",
+]
+/// The names a custom tool may not take.
+const TAKEN: [str; 12] = ["js", "fs", "sh", "py", "net", "scope", "close", "capabilities", "declarations", "id", "invoke", "revoke"]
+
+fn among(names: [str], name: [u8]) -> bool {
+    for item in names {
+        let bytes: [u8] = item
+        if bytes == name { return true }
+    }
+    false
+}
+
+fn valid_name(name: [u8]) -> bool {
+    if name.is_empty() || is_num(name[0]) { return false }
+    for b in name { if !is_alpha(b) && !is_num(b) && b != '_' { return false } }
+    !among(RESERVED, name)
+}
+
+/// Checks the custom tools and returns the names guests call, in registration order.
+fn register(tools: Vec<Tool>, network: bool, search: bool) -> Vec<Vec<u8>> fails { Error } {
+    let names: Vec<Vec<u8>> = []
+    for t in tools {
+        if !valid_name(t.name) || t.actions.is_empty() { fail .Unsupported }
+        if among(TAKEN, t.name) || contains(names, t.name) { fail .Unsupported }
+        if search && t.name == b"search" { fail .Unsupported }
+        for i in 0..t.actions.len() {
+            if !valid_name(t.actions[i].name) { fail .Unsupported }
+            for j in 0..i { if t.actions[j].name == t.actions[i].name { fail .Unsupported } }
+            if t.actions[i].schema is .Some(schema) { if sdk.declarations.parse(schema) is .None { fail .Unsupported } }
+        }
+        names.push(t.name.clone())
+    }
+    if network { names.push(b"net".to_vec()) }
+    if search { names.push(b"search".to_vec()) }
+    names
+}
+
+/// The names of the variables, which must be distinct and hold no zero byte.
+fn environment(variables: Vec<Variable>) -> Vec<Vec<u8>> fails { Error } {
+    let names: Vec<Vec<u8>> = []
+    for v in variables {
+        if has_byte(v.name, '=') || has_byte(v.name, 0) { fail .Unsupported }
+        if has_byte(v.value, 0) || v.name.is_empty() || contains(names, v.name) { fail .Unsupported }
+        names.push(v.name.clone())
+    }
+    names
+}
+
+fn check_hosts(names: Vec<Vec<u8>>) fails { Error } {
+    validate_names(names)?
+    for name in names {
+        for b in name { if !(b >= 'a' && b <= 'z') && !is_num(b) && b != '.' && b != '-' { fail .Unsupported } }
+    }
+}
+
+/// Whether the linked image serves the library `name`.
+fn linked(library: Library, name: [u8]) -> bool {
+    if name == b"esnext" { return true }
+    if name == b"esnext.intl" || name == b"esnext.temporal" { return library.intl }
+    if name == b"web" { return library.lib >= 1 }
+    name == b"node" && library.lib == 2
+}
+
+/// What the tool list asks for, each kind at most once.
+struct Chosen {
+    js: Option<JavaScript> = .None
+    fs: Option<Filesystem> = .None
+    custom: Vec<Tool> = []
+    net: bool = false
+    sh: bool = false
+    py: bool = false
+    search: bool = false
+}
+
+fn choose(move tools: Vec<Install>) -> Chosen fails { Error } {
+    let out = Chosen {}
+    for entry in move tools {
+        match move entry {
+            .Js(options) => {
+                if out.js.is_some() { fail .Unsupported }
+                out.js = .Some(move options)
+            },
+            .Fs(options) => {
+                if out.fs.is_some() { fail .Unsupported }
+                out.fs = .Some(move options)
+            },
+            .Net => {
+                if out.net { fail .Unsupported }
+                out.net = true
+            },
+            // A build without an interpreter refuses its tool.
+            .Sh => {
+                if out.sh || !shell.AVAILABLE { fail .Unsupported }
+                out.sh = true
+            },
+            .Py => {
+                if out.py || !python.host.AVAILABLE { fail .Unsupported }
+                out.py = true
+            },
+            .Search => {
+                if out.search { fail .Unsupported }
+                out.search = true
+            },
+            .Custom(tool) => { out.custom.push(move tool) },
+        }
+    }
+    out
+}
+
+/// The time file changes carry: the runtime's clock, so a replay with the same clock repeats them.
+fn file_time(clock: bool) -> i64 needs { Host } { if clock { files.nanoseconds(Host.wall()) } else { Host.now() } }
+
+/// A backend that takes no changes shows through an overlay that keeps the edits.
+fn Core.writable(mut c: Core, lower: files.Backend, path: [u8]) -> files.Backend fails { files.Error } {
+    if lower.writable { return lower }
+    let made = c.tree.add_overlay(lower)?
+    c.overlay_paths.push(path.to_vec())
+    c.initial.push(c.tree.overlays[c.tree.overlays.len() - 1].upper.revision)
+    made
+}
+
+fn Filesystem.is_live(f: Filesystem, path: [u8]) -> bool {
+    for l in f.lives { if l.path == path { return true } }
+    false
+}
+
+/// The volume with its mounts and the seeded files.
+fn Core.build(mut c: Core, fs: Filesystem, seeds: Vec<Seed>, clock: bool) needs { Host, files.Host } fails { files.Error } {
+    if fs.backend is .Some(remote) {
+        let backend = c.writable(remote, fs.root)?
+        c.tree.set_root(fs.root, backend)?
+    }
+    for m in fs.mounts {
+        let backend = c.writable(m.backend, m.path)?
+        c.tree.mount(m.path, backend)?
+    }
+    for l in fs.lives { c.lives.push(l.clone()) }
+    let top = c.tree.root.clone()
+    for seed in seeds {
+        let time = file_time(clock)
+        let _ = c.tree.apply(files.Access { cwd: top, read: top, write: top }, files.Request { op: .Seed, path: seed.path, a: seed.data, time: .Some(time) })?
+    }
+}
+
+/// Makes a runtime whose `files.Host` keeps its answers in `remotes`. Its caller releases the
+/// share.
+pub fn create(move options: Create, remotes: Shared<Mutex<Remotes>>) -> Runtime needs { Host, files.Host } fails { Error } {
+    let Create { tools, files: seeds, scope, env, id, store, lite, restore, clock, random, number, .. } = move options
+    if restore && !seeds.is_empty() { fail .Unsupported }
+    if (restore || id.is_some()) && !store { fail .Unsupported }
+    let chosen = choose(move tools)?
+    let hosts: Vec<Vec<u8>> = match scope.permissions {
+        .Some(p) => p.net ?? [],
+        .None => [],
+    }
+    // A grant without a transport could never send, so it is a configuration error.
+    if !hosts.is_empty() && !chosen.net { fail .Unsupported }
+    if !lite {
+        if chosen.js.is_none() { chosen.js = .Some(JavaScript {}) }
+        if chosen.fs.is_none() { chosen.fs = .Some(Filesystem {}) }
+    }
+    let Chosen { js, fs, custom, net, sh, py, search } = move chosen
+    if fs.is_none() && (store || !seeds.is_empty()) { fail .Unsupported }
+    if fs is .Some(f) {
+        if f.backend.is_some() && (store || !f.mounts.is_empty()) { fail .Unsupported }
+        // A store keeps only a read-only mount's edits. A writable backend keeps no receipts.
+        if store { for m in f.mounts { if m.backend.writable && !f.is_live(m.path) { fail .Unsupported } } }
+        if f.backend.is_none() && f.root != b"/work" { fail .Unsupported }
+    }
+    let has_js = js.is_some()
+    if js is .Some(j) {
+        let library = Host.linked()
+        for name in j.libraries { if !linked(library, name) { fail .Unsupported } }
+    }
+    let options = js ?? JavaScript {}
+    let locales = own_locales(std.mem.replace(mut options.locales, []))?
+    let names = register(custom, net, search)?
+    let core = Core { tree: files.Volume.new(), trees: cell.budget.Trees.new() }
+    if fs is .Some(f) {
+        core.has_tree = true
+        remotes.with_mutex { mut all => { for l in f.lives { all.refused.push(l.place) } } }
+        for r in f.repos { remotes.with_mutex { mut all => all.serve(r) } }
+        for l in f.lives { l.validate()? }
+        core.build(f, seeds, clock) catch { e => { fail file_error(e) } }
+        if store { core.open_stored(id ?? b"default".to_vec(), restore, scope, remotes)? }
+    }
+    let variables = environment(env)?
+    check_hosts(hosts)?
+    let roots: Vec<Vec<u8>> = [core.tree.root.clone()]
+    if core.has_tree && core.tree.private { for m in core.tree.mounts { roots.push(m.path.clone()) } }
+    let joined = join_roots(roots)?
+    let languages: Vec<Vec<u8>> = []
+    if has_js { languages.push(b"js".to_vec()) }
+    if sh { languages.push(b"sh".to_vec()) }
+    if py { languages.push(b"py".to_vec()) }
+    let has_files = fs.is_some()
+    let ceiling = Policy {
+        grants: Capabilities {
+            cwd: if has_files { .Some(core.tree.root.clone()) } else { .None },
+            permissions: if has_files { .Some(Roots { read: roots.clone(), write: roots.clone() }) } else { .None },
+            // A host may grant up to `MAX_FUEL`. Without its own fuel a run takes the default.
+            fuel: MAX_FUEL,
+            env: move variables,
+            net: hosts.clone(),
+            languages: move languages,
+            tools: move names,
+        },
+        files: has_files,
+        access: Access { cwd: core.tree.root.clone(), read: joined.clone(), write: move joined },
+    }
+    core.policies.push(move ceiling)
+    let own = Scope { fuel: .Some(scope.fuel ?? DEFAULT_FUEL), ..move scope }
+    let root = core.scope(false, 0, own)?
+    // Each mount prepares now. A host that answers later retries through `prepare`.
+    if (try core.prepare()) is .Err(e) { if e != .Pending { fail e } }
+    core.publish_stored()?
+    let script = configure(core.policies[slot_of(root)].grants, options)
+    let setup = Setup {
+        tools: move custom,
+        network: net,
+        search,
+        typescript: options.typescript,
+        has_js,
+        script,
+        env: move env,
+        clock,
+        random,
+        number,
+        stored: store,
+        root,
+        locales: move locales,
+    }
+    Runtime { setup: Shared.new(move setup), core: Shared.new_mutex(move core), closed: Shared.new_atomic(false), remotes: remotes.share() }
+}
+
+/// The limits a cell inherits: the tool's within the owner's grants.
+fn configure(grants: Capabilities, options: JavaScript) -> Script {
+    // A cell's budget adds an interval. Zero means unbounded, so a cell's entry rejects it.
+    let checks = (grants.fuel / 10000).saturating_sub(1)
+    let limits = options.limits
+    limits.max_checks = .Some(std.num.min(checks, cap(limits.max_checks ?? 0, checks)))
+    let memory = grants.memory_bytes.to_u64()
+    limits.memory_bytes = .Some(std.num.min(memory, limits.memory_bytes ?? memory))
+    Script { limits, storage_bytes: options.storage_bytes }
+}

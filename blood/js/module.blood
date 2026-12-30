@@ -304,7 +304,7 @@ pub fn import_call(mut vm: js.Vm, end: u32, next: u32, op: js.Op) -> bool fails 
     let args: [js.Value; 4] = [js.Value.of_u32(kind), vm.at(end - 3), vm.at(end - 2), vm.at(end - 1)]
     let f = js.Value.object(vm.realm.modules)
     // The cell uses a true referrer for a synchronous static binding, null for import().
-    if vm.modules {
+    if js.MODULES && vm.modules {
         js.run.invoke(mut vm, f, js.UNDEFINED, args, end - 3, next, 0)?
     } else {
         js.run.invoke(mut vm, f, js.UNDEFINED, args[1..], end - 3, next, 0)?

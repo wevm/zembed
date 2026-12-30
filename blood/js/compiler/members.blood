@@ -8,7 +8,7 @@ pub fn Compiler.call_member(mut c: Compiler) -> Target fails { Error } {
     // The jumps that skip the rest of an optional chain.
     let chain = NONE
     while true {
-        if c.typed {
+        if c.typed() {
             if !c.tok.newline && c.is("!") {
                 let before = c.prev_end
                 c.advance()?
@@ -21,7 +21,7 @@ pub fn Compiler.call_member(mut c: Compiler) -> Target fails { Error } {
             c.materialize(t)?
             t = c.member()?
         } else if c.eat("?.")? {
-            if c.typed && c.is("<") { c.ts_call_types()? }
+            if c.typed() && c.is("<") { c.ts_call_types()? }
             if c.is("(") && !(t is .Value | .Name(_) | .CallResult) {
                 optional_method_call(mut c, t, mut chain)?
                 t = .Value
@@ -347,7 +347,7 @@ priv fn new_expression(mut c: Compiler) -> Target fails { Error } {
     }
     c.mark(c.tok.loc)
     // `import(...)` is no MemberExpression, so `new` takes none (ECMA-262 13.3).
-    if c.modules && c.is("import") {
+    if c.modules() && c.is("import") {
         let saved = c.save()
         c.advance()?
         if !c.is(".") || !c.next_is("meta") { fail c.err(c.tok.start, "invalid use of 'import'") }
@@ -373,7 +373,7 @@ priv fn new_expression(mut c: Compiler) -> Target fails { Error } {
         }
     }
     c.materialize(t)?
-    if c.typed && c.is("<") { c.ts_call_types()? }
+    if c.typed() && c.is("<") { c.ts_call_types()? }
     if c.is("?.") { fail c.err(c.tok.start, "invalid optional chain in constructor") }
     if !c.is("(") {
         c.emit_u8(.New, 0)
@@ -386,7 +386,7 @@ priv fn new_expression(mut c: Compiler) -> Target fails { Error } {
 
 /// Whether an arrow function starts here: nothing when not, else whether it is async.
 pub fn Compiler.arrow_ahead(mut c: Compiler) -> Option<bool> fails { Error } {
-    if c.tok.kind != .Ident && !c.is("(") && !(c.typed && c.is("<")) { return .None }
+    if c.tok.kind != .Ident && !c.is("(") && !(c.typed() && c.is("<")) { return .None }
     let saved = c.save()
     let found = arrow_after(mut c, saved)?
     c.restore(saved)
@@ -406,9 +406,9 @@ priv fn arrow_after(mut c: Compiler, saved: Saved) -> Option<bool> fails { Error
         if c.tok.newline { return .None }
         if c.is("=>") { return .Some(false) }
         is_async = true
-        if c.tok.kind != .Ident && !c.is("(") && !(c.typed && c.is("<")) { return .None }
+        if c.tok.kind != .Ident && !c.is("(") && !(c.typed() && c.is("<")) { return .None }
     }
-    if c.typed && c.is("<") {
+    if c.typed() && c.is("<") {
         if (try { c.ts_parameters()? }) is .Err(_) { return no_arrow(mut c, saved) }
         if !c.is("(") { return .None }
     }
@@ -425,7 +425,7 @@ priv fn arrow_after(mut c: Compiler, saved: Saved) -> Option<bool> fails { Error
         if c.is(",") { c.advance()? }
     }
     c.advance()?
-    if c.typed && c.is(":") {
+    if c.typed() && c.is(":") {
         if (try { c.ts_annotation()? }) is .Err(_) { return no_arrow(mut c, saved) }
         // In `q ? (a) : b => b`, the colon belongs to the conditional. A typed
         // arrow in the first arm must leave another colon after its body.
@@ -543,11 +543,11 @@ priv fn ident_primary(mut c: Compiler) -> Target fails { Error } {
     }
     if plain && c.reserved_name(name) {
         if c.is("import") {
-            if c.modules && c.next_is(".") {
+            if c.modules() && c.next_is(".") {
                 c.import_meta()?
                 return .Value
             }
-            if (c.modules || c.image_import) && c.next_is("(") {
+            if (c.modules() || c.image_import) && c.next_is("(") {
                 c.import_call(.ImportCall)?
                 return .Value
             }

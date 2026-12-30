@@ -2,13 +2,13 @@ namespace shell.jq
 
 /// What `script` writes to standard output, and its status.
 fn ran(script: [u8], input: [u8]) -> (Vec<u8>, u8) {
-    provide { files.Host.None } {
+    provide { files.Host.None, shell.Commands.None } {
         let v = files.Volume.new()
         let made = try v.apply(files.Access { read: b"/work", write: b"/work" }, files.Request { op: .Mkdir, path: b"/work", whole: true })
         assert made is .Ok(_)
         let p = shell.Process.new(shell.Config {
             argv: [b"-c".to_vec(), script.to_vec()], name: b"bash".to_vec(), stdin: input.to_vec()
-            env: [shell.Entry2 { name: b"PATH".to_vec(), value: b"/bin".to_vec() }], volume: .Some(v), cwd: b"/work".to_vec()
+            env: [shell.Entry { name: b"PATH".to_vec(), value: b"/bin".to_vec() }], volume: .Some(v), cwd: b"/work".to_vec()
             read: b"/work".to_vec(), write: b"/work".to_vec(), tmp: b"/work".to_vec(), fuel: 20_000_000, memory: 64 << 20
         })
         let _ = p.advance(.None)

@@ -56,12 +56,12 @@ fn push_escapes(mut o: Vec<u8>, s: [u8], printf_b: bool) -> bool {
     true
 }
 
-pub fn Shell.builtin_echo(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { Error } {
+pub fn Shell.builtin_echo(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { Host } fails { Error } {
     sh.echo(argv)?
     .Some(0)
 }
 
-fn Shell.echo(mut sh: Shell, argv: [Vec<u8>]) needs { files.Host } fails { Error } {
+fn Shell.echo(mut sh: Shell, argv: [Vec<u8>]) needs { Host } fails { Error } {
     let newline = true
     let decode = sh.env.options.xpg_echo
     // In POSIX mode with xpg_echo, echo reads no options.
@@ -170,7 +170,7 @@ priv fn Printf.text(mut p: Printf, spec: PrintSpec, s: [u8]) {
 }
 
 /// Reports an error after the output so far, as bash's buffered output appears.
-priv fn Shell.printf_warn(mut sh: Shell, mut p: Printf, parts: [[u8]]) needs { files.Host } {
+priv fn Shell.printf_warn(mut sh: Shell, mut p: Printf, parts: [[u8]]) needs { Host } {
     if p.flush {
         let wrote = try sh.write(1, p.o)
         if wrote is .Ok(_) { p.o.clear() }
@@ -179,7 +179,7 @@ priv fn Shell.printf_warn(mut sh: Shell, mut p: Printf, parts: [[u8]]) needs { f
 }
 
 /// The bits of an integer argument, as `strtoimax` or `strtoumax` with base 0 reads it.
-priv fn Shell.printf_bits(mut sh: Shell, mut p: Printf, s: [u8], unsigned: bool) -> u64 needs { files.Host } {
+priv fn Shell.printf_bits(mut sh: Shell, mut p: Printf, s: [u8], unsigned: bool) -> u64 needs { Host } {
     if !s.is_empty() && (s[0] == '\'' || s[0] == '"') {
         if s.len() == 1 { return 0 }
         if !std.bytes.is_valid_utf8(s[1..]) { return s[1].to_u64() }
@@ -211,7 +211,7 @@ priv fn digits_in(n: u64, base: u64, upper: bool) -> Vec<u8> {
     back
 }
 
-priv fn Shell.printf_integer(mut sh: Shell, mut p: Printf, spec: PrintSpec, conv: u8) needs { files.Host } {
+priv fn Shell.printf_integer(mut sh: Shell, mut p: Printf, spec: PrintSpec, conv: u8) needs { Host } {
     let unsigned = conv != 'd' && conv != 'i'
     let bits: u64 = if p.arg() is .Some(s) { sh.printf_bits(mut p, s, unsigned) } else { 0 }
     let negative = !unsigned && bits >> 63 != 0
@@ -231,7 +231,7 @@ priv fn Shell.printf_integer(mut sh: Shell, mut p: Printf, spec: PrintSpec, conv
     p.pad(spec, concat([sign, prefix, digits[..]]), spec.precision is .None)
 }
 
-priv fn Shell.printf_float(mut sh: Shell, mut p: Printf, spec: PrintSpec, conv: u8) needs { files.Host } {
+priv fn Shell.printf_float(mut sh: Shell, mut p: Printf, spec: PrintSpec, conv: u8) needs { Host } {
     let s = p.arg() ?? b"0".to_vec()
     let t = trim(s, " \t\n")
     let v = match parse_float(t) {
@@ -249,7 +249,7 @@ priv fn Shell.printf_float(mut sh: Shell, mut p: Printf, spec: PrintSpec, conv: 
     p.pad(spec, concat([sign, body[..]]), v.is_finite())
 }
 
-priv fn Shell.printf_conversion(mut sh: Shell, mut p: Printf, spec: PrintSpec, conv: u8, time: [u8]) needs { files.Host } {
+priv fn Shell.printf_conversion(mut sh: Shell, mut p: Printf, spec: PrintSpec, conv: u8, time: [u8]) needs { Host } {
     match conv {
         'd' | 'i' | 'o' | 'u' | 'x' | 'X' => sh.printf_integer(mut p, spec, conv)
         'c' => {
@@ -305,7 +305,7 @@ priv fn Printf.escape(mut p: Printf, fmt: [u8], at: u64) -> u64 {
 }
 
 /// A `*` or digits: a width or a precision. `None` is a negative number of an argument.
-priv fn Shell.printf_number(mut sh: Shell, mut p: Printf, fmt: [u8], mut i: u64) -> i64 needs { files.Host } {
+priv fn Shell.printf_number(mut sh: Shell, mut p: Printf, fmt: [u8], mut i: u64) -> i64 needs { Host } {
     if i < fmt.len() && fmt[i] == '*' {
         i += 1
         let bits = if p.arg() is .Some(s) { sh.printf_bits(mut p, s, false) } else { 0 }
@@ -317,7 +317,7 @@ priv fn Shell.printf_number(mut sh: Shell, mut p: Printf, fmt: [u8], mut i: u64)
 }
 
 /// Writes the conversion at `at` of the format. Returns the offset after it.
-priv fn Shell.printf_directive(mut sh: Shell, mut p: Printf, fmt: [u8], at: u64) -> u64 needs { files.Host } {
+priv fn Shell.printf_directive(mut sh: Shell, mut p: Printf, fmt: [u8], at: u64) -> u64 needs { Host } {
     let i = at + 1
     if i < fmt.len() && fmt[i] == '%' { p.o.push('%'); return i + 1 }
     let spec = PrintSpec {}
@@ -419,7 +419,7 @@ fn subscript_close(name: [u8], open: u64) -> Option<u64> {
     .None
 }
 
-pub fn Shell.builtin_printf(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { Error } {
+pub fn Shell.builtin_printf(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { Host } fails { Error } {
     let i: u64 = 1
     let target: Option<Vec<u8>> = .None
     while i < argv.len() && argv[i].len() >= 2 && argv[i][0] == '-' {

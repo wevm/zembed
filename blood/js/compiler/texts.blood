@@ -68,10 +68,35 @@ pub struct Texts {
     slots: Vec<u32>
 }
 
+/// The first slots of `Texts`, and the most a table keeps half empty.
+const SLOTS: u64 = 512
+const WORD_COUNT: u64 = 71
+
+/// `Texts` with `WORDS` alone, which the compiler builds once. A compilation starts from a copy.
+struct Words { bytes: [u8; 429], starts: [u32; 72], slots: [u32; 512] }
+
+const START: Words = words()
+
+fn words() -> Words {
+    let w = Words { bytes: [0; 429], starts: [0; 72], slots: [0; 512] }
+    let end: u64 = 0
+    for id in 0..WORD_COUNT {
+        let text: [u8] = WORDS[id]
+        for i in 0..text.len() { w.bytes[end + i] = text[i] }
+        end += text.len()
+        w.starts[id + 1] = end.to_u32()
+        let at = home(text, false, SLOTS)
+        while w.slots[at] != 0 { at = (at + 1) & (SLOTS - 1) }
+        w.slots[at] = id.to_u32() + 1
+    }
+    w
+}
+
 pub fn Texts.new() -> Texts {
-    let t = Texts { bytes: Vec.with_capacity(4096), starts: [0], wide: [], cells: [], slots: Vec.filled(512, 0) }
-    for w in WORDS { t.put(w, false) }
-    t
+    let start: view Words = START
+    let bytes: Vec<u8> = Vec.with_capacity(4096)
+    bytes.push_bytes(start.bytes)
+    Texts { bytes: move bytes, starts: start.starts.to_vec(), wide: Vec.filled(WORD_COUNT, false), cells: Vec.filled(WORD_COUNT, 0), slots: start.slots.to_vec() }
 }
 
 pub fn Texts.count(t: Texts) -> u32 { t.wide.len().to_u32() }
@@ -93,10 +118,14 @@ pub fn Texts.unit(t: Texts, id: u32, i: u32) -> u32 {
     t.bytes[at + i].to_u32()
 }
 
+/// Where the search for a text starts in a table of `slots` slots.
+@inline
+fn home(data: [u8], is_wide: bool, slots: u64) -> u64 { std.hash.wyhash(data, if is_wide { 1 } else { 0 }) & (slots - 1) }
+
 /// The slot that holds the text, or the free slot where it belongs.
 priv fn slot_of(t: Texts, data: [u8], is_wide: bool) -> u64 {
     let mask = t.slots.len() - 1
-    let i = std.hash.wyhash(data, if is_wide { 1 } else { 0 }) & mask
+    let i = home(data, is_wide, t.slots.len())
     while true {
         let id = t.slots[i]
         if id == 0 { return i }

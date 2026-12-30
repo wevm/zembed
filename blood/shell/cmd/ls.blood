@@ -1,4 +1,482 @@
-// A stub of src/shell/ls.zig at 6818f0cd, which has yet to be ported.
+// Ports src/shell/ls.zig at 6818f0cd: `ls` of GNU coreutils 9.4, one entry a line unless asked.
 namespace shell.cmd.ls
 
-pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } { shell.not_ported(mut sh, argv)? }
+const MAX_DIRS: u64 = 1 << 16
+/// Half a Gregorian year in seconds, after which `ls -l` shows the year.
+const HALF_YEAR: i64 = 15778476
+
+@derive(Copy, Eq)
+enum Sort { Name, Time, Size, None, Version, Extension }
+
+@derive(Copy, Eq)
+enum Layout { One, Columns, Across, Commas, Long }
+
+@derive(Copy, Eq)
+enum Style { Locale, FullIso, LongIso, Iso, Custom, BsdFull }
+
+struct Options {
+    all: bool = false
+    almost: bool = false
+    itself: bool = false
+    recursive: bool = false
+    classify: bool = false
+    slash: bool = false
+    reverse: bool = false
+    human: bool = false
+    numeric: bool = false
+    inode: bool = false
+    blocks: bool = false
+    follow: bool = false
+    group_dirs: bool = false
+    no_owner: bool = false
+    no_group: bool = false
+    sort: Sort = Sort.Name
+    layout: Layout = Layout.One
+    style: Style = Style.Locale
+    custom: Vec<u8> = []
+    width: u64 = 80
+    hide: Vec<Vec<u8>> = []
+    ignore: Vec<Vec<u8>> = []
+}
+
+/// An entry to show. `target` is where a link points, if it shows as a link.
+struct Item { name: Vec<u8>, path: Vec<u8>, st: shell.Stat, dir: bool, target: Option<Vec<u8>> = Option.None }
+
+priv fn usage(mut sh: shell.Shell, parts: [[u8]]) -> Option<u8> needs { shell.Host } { .Some(sh.try_help("ls", parts, 2)) }
+
+pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error } {
+    let o = Options {}
+    if sh.env.vars.find("COLUMNS") is .Some(_) && sh.scalar("COLUMNS") is .Some(v) { o.width = (shell.parse_u32(v) ?? 80).to_u64() }
+    let names: Vec<Vec<u8>> = []
+    let done = false
+    let i: u64 = 1
+    while i < argv.len() {
+        let arg = argv[i][..]
+        if done || arg.len() < 2 || arg[0] != '-' { names.push(arg.to_vec()) } else if arg == b"--" { done = true } else {
+            let ended = if arg[1] == '-' { long(mut sh, arg, mut o) } else { short(mut sh, argv, mut i, mut o) }
+            if ended is .Some(status) { return status }
+        }
+        i += 1
+    }
+    if names.is_empty() { names.push(b".".to_vec()) }
+    show(mut sh, o, names)?
+}
+
+priv fn long(mut sh: shell.Shell, arg: [u8], mut o: Options) -> Option<u8> needs { shell.Host } {
+    let f = shell.long_flag(arg)
+    let value = f.value ?? []
+    let letters: [[u8]; 9] = [
+        b"all", b"almost-all", b"directory", b"recursive", b"classify", b"reverse", b"human-readable", b"dereference", b"inode"
+    ]
+    for k in 0u64..9 { if letters[k] == f.name[..] { let _ = o.set(b"aAdRFrhLi"[k]); return .None } }
+    let name = f.name[..]
+    if name == b"group-directories-first" { o.group_dirs = true } else if name == b"hide" { o.hide.push(value) } else if name == b"ignore" {
+        o.ignore.push(value)
+    } else if name == b"full-time" {
+        o.layout = .Long
+        o.style = .FullIso
+    } else if name == b"numeric-uid-gid" { let _ = o.set('n') } else if name == b"time-style" {
+        if value.len() > 0 && value[0] == '+' {
+            o.style = .Custom
+            o.custom = value[1..].to_vec()
+        } else { o.style = if value[..] == b"full-iso" { .FullIso } else if value[..] == b"long-iso" { .LongIso } else if value[..] == b"iso" { .Iso } else { .Locale } }
+    } else if !shell.among(name, ["color", "quoting-style", "show-control-chars"]) { return usage(mut sh, ["unrecognized option '", arg, "'"]) }
+    .None
+}
+
+/// Sets an option without a value.
+priv fn Options.set(mut o: Options, c: u8) -> bool {
+    match c {
+        'a' => { o.all = true }
+        'A' => { o.almost = true }
+        'd' => { o.itself = true }
+        'R' => { o.recursive = true }
+        'F' => { o.classify = true }
+        'p' => { o.slash = true }
+        'r' => { o.reverse = true }
+        'h' => { o.human = true }
+        'L' => { o.follow = true }
+        'i' => { o.inode = true }
+        's' => { o.blocks = true }
+        't' => { o.sort = .Time }
+        'S' => { o.sort = .Size }
+        'U' => { o.sort = .None }
+        'f' => { o.sort = .None; o.all = true }
+        'v' => { o.sort = .Version }
+        'X' => { o.sort = .Extension }
+        '1' => { o.layout = .One }
+        'C' => { o.layout = .Columns }
+        'x' => { o.layout = .Across }
+        'm' => { o.layout = .Commas }
+        'l' => { o.layout = .Long }
+        'n' => { o.numeric = true; o.layout = .Long }
+        'g' => { o.no_owner = true; o.layout = .Long }
+        'o' => { o.no_group = true; o.layout = .Long }
+        'T' => { o.style = .BsdFull }
+        'H' | 'G' | 'q' | 'b' | 'N' | 'Q' | 'k' | 'c' | 'u' => {}
+        _ => return false
+    }
+    true
+}
+
+/// Reads the cluster of letters at `i`.
+priv fn short(mut sh: shell.Shell, argv: [Vec<u8>], mut i: u64, mut o: Options) -> Option<u8> needs { shell.Host } {
+    let arg = argv[i][..]
+    for k in 1..arg.len() {
+        let c = arg[k]
+        if o.set(c) { continue }
+        if c != 'I' && c != 'w' { return usage(mut sh, ["invalid option -- '", [c][..], "'"]) }
+        let value = arg[k + 1..]
+        if value.is_empty() {
+            i += 1
+            if i >= argv.len() { return usage(mut sh, ["option requires an argument -- '", [c][..], "'"]) }
+            value = argv[i][..]
+        }
+        if c == 'I' { o.ignore.push(value.to_vec()); return .None }
+        let .Some(n) = shell.parse_u32(value) else {
+            sh.usage(["ls: invalid line width: \u{2018}", value, "\u{2019}"])
+            return .Some(2)
+        }
+        o.width = n.to_u64()
+        return .None
+    }
+    .None
+}
+
+priv fn show(mut sh: shell.Shell, o: Options, names: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error } {
+    let status: u8 = 0
+    let plain: Vec<Item> = []
+    let dirs: Vec<Item> = []
+    for name in names {
+        let .Some(item) = operand(mut sh, o, name)? else {
+            if name[..] == b"." { continue }
+            sh.usage(["ls: cannot access '", name[..], "': No such file or directory"])
+            status = 2
+            continue
+        }
+        if item.dir && !o.itself { dirs.push(item) } else { plain.push(item) }
+    }
+    sort_items(o, mut plain)
+    sort_items(o, mut dirs)
+    print_items(mut sh, o, plain, false)?
+    let headers = names.len() > 1 || o.recursive || !plain.is_empty()
+    let first = plain.is_empty()
+    for d in dirs {
+        list_tree(mut sh, o, d, headers, first)?
+        first = false
+    }
+    status
+}
+
+priv fn read_target(mut sh: shell.Shell, path: [u8]) -> Vec<u8> needs { shell.Host } fails { shell.Error } {
+    let r = sh.volume_op(files.Request { op: .Readlink, path })?
+    sh.reply_data(r).to_vec()
+}
+
+/// The item of an operand. A link to something shows as that unless an option looks at links.
+priv fn operand(mut sh: shell.Shell, o: Options, name: [u8]) -> Option<Item> needs { shell.Host } fails { shell.Error } {
+    let .Some(l) = sh.lstat(name) else { return .None }
+    let item = Item { name: name.to_vec(), path: name.to_vec(), st: l, dir: l.directory }
+    if shell.is_link(l.meta.mode) {
+        let kept = !o.follow && (o.layout is .Long || o.itself || o.classify || o.slash)
+        if sh.stat(name) is .Some(t) && !kept {
+            item.st = t
+            item.dir = t.directory
+            return .Some(item)
+        }
+        item.target = .Some(read_target(mut sh, name)?)
+    }
+    .Some(item)
+}
+
+/// A directory to list, and its name in the header.
+struct Pending { path: Vec<u8>, shown: Vec<u8> }
+
+priv fn list_tree(mut sh: shell.Shell, o: Options, root: Item, headers: bool, first: bool) needs { shell.Host } fails { shell.Error } {
+    let stack: Vec<Pending> = [Pending { path: root.path.clone(), shown: root.name.clone() }]
+    let count: u64 = 0
+    while stack.try_pop() is .Some(dir) {
+        if count >= MAX_DIRS { fail .Limit }
+        if headers { sh.print(1, [if first && count == 0 { "" } else { "\n" }, dir.shown[..], ":\n"])? }
+        count += 1
+        let items = entries(mut sh, o, dir.path)?
+        sort_items(o, mut items)
+        print_items(mut sh, o, items, true)?
+        if !o.recursive { continue }
+        let k = items.len()
+        while k > 0 {
+            k -= 1
+            if !items[k].dir || items[k].target is .Some(_) || items[k].name[..] == b"." || items[k].name[..] == b".." { continue }
+            let shown = shell.concat([shell.trim_right(dir.shown, "/"), "/", items[k].name[..]])
+            stack.push(Pending { path: items[k].path.clone(), shown })
+        }
+    }
+}
+
+priv fn entries(mut sh: shell.Shell, o: Options, dir: [u8]) -> Vec<Item> needs { shell.Host } fails { shell.Error } {
+    let out: Vec<Item> = []
+    if o.all {
+        for dot in [b"."[..], b".."[..]] {
+            let path = shell.concat([dir, "/", dot])
+            if sh.stat(path) is .Some(st) { out.push(Item { name: dot.to_vec(), path, st, dir: true }) }
+        }
+    }
+    let hide = compile_all(o.hide)?
+    let ignore = compile_all(o.ignore)?
+    for name in sh.list_dir(dir) {
+        if name[0] == '.' && !o.all && !o.almost || any_matches(ignore, name) || !o.all && !o.almost && any_matches(hide, name) { continue }
+        let path = shell.concat([shell.trim_right(dir, "/"), "/", name[..]])
+        let .Some(l) = sh.lstat(path) else { continue }
+        let item = Item { name: name.clone(), path, st: l, dir: l.directory }
+        if shell.is_link(l.meta.mode) {
+            if !o.follow { item.target = .Some(read_target(mut sh, item.path)?) } else if sh.stat(item.path) is .Some(t) {
+                item.st = t
+                item.dir = t.directory
+            }
+        }
+        out.push(item)
+    }
+    out
+}
+
+priv fn compile_all(texts: [Vec<u8>]) -> Vec<shell.glob.Pattern> fails { shell.Error } {
+    let out: Vec<shell.glob.Pattern> = []
+    for t in texts { out.push(shell.glob.compile(t, [], shell.glob.Mode {})?) }
+    out
+}
+
+priv fn any_matches(list: [shell.glob.Pattern], name: [u8]) -> bool {
+    for p in list { if shell.glob.matches(p, name, false) { return true } }
+    false
+}
+
+priv fn sort_items(o: Options, mut items: Vec<Item>) {
+    if o.sort is .None { return }
+    std.slice.sort_by(mut items, |x, y| if before(o, x, y) { Ordering.Less } else if before(o, y, x) { Ordering.Greater } else { Ordering.Equal })
+    let n = items.len()
+    if o.reverse { for k in 0..n / 2 { std.slice.swap(mut items, k, n - 1 - k) } }
+    if o.group_dirs {
+        std.slice.sort_by(mut items, |x, y| if x.dir == y.dir { Ordering.Equal } else if x.dir { Ordering.Less } else { Ordering.Greater })
+    }
+}
+
+priv fn before(o: Options, x: Item, y: Item) -> bool {
+    match o.sort {
+        .Time => if x.st.meta.mtime != y.st.meta.mtime { return x.st.meta.mtime > y.st.meta.mtime }
+        .Size => if x.size() != y.size() { return x.size() > y.size() }
+        .Version => return version_before(x.name, y.name)
+        .Extension => {
+            let a = extension(x.name)
+            let b = extension(y.name)
+            if a != b { return shell.less(a, b) }
+        }
+        _ => {}
+    }
+    shell.less(x.name, y.name)
+}
+
+priv fn extension(name: [u8]) -> [u8] from { name } {
+    match shell.last_index_of(name, '.') { .Some(k) => if k > 0 { name[k..] } else { name[..0] }, .None => name[..0] }
+}
+
+/// Where the digits of `s` at `from` end.
+priv fn digits_end(s: [u8], from: u64) -> u64 {
+    let i = from
+    while i < s.len() && shell.is_digit(s[i]) { i += 1 }
+    i
+}
+
+/// Compares names where runs of digits count by value.
+priv fn version_before(x: [u8], y: [u8]) -> bool {
+    let i: u64 = 0
+    let j: u64 = 0
+    while i < x.len() && j < y.len() {
+        if shell.is_digit(x[i]) && shell.is_digit(y[j]) {
+            let a = shell.trim_left(x[i..digits_end(x, i)], "0")
+            let b = shell.trim_left(y[j..digits_end(y, j)], "0")
+            if a.len() != b.len() { return a.len() < b.len() }
+            if a != b { return shell.less(a, b) }
+            i = digits_end(x, i)
+            j = digits_end(y, j)
+            continue
+        }
+        if x[i] != y[j] { return x[i] < y[j] }
+        i += 1
+        j += 1
+    }
+    x.len() - i < y.len() - j
+}
+
+/// A directory shows as one page, since the volume stores no size for it.
+priv fn Item.size(i: Item) -> u64 { if i.dir { 4096 } else { i.st.size } }
+
+/// The size in KiB of the blocks an item takes.
+priv fn Item.pages(i: Item) -> u64 { shell.block_count(i.size()) / 2 }
+
+/// The mark `-F` and `-p` put after a name.
+priv fn mark(o: Options, i: Item) -> [u8] {
+    if i.dir { return if o.classify || o.slash { "/" } else { "" } }
+    if !o.classify { return "" }
+    if i.target is .Some(_) { "@" } else if i.st.meta.mode & 73 != 0 { "*" } else { "" }
+}
+
+priv fn push_total(mut out: Vec<u8>, items: [Item]) {
+    let sum: u64 = 0
+    for i in items { sum += i.pages() }
+    out.push_str("total ")
+    out.push_u64(sum)
+    out.push('\n')
+}
+
+priv fn print_items(mut sh: shell.Shell, o: Options, items: [Item], listing: bool) needs { shell.Host } fails { shell.Error } {
+    if o.layout is .Long { return print_long(mut sh, o, items, listing)? }
+    let shown: Vec<Vec<u8>> = []
+    for i in items {
+        let text: Vec<u8> = []
+        if o.inode { text.push_u64(shell.inode_of(i.st.meta)); text.push(' ') }
+        if o.blocks { text.push_u64(i.pages()); text.push(' ') }
+        text.push_bytes(i.name)
+        text.push_bytes(mark(o, i))
+        shown.push(text)
+    }
+    let out: Vec<u8> = []
+    if listing && o.blocks { push_total(mut out, items) }
+    match o.layout {
+        .Columns | .Across => push_grid(mut out, o, shown)
+        .Commas => push_commas(mut out, o, shown)
+        _ => { for s in shown { out.push_bytes(s); out.push('\n') } }
+    }
+    sh.write(1, out)?
+}
+
+/// The widths of `cols` columns, each two wider than its longest name except the last.
+priv fn column_widths(o: Options, names: [Vec<u8>], cols: u64) -> Vec<u64> {
+    let n = names.len()
+    let rows = (n + cols - 1) / cols
+    let across = o.layout is .Across
+    let widths: Vec<u64> = Vec.filled(if across { std.num.min(cols, n) } else { (n + rows - 1) / rows }, 0)
+    for k in 0..n {
+        let c = if across { k % cols } else { k / rows }
+        widths[c] = std.num.max(widths[c], names[k].len())
+    }
+    for c in 0..widths.len() - 1 { widths[c] += 2 }
+    widths
+}
+
+priv fn push_grid(mut out: Vec<u8>, o: Options, names: [Vec<u8>]) {
+    if names.is_empty() { return }
+    let cols = names.len()
+    let widths = column_widths(o, names, cols)
+    while cols > 1 {
+        let line: u64 = 0
+        for w in widths { line += w }
+        if line < o.width { break }
+        cols -= 1
+        widths = column_widths(o, names, cols)
+    }
+    let rows = (names.len() + cols - 1) / cols
+    for r in 0..rows {
+        let at: u64 = 0
+        let next: u64 = 0
+        for c in 0..widths.len() {
+            let k = if o.layout is .Across { r * cols + c } else { c * rows + r }
+            if k >= names.len() { break }
+            indent(mut out, at, next)
+            out.push_bytes(names[k])
+            at = next + names[k].len()
+            next += widths[c]
+        }
+        out.push('\n')
+    }
+}
+
+/// Moves from one column to another with tabs where they fit.
+priv fn indent(mut out: Vec<u8>, from: u64, to: u64) {
+    let at = from
+    while at < to {
+        if to / 8 > (at + 1) / 8 { out.push('\t'); at += 8 - at % 8 } else { out.push(' '); at += 1 }
+    }
+}
+
+priv fn push_commas(mut out: Vec<u8>, o: Options, names: [Vec<u8>]) {
+    let at: u64 = 0
+    for k in 0..names.len() {
+        let n = names[k].len()
+        if k > 0 {
+            if at + n + 2 < o.width { out.push_str(", "); at += 2 } else { out.push_str(",\n"); at = 0 }
+        }
+        out.push_bytes(names[k])
+        at += n
+    }
+    if !names.is_empty() { out.push('\n') }
+}
+
+/// The columns of a long line whose widths depend on the other lines.
+struct Columns { links: Vec<u8>, owner: Vec<u8>, group: Vec<u8>, size: Vec<u8> }
+
+priv fn print_long(mut sh: shell.Shell, o: Options, items: [Item], listing: bool) needs { shell.Host } fails { shell.Error } {
+    let out: Vec<u8> = []
+    if listing { push_total(mut out, items) }
+    let list: Vec<Columns> = []
+    let w: [u64; 4] = [0, 0, 0, 0]
+    for i in items {
+        let m = i.st.meta
+        let c = Columns {
+            links: shell.number(m.nlink.to_i64()), owner: if o.numeric { shell.number(m.uid.to_i64()) } else { b"root".to_vec() }
+            group: if o.numeric { shell.number(m.gid.to_i64()) } else { b"root".to_vec() }, size: size_text(o, i.size())
+        }
+        w = [
+            std.num.max(w[0], c.links.len()), std.num.max(w[1], c.owner.len()), std.num.max(w[2], c.group.len())
+            std.num.max(w[3], c.size.len())
+        ]
+        list.push(c)
+    }
+    let now = sh.clock_now().div_floor(1_000_000_000)
+    for k in 0..items.len() {
+        let m = items[k].st.meta
+        if o.inode { out.push_u64(shell.inode_of(m)); out.push(' ') }
+        if o.blocks { out.push_u64(items[k].pages()); out.push(' ') }
+        out.push_bytes(shell.mode_string(m.mode))
+        out.push(' ')
+        push_right(mut out, list[k].links, w[0])
+        if !o.no_owner { push_left(mut out, list[k].owner, w[1]) }
+        if !o.no_group { push_left(mut out, list[k].group, w[2]) }
+        push_right(mut out, list[k].size, w[3])
+        push_time(mut out, o, m.mtime, now)
+        out.push(' ')
+        out.push_bytes(items[k].name)
+        out.push_bytes(mark(o, items[k]))
+        if items[k].target is .Some(t) { out.push_str(" -> "); out.push_bytes(t) }
+        out.push('\n')
+    }
+    sh.write(1, out)?
+}
+
+priv fn push_right(mut out: Vec<u8>, text: [u8], width: u64) {
+    for _ in text.len()..width { out.push(' ') }
+    out.push_bytes(text)
+    out.push(' ')
+}
+
+priv fn push_left(mut out: Vec<u8>, text: [u8], width: u64) {
+    out.push_bytes(text)
+    for _ in text.len()..width + 1 { out.push(' ') }
+}
+
+priv fn size_text(o: Options, n: u64) -> Vec<u8> {
+    if o.human { shell.human_size(n) } else { shell.number(n.to_i64()) }
+}
+
+priv fn push_time(mut out: Vec<u8>, o: Options, ns: i64, now: i64) {
+    let secs = ns.div_floor(1_000_000_000)
+    let recent = secs <= now && now - secs < HALF_YEAR
+    let format: [u8] = match o.style {
+        .FullIso => { out.push_bytes(shell.full_time(ns)); return }
+        .LongIso => "%Y-%m-%d %H:%M"
+        .Iso => if recent { "%m-%d %H:%M" } else { "%Y-%m-%d " }
+        .Custom => o.custom[..]
+        .BsdFull => "%b %e %H:%M:%S %Y"
+        .Locale => if recent { "%b %e %H:%M" } else { "%b %e  %Y" }
+    }
+    shell.strftime(mut out, format, secs)
+}

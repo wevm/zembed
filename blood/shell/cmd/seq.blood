@@ -1,4 +1,295 @@
-// A stub of src/shell/seq.zig at 6818f0cd, which has yet to be ported.
+// Ports src/shell/seq.zig at 1837cc23: `seq` of GNU coreutils 9.4, on decimal numbers. Its operands
+// have up to 40 digits, so that large integers stay exact.
 namespace shell.cmd.seq
 
-pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } { shell.not_ported(mut sh, argv)? }
+const MAX_OUT: u64 = 64 << 20
+const MAX_PLACES: u32 = 18
+/// The longest operand, and the places of the largest coefficient.
+const MAX_WORD: u32 = 40
+
+/// A decimal number: `coefficient / 10^places`. `width` is that of its text before the point.
+@derive(Copy)
+struct Decimal { coefficient: shell.Wide, places: u32, width: u64 }
+
+priv fn decimal(word: [u8]) -> Option<Decimal> {
+    if word.is_empty() || word.len() > MAX_WORD.to_u64() { return .None }
+    let negative = word[0] == '-'
+    let body = if negative || word[0] == '+' { word[1..] } else { word }
+    for e in 0..body.len() {
+        if body[e] == 'e' || body[e] == 'E' { return exponent(negative, body[..e], body[e + 1..]) }
+    }
+    plain(negative, body)
+}
+
+priv fn plain(negative: bool, body: [u8]) -> Option<Decimal> {
+    if body.is_empty() || body == b"." { return .None }
+    let point = false
+    let places: u32 = 0
+    let n = shell.wide(0)
+    for c in body {
+        if c == '.' && !point { point = true; continue }
+        if !shell.is_digit(c) { return .None }
+        if point { places += 1 }
+        if places > MAX_PLACES { return .None }
+        n = n.scale(10, (c - '0').to_u32())?
+    }
+    let whole = body.len() - places.to_u64() - (if point { 1 } else { 0 })
+    let width = std.num.max(whole, 1) + (if negative { 1 } else { 0 })
+    .Some(Decimal { coefficient: if negative { n.negated() } else { n }, places, width })
+}
+
+priv fn exponent(negative: bool, mantissa: [u8], power: [u8]) -> Option<Decimal> {
+    if mantissa.is_empty() || power.is_empty() || power.len() > 3 { return .None }
+    let exp = shell.parse_i64(power)?
+    if exp < -128 || exp > 127 { return .None }
+    let m = plain(false, mantissa)?
+    let n = m.coefficient
+    let places = m.places.to_i64() - exp
+    if places < 0 { n = n.shifted((0 - places).to_u32())?; places = 0 }
+    if shell.wide(1).shifted(MAX_WORD)?.below(n) { return .None }
+    if places > MAX_PLACES.to_i64() { return .None }
+    let digits: Vec<u8> = []
+    n.divided(power_of_ten(places.to_u32())).quotient.push(mut digits, 1)
+    let width = digits.len() + (if negative { 1 } else { 0 })
+    .Some(Decimal { coefficient: if negative { n.negated() } else { n }, places: places.to_u32(), width })
+}
+
+priv fn power_of_ten(places: u32) -> shell.Wide {
+    let n: u64 = 1
+    for _ in 0..places { n *= 10 }
+    shell.wide(n)
+}
+
+/// The number as a count of `10^-places`.
+priv fn Decimal.scaled(d: Decimal, places: u32) -> shell.Wide {
+    // At most 58 digits, which 255 bits hold.
+    d.coefficient.shifted(places - d.places) ?? d.coefficient
+}
+
+/// The one directive of `-f` and the text around it.
+struct Format {
+    prefix: Vec<u8> = []
+    suffix: Vec<u8> = []
+    conv: u8 = 103
+    left: bool = false
+    zero: bool = false
+    plus: bool = false
+    space: bool = false
+    alt: bool = false
+    width: u64 = 0
+    precision: Option<u64> = Option.None
+}
+
+struct Options { equal: bool = false, separator: Vec<u8> = [], format: Option<Vec<u8>> = Option.None, operands: Vec<Vec<u8>> = [] }
+
+pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error } {
+    let o = Options { separator: b"\n".to_vec() }
+    if options(mut sh, argv, mut o) is .Some(status) { return status }
+    let numbers: Vec<Decimal> = []
+    for word in o.operands {
+        let .Some(d) = decimal(word) else {
+            return sh.try_help("seq", ["invalid floating point argument: \u{2018}", word[..], "\u{2019}"], 1)
+        }
+        numbers.push(d)
+    }
+    let one = Decimal { coefficient: shell.wide(1), places: 0, width: 1 }
+    let plan = Plan {
+        first: if numbers.len() > 1 { numbers[0] } else { one }, step: if numbers.len() == 3 { numbers[1] } else { one }
+        last: numbers[numbers.len() - 1], equal: o.equal, separator: o.separator.clone(), format: .None
+    }
+    if plan.step.coefficient.is_zero() {
+        return sh.try_help("seq", ["invalid Zero increment value: \u{2018}", o.operands[1][..], "\u{2019}"], 1)
+    }
+    if o.format is .Some(text) {
+        plan.format = parse_format(mut sh, text)
+        if plan.format is .None { return 1 }
+    }
+    write(mut sh, argv, plan)?
+}
+
+priv fn options(mut sh: shell.Shell, argv: [Vec<u8>], mut o: Options) -> Option<u8> needs { shell.Host } {
+    let i: u64 = 1
+    while i < argv.len() {
+        let a = argv[i][..]
+        if a == b"--" { i += 1; break }
+        if a.len() < 2 || a[0] != '-' || shell.is_digit(a[1]) || a[1] == '.' { break }
+        i += 1
+        if a == b"-w" || a == b"--equal-width" { o.equal = true; continue }
+        let long = a[1] == '-'
+        let key = if !long { a[1] } else if shell.starts(a, "--s") { 's' } else { 'f' }
+        if key != 's' && key != 'f' { return .Some(sh.try_help("seq", ["invalid option -- '", a[1..2], "'"], 1)) }
+        let value: [u8] = ""
+        if long && shell.index_of(a, '=') is .Some(eq) { value = a[eq + 1..] } else if !long && a.len() > 2 { value = a[2..] } else {
+            if i >= argv.len() { return .Some(sh.try_help("seq", ["option requires an argument -- '", a, "'"], 1)) }
+            value = argv[i][..]
+            i += 1
+        }
+        if key == 's' { o.separator = value.to_vec() } else { o.format = .Some(value.to_vec()) }
+    }
+    o.operands = argv[i..].to_vec()
+    if o.operands.is_empty() { return .Some(sh.try_help("seq", ["missing operand"], 1)) }
+    if o.operands.len() > 3 { return .Some(sh.try_help("seq", ["extra operand \u{2018}", o.operands[3][..], "\u{2019}"], 1)) }
+    if o.equal && o.format is .Some(_) {
+        return .Some(sh.try_help("seq", ["format string may not be specified when printing equal width strings"], 1))
+    }
+    .None
+}
+
+priv fn parse_format(mut sh: shell.Shell, text: [u8]) -> Option<Format> needs { shell.Host } {
+    let f = Format {}
+    let found = false
+    let start: u64 = 0
+    let i: u64 = 0
+    while i < text.len() {
+        if text[i] != '%' { i += 1; continue }
+        if i + 1 < text.len() && text[i + 1] == '%' { i += 2; continue }
+        if found { return refuse(mut sh, text, "has too many % directives", "", "") }
+        found = true
+        f.prefix = text[..i].to_vec()
+        i = directive(text, i + 1, mut f)
+        if i >= text.len() || !shell.has_byte(b"aAeEfFgG", text[i]) {
+            return refuse(mut sh, text, "has unknown %", if i < text.len() { text[i..i + 1] } else { "" }, " directive")
+        }
+        f.conv = text[i]
+        i += 1
+        start = i
+    }
+    if !found { return refuse(mut sh, text, "has no % directive", "", "") }
+    f.suffix = text[start..].to_vec()
+    .Some(f)
+}
+
+priv fn refuse(mut sh: shell.Shell, text: [u8], why: [u8], c: [u8], end: [u8]) -> Option<Format> needs { shell.Host } {
+    sh.usage(["seq: format \u{2018}", text, "\u{2019} ", why, c, end])
+    .None
+}
+
+/// Reads the flags, the width and the precision at `at`. Returns the offset of the conversion.
+priv fn directive(text: [u8], at: u64, mut f: Format) -> u64 {
+    let i = at
+    while i < text.len() {
+        match text[i] {
+            '-' => { f.left = true }
+            '0' => { f.zero = true }
+            '+' => { f.plus = true }
+            ' ' => { f.space = true }
+            '#' => { f.alt = true }
+            '\'' => {}
+            _ => break
+        }
+        i += 1
+    }
+    f.width = digits(text, mut i)
+    if i < text.len() && text[i] == '.' { i += 1; f.precision = .Some(digits(text, mut i)) }
+    i
+}
+
+/// Reads digits at `i` as a number of at most 32 bits.
+priv fn digits(text: [u8], mut i: u64) -> u64 {
+    let n: u64 = 0
+    while i < text.len() && shell.is_digit(text[i]) {
+        n = std.num.min(std.num.min(n * 10, 0xffffffff) + (text[i] - '0').to_u64(), 0xffffffff)
+        i += 1
+    }
+    n
+}
+
+struct Plan { first: Decimal, step: Decimal, last: Decimal, equal: bool, separator: Vec<u8>, format: Option<Format> }
+
+/// Writes the numbers in blocks, and parks on a full pipe with the number to go on from.
+priv fn write(mut sh: shell.Shell, argv: [Vec<u8>], plan: Plan) -> u8 needs { shell.Host } fails { shell.Error } {
+    let from = match sh.unpark() { .Some(r) => r.offset, .None => 0 }
+    let places = std.num.max(plan.first.places, plan.step.places)
+    let common = std.num.max(places, plan.last.places)
+    let lo = plan.first.scaled(common)
+    let hi = plan.last.scaled(common)
+    let by = plan.step.scaled(common)
+    let distance = hi.minus(lo)
+    if !distance.is_zero() && distance.negative() != by.negative() { return 0 }
+    // A count past 64 bits never ends within the bounds of the output.
+    let steps = distance.abs().divided(by.abs()).quotient
+    let count = if steps.is_narrow() { steps.w[0].saturating_add(1) } else { std.u64.MAX }
+    let step = plan.step.scaled(places)
+    let first = plan.first.scaled(places)
+    let width = if plan.equal { std.num.max(plan.first.width, plan.last.width) } else { 0 }
+    let scale = power_of_ten(places)
+    let bounded = !sh.writes_stage(1)
+    let simple = plan.format is .None && places == 0 && width == 0 && step == shell.wide(1) && !first.negative()
+    let up: Vec<u8> = []
+    let n = first.plus(step.times(from))
+    if simple { n.push(mut up, 1) }
+    let out: Vec<u8> = Vec.with_capacity(4200)
+    let written: u64 = 0
+    for i in from..count {
+        if i > 0 { if plan.separator.len() == 1 { out.push(plan.separator[0]) } else { out.push_bytes(plan.separator) } }
+        if simple {
+            if i > from { count_up(mut up) }
+            // The last digit goes apart: a wide load over the byte that `count_up` just stored stalls.
+            let last = up.len() - 1
+            out.push_bytes(up[..last])
+            out.push(up[last])
+        } else {
+            if plan.format is .Some(f) { push_formatted(mut out, f, n.to_f64() / scale.to_f64()) } else { push_plain(mut out, n, scale, places, width) }
+            n = n.plus(step)
+        }
+        let more = i + 1 < count
+        if out.len() < 4096 && more { continue }
+        written += out.len()
+        sh.write(1, out)?
+        out.clear()
+        if sh.signal == 13 { return 141 }
+        if more && sh.write_blocks() {
+            sh.parking = .Some(shell.Resume { tool: .Seq, argv: argv.to_vec(), offset: i + 1 })
+            return 0
+        }
+        if bounded && written > MAX_OUT {
+            sh.write(2, "seq: output limit reached\n")?
+            return 1
+        }
+    }
+    sh.write(1, "\n")?
+    0
+}
+
+/// Adds one to a number written in digits.
+priv fn count_up(mut digits: Vec<u8>) {
+    let k = digits.len()
+    while k > 0 {
+        k -= 1
+        if digits[k] != '9' { digits[k] += 1; return }
+        digits[k] = '0'
+    }
+    digits.push('0')
+    digits[0] = '1'
+}
+
+priv fn push_plain(mut out: Vec<u8>, n: shell.Wide, scale: shell.Wide, places: u32, width: u64) {
+    if n.negative() { out.push('-') }
+    let parts = n.abs().divided(scale)
+    parts.quotient.push(mut out, width.saturating_sub(if n.negative() { 1 } else { 0 }))
+    if places == 0 { return }
+    out.push('.')
+    parts.rest.push(mut out, places.to_u64())
+}
+
+priv fn push_formatted(mut out: Vec<u8>, f: Format, v: f64) {
+    push_literal(mut out, f.prefix)
+    let body = shell.format_float(if v < 0.0 { 0.0 - v } else { v }, f.conv, f.precision ?? 6, f.alt)
+    let sign: [u8] = if v < 0.0 { "-" } else if f.plus { "+" } else if f.space { " " } else { "" }
+    let fill = f.width.saturating_sub(sign.len() + body.len())
+    if !f.left && !f.zero { for _ in 0..fill { out.push(' ') } }
+    out.push_bytes(sign)
+    if !f.left && f.zero { for _ in 0..fill { out.push('0') } }
+    out.push_bytes(body)
+    if f.left { for _ in 0..fill { out.push(' ') } }
+    push_literal(mut out, f.suffix)
+}
+
+/// Appends text of the format, where `%%` is a percent sign.
+priv fn push_literal(mut out: Vec<u8>, text: [u8]) {
+    let i: u64 = 0
+    while i < text.len() {
+        out.push(text[i])
+        i += if text[i] == '%' && i + 1 < text.len() && text[i + 1] == '%' { 2 } else { 1 }
+    }
+}

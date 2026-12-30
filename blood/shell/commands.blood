@@ -197,7 +197,7 @@ pub fn provided_names() -> Vec<Vec<u8>> {
 }
 
 /// Runs a builtin. `None` means that it started frames or ended the command.
-pub fn Shell.run_builtin(mut sh: Shell, id: Builtin, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { Error } {
+pub fn Shell.run_builtin(mut sh: Shell, id: Builtin, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { Host } fails { Error } {
     match id {
         .Colon => .Some(0)
         .No => .Some(1)
@@ -254,7 +254,7 @@ pub fn Shell.run_builtin(mut sh: Shell, id: Builtin, tree: syntax.Tree, argv: [V
 }
 
 /// Runs a tool and returns its exit status.
-pub fn Shell.run_tool(mut sh: Shell, id: Tool, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { Error } {
+pub fn Shell.run_tool(mut sh: Shell, id: Tool, argv: [Vec<u8>]) -> u8 needs { Host } fails { Error } {
     match id {
         .Grep => cmd.grep.run(mut sh, argv)?
         .Sed => cmd.sed.run(mut sh, argv)?
@@ -314,19 +314,13 @@ pub fn Shell.run_tool(mut sh: Shell, id: Tool, argv: [Vec<u8>]) -> u8 needs { fi
 }
 
 /// Runs a command that starts another one.
-pub fn Shell.run_runner(mut sh: Shell, id: Runner, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { Error } {
+pub fn Shell.run_runner(mut sh: Shell, id: Runner, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { Host } fails { Error } {
     match id {
         .Find => cmd.find.run(mut sh, argv)?
         .Xargs => cmd.xargs.run(mut sh, argv)?
         .Timeout => cmd.timeout.run(mut sh, argv)?
-        .RunnersEnv => cmd.runners.env(mut sh, argv)?
+        .RunnersEnv => cmd.runners.env(mut sh, tree, argv)?
         .RunnersNohup => cmd.runners.nohup(mut sh, argv)?
         .RunnersNice => cmd.runners.nice(mut sh, argv)?
     }
-}
-
-/// What a stub does until its command is ported.
-pub fn not_ported(mut sh: Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { Error } {
-    sh.print(2, [argv[0][..], ": not ported\n"])?
-    125
 }

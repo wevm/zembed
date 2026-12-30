@@ -290,3 +290,51 @@ test "stored bytes equal the Zig core's" {
     image.create(v)?
     assert image.head() == unhex(ZIG_HEAD)
 }
+
+/// A volume whose file `pipe` is a named pipe with mode 0600, beside the plain file `log`.
+fn piped() -> Volume needs { Host } fails { Error } {
+    let v = Volume.new()
+    let _ = v.apply(Access {}, Request { op: .Upsert, path: b"log", a: b"keep\n" })?
+    let _ = v.apply(Access {}, Request { op: .Upsert, path: b"pipe" })?
+    let _ = v.apply(Access {}, Request { op: .Chmod, path: b"pipe", whole: true, start: MODE_FIFO | 0o600 })?
+    v
+}
+
+fn mode_of(mut v: Volume, path: [u8]) -> u32 needs { Host } fails { Error } { v.apply(Access {}, Request { op: .Lstat, path })?.meta.mode }
+
+test "a named pipe restores as an empty pipe from a store and from a checkpoint" {
+    provide { Host.None } {
+        let v = piped()?
+        let shelf = Shelf { digests: [], blocks: [], head: [] }
+        let image = Image.new(KEY, NONCE, b"box", Access {})?
+        image.create(v)?
+        shelf.publish(mut image, v)
+        let stored = restored_from(shelf)?
+        let packed = Volume.new()
+        assert unpack(mut packed, packed_bytes(v))? != 0
+        for next in [stored.v, packed] {
+            let back = next.clone()
+            assert mode_of(mut back, b"pipe")? == MODE_FIFO | 0o600
+            assert mode_of(mut back, b"log")? & MODE_TYPE == MODE_FILE
+            assert back.apply(Access {}, Request { op: .Read, path: b"pipe", end: std.u32.MAX })?.count == 0
+            assert twins(v, back)
+        }
+    }
+}
+
+test "a stored file of any other kind is refused" {
+    // Sockets, devices and kinds without a name keep the check: only files, links and pipes exist.
+    let v = provide { Host.None } { piped()? }
+    let whole = packed_bytes(v)
+    let mode: Vec<u8> = []
+    mode.push_u32_le(MODE_FIFO | 0o600)
+    let at = std.bytes.find(whole, 0, whole.len(), mode)
+    assert at < whole.len()
+    for kind in 0..16u32 {
+        let bytes = whole.clone()
+        bytes.put_u32_le(at, kind << 12 | 0o600)
+        let back = Volume.new()
+        let taken = (try unpack(mut back, bytes)) is .Ok(_)
+        assert taken == (kind << 12 == MODE_FILE || kind << 12 == MODE_LINK || kind << 12 == MODE_FIFO)
+    }
+}

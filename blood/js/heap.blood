@@ -210,6 +210,9 @@ pub const WRITE_SHIFT: u32 = 12
 pub const WRITE_WORDS: u32 = 16
 /// Each step of a growable heap adds at least half its private bytes and ends on 64 KiB.
 pub const GROW_PAGE: u32 = 65_536
+/// The least bytes above the realm's frozen cells after a growth: two collection windows, the
+/// budget such a loop may reach before its first collection, and the reserve.
+const FIRST_GROWTH: u32 = 1_900_544
 
 pub struct Heap {
     bytes: Vec<u8>
@@ -246,17 +249,32 @@ const HEAP_EXTRA: u64 = 36
 /// bytes the block ends on a page, and musl then starts it at a fixed offset in its first page,
 /// as glibc always does. A host can lay an image out at that offset and map its pages here.
 pub fn zeroed_heap(len: u32) -> Vec<u8> {
-    let bytes = std.Vec.zeroed_u8(align_up(len.to_u64() + HEAP_EXTRA, 4096) - HEAP_EXTRA)
+    let bytes = std.Vec.zeroed_u8(padded(len))
     bytes.truncate(len.to_u64())
     bytes
 }
 
+fn padded(len: u32) -> u64 { align_up(len.to_u64() + HEAP_EXTRA, 4096) - HEAP_EXTRA }
+
+/// `len` bytes that start with `realm` and are zero after it, for a host whose memory comes in use:
+/// clearing what the realm then covers would cost as much as the copy.
+fn heap_over(len: u32, realm: [u8]) -> Vec<u8> {
+    let bytes: Vec<u8> = Vec.with_capacity(padded(len))
+    bytes.push_bytes(realm)
+    bytes.resize_u8(len.to_u64(), 0)
+    bytes
+}
+
 /// A heap of `len` bytes that grows up to `ceiling`, or never for a ceiling of 0.
-pub fn Heap.new(len: u32, ceiling: u32) -> Heap {
+pub fn Heap.new(len: u32, ceiling: u32) -> Heap { Heap.over(len, ceiling, []) }
+
+/// `Heap.new` with the bytes of `realm` at its start, unless it is empty.
+pub fn Heap.over(len: u32, ceiling: u32, realm: [u8]) -> Heap {
     assert len >= 4 * RESERVE
     assert ceiling == 0 || ceiling >= len
+    assert realm.len() < len.to_u64()
     Heap {
-        bytes: zeroed_heap(len),
+        bytes: if realm.is_empty() { zeroed_heap(len) } else { heap_over(len, realm) },
         end: len,
         ceiling,
         skip: 0,
@@ -281,7 +299,7 @@ pub fn Heap.len(h: Heap) -> u32 { h.end }
 pub fn align_up(x: u64, to: u64) -> u64 { (x + to - 1) / to * to }
 
 /// Grows a growable heap so cells up to `want` and the reserve fit, and returns whether they
-/// fit. A collection or a host calls it between instructions.
+/// fit. `js.gc.grow` calls it between instructions.
 pub fn Heap.expand(mut h: Heap, want: u64) -> bool {
     let end = want + RESERVE.to_u64()
     let len = h.bytes.len()
@@ -289,9 +307,15 @@ pub fn Heap.expand(mut h: Heap, want: u64) -> bool {
     if h.ceiling == 0 || len >= h.ceiling.to_u64() { return false }
     assert h.skip.to_u64() < len
     let private = len - h.skip.to_u64()
-    let step = align_up(std.num.max(end, len + private / 2), GROW_PAGE.to_u64())
+    // A heap that leaves its first bytes goes to `FIRST_GROWTH` at once, which spares a loop that
+    // fills an array four copies.
+    let more = std.num.max(private + private / 2, FIRST_GROWTH.to_u64())
+    let step = align_up(std.num.max(end, h.skip.to_u64() + more), GROW_PAGE.to_u64())
     let next = std.num.min(step, h.ceiling.to_u64())
-    h.bytes.resize_u8(next, 0)
+    // A resize would double the block, which a host whose memory never shrinks keeps for good.
+    let grown = zeroed_heap(next.to_u32())
+    grown.copy_from_slice(0, h.bytes, 0, h.top.to_u64())
+    h.bytes = move grown
     h.end = next.to_u32()
     h.limit = h.end - RESERVE
     end <= next
@@ -300,6 +324,53 @@ pub fn Heap.expand(mut h: Heap, want: u64) -> bool {
 /// A new cell of `kind` with `payload` bytes after its header, zeroed.
 @inline
 pub fn Heap.alloc(mut h: Heap, kind: Kind, payload: u32) -> u32 fails { Error } {
+    let at = h.claim(payload)?
+    let end = h.top.to_u64()
+    if payload <= 112 {
+        clear(mut h.bytes, at.to_u64(), end)
+    } else {
+        std.slice.fill(mut h.bytes.items.slice_mut(at.to_u64(), end), 0)
+    }
+    std.bytes.store_u32_le_slice(mut h.bytes, at.to_u64(), kind.byte().to_u32())
+    std.bytes.store_u32_le_slice(mut h.bytes, at.to_u64() + 4, h.top - at)
+    at
+}
+
+/// `alloc` for a caller that writes the whole payload at once. Only the header and the padding are
+/// set.
+@inline
+pub fn Heap.alloc_unset(mut h: Heap, kind: Kind, payload: u32) -> u32 fails { Error } {
+    let at = h.claim(payload)?
+    let zero = std.simd.u8x16.splat(0)
+    std.simd.u8x16.store_slice(zero, mut h.bytes, h.top.to_u64() - 16)
+    std.simd.u8x16.store_slice(zero, mut h.bytes, at.to_u64())
+    std.bytes.store_u32_le_slice(mut h.bytes, at.to_u64(), kind.byte().to_u32())
+    std.bytes.store_u32_le_slice(mut h.bytes, at.to_u64() + 4, h.top - at)
+    at
+}
+
+/// Zeroes the cell `b[from..end]` of at most 128 bytes. Two or four stores that overlap cover it for
+/// less than a call of `memset` costs.
+@inline(always)
+priv fn clear(mut b: [u8], from: u64, end: u64) {
+    let size = end - from
+    assert size >= 16
+    if size == 16 {
+        std.simd.u8x16.store_slice(std.simd.u8x16.splat(0), mut b, from)
+        return
+    }
+    let zero = std.simd.u8x32.splat(0)
+    std.simd.u8x32.store_slice(zero, mut b, from)
+    std.simd.u8x32.store_slice(zero, mut b, end - 32)
+    if size > 64 {
+        std.simd.u8x32.store_slice(zero, mut b, from + 32)
+        std.simd.u8x32.store_slice(zero, mut b, end - 64)
+    }
+}
+
+/// Room at the heap's top for a cell with `payload` bytes after its header.
+@inline(always)
+priv fn Heap.claim(mut h: Heap, payload: u32) -> u32 fails { Error } {
     let size = (payload.to_u64() + 31) & 0xFFFF_FFFF_FFFF_FFF0
     let at = h.top
     let end = at.to_u64() + size
@@ -309,8 +380,6 @@ pub fn Heap.alloc(mut h: Heap, kind: Kind, payload: u32) -> u32 fails { Error } 
     }
     if h.inject != 0 && h.injected() { fail .NeedGc }
     h.top = end.to_u32()
-    std.slice.fill(mut h.bytes.items.slice_mut(at.to_u64(), end), 0)
-    std.bytes.store_u64_le_slice(mut h.bytes, at.to_u64(), kind.byte().to_u64() | (size << 32))
     at
 }
 
@@ -721,7 +790,9 @@ pub fn Heap.raw_cell(mut h: Heap, kind: u8, bytes: u32) -> u32 fails { Error } {
 /// A raw cell of `count` values. The caller fills every slot before it returns.
 @inline(always)
 pub fn Heap.value_buffer(mut h: Heap, count: u32) -> u32 fails { Error } {
-    h.raw_cell(RAW_VALUES, count * 8)?
+    let at = h.alloc_unset(.Raw, count * 8)?
+    h.bytes[at.to_u64() + 1] = RAW_VALUES
+    at
 }
 
 /// Writes a whole header over `at`.

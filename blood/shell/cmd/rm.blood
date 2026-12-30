@@ -1,6 +1,191 @@
-// A stub of src/shell/rm.zig at 6818f0cd, which has yet to be ported.
+// Ports src/shell/rm.zig at 6818f0cd: `rm` and `rmdir` of GNU coreutils 9.4.
 namespace shell.cmd.rm
 
-pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } { shell.not_ported(mut sh, argv)? }
+const MAX_ENTRIES: u64 = 1 << 20
+const WRITABLE: u32 = 128
 
-pub fn rmdir(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } { shell.not_ported(mut sh, argv)? }
+@derive(Copy)
+struct Options { force: bool = false, recursive: bool = false, dir: bool = false, verbose: bool = false, root: bool = true }
+
+/// An entry to remove. `open` is whether its own entries are gone.
+struct Entry { path: Vec<u8>, open: bool }
+
+priv fn usage(mut sh: shell.Shell, parts: [[u8]]) -> Option<u8> needs { shell.Host } { .Some(sh.try_help("rm", parts, 1)) }
+
+priv fn Options.set(mut o: Options, c: u8) -> bool {
+    match c {
+        'f' => { o.force = true }
+        'r' | 'R' => { o.recursive = true }
+        'd' => { o.dir = true }
+        'v' => { o.verbose = true }
+        'i' | 'I' => { o.force = false }
+        _ => return false
+    }
+    true
+}
+
+priv fn long(mut o: Options, arg: [u8]) -> bool {
+    if arg == b"--force" { return o.set('f') }
+    if arg == b"--recursive" { return o.set('r') }
+    if arg == b"--dir" { return o.set('d') }
+    if arg == b"--verbose" { return o.set('v') }
+    if arg == b"--no-preserve-root" || arg == b"--preserve-root" { o.root = arg == b"--preserve-root"; return true }
+    arg == b"--one-file-system" || arg == b"--interactive=never"
+}
+
+pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error } {
+    let o = Options {}
+    let paths: Vec<Vec<u8>> = []
+    let done = false
+    for arg in argv[1..] {
+        if done || arg.len() < 2 || arg[0] != '-' { paths.push(arg.clone()); continue }
+        if arg[..] == b"--" { done = true; continue }
+        if arg[1] == '-' {
+            if !long(mut o, arg) { return sh.try_help("rm", ["unrecognized option '", arg[..], "'"], 1) }
+            continue
+        }
+        for c in arg[1..] { if !o.set(c) { return sh.try_help("rm", ["invalid option -- '", [c][..], "'"], 1) } }
+    }
+    if paths.is_empty() { return if o.force { 0 } else { sh.try_help("rm", ["missing operand"], 1) } }
+    let status: u8 = 0
+    for path in paths { status |= operand(mut sh, o, path)? }
+    status
+}
+
+priv fn refuse(mut sh: shell.Shell, path: [u8], what: [u8]) -> u8 needs { shell.Host } {
+    sh.usage(["rm: cannot remove '", path, "': ", what])
+    1
+}
+
+/// The reasons `rm` tells apart.
+priv fn reason(e: shell.Error) -> [u8] {
+    match e {
+        .File(.NotFound | .IsDirectory | .NotDirectory | .NotEmpty | .Denied) => shell.change_message(e)
+        _ => "Input/output error"
+    }
+}
+
+priv fn is_directory(m: files.Meta) -> bool { m.mode & files.MODE_TYPE == files.MODE_DIRECTORY }
+
+priv fn operand(mut sh: shell.Shell, o: Options, path: [u8]) -> u8 needs { shell.Host } fails { shell.Error } {
+    if path.is_empty() { return if o.force { 0 } else { refuse(mut sh, path, "No such file or directory") } }
+    let bare = shell.trim_right(path, "/")
+    let base = shell.base_name(bare)
+    if o.recursive && !bare.is_empty() && (base == b"." || base == b"..") {
+        sh.usage(["rm: refusing to remove '.' or '..' directory: skipping '", path, "'"])
+        return 1
+    }
+    if o.recursive && o.root && sh.resolve(path)[..] == b"/" {
+        sh.write(2, "rm: it is dangerous to operate recursively on '/'\nrm: use --no-preserve-root to override this failsafe\n")?
+        return 1
+    }
+    let .Some(info) = sh.lstat(path) else { return if o.force { 0 } else { refuse(mut sh, path, "No such file or directory") } }
+    if !is_directory(info.meta) {
+        if path.len() > bare.len() { return refuse(mut sh, path, "Not a directory") }
+        return remove_one(mut sh, o, path, false)?
+    }
+    if o.recursive { return remove_tree(mut sh, o, path)? }
+    if o.dir { remove_one(mut sh, o, path, true)? } else { refuse(mut sh, path, "Is a directory") }
+}
+
+/// Whether the directory of `path` does not let its entries go.
+priv fn parent_locked(mut sh: shell.Shell, path: [u8]) -> bool needs { shell.Host } {
+    let bare = shell.trim_right(path, "/")
+    let parent: [u8] = match shell.last_index_of(bare, '/') { .Some(0) => "/", .Some(i) => bare[..i], .None => "." }
+    sh.stat(parent) is .Some(up) && up.meta.mode & WRITABLE == 0
+}
+
+priv fn remove_one(mut sh: shell.Shell, o: Options, path: [u8], dir: bool) -> u8 needs { shell.Host } fails { shell.Error } {
+    if parent_locked(mut sh, path) { return refuse(mut sh, path, "Permission denied") }
+    let gone = try sh.volume_op(files.Request { op: .Remove, path, start: if dir { 4 } else { 2 } })
+    if gone is .Err(e) { return refuse(mut sh, path, reason(e)) }
+    if o.verbose { sh.print(1, [if dir { "removed directory '" } else { "removed '" }, path, "'\n"])? }
+    0
+}
+
+priv fn child(dir: [u8], name: [u8]) -> Vec<u8> { shell.concat([dir, if shell.ends(dir, "/") { "" } else { "/" }, name]) }
+
+/// Whether every directory of the tree lets its entries go, so that one request removes it all.
+priv fn writable_tree(mut sh: shell.Shell, path: [u8]) -> bool needs { shell.Host } {
+    if parent_locked(mut sh, path) { return false }
+    let dirs: Vec<Vec<u8>> = [path.to_vec()]
+    let steps: u64 = 0
+    while dirs.try_pop() is .Some(dir) {
+        if steps >= MAX_ENTRIES { return false }
+        steps += 1
+        let .Some(info) = sh.lstat(dir) else { return false }
+        if !is_directory(info.meta) { continue }
+        if info.meta.mode & WRITABLE == 0 { return false }
+        for name in sh.list_dir(dir) { dirs.push(child(dir, name)) }
+    }
+    true
+}
+
+/// Removes a directory after its entries.
+priv fn remove_tree(mut sh: shell.Shell, o: Options, path: [u8]) -> u8 needs { shell.Host } fails { shell.Error } {
+    if !o.verbose && writable_tree(mut sh, path) {
+        let gone = try sh.volume_op(files.Request { op: .Remove, path, start: 4, whole: true })
+        if gone is .Ok(_) { return 0 }
+    }
+    let stack: Vec<Entry> = [Entry { path: path.to_vec(), open: false }]
+    let status: u8 = 0
+    let steps: u64 = 0
+    while stack.try_pop() is .Some(e) {
+        if steps >= MAX_ENTRIES { return refuse(mut sh, path, "Argument list too long") }
+        steps += 1
+        if e.open { status |= remove_one(mut sh, o, e.path, true)?; continue }
+        let .Some(info) = sh.lstat(e.path) else { continue }
+        if !is_directory(info.meta) { status |= remove_one(mut sh, o, e.path, false)?; continue }
+        let names = sh.list_dir(e.path)
+        stack.push(Entry { path: e.path.clone(), open: true })
+        let k = names.len()
+        while k > 0 { k -= 1; stack.push(Entry { path: child(e.path, names[k]), open: false }) }
+    }
+    status
+}
+
+struct Rmdir { parents: bool = false, verbose: bool = false, ignore: bool = false }
+
+pub fn rmdir(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error } {
+    let o = Rmdir {}
+    let paths: Vec<Vec<u8>> = []
+    let done = false
+    for arg in argv[1..] {
+        if done || arg.len() < 2 || arg[0] != '-' { paths.push(arg.clone()); continue }
+        if arg[..] == b"--" { done = true; continue }
+        if arg[..] == b"--parents" { o.parents = true; continue }
+        if arg[..] == b"--verbose" { o.verbose = true; continue }
+        if arg[..] == b"--ignore-fail-on-non-empty" { o.ignore = true; continue }
+        if arg[1] == '-' { return sh.try_help("rmdir", ["unrecognized option '", arg[..], "'"], 1) }
+        for c in arg[1..] {
+            if c == 'p' { o.parents = true } else if c == 'v' { o.verbose = true } else {
+                return sh.try_help("rmdir", ["invalid option -- '", [c][..], "'"], 1)
+            }
+        }
+    }
+    if paths.is_empty() { return sh.try_help("rmdir", ["missing operand"], 1) }
+    let status: u8 = 0
+    for path in paths { status |= rmdir_one(mut sh, o, path)? }
+    status
+}
+
+/// Removes an empty directory, and with `-p` each one above it.
+priv fn rmdir_one(mut sh: shell.Shell, o: Rmdir, path: [u8]) -> u8 needs { shell.Host } fails { shell.Error } {
+    let at = shell.trim_right(path, "/")
+    if at.is_empty() { at = path }
+    let first = true
+    loop {
+        if o.verbose { sh.print(1, ["rmdir: removing directory, '", at, "'\n"])? }
+        let gone = try sh.volume_op(files.Request { op: .Remove, path: at, start: 4 })
+        if gone is .Err(e) {
+            if o.ignore && e is .File(.NotEmpty) { return 0 }
+            sh.usage(["rmdir: failed to remove ", if first { "'" } else { "directory '" }, at, "': ", reason(e)])
+            return 1
+        }
+        first = false
+        if !o.parents { return 0 }
+        let .Some(slash) = shell.last_index_of(at, '/') else { return 0 }
+        at = shell.trim_right(at[..slash], "/")
+        if at.is_empty() { return 0 }
+    }
+}

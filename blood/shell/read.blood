@@ -30,13 +30,13 @@ priv fn zero_timeout(text: [u8]) -> Option<bool> {
 }
 
 /// Reports an option's value and returns the status of `read` after it.
-priv fn Shell.bad_value(mut sh: Shell, name: [u8], value: [u8], what: [u8]) -> u8 needs { files.Host } {
+priv fn Shell.bad_value(mut sh: Shell, name: [u8], value: [u8], what: [u8]) -> u8 needs { Host } {
     sh.fault(name, [value, ": ", what])
     1
 }
 
 /// Sets option `c` of `read`, and returns 0 or the status after a message.
-priv fn Shell.read_option(mut sh: Shell, mut o: ReadOptions, c: u8, value: [u8]) -> u8 needs { files.Host } {
+priv fn Shell.read_option(mut sh: Shell, mut o: ReadOptions, c: u8, value: [u8]) -> u8 needs { Host } {
     match c {
         'r' => o.raw = true
         's' => {}
@@ -68,7 +68,7 @@ priv fn Shell.read_option(mut sh: Shell, mut o: ReadOptions, c: u8, value: [u8])
     0
 }
 
-priv fn Shell.record_options(mut sh: Shell, argv: [Vec<u8>]) -> ReadOptions needs { files.Host } {
+priv fn Shell.record_options(mut sh: Shell, argv: [Vec<u8>]) -> ReadOptions needs { Host } {
     let o = ReadOptions {}
     while o.at < argv.len() && argv[o.at].len() > 1 && argv[o.at][0] == '-' {
         let arg = argv[o.at][..]
@@ -184,13 +184,13 @@ priv fn last_field(ifs: [u8], r: Record, from: u64) -> Vec<u8> {
     s[from..end].to_vec()
 }
 
-priv fn Shell.valid_read_name(mut sh: Shell, name: [u8]) -> bool needs { files.Host } {
+priv fn Shell.valid_read_name(mut sh: Shell, name: [u8]) -> bool needs { Host } {
     if is_name(name) { return true }
     sh.fault("read", ["`", name, "': not a valid identifier"])
     false
 }
 
-pub fn Shell.builtin_read(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { Error } {
+pub fn Shell.builtin_read(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { Host } fails { Error } {
     let o = sh.record_options(argv)
     if o.status != 0 { return .Some(o.status) }
     let names = argv[o.at..]
@@ -249,14 +249,14 @@ struct MapOptions {
 }
 
 /// A count of `mapfile`, or `None` after a message.
-priv fn Shell.map_count(mut sh: Shell, name: [u8], value: [u8], what: [u8], zero: bool) -> Option<u64> needs { files.Host } {
+priv fn Shell.map_count(mut sh: Shell, name: [u8], value: [u8], what: [u8], zero: bool) -> Option<u64> needs { Host } {
     let n = parse_number(value) ?? -1
     if n >= 0 && n <= 0xffffffff && (n > 0 || zero) { return .Some(n.to_u64()) }
     sh.fault(name, [value, ": invalid ", what])
     .None
 }
 
-priv fn Shell.map_option(mut sh: Shell, name: [u8], mut o: MapOptions, c: u8, value: [u8]) -> Option<()> needs { files.Host } {
+priv fn Shell.map_option(mut sh: Shell, name: [u8], mut o: MapOptions, c: u8, value: [u8]) -> Option<()> needs { Host } {
     match c {
         'd' => o.delim = if value.is_empty() { 0 } else { value[0] }
         't' => o.trim = true
@@ -284,7 +284,7 @@ priv fn Shell.map_option(mut sh: Shell, name: [u8], mut o: MapOptions, c: u8, va
     .Some(())
 }
 
-priv fn Shell.map_options(mut sh: Shell, argv: [Vec<u8>]) -> MapOptions needs { files.Host } {
+priv fn Shell.map_options(mut sh: Shell, argv: [Vec<u8>]) -> MapOptions needs { Host } {
     let name = argv[0][..]
     let o = MapOptions {}
     while o.at < argv.len() && argv[o.at].len() > 1 && argv[o.at][0] == '-' {
@@ -321,7 +321,7 @@ priv fn Shell.map_options(mut sh: Shell, argv: [Vec<u8>]) -> MapOptions needs { 
     o
 }
 
-pub fn Shell.builtin_mapfile(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { Error } {
+pub fn Shell.builtin_mapfile(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { Host } fails { Error } {
     let o = sh.map_options(argv)
     if o.status != 0 { return .Some(o.status) }
     let name: [u8] = if o.at < argv.len() { argv[o.at][..] } else { "MAPFILE" }

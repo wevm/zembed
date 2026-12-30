@@ -277,18 +277,24 @@ pub struct Joined { epoch: u32, source: u32, array: u32 }
 
 /// Soft collection threshold in bytes above the pinned realm.
 pub const COLLECTION_WINDOW: u32 = 917_504
-/// Stack slots past `Vm.stack_len` that hold the arguments of a native called without a frame.
+/// The most arguments `Vm.spill` holds for natives called without a frame.
 pub const SPILL_SLOTS: u32 = 1024
+/// The stack slots a new VM holds.
+const FIRST_SLOTS: u32 = 256
 /// The frames and handlers a VM starts with, which take two pages.
 const FIRST_FRAMES: u32 = 48
 const EMPTY_HANDLER: Handler = Handler { kind: .Catch, pc: 0, sp: 0 }
 
 pub struct Vm {
     heap: Heap
-    /// The bits of `stack_len` slots, then of `SPILL_SLOTS` more that `Vm.spill` lends. A vector of
-    /// `u64` zeros comes from the system as untouched pages, where one of `Value` is filled.
+    /// The bits of the slots that a run reached so far, of at most `stack_len`, zero until written.
+    /// The vector reserves them all, so it never moves and the pages past its end stay untouched
+    /// whatever the allocator does. A caller asks `Vm.stack_fits` before it writes past the end.
     stack: Vec<u64>
     stack_len: u32
+    /// The bits of the arguments that `Vm.spill` lends, `spilled` of them in use. An index from
+    /// `stack_len` on names one of these slots, which only `Args` holds.
+    spill_slots: Vec<u64>
     spilled: u32
     sp: u32
     /// The frames a run reached so far, of at most `frame_limit`. The vector reserves them all, so
@@ -321,11 +327,15 @@ pub struct Vm {
     indices: IndexRun
     sites: [Site; 256]
     /// Collector scratch: the mark stack.
+    /// Its bitmap, its offset table and then the mark stack. Empty until `Vm.ready_marks`, since
+    /// most cells never collect.
     marks: Vec<u32>
+    mark_count: u32
     mark_top: u32
     /// The most bytes of backtrack stack a regular expression match takes.
     regexp_scratch: u32
     regexp_cache: js.regexp.Cache
+    trace: js.trace.Buffers
     matches: [MatchSpans; 8]
     next_match: u32
     json_tokens: JsonTokens
@@ -366,6 +376,8 @@ pub struct Vm {
     /// The end of the heap's pages that the host committed ahead of its top, or 0 for a host that
     /// commits none.
     populated: u32
+    /// Whether a register loop left dispatch for pages alone.
+    loop_waits: bool
     /// How far the host commits for the next `Ask.Pages` at least.
     pages_to: u32
     /// The heap's top when the instruction that `step` runs started, or 0 outside one.
@@ -422,11 +434,15 @@ pub struct Sizes {
     regexp_scratch: u32
 }
 
-pub fn Vm.new(sizes: Sizes) -> Vm {
+pub fn Vm.new(sizes: Sizes) -> Vm { Vm.over(sizes, []) }
+
+/// `Vm.new` whose heap starts with the bytes of `realm`, as `js.engine.restore` expects them held.
+pub fn Vm.over(sizes: Sizes, realm: [u8]) -> Vm {
     Vm {
-        heap: Heap.new(sizes.heap, sizes.ceiling),
-        stack: Vec.filled((sizes.stack + SPILL_SLOTS).to_u64(), 0),
+        heap: Heap.over(sizes.heap, sizes.ceiling, realm),
+        stack: empty_stack(sizes.stack),
         stack_len: sizes.stack,
+        spill_slots: [],
         spilled: 0,
         sp: 0,
         frames: empty_frames(sizes.frames),
@@ -451,10 +467,12 @@ pub fn Vm.new(sizes: Sizes) -> Vm {
         own_cache: [0; 256],
         indices: IndexRun { owner: 0, epoch: 0, first: 0, end: 0 },
         sites: [EMPTY_SITE; 256],
-        marks: Vec.filled(sizes.marks.to_u64(), 0),
+        marks: [],
+        mark_count: sizes.marks,
         mark_top: 0,
         regexp_scratch: sizes.regexp_scratch,
         regexp_cache: js.regexp.Cache.new(),
+        trace: js.trace.Buffers {},
         matches: [NO_SPANS; 8],
         next_match: 0,
         json_tokens: JsonTokens { epoch: 0, source: 0, cell: 0, count: 0 },
@@ -481,6 +499,7 @@ pub fn Vm.new(sizes: Sizes) -> Vm {
         collect_after: COLLECTION_WINDOW,
         leave_after: COLLECTION_WINDOW,
         populated: 0,
+        loop_waits: false,
         pages_to: 0,
         step_top: 0,
         kept_edges: 0,
@@ -504,6 +523,33 @@ pub fn Vm.new(sizes: Sizes) -> Vm {
         compiles: false,
         modules: false,
     }
+}
+
+/// Room for `limit` slots, the first of them zero.
+fn empty_stack(limit: u32) -> Vec<u64> {
+    let out: Vec<u64> = Vec.with_capacity<u64>(limit.to_u64())
+    for _ in 0..std.num.min(limit, FIRST_SLOTS) { out.push(0) }
+    out
+}
+
+/// Whether index `end` lies inside the stack. The VM then holds the slots up to it.
+@inline
+pub fn Vm.stack_fits(mut vm: Vm, end: u32) -> bool {
+    end.to_u64() < vm.stack.len() || vm.grow_stack(end)
+}
+
+@cold
+fn Vm.grow_stack(mut vm: Vm, end: u32) -> bool {
+    if end >= vm.stack_len { return false }
+    let len = vm.stack.len()
+    let want = std.num.min(std.num.max(len * 2, end.to_u64() + 1), vm.stack_len.to_u64())
+    for _ in len..want { vm.stack.push(0) }
+    true
+}
+
+/// Gives the collector and the readers of snapshots their buffer.
+pub fn Vm.ready_marks(mut vm: Vm) {
+    if vm.marks.is_empty() { vm.marks = Vec.filled(vm.mark_count.to_u64(), 0) }
 }
 
 /// The first of `limit` frames, with room for them all.
@@ -554,10 +600,8 @@ pub fn Vm.renew_buffers(mut vm: Vm) {
     vm.fp = 0
     vm.nh = 0
     vm.stack = []
-    vm.stack = Vec.filled((vm.stack_len + SPILL_SLOTS).to_u64(), 0)
-    let marks = vm.marks.len()
+    vm.stack = empty_stack(vm.stack_len)
     vm.marks = []
-    vm.marks = Vec.filled(marks, 0)
     if vm.frames.len() > FIRST_FRAMES.to_u64() {
         vm.frames = []
         vm.frames = empty_frames(vm.frame_limit)
@@ -575,21 +619,48 @@ pub fn Vm.at(vm: Vm, i: u32) -> Value { Value { raw: vm.stack[i.to_u64()] } }
 @inline(always)
 pub fn Vm.put(mut vm: Vm, i: u32, v: Value) { vm.stack[i.to_u64()] = v.raw }
 
+/// The slot at index `i` of the stack or of the arguments `Vm.spill` lends.
+@inline(always)
+pub fn Vm.slot(vm: Vm, i: u32) -> Value {
+    if i.to_u64() < vm.stack.len() { vm.at(i) } else { vm.spilled_slot(i) }
+}
+
+@inline(never)
+fn Vm.spilled_slot(vm: Vm, i: u32) -> Value {
+    assert i >= vm.stack_len
+    assert i - vm.stack_len < vm.spilled
+    Value { raw: vm.spill_slots[(i - vm.stack_len).to_u64()] }
+}
+
 /// Argument `i`, or undefined past the last one.
 @inline(always)
 pub fn Vm.arg(vm: Vm, args: Args, i: u32) -> Value {
-    if i < args.n { vm.at(args.at + i) } else { UNDEFINED }
+    if i < args.n { vm.slot(args.at + i) } else { UNDEFINED }
 }
 
-/// Copies `values` past the stack, where a native reads them as its arguments. The caller saves
+/// Copies `values` beside the stack, where a native reads them as its arguments. The caller saves
 /// `Vm.spilled` before the call and restores it after the native returns.
 pub fn Vm.spill(mut vm: Vm, values: [Value]) -> Args {
     let at = vm.stack_len + vm.spilled
     let n = values.len().to_u32()
     assert vm.spilled + n <= SPILL_SLOTS
-    for i in 0..values.len() { vm.stack[at.to_u64() + i] = values[i].raw }
-    vm.spilled += n
+    for v in values { vm.spill_one(v) }
     Args { at, n }
+}
+
+/// Copies the `n` slots from stack index `from` beside the stack.
+pub fn Vm.spill_slots_from(mut vm: Vm, from: u32, n: u32) -> Args {
+    let at = vm.stack_len + vm.spilled
+    assert vm.spilled + n <= SPILL_SLOTS
+    for i in 0..n { vm.spill_one(vm.at(from + i)) }
+    Args { at, n }
+}
+
+@inline
+fn Vm.spill_one(mut vm: Vm, v: Value) {
+    let i = vm.spilled.to_u64()
+    if i < vm.spill_slots.len() { vm.spill_slots[i] = v.raw } else { vm.spill_slots.push(v.raw) }
+    vm.spilled += 1
 }
 
 /// Moves `n` stack slots from `src` to `dst`, which may overlap.
@@ -600,7 +671,7 @@ pub fn Vm.move_slots(mut vm: Vm, dst: u32, src: u32, n: u32) {
 
 /// Copies `n` stack slots from `src` into entries `to..` of a raw cell of values.
 pub fn Vm.store_slots(mut vm: Vm, cell: u32, to: u32, src: u32, n: u32) {
-    for i in 0..n { vm.heap.put_value(cell, to + i, vm.at(src + i)) }
+    for i in 0..n { vm.heap.put_value(cell, to + i, vm.slot(src + i)) }
 }
 
 /// Copies `n` entries `from..` of a raw cell of values into stack slots at `dst`.
@@ -611,7 +682,6 @@ pub fn Vm.load_slots(mut vm: Vm, dst: u32, cell: u32, from: u32, n: u32) {
 /// Publishes a result only after all fallible work on its operands succeeds.
 @inline(always)
 pub fn Vm.land(mut vm: Vm, dst: u32, result: Value) {
-    assert dst < vm.stack_len
     vm.stack[dst.to_u64()] = result.raw
     vm.sp = dst + 1
 }

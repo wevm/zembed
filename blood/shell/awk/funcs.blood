@@ -3,7 +3,7 @@
 namespace shell.awk
 
 /// Runs a builtin function on the top `n` entries of the stack and pushes its result.
-fn Machine.builtin(mut m: Machine, mut sh: shell.Shell, which: Builtin, n: u64) needs { files.Host } fails { shell.Error } {
+fn Machine.builtin(mut m: Machine, mut sh: shell.Shell, which: Builtin, n: u64) needs { shell.Host } fails { shell.Error } {
     let first = m.stack.len() - n
     let args = m.stack[first..].to_vec()
     m.stack.truncate(first)
@@ -125,11 +125,11 @@ priv fn Machine.split_into(mut m: Machine, args: [Item]) -> Value fails { shell.
         m.parts.clear()
         m.split(t, fs, false)?
     }
-    m.arrays[array].clear()
+    m.clear_array(array)
     for k in 0..m.parts.len() {
         let (key, hash) = m.count_key(k + 1)?
         let v = m.keep(m.store.input(m.parts[k]))?
-        let _ = m.arrays[array].add(key, hash, v)
+        let _ = m.add_element(array, key, hash, v)?
     }
     count(m.parts.len())
 }
@@ -188,7 +188,7 @@ priv fn Machine.match_into(mut m: Machine, args: [Item]) -> Value fails { shell.
     let t = m.text_at(args, 0)?
     let re = m.regex_of(args[1])?
     let array: Option<u32> = .None
-    if args.len() > 2 { let a = m.array_of(args[2])?; m.arrays[a].clear(); array = .Some(a) }
+    if args.len() > 2 { let a = m.array_of(args[2])?; m.clear_array(a); array = .Some(a) }
     let .Some(groups) = m.search(re, t, 0)? else {
         m.set_global(RSTART, num(0.0))?
         m.set_global(RLENGTH, num(-1.0))?
@@ -376,10 +376,10 @@ priv fn Machine.sort(mut m: Machine, args: [Item], keys: bool) -> Value fails { 
     let values: Vec<Value> = []
     for e in m.arrays[from].entries { if e.live { values.push(if keys { text(e.key) } else { e.value }) } }
     values.sort_by({ x, y => sort_order(m.store, x, y) })
-    m.arrays[to].clear()
+    m.clear_array(to)
     for k in 0..values.len() {
         let (key, hash) = m.count_key(k + 1)?
-        let _ = m.arrays[to].add(key, hash, values[k])
+        let _ = m.add_element(to, key, hash, values[k])?
     }
     count(values.len())
 }

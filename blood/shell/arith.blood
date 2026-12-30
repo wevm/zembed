@@ -495,7 +495,7 @@ priv fn Shell.arith_keep(mut sh: Shell, move f: ArithFrame) {
 }
 
 /// Evaluates `expr`. A `.Arith` failure leaves its text in `arith_failure`.
-pub fn Shell.arith_eval(mut sh: Shell, expr: [u8]) -> i64 needs { files.Host } fails { Error } {
+pub fn Shell.arith_eval(mut sh: Shell, expr: [u8]) -> i64 needs { Host } fails { Error } {
     if arith_literal(expr) is .Some(v) { return v }
     let stack: Vec<ArithSlot> = []
     let frames: Vec<ArithFrame> = [sh.arith_frame(expr, 0)?]
@@ -521,7 +521,7 @@ pub fn Shell.arith_eval(mut sh: Shell, expr: [u8]) -> i64 needs { files.Host } f
 priv fn arith_pop(mut stack: Vec<ArithSlot>) -> ArithSlot { stack.try_pop() ?? ArithSlot { value: 0 } }
 
 /// Pushes the value of variable `name`, which may be an expression that runs first.
-priv fn Shell.arith_load(mut sh: Shell, mut stack: Vec<ArithSlot>, mut frames: Vec<ArithFrame>, name: syntax.Text, key: ElementKey, at: u32) needs { files.Host } fails { Error } {
+priv fn Shell.arith_load(mut sh: Shell, mut stack: Vec<ArithSlot>, mut frames: Vec<ArithFrame>, name: syntax.Text, key: ElementKey, at: u32) needs { Host } fails { Error } {
     let top = frames.len() - 1
     if key is .None {
         if sh.plain_number(part(frames[top].code.text, name)) is .Some(value) {
@@ -561,11 +561,11 @@ priv fn Shell.arith_nest(mut sh: Shell, mut stack: Vec<ArithSlot>, mut frames: V
     frames.push(sh.arith_frame(text, stack.len())?)
 }
 
-priv fn Shell.arith_store(mut sh: Shell, code: [u8], target: ArithSlot, value: i64) needs { files.Host } fails { Error } {
+priv fn Shell.arith_store(mut sh: Shell, code: [u8], target: ArithSlot, value: i64) needs { Host } fails { Error } {
     sh.arith_set(part(code, target.name), element_key(code, target.key), value)?
 }
 
-priv fn Shell.arith_step(mut sh: Shell, mut stack: Vec<ArithSlot>, mut frames: Vec<ArithFrame>, inst: ArithInst) needs { files.Host } fails { Error } {
+priv fn Shell.arith_step(mut sh: Shell, mut stack: Vec<ArithSlot>, mut frames: Vec<ArithFrame>, inst: ArithInst) needs { Host } fails { Error } {
     let top = frames.len() - 1
     match inst.op {
         .Push => stack.push(ArithSlot { value: inst.value })

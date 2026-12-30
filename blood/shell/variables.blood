@@ -3,7 +3,7 @@ namespace shell
 
 const SET_USAGE: [u8] = "set: usage: set [-abefhkmnptuvxBCEHPT] [-o option-name] [--] [-] [arg ...]"
 
-pub fn Shell.builtin_unset(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { Error } {
+pub fn Shell.builtin_unset(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { Host } fails { Error } {
     let mode: u8 = 0
     let i: u64 = 1
     while i < argv.len() && argv[i].len() > 1 && argv[i][0] == '-' {
@@ -30,7 +30,7 @@ pub fn Shell.builtin_unset(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) ->
     .Some(status)
 }
 
-priv fn Shell.unset_function(mut sh: Shell, name: [u8]) -> u8 needs { files.Host } {
+priv fn Shell.unset_function(mut sh: Shell, name: [u8]) -> u8 needs { Host } {
     let .Some(i) = sh.env.functions.find(name) else { return 0 }
     if sh.env.functions.value(i).readonly {
         sh.fault("unset", [name, ": cannot unset: readonly function"])
@@ -46,7 +46,7 @@ priv fn unset_name(raw: [u8]) -> bool {
     raw[raw.len() - 1] == ']' && is_name(raw[..open])
 }
 
-priv fn Shell.unset_var(mut sh: Shell, raw: [u8], nameref: bool) -> u8 needs { files.Host } fails { Error } {
+priv fn Shell.unset_var(mut sh: Shell, raw: [u8], nameref: bool) -> u8 needs { Host } fails { Error } {
     let name = raw.to_vec()
     let key: Option<Vec<u8>> = .None
     if index_of(raw, '[') is .Some(open) && raw[raw.len() - 1] == ']' {
@@ -82,7 +82,7 @@ priv fn Shell.unset_var(mut sh: Shell, raw: [u8], nameref: bool) -> u8 needs { f
     }
 }
 
-priv fn Shell.unset_element(mut sh: Shell, name: [u8], i: u64, key: [u8]) -> u8 needs { files.Host } fails { Error } {
+priv fn Shell.unset_element(mut sh: Shell, name: [u8], i: u64, key: [u8]) -> u8 needs { Host } fails { Error } {
     let kind = sh.env.vars.at(i).kind
     if is_all(key) && kind is .Indexed {
         sh.env.vars.map.entries[i].value.clear_array()
@@ -118,7 +118,7 @@ priv fn Shell.unset_element(mut sh: Shell, name: [u8], i: u64, key: [u8]) -> u8 
 priv fn not_option(word: [u8]) -> bool { word.len() < 2 || word[0] != '-' && word[0] != '+' }
 
 /// Checks every option of `set` before the first takes effect.
-priv fn Shell.set_check(mut sh: Shell, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } {
+priv fn Shell.set_check(mut sh: Shell, argv: [Vec<u8>]) -> Option<u8> needs { Host } {
     let i: u64 = 1
     while i < argv.len() {
         let w = argv[i][..]
@@ -140,7 +140,7 @@ priv fn Shell.set_check(mut sh: Shell, argv: [Vec<u8>]) -> Option<u8> needs { fi
     .None
 }
 
-pub fn Shell.builtin_set(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { Error } {
+pub fn Shell.builtin_set(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { Host } fails { Error } {
     if argv.len() == 1 {
         sh.print_variables()?
         return .Some(0)
@@ -191,7 +191,7 @@ fn Shell.sorted_names(sh: Shell) -> Vec<Vec<u8>> {
     list
 }
 
-fn Shell.print_variables(mut sh: Shell) needs { files.Host } fails { Error } {
+fn Shell.print_variables(mut sh: Shell) needs { Host } fails { Error } {
     for name in sh.sorted_names() {
         let .Some(i) = sh.env.vars.find(name) else { continue }
         if sh.env.vars.at(i).attrs.unset { continue }
@@ -238,7 +238,7 @@ priv fn assoc_key(k: [u8]) -> Vec<u8> {
     if is_all(k) || shell_metas(k) { dquote(k) } else { k.to_vec() }
 }
 
-pub fn Shell.builtin_shopt(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { Error } {
+pub fn Shell.builtin_shopt(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { Host } fails { Error } {
     let .Some(l) = sh.letters(argv, "suqpo", "[-pqsu] [-o] [optname ...]") else { return .Some(2) }
     if l.has('s') && l.has('u') {
         sh.fault("shopt", ["cannot set and unset shell options simultaneously"])
@@ -273,7 +273,7 @@ pub fn Shell.builtin_shopt(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) ->
 }
 
 /// `shopt -o`, which works on the options of `set -o`.
-priv fn Shell.shopt_set(mut sh: Shell, names: [Vec<u8>], mode: u8, quiet: bool, print: bool) -> u8 needs { files.Host } fails { Error } {
+priv fn Shell.shopt_set(mut sh: Shell, names: [Vec<u8>], mode: u8, quiet: bool, print: bool) -> u8 needs { Host } fails { Error } {
     if names.is_empty() {
         sh.list_options(print)?
         return 0

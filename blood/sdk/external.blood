@@ -1,0 +1,157 @@
+// Ports src/abi/external.zig at 6818f0cd: a store whose tenant lives in a JavaScript host, which
+// answers only asynchronously.
+//
+// The core reads a cache of heads and blocks that the host feeds, and queues each write in an
+// outbox that the host sends to its store after the core call returns. A read past the cache
+// refuses with `Gap` and records the missing head or block, which the host fetches before it
+// retries. Only calls that read before they change anything retry. A proposal the store refuses
+// fences the cache, so every later call refuses.
+//
+// Departure: a guest sees a commit before the store acknowledges it. The host flushes the outbox
+// before any event, work item or result leaves the core call, so no effect escapes ahead of its
+// durable commit.
+namespace sdk
+
+/// A read the cache could not answer: a block by its digest, or the head of `id` without one.
+pub struct Miss { digest: Option<[u8; 32]>, id: Vec<u8> }
+
+/// One pass of `prefetch` misses at most a row and a reply of each chain, and an open at most one
+/// head per overlay and two more. Later misses refuse without a record.
+const MAX_MISSES: u64 = 1024
+
+/// The cache and outbox of one JavaScript store.
+pub struct External {
+    /// Heads by machine id. An entry without a head records that the store holds none.
+    heads: Map<Vec<u8>, Option<Head>> = Map.new()
+    blocks: Map<Key, Vec<u8>> = Map.new()
+    /// Encoded writes and exchanges in the order the core made them.
+    outbox: Vec<u8> = []
+    /// The reads that refused with `Gap` since the host last fed what they named.
+    misses: Vec<Miss> = []
+    /// Tokens the core assigns to its own proposals. The host numbers fed heads above 2^40.
+    counter: u64 = 0
+    fenced: bool = false
+}
+
+/// Records the store's head for `id`, or its absence.
+pub fn External.feed_head(mut s: External, id: [u8], move head: Option<Head>) {
+    assert !id.is_empty()
+    let _ = s.heads.put(id.to_vec(), move head)
+    s.answered(.None, id)
+}
+
+/// Caches a block the host read, under its own digest. Clears the miss it answers.
+pub fn External.feed_block(mut s: External, data: [u8]) {
+    let digest = files.digest(data)
+    s.keep(digest, data)
+    s.answered(.Some(digest), "")
+}
+
+fn External.keep(mut s: External, digest: [u8; 32], data: [u8]) {
+    if s.blocks.get_view(key_of(digest)) is .None { let _ = s.blocks.put(key_of(digest), data.to_vec()) }
+}
+
+pub fn External.load(mut s: External, id: [u8]) -> Option<Head> fails { files.Error } {
+    if s.fenced { fail .OwnershipLost }
+    match s.heads.get_view(id.to_vec()) {
+        .Some(entry) => match entry {
+            .Some(head) => .Some(Head { token: head.token, bytes: head.bytes.clone() }),
+            .None => .None,
+        },
+        // The host feeds a head it was asked for, and the caller retries.
+        .None => {
+            s.miss(.None, id)
+            fail .Gap
+        },
+    }
+}
+
+pub fn External.read(mut s: External, id: [u8], digest: [u8; 32]) -> Vec<u8> fails { files.Error } {
+    if s.fenced { fail .OwnershipLost }
+    match s.blocks.get_view(key_of(digest)) {
+        .Some(data) => data.to_owned(),
+        .None => {
+            s.miss(.Some(digest), id)
+            fail .Gap
+        },
+    }
+}
+
+// Every id shares one block space, so a block miss matches by digest alone.
+fn Miss.same(m: Miss, digest: Option<[u8; 32]>, id: [u8]) -> bool {
+    match digest {
+        .Some(d) => m.digest == .Some(d),
+        .None => m.digest.is_none() && m.id == id,
+    }
+}
+
+fn External.miss(mut s: External, digest: Option<[u8; 32]>, id: [u8]) {
+    for m in s.misses { if m.same(digest, id) { return } }
+    if s.misses.len() < MAX_MISSES { s.misses.push(Miss { digest, id: id.to_vec() }) }
+}
+
+fn External.answered(mut s: External, digest: Option<[u8; 32]>, id: [u8]) {
+    let at: u64 = 0
+    while at < s.misses.len() { if s.misses[at].same(digest, id) { let _ = s.misses.try_remove(at) } else { at += 1 } }
+}
+
+pub fn External.write(mut s: External, id: [u8], image: files.Image, tree: files.Volume, from: u64, to: u64) fails { files.Error } {
+    if s.fenced { fail .OwnershipLost }
+    s.queue(0, id, image, tree, from, to)
+}
+
+pub fn External.exchange(mut s: External, id: [u8], expected: u64, image: files.Image, tree: files.Volume, from: u64) -> Exchange fails { files.Error } {
+    if s.fenced { fail .OwnershipLost }
+    let token: u64 = match s.heads.get_view(id.to_vec()) {
+        .Some(entry) => match entry {
+            .Some(head) => head.token,
+            .None => 0,
+        },
+        .None => fail .Storage,
+    }
+    if token != expected { return .Conflict }
+    s.counter += 1
+    let local = s.counter
+    assert local < 1099511627776
+    s.queue(1, id, image, tree, from, image.batch.len())
+    push_le64(mut s.outbox, expected)
+    push_le64(mut s.outbox, local)
+    push_le32(mut s.outbox, image.head().len().to_u32())
+    s.outbox.push_bytes(image.head())
+    s.feed_head(id, .Some(Head { token: local, bytes: image.head().to_vec() }))
+    .Stored(local)
+}
+
+// One entry: its kind, the id, then each block's digest, length and bytes. An exchange appends its
+// expected token, its local token and its head.
+fn External.queue(mut s: External, kind: u8, id: [u8], image: files.Image, tree: files.Volume, from: u64, to: u64) {
+    s.outbox.push(kind)
+    push_le32(mut s.outbox, id.len().to_u32())
+    s.outbox.push_bytes(id)
+    push_le32(mut s.outbox, (to - from).to_u32())
+    for k in from..to {
+        let data = image.block(tree, k)
+        s.keep(image.batch[k].digest, data)
+        s.outbox.push_bytes(image.batch[k].digest)
+        push_le32(mut s.outbox, data.len().to_u32())
+        s.outbox.push_bytes(data)
+    }
+}
+
+fn push_le32(mut out: Vec<u8>, n: u32) { for i in 0u32..4 { out.push((n >> (8 * i) & 255).to_u8()) } }
+
+fn push_le64(mut out: Vec<u8>, n: u64) { for i in 0u64..8 { out.push((n >> (8 * i) & 255).to_u8()) } }
+
+/// Appends each read that refused: a kind byte, 0 for a block and 1 for a head, a block's digest,
+/// then the id's length and the id.
+pub fn External.push_misses(s: External, mut out: Vec<u8>) {
+    for m in s.misses {
+        out.push(if m.digest.is_none() { 1 } else { 0 })
+        if m.digest is .Some(d) { out.push_bytes(d) }
+        push_le32(mut out, m.id.len().to_u32())
+        out.push_bytes(m.id)
+    }
+}
+
+/// Takes the queued writes and exchanges, which the host sends in order.
+pub fn External.take_outbox(mut s: External) -> Vec<u8> { std.mem.replace(mut s.outbox, []) }

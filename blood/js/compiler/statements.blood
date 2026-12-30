@@ -130,7 +130,7 @@ pub fn Compiler.using_declaration(mut c: Compiler, is_async: bool) fails { Error
         if !c.plain_ident() { fail c.err(at, "variable name expected") }
         let name = c.name()
         c.advance()?
-        if c.typed { c.ts_annotation()? }
+        if c.typed() { c.ts_annotation()? }
         if !c.eat("=")? { fail c.err(c.tok.start, "missing initializer for variable") }
         c.emit_ref(USING, .Get)?
         c.named_value(name)?
@@ -147,12 +147,12 @@ pub fn Compiler.statement(mut c: Compiler) fails { Error } {
     let depth = c.depth()
     let item = c.item
     c.item = false
-    if c.typed && c.ts_is_declaration() {
+    if c.typed() && c.ts_is_declaration() {
         c.ts_declaration_item()?
         c.leave()
         return
     }
-    if c.typed && c.is("abstract") && !c.next_newline() && c.next_is("class") { c.advance()? }
+    if c.typed() && c.is("abstract") && !c.next_newline() && c.next_is("class") { c.advance()? }
     if c.is("@") {
         // The decorators of a class declaration, evaluated before its heritage.
         c.decorators()?
@@ -598,7 +598,7 @@ priv fn catch_clause(mut c: Compiler) fails { Error } {
         } else {
             c.bind_pattern(.Let)?
         }
-        if c.typed { c.ts_annotation()? }
+        if c.typed() { c.ts_annotation()? }
         if simple && c.scopes[s].decls.len() == 1 { c.scopes[s].catch_param = c.scopes[s].decls[0] }
         c.expect(")")?
         // A parameter initializer sees the catch bindings but not the block's declarations.

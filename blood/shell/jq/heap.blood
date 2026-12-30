@@ -236,7 +236,8 @@ priv fn Heap.scalar_order(h: Heap, x: Value, y: Value) -> Option<std.Ordering> {
 priv enum Task { Values(Value, Value), Sizes(u32, u32) }
 
 /// Orders two values as jq sorts them: by type, arrays by their elements, and objects by their sorted
-/// keys and then their values.
+/// keys and then their values. As in Zig's `jq`, a NaN equals every number. A list with a NaN then has no
+/// order, and this sort and Zig's can leave one of more than three elements in different orders.
 fn Heap.compare(h: Heap, x: Value, y: Value) -> std.Ordering {
     if h.scalar_order(x, y) is .Some(order) { return order }
     let stack: Vec<Task> = [.Values(x, y)]

@@ -1,4 +1,283 @@
-// A stub of src/shell/cut.zig at 6818f0cd, which has yet to be ported.
+// Ports src/shell/cut.zig at 6818f0cd: `cut` of GNU coreutils 9.4, and `-w` of BSD's.
 namespace shell.cmd.cut
 
-pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } { shell.not_ported(mut sh, argv)? }
+const MAX_SPANS: u64 = 256
+const OPEN_END: u64 = 0xffffffff
+
+@derive(Copy, Eq)
+enum Mode { None, Bytes, Chars, Fields }
+
+/// The positions `from` to `to`, both counted from 1.
+@derive(Copy)
+struct Span { from: u64, to: u64 }
+
+struct Options {
+    mode: Mode = Mode.None
+    list: Vec<u8> = []
+    delimiter: Option<Vec<u8>> = Option.None
+    output: Option<Vec<u8>> = Option.None
+    complement: bool = false
+    only: bool = false
+    blanks: bool = false
+    end: u8 = 10
+    paths: Vec<Vec<u8>> = []
+    spans: Vec<Span> = []
+    /// Whether the positions below 64 are selected, as bits.
+    low: u64 = 0
+    utf8: bool = false
+}
+
+priv fn usage(mut sh: shell.Shell, why: [u8]) -> Option<u8> needs { shell.Host } { .Some(sh.try_help("cut", [why], 1)) }
+
+/// Whether a position prints.
+priv fn Options.selected(o: Options, index: u64) -> bool {
+    for s in o.spans { if s.from <= index && index <= s.to { return !o.complement } }
+    o.complement
+}
+
+pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error } {
+    let o = Options {}
+    if parse(mut sh, argv, mut o) is .Some(status) { return status }
+    if ranges(mut sh, mut o) is .Some(status) { return status }
+    for i in 1u64..64 { if o.selected(i) { o.low |= 1 << i } }
+    o.utf8 = is_utf8(sh)
+    if o.paths.is_empty() { o.paths.push(b"-".to_vec()) }
+    let status: u8 = 0
+    for path in o.paths {
+        let data = if path[..] == b"-" { sh.take_input() } else {
+            match try sh.read_path(path) {
+                .Ok(data) => data
+                .Err(e) => { status = sh.tool_error("cut", path, e); continue }
+            }
+        }
+        sh.write(1, cut_lines(o, data))?
+    }
+    status
+}
+
+/// Whether the first locale variable that is set names UTF-8.
+priv fn is_utf8(sh: shell.Shell) -> bool {
+    for name in [b"LC_ALL"[..], b"LC_CTYPE"[..], b"LANG"[..]] {
+        let .Some(v) = sh.scalar(name) else { continue }
+        if v.is_empty() { continue }
+        let low = v.to_vec()
+        for i in 0..low.len() { low[i] = shell.to_lower(low[i]) }
+        return shell.find_text(low, 0, "utf-8") is .Some(_) || shell.find_text(low, 0, "utf8") is .Some(_)
+    }
+    false
+}
+
+priv fn parse(mut sh: shell.Shell, argv: [Vec<u8>], mut o: Options) -> Option<u8> needs { shell.Host } {
+    let longs: [[u8]; 8] = [
+        b"bytes", b"characters", b"fields", b"delimiter", b"only-delimited", b"zero-terminated", b"complement", b"output-delimiter"
+    ]
+    let done = false
+    let i: u64 = 1
+    while i < argv.len() {
+        let arg = argv[i][..]
+        i += 1
+        if done || arg.len() < 2 || arg[0] != '-' { o.paths.push(arg.to_vec()); continue }
+        if arg == b"--" { done = true; continue }
+        if arg[1] != '-' {
+            let ended = shorts(mut sh, argv, mut i, mut o)
+            if ended is .Some(_) { return ended }
+            continue
+        }
+        let eq = shell.find_or_end(arg, 2, '=')
+        let key: u8 = 0
+        for k in 0u64..8 { if key == 0 && shell.starts(longs[k], arg[2..eq]) { key = b"bcfdszCO"[k] } }
+        if key == 0 { return usage(mut sh, "unrecognized option") }
+        let value: [u8] = if eq < arg.len() { arg[eq + 1..] } else { "" }
+        if shell.has_byte(b"bcfdO", key) && eq == arg.len() {
+            if i >= argv.len() { return usage(mut sh, "option requires an argument") }
+            value = argv[i][..]
+            i += 1
+        }
+        let ended = apply(mut sh, mut o, key, value)
+        if ended is .Some(_) { return ended }
+    }
+    .None
+}
+
+/// Reads the cluster of letters before `i`.
+priv fn shorts(mut sh: shell.Shell, argv: [Vec<u8>], mut i: u64, mut o: Options) -> Option<u8> needs { shell.Host } {
+    let arg = argv[i - 1][..]
+    for k in 1..arg.len() {
+        if !shell.has_byte(b"bcfd", arg[k]) {
+            let ended = apply(mut sh, mut o, arg[k], "")
+            if ended is .Some(_) { return ended }
+            continue
+        }
+        let value = arg[k + 1..]
+        if value.is_empty() {
+            if i >= argv.len() { return usage(mut sh, "option requires an argument") }
+            value = argv[i][..]
+            i += 1
+        }
+        return apply(mut sh, mut o, arg[k], value)
+    }
+    .None
+}
+
+priv fn apply(mut sh: shell.Shell, mut o: Options, key: u8, v: [u8]) -> Option<u8> needs { shell.Host } {
+    match key {
+        'b' | 'c' | 'f' => {
+            if !(o.mode is .None) { return usage(mut sh, "only one list may be specified") }
+            o.mode = match key { 'b' => .Bytes, 'c' => .Chars, _ => .Fields }
+            o.list = v.to_vec()
+        }
+        'd' => { o.delimiter = .Some(v.to_vec()) }
+        'O' => { o.output = .Some(v.to_vec()) }
+        's' => { o.only = true }
+        'z' => { o.end = 0 }
+        'C' => { o.complement = true }
+        'w' => { o.blanks = true }
+        'n' => {}
+        _ => return usage(mut sh, "invalid option")
+    }
+    .None
+}
+
+/// Reads the list into `spans`.
+priv fn ranges(mut sh: shell.Shell, mut o: Options) -> Option<u8> needs { shell.Host } {
+    if o.mode is .None { return usage(mut sh, "you must specify a list of bytes, characters, or fields") }
+    let fields = o.mode is .Fields
+    if o.delimiter is .Some(_) && !fields {
+        return usage(mut sh, "an input delimiter may be specified only when operating on fields")
+    }
+    if o.only && !fields {
+        return usage(mut sh, "suppressing non-delimited lines makes sense\n\tonly when operating on fields")
+    }
+    if o.delimiter is .Some(d) && d.len() > 1 { return usage(mut sh, "the delimiter must be a single character") }
+    let spans: Vec<Span> = []
+    let at: u64 = 0
+    while at <= o.list.len() {
+        let end = at
+        while end < o.list.len() && o.list[end] != ',' && o.list[end] != ' ' { end += 1 }
+        let span = o.list[at..end]
+        at = end + 1
+        if spans.len() == MAX_SPANS { return usage(mut sh, "too many ranges") }
+        if span == b"-" { return usage(mut sh, "invalid range with no endpoint: -") }
+        let dash = shell.find_or_end(span, 0, '-')
+        let right = if dash < span.len() { span[dash + 1..] } else { span }
+        let from: Option<u64> = if dash == 0 { .Some(1) } else { position(span[..dash]) }
+        let to: Option<u64> = if right.is_empty() { .Some(OPEN_END) } else { position(right) }
+        if from is .Some(lo) && to is .Some(hi) {
+            if lo == 0 || hi == 0 {
+                return usage(mut sh, if fields { "fields are numbered from 1" } else { "byte/character positions are numbered from 1" })
+            }
+            if lo > hi { return usage(mut sh, "invalid decreasing range") }
+            spans.push(Span { from: lo, to: hi })
+        } else {
+            return usage(mut sh, if fields { "invalid field value" } else { "invalid byte or character range" })
+        }
+    }
+    o.spans = spans
+    .None
+}
+
+/// A number in digits, where one past 32 bits is the last position.
+priv fn position(s: [u8]) -> Option<u64> {
+    if s.is_empty() { return .None }
+    for c in s { if !shell.is_digit(c) { return .None } }
+    .Some(std.num.min(shell.parse_clamped(s)?, OPEN_END))
+}
+
+/// What the command prints for a text.
+priv fn cut_lines(o: Options, data: [u8]) -> Vec<u8> {
+    let delimiter: u8 = match o.delimiter { .Some(d) => if d.is_empty() { 0 } else { d[0] }, .None => '\t' }
+    let out: Vec<u8> = Vec.with_capacity(data.len() + 1)
+    let fields = o.mode is .Fields
+    if fields && !o.blanks && delimiter != o.end {
+        split_fields(mut out, o, data, delimiter)
+        return out
+    }
+    let at: u64 = 0
+    while at < data.len() {
+        let end = shell.find_or_end(data, at, o.end)
+        let kept = if fields { push_blank_fields(mut out, o, data[at..end]) } else { push_positions(mut out, o, data[at..end]); true }
+        if kept { out.push(o.end) }
+        at = end + 1
+    }
+    out
+}
+
+priv fn push_positions(mut out: Vec<u8>, o: Options, line: [u8]) {
+    let chars = o.utf8 && o.mode is .Chars
+    let index: u64 = 0
+    let at: u64 = 0
+    let last: u64 = 0
+    while at < line.len() {
+        let end = std.num.min(line.len(), at + if chars { shell.announced_len(line, at) } else { 1 })
+        index += 1
+        if if index < 64 { o.low >> index & 1 != 0 } else { o.selected(index) } {
+            if last != 0 && last + 1 != index && o.output is .Some(sep) { out.push_bytes(sep) }
+            out.push_bytes(line[at..end])
+            last = index
+        }
+        at = end
+    }
+}
+
+/// Prints the selected fields of every line of `data` in one pass over its bytes.
+priv fn split_fields(mut out: Vec<u8>, o: Options, data: [u8], delimiter: u8) {
+    let sep = match o.output { .Some(s) => s.clone(), .None => [delimiter].to_vec() }
+    let line: u64 = 0
+    while line < data.len() {
+        let field = line
+        let index: u64 = 1
+        let first = true
+        let split = false
+        let at = line
+        loop {
+            while at < data.len() && data[at] != delimiter && data[at] != o.end { at += 1 }
+            let ends = at == data.len() || data[at] == o.end
+            if !ends { split = true }
+            if split && if index < 64 { o.low >> index & 1 != 0 } else { o.selected(index) } {
+                if !first { out.push_bytes(sep) }
+                first = false
+                out.push_bytes(data[field..at])
+            }
+            index += 1
+            at += 1
+            field = at
+            if ends { break }
+        }
+        if !split && !o.only { out.push_bytes(data[line..at - 1]) }
+        if split || !o.only { out.push(o.end) }
+        line = at
+    }
+}
+
+/// Prints the fields of a line between runs of blanks. Returns whether the line prints.
+priv fn push_blank_fields(mut out: Vec<u8>, o: Options, line: [u8]) -> bool {
+    let end = if o.blanks { blank_from(line, 0) } else { line.len() }
+    if end == line.len() {
+        if o.only { return false }
+        out.push_bytes(line)
+        return true
+    }
+    let sep = match o.output { .Some(s) => s.clone(), .None => b"\t".to_vec() }
+    let index: u64 = 0
+    let first = true
+    let at: u64 = 0
+    while at <= line.len() {
+        let stop = blank_from(line, at)
+        index += 1
+        if o.selected(index) {
+            if !first { out.push_bytes(sep) }
+            first = false
+            out.push_bytes(line[at..stop])
+        }
+        if stop == line.len() { break }
+        at = stop + 1
+        while at < line.len() && (line[at] == ' ' || line[at] == '\t') { at += 1 }
+    }
+    true
+}
+
+priv fn blank_from(line: [u8], from: u64) -> u64 {
+    let i = from
+    while i < line.len() && line[i] != ' ' && line[i] != '\t' { i += 1 }
+    i
+}

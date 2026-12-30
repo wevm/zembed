@@ -147,7 +147,10 @@ pub fn Cell.enter(mut c: Cell, mut trees: cell.budget.Trees) -> bool {
     let frozen = c.vm.heap.frozen
     c.held = trees.resize(id, c.held, c.ceiling() - frozen.to_u64())
     // An out-of-memory error and its stack can stay live in the reserve past `limit`.
-    c.vm.heap.end = frozen + c.held.to_u32()
+    let end = frozen + c.held.to_u32()
+    // A growable heap shorter than the loan grows up to it, and no further.
+    c.vm.heap.end = std.num.min(end.to_u64(), c.vm.heap.bytes.len()).to_u32()
+    if c.vm.heap.ceiling != 0 { c.vm.heap.ceiling = end }
     c.vm.heap.limit = c.vm.heap.end - js.RESERVE
     assert c.vm.heap.top <= c.vm.heap.end
     c.vm.fuel = fuel
@@ -162,6 +165,7 @@ pub fn Cell.leave(mut c: Cell, mut trees: cell.budget.Trees) {
     let lent = c.lent ?? 0
     c.lent = .None
     c.vm.heap.end = c.vm.heap.bytes.len().to_u32()
+    if c.vm.heap.ceiling != 0 { c.vm.heap.ceiling = c.ceiling().to_u32() }
     c.vm.heap.limit = c.vm.heap.end - js.RESERVE
     c.held = trees.resize(id, c.held, c.used())
     trees.give(id, std.num.min(lent, c.left()))

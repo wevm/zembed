@@ -7,7 +7,7 @@ pub struct Config {
     argv: Vec<Vec<u8>> = []
     name: Vec<u8> = []
     stdin: Vec<u8> = []
-    env: Vec<Entry2> = []
+    env: Vec<Entry> = []
     volume: Option<files.Volume> = Option.None
     cwd: Vec<u8> = []
     /// The roots of `files.Access`, and the directory that `/tmp` stands for.
@@ -34,9 +34,10 @@ pub struct Outcome {
     volume: Option<files.Volume> = Option.None
 }
 
-pub struct Process { sh: Shell, ended: bool = false, limited: bool = false }
+/// `argv` waits for the first `advance`, which starts the program over the volume of that call.
+pub struct Process { sh: Shell, argv: Option<Vec<Vec<u8>>>, ended: bool = false, limited: bool = false }
 
-pub fn Process.new(move c: Config) -> Process needs { files.Host } {
+pub fn Process.new(move c: Config) -> Process needs { Host } {
     let sh = Shell.new()
     sh.k.volume = match c.volume { .Some(v) => [v], .None => [] }
     sh.k.read = c.read
@@ -55,18 +56,11 @@ pub fn Process.new(move c: Config) -> Process needs { files.Host } {
     sh.env.arg0 = c.name
     sh.env.fds = [.In(sh.stdin), .Out(sh.stdout), .Out(sh.stderr)]
     for e in c.env { sh.export_text(e.name, e.value) }
-    sh.now = sh.clock_now()
-    sh.k.start_ns = sh.now
-    let p = Process { sh }
-    if p.sh.start(c.argv) is .Some(status) {
-        p.sh.status = status
-        p.ended = true
-    }
-    p
+    Process { sh, argv: .Some(c.argv) }
 }
 
 /// Starts the main program. Returns the status if the arguments end the run.
-priv fn Shell.start(mut sh: Shell, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } {
+priv fn Shell.start(mut sh: Shell, argv: [Vec<u8>]) -> Option<u8> needs { Host } {
     let .Ok(read) = try sh.read_launch(argv) else { return .Some(2) }
     let .Some(l) = read else { return .Some(if !argv.is_empty() && starts(argv[0], "-") { 2 } else { 127 }) }
     if l.failed is .Some(status) { return .Some(status) }
@@ -79,7 +73,7 @@ priv fn Shell.start(mut sh: Shell, argv: [Vec<u8>]) -> Option<u8> needs { files.
     if started is .Err(_) { .Some(2) } else { .None }
 }
 
-priv fn Shell.start_main(mut sh: Shell, l: Launch) needs { files.Host } fails { Error } {
+priv fn Shell.start_main(mut sh: Shell, l: Launch) needs { Host } fails { Error } {
     sh.defaults()?
     sh.push_program(l.src, .Main)?
     sh.feed_program(l)
@@ -88,7 +82,15 @@ priv fn Shell.start_main(mut sh: Shell, l: Launch) needs { files.Host } fails { 
 
 /// Runs until the script ends (true), or until `steps` are spent or the host has to answer
 /// `asks` (false).
-pub fn Process.advance(mut p: Process, steps: Option<u64>) -> bool needs { files.Host } {
+pub fn Process.advance(mut p: Process, steps: Option<u64>) -> bool needs { Host } {
+    if std.mem.take(mut p.argv) is .Some(argv) {
+        p.sh.now = p.sh.clock_now()
+        p.sh.k.start_ns = p.sh.now
+        if p.sh.start(argv) is .Some(status) {
+            p.sh.status = status
+            p.ended = true
+        }
+    }
     if p.ended { return true }
     p.sh.k.steps = steps
     p.ended = match try p.sh.schedule() {
@@ -111,6 +113,7 @@ pub fn Process.asks(p: Process) -> Option<view HostCall> from { p } {
 
 pub fn Process.answer(mut p: Process, move reply: HostReply) {
     p.sh.k.call = .None
+    p.sh.k.stopped = reply.stopped
     p.sh.k.reply = .Some(reply)
 }
 
@@ -131,14 +134,18 @@ pub fn Process.result(move p: Process) -> Outcome {
 }
 
 /// Runs `text` in a shell of its own to the end, as a subscript that holds a substitution does.
-pub fn Shell.run_apart(mut sh: Shell, text: [u8], stdin: [u8]) -> Outcome needs { files.Host } {
+pub fn Shell.run_apart(mut sh: Shell, text: [u8], stdin: [u8]) -> Outcome needs { Host } {
     let c = Config {
         argv: [b"-c".to_vec(), text.to_vec()], name: b"sh".to_vec(), stdin: stdin.to_vec(), env: sh.exported(), volume: sh.k.volume.try_pop()
         cwd: match sh.env.phys { .Some(p) => p.clone(), .None => sh.env.cwd.clone() }, read: sh.k.read.clone(), write: sh.k.write.clone()
-        anchor: sh.k.anchor.clone(), tmp: sh.k.tmp.clone(), hidden: sh.k.hidden.clone(), fuel: sh.k.fuel, memory: sh.memory / 2
+        anchor: sh.k.anchor.clone(), tmp: sh.k.tmp.clone(), hidden: sh.k.hidden.clone(), fuel: sh.k.fuel, memory: sh.memory / 2, host: sh.k.host
     }
     let p = Process.new(c)
-    let _ = p.advance(.None)
+    while !p.advance(.None) {
+        let reply = match p.asks() { .Some(call) => Commands.run(call), .None => break }
+        if reply.stopped { sh.k.stopped = true; break }
+        p.answer(reply)
+    }
     let r = p.result()
     sh.k.fuel = r.fuel_left
     if std.mem.take(mut r.volume) is .Some(v) { sh.k.volume.push(v) }
@@ -146,13 +153,13 @@ pub fn Shell.run_apart(mut sh: Shell, text: [u8], stdin: [u8]) -> Outcome needs 
 }
 
 /// Expands text that is no word of a script, whose substitutions run now.
-pub fn Shell.runtime_string(mut sh: Shell, raw: [u8], mode: Mode) -> Vec<u8> needs { files.Host } fails { Error } {
+pub fn Shell.runtime_string(mut sh: Shell, raw: [u8], mode: Mode) -> Vec<u8> needs { Host } fails { Error } {
     let subs = sh.runtime_subs(raw, mode is .Heredoc)
     sh.expand_text(raw, 0, subs, mode, false)?
 }
 
 /// Runs each substitution of `raw`.
-pub fn Shell.runtime_subs(mut sh: Shell, raw: [u8], doc: bool) -> Vec<Sub> needs { files.Host } {
+pub fn Shell.runtime_subs(mut sh: Shell, raw: [u8], doc: bool) -> Vec<Sub> needs { Host } {
     let list: Vec<syntax.Text> = []
     scan_subs(raw, 0, doc, mut list)
     let subs: Vec<Sub> = []

@@ -1,0 +1,42 @@
+// The SQLite half of the store exports: `sdk.Sqlite` over the functions of `sqlite.inc.h`, which
+// only a library built with `ZEMBED_SQLITE` links.
+namespace capi
+
+layer Linked3: sdk.Sqlite needs { Shim } {
+    fn open(path: [u8]) -> u64 { Shim.sql_open(path) }
+    fn close(db: u64) { Shim.sql_close(db) }
+    fn exec(db: u64, sql: str) -> bool { Shim.sql_exec(db, sql) != 0 }
+    fn prepare(db: u64, sql: str) -> u64 { Shim.sql_prepare(db, sql) }
+    fn finalize(stmt: u64) { Shim.sql_finalize(stmt) }
+
+    fn step(stmt: u64, id: [u8], digest: [u8], data: [u8], token: u64) -> sdk.Step {
+        match Shim.sql_step(stmt, id, digest, data, token) {
+            0 => .Done,
+            1 => .Row,
+            _ => .Failed,
+        }
+    }
+
+    fn reset(stmt: u64) -> bool { Shim.sql_reset(stmt) != 0 }
+    fn changes(db: u64) -> u32 { Shim.sql_changes(db) }
+    fn kind(stmt: u64, column: u32) -> u32 { Shim.sql_kind(stmt, column) }
+    fn size(stmt: u64, column: u32) -> i32 { Shim.sql_size(stmt, column) }
+    fn integer(stmt: u64, column: u32) -> i64 { Shim.sql_integer(stmt, column) }
+
+    fn blob(stmt: u64, column: u32, len: u64) -> Option<Vec<u8>> {
+        let out = std.Vec.zeroed_u8(len)
+        if Shim.sql_blob(stmt, column, mut out) != 0 { .Some(move out) } else { .None }
+    }
+}
+
+/// Opens a store under `key` in the SQLite file at `path`.
+@export("zb_store_sqlite")
+pub fn store_sqlite(path: [u8], key: [u8], mut out: u64) -> i32 {
+    provide { std.Unsafe } { provide { Shim } {
+        let opened = provide { Linked3 } { try sdk.open_database(path) }
+        match opened {
+            .Ok(database) => box_vault(Vault { key: key_bytes(key), database: [database] }, mut out),
+            .Err(e) => sdk.file_error(e).status(),
+        }
+    } }
+}

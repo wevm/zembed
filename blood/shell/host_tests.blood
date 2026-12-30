@@ -1,0 +1,98 @@
+// Scripts whose commands the host runs, with what src/shell at d9b0f9aa printed for each script, its
+// exit status and its fuel when its owner gave the answers of `answer`.
+namespace shell
+
+const HOST_ROWS: [(str, str, str, str, str); 17] = [
+    ("hcat a b; echo $$?; echo in | hcat x; hcat < a.txt; nope a; echo $$?; herr; echo $$?", "", "hcat a b :\n0\nhcat x :in\n\nhcat :one\ntwo\nthree\n\n127\npartial\n7\n", "bash: line 1: nope: command not found\nbad\n", "0 34"),
+    ("read a; hcat q; read b; echo \"[$$a][$$b]\"", "l1\nl2\nl3\n", "hcat q :l2\nl3\n\n[l1][]\n", "", "0 15"),
+    ("read a; hleave; read b; echo \"[$$a][$$b]\"; nope; read c; echo \"[$$c]\"", "l1\nl2\nl3\n", "left 6\n[l1][l2]\n[l3]\n", "bash: line 1: nope: command not found\n", "0 24"),
+    ("printf 'a\\nb\\nc\\n' | { read x; hleave; read y; hcat; read z; echo \"$$x $$y $$z\"; }", "", "left 4\nhcat :c\n\na b \n", "", "0 33"),
+    ("export E=1; F=2; F=3 henv; cd case 2>/dev/null; henv | tail -1", "", "PATH=/usr/bin:/bin\nHOME=/work/home\nLANG=C.UTF-8\nE=1\nSHLVL=1\nF=3\nPWD=/work/case\ncwd /work/case memory 134217728\ncwd /work/case memory 134217728\n", "", "0 25"),
+    ("hfuel; echo hi; hfuel | cat; (hfuel); x=$$(hcat y); echo \"$$x\"", "", "hi\nhcat y :\n", "", "0 3042"),
+    ("curl -s http://x/y | wc -c; curl -o f http://x | cat; type hcat; command -v hcat; which curl; command hcat 1; builtin hcat; echo $$?", "", "56\nurl=http://x out=f f=false quiet=false show=false\nhcat 1 :\n1\n", "bash: line 1: type: hcat: not found\nbash: line 1: builtin: hcat: not a shell builtin\n", "0 41"),
+    ("printf '#!/usr/bin/env python3\\nprint(1)\\n' > x.py; chmod +x x.py; ./x.py a 'b c' < a.txt; PATH=$$PWD:$$PATH x.py q; printf '#!/bin/sh\\necho sh $$1\\n' > y.py; chmod +x y.py; ./y.py 1; printf '#!/usr/bin/env python3\\necho shell\\n' > z.no; chmod +x z.no; ./z.no; echo $$?", "", "./x.py a b c :one\ntwo\nthree\n\nx.py q :\nsh 1\nshell\n0\n", "", "0 56"),
+    ("hcat() { echo fn; }; hcat; unset -f hcat; hcat 2; hash -p /x/hcat hcat; hcat; hash -r; alias hcat=echo; hcat", "", "fn\nhcat 2 :\nhcat :\n", "bash: line 1: /x/hcat: No such file or directory\n", "0 39"),
+    ("xargs hcat < a.txt; echo x | xargs -I{} hcat {} {}; find . -name 'a*' -exec hcat {} \\;; env A=1 hcat q; env A=1 henv | grep A=; nice hcat; nohup hcat; timeout 1 hcat z; timeout 1 nope", "", "hcat one two three :\nhcat x x :\nhcat ./a.txt :\nhcat q :\nA=1\nhcat :\nhcat :\nhcat z :\n", "bash: line 1: nope: command not found\n", "127 234"),
+    ("fd -x hcat {} ; fd a.txt -X hcat; echo 'a b' | sed 's/.*/hcat z/e'; sed -n '1e hcat s' a.txt; awk 'BEGIN { system(\"hcat w\"); \"hcat g\" | getline x; print x; print \"p\" | \"hcat pipe\" }'", "", "hcat ./a.txt :\nhcat ./b.txt :\nhcat ./d :\nhcat ./d/e.txt :\nhcat ./a.txt :\nhcat z :\nhcat s :\nhcat w :\nhcat g :\nhcat pipe :p\n\n", "", "0 98"),
+    ("a=(1 2 3); echo $${a[$$(hcat 1 | wc -w)]}; compgen -W '$$(hcat w)'; echo $$((  $$(hcat 1 2 | wc -w) + 1 ))", "", "\nhcat\nw\n:\n5\n", "", "0 51"),
+    ("hcat & wait; hcat 1 & hcat 2 & wait; hcat x | hcat y | hcat z; ! herr; echo $$?; herr || echo or; set -e; herr; echo no", "", "hcat :\nhcat 1 :\nhcat 2 :\nhcat z :hcat y :hcat x :\n\n\npartial\n0\npartial\nor\npartial\n", "bad\nbad\nbad\n", "7 63"),
+    ("hcat <<< here; hcat << E2\ndoc $$((1+1))\nE2\nhcat > out 2>&1; herr > o1 2> o2; cat out o1 o2; herr >&2; exec hcat last; echo never", "", "hcat :here\n\nhcat :doc 2\n\nhcat :\npartial\nbad\nhcat last :\n", "bad\npartial\n", "0 26"),
+    ("trap 'echo T $$?' EXIT; herr; trap 'echo D' DEBUG; hcat; trap - DEBUG; PATH=; hcat p; PATH=/nope hcat q; /usr/bin/hcat; ./hcat; ''", "", "partial\nD\nhcat :\nD\nhcat p :\nhcat q :\nT 127\n", "bad\nbash: line 1: /usr/bin/hcat: No such file or directory\nbash: line 1: ./hcat: No such file or directory\nbash: line 1: : command not found\n", "127 56"),
+    ("while read l; do hcat \"$$l\"; done < a.txt; while read l; do hleave; done < a.txt", "", "hcat one :two\nthree\n\nleft 10\nleft 6\nleft 0\n", "", "0 63"),
+    ("set -o pipefail; herr | cat; echo $$? $${PIPESTATUS[@]}; time hcat; coproc hcat; wait; bash -c 'hcat nested; henv | tail -1'; sh -c 'nope'; source /dev/stdin <<< 'hcat src'; eval 'hcat ev'", "", "partial\n7 7 0\nhcat :\nhcat nested :\ncwd /work/case memory 67108864\nhcat src :\nhcat ev :\n", "bad\n\nreal\t0m0.000s\nuser\t0m0.000s\nsys\t0m0.000s\nsh: line 1: nope: command not found\n", "0 96"),
+]
+
+fn yes_no(b: bool) -> [u8] { if b { "true" } else { "false" } }
+
+/// Answers a few names, as the SDK's host does for `python3`, `node` and `curl`.
+fn answer(call: HostCall) -> HostReply {
+    let name = call.argv[0][..]
+    let out: Vec<u8> = []
+    let r = HostReply { status: .Some(0) }
+    if name == b"curl" {
+        if curl_command(call.argv) is .Get { url, quiet, show_error, fail_on_error, output } {
+            out.push_bytes("url=")
+            out.push_bytes(url)
+            out.push_bytes(" out=")
+            out.push_bytes(output ?? b"<none>".to_vec())
+            out.push_bytes(" f=")
+            out.push_bytes(yes_no(fail_on_error))
+            out.push_bytes(" quiet=")
+            out.push_bytes(yes_no(quiet))
+            out.push_bytes(" show=")
+            out.push_bytes(yes_no(show_error))
+            out.push('\n')
+        } else { r.status = .None }
+    } else if starts(name, "python") {
+        out.push_bytes("python ")
+        out.push_bytes(yes_no(python_command(call.argv)))
+        out.push('\n')
+    } else if name == b"hcat" || ends(name, ".py") {
+        for a in call.argv { out.push_bytes(a); out.push(' ') }
+        out.push(':')
+        out.push_bytes(call.stdin)
+        out.push('\n')
+    } else if name == b"hleave" {
+        out.push_bytes("left ")
+        out.push_u64(call.stdin.len())
+        out.push('\n')
+        r.unread = true
+    } else if name == b"herr" {
+        out.push_bytes("partial\n")
+        r.stderr = b"bad\n".to_vec()
+        r.status = .Some(7)
+    } else if name == b"henv" {
+        for e in call.env {
+            out.push_bytes(e.name)
+            out.push('=')
+            out.push_bytes(e.value)
+            out.push('\n')
+        }
+        out.push_bytes("cwd ")
+        out.push_bytes(call.cwd)
+        out.push_bytes(" memory ")
+        out.push_u64(call.memory)
+        out.push('\n')
+    } else if name == b"hfuel" {
+        r.fuel = .Some(call.fuel.saturating_sub(1000))
+    } else { r.status = .None }
+    r.stdout = out
+    r
+}
+
+layer Answers: Commands {
+    fn run(call: HostCall) -> HostReply { answer(call) }
+}
+
+fn host_holds(i: u64, steps: Option<u64>, extra: str) -> bool {
+    let r = provide { files.Host.None, Commands = Answers } { replay(HOST_ROWS[i], steps, true) }
+    let row = HOST_ROWS[i]
+    std.text.from_utf8_lossy(r.stdout) == "${row.2}$extra" && std.text.from_utf8_lossy(r.stderr) == row.3
+        && if steps is .None { "${r.status} ${2_000_000_000 - r.fuel_left}" == row.4 } else { row.4.starts_with("${r.status} ") }
+}
+
+test "a script reads what its host answers" {
+    for i in 0..HOST_ROWS.len() { if !host_holds(i, .None, "") { let _ = dbg(i); assert false } }
+    let proof = verify.check(.{ name: "host", seed: 1, trials: 1 }) { mut t => host_holds(t.pick(HOST_ROWS.len()), .None, "x") }
+    verify.breaks("a host's answer gains one byte", proof, .{}).assert_caught()
+}

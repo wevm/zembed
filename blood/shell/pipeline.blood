@@ -9,7 +9,7 @@ namespace shell
 const UNREAD_LIMIT: u64 = 64 << 10
 const STREAMING: [[u8]; 6] = [b"cat", b"tee", b"tr", b"cut", b"grep", b"sed"]
 
-fn Shell.end_pipeline_frame(mut sh: Shell, move p: Pipeline) needs { files.Host } {
+fn Shell.end_pipeline_frame(mut sh: Shell, move p: Pipeline) needs { Host } {
     if p.out is .Some(o) { sh.free_out(o) }
     if p.input is .Some(i) { sh.free_in(i) }
     for st in p.stages { if st.pid != 0 { sh.kill_stage(st.pid) } }
@@ -107,7 +107,7 @@ priv fn Shell.stage_status(mut sh: Shell, at: u64, tree: syntax.Tree) -> u8 {
     if bad { 4 } else { sh.status }
 }
 
-fn Shell.step_pipeline(mut sh: Shell, at: u64, tree: syntax.Tree) needs { files.Host } fails { Error } {
+fn Shell.step_pipeline(mut sh: Shell, at: u64, tree: syntax.Tree) needs { Host } fails { Error } {
     if sh.pipelines[at].k > 0 && !sh.pipelines[at].debugged && !sh.pipelines[at].ending {
         if sh.pipelines[at].spawned {
             sh.pipelines[at].spawned = false
@@ -180,7 +180,7 @@ fn Shell.step_pipeline(mut sh: Shell, at: u64, tree: syntax.Tree) needs { files.
 }
 
 /// Waits for the stages that ran as processes, then sets the status of the pipeline.
-priv fn Shell.finish_pipeline(mut sh: Shell, at: u64) needs { files.Host } fails { Error } {
+priv fn Shell.finish_pipeline(mut sh: Shell, at: u64) needs { Host } fails { Error } {
     sh.pipelines[at].ending = true
     if sh.reap_stages(at)? { return }
     if sh.pipelines[at].saved is .Some(fds) { for fd in 0u32..3 { sh.env.set_fd(fd, fds[fd]) } }
@@ -192,7 +192,7 @@ priv fn Shell.finish_pipeline(mut sh: Shell, at: u64) needs { files.Host } fails
 }
 
 /// Starts the stage before `k` as a process. Returns false where the run has no more of them.
-priv fn Shell.spawn_piped(mut sh: Shell, at: u64, tree: syntax.Tree) -> bool needs { files.Host } fails { Error } {
+priv fn Shell.spawn_piped(mut sh: Shell, at: u64, tree: syntax.Tree) -> bool needs { Host } fails { Error } {
     let k = sh.pipelines[at].k
     let cmds = sh.pipelines[at].cmds
     let cmd = tree.command(cmds, k - 1)
@@ -260,7 +260,7 @@ priv fn reads_input_alone(tree: syntax.Tree, words: syntax.List<syntax.Word>, va
 }
 
 /// Takes the status of each stage that ended. Returns true if one still runs.
-priv fn Shell.reap_stages(mut sh: Shell, at: u64) -> bool needs { files.Host } fails { Error } {
+priv fn Shell.reap_stages(mut sh: Shell, at: u64) -> bool needs { Host } fails { Error } {
     for i in 0..sh.pipelines[at].stages.len() {
         let pid = sh.pipelines[at].stages[i].pid
         if pid == 0 { continue }

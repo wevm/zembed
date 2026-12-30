@@ -3,10 +3,10 @@
 namespace shell
 
 /// Reports an error of builtin `name`, as `SHELL: line N: NAME: MESSAGE`.
-pub fn Shell.fault(mut sh: Shell, name: [u8], parts: [[u8]]) needs { files.Host } { sh.report([name, ": ", concat(parts)[..]]) }
+pub fn Shell.fault(mut sh: Shell, name: [u8], parts: [[u8]]) needs { Host } { sh.report([name, ": ", concat(parts)[..]]) }
 
 /// Reports an option that a builtin lacks, with the usage line. Returns status 2.
-pub fn Shell.bad_letter(mut sh: Shell, name: [u8], letter: u8, usage: [u8]) -> u8 needs { files.Host } {
+pub fn Shell.bad_letter(mut sh: Shell, name: [u8], letter: u8, usage: [u8]) -> u8 needs { Host } {
     sh.fault(name, ["-", [letter][..], ": invalid option"])
     sh.usage([name, ": usage: ", name, " ", usage])
     2
@@ -18,7 +18,7 @@ pub struct Letters { seen: Vec<u8>, at: u64 }
 pub fn Letters.has(l: Letters, c: u8) -> bool { has_byte(l.seen, c) }
 
 /// Reads options that take no value. `None` after a message about a letter not in `allowed`.
-pub fn Shell.letters(mut sh: Shell, argv: [Vec<u8>], allowed: [u8], usage: [u8]) -> Option<Letters> needs { files.Host } {
+pub fn Shell.letters(mut sh: Shell, argv: [Vec<u8>], allowed: [u8], usage: [u8]) -> Option<Letters> needs { Host } {
     let l = Letters { seen: [], at: 1 }
     while l.at < argv.len() && argv[l.at].len() > 1 && argv[l.at][0] == '-' {
         l.at += 1
@@ -41,7 +41,7 @@ pub fn parse_number(text: [u8]) -> Option<i64> { parse_i64(trim(text, " \t\n")) 
 priv fn after_dashes(argv: [Vec<u8>]) -> u64 { if argv.len() > 1 && argv[1][..] == b"--" { 2 } else { 1 } }
 
 /// The status an operand names, or `$?`. `None` after a message.
-priv fn Shell.status_arg(mut sh: Shell, name: [u8], ops: [Vec<u8>]) -> Option<u8> needs { files.Host } {
+priv fn Shell.status_arg(mut sh: Shell, name: [u8], ops: [Vec<u8>]) -> Option<u8> needs { Host } {
     if ops.is_empty() { return .Some(sh.status) }
     let .Some(v) = parse_number(ops[0]) else {
         sh.fault(name, [ops[0][..], ": numeric argument required"])
@@ -51,7 +51,7 @@ priv fn Shell.status_arg(mut sh: Shell, name: [u8], ops: [Vec<u8>]) -> Option<u8
 }
 
 /// Ends the line, or a `-c` shell, after too many operands.
-priv fn Shell.too_many(mut sh: Shell, name: [u8]) -> Option<u8> needs { files.Host } {
+priv fn Shell.too_many(mut sh: Shell, name: [u8]) -> Option<u8> needs { Host } {
     sh.fault(name, ["too many arguments"])
     let ends = sh.env.mode_c && !sh.env.options.interactive
     sh.status = if ends { 1 } else { 2 }
@@ -59,7 +59,7 @@ priv fn Shell.too_many(mut sh: Shell, name: [u8]) -> Option<u8> needs { files.Ho
     .None
 }
 
-pub fn Shell.builtin_logout(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { Error } {
+pub fn Shell.builtin_logout(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { Host } fails { Error } {
     if !sh.shopt("login_shell") {
         sh.fault("logout", ["not login shell: use `exit'"])
         return .Some(1)
@@ -67,7 +67,7 @@ pub fn Shell.builtin_logout(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -
     sh.builtin_exit(tree, argv)?
 }
 
-pub fn Shell.builtin_exit(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { Error } {
+pub fn Shell.builtin_exit(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { Host } fails { Error } {
     let ops = argv[after_dashes(argv)..]
     if ops.len() > 1 { return sh.too_many("exit") }
     let status = sh.status_arg("exit", ops) ?? 2
@@ -98,7 +98,7 @@ priv fn Shell.can_return(sh: Shell) -> bool {
     false
 }
 
-pub fn Shell.builtin_return(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { Error } {
+pub fn Shell.builtin_return(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { Host } fails { Error } {
     if !sh.can_return() {
         sh.fault("return", ["can only `return' from a function or sourced script"])
         return .Some(2)
@@ -114,7 +114,7 @@ pub fn Shell.builtin_return(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -
 }
 
 /// `break` and `continue`.
-pub fn Shell.builtin_loop(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { Error } {
+pub fn Shell.builtin_loop(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { Host } fails { Error } {
     let name = argv[0][..]
     if argv.len() > 1 && argv[1][..] == b"--help" {
         sh.print(1, [name, ": ", name, " [n]\n"])?
@@ -148,7 +148,7 @@ pub fn Shell.builtin_loop(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> 
     .None
 }
 
-pub fn Shell.builtin_shift(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { Error } {
+pub fn Shell.builtin_shift(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { Host } fails { Error } {
     let ops = argv[after_dashes(argv)..]
     if ops.len() > 1 { return sh.too_many("shift") }
     let n: i64 = 1
@@ -167,13 +167,11 @@ pub fn Shell.builtin_shift(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) ->
         if sh.env.options.shift_verbose || sh.env.options.posix { sh.fault("shift", [number(n)[..], ": shift count out of range"]) }
         return .Some(1)
     }
-    let kept: Vec<Vec<u8>> = Vec.with_capacity(sh.env.positional.len())
-    for i in n.to_u64()..sh.env.positional.len() { kept.push(std.mem.take(mut sh.env.positional[i])) }
-    sh.env.positional = kept
+    sh.env.positional.drop_front(n.to_u64())
     .Some(0)
 }
 
-pub fn Shell.builtin_eval(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { Error } {
+pub fn Shell.builtin_eval(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { Host } fails { Error } {
     let at = after_dashes(argv)
     if at == 1 && argv.len() > 1 && argv[1].len() > 1 && argv[1][0] == '-' {
         sh.fault("eval", [argv[1][..2], ": invalid option"])
@@ -188,7 +186,7 @@ pub fn Shell.builtin_eval(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> 
     .None
 }
 
-pub fn Shell.builtin_source(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { Error } {
+pub fn Shell.builtin_source(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { Host } fails { Error } {
     let name = argv[0][..]
     let i: u64 = 1
     let search: Option<Vec<u8>> = .None
@@ -224,7 +222,7 @@ pub fn Shell.builtin_source(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -
     if i + 1 < argv.len() {
         // A hidden call restores the parameters when the source ends.
         let outer = std.mem.replace(mut sh.env.positional, argv[i + 1..].to_vec())
-        sh.calls.push(Call { positional: outer, name: b"source".to_vec(), loops: sh.loops, hidden: true })
+        sh.calls.push(FunctionCall { positional: outer, name: b"source".to_vec(), loops: sh.loops, hidden: true })
         sh.push(.Call, sh.calls.len() - 1)?
         sh.env.vars.enter()
     }
@@ -237,7 +235,7 @@ pub fn Shell.builtin_source(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -
 }
 
 /// Where `source` finds `name`: in `search` or on PATH, and then in the working directory.
-priv fn Shell.source_path(mut sh: Shell, name: [u8], search: Option<Vec<u8>>) -> Option<Vec<u8>> needs { files.Host } {
+priv fn Shell.source_path(mut sh: Shell, name: [u8], search: Option<Vec<u8>>) -> Option<Vec<u8>> needs { Host } {
     if has_byte(name, '/') || search is .None && !sh.env.options.sourcepath { return .Some(name.to_vec()) }
     let fallback: Option<Vec<u8>> = if search is .None && !sh.env.options.posix { .Some(name.to_vec()) } else { .None }
     let dirs: Vec<u8> = match search {
@@ -254,7 +252,7 @@ priv fn Shell.source_path(mut sh: Shell, name: [u8], search: Option<Vec<u8>>) ->
     fallback
 }
 
-pub fn Shell.builtin_let(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { Error } {
+pub fn Shell.builtin_let(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { Host } fails { Error } {
     let ops = argv[after_dashes(argv)..]
     if ops.is_empty() {
         sh.fault("let", ["expression expected"])
@@ -274,7 +272,7 @@ pub fn Shell.builtin_let(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> O
 }
 
 /// Replaces the shell with a command, or keeps its redirections if it names none.
-pub fn Shell.builtin_exec(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { Error } {
+pub fn Shell.builtin_exec(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { Host } fails { Error } {
     let i: u64 = 1
     let name: Option<Vec<u8>> = .None
     let clean = false
@@ -329,7 +327,7 @@ priv fn Shell.lower_level(mut sh: Shell) {
     sh.env.vars.map.entries[i].value.set_scalar(number(std.num.max(level - 1, 0)))
 }
 
-pub fn Shell.builtin_times(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { Error } {
+pub fn Shell.builtin_times(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { Host } fails { Error } {
     if argv.len() > 1 && argv[1].len() > 1 && argv[1][0] == '-' && argv[1][..] != b"--" {
         sh.fault("times", [argv[1][..2], ": invalid option"])
         sh.usage(["times: usage: times"])
@@ -339,7 +337,7 @@ pub fn Shell.builtin_times(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) ->
     .Some(0)
 }
 
-pub fn Shell.builtin_suspend(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { Error } {
+pub fn Shell.builtin_suspend(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { Host } fails { Error } {
     let .Some(l) = sh.letters(argv, "f", "[-f]") else { return .Some(2) }
     if l.at < argv.len() { return sh.too_many("suspend") }
     if l.has('f') { return .Some(0) }
@@ -354,7 +352,7 @@ pub fn Shell.builtin_suspend(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) 
     .Some(0)
 }
 
-pub fn Shell.builtin_caller(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { Error } {
+pub fn Shell.builtin_caller(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { Host } fails { Error } {
     let stack = sh.call_stack()
     let count = if sh.env.script { stack.len() } else { stack.len() - 1 }
     if argv.len() == 1 && count > 0 {
@@ -374,7 +372,7 @@ pub fn Shell.builtin_caller(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -
     .Some(0)
 }
 
-pub fn Shell.echo_tool(mut sh: Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { Error } {
+pub fn Shell.echo_tool(mut sh: Shell, argv: [Vec<u8>]) -> u8 needs { Host } fails { Error } {
     let saved = sh.env.options.xpg_echo
     sh.env.options.xpg_echo = false
     let done = try sh.echo(argv)
@@ -384,7 +382,7 @@ pub fn Shell.echo_tool(mut sh: Shell, argv: [Vec<u8>]) -> u8 needs { files.Host 
 }
 
 /// Asks for one of the words of `select` and runs the body with it.
-fn Shell.step_select(mut sh: Shell, x: u64, tree: syntax.Tree, f: syntax.For) needs { files.Host } fails { Error } {
+fn Shell.step_select(mut sh: Shell, x: u64, tree: syntax.Tree, f: syntax.For) needs { Host } fails { Error } {
     for k in 0..sh.execs[x].items.len() {
         let line = concat([number(k.to_i64() + 1)[..], ") ", sh.execs[x].items[k][..], "\n"])
         sh.write(2, line)?

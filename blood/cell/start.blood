@@ -105,7 +105,7 @@ pub fn Cell.start(mut c: Cell, image: Image, context: [u8], source: [u8]) -> Sta
 /// without compiling the source again.
 pub fn Cell.start_with_language(mut c: Cell, image: Image, context: [u8], source: [u8], language: Language) -> State needs { Host } {
     let kept = std.mem.replace(mut c.source, [])
-    let same = c.language == language && !kept.is_empty() && kept == source && c.vm.heap.inject == 0 && c.vm.fuel == c.fuel
+    let same = js.REUSE_MODULES && c.language == language && !kept.is_empty() && kept == source && c.vm.heap.inject == 0 && c.vm.fuel == c.fuel
     if !same {
         c.prepared = .None
         kept = source.to_vec()
@@ -114,7 +114,7 @@ pub fn Cell.start_with_language(mut c: Cell, image: Image, context: [u8], source
     c.name_prelude(image)
     c.vm.sources[2].name = "<cell>"
     c.vm.sources[2].text = move kept
-    if std.mem.replace(mut c.prepared, .None) is .Some(prepared) {
+    if js.REUSE_MODULES && std.mem.replace(mut c.prepared, .None) is .Some(prepared) {
         if c.vm.fuel >= prepared.fuel {
             c.load(prepared)
             let closure = prepared.closure

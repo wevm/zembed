@@ -1,0 +1,219 @@
+// The directory walk that `rg` and `fd` share, with the ignore rules of ripgrep's `ignore` crate.
+// Ports src/shell/walk.zig at 6818f0cd.
+//
+// The rules of a deeper directory decide before those of a shallower one. Within a directory the
+// tool's own file comes first, then `.ignore`, `.gitignore` and `.git/info/exclude`, and in a file
+// the last rule that matches decides. Each ignore file is a `Rules` that names the next weaker one,
+// so the directories below share the rules above them.
+namespace shell.walk
+
+pub struct Options {
+    hidden: bool = false
+    /// `.gitignore` and `.git/info/exclude`.
+    vcs: bool = true
+    /// `.ignore` and the tool's own file.
+    dot: bool = true
+    parent: bool = true
+    require_git: bool = true
+    /// The tool's own ignore file.
+    own: [u8]
+    max_depth: Option<u32> = Option.None
+    /// Ignore files of the command line, whose rules start at the working directory.
+    extra: Vec<Vec<u8>> = []
+    /// Whether directories are entries too.
+    dirs: bool = false
+    /// Whether the walk follows links. One that leads nowhere stays a link.
+    follow: bool = false
+}
+
+/// One name of the walk. `link` marks a link the walk did not follow.
+pub struct Entry { path: Vec<u8>, directory: bool, depth: u32, link: bool = false }
+
+struct Rule { re: shell.regex.Regex, negate: bool, directory: bool }
+
+/// The rules of one ignore file, the directory they start at, and the next weaker rules.
+struct Rules { base: Vec<u8>, rules: Vec<Rule>, next: Option<u32> }
+
+/// A name still to visit, with the strongest rules above it.
+struct Place { full: Vec<u8>, shown: Vec<u8>, depth: u32, rules: Option<u32>, git: bool, directory: bool, link: bool = false }
+
+pub fn push_literal(mut out: Vec<u8>, c: u8) {
+    if shell.has_byte(shell.perl.SPECIAL, c) { out.push('\\') }
+    out.push(c)
+}
+
+/// Appends the expression of a glob: `**` crosses directories, `*` and `?` do not, and braces
+/// become alternatives.
+pub fn push_glob(mut out: Vec<u8>, g: [u8]) {
+    let i: u64 = 0
+    let braces: u32 = 0
+    let bracket = false
+    while i < g.len() {
+        let c = g[i]
+        let rest = g[i..]
+        i += 1
+        if bracket {
+            if c == ']' { bracket = false }
+            out.push(c)
+            if c == '\\' && i < g.len() { out.push(g[i]); i += 1 }
+        } else if shell.starts(rest, "**/") { out.push_str("(.*/)?"); i += 2 } else if rest == b"/**" { out.push_str("(/.*)?"); i += 2 } else if shell.starts(rest, "**") {
+            out.push_str(".*")
+            i += 1
+        } else {
+            match c {
+                '*' => out.push_str("[^/]*")
+                '?' => out.push_str("[^/]")
+                '[' => {
+                    bracket = true
+                    out.push('[')
+                    if i < g.len() && (g[i] == '!' || g[i] == '^') { out.push('^'); i += 1 }
+                    if i < g.len() && g[i] == ']' { out.push(']'); i += 1 }
+                }
+                '{' => { braces += 1; out.push('(') }
+                '}' => {
+                    out.push_str(if braces > 0 { ")" } else { "\\}" })
+                    braces = braces.saturating_sub(1)
+                }
+                ',' => out.push(if braces > 0 { '|' } else { ',' })
+                '\\' => if i < g.len() { push_literal(mut out, g[i]); i += 1 }
+                _ => push_literal(mut out, c)
+            }
+        }
+    }
+}
+
+/// Compiles a glob that matches a whole relative path. A glob without a slash matches the last name
+/// at any depth.
+pub fn compile_glob(glob: [u8], fold: bool) -> shell.regex.Regex fails { shell.Error } {
+    let g = if glob.len() > 1 && glob[0] == '/' { glob[1..] } else { glob }
+    let out: Vec<u8> = ['^']
+    if !shell.has_byte(glob, '/') && !shell.starts(g, "**") { out.push_str("(.*/)?") }
+    push_glob(mut out, g)
+    out.push('$')
+    shell.regex.compile(out, fold)?
+}
+
+/// Reads the lines of an ignore file. A line that does not compile is no rule.
+priv fn parse_rules(text: [u8]) -> Vec<Rule> {
+    let rules: Vec<Rule> = []
+    for raw in shell.words_of(text, '\n') {
+        let line = shell.trim_right(raw, "\r")
+        if line.is_empty() || line[0] == '#' { continue }
+        while line.len() > 1 && line[line.len() - 1] == ' ' && line[line.len() - 2] != '\\' { line = line[..line.len() - 1] }
+        let negate = line[0] == '!'
+        if negate || line[0] == '\\' && line.len() > 1 && (line[1] == '!' || line[1] == '#') { line = line[1..] }
+        let directory = line.len() > 1 && line[line.len() - 1] == '/'
+        if directory { line = line[..line.len() - 1] }
+        if line.is_empty() { continue }
+        if (try compile_glob(line, false)) is .Ok(re) { rules.push(Rule { re, negate, directory }) }
+    }
+    rules
+}
+
+/// Whether the rules ignore a path, or `None` if no rule matches it.
+priv fn decide(all: [Rules], first: Option<u32>, full: [u8], directory: bool) -> Option<bool> fails { shell.Error } {
+    let at = first
+    while at is .Some(r) {
+        let m = all[r]
+        at = m.next
+        let base = m.base[..]
+        if !shell.starts(full, base) || full.len() == base.len() || base.len() > 1 && full[base.len()] != '/' { continue }
+        let rel = full[base.len() + if base.len() > 1 { 1 } else { 0 }..]
+        let k = m.rules.len()
+        while k > 0 {
+            k -= 1
+            if m.rules[k].directory && !directory { continue }
+            if m.rules[k].re.matches(rel, 0)? { return .Some(!m.rules[k].negate) }
+        }
+    }
+    .None
+}
+
+priv fn joined(dir: [u8], name: [u8]) -> Vec<u8> { shell.concat([dir, if dir.is_empty() || shell.ends(dir, "/") { "" } else { "/" }, name]) }
+
+priv fn listed(names: [shell.Named], name: [u8]) -> bool {
+    for n in names { if n.name[..] == name { return true } }
+    false
+}
+
+priv fn add_rules(mut all: Vec<Rules>, next: Option<u32>, base: [u8], text: [u8]) -> Option<u32> {
+    let rules = parse_rules(text)
+    if rules.is_empty() { return next }
+    all.push(Rules { base: base.to_vec(), rules, next })
+    .Some(all.len().to_u32() - 1)
+}
+
+/// Adds the ignore files of a directory, the strongest last. A listing leaves out the files the
+/// directory lacks.
+priv fn load(mut sh: shell.Shell, mut all: Vec<Rules>, above: Option<u32>, dir: [u8], git: bool, o: Options, names: Option<[shell.Named]>) -> Option<u32> needs { shell.Host } {
+    let ignores: [([u8], [u8], bool); 4] = [
+        (b".git", b".git/info/exclude", o.vcs && git), (b".gitignore", b".gitignore", o.vcs && git)
+        (b".ignore", b".ignore", o.dot), (o.own, o.own, o.dot)
+    ]
+    let first = above
+    for (name, path, on) in ignores {
+        if !on || names is .Some(list) && !listed(list, name) { continue }
+        if (try sh.read_path(joined(dir, path))) is .Ok(text) { first = add_rules(mut all, first, dir, text) }
+    }
+    first
+}
+
+/// Walks below `root`, whose entries print below `shown`, with the entries of a directory in byte
+/// order after it.
+pub fn run(mut sh: shell.Shell, root: [u8], shown: [u8], o: Options) -> Vec<Entry> needs { shell.Host } fails { shell.Error } {
+    let out: Vec<Entry> = []
+    let all: Vec<Rules> = []
+    let full = sh.resolve(if root.is_empty() { "." } else { root })
+    let (rules, git) = root_rules(mut sh, mut all, full, o)
+    let stack: Vec<Place> = [Place { full, shown: shown.to_vec(), depth: 0, rules, git, directory: true }]
+    for _ in 0u32..4194304 {
+        let .Some(p) = stack.try_pop() else { return out }
+        if p.depth > 0 && (!p.directory || o.dirs) { out.push(Entry { path: p.shown.clone(), directory: p.directory, depth: p.depth, link: p.link }) }
+        if out.len() > 1048576 { fail .Limit }
+        if !p.directory || o.max_depth is .Some(m) && p.depth >= m { continue }
+        let names = sh.list_kinds(p.full)
+        // A listing without `.git` needs no stat.
+        let in_git = p.git || listed(names, ".git") && sh.exists(joined(p.full, ".git"))
+        let here = load(mut sh, mut all, p.rules, p.full, in_git, o, .Some(names[..]))
+        let k = names.len()
+        while k > 0 {
+            k -= 1
+            let name = names[k].name[..]
+            if !o.hidden && name[0] == '.' { continue }
+            let child = joined(p.full, name)
+            // A link is a name of its own unless the walk follows links.
+            let is_link = names[k].kind == 'l'
+            let followed: Option<shell.Stat> = if is_link && o.follow { sh.stat(child) } else { .None }
+            let directory = if followed is .Some(st) { st.directory } else { names[k].kind == 'd' }
+            if (try decide(all, here, child, directory)) is .Ok(.Some(true)) { continue }
+            stack.push(Place { full: child, shown: joined(p.shown, name), depth: p.depth + 1, rules: here, git: in_git, directory, link: is_link && followed is .None })
+        }
+    }
+    fail .Limit
+}
+
+/// The rules above a root: those of the command line, then those of its parents from `/` down.
+/// Returns also whether the root lies in a repository.
+priv fn root_rules(mut sh: shell.Shell, mut all: Vec<Rules>, full: [u8], o: Options) -> (Option<u32>, bool) needs { shell.Host } {
+    let first: Option<u32> = .None
+    let cwd = sh.resolve(".")
+    for path in o.extra { if (try sh.read_path(path)) is .Ok(text) { first = add_rules(mut all, first, cwd, text) } }
+    let above: Vec<Vec<u8>> = []
+    let dir = full
+    let git = !o.require_git
+    for _ in 0u32..4096 {
+        git = git || sh.exists(joined(dir, ".git"))
+        above.push(dir.to_vec())
+        if dir.len() <= 1 { break }
+        let .Some(slash) = shell.last_index_of(dir, '/') else { break }
+        dir = if slash == 0 { full[..1] } else { full[..slash] }
+    }
+    if o.parent {
+        let k = above.len()
+        while k > 1 {
+            k -= 1
+            first = load(mut sh, mut all, first, above[k], git, o, .None)
+        }
+    }
+    (first, git)
+}

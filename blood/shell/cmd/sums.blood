@@ -19,7 +19,7 @@ struct Options {
     files: Vec<Vec<u8>> = []
 }
 
-pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } {
+pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error } {
     let name = shell.base_name(argv[0])
     let perl = name == b"shasum"
     let o = Options { name: name.to_vec(), algo: if perl { shell.sums.SHA1 } else { shell.sums.of_command(name) ?? 0 }, perl }
@@ -33,14 +33,14 @@ pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fail
 }
 
 /// Reports a wrong command line and returns its status.
-priv fn Options.refuse(o: Options, mut sh: shell.Shell, parts: [[u8]]) -> u8 needs { files.Host } {
+priv fn Options.refuse(o: Options, mut sh: shell.Shell, parts: [[u8]]) -> u8 needs { shell.Host } {
     let text = shell.concat(parts)
     if o.perl { sh.usage(["shasum: ", text, "\nType shasum -h for help"]); return 1 }
     sh.try_help(o.name, [text], 1)
 }
 
 /// Reads the command line. Returns a status if it ends the command.
-priv fn Options.read(mut o: Options, mut sh: shell.Shell, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } {
+priv fn Options.read(mut o: Options, mut sh: shell.Shell, argv: [Vec<u8>]) -> Option<u8> needs { shell.Host } {
     let i: u64 = 1
     let done = false
     while i < argv.len() {
@@ -97,7 +97,7 @@ priv fn Options.set_long(mut o: Options, arg: [u8]) -> bool {
 }
 
 /// GNU refuses the options of a check when it writes sums, and `--tag` in a check.
-priv fn Options.refuse_mixed(o: Options, mut sh: shell.Shell) -> Option<u8> needs { files.Host } {
+priv fn Options.refuse_mixed(o: Options, mut sh: shell.Shell) -> Option<u8> needs { shell.Host } {
     if o.perl { return .None }
     if o.check {
         if !o.tag { return .None }
@@ -119,7 +119,7 @@ priv fn Options.shown(o: Options, path: [u8]) -> Vec<u8> {
 }
 
 /// Reads an operand. A failure reports it and returns nothing.
-priv fn Options.contents(o: Options, mut sh: shell.Shell, path: [u8]) -> Option<Vec<u8>> needs { files.Host } {
+priv fn Options.contents(o: Options, mut sh: shell.Shell, path: [u8]) -> Option<Vec<u8>> needs { shell.Host } {
     if path == b"-" { return .Some(sh.take_input()) }
     let why: str = if sh.is_dir(path) { "Is a directory" } else {
         let read = try sh.read_path(path)
@@ -131,7 +131,7 @@ priv fn Options.contents(o: Options, mut sh: shell.Shell, path: [u8]) -> Option<
 }
 
 /// Writes the line of one file.
-priv fn write(mut sh: shell.Shell, o: Options, path: [u8]) -> bool needs { files.Host } fails { shell.Error } {
+priv fn write(mut sh: shell.Shell, o: Options, path: [u8]) -> bool needs { shell.Host } fails { shell.Error } {
     let .Some(data) = o.contents(mut sh, path) else { return false }
     let out: Vec<u8> = []
     let style = shell.sums.Style { binary: o.binary, tag: o.tag, zero: o.zero }
@@ -141,7 +141,7 @@ priv fn write(mut sh: shell.Shell, o: Options, path: [u8]) -> bool needs { files
 }
 
 /// Checks the sums that a file lists. Returns false if a check failed.
-priv fn check(mut sh: shell.Shell, o: Options, path: [u8]) -> bool needs { files.Host } fails { shell.Error } {
+priv fn check(mut sh: shell.Shell, o: Options, path: [u8]) -> bool needs { shell.Host } fails { shell.Error } {
     let .Some(data) = o.contents(mut sh, path) else { return false }
     let label: Vec<u8> = []
     if o.perl { label.push_bytes("SHA") } else { shell.sums.push_label(mut label, o.algo) }
@@ -177,7 +177,7 @@ priv fn check(mut sh: shell.Shell, o: Options, path: [u8]) -> bool needs { files
 /// Reads a listed file and compares its digest.
 priv fn verify(
     mut sh: shell.Shell, o: Options, line: shell.sums.Line, mut t: shell.sums.Tally,
-) needs { files.Host } fails { shell.Error } {
+) needs { shell.Host } fails { shell.Error } {
     if o.ignore_missing && line.name[..] != b"-" && !sh.exists(line.name) { return }
     let out: Vec<u8> = []
     if line.escaped { out.push('\\') }
@@ -196,7 +196,7 @@ priv fn verify(
 }
 
 /// BSD's `md5 [-pqr] [-c HASH] [-s STRING] [FILE]...`, as in macOS 15.
-pub fn md5(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } {
+pub fn md5(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error } {
     let set: [bool; 128] = [false; 128]
     let want: Option<Vec<u8>> = .None
     let strings: Vec<Vec<u8>> = []

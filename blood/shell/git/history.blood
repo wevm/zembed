@@ -1,0 +1,302 @@
+// Ports src/shell/git/history.zig at 540b43a6: `git log` and `git show`. It covers the formats of
+// Documentation/pretty-formats.txt and the pairs of a commit against its first parent.
+namespace shell.git
+
+enum Pretty { Medium, Short, Full, OneLine, Custom(Vec<u8>) }
+
+struct LogOptions {
+    pretty: Pretty = .Medium
+    /// Whether a line end separates the commits, as `format:` asks, instead of ending each.
+    separator: bool = false
+    abbrev: bool = false
+    date: DateStyle = .Default
+    max: Option<u32> = Option.None
+    reverse: bool = false
+    diffs: DiffStyle = .Nothing
+    revs: Vec<Vec<u8>> = []
+    paths: Vec<Vec<u8>> = []
+}
+
+/// Reads the value of `--pretty` or, with `is_format`, of `--format`.
+priv fn LogOptions.set_pretty(mut o: LogOptions, value: [u8], is_format: bool) {
+    o.separator = !is_format && shell.starts(value, "format:")
+    o.pretty = match word(value) {
+        "oneline" => .OneLine
+        "short" => .Short
+        "medium" => .Medium
+        "full" => .Full
+        _ => .Custom((if shell.starts(value, "format:") { value[7..] } else if shell.starts(value, "tformat:") { value[8..] } else { value }).to_vec())
+    }
+}
+
+/// Reads a command line. Returns a status if it is wrong.
+priv fn LogOptions.read(mut o: LogOptions, mut sh: shell.Shell, args: [Vec<u8>]) -> Option<u8> needs { shell.Host } {
+    let i: u64 = 1
+    while i < args.len() {
+        let arg: [u8] = args[i]
+        i += 1
+        if arg == b"--" { for p in args[i..] { o.paths.push(p.clone()) }; break }
+        if arg == b"-n" && i < args.len() {
+            let n = shell.parse_u32(args[i])
+            if n is .None { return .Some(fatal(mut sh, ["'", args[i], "': not an integer"])) }
+            o.max = n
+            i += 1
+            continue
+        }
+        let count: Option<[u8]> = if shell.starts(arg, "--max-count=") { .Some(arg[12..]) } else if arg.len() > 1 && arg[0] == '-' && shell.is_digit(arg[1]) { .Some(arg[1..]) } else if arg.len() > 2 && shell.starts(arg, "-n") { .Some(arg[2..]) } else { .None }
+        if count is .Some(text) {
+            o.max = shell.parse_u32(text)
+            if o.max is .None { return .Some(128) }
+            continue
+        }
+        match word(arg) {
+            "--oneline" => { o.pretty = .OneLine; o.abbrev = true }
+            "--abbrev-commit" => o.abbrev = true
+            "--reverse" => o.reverse = true
+            "-p" | "--patch" | "-u" => o.diffs = .Patch
+            "--stat" => o.diffs = .Stat
+            "--name-only" => o.diffs = .NameOnly
+            "--name-status" => o.diffs = .NameStatus
+            "-s" | "--no-patch" | "--quiet" => o.diffs = .Nothing
+            _ => {
+                if shell.starts(arg, "--pretty=") { o.set_pretty(arg[9..], false) } else if shell.starts(arg, "--format=") {
+                    o.set_pretty(arg[9..], true)
+                } else if shell.starts(arg, "--date=") { o.date = date_style(arg[7..]) } else if arg.len() > 0 && arg[0] != '-' {
+                    o.revs.push(arg.to_vec())
+                }
+            }
+        }
+    }
+    .None
+}
+
+fn unknown_revision(mut sh: shell.Shell, name: [u8]) -> u8 needs { shell.Host } {
+    fatal(mut sh, ["ambiguous argument '", name, "': unknown revision or path not in the working tree."])
+}
+
+/// `git log [OPTIONS] [REVISIONS] [-- PATHS]`.
+fn run_log(mut sh: shell.Shell, overrides: [Override], args: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error, Corrupt, Missing } {
+    let o = LogOptions {}
+    if o.read(mut sh, args) is .Some(status) { return status }
+    let .Some(r) = open(mut sh, overrides)? else { return 128 }
+    let include: Vec<[u8; 20]> = []
+    let exclude: Vec<[u8; 20]> = []
+    for name in o.revs {
+        if shell.find_text(name, 0, "..") is .Some(_) {
+            let .Some((x, y)) = r.range(mut sh, [name.clone()])? else { return unknown_revision(mut sh, name) }
+            exclude.push(x)
+            include.push(y)
+        } else if name[0] == '^' {
+            let .Some(id) = r.resolve(mut sh, name[1..])? else { return unknown_revision(mut sh, name) }
+            exclude.push(id)
+        } else if r.resolve(mut sh, name)? is .Some(id) { include.push(id) } else { o.paths.push(name.clone()) }
+    }
+    if include.is_empty() {
+        let .Some(head) = r.head(mut sh) else {
+            let ref = r.head_ref(mut sh) ?? b"HEAD".to_vec()
+            return fatal(mut sh, ["your current branch '", short_ref(ref), "' does not have any commits yet"])
+        }
+        include.push(head)
+    }
+    let specs = r.pathspecs(sh, o.paths)?
+    let picked: Vec<[u8; 20]> = []
+    for id in r.walk(mut sh, include, exclude)? {
+        if o.max is .Some(m) && picked.len() >= m.to_u64() { break }
+        if specs.len() > 0 {
+            let touches = false
+            let c = r.commit(mut sh, id)?
+            for p in r.parent_pairs(mut sh, c)? { if any_matches(specs, p.path) { touches = true; break } }
+            if !touches { continue }
+        }
+        picked.push(id)
+    }
+    if o.reverse { picked.reverse() }
+    let out: Vec<u8> = []
+    for k in 0..picked.len() {
+        if k > 0 && (o.separator || o.pretty is .Medium | .Full | .Short) { out.push('\n') }
+        r.push_entry(mut sh, mut out, o, picked[k])?
+    }
+    sh.write(1, out)?
+    0
+}
+
+/// The pairs between a commit and its first parent.
+priv fn Repo.parent_pairs(r: Repo, mut sh: shell.Shell, c: Commit) -> Vec<Pair> needs { shell.Host } fails { shell.Error, Corrupt, Missing } {
+    let old: Vec<Item> = if c.parents.is_empty() { [] } else { r.tree_items(mut sh, c.parents[0])? }
+    compare(old, r.flatten(mut sh, c.tree)?)
+}
+
+/// Appends a commit in the chosen format, and its pairs if the options ask for them.
+priv fn Repo.push_entry(
+    r: Repo, mut sh: shell.Shell, mut out: Vec<u8>, o: LogOptions, id: [u8; 20],
+) needs { shell.Host } fails { shell.Error, Corrupt, Missing } {
+    let c = r.commit(mut sh, id)?
+    let name = if o.abbrev { r.abbrev(mut sh, id) } else { hex_of(id) }
+    let spaced = true
+    match o.pretty {
+        .OneLine => { shell.diff.push_all(mut out, [name, " ", subject(c.message), "\n"]); spaced = false }
+        .Custom(format) => {
+            r.push_format(mut sh, mut out, o, id, c, format)?
+            // An empty format prints the pairs alone, as `--format=` does.
+            if !o.separator && (format.len() > 0 || o.diffs == .Nothing) { out.push('\n') }
+            spaced = format.len() > 0 && o.diffs == .Patch
+        }
+        _ => push_header(mut out, o, name, c)
+    }
+    if o.diffs == .Nothing { return }
+    let pairs = r.parent_pairs(mut sh, c)?
+    if spaced { out.push('\n') }
+    let _ = r.push_pairs(mut sh, mut out, o.diffs, pairs, false, 3)?
+}
+
+priv fn push_person(mut out: Vec<u8>, before: str, s: Signature) { shell.diff.push_all(mut out, [std.bytes.of_str(before), s.name, " <", s.email, ">\n"]) }
+
+priv fn push_header(mut out: Vec<u8>, o: LogOptions, name: [u8], c: Commit) {
+    shell.diff.push_all(mut out, ["commit ", name, "\n"])
+    if c.parents.len() > 1 {
+        out.push_bytes("Merge:")
+        for p in c.parents { out.push(' '); push_hex(mut out, p); out.truncate(out.len() - 33) }
+        out.push('\n')
+    }
+    push_person(mut out, "Author: ", c.author)
+    if o.pretty is .Medium { out.push_bytes("Date:   "); push_date(mut out, c.author, o.date); out.push('\n') }
+    if o.pretty is .Full { push_person(mut out, "Commit: ", c.committer) }
+    out.push('\n')
+    let message = if o.pretty is .Short { subject(c.message) } else { shell.trim_right(c.message, "\n").to_vec() }
+    let at: u64 = 0
+    while next_part(message, mut at, '\n') is .Some(line) {
+        if line.len() > 0 { out.push_bytes("    ") }
+        out.push_bytes(line)
+        out.push('\n')
+    }
+}
+
+/// The first paragraph of a message on one line.
+fn subject(message: [u8]) -> Vec<u8> {
+    let text = shell.trim_left(message, "\n")
+    let out = shell.trim_right(text[..shell.find_text(text, 0, "\n\n") ?? text.len()], "\n").to_vec()
+    for i in 0..out.len() { if out[i] == '\n' { out[i] = ' ' } }
+    out
+}
+
+/// What follows the first paragraph of a message.
+priv fn body(message: [u8]) -> [u8] from { message } {
+    let text = shell.trim_left(message, "\n")
+    let end = shell.find_text(text, 0, "\n\n") ?? text.len()
+    shell.trim_left(text[end..], "\n")
+}
+
+/// Appends a custom format with its placeholders replaced, as git's `format_commit_one` does.
+priv fn Repo.push_format(
+    r: Repo, mut sh: shell.Shell, mut out: Vec<u8>, o: LogOptions, id: [u8; 20], c: Commit, format: [u8],
+) needs { shell.Host } fails { shell.Error, Corrupt, Missing } {
+    let i: u64 = 0
+    while i < format.len() {
+        if format[i] != '%' || i + 1 == format.len() { out.push(format[i]); i += 1; continue }
+        let used = r.push_placeholder(mut sh, mut out, o, id, c, format[i + 1..])?
+        if used == 0 { out.push('%') }
+        i += 1 + used
+    }
+}
+
+/// Appends what the placeholder at the start of `rest` stands for. Returns its length, or 0 for none.
+priv fn Repo.push_placeholder(
+    r: Repo, mut sh: shell.Shell, mut out: Vec<u8>, o: LogOptions, id: [u8; 20], c: Commit, rest: [u8],
+) -> u64 needs { shell.Host } fails { shell.Error, Corrupt, Missing } {
+    match rest[0] {
+        'H' => push_hex(mut out, id)
+        'h' => out.push_bytes(r.abbrev(mut sh, id))
+        'T' => push_hex(mut out, c.tree)
+        't' => out.push_bytes(hex_of(c.tree)[..7])
+        'P' | 'p' => for k in 0..c.parents.len() {
+            if k > 0 { out.push(' ') }
+            if rest[0] == 'P' { push_hex(mut out, c.parents[k]) } else { out.push_bytes(r.abbrev(mut sh, c.parents[k])) }
+        }
+        's' => out.push_bytes(subject(c.message))
+        'b' => out.push_bytes(body(c.message))
+        'B' => out.push_bytes(c.message)
+        'n' => out.push('\n')
+        '%' => out.push('%')
+        'a' | 'c' => {
+            if rest.len() < 2 { return 0 }
+            let s = if rest[0] == 'a' { c.author } else { c.committer }
+            match rest[1] {
+                'n' => out.push_bytes(s.name)
+                'e' => out.push_bytes(s.email)
+                'd' => push_date(mut out, s, o.date)
+                'D' => push_date(mut out, s, .Rfc)
+                'i' => push_date(mut out, s, .Iso)
+                'I' => push_date(mut out, s, .IsoStrict)
+                't' => push_date(mut out, s, .Unix)
+                's' => push_date(mut out, s, .Short)
+                _ => return 0
+            }
+            return 2
+        }
+        'd' | 'D' => r.push_decorations(mut sh, mut out, id, rest[0] == 'd')
+        'x' => {
+            if rest.len() < 3 { return 0 }
+            let .Some(byte) = shell.parse_u64_base(rest[1..3], 16) else { return 0 }
+            out.push(byte.to_u8())
+            return 3
+        }
+        _ => return 0
+    }
+    1
+}
+
+/// Appends the refs that point at a commit, such as ` (HEAD -> main, origin/main)`.
+priv fn Repo.push_decorations(r: Repo, mut sh: shell.Shell, mut out: Vec<u8>, id: [u8; 20], parens: bool) needs { shell.Host } {
+    let names: Vec<Vec<u8>> = []
+    let head_ref = r.head_ref(mut sh)
+    let head = r.head(mut sh)
+    for dir in ["refs/heads/", "refs/remotes/", "refs/tags/"] {
+        for name in sh.list_dir(r.path(dir)) {
+            let ref = shell.concat([dir, name])
+            if r.resolve_ref(mut sh, ref) != Option.Some(id) { continue }
+            if head_ref is .Some(h) && h == ref { let _ = try names.insert(0, shell.concat(["HEAD -> ", short_ref(ref)])) } else { names.push(short_ref(ref).to_vec()) }
+        }
+    }
+    if head_ref is .None && head is .Some(h) && h == id { let _ = try names.insert(0, b"HEAD".to_vec()) }
+    if names.is_empty() { return }
+    shell.diff.push_all(mut out, [if parens { " (" } else { "" }, shell.join(names, ", "), if parens { ")" } else { "" }])
+}
+
+/// `git show [OPTIONS] [OBJECT...]`: a commit with its patch, or the blob of `REV:PATH`.
+fn run_show(mut sh: shell.Shell, overrides: [Override], args: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error, Corrupt, Missing } {
+    let o = LogOptions { diffs: .Patch }
+    if o.read(mut sh, args) is .Some(status) { return status }
+    let .Some(r) = open(mut sh, overrides)? else { return 128 }
+    if o.revs.is_empty() { o.revs.push(b"HEAD".to_vec()) }
+    let out: Vec<u8> = []
+    for k in 0..o.revs.len() {
+        let name: [u8] = o.revs[k]
+        if shell.index_of(name, ':') is .Some(colon) {
+            let blob = r.blob_at(mut sh, name[..colon], name[colon + 1..])?
+            if blob is .Some(data) { out.push_bytes(data); continue }
+            sh.write(1, out)?
+            return 128
+        }
+        let .Some(id) = r.resolve(mut sh, name)? else {
+            sh.write(1, out)?
+            return unknown_revision(mut sh, name)
+        }
+        if k > 0 { out.push('\n') }
+        r.push_entry(mut sh, mut out, o, id)?
+    }
+    sh.write(1, out)?
+    0
+}
+
+/// The blob at a path of a revision's tree. If there is none it writes git's error.
+priv fn Repo.blob_at(r: Repo, mut sh: shell.Shell, rev: [u8], path: [u8]) -> Option<Vec<u8>> needs { shell.Host } fails { shell.Error, Corrupt, Missing } {
+    let name: [u8] = if rev.is_empty() { "HEAD" } else { rev }
+    let .Some(id) = r.resolve(mut sh, name)? else {
+        let _ = fatal(mut sh, ["invalid object name '", name, "'."])
+        return .None
+    }
+    let full = if shell.starts(path, "./") { r.from_top(sh, path)? } else { path.to_vec() }
+    for item in r.tree_items(mut sh, id)? { if item.path == full { return .Some(r.read(mut sh, item.id, .Blob)?) } }
+    let _ = fatal(mut sh, ["path '", full, "' does not exist in '", name, "'"])
+    .None
+}
