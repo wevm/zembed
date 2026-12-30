@@ -8612,3 +8612,20 @@ test "py: a weak cell has a class to show" {
         \\print(type(cell), isinstance(cell, object))
     , 0, "<class 'object'> True\n", "");
 }
+
+test "sh: a tool that the command hash finds waits on a full pipe" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
+    defer box.deinit();
+    // The first call hashes the tool, and the next finds it by its hash.
+    try expectScript(box.sh,
+        \\seq 1; seq 50000 | wc -l
+        \\/usr/bin/seq 50000 | wc -l
+        \\seq 50000 | tail -n 1
+    , 0,
+        \\1
+        \\50000
+        \\50000
+        \\50000
+        \\
+    , "");
+}
