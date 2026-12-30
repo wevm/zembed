@@ -10,8 +10,8 @@
 # before wasm-opt and the packer, and ZEMBED_LINK_DIR a directory that keeps what link.zig writes.
 #
 # The program comes from a copy of the tree whose js/features.blood turns off what the Zig module
-# leaves out. `--opt z` compiles each function for size and ignores `@inline(always)`, which the
-# native build needs and which costs the cell 350 KB.
+# leaves out. The copy only hints at each inline that the native build forces, since they cost the
+# cell 350 KB at `--opt z`. link.zig forces the few that a hot loop needs.
 set -eu
 usage() { echo "usage: blood/tools/wasm/build.sh cell|core|core-sh|core-py OUT" >&2; exit 1; }
 [ $# -eq 2 ] || usage
@@ -36,6 +36,10 @@ case $1 in
 core) "$tools/../without/apply.sh" "$tree" none ;;
 core-sh) "$tools/../without/apply.sh" "$tree" sh ;;
 esac
+grep -rl --include='*.blood' '^ *@inline(always)$' "$tree" | while read -r file; do
+  sed 's/^\( *\)@inline(always)$/\1@inline/' "$file" >"$file.hint"
+  mv "$file.hint" "$file"
+done
 work=$(mktemp -d "${TMPDIR:-/tmp}/zembed-wasm.XXXXXX")
 trap 'rm -rf "$work" "$tree"' EXIT
 
