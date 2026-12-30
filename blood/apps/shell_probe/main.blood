@@ -1,0 +1,33 @@
+// `shell-probe` runs the shell or one of its modules on a file of inputs and prints what it
+// returns. The same inputs go to a probe over src/shell, and the two outputs must be equal.
+//
+// shell-probe syntax FILE [quiet]            the tree of each NUL-separated script
+// shell-probe run FILE [quiet] [ROUNDS]      each case of the file, as run.blood describes them
+namespace shell_probe
+
+@derive(Copy)
+enum Fault { Usage, File }
+
+fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Fault } {
+    let args = std.os.args()
+    if args.len() < 2 { fail .Usage }
+    let all = std.sys.Fs.read(args[1]) catch { _ => { fail .File } }
+    let out: Vec<u8> = []
+    if args[0] == "syntax" { put_scripts(all.view_of(), args.len() == 3, mut out) } else if args[0] == "run" {
+        let rounds: u64 = if args.len() > 3 { std.num.parse_u64(args[3]) catch { _ => { fail .Usage } } } else { 1 }
+        let done = provide { files.Host.None } { try run_cases(all.view_of(), args.len() > 2, rounds, mut out) }
+        if done is .Err(_) { fail .File }
+    } else { fail .Usage }
+    std.sys.Stdio.write_out(out) catch { _ => { fail .File } }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    match try run() {
+        .Ok(_) => 0,
+        .Err(.Usage) => {
+            std.sys.Stdio.eprintln("usage: shell-probe syntax|run FILE [quiet] [ROUNDS]")
+            2
+        },
+        .Err(_) => 1,
+    }
+}

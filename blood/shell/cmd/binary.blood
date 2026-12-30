@@ -1,0 +1,11 @@
+// A stub of src/shell/utils/binary.zig at 6818f0cd, which has yet to be ported. stream.blood describes
+// the three functions of a group.
+namespace shell.cmd.binary
+
+/// Whether the command takes these arguments with its input on standard input.
+pub fn accepts(name: [u8], args: [Vec<u8>]) -> bool { false }
+
+/// Whether the command takes these arguments before the name of a file.
+pub fn accepts_file(name: [u8], args: [Vec<u8>]) -> bool { false }
+
+pub fn run(name: [u8], s: shell.Stream, mut w: shell.Sink) -> u8 fails { shell.StreamError } { fail .Unsupported }

@@ -1,0 +1,212 @@
+// Ports src/shell/help.zig at 6818f0cd: the `help` builtin, whose topics have the order and the
+// synopses of bash 5.3. Of the long texts only that of `help` itself is present.
+namespace shell.cmd.help
+
+@derive(Copy)
+struct Topic { name: [u8], synopsis: [u8] }
+
+const TOPICS: [Topic; 77] = [
+    Topic { name: b"!", synopsis: b"! PIPELINE" },
+    Topic { name: b"%", synopsis: b"job_spec [&]" },
+    Topic { name: b"(( ... ))", synopsis: b"(( expression ))" },
+    Topic { name: b".", synopsis: b". [-p path] filename [arguments]" },
+    Topic { name: b":", synopsis: b":" },
+    Topic { name: b"[", synopsis: b"[ arg... ]" },
+    Topic { name: b"[[ ... ]]", synopsis: b"[[ expression ]]" },
+    Topic { name: b"alias", synopsis: b"alias [-p] [name[=value] ... ]" },
+    Topic { name: b"bg", synopsis: b"bg [job_spec ...]" },
+    Topic { name: b"bind", synopsis: b"bind [-lpsvPSVX] [-m keymap] [-f filename] [-q name] [-u name] [-r keyseq] [-x keyseq:shell-command] [keyseq:readline-function or readline-command]" },
+    Topic { name: b"break", synopsis: b"break [n]" },
+    Topic { name: b"builtin", synopsis: b"builtin [shell-builtin [arg ...]]" },
+    Topic { name: b"caller", synopsis: b"caller [expr]" },
+    Topic { name: b"case", synopsis: b"case WORD in [PATTERN [| PATTERN]...) COMMANDS ;;]... esac" },
+    Topic { name: b"cd", synopsis: b"cd [-L|[-P [-e]]] [-@] [dir]" },
+    Topic { name: b"command", synopsis: b"command [-pVv] command [arg ...]" },
+    Topic { name: b"compgen", synopsis: b"compgen [-V varname] [-abcdefgjksuv] [-o option] [-A action] [-G globpat] [-W wordlist] [-F function] [-C command] [-X filterpat] [-P prefix] [-S suffix] [word]" },
+    Topic { name: b"complete", synopsis: b"complete [-abcdefgjksuv] [-pr] [-DEI] [-o option] [-A action] [-G globpat] [-W wordlist] [-F function] [-C command] [-X filterpat] [-P prefix] [-S suffix] [name ...]" },
+    Topic { name: b"compopt", synopsis: b"compopt [-o|+o option] [-DEI] [name ...]" },
+    Topic { name: b"continue", synopsis: b"continue [n]" },
+    Topic { name: b"coproc", synopsis: b"coproc [NAME] command [redirections]" },
+    Topic { name: b"declare", synopsis: b"declare [-aAfFgiIlnrtux] [name[=value] ...] or declare -p [-aAfFilnrtux] [name ...]" },
+    Topic { name: b"dirs", synopsis: b"dirs [-clpv] [+N] [-N]" },
+    Topic { name: b"disown", synopsis: b"disown [-h] [-ar] [jobspec ... | pid ...]" },
+    Topic { name: b"echo", synopsis: b"echo [-neE] [arg ...]" },
+    Topic { name: b"enable", synopsis: b"enable [-a] [-dnps] [-f filename] [name ...]" },
+    Topic { name: b"eval", synopsis: b"eval [arg ...]" },
+    Topic { name: b"exec", synopsis: b"exec [-cl] [-a name] [command [argument ...]] [redirection ...]" },
+    Topic { name: b"exit", synopsis: b"exit [n]" },
+    Topic { name: b"export", synopsis: b"export [-fn] [name[=value] ...] or export -p [-f]" },
+    Topic { name: b"false", synopsis: b"false" },
+    Topic { name: b"fc", synopsis: b"fc [-e ename] [-lnr] [first] [last] or fc -s [pat=rep] [command]" },
+    Topic { name: b"fg", synopsis: b"fg [job_spec]" },
+    Topic { name: b"for", synopsis: b"for NAME [in WORDS ... ] ; do COMMANDS; done" },
+    Topic { name: b"for ((", synopsis: b"for (( exp1; exp2; exp3 )); do COMMANDS; done" },
+    Topic { name: b"function", synopsis: b"function name { COMMANDS ; } or name () { COMMANDS ; }" },
+    Topic { name: b"getopts", synopsis: b"getopts optstring name [arg ...]" },
+    Topic { name: b"hash", synopsis: b"hash [-lr] [-p pathname] [-dt] [name ...]" },
+    Topic { name: b"help", synopsis: b"help [-dms] [pattern ...]" },
+    Topic { name: b"history", synopsis: b"history [-c] [-d offset] [n] or history -anrw [filename] or history -ps arg [arg...]" },
+    Topic { name: b"if", synopsis: b"if COMMANDS; then COMMANDS; [ elif COMMANDS; then COMMANDS; ]... [ else COMMANDS; ] fi" },
+    Topic { name: b"jobs", synopsis: b"jobs [-lnprs] [jobspec ...] or jobs -x command [args]" },
+    Topic { name: b"kill", synopsis: b"kill [-s sigspec | -n signum | -sigspec] pid | jobspec ... or kill -l [sigspec]" },
+    Topic { name: b"let", synopsis: b"let arg [arg ...]" },
+    Topic { name: b"local", synopsis: b"local [option] name[=value] ..." },
+    Topic { name: b"logout", synopsis: b"logout [n]" },
+    Topic { name: b"mapfile", synopsis: b"mapfile [-d delim] [-n count] [-O origin] [-s count] [-t] [-u fd] [-C callback] [-c quantum] [array]" },
+    Topic { name: b"popd", synopsis: b"popd [-n] [+N | -N]" },
+    Topic { name: b"printf", synopsis: b"printf [-v var] format [arguments]" },
+    Topic { name: b"pushd", synopsis: b"pushd [-n] [+N | -N | dir]" },
+    Topic { name: b"pwd", synopsis: b"pwd [-LP]" },
+    Topic { name: b"read", synopsis: b"read [-Eers] [-a array] [-d delim] [-i text] [-n nchars] [-N nchars] [-p prompt] [-t timeout] [-u fd] [name ...]" },
+    Topic { name: b"readarray", synopsis: b"readarray [-d delim] [-n count] [-O origin] [-s count] [-t] [-u fd] [-C callback] [-c quantum] [array]" },
+    Topic { name: b"readonly", synopsis: b"readonly [-aAf] [name[=value] ...] or readonly -p" },
+    Topic { name: b"return", synopsis: b"return [n]" },
+    Topic { name: b"select", synopsis: b"select NAME [in WORDS ... ;] do COMMANDS; done" },
+    Topic { name: b"set", synopsis: b"set [-abefhkmnptuvxBCEHPT] [-o option-name] [--] [-] [arg ...]" },
+    Topic { name: b"shift", synopsis: b"shift [n]" },
+    Topic { name: b"shopt", synopsis: b"shopt [-pqsu] [-o] [optname ...]" },
+    Topic { name: b"source", synopsis: b"source [-p path] filename [arguments]" },
+    Topic { name: b"suspend", synopsis: b"suspend [-f]" },
+    Topic { name: b"test", synopsis: b"test [expr]" },
+    Topic { name: b"time", synopsis: b"time [-p] pipeline" },
+    Topic { name: b"times", synopsis: b"times" },
+    Topic { name: b"trap", synopsis: b"trap [-Plp] [[action] signal_spec ...]" },
+    Topic { name: b"true", synopsis: b"true" },
+    Topic { name: b"type", synopsis: b"type [-afptP] name [name ...]" },
+    Topic { name: b"typeset", synopsis: b"typeset [-aAfFgiIlnrtux] name[=value] ... or typeset -p [-aAfFilnrtux] [name ...]" },
+    Topic { name: b"ulimit", synopsis: b"ulimit [-SHabcdefiklmnpqrstuvxPRT] [limit]" },
+    Topic { name: b"umask", synopsis: b"umask [-p] [-S] [mode]" },
+    Topic { name: b"unalias", synopsis: b"unalias [-a] name [name ...]" },
+    Topic { name: b"unset", synopsis: b"unset [-f] [-v] [-n] [name ...]" },
+    Topic { name: b"until", synopsis: b"until COMMANDS; do COMMANDS-2; done" },
+    Topic { name: b"variables", synopsis: b"variables - Names and meanings of some shell variables" },
+    Topic { name: b"wait", synopsis: b"wait [-fn] [-p var] [id ...]" },
+    Topic { name: b"while", synopsis: b"while COMMANDS; do COMMANDS-2; done" },
+    Topic { name: b"{ ... }", synopsis: b"{ COMMANDS ; }" },
+]
+
+const LONG_HELP: [u8] = "Display information about builtin commands.\n\nDisplays brief summaries of builtin commands.  If PATTERN is\nspecified, gives detailed help on all commands matching PATTERN,\notherwise the list of help topics is printed.\n\nOptions:\n  -d\toutput short description for each topic\n  -m\tdisplay usage in pseudo-manpage format\n  -s\toutput only a short usage synopsis for each topic matching\n\t\tPATTERN\n\nArguments:\n  PATTERN\tPattern specifying a help topic\n\nExit Status:\nReturns success unless PATTERN is not found or an invalid option is given."
+/// The text before the table of `help` without a pattern.
+const TABLE_HEAD: [u8] = "These shell commands are defined internally.  Type `help' to see this list.\nType `help name' to find out more about the function `name'.\nUse `info bash' to find out more about the shell in general.\nUse `man -k' or `info' to find out more about commands not in this list.\n\nA star (*) next to a name means that the command is disabled.\n\n"
+
+const USAGE: [u8] = "help: usage: help [-dms] [pattern ...]"
+
+pub fn run(mut sh: shell.Shell, tree: shell.syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { shell.Error } {
+    let i: u64 = 1
+    let short = false
+    while i < argv.len() && argv[i].len() >= 2 && argv[i][0] == '-' {
+        if argv[i][..] == b"--" { i += 1; break }
+        for c in argv[i][1..] {
+            if shell.has_byte("dms", c) { continue }
+            sh.report(["help: -", [c][..], ": invalid option"])
+            sh.usage([USAGE])
+            return .Some(2)
+        }
+        if shell.has_any(argv[i][1..], "ds") { short = true }
+        i += 1
+    }
+    if i == argv.len() {
+        topic_table(mut sh)?
+        return .Some(0)
+    }
+    if shell.glob.special(argv[i], [], true) {
+        let names = shell.join(argv[i..], ", ")
+        sh.print(1, ["Shell commands matching keyword", if argv.len() - i > 1 { "s" } else { "" }, " `", names[..], "'\n\n"])?
+    }
+    let found = false
+    for pattern in argv[i..] { if show_topics(mut sh, pattern, short)? { found = true } }
+    if found { return .Some(0) }
+    let last = argv[argv.len() - 1][..]
+    sh.report(["help: no help topics match `", last, "'.  Try `help help' or `man -k ", last, "' or `info ", last, "'."])
+    .Some(1)
+}
+
+/// Prints the topics `pattern` names, or else those it begins. Returns whether there were any.
+priv fn show_topics(mut sh: shell.Shell, pattern: [u8], short: bool) -> bool needs { files.Host } fails { shell.Error } {
+    let compiled = shell.glob.compile(pattern, [], shell.glob.Mode { extglob: true })?
+    let found = false
+    for t in TOPICS {
+        if pattern != t.name && !shell.glob.matches(compiled, t.name, false) { continue }
+        show_topic(mut sh, t, short)?
+        found = true
+    }
+    if found { return true }
+    for t in TOPICS {
+        if !shell.starts(t.name, pattern) { continue }
+        show_topic(mut sh, t, short)?
+        found = true
+    }
+    found
+}
+
+priv fn show_topic(mut sh: shell.Shell, t: Topic, short: bool) needs { files.Host } fails { shell.Error } {
+    sh.print(1, [t.name, ": ", t.synopsis, "\n"])?
+    if short || t.name != b"help" { return }
+    let at: u64 = 0
+    while at <= LONG_HELP.len() {
+        let end = shell.find_or_end(LONG_HELP, at, '\n')
+        sh.print(1, ["    ", LONG_HELP[at..end], "\n"])?
+        at = end + 1
+    }
+}
+
+/// Prints each synopsis in two columns, with a star before a builtin that is off.
+priv fn topic_table(mut sh: shell.Shell) needs { files.Host } fails { shell.Error } {
+    let width: u64 = 80
+    if sh.scalar("COLUMNS") is .Some(v) {
+        if shell.parse_i64(shell.trim(v, " ")) is .Some(n) { if n > 0 && n <= 0x7fffffff { width = n.to_u64() } }
+    }
+    width = std.num.min(width / 2, 128)
+    if width <= 3 { width = 40 }
+    let wide = !sh.byte_locale()
+    let out = shell.concat([shell.VERSION_LINE, "\n", TABLE_HEAD])
+    let n = TOPICS.len()
+    let height = (n + 1) / 2
+    for row in 0..height {
+        let used = cell(sh, mut out, TOPICS[row], width, wide, false)
+        if row * 2 < n && row + height < n {
+            for _ in used..std.num.max(width, used) { out.push(' ') }
+            let _ = cell(sh, mut out, TOPICS[row + height], width, wide, true)
+        }
+        out.push('\n')
+    }
+    sh.write(1, out)?
+}
+
+/// Appends a synopsis, cut to the column with a `>` as bash's `dispcolumn` and `wdispcolumn` cut
+/// it. Returns the columns it counts for.
+priv fn cell(sh: shell.Shell, mut line: Vec<u8>, t: Topic, width: u64, wide: bool, second: bool) -> u64 {
+    line.push(if sh.is_disabled(t.name) { '*' } else { ' ' })
+    let doc = t.synopsis
+    if !wide {
+        let keep = if second { width - 3 } else { width - 2 }
+        if doc.len() + 1 < keep {
+            line.push_bytes(doc)
+            return doc.len() + 1
+        }
+        line.push_bytes(doc[..keep - 1])
+        line.push('>')
+        return keep + 1
+    }
+    let chars = std.num.min(doc.len(), width - 2)
+    if chars + 1 < width - 2 {
+        line.push_bytes(doc)
+        return doc.len() + 1
+    }
+    let cut = if second { chars - 1 } else { chars }
+    line.push_bytes(doc[..cut - 1])
+    line.push('>')
+    chars + 1
+}
+
+/// Answers `NAME --help` for a builtin that reads options: its synopsis and status 2.
+pub fn option(mut sh: shell.Shell, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { shell.Error } {
+    if argv.len() < 2 || argv[1][..] != b"--help" { return .None }
+    if shell.among(argv[0], [":", "[", "bind", "echo", "false", "test", "true"]) { return .None }
+    for t in TOPICS {
+        if t.name != argv[0][..] { continue }
+        sh.print(1, [t.name, ": ", t.synopsis, "\n"])?
+        return .Some(2)
+    }
+    .None
+}

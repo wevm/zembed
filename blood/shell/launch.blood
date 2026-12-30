@@ -1,0 +1,462 @@
+// Ports `launch` to `defaults` of src/shell/interp.zig at 6818f0cd: the arguments of `bash`, a shell
+// inside a shell, and the variables a shell starts with.
+namespace shell
+
+const MACHINE: [u8] = "aarch64-unknown-linux-gnu"
+pub const VERSION_LINE: [u8] = "GNU bash, version 5.3.9(1)-release (aarch64-unknown-linux-gnu)"
+const LICENSE_TEXT: [u8] = "\nCopyright (C) 2025 Free Software Foundation, Inc.\nLicense GPLv3+: GNU GPL version 3 or later <http://gnu.org/licenses/gpl.html>\n\nThis is free software; you are free to change and redistribute it.\nThere is NO WARRANTY, to the extent permitted by law.\n"
+const USAGE_TAIL: [u8] = " [GNU long option] [option] script-file ...\nGNU long options:\n\t--debug\n\t--debugger\n\t--dump-po-strings\n\t--dump-strings\n\t--help\n\t--init-file\n\t--login\n\t--noediting\n\t--noprofile\n\t--norc\n\t--posix\n\t--pretty-print\n\t--rcfile\n\t--restricted\n\t--verbose\n\t--version\nShell options:\n\t-ilrsD or -c command or -O shopt_option\t\t(invocation only)\n\t-abefhkmnptuvxBCEHPT or -o option\n"
+
+/// What the arguments of a shell ask for.
+pub struct Launch {
+    src: Vec<u8> = []
+    name: Vec<u8> = []
+    /// The arguments named the script, so `name` is not the shell's own.
+    named: bool = false
+    rest: Vec<Vec<u8>> = []
+    options: Options = Options {}
+    mode_c: bool = false
+    script: bool = false
+    rc: Option<Vec<u8>> = Option.None
+    /// The input the script is read from.
+    feed: Option<u32> = Option.None
+    /// The shell ends at once with this status.
+    failed: Option<u8> = Option.None
+}
+
+struct Flags {
+    command: Option<Vec<u8>> = Option.None
+    from_stdin: bool = false
+    norc: bool = false
+    rcfile: Option<Vec<u8>> = Option.None
+    help: bool = false
+    version: bool = false
+    dump: bool = false
+}
+
+/// The lines `--help` adds after the usage, between which the shell's name stands.
+const HELP_1: [u8] = "Type `"
+const HELP_2: [u8] = " -c \"help set\"' for more information about shell options.\nType `"
+const HELP_3: [u8] = " -c help' for more information about shell builtin commands.\nUse the `bashbug' command to report bugs.\n\nbash home page: <http://www.gnu.org/software/bash>\nGeneral help using GNU software: <http://www.gnu.org/gethelp/>\n"
+
+priv fn usage_text(name: [u8]) -> Vec<u8> { concat(["Usage:\t", name, " [GNU long option] [option] ...\n\t", name, USAGE_TAIL]) }
+
+priv fn Shell.bad_option(mut sh: Shell, arg: [u8]) needs { files.Host } fails { Error } {
+    let name = sh.env.arg0.clone()
+    sh.print(2, [name[..], ": ", arg, ": invalid option\n", usage_text(name)[..]])?
+}
+
+/// Reads the arguments of a shell. `None` means that they are wrong and it said so.
+pub fn Shell.read_launch(mut sh: Shell, args: [Vec<u8>]) -> Option<Launch> needs { files.Host } fails { Error } {
+    let saved = sh.env.options
+    sh.env.options = Options {}
+    let done = try sh.read_options(args)
+    sh.env.options = saved
+    done?
+}
+
+priv fn Shell.read_options(mut sh: Shell, args: [Vec<u8>]) -> Option<Launch> needs { files.Host } fails { Error } {
+    let i: u64 = 0
+    let f = Flags {}
+    let leading = true
+    while i < args.len() {
+        let arg = args[i][..]
+        if arg == b"--" || arg == b"-" { i += 1; break }
+        let long: [u8] = if arg.len() < 2 || arg[0] != '-' { "" } else if arg[1] == '-' { arg[2..] } else { arg[1..] }
+        if leading && (long == b"version" || long == b"help") {
+            if long[0] == 'h' { f.help = true } else { f.version = true }
+            i += 1
+            continue
+        }
+        let is_long = starts(arg, "--")
+        if leading && !is_long && (f.help || f.version) { return .Some(sh.usage_launch(f)?) }
+        leading = leading && is_long
+        let pair = arg == b"-O" || arg == b"+O"
+        if (pair || arg == b"-o" || arg == b"+o") && i + 1 >= args.len() {
+            sh.list_invocation(pair, arg[0] == '+')?
+            i += 1
+            continue
+        }
+        if pair {
+            if !shopt_known(args[i + 1]) {
+                sh.report([args[i + 1][..], ": invalid shell option name"])
+                return .None
+            }
+            sh.set_shopt(args[i + 1], arg[0] == '-')
+            i += 2
+            continue
+        }
+        if is_long {
+            if !sh.long_option(args, mut i, mut f)? { return .None }
+            i += 1
+            continue
+        }
+        if arg.len() < 2 || arg[0] != '-' && arg[0] != '+' { break }
+        if !sh.short_options(args, mut i, mut f)? { return .None }
+        i += 1
+    }
+    if f.help || f.version { return .Some(sh.usage_launch(f)?) }
+    if f.command is .Some(_) {
+        if i >= args.len() {
+            sh.report(["-c: option requires an argument"])
+            return .None
+        }
+        f.command = .Some(args[i].clone())
+        i += 1
+    }
+    let dump = f.dump
+    let l = sh.launch_rest(args[std.num.min(i, args.len())..], f)?
+    if dump { sh.dump_strings(l.src)? }
+    .Some(l)
+}
+
+/// `bash -D` prints each `$".."` of the script.
+priv fn Shell.dump_strings(mut sh: Shell, src: [u8]) needs { files.Host } fails { Error } {
+    let i: u64 = 0
+    while i < src.len() {
+        if src[i] == '\\' {
+            i += 1
+        } else if src[i] == '\'' {
+            i = find_or_end(src, i + 1, '\'')
+        } else if src[i] == '$' && i + 1 < src.len() && src[i + 1] == '"' {
+            let .Ok(end) = try syntax.skip_one(src, i.to_u32() + 1, false) else { return }
+            sh.print(1, [src[i + 1..end.to_u64()], "\n"])?
+            i = end.to_u64() - 1
+        }
+        i += 1
+    }
+}
+
+priv fn Shell.usage_launch(mut sh: Shell, f: Flags) -> Launch needs { files.Host } fails { Error } {
+    let name = sh.env.arg0.clone()
+    if f.version { sh.print(1, [VERSION_LINE, LICENSE_TEXT])? } else {
+        sh.print(1, ["GNU bash, version 5.3.9(1)-release-(", MACHINE, ")\n", usage_text(name)[..], HELP_1, name[..], HELP_2, name[..], HELP_3])?
+    }
+    sh.launch_rest([], Flags { command: .Some([]) })?
+}
+
+/// Reads a word of single-letter options at `i`. Returns false if one is wrong.
+priv fn Shell.short_options(mut sh: Shell, args: [Vec<u8>], mut i: u64, mut f: Flags) -> bool needs { files.Host } fails { Error } {
+    let arg = args[i][..]
+    let on = arg[0] == '-'
+    for c in arg[1..] {
+        match c {
+            'c' => f.command = .Some([])
+            's' => f.from_stdin = true
+            'i' => sh.env.options.interactive = true
+            'r' => sh.env.options.restricted = on
+            'l' => sh.set_shopt("login_shell", on)
+            'D' => { f.dump = true; sh.env.options.noexec = true }
+            'o' => {
+                i += 1
+                let option: [u8] = if i < args.len() { args[i][..] } else { "" }
+                if !sh.set_option(option, on) {
+                    sh.report([sh.env.arg0.clone()[..], ": ", option, ": invalid option name"])
+                    return false
+                }
+            }
+            _ => if !sh.set_flag(c, on) {
+                sh.bad_option([arg[0], c])?
+                return false
+            }
+        }
+    }
+    true
+}
+
+const LONG_OPTIONS: [[u8]; 14] = [
+    b"debugger", b"dump-po-strings", b"dump-strings", b"init-file", b"login", b"noediting", b"noprofile", b"norc", b"posix"
+    b"pretty-print", b"rcfile", b"restricted", b"verbose", b"debug"
+]
+
+priv fn Shell.long_option(mut sh: Shell, args: [Vec<u8>], mut i: u64, mut f: Flags) -> bool needs { files.Host } fails { Error } {
+    let long = args[i][2..]
+    if !among(long, LONG_OPTIONS) {
+        sh.bad_option(args[i])?
+        return false
+    }
+    if long == b"posix" { sh.env.options.posix = true }
+    if long == b"norc" { f.norc = true }
+    if long == b"login" { sh.set_shopt("login_shell", true) }
+    if long == b"rcfile" || long == b"init-file" {
+        if i + 1 >= args.len() {
+            sh.print(2, [sh.env.arg0.clone()[..], ": ", long, ": option requires an argument\n"])?
+            return false
+        }
+        i += 1
+        f.rcfile = .Some(args[i].clone())
+    }
+    true
+}
+
+/// Finds the script: the text of `-c`, the input, or a file.
+priv fn Shell.launch_rest(mut sh: Shell, args: [Vec<u8>], f: Flags) -> Launch needs { files.Host } fails { Error } {
+    let name = sh.env.arg0.clone()
+    if sh.env.options.monitor || sh.env.options.interactive {
+        sh.env.options.monitor = false
+        sh.print(2, [
+            name[..], ": cannot set terminal process group (-1): Inappropriate ioctl for device\n", name[..]
+            ": no job control in this shell\n"
+        ])?
+    }
+    let out = Launch { name: name.clone(), options: sh.env.options, mode_c: f.command is .Some(_) }
+    if out.options.interactive && !f.norc {
+        if f.rcfile is .Some(rc) { out.rc = .Some(rc.clone()) } else if sh.scalar("HOME") is .Some(home) {
+            out.rc = .Some(concat([home, "/.bashrc"]))
+        }
+    }
+    if f.command is .Some(text) {
+        out.src = text.clone()
+        if !args.is_empty() {
+            out.name = args[0].clone()
+            out.named = true
+            out.rest = args[1..].to_vec()
+        }
+        return out
+    }
+    if f.from_stdin || args.is_empty() {
+        out.rest = args.to_vec()
+        if sh.input() is .Some(i) {
+            out.src = sh.in_rest(i).to_vec()
+            out.feed = .Some(i)
+        }
+        return out
+    }
+    let path = args[0].clone()
+    out.name = path.clone()
+    out.named = true
+    out.rest = args[1..].to_vec()
+    out.script = true
+    if sh.is_dir(path) { return sh.bad_script(out, "Is a directory")? }
+    match try sh.read_path(path) {
+        .Ok(src) => out.src = src
+        .Err(e) => {
+            sh.print(2, [name[..], ": ", path[..], ": ", io_message(e), "\n"])?
+            out.failed = .Some(if out.options.errexit { 1 } else { 127 })
+            return out
+        }
+    }
+    let head = out.src[..std.num.min(out.src.len(), 80)]
+    if has_byte(head[..find_or_end(head, 0, '\n')], 0) { return sh.bad_script(out, "cannot execute binary file")? }
+    out
+}
+
+priv fn Shell.bad_script(mut sh: Shell, move l: Launch, why: [u8]) -> Launch needs { files.Host } fails { Error } {
+    sh.print(2, [l.name[..], ": ", l.name[..], ": ", why, "\n"])?
+    l.failed = .Some(126)
+    l
+}
+
+/// Sets up an interactive shell: its options, its prompts and its startup file.
+fn Shell.start_interactive(mut sh: Shell, l: Launch) needs { files.Host } fails { Error } {
+    if !l.options.interactive {
+        sh.env.vars.remove("PS1")
+        sh.env.vars.remove("PS2")
+        return
+    }
+    let at = sh.last_program()
+    sh.programs[at].prompts = !l.mode_c && !l.script
+    sh.programs[at].load_history = true
+    sh.env.options.history = true
+    sh.env.options.histexpand = true
+    sh.env.options.expand_aliases = true
+    if sh.env.vars.find("PS1") is .None { sh.set_var("PS1", b"\\s-\\v\\$ ".to_vec(), SetOptions {})? }
+    if !sh.env.options.vi { sh.env.options.emacs = true }
+    if sh.env.vars.find("HISTFILE") is .None {
+        let file: [u8] = if sh.env.options.posix { "/.sh_history" } else { "/.bash_history" }
+        sh.set_var("HISTFILE", concat([sh.scalar_or("HOME", "")[..], file]), SetOptions {})?
+    }
+    if l.rc is .Some(rc) {
+        let .Ok(text) = try sh.read_path(rc) else { return }
+        sh.push_program(text, .Source)?
+        let top = sh.last_program()
+        sh.programs[top].file = rc.clone()
+    }
+}
+
+/// Runs `bash args` in a subshell with a fresh env.
+fn Shell.nested_shell(mut sh: Shell, tree: syntax.Tree, invoked: [u8], args: [Vec<u8>]) needs { files.Host } fails { Error } {
+    let .Some(l) = sh.read_launch(args)? else {
+        return sh.finish(if !args.is_empty() && !args[0].is_empty() && args[0][0] == '-' { 2 } else { 127 })
+    }
+    if l.failed is .Some(status) { return sh.finish(status) }
+    if sh.top_exec() is .Some(x) {
+        let apart = (sh.env.options.monitor || l.mode_c && is_shell(invoked)) && sh.execs[x].called[..] != b"exec"
+        if apart {
+            let argv: Vec<Vec<u8>> = [invoked.to_vec()]
+            for arg in args { argv.push(arg.clone()) }
+            if sh.run_foreground(tree, sh.execs[x].cmd, argv)? { return sh.finish(0) }
+        }
+    }
+    if !l.named { l.name = match sh.exec_name { .Some(n) => n.clone(), .None => invoked.to_vec() } }
+    let level = sh.subshell + 1
+    let saved = sh.enter_subshell()
+    let exec = saved.exec
+    let pid = saved.pid
+    let ppid = saved.ppid
+    sh.subshells.push(Subshell { saved, fresh: true, level: .Some(level) })
+    sh.push(.Subshell, sh.subshells.len() - 1)?
+    sh.subshell = 0
+    // A shell that replaced itself keeps its number.
+    if exec {
+        sh.env.pid = pid
+        sh.env.ppid = ppid
+    }
+    sh.fresh_env(l)?
+    sh.status = 0
+    sh.push_program(l.src, .Main)?
+    sh.feed_program(l)
+    sh.start_interactive(l)?
+}
+
+/// Has the script read on from its input where the parser stands.
+fn Shell.feed_program(mut sh: Shell, l: Launch) {
+    let .Some(i) = l.feed else { return }
+    let at = sh.last_program()
+    sh.programs[at].feed = .Some(i)
+    sh.k.ins[i].feed = true
+    sh.programs[at].feed_base = std.num.min(sh.k.ins[i].pos, sh.in_data(i).len())
+}
+
+/// Replaces the env with that of a new process: what is exported, the open files and the limits.
+priv fn Shell.fresh_env(mut sh: Shell, l: Launch) needs { files.Host } fails { Error } {
+    let old = std.mem.replace(mut sh.env, Env.new())
+    // The slots of the old table decide the order in which Zig fills the new one.
+    for s in 0..old.vars.map.slots() {
+        let .Some(e) = old.vars.map.entry_at(s) else { continue }
+        let v = old.vars.at(e)
+        let name = old.vars.name(e)
+        if !v.attrs.exported || !(v.kind is .Scalar) || v.attrs.unset && !options_var(name) { continue }
+        let text = v.text.clone()
+        if options_var(name) {
+            let now = std.mem.replace(mut sh.env.options, old.options)
+            text = sh.options_value(name)
+            sh.env.options = now
+        }
+        sh.export_text(name, text)
+    }
+    let program = std.mem.take(mut sh.program)
+    if !program.is_empty() { sh.export_text("_", program) }
+    for s in 0..old.functions.slots() {
+        let .Some(e) = old.functions.entry_at(s) else { continue }
+        if old.functions.value(e).exported { let _ = sh.env.functions.put(old.functions.key(e), old.functions.value(e).to_owned()) }
+    }
+    let ignored = old.ignored
+    if old.tty_ignored { ignored |= 7u64 << 20 }
+    for n in 1u32..64 {
+        let bit = 1u64 << n.to_u64()
+        let ignores = match old.traps.at(n) { .Some(t) => t.is_empty(), .None => old.async_ignored & bit != 0 }
+        if ignores { ignored |= bit }
+    }
+    sh.env.cwd = old.cwd.clone()
+    sh.env.fds = old.fds.clone()
+    sh.env.options = l.options
+    sh.env.arg0 = l.name.clone()
+    sh.env.mode_c = l.mode_c
+    sh.env.script = l.script
+    sh.env.pid = old.pid
+    sh.env.ppid = old.ppid
+    sh.env.top = old.pid
+    sh.env.owner = old.pid
+    sh.env.ignored = ignored
+    sh.env.pgid = old.pgid
+    sh.env.open_files = old.open_files
+    sh.env.positional = l.rest.clone()
+    sh.defaults()?
+}
+
+fn Shell.export_text(mut sh: Shell, name: [u8], text: [u8]) {
+    let i = sh.env.vars.ensure(name)
+    sh.env.vars.map.entries[i].value.set_scalar(text)
+    sh.env.vars.map.entries[i].value.attrs.exported = true
+}
+
+/// Starts in the real path of the working directory, unless PWD names the same place.
+priv fn Shell.physical_start(mut sh: Shell) needs { files.Host } {
+    let .Some(found) = sh.real_path(sh.env.cwd.clone()) else { return }
+    let real = sh.logical(found)
+    let inherited = sh.scalar_or("PWD", "")
+    if !inherited.is_empty() && inherited[0] == '/' && sh.real_path(inherited) is .Some(p) && sh.logical(p)[..] == real[..] { return }
+    sh.env.cwd = real
+}
+
+priv fn Shell.default_text(mut sh: Shell, name: [u8], text: [u8]) {
+    if sh.env.vars.find(name) is .Some(_) { return }
+    let i = sh.env.vars.ensure(name)
+    sh.env.vars.map.entries[i].value.set_scalar(text)
+}
+
+/// Sets the variables a shell starts with.
+fn Shell.defaults(mut sh: Shell) needs { files.Host } fails { Error } {
+    let ppid = number(sh.env.ppid.to_i64())
+    sh.default_text("IFS", " \t\n")
+    sh.default_text("PS4", "+ ")
+    sh.default_text("OPTIND", "1")
+    sh.default_text("BASH_VERSION", "5.3.9(1)-release")
+    sh.default_text("PS2", "> ")
+    sh.default_text("HOSTNAME", "zembed")
+    sh.default_text("SHELL", "/bin/sh")
+    sh.default_text("BASH", "/work/bin/bash")
+    sh.default_text("OPTERR", "1")
+    sh.default_text("PPID", ppid)
+    sh.default_text("UID", "1000")
+    sh.default_text("EUID", "1000")
+    sh.default_text("COMP_WORDBREAKS", " \t\n\"'@><=;|&(:")
+    sh.default_text("MACHTYPE", MACHINE)
+    sh.default_text("HOSTTYPE", "aarch64")
+    sh.default_text("OSTYPE", "linux-gnu")
+    sh.default_text("PATH", "/usr/local/bin:/usr/local/sbin:/usr/bin:/usr/sbin:/bin:/sbin:.")
+    sh.default_text("TERM", "dumb")
+    sh.default_text("BASH_LOADABLES_PATH", "/usr/local/lib/bash:/usr/lib/bash:/opt/local/lib/bash:/usr/pkg/lib/bash:/opt/pkg/lib/bash:.")
+    for name in [b"UID"[..], b"EUID"[..], b"PPID"[..], b"OPTIND"[..]] {
+        let .Some(i) = sh.env.vars.find(name) else { continue }
+        sh.env.vars.map.entries[i].value.attrs.integer = true
+        sh.env.vars.map.entries[i].value.attrs.readonly = name != b"OPTIND"
+    }
+    sh.count_level()
+    sh.inherit_options()
+    let last = sh.env.vars.ensure("_")
+    if !sh.env.vars.at(last).attrs.exported { sh.env.vars.map.entries[last].value.set_scalar(sh.env.arg0.clone()) }
+    sh.physical_start()
+    sh.export_text("PWD", sh.env.cwd.clone())
+    let known: Option<Vec<u8>> = match sh.scalar("OLDPWD") { .Some(p) => Option.Some(p.to_vec()), .None => Option.None }
+    if !(known is .Some(p) && sh.is_dir(p)) {
+        let i = sh.env.vars.ensure("OLDPWD")
+        sh.env.vars.map.entries[i].value.set_scalar("")
+        sh.env.vars.map.entries[i].value.attrs.unset = true
+        sh.env.vars.map.entries[i].value.attrs.exported = true
+    }
+    let i = sh.env.vars.ensure("BASH_VERSINFO")
+    if sh.env.vars.at(i).kind is .Scalar {
+        let parts: [[u8]; 6] = ["5", "3", "9", "1", "release", MACHINE]
+        for k in 0..6 { sh.env.vars.map.entries[i].value.set_index(k.to_i64(), parts[k]) }
+        sh.env.vars.map.entries[i].value.attrs.readonly = true
+    }
+}
+
+/// SHLVL, and SECONDS, which counts from the start.
+priv fn Shell.count_level(mut sh: Shell) {
+    let text = sh.scalar_or("SHLVL", "0")
+    let level = std.num.max(parse_i64(trim(text, " ")) ?? 0, 0)
+    sh.export_text("SHLVL", number(level + 1))
+    if sh.env.vars.find("SECONDS") is .None {
+        let i = sh.env.vars.ensure("SECONDS")
+        sh.env.vars.map.entries[i].value.attrs.integer = true
+        sh.env.vars.map.entries[i].value.attrs.unset = true
+    }
+}
+
+/// Turns on the options that SHELLOPTS and BASHOPTS of the environment name.
+priv fn Shell.inherit_options(mut sh: Shell) {
+    for set in [true, false] {
+        let .Some(i) = sh.env.vars.find(if set { "SHELLOPTS" } else { "BASHOPTS" }) else { continue }
+        if !(sh.env.vars.at(i).kind is .Scalar) || !sh.env.vars.at(i).attrs.exported { continue }
+        let text = sh.env.vars.at(i).text.clone()
+        let at: u64 = 0
+        while at < text.len() {
+            let end = find_or_end(text, at, ':')
+            if end > at { if set { let _ = sh.set_option(text[at..end], true) } else { sh.set_shopt(text[at..end], true) } }
+            at = end + 1
+        }
+    }
+}

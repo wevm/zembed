@@ -1,0 +1,191 @@
+// Byte helpers that several modules share.
+namespace shell
+
+@inline
+pub fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+@inline
+pub fn is_alpha(c: u8) -> bool { (c | 0x20) >= 'a' && (c | 0x20) <= 'z' }
+@inline
+pub fn is_alnum(c: u8) -> bool { is_digit(c) || is_alpha(c) }
+/// A space, or one of tab to carriage return, as `std.ascii.isWhitespace` has it.
+@inline
+pub fn is_space(c: u8) -> bool { c == ' ' || c >= 9 && c <= 13 }
+@inline
+pub fn is_upper(c: u8) -> bool { c >= 'A' && c <= 'Z' }
+@inline
+pub fn is_lower(c: u8) -> bool { c >= 'a' && c <= 'z' }
+@inline
+pub fn to_lower(c: u8) -> u8 { if is_upper(c) { c + 32 } else { c } }
+@inline
+pub fn to_upper(c: u8) -> u8 { if is_lower(c) { c - 32 } else { c } }
+
+/// The value of digit `c` in bases up to 36.
+pub fn digit_value(c: u8) -> Option<u32> {
+    if is_digit(c) { return .Some((c - '0').to_u32()) }
+    if is_alpha(c) { return .Some(((c | 0x20) - 'a').to_u32() + 10) }
+    .None
+}
+
+/// The offset of `c` in `s` at or after `from`, or the length of `s`.
+@inline
+pub fn find_or_end(s: [u8], from: u64, c: u8) -> u64 {
+    if from >= s.len() { return s.len() }
+    std.bytes.find_byte(s, from, s.len(), c)
+}
+
+/// The offset of `c` in `s` at or after `from`.
+@inline
+pub fn index_from(s: [u8], from: u64, c: u8) -> Option<u64> {
+    let at = find_or_end(s, from, c)
+    if at == s.len() { .None } else { .Some(at) }
+}
+
+@inline
+pub fn index_of(s: [u8], c: u8) -> Option<u64> { index_from(s, 0, c) }
+
+/// The offset of `needle` in `s` at or after `from`.
+pub fn find_text(s: [u8], from: u64, needle: [u8]) -> Option<u64> {
+    if from + needle.len() > s.len() { return .None }
+    if needle.is_empty() { return .Some(from) }
+    let at = std.bytes.find(s, from, s.len(), needle)
+    if at == s.len() { .None } else { .Some(at) }
+}
+
+@inline
+pub fn has_byte(s: [u8], c: u8) -> bool {
+    for x in s { if x == c { return true } }
+    false
+}
+
+/// Whether any of `set` stands in `s`.
+pub fn has_any(s: [u8], set: [u8]) -> bool {
+    for x in s { if has_byte(set, x) { return true } }
+    false
+}
+
+/// Whether `names` holds `word`.
+pub fn among(word: [u8], names: [[u8]]) -> bool {
+    for n in names { if n == word { return true } }
+    false
+}
+
+pub fn count_lines(s: [u8]) -> u32 { std.bytes.count_byte(s, '\n').to_u32() }
+
+pub fn trim_left(s: [u8], set: [u8]) -> [u8] from { s } {
+    let i: u64 = 0
+    while i < s.len() && has_byte(set, s[i]) { i += 1 }
+    s[i..]
+}
+
+pub fn trim_right(s: [u8], set: [u8]) -> [u8] from { s } {
+    let n = s.len()
+    while n > 0 && has_byte(set, s[n - 1]) { n -= 1 }
+    s[..n]
+}
+
+pub fn trim(s: [u8], set: [u8]) -> [u8] from { s } { trim_left(trim_right(s, set), set) }
+
+/// Whether `s` is a variable's name.
+pub fn is_name(s: [u8]) -> bool {
+    if s.is_empty() || is_digit(s[0]) { return false }
+    for c in s { if c != '_' && !is_alnum(c) { return false } }
+    true
+}
+
+/// The bytes of span `t` of `s`.
+@inline
+pub fn part(s: [u8], t: shell.syntax.Text) -> [u8] from { s } { s[t.at.to_u64()..t.at.to_u64() + t.n.to_u64()] }
+
+/// Whether `s` begins with `head`.
+@inline
+pub fn starts(s: [u8], head: [u8]) -> bool { s.len() >= head.len() && s[..head.len()] == head }
+
+/// Whether `s` ends with `tail`.
+@inline
+pub fn ends(s: [u8], tail: [u8]) -> bool { s.len() >= tail.len() && s[s.len() - tail.len()..] == tail }
+
+/// The offset of the last `c` in `s`.
+pub fn last_index_of(s: [u8], c: u8) -> Option<u64> {
+    let i = s.len()
+    while i > 0 { i -= 1; if s[i] == c { return .Some(i) } }
+    .None
+}
+
+/// The name after the last slash of `path`.
+pub fn base_name(path: [u8]) -> [u8] from { path } {
+    if last_index_of(path, '/') is .Some(k) { path[k + 1..] } else { path }
+}
+
+/// A number as written: its sign and magnitude.
+@derive(Copy)
+struct Spelled { negative: bool, magnitude: u64 }
+
+/// The number `s` spells in `base`, as `std.fmt.parseInt` reads it: a sign, then digits with
+/// single or repeated `_` between them. `None` is a malformed number or one past 64 bits.
+priv fn spelled(s: [u8], base: u64) -> Option<Spelled> {
+    if s.is_empty() { return .None }
+    let digits: [u8] = if s[0] == '-' || s[0] == '+' { s[1..] } else { s }
+    if digits.is_empty() || digits[0] == '_' || digits[digits.len() - 1] == '_' { return .None }
+    let v: u64 = 0
+    for c in digits {
+        if c == '_' { continue }
+        let d = digit_value(c)?.to_u64()
+        if d >= base { return .None }
+        if v > (std.u64.MAX - d) / base { return .None }
+        v = v * base + d
+    }
+    .Some(Spelled { negative: s[0] == '-', magnitude: v })
+}
+
+pub fn parse_i64(s: [u8]) -> Option<i64> {
+    let v = spelled(s, 10)?
+    let top: u64 = 1 << 63
+    if v.negative && v.magnitude == top { return .Some(std.i64.MIN) }
+    if v.magnitude >= top { return .None }
+    .Some(if v.negative { 0 - v.magnitude.to_i64() } else { v.magnitude.to_i64() })
+}
+
+pub fn parse_u64(s: [u8]) -> Option<u64> { parse_u64_base(s, 10) }
+
+pub fn parse_u64_base(s: [u8], base: u64) -> Option<u64> {
+    let v = spelled(s, base)?
+    if v.negative && v.magnitude > 0 { .None } else { .Some(v.magnitude) }
+}
+
+pub fn parse_u32(s: [u8]) -> Option<u32> {
+    let v = parse_u64(s)?
+    if v > 0xffffffff { .None } else { .Some(v.to_u32()) }
+}
+
+/// The decimal digits of `n`.
+pub fn number(n: i64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_i64(n)
+    out
+}
+
+/// The parts joined.
+pub fn concat(parts: [[u8]]) -> Vec<u8> {
+    let n: u64 = 0
+    for p in parts { n += p.len() }
+    let out: Vec<u8> = Vec.with_capacity(n)
+    for p in parts { out.push_bytes(p) }
+    out
+}
+
+/// The items with `sep` between them.
+pub fn join(items: [Vec<u8>], sep: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..items.len() {
+        if i > 0 { out.push_bytes(sep) }
+        out.push_bytes(items[i][..])
+    }
+    out
+}
+
+/// Whether `a` sorts before `b` by bytes.
+pub fn less(a: [u8], b: [u8]) -> bool {
+    let n = std.num.min(a.len(), b.len())
+    for i in 0..n { if a[i] != b[i] { return a[i] < b[i] } }
+    a.len() < b.len()
+}

@@ -1,0 +1,6 @@
+// A stub of src/shell/copy.zig at 6818f0cd, which has yet to be ported.
+namespace shell.cmd.copy
+
+pub fn cp(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } { shell.not_ported(mut sh, argv)? }
+
+pub fn mv(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } { shell.not_ported(mut sh, argv)? }

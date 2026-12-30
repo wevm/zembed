@@ -1,0 +1,113 @@
+// Ports the builtins `cd` and `pwd` of src/shell/builtins.zig at 6818f0cd.
+namespace shell
+
+/// Moves the shell to `resolved`, a path of the volume.
+pub fn Shell.set_pwd(mut sh: Shell, resolved: [u8]) needs { files.Host } fails { Error } {
+    let dir = sh.logical(resolved)
+    let old = std.mem.replace(mut sh.env.cwd, dir.clone())
+    sh.env.phys = .None
+    sh.set_var("OLDPWD", old, SetOptions {})?
+    sh.set_var("PWD", dir, SetOptions {})?
+}
+
+/// Reads `-L` and `-P`. Returns the index of the first operand.
+priv fn Shell.link_options(mut sh: Shell, argv: [Vec<u8>], mut physical: bool, usage: [u8]) -> Option<u64> needs { files.Host } {
+    let l = sh.letters(argv, "LPe@", usage)?
+    for c in l.seen { if c == 'L' { physical = false } else if c == 'P' { physical = true } }
+    .Some(l.at)
+}
+
+/// Whether each `..` of `dir` follows a directory.
+priv fn Shell.dots_valid(mut sh: Shell, dir: [u8]) -> bool needs { files.Host } {
+    let at: u64 = 0
+    while find_text(dir, at, "..") is .Some(k) {
+        at = k + 2
+        let whole = k > 0 && dir[k - 1] == '/' && (at == dir.len() || dir[at] == '/')
+        if whole && !sh.is_dir(sh.resolve(dir[..k])) { return false }
+    }
+    true
+}
+
+pub fn Shell.builtin_cd(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { Error } {
+    if sh.env.options.restricted {
+        sh.fault("cd", ["restricted"])
+        return .Some(1)
+    }
+    let physical = sh.env.options.physical
+    let .Some(at) = sh.link_options(argv, mut physical, "[-L|[-P [-e]] [-@]] [dir]") else { return .Some(2) }
+    if at + 1 < argv.len() {
+        sh.fault("cd", ["too many arguments"])
+        return .Some(2)
+    }
+    let dash = at < argv.len() && argv[at][..] == b"-"
+    let dir = if at < argv.len() && !dash { argv[at].clone() } else {
+        let name: [u8] = if dash { "OLDPWD" } else { "HOME" }
+        match sh.scalar(name) {
+            .Some(d) => d.to_vec()
+            .None => {
+                sh.fault("cd", [name, " not set"])
+                return .Some(1)
+            }
+        }
+    }
+    if dir.is_empty() { return .Some(0) }
+    let shown = dash
+    if !dash && sh.cd_path(dir) is .Some(found) {
+        dir = found.dir
+        shown = found.shown
+    }
+    let full = sh.resolve(dir)
+    if !sh.is_dir(full) || !sh.dots_valid(dir) {
+        let there = sh.exists(full)
+        sh.fault("cd", [dir[..], ": ", if there { "Not a directory" } else { "No such file or directory" }])
+        return .Some(1)
+    }
+    let target = if physical { sh.real_path(dir) ?? full } else { full }
+    sh.set_pwd(target)?
+    if shown { sh.print(1, [sh.logical(target)[..], "\n"])? }
+    .Some(0)
+}
+
+/// A directory found through CDPATH, and whether `cd` prints it.
+struct CdFound { dir: Vec<u8>, shown: bool }
+
+priv fn Shell.cd_path(mut sh: Shell, dir: [u8]) -> Option<CdFound> needs { files.Host } {
+    let list = sh.scalar("CDPATH")?.to_vec()
+    let dots = dir == b"." || dir == b".." || starts(dir, "./") || starts(dir, "../")
+    if dir[0] == '/' || dots || list.is_empty() { return .None }
+    let at: u64 = 0
+    while at <= list.len() {
+        let end = find_or_end(list, at, ':')
+        let entry = list[at..end]
+        at = end + 1
+        let path = if entry.is_empty() { dir.to_vec() } else { concat([entry, "/", dir]) }
+        if sh.is_dir(sh.resolve(path)) { return .Some(CdFound { dir: path, shown: !entry.is_empty() && entry != b"." }) }
+    }
+    .None
+}
+
+pub fn Shell.builtin_pwd(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { Error } {
+    let physical = sh.env.options.physical
+    if sh.link_options(argv, mut physical, "[-LP]") is .None { return .Some(2) }
+    .Some(sh.print_pwd(physical)?)
+}
+
+priv fn Shell.print_pwd(mut sh: Shell, physical: bool) -> u8 needs { files.Host } fails { Error } {
+    let cwd = sh.env.cwd.clone()
+    if physical {
+        let .Some(p) = sh.real_path(".") else {
+            sh.write(2, "pwd: error retrieving current directory: getcwd: cannot access parent directories: No such file or directory\n")?
+            return 1
+        }
+        cwd = sh.logical(p)
+    }
+    sh.print(1, [cwd[..], "\n"])?
+    0
+}
+
+/// The program /bin/pwd, which reads the directory from the volume unless `-L` asks for `$PWD`.
+pub fn Shell.pwd_tool(mut sh: Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { Error } {
+    let physical = true
+    if sh.link_options(argv, mut physical, "[-LP]") is .None { return 2 }
+    sh.print_pwd(physical)?
+}

@@ -1,0 +1,252 @@
+// The search of src/shell/regex.zig at 6818f0cd: the leftmost longest match, with its groups.
+namespace shell.regex
+
+const MAX_STEPS: u64 = 1 << 20
+
+/// Threads in the order of their priority. Thread `k` has its slots at `k * slots` of `caps`,
+/// where -1 is unset.
+struct Threads { pcs: Vec<u32> = [], caps: Vec<i64> = [] }
+
+@derive(Copy)
+struct Pending { pc: u32, slot: u64 }
+
+/// A search. Each step moves the threads of `now` over one byte into `next`.
+struct Search {
+    slots: u64
+    now: Threads = Threads {}
+    next: Threads = Threads {}
+    /// The step in which an instruction last joined a list.
+    marks: Vec<u32>
+    step: u32 = 0
+    stack: Vec<Pending> = []
+    /// Slot sets that `add` works on. The first is the one of the thread it adds.
+    work: Vec<i64> = []
+    best: Vec<i64> = []
+    found: bool = false
+}
+
+priv fn is_word(c: u8) -> bool { shell.is_alnum(c) || c == '_' }
+
+priv fn edge_holds(s: [u8], pos: u64, edge: Edge) -> bool {
+    let before = pos > 0 && is_word(s[pos - 1])
+    let after = pos < s.len() && is_word(s[pos])
+    match edge {
+        .Both => before != after
+        .Neither => before == after
+        .Start => !before && after
+        .End => before && !after
+    }
+}
+
+/// Whether the assertion `op` holds at `pos`.
+priv fn Regex.holds(re: Regex, s: [u8], pos: u64, op: Op) -> bool {
+    match op {
+        .LineStart => pos == 0 || re.multiline && s[pos - 1] == '\n'
+        .LineEnd => pos == s.len() || re.multiline && s[pos] == '\n'
+        .Word(edge) => edge_holds(s, pos, edge)
+        _ => false
+    }
+}
+
+/// Adds the thread at `pc` with the slots `q.work` begins with, and all it reaches without a byte.
+priv fn Search.add(mut q: Search, re: Regex, pc: u32, s: [u8], pos: u64) {
+    let n = q.slots
+    q.work.truncate(n)
+    q.stack.clear()
+    q.stack.push(Pending { pc, slot: 0 })
+    while q.stack.try_pop() is .Some(t) {
+        if t.pc == DANGLING || q.marks[t.pc] == q.step { continue }
+        q.marks[t.pc] = q.step
+        let i = re.code[t.pc]
+        match i.op {
+            .Split => {
+                q.stack.push(Pending { pc: i.y, slot: t.slot })
+                q.stack.push(Pending { pc: i.x, slot: t.slot })
+            }
+            .Save(k) => {
+                let to = q.work.len() / n
+                for j in 0..n { q.work.push(q.work[t.slot * n + j]) }
+                if k.to_u64() < n { q.work[to * n + k.to_u64()] = pos.to_i64() }
+                q.stack.push(Pending { pc: i.x, slot: to })
+            }
+            .Set(_) | .Match | .Backref(_) => {
+                q.next.pcs.push(t.pc)
+                copy_slots(mut q.next.caps, q.work, t.slot * n, n)
+            }
+            _ => { if re.holds(s, pos, i.op) { q.stack.push(Pending { pc: i.x, slot: t.slot }) } }
+        }
+    }
+}
+
+/// Appends the `n` slots of a thread from `at`.
+priv fn copy_slots(mut to: Vec<i64>, from: [i64], at: u64, n: u64) { for j in at..at + n { to.push(from[j]) } }
+
+/// Starts a thread at `pos`.
+priv fn Search.seed(mut q: Search, re: Regex, s: [u8], pos: u64) {
+    q.work.clear()
+    for _ in 0..q.slots { q.work.push(-1) }
+    q.add(re, re.code.len().to_u32() - 1, s, pos)
+}
+
+/// Searches from `from`. With `exists`, ends at the first match, whose slots may not be the best.
+priv fn Search.run(mut q: Search, re: Regex, s: [u8], from: u64, exists: bool) {
+    let any = re.first.is_full()
+    let n = q.slots
+    let pos = from
+    q.step = 1
+    if any || pos < s.len() && re.first.has(s[pos]) { q.seed(re, s, pos) }
+    while true {
+        std.mem.swap(mut q.now, mut q.next)
+        q.step += 1
+        q.next.pcs.clear()
+        q.next.caps.clear()
+        for k in 0..q.now.pcs.len() {
+            let at = k * n
+            if q.found && q.now.caps[at] > q.best[0] { break }
+            let i = re.code[q.now.pcs[k]]
+            match i.op {
+                .Match => {
+                    let start = q.now.caps[at]
+                    if !q.found || start < q.best[0] || start == q.best[0] && q.now.caps[at + 1] > q.best[1] {
+                        q.best.clear()
+                        copy_slots(mut q.best, q.now.caps, at, n)
+                    }
+                    q.found = true
+                    if exists { return }
+                }
+                .Set(set) => {
+                    if pos < s.len() && re.sets[set].has(s[pos]) {
+                        q.work.clear()
+                        copy_slots(mut q.work, q.now.caps, at, n)
+                        q.add(re, i.x, s, pos + 1)
+                    }
+                }
+                _ => {}
+            }
+        }
+        if pos >= s.len() { return }
+        pos += 1
+        if !q.found {
+            if q.next.pcs.is_empty() && !any {
+                while pos < s.len() && !re.first.has(s[pos]) { pos += 1 }
+                if pos >= s.len() { return }
+            }
+            q.seed(re, s, pos)
+        }
+        if q.next.pcs.is_empty() && q.found { return }
+    }
+}
+
+struct Try { pc: u32, pos: u64, caps: Vec<i64> }
+
+/// The longest match at `start` of an expression with back references.
+priv fn Regex.backtrack(re: Regex, s: [u8], start: u64) -> Option<Vec<i64>> fails { shell.Error } {
+    let stack: Vec<Try> = []
+    stack.push(Try { pc: re.code.len().to_u32() - 1, pos: start, caps: Vec.filled((re.groups.to_u64() + 1) * 2, -1) })
+    let best: Option<Vec<i64>> = .None
+    for _ in 0..MAX_STEPS {
+        let .Some(f) = stack.try_pop() else { return best }
+        if f.pc == DANGLING { continue }
+        let i = re.code[f.pc]
+        match i.op {
+            .Split => {
+                stack.push(Try { pc: i.y, pos: f.pos, caps: f.caps.clone() })
+                stack.push(Try { pc: i.x, pos: f.pos, caps: f.caps })
+            }
+            .Save(k) => {
+                let caps = f.caps
+                if k.to_u64() < caps.len() { caps[k] = f.pos.to_i64() }
+                stack.push(Try { pc: i.x, pos: f.pos, caps })
+            }
+            .Set(set) => {
+                if f.pos < s.len() && re.sets[set].has(s[f.pos]) { stack.push(Try { pc: i.x, pos: f.pos + 1, caps: f.caps }) }
+            }
+            .Backref(n) => {
+                let lo = f.caps[n * 2]
+                let hi = f.caps[n * 2 + 1]
+                if lo < 0 || hi < lo { continue }
+                let text = s[lo.to_u64()..hi.to_u64()]
+                if shell.starts(s[f.pos..], text) { stack.push(Try { pc: i.x, pos: f.pos + text.len(), caps: f.caps }) }
+            }
+            .Match => {
+                let longer = match best { .Some(b) => f.caps[1] > b[1], .None => true }
+                if longer { best = .Some(f.caps) }
+            }
+            _ => { if re.holds(s, f.pos, i.op) { stack.push(Try { pc: i.x, pos: f.pos, caps: f.caps }) } }
+        }
+    }
+    fail .Limit
+}
+
+/// Where a run of single bytes matches first.
+priv fn Regex.linear_start(re: Regex, s: [u8], from: u64) -> Option<u64> {
+    let n = re.linear.len()
+    if s.len() < n { return .None }
+    let last = s.len() - n
+    let start = from
+    while start <= last {
+        if !re.prefix.is_empty() {
+            start = shell.find_text(s, start, re.prefix)?
+            if start > last { return .None }
+        }
+        let hit = true
+        for i in 0..n { if !re.sets[re.linear[i]].has(s[start + i]) { hit = false; break } }
+        if hit { return .Some(start) }
+        start += 1
+    }
+    .None
+}
+
+/// The slots of a run of single bytes that matches at `start`.
+priv fn Regex.linear_slots(re: Regex, start: u64) -> Vec<i64> {
+    let caps: Vec<i64> = Vec.filled((re.groups.to_u64() + 1) * 2, -1)
+    let pos = start
+    let pc = re.code.len().to_u32() - 1
+    for _ in 0..re.code.len() {
+        let i = re.code[pc]
+        match i.op {
+            .Save(k) => caps[k] = pos.to_i64()
+            .Set(_) => pos += 1
+            .Split => {}
+            _ => break
+        }
+        pc = i.x
+    }
+    caps
+}
+
+priv fn spans(caps: [i64]) -> Vec<Option<Span>> {
+    let out: Vec<Option<Span>> = Vec.with_capacity(caps.len() / 2)
+    for k in 0..caps.len() / 2 {
+        let lo = caps[k * 2]
+        let hi = caps[k * 2 + 1]
+        out.push(if lo < 0 || hi < 0 { .None } else { .Some(Span { start: lo.to_u64(), end: hi.to_u64() }) })
+    }
+    out
+}
+
+/// The leftmost longest match at or after `from`: the span of the whole and of each group.
+pub fn Regex.search(re: Regex, s: [u8], from: u64) -> Option<Vec<Option<Span>>> fails { shell.Error } {
+    if !re.linear.is_empty() {
+        let .Some(start) = re.linear_start(s, from) else { return .None }
+        return .Some(spans(re.linear_slots(start)))
+    }
+    if !re.required.is_empty() && shell.find_text(s, from, re.required) is .None { return .None }
+    if re.backrefs {
+        for start in from..s.len() + 1 { if re.backtrack(s, start)? is .Some(caps) { return .Some(spans(caps)) } }
+        return .None
+    }
+    let q = Search { slots: (re.groups.to_u64() + 1) * 2, marks: Vec.filled(re.code.len(), 0) }
+    q.run(re, s, from, false)
+    if q.found { .Some(spans(q.best)) } else { .None }
+}
+
+/// Whether the expression matches anywhere at or after `from`.
+pub fn Regex.matches(re: Regex, s: [u8], from: u64) -> bool fails { shell.Error } {
+    if re.backrefs { return re.search(s, from)? is .Some(_) }
+    if !re.linear.is_empty() { return re.linear_start(s, from) is .Some(_) }
+    if !re.required.is_empty() && shell.find_text(s, from, re.required) is .None { return false }
+    let q = Search { slots: 2, marks: Vec.filled(re.code.len(), 0) }
+    q.run(re, s, from, true)
+    q.found
+}

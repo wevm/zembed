@@ -1,0 +1,190 @@
+// Ports src/shell/dirstack.zig at 6818f0cd: `pushd`, `popd` and `dirs`. `Env.dirs` holds the
+// directories below the working directory, the nearest last.
+namespace shell.cmd.dirstack
+
+priv fn usage(mut sh: shell.Shell, name: [u8]) -> u8 needs { files.Host } {
+    let text: [u8] = if name == b"pushd" { "pushd [-n] [+N | -N | dir]" } else if name == b"popd" { "popd [-n] [+N | -N]" } else {
+        "dirs [-clpv] [+N] [-N]"
+    }
+    sh.usage([name, ": usage: ", text])
+    2
+}
+
+priv fn bad_number(mut sh: shell.Shell, name: [u8], word: [u8]) -> u8 needs { files.Host } {
+    sh.fault(name, [word, ": invalid number"])
+    usage(mut sh, name)
+}
+
+priv fn out_of_range(mut sh: shell.Shell, name: [u8], word: [u8]) -> u8 needs { files.Host } {
+    if sh.env.dirs.is_empty() { sh.fault(name, ["directory stack empty"]) } else {
+        sh.fault(name, [word, ": directory stack index out of range"])
+    }
+    1
+}
+
+/// Changes to a directory. Returns false after a message.
+priv fn change(mut sh: shell.Shell, name: [u8], dir: [u8]) -> bool needs { files.Host } fails { shell.Error } {
+    let full = sh.resolve(dir)
+    if !sh.is_dir(full) {
+        sh.fault(name, [dir, ": No such file or directory"])
+        return false
+    }
+    sh.set_pwd(full)?
+    true
+}
+
+/// Turns the stack until entry `n` is on top.
+priv fn rotate(mut sh: shell.Shell, n: u64, cd: bool) -> u8 needs { files.Host } fails { shell.Error } {
+    let held = sh.env.cwd.clone()
+    for _ in 0..n {
+        let .Some(top) = sh.env.dirs.try_pop() else { break }
+        sh.env.dirs.insert(0, held) ?? ()
+        held = top
+    }
+    if !cd { return 0 }
+    if !change(mut sh, "pushd", held)? { return 1 }
+    print(mut sh, View {})?
+    0
+}
+
+pub fn pushd(mut sh: shell.Shell, tree: shell.syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { shell.Error } {
+    let i: u64 = if argv.len() > 1 && argv[1][..] == b"--" { 2 } else { 1 }
+    let skipped = i > 1
+    if i == argv.len() { return .Some(swap(mut sh)?) }
+    let cd = true
+    let turn: Option<u64> = .None
+    while !skipped && i < argv.len() {
+        let w = argv[i][..]
+        if w == b"-" || w.is_empty() || w[0] != '-' && w[0] != '+' { break }
+        i += 1
+        if w == b"-n" { cd = false; continue }
+        if w == b"--" { break }
+        let .Some(v) = shell.parse_i64(w[1..]) else { return .Some(bad_number(mut sh, "pushd", w)) }
+        let size = sh.env.dirs.len().to_i64()
+        let n = if w[0] == '-' { size - v } else { v }
+        if n < 0 || n > size { return .Some(out_of_range(mut sh, "pushd", w)) }
+        turn = .Some(n.to_u64())
+    }
+    if turn is .Some(n) { return .Some(rotate(mut sh, n, cd)?) }
+    if i >= argv.len() { return .Some(0) }
+    if cd && i + 1 < argv.len() {
+        sh.fault("pushd", ["too many arguments"])
+        return .Some(1)
+    }
+    let saved = if cd { sh.env.cwd.clone() } else { argv[i].clone() }
+    if cd && !change(mut sh, "pushd", argv[i])? { return .Some(1) }
+    sh.env.dirs.push(saved)
+    print(mut sh, View {})?
+    .Some(0)
+}
+
+/// Exchanges the working directory with the top of the stack.
+priv fn swap(mut sh: shell.Shell) -> u8 needs { files.Host } fails { shell.Error } {
+    if sh.env.dirs.is_empty() {
+        sh.fault("pushd", ["no other directory"])
+        return 1
+    }
+    let top = sh.env.dirs.len() - 1
+    let target = std.mem.replace(mut sh.env.dirs[top], sh.env.cwd.clone())
+    if !change(mut sh, "pushd", target)? { return 1 }
+    print(mut sh, View {})?
+    0
+}
+
+pub fn popd(mut sh: shell.Shell, tree: shell.syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { shell.Error } {
+    let cd = true
+    let which: i64 = 0
+    let plus = true
+    let word: Vec<u8> = []
+    for w in argv[1..] {
+        if w[..] == b"-n" { cd = false; continue }
+        if w[..] == b"--" || w.is_empty() { break }
+        if w[0] != '+' && w[0] != '-' {
+            sh.fault("popd", [w[..], ": invalid argument"])
+            return .Some(usage(mut sh, "popd"))
+        }
+        let .Some(v) = shell.parse_i64(w[1..]) else { return .Some(bad_number(mut sh, "popd", w)) }
+        which = v
+        plus = w[0] == '+'
+        word = w.clone()
+    }
+    let size = sh.env.dirs.len().to_i64()
+    if which > size || which < -size || size == 0 && which == 0 { return .Some(out_of_range(mut sh, "popd", word)) }
+    if plus && which == 0 || !plus && which == size {
+        let top = sh.env.dirs[sh.env.dirs.len() - 1].clone()
+        if cd && !change(mut sh, "popd", top)? { return .Some(1) }
+        let _ = sh.env.dirs.try_pop()
+    } else {
+        let at = if plus { size - which } else { which }
+        if at < 0 || at > size { return .Some(out_of_range(mut sh, "popd", word)) }
+        let _ = try sh.env.dirs.remove(at.to_u64())
+    }
+    print(mut sh, View {})?
+    .Some(0)
+}
+
+@derive(Copy)
+struct View { long: bool = false, lines: bool = false, numbered: bool = false }
+
+/// A directory as shown: below the home directory with `~`, unless `long`.
+priv fn shown(sh: shell.Shell, dir: [u8], long: bool) -> Vec<u8> {
+    if !long && sh.scalar("HOME") is .Some(home) {
+        if !home.is_empty() && shell.starts(dir, home) && (dir.len() == home.len() || dir[home.len()] == '/') {
+            return shell.concat(["~", dir[home.len()..]])
+        }
+    }
+    dir.to_vec()
+}
+
+priv fn push_index(mut out: Vec<u8>, n: u64) {
+    shell.push_padded(mut out, n.to_i64(), 2, ' ')
+    out.push_str("  ")
+}
+
+priv fn print(mut sh: shell.Shell, view: View) needs { files.Host } fails { shell.Error } {
+    let out: Vec<u8> = []
+    let count = sh.env.dirs.len()
+    for k in 0..count + 1 {
+        if k > 0 { out.push(if view.numbered || view.lines { '\n' } else { ' ' }) }
+        if view.numbered { push_index(mut out, k) }
+        out.push_bytes(shown(sh, if k == 0 { sh.env.cwd[..] } else { sh.env.dirs[count - k][..] }, view.long))
+    }
+    out.push('\n')
+    sh.write(1, out)?
+}
+
+pub fn dirs(mut sh: shell.Shell, tree: shell.syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { shell.Error } {
+    let view = View {}
+    let clear = false
+    let size = sh.env.dirs.len()
+    // The entry to print, or one past the end if there is none of that number.
+    let pick: Option<u64> = .None
+    let word: Vec<u8> = []
+    for w in argv[1..] {
+        if w[..] == b"-l" { view.long = true } else if w[..] == b"-c" { clear = true } else if w[..] == b"-v" { view.numbered = true } else if w[..] == b"-p" {
+            view.lines = true
+        } else if w[..] == b"--" { break } else if !w.is_empty() && (w[0] == '+' || w[0] == '-') {
+            let .Some(n) = shell.parse_i64(w[1..]) else { return .Some(bad_number(mut sh, "dirs", w)) }
+            pick = .Some(if n < 0 || n > size.to_i64() { size + 1 } else if w[0] == '+' { n.to_u64() } else { size - n.to_u64() })
+            word = w[1..].to_vec()
+        } else {
+            sh.fault("dirs", [w[..], ": invalid option"])
+            return .Some(usage(mut sh, "dirs"))
+        }
+    }
+    if clear {
+        sh.env.dirs.clear()
+        return .Some(0)
+    }
+    let .Some(at) = pick else {
+        print(mut sh, view)?
+        return .Some(0)
+    }
+    if at > size { return .Some(out_of_range(mut sh, "dirs", word)) }
+    let out: Vec<u8> = []
+    if view.numbered { push_index(mut out, at) }
+    out.push_bytes(shown(sh, if at == 0 { sh.env.cwd[..] } else { sh.env.dirs[size - at][..] }, view.long))
+    out.push('\n')
+    sh.write(1, out)?
+    .Some(0)
+}

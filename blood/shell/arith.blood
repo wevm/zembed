@@ -1,0 +1,673 @@
+// Ports src/shell/arith.zig at 6818f0cd: shell arithmetic. bash 5.3 Reference Manual, section 6.5.
+//
+// An expression compiles to instructions for a stack machine, and a variable whose value is itself
+// an expression runs in a frame of the same machine, so neither nests on Blood's stack. Values are
+// 64-bit and wrap. The shell keeps the code of recent expressions, which a loop evaluates again.
+namespace shell
+
+/// The deepest chain of variables whose values are expressions.
+const MAX_NESTING: u64 = 1024
+const MAX_CODE: u64 = 1 << 16
+const MAX_STEPS: u64 = 1 << 24
+/// The slots of the code cache, which an expression's hash picks.
+const CACHE_SLOTS: u64 = 64
+
+const OPERATORS: [[u8]; 37] = [
+    "<<=", ">>=", "**", "++", "--", "<<", ">>", "<=", ">=", "==", "!=", "&&", "||", "*=", "/=",
+    "%=", "+=", "-=", "&=", "^=", "|=", "+", "-", "*", "/", "%", "<", ">", "&", "^",
+    "|", "!", "~", "?", ":", "=", ","
+]
+/// The precedence of each operator of `OPERATORS`, or 0 for one that is not binary. 2, 3 and 14
+/// group to the right.
+const PRECEDENCE: [u8; 37] = [
+    2, 2, 14, 0, 0, 11, 11, 10, 10, 9, 9, 5, 4, 2, 2,
+    2, 2, 2, 2, 2, 2, 12, 12, 13, 13, 13, 10, 10, 8, 7,
+    6, 0, 0, 3, 0, 2, 1
+]
+
+const OPERAND_EXPECTED: str = "arithmetic syntax error: operand expected"
+const IN_EXPRESSION: str = "arithmetic syntax error in expression"
+const INVALID_OPERATOR: str = "arithmetic syntax error: invalid arithmetic operator"
+const NOT_VARIABLE: str = "attempted assignment to non-variable"
+const COLON_EXPECTED: str = "`:' expected for conditional expression"
+
+/// What an error reports.
+pub struct ArithFailure { message: Vec<u8> = [], token: Vec<u8> = [], expr: Vec<u8> = [] }
+
+@derive(Copy)
+enum Bin { Add, Sub, Mul, Div, Rem, Less, More, And, Or, Xor, Comma, Pow, Shl, Shr, LessEq, MoreEq, Same, Differs }
+
+@derive(Copy)
+enum ArithOp {
+    Push
+    /// Loads the variable `name`, or the one the top slot names.
+    Load
+    LoadTop
+    Ref
+    /// An element by the index on the stack, and one by the key `arg`.
+    LoadIndex
+    LoadKey
+    RefIndex
+    RefKey
+    Expand
+    Negate
+    Plus
+    Not
+    BitNot
+    /// `++` and `--`: the step, and whether the old value is the result.
+    PreStep
+    PostStep
+    Binary(Bin)
+    Assign(Option<Bin>)
+    Jump
+    JumpFalse
+    AndTest
+    OrTest
+    ToBool
+}
+
+@derive(Copy)
+struct ArithInst { op: ArithOp, value: i64 = 0, name: syntax.Text = syntax.Text {}, arg: syntax.Text = syntax.Text {}, at: u32 = 0 }
+
+/// The code of the expression `text`. Its spans are in `text`.
+@derive(std.Default)
+pub struct ArithCode { text: Vec<u8> = [], insts: Vec<ArithInst> = [] }
+
+/// The code of recent expressions. A slot is empty while its code runs.
+pub struct ArithCache { slots: Vec<ArithCode> = [] }
+
+@derive(Copy)
+enum ElementKey { None, Index(i64), Text(syntax.Text) }
+
+@derive(Copy)
+struct ArithSlot { value: i64, name: syntax.Text = syntax.Text {}, key: ElementKey = .None }
+
+@derive(Copy)
+enum ArithKind { Number, Name, Op, Open, Close, End }
+
+/// A token. `op` indexes `OPERATORS`, or is `UNKNOWN`.
+@derive(Copy)
+struct ArithToken { kind: ArithKind, text: syntax.Text, op: u8 = 255 }
+const UNKNOWN: u8 = 255
+
+/// The value of a digit string, or `None` if it is malformed.
+priv fn arith_number(text: [u8]) -> Option<i64> {
+    if text.is_empty() { return .None }
+    if index_of(text, '#') is .Some(hash) {
+        let base = parse_u32(text[..hash])?
+        if base < 2 || base > 64 || text[0] == '0' || hash + 1 >= text.len() { return .None }
+        return arith_digits(text[hash + 1..], base.to_i64())
+    }
+    if text.len() > 2 && text[0] == '0' && text[1] | 0x20 == 'x' { return arith_digits(text[2..], 16) }
+    if text.len() > 1 && text[0] == '0' { return arith_digits(text[1..], 8) }
+    arith_digits(text, 10)
+}
+
+priv fn arith_digits(text: [u8], base: i64) -> Option<i64> {
+    if text.is_empty() { return .None }
+    let out: i64 = 0
+    for c in text {
+        let d: i64 = if is_digit(c) {
+            (c - '0').to_i64()
+        } else if is_lower(c) {
+            (c - 'a').to_i64() + 10
+        } else if is_upper(c) {
+            (c - 'A').to_i64() + if base <= 36 { 10 } else { 36 }
+        } else if c == '@' {
+            62
+        } else if c == '_' {
+            63
+        } else {
+            return .None
+        }
+        if d >= base { return .None }
+        out = out.wrapping_mul(base).wrapping_add(d)
+    }
+    .Some(out)
+}
+
+/// The value of `text` if it is a plain number or blank. This path compiles nothing.
+pub fn arith_literal(text: [u8]) -> Option<i64> {
+    let t = trim(text, " \t\n")
+    if t.is_empty() { return .Some(0) }
+    let signed = t[0] == '-' || t[0] == '+'
+    let body: [u8] = if signed { t[1..] } else { t }
+    for c in body { if !is_digit(c) { return .None } }
+    let v = arith_number(body)?
+    .Some(if t[0] == '-' { v.wrapping_neg() } else { v })
+}
+
+priv fn arith_token(src: [u8], mut i: u64) -> ArithToken {
+    while i < src.len() && is_space(src[i]) { i += 1 }
+    let at = i
+    if at >= src.len() { return ArithToken { kind: .End, text: span(at, at) } }
+    let c = src[at]
+    if is_digit(c) {
+        while i < src.len() && (is_alnum(src[i]) || src[i] == '_' || src[i] == '#' || src[i] == '@') { i += 1 }
+        return ArithToken { kind: .Number, text: span(at, i) }
+    }
+    if is_alpha(c) || c == '_' {
+        while i < src.len() && (is_alnum(src[i]) || src[i] == '_') { i += 1 }
+        return ArithToken { kind: .Name, text: span(at, i) }
+    }
+    if c == '(' || c == ')' {
+        i += 1
+        return ArithToken { kind: if c == '(' { .Open } else { .Close }, text: span(at, i) }
+    }
+    for k in 0..OPERATORS.len() {
+        if starts(src[at..], OPERATORS[k]) {
+            i += OPERATORS[k].len()
+            return ArithToken { kind: .Op, text: span(at, i), op: k.to_u8() }
+        }
+    }
+    i += 1
+    ArithToken { kind: .Op, text: span(at, i) }
+}
+
+@inline
+priv fn span(from: u64, to: u64) -> syntax.Text { syntax.Text { at: from.to_u32(), n: (to - from).to_u32() } }
+
+@derive(Copy)
+enum PendingKind { Binary, Unary, Open, Bracket, Question, Colon, AndOp, OrOp, Assign }
+
+/// An operator that waits for its right side. `patch` is the jump it fills in.
+@derive(Copy)
+struct PendingOp {
+    kind: PendingKind
+    op: u8 = 255
+    prec: u8 = 0
+    patch: u64 = 0
+    name: syntax.Text = syntax.Text {}
+    at: u32 = 0
+}
+
+struct ArithCompiler { i: u64 = 0, last: u64 = 0, code: Vec<ArithInst> = [], ops: Vec<PendingOp> = [], operand: bool = true }
+
+priv fn Shell.arith_fail(mut sh: Shell, expr: [u8], message: [u8], at: u64) -> shell.Error {
+    sh.arith_failure = ArithFailure { message: message.to_vec(), token: expr[std.num.min(at, expr.len())..].to_vec(), expr: expr.to_vec() }
+    .Arith
+}
+
+priv fn ArithCompiler.emit(mut c: ArithCompiler, inst: ArithInst) fails { Error } {
+    if c.code.len() >= MAX_CODE { fail .Limit }
+    c.code.push(inst)
+}
+
+priv fn Shell.arith_compile(mut sh: Shell, src: [u8]) -> Vec<ArithInst> fails { Error } {
+    let c = ArithCompiler {}
+    for _ in 0..src.len() + 2 {
+        let tok = arith_token(src, mut c.i)
+        if c.operand {
+            if sh.arith_operand(src, mut c, tok)? { continue }
+            if tok.kind is .End {
+                if c.code.is_empty() && c.ops.is_empty() { return c.code }
+                fail sh.arith_fail(src, OPERAND_EXPECTED, c.last)
+            }
+            fail sh.arith_fail(src, OPERAND_EXPECTED, tok.text.at.to_u64())
+        }
+        if tok.kind is .End {
+            sh.arith_drain(src, mut c, 0)?
+            return c.code
+        }
+        sh.arith_operator(src, mut c, tok)?
+        c.last = tok.text.at.to_u64()
+    }
+    fail .Limit
+}
+
+/// Compiles a token where an operand stands, or returns false if it cannot start one.
+priv fn Shell.arith_operand(mut sh: Shell, src: [u8], mut c: ArithCompiler, tok: ArithToken) -> bool fails { Error } {
+    let at = tok.text.at
+    if !(tok.kind is .End) { c.last = at.to_u64() }
+    match tok.kind {
+        .Number => {
+            let text = part(src, tok.text)
+            let .Some(value) = arith_number(text) else {
+                sh.arith_failure = ArithFailure {
+                    message: number_error(text).to_vec(), token: text.to_vec(), expr: src[..at.to_u64() + text.len()].to_vec()
+                }
+                fail .Arith
+            }
+            c.emit(ArithInst { op: .Push, value, at })?
+            c.operand = false
+            true
+        }
+        .Name => {
+            c.operand = sh.arith_name(src, mut c, tok)?
+            true
+        }
+        .Open => {
+            c.ops.push(PendingOp { kind: .Open, at })
+            true
+        }
+        .Op => {
+            // `++`, `--`, `+`, `-`, `!` and `~`.
+            let op = tok.op
+            if op != 3 && op != 4 && op != 21 && op != 22 && op != 31 && op != 32 { return false }
+            c.ops.push(PendingOp { kind: .Unary, op, prec: 15, at })
+            true
+        }
+        _ => false
+    }
+}
+
+/// Compiles a variable or an element, and returns whether an operand still follows.
+priv fn Shell.arith_name(mut sh: Shell, src: [u8], mut c: ArithCompiler, tok: ArithToken) -> bool fails { Error } {
+    let name = tok.text
+    let at = name.at
+    if c.i >= src.len() || src[c.i] != '[' {
+        c.emit(ArithInst { op: .Load, name, at })?
+        return false
+    }
+    let close = close_bracket(src, c.i)
+    if sh.is_assoc(part(src, name)) {
+        let .Some(end) = close else { fail sh.arith_fail(src, INVALID_OPERATOR, c.i) }
+        let from = c.i + 1
+        let to = end
+        while from < to && (src[from] == ' ' || src[from] == '\t') { from += 1 }
+        while to > from && (src[to - 1] == ' ' || src[to - 1] == '\t') { to -= 1 }
+        c.i = end + 1
+        c.emit(ArithInst { op: .LoadKey, name, arg: span(from, to), at })?
+        return false
+    }
+    if close is .Some(end) {
+        if has_any(src[c.i + 1..end], "$`") {
+            let arg = span(c.i + 1, end)
+            c.i = end + 1
+            c.emit(ArithInst { op: .Expand, arg, at })?
+            c.emit(ArithInst { op: .LoadIndex, name, at })?
+            return false
+        }
+    }
+    c.i += 1
+    c.ops.push(PendingOp { kind: .Bracket, name, at })
+    let k = c.i
+    while k < src.len() && (src[k] == ' ' || src[k] == '\t') { k += 1 }
+    if k > c.i && k < src.len() && src[k] == ']' {
+        c.emit(ArithInst { op: .Push, at: c.i.to_u32() })?
+        c.i = k
+        return false
+    }
+    true
+}
+
+priv fn Shell.arith_operator(mut sh: Shell, src: [u8], mut c: ArithCompiler, tok: ArithToken) fails { Error } {
+    let at = tok.text.at.to_u64()
+    match tok.kind {
+        .Close => return sh.arith_close(src, mut c, true, at)?
+        .Op => {}
+        _ => fail sh.arith_fail(src, IN_EXPRESSION, at)
+    }
+    let op = tok.op
+    if op == UNKNOWN {
+        if src[at] == ']' { return sh.arith_close(src, mut c, false, at)? }
+        fail sh.arith_fail(src, INVALID_OPERATOR, at)
+    }
+    if op == 3 || op == 4 {
+        sh.arith_target(src, mut c, at)?
+        c.emit(ArithInst { op: .LoadTop, at: at.to_u32() })?
+        c.emit(ArithInst { op: .PostStep, value: if op == 3 { 1 } else { -1 }, at: at.to_u32() })?
+        return
+    }
+    if OPERATORS[op] == b":" {
+        c.operand = true
+        return sh.arith_colon(src, mut c, at)?
+    }
+    let prec = PRECEDENCE[op]
+    if prec == 0 { fail sh.arith_fail(src, INVALID_OPERATOR, at) }
+    let right = prec == 2 || prec == 3 || prec == 14
+    // An error points past the operator.
+    let rhs = c.i.to_u32()
+    sh.arith_drain(src, mut c, if right { prec + 1 } else { prec })?
+    c.operand = true
+    if prec == 2 {
+        sh.arith_target(src, mut c, at)?
+        if OPERATORS[op] != b"=" { c.emit(ArithInst { op: .LoadTop, at: at.to_u32() })? }
+        c.ops.push(PendingOp { kind: .Assign, op, prec: 2, at: rhs })
+        return
+    }
+    if prec == 4 || prec == 5 {
+        c.emit(ArithInst { op: if prec == 5 { .AndTest } else { .OrTest } })?
+        c.ops.push(PendingOp { kind: if prec == 5 { .AndOp } else { .OrOp }, prec, patch: c.code.len() - 1 })
+        return
+    }
+    if prec == 3 {
+        c.emit(ArithInst { op: .JumpFalse })?
+        c.ops.push(PendingOp { kind: .Question, prec: 3, patch: c.code.len() - 1, at: at.to_u32() })
+        return
+    }
+    c.ops.push(PendingOp { kind: .Binary, op, prec, at: rhs })
+}
+
+/// Turns the load before an assignment into a reference.
+priv fn Shell.arith_target(mut sh: Shell, src: [u8], mut c: ArithCompiler, at: u64) fails { Error } {
+    let n = c.code.len()
+    let bad = n == 0
+    for inst in c.code { if (inst.op is .Jump | .JumpFalse) && inst.value == n.to_i64() { bad = true } }
+    if bad { fail sh.arith_fail(src, NOT_VARIABLE, at) }
+    let op: ArithOp = match c.code[n - 1].op {
+        .Load => .Ref
+        .LoadIndex => .RefIndex
+        .LoadKey => .RefKey
+        _ => fail sh.arith_fail(src, NOT_VARIABLE, at)
+    }
+    c.code[n - 1].op = op
+}
+
+priv fn Shell.arith_colon(mut sh: Shell, src: [u8], mut c: ArithCompiler, at: u64) fails { Error } {
+    while !c.ops.is_empty() {
+        let k = c.ops[c.ops.len() - 1].kind
+        if k is .Question | .Open | .Bracket { break }
+        sh.arith_reduce(src, mut c)?
+    }
+    let n = c.ops.len()
+    if n == 0 || !(c.ops[n - 1].kind is .Question) { fail sh.arith_fail(src, IN_EXPRESSION, at) }
+    c.emit(ArithInst { op: .Jump })?
+    c.code[c.ops[n - 1].patch].value = c.code.len().to_i64()
+    c.ops[n - 1].kind = .Colon
+    c.ops[n - 1].patch = c.code.len() - 1
+}
+
+/// Ends the group a `)` or a `]` closes.
+priv fn Shell.arith_close(mut sh: Shell, src: [u8], mut c: ArithCompiler, round: bool, at: u64) fails { Error } {
+    while !c.ops.is_empty() {
+        if c.ops[c.ops.len() - 1].kind is .Open | .Bracket { break }
+        sh.arith_reduce(src, mut c)?
+    }
+    let .Some(open) = c.ops.try_pop() else { fail sh.arith_fail(src, INVALID_OPERATOR, at) }
+    if (open.kind is .Open) != round { fail sh.arith_fail(src, INVALID_OPERATOR, at) }
+    if !round { c.emit(ArithInst { op: .LoadIndex, name: open.name, at: open.at })? }
+}
+
+/// Emits the pending operators that bind at least as tightly as `prec`.
+priv fn Shell.arith_drain(mut sh: Shell, src: [u8], mut c: ArithCompiler, prec: u8) fails { Error } {
+    while !c.ops.is_empty() {
+        let top = c.ops[c.ops.len() - 1]
+        match top.kind {
+            .Open => { if prec == 0 { fail sh.arith_fail(src, "missing `)'", c.last) }; return }
+            .Bracket => { if prec == 0 { fail sh.arith_fail(src, INVALID_OPERATOR, top.at.to_u64()) }; return }
+            .Question => { if prec == 0 { fail sh.arith_fail(src, COLON_EXPECTED, c.last) }; return }
+            _ => {}
+        }
+        if top.prec < prec { return }
+        sh.arith_reduce(src, mut c)?
+    }
+}
+
+priv fn Shell.arith_reduce(mut sh: Shell, src: [u8], mut c: ArithCompiler) fails { Error } {
+    let .Some(top) = c.ops.try_pop() else { return }
+    let here = c.code.len().to_i64()
+    let at = top.at
+    match top.kind {
+        .Binary => c.emit(ArithInst { op: .Binary(binary_of(OPERATORS[top.op])), at })?
+        .Assign => {
+            let text = OPERATORS[top.op]
+            let op: Option<Bin> = if text.len() == 1 { .None } else { .Some(binary_of(text[..text.len() - 1])) }
+            c.emit(ArithInst { op: .Assign(op), at })?
+        }
+        .Unary => {
+            if top.op == 3 || top.op == 4 {
+                sh.arith_target(src, mut c, at.to_u64())?
+                c.emit(ArithInst { op: .LoadTop, at })?
+                c.emit(ArithInst { op: .PreStep, value: if top.op == 3 { 1 } else { -1 }, at })?
+                return
+            }
+            let op: ArithOp = if top.op == 22 { .Negate } else if top.op == 21 { .Plus } else if top.op == 31 { .Not } else { .BitNot }
+            c.emit(ArithInst { op, at })?
+        }
+        .AndOp | .OrOp => {
+            c.emit(ArithInst { op: .ToBool })?
+            c.code[top.patch].value = here + 1
+        }
+        .Colon => c.code[top.patch].value = here
+        .Question => fail sh.arith_fail(src, COLON_EXPECTED, at.to_u64())
+        .Open | .Bracket => assert false
+    }
+}
+
+priv fn binary_of(text: [u8]) -> Bin {
+    if text == b"**" { return .Pow }
+    if text == b"<<" { return .Shl }
+    if text == b">>" { return .Shr }
+    if text == b"<=" { return .LessEq }
+    if text == b">=" { return .MoreEq }
+    if text == b"==" { return .Same }
+    if text == b"!=" { return .Differs }
+    assert text.len() == 1
+    match text[0] {
+        '+' => .Add
+        '-' => .Sub
+        '*' => .Mul
+        '/' => .Div
+        '%' => .Rem
+        '<' => .Less
+        '>' => .More
+        '&' => .And
+        '|' => .Or
+        '^' => .Xor
+        _ => .Comma
+    }
+}
+
+priv fn number_error(text: [u8]) -> [u8] {
+    let .Some(hash) = index_of(text, '#') else { return "value too great for base" }
+    if hash + 1 == text.len() { return "invalid integer constant" }
+    let octal = hash > 1 && text[0] == '0'
+    let read = parse_u64_base(text[..hash], if octal { 8 } else { 10 })
+    if read is .Some(base) && base <= 0xffffffff {
+        if base == 0 { return "invalid number" }
+        if base < 2 || base > 64 { return "invalid arithmetic base" }
+        return "value too great for base"
+    }
+    if octal { "value too great for base" } else { "invalid arithmetic base" }
+}
+
+priv fn close_bracket(src: [u8], open: u64) -> Option<u64> {
+    let depth: u64 = 0
+    for i in open..src.len() {
+        if src[i] == '[' { depth += 1 }
+        if src[i] == ']' {
+            depth -= 1
+            if depth == 0 { return .Some(i) }
+        }
+    }
+    .None
+}
+
+/// The run of one expression. `slot` is the cache slot its code returns to.
+struct ArithFrame { code: ArithCode, pc: u64 = 0, base: u64, slot: u64 }
+
+priv fn Shell.arith_frame(mut sh: Shell, text: [u8], base: u64) -> ArithFrame fails { Error } {
+    let slot = wyhash.hash(text, 0) % CACHE_SLOTS
+    if sh.arith_cache.slots.is_empty() {
+        for _ in 0..CACHE_SLOTS { sh.arith_cache.slots.push(ArithCode {}) }
+    }
+    if !text.is_empty() && sh.arith_cache.slots[slot].text[..] == text {
+        return ArithFrame { code: std.mem.take(mut sh.arith_cache.slots[slot]), base, slot }
+    }
+    ArithFrame { code: ArithCode { insts: sh.arith_compile(text)?, text: text.to_vec() }, base, slot }
+}
+
+/// Keeps the code of a finished run. What a subscript compiles to depends on the variable's kind.
+priv fn Shell.arith_keep(mut sh: Shell, move f: ArithFrame) {
+    if f.code.insts.is_empty() || has_byte(f.code.text, '[') { return }
+    sh.arith_cache.slots[f.slot] = f.code
+}
+
+/// Evaluates `expr`. A `.Arith` failure leaves its text in `arith_failure`.
+pub fn Shell.arith_eval(mut sh: Shell, expr: [u8]) -> i64 needs { files.Host } fails { Error } {
+    if arith_literal(expr) is .Some(v) { return v }
+    let stack: Vec<ArithSlot> = []
+    let frames: Vec<ArithFrame> = [sh.arith_frame(expr, 0)?]
+    for _ in 0..MAX_STEPS {
+        let top = frames.len() - 1
+        let pc = frames[top].pc
+        if pc >= frames[top].code.insts.len() {
+            let base = frames[top].base
+            let value = if stack.len() > base { stack[stack.len() - 1].value } else { 0 }
+            stack.truncate(base)
+            if frames.try_pop() is .Some(f) { sh.arith_keep(f) }
+            if frames.is_empty() { return value }
+            stack.push(ArithSlot { value })
+            continue
+        }
+        frames[top].pc = pc + 1
+        sh.arith_step(mut stack, mut frames, frames[top].code.insts[pc])?
+    }
+    fail .Limit
+}
+
+@inline
+priv fn arith_pop(mut stack: Vec<ArithSlot>) -> ArithSlot { stack.try_pop() ?? ArithSlot { value: 0 } }
+
+/// Pushes the value of variable `name`, which may be an expression that runs first.
+priv fn Shell.arith_load(mut sh: Shell, mut stack: Vec<ArithSlot>, mut frames: Vec<ArithFrame>, name: syntax.Text, key: ElementKey, at: u32) needs { files.Host } fails { Error } {
+    let top = frames.len() - 1
+    if key is .None {
+        if sh.plain_number(part(frames[top].code.text, name)) is .Some(value) {
+            stack.push(ArithSlot { value })
+            return
+        }
+    }
+    let found = sh.arith_get(part(frames[top].code.text, name), element_key(frames[top].code.text, key))?
+    let .Some(text) = found else {
+        stack.push(ArithSlot { value: 0 })
+        return
+    }
+    sh.arith_nest(mut stack, mut frames, text, at)?
+}
+
+/// The key of an element as text, without its quotes.
+priv fn element_key(text: [u8], key: ElementKey) -> Option<Vec<u8>> {
+    match key {
+        .None => .None
+        .Index(i) => .Some(number(i))
+        .Text(t) => {
+            let out: Vec<u8> = []
+            syntax.unquote(part(text, t), mut out)
+            .Some(out)
+        }
+    }
+}
+
+priv fn Shell.arith_nest(mut sh: Shell, mut stack: Vec<ArithSlot>, mut frames: Vec<ArithFrame>, text: [u8], at: u32) fails { Error } {
+    if arith_literal(text) is .Some(value) {
+        stack.push(ArithSlot { value })
+        return
+    }
+    if frames.len() >= MAX_NESTING {
+        fail sh.arith_fail(frames[frames.len() - 1].code.text, "expression recursion level exceeded", at.to_u64())
+    }
+    frames.push(sh.arith_frame(text, stack.len())?)
+}
+
+priv fn Shell.arith_store(mut sh: Shell, code: [u8], target: ArithSlot, value: i64) needs { files.Host } fails { Error } {
+    sh.arith_set(part(code, target.name), element_key(code, target.key), value)?
+}
+
+priv fn Shell.arith_step(mut sh: Shell, mut stack: Vec<ArithSlot>, mut frames: Vec<ArithFrame>, inst: ArithInst) needs { files.Host } fails { Error } {
+    let top = frames.len() - 1
+    match inst.op {
+        .Push => stack.push(ArithSlot { value: inst.value })
+        .Load => sh.arith_load(mut stack, mut frames, inst.name, .None, inst.at)?
+        .LoadTop => {
+            let target = stack[stack.len() - 1]
+            sh.arith_load(mut stack, mut frames, target.name, target.key, inst.at)?
+        }
+        .Ref => stack.push(ArithSlot { value: 0, name: inst.name })
+        .Expand => {
+            let text = sh.arith_expand(part(frames[top].code.text, inst.arg))?
+            sh.arith_nest(mut stack, mut frames, text, inst.at)?
+        }
+        .LoadIndex => {
+            let key = ElementKey.Index(arith_pop(mut stack).value)
+            sh.arith_load(mut stack, mut frames, inst.name, key, inst.at)?
+        }
+        .LoadKey => sh.arith_load(mut stack, mut frames, inst.name, .Text(inst.arg), inst.at)?
+        .RefIndex => {
+            let key = ElementKey.Index(arith_pop(mut stack).value)
+            stack.push(ArithSlot { value: 0, name: inst.name, key })
+        }
+        .RefKey => stack.push(ArithSlot { value: 0, name: inst.name, key: .Text(inst.arg) })
+        .Negate => { let v = arith_pop(mut stack).value; stack.push(ArithSlot { value: v.wrapping_neg() }) }
+        .Plus => { let v = arith_pop(mut stack).value; stack.push(ArithSlot { value: v }) }
+        .Not => { let v = arith_pop(mut stack).value; stack.push(ArithSlot { value: truth(v == 0) }) }
+        .BitNot => { let v = arith_pop(mut stack).value; stack.push(ArithSlot { value: ~v }) }
+        .PreStep | .PostStep => {
+            let old = arith_pop(mut stack).value
+            let target = arith_pop(mut stack)
+            let value = old.wrapping_add(inst.value)
+            sh.arith_store(frames[top].code.text, target, value)?
+            stack.push(ArithSlot { value: if inst.op is .PostStep { old } else { value } })
+        }
+        .Binary(op) => {
+            let b = arith_pop(mut stack).value
+            let a = arith_pop(mut stack).value
+            stack.push(ArithSlot { value: sh.arith_binary(frames[top].code.text, op, inst.at, a, b)? })
+        }
+        .Assign(op) => {
+            let value = arith_pop(mut stack).value
+            if op is .Some(o) {
+                let old = arith_pop(mut stack).value
+                value = sh.arith_binary(frames[top].code.text, o, inst.at, old, value)?
+            }
+            let target = arith_pop(mut stack)
+            sh.arith_store(frames[top].code.text, target, value)?
+            stack.push(ArithSlot { value })
+        }
+        .Jump => frames[top].pc = inst.value.to_u64()
+        .JumpFalse => { if arith_pop(mut stack).value == 0 { frames[top].pc = inst.value.to_u64() } }
+        .AndTest | .OrTest => {
+            let v = arith_pop(mut stack).value
+            if (v != 0) == (inst.op is .OrTest) {
+                stack.push(ArithSlot { value: truth(v != 0) })
+                frames[top].pc = inst.value.to_u64()
+            }
+        }
+        .ToBool => { let v = arith_pop(mut stack).value; stack.push(ArithSlot { value: truth(v != 0) }) }
+    }
+}
+
+@inline
+priv fn truth(b: bool) -> i64 { if b { 1 } else { 0 } }
+
+priv fn Shell.arith_binary(mut sh: Shell, expr: [u8], op: Bin, at: u32, a: i64, b: i64) -> i64 fails { Error } {
+    match op {
+        .Add => a.wrapping_add(b)
+        .Sub => a.wrapping_sub(b)
+        .Mul => a.wrapping_mul(b)
+        .Div | .Rem => {
+            if b == 0 {
+                let i = at.to_u64()
+                while i < expr.len() && is_space(expr[i]) { i += 1 }
+                fail sh.arith_fail(expr, "division by 0", i)
+            }
+            if b == -1 { return if op is .Div { a.wrapping_neg() } else { 0 } }
+            if op is .Div { a / b } else { a % b }
+        }
+        .Less => truth(a < b)
+        .More => truth(a > b)
+        .And => a & b
+        .Or => a | b
+        .Xor => a ^ b
+        .Comma => b
+        .Pow => {
+            if b < 0 { fail sh.arith_fail(expr, "exponent less than 0", at.to_u64()) }
+            let r: i64 = 1
+            let base = a
+            let e = b
+            while e > 0 {
+                if e & 1 == 1 { r = r.wrapping_mul(base) }
+                base = base.wrapping_mul(base)
+                e = e >> 1
+            }
+            r
+        }
+        .Shl => a << (b & 63)
+        .Shr => a >> (b & 63)
+        .LessEq => truth(a <= b)
+        .MoreEq => truth(a >= b)
+        .Same => truth(a == b)
+        .Differs => truth(a != b)
+    }
+}
