@@ -5993,17 +5993,18 @@ test "sessions: bounds reports and reports a host hook's cancellation" {
     defer session.deinit();
     var diag = sdk.Diagnostics.init(gpa);
     defer diag.deinit();
-    // A report past the library's 16 MiB after a wait stops the turn at the output limit.
-    const big = "try { await tools.none() } catch {} for (let i = 0; i < 5; i++) text('x'.repeat(4 << 20))";
+    // A report writes each of these characters as six bytes. Past the library's 16 MiB after a wait it
+    // stops the turn at the output limit.
+    const big = "try { await tools.none() } catch {} for (let i = 0; i < 3; i++) text('\\x01'.repeat(1 << 20))";
     try expectExecError(error.Limited, session.exec(big, .{ .diagnostics = &diag }));
     try expectEqual(sdk.Limit.output_bytes, diag.limit.?);
     // The first report of a turn stops at the same limit.
     var first = try box.js.session.create(.{});
     defer first.deinit();
-    const oversized = first.exec("for (let i = 0; i < 5; i++) text('x'.repeat(4 << 20))", .{ .diagnostics = &diag });
+    const oversized = first.exec("for (let i = 0; i < 3; i++) text('\\x01'.repeat(1 << 20))", .{ .diagnostics = &diag });
     try expectExecError(error.Limited, oversized);
     try expectEqual(sdk.Limit.output_bytes, diag.limit.?);
-    try expectError(error.ReportLimit, box.js.spawn("for (let i = 0; i < 5; i++) text('x'.repeat(4 << 20))", .{}));
+    try expectError(error.ReportLimit, box.js.spawn("for (let i = 0; i < 3; i++) text('\\x01'.repeat(1 << 20))", .{}));
     var cancel = try Runtime.create(gpa, io, .{ .tools = &.{sdk.javascript(.{ .on_event = Refuse.hook })} });
     defer cancel.deinit();
     var refused = try cancel.js.session.create(.{});

@@ -219,11 +219,19 @@ pub const Cell = struct {
         return core.checkCell(Error, @call(.auto, call, .{inner.job} ++ args));
     }
 
+    // Whether the call waits for a backend's late answer, which the library reads from its own
+    // table when the cell asks for the file again.
+    fn loads(cell: *Cell, id: u32) bool {
+        for (cell.state().pending) |call| if (call.id == id) return std.mem.eql(u8, call.tool, "fs.load");
+        return false;
+    }
+
     /// Settles one call with a JSON value. A timer needs only its id.
     pub fn resolve(cell: *Cell, answer: Resolution) Error!void {
         // The library reads an empty value as null.
         if (answer.value.len == 0) return error.InvalidJson;
         const now = answer.now orelse std.math.nan(f64);
+        if (cell.loads(answer.id)) try cell.inner.shared.reload();
         return cell.step(c.zembed_job_resolve, .{ answer.id, core.str(answer.value), now });
     }
 
