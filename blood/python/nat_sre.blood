@@ -1,7 +1,217 @@
-// Will port src/python/nat_sre.zig at 540b43a6.
+// Ports src/python/nat_sre.zig at 540b43a6.
+//
+// The natives behind `lib/_sre.py`: packing a compiled pattern's code, running the engine of
+// `python.sre` over a `str` or a bytes-like subject, and the case functions the `re` compiler
+// asks of `_sre`. A packed pattern is a bytes object of little-endian `u32` words, the group
+// count first and the code after it. A match returns a tuple of small ints:
+// `(start, end, lastindex, start1, end1, ...)` with -1 for a group that did not take part.
 namespace python.nat_sre
+
+/// The most groups a pattern may hold.
+const MAX_GROUPS: i64 = 1 << 16
+
+priv fn int_arg(mut vm: python.Vm, v: python.Value) -> i64 fails { python.Error } {
+    if !python.num.is_int(vm, v) { fail vm.type_error(b"an integer is required") }
+    let .Some(n) = python.num.to_i64(vm, v) else {
+        fail vm.raise_msg(.OverflowError, b"Python int too large to convert to C ssize_t")
+    }
+    n
+}
+
+/// `sre_pack(code, groups)`: the code words as a packed pattern.
+priv fn sre_pack(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"sre_pack", 2, 2)?
+    let .Some(words) = python.coll.fast_items(vm, a.at(vm, 0))? else {
+        fail vm.type_error(b"code must be a list")
+    }
+    let groups = int_arg(mut vm, a.at(vm, 1))?
+    if groups < 0 || groups >= MAX_GROUPS { fail vm.raise_msg(.RuntimeError, b"invalid SRE code") }
+    let out = python.seq.new_bytes_len(mut vm, (words.n.to_u64() + 1) * 4)?
+    let data = vm.heap.data(out.as_ref())
+    vm.heap.write_u32(data, 0, groups.to_u32())
+    for i in 0..words.n {
+        let w = vm.heap.at(words, i)
+        if !python.num.is_int(vm, w) { fail vm.type_error(b"an integer is required") }
+        let v = python.num.to_i64(vm, w).unwrap_or(std.i64.MAX)
+        if v < 0 { fail vm.raise_msg(.OverflowError, b"can't convert negative value to unsigned int") }
+        if v > 0xffff_ffff { fail vm.raise_msg(.OverflowError, b"regular expression code size limit exceeded") }
+        vm.heap.write_u32(data, i + 1, v.to_u32())
+    }
+    out
+}
+
+/// A packed pattern read back: its group count and the place of its code.
+@derive(Copy)
+struct Packed { groups: u32, code: python.Span }
+
+priv fn unpack(mut vm: python.Vm, v: python.Value) -> Packed fails { python.Error } {
+    let data = if python.nat_bin.kind_of(vm, v) == .Some(.Bytes) { vm.heap.data(v.as_ref()) } else { python.NO_BYTES }
+    if data.n < 4 || data.n % 4 != 0 { fail vm.type_error(b"expected a packed pattern") }
+    let groups = vm.heap.read_u32(data, 0)
+    assert groups.to_i64() < MAX_GROUPS
+    Packed { groups, code: data.from(4) }
+}
+
+/// A subject: bytes, or text that is ASCII, by its place in the heap, or other text decoded into
+/// code points.
+enum Subject { Narrow(python.Span), Wide(Vec<u32>) }
+
+priv fn Subject.len(s: Subject) -> u32 {
+    match s {
+        .Narrow(b) => b.n,
+        .Wide(w) => w.len().to_u32(),
+    }
+}
+
+priv fn subject_of(mut vm: python.Vm, v: python.Value) -> Subject fails { python.Error } {
+    if python.text.is_str(vm, v) {
+        let s = python.text.slice(vm, v)
+        let chars = python.text.len(vm, v)
+        if chars == s.n { return .Narrow(s) }
+        let bytes = vm.heap.view(s)
+        let wide: Vec<u32> = Vec.with_capacity(chars.to_u64())
+        let i: u64 = 0
+        while i < bytes.len() { wide.push(python.text.next_cp(bytes, mut i)) }
+        return .Wide(wide)
+    }
+    if python.nat_bin.is_bytes(vm, v) {
+        let inner = python.ops.unbox(vm, v)
+        let kind = python.nat_bin.kind_of(vm, inner)
+        if kind == .Some(.Bytes) || kind == .Some(.Bytearray) { return .Narrow(python.seq.bytes_of(vm, v)) }
+    }
+    let shown = vm.heap.view(python.object.type_name(vm, v))
+    let message = python.cat([b"expected string or bytes-like object, got '", shown, b"'"])
+    fail vm.type_error(message)
+}
+
+priv fn pos_arg(mut vm: python.Vm, v: python.Value, n: u32) -> u32 fails { python.Error } {
+    let x = int_arg(mut vm, v)?
+    std.num.min(std.num.max(x, 0), n.to_i64()).to_u32()
+}
+
+/// The result tuple of a successful match.
+priv fn result(mut vm: python.Vm, st: python.sre.State, groups: u32) -> python.Value fails { python.Error } {
+    let size = 3 + 2 * groups
+    let t = vm.heap.alloc_values(.Tuple, vm.class(.Tuple), size, python.NONE)?
+    let at = vm.heap.values(t)
+    vm.heap.put(at, 0, python.int(st.start.to_i64()))
+    vm.heap.put(at, 1, python.int(st.pos.to_i64()))
+    vm.heap.put(at, 2, python.int(st.lastindex.to_i64()))
+    for g in 1..groups + 1 {
+        let (from, to): (i64, i64) = match st.group(g) {
+            .Some((i, j)) => (i.to_i64(), j.to_i64()),
+            .None => (-1, -1),
+        }
+        vm.heap.put(at, 1 + 2 * g, python.int(from))
+        vm.heap.put(at, 2 + 2 * g, python.int(to))
+    }
+    python.ref(t)
+}
+
+/// The modes of `sre_exec`. Any other value matches at the start, as `MATCH` does.
+const FULLMATCH: i64 = 1
+const SEARCH: i64 = 2
+
+/// What a run asks of the engine besides the pattern and the subject.
+@derive(Copy)
+struct Ask { start: u32, end: u32, mode: i64, must_advance: bool }
+
+/// Runs the engine once with the machine's fuel. `.None` is a match that did not succeed.
+priv fn run(mut vm: python.Vm, p: Packed, subject: Subject, ask: Ask, mut st: python.sre.State) -> bool fails { python.Error } {
+    st.fuel = vm.fuel
+    let code = python.sre.Code { bytes: vm.heap.view(p.code) }
+    let found = match subject {
+        .Narrow(s) => try exec(code, vm.heap.view(s), ask, mut st),
+        .Wide(w) => try exec(code, w[..], ask, mut st),
+    }
+    vm.fuel = st.fuel
+    match found {
+        .Ok(b) => b,
+        .Err(.Stack) => fail vm.raise_msg(.MemoryError, b""),
+        .Err(.Fuel) => {
+            // The engine left no fuel, so this charge reports the limit as any other does.
+            vm.charge(1)?
+            false
+        },
+    }
+}
+
+@inline
+priv fn exec<T: python.sre.Unit>(
+    code: python.sre.Code, s: [T], ask: Ask, mut st: python.sre.State,
+) -> bool fails { python.sre.Stop } {
+    let request = python.sre.Request {
+        code, s, start: ask.start, end: ask.end, match_all: ask.mode == FULLMATCH, must_advance: ask.must_advance,
+    }
+    if ask.mode == SEARCH { request.search(mut st)? } else { request.match_at(mut st)? }
+}
+
+/// `sre_exec(packed, string, pos, endpos, mode, must_advance)`: a result tuple or None.
+priv fn sre_exec(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"sre_exec", 6, 6)?
+    let p = unpack(mut vm, a.at(vm, 0))?
+    let subject = subject_of(mut vm, a.at(vm, 1))?
+    let end = pos_arg(mut vm, a.at(vm, 3), subject.len())?
+    let start = pos_arg(mut vm, a.at(vm, 2), end)?
+    let mode = int_arg(mut vm, a.at(vm, 4))?
+    let must_advance = a.at(vm, 5) == python.TRUE
+    let st = python.sre.State.new(p.groups, 0)
+    let found = run(mut vm, p, subject, Ask { start, end, mode, must_advance }, mut st)?
+    if found { result(mut vm, st, p.groups)? } else { python.NONE }
+}
+
+/// `sre_all(packed, string, pos, endpos, limit)`: the result tuples of successive
+/// non-overlapping searches, at most `limit` of them when `limit` is positive. After an empty
+/// match the next search must advance past it, as `finditer`, `sub` and `split` do.
+priv fn sre_all(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"sre_all", 5, 5)?
+    let p = unpack(mut vm, a.at(vm, 0))?
+    let subject = subject_of(mut vm, a.at(vm, 1))?
+    let end = pos_arg(mut vm, a.at(vm, 3), subject.len())?
+    let start = pos_arg(mut vm, a.at(vm, 2), end)?
+    let limit = int_arg(mut vm, a.at(vm, 4))?
+    let st = python.sre.State.new(p.groups, 0)
+    let results: Vec<python.Value> = []
+    let ask = Ask { start, end, mode: SEARCH, must_advance: false }
+    while (limit <= 0 || results.len() < limit.to_u64()) && ask.start <= ask.end {
+        let found = run(mut vm, p, subject, ask, mut st)?
+        if !found { break }
+        vm.charge(1)?
+        // A prefix search drops `must_advance`, which only damaged code can exploit to return the
+        // same empty match again.
+        let empty = st.pos == st.start
+        if ask.must_advance && empty && st.start == ask.start { break }
+        let t = result(mut vm, st, p.groups)?
+        results.push(t)
+        ask.must_advance = empty
+        ask.start = st.pos
+    }
+    python.nat_bin.new_list(mut vm, results)?
+}
+
+priv fn char_arg(mut vm: python.Vm, a: python.call.Args, name: [u8]) -> u32 fails { python.Error } {
+    python.natives.arity(mut vm, a, name, 1, 1)?
+    let c = int_arg(mut vm, a.at(vm, 0))?
+    if c < 0 || c > 0x10ffff { fail vm.raise_msg(.ValueError, b"code point out of range") }
+    c.to_u32()
+}
 
 /// Runs the native at `id` among this file's entries.
 pub fn native(mut vm: python.Vm, id: u32, a: python.call.Args) -> python.Value fails { python.Error } {
-    fail python.natives.missing(mut vm, id, a)
+    match id {
+        0 => sre_pack(mut vm, a)?,
+        1 => sre_exec(mut vm, a)?,
+        2 => sre_all(mut vm, a)?,
+        // The simple lowercase of a code point, as `Py_UNICODE_TOLOWER`.
+        3 => {
+            let c = char_arg(mut vm, a, b"sre_tolower")?
+            python.int(python.sre.lower_uni(c).to_i64())
+        },
+        // Whether a code point has another case.
+        4 => {
+            let c = char_arg(mut vm, a, b"sre_iscased")?
+            python.boolean(python.sre.is_cased_uni(c))
+        },
+        _ => fail python.natives.missing(mut vm, id, a),
+    }
 }

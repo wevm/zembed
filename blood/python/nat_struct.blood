@@ -1,7 +1,534 @@
-// Will port src/python/nat_struct.zig at 540b43a6.
+// Ports src/python/nat_struct.zig at 540b43a6.
+//
+// The byte work behind `lib/_struct.py`: compiling a struct format, packing values into bytes
+// and unpacking them, with the sizes, alignment and byte order of CPython 3.15 on x86_64 Linux.
+// A compiled format is a bytes object: one byte for the table (native, little or big), then one
+// 25-byte code per format item. Packing reads ints, floats, complex numbers, bools and bytes.
+// A value that needs a Python conversion, such as one with `__index__`, stops the pack with a
+// False result, and the Python module converts the values and packs again. Errors raise the
+// module's `error` class with CPython's messages.
 namespace python.nat_struct
+
+// The three tables of format codes. `=` and `<` read the little-endian table on x86_64.
+const NATIVE: u8 = 0
+const LITTLE: u8 = 1
+const BIG: u8 = 2
+
+/// One format code: its size, its native alignment, and its size in the standard tables, where
+/// 0 says that they lack it.
+@derive(Copy)
+struct Def { size: u64, alignment: u64, standard: u64 }
+
+/// The definition of the format code `c`, or `.None` for a byte that is no code.
+priv fn def_of(c: u8) -> Option<Def> {
+    match c {
+        'x' | 'b' | 'B' | 'c' | 's' | 'p' => .Some(Def { size: 1, alignment: 0, standard: 1 }),
+        '?' => .Some(Def { size: 1, alignment: 1, standard: 1 }),
+        'h' | 'H' | 'e' => .Some(Def { size: 2, alignment: 2, standard: 2 }),
+        'i' | 'I' | 'f' => .Some(Def { size: 4, alignment: 4, standard: 4 }),
+        'l' | 'L' => .Some(Def { size: 8, alignment: 8, standard: 4 }),
+        'q' | 'Q' | 'd' => .Some(Def { size: 8, alignment: 8, standard: 8 }),
+        'n' | 'N' | 'P' => .Some(Def { size: 8, alignment: 8, standard: 0 }),
+        'F' => .Some(Def { size: 8, alignment: 4, standard: 8 }),
+        'D' => .Some(Def { size: 16, alignment: 8, standard: 16 }),
+        _ => .None,
+    }
+}
+
+priv fn is_signed(c: u8) -> bool { c == 'b' || c == 'h' || c == 'i' || c == 'l' || c == 'q' || c == 'n' }
+
+priv fn is_text(c: u8) -> bool { c == 's' || c == 'p' }
+
+/// One compiled item: `repeat` values of `size` bytes from `offset`, or for `s` and `p` one
+/// value of `size` bytes.
+@derive(Copy, Eq, Show)
+struct Code { c: u8, offset: u64, size: u64, repeat: u64 }
+
+const CODE_LEN: u64 = 25
+const MAX_SIZE: u64 = 0x7fff_ffff_ffff_ffff
+
+priv fn push_code(mut out: Vec<u8>, code: Code) {
+    out.push(code.c)
+    for x in [code.offset, code.size, code.repeat] {
+        for i in 0..8u64 { out.push((x >> (8 * i)).to_u8()) }
+    }
+}
+
+/// Code `i` of a compiled format, which `compile` wrote.
+priv fn code_at(desc: [u8], i: u64) -> Code {
+    let at = 1 + i * CODE_LEN
+    Code {
+        c: desc[at],
+        offset: std.bytes.load_u64_le(desc, at + 1),
+        size: std.bytes.load_u64_le(desc, at + 9),
+        repeat: std.bytes.load_u64_le(desc, at + 17),
+    }
+}
+
+priv fn code_count(desc: [u8]) -> u64 {
+    assert desc.len() % CODE_LEN == 1
+    (desc.len() - 1) / CODE_LEN
+}
+
+/// The state of one walk over a format: where it stands, and the bytes and values so far.
+struct Walk { at: u64, table: u8, size: u64, count: u64 }
+
+/// Why a walk over a format stopped.
+@derive(Copy, Eq, Show)
+enum Defect { BadChar, NoCode, TooLong }
+
+/// CPython's message.
+priv fn Defect.message(d: Defect) -> str {
+    match d {
+        .BadChar => "bad char in struct format",
+        .NoCode => "repeat count given without format specifier",
+        .TooLong => "total struct size too long",
+    }
+}
+
+/// The next item of `format`, or `.None` at its end. The item's offset is the size so far after
+/// alignment, and `w.size` moves past the item.
+priv fn Walk.next(mut w: Walk, format: [u8]) -> Option<Code> fails { Defect } {
+    while w.at < format.len() && is_space(format[w.at]) { w.at += 1 }
+    if w.at >= format.len() { return .None }
+    let count: u64 = 1
+    if python.is_digit(format[w.at]) {
+        count = 0
+        while w.at < format.len() && python.is_digit(format[w.at]) {
+            let d = (format[w.at] - '0').to_u64()
+            if count > (MAX_SIZE - d) / 10 { fail Defect.TooLong }
+            count = count * 10 + d
+            w.at += 1
+        }
+        if w.at >= format.len() { fail Defect.NoCode }
+    }
+    let c = format[w.at]
+    w.at += 1
+    if c == 'Z' {
+        // `Zf` and `Zd` are the complex codes.
+        let part = if w.at < format.len() { format[w.at] } else { 0 }
+        if part != 'f' && part != 'd' { fail Defect.BadChar }
+        c = if part == 'f' { 'F' } else { 'D' }
+        w.at += 1
+    }
+    let .Some(def) = def_of(c) else { fail Defect.BadChar }
+    let native = w.table == NATIVE
+    let item = if native { def.size } else { def.standard }
+    if item == 0 { fail Defect.BadChar }
+    if native && def.alignment > 0 && w.size > 0 {
+        let gap = (def.alignment - 1) - (w.size - 1) % def.alignment
+        if gap > MAX_SIZE - w.size { fail Defect.TooLong }
+        w.size += gap
+    }
+    if count > (MAX_SIZE - w.size) / item { fail Defect.TooLong }
+    let code = if is_text(c) {
+        Code { c, offset: w.size, size: count, repeat: 1 }
+    } else {
+        Code { c, offset: w.size, size: item, repeat: count }
+    }
+    w.size += count * item
+    if c != 'x' { w.count += code.repeat }
+    .Some(code)
+}
+
+priv fn is_space(c: u8) -> bool { c == ' ' || (c >= 9 && c <= 13) }
+
+/// `struct_compile(error, format)`: `(codes, size, count)` for a str format.
+priv fn compile(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"struct_compile", 2, 2)?
+    if !python.text.is_str(vm, a.at(vm, 1)) { fail vm.type_error(b"format must be str") }
+    let format = vm.heap.view(python.text.slice(vm, a.at(vm, 1))).to_vec()
+    for c in format {
+        if c >= 0x80 { fail vm.raise_msg(.ValueError, b"non-ASCII character in struct format") }
+    }
+    if python.find_byte(format, 0, 0).is_some() {
+        fail python.nat_bin.raise_in(mut vm, a.at(vm, 0), b"embedded null character")
+    }
+    let first = if format.len() > 0 { format[0] } else { 0 }
+    let (table, skip) = match first {
+        '<' | '=' => (LITTLE, 1u64),
+        '>' | '!' => (BIG, 1u64),
+        '@' => (NATIVE, 1u64),
+        _ => (NATIVE, 0u64),
+    }
+    let w = Walk { at: skip, table, size: 0, count: 0 }
+    let codes: Vec<u8> = [table]
+    while true {
+        let item = match try w.next(format) {
+            .Ok(found) => found,
+            .Err(defect) => fail python.nat_bin.raise_in(mut vm, a.at(vm, 0), defect.message()),
+        }
+        let .Some(code) = item else { break }
+        if code.c == 'x' || code.repeat == 0 { continue }
+        vm.charge(1)?
+        push_code(mut codes, code)
+    }
+    let desc = python.seq.new_bytes(mut vm, codes)?
+    let size = python.num.from_u64(mut vm, w.size)?
+    let count = python.num.from_u64(mut vm, w.count)?
+    python.nat_bin.new_tuple(mut vm, [desc, size, count])?
+}
+
+/// `struct_kinds(codes)`: the code letter of each value in order, for the Python module's
+/// conversions.
+priv fn kinds_of(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"struct_kinds", 1, 1)?
+    let desc = python.nat_bin.bytes_arg(mut vm, a.at(vm, 0))?
+    let kinds: Vec<u8> = []
+    for i in 0..code_count(vm.heap.view(desc)) {
+        let code = code_at(vm.heap.view(desc), i)
+        vm.charge(code.repeat / 64 + 1)?
+        python.push_n(mut kinds, code.c, code.repeat)
+    }
+    python.text.new_str(mut vm, kinds)?
+}
+
+/// An int as a sign and a magnitude. `wide` says that the magnitude passes 64 bits.
+@derive(Copy, Eq, Show)
+pub struct IntVal { neg: bool, mag: u64, wide: bool }
+
+/// The int `v` holds, or `.None` when it is no int and needs a Python conversion.
+pub fn int_of(vm: python.Vm, v0: python.Value) -> Option<IntVal> {
+    let v = python.ops.unbox(vm, v0)
+    if v.is_small() || v.is_bool() {
+        let n = if v.is_small() { v.as_small() } else { python.bit(v == python.TRUE).to_i64() }
+        return .Some(IntVal { neg: n < 0, mag: python.abs(n), wide: false })
+    }
+    if !v.is_ref() || vm.heap.kind(v.as_ref()) != .Bigint { return .None }
+    let limbs = vm.heap.limbs(v.as_ref())
+    let n = python.bigint.trimmed(vm, limbs)
+    let mag = if n > 0 { vm.heap.limb(limbs, 0) } else { 0 }
+    .Some(IntVal { neg: vm.heap.negative(v.as_ref()) != 0 && n > 0, mag, wide: n > 1 })
+}
+
+/// The two's complement bits of `iv` when an integer of `size` bytes, signed or not, holds it.
+priv fn int_bits(iv: IntVal, size: u64, signed: bool) -> Option<u64> {
+    if iv.wide { return .None }
+    let top = size * 8 - 1
+    if signed {
+        let limit = 1u64 << top
+        if iv.mag > limit || (!iv.neg && iv.mag == limit) { return .None }
+        return .Some(if iv.neg { iv.mag.wrapping_neg() } else { iv.mag })
+    }
+    if iv.neg || iv.mag >> top > 1 { .None } else { .Some(iv.mag) }
+}
+
+/// The range error of an integer code.
+priv fn range_error(mut vm: python.Vm, err: python.Value, c: u8, size: u64) -> python.Error {
+    let hi = ones(size * 8 - python.bit(is_signed(c)).to_u64())
+    let low = if is_signed(c) { python.dec_i(-hi.to_i64() - 1) } else { python.dec(0) }
+    let message = python.cat([b"'", [c], b"' format requires ", low, b" <= number <= ", python.dec(hi)])
+    python.nat_bin.raise_in(mut vm, err, message)
+}
+
+/// The number whose low `n` bits are set.
+pub fn ones(n: u64) -> u64 { std.u64.MAX >> (64 - n) }
+
+/// The float of an int or float value, or `.None` when the value needs a Python conversion. An
+/// int too large for a float reads as infinity.
+priv fn float_of(vm: python.Vm, v: python.Value) -> Option<f64> {
+    if v.is_float() { return .Some(v.as_float()) }
+    let .Some(iv) = int_of(vm, v) else { return .None }
+    let m = if iv.wide {
+        python.bigint.to_float(vm, vm.heap.limbs(python.ops.unbox(vm, v).as_ref()))
+    } else {
+        iv.mag.to_f64()
+    }
+    .Some(if iv.neg { -m } else { m })
+}
+
+/// Stores the low bytes of `bits` in the slot, in either order.
+pub fn put_uint(mut vm: python.Vm, slot: python.Span, bits: u64, little: bool) {
+    assert slot.n >= 1 && slot.n <= 8
+    for k: u32 in 0..slot.n {
+        vm.heap.put_byte(slot, if little { k } else { slot.n - 1 - k }, (bits >> (8 * k).to_u64()).to_u8())
+    }
+}
+
+pub fn read_uint(data: [u8], little: bool) -> u64 {
+    assert data.len() >= 1 && data.len() <= 8
+    let x: u64 = 0
+    for k in 0..data.len() { x = x << 8 | data[if little { data.len() - 1 - k } else { k }].to_u64() }
+    x
+}
+
+/// Whether a value went into the buffer or needs a Python conversion first.
+@derive(Copy, Eq)
+enum Packed { Done, Convert }
+
+/// The settings of one pack: the error class and the byte order.
+@derive(Copy)
+struct Pack { err: python.Value, table: u8 }
+
+priv fn Pack.little(p: Pack) -> bool { p.table != BIG }
+
+/// Packs a value of an integer code.
+priv fn Pack.int(
+    p: Pack, mut vm: python.Vm, c: u8, v: python.Value, slot: python.Span,
+) -> Packed fails { python.Error } {
+    let .Some(iv) = int_of(vm, v) else { return .Convert }
+    let size = slot.n.to_u64()
+    if c == 'P' {
+        // A pointer takes the values of a signed and of an unsigned integer.
+        let bits = if iv.neg { int_bits(iv, size, true) } else { int_bits(iv, size, false) }
+        let .Some(x) = bits else { fail python.nat_bin.raise_in(mut vm, p.err, b"int too large to convert") }
+        put_uint(mut vm, slot, x, p.little())
+        return .Done
+    }
+    let .Some(bits) = int_bits(iv, size, is_signed(c)) else { fail range_error(mut vm, p.err, c, size) }
+    put_uint(mut vm, slot, bits, p.little())
+    .Done
+}
+
+/// The bits of `x` as a half float, as CPython's `PyFloat_Pack2` rounds them, or `.None` when
+/// the value overflows. A NaN keeps its sign and the top bits of its payload.
+pub fn half_bits(x: f64) -> Option<u16> {
+    if x.is_nan() {
+        let v = x.to_bits()
+        let payload = v >> 42 & 0x3ff
+        return .Some((v >> 63 << 15 | 0x7c00 | (if payload == 0 { 1 << 9 } else { payload })).to_u16())
+    }
+    let h = x.to_f16().to_bits()
+    if h & 0x7fff == 0x7c00 && x.is_finite() { .None } else { .Some(h) }
+}
+
+/// The bits of `x` as a single float. A NaN keeps its sign, its payload's top bits and its
+/// signaling state, as CPython's `PyFloat_Pack4` arranges on x86_64.
+pub fn single_bits(x: f64) -> u32 {
+    if !x.is_nan() { return x.to_f32().to_bits() }
+    let v = x.to_bits()
+    let payload = v >> 29 & 0x3f_ffff
+    let quiet = v >> 51 & 1 != 0 || payload == 0
+    (v >> 63 << 31 | 0x7f80_0000 | payload | (if quiet { 1 << 22 } else { 0 })).to_u32()
+}
+
+/// The overflow of a float code. CPython reports it for an int value as a struct error.
+priv fn Pack.overflow(p: Pack, mut vm: python.Vm, from_int: bool, message: [u8]) -> python.Error {
+    if from_int { return python.nat_bin.raise_in(mut vm, p.err, b"int too large to convert") }
+    vm.raise_msg(.OverflowError, message)
+}
+
+/// Packs a half, single or double float. `from_int` says that the Python value was an int. Only
+/// `f`, and `F` in big-endian order, check a single float's overflow, as CPython's tables do.
+priv fn Pack.float(
+    p: Pack, mut vm: python.Vm, c: u8, x: f64, from_int: bool, slot: python.Span,
+) fails { python.Error } {
+    if slot.n == 2 {
+        let .Some(bits) = half_bits(x) else {
+            fail p.overflow(mut vm, from_int, b"float too large to pack with e format")
+        }
+        put_uint(mut vm, slot, bits.to_u64(), p.little())
+        return
+    }
+    if slot.n == 4 {
+        let bits = single_bits(x)
+        if bits & 0x7fff_ffff == 0x7f80_0000 && x.is_finite() && (c == 'f' || p.table == BIG) {
+            fail p.overflow(mut vm, from_int, b"float too large to pack with f format")
+        }
+        put_uint(mut vm, slot, bits.to_u64(), p.little())
+        return
+    }
+    put_uint(mut vm, slot, x.to_bits(), p.little())
+}
+
+/// The real and imaginary parts of a complex, float or int value.
+priv fn complex_of(vm: python.Vm, v: python.Value) -> Option<(f64, f64)> {
+    if v.is_ref() && vm.heap.kind(v.as_ref()) == .Complex {
+        return .Some((vm.heap.get(v.as_ref(), 0).as_float(), vm.heap.get(v.as_ref(), 1).as_float()))
+    }
+    let .Some(x) = float_of(vm, v) else { return .None }
+    .Some((x, 0.0))
+}
+
+/// Packs one value of code `c` into its slot.
+priv fn Pack.one(
+    p: Pack, mut vm: python.Vm, c: u8, v: python.Value, slot: python.Span,
+) -> Packed fails { python.Error } {
+    match c {
+        'c' => {
+            let kind = python.nat_bin.kind_of(vm, v)
+            let data = if kind == .Some(.Bytes) || kind == .Some(.Boxed) { python.seq.bytes_of(vm, v) } else { python.NO_BYTES }
+            if data.n != 1 {
+                fail python.nat_bin.raise_in(mut vm, p.err, b"char format requires a bytes object of length 1")
+            }
+            vm.heap.copy_span(slot, data)
+        },
+        '?' => {
+            let .Some(truth) = python.ops.fast_truth(vm, v) else { return .Convert }
+            vm.heap.put_byte(slot, 0, python.bit(truth).to_u8())
+        },
+        'e' | 'f' | 'd' => {
+            let .Some(x) = float_of(vm, v) else { return .Convert }
+            if x.is_infinite() && !v.is_float() {
+                fail python.nat_bin.raise_in(mut vm, p.err, b"required argument is not a float")
+            }
+            p.float(mut vm, c, x, !v.is_float(), slot)?
+        },
+        'F' | 'D' => {
+            let .Some((re, im)) = complex_of(vm, v) else { return .Convert }
+            let from_int = int_of(vm, v).is_some()
+            if from_int && re.is_infinite() {
+                fail python.nat_bin.raise_in(mut vm, p.err, b"required argument is not a complex")
+            }
+            let half = slot.n / 2
+            p.float(mut vm, c, re, from_int, slot.sub(0, half))?
+            p.float(mut vm, c, im, from_int, slot.sub(half, slot.n))?
+        },
+        _ => { return p.int(mut vm, c, v, slot)? },
+    }
+    .Done
+}
+
+/// Packs the bytes of an `s` or `p` value into its slot, which holds zeros.
+priv fn Pack.text(p: Pack, mut vm: python.Vm, c: u8, v: python.Value, slot: python.Span) fails { python.Error } {
+    if !python.nat_bin.is_bytes(vm, v) {
+        let message = python.cat([b"argument for '", [c], b"' must be a bytes object"])
+        fail python.nat_bin.raise_in(mut vm, p.err, message)
+    }
+    let data = python.seq.bytes_of(vm, v)
+    // A Pascal string holds its length, at most 255, in its first byte.
+    let head = python.bit(c == 'p')
+    if slot.n < head { return }
+    let n = std.num.min(data.n, slot.n - head)
+    vm.heap.copy_span(slot.sub(head, head + n), data.sub(0, n))
+    if head == 1 && n > 0 { vm.heap.put_byte(slot, 0, std.num.min(n, 255).to_u8()) }
+}
+
+/// Packs the tuple's `values` into `out` by the compiled format. Stops at the first value that
+/// needs a Python conversion.
+priv fn Pack.all(
+    p: Pack, mut vm: python.Vm, desc: python.Span, values: python.Vals, out: python.Span,
+) -> Packed fails { python.Error } {
+    vm.heap.fill_bytes(out, 0)
+    let next: u32 = 0
+    for i in 0..code_count(vm.heap.view(desc)) {
+        let code = code_at(vm.heap.view(desc), i)
+        vm.charge(code.repeat / 16 + 1)?
+        for k in 0..code.repeat {
+            if next >= values.n { fail vm.raise_msg(.SystemError, b"struct value count mismatch") }
+            let at = (code.offset + k * code.size).to_u32()
+            let slot = out.sub(at, at + code.size.to_u32())
+            let v = vm.heap.at(values, next)
+            next += 1
+            if is_text(code.c) {
+                p.text(mut vm, code.c, v, slot)?
+                continue
+            }
+            let packed = p.one(mut vm, code.c, v, slot)?
+            if packed == .Convert { return .Convert }
+        }
+    }
+    assert next == values.n
+    .Done
+}
+
+/// `struct_pack(error, codes, size, values, target, offset)`: with target None, the packed
+/// bytes. With a bytearray target, writes at `offset` and returns True. Returns False when a
+/// value needs a Python conversion first.
+priv fn pack(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"struct_pack", 6, 6)?
+    let desc = python.nat_bin.bytes_arg(mut vm, a.at(vm, 1))?
+    let .Some(size) = python.num.to_i64(vm, a.at(vm, 2)) else { fail vm.raise_msg(.OverflowError, b"size") }
+    let tuple = a.at(vm, 3)
+    if !tuple.is_ref() || vm.heap.kind(tuple.as_ref()) != .Tuple { fail vm.type_error(b"values must be a tuple") }
+    if size < 0 { fail vm.raise_msg(.ValueError, b"negative size") }
+    let values = python.object.tuple_items(vm, tuple.as_ref())
+    let p = Pack { err: a.at(vm, 0), table: vm.heap.byte(desc, 0) }
+    assert p.table <= BIG
+    let target = a.at(vm, 4)
+    if target == python.NONE {
+        let out = python.seq.new_bytes_len(mut vm, size.to_u64())?
+        let packed = p.all(mut vm, desc, values, python.seq.bytes_of(vm, out))?
+        return if packed == .Done { out } else { python.FALSE }
+    }
+    if !target.is_ref() || vm.heap.kind(target.as_ref()) != .Bytearray {
+        fail vm.type_error(b"pack target must be a bytearray")
+    }
+    let buf = python.seq.bytes_of(vm, target)
+    let offset = python.num.to_i64(vm, a.at(vm, 5)).unwrap_or(-1)
+    if offset < 0 || offset > buf.n.to_i64() || size > buf.n.to_i64() - offset {
+        fail vm.raise_msg(.ValueError, b"pack offset out of range")
+    }
+    let packed = p.all(mut vm, desc, values, buf.sub(offset.to_u32(), (offset + size).to_u32()))?
+    python.boolean(packed == .Done)
+}
+
+/// Reads a half, single or double float. A NaN keeps its payload and signaling state, as
+/// CPython's `PyFloat_Unpack2` and `PyFloat_Unpack4` return it.
+pub fn read_float(data: [u8], little: bool) -> f64 {
+    let bits = read_uint(data, little)
+    if data.len() == 8 { return std.f64.from_bits(bits) }
+    let half = data.len() == 2
+    let width: u64 = if half { 10 } else { 23 }
+    let mantissa = bits & ones(width)
+    let exponent: u64 = if half { 0x7c00 } else { 0x7f80_0000 }
+    if bits & exponent == exponent && mantissa != 0 {
+        let sign = bits >> (data.len() * 8 - 1)
+        return std.f64.from_bits(sign << 63 | 0x7ff0_0000_0000_0000 | mantissa << (52 - width))
+    }
+    if half { std.f16.from_bits(bits.to_u16()).to_f64() } else { std.f32.from_bits(bits.to_u32()).to_f64() }
+}
+
+/// Unpacks one value of code `c` from its bytes.
+priv fn unpack_one(
+    mut vm: python.Vm, little: bool, c: u8, slot: python.Span,
+) -> python.Value fails { python.Error } {
+    match c {
+        's' | 'c' => python.nat_bin.new_bytes_at(mut vm, slot)?,
+        'p' => {
+            let n = if slot.n == 0 { 0 } else { std.num.min(vm.heap.byte(slot, 0).to_u32(), slot.n - 1) }
+            python.nat_bin.new_bytes_at(mut vm, if slot.n == 0 { slot } else { slot.sub(1, 1 + n) })?
+        },
+        '?' => python.boolean(vm.heap.byte(slot, 0) != 0),
+        'e' | 'f' | 'd' => python.float(read_float(vm.heap.view(slot), little)),
+        'F' | 'D' => {
+            let half = slot.n / 2
+            let re = read_float(vm.heap.view(slot.sub(0, half)), little)
+            let im = read_float(vm.heap.view(slot.sub(half, slot.n)), little)
+            python.ops.new_complex(mut vm, re, im)?
+        },
+        _ => {
+            let bits = read_uint(vm.heap.view(slot), little)
+            if !is_signed(c) { return python.num.from_u64(mut vm, bits)? }
+            let shift = (64 - slot.n * 8).to_i64()
+            python.num.from_i64(mut vm, (bits << shift.to_u64()).to_i64() >> shift)?
+        },
+    }
+}
+
+/// `struct_unpack(codes, count, buffer, offset)`: the tuple of `count` values the format reads
+/// from `buffer` at `offset`. The caller checked the bounds.
+priv fn unpack(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"struct_unpack", 4, 4)?
+    let desc = python.nat_bin.bytes_arg(mut vm, a.at(vm, 0))?
+    let count = python.num.to_i64(vm, a.at(vm, 1)).unwrap_or(-1)
+    let buf = python.nat_bin.bytes_arg(mut vm, a.at(vm, 2))?
+    let offset = python.num.to_i64(vm, a.at(vm, 3)).unwrap_or(-1)
+    if count < 0 || offset < 0 || offset > buf.n.to_i64() { fail vm.raise_msg(.ValueError, b"bad unpack") }
+    let little = vm.heap.byte(desc, 0) != BIG
+    let items: Vec<python.Value> = []
+    for i in 0..code_count(vm.heap.view(desc)) {
+        let code = code_at(vm.heap.view(desc), i)
+        vm.charge(code.repeat / 16 + 1)?
+        for k in 0..code.repeat {
+            let at = offset.to_u64() + code.offset + k * code.size
+            if at + code.size > buf.n.to_u64() || items.len() >= count.to_u64() {
+                fail vm.raise_msg(.ValueError, b"unpack out of range")
+            }
+            let v = unpack_one(mut vm, little, code.c, buf.sub(at.to_u32(), (at + code.size).to_u32()))?
+            items.push(v)
+        }
+    }
+    python.nat_bin.new_tuple(mut vm, items)?
+}
 
 /// Runs the native at `id` among this file's entries.
 pub fn native(mut vm: python.Vm, id: u32, a: python.call.Args) -> python.Value fails { python.Error } {
-    fail python.natives.missing(mut vm, id, a)
+    match id {
+        0 => compile(mut vm, a)?,
+        1 => pack(mut vm, a)?,
+        2 => unpack(mut vm, a)?,
+        3 => kinds_of(mut vm, a)?,
+        _ => fail python.natives.missing(mut vm, id, a),
+    }
 }

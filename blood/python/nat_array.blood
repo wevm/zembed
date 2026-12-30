@@ -1,7 +1,657 @@
-// Will port src/python/nat_array.zig at 540b43a6.
+// Ports src/python/nat_array.zig at 540b43a6.
+//
+// The byte work behind `lib/array.py`: the items of an `array.array` live in a bytearray, and
+// these natives encode, decode, compare, search and move them in place, as CPython 3.15's
+// `Modules/arraymodule.c` does on x86_64 Linux. Each native takes the bytearray and the type
+// code. A value that needs a Python conversion, such as one with `__index__`, stops an encode
+// with a False result (or the index of the value), and the Python module converts the value and
+// calls again. Range errors raise OverflowError with CPython's messages.
 namespace python.nat_array
+
+/// How an item reads and compares.
+@derive(Copy, Eq, Show)
+enum Family { Signed, Unsigned, Char, Float, Complex }
+
+/// A type code: its letter, the size of an item, and how an item reads. The letters `F` and `D`
+/// stand for the complex codes `Zf` and `Zd`.
+@derive(Copy)
+struct Code { letter: u8, size: u32, family: Family }
+
+/// The type code a name stands for.
+priv fn code_of(name: [u8]) -> Option<Code> {
+    let letter = if name.len() == 1 && name[0] != 'F' && name[0] != 'D' {
+        name[0]
+    } else if name.len() == 2 && name[0] == 'Z' && (name[1] == 'f' || name[1] == 'd') {
+        name[1] - 32
+    } else {
+        return .None
+    }
+    let (size, family): (u32, Family) = match letter {
+        'b' => (1, .Signed),
+        'B' => (1, .Unsigned),
+        'u' | 'w' => (4, .Char),
+        'h' => (2, .Signed),
+        'H' => (2, .Unsigned),
+        'i' => (4, .Signed),
+        'I' => (4, .Unsigned),
+        'l' | 'q' => (8, .Signed),
+        'L' | 'Q' => (8, .Unsigned),
+        'e' => (2, .Float),
+        'f' => (4, .Float),
+        'd' => (8, .Float),
+        'F' => (8, .Complex),
+        'D' => (16, .Complex),
+        _ => return .None,
+    }
+    .Some(Code { letter, size, family })
+}
+
+/// The largest item: a double complex.
+const MAX_SIZE: u32 = 16
+
+/// The type code a str argument names. The Python module validates codes, so another value is a
+/// programming error that raises ValueError.
+priv fn code_arg(mut vm: python.Vm, v: python.Value) -> Code fails { python.Error } {
+    let name = if python.text.is_exact_str(vm, v) { python.text.slice(vm, v) } else { python.NO_BYTES }
+    let .Some(code) = code_of(vm.heap.view(name)) else { fail vm.raise_msg(.ValueError, b"bad typecode") }
+    code
+}
+
+/// The bytearray that holds an array's items.
+priv fn buf_arg(mut vm: python.Vm, v: python.Value) -> u32 fails { python.Error } {
+    if python.nat_bin.kind_of(vm, v) != .Some(.Bytearray) {
+        fail vm.type_error(b"array buffer must be a bytearray")
+    }
+    v.as_ref()
+}
+
+@inline
+priv fn items_of(vm: python.Vm, ba: u32) -> python.Span { python.seq.bytes_of(vm, python.ref(ba)) }
+
+/// The bytes of item `k`.
+@inline
+priv fn item(data: python.Span, size: u32, k: u32) -> python.Span { data.sub(k * size, k * size + size) }
+
+/// Grows a bytearray to `need` bytes and returns all of them. The bytes past the old length are
+/// the caller's to fill.
+priv fn grow(mut vm: python.Vm, ba: u32, need: u64) -> python.Span fails { python.Error } {
+    if need > 0xffff_ffff - 64 { fail vm.raise_msg(.MemoryError, b"") }
+    python.seq.bytearray_reserve(mut vm, ba, need)?
+    let buf = vm.heap.get(ba, 1)
+    if buf == python.NONE { python.NO_BYTES } else { vm.heap.data(buf.as_ref()).sub(0, need.to_u32()) }
+}
+
+/// A non-negative int argument.
+priv fn count_arg(mut vm: python.Vm, v: python.Value) -> u64 fails { python.Error } {
+    let .Some(n) = python.num.to_i64(vm, v) else { fail vm.raise_msg(.OverflowError, b"count too large") }
+    if n < 0 { fail vm.raise_msg(.ValueError, b"negative count") }
+    n.to_u64()
+}
+
+/// The item that `v` names in an array of `n` items, counting from the end when negative.
+priv fn index_in(mut vm: python.Vm, v: python.Value, n: u32, message: [u8]) -> u32 fails { python.Error } {
+    if !python.num.is_int(vm, v) { fail vm.type_error(b"array indices must be integers") }
+    let .Some(raw) = python.num.to_i64(vm, v) else {
+        fail vm.raise_msg(.IndexError, b"cannot fit 'int' into an index-sized integer")
+    }
+    let at = if raw < 0 { raw + n.to_i64() } else { raw }
+    if at < 0 || at >= n.to_i64() { fail vm.raise_msg(.IndexError, message) }
+    at.to_u32()
+}
+
+/// The C types whose range CPython's integer conversions check.
+@derive(Copy, Eq, Show)
+enum Range { Long, Short, Int, Char, UByte, UShort, ULong, UInt, LongLong, ULongLong }
+
+/// The largest magnitude above zero.
+@inline
+priv fn Range.top(r: Range) -> u64 {
+    python.nat_struct.ones(match r {
+        .Char => 7,
+        .UByte => 8,
+        .Short => 15,
+        .UShort => 16,
+        .Int => 31,
+        .UInt => 32,
+        .Long | .LongLong => 63,
+        .ULong | .ULongLong => 64,
+    })
+}
+
+@inline
+priv fn Range.is_signed(r: Range) -> bool { r == .Char || r == .Short || r == .Int || r == .Long || r == .LongLong }
+
+/// The message for a value below the range.
+priv fn Range.below(r: Range) -> str {
+    match r {
+        .Long => "Python int too large to convert to C long",
+        .Short => "signed short integer is less than minimum",
+        .Int => "signed integer is less than minimum",
+        .Char => "signed char is less than minimum",
+        .UByte => "unsigned byte integer is less than minimum",
+        .UShort => "unsigned short is less than minimum",
+        .ULong | .UInt => "can't convert negative value to unsigned int",
+        .LongLong => "int too big to convert",
+        .ULongLong => "can't convert negative int to unsigned",
+    }
+}
+
+/// The message for a value above the range.
+priv fn Range.above(r: Range) -> str {
+    match r {
+        .Long => "Python int too large to convert to C long",
+        .Short => "signed short integer is greater than maximum",
+        .Int => "signed integer is greater than maximum",
+        .Char => "signed char is greater than maximum",
+        .UByte => "unsigned byte integer is greater than maximum",
+        .UShort => "unsigned short is greater than maximum",
+        .ULong => "Python int too large to convert to C unsigned long",
+        .UInt => "unsigned int is greater than maximum",
+        .LongLong | .ULongLong => "int too big to convert",
+    }
+}
+
+/// The message of the first of an integer code's checks that refuses `x`. The checks run widest
+/// first, as CPython's setters convert.
+priv fn refusal(letter: u8, x: python.nat_struct.IntVal) -> Option<str> {
+    match letter {
+        'b' => first_refusal([.Long, .Short, .Char], x),
+        'B' => first_refusal([.Long, .UByte], x),
+        'h' => first_refusal([.Long, .Short], x),
+        'H' => first_refusal([.Long, .Int, .UShort], x),
+        'i' => first_refusal([.Long, .Int], x),
+        'I' => first_refusal([.ULong, .UInt], x),
+        'l' => first_refusal([.Long], x),
+        'L' => first_refusal([.ULong], x),
+        'q' => first_refusal([.LongLong], x),
+        _ => first_refusal([.ULongLong], x),
+    }
+}
+
+@inline
+priv fn first_refusal(ranges: [Range], x: python.nat_struct.IntVal) -> Option<str> {
+    for r in ranges {
+        if x.neg {
+            // The least signed integer is one further from zero than the greatest.
+            if !r.is_signed() || x.wide || x.mag - 1 > r.top() { return .Some(r.below()) }
+        } else if x.wide || x.mag > r.top() {
+            return .Some(r.above())
+        }
+    }
+    .None
+}
+
+/// The float of a float or int value, or `.None` when the value needs a Python conversion.
+priv fn float_of(mut vm: python.Vm, v: python.Value) -> Option<f64> fails { python.Error } {
+    if python.num.is_float(vm, v) { return .Some(python.num.float_of(vm, v)) }
+    if !python.num.is_int(vm, v) { return .None }
+    let x = python.num.to_float(mut vm, v)?
+    .Some(x)
+}
+
+/// An encoded item in little-endian order. Only a double complex reaches into `hi`.
+@derive(Copy)
+struct Item { lo: u64, hi: u64 }
+
+priv fn store(mut vm: python.Vm, slot: python.Span, x: Item) {
+    if slot.n <= 8 { return python.nat_struct.put_uint(mut vm, slot, x.lo, true) }
+    python.nat_struct.put_uint(mut vm, slot.sub(0, 8), x.lo, true)
+    python.nat_struct.put_uint(mut vm, slot.sub(8, 16), x.hi, true)
+}
+
+/// The bits of a float item of `size` bytes. Only a half float can overflow.
+priv fn float_bits(mut vm: python.Vm, size: u32, x: f64) -> u64 fails { python.Error } {
+    if size == 8 { return x.to_bits() }
+    let single = x.to_f32()
+    if size == 4 { return single.to_bits().to_u64() }
+    // CPython converts to a C float before it packs the half float.
+    let .Some(half) = python.nat_struct.half_bits(single.to_f64()) else {
+        fail vm.raise_msg(.OverflowError, b"float too large to pack with e format")
+    }
+    half.to_u64()
+}
+
+/// Encodes `v` as an item of code `c`, or returns `.None` when the value needs a Python
+/// conversion or a type error.
+priv fn encode(mut vm: python.Vm, c: Code, v: python.Value) -> Option<Item> fails { python.Error } {
+    match c.family {
+        .Signed | .Unsigned => {
+            let .Some(x) = python.nat_struct.int_of(vm, v) else { return .None }
+            if refusal(c.letter, x) is .Some(message) { fail vm.raise_msg(.OverflowError, message) }
+            .Some(Item { lo: if x.neg { x.mag.wrapping_neg() } else { x.mag }, hi: 0 })
+        },
+        .Char => {
+            if !python.text.is_str(vm, v) || python.text.len(vm, v) != 1 { return .None }
+            let at: u64 = 0
+            let cp = python.text.next_cp(vm.heap.view(python.text.slice(vm, v)), mut at)
+            .Some(Item { lo: cp.to_u64(), hi: 0 })
+        },
+        .Float => {
+            let .Some(x) = float_of(mut vm, v)? else { return .None }
+            let lo = float_bits(mut vm, c.size, x)?
+            .Some(Item { lo, hi: 0 })
+        },
+        .Complex => {
+            let (re, im): (f64, f64) = if python.nat_bin.kind_of(vm, v) == .Some(.Complex) {
+                (vm.heap.get(v.as_ref(), 0).as_float(), vm.heap.get(v.as_ref(), 1).as_float())
+            } else {
+                let .Some(x) = float_of(mut vm, v)? else { return .None }
+                (x, 0.0)
+            }
+            let half = c.size / 2
+            let a = float_bits(mut vm, half, re)?
+            let b = float_bits(mut vm, half, im)?
+            .Some(if half == 4 { Item { lo: a | b << 32, hi: 0 } } else { Item { lo: a, hi: b } })
+        },
+    }
+}
+
+/// A half, single or double float item.
+priv fn read_float(data: [u8]) -> f64 {
+    let bits = python.nat_struct.read_uint(data, true)
+    if data.len() == 2 { return std.f16.from_bits(bits.to_u16()).to_f64() }
+    if data.len() == 4 { return std.f32.from_bits(bits.to_u32()).to_f64() }
+    std.f64.from_bits(bits)
+}
+
+/// A signed item.
+priv fn read_int(data: [u8]) -> i64 {
+    let shift = 64 - data.len() * 8
+    (python.nat_struct.read_uint(data, true) << shift).to_i64() >> shift.to_i64()
+}
+
+/// The value of the item at `slot`.
+priv fn decode(mut vm: python.Vm, c: Code, slot: python.Span) -> python.Value fails { python.Error } {
+    let data = vm.heap.view(slot)
+    match c.family {
+        .Signed => {
+            let x = read_int(data)
+            python.num.from_i64(mut vm, x)?
+        },
+        .Unsigned => {
+            let x = python.nat_struct.read_uint(data, true)
+            python.num.from_u64(mut vm, x)?
+        },
+        .Char => {
+            let cp = python.nat_struct.read_uint(data, true)
+            if cp > 0x10ffff { fail vm.raise_msg(.ValueError, b"chr() arg not in range(0x110000)") }
+            let b = python.text.Buf.init(vm)
+            b.cp(cp.to_u32())
+            b.to_str(mut vm)?
+        },
+        .Float => python.float(read_float(data)),
+        .Complex => {
+            let half = data.len() / 2
+            let re = read_float(data[..half])
+            let im = read_float(data[half..])
+            python.ops.new_complex(mut vm, re, im)?
+        },
+    }
+}
+
+/// `array_get(buf, code, i)`: the item at index `i`, counting from the end when negative.
+priv fn get(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"array_get", 3, 3)?
+    let ba = buf_arg(mut vm, a.at(vm, 0))?
+    let c = code_arg(mut vm, a.at(vm, 1))?
+    let data = items_of(vm, ba)
+    let at = index_in(mut vm, a.at(vm, 2), data.n / c.size, b"array index out of range")?
+    decode(mut vm, c, item(data, c.size, at))?
+}
+
+/// `array_set(buf, code, i, value)`: stores `value` at index `i`. Returns False, storing
+/// nothing, when the value needs a Python conversion.
+priv fn set(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"array_set", 4, 4)?
+    let ba = buf_arg(mut vm, a.at(vm, 0))?
+    let c = code_arg(mut vm, a.at(vm, 1))?
+    let data = items_of(vm, ba)
+    let at = index_in(mut vm, a.at(vm, 2), data.n / c.size, b"array assignment index out of range")?
+    let .Some(x) = encode(mut vm, c, a.at(vm, 3))? else { return python.FALSE }
+    store(mut vm, item(data, c.size, at), x)
+    python.NONE
+}
+
+/// `array_append(buf, code, value)`: appends `value`, or returns False when it needs a Python
+/// conversion.
+priv fn append(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"array_append", 3, 3)?
+    let ba = buf_arg(mut vm, a.at(vm, 0))?
+    let c = code_arg(mut vm, a.at(vm, 1))?
+    let .Some(x) = encode(mut vm, c, a.at(vm, 2))? else { return python.FALSE }
+    let n = items_of(vm, ba).n
+    let need = n.to_u64() + c.size.to_u64()
+    let room = grow(mut vm, ba, need)?
+    store(mut vm, room.sub(n, n + c.size), x)
+    python.seq.bytearray_set_len(mut vm, ba, need)
+    python.NONE
+}
+
+/// The insertion point an index names in an array of `n` items, clamped to the ends.
+priv fn clamp_index(vm: python.Vm, v: python.Value, n: u32) -> u32 {
+    let len = n.to_i64()
+    let raw = python.num.to_i64(vm, v).unwrap_or(if python.num.is_negative(vm, v) { -len } else { len })
+    let at = if raw < 0 { std.num.max(raw + len, 0) } else { std.num.min(raw, len) }
+    at.to_u32()
+}
+
+/// `array_insert(buf, code, i, value)`: inserts `value` before index `i`, or returns False when
+/// it needs a Python conversion.
+priv fn insert(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"array_insert", 4, 4)?
+    let ba = buf_arg(mut vm, a.at(vm, 0))?
+    let c = code_arg(mut vm, a.at(vm, 1))?
+    if !python.num.is_int(vm, a.at(vm, 2)) { fail vm.type_error(b"an integer is required") }
+    let .Some(x) = encode(mut vm, c, a.at(vm, 3))? else { return python.FALSE }
+    let n = items_of(vm, ba).n / c.size
+    let at = clamp_index(vm, a.at(vm, 2), n) * c.size
+    let need = (n.to_u64() + 1) * c.size.to_u64()
+    let room = grow(mut vm, ba, need)?
+    vm.heap.copy_span(room.sub(at + c.size, room.n), room.sub(at, n * c.size))
+    store(mut vm, room.sub(at, at + c.size), x)
+    python.seq.bytearray_set_len(mut vm, ba, need)
+    python.NONE
+}
+
+/// `array_pack(code, items)`: the bytes of a list or tuple of values. Returns the index of the
+/// first value that needs a Python conversion instead.
+priv fn pack(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"array_pack", 2, 2)?
+    let c = code_arg(mut vm, a.at(vm, 0))?
+    let .Some(items) = python.coll.fast_items(vm, a.at(vm, 1))? else {
+        fail vm.type_error(b"array_pack() needs a list or a tuple")
+    }
+    vm.charge((items.n / 16 + 1).to_u64())?
+    let out = python.seq.new_bytes_len(mut vm, items.n.to_u64() * c.size.to_u64())?
+    let data = vm.heap.data(out.as_ref())
+    for k in 0..items.n {
+        let .Some(x) = encode(mut vm, c, vm.heap.at(items, k))? else { return python.int(k.to_i64()) }
+        store(mut vm, item(data, c.size, k), x)
+    }
+    out
+}
+
+/// `array_list(buf, code)`: the items as a list.
+priv fn list(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"array_list", 2, 2)?
+    let ba = buf_arg(mut vm, a.at(vm, 0))?
+    let c = code_arg(mut vm, a.at(vm, 1))?
+    let data = items_of(vm, ba)
+    let n = data.n / c.size
+    vm.charge((n / 16 + 1).to_u64())?
+    let items: Vec<python.Value> = Vec.with_capacity(n.to_u64())
+    for k in 0..n {
+        let v = decode(mut vm, c, item(data, c.size, k))?
+        items.push(v)
+    }
+    python.nat_bin.new_list(mut vm, items)?
+}
+
+/// An extended slice: the item size, the first item, the step and the count.
+@derive(Copy)
+struct Stride { size: u32, start: i64, step: i64, n: u32 }
+
+/// The bytes of the slice's item `k`.
+@inline
+priv fn Stride.at(s: Stride, data: python.Span, k: u32) -> python.Span {
+    item(data, s.size, (s.start + s.step * k.to_i64()).to_u32())
+}
+
+/// Reads a slice's four arguments from the second one on, and checks that every item they name
+/// lies inside an array of `len` bytes.
+priv fn stride_args(mut vm: python.Vm, a: python.call.Args, len: u32) -> Stride fails { python.Error } {
+    let size = count_arg(mut vm, a.at(vm, 1))?
+    let start = python.num.to_i64(vm, a.at(vm, 2)).unwrap_or(-1)
+    let step = python.num.to_i64(vm, a.at(vm, 3)).unwrap_or(0)
+    let n = count_arg(mut vm, a.at(vm, 4))?
+    if size == 0 || size > MAX_SIZE.to_u64() { fail vm.raise_msg(.ValueError, b"bad item size") }
+    if n == 0 { return Stride { size: size.to_u32(), start: 0, step: 1, n: 0 } }
+    let items = len.to_i64() / size.to_i64()
+    if start < 0 || start >= items || step == 0 || !ends_within(start, step, n, items) {
+        fail vm.raise_msg(.ValueError, b"slice out of range")
+    }
+    Stride { size: size.to_u32(), start, step, n: n.to_u32() }
+}
+
+/// Whether item `n - 1` of a slice lies in `0..items`.
+priv fn ends_within(start: i64, step: i64, n: u64, items: i64) -> bool {
+    let (span, over) = python.mul_with_overflow(step, (n - 1).to_i64())
+    if over != 0 { return false }
+    let (last, past) = python.add_with_overflow(start, span)
+    past == 0 && last >= 0 && last < items
+}
+
+/// `array_take(buf, size, start, step, n)`: a new bytearray of the `n` items an extended slice
+/// names.
+priv fn take(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"array_take", 5, 5)?
+    let ba = buf_arg(mut vm, a.at(vm, 0))?
+    let s = stride_args(mut vm, a, items_of(vm, ba).n)?
+    let out = python.seq.new_bytearray(mut vm, vm.class(.Bytearray), b"")?
+    let total = s.n * s.size
+    let room = grow(mut vm, out.as_ref(), total.to_u64())?
+    let data = items_of(vm, ba)
+    for k in 0..s.n { vm.heap.copy_span(item(room, s.size, k), s.at(data, k)) }
+    python.seq.bytearray_set_len(mut vm, out.as_ref(), total.to_u64())
+    out
+}
+
+/// `array_put(buf, size, start, step, n, src)`: stores the `n` items of `src` at the positions
+/// an extended slice names.
+priv fn put(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"array_put", 6, 6)?
+    let ba = buf_arg(mut vm, a.at(vm, 0))?
+    let data = items_of(vm, ba)
+    let s = stride_args(mut vm, a, data.n)?
+    let src = python.seq.bytes_of(vm, a.at(vm, 5))
+    if src.n != s.n * s.size { fail vm.raise_msg(.ValueError, b"source size mismatch") }
+    if s.n > 0 && src.at == data.at { fail vm.raise_msg(.ValueError, b"source overlaps") }
+    for k in 0..s.n { vm.heap.copy_span(s.at(data, k), item(src, s.size, k)) }
+    python.NONE
+}
+
+/// `array_drop(buf, size, start, step, n)`: deletes the `n` items an extended slice with a
+/// positive step names.
+priv fn drop(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"array_drop", 5, 5)?
+    let ba = buf_arg(mut vm, a.at(vm, 0))?
+    let data = items_of(vm, ba)
+    let s = stride_args(mut vm, a, data.n)?
+    if s.step < 0 { fail vm.raise_msg(.ValueError, b"negative step") }
+    let len = data.n / s.size
+    // The items between two dropped ones move left as one block.
+    let to = s.start.to_u32() * s.size
+    for k in 0..s.n {
+        let from = s.at(data, k).at - data.at + s.size
+        let end = if k + 1 < s.n { s.at(data, k + 1).at - data.at } else { len * s.size }
+        vm.heap.copy_span(data.sub(to, to + (end - from)), data.sub(from, end))
+        to += end - from
+    }
+    python.seq.bytearray_set_len(mut vm, ba, ((len - s.n) * s.size).to_u64())
+    python.NONE
+}
+
+/// `array_swap(buf, code)`: reverses the bytes of each item, or of each half of a complex item,
+/// as CPython's `byteswap` does.
+priv fn swap(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"array_swap", 2, 2)?
+    let ba = buf_arg(mut vm, a.at(vm, 0))?
+    let c = code_arg(mut vm, a.at(vm, 1))?
+    let part = if c.family == .Complex { c.size / 2 } else { c.size }
+    let data = items_of(vm, ba)
+    vm.charge((data.n / 64 + 1).to_u64())?
+    for k in 0..data.n / part {
+        let slot = item(data, part, k)
+        let bits = python.nat_struct.read_uint(vm.heap.view(slot), true)
+        python.nat_struct.put_uint(mut vm, slot, bits, false)
+    }
+    python.NONE
+}
+
+/// `array_reverse(buf, size)`: reverses the order of the items.
+priv fn reverse(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"array_reverse", 2, 2)?
+    let ba = buf_arg(mut vm, a.at(vm, 0))?
+    let size = count_arg(mut vm, a.at(vm, 1))?
+    if size == 0 || size > MAX_SIZE.to_u64() { fail vm.raise_msg(.ValueError, b"bad item size") }
+    let data = items_of(vm, ba)
+    let n = data.n / size.to_u32()
+    vm.charge((n / 16 + 1).to_u64())?
+    for k in 0..n / 2 {
+        let p = item(data, size.to_u32(), k)
+        let q = item(data, size.to_u32(), n - 1 - k)
+        for i in 0..p.n {
+            let x = vm.heap.byte(p, i)
+            vm.heap.put_byte(p, i, vm.heap.byte(q, i))
+            vm.heap.put_byte(q, i, x)
+        }
+    }
+    python.NONE
+}
+
+/// An item or a value as the comparisons see it. An int is its sign and its magnitude in two
+/// words.
+@derive(Copy, Show)
+enum Num { Int { neg: bool, hi: u64, lo: u64 }, Float(f64), Complex(f64, f64), Char(u32) }
+
+priv fn int_num(n: i64) -> Num { .Int { neg: n < 0, hi: 0, lo: python.abs(n) } }
+
+priv fn item_num(c: Code, data: [u8]) -> Num {
+    match c.family {
+        .Signed => int_num(read_int(data)),
+        .Unsigned => .Int { neg: false, hi: 0, lo: python.nat_struct.read_uint(data, true) },
+        .Char => .Char(python.nat_struct.read_uint(data, true).to_u32()),
+        .Float => .Float(read_float(data)),
+        .Complex => .Complex(read_float(data[..data.len() / 2]), read_float(data[data.len() / 2..])),
+    }
+}
+
+/// The value of an exact int, bool, float, complex or one-character str, or `.None` when
+/// equality needs Python's comparison.
+priv fn value_num(vm: python.Vm, v: python.Value) -> Option<Num> {
+    if v.is_float() { return .Some(.Float(v.as_float())) }
+    if v.is_small() { return .Some(int_num(v.as_small())) }
+    if v.is_bool() { return .Some(int_num(python.bit(v == python.TRUE).to_i64())) }
+    if !v.is_ref() { return .None }
+    let off = v.as_ref()
+    match vm.heap.kind(off) {
+        .Bigint => {
+            let limbs = vm.heap.limbs(off)
+            let n = python.bigint.trimmed(vm, limbs)
+            let hi = if n > 1 { vm.heap.limb(limbs, 1) } else { 0 }
+            // The comparisons read ints below 2**96.
+            if n > 2 || hi >= 1u64 << 32 { return .None }
+            let lo = if n > 0 { vm.heap.limb(limbs, 0) } else { 0 }
+            .Some(.Int { neg: vm.heap.negative(off) != 0, hi, lo })
+        },
+        .Complex => .Some(.Complex(vm.heap.get(off, 0).as_float(), vm.heap.get(off, 1).as_float())),
+        .Str => {
+            if python.text.len(vm, v) != 1 { return .None }
+            let at: u64 = 0
+            .Some(.Char(python.text.next_cp(vm.heap.view(python.text.slice(vm, v)), mut at)))
+        },
+        _ => .None,
+    }
+}
+
+const TWO_64: f64 = 18446744073709551616.0
+
+/// Whether an int equals a float exactly, as Python compares them.
+priv fn int_eq_float(neg: bool, hi: u64, lo: u64, f: f64) -> bool {
+    let m = f.abs()
+    // An int here is below 2**96. Below it, both words of a whole float convert exactly.
+    if !(m < TWO_64 * TWO_64) || m.trunc() != m { return false }
+    let high = (m / TWO_64).trunc()
+    if high >= TWO_64 / 2.0 || high.to_u64() != hi || (m - high * TWO_64).to_u64() != lo { return false }
+    neg == (f < 0.0)
+}
+
+/// Whether two items or values are equal, as Python's `==` finds them.
+priv fn num_eq(x: Num, y: Num) -> bool {
+    match (x, y) {
+        (.Char(p), .Char(q)) => p == q,
+        (.Int { neg, hi, lo }, .Int { neg: neg2, hi: hi2, lo: lo2 }) => neg == neg2 && hi == hi2 && lo == lo2,
+        (.Int { neg, hi, lo }, .Float(f)) => int_eq_float(neg, hi, lo, f),
+        (.Float(f), .Int { neg, hi, lo }) => int_eq_float(neg, hi, lo, f),
+        (.Int { neg, hi, lo }, .Complex(re, im)) => im == 0.0 && int_eq_float(neg, hi, lo, re),
+        (.Complex(re, im), .Int { neg, hi, lo }) => im == 0.0 && int_eq_float(neg, hi, lo, re),
+        (.Float(f), .Float(g)) => f == g,
+        (.Float(f), .Complex(re, im)) => im == 0.0 && re == f,
+        (.Complex(re, im), .Float(f)) => im == 0.0 && re == f,
+        (.Complex(re, im), .Complex(re2, im2)) => re == re2 && im == im2,
+        _ => false,
+    }
+}
+
+/// `array_diff(buf1, code1, buf2, code2)`: the index of the first pair of items that differ, or
+/// the length of the shorter array.
+priv fn diff(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"array_diff", 4, 4)?
+    let ba = buf_arg(mut vm, a.at(vm, 0))?
+    let ca = code_arg(mut vm, a.at(vm, 1))?
+    let bb = buf_arg(mut vm, a.at(vm, 2))?
+    let cb = code_arg(mut vm, a.at(vm, 3))?
+    let xs = items_of(vm, ba)
+    let ys = items_of(vm, bb)
+    let n = std.num.min(xs.n / ca.size, ys.n / cb.size)
+    vm.charge((n / 16 + 1).to_u64())?
+    let k: u32 = 0
+    while k < n && num_eq(
+        item_num(ca, vm.heap.view(item(xs, ca.size, k))), item_num(cb, vm.heap.view(item(ys, cb.size, k))),
+    ) { k += 1 }
+    python.int(k.to_i64())
+}
+
+/// `array_find(buf, code, value, start, stop)`: the index of the first item in `[start, stop)`
+/// equal to `value`, -1 when none is, or None when equality needs Python.
+priv fn find(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"array_find", 5, 5)?
+    let ba = buf_arg(mut vm, a.at(vm, 0))?
+    let c = code_arg(mut vm, a.at(vm, 1))?
+    let .Some(key) = value_num(vm, a.at(vm, 2)) else { return python.NONE }
+    let data = items_of(vm, ba)
+    let n = data.n / c.size
+    let start = clamp_index(vm, a.at(vm, 3), n)
+    let stop = clamp_index(vm, a.at(vm, 4), n)
+    vm.charge((n / 16 + 1).to_u64())?
+    for k in start..std.num.max(start, stop) {
+        if num_eq(item_num(c, vm.heap.view(item(data, c.size, k))), key) { return python.int(k.to_i64()) }
+    }
+    python.int(-1)
+}
+
+/// `array_count(buf, code, value)`: the count of items equal to `value`, or None when equality
+/// needs Python.
+priv fn count(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"array_count", 3, 3)?
+    let ba = buf_arg(mut vm, a.at(vm, 0))?
+    let c = code_arg(mut vm, a.at(vm, 1))?
+    let .Some(key) = value_num(vm, a.at(vm, 2)) else { return python.NONE }
+    let data = items_of(vm, ba)
+    let n = data.n / c.size
+    vm.charge((n / 16 + 1).to_u64())?
+    let found: i64 = 0
+    for k in 0..n { if num_eq(item_num(c, vm.heap.view(item(data, c.size, k))), key) { found += 1 } }
+    python.int(found)
+}
 
 /// Runs the native at `id` among this file's entries.
 pub fn native(mut vm: python.Vm, id: u32, a: python.call.Args) -> python.Value fails { python.Error } {
-    fail python.natives.missing(mut vm, id, a)
+    match id {
+        0 => get(mut vm, a)?,
+        1 => set(mut vm, a)?,
+        2 => append(mut vm, a)?,
+        3 => insert(mut vm, a)?,
+        4 => pack(mut vm, a)?,
+        5 => list(mut vm, a)?,
+        6 => take(mut vm, a)?,
+        7 => put(mut vm, a)?,
+        8 => drop(mut vm, a)?,
+        9 => swap(mut vm, a)?,
+        10 => reverse(mut vm, a)?,
+        11 => diff(mut vm, a)?,
+        12 => find(mut vm, a)?,
+        13 => count(mut vm, a)?,
+        _ => fail python.natives.missing(mut vm, id, a),
+    }
 }
