@@ -220,9 +220,12 @@ pub const Cell = struct {
     }
 
     // Whether the call waits for a backend's late answer, which the library reads from its own
-    // table when the cell asks for the file again.
+    // table when the cell asks for the file again. The host read the call's ID from one of these
+    // reports.
     fn loads(cell: *Cell, id: u32) bool {
-        for (cell.state().pending) |call| if (call.id == id) return std.mem.eql(u8, call.tool, "fs.load");
+        for ([_][]const Call{ cell.inner.pending.items, cell.inner.pass.pending }) |reported| {
+            for (reported) |call| if (call.id == id and std.mem.eql(u8, call.tool, "fs.load")) return true;
+        }
         return false;
     }
 
