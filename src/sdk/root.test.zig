@@ -8561,3 +8561,54 @@ test "py: a subclass of int or str is not bytes" {
         \\
     , "");
 }
+
+test "py: the methods of a property check their argument count" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // CPython 3.13 printed this.
+    try expectPython(box.py,
+        \\p = property(lambda self: 1, lambda self, v: None, lambda self: None)
+        \\for name in "__set__", "__delete__", "getter", "setter", "deleter":
+        \\    for args in (), (1,), (1, 2), (1, 2, 3):
+        \\        try:
+        \\            print(name, len(args), type(getattr(p, name)(*args)).__name__)
+        \\        except TypeError as e:
+        \\            print(name, len(args), e)
+    , 0,
+        \\__set__ 0  expected 2 arguments, got 0
+        \\__set__ 1  expected 2 arguments, got 1
+        \\__set__ 2 NoneType
+        \\__set__ 3  expected 2 arguments, got 3
+        \\__delete__ 0 expected 1 argument, got 0
+        \\__delete__ 1 NoneType
+        \\__delete__ 2 expected 1 argument, got 2
+        \\__delete__ 3 expected 1 argument, got 3
+        \\getter 0 property.getter() takes exactly one argument (0 given)
+        \\getter 1 property
+        \\getter 2 property.getter() takes exactly one argument (2 given)
+        \\getter 3 property.getter() takes exactly one argument (3 given)
+        \\setter 0 property.setter() takes exactly one argument (0 given)
+        \\setter 1 property
+        \\setter 2 property.setter() takes exactly one argument (2 given)
+        \\setter 3 property.setter() takes exactly one argument (3 given)
+        \\deleter 0 property.deleter() takes exactly one argument (0 given)
+        \\deleter 1 property
+        \\deleter 2 property.deleter() takes exactly one argument (2 given)
+        \\deleter 3 property.deleter() takes exactly one argument (3 given)
+        \\
+    , "");
+}
+
+test "py: a weak cell has a class to show" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // CPython has no such cell, so this is the machine's own answer.
+    try expectPython(box.py,
+        \\import weakref
+        \\class A:
+        \\    pass
+        \\a = A()
+        \\cell = weakref.ref(a)._wr_cell
+        \\print(type(cell), isinstance(cell, object))
+    , 0, "<class 'object'> True\n", "");
+}
