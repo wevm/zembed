@@ -160,6 +160,21 @@ out:                                              ; preds = %free, %test, %entry
   ret i64 %scaled
 }
 
+; A value after the drop tells whether it ran, so this one stays as it is.
+define i64 @told(i64 %pointer, i64 %capacity) {
+entry:
+  %empty = icmp eq i64 %capacity, 0
+  br i1 %empty, label %out, label %free
+
+free:                                             ; preds = %entry
+  tail call fastcc void @"blood$std.rt.buf_free_sized$0"(i64 %pointer) #1
+  br label %out
+
+out:                                              ; preds = %free, %entry
+  %ran = phi i64 [ 1, %free ], [ 0, %entry ]
+  ret i64 %ran
+}
+
 ; The same, for a pointer and a capacity in one header.
 define i64 @dropped_header(i64 %pointer, i64 %capacity) {
 entry:

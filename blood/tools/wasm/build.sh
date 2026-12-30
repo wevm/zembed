@@ -1,7 +1,7 @@
 #!/bin/sh
-# blood/tools/wasm/build.sh cell|core OUT - build a module for JavaScript hosts from Blood, a drop-in
-# for the Zig one: `zembed-cell.wasm`, or `zembed-core.wasm` without the shell and Python (`cellWasm`
-# and `coreWasm` in build.zig).
+# blood/tools/wasm/build.sh cell|core|core-sh OUT - build a module for JavaScript hosts from Blood, a
+# drop-in for the Zig one: `zembed-cell.wasm`, `zembed-core.wasm` without the shell and Python, or
+# `zembed-core-sh.wasm` with the shell (`cellWasm` and `coreWasm` in build.zig).
 #
 # Run it from anywhere after `zig build realm` and blood/tools/realm/realm.zig, with BLOOD_CC, zig and
 # wasm-opt 133 on the machine, and LLVM's tools in ZEMBED_LLVM_BIN (/usr/lib/llvm-22/bin). It takes
@@ -12,14 +12,14 @@
 # leaves out. `--opt z` compiles each function for size and ignores `@inline(always)`, which the
 # native build needs and which costs the cell 350 KB.
 set -eu
-usage() { echo "usage: blood/tools/wasm/build.sh cell|core OUT" >&2; exit 1; }
+usage() { echo "usage: blood/tools/wasm/build.sh cell|core|core-sh OUT" >&2; exit 1; }
 [ $# -eq 2 ] || usage
 tools=$(CDPATH='' cd "$(dirname "$0")" && pwd)
 root=$(CDPATH='' cd "$tools/../../.." && pwd)
 case $2 in /*) out=$2 ;; *) out=$PWD/$2 ;; esac
 case $1 in
 cell) entry=apps/zembed_cell_wasm off='[A-Z_]*' ;;
-core) entry=capi off='SPEED\|STORED_IMAGE\|REUSE_MODULES' ;;
+core | core-sh) entry=capi off='SPEED\|STORED_IMAGE\|REUSE_MODULES' ;;
 *) usage ;;
 esac
 
@@ -31,6 +31,14 @@ sed "s/^pub const \($off\): bool = true$/pub const \1: bool = false/" "$root/blo
 for file in files/features sdk/sha1; do
   sed "s/^const SPEED: bool = true\$/const SPEED: bool = false/" "$root/blood/$file.blood" >"$tree/$file.blood"
 done
+if [ "$1" = core ]; then
+  # Nothing but the package's file stays of the shell, so its test program goes too.
+  rm -rf "$tree/apps/shell_probe" "$tree/shell"
+  mkdir "$tree/shell"
+  cp "$root/blood/shell/package.blood" "$tree/shell/package.blood"
+  mv "$tree/tools/wasm/no_shell.blood" "$tree/shell/shell.blood"
+  sed 's#"apps/shell_probe", ##' "$root/blood/workspace.blood" >"$tree/workspace.blood"
+fi
 work=$(mktemp -d "${TMPDIR:-/tmp}/zembed-wasm.XXXXXX")
 trap 'rm -rf "$work" "$tree"' EXIT
 
