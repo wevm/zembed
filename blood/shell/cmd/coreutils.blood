@@ -1,12 +1,510 @@
-// A stub of src/shell/coreutils.zig at 6818f0cd, which has yet to be ported.
+// Ports src/shell/coreutils.zig at 6818f0cd: `yes`, `tee`, `comm`, `cmp` and `cat` of GNU
+// coreutils 9.4.
 namespace shell.cmd.coreutils
 
-pub fn yes(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } { shell.not_ported(mut sh, argv)? }
+/// The most bytes `yes` writes to a target other than a pipe, whose own bound ends its writer.
+const MAX_YES: u64 = 64 << 20
+/// The bytes plain `cat` passes on at once from a file.
+const CAT_CHUNK: u64 = 256 << 10
 
-pub fn tee(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } { shell.not_ported(mut sh, argv)? }
+/// Writes its operands, or `y`, one line at a time until the pipe closes.
+pub fn yes(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } {
+    let from = sh.unpark() ?? shell.Resume {}
+    let line = if argv.len() > 1 { shell.join(argv[1..], " ") } else { b"y".to_vec() }
+    line.push('\n')
+    let chunk: Vec<u8> = []
+    while chunk.len() < 4096 { chunk.push_bytes(line) }
+    let bounded = !sh.writes_stage(1)
+    let written = from.offset
+    while !bounded || written < MAX_YES {
+        sh.write(1, chunk)?
+        written += chunk.len()
+        if sh.signal == 13 { return 141 }
+        if sh.write_blocks() {
+            sh.parking = .Some(shell.Resume { tool: .CoreutilsYes, argv: argv.to_vec(), offset: written })
+            return 0
+        }
+    }
+    0
+}
 
-pub fn cat(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } { shell.not_ported(mut sh, argv)? }
+/// Copies standard input to standard output and to each file.
+pub fn tee(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } {
+    let append = false
+    let paths: Vec<Vec<u8>> = []
+    let done = false
+    for arg in argv[1..] {
+        if !done && arg[..] == b"--" {
+            done = true
+        } else if !done && shell.starts(arg, "--") {
+            if arg[..] == b"--append" { append = true }
+        } else if !done && arg.len() > 1 && arg[0] == '-' {
+            if shell.has_byte(arg, 'a') { append = true }
+        } else {
+            paths.push(arg.clone())
+        }
+    }
+    let data = sh.take_input()
+    let status: u8 = 0
+    for path in paths {
+        let wrote = try sh.write_path(path, data, append)
+        if wrote is .Err(e) { status = sh.tool_error("tee", path, e) }
+    }
+    sh.write(1, data)?
+    status
+}
 
-pub fn comm(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } { shell.not_ported(mut sh, argv)? }
+/// Reads a file operand, where `-` is standard input. `None` after a message.
+priv fn input(mut sh: shell.Shell, name: [u8], path: [u8]) -> Option<Vec<u8>> needs { files.Host } {
+    if path == b"-" { return .Some(sh.take_input()) }
+    match try sh.read_path(path) {
+        .Ok(data) => .Some(data)
+        .Err(e) => { let _ = sh.tool_error(name, path, e); .None }
+    }
+}
 
-pub fn cmp(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } { shell.not_ported(mut sh, argv)? }
+struct Comm {
+    hidden: [bool; 3] = [false, false, false]
+    delim: Vec<u8> = []
+    total: bool = false
+    check: Option<bool> = Option.None
+    end: u8 = 10
+    paths: Vec<Vec<u8>> = []
+    /// BSD's `-i` compares lines without case.
+    fold: bool = false
+}
+
+/// -1, 0 or 1 as line `x` stands before, at or after `y`.
+priv fn order(fold: bool, x: [u8], y: [u8]) -> i64 {
+    for k in 0..std.num.min(x.len(), y.len()) {
+        let p = if fold { shell.to_lower(x[k]) } else { x[k] }
+        let q = if fold { shell.to_lower(y[k]) } else { y[k] }
+        if p != q { return if p < q { -1 } else { 1 } }
+    }
+    if x.len() == y.len() { 0 } else if x.len() < y.len() { -1 } else { 1 }
+}
+
+/// Prints the lines only in the first of two sorted files, only in the second, and in both.
+pub fn comm(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } {
+    let o = Comm { delim: b"\t".to_vec() }
+    if comm_args(mut sh, argv, mut o) is .Some(status) { return status }
+    let .Some(first) = input(mut sh, "comm", o.paths[0]) else { return 1 }
+    let one = shell.line_spans(first, o.end)
+    let .Some(second) = input(mut sh, "comm", o.paths[1]) else { return 1 }
+    let two = shell.line_spans(second, o.end)
+    let out: Vec<u8> = []
+    let counts: [i64; 3] = [0, 0, 0]
+    let i: u64 = 0
+    let j: u64 = 0
+    let unpaired = false
+    let disorder: [bool; 2] = [false, false]
+    while i < one.len() || j < two.len() {
+        let ord = if i >= one.len() { 1 } else if j >= two.len() { -1 } else {
+            order(o.fold, shell.part(first, one[i]), shell.part(second, two[j]))
+        }
+        let col: u64 = if ord < 0 { 0 } else if ord > 0 { 1 } else { 2 }
+        if col != 2 { unpaired = true }
+        if o.check ?? unpaired {
+            let late = [
+                col != 1 && i > 0 && order(o.fold, shell.part(first, one[i]), shell.part(first, one[i - 1])) < 0
+                col != 0 && j > 0 && order(o.fold, shell.part(second, two[j]), shell.part(second, two[j - 1])) < 0
+            ]
+            for f in 0u64..2 {
+                if !late[f] || disorder[f] { continue }
+                disorder[f] = true
+                sh.write(1, out)?
+                out.clear()
+                sh.print(2, ["comm: file ", shell.number(f.to_i64() + 1)[..], " is not in sorted order\n"])?
+            }
+        }
+        if !o.hidden[col] {
+            for c in 0..col { if !o.hidden[c] { out.push_bytes(o.delim) } }
+            out.push_bytes(if col == 1 { shell.part(second, two[j]) } else { shell.part(first, one[i]) })
+            out.push(o.end)
+        }
+        counts[col] += 1
+        if col != 1 { i += 1 }
+        if col != 0 { j += 1 }
+    }
+    if o.total {
+        for c in 0u64..3 { out.push_i64(counts[c]); out.push_bytes(o.delim) }
+        out.push_str("total\n")
+    }
+    sh.write(1, out)?
+    if !disorder[0] && !disorder[1] { return 0 }
+    sh.write(2, "comm: input is not in sorted order\n")?
+    1
+}
+
+priv fn comm_args(mut sh: shell.Shell, argv: [Vec<u8>], mut o: Comm) -> Option<u8> needs { files.Host } {
+    let done = false
+    for arg in argv[1..] {
+        if done || arg.len() < 2 || arg[0] != '-' {
+            o.paths.push(arg.clone())
+        } else if arg[..] == b"--" {
+            done = true
+        } else if shell.starts(arg, "--output-delimiter=") {
+            o.delim = arg[19..].to_vec()
+        } else if arg[..] == b"--total" {
+            o.total = true
+        } else if arg[..] == b"--check-order" {
+            o.check = .Some(true)
+        } else if arg[..] == b"--nocheck-order" {
+            o.check = .Some(false)
+        } else if arg[..] == b"--zero-terminated" {
+            o.end = 0
+        } else if arg[1] == '-' {
+            return .Some(sh.try_help("comm", ["unrecognized option '", arg[..], "'"], 1))
+        } else {
+            for c in arg[1..] {
+                match c {
+                    '1' | '2' | '3' => { o.hidden[c - '1'] = true }
+                    'z' => { o.end = 0 }
+                    'i' => { o.fold = true }
+                    _ => return .Some(sh.try_help("comm", ["invalid option -- '", [c][..], "'"], 1))
+                }
+            }
+        }
+    }
+    let n = o.paths.len()
+    if n == 0 { return .Some(sh.try_help("comm", ["missing operand"], 1)) }
+    if n == 1 { return .Some(sh.try_help("comm", ["missing operand after \u{2018}", o.paths[0][..], "\u{2019}"], 1)) }
+    if n > 2 { return .Some(sh.try_help("comm", ["extra operand \u{2018}", o.paths[2][..], "\u{2019}"], 1)) }
+    .None
+}
+
+/// Appends a byte as `cat -v` shows it: `^X` for a control and `M-` before a high byte.
+priv fn push_visible(mut out: Vec<u8>, c: u8) {
+    let b = c
+    if b >= 128 {
+        out.push_str("M-")
+        b -= 128
+    }
+    if b < 32 || b == 127 {
+        out.push('^')
+        out.push(if b == 127 { '?' } else { b + 64 })
+    } else {
+        out.push(b)
+    }
+}
+
+/// Reads a byte count with an optional `k`, `K`, `M` or `G`, or `kB` for 1000.
+priv fn byte_count(text: [u8]) -> Option<u64> {
+    let end: u64 = 0
+    while end < text.len() && shell.is_digit(text[end]) { end += 1 }
+    if end == 0 { return .None }
+    let n = shell.parse_u64(text[..end])?
+    let suffix = text[end..]
+    let unit: u64 = if suffix.is_empty() { 1 } else {
+        match suffix[0] {
+            'k' | 'K' => if suffix[1..] == b"B" { 1000 } else { 1024 }
+            'M' => 1 << 20
+            'G' => 1 << 30
+            _ => return .None
+        }
+    }
+    if suffix.len() > 2 || suffix.len() == 2 && suffix[1] != 'B' && suffix[1] != 'i' { return .None }
+    .Some(n.saturating_mul(unit))
+}
+
+struct Cmp {
+    silent: bool = false
+    list: bool = false
+    bytes: bool = false
+    limit: Option<u64> = Option.None
+    skip: [u64; 2] = [0, 0]
+    paths: Vec<Vec<u8>> = []
+}
+
+/// Reads `SKIP` or `SKIP1:SKIP2`.
+priv fn skips(v: [u8]) -> Option<[u64; 2]> {
+    let colon = shell.find_or_end(v, 0, ':')
+    let first = byte_count(v[..colon])?
+    .Some([first, if colon < v.len() { byte_count(v[colon + 1..])? } else { first }])
+}
+
+priv fn cmp_args(mut sh: shell.Shell, argv: [Vec<u8>], mut o: Cmp) -> Option<u8> needs { files.Host } {
+    let operands: Vec<Vec<u8>> = []
+    let k: u64 = 1
+    while k < argv.len() {
+        let arg = argv[k][..]
+        let eq = shell.index_of(arg, '=')
+        let name: [u8] = if shell.starts(arg, "--") { arg[..eq ?? arg.len()] } else { arg }
+        k += 1
+        if arg.len() < 2 || arg[0] != '-' {
+            if operands.len() == 4 { return .Some(sh.try_help("cmp", ["extra operand '", arg, "'"], 2)) }
+            operands.push(arg.to_vec())
+        } else if shell.among(name, ["-s", "--quiet", "--silent"]) {
+            o.silent = true
+        } else if name == b"-l" || name == b"--verbose" {
+            o.list = true
+        } else if name == b"-b" || name == b"--print-bytes" {
+            o.bytes = true
+        } else if name == b"-lb" || name == b"-bl" {
+            o.list = true
+            o.bytes = true
+        } else if name[1] == 'n' || name[1] == 'i' || name == b"--bytes" || name == b"--ignore-initial" {
+            let v: Vec<u8> = []
+            if eq is .Some(e) {
+                v = arg[e + 1..].to_vec()
+            } else if arg.len() > 2 && arg[1] != '-' {
+                v = arg[2..].to_vec()
+            } else {
+                if k >= argv.len() { return .Some(sh.try_help("cmp", ["option requires an argument -- '", [name[1]][..], "'"], 2)) }
+                v = argv[k].clone()
+                k += 1
+            }
+            if name[1] == 'n' || name == b"--bytes" {
+                let .Some(n) = byte_count(v) else { return .Some(sh.try_help("cmp", ["invalid --bytes value '", v[..], "'"], 2)) }
+                o.limit = .Some(n)
+            } else {
+                let .Some(pair) = skips(v) else {
+                    return .Some(sh.try_help("cmp", ["invalid --ignore-initial value '", v[..], "'"], 2))
+                }
+                o.skip = pair
+            }
+        } else {
+            return .Some(sh.try_help("cmp", ["invalid option -- '", arg[1..], "'"], 2))
+        }
+    }
+    let n = operands.len()
+    if n == 0 { return .Some(sh.try_help("cmp", ["missing operand"], 2)) }
+    for m in 2..std.num.max(n, 2) {
+        let .Some(skip) = byte_count(operands[m]) else {
+            return .Some(sh.try_help("cmp", ["invalid --ignore-initial value '", operands[m][..], "'"], 2))
+        }
+        o.skip[m - 2] = skip
+    }
+    if n == 1 { operands.push(b"-".to_vec()) }
+    o.paths = operands
+    .None
+}
+
+/// Compares two files byte by byte. Returns 0 if they are equal, 1 if they differ, 2 on trouble.
+pub fn cmp(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } {
+    let o = Cmp {}
+    if cmp_args(mut sh, argv, mut o) is .Some(status) { return status }
+    let data: Vec<Vec<u8>> = []
+    for k in 0u64..2 {
+        let f = o.paths[k][..]
+        let read = if f == b"-" { sh.take_input() } else {
+            match try sh.read_path(f) {
+                .Ok(bytes) => bytes
+                .Err(e) => { if !o.silent { let _ = sh.tool_error("cmp", f, e) }; return 2 }
+            }
+        }
+        data.push(read[std.num.min(o.skip[k], read.len())..].to_vec())
+    }
+    let n = std.num.min(data[0].len(), data[1].len())
+    if o.limit is .Some(l) { n = std.num.min(n, l) }
+    let out: Vec<u8> = []
+    let line: i64 = 1
+    let differ = false
+    let width = shell.number(n.to_i64()).len()
+    for i in 0..n {
+        let x = data[0][i]
+        let y = data[1][i]
+        if x == y {
+            if x == '\n' { line += 1 }
+            continue
+        }
+        differ = true
+        if o.silent { return 1 }
+        if !o.list {
+            out.push_bytes(o.paths[0])
+            out.push(' ')
+            out.push_bytes(o.paths[1])
+            out.push_str(" differ: byte ")
+            out.push_u64(i + 1)
+            out.push_str(", line ")
+            out.push_i64(line)
+            if o.bytes { out.push_str(" is"); push_pair(mut out, x, y, 0) }
+            out.push('\n')
+            break
+        }
+        shell.push_padded(mut out, i.to_i64() + 1, width, ' ')
+        if o.bytes { push_pair(mut out, x, y, 4) } else {
+            for c in [x, y] { out.push(' '); shell.push_octal_padded(mut out, c.to_u64(), 3, ' ') }
+        }
+        out.push('\n')
+    }
+    sh.write(1, out)?
+    let short = data[0].len() != data[1].len() && (o.limit is .None || (o.limit ?? 0) > n)
+    if !short { return if differ { 1 } else { 0 } }
+    if differ && !o.list || o.silent { return 1 }
+    let which = o.paths[if data[0].len() < data[1].len() { 0 } else { 1 }][..]
+    if n == 0 {
+        sh.print(2, ["cmp: EOF on ", which, " which is empty\n"])?
+        return 1
+    }
+    let count = shell.number(n.to_i64())
+    if o.list {
+        sh.print(2, ["cmp: EOF on ", which, " after byte ", count[..], "\n"])?
+    } else {
+        let last = if data[0][n - 1] == '\n' { line - 1 } else { line }
+        sh.print(2, ["cmp: EOF on ", which, " after byte ", count[..], ", line ", shell.number(last)[..], "\n"])?
+    }
+    1
+}
+
+/// Appends two different bytes in octal and as text, the first text `width` wide.
+priv fn push_pair(mut out: Vec<u8>, x: u8, y: u8, width: u64) {
+    out.push(' ')
+    shell.push_octal_padded(mut out, x.to_u64(), 3, ' ')
+    out.push(' ')
+    let from = out.len()
+    push_visible(mut out, x)
+    while out.len() < from + width { out.push(' ') }
+    out.push(' ')
+    shell.push_octal_padded(mut out, y.to_u64(), 3, ' ')
+    out.push(' ')
+    push_visible(mut out, y)
+}
+
+/// The display flags of `cat`.
+@derive(Copy)
+struct CatFlags { v: bool = false, e: bool = false, t: bool = false, n: bool = false, b: bool = false, s: bool = false }
+
+/// What GNU cat carries from one input to the next.
+@derive(Copy)
+struct CatState { line: i64 = 0, blanks: u32 = 0, start: bool = true }
+
+priv fn CatFlags.set(mut f: CatFlags, c: u8) -> bool {
+    match c {
+        'v' => { f.v = true }
+        'E' => { f.e = true }
+        'T' => { f.t = true }
+        'e' => { f.v = true; f.e = true }
+        't' => { f.v = true; f.t = true }
+        'A' => { f.v = true; f.e = true; f.t = true }
+        'n' => { f.n = true }
+        'b' => { f.n = true; f.b = true }
+        's' => { f.s = true }
+        'u' => {}
+        _ => return false
+    }
+    true
+}
+
+priv fn cat_show(mut out: Vec<u8>, data: [u8], f: CatFlags, mut state: CatState) {
+    for c in data {
+        if state.start {
+            let blank = c == '\n'
+            state.blanks = if blank { state.blanks + 1 } else { 0 }
+            if f.s && blank && state.blanks > 1 { continue }
+            if f.n && !(f.b && blank) {
+                state.line += 1
+                shell.push_padded(mut out, state.line, 6, ' ')
+                out.push('\t')
+            }
+            state.start = false
+        }
+        if c == '\n' {
+            if f.e { out.push('$') }
+            out.push('\n')
+            state.start = true
+            continue
+        }
+        if c == '\t' && !f.t || !f.v && c != '\t' { out.push(c) } else { push_visible(mut out, c) }
+    }
+}
+
+priv fn long_flag(name: [u8]) -> Option<u8> {
+    let names: [[u8]; 7] = [
+        b"--show-nonprinting", b"--show-ends", b"--show-tabs", b"--number", b"--number-nonblank", b"--squeeze-blank", b"--show-all"
+    ]
+    for i in 0u64..7 { if names[i] == name { return .Some(b"vETnbsA"[i]) } }
+    .None
+}
+
+/// Writes each operand in order. Without flags it parks on a full pipe it writes or an empty one
+/// it reads, and goes on from the same operand and offset.
+pub fn cat(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } {
+    let f = CatFlags {}
+    let paths: Vec<Vec<u8>> = []
+    let done = false
+    for arg in argv[1..] {
+        if done || arg.len() < 2 || arg[0] != '-' {
+            paths.push(arg.clone())
+        } else if arg[..] == b"--" {
+            done = true
+        } else if arg[1] == '-' {
+            let .Some(c) = long_flag(arg) else { return sh.try_help("cat", ["unrecognized option '", arg[..], "'"], 1) }
+            let _ = f.set(c)
+        } else {
+            for c in arg[1..] {
+                if !f.set(c) { return sh.try_help("cat", ["invalid option -- '", [c][..], "'"], 1) }
+            }
+        }
+    }
+    if paths.is_empty() { paths.push(b"-".to_vec()) }
+    let plain = !(f.v || f.e || f.t || f.n || f.b || f.s)
+    let from = sh.unpark() ?? shell.Resume {}
+    // With flags, cat shows standard input once its writers end.
+    if !plain && shell.names_stdin(paths) && sh.read_waits(.End) {
+        sh.parking = .Some(shell.Resume { tool: .CoreutilsCat, argv: argv.to_vec() })
+        return 0
+    }
+    if plain { return cat_plain(mut sh, argv, paths, from)? }
+    let state = CatState {}
+    let status = from.status
+    for path in paths {
+        let .Some(data) = input(mut sh, "cat", path) else { status = 1; continue }
+        let out: Vec<u8> = []
+        cat_show(mut out, data, f, mut state)
+        sh.write(1, out)?
+    }
+    status
+}
+
+priv fn cat_plain(mut sh: shell.Shell, argv: [Vec<u8>], paths: [Vec<u8>], from: shell.Resume) -> u8 needs { files.Host } fails { shell.Error } {
+    let status = from.status
+    let offset = from.offset
+    for item in from.item..paths.len() {
+        let path = paths[item][..]
+        let stdin = path == b"-"
+        let left: Streamed = if !stdin { cat_stream(mut sh, path, mut offset)? } else if cat_input(mut sh)? { .Parked } else { .Done }
+        if left is .Parked {
+            sh.parking = .Some(shell.Resume { tool: .CoreutilsCat, argv: argv.to_vec(), item, offset, status })
+            return 0
+        }
+        offset = 0
+        if left is .Done { continue }
+        let .Some(data) = input(mut sh, "cat", path) else { status = 1; continue }
+        sh.write(1, data)?
+    }
+    status
+}
+
+/// How `cat_stream` left a file: copied, parked on a full pipe, or not a file it streams.
+@derive(Copy, Eq)
+enum Streamed { Done, Parked, Other }
+
+/// Copies a file of the volume from `offset` to a captured output in chunks.
+priv fn cat_stream(mut sh: shell.Shell, path: [u8], mut offset: u64) -> Streamed needs { files.Host } fails { shell.Error } {
+    let .Out(o) = sh.env.fd(1) else { return .Other }
+    if !(sh.k.outs[o].kind is .Capture) { return .Other }
+    let .Some(full) = sh.volume_file(path) else { return .Other }
+    loop {
+        let data = sh.read_range(full, offset, CAT_CHUNK)?
+        offset += data.len()
+        sh.write(1, data)?
+        if sh.signal == 13 || data.len() < CAT_CHUNK { return .Done }
+        if sh.write_blocks() { return .Parked }
+    }
+}
+
+/// Copies standard input as it arrives. Returns whether it waits for a pipe.
+priv fn cat_input(mut sh: shell.Shell) -> bool needs { files.Host } fails { shell.Error } {
+    loop {
+        let data = sh.take_input()
+        if !data.is_empty() {
+            sh.write(1, data)?
+            if sh.signal == 13 { return false }
+            if sh.write_blocks() { return true }
+        }
+        if sh.read_waits(.Some) { return true }
+        let .Some(i) = sh.input() else { return false }
+        if sh.in_rest(i).is_empty() { return false }
+    }
+}

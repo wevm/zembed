@@ -1,0 +1,230 @@
+// Floats as text, with the rounding of Zig's `std.fmt`: `printf`, `seq`, `sort -g` and `test` read
+// and write them. Ports `formatFloat`, `trimZeros` and `expForm` of src/shell/builtins.zig at
+// 6818f0cd, and the parts of `std.fmt.parseFloat` and `std.fmt.float` that they call.
+namespace shell
+
+/// The shortest digits that read back as a number: `0.DIGITS * 10^point`.
+struct Digits { text: Vec<u8>, point: i64 }
+
+/// The digits of `v`, which is finite and not negative.
+priv fn shortest_digits(v: f64) -> Digits {
+    let d = Digits { text: [], point: 0 }
+    if v == 0.0 { return d }
+    let written: str = ""
+    written.push_f64_shortest_compact(v)
+    let bytes: [u8] = written
+    let fraction = false
+    for i in 0..bytes.len() {
+        let c = bytes[i]
+        if c == '.' { fraction = true; continue }
+        if c == 'e' {
+            d.point += parse_i64(bytes[i + 1..]) ?? 0
+            break
+        }
+        // Leading zeros only move the point.
+        if d.text.is_empty() && c == '0' {
+            if fraction { d.point -= 1 }
+            continue
+        }
+        d.text.push(c)
+        if !fraction { d.point += 1 }
+    }
+    d
+}
+
+/// Cuts the digits after `n` places of the fraction. The digit after them rounds, half up.
+priv fn Digits.round(mut d: Digits, n: i64) {
+    let keep = d.point + n
+    if keep >= d.text.len().to_i64() { return }
+    let up = keep >= 0 && d.text[keep.to_u64()] >= '5'
+    d.text.truncate(std.num.max(keep, 0).to_u64())
+    if !up { return }
+    while d.text.try_pop() is .Some(c) {
+        if c < '9' { d.text.push(c + 1); return }
+    }
+    d.text.push('1')
+    d.point += 1
+}
+
+/// Appends finite `v` with `decimals` places, as `{d:.N}` of Zig does.
+pub fn push_fixed(mut out: Vec<u8>, v: f64, decimals: u64) {
+    if v.to_bits() >> 63 != 0 { out.push('-') }
+    let d = shortest_digits(v.abs())
+    d.round(decimals.to_i64())
+    if d.point <= 0 { out.push('0') }
+    for i in 0i64..d.point { out.push(if i.to_u64() < d.text.len() { d.text[i.to_u64()] } else { '0' }) }
+    if decimals == 0 { return }
+    out.push('.')
+    for i in 0i64..decimals.to_i64() {
+        let at = d.point + i
+        out.push(if at >= 0 && at.to_u64() < d.text.len() { d.text[at.to_u64()] } else { '0' })
+    }
+}
+
+/// Reads a float as Zig's `parseFloat` does: decimal or hexadecimal, `inf`, `infinity` or `nan`,
+/// with single `_` between digits.
+pub fn parse_float(s: [u8]) -> Option<f64> {
+    if s.is_empty() { return .None }
+    let negative = s[0] == '-'
+    let rest: [u8] = if negative || s[0] == '+' { s[1..] } else { s }
+    if rest.is_empty() { return .None }
+    let v = float_magnitude(rest)?
+    .Some(if negative { -v } else { v })
+}
+
+priv fn float_magnitude(s: [u8]) -> Option<f64> {
+    let hex = s.len() >= 2 && s[0] == '0' && to_lower(s[1]) == 'x'
+    let body: [u8] = if hex { s[2..] } else { s }
+    let plain: Vec<u8> = Vec.with_capacity(body.len())
+    for i in 0..body.len() {
+        if body[i] != '_' { plain.push(body[i]); continue }
+        if i == 0 || i + 1 == body.len() || !digit_in(body[i - 1], hex) || !digit_in(body[i + 1], hex) { return .None }
+    }
+    if hex { return hex_float(plain) }
+    let low: Vec<u8> = []
+    for c in plain { low.push(to_lower(c)) }
+    if plain.len() == body.len() {
+        if low[..] == b"inf" || low[..] == b"infinity" { return .Some(std.f64.INFINITY) }
+        if low[..] == b"nan" { return .Some(std.f64.NAN) }
+    }
+    if !is_decimal(plain) { return .None }
+    .Some(std.num.parse_f64_bytes(normal_decimal(plain)) ?? 0.0)
+}
+
+priv fn digit_in(c: u8, hex: bool) -> bool { is_digit(c) || hex && to_lower(c) >= 'a' && to_lower(c) <= 'f' }
+
+/// Digits with at most one point, at least one digit, and an exponent with a digit.
+priv fn is_decimal(s: [u8]) -> bool {
+    let i: u64 = 0
+    let digits: u64 = 0
+    while i < s.len() && is_digit(s[i]) { i += 1; digits += 1 }
+    if i < s.len() && s[i] == '.' {
+        i += 1
+        while i < s.len() && is_digit(s[i]) { i += 1; digits += 1 }
+    }
+    if digits == 0 { return false }
+    if i == s.len() { return true }
+    if to_lower(s[i]) != 'e' { return false }
+    i += 1
+    if i < s.len() && (s[i] == '-' || s[i] == '+') { i += 1 }
+    if i == s.len() { return false }
+    while i < s.len() { if !is_digit(s[i]) { return false }; i += 1 }
+    true
+}
+
+/// The number with a digit on both sides of its point and an exponent of at most nine digits.
+priv fn normal_decimal(s: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < s.len() && is_digit(s[i]) { out.push(s[i]); i += 1 }
+    if out.is_empty() { out.push('0') }
+    if i < s.len() && s[i] == '.' {
+        i += 1
+        out.push('.')
+        let from = i
+        while i < s.len() && is_digit(s[i]) { out.push(s[i]); i += 1 }
+        if i == from { out.push('0') }
+    }
+    if i == s.len() { return out }
+    out.push('e')
+    i += 1
+    if s[i] == '-' || s[i] == '+' { if s[i] == '-' { out.push('-') }; i += 1 }
+    let e: u64 = 0
+    while i < s.len() { if e < 0x10000000 { e = e * 10 + (s[i] - '0').to_u64() }; i += 1 }
+    out.push_u64(std.num.min(e, 999999999))
+    out
+}
+
+/// `HEX.HEXpN` without its `0x`.
+priv fn hex_float(s: [u8]) -> Option<f64> {
+    let mantissa: u64 = 0
+    let exponent: i64 = 0
+    let digits: u64 = 0
+    let i: u64 = 0
+    let fraction = false
+    while i < s.len() {
+        if s[i] == '.' && !fraction { fraction = true; i += 1; continue }
+        if !digit_in(s[i], true) { break }
+        let d = digit_value(s[i])?.to_u64()
+        digits += 1
+        // Digits past 64 bits only say that the number is above the ones before it.
+        if mantissa >> 60 == 0 { mantissa = mantissa << 4 | d; if fraction { exponent -= 4 } } else {
+            if d != 0 { mantissa |= 1 }
+            if !fraction { exponent += 4 }
+        }
+        i += 1
+    }
+    if digits == 0 { return .None }
+    if i < s.len() {
+        if to_lower(s[i]) != 'p' { return .None }
+        let from = i + 1
+        let at = if from < s.len() && (s[from] == '-' || s[from] == '+') { from + 1 } else { from }
+        if at >= s.len() { return .None }
+        let e: i64 = 0
+        for c in s[at..] {
+            if !is_digit(c) { return .None }
+            if e < 0x10000000 { e = e * 10 + (c - '0').to_i64() }
+        }
+        exponent += if s[from] == '-' { -e } else { e }
+    }
+    let v = mantissa.to_f64()
+    let step = std.num.clamp(exponent, -2200, 2200)
+    while step > 0 { let n = std.num.min(step, 1000); v = v * std.f64.from_bits((1023 + n).to_u64() << 52); step -= n }
+    while step < 0 { let n = std.num.min(-step, 1000); v = v / std.f64.from_bits((1023 + n).to_u64() << 52); step += n }
+    .Some(v)
+}
+
+/// The power of ten of the first digit of `v`, which is not 0.
+priv fn float_exponent(v: f64) -> i64 { v.abs().log10().floor().to_i64() }
+
+/// Formats a float as `%f`, `%e` and `%g` of C do.
+pub fn format_float(v: f64, conv: u8, prec: u64, alt: bool) -> Vec<u8> {
+    let upper = is_upper(conv)
+    if v.is_nan() { return if upper { b"NAN".to_vec() } else { b"nan".to_vec() } }
+    if v.is_infinite() {
+        let name = if v < 0.0 { b"-inf".to_vec() } else { b"inf".to_vec() }
+        if upper { for i in 0..name.len() { name[i] = to_upper(name[i]) } }
+        return name
+    }
+    let kind = to_lower(conv)
+    let body: Vec<u8> = []
+    if kind == 'f' {
+        push_fixed(mut body, v, prec)
+        if alt && prec == 0 { body.push('.') }
+        return body
+    }
+    if kind == 'e' || kind == 'a' { return exp_form(v, prec, upper) }
+    let p = std.num.max(prec, 1)
+    let exp: i64 = if v == 0.0 { 0 } else { float_exponent(v) }
+    if exp < -4 || exp >= p.to_i64() {
+        body = exp_form(v, p - 1, upper)
+    } else {
+        push_fixed(mut body, v, std.num.max(p.to_i64() - 1 - exp, 0).to_u64())
+    }
+    if alt { body } else { trim_zeros(body) }
+}
+
+/// The number without the zeros that end its fraction.
+priv fn trim_zeros(body: [u8]) -> Vec<u8> {
+    let e: u64 = 0
+    while e < body.len() && body[e] != 'e' && body[e] != 'E' { e += 1 }
+    if !has_byte(body[..e], '.') { return body.to_vec() }
+    concat([trim_right(trim_right(body[..e], "0"), "."), body[e..]])
+}
+
+/// `D.DDDe+XX`.
+priv fn exp_form(v: f64, prec: u64, upper: bool) -> Vec<u8> {
+    let exp: i64 = if v == 0.0 { 0 } else { float_exponent(v) }
+    let mant = if v == 0.0 { 0.0 } else { v / std.f64.pow(10.0, exp.to_f64()) }
+    let out: Vec<u8> = []
+    push_fixed(mut out, mant, prec)
+    if starts(trim_left(out, "-"), "10") {
+        exp += 1
+        out.clear()
+        push_fixed(mut out, mant / 10.0, prec)
+    }
+    out.push(if upper { 'E' } else { 'e' })
+    out.push(if exp < 0 { '-' } else { '+' })
+    push_padded(mut out, exp.abs(), 2, '0')
+    out
+}

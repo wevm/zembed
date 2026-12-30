@@ -79,7 +79,7 @@ pub fn Shell.tick(mut sh: Shell) -> i64 {
     sh.now
 }
 
-priv fn writes(op: files.Operation) -> bool { !(op is .Read | .Text | .Stat | .Lstat | .List | .Readlink | .Glob | .Scope) }
+fn writes(op: files.Operation) -> bool { !(op is .Read | .Text | .Stat | .Lstat | .List | .Readlink | .Glob | .Scope) }
 
 /// Changes the file `path` names, at the shell's clock and with its umask.
 pub fn Shell.file_op(mut sh: Shell, op: files.Operation, path: [u8], data: [u8]) needs { files.Host } fails { Error } {

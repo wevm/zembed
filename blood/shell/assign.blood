@@ -354,5 +354,5 @@ fn Shell.simple(mut sh: Shell, x: u64, tree: syntax.Tree, words: syntax.List<syn
         let done = try sh.assign_word(w.raw.at, subs, raw, AssignMode { local: true, exported: true })
         if done is .Err(e) && (!(e is .Readonly) || sh.env.options.posix) { fail e }
     }
-    sh.dispatch(x, tree, subs, argv, Lookup {})?
+    sh.dispatch(x, tree, argv, Lookup {})?
 }

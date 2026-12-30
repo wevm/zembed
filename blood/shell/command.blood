@@ -10,7 +10,7 @@ pub struct Lookup { functions: bool = true, builtins: bool = true }
 pub struct Found { path: Vec<u8>, script: bool, dot: bool = false }
 
 /// Runs the command `argv` as command `x`.
-pub fn Shell.dispatch(mut sh: Shell, x: u64, tree: syntax.Tree, subs: [Sub], argv: [Vec<u8>], o: Lookup) needs { files.Host } fails { Error } {
+pub fn Shell.dispatch(mut sh: Shell, x: u64, tree: syntax.Tree, argv: [Vec<u8>], o: Lookup) needs { files.Host } fails { Error } {
     let name = argv[0][..]
     let special = sh.env.options.posix && is_special(name) && !sh.is_disabled(name)
     if o.functions && !special && sh.env.functions.find(name) is .Some(i) {

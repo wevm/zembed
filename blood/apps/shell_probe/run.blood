@@ -1,0 +1,149 @@
+// Runs the shell on each case of a file, for `shell-probe run FILE [quiet] [ROUNDS]`. A case is
+// NUL-separated: the argument count, the arguments, the input, the file count, and then a path
+// and its contents for each file.
+namespace shell_probe
+
+const FUEL: u64 = 2_000_000_000
+
+struct Fields { all: [u8], at: u64 }
+
+fn Fields.next(mut f: Fields) -> [u8] {
+    let from = f.at
+    while f.at < f.all.len() && f.all[f.at] != 0 { f.at += 1 }
+    f.at += 1
+    f.all[from..f.at - 1]
+}
+
+fn Fields.count(mut f: Fields) -> u64 {
+    let n: u64 = 0
+    for c in f.next() { n = n * 10 + (c - '0').to_u64() }
+    n
+}
+
+fn put_text(mut w: Vec<u8>, s: [u8]) {
+    for c in s {
+        if c >= ' ' && c < 127 && c != '\\' || c == '\n' { w.push(c) } else {
+            w.push('\\')
+            w.push(HEX[c >> 4])
+            w.push(HEX[c & 15])
+        }
+    }
+}
+
+fn put_octal(mut w: Vec<u8>, n: u32) {
+    if n >= 8 { put_octal(mut w, n / 8) }
+    w.push('0' + (n % 8).to_u8())
+}
+
+/// Prints each entry below `dir` with its metadata and contents.
+fn put_files(mut w: Vec<u8>, mut v: files.Volume, dir: [u8]) needs { files.Host } {
+    let access = files.Access { read: b"/work", write: b"/work" }
+    let r = match try v.apply(access, files.Request { op: .List, path: dir }) { .Ok(r) => r, .Err(_) => return }
+    if r.count == 0 { return }
+    let names = v.data(r).to_vec()
+    let at: u64 = 0
+    while at < names.len() {
+        let end = at
+        while end < names.len() && names[end] != 0 { end += 1 }
+        let full = dir.to_vec()
+        full.push('/')
+        full.push_bytes(names[at..end])
+        at = end + 1
+        let st = match try v.apply(access, files.Request { op: .Lstat, path: full }) { .Ok(st) => st, .Err(_) => continue }
+        w.push_str("  ")
+        put_text(mut w, full)
+        w.push(' ')
+        put_octal(mut w, st.meta.mode)
+        w.push(' ')
+        w.push_u64(st.count.to_u64())
+        w.push(' ')
+        w.push_u64(st.meta.nlink.to_u64())
+        w.push(' ')
+        w.push_i64(st.meta.mtime)
+        let kind = st.meta.mode & files.MODE_TYPE
+        if kind == files.MODE_LINK {
+            w.push_str(" -> ")
+            let got = try v.apply(access, files.Request { op: .Readlink, path: full })
+            if got is .Ok(t) { put_text(mut w, v.data(t)) }
+        } else if kind == files.MODE_FILE {
+            w.push(' ')
+            let got = try v.apply(access, files.Request { op: .Read, path: full, end: 1 << 20 })
+            if got is .Ok(t) {
+                let data: Vec<u8> = []
+                v.append_data(t, mut data)
+                put_text(mut w, data)
+            } else {
+                w.push_str("unread")
+            }
+        }
+        w.push('\n')
+        if kind == files.MODE_DIRECTORY { put_files(mut w, mut v, full) }
+    }
+}
+
+fn seed(mut v: files.Volume, path: [u8], data: [u8]) needs { files.Host } fails { files.Error } {
+    let access = files.Access { read: b"/work", write: b"/work" }
+    let slash = path.len()
+    while slash > 0 && path[slash - 1] != '/' { slash -= 1 }
+    let _ = v.apply(access, files.Request { op: .Mkdir, path: path[..slash - 1], whole: true })?
+    let _ = v.apply(access, files.Request { op: .Put, path, a: data })?
+}
+
+fn entry(name: [u8], value: [u8]) -> shell.Entry2 { shell.Entry2 { name: name.to_vec(), value: value.to_vec() } }
+
+fn run_case(mut f: Fields, args: u64, n: u64, quiet: bool, mut w: Vec<u8>) needs { files.Host } fails { files.Error } {
+    let argv: Vec<Vec<u8>> = []
+    for _ in 0..args { argv.push(f.next().to_vec()) }
+    let stdin = f.next().to_vec()
+    let v = files.Volume.new()
+    v.now = 1_767_225_600_000_000_000
+    let access = files.Access { read: b"/work", write: b"/work" }
+    let dirs: [[u8]; 3] = [b"/work/tmp", b"/work/case", b"/work/home"]
+    for d in dirs { let _ = v.apply(access, files.Request { op: .Mkdir, path: d, whole: true })? }
+    for _ in 0..f.count() {
+        let path = f.next().to_vec()
+        let data = f.next()
+        seed(mut v, path, data)?
+    }
+    let p = shell.Process.new(shell.Config {
+        argv, name: b"bash".to_vec(), stdin
+        env: [entry("PATH", "/usr/bin:/bin"), entry("HOME", "/work/home"), entry("PWD", "/work/case"), entry("LANG", "C.UTF-8")]
+        volume: .Some(v), cwd: b"/work/case".to_vec(), read: b"/work".to_vec(), write: b"/work".to_vec(), tmp: b"/work/tmp".to_vec()
+        fuel: FUEL, memory: 256 << 20
+    })
+    let _ = p.advance(.None)
+    let r = p.result()
+    if quiet { return }
+    w.push_str("== ")
+    w.push_u64(n)
+    w.push_str("\nstatus ")
+    w.push_u64(r.status.to_u64())
+    w.push_str(" signal ")
+    w.push_u64(r.signal.to_u64())
+    w.push_str(" elapsed ")
+    w.push_i64(r.elapsed_ns)
+    w.push_str(" limited ")
+    put_flag(mut w, r.limited)
+    w.push_str(" fuel ")
+    w.push_u64(FUEL - r.fuel_left)
+    w.push_str("\n-- out\n")
+    put_text(mut w, r.stdout)
+    w.push_str("\n-- err\n")
+    put_text(mut w, r.stderr)
+    w.push_str("\n-- files\n")
+    if std.mem.take(mut r.volume) is .Some(left) { put_files(mut w, mut left, "/work") }
+}
+
+fn run_cases(all: [u8], quiet: bool, rounds: u64, mut w: Vec<u8>) needs { files.Host } fails { files.Error } {
+    let n: u64 = 0
+    for _ in 0..rounds {
+        let f = Fields { all, at: 0 }
+        n = 0
+        while f.at < all.len() {
+            n += 1
+            let args = f.count()
+            run_case(mut f, args, n, quiet, mut w)?
+        }
+    }
+    if quiet { w.push_u64(n); w.push_str(" cases\n") }
+}
