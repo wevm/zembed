@@ -54,6 +54,34 @@ fn fieldSetter(comptime kind: heap_mod.Kind, comptime field: u32) natives.Fn {
     }.set;
 }
 
+/// A setter of a function's field that takes a value of one kind, and None for a field that
+/// may be empty. A call reads these fields by their layout, so no other value may land there.
+fn functionSetter(
+    comptime name: []const u8,
+    comptime field: u32,
+    comptime want: enum { str, tuple, dict },
+) natives.Fn {
+    return struct {
+        fn set(vm: *Vm, a: Args) Err!Value {
+            const f = a.at(0);
+            const v = a.at(1);
+            assert(isKind(vm, f, .function));
+            const fits = switch (want) {
+                .str => text.isStr(vm, v),
+                .tuple => v == .none or isKind(vm, v, .tuple),
+                .dict => v == .none or isKind(vm, v, .dict),
+            };
+            const kind = switch (want) {
+                .str => "string",
+                .tuple, .dict => @tagName(want),
+            };
+            if (!fits) return vm.typeError(name ++ " must be set to a " ++ kind ++ " object", .{});
+            vm.heap.field(f.asRef(), field).* = v;
+            return .none;
+        }
+    }.set;
+}
+
 /// A deleter that stores None in `field`, as CPython's `func_set_defaults` does for a delete.
 fn fieldClearer(comptime kind: heap_mod.Kind, comptime field: u32) natives.Fn {
     return struct {
@@ -85,10 +113,10 @@ pub const entries = [_]Entry{
     prop(.BaseException, "__context__", excContext),
     prop(.BaseException, "__suppress_context__", excSuppress),
     setter(.BaseException, "args", excSetArgs),
-    setter(.BaseException, "__traceback__", fieldSetter(.exception, EX.traceback)),
+    setter(.BaseException, "__traceback__", excSetTraceback),
     setter(.BaseException, "__cause__", excSetCause),
-    setter(.BaseException, "__context__", fieldSetter(.exception, EX.context)),
-    setter(.BaseException, "__suppress_context__", fieldSetter(.exception, EX.suppress)),
+    setter(.BaseException, "__context__", excSetContext),
+    setter(.BaseException, "__suppress_context__", excSetSuppress),
     prop(.BaseException, "__dict__", excDict),
     setter(.BaseException, "__dict__", excSetDict),
     native("exc_attrs", excAttrsNative),
@@ -115,17 +143,17 @@ pub const entries = [_]Entry{
     prop(.function, "__annotations__", functionAnnotations),
     prop(.function, "__annotate__", functionAnnotate),
     native("fn_cache_annotations", fnCacheAnnotations),
-    setter(.function, "__name__", fieldSetter(.function, Fn.name)),
-    setter(.function, "__qualname__", fieldSetter(.function, Fn.qualname)),
-    setter(.function, "__defaults__", fieldSetter(.function, Fn.defaults)),
-    setter(.function, "__kwdefaults__", fieldSetter(.function, Fn.kwdefaults)),
-    setter(.function, "__code__", fieldSetter(.function, Fn.code_)),
+    setter(.function, "__name__", functionSetter("__name__", Fn.name, .str)),
+    setter(.function, "__qualname__", functionSetter("__qualname__", Fn.qualname, .str)),
+    setter(.function, "__defaults__", functionSetter("__defaults__", Fn.defaults, .tuple)),
+    setter(.function, "__kwdefaults__", functionSetter("__kwdefaults__", Fn.kwdefaults, .dict)),
+    setter(.function, "__code__", functionSetCode),
     setter(.function, "__module__", fieldSetter(.function, Fn.module)),
     deleter(.function, "__module__", functionClearModule),
     deleter(.function, "__defaults__", fieldClearer(.function, Fn.defaults)),
     deleter(.function, "__kwdefaults__", fieldClearer(.function, Fn.kwdefaults)),
     setter(.function, "__doc__", fieldSetter(.function, Fn.doc)),
-    setter(.function, "__dict__", fieldSetter(.function, Fn.dict)),
+    setter(.function, "__dict__", functionSetDict),
     setter(.function, "__annotations__", functionSetAnnotations),
     setter(.function, "__annotate__", functionSetAnnotate),
     .{ .owner = .{ .class = .method }, .name = "__new__", .func = methodNew, .kind = .static },
@@ -468,9 +496,19 @@ fn keyErrorStr(vm: *Vm, a: Args) Err!Value {
 }
 
 fn excWithTraceback(vm: *Vm, a: Args) Err!Value {
+    try natives.methodArity(vm, a, "with_traceback", 1, 1);
+    _ = try excSetTraceback(vm, a);
+    return a.at(0);
+}
+
+fn excSetTraceback(vm: *Vm, a: Args) Err!Value {
     const e = try excSelf(vm, a);
-    vm.heap.field(e, EX.traceback).* = a.at(1);
-    return .ref(e);
+    const v = a.at(1);
+    if (v != .none and object.classOf(vm, v) != vm.class(.traceback)) {
+        return vm.typeError("__traceback__ must be a traceback or None", .{});
+    }
+    vm.heap.field(e, EX.traceback).* = v;
+    return .none;
 }
 
 fn excArgs(vm: *Vm, a: Args) Err!Value {
@@ -516,6 +554,23 @@ fn excSetCause(vm: *Vm, a: Args) Err!Value {
     if (v != .none and !object.isException(vm, v)) return vm.typeError("exception cause must be None or derive from BaseException", .{});
     vm.heap.field(e, EX.cause).* = v;
     vm.heap.field(e, EX.suppress).* = .true;
+    return .none;
+}
+
+fn excSetContext(vm: *Vm, a: Args) Err!Value {
+    const e = try excSelf(vm, a);
+    const v = a.at(1);
+    if (v != .none and !object.isException(vm, v)) {
+        return vm.typeError("exception context must be None or derive from BaseException", .{});
+    }
+    vm.heap.field(e, EX.context).* = v;
+    return .none;
+}
+
+fn excSetSuppress(vm: *Vm, a: Args) Err!Value {
+    const e = try excSelf(vm, a);
+    if (!a.at(1).isBool()) return vm.typeError("attribute value type must be bool", .{});
+    vm.heap.field(e, EX.suppress).* = a.at(1);
     return .none;
 }
 
@@ -599,6 +654,12 @@ fn functionNew(vm: *Vm, a: Args) Err!Value {
     const nfree = object.tupleLen(vm, vm.heap.field(c.asRef(), vm_mod.C.freevars).asRef());
     const ncells: u32 = if (isKind(vm, closure, .tuple)) @intCast(object.tupleLen(vm, closure.asRef())) else 0;
     if (closure != .none and !isKind(vm, closure, .tuple)) return vm.typeError("arg 5 (closure) must be None or tuple", .{});
+    for (0..ncells) |i| {
+        const cell = object.tupleItems(vm, closure.asRef())[i];
+        if (isKind(vm, cell, .cell)) continue;
+        const got = object.typeName(vm, cell);
+        return vm.typeError("arg 5 (closure) expected cell, found {s}", .{got});
+    }
     if (ncells != nfree) return vm.raiseFmt(.ValueError, "{s} requires closure of length {d}, not {d}", .{ text.slice(vm, vm.heap.field(c.asRef(), vm_mod.C.name).*), nfree, ncells });
     const f = try vm.heap.allocValues(.function, vm.class(.function), Fn.count, .none);
     const v = vm.heap.values(f);
@@ -675,6 +736,35 @@ fn functionAnnotate(vm: *Vm, a: Args) Err!Value {
 }
 
 /// Setting `__annotate__` drops the annotations it built, as CPython does.
+/// The new code must have as many free variables as the closure has cells.
+fn functionSetCode(vm: *Vm, a: Args) Err!Value {
+    const f = a.at(0).asRef();
+    const c = a.at(1);
+    assert(vm.heap.kind(f) == .function);
+    if (!isKind(vm, c, .code)) return vm.typeError("__code__ must be set to a code object", .{});
+    const nfree = object.tupleLen(vm, vm.heap.field(c.asRef(), vm_mod.C.freevars).asRef());
+    const closure = vm.heap.field(f, Fn.closure).*;
+    const cells = if (closure == .none) 0 else object.tupleLen(vm, closure.asRef());
+    if (nfree != cells) {
+        const name = text.slice(vm, vm.heap.field(f, Fn.name).*);
+        const fmt = "{s}() requires a code object with {d} free vars, not {d}";
+        return vm.raiseFmt(.ValueError, fmt, .{ name, cells, nfree });
+    }
+    vm.heap.field(f, Fn.code_).* = c;
+    return .none;
+}
+
+fn functionSetDict(vm: *Vm, a: Args) Err!Value {
+    const f = a.at(0).asRef();
+    assert(vm.heap.kind(f) == .function);
+    if (!isKind(vm, a.at(1), .dict)) {
+        const got = object.typeName(vm, a.at(1));
+        return vm.typeError("__dict__ must be set to a dictionary, not a '{s}'", .{got});
+    }
+    vm.heap.field(f, Fn.dict).* = a.at(1);
+    return .none;
+}
+
 fn functionSetAnnotate(vm: *Vm, a: Args) Err!Value {
     if (!isKind(vm, a.at(0), .function)) return vm.typeError("descriptor applied to the wrong type", .{});
     const v = a.at(1);

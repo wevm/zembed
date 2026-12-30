@@ -8232,3 +8232,65 @@ test "sh: jq refuses a date out of range" {
         "\"mktime requires parsed datetime inputs\"\n" ++
         "\"strftime/1 requires parsed datetime inputs\"\n", "");
 }
+
+test "py: assignments to a function or an exception check their type" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // CPython 3.13 printed this. The calls ran with the bad value before.
+    try expectPython(box.py,
+        \\def f(a=1, *, b=2): return a + b
+        \\def outer():
+        \\    x = 1
+        \\    def inner(): return x
+        \\    return inner
+        \\e = ValueError()
+        \\def attempt(o, name, value):
+        \\    try:
+        \\        setattr(o, name, value)
+        \\    except (TypeError, ValueError) as x:
+        \\        print(type(x).__name__, x)
+        \\for name in ("__defaults__", "__kwdefaults__", "__code__", "__name__", "__qualname__", "__dict__"):
+        \\    attempt(f, name, 5)
+        \\attempt(f, "__code__", outer().__code__)
+        \\for name in "__traceback__", "__context__", "__suppress_context__":
+        \\    attempt(e, name, 5)
+        \\try:
+        \\    e.with_traceback(5)
+        \\except TypeError as x:
+        \\    print(x)
+        \\try:
+        \\    type(f)(outer().__code__, {}, "g", None, (5,))
+        \\except TypeError as x:
+        \\    print(x)
+        \\f.__defaults__, f.__kwdefaults__ = (5,), None
+        \\print(f(b=1), f(b=2))
+        \\f.__defaults__ = None
+        \\f.__code__ = (lambda: 7).__code__
+        \\print(f())
+        \\def g(a): return a
+        \\f.__defaults__ = g.__defaults__ = 1, 2
+        \\print(f(), g(), g(5))
+        \\try:
+        \\    f(1)
+        \\except TypeError as x:
+        \\    print(x)
+    , 0,
+        \\TypeError __defaults__ must be set to a tuple object
+        \\TypeError __kwdefaults__ must be set to a dict object
+        \\TypeError __code__ must be set to a code object
+        \\TypeError __name__ must be set to a string object
+        \\TypeError __qualname__ must be set to a string object
+        \\TypeError __dict__ must be set to a dictionary, not a 'int'
+        \\ValueError f() requires a code object with 0 free vars, not 1
+        \\TypeError __traceback__ must be a traceback or None
+        \\TypeError exception context must be None or derive from BaseException
+        \\TypeError attribute value type must be bool
+        \\__traceback__ must be a traceback or None
+        \\arg 5 (closure) expected cell, found int
+        \\6 7
+        \\7
+        \\7 2 5
+        \\f() takes from -2 to 0 positional arguments but 1 was given
+        \\
+    , "");
+}
