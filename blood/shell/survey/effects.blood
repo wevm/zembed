@@ -1,0 +1,256 @@
+// Ports `Effects`, `State` and the tables of names of src/shell/inspect.zig at 6818f0cd: what a
+// command may change that decides what a later name runs.
+namespace shell.survey
+
+/// What a part of the script may change wherever it runs.
+@derive(Copy)
+struct Effects {
+    cd: bool = false
+    /// PATH, or a path that `hash -p` keeps.
+    search: bool = false
+    enabled: bool = false
+    posix: bool = false
+    /// Text ran that inspection does not read.
+    blind: bool = false
+    /// A file was written whose name inspection cannot tell.
+    wrote: bool = false
+    cdpath: bool = false
+    /// `shopt` may turn on alias expansion.
+    aliases: bool = false
+}
+
+fn Effects.merge(mut e: Effects, o: Effects) {
+    e.cd = e.cd || o.cd
+    e.search = e.search || o.search
+    e.enabled = e.enabled || o.enabled
+    e.posix = e.posix || o.posix
+    e.blind = e.blind || o.blind
+    e.wrote = e.wrote || o.wrote
+    e.cdpath = e.cdpath || o.cdpath
+    e.aliases = e.aliases || o.aliases
+}
+
+/// What the commands before this point changed, as far as inspection can tell.
+struct State {
+    /// The working directory, or `None` when unknown.
+    cwd: Option<Vec<u8>>
+    search: bool = false
+    enabled: bool = false
+    posix: bool = false
+    blind: bool = false
+    wrote: bool = false
+    cdpath: bool = false
+}
+
+fn State.apply(mut s: State, e: Effects) {
+    if e.cd { s.cwd = .None }
+    s.search = s.search || e.search
+    s.enabled = s.enabled || e.enabled
+    s.posix = s.posix || e.posix
+    s.blind = s.blind || e.blind
+    s.wrote = s.wrote || e.wrote
+    s.cdpath = s.cdpath || e.cdpath
+}
+
+/// The builtins that run another command in the current shell, and those that change what inspection
+/// tracks.
+fn changes(name: [u8]) -> bool {
+    shell.among(name, [
+        "cd", "pushd", "popd", "eval", "source", ".", "set", "shopt", "alias", "unalias", "enable", "hash", "unset", "export", "declare"
+        "typeset", "local", "readonly", "read", "printf", "mapfile", "readarray", "getopts", "let", "command", "builtin", "exec", "trap"
+    ])
+}
+
+/// The builtins whose arguments may name a variable they assign.
+priv fn assigns(name: [u8]) -> bool {
+    shell.among(name, [
+        "export", "declare", "typeset", "local", "readonly", "read", "printf", "mapfile", "readarray", "getopts", "let"
+    ])
+}
+
+/// The variable an argument of an assigning builtin names, such as `PATH` in `PATH=/bin`.
+fn assigned(arg: [u8]) -> [u8] from { arg } {
+    let end: u64 = 0
+    while end < arg.len() && shell.is_name_char(arg[end]) { end += 1 }
+    arg[..end]
+}
+
+/// Notes an assignment to `name`, if it changes what inspection tracks.
+fn Effects.assign(mut e: Effects, name: [u8]) {
+    if name == b"PATH" { e.search = true }
+    if name == b"CDPATH" { e.cdpath = true }
+    if name == b"POSIXLY_CORRECT" { e.posix = true }
+}
+
+/// Adds the effects of a builtin of `changes` with these arguments.
+fn Effects.add_builtin(mut e: Effects, name: [u8], args: [Vec<u8>]) {
+    if shell.among(name, ["cd", "pushd", "popd"]) { e.cd = true }
+    if shell.among(name, ["eval", "source", "."]) { e.blind = true }
+    if name == b"enable" && !args.is_empty() { e.enabled = true }
+    for arg in args {
+        if name == b"set" && shell.find_text(arg, 0, "posix") is .Some(_) { e.posix = true }
+        if name == b"shopt" && arg[..] == b"expand_aliases" { e.aliases = true }
+        if name == b"hash" && is_option(arg) && shell.has_byte(arg, 'p') { e.search = true }
+        if assigns(name) || name == b"unset" { e.assign(assigned(arg)) }
+    }
+    if !shell.among(name, ["command", "builtin", "exec"]) { return }
+    // The command runs in this shell, so one of `changes` changes its state.
+    for arg in args {
+        if is_option(arg) {
+            if name == b"command" && shell.has_any(arg, "vV") { return }
+            continue
+        }
+        if changes(arg) { e.blind = true }
+        return
+    }
+}
+
+fn is_option(arg: [u8]) -> bool { arg.len() > 1 && arg[0] == '-' }
+
+/// Whether `name` runs a stream command, which takes only its input and resolved operands and so
+/// writes no file. BSD's `base64 -o` is the exception, which the shell opens as a redirection.
+fn is_pure(name: [u8]) -> bool {
+    if shell.has_byte(name, '/') || name == b"base64" { return false }
+    if shell.find_tool(name) is .Some(_) || shell.find_runner(name) is .Some(_) { return false }
+    shell.find_stream(name) is .Some(_)
+}
+
+/// Whether `name` may write files its arguments do not name: a copy of a directory, a checkout, the
+/// output files of an awk or sed program, or a temporary name.
+fn computes(name: [u8]) -> bool {
+    let base = after_slash(name)
+    if base.is_empty() { return true }
+    if shell.among(base, ["cp", "mv", "git", "awk", "gawk", "mawk", "nawk", "sed", "mktemp"]) { return true }
+    // A command that is not the shell's own may be any program.
+    !is_pure(base) && shell.find_tool(base) is .None && shell.find_runner(base) is .None
+}
+
+/// What follows the last slash of `path`.
+fn after_slash(path: [u8]) -> [u8] from { path } {
+    match shell.last_index_of(path, '/') { .Some(k) => path[k + 1..], .None => path }
+}
+
+/// Whether a word reads the same without an expansion: it holds no parameter, substitution, pattern,
+/// tilde or brace list.
+fn is_static(raw: [u8]) -> bool {
+    let i: u64 = 0
+    let dq = false
+    let brace = false
+    while i < raw.len() {
+        let c = raw[i]
+        let n: u8 = if i + 1 < raw.len() { raw[i + 1] } else { 0 }
+        if c == '\\' {
+            i += 2
+        } else if c == '\'' && !dq {
+            let .Some(end) = shell.index_from(raw, i + 1, '\'') else { return false }
+            i = end + 1
+        } else if c == '"' {
+            dq = !dq
+            i += 1
+        } else if c == '$' && n == '\'' && !dq {
+            let .Ok(end) = try shell.syntax.skip_one(raw, i.to_u32(), false) else { return false }
+            i = end.to_u64()
+        } else if c == '$' || c == '`' {
+            return false
+        } else if !dq && shell.has_byte("*?[~()", c) {
+            return false
+        } else {
+            brace = brace || c == '{' && !dq
+            i += 1
+        }
+    }
+    if !brace { return true }
+    match try shell.braces(raw) { .Ok(list) => list.len() == 1, .Err(_) => false }
+}
+
+/// Whether a redirection opens a file to write or to read, or `None` for no file.
+fn opens(tree: shell.syntax.Tree, r: shell.syntax.Redirect) -> Option<bool> {
+    match r.op {
+        .Read => .Some(false)
+        .Write | .Append | .Clobber | .ReadWrite | .Both | .BothAppend => .Some(true)
+        // `>&WORD` duplicates a descriptor unless WORD names a file.
+        .DupOut => .Some(!is_descriptor(tree.raw(r.target)))
+        .DupIn | .Heredoc | .Herestring => .None
+    }
+}
+
+/// Whether the target of `>&` names a descriptor, or `-` to close one.
+fn is_descriptor(target: [u8]) -> bool {
+    if target.is_empty() { return false }
+    let digits = shell.trim_right(target, "-")
+    if digits.is_empty() { return target.len() == 1 }
+    for c in digits { if !shell.is_digit(c) { return false } }
+    true
+}
+
+/// The devices the shell opens without the volume.
+fn is_device(target: [u8]) -> bool {
+    shell.among(target, ["/dev/null", "/dev/full", "/dev/tty", "/dev/stdin", "/dev/stdout", "/dev/stderr"]) || shell.starts(target, "/dev/fd/")
+}
+
+/// The commands that run another command named in their arguments.
+priv fn runs_others(name: [u8]) -> bool {
+    shell.among(name, [
+        "command", "builtin", "exec", "trap", "env", "nice", "nohup", "stdbuf", "timeout", "find", "mapfile", "readarray", "compgen"
+    ])
+}
+
+/// Why a command runs another one that inspection does not resolve, if it does.
+fn nests(name: [u8], argv: Option<Vec<Vec<u8>>>) -> Option<Reason> {
+    if shell.among(name, ["eval", "source", "."]) { return .Some(.Eval) }
+    let base = after_slash(name)
+    if base == b"bash" || base == b"sh" || name == b"xargs" { return .Some(.Nested) }
+    let .Some(all) = argv else { return if runs_others(name) { .Some(.Nested) } else { .None } }
+    let args = all[1..]
+    if name == b"find" {
+        for a in args { if shell.among(a, ["-exec", "-execdir", "-ok", "-okdir"]) { return .Some(.Nested) } }
+        return .None
+    }
+    if shell.among(name, ["mapfile", "readarray", "compgen"]) {
+        for a in args { if is_option(a) && shell.has_any(a, "CF") { return .Some(.Nested) } }
+        return .None
+    }
+    if name == b"trap" {
+        return if args.len() < 2 || args[0].is_empty() || args[0][0] == '-' { .None } else { .Some(.Nested) }
+    }
+    if !runs_others(name) { return .None }
+    for a in args {
+        if !is_option(a) { return .Some(.Nested) }
+        if name == b"command" && shell.has_any(a, "vV") { return .None }
+    }
+    .None
+}
+
+/// The URLs among the arguments of a command, and whether `hosts` holds the host of each.
+fn urls_of(argv: Option<Vec<Vec<u8>>>, hosts: [Vec<u8>]) -> Vec<UrlCheck> {
+    let out: Vec<UrlCheck> = []
+    let .Some(all) = argv else { return out }
+    for arg in all[1..] {
+        let .Some(colon) = shell.find_text(arg, 0, "://") else { continue }
+        if colon == 0 || colon + 3 >= arg.len() || !shell.is_alpha(arg[0]) { continue }
+        let valid = true
+        for c in arg[..colon] { if !shell.is_alnum(c) && !shell.has_byte("+.-", c) { valid = false } }
+        if valid { out.push(UrlCheck { url: arg.clone(), allowed: is_granted(arg, hosts) }) }
+    }
+    out
+}
+
+/// Whether `url` is an `https` URL whose host is one of `hosts`, as `sdk.net.granted` decides for a
+/// request. The shell has no dependency on the SDK.
+priv fn is_granted(url: [u8], hosts: [Vec<u8>]) -> bool {
+    for c in url { if c <= ' ' || c == 0x7f || c == '\\' { return false } }
+    if url.len() < 8 || !shell.same_folded(url[..8], "https://") { return false }
+    let rest = url[8..]
+    let end: u64 = 0
+    while end < rest.len() && !shell.has_byte("/?#", rest[end]) { end += 1 }
+    let name = rest[..end]
+    if shell.has_byte(name, '@') { return false }
+    let host = name[..shell.find_or_end(name, 0, ':')]
+    if host.len() < name.len() {
+        let port = name[host.len() + 1..]
+        if !port.is_empty() && port != b"443" { return false }
+    }
+    if host.is_empty() { return false }
+    for h in hosts { if shell.same_folded(h, host) { return true } }
+    false
+}

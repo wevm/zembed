@@ -1,0 +1,23 @@
+// What `inspect` reports, against the report src/sdk/root.test.zig expects at 6818f0cd.
+namespace shell
+
+/// Inspects `source` in /work with the SDK's defaults.
+fn inspected(source: str) -> str {
+    provide { files.Host.None, Commands.None } {
+        let v = files.Volume.new()
+        let before = v.revision
+        let env: Vec<Entry> = [Entry { name: b"PATH".to_vec(), value: b"/usr/bin:/bin".to_vec() }]
+        let i = Invocation {
+            argv: [], env, files: true, cwd: b"/work".to_vec(), read: b"/work".to_vec(), write: b"/work".to_vec(), fuel: 1_000_000, memory: 64 << 20
+        }
+        let json = inspect(i, mut v, std.bytes.of_str(source), InspectOptions {}) catch { _ => b"refused".to_vec() }
+        assert v.revision == before
+        std.text.from_utf8_lossy(json)
+    }
+}
+
+test "inspect reports each command and its verdicts without running any" {
+    // `./ls` names a utility only in /bin, and the write grant ends at /work.
+    assert inspected("cd /bin && ./ls -a\ngrep --bogus x /work/a.txt > /etc/out\ndeploy")
+        == "{\"complete\":true,\"runnable\":false,\"syntax\":null,\"commands\":[{\"line\":1,\"name\":\"cd\",\"argv\":[\"cd\",\"/bin\"],\"kind\":\"builtin\",\"reason\":null,\"options\":null,\"paths\":[],\"urls\":[]},{\"line\":1,\"name\":\"./ls\",\"argv\":[\"./ls\",\"-a\"],\"kind\":\"utility\",\"reason\":null,\"options\":true,\"paths\":[],\"urls\":[]},{\"line\":2,\"name\":\"grep\",\"argv\":[\"grep\",\"--bogus\",\"x\",\"/work/a.txt\"],\"kind\":\"utility\",\"reason\":null,\"options\":false,\"paths\":[{\"path\":\"/etc/out\",\"access\":\"write\",\"allowed\":false}],\"urls\":[]},{\"line\":3,\"name\":\"deploy\",\"argv\":[\"deploy\"],\"kind\":\"unknown\",\"reason\":null,\"options\":null,\"paths\":[],\"urls\":[]}]}"
+}

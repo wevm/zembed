@@ -1,0 +1,217 @@
+// Ports `Report` of src/shell/inspect.zig at 6818f0cd: what an inspection found, and its JSON in the
+// SDKs' wire shape.
+namespace shell.survey
+
+/// What runs a command: a builtin, a function of the script, a utility the shell provides, a tool, the
+/// host (or status 127), or a name only running can resolve. `Redirection` is a command of
+/// redirections and assignments alone.
+@derive(Copy, Eq)
+enum Kind { Builtin, Function, Utility, Tool, Unknown, Dynamic(Reason), Redirection }
+
+/// Why a command is dynamic.
+@derive(Copy, Eq)
+enum Reason {
+    /// The name comes from an expansion, a pattern or a substitution.
+    Expansion
+    /// A function of that name may or may not exist when the command runs.
+    Function
+    /// Alias expansion may replace the name.
+    Alias
+    /// A file on the volume runs, whose commands inspection does not read.
+    Script
+    /// The name is a path that names no utility.
+    Path
+    /// The working directory is unknown.
+    Directory
+    /// An earlier command may create the file the name resolves to.
+    Files
+    /// PATH, `hash` or `enable` changed how the name resolves.
+    Search
+    /// `eval`, `source` or `.` ran text that inspection does not read.
+    Eval
+    /// The command runs another command, as `env`, `xargs` or `trap` do.
+    Nested
+    /// POSIX mode changes the order of lookup and turns on aliases.
+    Posix
+    /// The text of a substitution does not parse.
+    Syntax
+}
+
+/// A path a redirection opens. `allowed` is `None` when the working directory is unknown.
+struct PathCheck { path: Vec<u8>, write: bool, allowed: Option<bool> }
+
+/// A URL among a command's arguments, and whether the network grant allows its host.
+struct UrlCheck { url: Vec<u8>, allowed: bool }
+
+/// One command the script can run.
+struct Entry {
+    line: u32
+    /// `None` when the name comes from an expansion.
+    name: Option<Vec<u8>> = Option.None
+    /// The arguments after quote removal, or `None` when any word expands.
+    argv: Option<Vec<Vec<u8>>> = Option.None
+    kind: Kind
+    /// Whether a utility takes its arguments, if inspection can say.
+    options: Option<bool> = Option.None
+    paths: Vec<PathCheck> = []
+    urls: Vec<UrlCheck> = []
+}
+
+/// Where the script stops parsing, with the token bash names.
+struct Failure { line: u32, token: Vec<u8> }
+
+/// The commands in source order. `failure` is a syntax error that ends the script early.
+struct Report { failure: Option<Failure>, commands: Vec<Entry> }
+
+/// Whether the whole script can run here: it parses, no command is dynamic or unknown, every utility
+/// takes its arguments, and the grants allow every path and URL.
+fn Report.runnable(r: Report) -> bool {
+    if r.failure is .Some(_) { return false }
+    for c in r.commands {
+        if c.kind is .Dynamic(_) | .Unknown || c.options is .Some(false) { return false }
+        for p in c.paths { if !(p.allowed is .Some(true)) { return false } }
+        for u in c.urls { if !u.allowed { return false } }
+    }
+    true
+}
+
+fn Report.json(r: Report) -> Vec<u8> {
+    let w = b"{\"complete\":".to_vec()
+    put_flag(mut w, r.failure is .None)
+    w.push_bytes(",\"runnable\":")
+    put_flag(mut w, r.runnable())
+    w.push_bytes(",\"syntax\":")
+    match r.failure {
+        .Some(f) => {
+            w.push_bytes("{\"line\":")
+            w.push_u64(f.line.to_u64())
+            w.push_bytes(",\"token\":")
+            put_text(mut w, f.token)
+            w.push('}')
+        }
+        .None => w.push_bytes("null")
+    }
+    w.push_bytes(",\"commands\":[")
+    for i in 0..r.commands.len() {
+        if i > 0 { w.push(',') }
+        put_entry(mut w, r.commands[i])
+    }
+    w.push_bytes("]}")
+    w
+}
+
+priv fn put_entry(mut w: Vec<u8>, c: Entry) {
+    w.push_bytes("{\"line\":")
+    w.push_u64(c.line.to_u64())
+    w.push_bytes(",\"name\":")
+    match c.name { .Some(name) => put_text(mut w, name), .None => w.push_bytes("null") }
+    w.push_bytes(",\"argv\":")
+    match c.argv {
+        .Some(argv) => {
+            w.push('[')
+            for i in 0..argv.len() {
+                if i > 0 { w.push(',') }
+                put_text(mut w, argv[i])
+            }
+            w.push(']')
+        }
+        .None => w.push_bytes("null")
+    }
+    w.push_bytes(",\"kind\":\"")
+    w.push_bytes(kind_name(c.kind))
+    w.push_bytes("\",\"reason\":")
+    if c.kind is .Dynamic(r) {
+        w.push('"')
+        w.push_bytes(reason_name(r))
+        w.push('"')
+    } else {
+        w.push_bytes("null")
+    }
+    w.push_bytes(",\"options\":")
+    put_answer(mut w, c.options)
+    w.push_bytes(",\"paths\":[")
+    for i in 0..c.paths.len() {
+        w.push_bytes(if i > 0 { ",{\"path\":" } else { "{\"path\":" })
+        put_text(mut w, c.paths[i].path)
+        w.push_bytes(",\"access\":\"")
+        w.push_bytes(if c.paths[i].write { "write" } else { "read" })
+        w.push_bytes("\",\"allowed\":")
+        put_answer(mut w, c.paths[i].allowed)
+        w.push('}')
+    }
+    w.push_bytes("],\"urls\":[")
+    for i in 0..c.urls.len() {
+        w.push_bytes(if i > 0 { ",{\"url\":" } else { "{\"url\":" })
+        put_text(mut w, c.urls[i].url)
+        w.push_bytes(",\"allowed\":")
+        put_flag(mut w, c.urls[i].allowed)
+        w.push('}')
+    }
+    w.push_bytes("]}")
+}
+
+priv fn kind_name(k: Kind) -> [u8] {
+    match k {
+        .Builtin => "builtin"
+        .Function => "function"
+        .Utility => "utility"
+        .Tool => "tool"
+        .Unknown => "unknown"
+        .Dynamic(_) => "dynamic"
+        .Redirection => "redirection"
+    }
+}
+
+priv fn reason_name(r: Reason) -> [u8] {
+    match r {
+        .Expansion => "expansion"
+        .Function => "function"
+        .Alias => "alias"
+        .Script => "script"
+        .Path => "path"
+        .Directory => "directory"
+        .Files => "files"
+        .Search => "search"
+        .Eval => "eval"
+        .Nested => "nested"
+        .Posix => "posix"
+        .Syntax => "syntax"
+    }
+}
+
+priv fn put_flag(mut w: Vec<u8>, x: bool) { w.push_bytes(if x { "true" } else { "false" }) }
+
+priv fn put_answer(mut w: Vec<u8>, x: Option<bool>) { match x { .Some(x) => put_flag(mut w, x), .None => w.push_bytes("null") } }
+
+/// A string, or the list of its bytes if it is not UTF-8, as Zig's `std.json` writes them.
+priv fn put_text(mut w: Vec<u8>, s: [u8]) {
+    if !std.bytes.is_valid_utf8(s) {
+        w.push('[')
+        for i in 0..s.len() {
+            if i > 0 { w.push(',') }
+            w.push_u64(s[i].to_u64())
+        }
+        w.push(']')
+        return
+    }
+    w.push('"')
+    for c in s {
+        match c {
+            '"' => w.push_bytes("\\\"")
+            '\\' => w.push_bytes("\\\\")
+            '\n' => w.push_bytes("\\n")
+            '\r' => w.push_bytes("\\r")
+            '\t' => w.push_bytes("\\t")
+            8 => w.push_bytes("\\b")
+            12 => w.push_bytes("\\f")
+            _ => if c < ' ' {
+                w.push_bytes("\\u00")
+                w.push('0' + (c >> 4))
+                w.push("0123456789abcdef".byte((c & 15).to_u64()))
+            } else {
+                w.push(c)
+            }
+        }
+    }
+    w.push('"')
+}

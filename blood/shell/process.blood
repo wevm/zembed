@@ -80,6 +80,12 @@ priv fn Shell.start_main(mut sh: Shell, l: Launch) needs { Host } fails { Error 
     sh.start_interactive(l)?
 }
 
+/// Reports what `source` can run in this process, which is new.
+pub fn Process.inspect(mut p: Process, source: [u8], options: InspectOptions) -> Vec<u8> needs { Host } fails { Error } {
+    if std.mem.take(mut p.argv) is .Some(argv) && p.sh.start(argv) is .Some(_) { fail .Limit }
+    survey.run(mut p.sh, source, options)?
+}
+
 /// Runs until the script ends (true), or until `steps` are spent or the host has to answer
 /// `asks` (false).
 pub fn Process.advance(mut p: Process, steps: Option<u64>) -> bool needs { Host } {

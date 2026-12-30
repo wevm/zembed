@@ -5,6 +5,10 @@ namespace shell
 /// wrote reports it when it ends.
 pub fn Shell.write(mut sh: Shell, fd: u32, bytes: [u8]) needs { Host } fails { Error } {
     if bytes.is_empty() { return }
+    if sh.probe && fd == 1 {
+        sh.probed = true
+        fail .Limit
+    }
     let id = match sh.env.fd(fd) {
         .Out(o) => o
         .Both { in: i, out: o } => {
@@ -69,7 +73,7 @@ priv fn Shell.capture(mut sh: Shell, id: u32, bytes: [u8]) fails { Error } {
 
 /// `write` for bytes that the caller owns, which an empty pipe takes without a copy.
 pub fn Shell.write_owned(mut sh: Shell, fd: u32, move bytes: Vec<u8>) needs { Host } fails { Error } {
-    if sh.env.fd(fd) is .Out(o) && !sh.endless && !bytes.is_empty() {
+    if sh.env.fd(fd) is .Out(o) && !sh.endless && !sh.probe && !bytes.is_empty() {
         let out = sh.k.outs[o]
         let fits = bytes.len() <= std.num.min(out.limit, OUTPUT_LIMIT)
         if out.kind is .Capture && out.data.is_empty() && !out.closed && out.stop_count is .None && fits {
@@ -193,6 +197,7 @@ pub fn Shell.input(sh: Shell) -> Option<u32> {
 /// Reads the rest of standard input. A pipe gives its bytes up, so a caller that may leave some
 /// unread uses `take_some`.
 pub fn Shell.take_input(mut sh: Shell) -> Vec<u8> {
+    sh.probed = sh.probe
     let .Some(i) = sh.input() else { return [] }
     let own = sh.k.ins[i].pipe && sh.k.ins[i].pipe_id == NO_ID && !sh.k.ins[i].feed && sh.k.ins[i].pos == 0
     if own { return std.mem.take(mut sh.k.ins[i].data) }

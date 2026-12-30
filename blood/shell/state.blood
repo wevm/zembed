@@ -633,6 +633,9 @@ pub struct Shell {
     persist: Vec<Open> = []
     timeouts: Vec<Timeout> = []
     signal_end: u32 = 0
+    /// `probe_arguments` runs a tool: its first read, write or file request sets `probed` and fails.
+    probe: bool = false
+    probed: bool = false
     resuming: Option<Resume> = Option.None
     parking: Option<Resume> = Option.None
     expander: Expander = Expander {}

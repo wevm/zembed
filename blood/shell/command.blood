@@ -221,6 +221,71 @@ priv fn Shell.run_provided(mut sh: Shell, x: u64, tree: syntax.Tree, name: [u8],
     sh.run_stream(x, argv)?
 }
 
+/// What runs a name that no function has. `Missing` goes to the host.
+@derive(Copy, Eq)
+pub enum Class { Builtin, Utility, Script, Path, Missing }
+
+/// The branch `dispatch` takes for `name` with the volume, PATH and working directory as they are. It
+/// runs nothing.
+pub fn Shell.classify(mut sh: Shell, name: [u8]) -> Class needs { Host } fails { Error } {
+    if name.is_empty() { return .Missing }
+    let slash = last_index_of(name, '/')
+    if slash is .None && !sh.is_disabled(name) && is_builtin(name) { return .Builtin }
+    if is_shell(name) { return .Utility }
+    if slash is .Some(k) {
+        if sh.stat(name) is .Some(st) && (st.directory || st.meta.mode & 73 == 0) { return .Path }
+        if !sh.system_utility(sh.resolve(name)) && sh.exists(name) { return .Script }
+        return if !starts(name, "/work/") && k + 1 < name.len() && sh.provides(name[k + 1..]) { .Utility } else { .Path }
+    }
+    if sh.look_path(name)? is .Some(found) {
+        if found.script { return .Script }
+        if find_runner(name) is .Some(_) || find_tool(name) is .Some(_) || find_stream(name) is .Some(_) { return .Utility }
+    }
+    .Missing
+}
+
+/// Runs the utility of `argv` until its first read of standard input, write to standard output or file
+/// request, and returns whether it reached one. A utility that ends with a status other than 0
+/// before that refused its arguments. `None` for a command that runs other commands.
+pub fn Shell.probe_arguments(mut sh: Shell, argv: [Vec<u8>]) -> Option<bool> needs { Host } fails { Error } {
+    let name = base_name(argv[0])
+    if name.is_empty() || find_runner(name) is .Some(_) { return .None }
+    let named = argv.to_vec()
+    named[0] = name.to_vec()
+    let now = sh.now
+    let signal = sh.signal
+    let status = sh.status
+    sh.probe = true
+    sh.probed = false
+    let done = try sh.probe_utility(name, named)
+    let probed = sh.probed
+    sh.probe = false
+    sh.probed = false
+    sh.now = now
+    sh.signal = signal
+    sh.status = status
+    sh.parking = .None
+    let err = sh.stderr
+    sh.k.outs[err].data.clear()
+    match done {
+        .Ok(takes) => takes
+        .Err(e) => {
+            if find_tool(name) is .None { fail e }
+            if !probed && e is .Limit | .OutOfMemory { fail e }
+            .Some(probed)
+        }
+    }
+}
+
+priv fn Shell.probe_utility(mut sh: Shell, name: [u8], argv: [Vec<u8>]) -> Option<bool> needs { Host } fails { Error } {
+    if find_tool(name) is .Some(id) {
+        let status = sh.run_tool(id, argv)?
+        return .Some(sh.probed || status == 0)
+    }
+    if find_stream(name) is .None { return .None }
+    .Some(sh.stream_takes(name, argv[1..])?)
+}
+
 /// Runs a command that is no function and no builtin.
 priv fn Shell.external(mut sh: Shell, x: u64, tree: syntax.Tree, argv: [Vec<u8>]) needs { Host } fails { Error } {
     sh.child_ended()
