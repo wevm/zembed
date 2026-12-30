@@ -1,5 +1,5 @@
 //! `seq` as GNU coreutils 9.4 prints it ("seq invocation"): fixed decimals that follow the
-//! operands, `-w`, `-s` and a `-f` printf format. Operands are exact decimals of up to 38
+//! operands, `-w`, `-s` and a `-f` printf format. Operands are exact decimals of up to 40
 //! digits, so large integers stay exact, and the output streams into its pipe until the
 //! reader closes it. An exact zero has no minus sign even where GNU rounds a negative residue.
 const std = @import("std");
@@ -16,15 +16,20 @@ const max_len = std.math.maxInt(u32);
 const max_out = 64 << 20;
 /// The most decimal places an operand keeps, so ten to that power fits in 64 bits.
 const max_places = 18;
+/// The largest coefficient, past every operand of `max_word` digits. Scaled by `max_places`
+/// more places it stays far inside an i256, and so do the sums of two.
+const max_coefficient = std.math.pow(i256, 10, max_word);
+/// The longest operand.
+const max_word = 40;
 
 const Decimal = struct {
-    coefficient: i128,
+    coefficient: i256,
     places: u8,
     width: u8,
 
     fn parse(word: Bytes) ?Decimal {
         assert(word.len <= max_len);
-        if (word.len == 0 or word.len > 40) return null;
+        if (word.len == 0 or word.len > max_word) return null;
         const negative = word[0] == '-';
         const body = word[@intFromBool(negative or word[0] == '+')..];
         assert(body.len <= word.len);
@@ -35,11 +40,11 @@ const Decimal = struct {
     }
 
     fn plain(negative: bool, body: Bytes) ?Decimal {
-        assert(body.len <= 40);
+        assert(body.len <= max_word);
         if (body.len == 0 or std.mem.eql(u8, body, ".")) return null;
         var point = false;
         var places: u8 = 0;
-        var n: i128 = 0;
+        var n: i256 = 0;
         for (body) |ch| {
             if (ch == '.' and !point) {
                 point = true;
@@ -48,9 +53,9 @@ const Decimal = struct {
             if (!std.ascii.isDigit(ch)) return null;
             if (point) places += 1;
             if (places > max_places) return null;
-            n = std.math.mul(i128, n, 10) catch return null;
-            n += ch - '0';
+            n = n * 10 + (ch - '0');
         }
+        assert(n <= max_coefficient);
         const whole = body.len - places - @intFromBool(point);
         return .{
             .coefficient = if (negative) -n else n,
@@ -60,19 +65,20 @@ const Decimal = struct {
     }
 
     fn exponent(negative: bool, mantissa: Bytes, power: Bytes) ?Decimal {
-        assert(mantissa.len <= 40);
-        assert(power.len <= 40);
+        assert(mantissa.len <= max_word);
+        assert(power.len <= max_word);
         if (mantissa.len == 0 or power.len == 0 or power.len > 3) return null;
         const exp = std.fmt.parseInt(i8, power, 10) catch return null;
         const m = plain(false, mantissa) orelse return null;
         var coefficient = m.coefficient;
         var places: i32 = @as(i32, m.places) - exp;
         while (places < 0) : (places += 1) {
-            coefficient = std.math.mul(i128, coefficient, 10) catch return null;
+            coefficient *= 10;
+            if (coefficient > max_coefficient) return null;
         }
         if (places > max_places) return null;
         var digits: u8 = 1;
-        var rest = @divTrunc(coefficient, std.math.pow(i128, 10, @intCast(places)));
+        var rest = @divTrunc(coefficient, std.math.pow(i256, 10, @intCast(places)));
         while (rest >= 10) : (rest = @divTrunc(rest, 10)) digits += 1;
         return .{
             .coefficient = if (negative) -coefficient else coefficient,
@@ -81,11 +87,11 @@ const Decimal = struct {
         };
     }
 
-    fn scaled(d: Decimal, places: u8) ?i128 {
+    fn scaled(d: Decimal, places: u8) i256 {
         assert(places >= d.places);
         assert(places <= max_places);
-        const factor = std.math.pow(i128, 10, places - d.places);
-        return std.math.mul(i128, d.coefficient, factor) catch null;
+        const factor = std.math.pow(i256, 10, places - d.places);
+        return d.coefficient * factor;
     }
 };
 
@@ -270,36 +276,40 @@ fn write(sh: *Shell, argv: []const Bytes, plan: Plan) Error!u8 {
     const bounded = !jobs.writesStage(sh, 1);
     const places = @max(plan.first.places, plan.step.places);
     const common = @max(places, plan.last.places);
-    const lo = plan.first.scaled(common) orelse return usage(sh, "{s}", "overflow");
-    const hi = plan.last.scaled(common) orelse return usage(sh, "{s}", "overflow");
-    const by = plan.step.scaled(common) orelse return usage(sh, "{s}", "overflow");
+    const lo = plan.first.scaled(common);
+    const hi = plan.last.scaled(common);
+    const by = plan.step.scaled(common);
     const distance = hi - lo;
     if (if (by > 0) distance < 0 else distance > 0) return 0;
-    const count = @abs(distance) / @abs(by) + 1;
+    // A run past this count never ends, so the clamp shows in no output.
+    const count: u128 = @min(@abs(distance) / @abs(by) + 1, std.math.maxInt(u128));
     const width: u8 = if (plan.equal) @max(plan.first.width, plan.last.width) else 0;
-    const scale = std.math.pow(u128, 10, places);
+    const scale = std.math.pow(u64, 10, places);
     const a = sh.alloc();
     var out: std.ArrayList(u8) = .empty;
-    const step = plan.step.scaled(places).?;
-    const start = plan.first.scaled(places).?;
+    const step = plan.step.scaled(places);
+    const start = plan.first.scaled(places);
     const plain = plan.format == null and places == 0 and width == 0;
-    if (plain and step == 1 and start >= 0 and std.mem.eql(u8, plan.separator, "\n")) {
+    const narrow = hi <= std.math.maxInt(i128);
+    if (plain and narrow and step == 1 and start >= 0 and std.mem.eql(u8, plan.separator, "\n")) {
         return countUp(sh, argv, .{ .first = @intCast(start), .count = count, .from = from });
     }
     assert(from < count);
-    var n = start + step * @as(i128, @intCast(from));
+    var n = start + step * @as(i256, @intCast(from));
     var written: u64 = 0;
     var i: u128 = from;
     while (i < count) : (i += 1) {
         if (i > 0) try out.appendSlice(a, plan.separator);
         if (plan.format) |f| {
-            const v = @as(f64, @floatFromInt(n)) / @as(f64, @floatFromInt(scale));
+            const v = toFloat(n) / @as(f64, @floatFromInt(scale));
             try formatted(a, &out, f, v);
         } else {
             if (n < 0) try out.append(a, '-');
-            const sign: u8 = @intFromBool(n < 0);
-            try out.print(a, "{d:0>[1]}", .{ @abs(n) / scale, width -| sign });
-            if (places > 0) try out.print(a, ".{d:0>[1]}", .{ @abs(n) % scale, places });
+            const pad = width -| @intFromBool(n < 0);
+            // Most numbers fit 128 bits, which divide and print faster.
+            if (std.math.cast(u128, @abs(n))) |m| {
+                try decimal(a, &out, m, .{ .scale = scale, .places = places, .width = pad });
+            } else try decimal(a, &out, @abs(n), .{ .scale = scale, .places = places, .width = pad });
         }
         n += step;
         if (out.items.len < 4096 and i + 1 < count) continue;
@@ -316,6 +326,33 @@ fn write(sh: *Shell, argv: []const Bytes, plan: Plan) Error!u8 {
     assert(out.items.len == 0);
     try sh.write(1, "\n");
     return 0;
+}
+
+/// The float nearest to `n`. LLVM has no conversion from more than 128 bits for wasm32, so the
+/// high bits convert, and a last bit stands for the bits below them.
+fn toFloat(n: i256) f64 {
+    if (std.math.cast(i128, n)) |small| return @floatFromInt(small);
+    const low_bits = 72;
+    const m = @abs(n);
+    assert(m >> low_bits <= std.math.maxInt(u128));
+    assert(m >> low_bits >= 1 << 54);
+    const rest: u128 = @intFromBool(@as(u72, @truncate(m)) != 0);
+    const high: f64 = @floatFromInt(@as(u128, @intCast(m >> low_bits)) | rest);
+    return std.math.ldexp(if (n < 0) -high else high, low_bits);
+}
+
+/// Appends the magnitude `m`, counted in units of one in `scale`, padded to `width` digits
+/// before its point.
+fn decimal(
+    a: std.mem.Allocator,
+    out: *std.ArrayList(u8),
+    m: anytype,
+    form: struct { scale: u64, places: u8, width: u8 },
+) Error!void {
+    assert(form.scale > 0);
+    assert(form.places <= max_places);
+    try out.print(a, "{d:0>[1]}", .{ m / form.scale, form.width });
+    if (form.places > 0) try out.print(a, ".{d:0>[1]}", .{ m % form.scale, form.places });
 }
 
 /// Parks `seq` on its full pipe, to go on from the number at index `next`.
