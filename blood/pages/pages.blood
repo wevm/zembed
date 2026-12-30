@@ -34,3 +34,8 @@ pub extern service Sys {
     /// 1 on a system that has these services.
     fn serves() -> i32 = "zembed_pages_serves"
 }
+
+/// Whether this system has the services. A program for Wasm calls this one: Blood 0.0.26 links a
+/// package's C there only if the program uses a Blood function of the package.
+@inline(never)
+pub fn serves() -> bool needs { Sys } { Sys.serves() != 0 }

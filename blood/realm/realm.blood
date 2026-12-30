@@ -11,6 +11,14 @@ pub extern service Linked {
     fn image(body: [u8] -> ()) = "zembed_realm_image"
     /// Lends the locale files that `LOCALES` divides, or one byte when the image has no Intl.
     fn locales(body: [u8] -> ()) = "zembed_realm_locales"
+    /// Lends the compressed image (`js.engine.encode_stored_image`), and at `PACKED_PRELUDE` the
+    /// prelude's source (`js.lz`). A program links only the form of the image it names.
+    fn packed(body: [u8] -> ()) = "zembed_realm_packed"
+    /// Lends the unpacked image that `keep` took and returns 1, or returns 0 before it.
+    fn kept(body: [u8] -> ()) -> i32 = "zembed_realm_kept"
+    /// Keeps a copy of `bytes` until the program ends. Returns 0 without memory. Only a program of
+    /// one thread, such as a module for Wasm, may call it.
+    fn keep(bytes: [u8]) -> i32 = "zembed_realm_keep"
 }
 
 /// Where one file of `Linked.locales` lies. The tables every locale shares come first: `locale`,
@@ -23,7 +31,16 @@ struct Place { from: u64, to: u64 }
 pub fn lend<T: std.Storable + ?Discard>(body: [u8] -> T from {}) -> T needs { Linked } {
     let made: Vec<T> = []
     Linked.image { stored => made.push(body(stored)) }
-    // `realm.c` calls the body once.
+    only(move made)
+}
+
+/// Lends the compressed image to `body`, as `Linked.packed` does. For Wasm, Blood links the C files of a
+/// package only when the program calls a Blood function of it, so this one stays a call.
+@inline(never)
+pub fn lend_packed(body: [u8] -> ()) needs { Linked } { Linked.packed { packed => body(packed) } }
+
+/// The one value of `made`, which a body that C called once pushed.
+pub fn only<T: std.Storable + ?Discard>(move made: Vec<T>) -> T {
     assert made.len() == 1
     let value: T = loop { if move made.try_pop() is .Some(only) { break move only } }
     loop {

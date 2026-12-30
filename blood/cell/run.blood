@@ -359,7 +359,7 @@ fn Cell.parse_value(mut c: Cell, json: [u8]) -> Option<js.Value> {
     let attempt: u32 = 0
     let retry = js.gc.Retry {}
     while attempt < 2 {
-        if (try js.json.integer_record(mut c.vm, json)) is .Ok(.Some(record)) { return .Some(record) }
+        if js.SPEED && (try js.json.integer_record(mut c.vm, json)) is .Ok(.Some(record)) { return .Some(record) }
         match try c.parse_text(json) {
             .Ok(value) => return .Some(value),
             .Err(.NeedGc) => c.collect_for(mut attempt, mut retry),

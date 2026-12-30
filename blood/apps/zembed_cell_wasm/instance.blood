@@ -1,0 +1,121 @@
+// The state of one module instance and the host behind its cells.
+namespace zembed_cell_wasm
+
+/// The functions of `shim.c`.
+extern service Shim {
+    fn root() -> u64 = "zembed_wasm_root"
+    fn set_root(raw: u64) = "zembed_wasm_set_root"
+    fn journal(handle: u32, kind: u32) -> f64 = "zembed_wasm_journal"
+    fn clock(id: u32) -> u64 = "zembed_wasm_clock"
+    fn random() -> u64 = "zembed_wasm_random"
+    fn address(bytes: [u8]) -> u32 = "zembed_wasm_address"
+    fn give(bytes: [u8]) -> u64 = "zembed_wasm_give"
+}
+
+const CLOCK_WALL: u32 = 0
+const CLOCK_MONOTONIC: u32 = 1
+
+/// The kinds of `zembed.journal`.
+const KIND_WALL: u32 = 0
+const KIND_MONOTONIC: u32 = 1
+const KIND_NUMBER: u32 = 2
+const KIND_DETERMINISTIC: u32 = 3
+
+/// Set in a journal's context when a deterministic cell reads its clock from it.
+const DETERMINISTIC: u64 = 1 << 32
+
+/// The clocks, entropy and journal the module imports. A journal's context is its cell's handle.
+layer Imports: cell.Host needs { pages.Sys, Shim } {
+    fn wall_ms() -> f64 { (Shim.clock(CLOCK_WALL) / 1_000_000).to_f64() }
+    fn monotonic_ms() -> f64 {
+        let ns = Shim.clock(CLOCK_MONOTONIC)
+        (ns / 1_000_000_000).to_f64() * 1000.0 + (ns % 1_000_000_000).to_f64() / 1_000_000.0
+    }
+    fn seed() -> u64 {
+        let seed = Shim.random()
+        if seed != 0 { seed } else { Shim.clock(CLOCK_WALL).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ Shim.clock(CLOCK_MONOTONIC) }
+    }
+    fn read(context: u64, reading: cell.Reading) -> f64 {
+        let kind = if context & DETERMINISTIC != 0 {
+            KIND_DETERMINISTIC
+        } else {
+            match reading {
+                .Wall => KIND_WALL,
+                .Monotonic => KIND_MONOTONIC,
+                .Number => KIND_NUMBER,
+            }
+        }
+        Shim.journal((context & 0xFFFF_FFFF).to_u32(), kind)
+    }
+    fn grows() -> bool { true }
+    fn map_realm(mut heap: [u8], realm: [u8]) -> cell.Mapping {
+        if pages.Sys.map(mut heap, realm) == 1 { .Mapped } else { .Copy }
+    }
+    fn commits() -> bool { pages.serves() }
+    fn commit(mut bytes: [u8]) { pages.Sys.commit(mut bytes) }
+}
+
+/// The cells and trees of the instance. A handle is `(index + 1) * 16`, which is never 0, the
+/// stale snapshot's 1 or the -1 of a child without fuel.
+struct Instance {
+    /// An empty box is a free slot that keeps its memory for the next cell.
+    cells: Vec<Box<cell.Cell>>
+    trees: cell.budget.Trees
+    /// The linked realm as a stored image.
+    linked: Vec<u8>
+    /// The setup image each later cell restores, or empty for the linked one.
+    custom: Vec<u8>
+}
+
+fn Instance.new() -> Instance needs { realm.Linked } {
+    let linked: Vec<u8> = []
+    realm.lend_packed { packed => linked = cell.unpack_image(packed, realm.PACKED_PRELUDE, realm.PRELUDE) }
+    Instance { cells: [], trees: cell.budget.Trees.new(), linked, custom: [] }
+}
+
+fn image_of(linked: [u8], custom: [u8]) -> cell.Image from { linked, custom } {
+    let set = !custom.is_empty()
+    cell.Image {
+        stored: if set { custom } else { linked },
+        linked,
+        engine: realm.ENGINE,
+        prelude: realm.PRELUDE,
+        id: if set { 1 } else { 0 },
+    }
+}
+
+fn handle_of(index: u64) -> u32 { ((index + 1) * 16).to_u32() }
+fn index_of(handle: u32) -> u64 {
+    assert handle >= 16 && handle % 16 == 0
+    (handle / 16 - 1).to_u64()
+}
+
+/// Keeps `c` and returns its handle.
+fn Instance.add(mut own: Instance, move c: cell.Cell) -> u32 {
+    for i in 0..own.cells.len() {
+        if own.cells[i].is_empty() {
+            own.cells[i].set(move c)
+            return handle_of(i)
+        }
+    }
+    own.cells.push(Box.new(move c))
+    handle_of(own.cells.len() - 1)
+}
+
+/// Ends cell `handle` and frees what it holds.
+fn Instance.close(mut own: Instance, handle: u32) {
+    let c = own.cells[index_of(handle)].take()
+    c.close(mut own.trees)
+}
+
+/// Lends a cell of a tree the tree's fuel and spare heap for one call. The instance runs one cell
+/// at a time, so the tree is free.
+fn Instance.enter(mut own: Instance, handle: u32) {
+    let slot = own.cells[index_of(handle)].view_of_mut()
+    assert slot[0].enter(mut own.trees)
+}
+
+fn Instance.leave(mut own: Instance, handle: u32) {
+    let slot = own.cells[index_of(handle)].view_of_mut()
+    slot[0].leave(mut own.trees)
+}

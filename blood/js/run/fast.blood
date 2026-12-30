@@ -147,7 +147,7 @@ priv fn binary(op: js.Op, x: f64, y: f64) -> js.Value {
 
 /// Counts a back edge, and returns whether the loop is worth a probe for a register loop.
 @inline
-priv fn hot_edge(mut edges: u32, is_generator: bool) -> bool {
+fn hot_edge(mut edges: u32, is_generator: bool) -> bool {
     assert edges < 61
     edges += 1
     if edges == 61 { edges = 0 }

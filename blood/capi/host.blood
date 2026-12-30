@@ -10,6 +10,7 @@ extern service Shim {
     fn awake() -> i64 = "zbs_awake"
     fn entropy(mut out: [u8]) = "zbs_entropy"
     fn pause() = "zbs_pause"
+    fn grows() -> i32 = "zbs_grows"
     fn wall(host: u64) -> f64 = "zbs_wall"
     fn monotonic(host: u64) -> f64 = "zbs_monotonic"
     fn number(host: u64) -> f64 = "zbs_number"
@@ -86,6 +87,7 @@ layer Program(host: u64): sdk.Host needs { realm.Linked, Shim } {
     }
 
     fn pause() { Shim.pause() }
+    fn grows() -> bool { Shim.grows() != 0 }
     fn linked() -> sdk.Library { sdk.Library { lib: realm.LIB, intl: realm.INTL } }
     fn linked_locales() -> Vec<u8> { realm.LOCALE_SUMS.to_vec() }
     fn format(files: [intl.data.Supplied], every: bool, request: [u8]) -> Option<Vec<u8>> { realm.format(files, every, request, MAX_FORMATTED) }

@@ -36,7 +36,7 @@ priv fn named_declaration(mut c: Compiler, kind: DeclKind) fails { Error } {
     let simple = c.tok.kind == .Ident
     let name = c.name()
     c.skip_pattern()?
-    if c.typed {
+    if c.typed() {
         if !c.tok.newline && c.is("!") && c.next_is(":") { c.advance()? }
         c.ts_annotation()?
     }
@@ -80,7 +80,7 @@ priv fn pattern_declaration(mut c: Compiler, kind: DeclKind) fails { Error } {
     let f = c.func
     c.funcs[f].max_depth = std.num.max(c.funcs[f].max_depth, depth)
     c.bind_pattern(kind)?
-    if c.typed { c.ts_annotation()? }
+    if c.typed() { c.ts_annotation()? }
     let done = c.emit_jump(.Jump)
     if !c.is("=") { fail c.err(c.tok.start, "missing initializer for variable") }
     c.advance()?

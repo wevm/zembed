@@ -560,5 +560,6 @@ pub fn run_native(mut vm: js.Vm, id: u32, this: js.Value, args: js.Args) -> js.V
     if id < 367 { return js.promise.native(mut vm, id, this, args)? }
     if id < 457 { return js.typed.native(mut vm, id, this, args)? }
     if id < NATIVE_COUNT { return js.cellular.native(mut vm, id, args)? }
+    if !js.MODULES { fail vm.throw_type("modules are not enabled") }
     js.module.native(mut vm, id, this, args)?
 }

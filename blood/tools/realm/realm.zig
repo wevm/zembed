@@ -1,7 +1,8 @@
 //! Writes the generated files of the package `blood/realm`, which a Blood program links, from the
-//! files `zig build realm` installs. `image.inc` holds the stored image, `locales.inc` the locale
-//! files an Intl image formats with, and `image.blood` the constants that describe both. Run both
-//! from the repository root after a change to `src/`:
+//! files `zig build realm` installs. `image.inc` holds the stored image, `packed.inc` the same image
+//! and its prelude compressed, which a module for Wasm links, `locales.inc` the locale files an Intl
+//! image formats with, and `image.blood` the constants that describe them. Run both from the
+//! repository root after a change to `src/`:
 //!
 //! zig build realm
 //! zig run blood/tools/realm/realm.zig -- zig-out/realm/esnext
@@ -15,6 +16,7 @@ const std = @import("std");
 
 const output = "blood/realm/image.blood";
 const image_output = "blood/realm/image.inc";
+const packed_output = "blood/realm/packed.inc";
 const locales_output = "blood/realm/locales.inc";
 const locales_input = "src/intl/data";
 /// The tables every locale shares, in the order `blood/realm/realm.blood` reads them.
@@ -41,6 +43,8 @@ pub fn main(init: std.process.Init) !void {
     const stored = try dir.readFileAlloc(init.io, "realm.stored", arena, .unlimited);
     const digest = try dir.readFileAlloc(init.io, "engine.sum", arena, .unlimited);
     const scripts = try dir.readFileAlloc(init.io, "scripts.lz", arena, .unlimited);
+    const image = try dir.readFileAlloc(init.io, "realm.img", arena, .unlimited);
+    const prelude_lz = try dir.readFileAlloc(init.io, "prelude.lz", arena, .unlimited);
     if (stored.len < 32 << 10 or digest.len != 8) return error.BadImage;
     // The stored prelude is text, and zeros pad the image up to its heap.
     const text = stored[image_header .. 32 << 10];
@@ -56,6 +60,8 @@ pub fn main(init: std.process.Init) !void {
         \\pub const ENGINE: u64 = 0x{x}
         \\/// The length of the prelude's source, which follows the image's header.
         \\pub const PRELUDE: u32 = {d}
+        \\/// Where the compressed prelude starts in `Linked.packed`, after the compressed image.
+        \\pub const PACKED_PRELUDE: u32 = {d}
         \\/// The library the image holds: 0 for esnext, 1 for web, 2 for node.
         \\pub const LIB: u32 = {d}
         \\/// The image holds Intl and Temporal.
@@ -63,7 +69,7 @@ pub fn main(init: std.process.Init) !void {
         \\/// The image has deferred scripts.
         \\pub const HAS_SCRIPTS: bool = {}
         \\
-    , .{ std.mem.readInt(u64, digest[0..8], .little), prelude, lib, has_intl, scripts.len != 0 });
+    , .{ std.mem.readInt(u64, digest[0..8], .little), prelude, image.len, lib, has_intl, scripts.len != 0 });
     const deferred = if (scripts.len == 0) "\x00" else scripts;
     try w.writeAll("/// The image's deferred scripts, each compressed after its two lengths, or a zero byte.\n");
     try w.print("pub const SCRIPTS: [u8; {d}] = b\"", .{deferred.len});
@@ -76,6 +82,9 @@ pub fn main(init: std.process.Init) !void {
     // `realm.c` aligns these zeros to a page, so the image's heap starts 16 bytes into one.
     const padded = try std.mem.concat(arena, u8, &.{ &@as([16]u8, @splat(0)), stored });
     try cwd.writeFile(init.io, .{ .sub_path = image_output, .data = padded });
+    // The compressed image, then the compressed prelude at `PACKED_PRELUDE`.
+    const both = try std.mem.concat(arena, u8, &.{ image, prelude_lz });
+    try cwd.writeFile(init.io, .{ .sub_path = packed_output, .data = both });
 }
 
 /// Writes the locale files one after another, and the table of their places to `w`. An image

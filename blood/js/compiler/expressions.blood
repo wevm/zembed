@@ -491,7 +491,7 @@ priv fn conditional(mut c: Compiler) -> Target fails { Error } {
     c.advance()?
     let otherwise = c.emit_jump(.JumpFalse)
     let outer = c.arm_start
-    if c.typed { c.arm_start = c.tok.start }
+    if c.typed() { c.arm_start = c.tok.start }
     c.assignment()?
     c.arm_start = outer
     let done = c.emit_jump(.Jump)
@@ -536,7 +536,7 @@ priv fn binary(mut c: Compiler, min: u32) -> Target fails { Error } {
     let coalesced = false
     let logical = false
     while true {
-        if c.typed && c.tok.kind == .Ident && !c.tok.newline && min < PREC_RELATIONAL && (c.is("as") || c.is("satisfies")) {
+        if c.typed() && c.tok.kind == .Ident && !c.tok.newline && min < PREC_RELATIONAL && (c.is("as") || c.is("satisfies")) {
             c.ts_assertion()?
             continue
         }
@@ -589,7 +589,7 @@ priv fn operand(mut c: Compiler) fails { Error } {
 }
 
 priv fn unary_body(mut c: Compiler) -> Target fails { Error } {
-    while c.typed && c.is("<") {
+    while c.typed() && c.is("<") {
         let start = c.tok.start
         c.advance()?
         c.ts_read()?

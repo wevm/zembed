@@ -191,7 +191,7 @@ fn fill_realm(mut vm: js.Vm, parent: js.Realm, init: js.Value, slots: js.Value) 
             js.builtins.set_named(mut vm, g, "__zembedIntl", f, js.PROP_HIDDEN)?
         }
     }
-    if vm.modules && parent.modules != 0 { fill_modules(mut vm, parent, intrinsics)? }
+    if js.MODULES && vm.modules && parent.modules != 0 { fill_modules(mut vm, parent, intrinsics)? }
     let f = rebind(mut vm, init)?
     vm.save_realm()
     f
