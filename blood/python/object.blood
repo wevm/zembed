@@ -59,27 +59,34 @@ pub fn class_of(vm: python.Vm, v: python.Value) -> u32 {
     }
 }
 
+@inline
 pub fn class_name(vm: python.Vm, cls: u32) -> python.Span {
     python.text.slice(vm, vm.heap.get(cls, python.K_NAME))
 }
 
+@inline
 pub fn type_name(vm: python.Vm, v: python.Value) -> python.Span { class_name(vm, class_of(vm, v)) }
 
+@inline
 pub fn layout(vm: python.Vm, cls: u32) -> i64 { vm.heap.get(cls, python.K_LAYOUT).as_small() }
 
+@inline
 pub fn layout_kind(vm: python.Vm, cls: u32) -> python.Kind {
     python.kind_at(layout(vm, cls).to_u64().to_u8().to_u32())
 }
 
+@inline
 pub fn is_builtin_class(vm: python.Vm, cls: u32) -> bool {
     layout(vm, cls) & python.BUILTIN_CLASS != 0
 }
 
 /// Whether assignment to the attributes of class `cls` fails: a builtin or frozen class.
+@inline
 pub fn is_immutable_class(vm: python.Vm, cls: u32) -> bool {
     layout(vm, cls) & (python.BUILTIN_CLASS | python.IMMUTABLE_CLASS) != 0
 }
 
+@inline
 pub fn mro(vm: python.Vm, cls: u32) -> python.Vals {
     tuple_items(vm, vm.heap.get(cls, python.K_MRO).as_ref())
 }
@@ -91,8 +98,10 @@ pub fn is_subclass(vm: python.Vm, cls: u32, base: u32) -> bool {
     false
 }
 
+@inline
 pub fn is_instance(vm: python.Vm, v: python.Value, cls: u32) -> bool { is_subclass(vm, class_of(vm, v), cls) }
 
+@inline
 pub fn is_class(vm: python.Vm, v: python.Value) -> bool { is_kind(vm, v, .Class) }
 
 /// Find `key` in the class's method resolution order, without descriptors.
@@ -119,6 +128,7 @@ pub fn lookup_class(mut vm: python.Vm, cls: u32, key: python.Value) -> Option<py
     found
 }
 
+@inline
 priv fn lookup_mro(mut vm: python.Vm, cls: u32, key: python.Value) -> Option<python.Value> fails { python.Error } {
     first_in(mut vm, mro(vm, cls), key)?
 }
@@ -135,6 +145,7 @@ pub fn first_in(
 }
 
 /// Whether `v` is a cell of the kind `k`.
+@inline
 pub fn is_kind(vm: python.Vm, v: python.Value, k: python.Kind) -> bool {
     v.is_ref() && vm.heap.kind(v.as_ref()) == k
 }
@@ -201,6 +212,7 @@ priv fn derives_from(mut vm: python.Vm, cls: u32, name: [u8]) -> bool {
     is_class(vm, abstract) && is_subclass(vm, cls, abstract.as_ref())
 }
 
+@inline
 pub fn is_mapping(mut vm: python.Vm, v: python.Value) -> bool {
     let cls = class_of(vm, v)
     is_subclass(vm, cls, vm.class(.Dict)) || derives_from(mut vm, cls, b"_Mapping")

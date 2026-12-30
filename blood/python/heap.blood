@@ -416,6 +416,7 @@ pub fn Heap.alloc_values(mut h: Heap, kind: Kind, cls: u32, count: u32, fill: Va
 }
 
 /// The bytes that can be allocated before the next collection.
+@inline
 pub fn Heap.free(h: Heap) -> u32 { h.limit.saturating_sub(h.top) }
 
 // The values of traced cells.
@@ -471,12 +472,21 @@ priv fn store_head(mut out: [u8], head: [Value; 13]) {
 @inline
 pub fn Heap.copy_vals(mut h: Heap, dst: Vals, src: Vals) {
     assert dst.n == src.n
-    h.bytes.copy_within(dst.at.to_u64(), src.at.to_u64(), src.n.to_u64() * 8)
+    js.copy_within(mut h.bytes, dst.at.to_u64(), src.at.to_u64(), src.n.to_u64() * 8)
 }
 
 pub fn Heap.fill_vals(mut h: Heap, dst: Vals, v: Value) {
     let at = dst.at.to_u64()
-    for i: u64 in 0..dst.n.to_u64() { std.bytes.store_u64_le_slice(mut h.bytes, at + i * 8, v.bits) }
+    fill_words(mut h.bytes.slice_mut(at, at + dst.n.to_u64() * 8), v.bits)
+}
+
+@inline
+priv fn fill_words(mut out: [u8], word: u64) {
+    let at: u64 = 0
+    while at + 8 <= out.len() {
+        std.bytes.store_u64_le_slice(mut out, at, word)
+        at += 8
+    }
 }
 
 /// Exchanges the values at two byte offsets.
@@ -523,16 +533,17 @@ pub fn Heap.put_byte(mut h: Heap, s: Span, i: u32, x: u8) {
 @inline
 pub fn Heap.copy_span(mut h: Heap, dst: Span, src: Span) {
     assert src.n <= dst.n
-    h.bytes.copy_within(dst.at.to_u64(), src.at.to_u64(), src.n.to_u64())
+    js.copy_within(mut h.bytes, dst.at.to_u64(), src.at.to_u64(), src.n.to_u64())
 }
 
 /// Copies bytes from outside the heap over the start of `dst`.
 @inline
 pub fn Heap.put_bytes(mut h: Heap, dst: Span, src: [u8]) {
     assert src.len() <= dst.n.to_u64()
-    let _ = std.slice.copy_from(mut h.bytes.slice_mut(dst.at.to_u64(), dst.at.to_u64() + src.len()), src)
+    js.copy_in(mut h.bytes, dst.at.to_u64(), src)
 }
 
+@inline
 pub fn Heap.fill_bytes(mut h: Heap, dst: Span, x: u8) {
     std.slice.fill(mut h.bytes.slice_mut(dst.at.to_u64(), (dst.at + dst.n).to_u64()), x)
 }
@@ -588,6 +599,7 @@ pub fn Heap.text(h: Heap, at: u32) -> Span {
 }
 
 /// Allocates a string cell holding `bytes`, which must be valid UTF-8.
+@inline
 pub fn Heap.new_str(mut h: Heap, cls: u32, bytes: [u8], chars: u32) -> u32 fails { Error } {
     let at = h.str_cell(cls, bytes.len(), chars)?
     h.put_bytes(Span { at: at + STR_SIZE, n: bytes.len().to_u32() }, bytes)
@@ -664,6 +676,7 @@ pub fn Heap.put_limb(mut h: Heap, l: Limbs, i: u32, x: u64) {
 }
 
 /// Copies `src` over `dst`, which may overlap it.
+@inline
 pub fn Heap.copy_limbs(mut h: Heap, dst: Limbs, src: Limbs) {
     assert dst.n == src.n
     h.bytes.copy_within(dst.at.to_u64(), src.at.to_u64(), dst.n.to_u64() * 8)

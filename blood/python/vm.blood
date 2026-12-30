@@ -54,6 +54,7 @@ pub enum Limit {
 const LIMIT_ALL: [Limit; 2] = [.Fuel, .Memory]
 
 /// The Limit whose tag is `i`.
+@inline
 pub fn limit_at(i: u32) -> Limit { LIMIT_ALL[i] }
 
 /// The static key cache's entries, a power of two.
@@ -72,6 +73,7 @@ pub enum VmNewMode {
 const VM_NEW_MODE_ALL: [VmNewMode; 3] = [.Direct, .Lenient, .Strict]
 
 /// The VmNewMode whose tag is `i`.
+@inline
 pub fn vm_new_mode_at(i: u32) -> VmNewMode { VM_NEW_MODE_ALL[i] }
 
 pub struct Vm {
@@ -211,6 +213,7 @@ pub fn Vm.code_of(vm: Vm, frame: u32) -> u32 {
     Vm.ref_of(vm.heap.at(vm.frame_values(frame), F_CODE))
 }
 
+@inline
 pub fn Vm.code_int(vm: Vm, c: u32, field: u32) -> u32 {
     assert vm.heap.kind(c) == .Code
     vm.heap.at(vm.cell_values(c), field).as_small().to_u32()
@@ -355,6 +358,7 @@ priv fn Vm.interrupt(mut vm: Vm, function: Value) -> bool {
     true
 }
 
+@inline
 priv fn Vm.limit(mut vm: Vm, which: Limit) -> Stop {
     vm.done = .Some(Result { status: 1, limited: .Some(which) })
     .Done(must(vm.done))
@@ -395,6 +399,7 @@ priv fn Vm.raise_memory(mut vm: Vm) -> bool {
     true
 }
 
+@inline
 priv fn Vm.begin_unwind(mut vm: Vm) {
     vm.unwinding = true
     vm.retry_after_gc = false
@@ -417,10 +422,12 @@ pub fn Vm.step(mut vm: Vm) fails { Error } {
 
 // Stack helpers over the current frame. `sp` indexes the frame's values.
 
+@inline
 pub fn Vm.sp(vm: Vm) -> u32 {
     vm.frame_int(vm.roots.frame, F_SP)
 }
 
+@inline
 pub fn Vm.peek(vm: Vm, depth: u32) -> Value {
     let v = vm.frame_values(vm.roots.frame)
     assert depth >= 1
@@ -540,6 +547,7 @@ pub fn Vm.prepare_tail(mut vm: Vm) -> Outcome fails { Error } {
 
 /// Empties the roots of a tail call. They keep no argument alive past its call, so a weak reference
 /// to it dies when the caller lets it go, as CPython's reference counts free it.
+@inline
 priv fn Vm.forget_tail(mut vm: Vm) {
     vm.roots.tail_callee = NONE
     vm.roots.tail_args = NONE
@@ -589,6 +597,7 @@ pub fn Vm.prelude_value(mut vm: Vm, key: [u8]) -> Value fails { Error } {
 }
 
 /// Call a prelude helper as an outcome.
+@inline
 pub fn Vm.prelude_call(mut vm: Vm, key: [u8], args: Vals) -> Outcome fails { Error } {
     let f = vm.prelude_value(key)?
     python.call.prepare(mut vm, f, EMPTY, args, NONE)?
@@ -692,6 +701,7 @@ pub enum Clock { Realtime, Monotonic, Process, Thread }
 pub const CLOCK_ALL: [Clock; 4] = [.Realtime, .Monotonic, .Process, .Thread]
 
 /// The Clock whose tag is `i`.
+@inline
 pub fn clock_at(i: u32) -> Clock { CLOCK_ALL[i] }
 
 /// How to build a machine.
@@ -761,6 +771,7 @@ pub fn Vm.static_key(mut vm: Vm, key: [u8]) -> u32 fails { Error } {
 }
 
 /// The interned string of `key`, which names a string of the program.
+@inline
 pub fn Vm.static_name(mut vm: Vm, key: [u8]) -> Value fails { Error } {
     let i = vm.static_key(key)?
     vm.static_keys[i].name
@@ -969,11 +980,13 @@ pub fn Vm.raise_msg(mut vm: Vm, cls: Cls, msg: [u8]) -> Error {
 }
 
 /// `raise_msg` with a message that `cat` built, which Zig formats into 512 bytes and cuts there.
+@inline
 pub fn Vm.raise_fmt(mut vm: Vm, cls: Cls, msg: [u8]) -> Error {
     if msg.len() > 512 { return vm.raise_msg(cls, msg[..512]) }
     vm.raise_msg(cls, msg)
 }
 
+@inline
 pub fn Vm.type_error(mut vm: Vm, msg: [u8]) -> Error { vm.raise_fmt(.TypeError, msg) }
 
 /// Write to the run's output. Output past `max_output` is dropped.

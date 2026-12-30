@@ -1,50 +1,45 @@
 // Ports src/python/bigint.zig at 540b43a6.
 //
-// Magnitudes as little-endian `u64` limbs. Every function takes its buffers from the caller
-// and allocates nothing. Multiplication is schoolbook with a linear path for a one-limb
-// factor, division is Knuth's algorithm D, and a division by one limb multiplies by a
-// precomputed reciprocal, as Moller and Granlund describe. Wasm has no 64-bit high multiply,
-// so there a product of two limbs comes from four 32-bit products, with the same result.
+// Magnitudes as little-endian `u64` limbs in the heap. Every function takes its buffers from the
+// caller and allocates nothing. Multiplication is schoolbook with a linear path for a one-limb
+// factor, division is Knuth's algorithm D, and a division by one limb multiplies by a precomputed
+// reciprocal, as Moller and Granlund describe.
+//
+// The loops at the end of the file run on one view of the heap's bytes, whose length stays in a
+// register, and take byte offsets.
 namespace python.bigint
 
 /// The bits in a limb.
-const LIMB_BITS: u32 = 64
-/// The count of limbs below the highest nonzero one, inclusive.
+const LIMB_BITS: u64 = 64
+
+/// The count of limbs up to the highest nonzero one.
 pub fn trimmed(vm: python.Vm, m: python.Limbs) -> u32 {
-    assert m.n <= 0xffffffff
-    let n: u32 = m.n
-    while n > 0 && vm.heap.limb(m, n - 1) == 0 {
-        n -= 1
-    }
-    assert n == 0 || vm.heap.limb(m, n - 1) != 0
+    let n = m.n
+    while n > 0 && vm.heap.limb(m, n - 1) == 0 { n -= 1 }
     n
 }
+
+/// `m` without its high zero limbs.
+@inline
+priv fn trim(vm: python.Vm, m: python.Limbs) -> python.Limbs { m.sub(0, trimmed(vm, m)) }
 
 /// The count of bits up to the highest set one.
 pub fn bit_len(vm: python.Vm, m: python.Limbs) -> u64 {
     let n = trimmed(vm, m)
-    if n == 0 {
-        return 0
-    }
-    let bits = (n - 1).to_u64() * 64 + (64 - vm.heap.limb(m, n - 1).leading_zeros())
-    assert bits > (n - 1).to_u64() * 64
-    bits
+    if n == 0 { return 0 }
+    n.to_u64() * 64 - vm.heap.limb(m, n - 1).leading_zeros()
 }
 
 /// The order of two magnitudes, which may carry high zero limbs.
 pub fn cmp(vm: python.Vm, a: python.Limbs, b: python.Limbs) -> Ordering {
-    let na = trimmed(vm, a)
-    let nb = trimmed(vm, b)
-    if na != nb {
-        return na.cmp(nb)
-    }
-    assert na <= a.n
-    let i = na
-    while i > 0 {
-        i -= 1
-        if vm.heap.limb(a, i) != vm.heap.limb(b, i) {
-            return vm.heap.limb(a, i).cmp(vm.heap.limb(b, i))
-        }
+    let n = trimmed(vm, a)
+    let count = trimmed(vm, b)
+    if n != count { return n.cmp(count) }
+    while n > 0 {
+        n -= 1
+        let x = vm.heap.limb(a, n)
+        let y = vm.heap.limb(b, n)
+        if x != y { return x.cmp(y) }
     }
     .Equal
 }
@@ -53,27 +48,10 @@ pub fn cmp(vm: python.Vm, a: python.Limbs, b: python.Limbs) -> Ordering {
 pub fn add(mut vm: python.Vm, out: python.Limbs, a: python.Limbs, b: python.Limbs) {
     let long = if a.n >= b.n { a } else { b }
     let short = if a.n >= b.n { b } else { a }
-    assert out.n >= long.n + 1
-    assert short.n <= long.n
-    let carry: u64 = 0
-    let xs2 = long.sub(0, short.n)
-    let xs3 = out.sub(0, short.n)
-    for i: u32 in 0..short.n {
-        let y = vm.heap.limb(short, i)
-        let x = vm.heap.limb(xs2, i)
-        let s1 = add_over(x, y)
-        let s2 = add_over(s1.0, carry)
-        vm.heap.put_limb(xs3, i, s2.0)
-        carry = s1.1 | s2.1
-    }
-    let xs5 = long.from(short.n)
-    let xs6 = out.sub(short.n, long.n)
-    for i: u32 in 0..xs5.n {
-        let x = vm.heap.limb(xs5, i)
-        let s = add_over(x, carry)
-        vm.heap.put_limb(xs6, i, s.0)
-        carry = s.1
-    }
+    assert out.n > long.n
+    let carry = add_row(mut vm.heap.bytes[..], start(out), start(long), start(short), short.n.to_u64())
+    let rest = start(long) + short.n.to_u64() * 8
+    carry = carry_row(mut vm.heap.bytes[..], start(out) + short.n.to_u64() * 8, rest, (long.n - short.n).to_u64(), carry)
     vm.heap.put_limb(out, long.n, carry)
     vm.heap.fill_limbs(out.from(long.n + 1), 0)
 }
@@ -82,59 +60,20 @@ pub fn add(mut vm: python.Vm, out: python.Limbs, a: python.Limbs, b: python.Limb
 pub fn sub(mut vm: python.Vm, out: python.Limbs, a: python.Limbs, b: python.Limbs) {
     assert out.n >= a.n
     assert b.n <= a.n || trimmed(vm, b) <= a.n
-    let nb = std.num.min(b.n, a.n)
-    let borrow: u64 = 0
-    let xs2 = b.sub(0, nb)
-    let xs3 = a.sub(0, nb)
-    let xs4 = out.sub(0, nb)
-    for i: u32 in 0..xs2.n {
-        let y = vm.heap.limb(xs2, i)
-        let x = vm.heap.limb(xs3, i)
-        let d1 = sub_over(x, y)
-        let d2 = sub_over(d1.0, borrow)
-        vm.heap.put_limb(xs4, i, d2.0)
-        borrow = d1.1 | d2.1
-    }
-    let xs6 = a.from(nb)
-    let xs7 = out.sub(nb, a.n)
-    for i: u32 in 0..xs6.n {
-        let x = vm.heap.limb(xs6, i)
-        let d = sub_over(x, borrow)
-        vm.heap.put_limb(xs7, i, d.0)
-        borrow = d.1
-    }
+    let n = std.num.min(b.n, a.n).to_u64()
+    let borrow = sub_row(mut vm.heap.bytes[..], start(out), start(a), start(b), n)
+    borrow = borrow_row(mut vm.heap.bytes[..], start(out) + n * 8, start(a) + n * 8, a.n.to_u64() - n, borrow)
     assert borrow == 0
     vm.heap.fill_limbs(out.from(a.n), 0)
 }
 
 /// out = a * f. `out` holds len(a) + 1 limbs, and its limbs past that are zeroed.
 pub fn mul_small(mut vm: python.Vm, out: python.Limbs, a: python.Limbs, f: u64) {
-    assert out.n >= a.n + 1
-    let carry: u64 = 0
-    let items = out.sub(0, a.n)
-    for i: u32 in 0..a.n {
-        let x = vm.heap.limb(a, i)
-        let t = mul_add(x, f, carry, 0)
-        vm.heap.put_limb(items, i, t.lo)
-        carry = t.hi
-    }
+    assert out.n > a.n
+    let carry = mul_row(mut vm.heap.bytes[..], start(out), start(a), a.n.to_u64(), f, 0)
+    assert carry <= f
     vm.heap.put_limb(out, a.n, carry)
     vm.heap.fill_limbs(out.from(a.n + 1), 0)
-    assert vm.heap.limb(out, a.n) <= f
-}
-
-/// acc += a * f over len(a) limbs. Returns the limb that carries out.
-priv fn mul_add_row(mut vm: python.Vm, acc: python.Limbs, a: python.Limbs, f: u64) -> u64 {
-    assert acc.n == a.n
-    assert f != 0
-    let carry: u64 = 0
-    for i: u32 in 0..a.n {
-        let x = vm.heap.limb(a, i)
-        let t = mul_add(x, f, vm.heap.limb(acc, i), carry)
-        vm.heap.put_limb(acc, i, t.lo)
-        carry = t.hi
-    }
-    carry
 }
 
 /// out = a * b. `out` holds len(a) + len(b) limbs and must not alias either input.
@@ -143,409 +82,199 @@ pub fn mul(mut vm: python.Vm, out: python.Limbs, a: python.Limbs, b: python.Limb
     // The longer factor runs in the inner loop, so a one-limb factor costs one pass.
     let long = if a.n >= b.n { a } else { b }
     let short = if a.n >= b.n { b } else { a }
-    assert short.n <= long.n
-    if short.n == 0 {
-        return vm.heap.fill_limbs(out, 0)
-    }
+    if short.n == 0 { return vm.heap.fill_limbs(out, 0) }
     mul_small(mut vm, out, long, vm.heap.limb(short, 0))
-    let items = short.from(1)
-    for i1: u32 in 0..items.n {
-        let x = vm.heap.limb(items, i1)
-        let i = 1 + i1
-        if x == 0 {
-            continue
-        }
-        vm.heap.put_limb(out, i + long.n, mul_add_row(mut vm, out.sub(i, i + long.n), long, x))
+    for i in 1..short.n {
+        let x = vm.heap.limb(short, i)
+        if x == 0 { continue }
+        let row = out.from(i)
+        let carry = mul_add_row(mut vm.heap.bytes[..], start(row), start(long), long.n.to_u64(), x)
+        vm.heap.put_limb(row, long.n, carry)
     }
 }
 
-/// Multiply in place by a factor and add a term. Returns the carry out.
+/// Multiplies in place by a factor and adds a term. Returns the carry out.
 pub fn mul_add_small(mut vm: python.Vm, m: python.Limbs, factor: u64, term: u64) -> u64 {
-    let carry: u64 = term
-    for i: u32 in 0..m.n {
-        let t = mul_add(vm.heap.limb(m, i), factor, carry, 0)
-        vm.heap.put_limb(m, i, t.lo)
-        carry = t.hi
-    }
+    let carry = mul_row(mut vm.heap.bytes[..], start(m), start(m), m.n.to_u64(), factor, term)
     assert m.n == 0 || carry <= factor
     carry
 }
 
-/// The quotient and remainder of (hi, lo) by a normalized divisor `d` with reciprocal `v`.
-/// hi < d, so the quotient fits one limb.
-@inline
-priv fn div2by1(hi: u64, lo: u64, d: u64, v: u64) -> Wide {
-    assert hi < d
-    let p = mul_add(v, hi, lo, 0)
-    let q1 = p.hi.wrapping_add(hi).wrapping_add(1)
-    let q0 = p.lo
-    let r = lo.wrapping_sub(q1.wrapping_mul(d))
-    if r > q0 {
-        q1 = q1.wrapping_sub(1)
-        r = r.wrapping_add(d)
-    }
-    if r >= d {
-        q1 += 1
-        r -= d
-    }
-    Wide { hi: q1, lo: r }
-}
-
-/// Divide in place by a nonzero divisor. Returns the remainder.
+/// Divides in place by a nonzero divisor. Returns the remainder.
 pub fn div_small(mut vm: python.Vm, m: python.Limbs, d: u64) -> u64 {
     assert d != 0
-    let s: u32 = d.leading_zeros().to_u32()
-    let dn = d << s
-    let v = reciprocal(dn)
-    let i = m.n
-    if s == 0 {
-        let r: u64 = 0
-        while i > 0 {
-            i -= 1
-            let t = div2by1(r, vm.heap.limb(m, i), dn, v)
-            vm.heap.put_limb(m, i, t.hi)
-            r = t.lo
-        }
-        return r
-    }
-    if i == 0 {
-        return 0
-    }
-    let back: u32 = 64 - s
-    // Shift the dividend left by `s` on the fly, so the remainder carries `s` zero bits.
-    let r: u64 = vm.heap.limb(m, i - 1) >> back
-    while i > 0 {
-        i -= 1
-        let below: u64 = if i > 0 { vm.heap.limb(m, i - 1) >> back } else { 0 }
-        let t = div2by1(r, vm.heap.limb(m, i) << s | below, dn, v)
-        vm.heap.put_limb(m, i, t.hi)
-        r = t.lo
-    }
-    assert r & (1u64 << s) - 1 == 0
+    if m.n == 0 { return 0 }
+    // The dividend shifts left with the divisor on the fly, so the remainder carries as many zero
+    // bits.
+    let s = d.leading_zeros()
+    let r = div_row(mut vm.heap.bytes[..], start(m), m.n.to_u64(), d << s, s)
+    assert r & ((1u64 << s) - 1) == 0
     r >> s
 }
 
 /// out = m << shift. `out` holds len(m) + shift / 64 + 1 limbs.
 pub fn shl(mut vm: python.Vm, out: python.Limbs, m: python.Limbs, shift: u64) {
-    let limbs: u64 = shift / 64
-    let bits: u32 = (shift % 64).to_u32()
-    assert out.n.to_u64() >= m.n.to_u64() + limbs + 1
-    assert limbs <= out.n.to_u64()
+    let whole = shift / 64
+    assert out.n.to_u64() > m.n.to_u64() + whole
     vm.heap.fill_limbs(out, 0)
-    if bits == 0 {
-        vm.heap.copy_limbs(out.sub(limbs.to_u32(), limbs.to_u32() + m.n), m)
-        return
-    }
-    let back: u32 = 64 - bits
-    for i: u32 in 0..m.n {
-        let x = vm.heap.limb(m, i)
-        vm.heap.put_limb(out, (i.to_u64() + limbs).to_u32(), vm.heap.limb(
-            out, (i.to_u64() + limbs).to_u32(),
-        ) | x << bits)
-        vm.heap.put_limb(out, (i.to_u64() + limbs + 1).to_u32(), x >> back)
-    }
+    let to = out.from(whole.to_u32())
+    vm.heap.put_limb(to, m.n, shl_limbs(mut vm, to, m, shift % 64))
 }
 
 /// out = m >> shift, truncating. Returns whether any shifted-out bit was set.
 pub fn shr(mut vm: python.Vm, out: python.Limbs, m: python.Limbs, shift: u64) -> bool {
-    let limbs: u64 = std.num.min(shift / 64, m.n.to_u64())
-    let bits: u32 = (shift % 64).to_u32()
-    assert limbs <= m.n.to_u64()
-    assert out.n.to_u64() + limbs >= trimmed(vm, m).to_u64() || shift / 64 >= m.n.to_u64()
     vm.heap.fill_limbs(out, 0)
-    let lost = false
-    let items = m.sub(0, limbs.to_u32())
-    for i1: u32 in 0..items.n {
-        let x = vm.heap.limb(items, i1)
-        if x != 0 {
-            lost = true
-        }
-    }
-    if limbs < m.n.to_u64() && bits != 0 && vm.heap.limb(m, limbs.to_u32()) & (1u64 << bits) - 1 != 0 {
-        lost = true
-    }
-    if shift / 64 >= m.n.to_u64() {
-        return lost || trimmed(vm, m) != 0
-    }
-    let back: u32 = 64 - bits
-    let i: u64 = limbs
-    while i < m.n.to_u64() {
-        let lo = vm.heap.limb(m, i.to_u32()) >> bits
-        let hi: u64 = if bits != 0 && i + 1 < m.n.to_u64() { vm.heap.limb(m, (i + 1).to_u32()) << back } else { 0 }
-        if i - limbs < out.n.to_u64() {
-            vm.heap.put_limb(out, (i - limbs).to_u32(), lo | hi)
-        }
-        i += 1
-    }
+    if shift / 64 >= m.n.to_u64() { return trimmed(vm, m) != 0 }
+    let whole = (shift / 64).to_u32()
+    let bits = shift % 64
+    let kept = m.from(whole)
+    let lost = trimmed(vm, m.sub(0, whole)) != 0 || vm.heap.limb(kept, 0) & ((1u64 << bits) - 1) != 0
+    assert out.n >= trimmed(vm, kept)
+    for i in 0..std.num.min(kept.n, out.n) { vm.heap.put_limb(out, i, funnel(vm, kept, i, bits)) }
     lost
 }
 
+/// Limb `i` of `m >> s`.
+@inline
+priv fn funnel(vm: python.Vm, m: python.Limbs, i: u32, s: u64) -> u64 {
+    let low = vm.heap.limb(m, i) >> s
+    if s == 0 || i + 1 >= m.n { return low }
+    low | vm.heap.limb(m, i + 1) << (64 - s)
+}
+
 /// dst = src << s, for 0 <= s < 64. Returns the bits shifted out of the top limb.
-priv fn shl_limbs(mut vm: python.Vm, dst: python.Limbs, src: python.Limbs, s: u32) -> u64 {
+priv fn shl_limbs(mut vm: python.Vm, dst: python.Limbs, src: python.Limbs, s: u64) -> u64 {
     assert dst.n >= src.n
     if s == 0 {
         vm.heap.copy_limbs(dst.sub(0, src.n), src)
         return 0
     }
-    let back: u32 = 64 - s
     let carry: u64 = 0
-    let items = dst.sub(0, src.n)
-    for i: u32 in 0..src.n {
+    for i in 0..src.n {
         let x = vm.heap.limb(src, i)
-        vm.heap.put_limb(items, i, x << s | carry)
-        carry = x >> back
+        vm.heap.put_limb(dst, i, x << s | carry)
+        carry = x >> (64 - s)
     }
     carry
 }
 
-/// u -= qhat * v, where u holds len(v) + 1 limbs. Returns whether the difference went negative.
-priv fn sub_mul(mut vm: python.Vm, u: python.Limbs, v: python.Limbs, qhat: u64) -> bool {
-    assert u.n == v.n + 1
-    assert v.n > 0
-    let carry: u64 = 0
-    let items = u.sub(0, v.n)
-    for i: u32 in 0..v.n {
-        let y = vm.heap.limb(v, i)
-        // The product plus the carry is at most 2^64 (2^64 - 1), so its high limb plus a
-        // borrow never passes one limb.
-        let p = mul_add(qhat, y, carry, 0)
-        let d = sub_over(vm.heap.limb(items, i), p.lo)
-        vm.heap.put_limb(items, i, d.0)
-        carry = p.hi + d.1
-    }
-    let top = sub_over(vm.heap.limb(u, v.n), carry)
-    vm.heap.put_limb(u, v.n, top.0)
-    top.1 == 1
-}
-
-/// u += v, where u holds len(v) + 1 limbs, dropping the carry out of the top limb.
-priv fn add_back(mut vm: python.Vm, u: python.Limbs, v: python.Limbs) {
-    assert u.n == v.n + 1
-    assert v.n > 0
-    let carry: u64 = 0
-    let items = u.sub(0, v.n)
-    for i: u32 in 0..v.n {
-        let y = vm.heap.limb(v, i)
-        let s1 = add_over(vm.heap.limb(items, i), y)
-        let s2 = add_over(s1.0, carry)
-        vm.heap.put_limb(items, i, s2.0)
-        carry = s1.1 | s2.1
-    }
-    vm.heap.put_limb(u, v.n, vm.heap.limb(u, v.n).wrapping_add(carry))
-}
-
 /// Limb `i` of `x << s`, where limbs past `x` read as zero.
-priv fn norm_limb(vm: python.Vm, x: python.Limbs, i: u64, s: u32) -> u64 {
-    assert i <= x.n.to_u64()
-    let cur: u64 = if i < x.n.to_u64() { vm.heap.limb(x, i.to_u32()) } else { 0 }
-    if s == 0 {
-        return cur
-    }
-    assert x.n > 0
-    let below: u64 = if i > 0 { vm.heap.limb(x, (i - 1).to_u32()) >> (64 - s).to_u64() } else { 0 }
-    cur << s | below
+priv fn norm_limb(vm: python.Vm, x: python.Limbs, i: u32, s: u64) -> u64 {
+    assert i <= x.n
+    let high = if i < x.n { vm.heap.limb(x, i) << s } else { 0 }
+    if s == 0 || i == 0 { return high }
+    high | vm.heap.limb(x, i - 1) >> (64 - s)
 }
+
+/// The top limbs of a normalized divisor and the reciprocal of the first.
+@derive(Copy)
+priv struct Divisor { top: u64, next: u64, recip: u64 }
 
 /// Algorithm D for a quotient of one limb: len(b) >= 2 and a < b * 2^64. It estimates the
-/// quotient from the normalized top limbs and subtracts its multiple of `b` from `a` itself,
-/// so neither operand is shifted or copied.
+/// quotient from the normalized top limbs and subtracts its multiple of `b` from `a` itself, so
+/// neither operand is shifted or copied.
 priv fn div_one_limb(mut vm: python.Vm, q: python.Limbs, r: python.Limbs, a: python.Limbs, b: python.Limbs) {
-    let nb = b.n
-    assert nb >= 2
-    assert a.n == nb || a.n == nb + 1
-    let s: u32 = vm.heap.limb(b, nb - 1).leading_zeros().to_u32()
-    let top = (norm_limb(vm, a, (nb - 2).to_u64(), s), norm_limb(vm, a, (nb - 1).to_u64(), s), norm_limb(
-        vm, a, nb.to_u64(), s,
-    ))
-    let vtop = norm_limb(vm, b, (nb - 1).to_u64(), s)
-    let qhat = estimate(top, vtop, norm_limb(vm, b, (nb - 2).to_u64(), s), reciprocal(vtop))
-    let carry: u64 = 0
-    let xs2 = a.sub(0, nb)
-    let xs3 = r.sub(0, nb)
-    for i: u32 in 0..b.n {
-        let y = vm.heap.limb(b, i)
-        let x = vm.heap.limb(xs2, i)
-        let p = mul_add(qhat, y, carry, 0)
-        let d = sub_over(x, p.lo)
-        vm.heap.put_limb(xs3, i, d.0)
-        carry = p.hi + d.1
-    }
-    let a_top: u64 = if a.n > nb { vm.heap.limb(a, nb) } else { 0 }
-    let t = sub_over(a_top, carry)
-    let rest = t.0
-    if t.1 == 1 {
-        // The estimate was one too large: add `b` back once.
-        qhat -= 1
-        let c: u64 = 0
-        let xs5 = r.sub(0, nb)
-        for i: u32 in 0..b.n {
-            let y = vm.heap.limb(b, i)
-            let s1 = add_over(vm.heap.limb(xs5, i), y)
-            let s2 = add_over(s1.0, c)
-            vm.heap.put_limb(xs5, i, s2.0)
-            c = s1.1 | s2.1
-        }
-        rest = rest.wrapping_add(c)
+    let n = b.n
+    assert n >= 2
+    assert a.n == n || a.n == n + 1
+    let s = vm.heap.limb(b, n - 1).leading_zeros()
+    let top = norm_limb(vm, b, n - 1, s)
+    let d = Divisor { top, next: norm_limb(vm, b, n - 2, s), recip: reciprocal(top) }
+    let digit = estimate([norm_limb(vm, a, n - 2, s), norm_limb(vm, a, n - 1, s), norm_limb(vm, a, n, s)], d)
+    let carry = sub_mul_row(mut vm.heap.bytes[..], start(r), start(a), start(b), n.to_u64(), digit)
+    let above = if a.n > n { vm.heap.limb(a, n) } else { 0 }
+    let (rest, under) = above.borrowing_sub(carry, false)
+    if under {
+        // The estimate was one too large.
+        digit -= 1
+        rest = rest.wrapping_add(add_row(mut vm.heap.bytes[..], start(r), start(r), start(b), n.to_u64()))
     }
     assert rest == 0
-    vm.heap.put_limb(q, 0, qhat)
+    vm.heap.put_limb(q, 0, digit)
 }
 
-/// Knuth's algorithm D: q = a / b, r = a % b. `q` holds len(a) - len(b) + 1 limbs, `r` holds
-/// len(b) limbs, and `scratch` holds len(a) + len(b) + 1 limbs. b must be nonzero.
+/// Knuth's algorithm D: q = dividend / divisor, r = dividend % divisor. `q` holds the difference of
+/// their lengths plus one limb, `r` as many as the divisor, and `scratch` the sum of their lengths
+/// plus one. The divisor must be nonzero.
 pub fn divmod(
-    mut vm: python.Vm, q: python.Limbs, r: python.Limbs, a_in: python.Limbs, b_in: python.Limbs, scratch: python.Limbs,
+    mut vm: python.Vm, q: python.Limbs, r: python.Limbs, dividend: python.Limbs, divisor: python.Limbs,
+    scratch: python.Limbs,
 ) {
-    let na = trimmed(vm, a_in)
-    let nb = trimmed(vm, b_in)
-    assert nb > 0
+    let a = trim(vm, dividend)
+    let b = trim(vm, divisor)
+    assert b.n > 0
     vm.heap.fill_limbs(q, 0)
     vm.heap.fill_limbs(r, 0)
-    if cmp(vm, a_in.sub(0, na), b_in.sub(0, nb)) == .Less {
-        vm.heap.copy_limbs(r.sub(0, na), a_in.sub(0, na))
+    if cmp(vm, a, b) == .Less { return vm.heap.copy_limbs(r.sub(0, a.n), a) }
+    if b.n == 1 {
+        let quotient = q.sub(0, a.n)
+        vm.heap.copy_limbs(quotient, a)
+        vm.heap.put_limb(r, 0, div_small(mut vm, quotient, vm.heap.limb(b, 0)))
         return
     }
-    if nb == 1 {
-        vm.heap.copy_limbs(q.sub(0, na), a_in.sub(0, na))
-        vm.heap.put_limb(r, 0, div_small(mut vm, q.sub(0, na), vm.heap.limb(b_in, 0)))
-        return
-    }
-    if na == nb || na == nb + 1 && vm.heap.limb(a_in, na - 1) < vm.heap.limb(b_in, nb - 1) {
-        return div_one_limb(mut vm, q, r, a_in.sub(0, na), b_in.sub(0, nb))
-    }
-    assert scratch.n >= na + nb + 1
-    let s: u32 = vm.heap.limb(b_in, nb - 1).leading_zeros().to_u32()
-    let u = scratch.sub(0, na + 1)
-    let v = scratch.sub(na + 1, na + 1 + nb)
-    // Normalize so the divisor's top limb has its high bit set.
-    let _ = shl_limbs(mut vm, v, b_in.sub(0, nb), s)
-    vm.heap.put_limb(u, na, shl_limbs(mut vm, u, a_in.sub(0, na), s))
-    let recip = reciprocal(vm.heap.limb(v, nb - 1))
-    let j: u64 = (na - nb + 1).to_u64()
+    let one_limb = a.n == b.n || a.n == b.n + 1 && vm.heap.limb(a, a.n - 1) < vm.heap.limb(b, b.n - 1)
+    if one_limb { div_one_limb(mut vm, q, r, a, b) } else { div_long(mut vm, q, r, a, b, scratch) }
+}
+
+/// Algorithm D on shifted copies of the operands in `scratch`, which give the divisor's top limb a
+/// high bit that is set.
+priv fn div_long(
+    mut vm: python.Vm, q: python.Limbs, r: python.Limbs, a: python.Limbs, b: python.Limbs, scratch: python.Limbs,
+) {
+    let n = b.n
+    assert n >= 2
+    assert a.n >= n
+    let s = vm.heap.limb(b, n - 1).leading_zeros()
+    let u = scratch.sub(0, a.n + 1)
+    let v = scratch.sub(a.n + 1, a.n + 1 + n)
+    assert shl_limbs(mut vm, v, b, s) == 0
+    vm.heap.put_limb(u, a.n, shl_limbs(mut vm, u, a, s))
+    let top = vm.heap.limb(v, n - 1)
+    let d = Divisor { top, next: vm.heap.limb(v, n - 2), recip: reciprocal(top) }
+    let j = a.n - n + 1
     while j > 0 {
         j -= 1
-        let top = (
-            vm.heap.limb(u, (j + nb.to_u64() - 2).to_u32()), vm.heap.limb(u, (j + nb.to_u64() - 1).to_u32()),
-            vm.heap.limb(u, (j + nb.to_u64()).to_u32()),
-        )
-        let qhat = estimate(top, vm.heap.limb(v, nb - 1), vm.heap.limb(v, nb - 2), recip)
-        let at = j.to_u32()
-        if sub_mul(mut vm, u.sub(at, at + (nb + 1)), v, qhat) {
-            qhat -= 1
-            let at = j.to_u32()
-            add_back(mut vm, u.sub(at, at + (nb + 1)), v)
+        let part = u.sub(j, j + n + 1)
+        let digit = estimate([vm.heap.limb(part, n - 2), vm.heap.limb(part, n - 1), vm.heap.limb(part, n)], d)
+        let carry = sub_mul_row(mut vm.heap.bytes[..], start(part), start(part), start(v), n.to_u64(), digit)
+        let (rest, under) = vm.heap.limb(part, n).borrowing_sub(carry, false)
+        if under {
+            digit -= 1
+            rest = rest.wrapping_add(add_row(mut vm.heap.bytes[..], start(part), start(part), start(v), n.to_u64()))
         }
-        vm.heap.put_limb(q, j.to_u32(), qhat)
+        vm.heap.put_limb(part, n, rest)
+        vm.heap.put_limb(q, j, digit)
     }
-    // Unnormalize the remainder.
-    let back: u32 = 64 - s
-    for i: u32 in 0..nb {
-        let hi: u64 = if s != 0 { vm.heap.limb(u, i + 1) << back } else { 0 }
-        vm.heap.put_limb(r, i, if s == 0 { vm.heap.limb(u, i) } else { vm.heap.limb(u, i) >> s | hi })
-    }
+    for i in 0..n { vm.heap.put_limb(r, i, funnel(vm, u, i, s)) }
 }
 
 /// The value of `m` as a double, rounded half to even.
 pub fn to_float(vm: python.Vm, m: python.Limbs) -> f64 {
-    let n = trimmed(vm, m)
-    if n == 0 {
-        return 0.0
-    }
     let bits = bit_len(vm, m)
-    assert bits > 0
-    if bits <= 64 {
-        return vm.heap.limb(m, 0).to_f64()
-    }
-    if bits > 1024 {
-        return std.f64.INFINITY
-    }
-    // Take the top 55 bits, then round half to even with the sticky bits below.
-    let shift = bits - 55
-    let top: u64 = 0
-    let b: u64 = 0
-    while b < 55 {
-        let bit = shift + b
-        if vm.heap.limb(m, (bit / 64).to_u32()) >> bit % 64 & 1 != 0 {
-            top |= 1 << b
-        }
-        b += 1
-    }
-    let sticky = false
-    let i: u64 = 0
-    while i < shift {
-        if vm.heap.limb(m, (i / 64).to_u32()) >> i % 64 & 1 != 0 {
-            sticky = true
-            break
-        }
-        i += 1
-    }
-    // `top` has 55 bits: 53 kept, a guard bit, and one more for the half test.
-    let mant = top >> 2
-    let guard = top >> 1 & 1
-    let low = top & 1
-    if guard == 1 && (low == 1 || sticky || mant & 1 == 1) {
-        mant += 1
-    }
-    let exp: i32 = (shift + 2).to_i32()
-    if mant == 1u64 << 53 {
-        mant >>= 1
-        exp += 1
-    }
-    if exp + 53 > 1024 {
-        return std.f64.INFINITY
-    }
-    python.libm.ldexp(mant.to_f64(), exp)
-}
-
-
-/// `a + b` in 64 bits, and the carry out.
-@inline(always)
-priv fn add_over(a: u64, b: u64) -> (u64, u64) {
-    let (x, c) = a.carrying_add(b, false)
-    (x, python.bit(c).to_u64())
-}
-
-/// `a - b` in 64 bits, and the borrow.
-@inline(always)
-priv fn sub_over(a: u64, b: u64) -> (u64, u64) {
-    let (x, c) = a.borrowing_sub(b, false)
-    (x, python.bit(c).to_u64())
-}
-
-/// The two limbs of a product or a sum that passes one limb.
-@derive(Copy)
-struct Wide { hi: u64, lo: u64 }
-
-/// `a * b + c + d`, which never passes two limbs.
-@inline(always)
-priv fn mul_add(a: u64, b: u64, c: u64, d: u64) -> Wide {
-    let p = a.mul_wide(b)
-    let (l1, c1) = p.lo.carrying_add(c, false)
-    let (l2, c2) = l1.carrying_add(d, false)
-    Wide { hi: p.hi.wrapping_add(python.bit(c1).to_u64()).wrapping_add(python.bit(c2).to_u64()), lo: l2 }
-}
-
-/// The reciprocal of a normalized divisor: floor((2^128 - 1) / d) - 2^64.
-priv fn reciprocal(d: u64) -> u64 {
-    assert d >> 63 == 1
-    // The quotient of the numerator less d * 2^64, whose high limb is below d.
-    let w = std.u64.Wide { hi: ~d, lo: 0xFFFF_FFFF_FFFF_FFFF }
-    let r: Option<(u64, u64)> = try std.u64.div_rem_wide(w, d)
-    python.must(r).0
+    if bits == 0 { return 0.0 }
+    if bits <= 64 { return vm.heap.limb(m, 0).to_f64() }
+    if bits > 1024 { return std.f64.INFINITY }
+    // The top 64 bits, whose lowest also stands for every bit below, round as the whole would.
+    let shift = bits - 64
+    let whole = (shift / 64).to_u32()
+    let top = funnel(vm, m, whole, shift % 64)
+    let below = vm.heap.limb(m, whole) & ((1u64 << (shift % 64)) - 1)
+    if below != 0 || trimmed(vm, m.sub(0, whole)) != 0 { top |= 1 }
+    python.libm.ldexp(top.to_f64(), shift.to_i32())
 }
 
 /// The decimal digits of `m`, most significant first. `m` is destroyed.
 pub fn to_decimal(mut vm: python.Vm, m: python.Limbs) -> Vec<u8> {
-    let n = trimmed(vm, m)
-    if n == 0 { return b"0".to_vec() }
-    let out: Vec<u8> = Vec.with_capacity(20 * n.to_u64() + 1)
-    while n > 0 {
-        let rem = div_small(mut vm, m.sub(0, n), 10_000_000_000_000_000_000)
-        n = trimmed(vm, m.sub(0, n))
+    let rest = trim(vm, m)
+    if rest.n == 0 { return b"0".to_vec() }
+    let out: Vec<u8> = Vec.with_capacity(20 * rest.n.to_u64() + 1)
+    while rest.n > 0 {
+        let part = div_small(mut vm, rest, 10_000_000_000_000_000_000)
+        rest = trim(vm, rest)
         for _ in 0..19 {
-            if n == 0 && rem == 0 { break }
-            out.push('0' + (rem % 10).to_u8())
-            rem /= 10
+            if rest.n == 0 && part == 0 { break }
+            out.push('0' + (part % 10).to_u8())
+            part /= 10
         }
     }
     out.reverse()
@@ -554,47 +283,189 @@ pub fn to_decimal(mut vm: python.Vm, m: python.Limbs) -> Vec<u8> {
 
 /// `m` in a power-of-two base of `bits` bits, most significant digit first.
 pub fn to_base2k(vm: python.Vm, m: python.Limbs, bits: u32) -> Vec<u8> {
+    let width = bits.to_u64()
     let total = bit_len(vm, m)
     if total == 0 { return b"0".to_vec() }
-    let digits = (total + bits.to_u64() - 1) / bits.to_u64()
-    let out: Vec<u8> = Vec.with_capacity(digits)
-    for i in 0..digits {
-        let start = (digits - 1 - i) * bits.to_u64()
-        let d: u32 = 0
-        for b in 0..bits {
-            let bit = start + b.to_u64()
-            let limb = bit / 64
-            if limb < m.n.to_u64() && vm.heap.limb(m, limb.to_u32()) >> (bit % 64) & 1 != 0 { d |= 1u32 << b }
-        }
-        out.push(if d < 10 { '0' + d.to_u8() } else { 'a' + (d - 10).to_u8() })
+    let count = (total + width - 1) / width
+    let out: Vec<u8> = Vec.with_capacity(count)
+    for i in 0..count {
+        let at = (count - 1 - i) * width
+        let digit = funnel(vm, m, (at / 64).to_u32(), at % 64) & ((1u64 << width) - 1)
+        out.push(b"0123456789abcdef"[digit])
     }
     out
 }
 
-/// The estimate of the next quotient limb from the top limbs of the remainder, refined with
-/// the divisor's second limb so it exceeds the true limb by at most one.
-priv fn estimate(top: (u64, u64, u64), vtop: u64, vnext: u64, recip: u64) -> u64 {
-    assert top.2 <= vtop
-    assert vtop >> 63 == 1
-    let qhat: u64 = 0xFFFF_FFFF_FFFF_FFFF
-    let rhat: u64 = 0
-    if top.2 == vtop {
-        // The remainder of the top limbs by B - 1 copies of `vtop` is top.1 + vtop.
-        let (s, over) = top.1.carrying_add(vtop, false)
-        if over { return qhat }
-        rhat = s
+/// The estimate of the next quotient limb from the top limbs of the remainder, lowest first, refined
+/// with the divisor's second limb so it exceeds the true limb by at most one.
+priv fn estimate(top: [u64; 3], d: Divisor) -> u64 {
+    assert top[2] <= d.top
+    let digit: u64 = std.u64.MAX
+    let rest: u64 = 0
+    if top[2] == d.top {
+        // The remainder of the top limbs by B - 1 copies of `d.top` is top[1] + d.top.
+        let (sum, over) = top[1].carrying_add(d.top, false)
+        if over { return digit }
+        rest = sum
     } else {
-        let t = div2by1(top.2, top.1, vtop, recip)
-        qhat = t.hi
-        rhat = t.lo
+        let t = div_two(top[2], top[1], d.top, d.recip)
+        digit = t.hi
+        rest = t.lo
     }
     for _ in 0..2 {
-        let p = mul_add(qhat, vnext, 0, 0)
-        if p.hi < rhat || (p.hi == rhat && p.lo <= top.0) { break }
-        qhat -= 1
-        let (s, over) = rhat.carrying_add(vtop, false)
+        let p = digit.mul_wide(d.next)
+        if p.hi < rest || (p.hi == rest && p.lo <= top[0]) { break }
+        digit -= 1
+        let (sum, over) = rest.carrying_add(d.top, false)
         if over { break }
-        rhat = s
+        rest = sum
     }
-    qhat
+    digit
+}
+
+/// The reciprocal of a normalized divisor: floor((2^128 - 1) / d) - 2^64.
+priv fn reciprocal(d: u64) -> u64 {
+    assert d >> 63 == 1
+    // The quotient of the numerator less d * 2^64, whose high limb is below d.
+    let r: Option<(u64, u64)> = try std.u64.div_rem_wide(std.u64.Wide { hi: ~d, lo: std.u64.MAX }, d)
+    python.must(r).0
+}
+
+/// The quotient in `hi` and the remainder in `lo` of (hi, lo) by a normalized divisor `d` with the
+/// reciprocal `v`. hi < d, so the quotient fits one limb.
+@inline(always)
+priv fn div_two(hi: u64, lo: u64, d: u64, v: u64) -> std.u64.Wide {
+    assert hi < d
+    let p = mul_add(v, hi, lo, 0)
+    let q = p.hi.wrapping_add(hi).wrapping_add(1)
+    let r = lo.wrapping_sub(q.wrapping_mul(d))
+    if r > p.lo {
+        q = q.wrapping_sub(1)
+        r = r.wrapping_add(d)
+    }
+    if r >= d {
+        q += 1
+        r -= d
+    }
+    std.u64.Wide { hi: q, lo: r }
+}
+
+/// `a * b + c + d`, which never passes two limbs.
+@inline(always)
+priv fn mul_add(a: u64, b: u64, c: u64, d: u64) -> std.u64.Wide {
+    let p = a.mul_wide(b)
+    let (sum, over) = p.lo.carrying_add(c, false)
+    let (low, more) = sum.carrying_add(d, false)
+    std.u64.Wide { hi: p.hi.wrapping_add(one(over)).wrapping_add(one(more)), lo: low }
+}
+
+// The loops over `n` limbs at byte offsets of one view. An operand may be the output itself.
+
+@inline(always)
+priv fn start(m: python.Limbs) -> u64 { m.at.to_u64() }
+
+@inline(always)
+priv fn one(carry: bool) -> u64 { if carry { 1 } else { 0 } }
+
+@inline(always)
+priv fn load(mem: [u8], at: u64) -> u64 { std.bytes.load_u64_le(mem, at) }
+
+@inline(always)
+priv fn store(mut mem: [u8], at: u64, x: u64) { std.bytes.store_u64_le_slice(mut mem, at, x) }
+
+/// out = a + b. Returns the carry.
+priv fn add_row(mut mem: [u8], out: u64, a: u64, b: u64, n: u64) -> u64 {
+    let carry = false
+    for i in 0..n {
+        let (sum, over) = load(mem, a + i * 8).carrying_add(load(mem, b + i * 8), carry)
+        store(mut mem, out + i * 8, sum)
+        carry = over
+    }
+    one(carry)
+}
+
+/// out = a + carry. Returns the carry.
+priv fn carry_row(mut mem: [u8], out: u64, a: u64, n: u64, carry: u64) -> u64 {
+    let term = carry
+    for i in 0..n {
+        let (sum, over) = load(mem, a + i * 8).carrying_add(term, false)
+        store(mut mem, out + i * 8, sum)
+        term = one(over)
+    }
+    term
+}
+
+/// out = a - b. Returns the borrow.
+priv fn sub_row(mut mem: [u8], out: u64, a: u64, b: u64, n: u64) -> u64 {
+    let borrow = false
+    for i in 0..n {
+        let (rest, under) = load(mem, a + i * 8).borrowing_sub(load(mem, b + i * 8), borrow)
+        store(mut mem, out + i * 8, rest)
+        borrow = under
+    }
+    one(borrow)
+}
+
+/// out = a - borrow. Returns the borrow.
+priv fn borrow_row(mut mem: [u8], out: u64, a: u64, n: u64, borrow: u64) -> u64 {
+    let term = borrow
+    for i in 0..n {
+        let (rest, under) = load(mem, a + i * 8).borrowing_sub(term, false)
+        store(mut mem, out + i * 8, rest)
+        term = one(under)
+    }
+    term
+}
+
+/// out = a * f + term. Returns the limb that carries out.
+priv fn mul_row(mut mem: [u8], out: u64, a: u64, n: u64, f: u64, term: u64) -> u64 {
+    let carry = term
+    for i in 0..n {
+        let t = mul_add(load(mem, a + i * 8), f, carry, 0)
+        store(mut mem, out + i * 8, t.lo)
+        carry = t.hi
+    }
+    carry
+}
+
+/// out += a * f. Returns the limb that carries out.
+priv fn mul_add_row(mut mem: [u8], out: u64, a: u64, n: u64, f: u64) -> u64 {
+    let carry: u64 = 0
+    for i in 0..n {
+        let t = mul_add(load(mem, a + i * 8), f, load(mem, out + i * 8), carry)
+        store(mut mem, out + i * 8, t.lo)
+        carry = t.hi
+    }
+    carry
+}
+
+/// out = a - b * f. Returns what the next limb still owes. A product plus the carry is at most
+/// 2^64 (2^64 - 1), so its high limb plus a borrow never passes one limb.
+priv fn sub_mul_row(mut mem: [u8], out: u64, a: u64, b: u64, n: u64, f: u64) -> u64 {
+    let carry: u64 = 0
+    for i in 0..n {
+        let p = mul_add(load(mem, b + i * 8), f, carry, 0)
+        let (rest, under) = load(mem, a + i * 8).borrowing_sub(p.lo, false)
+        store(mut mem, out + i * 8, rest)
+        carry = p.hi + one(under)
+    }
+    carry
+}
+
+/// m = (m << s) / d for a normalized divisor `d`, whose quotient fits `m`. Returns the remainder.
+priv fn div_row(mut mem: [u8], m: u64, n: u64, d: u64, s: u64) -> u64 {
+    let recip = reciprocal(d)
+    let x = load(mem, m + (n - 1) * 8)
+    let r = if s == 0 { 0 } else { x >> (64 - s) }
+    let i = n
+    while i > 0 {
+        i -= 1
+        let next = if i > 0 { load(mem, m + (i - 1) * 8) } else { 0 }
+        let below = if s == 0 { 0 } else { next >> (64 - s) }
+        let t = div_two(r, x << s | below, d, recip)
+        store(mut mem, m + i * 8, t.hi)
+        r = t.lo
+        x = next
+    }
+    r
 }

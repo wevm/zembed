@@ -350,11 +350,13 @@ priv fn main_of(cmd: Command, full: [u8]) -> Vec<u8> {
     ])
 }
 
+@inline
 priv fn push_str(mut child: python.Vm, list: python.Value, s: [u8]) fails { python.Error } {
     let v = python.text.new_str(mut child, s)?
     python.coll.list_append(mut child, list.as_ref(), v)?
 }
 
+@inline
 priv fn set_sys(mut child: python.Vm, name: [u8], v: python.Value) fails { python.Error } {
     let key = python.text.intern(mut child, name)?
     let sys = child.roots.sys

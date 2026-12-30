@@ -16,6 +16,7 @@ pub fn cell_of(vm: python.Vm, v: python.Value) -> u32 {
     if is_exact_str(vm, inner) { inner.as_ref() } else { 0 }
 }
 
+@inline
 pub fn is_str(vm: python.Vm, v: python.Value) -> bool { cell_of(vm, v) != 0 }
 
 /// True for a `str` itself, not a subclass.
@@ -25,6 +26,7 @@ pub fn is_exact_str(vm: python.Vm, v: python.Value) -> bool {
 }
 
 /// The count of code points.
+@inline
 pub fn len(vm: python.Vm, v: python.Value) -> u32 {
     let off = cell_of(vm, v)
     assert off != 0
@@ -56,6 +58,7 @@ pub fn next_cp(bytes: [u8], mut i: u64) -> u32 {
 }
 
 /// The byte offset of code point `index`.
+@inline
 pub fn byte_offset(vm: python.Vm, v: python.Value, index: u32) -> u64 {
     let bytes = slice(vm, v)
     if len(vm, v) == bytes.n { return index.to_u64() }
@@ -93,6 +96,7 @@ pub fn new_str_chars(mut vm: python.Vm, bytes: [u8], chars: u32) -> python.Value
 }
 
 /// The bytes from `start` to `end` of the string `owner`, as a string of its own.
+@inline
 pub fn new_str_from_heap(
     mut vm: python.Vm, owner: python.Value, start: u64, end: u64,
 ) -> python.Value fails { python.Error } {
@@ -138,6 +142,7 @@ pub fn intern_value(mut vm: python.Vm, v: python.Value) -> python.Value fails { 
     v
 }
 
+@inline
 priv fn add_interned(mut vm: python.Vm, s: python.Value, hash: i64) fails { python.Error } {
     vm.heap.set_flags(s.as_ref(), vm.heap.flags(s.as_ref()) | python.INTERNED)
     python.coll.dict_set_hashed(mut vm, vm.roots.interned, s, s, hash)?
@@ -222,6 +227,7 @@ priv fn new_view(mut vm: python.Vm, buffer: u32, n: u32, chars: u32) -> python.V
 @derive(Copy)
 priv struct SipHash { v0: u64, v1: u64, v2: u64, v3: u64 }
 
+@inline
 priv fn SipHash.new() -> SipHash {
     SipHash { v0: 0x736f6d6570736575, v1: 0x646f72616e646f6d, v2: 0x6c7967656e657261, v3: 0x7465646279746573 }
 }
@@ -323,6 +329,7 @@ const UNPRINTABLE: [[u32; 2]; 17] = [
 ]
 
 /// Whether `repr` shows a code point as itself. Python consults the Unicode database.
+@inline
 pub fn is_printable(c: u32) -> bool {
     if c < 0x80 { return c >= 0x20 && c != 0x7F }
     !in_ranges(UNPRINTABLE, c)
@@ -369,6 +376,7 @@ pub fn write_repr(mut b: Buf, bytes: [u8], ascii_only: bool) {
     b.byte(quote)
 }
 
+@inline
 pub fn repr_of(mut vm: python.Vm, v: python.Value) -> python.Value fails { python.Error } {
     let b = Buf {}
     write_repr(mut b, vm.heap.view(slice(vm, v)), false)
@@ -405,9 +413,11 @@ pub struct Spec {
 }
 
 /// Parses a format spec. Raises ValueError for a malformed spec.
+@inline
 pub fn parse_spec(mut vm: python.Vm, text: [u8]) -> Spec fails { python.Error } { checked(mut vm, read_spec(text))? }
 
 /// `parse_spec` of text in the heap.
+@inline
 priv fn parse_spec_at(mut vm: python.Vm, text: python.Span) -> Spec fails { python.Error } {
     checked(mut vm, read_spec(vm.heap.view(text)))?
 }
@@ -432,6 +442,7 @@ priv fn read_number(text: [u8], mut i: u64) -> Option<u64> {
 }
 
 /// The byte at `i` when `set` holds it, which moves past it, or 0.
+@inline
 priv fn read_one(text: [u8], mut i: u64, set: [u8]) -> u8 {
     if i >= text.len() || std.bytes.find_byte_opt(set, text[i]).is_none() { return 0 }
     i += 1
@@ -563,11 +574,13 @@ priv fn format_native(
 // Searching.
 
 /// The byte index of `needle` in `hay` at or after `from`, or null.
+@inline
 pub fn find(hay: [u8], needle: [u8], from_: u64) -> Option<u64> {
     python.search.find(hay, needle, from_)
 }
 
 /// The code point index of byte offset `at`.
+@inline
 pub fn char_index(bytes: [u8], at: u64) -> u32 {
     count_chars(bytes[..at])
 }
@@ -591,6 +604,7 @@ pub fn digit_value(c: u32) -> Option<u8> {
     .None
 }
 
+@inline
 pub fn is_digit_cp(c: u32) -> bool { digit_value(c).is_some() }
 
 /// The letters above ASCII that the corpus meets.
@@ -601,6 +615,7 @@ const LETTERS: [[u32; 2]; 27] = [
     [0x3041, 0x3096], [0x30A1, 0x30FA], [0x4E00, 0x9FFF], [0xAC00, 0xD7A3], [0xFF21, 0xFF3A], [0xFF41, 0xFF5A],
 ]
 
+@inline
 pub fn is_alpha_cp(c: u32) -> bool {
     if c < 0x80 { python.is_alphabetic(c.to_u8()) } else { in_ranges(LETTERS, c) }
 }
@@ -650,11 +665,14 @@ pub fn upper_cp(c: u32) -> u32 {
     c
 }
 
+@inline
 pub fn is_upper_cp(c: u32) -> bool { lower_cp(c) != c }
 
+@inline
 pub fn is_lower_cp(c: u32) -> bool { upper_cp(c) != c || c == 0xdf || c == 0x138 || c == 0x149 }
 
 /// The UTF-8 bytes of a string. They move at the next collection.
+@inline
 pub fn slice(vm: python.Vm, v: python.Value) -> python.Span {
     let off = cell_of(vm, v)
     if off == 0 { return python.NO_BYTES }
@@ -704,6 +722,7 @@ pub fn encode_cp(cp: u32, mut out: [u8]) -> u32 {
 // of the heap would forbid the allocation.
 
 /// `new_str` of text in the heap.
+@inline
 pub fn new_str_at(mut vm: python.Vm, bytes: python.Span) -> python.Value fails { python.Error } {
     new_str_chars_at(mut vm, bytes, count_chars(vm.heap.view(bytes)))?
 }
@@ -722,6 +741,7 @@ pub fn new_str_chars_at(mut vm: python.Vm, bytes: python.Span, chars: u32) -> py
 }
 
 /// `new_sub` of text in the heap.
+@inline
 pub fn new_sub_at(mut vm: python.Vm, bytes: python.Span, ascii: bool) -> python.Value fails { python.Error } {
     let chars = if ascii { bytes.n } else { count_chars(vm.heap.view(bytes)) }
     new_str_chars_at(mut vm, bytes, chars)?
@@ -747,6 +767,7 @@ pub const BUF_SMALL_LEN: u32 = 256
 @inline
 pub fn Buf.init(vm: python.Vm) -> Buf { Buf {} }
 
+@inline
 pub fn Buf.deinit(b: Buf) {}
 
 @inline
@@ -758,6 +779,7 @@ pub fn Buf.add(mut b: Buf, bytes: [u8]) { b.list.push_bytes(bytes) }
 @inline
 pub fn Buf.byte(mut b: Buf, c: u8) { b.list.push(c) }
 
+@inline
 pub fn Buf.cp(mut b: Buf, c: u32) {
     let tmp: [u8; 4] = [0; 4]
     let n = encode_cp(c, mut tmp)
@@ -767,11 +789,14 @@ pub fn Buf.cp(mut b: Buf, c: u32) {
 /// Writes code point `c` `n` times.
 pub fn Buf.repeat(mut b: Buf, c: u32, n: u64) {
     let tmp: [u8; 4] = [0; 4]
+    if n == 0 { return }
     let size = encode_cp(c, mut tmp)
     b.list.reserve(n * size.to_u64())
     for _ in 0..n { b.list.push_bytes(tmp[..size]) }
 }
 
+@inline
 pub fn Buf.to_str(b: Buf, mut vm: python.Vm) -> python.Value fails { python.Error } { new_str(mut vm, b.list)? }
 
+@inline
 pub fn Buf.items(b: Buf) -> [u8] from { b } { b.list }

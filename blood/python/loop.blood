@@ -15,8 +15,8 @@ namespace python
 pub struct Window {
     /// The code object, which names the caches' sites.
     owner: u32
-    code: u32
-    code_len: u32
+    code: u64
+    code_end: u64
     vals: u32
     count: u32
     consts: u32
@@ -47,8 +47,7 @@ priv fn Window.literal(w: Window, vm: Vm, i: u64) -> Value {
 @inline(always)
 pub fn Window.word(w: Window, vm: Vm, pc: u64) -> u64 {
     assert pc % 8 == 0
-    assert pc < w.code_len.to_u64()
-    std.bytes.load_u64_le(vm.heap.bytes, w.code.to_u64() + pc)
+    std.bytes.load_u64_le(vm.heap.bytes[w.code..w.code_end], pc)
 }
 
 /// The values from index `from` to `to`.
@@ -67,7 +66,14 @@ pub fn Window.save(w: Window, mut vm: Vm, pc: u64, sp: u64) {
 }
 
 @inline(always)
-priv fn Window.saved_pc(w: Window, vm: Vm) -> u64 { w.at(vm, F_PC.to_u64()).as_small().to_u64() }
+priv fn Window.saved_pc(w: Window, vm: Vm) -> u64 { jump_to(w.at(vm, F_PC.to_u64()).as_small().to_u64()) }
+
+/// The program counter `pc`, at which an instruction must start.
+@inline(always)
+priv fn jump_to(pc: u64) -> u64 {
+    assert pc % 8 == 0
+    pc
+}
 
 @inline(always)
 priv fn Window.saved_sp(w: Window, vm: Vm) -> u64 { w.at(vm, F_SP.to_u64()).as_small().to_u64() }
@@ -92,8 +98,8 @@ pub fn Vm.window_of(vm: Vm, code: u32, vals: Vals) -> Window {
     let consts = vm.cell_values(Vm.ref_of(vm.heap.at(parts, C_CONSTS)))
     Window {
         owner: code,
-        code: bytes.at,
-        code_len: bytes.n,
+        code: bytes.at.to_u64(),
+        code_end: bytes.at.to_u64() + bytes.n.to_u64(),
         vals: vals.at,
         count: vals.n,
         consts: consts.at,
@@ -102,12 +108,16 @@ pub fn Vm.window_of(vm: Vm, code: u32, vals: Vals) -> Window {
     }
 }
 
-/// The instruction of each byte. The compiler writes no byte past the last instruction, and a
-/// lookup in a table of 256 needs no bounds check.
-pub const OPS: [python.code.Op; 256] = every_op()
+/// The instruction of each byte, and `STOP` for each byte with the bit `OUT_OF_FUEL`. The compiler
+/// writes no byte past the last instruction, and a masked lookup needs no bounds check.
+pub const OPS: [python.code.Op; 512] = every_op()
 
-priv fn every_op() -> [python.code.Op; 256] {
-    let all: [python.code.Op; 256] = [python.code.Op.Nop; 256]
+/// An instruction that the hot loop leaves to `exec`.
+const STOP: python.code.Op = python.code.Op.SetupClass
+const OUT_OF_FUEL: u64 = 256
+
+priv fn every_op() -> [python.code.Op; 512] {
+    let all: [python.code.Op; 512] = [STOP; 512]
     for i: u32 in 0..python.code.OP_COUNT { all[i.to_u64()] = python.code.op_at(i) }
     all
 }
@@ -154,11 +164,14 @@ pub fn Vm.hot(mut vm: Vm, slice_floor: u64) fails { Error } {
     let sp = w.saved_sp(vm)
     let fuel = vm.fuel
     loop {
+        // The compiler gives each arm its own jump to the next one, which needs a loop with no
+        // branch before the `match`. So the fuel that ran out turns the opcode into `STOP`, and
+        // the slice checks the bounds. `jump_to` checks the alignment, which the arms keep.
         while true {
-            if fuel <= fast_floor { break }
-            let word = w.word(vm, pc)
+            let word = std.bytes.load_u64_le(vm.heap.bytes[w.code..w.code_end], pc)
             let arg = word >> 32
-            let op: python.code.Op = OPS[word & 0xFF]
+            let stop = fuel.wrapping_sub(fast_floor + 1) >> 55 & OUT_OF_FUEL
+            let op: python.code.Op = OPS[word & 0xFF | stop]
             match op {
                 .Nop => {
                     pc += 8
@@ -226,7 +239,7 @@ pub fn Vm.hot(mut vm: Vm, slice_floor: u64) fails { Error } {
                     fuel -= 1
                 },
                 .Jump => {
-                    pc = arg
+                    pc = jump_to(arg)
                     fuel -= 1
                 },
                 .PopJumpIfFalse | .PopJumpIfTrue => {
@@ -236,13 +249,13 @@ pub fn Vm.hot(mut vm: Vm, slice_floor: u64) fails { Error } {
                         t
                     }
                     sp = sp.wrapping_sub(1)
-                    pc = if truth == (op == .PopJumpIfTrue) { arg } else { pc + 8 }
+                    pc = if truth == (op == .PopJumpIfTrue) { jump_to(arg) } else { pc + 8 }
                     fuel -= 1
                 },
                 .PopJumpIfNone | .PopJumpIfNotNone => {
                     sp = sp.wrapping_sub(1)
                     let is_none = w.at(vm, sp) == NONE
-                    pc = if is_none == (op == .PopJumpIfNone) { arg } else { pc + 8 }
+                    pc = if is_none == (op == .PopJumpIfNone) { jump_to(arg) } else { pc + 8 }
                     fuel -= 1
                 },
                 .IsOp => {
@@ -257,7 +270,15 @@ pub fn Vm.hot(mut vm: Vm, slice_floor: u64) fails { Error } {
                 .BinaryOp | .InplaceOp => {
                     let a = w.at(vm, sp.wrapping_sub(2))
                     let b = w.at(vm, sp.wrapping_sub(1))
-                    let .Some(v) = python.num_fast.binary(BIN_OPS[arg & 0xFF], a, b) else { break }
+                    let operator = BIN_OPS[arg & 0xFF]
+                    let answer = if python.num_fast.both_small(a, b) {
+                        python.num_fast.int_binary(operator, python.num_fast.small_bits(a), python.num_fast.small_bits(b))
+                    } else if a.is_float() && b.is_float() {
+                        python.num_fast.float_binary(operator, a.as_float(), b.as_float())
+                    } else {
+                        python.num_fast.mixed_binary(operator, a, b)
+                    }
+                    let .Some(v) = answer else { break }
                     sp = sp.wrapping_sub(1)
                     w.put(mut vm, sp.wrapping_sub(1), v)
                     pc += 8
@@ -384,7 +405,7 @@ pub fn Vm.hot(mut vm: Vm, slice_floor: u64) fails { Error } {
                     fuel -= 2
                     if v == EMPTY {
                         sp = sp.wrapping_sub(1)
-                        pc = arg
+                        pc = jump_to(arg)
                         continue
                     }
                     w.put(mut vm, sp, v)

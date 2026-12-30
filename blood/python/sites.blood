@@ -291,6 +291,7 @@ priv fn Vm.attr_way(vm: Vm, code: u32, pc: u32, cls: u32) -> Option<u32> {
     .None
 }
 
+@inline
 pub fn Vm.attr_site(vm: Vm, code: u32, pc: u32, cls: u32) -> Option<AttrSite> {
     .Some(vm.attr_sites[vm.attr_way(code, pc, cls)?])
 }

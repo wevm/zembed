@@ -17,6 +17,7 @@ pub fn Vm.delegate_of(vm: Vm, frame: u32) -> Value {
 
 /// Whether the first argument of a `throw` is a GeneratorExit, as an instance or a class,
 /// which closes a delegate instead of descending into it.
+@inline
 pub fn Vm.throw_closes(vm: Vm, typ: Value) -> bool {
     let exit = vm.class(.GeneratorExit)
     if python.object.is_instance(vm, typ, exit) { return true }
@@ -85,6 +86,7 @@ pub fn Vm.delegate_throw(mut vm: Vm) -> bool {
 }
 
 /// Leave the current frame with `value`, delivering it as the frame's mode asks.
+@inline
 pub fn Vm.return_value(mut vm: Vm, value: Value) fails { Error } {
     let frame = vm.roots.frame
     if vm.heap.get(frame, F_GEN) != NONE { return python.call.generator_return(mut vm, value)? }
@@ -364,6 +366,7 @@ pub fn Vm.finish(mut vm: Vm, hooks: Option<u32>, status: u8) {
 }
 
 /// Flush `sys.stdout` and `sys.stderr` buffers kept in Python. The natives write through.
+@inline
 pub fn Vm.flush(vm: Vm) {}
 
 /// Start running `source` as the `__main__` module.

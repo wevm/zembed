@@ -196,6 +196,7 @@ priv fn Plan.forward(p: Plan, h: python.Heap, offset: u32) -> u32 {
     h.forward(offset)
 }
 
+@inline
 priv fn Plan.root(p: Plan, h: python.Heap, offset: u32) -> u32 { if offset == 0 { 0 } else { p.forward(h, offset) } }
 
 @inline
@@ -547,21 +548,25 @@ priv fn defines_del(mut vm: python.Vm, cls: u32) -> bool {
     false
 }
 
+@inline
 priv fn state_is(vm: python.Vm, g: u32, state: i64) -> bool {
     vm.heap.get(g, python.call.G_STATE) == python.int(state)
 }
 
 /// Whether a coroutine never started, so its finalizer warns that it was never awaited.
+@inline
 priv fn unawaited(vm: python.Vm, g: u32) -> bool {
     vm.heap.cls(g) == vm.class(.Coroutine) && state_is(vm, g, python.call.CREATED)
 }
 
 /// Whether an async generator that ran its firstiter hook has not finished.
+@inline
 priv fn hooked_open(vm: python.Vm, g: u32) -> bool {
     vm.heap.flags(g) & python.HOOKED != 0 && !state_is(vm, g, python.call.CLOSED)
 }
 
 /// Whether a generator is suspended inside a `try` or `with` block, so closing it runs code.
+@inline
 priv fn suspended_in_try(vm: python.Vm, g: u32) -> bool {
     if !state_is(vm, g, python.call.SUSPENDED) { return false }
     let frame = vm.heap.get(g, python.call.G_FRAME)
@@ -601,6 +606,7 @@ pub fn verify(vm: python.Vm) -> bool {
     cells > 0
 }
 
+@inline
 priv fn in_heap(h: python.Heap, offset: u32) -> bool {
     offset >= python.HEAP_FIRST && offset < h.top && offset % 8 == 0
 }

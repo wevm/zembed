@@ -5,6 +5,7 @@
 // order CPython's `setobject.c` builds its tables.
 namespace python.seq
 
+@inline
 pub fn kind_of(vm: python.Vm, v: python.Value) -> Option<python.Kind> {
     if !v.is_ref() { return .None }
     .Some(vm.heap.kind(v.as_ref()))
@@ -53,6 +54,7 @@ pub fn bytearray_reserve(mut vm: python.Vm, ba: u32, need: u64) fails { python.E
     vm.heap.set(ba, 1, python.ref(r))
 }
 
+@inline
 pub fn bytearray_set_len(mut vm: python.Vm, ba: u32, n: u64) {
     vm.heap.set(ba, 0, python.int(n.to_i64()))
 }
@@ -384,6 +386,7 @@ pub fn adjust_indices(start_bound: Option<i64>, stop_bound: Option<i64>, step: i
     Range { start, stop, step, len: count.to_u64() }
 }
 
+@inline
 priv fn is_slice(vm: python.Vm, k: python.Value) -> bool {
     kind_of(vm, k) == .Some(.Slice)
 }
@@ -818,6 +821,7 @@ pub enum ScalarKind {
 const SCALAR_KIND_ALL: [ScalarKind; 2] = [.Num, .Str]
 
 /// The ScalarKind whose tag is `i`.
+@inline
 pub fn scalar_kind_at(i: u32) -> ScalarKind { SCALAR_KIND_ALL[i] }
 
 /// The kind of a tuple item that `tupleLess` orders natively, or null.
@@ -829,6 +833,7 @@ pub fn scalar_kind(vm: python.Vm, v: python.Value) -> Option<ScalarKind> {
 }
 
 /// Whether `v` is an exact tuple, which no `__lt__` or `__eq__` override can reach.
+@inline
 pub fn is_exact_tuple(vm: python.Vm, v: python.Value) -> bool {
     if !v.is_ref() { return false }
     vm.heap.kind(v.as_ref()) == .Tuple && python.object.class_of(vm, v) == vm.class(.Tuple)
@@ -968,6 +973,7 @@ pub fn native_contains(
     }
 }
 
+@inline
 pub fn frozen_copy(mut vm: python.Vm, s: u32) -> python.Value fails { python.Error } {
     let out = python.coll.new_set_cls(mut vm, vm.class(.Frozenset), true, false)?
     python.coll.set_merge(mut vm, out.as_ref(), s)?
@@ -976,6 +982,7 @@ pub fn frozen_copy(mut vm: python.Vm, s: u32) -> python.Value fails { python.Err
 
 // Set algebra.
 
+@inline
 priv fn new_like(mut vm: python.Vm, a: python.Value) -> python.Value fails { python.Error } {
     let frozen = kind_of(vm, a) == .Some(.Frozenset)
     python.coll.new_set_cls(mut vm, vm.class(if frozen { .Frozenset } else { .Set }), frozen, false)?

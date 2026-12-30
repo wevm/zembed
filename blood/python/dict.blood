@@ -106,6 +106,7 @@ priv fn set_used(mut vm: python.Vm, d: u32, n: u32) { vm.heap.set(d, D_USED, pyt
 
 // Making and growing.
 
+@inline
 pub fn new_dict(mut vm: python.Vm, capacity: u32) -> python.Value fails { python.Error } {
     new_dict_cls(mut vm, vm.class(.Dict), capacity, false)?
 }
@@ -305,6 +306,7 @@ pub fn dict_find_str(vm: python.Vm, d: u32, bytes: [u8], hash: i64) -> Option<py
     }
 }
 
+@inline
 priv fn is_text(vm: python.Vm, key: python.Value, bytes: [u8]) -> bool {
     python.text.is_exact_str(vm, key) && vm.heap.view(vm.heap.text(key.as_ref())) == bytes
 }
@@ -326,12 +328,14 @@ pub fn dict_get_hashed(
 }
 
 /// The number of the entry for `key`, for a cache that later checks the key there.
+@inline
 pub fn dict_index(mut vm: python.Vm, d: u32, key: python.Value) -> Option<u32> fails { python.Error } {
     if dict_len(vm, d) == 0 { return .None }
     let hash = native_hash(mut vm, key)?
     find(mut vm, d, key, fold(hash))?
 }
 
+@inline
 pub fn dict_get(mut vm: python.Vm, d: u32, key: python.Value) -> Option<python.Value> fails { python.Error } {
     if dict_len(vm, d) == 0 { return .None }
     let hash = native_hash(mut vm, key)?
@@ -339,6 +343,7 @@ pub fn dict_get(mut vm: python.Vm, d: u32, key: python.Value) -> Option<python.V
 }
 
 /// A read of a namespace, which may be no dict.
+@inline
 pub fn dict_get_any(mut vm: python.Vm, d: u32, key: python.Value) -> Option<python.Value> fails { python.Error } {
     if vm.heap.kind(d) != .Dict { return .None }
     dict_get(mut vm, d, key)?
@@ -352,6 +357,7 @@ priv fn touch(mut vm: python.Vm, d: u32) {
     if vm.heap.flags(d) & python.CLASS_DICT != 0 { vm.attr_epoch = vm.attr_epoch.wrapping_add(1) }
 }
 
+@inline
 pub fn dict_set(mut vm: python.Vm, d: u32, key: python.Value, value: python.Value) fails { python.Error } {
     let hash = native_hash(mut vm, key)?
     dict_set_hashed(mut vm, d, key, value, hash)?
@@ -439,6 +445,7 @@ pub fn dict_delete(mut vm: python.Vm, d: u32, key: python.Value) -> bool fails {
     delete_hashed(mut vm, d, key, fold(hash))?
 }
 
+@inline
 pub fn dict_delete_hashed(mut vm: python.Vm, d: u32, key: python.Value, hash: i64) -> bool fails { python.Error } {
     touch(mut vm, d)
     delete_hashed(mut vm, d, key, fold(hash))?
@@ -479,8 +486,10 @@ pub fn dict_clear(mut vm: python.Vm, d: u32) {
 @derive(Copy)
 pub struct DictIter { d: u32, at: u32 = 0 }
 
+@inline
 pub fn DictIter.init(vm: python.Vm, d: u32) -> DictIter { DictIter { d } }
 
+@inline
 pub fn DictIter.next(mut it: DictIter, vm: python.Vm) -> Option<Entry> {
     let (entry, after) = dict_entry_at(vm, it.d, it.at)?
     it.at = after

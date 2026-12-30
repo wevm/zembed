@@ -8,16 +8,20 @@
 // stable sort has one result, and the fuel depends on the count of keys alone.
 namespace python.nat_coll
 
+@inline
 priv fn refuse(mut vm: python.Vm, parts: [[u8]]) -> python.Error {
     let message = python.cat(parts)
     vm.type_error(message)
 }
 
+@inline
 priv fn kept(vm: python.Vm, s: python.Span) -> Vec<u8> { vm.heap.view(s).to_vec() }
 
+@inline
 priv fn nothing() -> python.Vals { python.Vals { at: 0, n: 0 } }
 
 /// Hands the call to the prelude's `name`.
+@inline
 priv fn slow(mut vm: python.Vm, name: [u8], args: [python.Value]) -> python.Error {
     let given = vm.vals(args)
     vm.prelude_tail(name, given)
@@ -42,10 +46,12 @@ priv fn index_of(mut vm: python.Vm, v: python.Value) -> i64 fails { python.Error
     fail refuse(mut vm, [b"'", shown, b"' object cannot be interpreted as an integer"])
 }
 
+@inline
 priv fn is_kind(vm: python.Vm, v: python.Value, kind: python.Kind) -> bool {
     v.is_ref() && vm.heap.kind(v.as_ref()) == kind
 }
 
+@inline
 priv fn is_set(vm: python.Vm, v: python.Value) -> bool { is_kind(vm, v, .Set) || is_kind(vm, v, .Frozenset) }
 
 // The special methods of every container. A subclass's instance shares its base's cell, or is a
@@ -221,11 +227,13 @@ priv fn iter_set_index(mut vm: python.Vm, a: python.call.Args) -> python.Value f
 
 // list and tuple
 
+@inline
 priv fn list_self(mut vm: python.Vm, a: python.call.Args, name: [u8]) -> u32 fails { python.Error } {
     let v = python.natives.receiver(mut vm, a, .List, name)?
     v.as_ref()
 }
 
+@inline
 priv fn list_new(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     let cls = a.at(vm, 0).as_ref()
     python.coll.new_list_cls(mut vm, cls, nothing(), cls != vm.class(.List))?
@@ -298,6 +306,7 @@ priv fn list_insert(mut vm: python.Vm, a: python.call.Args) -> python.Value fail
 }
 
 /// Removes item `at` of a list.
+@inline
 priv fn list_drop(mut vm: python.Vm, l: u32, at: u32) {
     let items = python.coll.list_items(vm, l)
     vm.heap.copy_vals(items.sub(at, items.n - 1), items.sub(at + 1, items.n))
@@ -324,6 +333,7 @@ priv fn list_remove(mut vm: python.Vm, a: python.call.Args) -> python.Value fail
 }
 
 /// A bound of `index`, counted from the end when negative, or `default` when absent or too large.
+@inline
 priv fn bound_of(vm: python.Vm, a: python.call.Args, i: u64, n: i64, default: i64) -> i64 {
     if a.count() <= i { return default }
     let given = python.num.to_i64(vm, a.at(vm, i)).unwrap_or(default)
@@ -650,11 +660,13 @@ priv fn tuple_new(mut vm: python.Vm, a: python.call.Args) -> python.Value fails 
 
 // dict
 
+@inline
 priv fn dict_self(mut vm: python.Vm, a: python.call.Args, name: [u8]) -> u32 fails { python.Error } {
     let v = python.natives.receiver(mut vm, a, .Dict, name)?
     v.as_ref()
 }
 
+@inline
 priv fn dict_new(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     let cls = a.at(vm, 0).as_ref()
     python.coll.new_dict_cls(mut vm, cls, 0, cls != vm.class(.Dict))?
@@ -866,6 +878,7 @@ priv fn set_self(mut vm: python.Vm, a: python.call.Args, name: [u8]) -> u32 fail
     v.as_ref()
 }
 
+@inline
 priv fn set_new(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     let cls = a.at(vm, 0).as_ref()
     python.coll.new_set_cls(mut vm, cls, false, cls != vm.class(.Set))?

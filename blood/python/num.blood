@@ -16,11 +16,13 @@ pub const MAX_BITS: u64 = 1 << 24
 /// Charges fuel for limb work that runs inside one instruction: one unit per 8 products of
 /// 64-bit limbs in a multiplication or division, and one per 32 limbs a linear pass touches.
 /// A schoolbook product of two 125,000-limb numbers then costs about 2 billion units.
+@inline
 priv fn charge_limbs(mut vm: python.Vm, products: u64) fails { python.Error } {
     assert products <= MAX_BITS * MAX_BITS
     vm.charge(products / 8)?
 }
 
+@inline
 priv fn charge_linear(mut vm: python.Vm, limbs: u64) fails { python.Error } {
     assert limbs <= std.u32.MAX.to_u64()
     vm.charge(limbs / 32)?
@@ -33,10 +35,12 @@ pub struct Int {
     mag: python.Limbs
 }
 
+@inline
 priv fn Int.is_zero(i: Int, vm: python.Vm) -> bool {
     python.bigint.trimmed(vm, i.mag) == 0
 }
 
+@inline
 priv fn unbox(vm: python.Vm, v: python.Value) -> python.Value {
     if v.is_ref() && vm.heap.kind(v.as_ref()) == .Boxed { return vm.heap.get(v.as_ref(), 0) }
     v
@@ -49,11 +53,13 @@ pub fn is_int(vm: python.Vm, v0: python.Value) -> bool {
     v.is_ref() && vm.heap.kind(v.as_ref()) == .Bigint
 }
 
+@inline
 pub fn is_float(vm: python.Vm, v0: python.Value) -> bool {
     unbox(vm, v0).is_float()
 }
 
 /// The float value of a `float` or a subclass instance.
+@inline
 pub fn float_of(vm: python.Vm, v: python.Value) -> f64 {
     unbox(vm, v).as_float()
 }
@@ -99,13 +105,13 @@ pub fn finish(mut vm: python.Vm, off: u32) -> python.Value {
 }
 
 priv fn new_mag(mut vm: python.Vm, count: u64, negative: bool) -> u32 fails { python.Error } {
-    if count > MAX_BITS / python.bigint.LIMB_BITS.to_u64() { fail vm.raise_msg(.MemoryError, b"") }
+    if count > MAX_BITS / python.bigint.LIMB_BITS { fail vm.raise_msg(.MemoryError, b"") }
     vm.heap.new_big(vm.class(.Int), std.num.max(count, 1).to_u32(), negative)?
 }
 
 /// A cell of `count` limbs that the caller fills completely before the next allocation.
 priv fn new_mag_uninit(mut vm: python.Vm, count: u64, negative: bool) -> u32 fails { python.Error } {
-    if count > MAX_BITS / python.bigint.LIMB_BITS.to_u64() { fail vm.raise_msg(.MemoryError, b"") }
+    if count > MAX_BITS / python.bigint.LIMB_BITS { fail vm.raise_msg(.MemoryError, b"") }
     let n: u32 = std.num.max(count, 1).to_u32()
     let off = vm.heap.new_big_uninit(vm.class(.Int), n, negative)?
     assert vm.heap.limbs(off).n == n
@@ -138,6 +144,7 @@ pub fn add(mut vm: python.Vm, a: Int, b: Int) -> python.Value fails { python.Err
     finish(mut vm, off)
 }
 
+@inline
 pub fn sub(mut vm: python.Vm, a: Int, b: Int) -> python.Value fails { python.Error } {
     add(mut vm, a, Int { neg: !b.neg, mag: b.mag })?
 }
@@ -146,7 +153,7 @@ pub fn mul(mut vm: python.Vm, a: Int, b: Int) -> python.Value fails { python.Err
     let na = python.bigint.trimmed(vm, a.mag)
     let nb = python.bigint.trimmed(vm, b.mag)
     if na == 0 || nb == 0 { return python.int(0) }
-    if na.to_u64() + nb.to_u64() > MAX_BITS / python.bigint.LIMB_BITS.to_u64() {
+    if na.to_u64() + nb.to_u64() > MAX_BITS / python.bigint.LIMB_BITS {
         fail vm.raise_msg(.MemoryError, b"")
     }
     charge_limbs(mut vm, na.to_u64() * nb.to_u64())?
@@ -173,19 +180,23 @@ pub enum Keep {
 const KEEP_ALL: [Keep; 3] = [.Q, .R, .Both]
 
 /// The Keep whose tag is `i`.
+@inline
 pub fn keep_at(i: u32) -> Keep { KEEP_ALL[i] }
 
 /// Floor division and modulo. The divisor must be nonzero.
+@inline
 pub fn divmod(mut vm: python.Vm, a: Int, b: Int) -> DivMod fails { python.Error } {
     floor_divmod(mut vm, a, b, .Both)?
 }
 
 /// `a // b`. The divisor must be nonzero.
+@inline
 pub fn floor_div(mut vm: python.Vm, a: Int, b: Int) -> python.Value fails { python.Error } {
     floor_divmod(mut vm, a, b, .Q)?.q
 }
 
 /// `a % b` with the sign of `b`. The divisor must be nonzero.
+@inline
 pub fn mod(mut vm: python.Vm, a: Int, b: Int) -> python.Value fails { python.Error } {
     floor_divmod(mut vm, a, b, .R)?.r
 }
@@ -216,6 +227,7 @@ priv fn floor_divmod(mut vm: python.Vm, a: Int, b: Int, keep: Keep) -> DivMod fa
     DivMod { q: if q != 0 { finish(mut vm, q) } else { zero }, r: if r != 0 { finish(mut vm, r) } else { zero } }
 }
 
+@inline
 pub fn neg(mut vm: python.Vm, a: Int) -> python.Value fails { python.Error } {
     from_mag(mut vm, a.mag, !a.neg)?
 }
@@ -224,8 +236,8 @@ pub fn neg(mut vm: python.Vm, a: Int) -> python.Value fails { python.Error } {
 pub fn shl(mut vm: python.Vm, a: Int, n: u64) -> python.Value fails { python.Error } {
     if a.is_zero(vm) { return python.int(0) }
     if n > MAX_BITS || python.bigint.bit_len(vm, a.mag) + n > MAX_BITS { fail vm.raise_msg(.MemoryError, b"") }
-    charge_linear(mut vm, a.mag.n.to_u64() + n / python.bigint.LIMB_BITS.to_u64())?
-    let off = new_mag_uninit(mut vm, a.mag.n.to_u64() + n / python.bigint.LIMB_BITS.to_u64() + 1, a.neg)?
+    charge_linear(mut vm, a.mag.n.to_u64() + n / python.bigint.LIMB_BITS)?
+    let off = new_mag_uninit(mut vm, a.mag.n.to_u64() + n / python.bigint.LIMB_BITS + 1, a.neg)?
     python.bigint.shl(mut vm, vm.heap.limbs(off), a.mag, n)
     finish(mut vm, off)
 }
@@ -259,6 +271,7 @@ pub enum BitOp {
 const BIT_OP_ALL: [BitOp; 3] = [.And, .Or, .Xor]
 
 /// The BitOp whose tag is `i`.
+@inline
 pub fn bit_op_at(i: u32) -> BitOp { BIT_OP_ALL[i] }
 
 pub fn cmp(vm: python.Vm, a: Int, b: Int) -> Ordering {
@@ -305,6 +318,7 @@ priv fn shifted(mut vm: python.Vm, mag: python.Limbs, shift: u64) -> python.Limb
 }
 
 /// `n` limbs in a fresh raw cell.
+@inline
 priv fn raw_limbs(mut vm: python.Vm, n: u64) -> python.Limbs fails { python.Error } {
     let bytes = vm.heap.data(vm.heap.new_raw(.Raw, 0, (n * 8).to_u32())?)
     python.Limbs { at: bytes.at, n: bytes.n / 8 }
@@ -376,11 +390,50 @@ pub fn from_float(mut vm: python.Vm, x: f64) -> python.Value fails { python.Erro
     shl(mut vm, Int { neg: t < 0.0, mag: mant }, exp)?
 }
 
+/// Writes `n` in decimal at the end of `room` and returns where it starts.
+pub fn write_int(mut room: [u8; 24], n: i64) -> u64 {
+    let rest = n.unsigned_abs()
+    let at: u64 = 24
+    while rest >= 100 {
+        let pair = (rest % 100) * 2
+        rest /= 100
+        at -= 2
+        room[at] = PAIRS[pair]
+        room[at + 1] = PAIRS[pair + 1]
+    }
+    if rest >= 10 {
+        at -= 1
+        room[at] = '0' + (rest % 10).to_u8()
+        rest /= 10
+    }
+    at -= 1
+    room[at] = '0' + rest.to_u8()
+    if n < 0 {
+        at -= 1
+        room[at] = '-'
+    }
+    at
+}
+
+/// The two digits of each number below 100.
+const PAIRS: [u8; 200] = digit_pairs()
+
+priv fn digit_pairs() -> [u8; 200] {
+    let all: [u8; 200] = ['0'; 200]
+    for i: u64 in 0..100 {
+        all[i * 2] = '0' + (i / 10).to_u8()
+        all[i * 2 + 1] = '0' + (i % 10).to_u8()
+    }
+    all
+}
+
 /// `str(i)`.
 pub fn int_str(mut vm: python.Vm, v: python.Value) -> python.Value fails { python.Error } {
     if v.is_small() {
-        let s = python.dec_i(v.as_small())
-        return python.text.new_str_chars(mut vm, s, s.len().to_u32())?
+        let room: [u8; 24] = [0; 24]
+        let from = write_int(mut room, v.as_small())
+        let text = room[from..]
+        return python.text.new_str_chars(mut vm, text, text.len().to_u32())?
     }
     if v.is_bool() {
         return python.text.new_str(mut vm, if v == python.TRUE { b"True"[..] } else { b"False"[..] })?
@@ -415,6 +468,7 @@ pub fn small_decimal(text: [u8]) -> Option<i64> {
 /// What `int` and `float` strip from a text.
 const WHITESPACE: Vec<u8> = b" \t\n\r\x0b\x0c"
 
+@inline
 priv fn is_ascii_space(c: u8) -> bool {
     c == ' ' || c >= '\t' && c <= '\r'
 }
@@ -508,6 +562,7 @@ priv fn fold_chunk(mut vm: python.Vm, l: python.Limbs, used: u64, scale: u64, ch
 
 // Float arithmetic with Python's semantics.
 
+@inline
 pub fn float_mod(x: f64, y: f64) -> f64 {
     let m = x % y
     if m == 0.0 { return 0.0f64.copysign(y) }

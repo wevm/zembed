@@ -8,14 +8,17 @@ namespace python.coll
 pub const L_LEN: u32 = 0
 pub const L_ITEMS: u32 = 1
 
+@inline
 pub fn list_len(vm: python.Vm, l: u32) -> u32 { vm.heap.get(l, L_LEN).as_small().to_u32() }
 
+@inline
 pub fn list_items(vm: python.Vm, l: u32) -> python.Vals {
     let n = list_len(vm, l)
     if n == 0 { return python.NO_VALS }
     vm.heap.values(vm.heap.get(l, L_ITEMS).as_ref()).sub(0, n)
 }
 
+@inline
 pub fn list_capacity(vm: python.Vm, l: u32) -> u32 {
     let a = vm.heap.get(l, L_ITEMS)
     if a == python.NONE { return 0 }
@@ -38,6 +41,7 @@ pub fn new_list_cls(
     python.ref(l)
 }
 
+@inline
 pub fn new_list(mut vm: python.Vm, items: python.Vals) -> python.Value fails { python.Error } {
     new_list_cls(mut vm, vm.class(.List), items, false)?
 }
@@ -111,16 +115,19 @@ pub fn iter_items(mut vm: python.Vm, v: python.Value) -> Option<python.Vals> fai
     fast_items(vm, v)?
 }
 
+@inline
 pub fn is_exact_dict(vm: python.Vm, v: python.Value) -> bool {
     v.is_ref() && vm.heap.kind(v.as_ref()) == .Dict && python.object.class_of(vm, v) == vm.class(.Dict)
 }
 
 /// Whether `list_extend_value` copies `v` natively in one step: a tuple or list that iterates
 /// as its base, or an exact dict.
+@inline
 pub fn extends_natively(mut vm: python.Vm, v: python.Value) -> bool fails { python.Error } {
     is_exact_dict(vm, v) || iter_items(mut vm, v)?.is_some()
 }
 
+@inline
 pub fn list_extend_value(
     mut vm: python.Vm, list: python.Value, iterable: python.Value,
 ) -> python.Outcome fails { python.Error } {
@@ -129,6 +136,7 @@ pub fn list_extend_value(
 
 /// Extends a list with the iterable of a `*` unpacking, whose slow path names the unpacking
 /// in its TypeError for a value that is not iterable.
+@inline
 pub fn star_extend_value(
     mut vm: python.Vm, list: python.Value, iterable: python.Value,
 ) -> python.Outcome fails { python.Error } {

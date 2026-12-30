@@ -17,6 +17,7 @@ pub fn native_str(mut vm: python.Vm, v: python.Value) -> Option<python.Value> fa
 }
 
 /// `repr(v)` for values whose repr needs no Python, else none.
+@inline
 pub fn native_repr(mut vm: python.Vm, v: python.Value) -> Option<python.Value> fails { python.Error } {
     let b = python.text.Buf {}
     if write_repr(mut vm, mut b, v, 0)? { .Some(b.to_str(mut vm)?) } else { .None }
@@ -58,6 +59,7 @@ pub fn write_repr(
     true
 }
 
+@inline
 priv fn write_int(mut vm: python.Vm, mut b: python.text.Buf, v: python.Value) fails { python.Error } {
     if python.num.is_negative(vm, v) { b.byte('-') }
     python.num.write_decimal(mut vm, mut b, v)?

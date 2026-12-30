@@ -37,6 +37,7 @@ pub fn Machine.restore(move options: Options, image: [u8]) -> Machine fails { py
 }
 
 /// The machine's startup image. The machine must not have started a source.
+@inline
 pub fn Machine.write_image(m: Machine) -> Vec<u8> { python.image.write(m.vm) }
 
 /// A machine whose heap holds nothing.
@@ -67,6 +68,7 @@ pub fn Machine.start(mut m: Machine, source: [u8], filename: [u8]) -> bool {
     false
 }
 
+@inline
 priv fn Machine.begin(mut m: Machine, source: [u8], filename: [u8]) fails { Error } {
     m.set_sys(filename)?
     m.vm.start(source, filename)?
@@ -118,6 +120,7 @@ priv fn Machine.importable(mut m: Machine, name: [u8]) -> bool {
 }
 
 /// Runs up to `slice` units of fuel.
+@inline
 pub fn Machine.run(mut m: Machine, slice: u64) -> Stop { m.vm.run(slice) }
 
 /// A running frame, for a sampling profiler that reads the stack between slices.
@@ -141,6 +144,8 @@ pub fn Machine.frames(m: Machine, max: u64) -> Vec<Caller> {
 }
 
 /// Checks the heap's structure, for the simulation.
+@inline
 pub fn Machine.verify(m: Machine) -> bool { python.gc.verify(m.vm) }
 
+@inline
 pub fn Machine.collect(mut m: Machine) { python.gc.collect(mut m.vm) }

@@ -19,6 +19,7 @@ priv fn new_iterator(
 }
 
 /// A native iterator for a builtin iterable, or null.
+@inline
 pub fn native_iter(mut vm: python.Vm, v: python.Value) -> Option<python.Value> fails { python.Error } {
     if !v.is_ref() { return .None }
     if !python.object.is_builtin_class(vm, python.object.class_of(vm, v)) { return .None }
@@ -66,8 +67,10 @@ pub fn native_iter_of(mut vm: python.Vm, v: python.Value) -> Option<python.Value
 }
 
 /// The value of an int, or of a bool, that fits a small int.
+@inline
 priv fn small_int(vm: python.Vm, v: python.Value) -> Option<python.Value> { python.small(python.num.to_i64(vm, v)?) }
 
+@inline
 pub fn iter(mut vm: python.Vm, v: python.Value) -> python.Outcome fails { python.Error } {
     if native_iter(mut vm, v)? is .Some(it) { return .Value(it) }
     vm.prelude_call(b"iter", vm.vals([v]))?
@@ -136,6 +139,7 @@ priv fn native_method_next(
 
 /// Advances a native iterator. Returns `.empty` at its end, or null for an iterator whose
 /// class is not native or an enumerate whose step needs Python (`enumerateStep`).
+@inline
 pub fn native_next(mut vm: python.Vm, off: u32) -> Option<python.Value> fails { python.Error } {
     if python.object.class_of(vm, python.ref(off)) == vm.class(.Enumerate) { return enumerate_step(mut vm, off)? }
     builtin_next(mut vm, off)?
@@ -206,6 +210,7 @@ priv fn builtin_next(mut vm: python.Vm, off: u32) -> Option<python.Value> fails 
 }
 
 /// Marks the iterator at `off` as ended.
+@inline
 priv fn ended(mut vm: python.Vm, off: u32) -> python.Value {
     vm.heap.set(off, I_SOURCE, python.NONE)
     python.EMPTY
@@ -255,6 +260,7 @@ priv fn dict_next(mut vm: python.Vm, off: u32, cls: u32, dict: u32, i: u32) -> p
     item
 }
 
+@inline
 pub fn yield_from_iter(mut vm: python.Vm, v: python.Value) -> python.Outcome fails { python.Error } {
     if v.is_ref() && vm.heap.kind(v.as_ref()) == .Generator { return .Value(v) }
     iter(mut vm, v)?
@@ -267,11 +273,13 @@ pub fn awaitable(mut vm: python.Vm, v: python.Value) -> python.Outcome fails { p
     vm.prelude_call(b"_awaitable", vm.vals([v]))?
 }
 
+@inline
 pub fn aiter(mut vm: python.Vm, v: python.Value) -> python.Outcome fails { python.Error } {
     vm.prelude_call(b"aiter", vm.vals([v]))?
 }
 
 /// `get_anext`: push the awaitable for the next item above the async iterator.
+@inline
 pub fn anext(mut vm: python.Vm, v: python.Value) -> python.Outcome fails { python.Error } {
     vm.prelude_call(b"_anext_awaitable", vm.vals([v]))?
 }

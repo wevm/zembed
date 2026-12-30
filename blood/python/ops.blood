@@ -6,12 +6,14 @@
 // operands, `NotImplemented` and the error messages CPython raises.
 namespace python.ops
 
+@inline
 priv fn kind_of(vm: python.Vm, v: python.Value) -> Option<python.Kind> {
     if !v.is_ref() { return .None }
     .Some(vm.heap.kind(v.as_ref()))
 }
 
 /// True when the value's class is builtin, so its operators need no Python.
+@inline
 pub fn is_builtin(vm: python.Vm, v: python.Value) -> bool {
     if !v.is_ref() { return true }
     python.object.is_builtin_class(vm, python.object.class_of(vm, v))
@@ -91,6 +93,7 @@ pub fn hash_of(mut vm: python.Vm, v: python.Value) -> Option<i64> fails { python
 }
 
 /// Whether a class written in Python has its own `__eq__` or `__hash__`.
+@inline
 priv fn has_custom_eq(vm: python.Vm, cls: u32) -> bool {
     !python.object.is_builtin_class(vm, cls) && python.object.layout(vm, cls) & python.CUSTOM_EQ != 0
 }
@@ -129,10 +132,12 @@ priv fn frozenset_hash(mut vm: python.Vm, off: u32) -> Option<i64> {
     .Some(hash)
 }
 
+@inline
 priv fn shuffle(h: u64) -> u64 {
     (h ^ 89869747 ^ h << 16).wrapping_mul(3644798167)
 }
 
+@inline
 priv fn unhashable(mut vm: python.Vm, v: python.Value) -> python.Error {
     vm.type_error(python.cat([b"unhashable type: '", vm.heap.view(python.object.type_name(vm, v)), b"'"]))
 }
@@ -292,11 +297,13 @@ pub fn is_number(vm: python.Vm, v: python.Value) -> bool {
     kind == .Bigint || kind == .Complex
 }
 
+@inline
 pub fn unbox(vm: python.Vm, v: python.Value) -> python.Value {
     if kind_of(vm, v) == .Some(.Boxed) { return vm.heap.get(v.as_ref(), 0) }
     v
 }
 
+@inline
 priv fn is_complex(vm: python.Vm, v: python.Value) -> bool {
     kind_of(vm, unbox(vm, v)) == .Some(.Complex)
 }
@@ -317,6 +324,7 @@ pub fn new_complex(mut vm: python.Vm, re: f64, im: f64) -> python.Value fails { 
     python.ref(c)
 }
 
+@inline
 priv fn num_eq(mut vm: python.Vm, a: python.Value, b: python.Value) -> bool fails { python.Error } {
     num_cmp(mut vm, a, b)? == .Eq
 }
@@ -334,6 +342,7 @@ pub enum NumOrder {
 const NUM_ORDER_ALL: [NumOrder; 4] = [.Lt, .Eq, .Gt, .Unordered]
 
 /// The NumOrder whose tag is `i`.
+@inline
 pub fn num_order_at(i: u32) -> NumOrder { NUM_ORDER_ALL[i] }
 
 priv fn num_cmp(mut vm: python.Vm, a0: python.Value, b0: python.Value) -> NumOrder fails { python.Error } {
@@ -453,6 +462,7 @@ pub const BIN_NAMES: [[Vec<u8>; 3]; 13] = [
 ]
 
 /// A class attribute that the dunder protocol calls: present and not None.
+@inline
 priv fn usable(f: Option<python.Value>) -> Option<python.Value> { if f == .Some(python.NONE) { .None } else { f } }
 
 /// The prelude's `_binary` up to its first call, run natively: the first method the protocol
@@ -492,6 +502,7 @@ priv fn binary_first(
 
 /// The `arg` of a `first` frame: whether the operator compares, its operator, whether it is
 /// inplace, and the protocol's stage.
+@inline
 pub fn first_arg(compares: bool, op: u8, inplace: bool, at_stage: u8) -> u32 {
     assert op < 16
     assert at_stage <= 3
@@ -590,6 +601,7 @@ pub fn binary(
 }
 
 /// Whether the prelude has operators for a builtin's kind.
+@inline
 priv fn has_python_operator(vm: python.Vm, op: python.code.BinOp, v: python.Value) -> bool {
     let .Some(kind) = kind_of(vm, v) else { return false }
     kind == .Instance || kind == .Exception || kind == .View || op == .Or && kind == .Class
@@ -635,12 +647,14 @@ pub fn binary_type_error(
 }
 
 /// Whether `v + x` concatenates.
+@inline
 priv fn concatenates(vm: python.Vm, v: python.Value) -> bool {
     if python.text.is_str(vm, v) { return true }
     let .Some(kind) = kind_of(vm, v) else { return false }
     kind == .List || kind == .Tuple || kind == .Bytes
 }
 
+@inline
 priv fn is_sequence(vm: python.Vm, v: python.Value) -> bool {
     let .Some(k) = kind_of(vm, unbox(vm, v)) else { return false }
     k == .Str || k == .List || k == .Tuple || k == .Bytes || k == .Bytearray
@@ -942,8 +956,10 @@ struct Parts {
 
 const ONE: Parts = Parts { re: 1.0, im: 0.0 }
 
+@inline
 priv fn Parts.is_zero(z: Parts) -> bool { z.re == 0.0 && z.im == 0.0 }
 
+@inline
 priv fn Parts.mul(a: Parts, b: Parts) -> Parts {
     Parts { re: a.re * b.re - a.im * b.im, im: a.re * b.im + a.im * b.re }
 }
@@ -1117,6 +1133,7 @@ pub fn compare(
     vm.prelude_call(b"_compare", vm.vals([a, b, python.int(op.tag().to_i64())]))?
 }
 
+@inline
 priv fn compares_natively(vm: python.Vm, v: python.Value) -> bool {
     is_builtin(vm, v) && kind_of(vm, v) != .Some(.Instance)
 }
@@ -1148,6 +1165,7 @@ priv fn compare_first(
     first_call(mut vm, b"_compare_first", [f, b, a], [a, b, operator, python.int(3)])?
 }
 
+@inline
 priv fn needs_python_compare(vm: python.Vm, v: python.Value) -> bool {
     let .Some(k) = kind_of(vm, v) else { return false }
     k == .Tuple || k == .List || k == .View || k == .Set || k == .Frozenset
@@ -1241,6 +1259,7 @@ priv fn seq_compare(
     native_compare(mut vm, op, vm.heap.at(x, i), vm.heap.at(y, i))?
 }
 
+@inline
 pub fn identical(vm: python.Vm, a: python.Value, b: python.Value) -> bool {
     a == b
 }

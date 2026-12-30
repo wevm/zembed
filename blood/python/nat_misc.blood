@@ -9,14 +9,17 @@
 namespace python.nat_misc
 
 /// A message built from parts, raised as a TypeError.
+@inline
 priv fn refuse(mut vm: python.Vm, parts: [[u8]]) -> python.Error {
     let message = python.cat(parts)
     vm.type_error(message)
 }
 
 /// `vm.heap.view(s)` as bytes that outlive the next change of the heap.
+@inline
 priv fn kept(vm: python.Vm, s: python.Span) -> Vec<u8> { vm.heap.view(s).to_vec() }
 
+@inline
 priv fn is_kind(vm: python.Vm, v: python.Value, k: python.Kind) -> bool {
     v.is_ref() && vm.heap.kind(v.as_ref()) == k
 }
@@ -32,6 +35,7 @@ priv fn dict_at(mut vm: python.Vm, c: u32, field: u32) -> python.Value fails { p
 }
 
 /// Field `field` of the receiver, whose class the call checked.
+@inline
 priv fn field(vm: python.Vm, a: python.call.Args, field: u32) -> python.Value {
     vm.heap.get(a.at(vm, 0).as_ref(), field)
 }
@@ -65,6 +69,7 @@ priv fn qual_repr(mut vm: python.Vm, what: [u8], name: python.Value, c: u32) -> 
 }
 
 /// Hands the call to the prelude's `name` with `args`.
+@inline
 priv fn slow(mut vm: python.Vm, name: [u8], args: [python.Value]) -> python.Error {
     let given = vm.vals(args)
     vm.prelude_tail(name, given)
@@ -81,6 +86,7 @@ priv fn exc_self(mut vm: python.Vm, a: python.call.Args) -> u32 fails { python.E
     e.as_ref()
 }
 
+@inline
 priv fn under(vm: python.Vm, cls: u32, base: python.Cls) -> bool {
     python.object.is_subclass(vm, cls, vm.class(base))
 }
@@ -150,6 +156,7 @@ priv fn exc_str(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { 
     fail vm.prelude_tail(b"repr", given)
 }
 
+@inline
 priv fn exc_field(mut vm: python.Vm, a: python.call.Args, field: u32) -> python.Value fails { python.Error } {
     let e = exc_self(mut vm, a)?
     vm.heap.get(e, field)
@@ -244,6 +251,7 @@ priv fn fn_field(mut vm: python.Vm, a: python.call.Args, field: u32) -> python.V
     vm.heap.get(f.as_ref(), field)
 }
 
+@inline
 priv fn function_get(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     let obj = if a.count() > 1 { a.at(vm, 1) } else { python.NONE }
     if obj == python.NONE { return a.at(vm, 0) }
@@ -386,6 +394,7 @@ priv fn method_hash(mut vm: python.Vm, a: python.call.Args) -> python.Value fail
     python.num.from_i64(mut vm, h)?
 }
 
+@inline
 priv fn method_doc(vm: python.Vm, a: python.call.Args) -> python.Value {
     let f = field(vm, a, 0)
     if is_kind(vm, f, .Function) { vm.heap.get(f.as_ref(), python.FN_DOC) } else { python.NONE }
@@ -394,12 +403,14 @@ priv fn method_doc(vm: python.Vm, a: python.call.Args) -> python.Value {
 // Native functions and method descriptors.
 
 /// The registry's entry of the native function `f`.
+@inline
 priv fn entry_of(vm: python.Vm, f: python.Value) -> python.natives.Entry {
     python.natives.entry(vm.heap.get(f.as_ref(), 0).as_small().to_u32())
 }
 
 /// The class that owns a native. A method of the `_native` module belongs to no builtin class
 /// and reports `object`.
+@inline
 priv fn owner_class(vm: python.Vm, e: python.natives.Entry) -> u32 {
     if e.owner is .Class(c) { vm.class(c) } else { vm.class(.Object) }
 }
@@ -432,6 +443,7 @@ priv fn builtin_repr(mut vm: python.Vm, a: python.call.Args) -> python.Value fai
     python.text.new_str(mut vm, shown)?
 }
 
+@inline
 priv fn builtin_name(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     let name = entry_of(vm, a.at(vm, 0)).name
     python.text.intern(mut vm, name)?
@@ -489,12 +501,14 @@ priv fn gen_resume(
     fail .TailCall
 }
 
+@inline
 priv fn gen_send(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     let _ = gen_self(mut vm, a)?
     python.natives.method_arity(mut vm, a, b"send", 1, 1)?
     gen_resume(mut vm, a, a.at(vm, 1))?
 }
 
+@inline
 priv fn gen_next(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     let _ = gen_self(mut vm, a)?
     gen_resume(mut vm, a, python.NONE)?
@@ -507,12 +521,14 @@ priv fn gen_self(mut vm: python.Vm, a: python.call.Args) -> u32 fails { python.E
     g.as_ref()
 }
 
+@inline
 priv fn gen_field(mut vm: python.Vm, a: python.call.Args, field: u32) -> python.Value fails { python.Error } {
     let g = gen_self(mut vm, a)?
     vm.heap.get(g, field)
 }
 
 /// Whether the generator's state is `state`.
+@inline
 priv fn gen_in(mut vm: python.Vm, a: python.call.Args, state: i64) -> bool fails { python.Error } {
     gen_field(mut vm, a, python.call.G_STATE)?.as_small() == state
 }
@@ -615,6 +631,7 @@ priv fn gen_repr(mut vm: python.Vm, a: python.call.Args) -> python.Value fails {
 }
 
 /// The generator's frame, or None once it has ended.
+@inline
 priv fn gen_frame(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     if gen_in(mut vm, a, python.call.CLOSED)? { return python.NONE }
     field(vm, a, python.call.G_FRAME)
@@ -623,6 +640,7 @@ priv fn gen_frame(mut vm: python.Vm, a: python.call.Args) -> python.Value fails 
 /// `gi_yieldfrom`: the iterator that a suspended `yield from` or `await` delegates to, or
 /// None. The delegation loop suspends with the iterator on top of the stack and a `jump`
 /// back to its `send` at the frame's next instruction.
+@inline
 priv fn gen_yieldfrom(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     if !gen_in(mut vm, a, python.call.SUSPENDED)? { return python.NONE }
     vm.delegate_of(field(vm, a, python.call.G_FRAME).as_ref())
@@ -678,10 +696,12 @@ priv fn property_get(mut vm: python.Vm, a: python.call.Args) -> python.Value fai
     property_call(mut vm, a, 0, b"getter", vm.vals([a.at(vm, 1)]))?
 }
 
+@inline
 priv fn property_set(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     property_call(mut vm, a, 1, b"setter", vm.vals([a.at(vm, 1), a.at(vm, 2)]))?
 }
 
+@inline
 priv fn property_delete(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     property_call(mut vm, a, 2, b"deleter", vm.vals([a.at(vm, 1)]))?
 }
@@ -748,6 +768,7 @@ priv fn getset_repr(mut vm: python.Vm, a: python.call.Args) -> python.Value fail
 }
 
 /// Raises that the class of `v` has no `__dict__`.
+@inline
 priv fn no_dict(mut vm: python.Vm, v: python.Value) -> python.Error {
     let shown = kept(vm, python.object.type_name(vm, v))
     vm.raise_fmt(.AttributeError, python.cat([b"'", shown, b"' object has no attribute '__dict__'"]))
@@ -812,6 +833,7 @@ priv fn wrapper_new(
 
 // Modules and cells.
 
+@inline
 priv fn module_new(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     let m = vm.heap.alloc_values(.Module, a.at(vm, 0).as_ref(), 1, python.NONE)?
     let _ = dict_at(mut vm, m, 0)?
@@ -880,9 +902,11 @@ priv fn cell_contents(mut vm: python.Vm, a: python.call.Args) -> python.Value fa
 // Code objects.
 
 /// The bytes of a raw field of the code object `c`.
+@inline
 priv fn raw(vm: python.Vm, c: u32, field: u32) -> python.Span { vm.heap.data(vm.heap.get(c, field).as_ref()) }
 
 /// A bytes object that copies `s`.
+@inline
 priv fn bytes_copy(mut vm: python.Vm, s: python.Span) -> python.Value fails { python.Error } {
     let out = python.seq.new_bytes_len(mut vm, s.n.to_u64())?
     vm.heap.copy_span(vm.heap.data(out.as_ref()), s)
@@ -1037,6 +1061,7 @@ priv fn frame_back(mut vm: python.Vm, a: python.call.Args) -> python.Value {
 }
 
 /// Sets `flags` in the header of cell `c`.
+@inline
 priv fn mark(mut vm: python.Vm, c: u32, flags: u16) { vm.heap.set_flags(c, vm.heap.flags(c) | flags) }
 
 // Threads, alarms and tracing.
@@ -1317,6 +1342,7 @@ priv fn hash_arg(mut vm: python.Vm, a: python.call.Args) -> i64 fails { python.E
 }
 
 /// Sets or clears `flag` in the layout word of class `cls`.
+@inline
 priv fn set_layout(mut vm: python.Vm, cls: u32, flag: i64, on: bool) {
     let layout = vm.heap.get(cls, python.K_LAYOUT).as_small()
     let rest = if layout & flag != 0 { layout - flag } else { layout }

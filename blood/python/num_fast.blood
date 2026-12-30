@@ -14,22 +14,14 @@ pub fn both_small(a: python.Value, b: python.Value) -> bool {
     ((a.bits ^ tag) | (b.bits ^ tag)) >> 44 == 0
 }
 
-/// The result of a binary operator on two numbers.
-@inline(always)
-pub fn binary(op: python.code.BinOp, a: python.Value, b: python.Value) -> Option<python.Value> {
-    if both_small(a, b) { return int_binary(op, small_bits(a), small_bits(b)) }
-    if a.is_float() && b.is_float() { return float_binary(op, a.as_float(), b.as_float()) }
-    mixed_binary(op, a, b)
-}
-
 /// The integer of a value whose tag a caller checked.
 @inline(always)
-priv fn small_bits(v: python.Value) -> i64 { (v.bits << 20).to_i64() >> 20 }
+pub fn small_bits(v: python.Value) -> i64 { (v.bits << 20).to_i64() >> 20 }
 
-/// `binary` for a float with an int or a bool, which a float holds exactly, and for an int with a
+/// A binary operator on a float with an int or a bool, which a float holds exactly, and for an int with a
 /// bool. Two bools take the slow path, where a bitwise operator returns a bool.
 @inline(never)
-priv fn mixed_binary(op: python.code.BinOp, a: python.Value, b: python.Value) -> Option<python.Value> {
+pub fn mixed_binary(op: python.code.BinOp, a: python.Value, b: python.Value) -> Option<python.Value> {
     if a.is_float() || b.is_float() { return float_binary(op, to_float(a)?, to_float(b)?) }
     if (a.is_bool() && b.is_bool()) || op == .Floordiv || op == .Mod { return .None }
     int_binary(op, to_int(a)?, to_int(b)?)
@@ -52,7 +44,7 @@ priv fn to_float(v: python.Value) -> Option<f64> {
 
 /// `int` arithmetic whose result is a small int, or the float of a true division.
 @inline(always)
-priv fn int_binary(op: python.code.BinOp, x: i64, y: i64) -> Option<python.Value> {
+pub fn int_binary(op: python.code.BinOp, x: i64, y: i64) -> Option<python.Value> {
     match op {
         .Add => python.small(x + y),
         .Sub => python.small(x - y),
@@ -73,7 +65,7 @@ priv fn int_binary(op: python.code.BinOp, x: i64, y: i64) -> Option<python.Value
 
 /// `float` arithmetic. The slow path raises for a zero divisor and computes `**`.
 @inline(always)
-priv fn float_binary(op: python.code.BinOp, x: f64, y: f64) -> Option<python.Value> {
+pub fn float_binary(op: python.code.BinOp, x: f64, y: f64) -> Option<python.Value> {
     match op {
         .Add => .Some(python.float(x + y)),
         .Sub => .Some(python.float(x - y)),

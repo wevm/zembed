@@ -8,11 +8,13 @@
 // that dead cell holds the mapping cut to the size.
 namespace python.nat_str
 
+@inline
 priv fn refuse(mut vm: python.Vm, parts: [[u8]]) -> python.Error {
     let message = python.cat(parts)
     vm.type_error(message)
 }
 
+@inline
 priv fn kept(vm: python.Vm, s: python.Span) -> Vec<u8> { vm.heap.view(s).to_vec() }
 
 /// The str receiver of the method `name`.
@@ -65,6 +67,7 @@ priv fn need_room(mut vm: python.Vm, n: u64) fails { python.Error } {
 }
 
 /// `v` itself when it is an exact str, else its text as one.
+@inline
 priv fn exact(mut vm: python.Vm, v: python.Value) -> python.Value fails { python.Error } {
     if python.text.is_exact_str(vm, v) { return v }
     python.text.new_str_at(mut vm, python.text.slice(vm, v))?
@@ -224,6 +227,7 @@ priv fn split_words(bytes: [u8], limit: u64) -> Vec<(u32, u32)> {
     }
 }
 
+@inline
 priv fn max_split(mut vm: python.Vm, a: python.call.Args) -> i64 fails { python.Error } {
     let v = python.natives.opt(vm, a, 2, b"maxsplit", python.int(-1))
     int_arg(mut vm, v)?
@@ -523,6 +527,7 @@ priv fn affix(
     python.boolean(has_affix(vm, within, python.text.slice(vm, want), end))
 }
 
+@inline
 priv fn has_affix(vm: python.Vm, s: python.Span, p: python.Span, end: bool) -> bool {
     let bytes = vm.heap.view(s)
     let part = vm.heap.view(p)
@@ -535,6 +540,7 @@ priv fn has_affix(vm: python.Vm, s: python.Span, p: python.Span, end: bool) -> b
 enum Case { Upper, Lower, Swap, Capitalize, Title }
 
 /// Whether a code point is a letter with a case, as `title` takes the end of a word.
+@inline
 priv fn is_cased(c: u32) -> bool {
     python.text.is_alpha_cp(c) && (python.text.is_upper_cp(c) || python.text.is_lower_cp(c) || c > 0x7F)
 }
@@ -887,6 +893,7 @@ priv fn decode(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { p
 
 // bytes and bytearray
 
+@inline
 priv fn is_bytes(vm: python.Vm, v: python.Value) -> bool {
     v.is_ref() && (vm.heap.kind(v.as_ref()) == .Bytes || vm.heap.kind(v.as_ref()) == .Bytearray)
 }
@@ -1059,6 +1066,7 @@ priv fn bytes_affix(
 }
 
 /// The buffer of a bytearray, which holds its bytes and spare room.
+@inline
 priv fn room_of(vm: python.Vm, ba: u32) -> python.Span { vm.heap.data(vm.heap.get(ba, 1).as_ref()) }
 
 priv fn bytearray_new(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
@@ -1235,6 +1243,7 @@ priv fn dunder(mut vm: python.Vm, id: u32, a: python.call.Args) -> python.Value 
 }
 
 /// `__hash__` of str and bytes.
+@inline
 priv fn text_hash(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     let v = python.ops.unbox(vm, a.at(vm, 0))
     let h = python.must(python.ops.hash_of(mut vm, v)?)
@@ -1242,6 +1251,7 @@ priv fn text_hash(mut vm: python.Vm, a: python.call.Args) -> python.Value fails 
 }
 
 /// `__iter__` of str, bytes and bytearray.
+@inline
 priv fn text_iter(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     let v = python.ops.unbox(vm, a.at(vm, 0))
     python.must(python.ops.native_iter_of(mut vm, v)?)
@@ -1431,6 +1441,7 @@ priv fn write_ascii(mut out: python.text.Buf, bytes: [u8]) {
     }
 }
 
+@inline
 priv fn exact_int(vm: python.Vm, v: python.Value) -> bool {
     v.is_small() || v.is_ref() && vm.heap.kind(v.as_ref()) == .Bigint
 }

@@ -15,6 +15,7 @@ pub struct Args {
     kw: python.Vals = python.NO_VALS
 }
 
+@inline
 pub fn Args.count(a: Args) -> u64 {
     (a.pos.n + python.bit(a.self_ != python.EMPTY)).to_u64()
 }
@@ -104,6 +105,7 @@ pub fn scratch(mut vm: python.Vm, buf: python.Vals, n: u32) -> python.Vals fails
 }
 
 /// The arguments with `receiver` as the first positional one.
+@inline
 priv fn Args.after(a: Args, mut vm: python.Vm, receiver: python.Value) -> Args fails { python.Error } {
     Args { pos: prepend(mut vm, receiver, a.pos)?, names: a.names, kw: a.kw }
 }
@@ -145,21 +147,25 @@ pub fn prepare_with(
     }
 }
 
+@inline
 priv fn not_callable(mut vm: python.Vm, callee: python.Value) -> python.Error {
     vm.type_error(python.cat([b"'", vm.heap.view(python.object.type_name(vm, callee)), b"' object is not callable"]))
 }
 
 /// `type.__call__(cls, ...)`: `__new__` then `__init__`, skipping a metaclass `__call__`.
+@inline
 pub fn call_class_direct(mut vm: python.Vm, cls: u32, a: Args) -> python.Outcome fails { python.Error } {
     call_class_inner(mut vm, cls, a, false)?
 }
 
+@inline
 priv fn call_class(mut vm: python.Vm, cls: u32, self_: python.Value, a: Args) -> python.Outcome fails { python.Error } {
     let args = if self_ == python.EMPTY { a } else { a.after(mut vm, self_)? }
     call_class_inner(mut vm, cls, args, true)?
 }
 
 /// `int(s)` for a short decimal string, which `int.__new__` would read the same way.
+@inline
 pub fn short_int(vm: python.Vm, s: python.Value) -> Option<python.Value> {
     if !python.text.is_exact_str(vm, s) { return .None }
     python.small(python.num.small_decimal(vm.heap.view(python.text.slice(vm, s)))?)
@@ -181,12 +187,14 @@ pub fn native_new(vm: python.Vm, new: python.Value) -> Option<python.Value> {
 }
 
 /// Runs `__new__` and `__init__` in the prelude's `_type_call`.
+@inline
 priv fn call_in_prelude(mut vm: python.Vm, cls: u32, a: Args) -> python.Outcome fails { python.Error } {
     let args = vm.vals([python.ref(cls), python.object.new_tuple(mut vm, a.pos)?, kw_dict(mut vm, a)?])
     vm.prelude_call(b"_type_call", args)?
 }
 
 /// Makes the frame `f` of an `__init__` return `instance`.
+@inline
 pub fn returns_instance(mut vm: python.Vm, f: u32, instance: python.Value) {
     vm.set_frame_int(f, python.F_MODE, python.Mode.Init.tag().to_u32())
     vm.heap.set(f, python.F_EXTRA, instance)
@@ -258,6 +266,7 @@ priv fn call_native_init(
     .Value(instance)
 }
 
+@inline
 pub fn is_native(vm: python.Vm, v: python.Value) -> bool {
     v.is_ref() && vm.heap.kind(v.as_ref()) == .Native
 }
@@ -286,6 +295,7 @@ priv fn kw_set(mut vm: python.Vm, d: u32, key: python.Value, value: python.Value
     python.coll.dict_set_hashed(mut vm, d, key, value, hash)?
 }
 
+@inline
 priv fn qualname(vm: python.Vm, func: u32) -> python.Span {
     python.text.slice(vm, vm.heap.get(func, python.FN_QUALNAME))
 }
@@ -348,10 +358,12 @@ pub fn new_frame(mut vm: python.Vm, c: u32, globals: u32, locals: python.Value) 
     frame
 }
 
+@inline
 pub fn module_frame(mut vm: python.Vm, c: u32, globals: u32) -> u32 fails { python.Error } {
     new_frame(mut vm, c, globals, python.NONE)?
 }
 
+@inline
 priv fn varname(vm: python.Vm, c: u32, i: u32) -> python.Value {
     vm.heap.at(python.object.tuple_items(vm, vm.heap.get(c, python.C_VARNAMES).as_ref()), i)
 }
@@ -461,6 +473,7 @@ priv fn fill_defaults(
     if missing.len() != 0 { fail missing_args(mut vm, func, c, missing, b"keyword-only") }
 }
 
+@inline
 priv fn plural(n: u64) -> [u8] {
     if n == 1 { return b"" }
     b"s"
@@ -533,6 +546,7 @@ pub fn fill_cells(mut vm: python.Vm, c: u32, frame: u32, closure: python.Value) 
 
 // Generators.
 
+@inline
 priv fn gen_of(vm: python.Vm, frame: u32) -> u32 {
     vm.heap.get(frame, python.F_GEN).as_ref()
 }
@@ -585,6 +599,7 @@ pub fn enter_exc_state(mut vm: python.Vm, g: u32, frame: u32) {
 
 /// Whether generator frame `frame` suspended in an `except` block, so the handled exception
 /// is its own and not its caller's.
+@inline
 pub fn in_except(vm: python.Vm, frame: u32) -> bool {
     assert vm.heap.kind(frame) == .Frame
     outer_except(vm, frame).is_some()
@@ -592,6 +607,7 @@ pub fn in_except(vm: python.Vm, frame: u32) -> bool {
 
 /// A generator that suspends in an `except` block keeps its exception, and its caller sees
 /// its own again.
+@inline
 priv fn leave_exc_state(mut vm: python.Vm, g: u32, frame: u32) {
     let .Some(level) = outer_except(vm, frame) else { return }
     vm.heap.set(g, G_EXC, vm.roots.handled)
@@ -658,6 +674,7 @@ priv fn leave_frame(mut vm: python.Vm, frame: u32) {
     vm.depth -= 1
 }
 
+@inline
 priv fn finish_gen(mut vm: python.Vm, frame: u32, g: u32) {
     vm.heap.set(g, G_STATE, python.int(CLOSED))
     leave_frame(mut vm, frame)
@@ -702,6 +719,7 @@ pub fn send(mut vm: python.Vm, target: u32, next: u32) fails { python.Error } {
 }
 
 /// Sends `value` to an iterator that is no generator. None asks for its next item.
+@inline
 priv fn send_to(mut vm: python.Vm, it: python.Value, value: python.Value) -> python.Outcome fails { python.Error } {
     if value == python.NONE { return python.ops.next(mut vm, it)? }
     call_method_by_name(mut vm, it, vm.name(.Send), vm.vals([value]))?

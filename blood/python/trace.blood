@@ -1,6 +1,7 @@
 // The trace events of src/python/vm.zig at 540b43a6: what `sys.settrace` functions receive.
 namespace python
 
+@inline
 pub fn Vm.tracing(vm: Vm) -> bool {
     vm.trace_set && vm.trace_paused == 0
 }

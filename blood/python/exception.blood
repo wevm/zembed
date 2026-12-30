@@ -55,6 +55,7 @@ pub fn exc_attrs(mut vm: python.Vm, e: u32) -> u32 fails { python.Error } {
     vm.heap.get(e, EX_ATTRS).as_ref()
 }
 
+@inline
 pub fn is_exception(vm: python.Vm, v: python.Value) -> bool { is_kind(vm, v, .Exception) }
 
 /// The instance `raise` raises for `v`, or `EMPTY` when a class needs its Python constructor.

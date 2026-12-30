@@ -14,6 +14,7 @@ namespace python.object
 pub const MAX_INLINE: u32 = 30
 
 /// The index of an instance's first inline value: after its dict cell and its slot cells.
+@inline
 pub fn inline_base(vm: python.Vm, cls: u32) -> u32 {
     1 + python.slots.slot_count(vm, cls)
 }
@@ -26,6 +27,7 @@ pub fn inline_count(vm: python.Vm, off: u32) -> Option<u32> {
 }
 
 /// The shared keys of a class's inline instances, oldest first.
+@inline
 pub fn shared_keys(vm: python.Vm, cls: u32) -> python.Vals {
     let keys = vm.heap.get(cls, python.K_KEYS)
     if keys == python.NONE { python.NO_VALS } else { python.coll.list_items(vm, keys.as_ref()) }
@@ -205,6 +207,7 @@ priv fn dict_field(vm: python.Vm, off: u32) -> Option<u32> {
 }
 
 /// Whether the dict cell of an object belongs to its slots.
+@inline
 priv fn dict_hidden(vm: python.Vm, off: u32) -> bool {
     layout(vm, vm.heap.cls(off)) & (python.BUILTIN_CLASS | python.INSTANCE_DICT) == 0
 }

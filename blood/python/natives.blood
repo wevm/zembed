@@ -16,6 +16,7 @@ pub enum Owner {
 }
 
 /// The payload of `Class`, for a value known to be one.
+@inline
 pub fn Owner.as_class(x: Owner) -> python.Cls {
     let .Class(v) = x else { assert false
         return python.Cls.Object }
@@ -38,6 +39,7 @@ pub enum Kind {
 const KIND_ALL: [Kind; 7] = [.Method, .Static, .Classmethod, .Property, .Setter, .Deleter, .Function]
 
 /// The Kind whose tag is `i`.
+@inline
 pub fn kind_at(i: u32) -> Kind { KIND_ALL[i] }
 
 /// One native's owner, name and calling convention. `run` holds its function.
@@ -222,15 +224,18 @@ priv fn too_few(mut vm: python.Vm, e: Entry, n: u64) -> python.Error {
     ]))
 }
 
+@inline
 pub fn is_object_init(index: u32) -> bool {
     index == python.natives_table.OBJECT_INIT
 }
 
+@inline
 pub fn is_object_new(index: u32) -> bool {
     index == python.natives_table.OBJECT_NEW
 }
 
 /// Whether the native at `index` is the builtin `len`.
+@inline
 pub fn is_len(index: u32) -> bool {
     index == python.natives_table.LEN
 }

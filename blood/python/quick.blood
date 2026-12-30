@@ -162,7 +162,7 @@ priv fn Vm.slice_bounds(vm: Vm, parts: Vals) -> Option<SliceBounds> {
 /// Runs a `build_slice` and the subscript after it with no slice object: a read of a slice of an
 /// exact list or tuple, or a store of one to a slice of an exact list. Returns the new stack top.
 pub fn Vm.quick_slice(mut vm: Vm, w: Window, pc: u64, sp: u64, parts: u64) -> Option<u64> {
-    if pc + 16 > w.code_len.to_u64() { return .None }
+    if pc + 16 > w.code_end - w.code { return .None }
     let next: python.code.Op = OPS[w.word(vm, pc + 8) & 0xFF]
     if next != .BinarySubscr && next != .StoreSubscr { return .None }
     let bounds = vm.slice_bounds(w.range(sp - parts, sp))?
@@ -280,6 +280,7 @@ pub fn Vm.quick_super(mut vm: Vm, w: Window, pc: u64, sp: u64) -> bool {
     true
 }
 
+@inline
 priv fn Vm.is_class_name(vm: Vm, name: Value) -> bool {
     vm.heap.view(python.text.slice(vm, name)) == b"__class__"
 }

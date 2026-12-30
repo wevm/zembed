@@ -80,6 +80,7 @@ priv fn is_crowded(fill: u32, mask: u32) -> bool { fill.to_u64() * 5 >= mask.to_
 
 // Making and growing.
 
+@inline
 pub fn new_set(mut vm: python.Vm) -> python.Value fails { python.Error } {
     new_set_cls(mut vm, vm.class(.Set), false, false)?
 }
@@ -103,6 +104,7 @@ priv fn reset(mut vm: python.Vm, s: u32, table: u32) {
 }
 
 /// Empties a set, as `set.clear()` does.
+@inline
 pub fn set_clear(mut vm: python.Vm, s: u32) fails { python.Error } {
     let table = vm.heap.alloc_values(.Array, 0, 2 * MIN_SIZE, python.EMPTY)?
     reset(mut vm, s, table)
@@ -153,6 +155,7 @@ priv fn set_resize(mut vm: python.Vm, s: u32, minused: u64) fails { python.Error
 
 /// Resizes deleted slots away when they fill more than a quarter of the table, as
 /// `set_difference_update` does.
+@inline
 pub fn set_shrink_dummies(mut vm: python.Vm, s: u32) fails { python.Error } {
     let used = set_len(vm, s)
     if count_in(vm, s, S_FILL) - used <= count_in(vm, s, S_MASK) / 4 { return }
@@ -160,6 +163,7 @@ pub fn set_shrink_dummies(mut vm: python.Vm, s: u32) fails { python.Error } {
 }
 
 /// The count of keys that a set of `used` keys makes room for.
+@inline
 priv fn growth(used: u32) -> u64 { if used > 50000 { used.to_u64() * 2 } else { used.to_u64() * 4 } }
 
 // Keys that compare in Python.
@@ -169,6 +173,7 @@ priv fn growth(used: u32) -> u64 { if used > 50000 { used.to_u64() * 2 } else { 
 pub fn set_python_keys(vm: python.Vm, s: u32) -> bool { vm.heap.flags(s) & python.PYTHON_KEYS != 0 }
 
 /// Whether set algebra on `a` and `b` may compare their keys natively.
+@inline
 pub fn sets_native(vm: python.Vm, a: u32, b: u32) -> bool { !set_python_keys(vm, a) && !set_python_keys(vm, b) }
 
 /// The most keys inside one tuple key that `compares_in_python` inspects.
@@ -273,12 +278,14 @@ priv fn set_insert(mut vm: python.Vm, s: u32, key: python.Value, hash: i64) -> b
     true
 }
 
+@inline
 pub fn set_discard_hashed(mut vm: python.Vm, s: u32, key: python.Value, hash: i64) -> bool fails { python.Error } {
     let .Some(slot) = set_find(mut vm, s, key, hash)? else { return false }
     drop_slot(mut vm, s, slot)
     true
 }
 
+@inline
 priv fn drop_slot(mut vm: python.Vm, s: u32, slot: u32) {
     put_slot(mut vm, table_of(vm, s), slot, python.int(-1), python.DUMMY)
     put_count(mut vm, s, S_USED, set_len(vm, s) - 1)
@@ -388,6 +395,7 @@ pub fn set_add_value(mut vm: python.Vm, set: python.Value, key: python.Value) ->
     .None
 }
 
+@inline
 pub fn set_update_value(mut vm: python.Vm, set: python.Value, other: python.Value) -> python.Outcome fails { python.Error } {
     if update_native(mut vm, set.as_ref(), other)? { return .None }
     let args = vm.vals([set, other])

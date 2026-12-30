@@ -5,6 +5,7 @@
 namespace python
 
 /// The local of a local variable instruction, whose operand indexes the frame's values.
+@inline
 priv fn Vm.local(vm: Vm, frame: u32, c: u32, index: u32) -> u32 {
     assert index >= vm.locals_base(c)
     assert index < vm.cells_base(c)
@@ -20,6 +21,7 @@ priv fn Vm.bound_cell(vm: Vm, frame: u32, c: u32, slot: u32) -> u32 {
     Vm.ref_of(cell)
 }
 
+@inline
 priv fn Vm.cell_at(vm: Vm, frame: u32, c: u32, index: u32) -> u32 {
     let cell = vm.heap.at(vm.frame_values(frame), vm.cells_base(c) + index)
     assert cell.is_ref()
@@ -512,6 +514,7 @@ pub fn Vm.builtins_get(mut vm: Vm, globals: u32, key: Value) -> Option<Value> fa
     python.coll.dict_get(mut vm, dict, key)?
 }
 
+@inline
 pub fn Vm.names_dict(vm: Vm, frame: u32) -> u32 {
     let locals = vm.heap.get(frame, F_LOCALS)
     if locals.is_ref() { locals.as_ref() } else { vm.heap.get(frame, F_GLOBALS).as_ref() }
@@ -886,6 +889,7 @@ priv fn Vm.deref_name(vm: Vm, c: u32, index: u32) -> Value {
     vm.heap.at(python.object.tuple_items(vm, vm.heap.get(c, C_FREEVARS).as_ref()), index - cells.n)
 }
 
+@inline
 priv fn Vm.unbound_deref(mut vm: Vm, c: u32, index: u32) -> Error {
     let name = vm.deref_name(c, index)
     if index < vm.layout_of(c).ncells { return vm.unbound(.UnboundLocalError, b"local", name, b"") }

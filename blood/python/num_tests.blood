@@ -213,3 +213,19 @@ test "a float text without a digit is caught" {
     }
     verify.breaks("digit", proof, .{}).assert_caught()
 }
+
+// A float near a power of two whose exponent makes the product's cut fall in either word, or with
+// few digits, where the scaled value is often a half.
+fn rounded(mut t: std.Tape) -> bool {
+    let x = if t.bool() {
+        f64.from_bits(t.uint_span(1023 - 130, 1023 + 60) << 52 | t.draw<u64>() >> 12)
+    } else {
+        t.uint_span(1, 100_000).to_f64() / (1u64 << t.uint_span(0, 20)).to_f64()
+    }
+    let s = t.uint_span(0, 19).to_i32()
+    round_scaled(x, s) == round_expanded(x, s)
+}
+
+test "the product of two words rounds as every digit of the float does" {
+    verify.property(seed: 5, trials: 4_000) { mut t => rounded(mut t) }
+}

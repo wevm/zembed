@@ -3,6 +3,7 @@ namespace python.num
 
 /// Writes `repr(x)`: the shortest digits that read back as `x`, in fixed notation when the
 /// decimal exponent lies in -4 to 15 and in scientific notation otherwise.
+@inline
 pub fn write_float_repr(mut b: python.text.Buf, x: f64) fails { python.Error } {
     write_shortest(mut b, x, true)?
 }
@@ -63,6 +64,7 @@ priv fn write_exponent(mut b: python.text.Buf, e_char: u8, exp: i32) {
     b.add(python.digits(python.abs(exp.to_i64()), 10, 2))
 }
 
+@inline
 pub fn float_repr(mut vm: python.Vm, x: f64) -> python.Value fails { python.Error } {
     let b = python.text.Buf {}
     write_float_repr(mut b, x)?
@@ -252,7 +254,7 @@ priv fn write_number(
     mut vm: python.Vm, mut b: python.text.Buf, spec: python.text.Spec, negative: bool, prefix: [u8], body: [u8],
     has_digits: bool,
 ) fails { python.Error } {
-    let sign: Vec<u8> = if negative { b"-" } else if spec.sign == '+' || spec.sign == ' ' { [spec.sign] } else { [] }
+    let sign: [u8] = if negative { b"-" } else if spec.sign == '+' { b"+" } else if spec.sign == ' ' { b" " } else { [] }
     // A `0` before the width fills with zeros unless the spec names a fill, as in Python 3.10.
     let fill = if spec.zero && !spec.fill_set { '0' } else { spec.fill }
     let alignment = if spec.alignment != 0 { spec.alignment } else if spec.zero { '=' } else { '>' }
@@ -263,32 +265,40 @@ priv fn write_number(
     if has_digits {
         while whole < body.len() && (python.is_digit(body[whole]) || by_four && python.is_hex(body[whole])) { whole += 1 }
     }
-    let number: Vec<u8> = body.to_vec()
-    if spec.grouping != 0 && whole > 0 {
-        if spec.grouping == ',' && by_four {
-            fail vm.raise_fmt(.ValueError, python.cat([b"Cannot specify ',' with '", [spec.kind], b"'."]))
-        }
-        // Zero padding joins the grouping, so the digits grow until the grouped text fills the width.
-        let least = if fill == '0' && alignment == '=' {
-            width.saturating_sub(sign.len() + prefix.len() + (body.len() - whole))
-        } else { 0 }
-        number = grouped(body[..whole], spec.grouping, if by_four { 4 } else { 3 }, least)
-        number.push_bytes(body[whole..])
+    let field = Field { fill, alignment, width }
+    if spec.grouping == 0 || whole == 0 { return write_field(mut b, field, sign, prefix, body) }
+    if spec.grouping == ',' && by_four {
+        fail vm.raise_fmt(.ValueError, python.cat([b"Cannot specify ',' with '", [spec.kind], b"'."]))
     }
+    // Zero padding joins the grouping, so the digits grow until the grouped text fills the width.
+    let least = if fill == '0' && alignment == '=' {
+        width.saturating_sub(sign.len() + prefix.len() + (body.len() - whole))
+    } else { 0 }
+    let number = grouped(body[..whole], spec.grouping, if by_four { 4 } else { 3 }, least)
+    number.push_bytes(body[whole..])
+    write_field(mut b, field, sign, prefix, number)
+}
+
+/// How a number fills its width.
+@derive(Copy)
+priv struct Field { fill: u32, alignment: u8, width: u64 }
+
+/// Writes a number with its sign and prefix, and with the fill where the alignment puts it.
+priv fn write_field(mut b: python.text.Buf, f: Field, sign: [u8], prefix: [u8], number: [u8]) {
     let used = sign.len() + prefix.len() + python.text.count_chars(number).to_u64()
-    let extra = width.saturating_sub(used)
-    let before = match alignment {
+    let extra = f.width.saturating_sub(used)
+    let before = match f.alignment {
         '<' | '=' => 0,
         '^' => extra / 2,
         _ => extra,
     }
-    let inside = if alignment == '=' { extra } else { 0 }
-    b.repeat(fill, before)
+    let inside = if f.alignment == '=' { extra } else { 0 }
+    b.repeat(f.fill, before)
     b.add(sign)
     b.add(prefix)
-    b.repeat(fill, inside)
+    b.repeat(f.fill, inside)
     b.add(number)
-    b.repeat(fill, extra - before - inside)
+    b.repeat(f.fill, extra - before - inside)
 }
 
 /// `digits` with `separator` between groups of `group`, and with zeros before them until the text
@@ -359,14 +369,17 @@ priv fn parse_unsigned(s: [u8]) -> Option<f64> {
     python.parse_float(plain)
 }
 
+@inline
 priv fn digit_at(s: [u8], i: u64) -> bool { i < s.len() && python.is_digit(s[i]) }
 
+@inline
 priv fn is_sign(c: u8) -> bool { c == '+' || c == '-' }
 
 /// The shortest round-trip digits of a positive finite float, and the position of the
 /// decimal point: the value is 0.d1d2... times 10^decpt.
 struct Digits { digits: Vec<u8>, decpt: i32 }
 
+@inline
 priv fn shortest(ax: f64) -> Digits {
     let s = js.number.shortest(ax)
     Digits { digits: s.digits[..s.k].to_vec(), decpt: s.n }
@@ -374,9 +387,17 @@ priv fn shortest(ax: f64) -> Digits {
 
 /// Digits of round-half-even(ax * 10^s) for a positive finite float, exactly.
 ///
-/// Difference from Zig: the digits come from the exact expansion of the float in `js.number`, not
-/// from a division of limbs.
+/// Difference from Zig: the digits come from a product of two words or from the exact expansion of
+/// the float in `js.number`, not from a division of limbs.
 pub fn round_scaled(ax: f64, s: i32) -> Vec<u8> {
+    if s >= 0 && s < POWERS.len().to_i32() {
+        if round_product(ax, POWERS[s.to_u64()]) is .Some(n) { return python.dec(n) }
+    }
+    round_expanded(ax, s)
+}
+
+/// `round_scaled` for any float and scale, from every digit of the float.
+fn round_expanded(ax: f64, s: i32) -> Vec<u8> {
     let x = js.number.exact_digits(ax)
     let all = x.digits[x.start..]
     let end = all.len()
@@ -394,6 +415,42 @@ pub fn round_scaled(ax: f64, s: i32) -> Vec<u8> {
     let odd = count > 0 && (all[count - 1] - '0') % 2 == 1
     if next > '5' || next == '5' && (count + 1 < end || odd) { out = incremented(out) }
     if out.len() == 0 { b"0" } else { out }
+}
+
+/// The powers of ten that fit a word.
+const POWERS: [u64; 20] = powers()
+
+priv fn powers() -> [u64; 20] {
+    let all: [u64; 20] = [1; 20]
+    for i: u64 in 1..20 { all[i] = all[i - 1] * 10 }
+    all
+}
+
+/// round-half-even(ax * scale) from the exact product of two words, or none for a float of 2^53 or
+/// more and for a result that passes one word.
+priv fn round_product(ax: f64, scale: u64) -> Option<u64> {
+    let bits = ax.to_bits()
+    let biased = bits >> 52
+    let fraction = bits & ((1u64 << 52) - 1)
+    let mantissa = if biased == 0 { fraction } else { fraction | 1u64 << 52 }
+    // The float is `mantissa` / 2^`down`.
+    let down = 1075u64.saturating_sub(std.num.max(biased, 1))
+    if down == 0 { return .None }
+    let p = mantissa.mul_wide(scale)
+    // The product has at most 117 bits, so past that every bit lies below the half.
+    if down > 117 { return .Some(0) }
+    let (whole, half, rest) = if down > 64 {
+        let s = down - 64
+        (p.hi >> s, p.hi >> (s - 1) & 1, p.hi & ((1u64 << (s - 1)) - 1) | p.lo)
+    } else if down == 64 {
+        (p.hi, p.lo >> 63, p.lo << 1)
+    } else {
+        if p.hi >> down != 0 { return .None }
+        (p.hi << (64 - down) | p.lo >> down, p.lo >> (down - 1) & 1, p.lo & ((1u64 << (down - 1)) - 1))
+    }
+    let up = half == 1 && (rest != 0 || whole & 1 == 1)
+    if up && whole == std.u64.MAX { return .None }
+    .Some(if up { whole + 1 } else { whole })
 }
 
 /// The decimal digits of the number after the one that `digits` writes.

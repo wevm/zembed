@@ -19,6 +19,7 @@ priv fn library(name: [u8]) -> Option<u32> {
 }
 
 /// Compile `source` into a code object on the heap. A syntax error raises SyntaxError.
+@inline
 pub fn compile_source(mut vm: python.Vm, source: [u8], filename: [u8], eval: bool) -> u32 fails { python.Error } {
     compile_mode(mut vm, source, filename, if eval { .Eval } else { .Exec }, false)?
 }
@@ -35,6 +36,7 @@ pub enum Mode {
 const MODE_ALL: [Mode; 3] = [.Exec, .Eval, .Single]
 
 /// The Mode whose tag is `i`.
+@inline
 pub fn mode_at(i: u32) -> Mode { MODE_ALL[i] }
 
 /// Compile `source` in `mode` into a code object on the heap. `top_await` lets the module
@@ -108,6 +110,7 @@ priv fn syntax_exception(
     e
 }
 
+@inline
 priv fn set_attr(mut vm: python.Vm, e: python.Value, name: [u8], value: python.Value) fails { python.Error } {
     let key = python.text.intern(mut vm, name)?
     python.object.set_exc_attr(mut vm, e, key, value)?
@@ -297,10 +300,12 @@ priv fn is_identifier(s: [u8]) -> bool {
 
 // Imports.
 
+@inline
 priv fn modules(vm: python.Vm) -> u32 {
     vm.roots.modules
 }
 
+@inline
 priv fn is_module(vm: python.Vm, v: python.Value) -> bool {
     v.is_ref() && vm.heap.kind(v.as_ref()) == .Module
 }
@@ -571,6 +576,7 @@ pub fn import_step(mut vm: python.Vm, a: python.call.Args) -> python.Value fails
 
 /// `is_library(name)`: whether `name` is a library module built into the machine that no
 /// module on the path replaces, which `_imp.is_builtin` reports.
+@inline
 pub fn is_library(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     let name = name_arg(mut vm, a)?
     if is_stand_in(name) { return python.FALSE }
@@ -605,6 +611,7 @@ pub fn library_names(mut vm: python.Vm, a: python.call.Args) -> python.Value fai
 }
 
 /// `library_code(name)`: the code of a library module built into the machine, or None.
+@inline
 pub fn library_code(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     let name = name_arg(mut vm, a)?
     let .Some(i) = library(name) else { return python.NONE }

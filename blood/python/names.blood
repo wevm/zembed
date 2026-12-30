@@ -160,6 +160,7 @@ const CLS_TEXT: [str; 124] = [
 ]
 
 /// The name Zig gives the class, which is the Python name of an exception.
+@inline
 pub fn Cls.name(x: Cls) -> str { CLS_TEXT[x.tag()] }
 
 const CLS_ALL: [Cls; 124] = [
@@ -184,6 +185,7 @@ const CLS_ALL: [Cls; 124] = [
 ]
 
 /// The Cls whose tag is `i`.
+@inline
 pub fn cls_at(i: u32) -> Cls { CLS_ALL[i] }
 
 /// Frame fields, then handler blocks, locals, cells and the value stack.
@@ -260,6 +262,7 @@ const MODE_ALL: [Mode; 16] = [
 ]
 
 /// The Mode whose tag is `i`.
+@inline
 pub fn mode_at(i: u32) -> Mode { MODE_ALL[i] }
 
 // Code object fields.
@@ -470,6 +473,7 @@ const NAME_TEXT: [str; 105] = [
 ]
 
 /// The text of the interned name.
+@inline
 pub fn Name.name(x: Name) -> str { NAME_TEXT[x.tag()] }
 
 const NAME_ALL: [Name; 105] = [
@@ -485,4 +489,5 @@ const NAME_ALL: [Name; 105] = [
 ]
 
 /// The Name whose tag is `i`.
+@inline
 pub fn name_at(i: u32) -> Name { NAME_ALL[i] }

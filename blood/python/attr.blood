@@ -21,6 +21,7 @@ priv fn has_get(mut vm: python.Vm, attr: python.Value) -> bool fails { python.Er
 }
 
 /// True for a function that binds its receiver when found on a class.
+@inline
 priv fn is_method_function(vm: python.Vm, v: python.Value) -> bool {
     is_kind(vm, v, .Function) && vm.heap.flags(v.as_ref()) & python.UNBOUND == 0
 }
@@ -34,6 +35,7 @@ pub fn bind_method(mut vm: python.Vm, func: python.Value, self_: python.Value) -
 
 /// True for an unbound native of a class, a method descriptor that binds its receiver. A
 /// builtin function stored on a class stays unbound, as in CPython.
+@inline
 priv fn is_method_native(vm: python.Vm, v: python.Value) -> bool {
     if !is_kind(vm, v, .Native) { return false }
     if vm.heap.get(v.as_ref(), 1) != python.EMPTY { return false }
@@ -181,6 +183,7 @@ priv fn plain_class(
 }
 
 /// The slot cell of the member `attr`.
+@inline
 priv fn plain_slot(vm: python.Vm, cls: u32, attr: python.Value) -> Option<Plain> {
     .Some(Plain { cls, at: python.slots.cell_index(vm, attr.as_ref(), cls)?, where_: .Slot })
 }
@@ -244,12 +247,14 @@ pub fn plain_instance_store(
 }
 
 /// Whether the string `key` reads `text`.
+@inline
 pub fn names(vm: python.Vm, key: python.Value, text: [u8]) -> bool {
     vm.heap.view(python.text.slice(vm, key)) == text
 }
 
 /// `object.__getattribute__`: data descriptors, the instance dict, then other class
 /// attributes. Unlike attribute access, it does not call `__getattr__`.
+@inline
 pub fn generic_get_attr(
     mut vm: python.Vm, obj: python.Value, key: python.Value,
 ) -> python.Outcome fails { python.Error } {
@@ -610,6 +615,7 @@ priv fn discard(outcome: python.Outcome) -> python.Outcome {
 }
 
 /// Marks a class that gets an `__eq__` or a `__hash__`, so its instances compare in Python.
+@inline
 pub fn note_special(mut vm: python.Vm, cls: u32, key: python.Value) {
     if names(vm, key, b"__eq__") || names(vm, key, b"__hash__") {
         vm.heap.set(cls, python.K_LAYOUT, python.int(layout(vm, cls) | python.CUSTOM_EQ))

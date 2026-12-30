@@ -4,10 +4,12 @@
 // `print`, `len`, `isinstance`, `getattr`, `iter`, `next` and their relatives.
 namespace python.nat_core
 
+@inline
 priv fn noop(vm: python.Vm, a: python.call.Args) -> python.Value {
     python.NONE
 }
 
+@inline
 priv fn not_implemented(vm: python.Vm, a: python.call.Args) -> python.Value {
     python.NOT_IMPLEMENTED
 }
@@ -301,6 +303,7 @@ priv fn object_set_class(mut vm: python.Vm, a: python.call.Args) -> python.Value
     python.NONE
 }
 
+@inline
 priv fn object_class(vm: python.Vm, a: python.call.Args) -> python.Value {
     python.ref(python.object.class_of(vm, a.at(vm, 0)))
 }
@@ -386,6 +389,7 @@ priv fn type_new(mut vm: python.Vm, a: python.call.Args) -> python.Value fails {
     fail vm.prelude_tail(b"_class_hooks", vm.vals([cls]))
 }
 
+@inline
 priv fn type_init(vm: python.Vm, a: python.call.Args) -> python.Value {
     python.NONE
 }
@@ -443,6 +447,7 @@ priv fn type_repr(mut vm: python.Vm, a: python.call.Args) -> python.Value fails 
     b.to_str(mut vm)?
 }
 
+@inline
 priv fn type_mro(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     python.coll.new_list(mut vm, python.object.mro(vm, a.at(vm, 0).as_ref()))?
 }
@@ -458,10 +463,12 @@ priv fn type_name(mut vm: python.Vm, a: python.call.Args) -> python.Value fails 
     python.text.new_str_at(mut vm, full.from((dot + 1).to_u32()))?
 }
 
+@inline
 priv fn type_qualname(vm: python.Vm, a: python.call.Args) -> python.Value {
     vm.heap.get(a.at(vm, 0).as_ref(), python.K_QUALNAME)
 }
 
+@inline
 priv fn type_bases(vm: python.Vm, a: python.call.Args) -> python.Value {
     vm.heap.get(a.at(vm, 0).as_ref(), python.K_BASES)
 }
@@ -471,6 +478,7 @@ priv fn type_base(vm: python.Vm, a: python.call.Args) -> python.Value {
     if bases.n == 0 { python.NONE } else { vm.heap.at(bases, 0) }
 }
 
+@inline
 priv fn type_mro_attr(vm: python.Vm, a: python.call.Args) -> python.Value {
     vm.heap.get(a.at(vm, 0).as_ref(), python.K_MRO)
 }
@@ -523,6 +531,7 @@ priv fn type_subclasscheck(mut vm: python.Vm, a: python.call.Args) -> python.Val
     python.boolean(python.object.is_subclass(vm, a.at(vm, 1).as_ref(), a.at(vm, 0).as_ref()))
 }
 
+@inline
 priv fn type_prepare(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     python.coll.new_dict(mut vm, 0)?
 }
@@ -629,18 +638,22 @@ priv fn super_field(vm: python.Vm, a: python.call.Args, field: u32) -> python.Va
     vm.heap.get(s, field)
 }
 
+@inline
 priv fn super_thisclass(vm: python.Vm, a: python.call.Args) -> python.Value {
     super_field(vm, a, 0)
 }
 
+@inline
 priv fn super_self(vm: python.Vm, a: python.call.Args) -> python.Value {
     super_field(vm, a, 1)
 }
 
+@inline
 priv fn super_self_class(vm: python.Vm, a: python.call.Args) -> python.Value {
     super_field(vm, a, 2)
 }
 
+@inline
 priv fn super_getattribute(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     python.natives.arity(mut vm, a, b"__getattribute__", 2, 2)?
     let item = python.object.super_get_attr(mut vm, a.at(vm, 0), a.at(vm, 1))?
@@ -868,6 +881,7 @@ priv fn hash_call(mut vm: python.Vm, a: python.call.Args) -> python.Value fails 
     fail vm.prelude_tail(b"_hash_slow", vm.vals([v]))
 }
 
+@inline
 priv fn callable(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     python.natives.arity(mut vm, a, b"callable", 1, 1)?
     python.boolean(python.object.is_callable(mut vm, a.at(vm, 0))?)
@@ -1027,11 +1041,13 @@ priv fn next(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { pyt
     fail vm.prelude_tail(b"_next", vm.vals([it]))
 }
 
+@inline
 priv fn globals(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     python.natives.arity(mut vm, a, b"globals", 0, 0)?
     vm.heap.get(vm.roots.frame, python.F_GLOBALS)
 }
 
+@inline
 priv fn locals(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     python.natives.arity(mut vm, a, b"locals", 0, 0)?
     locals_of(mut vm, vm.roots.frame)?
@@ -1110,10 +1126,12 @@ priv fn with_hidden(mut vm: python.Vm, frame: u32, names: python.Value) -> pytho
     d
 }
 
+@inline
 priv fn exec(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     exec_or_eval(mut vm, a, false)?
 }
 
+@inline
 priv fn eval(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     exec_or_eval(mut vm, a, true)?
 }
@@ -1340,6 +1358,7 @@ priv fn mode_of(name: [u8]) -> Option<python.imports.Mode> {
     .None
 }
 
+@inline
 priv fn declares_encoding(source: [u8]) -> bool {
     let a = python.Arena.new()
     let text = a.text(source)
@@ -1523,6 +1542,7 @@ priv fn frame_caller(mut vm: python.Vm, a: python.call.Args) -> python.Value {
     back
 }
 
+@inline
 priv fn object_subclasshook(vm: python.Vm, a: python.call.Args) -> python.Value {
     python.NOT_IMPLEMENTED
 }
@@ -1577,6 +1597,7 @@ priv fn set_qualname(mut vm: python.Vm, a: python.call.Args) -> python.Value {
     python.NONE
 }
 
+@inline
 priv fn fuel(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     python.num.from_u64(mut vm, vm.fuel)?
 }

@@ -74,16 +74,19 @@ pub fn same_layout(mut vm: python.Vm, a: u32, b: u32) -> bool fails { python.Err
     true
 }
 
+@inline
 priv fn member_name(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     let d = receiver(mut vm, a)?
     vm.heap.get(d, M_NAME)
 }
 
+@inline
 priv fn member_objclass(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     let d = receiver(mut vm, a)?
     vm.heap.get(d, M_OBJCLASS)
 }
 
+@inline
 priv fn member_doc(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     let d = receiver(mut vm, a)?
     vm.heap.get(d, M_DOC)
