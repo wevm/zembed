@@ -1,0 +1,125 @@
+// Ports the stream headers, trailers and the inflate entry of src/python/nat_zlib.zig at 540b43a6.
+namespace python.deflate
+
+/// The outcome of reading a stream header. It ends at `len`, and a zlib header may name a dictionary by
+/// its Adler-32.
+enum Header {
+    Read { len: u64, format: Format, dict: Option<u32> }
+    More
+    Bad(str)
+}
+
+fn read_header(data: [u8], w: Window) -> Header {
+    match w.format {
+        .Raw => .Read { len: 0, format: .Raw, dict: .None },
+        .Zlib => zlib_header(data, w.bits),
+        .Gzip => gzip_header(data),
+        .Auto => if data.len() == 0 {
+            .More
+        } else if data[0] == 0x1f {
+            gzip_header(data)
+        } else {
+            zlib_header(data, w.bits)
+        },
+    }
+}
+
+fn zlib_header(data: [u8], window: u8) -> Header {
+    if data.len() < 2 { return .More }
+    if std.bytes.load_u16_be(data, 0) % 31 != 0 { return .Bad("incorrect header check") }
+    if data[0] & 15 != 8 { return .Bad("unknown compression method") }
+    let bits = (data[0] >> 4) + 8
+    if bits > 15 || window != 0 && bits > window { return .Bad("invalid window size") }
+    if data[1] & 0x20 == 0 { return .Read { len: 2, format: .Zlib, dict: .None } }
+    if data.len() < 6 { return .More }
+    .Read { len: 6, format: .Zlib, dict: .Some(std.bytes.load_u32_be(data, 2)) }
+}
+
+const GZIP_EXTRA: u8 = 4
+const GZIP_NAME: u8 = 8
+const GZIP_COMMENT: u8 = 16
+const GZIP_HEADER_CRC: u8 = 2
+
+fn gzip_header(data: [u8]) -> Header {
+    let n = data.len()
+    if n >= 1 && data[0] != 0x1f || n >= 2 && data[1] != 0x8b { return .Bad("incorrect header check") }
+    if n >= 3 && data[2] != 8 { return .Bad("unknown compression method") }
+    if n >= 4 && data[3] & 0xe0 != 0 { return .Bad("unknown header flags set") }
+    if n < 10 { return .More }
+    let flags = data[3]
+    let at: u64 = 10
+    if flags & GZIP_EXTRA != 0 {
+        if n < at + 2 { return .More }
+        at += 2 + std.bytes.load_u16_le(data, at).to_u64()
+        if n < at { return .More }
+    }
+    for field in [GZIP_NAME, GZIP_COMMENT] {
+        if flags & field == 0 { continue }
+        let .Some(zero) = std.bytes.find_byte_opt(data[at..], 0) else { return .More }
+        at += zero + 1
+    }
+    if flags & GZIP_HEADER_CRC != 0 {
+        if n < at + 2 { return .More }
+        if std.bytes.load_u16_le(data, at).to_u32() != std.hash.crc32(data[0..at]) & 0xffff {
+            return .Bad("header crc mismatch")
+        }
+        at += 2
+    }
+    .Read { len: at, format: .Gzip, dict: .None }
+}
+
+/// How an inflate ended. `End` and `Limit` hold the bytes of input it used. `Bad` holds zlib's message.
+@derive(Eq, Show)
+pub enum Inflated { End(u64), More, Limit(u64), NeedDictionary, Bad(str) }
+
+/// The outcome of an inflate. `cost` is the fuel it takes, which counts the input and the whole output.
+@derive(Eq, Show)
+pub struct Outcome { pub ended: Inflated, pub cost: u64 = 0 }
+
+/// Decodes the stream at the start of `data` onto `out`, which leaves out the first `skip` bytes and
+/// stops after `limit` more. The dictionary `dict` is history to a raw stream, and to a zlib stream that
+/// names it.
+pub fn inflate(data: [u8], w: Window, dict: [u8], skip: u64, limit: Option<u64>, mut out: Vec<u8>) -> Outcome {
+    let (start, format, named) = match read_header(data, w) {
+        .Read { len, format, dict } => (len, format, dict),
+        .More => return Outcome { ended: .More },
+        .Bad(message) => return Outcome { ended: .Bad(message) },
+    }
+    if named is .Some(sum) {
+        if dict.len() == 0 { return Outcome { ended: .NeedDictionary } }
+        if std.compress.deflate.adler32(dict) != sum { return Outcome { ended: .Bad("incorrect data check") } }
+    }
+    let all: Vec<u8> = if format is .Raw || named is .Some(_) { dict.to_vec() } else { [] }
+    let history = all.len()
+    let most = if limit is .Some(n) { skip.saturating_add(n) } else { ~0 }
+    let body = try inflate_body(data[start..], most, mut all)
+    let made = all[history..]
+    let cost = data.len() / 4 + 16 + made.len() / 8
+    let ended: Inflated = match body {
+        .Ok(.End(used)) => check_trailer(format, data, start + used, made),
+        .Ok(.Limit(used)) => .Limit(start + used),
+        .Err(.More) => .More,
+        .Err(fault) => .Bad(fault.message()),
+    }
+    if !(ended is .Bad(_)) { out.push_bytes(made[std.num.min(skip, made.len())..]) }
+    Outcome { ended, cost }
+}
+
+/// Checks the trailer that starts at `at` against the output.
+fn check_trailer(format: Format, data: [u8], at: u64, made: [u8]) -> Inflated {
+    match format {
+        .Zlib => {
+            if data.len() < at + 4 { return .More }
+            if std.bytes.load_u32_be(data, at) != std.compress.deflate.adler32(made) { return .Bad("incorrect data check") }
+            .End(at + 4)
+        },
+        .Gzip => {
+            if data.len() < at + 8 { return .More }
+            if std.bytes.load_u32_le(data, at) != std.hash.crc32(made) { return .Bad("incorrect data check") }
+            let len = (made.len() & 0xffff_ffff).to_u32()
+            if std.bytes.load_u32_le(data, at + 4) != len { return .Bad("incorrect length check") }
+            .End(at + 8)
+        },
+        _ => .End(at),
+    }
+}
