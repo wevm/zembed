@@ -31,7 +31,8 @@
     // The prelude's global `search` took it to 881,475.
     // The scan of a `for` head reads regular expressions (`forTargetAhead`), which took it from
     // 881,453 to 881,676 bytes. A scope's entry depth (`emitEntry`) took it to 881,751.
-    .wasm_bytes = 881_800,
+    // One rule for a `/` in skipped code (`endsValue`) took it from 881,751 to 882,345.
+    .wasm_bytes = 882_500,
     // Only the typed cell builds setup images (`zcc_image_build`). Freezing a runtime
     // image's code and strings (`gc.partitionImage`) took it from 889,477 to 890,328 bytes.
     // Heap write marks, heap growth and the LZMA decoder took the typed cell to 891,541 bytes.
@@ -43,7 +44,8 @@
     // The prelude's global `search` took it to 903,899.
     // The `runtime` spelling of the cell's messages took it to 903,903.
     // The scan of a `for` head and a scope's entry depth, as above, took it to 904,201.
-    .typed_wasm_bytes = 904_250,
+    // One rule for a `/` in skipped code, as above, took it from 904,201 to 904,797.
+    .typed_wasm_bytes = 905_000,
     // The esnext core module with Intl and Temporal, which the TypeScript SDK loads only on
     // request. Its realm holds 50 MiB of heap, with the English date patterns already parsed.
     // The whole runtime core around the realm took it from 7,051,486 to 7,441,889 bytes. The
@@ -120,7 +122,8 @@
     // The GitHub mount's `history` took it to 1,508,281: 23 KB for the objects, the index and
     // `.git`, and 10 KB for the commit list's JSON. One endpoint for every commit, and heap sort
     // for trees, saved 3,175 bytes.
-    .core_wasm_bytes = 1_509_000,
+    // One rule for a `/` in skipped code, as above, took it from 1,508,562 to 1,509,071.
+    .core_wasm_bytes = 1_509_500,
     // The same core with the shell, 2,579,122 bytes packed when it landed. Job control, nested
     // shells and the CHLD trap took it to 2,621,646 bytes, with room for the shell to grow.
     // Matching bash 5.3 on 8,180 of 8,246 cases took it to 2,703,106 bytes. The GitHub mount in
@@ -188,7 +191,8 @@
     // The GitHub mount's `history`, as in the core module above, with links, submodules and
     // `shallow` in `git` and base64 for binary file replies in a script's journal, took it to
     // 3,139,987.
-    .core_sh_wasm_bytes = 3_141_000,
+    // Named pipes that open again after a restore took it from 3,140,797 to 3,141,092.
+    .core_sh_wasm_bytes = 3_141_500,
     // The same core with the shell and Python, which `python()` selects. It was 3,188,598 bytes
     // packed when Python landed, 479,967 bytes over the shell module, with the shell's room.
     // Running CPython's regression suite took it to 4,008,779 bytes: green threads, loopback
@@ -311,5 +315,7 @@
     // One script path for `exec` and `spawn`, as in the shell module, took it to 6,207,578.
     // The GitHub mount's `history`, as in the two modules above, took it from 6,209,465 to
     // 6,248,442.
-    .core_py_wasm_bytes = 6_249_000,
+    // One rule for a `/` in skipped code, as above, took it from 6,248,723 to 6,249,229.
+    // Named pipes that open again, as in the shell module, took it from 6,249,253 to 6,249,545.
+    .core_py_wasm_bytes = 6_250_000,
 }

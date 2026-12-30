@@ -164,10 +164,10 @@ priv fn truthy(vm: js.Vm, v: js.Value) -> bool {
 
 /// The stack slot at `i`.
 @inline(always)
-priv fn reg(vm: js.Vm, i: u64) -> js.Value { vm.stack[i] }
+priv fn reg(vm: js.Vm, i: u64) -> js.Value { js.Value { raw: vm.stack[i] } }
 
 @inline(always)
-priv fn set_reg(mut vm: js.Vm, i: u64, v: js.Value) { vm.stack[i] = v }
+priv fn set_reg(mut vm: js.Vm, i: u64, v: js.Value) { vm.stack[i] = v.raw }
 
 /// Constant `k` of the code whose constants start at `consts`.
 @inline(always)
@@ -697,7 +697,7 @@ priv fn fast(mut vm: js.Vm, floor: u32, mut edges: u32, mut memo: Memo) -> Exit 
                 let dest = after_jump(vm, at.ip, true)
                 if dest < at.ip {
                     // The loop has consumed its temporaries. Leave dispatch before moving cells.
-                    if vm.heap.top - vm.pinned > vm.collect_after {
+                    if vm.heap.top - vm.pinned > vm.leave_after {
                         at.ip = dest
                         exit = .Collect
                         break

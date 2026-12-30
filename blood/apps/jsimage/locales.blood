@@ -1,0 +1,35 @@
+// The locale files an image's setup scripts format with, read from a directory.
+namespace jsimage
+
+/// The files of `src/intl/data`: the shared tables, then each locale's under its tag.
+struct Locales { tags: Vec<str> = [], files: Vec<Vec<u8>> = [], tables: Vec<Vec<u8>> = [] }
+
+const TABLES: [str; 4] = ["en", "locale", "zones", "collation"]
+
+fn read_locales(dir: str) -> Locales needs { std.sys.Fs } fails { Fault } {
+    let out = Locales {}
+    for name in TABLES { out.tables.push(read("${dir}/${name}.zint")?) }
+    let names = std.sys.Fs.list(dir) catch { _ => { fail .File } }
+    for entry in names {
+        let .Ok(tag) = try std.text.strip_suffix(entry.name, ".zint") else { continue }
+        if tag == "locale" || tag == "zones" || tag == "collation" { continue }
+        out.files.push(read("${dir}/${entry.name}")?)
+        out.tags.push(tag)
+    }
+    out
+}
+
+/// The formatter's reply to an Intl call, or none for one that needs more than 1 MiB.
+fn Locales.reply(l: Locales, request: [u8]) -> Option<Vec<u8>> {
+    let linked: Vec<intl.data.Supplied> = []
+    for i in 0..l.tags.len() { linked.push(intl.data.Supplied { tag: l.tags[i], bytes: l.files[i] }) }
+    let source = intl.data.Source {
+        english: l.tables[0],
+        locale_tables: l.tables[1],
+        zones: l.tables[2],
+        collation: l.tables[3],
+        linked,
+        files: [],
+    }
+    intl.reply(source, request, 1 << 20)
+}

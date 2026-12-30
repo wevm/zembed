@@ -530,7 +530,7 @@ const CONSTRUCTORS: [u32; 15] = [
 ]
 
 /// The index in `PROXY_PATHS` of native `id`, plus 1, or 0.
-@inline
+@inline(always)
 pub fn proxy_slot(id: u32) -> u8 { PROXY_SLOTS[id.to_u64()] }
 
 /// Whether native `id` constructs: its path is a global name, or names an intrinsic such as

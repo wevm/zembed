@@ -1,0 +1,347 @@
+// Ports src/intl/decimal.zig at 6818f0cd: exact decimals for Intl.NumberFormat and
+// Intl.PluralRules (ECMA-402 15.5.3, ToIntlMathematicalValue, and 15.5.8 to 15.5.10, the
+// rounding). A number arrives as its shortest round-trip text, and a BigInt or string as its
+// digits, so no value loses precision before rounding.
+//
+// A value keeps at most `MAX_DIGITS` significant digits. Digits past that only matter as a
+// nonzero tail, which `sticky` records, so every rounding mode still rounds correctly.
+namespace intl.decimal
+
+const MAX_DIGITS: u64 = 1200
+
+@derive(Copy, Eq, Show)
+pub enum Mode { Ceil, Floor, Expand, Trunc, HalfCeil, HalfFloor, HalfExpand, HalfTrunc, HalfEven }
+
+/// The rounding mode a resolved `roundingMode` names.
+pub fn mode_of(name: [u8]) -> Mode {
+    if name.eq("ceil") { return .Ceil }
+    if name.eq("floor") { return .Floor }
+    if name.eq("expand") { return .Expand }
+    if name.eq("trunc") { return .Trunc }
+    if name.eq("halfCeil") { return .HalfCeil }
+    if name.eq("halfFloor") { return .HalfFloor }
+    if name.eq("halfTrunc") { return .HalfTrunc }
+    if name.eq("halfEven") { return .HalfEven }
+    .HalfExpand
+}
+
+/// The value digits × 10^(exp - len), with no leading or trailing zero digit. Zero has no digits.
+@derive(Eq, Show)
+pub struct Dec { neg: bool = false, exp: i64 = 0, sticky: bool = false, d: Vec<u8> = [] }
+
+pub fn Dec.len(x: Dec) -> i64 { x.d.len().to_i64() }
+
+pub fn Dec.is_zero(x: Dec) -> bool { x.d.is_empty() }
+
+pub fn Dec.digit(x: Dec, i: i64) -> u8 { if i < 0 || i >= x.len() { 0 } else { x.d[i.to_u64()] } }
+
+/// Drops trailing and leading zeros, so the digits stay canonical.
+pub fn Dec.trim(mut x: Dec) {
+    let end = x.d.len()
+    while end > 0 && x.d[end - 1] == 0 { end -= 1 }
+    x.d.truncate(end)
+    let lead: u64 = 0
+    while lead < end && x.d[lead] == 0 { lead += 1 }
+    if lead > 0 {
+        x.d.copy_within(0, lead, end - lead)
+        x.d.truncate(end - lead)
+        x.exp -= lead.to_i64()
+    }
+    if x.d.is_empty() { x.exp = 0 }
+}
+
+fn Dec.push(mut x: Dec, v: u8) {
+    assert v < 10
+    if x.d.len() < MAX_DIGITS { x.d.push(v) } else if v != 0 { x.sticky = true }
+}
+
+/// A value to format. `Inf` holds whether it is negative.
+@derive(Eq, Show)
+pub enum Num { Nan, Inf(bool), Finite(Dec) }
+
+fn is_js_space(c: u32) -> bool {
+    match c {
+        9 | 10 | 11 | 12 | 13 | 32 | 0xA0 | 0x1680 | 0x2028 | 0x2029 | 0x202F | 0x205F | 0x3000 | 0xFEFF => true,
+        _ => c >= 0x2000 && c <= 0x200A,
+    }
+}
+
+fn trim_space(s: [u8]) -> [u8] {
+    let start: u64 = 0
+    let end = s.len()
+    while start < end {
+        let .Some(c) = intl.scalar_at(s, start) else { break }
+        if !is_js_space(c.cp) { break }
+        start += c.len
+    }
+    while end > start {
+        let .Some(c) = intl.scalar_before(s, end) else { break }
+        if !is_js_space(c.cp) { break }
+        end -= c.len
+    }
+    s[start..end]
+}
+
+/// ToIntlMathematicalValue of a string as V8 reads it: a StringNumericLiteral (whitespace, 0x, 0o
+/// and 0b integers, Infinity) whose decimal value stays exact, except that a value past the
+/// double range is infinite. A number arrives as its shortest text, and -0 as "-0".
+pub fn parse(s: [u8]) -> Num {
+    let t = trim_space(s)
+    if t.is_empty() { return .Finite(Dec {}) }
+    if t.len() > 2 && t[0] == '0' {
+        let radix: u32 = match intl.lower(t[1]) { 'x' => 16, 'o' => 8, 'b' => 2, _ => 0 }
+        if radix != 0 { return parse_radix(t[2..], radix) }
+    }
+    let neg = t[0] == '-'
+    let body = if neg || t[0] == '+' { t[1..] } else { t }
+    if body.eq("Infinity") { return .Inf(neg) }
+    parse_decimal(body, neg)
+}
+
+fn digit_value(c: u8) -> u32 {
+    if intl.is_digit(c) { return (c - '0').to_u32() }
+    if intl.is_alpha(c) { (intl.lower(c) - 'a').to_u32() + 10 } else { 99 }
+}
+
+/// An exact integer. The digits grow least significant first, and then turn around.
+fn parse_radix(digits: [u8], radix: u32) -> Num {
+    let d: Vec<u8> = []
+    for c in digits {
+        let carry = digit_value(c)
+        if carry >= radix { return .Nan }
+        for i in 0..d.len() {
+            let y = d[i].to_u32() * radix + carry
+            d[i] = (y % 10).to_u8()
+            carry = y / 10
+        }
+        while carry > 0 && d.len() < MAX_DIGITS {
+            d.push((carry % 10).to_u8())
+            carry = carry / 10
+        }
+    }
+    d.reverse()
+    let x = Dec { exp: d.len().to_i64(), d }
+    x.trim()
+    .Finite(x)
+}
+
+fn parse_decimal(body: [u8], neg: bool) -> Num {
+    let e_at = std.bytes.find_byte2(body, 0, body.len(), 'e', 'E')
+    let mant = body[..e_at]
+    let e: i64 = 0
+    if e_at < body.len() {
+        let x = body[e_at + 1..]
+        let minus = x.starts_with("-")
+        if minus || x.starts_with("+") { x = x[1..] }
+        if x.is_empty() || !intl.all_digit(x) { return .Nan }
+        for c in x {
+            e = e * 10 + (c - '0').to_i64()
+            if e > 1 << 40 { e = 1 << 40 }
+        }
+        if minus { e = -e }
+    }
+    let dot = intl.end_of(mant, 0, '.')
+    let whole = mant[..dot]
+    let part = mant[std.num.min(dot + 1, mant.len())..]
+    if whole.is_empty() && part.is_empty() { return .Nan }
+    let x = Dec { neg }
+    for c in whole {
+        if !intl.is_digit(c) { return .Nan }
+        x.push(c - '0')
+    }
+    for c in part {
+        if !intl.is_digit(c) { return .Nan }
+        x.push(c - '0')
+    }
+    // Leading zeros count in the exponent before trim removes them.
+    x.exp = std.num.max(std.num.min(whole.len().to_i64() + e, 1 << 30), -(1 << 30))
+    x.trim()
+    if !x.is_zero() && (x.exp > 309 || (x.exp == 309 && past_double_range(x))) { return .Inf(neg) }
+    .Finite(x)
+}
+
+/// Whether a 309-digit integer part reaches past the largest double, read as the nearest one.
+fn past_double_range(x: Dec) -> bool {
+    let text: Vec<u8> = b"0."
+    for i in 0..x.d.len() {
+        if i == 380 { break }
+        text.push(x.d[i] + '0')
+    }
+    text.push_bytes("e309")
+    let v = intl.parse_float(text)
+    v.is_nan() || v.is_infinite()
+}
+
+/// Whether any digit of `x` from `from` on is nonzero.
+fn rest_nonzero(x: Dec, from: u64) -> bool {
+    if x.sticky { return true }
+    for i in from..std.num.max(x.d.len(), from) { if x.d[i] != 0 { return true } }
+    false
+}
+
+fn rounds_up(x: Dec, keep: i64, mode: Mode) -> bool {
+    let k = std.num.max(keep, 0)
+    if !rest_nonzero(x, k.to_u64()) { return false }
+    let first = x.digit(k)
+    let rest = rest_nonzero(x, k.to_u64() + 1)
+    let more = first > 5 || (first == 5 && rest)
+    let half = first == 5 && !rest
+    match mode {
+        .Ceil => !x.neg,
+        .Floor => x.neg,
+        .Expand => true,
+        .Trunc => false,
+        .HalfCeil => more || (half && !x.neg),
+        .HalfFloor => more || (half && x.neg),
+        .HalfExpand => more || half,
+        .HalfTrunc => more,
+        .HalfEven => more || (half && k > 0 && x.digit(k - 1) % 2 == 1),
+    }
+}
+
+/// `x` rounded to its first `keep` significant digits (`keep` may be zero or negative).
+pub fn round_at(x: Dec, keep: i64, mode: Mode) -> Dec {
+    let r = x.clone()
+    let kept = keep
+    if kept < 0 {
+        // Pad with leading zeros so the kept digits start before the value.
+        let pad = std.num.min(-kept, MAX_DIGITS.to_i64())
+        if r.len() + pad > MAX_DIGITS.to_i64() {
+            r.sticky = r.sticky || !r.is_zero()
+            r.d.clear()
+        } else {
+            let n = r.d.len()
+            r.d.resize_u8(n + pad.to_u64(), 0)
+            r.d.copy_within(pad.to_u64(), 0, n)
+            for i in 0..pad.to_u64() { r.d[i] = 0 }
+        }
+        r.exp += pad
+        kept = 0
+    }
+    if kept >= r.len() && !r.sticky {
+        r.trim()
+        return r
+    }
+    let up = rounds_up(r, kept, mode)
+    if kept < r.len() { r.d.truncate(kept.to_u64()) }
+    r.sticky = false
+    if up { increment(mut r) }
+    r.trim()
+    r
+}
+
+/// Adds one to the last digit.
+fn increment(mut r: Dec) {
+    let i = r.d.len()
+    while i > 0 {
+        i -= 1
+        if r.d[i] != 9 {
+            r.d[i] += 1
+            return
+        }
+        r.d[i] = 0
+    }
+    // Every digit was 9: the value is the next power of ten.
+    r.d.clear()
+    r.d.push(1)
+    r.exp += 1
+}
+
+/// x × k for a small k.
+fn mul_small(x: Dec, k: u32) -> Dec {
+    assert k > 0
+    let r = Dec { neg: x.neg, exp: x.exp, sticky: x.sticky }
+    let d: Vec<u8> = Vec.with_capacity<u8>(x.d.len() + 8)
+    let carry: u32 = 0
+    let i = x.d.len()
+    while i > 0 {
+        i -= 1
+        let v = x.d[i].to_u32() * k + carry
+        d.push((v % 10).to_u8())
+        carry = v / 10
+    }
+    while carry > 0 {
+        d.push((carry % 10).to_u8())
+        carry = carry / 10
+        r.exp += 1
+    }
+    d.reverse()
+    d.truncate(std.num.min(d.len(), MAX_DIGITS))
+    r.d = move d
+    r.trim()
+    r
+}
+
+/// `x` rounded to a multiple of inc × 10^-fd (`inc` is 1, 2, 5, 10, 20, 25, 50, … 5000).
+pub fn round_increment(x: Dec, fd: i64, inc: u32, mode: Mode) -> Dec {
+    if x.is_zero() { return x.clone() }
+    // x / inc = x × (10^z / inc) / 10^z, with 10^z / inc an integer for inc = a × 10^k.
+    let a = inc
+    let k: i64 = 0
+    while a % 10 == 0 {
+        a = a / 10
+        k += 1
+    }
+    let (mul, z): (u32, i64) = match a { 2 => (5, 1), 5 => (2, 1), 25 => (4, 2), _ => (1, 0) }
+    let q = mul_small(x, mul)
+    q.exp += fd - z - k
+    let rounded = round_at(q, q.exp, mode)
+    if rounded.is_zero() { return rounded }
+    let r = mul_small(rounded, inc)
+    r.exp -= fd
+    r
+}
+
+/// The digits and how many fraction digits ECMA-402's rounding settled on.
+pub struct Rounded { dec: Dec = Dec {}, min_frac: i64 = 0, min_int: i64 = 1 }
+
+/// The count of fraction digits shown: the value's own, or the minimum.
+pub fn Rounded.visible(r: Rounded) -> i64 { std.num.max(std.num.max(r.dec.len() - r.dec.exp, r.min_frac), 0) }
+
+@derive(Copy, Eq, Show)
+pub enum Kind { Fraction, Significant, More, Less }
+
+pub fn Kind.name(k: Kind) -> [u8] {
+    match k { .Fraction => "fraction", .Significant => "significant", .More => "more", .Less => "less" }
+}
+
+/// The digit settings of a NumberFormat.
+@derive(Copy)
+pub struct Digits {
+    min_int: u32 = 1
+    min_fd: u32 = 0
+    max_fd: u32 = 3
+    min_sd: u32 = 1
+    max_sd: u32 = 21
+    kind: Kind = .Fraction
+    inc: u32 = 1
+}
+
+/// ECMA-402 FormatNumericToString's rounding of `x` (15.5.3).
+pub fn round(x: Dec, g: Digits, mode: Mode, strip: bool) -> Rounded {
+    let min_int = g.min_int.to_i64()
+    let by_fd = Rounded { min_int }
+    let by_sd = Rounded { min_int }
+    if g.kind != .Significant {
+        by_fd.dec = if g.inc > 1 { round_increment(x, g.max_fd.to_i64(), g.inc, mode) } else { round_at(x, x.exp + g.max_fd.to_i64(), mode) }
+        by_fd.min_frac = g.min_fd.to_i64()
+    }
+    if g.kind != .Fraction {
+        by_sd.dec = round_at(x, g.max_sd.to_i64(), mode)
+        by_sd.min_frac = g.min_sd.to_i64() - if by_sd.dec.is_zero() { 1 } else { by_sd.dec.exp }
+    }
+    // ECMA-402 15.5.3 step 8 compares the rounding magnitudes: e - p + 1 for the significant
+    // digits and -f for the fraction digits.
+    let e = if by_sd.dec.is_zero() { 0 } else { by_sd.dec.exp - 1 }
+    let finer = e - g.max_sd.to_i64() + 1 <= -(g.max_fd.to_i64())
+    let significant = match g.kind {
+        .Fraction => false,
+        .Significant => true,
+        .More => finer,
+        .Less => !finer,
+    }
+    let out = if significant { move by_sd } else { move by_fd }
+    if strip && out.dec.len() <= std.num.max(out.dec.exp, 0) { out.min_frac = 0 }
+    out.min_frac = std.num.max(out.min_frac, 0)
+    out
+}

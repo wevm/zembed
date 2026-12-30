@@ -2,29 +2,29 @@
 namespace js.loop
 
 /// Whether the opcode byte at `pc` of the loop is `op`. The caller checks `pc` against `len`.
-@inline
+@inline(always)
 fn Block.has(l: Block, vm: js.Vm, pc: u32, op: js.Op) -> bool { vm.heap.bytes[(l.at + pc).to_u64()] == op.byte() }
 
-@inline
+@inline(always)
 fn Block.byte(l: Block, vm: js.Vm, pc: u32) -> u8 { vm.heap.bytes[(l.at + pc).to_u64()] }
 
-@inline
+@inline(always)
 fn half(vm: js.Vm, at: u32) -> u32 { std.bytes.load_u16_le(vm.heap.bytes, at.to_u64()).to_u32() }
 
-@inline
+@inline(always)
 fn delta(vm: js.Vm, at: u32) -> i64 { std.bytes.load_i32_le(vm.heap.bytes, at.to_u64()).to_i64() }
 
-@inline
+@inline(always)
 fn small(b: u8) -> f64 { b.to_i8().to_f64() }
 
-@inline
+@inline(always)
 fn Block.half(l: Block, vm: js.Vm, pc: u32) -> u32 { half(vm, l.at + pc) }
 
 /// Constant `i` of the loop's frame.
-@inline
+@inline(always)
 fn Block.constant(l: Block, vm: js.Vm, i: u32) -> js.Value { js.Value { raw: vm.heap.u64_at(l.consts + i * 8) } }
 
-@inline
+@inline(always)
 fn is_length(vm: js.Vm, key: js.Value) -> bool { key.is_string() && vm.heap.str_is(key.payload(), "length") }
 
 fn is_binary(op: js.Op) -> bool {
@@ -34,13 +34,13 @@ fn is_binary(op: js.Op) -> bool {
     }
 }
 
-@inline
+@inline(always)
 fn Block.emit(mut l: Block, i: Inst) {
     l.code[l.n.to_u64()] = i
     l.n += 1
 }
 
-@inline
+@inline(always)
 fn Block.push(mut l: Block, r: u8) {
     l.stack[l.sp.to_u64()] = r
     l.sp += 1
@@ -92,7 +92,7 @@ priv fn read_leaf(vm: js.Vm, value: js.Value, depth: u32, method: bool) -> Optio
     let cell = vm.obj(value).a
     let c = vm.heap.code(cell)
     if c.flags & ~(js.CODE_ARROW | js.CODE_METHOD | js.CODE_NAMED) != 0 { return .None }
-    if vm.fp.to_u64() >= vm.frames.len() { return .None }
+    if vm.fp >= vm.frame_limit { return .None }
     let f = vm.frame()
     let caller = vm.heap.code(f.code)
     let top = f.base + caller.nslots.to_u32() + caller.stack
@@ -135,7 +135,7 @@ priv fn read_leaf(vm: js.Vm, value: js.Value, depth: u32, method: bool) -> Optio
     }
 }
 
-@inline
+@inline(always)
 fn opcode(vm: js.Vm, at: u32) -> js.Op { js.op_of(vm.heap.bytes[at.to_u64()]) }
 
 /// The method `base[key]`. The receiver and its prototypes cannot change until the block exits.
@@ -255,7 +255,7 @@ priv fn Block.rows(mut l: Block, mut vm: js.Vm) {
 
 /// The register after the operands of the instruction at `pc`, from a code cell's register map at
 /// heap offset `map`: a byte per opcode byte, and a word for each past 254.
-@inline
+@inline(always)
 priv fn window(vm: js.Vm, map: u32, pc: u32, len: u32) -> u32 {
     let near = vm.heap.bytes[(map + pc).to_u64()]
     if near != 255 { return near.to_u32() }
@@ -540,7 +540,7 @@ priv fn Block.inline_capture(mut l: Block, vm: js.Vm, at: u32) -> bool {
     let f = vm.frame()
     let caller = vm.heap.code(f.code)
     let top = f.base + caller.nslots.to_u32() + caller.stack
-    if vm.fp.to_u64() >= vm.frames.len() || top + c.nslots.to_u32() + c.stack + 16 >= vm.stack_len { return false }
+    if vm.fp >= vm.frame_limit || top + c.nslots.to_u32() + c.stack + 16 >= vm.stack_len { return false }
     let b = c.code + 16
     let len = vm.heap.cell_len(c.code)
     let depth = l.sp

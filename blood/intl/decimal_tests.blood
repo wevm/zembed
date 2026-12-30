@@ -1,0 +1,121 @@
+namespace intl.decimal_tests
+
+const MODES: [intl.decimal.Mode; 9] = [.Ceil, .Floor, .Expand, .Trunc, .HalfCeil, .HalfFloor, .HalfExpand, .HalfTrunc, .HalfEven]
+
+/// `whole` / 10^`scale`, negated when `neg`, to round to `fraction` fraction digits.
+@derive(Show)
+struct Case { whole: u64, scale: i64, neg: bool, fraction: i64, mode: u64 }
+
+fn made(mut t: std.Tape) -> Case {
+    let scale = t.pick(7).to_i64()
+    let unit = power(t.pick(4).to_i64())
+    // Half of the values end in a 5 and zeros, where the half modes differ.
+    let whole = if t.pick(2) == 0 { t.uint_span(0, 9_999_999) } else { (t.uint_span(0, 999) * 10 + 5) * unit }
+    Case { whole, scale, neg: t.pick(2) == 1, fraction: t.pick(8).to_i64(), mode: t.pick(9) }
+}
+
+fn power(n: i64) -> u64 {
+    let out: u64 = 1
+    for _ in 0..n { out = out * 10 }
+    out
+}
+
+fn decimal(c: Case) -> intl.decimal.Dec {
+    let x = intl.decimal.Dec { neg: c.neg }
+    let text = "${c.whole}"
+    for b in std.bytes.of_str(text) { x.d.push(b - '0') }
+    x.exp = x.len() - c.scale
+    x.trim()
+    x
+}
+
+/// The rounded value as a count of 10^-`fraction`, by exact integer division.
+fn reference(c: Case) -> u64 {
+    if c.fraction >= c.scale { return c.whole * power(c.fraction - c.scale) }
+    let unit = power(c.scale - c.fraction)
+    let low = c.whole / unit
+    let rest = c.whole % unit
+    let up = match MODES[c.mode] {
+        .Ceil => rest != 0 && !c.neg,
+        .Floor => rest != 0 && c.neg,
+        .Expand => rest != 0,
+        .Trunc => false,
+        .HalfCeil => rest * 2 > unit || (rest * 2 == unit && !c.neg),
+        .HalfFloor => rest * 2 > unit || (rest * 2 == unit && c.neg),
+        .HalfExpand => rest * 2 >= unit,
+        .HalfTrunc => rest * 2 > unit,
+        .HalfEven => rest * 2 > unit || (rest * 2 == unit && low % 2 == 1),
+    }
+    if up { low + 1 } else { low }
+}
+
+/// The count of 10^-`fraction` a rounded decimal holds.
+fn count_of(x: intl.decimal.Dec, fraction: i64) -> u64 {
+    let v: u64 = 0
+    for i in 0..std.num.max(x.exp + fraction, 0) { v = v * 10 + x.digit(i).to_u64() }
+    v
+}
+
+fn rounded(c: Case, mode: intl.decimal.Mode) -> u64 {
+    let x = decimal(c)
+    count_of(intl.decimal.round_at(x, x.exp + c.fraction, mode), c.fraction)
+}
+
+test "round_at equals exact integer division in each mode" (seed: u64) {
+    verify.compare<Case, u64>(.{ name: "decimal_round", seed, trials: 5000 }, { mut t: std.Tape => made(mut t) }, { c: Case => rounded(c, MODES[c.mode]) }, reference)
+}
+
+test "a half-even rounding that takes a half up is caught" {
+    let proof = verify.check_compare<Case, u64>(
+        .{ name: "decimal_round", seed: 1, trials: 5000 },
+        { mut t: std.Tape => made(mut t) },
+        { c: Case => rounded(c, if MODES[c.mode] == .HalfEven { .HalfExpand } else { MODES[c.mode] }) },
+        reference,
+    )
+    verify.breaks("half_even", proof, .{}).assert_caught()
+}
+
+/// The nearest multiple of `inc` x 10^-`fraction`, a half away from zero.
+fn reference_increment(c: Case, inc: u64) -> u64 {
+    let unit = power(c.scale) * inc
+    let value = c.whole * power(c.fraction)
+    let low = value / unit
+    (if value % unit * 2 >= unit { low + 1 } else { low }) * inc
+}
+
+test "round_increment equals exact integer division" (seed: u64) {
+    let increments: [u32; 7] = [2, 5, 10, 25, 50, 250, 5000]
+    verify.property(.{ name: "decimal_increment", seed, trials: 3000 }) { mut t =>
+        let c = made(mut t)
+        let inc = increments[t.pick(7)]
+        let got = intl.decimal.round_increment(decimal(c), c.fraction, inc, .HalfExpand)
+        count_of(got, c.fraction) == reference_increment(c, inc.to_u64())
+    }
+}
+
+test "a number's text reads as its digits, and other texts as NaN" (seed: u64) {
+    verify.property(.{ name: "decimal_parse", seed, trials: 3000 }) { mut t =>
+        let c = made(mut t)
+        let shift = t.pick(9).to_i64() - 4
+        let text = "  ${if c.neg { "-" } else { "+" }}${c.whole}e${shift} "
+        match intl.decimal.parse(text) {
+            .Finite(x) => x.neg == c.neg && x == decimal(Case { scale: -shift, ..c }),
+            _ => false,
+        }
+    }
+    for text in ["1_0", "0x", "1e", "--1", "0b12", "e5", ".", "Infinit", "1 2"] { assert intl.decimal.parse(text) is .Nan }
+    assert intl.decimal.parse("0x1F") == intl.decimal.parse("31")
+    assert intl.decimal.parse("") == intl.decimal.parse("0")
+    assert intl.decimal.parse("-Infinity") == .Inf(true)
+}
+
+test "any text parses" (seed: u64, mut t: std.Tape) {
+    let pool: [u8] = "0123456789.eE+-xXoObBaf _"
+    let text: Vec<u8> = []
+    for _ in 0..t.pick(60) { text.push(if t.pick(20) == 0 { t.pick(256).to_u8() } else { pool[t.pick(25)] }) }
+    let ok = match intl.decimal.parse(text) {
+        .Finite(x) => x.is_zero() || (x.d[0] != 0 && x.d[x.d.len() - 1] != 0 && x.d[0] < 10),
+        _ => true,
+    }
+    assert ok
+}

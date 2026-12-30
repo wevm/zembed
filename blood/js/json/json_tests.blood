@@ -494,3 +494,16 @@ test "JSON.parse takes any bytes" (seed: u64, mut t: std.Tape) {
     let bytes = if t.bool() { draw_json(mut t) } else { t.bytes(64) }
     assert settles(mut js.text_world_tests.small_realm(), bytes, false)
 }
+
+test "the scan for an escape stops where a scan of single bytes does" {
+    verify.property(seed: 12, trials: 4000) { mut t =>
+        let bytes = t.bytes(64)
+        // Few bytes need an escape, so runs pass the first two words.
+        for i in 0..bytes.len() { if t.pick(16) != 0 { bytes[i] = 0x21 + bytes[i] % 0x3B * 2 + 1 } }
+        let from = t.pick(bytes.len() + 1)
+        let to = t.uint_span(from, bytes.len())
+        let at = from
+        while at < to && bytes[at] >= 0x20 && bytes[at] != '"' && bytes[at] != '\\' { at += 1 }
+        js.json.find_special(bytes, from, to) == at
+    }
+}

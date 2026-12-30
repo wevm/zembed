@@ -1280,6 +1280,8 @@ pub fn build(b: *std.Build) void {
             .{ .name = "jsgen", .module = b.createModule(.{ .root_source_file = b.path("tools/jsgen.zig"), .target = b.graph.host, .optimize = sim_mode }) },
         } }) });
         check.dependOn(&exe.step);
+        // The same driver behind blood/tools/replay/record.zig, for `conform --replay`.
+        recorders(b, sim_cell);
         const count = sim_seeds orelse if (sim_seed != null) 1 else if (full) sim.seeds else sim.gate_seeds;
         if (selected(sim_only, "zembed") and simRuns(b, sim_step, exe, .{ .first = sim_seed orelse 0, .count = count, .shard = sim_shard, .trace = sim_seed != null and sim_seeds == null }) == 0)
             std.debug.panic("empty simulation shard", .{});
@@ -1721,6 +1723,34 @@ pub fn build(b: *std.Build) void {
     tests.coverage(b, coverage, devTool(b, "coverage", "tools/coverage.zig", &.{}));
     tests.groups(b, wasm_opt, prebuilt);
     capi.tests(b);
+}
+
+/// `zig build recorders`: the programs that write what the Zig engine does with each cell to
+/// descriptor 3, which the Blood engine's `conform --replay` reads.
+fn recorders(b: *std.Build, cell: *std.Build.Module) void {
+    const step = b.step("recorders", "Install the recorders that blood/apps/conform replays");
+    const record = b.createModule(.{ .root_source_file = b.path("blood/tools/replay/record.zig"), .target = b.graph.host, .optimize = .ReleaseSafe, .imports = &.{
+        .{ .name = "real_cell", .module = cell },
+        .{ .name = "real_js", .module = cell.import_table.get("js").? },
+    } });
+    const roots = [_][2][]const u8{
+        .{ "record-sim", "tests/sim/zembed.zig" },
+        .{ "record-forge", "blood/tools/replay/forge.zig" },
+        .{ "record-pairs", "tests/migration/pairs.zig" },
+        .{ "record-syntax", "blood/tools/replay/syntax.zig" },
+        .{ "record-thaw", "tests/thaw_fuzz.zig" },
+        .{ "record-types", "tests/typescript.zig" },
+    };
+    for (roots) |root| {
+        const module = b.createModule(.{ .root_source_file = b.path(root[1]), .target = b.graph.host, .optimize = .ReleaseSafe, .imports = &.{
+            .{ .name = "cell", .module = record },
+            .{ .name = "js", .module = record },
+            .{ .name = "jsgen", .module = b.createModule(.{ .root_source_file = b.path("tools/jsgen.zig"), .target = b.graph.host, .optimize = .ReleaseSafe }) },
+        } });
+        const fuzz = std.mem.eql(u8, root[0], "record-thaw") or std.mem.eql(u8, root[0], "record-types");
+        const exe = if (fuzz) b.addTest(.{ .name = root[0], .root_module = module }) else b.addExecutable(.{ .name = root[0], .root_module = module });
+        step.dependOn(&b.addInstallArtifact(exe, .{}).step);
+    }
 }
 
 /// The cell on the engine for `target`, with the realm image it restores.

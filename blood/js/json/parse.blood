@@ -65,7 +65,7 @@ struct Parser {
     recorded: u32 = 0
 }
 
-@inline
+@inline(always)
 priv fn record(mut vm: js.Vm, mut p: Parser, token: js.Value) {
     if p.tape_len == 0 { return }
     if p.recorded == p.tape_len {
@@ -76,7 +76,7 @@ priv fn record(mut vm: js.Vm, mut p: Parser, token: js.Value) {
     p.recorded += 1
 }
 
-@inline
+@inline(always)
 priv fn push(mut vm: js.Vm, mut p: Parser, v: js.Value) fails { js.Error } {
     if p.used == p.room { grow(mut vm, mut p)? }
     vm.heap.put_value(p.items, p.used, v)
@@ -94,7 +94,7 @@ priv fn grow(mut vm: js.Vm, mut p: Parser) fails { js.Error } {
 }
 
 /// The unit at `i`, or 0 past the end, as the text ends in a NUL byte.
-@inline
+@inline(always)
 priv fn unit_at(vm: js.Vm, p: Parser, i: u32) -> u16 {
     if i >= p.len { return 0 }
     if p.narrow { return vm.heap.bytes[p.base + i.to_u64()].to_u16() }
@@ -102,7 +102,7 @@ priv fn unit_at(vm: js.Vm, p: Parser, i: u32) -> u16 {
 }
 
 /// The bytes of a Latin-1 text.
-@inline
+@inline(always)
 priv fn text_of(vm: js.Vm, p: Parser) -> [u8] from { vm } {
     assert p.narrow
     vm.heap.bytes[p.base..p.base + p.len.to_u64()]
@@ -146,7 +146,7 @@ priv fn remember_key(mut p: Parser, vm: js.Vm, k: u32) {
 }
 
 /// The cache slot of the key whose opening quote is at `at`, by its two units after the quote.
-@inline
+@inline(always)
 priv fn key_slot(text: [u8], at: u32) -> u32 {
     std.bytes.load_u16_le(text, at.to_u64() + 1).to_u32().wrapping_mul(0x9E37_79B1) >> 27
 }
@@ -159,7 +159,7 @@ priv fn width(vm: js.Vm, p: Parser, i: u32) -> Width {
     Width { bytes: 3, units: 1 }
 }
 
-@inline
+@inline(always)
 priv fn is_char(p: Parser, c: u8) -> bool { p.tok.char == c }
 
 /// Throws a SyntaxError whose stack starts with the current token's place in the text, as
@@ -268,10 +268,10 @@ priv fn unexpected(mut vm: js.Vm, p: Parser) -> js.Error {
     syntax(mut vm, p, text)
 }
 
-@inline
+@inline(always)
 priv fn is_low(u: u16) -> bool { u >= 0xDC00 && u < 0xE000 }
 
-@inline
+@inline(always)
 priv fn is_digit(u: u16) -> bool { u >= '0' && u <= '9' }
 
 priv fn is_ident(u: u16) -> bool {
@@ -365,7 +365,7 @@ priv fn NumberProblem.message(n: NumberProblem) -> str {
 }
 
 /// The unit at `i`, or 0 past the end.
-@inline
+@inline(always)
 priv fn or_nul(text: js.Units, n: u32, i: u32) -> u16 { if i < n { text.at(i) } else { 0 } }
 
 /// Reads the number at unit `start`, a minus sign or a digit.
@@ -632,7 +632,7 @@ priv fn finish(mut vm: js.Vm, p: Parser, v: js.Value) -> js.Value fails { js.Err
         vm.json_tokens.count = p.recorded
         // Leave space to replay the tape before collection discards it.
         let after = (vm.heap.top - vm.pinned).saturating_add(js.COLLECTION_WINDOW)
-        vm.collect_after = std.num.max(vm.collect_after, after)
+        vm.set_collect_after(std.num.max(vm.collect_after, after))
     }
     v
 }
@@ -796,7 +796,9 @@ priv fn container(mut vm: js.Vm, p: Parser, from: u32, is_array: bool) -> js.Val
 struct Building { object: js.Value, props: u32, count: u32, seen: u64 }
 
 /// A plain object with room for `pairs` members, at least one. A small object holds its members
-/// inline, a larger one in a props cell of exact size.
+/// inline, a larger one in a props cell of exact size. Inlined, as the processor cannot forward the
+/// stores of the result's fields to a wider load.
+@inline(always)
 priv fn open_object(mut vm: js.Vm, pairs: u32) -> Building fails { js.Error } {
     let is_inline = pairs <= js.MAX_INLINE
     let o = vm.new_plain_object(vm.realm.object, if is_inline { pairs } else { 0 })?

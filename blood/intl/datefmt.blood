@@ -1,0 +1,418 @@
+// Ports src/intl/datefmt.zig and src/intl/dtf.zig at 6818f0cd: FormatDateTimePattern (ECMA-402
+// 11.5.5), an instant formatted with a resolved pattern in the resolved time zone, calendar and
+// numbering system, as parts. Names come from the date locale's file, or from English's tables.
+// Zone names follow a zone's history: a period before its current rule takes the names its
+// metazone had then.
+namespace intl.datefmt
+
+const DAY_NAMES: [str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+const MONTH_NAMES: [str; 12] = [
+    "January", "February", "March", "April", "May", "June", "July", "August", "September",
+    "October", "November", "December",
+]
+
+/// The most bytes of one field, and of one quoted literal.
+const MAX_FIELD: u64 = 256
+
+/// Whether `t` is a time value the formatter takes: TimeClip's range, widened by 31 days each way
+/// for Temporal's plain values, which ECMA-402 formats without TimeClip. The earliest,
+/// PlainYearMonth -271821-04, starts 18 days before TimeClip's. The JavaScript surface clips a
+/// Date's value before it calls the formatter.
+fn is_valid(t: f64) -> bool { t.is_finite() && t.abs() <= 8.64e15 + 31.0 * 8.64e7 }
+
+/// What a pattern formats with: the zone, date locale, calendar and numbering system.
+pub struct Env {
+    d: intl.data.Source
+    spec: intl.spec.Spec
+    zone: [u8]
+    gmt: bool
+    own: Option<intl.datedata.Locale>
+    cal: Option<intl.calendar.Cal>
+    nu: [u8]
+}
+
+fn open(d: intl.data.Source, spec: intl.spec.Spec) -> Env {
+    let tag = spec.str("@dl", "")
+    let own: Option<intl.datedata.Locale> = if tag.is_empty() { .None } else { intl.datedata.open(intl.date.file_of(d, tag)) }
+    let id = spec.int("@cal", 0)
+    let file = match own { .Some(l) => l.file, .None => intl.date.english(d) }
+    Env {
+        d,
+        spec,
+        zone: spec.str("@zone", spec.str("timeZone", "UTC")),
+        gmt: spec.has("@gmt"),
+        own,
+        cal: if id != 0 { intl.calendar.open(file, id) } else { .None },
+        nu: spec.str("numberingSystem", "latn"),
+    }
+}
+
+/// The local fields of an instant in a zone.
+@derive(Copy)
+pub struct Local { za: intl.tz.At, days: i64, g: intl.tz.Civil, weekday: u64, hour: i64, minute: i64, second: i64, frac: i64 }
+
+pub fn Env.local(env: Env, t: f64) -> Local {
+    assert is_valid(t)
+    let ms = t.to_i64()
+    let za = intl.tz.at(env.d, env.zone, ms.div_floor(1000), env.gmt)
+    let local = ms + za.off * 1000
+    let days = local.div_floor(86_400_000)
+    let in_day = local.rem_floor(86_400_000)
+    Local {
+        za,
+        days,
+        g: intl.tz.civil(days),
+        weekday: (days + 4).rem_floor(7).to_u64(),
+        hour: in_day / 3_600_000,
+        minute: in_day / 60_000 % 60,
+        second: in_day / 1000 % 60,
+        frac: in_day % 1000,
+    }
+}
+
+/// Formats time value `x_text`, or the range to `y_text` when it is not empty, as text or as
+/// encoded parts. As V8 does, every result has plain spaces where ICU's patterns and names have
+/// U+202F.
+pub fn write(d: intl.data.Source, mut c: intl.spec.Ctx, spec: intl.spec.Spec, x_text: [u8], y_text: [u8], as_parts: bool, mut w: intl.Writer) fails { intl.Error } {
+    let x = intl.parse_float(x_text)
+    let y = if y_text.is_empty() { x } else { intl.parse_float(y_text) }
+    if !is_valid(x) || !is_valid(y) { fail c.range(["Invalid time value"]) }
+    let env = open(d, spec)
+    let p = intl.parts.Parts {}
+    if y_text.is_empty() {
+        let pattern = spec.str("@pattern", "")
+        format_pattern(env, x, pattern, pattern, mut p, .None)
+    } else {
+        intl.daterange.format(env, x, y, mut p)
+    }
+    if p.full { fail c.range(["Intl.DateTimeFormat result too long"]) }
+    let start = w.bytes.len()
+    if as_parts { p.write_encoded(mut w)? } else { p.write_text(mut w)? }
+    plain_spaces(mut w.bytes, start)
+}
+
+/// Replaces each U+202F of `out` from `start` on with a space.
+fn plain_spaces(mut out: Vec<u8>, start: u64) {
+    let from = start
+    let to = start
+    let n = out.len()
+    while from < n {
+        if out[from] == 0xE2 && from + 3 <= n && out[from + 1] == 0x80 && out[from + 2] == 0xAF {
+            out[to] = ' '
+            from += 3
+        } else {
+            out[to] = out[from]
+            from += 1
+        }
+        to += 1
+    }
+    out.truncate(to)
+}
+
+/// The column group of a text width: long, short, narrow.
+fn width(n: u64) -> u64 { if n == 4 { 0 } else if n == 5 { 2 } else { 1 } }
+
+/// The kind of `intl.date.ZONE_NAMES` that `n` zone letters show.
+fn zone_kind(letter: u8, n: u64, gmt: bool) -> u32 {
+    let long: u32 = if n == 4 { 1 } else { 0 }
+    if letter == 'O' { return 2 + long }
+    if letter == 'z' || gmt { long } else { 4 + long }
+}
+
+/// Formats instant `t` with `pattern`, appending to `out` marked `src`. `whole` is the pattern this
+/// one is cut from (a range's half), which decides whether noon and midnight show as such.
+pub fn format_pattern(env: Env, t: f64, pattern: [u8], whole: [u8], mut out: intl.parts.Parts, src: intl.parts.From) {
+    let lt = env.local(t)
+    let p = intl.parts.Parts {}
+    let date = match env.cal {
+        .Some(cal) => intl.calendar.date_of(env.d, cal.id(), lt.days, lt.g),
+        .None => intl.calendar.Date {},
+    }
+    let exact = (intl.date.field_width(whole, 'm') == 0 || lt.minute == 0) && (intl.date.field_width(whole, 's') == 0 || lt.second == 0)
+    let numbering: u8 = 0
+    let w = intl.Writer.new(MAX_FIELD)
+    let i: u64 = 0
+    while i < pattern.len() {
+        let c = pattern[i]
+        w.bytes.clear()
+        if c == '\'' {
+            i = read_quoted(pattern, i, mut w)
+            p.push(.Literal, w.text())
+            continue
+        }
+        let mark = intl.calendar.mark(pattern[i..])
+        if mark != 0 {
+            numbering = mark
+            i += 3
+            continue
+        }
+        if !intl.is_alpha(c) {
+            p.push(.Literal, pattern[i..i + 1])
+            i += 1
+            continue
+        }
+        let n = intl.date.run_len(pattern, i)
+        i += n
+        if (try write_field(env, lt, date, exact, c, n, mut numbering, mut w)) is .Ok(.Some(ty)) { p.push(ty, w.text()) }
+    }
+    transliterate(env.nu, p, mut out, src)
+}
+
+/// Writes the quoted literal at `at`, where two quotes stand for one, and returns where it ends.
+fn read_quoted(pattern: [u8], at: u64, mut w: intl.Writer) -> u64 {
+    let i = at + 1
+    while i < pattern.len() {
+        if pattern[i] == '\'' {
+            if i + 1 >= pattern.len() || pattern[i + 1] != '\'' { break }
+            i += 1
+        }
+        let _ = try w.byte(pattern[i])
+        i += 1
+    }
+    if i == at + 1 { let _ = try w.byte('\'') }
+    i + 1
+}
+
+/// Writes one field's value and returns its part type, or none for a letter that formats nothing.
+fn write_field(env: Env, lt: Local, date: intl.calendar.Date, exact: bool, c: u8, n: u64, mut numbering: u8, mut w: intl.Writer) -> Option<intl.parts.Type> fails { intl.Error } {
+    if env.cal is .Some(cal) {
+        let ty = cal.write_field(date, c, n, numbering, mut w)?
+        if ty is .Some(_) {
+            numbering = 0
+            return ty
+        }
+    }
+    numbering = 0
+    if env.own is .Some(l) {
+        let ty = write_locale_field(l, env, lt, exact, c, n, mut w)?
+        if ty is .Some(_) { return ty }
+    }
+    let y = lt.g.y
+    let h = lt.hour
+    match c {
+        'E' => {
+            let name: [u8] = DAY_NAMES[lt.weekday]
+            w.put(cut(name, n))?
+            .Some(.Weekday)
+        },
+        'G' => {
+            let after = y > 0
+            w.put(if n == 4 {
+                if after { "Anno Domini" } else { "Before Christ" }
+            } else if n == 5 {
+                if after { "A" } else { "B" }
+            } else if after {
+                "AD"
+            } else {
+                "BC"
+            })?
+            .Some(.Era)
+        },
+        'y' => {
+            intl.calendar.write_number(mut w, if y <= 0 { 1 - y } else { y }, if n == 2 { 2 } else { 1 })?
+            .Some(.Year)
+        },
+        'M' | 'L' => {
+            let name: [u8] = MONTH_NAMES[lt.g.m.to_u64() - 1]
+            if n <= 2 { intl.calendar.write_number(mut w, lt.g.m.to_i64(), n)? } else { w.put(cut(name, n))? }
+            .Some(.Month)
+        },
+        'd' => {
+            intl.calendar.write_number(mut w, lt.g.d.to_i64(), n)?
+            .Some(.Day)
+        },
+        'h' | 'K' | 'H' | 'k' => {
+            let shown = if c == 'h' {
+                (h + 11) % 12 + 1
+            } else if c == 'K' {
+                h % 12
+            } else if c == 'k' && h == 0 {
+                24
+            } else {
+                h
+            }
+            intl.calendar.write_number(mut w, shown, n)?
+            .Some(.Hour)
+        },
+        'm' => {
+            intl.calendar.write_number(mut w, lt.minute, n)?
+            .Some(.Minute)
+        },
+        's' => {
+            intl.calendar.write_number(mut w, lt.second, n)?
+            .Some(.Second)
+        },
+        'S' => {
+            let digits = intl.Writer.new(3)
+            digits.digits(lt.frac.to_u64(), 3)?
+            w.put(digits.bytes[..std.num.min(n, 3)])?
+            .Some(.FractionalSecond)
+        },
+        'a' => {
+            let halves = env.spec.str("@ampm", "AM,PM")
+            let comma = intl.end_of(halves, 0, ',')
+            w.put(if h < 12 { halves[..comma] } else if comma < halves.len() { halves[comma + 1..] } else { "PM" })?
+            .Some(.DayPeriod)
+        },
+        'B' => {
+            w.put(day_period(h, exact, n))?
+            .Some(.DayPeriod)
+        },
+        'z' | 'O' | 'v' => {
+            write_english_zone(env.d, lt.za, zone_kind(c, n, env.gmt), mut w)?
+            .Some(.TimeZoneName)
+        },
+        _ => .None,
+    }
+}
+
+/// An English day or month name at the width `n` letters ask for.
+fn cut(name: [u8], n: u64) -> [u8] { if n == 4 { name } else if n >= 5 { name[0..1] } else { name[0..3] } }
+
+fn day_period(h: i64, exact: bool, n: u64) -> [u8] {
+    if h == 12 && exact { return if n == 5 { "n" } else { "noon" } }
+    if h < 12 { return "in the morning" }
+    if h <= 17 { return "in the afternoon" }
+    if h <= 20 { "in the evening" } else { "at night" }
+}
+
+/// Writes a field whose text the date locale names.
+fn write_locale_field(l: intl.datedata.Locale, env: Env, lt: Local, exact: bool, c: u8, n: u64, mut w: intl.Writer) -> Option<intl.parts.Type> fails { intl.Error } {
+    let form = width(n) + if c == 'c' || c == 'L' { 3 } else { 0 }
+    match c {
+        'E' | 'c' => {
+            w.put(l.name(intl.datedata.COL_DAYS + form * 7 + lt.weekday))?
+            .Some(.Weekday)
+        },
+        'M' | 'L' => {
+            if n < 3 { return .None }
+            w.put(l.name(intl.datedata.COL_MONTHS + form * 12 + lt.g.m.to_u64() - 1))?
+            .Some(.Month)
+        },
+        'G' => {
+            w.put(l.name(intl.datedata.COL_ERAS + width(n) * 2 + if lt.g.y > 0 { 1 } else { 0 }))?
+            .Some(.Era)
+        },
+        'a' => {
+            w.put(l.name(intl.datedata.COL_AMPM + if lt.hour >= 12 { 1 } else { 0 }))?
+            .Some(.DayPeriod)
+        },
+        'B' => {
+            let k: u64 = if lt.hour == 0 && exact { 24 } else if lt.hour == 12 && exact { 25 } else { lt.hour.to_u64() }
+            w.put(l.name(intl.datedata.COL_PERIODS + width(n) * 26 + k))?
+            .Some(.DayPeriod)
+        },
+        'z' | 'O' | 'v' => {
+            write_locale_zone(env.d, l, zone_kind(c, n, env.gmt), lt.za, mut w)?
+            .Some(.TimeZoneName)
+        },
+        _ => .None,
+    }
+}
+
+/// Writes an English zone name: a generic name in the repeated hour, a historical period's name,
+/// or the zone's current name.
+fn write_english_zone(d: intl.data.Source, za: intl.tz.At, kind: u32, mut w: intl.Writer) fails { intl.Error } {
+    let en = intl.date.english(d)
+    if kind >= 4 && za.overlap && za.tuple == 0 {
+        if en.table(intl.datedata.EN_ALT) is .Some(alt) {
+            for r in 0..alt.rows { if za.zone == .Some(alt.cell(r, 0).to_u64()) { return w.put(alt.text(r, if kind == 4 { 1 } else { 2 }))? } }
+        }
+    }
+    if kind == 2 || kind == 3 { return intl.tz.write_gmt(mut w, za.off, kind == 3)? }
+    let repeated: u64 = if za.overlap { 2 } else { 0 }
+    if za.tuple != 0 {
+        let e = if kind < 2 { kind.to_u64() } else { (kind - 2).to_u64() + repeated }
+        let f = intl.tz.open(d)
+        return intl.tz.write_name(f, mut w, intl.tz.tuple_name(f, za.tuple, e), za.off)?
+    }
+    let .Some(row) = za.zone else { return write_minutes(mut w, za.off.div_floor(60), kind == 1 || kind == 5)? }
+    let .Some(names) = en.table(intl.datedata.EN_ZONES) else { return }
+    let summer: u64 = if za.dst { 1 } else { 0 }
+    w.put(names.text(row, match kind { 0 => summer, 1 => 2 + summer, 4 => 4, _ => 5 }))?
+}
+
+/// Writes an offset in minutes as GMT, GMT+5 or, `long`, GMT+05:30.
+fn write_minutes(mut w: intl.Writer, minutes: i64, long: bool) fails { intl.Error } {
+    if minutes == 0 { return w.put("GMT")? }
+    intl.tz.write_gmt(mut w, minutes * 60, long)?
+}
+
+const LRM: str = "\u{200e}"
+
+/// Writes a locale's GMT format: its prefix and minus sign, with Hebrew's left-to-right marks.
+fn write_locale_offset(l: intl.datedata.Locale, off: i64, long: bool, mut w: intl.Writer) fails { intl.Error } {
+    let own = l.name(intl.datedata.COL_GMT)
+    let marked = own.ends_with(LRM)
+    w.put(if marked { own[..own.len() - 3] } else { own })?
+    // Hebrew isolates the offset: GMT\u{200e}+5\u{200e}, but GMT-5\u{200e}.
+    if marked && off >= 0 { w.put(LRM)? }
+    w.put(if off < 0 { l.name(intl.datedata.COL_GMT + 1) } else { "+" })?
+    intl.tz.write_offset(mut w, off, long)?
+    if marked { w.put(LRM)? }
+    if marked && off < 0 && long { w.put(LRM)? }
+}
+
+/// The name in a slot of a zone's row, or none.
+fn zone_slot(l: intl.datedata.Locale, row: u64, slot: u64) -> Option<[u8]> {
+    let .Some(t) = l.file.table(intl.datedata.ZONES) else { return .None }
+    if row >= t.rows { return .None }
+    intl.datedata.pattern(l.file, t.cell(row, slot))
+}
+
+fn write_slot(l: intl.datedata.Locale, za: intl.tz.At, long: bool, row: u64, slot: u64, mut w: intl.Writer) fails { intl.Error } {
+    if zone_slot(l, row, slot) is .Some(s) { return w.put(s)? }
+    if zone_slot(l, row, if slot >= 6 { slot - 2 } else { slot }) is .Some(s) { return w.put(s)? }
+    write_locale_offset(l, za.off, long, mut w)?
+}
+
+/// Writes a zone name in a date locale. Slots hold the short and long names of standard and
+/// daylight time, the generic pair, and the generic pair for the repeated hour.
+fn write_locale_zone(d: intl.data.Source, l: intl.datedata.Locale, kind: u32, za: intl.tz.At, mut w: intl.Writer) fails { intl.Error } {
+    if kind == 2 || kind == 3 { return write_locale_offset(l, za.off, kind == 3, mut w)? }
+    let long = kind == 1 || kind == 5
+    let summer: u64 = if za.dst { 1 } else { 0 }
+    let slot = if kind < 2 { kind.to_u64() * 2 + summer } else { kind.to_u64() + if za.overlap { 2 } else { 0 } }
+    // A historical period: its metazone's names, as the history picked them for this locale. A
+    // locale the history lacks keeps the zone's own current names.
+    if za.tuple != 0 {
+        let f = intl.tz.open(d)
+        if intl.tz.locale_index(f, l.file.tag()) is .Some(index) {
+            let element = if slot < 4 { slot / 2 } else { slot - 2 }
+            let (src, suffix) = intl.tz.locale_src(f, za.tuple, index, element)
+            match src {
+                .Slot { row, slot: own } => write_slot(l, za, long, row, own, mut w)?,
+                .Gmt => write_locale_offset(l, za.off, long, mut w)?,
+                .Name(id) => intl.tz.write_name(f, mut w, id, za.off)?,
+                .Own => write_own_zone(l, za, long, slot, mut w)?,
+            }
+            if suffix is .Some(id) { intl.tz.write_name(f, mut w, id, za.off)? }
+            return
+        }
+    }
+    write_own_zone(l, za, long, slot, mut w)?
+}
+
+fn write_own_zone(l: intl.datedata.Locale, za: intl.tz.At, long: bool, slot: u64, mut w: intl.Writer) fails { intl.Error } {
+    let .Some(row) = za.zone else { return write_locale_offset(l, za.off, long, mut w)? }
+    write_slot(l, za, long, row, slot, mut w)?
+}
+
+/// Copies `p` to `out` with digits in numbering system `nu`, and the Arabic decimal separator
+/// before fractional seconds in arab and arabext.
+fn transliterate(nu: [u8], p: intl.parts.Parts, mut out: intl.parts.Parts, src: intl.parts.From) {
+    let arabic = nu.eq("arab") || nu.eq("arabext")
+    let w = intl.Writer.new(intl.parts.MAX_TEXT)
+    for i in 0..p.len() {
+        let v = p.value(i)
+        let separator = arabic && p.items[i].ty == .Literal && i + 1 < p.len() && p.items[i + 1].ty == .FractionalSecond && (v.ends_with(".") || v.ends_with(","))
+        w.bytes.clear()
+        if (try intl.numdata.write_digits(mut w, nu, if separator { v[..v.len() - 1] } else { v })) is .Err(_) {
+            out.full = true
+            return
+        }
+        if separator { let _ = try w.put("\u{66b}") }
+        out.push_from(p.items[i].ty, w.text(), src)
+    }
+    if p.full { out.full = true }
+}

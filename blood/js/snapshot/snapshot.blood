@@ -375,8 +375,10 @@ pub fn read(mut vm: js.Vm, template: [u8], bytes: [u8]) fails { ReadError } {
     let top = r.word()?
     js.engine.reset(mut vm)
     read_scalars(mut vm, mut r)?
-    if vm.sp > vm.stack_len || vm.fp.to_u64() > vm.frames.len() { fail .OutOfMemory }
-    if vm.nh.to_u64() > vm.handlers.len() { fail .OutOfMemory }
+    if vm.sp > vm.stack_len || vm.fp > vm.frame_limit { fail .OutOfMemory }
+    if vm.nh > vm.handler_limit { fail .OutOfMemory }
+    let _ = vm.frame_fits()
+    let _ = vm.handlers_fit(0)
     for i in 0..vm.sp {
         let v = r.value()?
         vm.put(i, v)

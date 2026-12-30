@@ -51,10 +51,10 @@ priv fn data(mut vm: js.Vm, obj: js.Value, key: js.Value) -> Option<js.Value> {
     if p.flags != 0 { .None } else { .Some(p.value) }
 }
 
-@inline
+@inline(always)
 priv fn byte(vm: js.Vm, at: u32) -> u8 { vm.heap.bytes[at.to_u64()] }
 
-@inline
+@inline(always)
 priv fn half(vm: js.Vm, at: u32) -> u16 { std.bytes.load_u16_le(vm.heap.bytes, at.to_u64()) }
 
 /// A bounded expression of data loads, comparisons and tail calls. All temporaries stay private
@@ -77,7 +77,7 @@ priv fn predicate(mut vm: js.Vm, first: u32, captures: [js.Value], input: js.Val
         while pc < end && !called {
             let op = js.op_of(byte(vm, pc))
             let at = pc + 1
-            pc += op.size()
+            pc += js.size_of(byte(vm, pc))
             match op {
                 .GetLoc | .GetCap | .PushI8 | .PushConst => {
                     let v = js.UNDEFINED
@@ -171,7 +171,7 @@ pub struct Every { cell: u32, n: u32, code: u32, caps: [js.Value; 8] }
 /// the method's name, and `box` the fresh box of slot `slot`. `.None` leaves the closure
 /// instruction intact on a guard miss or short slice.
 pub fn prepare(mut vm: js.Vm, array: js.Value, key: js.Value, callback: js.Value, slot: u16, box: js.Value) -> Option<js.array_loop.Every> {
-    if !vm.dense_array(array) || (vm.fp + 4).to_u64() >= vm.frames.len() { return .None }
+    if !vm.dense_array(array) || vm.fp + 4 >= vm.frame_limit { return .None }
     let receiver = vm.obj(array)
     if receiver.count != 0 || receiver.proto != vm.realm.array { return .None }
     let .Some(i) = vm.find_own(receiver.proto, key.payload()) else { return .None }
@@ -243,7 +243,7 @@ priv fn decode_math(vm: js.Vm, code: u32) -> Option<Math> {
     .Some(Math { op, right: byte(vm, b + 4).to_i8().to_f64() })
 }
 
-@inline
+@inline(always)
 priv fn apply(m: Math, x: f64) -> js.Value {
     js.Value.number(if m.op == .Add { x + m.right } else { js.ops.numeric(m.op, x, m.right) })
 }
@@ -255,7 +255,7 @@ pub fn resume_loop(mut vm: js.Vm, target: u32, end: u32) {
     let frame = vm.frame()
     let c = vm.heap.code(frame.code)
     if c.source != 0 || c.code >= vm.pinned || vm.heap.inject != 0 || vm.realm.converted != 0 { return }
-    if (vm.fp + 2).to_u64() >= vm.frames.len() || frame.base + 128 >= vm.stack_len { return }
+    if vm.fp + 2 >= vm.frame_limit || frame.base + 128 >= vm.stack_len { return }
     let body = c.code + 16 + target
     if end - target < 8 || byte(vm, body) != js.Op.RegPair.byte() || byte(vm, body + 7) != js.Op.JumpFalse.byte() { return }
     let index = half(vm, body + 1)

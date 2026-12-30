@@ -1,0 +1,431 @@
+// `conform --replay` runs the operations that blood/tools/replay/record.zig wrote on standard
+// input, and compares each result with the Zig engine's: the state, the report, the fuel, the
+// heap's top, the collections and the hash of each snapshot. A cell that differs is reported once
+// and its later operations are skipped, so one run lists every seed that fails.
+namespace conform.replay
+
+/// The clocks and the seed the Zig cell had.
+layer Recorded(ms: f64, first: u64): cell.Host {
+    fn wall_ms() -> f64 { ms }
+    fn monotonic_ms() -> f64 { ms }
+    fn seed() -> u64 { first }
+}
+
+/// The transcript, read as the operations need it.
+struct Reader { input: std.bytes.Bytes, at: u64 = 0 }
+
+/// The offset of the next `n` bytes, or none at the end of the transcript.
+fn Reader.take(mut r: Reader, n: u64) -> Option<u64> needs { std.sys.Stdio } {
+    while r.input.len() - r.at < n {
+        if r.at > 1_048_576 {
+            r.input.consume(r.at)
+            r.at = 0
+        }
+        let .Ok(more) = try std.sys.Stdio.read_in(mut r.input) else { return .None }
+        if more == 0 { return .None }
+    }
+    let at = r.at
+    r.at += n
+    .Some(at)
+}
+
+fn Reader.byte(mut r: Reader) -> u8 needs { std.sys.Stdio } fails { Cut } {
+    let .Some(at) = r.take(1) else { fail .Cut }
+    r.input.view_of()[at]
+}
+
+fn Reader.word(mut r: Reader) -> u32 needs { std.sys.Stdio } fails { Cut } {
+    let .Some(at) = r.take(4) else { fail .Cut }
+    std.bytes.load_u32_le(r.input.view_of(), at)
+}
+
+fn Reader.long(mut r: Reader) -> u64 needs { std.sys.Stdio } fails { Cut } {
+    let .Some(at) = r.take(8) else { fail .Cut }
+    std.bytes.load_u64_le(r.input.view_of(), at)
+}
+
+fn Reader.text(mut r: Reader) -> Vec<u8> needs { std.sys.Stdio } fails { Cut } {
+    let n = r.word()?.to_u64()
+    let .Some(at) = r.take(n) else { fail .Cut }
+    r.input.view_of()[at..at + n].to_vec()
+}
+
+/// The transcript ends inside an operation.
+@derive(Copy, Show)
+enum Cut { Cut }
+
+/// What an operation left behind.
+@derive(Eq)
+struct After {
+    result: u8
+    fuel: u64
+    overdraft: u64
+    charged: u64
+    top: u32
+    collections: u32
+    inject: u64
+    random: u64
+    report: Vec<u8>
+}
+
+fn Reader.after(mut r: Reader) -> After needs { std.sys.Stdio } fails { Cut } {
+    After {
+        result: r.byte()?,
+        fuel: r.long()?,
+        overdraft: r.long()?,
+        charged: r.long()?,
+        top: r.word()?,
+        collections: r.word()?,
+        inject: r.long()?,
+        random: r.long()?,
+        report: r.text()?,
+    }
+}
+
+fn After.of(c: cell.Cell, result: u8, move report: Vec<u8>) -> After {
+    After {
+        result,
+        fuel: c.vm.fuel,
+        overdraft: c.vm.fuel_overdraft,
+        charged: c.vm.fuel_charged,
+        top: c.vm.heap.top,
+        collections: c.vm.collections,
+        inject: c.vm.heap.inject,
+        random: c.vm.random_state,
+        report,
+    }
+}
+
+fn After.line(a: After) -> str {
+    "result ${a.result} fuel ${a.fuel}+${a.overdraft} charged ${a.charged} top ${a.top} collections ${a.collections} inject ${a.inject} random ${a.random} report ${std.text.from_utf8_lossy(a.report)}"
+}
+
+struct Slot { id: u32, c: cell.Cell, source: Vec<u8> = [], ops: u64 = 0 }
+
+struct Replay {
+    slots: Vec<Slot> = []
+    /// The last snapshots and their hashes, for the thaws that name one.
+    recent: Vec<(u64, Vec<u8>)> = []
+    /// The oldest of them once there are eight.
+    next: u64 = 0
+    trees: cell.budget.Trees
+    ops: u64 = 0
+    cells: u64 = 0
+    /// Forged snapshots that both engines refused.
+    refused: u64 = 0
+    differ: u64 = 0
+    skipped: u64 = 0
+}
+
+/// Runs the transcript on standard input and returns the program's exit code.
+pub fn run(image: cell.Image) -> u8 needs { std.sys.Stdio } {
+    let r = Reader { input: std.bytes.Bytes.new() }
+    let p = Replay { trees: cell.budget.Trees.new() }
+    let whole = true
+    while true {
+        let .Some(at) = r.take(1) else { break }
+        let op = r.input.view_of()[at]
+        if (try p.step(image, mut r, op)) is .Err(_) {
+            whole = false
+            break
+        }
+    }
+    let end = if whole { "" } else { ", and the transcript is cut" }
+    std.sys.Stdio.eprintln("replay: ${p.ops} operations on ${p.cells} cells, ${p.refused} snapshots refused, ${p.differ} cells differ, ${p.skipped} operations skipped$end")
+    if whole && p.differ == 0 && p.cells > 0 { 0 } else { 1 }
+}
+
+fn Replay.find(p: Replay, id: u32) -> Option<u64> {
+    for i in 0..p.slots.len() { if p.slots[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// Reports a difference and drops the cell.
+fn Replay.differs(mut p: Replay, id: u32, what: str, want: str, got: str) needs { std.sys.Stdio } {
+    p.differ += 1
+    std.sys.Stdio.eprintln("cell $id differs at $what\n  zig   $want\n  blood $got")
+    if p.find(id) is .Some(i) {
+        std.sys.Stdio.eprintln("  after ${p.slots[i].ops} operations on:\n${std.text.from_utf8_lossy(p.slots[i].source)}")
+        p.drop(i)
+    }
+}
+
+fn Replay.drop(mut p: Replay, i: u64) {
+    let last = p.slots.len() - 1
+    p.slots.swap(i, last)
+    p.slots.truncate(last)
+}
+
+fn Replay.compare(mut p: Replay, id: u32, what: str, want: After, got: After) needs { std.sys.Stdio } {
+    if want != got { p.differs(id, what, want.line(), got.line()) }
+}
+
+fn Replay.step(mut p: Replay, image: cell.Image, mut r: Reader, op: u8) needs { std.sys.Stdio } fails { Cut } {
+    let id = r.word()?
+    p.ops += 1
+    match op {
+        1 | 2 => p.birth(image, mut r, id, op == 2)?,
+        8 => {
+            let top = r.word()?
+            let collections = r.word()?
+            let .Some(i) = p.find(id) else {
+                p.skipped += 1
+                return
+            }
+            js.gc.collect(mut p.slots[i].c.vm)
+            let got = (p.slots[i].c.vm.heap.top, p.slots[i].c.vm.collections)
+            if got != (top, collections) { p.differs(id, "a collection", "top $top collections $collections", "top ${got.0} collections ${got.1}") }
+        },
+        9 => {
+            if p.find(id) is .Some(i) { p.drop(i) }
+        },
+        _ => p.operate(image, mut r, id, op)?,
+    }
+}
+
+fn Reader.limits(mut r: Reader) -> cell.Limits needs { std.sys.Stdio } fails { Cut } {
+    cell.Limits { memory_bytes: r.long()?, max_checks: r.long()?, slice: r.long()?, seed: r.long()? }
+}
+
+/// The code of a refused thaw in record.zig.
+fn thaw_code(e: cell.ThawError) -> u8 {
+    match e {
+        .OutOfMemory => 12,
+        .InvalidSnapshot => 13,
+        .StaleSnapshot => 14,
+    }
+}
+
+fn error_code(e: cell.Error) -> u8 {
+    match e {
+        .UnknownCall => 10,
+        .NotPaused => 11,
+        .OutOfMemory => 12,
+    }
+}
+
+/// Opens or thaws a cell.
+fn Replay.birth(mut p: Replay, image: cell.Image, mut r: Reader, id: u32, thaws: bool) needs { std.sys.Stdio } fails { Cut } {
+    let limits = r.limits()?
+    let bytes: Vec<u8> = []
+    let known = true
+    if thaws {
+        let hash = r.long()?
+        bytes = r.text()?
+        if bytes.is_empty() {
+            known = false
+            for i in 0..p.recent.len() {
+                if p.recent[i].0 == hash {
+                    bytes = p.recent[i].1.clone()
+                    known = true
+                }
+            }
+        }
+    }
+    let result = r.byte()?
+    let random: u64 = 0
+    let origin: f64 = 0.0
+    if result == 0 {
+        random = r.long()?
+        origin = std.f64.from_bits(r.long()?)
+    }
+    let want: Option<After> = if result == 0 { .Some(r.after()?) } else { .None }
+    p.cells += 1
+    if !known {
+        p.skipped += 1
+        return
+    }
+    let code: u8 = 0
+    let born: Option<cell.Cell> = .None
+    provide { Recorded(origin, random) } {
+        if thaws {
+            match try cell.Cell.thaw(limits, image, bytes) {
+                .Ok(c) => { born = .Some(c) },
+                .Err(e) => { code = thaw_code(e) },
+            }
+        } else {
+            match try cell.Cell.open(limits, image) {
+                .Ok(c) => { born = .Some(c) },
+                .Err(e) => { code = error_code(e) },
+            }
+        }
+    }
+    if code != result {
+        p.differs(id, if thaws { "its thaw" } else { "its open" }, "result $result", "result $code")
+        return
+    }
+    let .Some(c) = born else {
+        p.refused += 1
+        return
+    }
+    let got = After.of(c, 0, [])
+    p.slots.push(Slot { id, c })
+    if want is .Some(w) { p.compare(id, if thaws { "its thaw" } else { "its open" }, w, got) }
+}
+
+/// What a driver set in the VM since the cell's last operation.
+struct Settings {
+    fuel: u64
+    overdraft: u64
+    slice: u64
+    inject: u64
+    odds: u32
+    left: u32
+    /// The words of mark stack, or all ones for the cell's own.
+    marks: u32
+    collect_after: u32
+    verify: bool
+    clock: f64
+    /// The roots of `plant`, when the driver changed one.
+    roots: Vec<u64>
+}
+
+fn Reader.settings(mut r: Reader) -> Settings needs { std.sys.Stdio } fails { Cut } {
+    let s = Settings {
+        fuel: r.long()?,
+        overdraft: r.long()?,
+        slice: r.long()?,
+        inject: r.long()?,
+        odds: r.word()?,
+        left: r.word()?,
+        marks: r.word()?,
+        collect_after: r.word()?,
+        verify: r.byte()? != 0,
+        clock: std.f64.from_bits(r.long()?),
+        roots: [],
+    }
+    if r.byte()? != 0 { for _ in 0..7 { s.roots.push(r.long()?) } }
+    s
+}
+
+fn Settings.apply(s: Settings, mut c: cell.Cell) {
+    c.run.slice = s.slice
+    c.vm.fuel = s.fuel
+    c.vm.fuel_overdraft = s.overdraft
+    c.vm.heap.inject = s.inject
+    c.vm.heap.inject_odds = s.odds
+    c.vm.heap.inject_left = s.left
+    c.vm.collect_after = s.collect_after
+    c.vm.verify_heap = s.verify
+    if s.marks != 0xFFFF_FFFF { c.vm.marks.truncate(js.gc.mark_words(c.vm.heap.len().to_u64(), s.marks)) }
+    if !s.roots.is_empty() { plant(mut c.vm, s.roots) }
+}
+
+/// An operation on a cell that is open.
+fn Replay.operate(mut p: Replay, image: cell.Image, mut r: Reader, id: u32, op: u8) needs { std.sys.Stdio } fails { Cut } {
+    let found = p.find(id)
+    // The settings are read even for a cell that is gone, since the operation follows them.
+    let settings = r.settings()?
+    let clock = settings.clock
+    if found is .Some(i) {
+        p.slots[i].ops += 1
+        settings.apply(mut p.slots[i].c)
+    }
+    match op {
+        3 => {
+            let language: cell.Language = if r.byte()? == 1 { .Ts } else { .Js }
+            let context = r.text()?
+            let source = r.text()?
+            let want = r.after()?
+            let .Some(i) = found else {
+                p.skipped += 1
+                return
+            }
+            let state = provide { Recorded(clock, 0) } { p.slots[i].c.start_with_language(image, context, source, language) }
+            p.slots[i].source = source
+            p.settled(i, "its start", want, state.byte())
+        },
+        4 => {
+            let want = r.after()?
+            let .Some(i) = found else {
+                p.skipped += 1
+                return
+            }
+            let ran = provide { Recorded(clock, 0) } { try p.slots[i].c.proceed() }
+            p.settled(i, "a proceed", want, code_of(ran))
+        },
+        5 => {
+            let call = r.word()?
+            let failed = r.byte()? != 0
+            let json = r.text()?
+            let want = r.after()?
+            let .Some(i) = found else {
+                p.skipped += 1
+                return
+            }
+            let ran = provide { Recorded(clock, 0) } { try p.slots[i].c.resolve(call, json, failed) }
+            p.settled(i, "the settlement of call $call", want, code_of(ran))
+        },
+        6 => {
+            let hash = r.long()?
+            let len = r.word()?
+            let want = r.after()?
+            let .Some(i) = found else {
+                p.skipped += 1
+                return
+            }
+            let bytes: Vec<u8> = []
+            if (try p.slots[i].c.snapshot(image, mut bytes)) is .Err(e) {
+                p.differs(id, "a snapshot", "$len bytes", "$e")
+                return
+            }
+            let got = js.wyhash.hash(bytes, 0)
+            if got != hash {
+                p.differs(id, "a snapshot", "$len bytes, hash $hash", "${bytes.len()} bytes, hash $got")
+                return
+            }
+            if p.recent.len() < 8 {
+                p.recent.push((hash, bytes))
+            } else {
+                p.recent[p.next] = (hash, bytes)
+                p.next = (p.next + 1) % 8
+            }
+            p.settled(i, "a snapshot", want, 0)
+        },
+        _ => {
+            assert op == 7
+            p.recycle(image, mut r, id)?
+        },
+    }
+}
+
+fn Replay.recycle(mut p: Replay, image: cell.Image, mut r: Reader, id: u32) needs { std.sys.Stdio } fails { Cut } {
+    let result = r.byte()?
+    if result != 0 {
+        p.differs(id, "a recycle", "result $result", "skipped")
+        return
+    }
+    let random = r.long()?
+    let origin = std.f64.from_bits(r.long()?)
+    let want = r.after()?
+    let .Some(i) = p.find(id) else {
+        p.skipped += 1
+        return
+    }
+    let done = provide { Recorded(origin, random) } { try p.slots[i].c.recycle(mut p.trees, image) }
+    p.settled(i, "a recycle", want, if done is .Err(e) { error_code(e) } else { 0 })
+}
+
+fn code_of(ran: Result<cell.State, cell.Error>) -> u8 {
+    match ran {
+        .Ok(state) => state.byte(),
+        .Err(e) => error_code(e),
+    }
+}
+
+/// Compares slot `i` with the record after an operation that ended with `result`.
+fn Replay.settled(mut p: Replay, i: u64, what: str, want: After, result: u8) needs { std.sys.Stdio } {
+    let report: Vec<u8> = if result >= 3 { [] } else { p.slots[i].c.report().to_vec() }
+    p.compare(p.slots[i].id, what, want, After.of(p.slots[i].c, result, report))
+}
+
+/// Sets the roots a driver changed behind the cell's back.
+fn plant(mut vm: js.Vm, words: Vec<u64>) {
+    vm.job_len = words[0].to_u32()
+    vm.jobs = words[1].to_u32()
+    vm.extra_roots[1] = js.Value { raw: words[2] }
+    vm.extra_roots[3] = js.Value { raw: words[3] }
+    vm.realm.js = words[4].to_u32()
+    vm.realm.array = words[5].to_u32()
+    vm.realm.primary = words[6].to_u32()
+}

@@ -14,7 +14,7 @@ namespace js.regexp
 @derive(Copy)
 struct Run { start: u32, last: u32, step: u32, delta: i32 }
 
-@inline
+@inline(always)
 fn unpack(word: u64) -> Run {
     let start = (word & 0x1F_FFFF).to_u32()
     let len = (word >> 21 & 0x7FF).to_u32()
@@ -24,7 +24,7 @@ fn unpack(word: u64) -> Run {
 }
 
 /// The member of `run` at `c` moved by the run's distance.
-@inline
+@inline(always)
 fn Run.map(run: Run, c: u32) -> u32 { (c.to_i64() + run.delta.to_i64()).to_u32() }
 
 /// The canonical form of `c`: the smallest code point of its case partition. The partitions are

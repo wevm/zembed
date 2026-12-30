@@ -26,11 +26,12 @@ fn Writer.name(mut w: Writer, mut t: std.Tape) {
     w.put(name)
 }
 
-const BINARY: [str; 18] = [
-    "+", "-", "*", "%", "**", "==", "!==", "<", ">=", "&", "<<", ">>>", "in", "instanceof", "&&", "||", "??", ",",
+const BINARY: [str; 19] = [
+    "/",    "+", "-", "*", "%", "**", "==", "!==", "<", ">=", "&", "<<", ">>>", "in", "instanceof", "&&", "||", "??", ",",
 ]
-const ASSIGN: [str; 8] = ["=", "+=", "-=", "**=", ">>=", "&&=", "||=", "??="]
-const ATOMS: [str; 10] = ["7", "300", "1.5", "2n", "'s'", "\"\"", "null", "true", "this", "`t`"]
+const ASSIGN: [str; 9] = ["=", "/=", "+=", "-=", "**=", ">>=", "&&=", "||=", "??="]
+// A bracket or quote in a regular expression misleads a scan that reads it as tokens.
+const ATOMS: [str; 12] = ["/[\\]})'`]/g", "/=}[(]/","7", "300", "1.5", "2n", "'s'", "\"\"", "null", "true", "this", "`t`"]
 
 fn Writer.expression(mut w: Writer, mut t: std.Tape) {
     w.depth += 1
@@ -56,7 +57,7 @@ fn Writer.expression(mut w: Writer, mut t: std.Tape) {
             let back = t.bool()
             if !back { w.put(if t.bool() { "++" } else { "--" }) }
             w.target(mut t)
-            if back { w.put(if t.bool() { "++" } else { "--" }) }
+            if back { w.put(["++", "--", "++ / 2", "-- /2/ 3"][t.pick(4)]) }
         },
         7 => {
             w.put(["!", "-", "+", "~", "typeof ", "void ", "delete this.x||"][t.pick(7)])
@@ -108,7 +109,9 @@ fn Writer.expression(mut w: Writer, mut t: std.Tape) {
         _ => {
             w.put("[")
             w.target(mut t)
-            w.put("=1,...")
+            w.put("=")
+            w.expression(mut t)
+            w.put(",...")
             w.target(mut t)
             w.put("]=")
             w.expression(mut t)
@@ -123,6 +126,7 @@ fn Writer.target(mut w: Writer, mut t: std.Tape) {
     let kind = if w.depth > 5 { 0 } else { t.pick(4) }
     w.name(mut t)
     match kind {
+        1 => w.put(".if"),
         2 => w.put(".p"),
         3 => {
             w.put("[")
@@ -276,7 +280,11 @@ fn Writer.declaration(mut w: Writer, mut t: std.Tape) {
     w.put(["let ", "const ", "var "][t.pick(3)])
     match kind {
         0 => w.put("[$a,...$b]"),
-        1 => w.put("{x:$a=1,...$b}"),
+        1 => {
+            w.put("{x:$a=")
+            w.expression(mut t)
+            w.put(",...$b}")
+        },
         _ => w.put(a),
     }
     w.put("=")
@@ -311,9 +319,16 @@ fn Writer.statement(mut w: Writer, mut t: std.Tape) {
         },
         6 => {
             let i = w.fresh()
-            w.put(if w.awaits && t.bool() { "for await(" } else { "for(" })
-            w.put(["const ", "let ", "var "][t.pick(3)])
-            w.put(if t.bool() { "[$i] of " } else { "$i of " })
+            let awaits = w.awaits && t.bool()
+            w.put(if awaits { "for await(" } else { "for(" })
+            // The engine takes no member after `for await(`.
+            if !awaits && t.pick(3) == 0 {
+                w.target(mut t)
+                w.put(" of ")
+            } else {
+                w.put(["const ", "let ", "var "][t.pick(3)])
+                w.put(if t.bool() { "[$i] of " } else { "$i of " })
+            }
             w.expression(mut t)
             w.put(")")
             w.loop(mut t)
@@ -326,9 +341,7 @@ fn Writer.statement(mut w: Writer, mut t: std.Tape) {
             w.loop(mut t)
         },
         8 | 9 => {
-            // The engine refuses a function whose deepest code is a function declaration in a
-            // `catch` block, as CORPUS records, so a call that is deeper stands first.
-            w.put("g0(1,2);try")
+            w.put("try")
             w.block(mut t)
             let kind = t.pick(3)
             if kind != 0 {
@@ -478,8 +491,8 @@ test "the cell law catches each kind of damage" {
     }
 }
 
-// Pieces of source without a number, a slash or a wide character.
-const PIECES: [str; 78] = [
+const PIECES: [str; 88] = [
+    "1", "08", "2n", ".5", "/", "/=", "//", "<!--", "\u{E9}", "\u{2028}",
     "(", ")", "[", "]", "{", "}", ";", ",", "...", "=>", "=", "?", ":", "?.", ".", "`", "$${", "'", "\"", "*", "**",
     "++", "+", "-", "!", "await ", "yield ", "async ", "function ", "class ", "extends ", "super", "this", "new ",
     "new.target", "let ", "const ", "var ", "for (", " of ", " in ", "using ", "static ", "get ", "set ", "#x", "@d ",

@@ -1,0 +1,93 @@
+// Checks the short copies and the integer strings of the heap against a list of bytes.
+namespace js.heap_tests
+
+/// `n` distinct bytes.
+priv fn ramp(n: u64) -> Vec<u8> {
+    let all: Vec<u8> = Vec.with_capacity(n)
+    for i in 0..n { all.push((i * 7 + 1).to_u8()) }
+    all
+}
+
+/// Copies a byte at a time through a second list, so an overlap cannot matter.
+priv fn copied(before: Vec<u8>, to: u64, from: u64, n: u64) -> Vec<u8> {
+    let all: Vec<u8> = []
+    all.push_bytes(before)
+    for i in 0..n { all[to + i] = before[from + i] }
+    all
+}
+
+test "copy_within equals a copy through a second list at every distance and length" {
+    for n in 0..41u64 {
+        for to in 0..49u64 {
+            for from in [0u64, 7, 24, 48] {
+                let bytes = ramp(96)
+                js.copy_within(mut bytes, to, from, n)
+                assert bytes == copied(ramp(96), to, from, n)
+            }
+        }
+    }
+}
+
+test "copy_in writes the text and no other byte" {
+    for n in 0..41u64 {
+        let bytes: Vec<u8> = Vec.filled(64, 0)
+        let text = ramp(n)
+        js.copy_in(mut bytes, 9, text)
+        for i in 0..64u64 { assert bytes[i] == if i >= 9 && i < 9 + n { text[i - 9] } else { 0 } }
+    }
+}
+
+/// The digits of `x`, one division at a time.
+priv fn digits(x: i64) -> Vec<u8> {
+    let back: Vec<u8> = []
+    let rest = x.abs().to_u64()
+    while true {
+        back.push('0' + (rest % 10).to_u8())
+        rest /= 10
+        if rest == 0 { break }
+    }
+    if x < 0 { back.push('-') }
+    back.reverse()
+    back
+}
+
+/// Whether the engine prints `x` and appends it to a string of `len` bytes as `digits` does. A
+/// `tight` heap ends right after the new cell.
+priv fn prints(x: i64, len: u64, tight: bool) -> bool {
+    let want = digits(x)
+    let buf: [u8; 24] = [0; 24]
+    let first = js.number.integer_text(x.to_f64(), mut buf)
+    if !buf[first..24].eq(want) { return false }
+    let h = js.Heap.new(256 << 10, 0)
+    let prefix = ramp(len)
+    let .Ok(s) = try h.latin1(prefix) else { return false }
+    if tight {
+        let size = (len + want.len() + 31) / 16 * 16
+        h.top = (h.bytes.len() - size).to_u32()
+        h.limit = h.bytes.len().to_u32()
+    }
+    let .Ok(at) = try h.append_integer(s, x.to_f64()) else { return false }
+    prefix.push_bytes(want)
+    if !h.narrow(at).eq(prefix) { return false }
+    // The padding of a cell is 0.
+    for i in at + 16 + prefix.len().to_u32()..h.top { if h.bytes[i.to_u64()] != 0 { return false } }
+    true
+}
+
+test "an integer prints as its digits, alone and after a string" {
+    let power: i64 = 1
+    for _ in 0..16 {
+        for x in [power - 1, power, power + 1] {
+            for len in [0u64, 3, 11, 12, 16, 40] {
+                assert prints(x, len, false)
+                assert prints(-x, len, true)
+                assert prints(x, len, true)
+            }
+        }
+        power *= 10
+    }
+    assert prints(1 << 53, 5, false)
+    verify.property(seed: 11, trials: 400) { mut t =>
+        prints(t.int_span(-(1 << 53), 1 << 53) >> t.pick(53).to_i64(), t.pick(40), t.bool())
+    }
+}

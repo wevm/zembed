@@ -1,0 +1,33 @@
+// Ports the memory services of src/cell/cell.zig at 6818f0cd: `mapRealm`, `populate` and
+// `release`.
+//
+// A cell reserves its heap as untouched pages. These functions decide when the system fills them:
+// a realm mapped copy-on-write from the program's file costs only the pages a cell reads or
+// writes, a commit replaces one page fault for each page by one call, and a release gives a
+// finished run's pages back. None changes what a cell computes, so a host that has none of them
+// runs the same cells with more faults.
+//
+// `Sys` lends C whole slices. C returns with every byte of them initialized and still owned by
+// the caller, so no caller needs `std.Unsafe`. Only a program or a test can `provide` it. A
+// library asks for these services through its own service, as `cell.Host` does.
+//
+// Differences from Zig. The image's offset in the file comes from the program's own ELF header,
+// which is in memory, where Zig reads `/proc/self/maps` once and keeps the answer. An allocator
+// returns no page-aligned slice, so the image and the memory only need to start at the same
+// offset in a page: C copies the bytes before the first page boundary and after the last one,
+// and maps the pages between.
+namespace pages
+
+pub extern service Sys {
+    /// Puts `image`, a constant of the running program, at the start of `memory` by mapping its
+    /// pages from the program's file. Returns 1, 0 when the caller must copy it instead, or -1
+    /// when the system has no memory left. For 0 the bytes of `memory` are unchanged or zero.
+    fn map(mut memory: [u8], image: [u8]) -> i32 = "zembed_pages_map"
+    /// Makes the pages of `bytes` resident in one call. The bytes keep their values.
+    fn commit(mut bytes: [u8]) = "zembed_pages_commit"
+    /// Gives the whole pages in `bytes` back to the system and returns 1, or 0 on a system
+    /// without the call. The pages hold zeros afterwards, or the image where `map` put it.
+    fn release(mut bytes: [u8]) -> i32 = "zembed_pages_release"
+    /// 1 on a system that has these services.
+    fn serves() -> i32 = "zembed_pages_serves"
+}

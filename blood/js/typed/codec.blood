@@ -189,7 +189,7 @@ struct Text { base: u64, len: u32, wide: bool }
 
 priv fn text_at(h: js.Heap, s: u32) -> Text { Text { base: s.to_u64() + 16, len: h.str_len(s), wide: h.is_wide(s) } }
 
-@inline
+@inline(always)
 priv fn unit_of(h: js.Heap, t: Text, i: u32) -> u16 {
     if t.wide { return std.bytes.load_u16_le(h.bytes, t.base + i.to_u64() * 2) }
     h.bytes[t.base + i.to_u64()].to_u16()
@@ -200,7 +200,7 @@ priv fn unit_of(h: js.Heap, t: Text, i: u32) -> u16 {
 struct Progress { read: u32, written: u32 }
 
 /// The value of base64 digit `c`, or 255.
-@inline
+@inline(always)
 priv fn base64_value(c: u16, url: bool) -> u32 {
     if c >= 'A' && c <= 'Z' { return (c - 'A').to_u32() }
     if c >= 'a' && c <= 'z' { return (c - 'a').to_u32() + 26 }
@@ -312,7 +312,7 @@ priv fn from_base64(
 }
 
 /// The value of hex digit `c`, or 255.
-@inline
+@inline(always)
 priv fn nibble(c: u16) -> u8 {
     if c >= '0' && c <= '9' { return (c - '0').to_u8() }
     if c >= 'a' && c <= 'f' { return (c - 'a').to_u8() + 10 }
