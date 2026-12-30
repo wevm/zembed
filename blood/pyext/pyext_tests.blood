@@ -39,3 +39,10 @@ test "an abort unwinds C alone, at any depth" {
     let source = "import _capi_test as t\nfor f in (t.c_abort, lambda: t.call_with(lambda x: t.c_abort(), 1)):\n    try:\n        f()\n    except SystemError as e:\n        print('SystemError')\nprint(t.version())\n"
     assert provide { Shim } { printed(source) } == (b"SystemError\nSystemError\ncapi-test 1\n".to_vec(), 0)
 }
+
+test "a second machine in the process gets its own types" {
+    let source = "import _capi_test as t\nprint(t.CAPSULE is t.CAPSULE, t.Described.__name__, t.add(1, 1))\n"
+    for _ in 0..2 {
+        assert provide { Shim } { printed(source) } == (b"True Described 2\n".to_vec(), 0)
+    }
+}

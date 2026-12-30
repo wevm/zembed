@@ -804,7 +804,8 @@ PyObject *PyImport_ImportModule(const char *n) {
 /* Gives a C type its guest class. The slots stay unported in this slice, so an instance holds none of
    its C struct and only the class's identity, name and bases cross. */
 int PyType_Ready(PyTypeObject *t) {
-    if (t->tp_flags & Py_TPFLAGS_READY) return 0;
+    /* The flag may come from an earlier machine, whose classes are gone. */
+    if (ours(t) ? t->tp_flags & Py_TPFLAGS_READY : static_handle(t)) return 0;
     if (!t->tp_base) t->tp_base = &PyBaseObject_Type;
     const char *dot = strrchr(t->tp_name, '.');
     PyObject *name = PyUnicode_FromString(dot ? dot + 1 : t->tp_name), *dict = PyDict_New();
