@@ -446,12 +446,20 @@ fn sliceStr(vm: *Vm, o: Value, s: u32) Err!Value {
     }
     var b = text.Buf.init(vm);
     defer b.deinit();
-    const ascii = bytes.len == n;
+    if (bytes.len == n) {
+        for (0..r.len) |j| try b.byte(bytes[@intCast(r.start + @as(i64, @intCast(j)) * r.step)]);
+        return b.toStr();
+    }
+    // The walk steps from character to character, so it passes over the text once.
+    try vm.chargePass(bytes.len);
+    var at = text.offsetIn(bytes, @intCast(r.start));
     for (0..r.len) |j| {
-        const ci: usize = @intCast(r.start + @as(i64, @intCast(j)) * r.step);
-        const bytes_now = text.slice(vm, o);
-        const at = if (ascii) ci else text.offsetIn(bytes_now, @intCast(ci));
-        try b.add(bytes_now[at .. at + text.cpLen(bytes_now[at])]);
+        try b.add(bytes[at..][0..text.cpLen(bytes[at])]);
+        if (j + 1 == r.len) break;
+        // Another character follows, so the step is shorter than the text.
+        for (0..@as(u32, @intCast(@abs(r.step)))) |_| {
+            if (r.step > 0) at += text.cpLen(bytes[at]) else at = text.before(bytes, at);
+        }
     }
     return b.toStr();
 }

@@ -475,6 +475,11 @@ pub const Roots = struct {
 pub const Result = struct { status: u8, limited: ?Limit = null };
 pub const Limit = enum { fuel, memory };
 
+/// The bytes a native passes over for one unit of fuel, and the most that it passes over for
+/// its instruction alone.
+const pass_unit = 256;
+pub const free_pass = 4096;
+
 /// The host's file system, as a runtime volume answers it. Paths are absolute.
 pub const Files = struct {
     context: *anyopaque,
@@ -907,6 +912,31 @@ pub const Vm = struct {
             return error.Limit;
         }
         vm.fuel -= amount;
+    }
+
+    /// Charges a native's pass over `len` bytes or values that allocates none of them. A short
+    /// pass costs nothing more than its instruction.
+    pub fn chargePass(vm: *Vm, len: usize) Err!void {
+        if (len < free_pass) return;
+        try vm.charge(len / pass_unit);
+    }
+
+    /// Charges a native's pass over `count` values, as `chargePass` charges bytes.
+    pub fn chargeItems(vm: *Vm, count: usize) Err!void {
+        return vm.chargePass(count * @sizeOf(Value));
+    }
+
+    /// Charges the values a native's loop passed before `i`, once for each 1,024 of them.
+    pub inline fn chargeStep(vm: *Vm, i: usize) Err!void {
+        if (i % 1024 == 1023) try vm.chargeItems(1024);
+    }
+
+    /// Charges the bytes an instruction allocated since the heap ended at `from`, which some
+    /// native had to write. A collection inside the instruction runs it again from its start.
+    fn chargeGrowth(vm: *Vm, from: u32) void {
+        const grown = vm.heap.top -| from;
+        if (grown < free_pass) return;
+        vm.fuel -|= grown / pass_unit;
     }
 
     /// Enters a container that a native comparison or hash recurses into, and charges for it,
