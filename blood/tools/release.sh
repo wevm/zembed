@@ -49,7 +49,7 @@ mkdir "$work/objects"
 
 # A library runs on every processor of its architecture, as the Zig one does.
 export BLOOD_CPU=generic
-set -- -std=c23 -O2 -ffunction-sections -fdata-sections -Wall -I"$root/include"
+set -- -std=gnu23 -O2 -ffunction-sections -fdata-sections -Wall -I"$root/include"
 [ "$sqlite" = 0 ] || set -- "$@" -DZEMBED_SQLITE
 headers=$(zig env | sed -n 's/^ *\.lib_dir = "\(.*\)",$/\1/p')/libc/include
 
@@ -57,28 +57,26 @@ if [ $format = elf ]; then
   (cd "$root/blood" && blood build capi --release --emit staticlib --rt-prefix zembed --target "$target" -o "$work/blood.a")
   zig cc -target "$triple" -mcpu=baseline -fPIC -fno-sanitize=all "$@" -c "$root/blood/capi/abi.c" -o "$work/objects/abi.o"
 else
-  # The wrapper changes the versions of the Apple targets, which Blood's cache does not see. `--lto`
-  # would leave bitcode of LLVM 22 in the library, which Apple's linker does not read.
-  [ $format = coff ] || export ZEMBED_TRIPLE=$triple BLOOD_CACHE_DIR="$work/cache"
-  export BLOOD_CC="$tools/link/clang" ZEMBED_ARCHIVE="$work/blood.a"
+  # `--lto` would leave bitcode of LLVM 22 in a library for Apple systems, whose linker does not
+  # read it.
   log=$work/log
-  case $target in
-  ios-*)
-    # Blood links iOS with a static library alone, through a Mac's `ld`. The objects are complete
-    # before that link, so the wrapper keeps them. The SDK it asks for supplies no file.
-    export ZEMBED_OBJECTS="$work/ios" BLOOD_IOS_SDK="$work/sdk" BLOOD_IOS_SIMULATOR_SDK="$work/sdk"
-    mkdir -p "$work/ios" "$work/sdk/usr/include"
+  export BLOOD_CC="$tools/link/clang"
+  if [ $format = coff ]; then
+    (cd "$root/blood" && blood build capi --release --lto off --emit cdylib --rt-prefix zembed --target "$target" -o "$work/blood.a")
+  else
+    # Blood links for Apple systems with the programs of a Mac, and the iOS SDK it asks for
+    # supplies no file. Each object is complete before that link, so the wrapper keeps them. It also
+    # changes the versions of the target, which Blood's cache does not see.
+    export ZEMBED_OBJECTS="$work/apple" ZEMBED_TRIPLE="$triple" BLOOD_CACHE_DIR="$work/cache"
+    export BLOOD_IOS_SDK="$work/sdk" BLOOD_IOS_SIMULATOR_SDK="$work/sdk"
+    mkdir -p "$work/apple" "$work/sdk/usr/include"
+    # An iOS app links static libraries alone, which Blood refuses to build for an Intel Mac.
+    case $target in ios-*) emit=staticlib ;; *) emit=cdylib ;; esac
     echo '{"CanonicalName":"iphoneos17.4","Version":"17.4","MaximumDeploymentTarget":"17.4.99"}' >"$work/sdk/SDKSettings.json"
-    (cd "$root/blood" && blood build capi --release --lto off --emit staticlib --rt-prefix zembed --target "$target" -o "$work/linked.a") >"$log" 2>&1 ||
-      grep -q 'prelink' "$log" || { cat "$log" >&2; exit 1; }
-    "$ar" rcsD "$work/blood.a" "$work"/ios/*
-    ;;
-  *)
-    # Off a Mac, the build ends in a `codesign` that fails, after the objects are in the archive.
-    (cd "$root/blood" && blood build capi --release --lto off --emit cdylib --rt-prefix zembed --target "$target" -o "$work/linked") >"$log" 2>&1 ||
-      { [ $format = macho ] && [ -s "$work/blood.a" ] && grep -q codesign "$log"; } || { cat "$log" >&2; exit 1; }
-    ;;
-  esac
+    (cd "$root/blood" && blood build capi --release --lto off --emit $emit --rt-prefix zembed --target "$target" -o "$work/linked") >"$log" 2>&1 ||
+      grep -Eq 'native link failed|codesign' "$log" || { cat "$log" >&2; exit 1; }
+    "$ar" rcsD "$work/blood.a" "$work"/apple/*
+  fi
   # Blood renames its runtime for `--rt-prefix` in the link that the archive replaces.
   set -- "$@" -Dzembed_last_trap_code=blood_last_trap_code -Dzembed_last_trap_msg=blood_last_trap_msg
   if [ $format = coff ]; then
@@ -105,6 +103,12 @@ grep -ohE '\bzembed_[a-z_]+\(' "$root/include/zembed.h" | sed "s/^/$prefix/; s/(
 "$nm" --defined-only --extern-only --just-symbol-name "$work"/objects/* 2>/dev/null |
   sed '/:$/d; /^$/d' | sort -u >"$work/defined"
 [ -z "$(comm -13 "$work/defined" "$work/kept")" ] || { echo "release: the library lacks a symbol of zembed.h" >&2; exit 1; }
+"$nm" --undefined-only --just-symbol-name "$work"/objects/* 2>/dev/null | sed '/:$/d; /^$/d' | sort -u >"$work/undefined"
+if comm -23 "$work/undefined" "$work/defined" | grep -E '^_*(\.|blood[$_]|qconst|zbs?_|zembed)' | grep -vE '^blood_(rt_scope_unwind|restore_abnormal_exit(_async)?)$' >"$work/missing"; then
+  echo "release: the library lacks symbols of its own:" >&2
+  head "$work/missing" >&2
+  exit 1
+fi
 comm -23 "$work/defined" "$work/kept" | sed 's/.*/& zembedcore.&/' >"$work/names"
 set -- --strip-debug
 if [ $format = coff ]; then

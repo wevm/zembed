@@ -497,8 +497,12 @@ These bugs are open on 0.0.26, and most pass `blood check`. Write the safe form 
 
 ### Blood targets
 
-- **`--emit staticlib` covers Linux and arm64 Apple only** (TGT). #354 tracks Windows and Intel Macs, and #4565 tracks wasm.
-- **Archive the final link for the rest.** `blood/tools/link/` stands in for the linker of `--emit cdylib` and writes the objects to an archive. **Probed:** it produced archives for `windows-x64`, `windows-arm64`, `macos-x64` and `wasm32`, and a C program linked the wasm one and ran in Node. No Windows or Mac host has run one yet. Off a Mac, `macos-x64` needs `ZEMBED_ARCHIVE`, since Blood then calls `codesign`.
+- **`blood/tools/release.sh TARGET OUT` builds the core library of each target**: the six Rust targets, the four Swift ones, both musl ones and the npm module. `--emit staticlib` covers Linux alone here: it refuses Windows and Intel Macs, and runs a Mac's `/usr/bin/ld` for the rest (TGT, #354, #4565).
+- **Archive the final link for the rest.** `blood/tools/link/clang` stands in for the compiler of `--emit cdylib` and writes the objects to an archive. release.sh then renames each symbol that `include/zembed.h` lacks, since `--rt-prefix` acts on the link that the archive replaces.
+- **Remove `.drectve` from Blood's COFF objects.** It exports each `@export` by its old name and asks for the shared C library, which a program with a static one must not link.
+- **Build Apple objects with `--lto off`.** `--release` leaves LLVM 22 bitcode in them, which Apple's linker does not read.
+- **Blood calls `os_sync_wait_on_address`, new in macOS 14.4 and iOS 17.4.** `blood/capi/wait.c` supplies it, so the libraries keep the minimum versions of the Zig ones.
+- **Set `BLOOD_CPU=generic` in a release.** The default is `x86-64-v3` or `armv8.2-a`, which an older processor stops on.
 - **Set `--rt-prefix zembed`.** Two Blood static libraries in one program otherwise share symbols (G:ffi).
 - **Call `__wasm_call_ctors()` once** before any other export of a wasm module (G:ffi).
 
