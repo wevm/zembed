@@ -8749,3 +8749,22 @@ test "py: an empty bytes repeated takes no time for its count" {
         \\print(b"" * n, bytearray() * n, "" * n, () * n, [] * n, b"ab" * 0, bytearray(b"ab") * 2)
     , 0, "b'' bytearray(b'')  () [] b'' bytearray(b'abab')\n", "");
 }
+
+test "py: int reads long digits in linear time or charges for them" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    const view = try box.scope(.{ .limits = .{ .fuel = 1 << 24 } });
+    // CPython 3.13 printed this. A digit of base 32 or 8 crosses limbs.
+    try expectPython(view.py,
+        \\s = "f1_e0" + "9a" * 1000000
+        \\print(hex(int(s, 16)) == "0x" + s.replace("_", ""))
+        \\print(int("vutsr0123456789", 32), int("-0o7654321076543210765432107", 0), int("1" * 70, 2))
+        \\print(int("z" * 1000, 36) == 36 ** 1000 - 1)
+    , 0,
+        \\True
+        \\37739618817081529801993 -37007935826994711114823 1180591620717411303423
+        \\True
+        \\
+    , "");
+    try expectError(error.Limit, view.py.exec("int('1' * 2000000, 36)", .{}));
+}

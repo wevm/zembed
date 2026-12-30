@@ -697,6 +697,14 @@ pub fn parseInt(vm: *Vm, s0: []const u8, base0: u32) Err!?Value {
     // Accumulate into a cell sized for the digits: each digit adds at most 6 bits.
     const limbs = digits * 6 / 64 + 2;
     const off = try newMag(vm, limbs, negative);
+    const filled = @as(u64, digits) * std.math.log2_int_ceil(u32, base) / big.limb_bits;
+    if (std.math.isPowerOfTwo(base)) {
+        try chargeLinear(vm, filled);
+        packDigits(vm.heap.limbs(off), s, std.math.log2_int(u32, base));
+        return finish(vm, off);
+    }
+    // Each chunk below folds into every limb so far, so the work grows with the square.
+    try chargeLimbs(vm, filled * filled / 2);
     const l = vm.heap.limbs(off);
     @memset(l, 0);
     var used: usize = 1;
@@ -716,6 +724,25 @@ pub fn parseInt(vm: *Vm, s0: []const u8, base0: u32) Err!?Value {
     }
     _ = foldChunk(l, used, scale, chunk);
     return finish(vm, off);
+}
+
+/// Writes checked digits of `bits` bits each into `l`, from the last digit up.
+fn packDigits(l: []u64, s: []const u8, bits: u6) void {
+    assert(bits >= 1);
+    assert(bits <= 5);
+    @memset(l, 0);
+    var at: usize = 0;
+    var i = s.len;
+    while (i > 0) {
+        i -= 1;
+        if (s[i] == '_') continue;
+        const d: u64 = std.fmt.charToDigit(s[i], 36) catch unreachable;
+        const low: u6 = @intCast(at % 64);
+        l[at / 64] |= d << low;
+        // A digit that crosses a limb leaves its high bits in the next one.
+        if (@as(u32, low) + bits > 64) l[at / 64 + 1] |= d >> @intCast(64 - @as(u32, low));
+        at += bits;
+    }
 }
 
 /// l = l * scale + chunk over the `used` low limbs. Returns the new count of used limbs.
