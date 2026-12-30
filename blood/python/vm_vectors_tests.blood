@@ -1,10 +1,10 @@
 // What the Zig engine of src/python answers for the programs in blood/tools/pyprobe/programs: the
 // output, the fuel each used, the heap's top, the collections and a hash of the heap.
 //
-// Recorded by blood/tools/pyprobe/record.py at 540b43a6. Do not edit.
+// Recorded by blood/tools/pyprobe/record.py at 7ce9d207. Do not edit.
 namespace python.vm_vectors_tests
 
-@derive(Copy)
+@derive(Copy, Eq, Show)
 pub struct Run { memory: u32, status: u32, fuel: u64, top: u32, collections: u32, heap: u64 }
 
 pub struct Vector { name: str, source: [u8], stdout: [u8], stderr: [u8], runs: [Run; 2] }
