@@ -1407,7 +1407,7 @@ fn bytesHex(vm: *Vm, a: Args) Err!Value {
     }
     var b = text.Buf.init(vm);
     defer b.deinit();
-    for (seq.bytesOf(vm, a.at(0))) |c| try b.print("{x:0>2}", .{c});
+    for (seq.bytesOf(vm, a.at(0))) |c| try b.add(&std.fmt.hex(c));
     return b.toStr();
 }
 

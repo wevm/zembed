@@ -9092,3 +9092,20 @@ test "py: byteswap refuses bytes that are no whole number of items" {
     , 0, "bytes length not a multiple of item size\n" ++ "bytes length not a multiple of item size\n" ++
         "bytes length not a multiple of item size\n" ++ "0706050403020100\n[256, 1]\n", "");
 }
+
+test "py: a slice with a step passes over text once" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // CPython 3.13 printed this. A walk from the start for each character would take hours.
+    try expectPython(box.py,
+        \\s = "aé€😀" * 250000
+        \\print(s[::-1][:5], len(s[::-1]), s[::-1][::-1] == s, s[::3][:5], len(s[1::3]))
+        \\print("aé€😀x"[::-2], "aé€😀x"[-2:0:-1], "aé€😀x"[3:0:-2], "aé€😀x"[1::4], "é"[::-1], "éa"[5::-3])
+        \\print("aé€"[::2 ** 62], "aé€"[::-2 ** 63], "abcdef"[::-2], b"abc"[::-1], bytes(range(250, 256)).hex())
+    , 0,
+        \\😀€éa😀 1000000 True a😀€éa 333333
+        \\x€a 😀€é 😀é é é a
+        \\a € fdb b'cba' fafbfcfdfeff
+        \\
+    , "");
+}
