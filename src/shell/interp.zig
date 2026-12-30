@@ -6402,7 +6402,9 @@ pub const Shell = struct {
         } });
         if (!sh.env.options.errtrace) sh.env.traps[trap_err] = null;
         if (!keep_return) sh.env.traps[trap_return] = null;
+        // The call's frame frees them from here on, also when its body finds no room.
         sh.env.positional = positional;
+        positional = .empty;
         if (merge) sh.env.vars.mergeTemp();
         sh.env.vars.enter();
         sh.loops = 0;
