@@ -1,0 +1,666 @@
+// Ports src/shell/interp.zig 1330-2010 at 6818f0cd: how a name reads and takes a value. It covers
+// references, the variables the shell computes, attributes and `${x@A}`.
+namespace shell
+
+const MAX_REFS: u64 = 16
+/// bash gives up on a chain of references past this depth.
+const MAX_NAMEREF_DEPTH: u64 = 8
+const NS_PER_S: i64 = 1_000_000_000
+
+/// What joins a `*` list when IFS is empty. Lists with `Space` or `Nothing` do not split then.
+@derive(Copy, Eq)
+pub enum EmptyJoin { Ifs, Space, Nothing }
+
+/// What a parameter expands to.
+pub struct Val {
+    list: Vec<Vec<u8>> = []
+    set: bool = false
+    /// `@` or `*` of an array or of the arguments.
+    array: bool = false
+    star: bool = false
+    empty_join: EmptyJoin = .Ifs
+}
+
+@inline
+pub fn one(move text: Vec<u8>) -> Val { Val { list: [text], set: true } }
+pub fn one_number(n: i64) -> Val { one(number(n)) }
+
+/// Where a name leads through references: a variable, or an element of one.
+pub struct Ref { name: Vec<u8>, key: Option<Vec<u8>> = Option.None, circular: bool = false, deep: bool = false }
+
+/// The value of a scalar or of element 0, as `$name` has it.
+pub fn Shell.scalar(sh: Shell, name: [u8]) -> Option<[u8]> from { sh } {
+    let .Some(i) = sh.env.vars.find(name) else { return .None }
+    let v = sh.env.vars.at(i)
+    if v.attrs.unset { return .None }
+    match v.kind {
+        .Scalar => .Some(v.text[..])
+        .Indexed => if v.items.is_empty() || v.items[0].key != 0 { .None } else { .Some(v.items[0].value[..]) }
+        .Assoc => .None
+    }
+}
+
+/// A copy of the scalar, or `fallback`.
+pub fn Shell.scalar_or(sh: Shell, name: [u8], fallback: [u8]) -> Vec<u8> {
+    match sh.scalar(name) { .Some(s) => s.to_vec(), .None => fallback.to_vec() }
+}
+
+priv fn Shell.bad_ref(mut sh: Shell, r: Ref, name: [u8]) needs { files.Host } {
+    if r.deep { return sh.report(["warning: ", name, ": maximum nameref depth (8) exceeded"]) }
+    sh.report(["warning: ", name, ": circular name reference"])
+}
+
+/// Follows the references of `name`.
+pub fn Shell.resolve_ref(sh: Shell, name: [u8]) -> Ref {
+    let n = name.to_vec()
+    let seen: Vec<Vec<u8>> = []
+    for k in 0..MAX_REFS {
+        let .Some(i) = sh.env.vars.find(n) else { return Ref { name: n } }
+        let v = sh.env.vars.at(i)
+        if !v.attrs.nameref || !(v.kind is .Scalar) || v.attrs.unset { return Ref { name: n } }
+        if k >= MAX_NAMEREF_DEPTH { return Ref { name: n, deep: true } }
+        let next = v.text.clone()
+        if next.is_empty() { return Ref { name: n } }
+        seen.push(n.clone())
+        for old in seen { if old[..] == next[..] { return Ref { name: n, circular: true } } }
+        if index_of(next, '[') is .Some(open) && open > 0 && next[next.len() - 1] == ']' {
+            return Ref { name: next[..open].to_vec(), key: .Some(next[open + 1..next.len() - 1].to_vec()) }
+        }
+        n = next
+    }
+    Ref { name: n, circular: true }
+}
+
+/// The name a reference leads to.
+pub fn Shell.target(sh: Shell, name: [u8]) -> Vec<u8> { sh.resolve_ref(name).name }
+
+/// Whether `name` holds an associative array.
+pub fn Shell.is_assoc(sh: Shell, name: [u8]) -> bool {
+    match sh.env.vars.find(name) {
+        .None => false
+        .Some(i) => {
+            let v = sh.env.vars.at(i)
+            if !v.attrs.nameref { return v.kind is .Assoc }
+            sh.env.vars.find(sh.target(name)) is .Some(k) && sh.env.vars.at(k).kind is .Assoc
+        }
+    }
+}
+
+/// The key a subscript spells. Only an associative array expands it here.
+pub fn Shell.subscript_key(mut sh: Shell, name: [u8], raw: [u8]) -> Vec<u8> needs { files.Host } fails { Error } {
+    if !has_any(raw, "'\"$`\\") || !sh.is_assoc(name) { return raw.to_vec() }
+    sh.runtime_string(raw, .Text)?
+}
+
+/// The characters that split words.
+pub fn Shell.ifs(sh: Shell) -> [u8] from { sh } {
+    if sh.split_ifs is .Some(v) { return v[..] }
+    let .Some(i) = sh.env.vars.find("IFS") else { return " \t\n" }
+    let v = sh.env.vars.at(i)
+    if v.attrs.unset || !(v.kind is .Scalar) { " \t\n" } else { v.text[..] }
+}
+
+/// What joins `$*`: the first character of IFS.
+pub fn Shell.ifs_join(sh: Shell) -> [u8] from { sh } {
+    let .Some(i) = sh.env.vars.find("IFS") else { return " " }
+    let v = sh.env.vars.at(i)
+    if v.attrs.unset || !(v.kind is .Scalar) { return " " }
+    if v.text.is_empty() { "" } else { v.text[..char_len(v.text, 0)] }
+}
+
+/// The value of `$-`.
+pub fn Shell.flags(sh: Shell) -> Vec<u8> {
+    let o = sh.env.options
+    let on = [
+        o.allexport, o.notify, o.errexit, o.noglob, o.hashall, o.interactive, o.keyword, o.monitor, o.noexec, o.privileged
+        o.restricted, o.onecmd, o.nounset, o.verbose, o.xtrace, o.braceexpand, o.noclobber, o.errtrace, o.histexpand
+        o.physical, o.functrace
+    ]
+    let letters: [u8] = "abefhikmnprtuvxBCEHPT"
+    let out: Vec<u8> = []
+    for i in 0..letters.len() { if on[i] { out.push(letters[i]) } }
+    if sh.env.mode_c { out.push('c') } else if !sh.env.script { out.push('s') }
+    out
+}
+
+/// The values of a variable's elements.
+priv fn elements(v: Var) -> Vec<Vec<u8>> {
+    let list: Vec<Vec<u8>> = []
+    match v.kind {
+        .Scalar => { if !v.attrs.unset { list.push(v.text.clone()) } }
+        .Indexed => { for e in v.items { list.push(e.value.clone()) } }
+        .Assoc => { for p in v.pairs { list.push(p.value.clone()) } }
+    }
+    list
+}
+
+@inline
+pub fn is_all(key: [u8]) -> bool { key.len() == 1 && (key[0] == '@' || key[0] == '*') }
+
+/// The number a plain scalar holds, for arithmetic that needs no expansion.
+pub fn Shell.plain_number(sh: Shell, name: [u8]) -> Option<i64> {
+    if is_upper(name[0]) { return .None }
+    let v = sh.env.vars.at(sh.env.vars.find(name)?)
+    if v.attrs.nameref || v.attrs.unset || !(v.kind is .Scalar) { return .None }
+    arith_literal(v.text)
+}
+
+/// The value of `name`, or of its element `key`.
+pub fn Shell.lookup_var(mut sh: Shell, name: [u8], key: Option<Vec<u8>>) -> Val needs { files.Host } fails { Error } {
+    let r = sh.resolve_ref(name)
+    if r.circular || r.deep {
+        sh.bad_ref(r, name)
+        return Val {}
+    }
+    let k: Option<Vec<u8>> = if key is .Some(given) { .Some(given.clone()) } else { r.key.clone() }
+    if sh.dynamic(r.name, k)? is .Some(v) { return v }
+    if key is .None && r.key is .Some(inner) {
+        let at = sh.subscript_key(r.name, inner)?
+        return sh.lookup_plain(r.name, .Some(at))?
+    }
+    if r.key is .Some(_) {
+        let all = key is .Some(g) && is_all(g)
+        return Val { array: all, star: all && key is .Some(g) && g[0] == '*' }
+    }
+    sh.lookup_plain(r.name, key)?
+}
+
+/// The value of a name without references to follow.
+priv fn Shell.lookup_plain(mut sh: Shell, name: [u8], key: Option<Vec<u8>>) -> Val needs { files.Host } fails { Error } {
+    let all = key is .Some(g) && is_all(g)
+    let star = all && key is .Some(g) && g[0] == '*'
+    let .Some(i) = sh.env.vars.find(name) else { return Val { array: all, star } }
+    if all { return Val { list: elements(sh.env.vars.at(i)), set: true, array: true, star } }
+    let kind = sh.env.vars.at(i).kind
+    let unset = sh.env.vars.at(i).attrs.unset
+    if unset && kind is .Scalar { return Val {} }
+    match kind {
+        .Scalar => {
+            let text = sh.env.vars.at(i).text.clone()
+            if key is .Some(k) { if sh.arith(k)? != 0 { return Val {} } }
+            one(text)
+        }
+        .Indexed => {
+            let at: i64 = if key is .Some(k) { sh.subscript_index(k)? } else { 0 }
+            let .Some(again) = sh.env.vars.find(name) else { return Val {} }
+            let items = sh.env.vars.at(again).items[..]
+            if at < 0 && !items.is_empty() { at += items[items.len() - 1].key + 1 }
+            let slot = element_slot(items, at)
+            if slot.found { one(items[slot.at].value.clone()) } else { Val {} }
+        }
+        .Assoc => {
+            let pairs = sh.env.vars.at(i).pairs[..]
+            let k: [u8] = if key is .Some(g) { g[..] } else { "0" }
+            match pair_index(pairs, k) { .Some(at) => one(pairs[at].value.clone()), .None => Val {} }
+        }
+    }
+}
+
+priv fn Shell.alias_values(sh: Shell, key: Option<Vec<u8>>) -> Val {
+    let k: [u8] = if key is .Some(g) { g[..] } else { "0" }
+    if !is_all(k) {
+        return match sh.env.aliases.get(k) { .Some(v) => one(v.to_owned()), .None => Val {} }
+    }
+    let list: Vec<Vec<u8>> = []
+    for i in 0..sh.env.aliases.slots() {
+        if sh.env.aliases.entry_at(i) is .Some(e) { list.push(sh.env.aliases.value(e).to_owned()) }
+    }
+    if list.is_empty() { return Val {} }
+    Val { list, set: true, array: true, star: k[0] == '*' }
+}
+
+/// The value of a variable the shell computes, or `None` for any other name.
+priv fn Shell.dynamic(mut sh: Shell, name: [u8], key: Option<Vec<u8>>) -> Option<Val> needs { files.Host } fails { Error } {
+    if name.is_empty() || !is_upper(name[0]) { return .None }
+    if sh.env.vars.find(name) is .Some(i) && !sh.env.vars.at(i).attrs.unset && name != b"LINENO" {
+        let kept = among(name, ["FUNCNAME", "BASH_SOURCE", "BASH_LINENO", "BASH_ARGV", "BASH_ARGC", "PIPESTATUS"])
+        if !kept && !options_var(name) { return .None }
+    }
+    if name == b"LINENO" { return .Some(one_number(sh.line.to_i64())) }
+    if name == b"RANDOM" {
+        sh.random = sh.random.wrapping_mul(1103515245).wrapping_add(12345)
+        return .Some(one_number((sh.random >> 16 & 0x7fff).to_i64()))
+    }
+    if name == b"SECONDS" { return .Some(one_number(0)) }
+    if name == b"SHELLOPTS" { return .Some(one(sh.shell_opts())) }
+    if name == b"BASHOPTS" { return .Some(one(sh.bash_opts())) }
+    if name == b"BASH_ARGV0" { return .Some(one(sh.env.arg0.clone())) }
+    if name == b"SRANDOM" {
+        sh.srandom ^= sh.srandom << 13
+        sh.srandom ^= sh.srandom >> 17
+        sh.srandom ^= sh.srandom << 5
+        return .Some(one_number(sh.srandom.to_i64()))
+    }
+    if name == b"EPOCHSECONDS" { return .Some(one_number(sh.clock_now().div_floor(NS_PER_S))) }
+    if name == b"EPOCHREALTIME" {
+        let now = sh.clock_now()
+        let text = number(now.div_floor(NS_PER_S))
+        text.push('.')
+        push_padded(mut text, now.rem_floor(NS_PER_S) / 1000, 6, '0')
+        return .Some(one(text))
+    }
+    if name == b"BASHPID" { return .Some(one_number(sh.env.pid.to_i64())) }
+    // history.blood keeps no lines yet, so the next command is the first.
+    if name == b"HISTCMD" { return .Some(one_number(if sh.env.options.history { 0 } else { 1 })) }
+    if name == b"BASH_SUBSHELL" { return .Some(one_number(sh.subshell.to_i64())) }
+    if name == b"BASH_ALIASES" { return .Some(sh.alias_values(key)) }
+    let list: Vec<Vec<u8>> = if name == b"FUNCNAME" {
+        sh.stack_field('n')
+    } else if name == b"BASH_SOURCE" {
+        sh.stack_field('s')
+    } else if name == b"BASH_LINENO" {
+        sh.stack_field('l')
+    } else if name == b"BASH_ARGV" {
+        sh.argv_stack(false)
+    } else if name == b"BASH_ARGC" {
+        sh.argv_stack(true)
+    } else if name == b"GROUPS" {
+        [b"1000".to_vec()]
+    } else if name == b"PIPESTATUS" {
+        sh.pipe_list()
+    } else if name == b"DIRSTACK" {
+        sh.dir_entries()
+    } else {
+        return .None
+    }
+    if key is .Some(k) {
+        if is_all(k) { return .Some(Val { set: !list.is_empty(), list, array: true, star: k[0] == '*' }) }
+        if list.is_empty() { return .Some(Val {}) }
+        let index = sh.arith(k)?
+        if index < 0 || index >= list.len().to_i64() { return .Some(Val {}) }
+        return .Some(one(std.mem.take(mut list[index.to_u64()])))
+    }
+    .Some(if list.is_empty() { Val {} } else { one(std.mem.take(mut list[0])) })
+}
+
+/// Appends `n`, padded on the left to `width` with `pad`.
+pub fn push_padded(mut out: Vec<u8>, n: i64, width: u64, pad: u8) {
+    let digits = number(n)
+    for _ in digits.len()..std.num.max(width, digits.len()) { out.push(pad) }
+    out.push_bytes(digits)
+}
+
+priv fn Shell.pipe_list(sh: Shell) -> Vec<Vec<u8>> {
+    let l: Vec<Vec<u8>> = []
+    for st in sh.pipestatus { l.push(number(st.to_i64())) }
+    l
+}
+
+/// The entries `dirs` prints, from the top of the stack.
+pub fn Shell.dir_entries(sh: Shell) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = [sh.env.cwd.clone()]
+    let k = sh.env.dirs.len()
+    while k > 0 { k -= 1; out.push(sh.env.dirs[k].clone()) }
+    out
+}
+
+/// A function, sourced file or script on the call stack, and the line that called it.
+pub struct StackEntry { name: Vec<u8>, file: Vec<u8>, line: u32 }
+
+pub fn Shell.call_stack(sh: Shell) -> Vec<StackEntry> {
+    let l: Vec<StackEntry> = []
+    let k = sh.frames.len()
+    while k > 0 {
+        k -= 1
+        let f = sh.frames[k]
+        if f.kind is .Call {
+            let c = sh.calls[f.at]
+            if !c.hidden { l.push(StackEntry { name: c.name.clone(), file: c.file.clone(), line: c.line }) }
+        } else if f.kind is .Program {
+            let p = sh.programs[f.at]
+            if p.kind is .Source { l.push(StackEntry { name: b"source".to_vec(), file: p.file.clone(), line: p.line }) }
+        }
+    }
+    l.push(StackEntry { name: b"main".to_vec(), file: sh.main_file().to_vec(), line: 0 })
+    l
+}
+
+pub fn Shell.main_file(sh: Shell) -> [u8] from { sh } {
+    if sh.env.script || !sh.env.options.interactive { sh.env.arg0[..] } else { "main" }
+}
+
+/// The file the running commands come from.
+pub fn Shell.current_file(sh: Shell) -> [u8] from { sh } {
+    let k = sh.frames.len()
+    while k > 0 {
+        k -= 1
+        let f = sh.frames[k]
+        if f.kind is .Call && !sh.calls[f.at].hidden { return sh.calls[f.at].file[..] }
+        if f.kind is .Program && sh.programs[f.at].kind is .Source { return sh.programs[f.at].file[..] }
+    }
+    sh.main_file()
+}
+
+priv fn Shell.stack_field(sh: Shell, field: u8) -> Vec<Vec<u8>> {
+    let stack = sh.call_stack()
+    let calls = false
+    for e in stack { if e.name[..] != b"source" && e.name[..] != b"main" { calls = true } }
+    let list: Vec<Vec<u8>> = []
+    if field == 'n' && !calls { return list }
+    let n = stack.len()
+    if n == 1 || !sh.env.script { n -= 1 }
+    for i in 0..n {
+        let e = stack[i]
+        list.push(if field == 'n' { e.name.clone() } else if field == 's' { e.file.clone() } else { number(e.line.to_i64()) })
+    }
+    list
+}
+
+priv fn Shell.argv_stack(sh: Shell, counts: bool) -> Vec<Vec<u8>> {
+    let debugging = sh.shopt("extdebug")
+    let out: Vec<Vec<u8>> = []
+    // `sh.calls.len()` stands for the arguments in use.
+    let current = sh.calls.len()
+    let pushed = debugging
+    let k = sh.frames.len()
+    while k > 0 {
+        k -= 1
+        let f = sh.frames[k]
+        if f.kind is .Call {
+            if debugging && !sh.calls[f.at].hidden { sh.push_args(mut out, current, counts) }
+            current = f.at.to_u64()
+        } else if f.kind is .Program && sh.programs[f.at].kind is .Source {
+            pushed = true
+            out.push(if counts { b"1".to_vec() } else { sh.programs[f.at].file.clone() })
+        }
+    }
+    if pushed { sh.push_args(mut out, current, counts) }
+    out
+}
+
+priv fn Shell.push_args(sh: Shell, mut out: Vec<Vec<u8>>, from: u64, counts: bool) {
+    let args = if from == sh.calls.len() { sh.env.positional[..] } else { sh.calls[from].positional[..] }
+    if counts { out.push(number(args.len().to_i64())); return }
+    let i = args.len()
+    while i > 0 { i -= 1; out.push(args[i].clone()) }
+}
+
+/// The text of a variable in an expression, or `None` if it is unset.
+pub fn Shell.arith_get(mut sh: Shell, name: [u8], move key: Option<Vec<u8>>) -> Option<Vec<u8>> needs { files.Host } fails { Error } {
+    let v = try { sh.lookup_var(name, key)? } catch { Error.OutOfMemory => fail .OutOfMemory, _ => fail .Arith }
+    if v.set && !v.list.is_empty() { return .Some(std.mem.take(mut v.list[0])) }
+    if !sh.env.options.nounset { return .None }
+    sh.report([name, ": unbound variable"])
+    sh.arith_unbound = true
+    fail .Arith
+}
+
+pub fn Shell.arith_set(mut sh: Shell, name: [u8], move key: Option<Vec<u8>>, value: i64) needs { files.Host } fails { Error } {
+    if key is .None && !is_upper(name[0]) && !sh.env.options.allexport {
+        if sh.env.vars.find(name) is .Some(i) && plain(sh.env.vars.at(i)) {
+            sh.env.vars.map.entries[i].value.text.clear()
+            sh.env.vars.map.entries[i].value.text.push_i64(value)
+            sh.env.vars.map.entries[i].value.attrs.unset = false
+            return
+        }
+    }
+    try { sh.set_var(name, number(value), SetOptions { key })? } catch { Error.OutOfMemory => fail .OutOfMemory, _ => fail .Arith }
+}
+
+/// Whether a variable is a scalar without an attribute that changes what it takes.
+@inline
+priv fn plain(v: Var) -> bool {
+    let t = v.attrs
+    if t.readonly || t.integer || t.lower || t.upper || t.capitalize || t.nameref || t.indexed || t.assoc { return false }
+    v.kind is .Scalar
+}
+
+pub fn Shell.arith_expand(mut sh: Shell, raw: [u8]) -> Vec<u8> needs { files.Host } fails { Error } {
+    try { sh.runtime_string(raw, .Arith)? } catch { Error.OutOfMemory => fail .OutOfMemory, Error.Limit => fail .Limit, _ => fail .Arith }
+}
+
+/// The index a subscript spells.
+pub fn Shell.subscript_index(mut sh: Shell, key: [u8]) -> i64 needs { files.Host } fails { Error } {
+    let double: u64 = 0
+    let single: u64 = 0
+    for c in key { if c == '"' { double += 1 } else if c == '\'' { single += 1 } }
+    if double % 2 != 0 || single % 2 != 0 || !has_any(key, "$`\"'\\") { return sh.arith(key)? }
+    let text = sh.runtime_string(key, .Arith)?
+    sh.arith(text)?
+}
+
+/// Evaluates an expression and reports what is wrong with it.
+pub fn Shell.arith(mut sh: Shell, text: [u8]) -> i64 needs { files.Host } fails { Error } {
+    let expr = trim_left(text, " \t\n")
+    let label = std.mem.take(mut sh.arith_label)
+    match try sh.arith_eval(expr) {
+        .Ok(v) => v
+        .Err(.Arith) => {
+            let f = std.mem.replace(mut sh.arith_failure, ArithFailure {})
+            if sh.arith_unbound {
+                sh.arith_unbound = false
+                fail .Fatal
+            }
+            if f.message.is_empty() { fail .Expansion }
+            sh.report([label[..], if label.is_empty() { "" } else { ": " }, f.expr[..], ": ", f.message[..], " (error token is \"", f.token[..], "\")"])
+            fail .Discard
+        }
+        .Err(e) => fail e
+    }
+}
+
+/// How `set_var` assigns.
+pub struct SetOptions {
+    key: Option<Vec<u8>> = Option.None
+    append: bool = false
+    /// Assigns the name itself, not what it refers to.
+    direct: bool = false
+    /// `getopts` moves OPTIND without a reset of its place.
+    getopts: bool = false
+}
+
+/// The value of a variable or element as text, empty if unset.
+priv fn Shell.current(mut sh: Shell, name: [u8], key: Option<Vec<u8>>) -> Vec<u8> needs { files.Host } fails { Error } {
+    let v = sh.lookup_var(name, key)?
+    if v.list.is_empty() { [] } else { std.mem.take(mut v.list[0]) }
+}
+
+/// Assigns `value` to `name` under its attributes.
+pub fn Shell.set_var(mut sh: Shell, name: [u8], move value: Vec<u8>, move o: SetOptions) needs { files.Host } fails { Error } {
+    let r = if o.direct { Ref { name: name.to_vec() } } else { sh.resolve_ref(name) }
+    if r.circular || r.deep {
+        sh.bad_ref(r, name)
+        fail .Readonly
+    }
+    let n = r.name[..]
+    let key: Option<Vec<u8>> = .None
+    if o.key is .Some(k) {
+        key = .Some(k.clone())
+    } else if r.key is .Some(k) {
+        key = .Some(sh.subscript_key(n, k)?)
+    }
+    let found = sh.env.vars.find(n)
+    let attrs = if found is .Some(i) { sh.env.vars.at(i).attrs } else { Attrs {} }
+    if options_var(n) || attrs.readonly {
+        sh.report([n, ": readonly variable"])
+        fail .Readonly
+    }
+    if n == b"PATH" { sh.env.hashed.clear() }
+    let assoc = attrs.assoc || found is .Some(i) && sh.env.vars.at(i).kind is .Assoc
+    if o.append && !assoc && key is .Some(k) && !is_all(k) { key = .Some(number(sh.arith(k)?)) }
+    let text = value
+    if attrs.integer {
+        let v = sh.arith(text)?
+        if o.append {
+            let old = sh.current(n, key)?
+            v = v.wrapping_add(sh.arith(old)?)
+        }
+        text = number(v)
+    } else if o.append {
+        let special = n == b"OPTIND" || n == b"HISTSIZE" || n == b"HISTFILESIZE"
+        let changes = attrs.upper || attrs.lower || attrs.capitalize || special
+        if key is .None && !changes && !attrs.unset && (!sh.env.options.allexport || attrs.exported) && !computed(n) {
+            if found is .Some(i) && sh.env.vars.at(i).kind is .Scalar {
+                sh.env.vars.map.entries[i].value.text.push_bytes(text)
+                return
+            }
+        }
+        let old = sh.current(n, key)?
+        old.push_bytes(text)
+        text = old
+    }
+    change_case(attrs, mut text)
+    let i = sh.env.vars.ensure(n)
+    if sh.env.options.allexport && key is .None { sh.env.vars.map.entries[i].value.attrs.exported = true }
+    if !o.getopts && n == b"OPTIND" { sh.env.getopt.reset(text) }
+    if key is .Some(k) { return sh.set_element(n, k, text)? }
+    let kind = sh.env.vars.at(i).kind
+    match kind {
+        .Indexed => sh.env.vars.map.entries[i].value.set_index(0, text)
+        .Assoc => sh.env.vars.map.entries[i].value.set_key("0", text)
+        .Scalar => {
+            sh.env.vars.map.entries[i].value.text = text
+            sh.env.vars.map.entries[i].value.attrs.unset = false
+        }
+    }
+    // history.blood hooks HISTSIZE and HISTFILESIZE here.
+}
+
+/// Whether the shell computes `name` even if a script set it.
+priv fn computed(name: [u8]) -> bool {
+    among(name, ["LINENO", "FUNCNAME", "BASH_SOURCE", "BASH_LINENO", "BASH_ARGV", "BASH_ARGC", "PIPESTATUS"])
+}
+
+/// `declare -u`, `-l` and `-c`.
+priv fn change_case(attrs: Attrs, mut text: Vec<u8>) {
+    if !attrs.upper && !attrs.lower && !attrs.capitalize { return }
+    for i in 0..text.len() {
+        let up = attrs.upper || attrs.capitalize && i == 0
+        text[i] = if up { to_upper(text[i]) } else { to_lower(text[i]) }
+    }
+}
+
+priv fn Getopt.reset(mut g: Getopt, value: [u8]) {
+    let n = parse_i64(trim(value, " \t\n")) ?? 0
+    g.index = if n < 0 || n == 1 { 0 } else { std.num.min(n, 0xffffffff).to_u32() }
+    g.char = 0
+}
+
+priv fn Shell.set_element(mut sh: Shell, name: [u8], key: [u8], value: [u8]) needs { files.Host } fails { Error } {
+    let i = sh.env.vars.ensure(name)
+    if sh.env.vars.at(i).kind is .Assoc || sh.env.vars.at(i).attrs.assoc {
+        sh.env.vars.map.entries[i].value.set_key(key, value)
+        return
+    }
+    let index = sh.arith(key)?
+    let at = sh.env.vars.ensure(name)
+    if index < 0 {
+        let items = sh.env.vars.at(at).items[..]
+        if !items.is_empty() { index += items[items.len() - 1].key + 1 }
+        if index < 0 {
+            sh.report([name, "[", key, "]: bad array subscript"])
+            fail .Expansion
+        }
+    }
+    sh.env.vars.map.entries[at].value.set_index(index, value)
+}
+
+/// Assigns from an expansion, such as `${x:=y}`.
+pub fn Shell.assign_key(mut sh: Shell, name: [u8], move key: Option<Vec<u8>>, move value: Vec<u8>) needs { files.Host } fails { Error } {
+    try { sh.set_var(name, value, SetOptions { key })? } catch { Error.Readonly => fail .Expansion, e => fail e }
+}
+
+/// `${!name[@]}`: the keys of an array.
+pub fn Shell.keys(sh: Shell, name: [u8], star: bool) -> Val {
+    let r = sh.resolve_ref(name)
+    let list: Vec<Vec<u8>> = []
+    if r.key is .None && sh.env.vars.find(r.name) is .Some(i) {
+        let v = sh.env.vars.at(i)
+        match v.kind {
+            .Scalar => { if !v.attrs.unset { list.push(b"0".to_vec()) } }
+            .Indexed => { for e in v.items { list.push(number(e.key)) } }
+            .Assoc => { for p in v.pairs { list.push(p.key.clone()) } }
+        }
+        return Val { list, set: true, array: true, star, empty_join: .Space }
+    }
+    Val { list, set: true, array: true, star }
+}
+
+/// `${!prefix@}`: the names that begin with `prefix`, in order.
+pub fn Shell.names(sh: Shell, prefix: [u8], star: bool) -> Val {
+    let list: Vec<Vec<u8>> = []
+    for i in 0..sh.env.vars.map.slots() {
+        let .Some(e) = sh.env.vars.map.entry_at(i) else { continue }
+        let v = sh.env.vars.at(e)
+        if !starts(sh.env.vars.name(e), prefix) || v.attrs.unset && v.kind is .Scalar { continue }
+        list.push(sh.env.vars.name(e).to_vec())
+    }
+    sort_bytes(mut list)
+    Val { list, set: true, array: true, star, empty_join: .Nothing }
+}
+
+/// The letters `declare` takes for a variable's attributes.
+pub fn attr_letters(v: Var) -> Vec<u8> {
+    let o: Vec<u8> = []
+    let t = v.attrs
+    if v.kind is .Indexed { o.push('a') }
+    if v.kind is .Assoc { o.push('A') }
+    if t.integer { o.push('i') }
+    if t.lower { o.push('l') }
+    if t.nameref { o.push('n') }
+    if t.readonly { o.push('r') }
+    if t.trace { o.push('t') }
+    if t.upper { o.push('u') }
+    if t.capitalize { o.push('c') }
+    if t.exported { o.push('x') }
+    o
+}
+
+/// `${name@a}`, `@A`, `@K` and `@k`.
+pub fn Shell.describe(sh: Shell, name: [u8], letter: u8, move val: Val) -> Val {
+    let real = sh.target(name)
+    let .Some(i) = sh.env.vars.find(real) else { return if letter == 'a' { one([]) } else { Val {} } }
+    let v = sh.env.vars.at(i)
+    if letter == 'a' {
+        if !val.array { return one(attr_letters(v)) }
+        let list: Vec<Vec<u8>> = []
+        for _ in 0..val.list.len() { list.push(attr_letters(v)) }
+        return Val { list, set: true, array: true, star: val.star }
+    }
+    if val.array {
+        if letter == 'A' { return one(sh.declaration(real, v)) }
+        return key_values(v, letter, val.star)
+    }
+    if letter != 'A' { return if val.list.is_empty() { Val {} } else { one(quote(val.list[0])) } }
+    let attrs = attr_letters(v)
+    if val.list.is_empty() { return one(concat(["declare -", if attrs.is_empty() { "-" } else { attrs[..] }, " ", real])) }
+    let q = quote(val.list[0])
+    if attrs.is_empty() { return one(concat([real[..], "=", q])) }
+    one(concat(["declare -", attrs[..], " ", real, "=", q]))
+}
+
+/// `@K` as one word of quoted pairs, or `@k` as separate words.
+priv fn key_values(v: Var, letter: u8, star: bool) -> Val {
+    let list: Vec<Vec<u8>> = []
+    let quoted = letter == 'K'
+    match v.kind {
+        .Scalar => {
+            if !v.attrs.unset {
+                list.push(b"0".to_vec())
+                list.push(if quoted { dquote(v.text) } else { v.text.clone() })
+            }
+        }
+        .Indexed => {
+            for e in v.items {
+                list.push(number(e.key))
+                list.push(if quoted { dquote(e.value) } else { e.value.clone() })
+            }
+        }
+        .Assoc => {
+            for p in v.pairs {
+                list.push(p.key.clone())
+                list.push(if quoted { dquote(p.value) } else { p.value.clone() })
+            }
+        }
+    }
+    if !quoted { return Val { list, set: true, array: true, star } }
+    let out = join(list, " ")
+    if v.kind is .Assoc && !list.is_empty() { out.push(' ') }
+    one(out)
+}
+
+/// Whether the shell computes the variable from its options, so no script may assign it.
+pub fn options_var(name: [u8]) -> bool { name == b"SHELLOPTS" || name == b"BASHOPTS" }
+
+/// Sorts by bytes. Equal items stay in order.
+pub fn sort_bytes(mut list: Vec<Vec<u8>>) { std.slice.sort(mut list) }

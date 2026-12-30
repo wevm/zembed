@@ -1,0 +1,11 @@
+// Temporary.
+namespace shell
+pub enum Tool { Cat }
+pub fn Shell.runtime_string(mut sh: Shell, raw: [u8], mode: Mode) -> Vec<u8> needs { files.Host } fails { Error } { raw.to_vec() }
+pub fn Shell.prompt_text(mut sh: Shell, raw: [u8]) -> Vec<u8> needs { files.Host } fails { Error } { raw.to_vec() }
+pub fn Shell.read_proc(mut sh: Shell, path: [u8]) -> Vec<u8> needs { files.Host } fails { Error } { [] }
+pub fn Shell.provides(sh: Shell, name: [u8]) -> bool { false }
+pub fn Shell.shopt(sh: Shell, name: [u8]) -> bool { false }
+pub fn Shell.shell_opts(sh: Shell) -> Vec<u8> { [] }
+pub fn Shell.bash_opts(sh: Shell) -> Vec<u8> { [] }
+pub fn Shell.declaration(sh: Shell, name: [u8], v: Var) -> Vec<u8> { [] }

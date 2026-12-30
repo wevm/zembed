@@ -157,6 +157,7 @@ fn error_name(e: shell.Error) -> str {
         .OutOfMemory => "OutOfMemory"
         .Limit => "Limit"
         .Syntax => "Syntax"
+        _ => "Other"
     }
 }
 

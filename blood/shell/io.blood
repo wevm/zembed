@@ -1,0 +1,217 @@
+// Ports src/shell/interp.zig 830-1330 at 6818f0cd: writes to a descriptor, messages, and input.
+namespace shell
+
+/// Writes `bytes` to descriptor `fd`. A write that fails marks its output, and the command that
+/// wrote reports it when it ends.
+pub fn Shell.write(mut sh: Shell, fd: u32, bytes: [u8]) needs { files.Host } fails { Error } {
+    if bytes.is_empty() { return }
+    let id = match sh.env.fd(fd) {
+        .Out(o) => o
+        .Both { in: i, out: o } => {
+            if sh.k.outs[o].kind is .File && sh.k.ins[i].pos < sh.in_data(i).len() { return sh.write_at(o, i, bytes)? }
+            o
+        }
+        .In(_) => { if fd == 1 { sh.bad_write = true }; return }
+        .Closed => return
+    }
+    match sh.k.outs[id].kind {
+        .Discard => {}
+        .Full => {
+            sh.k.outs[id].failed = true
+            sh.k.outs[id].reason = b"No space left on device".to_vec()
+        }
+        .Capture => sh.capture(id, bytes)?
+        .File => {
+            let wrote = try sh.write_file(id, bytes)
+            if wrote is .Err(e) {
+                if e is .OutOfMemory { fail e }
+                sh.k.outs[id].failed = true
+                sh.k.outs[id].reason = if e is .Limit { b"File too large".to_vec() } else { io_message(e).to_vec() }
+            }
+        }
+    }
+}
+
+priv fn Shell.write_file(mut sh: Shell, id: u32, bytes: [u8]) needs { files.Host } fails { Error } {
+    let path = std.mem.take(mut sh.k.outs[id].path)
+    let wrote = if sh.k.outs[id].offset is .Some(at) {
+        sh.k.outs[id].offset = .Some(at + bytes.len())
+        try sh.write_offset(path, at, bytes)
+    } else {
+        try sh.file_op(.Append, path, bytes)
+    }
+    sh.k.outs[id].path = path
+    if wrote is .Err(e) { fail e }
+}
+
+priv fn Shell.capture(mut sh: Shell, id: u32, bytes: [u8]) fails { Error } {
+    if sh.k.outs[id].closed { return sh.broke_pipe(id) }
+    if sh.k.outs[id].stop_count is .Some(n) {
+        if reader_gone(mut sh.k.outs[id], n, bytes) is .Some(room) {
+            sh.k.outs[id].data.push_bytes(bytes[..room])
+            return sh.broke_pipe(id)
+        }
+    }
+    let held = sh.k.outs[id].data.len()
+    let limit = sh.k.outs[id].limit
+    // An endless device ends at the first megabyte a pipe holds.
+    let drained = sh.endless && held + bytes.len() >= LOOP_PIPE_LIMIT
+    if sh.k.outs[id].pipe && (drained || held + bytes.len() > limit) {
+        if !drained && (sh.k.outs[id].stop_at ?? std.u64.MAX) > limit { sh.k.outs[id].overflowed = true }
+        let room = std.num.min(limit.saturating_sub(held), bytes.len())
+        sh.k.outs[id].data.push_bytes(bytes[..room])
+        if sh.signal == 0 { sh.signal = 13 }
+        return
+    }
+    if held + bytes.len() > OUTPUT_LIMIT { fail .Limit }
+    sh.k.outs[id].data.push_bytes(bytes)
+}
+
+/// How much of a write still reaches a pipe whose `head` stops after `n` lines or bytes, or `None`
+/// while the reader stays. A pipe holds 64 KiB past the 8 KiB blocks the reader took.
+priv fn reader_gone(mut o: Out, n: u64, bytes: [u8]) -> Option<u64> {
+    let held = o.data.len()
+    if o.stop_at is .None {
+        if o.stop_bytes && held + bytes.len() >= n {
+            o.stop_at = .Some(n)
+        } else if n == 0 {
+            o.stop_at = .Some(0)
+        } else if !o.stop_bytes {
+            for i in 0..bytes.len() {
+                if bytes[i] != '\n' { continue }
+                o.stop_lines += 1
+                if o.stop_lines == n { o.stop_at = .Some(held + i + 1); break }
+            }
+        }
+    }
+    let at = o.stop_at?
+    let read = (at + 8191) / 8192 * 8192
+    let limit = read + 65536
+    if held + bytes.len() <= limit { return .None }
+    .Some(std.num.min(bytes.len(), limit.saturating_sub(held)))
+}
+
+/// A writer to a pipe without a reader gets SIGPIPE, or an error if it ignores or traps it.
+priv fn Shell.broke_pipe(mut sh: Shell, id: u32) {
+    if sh.ignores(13) || sh.env.traps.has(13) {
+        sh.k.outs[id].failed = true
+        sh.k.outs[id].reason = b"Broken pipe".to_vec()
+    }
+    if sh.signal == 0 { sh.signal = 13 }
+}
+
+/// Writes at an offset of a file that `>` opened, which another writer may have grown.
+priv fn Shell.write_offset(mut sh: Shell, path: [u8], at: u64, bytes: [u8]) needs { files.Host } fails { Error } {
+    let size: u64 = if sh.stat(path) is .Some(st) { st.size } else { 0 }
+    if size == at { return sh.file_op(.Append, path, bytes)? }
+    let old = sh.read_path(path)?
+    let text = old[..std.num.min(at, old.len())].to_vec()
+    while text.len() < at { text.push(0) }
+    text.push_bytes(bytes)
+    text.push_bytes(old[std.num.min(at + bytes.len(), old.len())..])
+    sh.file_op(.Put, path, text)?
+}
+
+/// Writes at the read position of a file that `<>` opened.
+priv fn Shell.write_at(mut sh: Shell, o: u32, i: u32, bytes: [u8]) needs { files.Host } fails { Error } {
+    let path = sh.k.outs[o].path.clone()
+    let old = try { sh.read_path(path)? } catch { _ => sh.k.ins[i].data.clone() }
+    let at = std.num.min(sh.k.ins[i].pos, old.len())
+    let text = old[..at].to_vec()
+    text.push_bytes(bytes)
+    text.push_bytes(old[std.num.min(at + bytes.len(), old.len())..])
+    let wrote = try sh.file_op(.Put, path, text)
+    if wrote is .Err(e) {
+        if e is .OutOfMemory | .Limit { fail e }
+        sh.k.outs[o].failed = true
+        sh.k.outs[o].reason = io_message(e).to_vec()
+    }
+    sh.k.ins[i].pos = std.num.min(at + bytes.len(), sh.k.ins[i].data.len())
+}
+
+/// Writes the parts to `fd`.
+pub fn Shell.print(mut sh: Shell, fd: u32, parts: [[u8]]) needs { files.Host } fails { Error } {
+    sh.write(fd, concat(parts))?
+}
+
+/// Writes a message with bash's prefix: the script's name and the line.
+pub fn Shell.report(mut sh: Shell, parts: [[u8]]) needs { files.Host } {
+    let text = if sh.env.options.interactive {
+        concat([sh.env.arg0[..], ": "])
+    } else {
+        concat([sh.error_name(), ": line ", number(sh.line.to_i64())[..], ": "])
+    }
+    for p in parts { text.push_bytes(p) }
+    text.push('\n')
+    sh.write(2, text) ?? ()
+}
+
+/// The name a message starts with: the sourced file, or the shell.
+priv fn Shell.error_name(sh: Shell) -> [u8] from { sh } {
+    let file = sh.current_file()
+    if file.is_empty() || file == sh.main_file() { sh.env.arg0[..] } else { file }
+}
+
+/// Writes a line to standard error without a prefix.
+pub fn Shell.usage(mut sh: Shell, parts: [[u8]]) needs { files.Host } {
+    let text = concat(parts)
+    text.push('\n')
+    sh.write(2, text) ?? ()
+}
+
+/// The `In` of descriptor 0.
+pub fn Shell.input(sh: Shell) -> Option<u32> {
+    match sh.env.fd(0) {
+        .In(i) => .Some(i)
+        .Both { in: i, .. } => .Some(i)
+        _ => .None
+    }
+}
+
+/// Reads the rest of standard input. A pipe gives its bytes up, so a caller that may leave some
+/// unread uses `take_some`.
+pub fn Shell.take_input(mut sh: Shell) -> Vec<u8> {
+    let .Some(i) = sh.input() else { return [] }
+    let own = sh.k.ins[i].pipe && sh.k.ins[i].pipe_id == NO_ID && !sh.k.ins[i].feed && sh.k.ins[i].pos == 0
+    if own { return std.mem.take(mut sh.k.ins[i].data) }
+    sh.take_in(i, std.u64.MAX)
+}
+
+/// Reads at most `n` bytes of standard input.
+pub fn Shell.take_some(mut sh: Shell, n: u64) -> Vec<u8> {
+    let .Some(i) = sh.input() else { return [] }
+    sh.take_in(i, n)
+}
+
+/// Reads at most `n` bytes of an input.
+pub fn Shell.take_in(mut sh: Shell, i: u32, n: u64) -> Vec<u8> {
+    let len = sh.in_data(i).len()
+    let from = std.num.min(sh.k.ins[i].pos, len)
+    let count = std.num.min(n, len - from)
+    sh.k.ins[i].pos = from + count
+    sh.in_data(i)[from..from + count].to_vec()
+}
+
+/// Leaves the last `n` bytes read unread again.
+pub fn Shell.give_back(mut sh: Shell, n: u64) {
+    if sh.input() is .Some(i) {
+        assert sh.k.ins[i].pos >= n
+        sh.k.ins[i].pos -= n
+    }
+}
+
+/// Whether standard input is more than the empty one a run starts with.
+pub fn Shell.stdin_readable(sh: Shell) -> bool {
+    let .Some(i) = sh.input() else { return false }
+    i != sh.stdin || !sh.in_data(i).is_empty()
+}
+
+/// Whether the process ignored `sig` at entry.
+pub fn Shell.ignores(sh: Shell, sig: u32) -> bool { sig > 0 && sig < 64 && sh.env.ignored >> sig.to_u64() & 1 != 0 }
+
+/// Whether a job ignores `sig`, as bash has a background command ignore an interrupt.
+pub fn Shell.async_ignores(sh: Shell, sig: u32) -> bool {
+    sig > 0 && sig < 64 && sh.env.async_ignored >> sig.to_u64() & 1 != 0
+}
+
+pub fn ignored_by_default(sig: u32) -> bool { sig >= 17 && sig <= 23 || sig == 28 }

@@ -1,12 +1,92 @@
+// The shell. Ports src/shell/ at 6818f0cd: bash 5.3's language and the utilities that scripts
+// call, over the volume of `files`.
+//
+// # How a command runs
+//
+// `Process.new(config)` builds one shell run. `p.advance(steps)` runs it until it ends, spends
+// `steps`, or asks its host for a command, and `p.result()` returns what it wrote.
+//
+// **Frames, not calls.** A script's nesting is a stack of frames: a program, a list, a pipeline, a
+// command, a function call, a capture or a subshell. `Shell.run` takes one step of the top frame
+// at a time and no step calls another, so a script cannot overflow Blood's stack and a run can
+// stop between any two steps. `frames` holds each frame's kind and its index in the stack of that
+// kind (`execs`, `lists`, ..), so a step writes `sh.execs[x].phase = 2` in place.
+//
+// **Syntax by index.** A parsed source is a `syntax.Tree`, whose nodes are `Copy` values with
+// indices. Trees live in `Kernel.trees`, and a frame names its tree by number. `run` takes the
+// tree of the top frame out for the step and passes it beside `mut sh`, so a step can read a word
+// while it changes the shell. A function owns the tree of its own source, and no tree of a
+// function is freed before the run ends, as in Zig.
+//
+// **Processes.** A subshell on the frame stack swaps `env`. A job, a pipeline stage that waits and
+// a process substitution are whole `Shell`s in `Kernel.procs`. `Kernel` holds what they share: the
+// outputs, the inputs, the pipes, the trees, the volume and the fuel. It moves into the shell that
+// runs, so `sh.k` is always there, and the parked shells wait inside it.
+//
+// **Waits.** A command that reads a pipe with nothing in it sets `sh.p.state` and returns. The
+// scheduler then runs another process and comes back when the pipe has text. A tool that ran a
+// part of its work leaves a `Resume` in `sh.parking`, and its next call takes it back through
+// `sh.unpark()`. A command only the host can run is a `HostCall` in `Kernel.call`: `advance`
+// returns, the owner answers with `p.answer(..)`, and the frame goes on with the reply.
+//
+// **Fuel.** Each step costs 1, as in Zig, and a tool that does much work for one step charges
+// more. A run whose fuel ends fails with `Limit`.
+//
+// **Bounds.** An output holds 64 MiB, a pipe an eighth of the run's memory and at most 16 MiB, and
+// one expanded word half of the memory. Frames, processes, pipes and tasks have the caps of Zig.
+//
+// **Commands.** `commands.blood` maps a name to a `Tool`, `Runner` or `Builtin` value, and
+// `run_tool`, `run_runner` and `run_builtin` `match` on it where Zig calls a function pointer. A
+// tool has the signature
+// `fn name(mut sh: Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { Error }`
+// and returns the exit status. It reads with `sh.take_input()` and `sh.read_path(p)`, writes with
+// `sh.write(1, bytes)`, and reports with `sh.usage([..])` or `sh.report([..])`.
+//
+// **Memory.** Zig cuts a scratch buffer of half the memory at each frame. Here values are owned
+// and freed on their own, so a run that Zig stops for scratch space can finish here. The caps
+// above and the fuel are the same.
 namespace shell
 
-/// Why a step of the shell stopped.
+/// The failures of a step. Most end the command, and `failed` in run.blood says which end the run.
 @derive(Copy, Eq)
 pub enum Error {
-    /// The memory budget is spent.
     OutOfMemory
-    /// A bound of the shell is reached, such as its nesting depth or its fuel.
+    /// The fuel or a cap ended.
     Limit
-    /// The text is no command. The parser's `failure` holds the place.
     Syntax
+    /// A redirection failed and its message is written.
+    Redirect
+    /// An assignment to a variable that takes none.
+    Readonly
+    /// An expansion failed and its message is written. The current command line ends.
+    Expansion
+    Discard
+    /// The shell exits, as after `${x?}`.
+    Fatal
+    Bad
+    /// Arithmetic failed, with its message in `Shell.arith_failure`.
+    Arith
+    File(files.Error)
+}
+
+/// The shell's name for a failure of the volume.
+pub fn file_error(e: files.Error) -> Error {
+    match e {
+        .OutOfMemory => .OutOfMemory
+        .Limit => .Limit
+        _ => .File(e)
+    }
+}
+
+/// What a message says of a failure.
+pub fn io_message(e: Error) -> [u8] {
+    match e {
+        .File(.NotFound) => "No such file or directory"
+        .File(.IsDirectory) => "Is a directory"
+        .File(.NotDirectory) => "Not a directory"
+        .File(.Denied) => "Permission denied"
+        .File(.Exists) => "File exists"
+        .File(.NotEmpty) => "Directory not empty"
+        _ => "Input/output error"
+    }
 }

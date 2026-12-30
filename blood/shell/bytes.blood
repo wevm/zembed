@@ -91,3 +91,101 @@ pub fn is_name(s: [u8]) -> bool {
     for c in s { if c != '_' && !is_alnum(c) { return false } }
     true
 }
+
+/// The bytes of span `t` of `s`.
+@inline
+pub fn part(s: [u8], t: shell.syntax.Text) -> [u8] from { s } { s[t.at.to_u64()..t.at.to_u64() + t.n.to_u64()] }
+
+/// Whether `s` begins with `head`.
+@inline
+pub fn starts(s: [u8], head: [u8]) -> bool { s.len() >= head.len() && s[..head.len()] == head }
+
+/// Whether `s` ends with `tail`.
+@inline
+pub fn ends(s: [u8], tail: [u8]) -> bool { s.len() >= tail.len() && s[s.len() - tail.len()..] == tail }
+
+/// The offset of the last `c` in `s`.
+pub fn last_index_of(s: [u8], c: u8) -> Option<u64> {
+    let i = s.len()
+    while i > 0 { i -= 1; if s[i] == c { return .Some(i) } }
+    .None
+}
+
+/// The name after the last slash of `path`.
+pub fn base_name(path: [u8]) -> [u8] from { path } {
+    if last_index_of(path, '/') is .Some(k) { path[k + 1..] } else { path }
+}
+
+/// A number as written: its sign and magnitude.
+@derive(Copy)
+struct Spelled { negative: bool, magnitude: u64 }
+
+/// The number `s` spells in `base`, as `std.fmt.parseInt` reads it: a sign, then digits with
+/// single or repeated `_` between them. `None` is a malformed number or one past 64 bits.
+priv fn spelled(s: [u8], base: u64) -> Option<Spelled> {
+    if s.is_empty() { return .None }
+    let digits: [u8] = if s[0] == '-' || s[0] == '+' { s[1..] } else { s }
+    if digits.is_empty() || digits[0] == '_' || digits[digits.len() - 1] == '_' { return .None }
+    let v: u64 = 0
+    for c in digits {
+        if c == '_' { continue }
+        let d = digit_value(c)?.to_u64()
+        if d >= base { return .None }
+        if v > (std.u64.MAX - d) / base { return .None }
+        v = v * base + d
+    }
+    .Some(Spelled { negative: s[0] == '-', magnitude: v })
+}
+
+pub fn parse_i64(s: [u8]) -> Option<i64> {
+    let v = spelled(s, 10)?
+    let top: u64 = 1 << 63
+    if v.negative && v.magnitude == top { return .Some(std.i64.MIN) }
+    if v.magnitude >= top { return .None }
+    .Some(if v.negative { 0 - v.magnitude.to_i64() } else { v.magnitude.to_i64() })
+}
+
+pub fn parse_u64(s: [u8]) -> Option<u64> { parse_u64_base(s, 10) }
+
+pub fn parse_u64_base(s: [u8], base: u64) -> Option<u64> {
+    let v = spelled(s, base)?
+    if v.negative && v.magnitude > 0 { .None } else { .Some(v.magnitude) }
+}
+
+pub fn parse_u32(s: [u8]) -> Option<u32> {
+    let v = parse_u64(s)?
+    if v > 0xffffffff { .None } else { .Some(v.to_u32()) }
+}
+
+/// The decimal digits of `n`.
+pub fn number(n: i64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_i64(n)
+    out
+}
+
+/// The parts joined.
+pub fn concat(parts: [[u8]]) -> Vec<u8> {
+    let n: u64 = 0
+    for p in parts { n += p.len() }
+    let out: Vec<u8> = Vec.with_capacity(n)
+    for p in parts { out.push_bytes(p) }
+    out
+}
+
+/// The items with `sep` between them.
+pub fn join(items: [Vec<u8>], sep: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..items.len() {
+        if i > 0 { out.push_bytes(sep) }
+        out.push_bytes(items[i][..])
+    }
+    out
+}
+
+/// Whether `a` sorts before `b` by bytes.
+pub fn less(a: [u8], b: [u8]) -> bool {
+    let n = std.num.min(a.len(), b.len())
+    for i in 0..n { if a[i] != b[i] { return a[i] < b[i] } }
+    a.len() < b.len()
+}

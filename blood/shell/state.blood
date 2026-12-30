@@ -1,0 +1,679 @@
+// The state of a shell run. Ports the types of src/shell/interp.zig and src/shell/jobs.zig at
+// 6818f0cd. shell.blood describes how they fit.
+namespace shell
+
+pub const MAX_FD: u32 = 256
+const MAX_FRAMES: u64 = 4096
+const MAX_TIMEOUTS: u64 = 8
+pub const MAIN_PID: u32 = 4242
+const PARENT_PID: u32 = 1
+/// The bytes a pipe takes from a stage of simple commands, and from a loop.
+const PIPE_LIMIT: u64 = 16 << 20
+const LOOP_PIPE_LIMIT: u64 = 1 << 20
+const OUTPUT_LIMIT: u64 = 64 << 20
+/// The pseudo signals of `trap`.
+pub const TRAP_DEBUG: u32 = 65
+pub const TRAP_ERR: u32 = 66
+pub const TRAP_RETURN: u32 = 67
+pub const NO_ID: u32 = 0xffffffff
+
+@derive(Copy, Eq)
+pub enum OutKind { Capture, File, Discard, Full }
+
+/// Where output goes.
+pub struct Out {
+    kind: OutKind = .Capture
+    data: Vec<u8> = []
+    path: Vec<u8> = []
+    /// A pipe's writer, which takes at most `limit` bytes.
+    pipe: bool = false
+    limit: u64 = 16777216
+    overflowed: bool = false
+    /// The reader is gone.
+    closed: bool = false
+    /// Owned by a pipe, not by a frame.
+    shared: bool = false
+    /// A write failed for `reason`, which the command that wrote reports.
+    failed: bool = false
+    reason: Vec<u8> = []
+    /// Where the next write of a `>` goes. `None` appends.
+    offset: Option<u64> = Option.None
+    /// The lines or bytes a `head` on the other side reads before it leaves.
+    stop_count: Option<u64> = Option.None
+    stop_bytes: bool = false
+    stop_at: Option<u64> = Option.None
+    stop_lines: u64 = 0
+}
+
+/// Where input comes from.
+pub struct In {
+    /// Empty for a pipe's reader, whose bytes are those of the pipe's `Out`.
+    data: Vec<u8> = []
+    pos: u64 = 0
+    /// The pipe that feeds this input, or `NO_ID`.
+    pipe_id: u32 = 0xffffffff
+    /// The shell reads its script from here.
+    feed: bool = false
+    pipe: bool = false
+    directory: bool = false
+    overflowed: bool = false
+}
+
+/// What a descriptor names: indices of `Kernel.outs` and `Kernel.ins`.
+@derive(Copy, Eq)
+pub enum Open { Closed, Out(u32), In(u32), Both { in: u32, out: u32 } }
+
+pub struct Pipe {
+    out: u32
+    in: u32
+    /// The path of a named pipe.
+    path: Vec<u8> = []
+    opens: u32 = 0
+    seen: u32 = 0
+    live: bool = true
+}
+
+@derive(Copy, Eq)
+pub struct Options {
+    errexit: bool = false
+    nounset: bool = false
+    xtrace: bool = false
+    pipefail: bool = false
+    noglob: bool = false
+    noclobber: bool = false
+    allexport: bool = false
+    verbose: bool = false
+    noexec: bool = false
+    posix: bool = false
+    braceexpand: bool = true
+    hashall: bool = true
+    errtrace: bool = false
+    functrace: bool = false
+    keyword: bool = false
+    onecmd: bool = false
+    physical: bool = false
+    notify: bool = false
+    privileged: bool = false
+    interactive: bool = false
+    history: bool = false
+    monitor: bool = false
+    histexpand: bool = false
+    restricted: bool = false
+    emacs: bool = false
+    vi: bool = false
+    nullglob: bool = false
+    failglob: bool = false
+    extglob: bool = false
+    dotglob: bool = false
+    nocaseglob: bool = false
+    nocasematch: bool = false
+    globstar: bool = false
+    lastpipe: bool = false
+    expand_aliases: bool = false
+    inherit_errexit: bool = false
+    xpg_echo: bool = false
+    globskipdots: bool = true
+    extquote: bool = true
+    sourcepath: bool = true
+    shift_verbose: bool = false
+    patsub_replacement: bool = true
+    /// The `shopt` options without an effect of their own, by their place in the list.
+    bits: u64 = 0
+}
+
+/// Where `getopts` stands.
+@derive(Copy)
+pub struct Getopt { index: u32 = 0, cur: u32 = 0, char: u32 = 0 }
+
+/// A function: the command `body` of its own tree. `source` and `file` are spans of that tree's
+/// text. `line` is the line of the body.
+@derive(Copy)
+pub struct Function {
+    tree: u32
+    body: u32
+    line: u32
+    source: syntax.Text
+    file: syntax.Text
+    exported: bool = false
+    trace: bool = false
+    readonly: bool = false
+}
+
+pub struct Trap { sig: u32, text: Vec<u8> }
+
+/// The commands of `trap`, in the order of their signals.
+pub struct Traps { list: Vec<Trap> = [] }
+
+pub fn Traps.at(t: Traps, sig: u32) -> Option<[u8]> from { t } {
+    for i in 0..t.list.len() { if t.list[i].sig == sig { return .Some(t.list[i].text[..]) } }
+    .None
+}
+
+@inline
+pub fn Traps.has(t: Traps, sig: u32) -> bool {
+    if t.list.is_empty() { return false }
+    t.at(sig) is .Some(_)
+}
+
+pub fn Traps.take(mut t: Traps, sig: u32) -> Option<Vec<u8>> {
+    for i in 0..t.list.len() {
+        if t.list[i].sig != sig { continue }
+        let text = std.mem.take(mut t.list[i].text)
+        let kept: Vec<Trap> = []
+        for k in 0..t.list.len() {
+            if k != i { kept.push(Trap { sig: t.list[k].sig, text: std.mem.take(mut t.list[k].text) }) }
+        }
+        t.list = kept
+        return .Some(text)
+    }
+    .None
+}
+
+pub fn Traps.put(mut t: Traps, sig: u32, text: [u8]) {
+    let _ = t.take(sig)
+    let at = t.list.len()
+    while at > 0 && t.list[at - 1].sig > sig { at -= 1 }
+    t.list.insert(at, Trap { sig, text: text.to_vec() }) ?? ()
+}
+
+/// A command's place on PATH that `hash` keeps.
+pub struct Hashed { name: Vec<u8>, path: Vec<u8>, hits: u32, dot: bool = false }
+
+/// What a subshell copies.
+pub struct Env {
+    vars: Vars
+    functions: Table<Function>
+    aliases: Table<Vec<u8>>
+    positional: Vec<Vec<u8>> = []
+    options: Options = Options {}
+    cwd: Vec<u8> = []
+    traps: Traps = Traps {}
+    getopt: Getopt = Getopt {}
+    /// The children that ended since the last SIGCHLD trap.
+    chld: u32 = 0
+    /// A descriptor past the end is closed.
+    fds: Vec<Open> = []
+    dirs: Vec<Vec<u8>> = []
+    umask: u32 = 18
+    arg0: Vec<u8> = []
+    mode_c: bool = false
+    script: bool = false
+    pid: u32 = 4242
+    ppid: u32 = 1
+    top: u32 = 4242
+    owner: u32 = 4242
+    /// The process replaced itself, so its last command keeps its number.
+    exec: bool = false
+    /// The signals ignored at entry, and those a job ignores, as bits.
+    ignored: u64 = 0
+    async_ignored: u64 = 0
+    pgid: u32 = 4242
+    /// The real path of the working directory after a rename moved it.
+    phys: Option<Vec<u8>> = Option.None
+    tty_ignored: bool = false
+    commands: u32 = 1
+    /// The soft limit of open files. ulimit.blood adds the others.
+    open_files: u64 = 1048576
+    inherited: Traps = Traps {}
+    hashed: Vec<Hashed> = []
+}
+
+pub fn Env.new() -> Env { Env { vars: Vars {}, functions: Table.new(), aliases: Table.new() } }
+
+@inline
+pub fn Env.fd(e: Env, n: u32) -> Open { if n.to_u64() < e.fds.len() { e.fds[n] } else { .Closed } }
+
+pub fn Env.set_fd(mut e: Env, n: u32, open: Open) {
+    assert n < MAX_FD
+    if n.to_u64() >= e.fds.len() {
+        if open is .Closed { return }
+        while e.fds.len() <= n.to_u64() { e.fds.push(.Closed) }
+    }
+    e.fds[n] = open
+}
+
+/// The env a subshell starts with.
+pub fn Env.duplicate(e: Env) -> Env {
+    let aliases: Table<Vec<u8>> = e.aliases.duplicate()
+    Env {
+        vars: e.vars.duplicate(), functions: e.functions.duplicate(), aliases, positional: e.positional.clone()
+        options: e.options, cwd: e.cwd.clone(), traps: e.traps.clone(), getopt: e.getopt, chld: 0
+        fds: e.fds.clone(), dirs: e.dirs.clone(), umask: e.umask, arg0: e.arg0.clone(), mode_c: e.mode_c
+        script: e.script, pid: e.pid, ppid: e.ppid, top: e.top, owner: e.owner, exec: e.exec
+        ignored: e.ignored, async_ignored: e.async_ignored, pgid: e.pgid, phys: e.phys.clone()
+        tty_ignored: e.tty_ignored, commands: e.commands, open_files: e.open_files
+        inherited: e.inherited.clone(), hashed: e.hashed.clone()
+    }
+}
+
+/// The text of a substitution. `at` is where it starts in the tree's text, and `src` is the
+/// substitution as written, which finds it in a word that brace expansion copied.
+pub struct Sub { at: u32, src: Vec<u8>, text: Vec<u8> }
+/// The offset of text that is in no tree.
+pub const DETACHED: u32 = 0xffffffff
+
+@derive(Copy, Eq)
+pub enum UnwindKind { Break, Continue, Return, Exit, Discard }
+
+@derive(Copy)
+pub struct Unwind { kind: UnwindKind, count: u32 = 1 }
+
+@derive(Copy, Eq)
+pub enum ProgramKind { Main, Eval, Source, Sub, Trap }
+
+/// A source that runs, one line of commands at a time.
+pub struct Program {
+    parser: syntax.Parser
+    src: syntax.Text
+    /// The tree after its source text, which each line's nodes are cut back to.
+    mark: syntax.Mark
+    kind: ProgramKind
+    started: bool = false
+    /// The program ran out and its exit trap runs.
+    ending: bool = false
+    status: u8 = 0
+    debug: bool = false
+    err: bool = false
+    ret: bool = false
+    on_exit: bool = false
+    returned: bool = false
+    /// A discarded line ends here, as in `eval` of an interactive shell.
+    discards: bool = false
+    pipestatus: Vec<u8> = []
+    file: Vec<u8> = []
+    line: u32 = 0
+    prompts: bool = false
+    /// The input the script comes from, and where the script starts in it.
+    feed: Option<u32> = Option.None
+    feed_base: u64 = 0
+    load_history: bool = false
+    prompted: bool = false
+    underscore: Option<Vec<u8>> = Option.None
+}
+
+@derive(Copy)
+pub struct ListRun {
+    cmds: syntax.List<syntax.Command>
+    i: u32 = 0
+    end: u32 = 0
+    running: bool = false
+    exempt: bool = false
+    negate: bool = false
+    timed: bool = false
+    time_posix: bool = false
+    exit_after: bool = false
+    err_again: Option<u8> = Option.None
+    err_set: bool = false
+}
+
+pub struct Stage { pid: u32, slot: u64, pipe: u32, input: Option<u32> }
+
+pub struct Pipeline {
+    cmds: syntax.List<syntax.Command>
+    k: u32 = 0
+    out: Option<u32> = Option.None
+    input: Option<u32> = Option.None
+    statuses: Vec<u8> = []
+    /// Descriptors 0 to 2 while the last stage runs in this shell.
+    saved: Option<[Open; 3]> = Option.None
+    debugged: bool = false
+    group_sig: u32 = 0
+    stages: Vec<Stage> = []
+    spawned: bool = false
+    ending: bool = false
+}
+
+/// Work a tool left to go on with after a wait. `tag` is the tool's own name for the wait.
+pub struct Resume {
+    argv: Vec<Vec<u8>> = []
+    tool: Tool = .Cat
+    item: u64 = 0
+    offset: u64 = 0
+    status: u8 = 0
+    values: [u64; 6] = [0, 0, 0, 0, 0, 0]
+    text: Vec<u8> = []
+    /// The frame waits for the host's answer instead, and does this if the host has no such
+    /// command.
+    host: Option<Refused> = Option.None
+}
+
+/// What follows if the host does not serve a command: a script the shell then runs itself, or the
+/// message that no command has the name.
+pub enum Refused { Script { name: Vec<u8>, args: Vec<Vec<u8>> }, Missing }
+
+@derive(Copy)
+pub struct SavedFd { fd: u32, open: Open }
+
+/// The output of a `>(..)`, whose text runs when the command ends.
+@derive(Copy)
+pub struct OutSub { text: syntax.Text, out: u32 }
+
+/// A command. `phase` counts its steps: collect, substitute, wait, run, and resume.
+pub struct Exec {
+    cmd: u32
+    phase: u8 = 0
+    subs: Vec<Sub> = []
+    /// The substitutions to run, as spans of the tree's text. The redirections' come first.
+    pending: Vec<syntax.Text> = []
+    next_sub: u64 = 0
+    redirect_subs: u64 = 0
+    redirected: bool = false
+    saved: Vec<SavedFd> = []
+    owned: Vec<Open> = []
+    scoped: bool = false
+    exit_after: bool = false
+    /// The redirections outlast the command, as with `exec`.
+    keep_fds: bool = false
+    index: u32 = 0
+    items: Vec<Vec<u8>> = []
+    step: u8 = 0
+    debugged: bool = false
+    /// The value of `$_` after the command.
+    last: Option<Vec<u8>> = Option.None
+    argv: Vec<Vec<u8>> = []
+    expanded: bool = false
+    outsubs: Vec<OutSub> = []
+    parked: Option<Resume> = Option.None
+}
+
+pub struct Call {
+    positional: Vec<Vec<u8>>
+    name: Vec<u8>
+    loops: u32
+    line: u32 = 0
+    file: Vec<u8> = []
+    hidden: bool = false
+    err_trap: Option<Vec<u8>> = Option.None
+    return_trap: Option<Vec<u8>> = Option.None
+    returned: bool = false
+}
+
+pub struct Capture {
+    out: u32
+    at: u32
+    src: Vec<u8> = []
+    /// The index in `execs` of the command that waits for the text.
+    requester: u32 = 0xffffffff
+    /// The env to go back to. `None` for `${ ..; }`, which runs in this shell.
+    saved: Option<Env> = Option.None
+    psub: bool = false
+    coproc: Option<Vec<u8>> = Option.None
+    funsub: bool = false
+    reply: bool = false
+    fd1: Open = .Closed
+}
+
+pub struct Subshell {
+    saved: Env
+    fresh: bool = false
+    uncounted: bool = false
+    loops: Option<u32> = Option.None
+    level: Option<u32> = Option.None
+}
+
+@derive(Copy, Eq)
+pub enum FrameKind { Program, List, Pipeline, Exec, Call, Capture, Subshell }
+
+/// A frame. `at` indexes the stack of its kind, and `tree` is an index of `Kernel.trees`.
+@derive(Copy)
+pub struct Frame { kind: FrameKind, at: u32, tree: u32, cond: u32 }
+
+/// What a process does.
+@derive(Copy, Eq)
+pub enum ProcState {
+    Run
+    /// Until the clock passes this time.
+    Sleep(i64)
+    /// For the children in `targets`, or for all.
+    Wait
+    /// Until no other process writes to this output.
+    Hold(u32)
+    Read(u32)
+    Write(u32)
+    /// While another process still fills this pipe.
+    Feed(u32)
+    Join(u32)
+    Stopped(u8)
+    /// For the host's answer.
+    Host
+    Done
+}
+
+/// The process side of a shell: what `jobs`, `wait` and the scheduler read.
+pub struct Proc {
+    pid: u32 = 4242
+    ppid: u32 = 1
+    job: u32 = 0
+    text: Vec<u8> = []
+    state: ProcState = .Run
+    before: ProcState = .Run
+    status: u8 = 0
+    sig: u32 = 0
+    end_ns: i64 = 0
+    targets: Vec<u32> = []
+    any: bool = false
+    /// The variable of `wait -p`.
+    report: Option<Vec<u8>> = Option.None
+    gone: bool = false
+    steps: u32 = 0
+    /// The next read of a pipe returns what is there.
+    forced: bool = false
+    line: bool = false
+    some: bool = false
+    past: Option<u64> = Option.None
+    psub: bool = false
+    foreground: bool = false
+    fg_wait: bool = false
+    fg_int: bool = false
+    interrupt: u8 = 0
+    coproc_name: Vec<u8> = []
+    /// The pipe whose reader this process is.
+    closes: Option<u32> = Option.None
+}
+
+@derive(Copy)
+pub struct Pending { pid: u32, sig: u32 }
+@derive(Copy)
+pub struct SavedStatus { pid: u32, ppid: u32, status: u8 }
+
+/// A name and its value.
+pub struct Entry2 { name: Vec<u8>, value: Vec<u8> }
+
+/// A command for the host.
+pub struct HostCall { argv: Vec<Vec<u8>>, cwd: Vec<u8>, stdin: Vec<u8>, env: Vec<Entry2>, memory: u64 }
+
+/// The host's answer. A `status` of `None` means it has no such command.
+pub struct HostReply {
+    status: Option<u8>
+    stdout: Vec<u8> = []
+    stderr: Vec<u8> = []
+    /// The command left its input unread.
+    unread: bool = false
+}
+
+/// What the processes of one run share. It is inside the shell that runs.
+pub struct Kernel {
+    /// The processes in the order they started. The slot of the running one is vacant.
+    procs: Vec<Shell> = []
+    at: u64 = 0
+    outs: Vec<Out> = []
+    free_outs: Vec<u32> = []
+    ins: Vec<In> = []
+    free_ins: Vec<u32> = []
+    pipes: Vec<Pipe> = []
+    trees: Vec<syntax.Tree> = []
+    free_trees: Vec<u32> = []
+    next_pid: u32 = 4243
+    pending: Vec<Pending> = []
+    saved: Vec<SavedStatus> = []
+    start_ns: i64 = 0
+    end_ns: i64 = 0
+    steps: Option<u64> = Option.None
+    fuel: u64 = 0
+    /// The volume, or nothing if the run has none.
+    volume: Vec<files.Volume> = []
+    /// The roots `files.Access` grants, and the directory `/tmp` stands for.
+    read: Vec<u8> = []
+    write: Vec<u8> = []
+    anchor: Vec<u8> = []
+    tmp: Vec<u8> = []
+    /// Commands the run does not offer.
+    hidden: Vec<Vec<u8>> = []
+    host: bool = false
+    call: Option<HostCall> = Option.None
+    reply: Option<HostReply> = Option.None
+    stopped: bool = false
+}
+
+@derive(Copy)
+pub struct Timeout { frame: u64, left_ns: u64, sig: u8, preserve: bool, fired: bool }
+
+pub struct Shell {
+    k: Kernel = Kernel {}
+    p: Proc = Proc {}
+    env: Env
+    frames: Vec<Frame> = []
+    programs: Vec<Program> = []
+    lists: Vec<ListRun> = []
+    pipelines: Vec<Pipeline> = []
+    execs: Vec<Exec> = []
+    calls: Vec<Call> = []
+    captures: Vec<Capture> = []
+    subshells: Vec<Subshell> = []
+    /// The frames below this one belong to the parent of a pipeline stage.
+    base: u64 = 0
+    unwind: Option<Unwind> = Option.None
+    status: u8 = 0
+    line: u32 = 0
+    /// How many conditions enclose the command, where `set -e` does not apply.
+    cond: u32 = 0
+    loops: u32 = 0
+    last_bg: Option<u32> = Option.None
+    subshell: u32 = 0
+    exec_name: Option<Vec<u8>> = Option.None
+    random: u32 = 12345
+    srandom: u32 = 0x2545f491
+    now: i64 = 0
+    stdout: u32 = 0
+    stderr: u32 = 0
+    stdin: u32 = 0
+    memory: u64 = 0
+    pipestatus: Vec<u8> = []
+    next_fd: u32 = 10
+    in_debug: bool = false
+    in_err: bool = false
+    in_return: bool = false
+    debug_ran: bool = false
+    trap_depth: u32 = 0
+    special_error: bool = false
+    bad_assign: bool = false
+    bad_write: bool = false
+    /// The command read a device without an end.
+    endless: bool = false
+    /// What an arithmetic error names first, such as `((`.
+    arith_label: Vec<u8> = []
+    arith_cache: ArithCache = ArithCache {}
+    arith_failure: ArithFailure = ArithFailure {}
+    arith_unbound: bool = false
+    redirect_failed: bool = false
+    debug_status: u8 = 0
+    signal: u32 = 0
+    default_path: bool = false
+    /// The path a program was found at, which its environment names as `_`.
+    program: Vec<u8> = []
+    bare: bool = false
+    before_return: Option<u8> = Option.None
+    err_line: u32 = 0
+    split_ifs: Option<Vec<u8>> = Option.None
+    /// Descriptors that outlast their command.
+    persist: Vec<Open> = []
+    timeouts: Vec<Timeout> = []
+    signal_end: u32 = 0
+    resuming: Option<Resume> = Option.None
+    parking: Option<Resume> = Option.None
+    expander: Expander = Expander {}
+}
+
+pub fn Shell.new() -> Shell { Shell { env: Env.new() } }
+
+pub fn Shell.new_out(mut sh: Shell, move o: Out) -> u32 {
+    if sh.k.free_outs.try_pop() is .Some(id) {
+        sh.k.outs[id] = o
+        return id
+    }
+    sh.k.outs.push(o)
+    sh.k.outs.len().to_u32() - 1
+}
+
+pub fn Shell.free_out(mut sh: Shell, id: u32) {
+    if sh.k.outs[id].shared { return }
+    sh.drop_out(id)
+}
+
+priv fn Shell.drop_out(mut sh: Shell, id: u32) {
+    sh.k.outs[id] = Out {}
+    sh.k.free_outs.push(id)
+}
+
+pub fn Shell.new_in(mut sh: Shell, move i: In) -> u32 {
+    if sh.k.free_ins.try_pop() is .Some(id) {
+        sh.k.ins[id] = i
+        return id
+    }
+    sh.k.ins.push(i)
+    sh.k.ins.len().to_u32() - 1
+}
+
+pub fn Shell.free_in(mut sh: Shell, id: u32) {
+    if sh.k.ins[id].pipe_id != NO_ID { return }
+    sh.drop_in(id)
+}
+
+priv fn Shell.drop_in(mut sh: Shell, id: u32) {
+    sh.k.ins[id] = In {}
+    sh.k.free_ins.push(id)
+}
+
+pub fn Shell.free_open(mut sh: Shell, open: Open) {
+    match open {
+        .Out(o) => sh.free_out(o)
+        .In(i) => sh.free_in(i)
+        .Both { in: i, out: o } => { sh.free_out(o); sh.free_in(i) }
+        .Closed => {}
+    }
+}
+
+pub fn Shell.new_tree(mut sh: Shell, move t: syntax.Tree) -> u32 {
+    if sh.k.free_trees.try_pop() is .Some(id) {
+        sh.k.trees[id] = t
+        return id
+    }
+    sh.k.trees.push(t)
+    sh.k.trees.len().to_u32() - 1
+}
+
+/// The bytes an input holds, read or not.
+pub fn Shell.in_data(sh: Shell, id: u32) -> [u8] from { sh } {
+    let pipe = sh.k.ins[id].pipe_id
+    if pipe == NO_ID { sh.k.ins[id].data[..] } else { sh.k.outs[sh.k.pipes[pipe].out].data[..] }
+}
+
+/// The bytes an input still has.
+pub fn Shell.in_rest(sh: Shell, id: u32) -> [u8] from { sh } {
+    let data = sh.in_data(id)
+    data[std.num.min(sh.k.ins[id].pos, data.len())..]
+}
+
+@inline
+pub fn Shell.top_frame(sh: Shell) -> Frame { sh.frames[sh.frames.len() - 1] }
+
+/// The index in `execs` of the top frame, if it is a command.
+pub fn Shell.top_exec(sh: Shell) -> Option<u64> {
+    if sh.frames.is_empty() { return .None }
+    let f = sh.top_frame()
+    if f.kind is .Exec { .Some(f.at.to_u64()) } else { .None }
+}
+
+/// Whether the shell runs under the processes of a kernel, as `$PPID` commands do.
+@inline
+pub fn Shell.steps_left(sh: Shell) -> bool { !(sh.k.steps is .Some(0)) }

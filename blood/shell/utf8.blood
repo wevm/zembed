@@ -1,0 +1,72 @@
+// UTF-8 as the Zig shell reads it through std.unicode: a sequence's length comes from its first
+// byte alone, and a sequence is valid if it has no overlong form, surrogate or value past 10FFFF.
+namespace shell
+
+/// The length the first byte of a sequence announces, or 0 if no sequence starts with `c`.
+@inline
+pub fn sequence_len(c: u8) -> u32 {
+    if c < 0x80 { return 1 }
+    if c < 0xc0 { return 0 }
+    if c < 0xe0 { return 2 }
+    if c < 0xf0 { return 3 }
+    if c < 0xf8 { 4 } else { 0 }
+}
+
+/// The scalar value of the sequence that fills `s`, if it is valid.
+pub fn decode_utf8(s: [u8]) -> Option<u32> {
+    let n = s.len()
+    if n == 0 || sequence_len(s[0]).to_u64() != n { return .None }
+    let first = s[0].to_u32()
+    let value = if n == 1 { first } else { first & (0x7f >> n.to_u32()) }
+    for k in 1..n {
+        if s[k] & 0xc0 != 0x80 { return .None }
+        value = value << 6 | (s[k] & 0x3f).to_u32()
+    }
+    let least: u32 = if n == 1 { 0 } else if n == 2 { 0x80 } else if n == 3 { 0x800 } else { 0x10000 }
+    if value < least || value > 0x10ffff || value >= 0xd800 && value < 0xe000 { return .None }
+    .Some(value)
+}
+
+/// The length of the valid sequence at `i`, or 1 if none starts there.
+pub fn char_len(s: [u8], i: u64) -> u64 {
+    if s[i] < 0x80 { return 1 }
+    let n = sequence_len(s[i]).to_u64()
+    if n == 0 || i + n > s.len() { return 1 }
+    if decode_utf8(s[i..i + n]) is .Some(_) { n } else { 1 }
+}
+
+/// The length the byte at `i` announces, or 1 if none, without a look at the rest.
+pub fn announced_len(s: [u8], i: u64) -> u64 { let n = sequence_len(s[i]).to_u64(); if n == 0 { 1 } else { n } }
+
+/// The number of characters of `s`. A byte outside a valid sequence counts as one.
+pub fn char_count(s: [u8]) -> u64 {
+    let n: u64 = 0
+    let i: u64 = 0
+    while i < s.len() { i += char_len(s, i); n += 1 }
+    n
+}
+
+/// The byte offset of character `k` of `s`, or the length of `s`.
+pub fn char_offset(s: [u8], k: u64) -> u64 {
+    let n: u64 = 0
+    let i: u64 = 0
+    while i < s.len() && n < k { i += char_len(s, i); n += 1 }
+    i
+}
+
+/// Appends the encoding of `v`. A surrogate or a value past 10FFFF is U+FFFD.
+pub fn push_utf8(mut out: Vec<u8>, v: u32) {
+    let c = if v > 0x10ffff || v >= 0xd800 && v < 0xe000 { 0xfffd } else { v }
+    if c < 0x80 { out.push(c.to_u8()); return }
+    if c < 0x800 {
+        out.push((0xc0 | c >> 6).to_u8())
+    } else if c < 0x10000 {
+        out.push((0xe0 | c >> 12).to_u8())
+        out.push((0x80 | c >> 6 & 0x3f).to_u8())
+    } else {
+        out.push((0xf0 | c >> 18).to_u8())
+        out.push((0x80 | c >> 12 & 0x3f).to_u8())
+        out.push((0x80 | c >> 6 & 0x3f).to_u8())
+    }
+    out.push((0x80 | c & 0x3f).to_u8())
+}
