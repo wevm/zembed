@@ -54,7 +54,7 @@ fn read_window(mut c: sdk.Core, who: sdk.Caller, path: [u8], offset: u64, length
 pub fn fs_read(view: u64, path: [u8], offset: u64, length: u32, reserve: u64, out: u64) -> i32 {
     provide { std.Unsafe } { provide { Shim, realm.Linked } {
         let v = view_of(view)
-        let who = v.rt.caller(v.policy)
+        let who = v.rt.host_caller(v.policy)
         let done = provide { Program(v.host), Storage(v.host) } {
             provide { sdk.Served(v.remotes) } {
                 v.rt.core.with_mutex { mut c => try read_window(mut c, who, path, offset, length, reserve, out) }
@@ -75,7 +75,7 @@ fn read_names(mut c: sdk.Core, who: sdk.Caller, path: [u8], reserve: u64, out: u
 pub fn fs_readdir(view: u64, path: [u8], reserve: u64, out: u64) -> i32 {
     provide { std.Unsafe } { provide { Shim, realm.Linked } {
         let v = view_of(view)
-        let who = v.rt.caller(v.policy)
+        let who = v.rt.host_caller(v.policy)
         let done = provide { Program(v.host), Storage(v.host) } {
             provide { sdk.Served(v.remotes) } { v.rt.core.with_mutex { mut c => try read_names(mut c, who, path, reserve, out) } }
         }
@@ -105,7 +105,7 @@ fn write_file(mut c: sdk.Core, who: sdk.Caller, mode: u32, path: [u8], data: [u8
 pub fn fs_write(view: u64, mode: u32, path: [u8], data: [u8], out: u64) -> i32 {
     provide { std.Unsafe } { provide { Shim, realm.Linked } {
         let v = view_of(view)
-        let who = v.rt.caller(v.policy)
+        let who = v.rt.host_caller(v.policy)
         let done = provide { Program(v.host), Storage(v.host) } {
             provide { sdk.Served(v.remotes) } { v.rt.core.with_mutex { mut c => try write_file(mut c, who, mode, path, data, out) } }
         }
@@ -123,7 +123,7 @@ fn read_stat(mut c: sdk.Core, who: sdk.Caller, path: [u8], follow: bool, out: u6
 pub fn fs_stat(view: u64, path: [u8], follow: u32, out: u64) -> i32 {
     provide { std.Unsafe } { provide { Shim, realm.Linked } {
         let v = view_of(view)
-        let who = v.rt.caller(v.policy)
+        let who = v.rt.host_caller(v.policy)
         let done = provide { Program(v.host), Storage(v.host) } {
             provide { sdk.Served(v.remotes) } { v.rt.core.with_mutex { mut c => try read_stat(mut c, who, path, follow != 0, out) } }
         }

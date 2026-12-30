@@ -28,6 +28,11 @@ void free(void *ptr);
 #if defined(_WIN32)
 #include <windows.h>
 #include <bcrypt.h>
+// What the core and Blood's runtime call beyond the libraries every program links.
+#pragma comment(lib, "bcrypt")
+#pragma comment(lib, "synchronization")
+#pragma comment(lib, "legacy_stdio_definitions")
+#pragma comment(lib, "ws2_32")
 #elif defined(__wasm__)
 #define ENV(name) __attribute__((import_module("env"), import_name(#name))) name
 double ENV(zembed_wall_ms)(void);
@@ -56,7 +61,17 @@ extern const char *zembed_last_trap_msg(void);
 
 static void stop(void) {
   const char *text = zembed_last_trap_msg();
-  fprintf(stderr, "zembed: %s\n", text == NULL ? "trap" : text);
+  if (text == NULL) text = "trap";
+#if defined(_WIN32)
+  // The standard streams of a C library differ between its static and its shared build.
+  HANDLE to = GetStdHandle(STD_ERROR_HANDLE);
+  DWORD wrote = 0;
+  WriteFile(to, "zembed: ", 8, &wrote, NULL);
+  WriteFile(to, text, (DWORD)strlen(text), &wrote, NULL);
+  WriteFile(to, "\n", 1, &wrote, NULL);
+#else
+  fprintf(stderr, "zembed: %s\n", text);
+#endif
   abort();
 }
 
