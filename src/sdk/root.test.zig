@@ -8797,3 +8797,12 @@ test "sh: a last pipeline command that ends early gives back the shell's input" 
         \\
     , "");
 }
+
+test "sh: a function with arguments that nests too deep ends with its limit" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
+    defer box.deinit();
+    // The bound falls between the frame of a call and the frame of its body for one of the two.
+    try expectError(error.Limit, box.sh.exec("f() { f a b; }; f a"));
+    try expectError(error.Limit, box.sh.exec("f() { f a b; }; x=1 f a"));
+    try expectScript(box.sh, "f() { echo $# $2; }; f a b", 0, "2 b\n", "");
+}
