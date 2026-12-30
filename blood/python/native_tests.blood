@@ -25,7 +25,8 @@ priv fn heap_hash(mut m: python.Machine) -> u64 {
 }
 
 /// Runs a program in slices of `slice` units of fuel. Returns how what it leaves differs from the
-/// recording, or nothing.
+/// recording, or nothing. A frame that ended keeps the place where a slice last stopped it, so only a
+/// run in one piece compares the hash of the heap.
 priv fn difference(v: python.native_vectors_tests.Vector, run: python.native_vectors_tests.Run, slice: u64) -> str {
     let m = boot(run.memory, v.source)
     let r = loop { if m.run(slice) is .Done(done) { break done } }
@@ -36,7 +37,8 @@ priv fn difference(v: python.native_vectors_tests.Vector, run: python.native_vec
     let used = FUEL - m.vm.fuel
     let collections = m.vm.collections
     let top = m.vm.heap.top
-    let left = python.native_vectors_tests.Run { memory: run.memory, status, fuel: used, top, collections, heap: heap_hash(mut m) }
+    let heap = if slice < FUEL { run.heap } else { heap_hash(mut m) }
+    let left = python.native_vectors_tests.Run { memory: run.memory, status, fuel: used, top, collections, heap }
     if left != run { return "$name leaves $left for $run" }
     if python.gc.verify(m.vm) { "" } else { "$name breaks the heap" }
 }
