@@ -336,6 +336,13 @@ pub struct Vm {
     ask_value: Value
     /// A clock reading or a random number, once the host answered.
     answer: Option<f64>
+    /// The numbers the host answered to the instruction that runs again, in order, and how many of
+    /// them this attempt took. An instruction may ask more than once, as when two getters of one
+    /// native read the clock, and each attempt repeats its earlier questions.
+    given: Vec<f64>
+    given_at: u32
+    /// `run` repeats an instruction that the host answered.
+    answered: bool
     /// The bytes of a synchronous or Intl call, and the host's reply once it answered.
     request: Vec<u8>
     reply: Option<Vec<u8>>
@@ -457,6 +464,9 @@ pub fn Vm.new(sizes: Sizes) -> Vm {
         ask: .None,
         ask_value: UNDEFINED,
         answer: .None,
+        given: [],
+        given_at: 0,
+        answered: false,
         request: [],
         reply: .None,
         reply_blocked: false,
@@ -863,10 +873,18 @@ pub fn Vm.ask_pages(mut vm: Vm, size: u32) fails { Error } {
 
 /// Takes the host's answer to `ask`, or records the question and stops the run.
 pub fn Vm.ask_host(mut vm: Vm, ask: Ask) -> f64 fails { Error } {
+    if vm.given_at.to_u64() < vm.given.len() {
+        vm.given_at += 1
+        return vm.given[(vm.given_at - 1).to_u64()]
+    }
     let answer = vm.answer
     vm.answer = .None
     if answer is .Some(x) {
         vm.ask = .None
+        if vm.answered {
+            vm.given.push(x)
+            vm.given_at += 1
+        }
         return x
     }
     vm.ask = ask

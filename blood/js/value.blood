@@ -20,6 +20,10 @@ pub enum Error {
     NeedHost
 }
 
+/// Whether the instruction that failed with `e` runs again, so its caller undoes what it changed.
+@inline
+pub fn Error.reruns(e: Error) -> bool { e != .Throw }
+
 @derive(Copy, Eq, Show)
 @repr(u8)
 pub enum Tag {
