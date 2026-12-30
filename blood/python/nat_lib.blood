@@ -1,4 +1,4 @@
-// Ports src/python/nat_lib.zig at 540b43a6.
+// Ports src/python/nat_lib.zig at 4e1e466a.
 //
 // Natives behind the library modules: the `math` functions on floats, the bit patterns of floats
 // that `struct`, `array` and `math.frexp` read and write, the host's files that `open` and `os`

@@ -1,4 +1,4 @@
-// Ports src/python/nat_struct.zig at 540b43a6.
+// Ports src/python/nat_struct.zig at 4e1e466a.
 //
 // The byte work behind `lib/_struct.py`: compiling a struct format, packing values into bytes
 // and unpacking them, with the sizes, alignment and byte order of CPython 3.15 on x86_64 Linux.
