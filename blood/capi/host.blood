@@ -98,7 +98,7 @@ layer Program(host: u64): sdk.Host needs { pages.Sys, realm.Linked, Shim } {
     }
 
     fn release(mut bytes: [u8]) -> bool { pages.Sys.release(mut bytes) != 0 }
-    fn commits() -> bool { pages.serves() }
+    fn commits() -> bool { pages.Sys.serves() != 0 }
     fn commit(mut bytes: [u8]) { pages.Sys.commit(mut bytes) }
 
     fn linked() -> sdk.Library { sdk.Library { lib: realm.LIB, intl: realm.INTL } }

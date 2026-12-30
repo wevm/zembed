@@ -97,7 +97,7 @@ fn with_stored<T: std.Storable + ?Discard>(body: [u8] -> T from {}) -> T needs {
 fn unpack_once() needs { realm.Linked } {
     if realm.Linked.kept({ _ => }) == 1 { return }
     let stored: Vec<u8> = []
-    realm.lend_packed { packed => stored = cell.unpack_image(packed, realm.PACKED_PRELUDE, realm.PRELUDE) }
+    realm.Linked.packed { packed => stored = cell.unpack_image(packed, realm.PACKED_PRELUDE, realm.PRELUDE) }
     assert realm.Linked.keep(stored) == 1
 }
 
