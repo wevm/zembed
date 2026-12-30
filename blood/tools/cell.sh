@@ -71,6 +71,5 @@ mkdir "$work/objects"
     { printf "%s", ($1 in names) ? names[$1] : "_" $1 "\n" }' - "$tools/order/functions.txt" >"$work/order"
 sed -E "s/, *arm64e.x1-[a-z]+//g; s/arm64e.x1-[a-z]+,? *//g; s/arm64e-macos/arm64-macos/g" \
   "$lib/darwin/libSystem.tbd" >"$work/libSystem.tbd"
-# Zig gives its cell the same 16 MiB stack.
-"${ZEMBED_LD64:-ld64.lld-22}" -arch $apple -platform_version macos $version $version -dead_strip -S -x -stack_size 0x1000000 \
+"${ZEMBED_LD64:-ld64.lld-22}" -arch $apple -platform_version macos $version $version -dead_strip -S -x \
   -order_file "$work/order" -o "$out" "$work"/objects/* "$work/libSystem.tbd"
