@@ -98,7 +98,12 @@ pub fn run(name: [u8], s: shell.Stream, mut w: shell.Sink) -> u8 fails { shell.S
         .Base { decode, ignore, wrap } => {
             let wide = name == b"base64"
             let alphabet = if wide { ALPHABET_64 } else { ALPHABET_32 }
-            if !decode { encode(s.stdin, alphabet, wrap, mut w)?; return 0 }
+            if !decode {
+                let out: Vec<u8> = Vec.with_capacity(s.stdin.len() * 2 + 8)
+                push_encoded(mut out, s.stdin, alphabet, wrap)
+                w.put(out)?
+                return 0
+            }
             if decode_all(s.stdin, alphabet, ignore, mut w)? { return 0 }
             w.complain([name, ": invalid input\n"])?
             1
@@ -154,11 +159,10 @@ priv fn parse_base(name: [u8], mut f: Flags) -> Plan fails { shell.StreamError }
 }
 
 /// Encodes groups of 3 or 5 bytes as 4 or 8 digits.
-priv fn encode(input: [u8], alphabet: [u8], wrap: u64, mut w: shell.Sink) fails { shell.StreamError } {
+fn push_encoded(mut out: Vec<u8>, input: [u8], alphabet: [u8], wrap: u64) {
     let width: u64 = if alphabet.len() == 32 { 5 } else { 6 }
     let digits: u64 = if width == 5 { 8 } else { 4 }
     let bytes = digits * width / 8
-    let out: Vec<u8> = Vec.with_capacity(input.len() * 2 + 8)
     let column: u64 = 0
     let at: u64 = 0
     while at < input.len() {
@@ -174,7 +178,6 @@ priv fn encode(input: [u8], alphabet: [u8], wrap: u64, mut w: shell.Sink) fails 
         }
     }
     if wrap != 0 && column != 0 { out.push('\n') }
-    w.put(out)?
 }
 
 /// Decodes all of `input`. Returns false where it is not valid.

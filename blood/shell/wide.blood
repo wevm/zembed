@@ -1,48 +1,72 @@
-// The 128-bit integers `seq` counts with, since its numbers have up to 18 places. Zig has i128 for
-// this.
+// The 256-bit integers `seq` counts with, since its numbers have up to 40 digits and 18 more
+// places. Zig has i256 for this.
 namespace shell
 
-/// A signed 128-bit integer in two's complement.
+/// A signed 256-bit integer in two's complement, with its lowest 64 bits first.
 @derive(Copy, Eq)
-pub struct Wide { hi: u64, lo: u64 }
+pub struct Wide { w: [u64; 4] }
 
 @inline
-pub fn wide(n: u64) -> Wide { Wide { hi: 0, lo: n } }
+pub fn wide(n: u64) -> Wide { Wide { w: [n, 0, 0, 0] } }
+
+/// Whether the number is below 2^64 and not negative.
+@inline
+pub fn Wide.is_narrow(a: Wide) -> bool { a.w[1] | a.w[2] | a.w[3] == 0 }
 
 @inline
-pub fn Wide.is_zero(a: Wide) -> bool { a.hi == 0 && a.lo == 0 }
+pub fn Wide.is_zero(a: Wide) -> bool { a.is_narrow() && a.w[0] == 0 }
 
 @inline
-pub fn Wide.negative(a: Wide) -> bool { a.hi >> 63 != 0 }
+pub fn Wide.negative(a: Wide) -> bool { a.w[3] >> 63 != 0 }
 
 @inline
 pub fn Wide.plus(a: Wide, b: Wide) -> Wide {
-    let lo = a.lo.wrapping_add(b.lo)
-    Wide { hi: a.hi.wrapping_add(b.hi).wrapping_add(if lo < a.lo { 1 } else { 0 }), lo }
+    let out = a
+    let carry: u64 = 0
+    for k in 0u64..4 {
+        let sum = a.w[k].wrapping_add(b.w[k])
+        let full = sum.wrapping_add(carry)
+        carry = if sum < a.w[k] || full < sum { 1 } else { 0 }
+        out.w[k] = full
+    }
+    out
 }
 
-pub fn Wide.negated(a: Wide) -> Wide { Wide { hi: ~a.hi, lo: ~a.lo }.plus(wide(1)) }
+pub fn Wide.negated(a: Wide) -> Wide { Wide { w: [~a.w[0], ~a.w[1], ~a.w[2], ~a.w[3]] }.plus(wide(1)) }
 
 pub fn Wide.minus(a: Wide, b: Wide) -> Wide { a.plus(b.negated()) }
 
 pub fn Wide.abs(a: Wide) -> Wide { if a.negative() { a.negated() } else { a } }
 
-/// `a * m + d` of a number that is not negative, or `None` past 127 bits.
-pub fn Wide.scale(a: Wide, m: u32, d: u32) -> Option<Wide> {
-    let k = m.to_u64()
-    let low = (a.lo & 0xffffffff) * k + d.to_u64()
-    let mid = (a.lo >> 32) * k + (low >> 32)
-    let up = (a.hi & 0xffffffff) * k + (mid >> 32)
-    let top = (a.hi >> 32) * k + (up >> 32)
-    if top >> 31 != 0 { return .None }
-    .Some(Wide { hi: top << 32 | up & 0xffffffff, lo: mid << 32 | low & 0xffffffff })
+/// Whether `a` is less than `b`, where neither is negative.
+pub fn Wide.below(a: Wide, b: Wide) -> bool {
+    for k in 0u64..4 { if a.w[3 - k] != b.w[3 - k] { return a.w[3 - k] < b.w[3 - k] } }
+    false
 }
 
-/// `a * 10^places` for either sign, or `None` past 127 bits.
+/// `a * m + d` of a number that is not negative, or `None` past 255 bits.
+pub fn Wide.scale(a: Wide, m: u32, d: u32) -> Option<Wide> {
+    let out = a
+    let carry = d.to_u64()
+    for k in 0u64..4 {
+        let low = (a.w[k] & 0xffffffff) * m.to_u64() + carry
+        let high = (a.w[k] >> 32) * m.to_u64() + (low >> 32)
+        out.w[k] = high << 32 | low & 0xffffffff
+        carry = high >> 32
+    }
+    if carry != 0 || out.negative() { .None } else { .Some(out) }
+}
+
+/// `a * 10^places` for either sign, or `None` past 255 bits.
 pub fn Wide.shifted(a: Wide, places: u32) -> Option<Wide> {
     let v = a.abs()
     for _ in 0..places { v = v.scale(10, 0)? }
     .Some(if a.negative() { v.negated() } else { v })
+}
+
+@inline
+priv fn Wide.doubled(a: Wide) -> Wide {
+    Wide { w: [a.w[0] << 1, a.w[1] << 1 | a.w[0] >> 63, a.w[2] << 1 | a.w[1] >> 63, a.w[3] << 1 | a.w[2] >> 63] }
 }
 
 @derive(Copy)
@@ -51,31 +75,29 @@ pub struct WideParts { quotient: Wide, rest: Wide }
 /// The quotient and the rest of two numbers that are not negative.
 pub fn Wide.divided(a: Wide, b: Wide) -> WideParts {
     assert !b.is_zero()
-    if a.hi == 0 && b.hi == 0 { return WideParts { quotient: wide(a.lo / b.lo), rest: wide(a.lo % b.lo) } }
+    if a.is_narrow() && b.is_narrow() { return WideParts { quotient: wide(a.w[0] / b.w[0]), rest: wide(a.w[0] % b.w[0]) } }
     let q = wide(0)
     let r = wide(0)
-    let k: u64 = 128
+    let k: u64 = 256
     while k > 0 {
         k -= 1
-        let bit = if k >= 64 { a.hi >> (k - 64) & 1 } else { a.lo >> k & 1 }
-        r = Wide { hi: r.hi << 1 | r.lo >> 63, lo: r.lo << 1 | bit }
-        q = Wide { hi: q.hi << 1 | q.lo >> 63, lo: q.lo << 1 }
-        if r.hi > b.hi || r.hi == b.hi && r.lo >= b.lo {
-            r = r.minus(b)
-            q.lo |= 1
-        }
+        r = r.doubled()
+        r.w[0] |= a.w[k >> 6] >> (k & 63) & 1
+        if r.below(b) { continue }
+        r = r.minus(b)
+        q.w[k >> 6] |= 1u64 << (k & 63)
     }
     WideParts { quotient: q, rest: r }
 }
 
-/// The low 128 bits of `a * n` for an `a` of either sign.
+/// The low 256 bits of `a * n` for an `a` of either sign.
 pub fn Wide.times(a: Wide, n: u64) -> Wide {
     let out = wide(0)
     let add = a
     let left = n
     while left > 0 {
         if left & 1 != 0 { out = out.plus(add) }
-        add = add.plus(add)
+        add = add.doubled()
         left >>= 1
     }
     out
@@ -86,31 +108,37 @@ pub fn Wide.to_f64(a: Wide) -> f64 {
     let v = a.abs()
     let shift: u32 = 0
     let lost = false
-    while v.hi != 0 {
-        if v.lo & 1 != 0 { lost = true }
-        v = Wide { hi: v.hi >> 1, lo: v.lo >> 1 | v.hi << 63 }
+    while !v.is_narrow() {
+        lost = lost || v.w[0] & 1 != 0
+        for k in 0u64..3 { v.w[k] = v.w[k] >> 1 | v.w[k + 1] << 63 }
+        v.w[3] >>= 1
         shift += 1
     }
-    let f = (if lost { v.lo | 1 } else { v.lo }).to_f64()
+    let f = (if lost { v.w[0] | 1 } else { v.w[0] }).to_f64()
     for _ in 0..shift { f = f * 2.0 }
     if a.negative() { 0.0 - f } else { f }
 }
 
 /// Appends a number that is not negative, at least `width` wide with zeros.
 pub fn Wide.push(a: Wide, mut out: Vec<u8>, width: u64) {
-    let base: u64 = 10_000_000_000_000_000_000
-    let parts = a.divided(wide(base))
-    let low: Vec<u8> = []
-    low.push_u64(parts.rest.lo)
-    if parts.quotient.is_zero() {
-        for _ in low.len()..std.num.max(width, low.len()) { out.push('0') }
-        out.push_bytes(low)
-        return
+    // Its digits in groups of 19, the last group first.
+    let base = wide(10_000_000_000_000_000_000)
+    let groups: Vec<u64> = []
+    let left = a
+    while !left.is_narrow() {
+        let parts = left.divided(base)
+        groups.push(parts.rest.w[0])
+        left = parts.quotient
     }
-    let high: Vec<u8> = []
-    high.push_u64(parts.quotient.lo)
-    for _ in high.len() + 19..std.num.max(width, high.len() + 19) { out.push('0') }
-    out.push_bytes(high)
-    for _ in low.len()..19 { out.push('0') }
-    out.push_bytes(low)
+    let digits: Vec<u8> = []
+    digits.push_u64(left.w[0])
+    let length = digits.len() + 19 * groups.len()
+    for _ in length..std.num.max(width, length) { out.push('0') }
+    out.push_bytes(digits)
+    while groups.try_pop() is .Some(g) {
+        digits.clear()
+        digits.push_u64(g)
+        for _ in digits.len()..19 { out.push('0') }
+        out.push_bytes(digits)
+    }
 }

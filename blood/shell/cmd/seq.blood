@@ -1,15 +1,18 @@
-// Ports src/shell/seq.zig at 6818f0cd: `seq` of GNU coreutils 9.4, on decimal numbers.
+// Ports src/shell/seq.zig at 1837cc23: `seq` of GNU coreutils 9.4, on decimal numbers. Its operands
+// have up to 40 digits, so that large integers stay exact.
 namespace shell.cmd.seq
 
 const MAX_OUT: u64 = 64 << 20
 const MAX_PLACES: u32 = 18
+/// The longest operand, and the places of the largest coefficient.
+const MAX_WORD: u32 = 40
 
 /// A decimal number: `coefficient / 10^places`. `width` is that of its text before the point.
 @derive(Copy)
 struct Decimal { coefficient: shell.Wide, places: u32, width: u64 }
 
 priv fn decimal(word: [u8]) -> Option<Decimal> {
-    if word.is_empty() || word.len() > 40 { return .None }
+    if word.is_empty() || word.len() > MAX_WORD.to_u64() { return .None }
     let negative = word[0] == '-'
     let body = if negative || word[0] == '+' { word[1..] } else { word }
     for e in 0..body.len() {
@@ -43,6 +46,7 @@ priv fn exponent(negative: bool, mantissa: [u8], power: [u8]) -> Option<Decimal>
     let n = m.coefficient
     let places = m.places.to_i64() - exp
     if places < 0 { n = n.shifted((0 - places).to_u32())?; places = 0 }
+    if shell.wide(1).shifted(MAX_WORD)?.below(n) { return .None }
     if places > MAX_PLACES.to_i64() { return .None }
     let digits: Vec<u8> = []
     n.divided(power_of_ten(places.to_u32())).quotient.push(mut digits, 1)
@@ -57,7 +61,10 @@ priv fn power_of_ten(places: u32) -> shell.Wide {
 }
 
 /// The number as a count of `10^-places`.
-priv fn Decimal.scaled(d: Decimal, places: u32) -> Option<shell.Wide> { d.coefficient.shifted(places - d.places) }
+priv fn Decimal.scaled(d: Decimal, places: u32) -> shell.Wide {
+    // At most 58 digits, which 255 bits hold.
+    d.coefficient.shifted(places - d.places) ?? d.coefficient
+}
 
 /// The one directive of `-f` and the text around it.
 struct Format {
@@ -189,23 +196,21 @@ priv fn digits(text: [u8], mut i: u64) -> u64 {
 
 struct Plan { first: Decimal, step: Decimal, last: Decimal, equal: bool, separator: Vec<u8>, format: Option<Format> }
 
-priv fn overflow(mut sh: shell.Shell) -> u8 needs { files.Host } { sh.try_help("seq", ["overflow"], 1) }
-
 /// Writes the numbers in blocks, and parks on a full pipe with the number to go on from.
 priv fn write(mut sh: shell.Shell, argv: [Vec<u8>], plan: Plan) -> u8 needs { files.Host } fails { shell.Error } {
     let from = match sh.unpark() { .Some(r) => r.offset, .None => 0 }
     let places = std.num.max(plan.first.places, plan.step.places)
     let common = std.num.max(places, plan.last.places)
-    let .Some(lo) = plan.first.scaled(common) else { return overflow(mut sh) }
-    let .Some(hi) = plan.last.scaled(common) else { return overflow(mut sh) }
-    let .Some(by) = plan.step.scaled(common) else { return overflow(mut sh) }
+    let lo = plan.first.scaled(common)
+    let hi = plan.last.scaled(common)
+    let by = plan.step.scaled(common)
     let distance = hi.minus(lo)
     if !distance.is_zero() && distance.negative() != by.negative() { return 0 }
     // A count past 64 bits never ends within the bounds of the output.
     let steps = distance.abs().divided(by.abs()).quotient
-    let count = if steps.hi != 0 { std.u64.MAX } else { steps.lo.saturating_add(1) }
-    let .Some(step) = plan.step.scaled(places) else { return overflow(mut sh) }
-    let .Some(first) = plan.first.scaled(places) else { return overflow(mut sh) }
+    let count = if steps.is_narrow() { steps.w[0].saturating_add(1) } else { std.u64.MAX }
+    let step = plan.step.scaled(places)
+    let first = plan.first.scaled(places)
     let width = if plan.equal { std.num.max(plan.first.width, plan.last.width) } else { 0 }
     let scale = power_of_ten(places)
     let bounded = !sh.writes_stage(1)

@@ -1,0 +1,122 @@
+// The messages of `rg --json`, one per line, as ripgrep's JSON printer writes them. Ports
+// `jsonTarget` to `jsonSummary` of src/shell/rg.zig at 6818f0cd.
+namespace shell.cmd.rg
+
+/// The elapsed time a message reports, since the runtime's clock does not advance.
+const ELAPSED: str = "{\"secs\":0,\"nanos\":0,\"human\":\"0.000000s\"}"
+
+priv fn push_field(mut out: Vec<u8>, name: str, n: u64) {
+    out.push_str(name)
+    out.push_u64(n)
+}
+
+/// Searches one target: a begin message before its first line, one for each line, and an end message
+/// with its counts. Returns false once the reader closed its pipe.
+fn Run.search_json(mut r: Run, mut sh: shell.Shell, o: Options, s: Search, t: Target, data: [u8]) -> bool needs { files.Host } fails { shell.Error } {
+    r.begun = false
+    r.file = Stats { searched: data.len(), searches: 1 }
+    let c = r.search_lines(mut sh, o, s, t, data, true)?
+    if c.broken { return false }
+    r.file.lines = c.lines
+    if c.lines > 0 { r.found = true; r.file.with_match = 1 }
+    let f = r.file
+    if r.begun {
+        r.out.push_str("{\"type\":\"end\",\"data\":{\"path\":")
+        push_data(mut r.out, t.shown)
+        r.out.push_str(",\"binary_offset\":null,\"stats\":{\"elapsed\":")
+        r.out.push_str(ELAPSED)
+        push_field(mut r.out, ",\"searches\":1,\"searches_with_match\":", f.with_match)
+        push_field(mut r.out, ",\"bytes_searched\":", f.searched)
+        push_field(mut r.out, ",\"bytes_printed\":", f.printed)
+        push_field(mut r.out, ",\"matched_lines\":", f.lines)
+        push_field(mut r.out, ",\"matches\":", f.matches)
+        r.out.push_str("}}}\n")
+    }
+    r.total = Stats {
+        printed: r.total.printed + f.printed, searched: r.total.searched + f.searched, lines: r.total.lines + f.lines
+        matches: r.total.matches + f.matches, searches: r.total.searches + 1, with_match: r.total.with_match + f.with_match
+    }
+    true
+}
+
+/// Writes the line at `from` as a message.
+fn Run.push_message(mut r: Run, o: Options, s: Search, t: Target, data: [u8], n: u64, from: u64, to: u64, hit: bool) fails { shell.Error } {
+    let out: Vec<u8> = []
+    if !r.begun {
+        r.begun = true
+        out.push_str("{\"type\":\"begin\",\"data\":{\"path\":")
+        push_data(mut out, t.shown)
+        out.push_str("}}\n")
+    }
+    out.push_str(if hit { "{\"type\":\"match\",\"data\":{\"path\":" } else { "{\"type\":\"context\",\"data\":{\"path\":" })
+    push_data(mut out, t.shown)
+    out.push_str(",\"lines\":")
+    push_data(mut out, data[from..std.num.min(to + 1, data.len())])
+    if o.number ?? true { push_field(mut out, ",\"line_number\":", n) } else { out.push_str(",\"line_number\":null") }
+    push_field(mut out, ",\"absolute_offset\":", from)
+    out.push_str(",\"submatches\":[")
+    if hit && !o.invert { r.push_submatches(mut out, o, s, data[from..to])? }
+    out.push_str("]}}\n")
+    r.file.printed += out.len()
+    r.out.push_bytes(out)
+}
+
+/// Writes the matches of a line, each with its replacement under `-r`.
+priv fn Run.push_submatches(mut r: Run, mut out: Vec<u8>, o: Options, s: Search, line: [u8]) fails { shell.Error } {
+    let found = s.all(line)?
+    for k in 0..found.len() {
+        let m = whole(found[k])
+        out.push_str(if k > 0 { ",{\"match\":" } else { "{\"match\":" })
+        push_data(mut out, line[m.start..m.end])
+        if o.replace is .Some(form) {
+            let text: Vec<u8> = []
+            s.push_replacement(mut text, form, line, found[k])
+            out.push_str(",\"replacement\":")
+            push_data(mut out, text)
+        }
+        push_field(mut out, ",\"start\":", m.start)
+        push_field(mut out, ",\"end\":", m.end)
+        out.push('}')
+    }
+    r.file.matches += found.len()
+}
+
+/// Writes bytes as `text` where they are UTF-8, and as `bytes` in base64 otherwise.
+priv fn push_data(mut out: Vec<u8>, data: [u8]) {
+    if !std.bytes.is_valid_utf8(data) {
+        out.push_str("{\"bytes\":\"")
+        shell.cmd.binary.push_encoded(mut out, data, shell.cmd.binary.ALPHABET_64, 0)
+        out.push_str("\"}")
+        return
+    }
+    out.push_str("{\"text\":\"")
+    for c in data {
+        match c {
+            '"' => out.push_str("\\\"")
+            '\\' => out.push_str("\\\\")
+            '\n' => out.push_str("\\n")
+            '\r' => out.push_str("\\r")
+            '\t' => out.push_str("\\t")
+            8 => out.push_str("\\b")
+            12 => out.push_str("\\f")
+            _ => if c < 32 { out.push_str(if c < 16 { "\\u000" } else { "\\u00" }); shell.push_hex(mut out, c.to_u64()) } else { out.push(c) }
+        }
+    }
+    out.push_str("\"}")
+}
+
+/// Writes the last message, with the counts of every target.
+fn Run.push_summary(mut r: Run) {
+    let f = r.total
+    r.out.push_str("{\"data\":{\"elapsed_total\":")
+    r.out.push_str(ELAPSED)
+    push_field(mut r.out, ",\"stats\":{\"bytes_printed\":", f.printed)
+    push_field(mut r.out, ",\"bytes_searched\":", f.searched)
+    r.out.push_str(",\"elapsed\":")
+    r.out.push_str(ELAPSED)
+    push_field(mut r.out, ",\"matched_lines\":", f.lines)
+    push_field(mut r.out, ",\"matches\":", f.matches)
+    push_field(mut r.out, ",\"searches\":", f.searches)
+    push_field(mut r.out, ",\"searches_with_match\":", f.with_match)
+    r.out.push_str("}},\"type\":\"summary\"}\n")
+}

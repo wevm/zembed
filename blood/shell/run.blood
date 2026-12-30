@@ -89,6 +89,7 @@ priv fn Shell.end_program_frame(mut sh: Shell, move p: Program, tree: u32) needs
     if p.ret { sh.in_return = false }
     if p.underscore is .Some(last) { sh.set_plain("_", last) }
     if p.debug { sh.in_debug = false }
+    if p.kind is .Main && sh.top_level() { sh.save_history(sh.shopt("histappend")) }
     sh.free_tree(tree)
 }
 
