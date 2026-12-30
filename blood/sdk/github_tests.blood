@@ -1,0 +1,540 @@
+// GitHub mounts over recorded and generated repositories: every object against the name Git gave it,
+// a whole file list against one that loads by directory, late replies against prompt ones, and
+// damaged replies, which never put bytes under a wrong name.
+namespace sdk.github
+
+const HEAD: str = "6808fbda8b483b37e3c99b654f1ce0e50dd9e123"
+const API: str = "https://api.github.com/repos/wevm/demo"
+const RAW: str = "https://raw.githubusercontent.com/wevm/demo/"
+
+/// A repository that Git built, with GitHub's replies for it, from src/sdk/github.test.zig. HEAD~1
+/// is a signed merge, the last commit had a `change-id` header that the API leaves out, and each
+/// time zone differs. A URL starts at the API or, after `~`, at HEAD's files.
+const RECORDED: [(str, str); 16] = [
+    ("/git/trees/6808fbda8b483b37e3c99b654f1ce0e50dd9e123?recursive=1", r##"{"tree":[
+{"path":"README.md","mode":"100644","type":"blob",
+"sha":"fc72a5c1094e203eefcd1c710f060957ebbbaac4","size":7},
+{"path":"lib","mode":"120000","type":"blob",
+"sha":"e8310385c56dc4bbe379f43400f3181f6a59f260","size":3},
+{"path":"run.sh","mode":"100755","type":"blob",
+"sha":"8b2fe5434fec16870a71cd8b272c7fcf6d352536","size":8},
+{"path":"src","mode":"040000","type":"tree",
+"sha":"bc33af4c8afe1c52f98d2adf34e2e4541ceda491"},
+{"path":"src/a.ts","mode":"100644","type":"blob",
+"sha":"d14600f98dd52750ff30d32fd1c0a878099b2f43","size":19},
+{"path":"src/b.ts","mode":"100644","type":"blob",
+"sha":"2e9a7c1c293ee8abc264b364d0ec940f09d7fc87","size":19},
+{"path":"vendor","mode":"160000","type":"commit",
+"sha":"1111111111111111111111111111111111111111"}
+]}"##),
+    ("/commits?sha=6808fbda8b483b37e3c99b654f1ce0e50dd9e123&per_page=3&page=1", r##"[
+{"sha":"6808fbda8b483b37e3c99b654f1ce0e50dd9e123","commit":{"author":{"name":"Ann",
+"email":"ann@example.com","date":"2023-11-14T22:20:00Z"},"committer":{"name":"Ann",
+"email":"ann@example.com","date":"2023-11-14T22:20:00Z"},"message":"Raise a",
+"tree":{"sha":"ea03e316abe42d6ba7fdff710f5b5e35550a0aac"},
+"verification":{"payload":null,"signature":null}},
+"parents":[{"sha":"78563f484425500bdd311ca08789a6a1cd357cbc"}]},
+{"sha":"78563f484425500bdd311ca08789a6a1cd357cbc","commit":{"author":{"name":"Ann",
+"email":"ann@example.com","date":"2023-11-14T22:18:20Z"},"committer":{"name":"GitHub",
+"email":"noreply@github.com","date":"2023-11-14T22:18:20Z"},
+"message":"Merge the script","tree":{"sha":"2359924bfaa3690ff442667602518cec1afe6537"},
+"verification":{"payload":"tree 2359924bfaa3690ff442667602518cec1afe6537\nparent e4a057f2f235df1b7cde32d63d32fdad020aaeb5\nparent 7084bc52c22f425b991d589c9052e8a4d7115563\nauthor Ann <ann@example.com> 1700000300 +0530\ncommitter GitHub <noreply@github.com> 1700000300 +0530\n\nMerge the script\n","signature":"-----BEGIN PGP SIGNATURE-----\n\niQfake\n-----END PGP SIGNATURE-----\n"}},"parents":[{"sha":"e4a057f2f235df1b7cde32d63d32fdad020aaeb5"},{"sha":"7084bc52c22f425b991d589c9052e8a4d7115563"}]},
+{"sha":"e4a057f2f235df1b7cde32d63d32fdad020aaeb5","commit":{"author":{"name":"Bo",
+"email":"bo@example.com","date":"2023-11-14T22:16:40Z"},"committer":{"name":"Ann",
+"email":"ann@example.com","date":"2023-11-14T22:17:40Z"},
+"message":"Add b\n\nIt holds two.",
+"tree":{"sha":"efd6edbdea5da546e76f4897a75af875ccf74483"},
+"verification":{"payload":null,"signature":null}},
+"parents":[{"sha":"1735412823f378f4b51d62644ddb3de3b98a64e1"}]}
+]"##),
+    ("/commits?per_page=1&sha=7084bc52c22f425b991d589c9052e8a4d7115563", r##"[{"sha":"7084bc52c22f425b991d589c9052e8a4d7115563","commit":{
+"author":{"name":"Bo","email":"bo@example.com","date":"2023-11-14T22:15:00Z"},
+"committer":{"name":"Bo","email":"bo@example.com","date":"2023-11-14T22:15:00Z"},
+"message":"Add a script","tree":{"sha":"e64a9f372505fc8e5aa4ec65a5a1bbe5493692bc"},
+"verification":{"payload":null,"signature":null}},
+"parents":[{"sha":"1735412823f378f4b51d62644ddb3de3b98a64e1"}]}]"##),
+    ("/commits?per_page=1&sha=1735412823f378f4b51d62644ddb3de3b98a64e1", r##"[{"sha":"1735412823f378f4b51d62644ddb3de3b98a64e1","commit":{
+"author":{"name":"Ann","email":"ann@example.com","date":"2023-11-14T22:13:20Z"},
+"committer":{"name":"Ann","email":"ann@example.com","date":"2023-11-14T22:13:20Z"},
+"message":"Start","tree":{"sha":"94b0c5bca075b7f3484f7b892eafca4956eabbcf"},
+"verification":{"payload":null,"signature":null}},"parents":[]}]"##),
+    ("/git/trees/2359924bfaa3690ff442667602518cec1afe6537", r##"{"tree":[
+{"path":"README.md","mode":"100644","type":"blob",
+"sha":"fc72a5c1094e203eefcd1c710f060957ebbbaac4","size":7},
+{"path":"run.sh","mode":"100755","type":"blob",
+"sha":"8b2fe5434fec16870a71cd8b272c7fcf6d352536","size":8},
+{"path":"src","mode":"040000","type":"tree",
+"sha":"4320235fe974621583951157bc775f66cce3c8cd"}
+]}"##),
+    ("/git/trees/4320235fe974621583951157bc775f66cce3c8cd", r##"{"tree":[
+{"path":"a.ts","mode":"100644","type":"blob",
+"sha":"41715495f45f651e6cf7d38f58a3d512abcfa440","size":19},
+{"path":"b.ts","mode":"100644","type":"blob",
+"sha":"2e9a7c1c293ee8abc264b364d0ec940f09d7fc87","size":19}
+]}"##),
+    ("/git/trees/7852b8ae2b8ef113cb026e4c03eb0a1c5c24fa92", r##"{"tree":[
+{"path":"a.ts","mode":"100644","type":"blob",
+"sha":"41715495f45f651e6cf7d38f58a3d512abcfa440","size":19}
+]}"##),
+    ("/git/trees/94b0c5bca075b7f3484f7b892eafca4956eabbcf", r##"{"tree":[
+{"path":"README.md","mode":"100644","type":"blob",
+"sha":"fc72a5c1094e203eefcd1c710f060957ebbbaac4","size":7},
+{"path":"src","mode":"040000","type":"tree",
+"sha":"7852b8ae2b8ef113cb026e4c03eb0a1c5c24fa92"}
+]}"##),
+    ("/git/trees/e64a9f372505fc8e5aa4ec65a5a1bbe5493692bc", r##"{"tree":[
+{"path":"README.md","mode":"100644","type":"blob",
+"sha":"fc72a5c1094e203eefcd1c710f060957ebbbaac4","size":7},
+{"path":"run.sh","mode":"100755","type":"blob",
+"sha":"8b2fe5434fec16870a71cd8b272c7fcf6d352536","size":8},
+{"path":"src","mode":"040000","type":"tree",
+"sha":"7852b8ae2b8ef113cb026e4c03eb0a1c5c24fa92"}
+]}"##),
+    ("/git/trees/efd6edbdea5da546e76f4897a75af875ccf74483", r##"{"tree":[
+{"path":"README.md","mode":"100644","type":"blob",
+"sha":"fc72a5c1094e203eefcd1c710f060957ebbbaac4","size":7},
+{"path":"src","mode":"040000","type":"tree",
+"sha":"4320235fe974621583951157bc775f66cce3c8cd"}
+]}"##),
+    ("/git/blobs/41715495f45f651e6cf7d38f58a3d512abcfa440", r##"export const a = 1
+"##),
+    ("~/README.md", r##"# demo
+"##),
+    ("~/run.sh", r##"echo hi
+"##),
+    ("~/src/a.ts", r##"export const a = 3
+"##),
+    ("~/src/b.ts", r##"export const b = 2
+"##),
+    ("~/lib", r##"src"##),
+]
+
+/// GitHub's replies by URL, what was asked, and the faults to add.
+struct Web {
+    replies: Map<Vec<u8>, Vec<u8>> = Map.new()
+    asked: Vec<Vec<u8>> = []
+    /// Whether each URL first answers `Pending`.
+    late: bool = false
+    owed: Vec<Vec<u8>> = []
+}
+
+layer Kept(web: view Shared<Mutex<Web>>): Fetcher {
+    fn fetch(url: [u8], headers: [u8], mut out: Vec<u8>) -> u32 fails { files.Error } {
+        let key = url.to_vec()
+        let answer: Result<u32, files.Error> = web.with_mutex { mut w => {
+            if w.late && !w.owed.contains(key) {
+                w.owed.push(key.clone())
+                return .Err(.Pending)
+            }
+            w.asked.push(key.clone())
+            match w.replies.get_view(key) {
+                .Some(body) => {
+                    out.push_bytes(body[..])
+                    .Ok(200)
+                },
+                .None => .Ok(404),
+            }
+        } }
+        match answer {
+            .Ok(status) => status,
+            .Err(e) => { fail e },
+        }
+    }
+}
+
+priv fn Web.add(mut w: Web, url: str, move body: Vec<u8>) { let _ = w.replies.put(std.bytes.of_str(url), move body) }
+
+priv fn recorded() -> Web {
+    let w = Web {}
+    for (tail, body) in RECORDED {
+        let url = if tail.starts_with("~") { "$RAW$HEAD${tail[1..]}" } else { "$API$tail" }
+        w.add(url, std.bytes.of_str(body))
+    }
+    w
+}
+
+priv fn hex(sha: [u8; 20]) -> str {
+    let out: Vec<u8> = []
+    sdk.history.push_hex(mut out, sha)
+    std.text.from_utf8_lossy(out)
+}
+
+priv fn demo(ref: str, history: u32) -> GitHub { GitHub.new(Options { owner: b"wevm".to_vec(), repo: b"demo".to_vec(), ref: std.bytes.of_str(ref), history }) }
+
+// ## Reading a loose object back
+
+/// The kind and bytes of a loose file, which holds stored blocks only. None for a bad one.
+priv fn unloosen(file: [u8]) -> Option<(str, Vec<u8>)> {
+    if file.len() < 11 || file[0] != 0x78 || (file[0].to_u32() * 256 + file[1].to_u32()) % 31 != 0 { return .None }
+    let raw: Vec<u8> = []
+    let at: u64 = 2
+    loop {
+        if at + 5 > file.len() - 4 { return .None }
+        let last = file[at] == 1
+        let len = file[at + 1].to_u64() + file[at + 2].to_u64() * 256
+        if file[at + 3] != 255 - file[at + 1] || file[at + 4] != 255 - file[at + 2] || at + 5 + len > file.len() - 4 { return .None }
+        raw.push_bytes(file[at + 5..at + 5 + len])
+        at += 5 + len
+        if last { break }
+    }
+    let a: u64 = 1
+    let b: u64 = 0
+    for byte in raw {
+        a = (a + byte.to_u64()) % 65521
+        b = (b + a) % 65521
+    }
+    let sum = [(b / 256).to_u8(), (b % 256).to_u8(), (a / 256).to_u8(), (a % 256).to_u8()]
+    if at + 4 != file.len() || file[at..] != sum { return .None }
+    let nul = std.bytes.find_byte_opt(raw, 0) ?? { return .None }
+    let kind = if raw[..].starts_with("commit ") { "commit" } else if raw[..].starts_with("tree ") { "tree" } else { "blob" }
+    let data = raw[nul + 1..].to_vec()
+    if raw[..nul] != std.bytes.of_str("$kind ${data.len()}") { return .None }
+    .Some((kind, data))
+}
+
+/// The name Git gives `data`, without `history.name`.
+priv fn git_name(kind: str, data: [u8]) -> [u8; 20] {
+    let text = std.bytes.of_str("$kind ${data.len()}")
+    text.push(0)
+    text.push_bytes(data)
+    std.crypto.sha1(text)
+}
+
+priv fn loose(mut g: GitHub, sha: [u8; 20]) -> Vec<u8> needs { Fetcher } fails { files.Error } {
+    let name = hex(sha)
+    let out: Vec<u8> = []
+    // Each pass waits for one answer.
+    for _ in 0..40 {
+        match try g.read(std.bytes.of_str("/.git/objects/${name[..2]}/${name[2..]}"), mut out) {
+            .Ok(_) => { return out },
+            .Err(.Pending) => { out = [] },
+            .Err(e) => { fail e },
+        }
+    }
+    fail .Busy
+}
+
+/// Reads every object from HEAD on, and counts those whose bytes have their name. A commit with a
+/// header the API leaves out has none, but still names its tree and parents.
+priv fn walk(mut g: GitHub) -> (u64, u64) needs { Fetcher } {
+    let queue: Vec<[u8; 20]> = [sdk.history.parse_oid(g.options.ref) ?? [0; 20]]
+    let good: u64 = 0
+    let at: u64 = 0
+    while at < queue.len() && at < 1000 {
+        let sha = queue[at]
+        at += 1
+        let .Ok(file) = try loose(mut g, sha) else { continue }
+        let .Some((kind, data)) = unloosen(file) else { continue }
+        if git_name(kind, data) == sha { good += 1 } else if kind != "commit" { continue }
+        let next: Vec<[u8; 20]> = []
+        if kind == "commit" {
+            if sdk.history.links(data) is .Some((tree, parents)) { next = parents; next.push(tree) }
+        }
+        let pos: u64 = 0
+        while kind == "tree" && sdk.history.next_entry(data, mut pos) is .Some(e) { if e.mode != sdk.history.MODE_SUBMODULE { next.push(e.oid) } }
+        for one in next { if !queue.contains(one) { queue.push(one) } }
+    }
+    (good, queue.len())
+}
+
+test "every object of a recorded repository has the bytes Git named" {
+    let web = Shared.new_mutex(recorded())
+    let g = demo(HEAD, 3)
+    let (good, all) = provide { Kept(web) } {
+        assert (try g.prepare()) is .Ok(_)
+        // The commit's name spares the request that resolves a ref.
+        assert web.with_mutex { mut w => w.asked.len() } == 2
+        walk(mut g)
+    }
+    std.test.assert_eq_str("objects", "$good of $all", "18 of 19")
+    // Each reply was needed, and none twice.
+    let asked = web.with_mutex { mut w => w.asked.clone() }
+    assert asked.len() == RECORDED.len()
+    let urls = web.with_mutex { mut w => w.replies.keys() }
+    for url in urls { assert asked.contains(url) }
+    std.test.assert_eq_str("shallow", std.text.from_utf8_lossy(git_file(mut g, web, "shallow")), "7084bc52c22f425b991d589c9052e8a4d7115563\n1735412823f378f4b51d62644ddb3de3b98a64e1\n")
+    web.release_mutex()
+}
+
+priv fn git_file(mut g: GitHub, web: view Shared<Mutex<Web>>, name: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let done = provide { Kept(web) } { try g.read(std.bytes.of_str("/.git/$name"), mut out) }
+    assert done is .Ok(_)
+    out
+}
+
+// ## Generated repositories
+
+@derive(Copy, Eq)
+enum Plant {
+    None
+    /// The remote sorts its trees by plain names, without the `/` that ends a directory's.
+    PlainTrees
+    /// The reader takes the reply for a file without a look at its name.
+    Trusting
+    /// The remote leaves one file out of its directory replies.
+    Missing
+}
+
+struct Made { path: str, data: Vec<u8>, mode: str, sha: [u8; 20] }
+
+/// A repository of one commit and the replies that describe it whole and by directory.
+struct Repo { files: Vec<Made>, folders: Vec<(str, [u8; 20])>, commit: str, zone: str, text: Vec<u8>, whole: Web, parts: Web }
+
+priv fn folder_of(path: str) -> str { std.text.from_utf8_lossy(parent_of(std.bytes.of_str(path))) }
+
+priv fn item(path: str, mode: str, sha: [u8; 20], size: u64) -> str {
+    if mode == "040000" { return "{\"path\":\"$path\",\"mode\":\"$mode\",\"type\":\"tree\",\"sha\":\"${hex(sha)}\"}" }
+    "{\"path\":\"$path\",\"mode\":\"$mode\",\"type\":\"blob\",\"sha\":\"${hex(sha)}\",\"size\":$size}"
+}
+
+priv fn listing(items: Vec<str>, truncated: bool) -> Vec<u8> { std.bytes.of_str("{\"truncated\":$truncated,\"tree\":[${std.text.join(items, ",")}]}") }
+
+priv fn repo(mut t: std.Tape, plant: Plant) -> Repo {
+    // Names around `/` and `.` sort one way as files and another as directories.
+    let dirs: [str; 5] = ["d", "d-", "d.b", "d0", "é"]
+    let names: [str; 4] = ["f", "f.ts", "f0", "README.md"]
+    let made: Vec<Made> = []
+    let folders: Vec<str> = [""]
+    for _ in 0..t.pick(9) + 1 {
+        let dir = ""
+        for _ in 0..t.pick(3) {
+            dir = "$dir${dirs[t.pick(5)]}/"
+            let own = dir[..dir.len() - 1].clone()
+            if !folders.contains(own) { folders.push(own) }
+        }
+        let path = "$dir${names[t.pick(4)]}"
+        let taken = false
+        for f in made { if f.path == path { taken = true } }
+        if taken { continue }
+        let data = std.bytes.of_str("${t.pick(4)}\n")
+        let sha = git_name("blob", data)
+        made.push(Made { path, data, mode: ["100644", "100755", "120000"][t.pick(3)].clone(), sha })
+    }
+    let web = Web {}
+    let parts = Web {}
+    // A folder comes after its parents, so the reverse order meets each child first.
+    let shas: Vec<(str, [u8; 20])> = []
+    let all: Vec<str> = []
+    for i in 0..folders.len() {
+        let dir = folders[folders.len() - 1 - i].clone()
+        let children: Vec<(Vec<u8>, str, [u8; 20])> = []
+        let items: Vec<str> = []
+        let from = if dir.is_empty() { 0 } else { dir.len() + 1 }
+        for f in made {
+            if folder_of(f.path) != dir { continue }
+            let name = f.path[from..].clone()
+            children.push((std.bytes.of_str(name), f.mode.clone(), f.sha))
+            all.push(item(f.path, f.mode, f.sha, f.data.len()))
+            if plant != .Missing || !items.is_empty() { items.push(item(name, f.mode, f.sha, f.data.len())) } else { items.push(item("gone", f.mode, f.sha, f.data.len())) }
+        }
+        for (sub, sha) in shas {
+            if folder_of(sub) != dir || sub.is_empty() { continue }
+            let name = sub[from..].clone()
+            let key = std.bytes.of_str(name)
+            if plant != .PlainTrees { key.push('/') }
+            children.push((key, "40000", sha))
+            all.push(item(sub, "040000", sha, 0))
+            items.push(item(name, "040000", sha, 0))
+        }
+        children.sort_by { a, b => sdk.history.order(a.0, b.0) }
+        let tree: Vec<u8> = []
+        for (key, mode, sha) in children {
+            tree.push_bytes("$mode ")
+            tree.push_bytes(if key[key.len() - 1] == '/' { key[..key.len() - 1] } else { key[..] })
+            tree.push(0)
+            tree.push_bytes(sha)
+        }
+        let sha = git_name("tree", tree)
+        shas.push((dir.clone(), sha))
+        parts.add("$API/git/trees/${hex(sha)}", listing(items, false))
+        web.add("$API/git/trees/${hex(sha)}", listing(items, false))
+        if dir.is_empty() { parts.add("root", listing(items, false)) }
+    }
+    let root = shas[shas.len() - 1].1
+    let zone = ["+0000", "+0530", "-0800", "+1400"][t.pick(4)].clone()
+    let text = std.bytes.of_str("tree ${hex(root)}\nauthor Ann <a@b> 1700000000 $zone\ncommitter Bo <b@b> 1700000060 $zone\n\nm\n")
+    let commit = hex(git_name("commit", text))
+    web.add("$API/git/trees/$commit?recursive=1", listing(all, false))
+    parts.add("$API/git/trees/$commit?recursive=1", listing([], true))
+    parts.add("$API/git/trees/$commit", parts.replies.get(std.bytes.of_str("root")) ?? [])
+    let page = "[{\"sha\":\"$commit\",\"commit\":{\"author\":{\"name\":\"Ann\",\"email\":\"a@b\",\"date\":\"2023-11-14T22:13:20Z\"},\"committer\":{\"name\":\"Bo\",\"email\":\"b@b\",\"date\":\"2023-11-14T22:14:20Z\"},\"message\":\"m\",\"tree\":{\"sha\":\"${hex(root)}\"}},\"parents\":[]}]"
+    web.add("$API/commits?sha=$commit&per_page=1&page=1", std.bytes.of_str(page))
+    for f in made {
+        let url: Vec<u8> = std.bytes.of_str("$RAW$commit/")
+        push_escaped(mut url, std.bytes.of_str(f.path))
+        web.add(std.text.from_utf8_lossy(url), f.data.clone())
+        parts.add(std.text.from_utf8_lossy(url), f.data.clone())
+    }
+    Repo { files: made, folders: shas, commit, zone, text, whole: web, parts }
+}
+
+/// What the mount answers at `path`: its stat, its listing in order and its bytes. Each pass
+/// waits for one answer.
+priv fn seen(mut g: GitHub, path: str) -> str needs { Fetcher } {
+    for _ in 0..40 {
+        let line = seen_once(mut g, path)
+        if !line.contains("Pending") { return line }
+    }
+    "stuck"
+}
+
+priv fn seen_once(mut g: GitHub, path: str) -> str needs { Fetcher } {
+    let at = std.bytes.of_str(path)
+    let stat = match try g.stat(at) { .Ok(s) => "${s.kind} ${s.size} ${s.mode ?? 0} ${match s.blob { .Some(b) => hex(b), .None => "-" }}", .Err(e) => "$e" }
+    let entries = files.Entries.new()
+    let names: Vec<str> = []
+    if (try g.list(at, mut entries)) is .Err(e) { names.push("$e") }
+    for i in 0..entries.items.len() { names.push("${std.text.from_utf8_lossy(entries.name(i))}:${entries.items[i].kind}") }
+    names.sort()
+    let out: Vec<u8> = []
+    let read = match try g.read(at, mut out) { .Ok(_) => std.text.from_utf8_lossy(out), .Err(e) => "$e" }
+    "$path: $stat | ${std.text.join(names, ",")} | $read"
+}
+
+/// Every path of the repository and some beside it.
+priv fn paths(r: Repo) -> Vec<str> {
+    let out: Vec<str> = ["/", "/nope", "/d/nope", "/.git"]
+    for f in r.files { out.push("/${f.path}") }
+    for (dir, _) in r.folders { if !dir.is_empty() { out.push("/$dir") } }
+    out
+}
+
+/// What the file list says a path answers, without the mount.
+priv fn expected(r: Repo, path: str) -> str {
+    let name = path[1..].clone()
+    for f in r.files {
+        if f.path != name { continue }
+        let kind = if f.mode == "120000" { "Link" } else { "File" }
+        let mode: u32 = if f.mode == "120000" { 0 } else if f.mode == "100755" { 493 } else { 420 }
+        return "$path: Kind.$kind ${f.data.len()} $mode ${hex(f.sha)} | Error.NotDirectory | ${std.text.from_utf8_lossy(f.data)}"
+    }
+    let names: Vec<str> = []
+    let from = if name.is_empty() { 0 } else { name.len() + 1 }
+    let known = false
+    for (dir, _) in r.folders {
+        if dir == name { known = true }
+        if !dir.is_empty() && folder_of(dir) == name { names.push("${dir[from..]}:Kind.Directory") }
+    }
+    for f in r.files { if folder_of(f.path) == name { names.push("${f.path[from..]}:Kind.${if f.mode == "120000" { "Link" } else { "File" }}") } }
+    if !known { return "$path: Error.NotFound | Error.NotFound | Error.NotFound" }
+    names.sort()
+    "$path: Kind.Directory 0 0 - | ${std.text.join(names, ",")} | Error.IsDirectory"
+}
+
+/// Asks one mount for `asks` in order.
+priv fn answers(web: Web, commit: str, history: u32, asks: Vec<str>) -> Vec<str> {
+    let kept = Shared.new_mutex(web.clone())
+    let g = demo(commit, history)
+    let out: Vec<str> = []
+    provide { Kept(kept) } { for path in asks { out.push(seen(mut g, path)) } }
+    kept.release_mutex()
+    out
+}
+
+/// A whole list, a list by directory, prompt and late replies all answer as the files say.
+priv fn lists_agree(mut t: std.Tape, plant: Plant) -> bool {
+    let r = repo(mut t, plant)
+    let asks = paths(r)
+    let last = asks.len() - 1
+    for i in 0..last { asks.swap(i, i + t.pick(last - i + 1)) }
+    let want = asks.map { p => expected(r, p) }
+    let whole = r.whole.clone()
+    let parts = r.parts.clone()
+    if answers(whole, r.commit, 0, asks) != want || answers(parts, r.commit, 0, asks) != want { return false }
+    whole.late = true
+    parts.late = true
+    answers(whole, r.commit, 0, asks) == want && answers(parts, r.commit, 0, asks) == want
+}
+
+test "each way to load the file list answers as the files say" (seed: u64) {
+    verify.property(seed: seed, trials: 60) { mut t => lists_agree(mut t, .None) }
+    verify.breaks("a missing file", verify.check(name: "lists", seed: 3, trials: 40, shrink_replays: 0) { mut t => lists_agree(mut t, .Missing) }, .{}).assert_caught()
+}
+
+/// Every object from HEAD on has its name, whatever the zone, and only file bytes load.
+priv fn objects_agree(mut t: std.Tape, plant: Plant) -> bool {
+    let r = repo(mut t, plant)
+    let web = r.whole.clone()
+    web.late = t.bool()
+    let kept = Shared.new_mutex(web)
+    let g = demo(r.commit, 1)
+    let (good, all) = provide { Kept(kept) } { walk(mut g) }
+    let asked = kept.with_mutex { mut w => w.asked.clone() }
+    kept.release_mutex()
+    let extra = false
+    for url in asked { if std.text.from_utf8_lossy(url).contains("/git/") && !std.text.from_utf8_lossy(url).contains("recursive") { extra = true } }
+    good == all && !extra
+}
+
+test "every object of a generated repository has its name" (seed: u64) {
+    verify.property(seed: seed, trials: 60) { mut t => objects_agree(mut t, .None) }
+    verify.breaks("trees in plain order", verify.check(name: "objects", seed: 3, trials: 40, shrink_replays: 0) { mut t => objects_agree(mut t, .PlainTrees) }, .{}).assert_caught()
+}
+
+// ## Damaged replies
+
+const MARKS: [u8; 9] = b"0f\"{}[]:,"
+
+/// The replies with one or two of them cut, bent, swapped or dropped.
+priv fn damaged(mut t: std.Tape, web: Web) -> Web {
+    let out = web.clone()
+    for _ in 0..t.pick(2) + 1 {
+        let urls = out.replies.keys()
+        let url = urls[t.pick(urls.len())].clone()
+        let body = out.replies.get(url) ?? []
+        if body.is_empty() { continue }
+        match t.pick(5) {
+            0 => { body = body[..t.pick(body.len())].to_vec() },
+            1 => { body[t.pick(body.len())] = t.pick(256).to_u8() },
+            2 => { body = out.replies.get(urls[t.pick(urls.len())]) ?? [] },
+            3 => { let _ = body.try_remove(t.pick(body.len())) },
+            _ => { body[t.pick(body.len())] = MARKS[t.pick(9)] },
+        }
+        let _ = out.replies.put(move url, move body)
+    }
+    out
+}
+
+/// Bytes the mount returns for a file or a loose object always have the name it tells for them. A
+/// commit whose zone no try finds keeps UTC, so its bytes may have another name.
+priv fn never_lies(mut t: std.Tape, plant: Plant) -> bool {
+    let r = repo(mut t, .None)
+    let web = damaged(mut t, if t.bool() { r.whole } else { r.parts })
+    let kept = Shared.new_mutex(web)
+    let g = demo(r.commit, t.pick(2).to_u32())
+    let sound = provide { Kept(kept) } {
+        let sound = true
+        for path in paths(r) {
+            let at = std.bytes.of_str(path)
+            let data: Vec<u8> = []
+            let entries = files.Entries.new()
+            let _ = try g.list(at, mut entries)
+            let stat = try g.stat(at)
+            let done = if plant == .Trusting {
+                (try Fetcher.fetch(std.bytes.of_str("$RAW${r.commit}$path"), "", mut data)) is .Ok(200)
+            } else { (try g.read(at, mut data)) is .Ok(_) }
+            if !done { continue }
+            if stat is .Ok(s) {
+                if s.blob is .Some(b) { if git_name("blob", data) != b { sound = false } }
+            } else { sound = false }
+        }
+        let names: Vec<[u8; 20]> = []
+        for k in g.known.values_view() { names.push(k.sha) }
+        for sha in names {
+            let .Ok(file) = try loose(mut g, sha) else { continue }
+            match unloosen(file) {
+                .Some((kind, data)) => { if kind != "commit" && git_name(kind, data) != sha { sound = false } },
+                .None => { sound = false },
+            }
+        }
+        sound
+    }
+    kept.release_mutex()
+    sound
+}
+
+test "a damaged reply never puts bytes under a wrong name" (seed: u64) {
+    verify.property(seed: seed, trials: 200) { mut t => never_lies(mut t, .None) }
+    verify.breaks("a reply without a check", verify.check(name: "damage", seed: 3, trials: 300, shrink_replays: 0) { mut t => never_lies(mut t, .Trusting) }, .{}).assert_caught()
+}

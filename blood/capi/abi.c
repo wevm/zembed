@@ -736,13 +736,21 @@ int32_t zembed_runtime_net(zembed_runtime *view, zembed_str action, zembed_str i
 
 // Stores.
 
-static int32_t store_of(const uint8_t *key, uint32_t external, zembed_store **out) {
+#include "sqlite.inc.h"
+
+// Opens a store in the SQLite file `path`, or without one in this process or a JavaScript host.
+static int32_t store_of(const char *path, const uint8_t *key, uint32_t external, zembed_store **out) {
   *out = NULL;
+#ifndef ZEMBED_SQLITE
+  if (path != NULL) return ZEMBED_STATUS_UNSUPPORTED;
+#endif
   zembed_store *store = malloc(sizeof(zembed_store));
   if (store == NULL) return ZEMBED_STATUS_OUT_OF_MEMORY;
   uint8_t drawn[32];
   if (key == NULL) zbs_entropy(drawn, sizeof(drawn));
-  int32_t code = zb_store_open(key == NULL ? drawn : key, 32, external, &store->raw);
+  if (key == NULL) key = drawn;
+  int32_t code = path != NULL ? zb_store_sqlite((const uint8_t *)path, strlen(path), key, 32, &store->raw)
+                              : zb_store_open(key, 32, external, &store->raw);
   CHECK();
   if (code != 0) {
     free(store);
@@ -752,13 +760,9 @@ static int32_t store_of(const uint8_t *key, uint32_t external, zembed_store **ou
   return 0;
 }
 
-// A path opens SQLite, which this build does not link.
-int32_t zembed_store_open(const char *path, const uint8_t *key, zembed_store **out) {
-  *out = NULL;
-  return path != NULL ? ZEMBED_STATUS_UNSUPPORTED : store_of(key, 0, out);
-}
+int32_t zembed_store_open(const char *path, const uint8_t *key, zembed_store **out) { return store_of(path, key, 0, out); }
 
-int32_t zembed_store_memory(zembed_store **out) { return store_of(NULL, 0, out); }
+int32_t zembed_store_memory(zembed_store **out) { return store_of(NULL, NULL, 0, out); }
 
 void zembed_store_release(zembed_store *store) {
   zb_store_release(store->raw);

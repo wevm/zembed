@@ -102,6 +102,10 @@ pub service Host default Host.None {
     fn utimes(id: u32, path: [u8], atime: i64, mtime: i64) fails { Error };
     /// Appends the revision the backend serves, such as a commit, or fails with `NotFound`.
     fn version(id: u32, mut out: Vec<u8>) fails { Error };
+    /// Loads what the backend serves at once afterwards, such as a repository's file list. A
+    /// backend that waits on its host fails with `Pending` until its answers land. A repeat after
+    /// success does nothing.
+    fn prepare(id: u32) fails { Error } {}
     /// Receives the runtime clock before each call that reaches the backend, so a backend that
     /// stamps times stamps the same ones on replay.
     fn clock(id: u32, now: i64);
