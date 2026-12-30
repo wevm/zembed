@@ -2653,6 +2653,19 @@ test "py: marshal signs code without its hash module" {
     , 0, "42\n", "");
 }
 
+test "py: importlib hashes a source while the hash module cannot be imported" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // CPython's `source_hash` is C and imports nothing, so a hash-based `.pyc` is written and
+    // checked while a program blocks imports. The hash is the first 8 bytes of SHA-256 over the
+    // key's 8 little-endian bytes and the source, which CPython's `hashlib` computed.
+    try expectPython(box.py,
+        \\import _imp, sys
+        \\sys.modules['_sha2'] = None
+        \\print(_imp.source_hash(0x1234, b'price = 6 * 7\n').hex())
+    , 0, "6d8f51f5bfca2d49\n", "");
+}
+
 test "py: posix resolves a relative path against a directory descriptor" {
     var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
