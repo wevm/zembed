@@ -1,0 +1,335 @@
+// Ports the names and the parsed tables of src/python/nat_ucd.zig at 540b43a6. Names lie in deflated chunks
+// that share prefixes with the name before them and shorten common words to one byte. A `Database` keeps
+// what the machine keeps after the first use: the decompositions, an index of the names by hash, and the
+// chunk that `name` read last. `cost` adds up the fuel of its calls, which the machine takes after each.
+namespace python.ucd
+
+/// The parts of the database that take work to read.
+pub struct Database {
+    pub cost: u64 = 0
+    decompositions: Vec<Decomposition> = []
+    pool: Vec<u32> = []
+    /// Each name's hash above its code point, in rising order.
+    index: Vec<u64> = []
+    chunk: Chunk = Chunk {}
+}
+
+/// Reads the decompositions unless they are there.
+fn Database.load(mut d: Database) {
+    if d.decompositions.len() > 0 { return }
+    d.cost += DECOMPOSITIONS.len() / 16 + 1
+    d.parse_decompositions(inflate(DECOMPOSITIONS[4..], word(DECOMPOSITIONS, 0)))
+}
+
+/// Inflates a raw stream of `len` bytes.
+fn inflate(data: [u8], len: u32) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(len.to_u64())
+    let w = python.deflate.Window { format: .Raw, bits: 15 }
+    let got = python.deflate.inflate(data, w, [], 0, .None, mut out)
+    assert got.ended is .End(_)
+    assert out.len() == len.to_u64()
+    out
+}
+
+fn read_number(data: [u8], mut at: u64) -> u32 {
+    let v: u32 = 0
+    let shift: u32 = 0
+    while true {
+        let byte = data[at].to_u32()
+        at += 1
+        v |= (byte & 127) << shift
+        if byte < 128 { break }
+        shift += 7
+    }
+    v
+}
+
+const FIRST_JAMO: [str; 19] = ["G", "GG", "N", "D", "DD", "R", "M", "B", "BB", "S", "SS", "", "J", "JJ", "C", "K", "T", "P", "H"]
+const VOWEL_JAMO: [str; 21] = [
+    "A", "AE", "YA", "YAE", "EO", "E", "YEO", "YE", "O", "WA", "WAE", "OE", "YO", "U", "WEO", "WE", "WI", "YU", "EU",
+    "YI", "I",
+]
+const LAST_JAMO: [str; 28] = [
+    "", "G", "GG", "GS", "N", "NJ", "NH", "D", "L", "LG", "LM", "LB", "LS", "LT", "LP", "LH", "M", "B", "BS", "S", "SS",
+    "NG", "J", "C", "K", "T", "P", "H",
+]
+const SYLLABLES: u32 = 0xac00
+const LAST_COUNT: u32 = 28
+/// The syllables that share a first consonant.
+const VOWEL_SPAN: u32 = 21 * 28
+const SYLLABLE_COUNT: u32 = 19 * 21 * 28
+
+fn is_syllable(cp: u32) -> bool { cp >= SYLLABLES && cp < SYLLABLES + SYLLABLE_COUNT }
+
+/// A range whose names are a prefix and the code point in hex.
+struct Rule { start: u32, end: u32, prefix: str }
+
+/// Writes `cp` in upper case hex of at least four digits.
+fn push_code(mut out: Vec<u8>, cp: u32) {
+    let digits = std.num.max((35 - (cp | 1).leading_zeros()) / 4, 4)
+    for i in 0..digits { out.push("0123456789ABCDEF".byte((cp >> ((digits - 1 - i) * 4) & 15).to_u64())) }
+}
+
+/// Writes the name of `cp`, and returns whether it has one.
+pub fn Database.name(mut d: Database, cp: u32, mut out: Vec<u8>) -> bool {
+    if is_syllable(cp) {
+        let s = cp - SYLLABLES
+        out.push_bytes("HANGUL SYLLABLE ")
+        out.push_bytes(FIRST_JAMO[(s / VOWEL_SPAN).to_u64()])
+        out.push_bytes(VOWEL_JAMO[(s % VOWEL_SPAN / LAST_COUNT).to_u64()])
+        out.push_bytes(LAST_JAMO[(s % LAST_COUNT).to_u64()])
+        return true
+    }
+    for r in RULES {
+        if cp >= r.start && cp <= r.end {
+            out.push_bytes(r.prefix)
+            push_code(mut out, cp)
+            return true
+        }
+    }
+    // Unassigned, surrogate and private use code points have no name to inflate.
+    let category = record(cp).category
+    if category == 0 || category == 15 || category == 16 { return false }
+    let i = chunk_of(cp)
+    d.open_chunk(i)
+    let steps: u32 = 0
+    let found = d.chunk.seek(cp, mut steps)
+    if steps > 0 { d.cost += (steps - 1).to_u64() / 2 + 1 }
+    if found { expand(d.chunk.name, mut out) }
+    found
+}
+
+/// The chunk that holds `cp` if it has a name.
+fn chunk_of(cp: u32) -> u64 {
+    let low: u64 = 0
+    let high = NAME_INDEX.len() / 12
+    while high - low > 1 {
+        let middle = (low + high) / 2
+        if word(NAME_INDEX, middle * 12) <= cp { low = middle } else { high = middle }
+    }
+    low
+}
+
+/// Makes chunk `i` the open one.
+fn Database.open_chunk(mut d: Database, i: u64) {
+    d.load()
+    if d.chunk.id == i { return }
+    d.cost += 256
+    d.chunk = Chunk.open(i)
+}
+
+/// Writes a name with each shortened word in full.
+fn expand(short: [u8], mut out: Vec<u8>) {
+    for b in short { if b < 0x80 { out.push(b) } else { out.push_bytes(COMMON_WORDS[(b - 0x80).to_u64()]) } }
+}
+
+/// The names of one chunk, read in the order of their code points. `name` and `cp` hold the current one
+/// after the first `next`.
+struct Chunk {
+    plain: Vec<u8> = []
+    /// Its place in the index, which no chunk has before the first opens.
+    id: u64 = 0xffff_ffff
+    /// The code point that the first name's distance counts from.
+    base: u32 = 0
+    cp: u32 = 0
+    at: u64 = 0
+    has_name: bool = false
+    name: Vec<u8> = []
+}
+
+fn Chunk.open(i: u64) -> Chunk {
+    let base = word(NAME_INDEX, i * 12)
+    let start = word(NAME_INDEX, i * 12 + 4).to_u64()
+    let end = if (i + 1) * 12 < NAME_INDEX.len() { word(NAME_INDEX, i * 12 + 16).to_u64() } else { NAMES.len() }
+    Chunk { plain: inflate(NAMES[start..end], word(NAME_INDEX, i * 12 + 8)), id: i, base, cp: base }
+}
+
+fn Chunk.next(mut c: Chunk) -> bool {
+    if c.at >= c.plain.len() { return false }
+    c.cp += read_number(c.plain, mut c.at)
+    c.name.truncate(c.plain[c.at].to_u64())
+    c.at += 1
+    while c.plain[c.at] != 0 {
+        c.name.push(c.plain[c.at])
+        c.at += 1
+    }
+    c.at += 1
+    c.has_name = true
+    true
+}
+
+/// Moves to the name of `cp` from where the last call stopped, so a scan in rising order reads each name
+/// once. `steps` is one more than the names it passed, or 0 when it was already there.
+fn Chunk.seek(mut c: Chunk, cp: u32, mut steps: u32) -> bool {
+    if c.has_name && c.cp > cp {
+        c.at = 0
+        c.cp = c.base
+        c.has_name = false
+        c.name.clear()
+    }
+    if c.has_name && c.cp == cp { return true }
+    steps = 1
+    while c.next() {
+        if c.cp >= cp { return c.cp == cp }
+        steps += 1
+    }
+    false
+}
+
+/// The most code points a named sequence has.
+const MAX_SEQUENCE: u64 = 8
+const MAX_NAME: u64 = 256
+
+fn upper_case(raw: [u8]) -> Vec<u8> {
+    let key: Vec<u8> = Vec.with_capacity(raw.len())
+    for b in raw { key.push(if b >= 'a' && b <= 'z' { b - 32 } else { b }) }
+    key
+}
+
+fn name_hash(key: [u8]) -> u64 { js.wyhash.hash(key, 0) & 0xffff_ffff }
+
+/// The code points that a name stands for, without regard to the case of ASCII letters. With `sequences`,
+/// the names of sequences match too. The first lookup builds the index of every name.
+pub fn Database.lookup(mut d: Database, raw: [u8], sequences: bool) -> Option<Vec<u32>> {
+    if raw.len() > MAX_NAME { return .None }
+    let key = upper_case(raw)
+    d.cost += key.len() / 16 + 1
+    if rule_code(key) is .Some(cp) { return .Some([cp]) }
+    d.build_index()
+    let hash = name_hash(key)
+    let low: u64 = 0
+    let high = d.index.len()
+    while low < high {
+        let middle = (low + high) / 2
+        if d.index[middle] >> 32 < hash { low = middle + 1 } else { high = middle }
+    }
+    while low < d.index.len() && d.index[low] >> 32 == hash {
+        let cp = (d.index[low] & 0xffff_ffff).to_u32()
+        let full: Vec<u8> = []
+        if d.name(cp, mut full) && full == key { return .Some([cp]) }
+        low += 1
+    }
+    d.cost += ALIASES.len() / 16 + 1
+    alias_code(key, sequences)
+}
+
+fn Database.build_index(mut d: Database) {
+    d.load()
+    if d.index.len() > 0 { return }
+    d.cost += NAMES.len() / 16 + 1
+    let full: Vec<u8> = []
+    for i in 0..NAME_INDEX.len() / 12 {
+        let c = Chunk.open(i)
+        while c.next() {
+            full.clear()
+            expand(c.name, mut full)
+            if full.len() <= MAX_NAME { d.index.push(name_hash(full) << 32 | c.cp.to_u64()) }
+        }
+    }
+    std.slice.sort_unstable(mut d.index)
+}
+
+/// The code points of a name without a `Database`, for the compiler's string literals.
+pub fn lookup_once(raw: [u8], sequences: bool) -> Option<Vec<u32>> {
+    if raw.len() > MAX_NAME { return .None }
+    let key = upper_case(raw)
+    if rule_code(key) is .Some(cp) { return .Some([cp]) }
+    if alias_code(key, sequences) is .Some(cps) { return .Some(cps) }
+    for i in 0..NAME_INDEX.len() / 12 {
+        let c = Chunk.open(i)
+        while c.next() { if is_short_for(c.name, key) { return .Some([c.cp]) } }
+    }
+    .None
+}
+
+fn is_short_for(short: [u8], key: [u8]) -> bool {
+    let at: u64 = 0
+    for b in short {
+        if b < 0x80 {
+            if at >= key.len() || key[at] != b { return false }
+            at += 1
+        } else {
+            let word = COMMON_WORDS[(b - 0x80).to_u64()]
+            if !key[at..].starts_with(word) { return false }
+            at += word.len()
+        }
+    }
+    at == key.len()
+}
+
+/// The code point of a Hangul syllable's name or of a name made by a rule.
+fn rule_code(key: [u8]) -> Option<u32> {
+    if syllable_code(key) is .Some(cp) { return .Some(cp) }
+    for r in RULES {
+        if !key.starts_with(r.prefix) { continue }
+        let hex = key[r.prefix.len()..]
+        if hex.len() < 4 || hex.len() > 6 { continue }
+        let .Some(cp) = parse_code(hex) else { continue }
+        let canonical: Vec<u8> = []
+        push_code(mut canonical, cp)
+        if cp >= r.start && cp <= r.end && hex == canonical { return .Some(cp) }
+    }
+    .None
+}
+
+fn parse_code(hex: [u8]) -> Option<u32> {
+    let v: u32 = 0
+    for b in hex {
+        let digit = if b >= '0' && b <= '9' { b - '0' } else if b >= 'A' && b <= 'F' { b - 'A' + 10 } else { return .None }
+        v = v << 4 | digit.to_u32()
+    }
+    .Some(v)
+}
+
+fn syllable_code(key: [u8]) -> Option<u32> {
+    let prefix = "HANGUL SYLLABLE "
+    if !key.starts_with(prefix) { return .None }
+    let at = prefix.len()
+    let .Some(first) = longest_jamo(FIRST_JAMO, key, mut at) else { return .None }
+    let .Some(vowel) = longest_jamo(VOWEL_JAMO, key, mut at) else { return .None }
+    let .Some(last) = longest_jamo(LAST_JAMO, key, mut at) else { return .None }
+    if at != key.len() { return .None }
+    .Some(SYLLABLES + (first * 21 + vowel) * LAST_COUNT + last)
+}
+
+/// The index of the longest entry of `table` at `at` in `key`, which moves past it.
+fn longest_jamo(table: [str], key: [u8], mut at: u64) -> Option<u32> {
+    let best: Option<u32> = .None
+    let len: u64 = 0
+    for i in 0..table.len() {
+        if key[at..].starts_with(table[i]) && (best is .None || table[i].len() > len) {
+            best = .Some(i.to_u32())
+            len = table[i].len()
+        }
+    }
+    at += len
+    best
+}
+
+/// The code points of an alias, or with `sequences` of a named sequence. Each line of the section holds
+/// the code points, a semicolon and the name.
+fn alias_code(key: [u8], sequences: bool) -> Option<Vec<u32>> {
+    let plain = inflate(ALIASES[4..], word(ALIASES, 0))
+    let at: u64 = 0
+    while at < plain.len() {
+        let end = at + (std.bytes.find_byte_opt(plain[at..], 10) ?? plain.len() - at)
+        let line: [u8] = plain[at..end]
+        at = end + 1
+        let .Some(semicolon) = std.bytes.find_byte_opt(line, ';') else { continue }
+        if line[semicolon + 1..] != key { continue }
+        let cps: Vec<u32> = []
+        let start: u64 = 0
+        for i in 0..semicolon + 1 {
+            if i < semicolon && line[i] != ' ' { continue }
+            if i > start {
+                let .Some(cp) = parse_code(line[start..i]) else { return .None }
+                if cps.len() == MAX_SEQUENCE { return .None }
+                cps.push(cp)
+            }
+            start = i + 1
+        }
+        if cps.len() > 1 && !sequences { continue }
+        return .Some(cps)
+    }
+    .None
+}
