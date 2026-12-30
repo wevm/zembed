@@ -1,0 +1,144 @@
+// Ports the shared parts of src/python/nat_codecs.zig at 540b43a6. A decoder or encoder runs from a position
+// and stops at the first error that its handler cannot settle here. The built-in handlers that need no
+// Python code run inline. Any other handler, `strict` included, stops the run, and `lib/_codecs.py` builds
+// the exception, calls the handler and resumes at the position it returns.
+namespace python.codecs
+
+/// The codecs, numbered as `lib/_codecs.py` passes them.
+@derive(Copy, Eq, Show)
+pub enum Codec { Utf8, Ascii, Latin1, Utf16Le, Utf16Be, Utf32Le, Utf32Be, Utf7, UnicodeEscape, RawUnicodeEscape }
+
+const CODECS: [Codec; 10] = [
+    .Utf8, .Ascii, .Latin1, .Utf16Le, .Utf16Be, .Utf32Le, .Utf32Be, .Utf7, .UnicodeEscape, .RawUnicodeEscape,
+]
+
+/// The codec of a number, or none past the last.
+pub fn Codec.of(number: u64) -> Option<Codec> { if number < 10 { .Some(CODECS[number]) } else { .None } }
+
+/// The error handlers that run inline. `Other` stops the run, as `Strict` does.
+@derive(Copy, Eq, Show)
+pub enum Handler {
+    Strict
+    Ignore
+    Replace
+    BackslashReplace
+    XmlCharRefReplace
+    SurrogateEscape
+    SurrogatePass
+    Other
+}
+
+pub fn Handler.named(name: [u8]) -> Handler {
+    if name.eq("strict") { return .Strict }
+    if name.eq("ignore") { return .Ignore }
+    if name.eq("replace") { return .Replace }
+    if name.eq("backslashreplace") { return .BackslashReplace }
+    if name.eq("xmlcharrefreplace") { return .XmlCharRefReplace }
+    if name.eq("surrogateescape") { return .SurrogateEscape }
+    if name.eq("surrogatepass") { return .SurrogatePass }
+    .Other
+}
+
+/// An error that the handler did not settle: its range of the input and its reason. A decoder counts
+/// bytes and an encoder code points.
+@derive(Eq, Show)
+pub struct Stop { pub start: u64, pub end: u64, pub reason: str }
+
+/// Where a run ended, and the error that stopped it. `warning` is the first invalid escape that a decoder
+/// of unicode escapes met: a character, or the value of an octal escape past `\377`.
+@derive(Eq, Show)
+pub struct Outcome { pub at: u64, pub stop: Option<Stop> = .None, pub warning: Option<u32> = .None }
+
+fn stopped(start: u64, end: u64, move reason: str) -> Outcome { Outcome { at: start, stop: .Some(Stop { start, end, reason }) } }
+
+/// The fuel of a run over `len` bytes.
+pub fn cost(len: u64) -> u64 { len / 8 + 1 }
+
+/// A codec that `str.encode` and `bytes.decode` run without the registry. With `mark`, UTF-16 and UTF-32
+/// write a byte order mark and read one.
+@derive(Copy, Eq, Show)
+pub struct Builtin { pub codec: Codec, pub mark: bool = false }
+
+/// The codec that an encoding name selects, as CPython's fast paths and `encodings` modules spell it.
+pub fn builtin_named(name: [u8]) -> Option<Builtin> {
+    if name.len() > 24 { return .None }
+    let key: Vec<u8> = []
+    for c in name { if c != '-' && c != '_' && c != ' ' { key.push(if c >= 'A' && c <= 'Z' { c + 32 } else { c }) } }
+    for (spelled, codec) in NAMES { if key[0..].eq(spelled) { return .Some(Builtin { codec }) } }
+    if key[0..].eq("utf16") { return .Some(Builtin { codec: .Utf16Le, mark: true }) }
+    if key[0..].eq("utf32") { return .Some(Builtin { codec: .Utf32Le, mark: true }) }
+    .None
+}
+
+const NAMES: [(str, Codec); 17] = [
+    ("utf8", .Utf8), ("u8", .Utf8), ("utf", .Utf8), ("cp65001", .Utf8), ("ascii", .Ascii), ("usascii", .Ascii),
+    ("646", .Ascii), ("latin1", .Latin1), ("latin", .Latin1), ("iso88591", .Latin1), ("l1", .Latin1),
+    ("8859", .Latin1), ("cp819", .Latin1), ("utf16le", .Utf16Le), ("utf16be", .Utf16Be), ("utf32le", .Utf32Le),
+    ("utf32be", .Utf32Be),
+]
+
+/// The codec and the start of `data` after its byte order mark, for a codec that reads one.
+pub fn Builtin.read_mark(b: Builtin, data: [u8]) -> (Codec, u64) {
+    if !b.mark { return (b.codec, 0) }
+    let wide = b.codec is .Utf32Le
+    let size: u64 = if wide { 4 } else { 2 }
+    if data.len() < size { return (b.codec, 0) }
+    if unit(data, 0, size, false) == 0xfeff { return (b.codec, size) }
+    if unit(data, 0, size, true) == 0xfeff { return (if wide { .Utf32Be } else { .Utf16Be }, size) }
+    (b.codec, 0)
+}
+
+/// Writes the name with each run of characters but ASCII letters, digits and dots as one underscore, and
+/// none at either end.
+pub fn normalize_name(name: [u8], mut out: Vec<u8>) {
+    let start = out.len()
+    let gap = false
+    for c in name {
+        if is_alphanumeric(c) || c == '.' {
+            if gap && out.len() > start { out.push('_') }
+            gap = false
+            out.push(c)
+        } else {
+            gap = true
+        }
+    }
+}
+
+fn is_alphanumeric(c: u8) -> bool { c >= '0' && c <= '9' || c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' }
+
+fn is_surrogate(cp: u32) -> bool { cp >= 0xd800 && cp <= 0xdfff }
+
+/// Reads a unit of 2 or 4 bytes.
+@inline(always)
+fn unit(data: [u8], at: u64, size: u64, big: bool) -> u32 {
+    if size == 2 {
+        (if big { std.bytes.load_u16_be(data, at) } else { std.bytes.load_u16_le(data, at) }).to_u32()
+    } else {
+        if big { std.bytes.load_u32_be(data, at) } else { std.bytes.load_u32_le(data, at) }
+    }
+}
+
+/// Writes `digits` lower case hex digits of `v`.
+fn push_hex(mut out: Vec<u8>, v: u32, digits: u32) {
+    for i in 0..digits { out.push("0123456789abcdef".byte((v >> ((digits - 1 - i) * 4) & 15).to_u64())) }
+}
+
+/// Writes `cp` as `\xNN`, `\uNNNN` or `\UNNNNNNNN`.
+fn push_backslashed(mut out: Vec<u8>, cp: u32) {
+    if cp < 0x100 {
+        out.push_bytes("\\x")
+        push_hex(mut out, cp, 2)
+    } else if cp < 0x10000 {
+        out.push_bytes("\\u")
+        push_hex(mut out, cp, 4)
+    } else {
+        out.push_bytes("\\U")
+        push_hex(mut out, cp, 8)
+    }
+}
+
+fn hex_digit(c: u8) -> Option<u32> {
+    if c >= '0' && c <= '9' { return .Some((c - '0').to_u32()) }
+    let low = c | 32
+    if low >= 'a' && low <= 'f' { .Some((low - 'a' + 10).to_u32()) } else { .None }
+}

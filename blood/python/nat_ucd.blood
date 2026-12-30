@@ -1,35 +1,227 @@
-// Will port src/python/nat_ucd.zig at 540b43a6: the Unicode character database.
+// Ports src/python/nat_ucd.zig at 540b43a6.
+//
+// The natives of `unicodedata` and the names that the compiler and the codecs look up, over the
+// Unicode 17.0.0 database of `python.ucd`. The machine keeps the parsed parts of the database after
+// their first use, and each call takes the fuel that `python.ucd` counts. The methods of
+// `ucd_3_2_0` treat the code points unassigned in Unicode 3.2.0 as unassigned and otherwise read the
+// current data.
 namespace python.nat_ucd
 
 /// The code points a name stands for: one for a character, or more for a named sequence.
 @derive(Copy)
 pub struct Found { cps: [u32; 8], len: u32 }
 
-/// Finds a character by its name in any case, or a named sequence too with `sequences`.
-///
-/// Not ported yet: it finds no name.
+/// Finds a character by its name in any case, or a named sequence too with `sequences`. The compiler
+/// calls it for `\N{...}` in string literals, without a machine to keep an index.
 pub fn lookup_key(raw: [u8], sequences: bool) -> Option<Found> {
-    let _ = raw.len()
-    let _ = sequences
-    .None
+    let .Some(found) = python.ucd.lookup_once(raw, sequences) else { return .None }
+    let cps: [u32; 8] = [0; 8]
+    for i in 0..found.len() { cps[i] = found[i] }
+    .Some(Found { cps, len: found.len().to_u32() })
 }
 
-/// The interned string of an identifier in its NFKC form.
-///
-/// Not ported yet: it leaves the text as it is.
-pub fn identifier(mut vm: python.Vm, s: [u8]) -> python.Value fails { python.Error } { python.text.intern(mut vm, s)? }
-
-/// Whether `s` is an identifier. The stub takes each character past ASCII as a letter.
-pub fn is_identifier(s: [u8]) -> bool {
-    if s.len() == 0 || python.is_digit(s[0]) { return false }
-    for c in s { if !python.is_alphanumeric(c) && c != '_' && c < 0x80 { return false } }
-    true
+/// The interned string of an identifier in its NFKC form, as PEP 3131 asks.
+pub fn identifier(mut vm: python.Vm, s: [u8]) -> python.Value fails { python.Error } {
+    if std.bytes.is_ascii(s) || python.ucd.is_quickly_normal(s, .Nfkc, false) { return python.text.intern(mut vm, s)? }
+    let out = normalized(mut vm, s, .Nfkc, false)?
+    python.text.intern(mut vm, out)?
 }
 
-/// The decomposition table the natives parse on first use.
-pub struct Table {}
+/// Whether `s` is an identifier as `str.isidentifier` defines it.
+pub fn is_identifier(s: [u8]) -> bool { python.ucd.is_identifier(s) }
+
+/// The parsed parts of the database that the machine keeps after their first use.
+pub struct Table { db: python.ucd.Database = python.ucd.Database {} }
+
+/// Takes the machine's table for one call, which `keep` ends.
+pub fn take(mut vm: python.Vm) -> Table {
+    let t = vm.ucd_table.take()
+    t.unwrap_or(Table {})
+}
+
+/// Stores the table again and takes the fuel of its calls.
+pub fn keep(mut vm: python.Vm, move t: Table) fails { python.Error } {
+    let cost = t.db.cost
+    t.db.cost = 0
+    vm.ucd_table = .Some(t)
+    vm.charge(cost)?
+}
+
+priv fn normalized(
+    mut vm: python.Vm, s: [u8], form: python.ucd.Form, old: bool,
+) -> Vec<u8> fails { python.Error } {
+    let t = take(mut vm)
+    let out: Vec<u8> = Vec.with_capacity(s.len())
+    t.db.normalize(s, form, old, mut out)
+    keep(mut vm, t)?
+    out
+}
+
+/// `ucd_lookup(name, sequences)`: the character or named sequence, or None.
+priv fn lookup(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"ucd_lookup", 2, 2)?
+    if !python.text.is_str(vm, a.at(vm, 0)) { fail vm.type_error(b"expected str") }
+    let name = python.text.slice(vm, a.at(vm, 0))
+    let t = take(mut vm)
+    let found = t.db.lookup(vm.heap.view(name), a.at(vm, 1) == python.TRUE)
+    keep(mut vm, t)?
+    let .Some(cps) = found else { return python.NONE }
+    let out: Vec<u8> = []
+    for cp in cps { python.wtf8.push(mut out, cp) }
+    python.text.new_str(mut vm, out)?
+}
+
+/// The natives of the module, and then those of `ucd_3_2_0`, in this order.
+@derive(Copy, Eq, Show)
+enum Prop {
+    Name
+    Category
+    Bidirectional
+    Combining
+    EastAsianWidth
+    Mirrored
+    Decomposition
+    Decimal
+    Digit
+    Numeric
+    Normalize
+    IsNormalized
+    IsXidStart
+    IsXidContinue
+}
+
+const PROPS: [(Prop, str); 14] = [
+    (.Name, "name"),
+    (.Category, "category"),
+    (.Bidirectional, "bidirectional"),
+    (.Combining, "combining"),
+    (.EastAsianWidth, "east_asian_width"),
+    (.Mirrored, "mirrored"),
+    (.Decomposition, "decomposition"),
+    (.Decimal, "decimal"),
+    (.Digit, "digit"),
+    (.Numeric, "numeric"),
+    (.Normalize, "normalize"),
+    (.IsNormalized, "is_normalized"),
+    (.IsXidStart, "isxidstart"),
+    (.IsXidContinue, "isxidcontinue"),
+]
+
+/// The code point of a str of one character, or CPython's TypeError for any other value.
+priv fn cp_arg(mut vm: python.Vm, v: python.Value, name: str, argument: str) -> u32 fails { python.Error } {
+    if !python.text.is_str(vm, v) {
+        let shown = vm.heap.view(python.object.type_name(vm, v))
+        let start = "$name() $argument must be a unicode character, not "
+        fail vm.type_error(python.cat([std.bytes.of_str(start), shown]))
+    }
+    let n = python.text.len(vm, v)
+    if n != 1 {
+        let message = "$name(): $argument must be a unicode character, not a string of length $n"
+        fail vm.type_error(message)
+    }
+    let at: u64 = 0
+    python.wtf8.next(vm.heap.view(python.text.slice(vm, v)), mut at)
+}
+
+/// A property that every character has.
+priv fn plain(mut vm: python.Vm, a: python.call.Args, prop: Prop, name: str, old: bool) -> python.Value fails { python.Error } {
+    let owner = if old { "UCD" } else { "unicodedata" }
+    let full = "$owner.$name"
+    python.natives.arity(mut vm, a, full, 1, 1)?
+    let cp = cp_arg(mut vm, a.at(vm, 0), name, "argument")?
+    let shown: Vec<u8> = []
+    match prop {
+        .IsXidStart => return python.boolean(python.ucd.is_xid(cp, true)),
+        .IsXidContinue => return python.boolean(python.ucd.is_xid(cp, false)),
+        .Combining => return python.int(python.ucd.combining(cp, old).to_i64()),
+        .Mirrored => return python.int(if python.ucd.is_mirrored(cp, old) { 1 } else { 0 }),
+        .Category => shown.push_bytes(python.ucd.category(cp, old)),
+        .Bidirectional => shown.push_bytes(python.ucd.bidirectional(cp, old)),
+        .EastAsianWidth => shown.push_bytes(python.ucd.east_asian_width(cp, old)),
+        _ => {
+            let t = take(mut vm)
+            t.db.decomposition(cp, old, mut shown)
+            keep(mut vm, t)?
+        },
+    }
+    python.text.new_str(mut vm, shown)?
+}
+
+/// `name`, `decimal`, `digit` and `numeric`, which return their optional default for a character
+/// without the property and raise ValueError without one.
+priv fn optional(
+    mut vm: python.Vm, a: python.call.Args, prop: Prop, name: str, old: bool,
+) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, std.bytes.of_str(name), 1, 2)?
+    let cp = cp_arg(mut vm, a.at(vm, 0), name, "argument 1")?
+    let found = if prop is .Name { name_of(mut vm, cp, old)? } else { number_of(mut vm, cp, prop, old)? }
+    if found is .Some(v) { return v }
+    if a.count() == 2 { return a.at(vm, 1) }
+    let message = match prop {
+        .Name => "no such name",
+        .Decimal => "not a decimal",
+        .Digit => "not a digit",
+        _ => "not a numeric character",
+    }
+    fail vm.raise_msg(.ValueError, std.bytes.of_str(message))
+}
+
+priv fn name_of(mut vm: python.Vm, cp: u32, old: bool) -> Option<python.Value> fails { python.Error } {
+    if old && python.ucd.is_unassigned_old(cp) { return .None }
+    let out: Vec<u8> = []
+    let t = take(mut vm)
+    let has_name = t.db.name(cp, mut out)
+    keep(mut vm, t)?
+    if !has_name { return .None }
+    let s = python.text.new_str(mut vm, out)?
+    .Some(s)
+}
+
+priv fn number_of(mut vm: python.Vm, cp: u32, prop: Prop, old: bool) -> Option<python.Value> fails { python.Error } {
+    let .Some(n) = python.ucd.numeric(cp, old) else { return .None }
+    if prop is .Numeric { return .Some(python.float(n.value)) }
+    if prop is .Decimal && !n.is_decimal || prop is .Digit && !n.is_digit { return .None }
+    let v = python.num.from_i64(mut vm, n.value.to_i64())?
+    .Some(v)
+}
+
+/// `normalize(form, unistr)` and `is_normalized(form, unistr)`.
+priv fn normalize(mut vm: python.Vm, a: python.call.Args, name: str, check: bool, old: bool) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, std.bytes.of_str(name), 2, 2)?
+    for i: u32 in 0..2 {
+        if !python.text.is_str(vm, a.at(vm, i.to_u64())) {
+            let shown = vm.heap.view(python.object.type_name(vm, a.at(vm, i.to_u64())))
+            let start = "$name() argument ${i + 1} must be str, not "
+            fail vm.type_error(python.cat([std.bytes.of_str(start), shown]))
+        }
+    }
+    let .Some(form) = python.ucd.form_named(vm.heap.view(python.text.slice(vm, a.at(vm, 0)))) else {
+        fail vm.raise_msg(.ValueError, b"invalid normalization form")
+    }
+    let v = a.at(vm, 1)
+    let s = python.text.slice(vm, v)
+    if python.ucd.is_quickly_normal(vm.heap.view(s), form, old) {
+        if check { return python.TRUE }
+        if python.object.class_of(vm, v) == vm.class(.Str) { return v }
+        return python.text.new_sub_at(mut vm, s, false)?
+    }
+    let text = vm.heap.view(s).to_vec()
+    let out = normalized(mut vm, text, form, old)?
+    if check { return python.boolean(out == text) }
+    python.text.new_str(mut vm, out)?
+}
 
 /// Runs the native at `id` among this file's entries.
 pub fn native(mut vm: python.Vm, id: u32, a: python.call.Args) -> python.Value fails { python.Error } {
-    fail python.natives.missing(mut vm, id, a)
+    let count = PROPS.len().to_u32()
+    if id == 0 { return lookup(mut vm, a)? }
+    if id > 2 * count { fail python.natives.missing(mut vm, id, a) }
+    let old = id > count
+    let (prop, name) = PROPS[((id - 1) % count).to_u64()]
+    match prop {
+        .Name | .Decimal | .Digit | .Numeric => optional(mut vm, a, prop, name, old)?,
+        .Normalize => normalize(mut vm, a, name, false, old)?,
+        .IsNormalized => normalize(mut vm, a, name, true, old)?,
+        _ => plain(mut vm, a, prop, name, old)?,
+    }
 }

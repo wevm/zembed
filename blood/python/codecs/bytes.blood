@@ -1,0 +1,143 @@
+// Ports the escape codec over bytes and the charmap codecs of src/python/nat_codecs.zig at 540b43a6. A
+// charmap whose mapping is a dict stays with the machine, which looks each character up.
+namespace python.codecs
+
+/// Writes `data` with quotes, backslashes and unprintable bytes escaped.
+pub fn escape_encode(data: [u8], mut out: Vec<u8>) {
+    for b in data {
+        if b == '\'' {
+            out.push_bytes("\\'")
+        } else if !push_short_escape(b.to_u32(), mut out) {
+            if b >= 32 && b < 127 { out.push(b) } else { push_backslashed(mut out, b.to_u32()) }
+        }
+    }
+}
+
+/// A ValueError with this message.
+@derive(Eq, Show)
+pub struct Refused { pub message: str }
+
+/// Decodes the escapes of `data` as a bytes literal reads them. Returns the first invalid escape, or fails
+/// with a ValueError. `errors` is `strict`, `ignore` or `replace`.
+pub fn escape_decode(data: [u8], errors: [u8], mut out: Vec<u8>) -> Option<u32> fails { Refused } {
+    let warning: Option<u32> = .None
+    let names = python.ucd.Database {}
+    let decoded: Vec<u8> = []
+    let at: u64 = 0
+    while at < data.len() {
+        let c = data[at]
+        at += 1
+        if c != '\\' {
+            out.push(c)
+            continue
+        }
+        if at == data.len() { fail Refused { message: "Trailing \\ in string" } }
+        let kind = data[at]
+        if kind == 'x' {
+            at += 1
+            escape_byte(data, mut at, errors, mut out)?
+            continue
+        }
+        if kind == 'N' || kind == 'u' || kind == 'U' {
+            if warning is .None { warning = .Some(kind.to_u32()) }
+            out.push('\\')
+            continue
+        }
+        decoded.clear()
+        let _ = read_escape(data, mut at, mut warning, mut names, mut decoded)
+        // An octal escape past `\377` keeps its low 8 bits, as in CPython.
+        let next: u64 = 0
+        while next < decoded.len() { out.push((python.wtf8.next(decoded, mut next) & 0xff).to_u8()) }
+    }
+    warning
+}
+
+/// Decodes the two hex digits after `\x`.
+fn escape_byte(data: [u8], mut at: u64, errors: [u8], mut out: Vec<u8>) fails { Refused } {
+    if at + 1 < data.len() {
+        if hex_digit(data[at]) is .Some(high) {
+            if hex_digit(data[at + 1]) is .Some(low) {
+                out.push((high * 16 + low).to_u8())
+                at += 2
+                return
+            }
+        }
+    }
+    if errors.eq("strict") { fail Refused { message: "invalid \\x escape at position ${at - 2}" } }
+    if errors.eq("replace") {
+        out.push('?')
+    } else if !errors.eq("ignore") {
+        let shown = str.from_utf8_lossy(errors)
+        fail Refused { message: "decoding error; unknown error handling code: $shown" }
+    }
+    if at < data.len() && hex_digit(data[at]) is .Some(_) { at += 1 }
+}
+
+const UNDEFINED: str = "character maps to <undefined>"
+
+/// Decodes `data` from `from` with the character of `table` at each byte. The fuel is `data.len() / 4 + 1`.
+pub fn charmap_decode(data: [u8], table: [u8], from: u64, mut out: Vec<u8>) -> Outcome {
+    let map: Vec<u32> = []
+    let next: u64 = 0
+    while next < table.len() && map.len() < 256 { map.push(python.wtf8.next(table, mut next)) }
+    for at in from..data.len() {
+        let b = data[at].to_u64()
+        if b >= map.len() || map[b] == 0xfffe { return stopped(at, at + 1, UNDEFINED.clone()) }
+        python.wtf8.push(mut out, map[b])
+    }
+    Outcome { at: data.len() }
+}
+
+/// The encoding map of a decoding table: a code point of 2 bytes and its byte for each entry, in rising
+/// order. None for a table that CPython builds a dict for.
+pub fn charmap_build(table: [u8]) -> Option<Vec<u8>> {
+    let pairs: Vec<u32> = []
+    let index: u32 = 0
+    let at: u64 = 0
+    while at < table.len() {
+        let cp = python.wtf8.next(table, mut at)
+        if (index == 0) != (cp == 0) || cp > 0xffff || index > 255 { return .None }
+        if cp != 0xfffe { pairs.push(cp << 8 | index) }
+        index += 1
+    }
+    if index != 256 { return .None }
+    std.slice.sort_u32(mut pairs)
+    let out: Vec<u8> = []
+    for i in 0..pairs.len() {
+        // The last index of a repeated character wins, as in CPython's map.
+        if i + 1 < pairs.len() && pairs[i + 1] >> 8 == pairs[i] >> 8 { continue }
+        out.push_u16_le((pairs[i] >> 8).to_u16())
+        out.push((pairs[i] & 0xff).to_u8())
+    }
+    .Some(out)
+}
+
+/// The byte that an encoding map holds for `cp`.
+pub fn charmap_byte(map: [u8], cp: u32) -> Option<u8> {
+    let low: u64 = 0
+    let high = map.len() / 3
+    while low < high {
+        let middle = (low + high) / 2
+        let at = std.bytes.load_u16_le(map, middle * 3).to_u32()
+        if at == cp { return .Some(map[middle * 3 + 2]) }
+        if at < cp { low = middle + 1 } else { high = middle }
+    }
+    .None
+}
+
+/// Encodes `text` from code point `from` with an encoding map. A stop covers the run of characters that the
+/// map lacks. The fuel is `text.len() / 4 + 1`.
+pub fn charmap_encode(text: [u8], map: [u8], from: u64, mut out: Vec<u8>) -> Outcome {
+    let at = python.wtf8.offset(text, from)
+    let index = from
+    while at < text.len() {
+        let .Some(b) = charmap_byte(map, python.wtf8.next(text, mut at)) else {
+            let end = index + 1
+            while at < text.len() && charmap_byte(map, python.wtf8.next(text, mut at)) is .None { end += 1 }
+            return stopped(index, end, UNDEFINED.clone())
+        }
+        out.push(b)
+        index += 1
+    }
+    Outcome { at: index }
+}
