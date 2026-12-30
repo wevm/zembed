@@ -150,7 +150,7 @@ fn runs(out: *Writer, pack: []const u8, start: usize, args: []const [:0]const u8
             if (python.capi_enabled) {
                 const b = python.capiBridge(&m.vm);
                 const broken = if (b) |x| x.verify() orelse "0" else "0";
-                try out.print("objects {d} allocations {d} broken {s}\n", .{ if (b) |x| x.objectCount() else 0, if (b) |x| x.heap.allocations else 0, broken });
+                try out.print("objects {d} allocations {d} written {d} broken {s}\n", .{ if (b) |x| x.objectCount() else 0, if (b) |x| x.heap.allocations else 0, m.vm.heap.written(), broken });
             }
         }
         if (dump) try out.writeAll(m.vm.heap.bytes[0..m.vm.heap.top]);
