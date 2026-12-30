@@ -121,7 +121,7 @@ priv fn run_frames(mut vm: js.Vm, floor: u32) -> js.Status {
         if vm.realm.primary != 0 {
             let home = vm.heap.obj(vm.frame().closure).pad2
             vm.select_realm(home)
-        } else if !vm.gc_retry {
+        } else if !vm.gc_retry && vm.answer.is_none() {
             match fast(mut vm, floor, mut edges, mut memo) {
                 .Step => {},
                 .Collect => {
@@ -141,7 +141,12 @@ priv fn run_frames(mut vm: js.Vm, floor: u32) -> js.Status {
             }
             if vm.fp <= floor { break }
         }
-        if step_once(mut vm, floor, mut edges, mut retry) is .Some(status) { return status }
+        let stop = if vm.answer.is_some() {
+            step_answered(mut vm, floor, mut edges, mut retry)
+        } else {
+            step_once(mut vm, floor, mut edges, mut retry)
+        }
+        if stop is .Some(status) { return status }
     }
     assert vm.fp == floor
     .Done
@@ -152,6 +157,19 @@ priv fn unwind_thrown(mut vm: js.Vm, floor: u32) -> Option<js.Status> {
     if js.run.unwind(mut vm, floor) is .Some(status) { return .Some(status) }
     if vm.realm.converted != 0 { forget_frames(mut vm, vm.fp) }
     .None
+}
+
+/// Runs the instruction the host answered again. It takes its earlier answers in order, so an
+/// instruction with several questions reaches the next one instead of asking the first forever.
+@cold
+priv fn step_answered(mut vm: js.Vm, floor: u32, mut edges: u32, mut retry: js.gc.Retry) -> Option<js.Status> {
+    vm.answered = true
+    vm.given_at = 0
+    let stop = step_once(mut vm, floor, mut edges, mut retry)
+    vm.answered = false
+    if !(stop is .Some(.Asking)) { vm.given.clear() }
+    vm.given_at = 0
+    stop
 }
 
 /// Runs one instruction through `step`, with its poll, its retries and what completes it.

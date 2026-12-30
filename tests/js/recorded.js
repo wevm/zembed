@@ -379,3 +379,12 @@ let n = { if: 4 }
 for ([{} / 2, n][1].k of [1]);
 p(seen, a, String(b), c, n)
 //= ["]","}\"","[)\\]]","f","]","}","]","}"] | 2 | NaN | 4 | {"if":4,"k":1}
+//@ array-element-prototypes
+// An array element holds its prototype like any object, across the collections the garbage forces.
+const rows = [{ y: 1 }]
+Object.setPrototypeOf(rows[0], { x: 41 })
+for (let i = 0; i < 40; i++) rows.push({ __proto__: { x: 42 + i }, y: i })
+let last
+for (let i = 0; i < 40000; i++) last = [i, { k: 'v' + i }, [i]]
+p(rows.every((o, i) => o.x === 41 + i), Object.getPrototypeOf(rows[40]), last)
+//= true | {"x":81} | [39999,{"k":"v39999"},[39999]]

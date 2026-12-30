@@ -121,6 +121,9 @@ pub fn reset(mut vm: js.Vm) {
     vm.ask = .None
     vm.ask_value = js.UNDEFINED
     vm.answer = .None
+    vm.given = []
+    vm.given_at = 0
+    vm.answered = false
     vm.request = []
     vm.reply = .None
     vm.reply_blocked = false

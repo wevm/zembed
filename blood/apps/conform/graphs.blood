@@ -1,0 +1,116 @@
+// Ports tools/jsmod.zig: the module graphs of tests/js/modules.txt and what each must print.
+namespace conform.graphs
+
+const PRELUDE: str = "globalThis.__out = []
+globalThis.print = (...a) => { __out.push(a.map(String).join(' ')) }
+globalThis.__threw = (e) => { __out.push('threw ' + (e && e.name)) }
+globalThis.__watch = (p) => p.then(
+  () => __out.push('fulfilled'), (e) => __out.push('rejected ' + (e && e.name)))"
+
+struct File { name: Vec<u8>, text: Vec<u8> }
+struct Case { name: Vec<u8> = [], files: Vec<File> = [] }
+
+fn Case.source(c: Case, name: [u8]) -> Option<Vec<u8>> {
+    for i in 0..c.files.len() {
+        if c.files[i].name == name { return .Some(c.files[i].text.clone()) }
+    }
+    .None
+}
+
+/// Keys are file names, with `.` and `..` folded.
+layer Graph(files: Case): conform.engine.Files {
+    fn key(specifier: [u8], referrer: Option<[u8]>) -> Option<Vec<u8>> {
+        if specifier.is_empty() || specifier[0] != '.' { return .Some(specifier.to_vec()) }
+        let from = std.text.from_utf8_lossy(referrer ?? "main.js")
+        let dir = std.path.parent(from) catch { std.NotFound { .. } => "" }
+        let joined = "$dir/${std.text.from_utf8_lossy(specifier)}"
+        let parts: Vec<str> = []
+        for p in joined.split("/") {
+            if p == "." || p.is_empty() { continue }
+            if p == ".." {
+                if !parts.is_empty() { parts.truncate(parts.len() - 1) }
+                continue
+            }
+            parts.push(p.clone())
+        }
+        .Some(std.bytes.of_str(std.text.join(parts, "/")))
+    }
+    fn source(key: [u8]) -> Option<Vec<u8>> { files.source(key) }
+}
+
+fn parse(text: [u8]) -> Vec<Case> {
+    let cases: Vec<Case> = []
+    let at: u64 = 0
+    while at < text.len() {
+        let end = std.bytes.find(text, at, text.len(), "\n")
+        let line = text[at..end]
+        at = std.num.min(end + 1, text.len())
+        if line.starts_with("=== ") {
+            cases.push(Case { name: line[4..].to_vec() })
+        } else if line.starts_with("--- ") {
+            let c = cases.len() - 1
+            cases[c].files.push(File { name: line[4..].to_vec(), text: [] })
+        } else if !cases.is_empty() && !cases[cases.len() - 1].files.is_empty() {
+            let c = cases.len() - 1
+            let f = cases[c].files.len() - 1
+            cases[c].files[f].text.push_bytes(line)
+            cases[c].files[f].text.push('\n')
+        }
+    }
+    cases
+}
+
+fn run_case(image: cell.Image, graph: Case) -> Vec<u8> needs { cell.Host } fails { js.Error } {
+    let limits = cell.Limits { seed: 1 }
+    let .Ok(c) = try cell.Cell.open(limits, image) else { return std.bytes.of_str("no cell") }
+    c.vm.fuel = std.u64.MAX
+    c.vm.modules = true
+    c.vm.serves.loader = true
+    provide { Graph(graph) } {
+        if !(js.module.enable(mut c.vm, js.engine.MODULES_JS) is .Value(_)) { return std.bytes.of_str("no modules") }
+        if !(conform.engine.evaluate(mut c.vm, PRELUDE, .Script, 1) is .Value(_)) { return std.bytes.of_str("no prelude") }
+        match conform.engine.load(mut c.vm, "main.js") {
+            .Value(_) => {
+                let promise = conform.engine.start(mut c.vm, "main.js")
+                report(mut c.vm, "__watch", promise)?
+            },
+            loaded => { report(mut c.vm, "__threw", loaded)? },
+        }
+        let _ = conform.engine.run_jobs(mut c.vm)
+    }
+    let out = conform.engine.global(mut c.vm, "__out")?
+    let sep = c.vm.key("\n")?
+    let joined = c.vm.join_array(out, sep)?
+    conform.engine.utf8(c.vm, js.Value.string(joined))
+}
+
+/// Calls the prelude's `name` with the value `outcome` holds.
+fn report(mut vm: js.Vm, name: str, outcome: js.execution.Outcome) needs { cell.Host, conform.engine.Files } fails { js.Error } {
+    vm.extra_roots[0] = match outcome {
+        .Value(v) | .Threw(v) => v,
+        _ => js.UNDEFINED,
+    }
+    let f = conform.engine.global(mut vm, name)?
+    let _ = conform.engine.call(mut vm, f, [vm.extra_roots[0]])
+}
+
+/// Runs every case of the file at `path` and returns the program's exit code.
+pub fn run(image: cell.Image, path: str) -> u8 needs { cell.Host, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let cases = parse(std.sys.Fs.read(path)?)
+    let ran = cases.len()
+    let differ: u64 = 0
+    for c in cases {
+        let name = std.text.from_utf8_lossy(c.name)
+        let want = c.source("expect") ?? std.bytes.of_str("no expect file")
+        while !want.is_empty() && want[want.len() - 1] == '\n' { want.truncate(want.len() - 1) }
+        let got = match try run_case(image, c) {
+            .Ok(text) => text,
+            .Err(e) => std.bytes.of_str("failed with $e"),
+        }
+        if got == want { continue }
+        differ += 1
+        std.sys.Stdio.eprintln("jsmod: $name differs\n--- expect\n${std.text.from_utf8_lossy(want)}\n--- blood\n${std.text.from_utf8_lossy(got)}")
+    }
+    std.sys.Stdio.eprintln("jsmod: $ran cases, $differ differ")
+    if differ == 0 && ran > 0 { 0 } else { 1 }
+}

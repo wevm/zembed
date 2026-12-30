@@ -83,6 +83,9 @@ share one file's bytes and metadata. A symbolic link stores its target as bytes.
 follows at most 40 links, then fails with `ELOOP`. Each link it follows needs the grant for both
 its own path and its target. A backend keeps no metadata and reports defaults.
 
+A store and a checkpoint keep a named pipe's name and metadata. Its bytes end with the shell run
+that opened it, so the next run opens an empty pipe.
+
 The [benchmarks](../../../bench/METHOD.md#measure-private-files) compare warm reads and
 writes on 64 KiB and 8 MiB files through the Zig, Rust and TypeScript SDKs.
 

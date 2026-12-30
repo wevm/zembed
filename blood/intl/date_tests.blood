@@ -1,0 +1,94 @@
+namespace intl.date_tests
+
+test "civil dates count day by day, and return to their day number" {
+    // From 1600-01-01, 584,388 days end on 3200-01-01.
+    let first = intl.tz.days_from_civil(1600, 1, 1)
+    let y: i64 = 1600
+    let m: u32 = 1
+    let d: u32 = 1
+    for i in 0..584_388 {
+        let g = intl.tz.civil(first + i.to_i64())
+        assert g.y == y
+        assert g.m == m
+        assert g.d == d
+        assert intl.tz.days_from_civil(y, m, d) == first + i.to_i64()
+        let leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0)
+        let last: u32 = if m == 2 { if leap { 29 } else { 28 } } else if m == 4 || m == 6 || m == 9 || m == 11 { 30 } else { 31 }
+        d += 1
+        if d > last {
+            d = 1
+            m += 1
+        }
+        if m > 12 {
+            m = 1
+            y += 1
+        }
+    }
+    assert y == 3200
+}
+
+/// Each supported calendar's id but the Gregorian ones'.
+const IDS: [u32; 14] = [1, 2, 3, 4, 5, 6, 7, 10, 11, 12, 13, 14, 15, 16]
+const JAPANESE: u32 = 3
+
+/// Whether the day after `a` in one calendar is its next day, or a first day after a month.
+fn follows(id: u32, a: intl.calendar.Date, b: intl.calendar.Date) -> bool {
+    // An era of the Japanese calendar starts inside a month, and restarts the years.
+    if b.day == a.day + 1 { return b.month == a.month && b.leap == a.leap && (b.year == a.year || id == JAPANESE) }
+    b.day == 1 && a.day >= 5 && a.day <= 31
+}
+
+fn is_day_by_day(f: intl.world_tests.Files, id: u32, day: i64, step: i64) -> bool {
+    let none: Vec<intl.data.Supplied> = []
+    let d = intl.data.Source { english: f.english, locale_tables: f.locale, zones: f.zones, collation: f.collation, linked: none, files: none }
+    let a = intl.calendar.date_of(d, id, day, intl.tz.civil(day))
+    let b = intl.calendar.date_of(d, id, day + step, intl.tz.civil(day + step))
+    follows(id, a, b)
+}
+
+test "each calendar moves a day at a time" (seed: u64) {
+    let world = provide { std.sys.SystemFs } { intl.world_tests.files("en") }
+    verify.property(.{ name: "calendar_days", seed, trials: 1500 }) { mut t =>
+        let day = t.uint_span(0, 1_000_000).to_i64() - 600_000
+        is_day_by_day(world, IDS[t.pick(IDS.len())], day, 1)
+    }
+}
+
+test "a calendar that skips a day is caught" {
+    let world = provide { std.sys.SystemFs } { intl.world_tests.files("en") }
+    let proof = verify.check(.{ name: "calendar_days", seed: 1, trials: 200 }) { mut t =>
+        is_day_by_day(world, IDS[t.pick(IDS.len())], t.uint_span(0, 20_000).to_i64(), 2)
+    }
+    verify.breaks("skip", proof, .{}).assert_caught()
+}
+
+const ZONES: [str; 6] = ["America/New_York", "Europe/London", "Asia/Kolkata", "Australia/Lord_Howe", "Africa/Casablanca", "Pacific/Apia"]
+
+fn offset(f: intl.world_tests.Files, zone: str, at: i64) -> i64 {
+    let none: Vec<intl.data.Supplied> = []
+    let d = intl.data.Source { english: f.english, locale_tables: f.locale, zones: f.zones, collation: f.collation, linked: none, files: none }
+    intl.tz.at(d, zone, at, false).off
+}
+
+/// A zone's offset changes at most a few times in ten days, each time by at most a day.
+test "a zone's offset is a whole number of seconds within a day of UTC" (seed: u64) {
+    let world = provide { std.sys.SystemFs } { intl.world_tests.files("en") }
+    verify.property(.{ name: "zone_offset", seed, trials: 2000 }) { mut t =>
+        let zone = ZONES[t.pick(ZONES.len())].clone()
+        let at = t.uint_span(0, 8_000_000_000).to_i64() - 4_000_000_000
+        let before = offset(world, zone, at)
+        let after = offset(world, zone, at + 1)
+        std.num.max(before, -before) < 86_400 && std.num.max(after - before, before - after) <= 86_400
+    }
+}
+
+test "New York changes its clock at the hours of its rule" {
+    let world = provide { std.sys.SystemFs } { intl.world_tests.files("en") }
+    // 2024-03-10 07:00 UTC and 2024-11-03 06:00 UTC, by hand from the US rule.
+    let spring = intl.tz.days_from_civil(2024, 3, 10) * 86_400 + 7 * 3600
+    let autumn = intl.tz.days_from_civil(2024, 11, 3) * 86_400 + 6 * 3600
+    assert offset(world, "America/New_York", spring - 1) == -18_000
+    assert offset(world, "America/New_York", spring) == -14_400
+    assert offset(world, "America/New_York", autumn - 1) == -14_400
+    assert offset(world, "America/New_York", autumn) == -18_000
+}

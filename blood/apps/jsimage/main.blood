@@ -1,0 +1,241 @@
+// Ports tools/jsimage.zig at 6818f0cd.
+//
+// `jsimage` records the realm image of the engine: it builds a realm with `js.engine.init`, which
+// runs `builtins.js`, compiles the cell's prelude as source 1, runs the setup scripts and writes
+// the stored image to STORED. A cell then restores the realm instead of building it.
+//
+// ENGINE receives the realm's digest before any library script runs, as a little-endian u64. The
+// cell folds it into the checkpoint fingerprint (specs/core/010-versioning). COMPRESSED receives
+// the prelude's source for Wasm cells, and DEFERRED the scripts a cell compiles on first use, each
+// after its length and its compressed length.
+//
+// jsimage LOCALES STORED PRELUDE COMPRESSED ENGINE [DEFERRED [CONTRACT SCRIPT...]]
+//
+// Difference from Zig: LOCALES is the directory of the locale files (`src/intl/data`), which the
+// Zig tool embeds.
+namespace jsimage
+
+@derive(Copy)
+enum Fault { Usage, File, OutOfMemory, ScriptFailed, MutableConstant, PreludeTooLong }
+
+const HEAP: u32 = 64 << 20
+
+fn message_of(fault: Fault) -> str {
+    match fault {
+        .Usage => "usage: jsimage LOCALES STORED PRELUDE COMPRESSED ENGINE [DEFERRED [CONTRACT SCRIPT...]]",
+        .File => "jsimage: a file cannot be read or written",
+        .OutOfMemory => "jsimage: out of memory",
+        .ScriptFailed => "jsimage: a script failed",
+        .MutableConstant => "jsimage: a builtin constant is mutable",
+        .PreludeTooLong => "jsimage: the prelude does not fit before the heap",
+    }
+}
+
+fn read(path: str) -> Vec<u8> needs { std.sys.Fs } fails { Fault } {
+    std.sys.Fs.read(path) catch { _ => { fail .File } }
+}
+
+fn write(path: str, bytes: Vec<u8>) needs { std.sys.Fs } fails { Fault } {
+    std.sys.Fs.write(path, bytes) catch { _ => { fail .File } }
+}
+
+/// A setup script and the path it came from, which names the native Intl surface.
+struct Script { path: str, text: Vec<u8> }
+
+/// What a build records: the stored image, the prelude's compact source, the digest of the engine's
+/// realm and the stream of deferred scripts.
+struct Recorded { stored: Vec<u8>, prelude: Vec<u8>, engine: u64, deferred: Vec<u8> }
+
+/// Records the realm that `prelude` and then `scripts` leave. `contract` names the host's
+/// operations, which a snapshot of the image binds.
+fn record(prelude_source: [u8], contract: str, scripts: Vec<Script>, locales: Locales) -> Recorded needs { std.sys.Stdio } fails { Fault } {
+    let vm = js.Vm.new(js.Sizes {
+        heap: HEAP,
+        // Locale and calendar tables compile into one initializer with thousands of slots.
+        stack: 1 << 16,
+        frames: 256,
+        handlers: 256,
+        marks: js.gc.mark_words(HEAP.to_u64(), 1 << 16).to_u32(),
+        regexp_scratch: 1 << 16,
+    })
+    vm.fuel = std.u64.MAX
+    vm.compiles = true
+    js.engine.init(mut vm) catch { _ => { fail .OutOfMemory } }
+    let prelude = js.engine.compact_source(prelude_source)
+    keep_prelude(mut vm, prelude)?
+    // Every library's image grows from this realm, so its digest holds for each selection.
+    let engine = digest(vm.heap.bytes[0..vm.heap.top.to_u64()])
+    let deferred: Vec<u8> = []
+    if !scripts.is_empty() || !contract.is_empty() {
+        install(mut vm, contract, scripts, locales, mut deferred)?
+        js.setup.strip(mut vm) catch { _ => { fail .OutOfMemory } }
+    }
+    // A collection before writing leaves out what building the realm left behind.
+    js.gc.collect(mut vm)
+    let scratch = std.Vec.zeroed_u8(vm.heap.top.to_u64())
+    // A builtin constant must not pull mutable identity into the shared prefix.
+    if js.gc.partition_image(mut vm, mut scratch) != 0 { fail .MutableConstant }
+    let stored = js.engine.write_image(vm, true)
+    // Reuse the alignment gap for Function.toString and exception locations.
+    let gap = js.engine.STORED_HEAP_OFFSET - js.engine.IMAGE_HEADER
+    if prelude.len() > gap.to_u64() { fail .PreludeTooLong }
+    stored.copy_from_slice(js.engine.IMAGE_HEADER.to_u64(), prelude, 0, prelude.len())
+    Recorded { stored, prelude, engine, deferred }
+}
+
+/// The first cell of a heap, which no reference names.
+const RESERVED: u64 = 16
+
+/// The digest of a realm's heap. The reserved cell counts as 0xAA bytes, which Zig's allocator
+/// leaves there, so both tools record one digest and a cell takes either one's snapshots.
+fn digest(heap: [u8]) -> u64 {
+    let bytes = heap.to_vec()
+    for i in 0..RESERVED { bytes[i] = 0xAA }
+    js.wyhash.hash(bytes, js.engine.LAYOUT)
+}
+
+fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Fault } {
+    let args = std.os.args()
+    if args.len() < 5 { fail .Usage }
+    let scripts: Vec<Script> = []
+    for path in args[std.num.min(7, args.len())..] { scripts.push(Script { path: path.clone(), text: read(path)? }) }
+    let locales = if scripts.is_empty() { Locales {} } else { read_locales(args[0])? }
+    let contract = if args.len() > 6 { args[6].clone() } else { "" }
+    let made = record(read(args[2])?, contract, scripts, locales)?
+    let engine: Vec<u8> = []
+    engine.push_u64_le(made.engine)
+    write(args[4], engine)?
+    if args.len() > 5 { write(args[5], made.deferred)? }
+    write(args[3], js.lz.compress_image(made.prelude))?
+    write(args[1], made.stored)?
+}
+
+/// Runs the prelude as source 1 and keeps the factory it defines in the realm. The cell passes the
+/// factory its capabilities as arguments, never as globals.
+fn keep_prelude(mut vm: js.Vm, prelude: [u8]) fails { Fault } {
+    value_of(js.engine.evaluate(mut vm, prelude, .Script, 1))?
+    let boot = key(mut vm, "__zc_boot")?
+    let global = js.Value.object(vm.realm.global)
+    let factory = property(mut vm, global, boot)?
+    if !vm.is_callable(factory) { fail .ScriptFailed }
+    vm.realm.host = factory.payload()
+    let at = vm.realm.global
+    vm.delete_own(at, boot)
+}
+
+fn value_of(outcome: js.execution.Outcome) -> js.Value fails { Fault } {
+    let .Value(v) = outcome else { fail .ScriptFailed }
+    v
+}
+
+fn key(mut vm: js.Vm, name: str) -> u32 fails { Fault } { vm.key(name) catch { _ => { fail .OutOfMemory } } }
+
+fn property(mut vm: js.Vm, base: js.Value, k: u32) -> js.Value fails { Fault } { vm.get_prop(base, k) catch { _ => { fail .ScriptFailed } } }
+
+const SHA: str = "__zembedSha256"
+const INTL: str = "__zembedIntl"
+const SCRIPT: str = "__zembedScript"
+const IMPORT: str = "__zembedImport"
+const DEFERRED: str = "// Deferred initializer.\n"
+
+/// Gives the setup scripts the native `id` as a hidden global.
+fn define_native(mut vm: js.Vm, name: str, id: u32) fails { Fault } {
+    let f = js.builtins.new_native(mut vm, id) catch { _ => { fail .OutOfMemory } }
+    let global = js.Value.object(vm.realm.global)
+    js.builtins.set_named(mut vm, global, name, f, js.PROP_HIDDEN) catch { _ => { fail .OutOfMemory } }
+}
+
+/// Removes a hidden global. Evaluation can move both the global and its key.
+fn remove(mut vm: js.Vm, name: str) fails { Fault } {
+    let k = key(mut vm, name)?
+    let global = vm.realm.global
+    vm.delete_own(global, k)
+}
+
+/// Runs the setup scripts in order, and appends each deferred one to `deferred`.
+fn install(mut vm: js.Vm, contract: str, scripts: Vec<Script>, locales: Locales, mut deferred: Vec<u8>) needs { std.sys.Stdio } fails { Fault } {
+    // A missing clock would silently bake the Unix epoch into every cell that uses the image.
+    let probe = js.setup.Probe {}
+    vm.fuel = js.setup.FUEL
+    define_native(mut vm, SHA, js.id.IMAGE_SHA256)?
+    let identity: Vec<u8> = []
+    identity.push_bytes(contract)
+    identity.push(0)
+    let has_scripts = false
+    for item in scripts {
+        let script: [u8] = item.text
+        if !vm.serves.intl && item.path.ends_with("lib/intl/native.js") {
+            // The native Intl surface keeps this native and formats through it.
+            vm.serves.intl = true
+            define_native(mut vm, INTL, js.id.INTL)?
+        }
+        identity.push_u32_le(script.len().to_u32())
+        identity.push_bytes(script)
+        if script.starts_with(DEFERRED) {
+            // Validate the script now, but keep its code and constants out of the template.
+            value_of(js.engine.compile(mut vm, script, .Script, js.setup.SOURCE_ID))?
+            js.gc.collect(mut vm)
+            if !has_scripts { define_native(mut vm, SCRIPT, js.id.IMAGE_SCRIPT)? }
+            has_scripts = true
+            let .Some(coded) = js.lzma.compress(script) else { fail .OutOfMemory }
+            deferred.push_u32_le(script.len().to_u32())
+            deferred.push_u32_le(coded.len().to_u32())
+            deferred.push_bytes(coded)
+            continue
+        }
+        let message: Vec<u8> = []
+        if (try run_script(mut vm, locales, script, mut probe, mut message)) is .Err(reason) {
+            std.sys.Stdio.eprintln("image setup failed: ${item.path}: ${reason} ${std.text.from_utf8_lossy(message)}")
+            fail .ScriptFailed
+        }
+    }
+    finish(mut vm, has_scripts, std.crypto.sha256(identity))?
+}
+
+/// Runs one script and answers its Intl calls over the locale files.
+fn run_script(mut vm: js.Vm, locales: Locales, script: [u8], mut probe: js.setup.Probe, mut message: Vec<u8>) fails { js.setup.Error } {
+    let progress = js.setup.run(mut vm, script, mut probe, mut message, .Build)?
+    while progress == .NeedHost {
+        vm.reply = if vm.ask == .Intl { locales.reply(vm.request) } else { .None }
+        vm.answer = .Some(if vm.reply.is_some() { 1.0 } else { 0.0 })
+        vm.ask = .None
+        progress = js.setup.proceed(mut vm, mut probe, mut message)?
+    }
+}
+
+/// Indexes the realm's initializers, removes the setup globals and binds the image's identity.
+fn finish(mut vm: js.Vm, has_scripts: bool, identity: [u8]) fails { Fault } {
+    if vm.realm.initializers != 0 {
+        let name = key(mut vm, "indexIntl")?
+        let library = js.Value.object(vm.realm.js)
+        let index = property(mut vm, library, name)?
+        value_of(js.engine.call(mut vm, index, js.UNDEFINED, []))?
+    }
+    if has_scripts { remove(mut vm, SCRIPT)? }
+    remove(mut vm, SHA)?
+    if vm.serves.intl { remove(mut vm, INTL)? }
+    let loader = key(mut vm, IMPORT)?
+    let global = vm.realm.global
+    if vm.find_own(global, loader) is .Some(_) {
+        let callback = property(mut vm, js.Value.object(global), loader)?
+        if !vm.is_callable(callback) { fail .ScriptFailed }
+        vm.realm.modules = callback.payload()
+        vm.delete_own(global, loader)
+    }
+    // The snapshot base hash covers the private prelude closure. Bind even bytecode-equivalent
+    // scripts and host contract changes without storing their source.
+    let name = key(mut vm, "imageContract")?
+    let text = vm.heap.utf8(std.enc.hex_str(identity)) catch { _ => { fail .OutOfMemory } }
+    let host = js.Value.object(vm.realm.host)
+    vm.set_own(host, name, js.Value.string(text), js.PROP_HIDDEN) catch { _ => { fail .OutOfMemory } }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    match try run() {
+        .Ok(_) => 0,
+        .Err(fault) => {
+            std.sys.Stdio.eprintln(message_of(fault))
+            1
+        },
+    }
+}

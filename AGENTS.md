@@ -378,7 +378,8 @@ Citation keys, all under [`anomalyco/blood` at `v0.0.26`](https://github.com/ano
 
 ### Blood toolchain
 
-- **Pin 0.0.26.** `blood/workspace.blood` holds `toolchain: "0.0.26"`. Blood is a pre-alpha without backward compatibility before 1.0 (BA), so a bump is its own change. It runs `blood rewrite --to`, the oracle suites and the benchmarks.
+- **Pin the fork, on 0.0.26.** Zembed builds with [`wevm/blood`](https://github.com/wevm/blood/tree/zembed), branch `zembed`: release 0.0.26 plus the fixes upstream has not shipped. `blood/tools/toolchain.sh` names the commit and installs it. The fork keeps the version number, so `toolchain: "0.0.26"` in `blood/workspace.blood` accepts the stock release too. Check that `blood --version` prints `wevm/blood zembed` before a measurement.
+- **A bump is its own change.** Blood is a pre-alpha without backward compatibility before 1.0 (BA). A bump runs `blood rewrite --to` for a new release, the oracle suites and the benchmarks. Drop the fork once a release holds every fix on it. Report Zig, stock Blood and the fork apart in a final comparison.
 - **Install Clang 22 and `wasm-ld`.** Set `BLOOD_CC` and `BLOOD_WASM_LD`. Blood needs Clang 16 or later, and Zig 0.17.1 also uses LLVM 22, so both cores share one optimizer.
 - **Run `blood check` and `blood lint` from `blood/`.** `blood test` checks only reached code (LANG, Tests). Run it for the inner loop and `check` for the gate (BA, Workflow).
 - **Read signatures with `blood map --sig 'std.*word*'`.** Do not guess a `std` name. Run it in a small package, since it reads the whole workspace.
@@ -527,6 +528,51 @@ Every ported module ships its own proof in Blood's test runner and `pkg/verify`,
 - **Compare more than output.** Compare the outcome, the error text, the fuel spent, the heap top and the snapshot bytes. Fuel and offsets show a wrong port before its output does.
 - **Port whole functions in order.** Keep the allocation order and the points that spend fuel, since both reach snapshots.
 - **Land slices.** Each commit passes `blood check` and the oracle cases it claims, and names what still runs on Zig.
+- **Replay the Zig engine's own run.** `blood/tools/replay/record.zig` stands in for the cell under an unchanged Zig driver and writes each operation with its result to descriptor 3. `conform --replay` runs the same operations on Blood and compares the state, report, fuel, heap top, collections and snapshot hash.
+- **Clone test262 at the revision in `oracle.lock`** into `vendor/test262`, which Git ignores. One runner selects the tests for both engines, and `exec -a` makes it start Blood workers.
+
+```sh
+# Build the Blood program that runs every suite below, and the Zig drivers that record.
+(cd blood && blood build apps/conform --release --target x86_64-unknown-linux-musl -o /tmp/conform)
+zig build recorders
+
+# test262: Zig, then Blood through the same runner. Add --all for the tests the active set skips.
+zig build test262 -Dtest262=vendor/test262
+T=$(ls -t .zig-cache/o/*/test262 | head -1)
+(exec -a /tmp/conform "$T" vendor/test262 tests/test262/zembed-failures.txt)
+
+# Module graphs.
+zig build jsmod
+/tmp/conform --jsmod tests/js/modules.txt
+
+# JavaScript cases and typed cells, which take any program that speaks the cell's protocol.
+(cd blood && blood build apps/zembed_cell --release --target x86_64-unknown-linux-musl -o /tmp/cell)
+zig build jsdiff wasm wasm-ts
+J=$(ls -t .zig-cache/o/*/jsdiff | head -1)
+"$J" /tmp/cell tests/js --departures tests/js/departures.txt
+W=zig-out/bin/zembed-cell
+node --no-warnings tests/migration/typescript.mjs /tmp/cell $W.wasm $W-ts.wasm
+node --no-warnings tests/lib/run.mjs esnext /tmp/cell $W.wasm
+
+# The simulation: FIRST and COUNT seeds. Odd seeds run tests/js, and without it each seed
+# generates a program, so the second replay runs 1,000 of them.
+zig build sim -Dsim-only=zembed
+zig-out/bin/record-sim 0 400 3>&1 >/dev/null | /tmp/conform --replay
+R=$PWD/zig-out/bin/record-sim
+(cd "$(mktemp -d)" && "$R" 0 1000 3>&1 >/dev/null | /tmp/conform --replay)
+
+# Thawed forgeries: the fuzz target's corpus, then seeds.
+zig build fuzz-thaw
+zig-out/bin/record-thaw 3>&1 >/dev/null | /tmp/conform --replay
+zig-out/bin/record-forge 0 3000 3>&1 >/dev/null | /tmp/conform --replay
+
+# Type erasure: the fuzz target's corpus, token sequences, and the programs of `type-parity`.
+zig build fuzz-typescript type-parity
+zig-out/bin/record-types 3>&1 >/dev/null | /tmp/conform --replay
+zig-out/bin/record-syntax 0 20000 3>&1 >/dev/null | /tmp/conform --replay
+printf '#!/bin/sh\nexec "$PWD/zig-out/bin/record-pairs" 3>>/tmp/pairs.bin\n' > /tmp/pairs && chmod +x /tmp/pairs
+node tests/migration/parity.mjs /tmp/pairs 0 4096 && /tmp/conform --replay < /tmp/pairs.bin
+```
 
 ## Host APIs
 

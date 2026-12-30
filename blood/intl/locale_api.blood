@@ -1,0 +1,268 @@
+// Ports src/intl/locale_api.zig at 6818f0cd: Intl.Locale (ECMA-402 15), the constructor's options
+// and the getters and methods of Intl.Locale.prototype on a canonical tag. The locale information
+// follows ICU's data as Node reports it, from `locale.zint`.
+namespace intl.locale_api
+
+fn incorrect(mut c: intl.spec.Ctx) -> intl.Error { c.range(["Incorrect locale information provided"]) }
+
+/// Parses a tag. The Locale constructor reports every refused tag with one message, as Node 26.
+fn parse_tag(d: intl.data.Source, mut c: intl.spec.Ctx, tag: [u8]) -> intl.locale.Tag fails { intl.Error } {
+    match intl.locale.canonicalize(d, tag) {
+        .Some(t) => t,
+        .None => fail incorrect(mut c),
+    }
+}
+
+/// Replaces the variants with the `variants` option's, which must hold only variant subtags. The
+/// second canonicalization sorts them and rejects a duplicate.
+fn set_variants(mut t: intl.locale.Tag, v: [u8]) fails { intl.Error } {
+    t.variants.clear()
+    let it = intl.Fields {}
+    while it.next(v, '-') is .Some(p) {
+        if !intl.locale.is_variant(p) || t.variants.len() == 24 { fail .Malformed }
+        let r = t.add(p, .Lower)?
+        t.variants.push(r)
+    }
+}
+
+/// Applies the options `raw` holds to `t`. A malformed value fails with `.Malformed`.
+fn apply(mut c: intl.spec.Ctx, mut t: intl.locale.Tag, raw: intl.spec.Spec) fails { intl.Error } {
+    if raw.value("language") is .Some(l) {
+        if !intl.locale.is_language(l) { fail .Malformed }
+        t.lang = t.add(l, .Lower)?
+    }
+    if raw.value("script") is .Some(s) {
+        if !intl.locale.is_script(s) { fail .Malformed }
+        t.script = t.add(s, .Title)?
+    }
+    if raw.value("region") is .Some(r) {
+        if !intl.locale.is_region(r) { fail .Malformed }
+        t.territory = t.add(r, .Upper)?
+    }
+    if raw.value("variants") is .Some(v) { set_variants(mut t, v)? }
+    if raw.value("calendar") is .Some(v) { set_type(mut t, "ca", v)? }
+    if raw.value("collation") is .Some(v) { set_type(mut t, "co", v)? }
+    if raw.value("firstDayOfWeek") is .Some(v) { set_type(mut t, "fw", v)? }
+    if raw.has("hourCycle") {
+        raw.check(mut c, "hourCycle", ["h11", "h12", "h23", "h24"], "locale")?
+        let v = raw.str("hourCycle", "")
+        t.set_key("hc", v)?
+    }
+    if raw.has("caseFirst") {
+        raw.check(mut c, "caseFirst", ["upper", "lower", "false"], "locale")?
+        let v = raw.str("caseFirst", "")
+        t.set_key("kf", v)?
+    }
+    if raw.value("numeric") is .Some(v) { t.set_key("kn", if v.eq("true") { "" } else { "false" })? }
+    if raw.value("numberingSystem") is .Some(v) { set_type(mut t, "nu", v)? }
+}
+
+fn set_type(mut t: intl.locale.Tag, key: [u8], v: [u8]) fails { intl.Error } {
+    if !intl.locale.is_type(v) || v.len() > 256 { fail .Malformed }
+    t.set_key(key, intl.to_lower(v))?
+}
+
+/// Intl.Locale ( tag, options ): writes the canonical tag with the options applied.
+pub fn construct(d: intl.data.Source, mut c: intl.spec.Ctx, tag: [u8], raw: intl.spec.Spec, mut w: intl.Writer) fails { intl.Error } {
+    let t = parse_tag(d, mut c, tag)?
+    match try apply(mut c, mut t, raw) {
+        .Ok(_) => {},
+        .Err(e) => { fail if e == .Range { e } else { incorrect(mut c) } },
+    }
+    // ICU canonicalizes again after the options, since an option can be an alias.
+    let text = intl.Writer.new(1536)
+    if (try t.write(mut text)) is .Err(_) { fail incorrect(mut c) }
+    let again = parse_tag(d, mut c, text.text())?
+    again.write(mut w)?
+}
+
+/// Writes a getter or method of Intl.Locale.prototype on canonical tag `tag`: a string, an
+/// `@`-prefixed list, `!t` or `!f`, or nothing for undefined.
+pub fn property(d: intl.data.Source, mut c: intl.spec.Ctx, tag: [u8], what: [u8], mut w: intl.Writer) fails { intl.Error } {
+    let t = parse_tag(d, mut c, tag)?
+    match try write(d, mut t, what, mut w) {
+        .Ok(_) => {},
+        .Err(e) => { fail if e == .Full { e } else { incorrect(mut c) } },
+    }
+}
+
+fn write_key(t: intl.locale.Tag, k: [u8], mut w: intl.Writer) fails { intl.Error } {
+    let .Some(v) = t.key(k) else { return }
+    w.put(if v.is_empty() { "true" } else { v })?
+}
+
+/// Writes a present keyword's value after `=`, so an empty one stays distinct from none.
+fn write_present(t: intl.locale.Tag, k: [u8], mut w: intl.Writer) fails { intl.Error } {
+    let .Some(v) = t.key(k) else { return }
+    w.byte('=')?
+    w.put(v)?
+}
+
+fn write(d: intl.data.Source, mut t: intl.locale.Tag, what: [u8], mut w: intl.Writer) fails { intl.Error } {
+    if what.eq("toString") { return t.write(mut w)? }
+    if what.eq("baseName") {
+        t.write_base(mut w)?
+        // ICU keeps va-posix in the base name.
+        if (t.key("va") ?? "").eq("posix") { w.put("-u-va-posix")? }
+        return
+    }
+    if what.eq("language") { return w.put(t.str(t.lang))? }
+    if what.eq("variants") {
+        for i in 0..t.variants.len() {
+            if i > 0 { w.byte('-')? }
+            w.put(t.str(t.variants[i]))?
+        }
+        return
+    }
+    if what.eq("script") { return w.put(t.str(t.script))? }
+    if what.eq("region") { return w.put(t.str(t.territory))? }
+    if what.eq("calendar") { return write_key(t, "ca", mut w)? }
+    if what.eq("collation") { return write_key(t, "co", mut w)? }
+    if what.eq("hourCycle") { return write_key(t, "hc", mut w)? }
+    if what.eq("numberingSystem") { return write_key(t, "nu", mut w)? }
+    if what.eq("caseFirst") { return write_present(t, "kf", mut w)? }
+    // As Test262 (firstDayOfWeek/valid-id), a valueless fw reads as "", where Node reads "true".
+    if what.eq("firstDayOfWeek") { return write_present(t, "fw", mut w)? }
+    if what.eq("numeric") {
+        let v = t.key("kn") ?? "false"
+        return w.put(if v.is_empty() || v.eq("true") { "!t" } else { "!f" })?
+    }
+    if what.eq("maximize") {
+        intl.locale.maximize(d, mut t)?
+        return t.write(mut w)?
+    }
+    if what.eq("minimize") {
+        intl.locale.minimize(d, mut t)?
+        return t.write(mut w)?
+    }
+    write_info(d, t, what, mut w)?
+}
+
+fn write_info(d: intl.data.Source, t: intl.locale.Tag, what: [u8], mut w: intl.Writer) fails { intl.Error } {
+    let max = t.clone()
+    intl.locale.maximize(d, mut max)?
+    if what.eq("calendars") {
+        if write_own(t, "ca", mut w)? { return }
+        w.byte('@')?
+        return w.put(region_data(d, t, max, intl.locale.LOCALE_CA, intl.locale.REGION_CA, "gregory"))?
+    }
+    if what.eq("hourCycles") {
+        if write_own(t, "hc", mut w)? { return }
+        w.byte('@')?
+        return w.put(region_data(d, t, max, intl.locale.LOCALE_HC, intl.locale.REGION_HC, "h23"))?
+    }
+    if what.eq("collations") {
+        if write_own(t, "co", mut w)? { return }
+        w.byte('@')?
+        return w.put(locale_data(d, t, intl.locale.LOCALE_CO, "emoji,eor"))?
+    }
+    if what.eq("numberingSystems") {
+        if write_own(t, "nu", mut w)? { return }
+        w.byte('@')?
+        return w.put(locale_data(d, t, intl.locale.LOCALE_NU, "latn"))?
+    }
+    if what.eq("timeZones") {
+        if t.territory.len == 0 { return }
+        w.byte('@')?
+        return w.put(intl.locale.lookup(d, intl.locale.REGION_TZ, t.str(t.territory)) ?? "")?
+    }
+    if what.eq("textInfo") {
+        let rtl = false
+        let scripts = intl.locale.table_text(d, intl.locale.RTL_SCRIPTS)
+        let it = intl.Fields {}
+        while it.next(scripts, ',') is .Some(s) { rtl = rtl || s.eq(max.str(max.script)) }
+        return w.put(if rtl { "rtl" } else { "ltr" })?
+    }
+    if what.eq("weekInfo") { write_week(d, t, max, mut w)? }
+}
+
+/// Writes the tag's own keyword `k` as a list, and returns whether it has one.
+fn write_own(t: intl.locale.Tag, k: [u8], mut w: intl.Writer) -> bool fails { intl.Error } {
+    let .Some(v) = t.key(k) else { return false }
+    w.byte('@')?
+    w.put(if v.is_empty() { "yes" } else { v })?
+    true
+}
+
+/// firstDay:weekend:minimalDays, with a -u-fw- keyword's first day.
+fn write_week(d: intl.data.Source, t: intl.locale.Tag, max: intl.locale.Tag, mut w: intl.Writer) fails { intl.Error } {
+    let week = region_data(d, t, max, intl.locale.LOCALE_WK, intl.locale.REGION_WK, "1:6,7:1")
+    if t.key("fw") is .Some(fw) {
+        let day = match_day(fw)
+        if day != 0 {
+            let colon = intl.find(week, ":") ?? 0
+            w.digits(day, 1)?
+            return w.put(week[colon..])?
+        }
+    }
+    w.put(week)?
+}
+
+fn match_day(fw: [u8]) -> u64 {
+    if fw.eq("mon") { return 1 }
+    if fw.eq("tue") { return 2 }
+    if fw.eq("wed") { return 3 }
+    if fw.eq("thu") { return 4 }
+    if fw.eq("fri") { return 5 }
+    if fw.eq("sat") { return 6 }
+    if fw.eq("sun") { 7 } else { 0 }
+}
+
+/// The region of the locale information: rg, the tag's own region, sd, then the likely one.
+fn region_for(t: intl.locale.Tag, max: intl.locale.Tag) -> Vec<u8> {
+    if subdivision_region(t, "rg") is .Some(r) { return r }
+    if t.territory.len > 0 { return t.str(t.territory).to_vec() }
+    if subdivision_region(t, "sd") is .Some(r) { return r }
+    max.str(max.territory).to_vec()
+}
+
+fn subdivision_region(t: intl.locale.Tag, key: [u8]) -> Option<Vec<u8>> {
+    let .Some(v) = t.key(key) else { return .None }
+    if v.len() < 3 { return .None }
+    .Some([intl.upper(v[0]), intl.upper(v[1])])
+}
+
+fn region_data(d: intl.data.Source, t: intl.locale.Tag, max: intl.locale.Tag, own: u32, by_region: u32, default: [u8]) -> [u8] {
+    let overridden = t.key("rg") is .Some(_) || (t.territory.len == 0 && t.key("sd") is .Some(_))
+    if !overridden {
+        let k: Vec<u8> = max.str(max.lang).to_vec()
+        k.push('-')
+        k.push_bytes(max.str(max.script))
+        k.push('-')
+        k.push_bytes(max.str(max.territory))
+        let text = intl.locale.table_text(d, own)
+        let hit = intl.locale.find(text, k)
+        if hit.found { return hit.of(text) }
+    }
+    let text = intl.locale.table_text(d, by_region)
+    let hit = intl.locale.find(text, region_for(t, max))
+    if hit.found { hit.of(text) } else { default }
+}
+
+/// Locale data by ICU's resource fallback of the tag itself: L-S-R, L-S, L-R, L. und is root.
+fn locale_data(d: intl.data.Source, t: intl.locale.Tag, table: u32, default: [u8]) -> [u8] {
+    if t.str(t.lang).eq("und") { return default }
+    let text = intl.locale.table_text(d, table)
+    let hit = fallback(text, t.str(t.lang), t.str(t.script), t.str(t.territory))
+    if hit.found { hit.of(text) } else { default }
+}
+
+/// Where a table's text has the value for a language, script and region, dropping the region first
+/// and then the script. An empty script or region has no subtag.
+pub fn fallback(text: [u8], lang: [u8], script: [u8], territory: [u8]) -> intl.locale.Hit {
+    let hit = intl.locale.find(text, "")
+    for (s, r) in [(true, true), (true, false), (false, true), (false, false)] {
+        let k: Vec<u8> = lang.to_vec()
+        if s && !script.is_empty() {
+            k.push('-')
+            k.push_bytes(script)
+        }
+        if r && !territory.is_empty() {
+            k.push('-')
+            k.push_bytes(territory)
+        }
+        hit = intl.locale.find(text, k)
+        if hit.found { break }
+    }
+    hit
+}

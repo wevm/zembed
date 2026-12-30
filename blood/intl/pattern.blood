@@ -1,0 +1,411 @@
+// The pattern half of src/intl/date.zig at 6818f0cd. A locale with date data holds its patterns by
+// date key (weekday, era, year, month, day) and by time key (hour, minute, second, hour cycle, day
+// period, fractional digits), with glues that join a date and a time. English composes from its
+// own tables.
+namespace intl.date
+
+/// A pattern under construction. One past `MAX_PATTERN` is `full`, and the format refuses it
+/// instead of writing a cut one.
+pub struct Pat { bytes: Vec<u8> = [], full: bool = false }
+
+const MAX_PATTERN: u64 = 768
+
+pub fn Pat.add(mut p: Pat, s: [u8]) {
+    if s.len() > MAX_PATTERN - p.bytes.len() {
+        p.full = true
+        return
+    }
+    p.bytes.push_bytes(s)
+}
+
+pub fn Pat.add_all(mut p: Pat, other: Pat) {
+    p.add(other.bytes)
+    p.full = p.full || other.full
+}
+
+/// Writes `glue` with the date for {1} and the time for {0}, or date, glue, time.
+pub fn Pat.join(mut p: Pat, glue: [u8], date: [u8], time: [u8]) {
+    if !intl.holds(glue, "{") {
+        p.add(date)
+        p.add(glue)
+        return p.add(time)
+    }
+    p.fill(glue, date, time)
+}
+
+/// Writes `glue` with the date for its first {1} and the time for its first {0}.
+pub fn Pat.fill(mut p: Pat, glue: [u8], date: [u8], time: [u8]) {
+    let i: u64 = 0
+    let date_done = false
+    let time_done = false
+    while i < glue.len() {
+        let rest = glue[i..]
+        if !date_done && rest.starts_with("{1}") {
+            p.add(date)
+            date_done = true
+            i += 3
+        } else if !time_done && rest.starts_with("{0}") {
+            p.add(time)
+            time_done = true
+            i += 3
+        } else {
+            p.add(rest[0..1])
+            i += 1
+        }
+    }
+}
+
+/// The time zone names, by kind, and the letters of each in a pattern.
+pub const ZONE_NAMES: [str; 6] = ["short", "long", "shortOffset", "longOffset", "shortGeneric", "longGeneric"]
+const ZONE_LETTERS: [str; 6] = ["z", "zzzz", "O", "OOOO", "v", "vvvv"]
+
+/// Appends `pattern` with each unquoted run of `z` as the letters of zone name `kind`.
+pub fn Pat.add_zoned(mut p: Pat, pattern: [u8], kind: u32) {
+    let quoted = false
+    let previous: u8 = 0
+    for i in 0..pattern.len() {
+        let c = pattern[i]
+        if c == '\'' { quoted = !quoted }
+        if quoted || c != 'z' { p.add(pattern[i..i + 1]) } else if previous != 'z' { p.add(ZONE_LETTERS[kind.to_u64()]) }
+        previous = if quoted { 0 } else { c }
+    }
+}
+
+/// The fields of an option bag, each an index into its value list, 0 when absent.
+@derive(Copy, Eq, Show)
+pub struct Fields {
+    weekday: u32 = 0
+    era: u32 = 0
+    year: u32 = 0
+    month: u32 = 0
+    day: u32 = 0
+    period: u32 = 0
+    hour: u32 = 0
+    minute: u32 = 0
+    second: u32 = 0
+}
+
+/// Whether a field ECMA-402 counts as a date field is present, which an era alone is not.
+pub fn Fields.has_date(f: Fields) -> bool { f.weekday != 0 || f.year != 0 || f.month != 0 || f.day != 0 }
+
+pub fn Fields.has_time(f: Fields) -> bool { f.period != 0 || f.hour != 0 || f.minute != 0 || f.second != 0 }
+
+pub fn Fields.time_only(f: Fields) -> Fields { Fields { period: f.period, hour: f.hour, minute: f.minute, second: f.second } }
+
+pub fn date_key(f: Fields) -> u32 { (((f.weekday * 4 + f.era) * 3 + f.year) * 6 + f.month) * 3 + f.day }
+
+pub fn time_key(f: Fields, cycle: u32, fsd: u32) -> u32 {
+    assert cycle < 7
+    ((((f.hour * 3 + f.minute) * 3 + f.second) * 7 + cycle) * 4 + f.period) * 4 + fsd
+}
+
+/// Whether an era is the only date field.
+pub fn is_era_only(f: Fields) -> bool { f.era != 0 && !f.has_date() }
+
+/// The date pattern of an era alone.
+pub fn era_pattern(f: Fields) -> [u8] { match f.era { 1 => "GGGG", 2 => "G", 3 => "GGGGG", _ => "" } }
+
+/// The glue a date and a time join with, by month width: full (long month with a weekday), long,
+/// medium, short.
+pub fn glue_index(f: Fields) -> u64 {
+    match f.month { 3 => if f.weekday != 0 { 0 } else { 1 }, 4 => 2, _ => 3 }
+}
+
+/// The option-bag fields and zone name of a style pattern's skeleton.
+@derive(Copy)
+struct Skeleton { f: Fields = Fields {}, zone_name: Option<u32> = .None }
+
+/// The skeleton of a pattern, or none for a letter an option bag has no field for.
+fn skeleton_of(p: [u8]) -> Option<Skeleton> {
+    let s = Skeleton {}
+    let quoted = false
+    let i: u64 = 0
+    while i < p.len() {
+        let c = p[i]
+        if c == '\'' {
+            quoted = !quoted
+            i += 1
+            continue
+        }
+        let n = run_len(p, i)
+        i += n
+        if quoted || !intl.is_alpha(c) { continue }
+        let text: u32 = if n >= 4 { 1 } else { 2 }
+        let number: u32 = if n >= 2 { 2 } else { 1 }
+        match c {
+            'E' | 'c' => { s.f.weekday = text },
+            'G' => { s.f.era = text },
+            'y' => { s.f.year = if n == 2 { 2 } else { 1 } },
+            'M' | 'L' => { s.f.month = match n { 1 => 1, 2 => 2, 3 => 4, 4 => 3, _ => 5 } },
+            'd' => { s.f.day = number },
+            'a' => {},
+            'h' | 'H' | 'k' | 'K' => { s.f.hour = number },
+            'm' => { s.f.minute = number },
+            's' => { s.f.second = number },
+            'z' => { s.zone_name = .Some(if n >= 4 { 1 } else { 0 }) },
+            'O' => { s.zone_name = .Some(if n >= 4 { 3 } else { 2 }) },
+            'v' => { s.zone_name = .Some(if n >= 4 { 5 } else { 4 }) },
+            _ => { return .None },
+        }
+    }
+    .Some(s)
+}
+
+/// How many times the byte at `at` repeats.
+pub fn run_len(p: [u8], at: u64) -> u64 {
+    let end = at + 1
+    while end < p.len() && p[end] == p[at] { end += 1 }
+    end - at
+}
+
+fn hour_letter(p: [u8]) -> u8 {
+    for c in p { if is_hour(c) { return c } }
+    0
+}
+
+fn is_hour(c: u8) -> bool { c == 'h' || c == 'H' || c == 'k' || c == 'K' }
+
+/// A date locale's pattern for date and time styles.
+fn style_pattern(l: intl.datedata.Locale, cycle: u32, date_style: Option<u32>, time_style: Option<u32>) -> Pat {
+    let out = Pat {}
+    let date: Option<[u8]> = if date_style is .Some(s) { l.style(s.to_u64()) } else { .None }
+    let time: Option<[u8]> = if time_style is .Some(s) { l.style((4 + cycle * 4 + s).to_u64()) } else { .None }
+    if date is .Some(d) {
+        if time is .Some(t) {
+            // V8 rebuilds a date-time style pattern from its skeleton when the hour cycle changes
+            // its hour letter (ja long + h11 -> y/M/d aK:mm:ss), as for an option bag.
+            let usual = l.style((4 + (time_style ?? 0)).to_u64()) ?? ""
+            if hour_letter(t) != hour_letter(usual) {
+                let both = Pat {}
+                both.add(d)
+                both.add(" ")
+                both.add(t)
+                if skeleton_of(both.bytes) is .Some(s) {
+                    let p = bag_pattern(l, s.f, 0, cycle, s.zone_name)
+                    if !p.bytes.is_empty() { return p }
+                    out.full = p.full
+                }
+            }
+            out.join(l.name(intl.datedata.COL_STYLE_GLUE + (date_style ?? 3).to_u64()), d, t)
+            return out
+        }
+        out.add(d)
+    }
+    if time is .Some(t) { out.add(t) }
+    out
+}
+
+/// A date locale's pattern for an option bag.
+fn bag_pattern(l: intl.datedata.Locale, f: Fields, fsd: u32, cycle: u32, zone_name: Option<u32>) -> Pat {
+    let date = date_key(f).to_u64()
+    let time = time_key(f, cycle, fsd)
+    let zoned = zone_name is .Some(_)
+    let p = Pat {}
+    if !f.has_time() && fsd == 0 {
+        p.add(l.cell(if zoned { intl.datedata.KEY_DATEZ } else { intl.datedata.KEY_DATE }, date) ?? "")
+    } else {
+        let special: Option<[u8]> = .None
+        if zone_name is .Some(kind) {
+            if l.file.table(intl.datedata.TIMEZ_EX) is .Some(t) { special = intl.datedata.find_kind(t, kind, time) }
+        }
+        let t = special ?? (l.cell(if zoned { intl.datedata.KEY_TIMEZ } else { intl.datedata.KEY_TIME }, time.to_u64()) ?? "")
+        let weekday: Option<[u8]> = .None
+        if !zoned && f.weekday != 0 && f.era == 0 && f.year == 0 && f.month == 0 && f.day == 0 {
+            if l.file.table(intl.datedata.WEEKDAY_EX) is .Some(x) { weekday = intl.datedata.find(x, f.weekday * 3024 + time) }
+        }
+        if date == 0 {
+            p.add(t)
+        } else if weekday is .Some(w) {
+            p.add(w)
+        } else {
+            let d = if is_era_only(f) { era_pattern(f) } else { l.cell(intl.datedata.KEY_DATE, date) ?? "" }
+            p.join(l.name(intl.datedata.COL_GLUE + glue_index(f)), d, t)
+        }
+    }
+    let .Some(kind) = zone_name else { return p }
+    let out = Pat { full: p.full }
+    out.add_zoned(p.bytes, kind)
+    out
+}
+
+/// A pattern of English's tables: by date key, by time key with four cycles, or by style.
+fn english_pattern(en: intl.data.File, id: u32, i: u32) -> Option<[u8]> {
+    let .Some(t) = en.table(id) else { return .None }
+    intl.datedata.pattern(en, t.cell(0, i.to_u64()))
+}
+
+/// The time pattern `t` with the zone's letters before its quoted tail, or after it.
+fn with_zone(t: Pat, letters: [u8]) -> Pat {
+    let at = intl.find(t.bytes, "' (") ?? (intl.find(t.bytes, "' \u{251c}") ?? t.bytes.len())
+    let out = Pat { full: t.full }
+    out.add(t.bytes[..at])
+    out.add(" ")
+    out.add(letters)
+    out.add(t.bytes[at..])
+    out
+}
+
+/// English's pattern for an option bag.
+fn english_bag(en: intl.data.File, f: Fields, fsd: u32, cycle: u32, zone_name: Option<u32>) -> Pat {
+    assert cycle < 4
+    // English's time table orders day periods narrow, short, long, where `period` indexes long,
+    // short, narrow.
+    let period = if f.period == 0 { 0 } else { 4 - f.period }
+    let key = ((((f.hour * 3 + f.minute) * 3 + f.second) * 4 + cycle) * 4 + period) * 4 + fsd
+    let own = english_pattern(en, intl.datedata.EN_DATE, date_key(f))
+    let time: Option<Pat> = .None
+    if english_pattern(en, intl.datedata.EN_TIME, key) is .Some(t) {
+        time = .Some(english_time(t, own is .Some(_) && f.hour == 0, zone_name is .Some(_)))
+    }
+    if zone_name is .Some(z) {
+        let letters = Pat {}
+        letters.add(ZONE_LETTERS[z.to_u64()])
+        time = .Some(match time {
+            .Some(t) => with_zone(t, letters.bytes),
+            .None => letters,
+        })
+    }
+    let out = Pat {}
+    let date = own ?? ""
+    let .Some(t) = time else {
+        out.add(date)
+        return out
+    }
+    if is_era_only(f) { date = era_pattern(f) } else if own is .None { return t }
+    let weekday_only = true
+    for c in date { weekday_only = weekday_only && c == 'E' }
+    let h12 = cycle == 0 || cycle == 2
+    let close = weekday_only && f.hour != 0 && fsd == 0 && zone_name is .None && (h12 || f.minute != 0)
+    out.add(date)
+    out.add(if close { " " } else if f.month == 3 { "' at '" } else { ", " })
+    out.add_all(t)
+    out
+}
+
+/// English's time pattern `t`. With `cut` it loses the day period the table quotes for a skeleton
+/// without an hour, and with `zoned` a day period has a narrow no-break space before it.
+fn english_time(t: [u8], cut: bool, zoned: bool) -> Pat {
+    let whole: Vec<u8> = t.to_vec()
+    if cut {
+        if intl.find(t, "' \u{251c}AM/PM: '") is .Some(i) {
+            let close = std.bytes.find(t, i, t.len(), "\u{2524}")
+            whole.truncate(i)
+            whole.push_bytes(t[std.num.min(close + 3, t.len())..])
+        }
+    }
+    let p = Pat {}
+    let space: Option<u64> = if zoned { intl.find(whole, " B") } else { .None }
+    if space is .Some(i) {
+        p.add(whole[..i])
+        p.add("\u{202f}")
+        p.add(whole[i + 1..])
+    } else {
+        p.add(whole)
+    }
+    p
+}
+
+/// A locale's own pattern for a numeric date, a numeric time or both, or an empty one.
+fn local_pattern(t: intl.data.Table, f: Fields) -> Pat {
+    let out = Pat {}
+    if f.weekday != 0 || f.era != 0 || f.period != 0 { return out }
+    let date = f.year != 0 || f.month != 0 || f.day != 0
+    if date && !(f.year == 1 && f.month == 1 && f.day == 1) { return out }
+    let time = f.has_time()
+    if time && !(f.hour == 1 && f.minute == 1 && f.second <= 1) { return out }
+    if date { out.add(t.text(0, 0)) }
+    if date && time { out.add(t.text(0, 2)) }
+    if time { out.add(t.text(0, if f.second == 1 { 1 } else { 3 })) }
+    out
+}
+
+/// English's pattern for date and time styles.
+fn english_styles(en: intl.data.File, cycle: u32, date_style: Option<u32>, time_style: Option<u32>) -> Pat {
+    let date: Option<[u8]> = if date_style is .Some(s) { english_pattern(en, intl.datedata.EN_STYLE, s) } else { .None }
+    let time: Option<[u8]> = if time_style is .Some(s) { english_pattern(en, intl.datedata.EN_STYLE, 4 + cycle * 4 + s) } else { .None }
+    let out = Pat {}
+    if date is .Some(d) { out.add(d) }
+    if date is .Some(_) && time is .Some(_) { out.add(if (date_style ?? 0) <= 1 { "' at '" } else { ", " }) }
+    if time is .Some(t) { out.add(t) }
+    out
+}
+
+/// The width of a field: its longest run outside quotes, or else its longest run anywhere. V8
+/// finds a field by substring over the whole pattern, quoted text included, so pt "MMM 'de' y"
+/// also reports day: numeric.
+fn quoted_width(p: [u8], letter: u8) -> u32 {
+    let own = field_width(p, letter)
+    if own != 0 { return own }
+    let best: u32 = 0
+    let run: u32 = 0
+    for c in p {
+        run = if c == letter { run + 1 } else { 0 }
+        best = std.num.max(best, run)
+    }
+    best
+}
+
+/// Whether pattern letter `c` shows the field that `letter` stands for. `j` is any hour letter.
+fn is_field(c: u8, letter: u8) -> bool {
+    if c == letter { return true }
+    match letter {
+        'j' => is_hour(c),
+        'E' => c == 'c',
+        'M' => c == 'L',
+        'z' => c == 'O' || c == 'v',
+        _ => false,
+    }
+}
+
+/// The longest run of a field's letter outside quotes.
+pub fn field_width(p: [u8], letter: u8) -> u32 {
+    let best: u32 = 0
+    let quoted = false
+    let run: u32 = 0
+    let previous: u8 = 0
+    for c in p {
+        if c == '\'' { quoted = !quoted }
+        let hit = !quoted && c != '\'' && is_field(c, letter)
+        run = if !hit { 0 } else if run == 0 || c == previous { run + 1 } else { 1 }
+        best = std.num.max(best, run)
+        previous = c
+    }
+    best
+}
+
+/// How many times a letter appears outside quotes.
+fn unquoted_count(p: [u8], letter: u8) -> u32 {
+    let quoted = false
+    let n: u32 = 0
+    for c in p {
+        if c == '\'' { quoted = !quoted }
+        if !quoted && c == letter { n += 1 }
+    }
+    n
+}
+
+/// Whether a code point is Unicode White_Space.
+fn is_space(cp: u32) -> bool {
+    match cp {
+        0x20 | 0x85 | 0xA0 | 0x1680 | 0x2028 | 0x2029 | 0x202F | 0x205F | 0x3000 => true,
+        _ => (cp >= 0x09 && cp <= 0x0D) || (cp >= 0x2000 && cp <= 0x200A),
+    }
+}
+
+/// Whether a numeric month field has text glued to it (ja M月, cs M.), not a space or the end.
+fn month_has_suffix(p: [u8]) -> bool {
+    let quoted = false
+    for i in 0..p.len() {
+        let c = p[i]
+        if c == '\'' {
+            quoted = !quoted
+            continue
+        }
+        if quoted || (c != 'M' && c != 'L') || i + 1 >= p.len() || p[i + 1] == c { continue }
+        let j = if p[i + 1] == '\'' { i + 2 } else { i + 1 }
+        if j >= p.len() { return false }
+        let .Some(s) = intl.scalar_at(p, j) else { return true }
+        return !is_space(s.cp)
+    }
+    false
+}
