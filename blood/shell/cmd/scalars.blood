@@ -240,7 +240,7 @@ priv fn expression(input: [Vec<u8>]) -> Option<Value> {
                 let .Some(l) = values.try_pop() else { return .None }
                 values.push(combine(l, op, r)?)
             }
-            if end { 
+            if end {
                 if !ops.is_empty() || values.len() != 1 { return .None }
                 return values.try_pop()
             }
