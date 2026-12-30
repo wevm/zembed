@@ -34,6 +34,8 @@ pub struct Keymaps {
     settings: Vec<Vec<u8>> = []
 }
 
+pub fn Keymaps.size(s: Keymaps) -> u64 { shell.texts_size(s.texts) + shell.texts_size(s.settings) }
+
 /// The names that readline's rl_get_keymap_by_name takes, in its order.
 const KEYMAPS: [[u8]; 8] = [
     b"emacs", b"emacs-standard", b"emacs-meta", b"emacs-ctlx", b"vi", b"vi-move", b"vi-command", b"vi-insert",
@@ -606,6 +608,7 @@ priv fn parse(mut sh: shell.Shell, argv: [Vec<u8>]) -> Option<Options> needs { s
 pub fn run(mut sh: shell.Shell, tree: shell.syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { shell.Host } fails { shell.Error } {
     sh.report(["bind: warning: line editing not enabled"])
     let .Some(o) = parse(mut sh, argv) else { return .Some(2) }
+    sh.grow_state(shell.texts_size(argv))?
     let s = std.mem.replace(mut sh.keymaps, Keymaps {})
     if s.maps.is_empty() { s = Keymaps.new()? }
     let saved = s.current
@@ -646,6 +649,7 @@ priv fn carry_out(mut sh: shell.Shell, mut s: Keymaps, o: Options) -> u8 needs {
             sh.report(["bind: ", path[..], ": cannot read: No such file or directory"])
             return 1
         }
+        sh.grow_state(text.len())?
         for line in shell.split(text, '\n') { bind_line(mut sh, mut s, line)? }
     }
     let status: u8 = 0

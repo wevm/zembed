@@ -184,7 +184,10 @@ pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { shell.Host } fail
         match read {
             .Ok(data) => {
                 let out: Vec<u8> = []
-                for t in shell.line_spans(data, '\n') { s.push(mut out, o, shell.part(data, t))? }
+                for t in shell.line_spans(data, '\n') {
+                    s.push(mut out, o, shell.part(data, t))?
+                    sh.check_tool(out.len())?
+                }
                 sh.write(1, out)?
             }
             .Err(e) => { status = sh.tool_error("nl", path, e) }

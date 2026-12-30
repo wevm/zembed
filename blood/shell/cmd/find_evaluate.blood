@@ -58,7 +58,7 @@ priv fn holds(mut sh: shell.Shell, mut f: Finder, n: Node, at: Entry) -> bool ne
             true
         }
         .Printf(text) => {
-            if !f.scripted { format(mut sh, at, text, mut f.out) }
+            if !f.scripted { format(mut sh, at, text, mut f.out); sh.check_tool(f.out.len())? }
             true
         }
         .Delete => delete(mut sh, mut f, at)

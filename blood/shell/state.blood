@@ -549,7 +549,7 @@ pub bundle Host = { files.Host, Commands }
 
 /// What the processes of one run share. It is inside the shell that runs.
 pub struct Kernel {
-    /// The bytes the run's processes share.
+    /// The bytes the run's processes share, and what their state takes of them.
     memory: u64 = 0
     /// The processes in the order they started. The slot of the running one is vacant.
     procs: Vec<Shell> = []
@@ -557,6 +557,7 @@ pub struct Kernel {
     outs: Vec<Out> = []
     free_outs: Vec<u32> = []
     ins: Vec<In> = []
+    state: Meter = Meter {}
     free_ins: Vec<u32> = []
     pipes: Vec<Pipe> = []
     /// Each tree in a vector of its own, which a step takes out and puts back.
@@ -627,6 +628,9 @@ pub struct Shell {
     debug_ran: bool = false
     trap_depth: u32 = 0
     special_error: bool = false
+    /// What the words of its commands take, and what this step added.
+    words: Meter = Meter {}
+    step_words: u64 = 0
     bad_assign: bool = false
     bad_write: bool = false
     /// The command read a device without an end.

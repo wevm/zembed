@@ -1,0 +1,104 @@
+// The memory a run may hold. The least memory of each row is the Zig shell's at 22f80cc7, found by a
+// search over limits with the same script.
+namespace shell
+
+/// Runs a script in `memory` bytes. `each` sees the process after every slice of `steps`.
+priv fn run_in(script: [u8], memory: u64, steps: Option<u64>, each: fn(Process)) -> Outcome needs { Host } {
+    let v = files.Volume.new()
+    let access = files.Access { read: b"/work", write: b"/work" }
+    let made = try v.apply(access, files.Request { op: .Mkdir, path: b"/work/case", whole: true })
+    assert made is .Ok(_)
+    let env: Vec<Entry> = [Entry { name: b"PATH".to_vec(), value: b"/usr/bin:/bin".to_vec() }, Entry { name: b"PWD".to_vec(), value: b"/work/case".to_vec() }]
+    let p = Process.new(Config {
+        argv: [b"-c".to_vec(), script.to_vec()], name: b"bash".to_vec(), env, volume: .Some(v), cwd: b"/work/case".to_vec()
+        read: b"/work".to_vec(), write: b"/work".to_vec(), tmp: b"/work".to_vec(), fuel: 20_000_000, memory
+    })
+    while !p.advance(steps) { each(p) }
+    p.result()
+}
+
+priv fn ends_in(script: str, memory: u64) -> str {
+    let r = provide { files.Host.None, Commands.None } { run_in(std.bytes.of_str(script), memory, .None, { _ => {} }) }
+    let err = std.text.from_utf8_lossy(r.stderr)
+    if r.limited { assert r.status == 2 && err.ends_with(": out of memory\n") }
+    if r.limited { "out of memory" } else { std.text.from_utf8_lossy(r.stdout) }
+}
+
+/// Scripts that hold large strings, what they print, and the bytes that Zig's shell needs for them.
+const HELD: [(str, str, u64); 14] = [
+    ("printf -v x %01000d 0; for i in {1..10}; do x+=$$x; done; echo $${#x}", "1024000\n", 2114555),
+    ("printf -v x %01000d 0; for i in {1..1000}; do y+=$$x; done; echo $${#y}", "1000000\n", 2065404),
+    ("printf -v x %01000d 0; for i in {1..1000}; do a[i]=$$x; done; echo $${#a[@]}", "1000\n", 2122747),
+    ("printf -v x %01000d 0; for i in {1..1000}; do a+=(\"$$x\"); done; echo $${#a[@]}", "1000\n", 2122747),
+    ("declare -A m; printf -v x %01000d 0; for i in {1..1000}; do m[k$$i]=$$x; done; echo $${#m[@]}", "1000\n", 2163707),
+    ("declare -A m; printf -v x %01000d 0; for i in {1..1000}; do m[$$i$$x]=1; done; echo $${#m[@]}", "1000\n", 2163707),
+    ("for i in {1..20}; do v=$$(printf %0100000d 0); eval \"v$$i=\\$$v\"; done; echo $${#v20}", "100000\n", 8324080),
+    ("printf -v x %01000000d 0; set -- $$x $$x $$x; echo $$#", "3\n", 18023389),
+    ("printf -v x %01000000d 0; (echo $${#x})", "1000000\n", 4105208),
+    ("printf -v x %01000000d 0; y=$$(echo $${#x}); echo $$y", "1000000\n", 4121592),
+    ("printf -v x %01000000d 0; echo $${#x} & wait", "1000000\n", 5506037),
+    ("seq 100000 > f; mapfile -t a < f; echo $${#a[@]}", "100000\n", 8881135),
+    ("printf -v x %0200000d 0; alias a=$$x; alias b=$$x; alias c=$$x; alias | wc -c", "600033\n", 5702645),
+    ("sleep 1 & sleep 1 & sleep 1 & sleep 1 & wait; echo ok", "ok\n", 17105887),
+]
+
+test "strings, arrays, parameters and jobs count as in Zig, within 6 percent" {
+    for (script, want, least) in HELD {
+        assert ends_in(script, least * 106 / 100) == want
+        assert ends_in(script, least * 94 / 100) == "out of memory"
+    }
+}
+
+/// Scripts without an end to what they hold.
+const ENDLESS: [str; 21] = [
+    "x=aaaaaaaaaaaaaaaa; while :; do x=$$x$$x; done"
+    "x=a; while :; do x+=$$x; done"
+    "printf -v x %0100000d 0; y=$${x//0/$$x}"
+    "printf -v x %0100000d 0; a=({1..20000}); echo \"$${a[@]/%/$$x}\""
+    "printf -v x %0100000d 0; eval \"echo {1..20000}$$x\""
+    "x=(1); while :; do x+=(\"$${x[@]}\"); done"
+    "f() { f \"$$@\" \"$$@\"; }; f a"
+    "f() { local a=$$1; f \"$$1$$1\"; }; f a"
+    "while :; do set -- \"$$@\" \"$$@\" a; done"
+    "printf -v x %0100000d 0; while :; do eval \"g$$((i++))() { : $$x; }\"; done"
+    "printf -v x %0100000d 0; while :; do alias a$$((i++))=$$x; done"
+    "printf -v x %0100000d 0; while :; do exec {fd}<<<$$x; done"
+    "printf -v x %0100000d 0; while :; do hash -p /$$x n$$((i++)); done"
+    "printf -v x %0100000d 0; while :; do complete -W $$x n$$((i++)); done"
+    "while :; do trap \"echo $$t$$t aaaaaaaaaaaaaaaaaaaaaaaa\" USR1; t=$$(trap); done"
+    "echo a | sed ':a;G;h;ba'"
+    "echo a | sed ':a;s/.*/&&/;ta'"
+    "printf -v x %0100000d 0; seq 100000 | sed \"a$$x\""
+    "printf -v x %0100000d 0; seq 100000 | cut -c1,3- --output-delimiter=$$x"
+    "printf -v x %0100000d 0; seq 100000 > f; nl -s $$x f"
+    "printf -v x %0100000d 0; seq 100000 | grep --label=$$x -H 1 - > f"
+]
+
+test "a script that holds more and more ends at its memory" {
+    for script in ENDLESS { assert ends_in(script, 8 << 20) == "out of memory" }
+}
+
+priv fn counted(p: Process) {
+    assert p.sh.k.state.held + p.sh.k.state.fresh + SLACK >= p.sh.state_size()
+}
+
+/// What the start of a run holds before its first report.
+const SLACK: u64 = 32 << 10
+
+/// Statements that each keep the 5,000 bytes of `w`, for every owner of state.
+const KEEPS: [str; 24] = [
+    "x$$((i++))=$$w", "a[i++]=$$w", "m[$$((i++))]=$$w", "a+=($$w $$w)", "set -- \"$$@\" $$w", "alias n$$((i++))=$$w"
+    "eval \"f$$((i++))() { echo $$w; }\"", "exec {fd}<<<$$w", "hash -p /$$w n$$((i++))", "trap \": $$w\" USR1", "echo $$w", "s+=$$w"
+    "read -r r$$((i++)) <<<$$w", "mapfile -t -O $$((i++)) a <<<$$w", "declare -A m$$((i++))=([k]=$$w)", "export e$$((i++))=$$w"
+    "complete -W $$w n$$((i++))", "history -s $$w; history -s a", "bind \"\\\"\\C-x$$((i++))\\\": \\\"$$w\\\"\"", "printf -v p$$((i++)) %s $$w"
+    "f() { local v=$$w; [ $$1 = 0 ] || f $$(($$1 - 1)); }; f 9", "(y$$((i++))=$$w; echo $$w)", "z$$((i++))=$$(echo $$w)", "pushd /work/case; i=1"
+]
+
+test "every owner reports what it adds" {
+    provide { files.Host.None, Commands.None } {
+        for keeps in KEEPS {
+            let r = run_in("declare -A m; printf -v w %05000d 0; for k in {1..12}; do\n$keeps\ndone", 64 << 20, .Some(1), { p => counted(p) })
+            assert !r.limited
+        }
+    }
+}

@@ -26,6 +26,8 @@ struct Run {
     codes: Vec<Vec<u8>> = []
     /// The lines of a stream before this text.
     line_base: u64 = 0
+    /// The most bytes `out` may hold.
+    room: u64
 }
 
 /// What a color starts with, for each color. The first of them holds the erase after each code.
@@ -109,8 +111,11 @@ priv fn Run.prefix(mut r: Run, o: Options, name: Option<[u8]>, n: u64, offset: u
     }
 }
 
+priv fn Run.check_room(r: Run) fails { shell.Error } { if r.out.len() > r.room { fail .OutOfMemory } }
+
 /// Appends a selected line: all of it, or each match of `-o`.
 priv fn Run.print_line(mut r: Run, o: Options, m: Matcher, line: [u8], name: Option<[u8]>, n: u64, offset: u64) fails { shell.Error } {
+    r.check_room()?
     if !o.only || o.invert {
         r.prefix(o, name, n, offset, ':')
         r.line_text(m, line, true)?
@@ -172,12 +177,12 @@ priv fn scan_lines(o: Options, m: Matcher, mut r: Run, a: Anchor, body: [u8], na
         let found = if o.fold { shell.find_folded(body, pos, a.text) } else { shell.find_text(body, pos, a.text) }
         let .Some(hit) = found else {
             // No line after `pos` holds the anchor, so `-v` selects them all.
-            if o.invert { invert_span(o, mut r, body, pos, body.len(), name, mut st, mut k, mut counted) }
+            if o.invert { invert_span(o, mut r, body, pos, body.len(), name, mut st, mut k, mut counted)? }
             break
         }
         let start = shell.line_start(body, pos, hit, delim)
         let end = shell.find_or_end(body, hit, delim)
-        if o.invert && start > pos { invert_span(o, mut r, body, pos, start - 1, name, mut st, mut k, mut counted) }
+        if o.invert && start > pos { invert_span(o, mut r, body, pos, start - 1, name, mut st, mut k, mut counted)? }
         pos = end + 1
         let line = body[start..end]
         // No match starts before the first place of a text that each match starts with.
@@ -196,7 +201,7 @@ priv fn scan_lines(o: Options, m: Matcher, mut r: Run, a: Anchor, body: [u8], na
 
 /// Selects the lines of `body` from `from` to the delimiter at `to`, none of which holds the anchor.
 /// Without a prefix they are one copy.
-priv fn invert_span(o: Options, mut r: Run, body: [u8], from: u64, to: u64, name: Option<[u8]>, mut st: Scan, mut k: u64, mut counted: u64) {
+priv fn invert_span(o: Options, mut r: Run, body: [u8], from: u64, to: u64, name: Option<[u8]>, mut st: Scan, mut k: u64, mut counted: u64) fails { shell.Error } {
     let delim = o.delim()
     st.count += shell.count_of(body[from..to], delim) + 1
     if o.lines_hidden() { return }
@@ -211,6 +216,7 @@ priv fn invert_span(o: Options, mut r: Run, body: [u8], from: u64, to: u64, name
         let end = shell.find_or_end(body[..to], at, delim)
         if o.number { k += shell.count_of(body[counted..at], delim) }
         counted = at
+        r.check_room()?
         r.prefix(o, name, k + 1, st.base + at, ':')
         r.out.push_bytes(body[at..end])
         r.out.push(delim)
@@ -308,6 +314,7 @@ priv fn Run.separate(mut r: Run, o: Options, k: u64, last: Option<u64>) {
 }
 
 priv fn Run.context_line(mut r: Run, o: Options, m: Matcher, data: [u8], lines: [shell.syntax.Text], k: u64, name: Option<[u8]>) fails { shell.Error } {
+    r.check_room()?
     r.prefix(o, name, k + 1, lines[k].at.to_u64(), '-')
     r.line_text(m, shell.part(data, lines[k]), false)?
     r.out.push('\n')

@@ -171,7 +171,8 @@ priv fn Shell.run_word(mut sh: Shell, mut e: Expander, src: Source, w: WordTask)
     e.push_word(w)?
     for _ in 0..EXPAND_STEPS {
         let n = e.kinds.len()
-        if n == floor { return }
+        // A byte and its flag.
+        if n == floor { return sh.grow_words(2 * e.builders[w.out].bytes.len())? }
         match e.kinds[n - 1] {
             .Word => sh.step_word(mut e, src)?
             .Param => sh.step_param(mut e, src)?
@@ -211,6 +212,7 @@ priv fn Shell.step_word(mut sh: Shell, mut e: Expander, src: Source) needs { Hos
             return
         }
         if sh.word_char(mut e, src, raw, at)? { return }
+        if e.builders[e.words[at].out].bytes.len() > sh.words_left() { fail .OutOfMemory }
     }
 }
 
@@ -1093,9 +1095,13 @@ priv fn Shell.finish_pattern(mut sh: Shell, mut e: Expander, src: Source, at: u6
         let next = match op.first {
             '#' => remove_prefix(pat, s, op.double())
             '%' => remove_suffix(pat, s, op.double())
-            '/' => replace(pat, f, with, o.patsub_replacement, o.nocasematch, op.second, s)
+            '/' => {
+                let .Some(text) = replace(pat, f, with, o.patsub_replacement, o.nocasematch, op.second, s, sh.words_left()) else { fail .OutOfMemory }
+                text
+            }
             _ => case_mod(pat, f.bytes.is_empty(), bytes, op, s)
         }
+        sh.grow_words(next.len())?
         v.list[i] = next
     }
     sh.finish_param(mut e, at, v)
@@ -1128,10 +1134,10 @@ priv fn remove_suffix(pat: glob.Pattern, s: [u8], longest: bool) -> Vec<u8> {
     s.to_vec()
 }
 
-/// Appends the replacement, where an unquoted `&` stands for the match.
-priv fn replacement(with: Flagged, on: bool, matched: [u8], mut o: Vec<u8>) {
+/// Appends the replacement, where an unquoted `&` stands for the match. It stops past `room` bytes.
+priv fn replacement(with: Flagged, on: bool, matched: [u8], mut o: Vec<u8>, room: u64) {
     let k: u64 = 0
-    while k < with.bytes.len() {
+    while k < with.bytes.len() && o.len() <= room {
         let c = with.bytes[k]
         let bare = on && with.flags[k] & QUOTED == 0
         let next: u8 = if k + 1 < with.bytes.len() { with.bytes[k + 1] } else { 0 }
@@ -1234,48 +1240,50 @@ priv fn advance_chars(s: [u8], from: u64, n: u64, bytes_mode: bool) -> Option<u6
     .Some(i)
 }
 
-priv fn replace(pat: glob.Pattern, f: Flagged, with: Flagged, on: bool, nocase: bool, anchor: u8, s: [u8]) -> Vec<u8> {
-    if f.bytes.is_empty() && anchor != '#' && anchor != '%' { return s.to_vec() }
+priv fn replace(pat: glob.Pattern, f: Flagged, with: Flagged, on: bool, nocase: bool, anchor: u8, s: [u8], room: u64) -> Option<Vec<u8>> {
+    if f.bytes.is_empty() && anchor != '#' && anchor != '%' { return .Some(s.to_vec()) }
     let o: Vec<u8> = []
     let fixed = fixed_len(f, pat.bytes)
     if anchor == '#' {
-        let .Some(end) = match_end(pat, s, 0, fixed, nocase) else { return s.to_vec() }
-        replacement(with, on, s[..end], mut o)
+        let .Some(end) = match_end(pat, s, 0, fixed, nocase) else { return .Some(s.to_vec()) }
+        replacement(with, on, s[..end], mut o, room)
         o.push_bytes(s[end..])
-        return o
+        return within(o, room)
     }
     if anchor == '%' {
         let k: u64 = 0
         if fixed is .Some(n) {
-            let .Some(at) = back_chars(s, n, pat.bytes) else { return s.to_vec() }
+            let .Some(at) = back_chars(s, n, pat.bytes) else { return .Some(s.to_vec()) }
             k = at
         }
         while k <= s.len() {
             if matches_from(pat, s, k, nocase) {
                 o.push_bytes(s[..k])
-                replacement(with, on, s[k..], mut o)
-                return o
+                replacement(with, on, s[k..], mut o, room)
+                return within(o, room)
             }
-            if fixed is .Some(_) { return s.to_vec() }
+            if fixed is .Some(_) { return .Some(s.to_vec()) }
             k += 1
         }
-        return s.to_vec()
+        return .Some(s.to_vec())
     }
     if s.is_empty() {
-        if matches_from(pat, s, 0, nocase) { replacement(with, on, s, mut o) }
-        return o
+        if matches_from(pat, s, 0, nocase) { replacement(with, on, s, mut o, room) }
+        return within(o, room)
     }
     let i: u64 = 0
     let done = false
-    while i < s.len() {
+    while i < s.len() && o.len() <= room {
         let end = if done { i } else { match_end(pat, s, i, fixed, nocase) ?? i }
         if end == i { o.push(s[i]); i += 1; continue }
-        replacement(with, on, s[i..end], mut o)
+        replacement(with, on, s[i..end], mut o, room)
         i = end
         done = anchor != '/'
     }
-    o
+    within(o, room)
 }
+
+priv fn within(move o: Vec<u8>, room: u64) -> Option<Vec<u8>> { if o.len() > room { .None } else { .Some(o) } }
 
 priv fn case_mod(pat: glob.Pattern, any: bool, bytes: bool, op: ParamOp, s: [u8]) -> Vec<u8> {
     let o: Vec<u8> = []
@@ -1489,8 +1497,9 @@ priv fn sequence_items(s: Sequence, mut items: Vec<Vec<u8>>) fails { Error } {
     fail .Limit
 }
 
-/// The words a word with braces stands for.
-pub fn braces(raw: [u8]) -> Vec<Vec<u8>> fails { Error } {
+/// The words a word with braces stands for. All the texts made on the way take at most `room` bytes.
+pub fn braces(raw: [u8], room: u64) -> Vec<Vec<u8>> fails { Error } {
+    let made: u64 = 0
     let done: Vec<Vec<u8>> = []
     let todo: Vec<Vec<u8>> = [raw.to_vec()]
     for _ in 0..MAX_BRACES * 2 {
@@ -1507,6 +1516,8 @@ pub fn braces(raw: [u8]) -> Vec<Vec<u8>> fails { Error } {
         }
         if done.len() + todo.len() + items.len() > MAX_BRACES { fail .Limit }
         let k = items.len()
+        made += k * (PLACE + word.len()) + texts_size(items)
+        if made > room { fail .OutOfMemory }
         while k > 0 { k -= 1; todo.push(concat([word[..g.open], items[k][..], word[g.close + 1..]])) }
     }
     fail .Limit
@@ -1816,16 +1827,22 @@ pub fn Shell.fields(mut sh: Shell, tree: syntax.Tree, subs: [Sub], words: syntax
 
 /// Expands one word, which starts at `base` of its tree's text, and appends its fields.
 pub fn Shell.push_fields(mut sh: Shell, raw: [u8], base: u32, subs: [Sub], arg: bool, mut o: Vec<Vec<u8>>) needs { Host } fails { Error } {
-    if literal(raw) { o.push(sh.copy_word(raw)); return }
+    if literal(raw) {
+        sh.grow_words(raw.len() + PLACE)?
+        o.push(sh.copy_word(raw))
+        return
+    }
     let e = sh.take_expander(.Fields)
+    let first = o.len()
     if sh.env.options.braceexpand && has_byte(raw, '{') {
-        let list = braces(raw)?
+        let list = braces(raw, sh.words_left())?
         // One word comes back as it was, so its substitutions are still where they stood.
         let whole = list.len() == 1 && list[0][..] == raw
         for word in list { sh.word_fields(mut e, Source { raw: word, base: if whole { base } else { DETACHED }, subs }, arg, mut o)? }
     } else {
         sh.word_fields(mut e, Source { raw, base, subs }, arg, mut o)?
     }
+    sh.grow_words(texts_size(o[first..]))?
     sh.keep_expander(e)
 }
 

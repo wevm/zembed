@@ -176,7 +176,7 @@ priv fn Shell.assign_array(mut sh: Shell, base: u32, subs: [Sub], target: [u8], 
         }
         let value = sh.with_attrs(attrs, text)?
         let at = sh.env.vars.ensure(name)
-        sh.env.vars.map.entries[at].value.set_index(next, value)
+        sh.put_element(at, next, value)?
         next = next.wrapping_add(1)
     }
 }
@@ -213,13 +213,14 @@ priv fn Shell.assign_pairs(mut sh: Shell, name: [u8], items: [Item], prior: [Pai
         let attrs = sh.env.vars.at(sh.env.vars.ensure(name)).attrs
         let text = sh.with_attrs(attrs, value)?
         let i = sh.env.vars.ensure(name)
-        sh.env.vars.map.entries[i].value.set_key(key, text)
+        sh.put_pair(i, key, text)?
     }
 }
 
 /// Sets a variable of the shell's own, such as `_`, and ignores a failure.
 pub fn Shell.set_plain(mut sh: Shell, name: [u8], value: [u8]) needs { Host } {
     if !sh.env.options.allexport && sh.env.vars.find(name) is .Some(i) && plain(sh.env.vars.at(i)) {
+        sh.note_state(value.len())
         return sh.env.vars.map.entries[i].value.set_scalar(value)
     }
     sh.set_var(name, value.to_vec(), SetOptions {}) ?? ()
@@ -229,6 +230,7 @@ pub fn Shell.set_plain(mut sh: Shell, name: [u8], value: [u8]) needs { Host } {
 fn Shell.bind_last(mut sh: Shell, move value: Vec<u8>) needs { Host } {
     if !sh.env.options.allexport && sh.env.vars.find_near("_", sh.last_at) is .Some(i) && plain(sh.env.vars.at(i)) {
         sh.last_at = i
+        sh.note_state(value.len())
         let before = std.mem.take(mut sh.env.vars.map.entries[i].value.text)
         sh.env.vars.map.entries[i].value.move_scalar(value)
         sh.env.vars.map.entries[i].value.attrs.exported = false

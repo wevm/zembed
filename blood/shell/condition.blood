@@ -410,7 +410,7 @@ priv fn Shell.regex_test(mut sh: Shell, subject: [u8], f: Flagged) -> bool needs
     let .Some(groups) = re.search(subject, 0)? else { return false }
     for k in 0..groups.len() {
         let text: [u8] = if groups[k] is .Some(g) { subject[g.start..g.end] } else { "" }
-        sh.env.vars.map.entries[v].value.set_index(k.to_i64(), text)
+        sh.put_element(v, k.to_i64(), text)?
     }
     true
 }

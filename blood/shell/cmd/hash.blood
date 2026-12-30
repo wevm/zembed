@@ -76,7 +76,7 @@ pub fn run(mut sh: shell.Shell, tree: shell.syntax.Tree, argv: [Vec<u8>]) -> Opt
                 continue
             }
             let dot = if entry(sh, name) is .Some(i) { sh.env.hashed[i].dot } else { false }
-            sh.put_hashed(name, path, 0, dot)
+            sh.put_hashed(name, path, 0, dot)?
             continue
         }
         if !o.delete && !o.show {
@@ -108,7 +108,7 @@ priv fn learn(mut sh: shell.Shell, name: [u8]) -> bool needs { shell.Host } fail
     if sh.look_path(name)? is .Some(found) {
         let runs = !found.script || (if sh.stat(found.path) is .Some(st) { st.meta.mode & 73 != 0 } else { false })
         if runs {
-            sh.put_hashed(name, found.path, 0, found.dot)
+            sh.put_hashed(name, found.path, 0, found.dot)?
             return true
         }
     }

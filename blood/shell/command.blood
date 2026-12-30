@@ -329,7 +329,7 @@ priv fn Shell.external(mut sh: Shell, x: u64, tree: syntax.Tree, argv: [Vec<u8>]
         return sh.run_path(x, tree, copy, name)?
     }
     if sh.look_path(name)? is .Some(found) {
-        sh.remember_path(name, found)
+        sh.remember_path(name, found)?
         if found.script {
             if sh.stat(found.path) is .Some(st) && st.meta.mode & 73 == 0 {
                 sh.report([found.path[..], ": Permission denied"])
@@ -357,7 +357,7 @@ priv fn Shell.not_found(mut sh: Shell, name: [u8]) needs { Host } {
 }
 
 /// Keeps a program's path for `hash`, and counts its use.
-priv fn Shell.remember_path(mut sh: Shell, name: [u8], found: Found) {
+priv fn Shell.remember_path(mut sh: Shell, name: [u8], found: Found) fails { Error } {
     if !sh.env.options.hashall { return }
     for i in 0..sh.env.hashed.len() {
         if sh.env.hashed[i].name[..] != name { continue }
@@ -365,11 +365,12 @@ priv fn Shell.remember_path(mut sh: Shell, name: [u8], found: Found) {
         sh.env.hashed[i] = Hashed { name: name.to_vec(), path: found.path.clone(), hits, dot: found.dot }
         return
     }
-    sh.put_hashed(name, found.path, 1, found.dot)
+    sh.put_hashed(name, found.path, 1, found.dot)?
 }
 
 /// Adds or replaces an entry of `hash`, which holds 1,024 names.
-pub fn Shell.put_hashed(mut sh: Shell, name: [u8], path: [u8], hits: u32, dot: bool) {
+pub fn Shell.put_hashed(mut sh: Shell, name: [u8], path: [u8], hits: u32, dot: bool) fails { Error } {
+    sh.grow_state(2 * PLACE + name.len() + path.len())?
     let e = Hashed { name: name.to_vec(), path: path.to_vec(), hits, dot }
     for i in 0..sh.env.hashed.len() { if sh.env.hashed[i].name[..] == name { sh.env.hashed[i] = e; return } }
     if sh.env.hashed.len() < 1024 { sh.env.hashed.push(e) }
@@ -490,17 +491,6 @@ pub fn Shell.program_env(mut sh: Shell) -> Vec<Entry> {
     list
 }
 
-/// What the scratch buffers of Zig's processes leave of the run's memory: half of it for the main
-/// process, and an eighth of its starter's for each job, at most 2 MiB.
-priv fn Shell.room(sh: Shell) -> u64 {
-    let left = sh.k.memory / 2
-    for i in 1..sh.k.procs.len() {
-        let p = sh.proc(i)
-        if !(p.p.state is .Done) { left = left.saturating_sub(std.num.min(p.memory / 4, 2097152)) }
-    }
-    left
-}
-
 /// Asks the host to run `argv`. Returns false if the run has no host. The command goes on in
 /// `host_answer`, with `refused` if the host has no such command.
 priv fn Shell.call_host(mut sh: Shell, x: u64, argv: [Vec<u8>], move refused: Refused) -> bool needs { Host } fails { Error } {
@@ -552,6 +542,7 @@ pub fn Shell.call_function(mut sh: Shell, x: u64, f: Function, argv: [Vec<u8>]) 
     sh.loops = 0
     // The body is in the function's own tree.
     let caller = sh.tree
+    sh.grow_state(texts_size(argv))?
     sh.tree = f.tree
     let started = try sh.push_exec_kind(f)
     sh.tree = caller

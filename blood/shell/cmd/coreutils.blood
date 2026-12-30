@@ -121,6 +121,7 @@ pub fn comm(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { shell.Host } fai
             for c in 0..col { if !o.hidden[c] { out.push_bytes(o.delim) } }
             out.push_bytes(if col == 1 { shell.part(second, two[j]) } else { shell.part(first, one[i]) })
             out.push(o.end)
+            sh.check_tool(out.len())?
         }
         counts[col] += 1
         if col != 1 { i += 1 }

@@ -73,6 +73,7 @@ pub fn pushd(mut sh: shell.Shell, tree: shell.syntax.Tree, argv: [Vec<u8>]) -> O
     }
     let saved = if cd { sh.env.cwd.clone() } else { argv[i].clone() }
     if cd && !change(mut sh, "pushd", argv[i])? { return .Some(1) }
+    sh.grow_state(shell.PLACE + saved.len())?
     sh.env.dirs.push(saved)
     print(mut sh, View {})?
     .Some(0)

@@ -42,9 +42,12 @@
 // and returns the exit status. It reads with `sh.take_input()` and `sh.read_path(p)`, writes with
 // `sh.write(1, bytes)`, and reports with `sh.usage([..])` or `sh.report([..])`.
 //
-// **Memory.** Zig cuts a scratch buffer of half the memory at each frame. Here values are owned
-// and freed on their own, so a run that Zig stops for scratch space can finish here. The caps
-// above and the fuel are the same.
+// **Memory.** `memory.blood` counts what a run holds. Half of the memory is for its state, and half
+// for the words of its commands, as in Zig. The count is of bytes that values take. Zig also
+// spends what its scratch buffers strand when a list grows, and the fixed buffers of a utility, so a
+// script that expands large words can need two thirds or less of Zig's memory here. An owner calls
+// `sh.grow_state(n)` or `sh.grow_words(n)` before it adds `n` bytes, and a tool that may write more
+// than it reads calls `sh.check_tool(n)`.
 //
 // **Snapshots.** Zig's shell writes none, and neither does this one: a run ends within its call or
 // waits for the host with the `Process` alive. What outlasts a run is the volume, which `files`

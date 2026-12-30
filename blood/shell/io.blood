@@ -52,7 +52,7 @@ priv fn Shell.capture(mut sh: Shell, id: u32, bytes: [u8]) fails { Error } {
     if sh.k.outs[id].closed { return sh.broke_pipe(id) }
     if sh.k.outs[id].stop_count is .Some(n) {
         if reader_gone(mut sh.k.outs[id], n, bytes) is .Some(room) {
-            sh.k.outs[id].data.push_bytes(bytes[..room])
+            sh.append_out(id, bytes[..room])?
             return sh.broke_pipe(id)
         }
     }
@@ -63,11 +63,23 @@ priv fn Shell.capture(mut sh: Shell, id: u32, bytes: [u8]) fails { Error } {
     if sh.k.outs[id].pipe && (drained || held + bytes.len() > limit) {
         if !drained && (sh.k.outs[id].stop_at ?? std.u64.MAX) > limit { sh.k.outs[id].overflowed = true }
         let room = std.num.min(limit.saturating_sub(held), bytes.len())
-        sh.k.outs[id].data.push_bytes(bytes[..room])
+        sh.append_out(id, bytes[..room])?
         if sh.signal == 0 { sh.signal = 13 }
         return
     }
     if held + bytes.len() > OUTPUT_LIMIT { fail .Limit }
+    sh.append_out(id, bytes)?
+}
+
+/// Appends to an output, whose buffer doubles when it is full.
+priv fn Shell.append_out(mut sh: Shell, id: u32, bytes: [u8]) fails { Error } {
+    let n = sh.k.outs[id].data.len() + bytes.len()
+    let cap = sh.k.outs[id].data.cap()
+    if n > cap {
+        let more = std.num.max(n - cap, cap)
+        sh.grow_state(more)?
+        sh.k.outs[id].data.reserve(more)
+    }
     sh.k.outs[id].data.push_bytes(bytes)
 }
 
@@ -77,6 +89,7 @@ pub fn Shell.write_owned(mut sh: Shell, fd: u32, move bytes: Vec<u8>) needs { Ho
         let out = sh.k.outs[o]
         let fits = bytes.len() <= std.num.min(out.limit, OUTPUT_LIMIT)
         if out.kind is .Capture && out.data.is_empty() && !out.closed && out.stop_count is .None && fits {
+            sh.grow_state(bytes.cap())?
             sh.k.outs[o].data = bytes
             return
         }
@@ -92,6 +105,7 @@ pub fn Shell.write_range(mut sh: Shell, o: u32, full: [u8], from: u64, len: u64)
     let out = sh.k.outs[o]
     let fits = out.data.len() + n <= std.num.min(out.limit, OUTPUT_LIMIT)
     let direct = out.kind is .Capture && !sh.endless && !out.closed && out.stop_count is .None && fits
+    sh.grow_state(n)?
     let data: Vec<u8> = if direct { std.mem.take(mut sh.k.outs[o].data) } else { [] }
     sh.k.volume[0].append_data(r, mut data)
     if direct { sh.k.outs[o].data = data } else { sh.write(1, data)? }
@@ -131,8 +145,14 @@ priv fn Shell.broke_pipe(mut sh: Shell, id: u32) {
 
 /// Writes at an offset of a file that `>` opened, which another writer may have grown.
 priv fn Shell.write_offset(mut sh: Shell, path: [u8], at: u64, bytes: [u8]) needs { Host } fails { Error } {
-    let size: u64 = if sh.stat(path) is .Some(st) { st.size } else { 0 }
+    let there = sh.stat(path)
+    let size: u64 = if there is .Some(st) { st.size } else { 0 }
     if size == at { return sh.file_op(.Append, path, bytes)? }
+    // The volume would refuse the file, however far past its end the writer is.
+    if there is .Some(_) && at + bytes.len() > files.MAX_FILE.to_u64() {
+        let _ = sh.tick()
+        fail .Limit
+    }
     let old = sh.read_path(path)?
     let text = old[..std.num.min(at, old.len())].to_vec()
     while text.len() < at { text.push(0) }

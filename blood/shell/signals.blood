@@ -95,6 +95,7 @@ pub fn Shell.builtin_trap(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> 
         }
         sh.env.inherited = Traps {}
         if sh.ignores(n) { continue }
+        sh.grow_state(PLACE + args[0].len())?
         if clears { let _ = sh.env.traps.take(n) } else { sh.env.traps.put(n, args[0]) }
     }
     .Some(status)

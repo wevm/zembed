@@ -290,7 +290,7 @@ fn Shell.nested_shell(mut sh: Shell, tree: syntax.Tree, invoked: [u8], args: [Ve
     }
     if !l.named { l.name = match sh.exec_name { .Some(n) => n.clone(), .None => invoked.to_vec() } }
     let level = sh.subshell + 1
-    let saved = sh.enter_subshell()
+    let saved = sh.enter_subshell()?
     let exec = saved.exec
     let pid = saved.pid
     let ppid = saved.ppid

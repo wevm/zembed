@@ -53,10 +53,12 @@ priv fn Shell.set_plain_text(mut sh: Shell, tree: syntax.Tree, words: syntax.Lis
         if k > 0 { text.push(' ') }
         text.push_bytes(tree.raw(tree.word(words, k)))
     }
+    sh.note_state(text.len())
     sh.env.vars.map.entries[i].value.move_scalar(text)
 }
 
 priv fn Shell.set_command_text(mut sh: Shell, move text: Vec<u8>) {
+    sh.note_state(text.len())
     let i = sh.env.vars.ensure("BASH_COMMAND")
     sh.env.vars.map.entries[i].value.move_scalar(text)
 }
