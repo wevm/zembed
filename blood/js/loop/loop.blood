@@ -517,7 +517,11 @@ priv fn fold_counter(mut vm: js.Vm, l: Block) -> bool {
 /// here as `push` grows it, since allocation moves no cell.
 priv fn append_record(mut vm: js.Vm, l: Block, key: u8) -> bool {
     let dst = l.output
-    if vm.heap.top - vm.pinned > vm.collect_after { return false }
+    if vm.heap.top - vm.pinned > vm.leave_after {
+        // Below `collect_after` only pages are missing. The host commits them, and the loop goes on.
+        vm.loop_waits = !l.virtual && vm.wants_pages()
+        if vm.loop_waits || vm.heap.top - vm.pinned > vm.collect_after { return false }
+    }
     let o = vm.obj(dst)
     let map = o.class == .Map
     if !map && o.b >= o.c {

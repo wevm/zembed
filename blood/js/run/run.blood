@@ -126,9 +126,7 @@ priv fn run_frames(mut vm: js.Vm, floor: u32) -> js.Status {
                 .Step => {},
                 .Collect => {
                     if vm.wants_pages() {
-                        vm.ask = .Pages
-                        vm.kept_edges = edges + 1
-                        return .Asking
+                        return ask_pages(mut vm, edges)
                     }
                     js.gc.collect(mut vm)
                     continue
@@ -223,7 +221,18 @@ priv fn step_once(mut vm: js.Vm, floor: u32, mut edges: u32, mut retry: js.gc.Re
     if vm.realm.converted != 0 { forget(mut vm, depth, pc) }
     vm.gc_retry = false
     vm.heap.inject_hold = false
+    // A native can grow the heap past the committed pages with no back edge.
+    if vm.heap.top - vm.pinned > vm.leave_after && vm.fp > floor && vm.wants_pages() {
+        return .Some(ask_pages(mut vm, edges))
+    }
     .None
+}
+
+/// Stops between two instructions for the host to commit pages, and keeps the count of back edges.
+priv fn ask_pages(mut vm: js.Vm, edges: u32) -> js.Status {
+    vm.ask = .Pages
+    vm.kept_edges = edges + 1
+    .Asking
 }
 
 /// Makes the out-of-memory error. Only allocator failures carry the tag in `a`, even if a guest
