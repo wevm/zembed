@@ -2147,6 +2147,7 @@ priv fn Compiler.try_except(
             c.blocks.push(.HandlerCleanup(.Some(n)))
             c.stmts(h.body)?
             let _ = c.blocks.try_pop()
+            let _ = c.blocks.try_pop()
             c.op0(.PopBlock)?
             c.load_const(.None)?
             c.name_op(n, .Store)?

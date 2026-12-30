@@ -106,3 +106,32 @@ test "the slices catch planted defects" {
     verify.breaks("a stop charges fuel", proof(.ChargesStop), .{}).assert_caught()
     verify.breaks("a stop drops output", proof(.DropsOutput), .{}).assert_caught()
 }
+
+/// What `source` prints.
+fn printed(source: [u8]) -> Vec<u8> {
+    let m = boot(16_777_216, source)
+    let .Done(r) = m.run(5_000_000) else { return b"stopped".to_vec() }
+    if r.status == 0 { m.vm.stdout.clone() } else { m.vm.stderr.clone() }
+}
+
+test "values that stop the Zig engine's host raise" {
+    assert printed(b"x = [1]; x.append(x); y = [1]; y.append(y)\ntry: x == y\nexcept RecursionError as e: print(e)")
+        == b"maximum recursion depth exceeded in comparison\n"
+    assert printed(b"x = {}; x[1] = x; y = {}; y[1] = y\ntry: x == y\nexcept RecursionError as e: print(e)")
+        == b"maximum recursion depth exceeded in comparison\n"
+    assert printed(b"x = ()\nfor i in range(5000): x = (x,)\ntry: hash(x)\nexcept RecursionError as e: print(e)")
+        == b"maximum recursion depth exceeded\n"
+    assert printed(b"def f(a=1): return a\nfor n in ('defaults', 'kwdefaults', 'code'):\n  try: setattr(f, f'__{n}__', [1])\n  except TypeError as e: print(e)\nprint(f())")
+        == b"__defaults__ must be set to a tuple object\n__kwdefaults__ must be set to a dict object\n__code__ must be set to a code object\n1\n"
+    assert printed(b"import sys\ntry: sys._getframe('a')\nexcept TypeError as e: print(e)")
+        == b"'str' object cannot be interpreted as an integer\n"
+}
+
+test "a comparison that fails leaves the next one its whole depth" {
+    assert printed(b"def deep(n):\n  x = []\n  for i in range(n): x = [x]\n  return x\nfor i in range(3):\n  try: deep(3000) == deep(3000)\n  except RecursionError: pass\nprint(deep(1900) == deep(1900))")
+        == b"True\n"
+}
+
+test "a set keeps its members past a full run of slots" {
+    assert printed(b"s = {n << 20 for n in range(24)}\nprint(len(s), all(n << 20 in s for n in range(24)))") == b"24 True\n"
+}

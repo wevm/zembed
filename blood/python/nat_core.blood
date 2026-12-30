@@ -1608,6 +1608,12 @@ priv fn type_subclasses(mut vm: python.Vm, a: python.call.Args) -> python.Value 
 /// `sys._getframe(depth=0)`: the frame `depth` calls above the caller. A native runs in its
 /// caller's frame, so depth 0 is the current frame. The frame escapes its return.
 priv fn getframe(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    // Zig stops on a depth that is no int.
+    if a.count() > 0 && !a.at(vm, 0).is_small() {
+        fail vm.type_error(python.cat([
+            b"'", vm.heap.view(python.object.type_name(vm, a.at(vm, 0))), b"' object cannot be interpreted as an integer",
+        ]))
+    }
     let depth: i64 = if a.count() > 0 { a.at(vm, 0).as_small() } else { 0 }
     let f = python.ref(vm.roots.frame)
     while depth > 0 && f != python.NONE {

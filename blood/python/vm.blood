@@ -734,6 +734,8 @@ pub struct Vm {
     /// Containers whose repr is running, for `[...]` on recursion.
     repr_stack: [u32; 64] = [0; 64]
     repr_depth: u32 = 0
+    /// How deep the running comparison or hash is inside its value.
+    nested: u32 = 0
     retry_after_gc: bool = false
     /// `gc.collect()` asked for a collection, which runs when its call returns `NeedGc`.
     gc_requested: bool = false

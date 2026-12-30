@@ -1606,6 +1606,7 @@ priv fn Parser.compare_op(mut p: Parser) -> Option<python.ast.CmpOp> fails { pyt
         let n = p.peek()?
         if n.kind == .Name && std.bytes.eq(p.a.view(n.text), b"in") {
             let _ = p.advance()?
+            let _ = p.advance()?
             return .Some(.NotIn)
         }
         return .None

@@ -80,22 +80,11 @@ pub fn hash_of(mut vm: python.Vm, v: python.Value) -> Option<i64> fails { python
             return hash_of(mut vm, vm.heap.get(off, 0))?
         },
         .Tuple => {
-            let acc: u64 = XX5
-            let n = python.object.tuple_len(vm, off)
-            let i: u32 = 0
-            while i < n {
-                let item = vm.heap.at(python.object.tuple_items(vm, off), i)
-                let .Some(lane) = hash_of(mut vm, item)? else { return .None }
-                acc = acc.wrapping_add(lane.to_u64().wrapping_mul(XX2))
-                acc = acc.rotate_left(31)
-                acc = acc.wrapping_mul(XX1)
-                i += 1
-            }
-            acc = acc.wrapping_add(n.to_u64() ^ (XX5 ^ 3527539))
-            if acc == 0xffffffffffffffff {
-                return .Some(1546275796)
-            }
-            return .Some(acc.to_i64())
+            if vm.nested >= MAX_NEST { fail vm.raise_msg(.RecursionError, b"maximum recursion depth exceeded") }
+            vm.nested += 1
+            let r = try tuple_hash(mut vm, off)
+            vm.nested -= 1
+            return r?
         },
         .Frozenset => return frozenset_hash(mut vm, off)?,
         .Complex => {
@@ -142,6 +131,25 @@ pub fn hash_of(mut vm: python.Vm, v: python.Value) -> Option<i64> fails { python
             return .Some(id * 16 + 8)
         },
     }
+}
+
+priv fn tuple_hash(mut vm: python.Vm, off: u32) -> Option<i64> fails { python.Error } {
+    let acc: u64 = XX5
+    let n = python.object.tuple_len(vm, off)
+    let i: u32 = 0
+    while i < n {
+        let item = vm.heap.at(python.object.tuple_items(vm, off), i)
+        let .Some(lane) = hash_of(mut vm, item)? else { return .None }
+        acc = acc.wrapping_add(lane.to_u64().wrapping_mul(XX2))
+        acc = acc.rotate_left(31)
+        acc = acc.wrapping_mul(XX1)
+        i += 1
+    }
+    acc = acc.wrapping_add(n.to_u64() ^ (XX5 ^ 3527539))
+    if acc == 0xffffffffffffffff {
+        return .Some(1546275796)
+    }
+    .Some(acc.to_i64())
 }
 
 priv fn frozenset_hash(mut vm: python.Vm, off: u32) -> Option<i64> fails { python.Error } {
@@ -225,13 +233,13 @@ pub fn eq_native(mut vm: python.Vm, a: python.Value, b: python.Value) -> Option<
             if kb != ka {
                 return .Some(false)
             }
-            return seq_eq(mut vm, a, b)?
+            return nested_eq(mut vm, a, b)?
         },
         .Dict => {
             if kb != .Dict {
                 return .Some(false)
             }
-            return dict_eq(mut vm, a.as_ref(), b.as_ref())?
+            return nested_eq(mut vm, a, b)?
         },
         .Set | .Frozenset => {
             if kb == .View {
@@ -281,10 +289,27 @@ pub fn eq_native(mut vm: python.Vm, a: python.Value, b: python.Value) -> Option<
             }
             let ta = python.object.new_tuple(mut vm, vm.heap.values(a.as_ref()).sub(0, 3))?
             let tb = python.object.new_tuple(mut vm, vm.heap.values(b.as_ref()).sub(0, 3))?
-            return seq_eq(mut vm, ta, tb)?
+            return nested_eq(mut vm, ta, tb)?
         },
         _ => return .Some(false),
     }
+}
+
+/// The deepest nesting that one comparison or hash follows. Zig has no bound, so two equal lists that
+/// hold themselves overflow its host's stack. CPython raises as this port does.
+const MAX_NEST: u32 = 2_000
+
+/// The equality of two sequences or two dicts, one level down.
+priv fn nested_eq(mut vm: python.Vm, a: python.Value, b: python.Value) -> Option<bool> fails { python.Error } {
+    if vm.nested >= MAX_NEST { fail vm.raise_msg(.RecursionError, b"maximum recursion depth exceeded in comparison") }
+    vm.nested += 1
+    let r = if vm.heap.kind(a.as_ref()) == .Dict {
+        try dict_eq(mut vm, a.as_ref(), b.as_ref())
+    } else {
+        try seq_eq(mut vm, a, b)
+    }
+    vm.nested -= 1
+    r?
 }
 
 priv fn seq_eq(mut vm: python.Vm, a: python.Value, b: python.Value) -> Option<bool> fails { python.Error } {
