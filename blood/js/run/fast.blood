@@ -705,6 +705,14 @@ priv fn fast(mut vm: js.Vm, floor: u32, mut edges: u32, mut memo: Memo) -> Exit 
                     let flags = vm.frames[vm.top_frame()].flags
                     if hot_edge(mut edges, flags == js.FRAME_GENERATOR) {
                         run_loops(mut vm, (dest - at.code).to_u32(), (at.ip - at.code).to_u32(), sp.to_u32(), mut edges)
+                        // The host commits pages for the loop, which this back edge then enters again.
+                        if vm.loop_waits {
+                            vm.loop_waits = false
+                            vm.fuel += 1
+                            edges = 60
+                            exit = .Collect
+                            break
+                        }
                     }
                 }
                 at.ip = dest

@@ -1,0 +1,105 @@
+// How the runtime reaches the program that embeds it: each service of `sdk` answered by the C
+// half, `abi.c`, which holds the host's record. `host` is that record's address.
+namespace capi
+
+/// The functions `abi.c` defines for this package.
+extern service Shim {
+    fn retain(host: u64) = "zbs_retain"
+    fn drop(host: u64) = "zbs_drop"
+    fn now() -> i64 = "zbs_now"
+    fn awake() -> i64 = "zbs_awake"
+    fn entropy(mut out: [u8]) = "zbs_entropy"
+    fn pause() = "zbs_pause"
+    fn grows() -> i32 = "zbs_grows"
+    fn wall(host: u64) -> f64 = "zbs_wall"
+    fn monotonic(host: u64) -> f64 = "zbs_monotonic"
+    fn number(host: u64) -> f64 = "zbs_number"
+    fn bytes(host: u64, mut out: [u8]) -> u32 = "zbs_bytes"
+    fn sync(host: u64, name: [u8], input: [u8], mut len: u64) -> i32 = "zbs_sync"
+    fn answer(host: u64, mut out: [u8]) = "zbs_answer"
+    fn backend(host: u64, op: u32, path: [u8], arg: [u8], mut sink: u64, mut len: u64) -> u32 = "zbs_backend"
+    fn reply(sink: u64, mut out: [u8]) = "zbs_reply"
+    fn store(host: u64) -> u64 = "zbs_store"
+    fn slot(host: u64, slot: u32) -> u64 = "zbs_slot"
+    fn slot_copy(host: u64, slot: u32, mut out: [u8]) = "zbs_slot_copy"
+    fn give(reply: u64, bytes: [u8]) -> u32 = "zbs_give"
+    fn room(reply: u64, len: u64) -> u64 = "zbs_room"
+    fn reserve(reserve: u64, len: u32) -> u64 = "zbs_reserve"
+    fn put(to: u64, bytes: [u8]) = "zbs_put"
+    fn handle(raw: u64, host: u64) -> u64 = "zbs_handle"
+    fn view_at(out: u64, ptr: u64, len: u64) = "zbs_view"
+    fn lend(out: u64, bytes: [u8]) = "zbs_lend"
+    fn commit(out: u64, status: u32, revision: u32, machine: [u8], path: [u8]) = "zbs_commit"
+    fn stat(out: u64, atime: f64, mtime: f64, ctime: f64, birthtime: f64, size: u32, kind: u32, mode: u32, nlink: u32, uid: u32, gid: u32) = "zbs_stat"
+}
+
+/// The bits of `zb_open`'s `serves`.
+const SERVES_CLOCK: u32 = 1
+const SERVES_NUMBER: u32 = 2
+const SERVES_BYTES: u32 = 4
+const SERVES_FILES: u32 = 8
+const SERVES_STORE: u32 = 16
+
+/// The longest reply of the Intl formatter the engine reads.
+const MAX_FORMATTED: u64 = 1_048_576
+
+layer Program(host: u64): sdk.Host needs { realm.Linked, Shim } {
+    fn now() -> i64 { Shim.now() }
+    fn awake() -> i64 { Shim.awake() }
+
+    fn entropy(len: u64) -> Vec<u8> {
+        let out = std.Vec.zeroed_u8(len)
+        Shim.entropy(mut out)
+        out
+    }
+
+    fn wall() -> f64 { Shim.wall(host) }
+    fn monotonic() -> f64 { Shim.monotonic(host) }
+    fn number() -> f64 { Shim.number(host) }
+
+    fn bytes(len: u64) -> Option<Vec<u8>> {
+        let out = std.Vec.zeroed_u8(len)
+        if Shim.bytes(host, mut out) != 0 { .Some(move out) } else { .None }
+    }
+
+    /// Code 0 is a value and 1 a message. Any other is a failure without one, whose text the core
+    /// writes for every SDK.
+    fn sync_tool(name: [u8], input: [u8]) -> sdk.Answer {
+        let len: u64 = 0
+        let code = Shim.sync(host, name, input, mut len)
+        if code == -1 { return .Message(b"Unsupported".to_vec()) }
+        if code != 0 && code != 1 { return .Message(b"Tool failed".to_vec()) }
+        let text = std.Vec.zeroed_u8(len)
+        Shim.answer(host, mut text)
+        if code == 1 { .Message(move text) } else { .Value(move text) }
+    }
+
+    fn pause() { Shim.pause() }
+    fn grows() -> bool { Shim.grows() != 0 }
+    fn linked() -> sdk.Library { sdk.Library { lib: realm.LIB, intl: realm.INTL } }
+    fn linked_locales() -> Vec<u8> { realm.LOCALE_SUMS.to_vec() }
+    fn format(files: [intl.data.Supplied], every: bool, request: [u8]) -> Option<Vec<u8>> { realm.format(files, every, request, MAX_FORMATTED) }
+    fn image_script(request: [u8]) -> Option<Vec<u8>> { cell.deferred_script(realm.SCRIPTS, request) }
+    fn store_key() -> [u8; 32] { vault_key(Shim.store(host)) }
+    fn store_load(id: [u8]) -> Option<sdk.Head> fails { files.Error } { vault_load(Shim.store(host), id)? }
+    fn store_read(id: [u8], digest: [u8; 32]) -> Vec<u8> fails { files.Error } { vault_read(Shim.store(host), id, digest)? }
+
+    fn store_write(id: [u8], image: files.Image, tree: files.Volume, from: u64, to: u64) fails { files.Error } {
+        vault_write(Shim.store(host), id, image, tree, from, to)?
+    }
+
+    fn store_exchange(id: [u8], expected: u64, image: files.Image, tree: files.Volume, from: u64) -> sdk.Exchange fails { files.Error } {
+        vault_exchange(Shim.store(host), id, expected, image, tree, from)?
+    }
+}
+
+layer Storage(host: u64): sdk.Backends needs { Shim } {
+    fn call(op: u32, path: [u8], arg: [u8], mut reply: Vec<u8>) -> u32 {
+        let sink: u64 = 0
+        let len: u64 = 0
+        let code = Shim.backend(host, op, path, arg, mut sink, mut len)
+        reply = std.Vec.zeroed_u8(len)
+        Shim.reply(sink, mut reply)
+        code
+    }
+}

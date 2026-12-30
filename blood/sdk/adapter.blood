@@ -1,0 +1,453 @@
+// Ports `Adapter` of src/sdk/root.zig and `workspace` of src/sdk/guest_files.zig at 6818f0cd: a
+// guest's synchronous calls, which its cell makes in the middle of an instruction. They run the
+// host's synchronous tools, Node's `fs` on the private tree, and the random source.
+//
+// A request is the JSON pair `[op, input]`. An empty reply refuses the call.
+namespace sdk
+
+/// The longest reply to a synchronous call, in bytes.
+const MAX_SYNC: u64 = 1048576
+
+fn answer_sync(rt: Runtime, bridge: Shared<Mutex<Bridge>>, request: [u8]) -> cell.Reply needs { Host, files.Host } {
+    let d = sdk.json.parse(request)
+    if d.is_empty() || d.broken || d.repeats(0) || d.kind(0) != .Array || d.count(0) != 2 { return cell.Reply {} }
+    let op = d.first(0)
+    if d.kind(op) != .String { return cell.Reply {} }
+    let failed = bridge.with_mutex { mut b => b.failure.is_some() }
+    if failed { return cell.Reply {} }
+    let out: Vec<u8> = []
+    match try sync_reply(rt, bridge, d, d.string_of(op), d.next(0, op), mut out) {
+        .Ok(blocked) => {
+            if out.len() > MAX_SYNC {
+                // A reply the tape kept never reached the guest, so the answers repeat nothing.
+                bridge.with_mutex { mut b => { b.tape.lost = true } }
+                return cell.Reply {}
+            }
+            cell.Reply { text: move out, blocked }
+        },
+        .Err(e) => {
+            if e == .Storage || e == .OwnershipLost || e == .Uncertain || e == .Corrupt { bridge.with_mutex { mut b => { b.failure = .Some(e) } } }
+            cell.Reply {}
+        },
+    }
+}
+
+/// Appends the reply. True means that the call waits on the host, and `out` holds what it waits
+/// for.
+fn sync_reply(rt: Runtime, bridge: Shared<Mutex<Bridge>>, d: sdk.json.Doc, op: [u8], n: u32, mut out: Vec<u8>) -> bool needs { Host, files.Host } fails { Error } {
+    if op == b"tool" { return sync_tool(rt, bridge, d, n, mut out)? }
+    if op == b"fs" { return sync_file(rt, bridge, d, n, mut out)? }
+    if op == b"resume" { return resumed(rt, bridge, d, n, mut out)? }
+    if op == b"bytes" {
+        if d.kind(n) != .Integer || d.integer(n) < 0 || d.integer(n).to_u64() > MAX_SYNC / 2 { fail .Denied }
+        push_random(rt.setup.with { s => s.random }, d.integer(n).to_u64(), mut out)?
+        return false
+    }
+    if op != b"info" || !d.is_null(n) { fail .Denied }
+    push_info(rt, bridge, mut out)
+    false
+}
+
+/// Without a random source, crypto reads the host's entropy, as Node does.
+fn push_random(replaced: bool, len: u64, mut out: Vec<u8>) needs { Host } fails { Error } {
+    let bytes = if replaced { Host.bytes(len) ?? { fail .Denied } } else { Host.entropy(len) }
+    out.push('[')
+    for i in 0..bytes.len() {
+        if i != 0 { out.push(',') }
+        sdk.json.push_u64(mut out, bytes[i].to_u64())
+    }
+    out.push(']')
+}
+
+fn push_info(rt: Runtime, bridge: Shared<Mutex<Bridge>>, mut out: Vec<u8>) {
+    let (policy, connected) = bridge.with_mutex { mut b => (b.policy, b.files) }
+    let (names, cwd) = move rt.core.with_mutex { mut c =>
+        let g: view Capabilities = c.policies[slot_of(policy)].grants
+        let cwd: Option<Vec<u8>> = if connected { g.cwd.clone() } else { .None }
+        (g.env.clone(), move cwd)
+    }
+    out.push_bytes(if connected { "{\"connected\":true,\"append\":true,\"env\":{" } else { "{\"connected\":false,\"env\":{" })
+    let first = true
+    rt.setup.with { s =>
+        for entry in s.env {
+            if !contains(names, entry.name) { continue }
+            if !first { out.push(',') }
+            first = false
+            sdk.json.push_text(mut out, entry.name)
+            out.push(':')
+            sdk.json.push_text(mut out, entry.value)
+        }
+    }
+    out.push('}')
+    if cwd is .Some(at) {
+        if whole_path(at) {
+            out.push_bytes(",\"cwd\":")
+            sdk.json.push_text(mut out, at)
+        }
+    }
+    out.push('}')
+}
+
+/// Appends the call a blocked synchronous call waits on, which the host answers: its tool and its
+/// input as JSON text.
+fn push_blocked(tool: [u8], input: [u8], mut out: Vec<u8>) {
+    out.clear()
+    out.push_bytes("{\"tool\":")
+    sdk.json.push_text(mut out, tool)
+    out.push_bytes(",\"input\":")
+    sdk.json.push_text(mut out, input)
+    out.push('}')
+}
+
+/// A reply wraps the value, so an action's own null stays distinct from a denial.
+fn sync_tool(rt: Runtime, bridge: Shared<Mutex<Bridge>>, d: sdk.json.Doc, n: u32, mut out: Vec<u8>) -> bool needs { Host } fails { Error } {
+    if d.kind(n) != .Array || d.count(n) != 3 { fail .Denied }
+    let name = d.first(n)
+    let method = d.next(n, name)
+    if d.kind(name) != .String || d.kind(method) != .String { fail .Denied }
+    let found: Option<(u64, bool)> = rt.setup.with { s =>
+        for i in 0..s.tools.len() {
+            if !s.tools[i].sync || s.tools[i].name != d.string_of(name) { continue }
+            for a in s.tools[i].actions { if a.name == d.string_of(method) { return .Some((i, true)) } }
+            return .Some((i, false))
+        }
+        .None
+    }
+    let (index, served) = found ?? { fail .Denied }
+    let (policy, manual, kept, records, replays) = bridge.with_mutex { mut b =>
+        let kept = if b.kept is .Some(list) { list[index] } else { true }
+        (b.policy, b.manual, kept, b.records, !b.tape.replay.is_empty())
+    }
+    let granted = rt.core.with_mutex { mut c => contains(c.policies[slot_of(policy)].grants.tools, d.string_of(name)) }
+    if !granted || !kept { fail .Denied }
+    let action = d.string_of(name).to_vec()
+    action.push('.')
+    action.push_bytes(d.string_of(method))
+    let input = d.to_text(d.next(n, method))
+    if !served {
+        // A manual cell's host answers an action no handler supplies, as for an asynchronous
+        // call.
+        if !manual { fail .Denied }
+        push_blocked(action, input, mut out)
+        return true
+    }
+    let made = Call { id: 0, tool: move action, input: move input }
+    if records && replays {
+        // A replay returns the recorded reply without running the action.
+        let recorded = bridge.with_mutex { mut b => try b.tape.sync_reply(made) }
+        match recorded {
+            .Ok(a) => push_value(if a.message.is_some() { .None } else { .Some(a.value) }, mut out),
+            .Err(e) => { fail e },
+        }
+        return false
+    }
+    let value: Option<Vec<u8>> = match Host.sync_tool(made.tool, made.input) {
+        .Value(text) => if sdk.json.valid(text) { .Some(text.clone()) } else { .None },
+        .Message(_) => .None,
+    }
+    push_value(value, mut out)
+    if records {
+        let answer = Answered { call: move made, sync: true }
+        match move value {
+            .Some(text) => { answer.value = move text },
+            .None => { answer.message = .Some(b"Tool failed".to_vec()) },
+        }
+        bridge.with_mutex { mut b => b.tape.keep(answer.clone()) }
+    }
+    false
+}
+
+fn push_value(value: Option<Vec<u8>>, mut out: Vec<u8>) {
+    match value {
+        .Some(text) => {
+            out.push_bytes("{\"value\":")
+            out.push_bytes(text)
+            out.push('}')
+        },
+        .None => { out.push_bytes("{\"failed\":true}") },
+    }
+}
+
+/// The call a blocked synchronous call made, run again with the host's answer, as
+/// `[answer, [op, input]]`. A tool's answer is its reply, so the action never runs. A file call
+/// waited on its backend, so it runs again and reads the answer that landed.
+fn resumed(rt: Runtime, bridge: Shared<Mutex<Bridge>>, d: sdk.json.Doc, n: u32, mut out: Vec<u8>) -> bool needs { Host, files.Host } fails { Error } {
+    if d.kind(n) != .Array || d.count(n) != 2 { fail .Denied }
+    let reply = d.first(n)
+    let made = d.next(n, reply)
+    if d.kind(reply) != .Object || d.kind(made) != .Array || d.count(made) != 2 { fail .Denied }
+    let op = d.first(made)
+    if d.kind(op) != .String { fail .Denied }
+    let text = d.get(reply, "message")
+    if d.string_of(op) == b"tool" {
+        if text != NONE {
+            if d.kind(text) != .String { fail .Denied }
+            out.push_bytes("{\"failed\":true,\"message\":")
+            sdk.json.push_text(mut out, d.string_of(text))
+            out.push('}')
+            return false
+        }
+        let value = d.get(reply, "value")
+        if value == NONE { fail .Denied }
+        push_value(.Some(d.to_text(value)), mut out)
+        return false
+    }
+    if d.string_of(op) != b"fs" { fail .Denied }
+    // A rejected wait fails the file call as an I/O error.
+    if text != NONE {
+        out.push_bytes("{\"error\":\"EIO\"}")
+        return false
+    }
+    sync_file(rt, bridge, d, d.next(made, op), mut out)?
+}
+
+// ## Node's files
+
+fn sync_file(rt: Runtime, bridge: Shared<Mutex<Bridge>>, d: sdk.json.Doc, n: u32, mut out: Vec<u8>) -> bool needs { Host, files.Host } fails { Error } {
+    let records = bridge.with_mutex { mut b => b.records }
+    if !records { return file_reply(rt, bridge, d, n, mut out)? }
+    let made = Call { id: 0, tool: b"fs.sync".to_vec(), input: d.to_text(n) }
+    let (replays, waits) = bridge.with_mutex { mut b =>
+        let some = !b.tape.replay.is_empty()
+        (some, some && b.tape.recorded_wait())
+    }
+    if waits {
+        // The run waited on the backend here, and the replay settles that wait.
+        push_blocked("fs.load", made.input, mut out)
+        return true
+    }
+    if replays {
+        let recorded = bridge.with_mutex { mut b => try b.tape.sync_reply(made) }
+        match recorded {
+            .Ok(a) => {
+                if a.message.is_some() { fail .Denied }
+                out.push_bytes(a.value)
+            },
+            .Err(e) => { fail e },
+        }
+        return false
+    }
+    let done = try file_reply(rt, bridge, d, n, mut out)
+    // A wait records its answer when the host settles it, and the call runs again.
+    if done is .Ok(true) { return true }
+    let answer = Answered { call: move made, sync: true }
+    if done is .Err(_) { answer.message = .Some(b"File failed".to_vec()) } else { answer.value = out.clone() }
+    bridge.with_mutex { mut b => b.tape.keep(answer.clone()) }
+    if done is .Err(e) { fail e }
+    false
+}
+
+/// Node reads a file system error by its code. Any other failure stays a denial.
+fn file_reply(rt: Runtime, bridge: Shared<Mutex<Bridge>>, d: sdk.json.Doc, n: u32, mut out: Vec<u8>) -> bool needs { Host, files.Host } fails { Error } {
+    let done = try file_call(rt, bridge, d, n, mut out)
+    let e: Error = match done {
+        .Ok(_) => { return false },
+        .Err(e) => e,
+    }
+    // A backend still loads the path before any effect, so the call waits on it.
+    if e == .Pending {
+        push_blocked("fs.load", d.to_text(n), mut out)
+        return true
+    }
+    let code = match file_refusal(e) {
+        .Message(text) => if text[0] == 'E' { text.clone() } else { fail e },
+        .Value(_) => { fail e },
+    }
+    out.clear()
+    out.push_bytes("{\"error\":\"")
+    out.push_bytes(code)
+    out.push_bytes("\"}")
+    false
+}
+
+const FILE_CHANGES: [str; 9] = ["write", "append", "mkdir", "remove", "chmod", "chown", "utimes", "lutimes", "symlink"]
+
+fn text_of(d: sdk.json.Doc, n: u32, key: [u8]) -> [u8] from { d } fails { Error } {
+    if d.kind(n) != .Object { fail .Denied }
+    let m = d.get(n, key)
+    if m == NONE { fail .Denied }
+    if d.kind(m) != .String { fail .Denied }
+    d.string_of(m)
+}
+
+fn file_call(rt: Runtime, bridge: Shared<Mutex<Bridge>>, d: sdk.json.Doc, n: u32, mut out: Vec<u8>) needs { Host, files.Host } fails { Error } {
+    let (policy, connected, run) = bridge.with_mutex { mut b => (b.policy, b.files && b.enabled, b.run_id.clone()) }
+    if !connected { fail .Denied }
+    let op = text_of(d, n, "op")?
+    // A rename and a hard link name two paths. Both need the write grant.
+    let pair = op == b"rename" || op == b"link"
+    let path = text_of(d, n, if pair { "from" } else { "path" })?
+    let roots = rt.core.with_mutex { mut c => c.policies[slot_of(policy)].grants.permissions.clone() } ?? Roots { read: [], write: [] }
+    let who = rt.caller(policy)
+    if op == b"read" || op == b"list" {
+        if !path_allowed(roots.read, path) {
+            // Traversal needs virtual ancestors, never a listing of their siblings.
+            let above = whole_path(path) && (leads_to(roots.read, path) || leads_to(roots.write, path))
+            if above && op == b"read" { return out.push_bytes("{\"kind\":\"dir\"}") }
+            // A directory above mounts lists the ones that lead to a grant.
+            if above {
+                let listed = rt.core.with_mutex { mut c => try c.workspace(who, d, n, op, path, mut out) }
+                if listed is .Ok(_) { return }
+                out.clear()
+            }
+            return out.push_bytes("{\"kind\":\"none\",\"entries\":[]}")
+        }
+    } else {
+        if !pair && !among(FILE_CHANGES, op) { fail .Denied }
+        if !path_allowed(roots.write, path) { fail .Denied }
+        if pair { if !path_allowed(roots.write, text_of(d, n, "to")?) { fail .Denied } }
+    }
+    // The change's number, which the guest's `fs` module counts in the heap. A snapshot keeps the
+    // count, so a restore and a resume repeat the id.
+    let number = d.get(n, "change")
+    if number != NONE {
+        if d.kind(number) != .Integer || d.integer(number) <= 0 { fail .Denied }
+        let scope = rt.core.with_mutex { mut c => c.policies[slot_of(policy)].scope.clone() }
+        if scope.is_empty() { scope = move run }
+        if !scope.is_empty() {
+            scope.push('#')
+            sdk.json.push_u64(mut scope, d.integer(number).to_u64())
+            who.operation = move scope
+        }
+    }
+    let done = rt.core.with_mutex { mut c => try c.workspace(who, d, n, op, path, mut out) }
+    if done is .Err(e) { fail e }
+}
+
+fn number_of(d: sdk.json.Doc, n: u32, key: [u8]) -> f64 fails { Error } { plain_number(d, required_member(d, n, key)?)? }
+
+fn count_of(d: sdk.json.Doc, n: u32, key: [u8]) -> u32 fails { Error } {
+    let x = number_of(d, n, key)?
+    if !(x >= 0.0 && x <= 4294967295.0) || x.trunc() != x { fail .InvalidJson }
+    x.to_u32()
+}
+
+/// Runs one call of Node's `fs` module on the tree.
+fn Core.workspace(mut c: Core, who: Caller, d: sdk.json.Doc, n: u32, op: [u8], path: [u8], mut out: Vec<u8>) needs { Host, files.Host } fails { Error } {
+    let by = who.clone()
+    // Writes stamp the cell's clock, so a deterministic cell repeats its file times.
+    if d.get(n, "time") != NONE {
+        let ms = number_of(d, n, "time")?
+        if !(ms.abs() <= 9.2e12) { fail .InvalidJson }
+        by.time = .Some(files.nanoseconds(ms))
+    }
+    if op == b"list" {
+        out.push_bytes("{\"entries\":")
+        c.push_list(by, MAX_SYNC.to_u32(), path, .Workspace, mut out)?
+        out.push('}')
+        return
+    }
+    if op == b"read" { return c.push_entry(by, path, mut out)? }
+    let a: Vec<u8> = []
+    let r = files.Request { op: .Mkdir, path, whole: true }
+    if op == b"rename" || op == b"link" {
+        r = files.Request { op: if op == b"rename" { .Rename } else { .Link }, path }
+        a = text_of(d, n, "to")?.to_vec()
+    } else if op == b"chmod" {
+        r = files.Request { op: .Chmod, path, start: count_of(d, n, "mode")? }
+    } else if op == b"chown" {
+        r = files.Request { op: .Chown, path, start: count_of(d, n, "uid")?, end: count_of(d, n, "gid")? }
+    } else if op == b"utimes" || op == b"lutimes" {
+        let atime = files.nanoseconds(number_of(d, n, "atime")?)
+        r = files.Request { op: .Utimes, path, whole: op == b"lutimes", atime, mtime: files.nanoseconds(number_of(d, n, "mtime")?) }
+    } else if op == b"symlink" {
+        r = files.Request { op: .Symlink, path }
+        a = plain_text(d, required_member(d, n, "target")?)?
+    } else if op == b"remove" {
+        r = files.Request { op: .Remove, path, whole: true, start: 1 }
+    } else if op != b"mkdir" {
+        let data = required_member(d, n, "data")?
+        if d.kind(data) != .String { fail .InvalidJson }
+        a = sdk.json.decode_base64(d.string_of(data)) ?? { fail .InvalidJson }
+        let _ = c.change(by, files.Request { op: if op == b"append" { .Append } else { .Upsert }, path, a }, .None)?
+        return out.push_bytes("null")
+    }
+    let _ = c.file(by, files.Request { a, ..r })?
+    out.push_bytes("null")
+}
+
+/// Describes a path without following a final link: its kind, its metadata, and a file's bytes or
+/// a link's target.
+fn Core.push_entry(mut c: Core, who: Caller, path: [u8], mut out: Vec<u8>) needs { Host, files.Host } fails { Error } {
+    let s = match try c.stat(who, path, false) {
+        .Ok(found) => found,
+        .Err(e) => {
+            if e != .NotFound && e != .NotDirectory { fail e }
+            return out.push_bytes("{\"kind\":\"none\"}")
+        },
+    }
+    if s.kind == 1 {
+        out.push_bytes("{\"kind\":\"dir\"")
+        push_metadata(s, mut out)
+        out.push('}')
+        return
+    }
+    if s.kind == 2 {
+        let reply = c.file(who, files.Request { op: .Readlink, path, output: .Within(4096) })?
+        out.push_bytes("{\"kind\":\"link\",\"target\":")
+        sdk.json.push_string(mut out, node_text(reply_bytes(c.tree, reply)))
+        push_metadata(s, mut out)
+        out.push('}')
+        return
+    }
+    let reply = c.read_whole(who, Shape { size: MAX_SYNC.to_u32() }, path, 0, std.u32.MAX)?
+    let data: Vec<u8> = []
+    c.tree.append_data(reply, mut data)
+    out.push_bytes("{\"kind\":\"file\"")
+    push_metadata(s, mut out)
+    out.push_bytes(",\"data\":\"")
+    if (data.len() + 2) / 3 * 4 + 2 > MAX_SYNC - out.len() { fail .Limit }
+    sdk.json.push_base64(mut out, data)
+    out.push_bytes("\"}")
+}
+
+fn push_metadata(s: Stat, mut out: Vec<u8>) {
+    out.push_bytes(",\"mode\":")
+    sdk.json.push_u64(mut out, s.mode.to_u64())
+    out.push_bytes(",\"uid\":")
+    sdk.json.push_u64(mut out, s.uid.to_u64())
+    out.push_bytes(",\"gid\":")
+    sdk.json.push_u64(mut out, s.gid.to_u64())
+    out.push_bytes(",\"nlink\":")
+    sdk.json.push_u64(mut out, s.nlink.to_u64())
+    out.push_bytes(",\"atimeMs\":")
+    sdk.json.push_f64(mut out, s.atime)
+    out.push_bytes(",\"mtimeMs\":")
+    sdk.json.push_f64(mut out, s.mtime)
+    out.push_bytes(",\"ctimeMs\":")
+    sdk.json.push_f64(mut out, s.ctime)
+    out.push_bytes(",\"birthtimeMs\":")
+    sdk.json.push_f64(mut out, s.birthtime)
+}
+
+/// Whether `path` is absolute and names each part plainly.
+fn whole_path(path: [u8]) -> bool {
+    if path.is_empty() || path[0] != '/' || has_byte(path, 0) { return false }
+    if path.len() == 1 { return true }
+    let from: u64 = 1
+    for i in 1..path.len() + 1 {
+        if i < path.len() && path[i] != '/' { continue }
+        let part = path[from..i]
+        if part.is_empty() || part == b"." || part == b".." { return false }
+        from = i + 1
+    }
+    true
+}
+
+fn under_root(root: [u8], path: [u8]) -> bool {
+    if !whole_path(root) || !path.starts_with(root) { return false }
+    root.len() == 1 || root.len() == path.len() || path[root.len()] == '/'
+}
+
+/// Whether a root holds `path`. The guest's own `/tmp` never reaches the tree.
+fn path_allowed(roots: Vec<Vec<u8>>, path: [u8]) -> bool {
+    if under_root("/tmp", path) || !whole_path(path) { return false }
+    for root in roots { if under_root(root, path) { return true } }
+    false
+}
+
+/// Whether `path` is a root or above one.
+fn leads_to(roots: Vec<Vec<u8>>, path: [u8]) -> bool {
+    for root in roots { if whole_path(root) && under_root(path, root) { return true } }
+    false
+}

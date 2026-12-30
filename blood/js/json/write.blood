@@ -236,6 +236,10 @@ priv fn walk(
     levels.push(opened)
     while levels.len() > 0 {
         if sink.failed { return .Written }
+        if sink.mode == .Direct && options.gap == 0 {
+            write_run(mut vm.heap.bytes, mut levels, mut sink)
+            if levels.is_empty() { break }
+        }
         let depth = levels.len()
         let member = next_child(mut vm, mut levels[depth - 1], options, gap_str, depth.to_u32(), mut sink)?
         match member {

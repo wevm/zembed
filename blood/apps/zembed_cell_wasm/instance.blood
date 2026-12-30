@@ -67,8 +67,10 @@ struct Instance {
     custom: Vec<u8>
 }
 
-fn Instance.new() -> Instance {
-    Instance { cells: [], trees: cell.budget.Trees.new(), linked: cell.unpack_image(realm.PACKED, realm.PACKED_PRELUDE, realm.PRELUDE), custom: [] }
+fn Instance.new() -> Instance needs { realm.Linked } {
+    let linked: Vec<u8> = []
+    realm.Linked.packed { packed => linked = cell.unpack_image(packed, realm.PACKED_PRELUDE, realm.PRELUDE) }
+    Instance { cells: [], trees: cell.budget.Trees.new(), linked, custom: [] }
 }
 
 fn image_of(linked: [u8], custom: [u8]) -> cell.Image from { linked, custom } {

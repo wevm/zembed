@@ -1,0 +1,60 @@
+namespace realm
+
+/// The places of `LOCALES`, moved by `shift` bytes.
+fn places_hold(all: [u8], shift: u64) -> bool {
+    let end: u64 = 0
+    for i in 0..LOCALES.len() {
+        let place = LOCALES[i]
+        if place.from != end { return false }
+        end = place.to
+        if end + shift > all.len() { return false }
+        let bytes = all[place.from + shift..end + shift]
+        let tag = intl.data.tag_of(bytes)
+        let ok = match i {
+            0 => intl.data.open(bytes, intl.data.LOCALE_TABLES) is .Some(_) && tag.eq("locale"),
+            1 => intl.data.open(bytes, intl.data.ZONES) is .Some(_) && tag.eq("zones"),
+            2 => intl.data.open(bytes, intl.data.COLLATION) is .Some(_) && tag.eq("collation"),
+            _ => intl.data.is_locale(bytes, tag),
+        }
+        if !ok { return false }
+    }
+    end == all.len()
+}
+
+test "the linked image holds the header and the whole prelude" {
+    provide { Linked } {
+        let image = copied_image()
+        assert image.len() > 1 << 19
+        // The prelude's source follows the header, up to the zeros before the heap.
+        assert image[360 + PRELUDE.to_u64()] == 0
+        assert image[360 + PRELUDE.to_u64() - 1] != 0
+        assert image[0..4].eq("ssjz")
+    }
+}
+
+test "each place holds one whole locale file" {
+    provide { Linked } {
+        Linked.locales { all =>
+            if !INTL {
+                assert all.len() == 1
+            } else {
+                assert places_hold(all, 0)
+                // A table that is one byte off names no file.
+                assert !places_hold(all, 1)
+                assert LOCALES.len() > SHARED + 1
+            }
+        }
+    }
+}
+
+test "an image without Intl formats nothing, and one with it answers" {
+    let request: Vec<u8> = []
+    for part in ["c", "de-at"] {
+        request.push_u32_le(part.len().to_u32())
+        request.push_bytes(part)
+    }
+    provide { Linked } {
+        let got = format([], true, request, 1 << 20)
+        assert if INTL { got is .Some(b) && b.view_of().eq("vde-AT") } else { got is .None }
+    }
+}

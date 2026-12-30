@@ -55,12 +55,11 @@ fn stopped(c: cell.Cell) needs { std.sys.Stdio } fails { Fault } {
     fail .Cell
 }
 
-fn run() needs { cell.Host, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Fault } {
+fn run(stored: [u8]) needs { cell.Host, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Fault } {
     let args = std.os.args()
-    let linked: view realm.Aligned = realm.IMAGE
     let image = cell.Image {
-        stored: linked.bytes,
-        linked: linked.bytes,
+        stored: stored,
+        linked: stored,
         engine: realm.ENGINE,
         prelude: realm.PRELUDE,
     }
@@ -70,7 +69,10 @@ fn run() needs { cell.Host, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Fau
 }
 
 pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
-    let ran = provide { pages.Sys } { provide { SystemHost } { try run() } }
+    let ran: Result<(), Fault> = .Ok(())
+    provide { pages.Sys, realm.Linked } {
+        provide { SystemHost } { realm.Linked.image { stored => ran = try run(stored) } }
+    }
     match ran {
         .Ok(_) => 0,
         .Err(.Usage) => {

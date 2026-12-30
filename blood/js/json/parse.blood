@@ -780,6 +780,11 @@ priv fn container(mut vm: js.Vm, p: Parser, from: u32, is_array: bool) -> js.Val
     assert n % 2 == 0
     if n == 0 { return vm.new_object(vm.realm.object, .Plain)? }
     let b = open_object(mut vm, n / 2)?
+    let items = p.items.to_u64() + 16 + from.to_u64() * 8
+    if fill_members(mut vm.heap.bytes, items, n / 2, b.props + 16) {
+        b.count = n / 2
+        return close_object(mut vm, b)
+    }
     let i = from
     while i < p.used {
         let k = vm.heap.value_at(p.items, i).payload()
@@ -788,6 +793,35 @@ priv fn container(mut vm: js.Vm, p: Parser, from: u32, is_array: bool) -> js.Val
         i += 2
     }
     close_object(mut vm, b)
+}
+
+/// Writes the `pairs` keys and values at heap offset `items` as members at heap offset `props` of a new
+/// object. Returns false at a key that may repeat an earlier one, for `add_member` to start over.
+@inline
+priv fn fill_members(mut b: [u8], items: u64, pairs: u32, props: u32) -> bool {
+    let seen: u64 = 0
+    for j in 0..pairs.to_u64() {
+        let k = js.Value { raw: std.bytes.load_u64_le(b, items + j * 16) }.payload()
+        let v = std.bytes.load_u64_le(b, items + j * 16 + 8)
+        let cell = k.to_u64()
+        let len = std.bytes.load_u32_le(b, cell + 12)
+        let first: u64 = if len == 0 { 0 } else { b[cell + 16].to_u64() }
+        let bit = 1u64 << (first & 63)
+        if b[cell + 1] & js.WIDE != 0 { return false }
+        if seen & bit != 0 {
+            for i in 0..j {
+                let q = std.bytes.load_u32_le(b, props.to_u64() + i * 16).to_u64()
+                if q == cell { return false }
+                let n = len.to_u64()
+                if std.bytes.load_u32_le(b, q + 12) == len && b[q + 16..q + 16 + n].eq(b[cell + 16..cell + 16 + n]) { return false }
+            }
+        }
+        seen |= bit
+        let to = props.to_u64() + j * 16
+        std.bytes.store_u64_le_slice(mut b, to, k.to_u64())
+        std.bytes.store_u64_le_slice(mut b, to + 8, v)
+    }
+    true
 }
 
 /// An object under construction: its property table, the members in it, and a bit for each first

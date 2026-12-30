@@ -1,0 +1,339 @@
+// Ports `Meter`, `Job` and `Shared.acquire` of src/sdk/root.zig at 6818f0cd: what one run may
+// call, and the budgets its whole call tree shares.
+//
+// A meter lives in the runtime, so a view that an action keeps charges the run that called the
+// action. The view's policy ends first, so the meter's number never names another run's.
+namespace sdk
+
+/// The most calls of one run's tree that wait at once, and the depth of nested runs.
+const MAX_DEPTH: u32 = 16
+/// The bytes of the requests and replies one run's tree may exchange.
+const MAX_EXCHANGE: u64 = 67108864
+/// The bytes of output one run's tree may report.
+const MAX_OUTPUT: u64 = 16777216
+
+/// The budgets of one run's call tree.
+pub struct Meter {
+    calls: u32 = 0
+    /// The named run whose fetch calls the journal counts across the whole call tree.
+    run: Option<Vec<u8>> = .None
+    fetches: u32 = 0
+    bytes: u64 = 0
+    /// The output the tree may still report.
+    remaining: u64 = MAX_OUTPUT
+    /// The fuel and heap its run's nested runs share.
+    tree: Option<cell.budget.Id> = .None
+    /// The meter made the tree, so it frees the tree too. A cell frees the tree it shares.
+    owns: bool = false
+    fuel: u64 = 0
+    memory: u32 = 0
+}
+
+/// One run of a machine.
+pub struct Job {
+    policy: u64
+    /// The meter the run charges, and whether the run made it.
+    meter: u32
+    owns_meter: bool = false
+    /// The budget of the run's cell, which a run with its own meter keeps there.
+    tree: Option<cell.budget.Id> = .None
+    /// The run made its policy, which ends with it.
+    owns_policy: bool = false
+    /// The run answers another run's `js.exec` call.
+    nested: bool = false
+    /// The run's grants, which no call changes.
+    grants: Capabilities
+    files: bool = false
+    /// Without actions, each call waits for the host.
+    actions: bool = true
+    /// A session rejects an unknown tool's promise, where a fresh run stops.
+    session: bool = false
+    /// A stop decided before the cell ends. Never `Ok`.
+    stop: Option<Ending> = .None
+    /// The runtime counts the run. A manual cell without a loop is not one.
+    entered: bool = false
+    /// The nested run's level below its root.
+    depth: u32 = 0
+}
+
+pub enum Route { Files, Load, Exec, Script(Interpreter), Net, Search, Custom }
+
+/// Keeps a run's policy and meter. `Runtime.leave_job` gives them back.
+fn Runtime.enter_job(rt: Runtime, move p: Policy) -> Job {
+    let grants = p.grants.clone()
+    let files = p.files
+    let depth = p.depth
+    let given = p.meter
+    // A nested run belongs to its root, so an owner counts both as one driver.
+    let nested = !p.scope.is_empty()
+    let (policy, meter) = rt.core.with_mutex { mut c =>
+        if !nested { c.active += 1 }
+        let meter = given ?? c.add_meter(Meter { fuel: grants.fuel, memory: grants.memory_bytes })
+        (c.keep(move p), meter)
+    }
+    Job { policy, meter, entered: true, owns_meter: given.is_none(), owns_policy: true, nested, grants: move grants, files, depth }
+}
+
+/// A run under the owner's own policy `id`, as a manual cell's loop is.
+fn Runtime.borrow_job(rt: Runtime, id: u64) -> Job {
+    rt.core.with_mutex { mut c =>
+        c.active += 1
+        let grants = c.policies[slot_of(id)].grants.clone()
+        let files = c.policies[slot_of(id)].files
+        let meter = c.add_meter(Meter { fuel: grants.fuel, memory: grants.memory_bytes })
+        Job { policy: id, meter, entered: true, owns_meter: true, grants: move grants, files }
+    }
+}
+
+fn Runtime.leave_job(rt: Runtime, job: Job) {
+    if !job.entered { return }
+    rt.core.with_mutex { mut c =>
+        if !job.nested { c.active -= 1 }
+        if job.owns_policy { c.forget(job.policy) }
+        if job.owns_meter {
+            c.drop_meter(job.meter)
+            c.recoveries.retain({ r => r.meter != job.meter })
+        }
+    }
+}
+
+fn Core.add_meter(mut c: Core, move m: Meter) -> u32 {
+    if c.spare_meters.try_pop() is .Some(at) {
+        c.meters[at.to_u64()] = move m
+        return at
+    }
+    c.meters.push(move m)
+    c.meters.len().to_u32() - 1
+}
+
+fn Core.drop_meter(mut c: Core, at: u32) {
+    let i = at.to_u64()
+    if c.meters[i].owns { if c.meters[i].tree is .Some(tree) { c.trees.release(tree) } }
+    c.meters[i] = Meter {}
+    c.spare_meters.push(at)
+}
+
+/// The budget the run's nested runs and its actions' runs borrow from.
+fn Core.tree_of(c: Core, job: Job) -> Option<cell.budget.Id> {
+    let own = if job.owns_meter { c.meters[job.meter.to_u64()].tree } else { job.tree }
+    if own.is_some() { own } else { c.policies[slot_of(job.policy)].parent_tree }
+}
+
+/// Whether the policy `id` can act no more.
+pub fn Runtime.ended(rt: Runtime, id: u64) -> bool { rt.is_closed() || rt.core.with_mutex { mut c => c.ended(id) } }
+
+/// Admits one host handler of the policy `id`.
+fn Runtime.acquire(rt: Runtime, id: u64) fails { Error } {
+    let closed = rt.is_closed()
+    let refused: Option<Error> = rt.core.with_mutex { mut c =>
+        if closed || c.ended(id) { return .Some(.Closed) }
+        if c.pending == MAX_PENDING { return .Some(.Limit) }
+        c.pending += 1
+        .None
+    }
+    if refused is .Some(e) { fail e }
+}
+
+fn Runtime.leave(rt: Runtime) {
+    rt.core.with_mutex { mut c =>
+        assert c.pending > 0
+        c.pending -= 1
+    }
+}
+
+/// Charges output to the run's tree, or returns false when the budget refuses it.
+fn Runtime.output(rt: Runtime, job: Job, amount: u64) -> bool {
+    let closed = rt.is_closed()
+    rt.core.with_mutex { mut c =>
+        if closed || c.ended(job.policy) { return false }
+        let i = job.meter.to_u64()
+        if amount > c.meters[i].remaining { return false }
+        c.meters[i].remaining -= amount
+        true
+    }
+}
+
+/// Charges the bytes of a request or a reply. A view that outlives its run observes the end
+/// before the meter.
+fn Runtime.charge(rt: Runtime, job: Job, bytes: u64, request: bool) -> bool {
+    let closed = rt.is_closed()
+    rt.core.with_mutex { mut c =>
+        if closed || c.ended(job.policy) { return false }
+        let i = job.meter.to_u64()
+        if request && (job.depth >= MAX_DEPTH || c.meters[i].calls == MAX_PENDING) { return false }
+        if bytes > MAX_EXCHANGE - c.meters[i].bytes { return false }
+        if request { c.meters[i].calls += 1 }
+        c.meters[i].bytes += bytes
+        true
+    }
+}
+
+/// How the runtime answers a call of `tool`, or none when it does not.
+fn Runtime.route(rt: Runtime, job: Job, tool: [u8]) -> Option<Route> {
+    if !job.actions { return .None }
+    // A flat name, so a harness's own `search` reaches the host without the tool.
+    let searches = rt.setup.with { s => s.search }
+    if searches && tool == b"search" && contains(job.grants.tools, "search") { return .Some(.Search) }
+    let dot = std.bytes.find_byte_opt(tool, '.')?
+    let name = tool[..dot]
+    if tool == b"js.exec" && contains(job.grants.languages, "js") { return .Some(.Exec) }
+    if tool == b"py.exec" && contains(job.grants.languages, "py") { return .Some(.Script(.Py)) }
+    if tool == b"sh.exec" && contains(job.grants.languages, "sh") { return .Some(.Script(.Sh)) }
+    let action = tool[dot + 1..]
+    if job.files && name == b"fs" {
+        if action == b"load" { return .Some(.Load) }
+        return if among(ACTIONS, action) { .Some(.Files) } else { .None }
+    }
+    if !contains(job.grants.tools, name) { return .None }
+    rt.setup.with { s =>
+        if s.network && tool == b"net.fetch" { return .Some(.Net) }
+        for t in s.tools {
+            if t.name != name { continue }
+            for a in t.actions { if a.name == action { return .Some(.Custom) } }
+        }
+        .None
+    }
+}
+
+/// The view of one action's call, which ends when the call settles. Its operation id starts those
+/// of its own calls.
+fn Runtime.invocation(rt: Runtime, job: Job, operation: Vec<u8>, deeper: u32) -> u64 fails { Error } {
+    let closed = rt.is_closed()
+    let made: Option<u64> = rt.core.with_mutex { mut c =>
+        if closed || c.ended(job.policy) { return .None }
+        assert job.depth < MAX_DEPTH
+        let tree = c.tree_of(job)
+        let p: Policy = c.policies[slot_of(job.policy)].clone()
+        p.parent = .Some(job.policy)
+        p.meter = .Some(job.meter)
+        p.parent_tree = tree
+        p.depth = job.depth + 1 + deeper
+        p.operation = operation.clone()
+        p.nested = 0
+        let id = c.keep(move p)
+        c.policies[slot_of(id)].counter = id
+        .Some(id)
+    }
+    made ?? { fail .Closed }
+}
+
+/// Ends an action's view and gives back its admission.
+fn Runtime.expire(rt: Runtime, id: u64) {
+    rt.core.with_mutex { mut c =>
+        c.forget(id)
+        assert c.pending > 0
+        c.pending -= 1
+    }
+}
+
+/// The next id of a call an action itself makes, or none outside an action.
+fn Core.next_operation(mut c: Core, id: u64) -> Option<Vec<u8>> {
+    let out = c.policies[slot_of(id)].operation.clone()
+    if out.is_empty() { return .None }
+    let counter = slot_of(c.policies[slot_of(id)].counter)
+    c.policies[counter].nested += 1
+    out.push('/')
+    sdk.json.push_u64(mut out, c.policies[counter].nested.to_u64())
+    .Some(move out)
+}
+
+/// A guest reads a file system error by its Node code, such as `EXDEV`.
+fn file_refusal(e: Error) -> Answer {
+    let code: [u8] = match e {
+        .NotFound => "ENOENT",
+        .Exists => "EEXIST",
+        .NotDirectory => "ENOTDIR",
+        .IsDirectory => "EISDIR",
+        .NotEmpty => "ENOTEMPTY",
+        .Loop => "ELOOP",
+        .CrossDevice => "EXDEV",
+        .Busy => "EBUSY",
+        _ => { return refusal(e) },
+    }
+    .Message(code.to_vec())
+}
+
+/// A guest reads a denial and a bound by name. Other host errors can carry private detail.
+fn refusal(e: Error) -> Answer {
+    let name: [u8] = if e == .Denied { "Denied" } else if e == .Limit { "Limit" } else { "Tool failed" }
+    .Message(name.to_vec())
+}
+
+fn message(text: [u8]) -> Answer { .Message(text.to_vec()) }
+
+/// What a guest's `js.exec` asks for.
+struct Request { source: Vec<u8>, policy: Policy, context: Option<Vec<u8>>, handles: Vec<Handle> }
+
+fn Runtime.request_for(rt: Runtime, job: Job, input: [u8]) -> Request fails { Error } {
+    let d = sdk.json.parse(input)
+    if d.is_empty() || d.broken || d.repeats(0) { fail .InvalidJson }
+    if d.kind(0) != .Object { fail .InvalidJson }
+    let text = d.get(0, "source")
+    if text == NONE || d.kind(text) != .String { fail .InvalidJson }
+    let tools = d.get(0, "tools")
+    let limits = d.get(0, "limits")
+    let attached = d.get(0, "context")
+    let handles = d.get(0, "bytes")
+    let known: u32 = 1
+    for m in [tools, limits, attached, handles] { if m != NONE { known += 1 } }
+    if d.count(0) != known { fail .InvalidJson }
+    let context: Option<Vec<u8>> = if attached == NONE { .None } else { .Some(d.to_text(attached)) }
+    if context is .Some(c) { if c.len() > MAX_CONTEXT { fail .Limit } }
+    let bytes = guest_handles(d, handles)?
+    let options = Scope {}
+    if tools != NONE {
+        if d.kind(tools) != .Array { fail .InvalidJson }
+        if d.count(tools).to_u64() > job.grants.tools.len() + 2 { fail .Denied }
+        let names: Vec<Vec<u8>> = []
+        let i = d.first(tools)
+        while i != NONE {
+            if d.kind(i) != .String { fail .InvalidJson }
+            names.push(d.string_of(i).to_vec())
+            i = d.next(tools, i)
+        }
+        options.tools = .Some(move names)
+    }
+    if limits != NONE {
+        if d.kind(limits) != .Object { fail .InvalidJson }
+        let i = d.first(limits)
+        while i != NONE {
+            if d.kind(i) != .Integer || d.integer(i) <= 0 { fail .InvalidJson }
+            let amount = d.integer(i).to_u64()
+            if d.key(i) == b"fuel" { options.fuel = .Some(amount) } else if d.key(i) == b"memoryBytes" {
+                if amount > 4294967295 { fail .Limit }
+                options.memory_bytes = .Some(amount.to_u32())
+            } else { fail .InvalidJson }
+            i = d.next(limits, i)
+        }
+    }
+    let closed = rt.is_closed()
+    let made = rt.core.with_mutex { mut c => try c.narrow(closed, job.policy, options) }
+    let policy = match move made {
+        .Ok(p) => move p,
+        .Err(e) => { fail e },
+    }
+    if !contains(policy.grants.languages, "js") { fail .Denied }
+    Request { source: d.string_of(text).to_vec(), policy: move policy, context: move context, handles: move bytes }
+}
+
+/// The guest's prelude sends each handle as base64.
+fn guest_handles(d: sdk.json.Doc, n: u32) -> Vec<Handle> fails { Error } {
+    let out: Vec<Handle> = []
+    if n == NONE { return out }
+    if d.kind(n) != .Object { fail .InvalidJson }
+    if d.count(n).to_u64() > MAX_HANDLES { fail .Limit }
+    let total: u64 = 0
+    let i = d.first(n)
+    while i != NONE {
+        if d.kind(i) != .String { fail .InvalidJson }
+        let name = d.key(i).to_vec()
+        total += name.len() + d.string_of(i).len() / 4 * 3
+        if total > MAX_HANDLE_BYTES + 2 { fail .Limit }
+        out.push(Handle { name: move name, data: sdk.json.decode_base64(d.string_of(i)) ?? { fail .InvalidJson } })
+        i = d.next(n, i)
+    }
+    let held: u64 = 0
+    for h in out { held += h.name.len() + h.data.len() }
+    if held > MAX_HANDLE_BYTES { fail .Limit }
+    out
+}

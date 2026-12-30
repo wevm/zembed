@@ -1,0 +1,83 @@
+// Python's place in a core built without it, as src/python/none.zig is at 6818f0cd, under the
+// names src/sdk/python.zig exposes to the runtime.
+//
+// `Running.advance` returns when the script ends, when its slice is spent, or when it calls a
+// tool, a clock or the entropy source, as `Stop` says. The caller answers with `Running.answer`
+// and advances again.
+namespace python
+
+/// Whether this package runs scripts. The runtime refuses the `py` tool without it.
+pub const AVAILABLE: bool = false
+
+/// The most arguments after `-c` a run takes.
+pub const MAX_ARGV: u64 = 15
+
+@derive(Copy, Eq, Show)
+pub enum Error { OutOfMemory, Limit }
+
+@derive(Copy, Eq, Show)
+pub enum Clock { Realtime, Monotonic, Process, Thread }
+
+pub struct Invocation {
+    source: Vec<u8>
+    argv: Vec<Vec<u8>> = []
+    stdin: Vec<u8> = []
+    /// The `NAME=VALUE` strings `os.environ` holds.
+    env: Vec<Vec<u8>> = []
+    files: bool = false
+    cwd: Vec<u8> = []
+    read: Vec<u8> = []
+    write: Vec<u8> = []
+    fuel: u64
+    memory: u64
+    /// The modification time each write stamps, in nanoseconds since the Unix epoch.
+    time: i64 = 0
+    /// Guest code reads the host's clocks and entropy. Without them the wall clock reads zero.
+    host: bool = false
+    /// The script reaches the runtime's tools.
+    tools: bool = false
+    depth: u8 = 0
+    argv0: Vec<u8>
+    filename: Vec<u8>
+    /// A script on the volume that the run reads in place of `source`.
+    script: Option<Vec<u8>> = .None
+    program: Vec<u8>
+}
+
+pub struct Execution { exit_code: u8 = 0, stdout: Vec<u8> = [], stderr: Vec<u8> = [] }
+
+pub enum Stop {
+    Ended
+    Sliced
+    /// A call of the tool `name` with JSON text.
+    Tool { name: Vec<u8>, input: Vec<u8> }
+    Clock(Clock)
+    Entropy(u32)
+}
+
+pub enum Answer {
+    Value(Vec<u8>)
+    Failed(Vec<u8>)
+    Time(i64)
+    Bytes(Vec<u8>)
+}
+
+pub struct Running { priv fuel: u64 }
+
+pub fn Running.create(move invocation: Invocation) -> Running fails { Error } {
+    assert invocation.fuel > 0
+    assert invocation.argv.len() <= MAX_ARGV
+    fail .Limit
+}
+
+/// Runs one slice.
+pub fn Running.advance(mut r: Running, mut tree: files.Volume) -> Stop needs { files.Host } { .Ended }
+
+pub fn Running.answer(mut r: Running, move answer: Answer) {}
+
+pub fn Running.finish(move r: Running) -> Execution fails { Error } { fail .Limit }
+
+pub fn Running.fuel_left(r: Running) -> u64 { r.fuel }
+
+/// The modules among those the source imports that the machine lacks.
+pub fn Running.missing(mut r: Running, source: [u8]) -> Vec<Vec<u8>> { [] }

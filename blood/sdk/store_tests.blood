@@ -1,0 +1,276 @@
+// Owners over a store in memory: claims, fences, repeated edits, crashes between the blocks and
+// the head, and the receipts of network calls.
+namespace sdk
+
+const STORE_TOOLS: str = r#"{"lite":true,"tools":[{"type":"javascript"},{"type":"fs"},{"type":"network"}],"permissions":{"net":["ok.dev"]}"#
+
+/// Which store call a test loses, and how many calls remain before it.
+struct Fault { store: Memory = Memory {}, left: u32 = 4294967295, bug: u32 = 0 }
+
+fn Fault.next(mut f: Fault) -> bool {
+    if f.left == 0 { return true }
+    f.left -= 1
+    false
+}
+
+/// The fixed host over one store. `bug` 1 commits heads without their blocks.
+layer Storing(kept: view Shared<Mutex<Fault>>): Host {
+    fn now() -> i64 { 1700000000000000000 }
+    fn awake() -> i64 { 5000000 }
+    fn entropy(len: u64) -> Vec<u8> { Vec.filled(len, 7) }
+    fn wall() -> f64 { 0.0 }
+    fn monotonic() -> f64 { 0.0 }
+    fn number() -> f64 { 0.5 }
+    fn bytes(len: u64) -> Option<Vec<u8>> { .Some(Vec.filled(len, 9)) }
+    fn sync_tool(name: [u8], input: [u8]) -> Answer { .Value(input.to_vec()) }
+    fn pause() {}
+    fn linked() -> Library { Library {} }
+    fn store_key() -> [u8; 32] { [7; 32] }
+
+    fn store_load(id: [u8]) -> Option<Head> fails { files.Error } {
+        kept.with_mutex { mut f => {
+            if f.next() { fail .Storage }
+            f.store.load(id)
+        } }
+    }
+
+    fn store_read(id: [u8], digest: [u8; 32]) -> Vec<u8> fails { files.Error } { kept.with_mutex { mut f => f.store.read(id, digest)? } }
+
+    fn store_write(id: [u8], image: files.Image, tree: files.Volume, from: u64, to: u64) fails { files.Error } {
+        kept.with_mutex { mut f => {
+            if f.next() { fail .Storage }
+            f.store.write(id, image, tree, from, to)?
+        } }
+    }
+
+    fn store_exchange(id: [u8], expected: u64, image: files.Image, tree: files.Volume, from: u64) -> Exchange fails { files.Error } {
+        kept.with_mutex { mut f => {
+            if f.next() { fail .Storage }
+            f.store.exchange(id, expected, image, tree, if f.bug == 1 { image.batch.len() } else { from })?
+        } }
+    }
+}
+
+/// Opens the runtime `id`, or claims it, and returns the error's name when it refuses.
+priv fn stored_runtime(claim: bool, extra: str) -> Runtime needs { Host, files.Host } fails { Error } {
+    let text: Vec<u8> = []
+    text.push_bytes(STORE_TOOLS)
+    if claim { text.push_bytes(",\"restore\":true") }
+    text.push_bytes(extra)
+    text.push('}')
+    let named: Vec<Slot> = []
+    let options = parse_create(text, false, 0, mut named)?
+    options.store = true
+    let remotes = Shared.new_mutex(Remotes {})
+    let made = try sdk.create(move options, remotes)
+    remotes.release_mutex()
+    match move made {
+        .Ok(rt) => move rt,
+        .Err(e) => { fail e },
+    }
+}
+
+priv fn push_error(e: Error, mut log: Vec<u8>) { log.push_bytes("$e") }
+
+/// Appends the reply or the error of one file action.
+priv fn act(rt: Runtime, name: str, input: str, mut log: Vec<u8>) needs { Host, files.Host } {
+    let out: Vec<u8> = []
+    match try rt.file_action(rt.root(), false, name, input, "", mut out) {
+        .Ok(_) => log.push_bytes(out),
+        .Err(e) => push_error(e, mut log),
+    }
+    log.push('\n')
+}
+
+priv fn show_log(rt: Runtime, mut log: Vec<u8>) needs { Host, files.Host } { act(rt, "readFile", r#"{"path":"log","encoding":"utf8"}"#, mut log) }
+
+priv fn append(rt: Runtime, text: str, mut log: Vec<u8>) needs { Host, files.Host } {
+    let out: Vec<u8> = []
+    let input: Vec<u8> = b"{\"path\":\"log\",\"data\":\"".to_vec()
+    input.push_bytes(text)
+    input.push_bytes("\"}")
+    match try rt.file_action(rt.root(), false, "appendFile", input, "", mut out) {
+        .Ok(_) => log.push_bytes("ok"),
+        .Err(e) => push_error(e, mut log),
+    }
+    log.push('\n')
+}
+
+priv fn claims(mut log: Vec<u8>) needs { Host, files.Host } fails { Error } {
+    match move try stored_runtime(true, "") {
+        .Ok(rt) => rt.release(),
+        .Err(e) => push_error(e, mut log),
+    }
+    log.push('\n')
+    let first = move stored_runtime(false, "")?
+    append(first, "A", mut log)
+    match move try stored_runtime(false, "") {
+        .Ok(rt) => rt.release(),
+        .Err(e) => push_error(e, mut log),
+    }
+    log.push('\n')
+    let second = try stored_runtime(true, "")
+    match move second {
+        .Ok(rt) => {
+            show_log(rt, mut log)
+            append(rt, "B", mut log)
+            append(first, "C", mut log)
+            show_log(first, mut log)
+            show_log(rt, mut log)
+            rt.release()
+        },
+        .Err(e) => push_error(e, mut log),
+    }
+    first.release()
+}
+
+@derive(Copy, Eq)
+enum Scene { Claims, Crashes, Edits, Receipts }
+
+priv fn play(image: cell.Image, scene: Scene, kept: Shared<Mutex<Fault>>, mut log: Vec<u8>) needs { Host, files.Host } fails { Error } {
+    match scene {
+        .Claims => claims(mut log)?,
+        .Crashes => crashes(kept, mut log)?,
+        .Edits => edits(mut log)?,
+        .Receipts => receipts(image, mut log)?,
+    }
+}
+
+/// Plays `scene` over a fresh store.
+priv fn with_store(bug: u32, scene: Scene) -> Vec<u8> needs { realm.Linked } fails { Error } {
+    let kept = Shared.new_mutex(Fault { bug })
+    let remotes = Shared.new_mutex(Remotes {})
+    let log: Vec<u8> = []
+    let done = provide { Storing(kept), Absent } { provide { Served(remotes) } { lent { image => try play(image, scene, kept, mut log) } } }
+    remotes.release_mutex()
+    kept.release_mutex()
+    if done is .Err(e) { fail e }
+    log
+}
+
+const CLAIMED: str = "Error.NotFound\nok\nError.AlreadyExists\n\"A\"\nok\nError.OwnershipLost\nError.OwnershipLost\n\"AB\"\n"
+
+test "a claim fences the owner before it" {
+    provide { realm.Linked } {
+        std.test.assert_eq_str("log", std.text.from_utf8_lossy(with_store(0, .Claims)?), CLAIMED)
+    }
+}
+
+/// Loses the store at each call in turn. A claim then holds every acknowledged append, and at most
+/// the one that was under way beside them.
+priv fn crashes(kept: Shared<Mutex<Fault>>, mut log: Vec<u8>) needs { Host, files.Host } fails { Error } {
+    for lost in 0u32..12 {
+        kept.with_mutex { mut f => { f.store = Memory {} } }
+        let rt = move stored_runtime(false, "")?
+        kept.with_mutex { mut f => { f.left = lost } }
+        let given: Vec<u8> = []
+        append(rt, "A", mut given)
+        append(rt, "B", mut given)
+        rt.release()
+        kept.with_mutex { mut f => { f.left = std.u32.MAX } }
+        let next = move stored_runtime(true, "")?
+        let read: Vec<u8> = []
+        show_log(next, mut read)
+        next.release()
+        let told = if given == b"ok\nok\n" { 2u32 } else if given[..3] == b"ok\n" { 1 } else { 0 }
+        let found: u32 = if read == b"\"AB\"\n" { 2 } else if read == b"\"A\"\n" { 1 } else { 0 }
+        if found != told && found != told + 1 { log.push_bytes("lost ") }
+    }
+}
+
+test "a crash at any store call keeps every acknowledged append" {
+    provide { realm.Linked } {
+        assert with_store(0, .Crashes)?.is_empty()
+        // A store that commits a head without its blocks loses the files it names.
+        assert (try with_store(1, .Crashes)) is .Err(.Corrupt)
+    }
+}
+
+/// Repeats one numbered edit, before and after a claim.
+priv fn edits(mut log: Vec<u8>) needs { Host, files.Host } fails { Error } {
+    let first = move stored_runtime(false, "")?
+    append(first, "A", mut log)
+    let edit = r#"{"file":{"path":"/work/log","version":"07070707070707070707070707070707:2","startByte":0,"endByte":1,"whole":true},"oldText":"A","newText":"B","request":{"stream":"a","sequence":1}}"#
+    act(first, "edit", edit, mut log)
+    append(first, "C", mut log)
+    let second = try stored_runtime(true, "")
+    first.release()
+    let rt = move second?
+    act(rt, "edit", edit, mut log)
+    act(rt, "edit", edit.replace("\"B\"", "\"D\""), mut log)
+    act(rt, "edit", edit.replace("\"sequence\":1", "\"sequence\":3"), mut log)
+    act(rt, "edit", edit.replace("\"sequence\":1", "\"sequence\":2"), mut log)
+    act(rt, "edit", edit, mut log)
+    show_log(rt, mut log)
+    rt.release()
+}
+
+/// Runs a fetch, loses its owner before the reply, then settles it by hand.
+priv fn receipts(image: cell.Image, mut log: Vec<u8>) needs { Host, files.Host } fails { Error } {
+    let first = move stored_runtime(false, "")?
+    sent(image, first, 200, mut log)
+    sent(image, first, 200, mut log)
+    sent(image, first, 0, mut log)
+    let second = try stored_runtime(true, "")
+    sent(image, first, 200, mut log)
+    first.release()
+    let rt = move second?
+    net(rt, "uncertain", "", mut log)
+    sent(image, rt, 0, mut log)
+    rt.release()
+}
+
+priv fn net(rt: Runtime, action: str, input: str, mut log: Vec<u8>) needs { Host } {
+    let out: Vec<u8> = []
+    match try rt.net_action(action, input, mut out) {
+        .Ok(_) => log.push_bytes(out),
+        .Err(e) => push_error(e, mut log),
+    }
+    log.push('\n')
+}
+
+/// Runs one fetch under the name `n`, or `lost` when `status` is 0, whose reply never comes.
+priv fn sent(image: cell.Image, rt: Runtime, status: u32, mut log: Vec<u8>) needs { Host, files.Host } {
+    let options: str = if status == 0 { r#"{"id":"lost"}"# } else { r#"{"id":"n"}"# }
+    let source = "text(await tools.net.fetch({url:'https://ok.dev/a'}).then((r) => r.body, String))"
+    match try fetched_once(image, rt, source, options, status, mut log) {
+        .Ok(_) => {},
+        .Err(e) => push_error(e, mut log),
+    }
+    log.push('\n')
+}
+
+priv fn fetched_once(image: cell.Image, rt: Runtime, source: str, options: str, status: u32, mut log: Vec<u8>) needs { Host, files.Host } fails { Error } {
+    let s = move rt.begin(rt.root(), image, source, parse_exec(options)?)?
+    let done = try steps_of(image, mut s, status, mut log)
+    s.release()
+    if done is .Err(e) { fail e }
+}
+
+priv fn steps_of(image: cell.Image, mut s: Steps, status: u32, mut log: Vec<u8>) needs { Host, files.Host } fails { Error } {
+    for _ in 0..10 {
+        if s.step(image)? == .Done { return s.push_result(mut log)? }
+        for w in s.take_work() {
+            log.push_bytes("sent ")
+            if status == 0 { return }
+            s.settle(w.token, .Response { status, location: [], body: b"hi".to_vec() })?
+        }
+    }
+}
+
+test "a numbered edit applies once across owners" {
+    provide { realm.Linked } {
+        let log = std.text.from_utf8_lossy(with_store(0, .Edits)?)
+        let edited = r#"{"paths":["/work/log"],"status":"committed","version":"07070707070707070707070707070707:3"}"#
+        std.test.assert_eq_str("log", log, "ok\n$edited\nok\n$edited\nError.Mismatch\nError.Gap\n{\"status\":\"conflict\"}\nError.Retired\n\"BC\"\n")
+    }
+}
+
+test "a saved reply answers a rerun and a lost one stays uncertain" {
+    provide { realm.Linked } {
+        let log = std.text.from_utf8_lossy(with_store(0, .Receipts)?)
+        let short = log.replace(r#","logs":[],"stored":{}}"#, "").replace(r#"{"status":"ok","output":[{"type":"text","text":"#, "")
+        let id = "7daa6c1b05a0903b81a6c19a0722191c51dd183c7dd4eb90fc238bd723d9ebe3"
+        std.test.assert_eq_str("log", short, "sent \"hi\"}]\n\"hi\"}]\nsent \n\"Error: OwnershipLost\"}]\n[{\"id\":\"$id\",\"run\":\"lost\",\"sequence\":0,\"hop\":0,\"url\":\"https://ok.dev/a\",\"generation\":1}]\n\"Error: Uncertain\"}]\n")
+    }
+}

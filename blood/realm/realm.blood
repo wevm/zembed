@@ -1,0 +1,82 @@
+// The files a Blood program links beside its code: the stored realm image and Intl's locale files.
+//
+// A Blood constant of that size does not compile in 8 GB of memory, so `realm.c` holds the bytes
+// in the executable's read-only data and `Linked` lends them. Nothing copies them at startup, and a
+// process pays only for the pages a cell maps or a formatter reads. `image.blood` holds what
+// describes them.
+namespace realm
+
+pub extern service Linked {
+    /// Lends the stored image (`js.engine.stored_image`) of the realm to `body`.
+    fn image(body: [u8] -> ()) = "zembed_realm_image"
+    /// Lends the locale files that `LOCALES` divides, or one byte when the image has no Intl.
+    fn locales(body: [u8] -> ()) = "zembed_realm_locales"
+    /// Lends the compressed image (`js.engine.encode_stored_image`), and at `PACKED_PRELUDE` the
+    /// prelude's source (`js.lz`). A program links only the form of the image it names.
+    fn packed(body: [u8] -> ()) = "zembed_realm_packed"
+    /// Lends the unpacked image that `keep` took and returns 1, or returns 0 before it.
+    fn kept(body: [u8] -> ()) -> i32 = "zembed_realm_kept"
+    /// Keeps a copy of `bytes` until the program ends. Returns 0 without memory. Only a program of
+    /// one thread, such as a module for Wasm, may call it.
+    fn keep(bytes: [u8]) -> i32 = "zembed_realm_keep"
+}
+
+/// Where one file of `Linked.locales` lies. The tables every locale shares come first: `locale`,
+/// `zones` and `collation`.
+@derive(Copy)
+struct Place { from: u64, to: u64 }
+
+/// What `body` returns for the stored image, which it reads in place. `Linked.image` lends it to a
+/// body without a result.
+pub fn lend<T: std.Storable + ?Discard>(body: [u8] -> T from {}) -> T needs { Linked } {
+    let made: Vec<T> = []
+    Linked.image { stored => made.push(body(stored)) }
+    only(move made)
+}
+
+/// The one value of `made`, which a body that C called once pushed.
+pub fn only<T: std.Storable + ?Discard>(move made: Vec<T>) -> T {
+    assert made.len() == 1
+    let value: T = loop { if move made.try_pop() is .Some(only) { break move only } }
+    loop {
+        match move made.into_empty() {
+            .Ok(_) => { return move value },
+            .Err(rest) => { made = move rest },
+        }
+    }
+}
+
+/// A copy of the stored image, for a test that does not map it.
+pub fn copied_image() -> Vec<u8> needs { Linked } {
+    let out: Vec<u8> = []
+    Linked.image { stored => out.push_bytes(stored) }
+    out
+}
+
+const SHARED: u64 = 3
+
+fn is_english(tag: [u8]) -> bool { tag.eq("en") || tag.starts_with("en-") }
+
+fn file(all: [u8], place: Place) -> [u8] { all[place.from..place.to] }
+
+fn answer(all: [u8], files: [intl.data.Supplied], every: bool, request: [u8], room: u64) -> Option<Vec<u8>> {
+    let linked: Vec<intl.data.Supplied> = Vec.with_capacity(LOCALES.len())
+    let english: [u8] = all[0..0]
+    for i in SHARED..LOCALES.len() {
+        let bytes = file(all, LOCALES[i])
+        let tag = intl.data.tag_of(bytes)
+        if tag.eq("en") { english = bytes }
+        if every || is_english(tag) { linked.push(intl.data.Supplied { tag, bytes }) }
+    }
+    let source = intl.data.Source { english, locale_tables: file(all, LOCALES[0]), zones: file(all, LOCALES[1]), collation: file(all, LOCALES[2]), linked, files }
+    intl.reply(source, request, room)
+}
+
+/// The reply of `intl.reply` over `files` and then the locale files this program links, or none.
+/// Without `every`, only the linked files of English and its regions serve.
+pub fn format(files: [intl.data.Supplied], every: bool, request: [u8], room: u64) -> Option<Vec<u8>> needs { Linked } {
+    if !INTL { return .None }
+    let out: Option<Vec<u8>> = .None
+    Linked.locales { all => out = answer(all, files, every, request, room) }
+    out
+}

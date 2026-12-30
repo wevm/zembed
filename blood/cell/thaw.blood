@@ -42,6 +42,12 @@ pub fn Cell.snapshot(mut c: Cell, image: Image, mut out: Vec<u8>) fails { Snapsh
     c.snapshot_branch(image, mut out)?
 }
 
+/// Whether the cell belongs to a session, whose snapshots `Cell.thaw_session` reads.
+pub fn Cell.in_session(c: Cell) -> bool { c.session }
+
+/// Whether answers wait outside the heap, which no snapshot can carry.
+pub fn Cell.holds_answers(c: Cell) -> bool { !c.deferred.is_empty() }
+
 /// Writes one cell of a tree. The enclosing checkpoint must preserve every sibling, waiter and
 /// fuel loan together.
 pub fn Cell.snapshot_branch(mut c: Cell, image: Image, mut out: Vec<u8>) fails { SnapshotError } {
@@ -81,18 +87,6 @@ pub fn Cell.thaw(limits: Limits, image: Image, bytes: [u8]) -> Cell needs { Host
 pub fn Cell.thaw_session(limits: Limits, image: Image, bytes: [u8]) -> Cell needs { Host } fails { ThawError } {
     let c = thaw_as(limits, image, bytes, true)?
     c
-}
-
-/// Bounds the unspent budget a thawed cell brings by the one its limits set, both halves of it,
-/// and its slice by `slice`, where 0 sets no bound.
-pub fn Cell.clamp(mut c: Cell, slice: u64) {
-    c.vm.fuel = std.num.min(c.vm.fuel, c.fuel)
-    c.vm.fuel_overdraft = std.num.min(c.vm.fuel_overdraft, c.fuel - c.vm.fuel)
-    c.run.slice = if c.run.slice == 0 || slice == 0 {
-        std.num.max(c.run.slice, slice)
-    } else {
-        std.num.min(c.run.slice, slice)
-    }
 }
 
 /// The run state and mode the prefix of a snapshot names, or none for bytes no cell wrote.
@@ -165,6 +159,18 @@ fn thaw_as(limits: Limits, image: Image, bytes: [u8], session: bool) -> Cell nee
     c.bind()
     c.start_populating()
     c
+}
+
+/// Bounds the unspent budget a thawed cell brings by the one its limits set, both halves of it,
+/// and its slice by `slice`, where 0 sets no bound.
+pub fn Cell.clamp(mut c: Cell, slice: u64) {
+    c.vm.fuel = std.num.min(c.vm.fuel, c.fuel)
+    c.vm.fuel_overdraft = std.num.min(c.vm.fuel_overdraft, c.fuel - c.vm.fuel)
+    c.run.slice = if c.run.slice == 0 || slice == 0 {
+        std.num.max(c.run.slice, slice)
+    } else {
+        std.num.min(c.run.slice, slice)
+    }
 }
 
 /// Whether `v` is a whole number a call id can be.

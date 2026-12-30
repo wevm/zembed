@@ -1,0 +1,104 @@
+// The runtime's errors in the order of `statuses` in src/abi/contract.zon at 6818f0cd.
+namespace sdk
+
+/// Every failure of the runtime. `status` returns the number the C ABI reports.
+@derive(Copy, Eq, Show, std.EnumTag)
+pub enum Error {
+    Denied
+    Failed
+    Limited
+    Canceled
+    Limit
+    Closed
+    InvalidJson
+    Unsupported
+    NotPaused
+    UnknownCall
+    Unanswered
+    Diverged
+    SessionUnavailable
+    InvalidImage
+    InvalidSnapshot
+    StaleSnapshot
+    CapabilityDenied
+    OutOfMemory
+    InvalidPath
+    NotFound
+    Exists
+    NotDirectory
+    IsDirectory
+    NotEmpty
+    Syntax
+    /// A failure the contract does not name, such as a typed input of the wrong shape.
+    Other
+    InvalidRange
+    InvalidText
+    Loop
+    Storage
+    AlreadyExists
+    Corrupt
+    Uncertain
+    Gap
+    Mismatch
+    OwnershipLost
+    Retired
+    TimerLimit
+    ReportLimit
+    InvalidReport
+    Busy
+    CrossDevice
+    Pending
+    Conflict
+    Fenced
+    Unavailable
+    Invalid
+    IncompatibleFormat
+    IncompatibleSpecVersion
+    IncompatibleFingerprint
+    InvalidLocale
+    InvalidPolicy
+    InvalidLimit
+}
+
+pub fn Error.status(e: Error) -> i32 { e.tag().to_i32() + 1 }
+
+/// The status of a cell call's error. A cell names each limit it refuses `InvalidLimit`, so no
+/// host reads a cell's `Limit` apart from a runtime's.
+pub fn Error.cell_status(e: Error) -> i32 { if e == .Limit { Error.InvalidLimit.status() } else { e.status() } }
+
+fn file_error(e: files.Error) -> Error {
+    match e {
+        .OutOfMemory => .OutOfMemory,
+        .Limit => .Limit,
+        .InvalidText => .InvalidText,
+        .InvalidRange => .InvalidRange,
+        .Storage => .Storage,
+        .Denied => .Denied,
+        .InvalidPath => .InvalidPath,
+        .NotFound => .NotFound,
+        .Unsupported => .Unsupported,
+        .NotDirectory => .NotDirectory,
+        .IsDirectory => .IsDirectory,
+        .NotEmpty => .NotEmpty,
+        .Exists => .Exists,
+        .Loop => .Loop,
+        .CrossDevice => .CrossDevice,
+        .Busy => .Busy,
+        .Pending => .Pending,
+        .AlreadyExists => .AlreadyExists,
+        .Corrupt => .Corrupt,
+        .Gap => .Gap,
+        .Mismatch => .Mismatch,
+        .OwnershipLost => .OwnershipLost,
+        .Retired => .Retired,
+        .Uncertain => .Uncertain,
+    }
+}
+
+fn cell_error(e: cell.Error) -> Error {
+    match e {
+        .OutOfMemory => .OutOfMemory,
+        .UnknownCall => .UnknownCall,
+        .NotPaused => .NotPaused,
+    }
+}

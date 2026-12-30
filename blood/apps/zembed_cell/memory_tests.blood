@@ -53,7 +53,7 @@ priv layer Memory(mode: Mode): cell.Host needs { pages.Sys } {
 
 /// Runs that use little, reach deep frames and handlers, fail there, grow the heap past the first
 /// commit, and collect with much and with nothing alive.
-priv const SOURCES: [str; 10] = [
+priv const SOURCES: [str; 13] = [
     "return 1 + 1",
     "const f = n => n ? 1 + f(n - 1) : 0\nreturn f(3000)",
     "const f = () => f() + 1\ntry { f() } catch (e) { return e.message }",
@@ -64,6 +64,9 @@ priv const SOURCES: [str; 10] = [
     "const a = []\nfor (let i = 0; i < 30000; i++) a.push([i])\nconst r = await tools.echo(a.length)\nreturn [r, a[29999][0]]",
     "const b = new Uint8Array(2 << 20).fill(7)\nlet n = 0\nfor (let i = 0; i < b.length; i += 64) n += b[i]\nreturn n",
     "const all = []\nfor (let i = 1; i < 30; i++) all.push(new Uint8Array(100000).fill(i))\nlet n = 0\nfor (const b of all) for (let i = 0; i < b.length; i += 8) n += b[i]\nreturn n",
+    "const s = 'ab'.repeat(200000), t = s.toUpperCase(), u = (s + t).split('A')\nreturn [u.length, (t + s).length, u.join('--').length]",
+    "const m = new Map()\nlet n = 0\nfor (let i = 0; i < 90000; i++) { m.set(i, { i, s: 'k' + i }); if (i >= 50) m.delete(i - 50) }\nfor (const v of m.values()) n += v.i\nreturn [m.size, n]",
+    "const f = (n, a) => { for (let i = 0; i < 30000; i++) a.push({ n, i }); return a }\nlet n = 0\nfor (const k of [1, 2, 3]) n += f(k, []).length\nreturn n",
 ]
 
 /// Appends what a host sees of `c`, and with `heap` every byte the cell holds.
@@ -116,60 +119,66 @@ priv fn seen_in(mode: Mode, image: cell.Image, order: [u64]) -> Vec<u8> needs { 
     provide { Memory(mode) } { life(image, order, false)? }
 }
 
+priv fn image_of(stored: [u8]) -> cell.Image { cell.Image { stored, linked: stored, engine: realm.ENGINE, prelude: realm.PRELUDE } }
+
+priv fn services_change_nothing(image: cell.Image, order: [u64]) needs { pages.Sys } fails { cell.Error } {
+    let plain = life_in(.Plain, image, order)?
+    assert life_in(.Paged, image, order)? == plain
+    assert life_in(.Junk, image, order)? == plain
+    assert seen_in(.Grows, image, order)? == seen_in(.Plain, image, order)?
+}
+
 test "memory services change no byte of a cell's life" (seed: u64, mut t: std.Tape) {
-    let linked: view realm.Aligned = realm.IMAGE
-    let image = cell.Image { stored: linked.bytes, linked: linked.bytes, engine: realm.ENGINE, prelude: realm.PRELUDE }
-    provide { pages.Sys } {
-        let order: Vec<u64> = [t.pick(10), t.pick(10), t.pick(10), t.pick(10)]
-        let plain = life_in(.Plain, image, order)?
-        assert life_in(.Paged, image, order)? == plain
-        assert life_in(.Junk, image, order)? == plain
-        assert seen_in(.Grows, image, order)? == seen_in(.Plain, image, order)?
-    }
+    let order: Vec<u64> = [t.pick(13), t.pick(13), t.pick(13), t.pick(13)]
+    let ran: Result<(), cell.Error> = .Ok(())
+    provide { pages.Sys, realm.Linked } { realm.Linked.image { stored => ran = try services_change_nothing(image_of(stored), order) } }
+    ran?
+}
+
+priv fn wrong_services_show(image: cell.Image) needs { pages.Sys } fails { cell.Error } {
+    let order: [u64; 14] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 0]
+    let plain = life_in(.Plain, image, order)?
+    assert life_in(.Paged, image, order)? == plain
+    assert life_in(.Junk, image, order)? == plain
+    assert seen_in(.Grows, image, order)? == seen_in(.Plain, image, order)?
+    assert life_in(.MapWrong, image, [0])? != life_in(.Plain, image, [0])?
+    assert life_in(.CommitClears, image, [9])? != life_in(.Plain, image, [9])?
 }
 
 test "every source runs alike, and a wrong service shows" {
-    let linked: view realm.Aligned = realm.IMAGE
-    let image = cell.Image { stored: linked.bytes, linked: linked.bytes, engine: realm.ENGINE, prelude: realm.PRELUDE }
-    provide { pages.Sys } {
-        let order: [u64; 11] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0]
-        let plain = life_in(.Plain, image, order)?
-        assert life_in(.Paged, image, order)? == plain
-        assert life_in(.Junk, image, order)? == plain
-        assert seen_in(.Grows, image, order)? == seen_in(.Plain, image, order)?
-        assert life_in(.MapWrong, image, [0])? != life_in(.Plain, image, [0])?
-        assert life_in(.CommitClears, image, [9])? != life_in(.Plain, image, [9])?
+    let ran: Result<(), cell.Error> = .Ok(())
+    provide { pages.Sys, realm.Linked } { realm.Linked.image { stored => ran = try wrong_services_show(image_of(stored)) } }
+    ran?
+}
+
+priv fn commits_stay_near_top(image: cell.Image) needs { pages.Sys } fails { cell.Error } {
+    provide { Memory(.Paged) } {
+        let small = cell.Cell.open(cell.Limits {}, image)?
+        let first = small.vm.populated
+        assert first >= small.vm.pinned + 1_048_576
+        let _ = small.start(image, cell.EMPTY_CONTEXT, SOURCES[0])
+        assert small.vm.populated == first
+        let large = cell.Cell.open(cell.Limits {}, image)?
+        let _ = large.start(image, cell.EMPTY_CONTEXT, SOURCES[4])
+        assert large.vm.populated > first
+        let most = std.num.max(large.vm.heap.top - large.vm.pinned, large.vm.collect_after)
+        assert large.vm.populated - large.vm.pinned <= most + most / 32 + 131_072 + 65_536
+    }
+    provide { Memory(.Plain) } {
+        let c = cell.Cell.open(cell.Limits {}, image)?
+        let _ = c.start(image, cell.EMPTY_CONTEXT, SOURCES[4])
+        assert c.vm.populated == 0
     }
 }
 
 test "a heap commits its pages in steps that stay near its top" {
-    let linked: view realm.Aligned = realm.IMAGE
-    let image = cell.Image { stored: linked.bytes, linked: linked.bytes, engine: realm.ENGINE, prelude: realm.PRELUDE }
-    provide { pages.Sys } {
-        provide { Memory(.Paged) } {
-            let small = cell.Cell.open(cell.Limits {}, image)?
-            let first = small.vm.populated
-            assert first >= small.vm.pinned + 1_048_576
-            let _ = small.start(image, cell.EMPTY_CONTEXT, SOURCES[0])
-            assert small.vm.populated == first
-            let large = cell.Cell.open(cell.Limits {}, image)?
-            let _ = large.start(image, cell.EMPTY_CONTEXT, SOURCES[4])
-            assert large.vm.populated > first
-            let most = std.num.max(large.vm.heap.top - large.vm.pinned, large.vm.collect_after)
-            assert large.vm.populated - large.vm.pinned <= most + most / 32 + 131_072 + 65_536
-        }
-        provide { Memory(.Plain) } {
-            let c = cell.Cell.open(cell.Limits {}, image)?
-            let _ = c.start(image, cell.EMPTY_CONTEXT, SOURCES[4])
-            assert c.vm.populated == 0
-        }
-    }
+    let ran: Result<(), cell.Error> = .Ok(())
+    provide { pages.Sys, realm.Linked } { realm.Linked.image { stored => ran = try commits_stay_near_top(image_of(stored)) } }
+    ran?
 }
 
-test "a growing heap holds no more than its cell needs" {
-    let linked: view realm.Aligned = realm.IMAGE
-    let image = cell.Image { stored: linked.bytes, linked: linked.bytes, engine: realm.ENGINE, prelude: realm.PRELUDE }
-    provide { pages.Sys } { provide { Memory(.Grows) } {
+priv fn grows_as_needed(image: cell.Image) needs { pages.Sys } fails { cell.Error } {
+    provide { Memory(.Grows) } {
         let small = cell.Cell.open(cell.Limits {}, image)?
         let first = small.vm.heap.bytes.len()
         assert first < 4 << 20 && first % 65_536 == 0
@@ -183,10 +192,19 @@ test "a growing heap holds no more than its cell needs" {
         let full = cell.Cell.open(cell.Limits { memory_bytes: 5 << 20 }, image)?
         assert full.start(image, cell.EMPTY_CONTEXT, "const a = []; for (;;) a.push([1, 2, 3])") == .Failed
         assert full.limit == .Memory && full.vm.heap.bytes.len() == 5 << 20
-    } }
+    }
+}
+
+test "a growing heap holds no more than its cell needs" {
+    let ran: Result<(), cell.Error> = .Ok(())
+    provide { pages.Sys, realm.Linked } { realm.Linked.image { stored => ran = try grows_as_needed(image_of(stored)) } }
+    ran?
 }
 
 test "the compressed realm unpacks to the stored one" {
-    let linked: view realm.Aligned = realm.IMAGE
-    assert cell.unpack_image(realm.PACKED, realm.PACKED_PRELUDE, realm.PRELUDE) == linked.bytes
+    let made: Vec<u8> = []
+    provide { realm.Linked } {
+        realm.Linked.packed { packed => made = cell.unpack_image(packed, realm.PACKED_PRELUDE, realm.PRELUDE) }
+        assert made == realm.copied_image()
+    }
 }

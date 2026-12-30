@@ -91,3 +91,24 @@ test "an integer prints as its digits, alone and after a string" {
         prints(t.int_span(-(1 << 53), 1 << 53) >> t.pick(53).to_i64(), t.pick(40), t.bool())
     }
 }
+
+/// Whether cells on memory that holds other bytes come back as the allocator promises: `alloc` zeroes
+/// all of the payload, `alloc_unset` only its padding, and neither writes past the cell.
+priv fn allocates_clean(payload: u32) -> bool {
+    let h = js.Heap.new(256 << 10, 0)
+    for i in 16u64..1024 { h.bytes[i] = 0xAA }
+    let .Ok(at) = try h.alloc(.String, payload) else { return false }
+    let end = h.top
+    if end != at + (payload + 31) / 16 * 16 || h.cell_size(at) != end - at { return false }
+    for i in at + 8..end { if h.bytes[i.to_u64()] != 0 { return false } }
+    if h.bytes[end.to_u64()] != 0xAA { return false }
+    let .Ok(next) = try h.alloc_unset(.String, payload) else { return false }
+    if next != end || h.top - next != end - at || h.cell_size(next) != end - at { return false }
+    for i in next + 16 + payload..h.top { if h.bytes[i.to_u64()] != 0 { return false } }
+    for i in next + 8..next + 16 { if h.bytes[i.to_u64()] != 0 { return false } }
+    h.bytes[h.top.to_u64()] == 0xAA
+}
+
+test "a new cell shows nothing of what its memory held" {
+    for payload in 0u32..300 { assert allocates_clean(payload) }
+}

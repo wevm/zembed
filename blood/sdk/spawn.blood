@@ -1,0 +1,313 @@
+// Ports `CellContext.create`, `JavaScript.spawn` and `restoreWith` of src/sdk/root.zig at
+// 6818f0cd: the cells a host drives itself.
+namespace sdk
+
+/// The prelude's initializer reads this JSON once. Handles travel as base64 strings.
+fn write_init(names: Vec<Vec<u8>>, sync: Vec<Vec<u8>>, storage: u32, options: Spawn, split: bool, mut out: Vec<u8>) {
+    out.push_bytes("{\"ordered\":true,\"room\":")
+    sdk.json.push_u64(mut out, storage.to_u64())
+    // A first turn sets its stored values after the setup, so the setup a recycled cell keeps
+    // stays valid while the store changes. A session reads them in its setup.
+    out.push_bytes(",\"stored\":")
+    push_stored(if split { [] } else { options.stored.clone() }, mut out)
+    out.push_bytes(",\"all_tools\":")
+    out.push_bytes(options.all_tools)
+    out.push_bytes(",\"grants\":")
+    push_names(mut out, names)
+    // Granted synchronous tools answer through the host bridge.
+    out.push_bytes(",\"sync\":")
+    push_names(mut out, sync)
+    if options.context is .Some(attached) {
+        out.push_bytes(",\"context\":")
+        out.push_bytes(attached)
+    }
+    if !options.handles.is_empty() {
+        out.push_bytes(",\"bytes\":{")
+        for i in 0..options.handles.len() {
+            if i != 0 { out.push(',') }
+            sdk.json.push_text(mut out, options.handles[i].name)
+            out.push_bytes(":\"")
+            sdk.json.push_base64(mut out, options.handles[i].data)
+            out.push('"')
+        }
+        out.push('}')
+    }
+    out.push('}')
+}
+
+fn push_stored(stored: Vec<Stored>, mut out: Vec<u8>) {
+    out.push('[')
+    for i in 0..stored.len() {
+        if i != 0 { out.push(',') }
+        out.push_bytes("{\"key\":")
+        sdk.json.push_text(mut out, stored[i].key)
+        out.push_bytes(",\"value\":")
+        sdk.json.push_text(mut out, stored[i].value)
+        out.push('}')
+    }
+    out.push(']')
+}
+
+/// Fresh runs, manual cells and sessions share these bounds.
+fn validate_inputs(context: Option<Vec<u8>>, handles: Vec<Handle>) fails { Error } {
+    if context is .Some(attached) {
+        if attached.len() > MAX_CONTEXT { fail .Limit }
+        if !sdk.json.valid(attached) { fail .InvalidJson }
+    }
+    if handles.len() > MAX_HANDLES { fail .Limit }
+    let total: u64 = 0
+    for h in handles { total += h.name.len() + h.data.len() }
+    if total > MAX_HANDLE_BYTES { fail .Limit }
+    for i in 0..handles.len() {
+        if !std.bytes.is_valid_utf8(handles[i].name) { fail .InvalidJson }
+        for j in 0..i { if handles[j].name == handles[i].name { fail .InvalidJson } }
+    }
+}
+
+/// A run's name: 1 to 255 bytes of text without control characters. A caller's holds no `/`,
+/// which separates the numbers of an operation id. Otherwise run `turn/2` and the second call of
+/// run `turn` would issue the same ids.
+fn valid_run(id: [u8]) -> bool { valid_name_text(id) && !has_byte(id, '/') }
+
+fn valid_name_text(id: [u8]) -> bool {
+    if id.is_empty() || id.len() > 255 || !std.bytes.is_valid_utf8(id) { return false }
+    for i in 0..id.len() {
+        if id[i] < 0x20 || id[i] == 0x7F { return false }
+        // U+0080 to U+009F are 0xC2 and a byte below 0xA0.
+        if id[i] == 0xC2 && id[i + 1] < 0xA0 { return false }
+    }
+    true
+}
+
+/// A caller's name for the run, or 16 random hex digits, which keep two runs' ids apart.
+fn run_name(id: Option<Vec<u8>>) -> Vec<u8> needs { Host } fails { Error } {
+    if id is .Some(text) {
+        if !valid_run(text) { fail .Unsupported }
+        return text.clone()
+    }
+    let out: Vec<u8> = []
+    for b in Host.entropy(8) { out.push_hex(b.to_u64(), 2, .Lower) }
+    out
+}
+
+/// What a cell's setup reads of the runtime.
+struct Granted { names: Vec<Vec<u8>>, sync: Vec<Vec<u8>>, storage: Option<u32>, limits: Limits, typescript: bool }
+
+/// Fails unless the runtime runs JavaScript for the policy, and returns what the policy grants.
+fn Runtime.granted(rt: Runtime, policy: u64) -> Granted fails { Error } {
+    if rt.is_closed() { fail .Closed }
+    let has_js = rt.setup.with { s => s.has_js }
+    if !has_js { fail .CapabilityDenied }
+    let limits = rt.setup.with { s => s.script.limits }
+    if limits.max_checks == .Some(0) { fail .Limit }
+    let (names, tools) = move rt.core.with_mutex { mut c =>
+        let p: view Policy = c.policies[slot_of(policy)]
+        (p.tool_names(), p.grants.tools.clone())
+    }
+    let sync = rt.setup.with { s => sync_tools(s, tools) }
+    let (storage, typescript) = rt.setup.with { s => (s.script.storage_bytes, s.typescript) }
+    Granted { names: move names, sync: move sync, storage, limits, typescript }
+}
+
+fn sync_tools(s: Setup, tools: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    for t in s.tools { if t.sync && contains(tools, t.name) { out.push(t.name.clone()) } }
+    out
+}
+
+/// The sources that replace the system's for every cell, if any.
+fn Runtime.sources(rt: Runtime) -> Option<cell.Sources> {
+    rt.setup.with { s =>
+        if s.clock || s.random {
+            .Some(cell.Sources { context: RUNTIME_SOURCES, wall: s.clock, monotonic: s.clock, number: s.random })
+        } else {
+            .None
+        }
+    }
+}
+
+/// Wraps an engine cell, which reads the runtime's sources and, when it repeats, the tape.
+fn Runtime.wrap(rt: Runtime, policy: u64, move raw: cell.Cell, move bridge: Bridge) -> Cell needs { Host, files.Host } {
+    let c = Cell {
+        rt: rt.share(),
+        bridge: Shared.new_mutex(move bridge),
+        raw: [move raw],
+        policy,
+    }
+    let sources = rt.sources()
+    provide { Engine(c.rt, c.bridge) } { c.raw[0].set_sources(sources) }
+    if c.raw[0].vm.deterministic { c.record([]) }
+    // A custom image can load modules, but it has no binding to take the adapter.
+    let bound = provide { Engine(c.rt, c.bridge) } { c.raw[0].bindable() }
+    if bound { c.raw[0].set_host(.Some(0)) }
+    c
+}
+
+/// Records the cell's answers from now on, after those of `replay`.
+fn Cell.record(mut c: Cell, move replay: Vec<Answered>) {
+    assert !c.records
+    c.bridge.with_mutex { mut b =>
+        b.tape = Tape { replay: move replay }
+        b.records = true
+    }
+    c.records = true
+    c.raw[0].set_clock(.Some(TAPE_SOURCE))
+}
+
+/// Checks a cell's options, and returns what its setup reads and its limits.
+fn Runtime.prepare(rt: Runtime, granted: Granted, options: Spawn, split: bool) -> (Vec<u8>, cell.Limits) fails { Error } {
+    let room = options.storage_bytes ?? granted.storage ?? 1048576
+    let storage = std.num.min(room, granted.storage ?? room)
+    let limits = granted.limits.effective(options.limits)?
+    for entry in options.stored {
+        if !std.bytes.is_valid_utf8(entry.key) { fail .InvalidJson }
+        if !sdk.json.valid(entry.value) { fail .InvalidJson }
+    }
+    if !sdk.json.valid(options.all_tools) { fail .InvalidJson }
+    validate_inputs(options.context, options.handles)?
+    let context: Vec<u8> = []
+    write_init(granted.names, granted.sync, storage, options, split, mut context)
+    (move context, limits)
+}
+
+/// Starts `source` as a cell of the view `policy`, which the caller drives. `previous` is the
+/// engine of a cell that ended, whose memory the new cell takes when the limits agree.
+pub fn Runtime.spawn(rt: Runtime, policy: u64, image: cell.Image, source: [u8], move options: Spawn, move previous: Option<cell.Cell>) -> Cell needs { Host, files.Host } fails { Error } {
+    rt.check_owner(.None)?
+    if !options.answers.is_empty() {
+        if options.deterministic is .None { fail .Limit }
+        // A replay must issue the recorded run's operation ids, so it repeats the run's name.
+        if options.id is .None { fail .Diverged }
+    }
+    // A synchronous answer's value reaches the guest as it is, so it must be JSON.
+    for a in options.answers { if a.sync && !sdk.json.valid(a.value) { fail .InvalidJson } }
+    let granted = rt.granted(policy)?
+    let (context, limits) = rt.prepare(granted, options, true)?
+    let raw = move rt.open_raw(policy, limits, image, move previous)?
+    let bridge = Bridge { policy, manual: true }
+    let c = rt.wrap(policy, move raw, move bridge)
+    c.manual = true
+    c.manual_timers = options.manual_timers
+    match try c.first_step(image, source, move options, context, granted.typescript) {
+        .Ok(_) => move c,
+        .Err(e) => {
+            c.release()
+            fail e
+        },
+    }
+}
+
+/// An engine cell under `limits`, in the memory of `previous` when it fits.
+fn Runtime.open_raw(rt: Runtime, policy: u64, limits: cell.Limits, image: cell.Image, move previous: Option<cell.Cell>) -> cell.Cell needs { Host, files.Host } fails { Error } {
+    let bridge = Shared.new_mutex(Bridge { policy })
+    let made: Result<cell.Cell, cell.Error> = provide { Engine(rt, bridge) } { try opened(limits, image, move previous) }
+    bridge.release_mutex()
+    match move made {
+        .Ok(raw) => move raw,
+        .Err(e) => { fail cell_error(e) },
+    }
+}
+
+fn opened(limits: cell.Limits, image: cell.Image, move previous: Option<cell.Cell>) -> cell.Cell needs { cell.Host } fails { cell.Error } {
+    if move previous is .Some(old) {
+        let raw = move old
+        if raw.reusable(limits, image) {
+            // An engine cell that ended belongs to no tree.
+            let none = cell.budget.Trees.new()
+            if (try raw.recycle(mut none, image)) is .Ok(_) { return move raw }
+        }
+    }
+    cell.Cell.open(limits, image)?
+}
+
+fn Cell.first_step(mut c: Cell, image: cell.Image, source: [u8], move options: Spawn, context: [u8], typescript: bool) needs { Host, files.Host } fails { Error } {
+    if options.deterministic is .Some(d) {
+        if d.seed == 0 || !d.started_at.is_finite() || d.started_at < 0.0 { fail .Limit }
+        provide { Engine(c.rt, c.bridge) } { c.raw[0].set_deterministic(d.seed, d.started_at) }
+        // The tape replays before the first step, which can make synchronous calls.
+        c.record(std.mem.replace(mut options.answers, []))
+    }
+    c.run_id = run_name(options.id)?
+    let name = c.run_id.clone()
+    c.bridge.with_mutex { mut b => { b.run_id = move name } }
+    if !options.stored.is_empty() {
+        let text: Vec<u8> = []
+        push_stored(options.stored, mut text)
+        c.raw[0].stored = move text
+    }
+    let language: cell.Language = if options.typescript ?? typescript { .Ts } else { .Js }
+    let done = provide { Engine(c.rt, c.bridge) } {
+        let state = c.raw[0].start_with_language(image, context, source, language)
+        try c.update(state)
+    }
+    c.raw[0].stored = []
+    if done is .Err(e) { fail e }
+    if c.records { c.replay()? }
+}
+
+/// Settles the recorded answers. Each must settle the call the run makes at that point, or the
+/// run diverged. The guest's synchronous calls take theirs from the tape during the steps.
+fn Cell.replay(mut c: Cell) needs { Host, files.Host } fails { Error } {
+    let given = c.bridge.with_mutex { mut b => b.tape.replay.len() }
+    if given == 0 { return }
+    if c.diverged() { fail .Diverged }
+    while c.replaying() {
+        // A slice can read the clock or call a synchronous tool, which moves the cursor.
+        if c.current.status == .Paused {
+            c.proceed()?
+            if c.diverged() { fail .Diverged }
+            continue
+        }
+        let answer = c.bridge.with_mutex { mut b => b.tape.replay[b.tape.cursor].clone() }
+        if answer.sync && answer.call.tool == b"js.leaf" {
+            c.replay_leaf(move answer)?
+            continue
+        }
+        // A synchronous answer or a clock run at the cursor while the run waits is a call or a
+        // read the run never made.
+        if answer.sync || !answer.clock.is_empty() { fail .Diverged }
+        if c.current.status != .Waiting { fail .Diverged }
+        let .Some(at) = c.find(answer.call.id) else { fail .Diverged }
+        if !same_call(c.calls[at], answer.call)? { fail .Diverged }
+        c.bridge.with_mutex { mut b => { b.tape.cursor += 1 } }
+        match answer.message {
+            .Some(message) => { c.reject(answer.call.id, message, answer.now)? },
+            .None => { c.resolve(answer.call.id, answer.value, answer.now)? },
+        }
+        if c.diverged() { fail .Diverged }
+    }
+    // As after a thaw, the stop reports the pending list and the values the cell holds, not the
+    // replayed effects. A store after the last answer is among the held values.
+    c.current.events = []
+    if c.current.status == .Waiting {
+        let held = provide { Engine(c.rt, c.bridge) } { try c.waiting_report() }
+        match move held {
+            .Ok(report) => { for entry in report.stores { c.current.events.push(.Store(entry.clone())) } },
+            .Err(e) => { fail e },
+        }
+    }
+    c.bridge.with_mutex { mut b => { b.tape.replay = [] } }
+}
+
+/// Reserves the number a nested run's leaf took between its siblings' answers. A nested run that
+/// ended replays as one `js.exec` result, and without that result only a checkpoint resumes it.
+fn Cell.replay_leaf(mut c: Cell, move answer: Answered) fails { Error } {
+    let id = sdk.json.read_unsigned(answer.call.input) ?? { fail .Diverged }
+    if id > std.u32.MAX.to_u64() || answer.call.id != 0 { fail .Diverged }
+    let .Some(at) = c.find(id.to_u32()) else { fail .Diverged }
+    if c.calls[at].tool != b"js.exec" { fail .Diverged }
+    let ends = c.bridge.with_mutex { mut b => {
+        for i in b.tape.cursor + 1..b.tape.replay.len() { if b.tape.replay[i].call.id == id.to_u32() && !b.tape.replay[i].sync { return true } }
+        false
+    } }
+    if !ends { fail .Diverged }
+    let _ = c.new_leaf() catch { _ => { fail .Diverged } }
+    c.bridge.with_mutex { mut b => {
+        b.tape.keep(move answer)
+        b.tape.cursor += 1
+    } }
+}
+
+fn Cell.replaying(c: Cell) -> bool { c.bridge.with_mutex { mut b => b.tape.replaying() } }
+
+fn Cell.diverged(c: Cell) -> bool { c.bridge.with_mutex { mut b => b.tape.diverged } }

@@ -1,0 +1,6 @@
+/// The shell the runtime runs `sh` scripts with. This build has none: every script is refused.
+Package {
+    name: "shell"
+    caps: []
+    deps: [Dep { name: "files" }]
+}

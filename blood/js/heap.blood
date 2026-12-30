@@ -303,6 +303,53 @@ pub fn Heap.expand(mut h: Heap, want: u64) -> bool {
 /// A new cell of `kind` with `payload` bytes after its header, zeroed.
 @inline
 pub fn Heap.alloc(mut h: Heap, kind: Kind, payload: u32) -> u32 fails { Error } {
+    let at = h.claim(payload)?
+    let end = h.top.to_u64()
+    if payload <= 112 {
+        clear(mut h.bytes, at.to_u64(), end)
+    } else {
+        std.slice.fill(mut h.bytes.items.slice_mut(at.to_u64(), end), 0)
+    }
+    std.bytes.store_u32_le_slice(mut h.bytes, at.to_u64(), kind.byte().to_u32())
+    std.bytes.store_u32_le_slice(mut h.bytes, at.to_u64() + 4, h.top - at)
+    at
+}
+
+/// `alloc` for a caller that writes the whole payload at once. Only the header and the padding are
+/// set.
+@inline
+pub fn Heap.alloc_unset(mut h: Heap, kind: Kind, payload: u32) -> u32 fails { Error } {
+    let at = h.claim(payload)?
+    let zero = std.simd.u8x16.splat(0)
+    std.simd.u8x16.store_slice(zero, mut h.bytes, h.top.to_u64() - 16)
+    std.simd.u8x16.store_slice(zero, mut h.bytes, at.to_u64())
+    std.bytes.store_u32_le_slice(mut h.bytes, at.to_u64(), kind.byte().to_u32())
+    std.bytes.store_u32_le_slice(mut h.bytes, at.to_u64() + 4, h.top - at)
+    at
+}
+
+/// Zeroes the cell `b[from..end]` of at most 128 bytes. Two or four stores that overlap cover it for
+/// less than a call of `memset` costs.
+@inline(always)
+priv fn clear(mut b: [u8], from: u64, end: u64) {
+    let size = end - from
+    assert size >= 16
+    if size == 16 {
+        std.simd.u8x16.store_slice(std.simd.u8x16.splat(0), mut b, from)
+        return
+    }
+    let zero = std.simd.u8x32.splat(0)
+    std.simd.u8x32.store_slice(zero, mut b, from)
+    std.simd.u8x32.store_slice(zero, mut b, end - 32)
+    if size > 64 {
+        std.simd.u8x32.store_slice(zero, mut b, from + 32)
+        std.simd.u8x32.store_slice(zero, mut b, end - 64)
+    }
+}
+
+/// Room at the heap's top for a cell with `payload` bytes after its header.
+@inline(always)
+priv fn Heap.claim(mut h: Heap, payload: u32) -> u32 fails { Error } {
     let size = (payload.to_u64() + 31) & 0xFFFF_FFFF_FFFF_FFF0
     let at = h.top
     let end = at.to_u64() + size
@@ -312,8 +359,6 @@ pub fn Heap.alloc(mut h: Heap, kind: Kind, payload: u32) -> u32 fails { Error } 
     }
     if h.inject != 0 && h.injected() { fail .NeedGc }
     h.top = end.to_u32()
-    std.slice.fill(mut h.bytes.items.slice_mut(at.to_u64(), end), 0)
-    std.bytes.store_u64_le_slice(mut h.bytes, at.to_u64(), kind.byte().to_u64() | (size << 32))
     at
 }
 
@@ -724,7 +769,9 @@ pub fn Heap.raw_cell(mut h: Heap, kind: u8, bytes: u32) -> u32 fails { Error } {
 /// A raw cell of `count` values. The caller fills every slot before it returns.
 @inline(always)
 pub fn Heap.value_buffer(mut h: Heap, count: u32) -> u32 fails { Error } {
-    h.raw_cell(RAW_VALUES, count * 8)?
+    let at = h.alloc_unset(.Raw, count * 8)?
+    h.bytes[at.to_u64() + 1] = RAW_VALUES
+    at
 }
 
 /// Writes a whole header over `at`.

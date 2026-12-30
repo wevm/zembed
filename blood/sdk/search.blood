@@ -1,0 +1,341 @@
+// Ports src/sdk/search.zig at 6818f0cd: the guest's `search`, which ranks a runtime's custom
+// tool actions for a query.
+//
+// Ranking is field-weighted BM25 with k1 1.2 and b 0.75 over the action's name (weight 3), its
+// tool's name (2), its description (1) and its input's property names (0.3). A query word of four
+// or more letters also matches longer words it starts with, at 0.3 of the weight, and each action
+// counts a query word once, through its best match. A score grows by half over the words in the
+// action's name, so a short name wins a tie.
+//
+// Words split at non-alphanumerics and at a lowercase letter or digit before a capital, and a
+// camel-case run also counts whole. They lose plural endings.
+namespace sdk.search
+
+const MAX_LIMIT: u32 = 50
+const MAX_QUERY: u64 = 1024
+const NONE: u32 = sdk.json.NONE_INDEX
+const WEIGHTS: [f64; 4] = [3.0, 2.0, 1.0, 0.3]
+
+/// The input is no request.
+@derive(Copy, Eq, Show)
+pub struct InvalidInput {}
+
+struct Request { query: Vec<u8> = [], namespace_: Option<Vec<u8>> = .None, limit: u32 = 10, offset: u32 = 0 }
+
+/// One action the run may call: its tool and its place there.
+@derive(Copy)
+struct Entry { tool: u64, action: u64 }
+
+/// A whole number from 0 to 2^32 - 1, written without a fraction.
+fn whole(d: sdk.json.Doc, n: u32) -> u32 fails { InvalidInput } {
+    let .Some(v) = sdk.json.read_unsigned(d.string_of(n)) else { fail InvalidInput {} }
+    if v > 4294967295 { fail InvalidInput {} }
+    v.to_u32()
+}
+
+fn is_number(k: sdk.json.Kind) -> bool { k == .Integer || k == .Float || k == .Number }
+
+/// The request in a guest's input: a query string, null for none, or an object.
+fn parse_request(input: [u8]) -> Request fails { InvalidInput } {
+    let .Some(d) = sdk.declarations.parse(input) else { fail InvalidInput {} }
+    let out = Request {}
+    match d.kind(0) {
+        .Null => {},
+        .String => { out.query = d.string_of(0).to_vec() },
+        .Object => {
+            let m = d.first(0)
+            while m != NONE {
+                let key = d.key(m)
+                if key == b"query" && d.kind(m) == .String { out.query = d.string_of(m).to_vec() } else if key == b"namespace" && d.kind(m) == .String { out.namespace_ = .Some(d.string_of(m).to_vec()) } else if key == b"limit" && is_number(d.kind(m)) {
+                    out.limit = whole(d, m)?
+                    if out.limit < 1 || out.limit > MAX_LIMIT { fail InvalidInput {} }
+                } else if key == b"offset" && is_number(d.kind(m)) { out.offset = whole(d, m)? } else { fail InvalidInput {} }
+                m = d.next(0, m)
+            }
+        },
+        _ => { fail InvalidInput {} },
+    }
+    if out.query.len() > MAX_QUERY { fail InvalidInput {} }
+    out
+}
+
+/// The page of the actions of `tools` that `names` grants, as JSON.
+pub fn answer(tools: Vec<sdk.Tool>, names: Vec<Vec<u8>>, input: [u8]) -> Vec<u8> fails { InvalidInput } {
+    let request = parse_request(input)?
+    let entries: Vec<Entry> = []
+    for t in 0..tools.len() {
+        if !sdk.contains(names, tools[t].name) { continue }
+        for a in 0..tools[t].actions.len() { entries.push(Entry { tool: t, action: a }) }
+    }
+    let scope: Option<Vec<u8>> = match request.namespace_ {
+        .Some(name) => .Some(bare(name).to_vec()),
+        .None => .None,
+    }
+    let query = bare(trim_query(request.query))
+    for e in entries { if path_is(tools, e, query) && in_scope(tools, e, scope) { return write(tools, [e], 0, 1) } }
+    let terms = words(query)
+    let ordered = if terms.is_empty() { by_path(tools, entries) } else { rank(tools, entries, terms) }
+    let scoped: Vec<Entry> = []
+    for e in ordered { if in_scope(tools, e, scope) { scoped.push(e) } }
+    let total = scoped.len()
+    let start = std.num.min(request.offset.to_u64(), total)
+    let end = std.num.min(start + request.limit.to_u64(), total)
+    write(tools, scoped[start..end], total - end, end)
+}
+
+fn trim_query(s: [u8]) -> [u8] {
+    let from: u64 = 0
+    let end = s.len()
+    while from < end && is_blank(s[from]) { from += 1 }
+    while end > from && is_blank(s[end - 1]) { end -= 1 }
+    s[from..end]
+}
+
+fn is_blank(b: u8) -> bool { b == ' ' || b == '\t' || b == '\r' || b == '\n' }
+
+fn bare(path: [u8]) -> [u8] { if path.starts_with("tools.") { path[6..] } else { path } }
+
+/// Whether `e` is in the namespace: its tool, or its own path.
+fn in_scope(tools: Vec<sdk.Tool>, e: Entry, scope: Option<Vec<u8>>) -> bool {
+    match scope {
+        .Some(name) => tools[e.tool].name == name || path_is(tools, e, name),
+        .None => true,
+    }
+}
+
+fn path_is(tools: Vec<sdk.Tool>, e: Entry, path: [u8]) -> bool {
+    let tool: [u8] = tools[e.tool].name
+    let action: [u8] = tools[e.tool].actions[e.action].name
+    path.len() == tool.len() + 1 + action.len() && path[..tool.len()] == tool && path[tool.len()] == '.' && path[tool.len() + 1..] == action
+}
+
+fn compare_paths(tools: Vec<sdk.Tool>, a: Entry, b: Entry) -> std.Ordering {
+    let order = tools[a.tool].name.cmp(tools[b.tool].name)
+    if order != .Equal { return order }
+    tools[a.tool].actions[a.action].name.cmp(tools[b.tool].actions[b.action].name)
+}
+
+fn by_path(tools: Vec<sdk.Tool>, entries: Vec<Entry>) -> Vec<Entry> {
+    let out = entries.clone()
+    out.sort_by { a, b => compare_paths(tools, a, b) }
+    out
+}
+
+/// The entries' words, numbered in first-seen order, with how many entries hold each.
+struct Index {
+    ids: Map<Vec<u8>, u32> = Map.new()
+    words: Vec<Vec<u8>> = []
+    holders: Vec<u32> = []
+    /// One more than the last document that counted each word, so a document counts it once.
+    counted: Vec<u32> = []
+}
+
+fn Index.intern(mut x: Index, move word: Vec<u8>, document: u32) -> u32 {
+    let id = x.ids.get(word) ?? x.words.len().to_u32()
+    if id.to_u64() == x.words.len() {
+        x.ids.insert(word.clone(), id)
+        x.words.push(move word)
+        x.holders.push(0)
+        x.counted.push(0)
+    }
+    if x.counted[id.to_u64()] != document + 1 {
+        x.counted[id.to_u64()] = document + 1
+        x.holders[id.to_u64()] += 1
+    }
+    id
+}
+
+/// An entry's words by field and the count of words in its action's name.
+struct Document { fields: Vec<Vec<u32>>, name_words: u32 }
+
+/// The entries with a positive score for `terms`, best first, ties in path order.
+fn rank(tools: Vec<sdk.Tool>, entries: Vec<Entry>, terms: Vec<Vec<u8>>) -> Vec<Entry> {
+    let index = Index {}
+    let documents: Vec<Document> = []
+    let average: [f64; 4] = [0.0; 4]
+    for i in 0..entries.len() {
+        let made = document_of(tools, mut index, entries[i], i.to_u32())
+        for f in 0..4 { average[f] += made.fields[f].len().to_f64() }
+        documents.push(move made)
+    }
+    let count = entries.len().to_f64()
+    for f in 0..4 { average[f] = if average[f] == 0.0 { 1.0 } else { average[f] / count } }
+    let scores: Vec<f64> = Vec.filled(entries.len(), 0.0)
+    for term in terms {
+        let factors: Vec<f64> = []
+        for word in index.words { factors.push(match_factor(word, term)) }
+        for i in 0..documents.len() { scores[i] += term_score(documents[i], index.holders, factors, average, count) }
+    }
+    let scored: Vec<(Entry, f64)> = []
+    for i in 0..entries.len() {
+        if scores[i] <= 0.0 { continue }
+        scored.push((entries[i], scores[i] * (1.0 + 0.5 / std.num.max(1, documents[i].name_words).to_f64())))
+    }
+    scored.sort_by { a, b => if a.1 > b.1 { .Less } else if a.1 < b.1 { .Greater } else { compare_paths(tools, a.0, b.0) } }
+    let out: Vec<Entry> = []
+    for s in scored { out.push(s.0) }
+    out
+}
+
+fn document_of(tools: Vec<sdk.Tool>, mut index: Index, e: Entry, number: u32) -> Document {
+    let action: view sdk.Action = tools[e.tool].actions[e.action]
+    let parameters = parameter_text(action.schema)
+    let fields: Vec<Vec<u32>> = []
+    for f in 0..4 {
+        let text: [u8] = if f == 0 { action.name } else if f == 1 { tools[e.tool].name } else if f == 2 { action.description } else { parameters }
+        let ids: Vec<u32> = []
+        for word in move words(text) { ids.push(index.intern(move word, number)) }
+        fields.push(move ids)
+    }
+    Document { fields: move fields, name_words: count_split(action.name) }
+}
+
+/// How much `word` matches the query word `term`.
+fn match_factor(word: [u8], term: [u8]) -> f64 {
+    if word == term { return 1.0 }
+    if term.len() >= 4 && word.len() > term.len() && word.starts_with(term) { 0.3 } else { 0.0 }
+}
+
+/// The BM25 score of one query word in one document, through its best-scoring match.
+fn term_score(document: Document, holders: Vec<u32>, factors: Vec<f64>, average: [f64; 4], count: f64) -> f64 {
+    let matched: Vec<(u32, f64)> = []
+    for f in 0..4 {
+        let norm = 1.0 - 0.75 + 0.75 * document.fields[f].len().to_f64() / average[f]
+        for id in document.fields[f] {
+            if factors[id.to_u64()] == 0.0 { continue }
+            let at = matched.len()
+            for k in 0..matched.len() { if matched[k].0 == id { at = k } }
+            if at == matched.len() { matched.push((id, 0.0)) }
+            matched[at] = (id, matched[at].1 + WEIGHTS[f] / norm)
+        }
+    }
+    let best: f64 = 0.0
+    for m in matched {
+        let held = holders[m.0.to_u64()].to_f64()
+        let idf = (1.0 + (count - held + 0.5) / (held + 0.5)).ln()
+        let score = factors[m.0.to_u64()] * idf * m.1 * (1.2 + 1.0) / (m.1 + 1.2)
+        if score > best { best = score }
+    }
+    best
+}
+
+/// The property names of a schema's top-level `properties`, joined by spaces.
+fn parameter_text(schema: Option<Vec<u8>>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let .Some(text) = schema else { return out }
+    let .Some(d) = sdk.declarations.parse(text) else { return out }
+    let properties = sdk.declarations.last(d, 0, "properties")
+    if properties == NONE { return out }
+    if d.kind(properties) != .Object { return out }
+    let m = d.first(properties)
+    while m != NONE {
+        out.push_bytes(d.key(m))
+        out.push(' ')
+        m = d.next(properties, m)
+    }
+    out
+}
+
+fn is_word_byte(b: u8) -> bool { sdk.is_alpha(b) || sdk.is_num(b) || b >= 0x80 }
+
+/// A lowercase letter or digit before a capital.
+fn boundary(text: [u8], i: u64) -> bool {
+    let before = text[i - 1]
+    (before >= 'a' && before <= 'z' || sdk.is_num(before)) && text[i] >= 'A' && text[i] <= 'Z'
+}
+
+/// The searchable words of `text`: its split words, then each camel-case run whole, all lowercased
+/// and stemmed.
+fn words(text: [u8]) -> Vec<Vec<u8>> {
+    let lower: Vec<u8> = []
+    for b in text { lower.push(if b >= 'A' && b <= 'Z' { b + 32 } else { b }) }
+    let out: Vec<Vec<u8>> = []
+    let i: u64 = 0
+    while i < text.len() {
+        if !is_word_byte(text[i]) {
+            i += 1
+            continue
+        }
+        let start = i
+        let from = i
+        i += 1
+        while i < text.len() && is_word_byte(text[i]) {
+            if boundary(text, i) {
+                out.push(stem(lower[from..i]))
+                from = i
+            }
+            i += 1
+        }
+        out.push(stem(lower[from..i]))
+        if from != start { out.push(stem(lower[start..i])) }
+    }
+    out
+}
+
+/// The count of split words in `text`, without the whole camel-case runs.
+fn count_split(text: [u8]) -> u32 {
+    let count: u32 = 0
+    for i in 0..text.len() {
+        if !is_word_byte(text[i]) { continue }
+        if i == 0 || !is_word_byte(text[i - 1]) || boundary(text, i) { count += 1 }
+    }
+    count
+}
+
+/// `word`, which is lowercase, without a plural ending.
+fn stem(word: [u8]) -> Vec<u8> {
+    let n = word.len()
+    if n > 4 && word.ends_with("ies") {
+        let out = word[..n - 2].to_vec()
+        out[n - 3] = 'y'
+        return out
+    }
+    for ending in ["sses", "shes", "ches", "xes", "zes", "uses"] { if n > 4 && word.ends_with(ending) { return word[..n - 2].to_vec() } }
+    let keeps = word.ends_with("ss") || word.ends_with("us") || word.ends_with("is")
+    if n > 2 && word[n - 1] == 's' && !keeps { word[..n - 1].to_vec() } else { word.to_vec() }
+}
+
+/// Appends the call of `e` as the declarations write it.
+fn push_signature(mut out: Vec<u8>, tools: Vec<sdk.Tool>, e: Entry) {
+    let t: view sdk.Tool = tools[e.tool]
+    out.push_bytes("tools.")
+    out.push_bytes(t.name)
+    out.push('.')
+    out.push_bytes(t.actions[e.action].name)
+    if t.actions[e.action].schema is .Some(schema) {
+        out.push_bytes("(input: ")
+        out.push_bytes(sdk.declarations.type_of(schema))
+    } else {
+        out.push_bytes("(input?: unknown")
+    }
+    out.push_bytes(if t.sync { "): unknown" } else { "): Promise<unknown>" })
+}
+
+fn write(tools: Vec<sdk.Tool>, items: [Entry], remaining: u64, end: u64) -> Vec<u8> {
+    let out: Vec<u8> = b"{\"items\":[".to_vec()
+    for i in 0..items.len() {
+        if i != 0 { out.push(',') }
+        let t: view sdk.Tool = tools[items[i].tool]
+        out.push_bytes("{\"path\":\"tools.")
+        out.push_bytes(t.name)
+        out.push('.')
+        out.push_bytes(t.actions[items[i].action].name)
+        out.push_bytes("\",\"signature\":")
+        let signature: Vec<u8> = []
+        push_signature(mut signature, tools, items[i])
+        sdk.json.push_text(mut out, signature)
+        out.push_bytes(",\"description\":")
+        sdk.json.push_text(mut out, t.actions[items[i].action].description)
+        out.push('}')
+    }
+    out.push_bytes("],\"remaining\":")
+    sdk.json.push_u64(mut out, remaining)
+    if remaining == 0 {
+        out.push_bytes(",\"next\":null}")
+    } else {
+        out.push_bytes(",\"next\":{\"offset\":")
+        sdk.json.push_u64(mut out, end)
+        out.push_bytes("}}")
+    }
+    out
+}
