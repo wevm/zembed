@@ -3,10 +3,37 @@
 // The machine: frames on the heap, a run loop that charges one unit of fuel per instruction,
 // and the unwinding of exceptions through runtime handler blocks.
 //
-// An instruction allocates first and mutates last. When an allocation returns
-// `error.NeedGc`, the loop collects and runs the same instruction again, so an instruction
-// that failed changed nothing. A native that needs Python code, such as a user `__eq__`,
-// returns `error.TailCall` with the callee in `tail`, and the instruction calls it instead.
+// An instruction allocates first and mutates last. When an allocation fails with `NeedGc`, the loop
+// collects and runs the same instruction again, so an instruction that failed changed nothing. A
+// native that needs Python code, such as a user `__eq__`, fails with `TailCall` and leaves the
+// callee in the machine's tail roots, and the instruction calls it instead.
+//
+// What stands for each Zig feature that Blood lacks, in every file of this package:
+//
+// - A pointer into the heap (`*Header`, `*Value`, `[]Value`, `[]u8`) is a byte offset. `Vals`,
+//   `Span`, `Words` and `Limbs` hold an offset and a count, and `vm.heap.at`, `put`, `view` and
+//   `copy_vals` read and write through them. A cell is a `u32`. `vm.heap.view(span)` borrows the
+//   machine, so a caller copies it with `to_vec` when it then writes.
+// - `vm.heap.field(c, i).*` is `vm.heap.get(c, i)` and `vm.heap.set(c, i, v)`, with `i` a constant
+//   such as `K_DICT` or `F_CODE` in place of the fields of a comptime struct.
+// - A slice of temporary values, `&.{ a, b }`, is `vm.vals([a, b])`, and a buffer is `vm.room(n)`.
+//   Both lie in a ring of 1 MB past the arena, outside `heap.top`, so no collection and no heap
+//   hash reads them. They last to the end of the instruction.
+// - An error union is `fails { python.Error }`. An error that carries a message is made first and
+//   failed with after: `fail vm.type_error(message)`. The message comes from `python.cat`.
+// - `defer b.deinit()` has no counterpart: a `Vec` or `Buf` frees itself.
+// - A table of native functions is a table of names (`natives_table.blood`) and one `native`
+//   function per file, which matches on the index within the file (`natives.blood`). A comptime
+//   function that returns a native, such as `cmpDunder(.lt)`, is a function with one more argument.
+// - A host function pointer is a question. `vm.host_call(ask)` returns the host's answer, or fails
+//   with `NeedHost`. The run then stops with `Asking`, the program reads `vm.question()` and calls
+//   `vm.answer(reply)`, and the instruction runs again from its start with every answer it has had.
+// - An optional value is `Option`. A value that is `.empty` in Zig stays `EMPTY`.
+// - An integer cast that Zig checks is an `assert` and a conversion. `+%` and `*%` are the wrapping
+//   methods of the integer types.
+// - `anytype` and a comptime parameter are separate functions or an enum argument.
+// - The C extension interface (`src/python/capi`) is not ported. It needs a package with `ffi` and
+//   C sources, which this pure package cannot hold.
 namespace python
 
 /// Builtin classes, which natives create and raise without a lookup.
@@ -988,37 +1015,56 @@ priv fn Vm.list_values(vm: Vm, off: u32) -> Vals {
     vm.cell_values(Vm.ref_of(vm.heap.at(lv, python.coll.L_ITEMS))).sub(0, n.to_u32())
 }
 
-/// Run one instruction that `hasQuick` names and return the fuel it charges, or return 0
-/// and change nothing, which leaves it to `exec`. A call and a return move the registers
-/// to the other frame.
-@inline
+/// Runs one instruction that needs no `exec` and returns the fuel it charges, or returns 0 and
+/// changes nothing, which leaves it to `exec`. A call and a return move the registers to the other
+/// frame.
+///
+/// The handlers that stay out of line take a copy of the registers, so the loop keeps its own in
+/// machine registers.
+@inline(always)
 priv fn Vm.quick(mut vm: Vm, op: python.code.Op, mut r: Regs, arg: u32) -> u8 {
     let next = r.pc + python.code.INST_SIZE
     let cost: u8 = Vm.cost_of(op).to_u8()
     match op {
-        .Call | .CallMethod => return vm.quick_call(mut r, arg, op == .CallMethod, next),
-        .ReturnValue => return if vm.quick_return(mut r, vm.heap.at(r.vals, r.s - 1)) { cost } else { 0 },
-        .ReturnConst => return if vm.quick_return(mut r, vm.heap.at(r.consts, arg)) { cost } else { 0 },
+        .Call | .CallMethod => {
+            let moved = r
+            let charged = vm.quick_call(mut moved, arg, op == .CallMethod, next)
+            r = moved
+            charged
+        },
+        .ReturnValue | .ReturnConst => {
+            let v = if op == .ReturnValue { vm.heap.at(r.vals, r.s - 1) } else { vm.heap.at(r.consts, arg) }
+            let moved = r
+            let returned = vm.quick_return(mut moved, v)
+            r = moved
+            if returned { cost } else { 0 }
+        },
         .LoadMethod => {
-            let charged = vm.quick_method(mut r)
-            if charged != 0 {
-                r.pc = next
-            }
-            return charged
+            let moved = r
+            let charged = vm.quick_method(mut moved)
+            r = moved
+            if charged != 0 { r.pc = next }
+            charged
+        },
+        .ListAppend => {
+            let moved = r
+            let appended = vm.quick_append(mut moved, arg)
+            r = moved
+            if !appended { return 0 }
+            r.pc = next
+            cost
         },
         _ => {
-            r.pc = match vm.quick_op(mut r, op, arg, next) {
-                .Some(v) => v,
-                .None => return 0,
-            }
-            return cost
+            let .Some(pc) = vm.quick_op(mut r, op, arg, next) else { return 0 }
+            r.pc = pc
+            cost
         },
     }
 }
 
 /// One instruction that touches only the current frame, or null to leave it to `exec`.
 /// Returns the next program counter.
-@inline
+@inline(always)
 priv fn Vm.quick_op(mut vm: Vm, mut r: Regs, op: python.code.Op, arg: u32, next: u32) -> Option<u32> {
     let vals = r.vals
     match op {
@@ -1034,11 +1080,6 @@ priv fn Vm.quick_op(mut vm: Vm, mut r: Regs, op: python.code.Op, arg: u32, next:
         },
         .Swap => {
             vm.heap.swap_slots(vals.slot(r.s - 1), vals.slot(r.s - arg))
-        },
-        .ListAppend => {
-            if !vm.quick_append(mut r, arg) {
-                return .None
-            }
         },
         .LoadConst => {
             vm.heap.put(vals, r.s, vm.heap.at(r.consts, arg))
@@ -5348,6 +5389,16 @@ priv fn Regs.save(r: Regs, mut vm: Vm) {
     vm.heap.put(r.vals, F_SP, int(r.s.to_i64()))
 }
 
+/// The instruction of each byte. The compiler writes no byte past the last instruction, and a
+/// lookup in a table of 256 needs no bounds check.
+priv const OPS: [python.code.Op; 256] = every_op()
+
+priv fn every_op() -> [python.code.Op; 256] {
+    let all: [python.code.Op; 256] = [python.code.Op.Nop; 256]
+    for i: u32 in 0..python.code.OP_COUNT { all[i.to_u64()] = python.code.op_at(i) }
+    all
+}
+
 /// The instruction word at `pc`.
 @inline(always)
 priv fn Vm.word(vm: Vm, bytes: Span, pc: u32) -> u64 {
@@ -5471,7 +5522,7 @@ priv fn Vm.hot(mut vm: Vm, slice_floor: u64) fails { Error } {
         let stop = fuel <= fast_floor
         if stop && fuel <= floor { break }
         let w = vm.word(r.bytes, r.pc)
-        let op: python.code.Op = python.code.op_at(w.to_u8().to_u32())
+        let op: python.code.Op = OPS[w & 0xFF]
         let arg = (w >> 32).to_u32()
         if !stop {
             let charged = vm.quick(op, mut r, arg)

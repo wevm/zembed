@@ -292,7 +292,7 @@ priv fn abs(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { pyth
     if v.is_ref() && vm.heap.kind(v.as_ref()) == .Complex {
         let re = vm.heap.get(v.as_ref(), 0).as_float()
         let im = vm.heap.get(v.as_ref(), 1).as_float()
-        let r = js.libm.hypot(re, im)
+        let r = python.libm.hypot(re, im)
         if r.is_infinite() && re.is_finite() && im.is_finite() {
             fail vm.raise_msg(.OverflowError, b"absolute value too large")
         }
