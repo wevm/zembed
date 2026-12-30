@@ -470,10 +470,14 @@ priv fn entry_of(vm: python.Vm, f: python.Value) -> python.natives.Entry {
     python.natives.entry(vm.heap.get(f.as_ref(), 0).as_small().to_u32())
 }
 
-/// The name of the C function `f`, or nothing for a native of the registry.
-priv fn c_name(vm: python.Vm, f: python.Value) -> Option<Vec<u8>> {
-    let index = vm.heap.get(f.as_ref(), 0).as_small().to_u32()
-    if index < python.natives.COUNT { .None } else { .Some(vm.ext.names[index - python.natives.COUNT].clone()) }
+/// The class whose instances the descriptor `d` serves.
+priv fn described_class(vm: python.Vm, d: python.Value) -> u32 {
+    let index = vm.heap.get(d.as_ref(), 0).as_small().to_u32()
+    if !python.is_c(index) { return owner_class(vm, python.natives.entry(index)) }
+    match vm.c_owner(index) {
+        .Some(cls) => cls.as_ref(),
+        .None => vm.class(.Object),
+    }
 }
 
 /// The class that owns a native. A method of the `_native` module belongs to no builtin class
@@ -488,10 +492,7 @@ priv fn owner_class(vm: python.Vm, e: python.natives.Entry) -> u32 {
 priv fn native_owner(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     python.natives.arity(mut vm, a, b"native_owner", 1, 1)?
     if !python.object.is_kind(vm, a.at(vm, 0), .Native) { return python.NONE }
-    if c_name(vm, a.at(vm, 0)).is_some() {
-        let bound = field(vm, a, 1)
-        return if python.object.is_kind(vm, bound, .Module) { bound } else { python.NONE }
-    }
+    if vm.c_native(a.at(vm, 0), .Owner)? is .Some(v) { return v }
     match entry_of(vm, a.at(vm, 0)).owner {
         .Class(c) => python.ref(vm.class(c)),
         .Builtins => python.text.intern(mut vm, b"builtins")?,
@@ -500,7 +501,8 @@ priv fn native_owner(mut vm: python.Vm, a: python.call.Args) -> python.Value fai
 }
 
 priv fn builtin_repr(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
-    let name = shown_name(vm, a.at(vm, 0))
+    if vm.c_native(a.at(vm, 0), .Repr)? is .Some(v) { return v }
+    let name = entry_of(vm, a.at(vm, 0)).name
     let bound = field(vm, a, 1)
     if bound == python.EMPTY || bound == python.NONE || python.object.is_class(vm, bound)
         || python.object.is_kind(vm, bound, .Module)
@@ -515,18 +517,14 @@ priv fn builtin_repr(mut vm: python.Vm, a: python.call.Args) -> python.Value fai
     python.text.new_str(mut vm, shown)?
 }
 
-priv fn shown_name(vm: python.Vm, f: python.Value) -> Vec<u8> {
-    if c_name(vm, f) is .Some(name) { return name }
-    std.bytes.of_str(entry_of(vm, f).name)
-}
-
 @inline
 priv fn builtin_name(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
-    let name = shown_name(vm, a.at(vm, 0))
-    python.text.intern(mut vm, name)?
+    if vm.c_native(a.at(vm, 0), .Name)? is .Some(v) { return v }
+    python.text.intern(mut vm, entry_of(vm, a.at(vm, 0)).name)?
 }
 
 priv fn descriptor_repr(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    if vm.c_native(a.at(vm, 0), .DescrRepr)? is .Some(v) { return v }
     let e = entry_of(vm, a.at(vm, 0))
     let owner = vm.heap.view(python.object.class_name(vm, owner_class(vm, e)))
     let shown = python.cat([b"<method '", e.name, b"' of '", owner, b"' objects>"])
@@ -534,6 +532,7 @@ priv fn descriptor_repr(mut vm: python.Vm, a: python.call.Args) -> python.Value 
 }
 
 priv fn descriptor_qualname(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    if vm.c_native(a.at(vm, 0), .Qualname)? is .Some(v) { return v }
     let e = entry_of(vm, a.at(vm, 0))
     let owner = vm.heap.view(python.object.class_name(vm, owner_class(vm, e)))
     let shown = python.cat([owner, b".", e.name])
@@ -553,13 +552,14 @@ priv fn descriptor_get(mut vm: python.Vm, a: python.call.Args) -> python.Value f
         if a.count() == 2 || a.at(vm, 2) == python.NONE { fail vm.type_error(b"__get__(None, None) is invalid") }
         return d
     }
-    let e = entry_of(vm, d)
-    let cls = owner_class(vm, e)
+    let cls = described_class(vm, d)
     if !python.object.is_instance(vm, obj, cls) {
+        let index = vm.heap.get(d.as_ref(), 0).as_small().to_u32()
+        let name = if python.is_c(index) { vm.c_name(index).to_vec() } else { std.bytes.of_str(python.natives.entry(index).name) }
         let owner = kept(vm, python.object.class_name(vm, cls))
         let shown = kept(vm, python.object.type_name(vm, obj))
         fail refuse(mut vm, [
-            b"descriptor '", e.name, b"' for '", owner, b"' objects doesn't apply to a '", shown, b"' object",
+            b"descriptor '", name, b"' for '", owner, b"' objects doesn't apply to a '", shown, b"' object",
         ])
     }
     python.object.bind_native(mut vm, d, obj)?
@@ -1762,7 +1762,7 @@ priv fn of_function(mut vm: python.Vm, id: u32, a: python.call.Args) -> python.V
         65 => if field(vm, a, 1) == python.EMPTY { python.NONE } else { field(vm, a, 1) },
         66 => descriptor_repr(mut vm, a)?,
         68 => descriptor_qualname(mut vm, a)?,
-        69 => python.ref(owner_class(vm, entry_of(vm, a.at(vm, 0)))),
+        69 => python.ref(described_class(vm, a.at(vm, 0))),
         70 => descriptor_get(mut vm, a)?,
         _ => {
             assert id == 104

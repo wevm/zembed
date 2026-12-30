@@ -1,0 +1,153 @@
+// The simulation of tests/sim/capi.zig on this bridge. Each trial draws a script of calls into the test
+// extension and runs a reference of it, then runs it again under drawn slices, collections, heaps, faults
+// of the C heap and preemptions. The laws are those of specs/python/001-c-api. `broken_law` names the one
+// that a run broke.
+namespace pyext
+
+/// The script's three numbers replace `A`, `B` and `C` in a snippet.
+const SNIPPETS: [str; 16] = [
+    "print(t.add(A, B))\n",
+    "print(len(t.map_calls(lambda i: [i] * A, B)), t.tick())\n",
+    "t.hold([A, 'x' * B])\njunk = [bytes(C) for _ in range(200)]\nprint(t.held())\n",
+    "c = t.Counter(A, step=B)\nprint(c, list(c), c + C)\n",
+    "p = t.Point(A, B)\nprint(p.norm2(), p == t.Point(C, 0))\n",
+    "print(t.catch_call(lambda: A // 0))\n",
+    "import gc\nn0 = t.tick()\nt.map_calls(lambda i: (t.tick(), [0] * A, i % 5 or gc.collect())[0], B)\nprint(t.tick() - n0 == B + 1)\n",
+    "t.hold([str(i) * 2 for i in range(300 + A)])\njunk = [bytes(64) for _ in range(B * 50)]\nimport gc\ngc.collect()\nprint(len(t.held()), t.held()[-C])\n",
+    "print(t.describe({'a': A, 'b': B}), t.describe([C]))\n",
+    "print(t.greet('nA', times=B), t.sum_fast(*range(C)))\n",
+    "import gc\ngc.collect()\nprint(t.held(), t.tick())\n",
+    "try:\n    t.call_with(lambda x: [x] * A + 1, B)\nexcept TypeError as e:\n    print('TypeError', e)\n",
+    "t.release()\nprint(t.held(), t.kw_fast(A, a=B))\n",
+    "import weakref, gc\nclass P: pass\np = P()\nloop = [p, 'x' * A]\nloop.append(loop)\nt.hold((loop, B))\nt.release()\nr = weakref.ref(p)\ndel p, loop\nfor _ in range(3): gc.collect()\nprint('leaked' if r() is not None else 'freed')\n",
+    "import weakref, gc\nclass P: pass\np = P()\na = t.Node()\nb = t.Node(a)\na.value = [b, p, A]\nb.value = (a, b) if C % 2 else a\nr = weakref.ref(p)\ndel a, b, p\nfor _ in range(3): gc.collect()\nprint('leaked' if r() is not None else 'freed')\n",
+    "import threading, _thread, gc\nw = threading.Thread(target=lambda: sum(range(A * 10)))\nw.start()\nn0 = t.tick()\nt.call_with(lambda x: (t.tick(), _thread._yield(), [0] * x, gc.collect()), B)\nprint('once' if t.tick() - n0 == 2 else 'recalled')\nw.join()\n",
+]
+
+/// One schedule's draws. A zero turns off the collections, the faults and the preemptions.
+@derive(Copy, Show)
+priv struct Schedule {
+    slice: u64 = 0x7FFF_FFFF_FFFF_FFFF
+    /// Collect between slices one time in this many.
+    collect_every: u64 = 0
+    memory: u32 = 67_108_864
+    c_heap: u64 = 4_194_304
+    fail_after: u64 = 0
+    /// The fuel between preemptions of Python threads.
+    preempt: u64 = 0
+}
+
+/// Whether a run under `s` must print what the reference printed.
+priv fn Schedule.is_clean(s: Schedule) -> bool { s.fail_after == 0 && s.c_heap >= 4_194_304 }
+
+priv struct Outcome { stdout: Vec<u8>, stderr: Vec<u8>, result: python.Result, law: str }
+
+priv fn snippet(mut t: std.Tape, mut out: Vec<u8>) {
+    let text = std.bytes.of_str(SNIPPETS[t.pick(15)])
+    let (a, b, c) = (t.pick(399) + 1, t.pick(39) + 1, t.pick(8) + 1)
+    for i in 0..text.len() {
+        // The letter stands alone, or after the `n` of a name in quotes.
+        let alone = i > 0 && !is_letter(text[i - 1]) || i > 1 && text[i - 1] == 'n' && text[i - 2] == '\''
+        if !alone || i + 1 < text.len() && is_letter(text[i + 1]) {
+            out.push(text[i])
+            continue
+        }
+        match text[i] {
+            'A' => out.push_bytes(python.dec(a)),
+            'B' => out.push_bytes(python.dec(b)),
+            'C' => out.push_bytes(python.dec(c)),
+            other => out.push(other),
+        }
+    }
+}
+
+priv fn is_letter(b: u8) -> bool { b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b == '_' }
+
+priv fn schedule(mut t: std.Tape) -> Schedule {
+    let slices: [u64; 5] = [1, 7, 100, 5_000, 200_000]
+    let heaps: [u64; 5] = [65_536, 262_144, 4_194_304, 4_194_304, 16_777_216]
+    Schedule {
+        slice: slices[t.pick(4)] + t.pick(49)
+        collect_every: if t.pick(1) == 1 { t.pick(19) + 1 } else { 0 }
+        memory: if t.pick(2) == 0 { 12_582_912 } else { 33_554_432 }
+        c_heap: heaps[t.pick(4)]
+        fail_after: if t.pick(3) == 0 { t.pick(2_999) + 1 } else { 0 }
+        // A slice below what a switch itself spends, about 300 units, leaves the threads no fuel to
+        // progress, so the draw starts above it.
+        preempt: if t.pick(1) == 1 { t.pick(4_000) + 1_000 } else { 0 }
+    }
+}
+
+priv fn holds(out: [u8], word: [u8]) -> bool { std.bytes.find(out, 0, out.len(), word) != out.len() }
+
+/// The law that the machine breaks between two slices, or nothing. The heap verifies after a collection,
+/// since the frames that a run keeps for reuse hold stale values until one.
+priv fn unsound(mut m: python.Machine, collected: bool) -> str needs { Bridge } {
+    if m.vm.ext.nests.len() + m.vm.ext.serving.len() != 0 { return "X5: a C frame at a pause" }
+    let broken = verify(mut m)
+    if broken != 0 { return "X1, X2, X3, X5 or X7: rule $broken of zembed_verify" }
+    if collected && !m.verify() { return "the guest heap does not verify" }
+    ""
+}
+
+/// Runs `source` and checks the bridge after every slice.
+priv fn run_under(source: [u8], s: Schedule, mut t: std.Tape) -> Outcome needs { Bridge } {
+    let m = match try python.Machine.new(python.Options { memory: s.memory, fuel: 2_000_000_000, c_heap: s.c_heap }) {
+        .Ok(m) => m,
+        .Err(_) => python.unreachable(),
+    }
+    attach(mut m)
+    if s.fail_after != 0 { fail_after(m, s.fail_after) }
+    let text = if s.preempt == 0 { source.to_vec() } else { python.cat([b"import _thread\n_thread._slice = ", python.dec(s.preempt), b"\n", source]) }
+    assert m.start(text, b"<sim>")
+    let law = ""
+    let result = loop {
+        match m.run(s.slice) {
+            .Done(r) => break r,
+            .Asking => {
+                assert m.vm.asks_c()
+                serve(mut m, { _ => python.unreachable() })
+            },
+            .Paused => {
+                law = unsound(mut m, false)
+                if law == "" && s.collect_every != 0 && t.pick(s.collect_every - 1) == 0 {
+                    m.collect()
+                    law = unsound(mut m, true)
+                }
+                if law != "" { break python.Result { status: 1 } }
+            },
+        }
+    }
+    if law == "" {
+        m.collect()
+        law = unsound(mut m, true)
+    }
+    if law == "" && m.vm.ext.loaded && m.write_image() is .Some(_) { law = "X6: an image after an extension loaded" }
+    if law == "" && holds(m.vm.stdout, b"recalled") { law = "X4: a C function ran twice for one instruction" }
+    if law == "" && s.is_clean() && holds(m.vm.stdout, b"leaked") { law = "X3: a garbage cycle outlived its collections" }
+    Outcome { stdout: m.vm.stdout, stderr: m.vm.stderr, result, law }
+}
+
+/// The law that a drawn script breaks, or nothing.
+priv fn broken_law(mut t: std.Tape) -> str needs { Bridge } {
+    let source: Vec<u8> = b"import _capi_test as t\n"
+    for _ in 0..t.pick(6) + 3 { snippet(mut t, mut source) }
+    let first = run_under(source, Schedule {}, mut t)
+    if first.law != "" { return first.law }
+    if first.result.status != 0 { return "the reference ended with ${std.text.from_utf8_lossy(first.stderr)}" }
+    for _ in 0..2 {
+        let s = schedule(mut t)
+        let again = run_under(source, s, mut t)
+        if again.law != "" { return "${again.law} under $s" }
+        if s.is_clean() && (again.result.status != 0 || again.stdout != first.stdout) { return "X1 or X4: another output under $s" }
+    }
+    ""
+}
+
+test "X1 to X7 hold for drawn scripts under drawn schedules" (seed: u64) {
+    verify.property(seed: seed, trials: 4) { mut t =>
+        let law = provide { Bridge } { broken_law(mut t) }
+        if law != "" { let _ = dbg(law.clone()) }
+        law == ""
+    }
+}

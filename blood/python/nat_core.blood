@@ -411,7 +411,7 @@ priv fn type_mro(mut vm: python.Vm, a: python.call.Args) -> python.Value fails {
 priv fn type_name(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     let cls = a.at(vm, 0).as_ref()
     let name = vm.heap.get(cls, python.K_NAME)
-    if !false || python.object.layout(vm, cls) & python.DOTTED_NAME == 0 { return name }
+    if !python.EXTENSIONS || python.object.layout(vm, cls) & python.DOTTED_NAME == 0 { return name }
     let full = python.text.slice(vm, name)
     let .Some(dot) = std.bytes.rfind_byte(vm.heap.view(full), '.') else { return name }
     python.text.new_str_at(mut vm, full.from((dot + 1).to_u32()))?
@@ -1264,6 +1264,8 @@ priv fn declares_encoding(source: [u8]) -> bool {
 priv fn tool(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     if a.count() == 0 { return python.boolean(vm.host.serves.tools) }
     if !vm.host.serves.tools { fail vm.raise_msg(.RuntimeError, b"No tool host") }
+    // The C frame below would have to wait for the answer (PY-001, law X5).
+    if vm.in_c() { fail vm.raise_msg(.RuntimeError, b"a tool call cannot run inside a C extension") }
     // A nested interpreter runs inside one instruction of its parent, which cannot pause.
     if vm.nest > 0 && vm.host.serves.tools_wait { fail vm.raise_msg(.RuntimeError, b"a tool call cannot run inside a Python subprocess") }
     if a.count() < 2 || a.count() > 3 || !python.text.is_str(vm, a.at(vm, 0)) {

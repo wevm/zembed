@@ -1,0 +1,12 @@
+# The bugs that test.sh plants, one a line: an id as in specs/python/001-c-api/tla/mutations.json, the law it
+# breaks, the file under `blood` and an edit of `sed`, with tabs between.
+unrooted	X1	python/gc.blood	s/for v in vm.extra_roots { m.mark_value(mut mem, v) }/for v in vm.extra_roots[..1] { m.mark_value(mut mem, v) }/
+stale_roots	X2	python/gc.blood	s/for i in 0..vm.extra_roots.len() { vm.extra_roots\[i\] = .*/for i in 0..vm.extra_roots.len() { if i % 2 == 0 { vm.extra_roots[i] = p.value(vm.heap, vm.extra_roots[i]) } }/
+leak	X3	pyext/c/convert.c	s/if (o->ob_refcnt == 0) dealloc(o);//
+cycle	X3	pyext/c/bridge.c	s/bool cycles = !minor && cycles_begin(b);/bool cycles = false;/
+recall	X4	python/ext.blood	s/vm.host.keep = true/vm.host.keep = false/
+switch_rerun	X4	python/vm.blood	s/if vm.switch_pending && !rerun {/if vm.switch_pending {/
+nested_runs_on	X5	python/ext.blood	s/        if vm.ext.stopping {/        if vm.ext.stopping \&\& vm.fuel == 0 {/
+snapshot_loaded	X6	python/root.blood	s/if EXTENSIONS && m.vm.ext.loaded { .None }/if m.vm.fuel == 0 { .None }/
+overrun	X7	pyext/c/heap.c	s/if (size > h->len - h->top) return NULL;//
+twins_dropped	X1	python/gc.blood	s/if python.EXTENSIONS && vm.ext.loaded { keep_twins(mut vm, mut m) }//

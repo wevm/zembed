@@ -581,6 +581,16 @@ pub fn build(b: *std.Build) void {
         b.step("test:zig:capi-core", "The C API bridge through the native core's C ABI on the test extension").dependOn(&b.addRunArtifact(capi_host).step);
     }
 
+    // The C half of Blood's C API bridge (blood/pyext/c), the C sources it shares with the bridge
+    // in Zig, the C runtime and the extensions of -Dpy-ext, as one archive that Blood links.
+    // blood/tools/pyext/apply.sh runs it with the C half among the directories of -Dpy-ext.
+    if (capi.extensionDir(b)) |dir| {
+        const archive = b.addLibrary(.{ .name = "pyext", .root_module = b.createModule(.{ .target = target, .optimize = optimize, .pic = true }) });
+        capi.linkDir(b, archive.root_module, dir);
+        archive.bundle_compiler_rt = false;
+        b.step("blood-pyext", "Build the C half of Blood's C API bridge with the extensions of -Dpy-ext").dependOn(&b.addInstallArtifact(archive, .{}).step);
+    }
+
     // numpy's and pandas' own tests on a native core with the extensions of -Dpy-ext, scored
     // against the tests CPython 3.15 passes (tools/pyext.zig, tests/python/ext).
     {

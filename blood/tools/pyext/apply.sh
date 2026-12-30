@@ -1,0 +1,56 @@
+#!/bin/sh
+# blood/tools/pyext/apply.sh TREE DIR [ZIG_OPTION...] - link the C extension directories in DIR into a copy
+# of `blood`, as `-Dpy-ext=DIR` links them into the Zig core (src/build/capi.zig).
+#
+# The build of the Zig core compiles the objects, with the C half of the bridge in blood/pyext/c as one
+# more directory, into an archive that the package `pyext` links. The tree then names the extensions
+# (python/features.blood), and its C library serves them. Set ZEMBED_CAPI_CHECK=1 for the red zones of a
+# test build.
+set -eu
+[ $# -ge 2 ] || { sed -n '2,8s/^# \{0,1\}//p' "$0" >&2; exit 1; }
+here=$(CDPATH='' cd "$(dirname "$0")" && pwd)
+root=$(CDPATH='' cd "$here/../../.." && pwd)
+tree=$(CDPATH='' cd "$1" && pwd)
+dir=$(CDPATH='' cd "$2" && pwd)
+shift 2
+[ "$tree" != "$root/blood" ] || { echo "pyext: $tree is not a copy" >&2; exit 1; }
+work=$(mktemp -d "${TMPDIR:-/tmp}/zembed-pyext.XXXXXX")
+trap 'rm -rf "$work"' EXIT
+trap 'exit 130' INT TERM
+
+mkdir "$work/ext"
+names=
+count=0
+for name in $(cd "$dir" && ls -d ./*/ | sed 's#^\./##; s#/$##' | LC_ALL=C sort); do
+  ln -s "$dir/$name" "$work/ext/$name"
+  # A name with a `-` is a library that no registry entry names.
+  case $name in *-*) continue ;; esac
+  names="$names\"$name\", "
+  count=$((count + 1))
+done
+[ $count -gt 0 ] || { echo "pyext: $dir holds no extension" >&2; exit 1; }
+cp -r "${ZEMBED_PYEXT_C:-$root/blood/pyext/c}" "$work/ext/zembed-bridge"
+ln -s "$root/src/python/capi" "$work/ext/zembed-bridge/capi"
+# Zig's compiler writes no dependency file for a source with `#embed`, so the bytes are a C text.
+od -An -v -tu1 "$root/src/python/capi/helpers.py" | sed 's/  */,/g; s/^,//; s/$/,/' >"$work/ext/zembed-bridge/helpers.inc"
+echo "ZEMBED_CAPI_CHECK=${ZEMBED_CAPI_CHECK:-0}" >"$work/ext/zembed-bridge/defines"
+(cd "$root" && zig build blood-pyext -Dpy-ext="$work/ext" --prefix "$work/out" "$@")
+mkdir -p "$tree/pyext/lib"
+mv "$work"/out/lib/*pyext.* "$tree/pyext/lib/libpyext.a"
+
+edit() {
+  sed "$2" "$tree/$1" >"$work/edited"
+  ! cmp -s "$work/edited" "$tree/$1" || { echo "pyext: $1 has no line to edit" >&2; exit 1; }
+  cp "$work/edited" "$tree/$1"
+}
+# Only this tree has the packages that need the archive.
+edit workspace.blood 's#"python", #"pyext", &#; s#"apps/py_probe", #"apps/py_ext", &#'
+edit python/features.blood "s/EXTENSION_NAMES: \[str; 0\] = \[\]/EXTENSION_NAMES: [str; $count] = [${names%, }]/"
+# The library's exports provide the bridge wherever they provide the pages, and its host runs the calls.
+edit capi/package.blood 's/^\( *\)Dep { name: "realm"/\1Dep { name: "pyext", allow_ffi: true },\n&/; s/^    deps: \[$/&\n        Dep { name: "python" },/'
+for file in "$tree"/capi/*.blood; do
+  case $file in */package.blood) continue ;; esac
+  sed 's/\bpages\.Sys\([ ,]\)/pages.Sys, pyext.Bridge\1/' "$file" >"$work/edited"
+  cp "$work/edited" "$file"
+done
+edit capi/host.blood 's/^    fn now() -> i64 { Shim.now() }$/    fn extension(mut machine: python.Machine, serve: (python.Ask) -> python.Reply) { pyext.serve(mut machine, serve) }\n&/'

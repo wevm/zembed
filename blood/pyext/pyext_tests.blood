@@ -1,48 +1,84 @@
+// What crosses between Python and C. The expected lines are CPython 3.15's for the same script and
+// extension, unless a test says otherwise.
 namespace pyext
 
-/// What `source` prints on a machine that links the test extension, and its status.
-fn printed(source: str, memory: u32 = 67_108_864) -> (Vec<u8>, u8) needs { Shim } {
-    let options = python.Options { memory, fuel: 100_000_000 }
-    let m = python.Machine.new(options) catch { _ => { python.unreachable() } }
-    assert m.start(std.bytes.of_str(source), b"main.py")
-    let (m, result) = run(move m)
-    if result.status != 0 { let _ = dbg(std.text.from_utf8_lossy(m.vm.stderr)) }
-    // Every nested run ended, and the extension kept no answer.
-    assert m.vm.ext.nests.is_empty()
-    assert m.vm.ext.spent.is_empty()
-    (m.vm.stdout, result.status)
+/// A run of a script to its end.
+priv struct Ran { stdout: Vec<u8>, stderr: Vec<u8>, result: python.Result }
+
+priv fn machine(move options: python.Options) -> python.Machine {
+    match try python.Machine.new(move options) {
+        .Ok(m) => m,
+        .Err(_) => python.unreachable(),
+    }
 }
 
-// The lines are what CPython prints for the same script and extension (tests/python/capi/cases).
-test "module functions take and return ints, strings and tuples" {
+/// A machine with room for any script here.
+priv fn roomy() -> python.Machine { machine(python.Options { fuel: 100_000_000, c_heap: 4_194_304 }) }
+
+/// Runs `source` on `m`, whose host answers with `host`.
+priv fn finish(mut m: python.Machine, source: str, slice: u64, host: (python.Ask) -> python.Reply) -> Ran needs { Bridge } {
+    assert m.start(std.bytes.of_str(source), b"main.py")
+    let result = loop {
+        match m.run(slice) {
+            .Done(r) => break r,
+            .Paused => {},
+            .Asking => if m.vm.asks_c() {
+                serve(mut m, host)
+            } else {
+                let (request, _) = m.vm.ext_request()
+                m.vm.answer(host(request))
+            },
+        }
+    }
+    assert m.vm.ext.nests.is_empty()
+    assert m.vm.ext.serving.is_empty()
+    Ran { stdout: m.vm.stdout.clone(), stderr: m.vm.stderr.clone(), result }
+}
+
+/// What `source` prints on a host that serves nothing.
+priv fn printed(source: str, slice: u64 = 1_000_000_000) -> (Vec<u8>, u8) needs { Bridge } {
+    let m = roomy()
+    let ran = finish(mut m, source, slice, { _ => python.unreachable() })
+    (ran.stdout, ran.result.status)
+}
+
+test "module functions take and return numbers, text and tuples" {
     let source = "import _capi_test as t\nprint(t.version(), t.add(2, 3), t.double_it('ab'), t.sum_fast(1, 2, 3))\nprint(t.kw_fast(1, 2, a=3, b='x'), t.describe((1, 2)), t.ANSWER)\n"
-    assert provide { Shim } { printed(source) } == (b"capi-test 1 5 abab 6\n(2, {'a': 3, 'b': 'x'}) tuple 2 first 1 42\n".to_vec(), 0)
+    assert provide { Bridge } { printed(source) } == (b"capi-test 1 5 abab 6\n(2, {'a': 3, 'b': 'x'}) tuple 2 first 1 42\n".to_vec(), 0)
+}
+
+// The ends of a digit, of two digits and of the guest's small ints.
+test "an int crosses with its value on both sides of each size" {
+    let source = "import _capi_test as t\nfor bits in (29, 30, 31, 47, 48, 59, 60, 61, 63, 64, 90, 300):\n    for v in ((1 << bits) - 1, 1 << bits, -(1 << bits)):\n        t.hold(v)\n        assert t.held() == v and t.sum_fast(v % 1000, 1) == v % 1000 + 1\n        assert t.big_numbers(v)[0] == v - 5 or t.big_numbers(v), v\nprint(t.big_numbers(1 << 70), t.big_numbers(-5))\n"
+    assert provide { Bridge } { printed(source) } == (b"(0, -1180591620717411303424, 1393796574908163946345982392040522594123776) (18446744073709551611, 5, 25)\n".to_vec(), 0)
 }
 
 test "an error raised in C reaches Python, and one raised in Python crosses C" {
     let source = "import _capi_test as t\ndef bad(x):\n    raise ValueError(f'bad {x}')\nfor f in (lambda: t.raise_value('v'), lambda: t.add(1), lambda: t.call_with(lambda x: t.call_with(bad, x), 3)):\n    try:\n        f()\n    except (ValueError, TypeError) as e:\n        print(type(e).__name__, e)\n"
-    assert provide { Shim } { printed(source) } == (b"ValueError v\nTypeError add() takes exactly 2 arguments (1 given)\nValueError bad 3\n".to_vec(), 0)
+    assert provide { Bridge } { printed(source) } == (b"ValueError v\nTypeError add() takes exactly 2 arguments (1 given)\nValueError bad 3\n".to_vec(), 0)
 }
 
-test "an object that C holds survives collections that move it" {
+test "an object that C holds keeps its identity over collections that move it" {
     let source = "import _capi_test as t, gc\njunk = [[i] * 20 for i in range(2000)]\nkept = {'a': [1, 2], 't': (1, 'x', 2.5)}\nt.hold(kept)\ni = id(kept)\ndel kept, junk\nfor _ in range(4):\n    [bytes(5000) for _ in range(200)]\n    gc.collect()\nprint(t.held(), id(t.held()) == i)\n"
-    assert provide { Shim } { printed(source) } == (b"{'a': [1, 2], 't': (1, 'x', 2.5)} True\n".to_vec(), 0)
+    assert provide { Bridge } { printed(source) } == (b"{'a': [1, 2], 't': (1, 'x', 2.5)} True\n".to_vec(), 0)
 }
 
 // A collection inside the innermost call moves every frame, and each outer instruction runs again.
-test "C calls Python that calls C, and each C function runs once" {
+test "C calls Python that calls C, and each C function runs once at any slice" {
     let source = "import _capi_test as t, gc\ndef inner(x):\n    gc.collect()\n    return t.add(x, t.tick())\nprint(t.map_calls(lambda x: t.call_with(inner, x) * 10, 4), t.tick())\ndef deep(n):\n    return 0 if n == 0 else 1 + t.call_with(deep, n - 1)\nprint(deep(40))\n"
-    assert provide { Shim } { printed(source) } == (b"[10, 30, 50, 70] 5\n40\n".to_vec(), 0)
+    for slice in [1u64, 7, 1_000_000] { assert provide { Bridge } { printed(source, slice) } == (b"[10, 30, 50, 70] 5\n40\n".to_vec(), 0) }
 }
 
+// CPython ends the process here. The contract of zembed_rt.h raises SystemError at the C call.
 test "an abort unwinds C alone, at any depth" {
-    let source = "import _capi_test as t\nfor f in (t.c_abort, lambda: t.call_with(lambda x: t.c_abort(), 1)):\n    try:\n        f()\n    except SystemError as e:\n        print('SystemError')\nprint(t.version())\n"
-    assert provide { Shim } { printed(source) } == (b"SystemError\nSystemError\ncapi-test 1\n".to_vec(), 0)
+    let source = "import _capi_test as t\nfor f in (t.c_abort, lambda: t.call_with(lambda x: t.c_abort(), 1), lambda: t.c_abort_after(t.c_abort), t.c_abort):\n    try:\n        f()\n    except SystemError as e:\n        print(e)\nprint(t.version())\n"
+    let line = b"abort() called from C or C++ code\n"
+    assert provide { Bridge } { printed(source) } == (python.cat([line, line, line, line, b"capi-test 1\n"]), 0)
 }
 
-test "a second machine in the process gets its own types" {
-    let source = "import _capi_test as t\nprint(t.CAPSULE is t.CAPSULE, t.Described.__name__, t.add(1, 1))\n"
-    for _ in 0..2 {
-        assert provide { Shim } { printed(source) } == (b"True Described 2\n".to_vec(), 0)
-    }
+// CPython returns the lengths. The bridge's memoryviews hold no Py_buffer.
+test "a memoryview's buffer refuses in C without a crash" {
+    let source = "import _capi_test as t\nfor call in [lambda: t.view_len(b'abc'), lambda: t.passed_view_len(memoryview(b'xy'))]:\n    try:\n        call()\n    except SystemError as e:\n        print(e)\n"
+    let line = b"PyMemoryView_GET_BUFFER is not supported\n"
+    assert provide { Bridge } { printed(source) } == (python.cat([line, line]), 0)
 }

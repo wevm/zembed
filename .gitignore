@@ -18,7 +18,3 @@ zig-pkg/
 # The Python sources and image a Blood program links (blood/tools/pylib/pylib.py).
 /blood/pylib/image.blood
 /blood/pylib/lib.blood
-
-# Copies of src/python/capi/include and the test extension, which a package cannot reach outside itself.
-blood/pyext/include/
-blood/pyext/ext/

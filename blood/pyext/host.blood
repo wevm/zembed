@@ -1,0 +1,147 @@
+// What the C runtime's hooks reach (`c/hooks.c`), from src/python/capi/hooks.zig at 540b43a6. A hook that
+// needs the program's host leaves its question in `Ext.request`, calls the host, and reads `Ext.reply`.
+namespace pyext
+
+/// The errno value for `e`, which are Linux's.
+priv fn errno(e: python.Error) -> i32 {
+    match e {
+        .NotPermitted => 1,
+        .NotFound => 2,
+        .OutOfMemory => 12,
+        .Denied => 13,
+        .Exists => 17,
+        .CrossDevice => 18,
+        .NotDirectory => 20,
+        .IsDirectory => 21,
+        .Invalid => 22,
+        .NoSpace => 28,
+        .NameTooLong => 36,
+        .NotEmpty => 39,
+        .Loop => 40,
+        _ => python.unreachable(),
+    }
+}
+
+const ASK_READ: u32 = 0
+const ASK_STAT: u32 = 1
+const ASK_CREATE: u32 = 2
+
+/// Leaves a question for the host: a read of `b` bytes from `a` on, a stat, an empty file, or a clock.
+/// Returns false when the machine has no host for it.
+@export("px_ask")
+pub fn ask(vm: u64, mut cx: Cx, op: u32, path: [u8], a: u64, b: u64) -> bool {
+    lend(vm, mut cx, { mut m =>
+        let serves = m.host.serves
+        if !(if op > ASK_CREATE { serves.clock } else { serves.files }) { return false }
+        let q = python.Ask { op: .Stat, path: path.to_vec() }
+        if op == ASK_READ {
+            q.op = if serves.read_range { .ReadRange } else { .Read }
+            q.a = a.to_i64()
+            q.b = b.to_i64()
+        } else if op == ASK_CREATE {
+            q.op = .Write
+        } else if op != ASK_STAT {
+            q.op = .Clock
+            q.a = a.to_i64()
+        }
+        m.ext.request = .Some(q)
+        true
+    })
+}
+
+/// Whether the host writes a part of a file.
+@export("px_writes_at")
+pub fn writes_at(vm: u64, mut cx: Cx) -> bool { lend(vm, mut cx, { mut m => !m.host.serves.files || m.host.serves.write_at }) }
+
+/// The largest file that a write through a whole file makes.
+const WHOLE_MAX: u64 = 0xFFFF_FFFF
+
+/// Leaves a write of `data` over the file `path` from byte `from` on. For a host that writes only whole
+/// files, the last reply holds the old bytes. Returns false when the file would grow past `WHOLE_MAX`.
+@export("px_ask_write")
+pub fn ask_write(vm: u64, mut cx: Cx, path: [u8], from: u64, data: [u8]) -> bool {
+    lend(vm, mut cx, { mut m =>
+        if m.host.serves.write_at {
+            m.ext.request = .Some(python.Ask { op: .WriteAt, path: path.to_vec(), data: data.to_vec(), a: from.to_i64() })
+            return true
+        }
+        if from > WHOLE_MAX - data.len() { return false }
+        let old = std.mem.replace(mut m.ext.reply.bytes, [])
+        let whole = std.Vec.zeroed_u8(std.num.max(old.len(), from + data.len()))
+        python.copy_into(mut whole, 0, old)
+        python.copy_into(mut whole, from, data)
+        m.ext.request = .Some(python.Ask { op: .Write, path: path.to_vec(), data: whole })
+        true
+    })
+}
+
+/// 0, or the errno value of the operation the host refused.
+@export("px_reply")
+pub fn reply(vm: u64, mut cx: Cx) -> i32 {
+    lend(vm, mut cx, { mut m =>
+        match m.ext.reply.error {
+            .Some(e) => errno(e),
+            .None => 0,
+        }
+    })
+}
+
+/// The size a stat found, or a clock's reading.
+@export("px_reply_value")
+pub fn reply_value(vm: u64, mut cx: Cx, mut directory: u32) -> i64 {
+    let (value, is_directory) = lend(vm, mut cx, { mut m =>
+        let r = m.ext.reply
+        (if r.stat.size != 0 { r.stat.size.to_i64() } else { r.value }, r.stat.directory)
+    })
+    directory = if is_directory { 1 } else { 0 }
+    value
+}
+
+/// Copies what the host read into `out`. A host without ranges read the file from its start.
+@export("px_reply_bytes")
+pub fn reply_bytes(vm: u64, mut cx: Cx, from: u64, mut out: [u8]) -> u32 {
+    lend(vm, mut cx, { mut m =>
+        let bytes: [u8] = m.ext.reply.bytes
+        let start = if m.host.serves.read_range { 0 } else { std.num.min(from, bytes.len()) }
+        copy(mut out, bytes[start..])
+        std.num.min(out.len(), bytes.len() - start).to_u32()
+    })
+}
+
+/// Nanoseconds of a clock without a host, as the guest's `time` counts them.
+@export("px_ticks")
+pub fn ticks(vm: u64, mut cx: Cx) -> i64 {
+    lend(vm, mut cx, { mut m =>
+        m.ticks += 1000
+        m.ticks
+    })
+}
+
+@export("px_cwd")
+pub fn cwd(vm: u64, mut cx: Cx, mut out: [u8]) -> u32 {
+    lend(vm, mut cx, { mut m =>
+        copy(mut out, m.cwd)
+        std.num.min(out.len(), m.cwd.len()).to_u32()
+    })
+}
+
+@export("px_stdin")
+pub fn stdin(vm: u64, mut cx: Cx, mut out: [u8]) -> u32 {
+    lend(vm, mut cx, { mut m =>
+        let from = m.stdin_pos.to_u64()
+        let n = std.num.min(out.len(), m.stdin.len() - from)
+        copy(mut out, m.stdin[from..from + n])
+        m.stdin_pos += n.to_u32()
+        n.to_u32()
+    })
+}
+
+@export("px_write")
+pub fn write(vm: u64, mut cx: Cx, fd: u32, data: [u8]) -> i32 {
+    lend(vm, mut cx, { mut m =>
+        match try m.write(fd.to_u8(), data) {
+            .Ok(_) => 0,
+            .Err(_) => 1,
+        }
+    })
+}

@@ -554,6 +554,10 @@ priv fn set_class_name(
         fail vm.raise_msg(.ValueError, b"type name must not contain null characters")
     }
     // A new `__name__` is the whole name, as CPython's setter replaces `tp_name` too.
+    if python.EXTENSIONS && is_name {
+        let bits = vm.heap.get(cls, python.K_LAYOUT).as_small() & ~python.DOTTED_NAME
+        vm.heap.set(cls, python.K_LAYOUT, python.int(bits))
+    }
     vm.heap.set(cls, if is_name { python.K_NAME } else { python.K_QUALNAME }, value)
     true
 }

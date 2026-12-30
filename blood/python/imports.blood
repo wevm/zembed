@@ -544,7 +544,7 @@ pub fn import_step(mut vm: python.Vm, a: python.call.Args) -> python.Value fails
         .Missing(m) => m,
     }
     // A C extension the build links loads by its init, then the import resolves again.
-    if vm.ext_import(missing)?.is_some() {
+    if python.EXTENSIONS && vm.ext_import(missing)?.is_some() {
         if resolve(mut vm, globals, a.at(vm, 0), a.at(vm, 2), a.at(vm, 3))? is .Value(v) { return v }
     }
     let .Some(found) = find(mut vm, missing)? else { fail not_found(mut vm, missing) }
@@ -600,8 +600,43 @@ pub fn import_step(mut vm: python.Vm, a: python.call.Args) -> python.Value fails
 @inline
 pub fn is_library(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     let name = name_arg(mut vm, a)?
+    // An extension loads through the machine alone, so this check loads it, and the import that
+    // follows finds it in `sys.modules`.
+    if python.EXTENSIONS && vm.ext_import(name)?.is_some() {
+        list_builtin(mut vm, a.at(vm, 0))?
+        return python.TRUE
+    }
     if is_stand_in(name) { return python.FALSE }
     python.boolean(library(name).is_some())
+}
+
+/// Adds the extension `name` to `sys.builtin_module_names` in order, which importlib's
+/// BuiltinImporter checks, as CPython lists an extension its build links.
+priv fn list_builtin(mut vm: python.Vm, name: python.Value) fails { python.Error } {
+    let .Some(sys_module) = loaded(mut vm, b"sys")? else { return }
+    let d = python.object.module_dict(vm, sys_module.as_ref())
+    let key = python.text.intern(mut vm, b"builtin_module_names")?
+    let .Some(old) = python.coll.dict_get(mut vm, d, key)? else { return }
+    if !python.object.is_kind(vm, old, .Tuple) { return }
+    let n = python.object.tuple_len(vm, old.as_ref())
+    if n >= 1024 { return }
+    let items = python.object.tuple_items(vm, old.as_ref())
+    let at: u32 = 0
+    for i in 0..n {
+        let item = vm.heap.at(items, i)
+        if !python.text.is_str(vm, item) { continue }
+        match std.bytes.cmp(vm.str_bytes(item), vm.str_bytes(name)) {
+            .Equal => return,
+            .Less => { at = i + 1 },
+            .Greater => {},
+        }
+    }
+    // Nothing changes before the store, so a rerun after a collection builds it again.
+    let grown = vm.room(n + 1)
+    for i in 0..n { vm.heap.put(grown, if i < at { i } else { i + 1 }, vm.heap.at(items, i)) }
+    vm.heap.put(grown, at, name)
+    let fresh = python.object.new_tuple(mut vm, grown)?
+    python.coll.dict_set(mut vm, d, key, fresh)?
 }
 
 /// The one argument of the natives that look a module up.
@@ -760,7 +795,7 @@ pub fn stdlib_code(mut vm: python.Vm, a: python.call.Args) -> python.Value fails
 pub fn importable(mut vm: python.Vm, name: [u8]) -> bool fails { python.Error } {
     assert name.len() > 0
     assert std.bytes.find_byte_opt(name, '.').is_none()
-    if loaded(mut vm, name)?.is_some() { return true }
+    if loaded(mut vm, name)?.is_some() || vm.find_extension(name).is_some() { return true }
     find(mut vm, name)?.is_some()
 }
 

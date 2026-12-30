@@ -1,17 +1,13 @@
-/// Python's C extension interface: the guest's half of src/python/capi. `shim.c` holds the C half:
-/// the C heap, the mirrors that `PyObject *` names, and the C API over the exports here. The program
-/// links the test extension of `tests/python/capi/ext`. A package reads only its own files, so copy the
-/// headers first: `sh blood/pyext/headers.sh`.
+/// Python's C extension interface: src/python/capi in Blood and C. `c/bridge.c` holds the C half. `zig
+/// build blood-pyext` compiles it into `lib`, with the C sources that the Zig bridge shares, the C
+/// runtime and the extensions of `-Dpy-ext`, or the test extension of `tests/python/capi/ext`.
 Package {
     name: "pyext"
     caps: []
     deps: [Dep { name: "python" }]
+    test_deps: [Dep { name: "verify", source: .Blood }]
     ffi: Ffi {
-        symbols: ["px_*", "pc_*"]
-        common: Link {
-            c_sources: ["shim.c", "varargs.c", "statics.c", "capsule.c", "spec.c", "stubs.c", "test_ext.c"]
-            include_dirs: ["include", "include/cpython", "ext"]
-            c_flags: ["-O2", "-w", "-std=gnu23", "-fno-strict-aliasing", "-fwrapv", "-DNDEBUG", "-DCYTHON_LIMITED_API=1"]
-        }
+        symbols: ["px_*", "pxn_*", "zembed_*"]
+        common: Link { libs: ["pyext"], lib_dirs: ["lib"] }
     }
 }

@@ -1,0 +1,82 @@
+// A machine and its bridge: when it is made, what it refuses, and what ends a run inside C.
+namespace pyext
+
+const VERSION: str = "import _capi_test as t\nprint(t.version(), t.CAPSULE is t.CAPSULE)\n"
+
+test "each machine of a process gets its own bridge and types" {
+    for _ in 0..2 { assert provide { Bridge } { printed(VERSION) } == (b"capi-test 1 True\n".to_vec(), 0) }
+}
+
+test "two machines that take turns keep their C objects apart" {
+    provide { Bridge } {
+        let (a, b) = (roomy(), roomy())
+        let source = "import _capi_test as t\nt.hold(WHAT)\nfor i in range(50): t.tick()\nprint(t.held(), t.tick())\n"
+        assert a.start(std.bytes.of_str(source.replace("WHAT", "['a'] * 3")), b"main.py")
+        assert b.start(std.bytes.of_str(source.replace("WHAT", "(1, 2)")), b"main.py")
+        while a.vm.done.is_none() || b.vm.done.is_none() {
+            if a.vm.done.is_none() { turn(mut a) }
+            if b.vm.done.is_none() { turn(mut b) }
+        }
+        assert a.vm.stdout == b"['a', 'a', 'a'] 51\n"
+        assert b.vm.stdout == b"(1, 2) 51\n"
+    }
+}
+
+/// Runs one short slice, or C for its question.
+priv fn turn(mut m: python.Machine) needs { Bridge } { if m.run(40) is .Asking { serve(mut m, { _ => python.unreachable() }) } }
+
+test "a machine without a C heap refuses the import with its reason" {
+    provide { Bridge } {
+        let m = machine(python.Options { fuel: 100_000_000 })
+        let ran = finish(mut m, "try:\n    import _capi_test\nexcept ImportError as e:\n    print(e)\n", 1_000_000, { _ => python.unreachable() })
+        assert ran.stdout == b"the machine has no C heap for the extension _capi_test\n"
+    }
+}
+
+test "a machine that never imports an extension makes no bridge and writes its image" {
+    provide { Bridge } {
+        let m = roomy()
+        let ran = finish(mut m, "print(1)\n", 1_000_000, { _ => python.unreachable() })
+        assert ran.stdout == b"1\n"
+        assert m.vm.ext.bridge == 0
+        assert verify(mut m) == 0
+        assert object_count(m) == (0, 0)
+        assert m.write_image().is_some()
+    }
+}
+
+test "a machine that loaded an extension writes no image" {
+    provide { Bridge } {
+        let m = roomy()
+        assert finish(mut m, VERSION, 1_000_000, { _ => python.unreachable() }).result.status == 0
+        assert m.write_image().is_none()
+    }
+}
+
+test "the fuel ends a run inside Python that C calls, past any except" {
+    provide { Bridge } {
+        let m = machine(python.Options { fuel: 300_000, c_heap: 4_194_304 })
+        let source = "import _capi_test as t\ndef spin(x):\n    while True: pass\ntry:\n    t.call_with(spin, 1)\nexcept BaseException:\n    print('caught')\n"
+        let ran = finish(mut m, source, 1_000, { _ => python.unreachable() })
+        assert ran.stdout.is_empty()
+        assert ran.result.limited is .Some(.Fuel)
+        assert m.vm.fuel == 0
+        assert verify(mut m) == 0
+    }
+}
+
+// The import fails for the first three. For the others the extension forgets to set an exception.
+test "a refused C allocation raises in Python and leaves the bridge whole" {
+    provide { Bridge } {
+        let source = "import _capi_test as t\nt.make_containers()\nfor i in range(400): t.map_calls(lambda x: [x] * 9, 5)\n"
+        for n in [1u64, 40, 300, 420, 600, 900] {
+            let m = roomy()
+            attach(mut m)
+            fail_after(m, n)
+            let ran = finish(mut m, source, 10_000, { _ => python.unreachable() })
+            assert ran.result.status == 1
+            assert std.bytes.starts_with(ran.stderr, b"Traceback (most recent call last):\n  File \"main.py\"")
+            assert verify(mut m) == 0
+        }
+    }
+}

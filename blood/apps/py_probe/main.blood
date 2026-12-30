@@ -14,7 +14,7 @@
 namespace py_probe
 
 @derive(Copy)
-enum Fault { Usage, File, Boot }
+pub enum Fault { Usage, File, Boot }
 
 fn texts(mut out: Vec<u8>, a: python.Arena, name: [u8], l: python.List<python.Text>) {
     out.push_bytes(name)
@@ -155,7 +155,7 @@ fn write(mut out: Vec<u8>) needs { std.sys.Stdio } fails { Fault } {
 }
 
 @derive(Copy)
-struct Plan { start: u64, memory: u32, fuel: u64, slice: u64, trace: bool, dump: bool }
+pub struct Plan { start: u64, memory: u32, fuel: u64, slice: u64, trace: bool = false, dump: bool = false, c_heap: u64 = 0, wall: i64 = 0 }
 
 fn limit_name(l: Option<python.Limit>) -> str {
     match l {
@@ -166,13 +166,18 @@ fn limit_name(l: Option<python.Limit>) -> str {
 }
 
 /// The host of `cases`.
-struct Setting { volume: Vec<u8>, cwd: Vec<u8>, serves: python.Serves }
+pub struct Setting { volume: Vec<u8>, cwd: Vec<u8>, serves: python.Serves }
 
-/// Runs one slice and answers the questions the machine asks in it.
-fn step(mut m: python.Machine, mut h: Host, slice: u64) -> python.Stop {
+/// Runs one slice and answers the questions the machine asks in it. A program with C extensions serves C
+/// in `extend`, which takes what C asks to its second argument.
+fn step(mut m: python.Machine, mut h: Host, slice: u64, extend: (mut python.Machine, (python.Ask) -> python.Reply) -> ()) -> python.Stop {
     loop {
         let stop = m.run(slice)
         if stop is .Asking {
+            if m.vm.asks_c() {
+                extend(mut m) { q => h.serve(q) }
+                continue
+            }
             let reply = match m.vm.question() {
                 .Some(q) => h.serve(q),
                 .None => python.unreachable(),
@@ -184,7 +189,8 @@ fn step(mut m: python.Machine, mut h: Host, slice: u64) -> python.Stop {
     }
 }
 
-fn runs(pack: [u8], plan: Plan, setting: Setting) needs { std.sys.Stdio } fails { Fault } {
+/// Runs each module of `pack`. `ended` returns a line for the state that a run left.
+pub fn runs(pack: [u8], plan: Plan, setting: Setting, started: (mut python.Machine) -> (), extend: (mut python.Machine, (python.Ask) -> python.Reply) -> (), ended: (mut python.Machine) -> Vec<u8>) needs { std.sys.Stdio } fails { Fault } {
     let out: Vec<u8> = []
     let at: u64 = 0
     let index: u64 = 0
@@ -200,16 +206,18 @@ fn runs(pack: [u8], plan: Plan, setting: Setting) needs { std.sys.Stdio } fails 
         let line = if hosted { python.must(std.bytes.find_byte_opt(source, '\n')) } else { 0 }
         let name = if hosted { source[..line] } else { b"main.py"[..] }
         let h = load(setting.volume, index)
-        let options = python.Options { memory: plan.memory, fuel: plan.fuel, serves: setting.serves, cwd: setting.cwd.clone() }
+        h.wall = plan.wall
+        let options = python.Options { memory: plan.memory, fuel: plan.fuel, serves: setting.serves, cwd: setting.cwd.clone(), c_heap: plan.c_heap }
         if hosted { options.argv = [name.to_vec()] }
         let m = python.Machine.new(options) catch { _ => { fail .Boot } }
+        started(mut m)
         if !m.start(if hosted { source[line + 1..] } else { source }, name) {
             out.push_bytes(b"no room\n")
             continue
         }
         let status: Option<python.Result> = .None
         while status.is_none() {
-            let stop = step(mut m, mut h, plan.slice)
+            let stop = step(mut m, mut h, plan.slice, extend)
             if plan.trace {
                 let hash = hash_of(mut m)
                 out.push_bytes(python.cat([
@@ -227,12 +235,16 @@ fn runs(pack: [u8], plan: Plan, setting: Setting) needs { std.sys.Stdio } fails 
             m.vm.stdout, b"\nstderr ", python.dec(m.vm.stderr.len()), b"\n", m.vm.stderr, b"\n",
         ]))
         if hosted { out.push_bytes(python.cat([b"files ", python.digits(js.wyhash.hash(h.state(), 0), 16, 1), b"\n"])) }
+        out.push_bytes(ended(mut m))
         if plan.dump { out.push_bytes(m.vm.heap.bytes[..m.vm.heap.top]) }
     }
     write(mut out)?
 }
 
-fn number(text: str) -> u64 fails { Fault } { std.num.parse_u64(text) catch { _ => { fail .Usage } } }
+pub fn number(text: str) -> u64 fails { Fault } { std.num.parse_u64(text) catch { _ => { fail .Usage } } }
+
+/// What the host of `cases` serves.
+pub fn served(text: str) -> python.Serves { if text == "plain" { PLAIN } else { FULL } }
 
 fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Fault } {
     let args = std.os.args()
@@ -247,7 +259,7 @@ fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Fault } {
             start: number(args[2])?, memory: number(args[3])?.to_u32(), fuel: number(args[4])?, slice: number(args[5])?,
             trace: args.len() > 6 && args[6] == "trace", dump: args.len() > 6 && args[6] == "dump",
         }
-        return runs(pack, plan, Setting { volume: [], cwd: ['/'], serves: python.Serves {} })?
+        return runs(pack, plan, Setting { volume: [], cwd: ['/'], serves: python.Serves {} }, { _ => }, { _, _ => }, { _ => [] })?
     }
     if args.len() == 9 && args[0] == "cases" {
         let volume = std.sys.Fs.read(args[1]) catch { _ => { fail .File } }
@@ -256,12 +268,12 @@ fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Fault } {
             start: number(args[4])?, memory: number(args[5])?.to_u32(), fuel: number(args[6])?, slice: number(args[7])?,
             trace: false, dump: false,
         }
-        let serves = if args[8] == "full" { FULL } else { PLAIN }
-        return runs(pack, plan, Setting { volume, cwd: python.cat([std.bytes.of_str(args[2])]), serves })?
+        let serves = served(args[8])
+        return runs(pack, plan, Setting { volume, cwd: python.cat([std.bytes.of_str(args[2])]), serves }, { _ => }, { _, _ => }, { _ => [] })?
     }
     if args.len() == 1 && args[0] == "image" {
         let m = python.Machine.boot(python.Options {}) catch { _ => { fail .Boot } }
-        let out = m.write_image()
+        let out = m.write_image() ?? []
         return write(mut out)?
     }
     fail .Usage

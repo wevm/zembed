@@ -15,13 +15,16 @@
 // one, and when old cells fill half the room the last full collection left, so an old cell
 // that dies lives at most until the next full collection.
 //
-// Differences from Zig: the C API's passes are not ported, and `mark_roots` and `fix_roots` list
-// the roots where Zig walks them with one generic function.
+// With C extensions, C's cycle pass runs between the mark and the move of a full collection (PY-001,
+// law X3), so C drives those collections through the functions at the end of this file.
+//
+// Difference from Zig: `mark_roots` and `fix_roots` list the roots where Zig walks them with one
+// generic function.
 namespace python.gc
 
 /// The mark stack grows up from the start of `stack`, and the slots a minor collection
 /// records grow down from its end.
-struct Marker {
+pub struct Marker {
     stack: Vec<u32>
     /// Cells below it are old: a minor collection neither marks nor moves them.
     floor: u32 = python.HEAP_FIRST
@@ -121,6 +124,8 @@ priv fn Marker.mark_all(mut m: Marker, mut mem: [u8], top: u32) {
 
 /// The mark in a header's first word.
 const MARKED: u64 = 1 << 8
+/// The flags of a C instance's twin that waits for its finalizer.
+const DEAD_TWIN: u64 = (python.FINALIZED | python.TWIN).to_u64() << 16
 
 @inline(always)
 priv fn word(mem: [u8], at: u32) -> u64 {
@@ -206,6 +211,11 @@ priv fn mark_roots(vm: python.Vm, mut m: Marker, mut mem: [u8]) {
     for v in r.scratch { m.mark_value(mut mem, v) }
     for v in vm.extra_roots { m.mark_value(mut mem, v) }
     for i in 0..vm.final_len { m.mark(mut mem, vm.final_queue[i]) }
+    if python.EXTENSIONS {
+        m.mark_value(mut mem, vm.ext.result)
+        for v in vm.ext.temps { m.mark_value(mut mem, v) }
+        for i in 0..vm.ext.answers.len() { m.mark_value(mut mem, vm.ext.answers[i].value) }
+    }
 }
 
 /// Points every root at its cell's new offset.
@@ -237,6 +247,11 @@ priv fn fix_roots(mut vm: python.Vm, p: Plan) {
     for i in 0..vm.roots.scratch.len() { vm.roots.scratch[i] = p.value(vm.heap, vm.roots.scratch[i]) }
     for i in 0..vm.extra_roots.len() { vm.extra_roots[i] = p.value(vm.heap, vm.extra_roots[i]) }
     for i in 0..vm.final_len { vm.final_queue[i] = p.root(vm.heap, vm.final_queue[i]) }
+    if python.EXTENSIONS {
+        vm.ext.result = p.value(vm.heap, vm.ext.result)
+        for i in 0..vm.ext.temps.len() { vm.ext.temps[i] = p.value(vm.heap, vm.ext.temps[i]) }
+        for i in 0..vm.ext.answers.len() { vm.ext.answers[i].value = p.value(vm.heap, vm.ext.answers[i].value) }
+    }
 }
 
 /// The values of a traced cell that hold live data. A frame's slots above its stack
@@ -289,11 +304,16 @@ priv fn Plan.moved(p: Plan, mem: [u8], offset: u32) -> u32 {
 }
 
 /// Clears a live weak cell whose referent no mark reached. Marks are complete by then, and
-/// the cells below `fixed` are live though their marks are already cleared.
+/// the cells below `fixed` are live though their marks are already cleared. The twin of a C
+/// instance that waits for its finalizer counts as dead too, below `fixed` as well, since the
+/// cycle pass queues it unknown to the sweep. Its finalizer releases the instance, as CPython
+/// clears an object's weak references before its finalizer runs.
 priv fn Plan.clear_dead(p: Plan, mut mem: [u8], cell: u32) {
     let slot = cell + python.HEADER_SIZE
     let v = value_in(mem, slot)
-    if !v.is_ref() || v.as_ref() < p.fixed { return }
+    if !v.is_ref() { return }
+    if python.EXTENSIONS && word(mem, v.as_ref()) & DEAD_TWIN == DEAD_TWIN { return put_word(mut mem, slot, python.NONE.bits) }
+    if v.as_ref() < p.fixed { return }
     if word(mem, v.as_ref()) & MARKED == 0 { put_word(mut mem, slot, python.NONE.bits) }
 }
 
@@ -310,24 +330,38 @@ priv fn Plan.skip_dead(p: Plan, mem: [u8], off: u32, head: u64) -> u32 {
 /// Collect at an allocation failure. `pressure` asks for a full collection: a retry that
 /// failed after a collection, or a call of `gc.collect()`.
 pub fn collect_for(mut vm: python.Vm, pressure: bool) {
-    // A minor collection cannot make room for an allocation of half the room.
-    if pressure || vm.heap.full_due || vm.heap.old <= python.HEAP_FIRST || vm.heap.wanted > vm.heap.room / 2 {
-        return collect(mut vm)
-    }
+    if wants_full(vm, pressure) { return collect(mut vm) }
     collect_cells(mut vm, true)
+    if settle_minor(mut vm) { collect(mut vm) }
+}
+
+/// Whether a collection at an allocation failure is a full one. A minor collection cannot make room
+/// for an allocation of half the room.
+priv fn wants_full(vm: python.Vm, pressure: bool) -> bool {
+    pressure || vm.heap.full_due || vm.heap.old <= python.HEAP_FIRST || vm.heap.wanted > vm.heap.room / 2
+}
+
+/// Ends a minor collection, and returns whether it gives way to a full one.
+priv fn settle_minor(mut vm: python.Vm) -> bool {
     vm.heap.minor = true
     // A minor collection that left too little room for the refused allocation gives way to a
     // full one, so the retry finds the room that a full collection alone leaves.
-    if vm.heap.free() < vm.heap.wanted { return collect(mut vm) }
+    if vm.heap.free() < vm.heap.wanted { return true }
     vm.heap.wanted = 0
     // Survivors that fill half the room of the last full collection call for the next one.
     vm.heap.full_due = vm.heap.free() < vm.heap.room / 2
     assert vm.heap.old <= vm.heap.top
+    false
 }
 
 /// A full collection, which moves and frees every cell.
 pub fn collect(mut vm: python.Vm) {
     collect_cells(mut vm, false)
+    settle_full(mut vm)
+}
+
+/// Ends a full collection, whose live cells are all old.
+priv fn settle_full(mut vm: python.Vm) {
     vm.heap.minor = false
     vm.heap.old = vm.heap.top
     vm.heap.relimit()
@@ -336,6 +370,25 @@ pub fn collect(mut vm: python.Vm) {
 }
 
 priv fn collect_cells(mut vm: python.Vm, minor: bool) {
+    let m = mark_cells(mut vm, minor)
+    if python.EXTENSIONS && vm.ext.loaded { keep_twins(mut vm, mut m) }
+    move_cells(mut vm, m, minor)
+}
+
+/// Keeps every twin in a collection that C does not drive. Only C knows whether another reference holds
+/// its instance, so the next collection of the run frees the others.
+@cold
+priv fn keep_twins(mut vm: python.Vm, mut m: Marker) {
+    let at = python.HEAP_FIRST
+    while at < vm.heap.top {
+        if vm.heap.kind(at) != .Frame && vm.heap.flags(at) & python.TWIN != 0 { m.mark(mut vm.heap.bytes[..], at) }
+        at += vm.heap.size(at)
+    }
+    m.mark_all(mut vm.heap.bytes[..], vm.heap.top)
+}
+
+/// Marks what the roots reach.
+priv fn mark_cells(mut vm: python.Vm, minor: bool) -> Marker {
     // Cells move, so cached class lookups name stale offsets.
     vm.attr_epoch = vm.attr_epoch.wrapping_add(1)
     vm.move_epoch = vm.move_epoch.wrapping_add(1)
@@ -350,6 +403,12 @@ priv fn collect_cells(mut vm: python.Vm, minor: bool) {
     mark_roots(vm, mut m, mut h.bytes[..])
     m.mark_all(mut h.bytes[..], top)
     std.mem.swap(mut vm.heap, mut h)
+    m
+}
+
+/// Slides the marked cells down, and queues the finalizers of the others.
+priv fn move_cells(mut vm: python.Vm, move m: Marker, minor: bool) {
+    let top = vm.heap.top
     let plan = sweep(mut vm, mut m)
     // A resurrection can mark cells the sweep passed as dead, so offsets are assigned again
     // and the later passes walk every cell.
@@ -715,4 +774,54 @@ pub fn verify(vm: python.Vm) -> bool {
 @inline
 priv fn in_heap(h: python.Heap, offset: u32) -> bool {
     offset >= python.HEAP_FIRST && offset < h.top && offset % 8 == 0
+}
+
+// The steps of a collection that C drives (`collectCells` in Zig). Between `ext_mark_roots` and
+// `ext_move_cells` no cell moves and nothing allocates.
+
+/// Starts a collection at an allocation failure of the run loop, and returns whether it is a full one.
+pub fn ext_start(mut vm: python.Vm) -> bool {
+    vm.ext.before = vm.before_collect()
+    wants_full(vm, vm.retry_after_gc || vm.gc_requested)
+}
+
+/// Ends the collection that `ext_start` started. The run loop reads whether it made room.
+pub fn ext_end(mut vm: python.Vm) {
+    vm.ext.room = vm.after_collect(vm.ext.before)
+    vm.ext.collected = true
+}
+
+pub fn ext_mark_roots(mut vm: python.Vm, minor: bool) {
+    assert vm.ext.marker.is_empty()
+    let m = mark_cells(mut vm, minor)
+    vm.ext.marker.push(m)
+}
+
+pub fn ext_move_cells(mut vm: python.Vm, minor: bool) {
+    let .Ok(m) = try vm.ext.marker.pop() else { return python.unreachable() }
+    move_cells(mut vm, m, minor)
+}
+
+/// Ends one pass, and returns whether a full one must follow it.
+pub fn ext_settle(mut vm: python.Vm, minor: bool) -> bool {
+    if minor { return settle_minor(mut vm) }
+    settle_full(mut vm)
+    false
+}
+
+/// Marks the cell at `off`. `ext_drain` then marks what it reaches.
+pub fn ext_mark(mut vm: python.Vm, off: u32) { vm.ext.marker[0].mark(mut vm.heap.bytes[..], off) }
+
+pub fn ext_drain(mut vm: python.Vm) { vm.ext.marker[0].mark_all(mut vm.heap.bytes[..], vm.heap.top) }
+
+/// Queues the finalizer of the unmarked twin at `off`, as the sweep would. Returns whether a full queue
+/// leaves it for a later collection.
+pub fn ext_finalize(mut vm: python.Vm, off: u32) -> bool {
+    assert vm.heap.mark(off) == 0
+    if vm.heap.flags(off) & python.FINALIZED != 0 { return false }
+    if vm.final_len == 256 { return true }
+    vm.heap.set_flags(off, vm.heap.flags(off) | python.FINALIZED)
+    vm.final_queue[vm.final_len] = off
+    vm.final_len += 1
+    false
 }

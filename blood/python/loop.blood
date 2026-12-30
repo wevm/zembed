@@ -545,10 +545,19 @@ pub fn Vm.hot(mut vm: Vm, slice_floor: u64) fails { Error } {
         let written = vm.heap.written()
         match try vm.exec(frame, w.owner, op, arg, pc.to_u32(), pc.to_u32() + 8) {
             .Ok(_) => {},
-            .Err(e) => fail vm.refund(e, fuel),
+            .Err(e) => {
+                if EXTENSIONS { vm.ext_waste(e, written) }
+                fail vm.refund(e, fuel)
+            },
         }
         vm.charge_growth(written)
-        if vm.host.log.len() != 0 { vm.end_exchange() }
+        if vm.host.log.len() != 0 {
+            vm.end_exchange()
+            if EXTENSIONS && vm.ext.press {
+                vm.retry_after_gc = false
+                return
+            }
+        }
         fuel = vm.fuel
         vm.retry_after_gc = false
         if vm.done.is_some() || vm.unwinding || vm.throw_into != NONE { return }

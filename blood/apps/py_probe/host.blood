@@ -29,7 +29,7 @@ struct Entry {
     ino: u64
 }
 
-struct Host { entries: Vec<Entry> = [], inodes: u64 = 0, ticks: i64 = 0, seed: u64 = 0 }
+struct Host { entries: Vec<Entry> = [], inodes: u64 = 0, ticks: i64 = 0, wall: i64 = 0, seed: u64 = 0 }
 
 /// What a host serves with `full`, and what `plain` leaves out.
 const FULL: python.Serves = python.Serves {
@@ -185,9 +185,9 @@ fn Host.random(mut h: Host, n: u64) -> Vec<u8> {
     out
 }
 
-/// The wall clock reads 0 and each other clock 1 us more per read, as without a host.
+/// The wall clock reads `wall` and each other clock 1 us more per read, as without a host.
 fn Host.now(mut h: Host, clock: i64) -> i64 {
-    if clock == 0 { return 0 }
+    if clock == 0 { return h.wall }
     h.ticks += 1000
     h.ticks
 }
@@ -260,7 +260,7 @@ fn Host.answer(mut h: Host, q: python.Ask) -> python.Reply fails { python.Error 
         },
         .Clock => return python.Reply { value: h.now(q.a) },
         .Entropy => return python.Reply { bytes: h.random(q.a.to_u64()) },
-        .Tool => fail .NotFound,
+        .Tool | .Ext => fail .NotFound,
     }
     python.Reply {}
 }

@@ -34,6 +34,7 @@ pub const Host = struct {
     entries: std.ArrayList(Entry) = .empty,
     inodes: u64 = 0,
     ticks: i64 = 0,
+    wall: i64 = 0,
     seed: u64 = 0,
 
     /// Adds the entries of a volume: a kind byte, the lengths of the path and the data, and both.
@@ -251,10 +252,10 @@ pub const Host = struct {
         try h.add(to, e.data.items, .file);
     }
 
-    /// The wall clock reads 0 and each other clock 1 us more per read, as without a host.
+    /// The wall clock reads `wall` and each other clock 1 us more per read, as without a host.
     fn clock(context: *anyopaque, which: python.Clock) i64 {
-        if (which == .realtime) return 0;
         const h = self(context);
+        if (which == .realtime) return h.wall;
         h.ticks += 1000;
         return h.ticks;
     }

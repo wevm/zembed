@@ -1,5 +1,5 @@
 /// The Blood port of the Zig core under `src/`. AGENTS.md, Blood rules, holds the conventions.
 Workspace {
-    members: ["js", "libm", "intl", "cell", "files", "pages", "realm", "sdk", "shell", "pyext", "python", "pylib", "capi", "apps/cell_snap", "apps/conform", "apps/py_ext", "apps/jsimage", "apps/py_probe", "apps/shell_probe", "apps/zembed_cell", "apps/zembed_cell_wasm"]
+    members: ["js", "libm", "intl", "cell", "files", "pages", "realm", "sdk", "shell", "python", "pylib", "capi", "apps/cell_snap", "apps/conform", "apps/jsimage", "apps/py_probe", "apps/shell_probe", "apps/zembed_cell", "apps/zembed_cell_wasm"]
     toolchain: "0.0.26"
 }

@@ -36,9 +36,12 @@ pub fn Machine.restore(move options: Options, image: [u8]) -> Machine fails { py
     m
 }
 
-/// The machine's startup image. The machine must not have started a source.
+/// The machine's startup image, or none once an extension loaded, since no image holds the C heap (law
+/// X6). The machine must not have started a source.
 @inline
-pub fn Machine.write_image(m: Machine) -> Vec<u8> { python.image.write(m.vm) }
+pub fn Machine.write_image(m: Machine) -> Option<Vec<u8>> {
+    if EXTENSIONS && m.vm.ext.loaded { .None } else { .Some(python.image.write(m.vm)) }
+}
 
 /// A machine whose heap holds nothing.
 pub fn Vm.new(move o: Options) -> Vm {
@@ -52,6 +55,7 @@ pub fn Vm.new(move o: Options) -> Vm {
         cwd: o.cwd,
         argv: o.argv,
         env: o.env,
+        ext: Ext { size: if EXTENSIONS { o.c_heap } else { 0 } },
     }
 }
 
