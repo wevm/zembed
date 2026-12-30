@@ -874,8 +874,7 @@ fn kindArg(vm: *Vm, v: Value) Err!Kind {
 }
 
 fn bytesArg(vm: *Vm, v: Value) Err![]const u8 {
-    const k = if (v.isRef()) vm.heap.kind(v.asRef()) else null;
-    if (k != .bytes and k != .bytearray and k != .boxed) return vm.typeError("a bytes-like object is required, not '{s}'", .{object.typeName(vm, v)});
+    if (!seq.isBytes(vm, v)) return vm.typeError("a bytes-like object is required, not '{s}'", .{object.typeName(vm, v)});
     return seq.bytesOf(vm, v);
 }
 

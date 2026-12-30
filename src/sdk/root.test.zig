@@ -8426,3 +8426,27 @@ test "py: a tuple without items may end at the heap's last byte" {
         \\print(s)
     , 0, "()\n", "");
 }
+
+test "py: a subclass of int or str is not bytes" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // CPython 3.13 printed this. The first call stopped the host before.
+    try expectPython(box.py,
+        \\import struct
+        \\class I(int): pass
+        \\class S(str): pass
+        \\class B(bytes): pass
+        \\for fmt, v in ("3s", I(5)), ("3s", S("a")), ("c", S("a")), ("p", I(3)), ("3s", B(b"ab")):
+        \\    try:
+        \\        print(struct.pack(fmt, v))
+        \\    except struct.error as e:
+        \\        print(e)
+    , 0,
+        \\argument for 's' must be a bytes object
+        \\argument for 's' must be a bytes object
+        \\char format requires a bytes object of length 1
+        \\argument for 'p' must be a bytes object
+        \\b'ab\x00'
+        \\
+    , "");
+}

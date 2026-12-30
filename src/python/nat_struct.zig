@@ -443,7 +443,7 @@ fn packOne(vm: *Vm, ctx: PackCtx, c: u8, v: Value, out: []u8) Err!Packed {
     switch (c) {
         'c' => {
             const k = if (v.isRef()) vm.heap.kind(v.asRef()) else null;
-            const ok = (k == .bytes or k == .boxed) and seq.bytesOf(vm, v).len == 1;
+            const ok = k != .bytearray and seq.isBytes(vm, v) and seq.bytesOf(vm, v).len == 1;
             if (!ok) return raiseIn(vm, ctx.err, "char format requires a bytes object of length 1");
             out[0] = seq.bytesOf(vm, v)[0];
         },
@@ -475,8 +475,7 @@ fn packOne(vm: *Vm, ctx: PackCtx, c: u8, v: Value, out: []u8) Err!Packed {
 /// Packs the bytes of an `s` or `p` value into `out`, which the caller zeroed.
 fn packText(vm: *Vm, err: Value, c: u8, v: Value, out: []u8) Err!void {
     assert(c == 's' or c == 'p');
-    const k = if (v.isRef()) vm.heap.kind(v.asRef()) else null;
-    if (k != .bytes and k != .bytearray and k != .boxed) {
+    if (!seq.isBytes(vm, v)) {
         return raiseInFmt(vm, err, "argument for '{c}' must be a bytes object", .{c});
     }
     const data = seq.bytesOf(vm, v);
