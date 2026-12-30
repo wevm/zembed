@@ -145,7 +145,7 @@ pub fn Core.guest_call(mut c: Core, who: Caller, shape: Shape, name: [u8], input
     if name == b"changes" || name == b"apply" || name == b"prepare" {
         if !shape.host { fail .Unsupported }
         if name == b"prepare" {
-            c.prepare(who)?
+            c.prepare()?
             out.push_bytes("null")
             return
         }

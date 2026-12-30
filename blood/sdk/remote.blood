@@ -34,6 +34,9 @@ pub const OP_MKDIR: u32 = 4
 pub const OP_REMOVE: u32 = 5
 pub const OP_RENAME: u32 = 6
 pub const OP_VERSION: u32 = 7
+/// Asks for one GET: the path holds the URL and the argument the headers. The reply holds the
+/// status as a little-endian u16, then the body.
+pub const OP_FETCH: u32 = 8
 pub const REPLY_OK: u32 = 0
 pub const REPLY_STORAGE: u32 = 7
 pub const REPLY_PENDING: u32 = 10
@@ -67,6 +70,8 @@ pub struct Remote {
     operation: Vec<u8> = []
     /// The store's owner of the overlay above this backend, or empty.
     owner: Vec<Owner> = []
+    /// The repository the runtime serves here itself, or empty. A call takes it out.
+    repo: Vec<sdk.github.GitHub> = []
 }
 
 pub struct Remotes {
@@ -82,8 +87,8 @@ fn Remotes.at(mut r: Remotes, place: u32) -> u64 {
     r.all.len() - 1
 }
 
-/// A worker's answer serves one request.
-fn serves_once(op: u32) -> bool { is_change(op) || op >= OP_BINDING }
+/// A fetched body and a worker's answer serve one request each.
+fn serves_once(op: u32) -> bool { is_change(op) || op >= OP_FETCH }
 
 fn is_change(op: u32) -> bool { op == OP_WRITE || op == OP_MKDIR || op == OP_REMOVE || op == OP_RENAME }
 
@@ -265,9 +270,10 @@ fn read_stat(b: [u8]) -> files.Stat fails { files.Error } {
     out
 }
 
-/// The volume's backends, each forwarded to the host.
+/// The volume's backends, each forwarded to the host or served from a repository.
 pub layer Served(remotes: view Shared<Mutex<Remotes>>): files.Host needs { Backends, Host } {
     fn read(id: u32, path: [u8], mut out: Vec<u8>) fails { files.Error } {
+        if serves_repository(remotes, id) { return repository_read(remotes, id, path, mut out)? }
         // The remote keeps a reply whole, so bytes already in `out` stay apart from it.
         if out.is_empty() { return request(remotes, id, OP_READ, path, "", mut out)? }
         let reply: Vec<u8> = []
@@ -276,6 +282,7 @@ pub layer Served(remotes: view Shared<Mutex<Remotes>>): files.Host needs { Backe
     }
 
     fn list(id: u32, path: [u8], mut entries: files.Entries) fails { files.Error } {
+        if serves_repository(remotes, id) { return repository_list(remotes, id, path, mut entries)? }
         let reply: Vec<u8> = []
         request(remotes, id, OP_LIST, path, "", mut reply)?
         let at: u64 = 0
@@ -289,6 +296,7 @@ pub layer Served(remotes: view Shared<Mutex<Remotes>>): files.Host needs { Backe
     }
 
     fn stat(id: u32, path: [u8]) -> files.Stat fails { files.Error } {
+        if serves_repository(remotes, id) { return repository_stat(remotes, id, path)? }
         let reply: Vec<u8> = []
         request(remotes, id, OP_STAT, path, "", mut reply)?
         read_stat(reply)?
@@ -301,7 +309,13 @@ pub layer Served(remotes: view Shared<Mutex<Remotes>>): files.Host needs { Backe
     fn symlink(id: u32, target: [u8], path: [u8]) fails { files.Error } { fail .Unsupported }
     fn chmod(id: u32, path: [u8], mode: u32) fails { files.Error } { fail .Unsupported }
     fn utimes(id: u32, path: [u8], atime: i64, mtime: i64) fails { files.Error } { fail .Unsupported }
-    fn version(id: u32, mut out: Vec<u8>) fails { files.Error } { request(remotes, id, OP_VERSION, "/", "", mut out)? }
+
+    fn version(id: u32, mut out: Vec<u8>) fails { files.Error } {
+        if serves_repository(remotes, id) { return repository_version(remotes, id, mut out)? }
+        request(remotes, id, OP_VERSION, "/", "", mut out)?
+    }
+
+    fn prepare(id: u32) fails { files.Error } { if serves_repository(remotes, id) { repository_prepare(remotes, id)? } }
     fn clock(id: u32, now: i64) {}
 
     fn operation(id: u32, operation: [u8]) {

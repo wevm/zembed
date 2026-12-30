@@ -7,6 +7,8 @@ struct Vault {
     memory: sdk.Memory = sdk.Memory {}
     /// The cache of a store whose tenant lives in a JavaScript host.
     external: Vec<sdk.External> = []
+    /// The connection of a store in a SQLite file.
+    database: Vec<sdk.Database> = []
 }
 
 fn take_vault(raw: u64) -> Vault needs { Shim } {
@@ -27,7 +29,7 @@ fn vault_key(raw: u64) -> [u8; 32] needs { Shim } {
 
 fn vault_load(raw: u64, id: [u8]) -> Option<sdk.Head> needs { Shim } fails { files.Error } {
     let v = take_vault(raw)
-    let found: Result<Option<sdk.Head>, files.Error> = if v.external.is_empty() { .Ok(v.memory.load(id)) } else { try v.external[0].load(id) }
+    let found: Result<Option<sdk.Head>, files.Error> = if !v.database.is_empty() { provide { Linked3 } { try v.database[0].load(id) } } else if v.external.is_empty() { .Ok(v.memory.load(id)) } else { try v.external[0].load(id) }
     put_vault(raw, move v)
     match move found {
         .Ok(head) => move head,
@@ -37,7 +39,7 @@ fn vault_load(raw: u64, id: [u8]) -> Option<sdk.Head> needs { Shim } fails { fil
 
 fn vault_read(raw: u64, id: [u8], digest: [u8; 32]) -> Vec<u8> needs { Shim } fails { files.Error } {
     let v = take_vault(raw)
-    let found = if v.external.is_empty() { try v.memory.read(id, digest) } else { try v.external[0].read(id, digest) }
+    let found = if !v.database.is_empty() { provide { Linked3 } { try v.database[0].read(id, digest) } } else if v.external.is_empty() { try v.memory.read(id, digest) } else { try v.external[0].read(id, digest) }
     put_vault(raw, move v)
     match move found {
         .Ok(data) => move data,
@@ -47,14 +49,14 @@ fn vault_read(raw: u64, id: [u8], digest: [u8; 32]) -> Vec<u8> needs { Shim } fa
 
 fn vault_write(raw: u64, id: [u8], image: files.Image, tree: files.Volume, from: u64, to: u64) needs { Shim } fails { files.Error } {
     let v = take_vault(raw)
-    let done = if v.external.is_empty() { try v.memory.write(id, image, tree, from, to) } else { try v.external[0].write(id, image, tree, from, to) }
+    let done = if !v.database.is_empty() { provide { Linked3 } { try v.database[0].write(id, image, tree, from, to) } } else if v.external.is_empty() { try v.memory.write(id, image, tree, from, to) } else { try v.external[0].write(id, image, tree, from, to) }
     put_vault(raw, move v)
     if done is .Err(e) { fail e }
 }
 
 fn vault_exchange(raw: u64, id: [u8], expected: u64, image: files.Image, tree: files.Volume, from: u64) -> sdk.Exchange needs { Shim } fails { files.Error } {
     let v = take_vault(raw)
-    let done = if v.external.is_empty() { try v.memory.exchange(id, expected, image, tree, from) } else { try v.external[0].exchange(id, expected, image, tree, from) }
+    let done = if !v.database.is_empty() { provide { Linked3 } { try v.database[0].exchange(id, expected, image, tree, from) } } else if v.external.is_empty() { try v.memory.exchange(id, expected, image, tree, from) } else { try v.external[0].exchange(id, expected, image, tree, from) }
     put_vault(raw, move v)
     match done {
         .Ok(answer) => answer,
@@ -62,26 +64,38 @@ fn vault_exchange(raw: u64, id: [u8], expected: u64, image: files.Image, tree: f
     }
 }
 
+fn key_bytes(key: [u8]) -> [u8; 32] {
+    let own: [u8; 32] = [0; 32]
+    for i in 0..32 { own[i] = key[i] }
+    own
+}
+
+fn box_vault(move v: Vault, mut out: u64) -> i32 needs { std.Unsafe } {
+    match move std.hot.try_box_new_shared<Vault>(move v) {
+        .Ok(raw) => {
+            out = raw
+            0
+        },
+        .Err(_) => sdk.Error.OutOfMemory.status(),
+    }
+}
+
 /// Opens a store under `key`: in this process, or the cache of a JavaScript host's store.
 @export("zb_store_open")
 pub fn store_open(key: [u8], external: u32, mut out: u64) -> i32 {
     provide { std.Unsafe } {
-        let own: [u8; 32] = [0; 32]
-        for i in 0..32 { own[i] = key[i] }
-        let v = Vault { key: own }
+        let v = Vault { key: key_bytes(key) }
         if external != 0 { v.external.push(sdk.External {}) }
-        match move std.hot.try_box_new_shared<Vault>(move v) {
-            .Ok(raw) => {
-                out = raw
-                0
-            },
-            .Err(_) => sdk.Error.OutOfMemory.status(),
-        }
+        box_vault(move v, mut out)
     }
 }
 
 @export("zb_store_release")
-pub fn store_release(raw: u64) { provide { std.Unsafe } { let _ = move std.hot.try_box_into_inner<Vault>(raw) } }
+pub fn store_release(raw: u64) {
+    provide { std.Unsafe } { provide { Shim } {
+        if move std.hot.try_box_into_inner<Vault>(raw) is .Some(v) { for d in v.database { provide { Linked3 } { d.close() } } }
+    } }
+}
 
 /// Feeds the head of `id`, or its absence when `token` is 0.
 @export("zb_store_head")

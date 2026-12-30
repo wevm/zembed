@@ -10,6 +10,8 @@ pub struct Filesystem {
     mounts: Vec<files.Mount> = []
     /// The mounts whose files belong to a worker, which `mounts` lists too.
     lives: Vec<Live> = []
+    /// The repositories the runtime serves itself.
+    repos: Vec<Repository> = []
 }
 
 pub struct JavaScript {
@@ -237,6 +239,7 @@ pub fn create(move options: Create, remotes: Shared<Mutex<Remotes>>) -> Runtime 
     if fs is .Some(f) {
         core.has_tree = true
         remotes.with_mutex { mut all => { for l in f.lives { all.refused.push(l.place) } } }
+        for r in f.repos { remotes.with_mutex { mut all => all.serve(r) } }
         for l in f.lives { l.validate()? }
         core.build(f, seeds, clock) catch { e => { fail file_error(e) } }
         if store { core.open_stored(id ?? b"default".to_vec(), restore, scope, remotes)? }
@@ -269,6 +272,8 @@ pub fn create(move options: Create, remotes: Shared<Mutex<Remotes>>) -> Runtime 
     let own = Scope { fuel: .Some(scope.fuel ?? DEFAULT_FUEL), ..move scope }
     let root = core.scope(false, 0, own)?
     let options = js ?? JavaScript {}
+    // Each mount prepares now. A host that answers later retries through `prepare`.
+    if (try core.prepare()) is .Err(e) { if e != .Pending { fail e } }
     core.publish_stored()?
     let script = configure(core.policies[slot_of(root)].grants, options)
     let setup = Setup {

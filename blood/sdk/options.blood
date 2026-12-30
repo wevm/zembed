@@ -23,7 +23,7 @@ struct ToolJson {
     backend: bool = false
     mounts: Vec<Vec<u8>> = []
     read_only: Vec<u32> = []
-    github: u32 = 0
+    github: Vec<Repository> = []
     live: Vec<u32> = []
     bindings: Vec<Vec<u8>> = []
     live_bytes: Vec<u32> = []
@@ -87,15 +87,17 @@ fn read_locale(d: sdk.json.Doc, n: u32) -> LocaleJson fails { sdk.json.Refusal }
     LocaleJson { tag: d.bytes(d.required(f[0])?)?, data: d.bytes(data)? }
 }
 
-fn check_github(d: sdk.json.Doc, n: u32) fails { sdk.json.Refusal } {
+fn read_repository(d: sdk.json.Doc, n: u32) -> Repository fails { sdk.json.Refusal } {
     let f = d.fields(n, ["place", "owner", "repo", "ref", "token", "preload", "history"], true)?
-    let _ = d.u32_of(d.required(f[0])?)?
-    let _ = d.bytes(d.required(f[1])?)?
-    let _ = d.bytes(d.required(f[2])?)?
-    let _ = text(d, f[3])?
-    if given(d, f[4]) is .Some(m) { let _ = d.bytes(m)? }
-    let _ = texts(d, f[5])?
-    if f[6] != NONE { let _ = d.u32_of(f[6])? }
+    let out = Repository {
+        place: d.u32_of(d.required(f[0])?)?,
+        options: sdk.github.Options { owner: d.bytes(d.required(f[1])?)?, repo: d.bytes(d.required(f[2])?)? },
+    }
+    if f[3] != NONE { out.options.ref = d.bytes(f[3])? }
+    if given(d, f[4]) is .Some(m) { out.options.token = .Some(d.bytes(m)?) }
+    out.options.preload = texts(d, f[5])?
+    if f[6] != NONE { out.options.history = d.u32_of(f[6])? }
+    out
 }
 
 fn read_tool(d: sdk.json.Doc, n: u32) -> ToolJson fails { sdk.json.Refusal } {
@@ -127,8 +129,7 @@ fn read_tool(d: sdk.json.Doc, n: u32) -> ToolJson fails { sdk.json.Refusal } {
         if d.kind(f[11]) != .Array { fail .Mismatch }
         let i = d.first(f[11])
         while i != NONE {
-            check_github(d, i)?
-            out.github += 1
+            out.github.push(read_repository(d, i)?)
             i = d.next(f[11], i)
         }
     }
@@ -274,6 +275,7 @@ const MAX_PLACES: u64 = 16777216
 fn mounted(item: ToolJson, place: u32) -> files.Backend {
     let writable = true
     for p in item.read_only { if p == place { writable = false } }
+    for r in item.github { if r.place == place { writable = false } }
     files.Backend { source: .Host(place), writable, version: true }
 }
 
@@ -289,11 +291,22 @@ fn filesystem(item: ToolJson, serves: bool) -> Filesystem fails { Error } {
     }
     if item.bindings.len() != item.live.len() * 4 || item.live_bytes.len() != item.live.len() { fail .Unsupported }
     if item.mounts.len() >= MAX_PLACES { fail .Unsupported }
-    // The package serves no GitHub repositories yet.
-    if item.github != 0 { fail .Unsupported }
+    let places = if item.backend { 1 } else { item.mounts.len() }
+    for r in item.github {
+        if r.place.to_u64() >= places { fail .Unsupported }
+        if r.options.owner.is_empty() || r.options.repo.is_empty() || r.options.ref.is_empty() { fail .Unsupported }
+        if r.options.history > sdk.github.MAX_HISTORY { fail .Unsupported }
+    }
     for place in item.live { if item.backend || place.to_u64() >= item.mounts.len() { fail .Unsupported } }
     let mounts: Vec<files.Mount> = []
     let lives: Vec<Live> = []
+    let repos: Vec<Repository> = []
+    for r in item.github {
+        // The first entry of a place serves it. A live mount keeps its worker.
+        let taken = !item.backend && live_at(item, r.place.to_u64()).is_some()
+        for own in repos { if own.place == r.place { taken = true } }
+        if !taken { repos.push(r.clone()) }
+    }
     for i in 0..item.mounts.len() {
         let path = item.mounts[i].clone()
         if live_at(item, i) is .Some(n) {
@@ -314,6 +327,7 @@ fn filesystem(item: ToolJson, serves: bool) -> Filesystem fails { Error } {
         root: item.root.clone(),
         mounts: move mounts,
         lives: move lives,
+        repos: move repos,
     }
 }
 

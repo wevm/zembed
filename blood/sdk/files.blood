@@ -130,8 +130,16 @@ pub fn Core.stat(mut c: Core, who: Caller, path: [u8], follow: bool) -> Stat nee
     }
 }
 
-/// Runs each read-only mount's preparation. No linked backend has any.
-pub fn Core.prepare(mut c: Core, who: Caller) fails { Error } {}
+/// Runs each read-only mount's preparation, so a repository pins its commit, loads its file list
+/// and loads its preloaded files. A mount whose host answers later fails with `Pending`, and a
+/// retry once the answers land continues where it stopped.
+pub fn Core.prepare(mut c: Core) needs { files.Host } fails { Error } {
+    for i in 0..c.tree.overlays.len() {
+        let done = try files.Host.prepare(c.tree.overlays[i].lower)
+        c.attempted(i, done is .Err(.Pending))
+        if done is .Err(e) { fail file_error(e) }
+    }
+}
 
 /// The overlay at `mount`, once the grant that `op` checks on the mount point allows it.
 fn Core.overlay_at(mut c: Core, who: Caller, mount: [u8], op: files.Operation) -> u64 needs { files.Host } fails { Error } {
