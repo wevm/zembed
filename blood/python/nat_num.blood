@@ -82,7 +82,7 @@ priv fn bad_text(mut vm: python.Vm, head: [u8], x: python.Value) -> python.Error
     let b = python.text.Buf.init(vm)
     b.add(head)
     if python.text.is_str(vm, x) {
-        python.text.write_repr(mut b, vm.heap.view(python.text.slice(vm, x)), false)
+        python.text.write_repr(mut b, vm.str_bytes(x), false)
     } else {
         python.seq.write_bytes_repr(mut b, vm.heap.view(python.seq.bytes_of(vm, x)))
     }
@@ -179,7 +179,7 @@ priv fn num_float(mut vm: python.Vm, a: python.call.Args) -> python.Value fails 
 priv fn num_abs(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     let v = python.ops.unbox(vm, a.at(vm, 0))
     if v.is_float() { return python.float(v.as_float().abs()) }
-    if v.is_ref() && vm.heap.kind(v.as_ref()) == .Complex {
+    if python.object.is_kind(vm, v, .Complex) {
         let re = vm.heap.get(v.as_ref(), 0).as_float()
         let im = vm.heap.get(v.as_ref(), 1).as_float()
         let r = python.libm.hypot(re, im)
@@ -310,7 +310,7 @@ priv fn little_arg(mut vm: python.Vm, a: python.call.Args) -> bool fails { pytho
         let shown = kept(vm, python.object.type_name(vm, order))
         fail refuse(mut vm, [b"to_bytes() argument 'byteorder' must be str, not ", shown])
     }
-    let s = vm.heap.view(python.text.slice(vm, order))
+    let s = vm.str_bytes(order)
     if s == b"little" { return true }
     if s == b"big" { return false }
     fail vm.raise_msg(.ValueError, b"byteorder must be either 'little' or 'big'")
@@ -558,7 +558,7 @@ priv fn complex_new(mut vm: python.Vm, a: python.call.Args) -> python.Value fail
 /// The real and the imaginary part of the receiver.
 priv fn complex_self(mut vm: python.Vm, a: python.call.Args) -> (f64, f64) fails { python.Error } {
     let v = python.ops.unbox(vm, a.at(vm, 0))
-    if !v.is_ref() || vm.heap.kind(v.as_ref()) != .Complex {
+    if !python.object.is_kind(vm, v, .Complex) {
         fail vm.type_error(b"descriptor requires a 'complex' object")
     }
     (vm.heap.get(v.as_ref(), 0).as_float(), vm.heap.get(v.as_ref(), 1).as_float())
@@ -607,7 +607,7 @@ pub fn bin_dunder(
     }
     if python.ops.native_binary(mut vm, op, x, y)? is .Some(r) { return r }
     // `bytes + x` concatenates any `x` that exports a buffer, as an array does.
-    if op == .Add && !reflected && is_bytes(vm, x) && y.is_ref() && vm.heap.kind(y.as_ref()) == .Instance {
+    if op == .Add && !reflected && is_bytes(vm, x) && python.object.is_kind(vm, y, .Instance) {
         fail vm.prelude_tail(b"_bytes_add_buffer", vm.vals([x, y]))
     }
     python.NOT_IMPLEMENTED
@@ -832,7 +832,7 @@ priv fn format(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { p
             let s = kept(vm, python.text.slice(vm, v))
             return python.text.format_str(mut vm, s, wanted)?
         }
-        if v.is_small() || v.is_float() || (v.is_ref() && vm.heap.kind(v.as_ref()) == .Bigint) {
+        if v.is_small() || v.is_float() || (python.object.is_kind(vm, v, .Bigint)) {
             if python.num.format(mut vm, v, wanted)? is .Some(s) { return s }
         }
     }

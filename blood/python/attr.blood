@@ -249,7 +249,7 @@ pub fn plain_instance_store(
 /// Whether the string `key` reads `text`.
 @inline
 pub fn names(vm: python.Vm, key: python.Value, text: [u8]) -> bool {
-    vm.heap.view(python.text.slice(vm, key)) == text
+    vm.str_bytes(key) == text
 }
 
 /// `object.__getattribute__`: data descriptors, the instance dict, then other class
@@ -311,7 +311,7 @@ pub fn super_get_attr(
     let cls = class_of(vm, sup)
     if lookup_class(mut vm, cls, key)? is .Some(attr) { return bind(mut vm, attr, sup, cls)? }
     fail vm.raise_fmt(.AttributeError, python.cat([
-        b"'super' object has no attribute '", vm.heap.view(python.text.slice(vm, key)), b"'",
+        b"'super' object has no attribute '", vm.str_bytes(key), b"'",
     ]))
 }
 
@@ -343,7 +343,7 @@ pub fn super_method(
 priv fn attribute_error(mut vm: python.Vm, obj: python.Value, key: python.Value) -> python.Error {
     attribute_error_msg(mut vm, obj, key, python.cat([
         b"'", vm.heap.view(type_name(vm, obj)), b"' object has no attribute '",
-        vm.heap.view(python.text.slice(vm, key)), b"'",
+        vm.str_bytes(key), b"'",
     ]))
 }
 
@@ -371,7 +371,7 @@ priv fn new_attribute_error(
 pub fn class_attribute_error(mut vm: python.Vm, obj: python.Value, key: python.Value) -> python.Error {
     attribute_error_msg(mut vm, obj, key, python.cat([
         b"type object '", vm.heap.view(class_name(vm, obj.as_ref())), b"' has no attribute '",
-        vm.heap.view(python.text.slice(vm, key)), b"'",
+        vm.str_bytes(key), b"'",
     ]))
 }
 
@@ -413,9 +413,9 @@ priv fn get_module_attr(
             return vm.prelude_call(b"_module_getattr_error", vm.vals([obj, key]))?
         }
     }
-    let shown = if named { vm.heap.view(python.text.slice(vm, module)) } else { b"?"[..] }
+    let shown = if named { vm.str_bytes(module) } else { b"?"[..] }
     fail attribute_error_msg(mut vm, obj, key, python.cat([
-        b"module '", shown, b"' has no attribute '", vm.heap.view(python.text.slice(vm, key)), b"'",
+        b"module '", shown, b"' has no attribute '", vm.str_bytes(key), b"'",
     ]))
 }
 
@@ -498,7 +498,7 @@ pub fn set_attr(
 
 priv fn immutable_type(mut vm: python.Vm, verb: [u8], cls: u32, key: python.Value) -> python.Error {
     vm.type_error(python.cat([
-        b"cannot ", verb, b" '", vm.heap.view(python.text.slice(vm, key)), b"' attribute of immutable type '",
+        b"cannot ", verb, b" '", vm.str_bytes(key), b"' attribute of immutable type '",
         vm.heap.view(class_name(vm, cls)), b"'",
     ]))
 }
@@ -547,10 +547,10 @@ priv fn set_class_name(
     if !python.text.is_str(vm, value) {
         fail vm.type_error(python.cat([
             b"can only assign string to ", vm.heap.view(class_name(vm, cls)), b".",
-            vm.heap.view(python.text.slice(vm, key)), b", not '", vm.heap.view(type_name(vm, value)), b"'",
+            vm.str_bytes(key), b", not '", vm.heap.view(type_name(vm, value)), b"'",
         ]))
     }
-    if is_name && std.bytes.find_byte_opt(vm.heap.view(python.text.slice(vm, value)), 0).is_some() {
+    if is_name && std.bytes.find_byte_opt(vm.str_bytes(value), 0).is_some() {
         fail vm.raise_msg(.ValueError, b"type name must not contain null characters")
     }
     // A new `__name__` is the whole name, as CPython's setter replaces `tp_name` too.
@@ -593,7 +593,7 @@ pub fn generic_set_attr(
 priv fn no_dict(mut vm: python.Vm, obj: python.Value, key: python.Value) -> python.Error {
     assert !is_class(vm, obj)
     vm.raise_fmt(.AttributeError, python.cat([
-        b"'", vm.heap.view(type_name(vm, obj)), b"' object has no attribute '", vm.heap.view(python.text.slice(vm, key)),
+        b"'", vm.heap.view(type_name(vm, obj)), b"' object has no attribute '", vm.str_bytes(key),
         b"' and no __dict__ for setting new attributes",
     ]))
 }
@@ -601,7 +601,7 @@ priv fn no_dict(mut vm: python.Vm, obj: python.Value, key: python.Value) -> pyth
 /// The error of a property without the accessor that the operation calls.
 priv fn missing_accessor(mut vm: python.Vm, obj: python.Value, key: python.Value, accessor: [u8]) -> python.Error {
     vm.raise_fmt(.AttributeError, python.cat([
-        b"property '", vm.heap.view(python.text.slice(vm, key)), b"' of '", vm.heap.view(type_name(vm, obj)),
+        b"property '", vm.str_bytes(key), b"' of '", vm.heap.view(type_name(vm, obj)),
         b"' object has no ", accessor,
     ]))
 }
@@ -638,7 +638,7 @@ priv fn delete_from_class(
     if is_immutable_class(vm, obj.as_ref()) { fail immutable_type(mut vm, b"delete", obj.as_ref(), key) }
     if names(vm, key, b"__name__") || names(vm, key, b"__qualname__") {
         fail vm.type_error(python.cat([
-            b"cannot delete '", vm.heap.view(python.text.slice(vm, key)), b"' attribute of type '",
+            b"cannot delete '", vm.str_bytes(key), b"' attribute of type '",
             vm.heap.view(class_name(vm, obj.as_ref())), b"'",
         ]))
     }

@@ -28,7 +28,7 @@ pub fn Vm.throw_closes(vm: Vm, typ: Value) -> bool {
 /// generator unless the exception is a GeneratorExit, since that closes the delegate.
 pub fn Vm.throw_descends(vm: Vm, it: Value, closing: bool) -> bool {
     if closing { return false }
-    if !it.is_ref() || vm.heap.kind(it.as_ref()) != .Generator { return false }
+    if !python.object.is_kind(vm, it, .Generator) { return false }
     vm.heap.get(it.as_ref(), python.call.G_STATE).as_small() == python.call.SUSPENDED
 }
 
@@ -100,7 +100,7 @@ pub fn Vm.deliver(mut vm: Vm, frame: u32, value: Value) fails { Error } {
     // Validate before popping: an `__init__` that returned a value raises in its frame.
     if mode == .Init && value != NONE {
         fail vm.type_error(cat([
-            b"__init__() should return None, not '", vm.heap.view(python.object.type_name(vm, value)), b"'",
+            b"__init__() should return None, not '", vm.type_name(value), b"'",
         ]))
     }
     if mode == .Top || mode == .Report {

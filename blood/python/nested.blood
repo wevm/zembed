@@ -130,7 +130,7 @@ priv fn strings(mut vm: python.Vm, v: python.Value) -> Vec<Vec<u8>> fails { pyth
     for i in 0..items.n {
         let item = vm.heap.at(items, i)
         if !python.text.is_str(vm, item) { fail vm.type_error(b"expected a list of str") }
-        out.push(vm.heap.view(python.text.slice(vm, item)).to_vec())
+        out.push(vm.str_bytes(item).to_vec())
     }
     out
 }
@@ -193,7 +193,7 @@ priv fn start(mut vm: python.Vm, a: python.call.Args) -> Option<(i64, Vec<u8>)> 
     if vm.level >= MAX_LEVEL { fail .Limit }
     let argv = strings(mut vm, a.at(vm, 0))?
     let dir = a.at(vm, 1)
-    let cwd = if python.text.is_str(vm, dir) { vm.heap.view(python.text.slice(vm, dir)).to_vec() } else { vm.cwd.clone() }
+    let cwd = if python.text.is_str(vm, dir) { vm.str_bytes(dir).to_vec() } else { vm.cwd.clone() }
     let env = strings(mut vm, a.at(vm, 2))?
     let stdin = vm.heap.view(python.seq.bytes_of(vm, a.at(vm, 3))).to_vec()
     let path = strings(mut vm, a.at(vm, 5))?

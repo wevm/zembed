@@ -31,7 +31,7 @@ priv fn key(mut vm: python.Vm, mut t: std.Tape) -> python.Value fails { python.E
 priv fn same(vm: python.Vm, a: python.Value, b: python.Value) -> bool {
     if python.text.is_str(vm, a) || python.text.is_str(vm, b) {
         return python.text.is_str(vm, a) && python.text.is_str(vm, b)
-            && vm.heap.view(python.text.slice(vm, a)) == vm.heap.view(python.text.slice(vm, b))
+            && vm.str_bytes(a) == vm.str_bytes(b)
     }
     if a.is_ref() || b.is_ref() {
         if !a.is_ref() || !b.is_ref() { return false }

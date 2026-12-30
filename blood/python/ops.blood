@@ -1,9 +1,9 @@
 // Ports src/python/ops.zig at 540b43a6.
 //
 // Operators on values: hashing, equality, arithmetic, comparison, subscripts, truth and length.
-// iter.blood holds iteration and repr.blood the text of values. Each operation takes a native path when both operands are builtin and
-// otherwise calls a prelude helper, which runs Python's dunder protocol: reflected
-// operands, `NotImplemented` and the error messages CPython raises.
+// iter.blood holds iteration and repr.blood the text of values. Each operation takes a native
+// path when both operands are builtin and otherwise calls a prelude helper, which runs Python's
+// dunder protocol: reflected operands, `NotImplemented` and the error messages CPython raises.
 namespace python.ops
 
 @inline
@@ -139,7 +139,7 @@ priv fn shuffle(h: u64) -> u64 {
 
 @inline
 priv fn unhashable(mut vm: python.Vm, v: python.Value) -> python.Error {
-    vm.type_error(python.cat([b"unhashable type: '", vm.heap.view(python.object.type_name(vm, v)), b"'"]))
+    vm.type_error(python.cat([b"unhashable type: '", vm.type_name(v), b"'"]))
 }
 
 // Equality.
@@ -339,12 +339,6 @@ pub enum NumOrder {
     Unordered
 }
 
-const NUM_ORDER_ALL: [NumOrder; 4] = [.Lt, .Eq, .Gt, .Unordered]
-
-/// The NumOrder whose tag is `i`.
-@inline
-pub fn num_order_at(i: u32) -> NumOrder { NUM_ORDER_ALL[i] }
-
 priv fn num_cmp(mut vm: python.Vm, a: python.Value, b: python.Value) -> NumOrder fails { python.Error } {
     let a = unbox(vm, a)
     let b = unbox(vm, b)
@@ -530,7 +524,7 @@ pub fn resume_first(mut vm: python.Vm, arg: u32, a: python.Value, b: python.Valu
 /// `_hash_result` checks.
 pub fn hash_result(mut vm: python.Vm, r: python.Value) -> Option<python.Value> fails { python.Error } {
     if r.is_small() { return .Some(if r.as_small() == -1 { python.int(-2) } else { r }) }
-    if !r.is_ref() || vm.heap.kind(r.as_ref()) != .Bigint { return .None }
+    if !python.object.is_kind(vm, r, .Bigint) { return .None }
     // An exact int that fits a machine word is its own hash, and -1 is small.
     let word = python.num.to_i64(vm, r)
     if word.is_some() && vm.heap.cls(r.as_ref()) == vm.class(.Int) { return .Some(r) }
@@ -626,8 +620,8 @@ priv fn percent_format(
 pub fn binary_type_error(
     mut vm: python.Vm, op: python.code.BinOp, a: python.Value, b: python.Value, inplace: bool,
 ) -> python.Error {
-    let left = vm.heap.view(python.object.type_name(vm, a))
-    let right = vm.heap.view(python.object.type_name(vm, b))
+    let left = vm.type_name(a)
+    let right = vm.type_name(b)
     if op == .Add && concatenates(vm, a) {
         let name = if python.text.is_str(vm, a) { b"str"[..] } else { left }
         return vm.type_error(python.cat([
@@ -1055,7 +1049,7 @@ pub fn unary(mut vm: python.Vm, op: python.code.UnaryOp, v: python.Value) -> pyt
             .Invert | .Not => "~",
         }
         fail vm.type_error(python.cat([
-            b"bad operand type for unary ", sym, b": '", vm.heap.view(python.object.type_name(vm, v)), b"'",
+            b"bad operand type for unary ", sym, b": '", vm.type_name(v), b"'",
         ]))
     }
     vm.prelude_call(b"_unary", vm.vals([v, python.int(op.tag().to_u32().to_i64())]))?
@@ -1181,8 +1175,8 @@ pub fn compare_type_error(mut vm: python.Vm, op: python.code.CmpOp, a: python.Va
         .Ne => b"!="[..],
     }
     vm.type_error(python.cat([
-        b"'", sym, b"' not supported between instances of '", vm.heap.view(python.object.type_name(vm, a)), b"' and '",
-        vm.heap.view(python.object.type_name(vm, b)), b"'",
+        b"'", sym, b"' not supported between instances of '", vm.type_name(a), b"' and '",
+        vm.type_name(b), b"'",
     ]))
 }
 
@@ -1322,7 +1316,7 @@ pub fn len_value(mut vm: python.Vm, v: python.Value) -> python.Outcome fails { p
 /// Whether `k` is a slice with a bound that converts through `__index__`, which a builtin
 /// sequence's native subscript cannot call, so the prelude converts the slice first.
 priv fn index_slice(vm: python.Vm, k: python.Value) -> bool {
-    if !k.is_ref() || vm.heap.kind(k.as_ref()) != .Slice { return false }
+    if !python.object.is_kind(vm, k, .Slice) { return false }
     let items = vm.heap.values(k.as_ref()).sub(0, 3)
     for i in 0..items.n {
         let b = vm.heap.at(items, i)

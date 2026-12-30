@@ -191,7 +191,7 @@ priv fn full(mut t: std.Tape, marks: u32, count: u64, bug: Bug) -> bool {
         .KeptGarbage => { let _ = placed(try vm.heap.new_raw(.Raw, 0, 8)) },
         .KeptWeak => {
             for v in vm.roots.scratch {
-                if dying != 0 && v.is_ref() && vm.heap.kind(v.as_ref()) == .Weakcell { vm.heap.set(
+                if dying != 0 && python.object.is_kind(vm, v, .Weakcell) { vm.heap.set(
                     v.as_ref(), 0, python.TRUE,
                 ) }
             }

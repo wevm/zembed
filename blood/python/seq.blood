@@ -384,8 +384,8 @@ priv fn normalize(mut vm: python.Vm, i: i64, n: u64, what: [u8]) -> u64 fails { 
 
 priv fn bad_index(mut vm: python.Vm, o: python.Value, k: python.Value) -> python.Error {
     vm.type_error(python.cat([
-        vm.heap.view(python.object.type_name(vm, o)), b" indices must be integers or slices, not ",
-        vm.heap.view(python.object.type_name(vm, k)),
+        vm.type_name(o), b" indices must be integers or slices, not ",
+        vm.type_name(k),
     ]))
 }
 
@@ -418,7 +418,7 @@ pub fn native_get_item(
             if is_slice(vm, k) { return .Some(slice_str(mut vm, o, k.as_ref())?) }
             if !python.ops.is_builtin(vm, k) { return .None }
             fail vm.type_error(python.cat([
-                b"string indices must be integers, not '", vm.heap.view(python.object.type_name(vm, k)), b"'",
+                b"string indices must be integers, not '", vm.type_name(k), b"'",
             ]))
         },
         .Bytes | .Bytearray => {
@@ -437,7 +437,7 @@ pub fn native_get_item(
             if !python.ops.is_builtin(vm, k) { return .None }
             let what = if kind == .Bytes { b"byte"[..] } else { b"bytearray"[..] }
             fail vm.type_error(python.cat([
-                what, b" indices must be integers or slices, not ", vm.heap.view(python.object.type_name(vm, k)),
+                what, b" indices must be integers or slices, not ", vm.type_name(k),
             ]))
         },
         .Dict => {
@@ -539,7 +539,7 @@ priv fn range_get_item(
     }
     if !python.ops.is_builtin(vm, k) { return .None }
     fail vm.type_error(python.cat([
-        b"range indices must be integers or slices, not ", vm.heap.view(python.object.type_name(vm, k)),
+        b"range indices must be integers or slices, not ", vm.type_name(k),
     ]))
 }
 
@@ -604,7 +604,7 @@ pub fn native_set_item(
         },
         .Tuple | .Str | .Bytes | .Range | .Frozenset => {
             fail vm.type_error(python.cat([
-                b"'", vm.heap.view(python.object.type_name(vm, o)), b"' object does not support item assignment",
+                b"'", vm.type_name(o), b"' object does not support item assignment",
             ]))
         },
         _ => return false,
@@ -617,7 +617,7 @@ pub fn native_set_item(
 pub fn bytearray_set_slice(
     mut vm: python.Vm, ba_v: python.Value, key: python.Value, data: python.Value,
 ) -> bool fails { python.Error } {
-    if !key.is_ref() || vm.heap.kind(key.as_ref()) != .Slice { return false }
+    if !python.object.is_kind(vm, key, .Slice) { return false }
     if !data.is_ref() || data == ba_v { return false }
     let data_kind = vm.heap.kind(data.as_ref())
     if data_kind != .Bytes && data_kind != .Bytearray { return false }
@@ -664,7 +664,7 @@ pub fn byte_value(mut vm: python.Vm, v: python.Value) -> u8 fails { python.Error
     }
     let .Some(i) = index_arg(mut vm, v)? else {
         let message = python.cat([
-            b"'", vm.heap.view(python.object.type_name(vm, v)), b"' object cannot be interpreted as an integer",
+            b"'", vm.type_name(v), b"' object cannot be interpreted as an integer",
         ])
                 fail vm.type_error(message)
     }
@@ -735,7 +735,7 @@ pub fn native_del_item(mut vm: python.Vm, o: python.Value, k: python.Value) -> b
             true
         },
         .Tuple | .Str | .Bytes | .Range => {
-            let name = vm.heap.view(python.object.type_name(vm, o))
+            let name = vm.type_name(o)
             fail vm.type_error(python.cat([b"'", name, b"' object doesn't support item deletion"]))
         },
         _ => false,
@@ -792,12 +792,6 @@ pub enum ScalarKind {
     Num
     Str
 }
-
-const SCALAR_KIND_ALL: [ScalarKind; 2] = [.Num, .Str]
-
-/// The ScalarKind whose tag is `i`.
-@inline
-pub fn scalar_kind_at(i: u32) -> ScalarKind { SCALAR_KIND_ALL[i] }
 
 /// The kind of a tuple item that `tupleLess` orders natively, or null.
 pub fn scalar_kind(vm: python.Vm, v: python.Value) -> Option<ScalarKind> {
@@ -874,7 +868,7 @@ pub fn native_contains(
         },
         .Str => {
             if !python.text.is_str(vm, item) {
-                let name = vm.heap.view(python.object.type_name(vm, item))
+                let name = vm.type_name(item)
                 fail vm.type_error(python.cat([b"'in <string>' requires string as left operand, not ", name]))
             }
             let (text, part) = (python.text.slice(vm, container), python.text.slice(vm, item))
@@ -912,7 +906,7 @@ priv fn bytes_contain(mut vm: python.Vm, data: python.Span, item: python.Value) 
         .Some(.Instance) => return .None,
         _ => {},
     }
-    let name = vm.heap.view(python.object.type_name(vm, item))
+    let name = vm.type_name(item)
     fail vm.type_error(python.cat([b"a bytes-like object is required, not '", name, b"'"]))
 }
 

@@ -262,11 +262,6 @@ pub enum AstMode {
     FuncType
 }
 
-const AST_MODE_ALL: [AstMode; 4] = [.Exec, .Eval, .Single, .FuncType]
-
-/// The AstMode whose tag is `i`.
-pub fn ast_mode_at(i: u32) -> AstMode { AST_MODE_ALL[i] }
-
 /// Parses `source` into the tree `ast.parse` returns, which keeps what the compiler's tree
 /// lowers. An eval source keeps its leading spaces, which CPython's parser refuses.
 pub fn parse_for_ast(
@@ -352,36 +347,29 @@ priv fn lower_template(
     mut a: python.Arena, e: u32, parts: python.List<python.ast.FString>,
 ) -> u32 fails { python.Error } {
     assert a.exprs[e].kind is .Template(_)
+    let line = a.exprs[e].line
     let args: Vec<u32> = []
     for i in 0..parts.n {
-        let part = a.f_strings[parts.at + i]
-        match part {
-            .Literal(l) => args.push(new_expr(mut a, a.exprs[e].line, .Constant(.Str(l.text)))),
+        match a.f_strings[parts.at + i] {
+            .Literal(l) => args.push(new_expr(mut a, line, .Constant(.Str(l.text)))),
             .Field(f) => {
-                let conversion: python.ast.Constant = if f.conversion == 0 { .None } else { let bytes = a.text([f.conversion])
-                    .Str(bytes) }
+                let conversion: python.ast.Constant = if f.conversion == 0 { .None } else { .Str(a.text([f.conversion])) }
                 let spec = match f.spec {
                     .Some(v) => v,
-                    .None => { let key = a.exprs[e].line
-                        let bytes = a.text(b"")
-                        new_expr(mut a, key, .Constant(.Str(bytes))) },
+                    .None => new_expr(mut a, line, .Constant(.Str(python.Text { at: 0, n: 0 }))),
                 }
-                let fields = [f.value, new_expr(
-                    mut a, a.exprs[e].line, .Constant(.Str(f.source)),
-                ), new_expr(mut a, a.exprs[e].line, .Constant(conversion)), spec]
-                let key = a.exprs[e].line
-                let list = a.list_ids(fields)
-                args.push(new_expr(mut a, key, .Tuple(list)))
+                let source = new_expr(mut a, line, .Constant(.Str(f.source)))
+                let shown = new_expr(mut a, line, .Constant(conversion))
+                let field = a.list_ids([f.value, source, shown, spec])
+                args.push(new_expr(mut a, line, .Tuple(field)))
             },
         }
     }
-    let key = a.exprs[e].line
-    let bytes = a.text(b"__template__")
-    let func = new_expr(mut a, key, .Name(bytes))
     assert args.len() == parts.n.to_u64()
-    let key = a.exprs[e].line
+    let name = a.text(b"__template__")
+    let func = new_expr(mut a, line, .Name(name))
     let list = a.list_ids(args)
-    new_expr(mut a, key, .Call(python.ast.ExprCall { func, args: list, keywords: python.List { at: 0, n: 0 } }))
+    new_expr(mut a, line, .Call(python.ast.ExprCall { func, args: list, keywords: python.List { at: 0, n: 0 } }))
 }
 
 /// Compiles an expression for `eval`.
@@ -466,7 +454,7 @@ priv fn check_encoding(mut a: python.Arena, source: python.Text, mut failure: Fa
             continue
         }
         let len = python.utf8_len(c)
-        let valid = len > 0 && i + len <= source.n.to_u64() && (if python.utf8_valid(a.view(source.sub(i.to_u32(), (i + len).to_u32()))) is .Some(_) { true } else { false })
+        let valid = len > 0 && i + len <= source.n.to_u64() && python.utf8_valid(a.view(source.sub(i.to_u32(), (i + len).to_u32()))).is_some()
         if !valid {
             failure = Failure { message: python.cat([
                 b"Non-UTF-8 code starting with '\\x", python.digits(c.to_u64(), 16, 2), b"' on line ",
@@ -610,7 +598,7 @@ priv fn Compiler.await_allowed(c: Compiler) -> bool {
 priv fn Compiler.async_stmt(mut c: Compiler, what: python.Text, line: u32) fails { python.Error } {
     assert what.n > 0
     if c.await_allowed() { return }
-    fail c.fail_(if c.a.view(what) == b"for" { c.a.text(b"'async for' outside async function") } else { c.a.text(b"'async with' outside async function") }, line)
+    fail c.fail_(c.a.text(python.cat([b"'async ", c.a.view(what), b"' outside async function"])), line)
 }
 
 /// Records the first error, `text` at `line`.
@@ -627,13 +615,22 @@ priv fn Compiler.fail_(mut c: Compiler, text: python.Text, line: u32) -> python.
 pub fn Compiler.effect(op: python.code.Op, arg: u32, jump: bool) -> i32 {
     let n: i32 = (arg & 0xFFFF).to_i32()
     match op {
-        .Nop | .StoreClassdict | .Jump | .DeleteFast | .DeleteDeref | .DeleteGlobal | .DeleteName | .UnaryOp | .GetIter | .GetYieldFromIter | .GetAwaitable | .GetAiter | .SetupFinally | .PopBlock | .ListToTuple | .AsyncGenWrap | .GeneratorCheck | .Swap | .PrintExpr => if op == .PrintExpr { -1 } else { 0 },
-        .PopTop | .StoreFast | .StoreCell | .StoreDeref | .StoreGlobal | .StoreName | .DeleteAttr | .PopJumpIfFalse | .PopJumpIfTrue | .ReturnValue | .ImportStar | .ListAppend | .SetAdd | .ListExtend | .SetUpdate | .DictUpdate | .DictMerge | .PopJumpIfNone | .PopJumpIfNotNone => -1,
-        .Copy | .LoadConst | .LoadFast | .LoadFastAndClear | .SwapCell | .LoadDeref | .LoadClosure | .LoadGlobal | .LoadName | .LoadClassderef | .LoadFromClassdict | .LoadFromClassdictOrDeref | .LoadBuildClass | .LoadAssertionError | .GetLen | .MatchMapping | .MatchSequence | .MatchKeys | .GetAnext | .BeforeWith | .BeforeAsyncWith => 1,
+        .Nop | .StoreClassdict | .Jump | .DeleteFast | .DeleteDeref | .DeleteGlobal | .DeleteName | .UnaryOp
+        | .GetIter | .GetYieldFromIter | .GetAwaitable | .GetAiter | .SetupFinally | .PopBlock
+        | .ListToTuple | .AsyncGenWrap | .GeneratorCheck | .Swap => 0,
+        .PrintExpr => -1,
+        .PopTop | .StoreFast | .StoreCell | .StoreDeref | .StoreGlobal | .StoreName | .DeleteAttr
+        | .PopJumpIfFalse | .PopJumpIfTrue | .ReturnValue | .ImportStar | .ListAppend | .SetAdd
+        | .ListExtend | .SetUpdate | .DictUpdate | .DictMerge | .PopJumpIfNone | .PopJumpIfNotNone => -1,
+        .Copy | .LoadConst | .LoadFast | .LoadFastAndClear | .SwapCell | .LoadDeref | .LoadClosure
+        | .LoadGlobal | .LoadName | .LoadClassderef | .LoadFromClassdict | .LoadFromClassdictOrDeref
+        | .LoadBuildClass | .LoadAssertionError | .GetLen | .MatchMapping | .MatchSequence | .MatchKeys
+        | .GetAnext | .BeforeWith | .BeforeAsyncWith => 1,
         .LoadAttr | .YieldValue | .ReturnConst | .SetupClass => 0,
         .LoadMethod => 1,
         .StoreAttr | .MapAdd | .DeleteSubscr => -2,
-        .BinaryOp | .InplaceOp | .CompareOp | .IsOp | .ContainsOp | .BinarySubscr | .ImportFrom => if op == .ImportFrom { 1 } else { -1 },
+        .BinaryOp | .InplaceOp | .CompareOp | .IsOp | .ContainsOp | .BinarySubscr => -1,
+        .ImportFrom => 1,
         .StoreSubscr => -3,
         .BuildSlice => 1 - n,
         .BuildTuple | .BuildList | .BuildSet | .BuildString => 1 - n,
@@ -894,11 +891,6 @@ pub enum CompilerAccess {
     Store
     Delete
 }
-
-const COMPILER_ACCESS_ALL: [CompilerAccess; 3] = [.Load, .Store, .Delete]
-
-/// The CompilerAccess whose tag is `i`.
-pub fn compiler_access_at(i: u32) -> CompilerAccess { COMPILER_ACCESS_ALL[i] }
 
 priv fn Compiler.name_op(mut c: Compiler, raw: python.Text, access: CompilerAccess) fails { python.Error } {
     let name = c.mangle(raw)
@@ -1181,77 +1173,67 @@ priv fn Compiler.doc_string(a: python.Arena, s: u32) -> Option<python.Text> {
 /// the first line's leading spaces removed, and the margin that the later lines with text
 /// share removed from every later line. The tree keeps the text as written.
 priv fn Compiler.clean_doc(mut a: python.Arena, text: python.Text) -> python.Text {
-    let tabs = python.count_of(a.view(text), b"\t")
-    let doc = text
-    if tabs != 0 {
-        let out: Vec<u8> = Vec.filled(text.n.to_u64() + tabs * 7, 0)
-            let n: u64 = 0
-            let col: u64 = 0
-            for i in 0..text.n {
-                let b = a.byte(text, i)
-                if b == '\t' {
-                    let pad = 8 - col % 8
-                    let at = n
-                    std.slice.fill(mut out[at..at + pad], ' ')
-                    n += pad
-                    col += pad
-                    continue
-                }
-                out[n] = b
-                n += 1
-                // A column holds one character, so a UTF-8 continuation byte adds none.
-                if b == '\n' || b == '\r' {
-                    col = 0
-                } else if b & 0xc0 != 0x80 {
-                    col += 1
-                }
-            }
-            assert n <= out.len()
-            doc = a.text(out[..n])
-    }
-    let first_end = match std.bytes.find_byte_opt(a.view(doc), '\n') {
-        .Some(v) => v,
-        .None => doc.n.to_u64(),
-    }
-    let margin: u64 = 0xffffffffffffffff
-    let i = first_end
-    while i < doc.n.to_u64() {
-        assert a.byte(doc, i.to_u32()) == '\n'
-        i += 1
-        let start = i
-        while i < doc.n.to_u64() && a.byte(doc, i.to_u32()) == ' ' { i += 1 }
-        if i < doc.n.to_u64() && a.byte(doc, i.to_u32()) != '\n' { margin = std.num.min(margin, i - start) }
-        while i < doc.n.to_u64() && a.byte(doc, i.to_u32()) != '\n' { i += 1 }
-    }
-    if margin == 0xffffffffffffffff { margin = 0 }
-    let lead: u64 = 0
-    while lead < first_end && a.byte(doc, lead.to_u32()) == ' ' { lead += 1 }
+    let expanded = python.count_of(a.view(text), b"\t") != 0
+    let doc = if expanded { a.text(expand_tabs(a.view(text))) } else { text }
+    let bytes = a.view(doc)
+    let first_end = std.bytes.find_byte(bytes, 0, bytes.len(), '\n')
+    let margin = doc_margin(bytes, first_end)
+    let lead = blanks(bytes, 0, first_end)
     if lead == 0 && margin == 0 { return doc }
-    let out: Vec<u8> = Vec.filled(doc.n.to_u64(), 0)
-    let n = first_end - lead
-    python.copy_into(mut out, 0, a.view(doc.sub(lead.to_u32(), first_end.to_u32())))
-    i = first_end
-    while i < doc.n.to_u64() {
-        out[n] = '\n'
-        n += 1
-        i += 1
-        let skipped: u64 = 0
-        while skipped < margin && i < doc.n.to_u64() && a.byte(doc, i.to_u32()) == ' ' {
-            i += 1
-            skipped += 1
-        }
-        let end = match python.find_byte(a.view(doc), i, '\n') {
-            .Some(v) => v,
-            .None => doc.n.to_u64(),
-        }
-        let at = n
-        python.copy_into(mut out, at, a.view(doc.sub(i.to_u32(), end.to_u32())))
-        n += end - i
-        i = end
+    let out: Vec<u8> = []
+    out.push_bytes(bytes[lead..first_end])
+    let i = first_end
+    while i < bytes.len() {
+        assert bytes[i] == '\n'
+        out.push('\n')
+        let start = i + 1 + blanks(bytes, i + 1, std.num.min(i + 1 + margin, bytes.len()))
+        i = std.bytes.find_byte(bytes, start, bytes.len(), '\n')
+        out.push_bytes(bytes[start..i])
     }
-    assert n <= doc.n.to_u64()
-    let bytes = a.text(out[..n])
-    bytes
+    assert out.len() <= bytes.len()
+    a.text(out)
+}
+
+/// The spaces from `at`, up to `end`.
+priv fn blanks(bytes: [u8], at: u64, end: u64) -> u64 {
+    let i = at
+    while i < end && bytes[i] == ' ' { i += 1 }
+    i - at
+}
+
+/// The least indentation of a line after the first that holds more than blanks.
+priv fn doc_margin(bytes: [u8], first_end: u64) -> u64 {
+    let margin: Option<u64> = .None
+    let i = first_end
+    while i < bytes.len() {
+        let start = i + 1
+        let indent = blanks(bytes, start, bytes.len())
+        i = std.bytes.find_byte(bytes, start + indent, bytes.len(), '\n')
+        if i > start + indent { margin = .Some(std.num.min(margin ?? indent, indent)) }
+    }
+    margin ?? 0
+}
+
+/// `text` with each tab as the spaces to the next multiple of eight columns. A column holds one
+/// character, so a UTF-8 continuation byte adds none.
+priv fn expand_tabs(text: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let col: u64 = 0
+    for b in text {
+        if b == '\t' {
+            let pad = 8 - col % 8
+            for _ in 0..pad { out.push(' ') }
+            col += pad
+            continue
+        }
+        out.push(b)
+        if b == '\n' || b == '\r' {
+            col = 0
+        } else if b & 0xc0 != 0x80 {
+            col += 1
+        }
+    }
+    out
 }
 
 priv fn Compiler.stmts(mut c: Compiler, list: python.List<u32>) fails { python.Error } {
@@ -2070,21 +2052,27 @@ priv fn Compiler.with_exit_async(mut c: Compiler) fails { python.Error } {
     c.op0(.PopTop)?
 }
 
+/// The error of a `lazy` import that stands inside `place`.
+priv fn Compiler.lazy_error(mut c: Compiler, s: u32, place: [u8]) -> python.Error {
+    let form = if c.a.stmts[s].kind is .ImportFrom(_) { b"from ... import"[..] } else { b"import"[..] }
+    let message = c.a.text(python.cat([b"lazy ", form, b" not allowed inside ", place]))
+    c.fail_(message, c.a.stmts[s].line)
+}
+
 /// The flags of an import statement's `import_name`: an explicit `lazy` import, or one at
 /// module level outside a `try`, which `sys.set_lazy_imports("all")` and
 /// `__lazy_modules__` may make lazy (PEP 810).
 priv fn Compiler.import_flags(mut c: Compiler, s: u32) -> u32 fails { python.Error } {
     let at_module = c.a.scopes[c.scope_].kind == .Module
     if c.a.stmts[s].lazy {
-        let from_ = c.a.stmts[s].kind is .ImportFrom(_)
         if c.a.scopes[c.scope_].kind == .Class {
-            fail c.fail_(if from_ { c.a.text(b"lazy from ... import not allowed inside classes") } else { c.a.text(b"lazy import not allowed inside classes") }, c.a.stmts[s].line)
+            fail c.lazy_error(s, b"classes")
         }
         if !at_module {
-            fail c.fail_(if from_ { c.a.text(b"lazy from ... import not allowed inside functions") } else { c.a.text(b"lazy import not allowed inside functions") }, c.a.stmts[s].line)
+            fail c.lazy_error(s, b"functions")
         }
         if c.in_try > 0 {
-            fail c.fail_(if from_ { c.a.text(b"lazy from ... import not allowed inside try/except blocks") } else { c.a.text(b"lazy import not allowed inside try/except blocks") }, c.a.stmts[s].line)
+            fail c.lazy_error(s, b"try/except blocks")
         }
         return python.code.IMPORT_LAZY
     }

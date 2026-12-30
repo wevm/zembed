@@ -139,7 +139,7 @@ priv fn default_module(mut vm: python.Vm, d: u32) fails { python.Error } {
     if python.coll.dict_get(mut vm, d, vm.name(.Module))?.is_some() { return }
     if vm.roots.frame == 0 { return }
     let globals = vm.heap.get(vm.roots.frame, python.F_GLOBALS)
-    if !globals.is_ref() || vm.heap.kind(globals.as_ref()) != .Dict { return }
+    if !python.object.is_kind(vm, globals, .Dict) { return }
     let .Some(module) = python.coll.dict_get(mut vm, globals.as_ref(), vm.name(.Name))? else { return }
     python.coll.dict_set(mut vm, d, vm.name(.Module), module)?
 }

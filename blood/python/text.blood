@@ -22,7 +22,7 @@ pub fn is_str(vm: python.Vm, v: python.Value) -> bool { cell_of(vm, v) != 0 }
 /// True for a `str` itself, not a subclass.
 @inline
 pub fn is_exact_str(vm: python.Vm, v: python.Value) -> bool {
-    v.is_ref() && vm.heap.kind(v.as_ref()) == .Str
+    python.object.is_kind(vm, v, .Str)
 }
 
 /// The count of code points.
@@ -556,7 +556,7 @@ priv fn format_native(
     mut vm: python.Vm, value: python.Value, text: python.Span,
 ) -> Option<python.Value> fails { python.Error } {
     let is_text = is_exact_str(vm, value)
-    let is_int = value.is_small() || value.is_ref() && vm.heap.kind(value.as_ref()) == .Bigint
+    let is_int = value.is_small() || python.object.is_kind(vm, value, .Bigint)
     if !is_text && !is_int && !value.is_float() { return .None }
     let spec = parse_spec_at(mut vm, text)?
     let b = Buf {}

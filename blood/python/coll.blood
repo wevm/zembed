@@ -117,7 +117,7 @@ pub fn iter_items(mut vm: python.Vm, v: python.Value) -> Option<python.Vals> fai
 
 @inline
 pub fn is_exact_dict(vm: python.Vm, v: python.Value) -> bool {
-    v.is_ref() && vm.heap.kind(v.as_ref()) == .Dict && python.object.class_of(vm, v) == vm.class(.Dict)
+    python.object.is_kind(vm, v, .Dict) && python.object.class_of(vm, v) == vm.class(.Dict)
 }
 
 /// Whether `list_extend_value` copies `v` natively in one step: a tuple or list that iterates

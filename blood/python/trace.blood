@@ -10,7 +10,7 @@ pub fn Vm.tracing(vm: Vm) -> bool {
 /// REPL, not the prelude, the C API helpers or a library module, which stand for C code.
 pub fn Vm.traceable(vm: Vm, frame: u32) -> bool {
     let file = vm.heap.get(vm.code_of(frame), C_FILENAME)
-    if !file.is_ref() || vm.heap.kind(file.as_ref()) != .Str { return false }
+    if !python.object.is_kind(vm, file, .Str) { return false }
     let t = vm.heap.text(file.as_ref())
     if vm.heap.view(t) == b"<prelude>" { return false }
     std.bytes.find_byte_opt(vm.heap.view(t), '/').is_some() || t.n > 0 && vm.heap.byte(t, 0) == '<'

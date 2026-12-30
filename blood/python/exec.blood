@@ -139,7 +139,7 @@ pub fn Vm.exec(mut vm: Vm, frame: u32, c: u32, op: python.code.Op, arg: u32, pc:
         .LoadFromClassdict => {
             let key = vm.name_at(c, arg & 0xFFFF)
             let ns = vm.heap.get(vm.cell_at(frame, c, arg >> 16), 0)
-            if ns.is_ref() && vm.heap.kind(ns.as_ref()) == .Dict {
+            if python.object.is_kind(vm, ns, .Dict) {
                 if python.coll.dict_get_any(mut vm, ns.as_ref(), key)? is .Some(v) { return vm.push1(0, v, next) }
             }
             vm.load_global(frame, key, Site { code: c, pc, next })?
@@ -147,7 +147,7 @@ pub fn Vm.exec(mut vm: Vm, frame: u32, c: u32, op: python.code.Op, arg: u32, pc:
         .LoadFromClassdictOrDeref => {
             let cell = vm.cell_at(frame, c, arg & 0xFFFF)
             let ns = vm.heap.get(vm.cell_at(frame, c, arg >> 16), 0)
-            if ns.is_ref() && vm.heap.kind(ns.as_ref()) == .Dict {
+            if python.object.is_kind(vm, ns, .Dict) {
                 let key = vm.deref_name(c, arg & 0xFFFF)
                 if python.coll.dict_get_any(mut vm, ns.as_ref(), key)? is .Some(v) { return vm.push1(0, v, next) }
             }
@@ -365,7 +365,7 @@ pub fn Vm.exec(mut vm: Vm, frame: u32, c: u32, op: python.code.Op, arg: u32, pc:
         .ExcArgs => {
             let e = vm.peek(arg)
             let t = ref(python.object.class_of(vm, e))
-            let is_exception = e.is_ref() && vm.heap.kind(e.as_ref()) == .Exception
+            let is_exception = python.object.is_kind(vm, e, .Exception)
             let tb = if is_exception { vm.heap.get(e.as_ref(), 1) } else { NONE }
             vm.commit(0, vm.vals([t, e, tb]), next)
         },
@@ -440,7 +440,7 @@ priv fn Vm.truth_or_call(mut vm: Vm, v: Value, pc: u32) -> bool fails { Error } 
 
 /// Whether `v` is a `lazy_import` that a read must import first (PEP 810).
 pub fn Vm.is_lazy_import(mut vm: Vm, v: Value) -> bool fails { Error } {
-    if !v.is_ref() || vm.heap.kind(v.as_ref()) != .Instance { return false }
+    if !python.object.is_kind(vm, v, .Instance) { return false }
     let .Some(cls) = vm.prelude_find(b"_lazy_type")? else { return false }
     assert cls.is_ref()
     if vm.heap.cls(v.as_ref()) != cls.as_ref() { return false }
@@ -567,7 +567,7 @@ priv fn Vm.load_method(mut vm: Vm, key: Value, site: Site) fails { Error } {
     }
     // A method through `super` passes its receiver without a bound method, and charges
     // the unit of fuel `object.getAttr` would.
-    if receiver.is_ref() && vm.heap.kind(receiver.as_ref()) == .Super {
+    if python.object.is_kind(vm, receiver, .Super) {
         if python.object.super_method(mut vm, receiver, key)? is .Some(pair) {
             vm.charge(1)?
             return vm.commit(1, vm.vals(pair), next)
@@ -827,7 +827,7 @@ priv fn Vm.enter_context(
 
 priv fn Vm.unsupported(mut vm: Vm, v: Value, protocol: [u8], missed: [u8]) -> Error {
     vm.type_error(cat([
-        b"'", vm.heap.view(python.object.type_name(vm, v)), b"' object does not support the ", protocol,
+        b"'", vm.type_name(v), b"' object does not support the ", protocol,
         b" protocol", missed,
     ]))
 }
@@ -877,7 +877,7 @@ priv fn Vm.unbound_local(mut vm: Vm, c: u32, index: u32) -> Error {
 
 priv fn Vm.unbound(mut vm: Vm, cls: Cls, sort: [u8], name: Value, scope: [u8]) -> Error {
     vm.raise_fmt(cls, cat([
-        b"cannot access ", sort, b" variable '", vm.heap.view(python.text.slice(vm, name)),
+        b"cannot access ", sort, b" variable '", vm.str_bytes(name),
         b"' where it is not associated with a value", scope,
     ]))
 }
@@ -897,7 +897,7 @@ priv fn Vm.unbound_deref(mut vm: Vm, c: u32, index: u32) -> Error {
 }
 
 priv fn Vm.name_error(mut vm: Vm, key: Value) -> Error {
-    let msg = cat([b"name '", vm.heap.view(python.text.slice(vm, key)), b"' is not defined"])
+    let msg = cat([b"name '", vm.str_bytes(key), b"' is not defined"])
     if msg.len() > 512 { return vm.raise_msg(.NameError, b"name is not defined") }
     match try vm.name_error_of(key, msg) {
         .Ok(e) => vm.throw(e),

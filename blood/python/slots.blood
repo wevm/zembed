@@ -98,7 +98,7 @@ priv fn member_qualname(mut vm: python.Vm, a: python.call.Args) -> python.Value 
     let cls = vm.heap.get(d, M_OBJCLASS).as_ref()
     let qual = python.text.slice(vm, vm.heap.get(cls, python.K_QUALNAME))
     let b = python.text.Buf {}
-    b.add(python.cat([vm.heap.view(qual), b".", vm.heap.view(python.text.slice(vm, vm.heap.get(d, M_NAME)))]))
+    b.add(python.cat([vm.heap.view(qual), b".", vm.str_bytes(vm.heap.get(d, M_NAME))]))
     b.to_str(mut vm)?
 }
 
@@ -172,7 +172,7 @@ priv fn check(mut vm: python.Vm, d: u32, obj: python.Value) fails { python.Error
     let name = python.text.slice(vm, vm.heap.get(d, M_NAME))
     fail vm.type_error(python.cat([
         b"descriptor '", vm.heap.view(name), b"' for '", vm.heap.view(python.object.class_name(vm, cls)),
-        b"' objects doesn't apply to a '", vm.heap.view(python.object.type_name(vm, obj)), b"' object",
+        b"' objects doesn't apply to a '", vm.type_name(obj), b"' object",
     ]))
 }
 
@@ -265,7 +265,7 @@ pub fn set(mut vm: python.Vm, d: u32, obj: python.Value, value: python.Value) fa
     let off = obj.as_ref()
     let name = vm.heap.get(d, M_NAME)
     if value == python.EMPTY && load(mut vm, d, off)? == python.EMPTY {
-        let message = vm.heap.view(python.text.slice(vm, name)).to_vec()
+        let message = vm.str_bytes(name).to_vec()
         fail vm.raise_msg(.AttributeError, message)
     }
     let index: u32 = vm.heap.get(d, M_INDEX).as_small().to_u32()
@@ -461,7 +461,7 @@ priv fn collect(mut vm: python.Vm, spec: python.Value, buf: python.Vals) -> pyth
         return buf.sub(0, 1)
     }
     if !spec.is_ref() {
-        let message = python.cat([b"'", vm.heap.view(python.object.type_name(vm, spec)), b"' object is not iterable"])
+        let message = python.cat([b"'", vm.type_name(spec), b"' object is not iterable"])
         fail vm.type_error(message)
     }
     let n: u32 = 0
@@ -481,9 +481,7 @@ priv fn collect(mut vm: python.Vm, spec: python.Value, buf: python.Vals) -> pyth
             }
         },
         _ => {
-            let message = python.cat([b"'", vm.heap.view(python.object.type_name(
-                vm, spec,
-            )), b"' object is not iterable"])
+            let message = python.cat([b"'", vm.type_name(spec), b"' object is not iterable"])
             fail vm.type_error(message)
         },
     }
@@ -496,7 +494,7 @@ priv fn mangle(mut vm: python.Vm, class_name: python.Value, n: python.Value) -> 
     let s = python.text.slice(vm, n)
     let private = std.bytes.starts_with(vm.heap.view(s), b"__") && !std.bytes.ends_with(vm.heap.view(s), b"__")
         && std.bytes.find_byte_opt(vm.heap.view(s), '.').is_none()
-    let stripped = python.trim_start(vm.heap.view(python.text.slice(vm, class_name)), b"_")
+    let stripped = python.trim_start(vm.str_bytes(class_name), b"_")
     if !private || stripped.len() == 0 { return python.text.intern_value(mut vm, n)? }
     let b = python.text.Buf {}
     b.add(python.cat([b"_", stripped, vm.heap.view(s)]))
@@ -530,7 +528,7 @@ priv fn install(mut vm: python.Vm, options: Install) -> u32 fails { python.Error
         let at = n
         while at > 0 {
             let prev = python.text.slice(vm, mangled[at - 1])
-            if std.bytes.cmp(vm.heap.view(prev), vm.heap.view(python.text.slice(vm, key))) != .Greater { break }
+            if std.bytes.cmp(vm.heap.view(prev), vm.str_bytes(key)) != .Greater { break }
             mangled[at] = mangled[at - 1]
             at -= 1
         }

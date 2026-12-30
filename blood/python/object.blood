@@ -106,7 +106,7 @@ pub fn is_class(vm: python.Vm, v: python.Value) -> bool { is_kind(vm, v, .Class)
 
 /// Find `key` in the class's method resolution order, without descriptors.
 pub fn lookup_class(mut vm: python.Vm, cls: u32, key: python.Value) -> Option<python.Value> fails { python.Error } {
-    let cached = key.is_ref() && vm.heap.kind(key.as_ref()) == .Str
+    let cached = is_kind(vm, key, .Str)
         && vm.heap.flags(key.as_ref()) & python.INTERNED != 0
     if !cached { return lookup_mro(mut vm, cls, key)? }
     let name = key.as_ref()

@@ -38,7 +38,7 @@ priv fn same_key(mut vm: python.Vm, k: python.Value, key: python.Value) -> bool 
     if k == key { return true }
     if vm.heap.flags(key.as_ref()) & python.INTERNED != 0 { return false }
     if python.text.hash_str(mut vm, k.as_ref()) != python.text.hash_str(mut vm, key.as_ref()) { return false }
-    vm.heap.view(python.text.slice(vm, k)) == vm.heap.view(python.text.slice(vm, key))
+    vm.str_bytes(k) == vm.str_bytes(key)
 }
 
 /// The position of `key`, an exact string, among the first `n` shared keys of `cls`.

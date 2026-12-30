@@ -282,7 +282,7 @@ pub fn Vm.quick_super(mut vm: Vm, w: Window, pc: u64, sp: u64) -> bool {
 
 @inline
 priv fn Vm.is_class_name(vm: Vm, name: Value) -> bool {
-    vm.heap.view(python.text.slice(vm, name)) == b"__class__"
+    vm.str_bytes(name) == b"__class__"
 }
 
 /// The value of the free variable `__class__` of the frame of `w`.

@@ -348,7 +348,7 @@ pub fn receiver(
     if !python.object.is_instance(vm, self_, vm.class(cls)) {
         fail vm.type_error(python.cat([
             b"descriptor '", name, b"' for '", vm.heap.view(python.object.class_name(vm, vm.class(cls))),
-            b"' objects doesn't apply to a '", vm.heap.view(python.object.type_name(vm, self_)), b"' object",
+            b"' objects doesn't apply to a '", vm.type_name(self_), b"' object",
         ]))
     }
     self_

@@ -8,12 +8,18 @@
 // native that needs Python code, such as a user `__eq__`, fails with `TailCall` and leaves the
 // callee in the machine's tail roots, and the instruction calls it instead.
 //
+// `loop.blood` holds the loop. It keeps the program counter, the stack pointer and the fuel in
+// locals, runs the common instructions on small values itself, and leaves the rest to
+// `exec.blood`. The parts of a code object that it needs come from `code_sites`, and a tested jump
+// or a store to a local runs together with the instruction before it when the fuel covers both.
+// Release builds pass `--lto thin`, which inlines the heap's reads into the loop.
+//
 // What stands for each Zig feature that Blood lacks, in every file of this package:
 //
 // - A pointer into the heap (`*Header`, `*Value`, `[]Value`, `[]u8`) is a byte offset. `Vals`,
 //   `Span`, `Words` and `Limbs` hold an offset and a count, and `vm.heap.at`, `put`, `view` and
-//   `copy_vals` read and write through them. A cell is a `u32`. `vm.heap.view(span)` borrows the
-//   machine, so a caller copies it with `to_vec` when it then writes.
+//   `copy_vals` read and write through them. A cell is a `u32`. `vm.heap.view(span)` and `vm.str_bytes(v)`
+//   borrow the machine, so a caller copies the bytes with `to_vec` when it then allocates.
 // - `vm.heap.field(c, i).*` is `vm.heap.get(c, i)` and `vm.heap.set(c, i, v)`, with `i` a constant
 //   such as `K_DICT` or `F_CODE` in place of the fields of a comptime struct.
 // - A slice of temporary values, `&.{ a, b }`, is `vm.vals([a, b])`, and a buffer is `vm.room(n)`.
@@ -51,12 +57,6 @@ pub enum Limit {
     Memory
 }
 
-const LIMIT_ALL: [Limit; 2] = [.Fuel, .Memory]
-
-/// The Limit whose tag is `i`.
-@inline
-pub fn limit_at(i: u32) -> Limit { LIMIT_ALL[i] }
-
 /// The static key cache's entries, a power of two.
 pub const STATIC_KEY_LEN: u32 = 64
 
@@ -64,17 +64,11 @@ pub const STATIC_KEY_UNKNOWN_AT: u32 = 0xffffffff
 
 @derive(Copy, Eq, Show, std.EnumTag)
 @repr(u8)
-pub enum VmNewMode {
+pub enum NewMode {
     Direct
     Lenient
     Strict
 }
-
-const VM_NEW_MODE_ALL: [VmNewMode; 3] = [.Direct, .Lenient, .Strict]
-
-/// The VmNewMode whose tag is `i`.
-@inline
-pub fn vm_new_mode_at(i: u32) -> VmNewMode { VM_NEW_MODE_ALL[i] }
 
 pub struct Vm {
     heap: Heap
@@ -152,7 +146,7 @@ pub struct Vm {
     throw_via: Value = NONE
     /// How `object.__new__` treats arguments: a class call that keeps `object.__init__`
     /// refuses them, another class call accepts them, and a direct call checks the class.
-    new_mode: VmNewMode = .Direct
+    new_mode: NewMode = .Direct
     /// Containers whose repr is running, for `[...]` on recursion.
     repr_stack: [u32; 64] = [0; 64]
     repr_depth: u32 = 0
@@ -201,6 +195,13 @@ pub struct Vm {
     /// its loop instead of nesting inside the finalizer that runs.
     finalizing: bool = false
 }
+
+/// The UTF-8 bytes of the string `v`, until the next allocation.
+@inline
+pub fn Vm.str_bytes(vm: Vm, v: Value) -> [u8] from { vm } { vm.heap.view(python.text.slice(vm, v)) }
+
+/// The name of the class of `v`, for messages.
+pub fn Vm.type_name(vm: Vm, v: Value) -> [u8] from { vm } { vm.heap.view(python.object.type_name(vm, v)) }
 
 pub fn Vm.charge(mut vm: Vm, amount: u64) fails { Error } {
     if amount > vm.fuel {
@@ -625,10 +626,10 @@ pub fn Vm.prelude_tail(mut vm: Vm, key: [u8], args: Vals) -> Error {
 
 /// Whether a call of `f` runs its frame instead of making a generator.
 priv fn Vm.is_plain_function(vm: Vm, f: Value) -> bool {
-    if !f.is_ref() || vm.heap.kind(f.as_ref()) != .Function { return false }
+    if !python.object.is_kind(vm, f, .Function) { return false }
     let c = vm.heap.get(f.as_ref(), FN_CODE)
     let lazy = python.code.FLAGS_GENERATOR | python.code.FLAGS_COROUTINE | python.code.FLAGS_ASYNC_GENERATOR
-    c.is_ref() && vm.heap.kind(c.as_ref()) == .Code && vm.code_int(c.as_ref(), C_FLAGS) & lazy == 0
+    python.object.is_kind(vm, c, .Code) && vm.code_int(c.as_ref(), C_FLAGS) & lazy == 0
 }
 
 /// Raise the exception instance `e` with the handled exception as its context.
@@ -699,12 +700,6 @@ pub struct Roots {
 @derive(Copy, Eq, Show, std.EnumTag)
 @repr(u8)
 pub enum Clock { Realtime, Monotonic, Process, Thread }
-
-pub const CLOCK_ALL: [Clock; 4] = [.Realtime, .Monotonic, .Process, .Thread]
-
-/// The Clock whose tag is `i`.
-@inline
-pub fn clock_at(i: u32) -> Clock { CLOCK_ALL[i] }
 
 /// How to build a machine.
 pub struct Options {

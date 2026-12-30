@@ -397,11 +397,6 @@ pub enum TypeParamKind {
     Paramspec
 }
 
-const TYPE_PARAM_KIND_ALL: [TypeParamKind; 3] = [.Typevar, .Typevartuple, .Paramspec]
-
-/// The TypeParamKind whose tag is `i`.
-pub fn type_param_kind_at(i: u32) -> TypeParamKind { TYPE_PARAM_KIND_ALL[i] }
-
 @derive(Copy)
 pub struct PatternMapping {
     keys: python.List<u32>

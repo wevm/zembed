@@ -47,12 +47,7 @@ priv fn index_of(mut vm: python.Vm, v: python.Value) -> i64 fails { python.Error
 }
 
 @inline
-priv fn is_kind(vm: python.Vm, v: python.Value, kind: python.Kind) -> bool {
-    v.is_ref() && vm.heap.kind(v.as_ref()) == kind
-}
-
-@inline
-priv fn is_set(vm: python.Vm, v: python.Value) -> bool { is_kind(vm, v, .Set) || is_kind(vm, v, .Frozenset) }
+priv fn is_set(vm: python.Vm, v: python.Value) -> bool { python.object.is_kind(vm, v, .Set) || python.object.is_kind(vm, v, .Frozenset) }
 
 // The special methods of every container. A subclass's instance shares its base's cell, or is a
 // box around it.
@@ -78,7 +73,7 @@ priv fn getitem(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { 
     python.natives.method_arity(mut vm, a, b"__getitem__", 1, 1)?
     // A dict's miss goes through `__missing__`, which only `dict_getitem` knows.
     let base = python.ops.unbox(vm, a.at(vm, 0))
-    if is_kind(vm, base, .Dict) { return dict_getitem(mut vm, a)? }
+    if python.object.is_kind(vm, base, .Dict) { return dict_getitem(mut vm, a)? }
     let k = a.at(vm, 1)
     if python.seq.native_get_item(mut vm, base, k)? is .Some(v) { return v }
     fail slow(mut vm, b"_index_getitem", [a.at(vm, 0), k])
@@ -104,7 +99,7 @@ priv fn container_contains(mut vm: python.Vm, a: python.call.Args) -> python.Val
     let item = a.at(vm, 1)
     if python.seq.native_contains(mut vm, base, item)? is .Some(r) { return python.boolean(r) }
     // A keys view looks the key up in its dict, by its hash.
-    let of_keys = is_kind(vm, base, .View) && vm.heap.get(base.as_ref(), 1) == python.int(0)
+    let of_keys = python.object.is_kind(vm, base, .View) && vm.heap.get(base.as_ref(), 1) == python.int(0)
     let target = if of_keys { vm.heap.get(base.as_ref(), 0) } else { a.at(vm, 0) }
     fail slow(mut vm, b"_contains_slow", [target, item])
 }
@@ -143,7 +138,7 @@ priv fn container(mut vm: python.Vm, i: u32, a: python.call.Args) -> python.Valu
 
 priv fn iter_next(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     let it = a.at(vm, 0)
-    if !is_kind(vm, it, .Iterator) { fail vm.type_error(b"descriptor '__next__' requires an iterator") }
+    if !python.object.is_kind(vm, it, .Iterator) { fail vm.type_error(b"descriptor '__next__' requires an iterator") }
     let v = python.ops.native_next(mut vm, it.as_ref())?.unwrap_or(python.EMPTY)
     if v == python.EMPTY { fail vm.raise_with(.StopIteration, nothing()) }
     v
@@ -173,7 +168,7 @@ priv fn iterator(mut vm: python.Vm, i: u32, a: python.call.Args) -> python.Value
 /// start, or a TypeError for any other value.
 priv fn seq_iterator(mut vm: python.Vm, v: python.Value) -> u32 fails { python.Error } {
     let kinds: [python.Cls; 4] = [.ListIterator, .TupleIterator, .StrIterator, .BytesIterator]
-    if is_kind(vm, v, .Iterator) {
+    if python.object.is_kind(vm, v, .Iterator) {
         let cls = python.object.class_of(vm, v)
         for k in kinds { if cls == vm.class(k) { return v.as_ref() } }
     }
@@ -212,7 +207,7 @@ priv fn iter_set_index(mut vm: python.Vm, a: python.call.Args) -> python.Value f
     let want = python.num.to_i64(vm, given).unwrap_or(std.i64.MAX)
     // CPython ends a list or bytearray iterator at a negative index, and starts the others
     // at 0.
-    let ends = is_kind(vm, src, .List) || is_kind(vm, src, .Bytearray)
+    let ends = python.object.is_kind(vm, src, .List) || python.object.is_kind(vm, src, .Bytearray)
     let at = if want >= 0 { std.num.min(n, want.to_u64()) } else if ends { n } else { 0 }
     if python.object.class_of(vm, a.at(vm, 0)) == vm.class(.StrIterator) {
         let s = python.text.slice(vm, src)
@@ -678,7 +673,7 @@ priv fn dict_update(
     let d = dict_self(mut vm, a, b"update")?
     if a.count() == 2 {
         let other = a.at(vm, 1)
-        if !other.is_ref() || vm.heap.kind(other.as_ref()) != .Dict
+        if !python.object.is_kind(vm, other, .Dict)
             || python.object.class_of(vm, other) != vm.class(.Dict)
         {
             let kw = python.coll.new_dict(mut vm, a.names.n)?
@@ -726,7 +721,7 @@ priv fn dict_getitem(mut vm: python.Vm, a: python.call.Args) -> python.Value fai
 /// Whether `count_elements` may count into `mapping` with dict operations, as CPython's C
 /// version decides: a dict whose class inherits `get` and `__setitem__` from dict.
 priv fn counts_as_dict(mut vm: python.Vm, mapping: python.Value) -> bool fails { python.Error } {
-    if !is_kind(vm, mapping, .Dict) { return false }
+    if !python.object.is_kind(vm, mapping, .Dict) { return false }
     let cls = python.object.class_of(vm, mapping)
     let dict = vm.class(.Dict)
     if cls == dict { return true }
@@ -893,7 +888,7 @@ priv fn frozenset_new(mut vm: python.Vm, a: python.call.Args) -> python.Value fa
     let exact = cls == vm.class(.Frozenset)
     if a.count() == 1 { return python.coll.new_set_cls(mut vm, cls, true, !exact)? }
     let it = a.at(vm, 1)
-    if a.count() == 2 && exact && is_kind(vm, it, .Frozenset) && python.object.class_of(vm, it) == cls {
+    if a.count() == 2 && exact && python.object.is_kind(vm, it, .Frozenset) && python.object.class_of(vm, it) == cls {
         return it
     }
     let s = python.coll.new_set_cls(mut vm, cls, true, !exact)?
@@ -936,7 +931,7 @@ priv fn hash_key(
         .Ok(.None) => return .None,
         .Err(e) => e,
     }
-    if e != .Raise || !k.is_ref() || vm.heap.kind(k.as_ref()) != .Set { fail e }
+    if e != .Raise || !python.object.is_kind(vm, k, .Set) { fail e }
     vm.roots.exc = python.NONE
     let fs = python.seq.frozen_copy(mut vm, k.as_ref())?
     let h = python.must(python.ops.hash_of(mut vm, fs)?)
@@ -1117,7 +1112,7 @@ priv fn enumerate_args(
     let npos = a.count() - 1
     let nkw = a.names.n
     if npos + nkw.to_u64() == 2 {
-        if nkw == 2 && std.bytes.eq(vm.heap.view(python.text.slice(vm, vm.heap.at(a.names, 0))), b"start") {
+        if nkw == 2 && std.bytes.eq(vm.str_bytes(vm.heap.at(a.names, 0)), b"start") {
             keyword_is(mut vm, a, 1, b"iterable")?
             return (vm.heap.at(a.kw, 1), .Some(vm.heap.at(a.kw, 0)))
         }
@@ -1144,7 +1139,7 @@ priv fn enumerate_new(mut vm: python.Vm, a: python.call.Args) -> python.Value fa
     let start = given.unwrap_or(python.int(0))
     if start == python.TRUE { start = python.int(1) }
     if start == python.FALSE { start = python.int(0) }
-    let exact = start.is_small() || (start.is_ref() && vm.heap.kind(start.as_ref()) == .Bigint)
+    let exact = start.is_small() || python.object.is_kind(vm, start, .Bigint)
     let it = python.ops.native_iter(mut vm, iterable)?
     if it is .Some(source) && exact { return enumerate_make(mut vm, cls, source, start)? }
     fail slow(mut vm, b"_enumerate_new", [python.ref(cls), iterable, given.unwrap_or(python.int(0))])

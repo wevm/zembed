@@ -32,11 +32,6 @@ pub enum Binding {
     Name
 }
 
-const BINDING_ALL: [Binding; 6] = [.Local, .Cell, .Free, .GlobalExplicit, .GlobalImplicit, .Name]
-
-/// The Binding whose tag is `i`.
-pub fn binding_at(i: u32) -> Binding { BINDING_ALL[i] }
-
 pub const DEF_LOCAL: u8 = 1
 pub const DEF_PARAM: u8 = 2
 pub const DEF_GLOBAL: u8 = 4
@@ -226,7 +221,8 @@ priv fn Table.add(mut t: Table, raw: python.Text, flag: u8, line: u32) fails { p
         fail t.fail_(text, line)
     }
     t.a.scopes[s].flags.values[entry.0] = old | flag
-    if (flag == DEF_LOCAL || flag == DEF_PARAM || flag == DEF_ANNOT) && t.a.scopes[t.current].kind != .Module && t.a.scopes[t.current].kind != .Class {
+    let binds = flag == DEF_LOCAL || flag == DEF_PARAM || flag == DEF_ANNOT
+    if binds && t.a.scopes[t.current].kind != .Module && t.a.scopes[t.current].kind != .Class {
         if Scope.local_index(t.a, t.current, name).is_none() { t.a.scopes[t.current].varnames.push(name) }
     }
     // CPython numbers an inlined comprehension's locals in its host's code where they
@@ -749,8 +745,17 @@ priv fn Table.flags_in(t: Table, s: u32, name: python.Text) -> u8 { t.a.scopes[s
 /// symtable does, since the comprehension's frame is not the generator the user wrote.
 priv fn Table.mark_generator(mut t: Table, line: u32) fails { python.Error } {
     if t.a.scopes[t.current].kind == .Comprehension {
-        let name = t.a.scopes[t.current].name
-        fail t.fail_(if t.a.view(name) == b"<listcomp>" { t.a.text(b"'yield' inside list comprehension") } else if t.a.view(name) == b"<setcomp>" { t.a.text(b"'yield' inside set comprehension") } else if t.a.view(name) == b"<dictcomp>" { t.a.text(b"'yield' inside dict comprehension") } else { t.a.text(b"'yield' inside generator expression") }, line)
+        let name = t.a.view(t.a.scopes[t.current].name)
+        let form = if name == b"<listcomp>" {
+            b"list comprehension"[..]
+        } else if name == b"<setcomp>" {
+            b"set comprehension"[..]
+        } else if name == b"<dictcomp>" {
+            b"dict comprehension"[..]
+        } else {
+            b"generator expression"[..]
+        }
+        fail t.fail_(t.a.text(python.cat([b"'yield' inside ", form])), line)
     }
     t.a.scopes[t.current].generator = true
 }
@@ -832,21 +837,30 @@ priv fn Table.analyze(mut t: Table, s: u32, bound: [python.Text]) fails { python
     for i: u64 in 0..t.a.scopes[s].flags.len() {
         let name = t.a.scopes[s].flags.keys[i]
         let f = t.a.scopes[s].flags.values[i]
-        let b: Binding = if f & DEF_GLOBAL != 0 { .GlobalExplicit } else if f & DEF_NONLOCAL != 0 {
+        let b: Binding = if f & DEF_GLOBAL != 0 {
+            .GlobalExplicit
+        } else if f & DEF_NONLOCAL != 0 {
             if !Table.contains(t.a, bound, name) {
                 let text = t.a.text(python.cat([b"no binding for nonlocal '", t.a.view(name), b"' found"]))
                 fail t.fail_(text, t.a.scopes[s].line)
             }
             .Free
-        } else if f & (DEF_LOCAL | DEF_PARAM | DEF_ANNOT) != 0 { if function_like { Binding.Local } else { .Name } } else if Table.contains(t.a, bound, name) && t.a.scopes[s].kind != .Module { .Free } else if function_like { .GlobalImplicit } else { .Name }
+        } else if f & (DEF_LOCAL | DEF_PARAM | DEF_ANNOT) != 0 {
+            if function_like { .Local } else { .Name }
+        } else if Table.contains(t.a, bound, name) && t.a.scopes[s].kind != .Module {
+            .Free
+        } else if function_like {
+            .GlobalImplicit
+        } else {
+            .Name
+        }
         t.a.scopes[s].bindings.put(t.a.bytes, name, b)
         if function_like && b == .Local { inner.push(name) }
     }
     if t.a.scopes[s].needs_class && function_like {
         if t.a.scopes[s].parent is .Some(p) {
-            if t.a.scopes[p].kind == .Class || { let text = t.a.text(b"__class__")
-                Table.contains(t.a, bound, text) } {
-                let text = t.a.text(b"__class__")
+            let text = t.a.text(b"__class__")
+            if t.a.scopes[p].kind == .Class || Table.contains(t.a, bound, text) {
                 t.a.scopes[s].bindings.put(t.a.bytes, text, .Free)
             }
         }

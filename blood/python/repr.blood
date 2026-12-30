@@ -48,10 +48,10 @@ pub fn write_repr(
             b.add(b"<class '")
             let module = vm.heap.get(off, python.K_MODULE)
             if python.text.is_str(vm, module) {
-                let name = vm.heap.view(python.text.slice(vm, module))
+                let name = vm.str_bytes(module)
                 if name != b"builtins" { b.add(python.cat([name, b"."])) }
             }
-            b.add(vm.heap.view(python.text.slice(vm, vm.heap.get(off, python.K_QUALNAME))))
+            b.add(vm.str_bytes(vm.heap.get(off, python.K_QUALNAME)))
             b.add(b"'>")
         },
         _ => return false,

@@ -101,7 +101,7 @@ pub fn next(mut vm: python.Vm, it: python.Value) -> python.Outcome fails { pytho
     // loop as `_next` would. A native one would raise in the loop's frame instead.
     if !is_builtin(vm, it) {
         if python.object.lookup_class(mut vm, python.object.class_of(vm, it), vm.name(.Next))? is .Some(m) {
-            if m.is_ref() && vm.heap.kind(m.as_ref()) == .Function {
+            if python.object.is_kind(vm, m, .Function) {
                 return python.call.prepare(mut vm, m, it, python.NO_VALS, python.NONE)?
             }
             if is_native_method(vm, m) { return native_method_next(mut vm, m, it)? }
@@ -156,7 +156,7 @@ pub fn enumerate_step(mut vm: python.Vm, off: u32) -> Option<python.Value> fails
     let n = vm.heap.get(off, I_INDEX)
     if !n.is_small() { return .None }
     let .Some(after) = python.small(n.as_small() + 1) else { return .None }
-    if !src.is_ref() || vm.heap.kind(src.as_ref()) != .Iterator { return .None }
+    if !python.object.is_kind(vm, src, .Iterator) { return .None }
     if python.object.class_of(vm, src) == vm.class(.Enumerate) { return .None }
     let pair = vm.heap.alloc_values(.Tuple, vm.class(.Tuple), 2, python.NONE)?
     let .Some(v) = builtin_next(mut vm, src.as_ref())? else { return .None }
@@ -262,12 +262,12 @@ priv fn dict_next(mut vm: python.Vm, off: u32, cls: u32, dict: u32, i: u32) -> p
 
 @inline
 pub fn yield_from_iter(mut vm: python.Vm, v: python.Value) -> python.Outcome fails { python.Error } {
-    if v.is_ref() && vm.heap.kind(v.as_ref()) == .Generator { return .Value(v) }
+    if python.object.is_kind(vm, v, .Generator) { return .Value(v) }
     iter(mut vm, v)?
 }
 
 pub fn awaitable(mut vm: python.Vm, v: python.Value) -> python.Outcome fails { python.Error } {
-    if v.is_ref() && vm.heap.kind(v.as_ref()) == .Generator && python.object.class_of(vm, v) == vm.class(.Coroutine) {
+    if python.object.is_kind(vm, v, .Generator) && python.object.class_of(vm, v) == vm.class(.Coroutine) {
         return .Value(v)
     }
     vm.prelude_call(b"_awaitable", vm.vals([v]))?

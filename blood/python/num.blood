@@ -42,7 +42,7 @@ priv fn Int.is_zero(i: Int, vm: python.Vm) -> bool {
 
 @inline
 priv fn unbox(vm: python.Vm, v: python.Value) -> python.Value {
-    if v.is_ref() && vm.heap.kind(v.as_ref()) == .Boxed { return vm.heap.get(v.as_ref(), 0) }
+    if python.object.is_kind(vm, v, .Boxed) { return vm.heap.get(v.as_ref(), 0) }
     v
 }
 
@@ -50,7 +50,7 @@ priv fn unbox(vm: python.Vm, v: python.Value) -> python.Value {
 pub fn is_int(vm: python.Vm, v: python.Value) -> bool {
     let v = unbox(vm, v)
     if v.is_small() || v.is_bool() { return true }
-    v.is_ref() && vm.heap.kind(v.as_ref()) == .Bigint
+    python.object.is_kind(vm, v, .Bigint)
 }
 
 @inline
@@ -177,12 +177,6 @@ pub enum Keep {
     Both
 }
 
-const KEEP_ALL: [Keep; 3] = [.Q, .R, .Both]
-
-/// The Keep whose tag is `i`.
-@inline
-pub fn keep_at(i: u32) -> Keep { KEEP_ALL[i] }
-
 /// Floor division and modulo. The divisor must be nonzero.
 @inline
 pub fn divmod(mut vm: python.Vm, a: Int, b: Int) -> DivMod fails { python.Error } {
@@ -267,12 +261,6 @@ pub enum BitOp {
     Or
     Xor
 }
-
-const BIT_OP_ALL: [BitOp; 3] = [.And, .Or, .Xor]
-
-/// The BitOp whose tag is `i`.
-@inline
-pub fn bit_op_at(i: u32) -> BitOp { BIT_OP_ALL[i] }
 
 pub fn cmp(vm: python.Vm, a: Int, b: Int) -> Ordering {
     let za = a.is_zero(vm)
@@ -604,7 +592,7 @@ pub fn to_i64(vm: python.Vm, v: python.Value) -> Option<i64> {
     let v = unbox(vm, v)
     if v.is_small() { return .Some(v.as_small()) }
     if v.is_bool() { return .Some(python.bit(v == python.TRUE).to_i64()) }
-    if !v.is_ref() || vm.heap.kind(v.as_ref()) != .Bigint { return .None }
+    if !python.object.is_kind(vm, v, .Bigint) { return .None }
     let mag = vm.heap.limbs(v.as_ref())
     let n = python.bigint.trimmed(vm, mag)
     if n > 1 { return .None }
@@ -771,7 +759,7 @@ pub fn write_decimal(mut vm: python.Vm, mut b: python.text.Buf, v: python.Value)
 pub fn is_negative(vm: python.Vm, v: python.Value) -> bool {
     let v = unbox(vm, v)
     if v.is_small() { return v.as_small() < 0 }
-    if !v.is_ref() || vm.heap.kind(v.as_ref()) != .Bigint { return false }
+    if !python.object.is_kind(vm, v, .Bigint) { return false }
     vm.heap.negative(v.as_ref()) != 0 && python.bigint.trimmed(vm, vm.heap.limbs(v.as_ref())) != 0
 }
 

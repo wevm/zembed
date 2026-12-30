@@ -579,7 +579,7 @@ pub fn dict_update_value(
 pub fn dict_merge_value(
     mut vm: python.Vm, dict: python.Value, other: python.Value,
 ) -> python.Outcome fails { python.Error } {
-    if !other.is_ref() || vm.heap.kind(other.as_ref()) != .Dict {
+    if !python.object.is_kind(vm, other, .Dict) {
         let args = vm.vals([dict, other])
         return vm.prelude_call(b"_dict_merge", args)?
     }
@@ -588,7 +588,7 @@ pub fn dict_merge_value(
     while check.next(vm) is .Some(entry) {
         if !python.text.is_str(vm, entry.key) { fail vm.raise_msg(.TypeError, b"keywords must be strings") }
         if dict_get_hashed(mut vm, d, entry.key, entry.hash)?.is_some() {
-            let name = vm.heap.view(python.text.slice(vm, entry.key))
+            let name = vm.str_bytes(entry.key)
             let message = python.cat([b"got multiple values for keyword argument '", name, b"'"])
             fail vm.type_error(message)
         }

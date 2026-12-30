@@ -31,7 +31,7 @@ pub fn Args.at(a: Args, vm: python.Vm, i: u64) -> python.Value {
 
 pub fn Args.kwarg(a: Args, vm: python.Vm, key: [u8]) -> Option<python.Value> {
     for i in 0..a.names.n {
-        if vm.heap.view(python.text.slice(vm, vm.heap.at(a.names, i))) == key { return .Some(vm.heap.at(a.kw, i)) }
+        if vm.str_bytes(vm.heap.at(a.names, i)) == key { return .Some(vm.heap.at(a.kw, i)) }
     }
     .None
 }
@@ -65,8 +65,8 @@ pub fn prepare(
     mut vm: python.Vm, callee: python.Value, self_: python.Value, args: python.Vals, kwargs: python.Value,
 ) -> python.Outcome fails { python.Error } {
     if kwargs == python.NONE { return prepare_with(mut vm, callee, self_, Args { pos: args })? }
-    if !kwargs.is_ref() || vm.heap.kind(kwargs.as_ref()) != .Dict {
-        let given = vm.heap.view(python.object.type_name(vm, kwargs))
+    if !python.object.is_kind(vm, kwargs, .Dict) {
+        let given = vm.type_name(kwargs)
         fail vm.type_error(python.cat([b"Value after ** must be a mapping, not ", given]))
     }
     let n = python.coll.dict_len(vm, kwargs.as_ref())
@@ -149,7 +149,7 @@ pub fn prepare_with(
 
 @inline
 priv fn not_callable(mut vm: python.Vm, callee: python.Value) -> python.Error {
-    vm.type_error(python.cat([b"'", vm.heap.view(python.object.type_name(vm, callee)), b"' object is not callable"]))
+    vm.type_error(python.cat([b"'", vm.type_name(callee), b"' object is not callable"]))
 }
 
 /// `type.__call__(cls, ...)`: `__new__` then `__init__`, skipping a metaclass `__call__`.
@@ -168,7 +168,7 @@ priv fn call_class(mut vm: python.Vm, cls: u32, self_: python.Value, a: Args) ->
 @inline
 pub fn short_int(vm: python.Vm, s: python.Value) -> Option<python.Value> {
     if !python.text.is_exact_str(vm, s) { return .None }
-    python.small(python.num.small_decimal(vm.heap.view(python.text.slice(vm, s)))?)
+    python.small(python.num.small_decimal(vm.str_bytes(s))?)
 }
 
 /// The function that a metaclass written in Python calls its classes with.
@@ -176,7 +176,7 @@ priv fn meta_call(mut vm: python.Vm, cls: u32) -> Option<python.Value> fails { p
     let meta = python.object.class_of(vm, python.ref(cls))
     if meta == vm.class(.Type) { return .None }
     let .Some(call) = python.object.lookup_class(mut vm, meta, vm.name(.Call))? else { return .None }
-    if call.is_ref() && vm.heap.kind(call.as_ref()) == .Function { .Some(call) } else { .None }
+    if python.object.is_kind(vm, call, .Function) { .Some(call) } else { .None }
 }
 
 /// The native that `new`, a class's `__new__`, is or wraps as a static method.
@@ -268,7 +268,7 @@ priv fn call_native_init(
 
 @inline
 pub fn is_native(vm: python.Vm, v: python.Value) -> bool {
-    v.is_ref() && vm.heap.kind(v.as_ref()) == .Native
+    python.object.is_kind(vm, v, .Native)
 }
 
 priv fn is_object_init(vm: python.Vm, init: python.Value) -> bool {
@@ -371,7 +371,7 @@ priv fn varname(vm: python.Vm, c: u32, i: u32) -> python.Value {
 /// The TypeError of a keyword argument: `func`, `what` is wrong and the keyword in quotes.
 priv fn keyword_error(mut vm: python.Vm, func: u32, what: [u8], key: python.Value) -> python.Error {
     vm.type_error(python.cat([
-        vm.heap.view(qualname(vm, func)), what, b" '", vm.heap.view(python.text.slice(vm, key)), b"'",
+        vm.heap.view(qualname(vm, func)), what, b" '", vm.str_bytes(key), b"'",
     ]))
 }
 
@@ -434,8 +434,8 @@ priv fn find_param(vm: python.Vm, c: u32, key: python.Value, first: u32, end: u3
     // A keyword the compiler interned is the parameter's own string, so identity decides
     // most calls before any text compares.
     for i in first..end { if vm.heap.at(names, i) == key { return .Some(i) } }
-    let text = vm.heap.view(python.text.slice(vm, key))
-    for i in first..end { if vm.heap.view(python.text.slice(vm, vm.heap.at(names, i))) == text { return .Some(i) } }
+    let text = vm.str_bytes(key)
+    for i in first..end { if vm.str_bytes(vm.heap.at(names, i)) == text { return .Some(i) } }
     .None
 }
 
@@ -492,7 +492,7 @@ priv fn missing_args(mut vm: python.Vm, func: u32, c: u32, missing: [u32], kind:
             let last = if count == 2 { b" and "[..] } else { b", and "[..] }
             w.add(if i + 1 == count { last } else { b", "[..] })
         }
-        w.add(python.cat([b"'", vm.heap.view(python.text.slice(vm, varname(vm, c, missing[i]))), b"'"]))
+        w.add(python.cat([b"'", vm.str_bytes(varname(vm, c, missing[i])), b"'"]))
     }
     vm.raise_msg(.TypeError, w.list)
 }
@@ -702,7 +702,7 @@ pub fn generator_raised(mut vm: python.Vm, frame: u32) fails { python.Error } {
 pub fn send(mut vm: python.Vm, target: u32, next: u32) fails { python.Error } {
     let it = vm.peek(2)
     let value = vm.peek(1)
-    if it.is_ref() && vm.heap.kind(it.as_ref()) == .Generator {
+    if python.object.is_kind(vm, it, .Generator) {
         let .Some(frame) = resume_gen(mut vm, it.as_ref(), value)? else { return vm.push1(2, python.NONE, target) }
         vm.drop(1, next)
         return vm.enter(frame, .Send, target)
@@ -730,8 +730,8 @@ pub fn call_method_by_name(
 ) -> python.Outcome fails { python.Error } {
     let .Some(method) = python.object.lookup_special(mut vm, receiver, key)? else {
         fail vm.type_error(python.cat([
-            b"'", vm.heap.view(python.object.type_name(vm, receiver)), b"' object has no attribute '",
-            vm.heap.view(python.text.slice(vm, key)), b"'",
+            b"'", vm.type_name(receiver), b"' object has no attribute '",
+            vm.str_bytes(key), b"'",
         ]))
     }
     prepare(mut vm, method, python.EMPTY, args, python.NONE)?

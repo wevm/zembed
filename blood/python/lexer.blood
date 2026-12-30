@@ -321,6 +321,39 @@ priv fn Lexer.string(mut l: Lexer, mut a: python.Arena, start: u32) -> Token fai
     t
 }
 
+@inline
+priv fn Lexer.at_newline(l: Lexer, a: python.Arena) -> bool {
+    a.byte(l.src, l.pos) == '\n' || a.byte(l.src, l.pos) == '\r'
+}
+
+/// Passes a line end inside a string.
+priv fn Lexer.next_line(mut l: Lexer, a: python.Arena) {
+    l.newline_chars(a)
+    l.line += 1
+    l.line_start = l.pos
+}
+
+/// Passes a string nested in a replacement field of a string of the given `kind`, which opened
+/// with `q`, three times when `triple`.
+priv fn Lexer.field_string(
+    mut l: Lexer, mut a: python.Arena, q: u8, triple: bool, kind: u8,
+) fails { python.Error } {
+    let c = a.byte(l.src, l.pos)
+    let inner_triple = l.peek_byte(a, 1) == c && l.peek_byte(a, 2) == c
+    l.pos += if inner_triple { 3 } else { 1 }
+    match try l.string_body(mut a, c, inner_triple, false, 0) {
+        .Ok(_) => {},
+        .Err(e) => {
+            // An unterminated string that opens with the outer quotes means the field lacks
+            // its `}`, as CPython's tokenizer reports.
+            if c == q && inner_triple == triple && std.bytes.starts_with(a.view(l.message), b"unterminated") {
+                l.message = a.text(if kind == 't' { b"t-string: expecting '}'" } else { b"f-string: expecting '}'" })
+            }
+            fail e
+        },
+    }
+}
+
 /// Scans a string body to its closing quotes. `kind` is the `f` or `t` of a formatted
 /// string, or 0.
 priv fn Lexer.string_body(
@@ -343,27 +376,12 @@ priv fn Lexer.string_body(
             // A comment in a field's expression runs to the end of the line (PEP 701).
             // A single-quoted field continues on the next line, so a comment that reaches
             // the end of the source leaves its brace open.
-            while l.pos < l.src.n && a.byte(l.src, l.pos) != '\n' && a.byte(l.src, l.pos) != '\r' {
-                l.pos += 1
-            }
+            while l.pos < l.src.n && !l.at_newline(a) { l.pos += 1 }
             if !triple && l.pos >= l.src.n { fail l.fail_(mut a, b"'{' was never closed") }
             continue
         }
         if braces > 0 && (c == '"' || c == '\'') {
-            // A string nested in a replacement field.
-            let inner_triple = l.peek_byte(a, 1) == c && l.peek_byte(a, 2) == c
-            l.pos += if inner_triple { 3 } else { 1 }
-            match try l.string_body(mut a, c, inner_triple, false, 0) {
-                .Ok(_) => {},
-                .Err(e) => {
-                    // An unterminated string that opens with the outer quotes means the field
-                    // lacks its `}`, as CPython's tokenizer reports.
-                    if c == q && inner_triple == triple && std.bytes.starts_with(a.view(l.message), b"unterminated") {
-                        l.message = if kind == 't' { a.text(b"t-string: expecting '}'") } else { a.text(b"f-string: expecting '}'") }
-                    }
-                    fail e
-                },
-            }
+            l.field_string(mut a, q, triple, kind)?
             continue
         }
         if braces > 0 && !spec && c == '\\' && l.peek_byte(a, 1) != '\n' && l.peek_byte(a, 1) != '\r' {
@@ -395,20 +413,12 @@ priv fn Lexer.string_body(
         }
         if c == '\\' && (!raw || l.pos + 1 < l.src.n) {
             l.pos += 1
-            if l.pos < l.src.n && (a.byte(l.src, l.pos) == '\n' || a.byte(l.src, l.pos) == '\r') {
-                l.newline_chars(a)
-                l.line += 1
-                l.line_start = l.pos
-            } else {
-                l.pos += 1
-            }
+            if l.pos < l.src.n && l.at_newline(a) { l.next_line(a) } else { l.pos += 1 }
             continue
         }
         if c == '\n' || c == '\r' {
             if !triple && braces == 0 { fail l.fail_(mut a, b"unterminated string literal") }
-            l.newline_chars(a)
-            l.line += 1
-            l.line_start = l.pos
+            l.next_line(a)
             continue
         }
         if fmt {
