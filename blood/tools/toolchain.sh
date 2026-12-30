@@ -3,10 +3,10 @@
 #
 # DIST is a folder with the archive and SHA256SUMS.txt of an earlier build of the pinned commit.
 # Without it the script builds the commit, about 17 minutes on 4 cores, and needs clang and lld 22
-# ($BLOOD_CC). It replaces the 0.0.26 release in ~/.blood, since the fork keeps that version number.
+# ($BLOOD_CC). It replaces the 0.0.28 release in ~/.blood, since the fork keeps that version number.
 set -eu
-commit=fcc12f07e0ff04f259e3b2b1eaae246f84bd992f
-version=0.0.26
+commit=064d0773ffb5a3f45d4e3e6076c6a92a8bea870a
+version=0.0.28
 home=$HOME/.blood/toolchains/v$version
 stamp=$home/zembed-commit
 

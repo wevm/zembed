@@ -169,8 +169,9 @@ fn link(tools: *const Tools, args: []const []const u8) !void {
         if (std.mem.eql(u8, arg, "-o")) {
             index += 1;
             output = args[index];
-        } else if (std.mem.eql(u8, arg, "--strip-all")) {
-            // `wasm-opt` strips the names after `ZEMBED_RAW` keeps a copy with them.
+        } else if (std.mem.eql(u8, arg, "--strip-all") or std.mem.eql(u8, arg, "--compress-relocations")) {
+            // `wasm-opt` strips the names after `ZEMBED_RAW` keeps a copy with them. `wasm-ld`
+            // compresses relocations only in a module without names.
         } else if (try isBitcode(tools, arg)) {
             try bitcode.append(tools.arena, arg);
         } else try rest.append(tools.arena, arg);

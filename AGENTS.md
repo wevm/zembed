@@ -378,7 +378,7 @@ Citation keys, all under [`anomalyco/blood` at `v0.0.26`](https://github.com/ano
 
 ### Blood toolchain
 
-- **Pin the fork, on 0.0.26.** Zembed builds with [`wevm/blood`](https://github.com/wevm/blood/tree/dev-wevm), branch `dev-wevm`: release 0.0.26 plus the fixes upstream has not shipped. `blood/tools/toolchain.sh` names the commit and installs it. The fork keeps the version number, so `toolchain: "0.0.26"` in `blood/workspace.blood` accepts the stock release too. Check that `blood --version` prints `wevm/blood` before a measurement.
+- **Pin the fork, on 0.0.28.** Zembed builds with [`wevm/blood`](https://github.com/wevm/blood/tree/dev-wevm), branch `dev-wevm`: release 0.0.28 plus the fixes upstream has not shipped. `blood/tools/toolchain.sh` names the commit and installs it. The fork keeps the version number, so `toolchain: "0.0.28"` in `blood/workspace.blood` accepts the stock release too. Check that `blood --version` prints `wevm/blood` before a measurement.
 - **A bump is its own change.** Blood is a pre-alpha without backward compatibility before 1.0 (BA). A bump runs `blood rewrite --to` for a new release, the oracle suites and the benchmarks. Drop the fork once a release holds every fix on it. Report Zig, stock Blood and the fork apart in a final comparison.
 - **Install Clang 22 and `wasm-ld`.** Set `BLOOD_CC` and `BLOOD_WASM_LD`. Blood needs Clang 16 or later, and Zig 0.17.1 also uses LLVM 22, so both cores share one optimizer.
 - **Run `blood check` and `blood lint` from `blood/`.** `blood test` checks only reached code (LANG, Tests). Run it for the inner loop and `check` for the gate (BA, Workflow).
