@@ -33,10 +33,8 @@ x86_64-apple-darwin) format=macho target=macos-x64 triple=x86_64-apple-macosx11.
 aarch64-apple-darwin) format=macho target=macos-arm64 triple=arm64-apple-macosx11.0.0 ;;
 macos-x86_64) format=macho target=macos-x64 triple=x86_64-apple-macosx14.0.0 sqlite=1 ;;
 macos-arm64) format=macho target=macos-arm64 triple=arm64-apple-macosx14.0.0 sqlite=1 ;;
-# Blood links no shared library for iOS, and the objects of the two systems differ only in the
-# target Clang stamps on them.
-ios-arm64) format=macho target=macos-arm64 triple=arm64-apple-ios17.0.0 sqlite=1 ;;
-ios-arm64-simulator) format=macho target=macos-arm64 triple=arm64-apple-ios17.0.0-simulator sqlite=1 ;;
+ios-arm64) format=macho target=ios-arm64 triple=arm64-apple-ios17.0.0 sqlite=1 ;;
+ios-arm64-simulator) format=macho target=ios-sim-arm64 triple=arm64-apple-ios17.0.0-simulator sqlite=1 ;;
 x86_64-pc-windows-msvc) format=coff target=windows-x64 triple=x86_64-w64-windows-gnu ;;
 aarch64-pc-windows-msvc) format=coff target=windows-arm64 triple=aarch64-w64-windows-gnu ;;
 wasm32-unknown-unknown) exec "$tools/wasm/build.sh" core "$out" ;;
@@ -59,12 +57,28 @@ if [ $format = elf ]; then
   (cd "$root/blood" && blood build capi --release --emit staticlib --rt-prefix zembed --target "$target" -o "$work/blood.a")
   zig cc -target "$triple" -mcpu=baseline -fPIC -fno-sanitize=all "$@" -c "$root/blood/capi/abi.c" -o "$work/objects/abi.o"
 else
+  # The wrapper changes the versions of the Apple targets, which Blood's cache does not see. `--lto`
+  # would leave bitcode of LLVM 22 in the library, which Apple's linker does not read.
   [ $format = coff ] || export ZEMBED_TRIPLE=$triple BLOOD_CACHE_DIR="$work/cache"
-  # A cross build ends in a `codesign` that fails, after the objects are in the archive.
+  export BLOOD_CC="$tools/link/clang" ZEMBED_ARCHIVE="$work/blood.a"
   log=$work/log
-  (cd "$root/blood" && BLOOD_CC="$tools/link/clang" ZEMBED_ARCHIVE="$work/blood.a" \
-    blood build capi --release --emit cdylib --rt-prefix zembed --target "$target" -o "$work/linked") >"$log" 2>&1 ||
-    { [ $format = macho ] && [ -s "$work/blood.a" ] && grep -q codesign "$log"; } || { cat "$log" >&2; exit 1; }
+  case $target in
+  ios-*)
+    # Blood links iOS with a static library alone, through a Mac's `ld`. The objects are complete
+    # before that link, so the wrapper keeps them. The SDK it asks for supplies no file.
+    export ZEMBED_OBJECTS="$work/ios" BLOOD_IOS_SDK="$work/sdk" BLOOD_IOS_SIMULATOR_SDK="$work/sdk"
+    mkdir -p "$work/ios" "$work/sdk/usr/include"
+    echo '{"CanonicalName":"iphoneos17.4","Version":"17.4","MaximumDeploymentTarget":"17.4.99"}' >"$work/sdk/SDKSettings.json"
+    (cd "$root/blood" && blood build capi --release --lto off --emit staticlib --rt-prefix zembed --target "$target" -o "$work/linked.a") >"$log" 2>&1 ||
+      grep -q 'prelink' "$log" || { cat "$log" >&2; exit 1; }
+    "$ar" rcsD "$work/blood.a" "$work"/ios/*
+    ;;
+  *)
+    # Off a Mac, the build ends in a `codesign` that fails, after the objects are in the archive.
+    (cd "$root/blood" && blood build capi --release --lto off --emit cdylib --rt-prefix zembed --target "$target" -o "$work/linked") >"$log" 2>&1 ||
+      { [ $format = macho ] && [ -s "$work/blood.a" ] && grep -q codesign "$log"; } || { cat "$log" >&2; exit 1; }
+    ;;
+  esac
   # Blood renames its runtime for `--rt-prefix` in the link that the archive replaces.
   set -- "$@" -Dzembed_last_trap_code=blood_last_trap_code -Dzembed_last_trap_msg=blood_last_trap_msg
   if [ $format = coff ]; then
@@ -75,11 +89,13 @@ else
     set -- "$@" -isystem "$headers/any-darwin-any"
   fi
   "$clang" --target="$triple" "$@" -c "$root/blood/capi/abi.c" -o "$work/objects/abi.o"
+  [ $format = coff ] || "$clang" --target="$triple" "$@" -c "$root/blood/capi/wait.c" -o "$work/objects/wait.o"
 fi
 
+ls "$work/objects" >"$work/own"
+count=$("$ar" t "$work/blood.a" | cat - "$work/own" | wc -l)
 (cd "$work/objects" && "$ar" x "$work/blood.a")
-count=$("$ar" t "$work/blood.a" | wc -l)
-[ "$(ls "$work/objects" | wc -l)" -eq $((count + 1)) ] || { echo "release: two objects share a name" >&2; exit 1; }
+[ "$(ls "$work/objects" | wc -l)" -eq "$count" ] || { echo "release: two objects share a name" >&2; exit 1; }
 
 # Only the symbols of include/zembed.h keep their names, so a program can link a second library
 # that Blood built.

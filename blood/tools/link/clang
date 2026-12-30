@@ -5,7 +5,8 @@
 #
 # ZEMBED_TRIPLE names the target to compile for in place of the one Blood passes, whose macOS and
 # iOS versions are fixed. Blood's object cache does not see the change, so such a build needs its
-# own BLOOD_CACHE_DIR.
+# own BLOOD_CACHE_DIR. ZEMBED_OBJECTS names a directory that receives a copy of each object, for a
+# target whose link Blood runs without this program.
 set -eu
 clang=${ZEMBED_CLANG:-clang-22}
 if [ -n "${ZEMBED_TRIPLE:-}" ]; then
@@ -16,6 +17,16 @@ if [ -n "${ZEMBED_TRIPLE:-}" ]; then
   done
 fi
 case " $* " in
-  *" -c "* | *" -v "* | *" --version "* | *" --print-targets "*) exec "$clang" "$@" ;;
+  *" -c "*)
+    "$clang" "$@"
+    [ -n "${ZEMBED_OBJECTS:-}" ] || exit 0
+    prev=
+    for arg in "$@"; do
+      if [ "$prev" = -o ]; then name=${arg##*/}; cp "$arg" "$ZEMBED_OBJECTS/${name%%.o*}.o"; fi
+      prev=$arg
+    done
+    exit 0
+    ;;
+  *" -v "* | *" --version "* | *" --print-targets "*) exec "$clang" "$@" ;;
 esac
 exec "$(dirname "$0")/archive" "$@"
