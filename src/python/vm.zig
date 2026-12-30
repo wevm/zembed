@@ -752,6 +752,9 @@ pub const MethodSite = struct {
     method: Value = .empty,
 };
 
+/// The most containers a native comparison or hash enters at once.
+const max_nested = 1000;
+
 pub const Vm = struct {
     heap: Heap,
     marks: []u32,
@@ -830,6 +833,8 @@ pub const Vm = struct {
     /// How `object.__new__` treats arguments: a class call that keeps `object.__init__`
     /// refuses them, another class call accepts them, and a direct call checks the class.
     new_mode: enum { direct, lenient, strict } = .direct,
+    /// Containers that a native comparison or hash is inside of, which `enterNested` bounds.
+    nested: u32 = 0,
     /// Containers whose repr is running, for `[...]` on recursion.
     repr_stack: [64]u32 = undefined,
     repr_depth: u32 = 0,
@@ -898,6 +903,25 @@ pub const Vm = struct {
             return error.Limit;
         }
         vm.fuel -= amount;
+    }
+
+    /// Enters a container that a native comparison or hash recurses into, and charges for it,
+    /// so shared items that a comparison visits again and again use up the fuel. The caller
+    /// defers `leaveNested`. The bound is CPython's default recursion limit, which fits the native
+    /// stack of every host with less than 256 KB.
+    pub fn enterNested(vm: *Vm) Err!void {
+        assert(vm.nested <= max_nested);
+        try vm.charge(1);
+        if (vm.nested == max_nested) {
+            return vm.raiseMsg(.RecursionError, "maximum recursion depth exceeded in comparison");
+        }
+        vm.nested += 1;
+    }
+
+    pub fn leaveNested(vm: *Vm) void {
+        assert(vm.nested > 0);
+        vm.nested -= 1;
+        assert(vm.nested < max_nested);
     }
 
     // Frame access. Offsets move at a collection, so these read the heap each time. Every

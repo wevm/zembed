@@ -69,10 +69,14 @@ pub fn hashOf(vm: *Vm, v: Value) Err!?i64 {
         },
         .bigint => return num.hashInt(vm, v),
         .boxed => {
+            try vm.enterNested();
+            defer vm.leaveNested();
             if (!builtin) return hashOf(vm, vm.heap.field(off, 0).*);
             return hashOf(vm, vm.heap.field(off, 0).*);
         },
         .tuple => {
+            try vm.enterNested();
+            defer vm.leaveNested();
             var acc: u64 = xx5;
             const n = object.tupleLen(vm, off);
             var i: u32 = 0;
@@ -99,6 +103,8 @@ pub fn hashOf(vm: *Vm, v: Value) Err!?i64 {
         },
         .list, .dict, .set, .bytearray => return unhashable(vm, v),
         .slice => {
+            try vm.enterNested();
+            defer vm.leaveNested();
             for (vm.heap.values(off)[0..3]) |item| {
                 if (try hashOf(vm, item) == null) return null;
             }
@@ -112,6 +118,8 @@ pub fn hashOf(vm: *Vm, v: Value) Err!?i64 {
         },
         .method, .native => {
             // Equal bound methods hash alike: the receiver's identity and the function's hash.
+            try vm.enterNested();
+            defer vm.leaveNested();
             const f = try hashOf(vm, vm.heap.field(off, 0).*) orelse return null;
             const self = vm.heap.field(off, 1).*;
             const s: i64 = if (self.isRef()) vm.heap.identity(self.asRef()) else 0;
@@ -162,6 +170,8 @@ pub fn eqNative(vm: *Vm, a: Value, b: Value) Err!?bool {
         if ((!object.isBuiltinClass(vm, ca) and object.layout(vm, ca) & vm_mod.custom_eq != 0) or
             (!object.isBuiltinClass(vm, cb) and object.layout(vm, cb) & vm_mod.custom_eq != 0)) return null;
         if (kindOf(vm, a) == .boxed or kindOf(vm, b) == .boxed) {
+            try vm.enterNested();
+            defer vm.leaveNested();
             const ua = if (kindOf(vm, a) == .boxed) vm.heap.field(a.asRef(), 0).* else a;
             const ub = if (kindOf(vm, b) == .boxed) vm.heap.field(b.asRef(), 0).* else b;
             return eqNative(vm, ua, ub);
@@ -182,10 +192,14 @@ pub fn eqNative(vm: *Vm, a: Value, b: Value) Err!?bool {
         },
         .tuple, .list => {
             if (kb != ka) return false;
+            try vm.enterNested();
+            defer vm.leaveNested();
             return seqEq(vm, a, b);
         },
         .dict => {
             if (kb != .dict) return false;
+            try vm.enterNested();
+            defer vm.leaveNested();
             return dictEq(vm, a.asRef(), b.asRef());
         },
         .set, .frozenset => {
@@ -193,6 +207,8 @@ pub fn eqNative(vm: *Vm, a: Value, b: Value) Err!?bool {
             if (kb != .set and kb != .frozenset) return false;
             if (coll.setLen(vm, a.asRef()) != coll.setLen(vm, b.asRef())) return false;
             if (!coll.setsNative(vm, a.asRef(), b.asRef())) return null;
+            try vm.enterNested();
+            defer vm.leaveNested();
             return try subset(vm, a.asRef(), b.asRef());
         },
         .range => {
@@ -205,6 +221,8 @@ pub fn eqNative(vm: *Vm, a: Value, b: Value) Err!?bool {
             // Bound methods compare their functions by equality and receivers by identity.
             if (kb != .method) return false;
             if (vm.heap.field(a.asRef(), 1).* != vm.heap.field(b.asRef(), 1).*) return false;
+            try vm.enterNested();
+            defer vm.leaveNested();
             return eqNative(vm, vm.heap.field(a.asRef(), 0).*, vm.heap.field(b.asRef(), 0).*);
         },
         .native => {
@@ -214,6 +232,8 @@ pub fn eqNative(vm: *Vm, a: Value, b: Value) Err!?bool {
         },
         .slice => {
             if (kb != .slice) return false;
+            try vm.enterNested();
+            defer vm.leaveNested();
             const ta = try object.newTuple(vm, vm.heap.values(a.asRef())[0..3]);
             const tb = try object.newTuple(vm, vm.heap.values(b.asRef())[0..3]);
             return seqEq(vm, ta, tb);
@@ -1203,6 +1223,8 @@ pub fn setCompare(vm: *Vm, op: CmpOp, a: Value, b: Value) Err!?Value {
 }
 
 fn seqCompare(vm: *Vm, op: CmpOp, a: Value, b: Value) Err!?Value {
+    try vm.enterNested();
+    defer vm.leaveNested();
     const la = (try coll.fastItems(vm, a)).?.len;
     const lb = (try coll.fastItems(vm, b)).?.len;
     if ((op == .eq or op == .ne) and la != lb) return .boolean(op == .ne);

@@ -8318,3 +8318,52 @@ test "py: sys._getframe refuses a depth that is no integer" {
         \\
     , "");
 }
+
+test "py: a comparison or hash of deep nesting raises RecursionError" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // CPython raises RecursionError for the lists that hold themselves, and has no fixed bound
+    // for the others. Every one of these overflowed the native stack before.
+    try expectPython(box.py,
+        \\import types
+        \\def deep(wrap):
+        \\    x = ()
+        \\    for _ in range(60000):
+        \\        x = wrap(x)
+        \\    return x
+        \\def attempt(name, f):
+        \\    try:
+        \\        print(name, f())
+        \\    except RecursionError as e:
+        \\        print(name, e)
+        \\a, b = [], []
+        \\a.append(a)
+        \\b.append(b)
+        \\attempt("==", lambda: a == b)
+        \\attempt("<", lambda: a < b)
+        \\attempt("in", lambda: a in [b])
+        \\s, t = deep(lambda x: (x,)), deep(lambda x: (x,))
+        \\attempt("tuple", lambda: s == t)
+        \\attempt("order", lambda: s < t)
+        \\attempt("hash", lambda: hash(s))
+        \\attempt("dict", lambda: deep(lambda x: {1: x}) == deep(lambda x: {1: x}))
+        \\attempt("slice", lambda: hash(deep(lambda x: slice(x))))
+        \\attempt("method", lambda: hash(deep(lambda x: types.MethodType(x or len, 1))))
+        \\s = t = ()
+        \\for _ in range(900):
+        \\    s, t = (s,), (t,)
+        \\print(s == t, hash(s) == hash(t), s < t)
+    , 0,
+        \\== maximum recursion depth exceeded in comparison
+        \\< maximum recursion depth exceeded in comparison
+        \\in maximum recursion depth exceeded in comparison
+        \\tuple maximum recursion depth exceeded in comparison
+        \\order maximum recursion depth exceeded in comparison
+        \\hash maximum recursion depth exceeded in comparison
+        \\dict maximum recursion depth exceeded in comparison
+        \\slice maximum recursion depth exceeded in comparison
+        \\method maximum recursion depth exceeded in comparison
+        \\True True False
+        \\
+    , "");
+}
