@@ -52,8 +52,8 @@ priv layer Memory(mode: Mode): cell.Host needs { pages.Sys } {
 }
 
 /// Runs that use little, reach deep frames and handlers, fail there, grow the heap past the first
-/// commit, and collect with much and with nothing alive.
-priv const SOURCES: [str; 13] = [
+/// commit, collect with much and with nothing alive, and write JSON longer than the heap's room.
+priv const SOURCES: [str; 14] = [
     "return 1 + 1",
     "const f = n => n ? 1 + f(n - 1) : 0\nreturn f(3000)",
     "const f = () => f() + 1\ntry { f() } catch (e) { return e.message }",
@@ -67,6 +67,7 @@ priv const SOURCES: [str; 13] = [
     "const s = 'ab'.repeat(200000), t = s.toUpperCase(), u = (s + t).split('A')\nreturn [u.length, (t + s).length, u.join('--').length]",
     "const m = new Map()\nlet n = 0\nfor (let i = 0; i < 90000; i++) { m.set(i, { i, s: 'k' + i }); if (i >= 50) m.delete(i - 50) }\nfor (const v of m.values()) n += v.i\nreturn [m.size, n]",
     "const f = (n, a) => { for (let i = 0; i < 30000; i++) a.push({ n, i }); return a }\nlet n = 0\nfor (const k of [1, 2, 3]) n += f(k, []).length\nreturn n",
+    "const rows = [], seen = []\nconst text = v => { try { const s = JSON.stringify(v); return [s.length, s.slice(-9)] } catch (e) { return e.name } }\nfor (let k = 0; k < 3; k++) {\n  for (let i = 0; i < 1000 << k; i++) rows.push({ i, s: 'row ' + i, f: i / 3 })\n  seen.push(text(rows), text([rows, '\\u4e00']), text([rows, new Date(k)]), text([rows, { toJSON: () => k }]))\n}\nrows.push(rows)\nseen.push(text(rows))\nreturn seen",
 ]
 
 /// Appends what a host sees of `c`, and with `heap` every byte the cell holds.
@@ -129,14 +130,14 @@ priv fn services_change_nothing(image: cell.Image, order: [u64]) needs { pages.S
 }
 
 test "memory services change no byte of a cell's life" (seed: u64, mut t: std.Tape) {
-    let order: Vec<u64> = [t.pick(13), t.pick(13), t.pick(13), t.pick(13)]
+    let order: Vec<u64> = [t.pick(14), t.pick(14), t.pick(14), t.pick(14)]
     let ran: Result<(), cell.Error> = .Ok(())
     provide { pages.Sys, realm.Linked } { realm.Linked.image { stored => ran = try services_change_nothing(image_of(stored), order) } }
     ran?
 }
 
 priv fn wrong_services_show(image: cell.Image) needs { pages.Sys } fails { cell.Error } {
-    let order: [u64; 14] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 0]
+    let order: [u64; 15] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 0]
     let plain = life_in(.Plain, image, order)?
     assert life_in(.Paged, image, order)? == plain
     assert life_in(.Junk, image, order)? == plain
