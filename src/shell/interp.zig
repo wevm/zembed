@@ -4535,6 +4535,7 @@ pub const Shell = struct {
     fn sourcePath(sh: *Shell, a: Allocator, path: Bytes, borrow: bool) Error!Bytes {
         assert(sh.frames.items.len <= max_frames);
         assert(sh.timeout_count <= max_timeouts);
+        if (path.len == 0) return error.NotFound;
         if (std.mem.eql(u8, path, "/dev/null")) return "";
         if (std.mem.startsWith(u8, path, "/proc/")) return procfs.read(sh, a, path);
         if (std.mem.eql(u8, path, "/etc/passwd")) return etc_passwd;
