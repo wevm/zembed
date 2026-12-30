@@ -1146,24 +1146,38 @@ const MAX_CODE_DEPTH: u64 = 100
 priv fn hash_shape(
     mut vm: python.Vm, mut h: std.crypto.HmacSha256, fields: python.Vals,
 ) fails { python.Error } {
-    let stack = [fields].to_vec()
-    while stack.len() > 0 {
-        let code = stack[stack.len() - 1]
-        stack.truncate(stack.len() - 1)
-        assert code.n >= python.C_COUNT
-        for i in 0..python.C_COUNT {
-            if i != python.C_CONSTS { hash_field(mut vm, mut h, vm.heap.at(code, i))? }
+    // The constants left to read of each code object on the path to the current one.
+    let path: Vec<python.Vals> = [hash_fields(mut vm, mut h, fields)?].to_vec()
+    while !path.is_empty() {
+        let last = path.len() - 1
+        let left = path[last]
+        if left.n == 0 {
+            path.truncate(last)
+            continue
         }
-        let consts = python.object.tuple_items(vm, vm.heap.at(code, python.C_CONSTS).as_ref())
-        for i in 0..consts.n {
-            let v = vm.heap.at(consts, i)
-            hash_const(vm, mut h, v)
-            if !python.object.is_kind(vm, v, .Code) { continue }
-            if stack.len() == MAX_CODE_DEPTH { fail vm.raise_msg(.ValueError, b"code nests too deep") }
-            stack.push(vm.heap.values(v.as_ref()))
-        }
-        vm.charge(1)?
+        let v = vm.heap.at(left, 0)
+        path[last] = left.from(1)
+        hash_const(vm, mut h, v)
+        if !python.object.is_kind(vm, v, .Code) { continue }
+        if path.len() == MAX_CODE_DEPTH { fail vm.raise_msg(.ValueError, b"code nests too deep") }
+        path.push(hash_fields(mut vm, mut h, vm.heap.values(v.as_ref()))?)
     }
+}
+
+/// Adds a code object's own fields and how many constants it has, and returns the constants.
+priv fn hash_fields(
+    mut vm: python.Vm, mut h: std.crypto.HmacSha256, code: python.Vals,
+) -> python.Vals fails { python.Error } {
+    assert code.n >= python.C_COUNT
+    vm.charge(1)?
+    for i in 0..python.C_COUNT {
+        if i != python.C_CONSTS { hash_field(mut vm, mut h, vm.heap.at(code, i))? }
+    }
+    let consts = python.object.tuple_items(vm, vm.heap.at(code, python.C_CONSTS).as_ref())
+    let word: [u8; 8] = [0; 8]
+    std.bytes.store_u64_le_slice(mut word, 0, consts.n.to_u64())
+    h.update(word)
+    consts
 }
 
 /// Adds one field: a raw cell or bytes by content, a tuple of names by length and an int by value.
