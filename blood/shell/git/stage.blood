@@ -63,8 +63,7 @@ fn run_add(mut sh: shell.Shell, overrides: [Override], args: [Vec<u8>]) -> u8 ne
             _ => if arg.len() > 0 && arg[0] != '-' { paths.push(arg.clone()) }
         }
     }
-    let .Some(r) = open(mut sh, overrides)? else { return 128 }
-    if r.work is .None { return fatal(mut sh, ["this operation must be run in a work tree"]) }
+    let .Some(r) = open_work(mut sh, overrides)? else { return 128 }
     if paths.is_empty() && !all && !update {
         sh.usage(["Nothing specified, nothing added.\nhint: Maybe you wanted to say 'git add .'?"])
         return 0
@@ -106,7 +105,7 @@ fn run_rm(mut sh: shell.Shell, overrides: [Override], args: [Vec<u8>]) -> u8 nee
             _ => if arg.len() > 0 && arg[0] != '-' { paths.push(arg.clone()) } else if arg.len() > 1 && arg[1] != '-' && shell.has_byte(arg, 'r') { recursive = true }
         }
     }
-    let .Some(r) = open(mut sh, overrides)? else { return 128 }
+    let .Some(r) = open_work(mut sh, overrides)? else { return 128 }
     let index = r.read_index(mut sh)?
     let removed: Vec<Vec<u8>> = []
     for p in paths {
@@ -136,7 +135,7 @@ fn run_mv(mut sh: shell.Shell, overrides: [Override], args: [Vec<u8>]) -> u8 nee
     let paths: Vec<Vec<u8>> = []
     for arg in args[1..] { if arg.len() > 0 && arg[0] != '-' { paths.push(arg.clone()) } }
     if paths.len() < 2 { sh.usage(["usage: git mv [<options>] <source>... <destination>"]); return 129 }
-    let .Some(r) = open(mut sh, overrides)? else { return 128 }
+    let .Some(r) = open_work(mut sh, overrides)? else { return 128 }
     let index = r.read_index(mut sh)?
     let dest: [u8] = paths[paths.len() - 1]
     let is_into = sh.is_dir(dest)
@@ -226,11 +225,12 @@ priv fn clean_message(texts: [Vec<u8>]) -> Vec<u8> {
 fn run_commit(mut sh: shell.Shell, overrides: [Override], args: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error, Corrupt, Missing } {
     let o = CommitOptions {}
     if o.read(mut sh, args) is .Some(status) { return status }
-    let .Some(r) = open(mut sh, overrides)? else { return 128 }
+    let .Some(r) = open_work(mut sh, overrides)? else { return 128 }
     let index = r.read_index(mut sh)?
     if o.all { r.stage_matching(mut sh, mut index, [], true)? }
     let c = Commit { tree: r.write_tree(mut sh, index)? }
     let head = r.head(mut sh)
+    if o.amend && head is .None { return fatal(mut sh, ["You have nothing to amend."]) }
     let before: Option<Commit> = if head is .Some(id) { .Some(r.commit(mut sh, id)?) } else { .None }
     if o.amend { if before is .Some(b) { c.parents = b.parents.clone() } } else if head is .Some(id) { c.parents = [id] }
     let old: Vec<Item> = if c.parents.is_empty() { [] } else { r.tree_items(mut sh, c.parents[0])? }
@@ -239,11 +239,7 @@ fn run_commit(mut sh: shell.Shell, overrides: [Override], args: [Vec<u8>]) -> u8
         let _ = run_status(mut sh, overrides, [b"status".to_vec()])?
         return 1
     }
-    if o.messages.is_empty() && o.amend {
-        // Zig's `git` stops the shell here.
-        let .Some(b) = before else { return fatal(mut sh, ["You have nothing to amend."]) }
-        o.messages.push(b.message.clone())
-    }
+    if o.messages.is_empty() && o.amend && before is .Some(b) { o.messages.push(b.message.clone()) }
     c.message = clean_message(o.messages)
     if c.message.is_empty() { sh.usage(["Aborting commit due to empty commit message."]); return 1 }
     let .Some(author) = r.identity(mut sh, "AUTHOR") else { return no_identity(mut sh) }

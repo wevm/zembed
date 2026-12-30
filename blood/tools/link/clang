@@ -6,7 +6,8 @@
 # ZEMBED_TRIPLE names the target to compile for in place of the one Blood passes, whose macOS and
 # iOS versions are fixed. Blood's object cache does not see the change, so such a build needs its
 # own BLOOD_CACHE_DIR. ZEMBED_OBJECTS names a directory that receives a copy of each object, for a
-# target whose link Blood runs without this program.
+# target whose link Blood runs without this program. ZEMBED_HEADERS names a directory of the
+# target's C headers.
 set -eu
 clang=${ZEMBED_CLANG:-clang-22}
 if [ -n "${ZEMBED_TRIPLE:-}" ]; then
@@ -18,7 +19,7 @@ if [ -n "${ZEMBED_TRIPLE:-}" ]; then
 fi
 case " $* " in
   *" -c "*)
-    "$clang" "$@"
+    "$clang" "$@" ${ZEMBED_HEADERS:+-isystem "$ZEMBED_HEADERS"}
     [ -n "${ZEMBED_OBJECTS:-}" ] || exit 0
     prev=
     for arg in "$@"; do

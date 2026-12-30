@@ -1,0 +1,28 @@
+// Scripts whose output seq, rg 14.1.0, git 2.55.0 and jq 1.7 printed. The rows are those of the Zig tests
+// in src/sdk/root.test.zig at 3f7b3592.
+namespace shell
+
+const ORACLE_ROWS: [(str, str, str, str, str); 5] = [
+    ("seq 1; seq 50000 | wc -l\n/usr/bin/seq 50000 | wc -l\nseq 50000 | tail -n 1", "", "1\n50000\n50000\n50000\n", "", "0"),
+    ("printf 'foo boo\\nbar oo\\n' > f\nrg -U 'o+' f; rg -nU 'oo\\nbar|oo' f", "", "foo boo\nbar oo\n1:foo boo\n2:bar oo\n", "", "0"),
+    ("{\nexport GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@b GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@b\ngit init -q -b main r; cd r\ngit commit --amend; echo \"amend $$?\"\necho a > a; git add a; git commit -qm one\nmkdir -p .git/logs/refs; git rev-parse HEAD > .git/refs/stash\nprintf '%040d %s a <a@b> 1 +0000\\tx\\n' 0 $$(git rev-parse HEAD) > .git/logs/refs/stash\nfor c in show pop apply; do git stash $$c; echo \"stash $$c $$?\"; done\ngit rev-parse --short=50 HEAD | wc -c\n} 2>&1", "", "fatal: You have nothing to amend.\namend 128\nfatal: 'refs/stash@{0}' is not a stash-like commit\nstash show 128\nfatal: 'refs/stash@{0}' is not a stash-like commit\nstash pop 128\nfatal: 'refs/stash@{0}' is not a stash-like commit\nstash apply 128\n41\n", "", "0"),
+    ("{\nexport GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@b GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@b\ngit init -q -b main r; git init -q -b main --bare b; cd r\necho a > a; git add a; git commit -qm one\ngit remote add o ../b; git push -q o main 2> /dev/null; cd ../b\nfor c in 'commit -a -m y' 'commit --amend -m y' 'checkout main' 'checkout -b x' \\\n    'switch -c x' 'add a' 'rm a' 'mv a b' 'restore a' stash 'stash list' 'rebase main' \\\n    status diff 'diff HEAD' 'grep a' 'ls-files -m' 'ls-files -o' 'ls-files -d'; do\n  said=$$(git $$c 2>&1); echo \"$$? $$said\"\ndone | sort | uniq -c\ngit ls-files; echo \"ls $$?\"; git log --format=%s\n} 2>&1", "", "     19 128 fatal: this operation must be run in a work tree\nls 0\none\n", "", "0"),
+    ("jq -nc '[nan,1,nan,2]|sort, ([1,nan]|min), ([nan,1]|max), ([nan,nan,1]|unique|length)'\njq -nc '[nan<nan, nan==nan, nan>nan, 1<nan, nan<=nan, nan>=nan, nan!=nan, [nan]<[nan]]'\njq -nc '([nan,nan]|group_by(.)|length), ([nan,1]|sort_by(.)), ([[nan,1],[nan,0]]|sort)'\njq -nc '[range(40)|if . % 3 == 0 then nan else 40 - . end]|sort|.[14:18]'", "", "[null,null,1,2]\nnull\n1\n3\n[true,false,false,false,true,false,true,true]\n2\n[null,1]\n[[null,1],[null,0]]\n[2,3,5,6]\n", "", "0"),
+]
+
+fn check_oracle(k: u64) {
+    let r = provide { files.Host.None, Commands.None } { replay(ORACLE_ROWS[k], .None) }
+    assert std.text.from_utf8_lossy(r.stdout) == ORACLE_ROWS[k].2
+    assert std.text.from_utf8_lossy(r.stderr) == ORACLE_ROWS[k].3
+    assert shell.number(r.status.to_i64()) == std.bytes.of_str(ORACLE_ROWS[k].4)
+}
+
+test "a tool that the command hash finds waits on a full pipe" { check_oracle(0) }
+
+test "rg shows a line with two multiline matches once" { check_oracle(1) }
+
+test "git reports a commit or a stash without parents" { check_oracle(2) }
+
+test "git refuses each work tree command in a bare repository" { check_oracle(3) }
+
+test "jq orders a NaN below every number" { check_oracle(4) }

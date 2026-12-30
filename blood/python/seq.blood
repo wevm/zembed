@@ -97,11 +97,9 @@ pub fn bytes_repeat(mut vm: python.Vm, a: python.Value, count: i64) -> python.Va
     let is_array = kind_of(vm, a) == .Some(.Bytearray)
     let out = if is_array { new_bytearray(mut vm, vm.class(.Bytearray), b"")? } else { new_bytes_len(mut vm, total)? }
     if is_array { bytearray_reserve(mut vm, out.as_ref(), total)? }
-    let d = if is_array {
-        if total == 0 { python.NO_BYTES } else { vm.heap.data(vm.heap.get(out.as_ref(), 1).as_ref()) }
-    } else {
-        vm.heap.data(out.as_ref())
-    }
+    // Nothing repeated `count` times is nothing, and an empty bytearray has no data cell.
+    if total == 0 { return out }
+    let d = vm.heap.data(if is_array { vm.heap.get(out.as_ref(), 1).as_ref() } else { out.as_ref() })
     let src = bytes_of(vm, a)
     let i: u64 = 0
     while i < n {
