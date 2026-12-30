@@ -8154,3 +8154,18 @@ test "sh: jq checks a slice named by an object path" {
         "\"Array/string slice indices must be integers\"\n" ++
         "\"Array index too large\"\n[2]\n[3,2]\n", "");
 }
+
+test "py: _lzma encodes LZMA1 without literal context" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // liblzma reads the stream back, and writes the same bytes for three literals.
+    try expectPython(box.py,
+        \\import _lzma
+        \\for lc in 0, 1, 4:
+        \\    f = [{'id': _lzma.FILTER_LZMA1, 'lc': lc, 'lp': 0, 'pb': 0}]
+        \\    c = _lzma.LZMACompressor(_lzma.FORMAT_RAW, filters=f)
+        \\    packed = c.compress(b'abc') + c.flush()
+        \\    print(packed.hex(), _lzma.LZMADecompressor(_lzma.FORMAT_RAW, filters=f).decompress(packed))
+    , 0, "003099abd6190d36fff3210000 b'abc'\n003099abd6190d36fff3210000 b'abc'\n" ++
+        "0030994dd89588a4fff66f4000 b'abc'\n", "");
+}
