@@ -499,7 +499,7 @@ priv fn cat_input(mut sh: shell.Shell) -> bool needs { files.Host } fails { shel
     loop {
         let data = sh.take_input()
         if !data.is_empty() {
-            sh.write(1, data)?
+            sh.write_owned(1, data)?
             if sh.signal == 13 { return false }
             if sh.write_blocks() { return true }
         }

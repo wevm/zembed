@@ -219,7 +219,10 @@ priv fn write(mut sh: shell.Shell, argv: [Vec<u8>], plan: Plan) -> u8 needs { fi
         if i > 0 { if plan.separator.len() == 1 { out.push(plan.separator[0]) } else { out.push_bytes(plan.separator) } }
         if simple {
             if i > from { count_up(mut up) }
-            out.push_bytes(up)
+            // The last digit goes apart: a wide load over the byte that `count_up` just stored stalls.
+            let last = up.len() - 1
+            out.push_bytes(up[..last])
+            out.push(up[last])
         } else {
             if plan.format is .Some(f) { push_formatted(mut out, f, n.to_f64() / scale.to_f64()) } else { push_plain(mut out, n, scale, places, width) }
             n = n.plus(step)

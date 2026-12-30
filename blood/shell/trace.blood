@@ -47,9 +47,9 @@ priv fn command_text(tree: syntax.Tree, at: u32) -> Vec<u8> fails { Error } {
     out
 }
 
-priv fn Shell.set_command_text(mut sh: Shell, text: [u8]) {
+priv fn Shell.set_command_text(mut sh: Shell, move text: Vec<u8>) {
     let i = sh.env.vars.ensure("BASH_COMMAND")
-    sh.env.vars.map.entries[i].value.set_scalar(text)
+    sh.env.vars.map.entries[i].value.move_scalar(text)
 }
 
 /// Sets `$BASH_COMMAND` and runs the DEBUG trap before command `at`. Returns whether a trap runs.

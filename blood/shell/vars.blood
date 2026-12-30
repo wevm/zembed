@@ -100,6 +100,15 @@ pub fn Var.set_scalar(mut v: Var, text: [u8]) {
     v.attrs.unset = false
 }
 
+/// `set_scalar` for a text of the caller's own.
+pub fn Var.move_scalar(mut v: Var, move text: Vec<u8>) {
+    v.items.clear()
+    v.pairs.clear()
+    v.kind = .Scalar
+    v.text = text
+    v.attrs.unset = false
+}
+
 /// Sets element `key` of an indexed array, converting a scalar into element 0.
 pub fn Var.set_index(mut v: Var, key: i64, text: [u8]) {
     v.make_indexed()
