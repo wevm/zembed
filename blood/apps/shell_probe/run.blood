@@ -148,7 +148,7 @@ fn answer(call: shell.HostCall) -> shell.HostReply {
 }
 
 layer Answers: shell.Commands {
-    fn run(call: shell.HostCall) -> shell.HostReply { answer(call) }
+    fn run(call: shell.HostCall, mut volume: Vec<files.Volume>) -> shell.HostReply { answer(call) }
 }
 
 fn run_case(mut f: Fields, args: u64, n: u64, quiet: bool, host: bool, steps: Option<u64>, mut w: Vec<u8>) needs { shell.Host } fails { files.Error } {

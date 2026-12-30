@@ -21,7 +21,7 @@ pub fn images_check(image: [u8]) -> i32 { provide { realm.Linked } { code_of(try
 /// failed build writes the error and the script's message.
 @export("zb_images_build")
 pub fn images_build(scripts: [u8], reply: u64) -> i32 {
-    provide { std.Unsafe } { provide { Shim, realm.Linked } {
+    provide { std.Unsafe } { provide { Shim, realm.Linked, pages.Sys } {
         let options = match try sdk.parse_build(scripts) {
             .Ok(options) => options,
             .Err(e) => return e.status(),

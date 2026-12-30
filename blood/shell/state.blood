@@ -521,12 +521,16 @@ pub struct HostReply {
 /// Runs a command for a shell that the shell started inside one step, as `awk`'s `system` and
 /// `fd -x` do. That step cannot wait for `Process.asks`, so the command runs at once.
 pub service Commands default Commands.None {
-    fn run(call: HostCall) -> HostReply;
+    /// `volume` holds the volume of the shell that asked, or nothing for a run without one.
+    fn run(call: HostCall, mut volume: Vec<files.Volume>) -> HostReply;
+    /// Whether the owner ended the run at the file call that just failed. The shell then runs no
+    /// further step.
+    fn stopped() -> bool { false }
 }
 
 /// No such command.
 pub layer Commands.None: Commands {
-    fn run(call: HostCall) -> HostReply { HostReply { status: .None } }
+    fn run(call: HostCall, mut volume: Vec<files.Volume>) -> HostReply { HostReply { status: .None } }
 }
 
 /// What a step of the shell may reach outside of it.

@@ -62,6 +62,10 @@ layer Engine(rt: view Runtime, bridge: view Shared<Mutex<Bridge>>): cell.Host ne
     fn format(_locales: u64, request: [u8]) -> Option<Vec<u8>> { rt.format(request) }
     fn image_script(request: [u8]) -> Option<Vec<u8>> { Host.image_script(request) }
     fn grows() -> bool { Host.grows() }
+    fn map_realm(mut heap: [u8], realm: [u8]) -> cell.Mapping { Host.map_realm(mut heap, realm) }
+    fn release(mut bytes: [u8]) -> bool { Host.release(mut bytes) }
+    fn commits() -> bool { Host.commits() }
+    fn commit(mut bytes: [u8]) { Host.commit(mut bytes) }
 
     fn sync(_context: u64, request: [u8]) -> cell.Reply { answer_sync(rt, bridge, request) }
 
@@ -84,6 +88,10 @@ pub layer Plain: cell.Host needs { Host } {
     fn format(_locales: u64, request: [u8]) -> Option<Vec<u8>> { Host.format([], false, request) }
     fn image_script(request: [u8]) -> Option<Vec<u8>> { Host.image_script(request) }
     fn grows() -> bool { Host.grows() }
+    fn map_realm(mut heap: [u8], realm: [u8]) -> cell.Mapping { Host.map_realm(mut heap, realm) }
+    fn release(mut bytes: [u8]) -> bool { Host.release(mut bytes) }
+    fn commits() -> bool { Host.commits() }
+    fn commit(mut bytes: [u8]) { Host.commit(mut bytes) }
     fn monotonic_ms() -> f64 { fine_ms(Host.awake()) }
 
     fn seed() -> u64 {

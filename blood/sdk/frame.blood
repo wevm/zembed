@@ -27,6 +27,7 @@ struct Frame {
     logs: Vec<(Level, Vec<u8>)> = []
     stored: Vec<Stored> = []
     answers: Vec<Answered> = []
+    scripts: Vec<SavedScript> = []
     vm: Vec<u8> = []
 }
 
@@ -115,8 +116,25 @@ fn Frame.push(f: Frame, mut out: Vec<u8>) {
     }
     push_le32(mut out, f.answers.len().to_u32())
     for a in f.answers { write_answer(mut out, a) }
-    // No script runs in this build.
-    push_le32(mut out, 0)
+    push_le32(mut out, f.scripts.len().to_u32())
+    for s in f.scripts { s.push(mut out) }
+}
+
+/// A journaled script of a frame, which waits on `leaf`.
+struct SavedScript { language: Interpreter, parent: Option<u32>, input: Vec<u8>, leaf: Call, kind: CallKind, history: Vec<Seen> }
+
+fn SavedScript.push(s: SavedScript, mut out: Vec<u8>) {
+    out.push(if s.language == .Sh { 0 } else { 1 })
+    push_le32(mut out, s.parent ?? 0)
+    push_block(mut out, s.input)
+    write_call(mut out, s.leaf)
+    out.push(s.kind.tag().to_u8())
+    push_le32(mut out, s.history.len().to_u32())
+    for effect in s.history {
+        out.push_bytes(effect.key)
+        push_flag(mut out, effect.reply.failed)
+        push_block(mut out, effect.reply.value)
+    }
 }
 
 struct FrameReader { data: Vec<u8>, at: u64 = 0 }
@@ -204,6 +222,23 @@ fn FrameReader.output(mut r: FrameReader) -> Output fails { Error } {
 
 const LEVEL_TAGS: [Level; 5] = [.Debug, .Error, .Info, .Log, .Warn]
 
+fn FrameReader.script(mut r: FrameReader) -> SavedScript fails { Error } {
+    let language: Interpreter = if r.byte(2)? == 0 { .Sh } else { .Py }
+    let parent = r.u32()?
+    let input = r.text()?
+    let leaf = r.call()?
+    let kind = CALL_KINDS[r.byte(4)?.to_u64()]
+    let history: Vec<Seen> = []
+    for _ in 0..r.table(37)? {
+        let at = r.skip(32)?
+        let key: [u8; 32] = [0; 32]
+        for i in 0..32 { key[i] = r.data[at + i] }
+        let failed = r.flag()?
+        history.push(Seen { key, reply: ScriptReply { value: r.text()?, failed } })
+    }
+    SavedScript { language, parent: if parent == 0 { .None } else { .Some(parent) }, input, leaf, kind, history }
+}
+
 /// Reads one frame. Parents come before their children.
 fn FrameReader.frame(mut r: FrameReader) -> Frame fails { Error } {
     let at = r.skip(32)?
@@ -238,7 +273,7 @@ fn FrameReader.frame(mut r: FrameReader) -> Frame fails { Error } {
         out.stored.push(Stored { key, value: r.text()? })
     }
     for _ in 0..r.table(25)? { out.answers.push(r.answer()?) }
-    if r.u32()? != 0 { fail .InvalidSnapshot }
+    for _ in 0..r.table(28)? { out.scripts.push(r.script()?) }
     out.vm = r.block()?
     out
 }

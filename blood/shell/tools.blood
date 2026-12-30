@@ -24,7 +24,7 @@ pub fn Shell.volume_op(mut sh: Shell, r: files.Request) -> files.Reply needs { H
     req.a = other
     if writes(r.op) && r.time is .None { req.time = .Some(sh.tick()) }
     let access = files.Access { cwd: sh.env.cwd[..], read: sh.k.read[..], write: sh.k.write[..], anchor: sh.k.anchor[..] }
-    try { sh.k.volume[0].apply(access, req)? } catch { e => fail file_error(e) }
+    try { sh.k.volume[0].apply(access, req)? } catch { e => fail sh.refused(e) }
 }
 
 /// The one-letter options of a command line and its operands.
