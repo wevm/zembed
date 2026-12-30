@@ -1,0 +1,285 @@
+// The iterators of src/python/ops.zig at 540b43a6: the native iterators of the builtin containers
+// and what a loop, `yield from` and `await` ask of a value.
+namespace python.ops
+
+// Iterator fields: the source, the position, and for a range its step and stop.
+pub const I_SOURCE: u32 = 0
+pub const I_INDEX: u32 = 1
+pub const I_STOP: u32 = 2
+pub const I_STEP: u32 = 3
+pub const I_COUNT: u32 = 4
+
+priv fn new_iterator(
+    mut vm: python.Vm, cls: python.Cls, source: python.Value, index: python.Value,
+) -> python.Value fails { python.Error } {
+    let it = vm.heap.alloc_values(.Iterator, vm.class(cls), I_COUNT, python.NONE)?
+    vm.heap.set(it, I_SOURCE, source)
+    vm.heap.set(it, I_INDEX, index)
+    python.ref(it)
+}
+
+/// A native iterator for a builtin iterable, or null.
+@inline
+pub fn native_iter(mut vm: python.Vm, v: python.Value) -> Option<python.Value> fails { python.Error } {
+    if !v.is_ref() { return .None }
+    if !python.object.is_builtin_class(vm, python.object.class_of(vm, v)) { return .None }
+    native_iter_of(mut vm, v)?
+}
+
+/// The native iterator over a builtin container's items, whatever its class. The base
+/// `__iter__` of a subclass instance uses it.
+pub fn native_iter_of(mut vm: python.Vm, v: python.Value) -> Option<python.Value> fails { python.Error } {
+    if !v.is_ref() { return .None }
+    let off = v.as_ref()
+    let zero = python.int(0)
+    match vm.heap.kind(off) {
+        .List => .Some(new_iterator(mut vm, .ListIterator, v, zero)?),
+        .Tuple => .Some(new_iterator(mut vm, .TupleIterator, v, zero)?),
+        .Str => .Some(new_iterator(mut vm, .StrIterator, v, zero)?),
+        .Bytes | .Bytearray => .Some(new_iterator(mut vm, .BytesIterator, v, zero)?),
+        .Dict => .Some(new_iterator(mut vm, .DictKeyiterator, v, zero)?),
+        .Set | .Frozenset => {
+            let it = new_iterator(mut vm, .SetIterator, v, zero)?
+            vm.heap.set(it.as_ref(), I_STOP, python.int(python.coll.set_len(vm, off).to_i64()))
+            .Some(it)
+        },
+        .View => {
+            let cls: python.Cls = match vm.heap.get(off, 1).as_small() {
+                0 => .DictKeyiterator,
+                1 => .DictValueiterator,
+                _ => .DictItemiterator,
+            }
+            .Some(new_iterator(mut vm, cls, vm.heap.get(off, 0), zero)?)
+        },
+        .Range => {
+            let r = vm.heap.values(off)
+            let .Some(start) = small_int(vm, vm.heap.at(r, 0)) else { return .None }
+            let .Some(stop) = small_int(vm, vm.heap.at(r, 1)) else { return .None }
+            let .Some(step) = small_int(vm, vm.heap.at(r, 2)) else { return .None }
+            let it = new_iterator(mut vm, .RangeIterator, python.NONE, start)?
+            vm.heap.set(it.as_ref(), I_STOP, stop)
+            vm.heap.set(it.as_ref(), I_STEP, step)
+            .Some(it)
+        },
+        .Iterator | .Generator => .Some(v),
+        _ => .None,
+    }
+}
+
+/// The value of an int, or of a bool, that fits a small int.
+@inline
+priv fn small_int(vm: python.Vm, v: python.Value) -> Option<python.Value> { python.small(python.num.to_i64(vm, v)?) }
+
+@inline
+pub fn iter(mut vm: python.Vm, v: python.Value) -> python.Outcome fails { python.Error } {
+    if native_iter(mut vm, v)? is .Some(it) { return .Value(it) }
+    vm.prelude_call(b"iter", vm.vals([v]))?
+}
+
+/// The next item of an iterator: a value, `.empty` when it is exhausted, or a frame.
+pub fn next(mut vm: python.Vm, it: python.Value) -> python.Outcome fails { python.Error } {
+    vm.charge(1)?
+    if !it.is_ref() { return vm.prelude_call(b"_next", vm.vals([it]))? }
+    let off = it.as_ref()
+    match vm.heap.kind(off) {
+        .Iterator => {
+            if native_next(mut vm, off)? is .Some(v) { return .Value(v) }
+            if python.object.class_of(vm, it) == vm.class(.Enumerate) {
+                return vm.prelude_call(b"_enumerate_next", vm.vals([it, vm.heap.get(off, I_SOURCE)]))?
+            }
+        },
+        .Generator => {
+            if python.object.class_of(vm, it) != vm.class(.Generator) {
+                return vm.prelude_call(b"_next", vm.vals([it]))?
+            }
+            let .Some(frame) = python.call.resume_gen(mut vm, off, python.NONE)? else { return .Value(python.EMPTY) }
+            return .Frame(frame)
+        },
+        _ => {},
+    }
+    // A Python `__next__` runs in its own frame, so a StopIteration it raises ends a `for`
+    // loop as `_next` would. A native one would raise in the loop's frame instead.
+    if !is_builtin(vm, it) {
+        if python.object.lookup_class(mut vm, python.object.class_of(vm, it), vm.name(.Next))? is .Some(m) {
+            if python.object.is_kind(vm, m, .Function) {
+                return python.call.prepare(mut vm, m, it, python.NO_VALS, python.NONE)?
+            }
+            if is_native_method(vm, m) { return native_method_next(mut vm, m, it)? }
+        }
+    }
+    vm.prelude_call(b"_next", vm.vals([it]))?
+}
+
+/// Whether `m` is an unbound native method, as a library class takes one from `_native`.
+priv fn is_native_method(vm: python.Vm, m: python.Value) -> bool {
+    if !m.is_ref() { return false }
+    if vm.heap.kind(m.as_ref()) != .Native { return false }
+    if vm.heap.get(m.as_ref(), 1) != python.EMPTY { return false }
+    python.object.class_of(vm, m) == vm.class(.MethodDescriptor)
+}
+
+/// Runs the native `__next__` method `m` of the instance `it` in the loop's frame. A
+/// StopIteration it raises ends the loop, as CPython's `tp_iternext` ends one, so the loop
+/// reads it as the end and clears it. A native that needs Python returns its tail call.
+priv fn native_method_next(
+    mut vm: python.Vm, m: python.Value, it: python.Value,
+) -> python.Outcome fails { python.Error } {
+    assert is_native_method(vm, m)
+    assert it.is_ref()
+    python.call.prepare(mut vm, m, it, python.NO_VALS, python.NONE) catch {
+        e => {
+            if e != python.Error.Raise || !python.object.is_instance(vm, vm.roots.exc, vm.class(.StopIteration)) {
+                fail e
+            }
+            vm.roots.exc = python.NONE
+            return .Value(python.EMPTY)
+        },
+    }
+}
+
+/// Advances a native iterator. Returns `.empty` at its end, or null for an iterator whose
+/// class is not native or an enumerate whose step needs Python (`enumerateStep`).
+@inline
+pub fn native_next(mut vm: python.Vm, off: u32) -> Option<python.Value> fails { python.Error } {
+    if python.object.class_of(vm, python.ref(off)) == vm.class(.Enumerate) { return enumerate_step(mut vm, off)? }
+    builtin_next(mut vm, off)?
+}
+
+/// The next pair of the enumerate `off`, as CPython's `enum_next` builds it: the count is
+/// read after the iterator returns its item. Returns `.empty` at the end, or null when the
+/// iterator is not a native one other than an enumerate, or the count leaves the small
+/// ints, and `_enumerate_next` then takes the step in Python. The pair's tuple exists
+/// before the iterator advances, so a failed allocation leaves both unchanged.
+pub fn enumerate_step(mut vm: python.Vm, off: u32) -> Option<python.Value> fails { python.Error } {
+    assert vm.heap.kind(off) == .Iterator
+    let src = vm.heap.get(off, I_SOURCE)
+    let n = vm.heap.get(off, I_INDEX)
+    if !n.is_small() { return .None }
+    let .Some(after) = python.small(n.as_small() + 1) else { return .None }
+    if !python.object.is_kind(vm, src, .Iterator) { return .None }
+    if python.object.class_of(vm, src) == vm.class(.Enumerate) { return .None }
+    let pair = vm.heap.alloc_values(.Tuple, vm.class(.Tuple), 2, python.NONE)?
+    let .Some(v) = builtin_next(mut vm, src.as_ref())? else { return .None }
+    if v == python.EMPTY { return .Some(python.EMPTY) }
+    vm.heap.set(pair, 0, n)
+    vm.heap.set(pair, 1, v)
+    vm.heap.set(off, I_INDEX, after)
+    .Some(python.ref(pair))
+}
+
+/// Advances an iterator of a builtin container or a range, or returns none for another
+/// class. The iterator at `off` holds None as its source once it ended.
+priv fn builtin_next(mut vm: python.Vm, off: u32) -> Option<python.Value> fails { python.Error } {
+    let cls = python.object.class_of(vm, python.ref(off))
+    if cls == vm.class(.RangeIterator) { return .Some(range_next(mut vm, off)) }
+    let source = vm.heap.get(off, I_SOURCE)
+    if source == python.NONE { return .Some(python.EMPTY) }
+    let index = vm.heap.get(off, I_INDEX).as_small()
+    if cls == vm.class(.ListReverseiterator) {
+        let items = python.coll.list_items(vm, source.as_ref())
+        if index < 0 || index >= items.n.to_i64() { return .Some(ended(mut vm, off)) }
+        vm.heap.set(off, I_INDEX, python.int(index - 1))
+        return .Some(vm.heap.at(items, index.to_u32()))
+    }
+    let i = index.to_u32()
+    if cls == vm.class(.ListIterator) || cls == vm.class(.TupleIterator) {
+        let items = python.must(python.coll.fast_items(vm, source)?)
+        if i >= items.n { return .Some(ended(mut vm, off)) }
+        vm.heap.set(off, I_INDEX, python.int(index + 1))
+        return .Some(vm.heap.at(items, i))
+    }
+    if cls == vm.class(.StrIterator) {
+        let text = python.text.slice(vm, source)
+        if i >= text.n { return .Some(ended(mut vm, off)) }
+        let end = i.to_u64() + python.text.cp_len(vm.heap.byte(text, i))
+        let char = python.text.new_str_from_heap(mut vm, source, i.to_u64(), end)?
+        vm.heap.set(off, I_INDEX, python.int(end.to_i64()))
+        return .Some(char)
+    }
+    if cls == vm.class(.BytesIterator) {
+        let bytes = python.seq.bytes_of(vm, source)
+        if i >= bytes.n { return .Some(ended(mut vm, off)) }
+        vm.heap.set(off, I_INDEX, python.int(index + 1))
+        return .Some(python.int(vm.heap.byte(bytes, i).to_i64()))
+    }
+    if cls == vm.class(.SetIterator) { return .Some(set_next(mut vm, off, source.as_ref(), i)?) }
+    if cls == vm.class(.DictKeyiterator) || cls == vm.class(.DictValueiterator) || cls == vm.class(.DictItemiterator) {
+        return .Some(dict_next(mut vm, off, cls, source.as_ref(), i)?)
+    }
+    .None
+}
+
+/// Marks the iterator at `off` as ended.
+@inline
+priv fn ended(mut vm: python.Vm, off: u32) -> python.Value {
+    vm.heap.set(off, I_SOURCE, python.NONE)
+    python.EMPTY
+}
+
+priv fn range_next(mut vm: python.Vm, off: u32) -> python.Value {
+    let f = vm.heap.values(off)
+    let current = vm.heap.at(f, I_INDEX)
+    let stop = vm.heap.at(f, I_STOP)
+    let step = vm.heap.at(f, I_STEP).as_small()
+    let n = current.as_small()
+    if step > 0 && n >= stop.as_small() || step < 0 && n <= stop.as_small() { return python.EMPTY }
+    // A step past the small ints is past the stop as well.
+    vm.heap.put(f, I_INDEX, python.small(n + step) ?? stop)
+    current
+}
+
+priv fn set_next(mut vm: python.Vm, off: u32, set: u32, i: u32) -> python.Value fails { python.Error } {
+    if python.coll.set_len(vm, set).to_i64() != vm.heap.get(off, I_STOP).as_small() {
+        let _ = ended(mut vm, off)
+        fail vm.raise_msg(.RuntimeError, b"Set changed size during iteration")
+    }
+    let keys = python.coll.SetIter { s: set, i }
+    let .Some(entry) = keys.next(vm) else { return ended(mut vm, off) }
+    vm.heap.set(off, I_INDEX, python.int(keys.i.to_i64()))
+    entry.key
+}
+
+/// The next key, value or pair of a dict, by the iterator's class. The first step records the
+/// dict's size, and a later one checks it.
+priv fn dict_next(mut vm: python.Vm, off: u32, cls: u32, dict: u32, i: u32) -> python.Value fails { python.Error } {
+    let size = python.int(python.coll.dict_len(vm, dict).to_i64())
+    let recorded = vm.heap.get(off, I_STOP)
+    if recorded == python.NONE {
+        vm.heap.set(off, I_STOP, size)
+    } else if recorded != size {
+        let _ = ended(mut vm, off)
+        fail vm.raise_msg(.RuntimeError, b"dictionary changed size during iteration")
+    }
+    let .Some((entry, next_index)) = python.coll.dict_entry_at(vm, dict, i) else { return ended(mut vm, off) }
+    let item = if cls == vm.class(.DictKeyiterator) { entry.key } else if cls == vm.class(.DictValueiterator) {
+        entry.value
+    } else {
+        python.object.new_tuple(mut vm, vm.vals([entry.key, entry.value]))?
+    }
+    vm.heap.set(off, I_INDEX, python.int(next_index.to_i64()))
+    item
+}
+
+@inline
+pub fn yield_from_iter(mut vm: python.Vm, v: python.Value) -> python.Outcome fails { python.Error } {
+    if python.object.is_kind(vm, v, .Generator) { return .Value(v) }
+    iter(mut vm, v)?
+}
+
+pub fn awaitable(mut vm: python.Vm, v: python.Value) -> python.Outcome fails { python.Error } {
+    if python.object.is_kind(vm, v, .Generator) && python.object.class_of(vm, v) == vm.class(.Coroutine) {
+        return .Value(v)
+    }
+    vm.prelude_call(b"_awaitable", vm.vals([v]))?
+}
+
+@inline
+pub fn aiter(mut vm: python.Vm, v: python.Value) -> python.Outcome fails { python.Error } {
+    vm.prelude_call(b"aiter", vm.vals([v]))?
+}
+
+/// `get_anext`: push the awaitable for the next item above the async iterator.
+@inline
+pub fn anext(mut vm: python.Vm, v: python.Value) -> python.Outcome fails { python.Error } {
+    vm.prelude_call(b"_anext_awaitable", vm.vals([v]))?
+}

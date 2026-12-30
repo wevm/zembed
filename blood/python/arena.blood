@@ -1,0 +1,452 @@
+// The compiler's scratch for one source, in place of the arena allocator src/python passes around.
+//
+// Texts are spans of one byte buffer that starts with the source, so a token, a name and a decoded
+// literal are `Text` values and copy freely. Syntax nodes, scopes and units live in one vector per
+// type, and a `u32` index stands where Zig holds a pointer. A list of nodes is a run of indexes
+// in `ids`. Nothing is freed before the compilation ends.
+namespace python
+
+/// Bytes of `Arena.bytes`.
+@derive(Copy, Eq)
+pub struct Text { at: u32 = 0, n: u32 = 0 }
+
+pub const NO_TEXT: Text = Text { at: 0, n: 0 }
+
+@inline(always)
+pub fn Text.from(t: Text, i: u32) -> Text {
+    assert i <= t.n
+    Text { at: t.at + i, n: t.n - i }
+}
+
+@inline(always)
+pub fn Text.sub(t: Text, i: u32, j: u32) -> Text {
+    assert i <= j
+    assert j <= t.n
+    Text { at: t.at + i, n: j - i }
+}
+
+/// A run of items in the arena's vector for `T`.
+@derive(Copy, Eq)
+pub struct List<T> { at: u32, n: u32 }
+
+@inline(always)
+pub fn List.from<T>(l: List<T>, i: u32) -> List<T> {
+    assert i <= l.n
+    List { at: l.at + i, n: l.n - i }
+}
+
+@inline(always)
+pub fn List.sub<T>(l: List<T>, i: u32, j: u32) -> List<T> {
+    assert i <= j
+    assert j <= l.n
+    List { at: l.at + i, n: j - i }
+}
+
+/// The index no node has, for a missing node in a list.
+pub const NO_NODE: u32 = 0xFFFF_FFFF
+
+pub struct Arena {
+    bytes: Vec<u8> = []
+    exprs: Vec<python.ast.Expr> = []
+    stmts: Vec<python.ast.Stmt> = []
+    patterns: Vec<python.ast.Pattern> = []
+    arguments: Vec<python.ast.Arguments> = []
+    scopes: Vec<python.symtable.Scope> = []
+    units: Vec<python.compiler.Unit> = []
+    ids: Vec<u32> = []
+    opt_ids: Vec<Option<u32>> = []
+    names: Vec<Text> = []
+    lists: Vec<List<u32>> = []
+    consts: Vec<python.compiler.Const> = []
+    args: Vec<python.ast.Arg> = []
+    keywords: Vec<python.ast.Keyword> = []
+    comprehensions: Vec<python.ast.Comprehension> = []
+    f_strings: Vec<python.ast.FString> = []
+    aliases: Vec<python.ast.Alias> = []
+    with_items: Vec<python.ast.WithItem> = []
+    handlers: Vec<python.ast.Handler> = []
+    cases: Vec<python.ast.Case> = []
+    type_params: Vec<python.ast.TypeParam> = []
+    cmp_ops: Vec<python.ast.CmpOp> = []
+    lines: Vec<python.compiler.Line> = []
+    slots: Vec<i32> = []
+    saved: Vec<python.compiler.CompilerSaved> = []
+    /// The attribute names each class body's methods store on `self`.
+    attr_lists: Vec<Vec<Text>> = []
+}
+
+@inline
+pub fn Arena.new() -> Arena { Arena {} }
+
+/// The key of a scope an expression opens. The keys of the three kinds of owner never collide.
+@inline
+pub fn expr_key(e: u32) -> u64 { e.to_u64() * 4 }
+
+/// The key of a scope a statement opens.
+@inline
+pub fn stmt_key(s: u32) -> u64 { s.to_u64() * 4 + 1 }
+
+/// The key of the scope that evaluates the annotations of scope `owner`.
+@inline
+pub fn annotate_key(owner: u32) -> u64 { owner.to_u64() * 4 + 2 }
+
+/// Copies `s` into the arena.
+@inline
+pub fn Arena.text(mut a: Arena, s: [u8]) -> Text {
+    let at = a.bytes.len().to_u32()
+    a.bytes.push_bytes(s)
+    Text { at, n: s.len().to_u32() }
+}
+
+@inline(always)
+pub fn Arena.view(a: Arena, t: Text) -> [u8] { a.bytes[t.at..t.at + t.n] }
+
+@inline(always)
+pub fn Arena.byte(a: Arena, t: Text, i: u32) -> u8 {
+    assert i < t.n
+    a.bytes[t.at + i]
+}
+
+/// Whether two texts hold the same bytes.
+@inline
+pub fn Arena.same(a: Arena, x: Text, y: Text) -> bool {
+    if x.n != y.n { return false }
+    x.at == y.at || a.view(x) == a.view(y)
+}
+
+@inline
+pub fn Arena.trim_start(a: Arena, t: Text, set: [u8]) -> Text {
+    t.from(t.n - python.trim_start(a.view(t), set).len().to_u32())
+}
+
+@inline
+pub fn Arena.trim_end(a: Arena, t: Text, set: [u8]) -> Text {
+    t.sub(0, python.trim_end(a.view(t), set).len().to_u32())
+}
+
+@inline
+pub fn Arena.trim(a: Arena, t: Text, set: [u8]) -> Text {
+    let u = a.trim_start(t, set)
+    a.trim_end(u, set)
+}
+
+/// The index of a new expr, for the caller to fill.
+@inline
+pub fn Arena.new_expr(mut a: Arena) -> u32 {
+    let i = a.exprs.len().to_u32()
+    a.exprs.push(python.ast.Expr { line: 0, kind: .Name(NO_TEXT) })
+    i
+}
+
+/// The index of a new stmt, for the caller to fill.
+@inline
+pub fn Arena.new_stmt(mut a: Arena) -> u32 {
+    let i = a.stmts.len().to_u32()
+    a.stmts.push(python.ast.Stmt { line: 0, kind: .Pass })
+    i
+}
+
+/// The index of a new pattern, for the caller to fill.
+@inline
+pub fn Arena.new_pattern(mut a: Arena) -> u32 {
+    let i = a.patterns.len().to_u32()
+    a.patterns.push(python.ast.Pattern { line: 0, kind: .Capture(.None) })
+    i
+}
+
+/// The index of a new arguments, for the caller to fill.
+@inline
+pub fn Arena.new_arguments(mut a: Arena) -> u32 {
+    let i = a.arguments.len().to_u32()
+    a.arguments.push(python.ast.Arguments {})
+    i
+}
+
+/// The index of a new scope, for the caller to fill.
+@inline
+pub fn Arena.new_scope(mut a: Arena) -> u32 {
+    let i = a.scopes.len().to_u32()
+    a.scopes.push(python.symtable.Scope { kind: .Module, name: NO_TEXT, parent: .None })
+    i
+}
+
+/// The index of a new unit, for the caller to fill.
+@inline
+pub fn Arena.new_unit(mut a: Arena) -> u32 {
+    let i = a.units.len().to_u32()
+    a.units.push(python.compiler.Unit { name: NO_TEXT, qualname: NO_TEXT, first_line: 0 })
+    i
+}
+
+pub fn Arena.list_ids(mut a: Arena, xs: [u32]) -> List<u32> {
+    let at = a.ids.len().to_u32()
+    for x in xs { a.ids.push(x) }
+    List { at, n: xs.len().to_u32() }
+}
+
+pub fn Arena.list_ids_into(a: Arena, l: List<u32>, mut out: Vec<u32>) {
+    for i in l.at..l.at + l.n { out.push(a.ids[i]) }
+}
+
+pub fn Arena.list_opt_ids(mut a: Arena, xs: [Option<u32>]) -> List<Option<u32>> {
+    let at = a.opt_ids.len().to_u32()
+    for x in xs { a.opt_ids.push(x) }
+    List { at, n: xs.len().to_u32() }
+}
+
+pub fn Arena.list_opt_ids_into(a: Arena, l: List<Option<u32>>, mut out: Vec<Option<u32>>) {
+    for i in l.at..l.at + l.n { out.push(a.opt_ids[i]) }
+}
+
+pub fn Arena.list_names(mut a: Arena, xs: [Text]) -> List<Text> {
+    let at = a.names.len().to_u32()
+    for x in xs { a.names.push(x) }
+    List { at, n: xs.len().to_u32() }
+}
+
+pub fn Arena.list_names_into(a: Arena, l: List<Text>, mut out: Vec<Text>) {
+    for i in l.at..l.at + l.n { out.push(a.names[i]) }
+}
+
+pub fn Arena.list_lists(mut a: Arena, xs: [List<u32>]) -> List<List<u32>> {
+    let at = a.lists.len().to_u32()
+    for x in xs { a.lists.push(x) }
+    List { at, n: xs.len().to_u32() }
+}
+
+pub fn Arena.list_lists_into(a: Arena, l: List<List<u32>>, mut out: Vec<List<u32>>) {
+    for i in l.at..l.at + l.n { out.push(a.lists[i]) }
+}
+
+pub fn Arena.list_consts(mut a: Arena, xs: [python.compiler.Const]) -> List<python.compiler.Const> {
+    let at = a.consts.len().to_u32()
+    for x in xs { a.consts.push(x) }
+    List { at, n: xs.len().to_u32() }
+}
+
+pub fn Arena.list_consts_into(a: Arena, l: List<python.compiler.Const>, mut out: Vec<python.compiler.Const>) {
+    for i in l.at..l.at + l.n { out.push(a.consts[i]) }
+}
+
+pub fn Arena.list_args(mut a: Arena, xs: [python.ast.Arg]) -> List<python.ast.Arg> {
+    let at = a.args.len().to_u32()
+    for x in xs { a.args.push(x) }
+    List { at, n: xs.len().to_u32() }
+}
+
+pub fn Arena.list_args_into(a: Arena, l: List<python.ast.Arg>, mut out: Vec<python.ast.Arg>) {
+    for i in l.at..l.at + l.n { out.push(a.args[i]) }
+}
+
+pub fn Arena.list_keywords(mut a: Arena, xs: [python.ast.Keyword]) -> List<python.ast.Keyword> {
+    let at = a.keywords.len().to_u32()
+    for x in xs { a.keywords.push(x) }
+    List { at, n: xs.len().to_u32() }
+}
+
+pub fn Arena.list_keywords_into(a: Arena, l: List<python.ast.Keyword>, mut out: Vec<python.ast.Keyword>) {
+    for i in l.at..l.at + l.n { out.push(a.keywords[i]) }
+}
+
+pub fn Arena.list_comprehensions(mut a: Arena, xs: [python.ast.Comprehension]) -> List<python.ast.Comprehension> {
+    let at = a.comprehensions.len().to_u32()
+    for x in xs { a.comprehensions.push(x) }
+    List { at, n: xs.len().to_u32() }
+}
+
+pub fn Arena.list_comprehensions_into(
+    a: Arena, l: List<python.ast.Comprehension>, mut out: Vec<python.ast.Comprehension>,
+) {
+    for i in l.at..l.at + l.n { out.push(a.comprehensions[i]) }
+}
+
+pub fn Arena.list_f_strings(mut a: Arena, xs: [python.ast.FString]) -> List<python.ast.FString> {
+    let at = a.f_strings.len().to_u32()
+    for x in xs { a.f_strings.push(x) }
+    List { at, n: xs.len().to_u32() }
+}
+
+pub fn Arena.list_f_strings_into(a: Arena, l: List<python.ast.FString>, mut out: Vec<python.ast.FString>) {
+    for i in l.at..l.at + l.n { out.push(a.f_strings[i]) }
+}
+
+pub fn Arena.list_aliases(mut a: Arena, xs: [python.ast.Alias]) -> List<python.ast.Alias> {
+    let at = a.aliases.len().to_u32()
+    for x in xs { a.aliases.push(x) }
+    List { at, n: xs.len().to_u32() }
+}
+
+pub fn Arena.list_aliases_into(a: Arena, l: List<python.ast.Alias>, mut out: Vec<python.ast.Alias>) {
+    for i in l.at..l.at + l.n { out.push(a.aliases[i]) }
+}
+
+pub fn Arena.list_with_items(mut a: Arena, xs: [python.ast.WithItem]) -> List<python.ast.WithItem> {
+    let at = a.with_items.len().to_u32()
+    for x in xs { a.with_items.push(x) }
+    List { at, n: xs.len().to_u32() }
+}
+
+pub fn Arena.list_with_items_into(a: Arena, l: List<python.ast.WithItem>, mut out: Vec<python.ast.WithItem>) {
+    for i in l.at..l.at + l.n { out.push(a.with_items[i]) }
+}
+
+pub fn Arena.list_handlers(mut a: Arena, xs: [python.ast.Handler]) -> List<python.ast.Handler> {
+    let at = a.handlers.len().to_u32()
+    for x in xs { a.handlers.push(x) }
+    List { at, n: xs.len().to_u32() }
+}
+
+pub fn Arena.list_handlers_into(a: Arena, l: List<python.ast.Handler>, mut out: Vec<python.ast.Handler>) {
+    for i in l.at..l.at + l.n { out.push(a.handlers[i]) }
+}
+
+pub fn Arena.list_cases(mut a: Arena, xs: [python.ast.Case]) -> List<python.ast.Case> {
+    let at = a.cases.len().to_u32()
+    for x in xs { a.cases.push(x) }
+    List { at, n: xs.len().to_u32() }
+}
+
+pub fn Arena.list_cases_into(a: Arena, l: List<python.ast.Case>, mut out: Vec<python.ast.Case>) {
+    for i in l.at..l.at + l.n { out.push(a.cases[i]) }
+}
+
+pub fn Arena.list_type_params(mut a: Arena, xs: [python.ast.TypeParam]) -> List<python.ast.TypeParam> {
+    let at = a.type_params.len().to_u32()
+    for x in xs { a.type_params.push(x) }
+    List { at, n: xs.len().to_u32() }
+}
+
+pub fn Arena.list_type_params_into(a: Arena, l: List<python.ast.TypeParam>, mut out: Vec<python.ast.TypeParam>) {
+    for i in l.at..l.at + l.n { out.push(a.type_params[i]) }
+}
+
+pub fn Arena.list_cmp_ops(mut a: Arena, xs: [python.ast.CmpOp]) -> List<python.ast.CmpOp> {
+    let at = a.cmp_ops.len().to_u32()
+    for x in xs { a.cmp_ops.push(x) }
+    List { at, n: xs.len().to_u32() }
+}
+
+pub fn Arena.list_cmp_ops_into(a: Arena, l: List<python.ast.CmpOp>, mut out: Vec<python.ast.CmpOp>) {
+    for i in l.at..l.at + l.n { out.push(a.cmp_ops[i]) }
+}
+
+pub fn Arena.list_lines(mut a: Arena, xs: [python.compiler.Line]) -> List<python.compiler.Line> {
+    let at = a.lines.len().to_u32()
+    for x in xs { a.lines.push(x) }
+    List { at, n: xs.len().to_u32() }
+}
+
+pub fn Arena.list_lines_into(a: Arena, l: List<python.compiler.Line>, mut out: Vec<python.compiler.Line>) {
+    for i in l.at..l.at + l.n { out.push(a.lines[i]) }
+}
+
+pub fn Arena.list_slots(mut a: Arena, xs: [i32]) -> List<i32> {
+    let at = a.slots.len().to_u32()
+    for x in xs { a.slots.push(x) }
+    List { at, n: xs.len().to_u32() }
+}
+
+pub fn Arena.list_slots_into(a: Arena, l: List<i32>, mut out: Vec<i32>) {
+    for i in l.at..l.at + l.n { out.push(a.slots[i]) }
+}
+
+/// Sorts a list of names by their bytes.
+pub fn Arena.sort_names(mut a: Arena, l: List<Text>) {
+    // Insertion keeps equal names in order, and a list holds one class's attributes.
+    for i in 1..std.num.max(l.n, 1) {
+        let x = a.names[l.at + i]
+        let j = i
+        while j > 0 && std.bytes.cmp(a.view(x), a.view(a.names[l.at + j - 1])) == .Less {
+            a.names[l.at + j] = a.names[l.at + j - 1]
+            j -= 1
+        }
+        a.names[l.at + j] = x
+    }
+}
+
+pub fn Arena.list_saved(mut a: Arena, xs: [python.compiler.CompilerSaved]) -> List<python.compiler.CompilerSaved> {
+    let at = a.saved.len().to_u32()
+    for x in xs { a.saved.push(x) }
+    List { at, n: xs.len().to_u32() }
+}
+
+/// A map from names to values that keeps insertion order, as Zig's `StringArrayHashMap` does.
+pub struct NameMap<V> { keys: Vec<Text> = [], values: Vec<V> = [], index: Vec<u32> = [] }
+
+/// The most entries a map scans before it builds an index.
+const SCAN_MAX: u64 = 8
+
+@inline
+pub fn NameMap.new<V>() -> NameMap<V> { NameMap { keys: [], values: [], index: [] } }
+
+@inline
+pub fn NameMap.len<V>(m: NameMap<V>) -> u64 { m.keys.len() }
+
+@overflow(wrap)
+priv fn name_hash(s: [u8]) -> u64 {
+    let h: u64 = 0xcbf29ce484222325
+    for c in s { h = (h ^ c.to_u64()) * 0x100000001b3 }
+    h ^ (h >> 29)
+}
+
+@inline(always)
+priv fn text_of(bytes: [u8], t: Text) -> [u8] from { bytes } { bytes[t.at..t.at + t.n] }
+
+@inline
+priv fn same(bytes: [u8], x: Text, y: Text) -> bool {
+    x.n == y.n && (x.at == y.at || text_of(bytes, x) == text_of(bytes, y))
+}
+
+/// The position of `name`, or none. `bytes` holds the texts, which are `Arena.bytes`.
+pub fn NameMap.find<V>(m: NameMap<V>, bytes: [u8], name: Text) -> Option<u64> {
+    if m.index.len() == 0 {
+        for i in 0..m.keys.len() {
+            if same(bytes, m.keys[i], name) { return .Some(i) }
+        }
+        return .None
+    }
+    let mask = m.index.len() - 1
+    let i = name_hash(text_of(bytes, name)) & mask
+    while m.index[i] != 0 {
+        let at = (m.index[i] - 1).to_u64()
+        if same(bytes, m.keys[at], name) { return .Some(at) }
+        i = (i + 1) & mask
+    }
+    .None
+}
+
+@inline
+pub fn NameMap.contains<V>(m: NameMap<V>, bytes: [u8], name: Text) -> bool { m.find(bytes, name).is_some() }
+
+pub fn NameMap.get<V: std.Copy>(m: NameMap<V>, bytes: [u8], name: Text) -> Option<V> {
+    match m.find(bytes, name) {
+        .Some(at) => .Some(m.values[at]),
+        .None => .None,
+    }
+}
+
+priv fn NameMap.place<V>(mut m: NameMap<V>, bytes: [u8], at: u64) {
+    let mask = m.index.len() - 1
+    let i = name_hash(text_of(bytes, m.keys[at])) & mask
+    while m.index[i] != 0 { i = (i + 1) & mask }
+    m.index[i] = at.to_u32() + 1
+}
+
+/// The position of `name`, added with `value` when the map lacks it, and whether it had it.
+pub fn NameMap.entry<V: std.Copy>(mut m: NameMap<V>, bytes: [u8], name: Text, move value: V) -> (u64, bool) {
+    if m.find(bytes, name) is .Some(at) { return (at, true) }
+    m.keys.push(name)
+    m.values.push(value)
+    let n = m.keys.len()
+    if n > SCAN_MAX && n * 2 > m.index.len() {
+        m.index = Vec.filled(std.num.max(m.index.len() * 2, 32), 0)
+        for i in 0..n { m.place(bytes, i) }
+    } else if m.index.len() != 0 { m.place(bytes, n - 1) }
+    (n - 1, false)
+}
+
+@inline
+pub fn NameMap.put<V: std.Copy>(mut m: NameMap<V>, bytes: [u8], name: Text, move value: V) {
+    let at = m.entry(bytes, name, value).0
+    m.values[at] = value
+}

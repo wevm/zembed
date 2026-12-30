@@ -1,0 +1,482 @@
+// The text of floats and the format specs of numbers, from src/python/num.zig at 540b43a6.
+namespace python.num
+
+/// Writes `repr(x)`: the shortest digits that read back as `x`, in fixed notation when the
+/// decimal exponent lies in -4 to 15 and in scientific notation otherwise.
+@inline
+pub fn write_float_repr(mut b: python.text.Buf, x: f64) fails { python.Error } {
+    write_shortest(mut b, x, true)?
+}
+
+priv fn write_shortest(mut b: python.text.Buf, x: f64, add_dot_0: bool) fails { python.Error } {
+    if x.is_nan() { return b.add(b"nan") }
+    if x.is_infinite() { return b.add(if x < 0.0 { b"-inf"[..] } else { b"inf"[..] }) }
+    if python.signbit(x) { b.byte('-') }
+    if x == 0.0 { return b.add(if add_dot_0 { b"0.0"[..] } else { b"0"[..] }) }
+    let s = shortest(x.abs())
+    layout(mut b, s.digits, s.decpt, 16, if add_dot_0 { .Zero } else { .Bare }, 'e')
+}
+
+/// What follows the digits of a number that has no fraction.
+@derive(Copy, Eq)
+enum Ending {
+    /// Nothing.
+    Bare
+    /// The point alone, as the alternate form `#` keeps it.
+    Point
+    /// `.0`.
+    Zero
+}
+
+/// Lays out digits with a decimal point position, in fixed notation when
+/// -4 < decpt <= threshold and scientific otherwise.
+priv fn layout(mut b: python.text.Buf, digits: [u8], decpt: i32, threshold: i32, ending: Ending, e_char: u8) {
+    if decpt <= -4 || decpt > threshold {
+        b.byte(digits[0])
+        if digits.len() > 1 || ending == .Point { b.byte('.') }
+        b.add(digits[1..])
+        return write_exponent(mut b, e_char, decpt - 1)
+    }
+    if decpt <= 0 {
+        b.add(b"0.")
+        b.repeat('0', (-decpt).to_u64())
+        return b.add(digits)
+    }
+    let whole = decpt.to_u64()
+    if whole < digits.len() {
+        b.add(digits[..whole])
+        b.byte('.')
+        return b.add(digits[whole..])
+    }
+    b.add(digits)
+    b.repeat('0', whole - digits.len())
+    match ending {
+        .Bare => {},
+        .Point => b.byte('.'),
+        .Zero => b.add(b".0"),
+    }
+}
+
+/// Writes an exponent with its sign and at least two digits.
+priv fn write_exponent(mut b: python.text.Buf, e_char: u8, exp: i32) {
+    b.byte(e_char)
+    b.byte(if exp < 0 { '-' } else { '+' })
+    b.add(python.digits(python.abs(exp.to_i64()), 10, 2))
+}
+
+@inline
+pub fn float_repr(mut vm: python.Vm, x: f64) -> python.Value fails { python.Error } {
+    let b = python.text.Buf {}
+    write_float_repr(mut b, x)?
+    b.to_str(mut vm)?
+}
+
+/// Writes the digits of a value scaled by 10^p as a fixed-point number with `p` decimals.
+priv fn write_fixed(mut b: python.text.Buf, digits: [u8], p: u64, alternate: bool) {
+    let point = p > 0 || alternate
+    if digits.len() <= p {
+        b.byte('0')
+        if point { b.byte('.') }
+        b.repeat('0', p - digits.len())
+        return b.add(digits)
+    }
+    let whole = digits.len() - p
+    b.add(digits[..whole])
+    if point { b.byte('.') }
+    b.add(digits[whole..])
+}
+
+/// Formats a float for a spec kind of e, f, g, n, % or 0 (no kind). Writes no sign.
+priv fn format_abs(mut vm: python.Vm, mut b: python.text.Buf, ax: f64, spec: python.text.Spec) fails { python.Error } {
+    let kind = python.ascii_lower(spec.kind)
+    let upper = kind != spec.kind
+    if !ax.is_finite() {
+        let name = if ax.is_nan() { b"nan"[..] } else { b"inf"[..] }
+        for c in name { b.byte(if upper { python.ascii_upper(c) } else { c }) }
+        // CPython keeps the percent sign after nan and inf.
+        if kind == '%' { b.byte('%') }
+        return
+    }
+    let p = spec.precision ?? 6
+    if p > 1_000_000 { fail vm.raise_msg(.ValueError, b"precision too big") }
+    let e_char: u8 = if upper { 'E' } else { 'e' }
+    match kind {
+        'f' => write_decimals(mut b, ax, p, spec.alternate),
+        '%' => {
+            write_decimals(mut b, ax * 100.0, p, spec.alternate)
+            b.byte('%')
+        },
+        'e' => write_scientific(mut b, ax, p, spec.alternate, e_char),
+        'g' | 'n' | 0 => {
+            if kind == 0 && spec.precision.is_none() { return write_shortest(mut b, ax, true)? }
+            write_general(mut b, ax, std.num.max(p, 1).to_u32(), spec, e_char)
+        },
+        _ => python.unreachable(),
+    }
+}
+
+priv fn write_decimals(mut b: python.text.Buf, ax: f64, p: u64, alternate: bool) {
+    // Zero has `p` digits after the point, as `write_fixed` pads them.
+    if ax == 0.0 { write_fixed(mut b, b"", p, alternate) } else {
+        write_fixed(mut b, round_scaled(ax, p.to_i32()), p, alternate)
+    }
+}
+
+priv fn write_scientific(mut b: python.text.Buf, ax: f64, p: u64, alternate: bool, e_char: u8) {
+    let r = if ax == 0.0 { Rounded { digits: b"0", exp: 0 } } else { round_sig(ax, p.to_u32() + 1) }
+    b.byte(r.digits[0])
+    if p > 0 || alternate { b.byte('.') }
+    b.add(r.digits[1..])
+    b.repeat('0', p + 1 - r.digits.len())
+    write_exponent(mut b, e_char, r.exp)
+}
+
+/// The form of `g`: `p` significant digits without trailing zeros, in the notation that suits the
+/// exponent. The alternate form keeps the zeros.
+priv fn write_general(mut b: python.text.Buf, ax: f64, p: u32, spec: python.text.Spec, e_char: u8) {
+    if ax == 0.0 {
+        if !spec.alternate { return b.add(if spec.kind == 0 { b"0.0"[..] } else { b"0"[..] }) }
+        b.add(b"0.")
+        return b.repeat('0', (p - 1).to_u64())
+    }
+    let r = round_sig(ax, p)
+    let n = r.digits.len()
+    if !spec.alternate { while n > 1 && r.digits[n - 1] == '0' { n -= 1 } }
+    let alternate: Ending = if spec.alternate { .Point } else { .Bare }
+    let fixed: Ending = if spec.kind == 0 { .Zero } else { alternate }
+    let decpt = r.exp + 1
+    if decpt > -4 && decpt <= p.to_i32() {
+        layout(mut b, r.digits[..n], decpt, p.to_i32(), fixed, e_char)
+    } else {
+        layout(mut b, r.digits[..n], decpt, -100, alternate, e_char)
+    }
+}
+
+/// `format(x, spec)` for an int or float, or none when another type must handle it.
+pub fn format(mut vm: python.Vm, v: python.Value, spec_text: [u8]) -> Option<python.Value> fails { python.Error } {
+    let spec = python.text.parse_spec(mut vm, spec_text)?
+    let b = python.text.Buf {}
+    if is_float(vm, v) {
+        format_float(mut vm, mut b, float_of(vm, v), spec, spec_text.len() == 0)?
+    } else if is_int(vm, v) {
+        format_int(mut vm, mut b, v, spec)?
+    } else {
+        return .None
+    }
+    .Some(b.to_str(mut vm)?)
+}
+
+priv fn unknown_code(mut vm: python.Vm, kind: u8, type_name: [u8]) -> python.Error {
+    vm.raise_fmt(.ValueError, python.cat([
+        b"Unknown format code '", [kind], b"' for object of type '", type_name, b"'",
+    ]))
+}
+
+/// Writes `x` by `spec`. An `empty` spec writes the repr.
+pub fn format_float(
+    mut vm: python.Vm, mut b: python.text.Buf, x: f64, spec: python.text.Spec, empty: bool,
+) fails { python.Error } {
+    if empty { return write_shortest(mut b, x, true)? }
+    match spec.kind {
+        0 | 'e' | 'E' | 'f' | 'F' | 'g' | 'G' | '%' | 'n' => {},
+        _ => fail unknown_code(mut vm, spec.kind, b"float"),
+    }
+    if spec.kind == 'n' && spec.grouping != 0 {
+        fail vm.raise_fmt(.ValueError, python.cat([b"Cannot specify '", [spec.grouping], b"' with 'n'."]))
+    }
+    let body = python.text.Buf {}
+    format_abs(mut vm, mut body, x.abs(), spec)?
+    let negative = python.signbit(x) && !x.is_nan() && !(spec.no_neg_zero && all_zeros(body.list))
+    write_number(mut vm, mut b, spec, negative, b"", body.list, x.is_finite())?
+}
+
+/// Whether no digit in `text` is above zero.
+priv fn all_zeros(text: [u8]) -> bool {
+    for c in text { if c >= '1' && c <= '9' { return false } }
+    true
+}
+
+pub fn format_int(
+    mut vm: python.Vm, mut b: python.text.Buf, v: python.Value, spec: python.text.Spec,
+) fails { python.Error } {
+    match spec.kind {
+        'e' | 'E' | 'f' | 'F' | 'g' | 'G' | '%' => {
+            let x = to_float(mut vm, v)?
+            return format_float(mut vm, mut b, x, spec, false)?
+        },
+        0 | 'd' | 'n' | 'b' | 'o' | 'x' | 'X' | 'c' => {},
+        _ => fail unknown_code(mut vm, spec.kind, b"int"),
+    }
+    if spec.precision.is_some() {
+        fail vm.raise_msg(.ValueError, b"Precision not allowed in integer format specifier")
+    }
+    if spec.kind == 'c' { return format_char(mut vm, mut b, v, spec)? }
+    let body = python.text.Buf {}
+    let prefix: Vec<u8> = []
+    match spec.kind {
+        'b' => {
+            write_base(mut vm, mut body, v, 2)
+            prefix = b"0b"
+        },
+        'o' => {
+            write_base(mut vm, mut body, v, 8)
+            prefix = b"0o"
+        },
+        'x' | 'X' => {
+            write_base(mut vm, mut body, v, 16)
+            prefix = ['0', spec.kind]
+            if spec.kind == 'X' { for i in 0..body.list.len() { body.list[i] = python.ascii_upper(body.list[i]) } }
+        },
+        _ => write_decimal(mut vm, mut body, v)?,
+    }
+    if !spec.alternate { prefix = [] }
+    write_number(mut vm, mut b, spec, is_negative(vm, v), prefix, body.list, true)?
+}
+
+/// The kind `c`: the character whose code point is `v`.
+priv fn format_char(
+    mut vm: python.Vm, mut b: python.text.Buf, v: python.Value, spec: python.text.Spec,
+) fails { python.Error } {
+    if spec.sign != 0 { fail vm.raise_msg(.ValueError, b"Sign not allowed with integer format specifier 'c'") }
+    if spec.alternate {
+        fail vm.raise_msg(.ValueError, b"Alternate form (#) not allowed with integer format specifier 'c'")
+    }
+    let cp = to_i64(vm, v) ?? -1
+    if cp < 0 || cp > 0x10ffff { fail vm.raise_msg(.OverflowError, b"%c arg not in range(0x110000)") }
+    let body = python.text.Buf {}
+    body.cp(cp.to_u32())
+    write_number(mut vm, mut b, spec, false, b"", body.list, false)?
+}
+
+/// Writes a number with its sign, prefix, grouping and padding. `has_digits` is false for `inf`,
+/// `nan` and a character, which do not group.
+priv fn write_number(
+    mut vm: python.Vm, mut b: python.text.Buf, spec: python.text.Spec, negative: bool, prefix: [u8], body: [u8],
+    has_digits: bool,
+) fails { python.Error } {
+    let sign: [u8] = if negative { b"-" } else if spec.sign == '+' { b"+" } else if spec.sign == ' ' { b" " } else { [] }
+    // A `0` before the width fills with zeros unless the spec names a fill, as in Python 3.10.
+    let fill = if spec.zero && !spec.fill_set { '0' } else { spec.fill }
+    let alignment = if spec.alignment != 0 { spec.alignment } else if spec.zero { '=' } else { '>' }
+    let width = spec.width ?? 0
+    // Hexadecimal digits include letters, which group as digits do.
+    let by_four = spec.kind == 'b' || spec.kind == 'o' || spec.kind == 'x' || spec.kind == 'X'
+    let whole: u64 = 0
+    if has_digits {
+        while whole < body.len() && (python.is_digit(body[whole]) || by_four && python.is_hex(body[whole])) { whole += 1 }
+    }
+    let field = Field { fill, alignment, width }
+    if spec.grouping == 0 || whole == 0 { return write_field(mut b, field, sign, prefix, body) }
+    if spec.grouping == ',' && by_four {
+        fail vm.raise_fmt(.ValueError, python.cat([b"Cannot specify ',' with '", [spec.kind], b"'."]))
+    }
+    // Zero padding joins the grouping, so the digits grow until the grouped text fills the width.
+    let least = if fill == '0' && alignment == '=' {
+        width.saturating_sub(sign.len() + prefix.len() + (body.len() - whole))
+    } else { 0 }
+    let number = grouped(body[..whole], spec.grouping, if by_four { 4 } else { 3 }, least)
+    number.push_bytes(body[whole..])
+    write_field(mut b, field, sign, prefix, number)
+}
+
+/// How a number fills its width.
+@derive(Copy)
+priv struct Field { fill: u32, alignment: u8, width: u64 }
+
+/// Writes a number with its sign and prefix, and with the fill where the alignment puts it.
+priv fn write_field(mut b: python.text.Buf, f: Field, sign: [u8], prefix: [u8], number: [u8]) {
+    let used = sign.len() + prefix.len() + python.text.count_chars(number).to_u64()
+    let extra = f.width.saturating_sub(used)
+    let before = match f.alignment {
+        '<' | '=' => 0,
+        '^' => extra / 2,
+        _ => extra,
+    }
+    let inside = if f.alignment == '=' { extra } else { 0 }
+    b.repeat(f.fill, before)
+    b.add(sign)
+    b.add(prefix)
+    b.repeat(f.fill, inside)
+    b.add(number)
+    b.repeat(f.fill, extra - before - inside)
+}
+
+/// `digits` with `separator` between groups of `group`, and with zeros before them until the text
+/// has at least `least` characters.
+priv fn grouped(digits: [u8], separator: u8, group: u64, least: u64) -> Vec<u8> {
+    let n = digits.len()
+    while n + (n - 1) / group < least { n += 1 }
+    let zeros = n - digits.len()
+    let out: Vec<u8> = []
+    for i in 0..n {
+        if i > 0 && (n - i) % group == 0 { out.push(separator) }
+        out.push(if i < zeros { '0' } else { digits[i - zeros] })
+    }
+    out
+}
+
+/// `round(x, ndigits)` for a float, rounding the exact value half to even.
+pub fn round_float(mut vm: python.Vm, x: f64, ndigits: i64) -> f64 fails { python.Error } {
+    if !x.is_finite() || x == 0.0 { return x }
+    if ndigits > 330 { return x }
+    if ndigits < -330 { return 0.0f64.copysign(x) }
+    let digits = round_scaled(x.abs(), ndigits.to_i32())
+    let r = python.must(python.parse_float(python.cat([digits, b"e", python.dec_i(-ndigits)])))
+    if r.is_infinite() { fail vm.raise_msg(.OverflowError, b"rounded value too large to represent") }
+    r.copysign(x)
+}
+
+/// Parses `float(text)`. Returns none when it is malformed.
+pub fn parse_float(vm: python.Vm, text: [u8]) -> Option<f64> {
+    let s = python.trim(text, WHITESPACE)
+    let negative = s.len() > 0 && s[0] == '-'
+    if negative || s.len() > 0 && s[0] == '+' { s = s[1..] }
+    let x = parse_unsigned(s)?
+    .Some(if negative { -x } else { x })
+}
+
+priv fn parse_unsigned(s: [u8]) -> Option<f64> {
+    if s.len() <= 16 {
+        let word = python.lower(s)
+        if word == b"inf" || word == b"infinity" { return .Some(std.f64.INFINITY) }
+        if word == b"nan" { return .Some(std.f64.NAN) }
+    }
+    // Digits with an optional fraction and exponent, and underscores only between digits.
+    let plain: Vec<u8> = []
+    let digits: u64 = 0
+    let has_point = false
+    let has_exponent = false
+    for i in 0..s.len() {
+        let c = s[i]
+        if python.is_digit(c) {
+            if !has_exponent { digits += 1 }
+        } else if c == '_' {
+            if i == 0 || !python.is_digit(s[i - 1]) || !digit_at(s, i + 1) { return .None }
+            continue
+        } else if c == '.' {
+            if has_point || has_exponent { return .None }
+            has_point = true
+        } else if c == 'e' || c == 'E' {
+            if has_exponent || digits == 0 { return .None }
+            if !digit_at(s, i + 1) && !(i + 1 < s.len() && is_sign(s[i + 1]) && digit_at(s, i + 2)) { return .None }
+            has_exponent = true
+        } else if !is_sign(c) || i == 0 || s[i - 1] != 'e' && s[i - 1] != 'E' {
+            return .None
+        }
+        plain.push(c)
+    }
+    if digits == 0 { return .None }
+    python.parse_float(plain)
+}
+
+@inline
+priv fn digit_at(s: [u8], i: u64) -> bool { i < s.len() && python.is_digit(s[i]) }
+
+@inline
+priv fn is_sign(c: u8) -> bool { c == '+' || c == '-' }
+
+/// The shortest round-trip digits of a positive finite float, and the position of the
+/// decimal point: the value is 0.d1d2... times 10^decpt.
+struct Digits { digits: Vec<u8>, decpt: i32 }
+
+@inline
+priv fn shortest(ax: f64) -> Digits {
+    let s = js.number.shortest(ax)
+    Digits { digits: s.digits[..s.k].to_vec(), decpt: s.n }
+}
+
+/// Digits of round-half-even(ax * 10^s) for a positive finite float, exactly.
+///
+/// Difference from Zig: the digits come from a product of two words or from the exact expansion of
+/// the float in `js.number`, not from a division of limbs.
+pub fn round_scaled(ax: f64, s: i32) -> Vec<u8> {
+    if s >= 0 && s < POWERS.len().to_i32() {
+        if round_product(ax, POWERS[s.to_u64()]) is .Some(n) { return python.dec(n) }
+    }
+    round_expanded(ax, s)
+}
+
+/// `round_scaled` for any float and scale, from every digit of the float.
+fn round_expanded(ax: f64, s: i32) -> Vec<u8> {
+    let x = js.number.exact_digits(ax)
+    let all = x.digits[x.start..]
+    let end = all.len()
+    while end > 0 && all[end - 1] == '0' { end -= 1 }
+    // The integer part of the product has `n` digits.
+    let n = x.point.to_i64() + s.to_i64()
+    if n < 0 { return b"0" }
+    let count = n.to_u64()
+    let out = all[..std.num.min(count, end)].to_vec()
+    if count >= end {
+        python.push_n(mut out, '0', count - end)
+        return out
+    }
+    let next = all[count]
+    let odd = count > 0 && (all[count - 1] - '0') % 2 == 1
+    if next > '5' || next == '5' && (count + 1 < end || odd) { out = incremented(out) }
+    if out.len() == 0 { b"0" } else { out }
+}
+
+/// The powers of ten that fit a word.
+const POWERS: [u64; 20] = powers()
+
+priv fn powers() -> [u64; 20] {
+    let all: [u64; 20] = [1; 20]
+    for i: u64 in 1..20 { all[i] = all[i - 1] * 10 }
+    all
+}
+
+/// round-half-even(ax * scale) from the exact product of two words, or none for a float of 2^53 or
+/// more and for a result that passes one word.
+priv fn round_product(ax: f64, scale: u64) -> Option<u64> {
+    let bits = ax.to_bits()
+    let biased = bits >> 52
+    let fraction = bits & ((1u64 << 52) - 1)
+    let mantissa = if biased == 0 { fraction } else { fraction | 1u64 << 52 }
+    // The float is `mantissa` / 2^`down`.
+    let down = 1075u64.saturating_sub(std.num.max(biased, 1))
+    if down == 0 { return .None }
+    let p = mantissa.mul_wide(scale)
+    // The product has at most 117 bits, so past that every bit lies below the half.
+    if down > 117 { return .Some(0) }
+    let (whole, half, rest) = if down > 64 {
+        let s = down - 64
+        (p.hi >> s, p.hi >> (s - 1) & 1, p.hi & ((1u64 << (s - 1)) - 1) | p.lo)
+    } else if down == 64 {
+        (p.hi, p.lo >> 63, p.lo << 1)
+    } else {
+        if p.hi >> down != 0 { return .None }
+        (p.hi << (64 - down) | p.lo >> down, p.lo >> (down - 1) & 1, p.lo & ((1u64 << (down - 1)) - 1))
+    }
+    let up = half == 1 && (rest != 0 || whole & 1 == 1)
+    if up && whole == std.u64.MAX { return .None }
+    .Some(if up { whole + 1 } else { whole })
+}
+
+/// The decimal digits of the number after the one that `digits` writes.
+priv fn incremented(move digits: Vec<u8>) -> Vec<u8> {
+    let i = digits.len()
+    while i > 0 && digits[i - 1] == '9' {
+        i -= 1
+        digits[i] = '0'
+    }
+    if i == 0 { return python.cat([b"1", digits]) }
+    digits[i - 1] += 1
+    digits
+}
+
+/// Digits and decimal exponent of a positive float rounded to `sig` significant digits:
+/// the value is d1.d2... times 10^exp.
+struct Rounded { digits: Vec<u8>, exp: i32 }
+
+priv fn round_sig(ax: f64, sig: u32) -> Rounded {
+    let x = js.number.exact_digits(ax)
+    let d = round_scaled(ax, sig.to_i32() - x.point)
+    if d.len() > sig.to_u64() {
+        // The digits rounded up to a power of ten.
+        d.truncate(sig.to_u64())
+        return Rounded { digits: d, exp: x.point }
+    }
+    assert d.len() == sig.to_u64()
+    Rounded { digits: d, exp: x.point - 1 }
+}

@@ -457,32 +457,20 @@ fn mapRealm(memory: []align(16) u8) Error!?[]u8 {
     return mapLinux(memory, realm_heap);
 }
 
-/// Maps `realm_heap`, which sits on whole pages of the executable (`js.stored_heap_offset`),
-/// from the executable's file. An install that renames a new file over the executable leaves
-/// the old inode mapped. A mapping whose ends differ from the embedded bytes is dropped, so a
-/// wrong offset or a shorter file costs a copy, never a corrupt realm.
+/// Maps `realm_heap`, which sits on whole pages of the file that holds this code
+/// (`js.stored_heap_offset`), from that file. A mapping whose ends differ from the embedded bytes
+/// is dropped, so a wrong offset costs a copy, never a corrupt realm.
 fn mapLinux(memory: []align(16) u8, realm_heap: []const u8) Error!?[]u8 {
     const linux = std.os.linux;
     const page = std.heap.pageSize();
-    const at = @intFromPtr(realm_heap.ptr);
     const len = std.mem.alignForward(usize, realm_heap.len, page);
-    if (at % page != 0 or @intFromPtr(memory.ptr) % page != 0 or len > memory.len) return null;
-    // The image never moves. The maps file grows past the scan buffer as more cells open.
-    const Image = struct {
-        var offset = std.atomic.Value(u64).init(std.math.maxInt(u64));
-    };
-    var offset = Image.offset.load(.monotonic);
-    if (offset == std.math.maxInt(u64)) {
-        offset = fileOffset(at) orelse return null;
-        Image.offset.store(offset, .monotonic);
-    }
-    const fd_rc = linux.open("/proc/self/exe", .{ .CLOEXEC = true }, 0);
-    if (linux.errno(fd_rc) != .SUCCESS) return null;
-    const fd: linux.fd_t = @intCast(fd_rc);
+    if (@intFromPtr(realm_heap.ptr) % page != 0) return null;
+    if (@intFromPtr(memory.ptr) % page != 0 or len > memory.len) return null;
+    const fd = ImageFile.open(realm_heap) orelse return null;
     defer _ = linux.close(fd);
     const rw: linux.PROT = .{ .READ = true, .WRITE = true };
     const private: linux.MAP = .{ .TYPE = .PRIVATE, .FIXED = true };
-    const rc = linux.mmap(memory.ptr, len, rw, private, fd, @intCast(offset));
+    const rc = linux.mmap(memory.ptr, len, rw, private, fd, @intCast(ImageFile.offset));
     const mapped = memory[0..realm_heap.len];
     const edge = @min(realm_heap.len, 64);
     if (linux.errno(rc) == .SUCCESS and
@@ -502,42 +490,138 @@ fn mapLinux(memory: []align(16) u8, realm_heap: []const u8) Error!?[]u8 {
     return null;
 }
 
-/// Returns the offset in its file of the mapped address `at`, from `/proc/self/maps`, or null
-/// when no mapping holds it or the table does not fit the buffer.
-fn fileOffset(at: usize) ?u64 {
+/// The file on Linux that holds this code: the program, or a shared object it loaded. A process
+/// looks for it once, since a loaded image never moves.
+const ImageFile = struct {
     const linux = std.os.linux;
-    var buf: [32 << 10]u8 = undefined;
-    const fd_rc = linux.open("/proc/self/maps", .{ .CLOEXEC = true }, 0);
-    if (linux.errno(fd_rc) != .SUCCESS) return null;
-    const fd: linux.fd_t = @intCast(fd_rc);
-    defer _ = linux.close(fd);
-    var len: usize = 0;
-    // Each read adds at least one byte or ends the loop, so it runs at most `buf.len` times.
-    while (len < buf.len) {
-        const n = linux.read(fd, buf[len..].ptr, buf.len - len);
-        if (linux.errno(n) != .SUCCESS) return null;
-        if (n == 0) break;
-        len += n;
+    const Phase = enum(u8) { unknown, busy, program, object, absent };
+    const Mapping = struct { offset: u64, path: []const u8 };
+    /// What `statx` reports for a file as long as nobody writes it or replaces it.
+    const Mark = struct { dev: [2]u32, ino: u64, size: u64, mtime: [2]i64, ctime: [2]i64 };
+
+    /// Moves once from `unknown` to `busy`, which lets one thread write the fields below, and
+    /// then to a final state. A cell that starts while another thread looks copies its realm.
+    var state = std.atomic.Value(Phase).init(.unknown);
+    var offset: u64 = 0;
+    var path: [1024:0]u8 = @splat(0);
+    var mark: Mark = undefined;
+
+    /// Opens the file, or returns null when the realm has no file to map from. `offset` is then
+    /// where `want` starts in it.
+    fn open(want: []const u8) ?linux.fd_t {
+        switch (state.load(.acquire)) {
+            // The link opens the inode the program runs from, also after an install renames a
+            // new file over its path.
+            .program => return openFile("/proc/self/exe"),
+            .object => {
+                const fd = openFile(&path) orelse return null;
+                if (markOf(fd)) |now| if (std.meta.eql(now, mark)) return fd;
+                _ = linux.close(fd);
+                return null;
+            },
+            .busy, .absent => return null,
+            .unknown => {},
+        }
+        if (state.cmpxchgStrong(.unknown, .busy, .acquire, .monotonic) != null) return null;
+        var buf: [8 << 10]u8 = undefined;
+        const found = mappingOf(@intFromPtr(want.ptr), &buf) orelse {
+            state.store(.absent, .release);
+            return null;
+        };
+        offset = found.offset;
+        var exe: [path.len]u8 = undefined;
+        const n = linux.readlink("/proc/self/exe", &exe, exe.len);
+        const program = linux.errno(n) == .SUCCESS and std.mem.eql(u8, exe[0..n], found.path);
+        const fd = if (program) openFile("/proc/self/exe") else openObject(found.path, want);
+        const next: Phase = if (fd == null) .absent else if (program) .program else .object;
+        state.store(next, .release);
+        return fd;
     }
-    // A full buffer may end in a cut line, whose offset would be wrong.
-    if (len == buf.len) len = std.mem.lastIndexOfScalar(u8, &buf, '\n') orelse return null;
-    assert(len < buf.len);
-    var lines = std.mem.splitScalar(u8, buf[0..len], '\n');
-    while (lines.next()) |line| {
-        // A line reads `start-end perms offset dev inode path`.
+
+    /// Opens a shared object by the path it was loaded from. An install can put another file at
+    /// that path, and a page past the end of a shorter file faults, so the file must hold all of
+    /// `want`. Each later open proves with `mark` that it is still that file.
+    fn openObject(name: []const u8, want: []const u8) ?linux.fd_t {
+        assert(state.load(.monotonic) == .busy);
+        if (name.len == 0 or name.len > path.len) return null;
+        @memcpy(path[0..name.len], name);
+        path[name.len] = 0;
+        const fd = openFile(&path) orelse return null;
+        if (markOf(fd)) |now| {
+            mark = now;
+            if (now.size >= offset + want.len and holds(fd, want)) return fd;
+        }
+        _ = linux.close(fd);
+        return null;
+    }
+
+    fn openFile(name: [*:0]const u8) ?linux.fd_t {
+        const rc = linux.open(name, .{ .CLOEXEC = true }, 0);
+        return if (linux.errno(rc) == .SUCCESS) @intCast(rc) else null;
+    }
+
+    /// Whether the file holds `want` at `offset`. The caller proved that it is long enough.
+    fn holds(fd: linux.fd_t, want: []const u8) bool {
+        const shared: linux.MAP = .{ .TYPE = .PRIVATE };
+        const rc = linux.mmap(null, want.len, .{ .READ = true }, shared, fd, @intCast(offset));
+        if (linux.errno(rc) != .SUCCESS) return false;
+        const got: [*]const u8 = @ptrFromInt(rc);
+        defer _ = linux.munmap(got, want.len);
+        return std.mem.eql(u8, got[0..want.len], want);
+    }
+
+    fn markOf(fd: linux.fd_t) ?Mark {
+        var s: linux.Statx = undefined;
+        const fields: linux.STATX = .{ .INO = true, .SIZE = true, .MTIME = true, .CTIME = true };
+        const empty_path = 0x1000;
+        if (linux.errno(linux.statx(fd, "", empty_path, fields, &s)) != .SUCCESS) return null;
+        return .{
+            .dev = .{ s.dev_major, s.dev_minor },
+            .ino = s.ino,
+            .size = s.size,
+            .mtime = .{ s.mtime.sec, s.mtime.nsec },
+            .ctime = .{ s.ctime.sec, s.ctime.nsec },
+        };
+    }
+
+    /// Returns the file mapped at the address `at` and the offset of `at` in it, from
+    /// `/proc/self/maps`, or null when no line of the table holds it. The path is in `buf`.
+    fn mappingOf(at: usize, buf: []u8) ?Mapping {
+        const fd = openFile("/proc/self/maps") orelse return null;
+        defer _ = linux.close(fd);
+        var len: usize = 0;
+        // Each read adds at least one byte of a finite table or ends the loop.
+        while (true) {
+            const n = linux.read(fd, buf[len..].ptr, buf.len - len);
+            if (linux.errno(n) != .SUCCESS or n == 0) return null;
+            len += n;
+            var start: usize = 0;
+            while (std.mem.findScalarPos(u8, buf[0..len], start, '\n')) |end| : (start = end + 1) {
+                if (parseMapping(buf[start..end], at)) |found| return found;
+            }
+            std.mem.copyForwards(u8, buf, buf[start..len]);
+            len -= start;
+            if (len == buf.len) return null;
+        }
+    }
+
+    /// Reads one line, `start-end perms offset dev inode path`, or returns null when it does not
+    /// hold `at`.
+    fn parseMapping(line: []const u8, at: usize) ?Mapping {
         var fields = std.mem.tokenizeScalar(u8, line, ' ');
-        const range = fields.next() orelse continue;
-        _ = fields.next() orelse continue;
-        const offset = fields.next() orelse continue;
-        const dash = std.mem.indexOfScalar(u8, range, '-') orelse continue;
-        const start = std.fmt.parseInt(usize, range[0..dash], 16) catch continue;
-        const end = std.fmt.parseInt(usize, range[dash + 1 ..], 16) catch continue;
-        if (at < start or at >= end) continue;
-        const base = std.fmt.parseInt(u64, offset, 16) catch return null;
-        return base + (at - start);
+        const range = fields.next() orelse return null;
+        const dash = std.mem.findScalar(u8, range, '-') orelse return null;
+        const start = std.fmt.parseInt(usize, range[0..dash], 16) catch return null;
+        const end = std.fmt.parseInt(usize, range[dash + 1 ..], 16) catch return null;
+        if (at < start or at >= end) return null;
+        _ = fields.next() orelse return null;
+        const base = std.fmt.parseInt(u64, fields.next() orelse return null, 16) catch return null;
+        _ = fields.next() orelse return null;
+        _ = fields.next() orelse return null;
+        const name = std.mem.trimStart(u8, fields.rest(), " ");
+        return .{ .offset = base + (at - start), .path = name };
     }
-    return null;
-}
+};
 
 const Layout = struct {
     heap: usize,

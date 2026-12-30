@@ -421,7 +421,7 @@ pub fn Shell.subscript_index(mut sh: Shell, key: [u8]) -> i64 needs { Host } fai
 /// Evaluates an expression and reports what is wrong with it.
 pub fn Shell.arith(mut sh: Shell, text: [u8]) -> i64 needs { Host } fails { Error } {
     let expr = trim_left(text, " \t\n")
-    let label = std.mem.take(mut sh.arith_label)
+    let label = std.mem.replace(mut sh.arith_label, ArithLabel.None)
     match try sh.arith_eval(expr) {
         .Ok(v) => v
         .Err(.Arith) => {
@@ -431,7 +431,8 @@ pub fn Shell.arith(mut sh: Shell, text: [u8]) -> i64 needs { Host } fails { Erro
                 fail .Fatal
             }
             if f.message.is_empty() { fail .Expansion }
-            sh.report([label[..], if label.is_empty() { "" } else { ": " }, f.expr[..], ": ", f.message[..], " (error token is \"", f.token[..], "\")"])
+            let who: [u8] = match label { .None => "", .Parens => "((: ", .Let => "let: " }
+            sh.report([who, f.expr[..], ": ", f.message[..], " (error token is \"", f.token[..], "\")"])
             fail .Discard
         }
         .Err(e) => fail e

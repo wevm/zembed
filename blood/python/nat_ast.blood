@@ -1,0 +1,151 @@
+// Ports src/python/nat_ast.zig at 540b43a6.
+//
+// The natives behind `lib/_ast.py`: `ast_parse` returns the wire program (`astwire.blood`) of a
+// source's tree, and `ast_compile` compiles the program `_ast` serializes from a tree of node
+// objects. Both run on a scratch arena, and a collection retries them from the start.
+namespace python.nat_ast
+
+/// `ast_wire()`: the name and field count of each node class, in the order a program numbers them.
+priv fn ast_wire(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"ast_wire", 0, 0)?
+    let pairs: Vec<python.Value> = []
+    for i in 0..python.astencode.COUNT {
+        let cls = python.astencode.cls_at(i)
+        pairs.push(python.text.intern(mut vm, std.bytes.of_str(cls.name()))?)
+        pairs.push(python.int(cls.fields().to_i64()))
+    }
+    python.nat_bin.new_tuple(mut vm, pairs)?
+}
+
+/// The text of a source argument: a str, or bytes and bytearray as UTF-8.
+priv fn source_text(vm: python.Vm, src: python.Value) -> Option<python.Span> {
+    if python.text.is_str(vm, src) { return .Some(python.text.slice(vm, src)) }
+    match python.nat_bin.kind_of(vm, src) {
+        .Some(.Bytes) | .Some(.Bytearray) => .Some(python.seq.bytes_of(vm, src)),
+        _ => .None,
+    }
+}
+
+priv fn mode_named(name: [u8]) -> Option<python.compiler.AstMode> {
+    if std.bytes.eq(name, b"exec") { return .Some(.Exec) }
+    if std.bytes.eq(name, b"eval") { return .Some(.Eval) }
+    if std.bytes.eq(name, b"single") { return .Some(.Single) }
+    if std.bytes.eq(name, b"func_type") { return .Some(.FuncType) }
+    .None
+}
+
+/// `ast_parse(source, filename, mode)`: the program of the tree `ast.parse` returns.
+priv fn ast_parse(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"ast_parse", 3, 3)?
+    let .Some(source) = source_text(vm, a.at(vm, 0)) else {
+        fail vm.type_error(b"compile() arg 1 must be a string, bytes or AST object")
+    }
+    if !python.text.is_str(vm, a.at(vm, 1)) { fail vm.type_error(b"ast_parse() filename must be str") }
+    if !python.text.is_str(vm, a.at(vm, 2)) { fail vm.type_error(b"ast_parse() mode must be str") }
+    let .Some(mode) = mode_named(vm.heap.view(python.text.slice(vm, a.at(vm, 2)))) else {
+        fail vm.raise_msg(.ValueError, b"compile() mode must be 'exec', 'eval', 'single' or 'func_type'")
+    }
+    if std.bytes.find_byte(vm.heap.view(source), 0, source.n.to_u64(), 0) < source.n.to_u64() {
+        fail vm.raise_msg(.SyntaxError, b"source code string cannot contain null bytes")
+    }
+    let arena = python.Arena.new()
+    let failure = python.compiler.Failure {}
+    let text = arena.text(vm.heap.view(source))
+    let root = match try python.compiler.parse_for_ast(mut arena, text, mode, mut failure) {
+        .Ok(v) => v,
+        .Err(e) => fail refused(mut vm, a, source, failure, e),
+    }
+    let items = python.astencode.encode(arena, root)
+    let out: Vec<python.Value> = []
+    let k = items.len()
+    while k > 0 {
+        k -= 1
+        push_item(mut vm, arena, items[k], mut out)?
+    }
+    python.nat_bin.new_list(mut vm, out)?
+}
+
+/// The exception for source that `compile` refused. `filename` is the second argument of both
+/// natives.
+priv fn refused(
+    mut vm: python.Vm, a: python.call.Args, source: python.Span, failure: python.compiler.Failure, e: python.Error,
+) -> python.Error {
+    if e == .OutOfMemory { return vm.raise_msg(.MemoryError, b"") }
+    let filename = vm.heap.view(python.text.slice(vm, a.at(vm, 1))).to_vec()
+    let text = vm.heap.view(source).to_vec()
+    python.imports.syntax_error(mut vm, text, filename, failure)
+}
+
+/// Appends the program entries of `item`.
+priv fn push_item(
+    mut vm: python.Vm, a: python.Arena, item: python.astencode.Item, mut out: Vec<python.Value>,
+) fails { python.Error } {
+    match item {
+        .Node(cls, loc) => {
+            out.push(python.int(cls.tag().to_i64()))
+            if cls.is_located() {
+                for x in [loc.line, loc.col, loc.end_line, loc.end_col] { out.push(python.int(x.to_i64())) }
+            }
+        },
+        .List(n) => {
+            out.push(python.int(python.astencode.OP_LIST))
+            out.push(python.int(n.to_i64()))
+        },
+        .Int(n) => {
+            out.push(python.int(python.astencode.OP_INT))
+            out.push(python.num.from_i64(mut vm, n)?)
+        },
+        .Ident(s) => {
+            out.push(python.int(python.astencode.OP_IDENT))
+            out.push(python.text.new_str(mut vm, a.view(s))?)
+        },
+        .Kind => out.push(python.text.new_str(mut vm, b"u")?),
+        .Constant(.Int(digits)) => {
+            out.push(python.int(python.astencode.OP_INT))
+            let .Some(n) = python.num.parse_int(mut vm, a.view(digits), 0)? else {
+                fail vm.raise_msg(.SyntaxError, b"invalid integer literal")
+            }
+            out.push(n)
+        },
+        .Constant(.None) => out.push(python.NONE),
+        .Constant(.True) => out.push(python.TRUE),
+        .Constant(.False) => out.push(python.FALSE),
+        .Constant(.Ellipsis) => out.push(python.ELLIPSIS),
+        .Constant(.Float(x)) => out.push(python.float(x)),
+        .Constant(.Imag(x)) => out.push(python.ops.new_complex(mut vm, 0.0, x)?),
+        .Constant(.Str(s)) => out.push(python.text.new_str(mut vm, a.view(s))?),
+        .Constant(.Bytes(s)) => out.push(python.seq.new_bytes(mut vm, a.view(s))?),
+    }
+}
+
+/// `ast_compile(program, filename, mode)`: compiles the program `_ast` serialized.
+priv fn ast_compile(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"ast_compile", 3, 3)?
+    let prog = a.at(vm, 0)
+    if python.nat_bin.kind_of(vm, prog) != .Some(.List) { fail vm.type_error(b"ast_compile() needs a list") }
+    if !python.text.is_str(vm, a.at(vm, 1)) { fail vm.type_error(b"ast_compile() filename must be str") }
+    let arena = python.Arena.new()
+    let items = python.coll.list_items(vm, prog.as_ref())
+    let root = match try python.astencode.decode(vm, mut arena, items) {
+        .Ok(v) => v,
+        .Err(.OutOfMemory) => fail vm.raise_msg(.MemoryError, b""),
+        .Err(.Malformed) => fail vm.raise_msg(.SystemError, b"malformed AST program"),
+    }
+    let failure = python.compiler.Failure {}
+    let unit = match try python.compiler.compile_root(mut arena, root, mut failure) {
+        .Ok(v) => v,
+        .Err(e) => fail refused(mut vm, a, python.NO_BYTES, failure, e),
+    }
+    let filename = python.text.new_str_at(mut vm, python.text.slice(vm, a.at(vm, 1)))?
+    python.ref(python.imports.materialize(mut vm, arena, unit, filename, 0)?)
+}
+
+/// Runs the native at `id` among this file's entries.
+pub fn native(mut vm: python.Vm, id: u32, a: python.call.Args) -> python.Value fails { python.Error } {
+    match id {
+        0 => ast_wire(mut vm, a)?,
+        1 => ast_parse(mut vm, a)?,
+        2 => ast_compile(mut vm, a)?,
+        _ => fail python.natives.missing(mut vm, id, a),
+    }
+}

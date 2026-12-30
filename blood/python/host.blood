@@ -4,7 +4,7 @@
 // `Running.advance` returns when the script ends, when its slice is spent, or when it calls a
 // tool, a clock or the entropy source, as `Stop` says. The caller answers with `Running.answer`
 // and advances again.
-namespace python
+namespace python.host
 
 /// Whether this package runs scripts. The runtime refuses the `py` tool without it.
 pub const AVAILABLE: bool = false
@@ -14,9 +14,6 @@ pub const MAX_ARGV: u64 = 15
 
 @derive(Copy, Eq, Show)
 pub enum Error { OutOfMemory, Limit }
-
-@derive(Copy, Eq, Show)
-pub enum Clock { Realtime, Monotonic, Process, Thread }
 
 pub struct Invocation {
     source: Vec<u8>
@@ -51,7 +48,7 @@ pub enum Stop {
     Sliced
     /// A call of the tool `name` with JSON text.
     Tool { name: Vec<u8>, input: Vec<u8> }
-    Clock(Clock)
+    Clock(python.Clock)
     Entropy(u32)
 }
 

@@ -1,0 +1,215 @@
+// Dicts, sets and lists against models that a reader can check at a glance: a list of pairs in
+// insertion order, a list of members, and a `Vec`.
+namespace python.coll
+
+/// A defect planted in the harness, which stands for one in the tables.
+@derive(Copy, Eq)
+priv enum Bug {
+    None
+    /// A write to a present key moves it to the end.
+    Moved
+    /// A delete leaves its key.
+    Kept
+}
+
+@derive(Copy)
+struct Pair { key: python.Value, value: i64 }
+
+/// A key among a few, so that writes, deletes and lookups meet: ints, strings, floats equal to an
+/// int, and ints that share the low bits of their hashes.
+priv fn key(mut vm: python.Vm, mut t: std.Tape) -> python.Value fails { python.Error } {
+    let n = t.pick(24)
+    match t.pick(5) {
+        0 => python.text.new_str(mut vm, python.dec(n))?,
+        1 => python.float(n.to_f64()),
+        2 => python.int((n << 20).to_i64()),
+        3 => python.num.from_u64(mut vm, 0xFFFF_FFFF_0000_0000 + n)?,
+        _ => python.int(n.to_i64()),
+    }
+}
+
+priv fn same(vm: python.Vm, a: python.Value, b: python.Value) -> bool {
+    if python.text.is_str(vm, a) || python.text.is_str(vm, b) {
+        return python.text.is_str(vm, a) && python.text.is_str(vm, b)
+            && vm.str_bytes(a) == vm.str_bytes(b)
+    }
+    if a.is_ref() || b.is_ref() {
+        if !a.is_ref() || !b.is_ref() { return false }
+        return vm.heap.limb(vm.heap.limbs(a.as_ref()), 0) == vm.heap.limb(vm.heap.limbs(b.as_ref()), 0)
+    }
+    number(a) == number(b)
+}
+
+priv fn number(v: python.Value) -> f64 { if v.is_float() { v.as_float() } else { v.as_small().to_f64() } }
+
+priv fn place(vm: python.Vm, model: [Pair], k: python.Value) -> Option<u64> {
+    for i in 0..model.len() {
+        if same(vm, model[i].key, k) { return .Some(i) }
+    }
+    .None
+}
+
+priv fn dict_holds(vm: python.Vm, d: u32, model: [Pair]) -> bool {
+    if dict_len(vm, d).to_u64() != model.len() { return false }
+    let it = DictIter.init(vm, d)
+    for p in model {
+        let .Some(e) = it.next(vm) else { return false }
+        if !same(vm, e.key, p.key) || e.value != python.int(p.value) { return false }
+    }
+    it.next(vm).is_none()
+}
+
+priv fn dict_walk(mut t: std.Tape, bug: Bug) -> bool fails { python.Error } {
+    let vm = python.world_tests.machine(262_144)
+    let d = new_dict(mut vm, 0)?.as_ref()
+    let model: Vec<Pair> = []
+    for step in 0..t.uint_span(1, 120) {
+        let k = key(mut vm, mut t)?
+        let at = place(vm, model, k)
+        match t.pick(8) {
+            0 | 1 => {
+                let deleted = dict_delete(mut vm, d, k)?
+                if deleted != at.is_some() { return false }
+                if bug != .Kept {
+                    if at is .Some(i) { model = python.world_tests.without(model, i) }
+                }
+            },
+            2 => {
+                let found = dict_get(mut vm, d, k)?
+                let want: Option<python.Value> = match at {
+                    .Some(i) => .Some(python.int(model[i].value)),
+                    .None => .None,
+                }
+                if found != want { return false }
+            },
+            _ => {
+                dict_set(mut vm, d, k, python.int(step.to_i64()))?
+                if at is .Some(i) {
+                    // A dict keeps the first of two equal keys, and its place.
+                    let first = model[i].key
+                    if bug == .Moved {
+                        model = python.world_tests.without(model, i)
+                        model.push(Pair { key: first, value: step.to_i64() })
+                    } else {
+                        model[i] = Pair { key: first, value: step.to_i64() }
+                    }
+                } else {
+                    model.push(Pair { key: k, value: step.to_i64() })
+                }
+            },
+        }
+        if !dict_holds(vm, d, model) { return false }
+    }
+    let copy = copy_dict(mut vm, d)?.as_ref()
+    dict_holds(vm, copy, model)
+}
+
+priv fn dicts(trials: u64, bug: Bug) -> verify.Proof<()> {
+    verify.check(.{ name: "dict", seed: 21, trials, shrink_replays: 60 }) { mut t =>
+        python.world_tests.passes(try dict_walk(mut t, bug))
+    }
+}
+
+test "a dict keeps the pairs of a list in insertion order" { dicts(600, .None).assert_ok() }
+
+test "the dict walk catches planted defects" {
+    verify.breaks("moved key", dicts(60, .Moved), .{}).assert_caught()
+    verify.breaks("kept key", dicts(60, .Kept), .{}).assert_caught()
+}
+
+/// Whether the set holds the model's members, each once.
+priv fn set_holds(vm: python.Vm, s: u32, model: [Pair]) -> bool {
+    if set_len(vm, s).to_u64() != model.len() { return false }
+    let seen: u64 = 0
+    let it = SetIter { s }
+    while it.next(vm) is .Some(e) {
+        if place(vm, model, e.key).is_none() { return false }
+        seen += 1
+    }
+    seen == model.len()
+}
+
+priv fn set_walk(mut t: std.Tape, bug: Bug) -> bool fails { python.Error } {
+    let vm = python.world_tests.machine(262_144)
+    let s = new_set(mut vm)?.as_ref()
+    let model: Vec<Pair> = []
+    for _ in 0..t.uint_span(1, 120) {
+        let k = key(mut vm, mut t)?
+        let at = place(vm, model, k)
+        let hash = python.must(python.ops.hash_of(mut vm, k)?)
+        match t.pick(5) {
+            0 | 1 => {
+                let gone = set_discard_hashed(mut vm, s, k, hash)?
+                if gone != at.is_some() { return false }
+                if bug != .Kept {
+                    if at is .Some(i) { model = python.world_tests.without(model, i) }
+                }
+            },
+            _ => {
+                set_add_hashed(mut vm, s, k, hash)?
+                if at.is_none() { model.push(Pair { key: k, value: 0 }) }
+            },
+        }
+        let found = set_find(mut vm, s, k, hash)?
+        if bug == .None && found.is_some() != place(vm, model, k).is_some() { return false }
+        if !set_holds(vm, s, model) { return false }
+    }
+    true
+}
+
+priv fn sets(trials: u64, bug: Bug) -> verify.Proof<()> {
+    verify.check(.{ name: "set", seed: 22, trials, shrink_replays: 60 }) { mut t =>
+        python.world_tests.passes(try set_walk(mut t, bug))
+    }
+}
+
+test "a set holds the members of a list" { sets(600, .None).assert_ok() }
+
+test "the set walk catches a kept key" { verify.breaks("kept key", sets(60, .Kept), .{}).assert_caught() }
+
+/// Slices, repeats and appends of a list against the same steps on a `Vec`, one index at a time.
+priv fn list_walk(mut t: std.Tape, shift: i64) -> bool fails { python.Error } {
+    let vm = python.world_tests.machine(262_144)
+    let l = new_list(mut vm, python.NO_VALS)?.as_ref()
+    let model: Vec<i64> = []
+    for step in 0..t.uint_span(1, 30) {
+        list_append(mut vm, l, python.int(step.to_i64()))?
+        model.push(step.to_i64())
+    }
+    let bound = fn_bound(mut t)
+    let stop = fn_bound(mut t)
+    let step = t.int_span(-4, 4)
+    if step == 0 { step = 1 }
+    let n = model.len().to_i64()
+    let r = python.seq.adjust_indices(bound, stop, step, model.len())
+    // The indices one at a time, from the definition of a slice in the Python reference.
+    let first = clip(bound, if step > 0 { 0 } else { n - 1 }, n, step)
+    let end = clip(stop, if step > 0 { n } else { -1 }, n, step) + shift
+    let i = first
+    let count: u64 = 0
+    while (step > 0 && i < end) || (step < 0 && i > end) {
+        if r.start + count.to_i64() * r.step != i { return false }
+        count += 1
+        i += step
+    }
+    count == r.len && list_items(vm, l).n.to_u64() == model.len()
+}
+
+priv fn fn_bound(mut t: std.Tape) -> Option<i64> { if t.pick(4) == 0 { .None } else { .Some(t.int_span(-40, 40)) } }
+
+priv fn clip(b: Option<i64>, missing: i64, n: i64, step: i64) -> i64 {
+    let .Some(x) = b else { return missing }
+    let at = if x < 0 { x + n } else { x }
+    if step > 0 { std.num.min(std.num.max(at, 0), n) } else { std.num.min(std.num.max(at, -1), n - 1) }
+}
+
+test "a slice takes the indices its definition lists" {
+    verify.property(seed: 23, trials: 1500) { mut t => python.world_tests.passes(try list_walk(mut t, 0)) }
+}
+
+test "a slice one too long is caught" {
+    let proof = verify.check(.{ name: "slice", seed: 23, trials: 60, shrink_replays: 60 }) { mut t =>
+        python.world_tests.passes(try list_walk(mut t, 1))
+    }
+    verify.breaks("long slice", proof, .{}).assert_caught()
+}

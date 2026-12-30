@@ -1,0 +1,141 @@
+// Ports src/python/num_fast.zig at 540b43a6, with `quickBinary` and `quickCompare` of
+// src/python/ops.zig.
+//
+// The hot loop's arithmetic on small ints, floats and bools, which allocates nothing. Each function
+// returns none where the slow path must decide, such as a result past the small range, a zero
+// divisor or a heap operand, and its result equals the slow path's for every case it answers. The
+// slow path charges the fuel that the loop charges, so a case answered here spends the same.
+namespace python.num_fast
+
+/// Whether both values are small ints, with one branch.
+@inline(always)
+pub fn both_small(a: python.Value, b: python.Value) -> bool {
+    let tag = python.int(0).bits
+    ((a.bits ^ tag) | (b.bits ^ tag)) >> 44 == 0
+}
+
+/// The integer of a value whose tag a caller checked.
+@inline(always)
+pub fn small_bits(v: python.Value) -> i64 { (v.bits << 20).to_i64() >> 20 }
+
+/// A binary operator on a float with an int or a bool, which a float holds exactly, and for an int with a
+/// bool. Two bools take the slow path, where a bitwise operator returns a bool.
+@inline(never)
+pub fn mixed_binary(op: python.code.BinOp, a: python.Value, b: python.Value) -> Option<python.Value> {
+    if a.is_float() || b.is_float() { return float_binary(op, to_float(a)?, to_float(b)?) }
+    if (a.is_bool() && b.is_bool()) || op == .Floordiv || op == .Mod { return .None }
+    int_binary(op, to_int(a)?, to_int(b)?)
+}
+
+/// A small int or a bool as an `i64`, which arithmetic treats alike.
+@inline(always)
+priv fn to_int(v: python.Value) -> Option<i64> {
+    if v.is_small() { return .Some(v.as_small()) }
+    if v == python.TRUE { return .Some(1) }
+    if v == python.FALSE { return .Some(0) }
+    .None
+}
+
+@inline(always)
+priv fn to_float(v: python.Value) -> Option<f64> {
+    if v.is_float() { return .Some(v.as_float()) }
+    .Some(to_int(v)?.to_f64())
+}
+
+/// `int` arithmetic whose result is a small int, or the float of a true division.
+@inline(always)
+pub fn int_binary(op: python.code.BinOp, x: i64, y: i64) -> Option<python.Value> {
+    match op {
+        .Add => python.small(x + y),
+        .Sub => python.small(x - y),
+        .Mul => {
+            let .Ok(product) = try x.checked_mul(y) else { return .None }
+            python.small(product)
+        },
+        .Floordiv => if y == 0 { .None } else { python.small(python.div_floor(x, y)) },
+        .Mod => if y == 0 { .None } else { python.small(python.mod_floor(x, y)) },
+        .And => python.small(x & y),
+        .Or => python.small(x | y),
+        .Xor => python.small(x ^ y),
+        .Rshift => if y < 0 { .None } else { python.small(x >> std.num.min(y, 63)) },
+        .Truediv => if y == 0 { .None } else { .Some(python.float(x.to_f64() / y.to_f64())) },
+        .Lshift | .Pow | .Matmul => .None,
+    }
+}
+
+/// `float` arithmetic. The slow path raises for a zero divisor and computes `**`.
+@inline(always)
+pub fn float_binary(op: python.code.BinOp, x: f64, y: f64) -> Option<python.Value> {
+    match op {
+        .Add => .Some(python.float(x + y)),
+        .Sub => .Some(python.float(x - y)),
+        .Mul => .Some(python.float(x * y)),
+        .Truediv => if y == 0.0 { .None } else { .Some(python.float(x / y)) },
+        .Floordiv => if y == 0.0 { .None } else { .Some(python.float(python.num.float_floor_div(x, y))) },
+        .Mod => if y == 0.0 { .None } else { .Some(python.float(python.num.float_mod(x, y))) },
+        _ => .None,
+    }
+}
+
+/// Whether a comparison of two numbers holds.
+@inline(always)
+pub fn compare(op: python.code.CmpOp, a: python.Value, b: python.Value) -> Option<bool> {
+    if both_small(a, b) {
+        // The payloads in the high bits compare as the integers do.
+        let x = (a.bits << 20).to_i64()
+        let y = (b.bits << 20).to_i64()
+        return .Some(match op {
+            .Lt => x < y,
+            .Le => x <= y,
+            .Eq => x == y,
+            .Ne => x != y,
+            .Gt => x > y,
+            .Ge => x >= y,
+        })
+    }
+    if a.is_float() && b.is_float() { return .Some(compare_floats(op, a.as_float(), b.as_float())) }
+    mixed_compare(op, a, b)
+}
+
+@inline(never)
+priv fn mixed_compare(op: python.code.CmpOp, a: python.Value, b: python.Value) -> Option<bool> {
+    .Some(compare_floats(op, to_float(a)?, to_float(b)?))
+}
+
+@inline(always)
+priv fn compare_floats(op: python.code.CmpOp, x: f64, y: f64) -> bool {
+    match op {
+        .Lt => x < y,
+        .Le => x <= y,
+        .Eq => x == y,
+        .Ne => x != y,
+        .Gt => x > y,
+        .Ge => x >= y,
+    }
+}
+
+/// The result of a unary operator on a small int or a float, and of `not` on any value whose truth
+/// needs no lookup.
+@inline
+pub fn unary(op: python.code.UnaryOp, v: python.Value) -> Option<python.Value> {
+    if op == .Not { return .Some(python.boolean(!truth(v)?)) }
+    if v.is_small() {
+        return match op {
+            .Neg => python.small(-v.as_small()),
+            .Invert => python.small(~v.as_small()),
+            _ => .Some(v),
+        }
+    }
+    if !v.is_float() || op == .Invert { return .None }
+    if op == .Neg { .Some(python.float(-v.as_float())) } else { .Some(v) }
+}
+
+/// The truth of a value that needs no lookup: a bool, None, a small int or a float.
+@inline(always)
+pub fn truth(v: python.Value) -> Option<bool> {
+    if v == python.TRUE { return .Some(true) }
+    if v == python.FALSE || v == python.NONE { return .Some(false) }
+    if v.is_small() { return .Some(v.as_small() != 0) }
+    if v.is_float() { return .Some(v.as_float() != 0.0) }
+    .None
+}

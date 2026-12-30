@@ -19,6 +19,7 @@ const ast = @import("ast.zig");
 const natives = @import("natives.zig");
 const parser = @import("parser.zig");
 const nat_ucd = @import("nat_ucd.zig");
+const unlzma = @import("unlzma.zig");
 const capi = @import("capi/capi.zig");
 
 const Allocator = std.mem.Allocator;
@@ -332,12 +333,28 @@ fn halted(vm: *Vm, name: []const u8) Err {
 /// The import's result when every module it needs is loaded, or the first missing name.
 const Resolution = union(enum) { value: Value, missing: []const u8 };
 
+/// Whether `globals` belong to a module of this library, by their `__name__`. A guest can
+/// forge the name, and then reaches what `gc._native` already gives it.
+fn ofLibrary(vm: *Vm, globals: u32) Err!bool {
+    const v = try coll.dictGet(vm, globals, vm.name(.__name__)) orelse return false;
+    if (!text.isStr(vm, v)) return false;
+    const name = text.slice(vm, v);
+    for (library_names) |n| if (std.mem.eql(u8, n, name)) return true;
+    // The C API's helpers, and the part of `urllib.request` that this library adds.
+    return std.mem.eql(u8, name, "_capi") or std.mem.eql(u8, name, "urllib.request");
+}
+
 fn resolve(vm: *Vm, globals: u32, name_v: Value, fromlist: Value, level_v: Value, buf: []u8) Err!Resolution {
     if (!text.isStr(vm, name_v)) return vm.typeError("module name must be str, not {s}", .{object.typeName(vm, name_v)});
     const level: i64 = if (level_v.isSmall()) level_v.asSmall() else 0;
     if (level < 0) return vm.raiseMsg(.ValueError, "level must be >= 0");
     const name = text.slice(vm, name_v);
     const abs = try absolute(vm, globals, name, level, buf);
+    // Only a library module imports `_native`. For a guest the name is free, so its own
+    // `_native.py` loads as any other module.
+    if (std.mem.eql(u8, abs, "_native") and try ofLibrary(vm, globals)) {
+        return .{ .value = vm.roots.native };
+    }
     // Each prefix of the dotted name must be loaded, parents first.
     var end: usize = 0;
     while (end < abs.len) {
@@ -662,20 +679,16 @@ fn unpack(vm: *Vm, p: Packed) Err![]const u8 {
     try vm.charge(p.size / 64 + 1);
     const out = vm.gpa.alloc(u8, p.size + p.extra.len) catch return vm.raiseMsg(.MemoryError, "");
     errdefer vm.gpa.free(out);
-    var in: std.Io.Reader = .fixed(p.data);
-    var w: std.Io.Writer = .fixed(out);
-    const params: std.compress.lzma.Decode.Params = .{
-        .properties = .{ .lc = 3, .lp = 0, .pb = 0 },
-        .dict_size = @max(p.size, 4096),
-        .unpacked_size = p.size,
-    };
-    const limit = std.math.maxInt(usize);
-    var d = std.compress.lzma.Decompress.initParams(&in, vm.gpa, &.{}, params, limit) catch
-        return vm.raiseMsg(.MemoryError, "");
+    var source: std.ArrayList(u8) = .initBuffer(out[0..p.size]);
+    var d = unlzma.Decoder.init(vm.gpa, &source, .{
+        .props = .{ .lc = 3, .lp = 0, .pb = 0 },
+        .dict_size = std.math.maxInt(u32),
+        .cap = p.size,
+    }) catch return vm.raiseMsg(.MemoryError, "");
     defer d.deinit();
-    d.reader.streamExact(&w, p.size) catch
-        return vm.raiseMsg(.ImportError, "corrupt packed module");
-    assert(w.end == p.size);
+    _ = d.lzma1(p.data, p.size) catch return vm.raiseMsg(.ImportError, "corrupt packed module");
+    assert(source.items.len == p.size);
+    assert(source.items.ptr == out.ptr);
     @memcpy(out[p.size..], p.extra);
     return out;
 }

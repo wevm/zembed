@@ -1,4 +1,4 @@
-// Ports src/sdk/github.zig at 0d603e44: a read-only backend that serves one GitHub repository at
+// Ports src/sdk/github.zig at 3f7b3592: a read-only backend that serves one GitHub repository at
 // a pinned commit. github_git.blood holds its `.git` directory.
 //
 // The first call resolves `ref` to a commit with one request and loads every path and size with
@@ -9,11 +9,10 @@
 // and one that waits on its host fails with `Pending`, so the volume call retries once the answer
 // lands.
 //
-// Differences from Zig, each for a reply GitHub never sends. A file list adds its entries only
-// once the whole reply reads well, where Zig keeps the entries before the bad one unsorted, which
-// hides files from every later call. A page of commits with a wrong count, and a signed payload
-// that is no commit, fail with `Storage` where Zig stops at an assertion. Entries of one path keep
-// the reply's order.
+// GitHub's replies are outside bytes. One that is no commit, page or tree fails with `Storage`
+// and leaves nothing behind, so a retry starts clean.
+//
+// Difference from Zig: entries of one path keep the reply's order.
 namespace sdk.github
 
 /// Performs one HTTP GET for the backend.

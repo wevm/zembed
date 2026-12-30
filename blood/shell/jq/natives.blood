@@ -122,11 +122,13 @@ priv fn Heap.divide(mut h: Heap, op: Tag, x: Value, y: Value) -> Value fails { S
 /// The whole part of a number, within the range of 64 bits.
 fn to_int(f: f64) -> i64 { if f.is_nan() { 0 } else { f.trunc().max(-9.2e18).min(9.2e18).to_i64() } }
 
-/// Whether a key is the `{"start": ..., "end": ...}` of a slice, and its bounds.
-priv fn Heap.slice_of(h: Heap, key: Value) -> Option<(Value, Value)> {
-    let .Object(s) = key else { return .None }
-    if s.n != 2 || h.text(h.pairs[s.at].key) != b"start" { return .None }
-    .Some((h.pairs[s.at].value, h.pairs[s.at + 1].value))
+/// The `start` and `end` of an object that names a slice, as a path holds one. Each is a number or
+/// null.
+priv fn Heap.slice_of(mut h: Heap, object: Span) -> (Value, Value) fails { Stop } {
+    let from = h.get(object, "start")
+    let to = h.get(object, "end")
+    if from is .Some(a) && to is .Some(b) && (a is .Null | .Number { .. }) && (b is .Null | .Number { .. }) { return (a, b) }
+    fail h.raise(["Array/string slice indices must be integers"])
 }
 
 /// The value that `.[key]` returns for a string, a number, a slice, or an array to search for.
@@ -138,11 +140,11 @@ fn Heap.index(mut h: Heap, target: Value, key: Value) -> Value fails { Stop } {
             if k < 0 { k += s.n.to_i64() }
             return if k < 0 || k >= s.n.to_i64() { .Null } else { h.list(s)[k.to_u64()] }
         }
-        (.Null, .Text(_) | .Number { .. } | .Null) => return .Null
+        (.Null, .Text(_) | .Number { .. } | .Null | .Object(_)) => return .Null
+        (.Array(_) | .Text(_), .Object(part)) => { let (from, to) = h.slice_of(part)?; return h.slice(target, from, to)? }
         (.Array(s), .Array(part)) => return h.places(s, part)?
         _ => {}
     }
-    if h.slice_of(key) is .Some((from, to)) { return h.slice(target, from, to)? }
     if key is .Text(k) { fail h.raise(["Cannot index ", type_name(target), " with \"", h.text(k).to_vec(), "\""]) }
     fail h.raise(["Cannot index ", type_name(target), " with ", type_name(key)])
 }
@@ -176,11 +178,7 @@ priv fn bounds(n: u64, from: Value, to: Value) -> (u64, u64) {
 }
 
 priv fn Heap.slice(mut h: Heap, target: Value, from: Value, to: Value) -> Value fails { Stop } {
-    if !(from is .Null | .Number { .. }) || !(to is .Null | .Number { .. }) {
-        fail h.raise(["Start and end indices of an array slice must be numbers"])
-    }
     match target {
-        .Null => .Null
         .Array(s) => { let (lo, hi) = bounds(s.n.to_u64(), from, to); .Array(s.part(lo, hi)) }
         .Text(s) => {
             let text = h.text(s)
@@ -242,9 +240,9 @@ priv fn Heap.set(mut h: Heap, container: Value, key: Value, v: Value) -> Value f
             h.values[from + i.to_u64()] = v
             .Array(Span { at: old.at, n: (h.values.len() - from).to_u32() })
         }
-        .Object(_) if container is .Array(_) | .Null => {
+        .Object(part) if container is .Array(_) | .Null => {
             let s = if container is .Array(s) { s } else { Span {} }
-            let (from, to) = h.slice_of(key) ?? (.Null, .Null)
+            let (from, to) = h.slice_of(part)?
             let (lo, hi) = bounds(s.n.to_u64(), from, to)
             let .Array(new) = v else { fail h.raise(["A slice of an array can only be assigned another array"]) }
             .Array(h.splice(s, lo, hi, new)?)
@@ -287,8 +285,8 @@ priv fn Heap.delete_path(mut h: Heap, v: Value, path: Span) -> Value fails { Sto
             Value.Object(h.put_pairs(out)?)
         }
         .Array(s) => match key {
-            .Object(_) => {
-                let (from, to) = h.slice_of(key) ?? (.Null, .Null)
+            .Object(part) => {
+                let (from, to) = h.slice_of(part)?
                 let (lo, hi) = bounds(s.n.to_u64(), from, to)
                 .Array(h.splice(s, lo, hi, Span {})?)
             }

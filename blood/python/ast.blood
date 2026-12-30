@@ -1,0 +1,629 @@
+// Ports src/python/ast.zig at 540b43a6.
+//
+// The syntax tree the parser builds and the compiler reads. Nodes live in the compiler's
+// scratch arena for one source and never reach the heap.
+namespace python.ast
+
+/// The deepest expression nesting the parser, the symbol table and the compiler walk. Each
+/// walks a node's children by recursion, so the bound keeps them within the host's stack.
+pub const MAX_NEST: u32 = 1000
+/// The parser's message past `max_nest`, which raises MemoryError as CPython's parser does.
+pub const TOO_COMPLEX: [u8; 60] = b"Parser stack overflowed - Python source too complex to parse"
+/// The symbol table's and the compiler's message past `max_nest`, which raises RecursionError.
+pub const TOO_DEEP: [u8; 51] = b"maximum recursion depth exceeded during compilation"
+/// The rest of a node's source position after its `line`: CPython's `col_offset`,
+/// `end_lineno` and `end_col_offset`, with columns as UTF-8 byte offsets within their line.
+/// Nodes the compiler builds keep zeros, which no source position has as an end line.
+@derive(Copy)
+pub struct Span {
+    col: u32 = 0
+    end_line: u32 = 0
+    end_col: u32 = 0
+}
+
+@derive(Copy, Eq, Show, std.EnumTag)
+@repr(u8)
+pub enum BinOp {
+    Add
+    Sub
+    Mul
+    Matmul
+    Div
+    Floordiv
+    Mod
+    Pow
+    Lshift
+    Rshift
+    Bitor
+    Bitxor
+    Bitand
+}
+
+const BIN_OP_ALL: [BinOp; 13] = [
+    .Add, .Sub, .Mul, .Matmul, .Div, .Floordiv, .Mod, .Pow, .Lshift, .Rshift, .Bitor, .Bitxor, .Bitand,
+]
+
+/// The BinOp whose tag is `i`.
+pub fn bin_op_at(i: u32) -> BinOp { BIN_OP_ALL[i] }
+
+@derive(Copy, Eq, Show, std.EnumTag)
+@repr(u8)
+pub enum UnaryOp {
+    Neg
+    Pos
+    Invert
+    Not
+}
+
+const UNARY_OP_ALL: [UnaryOp; 4] = [.Neg, .Pos, .Invert, .Not]
+
+/// The UnaryOp whose tag is `i`.
+pub fn unary_op_at(i: u32) -> UnaryOp { UNARY_OP_ALL[i] }
+
+@derive(Copy, Eq, Show, std.EnumTag)
+@repr(u8)
+pub enum CmpOp {
+    Lt
+    Le
+    Gt
+    Ge
+    Eq
+    Ne
+    Is
+    IsNot
+    In
+    NotIn
+}
+
+const CMP_OP_ALL: [CmpOp; 10] = [.Lt, .Le, .Gt, .Ge, .Eq, .Ne, .Is, .IsNot, .In, .NotIn]
+
+/// The CmpOp whose tag is `i`.
+pub fn cmp_op_at(i: u32) -> CmpOp { CMP_OP_ALL[i] }
+
+@derive(Copy)
+pub enum Constant {
+    None
+    True
+    False
+    Ellipsis
+    /// The literal's digits, with its base prefix and underscores.
+    Int(python.Text)
+    Float(f64)
+    Imag(f64)
+    Str(python.Text)
+    Bytes(python.Text)
+}
+
+/// The payload of `Str`, for a value known to be one.
+pub fn Constant.as_str(x: Constant) -> python.Text {
+    let .Str(v) = x else { assert false
+        return python.Text { at: 0, n: 0 } }
+    v
+}
+
+@derive(Copy)
+pub struct Comprehension {
+    target: u32
+    iter: u32
+    ifs: python.List<u32>
+    is_async: bool
+}
+
+@derive(Copy)
+pub struct Keyword {
+    /// Null for `**mapping`.
+    name: Option<python.Text>
+    value: u32
+    line: u32 = 0
+    span: Span = Span {}
+}
+
+@derive(Copy)
+pub struct Arg {
+    name: python.Text
+    annotation: Option<u32> = .None
+    line: u32 = 0
+    span: Span = Span {}
+}
+
+@derive(Copy)
+pub struct Arguments {
+    posonly: python.List<Arg> = python.List { at: 0, n: 0 }
+    args: python.List<Arg> = python.List { at: 0, n: 0 }
+    vararg: Option<Arg> = .None
+    kwonly: python.List<Arg> = python.List { at: 0, n: 0 }
+    /// One per keyword-only parameter, null where it has no default.
+    kw_defaults: python.List<Option<u32>> = python.List { at: 0, n: 0 }
+    kwarg: Option<Arg> = .None
+    /// Defaults of the last positional parameters.
+    defaults: python.List<u32> = python.List { at: 0, n: 0 }
+}
+
+@derive(Copy)
+pub enum FString {
+    Literal(FStringLiteral)
+    Field(FStringField)
+}
+
+/// Decoded text, with the position CPython gives the constant that holds it.
+@derive(Copy)
+pub struct FStringLiteral {
+    text: python.Text
+    line: u32 = 0
+    span: Span = Span {}
+}
+
+/// `source` is the expression's text, which a t-string's interpolation keeps. The
+/// position runs from the field's `{` through its `}`. The text of a `{x=}` field is in
+/// the literal before it.
+@derive(Copy)
+pub struct FStringField {
+    value: u32
+    conversion: u8
+    spec: Option<u32>
+    source: python.Text = python.Text { at: 0, n: 0 }
+    line: u32 = 0
+    span: Span = Span {}
+}
+
+@derive(Copy)
+pub struct ExprBinop {
+    op: BinOp
+    left: u32
+    right: u32
+}
+
+@derive(Copy)
+pub struct ExprUnary {
+    op: UnaryOp
+    operand: u32
+}
+
+@derive(Copy)
+pub struct ExprBoolop {
+    is_and: bool
+    values: python.List<u32>
+}
+
+@derive(Copy)
+pub struct ExprCompare {
+    left: u32
+    ops: python.List<CmpOp>
+    rights: python.List<u32>
+}
+
+@derive(Copy)
+pub struct ExprCall {
+    func: u32
+    args: python.List<u32>
+    keywords: python.List<Keyword>
+}
+
+@derive(Copy)
+pub struct ExprAttribute {
+    value: u32
+    name: python.Text
+}
+
+@derive(Copy)
+pub struct ExprSubscript {
+    value: u32
+    index: u32
+}
+
+@derive(Copy)
+pub struct ExprSlice {
+    lower: Option<u32>
+    upper: Option<u32>
+    step: Option<u32>
+}
+
+@derive(Copy)
+pub struct ExprDict {
+    keys: python.List<Option<u32>>
+    values: python.List<u32>
+}
+
+@derive(Copy)
+pub struct ExprDictComp {
+    key: u32
+    value: u32
+    generators: python.List<Comprehension>
+}
+
+@derive(Copy)
+pub struct ExprLambda {
+    args: u32
+    body: u32
+    evaluator: bool = false
+}
+
+@derive(Copy)
+pub struct ExprIfExp {
+    cond: u32
+    body: u32
+    else_body: u32
+}
+
+@derive(Copy)
+pub struct ExprNamed {
+    target: python.Text
+    value: u32
+}
+
+@derive(Copy)
+pub enum ExprKind {
+    Name(python.Text)
+    Constant(Constant)
+    Joined(python.List<FString>)
+    /// A t-string (PEP 750), which the compiler lowers to a call of `__template__`.
+    Template(python.List<FString>)
+    Binop(ExprBinop)
+    Unary(ExprUnary)
+    Boolop(ExprBoolop)
+    Compare(ExprCompare)
+    Call(ExprCall)
+    Attribute(ExprAttribute)
+    Subscript(ExprSubscript)
+    Slice(ExprSlice)
+    Starred(u32)
+    List(python.List<u32>)
+    Tuple(python.List<u32>)
+    Set(python.List<u32>)
+    /// A null key marks `**mapping`.
+    Dict(ExprDict)
+    ListComp(ExprComp)
+    SetComp(ExprComp)
+    Generator(ExprComp)
+    DictComp(ExprDictComp)
+    /// An `evaluator` is a lazy bound, constraint or default of a type parameter.
+    Lambda(ExprLambda)
+    IfExp(ExprIfExp)
+    Named(ExprNamed)
+    Yield(Option<u32>)
+    YieldFrom(u32)
+    Await(u32)
+}
+
+/// The payload of `Name`, for a value known to be one.
+pub fn ExprKind.as_name(x: ExprKind) -> python.Text {
+    let .Name(v) = x else { assert false
+        return python.Text { at: 0, n: 0 } }
+    v
+}
+
+/// The payload of `Constant`, for a value known to be one.
+pub fn ExprKind.as_constant(x: ExprKind) -> Constant {
+    let .Constant(v) = x else { assert false
+        return Constant.None }
+    v
+}
+
+/// The payload of `Binop`, for a value known to be one.
+pub fn ExprKind.as_binop(x: ExprKind) -> ExprBinop {
+    let .Binop(v) = x else { assert false
+        return ExprBinop { op: BinOp.Add, left: 0, right: 0 } }
+    v
+}
+
+/// The payload of `Unary`, for a value known to be one.
+pub fn ExprKind.as_unary(x: ExprKind) -> ExprUnary {
+    let .Unary(v) = x else { assert false
+        return ExprUnary { op: UnaryOp.Neg, operand: 0 } }
+    v
+}
+
+/// The payload of `Attribute`, for a value known to be one.
+pub fn ExprKind.as_attribute(x: ExprKind) -> ExprAttribute {
+    let .Attribute(v) = x else { assert false
+        return ExprAttribute { value: 0, name: python.Text { at: 0, n: 0 } } }
+    v
+}
+
+/// The payload of `Subscript`, for a value known to be one.
+pub fn ExprKind.as_subscript(x: ExprKind) -> ExprSubscript {
+    let .Subscript(v) = x else { assert false
+        return ExprSubscript { value: 0, index: 0 } }
+    v
+}
+
+/// The payload of `Starred`, for a value known to be one.
+pub fn ExprKind.as_starred(x: ExprKind) -> u32 {
+    let .Starred(v) = x else { assert false
+        return 0 }
+    v
+}
+
+@derive(Copy)
+pub struct Expr {
+    line: u32
+    span: Span = Span {}
+    /// The source wrapped the expression in parentheses, which makes an annotated target
+    /// not simple. A node that starts with it starts at the outermost `(`.
+    parens: bool = false
+    paren_line: u32 = 0
+    paren_col: u32 = 0
+    /// A string constant whose first literal has a `u` prefix, CPython's `kind='u'`.
+    u_kind: bool = false
+    kind: ExprKind
+}
+
+@derive(Copy)
+pub struct ExprComp {
+    elt: u32
+    generators: python.List<Comprehension>
+}
+
+@derive(Copy)
+pub struct Alias {
+    name: python.Text
+    asname: Option<python.Text>
+    line: u32 = 0
+    span: Span = Span {}
+}
+
+@derive(Copy)
+pub struct WithItem {
+    context: u32
+    vars: Option<u32>
+}
+
+@derive(Copy)
+pub struct Handler {
+    type_: Option<u32>
+    name: Option<python.Text>
+    body: python.List<u32>
+    line: u32
+    span: Span = Span {}
+}
+
+/// One parameter of a type parameter list (PEP 695).
+@derive(Copy)
+pub struct TypeParam {
+    name: python.Text
+    kind: TypeParamKind
+    /// A bound, or a tuple of constraints, for a type variable.
+    bound: Option<u32> = .None
+    default: Option<u32> = .None
+    line: u32
+    span: Span = Span {}
+}
+
+@derive(Copy, Eq, Show, std.EnumTag)
+@repr(u8)
+pub enum TypeParamKind {
+    Typevar
+    Typevartuple
+    Paramspec
+}
+
+@derive(Copy)
+pub struct PatternMapping {
+    keys: python.List<u32>
+    patterns: python.List<u32>
+    rest: Option<python.Text>
+}
+
+@derive(Copy)
+pub struct PatternClass {
+    cls: u32
+    patterns: python.List<u32>
+    names: python.List<python.Text>
+    kw_patterns: python.List<u32>
+}
+
+@derive(Copy)
+pub struct PatternAs {
+    pattern: Option<u32>
+    name: Option<python.Text>
+}
+
+@derive(Copy)
+pub enum PatternKind {
+    Value(u32)
+    Singleton(Constant)
+    Capture(Option<python.Text>)
+    Sequence(python.List<u32>)
+    /// A star capture in a sequence, null for `*_`.
+    Star(Option<python.Text>)
+    Mapping(PatternMapping)
+    Class(PatternClass)
+    As(PatternAs)
+    Alternatives(python.List<u32>)
+}
+
+/// The payload of `Star`, for a value known to be one.
+pub fn PatternKind.as_star(x: PatternKind) -> Option<python.Text> {
+    let .Star(v) = x else { assert false
+        return .None }
+    v
+}
+
+@derive(Copy)
+pub struct Pattern {
+    line: u32
+    span: Span = Span {}
+    kind: PatternKind
+}
+
+@derive(Copy)
+pub struct Case {
+    pattern: u32
+    guard: Option<u32>
+    body: python.List<u32>
+}
+
+@derive(Copy)
+pub struct StmtAssign {
+    targets: python.List<u32>
+    value: u32
+}
+
+@derive(Copy)
+pub struct StmtAugAssign {
+    target: u32
+    op: BinOp
+    value: u32
+}
+
+@derive(Copy)
+pub struct StmtAnnAssign {
+    target: u32
+    annotation: u32
+    value: Option<u32>
+    simple: bool
+}
+
+@derive(Copy)
+pub struct StmtClass {
+    name: python.Text
+    bases: python.List<u32>
+    keywords: python.List<Keyword>
+    body: python.List<u32>
+    decorators: python.List<u32>
+    /// Kept only by a tree for `ast`. The parser lowers a list for the compiler.
+    type_params: python.List<TypeParam> = python.List { at: 0, n: 0 }
+}
+
+@derive(Copy)
+pub struct StmtTypeAlias {
+    name: u32
+    params: python.List<TypeParam>
+    value: u32
+}
+
+@derive(Copy)
+pub struct StmtIf {
+    cond: u32
+    body: python.List<u32>
+    else_body: python.List<u32>
+}
+
+@derive(Copy)
+pub struct StmtWhile {
+    cond: u32
+    body: python.List<u32>
+    else_body: python.List<u32>
+}
+
+@derive(Copy)
+pub struct StmtFor {
+    target: u32
+    iter: u32
+    body: python.List<u32>
+    else_body: python.List<u32>
+    is_async: bool
+}
+
+@derive(Copy)
+pub struct StmtWith {
+    items: python.List<WithItem>
+    body: python.List<u32>
+    is_async: bool
+}
+
+@derive(Copy)
+pub struct StmtRaise {
+    exc: Option<u32>
+    cause: Option<u32>
+}
+
+@derive(Copy)
+pub struct StmtTry {
+    body: python.List<u32>
+    handlers: python.List<Handler>
+    else_body: python.List<u32>
+    final: python.List<u32>
+    star: bool
+}
+
+@derive(Copy)
+pub struct StmtAssert {
+    cond: u32
+    msg: Option<u32>
+}
+
+@derive(Copy)
+pub struct StmtImportFrom {
+    module: Option<python.Text>
+    names: python.List<Alias>
+    level: u32
+}
+
+@derive(Copy)
+pub struct StmtMatch {
+    subject: u32
+    cases: python.List<Case>
+}
+
+@derive(Copy)
+pub enum StmtKind {
+    Expr(u32)
+    Assign(StmtAssign)
+    AugAssign(StmtAugAssign)
+    AnnAssign(StmtAnnAssign)
+    Function(StmtFunction)
+    Class(StmtClass)
+    /// `type X = value`, which binds the name to None, as the lowering does today.
+    TypeAlias(StmtTypeAlias)
+    Return(Option<u32>)
+    Delete(python.List<u32>)
+    Pass
+    Break
+    Continue
+    If(StmtIf)
+    While(StmtWhile)
+    For(StmtFor)
+    With(StmtWith)
+    Raise(StmtRaise)
+    Try(StmtTry)
+    Assert(StmtAssert)
+    Import(python.List<Alias>)
+    ImportFrom(StmtImportFrom)
+    Global(python.List<python.Text>)
+    Nonlocal(python.List<python.Text>)
+    Match(StmtMatch)
+}
+
+/// The payload of `Expr`, for a value known to be one.
+pub fn StmtKind.as_expr(x: StmtKind) -> u32 {
+    let .Expr(v) = x else { assert false
+        return 0 }
+    v
+}
+
+/// The payload of `AnnAssign`, for a value known to be one.
+pub fn StmtKind.as_ann_assign(x: StmtKind) -> StmtAnnAssign {
+    let .AnnAssign(v) = x else { assert false
+        return StmtAnnAssign { target: 0, annotation: 0, value: .None, simple: false } }
+    v
+}
+
+@derive(Copy)
+pub struct Stmt {
+    line: u32
+    span: Span = Span {}
+    /// A `lazy import` or `lazy from` statement (PEP 810).
+    lazy: bool = false
+    kind: StmtKind
+}
+
+@derive(Copy)
+pub struct StmtFunction {
+    name: python.Text
+    args: u32
+    body: python.List<u32>
+    decorators: python.List<u32>
+    returns: Option<u32>
+    is_async: bool
+    /// Kept only by a tree for `ast`. The parser lowers a list for the compiler.
+    type_params: python.List<TypeParam> = python.List { at: 0, n: 0 }
+    /// The lowered value function of a `type` statement, an annotation scope.
+    evaluator: bool = false
+}
+
+@derive(Copy)
+pub struct Module {
+    body: python.List<u32>
+}
+

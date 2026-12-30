@@ -24,9 +24,18 @@ fn kindOf(vm: *const Vm, v: Value) ?heap_mod.Kind {
 
 // Bytes and bytearrays. A bytearray holds its length and a raw buffer with spare room.
 
+/// Whether `v` is bytes or a bytearray, or an instance of a subclass.
+pub fn isBytes(vm: *const Vm, v: Value) bool {
+    const inner = if (kindOf(vm, v) == .boxed) vm.heap.field(v.asRef(), 0).* else v;
+    const kind = kindOf(vm, inner) orelse return false;
+    assert(kind != .boxed);
+    return kind == .bytes or kind == .bytearray;
+}
+
 pub fn bytesOf(vm: *const Vm, v0: Value) []u8 {
     var v = v0;
     if (kindOf(vm, v) == .boxed) v = vm.heap.field(v.asRef(), 0).*;
+    if (!v.isRef()) return &.{};
     const off = v.asRef();
     return switch (vm.heap.kind(off)) {
         .bytes => vm.heap.data(off),
@@ -122,8 +131,9 @@ pub fn bytesRepeat(vm: *Vm, a: Value, count: i64) Err!Value {
     const is_array = kindOf(vm, a) == .bytearray;
     const out = if (is_array) try newBytearray(vm, vm.class(.bytearray), "") else try newBytesLen(vm, total);
     if (is_array) try bytearrayReserve(vm, out.asRef(), total);
-    var none: [0]u8 = .{};
-    const d: []u8 = if (is_array) (if (total == 0) &none else vm.heap.data(vm.heap.field(out.asRef(), 1).asRef())) else vm.heap.data(out.asRef());
+    // Nothing repeated `count` times is nothing, and an empty bytearray has no data cell.
+    if (total == 0) return out;
+    const d = vm.heap.data(if (is_array) vm.heap.field(out.asRef(), 1).asRef() else out.asRef());
     const src = bytesOf(vm, a);
     var i: usize = 0;
     while (i < n) : (i += 1) @memcpy(d[i * unit .. (i + 1) * unit], src);

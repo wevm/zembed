@@ -143,6 +143,17 @@ priv fn Shell.stream_status(mut sh: Shell, name: [u8], args: [Vec<u8>]) -> u8 ne
     sh.stream_once(name, args, stdin, .None, entries)?
 }
 
+/// Whether stream command `name` takes `args`, with its files and the output of `base64` among them.
+fn Shell.stream_takes(mut sh: Shell, name: [u8], args: [Vec<u8>]) -> bool needs { Host } fails { Error } {
+    let list = args.to_vec()
+    if name == b"base64" && output_operand(list) is .Some(k) {
+        let _ = try list.remove(k)
+        let _ = try list.remove(k)
+    }
+    if input_files(name, list) is .Some(k) { list.truncate(k) }
+    name == b"expr" && sh.expr_match(list)? is .Some(_) || stream_accepts(name, list)
+}
+
 /// Where `base64 -o FILE` names its output.
 priv fn output_operand(args: [Vec<u8>]) -> Option<u64> {
     for i in 0..args.len() {

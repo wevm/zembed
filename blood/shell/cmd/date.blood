@@ -101,7 +101,7 @@ pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { shell.Host } fail
             now = shell.date.Instant.of(st.meta.mtime)
         } else if shell.date.all_digits(path) {
             // BSD reads digits that name no file as seconds since the epoch.
-            now = shell.date.Instant { t: shell.parse_i64(path) ?? 0, ns: 0 }
+            now = shell.date.Instant { t: shell.date.in_range(shell.parse_i64(path) ?? 0) ?? 0, ns: 0 }
         } else {
             sh.usage(["date: ", path, ": No such file or directory"])
             return 1
@@ -135,7 +135,7 @@ pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { shell.Host } fail
     }
     let out: Vec<u8> = []
     let fmt = match o.format { .Some(f) => f.clone(), .None => std.bytes.of_str(o.preset ?? shell.date.DEFAULT) }
-    shell.date.format(mut out, fmt, shell.date.Moment.of(z, now.t, now.ns))?
+    shell.date.format(mut out, fmt, shell.date.Moment.of(z, now.t, now.ns))
     out.push('\n')
     sh.write(1, out)?
     0

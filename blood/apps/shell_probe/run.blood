@@ -1,9 +1,14 @@
-// Runs the shell on each case of a file, for `shell-probe run FILE [quiet|slices|host] [ROUNDS]`. A case is
+// Runs the shell on each case of a file, for `shell-probe run FILE [quiet|slices|host|inspect] [ROUNDS]`. A case is
 // NUL-separated: the argument count, the arguments, the input, the file count, and then a path
 // and its contents for each file.
 namespace shell_probe
 
 const FUEL: u64 = 2_000_000_000
+
+/// What to do with each case: run it, run it without printing, answer the commands it leaves to its
+/// host, or inspect its script.
+@derive(Copy, Eq)
+enum How { Run, Quiet, Host, Inspect }
 
 struct Fields { all: [u8], at: u64 }
 
@@ -151,7 +156,40 @@ layer Answers: shell.Commands {
     fn run(call: shell.HostCall, mut volume: Vec<files.Volume>) -> shell.HostReply { answer(call) }
 }
 
-fn run_case(mut f: Fields, args: u64, n: u64, quiet: bool, host: bool, steps: Option<u64>, mut w: Vec<u8>) needs { shell.Host } fails { files.Error } {
+fn names(list: [[u8]]) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    for n in list { out.push(n.to_vec()) }
+    out
+}
+
+/// Prints the inspection of a case's script under options that depend on its number.
+fn inspect_case(mut w: Vec<u8>, argv: Vec<Vec<u8>>, mut v: files.Volume, n: u64) needs { shell.Host } {
+    let source = if argv.len() > 1 && argv[0][..] == b"-c" { argv[1].clone() } else { argv[0].clone() }
+    let i = shell.Invocation {
+        argv: argv.clone(), env: [entry("PATH", "/usr/bin:/bin"), entry("HOME", "/work/home"), entry("PWD", "/work/case"), entry("LANG", "C.UTF-8")], files: true
+        cwd: b"/work/case".to_vec(), read: b"/work".to_vec(), write: b"/work".to_vec(), fuel: FUEL, memory: 256 << 20
+    }
+    let kind = n % 6
+    let o = shell.InspectOptions { python: kind == 1 || kind == 2 }
+    if kind == 1 || kind == 5 {
+        o.registered = names(["deploy", "net.fetch", "hcat"])
+        o.hosts = names(["example.org", "x"])
+    }
+    if kind == 2 {
+        o.registered = names(["net.fetch"])
+        i.hidden = names(["grep", "python3", "curl", "wc", "echo"])
+    }
+    if kind == 3 { i.files = false }
+    if kind == 4 { i.write = b"/work/tmp".to_vec() }
+    if kind == 5 { i.env = [entry("PATH", "/work/case:bin:/usr/bin"), entry("CDPATH", "/work")] }
+    match try shell.inspect(i, mut v, source, o) {
+        .Ok(json) => w.push_bytes(json)
+        .Err(e) => w.push_str(if e is .OutOfMemory { "refused OutOfMemory" } else { "refused Limit" })
+    }
+    w.push('\n')
+}
+
+fn run_case(mut f: Fields, args: u64, n: u64, how: How, steps: Option<u64>, mut w: Vec<u8>) needs { shell.Host } fails { files.Error } {
     let argv: Vec<Vec<u8>> = []
     for _ in 0..args { argv.push(f.next().to_vec()) }
     let stdin = f.next().to_vec()
@@ -165,18 +203,26 @@ fn run_case(mut f: Fields, args: u64, n: u64, quiet: bool, host: bool, steps: Op
         let data = f.next()
         seed(mut v, path, data)?
     }
+    if how is .Inspect {
+        w.push_str("== ")
+        w.push_u64(n)
+        w.push('\n')
+        inspect_case(mut w, argv, mut v, n)
+        put_files(mut w, mut v, "/work/case")
+        return
+    }
     let p = shell.Process.new(shell.Config {
         argv, name: b"bash".to_vec(), stdin
         env: [entry("PATH", "/usr/bin:/bin"), entry("HOME", "/work/home"), entry("PWD", "/work/case"), entry("LANG", "C.UTF-8")]
         volume: .Some(v), cwd: b"/work/case".to_vec(), read: b"/work".to_vec(), write: b"/work".to_vec(), tmp: b"/work/tmp".to_vec()
-        fuel: FUEL, memory: 256 << 20, host
+        fuel: FUEL, memory: 256 << 20, host: how is .Host
     })
     while !p.advance(steps) {
         let reply: Option<shell.HostReply> = match p.asks() { .Some(call) => .Some(answer(call)), .None => .None }
         if reply is .Some(r) { p.answer(r) }
     }
     let r = p.result()
-    if quiet { return }
+    if how is .Quiet { return }
     w.push_str("== ")
     w.push_u64(n)
     w.push_str("\nstatus ")
@@ -197,7 +243,7 @@ fn run_case(mut f: Fields, args: u64, n: u64, quiet: bool, host: bool, steps: Op
     if std.mem.take(mut r.volume) is .Some(left) { put_files(mut w, mut left, "/work") }
 }
 
-fn run_cases(all: [u8], quiet: bool, host: bool, steps: Option<u64>, rounds: u64, mut w: Vec<u8>) needs { shell.Host } fails { files.Error } {
+fn run_cases(all: [u8], how: How, steps: Option<u64>, rounds: u64, mut w: Vec<u8>) needs { shell.Host } fails { files.Error } {
     let n: u64 = 0
     for _ in 0..rounds {
         let f = Fields { all, at: 0 }
@@ -205,8 +251,8 @@ fn run_cases(all: [u8], quiet: bool, host: bool, steps: Option<u64>, rounds: u64
         while f.at < all.len() {
             n += 1
             let args = f.count()
-            run_case(mut f, args, n, quiet, host, steps, mut w)?
+            run_case(mut f, args, n, how, steps, mut w)?
         }
     }
-    if quiet { w.push_u64(n); w.push_str(" cases\n") }
+    if how is .Quiet { w.push_u64(n); w.push_str(" cases\n") }
 }

@@ -1,0 +1,727 @@
+// Ports src/python/nat_lib.zig at 4e1e466a.
+//
+// Natives behind the library modules: the `math` functions on floats, the bit patterns of floats
+// that `struct`, `array` and `math.frexp` read and write, the host's files that `open` and `os`
+// reach, its clocks and entropy, and the collector's queue of finalizers. The math natives take
+// floats the module's Python code converted and raise as CPython's `math` does. A file native
+// takes an absolute path and returns an errno as a small int on failure, which the prelude raises
+// as the matching OSError.
+//
+// Difference from Zig: a path that is not absolute raises ValueError. It stops Zig's ReleaseSafe
+// build on an assertion.
+namespace python.nat_lib
+
+// Floats
+
+const INF: f64 = std.f64.INFINITY
+
+priv fn float_arg(mut vm: python.Vm, v: python.Value) -> f64 fails { python.Error } {
+    if !python.num.is_float(vm, v) { fail vm.type_error(b"must be real number, not object") }
+    python.num.float_of(vm, v)
+}
+
+/// The number of an operation, below `count`.
+priv fn op_arg(mut vm: python.Vm, v: python.Value, count: i64) -> u32 fails { python.Error } {
+    if !v.is_small() { fail vm.type_error(b"math operation must be a small integer") }
+    let i = v.as_small()
+    if i < 0 || i >= count { fail vm.raise_msg(.ValueError, b"unknown math operation") }
+    i.to_u32()
+}
+
+/// Whether `x` is an integer that `gamma` and `lgamma` have no value at.
+priv fn is_pole(x: f64) -> bool { x <= 0.0 && x == x.floor() }
+
+/// The function of one float with the number that `lib/math.py` gives it, or NaN outside its
+/// domain.
+priv fn unary(op: u32, x: f64) -> f64 {
+    let size = x.abs()
+    let inside = match op {
+        2 | 3 | 4 => !(x <= 0.0),
+        5 | 6 | 7 => size != INF,
+        8 | 9 => !(size > 1.0),
+        15 => !(x < 1.0),
+        16 => !(size >= 1.0),
+        17 => !is_pole(x),
+        18 => size == INF || !is_pole(x),
+        20 => !(x <= -1.0),
+        _ => true,
+    }
+    if !inside { return std.f64.NAN }
+    match op {
+        0 => x.sqrt(),
+        1 => libm.exp(x),
+        2 => js.natives.log(x),
+        3 => js.natives.log2(x),
+        4 => js.natives.log10(x),
+        5 => js.natives.sin(x),
+        6 => js.natives.cos(x),
+        7 => js.natives.tan(x),
+        8 => python.elementary.asin(x),
+        9 => python.elementary.acos(x),
+        10 => libm.atan(x),
+        11 => python.elementary.sinh(x),
+        12 => python.elementary.cosh(x),
+        13 => python.elementary.tanh(x),
+        14 => python.elementary.asinh(x),
+        15 => python.elementary.acosh(x),
+        16 => python.elementary.atanh(x),
+        17 => python.elementary.gamma(x),
+        // Both infinities have an infinite log gamma, as CPython's `m_lgamma` returns.
+        18 => if size == INF { INF } else { python.elementary.lgamma(x) },
+        19 => python.elementary.expm1(x),
+        20 => python.elementary.log1p(x),
+        21 => js.natives.cbrt(x),
+        22 => libm.exp2(x),
+        23 => python.elementary.erf(x),
+        _ => python.elementary.erfc(x),
+    }
+}
+
+/// `math1(op, x)`: a function of one float.
+priv fn math1(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"math1", 2, 2)?
+    let op = op_arg(mut vm, a.at(vm, 0), 25)?
+    let x = float_arg(mut vm, a.at(vm, 1))?
+    let r = unary(op, x)
+    checked(mut vm, r, x.is_nan(), x.is_finite() || x.is_nan())?
+}
+
+/// The result `r`, or CPython's error for a NaN that no operand was and for an infinity from
+/// operands that `may_overflow`.
+priv fn checked(
+    mut vm: python.Vm, r: f64, has_nan: bool, may_overflow: bool,
+) -> python.Value fails { python.Error } {
+    if r.is_nan() && !has_nan { fail vm.raise_msg(.ValueError, b"math domain error") }
+    if r.is_infinite() && may_overflow { fail vm.raise_msg(.OverflowError, b"math range error") }
+    python.float(r)
+}
+
+/// The function of two floats with the number that `lib/math.py` gives it, or NaN outside its
+/// domain.
+priv fn binary(op: u32, x: f64, y: f64) -> f64 {
+    match op {
+        0 => libm.atan2(x, y),
+        1 => {
+            // `0.0 ** -inf` is inf, as Python 3.11's `math.pow` returns.
+            if x == 0.0 && y < 0.0 && y.is_finite() { return std.f64.NAN }
+            if x < 0.0 && y != y.floor() && y.is_finite() { return std.f64.NAN }
+            libm.pow(x, y)
+        },
+        2 => {
+            if x.is_infinite() || y == 0.0 { return std.f64.NAN }
+            if y.is_infinite() && x.is_finite() { x } else { x % y }
+        },
+        3 => libm.hypot(x, y),
+        4 => x.copysign(y),
+        5 => {
+            if x.is_nan() { return x }
+            if y.is_nan() { return y }
+            if x.is_infinite() || y == 0.0 { return std.f64.NAN }
+            if y.is_infinite() { x } else { python.elementary.remainder(x, y) }
+        },
+        _ => python.elementary.next_after(x, y),
+    }
+}
+
+/// `math2(op, x, y)`: a function of two floats.
+priv fn math2(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"math2", 3, 3)?
+    let op = op_arg(mut vm, a.at(vm, 0), 7)?
+    let x = float_arg(mut vm, a.at(vm, 1))?
+    let y = float_arg(mut vm, a.at(vm, 2))?
+    let r = binary(op, x, y)
+    checked(mut vm, r, x.is_nan() || y.is_nan(), x.is_finite() && y.is_finite())?
+}
+
+/// `math.fma(x, y, z)`: `x * y + z` with one rounding.
+priv fn math_fma(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"fma", 3, 3)?
+    let x = float_arg(mut vm, a.at(vm, 0))?
+    let y = float_arg(mut vm, a.at(vm, 1))?
+    let z = float_arg(mut vm, a.at(vm, 2))?
+    let r = std.f64.fma(x, y, z)
+    if r.is_nan() && !x.is_nan() && !y.is_nan() && !z.is_nan() {
+        fail vm.raise_msg(.ValueError, b"invalid operation in fma")
+    }
+    if r.is_infinite() && x.is_finite() && y.is_finite() && z.is_finite() {
+        fail vm.raise_msg(.OverflowError, b"overflow in fma")
+    }
+    python.float(r)
+}
+
+/// `math_norm(floats)`: the Euclidean norm of a list or tuple of floats, for `hypot` and `dist`.
+/// An infinity wins over a NaN, as CPython's `vector_norm` rules.
+priv fn math_norm(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"math_norm", 1, 1)?
+    let .Some(items) = python.coll.fast_items(vm, a.at(vm, 0))? else { fail vm.type_error(b"math_norm needs a list") }
+    let max: f64 = 0.0
+    let has_nan = false
+    for i in 0..items.n {
+        let v = vm.heap.at(items, i)
+        if !v.is_float() { fail vm.type_error(b"math_norm needs floats") }
+        let x = v.as_float().abs()
+        if x.is_infinite() { return python.float(INF) }
+        if x.is_nan() { has_nan = true } else if x > max { max = x }
+    }
+    if has_nan { return python.float(std.f64.NAN) }
+    if max == 0.0 || items.n == 1 { return python.float(max) }
+    python.float(norm(vm, items, max))
+}
+
+/// The norm of finite `items` whose largest magnitude is `max > 0`. Scaling by a power of two is
+/// exact, the squares sum in double-double, and one Newton step corrects the root.
+priv fn norm(vm: python.Vm, items: python.Vals, max: f64) -> f64 {
+    assert max > 0.0
+    let e = libm.frexp(max).1
+    // For a subnormal `max`, 2^-e overflows, so the scale applies in two exact halves.
+    let half = -e / 2
+    let first = libm.ldexp(1.0, half)
+    let second = libm.ldexp(1.0, -e - half)
+    let hi: f64 = 0.0
+    let lo: f64 = 0.0
+    for i in 0..items.n {
+        let x = vm.heap.at(items, i).as_float() * first * second
+        let square = x * x
+        lo += std.f64.fma(x, x, -square)
+        let t = hi + square
+        lo += if hi >= square { (hi - t) + square } else { (square - t) + hi }
+        hi = t
+    }
+    let root = (hi + lo).sqrt()
+    let d = std.f64.fma(-root, root, hi) + lo
+    libm.ldexp(root + d / (2.0 * root), e)
+}
+
+/// The partials `fsum_fast` holds. Doubles allow more, which no realistic sum reaches, and a sum
+/// that does falls back to the loop of `math.fsum` in Python.
+const PARTIALS: u64 = 64
+
+/// What a sum has so far: exact partials that do not overlap, in increasing magnitude.
+struct Partials { p: Vec<f64> = [] }
+
+/// Adds `x` to the partials, and returns the carry that still has no place among them.
+priv fn Partials.absorb(mut s: Partials, x: f64) -> f64 {
+    let carry = x
+    let kept: u64 = 0
+    for i in 0..s.p.len() {
+        let other = s.p[i]
+        let (big, small) = if carry.abs() < other.abs() { (other, carry) } else { (carry, other) }
+        let sum = big + small
+        let rest = small - (sum - big)
+        if rest != 0.0 {
+            s.p[kept] = rest
+            kept += 1
+        }
+        carry = sum
+    }
+    s.p.truncate(kept)
+    carry
+}
+
+/// The correctly rounded sum of the partials, as CPython's `msum` ends.
+priv fn Partials.total(s: Partials) -> f64 {
+    let n = s.p.len()
+    if n == 0 { return 0.0 }
+    n -= 1
+    let hi = s.p[n]
+    let lo: f64 = 0.0
+    while n > 0 && lo == 0.0 {
+        n -= 1
+        let x = hi
+        hi = x + s.p[n]
+        lo = s.p[n] - (hi - x)
+    }
+    // Half-even rounding across partials: the next partial breaks a tie in `lo`.
+    if n > 0 && (lo < 0.0 && s.p[n - 1] < 0.0 || lo > 0.0 && s.p[n - 1] > 0.0) {
+        let y = lo * 2.0
+        let x = hi + y
+        if y == x - hi { hi = x }
+    }
+    hi
+}
+
+/// `fsum_fast(items)`: `math.fsum` of an exact list or tuple of floats and small ints.
+/// NotImplemented for another argument or an item of another type, and when the partials outgrow
+/// their bound. It charges `n / 16 + 1` units of fuel for `n` items, as `sum_items` does.
+priv fn fsum_fast(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"fsum_fast", 1, 1)?
+    let arg = a.at(vm, 0)
+    let .Some(items) = python.coll.fast_items(vm, arg)? else { return python.NOT_IMPLEMENTED }
+    let cls = python.object.class_of(vm, arg)
+    if cls != vm.class(.List) && cls != vm.class(.Tuple) { return python.NOT_IMPLEMENTED }
+    vm.charge((items.n / 16 + 1).to_u64())?
+    let sum = Partials {}
+    let special: f64 = 0.0
+    let infinite: f64 = 0.0
+    for i in 0..items.n {
+        let v = vm.heap.at(items, i)
+        if !v.is_float() && !v.is_small() { return python.NOT_IMPLEMENTED }
+        let item = if v.is_float() { v.as_float() } else { v.as_small().to_f64() }
+        let x = sum.absorb(item)
+        if x == 0.0 { continue }
+        if !x.is_finite() {
+            // A finite item that leaves a total that is not finite overflowed on the way.
+            if item.is_finite() { fail vm.raise_msg(.OverflowError, b"intermediate overflow in fsum") }
+            if item.is_infinite() { infinite += item }
+            special += item
+            sum.p.clear()
+            continue
+        }
+        if sum.p.len() == PARTIALS { return python.NOT_IMPLEMENTED }
+        sum.p.push(x)
+    }
+    if special != 0.0 {
+        if infinite.is_nan() { fail vm.raise_msg(.ValueError, b"-inf + inf in fsum") }
+        return python.float(special)
+    }
+    python.float(sum.total())
+}
+
+/// The size argument of the two natives below, a small int.
+priv fn size_arg(mut vm: python.Vm, v: python.Value) -> i64 fails { python.Error } {
+    if v.is_small() { v.as_small() } else { fail bad_size(mut vm) }
+}
+
+priv fn bad_size(mut vm: python.Vm) -> python.Error {
+    vm.raise_msg(.ValueError, b"float size must be 2, 4 or 8")
+}
+
+/// `float_bits(x, size)`: the IEEE bit pattern of `x` in 2, 4 or 8 bytes, as an int.
+priv fn float_bits(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"float_bits", 2, 2)?
+    let x = float_arg(mut vm, a.at(vm, 0))?
+    match size_arg(mut vm, a.at(vm, 1))? {
+        2 => {
+            let h = x.to_f16()
+            if h.to_f64().is_infinite() && x.is_finite() {
+                fail vm.raise_msg(.OverflowError, b"float too large to pack with e format")
+            }
+            python.int(h.to_bits().to_i64())
+        },
+        4 => {
+            let f = x.to_f32()
+            if f.is_infinite() && x.is_finite() {
+                fail vm.raise_msg(.OverflowError, b"float too large to pack with f format")
+            }
+            python.int(f.to_bits().to_i64())
+        },
+        8 => python.num.from_i64(mut vm, x.to_bits().to_i64())?,
+        _ => fail bad_size(mut vm),
+    }
+}
+
+/// `bits_float(bits, size)`: the float whose IEEE pattern in `size` bytes is `bits`.
+priv fn bits_float(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"bits_float", 2, 2)?
+    let .Some(i) = python.num.view_(mut vm, a.at(vm, 0)) else { fail vm.type_error(b"bits must be an int") }
+    let low = if i.mag.n > 0 { vm.heap.limb(i.mag, 0) } else { 0 }
+    let bits = if i.neg { low.wrapping_neg() } else { low }
+    match size_arg(mut vm, a.at(vm, 1))? {
+        2 => python.float(std.f16.from_bits((bits & 0xffff).to_u16()).to_f64()),
+        4 => python.float(std.f32.from_bits((bits & 0xffff_ffff).to_u32()).to_f64()),
+        8 => python.float(std.f64.from_bits(bits)),
+        _ => fail bad_size(mut vm),
+    }
+}
+
+// The collector
+
+/// `gc_collect()`: the first call asks the run loop for a collection, which reruns the call. The
+/// loop runs the queued finalizers before the rerun, so while a collection kept objects that the
+/// full queue could not take, and their finalizers can run, another one starts.
+priv fn gc_collect(mut vm: python.Vm) -> python.Value fails { python.Error } {
+    if vm.gc_requested && !(vm.final_deferred && vm.final_len == 0 && !vm.finalizing) {
+        vm.gc_requested = false
+        return python.NONE
+    }
+    vm.gc_requested = true
+    fail .NeedGc
+}
+
+/// `gc_finalizable()`: the objects the collector queued for finalizing, as a list, which empties
+/// the queue.
+priv fn gc_finalizable(mut vm: python.Vm) -> python.Value fails { python.Error } {
+    let queued: Vec<python.Value> = []
+    for i in 0..vm.final_len { queued.push(python.ref(vm.final_queue[i])) }
+    let list = python.nat_bin.new_list(mut vm, queued)?
+    vm.final_len = 0
+    list
+}
+
+/// `gc_finalize_done()`: the prelude's `_finalize` ended, so the next queued finalizer starts
+/// another.
+priv fn gc_finalize_done(mut vm: python.Vm) -> python.Value {
+    vm.finalizing = false
+    python.NONE
+}
+
+/// `agen_hooked(gen)`: records that an async generator ran its firstiter hook, so an unfinished
+/// one passes to the finalizer hook when it becomes unreachable. Returns whether it already had.
+priv fn agen_hooked(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    if a.count() != 1 || python.nat_bin.kind_of(vm, a.at(vm, 0)) != .Some(.Generator) {
+        fail vm.type_error(b"agen_hooked() takes a generator")
+    }
+    let gen = a.at(vm, 0).as_ref()
+    let flags = vm.heap.flags(gen)
+    vm.heap.set_flags(gen, flags | python.HOOKED)
+    python.boolean(flags & python.HOOKED != 0)
+}
+
+/// `weak_new(obj)`: a weak cell referring to `obj`. Values with no heap cell never die, so the
+/// cell holds them as they are.
+priv fn weak_new(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"weak_new", 1, 1)?
+    // A program can hold the cell, so it has a class to show.
+    let cell = vm.heap.alloc_values(.Weakcell, vm.class(.Object), 1, python.NONE)?
+    vm.heap.set(cell, 0, a.at(vm, 0))
+    python.ref(cell)
+}
+
+/// `weak_get(cell)`: the referent, or None once the collector found it unreachable.
+priv fn weak_get(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"weak_get", 1, 1)?
+    let cell = a.at(vm, 0)
+    if python.nat_bin.kind_of(vm, cell) != .Some(.Weakcell) { fail vm.type_error(b"expected a weak cell") }
+    vm.heap.get(cell.as_ref(), 0)
+}
+
+/// The number of steps from `start` to before `stop`, for ints of any size.
+priv fn range_length(
+    mut vm: python.Vm, start: python.Value, stop: python.Value, step: python.Value,
+) -> python.Value fails { python.Error } {
+    let is_down = python.num.is_negative(vm, step)
+    let (low, high) = if is_down { (stop, start) } else { (start, stop) }
+    if python.ops.native_compare(mut vm, .Lt, low, high)? != .Some(python.TRUE) { return python.int(0) }
+    let span = whole(mut vm, .Sub, high, low)?
+    let last = whole(mut vm, .Sub, span, python.int(1))?
+    let stride = if is_down { whole(mut vm, .Sub, python.int(0), step)? } else { step }
+    let steps = whole(mut vm, .Floordiv, last, stride)?
+    whole(mut vm, .Add, steps, python.int(1))?
+}
+
+/// The int that an operation on two ints makes.
+priv fn whole(
+    mut vm: python.Vm, op: python.code.BinOp, x: python.Value, y: python.Value,
+) -> python.Value fails { python.Error } {
+    python.must(python.ops.native_binary(mut vm, op, x, y)?)
+}
+
+/// `range_raw(start, stop, step, length)`: a range of integers of any size, which the prelude
+/// computes for bounds outside 64 bits.
+priv fn range_raw(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"range_raw", 4, 4)?
+    for i in 0..4u64 {
+        let v = a.at(vm, i)
+        if v.is_ref() && vm.heap.kind(v.as_ref()) != .Bigint { fail vm.type_error(b"range_raw() needs exact ints") }
+    }
+    if a.at(vm, 2) == python.int(0) { fail vm.raise_msg(.ValueError, b"range() arg 3 must not be zero") }
+    let n = range_length(mut vm, a.at(vm, 0), a.at(vm, 1), a.at(vm, 2))?
+    if python.ops.native_compare(mut vm, .Eq, n, a.at(vm, 3))? != .Some(python.TRUE) {
+        fail vm.raise_msg(.ValueError, b"range_raw() length does not fit its bounds")
+    }
+    let r = vm.heap.alloc_values(.Range, vm.class(.Range), 4, python.NONE)?
+    for i: u32 in 0..4 { vm.heap.set(r, i, a.at(vm, i.to_u64())) }
+    python.ref(r)
+}
+
+// The host
+
+const EPERM: python.Value = python.int(1)
+const EACCES: python.Value = python.int(13)
+const EINVAL: python.Value = python.int(22)
+
+/// The errno CPython reports for each failure of the host's files.
+priv fn errno(e: python.Error) -> python.Value {
+    python.int(match e {
+        .NotPermitted => 1,
+        .NotFound => 2,
+        .OutOfMemory => 12,
+        .Denied => 13,
+        .Exists => 17,
+        .CrossDevice => 18,
+        .NotDirectory => 20,
+        .IsDirectory => 21,
+        .NoSpace => 28,
+        .NameTooLong => 36,
+        .NotEmpty => 39,
+        .Loop => 40,
+        _ => 22,
+    })
+}
+
+priv fn path_arg(mut vm: python.Vm, v: python.Value) -> Vec<u8> fails { python.Error } {
+    if !python.text.is_str(vm, v) { fail vm.type_error(b"path must be str") }
+    let p = vm.heap.view(python.text.slice(vm, v)).to_vec()
+    if p.len() > 0 && p[0] != '/' { fail vm.raise_msg(.ValueError, b"path must be absolute") }
+    p
+}
+
+priv fn int_arg(mut vm: python.Vm, v: python.Value) -> i64 fails { python.Error } {
+    let .Some(n) = python.num.to_i64(vm, v) else { fail vm.type_error(b"an integer is required") }
+    n
+}
+
+/// Asks the host for `ask` and returns None or an errno.
+priv fn request(mut vm: python.Vm, move ask: python.Ask) -> python.Value fails { python.Error } {
+    match vm.host_call(ask)?.error {
+        .Some(e) => errno(e),
+        .None => python.NONE,
+    }
+}
+
+/// `file_read(path, start=0, n=-1)`: at most `n` bytes of the file from byte `start`, all of them
+/// for a negative `n`, or an errno. A descriptor reads its range without the rest.
+priv fn file_read(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"file_read", 1, 3)?
+    let path = path_arg(mut vm, a.at(vm, 0))?
+    let start = if a.count() > 1 { python.num.to_i64(vm, a.at(vm, 1)).unwrap_or(-1) } else { 0 }
+    let n = if a.count() > 2 { python.num.to_i64(vm, a.at(vm, 2)).unwrap_or(-1) } else { -1 }
+    if start < 0 { fail vm.raise_msg(.ValueError, b"a read starts at a non-negative offset") }
+    if !vm.host.serves.files { return EACCES }
+    let in_range = n >= 0 && vm.host.serves.read_range
+    let reply = if in_range {
+        vm.host_call(python.Ask { op: .ReadRange, path, a: start, b: n })?
+    } else { vm.host_call(python.Ask { op: .Read, path })? }
+    if reply.error is .Some(e) { return errno(e) }
+    if in_range { return python.seq.new_bytes(mut vm, reply.bytes)? }
+    let len = reply.bytes.len()
+    let from = std.num.min(start.to_u64(), len)
+    let end = if n < 0 { len } else { from + std.num.min(n.to_u64(), len - from) }
+    python.seq.new_bytes(mut vm, reply.bytes[from..end])?
+}
+
+/// `file_write(path, data, append)`: None, or an errno.
+priv fn file_write(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"file_write", 3, 3)?
+    let path = path_arg(mut vm, a.at(vm, 0))?
+    let data = vm.heap.view(python.seq.bytes_of(vm, a.at(vm, 1))).to_vec()
+    if !vm.host.serves.files { return EACCES }
+    request(mut vm, python.Ask { op: .Write, path, data, a: if a.at(vm, 2) == python.TRUE { 1 } else { 0 } })?
+}
+
+/// `file_stat(path)` and `file_lstat(path)`: `(is_dir, size, mtime_ns, mode, is_link, atime_ns,
+/// ctime_ns, nlink, uid, gid, ino)`, or an errno. A final symbolic link describes itself to
+/// `file_lstat`, and a host without links answers as for `file_stat`. A time the host cannot report
+/// is the modification time.
+priv fn file_stat(mut vm: python.Vm, a: python.call.Args, op: python.AskOp) -> python.Value fails { python.Error } {
+    let name = if op == .Lstat { b"file_lstat"[..] } else { b"file_stat"[..] }
+    python.natives.arity(mut vm, a, name, 1, 1)?
+    let path = path_arg(mut vm, a.at(vm, 0))?
+    if !vm.host.serves.files { return EACCES }
+    let ask = python.Ask { op: if vm.host.serves.lstat { op } else { .Stat }, path }
+    let reply = vm.host_call(ask)?
+    if reply.error is .Some(e) { return errno(e) }
+    let s = reply.stat
+    assert !(s.link && s.directory)
+    let largest = std.i64.MAX.to_u64()
+    let fields = [
+        std.num.min(s.size, largest).to_i64(), s.mtime_ns, s.mode.to_i64(), s.atime_ns.unwrap_or(s.mtime_ns),
+        s.ctime_ns.unwrap_or(s.mtime_ns), s.nlink.to_i64(), s.uid.to_i64(), s.gid.to_i64(),
+        std.num.min(s.ino, largest).to_i64(),
+    ]
+    let out: Vec<python.Value> = [python.boolean(s.directory)]
+    for f in fields {
+        if out.len() == 4 { out.push(python.boolean(s.link)) }
+        out.push(python.num.from_i64(mut vm, f)?)
+    }
+    python.nat_bin.new_tuple(mut vm, out)?
+}
+
+/// `file_chmod(path, mode)`: None, or an errno. A host without modes refuses with EPERM.
+priv fn file_chmod(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"file_chmod", 2, 2)?
+    let path = path_arg(mut vm, a.at(vm, 0))?
+    if !vm.host.serves.files { return EACCES }
+    let mode = int_arg(mut vm, a.at(vm, 1))?
+    if !vm.host.serves.chmod { return EPERM }
+    request(mut vm, python.Ask { op: .Chmod, path, a: mode & 0xfff })?
+}
+
+/// `file_chown(path, uid, gid)`: None, or an errno. A host without owners refuses with EPERM.
+priv fn file_chown(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"file_chown", 3, 3)?
+    let path = path_arg(mut vm, a.at(vm, 0))?
+    if !vm.host.serves.files { return EACCES }
+    let uid = int_arg(mut vm, a.at(vm, 1))?
+    let gid = int_arg(mut vm, a.at(vm, 2))?
+    let largest = std.u32.MAX.to_i64()
+    if uid < 0 || gid < 0 || uid > largest || gid > largest { return EINVAL }
+    if !vm.host.serves.chown { return EPERM }
+    request(mut vm, python.Ask { op: .Chown, path, a: uid, b: gid })?
+}
+
+/// `file_symlink(target, path)`: None, or an errno. A host without links refuses with EPERM.
+priv fn file_symlink(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"file_symlink", 2, 2)?
+    let target = a.at(vm, 0)
+    if !python.text.is_str(vm, target) { fail vm.type_error(b"target must be str") }
+    let path = path_arg(mut vm, a.at(vm, 1))?
+    if !vm.host.serves.files { return EACCES }
+    if !vm.host.serves.symlink { return EPERM }
+    let data = vm.heap.view(python.text.slice(vm, target)).to_vec()
+    request(mut vm, python.Ask { op: .Symlink, path, data })?
+}
+
+/// `file_readlink(path)`: a symbolic link's target as str, or an errno. A host without links has
+/// none, so every path answers EINVAL once it exists.
+priv fn file_readlink(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"file_readlink", 1, 1)?
+    let path = path_arg(mut vm, a.at(vm, 0))?
+    if !vm.host.serves.files { return EACCES }
+    let has_links = vm.host.serves.readlink
+    let reply = vm.host_call(python.Ask { op: if has_links { .Readlink } else { .Stat }, path })?
+    if reply.error is .Some(e) { return errno(e) }
+    if !has_links { return EINVAL }
+    python.text.new_str(mut vm, reply.bytes)?
+}
+
+/// `file_link(from, to)`: None, or an errno. A host without hard links refuses with EPERM.
+priv fn file_link(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"file_link", 2, 2)?
+    let path = path_arg(mut vm, a.at(vm, 0))?
+    let data = path_arg(mut vm, a.at(vm, 1))?
+    if !vm.host.serves.files { return EACCES }
+    if !vm.host.serves.link { return EPERM }
+    request(mut vm, python.Ask { op: .Link, path, data })?
+}
+
+/// `file_list(path)`: the names in a directory, sorted, or an errno.
+priv fn file_list(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"file_list", 1, 1)?
+    let path = path_arg(mut vm, a.at(vm, 0))?
+    if !vm.host.serves.files { return EACCES }
+    let reply = vm.host_call(python.Ask { op: .List, path })?
+    if reply.error is .Some(e) { return errno(e) }
+    let names = reply.names
+    names.sort_by(|x, y| std.bytes.cmp(x, y))
+    let list = python.coll.new_list(mut vm, python.NO_VALS)?
+    for name in names {
+        let s = python.text.new_str(mut vm, name)?
+        python.coll.list_append(mut vm, list.as_ref(), s)?
+    }
+    list
+}
+
+/// `file_remove(path, directory)`: None, or an errno.
+priv fn file_remove(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"file_remove", 2, 2)?
+    let path = path_arg(mut vm, a.at(vm, 0))?
+    if !vm.host.serves.files { return EACCES }
+    request(mut vm, python.Ask { op: .Remove, path, a: if a.at(vm, 1) == python.TRUE { 1 } else { 0 } })?
+}
+
+/// `file_mkdir(path)`: None, or an errno.
+priv fn file_mkdir(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"file_mkdir", 1, 1)?
+    let path = path_arg(mut vm, a.at(vm, 0))?
+    if !vm.host.serves.files { return EACCES }
+    request(mut vm, python.Ask { op: .Mkdir, path })?
+}
+
+/// `file_rename(from, to)`: None, or an errno.
+priv fn file_rename(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"file_rename", 2, 2)?
+    let path = path_arg(mut vm, a.at(vm, 0))?
+    let data = path_arg(mut vm, a.at(vm, 1))?
+    if !vm.host.serves.files { return EACCES }
+    request(mut vm, python.Ask { op: .Rename, path, data })?
+}
+
+/// `file_utime(path, atime_ns, mtime_ns)`: None, or an errno. A host that cannot set times keeps
+/// the ones its writes set.
+priv fn file_utime(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"file_utime", 3, 3)?
+    let path = path_arg(mut vm, a.at(vm, 0))?
+    if !vm.host.serves.files { return EACCES }
+    if !vm.host.serves.utime { return python.NONE }
+    let atime = int_arg(mut vm, a.at(vm, 1))?
+    let mtime = int_arg(mut vm, a.at(vm, 2))?
+    request(mut vm, python.Ask { op: .Utime, path, a: atime, b: mtime })?
+}
+
+/// `file_write_at(path, start, data)`: None, an errno, or False when the host writes only whole
+/// files, which leaves the caller to rewrite the file.
+priv fn file_write_at(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"file_write_at", 3, 3)?
+    let path = path_arg(mut vm, a.at(vm, 0))?
+    let start = python.num.to_i64(vm, a.at(vm, 1)).unwrap_or(-1)
+    if start < 0 { fail vm.raise_msg(.ValueError, b"a write starts at a non-negative offset") }
+    if !vm.host.serves.files { return EACCES }
+    if !vm.host.serves.write_at { return python.FALSE }
+    let data = vm.heap.view(python.seq.bytes_of(vm, a.at(vm, 2))).to_vec()
+    request(mut vm, python.Ask { op: .WriteAt, path, data, a: start })?
+}
+
+/// `getcwd()`: the directory the machine started in.
+priv fn getcwd(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"getcwd", 0, 0)?
+    let cwd = vm.cwd.clone()
+    python.text.new_str(mut vm, cwd)?
+}
+
+/// `clock_ns(clock)`: nanoseconds on a `python.Clock` by its number. Without a host's clock the
+/// wall clock reads 0 and the others advance 1 µs per read.
+priv fn clock_ns(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"clock_ns", 1, 1)?
+    let .Some(clock) = python.num.to_i64(vm, a.at(vm, 0)) else { fail vm.type_error(b"clock must be int") }
+    if clock < 0 || clock > python.Clock.Thread.tag().to_i64() { fail vm.raise_msg(.ValueError, b"unknown clock") }
+    if vm.host.serves.clock {
+        let reply = vm.host_call(python.Ask { op: .Clock, a: clock })?
+        return python.num.from_i64(mut vm, reply.value)?
+    }
+    if clock == python.Clock.Realtime.tag().to_i64() { return python.int(0) }
+    vm.ticks += 1000
+    python.num.from_i64(mut vm, vm.ticks)?
+}
+
+/// `urandom(n)`: `n` bytes of the host's entropy, or None when it has none.
+priv fn urandom(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"urandom", 1, 1)?
+    let n = int_arg(mut vm, a.at(vm, 0))?
+    if n < 0 { fail vm.raise_msg(.ValueError, b"negative argument not allowed") }
+    if !vm.host.serves.clock { return python.NONE }
+    let out = python.seq.new_bytes_len(mut vm, n.to_u64())?
+    let reply = vm.host_call(python.Ask { op: .Entropy, a: n })?
+    if reply.error.is_some() || reply.bytes.len() != n.to_u64() { return python.NONE }
+    vm.heap.put_bytes(vm.heap.data(out.as_ref()), reply.bytes)
+    out
+}
+
+/// Runs the native at `id` among this file's entries.
+pub fn native(mut vm: python.Vm, id: u32, a: python.call.Args) -> python.Value fails { python.Error } {
+    match id {
+        0 => math1(mut vm, a)?,
+        1 => math2(mut vm, a)?,
+        2 => math_fma(mut vm, a)?,
+        3 => math_norm(mut vm, a)?,
+        4 => fsum_fast(mut vm, a)?,
+        5 => float_bits(mut vm, a)?,
+        6 => bits_float(mut vm, a)?,
+        7 => gc_collect(mut vm)?,
+        8 => file_read(mut vm, a)?,
+        9 => file_write(mut vm, a)?,
+        10 => file_stat(mut vm, a, .Stat)?,
+        11 => file_list(mut vm, a)?,
+        12 => file_remove(mut vm, a)?,
+        13 => file_mkdir(mut vm, a)?,
+        14 => file_rename(mut vm, a)?,
+        15 => file_utime(mut vm, a)?,
+        16 => file_stat(mut vm, a, .Lstat)?,
+        17 => file_chmod(mut vm, a)?,
+        18 => file_chown(mut vm, a)?,
+        19 => file_symlink(mut vm, a)?,
+        20 => file_readlink(mut vm, a)?,
+        21 => file_link(mut vm, a)?,
+        22 => file_write_at(mut vm, a)?,
+        23 => getcwd(mut vm, a)?,
+        24 => weak_new(mut vm, a)?,
+        25 => gc_finalizable(mut vm)?,
+        26 => gc_finalize_done(mut vm),
+        27 => agen_hooked(mut vm, a)?,
+        28 => weak_get(mut vm, a)?,
+        29 => range_raw(mut vm, a)?,
+        30 => clock_ns(mut vm, a)?,
+        31 => urandom(mut vm, a)?,
+        _ => fail python.natives.missing(mut vm, id, a),
+    }
+}

@@ -193,6 +193,12 @@ pub fn Vars.depth(s: Vars) -> u32 { s.temps.len().to_u32() - 1 }
 @inline
 pub fn Vars.find(s: Vars, name: [u8]) -> Option<u64> { s.map.find(name) }
 
+/// `find` for a name that stood at `near` before, where it mostly still stands.
+@inline
+pub fn Vars.find_near(s: Vars, name: [u8], near: u64) -> Option<u64> {
+    if near < s.map.entries.len() && s.map.entries[near].key[..] == name { .Some(near) } else { s.map.find(name) }
+}
+
 /// The variable at `i`. Blood 0.0.26 copies a field of a returned view where a call takes it, as in
 /// `pair_index(vars.at(i).pairs, key)`: go through `vars.map.entries[i].value` or a `let` there.
 @inline

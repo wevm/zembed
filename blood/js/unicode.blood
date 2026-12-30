@@ -143,7 +143,7 @@ priv fn nth(kind: u8, index: u32) -> Entry {
 
 /// Appends the boundaries of the set at data offset `offset`: each range's first member and the
 /// member after its last.
-priv fn push_points(mut points: Vec<u32>, offset: u32) {
+priv fn push_points(mut points: Vec<u64>, offset: u32) {
     let at = dir_end() + offset
     let count = varint(mut at)
     let next: u32 = 0
@@ -153,14 +153,14 @@ priv fn push_points(mut points: Vec<u32>, offset: u32) {
         let size = varint(mut at)
         let high = low + size
         assert high <= MAX_CP
-        points.push(low)
-        points.push(high + 1)
+        points.push(low.to_u64())
+        points.push(high.to_u64() + 1)
         next = high + 1
     }
 }
 
 /// Appends the boundaries of a General_Category mask's leaves.
-priv fn push_leaves(mut points: Vec<u32>, mask: u32) {
+priv fn push_leaves(mut points: Vec<u64>, mask: u32) {
     let d = Dir {}
     while d.next() is .Some(e) {
         if e.kind != KIND_LEAF { continue }
@@ -170,7 +170,7 @@ priv fn push_leaves(mut points: Vec<u32>, mask: u32) {
 }
 
 /// Appends the boundaries of a binary property, following its chain of earlier properties.
-priv fn push_binary(mut points: Vec<u32>, first: Entry) {
+priv fn push_binary(mut points: Vec<u64>, first: Entry) {
     let e = first
     let links: u32 = 0
     while true {
@@ -187,9 +187,9 @@ priv fn push_binary(mut points: Vec<u32>, first: Entry) {
 
 /// Appends to `out` the ranges whose boundaries occur an odd number of times in `points`, which
 /// it sorts.
-priv fn push_xor(mut out: Vec<Range>, mut points: Vec<u32>) {
-    points.sort()
-    let open: Option<u32> = .None
+priv fn push_xor(mut out: Vec<Range>, mut points: Vec<u64>) {
+    js.sort.merge_runs(mut points)
+    let open: Option<u64> = .None
     let i: u64 = 0
     while i < points.len() {
         let point = points[i]
@@ -200,7 +200,7 @@ priv fn push_xor(mut out: Vec<Range>, mut points: Vec<u32>) {
         }
         if count % 2 == 0 { continue }
         if open is .Some(start) {
-            out.push(Range { low: start, high: point - 1 })
+            out.push(Range { low: start.to_u32(), high: (point - 1).to_u32() })
             open = .None
         } else {
             open = .Some(point)
@@ -233,7 +233,7 @@ priv fn set_ranges(offset: u32) -> Vec<Range> {
 }
 
 priv fn push_set(mut out: Vec<Range>, offset: u32) {
-    let points: Vec<u32> = []
+    let points: Vec<u64> = []
     push_points(mut points, offset)
     push_xor(mut out, mut points)
 }
@@ -300,7 +300,7 @@ pub fn lookup(
         return
     }
     if find(KIND_BINARY, KIND_BINARY, name) is .Some(e) {
-        let points: Vec<u32> = []
+        let points: Vec<u64> = []
         push_binary(mut points, e)
         push_xor(mut out, mut points)
         return
@@ -323,7 +323,7 @@ priv fn push_category(mut out: Vec<Range>, e: Entry) {
         return
     }
     assert e.kind == KIND_GROUP
-    let points: Vec<u32> = []
+    let points: Vec<u64> = []
     push_leaves(mut points, e.fields[0])
     push_xor(mut out, mut points)
 }

@@ -114,8 +114,8 @@ fn is_other_continue(cp: u32) -> bool {
 pub fn is_identifier(text: [u8]) -> bool {
     if text.len() == 0 { return false }
     let at: u64 = 0
-    let first = python.wtf8.next(text, mut at)
+    let first = python.text.next_cp(text, mut at)
     if first != 0x5f && !is_xid(first, true) { return false }
-    while at < text.len() { if !is_xid(python.wtf8.next(text, mut at), false) { return false } }
+    while at < text.len() { if !is_xid(python.text.next_cp(text, mut at), false) { return false } }
     true
 }

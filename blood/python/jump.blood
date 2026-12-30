@@ -1,0 +1,321 @@
+// Ports src/python/jump.zig at 540b43a6.
+//
+// Jumps that a trace function makes by setting `frame.f_lineno`.
+//
+// A static pass over the code models each instruction's value stack, as CPython's
+// `mark_stacks` in `Objects/frameobject.c` does, and also its runtime handler blocks, which
+// CPython keeps in a static exception table. A jump is allowed when the target's stack is
+// compatible with the current one. The jump pops the values and blocks the target lacks and
+// pushes the target's handler blocks, so an exception after the jump unwinds as if control
+// had reached the target in order.
+namespace python.jump
+
+/// The kind of a modeled stack entry, three bits each, as in CPython.
+const ITERATOR: u32 = 1
+const EXCEPT: u32 = 2
+const OBJECT: u32 = 3
+const BITS: i64 = 3
+const MAX_ENTRIES: u32 = 21
+const UNINITIALIZED: i64 = -2
+const OVERFLOWED: i64 = -1
+
+priv fn push(stack: i64, kind: u32) -> i64 {
+    if stack < 0 { return stack }
+    if depth(stack) >= MAX_ENTRIES { return OVERFLOWED }
+    stack << BITS | kind.to_i64()
+}
+
+priv fn pop(stack: i64) -> i64 {
+    if stack < 0 { return stack }
+    assert stack > 0
+    stack >> BITS
+}
+
+priv fn top(stack: i64) -> u32 { peek(stack, 1) }
+
+priv fn depth(stack: i64) -> u32 {
+    assert stack >= 0
+    // An entry takes three bits, and none is zero.
+    (66 - stack.to_u64().leading_zeros().to_u32()) / 3
+}
+
+/// The kind of the `n`th entry from the top.
+priv fn peek(stack: i64, n: u32) -> u32 {
+    assert n >= 1
+    assert stack >= 0
+    (stack >> BITS * (n - 1).to_i64() & 7).to_u32()
+}
+
+/// Exchanges the top with the `n`th entry.
+priv fn swap(stack: i64, n: u32) -> i64 {
+    if stack < 0 { return stack }
+    assert n >= 2
+    let shift = BITS * (n - 1).to_i64()
+    let deep = stack >> shift & 7
+    let shallow = stack & 7
+    stack & ~(7 << shift | 7) | shallow << shift | deep
+}
+
+/// Whether a frame whose stack is `current` can run on at a place whose stack is `wanted`, once it
+/// popped what the place lacks.
+priv fn compatible(current: i64, wanted: i64) -> bool {
+    if current < 0 || wanted < 0 || depth(current) < depth(wanted) { return false }
+    let from = current >> BITS * (depth(current) - depth(wanted)).to_i64()
+    let to = wanted
+    while to != 0 {
+        if top(to) != OBJECT && top(from) != top(to) { return false }
+        from = pop(from)
+        to = pop(to)
+    }
+    true
+}
+
+priv fn explain(to: i64) -> str {
+    if to == OVERFLOWED { return "stack is too deep to analyze" }
+    if to == UNINITIALIZED { return "can't jump into an exception handler, or code may be unreachable" }
+    match top(to) {
+        EXCEPT => "can't jump into an 'except' block as there's no exception",
+        ITERATOR => "can't jump into the body of a for loop",
+        _ => "incompatible stacks",
+    }
+}
+
+/// A handler block of the model: its parent block, its handler (negative for a saved
+/// exception), and the stack depth it restores.
+@derive(Copy)
+pub struct Block {
+    parent: u32
+    handler: i64
+    level: u32
+}
+
+pub struct Model {
+    stacks: Vec<i64>
+    blocks: Vec<u32>
+    nodes: Vec<Block>
+    work: Vec<u32>
+}
+
+priv fn Model.set(mut m: Model, pc: u32, stack: i64, block: u32) {
+    assert pc.to_u64() < m.stacks.len()
+    if m.stacks[pc] != UNINITIALIZED { return }
+    m.stacks[pc] = stack
+    m.blocks[pc] = block
+    m.work.push(pc)
+}
+
+priv fn Model.node(mut m: Model, parent: u32, handler: i64, level: u32) -> u32 {
+    m.nodes.push(Block { parent, handler, level })
+    (m.nodes.len() - 1).to_u32()
+}
+
+/// Models every instruction reachable from the start of the code `bytes`.
+priv fn Model.of(bytes: [u8]) -> Model {
+    let m = Model {
+        stacks: Vec.filled(bytes.len(), UNINITIALIZED), blocks: Vec.filled(bytes.len(), 0), nodes: [], work: [],
+    }
+    // Node 0 stands for no block.
+    let _ = m.node(0, 0, 0)
+    m.set(0, 0, 0)
+    let steps: u64 = 0
+    while m.work.try_pop() is .Some(pc) {
+        assert steps <= bytes.len()
+        m.step(bytes, pc)
+        steps += 1
+    }
+    m
+}
+
+priv fn Model.step(mut m: Model, bytes: [u8], pc: u32) {
+    let op: python.code.Op = python.code.op_at(bytes[pc].to_u32())
+    let arg: u32 = if op.has_arg() { python.code.read_arg(bytes, pc) } else { 0 }
+    let next = pc + op.size()
+    let st = m.stacks[pc]
+    let bl = m.blocks[pc]
+    match op {
+        .Jump => m.set(arg, st, bl),
+        .PopJumpIfFalse | .PopJumpIfTrue | .PopJumpIfNone | .PopJumpIfNotNone => {
+            m.set(arg, pop(st), bl)
+            m.set(next, pop(st), bl)
+        },
+        .ForIter => {
+            m.set(next, push(st, OBJECT), bl)
+            m.set(arg, pop(st), bl)
+        },
+        .Send => {
+            m.set(next, st, bl)
+            m.set(arg, pop(st), bl)
+        },
+        .GetIter | .GetAiter => m.set(next, push(pop(st), ITERATOR), bl),
+        .SetupFinally => {
+            let level = if st < 0 { 0 } else { depth(st) }
+            let inner = m.node(bl, arg.to_i64(), level)
+            m.set(next, st, inner)
+            m.set(arg, push(st, EXCEPT), bl)
+        },
+        .PopBlock | .PopExcept => {
+            assert bl != 0
+            m.set(next, if op == .PopExcept { pop(st) } else { st }, m.nodes[bl].parent)
+        },
+        .PushExcInfo => {
+            let level = if st <= 0 { 0 } else { depth(st) - 1 }
+            let inner = m.node(bl, -1, level)
+            m.set(next, push(st, EXCEPT), inner)
+        },
+        .ReturnValue | .ReturnConst | .Raise | .Reraise => {},
+        .Copy => m.set(next, if st < 0 { st } else { push(st, peek(st, arg)) }, bl),
+        .Swap => m.set(next, swap(st, arg), bl),
+        _ => {
+            let effect = python.compiler.Compiler.effect(op, arg, false)
+            let after = st
+            for _ in effect..0 { after = pop(after) }
+            for _ in 0..effect { after = push(after, OBJECT) }
+            m.set(next, after, bl)
+        },
+    }
+}
+
+/// The line that starts at each byte of the code, or none.
+priv fn line_starts(vm: python.Vm, c: u32, size: u32) -> Vec<Option<u32>> {
+    let out: Vec<Option<u32>> = Vec.filled(size.to_u64(), .None)
+    let table = vm.heap.data(vm.heap.get(c, python.C_LINES).as_ref())
+    let last: Option<u32> = .None
+    for i in 0..table.n / 8 {
+        let at = vm.heap.read_u32(table, i * 8)
+        let line: Option<u32> = .Some(vm.heap.read_u32(table, i * 8 + 4))
+        if at < size && last != line { out[at] = line }
+        last = line
+    }
+    out
+}
+
+/// The checked target of a jump: the instruction to resume at, and its line.
+@derive(Copy)
+struct Target {
+    pc: u32
+    line: u32
+    stack: i64
+    block: u32
+}
+
+/// Moves `frame` to the first instruction of line `line`, or the first line after it, as
+/// `f_lineno = line` does in a 'line' event. With `commit` false it only checks the jump and
+/// returns the count of unbound locals that the jump binds to None.
+pub fn set_line(mut vm: python.Vm, frame: u32, line: i64, commit: bool) -> u32 fails { python.Error } {
+    let c = vm.code_of(frame)
+    if line < vm.code_int(c, python.C_FIRST_LINE).to_i64() {
+        fail vm.raise_fmt(.ValueError, python.cat([
+            b"line ", python.dec_i(line), b" comes before the current code block",
+        ]))
+    }
+    let bytes = vm.heap.data(vm.heap.get(c, python.C_BYTECODE).as_ref())
+    let starts = line_starts(vm, c, bytes.n)
+    let nearest: Option<u32> = .None
+    for start in starts {
+        let .Some(l) = start else { continue }
+        if l.to_i64() >= line && l < (nearest ?? std.u32.MAX) { nearest = start }
+    }
+    let .Some(new_line) = nearest else {
+        fail vm.raise_fmt(.ValueError, python.cat([
+            b"line ", python.dec_i(line), b" comes after the current code block",
+        ]))
+    }
+    let m = Model.of(vm.heap.view(bytes))
+    let pc = vm.frame_int(frame, python.F_PC)
+    let target = match m.target(starts, pc, new_line) {
+        .Ok(t) => t,
+        .Err(message) => fail vm.raise_msg(.ValueError, message),
+    }
+    let blocks = m.chain(m.blocks[pc])
+    if blocks.len() != vm.frame_int(frame, python.F_BP).to_u64() {
+        fail vm.raise_msg(.ValueError, b"can't jump from inside a block the analysis does not model")
+    }
+    let unbound = unbound_locals(mut vm, frame, c, commit)
+    if !commit { return unbound }
+    resume_at(mut vm, frame, m, blocks, target)
+    0
+}
+
+/// The place at `line` with the deepest stack that the code at `pc` can jump to, or why no place
+/// takes the jump.
+priv fn Model.target(m: Model, starts: [Option<u32>], pc: u32, line: u32) -> Result<Target, str> {
+    let start = m.stacks[pc]
+    let best: Option<Target> = .None
+    let reason: Option<str> = .None
+    for i in 0..starts.len() {
+        if starts[i] != .Some(line) { continue }
+        let stack = m.stacks[i]
+        if compatible(start, stack) {
+            let deepest = if best is .Some(t) { t.stack } else { -1 }
+            if stack > deepest { best = .Some(Target { pc: i.to_u32(), line, stack, block: m.blocks[i] }) }
+        } else if reason.is_none() {
+            reason = .Some(match start {
+                OVERFLOWED => "stack to deep to analyze",
+                UNINITIALIZED => "can't jump from unreachable code",
+                _ => explain(stack),
+            })
+        }
+    }
+    match best {
+        .Some(t) => .Ok(t),
+        .None => .Err(reason ?? "cannot find bytecode for specified line"),
+    }
+}
+
+/// Counts the frame's unbound locals, and binds them to None when `bind` is set.
+priv fn unbound_locals(mut vm: python.Vm, frame: u32, c: u32, bind: bool) -> u32 {
+    let layout = vm.layout_of(c)
+    assert layout.locals_base <= layout.cells_base
+    let locals = vm.frame_values(frame).sub(layout.locals_base, layout.cells_base)
+    let n: u32 = 0
+    for i in 0..locals.n {
+        if vm.heap.value(locals.slot(i)) != python.EMPTY { continue }
+        n += 1
+        if bind { vm.heap.put_value(locals.slot(i), python.NONE) }
+    }
+    n
+}
+
+/// Pops the runtime blocks and values the target lacks, pushes its blocks, and resumes the
+/// frame at the target. `from` holds the frame's blocks from the outermost.
+priv fn resume_at(mut vm: python.Vm, frame: u32, m: Model, from: [u32], t: Target) {
+    let base = vm.layout_of(vm.code_of(frame)).stack_base
+    let vals = vm.frame_values(frame)
+    let to = m.chain(t.block)
+    let common: u64 = 0
+    while common < from.len() && common < to.len() && from[common] == to[common] { common += 1 }
+    let bp = from.len()
+    while bp > common {
+        bp -= 1
+        let block = python.F_HEAD + 2 * bp.to_u32()
+        if vm.heap.at(vals, block).as_small() >= 0 { continue }
+        vm.roots.handled = vm.heap.at(vals, vm.heap.at(vals, block + 1).as_small().to_u32())
+    }
+    while bp < to.len() {
+        let b = m.nodes[to[bp]]
+        let block = python.F_HEAD + 2 * bp.to_u32()
+        vm.heap.put(vals, block, python.int(b.handler))
+        vm.heap.put(vals, block + 1, python.int((base + b.level).to_i64()))
+        bp += 1
+    }
+    let sp = base + depth(t.stack)
+    assert sp <= vm.frame_int(frame, python.F_SP)
+    vm.set_frame_int(frame, python.F_BP, bp.to_u32())
+    vm.set_frame_int(frame, python.F_SP, sp)
+    vm.set_frame_int(frame, python.F_PC, t.pc)
+    vm.set_frame_int(frame, python.F_TPC, t.pc)
+    vm.set_frame_int(frame, python.F_TLINE, t.line)
+    vm.heap.set_flags(frame, vm.heap.flags(frame) & ~python.TRACED_OP)
+}
+
+/// The blocks from the outermost to `block`, at most 64.
+priv fn Model.chain(m: Model, block: u32) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let b = block
+    while b != 0 && out.len() < 64 {
+        out.push(b)
+        b = m.nodes[b].parent
+    }
+    out.reverse()
+    out
+}

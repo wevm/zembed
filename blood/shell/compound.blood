@@ -23,7 +23,7 @@ fn Shell.begin(mut sh: Shell, x: u64, mut tree: syntax.Tree, cmd: syntax.Command
         .Arith(text) => {
             let expr = sh.arith_words(tree, text, subs)?
             if sh.env.options.xtrace { sh.trace([b"((".to_vec(), expr.clone(), b"))".to_vec()])? }
-            sh.arith_label = b"((".to_vec()
+            sh.arith_label = .Parens
             let value = match try sh.arith(expr) {
                 .Ok(v) => v
                 .Err(.Discard) | .Err(.Expansion) => 0
@@ -157,8 +157,13 @@ priv fn Shell.arith_words(mut sh: Shell, tree: syntax.Tree, text: syntax.Text, s
 }
 
 priv fn Shell.arith_part(mut sh: Shell, tree: syntax.Tree, text: syntax.Text, subs: [Sub]) -> i64 needs { Host } fails { Error } {
-    let expr = sh.arith_words(tree, text, subs)?
-    sh.arith_label = b"((".to_vec()
+    let raw = tree.view_text(text)
+    if plain_arith(raw) {
+        sh.arith_label = .Parens
+        return sh.arith(raw)?
+    }
+    let expr = sh.expand_text(raw, text.at, subs, .Arith, false)?
+    sh.arith_label = .Parens
     sh.arith(expr)?
 }
 

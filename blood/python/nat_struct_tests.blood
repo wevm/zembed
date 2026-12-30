@@ -1,0 +1,52 @@
+// `struct`: the check of a compiled format. `python.structs` tests the rest.
+namespace python.nat_struct
+
+const ORDERS: [u8; 3] = b"@<>"
+const LETTERS: [u8; 28] = b"xcbB?hHiIlLqQnNefdspP3 029ZF"
+
+/// The layout of `format` in one of the byte orders, and its size.
+fn compiled(order: u8, format: [u8]) -> Option<(Vec<u8>, u64)> {
+    let out: Vec<u8> = []
+    let whole = [ORDERS[order]].to_vec()
+    whole.push_bytes(format)
+    match try python.structs.compile(whole, mut out) {
+        .Ok(totals) => .Some((out, totals.size)),
+        .Err(_) => .None,
+    }
+}
+
+fn a_format(mut t: std.Tape) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for _ in 0..t.uint_span(0, 10) { out.push(LETTERS[t.pick(LETTERS.len())]) }
+    out
+}
+
+test "a compiled format passes its own check" {
+    verify.property(seed: 1, trials: 3000) { mut t =>
+        let .Some((desc, _)) = compiled(t.pick(3).to_u8(), a_format(mut t)) else { return true }
+        is_layout(desc)
+    }
+}
+
+// The natives add an item's sizes to its offset, so no bytes may name one past the largest size.
+fn stays_within(mut t: std.Tape) -> bool {
+    let .Some((desc, _)) = compiled(t.pick(3).to_u8(), a_format(mut t)) else { return true }
+    for _ in 0..t.uint_span(1, 3) { desc[t.pick(desc.len())] = [0u8, 1, 8, 127, 128, 255, 'q', 's', 'x'][t.pick(9)] }
+    if !is_layout(desc) { return true }
+    for i in 0..python.structs.item_count(desc) {
+        let item = python.structs.item_at(desc, i)
+        if item.kind == 'x' || item.repeat == 0 || item.size == 0 && !is_text(item.kind) { return false }
+        let room = MAX_SIZE.checked_sub(item.offset) ?? return false
+        if item.size > 0 && item.repeat > room / item.size { return false }
+    }
+    true
+}
+
+test "a format of any bytes that passes the check stays within the largest size" {
+    verify.property(seed: 2, trials: 3000) { mut t => stays_within(mut t) }
+}
+
+test "any layout is refused or stays within the largest size" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    assert stays_within(mut t)
+}

@@ -1130,13 +1130,15 @@ test "py: a nested interpreter spends its parent's fuel and memory" {
     const view = try box.scope(.{ .limits = .{ .fuel = 5_000_000, .memory_bytes = 32 << 20 } });
     // Each start pays for the realm image it copies, so the loop ends on the parent's fuel.
     try expectError(error.Limit, view.py.exec(
-        \\import _native, sys
+        \\import gc, sys
+        \\_native = gc._native
         \\for i in range(1000):
         \\    _native.run_python([sys.executable, '-c', 'pass'], '/work', [], b'', False, [])
     , .{}));
     // The child's heap is the part of its parent's above the parent's live cells.
     try expectPython(view.py,
-        \\import _native, sys
+        \\import gc, sys
+        \\_native = gc._native
         \\keep = bytes(16 << 20)
         \\child = 'x = bytes(20 << 20)'
         \\r = _native.run_python([sys.executable, '-c', child], '/work', [], b'', False, [])
@@ -2531,10 +2533,118 @@ test "py: putenv leaves posix.environ and format takes self as a field" {
     , 0, "False\ncart-sku\n", "");
 }
 
-test "py: marshal signs code after its hash module becomes unimportable" {
+test "py: eval of a generator's code makes the generator" {
     var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
-    // `marshal` loads its hash with itself, as CPython's C marshal needs no import. CPython
+    // The output is CPython 3.13's.
+    try expectPython(box.py,
+        \\def orders(): yield 'A-1'
+        \\async def ship(): return 'sent'
+        \\made = eval(orders.__code__), eval(ship.__code__)
+        \\print([(type(m).__name__, m.__name__) for m in made], next(made[0]))
+        \\try:
+        \\    made[1].send(None)
+        \\except StopIteration as e:
+        \\    print(e.value, exec(orders.__code__))
+    , 0, "[('generator', 'orders'), ('coroutine', 'ship')] A-1\nsent None\n", "");
+}
+
+test "py: a guest cannot import _native, and its functions refuse wrong arguments" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // A library module's globals still hold `_native`, so each function gets each value in
+    // each number of arguments. The last line prints only if none of them stopped the host.
+    try expectPython(box.py,
+        \\import gc, importlib, sys
+        \\for load in (lambda: __import__('_native'), lambda: importlib.import_module('_native')):
+        \\    try:
+        \\        load()
+        \\    except ModuleNotFoundError as e:
+        \\        print(e)
+        \\print('_native' in sys.modules, '_type_call' in sorted.__globals__)
+        \\class Price(int): pass
+        \\values = [None, 7, -1, 1 << 70, 2.5, 'sku', b'sku', bytearray(3), [], [1, 'a'], (), (1, 2),
+        \\          {}, {1}, Price, Price(5), len, (lambda: 1), (lambda: 1).__code__, iter([1]),
+        \\          (n for n in 'a'), sys._getframe(), KeyError(1), enumerate('a'), range(3)]
+        \\native = gc._native
+        \\calls = 0
+        \\for name, f in list(vars(native).items()):
+        \\    if not callable(f) or name.startswith(('__', 'thread_', 'trace_')):
+        \\        continue
+        \\    for count in range(7):
+        \\        for value in values:
+        \\            calls += 1
+        \\            try:
+        \\                f(*[value] * count)
+        \\            except Exception:
+        \\                pass
+        \\print(calls > 30_000)
+    , 0, "No module named '_native'\nNo module named '_native'\nFalse False\nTrue\n", "");
+}
+
+test "py: code that a guest forges for marshal is refused" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // The bytecode of `lambda: 42` with one more byte, under the tag of the original. CPython
+    // has no tag, and reads this library's code no more than this library reads CPython's.
+    try expectPython(box.py,
+        \\import gc, marshal
+        \\parts = gc._native.code_parts((lambda: 42).__code__)
+        \\print(eval(gc._native.code_make(parts)))
+        \\try:
+        \\    gc._native.code_make((parts[0] + b'\0',) + parts[1:])
+        \\except ValueError as e:
+        \\    print(e)
+        \\print(hasattr(marshal, '_KEY'))
+    , 0, "42\nbad marshal data (code from another process)\nFalse\n", "");
+}
+
+test "py: marshal writes a module of many functions" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // The bound on nested code counts depth, so functions beside one another never reach it.
+    try expectPython(box.py,
+        \\import marshal
+        \\source = ''.join(f'def f{i}():\n    return lambda: {i}\n' for i in range(300))
+        \\code = marshal.loads(marshal.dumps(compile(source, 'price.py', 'exec')))
+        \\scope = {}
+        \\exec(code, scope)
+        \\print(sum(scope[f'f{i}']()() for i in range(300)))
+    , 0, "44850\n", "");
+}
+
+test "py: a damaged struct or csv state raises instead of stopping the host" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    try expectPython(box.py,
+        \\import csv, struct
+        \\s = struct.Struct('<iq')
+        \\said = set()
+        \\for codes in (b'', b'\1' + b'i' * 25, b'\7' + s._codes[1:], s._codes[:-1]):
+        \\    s._codes = codes
+        \\    for use in (lambda: s.pack(1, 2), lambda: s.unpack(bytes(12))):
+        \\        try:
+        \\            use()
+        \\        except ValueError as e:
+        \\            said.add(str(e))
+        \\print(said)
+        \\rows = csv.reader(['sku,price', '"a,1'])
+        \\for i in range(len(rows._st)):
+        \\    held = rows._st[i]
+        \\    rows._st[i] = 'damaged'
+        \\    try:
+        \\        next(rows)
+        \\    except (TypeError, StopIteration):
+        \\        pass
+        \\    rows._st[i] = held
+        \\print('done')
+    , 0, "{'bad struct codes'}\ndone\n", "");
+}
+
+test "py: marshal signs code without its hash module" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // The machine signs the code, as CPython's C marshal needs no import. CPython
     // 3.15 printed this.
     try expectPython(box.py,
         \\import marshal, sys
@@ -4589,7 +4699,7 @@ test "checkpoint: refuse another release's format, spec version and fingerprint 
     const saved = try order.checkpoint();
     defer gpa.free(saved);
     try expectEqualStrings("ZCP5", saved[0..4]);
-    try expectEqual(8, sdk.spec_version);
+    try expectEqual(10, sdk.spec_version);
     try expectEqual(sdk.spec_version, std.mem.readInt(u32, saved[4..8], .little));
     try expectEqual(sdk.fingerprint, std.mem.readInt(u64, saved[8..16], .little));
     try expect(sdk.fingerprint != 0);
@@ -6372,7 +6482,8 @@ test "py: a nested interpreter's flags follow its options and environment" {
     defer box.deinit();
     // `-E` hides PYTHONDEVMODE, and `-I` isolates the child and keeps its path safe.
     try expectPython(box.py,
-        \\import _native, sys
+        \\import gc, sys
+        \\_native = gc._native
         \\fields = 'dev_mode ignore_environment isolated safe_path'.split()
         \\show = f'import sys; print(*(getattr(sys.flags, n) for n in {fields!r}))'
         \\for opts in ([], ['-E'], ['-I', '-X', 'dev']):
@@ -8080,4 +8191,580 @@ test "py: ctypes holds the simple C types and their sizes, without foreign calls
         \\this type has no size
         \\
     , "");
+}
+
+test "py: _lzma decodes a stream longer than its dictionary" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // liblzma wrote the first stream from 10,240 bytes with a dictionary of 4,096. The second
+    // reaches 5,008 bytes back, and its header here names the smaller dictionary, which
+    // CPython refuses too.
+    try expectPython(box.py,
+        \\import _lzma, binascii
+        \\data = binascii.a2b_base64(b'EgAQAAD//////////wAAAEJERYGVD0JzxCnS/fGLqIOesKowdQse85NmtBf5'
+        \\                           b'ALSeeJ6YvEdDgvkoz+N2IsJahvubeRNHZnehpp7YWrxKuqd788tPJbNa84Ne'
+        \\                           b'Sim2nCa3S/vFHfEU9EzQjToXP/JbhBSxXfzC3Rr///vv4AA=')
+        \\want = bytes(range(64)) * 160
+        \\d = _lzma.LZMADecompressor()
+        \\print(d.decompress(data) == want, d.eof)
+        \\f = [{'id': _lzma.FILTER_LZMA1, 'dict_size': 4096, 'lc': 0, 'lp': 2, 'pb': 0}]
+        \\print(_lzma.LZMADecompressor(_lzma.FORMAT_RAW, filters=f).decompress(data[13:]) == want)
+        \\far = binascii.a2b_base64(b'XQAAAQD//////////wAzGEqmJ001+k/rtVvsnGYrunnn0tOGz5bMXs439xOR'
+        \\                          b'+SUHWGo6l8B2o///8SVXwA==')
+        \\print(_lzma.LZMADecompressor().decompress(far) == b'far away' + bytes(5000) + b'far away')
+        \\try:
+        \\    _lzma.LZMADecompressor().decompress(far[:1] + b'\0\x10\0\0' + far[5:])
+        \\except _lzma.LZMAError as e:
+        \\    print(e)
+    , 0, "True True\nTrue\nTrue\nCorrupt input data\n", "");
+}
+
+test "sh: awk keeps the last record for END after a rule rebuilds it" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
+    defer box.deinit();
+    // gawk 5.2.1 printed this. Each `$0` is long enough to live outside the first scratch block.
+    try expectScript(box.sh,
+        \\seq 1 3 | awk '{ $0 = $0 sprintf("%03000d", $1); $2 = "end" } END { print length($0), substr($1, 1, 3), $2 }'
+        \\printf 'a b\nc d\n' | awk '{ $2 = $2 "x" } END { s = "12345678" "9"; print $0; print $2, NF, s }'
+        \\printf 'a1b\n' | awk -v FS=1 '{ $0 = $0 "1c" } END { print $3; print gensub(/[a-c]/, "<&>", "g") }'
+    , 0, "3005 300 end\nc dx\ndx 2 123456789\nc\n<a>1<b>1<c>\n", "");
+}
+
+test "sh: awk takes a huge gensub count and compares a NaN" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
+    defer box.deinit();
+    // gawk 5.2.1 printed this: a NaN differs from every number and sorts after them.
+    try expectScript(box.sh,
+        \\awk 'BEGIN {
+        \\  print gensub(/a/, "b", 1e300, "aaa"), gensub(/a/, "b", 4294967297, "aaa"), gensub(/a/, "b", 2, "aaa")
+        \\  n = log(-1)
+        \\  print (n < 1), (n > 1), (n == 1), (n != 1), (n == n), (n <= 1), (n >= 1), (1 < n), (1 > n)
+        \\  a[1] = n; a[2] = 5; a[3] = "x"; a[4] = -1
+        \\  k = asort(a)
+        \\  print k, a[1], a[2], a[4], mktime("9223372036854775807 1 1 0 0 0")
+        \\}' 2>&1
+        \\echo x | awk '{ print $(log(-1)) }' 2>&1
+        \\echo x | awk '{ print $(-1e300) }' 2>&1
+    , 2, "aaa aaa aba\n0 0 0 1 0 0 0 0 0\n4 -1 5 x -1\n" ++
+        "awk: cmd. line:1: fatal: attempt to access field -2147483648\n" ++
+        "awk: cmd. line:1: fatal: attempt to access field -2147483648\n", "");
+}
+
+test "sh: jq checks a slice named by an object path" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
+    defer box.deinit();
+    // jq 1.7.1 printed this.
+    try expectScript(box.sh,
+        \\for p in 'delpaths([[{"a":1}]])' 'delpaths([[{}]])' 'delpaths([[{"start":"x","end":1}]])' 'setpath([{"end":1}];[3])' 'getpath([{"a":1}])' 'setpath([20000000000];3)' 'delpaths([[{"end":1,"start":0}]])' 'setpath([{"start":0,"end":1,"z":2}];[3])'; do
+        \\  jq -nc "[1,2] | try $p catch ."
+        \\done
+    , 0, "\"Array/string slice indices must be integers\"\n" ++
+        "\"Array/string slice indices must be integers\"\n" ++
+        "\"Array/string slice indices must be integers\"\n" ++
+        "\"Array/string slice indices must be integers\"\n" ++
+        "\"Array/string slice indices must be integers\"\n" ++
+        "\"Array index too large\"\n[2]\n[3,2]\n", "");
+}
+
+test "py: _lzma encodes LZMA1 without literal context" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // liblzma reads the stream back, and writes the same bytes for three literals.
+    try expectPython(box.py,
+        \\import _lzma
+        \\for lc in 0, 1, 4:
+        \\    f = [{'id': _lzma.FILTER_LZMA1, 'lc': lc, 'lp': 0, 'pb': 0}]
+        \\    c = _lzma.LZMACompressor(_lzma.FORMAT_RAW, filters=f)
+        \\    packed = c.compress(b'abc') + c.flush()
+        \\    print(packed.hex(), _lzma.LZMADecompressor(_lzma.FORMAT_RAW, filters=f).decompress(packed))
+    , 0, "003099abd6190d36fff3210000 b'abc'\n003099abd6190d36fff3210000 b'abc'\n" ++
+        "0030994dd89588a4fff66f4000 b'abc'\n", "");
+}
+
+test "sh: date carries months past 1,200 and refuses times out of range" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
+    defer box.deinit();
+    // GNU coreutils 9.7 printed the `-d` lines, and `-v` sets a month as BSD date does.
+    try expectScript(box.sh,
+        \\export TZ=UTC
+        \\date -d '2024-01-31 1300 months' +%F
+        \\date -d '2024-01-31 200 years ago' +%F
+        \\date -d '2024-01-31 999999999 years' +%Y
+        \\date -d '2024-01-31 99999999999 years' +%F 2>&1
+        \\date -d '2024-01-31 9223372036854775807 months ago' +%F 2>&1
+        \\date -d '@9223372036854775807' +%F 2>&1
+        \\date -r 0 -v 2024m +%F
+        \\date -r 0 -v +9223372036854775807y +%F 2>&1
+    , 1, "2132-05-31\n1824-01-31\n1000002023\n" ++
+        "date: invalid date ‘2024-01-31 99999999999 years’\n" ++
+        "date: invalid date ‘2024-01-31 9223372036854775807 months ago’\n" ++
+        "date: invalid date ‘@9223372036854775807’\n" ++
+        "2138-08-01\ndate: +9223372036854775807y: illegal time adjustment\n", "");
+}
+
+test "sh: diff refuses a width of 0" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
+    defer box.deinit();
+    // GNU diffutils 3.10 printed this.
+    try expectScript(box.sh,
+        \\printf 'a\nb\n' > one; printf 'a\nc\n' > two
+        \\diff -y -W 0 one two 2>&1
+        \\diff -y -W 1 one two
+    , 1, "diff: invalid width '0'\ndiff: Try 'diff --help' for more information.\n" ++
+        " \n|\n", "");
+}
+
+test "sh: seq counts past 128 bits" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
+    defer box.deinit();
+    // GNU coreutils 9.7 printed this.
+    try expectScript(box.sh,
+        \\seq 170141183460469231731687303715884105728 170141183460469231731687303715884105728
+        \\seq 170141183460469231731687303715884105727 170141183460469231731687303715884105729
+        \\seq 170141183460469231731687303715884105728 | head -n 2
+    , 0, "170141183460469231731687303715884105728\n" ++
+        "170141183460469231731687303715884105727\n170141183460469231731687303715884105728\n" ++
+        "170141183460469231731687303715884105729\n1\n2\n", "");
+}
+
+test "sh: jq refuses a date out of range" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
+    defer box.deinit();
+    // jq 1.7.1 printed this.
+    try expectScript(box.sh,
+        \\for q in '1e300|gmtime' 'nan|gmtime' '1e300|todate' '1e12|gmtime|.[0]' \
+        \\  '[1e300,0,1,0,0,0]|mktime' '[2024,1e10,1,0,0,0]|mktime' '[1e300,0,1,0,0,0]|strftime("%Y")'; do
+        \\  jq -nc "try ($q) catch ."
+        \\done
+    , 0, "\"error converting number of seconds since epoch to datetime\"\n" ++
+        "\"error converting number of seconds since epoch to datetime\"\n" ++
+        "\"error converting number of seconds since epoch to datetime\"\n" ++ "33658\n" ++
+        "\"mktime requires parsed datetime inputs\"\n" ++
+        "\"mktime requires parsed datetime inputs\"\n" ++
+        "\"strftime/1 requires parsed datetime inputs\"\n", "");
+}
+
+test "py: assignments to a function or an exception check their type" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // CPython 3.13 printed this. The calls ran with the bad value before.
+    try expectPython(box.py,
+        \\def f(a=1, *, b=2): return a + b
+        \\def outer():
+        \\    x = 1
+        \\    def inner(): return x
+        \\    return inner
+        \\e = ValueError()
+        \\def attempt(o, name, value):
+        \\    try:
+        \\        setattr(o, name, value)
+        \\    except (TypeError, ValueError) as x:
+        \\        print(type(x).__name__, x)
+        \\for name in ("__defaults__", "__kwdefaults__", "__code__", "__name__", "__qualname__", "__dict__"):
+        \\    attempt(f, name, 5)
+        \\attempt(f, "__code__", outer().__code__)
+        \\for name in "__traceback__", "__context__", "__suppress_context__":
+        \\    attempt(e, name, 5)
+        \\try:
+        \\    e.with_traceback(5)
+        \\except TypeError as x:
+        \\    print(x)
+        \\try:
+        \\    type(f)(outer().__code__, {}, "g", None, (5,))
+        \\except TypeError as x:
+        \\    print(x)
+        \\f.__defaults__, f.__kwdefaults__ = (5,), None
+        \\print(f(b=1), f(b=2))
+        \\f.__defaults__ = None
+        \\f.__code__ = (lambda: 7).__code__
+        \\print(f())
+        \\def g(a): return a
+        \\f.__defaults__ = g.__defaults__ = 1, 2
+        \\print(f(), g(), g(5))
+        \\try:
+        \\    f(1)
+        \\except TypeError as x:
+        \\    print(x)
+    , 0,
+        \\TypeError __defaults__ must be set to a tuple object
+        \\TypeError __kwdefaults__ must be set to a dict object
+        \\TypeError __code__ must be set to a code object
+        \\TypeError __name__ must be set to a string object
+        \\TypeError __qualname__ must be set to a string object
+        \\TypeError __dict__ must be set to a dictionary, not a 'int'
+        \\ValueError f() requires a code object with 0 free vars, not 1
+        \\TypeError __traceback__ must be a traceback or None
+        \\TypeError exception context must be None or derive from BaseException
+        \\TypeError attribute value type must be bool
+        \\__traceback__ must be a traceback or None
+        \\arg 5 (closure) expected cell, found int
+        \\6 7
+        \\7
+        \\7 2 5
+        \\f() takes from -2 to 0 positional arguments but 1 was given
+        \\
+    , "");
+}
+
+test "py: sys._getframe refuses a depth that is no integer" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // CPython 3.13 printed this, but for the wording of a depth past a C int.
+    try expectPython(box.py,
+        \\import sys
+        \\for args in ("a",), (1.5,), (None,), (1, 2), (10**30,), (50,):
+        \\    try:
+        \\        sys._getframe(*args)
+        \\    except (TypeError, ValueError, IndexError) as e:
+        \\        print(e)
+        \\print(sys._getframe(-1) is sys._getframe(), sys._getframe(True and 0).f_code.co_name)
+    , 0,
+        \\'str' object cannot be interpreted as an integer
+        \\'float' object cannot be interpreted as an integer
+        \\'NoneType' object cannot be interpreted as an integer
+        \\_getframe expected at most 1 argument, got 2
+        \\cannot fit 'int' into an index-sized integer
+        \\call stack is not deep enough
+        \\True <module>
+        \\
+    , "");
+}
+
+test "py: a comparison or hash of deep nesting raises RecursionError" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // CPython raises RecursionError for the lists that hold themselves, and has no fixed bound
+    // for the others. Every one of these overflowed the native stack before.
+    try expectPython(box.py,
+        \\import types
+        \\def deep(wrap):
+        \\    x = ()
+        \\    for _ in range(60000):
+        \\        x = wrap(x)
+        \\    return x
+        \\def attempt(name, f):
+        \\    try:
+        \\        print(name, f())
+        \\    except RecursionError as e:
+        \\        print(name, e)
+        \\a, b = [], []
+        \\a.append(a)
+        \\b.append(b)
+        \\attempt("==", lambda: a == b)
+        \\attempt("<", lambda: a < b)
+        \\attempt("in", lambda: a in [b])
+        \\s, t = deep(lambda x: (x,)), deep(lambda x: (x,))
+        \\attempt("tuple", lambda: s == t)
+        \\attempt("order", lambda: s < t)
+        \\attempt("hash", lambda: hash(s))
+        \\attempt("dict", lambda: deep(lambda x: {1: x}) == deep(lambda x: {1: x}))
+        \\attempt("slice", lambda: hash(deep(lambda x: slice(x))))
+        \\attempt("method", lambda: hash(deep(lambda x: types.MethodType(x or len, 1))))
+        \\s = t = ()
+        \\for _ in range(900):
+        \\    s, t = (s,), (t,)
+        \\print(s == t, hash(s) == hash(t), s < t)
+    , 0,
+        \\== maximum recursion depth exceeded in comparison
+        \\< maximum recursion depth exceeded in comparison
+        \\in maximum recursion depth exceeded in comparison
+        \\tuple maximum recursion depth exceeded in comparison
+        \\order maximum recursion depth exceeded in comparison
+        \\hash maximum recursion depth exceeded in comparison
+        \\dict maximum recursion depth exceeded in comparison
+        \\slice maximum recursion depth exceeded in comparison
+        \\method maximum recursion depth exceeded in comparison
+        \\True True False
+        \\
+    , "");
+}
+
+test "py: a set keeps each member when it grows" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // The hashes share their low bits, so each insert fills a run and jumps past it.
+    try expectPython(box.py,
+        \\s = {n << 20 for n in range(24)}
+        \\print(len(s), all(n << 20 in s for n in range(24)), len(s | {n << 20 for n in range(24)}))
+        \\for shift in range(4, 40):
+        \\    for size in 5, 24, 100, 700:
+        \\        s = set(n << shift for n in range(size))
+        \\        assert all(n << shift in s for n in range(size)), (shift, size)
+        \\        s.difference_update([n << shift for n in range(size)])
+        \\        assert not s, (shift, size)
+    , 0,
+        \\24 True 24
+        \\
+    , "");
+}
+
+test "py: async without for in a comprehension is a syntax error" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // CPython 3.13 printed this.
+    try expectPython(box.py,
+        \\for source in "[x async y]", "{x async y}", "(x async y)", "f(x async y)", "{x: 1 async y}", "[x for y in z async w]":
+        \\    try:
+        \\        compile(source, "", "eval")
+        \\    except SyntaxError as e:
+        \\        print(e.msg, e.offset)
+    , 0,
+        \\invalid syntax 10
+        \\invalid syntax 10
+        \\invalid syntax 10
+        \\invalid syntax 11
+        \\invalid syntax 13
+        \\invalid syntax 21
+        \\
+    , "");
+}
+
+test "py: a tuple without items may end at the heap's last byte" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    const view = try box.scope(.{ .limits = .{ .memory_bytes = 64 << 20 } });
+    // Each sum is a header without items. The live bytes keep the heap at its full size, and
+    // the pads move the cells, so in one of the rounds a header ends where the heap does.
+    try expectPython(view.py,
+        \\class T(tuple):
+        \\    pass
+        \\u = T()
+        \\keep = [b"x" * 1000000 for _ in range(45)]
+        \\for r in range(3):
+        \\    pad = b"y" * (8 * r)
+        \\    for n in range(1000000):
+        \\        s = u + u
+        \\print(s)
+    , 0, "()\n", "");
+}
+
+test "py: a subclass of int or str is not bytes" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // CPython 3.13 printed this. The first call stopped the host before.
+    try expectPython(box.py,
+        \\import struct
+        \\class I(int): pass
+        \\class S(str): pass
+        \\class B(bytes): pass
+        \\for fmt, v in ("3s", I(5)), ("3s", S("a")), ("c", S("a")), ("p", I(3)), ("3s", B(b"ab")):
+        \\    try:
+        \\        print(struct.pack(fmt, v))
+        \\    except struct.error as e:
+        \\        print(e)
+    , 0,
+        \\argument for 's' must be a bytes object
+        \\argument for 's' must be a bytes object
+        \\char format requires a bytes object of length 1
+        \\argument for 'p' must be a bytes object
+        \\b'ab\x00'
+        \\
+    , "");
+}
+
+test "py: the methods of a property check their argument count" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // CPython 3.13 printed this.
+    try expectPython(box.py,
+        \\p = property(lambda self: 1, lambda self, v: None, lambda self: None)
+        \\for name in "__set__", "__delete__", "getter", "setter", "deleter":
+        \\    for args in (), (1,), (1, 2), (1, 2, 3):
+        \\        try:
+        \\            print(name, len(args), type(getattr(p, name)(*args)).__name__)
+        \\        except TypeError as e:
+        \\            print(name, len(args), e)
+    , 0,
+        \\__set__ 0  expected 2 arguments, got 0
+        \\__set__ 1  expected 2 arguments, got 1
+        \\__set__ 2 NoneType
+        \\__set__ 3  expected 2 arguments, got 3
+        \\__delete__ 0 expected 1 argument, got 0
+        \\__delete__ 1 NoneType
+        \\__delete__ 2 expected 1 argument, got 2
+        \\__delete__ 3 expected 1 argument, got 3
+        \\getter 0 property.getter() takes exactly one argument (0 given)
+        \\getter 1 property
+        \\getter 2 property.getter() takes exactly one argument (2 given)
+        \\getter 3 property.getter() takes exactly one argument (3 given)
+        \\setter 0 property.setter() takes exactly one argument (0 given)
+        \\setter 1 property
+        \\setter 2 property.setter() takes exactly one argument (2 given)
+        \\setter 3 property.setter() takes exactly one argument (3 given)
+        \\deleter 0 property.deleter() takes exactly one argument (0 given)
+        \\deleter 1 property
+        \\deleter 2 property.deleter() takes exactly one argument (2 given)
+        \\deleter 3 property.deleter() takes exactly one argument (3 given)
+        \\
+    , "");
+}
+
+test "py: a weak cell has a class to show" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // CPython has no such cell, so this is the machine's own answer.
+    try expectPython(box.py,
+        \\import weakref
+        \\class A:
+        \\    pass
+        \\a = A()
+        \\cell = weakref.ref(a)._wr_cell
+        \\print(type(cell), isinstance(cell, object))
+    , 0, "<class 'object'> True\n", "");
+}
+
+test "sh: a tool that the command hash finds waits on a full pipe" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
+    defer box.deinit();
+    // The first call hashes the tool, and the next finds it by its hash.
+    try expectScript(box.sh,
+        \\seq 1; seq 50000 | wc -l
+        \\/usr/bin/seq 50000 | wc -l
+        \\seq 50000 | tail -n 1
+    , 0,
+        \\1
+        \\50000
+        \\50000
+        \\50000
+        \\
+    , "");
+}
+
+test "sh: rg shows a line with two multiline matches once" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
+    defer box.deinit();
+    // ripgrep 14.1.0 printed this.
+    try expectScript(box.sh,
+        \\printf 'foo boo\nbar oo\n' > f
+        \\rg -U 'o+' f; rg -nU 'oo\nbar|oo' f
+    , 0,
+        \\foo boo
+        \\bar oo
+        \\1:foo boo
+        \\2:bar oo
+        \\
+    , "");
+}
+
+test "sh: git reports a commit or a stash without parents" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
+    defer box.deinit();
+    // git 2.55.0 printed this.
+    try expectScript(box.sh,
+        \\{
+        \\export GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@b GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@b
+        \\git init -q -b main r; cd r
+        \\git commit --amend; echo "amend $?"
+        \\echo a > a; git add a; git commit -qm one
+        \\mkdir -p .git/logs/refs; git rev-parse HEAD > .git/refs/stash
+        \\printf '%040d %s a <a@b> 1 +0000\tx\n' 0 $(git rev-parse HEAD) > .git/logs/refs/stash
+        \\for c in show pop apply; do git stash $c; echo "stash $c $?"; done
+        \\git rev-parse --short=50 HEAD | wc -c
+        \\} 2>&1
+    , 0,
+        \\fatal: You have nothing to amend.
+        \\amend 128
+        \\fatal: 'refs/stash@{0}' is not a stash-like commit
+        \\stash show 128
+        \\fatal: 'refs/stash@{0}' is not a stash-like commit
+        \\stash pop 128
+        \\fatal: 'refs/stash@{0}' is not a stash-like commit
+        \\stash apply 128
+        \\41
+        \\
+    , "");
+}
+
+test "sh: git refuses each work tree command in a bare repository" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
+    defer box.deinit();
+    // git 2.55.0 printed this.
+    try expectScript(box.sh,
+        \\{
+        \\export GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@b GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@b
+        \\git init -q -b main r; git init -q -b main --bare b; cd r
+        \\echo a > a; git add a; git commit -qm one
+        \\git remote add o ../b; git push -q o main 2> /dev/null; cd ../b
+        \\for c in 'commit -a -m y' 'commit --amend -m y' 'checkout main' 'checkout -b x' \
+        \\    'switch -c x' 'add a' 'rm a' 'mv a b' 'restore a' stash 'stash list' 'rebase main' \
+        \\    status diff 'diff HEAD' 'grep a' 'ls-files -m' 'ls-files -o' 'ls-files -d'; do
+        \\  said=$(git $c 2>&1); echo "$? $said"
+        \\done | sort | uniq -c
+        \\git ls-files; echo "ls $?"; git log --format=%s
+        \\} 2>&1
+    , 0,
+        \\     19 128 fatal: this operation must be run in a work tree
+        \\ls 0
+        \\one
+        \\
+    , "");
+}
+
+test "sh: jq orders a NaN below every number" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
+    defer box.deinit();
+    // jq 1.7 printed this. A NaN is also below another NaN on its right, so none equals itself.
+    try expectScript(box.sh,
+        \\jq -nc '[nan,1,nan,2]|sort, ([1,nan]|min), ([nan,1]|max), ([nan,nan,1]|unique|length)'
+        \\jq -nc '[nan<nan, nan==nan, nan>nan, 1<nan, nan<=nan, nan>=nan, nan!=nan, [nan]<[nan]]'
+        \\jq -nc '([nan,nan]|group_by(.)|length), ([nan,1]|sort_by(.)), ([[nan,1],[nan,0]]|sort)'
+        \\jq -nc '[range(40)|if . % 3 == 0 then nan else 40 - . end]|sort|.[14:18]'
+    , 0,
+        \\[null,null,1,2]
+        \\null
+        \\1
+        \\3
+        \\[true,false,false,false,true,false,true,true]
+        \\2
+        \\[null,1]
+        \\[[null,1],[null,0]]
+        \\[2,3,5,6]
+        \\
+    , "");
+}
+
+test "py: a power of 0, 1 or -1 takes no time for its exponent" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // CPython 3.13 printed this. One step for each unit of the exponent would take minutes.
+    try expectPython(box.py,
+        \\n = 10 ** 12
+        \\print(1 ** n, 0 ** n, (-1) ** n, (-1) ** (n + 1), 0 ** 0, True ** n)
+        \\print((1).__pow__(n), pow(-1, n + 1), pow(-1, n + 1, 7), pow(0, n, 7), n.__rpow__(1))
+        \\print(2 ** 62, (-2) ** 63, 3 ** 40)
+    , 0,
+        \\1 0 1 -1 1 1
+        \\1 -1 6 0 1
+        \\4611686018427387904 -9223372036854775808 12157665459056928801
+        \\
+    , "");
+}
+
+test "py: an empty bytes repeated takes no time for its count" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // CPython 3.13 printed this. One step for each repetition would take minutes.
+    try expectPython(box.py,
+        \\n = 10 ** 12
+        \\print(b"" * n, bytearray() * n, "" * n, () * n, [] * n, b"ab" * 0, bytearray(b"ab") * 2)
+    , 0, "b'' bytearray(b'')  () [] b'' bytearray(b'abab')\n", "");
+}
+
+test "py: int reads long digits in linear time or charges for them" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    const view = try box.scope(.{ .limits = .{ .fuel = 1 << 24 } });
+    // CPython 3.13 printed this. A digit of base 32 or 8 crosses limbs.
+    try expectPython(view.py,
+        \\s = "f1_e0" + "9a" * 1000000
+        \\print(hex(int(s, 16)) == "0x" + s.replace("_", ""))
+        \\print(int("vutsr0123456789", 32), int("-0o7654321076543210765432107", 0), int("1" * 70, 2))
+        \\print(int("z" * 1000, 36) == 36 ** 1000 - 1)
+    , 0,
+        \\True
+        \\37739618817081529801993 -37007935826994711114823 1180591620717411303423
+        \\True
+        \\
+    , "");
+    try expectError(error.Limit, view.py.exec("int('1' * 2000000, 36)", .{}));
 }

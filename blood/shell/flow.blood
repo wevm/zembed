@@ -260,7 +260,7 @@ pub fn Shell.builtin_let(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> O
     }
     let v: i64 = 0
     for expr in ops {
-        sh.arith_label = b"let".to_vec()
+        sh.arith_label = .Let
         v = match try sh.arith(expr) {
             .Ok(n) => n
             .Err(.Discard) => return .Some(1)

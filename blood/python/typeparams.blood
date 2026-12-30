@@ -1,0 +1,254 @@
+// Ports src/python/typeparams.zig at 540b43a6.
+//
+// Type parameter lists (PEP 695): `def f[T]()` and `class C[T]` become a call of a hidden
+// function, the annotation scope, which creates the parameters through `_typing`, defines
+// the function or class inside, and returns it. A class gains `Generic[...]` as its last base
+// and `__type_params__` in its namespace. A function gains `__type_params__`. Bounds,
+// constraints and defaults evaluate lazily through small functions, as CPython's do.
+namespace python.typeparams
+
+/// The name of an annotation scope starts with this, which `Compiler.qualify` skips.
+pub const SCOPE_PREFIX: [u8; 23] = b"<generic parameters of "
+
+const NO_NODES: python.List<u32> = python.List { at: 0, n: 0 }
+
+/// Builds nodes on one line. The arena stays here while it works, since a node's index is all that
+/// refers to it.
+priv struct Builder { a: python.Arena, line: u32 }
+
+priv fn Builder.expr(mut b: Builder, kind: python.ast.ExprKind) -> u32 {
+    let e = b.a.new_expr()
+    b.a.exprs[e] = python.ast.Expr { line: b.line, kind }
+    e
+}
+
+priv fn Builder.stmt(mut b: Builder, kind: python.ast.StmtKind) -> u32 {
+    let s = b.a.new_stmt()
+    b.a.stmts[s] = python.ast.Stmt { line: b.line, kind }
+    s
+}
+
+priv fn Builder.name(mut b: Builder, name: python.Text) -> u32 { b.expr(.Name(name)) }
+
+/// A name that the lowering makes up.
+priv fn Builder.name_of(mut b: Builder, name: [u8]) -> u32 {
+    let text = b.a.text(name)
+    b.name(text)
+}
+
+priv fn Builder.str(mut b: Builder, s: python.Text) -> u32 { b.expr(.Constant(.Str(s))) }
+
+priv fn Builder.int(mut b: Builder, digits: [u8]) -> u32 {
+    let text = b.a.text(digits)
+    b.expr(.Constant(.Int(text)))
+}
+
+priv fn Builder.tuple(mut b: Builder, items: [u32]) -> u32 {
+    let list = b.a.list_ids(items)
+    b.expr(.Tuple(list))
+}
+
+priv fn Builder.attr(mut b: Builder, value: u32, name: [u8]) -> u32 {
+    let text = b.a.text(name)
+    b.expr(.Attribute(python.ast.ExprAttribute { value, name: text }))
+}
+
+priv fn Builder.call(mut b: Builder, func: u32, args: [u32]) -> u32 {
+    let list = b.a.list_ids(args)
+    b.expr(.Call(python.ast.ExprCall { func, args: list, keywords: python.List { at: 0, n: 0 } }))
+}
+
+/// `.tp.<name>`, a helper of the `_typing` module.
+priv fn Builder.typing(mut b: Builder, name: [u8]) -> u32 {
+    let module = b.name_of(b".tp")
+    b.attr(module, name)
+}
+
+priv fn Builder.assign(mut b: Builder, target: u32, value: u32) -> u32 {
+    let targets = b.a.list_ids([target])
+    b.stmt(.Assign(python.ast.StmtAssign { targets, value }))
+}
+
+priv fn Builder.ret(mut b: Builder, value: u32) -> u32 { b.stmt(.Return(.Some(value))) }
+
+/// `.tp = __import__('_typing')`.
+priv fn Builder.import(mut b: Builder) -> u32 {
+    let module = b.a.text(b"_typing")
+    let import = b.name_of(b"__import__")
+    let value = b.call(import, [b.str(module)])
+    b.assign(b.name_of(b".tp"), value)
+}
+
+/// `lambda format=1, /: body`, an evaluator that `_typing` calls on first use.
+priv fn Builder.evaluator(mut b: Builder, body: Option<u32>) -> u32 {
+    let .Some(e) = body else { return b.typing(b"_unset") }
+    let args = b.format_only()
+    let body = b.guard(e)
+    b.expr(.Lambda(python.ast.ExprLambda { args, body, evaluator: true }))
+}
+
+/// The parameters `(format=1, /)` of an evaluator, as CPython compiles them.
+priv fn Builder.format_only(mut b: Builder) -> u32 {
+    let args = b.a.new_arguments()
+    let defaults = b.a.list_ids([b.int(b"1")])
+    let name = b.a.text(b"format")
+    let posonly = b.a.list_args([python.ast.Arg { name, line: b.line }])
+    b.a.arguments[args] = python.ast.Arguments { posonly, defaults }
+    args
+}
+
+/// `body if format <= 2 else .tp._not_implemented()`: formats past
+/// VALUE_WITH_FAKE_GLOBALS raise NotImplementedError, which `annotationlib` emulates.
+priv fn Builder.guard(mut b: Builder, body: u32) -> u32 {
+    let rights = b.a.list_ids([b.int(b"2")])
+    let ops = b.a.list_cmp_ops([.Le])
+    let left = b.name_of(b"format")
+    let cond = b.expr(.Compare(python.ast.ExprCompare { left, ops, rights }))
+    let refuse = b.typing(b"_not_implemented")
+    let else_body = b.call(refuse, [])
+    b.expr(.IfExp(python.ast.ExprIfExp { cond, body, else_body }))
+}
+
+/// The statements that create one parameter in the annotation scope.
+priv fn Builder.make_param(mut b: Builder, mut out: Vec<u32>, param: python.ast.TypeParam) {
+    let name = b.str(param.name)
+    let value = match param.kind {
+        .Typevar => {
+            // A bound that is a tuple lists constraints.
+            let constrains = if param.bound is .Some(e) { b.a.exprs[e].kind is .Tuple(_) } else { false }
+            let bound = b.evaluator(if constrains { .None } else { param.bound })
+            let constraints = b.evaluator(if constrains { param.bound } else { .None })
+            b.call(b.typing(b"_make_typevar"), [name, bound, constraints])
+        },
+        .Typevartuple => b.call(b.typing(b"_make_typevartuple"), [name]),
+        .Paramspec => b.call(b.typing(b"_make_paramspec"), [name]),
+    }
+    out.push(b.assign(b.name(param.name), value))
+    if param.default is .Some(d) {
+        let default = b.evaluator(.Some(d))
+        let own = b.name(param.name)
+        let apply = b.call(b.typing(b"_set_typeparam_default"), [own, default])
+        out.push(b.stmt(.Expr(apply)))
+    }
+}
+
+/// The statements that open an annotation scope, and its parameters' names.
+priv fn Builder.open(mut b: Builder, params: python.List<python.ast.TypeParam>) -> (Vec<u32>, Vec<u32>) {
+    let body: Vec<u32> = [b.import()]
+    let names: Vec<u32> = []
+    for i in 0..params.n {
+        let param = b.a.type_params[params.at + i]
+        b.make_param(mut body, param)
+        names.push(b.name(param.name))
+    }
+    (body, names)
+}
+
+/// `Generic[T, *Ts, P]` over the parameters, the base a generic class gains.
+priv fn Builder.generic_base(mut b: Builder, params: python.List<python.ast.TypeParam>) -> u32 {
+    let items: Vec<u32> = []
+    for i in 0..params.n {
+        let param = b.a.type_params[params.at + i]
+        let name = b.name(param.name)
+        items.push(if param.kind == .Typevartuple { b.expr(.Starred(name)) } else { name })
+    }
+    let index = b.tuple(items)
+    let value = b.typing(b"Generic")
+    b.expr(.Subscript(python.ast.ExprSubscript { value, index }))
+}
+
+/// The class with `Generic[...]` as its last base and `__type_params__` first in its body.
+priv fn Builder.generic_class(
+    mut b: Builder, c: python.ast.StmtClass, params: python.List<python.ast.TypeParam>,
+) -> python.ast.StmtClass {
+    let bases: Vec<u32> = b.a.ids[c.bases.at..c.bases.at + c.bases.n].to_vec()
+    bases.push(b.generic_base(params))
+    let own = b.name_of(b".type_params")
+    let body: Vec<u32> = [b.assign(b.name_of(b"__type_params__"), own)]
+    for i in 0..c.body.n { body.push(b.a.ids[c.body.at + i]) }
+    let class = c
+    class.bases = b.a.list_ids(bases)
+    class.body = b.a.list_ids(body)
+    class
+}
+
+/// Wraps the function or class `inner`, parsed without decorators, in its annotation scope,
+/// and returns the statement that binds its name to the decorated result.
+pub fn wrap(
+    mut a: python.Arena, params: python.List<python.ast.TypeParam>, inner: u32, decorators: python.List<u32>,
+) -> u32 {
+    assert params.n > 0
+    let line = a.stmts[inner].line
+    let b = Builder { a: std.mem.replace(mut a, python.Arena.new()), line }
+    let (body, names) = b.open(params)
+    let all = b.tuple(names)
+    body.push(b.assign(b.name_of(b".type_params"), all))
+    body.push(inner)
+    let name = match b.a.stmts[inner].kind {
+        .Class(c) => {
+            b.a.stmts[inner].kind = .Class(b.generic_class(c, params))
+            c.name
+        },
+        .Function(f) => {
+            let function = b.name(f.name)
+            let target = b.attr(function, b"__type_params__")
+            body.push(b.assign(target, b.name_of(b".type_params")))
+            f.name
+        },
+        _ => python.unreachable(),
+    }
+    body.push(b.ret(b.name(name)))
+    let bound = b.bind(name, body, decorators)
+    a = b.a
+    bound
+}
+
+/// Lowers `type name[params] = value` to a call of its annotation scope, which defines the
+/// function that computes the value and returns `_typing._make_typealias` over it. The value
+/// evaluates on first access, as CPython's does.
+pub fn alias(
+    mut a: python.Arena, name: python.Text, params: python.List<python.ast.TypeParam>, value: u32, line: u32,
+) -> u32 {
+    assert name.n > 0
+    let b = Builder { a: std.mem.replace(mut a, python.Arena.new()), line }
+    let (body, names) = b.open(params)
+    let result = b.ret(b.guard(value))
+    let list = b.a.list_ids([result])
+    let args = b.format_only()
+    body.push(b.stmt(.Function(python.ast.StmtFunction {
+        name, args, body: list, decorators: NO_NODES, returns: .None, is_async: false,
+        evaluator: true,
+    })))
+    let all = if params.n > 0 { b.tuple(names) } else { b.expr(.Constant(.None)) }
+    let own = b.str(name)
+    let evaluator = b.name(name)
+    let make = b.call(b.typing(b"_make_typealias"), [own, all, evaluator])
+    body.push(b.ret(make))
+    let bound = b.bind(name, body, NO_NODES)
+    a = b.a
+    bound
+}
+
+/// `def <scope>(): ...`, then `name = decorators(<scope>())`, then `del <scope>`, in an
+/// `if True:` block that holds the three statements.
+priv fn Builder.bind(mut b: Builder, name: python.Text, body: [u32], decorators: python.List<u32>) -> u32 {
+    let scope = b.a.text(python.cat([SCOPE_PREFIX, b.a.view(name), b">"]))
+    let args = b.a.new_arguments()
+    b.a.arguments[args] = python.ast.Arguments {}
+    let list = b.a.list_ids(body)
+    let def = b.stmt(.Function(python.ast.StmtFunction {
+        name: scope, args, body: list, decorators: NO_NODES, returns: .None, is_async: false,
+    }))
+    let value = b.call(b.name(scope), [])
+    let i = decorators.n
+    while i > 0 {
+        i -= 1
+        value = b.call(b.a.ids[decorators.at + i], [value])
+    }
+    let store = b.assign(b.name(name), value)
+    let targets = b.a.list_ids([b.name(scope)])
+    let del = b.stmt(.Delete(targets))
+    let cond = b.expr(.Constant(.True))
+    let block = b.a.list_ids([def, store, del])
+    b.stmt(.If(python.ast.StmtIf { cond, body: block, else_body: NO_NODES }))
+}

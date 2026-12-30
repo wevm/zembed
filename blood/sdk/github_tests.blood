@@ -159,6 +159,11 @@ priv fn hex(sha: [u8; 20]) -> str {
     std.text.from_utf8_lossy(out)
 }
 
+/// Why `prepare` refuses these replies, or `ok`.
+priv fn refusal(mut g: GitHub, web: view Shared<Mutex<Web>>) -> str {
+    match provide { Kept(web) } { try g.prepare() } { .Ok(_) => "ok", .Err(e) => "$e" }
+}
+
 priv fn demo(ref: str, history: u32) -> GitHub { GitHub.new(Options { owner: b"wevm".to_vec(), repo: b"demo".to_vec(), ref: std.bytes.of_str(ref), history }) }
 
 // ## Reading a loose object back
@@ -537,4 +542,77 @@ priv fn never_lies(mut t: std.Tape, plant: Plant) -> bool {
 test "a damaged reply never puts bytes under a wrong name" (seed: u64) {
     verify.property(seed: seed, trials: 200) { mut t => never_lies(mut t, .None) }
     verify.breaks("a reply without a check", verify.check(name: "damage", seed: 3, trials: 300, shrink_replays: 0) { mut t => never_lies(mut t, .Trusting) }, .{}).assert_caught()
+}
+
+// ## Replies that are no commit, page or tree
+
+const NO_TREE: str = "1111111111111111111111111111111111111111"
+
+/// A repository whose newest commit has no signature and whose next one GitHub signed over
+/// `payload`. Without `behind`, the signed one is the newest.
+priv fn signed(payload: str, behind: bool) -> (str, Web) {
+    let at = std.bytes.find(std.bytes.of_str(payload), 0, payload.len(), "\n\n")
+    let sha = hex(git_name("commit", std.bytes.of_str("${payload[..at]}\ngpgsig SIG${payload[at..]}")))
+    let quoted: Vec<u8> = []
+    sdk.json.push_text(mut quoted, std.bytes.of_str(payload))
+    let own = listed(sha, ",\"verification\":{\"payload\":${std.text.from_utf8_lossy(quoted)},\"signature\":\"SIG\"}")
+    let head = if behind { "0000000000000000000000000000000000000000" } else { sha }
+    let w = Web {}
+    w.add("$API/git/trees/$head?recursive=1", b"{\"tree\":[]}".to_vec())
+    w.add("$API/commits?sha=$head&per_page=2&page=1", std.bytes.of_str(if behind { "[${listed(head, "")},$own]" } else { "[$own]" }))
+    (head, w)
+}
+
+/// A commit without parents, as a page lists it, with `more` fields.
+priv fn listed(sha: str, more: str) -> str {
+    "{\"sha\":\"$sha\",\"commit\":{\"author\":{\"date\":\"2023-11-14T22:20:00Z\"},\"committer\":{\"date\":\"2023-11-14T22:20:00Z\"},\"message\":\"m\",\"tree\":{\"sha\":\"$NO_TREE\"}$more},\"parents\":[]}"
+}
+
+test "history refuses a signed payload that is no commit" {
+    let out: Vec<str> = []
+    for payload in ["note\n\nm", "tree $NO_TREE\nparent main\n\nm", "tree $NO_TREE\nparent $NO_TREE\n\nm"] {
+        for behind in [false, true] {
+            let (head, w) = signed(payload, behind)
+            let web = Shared.new_mutex(w)
+            let g = demo(head, 2)
+            out.push(refusal(mut g, web))
+            web.release_mutex()
+        }
+    }
+    std.test.assert_eq_str("payloads", std.text.join(out, " "), "Error.Storage Error.Storage Error.Storage Error.Storage ok ok")
+}
+
+test "history refuses a page longer than it asked for" {
+    let head = "0000000000000000000000000000000000000000"
+    let out: Vec<str> = []
+    for count in [100u64, 101] {
+        let items: Vec<str> = []
+        for i in 0..count {
+            let digits = "$i"
+            items.push(listed("${head[digits.len()..]}$digits", ""))
+        }
+        let w = Web {}
+        w.add("$API/git/trees/$head?recursive=1", b"{\"tree\":[]}".to_vec())
+        w.add("$API/commits?sha=$head&per_page=100&page=1", std.bytes.of_str("[${std.text.join(items, ",")}]"))
+        w.add("$API/commits?sha=$head&per_page=100&page=2", b"[]".to_vec())
+        let web = Shared.new_mutex(w)
+        let g = demo(head, 250)
+        out.push("${refusal(mut g, web)} ${g.commits.len()}")
+        web.release_mutex()
+    }
+    std.test.assert_eq_str("pages", std.text.join(out, ", "), "ok 100, Error.Storage 0")
+}
+
+test "a refused tree leaves no file for the next one to repeat" {
+    let web = Shared.new_mutex(recorded())
+    let url = std.bytes.of_str("$API${RECORDED[0].0}")
+    let good = RECORDED[0].1.clone()
+    let bad = "${good[..good.len() - 3]},{\"path\":\"z\",\"type\":\"blob\",\"sha\":\"short\"}]}"
+    web.with_mutex { mut w => { let _ = w.replies.put(url.clone(), std.bytes.of_str(bad)) } }
+    let g = demo(HEAD, 0)
+    std.test.assert_eq_str("bad", refusal(mut g, web), "Error.Storage")
+    web.with_mutex { mut w => { let _ = w.replies.put(url.clone(), std.bytes.of_str(good)) } }
+    let line = provide { Kept(web) } { seen(mut g, "/src") }
+    web.release_mutex()
+    std.test.assert_eq_str("list", line, "/src: Kind.Directory 0 0 - | a.ts:Kind.File,b.ts:Kind.File | Error.IsDirectory")
 }

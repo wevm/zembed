@@ -1,0 +1,836 @@
+// Ports src/python/text.zig at 540b43a6.
+//
+// Strings: UTF-8 cells that count their code points, interning, CPython's string hash,
+// `repr`, the format specification mini-language and `str`'s methods. Text is WTF-8, so a
+// lone surrogate keeps its code point as CPython keeps it.
+namespace python.text
+
+/// The string cell of a `str` or of an instance of a subclass, or 0 for any other value.
+@inline
+pub fn cell_of(vm: python.Vm, v: python.Value) -> u32 {
+    if !v.is_ref() { return 0 }
+    let off = v.as_ref()
+    if vm.heap.kind(off) == .Str { return off }
+    if vm.heap.kind(off) != .Boxed { return 0 }
+    let inner = vm.heap.get(off, 0)
+    if is_exact_str(vm, inner) { inner.as_ref() } else { 0 }
+}
+
+@inline
+pub fn is_str(vm: python.Vm, v: python.Value) -> bool { cell_of(vm, v) != 0 }
+
+/// True for a `str` itself, not a subclass.
+@inline
+pub fn is_exact_str(vm: python.Vm, v: python.Value) -> bool {
+    python.object.is_kind(vm, v, .Str)
+}
+
+/// The count of code points.
+@inline
+pub fn len(vm: python.Vm, v: python.Value) -> u32 {
+    let off = cell_of(vm, v)
+    assert off != 0
+    vm.heap.chars(off)
+}
+
+/// Decodes the code point at `i` and advances past it. Text is WTF-8 that the machine wrote,
+/// so a malformed sequence is a bug.
+pub fn next_cp(bytes: [u8], mut i: u64) -> u32 {
+    let first = bytes[i]
+    if first < 0x80 {
+        i += 1
+        return first.to_u32()
+    }
+    if first < 0xE0 {
+        let cp = (first & 0x1F).to_u32() << 6 | (bytes[i + 1] & 0x3F).to_u32()
+        i += 2
+        return cp
+    }
+    if first < 0xF0 {
+        let cp = (first & 0x0F).to_u32() << 12 | (bytes[i + 1] & 0x3F).to_u32() << 6 | (bytes[i + 2] & 0x3F).to_u32()
+        i += 3
+        return cp
+    }
+    let cp = (first & 7).to_u32() << 18 | (bytes[i + 1] & 0x3F).to_u32() << 12 | (bytes[i + 2] & 0x3F).to_u32() << 6
+        | (bytes[i + 3] & 0x3F).to_u32()
+    i += 4
+    cp
+}
+
+/// The byte offset of code point `index`.
+@inline
+pub fn byte_offset(vm: python.Vm, v: python.Value, index: u32) -> u64 {
+    let bytes = slice(vm, v)
+    if len(vm, v) == bytes.n { return index.to_u64() }
+    offset_in(vm.heap.view(bytes), index)
+}
+
+/// The byte offset of code point `index`, or the length of `text` past its last one.
+pub fn offset_in(text: [u8], index: u32) -> u64 {
+    // A code point starts at each byte but `10xxxxxx`, so whole words pass while they hold no more starts
+    // than remain.
+    let at: u64 = 0
+    let left = index
+    while at + 8 <= text.len() {
+        let w = std.bytes.load_u64_le(text, at)
+        let starts = 8 - (w >> 7 & ~(w >> 6) & 0x0101_0101_0101_0101).popcount().to_u32()
+        if starts > left { break }
+        left -= starts
+        at += 8
+    }
+    while at < text.len() {
+        if text[at] & 0xC0 != 0x80 {
+            if left == 0 { break }
+            left -= 1
+        }
+        at += 1
+    }
+    at
+}
+
+pub fn cp_len(first: u8) -> u64 {
+    if first < 0x80 { return 1 }
+    if first < 0xE0 { return 2 }
+    if first < 0xF0 { return 3 }
+    4
+}
+
+pub fn new_str(mut vm: python.Vm, bytes: [u8]) -> python.Value fails { python.Error } {
+    if bytes.len() > MOST_BYTES { fail vm.raise_msg(.MemoryError, b"") }
+    new_str_chars(mut vm, bytes, count_chars(bytes))?
+}
+
+pub fn new_str_chars(mut vm: python.Vm, bytes: [u8], chars: u32) -> python.Value fails { python.Error } {
+    if bytes.len() == 1 && bytes[0] < 0x80 {
+        if vm.roots.chars[bytes[0]] != 0 { return python.ref(vm.roots.chars[bytes[0]]) }
+    }
+    if bytes.len() == 0 && vm.roots.empty_str != 0 { return python.ref(vm.roots.empty_str) }
+    python.ref(vm.heap.new_str(vm.class(.Str), bytes, chars)?)
+}
+
+/// The bytes from `start` to `end` of the string `owner`, as a string of its own.
+@inline
+pub fn new_str_from_heap(
+    mut vm: python.Vm, owner: python.Value, start: u64, end: u64,
+) -> python.Value fails { python.Error } {
+    new_str_at(mut vm, slice(vm, owner).sub(start.to_u32(), end.to_u32()))?
+}
+
+/// The longest text of a string. Offsets and lengths are 32 bits, and a cell has a header.
+const MOST_BYTES: u64 = 4_294_967_231
+
+/// A new string of `bytes`, which may lie in the heap, since an allocation moves no cell.
+/// `ascii` says every byte is below 0x80, so the code point count is the byte count.
+pub fn new_sub(mut vm: python.Vm, bytes: [u8], ascii: bool) -> python.Value fails { python.Error } {
+    let chars: u32 = if ascii { bytes.len().to_u32() } else { count_chars(bytes) }
+    assert chars.to_u64() <= bytes.len()
+    new_str_chars(mut vm, bytes, chars)?
+}
+
+/// A new string cell of `n` bytes and `chars` code points for the caller to fill whole.
+/// CPython shares one empty string, so callers return that one for a length of 0.
+pub fn new_blank(mut vm: python.Vm, n: u64, chars: u64) -> u32 fails { python.Error } {
+    assert chars <= n
+    assert n > 0
+    if n > MOST_BYTES { fail vm.raise_msg(.MemoryError, b"") }
+    vm.heap.str_cell(vm.class(.Str), n, chars.to_u32())?
+}
+
+/// The interned string for `bytes`.
+pub fn intern(mut vm: python.Vm, bytes: [u8]) -> python.Value fails { python.Error } {
+    let hash = hash_bytes(bytes)
+    if python.coll.dict_find_str(vm, vm.roots.interned, bytes, hash) is .Some(v) { return v }
+    let s = new_str(mut vm, bytes)?
+    add_interned(mut vm, s, hash)?
+    s
+}
+
+/// Intern an existing string value.
+pub fn intern_value(mut vm: python.Vm, v: python.Value) -> python.Value fails { python.Error } {
+    if !is_exact_str(vm, v) { return v }
+    if vm.heap.flags(v.as_ref()) & python.INTERNED != 0 { return v }
+    let hash = hash_str(mut vm, v.as_ref())
+    if python.coll.dict_get(mut vm, vm.roots.interned, v)? is .Some(found) { return found }
+    add_interned(mut vm, v, hash)?
+    v
+}
+
+@inline
+priv fn add_interned(mut vm: python.Vm, s: python.Value, hash: i64) fails { python.Error } {
+    vm.heap.set_flags(s.as_ref(), vm.heap.flags(s.as_ref()) | python.INTERNED)
+    python.coll.dict_set_hashed(mut vm, vm.roots.interned, s, s, hash)?
+}
+
+/// Concatenates the strings in `items`.
+pub fn join(mut vm: python.Vm, items: python.Vals) -> python.Value fails { python.Error } {
+    let bytes: u64 = 0
+    let chars: u64 = 0
+    for i in 0..items.n {
+        let cell = cell_of(vm, vm.heap.at(items, i))
+        bytes += vm.heap.str_len(cell).to_u64()
+        chars += vm.heap.chars(cell).to_u64()
+    }
+    if items.n == 1 && is_exact_str(vm, vm.heap.at(items, 0)) { return vm.heap.at(items, 0) }
+    if bytes == 0 { return new_str(mut vm, b"")? }
+    let cell = new_blank(mut vm, bytes, chars)?
+    let rest = vm.heap.text(cell)
+    for i in 0..items.n {
+        let part = vm.heap.text(cell_of(vm, vm.heap.at(items, i)))
+        vm.heap.copy_span(rest.sub(0, part.n), part)
+        rest = rest.sub(part.n, rest.n)
+    }
+    assert rest.n == 0
+    python.ref(cell)
+}
+
+/// The shortest result of `+` that starts a view over a growable buffer. Shorter results
+/// copy, since a copy of a few dozen bytes costs less than a buffer and a view.
+pub const VIEW_MIN: u32 = 64
+
+/// `a + b` for two strings, with CPython's results: an empty operand returns the other one
+/// when that one is an exact `str`. A long result is a view whose buffer has room to grow.
+/// When `a` is a view that ends where its buffer's bytes end, `b` goes into the buffer's
+/// free tail and a new view covers both, so a loop of `s += t` copies each byte about
+/// twice instead of once per step. Bytes already in a buffer never change.
+pub fn concat(mut vm: python.Vm, a: python.Value, b: python.Value) -> python.Value fails { python.Error } {
+    let left = slice(vm, a)
+    let right = slice(vm, b)
+    if right.n == 0 && is_exact_str(vm, a) { return a }
+    if left.n == 0 && is_exact_str(vm, b) { return b }
+    let total = left.n + right.n
+    if total < VIEW_MIN || total > std.i32.MAX.to_u32() || !is_exact_str(vm, a) {
+        return join(mut vm, vm.vals([a, b]))?
+    }
+    let chars = len(vm, a) + len(vm, b)
+    let buffer = vm.heap.link(a.as_ref())
+    if buffer != 0 {
+        let room = vm.heap.size(buffer) - python.STR_SIZE
+        if vm.heap.raw_len(buffer) == left.n && room - left.n >= right.n {
+            // The view is the last allocation, so the buffer changes only after it succeeds.
+            let view = new_view(mut vm, buffer, total, chars)?
+            vm.heap.copy_span(python.Span { at: vm.heap.data(buffer).at + left.n, n: right.n }, right)
+            vm.heap.set_raw_len(buffer, total)
+            return view
+        }
+    }
+    let fresh = vm.heap.new_raw(.Raw, 0, total * 2)?
+    let view = new_view(mut vm, fresh, total, chars)?
+    let out = vm.heap.data(fresh)
+    vm.heap.copy_span(out.sub(0, left.n), left)
+    vm.heap.copy_span(out.sub(left.n, total), right)
+    vm.heap.set_raw_len(fresh, total)
+    view
+}
+
+/// A string view of the first `n` bytes of `buffer`, which the caller fills.
+priv fn new_view(mut vm: python.Vm, buffer: u32, n: u32, chars: u32) -> python.Value fails { python.Error } {
+    assert vm.heap.kind(buffer) == .Raw
+    assert chars <= n
+    let cell = vm.heap.alloc(.Str, vm.class(.Str), python.STR_SIZE)?
+    vm.heap.set_link(cell, buffer)
+    vm.heap.set_str_len(cell, n)
+    vm.heap.set_chars(cell, chars)
+    vm.heap.set_hash(cell, 0)
+    python.ref(cell)
+}
+
+// Hashing.
+
+/// SipHash-1-3 with a zero key, the hash that CPython uses with hash randomization off.
+@derive(Copy)
+priv struct SipHash { v0: u64, v1: u64, v2: u64, v3: u64 }
+
+@inline
+priv fn SipHash.new() -> SipHash {
+    SipHash { v0: 0x736f6d6570736575, v1: 0x646f72616e646f6d, v2: 0x6c7967656e657261, v3: 0x7465646279746573 }
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn SipHash.round(mut s: SipHash) {
+    s.v0 += s.v1
+    s.v2 += s.v3
+    s.v1 = s.v1.rotate_left(13) ^ s.v0
+    s.v3 = s.v3.rotate_left(16) ^ s.v2
+    s.v0 = s.v0.rotate_left(32)
+    s.v2 += s.v1
+    s.v0 += s.v3
+    s.v1 = s.v1.rotate_left(17) ^ s.v2
+    s.v3 = s.v3.rotate_left(21) ^ s.v0
+    s.v2 = s.v2.rotate_left(32)
+}
+
+@inline(always)
+priv fn SipHash.word(mut s: SipHash, x: u64) {
+    s.v3 ^= x
+    s.round()
+    s.v0 ^= x
+}
+
+/// CPython's hash of bytes, whose last word holds the length above the bytes that remain.
+pub fn hash_bytes(bytes: [u8]) -> i64 {
+    let n = bytes.len()
+    if n == 0 { return 0 }
+    let s = SipHash.new()
+    let at: u64 = 0
+    while n - at >= 8 {
+        s.word(std.bytes.load_u64_le(bytes, at))
+        at += 8
+    }
+    let last = (n & 0xFF) << 56
+    let shift: u64 = 0
+    while at < n {
+        last |= bytes[at].to_u64() << shift
+        shift += 8
+        at += 1
+    }
+    s.word(last)
+    s.v2 ^= 0xFF
+    s.round()
+    s.round()
+    s.round()
+    let h = (s.v0 ^ s.v1 ^ s.v2 ^ s.v3).to_i64()
+    // CPython keeps -1 for an error.
+    if h == -1 { -2 } else { h }
+}
+
+/// CPython's hash of a string that is not ASCII, over its PEP 393 form of 1, 2 or 4 bytes for each
+/// code point.
+pub fn hash_text(bytes: [u8]) -> i64 {
+    let max: u32 = 0
+    let i: u64 = 0
+    while i < bytes.len() { max = std.num.max(max, next_cp(bytes, mut i)) }
+    let units: Vec<u8> = Vec.with_capacity<u8>(bytes.len() * 2)
+    i = 0
+    while i < bytes.len() {
+        let cp = next_cp(bytes, mut i)
+        units.push(cp.to_u8())
+        if max >= 0x100 { units.push((cp >> 8).to_u8()) }
+        if max >= 0x10000 {
+            units.push((cp >> 16).to_u8())
+            units.push(0)
+        }
+    }
+    hash_bytes(units)
+}
+
+/// The hash of the string cell at `off`, which keeps it after the first use.
+@inline(always)
+pub fn hash_str(mut vm: python.Vm, off: u32) -> i64 {
+    if vm.heap.flags(off) & python.HASHED != 0 { return vm.heap.hash(off) }
+    first_hash(mut vm, off)
+}
+
+@inline(never)
+priv fn first_hash(mut vm: python.Vm, off: u32) -> i64 {
+    let text = vm.heap.view(vm.heap.text(off))
+    let is_ascii = text.len() == vm.heap.chars(off).to_u64()
+    let h = if is_ascii { hash_bytes(text) } else { hash_text(text) }
+    vm.heap.set_hash(off, h)
+    vm.heap.set_flags(off, vm.heap.flags(off) | python.HASHED)
+    h
+}
+
+// Printability and repr.
+
+/// The ranges above ASCII that `repr` escapes: controls, separators, format characters, surrogates
+/// and private use areas, which are the classes the corpus meets.
+const UNPRINTABLE: [[u32; 2]; 17] = [
+    [0x80, 0xA0], [0xAD, 0xAD], [0x378, 0x379], [0x380, 0x380], [0x1680, 0x1680], [0x180E, 0x180E], [0x2000, 0x200F],
+    [0x2028, 0x202F], [0x205F, 0x206F], [0x3000, 0x3000], [0xD800, 0xDFFF], [0xE000, 0xF8FF], [0xFEFF, 0xFEFF],
+    [0xFFF0, 0xFFFB], [0xFFFE, 0xFFFF], [0xE0000, 0xE0FFF], [0xF0000, 0xFFFFFFFF],
+]
+
+/// Whether `repr` shows a code point as itself. Python consults the Unicode database.
+@inline
+pub fn is_printable(c: u32) -> bool {
+    if c < 0x80 { return c >= 0x20 && c != 0x7F }
+    !in_ranges(UNPRINTABLE, c)
+}
+
+priv fn in_ranges(ranges: [[u32; 2]], c: u32) -> bool {
+    for r in ranges { if c >= r[0] && c <= r[1] { return true } }
+    false
+}
+
+/// Writes a code point as the shortest of `\\x`, `\\u` and `\\U` that holds it.
+priv fn write_escape(mut b: Buf, c: u32) {
+    let (letter, width): (u32, u64) = if c < 0x100 { ('x', 2) } else if c < 0x10000 { ('u', 4) } else { ('U', 8) }
+    b.byte('\\')
+    b.cp(letter)
+    b.add(python.digits(c.to_u64(), 16, width))
+}
+
+pub fn write_repr(mut b: Buf, bytes: [u8], ascii_only: bool) {
+    let has_single = std.bytes.find_byte_opt(bytes, '\'').is_some()
+    let has_double = std.bytes.find_byte_opt(bytes, '"').is_some()
+    let quote: u8 = if has_single && !has_double { '"' } else { '\'' }
+    b.byte(quote)
+    let i: u64 = 0
+    while i < bytes.len() {
+        let c = next_cp(bytes, mut i)
+        match c {
+            '\\' => b.add(b"\\\\"),
+            '\n' => b.add(b"\\n"),
+            '\r' => b.add(b"\\r"),
+            '\t' => b.add(b"\\t"),
+            _ => {
+                if c == quote.to_u32() {
+                    b.byte('\\')
+                    b.byte(quote)
+                } else if is_printable(c) && (c < 0x80 || !ascii_only) {
+                    b.cp(c)
+                } else {
+                    write_escape(mut b, c)
+                }
+            },
+        }
+    }
+    b.byte(quote)
+}
+
+@inline
+pub fn repr_of(mut vm: python.Vm, v: python.Value) -> python.Value fails { python.Error } {
+    let b = Buf {}
+    write_repr(mut b, vm.heap.view(slice(vm, v)), false)
+    b.to_str(mut vm)?
+}
+
+/// `ascii()` of a string's repr: non-ASCII code points escaped.
+pub fn ascii_escape(mut vm: python.Vm, s: [u8]) -> python.Value fails { python.Error } {
+    let b = Buf {}
+    let i: u64 = 0
+    while i < s.len() {
+        let c = next_cp(s, mut i)
+        if c < 0x80 { b.cp(c) } else { write_escape(mut b, c) }
+    }
+    b.to_str(mut vm)?
+}
+
+// The format specification mini-language.
+@derive(Copy)
+pub struct Spec {
+    fill: u32 = ' '
+    /// Whether the spec names a fill, which a `0` before the width then keeps.
+    fill_set: bool = false
+    alignment: u8 = 0
+    sign: u8 = 0
+    no_neg_zero: bool = false
+    alternate: bool = false
+    zero: bool = false
+    width: Option<u64> = .None
+    grouping: u8 = 0
+    precision: Option<u64> = .None
+    frac_grouping: u8 = 0
+    kind: u8 = 0
+}
+
+/// Parses a format spec. Raises ValueError for a malformed spec.
+@inline
+pub fn parse_spec(mut vm: python.Vm, text: [u8]) -> Spec fails { python.Error } { checked(mut vm, read_spec(text))? }
+
+/// `parse_spec` of text in the heap.
+@inline
+priv fn parse_spec_at(mut vm: python.Vm, text: python.Span) -> Spec fails { python.Error } {
+    checked(mut vm, read_spec(vm.heap.view(text)))?
+}
+
+priv fn checked(mut vm: python.Vm, move spec: Result<Spec, Vec<u8>>) -> Spec fails { python.Error } {
+    match spec {
+        .Ok(s) => s,
+        .Err(message) => fail vm.raise_msg(.ValueError, message),
+    }
+}
+
+/// The number at `i`, which moves past it, or none without a digit there. A number past 64 bits
+/// stays the largest one.
+priv fn read_number(text: [u8], mut i: u64) -> Option<u64> {
+    let start = i
+    let n: u64 = 0
+    while i < text.len() && python.is_digit(text[i]) {
+        n = n.saturating_mul(10).saturating_add((text[i] - '0').to_u64())
+        i += 1
+    }
+    if i == start { .None } else { .Some(n) }
+}
+
+/// The byte at `i` when `set` holds it, which moves past it, or 0.
+@inline
+priv fn read_one(text: [u8], mut i: u64, set: [u8]) -> u8 {
+    if i >= text.len() || std.bytes.find_byte_opt(set, text[i]).is_none() { return 0 }
+    i += 1
+    text[i - 1]
+}
+
+/// Reads a spec, or the message of the ValueError that refuses it.
+priv fn read_spec(text: [u8]) -> Result<Spec, Vec<u8>> {
+    let s = Spec {}
+    let i: u64 = 0
+    if text.len() > 0 {
+        let after: u64 = 0
+        let first = next_cp(text, mut after)
+        s.alignment = read_one(text, mut after, b"<>=^")
+        if s.alignment != 0 {
+            s.fill = first
+            s.fill_set = true
+            i = after
+        } else {
+            s.alignment = read_one(text, mut i, b"<>=^")
+        }
+    }
+    s.sign = read_one(text, mut i, b"+- ")
+    s.no_neg_zero = read_one(text, mut i, b"z") != 0
+    s.alternate = read_one(text, mut i, b"#") != 0
+    s.zero = read_one(text, mut i, b"0") != 0
+    s.width = read_number(text, mut i)
+    s.grouping = read_one(text, mut i, b",_")
+    if s.grouping != 0 && read_one(text, mut i, b",_") != 0 { return .Err(b"Cannot specify both ',' and '_'.") }
+    if read_one(text, mut i, b".") != 0 {
+        s.precision = read_number(text, mut i)
+        s.frac_grouping = read_one(text, mut i, b",_")
+        if s.precision.is_none() && s.frac_grouping == 0 { return .Err(b"Format specifier missing precision") }
+    }
+    if i < text.len() {
+        let end = i
+        let _ = next_cp(text, mut end)
+        if end != text.len() { return .Err(b"Invalid format specifier") }
+        s.kind = text[i]
+    }
+    if (s.width ?? 0) > 100_000_000 { return .Err(b"Too many decimal digits in format string") }
+    .Ok(s)
+}
+
+/// Pads `body` to the spec's width with its fill and alignment, `default` when none is given.
+pub fn pad(mut b: Buf, spec: Spec, body: [u8], default: u8) fails { python.Error } {
+    let extra = (spec.width ?? 0).saturating_sub(count_chars(body).to_u64())
+    let before = match if spec.alignment != 0 { spec.alignment } else { default } {
+        '>' => extra,
+        '^' => extra / 2,
+        _ => 0,
+    }
+    b.repeat(spec.fill, before)
+    b.add(body)
+    b.repeat(spec.fill, extra - before)
+}
+
+/// `format(s, spec)` for a string.
+pub fn format_str(mut vm: python.Vm, s: [u8], spec_text: [u8]) -> python.Value fails { python.Error } {
+    if spec_text.len() == 0 { return new_str(mut vm, s)? }
+    let spec = parse_spec(mut vm, spec_text)?
+    check_str_spec(mut vm, spec)?
+    let b = Buf {}
+    pad_str(mut b, spec, s)?
+    b.to_str(mut vm)?
+}
+
+/// Refuses what the spec of a string cannot hold.
+priv fn check_str_spec(mut vm: python.Vm, spec: Spec) fails { python.Error } {
+    if spec.kind != 0 && spec.kind != 's' {
+        fail vm.raise_fmt(.ValueError, python.cat([
+            b"Unknown format code '", [spec.kind], b"' for object of type 'str'",
+        ]))
+    }
+    if spec.sign != 0 { fail vm.raise_msg(.ValueError, b"Sign not allowed in string format specifier") }
+    if spec.alternate {
+        fail vm.raise_msg(.ValueError, b"Alternate form (#) not allowed in string format specifier")
+    }
+    if spec.alignment == '=' {
+        fail vm.raise_msg(.ValueError, b"'=' alignment not allowed in string format specifier")
+    }
+    if spec.grouping != 0 { fail vm.raise_msg(.ValueError, b"Cannot specify ',' with 's'.") }
+}
+
+/// Writes the string `s` cut to the spec's precision and padded to its width.
+priv fn pad_str(mut b: Buf, spec: Spec, s: [u8]) fails { python.Error } {
+    let end = if spec.precision is .Some(p) { offset_in(s, std.num.min(p, std.u32.MAX.to_u64()).to_u32()) } else { s.len() }
+    let padding = spec
+    if spec.zero && !spec.fill_set { padding.fill = '0' }
+    pad(mut b, padding, s[..end], '<')?
+}
+
+/// `format_value`: an f-string field. Conversion 1 is `!s`, 2 `!r` and 3 `!a`.
+pub fn format_value(
+    mut vm: python.Vm, value: python.Value, conv: u8, spec: python.Value,
+) -> python.Outcome fails { python.Error } {
+    if conv == 0 {
+        let text = if spec == python.NONE { python.NO_BYTES } else { slice(vm, spec) }
+        if text.n == 0 {
+            if python.ops.native_str(mut vm, value)? is .Some(s) { return .Value(s) }
+        }
+        if spec != python.NONE {
+            if format_native(mut vm, value, text)? is .Some(s) { return .Value(s) }
+        }
+    }
+    vm.prelude_call(b"_format_value", vm.vals([value, python.int(conv.to_i64()), spec]))?
+}
+
+/// `format` of an exact str, int or float by the spec that lies at `text`.
+priv fn format_native(
+    mut vm: python.Vm, value: python.Value, text: python.Span,
+) -> Option<python.Value> fails { python.Error } {
+    let is_text = is_exact_str(vm, value)
+    let is_int = value.is_small() || python.object.is_kind(vm, value, .Bigint)
+    if !is_text && !is_int && !value.is_float() { return .None }
+    let spec = parse_spec_at(mut vm, text)?
+    let b = Buf {}
+    if is_text {
+        check_str_spec(mut vm, spec)?
+        pad_str(mut b, spec, vm.heap.view(slice(vm, value)))?
+    } else if is_int {
+        python.num.format_int(mut vm, mut b, value, spec)?
+    } else {
+        python.num.format_float(mut vm, mut b, value.as_float(), spec, text.n == 0)?
+    }
+    .Some(b.to_str(mut vm)?)
+}
+
+// Searching.
+
+/// The byte index of `needle` in `hay` at or after `from`, or null.
+@inline
+pub fn find(hay: [u8], needle: [u8], from_: u64) -> Option<u64> {
+    python.search.find(hay, needle, from_)
+}
+
+/// The code point index of byte offset `at`.
+@inline
+pub fn char_index(bytes: [u8], at: u64) -> u32 {
+    count_chars(bytes[..at])
+}
+
+pub fn is_space(c: u32) -> bool {
+    match c {
+        ' ' | '\t' | '\n' | '\r' | 0x0b | 0x0c | 0x1c | 0x1d | 0x1e | 0x1f | 0x85 | 0xa0 | 0x1680 => true,
+        0x2028 | 0x2029 | 0x202f | 0x205f | 0x3000 => true,
+        _ => c >= 0x2000 && c <= 0x200a,
+    }
+}
+
+/// The zeros of the decimal digit blocks: ASCII, Arabic-Indic, Devanagari, fullwidth and others.
+const ZEROS: [u32; 20] = [
+    '0', 0x660, 0x6f0, 0x7c0, 0x966, 0x9e6, 0xa66, 0xae6, 0xb66, 0xbe6, 0xc66, 0xce6, 0xd66, 0xe50, 0xed0, 0xf20,
+    0x1040, 0x17e0, 0x1810, 0xff10,
+]
+
+pub fn digit_value(c: u32) -> Option<u8> {
+    for zero in ZEROS { if c >= zero && c < zero + 10 { return .Some((c - zero).to_u8()) } }
+    .None
+}
+
+@inline
+pub fn is_digit_cp(c: u32) -> bool { digit_value(c).is_some() }
+
+/// The letters above ASCII that the corpus meets.
+const LETTERS: [[u32; 2]; 27] = [
+    [0xAA, 0xAA], [0xB5, 0xB5], [0xBA, 0xBA], [0xC0, 0xD6], [0xD8, 0xF6], [0xF8, 0x24F], [0x370, 0x374],
+    [0x376, 0x377], [0x37A, 0x37D], [0x37F, 0x37F], [0x386, 0x386], [0x388, 0x38A], [0x38C, 0x38C], [0x38E, 0x3A1],
+    [0x3A3, 0x3FF], [0x400, 0x481], [0x48A, 0x52F], [0x5D0, 0x5EA], [0x620, 0x64A], [0x904, 0x939], [0x1E00, 0x1FFF],
+    [0x3041, 0x3096], [0x30A1, 0x30FA], [0x4E00, 0x9FFF], [0xAC00, 0xD7A3], [0xFF21, 0xFF3A], [0xFF41, 0xFF5A],
+]
+
+@inline
+pub fn is_alpha_cp(c: u32) -> bool {
+    if c < 0x80 { python.is_alphabetic(c.to_u8()) } else { in_ranges(LETTERS, c) }
+}
+
+/// The lowercase of a code point. Covers ASCII, Latin-1, Latin Extended-A, Greek and Cyrillic.
+pub fn lower_cp(c: u32) -> u32 {
+    if c >= 'A' && c <= 'Z' { return c + 32 }
+    if c < 0x80 { return c }
+    // No code point between Cyrillic and the fullwidth letters maps.
+    if c > 0x42f && c < 0xff21 { return c }
+    if c >= 0xc0 && c <= 0xde && c != 0xd7 { return c + 32 }
+    if c >= 0x100 && c <= 0x17f {
+        if c == 0x130 { return 'i' }
+        if c >= 0x139 && c <= 0x148 || c >= 0x179 && c <= 0x17e { return if c % 2 == 1 { c + 1 } else { c } }
+        if c == 0x178 { return 0xff }
+        return if c % 2 == 0 && c != 0x138 { c + 1 } else { c }
+    }
+    if c >= 0x391 && c <= 0x3ab && c != 0x3a2 { return c + 32 }
+    if c == 0x386 { return 0x3ac }
+    if c >= 0x388 && c <= 0x38a { return c + 37 }
+    if c >= 0x410 && c <= 0x42f { return c + 32 }
+    if c >= 0x400 && c <= 0x40f { return c + 80 }
+    if c >= 0xff21 && c <= 0xff3a { return c + 32 }
+    c
+}
+
+pub fn upper_cp(c: u32) -> u32 {
+    if c >= 'a' && c <= 'z' { return c - 32 }
+    if c < 0x80 { return c }
+    // No code point between Cyrillic and the fullwidth letters maps.
+    if c > 0x45f && c < 0xff41 { return c }
+    if c == 0xb5 { return 0x39c }
+    if c >= 0xe0 && c <= 0xfe && c != 0xf7 { return c - 32 }
+    if c == 0xff { return 0x178 }
+    if c >= 0x100 && c <= 0x17f {
+        if c == 0x131 { return 'I' }
+        if c >= 0x139 && c <= 0x148 || c >= 0x179 && c <= 0x17e { return if c % 2 == 0 { c - 1 } else { c } }
+        return if c % 2 == 1 && c != 0x149 && c != 0x138 { c - 1 } else { c }
+    }
+    if c >= 0x3b1 && c <= 0x3cb && c != 0x3c2 { return c - 32 }
+    if c == 0x3c2 { return 0x3a3 }
+    if c == 0x3ac { return 0x386 }
+    if c >= 0x3ad && c <= 0x3af { return c - 37 }
+    if c >= 0x430 && c <= 0x44f { return c - 32 }
+    if c >= 0x450 && c <= 0x45f { return c - 80 }
+    if c >= 0xff41 && c <= 0xff5a { return c - 32 }
+    c
+}
+
+@inline
+pub fn is_upper_cp(c: u32) -> bool { lower_cp(c) != c }
+
+@inline
+pub fn is_lower_cp(c: u32) -> bool { upper_cp(c) != c || c == 0xdf || c == 0x138 || c == 0x149 }
+
+/// The UTF-8 bytes of a string. They move at the next collection.
+@inline
+pub fn slice(vm: python.Vm, v: python.Value) -> python.Span {
+    let off = cell_of(vm, v)
+    if off == 0 { return python.NO_BYTES }
+    vm.heap.text(off)
+}
+
+/// The count of code points in WTF-8 bytes: the bytes that are not continuation bytes, counted
+/// eight at a time.
+pub fn count_chars(bytes: [u8]) -> u32 {
+    assert bytes.len() <= 0xFFFF_FFFF
+    let more: u32 = 0
+    let i: u64 = 0
+    while i + 8 <= bytes.len() {
+        let w = std.bytes.load_u64_le(bytes, i)
+        more += ((w >> 7) & ~(w >> 6) & 0x0101_0101_0101_0101).popcount().to_u32()
+        i += 8
+    }
+    for b in bytes[i..] { more += python.bit(b & 0xC0 == 0x80) }
+    bytes.len().to_u32() - more
+}
+
+/// Writes a code point, which may be a surrogate.
+@inline(always)
+pub fn push_cp(mut out: Vec<u8>, cp: u32) {
+    if cp < 0x80 {
+        out.push(cp.to_u8())
+        return
+    }
+    if cp < 0x800 {
+        out.push((0xc0 | cp >> 6).to_u8())
+    } else {
+        if cp < 0x10000 {
+            out.push((0xe0 | cp >> 12).to_u8())
+        } else {
+            out.push((0xf0 | cp >> 18).to_u8())
+            out.push((0x80 | cp >> 12 & 0x3f).to_u8())
+        }
+        out.push((0x80 | cp >> 6 & 0x3f).to_u8())
+    }
+    out.push((0x80 | cp & 0x3f).to_u8())
+}
+
+/// Encodes a code point, surrogates included, into `out`. Returns the byte count.
+pub fn encode_cp(cp: u32, mut out: [u8]) -> u32 {
+    if cp < 0x80 {
+        out[0] = cp.to_u8()
+        return 1
+    }
+    if cp < 0x800 {
+        out[0] = (0xC0 | cp >> 6).to_u8()
+        out[1] = (0x80 | cp & 0x3F).to_u8()
+        return 2
+    }
+    if cp < 0x10000 {
+        out[0] = (0xE0 | cp >> 12).to_u8()
+        out[1] = (0x80 | cp >> 6 & 0x3F).to_u8()
+        out[2] = (0x80 | cp & 0x3F).to_u8()
+        return 3
+    }
+    out[0] = (0xF0 | cp >> 18).to_u8()
+    out[1] = (0x80 | cp >> 12 & 0x3F).to_u8()
+    out[2] = (0x80 | cp >> 6 & 0x3F).to_u8()
+    out[3] = (0x80 | cp & 0x3F).to_u8()
+    4
+}
+
+// The functions whose names end in `_at` take text that lies in the heap by its place, since a view
+// of the heap would forbid the allocation.
+
+/// `new_str` of text in the heap.
+@inline
+pub fn new_str_at(mut vm: python.Vm, bytes: python.Span) -> python.Value fails { python.Error } {
+    new_str_chars_at(mut vm, bytes, count_chars(vm.heap.view(bytes)))?
+}
+
+/// `new_str_chars` of text in the heap.
+pub fn new_str_chars_at(mut vm: python.Vm, bytes: python.Span, chars: u32) -> python.Value fails { python.Error } {
+    if bytes.n == 1 {
+        let c = vm.heap.byte(bytes, 0)
+        if c < 0x80 && vm.roots.chars[c] != 0 { return python.ref(vm.roots.chars[c]) }
+    }
+    if bytes.n == 0 && vm.roots.empty_str != 0 { return python.ref(vm.roots.empty_str) }
+    let cls = vm.class(.Str)
+    let at = vm.heap.str_cell(cls, bytes.n.to_u64(), chars)?
+    vm.heap.copy_span(python.Span { at: at + python.STR_SIZE, n: bytes.n }, bytes)
+    python.ref(at)
+}
+
+/// `new_sub` of text in the heap.
+@inline
+pub fn new_sub_at(mut vm: python.Vm, bytes: python.Span, ascii: bool) -> python.Value fails { python.Error } {
+    let chars = if ascii { bytes.n } else { count_chars(vm.heap.view(bytes)) }
+    new_str_chars_at(mut vm, bytes, chars)?
+}
+
+/// `intern` of text in the heap.
+pub fn intern_at(mut vm: python.Vm, bytes: python.Span) -> python.Value fails { python.Error } {
+    let hash = hash_bytes(vm.heap.view(bytes))
+    if python.coll.dict_find_str(vm, vm.roots.interned, vm.heap.view(bytes), hash) is .Some(v) { return v }
+    let s = new_str_at(mut vm, bytes)?
+    add_interned(mut vm, s, hash)?
+    s
+}
+
+/// The bytes a native builds outside the heap.
+///
+/// Difference from Zig: an allocation outside the heap never fails here, so no write raises
+/// MemoryError.
+pub struct Buf { list: Vec<u8> = [] }
+
+pub const BUF_SMALL_LEN: u32 = 256
+
+@inline
+pub fn Buf.init(vm: python.Vm) -> Buf { Buf {} }
+
+@inline
+pub fn Buf.deinit(b: Buf) {}
+
+@inline
+pub fn Buf.reserve(mut b: Buf, extra: u64) { b.list.reserve(extra) }
+
+@inline
+pub fn Buf.add(mut b: Buf, bytes: [u8]) { b.list.push_bytes(bytes) }
+
+@inline
+pub fn Buf.byte(mut b: Buf, c: u8) { b.list.push(c) }
+
+@inline
+pub fn Buf.cp(mut b: Buf, c: u32) {
+    let tmp: [u8; 4] = [0; 4]
+    let n = encode_cp(c, mut tmp)
+    b.list.push_bytes(tmp[..n])
+}
+
+/// Writes code point `c` `n` times.
+pub fn Buf.repeat(mut b: Buf, c: u32, n: u64) {
+    let tmp: [u8; 4] = [0; 4]
+    if n == 0 { return }
+    let size = encode_cp(c, mut tmp)
+    b.list.reserve(n * size.to_u64())
+    for _ in 0..n { b.list.push_bytes(tmp[..size]) }
+}
+
+@inline
+pub fn Buf.to_str(b: Buf, mut vm: python.Vm) -> python.Value fails { python.Error } { new_str(mut vm, b.list)? }
+
+@inline
+pub fn Buf.items(b: Buf) -> [u8] from { b } { b.list }

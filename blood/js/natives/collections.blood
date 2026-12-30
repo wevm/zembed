@@ -36,13 +36,13 @@ fn shared_native(mut vm: js.Vm, part: u32, class: js.Class, this: js.Value, args
     this_collection(mut vm, this, class)?
     let k = vm.arg(args, 0)
     match part {
-        0 => get(mut vm, this, k),
+        0 => get(mut vm, this, k)?,
         1 => {
             put(mut vm, this, k, vm.arg(args, 1))?
             this
         },
-        2 => js.Value.boolean(find(mut vm, this, k).is_some()),
-        3 => remove_entry(mut vm, this, k),
+        2 => js.Value.boolean(find(mut vm, this, k)?.is_some()),
+        3 => remove_entry(mut vm, this, k)?,
         4 => {
             let o = vm.obj(this)
             if o.a != 0 { vm.heap.fill_values(o.a, 0, o.b * 2, js.HOLE) }
@@ -81,9 +81,9 @@ fn weak_native(mut vm: js.Vm, id: u32, this: js.Value, args: js.Args) -> js.Valu
             put(mut vm, this, k, vm.arg(args, 1))?
             this
         },
-        js.id.WEAK_MAP_PROTOTYPE_GET => get(mut vm, this, k),
-        js.id.WEAK_MAP_PROTOTYPE_HAS | js.id.WEAK_SET_PROTOTYPE_HAS => js.Value.boolean(find(mut vm, this, k).is_some()),
-        js.id.WEAK_MAP_PROTOTYPE_DELETE | js.id.WEAK_SET_PROTOTYPE_DELETE => remove_entry(mut vm, this, k),
+        js.id.WEAK_MAP_PROTOTYPE_GET => get(mut vm, this, k)?,
+        js.id.WEAK_MAP_PROTOTYPE_HAS | js.id.WEAK_SET_PROTOTYPE_HAS => js.Value.boolean(find(mut vm, this, k)?.is_some()),
+        js.id.WEAK_MAP_PROTOTYPE_DELETE | js.id.WEAK_SET_PROTOTYPE_DELETE => remove_entry(mut vm, this, k)?,
         js.id.WEAK_SET_PROTOTYPE_ADD => {
             if !can_be_held_weakly(vm, k) { fail vm.throw_type("invalid value used as WeakSet key") }
             put(mut vm, this, k, js.UNDEFINED)?
@@ -104,7 +104,7 @@ fn weak_native(mut vm: js.Vm, id: u32, this: js.Value, args: js.Args) -> js.Valu
         _ => {
             assert id == js.id.FINALIZATION_REGISTRY_PROTOTYPE_UNREGISTER
             if !can_be_held_weakly(vm, k) { fail vm.throw_type("invalid unregister token") }
-            remove_entry(mut vm, this, k)
+            remove_entry(mut vm, this, k)?
         },
     }
 }
@@ -248,7 +248,7 @@ fn entry_room(vm: js.Vm, o: js.Object) -> u32 { if o.a == 0 { 0 } else { (vm.hea
 /// has no room for one, where a lookup scans the entries instead. The checks on `d` keep a
 /// snapshot's bytes from naming another cell as an index.
 @inline(always)
-fn index_cell(mut vm: js.Vm, c: js.Value, o: js.Object) -> u32 {
+fn index_cell(mut vm: js.Vm, c: js.Value, o: js.Object) -> u32 fails { js.Error } {
     if o.b < INDEX_MIN { return 0 }
     let slots = entry_room(vm, o) * 2
     assert slots & (slots - 1) == 0
@@ -258,14 +258,18 @@ fn index_cell(mut vm: js.Vm, c: js.Value, o: js.Object) -> u32 {
         let want = js.KIND_RAW.to_u64() | js.RAW_BYTES.to_u64() << 8 | (16 + slots * 4).to_u64() << 32
         if head == want { return o.d }
     }
-    build_index(mut vm, c, o, slots)
+    build_index(mut vm, c, o, slots)?
 }
 
-/// Builds the index of `slots` slots for `index_cell`.
+/// Builds the index of `slots` slots for `index_cell`. A heap that can still grow grows first: until
+/// it did, each lookup would scan.
 @inline(never)
-fn build_index(mut vm: js.Vm, c: js.Value, o: js.Object, slots: u32) -> u32 {
+fn build_index(mut vm: js.Vm, c: js.Value, o: js.Object, slots: u32) -> u32 fails { js.Error } {
     let cell = vm.heap.raw_cell(js.RAW_BYTES, slots * 4) catch {
-        _ => return 0,
+        e => {
+            if vm.gc_retry || !vm.heap.growable() { return 0 }
+            fail e
+        },
     }
     vm.heap.fill_values(cell, 0, slots / 2, js.Value { raw: 0 })
     vm.heap.set_d(c.payload(), cell)
@@ -309,19 +313,13 @@ priv fn same_key(vm: js.Vm, have: js.Value, k: js.Value) -> bool {
     vm.same_value_zero(have, k)
 }
 
-fn find(mut vm: js.Vm, c: js.Value, k: js.Value) -> Option<u32> { probe(mut vm, c, k).entry }
+fn find(mut vm: js.Vm, c: js.Value, k: js.Value) -> Option<u32> fails { js.Error } { probe(mut vm, c, k)?.entry }
 
-fn probe(mut vm: js.Vm, c: js.Value, k: js.Value) -> Probe {
+fn probe(mut vm: js.Vm, c: js.Value, k: js.Value) -> Probe fails { js.Error } {
     let o = vm.obj(c)
     if o.a == 0 { return Probe { entry: .None, vacant: 0 } }
-    let cell = index_cell(mut vm, c, o)
-    if cell == 0 {
-        for i in 0..o.b {
-            let have = vm.heap.value_at(o.a, i * 2)
-            if have != js.HOLE && vm.same_value_zero(have, k) { return Probe { entry: .Some(i), vacant: 0 } }
-        }
-        return Probe { entry: .None, vacant: 0 }
-    }
+    let cell = index_cell(mut vm, c, o)?
+    if cell == 0 { return Probe { entry: scan(vm, o, k), vacant: 0 } }
     let slots = entry_room(vm, o) * 2
     let at = key_hash(vm, k) & (slots - 1)
     let words = cell.to_u64() + 16
@@ -345,9 +343,19 @@ fn probe(mut vm: js.Vm, c: js.Value, k: js.Value) -> Probe {
     Probe { entry: .None, vacant: 0 }
 }
 
+/// The entry of key `k` in collection `o`, found without an index.
+fn scan(vm: js.Vm, o: js.Object, k: js.Value) -> Option<u32> {
+    if o.a == 0 { return .None }
+    for i in 0..o.b {
+        let have = vm.heap.value_at(o.a, i * 2)
+        if have != js.HOLE && vm.same_value_zero(have, k) { return .Some(i) }
+    }
+    .None
+}
+
 /// The value of key `k` in collection `c`, or undefined.
-fn get(mut vm: js.Vm, c: js.Value, k: js.Value) -> js.Value {
-    match find(mut vm, c, k) {
+fn get(mut vm: js.Vm, c: js.Value, k: js.Value) -> js.Value fails { js.Error } {
+    match find(mut vm, c, k)? {
         .Some(i) => vm.heap.value_at(vm.obj(c).a, i * 2 + 1),
         .None => js.UNDEFINED,
     }
@@ -356,7 +364,7 @@ fn get(mut vm: js.Vm, c: js.Value, k: js.Value) -> js.Value {
 /// Sets key `k` to `v`, appending a new entry. -0 keys normalize to +0.
 fn put(mut vm: js.Vm, c: js.Value, k: js.Value, v: js.Value) fails { js.Error } {
     let key = if k.is_number() && k.as_number() == 0.0 { js.Value.of_u32(0) } else { k }
-    let place = probe(mut vm, c, key)
+    let place = probe(mut vm, c, key)?
     if place.entry is .Some(i) {
         vm.heap.put_value(vm.obj(c).a, i * 2 + 1, v)
         return
@@ -383,8 +391,21 @@ fn put(mut vm: js.Vm, c: js.Value, k: js.Value, v: js.Value) fails { js.Error } 
 }
 
 /// Deletes key `k` from collection `c`, leaving a hole that iteration skips.
-fn remove_entry(mut vm: js.Vm, c: js.Value, k: js.Value) -> js.Value {
-    let .Some(i) = find(mut vm, c, k) else { return js.FALSE }
+fn remove_entry(mut vm: js.Vm, c: js.Value, k: js.Value) -> js.Value fails { js.Error } {
+    let entry = find(mut vm, c, k)?
+    remove_at(mut vm, c, entry)
+}
+
+/// `remove_entry` for a register loop, which cannot stop for a collection between its steps.
+fn remove_in_loop(mut vm: js.Vm, c: js.Value, k: js.Value) -> js.Value {
+    let entry = find(mut vm, c, k) catch {
+        _ => scan(vm, vm.obj(c), k),
+    }
+    remove_at(mut vm, c, entry)
+}
+
+fn remove_at(mut vm: js.Vm, c: js.Value, entry: Option<u32>) -> js.Value {
+    let .Some(i) = entry else { return js.FALSE }
     let o = vm.obj(c)
     vm.heap.put_value(o.a, i * 2, js.HOLE)
     vm.heap.put_value(o.a, i * 2 + 1, js.UNDEFINED)

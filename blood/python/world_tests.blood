@@ -1,0 +1,31 @@
+// What the tests of the values and the interpreter share: a machine from the startup image with a
+// heap just above it.
+namespace python.world_tests
+
+/// A machine with room for about `room` bytes past the prelude's cells.
+pub fn machine(room: u32) -> python.Vm {
+    let m = started(python.Options { memory: 1_703_936 + room & 0xFFFF_FFF8 })
+    m.vm
+}
+
+pub fn started(move options: python.Options) -> python.Machine {
+    match try python.Machine.new(options) {
+        .Ok(m) => m,
+        .Err(_) => {
+            assert false
+            python.Machine { vm: python.Vm.new(python.Options {}) }
+        },
+    }
+}
+
+pub fn passes(r: std.Result<bool, python.Error>) -> bool { r is .Ok(true) }
+
+/// `xs` without the item at `at`.
+pub fn without<T: std.Copy>(xs: [T], at: u64) -> Vec<T> {
+    let out: Vec<T> = []
+    for i in 0..xs.len() {
+        let x = xs[i]
+        if i != at { out.push(x) }
+    }
+    out
+}

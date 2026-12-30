@@ -15,3 +15,6 @@ zig-pkg/
 # The realm image and locale files a Blood program links (blood/tools/realm/realm.zig).
 /blood/realm/image.blood
 /blood/realm/*.inc
+# The Python sources and image a Blood program links (blood/tools/pylib/pylib.py).
+/blood/pylib/image.blood
+/blood/pylib/lib.blood

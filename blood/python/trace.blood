@@ -1,0 +1,161 @@
+// The trace events of src/python/vm.zig at 540b43a6: what `sys.settrace` functions receive.
+namespace python
+
+@inline
+pub fn Vm.tracing(vm: Vm) -> bool {
+    vm.trace_set && vm.trace_paused == 0
+}
+
+/// Whether tracing reports events of a frame: code from a file, an `exec` source or the
+/// REPL, not the prelude, the C API helpers or a library module, which stand for C code.
+pub fn Vm.traceable(vm: Vm, frame: u32) -> bool {
+    let file = vm.heap.get(vm.code_of(frame), C_FILENAME)
+    if !python.object.is_kind(vm, file, .Str) { return false }
+    let t = vm.heap.text(file.as_ref())
+    if vm.heap.view(t) == b"<prelude>" { return false }
+    std.bytes.find_byte_opt(vm.heap.view(t), '/').is_some() || t.n > 0 && vm.heap.byte(t, 0) == '<'
+        || std.bytes.ends_with(vm.heap.view(t), b".py")
+}
+
+/// One instruction under tracing: report the frame's call, a new line or a return before
+/// the instruction runs, as CPython's legacy tracing does. A report enters the prelude's
+/// dispatcher, and the instruction runs once it returns.
+pub fn Vm.trace_step(mut vm: Vm) fails { Error } {
+    if vm.throw_into != NONE { return vm.step1()? }
+    let frame = vm.roots.frame
+    if vm.traceable(frame) && vm.trace_event(frame)? { return }
+    vm.heap.set_flags(frame, vm.heap.flags(frame) & ~TRACED_OP)
+    vm.step1()?
+}
+
+/// Reports the next event of `frame` before its instruction runs, in CPython's order:
+/// call, line, opcode, return. Returns whether a trace function started.
+priv fn Vm.trace_event(mut vm: Vm, frame: u32) -> bool fails { Error } {
+    let c = vm.code_of(frame)
+    let pc = vm.frame_int(frame, F_PC)
+    let bytes = vm.heap.data(vm.heap.get(c, C_BYTECODE).as_ref())
+    assert pc < bytes.n
+    let op: python.code.Op = python.code.op_at(vm.heap.byte(bytes, pc).to_u32())
+    let flags = vm.heap.flags(frame)
+    if flags & TRACED_CALL == 0 {
+        if !vm.trace_emit(frame, b"call", NONE)? { return false }
+        vm.heap.set_flags(frame, vm.heap.flags(frame) | TRACED_CALL)
+        vm.set_frame_int(frame, F_TLINE, AT_RESUME)
+        vm.set_frame_int(frame, F_TPC, pc)
+        return true
+    }
+    // The prologue `nop` stands for RESUME, which reports the call and nothing else.
+    if pc == 0 { return false }
+    if vm.trace_line(frame, c, pc)? { return true }
+    if flags & TRACE_OPCODES != 0 && flags & TRACED_OP == 0 {
+        vm.heap.set_flags(frame, vm.heap.flags(frame) | TRACED_OP)
+        if vm.trace_emit(frame, b"opcode", NONE)? { return true }
+    }
+    let leaves = op == .ReturnValue || op == .ReturnConst || op == .YieldValue
+    if leaves && flags & TRACED_RET == 0 {
+        let value = if op == .ReturnConst {
+            vm.const_at(c, python.code.read_arg(vm.heap.view(bytes), pc))
+        } else {
+            vm.peek(1)
+        }
+        if !vm.trace_emit(frame, b"return", value)? { return false }
+        vm.heap.set_flags(frame, vm.heap.flags(frame) | TRACED_RET)
+        return true
+    }
+    false
+}
+
+/// Reports a 'line' event when `pc` starts a new line or jumps back to start another loop
+/// iteration. Returns whether a trace function started.
+priv fn Vm.trace_line(mut vm: Vm, frame: u32, c: u32, pc: u32) -> bool fails { Error } {
+    assert pc > 0
+    let prev = vm.frame_int(frame, F_TPC)
+    vm.set_frame_int(frame, F_TPC, pc)
+    // The first instruction after the prologue reports its line, as after RESUME.
+    let fresh = pc == python.code.INST_SIZE && vm.frame_int(frame, F_TLINE) == AT_RESUME
+    let starts: Option<u32> = if pc < prev || fresh { .Some(vm.line_of(frame)) } else { vm.line_start(c, pc) }
+    let .Some(line) = starts else { return false }
+    if line == vm.frame_int(frame, F_TLINE) && pc >= prev { return false }
+    vm.set_frame_int(frame, F_TLINE, line)
+    assert vm.frame_int(frame, F_TPC) == pc
+    vm.trace_emit(frame, b"line", NONE)?
+}
+
+/// The line that starts at `pc`, or null when `pc` continues a line.
+priv fn Vm.line_start(vm: Vm, c: u32, pc: u32) -> Option<u32> {
+    let bytes = vm.heap.data(vm.heap.get(c, C_LINES).as_ref())
+    let found: Option<u32> = .None
+    let i: u32 = 0
+    while i + 8 <= bytes.n {
+        let at = vm.heap.read_u32(bytes, i)
+        if at > pc { break }
+        if at == pc { found = .Some(vm.heap.read_u32(bytes, i + 4)) }
+        i += 8
+    }
+    found
+}
+
+/// Enter the prelude's `_trace_event(frame, event, arg)`, and report whether it started.
+priv fn Vm.trace_emit(mut vm: Vm, frame: u32, event: [u8], arg: Value) -> bool fails { Error } {
+    vm.trace_event = event.to_vec()
+    let f = vm.prelude_value(b"_trace_event")?
+    let ev = python.text.intern(mut vm, event)?
+    let outcome = python.call.prepare(mut vm, f, EMPTY, vm.vals([ref(frame), ev, arg]), NONE)?
+    match outcome {
+        .Frame(d) => {
+            vm.heap.set_flags(frame, vm.heap.flags(frame) | ESCAPED)
+            vm.enter(d, .Discard, 0)
+            return true
+        },
+        _ => return false,
+    }
+}
+
+/// The frame of the 'exception' event that reports the StopIteration ending a `for` loop
+/// or a `yield from` over the generator of `gen_frame`, as CPython's STOP_ITERATION event
+/// does, or 0. No exception propagates. `traceEnter` runs the frame.
+pub fn Vm.trace_stop_iteration(mut vm: Vm, gen_frame: u32, value: Value) -> u32 fails { Error } {
+    let caller = vm.heap.get(gen_frame, F_BACK).as_ref()
+    assert caller != 0
+    if !vm.traceable(caller) { return 0 }
+    let args = if value == NONE { NO_VALS } else { vm.vals([value]) }
+    let e = python.object.new_exception(mut vm, vm.class(.StopIteration), args)?
+    let arg = python.object.new_tuple(mut vm, vm.vals([ref(vm.class(.StopIteration)), e, NONE]))?
+    let f = vm.prelude_value(b"_trace_event")?
+    let ev = python.text.intern(mut vm, b"exception")?
+    let outcome = python.call.prepare(mut vm, f, EMPTY, vm.vals([ref(caller), ev, arg]), NONE)?
+    match outcome {
+        .Frame(d) => d,
+        _ => 0,
+    }
+}
+
+/// Runs the trace frame `traceStopIteration` built, above the frame that loops, which
+/// continues at `target` once the trace function returns.
+pub fn Vm.trace_enter(mut vm: Vm, d: u32, target: u32) {
+    assert d != 0
+    vm.trace_event = b"exception"
+    vm.heap.set_flags(vm.roots.frame, vm.heap.flags(vm.roots.frame) | ESCAPED)
+    vm.enter(d, .Jump, target)
+}
+
+/// Report an exception that reached a traced frame, after its traceback entry, or the
+/// frame's return as the exception leaves it. The unwinding pauses while the prelude's
+/// `_trace_exception` runs, and it raises the same exception again, which resumes here
+/// without a second traceback entry or report.
+pub fn Vm.trace_exception(mut vm: Vm, frame: u32, event: [u8]) -> bool fails { Error } {
+    vm.trace_event = event.to_vec()
+    let f = vm.prelude_value(b"_trace_exception")?
+    let ev = python.text.intern(mut vm, event)?
+    let outcome = python.call.prepare(mut vm, f, EMPTY, vm.vals([ref(frame), vm.roots.exc, ev]), NONE)?
+    match outcome {
+        .Frame(d) => {
+            vm.heap.set_flags(frame, vm.heap.flags(frame) | (TRACED_EXC | ESCAPED))
+            vm.unwinding = false
+            vm.roots.exc = NONE
+            vm.enter(d, .Discard, 0)
+            return true
+        },
+        _ => return false,
+    }
+}

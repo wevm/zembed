@@ -535,9 +535,33 @@ pub fn build(b: *std.Build) void {
         .link_libc = true,
     }) });
     abi_host.root_module.linkLibrary(core_lib);
-    b.step("test-abi", "Drive the core's C ABI as a host whose answers land early").dependOn(
-        &b.addRunArtifact(abi_host).step,
-    );
+    const test_abi = b.step("test-abi", "Drive the core's C ABI as an SDK in another language does");
+    test_abi.dependOn(&b.addRunArtifact(abi_host).step);
+    // The core as a shared object under a host program that is smaller than its realm image's
+    // offset, so a realm mapped from the program's file would fault.
+    const shared_core = b.addLibrary(.{
+        .name = "zembedshared",
+        .linkage = .dynamic,
+        .use_llvm = true,
+        .use_lld = true,
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tests/sdk/shared_core.zig"),
+            .target = target,
+            .optimize = optimize,
+            .link_libc = true,
+        }),
+    });
+    shared_core.root_module.linkLibrary(core_lib);
+    const shared_host = b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("tests/sdk/shared.zig"),
+        .target = target,
+        .optimize = .small,
+        .strip = true,
+        .link_libc = true,
+    }) });
+    shared_host.root_module.linkLibrary(shared_core);
+    const run_shared = b.addRunArtifact(shared_host);
+    if (target.result.os.tag == .linux) test_abi.dependOn(&run_shared.step);
 
     // The C API bridge end to end through the native core's C ABI: a core library with the
     // test extension of tests/python/capi/ext, against the cases CPython 3.15 recorded. The
@@ -1011,11 +1035,11 @@ pub fn build(b: *std.Build) void {
         corpora.dependOn(&shell_corpus.step);
     }
 
-    // Python's fuzz targets (tests/python/fuzz.zig), the compiler and the machine, on the same
-    // plan as the shell's: test-corpora runs both corpora, and -Dpython-fuzz=NAME builds one
-    // target for zig build fuzz-python --fuzz=N.
+    // Python's fuzz targets (tests/python/fuzz.zig), the compiler, the machine and the LZMA decoder,
+    // on the same plan as the shell's: test-corpora runs every corpus, and -Dpython-fuzz=NAME
+    // builds one target for zig build fuzz-python --fuzz=N.
     {
-        const only = b.option([]const u8, "python-fuzz", "One Python fuzz target for fuzz-python: compile or run");
+        const only = b.option([]const u8, "python-fuzz", "One Python fuzz target for fuzz-python: compile, run or lzma");
         const python_fuzz = b.addTest(.{
             .name = "python-fuzz",
             .root_module = b.createModule(.{

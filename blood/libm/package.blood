@@ -1,0 +1,7 @@
+/// The float functions of Zig 0.17.1's std.math and compiler_rt, which Python's `math` and the shell's
+/// awk and jq round with. `js.libm` holds the JavaScript engine's own, whose last bits differ.
+Package {
+    name: "libm"
+    caps: []
+    deps: [Dep { name: "js" }]
+}

@@ -309,6 +309,8 @@ pub struct Core {
     active: u32 = 0
     /// The last work token.
     tokens: u64 = 0
+    /// The heap of the last run that ended, which the next one opens on.
+    heap: cell.Memory = cell.Memory {}
 }
 
 /// One share of a runtime.

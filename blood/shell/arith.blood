@@ -73,6 +73,10 @@ struct ArithInst { op: ArithOp, value: i64 = 0, name: syntax.Text = syntax.Text 
 @derive(std.Default)
 pub struct ArithCode { text: Vec<u8> = [], insts: Vec<ArithInst> = [] }
 
+/// The command whose expression fails, which the message names.
+@derive(Copy, Eq)
+pub enum ArithLabel { None, Parens, Let }
+
 /// The code of recent expressions. A slot is empty while its code runs.
 pub struct ArithCache { slots: Vec<ArithCode> = [] }
 
@@ -497,8 +501,10 @@ priv fn Shell.arith_keep(mut sh: Shell, move f: ArithFrame) {
 /// Evaluates `expr`. A `.Arith` failure leaves its text in `arith_failure`.
 pub fn Shell.arith_eval(mut sh: Shell, expr: [u8]) -> i64 needs { Host } fails { Error } {
     if arith_literal(expr) is .Some(v) { return v }
-    let stack: Vec<ArithSlot> = []
-    let frames: Vec<ArithFrame> = [sh.arith_frame(expr, 0)?]
+    let first = sh.arith_frame(expr, 0)?
+    let stack = std.mem.take(mut sh.arith_stack)
+    let frames = std.mem.take(mut sh.arith_frames)
+    frames.push(first)
     for _ in 0..MAX_STEPS {
         let top = frames.len() - 1
         let pc = frames[top].pc
@@ -507,7 +513,11 @@ pub fn Shell.arith_eval(mut sh: Shell, expr: [u8]) -> i64 needs { Host } fails {
             let value = if stack.len() > base { stack[stack.len() - 1].value } else { 0 }
             stack.truncate(base)
             if frames.try_pop() is .Some(f) { sh.arith_keep(f) }
-            if frames.is_empty() { return value }
+            if frames.is_empty() {
+                sh.arith_stack = stack
+                sh.arith_frames = frames
+                return value
+            }
             stack.push(ArithSlot { value })
             continue
         }

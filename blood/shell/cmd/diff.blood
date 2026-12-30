@@ -4,6 +4,8 @@ namespace shell.cmd.diff
 
 /// The most pairs that a comparison of directories visits.
 const MAX_PAIRS: u64 = 1 << 20
+/// The widest output. No line reaches it.
+const MAX_WIDTH: u32 = 1 << 30
 
 struct Command {
     options: shell.diff.Options = shell.diff.Options {}
@@ -119,8 +121,9 @@ priv fn Command.set(
         'S' => c.options.suppress_common = true
         'l' => c.options.left_column = true
         'W' => {
-            let .Some(n) = shell.parse_u32(v) else { return refuse(mut sh, ["invalid width '", v, "'"]) }
-            c.options.width = n
+            let n = shell.parse_u32(v) ?? 0
+            if n == 0 { return refuse(mut sh, ["invalid width '", v, "'"]) }
+            c.options.width = std.num.min(n, MAX_WIDTH)
         }
         'I' => {
             let .Ok(re) = try shell.regex.compile(shell.regex.from_basic(v), false) else { return bad_regex(mut sh, v) }

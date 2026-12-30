@@ -159,7 +159,7 @@ fn choose(move tools: Vec<Install>) -> Chosen fails { Error } {
                 out.sh = true
             },
             .Py => {
-                if out.py || !python.AVAILABLE { fail .Unsupported }
+                if out.py || !python.host.AVAILABLE { fail .Unsupported }
                 out.py = true
             },
             .Search => {

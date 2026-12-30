@@ -1,0 +1,406 @@
+// Ports src/python/nat_rand.zig at 540b43a6.
+//
+// The natives behind `lib/_random.py`, `lib/_bisect.py`, `lib/_heapq.py` and the prelude's
+// `min` and `max`. The Mersenne Twister is CPython's MT19937: the same seeding by
+// `init_by_array`, the same 53-bit floats and the same `getrandbits` words, over a state the
+// Python object keeps in a bytearray of 624 little-endian words and the index. The search and
+// heap natives are fast paths for lists whose compared items are all ints and floats, all
+// strs, or all exact tuples of those scalars, which `seq.tuple_less` orders. They return the
+// `NotImplemented` singleton when an item needs Python's comparison, and the Python module then
+// runs CPython's algorithm in Python.
+namespace python.nat_rand
+
+const WORDS: u64 = 624
+
+/// The generator state of a `_random.Random` object's bytearray.
+priv fn state_arg(mut vm: python.Vm, v: python.Value) -> python.Span fails { python.Error } {
+    if python.nat_bin.kind_of(vm, v) != .Some(.Bytearray) {
+        fail vm.type_error(b"generator state must be a bytearray")
+    }
+    let s = python.seq.bytes_of(vm, v)
+    if s.n.to_u64() != python.twister.STATE_LEN { fail vm.raise_msg(.ValueError, b"generator state has the wrong size") }
+    s
+}
+
+/// The 32-bit words of a seed: those of a non-negative int up to its highest nonzero one, or of
+/// a bytes object. There is at least one.
+priv fn key_arg(mut vm: python.Vm, v: python.Value) -> Vec<u32> fails { python.Error } {
+    let key: Vec<u32> = []
+    if python.num.view_(mut vm, v) is .Some(i) {
+        if i.neg { fail vm.raise_msg(.ValueError, b"seed key must be non-negative") }
+        let n = ((python.bigint.bit_len(vm, i.mag) + 31) / 32).to_u32()
+        for k in 0..n { key.push((vm.heap.limb(i.mag, k / 2) >> (32 * (k % 2)).to_u64()).to_u32()) }
+    } else {
+        if python.nat_bin.kind_of(vm, v) != .Some(.Bytes) { fail vm.type_error(b"seed key must be an int or bytes") }
+        let data = python.seq.bytes_of(vm, v)
+        for k in 0..data.n / 4 { key.push(std.bytes.load_u32_le(vm.heap.view(data), (k * 4).to_u64())) }
+    }
+    if key.is_empty() { key.push(0) }
+    key
+}
+
+/// `mt_seed(state, key)`: seeds from a non-negative int or from bytes of key words.
+priv fn mt_seed(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"mt_seed", 2, 2)?
+    let s = state_arg(mut vm, a.at(vm, 0))?
+    let key = key_arg(mut vm, a.at(vm, 1))?
+    vm.charge(python.twister.seed_cost(key.len()))?
+    python.twister.seed(mut vm.heap.bytes[s.at.to_u64()..(s.at + s.n).to_u64()], key)
+    python.NONE
+}
+
+/// `mt_random(state)`: a float in [0, 1) with 53 random bits.
+priv fn mt_random(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"mt_random", 1, 1)?
+    let s = state_arg(mut vm, a.at(vm, 0))?
+    python.float(python.twister.random(mut vm.heap.bytes[s.at.to_u64()..(s.at + s.n).to_u64()]))
+}
+
+/// `mt_getrandbits(state, k)`: an int of `k` random bits, filled from its lowest word.
+priv fn mt_getrandbits(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"mt_getrandbits", 2, 2)?
+    let s = state_arg(mut vm, a.at(vm, 0))?
+    let .Some(k) = python.num.to_i64(vm, a.at(vm, 1)) else { fail vm.raise_msg(.MemoryError, b"") }
+    if k < 0 { fail vm.raise_msg(.ValueError, b"Cannot convert negative int") }
+    if k == 0 { return python.int(0) }
+    if k <= 32 { return python.int((python.twister.next(mut vm.heap.bytes[s.at.to_u64()..(s.at + s.n).to_u64()]) >> (32 - k).to_u32()).to_i64()) }
+    let words = (k.to_u64() - 1) / 32 + 1
+    if words > 0xffff_ffff / 8 { fail vm.raise_msg(.MemoryError, b"") }
+    vm.charge(words / 8 + 1)?
+    let off = vm.heap.new_big(vm.class(.Int), ((words + 1) / 2).to_u32(), false)?
+    let limbs = vm.heap.limbs(off)
+    for j in 0..limbs.n {
+        // The top word keeps its high bits, and a missing one is zero.
+        let left = k.to_u64() - 64 * j.to_u64()
+        let lo = python.twister.next(mut vm.heap.bytes[s.at.to_u64()..(s.at + s.n).to_u64()]) >> 32u64.saturating_sub(left).to_u32()
+        let hi = if left > 32 { python.twister.next(mut vm.heap.bytes[s.at.to_u64()..(s.at + s.n).to_u64()]) >> 64u64.saturating_sub(left).to_u32() } else { 0 }
+        vm.heap.put_limb(limbs, j, lo.to_u64() | hi.to_u64() << 32)
+    }
+    python.num.finish(mut vm, off)
+}
+
+/// `mt_getstate(state)`: the tuple of the 624 words and the index.
+priv fn mt_getstate(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"mt_getstate", 1, 1)?
+    let s = state_arg(mut vm, a.at(vm, 0))?
+    let items: Vec<python.Value> = Vec.with_capacity(WORDS + 1)
+    for i in 0..WORDS + 1 { items.push(python.int(python.twister.word(vm.heap.view(s), i).to_i64())) }
+    python.nat_bin.new_tuple(mut vm, items)?
+}
+
+/// `mt_setstate(state, words)`: installs 625 ints the Python module checked: the words, each
+/// already reduced to 32 bits, and an index from 0 to 624.
+priv fn mt_setstate(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"mt_setstate", 2, 2)?
+    let s = state_arg(mut vm, a.at(vm, 0))?
+    let t = a.at(vm, 1)
+    if python.nat_bin.kind_of(vm, t) != .Some(.Tuple) { fail vm.type_error(b"state vector must be a tuple") }
+    let items = python.object.tuple_items(vm, t.as_ref())
+    if items.n.to_u64() != WORDS + 1 { fail vm.raise_msg(.ValueError, b"state vector is the wrong size") }
+    let words: Vec<u32> = Vec.with_capacity(WORDS + 1)
+    for i in 0..items.n {
+        let w = python.num.to_i64(vm, vm.heap.at(items, i)).unwrap_or(-1)
+        let limit = if i.to_u64() == WORDS { WORDS.to_i64() } else { 0xffff_ffff }
+        if w < 0 || w > limit { fail vm.raise_msg(.ValueError, b"invalid state") }
+        words.push(w.to_u32())
+    }
+    for i in 0..items.n { vm.heap.write_u32(s, i * 4, words[i]) }
+    python.NONE
+}
+
+// Comparisons without Python
+
+/// The classes of values the fast paths compare without Python: ints and floats that fit a
+/// float exactly, exact strs, and exact tuples, which `kind_of` leaves out since a pair of their
+/// items can still need Python.
+@derive(Copy, Eq)
+enum Kind { Num, Str, Tuple }
+
+priv fn kind_of(vm: python.Vm, v: python.Value) -> Option<Kind> {
+    if v.is_small() || v.is_float() || v.is_bool() { return .Some(.Num) }
+    if python.text.is_exact_str(vm, v) { .Some(.Str) } else { .None }
+}
+
+priv fn num_of(v: python.Value) -> f64 {
+    if v.is_float() { return v.as_float() }
+    if v.is_bool() { return if v == python.TRUE { 1.0 } else { 0.0 } }
+    v.as_small().to_f64()
+}
+
+/// A comparison of the fast paths. Every compared value must share one kind, so the order is
+/// Python's `<`, and a value of another kind makes `less` return `.None`. A max-heap compares in
+/// reverse.
+struct Order { kind: Option<Kind>, max: bool }
+
+priv fn Order.less(mut o: Order, vm: python.Vm, x: python.Value, y: python.Value) -> Option<bool> {
+    let kind = if python.seq.is_exact_tuple(vm, x) && python.seq.is_exact_tuple(vm, y) {
+        Kind.Tuple
+    } else {
+        let .Some(k) = kind_of(vm, x) else { return .None }
+        if kind_of(vm, y) != .Some(k) { return .None }
+        k
+    }
+    if o.kind is .Some(k) { if k != kind { return .None } } else { o.kind = .Some(kind) }
+    match kind {
+        .Tuple => python.seq.tuple_less(vm, x, y),
+        .Num => .Some(if x.is_small() && y.is_small() {
+            x.as_small() < y.as_small()
+        } else {
+            num_of(x) < num_of(y)
+        }),
+        .Str => {
+            let order = std.bytes.cmp(vm.heap.view(vm.heap.text(x.as_ref())), vm.heap.view(vm.heap.text(y.as_ref())))
+            .Some(order == .Less)
+        },
+    }
+}
+
+/// Whether `x` belongs before `y` in the heap.
+@inline
+fn Order.before(mut o: Order, vm: python.Vm, x: python.Value, y: python.Value) -> Option<bool> {
+    if o.max { o.less(vm, y, x) } else { o.less(vm, x, y) }
+}
+
+/// Whether `v` is an exact list or tuple.
+priv fn is_plain(vm: python.Vm, v: python.Value) -> bool {
+    if !v.is_ref() { return false }
+    let cls = python.object.class_of(vm, v)
+    cls == vm.class(.List) || cls == vm.class(.Tuple)
+}
+
+/// `bisect_fast(a, x, lo, hi, right)`: the insertion index of `x` in the exact list or tuple `a`
+/// between `lo` and `hi`, or NotImplemented when an item needs Python's comparison.
+priv fn bisect_fast(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"bisect_fast", 5, 5)?
+    if !is_plain(vm, a.at(vm, 0)) { return python.NOT_IMPLEMENTED }
+    let .Some(items) = python.coll.fast_items(vm, a.at(vm, 0))? else { return python.NOT_IMPLEMENTED }
+    let x = a.at(vm, 1)
+    let .Some(lo) = python.num.to_i64(vm, a.at(vm, 2)) else { return python.NOT_IMPLEMENTED }
+    let .Some(hi) = python.num.to_i64(vm, a.at(vm, 3)) else { return python.NOT_IMPLEMENTED }
+    let right = a.at(vm, 4) == python.TRUE
+    if lo < 0 || hi > items.n.to_i64() { return python.NOT_IMPLEMENTED }
+    let order = Order { kind: .None, max: false }
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        let item = vm.heap.at(items, mid.to_u32())
+        let less = if right { order.less(vm, x, item) } else { order.less(vm, item, x) }
+        let .Some(b) = less else { return python.NOT_IMPLEMENTED }
+        if b == right { hi = mid } else { lo = mid + 1 }
+    }
+    python.int(lo)
+}
+
+/// `minmax_fast(items, max)`: `max(items)`, or with `max` false `min(items)`, of a non-empty
+/// exact list or tuple, as CPython's `min_max` scans it: an item replaces the best one only when
+/// it compares strictly greater, or less, so the first of equal items wins. Returns
+/// NotImplemented when an item needs Python's comparison. It charges `n / 16 + 1` units of fuel
+/// for `n` items, as `sum_items` charges for its additions.
+priv fn minmax_fast(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"minmax_fast", 2, 2)?
+    if !is_plain(vm, a.at(vm, 0)) { return python.NOT_IMPLEMENTED }
+    let .Some(items) = python.coll.fast_items(vm, a.at(vm, 0))? else { return python.NOT_IMPLEMENTED }
+    if items.n == 0 { return python.NOT_IMPLEMENTED }
+    let order = Order { kind: .None, max: a.at(vm, 1) == python.TRUE }
+    let best = vm.heap.at(items, 0)
+    for i in 1..items.n {
+        let x = vm.heap.at(items, i)
+        let .Some(better) = order.before(vm, x, best) else { return python.NOT_IMPLEMENTED }
+        if better { best = x }
+    }
+    vm.charge((items.n / 16 + 1).to_u64())?
+    best
+}
+
+// Heaps
+
+/// The longest path from the root of a heap of at most 2**32 items to a leaf.
+const MAX_PATH: u64 = 34
+
+/// The positions a sift moves items along: each takes the item of the next one, and the last
+/// takes the sifted item. A plan needs every comparison before the heap changes.
+struct Path { at: [u32; 34], n: u64 }
+
+priv fn Path.push(mut p: Path, at: u32) {
+    p.at[p.n] = at
+    p.n += 1
+}
+
+priv fn Path.apply(p: Path, mut vm: python.Vm, items: python.Vals, value: python.Value) {
+    for i in 1..p.n { vm.heap.put(items, p.at[i - 1], vm.heap.at(items, p.at[i])) }
+    vm.heap.put(items, p.at[p.n - 1], value)
+}
+
+/// Plans CPython's `siftdown` of `value` from position `from`: it rises past each parent it
+/// belongs before. `.None` means that a comparison needs Python.
+priv fn plan_rise(mut o: Order, vm: python.Vm, items: python.Vals, from: u32, value: python.Value) -> Option<Path> {
+    let path = Path { at: [0; 34], n: 0 }
+    path.push(from)
+    let at = from
+    while at > 0 {
+        let parent = (at - 1) / 2
+        let .Some(before) = o.before(vm, value, vm.heap.at(items, parent)) else { return .None }
+        if !before { break }
+        path.push(parent)
+        at = parent
+    }
+    .Some(path)
+}
+
+/// Plans CPython's `siftup` of `value` from the root of a heap of `n` items: the smaller child
+/// rises along a path to a leaf, and the value then sinks back up that path.
+priv fn plan_sink(mut o: Order, vm: python.Vm, items: python.Vals, n: u32, value: python.Value) -> Option<Path> {
+    let path = Path { at: [0; 34], n: 0 }
+    path.push(0)
+    let at: u32 = 0
+    while at < n / 2 {
+        let child = 2 * at + 1
+        if child + 1 < n {
+            let .Some(first) = o.before(vm, vm.heap.at(items, child), vm.heap.at(items, child + 1)) else {
+                return .None
+            }
+            if !first { child += 1 }
+        }
+        path.push(child)
+        at = child
+    }
+    while path.n > 1 {
+        let .Some(before) = o.before(vm, value, vm.heap.at(items, path.at[path.n - 1])) else { return .None }
+        if !before { break }
+        path.n -= 1
+    }
+    .Some(path)
+}
+
+// The operations of `heap_fast`, as `lib/_heapq.py` numbers them.
+const PUSH: i64 = 0
+const POP: i64 = 1
+const REPLACE: i64 = 2
+const PUSHPOP: i64 = 3
+const HEAPIFY: i64 = 4
+
+/// `heap_fast(op, heap, item, max)`: runs a heap operation natively and returns its result, or
+/// NotImplemented, before any change, when a comparison needs Python.
+priv fn heap_fast(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"heap_fast", 4, 4)?
+    let op = python.num.to_i64(vm, a.at(vm, 0)).unwrap_or(-1)
+    if op < PUSH || op > HEAPIFY { fail vm.raise_msg(.ValueError, b"bad heap operation") }
+    if python.nat_bin.kind_of(vm, a.at(vm, 1)) != .Some(.List) { return python.NOT_IMPLEMENTED }
+    let l = a.at(vm, 1).as_ref()
+    let order = Order { kind: .None, max: a.at(vm, 3) == python.TRUE }
+    let item = a.at(vm, 2)
+    if op == PUSH { return heap_push(mut vm, mut order, l, item)? }
+    if op == POP { return heap_pop(mut vm, mut order, l)? }
+    if op == HEAPIFY { return heapify(mut vm, mut order, l)? }
+    heap_replace(mut vm, mut order, l, item, op == PUSHPOP)?
+}
+
+priv fn heap_push(
+    mut vm: python.Vm, mut order: Order, l: u32, item: python.Value,
+) -> python.Value fails { python.Error } {
+    let n = python.coll.list_len(vm, l)
+    let .Some(path) = plan_rise(mut order, vm, python.coll.list_items(vm, l), n, item) else {
+        return python.NOT_IMPLEMENTED
+    }
+    vm.charge(path.n)?
+    python.coll.list_reserve(mut vm, l, n + 1)?
+    vm.heap.set(l, python.coll.L_LEN, python.int((n + 1).to_i64()))
+    path.apply(mut vm, python.coll.list_items(vm, l), item)
+    python.NONE
+}
+
+priv fn heap_pop(mut vm: python.Vm, mut order: Order, l: u32) -> python.Value fails { python.Error } {
+    let n = python.coll.list_len(vm, l)
+    if n == 0 { fail vm.raise_msg(.IndexError, b"index out of range") }
+    let items = python.coll.list_items(vm, l)
+    let top = vm.heap.at(items, 0)
+    let last = vm.heap.at(items, n - 1)
+    // The result NotImplemented would read as the refusal, so the Python path pops it.
+    if top == python.NOT_IMPLEMENTED { return top }
+    if n == 1 {
+        python.coll.list_set_len(mut vm, l, 0)
+        return last
+    }
+    let .Some(path) = plan_sink(mut order, vm, items, n - 1, last) else { return python.NOT_IMPLEMENTED }
+    vm.charge(path.n)?
+    python.coll.list_set_len(mut vm, l, n - 1)
+    path.apply(mut vm, items, last)
+    top
+}
+
+/// `heapreplace`, or with `pushpop` set `heappushpop`, which first keeps `item` when it does not
+/// belong after the root.
+priv fn heap_replace(
+    mut vm: python.Vm, mut order: Order, l: u32, item: python.Value, pushpop: bool,
+) -> python.Value fails { python.Error } {
+    let n = python.coll.list_len(vm, l)
+    if n == 0 {
+        if pushpop { return item }
+        fail vm.raise_msg(.IndexError, b"index out of range")
+    }
+    let items = python.coll.list_items(vm, l)
+    let top = vm.heap.at(items, 0)
+    // A NotImplemented result would read as the refusal, so the Python path returns it.
+    if top == python.NOT_IMPLEMENTED || item == python.NOT_IMPLEMENTED { return python.NOT_IMPLEMENTED }
+    if pushpop {
+        let .Some(below) = order.before(vm, top, item) else { return python.NOT_IMPLEMENTED }
+        if !below { return item }
+    }
+    let .Some(path) = plan_sink(mut order, vm, items, n, item) else { return python.NOT_IMPLEMENTED }
+    vm.charge(path.n)?
+    path.apply(mut vm, items, item)
+    top
+}
+
+/// Heapifies a list whose items all share one kind, sifting each parent from the last.
+priv fn heapify(mut vm: python.Vm, mut order: Order, l: u32) -> python.Value fails { python.Error } {
+    let items = python.coll.list_items(vm, l)
+    if items.n < 2 { return python.NONE }
+    let .Some(kind) = kind_of(vm, vm.heap.at(items, 0)) else { return python.NOT_IMPLEMENTED }
+    for i in 0..items.n {
+        if kind_of(vm, vm.heap.at(items, i)) != .Some(kind) { return python.NOT_IMPLEMENTED }
+    }
+    vm.charge(items.n.to_u64())?
+    let i = items.n / 2
+    while i > 0 {
+        i -= 1
+        sift_from(mut vm, mut order, items, i)
+    }
+    python.NONE
+}
+
+/// CPython's `siftup` at `start` on items that all share one kind, so no comparison fails.
+priv fn sift_from(mut vm: python.Vm, mut order: Order, items: python.Vals, start: u32) {
+    let value = vm.heap.at(items, start)
+    let at = start
+    while at < items.n / 2 {
+        let child = 2 * at + 1
+        if child + 1 < items.n
+            && order.before(vm, vm.heap.at(items, child), vm.heap.at(items, child + 1)) == .Some(false) {
+            child += 1
+        }
+        vm.heap.put(items, at, vm.heap.at(items, child))
+        at = child
+    }
+    while at > start {
+        let parent = (at - 1) / 2
+        if order.before(vm, value, vm.heap.at(items, parent)) != .Some(true) { break }
+        vm.heap.put(items, at, vm.heap.at(items, parent))
+        at = parent
+    }
+    vm.heap.put(items, at, value)
+}
+
+/// Runs the native at `id` among this file's entries.
+pub fn native(mut vm: python.Vm, id: u32, a: python.call.Args) -> python.Value fails { python.Error } {
+    match id {
+        0 => mt_seed(mut vm, a)?,
+        1 => mt_random(mut vm, a)?,
+        2 => mt_getrandbits(mut vm, a)?,
+        3 => mt_getstate(mut vm, a)?,
+        4 => mt_setstate(mut vm, a)?,
+        5 => bisect_fast(mut vm, a)?,
+        6 => heap_fast(mut vm, a)?,
+        7 => minmax_fast(mut vm, a)?,
+        _ => fail python.natives.missing(mut vm, id, a),
+    }
+}

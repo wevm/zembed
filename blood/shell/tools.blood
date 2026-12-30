@@ -16,6 +16,10 @@ pub fn Shell.try_help(mut sh: Shell, name: [u8], parts: [[u8]], status: u8) -> u
 
 /// Runs a request of a tool on the volume, whose paths are as the script wrote them.
 pub fn Shell.volume_op(mut sh: Shell, r: files.Request) -> files.Reply needs { Host } fails { Error } {
+    if sh.probe {
+        sh.probed = true
+        fail .File(.Busy)
+    }
     if sh.k.volume.is_empty() { fail .File(.Denied) }
     let path = sh.resolve(r.path)
     let other = if !r.a.is_empty() && r.op is .Rename | .Copy { sh.resolve(r.a) } else { r.a.to_vec() }

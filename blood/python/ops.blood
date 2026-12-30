@@ -1,0 +1,1390 @@
+// Ports src/python/ops.zig at 540b43a6.
+//
+// Operators on values: hashing, equality, arithmetic, comparison, subscripts, truth and length.
+// iter.blood holds iteration and repr.blood the text of values. Each operation takes a native
+// path when both operands are builtin and otherwise calls a prelude helper, which runs Python's
+// dunder protocol: reflected operands, `NotImplemented` and the error messages CPython raises.
+namespace python.ops
+
+@inline
+priv fn kind_of(vm: python.Vm, v: python.Value) -> Option<python.Kind> {
+    if !v.is_ref() { return .None }
+    .Some(vm.heap.kind(v.as_ref()))
+}
+
+/// True when the value's class is builtin, so its operators need no Python.
+@inline
+pub fn is_builtin(vm: python.Vm, v: python.Value) -> bool {
+    if !v.is_ref() { return true }
+    python.object.is_builtin_class(vm, python.object.class_of(vm, v))
+}
+
+// Hashing.
+
+pub const XX1: u64 = 11400714785074694791
+pub const XX2: u64 = 14029467366897019727
+pub const XX5: u64 = 2870177450012600261
+
+/// The hash of `v` when it needs no Python, none when a `__hash__` must run. Raises
+/// TypeError for an unhashable builtin.
+pub fn hash_of(mut vm: python.Vm, v: python.Value) -> Option<i64> fails { python.Error } {
+    if v.is_small() { return .Some(python.num.hash_int(vm, v)) }
+    if v.is_float() { return .Some(python.num.hash_float(v.as_float())) }
+    if v.is_bool() { return .Some(python.bit(v == python.TRUE).to_i64()) }
+    if v == python.NONE { return .Some(0xFCA86420) }
+    if !v.is_ref() { return .Some((v.bits & 0xffff).to_i64() + 1000) }
+    let off = v.as_ref()
+    // A cell of kind str is an exact str, whose hash is cached after its first use.
+    if vm.heap.kind(off) == .Str { return .Some(python.text.hash_str(mut vm, off)) }
+    let cls = python.object.class_of(vm, v)
+    if has_custom_eq(vm, cls) {
+        refuse_unhashable(mut vm, v, cls)?
+        return .None
+    }
+    match vm.heap.kind(off) {
+        .Bytes => {
+            if vm.heap.flags(off) & python.HASHED != 0 { return .Some(vm.heap.hash(off)) }
+            let hash = python.text.hash_bytes(vm.heap.view(vm.heap.data(off)))
+            vm.heap.set_hash(off, hash)
+            vm.heap.set_flags(off, vm.heap.flags(off) | python.HASHED)
+            .Some(hash)
+        },
+        .Bigint => .Some(python.num.hash_int(vm, v)),
+        .Boxed | .Tuple | .Slice | .Method | .Native => {
+            vm.enter_nested()?
+            let hash = try nested_hash(mut vm, off)
+            vm.leave_nested()
+            hash?
+        },
+        .Frozenset => frozenset_hash(mut vm, off),
+        .Complex => {
+            let re = python.num.hash_float(vm.heap.get(off, 0).as_float()).to_u64()
+            let im = python.num.hash_float(vm.heap.get(off, 1).as_float()).to_u64()
+            let hash = re.wrapping_add(im.wrapping_mul(1000003)).to_i64()
+            .Some(if hash == -1 { -2 } else { hash })
+        },
+        .List | .Dict | .Set | .Bytearray => fail unhashable(mut vm, v),
+        .Range => {
+            let r = vm.heap.values(off)
+            let parts = vm.vals([vm.heap.at(r, 3), vm.heap.at(r, 0), vm.heap.at(r, 2)])
+            let key = python.object.new_tuple(mut vm, parts)?
+            hash_of(mut vm, key)?
+        },
+        _ => {
+            refuse_unhashable(mut vm, v, cls)?
+            .Some(vm.heap.identity(off).to_i64() * 16 + 8)
+        },
+    }
+}
+
+/// The hash of a cell that hashes the values it holds.
+priv fn nested_hash(mut vm: python.Vm, off: u32) -> Option<i64> fails { python.Error } {
+    match vm.heap.kind(off) {
+        .Boxed => hash_of(mut vm, vm.heap.get(off, 0))?,
+        .Tuple => tuple_hash(mut vm, off)?,
+        .Slice => {
+            let parts = vm.heap.values(off).sub(0, 3)
+            for i in 0..parts.n { if hash_of(mut vm, vm.heap.at(parts, i))?.is_none() { return .None } }
+            let key = python.object.new_tuple(mut vm, parts)?
+            hash_of(mut vm, key)?
+        },
+        _ => {
+            // Equal bound methods hash alike: the receiver's identity and the function's hash.
+            let .Some(func) = hash_of(mut vm, vm.heap.get(off, 0))? else { return .None }
+            let bound = vm.heap.get(off, 1)
+            let id = if bound.is_ref() { vm.heap.identity(bound.as_ref()).to_i64() } else { 0 }
+            .Some(func ^ id * 16)
+        },
+    }
+}
+
+/// Whether a class written in Python has its own `__eq__` or `__hash__`.
+@inline
+priv fn has_custom_eq(vm: python.Vm, cls: u32) -> bool {
+    !python.object.is_builtin_class(vm, cls) && python.object.layout(vm, cls) & python.CUSTOM_EQ != 0
+}
+
+/// Raises TypeError when the class sets `__hash__` to None.
+priv fn refuse_unhashable(mut vm: python.Vm, v: python.Value, cls: u32) fails { python.Error } {
+    let hash = python.object.lookup_class(mut vm, cls, vm.name(.Hash))?
+    if hash == .Some(python.NONE) { fail unhashable(mut vm, v) }
+}
+
+/// CPython's tuple hash, an xxHash over the hashes of the items.
+priv fn tuple_hash(mut vm: python.Vm, off: u32) -> Option<i64> fails { python.Error } {
+    let items = python.object.tuple_items(vm, off)
+    let acc = XX5
+    for i in 0..items.n {
+        let .Some(lane) = hash_of(mut vm, vm.heap.at(items, i))? else { return .None }
+        acc = acc.wrapping_add(lane.to_u64().wrapping_mul(XX2)).rotate_left(31).wrapping_mul(XX1)
+    }
+    acc = acc.wrapping_add(items.n.to_u64() ^ (XX5 ^ 3527539))
+    if acc == std.u64.MAX { return .Some(1546275796) }
+    .Some(acc.to_i64())
+}
+
+priv fn frozenset_hash(mut vm: python.Vm, off: u32) -> Option<i64> {
+    let cached = vm.heap.get(off, python.coll.S_HASH)
+    if cached != python.NONE { return .Some(cached.as_small()) }
+    let h: u64 = 0
+    let keys = python.coll.SetIter { s: off }
+    while keys.next(vm) is .Some(e) { h ^= shuffle(e.hash.to_u64()) }
+    h ^= (python.coll.set_len(vm, off).to_u64() + 1).wrapping_mul(1927868237)
+    h ^= h >> 11 ^ h >> 25
+    h = h.wrapping_mul(69069).wrapping_add(907133923)
+    if h == std.u64.MAX { h = 590923713 }
+    let hash = h.to_i64()
+    if python.small(hash) is .Some(v) { vm.heap.set(off, python.coll.S_HASH, v) }
+    .Some(hash)
+}
+
+@inline
+priv fn shuffle(h: u64) -> u64 {
+    (h ^ 89869747 ^ h << 16).wrapping_mul(3644798167)
+}
+
+@inline
+priv fn unhashable(mut vm: python.Vm, v: python.Value) -> python.Error {
+    vm.type_error(python.cat([b"unhashable type: '", vm.type_name(v), b"'"]))
+}
+
+// Equality.
+
+/// Native equality: none when an `__eq__` in Python must decide.
+pub fn eq_native(mut vm: python.Vm, a: python.Value, b: python.Value) -> Option<bool> fails { python.Error } {
+    if a == b { return .Some(!a.is_float() || !a.as_float().is_nan()) }
+    if !is_builtin(vm, a) || !is_builtin(vm, b) {
+        if has_custom_eq(vm, python.object.class_of(vm, a)) || has_custom_eq(vm, python.object.class_of(vm, b)) {
+            return .None
+        }
+        let x = unbox(vm, a)
+        let y = unbox(vm, b)
+        if x != a || y != b {
+            vm.enter_nested()?
+            let equal = try eq_native(mut vm, x, y)
+            vm.leave_nested()
+            return equal?
+        }
+        // A user instance with no `__eq__` of a builtin container subclass compares as its base.
+        if !a.is_ref() || !b.is_ref() { return .Some(false) }
+        if vm.heap.kind(a.as_ref()) == .Instance || vm.heap.kind(b.as_ref()) == .Instance { return .Some(false) }
+    }
+    if is_number(vm, a) && is_number(vm, b) { return .Some(num_eq(mut vm, a, b)?) }
+    if !a.is_ref() || !b.is_ref() { return .Some(false) }
+    cells_equal(mut vm, a.as_ref(), b.as_ref())?
+}
+
+/// The equality of two different cells that are no numbers.
+priv fn cells_equal(mut vm: python.Vm, a: u32, b: u32) -> Option<bool> fails { python.Error } {
+    let kind = vm.heap.kind(a)
+    let other = vm.heap.kind(b)
+    match kind {
+        .Bytes | .Bytearray => {
+            if other != .Bytes && other != .Bytearray { return .Some(false) }
+            let x = vm.heap.view(python.seq.bytes_of(vm, python.ref(a)))
+            return .Some(x == vm.heap.view(python.seq.bytes_of(vm, python.ref(b))))
+        },
+        .Set | .Frozenset => {
+            if other == .View { return .None }
+            if other != .Set && other != .Frozenset { return .Some(false) }
+            if python.coll.set_len(vm, a) != python.coll.set_len(vm, b) { return .Some(false) }
+            if !python.coll.sets_native(vm, a, b) { return .None }
+            vm.enter_nested()?
+            let equal = try subset(mut vm, a, b)
+            vm.leave_nested()
+            return .Some(equal?)
+        },
+        // Keys and items views compare with sets and views in the prelude.
+        .View => return .None,
+        _ => if other != kind { return .Some(false) },
+    }
+    match kind {
+        .Str => .Some(vm.heap.view(vm.heap.text(a)) == vm.heap.view(vm.heap.text(b))),
+        .Tuple | .List | .Dict | .Slice => nested_eq(mut vm, kind, a, b)?,
+        .Range => range_eq(mut vm, a, b)?,
+        .Method => {
+            // Bound methods compare their functions by equality and receivers by identity.
+            if vm.heap.get(a, 1) != vm.heap.get(b, 1) { return .Some(false) }
+            nested_eq(mut vm, kind, a, b)?
+        },
+        .Native => .Some(vm.heap.get(a, 0) == vm.heap.get(b, 0) && vm.heap.get(a, 1) == vm.heap.get(b, 1)),
+        _ => .Some(false),
+    }
+}
+
+/// The equality of two cells of one kind that compare the values they hold.
+priv fn nested_eq(mut vm: python.Vm, kind: python.Kind, a: u32, b: u32) -> Option<bool> fails { python.Error } {
+    vm.enter_nested()?
+    let equal = match kind {
+        .Dict => try dict_eq(mut vm, a, b),
+        .Method => try eq_native(mut vm, vm.heap.get(a, 0), vm.heap.get(b, 0)),
+        .Slice => try slice_eq(mut vm, a, b),
+        _ => try seq_eq(mut vm, python.ref(a), python.ref(b)),
+    }
+    vm.leave_nested()
+    equal?
+}
+
+priv fn slice_eq(mut vm: python.Vm, a: u32, b: u32) -> Option<bool> fails { python.Error } {
+    let x = python.object.new_tuple(mut vm, vm.heap.values(a).sub(0, 3))?
+    let y = python.object.new_tuple(mut vm, vm.heap.values(b).sub(0, 3))?
+    seq_eq(mut vm, x, y)?
+}
+
+priv fn seq_eq(mut vm: python.Vm, a: python.Value, b: python.Value) -> Option<bool> fails { python.Error } {
+    let x = python.must(python.coll.fast_items(vm, a)?)
+    let y = python.must(python.coll.fast_items(vm, b)?)
+    if x.n != y.n { return .Some(false) }
+    let .Some(first) = first_difference(mut vm, x, y)? else { return .None }
+    .Some(first == x.n)
+}
+
+/// The index of the first items that differ in two runs, the shorter length when none do, or none
+/// when Python must compare. No Python runs in between, so neither run moves.
+priv fn first_difference(mut vm: python.Vm, x: python.Vals, y: python.Vals) -> Option<u32> fails { python.Error } {
+    let n = std.num.min(x.n, y.n)
+    for i in 0..n {
+        let a = vm.heap.at(x, i)
+        let b = vm.heap.at(y, i)
+        // Identity implies equality here, as in CPython's `PyObject_RichCompare` callers, so
+        // a NaN equals itself inside a container.
+        if a == b { continue }
+        let .Some(same) = eq_native(mut vm, a, b)? else { return .None }
+        if !same { return .Some(i) }
+    }
+    .Some(n)
+}
+
+priv fn dict_eq(mut vm: python.Vm, a: u32, b: u32) -> Option<bool> fails { python.Error } {
+    if python.coll.dict_len(vm, a) != python.coll.dict_len(vm, b) { return .Some(false) }
+    let it = python.coll.DictIter.init(vm, a)
+    while it.next(vm) is .Some(e) {
+        vm.eq_deferred = false
+        let found = python.coll.dict_get_hashed(mut vm, b, e.key, e.hash)?
+        // A key whose equality needs Python leaves the comparison to Python.
+        if found.is_none() && vm.eq_deferred { return .None }
+        let .Some(other) = found else { return .Some(false) }
+        if other == e.value { continue }
+        let .Some(r) = eq_native(mut vm, e.value, other)? else { return .None }
+        if !r { return .Some(false) }
+    }
+    .Some(true)
+}
+
+/// True when `a` and `b` are sets whose algebra must compare keys in Python.
+pub fn python_sets(vm: python.Vm, a: python.Value, b: python.Value) -> bool {
+    let .Some(ka) = kind_of(vm, a) else { return false }
+    let .Some(kb) = kind_of(vm, b) else { return false }
+    if ka != .Set && ka != .Frozenset { return false }
+    if kb != .Set && kb != .Frozenset { return false }
+    !python.coll.sets_native(vm, a.as_ref(), b.as_ref())
+}
+
+/// True when every key of the set `a` is in the set `b`.
+pub fn subset(mut vm: python.Vm, a: u32, b: u32) -> bool fails { python.Error } {
+    let it = python.coll.SetIter { s: a }
+    while it.next(vm) is .Some(e) { if python.coll.set_find(mut vm, b, e.key, e.hash)?.is_none() { return false } }
+    true
+}
+
+priv fn range_eq(mut vm: python.Vm, a: u32, b: u32) -> Option<bool> fails { python.Error } {
+    let ra = vm.heap.values(a)
+    let rb = vm.heap.values(b)
+    let la = vm.heap.at(ra, 3)
+    let lb = vm.heap.at(rb, 3)
+    if !num_eq(mut vm, la, lb)? { return .Some(false) }
+    if la == python.int(0) { return .Some(true) }
+    if !num_eq(mut vm, vm.heap.at(ra, 0), vm.heap.at(rb, 0))? { return .Some(false) }
+    if la == python.int(1) { return .Some(true) }
+    .Some(num_eq(mut vm, vm.heap.at(ra, 2), vm.heap.at(rb, 2))?)
+}
+
+// Numbers.
+
+pub fn is_number(vm: python.Vm, v: python.Value) -> bool {
+    let inner = unbox(vm, v)
+    if inner.is_small() || inner.is_float() || inner.is_bool() { return true }
+    let .Some(kind) = kind_of(vm, inner) else { return false }
+    kind == .Bigint || kind == .Complex
+}
+
+@inline
+pub fn unbox(vm: python.Vm, v: python.Value) -> python.Value {
+    if kind_of(vm, v) == .Some(.Boxed) { return vm.heap.get(v.as_ref(), 0) }
+    v
+}
+
+@inline
+priv fn is_complex(vm: python.Vm, v: python.Value) -> bool {
+    kind_of(vm, unbox(vm, v)) == .Some(.Complex)
+}
+
+priv fn complex_parts(mut vm: python.Vm, v: python.Value) -> Parts fails { python.Error } {
+    let inner = unbox(vm, v)
+    if kind_of(vm, inner) == .Some(.Complex) {
+        let parts = vm.heap.values(inner.as_ref())
+        return Parts { re: vm.heap.at(parts, 0).as_float(), im: vm.heap.at(parts, 1).as_float() }
+    }
+    Parts { re: if inner.is_float() { inner.as_float() } else { python.num.to_float(mut vm, inner)? }, im: 0.0 }
+}
+
+pub fn new_complex(mut vm: python.Vm, re: f64, im: f64) -> python.Value fails { python.Error } {
+    let c = vm.heap.alloc_values(.Complex, vm.class(.Complex), 2, python.NONE)?
+    vm.heap.set(c, 0, python.float(re))
+    vm.heap.set(c, 1, python.float(im))
+    python.ref(c)
+}
+
+@inline
+priv fn num_eq(mut vm: python.Vm, a: python.Value, b: python.Value) -> bool fails { python.Error } {
+    num_cmp(mut vm, a, b)? == .Eq
+}
+
+/// Compares two numbers exactly. NaN has no order.
+@derive(Copy, Eq, Show, std.EnumTag)
+@repr(u8)
+pub enum NumOrder {
+    Lt
+    Eq
+    Gt
+    Unordered
+}
+
+priv fn num_cmp(mut vm: python.Vm, a: python.Value, b: python.Value) -> NumOrder fails { python.Error } {
+    let a = unbox(vm, a)
+    let b = unbox(vm, b)
+    if is_complex(vm, a) || is_complex(vm, b) {
+        let x = complex_parts(mut vm, a)?
+        // An int too large for a float equals no complex number.
+        let .Ok(y) = try complex_parts(mut vm, b) else { return .Unordered }
+        return if x.re == y.re && x.im == y.im { .Eq } else { .Unordered }
+    }
+    if a.is_small() && b.is_small() { return from_order(a.as_small().cmp(b.as_small())) }
+    if a.is_float() && b.is_float() { return float_order(a.as_float(), b.as_float()) }
+    if a.is_float() { return invert_order(int_float_cmp(mut vm, b, a.as_float())?) }
+    if b.is_float() { return int_float_cmp(mut vm, a, b.as_float())? }
+    from_order(python.num.cmp(vm, python.must(python.num.view_(mut vm, a)), python.must(python.num.view_(mut vm, b))))
+}
+
+pub fn from_order(o: Ordering) -> NumOrder {
+    match o {
+        .Less => .Lt,
+        .Equal => .Eq,
+        .Greater => .Gt,
+    }
+}
+
+priv fn invert_order(o: NumOrder) -> NumOrder {
+    match o {
+        .Lt => .Gt,
+        .Gt => .Lt,
+        _ => o,
+    }
+}
+
+priv fn float_order(x: f64, y: f64) -> NumOrder {
+    if x.is_nan() || y.is_nan() { return .Unordered }
+    if x < y { return .Lt }
+    if x > y { return .Gt }
+    .Eq
+}
+
+/// Compares an integer with a float exactly, as CPython's `float_richcompare` does.
+priv fn int_float_cmp(mut vm: python.Vm, i: python.Value, f: f64) -> NumOrder fails { python.Error } {
+    if f.is_nan() { return .Unordered }
+    if f.is_infinite() { return if f > 0.0 { .Lt } else { .Gt } }
+    if i.is_small() || i.is_bool() {
+        let iv: i64 = if i.is_bool() { python.bit(i == python.TRUE).to_i64() } else { i.as_small() }
+        if python.abs(iv) < 1u64 << 53 { return float_order(iv.to_f64(), f) }
+    }
+    // Compare with the float's integer part, then its fraction.
+    let t = f.trunc()
+    // A collection reruns the comparison, which changed nothing before this allocation.
+    let iv = python.num.from_float(mut vm, t)?
+    let o = python.num.cmp(vm, python.must(python.num.view_(mut vm, i)), python.must(python.num.view_(mut vm, iv)))
+    if o != .Equal { return from_order(o) }
+    if f > t { return .Lt }
+    if f < t { return .Gt }
+    .Eq
+}
+
+// Arithmetic.
+
+priv fn op_symbol(op: python.code.BinOp) -> [u8] {
+    match op {
+        .Add => b"+",
+        .Sub => b"-",
+        .Mul => b"*",
+        .Matmul => b"@",
+        .Truediv => b"/",
+        .Floordiv => b"//",
+        .Mod => b"%",
+        .Pow => b"** or pow()",
+        .Lshift => b"<<",
+        .Rshift => b">>",
+        .Or => b"|",
+        .Xor => b"^",
+        .And => b"&",
+    }
+}
+
+/// Whether the prelude's `_call_dunder` calls `f` as `f(obj, *args)`: a Python function or a
+/// method descriptor. Other class attributes bind through their own protocol.
+priv fn plain_dunder(vm: python.Vm, f: python.Value) -> bool {
+    if !f.is_ref() { return false }
+    let off = f.as_ref()
+    match vm.heap.kind(off) {
+        .Function => true,
+        .Native => python.object.class_of(vm, f) == vm.class(.MethodDescriptor),
+        _ => false,
+    }
+}
+
+/// Calls the special method `name` of `o`'s class as `f(o, *args)`, as the prelude's
+/// `_getitem` and `_call_dunder` call it, when the method is plain. Returns none when the
+/// prelude must bind it or raise.
+priv fn call_special(
+    mut vm: python.Vm, o: python.Value, name: python.Name, args: python.Vals,
+) -> Option<python.Outcome> fails { python.Error } {
+    assert !is_builtin(vm, o)
+    let cls = python.object.class_of(vm, o)
+    let .Some(f) = python.object.lookup_class(mut vm, cls, vm.name(name))? else { return .None }
+    if !plain_dunder(vm, f) { return .None }
+    .Some(python.call.prepare(mut vm, f, o, args, python.NONE)?)
+}
+
+/// The special methods of each binary operator in `BinOp` order, as the prelude's `_BIN`
+/// names them: the method, the reflected method and the inplace method.
+pub const BIN_NAMES: [[Vec<u8>; 3]; 13] = [
+    [b"__add__", b"__radd__", b"__iadd__"], [b"__sub__", b"__rsub__", b"__isub__"],
+    [b"__mul__", b"__rmul__", b"__imul__"], [b"__matmul__", b"__rmatmul__", b"__imatmul__"],
+    [b"__truediv__", b"__rtruediv__", b"__itruediv__"], [b"__floordiv__", b"__rfloordiv__", b"__ifloordiv__"],
+    [b"__mod__", b"__rmod__", b"__imod__"], [b"__pow__", b"__rpow__", b"__ipow__"],
+    [b"__lshift__", b"__rlshift__", b"__ilshift__"], [b"__rshift__", b"__rrshift__", b"__irshift__"],
+    [b"__or__", b"__ror__", b"__ior__"], [b"__xor__", b"__rxor__", b"__ixor__"], [b"__and__", b"__rand__", b"__iand__"],
+]
+
+/// A class attribute that the dunder protocol calls: present and not None.
+@inline
+priv fn usable(f: Option<python.Value>) -> Option<python.Value> { if f == .Some(python.NONE) { .None } else { f } }
+
+/// The prelude's `_binary` up to its first call, run natively: the first method the protocol
+/// calls, through `_binary_first`, which resumes `_binary` after that stage when the method
+/// returns NotImplemented. Stage 1 is the inplace method, 2 a subclass's reflected method
+/// and 3 the left operand's method. Returns none when the protocol calls no plain method
+/// first, and `_binary` then runs whole.
+priv fn binary_first(
+    mut vm: python.Vm, op: python.code.BinOp, a: python.Value, b: python.Value, inplace: bool,
+) -> Option<python.Outcome> fails { python.Error } {
+    let i = op.tag()
+    let ta = python.object.class_of(vm, a)
+    let tb = python.object.class_of(vm, b)
+    let operator = python.int(op.tag().to_i64())
+    if inplace {
+        let name = vm.static_name(BIN_NAMES[i][2])?
+        if usable(python.object.lookup_class(mut vm, ta, name)?) is .Some(f) {
+            return first_call(mut vm, b"_binary_first", [f, a, b], [a, b, operator, python.TRUE, python.int(1)])?
+        }
+    }
+    let name = vm.static_name(BIN_NAMES[i][0])?
+    let left = python.object.lookup_class(mut vm, ta, name)?
+    if tb != ta {
+        let name = vm.static_name(BIN_NAMES[i][1])?
+        let right = python.object.lookup_class(mut vm, tb, name)?
+        // A subclass that inherits the reflected method takes no turn before the left operand.
+        if right.is_some() && python.object.lookup_class(mut vm, ta, name)? != right {
+            if usable(right) is .Some(f) && python.object.is_subclass(vm, tb, ta) {
+                let rest = [a, b, operator, python.boolean(inplace), python.int(2)]
+                return first_call(mut vm, b"_binary_first", [f, b, a], rest)?
+            }
+        }
+    }
+    let .Some(f) = usable(left) else { return .None }
+    first_call(mut vm, b"_binary_first", [f, a, b], [a, b, operator, python.boolean(inplace), python.int(3)])?
+}
+
+/// The `arg` of a `first` frame: whether the operator compares, its operator, whether it is
+/// inplace, and the protocol's stage.
+@inline
+pub fn first_arg(compares: bool, op: u8, inplace: bool, at_stage: u8) -> u32 {
+    assert op < 16
+    assert at_stage <= 3
+    python.bit(compares) << 8 | at_stage.to_u32() << 5 | python.bit(inplace) << 4 | op.to_u32()
+}
+
+/// The frame of the prelude's `_binary` or `_compare` that resumes the protocol of `a op b`
+/// after the stage a `first` frame with operand `arg` ran, when its method returned
+/// NotImplemented, as `_binary_first` and `_compare_first` resume it.
+pub fn resume_first(mut vm: python.Vm, arg: u32, a: python.Value, b: python.Value) -> u32 fails { python.Error } {
+    assert arg < 512
+    let op = python.int((arg & 15).to_i64())
+    let at_stage = python.int((arg >> 5 & 3).to_i64())
+    let outcome = if arg >> 8 != 0 {
+        vm.prelude_call(b"_compare", vm.vals([a, b, op, at_stage]))?
+    } else {
+        vm.prelude_call(b"_binary", vm.vals([a, b, op, python.boolean(arg & 16 != 0), at_stage]))?
+    }
+    outcome.as_frame()
+}
+
+/// The hash a `__hash__` result `r` gives when it is an exact int, as CPython's
+/// `slot_tp_hash` takes it: the value when it fits a machine word, else the int's own hash,
+/// with -1 replaced by -2. Returns none for any other result, which the prelude's
+/// `_hash_result` checks.
+pub fn hash_result(mut vm: python.Vm, r: python.Value) -> Option<python.Value> fails { python.Error } {
+    if r.is_small() { return .Some(if r.as_small() == -1 { python.int(-2) } else { r }) }
+    if !python.object.is_kind(vm, r, .Bigint) { return .None }
+    // An exact int that fits a machine word is its own hash, and -1 is small.
+    let word = python.num.to_i64(vm, r)
+    if word.is_some() && vm.heap.cls(r.as_ref()) == vm.class(.Int) { return .Some(r) }
+    let hash = match word {
+        .Some(n) => n,
+        .None => python.must(hash_of(mut vm, r)?),
+    }
+    assert hash != -1 || word.is_some()
+    .Some(python.num.from_i64(mut vm, if hash == -1 { -2 } else { hash })?)
+}
+
+/// Calls the prelude helper `helper` as `helper(f, x, y, *rest)` for the call `f(x, y)` it
+/// makes first, when `f` is a plain method. A Python function runs with no helper frame,
+/// in a `first` frame. Returns none when `f` binds in another way. `rest` holds the operands, the
+/// operator, whether a binary operator is inplace, and the protocol's stage.
+priv fn first_call(
+    mut vm: python.Vm, helper: [u8], call: [python.Value; 3], rest: [python.Value],
+) -> Option<python.Outcome> fails { python.Error } {
+    let f = call[0]
+    if !plain_dunder(vm, f) { return .None }
+    let n = rest.len()
+    assert n == 4 || n == 5
+    if vm.heap.kind(f.as_ref()) != .Function {
+        let args = vm.room(3 + n.to_u32())
+        for i: u32 in 0..3 { vm.heap.put(args, i, call[i]) }
+        for i in 0..n { vm.heap.put(args, 3 + i.to_u32(), rest[i]) }
+        return .Some(vm.prelude_call(helper, args)?)
+    }
+    let outcome = python.call.prepare(mut vm, f, python.EMPTY, vm.vals(call[1..]), python.NONE)?
+    if outcome is .Frame(frame) {
+        let compares = n == 4
+        let inplace = !compares && rest[3] == python.TRUE
+        let arg = first_arg(compares, rest[2].as_small().to_u8(), inplace, rest[n - 1].as_small().to_u8())
+        vm.set_frame_int(frame, python.F_MODE, python.Mode.First.tag().to_u32())
+        vm.set_frame_int(frame, python.F_ARG, arg)
+    }
+    .Some(outcome)
+}
+
+/// `a op b`. Inplace operators mutate lists and sets, as `__iadd__` and `__ior__` do.
+pub fn binary(
+    mut vm: python.Vm, op: python.code.BinOp, a: python.Value, b: python.Value, inplace: bool,
+) -> python.Outcome fails { python.Error } {
+    vm.charge(1)?
+    if a.is_small() && b.is_small() {
+        if small_binary(mut vm, op, a.as_small(), b.as_small())? is .Some(r) { return .Value(r) }
+    }
+    let operator = python.int(op.tag().to_i64())
+    if is_builtin(vm, a) && is_builtin(vm, b) {
+        if python_sets(vm, a, b) {
+            return vm.prelude_call(b"_set_binop", vm.vals([a, b, operator, python.boolean(inplace)]))?
+        }
+        if inplace {
+            if inplace_native(mut vm, op, a, b)? is .Some(r) { return .Value(r) }
+            // `list += x` extends the list by any iterable, as `list.__iadd__` does.
+            if op == .Add && kind_of(vm, a) == .Some(.List) {
+                return vm.prelude_call(b"_list_iadd", vm.vals([a, b]))?
+            }
+        }
+        if native_binary(mut vm, op, a, b)? is .Some(r) { return .Value(r) }
+        if !has_python_operator(vm, op, a) && !has_python_operator(vm, op, b) {
+            if op == .Mod { if percent_format(mut vm, a, b)? is .Some(outcome) { return outcome } }
+            fail binary_type_error(mut vm, op, a, b, inplace)
+        }
+    }
+    if binary_first(mut vm, op, a, b, inplace)? is .Some(outcome) { return outcome }
+    vm.prelude_call(b"_binary", vm.vals([a, b, operator, python.boolean(inplace)]))?
+}
+
+/// Whether the prelude has operators for a builtin's kind.
+@inline
+priv fn has_python_operator(vm: python.Vm, op: python.code.BinOp, v: python.Value) -> bool {
+    let .Some(kind) = kind_of(vm, v) else { return false }
+    kind == .Instance || kind == .Exception || kind == .View || op == .Or && kind == .Class
+}
+
+/// `a % b` of a str, bytes or bytearray, which formats.
+priv fn percent_format(
+    mut vm: python.Vm, a: python.Value, b: python.Value,
+) -> Option<python.Outcome> fails { python.Error } {
+    let args = vm.vals([a, b])
+    if python.text.is_str(vm, a) {
+        if python.nat_str.percent_fast(mut vm, a, b)? is .Some(r) { return .Some(.Value(r)) }
+        return .Some(vm.prelude_call(b"_str_mod", args)?)
+    }
+    match kind_of(vm, a) {
+        .Some(.Bytes) => .Some(vm.prelude_call(b"_bytes_mod", args)?),
+        .Some(.Bytearray) => .Some(vm.prelude_call(b"_bytearray_mod", args)?),
+        _ => .None,
+    }
+}
+
+pub fn binary_type_error(
+    mut vm: python.Vm, op: python.code.BinOp, a: python.Value, b: python.Value, inplace: bool,
+) -> python.Error {
+    let left = vm.type_name(a)
+    let right = vm.type_name(b)
+    if op == .Add && concatenates(vm, a) {
+        let name = if python.text.is_str(vm, a) { b"str"[..] } else { left }
+        return vm.type_error(python.cat([
+            b"can only concatenate ", name, b" (not \"", right, b"\") to ", name,
+        ]))
+    }
+    if op == .Mul && (is_sequence(vm, a) || is_sequence(vm, b)) {
+        let other = if is_sequence(vm, a) { right } else { left }
+        return vm.type_error(python.cat([b"can't multiply sequence by non-int of type '", other, b"'"]))
+    }
+    // The inplace power has a symbol of its own, `**=`.
+    let symbol = if inplace && op == .Pow { b"**"[..] } else { op_symbol(op) }
+    vm.type_error(python.cat([
+        b"unsupported operand type(s) for ", symbol, if inplace { b"="[..] } else { python.NOTHING[..] }, b": '", left, b"' and '",
+        right, b"'",
+    ]))
+}
+
+/// Whether `v + x` concatenates.
+@inline
+priv fn concatenates(vm: python.Vm, v: python.Value) -> bool {
+    if python.text.is_str(vm, v) { return true }
+    let .Some(kind) = kind_of(vm, v) else { return false }
+    kind == .List || kind == .Tuple || kind == .Bytes
+}
+
+@inline
+priv fn is_sequence(vm: python.Vm, v: python.Value) -> bool {
+    let .Some(k) = kind_of(vm, unbox(vm, v)) else { return false }
+    k == .Str || k == .List || k == .Tuple || k == .Bytes || k == .Bytearray
+}
+
+priv fn small_binary(
+    mut vm: python.Vm, op: python.code.BinOp, x: i64, y: i64,
+) -> Option<python.Value> fails { python.Error } {
+    if y == 0 && divides(op) { fail zero_division(mut vm) }
+    let r = match op {
+        .Add => python.num.from_i64(mut vm, x + y)?,
+        .Sub => python.num.from_i64(mut vm, x - y)?,
+        .Mul => python.num.product(mut vm, x, y)?,
+        .Floordiv => python.num.from_i64(mut vm, python.div_floor(x, y))?,
+        .Mod => python.num.from_i64(mut vm, python.mod_floor(x, y))?,
+        .And => python.int(x & y),
+        .Or => python.int(x | y),
+        .Xor => python.int(x ^ y),
+        .Lshift => {
+            if y < 0 { fail vm.raise_msg(.ValueError, b"negative shift count") }
+            if y >= 19 || python.abs(x) >= 1u64 << 44 { return .None }
+            python.num.from_i64(mut vm, x << y)?
+        },
+        .Rshift => {
+            if y < 0 { fail vm.raise_msg(.ValueError, b"negative shift count") }
+            python.int(x >> std.num.min(y, 63))
+        },
+        .Truediv => {
+            // Integers that a float holds divide as floats.
+            if python.abs(x) >= 1u64 << 53 || python.abs(y) >= 1u64 << 53 { return .None }
+            python.float(x.to_f64() / y.to_f64())
+        },
+        .Pow | .Matmul => return .None,
+    }
+    .Some(r)
+}
+
+@inline
+priv fn divides(op: python.code.BinOp) -> bool { op == .Floordiv || op == .Mod || op == .Truediv }
+
+@cold
+priv fn zero_division(mut vm: python.Vm) -> python.Error {
+    vm.raise_msg(.ZeroDivisionError, b"division by zero")
+}
+
+priv fn inplace_native(
+    mut vm: python.Vm, op: python.code.BinOp, a: python.Value, b: python.Value,
+) -> Option<python.Value> fails { python.Error } {
+    let .Some(kind) = kind_of(vm, a) else { return .None }
+    let done = match kind {
+        .List => list_in_place(mut vm, op, a, b)?,
+        .Set => set_in_place(mut vm, op, a.as_ref(), b)?,
+        .Bytearray => bytearray_in_place(mut vm, op, a, b)?,
+        .Dict => {
+            if op != .Or || kind_of(vm, b) != .Some(.Dict) { return .None }
+            let _ = python.coll.dict_update_value(mut vm, a, b)?
+            true
+        },
+        _ => false,
+    }
+    if done { .Some(a) } else { .None }
+}
+
+/// Whether `a op= b` ran on the list `a`.
+priv fn list_in_place(
+    mut vm: python.Vm, op: python.code.BinOp, a: python.Value, b: python.Value,
+) -> bool fails { python.Error } {
+    if op == .Add {
+        if python.coll.iter_items(mut vm, b)?.is_none() { return false }
+        let _ = python.coll.list_extend_value(mut vm, a, b)?
+        return true
+    }
+    if op != .Mul { return false }
+    let .Some(n) = python.num.to_i64(vm, b) else { return false }
+    python.seq.list_repeat_in_place(mut vm, a.as_ref(), n)?
+    true
+}
+
+/// Whether `a op= b` ran on the set `a`.
+priv fn set_in_place(
+    mut vm: python.Vm, op: python.code.BinOp, a: u32, b: python.Value,
+) -> bool fails { python.Error } {
+    if !is_set(kind_of(vm, b)) || !python.coll.sets_native(vm, a, b.as_ref()) { return false }
+    match op {
+        .Or => python.coll.set_merge(mut vm, a, b.as_ref())?,
+        .And => python.seq.set_intersect_in_place(mut vm, a, b.as_ref())?,
+        .Sub => python.seq.set_difference_in_place(mut vm, a, b.as_ref())?,
+        .Xor => python.seq.set_symmetric_in_place(mut vm, a, b.as_ref())?,
+        _ => return false,
+    }
+    true
+}
+
+/// Whether `a op= b` ran on the bytearray `a`.
+priv fn bytearray_in_place(
+    mut vm: python.Vm, op: python.code.BinOp, a: python.Value, b: python.Value,
+) -> bool fails { python.Error } {
+    if op == .Mul {
+        let .Some(n) = int_arg(vm, b) else { return false }
+        python.seq.bytearray_repeat_in_place(mut vm, a.as_ref(), n)?
+        return true
+    }
+    if op != .Add || !is_bytes(kind_of(vm, b)) { return false }
+    // CPython exports the right operand's buffer before it resizes the left, so `b += b` finds its
+    // own export.
+    if a == b { fail vm.raise_msg(.BufferError, b"Existing exports of data: object cannot be re-sized") }
+    python.seq.bytearray_extend(mut vm, a.as_ref(), b)?
+    true
+}
+
+@inline
+priv fn is_set(kind: Option<python.Kind>) -> bool { kind == .Some(.Set) || kind == .Some(.Frozenset) }
+
+@inline
+priv fn is_bytes(kind: Option<python.Kind>) -> bool { kind == .Some(.Bytes) || kind == .Some(.Bytearray) }
+
+@inline
+priv fn is_list(kind: Option<python.Kind>) -> bool { kind == .Some(.List) || kind == .Some(.Tuple) }
+
+/// The native result of `a op b` for builtin operands, or none when neither type supports it.
+pub fn native_binary(
+    mut vm: python.Vm, op: python.code.BinOp, a: python.Value, b: python.Value,
+) -> Option<python.Value> fails { python.Error } {
+    // `bool.__and__`, `__or__` and `__xor__` return a bool when both operands are bools.
+    if a.is_bool() && b.is_bool() {
+        match op {
+            .And => return .Some(python.boolean(a == python.TRUE && b == python.TRUE)),
+            .Or => return .Some(python.boolean(a == python.TRUE || b == python.TRUE)),
+            .Xor => return .Some(python.boolean(a != b)),
+            _ => {},
+        }
+    }
+    let a = unbox(vm, a)
+    let b = unbox(vm, b)
+    if is_number(vm, a) && is_number(vm, b) { return num_binary(mut vm, op, a, b)? }
+    let ka = kind_of(vm, a)
+    let kb = kind_of(vm, b)
+    if op == .Mul {
+        // The sequence on the left repeats when both operands are one.
+        if repeats(ka) { return repeat(mut vm, a, b)? }
+        if repeats(kb) { return repeat(mut vm, b, a)? }
+        return .None
+    }
+    if op == .Add {
+        if ka == .Some(.Str) && kb == .Some(.Str) { return .Some(python.text.concat(mut vm, a, b)?) }
+        if is_list(ka) && kb == ka { return .Some(python.seq.concat(mut vm, a, b)?) }
+        if is_bytes(ka) && is_bytes(kb) { return .Some(python.seq.bytes_concat(mut vm, a, b)?) }
+    }
+    if is_set(ka) && is_set(kb) {
+        if !python.coll.sets_native(vm, a.as_ref(), b.as_ref()) { return .None }
+        return python.seq.set_op(mut vm, op, a, b)?
+    }
+    if op == .Or && ka == .Some(.Dict) && kb == .Some(.Dict) {
+        let d = python.coll.copy_dict(mut vm, a.as_ref())?
+        let _ = python.coll.dict_update_value(mut vm, d, b)?
+        return .Some(d)
+    }
+    .None
+}
+
+@inline
+priv fn repeats(kind: Option<python.Kind>) -> bool { kind == .Some(.Str) || is_list(kind) || is_bytes(kind) }
+
+/// The str, list, tuple, bytes or bytearray `v`, `times` over, or none when `times` is no int.
+priv fn repeat(
+    mut vm: python.Vm, v: python.Value, times: python.Value,
+) -> Option<python.Value> fails { python.Error } {
+    let .Some(n) = int_arg(vm, times) else { return .None }
+    .Some(match vm.heap.kind(v.as_ref()) {
+        .Str => python.seq.repeat_str(mut vm, v, n)?,
+        .List | .Tuple => python.seq.repeat(mut vm, v, n)?,
+        _ => python.seq.bytes_repeat(mut vm, v, n)?,
+    })
+}
+
+priv fn int_arg(vm: python.Vm, v: python.Value) -> Option<i64> {
+    let u = unbox(vm, v)
+    if !python.num.is_int(vm, u) { return .None }
+    if python.num.to_i64(vm, u) is .Some(n) { return .Some(n) }
+    .Some(if python.num.is_negative(vm, u) { -1 } else { std.i64.MAX })
+}
+
+priv fn num_binary(
+    mut vm: python.Vm, op: python.code.BinOp, a: python.Value, b: python.Value,
+) -> Option<python.Value> fails { python.Error } {
+    if is_complex(vm, a) || is_complex(vm, b) { return complex_binary(mut vm, op, a, b)? }
+    if op == .Matmul { return .None }
+    if a.is_float() || b.is_float() {
+        if op == .Lshift || op == .Rshift || op == .And || op == .Or || op == .Xor { return .None }
+        let x = if a.is_float() { a.as_float() } else { python.num.to_float(mut vm, a)? }
+        let y = if b.is_float() { b.as_float() } else { python.num.to_float(mut vm, b)? }
+        return .Some(float_binary(mut vm, op, x, y)?)
+    }
+    let x = python.must(python.num.view_(mut vm, a))
+    let y = python.must(python.num.view_(mut vm, b))
+    if divides(op) && python.num.to_i64(vm, b) == .Some(0) { fail zero_division(mut vm) }
+    .Some(match op {
+        .Add => python.num.add(mut vm, x, y)?,
+        .Sub => python.num.sub(mut vm, x, y)?,
+        .Mul => python.num.mul(mut vm, x, y)?,
+        .Floordiv => python.num.floor_div(mut vm, x, y)?,
+        .Mod => python.num.mod(mut vm, x, y)?,
+        .Truediv => python.float(python.num.true_div(mut vm, x, y)?),
+        .Pow => int_pow(mut vm, a, b)?,
+        .Lshift | .Rshift => int_shift(mut vm, op, a, b)?,
+        .And => python.num.bitwise(mut vm, .And, x, y)?,
+        .Or => python.num.bitwise(mut vm, .Or, x, y)?,
+        .Xor => python.num.bitwise(mut vm, .Xor, x, y)?,
+        .Matmul => python.unreachable(),
+    })
+}
+
+priv fn int_shift(
+    mut vm: python.Vm, op: python.code.BinOp, a: python.Value, b: python.Value,
+) -> python.Value fails { python.Error } {
+    if python.num.is_negative(vm, b) { fail vm.raise_msg(.ValueError, b"negative shift count") }
+    let x = python.must(python.num.view_(mut vm, a))
+    let .Some(n) = python.num.to_i64(vm, b) else {
+        if op == .Rshift { return python.int(if x.neg { -1 } else { 0 }) }
+        if python.num.to_i64(vm, a) == .Some(0) { return python.int(0) }
+        fail vm.raise_msg(.OverflowError, b"too many digits in integer")
+    }
+    if op == .Lshift { return python.num.shl(mut vm, x, n.to_u64())? }
+    python.num.shr(mut vm, x, n.to_u64())?
+}
+
+priv fn int_pow(mut vm: python.Vm, a: python.Value, b: python.Value) -> python.Value fails { python.Error } {
+    if python.num.is_negative(vm, b) {
+        let x = python.num.to_float(mut vm, a)?
+        let y = python.num.to_float(mut vm, b)?
+        if x == 0.0 { fail vm.raise_msg(.ZeroDivisionError, b"zero to a negative power") }
+        return float_binary(mut vm, .Pow, x, y)?
+    }
+    let base = python.num.to_i64(vm, a)
+    let .Some(e) = python.num.to_i64(vm, b) else {
+        // Only these bases have a power this high that fits in memory.
+        if base == .Some(0) || base == .Some(1) { return a }
+        if base != .Some(-1) { fail vm.raise_msg(.MemoryError, b"") }
+        let y = python.must(python.num.view_(mut vm, b))
+        return python.int(if vm.heap.limb(y.mag, 0) & 1 == 1 { -1 } else { 1 })
+    }
+    if a.is_small() && word_power(a.as_small(), e) is .Some(r) { return python.num.from_i64(mut vm, r)? }
+    python.num.pow(mut vm, a, e.to_u64())?
+}
+
+/// `x ** e` when neither it nor a step to it passes 2 ** 62. Zig multiplies `e` times for a base of -1,
+/// 0 or 1 too, so its host hangs on `1 ** 10 ** 18`.
+priv fn word_power(x: i64, e: i64) -> Option<i64> {
+    if python.abs(x) <= 1 { return .Some(if e == 0 || x == -1 && e % 2 == 0 { 1 } else { x }) }
+    let r: i64 = 1
+    for _ in 0..e {
+        let p = python.abs(r).mul_wide(python.abs(x))
+        if p.hi != 0 || p.lo > 1u64 << 62 { return .None }
+        r *= x
+    }
+    .Some(r)
+}
+
+pub fn float_binary(mut vm: python.Vm, op: python.code.BinOp, x: f64, y: f64) -> python.Value fails { python.Error } {
+    if y == 0.0 && divides(op) { fail zero_division(mut vm) }
+    match op {
+        .Add => python.float(x + y),
+        .Sub => python.float(x - y),
+        .Mul => python.float(x * y),
+        .Truediv => python.float(x / y),
+        .Floordiv => python.float(python.num.float_floor_div(x, y)),
+        .Mod => python.float(python.num.float_mod(x, y)),
+        .Pow => float_pow(mut vm, x, y)?,
+        _ => python.unreachable(),
+    }
+}
+
+priv fn float_pow(mut vm: python.Vm, x: f64, y: f64) -> python.Value fails { python.Error } {
+    if y == 0.0 || x == 1.0 { return python.float(1.0) }
+    if x.is_nan() { return python.float(x) }
+    if y.is_nan() { return python.float(y) }
+    if x == 0.0 && y < 0.0 && y.is_finite() { fail vm.raise_msg(.ZeroDivisionError, b"zero to a negative power") }
+    if x < 0.0 && x.is_finite() && y.is_finite() && y.floor() != y {
+        // A negative base with a fractional exponent gives a complex result.
+        let r = libm.pow(-x, y)
+        let theta = std.f64.PI * y
+        return new_complex(mut vm, r * js.natives.cos(theta), r * js.natives.sin(theta))?
+    }
+    let r = libm.pow(x, y)
+    if r.is_infinite() && x.is_finite() && y.is_finite() {
+        let message = python.text.new_str(mut vm, b"Numerical result out of range")?
+        fail vm.raise_with(.OverflowError, vm.vals([python.int(34), message]))
+    }
+    python.float(r)
+}
+
+/// The real and imaginary parts of a complex number.
+@derive(Copy)
+struct Parts {
+    re: f64
+    im: f64
+}
+
+const ONE: Parts = Parts { re: 1.0, im: 0.0 }
+
+@inline
+priv fn Parts.is_zero(z: Parts) -> bool { z.re == 0.0 && z.im == 0.0 }
+
+@inline
+priv fn Parts.mul(a: Parts, b: Parts) -> Parts {
+    Parts { re: a.re * b.re - a.im * b.im, im: a.re * b.im + a.im * b.re }
+}
+
+/// Smith's algorithm, as CPython's `_Py_c_quot`.
+priv fn Parts.div(a: Parts, b: Parts) -> Parts {
+    if b.re.abs() >= b.im.abs() {
+        let ratio = b.im / b.re
+        let denom = b.re + b.im * ratio
+        return Parts { re: (a.re + a.im * ratio) / denom, im: (a.im - a.re * ratio) / denom }
+    }
+    if b.im.abs() >= b.re.abs() {
+        let ratio = b.re / b.im
+        let denom = b.re * ratio + b.im
+        return Parts { re: (a.re * ratio + a.im) / denom, im: (a.im * ratio - a.re) / denom }
+    }
+    Parts { re: std.f64.NAN, im: std.f64.NAN }
+}
+
+/// An integer power by repeated multiplication, as CPython's `c_powi`.
+priv fn Parts.power(z: Parts, exponent: i64) -> Parts {
+    let r = ONE
+    let square = z
+    let n = python.abs(exponent)
+    while n > 0 {
+        if n & 1 == 1 { r = r.mul(square) }
+        square = Parts { re: square.re * square.re - square.im * square.im, im: 2.0 * square.re * square.im }
+        n >>= 1
+    }
+    if exponent >= 0 { return r }
+    let d = r.re * r.re + r.im * r.im
+    Parts { re: r.re / d, im: -r.im / d }
+}
+
+/// `a ** b` through the polar form.
+priv fn Parts.polar_power(a: Parts, b: Parts) -> Parts {
+    let size = libm.hypot(a.re, a.im)
+    let angle = libm.atan2(a.im, a.re)
+    let modulus = libm.pow(size, b.re)
+    let phase = angle * b.re
+    if b.im != 0.0 {
+        modulus /= libm.exp(angle * b.im)
+        phase += b.im * js.natives.log(size)
+    }
+    Parts { re: modulus * js.natives.cos(phase), im: modulus * js.natives.sin(phase) }
+}
+
+priv fn complex_binary(
+    mut vm: python.Vm, op: python.code.BinOp, a: python.Value, b: python.Value,
+) -> Option<python.Value> fails { python.Error } {
+    let x = complex_parts(mut vm, a)?
+    let y = complex_parts(mut vm, b)?
+    let r = match op {
+        .Add => Parts { re: x.re + y.re, im: x.im + y.im },
+        .Sub => Parts { re: x.re - y.re, im: x.im - y.im },
+        .Mul => x.mul(y),
+        .Truediv => {
+            if y.is_zero() { fail zero_division(mut vm) }
+            x.div(y)
+        },
+        .Pow => complex_pow(mut vm, x, y)?,
+        .Floordiv | .Mod => fail binary_type_error(mut vm, op, a, b, false),
+        _ => return .None,
+    }
+    .Some(new_complex(mut vm, r.re, r.im)?)
+}
+
+priv fn complex_pow(mut vm: python.Vm, x: Parts, y: Parts) -> Parts fails { python.Error } {
+    if y.is_zero() { return ONE }
+    if x.is_zero() {
+        if y.im != 0.0 || y.re < 0.0 {
+            fail vm.raise_msg(.ZeroDivisionError, b"zero to a negative or complex power")
+        }
+        return Parts { re: 0.0, im: 0.0 }
+    }
+    if y.im == 0.0 && y.re == y.re.trunc() && y.re.abs() <= 100.0 { return x.power(y.re.to_i64()) }
+    x.polar_power(y)
+}
+
+pub fn unary(mut vm: python.Vm, op: python.code.UnaryOp, v: python.Value) -> python.Outcome fails { python.Error } {
+    vm.charge(1)?
+    if op == .Not {
+        if fast_truth(vm, v) is .Some(t) { return .Value(python.boolean(!t)) }
+        return vm.prelude_call(b"_not", vm.vals([v]))?
+    }
+    if is_builtin(vm, v) {
+        if native_unary(mut vm, op, v)? is .Some(r) { return .Value(r) }
+    }
+    if is_builtin(vm, v) && kind_of(vm, v) != .Some(.Instance) {
+        let sym = match op {
+            .Neg => "-",
+            .Pos => "+",
+            .Invert | .Not => "~",
+        }
+        fail vm.type_error(python.cat([
+            b"bad operand type for unary ", sym, b": '", vm.type_name(v), b"'",
+        ]))
+    }
+    vm.prelude_call(b"_unary", vm.vals([v, python.int(op.tag().to_u32().to_i64())]))?
+}
+
+pub fn native_unary(
+    mut vm: python.Vm, op: python.code.UnaryOp, v: python.Value,
+) -> Option<python.Value> fails { python.Error } {
+    let v = unbox(vm, v)
+    if v.is_small() {
+        let x = v.as_small()
+        return match op {
+            .Neg => .Some(python.num.from_i64(mut vm, -x)?),
+            .Pos => .Some(v),
+            .Invert => .Some(python.int(~x)),
+            .Not => python.unreachable(),
+        }
+    }
+    if v.is_bool() {
+        let x: i64 = python.bit(v == python.TRUE).to_i64()
+        return match op {
+            .Neg => .Some(python.int(-x)),
+            .Pos => .Some(python.int(x)),
+            .Invert => .Some(python.int(~x)),
+            .Not => python.unreachable(),
+        }
+    }
+    if v.is_float() {
+        return match op {
+            .Neg => .Some(python.float(-v.as_float())),
+            .Pos => .Some(v),
+            _ => .None,
+        }
+    }
+    let .Some(k) = kind_of(vm, v) else { return .None }
+    if k == .Bigint {
+        let i = python.must(python.num.view_(mut vm, v))
+        return match op {
+            .Neg => .Some(python.num.neg(mut vm, i)?),
+            .Pos => .Some(v),
+            .Invert => .Some(python.num.invert(mut vm, i)?),
+            .Not => python.unreachable(),
+        }
+    }
+    if k == .Complex {
+        let re = vm.heap.get(v.as_ref(), 0).as_float()
+        let im = vm.heap.get(v.as_ref(), 1).as_float()
+        return match op {
+            .Neg => .Some(new_complex(mut vm, -re, -im)?),
+            .Pos => .Some(new_complex(mut vm, re, im)?),
+            _ => .None,
+        }
+    }
+    .None
+}
+
+// Comparison.
+
+pub fn compare(
+    mut vm: python.Vm, op: python.code.CmpOp, a: python.Value, b: python.Value,
+) -> python.Outcome fails { python.Error } {
+    vm.charge(1)?
+    if a.is_small() && b.is_small() {
+        return .Value(python.boolean(cmp_result(op, from_order(a.as_small().cmp(b.as_small())))))
+    }
+    if native_compare(mut vm, op, a, b)? is .Some(r) { return .Value(r) }
+    if compares_natively(vm, a) && compares_natively(vm, b) {
+        if op == .Eq || op == .Ne {
+            if eq_native(mut vm, a, b)? is .Some(same) { return .Value(python.boolean(same == (op == .Eq))) }
+        } else if !needs_python_compare(vm, a) && !needs_python_compare(vm, b) {
+            fail compare_type_error(mut vm, op, a, b)
+        }
+    }
+    if compare_first(mut vm, op, a, b)? is .Some(outcome) { return outcome }
+    vm.prelude_call(b"_compare", vm.vals([a, b, python.int(op.tag().to_i64())]))?
+}
+
+@inline
+priv fn compares_natively(vm: python.Vm, v: python.Value) -> bool {
+    is_builtin(vm, v) && kind_of(vm, v) != .Some(.Instance)
+}
+
+/// The special methods of each comparison in `CmpOp` order and their reflections, as the
+/// prelude's `_CMP` names them.
+pub const CMP_NAMES: [[python.Name; 2]; 6] = [[.Lt, .Gt], [.Le, .Ge], [.Eq, .Eq], [.Ne, .Ne], [.Gt, .Lt], [.Ge, .Le]]
+
+/// The prelude's `_compare` up to its first call, run natively, as `binary_first` runs
+/// `_binary`. Stage 1 is a subclass's reflected method, 2 the left operand's method and 3
+/// the right operand's reflected method.
+priv fn compare_first(
+    mut vm: python.Vm, op: python.code.CmpOp, a: python.Value, b: python.Value,
+) -> Option<python.Outcome> fails { python.Error } {
+    let names = CMP_NAMES[op.tag()]
+    let ta = python.object.class_of(vm, a)
+    let tb = python.object.class_of(vm, b)
+    let operator = python.int(op.tag().to_i64())
+    if ta != tb && python.object.is_subclass(vm, tb, ta) {
+        if usable(python.object.lookup_class(mut vm, tb, vm.name(names[1]))?) is .Some(f) {
+            return first_call(mut vm, b"_compare_first", [f, b, a], [a, b, operator, python.int(1)])?
+        }
+    }
+    if usable(python.object.lookup_class(mut vm, ta, vm.name(names[0]))?) is .Some(f) {
+        return first_call(mut vm, b"_compare_first", [f, a, b], [a, b, operator, python.int(2)])?
+    }
+    // No method of the subclass ran, so `_compare` has not checked the reflection yet.
+    let .Some(f) = usable(python.object.lookup_class(mut vm, tb, vm.name(names[1]))?) else { return .None }
+    first_call(mut vm, b"_compare_first", [f, b, a], [a, b, operator, python.int(3)])?
+}
+
+@inline
+priv fn needs_python_compare(vm: python.Vm, v: python.Value) -> bool {
+    let .Some(k) = kind_of(vm, v) else { return false }
+    k == .Tuple || k == .List || k == .View || k == .Set || k == .Frozenset
+}
+
+pub fn compare_type_error(mut vm: python.Vm, op: python.code.CmpOp, a: python.Value, b: python.Value) -> python.Error {
+    let sym = match op {
+        .Lt => b"<"[..],
+        .Le => b"<="[..],
+        .Gt => b">"[..],
+        .Ge => b">="[..],
+        .Eq => b"=="[..],
+        .Ne => b"!="[..],
+    }
+    vm.type_error(python.cat([
+        b"'", sym, b"' not supported between instances of '", vm.type_name(a), b"' and '",
+        vm.type_name(b), b"'",
+    ]))
+}
+
+pub fn cmp_result(op: python.code.CmpOp, o: NumOrder) -> bool {
+    match op {
+        .Lt => o == .Lt,
+        .Le => o == .Lt || o == .Eq,
+        .Eq => o == .Eq,
+        .Ne => o != .Eq,
+        .Gt => o == .Gt,
+        .Ge => o == .Gt || o == .Eq,
+    }
+}
+
+/// The native result of a comparison, or none when Python must decide or no order exists.
+pub fn native_compare(
+    mut vm: python.Vm, op: python.code.CmpOp, a: python.Value, b: python.Value,
+) -> Option<python.Value> fails { python.Error } {
+    if !is_builtin(vm, a) || !is_builtin(vm, b) { return .None }
+    let a = unbox(vm, a)
+    let b = unbox(vm, b)
+    if is_number(vm, a) && is_number(vm, b) {
+        if (is_complex(vm, a) || is_complex(vm, b)) && op != .Eq && op != .Ne { return .None }
+        return .Some(python.boolean(cmp_result(op, num_cmp(mut vm, a, b)?)))
+    }
+    let .Some(ka) = kind_of(vm, a) else { return .None }
+    let .Some(kb) = kind_of(vm, b) else { return .None }
+    if ka == .Str && kb == .Str {
+        return .Some(python.boolean(cmp_result(op, from_order(std.bytes.cmp(
+            vm.heap.view(vm.heap.text(a.as_ref())), vm.heap.view(vm.heap.text(b.as_ref())),
+        )))))
+    }
+    if (ka == .Bytes || ka == .Bytearray) && (kb == .Bytes || kb == .Bytearray) {
+        return .Some(python.boolean(cmp_result(op, from_order(std.bytes.cmp(
+            vm.heap.view(python.seq.bytes_of(vm, a)), vm.heap.view(python.seq.bytes_of(vm, b)),
+        )))))
+    }
+    if (ka == .Set || ka == .Frozenset) && (kb == .Set || kb == .Frozenset) {
+        return set_compare(mut vm, op, a, b)?
+    }
+    if (ka == .Tuple || ka == .List) && kb == ka { return seq_compare(mut vm, op, a, b)? }
+    .None
+}
+
+/// The comparison of two sets, of any class, whose keys need no Python, or none otherwise.
+/// It reads only the keys, as CPython's `set_richcompare` does for any set subclass.
+pub fn set_compare(
+    mut vm: python.Vm, op: python.code.CmpOp, a: python.Value, b: python.Value,
+) -> Option<python.Value> fails { python.Error } {
+    assert a.is_ref()
+    assert b.is_ref()
+    if !python.coll.sets_native(vm, a.as_ref(), b.as_ref()) { return .None }
+    let more = python.coll.set_len(vm, a.as_ref()).cmp(python.coll.set_len(vm, b.as_ref()))
+    .Some(python.boolean(match op {
+        .Eq => more == .Equal && subset(mut vm, a.as_ref(), b.as_ref())?,
+        .Ne => more != .Equal || !subset(mut vm, a.as_ref(), b.as_ref())?,
+        .Le => more != .Greater && subset(mut vm, a.as_ref(), b.as_ref())?,
+        .Lt => more == .Less && subset(mut vm, a.as_ref(), b.as_ref())?,
+        .Ge => more != .Less && subset(mut vm, b.as_ref(), a.as_ref())?,
+        .Gt => more == .Greater && subset(mut vm, b.as_ref(), a.as_ref())?,
+    }))
+}
+
+priv fn seq_compare(
+    mut vm: python.Vm, op: python.code.CmpOp, a: python.Value, b: python.Value,
+) -> Option<python.Value> fails { python.Error } {
+    vm.enter_nested()?
+    let result = try seq_order(mut vm, op, a, b)
+    vm.leave_nested()
+    result?
+}
+
+priv fn seq_order(
+    mut vm: python.Vm, op: python.code.CmpOp, a: python.Value, b: python.Value,
+) -> Option<python.Value> fails { python.Error } {
+    let x = python.must(python.coll.fast_items(vm, a)?)
+    let y = python.must(python.coll.fast_items(vm, b)?)
+    let equality = op == .Eq || op == .Ne
+    if equality && x.n != y.n { return .Some(python.boolean(op == .Ne)) }
+    let .Some(i) = first_difference(mut vm, x, y)? else { return .None }
+    if i == x.n || i == y.n { return .Some(python.boolean(cmp_result(op, from_order(x.n.cmp(y.n))))) }
+    if equality { return .Some(python.boolean(op == .Ne)) }
+    native_compare(mut vm, op, vm.heap.at(x, i), vm.heap.at(y, i))?
+}
+
+// Truth and length.
+
+/// The truth of `v` when no `__bool__` or `__len__` in Python decides it.
+pub fn fast_truth(vm: python.Vm, v: python.Value) -> Option<bool> {
+    if v == python.TRUE { return .Some(true) }
+    if v == python.FALSE || v == python.NONE { return .Some(false) }
+    if v.is_small() { return .Some(v.as_small() != 0) }
+    if v.is_float() { return .Some(v.as_float() != 0.0) }
+    if !v.is_ref() { return .Some(true) }
+    let off = v.as_ref()
+    let cls = python.object.class_of(vm, v)
+    if !python.object.is_builtin_class(vm, cls) { return .None }
+    match vm.heap.kind(off) {
+        .Str => .Some(vm.heap.str_len(off) != 0),
+        .Bytes => .Some(vm.heap.raw_len(off) != 0),
+        .Bigint => .Some(true),
+        .Tuple => .Some(python.object.tuple_len(vm, off) != 0),
+        .List => .Some(python.coll.list_len(vm, off) != 0),
+        .Dict => .Some(python.coll.dict_len(vm, off) != 0),
+        .Set | .Frozenset => .Some(python.coll.set_len(vm, off) != 0),
+        .Bytearray => .Some(python.seq.bytes_of(vm, v).n != 0),
+        .Complex => .Some(vm.heap.get(off, 0).as_float() != 0.0 || vm.heap.get(off, 1).as_float() != 0.0),
+        .Range => .Some(vm.heap.get(off, 3) != python.int(0)),
+        .View => .Some(python.coll.dict_len(vm, vm.heap.get(off, 0).as_ref()) != 0),
+        _ => .Some(true),
+    }
+}
+
+/// The length of a builtin container, or none.
+pub fn len(vm: python.Vm, v: python.Value) -> Option<u64> {
+    if !v.is_ref() { return .None }
+    let off = v.as_ref()
+    if !python.object.is_builtin_class(vm, python.object.class_of(vm, v)) { return .None }
+    match vm.heap.kind(off) {
+        .Str => .Some(vm.heap.chars(off).to_u64()),
+        .Bytes => .Some(vm.heap.raw_len(off).to_u64()),
+        .Tuple => .Some(python.object.tuple_len(vm, off).to_u64()),
+        .List => .Some(python.coll.list_len(vm, off).to_u64()),
+        .Dict => .Some(python.coll.dict_len(vm, off).to_u64()),
+        .Set | .Frozenset => .Some(python.coll.set_len(vm, off).to_u64()),
+        .Bytearray => .Some(python.seq.bytes_of(vm, v).n.to_u64()),
+        .View => .Some(python.coll.dict_len(vm, vm.heap.get(off, 0).as_ref()).to_u64()),
+        .Range => if python.num.to_i64(vm, vm.heap.get(off, 3)) is .Some(n) { .Some(n.to_u64()) } else { .None },
+        _ => .None,
+    }
+}
+
+/// `get_len` for `match`: the length on top, as a new value pushed above it.
+pub fn len_value(mut vm: python.Vm, v: python.Value) -> python.Outcome fails { python.Error } {
+    if len(vm, v) is .Some(n) { return .Value(python.num.from_u64(mut vm, n)?) }
+    vm.prelude_call(b"len", vm.vals([v]))?
+}
+
+// Subscripts.
+
+/// Whether `k` is a slice with a bound that converts through `__index__`, which a builtin
+/// sequence's native subscript cannot call, so the prelude converts the slice first.
+priv fn index_slice(vm: python.Vm, k: python.Value) -> bool {
+    if !python.object.is_kind(vm, k, .Slice) { return false }
+    let bounds = vm.heap.values(k.as_ref()).sub(0, 3)
+    for i in 0..bounds.n {
+        let v = vm.heap.at(bounds, i)
+        if v != python.NONE && !python.num.is_int(vm, v) { return true }
+    }
+    false
+}
+
+pub fn get_item(mut vm: python.Vm, o: python.Value, k: python.Value) -> python.Outcome fails { python.Error } {
+    vm.charge(1)?
+    if is_builtin(vm, o) {
+        if index_slice(vm, k) { return vm.prelude_call(b"_slice_getitem", vm.vals([o, k]))? }
+        if python.seq.native_get_item(mut vm, o, k)? is .Some(r) { return .Value(r) }
+    } else if !python.object.is_class(vm, o) {
+        if call_special(mut vm, o, .Getitem, vm.vals([k]))? is .Some(outcome) { return outcome }
+    }
+    vm.prelude_call(b"_getitem", vm.vals([o, k]))?
+}
+
+pub fn set_item(
+    mut vm: python.Vm, o: python.Value, k: python.Value, v: python.Value,
+) -> python.Outcome fails { python.Error } {
+    vm.charge(1)?
+    if is_builtin(vm, o) {
+        if index_slice(vm, k) { return discard(vm.prelude_call(b"_slice_setitem", vm.vals([o, k, v]))?) }
+        if python.seq.native_set_item(mut vm, o, k, v)? { return .None }
+    } else if call_special(mut vm, o, .Setitem, vm.vals([k, v]))? is .Some(outcome) {
+        return discard(outcome)
+    }
+    discard(vm.prelude_call(b"_setitem", vm.vals([o, k, v]))?)
+}
+
+pub fn del_item(mut vm: python.Vm, o: python.Value, k: python.Value) -> python.Outcome fails { python.Error } {
+    vm.charge(1)?
+    if is_builtin(vm, o) {
+        if index_slice(vm, k) { return discard(vm.prelude_call(b"_slice_delitem", vm.vals([o, k]))?) }
+        if python.seq.native_del_item(mut vm, o, k)? { return .None }
+    } else if call_special(mut vm, o, .Delitem, vm.vals([k]))? is .Some(outcome) {
+        return discard(outcome)
+    }
+    discard(vm.prelude_call(b"_delitem", vm.vals([o, k]))?)
+}
+
+priv fn discard(outcome: python.Outcome) -> python.Outcome {
+    match outcome {
+        .Value(_) => .None,
+        _ => outcome,
+    }
+}
+
+pub fn contains(
+    mut vm: python.Vm, container: python.Value, item: python.Value,
+) -> python.Outcome fails { python.Error } {
+    vm.charge(1)?
+    if is_builtin(vm, container) {
+        if python.seq.native_contains(mut vm, container, item)? is .Some(r) { return .Value(python.boolean(r)) }
+    }
+    vm.prelude_call(b"_contains", vm.vals([container, item]))?
+}

@@ -1,0 +1,1053 @@
+// Ports src/python/vm.zig at 540b43a6.
+//
+// The machine: frames on the heap, a run loop that charges one unit of fuel per instruction,
+// and the unwinding of exceptions through runtime handler blocks.
+//
+// An instruction allocates first and mutates last. When an allocation fails with `NeedGc`, the loop
+// collects and runs the same instruction again, so an instruction that failed changed nothing. A
+// native that needs Python code, such as a user `__eq__`, fails with `TailCall` and leaves the
+// callee in the machine's tail roots, and the instruction calls it instead.
+//
+// `loop.blood` holds the loop. It keeps the program counter, the stack pointer and the fuel in
+// locals, runs the common instructions on small values itself, and leaves the rest to
+// `exec.blood`. The parts of a code object that it needs come from `code_sites`, and a tested jump
+// or a store to a local runs together with the instruction before it when the fuel covers both.
+// Release builds pass `--lto thin`, which inlines the heap's reads into the loop.
+//
+// What stands for each Zig feature that Blood lacks, in every file of this package:
+//
+// - A pointer into the heap (`*Header`, `*Value`, `[]Value`, `[]u8`) is a byte offset. `Vals`,
+//   `Span`, `Words` and `Limbs` hold an offset and a count, and `vm.heap.at`, `put`, `view` and
+//   `copy_vals` read and write through them. A cell is a `u32`. `vm.heap.view(span)` and `vm.str_bytes(v)`
+//   borrow the machine, so a caller copies the bytes with `to_vec` when it then allocates.
+// - `vm.heap.field(c, i).*` is `vm.heap.get(c, i)` and `vm.heap.set(c, i, v)`, with `i` a constant
+//   such as `K_DICT` or `F_CODE` in place of the fields of a comptime struct.
+// - A slice of temporary values, `&.{ a, b }`, is `vm.vals([a, b])`, and a buffer is `vm.room(n)`.
+//   Both lie in a ring of 1 MB past the arena, outside `heap.top`, so no collection and no heap
+//   hash reads them. They last to the end of the instruction.
+// - An error union is `fails { python.Error }`. An error that carries a message is made first and
+//   failed with after: `fail vm.type_error(message)`. The message comes from `python.cat`.
+// - `defer b.deinit()` has no counterpart: a `Vec` or `Buf` frees itself.
+// - A table of native functions is a table of names (`natives_table.blood`) and one `native`
+//   function per file, which matches on the index within the file (`natives.blood`). A comptime
+//   function that returns a native, such as `cmpDunder(.lt)`, is a function with one more argument.
+// - A host function pointer is a question. `vm.host_call(ask)` returns the host's answer, or fails
+//   with `NeedHost`. The run then stops with `Asking`, the program reads `vm.question()` and calls
+//   `vm.answer(reply)`, and the instruction runs again from its start with every answer it has had.
+// - An optional value is `Option`. A value that is `.empty` in Zig stays `EMPTY`.
+// - An integer cast that Zig checks is an `assert` and a conversion. `+%` and `*%` are the wrapping
+//   methods of the integer types.
+// - `anytype` and a comptime parameter are separate functions or an enum argument.
+// - The C extension interface (`src/python/capi`) is not ported. It needs a package with `ffi` and
+//   C sources, which this pure package cannot hold.
+namespace python
+
+pub const MAX_DEPTH: u32 = 1000
+
+/// The most containers a native comparison or hash enters at once.
+const MAX_NESTED: u32 = 1000
+
+/// Where the run ended.
+@derive(Copy)
+pub struct Result {
+    status: u8
+    limited: Option<Limit> = .None
+}
+
+@derive(Copy, Eq, Show, std.EnumTag)
+@repr(u8)
+pub enum Limit {
+    Fuel
+    Memory
+}
+
+/// The static key cache's entries, a power of two.
+pub const STATIC_KEY_LEN: u32 = 64
+
+pub const STATIC_KEY_UNKNOWN_AT: u32 = 0xffffffff
+
+@derive(Copy, Eq, Show, std.EnumTag)
+@repr(u8)
+pub enum NewMode {
+    Direct
+    Lenient
+    Strict
+}
+
+pub struct Vm {
+    heap: Heap
+    marks: Vec<u32>
+    a: Arena
+    roots: Roots = Roots {}
+    fuel: u64
+    host: Exchange = Exchange {}
+    /// The clock a run without a host reads, in nanoseconds.
+    ticks: i64 = 0
+    stdin: Vec<u8>
+    stdin_pos: u32 = 0
+    cwd: Vec<u8>
+    argv: Vec<Vec<u8>>
+    /// The environment of a nested run, as `KEY=VALUE` strings, and how deep it nests.
+    env: Vec<Vec<u8>> = []
+    nest: u8 = 0
+    /// The run's level in the runtime's call tree, which its nested runs extend. The tree
+    /// holds at most 16 levels below its root across JavaScript, the shell and Python.
+    level: u8 = 0
+    /// A nested run's stderr goes to its stdout, as `stderr=STDOUT` asks.
+    stderr_to_stdout: bool = false
+    /// The nested run that waits for the answer to its question, at most one.
+    child: Vec<python.nested.Child> = []
+    stdout: Vec<u8> = []
+    stderr: Vec<u8> = []
+    /// The decomposition table `unicodedata` parses on first use, from `vm.gpa`.
+    ucd_table: Option<python.nat_ucd.Table> = .None
+    max_output: u32 = 16_777_216
+    depth: u32 = 0
+    /// The exception is unwinding: the loop runs `unwind` instead of an instruction.
+    unwinding: bool = false
+    /// The exception came from a reraise, so it adds no traceback entry.
+    reraise: bool = false
+    /// The exception came from a RERAISE opcode, which reports no 'exception' trace event.
+    reraise_op: bool = false
+    done: Option<Result> = .None
+    /// Collections since init, for the simulation and the tests.
+    collections: u32 = 0
+    /// Class attribute lookups by class and interned name. An entry holds while its epoch
+    /// equals `attr_epoch`, which a change to any class dict and every collection advance.
+    attr_cache: [AttrEntry; 1024] = [AttrEntry {}; 1024]
+    attr_epoch: u64 = 1
+    /// Global lookups by code and program counter. An entry holds while its epoch equals
+    /// `move_epoch`, which every collection advances, since collections move cells.
+    global_cache: [GlobalEntry; 512] = [GlobalEntry {}; 512]
+    /// Instance attribute reads by code and program counter. An entry holds while its epoch
+    /// equals `attr_epoch`.
+    attr_sites: [AttrSite; 512] = [AttrSite {}; 512]
+    /// Method loads by code and program counter, which hold while their epoch equals
+    /// `attr_epoch`.
+    method_sites: [MethodSite; 512] = [MethodSite {}; 512]
+    /// The parts of code objects, which hold while their epoch equals `move_epoch`.
+    code_sites: [CodeSite; 64] = [CodeSite {}; 64]
+    /// Interned static keys by address, which hold while their epoch equals `move_epoch`.
+    static_keys: [StaticKey; 64] = [StaticKey {}; 64]
+    /// Class calls by code and program counter, which hold while their epoch equals
+    /// `attr_epoch`.
+    new_sites: [NewSite; 64] = [NewSite {}; 64]
+    /// Builtin class calls by class, which hold while their epoch equals `attr_epoch`.
+    class_sites: [ClassSite; 32] = [ClassSite {}; 32]
+    move_epoch: u64 = 1
+    /// Force a collection before every Nth allocation retry, for the simulation.
+    gc_stress: u32 = 0
+    /// A frame a native prepared for its caller to enter, with `error.TailCall`.
+    tail_frame: u32 = 0
+    /// Values the embedder keeps alive across collections, which update them in place.
+    extra_roots: Vec<Value> = []
+    /// Scratch for building file paths.
+    path_buf: [u8; 1024] = [0; 1024]
+    /// An exception a generator's `throw` raises in the frame it enters next.
+    throw_into: Value = NONE
+    /// The prelude's `_gen_throw_yf` generator that delivers `throw_into` to a delegate that
+    /// is not a suspended generator, which the innermost delegating frame runs in its place.
+    throw_via: Value = NONE
+    /// How `object.__new__` treats arguments: a class call that keeps `object.__init__`
+    /// refuses them, another class call accepts them, and a direct call checks the class.
+    new_mode: NewMode = .Direct
+    /// Containers whose repr is running, for `[...]` on recursion.
+    repr_stack: [u32; 64] = [0; 64]
+    repr_depth: u32 = 0
+    /// Containers that a native comparison or hash is inside of, which `enter_nested` bounds.
+    nested: u32 = 0
+    retry_after_gc: bool = false
+    /// `gc.collect()` asked for a collection, which runs when its call returns `NeedGc`.
+    gc_requested: bool = false
+    report_status: u8 = 1
+    /// The run's exit hooks started, so the next end of a `report` frame ends the run.
+    exit_hooks_ran: bool = false
+    /// A dict probe met a key with the probe's hash whose `__eq__` is Python, so a miss is not
+    /// final and the caller takes its Python path.
+    eq_deferred: bool = false
+    /// `sys.settrace` or `sys.setprofile` set a function, so the loop reports events.
+    trace_set: bool = false
+    /// A lazy import ran (PEP 810), so a cached read of a global that holds an instance goes
+    /// to the slow path, which imports a `lazy_import` it finds.
+    lazy_imports: bool = false
+    /// The depth of Python frames a call may not reach, which `sys.setrecursionlimit` lowers
+    /// below `max_depth`, the machine's own bound.
+    recursion_limit: u32 = MAX_DEPTH
+    /// Trace functions are running, which report no events of their own.
+    trace_paused: u32 = 0
+    /// The event of the trace function that runs, which decides whether it may jump.
+    trace_event: Vec<u8> = []
+    /// `thread_switch` returned, so the loop swaps threads before the next instruction.
+    switch_pending: bool = false
+    /// The key that signs the code objects `marshal` writes, once drawn from the host.
+    code_key: Option<[u8; 32]> = .None
+    /// With more than one thread, a preemption runs every `preempt_slice` units of fuel,
+    /// when the fuel falls to `preempt_at`. Zero turns preemption off.
+    preempt_slice: u64 = 0
+    preempt_at: u64 = 0
+    /// The fuel alarm calls its function once when the fuel falls to `alarm_at`. Zero is off.
+    alarm_at: u64 = 0
+    /// After it rings, the alarm rings again every `alarm_every` units, or never when zero.
+    alarm_every: u64 = 0
+    /// Unreachable objects a collection kept alive to finalize: instances whose class defines
+    /// `__del__` and generators suspended in a `try` block. The loop runs their finalizers
+    /// between instructions, and each object is finalized once.
+    final_queue: [u32; 256] = [0; 256]
+    final_len: u32 = 0
+    /// The last collection found more of them than the queue holds and kept the rest alive
+    /// unqueued, so a later collection finalizes them and `gc.collect` runs another.
+    final_deferred: bool = false
+    /// The prelude's `_finalize` runs, so finalizers a collection queues meanwhile wait for
+    /// its loop instead of nesting inside the finalizer that runs.
+    finalizing: bool = false
+}
+
+/// The UTF-8 bytes of the string `v`, until the next allocation.
+@inline
+pub fn Vm.str_bytes(vm: Vm, v: Value) -> [u8] from { vm } { vm.heap.view(python.text.slice(vm, v)) }
+
+/// The name of the class of `v`, for messages.
+pub fn Vm.type_name(vm: Vm, v: Value) -> [u8] from { vm } { vm.heap.view(python.object.type_name(vm, v)) }
+
+pub fn Vm.charge(mut vm: Vm, amount: u64) fails { Error } {
+    if amount > vm.fuel {
+        vm.fuel = 0
+        fail .Limit
+    }
+    vm.fuel -= amount
+}
+
+/// Enters a container that a native comparison or hash recurses into, and charges for it, so shared
+/// items that a comparison visits again and again use up the fuel. The bound is CPython's default
+/// recursion limit. A caller that enters leaves on every path, also on an error.
+pub fn Vm.enter_nested(mut vm: Vm) fails { Error } {
+    assert vm.nested <= MAX_NESTED
+    vm.charge(1)?
+    if vm.nested == MAX_NESTED {
+        fail vm.raise_msg(.RecursionError, b"maximum recursion depth exceeded in comparison")
+    }
+    vm.nested += 1
+}
+
+pub fn Vm.leave_nested(mut vm: Vm) {
+    assert vm.nested > 0
+    vm.nested -= 1
+}
+
+@inline
+pub fn Vm.code_of(vm: Vm, frame: u32) -> u32 {
+    Vm.ref_of(vm.heap.at(vm.frame_values(frame), F_CODE))
+}
+
+@inline
+pub fn Vm.code_int(vm: Vm, c: u32, field: u32) -> u32 {
+    assert vm.heap.kind(c) == .Code
+    vm.heap.at(vm.cell_values(c), field).as_small().to_u32()
+}
+
+@inline
+pub fn Vm.layout_of(vm: Vm, c: u32) -> python.code.Layout {
+    assert vm.heap.kind(c) == .Code
+    vm.code_layout(vm.cell_values(c))
+}
+
+@inline
+pub fn Vm.locals_base(vm: Vm, c: u32) -> u32 {
+    vm.layout_of(c).locals_base
+}
+
+@inline
+pub fn Vm.cells_base(vm: Vm, c: u32) -> u32 {
+    vm.layout_of(c).cells_base
+}
+
+@inline
+pub fn Vm.stack_base(vm: Vm, c: u32) -> u32 {
+    vm.layout_of(c).stack_base
+}
+
+@inline
+pub fn Vm.frame_int(vm: Vm, frame: u32, field: u32) -> u32 {
+    vm.heap.at(vm.frame_values(frame), field).as_small().to_u32()
+}
+
+@inline
+pub fn Vm.set_frame_int(mut vm: Vm, frame: u32, field: u32, value: u32) {
+    vm.heap.put(vm.frame_values(frame), field, int(value.to_i64()))
+}
+
+/// The line the frame runs, for tracebacks.
+pub fn Vm.line_of(vm: Vm, frame: u32) -> u32 {
+    let c = vm.code_of(frame)
+    let pc = vm.frame_int(frame, F_PC)
+    let table = vm.heap.get(c, C_LINES).as_ref()
+    let bytes = vm.heap.data(table)
+    let line: u32 = vm.code_int(c, C_FIRST_LINE)
+    let i: u32 = 0
+    while i + 8 <= bytes.n {
+        let at = vm.heap.read_u32(bytes, i)
+        if at > pc { break }
+        line = vm.heap.read_u32(bytes, i + 4)
+        i += 8
+    }
+    line
+}
+
+/// Swap the running thread for the one `thread_switch` named. A record is a list of four:
+/// the thread's innermost frame, its handled exception, its frame depth, and whether it
+/// ever ran. The stopping thread's call of `thread_switch` already pushed its None, so it
+/// resumes at the next instruction. A thread that never ran starts its prepared frame.
+/// No frame switches inside an instruction, so each thread keeps its own frame chain.
+priv fn Vm.switch_threads(mut vm: Vm) {
+    vm.switch_pending = false
+    let save = python.coll.list_items(vm, vm.roots.switch_save.as_ref())
+    let load = python.coll.list_items(vm, vm.roots.switch_load.as_ref())
+    vm.roots.switch_save = NONE
+    vm.roots.switch_load = NONE
+    assert save.n == 4
+    assert load.n == 4
+    if vm.unwinding || vm.done.is_some() { return }
+    vm.heap.put(save, 0, if vm.roots.frame != 0 { ref(vm.roots.frame) } else { NONE })
+    if vm.roots.frame != 0 { vm.heap.set_flags(vm.roots.frame, vm.heap.flags(vm.roots.frame) | PARKED) }
+    vm.heap.put(save, 1, vm.roots.handled)
+    vm.heap.put(save, 2, int(vm.depth.to_i64()))
+    vm.heap.put(save, 3, TRUE)
+    let frame = vm.heap.at(load, 0).as_ref()
+    assert vm.heap.kind(frame) == .Frame
+    vm.heap.set_flags(frame, vm.heap.flags(frame) & ~PARKED)
+    vm.roots.frame = frame
+    vm.roots.handled = vm.heap.at(load, 1)
+    // The chain's own length, since a guest can write another depth into the record.
+    vm.depth = 1
+    let back = vm.heap.get(frame, F_BACK)
+    while back != NONE {
+        vm.depth += 1
+        back = vm.heap.get(back.as_ref(), F_BACK)
+    }
+    assert vm.depth <= MAX_DEPTH
+    vm.heap.put(load, 0, NONE)
+    vm.heap.put(load, 1, NONE)
+}
+
+/// Call the preemption function between two instructions, as a frame that drops its
+/// result, so the interrupted frame resumes where it stopped. Code of `_thread` itself
+/// runs uninterrupted, which keeps its locks atomic. A preemption that cannot allocate
+/// its frame waits for the next slice.
+priv fn Vm.preempt(mut vm: Vm) {
+    vm.preempt_at = vm.fuel.saturating_sub(vm.preempt_slice)
+    assert vm.preempt_at < vm.fuel
+    if vm.unwinding || vm.throw_into != NONE || vm.roots.frame == 0 { return }
+    if vm.depth + 2 >= MAX_DEPTH { return }
+    if vm.heap.get(vm.roots.frame, F_GLOBALS) == vm.roots.preempt_globals { return }
+    let f = vm.roots.preempt_fn
+    let _ = vm.interrupt(f)
+}
+
+/// Call the alarm's function once, between two instructions, as a signal handler runs.
+/// An exception it raises unwinds through the interrupted frame. An alarm that cannot
+/// allocate its frame rings at the next instruction.
+priv fn Vm.alarm(mut vm: Vm) {
+    if vm.unwinding || vm.throw_into != NONE || vm.roots.frame == 0 { return }
+    if vm.depth + 2 >= MAX_DEPTH { return }
+    let f = vm.roots.alarm_fn
+    if vm.interrupt(f) {
+        vm.alarm_at = if vm.alarm_every == 0 { 0 } else { vm.fuel.saturating_sub(vm.alarm_every) }
+        if vm.alarm_at == 0 { vm.roots.alarm_fn = NONE }
+    }
+}
+
+/// Call the prelude's `_finalize`, which takes the queue and runs each finalizer, between
+/// two instructions. A call that cannot start waits for the next instruction.
+priv fn Vm.finalize(mut vm: Vm) {
+    if vm.finalizing || vm.throw_into != NONE || vm.roots.frame == 0 { return }
+    if vm.depth + 4 >= MAX_DEPTH { return }
+    let f = match try vm.prelude_value(b"_finalize") {
+        .Ok(v) => v,
+        .Err(_) => return,
+    }
+    vm.finalizing = vm.interrupt(f)
+}
+
+/// Enter a call of `function()` that drops its result, and report whether it started.
+priv fn Vm.interrupt(mut vm: Vm, function: Value) -> bool {
+    let outcome: Outcome = match try python.call.prepare(mut vm, function, EMPTY, NO_VALS, NONE) {
+        .Ok(v) => v,
+        .Err(_) => {
+            // A tail call that never runs leaves no frame for a later one to enter.
+            vm.tail_frame = 0
+            return false
+        },
+    }
+    match outcome {
+        .Frame(f) => vm.enter(f, .Discard, 0),
+        _ => {},
+    }
+    true
+}
+
+@inline
+priv fn Vm.limit(mut vm: Vm, which: Limit) -> Stop {
+    vm.done = .Some(Result { status: 1, limited: .Some(which) })
+    .Done(must(vm.done))
+}
+
+/// Collect, and report whether the next attempt can succeed.
+pub fn Vm.collect(mut vm: Vm) -> bool {
+    let before = vm.heap.free()
+    let before_limit = vm.heap.limit
+    let after_minor = vm.heap.minor
+    python.gc.collect_for(mut vm, vm.retry_after_gc || vm.gc_requested)
+    vm.collections += 1
+    let after = vm.heap.free()
+    // A retry that failed after a minor collection gets a full one at the same limit.
+    if vm.retry_after_gc && !after_minor {
+        // A retry that failed right after a collection needs more than the heap holds.
+        if after <= before + 64 || before_limit == vm.heap.end {
+            vm.retry_after_gc = false
+            return false
+        }
+        // The retry freed its own partial result, so double the limit it failed at. Each
+        // retry of one instruction then has twice the room, which bounds the retries.
+        let doubled: u64 = std.num.min(vm.heap.end.to_u64(), before_limit.to_u64() * 2)
+        vm.heap.limit = std.num.max(vm.heap.limit.to_u64(), doubled).to_u32()
+        assert vm.heap.limit > before_limit
+        assert vm.heap.limit <= vm.heap.end
+    }
+    vm.retry_after_gc = true
+    true
+}
+
+priv fn Vm.raise_memory(mut vm: Vm) -> bool {
+    if vm.roots.memory_error == NONE { return false }
+    vm.retry_after_gc = false
+    vm.roots.exc = vm.roots.memory_error
+    vm.reraise = false
+    vm.begin_unwind()
+    true
+}
+
+@inline
+priv fn Vm.begin_unwind(mut vm: Vm) {
+    vm.unwinding = true
+    vm.retry_after_gc = false
+}
+
+/// One instruction of the current frame.
+pub fn Vm.step(mut vm: Vm) fails { Error } {
+    let frame = vm.roots.frame
+    assert frame != 0
+    let c = vm.code_of(frame)
+    let bytes = vm.heap.data(vm.heap.get(c, C_BYTECODE).as_ref())
+    let pc = vm.frame_int(frame, F_PC)
+    assert pc < bytes.n
+    let op: python.code.Op = python.code.op_at(vm.heap.byte(bytes, pc).to_u32())
+    let arg: u32 = if op.has_arg() { python.code.read_arg(vm.heap.view(bytes), pc) } else { 0 }
+    let next = pc + op.size()
+    vm.exec(frame, c, op, arg, pc, next)?
+    vm.retry_after_gc = false
+}
+
+// Stack helpers over the current frame. `sp` indexes the frame's values.
+
+@inline
+pub fn Vm.sp(vm: Vm) -> u32 {
+    vm.frame_int(vm.roots.frame, F_SP)
+}
+
+@inline
+pub fn Vm.peek(vm: Vm, depth: u32) -> Value {
+    let v = vm.frame_values(vm.roots.frame)
+    assert depth >= 1
+    vm.heap.at(v, vm.heap.at(v, F_SP).as_small().to_u32() - depth)
+}
+
+/// The top `n` values, oldest first. The slice moves at the next collection.
+pub fn Vm.top(vm: Vm, n: u32) -> Vals {
+    let v = vm.frame_values(vm.roots.frame)
+    let s: u32 = vm.heap.at(v, F_SP).as_small().to_u32()
+    assert n <= s
+    v.sub(s - n, s)
+}
+
+/// Commit an instruction: drop `pop` values, push `push`, and move to `next`.
+pub fn Vm.commit(mut vm: Vm, pop: u32, push: Vals, next: u32) {
+    let v = vm.frame_values(vm.roots.frame)
+    let s: u32 = vm.heap.at(v, F_SP).as_small().to_u32()
+    s -= pop
+    assert s + push.n <= v.n
+    for i in 0..push.n {
+        let item = vm.heap.at(push, i)
+        vm.heap.put(v, s, item)
+        s += 1
+    }
+    vm.heap.put(v, F_SP, int(s.to_i64()))
+    vm.heap.put(v, F_PC, int(next.to_i64()))
+}
+
+/// `commit` that pops `count` values and pushes none.
+@inline
+pub fn Vm.drop(mut vm: Vm, count: u32, next: u32) {
+    let vals = vm.frame_values(vm.roots.frame)
+    vm.heap.put(vals, F_SP, int((vm.heap.at(vals, F_SP).as_small().to_u32() - count).to_i64()))
+    vm.heap.put(vals, F_PC, int(next.to_i64()))
+}
+
+pub fn Vm.push1(mut vm: Vm, pop: u32, value: Value, next: u32) {
+    let vals = vm.frame_values(vm.roots.frame)
+    let sp = vm.heap.at(vals, F_SP).as_small().to_u32() - pop
+    vm.heap.put(vals, sp, value)
+    vm.heap.put(vals, F_SP, int((sp + 1).to_i64()))
+    vm.heap.put(vals, F_PC, int(next.to_i64()))
+}
+
+/// The outcome of an operation that can need Python code: a value, or a frame to enter.
+@derive(Copy)
+pub enum Outcome {
+    Value(Value)
+    Frame(u32)
+    None
+}
+
+/// The payload of `Value`, for an outcome known to be one.
+pub fn Outcome.as_value(x: Outcome) -> Value {
+    match x {
+        .Value(v) => v,
+        _ => unreachable(),
+    }
+}
+
+/// The payload of `Frame`, for an outcome known to be one.
+pub fn Outcome.as_frame(x: Outcome) -> u32 {
+    match x {
+        .Frame(f) => f,
+        _ => unreachable(),
+    }
+}
+
+/// The mode to enter a prepared frame with: a class's `__init__` and a resumed generator
+/// keep theirs, and any other call pushes its result.
+pub fn Vm.prepared_mode(vm: Vm, f: u32) -> Mode {
+    let mode = mode_at(vm.frame_int(f, F_MODE))
+    match mode {
+        .Init | .GenCall | .Import | .Hash => mode,
+        _ => .Call,
+    }
+}
+
+/// The outcome of an operation, whose tail call is prepared here.
+pub fn Vm.settled(mut vm: Vm, result: std.Result<Outcome, Error>) -> Outcome fails { Error } {
+    match result {
+        .Ok(outcome) => outcome,
+        .Err(.TailCall) => vm.prepare_tail()?,
+        .Err(e) => fail e,
+    }
+}
+
+/// Prepare a native's tail call as an outcome. Natives may chain a few.
+pub fn Vm.prepare_tail(mut vm: Vm) -> Outcome fails { Error } {
+    for _ in 0..16 {
+        // A native's tail call may prepare its frame itself, as `prelude_tail` does.
+        if vm.tail_frame != 0 {
+            let f = vm.tail_frame
+            vm.tail_frame = 0
+            // An earlier round's callee may have prepared this frame, so its arguments
+            // leave the roots here too.
+            vm.forget_tail()
+            return .Frame(f)
+        }
+        let args = if vm.roots.tail_args == NONE { NO_VALS } else {
+            python.object.tuple_items(vm, vm.roots.tail_args.as_ref())
+        }
+        let callee = vm.roots.tail_callee
+        let kwargs = vm.roots.tail_kwargs
+        match try python.call.prepare(mut vm, callee, EMPTY, args, kwargs) {
+            .Ok(outcome) => {
+                vm.forget_tail()
+                return outcome
+            },
+            .Err(.TailCall) => {},
+            .Err(e) => fail e,
+        }
+    }
+    fail vm.raise_msg(.RecursionError, b"native tail calls nest too deeply")
+}
+
+/// Empties the roots of a tail call. They keep no argument alive past its call, so a weak reference
+/// to it dies when the caller lets it go, as CPython's reference counts free it.
+@inline
+priv fn Vm.forget_tail(mut vm: Vm) {
+    vm.roots.tail_callee = NONE
+    vm.roots.tail_args = NONE
+    vm.roots.tail_kwargs = NONE
+}
+
+/// Enter a prepared frame. The current frame becomes its caller.
+pub fn Vm.enter(mut vm: Vm, frame: u32, mode: Mode, arg: u32) {
+    vm.heap.set(frame, F_BACK, if vm.roots.frame != 0 { ref(vm.roots.frame) } else { NONE })
+    vm.set_frame_int(frame, F_MODE, mode.tag().to_u32())
+    vm.set_frame_int(frame, F_ARG, arg)
+    vm.roots.frame = frame
+    vm.depth += 1
+    if vm.throw_into != NONE {
+        let raised = vm.delegate_throw()
+        // The loop unwinds next, from the resumed frame, unless `_gen_throw_yf` runs. The
+        // exception chains to the one the delegation chain handles, as CPython's `throw`
+        // chains it to the generators' exception state, never to their caller's.
+        if raised {
+            if vm.chain_handles(frame) { python.object.set_context(mut vm, vm.throw_into, vm.roots.handled) }
+            vm.roots.exc = vm.throw_into
+        }
+        vm.throw_into = NONE
+        vm.throw_via = NONE
+        vm.reraise = false
+        vm.unwinding = raised
+    }
+}
+
+/// Request a call to `callee` with `args` as a native's tail call.
+pub fn Vm.tail_call(mut vm: Vm, callee: Value, args: Vals, kwargs: Value) -> Error {
+    let t = match try python.object.new_tuple(mut vm, args) {
+        .Ok(v) => v,
+        .Err(e) => return e,
+    }
+    vm.roots.tail_callee = callee
+    vm.roots.tail_args = t
+    vm.roots.tail_kwargs = kwargs
+    Error.TailCall
+}
+
+pub fn Vm.prelude_value(mut vm: Vm, key: [u8]) -> Value fails { Error } {
+    let .Some(v) = vm.prelude_find(key)? else {
+        fail vm.raise_fmt(.SystemError, cat([b"prelude helper ", key, b" missing"]))
+    }
+    v
+}
+
+/// Call a prelude helper as an outcome.
+@inline
+pub fn Vm.prelude_call(mut vm: Vm, key: [u8], args: Vals) -> Outcome fails { Error } {
+    let f = vm.prelude_value(key)?
+    python.call.prepare(mut vm, f, EMPTY, args, NONE)?
+}
+
+/// Raise a tail call to a prelude helper from a native.
+pub fn Vm.prelude_tail(mut vm: Vm, key: [u8], args: Vals) -> Error {
+    let f = match try vm.prelude_value(key) {
+        .Ok(v) => v,
+        .Err(e) => return e,
+    }
+    // A plain function's frame is built here, as `prepare_tail` would build it from the
+    // tuple `tail_call` stores, so the call allocates no tuple.
+    if !vm.is_plain_function(f) { return vm.tail_call(f, args, NONE) }
+    match try python.call.prepare(mut vm, f, EMPTY, args, NONE) {
+        .Ok(outcome) => {
+            vm.tail_frame = outcome.as_frame()
+            Error.TailCall
+        },
+        .Err(e) => e,
+    }
+}
+
+/// Whether a call of `f` runs its frame instead of making a generator.
+priv fn Vm.is_plain_function(vm: Vm, f: Value) -> bool {
+    if !python.object.is_kind(vm, f, .Function) { return false }
+    let c = vm.heap.get(f.as_ref(), FN_CODE)
+    let lazy = python.code.FLAGS_GENERATOR | python.code.FLAGS_COROUTINE | python.code.FLAGS_ASYNC_GENERATOR
+    python.object.is_kind(vm, c, .Code) && vm.code_int(c.as_ref(), C_FLAGS) & lazy == 0
+}
+
+/// Raise the exception instance `e` with the handled exception as its context.
+pub fn Vm.throw(mut vm: Vm, e: Value) -> Error {
+    python.object.set_context(mut vm, e, vm.roots.handled)
+    vm.roots.exc = e
+    vm.reraise = false
+    vm.reraise_op = false
+    Error.Raise
+}
+
+pub fn Vm.raise_with(mut vm: Vm, cls: Cls, args: Vals) -> Error {
+    let e = match try python.object.new_exception(mut vm, vm.class(cls), args) {
+        .Ok(v) => v,
+        .Err(e) => return e,
+    }
+    vm.throw(e)
+}
+
+// The number of builtin classes and of interned names.
+pub const CLASS_COUNT: u32 = 124
+pub const NAME_COUNT: u32 = 105
+
+/// Print every native raise, for debugging the machine.
+pub const DEBUG_RAISE: bool = false
+
+/// The heap offsets the collector treats as roots.
+pub struct Roots {
+    frame: u32 = 0
+    builtins: u32 = 0
+    modules: u32 = 0
+    /// The `_native` module, which only library modules import.
+    native: Value = NONE
+    interned: u32 = 0
+    /// The exception being raised while frames unwind, or None.
+    exc: Value = NONE
+    /// The exception the innermost handler is handling, or None.
+    handled: Value = NONE
+    /// A native's tail call: its callee, a tuple of arguments and a dict of keywords or None.
+    tail_callee: Value = NONE
+    tail_args: Value = NONE
+    tail_kwargs: Value = NONE
+    /// A thread switch a native requested: the records of the thread that stops and the one
+    /// that runs next, as `_thread` keeps them.
+    switch_save: Value = NONE
+    switch_load: Value = NONE
+    /// The function a preemption calls, and the module dict whose code it never interrupts.
+    preempt_fn: Value = NONE
+    preempt_globals: Value = NONE
+    /// The function the fuel alarm calls.
+    alarm_fn: Value = NONE
+    /// The prelude module's dict, whose helpers natives call.
+    prelude: u32 = 0
+    memory_error: Value = NONE
+    recursion_error: Value = NONE
+    /// The empty tuple, shared as CPython shares it.
+    empty_tuple: u32 = 0
+    /// Pending writes to stdout, as sys.stdout buffers them.
+    sys: u32 = 0
+    classes: [u32; 124] = [0; 124]
+    names: [u32; 105] = [0; 105]
+    /// The shared one-character ASCII strings and the empty string.
+    chars: [u32; 128] = [0; 128]
+    empty_str: u32 = 0
+    /// Integers -5 to 256 need no cell. This is a scratch slot for natives.
+    scratch: [Value; 4] = [NONE; 4]
+}
+
+/// The host's clocks.
+@derive(Copy, Eq, Show, std.EnumTag)
+@repr(u8)
+pub enum Clock { Realtime, Monotonic, Process, Thread }
+
+/// How to build a machine.
+pub struct Options {
+    /// The bytes of the heap, which bound the machine's memory.
+    memory: u32 = 67_108_864
+    /// The entries of the collector's mark stack.
+    marks: u32 = 65_536
+    fuel: u64 = 10_000_000
+    serves: Serves = Serves {}
+    argv: Vec<Vec<u8>> = [[]]
+    stdin: Vec<u8> = []
+    /// The directory a relative path starts from.
+    cwd: Vec<u8> = ['/']
+    /// The `NAME=VALUE` strings `os.environ` holds.
+    env: Vec<Vec<u8>> = []
+}
+
+@derive(Copy)
+pub enum Stop {
+    Paused
+    /// An instruction waits for `Vm.answer` to the question in `Vm.question`. It spent no fuel.
+    Asking
+    Done(Result)
+}
+
+/// The interned string of a key that names a string of the program, such as a prelude helper's
+/// name, and where the prelude dict holds that name, or `STATIC_KEY_UNKNOWN_AT`. An entry holds
+/// while its epoch equals `move_epoch`, since collections move both cells.
+///
+/// Difference from Zig: Blood has no address for a literal, so the key's bytes pick the entry and
+/// a comparison of the text confirms it.
+@derive(Copy)
+pub struct StaticKey {
+    epoch: u64 = 0
+    hash: u64 = 0
+    name: Value = EMPTY
+    entries: u32 = 0
+    at: u32 = STATIC_KEY_UNKNOWN_AT
+}
+
+/// The index in `static_keys` of `key`'s entry, which holds the interned string.
+pub fn Vm.static_key(mut vm: Vm, key: [u8]) -> u32 fails { Error } {
+    let hash: u64 = key.len()
+    let n = key.len()
+    if n >= 8 {
+        hash = hash ^ std.bytes.load_u64_le(key, 0) ^ std.bytes.load_u64_le(key, n - 8).rotate_left(31)
+    } else {
+        for b in key { hash = (hash << 8) | b.to_u64() }
+    }
+    hash = hash.wrapping_mul(0x9E3779B97F4A7C15)
+    let pair = (hash >> 59).to_u32() * 2
+    for i in pair..pair + 2 {
+        let e = vm.static_keys[i]
+        if e.epoch == vm.move_epoch && e.hash == hash && vm.heap.view(vm.heap.text(Vm.ref_of(e.name))) == key {
+            return i
+        }
+    }
+    let interned = python.text.intern(mut vm, key)?
+    // Interning allocates at most, and only a collection between instructions moves cells.
+    // The newest key takes the first entry and the older one moves to the second.
+    let first = vm.static_keys[pair]
+    if first.epoch == vm.move_epoch { vm.static_keys[pair + 1] = first }
+    vm.static_keys[pair] = StaticKey { epoch: vm.move_epoch, hash, name: interned }
+    assert interned.is_ref()
+    pair
+}
+
+/// The interned string of `key`, which names a string of the program.
+@inline
+pub fn Vm.static_name(mut vm: Vm, key: [u8]) -> Value fails { Error } {
+    let i = vm.static_key(key)?
+    vm.static_keys[i].name
+}
+
+/// The prelude's value of `key`, or null before the prelude defines it.
+pub fn Vm.prelude_find(mut vm: Vm, key: [u8]) -> Option<Value> fails { Error } {
+    let i = vm.static_key(key)?
+    let e = vm.static_keys[i]
+    assert e.epoch == vm.move_epoch
+    let p = vm.roots.prelude
+    if e.at != STATIC_KEY_UNKNOWN_AT && vm.heap.at(vm.cell_values(p), python.coll.D_ENTRIES) == Vm.make_ref(e.entries) {
+        let g = vm.cell_values(e.entries)
+        let at = e.at * 3
+        if at + 2 < g.n && vm.heap.at(g, at + 1) == e.name { return .Some(vm.heap.at(g, at + 2)) }
+    }
+    let .Some(at) = python.coll.dict_index(mut vm, p, e.name)? else { return .None }
+    let g = python.coll.entries(vm, p)
+    // Only an entry that holds the interned name itself is remembered, so a hit needs
+    // no hash or comparison of bytes. The lookup allocates nothing, so the epoch holds.
+    if vm.heap.at(g, at * 3 + 1) == e.name {
+        e.entries = Vm.ref_of(vm.heap.at(vm.cell_values(p), python.coll.D_ENTRIES))
+        e.at = at
+        vm.static_keys[i] = e
+    }
+    .Some(vm.heap.at(g, at * 3 + 2))
+}
+
+/// Copies values into the spill area past the arena and returns their place, for a list a native
+/// builds in its own frame. The area is a ring of 1 MB, so a list lives until as many more bytes
+/// spill, which no instruction does between a list's making and its last use.
+pub fn Vm.vals(mut vm: Vm, xs: [Value]) -> Vals {
+    let size = (xs.len() * 8).to_u32()
+    assert size <= SPILL_BYTES / 4
+    if vm.heap.spill + size > vm.heap.end + SPILL_BYTES { vm.heap.spill = vm.heap.end }
+    let at = vm.heap.spill
+    vm.heap.spill = at + size
+    for i: u32 in 0..xs.len().to_u32() { vm.heap.put_u64(at + i * 8, xs[i].bits) }
+    Vals { at, n: xs.len().to_u32() }
+}
+
+/// Room for `n` values in the spill area, whose contents are undefined.
+pub fn Vm.room(mut vm: Vm, n: u32) -> Vals {
+    if vm.heap.spill + n * 8 > vm.heap.end + SPILL_BYTES { vm.heap.spill = vm.heap.end }
+    let at = vm.heap.spill
+    vm.heap.spill = at + n * 8
+    Vals { at, n }
+}
+
+/// `room` for `n` limbs. A magnitude past the area's end lengthens it.
+pub fn Vm.limbs_room(mut vm: Vm, n: u32) -> Limbs {
+    if n * 8 > SPILL_BYTES / 4 {
+        let need = (vm.heap.end + SPILL_BYTES + n * 8).to_u64()
+        if vm.heap.bytes.len() < need { vm.heap.bytes.push_bytes(std.Vec.zeroed_u8(need - vm.heap.bytes.len())) }
+        return Limbs { at: vm.heap.end + SPILL_BYTES, n }
+    }
+    let v = vm.room(n)
+    Limbs { at: v.at, n }
+}
+
+// Frame access. Offsets move at a collection, so these read the heap each time.
+
+@inline(always)
+pub fn Vm.class(vm: Vm, c: Cls) -> u32 {
+    let off = vm.roots.classes[c.tag()]
+    assert off != 0
+    off
+}
+
+@inline(always)
+pub fn Vm.name(vm: Vm, n: Name) -> Value {
+    let off = vm.roots.names[n.tag()]
+    assert off != 0
+    ref(off)
+}
+
+@inline(always)
+pub fn Vm.frame_values(vm: Vm, frame: u32) -> Vals {
+    assert vm.heap.kind(frame) == .Frame
+    vm.cell_values(frame)
+}
+
+/// The offset a reference names, for a value its field's invariant makes a reference.
+@inline(always)
+pub fn Vm.ref_of(v: Value) -> u32 { v.bits.to_u32() }
+
+/// The reference to the cell at `off`, as `ref` builds it.
+@inline(always)
+pub fn Vm.make_ref(off: u32) -> Value { Value { bits: 0xFFF9_3000_0000_0000 | off.to_u64() } }
+
+/// The values of the traced cell at `off`. `Heap.at` checks each index.
+@inline(always)
+pub fn Vm.cell_values(vm: Vm, off: u32) -> Vals { Vals { at: off + HEADER_SIZE, n: (vm.heap.size(off) >> 3) - 3 } }
+
+/// The bytes of the raw cell at `off`.
+@inline(always)
+pub fn Vm.cell_bytes(vm: Vm, off: u32) -> Span { Span { at: off + RAW_SIZE, n: vm.heap.u32_at(off + 24) } }
+
+/// The layout of a code object whose values are `cv`.
+@inline(always)
+pub fn Vm.code_layout(vm: Vm, cv: Vals) -> python.code.Layout {
+    python.code.load_layout(vm, vm.cell_bytes(Vm.ref_of(vm.heap.at(cv, C_LAYOUT))).at)
+}
+
+/// Run up to `slice` units of fuel, or on to the end of the slice that a question interrupted.
+pub fn Vm.run(mut vm: Vm, slice: u64) -> Stop {
+    let floor = match vm.host.floor {
+        .Some(f) => f,
+        .None => vm.fuel.saturating_sub(slice),
+    }
+    let rerun = vm.host.floor.is_some()
+    vm.host.floor = .None
+    loop {
+        if vm.switch_pending { vm.switch_threads() }
+        if vm.done is .Some(result) { return .Done(result) }
+        if vm.fuel == 0 { return vm.limit(.Fuel) }
+        if vm.fuel <= floor { return .Paused }
+        // An answered question reruns its instruction first, or the code that ran between would take
+        // the answer.
+        if !rerun {
+            if vm.preempt_slice != 0 && vm.fuel <= vm.preempt_at { vm.preempt() }
+            if vm.alarm_at != 0 && vm.fuel <= vm.alarm_at { vm.alarm() }
+            if vm.final_len != 0 && !vm.unwinding { vm.finalize() }
+        }
+        rerun = false
+        vm.begin()
+        let outcome = if vm.unwinding {
+            vm.unwind1()
+        } else if vm.tracing() {
+            try vm.trace_step()
+        } else {
+            // An alarm that could not ring yet retries after one instruction.
+            let stop = std.num.max(floor, std.num.max(vm.preempt_at, vm.alarm_at))
+            let end = if stop < vm.fuel { stop } else { vm.fuel - 1 }
+            try vm.hot(end)
+        }
+        let .Err(err) = outcome else {
+            if vm.host.log.len() != 0 { vm.end_exchange() }
+            continue
+        }
+        if err == .NeedHost {
+            vm.withdraw()
+            vm.tail_frame = 0
+            vm.repr_depth = 0
+            vm.host.floor = .Some(floor)
+            return .Asking
+        }
+        if err != .NeedGc {
+            if vm.host.log.len() != 0 { vm.end_exchange() }
+        }
+        match err {
+            .NeedGc => {
+                if vm.host.log.len() != 0 && !vm.host.keep { vm.host.log.clear() }
+                vm.host.next = 0
+                vm.tail_frame = 0
+                vm.throw_into = NONE
+                vm.throw_via = NONE
+                vm.repr_depth = 0
+                if !vm.collect() {
+                    // An unwind of the MemoryError that cannot allocate would raise it again
+                    // at the same step with its fuel refunded, so the run would never end.
+                    if vm.unwinding && vm.roots.exc == vm.roots.memory_error { return vm.limit(.Memory) }
+                    if !vm.raise_memory() { return vm.limit(.Memory) }
+                }
+            },
+            .Raise => vm.begin_unwind(),
+            .Entered => {},
+            .Limit => return vm.limit(.Fuel),
+            _ => { unreachable<()>() },
+        }
+    }
+}
+
+/// Return `err` from an instruction that started with `before` units of fuel. An
+/// instruction that needs a collection or an answer runs again from its start, so it gets back the
+/// fuel it charged: fuel then counts the program's work alone, the same whatever the heap
+/// size and wherever collections fall.
+pub fn Vm.refund(mut vm: Vm, err: Error, before: u64) -> Error {
+    assert vm.fuel <= before
+    if err == .NeedGc || err == .NeedHost { vm.fuel = before }
+    assert vm.fuel <= before
+    err
+}
+
+/// One instruction through `step`, charged as the run loop charges it.
+pub fn Vm.step1(mut vm: Vm) fails { Error } {
+    let before = vm.fuel
+    vm.begin()
+    vm.fuel -= 1
+    match try vm.step() {
+        .Ok(_) => {},
+        .Err(e) => fail vm.refund(e, before),
+    }
+}
+
+/// Raises `cls` with the message `msg`.
+pub fn Vm.raise_msg(mut vm: Vm, cls: Cls, msg: [u8]) -> Error {
+    let s = match try python.text.new_str(mut vm, msg) {
+        .Ok(v) => v,
+        .Err(e) => return e,
+    }
+    match try python.object.new_exception(mut vm, vm.class(cls), vm.vals([s])) {
+        .Ok(e) => vm.throw(e),
+        .Err(e) => e,
+    }
+}
+
+/// `raise_msg` with a message that `cat` built, which Zig formats into 512 bytes and cuts there.
+@inline
+pub fn Vm.raise_fmt(mut vm: Vm, cls: Cls, msg: [u8]) -> Error {
+    if msg.len() > 512 { return vm.raise_msg(cls, msg[..512]) }
+    vm.raise_msg(cls, msg)
+}
+
+@inline
+pub fn Vm.type_error(mut vm: Vm, msg: [u8]) -> Error { vm.raise_fmt(.TypeError, msg) }
+
+/// Write to the run's output. Output past `max_output` is dropped.
+pub fn Vm.write(mut vm: Vm, fd: u8, bytes: [u8]) fails { Error } {
+    let used = vm.stdout.len() + vm.stderr.len()
+    let room = vm.max_output.to_u64().saturating_sub(used)
+    let n = std.num.min(room, bytes.len())
+    if fd == 2 && !vm.stderr_to_stdout { vm.stderr.push_bytes(bytes[..n]) } else { vm.stdout.push_bytes(bytes[..n]) }
+}
+
+pub fn Vm.dispatch(mut vm: Vm, pop: u32, result: std.Result<Outcome, Error>, next: u32, pc: u32) fails { Error } {
+    let outcome = vm.settled(result)?
+    match outcome {
+        .Value(v) => vm.push1(pop, v, next),
+        .None => vm.drop(pop, next),
+        .Frame(f) => {
+            // An operator's `first` frame leaves its operands to the frame's return.
+            if vm.frame_int(f, F_MODE) == Mode.First.tag().to_u32() {
+                assert pop == 2
+                vm.drop(0, next)
+                return vm.enter(f, .First, vm.frame_int(f, F_ARG))
+            }
+            vm.drop(pop, next)
+            vm.enter(f, vm.prepared_mode(f), 0)
+        },
+    }
+}
+
+pub fn Vm.dispatch_void(mut vm: Vm, pop: u32, result: std.Result<Outcome, Error>, next: u32) fails { Error } {
+    let outcome = vm.settled(result)?
+    match outcome {
+        .Value(_) | .None => vm.drop(pop, next),
+        .Frame(f) => {
+            // The frame stays at the store while the method runs, so its `f_lineno` and a
+            // traceback through it report the store's line, as CPython's do.
+            assert next >= python.code.INST_SIZE
+            vm.drop(pop, next - python.code.INST_SIZE)
+            vm.enter(f, .Jump, next)
+        },
+    }
+}

@@ -1,0 +1,65 @@
+// The startup image: a machine restored from the recorded image writes it back byte for byte, and an
+// image with any changed byte restores nothing.
+namespace python.image
+
+priv const MEMORY: u32 = 3_145_728
+
+priv fn recorded() -> Vec<u8> { python.cat([pylib.IMAGE, pylib.IMAGE_REST]) }
+
+priv fn takes(image: [u8]) -> bool {
+    let vm = python.Vm.new(python.Options { memory: MEMORY })
+    let done = try restore(mut vm, image)
+    done is .Ok(_)
+}
+
+test "a restored machine writes the image it came from" {
+    let image = recorded()
+    let vm = python.Vm.new(python.Options { memory: MEMORY })
+    match try restore(mut vm, image) {
+        .Ok(_) => {},
+        .Err(_) => assert false,
+    }
+    assert python.gc.verify(vm)
+    let again = write(vm)
+    assert again.len() == image.len()
+    assert again == image
+}
+
+test "the key and the count of natives are those of the recorded image" {
+    assert std.bytes.load_u64_le(pylib.IMAGE, 8) == KEY
+    assert python.natives.COUNT.to_u64() == python.natives_table.NAMES.len()
+}
+
+test "an image that does not fit is refused" {
+    let image = recorded()
+    let vm = python.Vm.new(python.Options { memory: 1_048_576 })
+    let done = try restore(mut vm, image)
+    assert done is .Err(.OutOfMemory)
+}
+
+/// Changes one bit of the image, outside the counters at bytes 28 to 48, which no check covers. `skip` takes the restore that trusts the program's own image and
+/// reads no hash.
+priv fn refuses(mut t: std.Tape, skip: bool) -> bool {
+    let image = recorded()
+    // The heap's bytes far outnumber the header's, so half of the draws aim at the front.
+    let at = if t.bool() { t.pick(PREFIX.to_u64()) } else { t.pick(image.len()) }
+    if at >= 28 && at < HEADER.to_u64() { return true }
+    image[at] ^= 1 << t.pick(8).to_u8()
+    if skip {
+        let vm = python.Vm.new(python.Options { memory: MEMORY })
+        let trusted = try restore_from(mut vm, image, b"", true)
+        return trusted is .Err(_)
+    }
+    !takes(image)
+}
+
+test "an image with a changed bit is refused" {
+    verify.property(seed: 5, trials: 120) { mut t => refuses(mut t, false) }
+}
+
+test "a restore without the hash is caught" {
+    let proof = verify.check(.{ name: "damage", seed: 5, trials: 60, shrink_replays: 20 }) { mut t => refuses(
+        mut t, true,
+    ) }
+    verify.breaks("no hash", proof, .{}).assert_caught()
+}

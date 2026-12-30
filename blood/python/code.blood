@@ -1,0 +1,384 @@
+// Ports src/python/code.zig at 540b43a6.
+//
+// The machine's instruction set. Every instruction is one fixed-width word of `inst_size`
+// bytes: the opcode byte, three spare bytes, and a little-endian `u32` operand at offset 4,
+// zero when `hasArg` fails. The loop decodes a word with one aligned load. Jump operands are
+// absolute byte offsets into the code's bytecode, so each is a multiple of `inst_size`.
+//
+// `co_code` exposes these words, not CPython's bytecode, and code objects have no
+// `co_exceptiontable` or `_varname_from_oparg`, so `dis` cannot read them. `test_dis` and
+// `test_peepholer` assert CPython's compiler output (specialized and borrowed loads,
+// superinstructions, inline caches, its exception table), which this compiler never emits.
+// A view translated into CPython's opcodes would describe code that does not run, so both
+// suites stay a reported gap.
+namespace python.code
+
+@derive(Copy, Eq, Show, std.EnumTag)
+@repr(u8)
+pub enum Op {
+    Nop
+    PopTop
+    /// Push a copy of the item `arg` places down, 1 being the top.
+    Copy
+    /// Swap the top with the item `arg` places down.
+    Swap
+    LoadConst
+    /// The local and cell variable instructions name the variable by its index in the frame's
+    /// values, which `bindSlots` sets when the code object is built.
+    LoadFast
+    StoreFast
+    DeleteFast
+    LoadDeref
+    StoreDeref
+    DeleteDeref
+    /// Push local `arg` and leave it unbound, which an inlined comprehension does to save a
+    /// variable it binds. The value may be unbound.
+    LoadFastAndClear
+    /// Push the cell in slot `arg` and store a new empty cell there, which an inlined
+    /// comprehension does to give its cell variable a fresh cell.
+    SwapCell
+    /// Pop the top into cell slot `arg`, which restores what `swap_cell` saved.
+    StoreCell
+    /// Push the cell itself, for a closure.
+    LoadClosure
+    LoadGlobal
+    StoreGlobal
+    DeleteGlobal
+    LoadName
+    StoreName
+    DeleteName
+    /// A class body's read of a free variable: the namespace first, then the cell.
+    LoadClassderef
+    /// An annotation scope's read of a name: the class namespace in the `__classdict__` cell
+    /// (`arg >> 16`), then the globals and builtins (name `arg & 0xFFFF`).
+    LoadFromClassdict
+    /// An annotation scope's read of a free variable: the class namespace in the
+    /// `__classdict__` cell (`arg >> 16`), then the variable's own cell (`arg & 0xFFFF`).
+    LoadFromClassdictOrDeref
+    /// Store the class body's namespace in its `__classdict__` cell `arg`.
+    StoreClassdict
+    LoadAttr
+    StoreAttr
+    DeleteAttr
+    /// Push the method and its receiver, or the attribute and `empty`, for `call_method`.
+    LoadMethod
+    BinaryOp
+    InplaceOp
+    UnaryOp
+    CompareOp
+    IsOp
+    ContainsOp
+    BinarySubscr
+    StoreSubscr
+    DeleteSubscr
+    BuildSlice
+    BuildTuple
+    BuildList
+    BuildSet
+    BuildMap
+    BuildString
+    /// Append the top to the list `arg` places below it.
+    ListAppend
+    SetAdd
+    MapAdd
+    ListExtend
+    SetUpdate
+    DictUpdate
+    /// Merge a mapping into call keywords, refusing a repeated name.
+    DictMerge
+    ListToTuple
+    /// Format the top: `arg` bit 0 says a spec is above the value, bits 1 to 2 the conversion.
+    FormatValue
+    UnpackSequence
+    /// Unpack with a star: `arg` holds the count before it and, shifted by 8, after it.
+    UnpackEx
+    Jump
+    PopJumpIfFalse
+    PopJumpIfTrue
+    /// Pop and jump when the top is None, as `match` compiles a failed capture.
+    PopJumpIfNone
+    PopJumpIfNotNone
+    GetIter
+    ForIter
+    /// Call with `arg` positional arguments above the callable.
+    Call
+    /// Call with `arg` arguments, the last ones named by the tuple on top.
+    CallKw
+    /// Call with an argument tuple and, when `arg` is 1, a keyword dict above it.
+    CallEx
+    /// Call a method pushed by `load_method` with `arg` arguments.
+    CallMethod
+    /// `arg` bit 0: defaults tuple, 1: keyword defaults dict, 2: annotations, 3: closure.
+    MakeFunction
+    LoadBuildClass
+    ReturnValue
+    YieldValue
+    /// Wrap the top value as the result of a `yield` in an async generator.
+    AsyncGenWrap
+    GetYieldFromIter
+    GetAwaitable
+    GetAiter
+    GetAnext
+    /// Send the top into the iterator below it, or jump to `arg` with its return value.
+    Send
+    /// Raise with `arg` operands: 0 reraises, 1 raises the top, 2 raises with a cause.
+    Raise
+    Reraise
+    /// Enter a handler: save the handled exception under the new one.
+    PushExcInfo
+    PopExcept
+    CheckExcMatch
+    /// `except*`: with `arg` 0, split the rest under the clause's type into a (match, rest)
+    /// pair, and with `arg` 1, join the caught exception and the list on top into the one to
+    /// raise again, or None.
+    CheckEgMatch
+    /// Push the exception's type, value and traceback from `arg` places down.
+    ExcArgs
+    BeforeWith
+    BeforeAsyncWith
+    SetupFinally
+    PopBlock
+    ImportName
+    ImportFrom
+    ImportStar
+    LoadAssertionError
+    /// Push the length of the top, for `match`.
+    GetLen
+    MatchMapping
+    MatchSequence
+    /// Push the values of the keys tuple on top, or None, from the subject below it.
+    MatchKeys
+    /// Match a class pattern with `arg` positional patterns and the keyword names on top.
+    MatchClass
+    /// Raise StopIteration as a RuntimeError, as a generator's body ends with.
+    GeneratorCheck
+    /// Pop the top and push the function's return of a value: `return_value` after cleanup.
+    ReturnConst
+    /// Store the top in the annotations dict under the name `arg`.
+    /// Call `__init_subclass__` and `__set_name__` hooks after a class is built.
+    SetupClass
+    /// A `with` block's normal exit: call `__exit__(None, None, None)` and drop the result.
+    WithExit
+    /// Delete the subscript in place for `del a[i]` with an augmented target.
+    PrintExpr
+}
+
+/// The count of instructions.
+pub const OP_COUNT: u32 = 101
+
+const OP_ALL: [Op; 101] = [
+    .Nop, .PopTop, .Copy, .Swap, .LoadConst, .LoadFast, .StoreFast, .DeleteFast, .LoadDeref, .StoreDeref, .DeleteDeref,
+    .LoadFastAndClear, .SwapCell, .StoreCell, .LoadClosure, .LoadGlobal, .StoreGlobal, .DeleteGlobal, .LoadName,
+    .StoreName, .DeleteName, .LoadClassderef, .LoadFromClassdict, .LoadFromClassdictOrDeref, .StoreClassdict, .LoadAttr,
+    .StoreAttr, .DeleteAttr, .LoadMethod, .BinaryOp, .InplaceOp, .UnaryOp, .CompareOp, .IsOp, .ContainsOp,
+    .BinarySubscr, .StoreSubscr, .DeleteSubscr, .BuildSlice, .BuildTuple, .BuildList, .BuildSet, .BuildMap,
+    .BuildString, .ListAppend, .SetAdd, .MapAdd, .ListExtend, .SetUpdate, .DictUpdate, .DictMerge, .ListToTuple,
+    .FormatValue, .UnpackSequence, .UnpackEx, .Jump, .PopJumpIfFalse, .PopJumpIfTrue, .PopJumpIfNone, .PopJumpIfNotNone,
+    .GetIter, .ForIter, .Call, .CallKw, .CallEx, .CallMethod, .MakeFunction, .LoadBuildClass, .ReturnValue, .YieldValue,
+    .AsyncGenWrap, .GetYieldFromIter, .GetAwaitable, .GetAiter, .GetAnext, .Send, .Raise, .Reraise, .PushExcInfo,
+    .PopExcept, .CheckExcMatch, .CheckEgMatch, .ExcArgs, .BeforeWith, .BeforeAsyncWith, .SetupFinally, .PopBlock,
+    .ImportName, .ImportFrom, .ImportStar, .LoadAssertionError, .GetLen, .MatchMapping, .MatchSequence, .MatchKeys,
+    .MatchClass, .GeneratorCheck, .ReturnConst, .SetupClass, .WithExit, .PrintExpr,
+]
+
+/// The Op whose tag is `i`.
+@inline
+pub fn op_at(i: u32) -> Op { OP_ALL[i] }
+
+@inline
+pub fn Op.has_arg(op: Op) -> bool {
+    OP_ARG_TABLE[op.tag().to_u32()]
+}
+
+pub const OP_ARG_TABLE: [bool; 256] = {
+    let table: [bool; 256] = [false; 256]
+    for i1: u64 in 0..OP_ALL.len() {
+        let op = OP_ALL[i1]
+        table[op.tag().to_u32()] = op.arg_of()
+    }
+    table
+}
+priv fn Op.arg_of(op: Op) -> bool {
+    match op {
+        .Nop | .PopTop | .BinarySubscr | .StoreSubscr | .DeleteSubscr | .ListToTuple | .GetIter | .LoadBuildClass | .ReturnValue | .YieldValue | .AsyncGenWrap | .GetYieldFromIter | .GetAwaitable | .GetAiter | .GetAnext | .Reraise | .PushExcInfo | .PopExcept | .CheckExcMatch | .BeforeWith | .BeforeAsyncWith | .PopBlock | .ImportStar | .LoadAssertionError | .GetLen | .MatchMapping | .MatchSequence | .MatchKeys | .GeneratorCheck | .SetupClass | .WithExit | .PrintExpr | .DictMerge => false,
+        _ => true,
+    }
+}
+
+@inline
+pub fn Op.size(op: Op) -> u32 {
+    INST_SIZE
+}
+
+pub fn Op.is_jump(op: Op) -> bool {
+    match op {
+        .Jump | .PopJumpIfFalse | .PopJumpIfTrue | .PopJumpIfNone | .PopJumpIfNotNone | .ForIter | .Send | .SetupFinally => true,
+        _ => false,
+    }
+}
+
+/// `import_name` operand flags above the name index: the statement is a `lazy` import.
+pub const IMPORT_LAZY: u32 = 1 << 24
+/// The import is at module level outside a `try`, so the lazy imports mode may apply.
+pub const IMPORT_ELIGIBLE: u32 = 1 << 25
+/// The bits of an `import_name` operand that index its name.
+pub const IMPORT_NAME_MASK: u32 = ((1u64 << 24) - 1).to_u32()
+/// A code object's frame layout, computed once when the code is built. Offsets index a
+/// frame's values.
+@derive(Copy)
+pub struct Layout {
+    locals_base: u32
+    cells_base: u32
+    stack_base: u32
+    frame_size: u32
+    argcount: u32
+    kwonly: u32
+    flags: u32
+    ncells: u32
+}
+
+/// The layout in the raw cell bytes at `at`.
+@inline
+pub fn load_layout(vm: python.Vm, at: u32) -> Layout {
+    let a = vm.heap.u64_at(at)
+    let b = vm.heap.u64_at(at + 8)
+    let c = vm.heap.u64_at(at + 16)
+    let d = vm.heap.u64_at(at + 24)
+    Layout {
+        locals_base: a.to_u32(),
+        cells_base: (a >> 32).to_u32(),
+        stack_base: b.to_u32(),
+        frame_size: (b >> 32).to_u32(),
+        argcount: c.to_u32(),
+        kwonly: (c >> 32).to_u32(),
+        flags: d.to_u32(),
+        ncells: (d >> 32).to_u32(),
+    }
+}
+
+@inline(always)
+pub fn layout_stack_base(vm: python.Vm, at: u32) -> u32 { vm.heap.u32_at(at + 8) }
+
+@inline(always)
+pub fn layout_frame_size(vm: python.Vm, at: u32) -> u32 { vm.heap.u32_at(at + 12) }
+
+/// Writes `l` to the raw cell bytes at `at`.
+pub fn store_layout(mut vm: python.Vm, at: u32, l: Layout) {
+    let words = [l.locals_base, l.cells_base, l.stack_base, l.frame_size, l.argcount, l.kwonly, l.flags, l.ncells]
+    for i: u32 in 0..8 { vm.heap.put_u32(at + i * 4, words[i]) }
+}
+
+/// The binary operators, in the order `operator` names their dunders.
+@derive(Copy, Eq, Show, std.EnumTag)
+@repr(u8)
+pub enum BinOp {
+    Add
+    Sub
+    Mul
+    Matmul
+    Truediv
+    Floordiv
+    Mod
+    Pow
+    Lshift
+    Rshift
+    Or
+    Xor
+    And
+}
+
+const BIN_OP_ALL: [BinOp; 13] = [
+    .Add, .Sub, .Mul, .Matmul, .Truediv, .Floordiv, .Mod, .Pow, .Lshift, .Rshift, .Or, .Xor, .And,
+]
+
+/// The BinOp whose tag is `i`.
+@inline
+pub fn bin_op_at(i: u32) -> BinOp { BIN_OP_ALL[i] }
+
+@derive(Copy, Eq, Show, std.EnumTag)
+@repr(u8)
+pub enum UnaryOp {
+    Neg
+    Pos
+    Invert
+    Not
+}
+
+const UNARY_OP_ALL: [UnaryOp; 4] = [.Neg, .Pos, .Invert, .Not]
+
+/// The UnaryOp whose tag is `i`.
+@inline
+pub fn unary_op_at(i: u32) -> UnaryOp { UNARY_OP_ALL[i] }
+
+@derive(Copy, Eq, Show, std.EnumTag)
+@repr(u8)
+pub enum CmpOp {
+    Lt
+    Le
+    Eq
+    Ne
+    Gt
+    Ge
+}
+
+const CMP_OP_ALL: [CmpOp; 6] = [.Lt, .Le, .Eq, .Ne, .Gt, .Ge]
+
+/// The CmpOp whose tag is `i`.
+@inline
+pub fn cmp_op_at(i: u32) -> CmpOp { CMP_OP_ALL[i] }
+
+// The flags of a code object.
+pub const FLAGS_OPTIMIZED: u32 = 1
+pub const FLAGS_NEWLOCALS: u32 = 2
+pub const FLAGS_VARARGS: u32 = 4
+pub const FLAGS_VARKEYWORDS: u32 = 8
+pub const FLAGS_NESTED: u32 = 16
+pub const FLAGS_GENERATOR: u32 = 32
+pub const FLAGS_COROUTINE: u32 = 128
+pub const FLAGS_ASYNC_GENERATOR: u32 = 512
+/// The first constant is the docstring, as CPython's `CO_HAS_DOCSTRING`.
+pub const FLAGS_HAS_DOCSTRING: u32 = 0x4000000
+/// A class body, which returns its `__class__` cell.
+pub const FLAGS_CLASS_BODY: u32 = 1 << 16
+/// A module or exec body, whose names live in a dict.
+pub const FLAGS_MODULE: u32 = 1 << 17
+
+/// Rewrites the operand of each local and cell variable instruction from the variable's
+/// index to its index in the frame's values, past `locals_base` or `cells_base`, as a code
+/// object is built. The loop then reads the slot with one index and no base. Returns the
+/// instructions bound.
+pub fn bind_slots(mut vm: python.Vm, bytes: python.Span, locals_base: u32, cells_base: u32) -> u32 {
+    assert bytes.n % INST_SIZE == 0
+    assert locals_base <= cells_base
+    let bound: u32 = 0
+    let pc: u32 = 0
+    while pc < bytes.n {
+        let op: Op = op_at(vm.heap.byte(bytes, pc).to_u32())
+        let base = match op {
+            .LoadFast | .StoreFast | .DeleteFast | .LoadFastAndClear => locals_base,
+            .LoadDeref | .StoreDeref | .DeleteDeref | .LoadClosure => cells_base,
+            .SwapCell | .StoreCell => cells_base,
+            _ => {
+                pc += INST_SIZE
+                continue
+            },
+        }
+        vm.heap.put_u32(bytes.at + pc + ARG_OFFSET, vm.heap.u32_at(bytes.at + pc + ARG_OFFSET) + base)
+        bound += 1
+        pc += INST_SIZE
+    }
+    assert pc == bytes.n
+    bound
+}
+
+/// The bytes of one instruction word.
+pub const INST_SIZE: u32 = 8
+/// The byte offset of an instruction's operand within its word.
+pub const ARG_OFFSET: u32 = 4
+@inline
+pub fn read_arg(bytes: [u8], pc: u32) -> u32 {
+    assert pc % INST_SIZE == 0
+    assert (pc + INST_SIZE).to_u64() <= bytes.len()
+    std.bytes.load_u32_le(bytes, (pc + ARG_OFFSET).to_u64())
+}
+

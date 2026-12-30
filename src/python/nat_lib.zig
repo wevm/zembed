@@ -9,6 +9,7 @@ const vm_mod = @import("vm.zig");
 const heap_mod = @import("heap.zig");
 const natives = @import("natives.zig");
 const num = @import("num.zig");
+const ops = @import("ops.zig");
 const text = @import("text.zig");
 const seq = @import("seq.zig");
 const coll = @import("coll.zig");
@@ -85,10 +86,36 @@ fn urandom(vm: *Vm, a: Args) Err!Value {
     return out;
 }
 
+/// The number of steps from `start` to before `stop`, for ints of any size.
+fn rangeLength(vm: *Vm, start: Value, stop: Value, step: Value) Err!Value {
+    const zero = Value.small(0).?;
+    const one = Value.small(1).?;
+    const down = num.isNegative(vm, step);
+    const low = if (down) stop else start;
+    const high = if (down) start else stop;
+    if (try ops.nativeCompare(vm, .lt, low, high) != .true) return zero;
+    const span = (try ops.nativeBinary(vm, .sub, high, low)).?;
+    const last = (try ops.nativeBinary(vm, .sub, span, one)).?;
+    const stride = if (down) (try ops.nativeBinary(vm, .sub, zero, step)).? else step;
+    assert(!num.isNegative(vm, stride));
+    const n = (try ops.nativeBinary(vm, .floordiv, last, stride)).?;
+    return (try ops.nativeBinary(vm, .add, n, one)).?;
+}
+
 /// `range_raw(start, stop, step, length)`: a range of integers of any size, which the
 /// prelude computes for bounds outside 64 bits.
 fn rangeRaw(vm: *Vm, a: Args) Err!Value {
     assert(a.count() == 4);
+    for (a.pos) |v| if (v.isRef() and vm.heap.kind(v.asRef()) != .bigint) {
+        return vm.typeError("range_raw() needs exact ints", .{});
+    };
+    if (a.at(2) == Value.small(0).?) {
+        return vm.raiseMsg(.ValueError, "range() arg 3 must not be zero");
+    }
+    const n = try rangeLength(vm, a.at(0), a.at(1), a.at(2));
+    if (try ops.nativeCompare(vm, .eq, n, a.at(3)) != .true) {
+        return vm.raiseMsg(.ValueError, "range_raw() length does not fit its bounds");
+    }
     const r = try vm.heap.allocValues(.range, vm.class(.range), 4, .none);
     @memcpy(vm.heap.values(r), a.pos[0..4]);
     assert(vm.heap.kind(r) == .range);
@@ -99,7 +126,8 @@ fn rangeRaw(vm: *Vm, a: Args) Err!Value {
 /// the cell holds them as they are.
 fn weakNew(vm: *Vm, a: Args) Err!Value {
     assert(a.count() == 1);
-    const cell = try vm.heap.allocValues(.weakcell, 0, 1, .none);
+    // A guest can hold the cell, so it has a class to show.
+    const cell = try vm.heap.allocValues(.weakcell, vm.class(.object), 1, .none);
     vm.heap.field(cell, 0).* = a.at(0);
     assert(vm.heap.kind(cell) == .weakcell);
     return .ref(cell);
@@ -140,7 +168,7 @@ fn filesOf(vm: *Vm) ?vm_mod.Files {
 fn pathArg(vm: *Vm, v: Value) Err![]const u8 {
     if (!text.isStr(vm, v)) return vm.typeError("path must be str", .{});
     const p = text.slice(vm, v);
-    assert(p.len == 0 or p[0] == '/');
+    if (p.len > 0 and p[0] != '/') return vm.raiseMsg(.ValueError, "path must be absolute");
     return p;
 }
 

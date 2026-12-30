@@ -1,0 +1,776 @@
+// Ports src/python/num.zig at 540b43a6.
+//
+// Numbers: integers of any size, floats and their conversions, all with CPython's results.
+// An integer is an immediate up to 44 bits or a cell of `u64` limbs, so arithmetic takes a
+// fast path on immediates and builds a cell only when the result needs one. Division floors,
+// true division and conversion to float round correctly, and float repr is the shortest
+// string that reads back as the same float.
+namespace python.num
+
+/// The largest count of decimal digits `int` and `str` convert, as CPython's default limit.
+pub const MAX_STR_DIGITS: u32 = 4300
+/// The longest integer in bits the machine builds, 2 MiB of limbs. A larger result raises
+/// MemoryError, as a JavaScript BigInt past its own bound throws a RangeError.
+pub const MAX_BITS: u64 = 1 << 24
+
+/// Charges fuel for limb work that runs inside one instruction: one unit per 8 products of
+/// 64-bit limbs in a multiplication or division, and one per 32 limbs a linear pass touches.
+/// A schoolbook product of two 125,000-limb numbers then costs about 2 billion units.
+@inline
+priv fn charge_limbs(mut vm: python.Vm, products: u64) fails { python.Error } {
+    assert products <= MAX_BITS * MAX_BITS
+    vm.charge(products / 8)?
+}
+
+@inline
+priv fn charge_linear(mut vm: python.Vm, limbs: u64) fails { python.Error } {
+    assert limbs <= std.u32.MAX.to_u64()
+    vm.charge(limbs / 32)?
+}
+
+/// An integer as a sign and a magnitude. The magnitude may point into the heap.
+@derive(Copy)
+pub struct Int {
+    neg: bool
+    mag: python.Limbs
+}
+
+@inline
+priv fn Int.is_zero(i: Int, vm: python.Vm) -> bool {
+    python.bigint.trimmed(vm, i.mag) == 0
+}
+
+@inline
+priv fn unbox(vm: python.Vm, v: python.Value) -> python.Value {
+    if python.object.is_kind(vm, v, .Boxed) { return vm.heap.get(v.as_ref(), 0) }
+    v
+}
+
+/// True for an `int`, a `bool`, or an instance of a subclass of `int`.
+pub fn is_int(vm: python.Vm, v: python.Value) -> bool {
+    let v = unbox(vm, v)
+    if v.is_small() || v.is_bool() { return true }
+    python.object.is_kind(vm, v, .Bigint)
+}
+
+@inline
+pub fn is_float(vm: python.Vm, v: python.Value) -> bool {
+    unbox(vm, v).is_float()
+}
+
+/// The float value of a `float` or a subclass instance.
+@inline
+pub fn float_of(vm: python.Vm, v: python.Value) -> f64 {
+    unbox(vm, v).as_float()
+}
+
+pub fn from_i64(mut vm: python.Vm, i: i64) -> python.Value fails { python.Error } {
+    if python.small(i) is .Some(v) { return v }
+    let off = vm.heap.new_big(vm.class(.Int), 1, i < 0)?
+    vm.heap.put_limb(vm.heap.limbs(off), 0, python.abs(i))
+    finish(mut vm, off)
+}
+
+pub fn from_u64(mut vm: python.Vm, m: u64) -> python.Value fails { python.Error } {
+    if m <= python.MAX_SMALL.to_u64() { return python.int(m.to_i64()) }
+    let off = vm.heap.new_big(vm.class(.Int), 1, false)?
+    vm.heap.put_limb(vm.heap.limbs(off), 0, m)
+    finish(mut vm, off)
+}
+
+/// `x * y`, which can pass 64 bits.
+pub fn product(mut vm: python.Vm, x: i64, y: i64) -> python.Value fails { python.Error } {
+    let p = python.abs(x).mul_wide(python.abs(y))
+    let negative = (x < 0) != (y < 0)
+    if p.hi == 0 && p.lo <= (1u64 << 63) - 1 {
+        let i = p.lo.to_i64()
+        return from_i64(mut vm, if negative { -i } else { i })?
+    }
+    let off = vm.heap.new_big(vm.class(.Int), 2, negative)?
+    let l = vm.heap.limbs(off)
+    vm.heap.put_limb(l, 0, p.lo)
+    vm.heap.put_limb(l, 1, p.hi)
+    finish(mut vm, off)
+}
+
+/// Trims an integer cell the caller filled, and returns an immediate when the value fits.
+pub fn finish(mut vm: python.Vm, off: u32) -> python.Value {
+    let limbs = vm.heap.limbs(off)
+    let n = python.bigint.trimmed(vm, limbs)
+    vm.heap.set_big_len(off, n)
+    if n > 1 { return python.ref(off) }
+    let m = if n == 0 { 0 } else { vm.heap.limb(limbs, 0) }
+    if m > python.MAX_SMALL.to_u64() { return python.ref(off) }
+    python.int(if vm.heap.negative(off) != 0 { -m.to_i64() } else { m.to_i64() })
+}
+
+priv fn new_mag(mut vm: python.Vm, count: u64, negative: bool) -> u32 fails { python.Error } {
+    if count > MAX_BITS / python.bigint.LIMB_BITS { fail vm.raise_msg(.MemoryError, b"") }
+    vm.heap.new_big(vm.class(.Int), std.num.max(count, 1).to_u32(), negative)?
+}
+
+/// A cell of `count` limbs that the caller fills completely before the next allocation.
+priv fn new_mag_uninit(mut vm: python.Vm, count: u64, negative: bool) -> u32 fails { python.Error } {
+    if count > MAX_BITS / python.bigint.LIMB_BITS { fail vm.raise_msg(.MemoryError, b"") }
+    let n: u32 = std.num.max(count, 1).to_u32()
+    let off = vm.heap.new_big_uninit(vm.class(.Int), n, negative)?
+    assert vm.heap.limbs(off).n == n
+    off
+}
+
+/// A copy of `mag` with sign `neg`.
+pub fn from_mag(mut vm: python.Vm, mag: python.Limbs, negative: bool) -> python.Value fails { python.Error } {
+    let n = python.bigint.trimmed(vm, mag)
+    let off = new_mag(mut vm, n.to_u64(), negative)?
+    vm.heap.copy_limbs(vm.heap.limbs(off).sub(0, n), mag.sub(0, n))
+    finish(mut vm, off)
+}
+
+// Arithmetic on views. Each builds its result in a fresh cell and returns it normalized.
+
+pub fn add(mut vm: python.Vm, a: Int, b: Int) -> python.Value fails { python.Error } {
+    charge_linear(mut vm, std.num.max(a.mag.n, b.mag.n).to_u64())?
+    if a.neg == b.neg {
+        let off = new_mag_uninit(mut vm, std.num.max(a.mag.n, b.mag.n).to_u64() + 1, a.neg)?
+        python.bigint.add(mut vm, vm.heap.limbs(off), a.mag, b.mag)
+        return finish(mut vm, off)
+    }
+    let order = python.bigint.cmp(vm, a.mag, b.mag)
+    if order == .Equal { return python.int(0) }
+    let larger: Int = if order == .Greater { a } else { b }
+    let smaller: Int = if order == .Greater { b } else { a }
+    let off = new_mag_uninit(mut vm, larger.mag.n.to_u64(), larger.neg)?
+    python.bigint.sub(mut vm, vm.heap.limbs(off), larger.mag, smaller.mag)
+    finish(mut vm, off)
+}
+
+@inline
+pub fn sub(mut vm: python.Vm, a: Int, b: Int) -> python.Value fails { python.Error } {
+    add(mut vm, a, Int { neg: !b.neg, mag: b.mag })?
+}
+
+pub fn mul(mut vm: python.Vm, a: Int, b: Int) -> python.Value fails { python.Error } {
+    let na = python.bigint.trimmed(vm, a.mag)
+    let nb = python.bigint.trimmed(vm, b.mag)
+    if na == 0 || nb == 0 { return python.int(0) }
+    if na.to_u64() + nb.to_u64() > MAX_BITS / python.bigint.LIMB_BITS {
+        fail vm.raise_msg(.MemoryError, b"")
+    }
+    charge_limbs(mut vm, na.to_u64() * nb.to_u64())?
+    let off = new_mag_uninit(mut vm, (na + nb).to_u64(), a.neg != b.neg)?
+    python.bigint.mul(mut vm, vm.heap.limbs(off), a.mag.sub(0, na), b.mag.sub(0, nb))
+    finish(mut vm, off)
+}
+
+@derive(Copy)
+pub struct DivMod {
+    q: python.Value
+    r: python.Value
+}
+
+/// The results of a floor division that the caller keeps. The others go to scratch limbs.
+@derive(Copy, Eq, Show, std.EnumTag)
+@repr(u8)
+pub enum Keep {
+    Q
+    R
+    Both
+}
+
+/// Floor division and modulo. The divisor must be nonzero.
+@inline
+pub fn divmod(mut vm: python.Vm, a: Int, b: Int) -> DivMod fails { python.Error } {
+    floor_divmod(mut vm, a, b, .Both)?
+}
+
+/// `a // b`. The divisor must be nonzero.
+@inline
+pub fn floor_div(mut vm: python.Vm, a: Int, b: Int) -> python.Value fails { python.Error } {
+    floor_divmod(mut vm, a, b, .Q)?.q
+}
+
+/// `a % b` with the sign of `b`. The divisor must be nonzero.
+@inline
+pub fn mod(mut vm: python.Vm, a: Int, b: Int) -> python.Value fails { python.Error } {
+    floor_divmod(mut vm, a, b, .R)?.r
+}
+
+priv fn floor_divmod(mut vm: python.Vm, a: Int, b: Int, keep: Keep) -> DivMod fails { python.Error } {
+    let na = python.bigint.trimmed(vm, a.mag)
+    let nb = python.bigint.trimmed(vm, b.mag)
+    assert nb > 0
+    let qn = if na >= nb { na - nb + 1 } else { 1 }
+    charge_limbs(mut vm, qn.to_u64() * nb.to_u64() + na.to_u64())?
+    let q = if keep != .R { new_mag_uninit(mut vm, (qn + 1).to_u64(), a.neg != b.neg)? } else { 0 }
+    let r = if keep != .Q { new_mag_uninit(mut vm, (nb + 1).to_u64(), b.neg)? } else { 0 }
+    // Scratch holds the results the caller drops, then algorithm D's working copies.
+    let s = scratch_limbs(mut vm, qn + nb + na + nb + 3)?
+    let ql = if q != 0 { vm.heap.limbs(q) } else { s.sub(0, qn + 1) }
+    let rl = if r != 0 { vm.heap.limbs(r) } else { s.sub(qn + 1, qn + 1 + (nb + 1)) }
+    let work = s.from(qn + nb + 2)
+    python.bigint.divmod(mut vm, ql.sub(0, qn), rl.sub(0, nb), a.mag.sub(0, na), b.mag.sub(0, nb), work)
+    vm.heap.put_limb(ql, qn, 0)
+    vm.heap.put_limb(rl, nb, 0)
+    if a.neg != b.neg && python.bigint.trimmed(vm, rl) != 0 {
+        // Round toward negative infinity: q + 1, and the remainder is |b| - r.
+        let _ = python.bigint.mul_add_small(mut vm, ql, 1, 1)
+        python.bigint.sub(mut vm, work.sub(0, nb), b.mag.sub(0, nb), rl.sub(0, nb))
+        vm.heap.copy_limbs(rl.sub(0, nb), work.sub(0, nb))
+    }
+    let zero = python.int(0)
+    DivMod { q: if q != 0 { finish(mut vm, q) } else { zero }, r: if r != 0 { finish(mut vm, r) } else { zero } }
+}
+
+@inline
+pub fn neg(mut vm: python.Vm, a: Int) -> python.Value fails { python.Error } {
+    from_mag(mut vm, a.mag, !a.neg)?
+}
+
+/// `a << n` for n >= 0.
+pub fn shl(mut vm: python.Vm, a: Int, n: u64) -> python.Value fails { python.Error } {
+    if a.is_zero(vm) { return python.int(0) }
+    if n > MAX_BITS || python.bigint.bit_len(vm, a.mag) + n > MAX_BITS { fail vm.raise_msg(.MemoryError, b"") }
+    charge_linear(mut vm, a.mag.n.to_u64() + n / python.bigint.LIMB_BITS)?
+    let off = new_mag_uninit(mut vm, a.mag.n.to_u64() + n / python.bigint.LIMB_BITS + 1, a.neg)?
+    python.bigint.shl(mut vm, vm.heap.limbs(off), a.mag, n)
+    finish(mut vm, off)
+}
+
+/// `a >> n` for n >= 0, rounding toward negative infinity.
+pub fn shr(mut vm: python.Vm, a: Int, n: u64) -> python.Value fails { python.Error } {
+    if n >= python.bigint.bit_len(vm, a.mag) { return python.int(if a.neg && !a.is_zero(vm) { -1 } else { 0 }) }
+    // The result drops `n / 64` whole limbs, so a huge integer shifted far stays small. A
+    // negative one rounds toward negative infinity, and that carry can need one more limb.
+    let kept = python.bigint.trimmed(vm, a.mag).to_u64() - n / 64
+    assert kept >= 1
+    let len = kept + python.bit(a.neg).to_u64()
+    // The scan for lost bits reads every limb, so the charge follows the input.
+    charge_linear(mut vm, a.mag.n.to_u64())?
+    let off = new_mag_uninit(mut vm, len, a.neg)?
+    let lost = python.bigint.shr(mut vm, vm.heap.limbs(off), a.mag, n)
+    if a.neg && lost {
+        let _ = python.bigint.mul_add_small(mut vm, vm.heap.limbs(off), 1, 1)
+    }
+    finish(mut vm, off)
+}
+
+@derive(Copy, Eq, Show, std.EnumTag)
+@repr(u8)
+pub enum BitOp {
+    And
+    Or
+    Xor
+}
+
+pub fn cmp(vm: python.Vm, a: Int, b: Int) -> Ordering {
+    let za = a.is_zero(vm)
+    let zb = b.is_zero(vm)
+    if za && zb { return .Equal }
+    let an = a.neg && !za
+    let bn = b.neg && !zb
+    if an != bn { return if an { .Less } else { .Greater } }
+    let o = python.bigint.cmp(vm, a.mag, b.mag)
+    if an { o.reverse() } else { o }
+}
+
+/// `a ** e` for e >= 0.
+pub fn pow(mut vm: python.Vm, base: python.Value, e: u64) -> python.Value fails { python.Error } {
+    let b = python.must(view_(mut vm, base))
+    let bits = python.bigint.bit_len(vm, b.mag)
+    if bits <= 1 {
+        if bits == 0 { return python.int(if e == 0 { 1 } else { 0 }) }
+        return python.int(if b.neg && e % 2 == 1 { -1 } else { 1 })
+    }
+    if e > MAX_BITS || (bits - 1) * e > MAX_BITS { fail vm.raise_msg(.MemoryError, b"") }
+    let result = python.int(1)
+    let sq = base
+    let k = e
+    while k > 0 {
+        if k & 1 == 1 {
+            result = mul(mut vm, python.must(view_(mut vm, result)), python.must(view_(mut vm, sq)))?
+        }
+        k >>= 1
+        if k > 0 {
+            sq = mul(mut vm, python.must(view_(mut vm, sq)), python.must(view_(mut vm, sq)))?
+        }
+    }
+    result
+}
+
+/// `mag << shift` in a fresh raw cell, or `mag` itself when nothing shifts.
+priv fn shifted(mut vm: python.Vm, mag: python.Limbs, shift: u64) -> python.Limbs fails { python.Error } {
+    if shift == 0 { return mag }
+    let out = raw_limbs(mut vm, mag.n.to_u64() + shift / 64 + 2)?
+    python.bigint.shl(mut vm, out, mag, shift)
+    out
+}
+
+/// `n` limbs in a fresh raw cell.
+@inline
+priv fn raw_limbs(mut vm: python.Vm, n: u64) -> python.Limbs fails { python.Error } {
+    let bytes = vm.heap.data(vm.heap.new_raw(.Raw, 0, (n * 8).to_u32())?)
+    python.Limbs { at: bytes.at, n: bytes.n / 8 }
+}
+
+/// The integer nearest to `a / b`, correctly rounded to a float, as CPython's true division.
+pub fn true_div(mut vm: python.Vm, a: Int, b: Int) -> f64 fails { python.Error } {
+    let na = python.bigint.bit_len(vm, a.mag)
+    let nb = python.bigint.bit_len(vm, b.mag)
+    assert nb > 0
+    // A zero dividend keeps the sign of the quotient, as 0 / -5 == -0.0 in CPython.
+    let sign: f64 = if a.neg != b.neg { -1.0 } else { 1.0 }
+    if na == 0 { return 0.0f64.copysign(sign) }
+    if na <= 53 && nb <= 53 { return sign * (python.bigint.to_float(vm, a.mag) / python.bigint.to_float(vm, b.mag)) }
+    // Scale so the quotient has 55 or 56 bits, divide, and keep a sticky bit.
+    let shift = 55 - (na.to_i64() - nb.to_i64())
+    let numer = shifted(mut vm, a.mag, std.num.max(shift, 0).to_u64())?
+    let denom = shifted(mut vm, b.mag, std.num.max(-shift, 0).to_u64())?
+    let nn = python.bigint.trimmed(vm, numer)
+    let dn = python.bigint.trimmed(vm, denom)
+    charge_limbs(mut vm, (nn - dn + 1).to_u64() * dn.to_u64() + nn.to_u64())?
+    let q = raw_limbs(mut vm, (nn + 2).to_u64())?
+    let r = raw_limbs(mut vm, (dn + 1).to_u64())?
+    let work = raw_limbs(mut vm, (nn + dn + 2).to_u64())?
+    python.bigint.divmod(mut vm, q.sub(0, nn - dn + 1), r.sub(0, dn), numer.sub(0, nn), denom.sub(0, dn), work)
+    let sticky = python.bigint.trimmed(vm, r) != 0
+    let x = scaled(vm.heap.limb(q, 0), -shift, sticky)
+    if x.is_infinite() { fail vm.raise_msg(.OverflowError, b"integer division result too large for a float") }
+    sign * x
+}
+
+/// `q * 2^exp` rounded half to even, where `sticky` tells that the exact value lies above `q`.
+/// Infinity when it is too large. `q` has two bits more than a float keeps.
+priv fn scaled(q: u64, exp: i64, sticky: bool) -> f64 {
+    let bits = (64 - q.leading_zeros()).to_i64()
+    // The exponent of the leading bit.
+    let lead = bits - 1 + exp
+    if lead > 1023 { return std.f64.INFINITY }
+    let keep = if lead >= -1022 { 53 } else { std.num.max(0, 53 - (-1022 - lead)) }
+    let drop = (bits - keep).to_u64()
+    assert drop >= 2
+    assert drop <= 56
+    let mant = q >> drop
+    let half = 1u64 << drop - 1
+    let rest = q & (1u64 << drop) - 1
+    if rest > half || rest == half && (sticky || mant & 1 == 1) { mant += 1 }
+    libm.ldexp(mant.to_f64(), (drop.to_i64() + exp).to_i32())
+}
+
+/// The integer as a float, correctly rounded. Raises OverflowError when it is too large.
+pub fn to_float(mut vm: python.Vm, v: python.Value) -> f64 fails { python.Error } {
+    if v.is_small() { return v.as_small().to_f64() }
+    let i = python.must(view_(mut vm, v))
+    let x = python.bigint.to_float(vm, i.mag)
+    if x.is_infinite() { fail vm.raise_msg(.OverflowError, b"int too large to convert to float") }
+    if i.neg { -x } else { x }
+}
+
+/// The integer part of a float, toward zero.
+pub fn from_float(mut vm: python.Vm, x: f64) -> python.Value fails { python.Error } {
+    if x.is_nan() { fail vm.raise_msg(.ValueError, b"cannot convert float NaN to integer") }
+    if x.is_infinite() { fail vm.raise_msg(.OverflowError, b"cannot convert float infinity to integer") }
+    let t = x.trunc()
+    if t.abs() < 9.2e18 { return from_i64(mut vm, t.to_i64())? }
+    let bits = t.to_bits()
+    let exp = (bits >> 52 & 0x7ff) - 1075
+    let mant = vm.limbs_room(1)
+    vm.heap.put_limb(mant, 0, bits & (1u64 << 52) - 1 | 1u64 << 52)
+    shl(mut vm, Int { neg: t < 0.0, mag: mant }, exp)?
+}
+
+/// Writes `n` in decimal at the end of `room` and returns where it starts.
+pub fn write_int(mut room: [u8; 24], n: i64) -> u64 {
+    let rest = n.unsigned_abs()
+    let at: u64 = 24
+    while rest >= 100 {
+        let pair = (rest % 100) * 2
+        rest /= 100
+        at -= 2
+        room[at] = PAIRS[pair]
+        room[at + 1] = PAIRS[pair + 1]
+    }
+    if rest >= 10 {
+        at -= 1
+        room[at] = '0' + (rest % 10).to_u8()
+        rest /= 10
+    }
+    at -= 1
+    room[at] = '0' + rest.to_u8()
+    if n < 0 {
+        at -= 1
+        room[at] = '-'
+    }
+    at
+}
+
+/// The two digits of each number below 100.
+const PAIRS: [u8; 200] = digit_pairs()
+
+priv fn digit_pairs() -> [u8; 200] {
+    let all: [u8; 200] = ['0'; 200]
+    for i: u64 in 0..100 {
+        all[i * 2] = '0' + (i / 10).to_u8()
+        all[i * 2 + 1] = '0' + (i % 10).to_u8()
+    }
+    all
+}
+
+/// `str(i)`.
+pub fn int_str(mut vm: python.Vm, v: python.Value) -> python.Value fails { python.Error } {
+    if v.is_small() {
+        let room: [u8; 24] = [0; 24]
+        let from = write_int(mut room, v.as_small())
+        let text = room[from..]
+        return python.text.new_str_chars(mut vm, text, text.len().to_u32())?
+    }
+    if v.is_bool() {
+        return python.text.new_str(mut vm, if v == python.TRUE { b"True"[..] } else { b"False"[..] })?
+    }
+    let b = python.text.Buf {}
+    if is_negative(vm, v) { b.byte('-') }
+    write_decimal(mut vm, mut b, v)?
+    b.to_str(mut vm)?
+}
+
+/// The value of a base-10 literal of at most 18 ASCII digits with an optional sign and ASCII
+/// whitespace around it, or none for any other text, which `parse_int` reads instead. No
+/// such value leaves the small ints, so it needs no cell.
+pub fn small_decimal(text: [u8]) -> Option<i64> {
+    let i: u64 = 0
+    let end = text.len()
+    while i < end && is_ascii_space(text[i]) { i += 1 }
+    while end > i && is_ascii_space(text[end - 1]) { end -= 1 }
+    if i == end || end - i > 19 { return .None }
+    let negative = text[i] == '-'
+    if negative || text[i] == '+' { i += 1 }
+    if i == end || end - i > 18 { return .None }
+    let n: i64 = 0
+    while i < end {
+        if !python.is_digit(text[i]) { return .None }
+        n = n * 10 + (text[i] - '0').to_i64()
+        i += 1
+    }
+    .Some(if negative { -n } else { n })
+}
+
+/// What `int` and `float` strip from a text.
+const WHITESPACE: Vec<u8> = b" \t\n\r\x0b\x0c"
+
+@inline
+priv fn is_ascii_space(c: u8) -> bool {
+    c == ' ' || c >= '\t' && c <= '\r'
+}
+
+/// The base that a prefix such as `0x` names, or 0.
+priv fn prefix_base(s: [u8]) -> u32 {
+    if s.len() < 2 || s[0] != '0' { return 0 }
+    match python.ascii_lower(s[1]) {
+        'x' => 16,
+        'o' => 8,
+        'b' => 2,
+        _ => 0,
+    }
+}
+
+/// The count of digits in `s`, or none unless each is a digit of `base` and each underscore stands
+/// between two digits.
+priv fn count_digits(s: [u8], base: u32) -> Option<u64> {
+    if s.len() == 0 || s[0] == '_' || s[s.len() - 1] == '_' { return .None }
+    let digits: u64 = 0
+    for i in 0..s.len() {
+        if s[i] == '_' {
+            if s[i - 1] == '_' { return .None }
+            continue
+        }
+        if python.char_to_digit(s[i], 36)?.to_u32() >= base { return .None }
+        digits += 1
+    }
+    .Some(digits)
+}
+
+/// Parses an integer literal as `int(text, base)` does. Returns none when it is malformed.
+pub fn parse_int(mut vm: python.Vm, text: [u8], wanted: u32) -> Option<python.Value> fails { python.Error } {
+    if wanted == 10 {
+        if small_decimal(text) is .Some(n) { if python.small(n) is .Some(v) { return .Some(v) } }
+    }
+    let s = python.trim(text, WHITESPACE)
+    let negative = s.len() > 0 && s[0] == '-'
+    if negative || s.len() > 0 && s[0] == '+' { s = s[1..] }
+    let base = wanted
+    let named = prefix_base(s)
+    if named != 0 && (base == 0 || base == named) {
+        base = named
+        s = s[2..]
+        if s.len() > 0 && s[0] == '_' { s = s[1..] }
+    }
+    if base == 0 {
+        base = 10
+        // A decimal literal has no leading zeros, except zero itself.
+        if s.len() > 1 && s[0] == '0' { for c in s { if c != '0' && c != '_' { return .None } } }
+    }
+    let .Some(digits) = count_digits(s, base) else { return .None }
+    if base == 10 && digits > MAX_STR_DIGITS.to_u64() {
+        fail vm.raise_fmt(.ValueError, python.cat([
+            b"Exceeds the limit (4300 digits) for integer string conversion: value has ", python.dec(digits),
+            b" digits; use sys.set_int_max_str_digits() to increase the limit",
+        ]))
+    }
+    // Accumulate into a cell sized for the digits: each digit adds at most 6 bits.
+    let off = new_mag(mut vm, digits * 6 / 64 + 2, negative)?
+    let l = vm.heap.limbs(off)
+    vm.heap.fill_limbs(l, 0)
+    let used: u64 = 1
+    // Gather digits into one limb while base^k fits, then fold the chunk in with one pass.
+    let chunk: u64 = 0
+    let scale: u64 = 1
+    let radix = base.to_u64()
+    for c in s {
+        if c == '_' { continue }
+        if scale > std.u64.MAX / radix {
+            used = fold_chunk(mut vm, l, used, scale, chunk)
+            chunk = 0
+            scale = 1
+        }
+        chunk = chunk * radix + python.must(python.char_to_digit(c, 36)).to_u64()
+        scale *= radix
+    }
+    let _ = fold_chunk(mut vm, l, used, scale, chunk)
+    .Some(finish(mut vm, off))
+}
+
+/// l = l * scale + chunk over the `used` low limbs. Returns the new count of used limbs.
+priv fn fold_chunk(mut vm: python.Vm, l: python.Limbs, used: u64, scale: u64, chunk: u64) -> u64 {
+    assert used < l.n.to_u64()
+    assert chunk < scale
+    let carry = python.bigint.mul_add_small(mut vm, l.sub(0, used.to_u32()), scale, chunk)
+    if carry == 0 { return used }
+    vm.heap.put_limb(l, used.to_u32(), carry)
+    used + 1
+}
+
+// Float arithmetic with Python's semantics.
+
+@inline
+pub fn float_mod(x: f64, y: f64) -> f64 {
+    let m = x % y
+    if m == 0.0 { return 0.0f64.copysign(y) }
+    if (y < 0.0) != (m < 0.0) { m + y } else { m }
+}
+
+pub fn float_floor_div(x: f64, y: f64) -> f64 {
+    let m = x % y
+    let quotient = (x - m) / y
+    if m != 0.0 && (y < 0.0) != (m < 0.0) { quotient -= 1.0 }
+    if quotient == 0.0 { return 0.0f64.copysign(x / y) }
+    let whole = quotient.floor()
+    if quotient - whole > 0.5 { whole + 1.0 } else { whole }
+}
+
+/// The integer as a view, or null when `v` is no integer. An immediate's magnitude lies in the
+/// spill area.
+pub fn view_(mut vm: python.Vm, v: python.Value) -> Option<Int> {
+    let v = unbox(vm, v)
+    if v.is_ref() {
+        let off = v.as_ref()
+        if vm.heap.kind(off) != .Bigint { return .None }
+        return .Some(Int { neg: vm.heap.negative(off) != 0, mag: vm.heap.limbs(off) })
+    }
+    let i: i64 = if v.is_small() {
+        v.as_small()
+    } else if v.is_bool() {
+        python.bit(v == python.TRUE).to_i64()
+    } else {
+        return .None
+    }
+    let mag = vm.limbs_room(1)
+    vm.heap.put_limb(mag, 0, python.abs(i))
+    .Some(Int { neg: i < 0, mag })
+}
+
+/// The integer as an `i64`, or null when it does not fit or is no integer.
+pub fn to_i64(vm: python.Vm, v: python.Value) -> Option<i64> {
+    let v = unbox(vm, v)
+    if v.is_small() { return .Some(v.as_small()) }
+    if v.is_bool() { return .Some(python.bit(v == python.TRUE).to_i64()) }
+    if !python.object.is_kind(vm, v, .Bigint) { return .None }
+    let mag = vm.heap.limbs(v.as_ref())
+    let n = python.bigint.trimmed(vm, mag)
+    if n > 1 { return .None }
+    let m: u64 = if n > 0 { vm.heap.limb(mag, 0) } else { 0 }
+    if vm.heap.negative(v.as_ref()) != 0 {
+        if m > 1u64 << 63 { return .None }
+        return .Some(m.wrapping_neg().to_i64())
+    }
+    if m >= 1u64 << 63 { return .None }
+    .Some(m.to_i64())
+}
+
+/// Limbs in the free space above the heap's top, or in a fresh raw cell when the space is too
+/// small. They stay valid until the next allocation, which may reuse their bytes.
+priv fn scratch_limbs(mut vm: python.Vm, count: u32) -> python.Limbs fails { python.Error } {
+    let bytes = count.to_u64() * 8
+    if bytes <= vm.heap.free().to_u64() {
+        assert vm.heap.top % 8 == 0
+        return python.Limbs { at: vm.heap.top, n: count }
+    }
+    if bytes > 0xFFFF_FFFF - 64 { fail vm.raise_msg(.MemoryError, b"") }
+    raw_limbs(mut vm, count.to_u64())?
+}
+
+pub fn invert(mut vm: python.Vm, a: Int) -> python.Value fails { python.Error } {
+    // ~a == -(a + 1)
+    let one = vm.limbs_room(1)
+    vm.heap.put_limb(one, 0, 1)
+    let sum = add(mut vm, a, Int { neg: false, mag: one })?
+    neg(mut vm, python.must(view_(mut vm, sum)))?
+}
+
+/// Limb `i` of the two's complement form of `a`, and the carry into the next limb.
+@inline
+priv fn twos(vm: python.Vm, a: Int, i: u32, carry: bool) -> (u64, bool) {
+    let limb: u64 = if i < a.mag.n { vm.heap.limb(a.mag, i) } else { 0 }
+    if !a.neg { return (limb, carry) }
+    (~limb).carrying_add(0, carry)
+}
+
+@inline
+priv fn bit_limb(op: BitOp, x: u64, y: u64) -> u64 {
+    match op {
+        .And => x & y,
+        .Or => x | y,
+        .Xor => x ^ y,
+    }
+}
+
+/// Bitwise operations on two's complement forms of any width.
+pub fn bitwise(mut vm: python.Vm, op: BitOp, a: Int, b: Int) -> python.Value fails { python.Error } {
+    let la = python.bigint.trimmed(vm, a.mag)
+    let lb = python.bigint.trimmed(vm, b.mag)
+    // A result known to be non-negative needs no sign limb, and `&` with a non-negative
+    // operand fits in that operand, so a mask of a huge integer stays small, as in CPython.
+    let nonneg = (!a.neg && !b.neg) || (op == .And && (!a.neg || !b.neg))
+    let n = if !nonneg {
+        std.num.max(la, lb) + 1
+    } else if op != .And {
+        std.num.max(la, lb)
+    } else if !a.neg && !b.neg {
+        std.num.min(la, lb)
+    } else if !a.neg { la } else { lb }
+    if n == 0 { return python.int(0) }
+    charge_linear(mut vm, n.to_u64())?
+    let off = new_mag_uninit(mut vm, n.to_u64(), false)?
+    let out = vm.heap.limbs(off)
+    let ca = true
+    let cb = true
+    // Compute the result in two's complement, then convert it back to sign and magnitude.
+    for i in 0..n {
+        let (x, more_a) = twos(vm, a, i, ca)
+        let (y, more_b) = twos(vm, b, i, cb)
+        ca = more_a
+        cb = more_b
+        vm.heap.put_limb(out, i, bit_limb(op, x, y))
+    }
+    let negative = !nonneg && vm.heap.limb(out, n - 1) >> 63 != 0
+    if negative {
+        let carry = true
+        for i in 0..n {
+            let (x, more) = (~vm.heap.limb(out, i)).carrying_add(0, carry)
+            vm.heap.put_limb(out, i, x)
+            carry = more
+        }
+    }
+    vm.heap.set_negative(off, python.bit(negative))
+    finish(mut vm, off)
+}
+
+/// The hash of a small int, which lies within the hash's modulus.
+@inline(always)
+pub fn hash_small(i: i64) -> i64 { if i == -1 { -2 } else { i } }
+
+/// CPython's hash of an integer: its value modulo 2^61 - 1, with the sign kept.
+pub fn hash_int(vm: python.Vm, v: python.Value) -> i64 {
+    let v = unbox(vm, v)
+    let p: u64 = (1u64 << 61) - 1
+    if v.is_bool() { return python.bit(v == python.TRUE).to_i64() }
+    if v.is_small() { return hash_small(v.as_small()) }
+    let mag = vm.heap.limbs(v.as_ref())
+    let h: u64 = 0
+    let k = python.bigint.trimmed(vm, mag)
+    while k > 0 {
+        k -= 1
+        // 2^64 is 8 modulo 2^61 - 1.
+        let x = vm.heap.limb(mag, k)
+        let t = h * 8
+        h = ((t & p) + (t >> 61) + (x & p) + (x >> 61)) % p
+    }
+    let r = if vm.heap.negative(v.as_ref()) != 0 { -h.to_i64() } else { h.to_i64() }
+    if r == -1 { -2 } else { r }
+}
+
+/// CPython's `_Py_HashDouble`, with NaN hashing to 0.
+pub fn hash_float(x: f64) -> i64 {
+    if x.is_infinite() { return if x > 0.0 { 314159 } else { -314159 } }
+    if x.is_nan() { return 0 }
+    let p: u64 = (1u64 << 61) - 1
+    let (m, e0) = libm.frexp(x)
+    let e = e0.to_i64()
+    let sign: i64 = 1
+    if m < 0.0 {
+        sign = -1
+        m = -m
+    }
+    let h: u64 = 0
+    while m != 0.0 {
+        h = ((h << 28) & p) | (h >> 33)
+        m *= 268435456.0
+        e -= 28
+        let y = m.to_u64()
+        m -= y.to_f64()
+        h += y
+        if h >= p { h -= p }
+    }
+    let ee = (if e >= 0 { e % 61 } else { 60 - (-1 - e) % 61 }).to_u64()
+    h = ((h << ee) & p) | (h >> (61 - ee))
+    let r = h.to_i64() * sign
+    if r == -1 { -2 } else { r }
+}
+
+const TOO_LONG: str = "Exceeds the limit (4300 digits) for integer string conversion; use sys.set_int_max_str_digits() to increase the limit"
+
+/// Decimal digits of an integer, without a sign, into `b`. Raises ValueError past the limit.
+pub fn write_decimal(mut vm: python.Vm, mut b: python.text.Buf, v: python.Value) fails { python.Error } {
+    if v.is_small() { return b.add(python.dec(python.abs(v.as_small()))) }
+    let i = python.must(view_(mut vm, v))
+    let n = python.bigint.trimmed(vm, i.mag)
+    if n <= 1 { return b.add(python.dec(vm.heap.limb(i.mag, 0))) }
+    // 2^64 < 10^19.27, so each limb adds at most 20 digits.
+    if n.to_u64() * 64 * 30103 / 100000 > (MAX_STR_DIGITS + 1).to_u64() {
+        if python.bigint.bit_len(vm, i.mag) * 30103 / 100000 > MAX_STR_DIGITS.to_u64() {
+            fail vm.raise_msg(.ValueError, TOO_LONG)
+        }
+    }
+    let work = vm.limbs_room(n)
+    vm.heap.copy_limbs(work, i.mag.sub(0, n))
+    let digits = python.bigint.to_decimal(mut vm, work)
+    if digits.len() > MAX_STR_DIGITS.to_u64() { fail vm.raise_msg(.ValueError, TOO_LONG) }
+    b.add(digits)
+}
+
+pub fn is_negative(vm: python.Vm, v: python.Value) -> bool {
+    let v = unbox(vm, v)
+    if v.is_small() { return v.as_small() < 0 }
+    if !python.object.is_kind(vm, v, .Bigint) { return false }
+    vm.heap.negative(v.as_ref()) != 0 && python.bigint.trimmed(vm, vm.heap.limbs(v.as_ref())) != 0
+}
+
+/// Digits in base 2, 8 or 16 without a prefix or sign.
+pub fn write_base(mut vm: python.Vm, mut b: python.text.Buf, v: python.Value, base: u8) {
+    let i = python.must(view_(mut vm, v))
+    let bits: u32 = match base {
+        2 => 1,
+        8 => 3,
+        16 => 4,
+        _ => python.unreachable(),
+    }
+    b.add(python.bigint.to_base2k(vm, i.mag, bits))
+}

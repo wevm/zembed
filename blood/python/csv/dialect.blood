@@ -82,7 +82,7 @@ pub fn split_simple(d: Dialect, limit: i64, line: [u8], mut fields: Vec<(u64, u6
         let stop = start + (std.bytes.find_byte_opt(body[start..], delimiter) ?? end - start)
         // Bytes bound code points, so only a field near the limit needs the count.
         let len = (stop - start).to_i64()
-        if len > limit && python.wtf8.count(body[start..stop]).to_i64() > limit { return false }
+        if len > limit && python.text.count_chars(body[start..stop]).to_i64() > limit { return false }
         fields.push((start, stop))
         if stop == end { break }
         start = stop + 1

@@ -1,0 +1,70 @@
+// Ports src/python/nat_bz2.zig at 540b43a6.
+//
+// The byte work behind `lib/_bz2.py`: the bzip2 format, which `python.bz2` reads block by block and
+// writes. These natives keep no state between calls. The decoder starts at a bit position and returns
+// the position after the last block that it finished, so a decompressor object keeps only the input of
+// an unfinished block. The encoder takes and returns the bits of a partial byte.
+namespace python.nat_bz2
+
+/// `bz2_decode(data, bit, level, crc)`: the blocks of a stream from bit `bit` of `data`, as
+/// (status, output, bit, crc). The status is 0 when more input is needed and 1 at the end of the
+/// stream, and the bit follows the last whole block or the stream's CRC.
+priv fn decode(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"bz2_decode", 4, 4)?
+    let data = python.nat_bin.bytes_arg(mut vm, a.at(vm, 0))?
+    let start = python.num.to_i64(vm, a.at(vm, 1)).unwrap_or(-1)
+    let level = python.num.to_i64(vm, a.at(vm, 2)).unwrap_or(0)
+    let crc = python.num.to_i64(vm, a.at(vm, 3)).unwrap_or(-1)
+    if start < 0 || level < 1 || level > 9 || crc < 0 || crc > 0xffff_ffff {
+        fail vm.raise_msg(.ValueError, b"bad decoder state")
+    }
+    vm.charge(data.n.to_u64() * 8 + 64)?
+    let out: Vec<u8> = []
+    let decoded = match try python.bz2.decode(vm.heap.view(data), start.to_u64(), level.to_u8(), crc.to_u32(), mut out) {
+        .Ok(d) => d,
+        .Err(_) => fail vm.raise_msg(.OSError, b"Invalid data stream"),
+    }
+    vm.charge(out.len())?
+    let bytes = python.seq.new_bytes(mut vm, out)?
+    let pos = python.num.from_u64(mut vm, decoded.pos)?
+    let sum = python.num.from_u64(mut vm, decoded.crc.to_u64())?
+    python.nat_bin.new_tuple(mut vm, [python.int(if decoded.done { 1 } else { 0 }), bytes, pos, sum])?
+}
+
+/// `bz2_encode(data, level, final, acc, n, crc)`: the bytes of the blocks of `data` that fill, or of
+/// all of it and the stream's end when `final`, as (output, consumed, acc, n, crc). The stream's
+/// header comes first when `n` is -1, and `acc`, `n` and `crc` carry the bits of a partial byte and
+/// the combined CRC to the next call.
+priv fn encode(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"bz2_encode", 6, 6)?
+    let data = python.nat_bin.bytes_arg(mut vm, a.at(vm, 0))?
+    let level = python.num.to_i64(vm, a.at(vm, 1)).unwrap_or(0)
+    let final = a.at(vm, 2) == python.TRUE
+    let acc = python.num.to_i64(vm, a.at(vm, 3)).unwrap_or(-1)
+    let n = python.num.to_i64(vm, a.at(vm, 4)).unwrap_or(-2)
+    let crc = python.num.to_i64(vm, a.at(vm, 5)).unwrap_or(-1)
+    let bad_bits = acc < 0 || acc > 0xff || n < -1 || n > 7
+    if level < 1 || level > 9 || bad_bits || crc < 0 || crc > 0xffff_ffff {
+        fail vm.raise_msg(.ValueError, b"bad encoder state")
+    }
+    // The run-length scan reads every byte, and each block's sort costs more per byte.
+    vm.charge(data.n.to_u64() * 2 + 64)?
+    let out: Vec<u8> = []
+    if n == -1 { python.bz2.write_header(mut out, level.to_u8()) }
+    let carry = python.bz2.Carry { acc: acc.to_u8(), count: std.num.max(n, 0).to_u8(), crc: crc.to_u32() }
+    let used = python.bz2.encode(mut out, vm.heap.view(data), level.to_u8(), final, mut carry)
+    vm.charge(carry.work * 32)?
+    let bytes = python.seq.new_bytes(mut vm, out)?
+    let taken = python.num.from_u64(mut vm, used)?
+    let sum = python.num.from_u64(mut vm, carry.crc.to_u64())?
+    python.nat_bin.new_tuple(mut vm, [bytes, taken, python.int(carry.acc.to_i64()), python.int(carry.count.to_i64()), sum])?
+}
+
+/// Runs the native at `id` among this file's entries.
+pub fn native(mut vm: python.Vm, id: u32, a: python.call.Args) -> python.Value fails { python.Error } {
+    match id {
+        0 => decode(mut vm, a)?,
+        1 => encode(mut vm, a)?,
+        _ => fail python.natives.missing(mut vm, id, a),
+    }
+}

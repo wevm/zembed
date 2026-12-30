@@ -1,0 +1,229 @@
+// Ports src/python/object.zig at 540b43a6.
+//
+// The object model: tuples, classes and functions. class.blood makes classes, instance.blood keeps
+// the attributes of instances, attr.blood finds attributes, and exception.blood holds exceptions.
+namespace python.object
+
+// Tuples.
+
+@inline
+pub fn tuple_len(vm: python.Vm, t: u32) -> u32 {
+    assert vm.heap.kind(t) == .Tuple
+    vm.heap.values(t).n - python.bit(vm.heap.flags(t) & python.HAS_DICT != 0)
+}
+
+@inline
+pub fn tuple_items(vm: python.Vm, t: u32) -> python.Vals {
+    vm.heap.values(t).sub(0, tuple_len(vm, t))
+}
+
+pub fn new_tuple(mut vm: python.Vm, items: python.Vals) -> python.Value fails { python.Error } {
+    if items.n == 0 && vm.roots.empty_tuple != 0 { return python.ref(vm.roots.empty_tuple) }
+    let t = vm.heap.alloc_values(.Tuple, vm.class(.Tuple), items.n, python.NONE)?
+    vm.heap.copy_vals(vm.heap.values(t), items)
+    python.ref(t)
+}
+
+pub fn new_slice(
+    mut vm: python.Vm, start: python.Value, stop: python.Value, step: python.Value,
+) -> python.Value fails { python.Error } {
+    let s = vm.heap.alloc_values(.Slice, vm.class(.Slice), 3, python.NONE)?
+    let v = vm.heap.values(s)
+    vm.heap.put(v, 0, start)
+    vm.heap.put(v, 1, stop)
+    vm.heap.put(v, 2, step)
+    python.ref(s)
+}
+
+@inline
+pub fn module_dict(vm: python.Vm, m: u32) -> u32 { vm.heap.get(m, 0).as_ref() }
+
+// Classes.
+
+@inline
+pub fn class_of(vm: python.Vm, v: python.Value) -> u32 {
+    if v.is_float() { return vm.class(.Float) }
+    match python.must(v.tag_of()) {
+        .Int => vm.class(.Int),
+        .Boolean => vm.class(.Bool),
+        .Special => if v == python.NONE {
+            vm.class(.NoneType)
+        } else if v == python.NOT_IMPLEMENTED {
+            vm.class(.NotImplementedType)
+        } else if v == python.ELLIPSIS {
+            vm.class(.Ellipsis)
+        } else {
+            vm.class(.Object)
+        },
+        .Ref => vm.heap.cls(v.as_ref()),
+    }
+}
+
+@inline
+pub fn class_name(vm: python.Vm, cls: u32) -> python.Span {
+    python.text.slice(vm, vm.heap.get(cls, python.K_NAME))
+}
+
+@inline
+pub fn type_name(vm: python.Vm, v: python.Value) -> python.Span { class_name(vm, class_of(vm, v)) }
+
+@inline
+pub fn layout(vm: python.Vm, cls: u32) -> i64 { vm.heap.get(cls, python.K_LAYOUT).as_small() }
+
+@inline
+pub fn layout_kind(vm: python.Vm, cls: u32) -> python.Kind {
+    python.kind_at(layout(vm, cls).to_u64().to_u8().to_u32())
+}
+
+@inline
+pub fn is_builtin_class(vm: python.Vm, cls: u32) -> bool {
+    layout(vm, cls) & python.BUILTIN_CLASS != 0
+}
+
+/// Whether assignment to the attributes of class `cls` fails: a builtin or frozen class.
+@inline
+pub fn is_immutable_class(vm: python.Vm, cls: u32) -> bool {
+    layout(vm, cls) & (python.BUILTIN_CLASS | python.IMMUTABLE_CLASS) != 0
+}
+
+@inline
+pub fn mro(vm: python.Vm, cls: u32) -> python.Vals {
+    tuple_items(vm, vm.heap.get(cls, python.K_MRO).as_ref())
+}
+
+pub fn is_subclass(vm: python.Vm, cls: u32, base: u32) -> bool {
+    if cls == base { return true }
+    let order = mro(vm, cls)
+    for i in 0..order.n { if vm.heap.at(order, i).as_ref() == base { return true } }
+    false
+}
+
+@inline
+pub fn is_instance(vm: python.Vm, v: python.Value, cls: u32) -> bool { is_subclass(vm, class_of(vm, v), cls) }
+
+@inline
+pub fn is_class(vm: python.Vm, v: python.Value) -> bool { is_kind(vm, v, .Class) }
+
+/// Find `key` in the class's method resolution order, without descriptors.
+pub fn lookup_class(mut vm: python.Vm, cls: u32, key: python.Value) -> Option<python.Value> fails { python.Error } {
+    let cached = is_kind(vm, key, .Str)
+        && vm.heap.flags(key.as_ref()) & python.INTERNED != 0
+    if !cached { return lookup_mro(mut vm, cls, key)? }
+    let name = key.as_ref()
+    // Two ways per set: a hit in either answers, and a miss moves the first way's entry to
+    // the second, so two lookups that share a set both stay.
+    let at = python.cache_slot(cls, name, python.ATTR_CACHE_LEN / 2) * 2
+    for i in at..at + 2 {
+        let way = vm.attr_cache[i]
+        if way.epoch == vm.attr_epoch && way.cls == cls && way.name == name {
+            return if way.value == python.EMPTY { .None } else { .Some(way.value) }
+        }
+    }
+    // A lookup can run `__eq__`, which may change a class dict, so the entry takes the epoch
+    // from before it and lapses at once after such a change.
+    let epoch = vm.attr_epoch
+    let found = lookup_mro(mut vm, cls, key)?
+    vm.attr_cache[at + 1] = vm.attr_cache[at]
+    vm.attr_cache[at] = python.AttrEntry { epoch, cls, name, value: found ?? python.EMPTY }
+    found
+}
+
+@inline
+priv fn lookup_mro(mut vm: python.Vm, cls: u32, key: python.Value) -> Option<python.Value> fails { python.Error } {
+    first_in(mut vm, mro(vm, cls), key)?
+}
+
+/// The attribute `key` of the first of `classes` whose dict holds it.
+pub fn first_in(
+    mut vm: python.Vm, classes: python.Vals, key: python.Value,
+) -> Option<python.Value> fails { python.Error } {
+    for i in 0..classes.n {
+        let dict = vm.heap.get(vm.heap.at(classes, i).as_ref(), python.K_DICT).as_ref()
+        if python.coll.dict_get(mut vm, dict, key)? is .Some(v) { return .Some(v) }
+    }
+    .None
+}
+
+/// Whether `v` is a cell of the kind `k`.
+@inline
+pub fn is_kind(vm: python.Vm, v: python.Value, k: python.Kind) -> bool {
+    v.is_ref() && vm.heap.kind(v.as_ref()) == k
+}
+
+// Functions.
+
+/// `make_function`: the code on top, then the closure, annotations, keyword defaults and
+/// defaults the flags name.
+pub fn make_function(mut vm: python.Vm, frame: u32, flags: u32) -> python.Value fails { python.Error } {
+    let operands = vm.top(flags.popcount() + 1)
+    let parts = [python.NONE; 4]
+    let next: u32 = 0
+    for i: u32 in 0..4 {
+        if flags >> i & 1 == 0 { continue }
+        parts[i] = vm.heap.at(operands, next)
+        next += 1
+    }
+    let code_value = vm.heap.at(operands, next)
+    let c = code_value.as_ref()
+    let f = vm.heap.alloc_values(.Function, vm.class(.Function), python.FN_COUNT, python.NONE)?
+    let globals = vm.heap.get(frame, python.F_GLOBALS)
+    let v = vm.heap.values(f)
+    vm.heap.put(v, python.FN_CODE, code_value)
+    vm.heap.put(v, python.FN_GLOBALS, globals)
+    vm.heap.put(v, python.FN_DEFAULTS, parts[0])
+    vm.heap.put(v, python.FN_KWDEFAULTS, parts[1])
+    vm.heap.put(v, python.FN_ANNOTATE, parts[2])
+    vm.heap.put(v, python.FN_CLOSURE, parts[3])
+    vm.heap.put(v, python.FN_NAME, vm.heap.get(c, python.C_NAME))
+    vm.heap.put(v, python.FN_QUALNAME, vm.heap.get(c, python.C_QUALNAME))
+    vm.heap.put(v, python.FN_MODULE, python.coll.dict_get(mut vm, globals.as_ref(), vm.name(.Name))? ?? python.NONE)
+    if vm.code_int(c, python.C_FLAGS) & python.code.FLAGS_HAS_DOCSTRING != 0 {
+        let consts = tuple_items(vm, vm.heap.get(c, python.C_CONSTS).as_ref())
+        if consts.n > 0 { vm.heap.put(v, python.FN_DOC, vm.heap.at(consts, 0)) }
+    }
+    python.ref(f)
+}
+
+/// A new instance of `cls` with an empty dict, as `object.__new__` creates it.
+pub fn new_instance(mut vm: python.Vm, cls: u32) -> python.Value fails { python.Error } {
+    if layout_kind(vm, cls) != .Instance {
+        fail vm.type_error(python.cat([
+            b"object.__new__(", vm.heap.view(class_name(vm, cls)), b") is not safe, use ",
+            vm.heap.view(class_name(vm, cls)), b".__new__()",
+        ]))
+    }
+    // Slot cells follow the dict cell, which stays empty for a class without instance dicts.
+    // A class with instance dicts reserves inline values after them, and the dict cell
+    // counts the attributes kept there.
+    let dict = layout(vm, cls) & python.INSTANCE_DICT != 0
+    let cap: u32 = if dict { inline_cap(mut vm, cls)? } else { 0 }
+    let o = vm.heap.alloc_values(.Instance, cls, inline_base(vm, cls) + cap, python.EMPTY)?
+    if dict { vm.heap.set(o, 0, python.int(0)) }
+    python.ref(o)
+}
+
+// Protocol tests for `match`.
+
+/// Whether `cls` derives from the abstract class that the prelude names `name`.
+priv fn derives_from(mut vm: python.Vm, cls: u32, name: [u8]) -> bool {
+    let .Ok(key) = try python.text.intern(mut vm, name) else { return false }
+    let prelude = vm.roots.prelude
+    let .Ok(.Some(abstract)) = try python.coll.dict_get(mut vm, prelude, key) else { return false }
+    is_class(vm, abstract) && is_subclass(vm, cls, abstract.as_ref())
+}
+
+@inline
+pub fn is_mapping(mut vm: python.Vm, v: python.Value) -> bool {
+    let cls = class_of(vm, v)
+    is_subclass(vm, cls, vm.class(.Dict)) || derives_from(mut vm, cls, b"_Mapping")
+}
+
+const TEXT_CLASSES: [python.Cls; 3] = [.Str, .Bytes, .Bytearray]
+const SEQUENCE_CLASSES: [python.Cls; 4] = [.List, .Tuple, .Range, .Memoryview]
+
+pub fn is_sequence(mut vm: python.Vm, v: python.Value) -> bool {
+    let cls = class_of(vm, v)
+    for c in TEXT_CLASSES { if is_subclass(vm, cls, vm.class(c)) { return false } }
+    for c in SEQUENCE_CLASSES { if is_subclass(vm, cls, vm.class(c)) { return true } }
+    derives_from(mut vm, cls, b"_Sequence")
+}

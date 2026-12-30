@@ -17,6 +17,10 @@ pub fn Shell.has_volume(sh: Shell) -> bool { !sh.k.volume.is_empty() }
 
 /// Runs one request on the volume. The reply's bytes are read with `reply_data`.
 pub fn Shell.apply(mut sh: Shell, r: files.Request) -> files.Reply needs { Host } fails { Error } {
+    if sh.probe {
+        sh.probed = true
+        fail .File(.Busy)
+    }
     if sh.k.volume.is_empty() { fail .File(.Denied) }
     let cwd: [u8] = match sh.env.phys { .Some(p) => p[..], .None => sh.env.cwd[..] }
     let access = files.Access { cwd, read: sh.k.read[..], write: sh.k.write[..], anchor: sh.k.anchor[..] }
