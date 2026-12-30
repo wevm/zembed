@@ -455,6 +455,10 @@ priv fn sort_values(
         let depth = 64 - (ks.n - 1).to_u64().leading_zeros()
         vm.charge(ks.n.to_u64() * depth / 16 + 1)?
     }
+    if kind == .Number {
+        sort_numbers(mut vm, items, ks, reverse)
+        return true
+    }
     let order = SortOrder { kind, reverse, first_str: kind == .Str }
     let entries: Vec<SortEntry> = []
     entries.reserve(ks.n.to_u64())
@@ -477,20 +481,72 @@ priv fn sort_values(
     true
 }
 
+/// The least count of numbers that a radix sort orders sooner than a merge sort.
+const RADIX_LEAST: u64 = 256
+
+/// `sort_values` for number keys, whose prefixes decide every comparison.
+priv fn sort_numbers(mut vm: python.Vm, items: python.Vals, ks: python.Vals, reverse: bool) {
+    // An inverted prefix sorts in descending order and keeps equal keys in place.
+    let flip = if reverse { std.u64.MAX } else { 0 }
+    let entries: Vec<NumberEntry> = Vec.with_capacity<NumberEntry>(ks.n.to_u64())
+    for i in 0..ks.n { entries.push(NumberEntry { pre: number_prefix(vm.heap.at(ks, i)) ^ flip, item: vm.heap.at(items, i) }) }
+    if entries.len() < RADIX_LEAST {
+        std.slice.sort_by(mut entries) { x, y => x.pre.cmp(y.pre) }
+    } else {
+        radix_sort(mut entries)
+    }
+    for i in 0..ks.n { vm.heap.put(items, i, entries[i].item) }
+}
+
+/// A number's prefix beside the item it places.
+@derive(Copy)
+struct NumberEntry { pre: u64, item: python.Value }
+
+/// Sorts by prefix, a byte at a time from the lowest, and skips each byte that all prefixes share.
+priv fn radix_sort(mut entries: Vec<NumberEntry>) {
+    let differ: u64 = 0
+    for e in entries { differ |= e.pre ^ entries[0].pre }
+    let from = move entries
+    let to = from.clone()
+    for shift: u64 in [0u64, 8, 16, 24, 32, 40, 48, 56] {
+        if differ >> shift & 0xFF == 0 { continue }
+        let ends: [u64; 256] = [0; 256]
+        for e in from { ends[e.pre >> shift & 0xFF] += 1 }
+        let start: u64 = 0
+        for i: u64 in 0..256 {
+            let count = ends[i]
+            ends[i] = start
+            start += count
+        }
+        for e in from {
+            let digit = e.pre >> shift & 0xFF
+            let at = ends[digit]
+            to[at] = e
+            ends[digit] = at + 1
+        }
+        std.mem.swap(mut from, mut to)
+    }
+    entries = from
+}
+
 /// An order-preserving 64-bit prefix of a scalar key item, or 0 for `EMPTY`. A str's prefix
 /// holds its first seven bytes, big-endian, above its length capped at 8, so two prefixes that
 /// tie below 8 belong to equal strs. A number's prefix holds the bits of its `f64` in the
 /// order of its value, and small ints convert exactly, so equal numbers alone share one.
 priv fn sort_prefix(vm: python.Vm, v: python.Value) -> u64 {
     if v == python.EMPTY { return 0 }
-    if v.is_ref() {
-        let t = vm.heap.text(v.as_ref())
-        let pre: u64 = 0
-        for i: u32 in 0..7 { pre = pre << 8 | if i < t.n { vm.heap.byte(t, i).to_u64() } else { 0 } }
-        return pre << 8 | std.num.min(t.n, 8).to_u64()
-    }
+    if !v.is_ref() { return number_prefix(v) }
+    let text = vm.heap.text(v.as_ref())
+    if text.n >= 8 { return std.bytes.load_u64_be(vm.heap.bytes, text.at.to_u64()) & ~0xFF | 8 }
+    let pre: u64 = 0
+    for i: u32 in 0..7 { pre = pre << 8 | if i < text.n { vm.heap.byte(text, i).to_u64() } else { 0 } }
+    pre << 8 | text.n.to_u64()
+}
+
+@inline(always)
+priv fn number_prefix(v: python.Value) -> u64 {
     let f = python.seq.scalar_num(v)
-    let bits = if f == 0.0 { 0.0f64.to_bits() } else { f.to_bits() }
+    let bits = if f == 0.0 { 0 } else { f.to_bits() }
     if bits >> 63 != 0 { bits ^ std.u64.MAX } else { bits | 1u64 << 63 }
 }
 

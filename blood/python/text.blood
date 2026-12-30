@@ -9,18 +9,14 @@ namespace python.text
 /// Offset 0 holds no cell, and a plain integer returns without a stack round trip, which an
 /// optional result costs in a hot caller.
 pub fn cell_of(vm: python.Vm, v: python.Value) -> u32 {
-    if !v.is_ref() {
-        return 0
-    }
+    if !v.is_ref() { return 0 }
     let off = v.as_ref()
     assert off != 0
     match vm.heap.kind(off) {
         .Str => off,
         .Boxed => {
             let inner = vm.heap.get(off, 0)
-            if inner.is_ref() && vm.heap.kind(inner.as_ref()) == .Str {
-                return inner.as_ref()
-            }
+            if inner.is_ref() && vm.heap.kind(inner.as_ref()) == .Str { return inner.as_ref() }
             return 0
         },
         _ => 0,
@@ -69,9 +65,7 @@ pub fn next_cp(bytes: [u8], mut i: u64) -> u32 {
 /// The byte offset of code point `index`.
 pub fn byte_offset(vm: python.Vm, v: python.Value, index: u32) -> u64 {
     let bytes = slice(vm, v)
-    if len(vm, v) == bytes.n {
-        return index.to_u64()
-    }
+    if len(vm, v) == bytes.n { return index.to_u64() }
     offset_in(vm.heap.view(bytes), index)
 }
 
@@ -86,35 +80,23 @@ pub fn offset_in(bytes: [u8], index: u32) -> u64 {
 }
 
 pub fn cp_len(b0: u8) -> u64 {
-    if b0 < 0x80 {
-        return 1
-    }
-    if b0 < 0xE0 {
-        return 2
-    }
-    if b0 < 0xF0 {
-        return 3
-    }
+    if b0 < 0x80 { return 1 }
+    if b0 < 0xE0 { return 2 }
+    if b0 < 0xF0 { return 3 }
     4
 }
 
 pub fn new_str(mut vm: python.Vm, bytes: [u8]) -> python.Value fails { python.Error } {
     // Offsets and lengths are 32 bits, so a longer text cannot become a string.
-    if bytes.len() > 4294967231 {
-        fail vm.raise_msg(.MemoryError, b"")
-    }
+    if bytes.len() > 4294967231 { fail vm.raise_msg(.MemoryError, b"") }
     new_str_chars(mut vm, bytes, count_chars(bytes))?
 }
 
 pub fn new_str_chars(mut vm: python.Vm, bytes: [u8], chars: u32) -> python.Value fails { python.Error } {
     if bytes.len() == 1 && bytes[0] < 0x80 {
-        if vm.roots.chars[bytes[0]] != 0 {
-            return python.ref(vm.roots.chars[bytes[0]])
-        }
+        if vm.roots.chars[bytes[0]] != 0 { return python.ref(vm.roots.chars[bytes[0]]) }
     }
-    if bytes.len() == 0 && vm.roots.empty_str != 0 {
-        return python.ref(vm.roots.empty_str)
-    }
+    if bytes.len() == 0 && vm.roots.empty_str != 0 { return python.ref(vm.roots.empty_str) }
     python.ref(vm.heap.new_str(vm.class(.Str), bytes, chars)?)
 }
 
@@ -124,9 +106,7 @@ pub fn new_str_from_heap(
     mut vm: python.Vm, owner: python.Value, start: u64, end: u64,
 ) -> python.Value fails { python.Error } {
     let n = end - start
-    if n == 0 {
-        return new_str(mut vm, b"")?
-    }
+    if n == 0 { return new_str(mut vm, b"")? }
     let src0 = slice(vm, owner)
     if n == 1 && vm.heap.byte(src0, start.to_u32()) < 0x80 {
         return new_str_at(mut vm, src0.sub(start.to_u32(), (start + 1).to_u32()))?
@@ -154,9 +134,7 @@ pub fn new_sub(mut vm: python.Vm, bytes: [u8], ascii: bool) -> python.Value fail
 pub fn new_blank(mut vm: python.Vm, n: u64, chars: u64) -> u32 fails { python.Error } {
     assert chars <= n
     assert n > 0
-    if n > 4294967231 {
-        fail vm.raise_msg(.MemoryError, b"")
-    }
+    if n > 4294967231 { fail vm.raise_msg(.MemoryError, b"") }
     let cell = vm.heap.alloc(.Str, vm.class(.Str), (40 + n).to_u32())?
     let s = cell
     vm.heap.set_str_len(s, n.to_u32())
@@ -169,9 +147,7 @@ pub fn new_blank(mut vm: python.Vm, n: u64, chars: u64) -> u32 fails { python.Er
 pub fn intern(mut vm: python.Vm, bytes: [u8]) -> python.Value fails { python.Error } {
     let table = vm.roots.interned
     let h = hash_bytes(bytes)
-    if intern_find(vm, table, bytes, h) is .Some(v) {
-        return v
-    }
+    if intern_find(vm, table, bytes, h) is .Some(v) { return v }
     let s = new_str(mut vm, bytes)?
     vm.heap.set_flags(s.as_ref(), vm.heap.flags(s.as_ref()) | python.INTERNED)
     python.coll.dict_set_hashed(mut vm, table, s, s, h)?
@@ -180,16 +156,10 @@ pub fn intern(mut vm: python.Vm, bytes: [u8]) -> python.Value fails { python.Err
 
 /// Intern an existing string value.
 pub fn intern_value(mut vm: python.Vm, v: python.Value) -> python.Value fails { python.Error } {
-    if !is_exact_str(vm, v) {
-        return v
-    }
-    if vm.heap.flags(v.as_ref()) & python.INTERNED != 0 {
-        return v
-    }
+    if !is_exact_str(vm, v) { return v }
+    if vm.heap.flags(v.as_ref()) & python.INTERNED != 0 { return v }
     let h = hash_str(mut vm, v.as_ref())
-    if python.coll.dict_get(mut vm, vm.roots.interned, v)? is .Some(found) {
-        return found
-    }
+    if python.coll.dict_get(mut vm, vm.roots.interned, v)? is .Some(found) { return found }
     vm.heap.set_flags(v.as_ref(), vm.heap.flags(v.as_ref()) | python.INTERNED)
     python.coll.dict_set_hashed(mut vm, vm.roots.interned, v, v, h)?
     v
@@ -209,12 +179,8 @@ pub fn join(mut vm: python.Vm, items: python.Vals) -> python.Value fails { pytho
         total += vm.heap.str_len(st).to_u64()
         chars += vm.heap.chars(st).to_u64()
     }
-    if items.n == 1 && is_exact_str(vm, vm.heap.at(items, 0)) {
-        return vm.heap.at(items, 0)
-    }
-    if total == 0 {
-        return new_str(mut vm, b"")?
-    }
+    if items.n == 1 && is_exact_str(vm, vm.heap.at(items, 0)) { return vm.heap.at(items, 0) }
+    if total == 0 { return new_str(mut vm, b"")? }
     let cell = new_blank(mut vm, total, chars)?
     let out = vm.heap.text(cell)
     let at: u64 = 0
@@ -239,12 +205,8 @@ pub const VIEW_MIN: u64 = 64
 pub fn concat(mut vm: python.Vm, a: python.Value, b: python.Value) -> python.Value fails { python.Error } {
     let a_bytes = slice(vm, a)
     let b_bytes = slice(vm, b)
-    if b_bytes.n == 0 && is_exact_str(vm, a) {
-        return a
-    }
-    if a_bytes.n == 0 && is_exact_str(vm, b) {
-        return b
-    }
+    if b_bytes.n == 0 && is_exact_str(vm, a) { return a }
+    if a_bytes.n == 0 && is_exact_str(vm, b) { return b }
     let total = a_bytes.n + b_bytes.n
     if total.to_u64() < VIEW_MIN || !is_exact_str(vm, a) {
         let args = vm.vals([a, b])
@@ -292,119 +254,97 @@ priv fn new_view(mut vm: python.Vm, buffer: u32, n: u32, chars: u32) -> python.V
 }
 
 // Hashing.
+
+/// SipHash-1-3 with a zero key, the hash that CPython uses with hash randomization off.
 @derive(Copy)
-pub struct SipHash {
-    v0: u64 = 0x736f6d6570736575
-    v1: u64 = 0x646f72616e646f6d
-    v2: u64 = 0x6c7967656e657261
-    v3: u64 = 0x7465646279746573
-    tail: u64 = 0
-    ntail: u32 = 0
-    total: u64 = 0
+priv struct SipHash { v0: u64, v1: u64, v2: u64, v3: u64 }
+
+priv fn SipHash.new() -> SipHash {
+    SipHash { v0: 0x736f6d6570736575, v1: 0x646f72616e646f6d, v2: 0x6c7967656e657261, v3: 0x7465646279746573 }
 }
 
+@inline(always)
+@overflow(wrap)
 priv fn SipHash.round(mut s: SipHash) {
-    s.v0 = s.v0.wrapping_add(s.v1)
-    s.v2 = s.v2.wrapping_add(s.v3)
+    s.v0 += s.v1
+    s.v2 += s.v3
     s.v1 = s.v1.rotate_left(13) ^ s.v0
     s.v3 = s.v3.rotate_left(16) ^ s.v2
     s.v0 = s.v0.rotate_left(32)
-    s.v2 = s.v2.wrapping_add(s.v1)
-    s.v0 = s.v0.wrapping_add(s.v3)
+    s.v2 += s.v1
+    s.v0 += s.v3
     s.v1 = s.v1.rotate_left(17) ^ s.v2
     s.v3 = s.v3.rotate_left(21) ^ s.v0
     s.v2 = s.v2.rotate_left(32)
 }
 
-priv fn SipHash.byte(mut s: SipHash, b: u8) {
-    s.tail |= b.to_u64() << s.ntail * 8
-    s.total += 1
-    if s.ntail == 7 {
-        s.v3 ^= s.tail
-        s.round()
-        s.v0 ^= s.tail
-        s.tail = 0
-        s.ntail = 0
-    } else {
-        s.ntail += 1
+@inline(always)
+priv fn SipHash.word(mut s: SipHash, x: u64) {
+    s.v3 ^= x
+    s.round()
+    s.v0 ^= x
+}
+
+/// CPython's hash of bytes, whose last word holds the length above the bytes that remain.
+pub fn hash_bytes(bytes: [u8]) -> i64 {
+    let n = bytes.len()
+    if n == 0 { return 0 }
+    let s = SipHash.new()
+    let at: u64 = 0
+    while n - at >= 8 {
+        s.word(std.bytes.load_u64_le(bytes, at))
+        at += 8
     }
-}
-
-priv fn SipHash.finish(mut s: SipHash) -> u64 {
-    let b = s.total << 56 | s.tail
-    s.v3 ^= b
+    let last = (n & 0xFF) << 56
+    let shift: u64 = 0
+    while at < n {
+        last |= bytes[at].to_u64() << shift
+        shift += 8
+        at += 1
+    }
+    s.word(last)
+    s.v2 ^= 0xFF
     s.round()
-    s.v0 ^= b
-    s.v2 ^= 0xff
     s.round()
     s.round()
-    s.round()
-    s.v0 ^ s.v1 ^ (s.v2 ^ s.v3)
-}
-
-priv fn fix_hash(x: u64) -> i64 {
-    let h: i64 = x.to_i64()
+    let h = (s.v0 ^ s.v1 ^ s.v2 ^ s.v3).to_i64()
+    // CPython keeps -1 for an error.
     if h == -1 { -2 } else { h }
 }
 
-/// CPython's hash of bytes with hash randomization off: SipHash-1-3 with a zero key.
-pub fn hash_bytes(bytes: [u8]) -> i64 {
-    if bytes.len() == 0 {
-        return 0
-    }
-    let s = SipHash {}
-    for b in bytes {
-        s.byte(b)
-    }
-    fix_hash(s.finish())
-}
-
-/// CPython's hash of a string: SipHash-1-3 over its PEP 393 form of 1, 2 or 4 bytes per
+/// CPython's hash of a string that is not ASCII, over its PEP 393 form of 1, 2 or 4 bytes for each
 /// code point.
 pub fn hash_text(bytes: [u8]) -> i64 {
-    if bytes.len() == 0 {
-        return 0
-    }
     let max: u32 = 0
     let i: u64 = 0
-    while i < bytes.len() {
-        max = std.num.max(max, next_cp(bytes, mut i))
-    }
-    if max < 0x100 {
-        let s = SipHash {}
-        i = 0
-        while i < bytes.len() {
-            let item = next_cp(bytes, mut i).to_u8()
-            s.byte(item)
-        }
-        return fix_hash(s.finish())
-    }
-    let s = SipHash {}
+    while i < bytes.len() { max = std.num.max(max, next_cp(bytes, mut i)) }
+    let units: Vec<u8> = Vec.with_capacity<u8>(bytes.len() * 2)
     i = 0
     while i < bytes.len() {
         let cp = next_cp(bytes, mut i)
-        s.byte(cp.to_u8())
-        s.byte((cp >> 8).to_u8())
+        units.push(cp.to_u8())
+        if max >= 0x100 { units.push((cp >> 8).to_u8()) }
         if max >= 0x10000 {
-            s.byte((cp >> 16).to_u8())
-            s.byte(0)
+            units.push((cp >> 16).to_u8())
+            units.push(0)
         }
     }
-    fix_hash(s.finish())
+    hash_bytes(units)
 }
 
-/// The cached hash of a string cell.
+/// The hash of the string cell at `off`, which keeps it after the first use.
+@inline(always)
 pub fn hash_str(mut vm: python.Vm, off: u32) -> i64 {
-    let s = off
-    if vm.heap.flags(off) & python.HASHED != 0 {
-        return vm.heap.hash(s)
-    }
-    let h = if vm.heap.str_len(s) == vm.heap.chars(s) {
-        hash_bytes(vm.heap.view(vm.heap.text(off)))
-    } else {
-        hash_text(vm.heap.view(vm.heap.text(off)))
-    }
-    vm.heap.set_hash(s, h)
+    if vm.heap.flags(off) & python.HASHED != 0 { return vm.heap.hash(off) }
+    first_hash(mut vm, off)
+}
+
+@inline(never)
+priv fn first_hash(mut vm: python.Vm, off: u32) -> i64 {
+    let text = vm.heap.view(vm.heap.text(off))
+    let is_ascii = text.len() == vm.heap.chars(off).to_u64()
+    let h = if is_ascii { hash_bytes(text) } else { hash_text(text) }
+    vm.heap.set_hash(off, h)
     vm.heap.set_flags(off, vm.heap.flags(off) | python.HASHED)
     h
 }
@@ -415,51 +355,21 @@ pub fn hash_str(mut vm: python.Vm, off: u32) -> i64 {
 /// table covers the controls, separators, format characters, surrogates and private use
 /// areas, which are the classes the corpus meets.
 pub fn is_printable(c: u32) -> bool {
-    if c < 0x20 || c == 0x7f {
-        return false
-    }
-    if c < 0x7f {
-        return true
-    }
-    if c >= 0x80 && c <= 0xa0 {
-        return false
-    }
-    if c == 0xad {
-        return false
-    }
-    if c >= 0xd800 && c <= 0xdfff {
-        return false
-    }
-    if c >= 0xe000 && c <= 0xf8ff {
-        return false
-    }
-    if c >= 0x2000 && c <= 0x200f {
-        return false
-    }
-    if c >= 0x2028 && c <= 0x202f {
-        return false
-    }
-    if c >= 0x205f && c <= 0x206f {
-        return false
-    }
-    if c == 0x3000 || c == 0xfeff || c == 0x1680 || c == 0x180e {
-        return false
-    }
-    if c >= 0xfff0 && c <= 0xfffb {
-        return false
-    }
-    if c == 0xfffe || c == 0xffff {
-        return false
-    }
-    if c >= 0xf0000 {
-        return false
-    }
-    if c >= 0xe0000 && c <= 0xe0fff {
-        return false
-    }
-    if c == 0x0378 || c == 0x0379 || c == 0x0380 {
-        return false
-    }
+    if c < 0x20 || c == 0x7f { return false }
+    if c < 0x7f { return true }
+    if c >= 0x80 && c <= 0xa0 { return false }
+    if c == 0xad { return false }
+    if c >= 0xd800 && c <= 0xdfff { return false }
+    if c >= 0xe000 && c <= 0xf8ff { return false }
+    if c >= 0x2000 && c <= 0x200f { return false }
+    if c >= 0x2028 && c <= 0x202f { return false }
+    if c >= 0x205f && c <= 0x206f { return false }
+    if c == 0x3000 || c == 0xfeff || c == 0x1680 || c == 0x180e { return false }
+    if c >= 0xfff0 && c <= 0xfffb { return false }
+    if c == 0xfffe || c == 0xffff { return false }
+    if c >= 0xf0000 { return false }
+    if c >= 0xe0000 && c <= 0xe0fff { return false }
+    if c == 0x0378 || c == 0x0379 || c == 0x0380 { return false }
     true
 }
 
@@ -629,9 +539,7 @@ pub fn parse_spec(mut vm: python.Vm, spec: [u8]) -> Spec fails { python.Error } 
             s.frac_grouping = spec[i]
             i += 1
         }
-        if !have_p && s.frac_grouping == 0 {
-            fail vm.raise_msg(.ValueError, b"Format specifier missing precision")
-        }
+        if !have_p && s.frac_grouping == 0 { fail vm.raise_msg(.ValueError, b"Format specifier missing precision") }
         if have_p {
             s.precision = .Some(p)
         }
@@ -639,15 +547,11 @@ pub fn parse_spec(mut vm: python.Vm, spec: [u8]) -> Spec fails { python.Error } 
     if i < spec.len() {
         let j = i
         let _ = next_cp(spec, mut j)
-        if j != spec.len() {
-            fail vm.raise_msg(.ValueError, b"Invalid format specifier")
-        }
+        if j != spec.len() { fail vm.raise_msg(.ValueError, b"Invalid format specifier") }
         s.kind = spec[i]
     }
     if s.width is .Some(wv) {
-        if wv > 100_000_000 {
-            fail vm.raise_msg(.ValueError, b"Too many decimal digits in format string")
-        }
+        if wv > 100_000_000 { fail vm.raise_msg(.ValueError, b"Too many decimal digits in format string") }
     }
     s
 }
@@ -659,9 +563,7 @@ pub fn pad(mut b: Buf, spec: Spec, body: [u8], default: u8) fails { python.Error
         .Some(v) => v,
         .None => 0,
     }
-    if n.to_u64() >= width {
-        return b.add(body)
-    }
+    if n.to_u64() >= width { return b.add(body) }
     let extra = width - n.to_u64()
     let a = if spec.alignment != 0 { spec.alignment } else { default }
     match a {
@@ -683,26 +585,20 @@ pub fn pad(mut b: Buf, spec: Spec, body: [u8], default: u8) fails { python.Error
 
 /// `format(s, spec)` for a string.
 pub fn format_str(mut vm: python.Vm, s: [u8], spec_text: [u8]) -> python.Value fails { python.Error } {
-    if spec_text.len() == 0 {
-        return new_str(mut vm, s)?
-    }
+    if spec_text.len() == 0 { return new_str(mut vm, s)? }
     let spec = parse_spec(mut vm, spec_text)?
     if spec.kind != 0 && spec.kind != 's' {
         let message = python.cat([b"Unknown format code '", [spec.kind], b"' for object of type 'str'"])
         fail vm.raise_fmt(.ValueError, message)
     }
-    if spec.sign != 0 {
-        fail vm.raise_msg(.ValueError, b"Sign not allowed in string format specifier")
-    }
+    if spec.sign != 0 { fail vm.raise_msg(.ValueError, b"Sign not allowed in string format specifier") }
     if spec.alternate {
         fail vm.raise_msg(.ValueError, b"Alternate form (#) not allowed in string format specifier")
     }
     if spec.alignment == '=' {
         fail vm.raise_msg(.ValueError, b"'=' alignment not allowed in string format specifier")
     }
-    if spec.grouping != 0 {
-        fail vm.raise_msg(.ValueError, b"Cannot specify ',' with 's'.")
-    }
+    if spec.grouping != 0 { fail vm.raise_msg(.ValueError, b"Cannot specify ',' with 's'.") }
     let body = s
     if spec.precision is .Some(p) {
         body = s[..offset_in(s, std.num.min(p, 0xffffffff).to_u32())]
@@ -722,13 +618,9 @@ pub fn format_str(mut vm: python.Vm, s: [u8], spec_text: [u8]) -> python.Value f
 pub fn format_value(
     mut vm: python.Vm, value: python.Value, conv: u8, spec: python.Value,
 ) -> python.Outcome fails { python.Error } {
-    if conv == 0 && spec == python.NONE && is_exact_str(vm, value) {
-        return .Value(value)
-    }
+    if conv == 0 && spec == python.NONE && is_exact_str(vm, value) { return .Value(value) }
     if conv == 0 && (spec == python.NONE || slice(vm, spec).n == 0) {
-        if python.ops.native_str(mut vm, value)? is .Some(s) {
-            return .Value(s)
-        }
+        if python.ops.native_str(mut vm, value)? is .Some(s) { return .Value(s) }
     }
     if conv == 0 && spec != python.NONE {
         let sp = slice(vm, spec)
@@ -739,9 +631,7 @@ pub fn format_value(
         }
         if value.is_small() || value.is_float() || value.is_ref() && vm.heap.kind(value.as_ref()) == .Bigint {
             let bytes_3 = vm.heap.view(sp).to_vec()
-            if python.num.format(mut vm, value, bytes_3)? is .Some(s) {
-                return .Value(s)
-            }
+            if python.num.format(mut vm, value, bytes_3)? is .Some(s) { return .Value(s) }
         }
     }
     let args = vm.vals([value, python.int(conv.to_i64()), spec])
@@ -768,188 +658,90 @@ pub fn is_space(c: u32) -> bool {
 }
 
 pub fn is_digit_cp(c: u32) -> bool {
-    if c >= '0' && c <= '9' {
-        return true
-    }
+    if c >= '0' && c <= '9' { return true }
     // Other decimal digit blocks: Arabic-Indic, Devanagari, fullwidth and others.
     let starts: [u32; 19] = [
         0x660, 0x6f0, 0x7c0, 0x966, 0x9e6, 0xa66, 0xae6, 0xb66, 0xbe6, 0xc66, 0xce6, 0xd66, 0xe50, 0xed0, 0xf20, 0x1040,
         0x17e0, 0x1810, 0xff10,
     ]
-    for s in starts {
-        if c >= s && c < s + 10 {
-            return true
-        }
-    }
+    for s in starts { if c >= s && c < s + 10 { return true } }
     false
 }
 
 pub fn digit_value(c: u32) -> Option<u8> {
-    if c >= '0' && c <= '9' {
-        return .Some((c - '0').to_u8())
-    }
+    if c >= '0' && c <= '9' { return .Some((c - '0').to_u8()) }
     let starts: [u32; 19] = [
         0x660, 0x6f0, 0x7c0, 0x966, 0x9e6, 0xa66, 0xae6, 0xb66, 0xbe6, 0xc66, 0xce6, 0xd66, 0xe50, 0xed0, 0xf20, 0x1040,
         0x17e0, 0x1810, 0xff10,
     ]
-    for s in starts {
-        if c >= s && c < s + 10 {
-            return .Some((c - s).to_u8())
-        }
-    }
+    for s in starts { if c >= s && c < s + 10 { return .Some((c - s).to_u8()) } }
     .None
 }
 
 pub fn is_alpha_cp(c: u32) -> bool {
-    if c < 0x80 {
-        return python.is_alphabetic(c.to_u8())
-    }
-    if c == 0xaa || c == 0xb5 || c == 0xba {
-        return true
-    }
-    if c >= 0xc0 && c <= 0x24f && c != 0xd7 && c != 0xf7 {
-        return true
-    }
+    if c < 0x80 { return python.is_alphabetic(c.to_u8()) }
+    if c == 0xaa || c == 0xb5 || c == 0xba { return true }
+    if c >= 0xc0 && c <= 0x24f && c != 0xd7 && c != 0xf7 { return true }
     if c >= 0x370 && c <= 0x3ff && c != 0x37e && c != 0x387 && c != 0x375 {
         return c != 0x378 && c != 0x379 && !(c >= 0x380 && c <= 0x385) && c != 0x38b && c != 0x38d && c != 0x3a2
     }
-    if c >= 0x400 && c <= 0x481 {
-        return true
-    }
-    if c >= 0x48a && c <= 0x52f {
-        return true
-    }
-    if c >= 0x5d0 && c <= 0x5ea {
-        return true
-    }
-    if c >= 0x620 && c <= 0x64a {
-        return true
-    }
-    if c >= 0x904 && c <= 0x939 {
-        return true
-    }
-    if c >= 0x3041 && c <= 0x3096 {
-        return true
-    }
-    if c >= 0x30a1 && c <= 0x30fa {
-        return true
-    }
-    if c >= 0x4e00 && c <= 0x9fff {
-        return true
-    }
-    if c >= 0xac00 && c <= 0xd7a3 {
-        return true
-    }
-    if c >= 0x1e00 && c <= 0x1fff {
-        return true
-    }
-    if c >= 0xff21 && c <= 0xff3a {
-        return true
-    }
-    if c >= 0xff41 && c <= 0xff5a {
-        return true
-    }
+    if c >= 0x400 && c <= 0x481 { return true }
+    if c >= 0x48a && c <= 0x52f { return true }
+    if c >= 0x5d0 && c <= 0x5ea { return true }
+    if c >= 0x620 && c <= 0x64a { return true }
+    if c >= 0x904 && c <= 0x939 { return true }
+    if c >= 0x3041 && c <= 0x3096 { return true }
+    if c >= 0x30a1 && c <= 0x30fa { return true }
+    if c >= 0x4e00 && c <= 0x9fff { return true }
+    if c >= 0xac00 && c <= 0xd7a3 { return true }
+    if c >= 0x1e00 && c <= 0x1fff { return true }
+    if c >= 0xff21 && c <= 0xff3a { return true }
+    if c >= 0xff41 && c <= 0xff5a { return true }
     false
 }
 
 /// The lowercase of a code point. Covers ASCII, Latin-1, Latin Extended-A, Greek and Cyrillic.
 pub fn lower_cp(c: u32) -> u32 {
-    if c >= 'A' && c <= 'Z' {
-        return c + 32
-    }
-    if c < 0x80 {
-        return c
-    }
+    if c >= 'A' && c <= 'Z' { return c + 32 }
+    if c < 0x80 { return c }
     // No code point between Cyrillic and the fullwidth letters maps.
-    if c > 0x42f && c < 0xff21 {
-        return c
-    }
-    if c >= 0xc0 && c <= 0xde && c != 0xd7 {
-        return c + 32
-    }
+    if c > 0x42f && c < 0xff21 { return c }
+    if c >= 0xc0 && c <= 0xde && c != 0xd7 { return c + 32 }
     if c >= 0x100 && c <= 0x17f {
-        if c == 0x130 {
-            return 'i'
-        }
-        if c >= 0x139 && c <= 0x148 || c >= 0x179 && c <= 0x17e {
-            return if c % 2 == 1 { c + 1 } else { c }
-        }
-        if c == 0x178 {
-            return 0xff
-        }
+        if c == 0x130 { return 'i' }
+        if c >= 0x139 && c <= 0x148 || c >= 0x179 && c <= 0x17e { return if c % 2 == 1 { c + 1 } else { c } }
+        if c == 0x178 { return 0xff }
         return if c % 2 == 0 && c != 0x138 { c + 1 } else { c }
     }
-    if c >= 0x391 && c <= 0x3ab && c != 0x3a2 {
-        return c + 32
-    }
-    if c == 0x386 {
-        return 0x3ac
-    }
-    if c >= 0x388 && c <= 0x38a {
-        return c + 37
-    }
-    if c >= 0x410 && c <= 0x42f {
-        return c + 32
-    }
-    if c >= 0x400 && c <= 0x40f {
-        return c + 80
-    }
-    if c >= 0xff21 && c <= 0xff3a {
-        return c + 32
-    }
+    if c >= 0x391 && c <= 0x3ab && c != 0x3a2 { return c + 32 }
+    if c == 0x386 { return 0x3ac }
+    if c >= 0x388 && c <= 0x38a { return c + 37 }
+    if c >= 0x410 && c <= 0x42f { return c + 32 }
+    if c >= 0x400 && c <= 0x40f { return c + 80 }
+    if c >= 0xff21 && c <= 0xff3a { return c + 32 }
     c
 }
 
 pub fn upper_cp(c: u32) -> u32 {
-    if c >= 'a' && c <= 'z' {
-        return c - 32
-    }
-    if c < 0x80 {
-        return c
-    }
+    if c >= 'a' && c <= 'z' { return c - 32 }
+    if c < 0x80 { return c }
     // No code point between Cyrillic and the fullwidth letters maps.
-    if c > 0x45f && c < 0xff41 {
-        return c
-    }
-    if c == 0xb5 {
-        return 0x39c
-    }
-    if c >= 0xe0 && c <= 0xfe && c != 0xf7 {
-        return c - 32
-    }
-    if c == 0xff {
-        return 0x178
-    }
+    if c > 0x45f && c < 0xff41 { return c }
+    if c == 0xb5 { return 0x39c }
+    if c >= 0xe0 && c <= 0xfe && c != 0xf7 { return c - 32 }
+    if c == 0xff { return 0x178 }
     if c >= 0x100 && c <= 0x17f {
-        if c == 0x131 {
-            return 'I'
-        }
-        if c >= 0x139 && c <= 0x148 || c >= 0x179 && c <= 0x17e {
-            return if c % 2 == 0 { c - 1 } else { c }
-        }
+        if c == 0x131 { return 'I' }
+        if c >= 0x139 && c <= 0x148 || c >= 0x179 && c <= 0x17e { return if c % 2 == 0 { c - 1 } else { c } }
         return if c % 2 == 1 && c != 0x149 && c != 0x138 { c - 1 } else { c }
     }
-    if c >= 0x3b1 && c <= 0x3cb && c != 0x3c2 {
-        return c - 32
-    }
-    if c == 0x3c2 {
-        return 0x3a3
-    }
-    if c == 0x3ac {
-        return 0x386
-    }
-    if c >= 0x3ad && c <= 0x3af {
-        return c - 37
-    }
-    if c >= 0x430 && c <= 0x44f {
-        return c - 32
-    }
-    if c >= 0x450 && c <= 0x45f {
-        return c - 80
-    }
-    if c >= 0xff41 && c <= 0xff5a {
-        return c - 32
-    }
+    if c >= 0x3b1 && c <= 0x3cb && c != 0x3c2 { return c - 32 }
+    if c == 0x3c2 { return 0x3a3 }
+    if c == 0x3ac { return 0x386 }
+    if c >= 0x3ad && c <= 0x3af { return c - 37 }
+    if c >= 0x430 && c <= 0x44f { return c - 32 }
+    if c >= 0x450 && c <= 0x45f { return c - 80 }
+    if c >= 0xff41 && c <= 0xff5a { return c - 32 }
     c
 }
 
@@ -960,7 +752,6 @@ pub fn is_upper_cp(c: u32) -> bool {
 pub fn is_lower_cp(c: u32) -> bool {
     upper_cp(c) != c || c == 0xdf || c == 0x138 || c == 0x149
 }
-
 
 /// The UTF-8 bytes of a string. They move at the next collection.
 pub fn slice(vm: python.Vm, v: python.Value) -> python.Span {
