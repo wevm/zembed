@@ -75,7 +75,7 @@ priv fn is_format(desc: [u8], size: u64) -> bool {
         let code = code_at(desc, i)
         let .Some(def) = def_of(code.c) else { return false }
         let fits = if is_text(code.c) { code.repeat == 1 } else { code.size == (if desc[0] == NATIVE { def.size } else { def.standard }) }
-        if !fits || code.offset > size || code.size > size { return false }
+        if !fits || code.offset > size { return false }
         if code.size > 0 && code.repeat > (size - code.offset) / code.size { return false }
         // A place between two items of size 0 reads no bytes, so only sized items count values.
         if code.size == 0 && !is_text(code.c) { return false }
@@ -108,7 +108,7 @@ priv fn Defect.message(d: Defect) -> str {
 
 /// The next item of `format`, or `.None` at its end. The item's offset is the size so far after
 /// alignment, and `w.size` moves past the item.
-priv fn Walk.next(mut w: Walk, format: [u8]) -> Option<Code> fails { Defect } {
+fn Walk.next(mut w: Walk, format: [u8]) -> Option<Code> fails { Defect } {
     while w.at < format.len() && is_space(format[w.at]) { w.at += 1 }
     if w.at >= format.len() { return .None }
     let count: u64 = 1
@@ -366,8 +366,7 @@ priv fn Pack.one(
 ) -> Packed fails { python.Error } {
     match c {
         'c' => {
-            let kind = python.nat_bin.kind_of(vm, v)
-            let data = if kind == .Some(.Bytes) || kind == .Some(.Boxed) { python.seq.bytes_of(vm, v) } else { python.NO_BYTES }
+            let data = if python.nat_bin.is_bytes(vm, v) { python.seq.bytes_of(vm, v) } else { python.NO_BYTES }
             if data.n != 1 {
                 fail python.nat_bin.raise_in(mut vm, p.err, b"char format requires a bytes object of length 1")
             }

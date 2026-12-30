@@ -49,3 +49,8 @@ for code in "bBuwhHiIlLqQfd":
     print(a.tobytes(), len(a), a.itemsize)
 for code, value in (("b", 128), ("B", -1), ("H", 65536), ("u", "ab"), ("i", 1.5), ("f", "x"), ("Q", 2 ** 64)):
     say(array.array(code).append, value)
+
+# A repeat count of 0 aligns what comes before it and takes no value.
+for f, *values in ("0i",), ("bi0q", 1, 2), ("0x",), ("@b0d0h", 3), ("0s0p", b"a", b"b"):
+    data = struct.pack(f, *values)
+    print(f, struct.calcsize(f), data, struct.unpack(f, data))

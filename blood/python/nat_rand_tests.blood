@@ -1,0 +1,92 @@
+// The generator of `random` and the heap operations of `heapq`.
+namespace python.nat_rand
+
+fn seeded(key: [u32]) -> Vec<u8> {
+    let state = Vec.filled(STATE_LEN, 0u8)
+    seed(mut state, key)
+    state
+}
+
+// The first five outputs and the last in Matsumoto and Nishimura's mt19937ar.out, which crosses a twist.
+test "the generator gives the reference outputs" {
+    let state = seeded([0x123, 0x234, 0x345, 0x456])
+    let out: Vec<u32> = []
+    for _ in 0..1000 { out.push(next_word(mut state)) }
+    assert out[..5] == [1067595299u32, 955945823, 477289528, 4107218783, 4228976476][..]
+    assert out[999] == 3460025646
+}
+
+test "a state continues from its bytes" {
+    let state = seeded([5489])
+    for _ in 0..700 { let _ = next_word(mut state) }
+    let copy = state.clone()
+    for _ in 0..700 { assert next_word(mut state) == next_word(mut copy) }
+}
+
+fn is_heap(vm: python.Vm, l: u32, mut o: Order) -> bool {
+    let items = python.coll.list_items(vm, l)
+    for i in 1..python.coll.list_len(vm, l) {
+        if o.before(vm, vm.heap.at(items, i), vm.heap.at(items, (i - 1) / 2)) != .Some(false) { return false }
+    }
+    true
+}
+
+/// Random operations on a heap of small ints against a sorted list. With `bug` the heap starts out of
+/// order.
+fn holds(mut vm: python.Vm, mut t: std.Tape, bug: bool) -> bool fails { python.Error } {
+    let model: Vec<i64> = []
+    let start: Vec<python.Value> = []
+    for _ in 0..t.uint_span(0, 12) {
+        let n = t.int_span(-6, 6)
+        model.push(n)
+        start.push(python.int(n))
+    }
+    let l = python.nat_bin.new_list(mut vm, start)?.as_ref()
+    let order = Order { kind: .None, max: t.bool() }
+    if !bug { let _ = heapify(mut vm, mut order, l)? }
+    for _ in 0..t.uint_span(0, 25) {
+        if !is_heap(vm, l, mut order) { return false }
+        let n = t.int_span(-6, 6)
+        let item = python.int(n)
+        let first = root_of(model, order.max)
+        match t.pick(4) {
+            0 => {
+                let _ = heap_push(mut vm, mut order, l, item)?
+                model.push(n)
+            },
+            1 => if first is .Some(at) {
+                if heap_pop(mut vm, mut order, l)? != python.int(model[at]) { return false }
+                let _ = try model.remove(at)
+            },
+            2 => if first is .Some(at) {
+                if heap_replace(mut vm, mut order, l, item, false)? != python.int(model[at]) { return false }
+                model[at] = n
+            },
+            _ => {
+                model.push(n)
+                let at = root_of(model, order.max).unwrap_or(0)
+                if heap_replace(mut vm, mut order, l, item, true)? != python.int(model[at]) { return false }
+                let _ = try model.remove(at)
+            },
+        }
+    }
+    python.coll.list_len(vm, l).to_u64() == model.len()
+}
+
+fn root_of(model: [i64], max: bool) -> Option<u64> {
+    if model.is_empty() { return .None }
+    let at: u64 = 0
+    for i in 0..model.len() { if if max { model[i] > model[at] } else { model[i] < model[at] } { at = i } }
+    .Some(at)
+}
+
+fn heaps(bug: bool) -> verify.Proof<()> {
+    let vm = python.world_tests.machine(1_000_000)
+    verify.check(.{ name: "heap", seed: 1, trials: 600, shrink_replays: 50 }) { mut t =>
+        python.world_tests.passes(try holds(mut vm, mut t, bug))
+    }
+}
+
+test "a heap gives back its items in order" { heaps(false).assert_ok() }
+
+test "a heap out of order is caught" { verify.breaks("order", heaps(true), .{}).assert_caught() }

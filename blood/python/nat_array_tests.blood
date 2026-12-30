@@ -1,0 +1,45 @@
+// `array`: the equality of items and the ranges of the integer codes.
+namespace python.nat_array
+
+test "an int equals just the float with its value" {
+    verify.property(seed: 1, trials: 4000) { mut t =>
+        // The value is `m << s`, which a float holds exactly and an int in two words.
+        let m = t.draw<u64>() >> t.uint_span(11, 63).to_u32()
+        let s = t.uint_span(0, 42)
+        let lo = m << s
+        let hi = if s == 0 { 0 } else { m >> (64 - s) }
+        let neg = t.bool() && m != 0
+        let f = m.to_f64() * (1u64 << s).to_f64()
+        if neg { f = -f }
+        let n = Num.Int { neg, hi, lo }
+        let next = Num.Int { neg, hi, lo: lo ^ 1 }
+        let other = Num.Int { neg: !neg, hi, lo }
+        num_eq(n, .Float(f)) && num_eq(.Float(f), n) && num_eq(.Complex(f, 0.0), n) && num_eq(n, n)
+            && !num_eq(next, .Float(f)) && !num_eq(n, .Complex(f, 1.0)) && (m == 0 || !num_eq(other, .Float(f)))
+            && !num_eq(n, .Float(if s == 0 && m < 1u64 << 52 { f + 0.5 } else { -f - 1.0 }))
+            && !num_eq(.Int { neg, hi: hi ^ 1, lo }, .Float(f))
+    }
+}
+
+fn held(letter: u8, neg: bool, mag: u64) -> bool {
+    refusal(letter, python.nat_struct.IntVal { neg, mag, wide: false }).is_none()
+}
+
+test "each integer code takes just its range" {
+    let codes: [(u8, u64, bool); 10] = [
+        ('b', 8, true), ('B', 8, false), ('h', 16, true), ('H', 16, false), ('i', 32, true), ('I', 32, false),
+        ('l', 64, true), ('L', 64, false), ('q', 64, true), ('Q', 64, false),
+    ]
+    for (letter, bits, signed) in codes {
+        let top = python.nat_struct.ones(if signed { bits - 1 } else { bits })
+        assert held(letter, false, top)
+        assert held(letter, true, if signed { top + 1 } else { top }) == signed
+        if top < std.u64.MAX {
+            assert !held(letter, false, top + 1)
+            assert !held(letter, true, top + 2)
+        }
+        for neg in [false, true] {
+            assert refusal(letter, python.nat_struct.IntVal { neg, mag: 0, wide: true }).is_some()
+        }
+    }
+}

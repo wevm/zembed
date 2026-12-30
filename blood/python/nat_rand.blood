@@ -241,7 +241,7 @@ priv fn Order.less(mut o: Order, vm: python.Vm, x: python.Value, y: python.Value
 
 /// Whether `x` belongs before `y` in the heap.
 @inline
-priv fn Order.before(mut o: Order, vm: python.Vm, x: python.Value, y: python.Value) -> Option<bool> {
+fn Order.before(mut o: Order, vm: python.Vm, x: python.Value, y: python.Value) -> Option<bool> {
     if o.max { o.less(vm, y, x) } else { o.less(vm, x, y) }
 }
 
