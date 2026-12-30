@@ -897,12 +897,14 @@ fn intPow(vm: *Vm, a: Value, b: Value) Err!Value {
         }
         return vm.raiseMsg(.MemoryError, "");
     };
-    if (a.isSmall()) {
+    // The powers of 0, 1 and -1 never pass the bound below, so `num.pow` reads their exponent.
+    if (a.isSmall() and @abs(a.asSmall()) > 1) {
         const x = a.asSmall();
         var r: i128 = 1;
         var ok = true;
         var k: i64 = 0;
         while (k < e) : (k += 1) {
+            assert(k < 64);
             r *= x;
             if (@abs(r) > (1 << 62)) {
                 ok = false;
