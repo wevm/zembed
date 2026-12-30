@@ -324,9 +324,3 @@ pub fn Shell.run_runner(mut sh: Shell, id: Runner, tree: syntax.Tree, argv: [Vec
         .RunnersNice => cmd.runners.nice(mut sh, argv)?
     }
 }
-
-/// What a stub does until its command is ported.
-pub fn not_ported(mut sh: Shell, argv: [Vec<u8>]) -> u8 needs { Host } fails { Error } {
-    sh.print(2, [argv[0][..], ": not ported\n"])?
-    125
-}
