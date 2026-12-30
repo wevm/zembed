@@ -9295,6 +9295,67 @@ test "py: a native charges for the text, bytes and items it passes over" {
     , 0, "200000 3000\n", "");
 }
 
+/// Whether `source` ends within `fuel` units on a heap of `memory` bytes.
+fn endsWithin(box: Runtime, fuel: u64, memory: u32, source: []const u8) !bool {
+    const view = try box.scope(.{ .limits = .{ .fuel = fuel, .memory_bytes = memory } });
+    var result = view.py.exec(source, .{}) catch |err| {
+        try expectEqual(error.Limit, err);
+        return false;
+    };
+    defer result.deinit();
+    try expectEqualStrings("", result.stderr);
+    return true;
+}
+
+/// The least fuel that `source` ends within, the same on a large heap and on the smallest.
+fn pythonFuel(box: Runtime, source: []const u8) !u64 {
+    var enough: u64 = 1 << 18;
+    var short: u64 = 0;
+    try expect(try endsWithin(box, enough, 64 << 20, source));
+    while (enough - short > 1) {
+        const middle = short + (enough - short) / 2;
+        if (try endsWithin(box, middle, 64 << 20, source)) enough = middle else short = middle;
+    }
+    try expect(try endsWithin(box, enough, 4 << 20, source));
+    try expect(!try endsWithin(box, short, 4 << 20, source));
+    return enough;
+}
+
+test "py: an instruction charges the same bytes on every path and heap" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // Each loop writes `bytes` or more. The small heap collects more often, and an instruction
+    // that a collection ran again took another path.
+    const Case = struct { bytes: u64, setup: []const u8 = "", step: []const u8 };
+    for ([_]Case{
+        .{ .bytes = 24_000, .step = "l[a:]" },
+        .{ .bytes = 12_000, .step = "l[::2]" },
+        .{ .bytes = 24_000, .step = "t[a:]" },
+        .{ .bytes = 24_000, .step = "l[a:] = k" },
+        .{ .bytes = 12_000, .step = "l[::2] = l[a:1501]" },
+        .{ .bytes = 24_000, .step = "l[a:a] = k; del l[a:3000]" },
+        .{ .bytes = 8_000, .setup = "exec('def f():\\n return\\n ' + ';'.join('v%d=0' % i for i in range(1000)))", .step = "f()" },
+        .{ .bytes = 4_096, .setup = "class R: __slots__ = ['r%d' % i for i in range(256)]\nclass S(R):\n    __slots__ = ['s%d' % i for i in range(256)]\n    def __init__(self): pass", .step = "S()" },
+        .{ .bytes = 4_000, .setup = "def f(*x): return x\nu = (1,) * 500", .step = "f(*u)" },
+        .{ .bytes = 100_000, .setup = "s = 'a' * 100000; d = {s: 1}; j = s[1:] + 'a'", .step = "d[j]" },
+        .{ .bytes = 100_000, .setup = "s = 'a' * 100000; d = {s}; j = s[1:] + 'a'", .step = "j in d" },
+    }) |case| {
+        errdefer std.debug.print("{s}\n", .{case.step});
+        var buf: [512]u8 = undefined;
+        var used: [2]u64 = undefined;
+        for (&used, [_]u32{ 100, 0 }) |*fuel, count| {
+            const source = try std.fmt.bufPrint(&buf,
+                \\l = list(range(3000)); t = tuple(l); k = l[1:]; a = 1
+                \\{s}
+                \\for i in range({d}):
+                \\    {s}
+            , .{ case.setup, count, case.step });
+            fuel.* = try pythonFuel(box, source);
+        }
+        try expect(used[0] - used[1] >= 100 * case.bytes / 256);
+    }
+}
+
 test "py: compile takes a tree with any position it may hold" {
     var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
