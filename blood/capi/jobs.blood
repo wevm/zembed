@@ -99,7 +99,7 @@ fn Job.shut(mut j: Job, move o: Open) needs { Shim } {
 
 @export("zb_spawn")
 pub fn spawn(view: u64, source: [u8], options: [u8], previous: u64, mut out: u64) -> i32 {
-    provide { std.Unsafe } { provide { Shim, realm.Linked } {
+    provide { std.Unsafe } { provide { Shim, realm.Linked, pages.Sys } {
         let v = view_of(view)
         let spare = spare_of(previous, v)
         if !v.owner {
@@ -148,7 +148,7 @@ fn spawned(v: View, image: cell.Image, source: [u8], options: [u8], move spare: 
 
 @export("zb_restore")
 pub fn restore(view: u64, snapshot: [u8], options: [u8], mut out: u64) -> i32 {
-    provide { std.Unsafe } { provide { Shim, realm.Linked } {
+    provide { std.Unsafe } { provide { Shim, realm.Linked, pages.Sys } {
         let v = view_of(view)
         let made = provide { Program(v.host), Storage(v.host) } {
             provide { sdk.Served(v.remotes) } { with_realm(v.image) { image => try restored(v, image, snapshot, options) } }
@@ -205,7 +205,7 @@ fn moment(now: f64) -> Option<f64> { if now.is_nan() { .None } else { .Some(now)
 /// What a host does to a job's cell between steps.
 enum Move { Resolve(u32), Reject(u32), Proceed }
 
-fn change(job: u64, act: Move, text: [u8], now: f64) -> i32 needs { realm.Linked, Shim } {
+fn change(job: u64, act: Move, text: [u8], now: f64) -> i32 needs { pages.Sys, realm.Linked, Shim } {
     let j = job_of(job)
     match move try j.open() {
         .Ok(opened) => {
@@ -234,17 +234,17 @@ fn changed(mut m: sdk.Machine, act: Move, text: [u8], now: Option<f64>) needs { 
 }
 
 @export("zb_job_resolve")
-pub fn job_resolve(job: u64, id: u32, value: [u8], now: f64) -> i32 { provide { std.Unsafe } { provide { Shim, realm.Linked } { change(job, .Resolve(id), value, now) } } }
+pub fn job_resolve(job: u64, id: u32, value: [u8], now: f64) -> i32 { provide { std.Unsafe } { provide { Shim, realm.Linked, pages.Sys } { change(job, .Resolve(id), value, now) } } }
 
 @export("zb_job_reject")
-pub fn job_reject(job: u64, id: u32, message: [u8], now: f64) -> i32 { provide { std.Unsafe } { provide { Shim, realm.Linked } { change(job, .Reject(id), message, now) } } }
+pub fn job_reject(job: u64, id: u32, message: [u8], now: f64) -> i32 { provide { std.Unsafe } { provide { Shim, realm.Linked, pages.Sys } { change(job, .Reject(id), message, now) } } }
 
 @export("zb_job_proceed")
-pub fn job_proceed(job: u64) -> i32 { provide { std.Unsafe } { provide { Shim, realm.Linked } { change(job, .Proceed, "", 0.0) } } }
+pub fn job_proceed(job: u64) -> i32 { provide { std.Unsafe } { provide { Shim, realm.Linked, pages.Sys } { change(job, .Proceed, "", 0.0) } } }
 
 @export("zb_job_snapshot")
 pub fn job_snapshot(job: u64, reply: u64) -> i32 {
-    provide { std.Unsafe } { provide { Shim, realm.Linked } {
+    provide { std.Unsafe } { provide { Shim, realm.Linked, pages.Sys } {
         let j = job_of(job)
         let out: Vec<u8> = []
         let done: Result<(), sdk.Error> = match move try j.open() {
@@ -265,7 +265,7 @@ pub fn job_snapshot(job: u64, reply: u64) -> i32 {
 /// Writes the last clean wait with the driver's state, its nested runs and the volume.
 @export("zb_job_checkpoint")
 pub fn job_checkpoint(job: u64, reply: u64) -> i32 {
-    provide { std.Unsafe } { provide { Shim, realm.Linked } {
+    provide { std.Unsafe } { provide { Shim, realm.Linked, pages.Sys } {
         let j = job_of(job)
         if j.kind != .Cell {
             put_back(job, move j)
@@ -292,7 +292,7 @@ pub fn job_checkpoint(job: u64, reply: u64) -> i32 {
 /// Opens the cell a checkpoint holds. Its first step delivers the replies in order.
 @export("zb_restore_checkpoint")
 pub fn restore_checkpoint(view: u64, language: [u8], checkpoint: [u8], replies: [u8], mut out: u64) -> i32 {
-    provide { std.Unsafe } { provide { Shim, realm.Linked } {
+    provide { std.Unsafe } { provide { Shim, realm.Linked, pages.Sys } {
         let v = view_of(view)
         let made = provide { Program(v.host), Storage(v.host) } {
             provide { sdk.Served(v.remotes) } { with_realm(v.image) { image => try resumed(v, image, language, checkpoint, replies) } }

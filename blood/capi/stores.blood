@@ -156,7 +156,7 @@ pub fn store_heads(view: u64, reply: u64) -> i32 {
 
 @export("zb_store_prefetch")
 pub fn store_prefetch(view: u64) -> i32 {
-    provide { std.Unsafe } { provide { Shim, realm.Linked } {
+    provide { std.Unsafe } { provide { Shim, realm.Linked, pages.Sys } {
         let v = view_of(view)
         let done = provide { Program(v.host) } { try v.rt.prefetch() }
         v.drop()
@@ -182,7 +182,7 @@ pub fn id(view: u64, reply: u64) -> i32 {
 
 @export("zb_net")
 pub fn net(view: u64, action: [u8], input: [u8], reply: u64) -> i32 {
-    provide { std.Unsafe } { provide { Shim, realm.Linked } {
+    provide { std.Unsafe } { provide { Shim, realm.Linked, pages.Sys } {
         let v = view_of(view)
         let out: Vec<u8> = []
         let done = provide { Program(v.host) } { try v.rt.net_action(action, input, mut out) }
