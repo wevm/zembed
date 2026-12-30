@@ -2339,6 +2339,8 @@ pub const Shell = struct {
             },
             .list => {},
             .pipeline => |*p| {
+                // A last command that an error or `break` left early still reads from the input.
+                if (p.saved) |fds| @memcpy(sh.env.fds[0..3], &fds);
                 // The input can be a stage's pipe, which `dropStages` frees.
                 if (p.out) |o| sh.freeOut(o);
                 if (p.input) |i| sh.freeIn(i);
@@ -3863,7 +3865,6 @@ pub const Shell = struct {
         if (p.k == p.cmds.len) {
             p.ending = true;
             if (try sh.reapStages(p)) return;
-            if (p.saved) |fds| @memcpy(sh.env.fds[0..3], &fds);
             sh.pipestatus.clearRetainingCapacity();
             try sh.pipestatus.appendSlice(sh.gpa, p.statuses.items);
             var status = p.statuses.items[p.statuses.items.len - 1];
