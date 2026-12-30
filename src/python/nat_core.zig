@@ -1049,6 +1049,9 @@ fn execOrEval(vm: *Vm, a: Args, is_eval: bool) Err!Value {
         return vm.typeError("code object requires a closure of exactly length {d}", .{nfree});
     }
     try call_mod.fillCells(vm, code_obj, f, closure);
+    // The code of a generator function runs only when its generator does.
+    const names = [_]Value{ vm.heap.field(code_obj, C.name).*, vm.heap.field(code_obj, C.qualname).* };
+    if (try call_mod.lazyResult(vm, f, names)) |lazy| return if (is_eval) lazy else .none;
     if (!is_eval) {
         // `exec` returns None whatever the code returns, as an import pushes `extra`.
         vm.setFrameInt(f, F.mode, @backingInt(vm_mod.Mode.import));

@@ -2531,6 +2531,22 @@ test "py: putenv leaves posix.environ and format takes self as a field" {
     , 0, "False\ncart-sku\n", "");
 }
 
+test "py: eval of a generator's code makes the generator" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // The output is CPython 3.13's.
+    try expectPython(box.py,
+        \\def orders(): yield 'A-1'
+        \\async def ship(): return 'sent'
+        \\made = eval(orders.__code__), eval(ship.__code__)
+        \\print([(type(m).__name__, m.__name__) for m in made], next(made[0]))
+        \\try:
+        \\    made[1].send(None)
+        \\except StopIteration as e:
+        \\    print(e.value, exec(orders.__code__))
+    , 0, "[('generator', 'orders'), ('coroutine', 'ship')] A-1\nsent None\n", "");
+}
+
 test "py: marshal signs code after its hash module becomes unimportable" {
     var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
