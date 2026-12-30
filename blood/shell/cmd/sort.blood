@@ -365,7 +365,7 @@ priv fn short(mut sh: shell.Shell, argv: [Vec<u8>], mut i: u64, mut o: Options) 
 @derive(Copy)
 struct Line { rank: u64, at: u32, n: u32 }
 
-priv fn Line.of(l: Line, text: [u8]) -> [u8] from { text } { text[l.at.to_u64()..l.at.to_u64() + l.n.to_u64()] }
+fn Line.of(l: Line, text: [u8]) -> [u8] from { text } { text[l.at.to_u64()..l.at.to_u64() + l.n.to_u64()] }
 
 pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } {
     let o = Options {}

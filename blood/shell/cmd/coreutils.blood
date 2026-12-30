@@ -497,9 +497,7 @@ priv fn cat_stream(mut sh: shell.Shell, path: [u8], mut offset: u64) -> Streamed
 /// Copies standard input as it arrives. Returns whether it waits for a pipe.
 priv fn cat_input(mut sh: shell.Shell) -> bool needs { files.Host } fails { shell.Error } {
     loop {
-        let data = sh.take_input()
-        if !data.is_empty() {
-            sh.write_owned(1, data)?
+        if sh.copy_input()? {
             if sh.signal == 13 { return false }
             if sh.write_blocks() { return true }
         }

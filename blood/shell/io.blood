@@ -199,6 +199,30 @@ pub fn Shell.take_input(mut sh: Shell) -> Vec<u8> {
     sh.take_in(i, std.u64.MAX)
 }
 
+/// Writes what standard input holds to standard output. Returns whether it held anything. A pipe
+/// lends its bytes for the write, so they move from one pipe to the next with one copy.
+pub fn Shell.copy_input(mut sh: Shell) -> bool needs { files.Host } fails { Error } {
+    let .Some(i) = sh.input() else { return false }
+    let pipe = sh.k.ins[i].pipe_id
+    if pipe != NO_ID && sh.env.fd(1) is .Out(to) {
+        let from = sh.k.pipes[pipe].out
+        if to != from {
+            let held = std.mem.take(mut sh.k.outs[from].data)
+            let at = std.num.min(sh.k.ins[i].pos, held.len())
+            sh.k.ins[i].pos = held.len()
+            let any = at < held.len()
+            let wrote = try sh.write(1, held[at..])
+            sh.k.outs[from].data = held
+            if wrote is .Err(e) { fail e }
+            return any
+        }
+    }
+    let data = sh.take_input()
+    let any = !data.is_empty()
+    sh.write_owned(1, data)?
+    any
+}
+
 /// Reads at most `n` bytes of standard input.
 pub fn Shell.take_some(mut sh: Shell, n: u64) -> Vec<u8> {
     let .Some(i) = sh.input() else { return [] }

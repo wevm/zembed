@@ -94,9 +94,8 @@ fn seed_file(mut v: files.Volume, path: str, data: str) needs { files.Host } {
     assert done is .Ok(_)
 }
 
-/// Runs row `i` in slices of `steps`.
-fn replay(i: u64, steps: Option<u64>) -> Outcome needs { files.Host } {
-    let row = RECORDED[i]
+/// Runs a row in slices of `steps`.
+fn replay(row: (str, str, str, str, str), steps: Option<u64>) -> Outcome needs { files.Host } {
     let v = files.Volume.new()
     v.now = 1_767_225_600_000_000_000
     let access = files.Access { read: b"/work", write: b"/work" }
@@ -120,22 +119,22 @@ fn replay(i: u64, steps: Option<u64>) -> Outcome needs { files.Host } {
     p.result()
 }
 
-/// Whether row `i` gives what was recorded, where the output gains `extra`. Each slice starts at the
+/// Whether row `i` of a table gives what was recorded, where the output gains `extra`. Each slice starts at the
 /// first process, so slices may charge a pipeline a step more or less, as in Zig: fuel is compared
 /// only for a run in one piece.
-fn holds(i: u64, steps: Option<u64>, extra: str) -> bool {
-    let r = provide { files.Host.None } { replay(i, steps) }
-    let row = RECORDED[i]
+fn holds(rows: [(str, str, str, str, str)], i: u64, steps: Option<u64>, extra: str) -> bool {
+    let r = provide { files.Host.None } { replay(rows[i], steps) }
+    let row = rows[i]
     std.text.from_utf8_lossy(r.stdout) == "${row.2}$extra" && std.text.from_utf8_lossy(r.stderr) == row.3
         && if steps is .None { "${r.status} ${2_000_000_000 - r.fuel_left}" == row.4 } else { row.4.starts_with("${r.status} ") }
 }
 
 test "scripts print what the Zig shell prints" {
-    for i in 0..RECORDED.len() { if !holds(i, .None, "") { let _ = dbg(i); assert false } }
+    for i in 0..RECORDED.len() { if !holds(RECORDED, i, .None, "") { let _ = dbg(i); assert false } }
 }
 
 test "a run in slices is the run in one piece" (seed: u64) {
-    verify.property(seed: seed, trials: 40) { mut t => holds(t.pick(RECORDED.len()), .Some(1 + t.pick(9)), "") }
-    let proof = verify.check(.{ name: "slices", seed: 1, trials: 40 }) { mut t => holds(t.pick(RECORDED.len()), .Some(1 + t.pick(9)), "x") }
+    verify.property(seed: seed, trials: 40) { mut t => holds(RECORDED, t.pick(RECORDED.len()), .Some(1 + t.pick(9)), "") }
+    let proof = verify.check(.{ name: "slices", seed: 1, trials: 40 }) { mut t => holds(RECORDED, t.pick(RECORDED.len()), .Some(1 + t.pick(9)), "x") }
     verify.breaks("a run prints one byte more", proof, .{}).assert_caught()
 }
