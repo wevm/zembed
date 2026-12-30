@@ -1,0 +1,74 @@
+// Ports the runner of src/shell/awk/awk.zig at 540b43a6: the first values of the special variables, and
+// the order of BEGIN, the records and END.
+namespace shell.awk
+
+/// Gives the special variables their first values.
+fn Machine.set_up(mut m: Machine, sh: shell.Shell, fs: [u8], operands: [Vec<u8>]) fails { shell.Error } {
+    m.store.limit = std.num.min(sh.memory / 2, 0xffff_ffff)
+    let texts: [(u32, [u8]); 8] = [
+        (FS, fs), (OFS, b" "), (ORS, b"\n"), (RS, b"\n"), (SUBSEP, b"\x1c"), (CONVFMT, b"%.6g"), (OFMT, b"%.6g"), (FILENAME, b""),
+    ]
+    for (slot, bytes) in texts { m.globals[slot] = .Val(text(m.store.put_kept(bytes)?)) }
+    for slot in [NR, FNR, RSTART] { m.globals[slot] = .Val(num(0.0)) }
+    m.globals[RLENGTH] = .Val(num(-1.0))
+    let environ = m.array_of(.Var(Place { local: false, index: ENVIRON }))?
+    for e in sh.exported() {
+        let key = m.store.put_kept(e.name)?
+        let value = m.store.put_kept(e.value)?
+        m.put_element(environ, key, m.store.input(value))?
+    }
+    let argv = m.array_of(.Var(Place { local: false, index: ARGV }))?
+    let zero = m.store.put_kept("0")?
+    m.put_element(argv, zero, text(m.store.put_kept("awk")?))?
+    for k in 0..operands.len() {
+        let (key, _) = m.count_key(k + 1)?
+        let value = m.store.put_kept(operands[k])?
+        m.put_element(argv, key, m.store.input(value))?
+    }
+    m.globals[ARGC] = .Val(count(operands.len() + 1))
+}
+
+/// Runs BEGIN, the records and END. An `exit` skips to END, and one in END ends the run.
+fn Machine.run_program(mut m: Machine, mut sh: shell.Shell) needs { files.Host } fails { shell.Error } {
+    let exited = false
+    for k in 0..m.p.begins.len() {
+        if m.run(mut sh, m.p.begins[k])? == .Exit { exited = true; break }
+    }
+    if !exited && m.p.reads { m.run_records(mut sh)? }
+    for k in 0..m.p.ends.len() { if m.run(mut sh, m.p.ends[k])? == .Exit { return } }
+}
+
+/// Runs the rules on every record, until the input ends or a rule runs `exit`.
+priv fn Machine.run_records(mut m: Machine, mut sh: shell.Shell) needs { files.Host } fails { shell.Error } {
+    while m.next_record(mut sh)? is .Some(record) {
+        // Whatever outlives the last record is out of scratch. END still reads that record, so scratch
+        // empties only when another one follows.
+        m.store.segments[SCRATCH].clear()
+        m.set_record(record)?
+        for k in 0..m.p.rules.len() {
+            match m.apply(mut sh, k)? {
+                .Done => {}
+                .Next => break
+                .NextFile => { m.source = .None; break }
+                .Exit => return
+            }
+        }
+    }
+}
+
+/// Runs a rule on the record. Returns `Done` unless its code left the rule.
+priv fn Machine.apply(mut m: Machine, mut sh: shell.Shell, k: u64) -> End needs { files.Host } fails { shell.Error } {
+    let rule = m.p.rules[k]
+    if rule.kind != .Always && !m.ranges[k] {
+        let end = m.run(mut sh, rule.first)?
+        if end != .Done { return end }
+        if !m.pop_value()?.is_true() { return .Done }
+        m.ranges[k] = rule.kind == .Range
+    }
+    if rule.kind == .Range {
+        let end = m.run(mut sh, rule.last)?
+        if end != .Done { return end }
+        if m.pop_value()?.is_true() { m.ranges[k] = false }
+    }
+    m.run(mut sh, rule.action)?
+}

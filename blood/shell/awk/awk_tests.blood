@@ -1,0 +1,122 @@
+namespace shell.awk
+
+/// What `script` writes to standard output, and its status.
+fn ran(script: [u8], input: [u8]) -> (Vec<u8>, u8) {
+    provide { files.Host.None } {
+        let v = files.Volume.new()
+        let made = try v.apply(files.Access { read: b"/work", write: b"/work" }, files.Request { op: .Mkdir, path: b"/work", whole: true })
+        assert made is .Ok(_)
+        let p = shell.Process.new(shell.Config {
+            argv: [b"-c".to_vec(), script.to_vec()], name: b"bash".to_vec(), stdin: input.to_vec()
+            env: [shell.Entry2 { name: b"PATH".to_vec(), value: b"/bin".to_vec() }], volume: .Some(v), cwd: b"/work".to_vec()
+            read: b"/work".to_vec(), write: b"/work".to_vec(), tmp: b"/work".to_vec(), fuel: 20_000_000, memory: 64 << 20
+        })
+        let _ = p.advance(.None)
+        let r = p.result()
+        (r.stdout, r.status)
+    }
+}
+
+/// A command line of `tool` with one quoted argument.
+fn line_of(tool: str, program: [u8]) -> Vec<u8> {
+    let out = std.bytes.of_str(tool)
+    out.push('\'')
+    for c in program { if c == '\'' { out.push_bytes("'\\''") } else { out.push(c) } }
+    out.push('\'')
+    out
+}
+
+const PEOPLE: str = "ada 36 london\nbob 41 paris\n\ncy 7 rome extra\n"
+
+// GNU awk 5.2 prints these for the lines of PEOPLE.
+const PROGRAMS: [(str, str, u8); 26] = [
+    ("{ print $$2, NF }", "36 3\n41 3\n 0\n7 4\n", 0),
+    ("{ n += $$2 } END { print n, NR, n / NR }", "84 4 21\n", 0),
+    ("BEGIN { FS = \"a\" } { print $$2 }", "d\nris\n\n\n", 0),
+    ("$$2 > 10 { $$2 = \"x\"; print } NR == 2 { NF = 2; print; $$5 = \"e\"; print }", "ada x london\nbob x paris\nbob x\nbob x   e\n", 0),
+    ("BEGIN { printf \"%5.2f|%-5d|%05d|%x|%c|%c|%s|%e\\n\", 3.14159, 42, 42, 255, 65, \"hey\", 1e6, 12345.678 }", " 3.14|42   |00042|ff|A|h|1000000|1.234568e+04\n", 0),
+    ("BEGIN { s = \"aaa\"; print gsub(/a/, \"[&]\", s), s; t = \"foo.bar\"; sub(/\\./, \"\\\\&\", t); print t }", "3 [a][a][a]\nfoo&bar\n", 0),
+    ("BEGIN { n = split(\"a:b:c\", p, \":\"); for (i = n; i > 0; i--) printf \"%s \", p[i]; print n; delete p[2]; print (2 in p), (3 in p), length(p) }", "c b a 3\n0 1 2\n", 0),
+    ("BEGIN { print match(\"foobar\", /o+/), RSTART, RLENGTH; if (match(\"k=v\", /(.)=(.)/, m)) print m[1] m[2] }", "2 2 2\nkv\n", 0),
+    ("function f(n) { return n < 2 ? 1 : n * f(n - 1) } BEGIN { print f(10), f(20) }", "3628800 2432902008176640000\n", 0),
+    ("BEGIN { print 1 == 1.0, \"a\" < \"b\", \"10\" < \"9\", 10 < 9, 2 ^ 3 ^ 2, -2 ^ 2, 7 % -3, 1e300 * 1e300 }", "1 1 1 0 512 -4 1 +inf\n", 0),
+    ("BEGIN { x = \"3x\"; print x + 1, x \"\", !x, !\"\", !0, 1 - 1 \" \" 2 }", "4 3x 0 1 1 0 2\n", 0),
+    ("{ a[NF]++ } END { for (i = 0; i < 5; i++) if (i in a) print i, a[i] }", "0 1\n3 2\n4 1\n", 0),
+    ("NR == 1, NR == 2 { print NR } /rome/ { print $$NF; next } { c++ } END { print c }", "1\n2\nextra\n3\n", 0),
+    ("BEGIN { while (i < 5) { if (++i == 3) continue; if (i == 5) break; printf i } do { i-- } while (i > 0); print i }", "1240\n", 0),
+    ("BEGIN { OFS = \"-\"; ORS = \";\"; print 1, 2; $$0 = \"a b c\"; $$1 = $$1; print; print $$0 > \"/dev/stdout\" }", "1-2;a-b-c;a-b-c;", 0),
+    ("BEGIN { a[\"x\", 1] = 5; for (k in a) { split(k, q, SUBSEP); print q[1], q[2] } }", "x 1\n", 0),
+    ("BEGIN { RS = \"\" } { print NR \": \" $$1 \",\" $$NF }", "1: ada,paris\n2: cy,extra\n", 0),
+    ("BEGIN { print substr(\"x\", 2) \"|\" 0.1 + 0.2 \"|\" 1e20 \"|\" 123456789012 \"|\" 0.000001 }", "|0.3|100000000000000000000|123456789012|1e-06\n", 0),
+    ("BEGIN { getline; print \"got \" $$1; getline line; print line; print NR }", "got ada\nbob 41 paris\n2\n", 0),
+    ("{ print > \"out\" } END { close(\"out\"); while ((getline l < \"out\") > 0) n++; print n }", "4\n", 0),
+    ("BEGIN { print int(-3.7), int(\"12abc\"), sqrt(16), exp(0), log(1), sin(0), atan2(0, -1) }", "-3 12 4 1 0 0 3.14159\n", 0),
+    ("BEGIN { print length() } END { print length, $$0 }", "0\n15 cy 7 rome extra\n", 0),
+    ("BEGIN { printf \"%s %d %i\\n\", \"a\", \"0x1A\", 3.99; printf \"%*d|%.3s\\n\", 6, 42, \"abcdef\" }", "a 0 3\n    42|abc\n", 0),
+    ("BEGIN { print 1; exit 3 } END { print \"end\" }", "1\nend\n", 3),
+    ("BEGIN { print toupper(substr(\"abc\", 2)), \"a\" \"b\" == \"ab\", 1 in a, 3 \" \" -1 }", "BC 1 0 3-1\n", 0),
+    ("BEGIN { print gensub(/(a)(b)/, \"\\\\2\\\\1\", \"g\", \"abab\"), strtonum(\"0x1f\"), and(12, 10), or(12, 10), xor(12, 10), lshift(1, 4) }", "baba 31 8 14 6 16\n", 0),
+]
+
+test "programs as gawk runs them" {
+    for (program, wanted, status) in PROGRAMS {
+        assert ran(line_of("awk ", std.bytes.of_str(program)), std.bytes.of_str(PEOPLE)) == (std.bytes.of_str(wanted), status)
+    }
+}
+
+test "a field as the separator splits only the text" {
+    assert ran(line_of("awk ", "{ print split(\"xaby\", b, $1), b[1] b[2], $2 }"), "ab c\n") == (b"2 xy c\n".to_vec(), 0)
+}
+
+test "programs that do not compile" {
+    for program in ["{ print", "BEGIN { 1 +", "BEGIN { print 1 / 0 }", "function f(", "BEGIN { getline < }", "}"] {
+        assert ran(line_of("awk ", std.bytes.of_str(program)), "").1 == 1
+    }
+}
+
+/// Appends an expression over small integers and returns its value. `least` is the precedence that the
+/// place allows: 0 for a comparison, 1 for a sum, 2 for a product, 3 for a power and 4 for a primary.
+fn grow(mut t: std.Tape, mut out: Vec<u8>, least: u64, depth: u64) -> f64 {
+    if depth == 0 || t.pick(4) == 0 {
+        let n = t.pick(10)
+        out.push_u64(n)
+        return n.to_f64()
+    }
+    let kind = t.pick(8)
+    let level: u64 = match kind { 0 => 0, 1 | 2 => 1, 3 | 4 => 2, 5 => 3, _ => 4 }
+    if level < least || kind == 6 {
+        out.push('(')
+        let v = grow(mut t, mut out, 0, depth - 1)
+        out.push(')')
+        return v
+    }
+    if kind == 7 { out.push_bytes("(("); let v = grow(mut t, mut out, 4, 0); out.push_bytes(" \"\") + 0)"); return v }
+    let x = grow(mut t, mut out, if kind == 5 { 4 } else { level + if kind == 0 { 1 } else { 0 } }, depth - 1)
+    out.push_bytes([" < ", " + ", " - ", " * ", " % ", " ^ "][kind])
+    if kind == 4 { let n = t.pick(9) + 1; out.push_u64(n); return x % n.to_f64() }
+    if kind == 5 { let n = t.pick(3); out.push_u64(n); return if n == 0 { 1.0 } else if n == 1 { x } else { x * x } }
+    let y = grow(mut t, mut out, level + 1, depth - 1)
+    match kind { 0 => if x < y { 1.0 } else { 0.0 }, 1 => x + y, 2 => x - y, _ => x * y }
+}
+
+fn sums_agree(bug: bool) -> verify.Proof<()> {
+    verify.check(.{ name: "sums", seed: 31, trials: 250 }) { mut t =>
+        let text: Vec<u8> = b"BEGIN { x = (".to_vec()
+        let value = grow(mut t, mut text, 0, 4)
+        // A value past 2^53 rounds apart in the text of a number.
+        if value.abs() > 9007199254740992.0 { return true }
+        text.push_bytes("); printf \"%d\", x }")
+        if bug { value += 1.0 }
+        let wanted: Vec<u8> = []
+        wanted.push_i64(value.to_i64())
+        ran(line_of("awk ", text), "") == (wanted, 0)
+    }
+}
+
+test "expressions follow their precedence" { sums_agree(false).assert_ok() }
+
+test "the expression law catches a value off by one" { verify.breaks("one", sums_agree(true), .{}).assert_caught() }
+
+test "a string that doubles ends the run, not the process" {
+    assert ran(line_of("awk ", "BEGIN { x = \"abcdefgh\"; while (1) x = x x }"), "").1 == 2
+}
