@@ -1671,7 +1671,7 @@ pub const Shell = struct {
             },
             .indexed => |l| blk: {
                 var at: i64 = if (key) |k| try sh.subscriptIndex(a, k) else 0;
-                if (at < 0 and l.items.len > 0) at += l.items[l.items.len - 1].key + 1;
+                if (at < 0) at +%= vars.after(l.items);
                 const slot = vars.elementSlot(l.items, at);
                 break :blk if (slot.found) l.items[slot.at].value else null;
             },
@@ -2136,11 +2136,7 @@ pub const Shell = struct {
         if (v.value == .assoc or v.attrs.assoc) return sh.env.vars.setKey(v, key, value);
         var index = try sh.arith(sh.alloc(), key);
         if (index < 0) {
-            const top: i64 = if (v.value == .indexed and v.value.indexed.items.len > 0)
-                v.value.indexed.items[v.value.indexed.items.len - 1].key + 1
-            else
-                0;
-            index += top;
+            if (v.value == .indexed) index +%= vars.after(v.value.indexed.items);
             if (index < 0) {
                 sh.report("{s}[{s}]: bad array subscript", .{ name, key });
                 return error.Expansion;
@@ -5296,9 +5292,7 @@ pub const Shell = struct {
         const prior = if (!append and v.value == .assoc) try copyPairs(a, v) else &.{};
         if (!append) try sh.env.vars.clearArray(v);
         if (v.value == .scalar) try sh.env.vars.toIndexed(v);
-        var next: i64 = 0;
-        if (v.value == .indexed and v.value.indexed.items.len > 0)
-            next = v.value.indexed.items[v.value.indexed.items.len - 1].key + 1;
+        var next: i64 = if (v.value == .indexed) vars.after(v.value.indexed.items) else 0;
         const subscripted = for (values) |item| {
             if (item.key != null) break true;
         } else false;
@@ -5329,9 +5323,10 @@ pub const Shell = struct {
                 try sh.env.vars.setKey(v, key, try sh.transform(v.attrs, joined));
                 continue;
             }
-            if (item.key) |key| next = try sh.arith(a, key);
-            const elements = v.value.indexed.items;
-            if (next < 0 and elements.len > 0) next += elements[elements.len - 1].key + 1;
+            if (item.key) |key| {
+                next = try sh.arith(a, key);
+                if (next < 0) next +%= vars.after(v.value.indexed.items);
+            }
             const old = if (item.append) try sh.current(
                 a,
                 name,
@@ -5342,7 +5337,7 @@ pub const Shell = struct {
             else
                 try std.mem.concat(a, u8, &.{ old, item.value });
             try sh.env.vars.setIndex(v, next, try sh.transform(v.attrs, joined));
-            next += 1;
+            next +%= 1;
         }
     }
 

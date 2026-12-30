@@ -9036,3 +9036,15 @@ test "sh: a redirection refuses a descriptor past the table" {
         \\
     , "");
 }
+
+test "sh: an array's index wraps past the largest one" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
+    defer box.deinit();
+    // bash 5.2.37 printed this.
+    try expectScript(box.sh,
+        \\a=([9223372036854775807]=x y); echo ${#a[@]} ${a[-1]} ${a[9223372036854775807]}
+        \\b[9223372036854775807]=1; b+=(2); echo ${#b[@]}
+        \\b[-1]=3; echo ${b[9223372036854775807]}; unset 'b[-1]'; echo ${#b[@]}
+        \\c=(1 2 3); c[-1]=9; echo ${c[@]} ${c[-3]}; c+=(4 [-1]=5); echo ${c[@]}
+    , 0, "2 x x\n2\n3\n1\n1 2 9 1\n1 2 9 5\n", "");
+}
