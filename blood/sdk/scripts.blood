@@ -160,7 +160,7 @@ fn Core.give_back(mut c: Core, mut raw: Vec<cell.Cell>, b: Budget, left: u64) {
 /// Whether a script of the policy can wait on a lazy file. Only read-only mounts wait, since a
 /// writable backend would publish effects outside the journal.
 fn Core.lazy(c: Core, policy: u64) -> bool {
-    c.policies[slot_of(policy)].files && c.has_tree && c.tree.private && !c.overlay_paths.is_empty() && c.tree.mounts.len() == c.overlay_paths.len()
+    c.policies[slot_of(policy)].files && c.has_tree && c.tree[0].private && !c.overlay_paths.is_empty() && c.tree[0].mounts.len() == c.overlay_paths.len()
 }
 
 /// Whether a script of the policy can call a tool the runtime answers, and so can wait.
@@ -571,9 +571,9 @@ fn Runtime.locked_slice(rt: Runtime, a: Asking, policy: u64, mut script: ScriptR
     let closed = rt.is_closed()
     rt.core.with_mutex { mut c =>
         if closed || c.ended(policy) { return .Err(Error.Closed) }
-        c.tree.traced = journaled
-        let end = provide { Journaled(a) } { a.slice(mut script, mut c.tree) }
-        c.tree.traced = false
+        c.tree[0].traced = journaled
+        let end = provide { Journaled(a) } { a.slice(mut script, mut c.tree[0]) }
+        c.tree[0].traced = false
         .Ok(end)
     }
 }
@@ -586,7 +586,7 @@ fn Cell.journal_pass(mut c: Cell, i: u64, request: ScriptRequest) -> Option<Vec<
     // A wait can exchange edits through private overlays. A writable backend would publish effects
     // outside the journal.
     let served = c.rt.core.with_mutex { mut core =>
-        !core.policies[slot_of(policy)].files || !core.has_tree || core.tree.private && core.tree.mounts.len() == core.overlay_paths.len()
+        !core.policies[slot_of(policy)].files || !core.has_tree || core.tree[0].private && core.tree[0].mounts.len() == core.overlay_paths.len()
     }
     if !served { fail .Unsupported }
     // A pass repeats the passes before it, so only the pass that ends keeps what it spent.
@@ -894,7 +894,7 @@ pub fn Runtime.inspect_script(rt: Runtime, policy: u64, source: [u8], exec: bool
     }
     let bridge = Shared.new_mutex(Bridge { policy, manual: true })
     let a = rt.asking(bridge, policy, ScriptPass { job: rt.tool_job(policy), surveys: true })
-    let done = rt.core.with_mutex { mut c => provide { Journaled(a) } { provide { Called(a) } { try shell.inspect(made, mut c.tree, source, options) } } }
+    let done = rt.core.with_mutex { mut c => provide { Journaled(a) } { provide { Called(a) } { try shell.inspect(made, mut c.tree[0], source, options) } } }
     move a.finish()
     bridge.release_mutex()
     match done {

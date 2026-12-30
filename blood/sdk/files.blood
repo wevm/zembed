@@ -64,7 +64,7 @@ pub fn Core.file(mut c: Core, who: Caller, r: files.Request) -> files.Reply need
         .Some(t) => .Some(files.Ticket { stream: t.stream, sequence: t.sequence }),
         .None => .None,
     }
-    let done = if c.stored.is_empty() { try c.tree.apply(access, request) } else { try c.stored[0].apply(mut c.tree, access, request, ticket) }
+    let done = if c.stored.is_empty() { try c.tree[0].apply(access, request) } else { try c.stored[0].apply(mut c.tree[0], access, request, ticket) }
     match done {
         .Ok(reply) => reply,
         .Err(e) => { fail file_error(e) },
@@ -100,7 +100,7 @@ pub fn Core.change(mut c: Core, who: Caller, r: files.Request, seen: Option<Obse
     }
     let reply = c.file(who, request)?
     if reply.status != .Ok { return Commit { status: reply.status } }
-    Commit { status: .Ok, path: c.tree.path(reply).to_vec(), version: Version { machine, revision: reply.revision } }
+    Commit { status: .Ok, path: c.tree[0].path(reply).to_vec(), version: Version { machine, revision: reply.revision } }
 }
 
 /// Node's `Stats` fields. Times are milliseconds since the Unix epoch.
@@ -144,8 +144,8 @@ pub fn Core.stat(mut c: Core, who: Caller, path: [u8], follow: bool) -> Stat nee
 /// and loads its preloaded files. A mount whose host answers later fails with `Pending`, and a
 /// retry once the answers land continues where it stopped.
 pub fn Core.prepare(mut c: Core) needs { files.Host } fails { Error } {
-    for i in 0..c.tree.overlays.len() {
-        let done = try files.Host.prepare(c.tree.overlays[i].lower)
+    for i in 0..c.tree[0].overlays.len() {
+        let done = try files.Host.prepare(c.tree[0].overlays[i].lower)
         c.attempted(i, done is .Err(.Pending))
         if done is .Err(e) { fail file_error(e) }
     }
@@ -159,7 +159,7 @@ fn Core.overlay_at(mut c: Core, who: Caller, mount: [u8], op: files.Operation) -
     for i in 0..c.overlay_paths.len() { if c.overlay_paths[i] == mount { found = .Some(i) } }
     if found is .None { fail .NotFound }
     let access = c.policies[slot_of(who.view)].access.view()
-    match try c.tree.apply(access, files.Request { op, path: mount, whole: true }) {
+    match try c.tree[0].apply(access, files.Request { op, path: mount, whole: true }) {
         .Ok(_) => {},
         .Err(e) => { fail file_error(e) },
     }

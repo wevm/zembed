@@ -251,7 +251,7 @@ fn Core.scope(mut c: Core, closed: bool, id: u64, options: Scope) -> u64 needs {
             }
         }
         let path = options.cwd ?? c.policies[slot_of(id)].access.cwd.clone()
-        let _ = c.tree.apply(c.policies[slot_of(id)].access.view(), files.Request { op: .Scope, path, a: read, b: write }) catch { e => { fail file_error(e) } }
+        let _ = c.tree[0].apply(c.policies[slot_of(id)].access.view(), files.Request { op: .Scope, path, a: read, b: write }) catch { e => { fail file_error(e) } }
         if options.cwd.is_some() { made.access.cwd = path.clone() }
         if made.files { made.grants.cwd = .Some(made.access.cwd.clone()) }
         if named {

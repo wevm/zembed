@@ -178,9 +178,10 @@ fn file_time(clock: bool) -> i64 needs { Host } { if clock { files.nanoseconds(H
 /// A backend that takes no changes shows through an overlay that keeps the edits.
 fn Core.writable(mut c: Core, lower: files.Backend, path: [u8]) -> files.Backend fails { files.Error } {
     if lower.writable { return lower }
-    let made = c.tree.add_overlay(lower)?
+    let made = c.tree[0].add_overlay(lower)?
     c.overlay_paths.push(path.to_vec())
-    c.initial.push(c.tree.overlays[c.tree.overlays.len() - 1].upper.revision)
+    let last = c.tree[0].overlays.len() - 1
+    c.initial.push(c.tree[0].overlays[last].upper.revision)
     made
 }
 
@@ -193,17 +194,17 @@ fn Filesystem.is_live(f: Filesystem, path: [u8]) -> bool {
 fn Core.build(mut c: Core, fs: Filesystem, seeds: Vec<Seed>, clock: bool) needs { Host, files.Host } fails { files.Error } {
     if fs.backend is .Some(remote) {
         let backend = c.writable(remote, fs.root)?
-        c.tree.set_root(fs.root, backend)?
+        c.tree[0].set_root(fs.root, backend)?
     }
     for m in fs.mounts {
         let backend = c.writable(m.backend, m.path)?
-        c.tree.mount(m.path, backend)?
+        c.tree[0].mount(m.path, backend)?
     }
     for l in fs.lives { c.lives.push(l.clone()) }
-    let top = c.tree.root.clone()
+    let top = c.tree[0].root.clone()
     for seed in seeds {
         let time = file_time(clock)
-        let _ = c.tree.apply(files.Access { cwd: top, read: top, write: top }, files.Request { op: .Seed, path: seed.path, a: seed.data, time: .Some(time) })?
+        let _ = c.tree[0].apply(files.Access { cwd: top, read: top, write: top }, files.Request { op: .Seed, path: seed.path, a: seed.data, time: .Some(time) })?
     }
 }
 
@@ -240,7 +241,7 @@ pub fn create(move options: Create, remotes: Shared<Mutex<Remotes>>) -> Runtime 
     let options = js ?? JavaScript {}
     let locales = own_locales(std.mem.replace(mut options.locales, []))?
     let names = register(custom, net, search)?
-    let core = Core { tree: files.Volume.new(), trees: cell.budget.Trees.new() }
+    let core = Core { tree: [files.Volume.new()], trees: cell.budget.Trees.new() }
     if fs is .Some(f) {
         core.has_tree = true
         remotes.with_mutex { mut all => { for l in f.lives { all.refused.push(l.place) } } }
@@ -251,8 +252,8 @@ pub fn create(move options: Create, remotes: Shared<Mutex<Remotes>>) -> Runtime 
     }
     let variables = environment(env)?
     check_hosts(hosts)?
-    let roots: Vec<Vec<u8>> = [core.tree.root.clone()]
-    if core.has_tree && core.tree.private { for m in core.tree.mounts { roots.push(m.path.clone()) } }
+    let roots: Vec<Vec<u8>> = [core.tree[0].root.clone()]
+    if core.has_tree && core.tree[0].private { for m in core.tree[0].mounts { roots.push(m.path.clone()) } }
     let joined = join_roots(roots)?
     let languages: Vec<Vec<u8>> = []
     if has_js { languages.push(b"js".to_vec()) }
@@ -261,7 +262,7 @@ pub fn create(move options: Create, remotes: Shared<Mutex<Remotes>>) -> Runtime 
     let has_files = fs.is_some()
     let ceiling = Policy {
         grants: Capabilities {
-            cwd: if has_files { .Some(core.tree.root.clone()) } else { .None },
+            cwd: if has_files { .Some(core.tree[0].root.clone()) } else { .None },
             permissions: if has_files { .Some(Roots { read: roots.clone(), write: roots.clone() }) } else { .None },
             // A host may grant up to `MAX_FUEL`. Without its own fuel a run takes the default.
             fuel: MAX_FUEL,
@@ -271,7 +272,7 @@ pub fn create(move options: Create, remotes: Shared<Mutex<Remotes>>) -> Runtime 
             tools: move names,
         },
         files: has_files,
-        access: Access { cwd: core.tree.root.clone(), read: joined.clone(), write: move joined },
+        access: Access { cwd: core.tree[0].root.clone(), read: joined.clone(), write: move joined },
     }
     core.policies.push(move ceiling)
     let own = Scope { fuel: .Some(scope.fuel ?? DEFAULT_FUEL), ..move scope }

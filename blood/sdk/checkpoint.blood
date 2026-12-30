@@ -28,8 +28,8 @@ struct Recovery {
 /// The count of changes of the volume and its overlays, or none without files.
 fn Core.revision(c: Core) -> Option<u64> {
     if !c.has_tree { return .None }
-    let total = c.tree.revision.to_u64()
-    for i in 0..c.tree.overlays.len() { total += (c.tree.overlays[i].upper.revision - c.initial[i]).to_u64() }
+    let total = c.tree[0].revision.to_u64()
+    for i in 0..c.tree[0].overlays.len() { total += (c.tree[0].overlays[i].upper.revision - c.initial[i]).to_u64() }
     .Some(total)
 }
 
@@ -70,14 +70,14 @@ fn Runtime.bind(rt: Runtime, mut c: Core, policy: u64, before: Option<u64>) -> [
     c.policies[slot_of(policy)].grants.write(mut out)
     rt.setup.with { s => s.push_bindings(mut out) }
     if !c.has_tree { return files.digest(out) }
-    if !c.tree.private || c.tree.mounts.len() != c.overlay_paths.len() { fail .Unsupported }
+    if !c.tree[0].private || c.tree[0].mounts.len() != c.overlay_paths.len() { fail .Unsupported }
     if !c.stored.is_empty() {
         c.commit_scripts()?
         c.stored[0].push_root(mut out)?
     }
     for i in 0..c.overlay_paths.len() {
         push_block(mut out, c.overlay_paths[i])
-        let version = try c.tree.overlays[i].lower_version()
+        let version = try c.tree[0].overlays[i].lower_version()
         c.attempted(i, false)
         match version {
             .Err(_) => { fail .Storage },
@@ -90,11 +90,11 @@ fn Runtime.bind(rt: Runtime, mut c: Core, policy: u64, before: Option<u64>) -> [
         if c.stored.is_empty() { continue }
         let record: Vec<u8> = []
         if before == .Some(i) {
-            let found = files.landed(mut c.tree.overlays[i].upper)
-            if found is .Some(reply) { record = reply_bytes(c.tree.overlays[i].upper, reply) }
+            let found = files.landed(mut c.tree[0].overlays[i].upper)
+            if found is .Some(reply) { record = reply_bytes(c.tree[0].overlays[i].upper, reply) }
             if record.len() != LANDED_BYTES { fail .StaleSnapshot }
         }
-        let place = c.tree.overlays[i].lower
+        let place = c.tree[0].overlays[i].lower
         let done = rt.remotes.with_mutex { mut all =>
             let at = all.at(place)
             try all.all[at].owner[0].push_overlay_root(record, mut out)
@@ -118,9 +118,9 @@ fn Owner.push_overlay_root(o: Owner, record: [u8], mut out: Vec<u8>) needs { Hos
 fn Runtime.landed(rt: Runtime, mut c: Core, policy: u64, binding: [u8; 32]) -> [u8; 32] needs { Host, files.Host } fails { Error } {
     if c.has_tree && !c.stored.is_empty() {
         for i in 0..c.overlay_paths.len() {
-            let found = files.landed(mut c.tree.overlays[i].upper)
+            let found = files.landed(mut c.tree[0].overlays[i].upper)
             let .Some(reply) = found else { continue }
-            let record = reply_bytes(c.tree.overlays[i].upper, reply)
+            let record = reply_bytes(c.tree[0].overlays[i].upper, reply)
             if record.len() != LANDED_BYTES { continue }
             if rt.bind(mut c, policy, .Some(i))? != binding { continue }
             let note: [u8; 32] = [0; 32]
@@ -137,8 +137,8 @@ fn Core.capture(mut c: Core) -> Vec<u8> needs { Host } fails { Error } {
     let out: Vec<u8> = []
     if !c.stored.is_empty() || !c.has_tree || c.revision() == .Some(1) { return out }
     out.push_bytes(c.machine())
-    for i in 0..c.tree.overlays.len() + 1 {
-        if i == 0 { pack_tree(c.tree, mut out)? } else { pack_tree(c.tree.overlays[i - 1].upper, mut out)? }
+    for i in 0..c.tree[0].overlays.len() + 1 {
+        if i == 0 { pack_tree(c.tree[0], mut out)? } else { pack_tree(c.tree[0].overlays[i - 1].upper, mut out)? }
     }
     out
 }
@@ -157,7 +157,7 @@ fn Core.install(mut c: Core, bytes: [u8]) fails { Error } {
     if bytes.len() < 16 { fail .InvalidSnapshot }
     let trees: Vec<files.Volume> = []
     let at: u64 = 16
-    for _ in 0..c.tree.overlays.len() + 1 {
+    for _ in 0..c.tree[0].overlays.len() + 1 {
         let tree = files.Volume.new()
         at += files.unpack(mut tree, bytes[at..]) catch { e => { fail if e == .OutOfMemory { Error.OutOfMemory } else { Error.InvalidSnapshot } } }
         trees.push(move tree)
@@ -167,10 +167,10 @@ fn Core.install(mut c: Core, bytes: [u8]) fails { Error } {
     let machine: [u8; 16] = [0; 16]
     for i in 0..16 { machine[i] = bytes[i] }
     c.identity = .Some(machine)
-    std.mem.swap(mut c.tree.mounts, mut trees[0].mounts)
-    std.mem.swap(mut c.tree.overlays, mut trees[0].overlays)
-    std.mem.swap(mut c.tree, mut trees[0])
-    for i in 0..c.initial.len() { std.mem.swap(mut c.tree.overlays[i].upper, mut trees[i + 1]) }
+    std.mem.swap(mut c.tree[0].mounts, mut trees[0].mounts)
+    std.mem.swap(mut c.tree[0].overlays, mut trees[0].overlays)
+    std.mem.swap(mut c.tree[0], mut trees[0])
+    for i in 0..c.initial.len() { std.mem.swap(mut c.tree[0].overlays[i].upper, mut trees[i + 1]) }
 }
 
 /// Appends the last clean wait, with the gathered result and the unread answers.

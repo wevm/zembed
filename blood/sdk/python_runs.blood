@@ -240,7 +240,7 @@ fn ended_python(move run: PythonRun) -> Ran fails { Error } {
 fn Asking.escalate(a: Asking, mut p: PythonRun, request: ScriptRequest) -> Option<Ran> needs { files.Host } fails { Error } {
     // The lookups read the volume outside the journal, so the pass records what one without them
     // would.
-    let missing: Option<Vec<Vec<u8>>> = a.rt.core.with_mutex { mut c => p.running.missing(request.source, mut c.tree) }
+    let missing: Option<Vec<Vec<u8>>> = a.rt.core.with_mutex { mut c => p.running.missing(request.source, mut c.tree[0]) }
     let modules = missing?
     if modules.is_empty() { return .None }
     let input: Vec<u8> = b"{\"source\":".to_vec()
