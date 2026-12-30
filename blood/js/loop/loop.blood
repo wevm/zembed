@@ -294,6 +294,7 @@ priv fn iterate(mut vm: js.Vm, mut l: Block) {
     let left = before
     let cost = l.cost
     let running = true
+    assert stop.to_u64() <= l.code.len()
     while running && left >= cost {
         let x = l.reg(head.a)
         let y = l.reg(head.b)
@@ -323,6 +324,7 @@ priv fn iterate(mut vm: js.Vm, mut l: Block) {
                     let hit = map_native(mut vm, js.id.MAP_PROTOTYPE_DELETE, l.output, [js.Value.number(a)])
                     if hit == js.TRUE { l.reg(i.b) + 1.0 } else { l.reg(i.b) }
                 },
+                .Band => js.ops.numeric(.Band, a, l.reg(i.b)),
                 _ => js.ops.numeric(i.op, a, l.reg(i.b)),
             }
             l.regs[i.dst.to_u64()] = r

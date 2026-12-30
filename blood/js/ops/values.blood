@@ -234,7 +234,7 @@ priv fn arith(mut vm: js.Vm, end: u32, o: js.Op) fails { js.Error } {
 /// ToInt32, with the values that already are one tested first.
 @inline(always)
 priv fn int32(x: f64) -> i32 {
-    let i = x.to_i32()
+    let i = js.low_bits(x).to_i32()
     if i.to_f64() == x { i } else { js.number.to_int32(x) }
 }
 
@@ -273,8 +273,8 @@ priv fn bitwise(o: js.Op, x: f64, y: f64) -> f64 {
 priv fn rem(x: f64, y: f64) -> f64 {
     // Non-negative integers below 2^32 take the integer remainder. A dividend of -0 has a sign to
     // keep, so its bits must be those of the converted integer.
-    let i = x.to_u32()
-    let j = y.to_u32()
+    let i = js.low_bits(x)
+    let j = js.low_bits(y)
     if i.to_f64().to_bits() == x.to_bits() && j.to_f64() == y && j != 0 { return (i % j).to_f64() }
     rem_slow(x, y)
 }

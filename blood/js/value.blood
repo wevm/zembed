@@ -57,6 +57,12 @@ pub fn Value.number(x: f64) -> Value {
     Value { raw: x.to_bits() }
 }
 
+/// The low 32 bits of `x` when it is an integer from -2^31 to 2^32 - 1, and any bits otherwise, so a
+/// caller compares the result with `x`. The sum has `x` in the low bits of its mantissa. A
+/// conversion of any double would clamp it first, which takes three more steps.
+@inline(always)
+pub fn low_bits(x: f64) -> u32 { (x + 6755399441055744.0).to_bits().to_u32() }
+
 @inline(always)
 pub fn Value.of_u32(x: u32) -> Value { Value { raw: x.to_f64().to_bits() } }
 
