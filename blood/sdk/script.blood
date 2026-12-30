@@ -1,0 +1,510 @@
+// Ports `Pass` of src/sdk/script.zig at 6818f0cd: what a shell script asks of the runtime while
+// it runs, and the journal that repeats a script up to its next call without an answer.
+//
+// A script runs in one of two ways. A journaled script keeps no interpreter while it waits. Its
+// next pass starts again from the first line, and `history` answers each file call and command
+// the earlier passes made, failed writes included, so no effect happens twice. A live script,
+// whose cell no checkpoint and no replay needs, keeps its interpreter in place.
+//
+// `Asking` holds what a script's calls share. The shell reaches it through two layers: `Journaled`
+// surrounds each file call of a journaled pass, and `Called` answers a command that a utility
+// runs, as `awk`'s `system` does. `Asking.slice` answers the script's own commands.
+namespace sdk
+
+/// The most commands one script leaves to the host.
+const MAX_HOST_COMMANDS: u64 = 64
+/// The steps of every shell process in one slice, about 4 ms of `while :; do :; done`.
+const SHELL_STEPS: u64 = 65536
+/// The most bytes of one call's input, and of one script's observations.
+const MAX_OBSERVED: u32 = 8388608
+
+/// What a script starts from.
+pub struct ScriptRequest {
+    source: Vec<u8> = []
+    stdin: Vec<u8> = []
+    argv: Vec<Vec<u8>> = []
+    /// An unknown command fails as in bash, so the only calls are the runtime's own tools and the
+    /// loads a lazy file waits on.
+    exec: Option<bool> = .None
+    /// Commands a spawned script leaves to the host, though the runtime provides them.
+    host_commands: Vec<Vec<u8>> = []
+}
+
+/// What a script's call is. A key holds the kind, so a command's answer never replays as a tool's.
+@derive(Copy, Eq, std.EnumTag)
+enum CallKind {
+    Command
+    /// A tool with JSON input and a JSON result.
+    Value
+    File
+    /// A wait on an unloaded file of a lazy mount, under the digest of the file call.
+    Load
+}
+
+const CALL_KINDS: [CallKind; 4] = [.Command, .Value, .File, .Load]
+const CALL_KIND_NAMES: [str; 4] = ["command", "value", "file", "load"]
+
+struct ScriptReply { value: Vec<u8>, failed: bool = false }
+
+/// One observation of a script, and the digest of the call that made it.
+struct Seen { key: [u8; 32], reply: ScriptReply }
+
+/// A script's observations, which outlast the cell's answers that the host takes.
+struct Observations { room: u32 = MAX_OBSERVED, effects: Vec<Seen> = [] }
+
+fn effect_key(kind: CallKind, name: [u8], input: [u8]) -> [u8; 32] {
+    let text: Vec<u8> = []
+    text.push_bytes(CALL_KIND_NAMES[kind.tag()])
+    text.push_bytes(name)
+    text.push(0)
+    text.push_bytes(input)
+    files.digest(text)
+}
+
+/// Charges the digest, the flag and the length on the wire beside the value.
+fn Observations.add(mut o: Observations, key: [u8; 32], move reply: ScriptReply) fails { Error } {
+    let cost = 37 + reply.value.len()
+    if cost > o.room.to_u64() { fail .Limit }
+    o.room -= cost.to_u32()
+    o.effects.push(Seen { key, reply: move reply })
+}
+
+/// A command's answer.
+struct Ran { status: u8, stdout: Vec<u8>, stderr: Vec<u8> }
+
+fn read_ran(text: [u8]) -> Ran fails { Error } {
+    let d = sdk.json.parse(text)
+    match try d.ran() { .Ok(r) => r, .Err(_) => { fail .InvalidJson } }
+}
+
+fn sdk.json.Doc.ran(d: sdk.json.Doc) -> Ran fails { sdk.json.Refusal } {
+    let f = d.fields(0, ["status", "stderr", "stdout"], false)?
+    let status = d.unsigned(d.required(f[0])?, 255)?.to_u8()
+    let out = Ran { status, stdout: if f[2] == NONE { [] } else { d.bytes(f[2])? }, stderr: if f[1] == NONE { [] } else { d.bytes(f[1])? } }
+    d.finish()?
+    out
+}
+
+/// The bytes a JSON string holds.
+fn read_text(text: [u8]) -> Vec<u8> fails { Error } {
+    let d = sdk.json.parse(text)
+    if d.is_empty() || d.broken { fail .InvalidJson }
+    d.bytes(0) catch { _ => { fail .InvalidJson } }
+}
+
+/// Refuses a malformed answer before the call it settles is gone.
+fn CallKind.validate(kind: CallKind, value: [u8]) fails { Error } {
+    match kind {
+        .Value => { if !sdk.json.valid(value) { fail .InvalidJson } },
+        .Command => { let _ = read_ran(value)? },
+        .Load => { if value != b"null" { fail .InvalidJson } },
+        .File => { assert false },
+    }
+}
+
+/// The state of one pass, or of a live script's slices.
+struct ScriptPass {
+    /// Names the tools the runtime answers for the script.
+    job: Job
+    /// The script runs as `sh.exec` does.
+    exec: bool = false
+    live: bool = false
+    /// The script answers a call of an engine, whose scheduler settles the tape in order.
+    nested: bool = false
+    /// The commands the script leaves to the host.
+    left: Vec<Vec<u8>> = []
+    seen: Observations = Observations {}
+    /// The next observation of an earlier pass, and their count.
+    at: u64 = 0
+    known: u64 = 0
+    next_leaf: u32 = FIRST_LEAF
+    /// The answers this pass took from the tape.
+    settled: u64 = 0
+    waits: Option<(CallKind, Call)> = .None
+    /// The answer a live script's command goes on with.
+    answer: Option<ScriptReply> = .None
+    /// The roots a file that `curl` writes may lie under, and the time it takes.
+    read: Vec<u8> = []
+    write: Vec<u8> = []
+    time: i64 = 0
+    /// The quoted digest of the file call that runs.
+    file: Vec<u8> = []
+    stopped: bool = false
+    failure: Option<Error> = .None
+}
+
+/// Ends the pass, at a call without an answer or for `failure`.
+fn ScriptPass.stop(mut p: ScriptPass, failure: Option<Error>) {
+    if !p.stopped { p.failure = failure }
+    p.stopped = true
+}
+
+/// The answer to a call, or none when the script waits for it. An empty input is one the script
+/// left out, which reads as `null`.
+fn ScriptPass.request(mut p: ScriptPass, tape: Shared<Mutex<Bridge>>, kind: CallKind, name: [u8], input: [u8]) -> Option<ScriptReply> fails { Error } {
+    if p.live {
+        if p.answer.is_some() { return std.mem.replace(mut p.answer, .None) }
+        assert p.waits.is_none()
+        return p.issue(tape, kind, name, input)?
+    }
+    // The loads an operation waited on precede its observation, and the operation now runs past
+    // them.
+    if kind == .File {
+        let load = effect_key(.Load, "fs.load", input)
+        while p.at < p.known && p.seen.effects[p.at].key == load { p.at += 1 }
+    }
+    // Only the observations of earlier passes replay. A fresh write cannot answer the next read.
+    if p.at == p.known { return p.issue(tape, kind, name, input)? }
+    if effect_key(kind, name, if input.is_empty() { "null" } else { input }) != p.seen.effects[p.at].key { fail .Diverged }
+    p.at += 1
+    let reply: view ScriptReply = p.seen.effects[p.at - 1].reply
+    .Some(ScriptReply { value: reply.value.clone(), failed: reply.failed })
+}
+
+/// Starts a call no earlier pass made. A replay answers it from the tape.
+fn ScriptPass.issue(mut p: ScriptPass, tape: Shared<Mutex<Bridge>>, kind: CallKind, name: [u8], input: [u8]) -> Option<ScriptReply> fails { Error } {
+    if kind == .File { return p.issue_file(tape, name, input)? }
+    if input.len() > MAX_OBSERVED.to_u64() { fail .Limit }
+    let omitted = input.is_empty()
+    let call = Call { id: p.new_leaf()?, tool: name.to_vec(), input: if omitted { b"null".to_vec() } else { input.to_vec() }, omitted }
+    if p.replayed(tape, kind, call)? is .Some(reply) { return .Some(reply) }
+    p.waits = .Some((kind, move call))
+    .None
+}
+
+fn ScriptPass.new_leaf(mut p: ScriptPass) -> u32 fails { Error } {
+    if p.next_leaf >= LEAF_END { fail .Limit }
+    p.next_leaf += 1
+    p.next_leaf - 1
+}
+
+/// The recorded observation of a file call while a replay runs. Otherwise the call runs.
+fn ScriptPass.issue_file(mut p: ScriptPass, tape: Shared<Mutex<Bridge>>, name: [u8], input: [u8]) -> Option<ScriptReply> fails { Error } {
+    let replays = tape.with_mutex { mut b => b.records && !b.tape.replay.is_empty() }
+    if !replays { return .None }
+    p.loaded(tape, input)?
+    let made = Call { id: 0, tool: name.to_vec(), input: input.to_vec() }
+    let recorded = tape.with_mutex { mut b => try b.tape.sync_reply(made) }
+    let saved = match recorded {
+        .Ok(a) => a,
+        .Err(_) => { fail .Diverged },
+    }
+    let reply = read_reply(saved.value) ?? { fail .Diverged }
+    p.seen.add(effect_key(.File, name, input), ScriptReply { value: reply.value.clone(), failed: reply.failed })?
+    .Some(reply)
+}
+
+fn read_reply(text: [u8]) -> Option<ScriptReply> {
+    let d = sdk.json.parse(text)
+    let .Ok(f) = try d.fields(0, ["value", "failed"], false) else { return .None }
+    if d.broken || f[0] == NONE { return .None }
+    let .Ok(value) = try d.bytes(f[0]) else { return .None }
+    let failed = false
+    if f[1] != NONE {
+        let .Ok(b) = try d.boolean(f[1]) else { return .None }
+        failed = b
+    }
+    .Some(ScriptReply { value, failed })
+}
+
+/// Takes the loads the tape holds before the observation of the file call `input`. One operation
+/// can wait more than once, as a stat and then a read land.
+fn ScriptPass.loaded(mut p: ScriptPass, tape: Shared<Mutex<Bridge>>, input: [u8]) fails { Error } {
+    // Each wait took one leaf, so the waits never outnumber the script's calls.
+    for _ in 0..MAX_PENDING {
+        let next: Option<bool> = tape.with_mutex { mut b =>
+            if !b.tape.replaying() { return .None }
+            let at: view Answered = b.tape.replay[b.tape.cursor]
+            if at.sync || at.call.tool != b"fs.load" { return .None }
+            .Some(at.call.input == input)
+        }
+        let .Some(same) = next else { return }
+        if !same { fail .Diverged }
+        let call = Call { id: p.new_leaf()?, tool: b"fs.load".to_vec(), input: input.to_vec() }
+        if p.replayed(tape, .Load, call)? is .None { fail .Diverged }
+    }
+    fail .Limit
+}
+
+/// The tape's answer to `call` at the cursor. A script of an engine's call waits instead, since the
+/// scheduler must advance the clock and settle the sibling calls in order.
+fn ScriptPass.replayed(mut p: ScriptPass, tape: Shared<Mutex<Bridge>>, kind: CallKind, call: Call) -> Option<ScriptReply> fails { Error } {
+    if p.nested { return .None }
+    let taken: Result<Option<ScriptReply>, Error> = tape.with_mutex { mut b => try b.tape.take_wait(kind, call) }
+    match move taken {
+        .Ok(.Some(reply)) => {
+            p.settled += 1
+            p.seen.add(effect_key(kind, call.tool, call.input), ScriptReply { value: reply.value.clone(), failed: reply.failed })?
+            .Some(reply)
+        },
+        .Ok(.None) => .None,
+        .Err(e) => { fail e },
+    }
+}
+
+fn Tape.take_wait(mut t: Tape, kind: CallKind, call: Call) -> Option<ScriptReply> fails { Error } {
+    if !t.replaying() { return .None }
+    let recorded = t.replay[t.cursor].clone()
+    if recorded.sync || !recorded.clock.is_empty() || recorded.now.is_some() || recorded.call.id != call.id { return .None }
+    let same = same_call(call, recorded.call) catch { _ => { fail .Diverged } }
+    if !same { fail .Diverged }
+    let reply = ScriptReply { value: recorded.value.clone() }
+    if recorded.message is .Some(text) {
+        reply = ScriptReply { value: [], failed: true }
+        sdk.json.push_text(mut reply.value, text)
+    } else { if (try kind.validate(recorded.value)) is .Err(_) { fail .Diverged } }
+    t.keep(move recorded)
+    t.cursor += 1
+    .Some(reply)
+}
+
+/// What the calls of one script share while it runs.
+linear struct Asking { rt: Runtime, bridge: Shared<Mutex<Bridge>>, pass: Shared<Mutex<ScriptPass>> }
+
+/// Ends the calls and returns the pass they left.
+fn Asking.finish(move a: Asking) -> ScriptPass {
+    let Asking { rt, bridge, pass } = move a
+    let out = pass.with_mutex { mut p => std.mem.replace(mut p, ScriptPass { job: Job { policy: 0, meter: 0, grants: Capabilities {} } }) }
+    pass.release_mutex()
+    bridge.release_mutex()
+    rt.release()
+    out
+}
+
+fn Asking.request(a: Asking, kind: CallKind, name: [u8], input: [u8]) -> Option<ScriptReply> fails { Error } {
+    let done = a.pass.with_mutex { mut p => try p.request(a.bridge, kind, name, input) }
+    match done {
+        .Ok(reply) => reply,
+        .Err(e) => { fail e },
+    }
+}
+
+/// Whether the runtime answers the tool `name` of the script itself. A script reaches files,
+/// commands and interpreters without `tools`, so those are not tools.
+fn Asking.registered(a: Asking, name: [u8]) -> bool { a.pass.with_mutex { mut p => a.rt.answers(p.job, name) } }
+
+fn Runtime.answers(rt: Runtime, job: Job, name: [u8]) -> bool {
+    match rt.route(job, name) {
+        .Some(.Custom) | .Some(.Net) | .Some(.Search) => true,
+        _ => false,
+    }
+}
+
+fn Asking.stopped(a: Asking) -> bool { a.pass.with_mutex { mut p => p.stopped } }
+
+/// Answers a command. None when the script waits for the answer, or its pass ended. `apart` marks a
+/// command that a utility runs, which no live script can wait for.
+fn Asking.execute(a: Asking, call: shell.Call, apart: bool, mut tree: Vec<files.Volume>) -> Option<shell.Answer> needs { files.Host } {
+    let (stopped, exec, left, live) = a.pass.with_mutex { mut p => (p.stopped, p.exec, contains(p.left, call.argv[0]), p.live) }
+    if stopped { return .None }
+    let done: Result<Option<shell.Answer>, Error> = if left { try a.ask(call) } else { try a.dispatch(call, exec, live && apart, mut tree) }
+    match move done {
+        .Ok(.Some(answer)) => .Some(answer),
+        .Ok(.None) => {
+            a.pass.with_mutex { mut p => { if !p.live { p.stop(.None) } } }
+            .None
+        },
+        .Err(e) => {
+            a.pass.with_mutex { mut p => p.stop(.Some(e)) }
+            .None
+        },
+    }
+}
+
+fn Asking.dispatch(a: Asking, call: shell.Call, exec: bool, alone: bool, mut tree: Vec<files.Volume>) -> Option<shell.Answer> needs { files.Host } fails { Error } {
+    let name: [u8] = call.argv[0]
+    if a.registered(name) { return a.call_tool(call, alone)? }
+    if name == b"curl" && a.registered("net.fetch") {
+        match shell.curl_command(call.argv) {
+            .Get { url, quiet, show_error, fail_on_error, output } => {
+                if alone { return .Some(.Unknown) }
+                let asked = Curl { url, shown: !quiet || show_error, fails: fail_on_error, output }
+                return a.fetch(call, asked, mut tree)?
+            },
+            // A spawned script's host may have the whole program.
+            .Unsupported(option) => {
+                if exec { return .Some(answered(call, 2, "", ["curl: option ", option, ": not supported here\n"], false)) }
+            },
+        }
+    }
+    if exec { .Some(.Unknown) } else { a.ask(call)? }
+}
+
+fn answered(call: shell.Call, status: u8, stdout: [u8], stderr: [[u8]], unread: bool) -> shell.Answer {
+    let err: Vec<u8> = []
+    for part in stderr { err.push_bytes(part) }
+    .Ran { status, stdout: stdout.to_vec(), stderr: err, fuel: call.fuel, unread }
+}
+
+/// Sends the command to the host as `sh.command`, which answers its status and streams.
+fn Asking.ask(a: Asking, call: shell.Call) -> Option<shell.Answer> fails { Error } {
+    let input: Vec<u8> = []
+    input.push_bytes("{\"argv\":")
+    push_names(mut input, call.argv)
+    input.push_bytes(",\"cwd\":")
+    sdk.json.push_text(mut input, call.cwd)
+    input.push_bytes(",\"stdin\":")
+    sdk.json.push_text(mut input, call.stdin)
+    input.push_bytes(",\"env\":{")
+    for i in 0..call.env.len() {
+        if i != 0 { input.push(',') }
+        sdk.json.push_text(mut input, call.env[i].name)
+        input.push(':')
+        sdk.json.push_text(mut input, call.env[i].value)
+    }
+    input.push_bytes("}}")
+    let .Some(reply) = a.request(.Command, "sh.command", input)? else { return .None }
+    if reply.failed { return .Some(answered(call, 127, "", [read_text(reply.value)?[..], "\n"], false)) }
+    let done = read_ran(reply.value)?
+    .Some(answered(call, done.status, done.stdout, [done.stderr[..]], false))
+}
+
+/// A tool named as a command takes the input JavaScript gives it: its one argument read as JSON or,
+/// when it is not JSON, as text. Text prints as it is, another result as JSON, and `null` prints
+/// nothing. A loop that reads its lines from standard input keeps them.
+fn Asking.call_tool(a: Asking, call: shell.Call, alone: bool) -> Option<shell.Answer> fails { Error } {
+    let name: [u8] = call.argv[0]
+    if call.argv.len() > 2 { return .Some(answered(call, 2, "", [name, ": takes one argument, as JSON or text\n"], true)) }
+    if alone { return .Some(.Unknown) }
+    let input: Vec<u8> = []
+    if call.argv.len() == 2 {
+        if sdk.json.valid(call.argv[1]) { input = call.argv[1].clone() } else { sdk.json.push_text(mut input, call.argv[1]) }
+    }
+    let .Some(reply) = a.request(.Value, name, input)? else { return .None }
+    if reply.failed { return .Some(answered(call, 1, "", [name, ": ", read_text(reply.value)?[..], "\n"], true)) }
+    let value = trimmed(reply.value)
+    if value == b"null" { return .Some(answered(call, 0, "", [], true)) }
+    let text = if value[0] != '"' { value.to_vec() } else { read_text(value)? }
+    if text.is_empty() || text[text.len() - 1] != '\n' { text.push('\n') }
+    .Some(answered(call, 0, text, [], true))
+}
+
+fn trimmed(s: [u8]) -> [u8] {
+    let from: u64 = 0
+    let to = s.len()
+    while from < to && is_blank(s[from]) { from += 1 }
+    while to > from && is_blank(s[to - 1]) { to -= 1 }
+    s[from..to]
+}
+
+fn is_blank(b: u8) -> bool { b == ' ' || b == '\t' || b == '\r' || b == '\n' }
+
+/// What a `curl` command asks for.
+struct Curl {
+    url: Vec<u8>
+    /// Whether a failure prints its message.
+    shown: bool
+    /// Whether an HTTP error ends the command with status 22.
+    fails: bool
+    output: Option<Vec<u8>>
+}
+
+/// `curl` sends its GET through `net.fetch`, so the view's hosts and redirect checks hold.
+fn Asking.fetch(a: Asking, call: shell.Call, curl: Curl, mut tree: Vec<files.Volume>) -> Option<shell.Answer> needs { files.Host } fails { Error } {
+    let input: Vec<u8> = b"{\"url\":".to_vec()
+    sdk.json.push_text(mut input, curl.url)
+    input.push('}')
+    let .Some(reply) = a.request(.Value, "net.fetch", input)? else { return .None }
+    if reply.failed {
+        let why = read_text(reply.value)?
+        return .Some(curl.answer(call, 7, ["(7) Failed to fetch ", curl.url, ": ", why]))
+    }
+    let (body, status) = read_response(reply.value)?
+    if curl.fails && status >= 400 {
+        let code: Vec<u8> = []
+        sdk.json.push_u64(mut code, status)
+        return .Some(curl.answer(call, 22, ["(22) The requested URL returned error: ", code]))
+    }
+    let .Some(path) = curl.output else { return .Some(answered(call, 0, body, [], true)) }
+    if path == b"/dev/null" || a.save(call.cwd, path, body, mut tree)? { return .Some(answered(call, 0, "", [], true)) }
+    .Some(curl.answer(call, 23, ["(23) Failure writing output to ", path]))
+}
+
+/// A failure of `curl`, whose message `-s` hides.
+fn Curl.answer(curl: Curl, call: shell.Call, status: u8, why: [[u8]]) -> shell.Answer {
+    if !curl.shown { return answered(call, status, "", [], true) }
+    let told: Vec<u8> = b"curl: ".to_vec()
+    for part in why { told.push_bytes(part) }
+    told.push('\n')
+    answered(call, status, "", [told], true)
+}
+
+fn read_response(text: [u8]) -> (Vec<u8>, u64) fails { Error } {
+    let d = sdk.json.parse(text)
+    let f = d.fields(0, ["body", "status"], false) catch { _ => { fail .InvalidJson } }
+    if d.broken || f[0] == NONE || f[1] == NONE { fail .InvalidJson }
+    let body = d.bytes(f[0]) catch { _ => { fail .InvalidJson } }
+    let status = d.unsigned(f[1], 65535) catch { _ => { fail .InvalidJson } }
+    (body, status)
+}
+
+/// Writes `curl`'s output file, or returns false when the view's grants or the volume refuse it.
+fn Asking.save(a: Asking, cwd: [u8], path: [u8], body: [u8], mut tree: Vec<files.Volume>) -> bool needs { files.Host } fails { Error } {
+    if tree.is_empty() { return false }
+    let (read, write, time) = a.pass.with_mutex { mut p => (p.read.clone(), p.write.clone(), p.time) }
+    let access = files.Access { cwd, read, write }
+    match try tree[0].apply(access, files.Request { op: .Upsert, path, a: body, time: .Some(time) }) {
+        .Ok(_) => true,
+        .Err(.OutOfMemory) => { fail .OutOfMemory },
+        .Err(_) => false,
+    }
+}
+
+/// How a slice of a script ended.
+@derive(Copy, Eq)
+enum SliceEnd { Ended, Sliced, Waits }
+
+/// Runs one slice of the script, and answers its commands. `asked` is the command a live script
+/// waits on, which goes on once the answer is there. The caller holds the volume's lock.
+fn Asking.slice(a: Asking, mut running: shell.Running, mut asked: Option<shell.Call>, mut tree: files.Volume) -> SliceEnd needs { files.Host } {
+    let steps = SHELL_STEPS
+    loop {
+        let waited = asked.is_some()
+        let call: shell.Call = match std.mem.replace(mut asked, .None) {
+            .Some(c) => c,
+            .None => {
+                let stop = provide { Called(a) } { running.advance(mut tree, .Some(steps)) }
+                match stop {
+                    .Ended => { return .Ended },
+                    .Sliced => { return .Sliced },
+                    // A host's answer within the step costs no step of the slice.
+                    .Command(c) => {
+                        steps = running.steps_left() + 1
+                        c
+                    },
+                }
+            },
+        }
+        let own: Vec<files.Volume> = [std.mem.replace(mut tree, files.Volume.new())]
+        let answer = a.execute(call, false, mut own)
+        if own.try_pop() is .Some(v) { tree = v }
+        match move answer {
+            .None => {
+                asked = .Some(call)
+                return .Waits
+            },
+            // A live script's command runs again to take its answer, which costs one more step.
+            .Some(.Ran { status, stdout, stderr, fuel, unread }) => {
+                running.answer(.Ran { status, stdout, stderr, fuel: if waited { fuel.saturating_sub(1) } else { fuel }, unread })
+            },
+            .Some(.Unknown) => running.answer(.Unknown),
+        }
+    }
+}
+
+/// Answers the commands that run inside a utility.
+layer Called(a: view Asking): shell.Commands needs { files.Host } {
+    fn run(call: shell.HostCall, mut volume: Vec<files.Volume>) -> shell.HostReply {
+        let asked = shell.Call {
+            argv: call.argv.clone(), cwd: call.cwd.clone(), stdin: call.stdin.clone(), env: call.env.clone(), fuel: call.fuel
+            memory: std.num.min(call.memory, 4294967295).to_u32()
+        }
+        match move a.execute(asked, true, mut volume) {
+            .None => shell.HostReply { status: .None, stopped: true },
+            .Some(.Unknown) => shell.HostReply { status: .None },
+            .Some(.Ran { status, stdout, stderr, fuel, unread }) => shell.HostReply { status: .Some(status), stdout, stderr, unread, fuel: .Some(fuel) },
+        }
+    }
+
+    fn stopped() -> bool { a.stopped() }
+}

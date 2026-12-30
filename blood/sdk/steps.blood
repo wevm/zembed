@@ -43,11 +43,17 @@ fn Cell.settle(mut c: Cell, id: u32, value: [u8], message: Option<[u8]>, now: Op
             b.tape.answers.len() - 1
         }
     }
-    if now is .Some(time) { c.raw[0].advance(time) }
     let before = c.settled
-    c.enter()
-    let result = provide { Engine(c.rt, c.bridge) } { try c.answer(index, id, value, message.is_some()) }
-    c.leave()
+    let result: Result<(), Error> = match c.script_at(id) {
+        .Some(i) => try c.settle_script(i, index, value, message.is_some(), now),
+        .None => {
+            if now is .Some(time) { c.raw[0].advance(time) }
+            c.enter()
+            let done = provide { Engine(c.rt, c.bridge) } { try c.answer(index, id, value, message.is_some()) }
+            c.leave()
+            done
+        },
+    }
     if c.settled != before { c.mark_revision() }
     if result is .Err(e) {
         if c.records && c.settled == before { c.bridge.with_mutex { mut b => b.tape.answers.truncate(at) } }
@@ -60,6 +66,15 @@ fn Cell.answer(mut c: Cell, index: u64, id: u32, value: [u8], failed: bool) need
     c.settled += 1
     c.remove(index)
     c.update(state)?
+}
+
+/// Gives a script the answer it waits for, and runs it on.
+fn Cell.settle_script(mut c: Cell, i: u64, index: u64, value: [u8], failed: bool, now: Option<f64>) needs { Host, files.Host } fails { Error } {
+    c.answer_script(i, value, failed)?
+    c.settled += 1
+    c.remove(index)
+    if now is .Some(time) { if !c.raw.is_empty() { c.raw[0].advance(time) } }
+    c.run_script(i)?
 }
 
 fn Cell.next_slice(mut c: Cell) needs { cell.Host } fails { Error } {
@@ -76,6 +91,10 @@ fn Cell.list_waits(mut c: Cell) needs { cell.Host } fails { Error } {
 pub fn Cell.proceed(mut c: Cell) needs { Host, files.Host } fails { Error } {
     c.check()?
     if c.manual { c.rt.check_owner(c.recovering)? }
+    if c.raw.is_empty() {
+        if c.current.status != .Paused { fail .NotPaused }
+        return c.run_script(0)?
+    }
     c.enter()
     let result = provide { Engine(c.rt, c.bridge) } { try c.next_slice() }
     c.leave()

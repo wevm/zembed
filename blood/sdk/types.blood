@@ -57,6 +57,12 @@ pub service Host {
     fn pause();
     /// Whether each cell's heap starts small and grows (`cell.Host.grows`).
     fn grows() -> bool { false }
+    /// The memory services of `cell.Host`, by the same names. A host without them runs the same
+    /// cells with copies and page faults instead.
+    fn map_realm(mut heap: [u8], realm: [u8]) -> cell.Mapping { .Copy }
+    fn release(mut bytes: [u8]) -> bool { false }
+    fn commits() -> bool { false }
+    fn commit(mut bytes: [u8]) {}
     /// What the linked image serves.
     fn linked() -> Library;
     /// The trailer entry of each locale file the program links or names, sorted by tag, or empty

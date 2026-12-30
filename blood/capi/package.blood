@@ -9,6 +9,7 @@ Package {
         Dep { name: "files" },
         Dep { name: "intl" },
         Dep { name: "js" },
+        Dep { name: "pages", allow_ffi: true },
         Dep { name: "realm", allow_ffi: true },
         Dep { name: "sdk", allow_ffi: true },
     ]

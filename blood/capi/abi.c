@@ -845,22 +845,25 @@ int32_t zembed_live_decide(uint32_t flags, uint32_t record) {
   return action;
 }
 
-// What the core does not serve yet refuses, so every host links.
+// Scripts.
 
-// A build without interpreters grants neither language.
 int32_t zembed_runtime_sh(zembed_runtime *view, zembed_str source, zembed_job **out) {
-  (void)source;
   REFUSE_HELD(view->host);
   *out = NULL;
-  return ZEMBED_STATUS_DENIED;
+  uint64_t raw = 0;
+  int32_t code = zb_sh(view->raw, STR(source), &raw);
+  CHECK();
+  return code != 0 ? code : job_of(raw, view->host, out);
 }
 
 int32_t zembed_runtime_sh_inspect(zembed_runtime *view, zembed_str source, zembed_str options, zembed_buf *out) {
-  (void)source, (void)options, (void)out;
   REFUSE_HELD(view->host);
-  return ZEMBED_STATUS_DENIED;
+  int32_t code = zb_sh_inspect(view->raw, STR(source), STR(options), address_of(out));
+  CHECK();
+  return code;
 }
 
+// A build without Python grants no view its language.
 int32_t zembed_runtime_py(zembed_runtime *view, zembed_str source, zembed_str options, zembed_job **out) {
   (void)source, (void)options;
   REFUSE_HELD(view->host);

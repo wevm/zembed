@@ -1,10 +1,10 @@
-// The steps of the C ABI's jobs: `zembed_runtime_exec`, `zembed_runtime_invoke`, and the step,
-// settle and result of every job.
+// The steps of the C ABI's jobs: `zembed_runtime_exec`, `zembed_runtime_sh`,
+// `zembed_runtime_invoke`, and the step, settle and result of every job.
 namespace capi
 
 @export("zb_exec")
 pub fn exec(view: u64, source: [u8], options: [u8], mut out: u64) -> i32 {
-    provide { std.Unsafe } { provide { Shim, realm.Linked } {
+    provide { std.Unsafe } { provide { Shim, realm.Linked, pages.Sys } {
         let v = view_of(view)
         let made = provide { Program(v.host), Storage(v.host) } {
             provide { sdk.Served(v.remotes) } { with_realm(v.image) { image => try begin_run(v, image, source, options) } }
@@ -25,7 +25,7 @@ fn begin_run(v: View, image: cell.Image, source: [u8], options: [u8]) -> sdk.Ste
 
 @export("zb_invoke")
 pub fn invoke(view: u64, name: [u8], input: [u8], mut out: u64) -> i32 {
-    provide { std.Unsafe } { provide { Shim, realm.Linked } {
+    provide { std.Unsafe } { provide { Shim, realm.Linked, pages.Sys } {
         let v = view_of(view)
         match move try v.rt.invoke(v.policy, name, input) {
             .Ok(call) => {
@@ -38,6 +38,54 @@ pub fn invoke(view: u64, name: [u8], input: [u8], mut out: u64) -> i32 {
                 v.drop()
                 e.status()
             },
+        }
+    } }
+}
+
+/// A job whose result is a shell script's streams. It is a cell when the script can wait.
+@export("zb_sh")
+pub fn sh(view: u64, source: [u8], mut out: u64) -> i32 {
+    provide { std.Unsafe } { provide { Shim, realm.Linked, pages.Sys } {
+        let v = view_of(view)
+        let made = provide { Program(v.host), Storage(v.host) } {
+            provide { sdk.Served(v.remotes) } { with_realm(v.image) { image => try begin_script(v, image, source) } }
+        }
+        match move made {
+            .Ok(.Cell(m)) => box_job(Job { kind: .Cell, cells: [move m], exec: true, home: move v }, mut out),
+            .Ok(.Steps(s)) => box_job(Job { kind: .Script, scripts: [move s], home: move v }, mut out),
+            .Err(e) => {
+                v.drop()
+                e.status()
+            },
+        }
+    } }
+}
+
+linear enum Begun { Cell(sdk.Machine), Steps(sdk.Stepping) }
+
+fn begin_script(v: View, image: cell.Image, source: [u8]) -> Begun needs { sdk.Host, files.Host } fails { sdk.Error } {
+    if !v.rt.script_waits(v.policy, .Sh)? { return .Steps(move v.rt.begin_script(v.policy, image, source)?) }
+    let request = sdk.ScriptRequest { source: source.to_vec(), exec: .Some(true) }
+    .Cell(sdk.manual_machine(move v.rt.spawn_script(v.policy, .Sh, request, sdk.Spawn {}, image)?))
+}
+
+/// Writes the JSON report of each command `source` can run on the view, without running any.
+@export("zb_sh_inspect")
+pub fn sh_inspect(view: u64, source: [u8], options: [u8], reply: u64) -> i32 {
+    provide { std.Unsafe } { provide { Shim, realm.Linked, pages.Sys } {
+        let read = match try sdk.parse_inspect(options) {
+            .Ok(read) => read,
+            .Err(e) => return e.status(),
+        }
+        let v = view_of(view)
+        let out: Vec<u8> = []
+        let done = provide { Program(v.host), Storage(v.host) } {
+            provide { sdk.Served(v.remotes) } { try v.rt.inspect_script(v.policy, source, read.exec, read.host_commands, mut out) }
+        }
+        v.drop()
+        match done {
+            .Ok(_) => give(reply, out),
+            .Err(e) => e.status(),
         }
     } }
 }
@@ -65,7 +113,7 @@ const PROGRESS: [str; 4] = ["done", "waiting", "idle", "slice"]
 
 @export("zb_job_step")
 pub fn job_step(job: u64, reply: u64) -> i32 {
-    provide { std.Unsafe } { provide { Shim, realm.Linked } {
+    provide { std.Unsafe } { provide { Shim, realm.Linked, pages.Sys } {
         let j = job_of(job)
         let out: Vec<u8> = []
         let of_cell = j.kind == .Cell || j.kind == .Turn
@@ -85,6 +133,7 @@ fn Job.step(mut j: Job, mut out: Vec<u8>) needs { sdk.Host, files.Host, realm.Li
     j.cursor = .None
     if j.result is .Some(result) { return push_done(mut out, result) }
     if j.kind == .Invoke { return j.step_invoke(mut out)? }
+    if j.kind == .Script { return j.step_script(mut out)? }
     if j.kind == .Steps { return j.step_run(mut out)? }
     let o = move j.open()?
     let own = j.home.image.share()
@@ -102,6 +151,8 @@ fn Job.report_cell(mut j: Job, mut m: sdk.Machine, moved: Result<sdk.Progress, s
         .Err(e) => { fail e },
     }
     push_step(mut out, progress, j.home, m.take_work(), "")?
+    // The runtime answers every call of a script that runs as `exec` does, so it never idles.
+    if progress == .Idle && j.exec { fail .Unsupported }
     if progress == .Idle {
         j.idle = true
         out.push_bytes(",\"state\":")
@@ -110,12 +161,20 @@ fn Job.report_cell(mut j: Job, mut m: sdk.Machine, moved: Result<sdk.Progress, s
     }
     if progress == .Done {
         let result: Vec<u8> = []
-        m.push_result(mut result)?
+        if j.exec { m.push_streams(mut result)? } else { m.push_result(mut result)? }
         out.push_bytes(",\"result\":")
         out.push_bytes(result)
         j.result = .Some(move result)
     }
     out.push('}')
+}
+
+/// Runs one slice of a script that cannot wait, so the host keeps control between slices.
+fn Job.step_script(mut j: Job, mut out: Vec<u8>) needs { sdk.Host, files.Host } fails { sdk.Error } {
+    let result: Vec<u8> = []
+    if !j.scripts[0].step(mut result)? { return out.push_bytes("{\"progress\":\"slice\",\"work\":[],\"events\":[]}") }
+    push_done(mut out, result)
+    j.result = .Some(move result)
 }
 
 fn Job.step_run(mut j: Job, mut out: Vec<u8>) needs { sdk.Host, files.Host, realm.Linked, Shim } fails { sdk.Error } {
@@ -233,7 +292,7 @@ fn Job.step_invoke(mut j: Job, mut out: Vec<u8>) needs { Shim } fails { sdk.Erro
 
 @export("zb_job_settle")
 pub fn job_settle(job: u64, token: u64, reply: [u8]) -> i32 {
-    provide { std.Unsafe } { provide { Shim, realm.Linked } {
+    provide { std.Unsafe } { provide { Shim, realm.Linked, pages.Sys } {
         let read = try sdk.parse_reply(reply)
         let given = match move read {
             .Ok(r) => move r,
@@ -250,6 +309,7 @@ pub fn job_settle(job: u64, token: u64, reply: [u8]) -> i32 {
 
 fn Job.settle(mut j: Job, token: u64, move reply: sdk.Reply) needs { sdk.Host, files.Host, Shim } fails { sdk.Error } {
     if j.kind == .Steps { return j.runs[0].settle(token, move reply)? }
+    if j.kind == .Script { fail .NotPaused }
     if j.kind == .Invoke {
         if token != 1 || j.settled { return }
         if move reply is .Answer(a) {
