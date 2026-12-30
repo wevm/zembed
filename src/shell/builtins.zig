@@ -1009,26 +1009,26 @@ fn continueFn(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
 fn shift(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     assert(argv.len > 0);
     assert(index < sh.frames.items.len);
-    var n: u32 = 1;
+    var count: i64 = 1;
     const ops = if (argv.len > 1 and eql(argv[1], "--")) argv[2..] else argv[1..];
     if (ops.len > 1) return tooMany(sh, "shift");
     if (ops.len > 0) {
-        const v = number(ops[0]) orelse {
+        count = number(ops[0]) orelse {
             fail(sh, "shift", "{s}: numeric argument required", .{ops[0]});
             return 2;
         };
-        if (v < 0) {
+        if (count < 0) {
             fail(sh, "shift", "{s}: shift count out of range", .{ops[0]});
             return 1;
         }
-        n = @intCast(v);
     }
     const pos = &sh.env.positional;
-    if (n > pos.items.len) {
+    if (count > pos.items.len) {
         const verbose = sh.env.options.shift_verbose or sh.env.options.posix;
-        if (verbose) fail(sh, "shift", "{d}: shift count out of range", .{n});
+        if (verbose) fail(sh, "shift", "{d}: shift count out of range", .{count});
         return 1;
     }
+    const n: u32 = @intCast(count);
     for (pos.items[0..n]) |p| sh.gpa.free(p);
     std.mem.copyForwards([]u8, pos.items, pos.items[n..]);
     pos.shrinkRetainingCapacity(pos.items.len - n);
@@ -3906,7 +3906,7 @@ fn caller(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
         try sh.print(1, "{d} {s}\n", .{ stack[0].line, file });
         return 0;
     }
-    if (n + 1 >= stack.len) return 1;
+    if (n >= stack.len -| 1) return 1;
     try sh.print(1, "{d} {s} {s}\n", .{ stack[n].line, stack[n + 1].name, stack[n + 1].file });
     return 0;
 }

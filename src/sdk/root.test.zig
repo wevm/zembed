@@ -8948,3 +8948,31 @@ test "sh: cat reports an empty operand" {
     const missing = "cat: '': No such file or directory\n";
     try expectScript(box.sh, "echo a > f; cat '' f; echo $?", 0, "a\n1\n", missing);
 }
+
+test "sh: wait, pushd, shift and caller take numbers outside their range" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
+    defer box.deinit();
+    // bash 5.2.37 printed this, with its own name before each message.
+    try expectScript(box.sh,
+        \\exec 2>&1
+        \\wait 0; echo $?
+        \\cd /work; pushd +0; pushd +-0; echo $?
+        \\pushd --9223372036854775807; echo $?
+        \\set -- a b; shift 4294967296; echo $? $#
+        \\shopt -s shift_verbose; shift 9223372036854775807; echo $?
+        \\caller 4294967295; echo $?
+    , 0,
+        \\sh: line 2: wait: pid 0 is not a child of this shell
+        \\127
+        \\/work
+        \\/work
+        \\0
+        \\sh: line 4: pushd: directory stack empty
+        \\1
+        \\1 2
+        \\sh: line 6: shift: 9223372036854775807: shift count out of range
+        \\1
+        \\1
+        \\
+    , "");
+}

@@ -1734,7 +1734,7 @@ pub fn wait(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
 
 fn savedStatus(k: *Kernel, ppid: u32, pid: u32) ?u8 {
     assert(k.saved.items.len <= max_procs);
-    assert(pid > 0);
+    assert(ppid > 0);
     for (k.saved.items) |q| {
         if (q.pid == pid and q.ppid == ppid) return q.status;
     }

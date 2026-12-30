@@ -63,7 +63,7 @@ fn change(sh: *Shell, name: Bytes, dir: Bytes) Error!bool {
 fn rotate(sh: *Shell, n: u32, cd: bool) Error!u8 {
     const list = &sh.env.dirs;
     assert(n <= list.items.len);
-    assert(list.items.len > 0);
+    assert(sh.env.cwd.len > 0);
     var temp = try sh.alloc().dupe(u8, sh.env.cwd);
     for (0..n) |_| {
         const top = list.pop().?;
@@ -97,12 +97,12 @@ pub fn pushd(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
             break;
         } else if (eql(w, "-")) {
             break;
-        } else if (w[0] == '+' or w[0] == '-') {
+        } else if (w.len > 0 and (w[0] == '+' or w[0] == '-')) {
             var n = count(w) orelse {
                 builtins.fail(sh, "pushd", "{s}: invalid number", .{w});
                 return usage(sh, "pushd");
             };
-            if (w[0] == '-') n = @as(i64, @intCast(list.items.len)) - n;
+            if (w[0] == '-') n = @as(i64, @intCast(list.items.len)) -| n;
             if (n < 0 or n > list.items.len) return rangeError(sh, "pushd", w);
             turn = @intCast(n);
         } else break;
