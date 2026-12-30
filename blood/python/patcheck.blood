@@ -13,13 +13,12 @@ pub struct Problem {
 }
 
 /// The first problem among the cases' patterns, or null when they compile.
-pub fn cases(mut a: python.Arena, list: python.List<python.ast.Case>) -> Option<Problem> fails { python.Error } {
+pub fn cases(mut a: python.Arena, list: python.List<python.ast.Case>) -> Option<Problem> {
     for i in 0..list.n {
         let case = a.cases[list.at + i]
         let names: Vec<python.Text> = []
-        if pattern(mut a, case.pattern, mut names)? is .Some(problem) { return .Some(problem) }
-        let last = i + 1 == list.n
-        if !last && case.guard.is_none() && irrefutable(a, case.pattern) {
+        if pattern(mut a, case.pattern, mut names) is .Some(found) { return .Some(found) }
+        if i + 1 < list.n && case.guard.is_none() && irrefutable(a, case.pattern) {
             return .Some(unreachable(mut a, case.pattern))
         }
     }
@@ -31,324 +30,285 @@ priv fn irrefutable(a: python.Arena, p: u32) -> bool {
     match a.patterns[p].kind {
         .Capture(_) => true,
         .As(ax) => if ax.pattern is .Some(inner) { irrefutable(a, inner) } else { true },
-        .Alternatives(alts) => irrefutable(a, a.ids[alts.at + (alts.n - 1)]),
+        .Alternatives(alts) => irrefutable(a, last(a, alts)),
         _ => false,
     }
+}
+
+priv fn last(a: python.Arena, list: python.List<u32>) -> u32 { a.ids[list.at + list.n - 1] }
+
+/// A problem at pattern `p`.
+priv fn problem(mut a: python.Arena, p: u32, message: [u8]) -> Problem {
+    assert a.patterns[p].line >= 1
+    let text = a.text(message)
+    Problem { message: text, line: a.patterns[p].line }
 }
 
 /// The message for an irrefutable pattern that other patterns follow.
 priv fn unreachable(mut a: python.Arena, p: u32) -> Problem {
     assert irrefutable(a, p)
     let at = p
-    loop {
+    let name: Option<python.Text> = loop {
         match a.patterns[at].kind {
             .As(ax) => {
-                if ax.pattern is .Some(inner) {
-                    at = inner
-                } else {
-                    break
-                }
+                let .Some(inner) = ax.pattern else { break ax.name }
+                at = inner
             },
-            .Alternatives(alts) => {
-                at = a.ids[alts.at + (alts.n - 1)]
-            },
-            _ => break,
+            .Alternatives(alts) => at = last(a, alts),
+            .Capture(n) => break n,
+            _ => break .None,
         }
     }
-    let name: Option<python.Text> = match a.patterns[at].kind {
-        .Capture(n) => n,
-        .As(ax) => ax.name,
-        _ => .None,
-    }
-    assert a.patterns[p].line >= 1
-    if name is .Some(n) {
-        let bytes = a.text(python.cat([b"name capture '", a.view(n), b"' makes remaining patterns unreachable"]))
-        return Problem { message: bytes, line: a.patterns[p].line }
-    }
-    let bytes = a.text(b"wildcard makes remaining patterns unreachable")
-    Problem { message: bytes, line: a.patterns[p].line }
+    let .Some(n) = name else { return problem(mut a, at, b"wildcard makes remaining patterns unreachable") }
+    let message = python.cat([b"name capture '", a.view(n), b"' makes remaining patterns unreachable"])
+    problem(mut a, at, message)
 }
 
+/// Binds the name that pattern `p` captures.
 priv fn bind(
-    mut a: python.Arena, mut names: Vec<python.Text>, name: Option<python.Text>, line: u32,
+    mut a: python.Arena, mut names: Vec<python.Text>, name: Option<python.Text>, p: u32,
 ) -> Option<Problem> {
     let .Some(n) = name else { return .None }
     assert n.n > 0
     for seen in names {
-        if a.same(seen, n) {
-            let bytes = a.text(python.cat([b"multiple assignments to name '", a.view(n), b"' in pattern"]))
-            return .Some(Problem { message: bytes, line })
-        }
+        if !a.same(seen, n) { continue }
+        let message = python.cat([b"multiple assignments to name '", a.view(n), b"' in pattern"])
+        return .Some(problem(mut a, p, message))
     }
     names.push(n)
     .None
 }
 
-priv fn pattern(mut a: python.Arena, p: u32, mut names: Vec<python.Text>) -> Option<Problem> fails { python.Error } {
-    assert a.patterns[p].line >= 1
+priv fn pattern(mut a: python.Arena, p: u32, mut names: Vec<python.Text>) -> Option<Problem> {
     match a.patterns[p].kind {
-        .Capture(n) => return bind(mut a, mut names, n, a.patterns[p].line),
-        .Star(n) => return bind(mut a, mut names, n, a.patterns[p].line),
-        .Singleton(_) => return .None,
-        .Value(e) => return value(mut a, e, false),
+        .Capture(n) | .Star(n) => bind(mut a, mut names, n, p),
+        .Singleton(_) => .None,
+        .Value(e) => value(mut a, e, b"patterns may only match literals and attribute lookups"),
         .As(ax) => {
             if ax.pattern is .Some(inner) {
-                if pattern(mut a, inner, mut names)? is .Some(problem) { return .Some(problem) }
+                if pattern(mut a, inner, mut names) is .Some(found) { return .Some(found) }
             }
-            return bind(mut a, mut names, ax.name, a.patterns[p].line)
+            bind(mut a, mut names, ax.name, p)
         },
-        .Sequence(items) => {
-            let stars: u32 = 0
-            for i in 0..items.n {
-                let item = a.ids[items.at + i]
-                if a.patterns[item].kind is .Star(_) { stars += 1 }
-                if stars > 1 {
-                    let bytes = a.text(b"multiple starred names in sequence pattern")
-                    return .Some(Problem { message: bytes, line: a.patterns[p].line })
-                }
-                if pattern(mut a, item, mut names)? is .Some(problem) { return .Some(problem) }
-            }
-            return .None
-        },
-        .Mapping(m) => return mapping(mut a, p, m.keys, m.patterns, m.rest, mut names)?,
-        .Class(k) => {
-            for i in 0..k.names.n {
-                let n = a.names[k.names.at + i]
-                let list = k.names.sub(0, i)
-                for i in 0..list.n {
-                    let before = a.names[list.at + i]
-                    if a.same(n, before) {
-                        let bytes = a.text(python.cat([b"attribute name repeated in class pattern: ", a.view(n)]))
-                        return .Some(Problem { message: bytes, line: a.patterns[p].line })
-                    }
-                }
-            }
-            let list = [k.patterns, k.kw_patterns]
-            for group in list {
-                for i in 0..group.n {
-                    let item = a.ids[group.at + i]
-                    if pattern(mut a, item, mut names)? is .Some(problem) { return .Some(problem) }
-                }
-            }
-            return .None
-        },
-        .Alternatives(alts) => return alternatives(mut a, alts, mut names)?,
+        .Sequence(items) => sequence(mut a, p, items, mut names),
+        .Mapping(m) => mapping(mut a, p, m, mut names),
+        .Class(k) => class(mut a, p, k, mut names),
+        .Alternatives(alts) => alternatives(mut a, alts, mut names),
     }
+}
+
+/// The first problem among the patterns `list`.
+priv fn patterns(mut a: python.Arena, list: python.List<u32>, mut names: Vec<python.Text>) -> Option<Problem> {
+    for i in 0..list.n {
+        let item = a.ids[list.at + i]
+        if pattern(mut a, item, mut names) is .Some(found) { return .Some(found) }
+    }
+    .None
+}
+
+priv fn sequence(
+    mut a: python.Arena, p: u32, items: python.List<u32>, mut names: Vec<python.Text>,
+) -> Option<Problem> {
+    let stars: u32 = 0
+    for i in 0..items.n {
+        let item = a.ids[items.at + i]
+        if a.patterns[item].kind is .Star(_) { stars += 1 }
+        if stars > 1 { return .Some(problem(mut a, p, b"multiple starred names in sequence pattern")) }
+        if pattern(mut a, item, mut names) is .Some(found) { return .Some(found) }
+    }
+    .None
+}
+
+priv fn class(
+    mut a: python.Arena, p: u32, k: python.ast.PatternClass, mut names: Vec<python.Text>,
+) -> Option<Problem> {
+    for i in 0..k.names.n {
+        let n = a.names[k.names.at + i]
+        if !contains(a, k.names.sub(0, i), n) { continue }
+        let message = python.cat([b"attribute name repeated in class pattern: ", a.view(n)])
+        return .Some(problem(mut a, p, message))
+    }
+    if patterns(mut a, k.patterns, mut names) is .Some(found) { return .Some(found) }
+    patterns(mut a, k.kw_patterns, mut names)
 }
 
 priv fn alternatives(
     mut a: python.Arena, alts: python.List<u32>, mut names: Vec<python.Text>,
-) -> Option<Problem> fails { python.Error } {
+) -> Option<Problem> {
     assert alts.n >= 2
     let base = names.len()
-    let first: python.List<python.Text> = python.List { at: 0, n: 0 }
+    // The names that the first alternative binds, which every other one binds too.
+    let bound: Vec<python.Text> = []
     for i in 0..alts.n {
         let alt = a.ids[alts.at + i]
         if i + 1 < alts.n && irrefutable(a, alt) { return .Some(unreachable(mut a, alt)) }
-        let own: Vec<python.Text> = []
-        python.extend(mut own, names)
-        if pattern(mut a, alt, mut own)? is .Some(problem) { return .Some(problem) }
-        let bound = own[base..]
+        let own = names.clone()
+        if pattern(mut a, alt, mut own) is .Some(found) { return .Some(found) }
         if i == 0 {
-            let list = a.list_names(bound)
-            first = list
-            continue
-        }
-        let same = bound.len() == first.n.to_u64() && (for i2: u64 in 0..bound.len() {
-                let n = bound[i2]
-                if !contains(a, first, n) { break false }
-            } else {
-                true
-            })
-        if !same {
-            let text = a.text(b"alternative patterns bind different names")
-            return .Some(Problem { message: text, line: a.patterns[alt].line })
+            bound = own[base..].to_vec()
+        } else if !same_names(a, own[base..], bound) {
+            return .Some(problem(mut a, alt, b"alternative patterns bind different names"))
         }
     }
-    a.list_names_into(first, mut names)
+    python.extend(mut names, bound)
     .None
+}
+
+/// Whether two lists without repeats hold the same names.
+priv fn same_names(a: python.Arena, x: [python.Text], y: [python.Text]) -> bool {
+    if x.len() != y.len() { return false }
+    for n in x {
+        if !y.any({ other => a.same(other, n) }) { return false }
+    }
+    true
 }
 
 priv fn contains(a: python.Arena, list: python.List<python.Text>, name: python.Text) -> bool {
     for i in 0..list.n {
-        let n = a.names[list.at + i]
-        if a.same(n, name) { return true }
+        if a.same(a.names[list.at + i], name) { return true }
     }
     false
 }
 
 priv fn mapping(
-    mut a: python.Arena, p: u32, keys: python.List<u32>, patterns: python.List<u32>, rest: Option<python.Text>,
-    mut names: Vec<python.Text>,
-) -> Option<Problem> fails { python.Error } {
-    assert keys.n == patterns.n
-    for i in 0..keys.n {
-        let k = a.ids[keys.at + i]
-        if value(mut a, k, true) is .Some(problem) { return .Some(problem) }
+    mut a: python.Arena, p: u32, m: python.ast.PatternMapping, mut names: Vec<python.Text>,
+) -> Option<Problem> {
+    assert m.keys.n == m.patterns.n
+    let seen: Vec<Key> = []
+    for i in 0..m.keys.n {
+        let k = a.ids[m.keys.at + i]
+        let refused = value(mut a, k, b"mapping pattern keys may only match literals and attribute lookups")
+        if refused is .Some(found) { return .Some(found) }
         let .Some(key) = literal_key(mut a, k) else { continue }
-        let items = keys.sub(0, i)
-        for i in 0..items.n {
-            let before = a.ids[items.at + i]
-            let .Some(other) = literal_key(mut a, before) else { continue }
+        for other in seen {
             if !key.eql(a, other) { continue }
-            let bytes = a.text(python.cat([b"mapping pattern checks duplicate key (", a.view(key.repr), b")"]))
-            return .Some(Problem { message: bytes, line: a.patterns[p].line })
+            let message = python.cat([b"mapping pattern checks duplicate key (", a.view(key.repr), b")"])
+            return .Some(problem(mut a, p, message))
         }
+        seen.push(key)
     }
-    for i in 0..patterns.n {
-        let item = a.ids[patterns.at + i]
-        if pattern(mut a, item, mut names)? is .Some(problem) { return .Some(problem) }
-    }
-    bind(mut a, mut names, rest, a.patterns[p].line)
+    if patterns(mut a, m.patterns, mut names) is .Some(found) { return .Some(found) }
+    bind(mut a, mut names, m.rest, p)
 }
 
-@derive(Copy, Eq, Show, std.EnumTag)
-@repr(u8)
-pub enum KeyAnon {
-    Number
-    Str
-    Bytes
-    None
-}
-
-const KEY_ANON_ALL: [KeyAnon; 4] = [.Number, .Str, .Bytes, .None]
-
-/// The KeyAnon whose tag is `i`.
-pub fn key_anon_at(i: u32) -> KeyAnon { KEY_ANON_ALL[i] }
+@derive(Copy, Eq)
+enum KeyKind { Number, Str, Bytes, None }
 
 /// A literal key's value for equality: numbers compare as CPython compares them across int,
 /// float, complex and bool, and texts compare by kind and bytes.
 @derive(Copy)
-pub struct Key {
-    tag: KeyAnon
+struct Key {
+    kind: KeyKind
     re: f64 = 0.0
     im: f64 = 0.0
     text: python.Text = python.Text { at: 0, n: 0 }
     repr: python.Text
 }
 
-priv fn Key.eql(ax: Key, a: python.Arena, b: Key) -> bool {
-    if ax.tag != b.tag { return false }
-    match ax.tag {
-        .Number => ax.re == b.re && ax.im == b.im,
-        .Str | .Bytes => a.same(ax.text, b.text),
+priv fn Key.eql(k: Key, a: python.Arena, other: Key) -> bool {
+    if k.kind != other.kind { return false }
+    match k.kind {
+        .Number => k.re == other.re && k.im == other.im,
+        .Str | .Bytes => a.same(k.text, other.text),
         .None => true,
+    }
+}
+
+priv fn number_key(mut a: python.Arena, re: f64, im: f64, repr: [u8]) -> Option<Key> {
+    let text = a.text(repr)
+    .Some(Key { kind: .Number, re, im, repr: text })
+}
+
+priv fn constant_key(mut a: python.Arena, k: python.ast.Constant) -> Option<Key> {
+    match k {
+        .None => {
+            let repr = a.text(b"None")
+            .Some(Key { kind: .None, repr })
+        },
+        .True => number_key(mut a, 1.0, 0.0, b"True"),
+        .False => number_key(mut a, 0.0, 0.0, b"False"),
+        .Int(digits) => {
+            let .Some(re) = int_value(a, digits) else { return .None }
+            .Some(Key { kind: .Number, re, repr: digits })
+        },
+        .Float(f) => number_key(mut a, f, 0.0, b"float"),
+        .Imag(f) => number_key(mut a, 0.0, f, b"complex"),
+        .Str(s) => .Some(Key { kind: .Str, text: s, repr: s }),
+        .Bytes(s) => .Some(Key { kind: .Bytes, text: s, repr: s }),
+        .Ellipsis => .None,
     }
 }
 
 priv fn literal_key(mut a: python.Arena, e: u32) -> Option<Key> {
     match a.exprs[e].kind {
-        .Constant(k) => return match k {
-            .None => {
-                let bytes = a.text(b"None")
-                .Some(Key { tag: .None, repr: bytes })
-            },
-            .True => {
-                let bytes = a.text(b"True")
-                .Some(Key { tag: .Number, re: 1.0, repr: bytes })
-            },
-            .False => {
-                let bytes = a.text(b"False")
-                .Some(Key { tag: .Number, re: 0.0, repr: bytes })
-            },
-            .Int(digits) => .Some(Key { tag: .Number, re: match int_value(a, digits) {
-                        .Some(v) => v,
-                        .None => return .None,
-                    }, repr: digits }),
-            .Float(f) => {
-                let bytes = a.text(b"float")
-                .Some(Key { tag: .Number, re: f, repr: bytes })
-            },
-            .Imag(f) => {
-                let bytes = a.text(b"complex")
-                .Some(Key { tag: .Number, im: f, repr: bytes })
-            },
-            .Str(s) => .Some(Key { tag: .Str, text: s, repr: s }),
-            .Bytes(s) => .Some(Key { tag: .Bytes, text: s, repr: s }),
-            .Ellipsis => .None,
-        },
+        .Constant(k) => constant_key(mut a, k),
         .Unary(u) => {
             if u.op != .Neg { return .None }
             let .Some(key) = literal_key(mut a, u.operand) else { return .None }
-            if key.tag != .Number { return .None }
-            key.re = -key.re
-            key.im = -key.im
-            return .Some(key)
+            if key.kind != .Number { return .None }
+            .Some(Key { re: -key.re, im: -key.im, ..key })
         },
         .Binop(b) => {
             let .Some(left) = literal_key(mut a, b.left) else { return .None }
             let .Some(right) = literal_key(mut a, b.right) else { return .None }
-            if left.tag != .Number || right.tag != .Number { return .None }
+            if left.kind != .Number || right.kind != .Number { return .None }
             let sign: f64 = if b.op == .Sub { -1.0 } else { 1.0 }
-            let bytes = a.text(b"complex")
-            return .Some(Key { tag: .Number, re: left.re, im: sign * right.im, repr: bytes })
+            number_key(mut a, left.re, sign * right.im, b"complex")
         },
-        _ => return .None,
+        _ => .None,
     }
 }
 
-/// The value of a decimal integer literal, or null for another base or a long one.
+/// The value of a decimal integer literal, or None for another base or a long one.
 priv fn int_value(a: python.Arena, digits: python.Text) -> Option<f64> {
     assert digits.n > 0
     let v: f64 = 0.0
-    for i in 0..digits.n {
-        let d = a.byte(digits, i)
-        match d {
-            x if x >= '0' && x <= '9' => {
-                v = v * 10.0 + (d - '0').to_f64()
-            },
-            '_' => {
-
-            },
-            _ => return .None,
-        }
+    for d in a.view(digits) {
+        if d == '_' { continue }
+        if d < '0' || d > '9' { return .None }
+        v = v * 10.0 + (d - '0').to_f64()
     }
     .Some(v)
 }
 
-/// Refuses a value pattern or a mapping key that is not a literal or an attribute lookup.
-priv fn value(mut a: python.Arena, e: u32, key: bool) -> Option<Problem> {
+/// Refuses expression `e` with `message` unless it is a literal or an attribute lookup.
+priv fn value(mut a: python.Arena, e: u32, message: [u8]) -> Option<Problem> {
     assert a.exprs[e].line >= 1
-    let what = Problem { message: if key { a.text(b"mapping pattern keys may only match literals and attribute lookups") } else { a.text(b"patterns may only match literals and attribute lookups") }, line: a.exprs[e].line }
-    match a.exprs[e].kind {
-        .Constant(_) => return .None,
-        .Attribute(_) => return .None,
-        .Unary(u) => return if u.op == .Neg && is_number(a, u.operand) { .None } else { .Some(what) },
-        .Binop(b) => {
-            if b.op != .Add && b.op != .Sub { return .Some(what) }
-            if !is_real(a, b.left) {
-                let text = a.text(b"real number required in complex literal")
-                return .Some(Problem { message: text, line: a.exprs[e].line })
-            }
-            if !is_imag(a, b.right) {
-                let text = a.text(b"imaginary number required in complex literal")
-                return .Some(Problem { message: text, line: a.exprs[e].line })
-            }
-            return .None
+    let refused = match a.exprs[e].kind {
+        .Constant(_) | .Attribute(_) => return .None,
+        .Unary(u) => {
+            if u.op == .Neg && is_number(a, u.operand) { return .None }
+            message
         },
-        _ => return .Some(what),
+        .Binop(b) => {
+            if b.op != .Add && b.op != .Sub {
+                message
+            } else if !is_real(a, b.left) {
+                b"real number required in complex literal"[..]
+            } else if !is_imag(a, b.right) {
+                b"imaginary number required in complex literal"[..]
+            } else { return .None }
+        },
+        _ => message,
     }
+    let text = a.text(refused)
+    .Some(Problem { message: text, line: a.exprs[e].line })
 }
 
 priv fn is_number(a: python.Arena, e: u32) -> bool {
-    if !(a.exprs[e].kind is .Constant(_)) { return false }
-    match a.exprs[e].kind.as_constant() {
-        .Int(_) | .Float(_) | .Imag(_) => true,
-        _ => false,
-    }
+    let .Constant(k) = a.exprs[e].kind else { return false }
+    k is .Int(_) || k is .Float(_) || k is .Imag(_)
 }
 
 priv fn is_real(a: python.Arena, e: u32) -> bool {
-    let inner = if a.exprs[e].kind is .Unary(_) && a.exprs[e].kind.as_unary().op == .Neg {
-        a.exprs[e].kind.as_unary().operand
-    } else {
-        e
+    let inner = match a.exprs[e].kind {
+        .Unary(u) => if u.op == .Neg { u.operand } else { e },
+        _ => e,
     }
-    if !(a.exprs[inner].kind is .Constant(_)) { return false }
-    a.exprs[inner].kind.as_constant() is .Int(_) || a.exprs[inner].kind.as_constant() is .Float(_)
+    let .Constant(k) = a.exprs[inner].kind else { return false }
+    k is .Int(_) || k is .Float(_)
 }
 
 priv fn is_imag(a: python.Arena, e: u32) -> bool {
-    a.exprs[e].kind is .Constant(_) && a.exprs[e].kind.as_constant() is .Imag(_)
+    a.exprs[e].kind is .Constant(k) && k is .Imag(_)
 }
-

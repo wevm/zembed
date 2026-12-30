@@ -959,8 +959,8 @@ priv fn Parser.expr_stmt(mut p: Parser) -> u32 fails { python.Error } {
     // One target and one plain value may be a comparison written with `=`.
     let single = targets.len() == 1 && !(p.a.exprs[value].kind is .Tuple(_)) && !(p.a.exprs[value].kind is .Starred(_))
     if single {
-        if Parser.here_name(mut p.a, first) is .Some(what) {
-            let message = python.cat([b"cannot assign to ", p.a.view(what), b" here. Maybe you meant '==' instead of '='?"])
+        if Parser.here_name(p.a, first) is .Some(what) {
+            let message = python.cat([b"cannot assign to ", what, b" here. Maybe you meant '==' instead of '='?"])
             fail p.fail_pos(Parser.start_of(p.a, first), message)
         }
     }
@@ -970,7 +970,7 @@ priv fn Parser.expr_stmt(mut p: Parser) -> u32 fails { python.Error } {
 
 /// The name of an invalid target that CPython reports as a mistaken `==`, which excludes
 /// displays, generators and the constants None, True and False.
-priv fn Parser.here_name(mut a: python.Arena, e: u32) -> Option<python.Text> {
+priv fn Parser.here_name(a: python.Arena, e: u32) -> Option<str> {
     match a.exprs[e].kind {
         .Name(_) | .Attribute(_) | .Subscript(_) | .Starred(_) | .List(_) | .Tuple(_) | .Generator(_) => return .None,
         .Constant(k) => {
@@ -985,105 +985,38 @@ priv fn Parser.here_name(mut a: python.Arena, e: u32) -> Option<python.Text> {
         },
         _ => {},
     }
-    Parser.expr_name(mut a, e)
+    Parser.expr_name(a, e)
 }
 
 /// CPython's name of an expression in a message about an invalid target, or null for a
 /// valid one.
-priv fn Parser.expr_name(mut a: python.Arena, e: u32) -> Option<python.Text> {
-    match a.exprs[e].kind {
-        .Name(_) | .Attribute(_) | .Subscript(_) | .Starred(_) | .List(_) | .Tuple(_) => .None,
+priv fn Parser.expr_name(a: python.Arena, e: u32) -> Option<str> {
+    .Some(match a.exprs[e].kind {
+        .Name(_) | .Attribute(_) | .Subscript(_) | .Starred(_) | .List(_) | .Tuple(_) => return .None,
         .Constant(k) => match k {
-            .None => {
-                let text = a.text(b"None")
-                .Some(text)
-            },
-            .True => {
-                let text = a.text(b"True")
-                .Some(text)
-            },
-            .False => {
-                let text = a.text(b"False")
-                .Some(text)
-            },
-            .Ellipsis => {
-                let text = a.text(b"ellipsis")
-                .Some(text)
-            },
-            _ => {
-                let text = a.text(b"literal")
-                .Some(text)
-            },
+            .None => "None",
+            .True => "True",
+            .False => "False",
+            .Ellipsis => "ellipsis",
+            _ => "literal",
         },
-        .Call(_) => {
-            let text = a.text(b"function call")
-            .Some(text)
-        },
-        .Lambda(_) => {
-            let text = a.text(b"lambda")
-            .Some(text)
-        },
-        .Boolop(_) | .Binop(_) | .Unary(_) => {
-            let text = a.text(b"expression")
-            .Some(text)
-        },
-        .Generator(_) => {
-            let text = a.text(b"generator expression")
-            .Some(text)
-        },
-        .Yield(_) | .YieldFrom(_) => {
-            let text = a.text(b"yield expression")
-            .Some(text)
-        },
-        .Await(_) => {
-            let text = a.text(b"await expression")
-            .Some(text)
-        },
-        .ListComp(_) => {
-            let text = a.text(b"list comprehension")
-            .Some(text)
-        },
-        .SetComp(_) => {
-            let text = a.text(b"set comprehension")
-            .Some(text)
-        },
-        .DictComp(_) => {
-            let text = a.text(b"dict comprehension")
-            .Some(text)
-        },
-        .Dict(_) => {
-            let text = a.text(b"dict literal")
-            .Some(text)
-        },
-        .Set(_) => {
-            let text = a.text(b"set display")
-            .Some(text)
-        },
-        .Joined(_) => {
-            let text = a.text(b"f-string expression")
-            .Some(text)
-        },
-        .Template(_) => {
-            let text = a.text(b"t-string expression")
-            .Some(text)
-        },
-        .Compare(_) => {
-            let text = a.text(b"comparison")
-            .Some(text)
-        },
-        .IfExp(_) => {
-            let text = a.text(b"conditional expression")
-            .Some(text)
-        },
-        .Named(_) => {
-            let text = a.text(b"named expression")
-            .Some(text)
-        },
-        .Slice(_) => {
-            let text = a.text(b"expression")
-            .Some(text)
-        },
-    }
+        .Call(_) => "function call",
+        .Lambda(_) => "lambda",
+        .Boolop(_) | .Binop(_) | .Unary(_) | .Slice(_) => "expression",
+        .Generator(_) => "generator expression",
+        .Yield(_) | .YieldFrom(_) => "yield expression",
+        .Await(_) => "await expression",
+        .ListComp(_) => "list comprehension",
+        .SetComp(_) => "set comprehension",
+        .DictComp(_) => "dict comprehension",
+        .Dict(_) => "dict literal",
+        .Set(_) => "set display",
+        .Joined(_) => "f-string expression",
+        .Template(_) => "t-string expression",
+        .Compare(_) => "comparison",
+        .IfExp(_) => "conditional expression",
+        .Named(_) => "named expression",
+    })
 }
 
 /// Refuses `__debug__` as a target, as CPython's compiler does.
@@ -1112,11 +1045,8 @@ priv fn Parser.check_delete(mut p: Parser, e: u32) fails { python.Error } {
         },
         .Subscript(_) => {},
         _ => {
-            let what = match Parser.expr_name(mut p.a, e) {
-                .Some(v) => v,
-                .None => { p.a.text(b"starred") },
-            }
-            fail p.fail_pos(Parser.start_of(p.a, e), python.cat([b"cannot delete ", p.a.view(what)]))
+            let what = Parser.expr_name(p.a, e) ?? "starred"
+            fail p.fail_pos(Parser.start_of(p.a, e), python.cat([b"cannot delete ", what]))
         },
     }
 }
@@ -1146,18 +1076,16 @@ priv fn Parser.check_target(mut p: Parser, e: u32, multiple: bool) fails { pytho
         },
         _ => {
             if !multiple { fail p.aug_fail(e) }
-            let msg = python.cat([b"cannot assign to ", p.a.view(python.must(Parser.expr_name(mut p.a, e)))])
+            let .Some(what) = Parser.expr_name(p.a, e) else { return python.unreachable() }
+            let msg = python.cat([b"cannot assign to ", what])
             fail p.fail_pos(Parser.start_of(p.a, e), msg)
         },
     }
 }
 
 priv fn Parser.aug_fail(mut p: Parser, e: u32) -> python.Error {
-    let what = match Parser.expr_name(mut p.a, e) {
-        .Some(v) => v,
-        .None => if p.a.exprs[e].kind is .List(_) { p.a.text(b"list") } else { p.a.text(b"tuple") },
-    }
-    let message = python.cat([b"'", p.a.view(what), b"' is an illegal expression for augmented assignment"])
+    let what = Parser.expr_name(p.a, e) ?? if p.a.exprs[e].kind is .List(_) { "list" } else { "tuple" }
+    let message = python.cat([b"'", what, b"' is an illegal expression for augmented assignment"])
     p.fail_pos(Parser.start_of(p.a, e), message)
 }
 
@@ -1253,47 +1181,25 @@ priv fn Parser.named_expression(mut p: Parser) -> u32 fails { python.Error } {
         let n = p.peek()?
         if n.kind == .Op && p.a.view(n.text) == b":=" {
             let line = p.here()
-            let name = p.advance()?.text
+            let target = p.advance()?.text
             let _ = p.advance()?
-            if p.a.view(name) == b"__debug__" { fail p.fail_(b"cannot assign to __debug__") }
-            return p.new(line, .Named(python.ast.ExprNamed { target: name, value: p.expression()? }))?
+            if p.a.view(target) == b"__debug__" { fail p.fail_(b"cannot assign to __debug__") }
+            let value = p.expression()?
+            return p.new(line, .Named(python.ast.ExprNamed { target, value }))?
         }
     }
     let e = p.expression()?
+    if !p.is_op(b":=") { return e }
     // A target that is not a name, as `(True := 1)`, names itself in the error.
-    if p.is_op(b":=") {
-        let what = match Parser.expr_name(mut p.a, e) {
-            .Some(v) => v,
-            .None => match p.a.exprs[e].kind {
-                .Attribute(_) => {
-                    let text = p.a.text(b"attribute")
-                    text
-                },
-                .Subscript(_) => {
-                    let text = p.a.text(b"subscript")
-                    text
-                },
-                .Tuple(_) => {
-                    let text = p.a.text(b"tuple")
-                    text
-                },
-                .List(_) => {
-                    let text = p.a.text(b"list")
-                    text
-                },
-                .Starred(_) => {
-                    let text = p.a.text(b"starred")
-                    text
-                },
-                _ => {
-                    let text = p.a.text(b"name")
-                    text
-                },
-            },
-        }
-        fail p.fail_(python.cat([b"cannot use assignment expressions with ", p.a.view(what)]))
+    let what = Parser.expr_name(p.a, e) ?? match p.a.exprs[e].kind {
+        .Attribute(_) => "attribute",
+        .Subscript(_) => "subscript",
+        .Tuple(_) => "tuple",
+        .List(_) => "list",
+        .Starred(_) => "starred",
+        _ => "name",
     }
-    e
+    fail p.fail_(python.cat([b"cannot use assignment expressions with ", what]))
 }
 
 pub fn Parser.expression(mut p: Parser) -> u32 fails { python.Error } {

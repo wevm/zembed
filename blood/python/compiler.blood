@@ -1065,64 +1065,45 @@ priv fn Compiler.module(mut c: Compiler, tree: python.ast.Module, result: Option
 
 /// The simple-name annotations a module or class body holds, in source order, outside
 /// nested functions and classes.
-priv fn Compiler.collect_annotations(
-    a: python.Arena, list: python.List<u32>, mut out: Vec<u32>,
-) fails { python.Error } {
-    let stack: Vec<python.List<u32>> = []
-    stack.push(list)
-    // Bodies are walked depth first with an explicit stack, so later siblings follow.
+priv fn Compiler.collect_annotations(a: python.Arena, list: python.List<u32>, mut out: Vec<u32>) {
+    // Bodies are walked depth first, so each push puts the later statements below the earlier ones.
     let pending: Vec<u32> = []
-    while stack.try_pop() is .Some(items) {
-        let i: u64 = items.n.to_u64()
-        while i > 0 {
-            i -= 1
-            pending.push(a.ids[items.at + i.to_u32()])
-        }
-        while pending.try_pop() is .Some(s) {
-            match a.stmts[s].kind {
-                .AnnAssign(an) => {
-                    if an.simple && a.exprs[an.target].kind is .Name(_) { out.push(s) }
-                },
-                .If(x) => Compiler.push_bodies(a, mut pending, [x.body, x.else_body]),
-                .For(x) => Compiler.push_bodies(a, mut pending, [x.body, x.else_body]),
-                .While(x) => Compiler.push_bodies(a, mut pending, [x.body, x.else_body]),
-                .With(x) => Compiler.push_bodies(a, mut pending, [x.body]),
-                .Try(x) => {
-                    Compiler.push_bodies(a, mut pending, [x.final])
-                    Compiler.push_bodies(a, mut pending, [x.else_body])
-                    let h: u64 = x.handlers.n.to_u64()
-                    while h > 0 {
-                        h -= 1
-                        Compiler.push_bodies(a, mut pending, [a.handlers[x.handlers.at + h.to_u32()].body])
-                    }
-                    Compiler.push_bodies(a, mut pending, [x.body])
-                },
-                .Match(m) => {
-                    let k: u64 = m.cases.n.to_u64()
-                    while k > 0 {
-                        k -= 1
-                        Compiler.push_bodies(a, mut pending, [a.cases[m.cases.at + k.to_u32()].body])
-                    }
-                },
-                _ => {},
-            }
+    Compiler.push_body(a, mut pending, list)
+    while pending.try_pop() is .Some(s) {
+        match a.stmts[s].kind {
+            .AnnAssign(an) => { if an.simple && a.exprs[an.target].kind is .Name(_) { out.push(s) } },
+            .If(x) => Compiler.push_bodies(a, mut pending, x.body, x.else_body),
+            .For(x) => Compiler.push_bodies(a, mut pending, x.body, x.else_body),
+            .While(x) => Compiler.push_bodies(a, mut pending, x.body, x.else_body),
+            .With(x) => Compiler.push_body(a, mut pending, x.body),
+            .Try(x) => {
+                Compiler.push_bodies(a, mut pending, x.else_body, x.final)
+                for i in 1..x.handlers.n + 1 {
+                    Compiler.push_body(a, mut pending, a.handlers[x.handlers.at + x.handlers.n - i].body)
+                }
+                Compiler.push_body(a, mut pending, x.body)
+            },
+            .Match(m) => {
+                for i in 1..m.cases.n + 1 {
+                    Compiler.push_body(a, mut pending, a.cases[m.cases.at + m.cases.n - i].body)
+                }
+            },
+            _ => {},
         }
     }
 }
 
 /// Push `bodies` onto `pending` so the first statement of the first body pops first.
 priv fn Compiler.push_bodies(
-    a: python.Arena, mut pending: Vec<u32>, bodies: [python.List<u32>],
+    a: python.Arena, mut pending: Vec<u32>, first: python.List<u32>, second: python.List<u32>,
 ) {
-    let b: u64 = bodies.len()
-    while b > 0 {
-        b -= 1
-        let i: u64 = bodies[b].n.to_u64()
-        while i > 0 {
-            i -= 1
-            pending.push(a.ids[bodies[b].at + i.to_u32()])
-        }
-    }
+    Compiler.push_body(a, mut pending, second)
+    Compiler.push_body(a, mut pending, first)
+}
+
+/// Pushes the statements of `body` so that the first one pops first.
+priv fn Compiler.push_body(a: python.Arena, mut pending: Vec<u32>, body: python.List<u32>) {
+    for i in 1..body.n + 1 { pending.push(a.ids[body.at + body.n - i]) }
 }
 
 /// Store the body's `__annotate__` under `store_as`, when the body annotates a name.
@@ -1131,7 +1112,7 @@ priv fn Compiler.body_annotate(
 ) fails { python.Error } {
     let .Some(scope_) = c.a.scopes[c.scope_].annotate else { return }
     let anns: Vec<u32> = []
-    Compiler.collect_annotations(c.a, list, mut anns)?
+    Compiler.collect_annotations(c.a, list, mut anns)
     assert anns.len() > 0
     let unit = c.a.new_unit()
     let text = c.a.text(b"__annotate__")
@@ -2468,7 +2449,7 @@ priv fn Compiler.class_def(mut c: Compiler, s: u32, cl: python.ast.StmtClass) fa
 }
 
 priv fn Compiler.match_stmt(mut c: Compiler, subject: u32, cases: python.List<python.ast.Case>) fails { python.Error } {
-    if python.patcheck.cases(mut c.a, cases)? is .Some(problem) {
+    if python.patcheck.cases(mut c.a, cases) is .Some(problem) {
         fail c.fail_(problem.message, problem.line)
     }
     c.expr(subject)?
