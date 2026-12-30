@@ -1,26 +1,33 @@
 #!/bin/sh
-# blood/tools/wasm/build.sh cell|core|core-sh|core-py OUT - build a module for JavaScript hosts from
-# Blood, a drop-in for the Zig one: `zembed-cell.wasm`, or `zembed-core.wasm` without the shell and
-# Python, with the shell, or with both (`cellWasm` and `coreWasm` in build.zig).
+# blood/tools/wasm/build.sh KIND OUT - build WebAssembly from Blood, a drop-in for what Zig builds
+# (`cellWasm` and `coreWasm` in build.zig). KIND is one of these:
 #
-# Run it from anywhere after `zig build realm` and blood/tools/realm/realm.zig, and for `core-py`
-# blood/tools/pylib/pylib.py, with BLOOD_CC, zig and
-# wasm-opt 133 on the machine, and LLVM's tools in ZEMBED_LLVM_BIN (/usr/lib/llvm-22/bin). It takes
-# about two minutes. ZEMBED_RAW names a file that receives the linked module with its symbol names,
-# before wasm-opt and the packer, and ZEMBED_LINK_DIR a directory that keeps what link.zig writes.
+#   cell       cell-ts     `zembed-cell.wasm`, and `zembed-cell-ts.wasm` with the TypeScript parser
+#   core       lib         the runtime core without the shell and Python
+#   core-sh    lib-sh      with the shell
+#   core-py    lib-py      with both
+#
+# A `core` is a module for JavaScript hosts, and a `lib` a static library for a wasm32 program.
+#
+# Run it from anywhere after `blood/tools/images.sh realm IMAGE`, which selects the image the output
+# holds, and for Python `blood/tools/images.sh python`, with BLOOD_CC, zig and wasm-opt 133 on the
+# machine, and LLVM's tools in ZEMBED_LLVM_BIN (/usr/lib/llvm-22/bin). It takes about two minutes.
+# ZEMBED_RAW names a file that receives the linked module with its symbol names, before wasm-opt and
+# the packer, and ZEMBED_LINK_DIR a directory that keeps what link.zig writes.
 #
 # The program comes from a copy of the tree whose js/features.blood turns off what the Zig module
 # leaves out. The copy only hints at each inline that the native build forces, since they cost the
 # cell 350 KB at `--opt z`. link.zig forces the few that a hot loop needs.
 set -eu
-usage() { echo "usage: blood/tools/wasm/build.sh cell|core|core-sh|core-py OUT" >&2; exit 1; }
+usage() { echo "usage: blood/tools/wasm/build.sh KIND OUT" >&2; exit 1; }
 [ $# -eq 2 ] || usage
 tools=$(CDPATH='' cd "$(dirname "$0")" && pwd)
 root=$(CDPATH='' cd "$tools/../../.." && pwd)
 case $2 in /*) out=$2 ;; *) out=$PWD/$2 ;; esac
 case $1 in
 cell) entry=apps/zembed_cell_wasm off='[A-Z_]*' ;;
-core | core-sh | core-py) entry=capi off='SPEED\|STORED_IMAGE\|REUSE_MODULES' ;;
+cell-ts) entry=apps/zembed_cell_wasm off='SPEED\|LOOPS\|STORED_IMAGE\|MODULES\|CUSTOM_IMAGE\|REUSE_MODULES' ;;
+core | core-sh | core-py | lib | lib-sh | lib-py) entry=capi off='SPEED\|STORED_IMAGE\|REUSE_MODULES' ;;
 *) usage ;;
 esac
 
@@ -31,8 +38,8 @@ cp -R "$root/blood" "$tree"
 sed "s/^pub const \($off\): bool = true$/pub const \1: bool = false/" "$root/blood/js/features.blood" >"$tree/js/features.blood"
 sed "s/^pub const SPEED: bool = true\$/pub const SPEED: bool = false/" "$root/blood/files/features.blood" >"$tree/files/features.blood"
 case $1 in
-core) "$tools/../without/apply.sh" "$tree" none ;;
-core-sh) "$tools/../without/apply.sh" "$tree" sh ;;
+core | lib) "$tools/../without/apply.sh" "$tree" none ;;
+core-sh | lib-sh) "$tools/../without/apply.sh" "$tree" sh ;;
 esac
 grep -rl --include='*.blood' '^ *@inline(always)$' "$tree" | while read -r file; do
   sed 's/^\( *\)@inline(always)$/\1@inline/' "$file" >"$file.hint"
@@ -42,13 +49,19 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/zembed-wasm.XXXXXX")
 trap 'rm -rf "$work" "$tree"' EXIT
 
 # Every function the module exports.
-if [ "$1" = cell ]; then
+if [ "$entry" != capi ]; then
   # The shim is a native object, so it keeps the exports it declares.
   sed -n 's/^@export("\([a-z_]*\)").*/\1/p' "$root/blood/apps/zembed_cell_wasm/exports.blood" >"$work/exports"
+  [ "$1" = cell-ts ] || sed -i.all '/^zcc_start_ts$/d' "$work/exports"
 else
   grep -ohE '\bzembed_[a-z_]+\(' "$root/include/zembed.h" | tr -d '(' | sort -u >"$work/exports"
-  sed -n '/#define/!s/.*EXPORT(\([a-z_]*\)).*/\1/p' "$root/blood/capi/js.inc.h" >>"$work/exports"
-  "${BLOOD_CC:-clang}" --target=wasm32-unknown-unknown -std=c23 -Oz -flto=full -mbulk-memory -c "$root/blood/capi/abi.c" -o "$work/abi.bc"
+  # A program that links the library passes function pointers, so it needs no export for JavaScript.
+  define=
+  case $1 in
+  lib*) define=-DZEMBED_LIBRARY; rm -f "$out"; export ZEMBED_LINK_ARCHIVE="$out" ;;
+  *) sed -n '/#define/!s/.*EXPORT(\([a-z_]*\)).*/\1/p' "$root/blood/capi/js.inc.h" >>"$work/exports" ;;
+  esac
+  "${BLOOD_CC:-clang}" --target=wasm32-unknown-unknown -std=c23 -Oz -flto=full -mbulk-memory $define -c "$root/blood/capi/abi.c" -o "$work/abi.bc"
   export ZEMBED_LINK_EXTRA="$work/abi.bc"
 fi
 
@@ -59,6 +72,10 @@ zig build-exe -OReleaseSafe --cache-dir "$work/zig" "$tools/link.zig" -femit-bin
 (cd "$tree" && blood build "$entry" --release --emit cdylib --target wasm32-unknown-unknown \
   --opt z --strip-blame --lto full -o "$work/raw.wasm")
 [ -z "${ZEMBED_RAW:-}" ] || cp "$work/raw.wasm" "$ZEMBED_RAW"
+if [ -n "${ZEMBED_LINK_ARCHIVE:-}" ]; then
+  [ -f "$out" ] || { echo "build: the link wrote no library" >&2; exit 1; }
+  exit
+fi
 
 # The flags of build.zig, with the SIMD that Blood's std uses. The 16 MiB stack comes first, so no
 # object lies in the lowest 1,024 bytes. Flat code lays out its blocks again, which saves 5,700 bytes
@@ -68,9 +85,9 @@ zig build-exe -OReleaseSafe --cache-dir "$work/zig" "$tools/link.zig" -femit-bin
   --enable-nontrapping-float-to-int --enable-sign-ext --enable-simd --reorder-functions \
   --low-memory-unused "$work/raw.wasm" -o "$work/small.wasm"
 
-# tools/pack.zig compresses the data segments and makes `zcc_unpack` the start function.
-(cd "$root" && zig run -OReleaseSafe --dep js -Mroot=tools/pack.zig -Mjs=src/zembed.zig -- \
-  16777216 "$work/small.wasm" "$work/packed.wasm")
+# wasm_pack compresses the data segments and makes `zcc_unpack` the start function.
+(cd "$root/blood" && blood build apps/wasm_pack --release -o "$work/wasm_pack")
+"$work/wasm_pack" 16777216 "$work/small.wasm" "$work/packed.wasm"
 
 # pool.zig keeps repeated constants in globals, which saves 22 KB of the cell and 49 KB of the core.
 zig run -OReleaseSafe --cache-dir "$work/zig" "$tools/pool.zig" -- --self-test

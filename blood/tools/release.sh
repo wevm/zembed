@@ -7,7 +7,7 @@
 #   x86_64-unknown-linux-gnu    x86_64-apple-darwin     x86_64-pc-windows-msvc     macos-arm64
 #   aarch64-unknown-linux-gnu   aarch64-apple-darwin    aarch64-pc-windows-msvc    macos-x86_64
 #   x86_64-unknown-linux-musl   ios-arm64               wasm32-unknown-unknown
-#   aarch64-unknown-linux-musl  ios-arm64-simulator     (the npm package's module)
+#   aarch64-unknown-linux-musl  ios-arm64-simulator
 #
 # Run it from anywhere, on Linux or a Mac, after `blood/tools/images.sh realm IMAGE`, which selects the
 # image the library holds, and `blood/tools/images.sh python`. It needs the pinned `blood`
@@ -40,8 +40,8 @@ ios-arm64-simulator) format=macho target=ios-sim-arm64 triple=arm64-apple-ios17.
 x86_64-pc-windows-msvc) format=coff target=windows-x64 triple=x86_64-w64-windows-gnu ;;
 aarch64-pc-windows-msvc) format=coff target=windows-arm64 triple=aarch64-w64-windows-gnu ;;
 wasm32-unknown-unknown)
-  case ${ZEMBED_INTERPRETERS:-none} in none) module=core ;; *) module=core-$ZEMBED_INTERPRETERS ;; esac
-  exec "$tools/wasm/build.sh" "$module" "$out"
+  case ${ZEMBED_INTERPRETERS:-py} in none) kind=lib ;; *) kind=lib-${ZEMBED_INTERPRETERS:-py} ;; esac
+  exec "$tools/wasm/build.sh" "$kind" "$out"
   ;;
 *) echo "release: no library for target $1" >&2; exit 1 ;;
 esac
