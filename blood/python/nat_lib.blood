@@ -172,7 +172,7 @@ priv fn math_norm(mut vm: python.Vm, a: python.call.Args) -> python.Value fails 
 /// exact, the squares sum in double-double, and one Newton step corrects the root.
 priv fn norm(vm: python.Vm, items: python.Vals, max: f64) -> f64 {
     assert max > 0.0
-    let e = python.libm.frexp(max).1
+    let e = python.frexp(max).1
     // For a subnormal `max`, 2^-e overflows, so the scale applies in two exact halves.
     let half = -e / 2
     let first = python.libm.ldexp(1.0, half)
