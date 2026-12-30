@@ -61,9 +61,9 @@ fn Host.serve(mut h: Host, q: python.Ask) -> python.Reply {
         },
         .List => {
             let names: Vec<Vec<u8>> = []
-            // In reverse, so that the sorted answer comes from the native.
+            // In the order of their creation, since the native sorts them.
             for k in 0..h.files.len() {
-                let p = h.files[h.files.len() - 1 - k].path
+                let p = h.files[k].path
                 if p.len() > q.path.len() + 1 && std.bytes.eq(p[..q.path.len()], q.path) { names.push(p[q.path.len() + 1..].to_vec()) }
             }
             python.Reply { names }

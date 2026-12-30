@@ -46,6 +46,21 @@ test "a base64 decoder that ignores the padding bits is caught" {
     assert accepted(b"AQ/=!", 4, false) == .None
 }
 
+// CPython's messages, for the first defect of each text. A lone data character has its own message, which
+// the native builds.
+test "strict base64 names the first defect" {
+    let cases: [(str, str); 12] = [
+        ("=", "Leading padding not allowed"), ("AAAA=", "Excess padding not allowed"), ("AA===", "Excess padding not allowed"),
+        ("AA==AA==", "Excess data after padding"), ("AA=A", "Discontinuous padding not allowed"), ("AA=", "Incorrect padding"),
+        ("AA", "Incorrect padding"), ("A*AA", "Only base64 data is allowed"), ("*=", "Only base64 data is allowed"), ("A", ""),
+        ("AB==", "Non-zero padding bits"), ("AAB=", "Non-zero padding bits"),
+    ]
+    for (text, message) in cases {
+        let out: Vec<u8> = []
+        assert (decode_base64(std.bytes.of_str(text), options(true), mut out) ?? "none") == message
+    }
+}
+
 const STRAY: [u8; 4] = b"!\n-*"
 
 test "base64 with stray bytes reads as the text without them" {
