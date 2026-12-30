@@ -34,6 +34,13 @@ pub const Attrs = packed struct(u16) {
 pub const Element = struct { key: i64, value: []u8 };
 pub const Pair = struct { key: []u8, value: []u8 };
 
+/// The index after the last element, which a negative subscript counts from. It wraps past the
+/// largest index, as bash's intmax_t does.
+pub fn after(items: []const Element) i64 {
+    assert(items.len <= max_len);
+    return if (items.len == 0) 0 else items[items.len - 1].key +% 1;
+}
+
 /// Where `key` is or would go in elements sorted by key: a binary search, with the end
 /// checked first since scripts mostly append.
 pub const Slot = struct { at: u32, found: bool };
