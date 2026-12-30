@@ -501,6 +501,8 @@ These bugs are open on 0.0.26, and most pass `blood check`. Write the safe form 
 - **Archive the final link for the rest.** `blood/tools/link/clang` stands in for the compiler of `--emit cdylib` and writes the objects to an archive. release.sh then renames each symbol that `include/zembed.h` lacks, since `--rt-prefix` acts on the link that the archive replaces.
 - **Remove `.drectve` from Blood's COFF objects.** It exports each `@export` by its old name and asks for the shared C library, which a program with a static one must not link.
 - **Build Apple objects with `--lto off`.** `--release` leaves LLVM 22 bitcode in them, which Apple's linker does not read.
+- **Compile a C source of an Apple target with Zig's Darwin headers.** For a Mac, Blood names no SDK here, so Clang read this system's `/usr/include`, failed on `<stdint.h>`, and the archive lacked `blood/pages/pages.c`. `ZEMBED_HEADERS` names them.
+- **Call one Blood function of a package whose C a Wasm module needs.** Blood 0.0.26 leaves the C out when the program uses only the package's service, so `blood/capi` calls `pages.serves()`.
 - **Blood calls `os_sync_wait_on_address`, new in macOS 14.4 and iOS 17.4.** `blood/capi/wait.c` supplies it, so the libraries keep the minimum versions of the Zig ones.
 - **Set `BLOOD_CPU=generic` in a release.** The default is `x86-64-v3` or `armv8.2-a`, which an older processor stops on.
 - **Set `--rt-prefix zembed`.** Two Blood static libraries in one program otherwise share symbols (G:ffi).
