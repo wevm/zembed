@@ -32,6 +32,7 @@ void free(void *ptr);
 #pragma comment(lib, "bcrypt")
 #pragma comment(lib, "synchronization")
 #pragma comment(lib, "legacy_stdio_definitions")
+#pragma comment(lib, "ws2_32")
 #elif defined(__wasm__)
 #define ENV(name) __attribute__((import_module("env"), import_name(#name))) name
 double ENV(zembed_wall_ms)(void);

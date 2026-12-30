@@ -85,11 +85,23 @@ count=$("$ar" t "$work/blood.a" | wc -l)
 # that Blood built.
 prefix=
 [ $format != macho ] || prefix=_
+grep -ohE '\bzembed_[a-z_]+\(' "$root/include/zembed.h" | sed "s/^/$prefix/; s/($//" | sort -u >"$work/kept"
 "$nm" --defined-only --extern-only --just-symbol-name "$work"/objects/* 2>/dev/null |
-  sed '/:$/d; /^$/d' | sort -u | grep -v "^${prefix}zembed_" | sed 's/.*/& zembedcore.&/' >"$work/names" || true
-for object in "$work"/objects/*; do
-  "$objcopy" --strip-debug --redefine-syms="$work/names" "$object"
-done
+  sed '/:$/d; /^$/d' | sort -u >"$work/defined"
+[ -z "$(comm -13 "$work/defined" "$work/kept")" ] || { echo "release: the library lacks a symbol of zembed.h" >&2; exit 1; }
+comm -23 "$work/defined" "$work/kept" | sed 's/.*/& zembedcore.&/' >"$work/names"
+set -- --strip-debug
+if [ $format = coff ]; then
+  # Directives in Blood's objects export each symbol by its old name, ask for one build of the C
+  # library, and name the default of each hook that a host may replace. The hooks take their
+  # defaults here.
+  sed -n 's/^__blood_default_\(.*\)/\1 zembedcore.__blood_default_\1/p' "$work/defined" |
+    awk 'NR == FNR { own[$1]; next } !($1 in own)' "$work/defined" - >>"$work/names"
+  set -- "$@" --remove-section=.drectve
+  "$objcopy" --redefine-syms="$work/names" "$work/objects/abi.o" "$work/abi.o"
+fi
+for object in "$work"/objects/*; do "$objcopy" "$@" --redefine-syms="$work/names" "$object"; done
+[ $format != coff ] || mv "$work/abi.o" "$work/objects/abi.o"
 
 rm -f "$out"
 if [ $format = coff ]; then
