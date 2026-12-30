@@ -8407,3 +8407,22 @@ test "py: async without for in a comprehension is a syntax error" {
         \\
     , "");
 }
+
+test "py: a tuple without items may end at the heap's last byte" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    const view = try box.scope(.{ .limits = .{ .memory_bytes = 64 << 20 } });
+    // Each sum is a header without items. The live bytes keep the heap at its full size, and
+    // the pads move the cells, so in one of the rounds a header ends where the heap does.
+    try expectPython(view.py,
+        \\class T(tuple):
+        \\    pass
+        \\u = T()
+        \\keep = [b"x" * 1000000 for _ in range(45)]
+        \\for r in range(3):
+        \\    pad = b"y" * (8 * r)
+        \\    for n in range(1000000):
+        \\        s = u + u
+        \\print(s)
+    , 0, "()\n", "");
+}
