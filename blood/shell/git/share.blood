@@ -23,7 +23,7 @@ priv fn Repo.write_stash_log(r: Repo, mut sh: shell.Shell, lines: [Vec<u8>]) nee
 
 /// `git stash [push] [-q] [-m MSG]`, `list`, `pop`, `apply`, `drop` and `show`.
 fn run_stash(mut sh: shell.Shell, overrides: [Override], args: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error, Corrupt, Missing } {
-    let .Some(r) = open(mut sh, overrides)? else { return 128 }
+    let .Some(r) = open_work(mut sh, overrides)? else { return 128 }
     let quiet = false
     let message: Option<Vec<u8>> = .None
     let i: u64 = 1
@@ -52,7 +52,8 @@ fn run_stash(mut sh: shell.Shell, overrides: [Override], args: [Vec<u8>]) -> u8 
         "show" => {
             let .Some(top) = r.resolve_ref(mut sh, "refs/stash") else { return fatal(mut sh, ["No stash entries found."]) }
             let w = r.commit(mut sh, top)?
-            let old = r.tree_items(mut sh, w.parent(0)?)?
+            if w.parents.len() < 2 { return not_stash(mut sh) }
+            let old = r.tree_items(mut sh, w.parents[0])?
             let pairs = compare(old, r.flatten(mut sh, w.tree)?)
             let out: Vec<u8> = []
             let _ = r.push_pairs(mut sh, mut out, .Stat, pairs, false, 3)?
@@ -65,8 +66,9 @@ fn run_stash(mut sh: shell.Shell, overrides: [Override], args: [Vec<u8>]) -> u8 
     129
 }
 
-/// The parent `k` of a commit. Zig's `git` stops the shell if a stash lacks it.
-priv fn Commit.parent(c: Commit, k: u64) -> [u8; 20] fails { Corrupt } { if k < c.parents.len() { c.parents[k] } else { fail Corrupt {} } }
+/// Refuses a stash entry whose commit lacks the parents that `git stash push` writes, HEAD and the
+/// index. `git update-ref` or a pushed repository can leave one.
+priv fn not_stash(mut sh: shell.Shell) -> u8 needs { shell.Host } { fatal(mut sh, ["'refs/stash@{0}' is not a stash-like commit"]) }
 
 priv fn Repo.push_stash(
     r: Repo, mut sh: shell.Shell, quiet: bool, message: Option<Vec<u8>>,
@@ -126,8 +128,9 @@ priv fn Repo.apply_stash(
 ) -> u8 needs { shell.Host } fails { shell.Error, Corrupt, Missing } {
     let .Some(top) = r.resolve_ref(mut sh, "refs/stash") else { sh.usage(["No stash entries found."]); return 1 }
     let w = r.commit(mut sh, top)?
-    let base = r.tree_items(mut sh, w.parent(0)?)?
-    let staged = r.tree_items(mut sh, w.parent(1)?)?
+    if w.parents.len() < 2 { return not_stash(mut sh) }
+    let base = r.tree_items(mut sh, w.parents[0])?
+    let staged = r.tree_items(mut sh, w.parents[1])?
     let stashed = r.flatten(mut sh, w.tree)?
     let entries = r.read_index(mut sh)?
     for p in compare(base, stashed) {
@@ -306,7 +309,7 @@ priv fn Repo.push_one(
 
 /// `git rebase [-q] UPSTREAM`: puts the branch's own commits on top of UPSTREAM.
 fn run_rebase(mut sh: shell.Shell, overrides: [Override], args: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error, Corrupt, Missing } {
-    let .Some(r) = open(mut sh, overrides)? else { return 128 }
+    let .Some(r) = open_work(mut sh, overrides)? else { return 128 }
     let quiet = false
     let upstream: Option<Vec<u8>> = .None
     for arg in args[1..] { if arg == b"-q" || arg == b"--quiet" { quiet = true } else if arg.len() > 0 && arg[0] != '-' { upstream = .Some(arg.clone()) } }

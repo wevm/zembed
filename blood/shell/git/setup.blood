@@ -75,7 +75,6 @@ fn run_rev_parse(mut sh: shell.Shell, overrides: [Override], args: [Vec<u8>]) ->
                     let ref = if is_head { r.head_ref(mut sh) } else { r.ref_of(mut sh, arg) }
                     match ref { .Some(name) => out.push_bytes(short_ref(name)), .None => out.push_bytes(if is_head { "HEAD" } else { arg[..] }) }
                 } else if short is .Some(n) {
-                    // Zig's `git` stops the shell for more than 40 digits.
                     let name = r.abbrev(mut sh, id)
                     if n.to_u64() > name.len() { name = hex_of(id); name.truncate(std.num.min(n.to_u64(), 40)) }
                     out.push_bytes(name)

@@ -60,13 +60,6 @@
 //
 // **Shared helpers.** They are in tools.blood, links.blood, regex.blood, paths.blood, io.blood and
 // cmd/meta.blood.
-//
-// # Where the output differs from Zig
-//
-// Two defects of Zig are not here. Zig's `runPath` does not park a tool found by its path or
-// through the command hash, so `seq 1; seq 50000 | wc -l` prints 12781 there and 50000 here, and
-// such a script costs 1 more or less fuel. `rg -U` with a pattern as `o+` panics in Zig.
-//
 namespace shell
 
 /// The failures of a step. Most end the command, and `failed` in run.blood says which end the run.

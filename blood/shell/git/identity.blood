@@ -19,6 +19,15 @@ fn open(mut sh: shell.Shell, overrides: [Override]) -> Option<Repo> needs { shel
     .None
 }
 
+/// The repository of a command that reads or writes a work tree. Outside one, or in a bare one, it
+/// writes git's error and returns none.
+fn open_work(mut sh: shell.Shell, overrides: [Override]) -> Option<Repo> needs { shell.Host } fails { Corrupt } {
+    let .Some(r) = open(mut sh, overrides)? else { return .None }
+    if r.work is .Some(_) { return .Some(r) }
+    let _ = fatal(mut sh, ["this operation must be run in a work tree"])
+    .None
+}
+
 /// A variable that a child process would see.
 priv fn exported(sh: shell.Shell, name: [u8]) -> Option<Vec<u8>> {
     let v = sh.env.vars.get(name)?

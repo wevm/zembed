@@ -330,7 +330,8 @@ priv fn Run.search_whole(mut r: Run, o: Options, s: Search, t: Target, data: [u8
         let start = match shell.last_index_of(data[..m.start], '\n') { .Some(k) => k + 1, .None => 0 }
         let end = shell.find_or_end(data, if m.end > m.start { m.end - 1 } else { m.end }, '\n')
         let from = std.num.max(start, shown_to)
-        lines += shell.count_of(data[from..std.num.max(from, end)], '\n') + 1
+        // A second match on the last line shown adds no line.
+        if shown_to <= end { lines += shell.count_of(data[from..end], '\n') + 1 }
         if !print { continue }
         if o.only {
             r.push_prefix(o, t, shell.count_of(data[..start], '\n') + 1, .Some(m.start - start + 1), ':')
