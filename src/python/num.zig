@@ -829,8 +829,25 @@ pub fn floatRepr(vm: *Vm, x: f64) Err!Value {
     return b.toStr();
 }
 
+/// The most decimals of a finite float that are not zero, since each is a multiple of 2^-1074.
+const max_decimals = 1074;
+
 /// Digits of round-half-even(ax * 10^s) for a positive finite float, exactly.
 fn roundScaled(vm: *Vm, ax: f64, s: i32) Err![]u8 {
+    if (s <= max_decimals) return scaleExact(vm, ax, s);
+    const zeros: u32 = @intCast(s - max_decimals);
+    const digits = try scaleExact(vm, ax, max_decimals);
+    defer vm.gpa.free(digits);
+    const out = vm.gpa.alloc(u8, digits.len + zeros) catch return vm.raiseMsg(.MemoryError, "");
+    @memcpy(out[0..digits.len], digits);
+    @memset(out[digits.len..], '0');
+    return out;
+}
+
+/// `roundScaled` for a scale the digits need, in time that grows with its square.
+fn scaleExact(vm: *Vm, ax: f64, s: i32) Err![]u8 {
+    assert(ax > 0);
+    assert(s <= max_decimals);
     // Most `%g` and `repr`-sized scales fit 128 bits and skip the big-number division.
     if (s >= 0) {
         var small: [20]u8 = undefined;

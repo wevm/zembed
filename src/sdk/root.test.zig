@@ -9127,3 +9127,21 @@ test "py: normalize orders a long run of marks in linear time" {
         \\
     , "");
 }
+
+test "py: a float with a million decimals takes no time for its zeros" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // CPython 3.13 printed this. Digits of 10^1000000 for each call would take minutes.
+    try expectPython(box.py,
+        \\from hashlib import sha256
+        \\for i in range(20): a, b = "%.1000000f" % 1.5, format(5e-324, ".999999e")
+        \\print(len(a), a[:4], set(a[3:]), len(b), b[:8], b[-8:])
+        \\print(*(sha256(("%.*f" % (p, x)).encode()).hexdigest()[:8] for x in (5e-324, 1/3, 1.7e308) for p in (1073, 1074, 1075, 1300)))
+        \\print(sha256(("%.1300g" % (1/3)).encode()).hexdigest()[:8], round(1.5, 99999))
+    , 0,
+        \\1000002 1.50 {'0'} 1000006 4.940656 000e-324
+        \\09fa2ca2 f45aeb15 c1502b63 dfa88a6d 496764e0 3913227b bc6e5adf f3022049 3b1dd2ab 9e8299f0 e1216a71 0ebc8c70
+        \\70a8ad7c 1.5
+        \\
+    , "");
+}
