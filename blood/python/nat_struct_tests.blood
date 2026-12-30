@@ -1,18 +1,17 @@
-// `struct`: the compiled formats, the ranges of the integer codes and the floats' bits.
+// `struct`: the check of a compiled format. `python.structs` tests the rest.
 namespace python.nat_struct
 
+const ORDERS: [u8; 3] = b"@<>"
 const LETTERS: [u8; 28] = b"xcbB?hHiIlLqQnNefdspP3 029ZF"
 
-/// The codes of `format` as `compile` writes them, and their size.
-fn compiled(table: u8, format: [u8]) -> Option<(Vec<u8>, u64)> {
-    let out = [table].to_vec()
-    let w = Walk { at: 0, table, size: 0, count: 0 }
-    loop {
-        match try w.next(format) {
-            .Ok(.Some(code)) => push_code(mut out, code),
-            .Ok(.None) => return .Some((out, w.size)),
-            .Err(_) => return .None,
-        }
+/// The layout of `format` in one of the byte orders, and its size.
+fn compiled(order: u8, format: [u8]) -> Option<(Vec<u8>, u64)> {
+    let out: Vec<u8> = []
+    let whole = [ORDERS[order]].to_vec()
+    whole.push_bytes(format)
+    match try python.structs.compile(whole, mut out) {
+        .Ok(totals) => .Some((out, totals.size)),
+        .Err(_) => .None,
     }
 }
 
@@ -26,11 +25,14 @@ test "a compiled format passes its own check, and just for its size" {
     verify.property(seed: 1, trials: 3000) { mut t =>
         let format = a_format(mut t)
         let .Some((desc, size)) = compiled(t.pick(3).to_u8(), format) else { return true }
-        if !is_format(desc, size) { return false }
+        if !is_layout(desc, size) { return false }
         if size == 0 { return true }
-        let last = code_count(desc) - 1
-        let code = code_at(desc, last)
-        code.size == 0 || code.repeat == 0 || !is_format(desc, size - 1)
+        // Padding ends some formats, and no item reads it.
+        let count = python.structs.item_count(desc)
+        if count == 0 { return true }
+        let item = python.structs.item_at(desc, count - 1)
+        let end = item.offset + item.repeat * item.size
+        end == 0 || !is_layout(desc, end - 1)
     }
 }
 
@@ -39,73 +41,13 @@ test "a format of any bytes that passes the check stays within its size" {
     verify.property(seed: 2, trials: 3000) { mut t =>
         let .Some((desc, size)) = compiled(t.pick(3).to_u8(), a_format(mut t)) else { return true }
         for _ in 0..t.uint_span(1, 3) { desc[t.pick(desc.len())] = [0u8, 1, 8, 255, 'q', 's'][t.pick(6)] }
-        if !is_format(desc, size) { return true }
-        for i in 0..code_count(desc) {
-            let code = code_at(desc, i)
-            for k in [0u64, code.repeat - std.num.min(code.repeat, 1)] {
-                if code.repeat > 0 && code.offset + k * code.size + code.size > size { return false }
+        if !is_layout(desc, size) { return true }
+        for i in 0..python.structs.item_count(desc) {
+            let item = python.structs.item_at(desc, i)
+            for k in [0u64, item.repeat - std.num.min(item.repeat, 1)] {
+                if item.repeat > 0 && item.offset + k * item.size + item.size > size { return false }
             }
         }
         true
     }
-}
-
-test "native items are aligned and standard ones are not" {
-    let .Some((_, native)) = compiled(NATIVE, b"bq2hP") else { return assert false }
-    let .Some((_, little)) = compiled(LITTLE, b"bq2h") else { return assert false }
-    assert native == 32
-    assert little == 13
-}
-
-test "the largest total size is 2**63 - 1" {
-    assert compiled(LITTLE, b"9223372036854775807b").is_some()
-    assert compiled(LITTLE, b"9223372036854775807bb").is_none()
-    assert compiled(LITTLE, b"9223372036854775808b").is_none()
-    assert compiled(NATIVE, b"9223372036854775801bq").is_none()
-}
-
-test "an integer fits just the codes whose range holds it" {
-    for size in [1u64, 2, 4] {
-        let half = 1i64 << (8 * size - 1).to_i64()
-        for n in [-2 * half, -half - 1, -half, -1, 0, half - 1, half, 2 * half - 1, 2 * half] {
-            let iv = IntVal { neg: n < 0, mag: python.abs(n), wide: false }
-            let signed = int_bits(iv, size, true)
-            assert signed.is_some() == (n >= -half && n < half)
-            assert int_bits(iv, size, false).is_some() == (n >= 0 && n < 2 * half)
-            if signed is .Some(bits) { assert (bits & ones(8 * size)) == (n.to_u64() & ones(8 * size)) }
-        }
-    }
-    let least = IntVal { neg: true, mag: 1u64 << 63, wide: false }
-    assert int_bits(least, 8, true) == .Some(1u64 << 63)
-    assert int_bits(IntVal { neg: false, mag: 1u64 << 63, wide: false }, 8, true).is_none()
-    assert int_bits(IntVal { neg: false, mag: std.u64.MAX, wide: false }, 8, false) == .Some(std.u64.MAX)
-}
-
-fn bytes_of(bits: u64, size: u64, little: bool) -> Vec<u8> {
-    let out: Vec<u8> = []
-    for k in 0..size { out.push((bits >> (8 * (if little { k } else { size - 1 - k }))).to_u8()) }
-    out
-}
-
-test "every half float reads back with its bits" {
-    for bits in 0..65_536u64 {
-        assert half_bits(read_float(bytes_of(bits, 2, bits % 3 == 0), bits % 3 == 0)) == .Some(bits.to_u16())
-    }
-}
-
-test "a single float reads back with its bits, a NaN too" {
-    verify.property(seed: 3, trials: 5000) { mut t =>
-        let bits = t.draw<u32>()
-        if t.pick(3) == 0 { bits |= 0x7f80_0000 }
-        single_bits(read_float(bytes_of(bits.to_u64(), 4, true), true)) == bits
-    }
-}
-
-// The largest half is 65504, and the next step would be 65536: the tie rounds away to the overflow.
-test "a half float overflows from the middle of the next step" {
-    assert half_bits(65504.0) == .Some(0x7bff)
-    assert half_bits(65519.99999999999) == .Some(0x7bff)
-    assert half_bits(65520.0) == .None
-    assert half_bits(std.f64.INFINITY) == .Some(0x7c00)
-    assert half_bits(-0.0) == .Some(0x8000)
 }

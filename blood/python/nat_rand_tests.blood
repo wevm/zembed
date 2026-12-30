@@ -1,27 +1,5 @@
-// The generator of `random` and the heap operations of `heapq`.
+// The heap operations of `heapq`. `python.twister` tests the generator.
 namespace python.nat_rand
-
-fn seeded(key: [u32]) -> Vec<u8> {
-    let state = Vec.filled(STATE_LEN, 0u8)
-    seed(mut state, key)
-    state
-}
-
-// The first five outputs and the last in Matsumoto and Nishimura's mt19937ar.out, which crosses a twist.
-test "the generator gives the reference outputs" {
-    let state = seeded([0x123, 0x234, 0x345, 0x456])
-    let out: Vec<u32> = []
-    for _ in 0..1000 { out.push(next_word(mut state)) }
-    assert out[..5] == [1067595299u32, 955945823, 477289528, 4107218783, 4228976476][..]
-    assert out[999] == 3460025646
-}
-
-test "a state continues from its bytes" {
-    let state = seeded([5489])
-    for _ in 0..700 { let _ = next_word(mut state) }
-    let copy = state.clone()
-    for _ in 0..700 { assert next_word(mut state) == next_word(mut copy) }
-}
 
 fn is_heap(vm: python.Vm, l: u32, mut o: Order) -> bool {
     let items = python.coll.list_items(vm, l)

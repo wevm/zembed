@@ -103,10 +103,13 @@ priv fn index_in(mut vm: python.Vm, v: python.Value, n: u32, message: [u8]) -> u
 @derive(Copy, Eq, Show)
 enum Range { Long, Short, Int, Char, UByte, UShort, ULong, UInt, LongLong, ULongLong }
 
+/// The number whose low `n` bits are set.
+fn ones(n: u64) -> u64 { std.u64.MAX >> (64 - n) }
+
 /// The largest magnitude above zero.
 @inline
 priv fn Range.top(r: Range) -> u64 {
-    python.nat_struct.ones(match r {
+    ones(match r {
         .Char => 7,
         .UByte => 8,
         .Short => 15,
@@ -153,7 +156,7 @@ priv fn Range.above(r: Range) -> str {
 
 /// The message of the first of an integer code's checks that refuses `x`. The checks run widest
 /// first, as CPython's setters convert.
-priv fn refusal(letter: u8, x: python.nat_struct.IntVal) -> Option<str> {
+priv fn refusal(letter: u8, x: python.structs.Integer) -> Option<str> {
     match letter {
         'b' => first_refusal([.Long, .Short, .Char], x),
         'B' => first_refusal([.Long, .UByte], x),
@@ -169,12 +172,12 @@ priv fn refusal(letter: u8, x: python.nat_struct.IntVal) -> Option<str> {
 }
 
 @inline
-priv fn first_refusal(ranges: [Range], x: python.nat_struct.IntVal) -> Option<str> {
+priv fn first_refusal(ranges: [Range], x: python.structs.Integer) -> Option<str> {
     for r in ranges {
-        if x.neg {
+        if x.is_negative {
             // The least signed integer is one further from zero than the greatest.
-            if !r.is_signed() || x.wide || x.mag - 1 > r.top() { return .Some(r.below()) }
-        } else if x.wide || x.mag > r.top() {
+            if !r.is_signed() || x.is_wide || x.magnitude - 1 > r.top() { return .Some(r.below()) }
+        } else if x.is_wide || x.magnitude > r.top() {
             return .Some(r.above())
         }
     }
@@ -194,9 +197,12 @@ priv fn float_of(mut vm: python.Vm, v: python.Value) -> Option<f64> fails { pyth
 struct Item { lo: u64, hi: u64 }
 
 priv fn store(mut vm: python.Vm, slot: python.Span, x: Item) {
-    if slot.n <= 8 { return python.nat_struct.put_uint(mut vm, slot, x.lo, true) }
-    python.nat_struct.put_uint(mut vm, slot.sub(0, 8), x.lo, true)
-    python.nat_struct.put_uint(mut vm, slot.sub(8, 16), x.hi, true)
+    let low = slot.sub(0, std.num.min(slot.n, 8))
+    python.structs.write_bits(mut vm.heap.bytes[low.at.to_u64()..(low.at + low.n).to_u64()], x.lo, python.structs.LITTLE)
+    if slot.n > 8 {
+        let high = slot.sub(8, 16)
+        python.structs.write_bits(mut vm.heap.bytes[high.at.to_u64()..(high.at + high.n).to_u64()], x.hi, python.structs.LITTLE)
+    }
 }
 
 /// The bits of a float item of `size` bytes. Only a half float can overflow.
@@ -205,10 +211,10 @@ priv fn float_bits(mut vm: python.Vm, size: u32, x: f64) -> u64 fails { python.E
     let single = x.to_f32()
     if size == 4 { return single.to_bits().to_u64() }
     // CPython converts to a C float before it packs the half float.
-    let .Some(half) = python.nat_struct.half_bits(single.to_f64()) else {
+    let .Some(half) = python.structs.half_bits(single.to_f64()) else {
         fail vm.raise_msg(.OverflowError, b"float too large to pack with e format")
     }
-    half.to_u64()
+    half
 }
 
 /// Encodes `v` as an item of code `c`, or returns `.None` when the value needs a Python
@@ -218,7 +224,7 @@ priv fn encode(mut vm: python.Vm, c: Code, v: python.Value) -> Option<Item> fail
         .Signed | .Unsigned => {
             let .Some(x) = python.nat_struct.int_of(vm, v) else { return .None }
             if refusal(c.letter, x) is .Some(message) { fail vm.raise_msg(.OverflowError, message) }
-            .Some(Item { lo: if x.neg { x.mag.wrapping_neg() } else { x.mag }, hi: 0 })
+            .Some(Item { lo: if x.is_negative { x.magnitude.wrapping_neg() } else { x.magnitude }, hi: 0 })
         },
         .Char => {
             if !python.text.is_str(vm, v) || python.text.len(vm, v) != 1 { return .None }
@@ -248,7 +254,7 @@ priv fn encode(mut vm: python.Vm, c: Code, v: python.Value) -> Option<Item> fail
 
 /// A half, single or double float item.
 priv fn read_float(data: [u8]) -> f64 {
-    let bits = python.nat_struct.read_uint(data, true)
+    let bits = python.structs.read_bits(data, python.structs.LITTLE)
     if data.len() == 2 { return std.f16.from_bits(bits.to_u16()).to_f64() }
     if data.len() == 4 { return std.f32.from_bits(bits.to_u32()).to_f64() }
     std.f64.from_bits(bits)
@@ -257,7 +263,7 @@ priv fn read_float(data: [u8]) -> f64 {
 /// A signed item.
 priv fn read_int(data: [u8]) -> i64 {
     let shift = 64 - data.len() * 8
-    (python.nat_struct.read_uint(data, true) << shift).to_i64() >> shift.to_i64()
+    (python.structs.read_bits(data, python.structs.LITTLE) << shift).to_i64() >> shift.to_i64()
 }
 
 /// The value of the item at `slot`.
@@ -269,11 +275,11 @@ priv fn decode(mut vm: python.Vm, c: Code, slot: python.Span) -> python.Value fa
             python.num.from_i64(mut vm, x)?
         },
         .Unsigned => {
-            let x = python.nat_struct.read_uint(data, true)
+            let x = python.structs.read_bits(data, python.structs.LITTLE)
             python.num.from_u64(mut vm, x)?
         },
         .Char => {
-            let cp = python.nat_struct.read_uint(data, true)
+            let cp = python.structs.read_bits(data, python.structs.LITTLE)
             if cp > 0x10ffff { fail vm.raise_msg(.ValueError, b"chr() arg not in range(0x110000)") }
             let b = python.text.Buf.init(vm)
             b.cp(cp.to_u32())
@@ -482,8 +488,8 @@ priv fn swap(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { pyt
     vm.charge((data.n / 64 + 1).to_u64())?
     for k in 0..data.n / part {
         let slot = item(data, part, k)
-        let bits = python.nat_struct.read_uint(vm.heap.view(slot), true)
-        python.nat_struct.put_uint(mut vm, slot, bits, false)
+        let bits = python.structs.read_bits(vm.heap.view(slot), python.structs.LITTLE)
+        python.structs.write_bits(mut vm.heap.bytes[slot.at.to_u64()..(slot.at + slot.n).to_u64()], bits, python.structs.BIG)
     }
     python.NONE
 }
@@ -519,8 +525,8 @@ priv fn int_num(n: i64) -> Num { .Int { neg: n < 0, hi: 0, lo: python.abs(n) } }
 priv fn item_num(c: Code, data: [u8]) -> Num {
     match c.family {
         .Signed => int_num(read_int(data)),
-        .Unsigned => .Int { neg: false, hi: 0, lo: python.nat_struct.read_uint(data, true) },
-        .Char => .Char(python.nat_struct.read_uint(data, true).to_u32()),
+        .Unsigned => .Int { neg: false, hi: 0, lo: python.structs.read_bits(data, python.structs.LITTLE) },
+        .Char => .Char(python.structs.read_bits(data, python.structs.LITTLE).to_u32()),
         .Float => .Float(read_float(data)),
         .Complex => .Complex(read_float(data[..data.len() / 2]), read_float(data[data.len() / 2..])),
     }

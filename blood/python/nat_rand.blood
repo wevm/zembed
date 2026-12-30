@@ -10,83 +10,7 @@
 // runs CPython's algorithm in Python.
 namespace python.nat_rand
 
-// The Mersenne Twister. A state is `STATE_LEN` bytes: 624 words, then the index of the next.
-
 const WORDS: u64 = 624
-const MIDDLE: u64 = 397
-const STATE_LEN: u64 = (WORDS + 1) * 4
-const MATRIX: u32 = 0x9908b0df
-
-@inline
-priv fn word(state: [u8], i: u64) -> u32 { std.bytes.load_u32_le(state, i * 4) }
-
-@inline
-priv fn set_word(mut state: [u8], i: u64, x: u32) { std.bytes.store_u32_le_slice(mut state, i * 4, x) }
-
-/// Regenerates the 624 words, as `genrand_uint32` does when the index runs out.
-priv fn twist(mut state: [u8]) {
-    for i in 0..WORDS {
-        let next = if i + 1 == WORDS { 0 } else { i + 1 }
-        let far = if i + MIDDLE < WORDS { i + MIDDLE } else { i + MIDDLE - WORDS }
-        let y = word(state, i) & 0x8000_0000 | word(state, next) & 0x7fff_ffff
-        set_word(mut state, i, word(state, far) ^ y >> 1 ^ (if y & 1 != 0 { MATRIX } else { 0 }))
-    }
-    set_word(mut state, WORDS, 0)
-}
-
-/// The next tempered 32-bit output.
-priv fn next_word(mut state: [u8]) -> u32 {
-    let i = word(state, WORDS).to_u64()
-    assert i <= WORDS
-    if i == WORDS {
-        twist(mut state)
-        i = 0
-    }
-    set_word(mut state, WORDS, (i + 1).to_u32())
-    let y = word(state, i)
-    y ^= y >> 11
-    y ^= y << 7 & 0x9d2c5680
-    y ^= y << 15 & 0xefc60000
-    y ^ y >> 18
-}
-
-/// Seeds the state from the words of `key`, as `init_by_array` does.
-priv fn seed(mut state: [u8], key: [u32]) {
-    assert state.len() == STATE_LEN
-    assert key.len() > 0
-    let x: u32 = 19650218
-    set_word(mut state, 0, x)
-    for i in 1..WORDS {
-        x = (x ^ x >> 30).wrapping_mul(1812433253).wrapping_add(i.to_u32())
-        set_word(mut state, i, x)
-    }
-    set_word(mut state, WORDS, WORDS.to_u32())
-    let i: u64 = 1
-    let j: u64 = 0
-    for _ in 0..std.num.max(WORDS, key.len()) {
-        let prev = word(state, i - 1)
-        let mixed = word(state, i) ^ (prev ^ prev >> 30).wrapping_mul(1664525)
-        set_word(mut state, i, mixed.wrapping_add(key[j]).wrapping_add(j.to_u32()))
-        i = after(mut state, i)
-        j = if j + 1 == key.len() { 0 } else { j + 1 }
-    }
-    for _ in 1..WORDS {
-        let prev = word(state, i - 1)
-        let mixed = word(state, i) ^ (prev ^ prev >> 30).wrapping_mul(1566083941)
-        set_word(mut state, i, mixed.wrapping_sub(i.to_u32()))
-        i = after(mut state, i)
-    }
-    set_word(mut state, 0, 0x8000_0000)
-}
-
-/// The place after `i` in a seeding pass, which wraps to 1 and carries the last word to the
-/// first.
-@inline
-priv fn after(mut state: [u8], i: u64) -> u64 {
-    if i + 1 < WORDS { return i + 1 }
-    set_word(mut state, 0, word(state, WORDS - 1))
-    1
-}
 
 /// The generator state of a `_random.Random` object's bytearray.
 priv fn state_arg(mut vm: python.Vm, v: python.Value) -> python.Span fails { python.Error } {
@@ -94,14 +18,8 @@ priv fn state_arg(mut vm: python.Vm, v: python.Value) -> python.Span fails { pyt
         fail vm.type_error(b"generator state must be a bytearray")
     }
     let s = python.seq.bytes_of(vm, v)
-    if s.n.to_u64() != STATE_LEN { fail vm.raise_msg(.ValueError, b"generator state has the wrong size") }
+    if s.n.to_u64() != python.twister.STATE_LEN { fail vm.raise_msg(.ValueError, b"generator state has the wrong size") }
     s
-}
-
-/// The next output of the generator at `s`.
-@inline
-priv fn draw(mut vm: python.Vm, s: python.Span) -> u32 {
-    next_word(mut vm.heap.bytes[s.at.to_u64()..(s.at + s.n).to_u64()])
 }
 
 /// The 32-bit words of a seed: those of a non-negative int up to its highest nonzero one, or of
@@ -126,8 +44,8 @@ priv fn mt_seed(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { 
     python.natives.arity(mut vm, a, b"mt_seed", 2, 2)?
     let s = state_arg(mut vm, a.at(vm, 0))?
     let key = key_arg(mut vm, a.at(vm, 1))?
-    vm.charge(key.len() / 64 + 16)?
-    seed(mut vm.heap.bytes[s.at.to_u64()..(s.at + s.n).to_u64()], key)
+    vm.charge(python.twister.seed_cost(key.len()))?
+    python.twister.seed(mut vm.heap.bytes[s.at.to_u64()..(s.at + s.n).to_u64()], key)
     python.NONE
 }
 
@@ -135,9 +53,7 @@ priv fn mt_seed(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { 
 priv fn mt_random(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     python.natives.arity(mut vm, a, b"mt_random", 1, 1)?
     let s = state_arg(mut vm, a.at(vm, 0))?
-    let hi = draw(mut vm, s) >> 5
-    let lo = draw(mut vm, s) >> 6
-    python.float((hi.to_f64() * 67108864.0 + lo.to_f64()) * (1.0 / 9007199254740992.0))
+    python.float(python.twister.random(mut vm.heap.bytes[s.at.to_u64()..(s.at + s.n).to_u64()]))
 }
 
 /// `mt_getrandbits(state, k)`: an int of `k` random bits, filled from its lowest word.
@@ -147,7 +63,7 @@ priv fn mt_getrandbits(mut vm: python.Vm, a: python.call.Args) -> python.Value f
     let .Some(k) = python.num.to_i64(vm, a.at(vm, 1)) else { fail vm.raise_msg(.MemoryError, b"") }
     if k < 0 { fail vm.raise_msg(.ValueError, b"Cannot convert negative int") }
     if k == 0 { return python.int(0) }
-    if k <= 32 { return python.int((draw(mut vm, s) >> (32 - k).to_u32()).to_i64()) }
+    if k <= 32 { return python.int((python.twister.next(mut vm.heap.bytes[s.at.to_u64()..(s.at + s.n).to_u64()]) >> (32 - k).to_u32()).to_i64()) }
     let words = (k.to_u64() - 1) / 32 + 1
     if words > 0xffff_ffff / 8 { fail vm.raise_msg(.MemoryError, b"") }
     vm.charge(words / 8 + 1)?
@@ -156,8 +72,8 @@ priv fn mt_getrandbits(mut vm: python.Vm, a: python.call.Args) -> python.Value f
     for j in 0..limbs.n {
         // The top word keeps its high bits, and a missing one is zero.
         let left = k.to_u64() - 64 * j.to_u64()
-        let lo = draw(mut vm, s) >> 32u64.saturating_sub(left).to_u32()
-        let hi = if left > 32 { draw(mut vm, s) >> 64u64.saturating_sub(left).to_u32() } else { 0 }
+        let lo = python.twister.next(mut vm.heap.bytes[s.at.to_u64()..(s.at + s.n).to_u64()]) >> 32u64.saturating_sub(left).to_u32()
+        let hi = if left > 32 { python.twister.next(mut vm.heap.bytes[s.at.to_u64()..(s.at + s.n).to_u64()]) >> 64u64.saturating_sub(left).to_u32() } else { 0 }
         vm.heap.put_limb(limbs, j, lo.to_u64() | hi.to_u64() << 32)
     }
     python.num.finish(mut vm, off)
@@ -168,7 +84,7 @@ priv fn mt_getstate(mut vm: python.Vm, a: python.call.Args) -> python.Value fail
     python.natives.arity(mut vm, a, b"mt_getstate", 1, 1)?
     let s = state_arg(mut vm, a.at(vm, 0))?
     let items: Vec<python.Value> = Vec.with_capacity(WORDS + 1)
-    for i in 0..WORDS + 1 { items.push(python.int(word(vm.heap.view(s), i).to_i64())) }
+    for i in 0..WORDS + 1 { items.push(python.int(python.twister.word(vm.heap.view(s), i).to_i64())) }
     python.nat_bin.new_tuple(mut vm, items)?
 }
 

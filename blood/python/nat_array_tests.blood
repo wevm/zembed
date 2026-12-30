@@ -22,7 +22,7 @@ test "an int equals just the float with its value" {
 }
 
 fn held(letter: u8, neg: bool, mag: u64) -> bool {
-    refusal(letter, python.nat_struct.IntVal { neg, mag, wide: false }).is_none()
+    refusal(letter, python.structs.Integer { is_negative: neg, magnitude: mag }).is_none()
 }
 
 test "each integer code takes just its range" {
@@ -31,7 +31,7 @@ test "each integer code takes just its range" {
         ('l', 64, true), ('L', 64, false), ('q', 64, true), ('Q', 64, false),
     ]
     for (letter, bits, signed) in codes {
-        let top = python.nat_struct.ones(if signed { bits - 1 } else { bits })
+        let top = ones(if signed { bits - 1 } else { bits })
         assert held(letter, false, top)
         assert held(letter, true, if signed { top + 1 } else { top }) == signed
         if top < std.u64.MAX {
@@ -39,7 +39,7 @@ test "each integer code takes just its range" {
             assert !held(letter, true, top + 2)
         }
         for neg in [false, true] {
-            assert refusal(letter, python.nat_struct.IntVal { neg, mag: 0, wide: true }).is_some()
+            assert refusal(letter, python.structs.Integer { is_negative: neg, magnitude: 0, is_wide: true }).is_some()
         }
     }
 }
