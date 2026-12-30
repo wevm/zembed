@@ -52,7 +52,7 @@ const Iter = struct { keys: []const Bytes, pos: u32 };
 pub const max_depth = 4096;
 
 pub const Vm = struct {
-    /// Scratch for one record's values, which `records` resets before it reads the next.
+    /// Scratch for one record's values, which `records` resets once it has read the next.
     a: Allocator,
     /// Memory that outlives a record: arrays, globals, streams, regexes and the VM's stacks.
     keep: Allocator,
