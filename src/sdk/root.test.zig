@@ -9302,3 +9302,22 @@ test "py: compile refuses a tree without the lists it needs" {
         \\print("refused")
     , 0, "refused\n", "");
 }
+
+test "create: refuses a locale file whose offsets lie outside it" {
+    const de = localeFile("de");
+    const damaged = try gpa.dupe(u8, de);
+    defer gpa.free(damaged);
+    const len: u32 = @intCast(de.len);
+    // The string ends, the string pool and the directory, each past the end or in the header.
+    const Field = struct { at: u32, value: u32 };
+    for ([_]Field{
+        .{ .at = 76, .value = len + 1 },              .{ .at = 80, .value = len + 1 },
+        .{ .at = 80, .value = std.math.maxInt(u32) }, .{ .at = 80, .value = len },
+        .{ .at = 88, .value = len + 1 },              .{ .at = 88, .value = 0 },
+    }) |field| {
+        @memcpy(damaged, de);
+        std.mem.writeInt(u32, damaged[field.at..][0..4], field.value, .little);
+        const locales: []const Runtime.Locale = &.{.{ .tag = "de", .bytes = damaged }};
+        try expectError(error.InvalidLocale, Runtime.create(gpa, io, .{ .tools = &.{localeTool(locales)} }));
+    }
+}
