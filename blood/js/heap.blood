@@ -298,6 +298,9 @@ pub fn Heap.len(h: Heap) -> u32 { h.end }
 @inline(always)
 pub fn align_up(x: u64, to: u64) -> u64 { (x + to - 1) / to * to }
 
+/// Whether a collection can still lengthen the heap.
+pub fn Heap.growable(h: Heap) -> bool { h.bytes.len() < h.ceiling.to_u64() }
+
 /// Grows a growable heap so cells up to `want` and the reserve fit, and returns whether they
 /// fit. `js.gc.grow` calls it between instructions.
 pub fn Heap.expand(mut h: Heap, want: u64) -> bool {

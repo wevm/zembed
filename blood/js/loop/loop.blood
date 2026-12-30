@@ -321,7 +321,7 @@ priv fn iterate(mut vm: js.Vm, mut l: Block) {
                     continue
                 },
                 .DeleteElem => {
-                    let hit = js.natives.remove_entry(mut vm, l.output, js.Value.number(a))
+                    let hit = js.natives.remove_in_loop(mut vm, l.output, js.Value.number(a))
                     if hit == js.TRUE { l.reg(i.b) + 1.0 } else { l.reg(i.b) }
                 },
                 .Band => js.ops.numeric(.Band, a, l.reg(i.b)),
