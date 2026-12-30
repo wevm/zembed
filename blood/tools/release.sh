@@ -61,11 +61,11 @@ if [ $format = elf ]; then
     mkdir "$work/cc"
     {
       echo '#!/bin/sh'
-      echo "exec $clang \"\$@\" -Wno-unused-command-line-argument -D__GLIBC_MINOR__=17 \\"
+      echo "exec $clang -Wno-unused-command-line-argument -D__GLIBC_MINOR__=17 \\"
       for name in "$arch-linux-gnu" generic-glibc "$arch-linux-any" any-linux-any; do
         echo "  -isystem '$headers/$name' \\"
       done
-      echo
+      echo '  "$@"'
     } >"$work/cc/clang"
     chmod +x "$work/cc/clang"
     export BLOOD_CC="$work/cc/clang"

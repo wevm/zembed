@@ -19,7 +19,7 @@ if [ -n "${ZEMBED_TRIPLE:-}" ]; then
 fi
 case " $* " in
   *" -c "*)
-    "$clang" "$@" ${ZEMBED_HEADERS:+-isystem "$ZEMBED_HEADERS"}
+    "$clang" ${ZEMBED_HEADERS:+-isystem "$ZEMBED_HEADERS"} "$@"
     [ -n "${ZEMBED_OBJECTS:-}" ] || exit 0
     prev=
     for arg in "$@"; do
