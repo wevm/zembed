@@ -1,0 +1,268 @@
+// Ports the float functions the engine takes from Zig 0.17.1's `lib/std/math` (`pow.zig`, `ldexp.zig`,
+// `atan.zig`, `atan2.zig`) and `lib/compiler_rt` (`exp.zig`, `exp2.zig`).
+//
+// They round some inputs differently from the functions of `js.libm`, which ports the JavaScript
+// engine's own. `sin`, `cos` and `log` are the same builtins in both engines and lie in
+// `js.natives`.
+namespace libm
+
+const INF: f64 = std.f64.INFINITY
+
+/// The significand of `x` in [0.5, 1) with its sign, and the exponent. Zero, infinity and NaN
+/// return themselves with 0.
+pub fn frexp(x: f64) -> (f64, i32) {
+    let bits = x.to_bits()
+    let e = (bits >> 52 & 0x7FF).to_i32()
+    if e == 0x7FF || x == 0.0 { return (x, 0) }
+    if e == 0 {
+        let (m, n) = frexp_normal(x * std.f64.from_bits(0x43F0_0000_0000_0000))
+        return (m, n - 64)
+    }
+    frexp_normal(x)
+}
+
+@inline
+priv fn frexp_normal(x: f64) -> (f64, i32) {
+    let bits = x.to_bits()
+    let e = (bits >> 52 & 0x7FF).to_i32()
+    (std.f64.from_bits(bits & 0x800F_FFFF_FFFF_FFFF | 0x3FE0_0000_0000_0000), e - 1022)
+}
+
+/// `x * 2^n`, rounded once. A zero stays, where Zig's `ldexp` makes a power of two or an infinity of
+/// it for some `n`. No caller passes one there.
+pub fn ldexp(x: f64, n: i32) -> f64 {
+    if !x.is_finite() { return x }
+    let bits = x.to_bits()
+    let sign = bits & 0x8000_0000_0000_0000
+    let magnitude = bits ^ sign
+    let mantissa = magnitude & 0xF_FFFF_FFFF_FFFF
+    let exponent = (magnitude >> 52).to_i32()
+    if magnitude == 0 { return x }
+    if exponent == 0 { exponent = 11 - (magnitude << 1).leading_zeros().to_i32() }
+    let at = exponent + n
+    if n >= 0 {
+        if n > 2046 - exponent { return std.f64.from_bits(INF.to_bits() | sign) }
+        if at <= 0 { return std.f64.from_bits(magnitude << n.to_u32() | sign) }
+        if exponent > 0 { return std.f64.from_bits(bits + (n.to_u64() << 52)) }
+        let shifted = magnitude << (1 - exponent).to_u32() & 0xF_FFFF_FFFF_FFFF
+        return std.f64.from_bits(at.to_u64() << 52 | shifted | sign)
+    }
+    if at > 0 { return std.f64.from_bits(bits - ((-n).to_u64() << 52)) }
+    if n < -(52 + exponent) { return std.f64.from_bits(sign) }
+    let shift = std.num.min(-n, 1 - at).to_u32()
+    // Zig counts the zeros of the whole word, so a power of two with an even exponent field is no
+    // tie and rounds up.
+    let tie = bits.trailing_zeros().to_u32() == shift - 1
+    let whole = if exponent > 0 { mantissa | 1 << 52 } else { mantissa }
+    let rounded = ((whole >> (shift - 1)) + 1) >> 1
+    if tie { rounded &= 0xFFFF_FFFF_FFFF_FFFE }
+    std.f64.from_bits(rounded | sign)
+}
+
+const EXP_P: [f64; 5] = [
+    1.66666666666666019037e-01, -2.77777777770155933842e-03, 6.61375632143793436117e-05,
+    -1.65339022054652515390e-06, 4.13813679705723846039e-08,
+]
+
+pub fn exp(x: f64) -> f64 {
+    if x.is_nan() { return x }
+    if x > 709.782712893383973096 { return INF }
+    if x < -745.13321910194110842 { return 0.0 }
+    let hx = (x.to_bits() >> 32).to_u32() & 0x7FFF_FFFF
+    if hx <= 0x3E30_0000 { return 1.0 + x }
+    let k: i32 = 0
+    if hx > 0x3FF0_A2B2 {
+        k = (1.44269504088896338700e+00 * x + if x < 0.0 { -0.5 } else { 0.5 }).to_i32()
+    } else if hx > 0x3FD6_2E42 {
+        k = if x < 0.0 { -1 } else { 1 }
+    }
+    let dk = k.to_f64()
+    let hi = x - dk * 6.93147180369123816490e-01
+    let lo = dk * 1.90821492927058770002e-10
+    let r = if k == 0 { x } else { hi - lo }
+    let rr = r * r
+    let c = r - rr * (EXP_P[0] + rr * (EXP_P[1] + rr * (EXP_P[2] + rr * (EXP_P[3] + rr * EXP_P[4]))))
+    let y = 1.0 + (r * c / (2.0 - c) - lo + hi)
+    if k == 0 { y } else { ldexp(y, k) }
+}
+
+/// `2^x`.
+pub fn exp2(x: f64) -> f64 {
+    if x.is_nan() { return std.f64.NAN }
+    if x >= 1024.0 { return INF }
+    if x <= -1075.0 { return 0.0 }
+    if x.abs() < 5.551115123125783e-17 { return 1.0 + x }
+    // The sum with 1.5 * 2^52 / 256 leaves the nearest 256th of x in the low bits.
+    let grid = 26388279066624.0
+    let sum = x + grid
+    let i = (sum.to_bits() & 0xffff_ffff).to_u32().wrapping_add(128)
+    let k = (i & 0xffff_ff00).to_i32() / 256
+    let at = (i & 0xff) * 2
+    let t = std.f64.from_bits(EXP2[at])
+    let z = x - (sum - grid) - std.f64.from_bits(EXP2[at + 1])
+    let p = EXP2_P[0] + z * (EXP2_P[1] + z * (EXP2_P[2] + z * (EXP2_P[3] + z * EXP2_P[4])))
+    ldexp(t + t * z * p, k)
+}
+
+const EXP2_P: [f64; 5] = [
+    0.6931471805599453, 0.2402265069591, 0.0555041086648214, 0.009618129842126066, 0.0013333559164630223,
+]
+
+/// The length of `(x, y)`, with a correction of the rounded root from fused products.
+pub fn hypot(x: f64, y: f64) -> f64 {
+    if x.is_infinite() || y.is_infinite() { return INF }
+    if x.is_nan() || y.is_nan() { return std.f64.NAN }
+    let major = std.num.max(x.abs(), y.abs())
+    let minor = std.num.min(x.abs(), y.abs())
+    if minor == 0.0 || major - minor == major { return major }
+    // The roots of the smallest normal number and of half the largest.
+    let lower = 1.4916681462400413e-154
+    let upper = 9.480751908109176e153
+    let scale = 5e-324 * upper
+    if major > upper { return hypot_fused(major * scale, minor * scale) / scale }
+    if minor < lower { return hypot_fused(major / scale, minor / scale) * scale }
+    hypot_fused(major, minor)
+}
+
+priv fn hypot_fused(x: f64, y: f64) -> f64 {
+    let r = std.f64.fma(x, x, y * y).sqrt()
+    let rr = r * r
+    let xx = x * x
+    let z = std.f64.fma(-y, y, rr - xx) + std.f64.fma(r, r, -rr) - std.f64.fma(x, x, -xx)
+    r - z / (2.0 * r)
+}
+
+/// Whether `y` is an odd integer. Each float of at least 2^53 is even.
+@inline
+priv fn is_odd(y: f64) -> bool {
+    if y.abs() >= 9007199254740992.0 || y.trunc() != y { return false }
+    y.to_i64() & 1 == 1
+}
+
+/// `x^y` by squaring for the whole part of `y` and by `exp` and `log` for the rest.
+pub fn pow(x: f64, y: f64) -> f64 {
+    if y == 0.0 || x == 1.0 { return 1.0 }
+    if x.is_nan() || y.is_nan() { return std.f64.NAN }
+    if y == 1.0 { return x }
+    if x == 0.0 {
+        if y > 0.0 { return if is_odd(y) { x } else { 0.0 } }
+        return if is_odd(y) { std.f64.from_bits(INF.to_bits() | x.to_bits()) } else { INF }
+    }
+    if y.is_infinite() {
+        if x == -1.0 { return 1.0 }
+        return if (x.abs() < 1.0) == (y > 0.0) { 0.0 } else { INF }
+    }
+    // The reciprocal of negative infinity is a negative zero, and a zero base ends above.
+    if x == -INF { return pow_zero(-y) }
+    if x == INF { return if y < 0.0 { 0.0 } else { INF } }
+    if y == 0.5 { return x.sqrt() }
+    if y == -0.5 { return 1.0 / x.sqrt() }
+    let whole = y.abs().trunc()
+    let part = y.abs() - whole
+    if part != 0.0 && x < 0.0 { return std.f64.NAN }
+    // From 2^63 on, `y` is even, so the sign of `x` does not matter.
+    if whole >= 9223372036854775808.0 { return exp(y * js.natives.log(x.abs())) }
+    let a = 1.0
+    if part != 0.0 {
+        if part > 0.5 {
+            part -= 1.0
+            whole += 1.0
+        }
+        a = exp(part * js.natives.log(x))
+    }
+    let (m, e) = frexp(x)
+    let sum: i32 = 0
+    let i = whole.to_i64()
+    while i != 0 {
+        // The exponent now ends in an overflow or a zero, so the rest cannot change it.
+        if e < -4096 || e > 4096 {
+            sum += e
+            break
+        }
+        if i & 1 == 1 {
+            a *= m
+            sum += e
+        }
+        m *= m
+        e *= 2
+        if m < 0.5 {
+            m += m
+            e -= 1
+        }
+        i >>= 1
+    }
+    if y < 0.0 { ldexp(1.0 / a, -sum) } else { ldexp(a, sum) }
+}
+
+/// `pow(-0.0, y)` for a finite `y` other than zero and one.
+@inline
+priv fn pow_zero(y: f64) -> f64 {
+    if y == 1.0 { return -0.0 }
+    if y > 0.0 { return if is_odd(y) { -0.0 } else { 0.0 } }
+    if is_odd(y) { -INF } else { INF }
+}
+
+const ATAN_HI: [f64; 4] = [
+    4.63647609000806093515e-01, 7.85398163397448278999e-01, 9.82793723247329054082e-01, 1.57079632679489655800e+00,
+]
+const ATAN_LO: [f64; 4] = [
+    2.26987774529616870924e-17, 3.06161699786838301793e-17, 1.39033110312309984516e-17, 6.12323399573676603587e-17,
+]
+const ATAN_P: [f64; 11] = [
+    3.33333333333329318027e-01, -1.99999999998764832476e-01, 1.42857142725034663711e-01, -1.11111104054623557880e-01,
+    9.09088713343650656196e-02, -7.69187620504482999495e-02, 6.66107313738753120669e-02, -5.83357013379057348645e-02,
+    4.97687799461593236017e-02, -3.65315727442169155270e-02, 1.62858201153657823623e-02,
+]
+
+pub fn atan(x: f64) -> f64 {
+    let ix = (x.to_bits() >> 32).to_u32() & 0x7FFF_FFFF
+    let negative = x.to_bits() >> 63 != 0
+    if x.is_nan() || ix < 0x3E40_0000 { return x }
+    if ix >= 0x4410_0000 { return if negative { -ATAN_HI[3] } else { ATAN_HI[3] } }
+    let ax = x.abs()
+    // The argument reduces to a value near zero, and `id` names the angle that this takes off.
+    let (r, id): (f64, u32) = if ix < 0x3FDC_0000 {
+        (x, 4)
+    } else if ix < 0x3FE6_0000 {
+        ((2.0 * ax - 1.0) / (2.0 + ax), 0)
+    } else if ix < 0x3FF3_0000 {
+        ((ax - 1.0) / (ax + 1.0), 1)
+    } else if ix < 0x4003_8000 {
+        ((ax - 1.5) / (1.0 + 1.5 * ax), 2)
+    } else {
+        (-1.0 / ax, 3)
+    }
+    let z = r * r
+    let w = z * z
+    let p = ATAN_P
+    let s1 = z * (p[0] + w * (p[2] + w * (p[4] + w * (p[6] + w * (p[8] + w * p[10])))))
+    let s2 = w * (p[1] + w * (p[3] + w * (p[5] + w * (p[7] + w * p[9]))))
+    if id == 4 { return r - r * (s1 + s2) }
+    let angle = ATAN_HI[id] - (r * (s1 + s2) - ATAN_LO[id] - r)
+    if negative { -angle } else { angle }
+}
+
+@inline
+priv fn with_sign(negative: bool, x: f64) -> f64 { if negative { -x } else { x } }
+
+const PI_LO: f64 = 1.2246467991473531772e-16
+
+pub fn atan2(y: f64, x: f64) -> f64 {
+    if x.is_nan() || y.is_nan() { return x + y }
+    if x == 1.0 { return atan(y) }
+    let pi = std.f64.PI
+    let left = x.to_bits() >> 63 != 0
+    let below = y.to_bits() >> 63 != 0
+    if y == 0.0 { return if left { with_sign(below, pi) } else { y } }
+    if x == 0.0 { return with_sign(below, pi / 2.0) }
+    if x.is_infinite() {
+        if y.is_infinite() { return with_sign(below, if left { 3.0 * pi / 4.0 } else { pi / 4.0 }) }
+        return with_sign(below, if left { pi } else { 0.0 })
+    }
+    let ix = (x.to_bits() >> 32).to_u32() & 0x7FFF_FFFF
+    let iy = (y.to_bits() >> 32).to_u32() & 0x7FFF_FFFF
+    if ix + (64 << 20) < iy || y.is_infinite() { return with_sign(below, pi / 2.0) }
+    let z = if left && iy + (64 << 20) < ix { 0.0 } else { atan((y / x).abs()) }
+    if !left { return with_sign(below, z) }
+    if below { (z - PI_LO) - pi } else { pi - (z - PI_LO) }
+}

@@ -1,0 +1,726 @@
+// Ports src/python/heap.zig at 540b43a6: the Python machine's heap, one byte arena addressed by
+// `u32` offsets, as the engine's heap is. `value.blood` holds the values.
+//
+// Every object, from strings and lists to frames and bytecode, lives in it, so the arena bytes and
+// the machine's roots are the whole state of a run. Offset 0 denotes no object.
+//
+// A cell starts with a 24-byte header holding its kind, its class and its size, so the heap can be
+// walked from the first cell to `top`. Allocation bumps `top`. When the arena is full, `alloc`
+// fails with `NeedGc`. The machine collects at its next safepoint and retries the instruction
+// (`gc.blood`), so an instruction mutates machine state only after its last allocation.
+//
+// A cell is raw or traced. A raw cell (a string, bytes, an integer's limbs, bytecode, a hash index)
+// holds no references. A traced cell holds only values after its header, so the collector reads
+// every traced cell the same way.
+//
+// The header, little-endian: `kind` u8, `mark` u8, `flags` u16, `size` u32, `cls` u32, `forward`
+// u32, `id` u32, `link` u32. `size` counts the header and is a multiple of 8. `cls` is the offset
+// of the cell's class, or 0 for a backing store. `forward` belongs to the collector. `id` is the
+// cell's identity, assigned on first use, which survives the moves of a collection. `link` is 0
+// except in a string view, where it names the buffer cell that holds the view's bytes, and the
+// collector traces and moves it.
+//
+// A string cell adds `len` u32, `chars` u32 and `hash` i64, and its UTF-8 bytes follow. A view
+// holds the first `len` bytes of its buffer. Repeated concatenation appends to the buffer's free
+// tail and makes a new view, so no view's bytes ever change. A bytes or raw cell adds `len` u32,
+// a pad and `hash` i64. An integer cell adds `len` u32 and `negative` u32, and its little-endian
+// `u64` limbs follow, with no high zero.
+//
+// Difference from Zig: the arena is a bounds-checked `Vec<u8>` with room for spilled value lists
+// past its end (`Vm.vals`), so a list in a native's own frame has offsets as a cell's values do.
+namespace python
+
+/// The layout of a cell. The kinds up to `Raw` hold bytes, and the rest hold values.
+@derive(Copy, Eq, Show, std.EnumTag)
+@repr(u8)
+pub enum Kind {
+    Str
+    Bytes
+    Bigint
+    Raw
+    /// The backing store of a list or a table: values with no class.
+    Array
+    Tuple
+    List
+    Dict
+    Set
+    Frozenset
+    Function
+    Code
+    Cell
+    Class
+    Instance
+    Method
+    Native
+    Module
+    Frame
+    Generator
+    Range
+    Slice
+    Iterator
+    Property
+    Staticmethod
+    Classmethod
+    Super
+    Complex
+    Exception
+    Bytearray
+    /// An instance of a class that derives from `int`, `float` or `str`: the value and a dict.
+    Boxed
+    Memoryview
+    /// A dict view: the dict and which of keys, values or items it shows.
+    View
+    /// A weak reference: one value the collector does not mark, cleared to None when nothing
+    /// else keeps its referent alive.
+    Weakcell
+}
+
+const KIND_ALL: [Kind; 34] = [
+    .Str, .Bytes, .Bigint, .Raw, .Array, .Tuple, .List, .Dict, .Set, .Frozenset, .Function,
+    .Code, .Cell, .Class, .Instance, .Method, .Native, .Module, .Frame, .Generator, .Range,
+    .Slice, .Iterator, .Property, .Staticmethod, .Classmethod, .Super, .Complex, .Exception,
+    .Bytearray, .Boxed, .Memoryview, .View, .Weakcell,
+]
+
+/// The kind whose tag is `i`.
+@inline(always)
+pub fn kind_at(i: u32) -> Kind { KIND_ALL[i] }
+
+@inline(always)
+pub fn Kind.byte(k: Kind) -> u8 { k.tag().to_u8() }
+
+@inline(always)
+pub fn Kind.traced(k: Kind) -> bool { k.tag() > 3 }
+
+pub const HEADER_SIZE: u32 = 24
+pub const STR_SIZE: u32 = 40
+pub const RAW_SIZE: u32 = 40
+pub const BIG_SIZE: u32 = 32
+
+/// A string's flag: its hash is cached.
+pub const HASHED: u16 = 1
+/// A string's flag: it is interned, so equal interned strings share one cell.
+pub const INTERNED: u16 = 2
+/// A class's flag: its instances keep attributes in a dict, the last field of their cell.
+pub const HAS_DICT: u16 = 4
+/// A cell's flag: the cell is immutable after creation (a frozen set, a bytes cell).
+pub const FROZEN: u16 = 8
+/// A frame's flag: a traceback or a Python value refers to it, so it outlives its return.
+pub const ESCAPED: u16 = 16
+/// A dict's flag: it is a class's dict, so a change to it clears the attribute cache.
+pub const CLASS_DICT: u16 = 32
+/// A frame's flag: it is the innermost frame of a stopped thread, which only a thread switch
+/// may run again. A switch clears it, so no two threads run one frame chain.
+pub const PARKED: u16 = 64
+/// A function's flag: it stays unbound on a class, as a builtin function of a C module does.
+pub const UNBOUND: u16 = 128
+/// A cell's flag: a collection queued its finalizer, which runs once.
+pub const FINALIZED: u16 = 256
+/// An async generator's flag: it ran the firstiter hook, so the finalizer hook closes it.
+pub const HOOKED: u16 = 512
+/// A frame's flags under tracing: its call was reported, its return was reported, and the
+/// exception unwinding through it was reported.
+pub const TRACED_CALL: u16 = 1024
+pub const TRACED_RET: u16 = 2048
+pub const TRACED_EXC: u16 = 4096
+/// A frame's flags under tracing: `f_trace_opcodes` is set, and the current instruction's
+/// 'opcode' event was reported.
+pub const TRACE_OPCODES: u16 = 8192
+pub const TRACED_OP: u16 = 16384
+/// A set's flag: it may hold a key whose equality runs in Python, so native set algebra,
+/// membership and inserts defer to the prelude. The flag stays set until the set dies.
+pub const PYTHON_KEYS: u16 = 32768
+
+/// The first cell's offset.
+pub const HEAP_FIRST: u32 = 8
+pub const FRAME_SLOTS: u32 = 16
+/// The bytes past the arena's end that hold spilled value lists.
+pub const SPILL_BYTES: u32 = 1 << 20
+
+/// The first limit, and the least room a collection leaves above the live cells. The prelude
+/// leaves about 2 MB live, so a small script touches about 6 MB of the arena. A collection's cost
+/// follows its live cells and the cells allocated since the last one, so a smaller room adds
+/// collections of small heaps at little cost.
+pub const INITIAL_LIMIT: u32 = 4 << 20
+const LEAST_ROOM: u64 = 4 << 20
+
+pub struct Heap {
+    /// The arena and the spill area past it. Offsets index it, and the cells above `top` are free.
+    bytes: Vec<u8>
+    /// The arena's length.
+    end: u32
+    top: u32
+    /// Allocation past this offset asks for a collection first, so a run touches about twice its
+    /// live bytes of the arena instead of all of it. `relimit` moves it after each collection, and
+    /// it never passes the arena's end.
+    limit: u32
+    /// The size of the allocation that last met the limit, which the next limit makes room for.
+    wanted: u32 = 0
+    /// The last identity handed out.
+    ids: u32 = 0
+    /// The cells below `old` survived two collections, so a minor collection reads them as roots
+    /// and leaves them in place (`gc.blood`). The cells between `old` and `aged` survived one.
+    /// Cells above `aged` are newer than the last collection.
+    old: u32 = HEAP_FIRST
+    aged: u32 = HEAP_FIRST
+    /// The free bytes the last full collection left, and whether old cells have filled half of
+    /// them, so the next collection is a full one.
+    room: u32 = 0
+    full_due: bool = false
+    /// The last collection was a minor one.
+    minor: bool = false
+    /// Frames that returned with cells above them, so `top` could not drop below them, kept by
+    /// size for the next frame of that size. Nothing refers to them, and a collection, which frees
+    /// them, empties the table.
+    frames: [u32; 16] = [0; 16]
+    /// The next free byte of the spill area.
+    spill: u32
+}
+
+/// An empty heap of `len` bytes. The memory is touched only as the heap grows.
+pub fn Heap.new(len: u32) -> Heap {
+    assert len >= 4096
+    assert len % 8 == 0
+    assert len <= 0xFFFF_FFFF - SPILL_BYTES
+    Heap {
+        bytes: std.Vec.zeroed_u8((len + SPILL_BYTES).to_u64()),
+        end: len,
+        top: HEAP_FIRST,
+        limit: std.num.min(len, INITIAL_LIMIT),
+        spill: len,
+    }
+}
+
+/// A heap without an arena, for the machine's field while a collection holds its heap.
+pub fn Heap.none() -> Heap { Heap {
+    bytes: [], end: HEAP_FIRST, top: HEAP_FIRST, limit: HEAP_FIRST, spill: HEAP_FIRST,
+} }
+
+// The accessors of single words.
+
+/// The word at byte offset `at`. A slice of the word's own length costs one comparison, where a load
+/// from the whole heap costs two.
+@inline(always)
+pub fn Heap.load(h: Heap, at: u64) -> u64 { std.bytes.load_u64_le(h.bytes[at..at + 8], 0) }
+
+@inline(always)
+pub fn Heap.store(mut h: Heap, at: u64, x: u64) { std.bytes.store_u64_le_slice(mut h.bytes[at..at + 8], 0, x) }
+
+@inline(always)
+pub fn Heap.u32_at(h: Heap, at: u32) -> u32 {
+    let from = at.to_u64()
+    std.bytes.load_u32_le(h.bytes[from..from + 4], 0)
+}
+
+
+@inline(always)
+pub fn Heap.u64_at(h: Heap, at: u32) -> u64 { h.load(at.to_u64()) }
+
+@inline(always)
+pub fn Heap.put_u32(mut h: Heap, at: u32, x: u32) {
+    let from = at.to_u64()
+    std.bytes.store_u32_le_slice(mut h.bytes[from..from + 4], 0, x)
+}
+
+
+@inline(always)
+pub fn Heap.put_u64(mut h: Heap, at: u32, x: u64) { h.store(at.to_u64(), x) }
+
+/// The value at byte offset `slot`.
+@inline(always)
+pub fn Heap.value(h: Heap, slot: u32) -> Value { Value { bits: h.u64_at(slot) } }
+
+@inline(always)
+pub fn Heap.put_value(mut h: Heap, slot: u32, v: Value) { h.put_u64(slot, v.bits) }
+
+// The header's fields.
+
+/// The first word of a cell's header: its kind, its mark, its flags and its size.
+@inline(always)
+pub fn Heap.head(h: Heap, at: u32) -> u64 {
+    assert at >= HEAP_FIRST
+    h.u64_at(at)
+}
+
+@inline(always)
+pub fn Heap.kind(h: Heap, at: u32) -> Kind {
+    assert at >= HEAP_FIRST
+    KIND_ALL[h.bytes[at]]
+}
+
+@inline(always)
+pub fn Heap.set_kind(mut h: Heap, at: u32, k: Kind) { h.bytes[at] = k.byte() }
+
+@inline(always)
+pub fn Heap.mark(h: Heap, at: u32) -> u8 { h.bytes[at + 1] }
+
+@inline(always)
+pub fn Heap.set_mark(mut h: Heap, at: u32, m: u8) { h.bytes[at + 1] = m }
+
+@inline(always)
+pub fn Heap.flags(h: Heap, at: u32) -> u16 {
+    let from = at.to_u64() + 2
+    std.bytes.load_u16_le(h.bytes[from..from + 2], 0)
+}
+
+@inline(always)
+pub fn Heap.set_flags(mut h: Heap, at: u32, f: u16) {
+    let from = at.to_u64() + 2
+    std.bytes.store_u16_le_slice(mut h.bytes[from..from + 2], 0, f)
+}
+
+@inline(always)
+pub fn Heap.size(h: Heap, at: u32) -> u32 { h.u32_at(at + 4) }
+
+@inline(always)
+pub fn Heap.set_size(mut h: Heap, at: u32, x: u32) { h.put_u32(at + 4, x) }
+
+@inline(always)
+pub fn Heap.cls(h: Heap, at: u32) -> u32 { h.u32_at(at + 8) }
+
+@inline(always)
+pub fn Heap.set_cls(mut h: Heap, at: u32, x: u32) { h.put_u32(at + 8, x) }
+
+@inline(always)
+pub fn Heap.forward(h: Heap, at: u32) -> u32 { h.u32_at(at + 12) }
+
+@inline(always)
+pub fn Heap.set_forward(mut h: Heap, at: u32, x: u32) { h.put_u32(at + 12, x) }
+
+@inline(always)
+pub fn Heap.id(h: Heap, at: u32) -> u32 { h.u32_at(at + 16) }
+
+@inline(always)
+pub fn Heap.set_id(mut h: Heap, at: u32, x: u32) { h.put_u32(at + 16, x) }
+
+@inline(always)
+pub fn Heap.link(h: Heap, at: u32) -> u32 { h.u32_at(at + 20) }
+
+@inline(always)
+pub fn Heap.set_link(mut h: Heap, at: u32, x: u32) { h.put_u32(at + 20, x) }
+
+/// Writes a new cell's header.
+@inline(always)
+priv fn Heap.put_header(mut h: Heap, at: u32, kind: Kind, cls: u32, size: u32) {
+    h.put_u64(at, kind.tag() | (size.to_u64() << 32))
+    h.put_u64(at + 8, cls.to_u64())
+    h.put_u64(at + 16, 0)
+}
+
+/// The cell's identity, assigned on first use.
+pub fn Heap.identity(mut h: Heap, at: u32) -> u32 {
+    assert at < h.top
+    if h.id(at) == 0 {
+        h.ids = h.ids.wrapping_add(1)
+        if h.ids == 0 { h.ids = 1 }
+        h.set_id(at, h.ids)
+    }
+    h.id(at)
+}
+
+// Allocation.
+
+/// After a collection, allow growth to twice the live bytes, with at least `LEAST_ROOM` and the
+/// last refused allocation's size of room above them.
+pub fn Heap.relimit(mut h: Heap) {
+    let live = h.top.to_u64()
+    let room = std.num.max(std.num.max(live, LEAST_ROOM), h.wanted.to_u64() * 2)
+    h.limit = std.num.min(h.end.to_u64(), live + room).to_u32()
+    h.wanted = 0
+    assert h.limit >= h.top
+}
+
+/// Allocates a cell of `size` bytes with its header set and its payload as the arena left it, for
+/// a caller that writes every payload byte before the next allocation.
+@inline
+pub fn Heap.bump(mut h: Heap, kind: Kind, cls: u32, size: u32) -> u32 fails { Error } {
+    assert size >= HEADER_SIZE
+    let rounded = (size + 7) & 0xFFFF_FFF8
+    if h.top > h.limit || rounded > h.limit - h.top {
+        h.wanted = rounded
+        fail .NeedGc
+    }
+    let at = h.top
+    h.top += rounded
+    h.put_header(at, kind, cls, rounded)
+    at
+}
+
+/// Allocates a cell of `size` bytes, header included, rounded up to 8. The payload is zeroed, so a
+/// traced cell starts with every field as float zero, which callers then set before any collection
+/// reads them. A string's text is the caller's to write before the next allocation, so only its
+/// fields and its last word, which holds the padding, start zeroed.
+pub fn Heap.alloc(mut h: Heap, kind: Kind, cls: u32, size: u32) -> u32 fails { Error } {
+    let at = h.bump(kind, cls, size)?
+    let end = h.top
+    if kind == .Str {
+        h.put_u64(end - 8, 0)
+        h.put_u64(at + 24, 0)
+        h.put_u64(at + 32, 0)
+        return at
+    }
+    h.zero(at + HEADER_SIZE, end)
+    at
+}
+
+/// Zeroes the bytes from `from` to `to`.
+@inline
+pub fn Heap.zero(mut h: Heap, from: u32, to: u32) {
+    std.slice.fill(mut h.bytes.slice_mut(from.to_u64(), to.to_u64()), 0)
+}
+
+/// `bump` for the machine's quick instructions, which take the slow path instead of asking for a
+/// collection: none leaves the heap as it was.
+@inline(always)
+pub fn Heap.try_bump(mut h: Heap, kind: Kind, cls: u32, size: u32) -> Option<u32> {
+    assert size % 8 == 0
+    if h.top > h.limit || size > h.limit - h.top { return .None }
+    let at = h.top
+    h.top += size
+    h.put_header(at, kind, cls, size)
+    .Some(at)
+}
+
+/// Allocates a frame of `count` values without writing them. The caller sets every value below its
+/// stack pointer before the next allocation, and the collector reads no value above it.
+pub fn Heap.alloc_uninit(mut h: Heap, kind: Kind, cls: u32, count: u32) -> u32 fails { Error } {
+    assert kind == .Frame
+    assert count <= (0xFFFF_FFFF - 64) / 8
+    let size = HEADER_SIZE + count * 8
+    if h.take_frame(size, cls) is .Some(at) { return at }
+    h.bump(kind, cls, size)?
+}
+
+/// Keeps the frame at `at`, which returned and which nothing refers to, for the next frame of its
+/// size. It lies below `top`, so no later drop of `top` passes it.
+@inline
+pub fn Heap.keep_frame(mut h: Heap, at: u32) {
+    assert h.kind(at) == .Frame
+    let size = h.size(at)
+    assert at + size < h.top
+    h.frames[(size >> 3) % FRAME_SLOTS] = at
+}
+
+/// A kept frame of `size` bytes with its header reset as `alloc_uninit` sets it, or none.
+@inline
+pub fn Heap.take_frame(mut h: Heap, size: u32, cls: u32) -> Option<u32> {
+    let slot = (size >> 3) % FRAME_SLOTS
+    let at = h.frames[slot]
+    if at == 0 { return .None }
+    assert h.kind(at) == .Frame
+    if h.size(at) != size { return .None }
+    h.frames[slot] = 0
+    h.put_header(at, .Frame, cls, size)
+    .Some(at)
+}
+
+/// Shrinks the last cell allocated, a raw one at `at`, to `size` bytes with its header, and gives
+/// the rest back to the heap. The bytes past `size` in the new last word become zero, as `alloc`
+/// leaves them.
+pub fn Heap.shrink_last(mut h: Heap, at: u32, size: u32) {
+    assert !h.kind(at).traced()
+    let old = h.size(at)
+    assert at + old == h.top
+    let rounded = (size + 7) & 0xFFFF_FFF8
+    assert rounded <= old
+    h.zero(at + size, at + rounded)
+    h.set_size(at, rounded)
+    h.top = at + rounded
+}
+
+/// Allocates a traced cell of `count` values, each set to `fill`.
+pub fn Heap.alloc_values(mut h: Heap, kind: Kind, cls: u32, count: u32, fill: Value) -> u32 fails { Error } {
+    assert kind.traced()
+    if count > (0xFFFF_FFFF - 64) / 8 { fail .NeedGc }
+    let at = h.bump(kind, cls, HEADER_SIZE + count * 8)?
+    h.fill_vals(Vals { at: at + HEADER_SIZE, n: count }, fill)
+    at
+}
+
+/// The bytes that can be allocated before the next collection.
+@inline
+pub fn Heap.free(h: Heap) -> u32 { h.limit.saturating_sub(h.top) }
+
+// The values of traced cells.
+
+/// The values of a traced cell.
+@inline(always)
+pub fn Heap.values(h: Heap, at: u32) -> Vals {
+    let head = h.head(at)
+    assert head & 0xFF > 3
+    Vals { at: at + HEADER_SIZE, n: ((head >> 32) - 24).to_u32() / 8 }
+}
+
+/// The byte offset of value `i` of a traced cell.
+@inline(always)
+pub fn Heap.field(h: Heap, at: u32, i: u32) -> u32 {
+    let head = h.head(at)
+    assert head & 0xFF > 3
+    assert i.to_u64() * 8 + 24 < head >> 32
+    at + HEADER_SIZE + i * 8
+}
+
+/// Value `i` of a traced cell.
+@inline(always)
+pub fn Heap.get(h: Heap, at: u32, i: u32) -> Value { h.value(h.field(at, i)) }
+
+@inline(always)
+pub fn Heap.set(mut h: Heap, at: u32, i: u32, v: Value) {
+    let slot = h.field(at, i)
+    h.put_value(slot, v)
+}
+
+@inline(always)
+pub fn Heap.at(h: Heap, v: Vals, i: u32) -> Value { h.value(v.slot(i)) }
+
+@inline(always)
+pub fn Heap.put(mut h: Heap, v: Vals, i: u32, x: Value) { h.put_value(v.slot(i), x) }
+
+/// Stores `head` at the start of `dst` behind one bounds check.
+@inline(always)
+pub fn Heap.put_head(mut h: Heap, dst: Vals, head: [Value; 13]) {
+    assert dst.n >= 13
+    let at = dst.at.to_u64()
+    store_head(mut h.bytes.slice_mut(at, at + 104), head)
+}
+
+@inline(always)
+priv fn store_head(mut out: [u8], head: [Value; 13]) {
+    assert out.len() == 104
+    for i: u64 in 0..13 { std.bytes.store_u64_le_slice(mut out, i * 8, head[i].bits) }
+}
+
+/// Copies the values of `src` over `dst`, which may overlap it.
+@inline
+pub fn Heap.copy_vals(mut h: Heap, dst: Vals, src: Vals) {
+    assert dst.n == src.n
+    js.copy_within(mut h.bytes, dst.at.to_u64(), src.at.to_u64(), src.n.to_u64() * 8)
+}
+
+pub fn Heap.fill_vals(mut h: Heap, dst: Vals, v: Value) {
+    let at = dst.at.to_u64()
+    fill_words(mut h.bytes.slice_mut(at, at + dst.n.to_u64() * 8), v.bits)
+}
+
+@inline
+priv fn fill_words(mut out: [u8], word: u64) {
+    let at: u64 = 0
+    while at + 8 <= out.len() {
+        std.bytes.store_u64_le_slice(mut out, at, word)
+        at += 8
+    }
+}
+
+/// Exchanges the values at two byte offsets.
+pub fn Heap.swap_slots(mut h: Heap, a: u32, b: u32) {
+    let x = h.value(a)
+    let y = h.value(b)
+    h.put_value(a, y)
+    h.put_value(b, x)
+}
+
+// The words of an index table.
+
+@inline(always)
+pub fn Heap.word(h: Heap, w: Words, i: u32) -> u32 {
+    assert i < w.n
+    h.u32_at(w.at + i * 4)
+}
+
+@inline(always)
+pub fn Heap.put_word(mut h: Heap, w: Words, i: u32, x: u32) {
+    assert i < w.n
+    h.put_u32(w.at + i * 4, x)
+}
+
+// Bytes.
+
+/// The bytes of a span, for reading. The view ends before the next write to the heap.
+@inline(always)
+pub fn Heap.view(h: Heap, s: Span) -> [u8] { h.bytes[s.at..s.at + s.n] }
+
+@inline(always)
+pub fn Heap.byte(h: Heap, s: Span, i: u32) -> u8 {
+    assert i < s.n
+    h.bytes[s.at + i]
+}
+
+@inline(always)
+pub fn Heap.put_byte(mut h: Heap, s: Span, i: u32, x: u8) {
+    assert i < s.n
+    h.bytes[s.at + i] = x
+}
+
+/// Copies the bytes of `src` over the start of `dst`, which may overlap it.
+@inline
+pub fn Heap.copy_span(mut h: Heap, dst: Span, src: Span) {
+    assert src.n <= dst.n
+    js.copy_within(mut h.bytes, dst.at.to_u64(), src.at.to_u64(), src.n.to_u64())
+}
+
+/// Copies bytes from outside the heap over the start of `dst`.
+@inline
+pub fn Heap.put_bytes(mut h: Heap, dst: Span, src: [u8]) {
+    assert src.len() <= dst.n.to_u64()
+    js.copy_in(mut h.bytes, dst.at.to_u64(), src)
+}
+
+@inline
+pub fn Heap.fill_bytes(mut h: Heap, dst: Span, x: u8) {
+    std.slice.fill(mut h.bytes.slice_mut(dst.at.to_u64(), (dst.at + dst.n).to_u64()), x)
+}
+
+@inline(always)
+pub fn Heap.read_u32(h: Heap, s: Span, i: u32) -> u32 {
+    assert i + 4 <= s.n
+    h.u32_at(s.at + i)
+}
+
+@inline(always)
+pub fn Heap.read_i32(h: Heap, s: Span, i: u32) -> i32 { h.read_u32(s, i).to_i32() }
+
+@inline(always)
+pub fn Heap.write_u32(mut h: Heap, s: Span, i: u32, x: u32) {
+    assert i + 4 <= s.n
+    h.put_u32(s.at + i, x)
+}
+
+// Strings.
+
+@inline(always)
+pub fn Heap.str_len(h: Heap, at: u32) -> u32 {
+    assert h.kind(at) == .Str
+    h.u32_at(at + 24)
+}
+
+@inline(always)
+pub fn Heap.set_str_len(mut h: Heap, at: u32, n: u32) { h.put_u32(at + 24, n) }
+
+@inline(always)
+pub fn Heap.chars(h: Heap, at: u32) -> u32 {
+    assert h.kind(at) == .Str
+    h.u32_at(at + 28)
+}
+
+@inline(always)
+pub fn Heap.set_chars(mut h: Heap, at: u32, n: u32) { h.put_u32(at + 28, n) }
+
+/// The cached hash of a string, a bytes cell or a raw cell.
+@inline(always)
+pub fn Heap.hash(h: Heap, at: u32) -> i64 { h.u64_at(at + 32).to_i64() }
+
+@inline(always)
+pub fn Heap.set_hash(mut h: Heap, at: u32, x: i64) { h.put_u64(at + 32, x.to_u64()) }
+
+/// The UTF-8 text of a string cell. It moves at the next collection.
+@inline(always)
+pub fn Heap.text(h: Heap, at: u32) -> Span {
+    let n = h.str_len(at)
+    let link = h.link(at)
+    Span { at: if link == 0 { at + STR_SIZE } else { link + STR_SIZE }, n }
+}
+
+/// Allocates a string cell holding `bytes`, which must be valid UTF-8.
+@inline
+pub fn Heap.new_str(mut h: Heap, cls: u32, bytes: [u8], chars: u32) -> u32 fails { Error } {
+    let at = h.str_cell(cls, bytes.len(), chars)?
+    h.put_bytes(Span { at: at + STR_SIZE, n: bytes.len().to_u32() }, bytes)
+    at
+}
+
+/// A string cell for `len` bytes that the caller writes before the next allocation.
+pub fn Heap.str_cell(mut h: Heap, cls: u32, len: u64, chars: u32) -> u32 fails { Error } {
+    assert len <= 0xFFFF_FFFF - 64
+    let at = h.alloc(.Str, cls, STR_SIZE + len.to_u32())?
+    h.set_str_len(at, len.to_u32())
+    h.set_chars(at, chars)
+    at
+}
+
+// Bytes and raw cells.
+
+@inline(always)
+pub fn Heap.raw_len(h: Heap, at: u32) -> u32 {
+    let k = h.kind(at)
+    assert k == .Bytes || k == .Raw
+    h.u32_at(at + 24)
+}
+
+@inline(always)
+pub fn Heap.set_raw_len(mut h: Heap, at: u32, n: u32) { h.put_u32(at + 24, n) }
+
+/// The bytes of a bytes or raw cell. They move at the next collection.
+@inline(always)
+pub fn Heap.data(h: Heap, at: u32) -> Span { Span { at: at + RAW_SIZE, n: h.raw_len(at) } }
+
+/// Allocates a bytes or raw cell of `len` bytes, zeroed.
+pub fn Heap.new_raw(mut h: Heap, kind: Kind, cls: u32, len: u32) -> u32 fails { Error } {
+    assert kind == .Bytes || kind == .Raw
+    assert len <= 0xFFFF_FFFF - 64
+    let at = h.alloc(kind, cls, RAW_SIZE + len)?
+    h.set_raw_len(at, len)
+    at
+}
+
+// Integers.
+
+@inline(always)
+pub fn Heap.big_len(h: Heap, at: u32) -> u32 {
+    assert h.kind(at) == .Bigint
+    h.u32_at(at + 24)
+}
+
+@inline(always)
+pub fn Heap.set_big_len(mut h: Heap, at: u32, n: u32) { h.put_u32(at + 24, n) }
+
+/// 1 for a negative integer, and 0 for any other.
+@inline(always)
+pub fn Heap.negative(h: Heap, at: u32) -> u32 { h.u32_at(at + 28) }
+
+@inline(always)
+pub fn Heap.set_negative(mut h: Heap, at: u32, n: u32) { h.put_u32(at + 28, n) }
+
+/// The limbs of the integer cell at `at`.
+@inline
+pub fn Heap.limbs(h: Heap, at: u32) -> Limbs { Limbs { at: at + BIG_SIZE, n: h.big_len(at) } }
+
+/// Limb `i` of `l`.
+@inline(always)
+pub fn Heap.limb(h: Heap, l: Limbs, i: u32) -> u64 {
+    assert i < l.n
+    h.u64_at(l.at + i * 8)
+}
+
+@inline(always)
+pub fn Heap.put_limb(mut h: Heap, l: Limbs, i: u32, x: u64) {
+    assert i < l.n
+    h.put_u64(l.at + i * 8, x)
+}
+
+/// Copies `src` over `dst`, which may overlap it.
+@inline
+pub fn Heap.copy_limbs(mut h: Heap, dst: Limbs, src: Limbs) {
+    assert dst.n == src.n
+    h.bytes.copy_within(dst.at.to_u64(), src.at.to_u64(), dst.n.to_u64() * 8)
+}
+
+pub fn Heap.fill_limbs(mut h: Heap, l: Limbs, x: u64) { for i in 0..l.n { h.put_limb(l, i, x) } }
+
+/// Allocates an integer cell of `count` limbs, zeroed, for the caller to fill and trim.
+pub fn Heap.new_big(mut h: Heap, cls: u32, count: u32, negative: bool) -> u32 fails { Error } {
+    assert count <= 0xFFFF_FFFF / 16
+    let at = h.alloc(.Bigint, cls, BIG_SIZE + count * 8)?
+    h.set_big_len(at, count)
+    h.set_negative(at, bit(negative))
+    at
+}
+
+/// Allocates an integer cell of `count` limbs without zeroing them, for a caller that writes every
+/// limb before the next allocation. A collection never reads the limbs.
+pub fn Heap.new_big_uninit(mut h: Heap, cls: u32, count: u32, negative: bool) -> u32 fails { Error } {
+    assert count <= 0xFFFF_FFFF / 16
+    let at = h.bump(.Bigint, cls, BIG_SIZE + count * 8)?
+    h.set_big_len(at, count)
+    h.set_negative(at, bit(negative))
+    at
+}

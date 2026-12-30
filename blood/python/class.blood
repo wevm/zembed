@@ -1,0 +1,182 @@
+// How a class is made, from src/python/object.zig at 540b43a6: its layout, its method resolution order
+// and its record in its bases.
+namespace python.object
+
+/// The most bases a class has, and the most classes in its order.
+const MOST_BASES: u32 = 31
+const MOST_ORDER: u64 = 128
+
+/// The C3 linearization of a new class with `bases`.
+pub fn compute_mro(mut vm: python.Vm, cls: u32, bases: python.Vals) -> python.Value fails { python.Error } {
+    if bases.n > MOST_BASES { fail vm.raise_msg(.TypeError, b"too many base classes") }
+    // A base listed twice is refused before any merge, as CPython's `check_duplicates`.
+    for i in 0..bases.n {
+        let base = vm.heap.at(bases, i)
+        if !holds(vm, bases.from(i + 1), base) { continue }
+        fail vm.raise_fmt(.TypeError, python.cat([
+            b"duplicate base class ", vm.heap.view(class_name(vm, base.as_ref())),
+        ]))
+    }
+    // The orders of the bases and then the bases themselves, each without its merged classes.
+    let rest: Vec<python.Vals> = []
+    for i in 0..bases.n { rest.push(mro(vm, vm.heap.at(bases, i).as_ref())) }
+    rest.push(bases)
+    let order = [python.ref(cls)].to_vec()
+    while next_in_order(vm, rest) is .Some(next) {
+        if order.len() == MOST_ORDER { fail vm.raise_msg(.TypeError, b"class hierarchy too deep") }
+        order.push(next)
+        for i in 0..rest.len() {
+            if rest[i].n != 0 && vm.heap.at(rest[i], 0) == next { rest[i] = rest[i].from(1) }
+        }
+    }
+    for left in rest { if left.n != 0 { fail mro_conflict(mut vm, bases) } }
+    new_tuple(mut vm, vm.vals(order))?
+}
+
+/// The first head of `rest` that no tail holds.
+priv fn next_in_order(vm: python.Vm, rest: [python.Vals]) -> Option<python.Value> {
+    for list in rest {
+        if list.n == 0 { continue }
+        let head = vm.heap.at(list, 0)
+        let blocked = false
+        for other in rest { if other.n > 1 && holds(vm, other.from(1), head) { blocked = true } }
+        if !blocked { return .Some(head) }
+    }
+    .None
+}
+
+/// Whether `v` is one of `items`.
+priv fn holds(vm: python.Vm, items: python.Vals, v: python.Value) -> bool {
+    for i in 0..items.n { if vm.heap.at(items, i) == v { return true } }
+    false
+}
+
+priv fn mro_conflict(mut vm: python.Vm, bases: python.Vals) -> python.Error {
+    let w = python.Fixed.new(512)
+    w.add(b"Cannot create a consistent method resolution order (MRO) for bases ")
+    for i in 0..bases.n {
+        if i > 0 { w.add(b", ") }
+        w.add(vm.heap.view(class_name(vm, vm.heap.at(bases, i).as_ref())))
+    }
+    vm.raise_msg(.TypeError, w.list)
+}
+
+/// The kind of the instances of a class with `bases` and the layout flags that it inherits.
+priv fn inherited_layout(mut vm: python.Vm, bases: python.Vals) -> (python.Kind, i64) fails { python.Error } {
+    let kind: python.Kind = .Instance
+    let flags: i64 = 0
+    for i in 0..bases.n {
+        let base = vm.heap.at(bases, i)
+        if !is_class(vm, base) { fail vm.type_error(b"bases must be types") }
+        let of_base = layout(vm, base.as_ref())
+        if of_base & python.FINAL_CLASS != 0 {
+            fail vm.type_error(python.cat([
+                b"type '", vm.heap.view(class_name(vm, base.as_ref())), b"' is not an acceptable base type",
+            ]))
+        }
+        let kind_of_base = layout_kind(vm, base.as_ref())
+        if kind_of_base != .Instance {
+            if kind != .Instance && kind != kind_of_base {
+                fail vm.type_error(b"multiple bases have instance lay-out conflict")
+            }
+            kind = kind_of_base
+        }
+        flags |= of_base & python.CUSTOM_EQ
+    }
+    (kind, flags)
+}
+
+/// `type.__new__(meta, name, bases, namespace)`: build the class. The prelude runs the
+/// `__set_name__` and `__init_subclass__` hooks after it.
+pub fn new_class(
+    mut vm: python.Vm, meta: u32, name: python.Value, bases_in: python.Value, ns: u32,
+) -> python.Value fails { python.Error } {
+    let bases = tuple_items(vm, bases_in.as_ref())
+    if bases.n == 0 { bases = vm.vals([python.ref(vm.class(.Object))]) }
+    let (kind, flags) = inherited_layout(mut vm, bases)?
+    let cls = vm.heap.alloc_values(.Class, meta, python.K_COUNT, python.NONE)?
+    let dict = python.coll.copy_dict(mut vm, ns)?
+    let d = dict.as_ref()
+    default_module(mut vm, d)?
+    let qualname = python.coll.dict_get(mut vm, d, vm.name(.Qualname))? ?? name
+    let _ = python.coll.dict_delete(mut vm, d, vm.name(.Qualname))?
+    let _ = python.coll.dict_delete(mut vm, d, vm.name(.Classcell))?
+    let bases_tuple = new_tuple(mut vm, bases)?
+    let has_eq = python.coll.dict_get(mut vm, d, vm.name(.Eq))?.is_some()
+    let has_hash = python.coll.dict_get(mut vm, d, vm.name(.Hash))?.is_some()
+    if has_eq || has_hash { flags |= python.CUSTOM_EQ }
+    flags |= python.slots.class_layout(mut vm, cls, name, bases, d, kind)?
+    if python.coll.dict_get(mut vm, d, vm.name(.Doc))?.is_none() {
+        python.coll.dict_set(mut vm, d, vm.name(.Doc), python.NONE)?
+    }
+    let v = vm.heap.values(cls)
+    vm.heap.put(v, python.K_NAME, name)
+    vm.heap.put(v, python.K_QUALNAME, qualname)
+    vm.heap.put(v, python.K_BASES, bases_tuple)
+    vm.heap.put(v, python.K_DICT, dict)
+    vm.heap.set_flags(d, vm.heap.flags(d) | python.CLASS_DICT)
+    vm.attr_epoch = vm.attr_epoch.wrapping_add(1)
+    vm.heap.put(v, python.K_LAYOUT, python.int(kind.tag().to_i64() | flags))
+    vm.heap.put(v, python.K_MODULE, python.coll.dict_get(mut vm, d, vm.name(.Module))? ?? python.NONE)
+    vm.heap.put(v, python.K_MRO, compute_mro(mut vm, cls, bases)?)
+    // A class that defines `__eq__` without `__hash__` is unhashable.
+    if has_eq && !has_hash { python.coll.dict_set(mut vm, d, vm.name(.Hash), python.NONE)? }
+    if python.coll.dict_get(mut vm, ns, vm.name(.Classcell))? is .Some(cell) {
+        if is_kind(vm, cell, .Cell) { vm.heap.set(cell.as_ref(), 0, python.ref(cls)) }
+    }
+    // `__new__` is a static method, and `__init_subclass__` and `__class_getitem__` are class
+    // methods, even when the class body defines them as plain functions.
+    wrap_function(mut vm, d, .New, .Staticmethod, .Staticmethod)?
+    wrap_function(mut vm, d, .InitSubclass, .Classmethod, .Classmethod)?
+    wrap_function(mut vm, d, .ClassGetitem, .Classmethod, .Classmethod)?
+    for i in 0..bases.n { add_subclass(mut vm, vm.heap.at(bases, i).as_ref(), cls)? }
+    python.ref(cls)
+}
+
+/// A class namespace without `__module__` takes the `__name__` of the caller's globals, as
+/// CPython's `type_new` does.
+priv fn default_module(mut vm: python.Vm, d: u32) fails { python.Error } {
+    if python.coll.dict_get(mut vm, d, vm.name(.Module))?.is_some() { return }
+    if vm.roots.frame == 0 { return }
+    let globals = vm.heap.get(vm.roots.frame, python.F_GLOBALS)
+    if !python.object.is_kind(vm, globals, .Dict) { return }
+    let .Some(module) = python.coll.dict_get(mut vm, globals.as_ref(), vm.name(.Name))? else { return }
+    python.coll.dict_set(mut vm, d, vm.name(.Module), module)?
+}
+
+/// Record `cls` in its base's subclass list. A retry after a collection may record it twice,
+/// and `__subclasses__` skips repeats and dead classes.
+priv fn add_subclass(mut vm: python.Vm, base: u32, cls: u32) fails { python.Error } {
+    let cell = vm.heap.alloc_values(.Weakcell, 0, 1, python.NONE)?
+    vm.heap.set(cell, 0, python.ref(cls))
+    if vm.heap.get(base, python.K_SUBCLASSES) == python.NONE {
+        vm.heap.set(base, python.K_SUBCLASSES, python.coll.new_list(mut vm, python.NO_VALS)?)
+    }
+    python.coll.list_append(mut vm, vm.heap.get(base, python.K_SUBCLASSES).as_ref(), python.ref(cell))?
+}
+
+/// `type.__subclasses__()`: the live classes that name `cls` as a base, oldest first.
+pub fn subclasses(mut vm: python.Vm, cls: u32) -> python.Value fails { python.Error } {
+    let out = python.coll.new_list(mut vm, python.NO_VALS)?
+    let recorded = vm.heap.get(cls, python.K_SUBCLASSES)
+    if recorded == python.NONE { return out }
+    let cells = python.coll.list_items(vm, recorded.as_ref())
+    for i in 0..cells.n {
+        let sub = vm.heap.get(vm.heap.at(cells, i).as_ref(), 0)
+        if sub == python.NONE || holds(vm, python.coll.list_items(vm, out.as_ref()), sub) { continue }
+        python.coll.list_append(mut vm, out.as_ref(), sub)?
+    }
+    out
+}
+
+/// Wraps the function that the namespace `d` holds as `name` in a method object of `kind`.
+priv fn wrap_function(
+    mut vm: python.Vm, d: u32, name: python.Name, kind: python.Kind, cls: python.Cls,
+) fails { python.Error } {
+    let .Some(f) = python.coll.dict_get(mut vm, d, vm.name(name))? else { return }
+    if !is_kind(vm, f, .Function) { return }
+    let method = vm.heap.alloc_values(kind, vm.class(cls), 2, python.NONE)?
+    vm.heap.set_flags(method, vm.heap.flags(method) | python.HAS_DICT)
+    vm.heap.set(method, 0, f)
+    python.coll.dict_set(mut vm, d, vm.name(name), python.ref(method))?
+}

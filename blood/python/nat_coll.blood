@@ -1,0 +1,1356 @@
+// Ports src/python/nat_coll.zig at 540b43a6.
+//
+// Natives of `list`, `tuple`, `dict`, `set`, `range`, `slice`, their views and iterators, and
+// `enumerate`.
+//
+// Difference from Zig: the native sort orders every kind of key through `SortEntry` prefixes with
+// the standard stable sort, where Zig has its own merge sort and compares numbers directly. A
+// stable sort has one result, and the fuel depends on the count of keys alone.
+namespace python.nat_coll
+
+@inline
+priv fn refuse(mut vm: python.Vm, parts: [[u8]]) -> python.Error {
+    let message = python.cat(parts)
+    vm.type_error(message)
+}
+
+@inline
+priv fn kept(vm: python.Vm, s: python.Span) -> Vec<u8> { vm.heap.view(s).to_vec() }
+
+@inline
+priv fn nothing() -> python.Vals { python.Vals { at: 0, n: 0 } }
+
+/// Hands the call to the prelude's `name`.
+@inline
+priv fn slow(mut vm: python.Vm, name: [u8], args: [python.Value]) -> python.Error {
+    let given = vm.vals(args)
+    vm.prelude_tail(name, given)
+}
+
+/// Raises TypeError for keywords, or for more than one argument after the receiver.
+priv fn one_at_most(
+    mut vm: python.Vm, a: python.call.Args, name: [u8], keywords: bool,
+) fails { python.Error } {
+    if !keywords && a.names.n > 0 { fail refuse(mut vm, [name, b"() takes no keyword arguments"]) }
+    if a.count() > 2 {
+        let n = python.dec(a.count() - 1)
+        fail refuse(mut vm, [name, b" expected at most 1 argument, got ", n])
+    }
+}
+
+/// The integer index `v` stands for, or a TypeError.
+priv fn index_of(mut vm: python.Vm, v: python.Value) -> i64 fails { python.Error } {
+    let given = python.ops.unbox(vm, v)
+    if python.seq.index_arg(mut vm, given)? is .Some(i) { return i }
+    let shown = kept(vm, python.object.type_name(vm, v))
+    fail refuse(mut vm, [b"'", shown, b"' object cannot be interpreted as an integer"])
+}
+
+@inline
+priv fn is_set(vm: python.Vm, v: python.Value) -> bool { python.object.is_kind(vm, v, .Set) || python.object.is_kind(vm, v, .Frozenset) }
+
+// The special methods of every container. A subclass's instance shares its base's cell, or is a
+// box around it.
+
+priv fn container_len(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    let v = a.at(vm, 0)
+    if v.is_ref() {
+        let off = v.as_ref()
+        let n: Option<u64> = match vm.heap.kind(off) {
+            .List => .Some(python.coll.list_len(vm, off).to_u64()),
+            .Tuple => .Some(python.object.tuple_len(vm, off).to_u64()),
+            .Dict => .Some(python.coll.dict_len(vm, off).to_u64()),
+            .Set | .Frozenset => .Some(python.coll.set_len(vm, off).to_u64()),
+            .View => .Some(python.coll.dict_len(vm, vm.heap.get(off, 0).as_ref()).to_u64()),
+            _ => python.ops.len(vm, v),
+        }
+        if n is .Some(count) { return python.num.from_u64(mut vm, count)? }
+    }
+    fail vm.raise_msg(.OverflowError, b"Python int too large to convert to C ssize_t")
+}
+
+priv fn getitem(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.method_arity(mut vm, a, b"__getitem__", 1, 1)?
+    // A dict's miss goes through `__missing__`, which only `dict_getitem` knows.
+    let base = python.ops.unbox(vm, a.at(vm, 0))
+    if python.object.is_kind(vm, base, .Dict) { return dict_getitem(mut vm, a)? }
+    let k = a.at(vm, 1)
+    if python.seq.native_get_item(mut vm, base, k)? is .Some(v) { return v }
+    fail slow(mut vm, b"_index_getitem", [a.at(vm, 0), k])
+}
+
+priv fn setitem(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.method_arity(mut vm, a, b"__setitem__", 2, 2)?
+    let base = python.ops.unbox(vm, a.at(vm, 0))
+    if python.seq.native_set_item(mut vm, base, a.at(vm, 1), a.at(vm, 2))? { return python.NONE }
+    fail slow(mut vm, b"_index_setitem", [a.at(vm, 0), a.at(vm, 1), a.at(vm, 2)])
+}
+
+priv fn delitem(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.method_arity(mut vm, a, b"__delitem__", 1, 1)?
+    let base = python.ops.unbox(vm, a.at(vm, 0))
+    if python.seq.native_del_item(mut vm, base, a.at(vm, 1))? { return python.NONE }
+    fail slow(mut vm, b"_index_delitem", [a.at(vm, 0), a.at(vm, 1)])
+}
+
+priv fn container_contains(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.method_arity(mut vm, a, b"__contains__", 1, 1)?
+    let base = python.ops.unbox(vm, a.at(vm, 0))
+    let item = a.at(vm, 1)
+    if python.seq.native_contains(mut vm, base, item)? is .Some(r) { return python.boolean(r) }
+    // A keys view looks the key up in its dict, by its hash.
+    let of_keys = python.object.is_kind(vm, base, .View) && vm.heap.get(base.as_ref(), 1) == python.int(0)
+    let target = if of_keys { vm.heap.get(base.as_ref(), 0) } else { a.at(vm, 0) }
+    fail slow(mut vm, b"_contains_slow", [target, item])
+}
+
+priv fn container_iter(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    let v = python.ops.unbox(vm, a.at(vm, 0))
+    if python.ops.native_iter_of(mut vm, v)? is .Some(it) { return it }
+    fail slow(mut vm, b"_range_iter", [v])
+}
+
+priv fn container_repr(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    let v = a.at(vm, 0)
+    if python.ops.is_builtin(vm, v) { if python.ops.native_repr(mut vm, v)? is .Some(r) { return r } }
+    fail slow(mut vm, b"_repr_container", [v])
+}
+
+priv fn container_hash(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    let base = python.ops.unbox(vm, a.at(vm, 0))
+    if python.ops.hash_of(mut vm, base)? is .Some(h) { return python.num.from_i64(mut vm, h)? }
+    fail slow(mut vm, b"_hash_tuple", [a.at(vm, 0)])
+}
+
+/// Runs entry `i` of the eleven that each container lists: five methods and the comparisons.
+priv fn container(mut vm: python.Vm, i: u32, a: python.call.Args) -> python.Value fails { python.Error } {
+    match i {
+        0 => container_len(mut vm, a)?,
+        1 => getitem(mut vm, a)?,
+        2 => container_contains(mut vm, a)?,
+        3 => container_iter(mut vm, a)?,
+        4 => container_repr(mut vm, a)?,
+        _ => python.nat_num.compare_at(mut vm, a, i - 5)?,
+    }
+}
+
+// Iterators.
+
+priv fn iter_next(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    let it = a.at(vm, 0)
+    if !python.object.is_kind(vm, it, .Iterator) { fail vm.type_error(b"descriptor '__next__' requires an iterator") }
+    let v = python.ops.native_next(mut vm, it.as_ref())?.unwrap_or(python.EMPTY)
+    if v == python.EMPTY { fail vm.raise_with(.StopIteration, nothing()) }
+    v
+}
+
+priv fn iter_length_hint(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    let it = a.at(vm, 0).as_ref()
+    let src = vm.heap.get(it, python.ops.I_SOURCE)
+    if src == python.NONE { return python.int(0) }
+    let .Some(n) = python.ops.len(vm, src) else { return python.int(0) }
+    let i = vm.heap.get(it, python.ops.I_INDEX)
+    if !i.is_small() { return python.int(0) }
+    let left = n.to_i64() - i.as_small()
+    python.num.from_i64(mut vm, if left < 0 { 0 } else { left })?
+}
+
+/// Runs entry `i` of the three that each iterator lists.
+priv fn iterator(mut vm: python.Vm, i: u32, a: python.call.Args) -> python.Value fails { python.Error } {
+    match i {
+        0 => a.at(vm, 0),
+        1 => iter_next(mut vm, a)?,
+        _ => iter_length_hint(mut vm, a)?,
+    }
+}
+
+/// The cell of a list, tuple, str or bytes iterator, whose index counts items from the
+/// start, or a TypeError for any other value.
+priv fn seq_iterator(mut vm: python.Vm, v: python.Value) -> u32 fails { python.Error } {
+    let kinds: [python.Cls; 4] = [.ListIterator, .TupleIterator, .StrIterator, .BytesIterator]
+    if python.object.is_kind(vm, v, .Iterator) {
+        let cls = python.object.class_of(vm, v)
+        for k in kinds { if cls == vm.class(k) { return v.as_ref() } }
+    }
+    fail vm.type_error(b"expected a sequence iterator")
+}
+
+/// `_native.iter_state(it)`: `(sequence, index)` for a sequence iterator that has not
+/// ended, with the index counted in characters for a str, or None once it has ended. The
+/// iterators' `__reduce__` builds CPython's `(iter, (sequence,), index)` from it.
+priv fn iter_state(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"iter_state", 1, 1)?
+    let it = seq_iterator(mut vm, a.at(vm, 0))?
+    let src = vm.heap.get(it, python.ops.I_SOURCE)
+    if src == python.NONE { return python.NONE }
+    let index = vm.heap.get(it, python.ops.I_INDEX).as_small()
+    if python.object.class_of(vm, a.at(vm, 0)) == vm.class(.StrIterator) {
+        let s = python.text.slice(vm, src)
+        let read = std.num.min(index.to_u64(), s.n.to_u64())
+        vm.charge(read / 16 + 1)?
+        index = python.text.count_chars(vm.heap.view(s)[..read]).to_i64()
+    }
+    let items = vm.vals([src, python.int(index)])
+    python.object.new_tuple(mut vm, items)?
+}
+
+/// `_native.iter_set_index(it, index)`: moves a sequence iterator that has not ended to
+/// `index`, clamped to the sequence as CPython's `__setstate__` clamps it.
+priv fn iter_set_index(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"iter_set_index", 2, 2)?
+    let it = seq_iterator(mut vm, a.at(vm, 0))?
+    let given = a.at(vm, 1)
+    if !python.num.is_int(vm, given) { fail vm.type_error(b"an integer is required") }
+    let src = vm.heap.get(it, python.ops.I_SOURCE)
+    if src == python.NONE { return python.NONE }
+    let .Some(n) = python.ops.len(vm, src) else { return python.NONE }
+    let want = python.num.to_i64(vm, given).unwrap_or(std.i64.MAX)
+    // CPython ends a list or bytearray iterator at a negative index, and starts the others
+    // at 0.
+    let ends = python.object.is_kind(vm, src, .List) || python.object.is_kind(vm, src, .Bytearray)
+    let at = if want >= 0 { std.num.min(n, want.to_u64()) } else if ends { n } else { 0 }
+    if python.object.class_of(vm, a.at(vm, 0)) == vm.class(.StrIterator) {
+        let s = python.text.slice(vm, src)
+        vm.charge(s.n.to_u64() / 16 + 1)?
+        at = python.text.offset_in(vm.heap.view(s), at.to_u32())
+    }
+    vm.heap.set(it, python.ops.I_INDEX, python.int(at.to_i64()))
+    python.NONE
+}
+
+// list and tuple
+
+@inline
+priv fn list_self(mut vm: python.Vm, a: python.call.Args, name: [u8]) -> u32 fails { python.Error } {
+    let v = python.natives.receiver(mut vm, a, .List, name)?
+    v.as_ref()
+}
+
+@inline
+priv fn list_new(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    let cls = a.at(vm, 0).as_ref()
+    python.coll.new_list_cls(mut vm, cls, nothing(), cls != vm.class(.List))?
+}
+
+priv fn list_init(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    one_at_most(mut vm, a, b"list", false)?
+    let l = a.at(vm, 0)
+    python.coll.list_set_len(mut vm, l.as_ref(), 0)
+    if a.count() == 1 { return python.NONE }
+    let it = a.at(vm, 1)
+    if !python.coll.extends_natively(mut vm, it)? { fail slow(mut vm, b"_list_extend", [l, it]) }
+    let _ = python.coll.list_extend_value(mut vm, l, it)?
+    python.NONE
+}
+
+priv fn list_append(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    let l = list_self(mut vm, a, b"append")?
+    python.natives.method_arity(mut vm, a, b"append", 1, 1)?
+    python.coll.list_append(mut vm, l, a.at(vm, 1))?
+    python.NONE
+}
+
+priv fn list_extend(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    let l = list_self(mut vm, a, b"extend")?
+    python.natives.method_arity(mut vm, a, b"extend", 1, 1)?
+    let it = a.at(vm, 1)
+    if !python.coll.extends_natively(mut vm, it)? { fail slow(mut vm, b"_list_extend", [python.ref(l), it]) }
+    let _ = python.coll.list_extend_value(mut vm, python.ref(l), it)?
+    python.NONE
+}
+
+priv fn list_iadd(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    let l = list_self(mut vm, a, b"__iadd__")?
+    python.natives.method_arity(mut vm, a, b"__iadd__", 1, 1)?
+    let it = a.at(vm, 1)
+    if !python.coll.extends_natively(mut vm, it)? { fail slow(mut vm, b"_list_iadd", [a.at(vm, 0), it]) }
+    let _ = python.coll.list_extend_value(mut vm, python.ref(l), it)?
+    a.at(vm, 0)
+}
+
+priv fn list_imul(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    let l = list_self(mut vm, a, b"__imul__")?
+    let .Some(n) = python.num.to_i64(vm, a.at(vm, 1)) else { return python.NOT_IMPLEMENTED }
+    python.seq.list_repeat_in_place(mut vm, l, n)?
+    a.at(vm, 0)
+}
+
+priv fn list_reversed(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    let l = list_self(mut vm, a, b"__reversed__")?
+    let it = vm.heap.alloc_values(.Iterator, vm.class(.ListReverseiterator), python.ops.I_COUNT, python.NONE)?
+    vm.heap.set(it, python.ops.I_SOURCE, python.ref(l))
+    vm.heap.set(it, python.ops.I_INDEX, python.int(python.coll.list_len(vm, l).to_i64() - 1))
+    python.ref(it)
+}
+
+priv fn list_insert(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    let l = list_self(mut vm, a, b"insert")?
+    python.natives.method_arity(mut vm, a, b"insert", 2, 2)?
+    let i = index_of(mut vm, a.at(vm, 1))?
+    let n = python.coll.list_len(vm, l)
+    python.coll.list_reserve(mut vm, l, n + 1)?
+    if i < 0 { i = std.num.max(0, i + n.to_i64()) }
+    let at = std.num.min(i, n.to_i64()).to_u32()
+    let room = vm.heap.values(vm.heap.get(l, python.coll.L_ITEMS).as_ref())
+    vm.heap.copy_vals(room.sub(at + 1, n + 1), room.sub(at, n))
+    vm.heap.put(room, at, a.at(vm, 2))
+    vm.heap.set(l, python.coll.L_LEN, python.int(n.to_i64() + 1))
+    python.NONE
+}
+
+/// Removes item `at` of a list.
+@inline
+priv fn list_drop(mut vm: python.Vm, l: u32, at: u32) {
+    let items = python.coll.list_items(vm, l)
+    vm.heap.copy_vals(items.sub(at, items.n - 1), items.sub(at + 1, items.n))
+    python.coll.list_set_len(mut vm, l, items.n - 1)
+}
+
+priv fn list_remove(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    let l = list_self(mut vm, a, b"remove")?
+    python.natives.method_arity(mut vm, a, b"remove", 1, 1)?
+    let x = a.at(vm, 1)
+    let items = python.coll.list_items(vm, l)
+    for i in 0..items.n {
+        let item = vm.heap.at(items, i)
+        if item != x {
+            let .Some(same) = python.ops.eq_native(mut vm, item, x)? else {
+                fail slow(mut vm, b"_list_remove", [python.ref(l), x, python.int(i.to_i64())])
+            }
+            if !same { continue }
+        }
+        list_drop(mut vm, l, i)
+        return python.NONE
+    }
+    fail vm.raise_msg(.ValueError, b"list.remove(x): x not in list")
+}
+
+/// A bound of `index`, counted from the end when negative, or `default` when absent or too large.
+@inline
+priv fn bound_of(vm: python.Vm, a: python.call.Args, i: u64, n: i64, default: i64) -> i64 {
+    if a.count() <= i { return default }
+    let given = python.num.to_i64(vm, a.at(vm, i)).unwrap_or(default)
+    if given < 0 { std.num.max(0, given + n) } else { given }
+}
+
+/// `list.index` and `tuple.index`.
+priv fn seq_index(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    if a.count() < 2 { fail vm.type_error(b"index expected at least 1 argument, got 0") }
+    let s = a.at(vm, 0)
+    let x = a.at(vm, 1)
+    let base = python.ops.unbox(vm, s)
+    let .Some(items) = python.coll.fast_items(vm, base)? else {
+        fail vm.type_error(b"descriptor 'index' requires a sequence")
+    }
+    let n = items.n.to_i64()
+    let start = bound_of(vm, a, 2, n, 0)
+    let stop = bound_of(vm, a, 3, n, n)
+    let i = start
+    while i < stop && i < n {
+        let item = vm.heap.at(items, i.to_u32())
+        if item == x { return python.num.from_i64(mut vm, i)? }
+        let .Some(same) = python.ops.eq_native(mut vm, item, x)? else {
+            let at = python.num.from_i64(mut vm, i)?
+            let end = python.num.from_i64(mut vm, stop)?
+            fail slow(mut vm, b"_seq_index", [s, x, at, end])
+        }
+        if same { return python.num.from_i64(mut vm, i)? }
+        i += 1
+    }
+    let of_list = vm.heap.kind(base.as_ref()) == .List
+    fail vm.raise_msg(
+        .ValueError, if of_list { b"list.index(x): x not in list"[..] } else { b"tuple.index(x): x not in tuple"[..] },
+    )
+}
+
+/// `list.count` and `tuple.count`.
+priv fn seq_count(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.method_arity(mut vm, a, b"count", 1, 1)?
+    let s = a.at(vm, 0)
+    let x = a.at(vm, 1)
+    let items = python.must(python.coll.fast_items(vm, python.ops.unbox(vm, s))?)
+    let n: i64 = 0
+    for i in 0..items.n {
+        let item = vm.heap.at(items, i)
+        if item != x {
+            let .Some(same) = python.ops.eq_native(mut vm, item, x)? else {
+                fail slow(mut vm, b"_seq_count", [s, x])
+            }
+            if !same { continue }
+        }
+        n += 1
+    }
+    python.int(n)
+}
+
+priv fn list_reverse(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    let l = list_self(mut vm, a, b"reverse")?
+    let items = python.coll.list_items(vm, l)
+    for i in 0..items.n / 2 { vm.heap.swap_slots(items.slot(i), items.slot(items.n - 1 - i)) }
+    python.NONE
+}
+
+priv fn list_sort(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    let l = list_self(mut vm, a, b"sort")?
+    if a.count() > 1 { fail vm.type_error(b"sort() takes no positional arguments") }
+    python.natives.keywords(mut vm, a, b"sort", [b"key", b"reverse"])?
+    let key = a.kwarg(vm, b"key").unwrap_or(python.NONE)
+    let reverse = python.ops.fast_truth(vm, a.kwarg(vm, b"reverse").unwrap_or(python.FALSE)).unwrap_or(false)
+    let items = python.coll.list_items(vm, l)
+    if key == python.NONE && sort_values(mut vm, items, items, reverse)? { return python.NONE }
+    fail slow(mut vm, b"_list_sort", [python.ref(l), key, python.boolean(reverse)])
+}
+
+@derive(Copy, Eq)
+enum SortKind { Number, Str, Tuple }
+
+/// The longest tuple key the native sort orders. A longer key takes the Python sort.
+const MAX_TUPLE_KEY: u32 = 16
+
+/// The kind of a sort key, or none when it needs Python comparisons.
+priv fn sort_kind(vm: python.Vm, k: python.Value) -> Option<SortKind> {
+    if python.seq.is_exact_tuple(vm, k) { return .Some(.Tuple) }
+    match python.seq.scalar_kind(vm, k)? {
+        .Num => .Some(.Number),
+        .Str => .Some(.Str),
+    }
+}
+
+/// Whether the tuple keys `ks` order without Python: each position holds scalars of one kind in
+/// every key that reaches it.
+priv fn tuple_keys_native(vm: python.Vm, ks: python.Vals) -> bool {
+    let kinds: [Option<python.seq.ScalarKind>; 16] = [.None; 16]
+    for k in 0..ks.n {
+        let items = python.object.tuple_items(vm, vm.heap.at(ks, k).as_ref())
+        if items.n > MAX_TUPLE_KEY { return false }
+        for i in 0..items.n {
+            let .Some(kind) = python.seq.scalar_kind(vm, vm.heap.at(items, i)) else { return false }
+            if kinds[i] is .Some(seen) && seen != kind { return false }
+            kinds[i] = .Some(kind)
+        }
+    }
+    true
+}
+
+/// A key of the sort: order-preserving prefixes of the key, or of a tuple key's first two items,
+/// beside the item it places.
+@derive(Copy)
+struct SortEntry { pre: u64, pre2: u64, key: python.Value, item: python.Value }
+
+/// How the entries of one sort compare. `first_str` tells that the first items are strs, whose
+/// prefixes prove equality only below a length of 8.
+@derive(Copy)
+struct SortOrder { kind: SortKind, reverse: bool, first_str: bool }
+
+/// Sorts `items` in place by the keys `ks`, which may be `items` itself, if every key is a small
+/// int or float, every key is a str, or every key is an exact tuple whose positions each hold one
+/// kind of those scalars. Returns false when the keys need Python comparisons. A tuple sort
+/// charges fuel in proportion to its comparisons, `n * log2(n) / 16 + 1`, as `sum_items` charges
+/// `n / 16 + 1` for its additions.
+priv fn sort_values(
+    mut vm: python.Vm, items: python.Vals, ks: python.Vals, reverse: bool,
+) -> bool fails { python.Error } {
+    if ks.n < 2 { return true }
+    let .Some(kind) = sort_kind(vm, vm.heap.at(ks, 0)) else { return false }
+    for i in 1..ks.n { if sort_kind(vm, vm.heap.at(ks, i)) != .Some(kind) { return false } }
+    if kind == .Tuple {
+        if !tuple_keys_native(vm, ks) { return false }
+        let depth = 64 - (ks.n - 1).to_u64().leading_zeros()
+        vm.charge(ks.n.to_u64() * depth / 16 + 1)?
+    }
+    if kind == .Number {
+        sort_numbers(mut vm, items, ks, reverse)
+        return true
+    }
+    let order = SortOrder { kind, reverse, first_str: kind == .Str }
+    let entries: Vec<SortEntry> = []
+    entries.reserve(ks.n.to_u64())
+    for i in 0..ks.n {
+        let key = vm.heap.at(ks, i)
+        let first = key
+        let second = python.EMPTY
+        if kind == .Tuple {
+            // An absent item's prefix of 0 is the least, and a tie compares in full.
+            let parts = python.object.tuple_items(vm, key.as_ref())
+            first = if parts.n > 0 { vm.heap.at(parts, 0) } else { python.EMPTY }
+            if parts.n > 1 { second = vm.heap.at(parts, 1) }
+            if first.is_ref() { order.first_str = true }
+        }
+        let item = vm.heap.at(items, i)
+        entries.push(SortEntry { pre: sort_prefix(vm, first), pre2: sort_prefix(vm, second), key, item })
+    }
+    std.slice.sort_by(mut entries) { x, y => if reverse { compare(vm, order, y, x) } else { compare(vm, order, x, y) } }
+    for i in 0..ks.n { vm.heap.put(items, i, entries[i].item) }
+    true
+}
+
+/// The least count of numbers that a radix sort orders sooner than a merge sort.
+const RADIX_LEAST: u64 = 256
+
+/// `sort_values` for number keys, whose prefixes decide every comparison.
+priv fn sort_numbers(mut vm: python.Vm, items: python.Vals, ks: python.Vals, reverse: bool) {
+    // An inverted prefix sorts in descending order and keeps equal keys in place.
+    let flip = if reverse { std.u64.MAX } else { 0 }
+    let entries: Vec<NumberEntry> = Vec.with_capacity<NumberEntry>(ks.n.to_u64())
+    for i in 0..ks.n { entries.push(NumberEntry { pre: number_prefix(vm.heap.at(ks, i)) ^ flip, item: vm.heap.at(items, i) }) }
+    if entries.len() < RADIX_LEAST {
+        std.slice.sort_by(mut entries) { x, y => x.pre.cmp(y.pre) }
+    } else {
+        radix_sort(mut entries)
+    }
+    for i in 0..ks.n { vm.heap.put(items, i, entries[i].item) }
+}
+
+/// A number's prefix beside the item it places.
+@derive(Copy)
+struct NumberEntry { pre: u64, item: python.Value }
+
+/// Sorts by prefix, a byte at a time from the lowest, and skips each byte that all prefixes share.
+priv fn radix_sort(mut entries: Vec<NumberEntry>) {
+    let differ: u64 = 0
+    for e in entries { differ |= e.pre ^ entries[0].pre }
+    let from = move entries
+    let to = from.clone()
+    for shift: u64 in [0u64, 8, 16, 24, 32, 40, 48, 56] {
+        if differ >> shift & 0xFF == 0 { continue }
+        let ends: [u64; 256] = [0; 256]
+        for e in from { ends[e.pre >> shift & 0xFF] += 1 }
+        let start: u64 = 0
+        for i: u64 in 0..256 {
+            let count = ends[i]
+            ends[i] = start
+            start += count
+        }
+        for e in from {
+            let digit = e.pre >> shift & 0xFF
+            let at = ends[digit]
+            to[at] = e
+            ends[digit] = at + 1
+        }
+        std.mem.swap(mut from, mut to)
+    }
+    entries = from
+}
+
+/// An order-preserving 64-bit prefix of a scalar key item, or 0 for `EMPTY`. A str's prefix
+/// holds its first seven bytes, big-endian, above its length capped at 8, so two prefixes that
+/// tie below 8 belong to equal strs. A number's prefix holds the bits of its `f64` in the
+/// order of its value, and small ints convert exactly, so equal numbers alone share one.
+priv fn sort_prefix(vm: python.Vm, v: python.Value) -> u64 {
+    if v == python.EMPTY { return 0 }
+    if !v.is_ref() { return number_prefix(v) }
+    let text = vm.heap.text(v.as_ref())
+    if text.n >= 8 { return std.bytes.load_u64_be(vm.heap.bytes, text.at.to_u64()) & ~0xFF | 8 }
+    let pre: u64 = 0
+    for i: u32 in 0..7 { pre = pre << 8 | if i < text.n { vm.heap.byte(text, i).to_u64() } else { 0 } }
+    pre << 8 | text.n.to_u64()
+}
+
+@inline(always)
+priv fn number_prefix(v: python.Value) -> u64 {
+    let f = python.seq.scalar_num(v)
+    let bits = if f == 0.0 { 0 } else { f.to_bits() }
+    if bits >> 63 != 0 { bits ^ std.u64.MAX } else { bits | 1u64 << 63 }
+}
+
+/// Orders two entries by their prefixes, and in full when they tie. A tuple key's second prefix
+/// decides only when equal first prefixes prove the first items equal.
+priv fn compare(vm: python.Vm, order: SortOrder, x: SortEntry, y: SortEntry) -> std.Ordering {
+    if x.pre != y.pre { return if x.pre < y.pre { .Less } else { .Greater } }
+    if (!order.first_str || x.pre & 0xFF < 8) && x.pre2 != y.pre2 {
+        return if x.pre2 < y.pre2 { .Less } else { .Greater }
+    }
+    match order.kind {
+        .Number => .Equal,
+        .Str => compare_text(vm, x.key, y.key),
+        .Tuple => compare_tuples(vm, x.key, y.key),
+    }
+}
+
+priv fn compare_text(vm: python.Vm, x: python.Value, y: python.Value) -> std.Ordering {
+    std.bytes.cmp(vm.heap.view(vm.heap.text(x.as_ref())), vm.heap.view(vm.heap.text(y.as_ref())))
+}
+
+/// `seq.tuple_less` for keys that `tuple_keys_native` admitted, whose items at each position
+/// are all numbers or all exact strs, none a NaN, so no pair needs its kinds checked again.
+/// Identical items compare equal, as `==` finds them.
+priv fn compare_tuples(vm: python.Vm, x: python.Value, y: python.Value) -> std.Ordering {
+    let xs = python.object.tuple_items(vm, x.as_ref())
+    let ys = python.object.tuple_items(vm, y.as_ref())
+    for i in 0..std.num.min(xs.n, ys.n) {
+        let a = vm.heap.at(xs, i)
+        let b = vm.heap.at(ys, i)
+        if a == b { continue }
+        if a.is_ref() {
+            let o = compare_text(vm, a, b)
+            if o != .Equal { return o }
+            continue
+        }
+        let fa = python.seq.scalar_num(a)
+        let fb = python.seq.scalar_num(b)
+        if fa != fb { return if fa < fb { .Less } else { .Greater } }
+    }
+    if xs.n == ys.n { return .Equal }
+    if xs.n < ys.n { .Less } else { .Greater }
+}
+
+/// `list_set_items(list, items)`: replaces the contents with the items of a list.
+priv fn list_set_items(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    // A copy onto itself would alias.
+    if a.at(vm, 1) == a.at(vm, 0) { return python.NONE }
+    let l = a.at(vm, 0).as_ref()
+    let src = python.must(python.coll.fast_items(vm, a.at(vm, 1))?)
+    // An empty list may have no items buffer, and a reserve of zero does not make one.
+    if src.n > 0 {
+        python.coll.list_reserve(mut vm, l, src.n)?
+        let room = vm.heap.values(vm.heap.get(l, python.coll.L_ITEMS).as_ref())
+        vm.heap.copy_vals(room.sub(0, src.n), src)
+    }
+    vm.heap.set(l, python.coll.L_LEN, python.int(src.n.to_i64()))
+    python.NONE
+}
+
+priv fn list_pop(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    let l = list_self(mut vm, a, b"pop")?
+    python.natives.method_arity(mut vm, a, b"pop", 0, 1)?
+    let n = python.coll.list_len(vm, l)
+    if n == 0 { fail vm.raise_msg(.IndexError, b"pop from empty list") }
+    let i = n.to_i64() - 1
+    if a.count() > 1 {
+        let k = index_of(mut vm, a.at(vm, 1))?
+        i = if k < 0 { k + n.to_i64() } else { k }
+    }
+    if i < 0 || i >= n.to_i64() { fail vm.raise_msg(.IndexError, b"pop index out of range") }
+    let at = i.to_u32()
+    let v = vm.heap.at(python.coll.list_items(vm, l), at)
+    list_drop(mut vm, l, at)
+    v
+}
+
+/// A tuple of a subclass: the items and a dict slot.
+pub fn new_tuple_cls(
+    mut vm: python.Vm, cls: u32, items: python.Vals,
+) -> python.Value fails { python.Error } {
+    let t = vm.heap.alloc_values(.Tuple, cls, items.n + 1, python.NONE)?
+    vm.heap.set_flags(t, vm.heap.flags(t) | python.HAS_DICT)
+    vm.heap.copy_vals(vm.heap.values(t).sub(0, items.n), items)
+    python.ref(t)
+}
+
+priv fn tuple_new(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    let cls = a.at(vm, 0).as_ref()
+    one_at_most(mut vm, a, b"tuple", false)?
+    let exact = cls == vm.class(.Tuple)
+    let items = nothing()
+    if a.count() > 1 {
+        let it = a.at(vm, 1)
+        if exact && python.seq.is_exact_tuple(vm, it) { return it }
+        let .Some(given) = python.coll.iter_items(mut vm, it)? else {
+            fail slow(mut vm, b"_tuple_new", [python.ref(cls), it])
+        }
+        items = given
+    }
+    if exact { python.object.new_tuple(mut vm, items)? } else { new_tuple_cls(mut vm, cls, items)? }
+}
+
+// dict
+
+@inline
+priv fn dict_self(mut vm: python.Vm, a: python.call.Args, name: [u8]) -> u32 fails { python.Error } {
+    let v = python.natives.receiver(mut vm, a, .Dict, name)?
+    v.as_ref()
+}
+
+@inline
+priv fn dict_new(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    let cls = a.at(vm, 0).as_ref()
+    python.coll.new_dict_cls(mut vm, cls, 0, cls != vm.class(.Dict))?
+}
+
+/// `dict.update`, which `__init__` shares: `name` words its argument check.
+priv fn dict_update(
+    mut vm: python.Vm, a: python.call.Args, name: [u8],
+) -> python.Value fails { python.Error } {
+    one_at_most(mut vm, a, name, true)?
+    let d = dict_self(mut vm, a, b"update")?
+    if a.count() == 2 {
+        let other = a.at(vm, 1)
+        if !python.object.is_kind(vm, other, .Dict)
+            || python.object.class_of(vm, other) != vm.class(.Dict)
+        {
+            let kw = python.coll.new_dict(mut vm, a.names.n)?
+            for i in 0..a.names.n {
+                python.coll.dict_set(mut vm, kw.as_ref(), vm.heap.at(a.names, i), vm.heap.at(a.kw, i))?
+            }
+            fail slow(mut vm, b"_dict_update_kw", [python.ref(d), other, kw])
+        }
+        let _ = python.coll.dict_update_value(mut vm, python.ref(d), other)?
+    }
+    for i in 0..a.names.n { python.coll.dict_set(mut vm, d, vm.heap.at(a.names, i), vm.heap.at(a.kw, i))? }
+    python.NONE
+}
+
+priv fn dict_get(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    let d = dict_self(mut vm, a, b"get")?
+    python.natives.method_arity(mut vm, a, b"get", 1, 2)?
+    let k = a.at(vm, 1)
+    let default = if a.count() > 2 { a.at(vm, 2) } else { python.NONE }
+    let (found, _) = dict_look(mut vm, d, k, b"_dict_get_slow", [python.ref(d), k, default])?
+    found.unwrap_or(default)
+}
+
+priv fn dict_getitem(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    let d = dict_self(mut vm, a, b"__getitem__")?
+    python.natives.method_arity(mut vm, a, b"__getitem__", 1, 1)?
+    let k = a.at(vm, 1)
+    let .Some(h) = python.ops.hash_of(mut vm, k)? else {
+        fail slow(mut vm, b"_dict_getitem_slow", [python.ref(d), k])
+    }
+    vm.eq_deferred = false
+    if python.coll.dict_get_hashed(mut vm, d, k, h)? is .Some(v) { return v }
+    let self_ = a.at(vm, 0)
+    if vm.eq_deferred { fail slow(mut vm, b"_dict_getitem_slow", [self_, k]) }
+    // The receiver, not the dict it wraps, names the subclass that may define `__missing__`.
+    let cls = python.object.class_of(vm, self_)
+    if cls != vm.class(.Dict) {
+        if python.object.lookup_class(mut vm, cls, vm.name(.Missing))? is .Some(missing) {
+            fail vm.tail_call(missing, vm.vals([self_, k]), python.NONE)
+        }
+    }
+    fail vm.raise_with(.KeyError, vm.vals([k]))
+}
+
+/// Whether `count_elements` may count into `mapping` with dict operations, as CPython's C
+/// version decides: a dict whose class inherits `get` and `__setitem__` from dict.
+priv fn counts_as_dict(mut vm: python.Vm, mapping: python.Value) -> bool fails { python.Error } {
+    if !python.object.is_kind(vm, mapping, .Dict) { return false }
+    let cls = python.object.class_of(vm, mapping)
+    let dict = vm.class(.Dict)
+    if cls == dict { return true }
+    let get = python.text.intern(mut vm, b"get")?
+    for key in [get, vm.name(.Setitem)] {
+        let .Some(mine) = python.object.lookup_class(mut vm, cls, key)? else { return false }
+        if python.object.lookup_class(mut vm, dict, key)? != .Some(mine) { return false }
+    }
+    true
+}
+
+/// Counts the item `key` into the dict `d` when its hash, its comparisons and the addition
+/// to its count need no Python. Returns false before any change otherwise.
+priv fn count_one(mut vm: python.Vm, d: u32, key: python.Value) -> bool fails { python.Error } {
+    let .Some(h) = python.ops.hash_of(mut vm, key)? else { return false }
+    vm.eq_deferred = false
+    let old = python.coll.dict_get_hashed(mut vm, d, key, h)?
+    if vm.eq_deferred { return false }
+    let count = python.int(1)
+    if old is .Some(o) {
+        if !o.is_small() { return false }
+        let .Some(next) = python.small(o.as_small() + 1) else { return false }
+        count = next
+    }
+    python.coll.dict_set_hashed(mut vm, d, key, count, h)?
+    true
+}
+
+/// `count_elements(mapping, items, start)`: CPython's `_count_elements` fast path over the
+/// exact list or tuple `items` from position `start`. It returns the position of the first
+/// item it left uncounted, or the length when it counted all. That item needs Python, or
+/// its count could not allocate after earlier items committed theirs. Returns None when
+/// the mapping or the items need the generic path. Each call charges `n / 16 + 1` units of
+/// fuel for the `n` items after `start`, as `sum_items` charges for its additions.
+priv fn count_elements(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"count_elements", 3, 3)?
+    let src = a.at(vm, 1)
+    let .Some(start) = python.num.to_i64(vm, a.at(vm, 2)) else { return python.NONE }
+    if start < 0 || !src.is_ref() { return python.NONE }
+    let cls = python.object.class_of(vm, src)
+    if cls != vm.class(.List) && cls != vm.class(.Tuple) { return python.NONE }
+    if !counts_as_dict(mut vm, a.at(vm, 0))? { return python.NONE }
+    let d = a.at(vm, 0).as_ref()
+    // A key's `__eq__` cannot run here, so the length changes only between calls.
+    let items = python.must(python.coll.fast_items(vm, src)?)
+    if start >= items.n.to_i64() { return python.num.from_i64(mut vm, start)? }
+    let first = start.to_u32()
+    vm.charge((items.n - first).to_u64() / 16 + 1)?
+    let i = first
+    while i < items.n {
+        match try count_one(mut vm, d, vm.heap.at(items, i)) {
+            .Ok(true) => i += 1,
+            .Ok(false) => break,
+            // Earlier items committed their counts, so the call returns and the caller
+            // counts this item in Python, where the collection can run.
+            .Err(.NeedGc) => if i > first { break } else { fail .NeedGc },
+            .Err(e) => fail e,
+        }
+    }
+    python.num.from_i64(mut vm, i.to_i64())?
+}
+
+/// What `d` holds for the key at argument 1. When its hash or a comparison needs Python, the
+/// call goes to the prelude's `name` with `given`.
+priv fn dict_look(
+    mut vm: python.Vm, d: u32, k: python.Value, name: [u8], given: [python.Value],
+) -> (Option<python.Value>, i64) fails { python.Error } {
+    let .Some(h) = python.ops.hash_of(mut vm, k)? else { fail slow(mut vm, name, given) }
+    vm.eq_deferred = false
+    let found = python.coll.dict_get_hashed(mut vm, d, k, h)?
+    if found is .None && vm.eq_deferred { fail slow(mut vm, name, given) }
+    (found, h)
+}
+
+priv fn dict_setdefault(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    let d = dict_self(mut vm, a, b"setdefault")?
+    python.natives.method_arity(mut vm, a, b"setdefault", 1, 2)?
+    let k = a.at(vm, 1)
+    let default = if a.count() > 2 { a.at(vm, 2) } else { python.NONE }
+    let (found, h) = dict_look(mut vm, d, k, b"_dict_setdefault_slow", [python.ref(d), k, default])?
+    if found is .Some(v) { return v }
+    python.coll.dict_set_hashed(mut vm, d, k, default, h)?
+    default
+}
+
+priv fn dict_pop(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    let d = dict_self(mut vm, a, b"pop")?
+    python.natives.method_arity(mut vm, a, b"pop", 1, 2)?
+    let k = a.at(vm, 1)
+    let has_default = a.count() > 2
+    let default = if has_default { a.at(vm, 2) } else { python.NONE }
+    let given = [python.ref(d), k, default, python.boolean(has_default)]
+    let (found, h) = dict_look(mut vm, d, k, b"_dict_pop_slow", given)?
+    if found is .Some(v) {
+        let _ = python.coll.dict_delete_hashed(mut vm, d, k, h)?
+        return v
+    }
+    if has_default { return default }
+    fail vm.raise_with(.KeyError, vm.vals([k]))
+}
+
+priv fn dict_popitem(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    let d = dict_self(mut vm, a, b"popitem")?
+    if python.coll.dict_len(vm, d) == 0 { fail vm.raise_msg(.KeyError, b"popitem(): dictionary is empty") }
+    let last = python.must(python.coll.dict_last_entry(vm, d))
+    let items = vm.vals([last.key, last.value])
+    let pair = python.object.new_tuple(mut vm, items)?
+    let _ = python.coll.dict_delete_hashed(mut vm, d, last.key, last.hash)?
+    pair
+}
+
+/// A view of the keys, values or items of the dict `d` by `which` 0, 1 or 2.
+priv fn new_view(mut vm: python.Vm, d: u32, which: i64) -> python.Value fails { python.Error } {
+    let cls = vm.class(match which {
+        0 => .DictKeys,
+        1 => .DictValues,
+        _ => .DictItems,
+    })
+    let v = vm.heap.alloc_values(.View, cls, 2, python.NONE)?
+    vm.heap.set(v, 0, python.ref(d))
+    vm.heap.set(v, 1, python.int(which))
+    python.ref(v)
+}
+
+priv fn dict_view(
+    mut vm: python.Vm, a: python.call.Args, which: i64, name: [u8],
+) -> python.Value fails { python.Error } {
+    let d = dict_self(mut vm, a, name)?
+    new_view(mut vm, d, which)?
+}
+
+// set
+
+priv fn set_self(mut vm: python.Vm, a: python.call.Args, name: [u8]) -> u32 fails { python.Error } {
+    if a.count() == 0 { fail refuse(mut vm, [b"descriptor '", name, b"' needs an argument"]) }
+    let v = a.at(vm, 0)
+    if !is_set(vm, v) {
+        let shown = kept(vm, python.object.type_name(vm, v))
+        fail refuse(mut vm, [
+            b"descriptor '", name, b"' for 'set' objects doesn't apply to a '", shown, b"' object",
+        ])
+    }
+    v.as_ref()
+}
+
+@inline
+priv fn set_new(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    let cls = a.at(vm, 0).as_ref()
+    python.coll.new_set_cls(mut vm, cls, false, cls != vm.class(.Set))?
+}
+
+priv fn set_init(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    one_at_most(mut vm, a, b"set", false)?
+    let s = a.at(vm, 0)
+    python.coll.set_clear(mut vm, s.as_ref())?
+    if a.count() == 1 { return python.NONE }
+    let outcome = python.coll.set_update_value(mut vm, s, a.at(vm, 1))?
+    python.nat_core.tail(mut vm, outcome)?
+}
+
+priv fn frozenset_new(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    let cls = a.at(vm, 0).as_ref()
+    if a.names.n > 0 { fail vm.type_error(b"frozenset() takes no keyword arguments") }
+    let exact = cls == vm.class(.Frozenset)
+    if a.count() == 1 { return python.coll.new_set_cls(mut vm, cls, true, !exact)? }
+    let it = a.at(vm, 1)
+    if a.count() == 2 && exact && python.object.is_kind(vm, it, .Frozenset) && python.object.class_of(vm, it) == cls {
+        return it
+    }
+    let s = python.coll.new_set_cls(mut vm, cls, true, !exact)?
+    if is_set(vm, it) {
+        python.coll.set_merge(mut vm, s.as_ref(), it.as_ref())?
+        return s
+    }
+    if python.coll.iter_items(mut vm, it)? is .Some(items) && hash_natively(mut vm, items)? {
+        let _ = python.coll.set_update_value(mut vm, s, it)?
+        return s
+    }
+    fail slow(mut vm, b"_frozenset_fill", [s, it])
+}
+
+/// Whether every item has a hash that needs no Python. An item with no hash at all raises.
+priv fn hash_natively(mut vm: python.Vm, items: python.Vals) -> bool fails { python.Error } {
+    let ok = true
+    for i in 0..items.n { if python.ops.hash_of(mut vm, vm.heap.at(items, i))? is .None { ok = false } }
+    ok
+}
+
+priv fn set_add(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    let s = set_self(mut vm, a, b"add")?
+    python.natives.method_arity(mut vm, a, b"add", 1, 1)?
+    let k = a.at(vm, 1)
+    let .Some(h) = python.ops.hash_of(mut vm, k)? else {
+        fail slow(mut vm, b"_set_add_slow", [python.ref(s), k])
+    }
+    if python.coll.set_python_keys(vm, s) { fail slow(mut vm, b"_set_add_slow", [python.ref(s), k]) }
+    python.coll.set_add_hashed(mut vm, s, k, h)?
+    python.NONE
+}
+
+/// The key `remove` and `discard` look up and its hash: a set stands for its frozen copy.
+priv fn hash_key(
+    mut vm: python.Vm, k: python.Value,
+) -> Option<(python.Value, i64)> fails { python.Error } {
+    let e = match try python.ops.hash_of(mut vm, k) {
+        .Ok(.Some(h)) => return .Some((k, h)),
+        .Ok(.None) => return .None,
+        .Err(e) => e,
+    }
+    if e != .Raise || !python.object.is_kind(vm, k, .Set) { fail e }
+    vm.roots.exc = python.NONE
+    let fs = python.seq.frozen_copy(mut vm, k.as_ref())?
+    let h = python.must(python.ops.hash_of(mut vm, fs)?)
+    .Some((fs, h))
+}
+
+/// `discard`, and `remove` when `must` tells that a missing key raises.
+priv fn set_discard(
+    mut vm: python.Vm, a: python.call.Args, name: [u8], must: bool,
+) -> python.Value fails { python.Error } {
+    let s = set_self(mut vm, a, name)?
+    python.natives.method_arity(mut vm, a, name, 1, 1)?
+    let k = a.at(vm, 1)
+    let .Some((key, h)) = hash_key(mut vm, k)? else {
+        fail slow(mut vm, b"_set_discard_slow", [python.ref(s), k, python.boolean(must)])
+    }
+    if python.coll.set_python_keys(vm, s) {
+        fail slow(mut vm, b"_set_discard_slow", [python.ref(s), key, python.boolean(must)])
+    }
+    let found = python.coll.set_discard_hashed(mut vm, s, key, h)?
+    if found || !must { return python.NONE }
+    fail vm.raise_with(.KeyError, vm.vals([k]))
+}
+
+priv fn set_pop(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    let s = set_self(mut vm, a, b"pop")?
+    if python.coll.set_len(vm, s) == 0 { fail vm.raise_msg(.KeyError, b"pop from an empty set") }
+    python.coll.set_pop(mut vm, s)
+}
+
+priv fn set_copy(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    let s = set_self(mut vm, a, b"copy")?
+    let frozen = vm.heap.kind(s) == .Frozenset
+    let cls = vm.class(if frozen { .Frozenset } else { .Set })
+    if frozen && python.object.class_of(vm, python.ref(s)) == cls { return python.ref(s) }
+    let out = python.coll.new_set_cls(mut vm, cls, frozen, false)?
+    python.coll.set_merge(mut vm, out.as_ref(), s)?
+    out
+}
+
+priv fn set_isdisjoint(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    let s = set_self(mut vm, a, b"isdisjoint")?
+    let other = a.at(vm, 1)
+    if !is_set(vm, other) || !python.coll.sets_native(vm, s, other.as_ref()) {
+        fail slow(mut vm, b"_set_isdisjoint", [python.ref(s), other])
+    }
+    let it = python.coll.SetIter { s }
+    while it.next(vm) is .Some(e) {
+        if python.coll.set_find(mut vm, other.as_ref(), e.key, e.hash)? is .Some(_) { return python.FALSE }
+    }
+    python.TRUE
+}
+
+/// The in-place set operator `op` on `s`.
+priv fn set_apply(mut vm: python.Vm, op: python.code.BinOp, s: u32, other: u32) fails { python.Error } {
+    match op {
+        .Or => python.coll.set_merge(mut vm, s, other)?,
+        .And => python.seq.set_intersect_in_place(mut vm, s, other)?,
+        .Sub => python.seq.set_difference_in_place(mut vm, s, other)?,
+        .Xor => python.seq.set_symmetric_in_place(mut vm, s, other)?,
+        _ => {},
+    }
+}
+
+priv fn set_iop(
+    mut vm: python.Vm, a: python.call.Args, op: python.code.BinOp, name: [u8],
+) -> python.Value fails { python.Error } {
+    let s = set_self(mut vm, a, name)?
+    python.natives.method_arity(mut vm, a, name, 1, 1)?
+    let other = a.at(vm, 1)
+    if !is_set(vm, other) { return python.NOT_IMPLEMENTED }
+    if !python.coll.sets_native(vm, s, other.as_ref()) {
+        fail slow(mut vm, b"_set_binop", [python.ref(s), other, python.int(op.tag().to_i64()), python.TRUE])
+    }
+    set_apply(mut vm, op, s, other.as_ref())?
+    python.ref(s)
+}
+
+/// `set_add_hashed(s, key, hash)`: adds a key that the caller hashed and compared.
+priv fn set_add_known(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    let h = python.must(python.num.to_i64(vm, a.at(vm, 2)))
+    python.coll.set_add_hashed(mut vm, a.at(vm, 0).as_ref(), a.at(vm, 1), h)?
+    python.NONE
+}
+
+// range and enumerate
+
+priv fn range_new(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    if a.names.n > 0 { fail vm.type_error(b"range() takes no keyword arguments") }
+    let n = a.count() - 1
+    if n == 0 { fail vm.type_error(b"range expected at least 1 argument, got 0") }
+    if n > 3 { fail refuse(mut vm, [b"range expected at most 3 arguments, got ", python.dec(n)]) }
+    let bounds: [i64; 3] = [0, 0, 1]
+    for i in 0..n {
+        let given = a.at(vm, i + 1)
+        let v = python.ops.unbox(vm, given)
+        if !python.num.is_int(vm, v) {
+            if python.ops.is_builtin(vm, given) {
+                let shown = kept(vm, python.object.type_name(vm, v))
+                fail refuse(mut vm, [b"'", shown, b"' object cannot be interpreted as an integer"])
+            }
+            let all = python.object.new_tuple(mut vm, a.pos)?
+            fail slow(mut vm, b"_range_new", [all])
+        }
+        let .Some(bound) = python.num.to_i64(vm, v) else {
+            let all = python.object.new_tuple(mut vm, a.pos)?
+            fail slow(mut vm, b"_range_big", [all])
+        }
+        bounds[i] = bound
+    }
+    if n == 1 { return python.seq.new_range(mut vm, 0, bounds[0], 1)? }
+    if bounds[2] == 0 { fail vm.raise_msg(.ValueError, b"range() arg 3 must not be zero") }
+    python.seq.new_range(mut vm, bounds[0], bounds[1], bounds[2])?
+}
+
+priv fn slice_new(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    let n = a.count() - 1
+    if n < 1 || n > 3 { fail refuse(mut vm, [b"slice expected at least 1 argument, got ", python.dec(n)]) }
+    if n == 1 { return python.object.new_slice(mut vm, python.NONE, a.at(vm, 1), python.NONE)? }
+    let step = if n == 3 { a.at(vm, 3) } else { python.NONE }
+    python.object.new_slice(mut vm, a.at(vm, 1), a.at(vm, 2), step)?
+}
+
+priv fn slice_indices(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.method_arity(mut vm, a, b"indices", 1, 1)?
+    let s = a.at(vm, 0)
+    let given = a.at(vm, 1)
+    let .Some(n) = python.num.to_i64(vm, given) else {
+        fail slow(mut vm, b"_slice_indices_big", [s, given])
+    }
+    if n < 0 { fail vm.raise_msg(.ValueError, b"length should not be negative") }
+    let r = python.seq.slice_indices(mut vm, s.as_ref(), n.to_u64())?
+    let start = python.num.from_i64(mut vm, r.start)?
+    let stop = python.num.from_i64(mut vm, r.stop)?
+    let step = python.num.from_i64(mut vm, r.step)?
+    let items = vm.vals([start, stop, step])
+    python.object.new_tuple(mut vm, items)?
+}
+
+/// Raises TypeError unless keyword `i` is `name`.
+priv fn keyword_is(mut vm: python.Vm, a: python.call.Args, i: u32, name: [u8]) fails { python.Error } {
+    assert i < a.names.n
+    let k = kept(vm, python.text.slice(vm, vm.heap.at(a.names, i)))
+    if k != name { fail refuse(mut vm, [b"'", k, b"' is an invalid keyword argument for enumerate()"]) }
+}
+
+/// The iterable and the start `enumerate` was called with, by position or keyword.
+priv fn enumerate_args(
+    mut vm: python.Vm, a: python.call.Args,
+) -> (python.Value, Option<python.Value>) fails { python.Error } {
+    assert a.count() >= 1
+    let npos = a.count() - 1
+    let nkw = a.names.n
+    if npos + nkw.to_u64() == 2 {
+        if nkw == 2 && std.bytes.eq(vm.str_bytes(vm.heap.at(a.names, 0)), b"start") {
+            keyword_is(mut vm, a, 1, b"iterable")?
+            return (vm.heap.at(a.kw, 1), .Some(vm.heap.at(a.kw, 0)))
+        }
+        if nkw == 2 { keyword_is(mut vm, a, 0, b"iterable")? }
+        if nkw >= 1 { keyword_is(mut vm, a, nkw - 1, b"start")? }
+        let iterable = if npos >= 1 { a.at(vm, 1) } else { vm.heap.at(a.kw, 0) }
+        return (iterable, .Some(if npos == 2 { a.at(vm, 2) } else { vm.heap.at(a.kw, nkw - 1) }))
+    }
+    if npos + nkw.to_u64() == 1 {
+        if nkw == 1 { keyword_is(mut vm, a, 0, b"iterable")? }
+        return (if npos == 1 { a.at(vm, 1) } else { vm.heap.at(a.kw, 0) }, .None)
+    }
+    if npos == 0 { fail vm.type_error(b"enumerate() missing required argument 'iterable'") }
+    let n = python.dec(npos + nkw.to_u64())
+    fail refuse(mut vm, [b"enumerate() takes at most 2 arguments (", n, b" given)"])
+}
+
+/// `enumerate.__new__(cls, iterable, start=0)`. A start that is not an exact int, or an
+/// iterable without a native iterator, takes `_enumerate_new`, which converts the start
+/// first and then calls `iter`, in CPython's order.
+priv fn enumerate_new(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    let cls = a.at(vm, 0).as_ref()
+    let (iterable, given) = enumerate_args(mut vm, a)?
+    let start = given.unwrap_or(python.int(0))
+    if start == python.TRUE { start = python.int(1) }
+    if start == python.FALSE { start = python.int(0) }
+    let exact = start.is_small() || python.object.is_kind(vm, start, .Bigint)
+    let it = python.ops.native_iter(mut vm, iterable)?
+    if it is .Some(source) && exact { return enumerate_make(mut vm, cls, source, start)? }
+    fail slow(mut vm, b"_enumerate_new", [python.ref(cls), iterable, given.unwrap_or(python.int(0))])
+}
+
+/// A new enumerate of class `cls` over the iterator `it`, counting from the int `start`.
+priv fn enumerate_make(
+    mut vm: python.Vm, cls: u32, it: python.Value, start: python.Value,
+) -> python.Value fails { python.Error } {
+    assert python.num.is_int(vm, start)
+    let extra = cls != vm.class(.Enumerate)
+    let size = if extra { python.ops.I_COUNT + 1 } else { python.ops.I_COUNT }
+    let e = vm.heap.alloc_values(.Iterator, cls, size, python.NONE)?
+    if extra { vm.heap.set_flags(e, vm.heap.flags(e) | python.HAS_DICT) }
+    vm.heap.set(e, python.ops.I_SOURCE, it)
+    vm.heap.set(e, python.ops.I_INDEX, start)
+    python.ref(e)
+}
+
+priv fn enumerate_next(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.method_arity(mut vm, a, b"__next__", 0, 0)?
+    let e = a.at(vm, 0)
+    let .Some(v) = python.ops.enumerate_step(mut vm, e.as_ref())? else {
+        fail slow(mut vm, b"_enumerate_next", [e, vm.heap.get(e.as_ref(), python.ops.I_SOURCE)])
+    }
+    if v == python.EMPTY { fail vm.raise_with(.StopIteration, nothing()) }
+    v
+}
+
+/// `enumerate_take(e, item)`: the pair of the count and `item`, and the count's increment,
+/// after `_enumerate_next` drew the item in Python. Both cells exist before the change.
+priv fn enumerate_take(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.arity(mut vm, a, b"enumerate_take", 2, 2)?
+    let e = a.at(vm, 0).as_ref()
+    assert vm.heap.kind(e) == .Iterator
+    let n = vm.heap.get(e, python.ops.I_INDEX)
+    let after = python.must(python.ops.native_binary(mut vm, .Add, n, python.int(1))?)
+    let items = vm.vals([n, a.at(vm, 1)])
+    let pair = python.object.new_tuple(mut vm, items)?
+    vm.heap.set(e, python.ops.I_INDEX, after)
+    pair
+}
+
+priv fn enumerate_reduce(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.method_arity(mut vm, a, b"__reduce__", 0, 0)?
+    let e = a.at(vm, 0)
+    let fields = vm.vals([
+        vm.heap.get(e.as_ref(), python.ops.I_SOURCE), vm.heap.get(e.as_ref(), python.ops.I_INDEX),
+    ])
+    let state = python.object.new_tuple(mut vm, fields)?
+    let items = vm.vals([python.ref(python.object.class_of(vm, e)), state])
+    python.object.new_tuple(mut vm, items)?
+}
+
+/// Runs the native at `id` among this file's entries.
+pub fn native(mut vm: python.Vm, id: u32, a: python.call.Args) -> python.Value fails { python.Error } {
+    if id < 29 { return of_sequence(mut vm, id, a)? }
+    if id < 46 { return of_dict(mut vm, id, a)? }
+    if id < 71 { return of_set(mut vm, id, a)? }
+    if id < 91 { return of_range(mut vm, id, a)? }
+    if id < 98 { return helper(mut vm, id, a)? }
+    if id < 164 { return container(mut vm, (id - 98) % 11, a)? }
+    if id < 194 { return iterator(mut vm, (id - 164) % 3, a)? }
+    match id {
+        194 => enumerate_new(mut vm, a)?,
+        195 => a.at(vm, 0),
+        196 => enumerate_next(mut vm, a)?,
+        197 => enumerate_reduce(mut vm, a)?,
+        198 => {
+            // `enumerate_make(cls, it, start)`: the enumerate `_enumerate_new` builds.
+            python.natives.arity(mut vm, a, b"enumerate_make", 3, 3)?
+            if !python.object.is_subclass(vm, a.at(vm, 0).as_ref(), vm.class(.Enumerate)) {
+                fail vm.type_error(b"enumerate_make() needs an enumerate class")
+            }
+            enumerate_make(mut vm, a.at(vm, 0).as_ref(), a.at(vm, 1), a.at(vm, 2))?
+        },
+        199 => enumerate_take(mut vm, a)?,
+        _ => fail python.natives.missing(mut vm, id, a),
+    }
+}
+
+priv fn of_sequence(mut vm: python.Vm, id: u32, a: python.call.Args) -> python.Value fails { python.Error } {
+    match id {
+        0 => list_new(mut vm, a)?,
+        1 => list_init(mut vm, a)?,
+        2 => setitem(mut vm, a)?,
+        3 => delitem(mut vm, a)?,
+        4 | 23 => python.nat_num.bin_dunder(mut vm, a, .Add, false)?,
+        5 | 24 => python.nat_num.bin_dunder(mut vm, a, .Mul, false)?,
+        6 | 25 => python.nat_num.bin_dunder(mut vm, a, .Mul, true)?,
+        7 => list_iadd(mut vm, a)?,
+        8 => list_imul(mut vm, a)?,
+        9 => list_reversed(mut vm, a)?,
+        10 => list_append(mut vm, a)?,
+        11 => list_extend(mut vm, a)?,
+        12 => list_insert(mut vm, a)?,
+        13 => list_pop(mut vm, a)?,
+        14 => list_remove(mut vm, a)?,
+        15 | 27 => seq_index(mut vm, a)?,
+        16 | 28 => seq_count(mut vm, a)?,
+        17 => list_reverse(mut vm, a)?,
+        18 => {
+            let l = list_self(mut vm, a, b"copy")?
+            python.coll.new_list(mut vm, python.coll.list_items(vm, l))?
+        },
+        19 => {
+            let l = list_self(mut vm, a, b"clear")?
+            python.coll.list_set_len(mut vm, l, 0)
+            python.NONE
+        },
+        20 => list_sort(mut vm, a)?,
+        21 => tuple_new(mut vm, a)?,
+        22 => container_hash(mut vm, a)?,
+        _ => {
+            // `tuple.__getnewargs__` wraps an exact copy of the tuple.
+            assert id == 26
+            let copy = python.object.new_tuple(mut vm, python.object.tuple_items(vm, a.at(vm, 0).as_ref()))?
+            let items = vm.vals([copy])
+            python.object.new_tuple(mut vm, items)?
+        },
+    }
+}
+
+priv fn of_dict(mut vm: python.Vm, id: u32, a: python.call.Args) -> python.Value fails { python.Error } {
+    match id {
+        29 => dict_new(mut vm, a)?,
+        30 => dict_update(mut vm, a, b"dict")?,
+        31 => dict_getitem(mut vm, a)?,
+        32 => setitem(mut vm, a)?,
+        33 => delitem(mut vm, a)?,
+        34 => python.nat_num.bin_dunder(mut vm, a, .Or, false)?,
+        35 => {
+            let both = vm.vals([a.at(vm, 0), a.at(vm, 1)])
+            let _ = dict_update(mut vm, python.call.Args { pos: both }, b"update")?
+            a.at(vm, 0)
+        },
+        36 => dict_get(mut vm, a)?,
+        37 => dict_setdefault(mut vm, a)?,
+        38 => dict_pop(mut vm, a)?,
+        39 => dict_popitem(mut vm, a)?,
+        40 => dict_view(mut vm, a, 0, b"keys")?,
+        41 => dict_view(mut vm, a, 1, b"values")?,
+        42 => dict_view(mut vm, a, 2, b"items")?,
+        43 => dict_update(mut vm, a, b"update")?,
+        44 => {
+            let d = dict_self(mut vm, a, b"copy")?
+            python.coll.copy_dict(mut vm, d)?
+        },
+        _ => {
+            assert id == 45
+            let d = dict_self(mut vm, a, b"clear")?
+            python.coll.dict_clear(mut vm, d)
+            python.NONE
+        },
+    }
+}
+
+priv fn of_set(mut vm: python.Vm, id: u32, a: python.call.Args) -> python.Value fails { python.Error } {
+    match id {
+        46 => set_new(mut vm, a)?,
+        47 => set_init(mut vm, a)?,
+        48 => set_add(mut vm, a)?,
+        49 => set_discard(mut vm, a, b"discard", false)?,
+        50 => set_discard(mut vm, a, b"remove", true)?,
+        51 => set_pop(mut vm, a)?,
+        52 => {
+            let s = set_self(mut vm, a, b"clear")?
+            python.coll.set_clear(mut vm, s)?
+            python.NONE
+        },
+        53 | 65 => set_copy(mut vm, a)?,
+        54 | 66 => set_isdisjoint(mut vm, a)?,
+        55 | 67 => python.nat_num.bin_dunder(mut vm, a, .Or, false)?,
+        56 | 68 => python.nat_num.bin_dunder(mut vm, a, .And, false)?,
+        57 | 69 => python.nat_num.bin_dunder(mut vm, a, .Sub, false)?,
+        58 | 70 => python.nat_num.bin_dunder(mut vm, a, .Xor, false)?,
+        59 => set_iop(mut vm, a, .Or, b"__ior__")?,
+        60 => set_iop(mut vm, a, .And, b"__iand__")?,
+        61 => set_iop(mut vm, a, .Sub, b"__isub__")?,
+        62 => set_iop(mut vm, a, .Xor, b"__ixor__")?,
+        63 => frozenset_new(mut vm, a)?,
+        _ => {
+            assert id == 64
+            container_hash(mut vm, a)?
+        },
+    }
+}
+
+/// The natives of `range`, `slice` and the dict views.
+priv fn of_range(mut vm: python.Vm, id: u32, a: python.call.Args) -> python.Value fails { python.Error } {
+    match id {
+        71 => range_new(mut vm, a)?,
+        72 | 83 => container_hash(mut vm, a)?,
+        73 => python.boolean(python.ops.fast_truth(vm, a.at(vm, 0)).unwrap_or(true)),
+        // Both classes keep their start, stop and step at 0, 1 and 2.
+        74 | 78 => vm.heap.get(a.at(vm, 0).as_ref(), 0),
+        75 | 79 => vm.heap.get(a.at(vm, 0).as_ref(), 1),
+        76 | 80 => vm.heap.get(a.at(vm, 0).as_ref(), 2),
+        77 => slice_new(mut vm, a)?,
+        81 => slice_indices(mut vm, a)?,
+        82 => python.nat_num.compare(mut vm, a, .Eq)?,
+        84 | 87 | 89 => container_len(mut vm, a)?,
+        85 | 88 | 90 => container_iter(mut vm, a)?,
+        _ => {
+            assert id == 86
+            container_contains(mut vm, a)?
+        },
+    }
+}
+
+/// The natives at 91 to 100, which only the prelude calls.
+priv fn helper(mut vm: python.Vm, id: u32, a: python.call.Args) -> python.Value fails { python.Error } {
+    match id {
+        91 => {
+            // `sort(list, keys, reverse)`: true when the native sort handled it.
+            let items = python.coll.list_items(vm, a.at(vm, 0).as_ref())
+            let given = a.at(vm, 1)
+            if given != python.NONE && python.coll.list_len(vm, given.as_ref()) != items.n {
+                fail vm.raise_msg(.ValueError, b"sort() needs a key for each item")
+            }
+            let keys = if given == python.NONE { items } else { python.coll.list_items(vm, given.as_ref()) }
+            python.boolean(sort_values(mut vm, items, keys, a.at(vm, 2) == python.TRUE)?)
+        },
+        92 => count_elements(mut vm, a)?,
+        93 => list_set_items(mut vm, a)?,
+        94 => set_add_known(mut vm, a)?,
+        95 => {
+            let h = python.must(python.num.to_i64(vm, a.at(vm, 3)))
+            python.coll.dict_set_hashed(mut vm, a.at(vm, 0).as_ref(), a.at(vm, 1), a.at(vm, 2), h)?
+            python.NONE
+        },
+        96 => iter_state(mut vm, a)?,
+        _ => {
+            assert id == 97
+            iter_set_index(mut vm, a)?
+        },
+    }
+}

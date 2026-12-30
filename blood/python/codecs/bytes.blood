@@ -47,7 +47,7 @@ pub fn escape_decode(data: [u8], errors: [u8], mut out: Vec<u8>) -> Option<u32> 
         let _ = read_escape(data, mut at, mut warning, mut names, mut decoded)
         // An octal escape past `\377` keeps its low 8 bits, as in CPython.
         let next: u64 = 0
-        while next < decoded.len() { out.push((python.wtf8.next(decoded, mut next) & 0xff).to_u8()) }
+        while next < decoded.len() { out.push((python.text.next_cp(decoded, mut next) & 0xff).to_u8()) }
     }
     warning
 }
@@ -79,11 +79,11 @@ const UNDEFINED: str = "character maps to <undefined>"
 pub fn charmap_decode(data: [u8], table: [u8], from: u64, mut out: Vec<u8>) -> Outcome {
     let map: Vec<u32> = []
     let next: u64 = 0
-    while next < table.len() && map.len() < 256 { map.push(python.wtf8.next(table, mut next)) }
+    while next < table.len() && map.len() < 256 { map.push(python.text.next_cp(table, mut next)) }
     for at in from..data.len() {
         let b = data[at].to_u64()
         if b >= map.len() || map[b] == 0xfffe { return stopped(at, at + 1, UNDEFINED.clone()) }
-        python.wtf8.push(mut out, map[b])
+        python.text.push_cp(mut out, map[b])
     }
     Outcome { at: data.len() }
 }
@@ -95,7 +95,7 @@ pub fn charmap_build(table: [u8]) -> Option<Vec<u8>> {
     let index: u32 = 0
     let at: u64 = 0
     while at < table.len() {
-        let cp = python.wtf8.next(table, mut at)
+        let cp = python.text.next_cp(table, mut at)
         if (index == 0) != (cp == 0) || cp > 0xffff || index > 255 { return .None }
         if cp != 0xfffe { pairs.push(cp << 8 | index) }
         index += 1
@@ -128,12 +128,12 @@ pub fn charmap_byte(map: [u8], cp: u32) -> Option<u8> {
 /// Encodes `text` from code point `from` with an encoding map. A stop covers the run of characters that the
 /// map lacks. The fuel is `text.len() / 4 + 1`.
 pub fn charmap_encode(text: [u8], map: [u8], from: u64, mut out: Vec<u8>) -> Outcome {
-    let at = python.wtf8.offset(text, from)
+    let at = python.text.offset_in(text, from.to_u32())
     let index = from
     while at < text.len() {
-        let .Some(b) = charmap_byte(map, python.wtf8.next(text, mut at)) else {
+        let .Some(b) = charmap_byte(map, python.text.next_cp(text, mut at)) else {
             let end = index + 1
-            while at < text.len() && charmap_byte(map, python.wtf8.next(text, mut at)) is .None { end += 1 }
+            while at < text.len() && charmap_byte(map, python.text.next_cp(text, mut at)) is .None { end += 1 }
             return stopped(index, end, UNDEFINED.clone())
         }
         out.push(b)

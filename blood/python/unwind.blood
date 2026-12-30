@@ -1,0 +1,408 @@
+// How frames end, from src/python/vm.zig at 540b43a6: returns, exceptions that unwind through
+// handler blocks and frames, exceptions thrown into generators, and the end of the run.
+namespace python
+
+/// The iterator a generator frame delegates to while it stands at the `jump` back to the
+/// `send` of its `yield from` or `await` loop, or `none` when it stands elsewhere.
+pub fn Vm.delegate_of(vm: Vm, frame: u32) -> Value {
+    if vm.heap.get(frame, F_GEN) == NONE { return NONE }
+    let bytes = vm.heap.data(vm.heap.get(vm.code_of(frame), C_BYTECODE).as_ref())
+    let pc = vm.frame_int(frame, F_PC)
+    if pc >= bytes.n || python.code.op_at(vm.heap.byte(bytes, pc).to_u32()) != .Jump { return NONE }
+    let at = python.code.read_arg(vm.heap.view(bytes), pc)
+    if at >= bytes.n || python.code.op_at(vm.heap.byte(bytes, at).to_u32()) != .Send { return NONE }
+    let sp = vm.frame_int(frame, F_SP)
+    if sp == 0 { NONE } else { vm.heap.at(vm.frame_values(frame), sp - 1) }
+}
+
+/// Whether the first argument of a `throw` is a GeneratorExit, as an instance or a class,
+/// which closes a delegate instead of descending into it.
+@inline
+pub fn Vm.throw_closes(vm: Vm, typ: Value) -> bool {
+    let exit = vm.class(.GeneratorExit)
+    if python.object.is_instance(vm, typ, exit) { return true }
+    python.object.is_class(vm, typ) && python.object.is_subclass(vm, typ.as_ref(), exit)
+}
+
+/// Whether a thrown exception descends into delegate `it`, which holds for a suspended
+/// generator unless the exception is a GeneratorExit, since that closes the delegate.
+pub fn Vm.throw_descends(vm: Vm, it: Value, closing: bool) -> bool {
+    if closing { return false }
+    if !python.object.is_kind(vm, it, .Generator) { return false }
+    vm.heap.get(it.as_ref(), python.call.G_STATE).as_small() == python.call.SUSPENDED
+}
+
+/// Whether a frame of the delegation chain from the current frame up to `outer` suspended
+/// in an `except` block, so that `roots.handled` holds a generator's exception.
+pub fn Vm.chain_handles(vm: Vm, outer: u32) -> bool {
+    let frame = vm.roots.frame
+    for _ in 0..MAX_DEPTH {
+        if python.call.in_except(vm, frame) { return true }
+        if frame == outer { return false }
+        frame = vm.heap.get(frame, F_BACK).as_ref()
+    }
+    false
+}
+
+/// A thrown exception enters the innermost generator of a `yield from` or `await` chain,
+/// as CPython's `throw` calls the delegate's `throw`. Each resumed frame suspended at its
+/// delegation loop stands past its `send`, as the `send` that resumes the delegate leaves
+/// it, so the delegate's return, exception or yield reaches it as from that `send`. The
+/// innermost frame runs `throw_via` the same way when its delegate takes the exception
+/// through Python code, and the result is false, since no frame raises the exception.
+pub fn Vm.delegate_throw(mut vm: Vm) -> bool {
+    let closing = vm.throw_closes(vm.throw_into)
+    let rounds: u32 = 0
+    while rounds < MAX_DEPTH && vm.depth + 1 < MAX_DEPTH {
+        let frame = vm.roots.frame
+        let it = vm.delegate_of(frame)
+        // The native `throw` walks the same steps and sets `throw_via` only for a frame
+        // with a delegate that the exception does not descend into.
+        if it == NONE {
+            assert vm.throw_via == NONE
+            return true
+        }
+        let descend = vm.throw_descends(it, closing)
+        if !descend && vm.throw_via == NONE { return true }
+        let g = if descend { it.as_ref() } else { vm.throw_via.as_ref() }
+        assert vm.heap.kind(g) == .Generator
+        let inner = vm.heap.get(g, python.call.G_FRAME).as_ref()
+        assert inner != frame
+        let bytes = vm.heap.data(vm.heap.get(vm.code_of(frame), C_BYTECODE).as_ref())
+        let at = python.code.read_arg(vm.heap.view(bytes), vm.frame_int(frame, F_PC))
+        vm.set_frame_int(frame, F_PC, at + python.code.Op.Send.size())
+        vm.heap.set(g, python.call.G_STATE, int(python.call.RUNNING))
+        python.call.enter_exc_state(mut vm, g, inner)
+        vm.heap.set(inner, F_BACK, ref(frame))
+        vm.set_frame_int(inner, F_MODE, Mode.Send.tag().to_u32())
+        vm.set_frame_int(inner, F_ARG, python.code.read_arg(vm.heap.view(bytes), at))
+        vm.roots.frame = inner
+        vm.depth += 1
+        if !descend { return false }
+        rounds += 1
+    }
+    assert vm.throw_via == NONE
+    true
+}
+
+/// Leave the current frame with `value`, delivering it as the frame's mode asks.
+@inline
+pub fn Vm.return_value(mut vm: Vm, value: Value) fails { Error } {
+    let frame = vm.roots.frame
+    if vm.heap.get(frame, F_GEN) != NONE { return python.call.generator_return(mut vm, value)? }
+    vm.deliver(frame, value)?
+}
+
+/// Pop `frame` and hand its result to the caller.
+pub fn Vm.deliver(mut vm: Vm, frame: u32, value: Value) fails { Error } {
+    let mode = mode_at(vm.frame_int(frame, F_MODE))
+    let back = vm.heap.get(frame, F_BACK)
+    // Validate before popping: an `__init__` that returned a value raises in its frame.
+    if mode == .Init && value != NONE {
+        fail vm.type_error(cat([
+            b"__init__() should return None, not '", vm.type_name(value), b"'",
+        ]))
+    }
+    if mode == .Top || mode == .Report {
+        let status = if mode == .Report { vm.report_status } else { 0 }
+        // The hooks' frame exists before the pop, so a collection retries the return whole.
+        let hooks = vm.exit_hooks()?
+        vm.roots.frame = 0
+        vm.depth -= 1
+        return vm.finish(hooks, status)
+    }
+    if mode == .First || mode == .Hash { return vm.deliver_protocol(frame, mode, value)? }
+    let extra = vm.heap.get(frame, F_EXTRA)
+    let arg = vm.frame_int(frame, F_ARG)
+    vm.heap.set(frame, F_BACK, NONE)
+    vm.roots.frame = back.as_ref()
+    vm.depth -= 1
+    vm.reclaim(frame)
+    match mode {
+        .Call | .Iternext | .GenCall | .Send => vm.push_result(value),
+        .Discard => {},
+        .Init | .Import => vm.push_result(extra),
+        .Redo => {
+            vm.push_result(value)
+            vm.set_frame_int(vm.roots.frame, F_PC, arg)
+        },
+        .Method => {
+            vm.push_result(value)
+            vm.push_result(EMPTY)
+        },
+        .Negate => vm.push_result(boolean(value != TRUE)),
+        .Jump => vm.set_frame_int(vm.roots.frame, F_PC, arg),
+        .Top | .Report | .First | .Hash | .Capi => unreachable(),
+    }
+}
+
+/// Pop a `first` or `hash` frame. Its result completes the operation, or a prelude
+/// helper resumes it. The helper's frame exists before the pop, so a collection retries
+/// the return whole.
+priv fn Vm.deliver_protocol(mut vm: Vm, frame: u32, mode: Mode, value: Value) fails { Error } {
+    assert mode == .First || mode == .Hash
+    let back = vm.heap.get(frame, F_BACK)
+    assert back != NONE
+    let caller = back.as_ref()
+    let pop: u32 = if mode == .First { 2 } else { 0 }
+    let result = value
+    let helper: u32 = 0
+    if mode == .First {
+        if value == NOT_IMPLEMENTED {
+            let s = vm.frame_int(caller, F_SP)
+            let cv = vm.frame_values(caller)
+            let arg = vm.frame_int(frame, F_ARG)
+            helper = python.ops.resume_first(mut vm, arg, vm.heap.at(cv, s - 2), vm.heap.at(cv, s - 1))?
+        }
+    } else if python.ops.hash_result(mut vm, value)? is .Some(hv) {
+        result = hv
+    } else {
+        let outcome = vm.prelude_call(b"_hash_result", vm.vals([value]))?
+        assert outcome is .Frame(_)
+        helper = outcome.as_frame()
+    }
+    vm.heap.set(frame, F_BACK, NONE)
+    vm.roots.frame = caller
+    vm.depth -= 1
+    vm.reclaim(frame)
+    vm.set_frame_int(caller, F_SP, vm.sp() - pop)
+    if helper != 0 { return vm.enter(helper, .Call, 0) }
+    vm.push_result(result)
+}
+
+/// Return a popped frame's cell to the heap when it is the newest cell and nothing refers
+/// to it, so a call that allocates nothing else leaves no garbage.
+priv fn Vm.reclaim(mut vm: Vm, frame: u32) {
+    if vm.tail_frame != 0 { return }
+    if vm.heap.flags(frame) & ESCAPED != 0 || vm.heap.id(frame) != 0 { return }
+    if vm.heap.get(frame, F_GEN) != NONE { return }
+    // A frame below other cells waits for the next frame of its size.
+    if frame + vm.heap.size(frame) == vm.heap.top { vm.heap.top = frame } else { vm.heap.keep_frame(frame) }
+}
+
+priv fn Vm.push_result(mut vm: Vm, value: Value) {
+    let vals = vm.frame_values(vm.roots.frame)
+    let sp = vm.sp()
+    vm.heap.put(vals, sp, value)
+    vm.heap.put(vals, F_SP, int((sp + 1).to_i64()))
+}
+
+/// Unwind the current exception through handler blocks and frames.
+pub fn Vm.unwind(mut vm: Vm) fails { Error } {
+    let frame = vm.roots.frame
+    assert frame != 0
+    let reported = vm.heap.flags(frame) & TRACED_EXC != 0
+    if reported {
+        vm.heap.set_flags(frame, vm.heap.flags(frame) & ~TRACED_EXC)
+    } else if !vm.reraise {
+        python.object.add_traceback(mut vm, vm.roots.exc, frame)?
+    }
+    vm.reraise = false
+    let silent = vm.reraise_op
+    vm.reraise_op = false
+    let traced = vm.tracing() && vm.heap.flags(frame) & TRACED_CALL != 0 && vm.traceable(frame)
+    if !reported && !silent && traced {
+        if vm.trace_exception(frame, b"exception")? { return }
+    }
+    let bp = vm.frame_int(frame, F_BP)
+    while bp > 0 {
+        bp -= 1
+        let handler = vm.heap.get(frame, F_HEAD + 2 * bp).as_small()
+        let level: u32 = vm.heap.get(frame, F_HEAD + 2 * bp + 1).as_small().to_u32()
+        vm.set_frame_int(frame, F_BP, bp)
+        vm.set_frame_int(frame, F_SP, level)
+        if handler < 0 {
+            vm.roots.handled = vm.heap.at(vm.frame_values(frame), level)
+            continue
+        }
+        vm.unwinding = false
+        vm.push1(0, vm.roots.exc, handler.to_u32())
+        vm.roots.exc = NONE
+        return
+    }
+    if traced && vm.heap.flags(frame) & TRACED_RET == 0 {
+        if vm.trace_exception(frame, b"return")? {
+            vm.heap.set_flags(frame, vm.heap.flags(frame) | TRACED_RET)
+            return
+        }
+    }
+    vm.unwind_frame(frame)?
+}
+
+// The exception leaves `frame`. Its caller either handles a mode's StopIteration or
+// continues unwinding.
+priv fn Vm.unwind_frame(mut vm: Vm, frame: u32) fails { Error } {
+    let mode = mode_at(vm.frame_int(frame, F_MODE))
+    // A generator's StopIteration becomes a RuntimeError first (PEP 479), so it never
+    // ends the loop that drives the generator.
+    if vm.heap.get(frame, F_GEN) != NONE { python.call.generator_raised(mut vm, frame)? }
+    let e = vm.roots.exc
+    if mode == .Top { return vm.uncaught(e)? }
+    if mode == .Report {
+        // The reporter itself failed. End the run without another report.
+        vm.roots.frame = 0
+        vm.done = .Some(Result { status: 1 })
+        vm.unwinding = false
+        vm.flush()
+        return
+    }
+    let back = vm.heap.get(frame, F_BACK).as_ref()
+    let arg = vm.frame_int(frame, F_ARG)
+    vm.heap.set(frame, F_BACK, NONE)
+    vm.roots.frame = back
+    vm.depth -= 1
+    let is_stop = python.object.is_instance(vm, e, vm.class(.StopIteration))
+    if mode == .Iternext && is_stop {
+        vm.unwinding = false
+        vm.roots.exc = NONE
+        return vm.drop(1, arg)
+    }
+    if mode == .Send && is_stop {
+        vm.unwinding = false
+        vm.roots.exc = NONE
+        let value = python.object.stop_value(mut vm, e)
+        return vm.push1(1, value, arg)
+    }
+    // The caller adds its own traceback entry as the exception passes through.
+}
+
+priv fn Vm.uncaught(mut vm: Vm, e: Value) fails { Error } {
+    if python.object.is_instance(vm, e, vm.class(.SystemExit)) {
+        let hooks = vm.exit_hooks() catch {
+            Error.NeedGc => {
+                vm.reraise = true
+                fail .NeedGc
+            },
+            e => fail e,
+        }
+        vm.unwinding = false
+        vm.roots.exc = NONE
+        return vm.dispatch_exit(e, hooks)?
+    }
+    vm.report_status = 1
+    let outcome = vm.prelude_call(b"_report", vm.vals([e])) catch {
+        Error.NeedGc => {
+            vm.reraise = true
+            fail .NeedGc
+        },
+        _ => return vm.report_failed(),
+    }
+    vm.unwinding = false
+    vm.roots.exc = NONE
+    vm.roots.frame = 0
+    vm.depth -= 1
+    match outcome {
+        .Frame(f) => {
+            vm.enter(f, .Report, 0)
+            vm.heap.set(f, F_BACK, NONE)
+        },
+        _ => {
+            vm.flush()
+            vm.done = .Some(Result { status: 1 })
+        },
+    }
+}
+
+/// The reporter could not start: end the run with status 1 and a fixed message.
+priv fn Vm.report_failed(mut vm: Vm) {
+    vm.unwinding = false
+    vm.roots.exc = NONE
+    vm.roots.frame = 0
+    vm.depth = 0
+    let _ = try vm.write(2, b"error: the uncaught exception could not be reported\n")
+    vm.done = .Some(Result { status: 1 })
+}
+
+priv fn Vm.dispatch_exit(mut vm: Vm, e: Value, hooks: Option<u32>) fails { Error } {
+    let raw = python.object.exit_code(vm, e)
+    // A bool is an int, so `sys.exit(False)` exits with status 0.
+    let status = if raw.is_bool() { int(bit(raw == TRUE).to_i64()) } else if raw == NONE { int(0) } else { raw }
+    if status.is_small() {
+        vm.roots.frame = 0
+        return vm.finish(hooks, status.as_small().to_u64().to_u8())
+    }
+    // The report's frame ends in `deliver`, which starts the hooks then.
+    if hooks.is_some() { vm.exit_hooks_ran = false }
+    vm.report_status = 1
+    let outcome = vm.prelude_call(b"_report_exit", vm.vals([status]))?
+    vm.roots.frame = 0
+    match outcome {
+        .Frame(f) => {
+            vm.enter(f, .Report, 0)
+            vm.heap.set(f, F_BACK, NONE)
+        },
+        _ => {
+            vm.flush()
+            vm.done = .Some(Result { status: 1 })
+        },
+    }
+}
+
+/// The frame of the prelude's `_exit_hooks`, which waits for non-daemon threads and runs
+/// the atexit callbacks as CPython's finalization does, or null once they started.
+priv fn Vm.exit_hooks(mut vm: Vm) -> Option<u32> fails { Error } {
+    if vm.exit_hooks_ran { return .None }
+    let outcome = vm.prelude_call(b"_exit_hooks", NO_VALS)?
+    vm.exit_hooks_ran = true
+    match outcome {
+        .Frame(f) => .Some(f),
+        _ => .None,
+    }
+}
+
+/// End the run with `status`, after the hooks' frame when there is one. The current frame
+/// is already gone.
+pub fn Vm.finish(mut vm: Vm, hooks: Option<u32>, status: u8) {
+    assert vm.roots.frame == 0
+    if hooks is .Some(f) {
+        assert vm.exit_hooks_ran
+        vm.report_status = status
+        vm.enter(f, .Report, 0)
+        vm.heap.set(f, F_BACK, NONE)
+        return
+    }
+    vm.flush()
+    vm.done = .Some(Result { status })
+}
+
+/// Flush `sys.stdout` and `sys.stderr` buffers kept in Python. The natives write through.
+@inline
+pub fn Vm.flush(vm: Vm) {}
+
+/// Start running `source` as the `__main__` module.
+pub fn Vm.start(mut vm: Vm, source: [u8], filename: [u8]) fails { Error } {
+    let module = python.builtins.main_module(mut vm, filename)?
+    let unit = python.imports.compile_source(mut vm, source, filename, false) catch {
+        Error.Raise => return vm.syntax_at_top()?,
+        e => fail e,
+    }
+    let frame = python.call.module_frame(mut vm, unit, python.object.module_dict(vm, module.as_ref()))?
+    vm.roots.frame = 0
+    vm.enter(frame, .Top, 0)
+    vm.heap.set(frame, F_BACK, NONE)
+}
+
+priv fn Vm.syntax_at_top(mut vm: Vm) fails { Error } {
+    // A syntax error in the main source reports as CPython reports it, then ends the run.
+    let e = vm.roots.exc
+    vm.roots.exc = NONE
+    let outcome = vm.prelude_call(b"_report", vm.vals([e]))?
+    match outcome {
+        .Frame(f) => {
+            vm.roots.frame = 0
+            vm.enter(f, .Report, 0)
+            vm.heap.set(f, F_BACK, NONE)
+        },
+        _ => vm.done = .Some(Result { status: 1 }),
+    }
+}
+
+/// One step of the unwinding, charged as an instruction.
+pub fn Vm.unwind1(mut vm: Vm) -> std.Result<(), Error> {
+    let before = vm.fuel
+    vm.fuel -= 1
+    match try vm.unwind() {
+        .Ok(_) => .Ok(()),
+        .Err(e) => .Err(vm.refund(e, before)),
+    }
+}

@@ -101,7 +101,7 @@ pub fn is_quickly_normal(text: [u8], form: Form, old: bool) -> bool {
     let last: u8 = 0
     let at: u64 = 0
     while at < text.len() {
-        let c = python.wtf8.next(text, mut at)
+        let c = python.text.next_cp(text, mut at)
         if c < 0x80 {
             last = 0
             continue
@@ -121,10 +121,10 @@ pub fn Database.normalize(mut d: Database, text: [u8], form: Form, old: bool, mu
     let compat = form is .Nfkc || form is .Nfkd
     let cps: Vec<u32> = []
     let at: u64 = 0
-    while at < text.len() { d.decompose(python.wtf8.next(text, mut at), compat, old, mut cps) }
+    while at < text.len() { d.decompose(python.text.next_cp(text, mut at), compat, old, mut cps) }
     d.cost += reorder(mut cps)
     if form is .Nfc || form is .Nfkc { d.compose(mut cps) }
-    for c in cps { python.wtf8.push(mut out, c) }
+    for c in cps { python.text.push_cp(mut out, c) }
 }
 
 /// Writes the full decomposition of `cp`. The stack holds the code points still to expand.

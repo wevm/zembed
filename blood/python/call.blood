@@ -1,0 +1,752 @@
+// Ports src/python/call.zig at 540b43a6.
+//
+// Calls: binding arguments to a new frame, natives, class instantiation and generators.
+// `prepare` allocates whatever a call needs and returns a value or a frame to enter, so the
+// calling instruction commits only after every allocation succeeded.
+namespace python.call
+
+/// Arguments as a native receives them. Slices point into the heap and stay valid for the
+/// instruction, since no collection runs inside one.
+@derive(Copy)
+pub struct Args {
+    self_: python.Value = python.EMPTY
+    pos: python.Vals = python.NO_VALS
+    names: python.Vals = python.NO_VALS
+    kw: python.Vals = python.NO_VALS
+}
+
+@inline
+pub fn Args.count(a: Args) -> u64 {
+    (a.pos.n + python.bit(a.self_ != python.EMPTY)).to_u64()
+}
+
+/// Positional argument `i`, counting a bound receiver as the first.
+pub fn Args.at(a: Args, vm: python.Vm, i: u64) -> python.Value {
+    if a.self_ != python.EMPTY {
+        if i == 0 { return a.self_ }
+        return vm.heap.at(a.pos, (i - 1).to_u32())
+    }
+    vm.heap.at(a.pos, i.to_u32())
+}
+
+pub fn Args.kwarg(a: Args, vm: python.Vm, key: [u8]) -> Option<python.Value> {
+    for i in 0..a.names.n {
+        if vm.str_bytes(vm.heap.at(a.names, i)) == key { return .Some(vm.heap.at(a.kw, i)) }
+    }
+    .None
+}
+
+/// Generator states.
+pub const CREATED: i64 = 0
+pub const SUSPENDED: i64 = 1
+pub const RUNNING: i64 = 2
+pub const CLOSED: i64 = 3
+// Generator fields.
+pub const G_FRAME: u32 = 0
+pub const G_NAME: u32 = 1
+pub const G_QUALNAME: u32 = 2
+pub const G_STATE: u32 = 3
+/// The exception a suspended generator handles in an `except` block, or None.
+pub const G_EXC: u32 = 4
+pub const G_COUNT: u32 = 5
+
+/// Call with arguments on the stack and keyword names in a tuple, or None.
+pub fn prepare_stack(
+    mut vm: python.Vm, callee: python.Value, self_: python.Value, args: python.Vals, names: python.Value,
+) -> python.Outcome fails { python.Error } {
+    if names == python.NONE { return prepare_with(mut vm, callee, self_, Args { pos: args })? }
+    let n = python.object.tuple_items(vm, names.as_ref())
+    let pos = args.sub(0, args.n - n.n)
+    prepare_with(mut vm, callee, self_, Args { pos, names: n, kw: args.from(args.n - n.n) })?
+}
+
+/// Call with keywords in a dict, or None.
+pub fn prepare(
+    mut vm: python.Vm, callee: python.Value, self_: python.Value, args: python.Vals, kwargs: python.Value,
+) -> python.Outcome fails { python.Error } {
+    if kwargs == python.NONE { return prepare_with(mut vm, callee, self_, Args { pos: args })? }
+    if !python.object.is_kind(vm, kwargs, .Dict) {
+        let given = vm.type_name(kwargs)
+        fail vm.type_error(python.cat([b"Value after ** must be a mapping, not ", given]))
+    }
+    let n = python.coll.dict_len(vm, kwargs.as_ref())
+    let names = scratch(mut vm, vm.room(256), n)?
+    let values = scratch(mut vm, vm.room(256), n)?
+    let i: u32 = 0
+    let it = python.coll.DictIter.init(vm, kwargs.as_ref())
+    while it.next(vm) is .Some(entry) {
+        if !python.text.is_str(vm, entry.key) { fail vm.raise_msg(.TypeError, b"keywords must be strings") }
+        vm.heap.put(names, i, entry.key)
+        vm.heap.put(values, i, entry.value)
+        i += 1
+    }
+    prepare_with(mut vm, callee, self_, Args { pos: args, names: names.sub(0, i), kw: values.sub(0, i) })?
+}
+
+/// `receiver` followed by `pos`, in the scratch area when at most 64 values, else in a fresh tuple's
+/// items. A heap slice stays put until the instruction ends, since a failed allocation retries it
+/// whole.
+pub fn prepend(mut vm: python.Vm, receiver: python.Value, pos: python.Vals) -> python.Vals fails { python.Error } {
+    assert receiver != python.EMPTY
+    let out = scratch(mut vm, vm.room(64), pos.n + 1)?
+    vm.heap.put(out, 0, receiver)
+    vm.heap.copy_vals(out.from(1), pos)
+    assert out.n == pos.n + 1
+    out
+}
+
+/// `n` slots, in `buf` when they fit, else in a fresh tuple's items.
+pub fn scratch(mut vm: python.Vm, buf: python.Vals, n: u32) -> python.Vals fails { python.Error } {
+    if n <= buf.n { return buf.sub(0, n) }
+    let t = vm.heap.alloc_values(.Tuple, vm.class(.Tuple), n, python.NONE)?
+    let out = vm.heap.values(t)
+    assert out.n == n
+    out
+}
+
+/// The arguments with `receiver` as the first positional one.
+@inline
+priv fn Args.after(a: Args, mut vm: python.Vm, receiver: python.Value) -> Args fails { python.Error } {
+    Args { pos: prepend(mut vm, receiver, a.pos)?, names: a.names, kw: a.kw }
+}
+
+pub fn prepare_with(
+    mut vm: python.Vm, callee: python.Value, self_: python.Value, a: Args,
+) -> python.Outcome fails { python.Error } {
+    if !callee.is_ref() { fail not_callable(mut vm, callee) }
+    let off = callee.as_ref()
+    match vm.heap.kind(off) {
+        .Function => call_function(mut vm, off, self_, a)?,
+        .Method => {
+            let func = vm.heap.get(off, 0)
+            let bound = vm.heap.get(off, 1)
+            // A bound method called with a receiver takes it as its first argument.
+            let args = if self_ == python.EMPTY { a } else { a.after(mut vm, self_)? }
+            prepare_with(mut vm, func, bound, args)?
+        },
+        .Native => {
+            let index = vm.heap.get(off, 0).as_small().to_u32()
+            let bound = vm.heap.get(off, 1)
+            let args = a
+            if bound == python.EMPTY {
+                args.self_ = self_
+            } else {
+                if self_ != python.EMPTY { args = a.after(mut vm, self_)? }
+                args.self_ = bound
+            }
+            .Value(python.natives.call(mut vm, index, args)?)
+        },
+        .Class => call_class(mut vm, off, self_, a)?,
+        .Staticmethod => prepare_with(mut vm, vm.heap.get(off, 0), self_, a)?,
+        _ => {
+            let method = python.object.lookup_special(mut vm, callee, vm.name(.Call))?
+            let .Some(func) = method else { fail not_callable(mut vm, callee) }
+            let args = if self_ == python.EMPTY { a } else { a.after(mut vm, self_)? }
+            prepare_with(mut vm, func, python.EMPTY, args)?
+        },
+    }
+}
+
+@inline
+priv fn not_callable(mut vm: python.Vm, callee: python.Value) -> python.Error {
+    vm.type_error(python.cat([b"'", vm.type_name(callee), b"' object is not callable"]))
+}
+
+/// `type.__call__(cls, ...)`: `__new__` then `__init__`, skipping a metaclass `__call__`.
+@inline
+pub fn call_class_direct(mut vm: python.Vm, cls: u32, a: Args) -> python.Outcome fails { python.Error } {
+    call_class_inner(mut vm, cls, a, false)?
+}
+
+@inline
+priv fn call_class(mut vm: python.Vm, cls: u32, self_: python.Value, a: Args) -> python.Outcome fails { python.Error } {
+    let args = if self_ == python.EMPTY { a } else { a.after(mut vm, self_)? }
+    call_class_inner(mut vm, cls, args, true)?
+}
+
+/// `int(s)` for a short decimal string, which `int.__new__` would read the same way.
+@inline
+pub fn short_int(vm: python.Vm, s: python.Value) -> Option<python.Value> {
+    if !python.text.is_exact_str(vm, s) { return .None }
+    python.small(python.num.small_decimal(vm.str_bytes(s))?)
+}
+
+/// The function that a metaclass written in Python calls its classes with.
+priv fn meta_call(mut vm: python.Vm, cls: u32) -> Option<python.Value> fails { python.Error } {
+    let meta = python.object.class_of(vm, python.ref(cls))
+    if meta == vm.class(.Type) { return .None }
+    let .Some(call) = python.object.lookup_class(mut vm, meta, vm.name(.Call))? else { return .None }
+    if python.object.is_kind(vm, call, .Function) { .Some(call) } else { .None }
+}
+
+/// The native that `new`, a class's `__new__`, is or wraps as a static method.
+pub fn native_new(vm: python.Vm, new: python.Value) -> Option<python.Value> {
+    if !new.is_ref() { return .None }
+    let func = if vm.heap.kind(new.as_ref()) == .Staticmethod { vm.heap.get(new.as_ref(), 0) } else { new }
+    if is_native(vm, func) { .Some(func) } else { .None }
+}
+
+/// Runs `__new__` and `__init__` in the prelude's `_type_call`.
+@inline
+priv fn call_in_prelude(mut vm: python.Vm, cls: u32, a: Args) -> python.Outcome fails { python.Error } {
+    let args = vm.vals([python.ref(cls), python.object.new_tuple(mut vm, a.pos)?, kw_dict(mut vm, a)?])
+    vm.prelude_call(b"_type_call", args)?
+}
+
+/// Makes the frame `f` of an `__init__` return `instance`.
+@inline
+pub fn returns_instance(mut vm: python.Vm, f: u32, instance: python.Value) {
+    vm.set_frame_int(f, python.F_MODE, python.Mode.Init.tag().to_u32())
+    vm.heap.set(f, python.F_EXTRA, instance)
+}
+
+priv fn call_class_inner(
+    mut vm: python.Vm, cls: u32, a: Args, use_meta: bool,
+) -> python.Outcome fails { python.Error } {
+    if a.pos.n == 1 && a.names.n == 0 {
+        let arg = vm.heap.at(a.pos, 0)
+        if cls == vm.class(.Type) { return .Value(python.ref(python.object.class_of(vm, arg))) }
+        if cls == vm.class(.Int) {
+            if short_int(vm, arg) is .Some(v) {
+                // The unit that the native call would charge.
+                vm.charge(1)?
+                return .Value(v)
+            }
+        }
+    }
+    if use_meta {
+        if meta_call(mut vm, cls)? is .Some(call) {
+            return prepare_with(mut vm, call, python.EMPTY, a.after(mut vm, python.ref(cls))?)?
+        }
+    }
+    let .Some(new) = python.object.lookup_class(mut vm, cls, vm.name(.New))? else {
+        fail vm.raise_msg(.TypeError, b"cannot create instances")
+    }
+    let init = python.object.lookup_class(mut vm, cls, vm.name(.Init))?
+    let .Some(new_fn) = native_new(vm, new) else { return call_in_prelude(mut vm, cls, a)? }
+    // Without an `__init__` of its own, the class has `object.__init__`, which does nothing.
+    let init_fn = init ?? python.EMPTY
+    let init_is_object = init_fn == python.EMPTY || is_object_init(vm, init_fn)
+    // `type.__new__` finishes in the prelude through a tail call, so a metaclass with its own
+    // `__init__` runs both from the prelude.
+    if !init_is_object && cls != vm.class(.Type) && python.object.is_subclass(vm, cls, vm.class(.Type)) {
+        let type_init = python.object.lookup_class(mut vm, vm.class(.Type), vm.name(.Init))?
+        if init_fn != python.must(type_init) { return call_in_prelude(mut vm, cls, a)? }
+    }
+    let instance = python.natives.construct(mut vm, new_fn, cls, a, init_is_object)?
+    if init_is_object || !python.object.is_instance(vm, instance, cls) { return .Value(instance) }
+    if !init_fn.is_ref() { return call_in_prelude(mut vm, cls, a)? }
+    match vm.heap.kind(init_fn.as_ref()) {
+        .Function => {
+            let outcome = call_function(mut vm, init_fn.as_ref(), instance, a)?
+            let .Frame(f) = outcome else { fail vm.raise_msg(.TypeError, b"__init__ must not be a generator") }
+            returns_instance(mut vm, f, instance)
+            outcome
+        },
+        .Native => call_native_init(mut vm, init_fn.as_ref(), instance, a)?,
+        _ => call_in_prelude(mut vm, cls, a)?,
+    }
+}
+
+/// Runs the native `__init__` at `init`, which may go on with a tail call to a Python function.
+priv fn call_native_init(
+    mut vm: python.Vm, init: u32, instance: python.Value, a: Args,
+) -> python.Outcome fails { python.Error } {
+    let args = a
+    args.self_ = instance
+    let _ = python.natives.call(mut vm, vm.heap.get(init, 0).as_small().to_u32(), args) catch {
+        python.Error.TailCall => {
+            let outcome = vm.prepare_tail()?
+            let .Frame(f) = outcome else { return .Value(instance) }
+            returns_instance(mut vm, f, instance)
+            return outcome
+        },
+        e => fail e,
+    }
+    .Value(instance)
+}
+
+@inline
+pub fn is_native(vm: python.Vm, v: python.Value) -> bool {
+    python.object.is_kind(vm, v, .Native)
+}
+
+priv fn is_object_init(vm: python.Vm, init: python.Value) -> bool {
+    if !is_native(vm, init) { return false }
+    python.natives.is_object_init(vm.heap.get(init.as_ref(), 0).as_small().to_u32())
+}
+
+pub fn kw_dict(mut vm: python.Vm, a: Args) -> python.Value fails { python.Error } {
+    if a.names.n == 0 { return python.NONE }
+    let d = python.coll.new_dict(mut vm, a.names.n)?
+    for i in 0..a.names.n { kw_set(mut vm, d.as_ref(), vm.heap.at(a.names, i), vm.heap.at(a.kw, i))? }
+    d
+}
+
+/// Stores a keyword argument in a `**kwargs` dict. A name of a str subclass keeps its object
+/// but takes the hash of its text, since a call cannot run its Python `__hash__` here.
+priv fn kw_set(mut vm: python.Vm, d: u32, key: python.Value, value: python.Value) fails { python.Error } {
+    let cell = python.text.cell_of(vm, key)
+    assert cell != 0
+    let hash = match python.ops.hash_of(mut vm, key)? {
+        .Some(v) => v,
+        .None => python.text.hash_str(mut vm, cell),
+    }
+    python.coll.dict_set_hashed(mut vm, d, key, value, hash)?
+}
+
+@inline
+priv fn qualname(vm: python.Vm, func: u32) -> python.Span {
+    python.text.slice(vm, vm.heap.get(func, python.FN_QUALNAME))
+}
+
+/// The class of what a call of code with `flags` makes instead of running it.
+priv fn suspended_class(flags: u32) -> Option<python.Cls> {
+    if flags & python.code.FLAGS_COROUTINE != 0 { return .Some(.Coroutine) }
+    if flags & python.code.FLAGS_ASYNC_GENERATOR != 0 { return .Some(.AsyncGenerator) }
+    if flags & python.code.FLAGS_GENERATOR != 0 { return .Some(.Generator) }
+    .None
+}
+
+/// Bind arguments to a fresh frame for `func`. A generator function returns its generator.
+pub fn call_function(
+    mut vm: python.Vm, func: u32, self_: python.Value, a: Args,
+) -> python.Outcome fails { python.Error } {
+    // The prelude's helpers are native code in CPython, so only the machine's bound holds
+    // them, and a call of one at the limit `sys.setrecursionlimit` set still works.
+    if vm.depth >= vm.recursion_limit {
+        let helper = vm.heap.get(func, python.FN_GLOBALS).as_ref() == vm.roots.prelude
+        if !helper || vm.depth >= python.MAX_DEPTH {
+            fail vm.raise_msg(.RecursionError, b"maximum recursion depth exceeded")
+        }
+    }
+    let c = vm.heap.get(func, python.FN_CODE).as_ref()
+    let lay = vm.layout_of(c)
+    let frame = new_frame(mut vm, c, vm.heap.get(func, python.FN_GLOBALS).as_ref(), python.NONE)?
+    let args = a
+    if self_ != python.EMPTY {
+        assert a.self_ == python.EMPTY
+        args.self_ = self_
+    }
+    bind(mut vm, func, c, lay, frame, args)?
+    fill_cells(mut vm, c, frame, vm.heap.get(func, python.FN_CLOSURE))?
+    let name = vm.heap.get(func, python.FN_NAME)
+    let qualname = vm.heap.get(func, python.FN_QUALNAME)
+    let .Some(g) = lazy_result(mut vm, frame, lay.flags, name, qualname)? else { return .Frame(frame) }
+    .Value(g)
+}
+
+/// The generator that runs `frame` when the frame's code yields or awaits, or none for a frame that
+/// runs at once.
+pub fn lazy_result(
+    mut vm: python.Vm, frame: u32, flags: u32, name: python.Value, qualname: python.Value,
+) -> Option<python.Value> fails { python.Error } {
+    assert vm.heap.get(frame, python.F_GEN) == python.NONE
+    let .Some(cls) = suspended_class(flags) else { return .None }
+    let g = vm.heap.alloc_values(.Generator, vm.class(cls), G_COUNT, python.NONE)?
+    vm.heap.set(g, G_FRAME, python.ref(frame))
+    vm.heap.set(g, G_NAME, name)
+    vm.heap.set(g, G_QUALNAME, qualname)
+    vm.heap.set(g, G_STATE, python.int(CREATED))
+    vm.heap.set(frame, python.F_GEN, python.ref(g))
+    .Some(python.ref(g))
+}
+
+/// A frame for code `c`. Its handler blocks, locals and cells start as `EMPTY`,
+/// and its value stack stays unwritten, since nothing reads above the stack pointer.
+pub fn new_frame(mut vm: python.Vm, c: u32, globals: u32, locals: python.Value) -> u32 fails { python.Error } {
+    let lay = vm.layout_of(c)
+    let frame = vm.heap.alloc_uninit(.Frame, vm.class(.Frame), lay.frame_size)?
+    let v = vm.heap.values(frame)
+    assert v.n == lay.frame_size
+    assert lay.stack_base <= v.n
+    // The fields from `F_CODE` to `F_TPC`, in order.
+    vm.heap.put_head(v, [
+        python.ref(c), python.ref(globals), locals, python.NONE, python.int(0),
+        python.int(lay.stack_base.to_i64()), python.int(0), python.int(python.Mode.Call.tag().to_i64()),
+        python.int(0), python.NONE, python.NONE, python.int(python.AT_RESUME.to_i64()), python.int(0),
+    ])
+    vm.heap.fill_vals(v.sub(python.F_HEAD, lay.stack_base), python.EMPTY)
+    frame
+}
+
+@inline
+pub fn module_frame(mut vm: python.Vm, c: u32, globals: u32) -> u32 fails { python.Error } {
+    new_frame(mut vm, c, globals, python.NONE)?
+}
+
+@inline
+priv fn varname(vm: python.Vm, c: u32, i: u32) -> python.Value {
+    vm.heap.at(python.object.tuple_items(vm, vm.heap.get(c, python.C_VARNAMES).as_ref()), i)
+}
+
+/// The TypeError of a keyword argument: `func`, `what` is wrong and the keyword in quotes.
+priv fn keyword_error(mut vm: python.Vm, func: u32, what: [u8], key: python.Value) -> python.Error {
+    vm.type_error(python.cat([
+        vm.heap.view(qualname(vm, func)), what, b" '", vm.str_bytes(key), b"'",
+    ]))
+}
+
+/// Binds positional and keyword arguments, defaults, `*args` and `**kwargs` to the frame's locals.
+priv fn bind(
+    mut vm: python.Vm, func: u32, c: u32, lay: python.code.Layout, frame: u32, a: Args,
+) fails { python.Error } {
+    let params = lay.argcount + lay.kwonly
+    let varargs = lay.flags & python.code.FLAGS_VARARGS != 0
+    let npos = a.count().to_u32()
+    let locals = vm.heap.values(frame).from(lay.locals_base)
+    for i in 0..std.num.min(npos, lay.argcount) { vm.heap.put(locals, i, a.at(vm, i.to_u64())) }
+    if varargs { vm.heap.put(locals, params, extra_args(mut vm, a, lay.argcount)?) }
+    let kwdict: u32 = 0
+    if lay.flags & python.code.FLAGS_VARKEYWORDS != 0 {
+        let d = python.coll.new_dict(mut vm, 0)?
+        kwdict = d.as_ref()
+        vm.heap.put(locals, params + python.bit(varargs), d)
+    }
+    let posonly = if a.names.n == 0 { 0 } else { vm.code_int(c, python.C_POSONLY) }
+    for i in 0..a.names.n {
+        let key = vm.heap.at(a.names, i)
+        let value = vm.heap.at(a.kw, i)
+        if find_param(vm, c, key, posonly, params) is .Some(param) {
+            if vm.heap.at(locals, param) != python.EMPTY {
+                fail keyword_error(mut vm, func, b"() got multiple values for argument", key)
+            }
+            vm.heap.put(locals, param, value)
+        } else if kwdict != 0 {
+            kw_set(mut vm, kwdict, key, value)?
+        } else if find_param(vm, c, key, 0, posonly).is_some() {
+            let what = b"() got some positional-only arguments passed as keyword arguments:"
+            fail keyword_error(mut vm, func, what, key)
+        } else {
+            fail keyword_error(mut vm, func, b"() got an unexpected keyword argument", key)
+        }
+    }
+    // Keyword errors come before extra positional arguments, as in CPython's frame setup.
+    if npos > lay.argcount && !varargs {
+        let kwonly_given: u32 = 0
+        for i in lay.argcount..params { kwonly_given += python.bit(vm.heap.at(locals, i) != python.EMPTY) }
+        fail too_many(mut vm, func, c, TooMany { given: npos, kwonly_given })
+    }
+    fill_defaults(mut vm, func, c, locals, lay.argcount, params)?
+}
+
+/// The tuple of the positional arguments from `first` on.
+priv fn extra_args(mut vm: python.Vm, a: Args, first: u32) -> python.Value fails { python.Error } {
+    let n = a.count().to_u32().saturating_sub(first)
+    if n == 0 { return python.object.new_tuple(mut vm, python.NO_VALS)? }
+    let t = vm.heap.alloc_values(.Tuple, vm.class(.Tuple), n, python.NONE)?
+    let items = vm.heap.values(t)
+    for i in 0..n { vm.heap.put(items, i, a.at(vm, (first + i).to_u64())) }
+    python.ref(t)
+}
+
+/// The parameter in `first..end` with the name `key`.
+priv fn find_param(vm: python.Vm, c: u32, key: python.Value, first: u32, end: u32) -> Option<u32> {
+    let names = python.object.tuple_items(vm, vm.heap.get(c, python.C_VARNAMES).as_ref())
+    // A keyword the compiler interned is the parameter's own string, so identity decides
+    // most calls before any text compares.
+    for i in first..end { if vm.heap.at(names, i) == key { return .Some(i) } }
+    let text = vm.str_bytes(key)
+    for i in first..end { if vm.str_bytes(vm.heap.at(names, i)) == text { return .Some(i) } }
+    .None
+}
+
+/// The most missing parameters that an error names.
+const MISSING_MOST: u64 = 64
+
+/// Fills the parameters that no argument reached: the positional ones up to `argcount` and then
+/// the keyword-only ones up to `params`.
+priv fn fill_defaults(
+    mut vm: python.Vm, func: u32, c: u32, locals: python.Vals, argcount: u32, params: u32,
+) fails { python.Error } {
+    let defaults = vm.heap.get(func, python.FN_DEFAULTS)
+    let values = if defaults == python.NONE { python.NO_VALS } else { python.object.tuple_items(vm, defaults.as_ref()) }
+    let missing: Vec<u32> = []
+    for i in 0..argcount {
+        if vm.heap.at(locals, i) != python.EMPTY { continue }
+        // A guest may assign more defaults than the function has parameters, and the last count.
+        let after = argcount - i
+        if after <= values.n {
+            vm.heap.put(locals, i, vm.heap.at(values, values.n - after))
+        } else if missing.len() < MISSING_MOST {
+            missing.push(i)
+        }
+    }
+    if missing.len() != 0 { fail missing_args(mut vm, func, c, missing, b"positional") }
+    let kwdefaults = vm.heap.get(func, python.FN_KWDEFAULTS)
+    for i in argcount..params {
+        if vm.heap.at(locals, i) != python.EMPTY { continue }
+        if kwdefaults != python.NONE {
+            if python.coll.dict_get(mut vm, kwdefaults.as_ref(), varname(vm, c, i))? is .Some(v) {
+                vm.heap.put(locals, i, v)
+                continue
+            }
+        }
+        if missing.len() < MISSING_MOST { missing.push(i) }
+    }
+    if missing.len() != 0 { fail missing_args(mut vm, func, c, missing, b"keyword-only") }
+}
+
+@inline
+priv fn plural(n: u64) -> [u8] {
+    if n == 1 { return b"" }
+    b"s"
+}
+
+/// The TypeError that names the parameters `missing`, cut at 512 bytes as Zig's buffer cuts it.
+priv fn missing_args(mut vm: python.Vm, func: u32, c: u32, missing: [u32], kind: [u8]) -> python.Error {
+    let count = missing.len()
+    let w = python.Fixed.new(512)
+    w.add(python.cat([
+        vm.heap.view(qualname(vm, func)), b"() missing ", python.dec(count), b" required ", kind, b" argument",
+        plural(count), b": ",
+    ]))
+    for i in 0..count {
+        if i > 0 {
+            let last = if count == 2 { b" and "[..] } else { b", and "[..] }
+            w.add(if i + 1 == count { last } else { b", "[..] })
+        }
+        w.add(python.cat([b"'", vm.str_bytes(varname(vm, c, missing[i])), b"'"]))
+    }
+    vm.raise_msg(.TypeError, w.list)
+}
+
+@derive(Copy)
+pub struct TooMany {
+    given: u32
+    kwonly_given: u32
+}
+
+/// The TypeError of extra positional arguments, with CPython's count of the keyword-only
+/// arguments the call also passed.
+priv fn too_many(mut vm: python.Vm, func: u32, c: u32, n: TooMany) -> python.Error {
+    let argcount = vm.code_int(c, python.C_ARGCOUNT)
+    assert n.given > argcount
+    let defaults = vm.heap.get(func, python.FN_DEFAULTS)
+    let optional = if defaults == python.NONE { 0 } else { python.object.tuple_len(vm, defaults.as_ref()) }
+    let most = python.dec(argcount.to_u64())
+    let takes = if optional == 0 { most } else {
+        python.cat([b"from ", python.dec_i(argcount.to_i64() - optional.to_i64()), b" to ", most])
+    }
+    let keyword_only: Vec<u8> = if n.kwonly_given == 0 { [] } else {
+        python.cat([
+            b" positional argument", plural(n.given.to_u64()), b" (and ", python.dec(n.kwonly_given.to_u64()),
+            b" keyword-only argument", plural(n.kwonly_given.to_u64()), b")",
+        ])
+    }
+    vm.type_error(python.cat([
+        vm.heap.view(qualname(vm, func)), b"() takes ", takes, b" positional argument",
+        if optional == 0 { plural(argcount.to_u64()) } else { b"s" }, b" but ", python.dec(n.given.to_u64()),
+        keyword_only, if n.given == 1 && n.kwonly_given == 0 { b" was given" } else { b" were given" },
+    ]))
+}
+
+/// Creates the frame's cells for `c`'s cell variables and stores the closure's cells after them.
+pub fn fill_cells(mut vm: python.Vm, c: u32, frame: u32, closure: python.Value) fails { python.Error } {
+    let lay = vm.layout_of(c)
+    let vals = vm.heap.values(frame)
+    let params = vm.heap.get(c, python.C_CELL_PARAMS)
+    for i in 0..lay.ncells {
+        let cell = vm.heap.alloc_values(.Cell, vm.class(.Cell), 1, python.EMPTY)?
+        // A parameter that is a cell variable starts with its argument.
+        let param = if params == python.NONE { -1 } else { vm.heap.read_i32(vm.heap.data(params.as_ref()), i * 4) }
+        if param >= 0 { vm.heap.set(cell, 0, vm.heap.at(vals, lay.locals_base + param.to_u32())) }
+        vm.heap.put(vals, lay.cells_base + i, python.ref(cell))
+    }
+    if closure == python.NONE { return }
+    let cells = python.object.tuple_items(vm, closure.as_ref())
+    for i in 0..cells.n { vm.heap.put(vals, lay.cells_base + lay.ncells + i, vm.heap.at(cells, i)) }
+}
+
+// Generators.
+
+@inline
+priv fn gen_of(vm: python.Vm, frame: u32) -> u32 {
+    vm.heap.get(frame, python.F_GEN).as_ref()
+}
+
+/// Resume a generator's frame with `value`. Returns the frame to enter, or none when the
+/// generator has finished.
+pub fn resume_gen(mut vm: python.Vm, g: u32, value: python.Value) -> Option<u32> fails { python.Error } {
+    let state = vm.heap.get(g, G_STATE).as_small()
+    if state == RUNNING { fail vm.raise_msg(.ValueError, b"generator already executing") }
+    if state == CLOSED { return .None }
+    let frame = vm.heap.get(g, G_FRAME).as_ref()
+    if state == CREATED {
+        if value != python.NONE {
+            fail vm.type_error(python.cat([b"can't send non-None value to a just-started ", gen_word(vm, g)]))
+        }
+    } else {
+        let sp = vm.frame_int(frame, python.F_SP)
+        vm.heap.put(vm.heap.values(frame), sp, value)
+        vm.set_frame_int(frame, python.F_SP, sp + 1)
+    }
+    vm.heap.set(g, G_STATE, python.int(RUNNING))
+    vm.set_frame_int(frame, python.F_MODE, python.Mode.GenCall.tag().to_u32())
+    enter_exc_state(mut vm, g, frame)
+    .Some(frame)
+}
+
+/// The slot of a generator frame's outermost `except` block that keeps the exception handled
+/// outside it, or none when the frame is in no `except` block.
+priv fn outer_except(vm: python.Vm, frame: u32) -> Option<u32> {
+    let vals = vm.frame_values(frame)
+    for i in 0..vm.frame_int(frame, python.F_BP) {
+        // A negative target marks a block that handles an exception.
+        if vm.heap.at(vals, python.F_HEAD + 2 * i).as_small() >= 0 { continue }
+        let level = vm.heap.at(vals, python.F_HEAD + 2 * i + 1).as_small().to_u32()
+        assert level < vals.n
+        return .Some(level)
+    }
+    .None
+}
+
+/// A generator suspended in an `except` block resumes handling its own exception, and the
+/// block now restores its new caller's exception when it ends, as CPython's per-generator
+/// exception state does.
+pub fn enter_exc_state(mut vm: python.Vm, g: u32, frame: u32) {
+    let .Some(level) = outer_except(vm, frame) else { return }
+    vm.heap.put(vm.frame_values(frame), level, vm.roots.handled)
+    vm.roots.handled = vm.heap.get(g, G_EXC)
+    vm.heap.set(g, G_EXC, python.NONE)
+}
+
+/// Whether generator frame `frame` suspended in an `except` block, so the handled exception
+/// is its own and not its caller's.
+@inline
+pub fn in_except(vm: python.Vm, frame: u32) -> bool {
+    assert vm.heap.kind(frame) == .Frame
+    outer_except(vm, frame).is_some()
+}
+
+/// A generator that suspends in an `except` block keeps its exception, and its caller sees
+/// its own again.
+@inline
+priv fn leave_exc_state(mut vm: python.Vm, g: u32, frame: u32) {
+    let .Some(level) = outer_except(vm, frame) else { return }
+    vm.heap.set(g, G_EXC, vm.roots.handled)
+    vm.roots.handled = vm.heap.at(vm.frame_values(frame), level)
+}
+
+priv fn gen_word(vm: python.Vm, g: u32) -> [u8] {
+    let cls = python.object.class_of(vm, python.ref(g))
+    if cls == vm.class(.Coroutine) { return b"coroutine" }
+    if cls == vm.class(.AsyncGenerator) { return b"async generator" }
+    b"generator"
+}
+
+pub fn yield_value(mut vm: python.Vm, value: python.Value) {
+    let frame = vm.roots.frame
+    let g = gen_of(vm, frame)
+    vm.drop(1, vm.frame_int(frame, python.F_PC) + python.code.Op.YieldValue.size())
+    vm.heap.set(g, G_STATE, python.int(SUSPENDED))
+    leave_exc_state(mut vm, g, frame)
+    // A resumed generator reports a new call and a new return to tracing.
+    vm.heap.set_flags(frame, vm.heap.flags(frame) & ~(python.TRACED_CALL | python.TRACED_RET))
+    leave_frame(mut vm, frame)
+    let caller = vm.roots.frame
+    let sp = vm.frame_int(caller, python.F_SP)
+    vm.heap.put(vm.frame_values(caller), sp, value)
+    vm.set_frame_int(caller, python.F_SP, sp + 1)
+}
+
+pub fn generator_return(mut vm: python.Vm, value: python.Value) fails { python.Error } {
+    let frame = vm.roots.frame
+    let g = gen_of(vm, frame)
+    let mode = python.mode_at(vm.frame_int(frame, python.F_MODE))
+    let target = vm.frame_int(frame, python.F_ARG)
+    if mode == .GenCall {
+        // Build the StopIteration before leaving, so a failed allocation retries the return.
+        let is_async = python.object.class_of(vm, python.ref(g)) == vm.class(.AsyncGenerator)
+        let cls = vm.class(if is_async { .StopAsyncIteration } else { .StopIteration })
+        let args = if value == python.NONE || is_async { python.NO_VALS } else { vm.vals([value]) }
+        let e = python.object.new_exception(mut vm, cls, args)?
+        finish_gen(mut vm, frame, g)
+        fail vm.throw(e)
+    }
+    // Tracing reports the loop's StopIteration. Its frame exists before the state changes, so
+    // a failed allocation retries the return.
+    let looping = mode == .Iternext || mode == .Send
+    let report = if looping && vm.tracing() { vm.trace_stop_iteration(frame, value)? } else { 0 }
+    finish_gen(mut vm, frame, g)
+    let here = vm.frame_int(vm.roots.frame, python.F_PC)
+    // The event reports at the loop's own line, so the frame jumps to the exit after it.
+    let next = if looping && report == 0 { target } else { here }
+    match mode {
+        .Iternext => vm.drop(1, next),
+        .Send => vm.push1(1, value, next),
+        _ => vm.push1(0, value, next),
+    }
+    if report != 0 { vm.trace_enter(report, target) }
+}
+
+/// Returns to the caller of the generator frame `frame`.
+priv fn leave_frame(mut vm: python.Vm, frame: u32) {
+    let back = vm.heap.get(frame, python.F_BACK).as_ref()
+    vm.heap.set(frame, python.F_BACK, python.NONE)
+    vm.roots.frame = back
+    vm.depth -= 1
+}
+
+@inline
+priv fn finish_gen(mut vm: python.Vm, frame: u32, g: u32) {
+    vm.heap.set(g, G_STATE, python.int(CLOSED))
+    leave_frame(mut vm, frame)
+}
+
+/// An exception leaves a generator frame: the generator closes, and a StopIteration raised
+/// inside it becomes a RuntimeError (PEP 479).
+pub fn generator_raised(mut vm: python.Vm, frame: u32) fails { python.Error } {
+    let g = gen_of(vm, frame)
+    let e = vm.roots.exc
+    let stop = python.object.is_instance(vm, e, vm.class(.StopIteration))
+    let async_stop = python.object.class_of(vm, python.ref(g)) == vm.class(.AsyncGenerator)
+        && python.object.is_instance(vm, e, vm.class(.StopAsyncIteration))
+    if stop || async_stop {
+        let raised = if async_stop { b" raised StopAsyncIteration"[..] } else { b" raised StopIteration"[..] }
+        let message = python.text.new_str(mut vm, python.cat([gen_word(vm, g), raised]))?
+        let err = python.object.new_exception(mut vm, vm.class(.RuntimeError), vm.vals([message]))?
+        python.object.set_cause(mut vm, err, e)?
+        vm.roots.exc = err
+    }
+    vm.heap.set(g, G_STATE, python.int(CLOSED))
+}
+
+/// `send`: drive the iterator below the top with the top value.
+pub fn send(mut vm: python.Vm, target: u32, next: u32) fails { python.Error } {
+    let it = vm.peek(2)
+    let value = vm.peek(1)
+    if python.object.is_kind(vm, it, .Generator) {
+        let .Some(frame) = resume_gen(mut vm, it.as_ref(), value)? else { return vm.push1(2, python.NONE, target) }
+        vm.drop(1, next)
+        return vm.enter(frame, .Send, target)
+    }
+    let outcome = vm.settled(try send_to(mut vm, it, value))?
+    match outcome {
+        .Value(v) => if v == python.EMPTY { vm.push1(2, python.NONE, target) } else { vm.push1(1, v, next) },
+        .Frame(f) => {
+            vm.drop(1, next)
+            vm.enter(f, .Send, target)
+        },
+        .None => python.unreachable(),
+    }
+}
+
+/// Sends `value` to an iterator that is no generator. None asks for its next item.
+@inline
+priv fn send_to(mut vm: python.Vm, it: python.Value, value: python.Value) -> python.Outcome fails { python.Error } {
+    if value == python.NONE { return python.ops.next(mut vm, it)? }
+    call_method_by_name(mut vm, it, vm.name(.Send), vm.vals([value]))?
+}
+
+pub fn call_method_by_name(
+    mut vm: python.Vm, receiver: python.Value, key: python.Value, args: python.Vals,
+) -> python.Outcome fails { python.Error } {
+    let .Some(method) = python.object.lookup_special(mut vm, receiver, key)? else {
+        fail vm.type_error(python.cat([
+            b"'", vm.type_name(receiver), b"' object has no attribute '",
+            vm.str_bytes(key), b"'",
+        ]))
+    }
+    prepare(mut vm, method, python.EMPTY, args, python.NONE)?
+}

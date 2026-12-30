@@ -1,0 +1,85 @@
+// The line reader of text files against a slow one.
+namespace python.nat_io
+
+fn a_text(mut t: std.Tape) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for _ in 0..t.uint_span(0, 24) {
+        match t.pick(5) {
+            0 | 1 => out.push('\r'),
+            2 => out.push('\n'),
+            3 => out.push('a'),
+            _ => out.push_bytes(std.bytes.of_str(["é", "€", "🙂"][t.pick(3)])),
+        }
+    }
+    out
+}
+
+/// The length of the ending at `i` in `mode`, or 0.
+fn ending(d: [u8], i: u64, mode: Mode) -> u64 {
+    let pair = d[i] == '\r' && i + 1 < d.len() && d[i + 1] == '\n'
+    match mode {
+        .Lf => if d[i] == '\n' { 1 } else { 0 },
+        .Cr => if d[i] == '\r' { 1 } else { 0 },
+        .Crlf => if pair { 2 } else { 0 },
+        _ => if pair { 2 } else if d[i] == '\r' || d[i] == '\n' { 1 } else { 0 },
+    }
+}
+
+fn slow_line(d: [u8], pos: u64, mode: Mode) -> Option<Line> {
+    if pos == d.len() { return .None }
+    for i in pos..d.len() {
+        let n = ending(d, i, mode)
+        if n > 0 { return .Some(Line { start: pos.to_u32(), end: i.to_u32(), next: (i + n).to_u32() }) }
+    }
+    let end = d.len().to_u32()
+    .Some(Line { start: pos.to_u32(), end, next: end })
+}
+
+test "every line of a text ends where the slow reader ends it" {
+    verify.property(seed: 1, trials: 2000) { mut t =>
+        let d = a_text(mut t)
+        let mode = MODES[t.pick(5)]
+        let pos: u32 = 0
+        while find_line(d, pos, mode) is .Some(line) {
+            if slow_line(d, pos.to_u64(), mode) != .Some(line) || line.next <= pos { return false }
+            pos = line.next
+        }
+        pos.to_u64() == d.len()
+    }
+}
+
+/// The characters of `d` with each ending as `\n`, and where each ends in `d`.
+fn slow_translate(d: [u8]) -> Vec<(Vec<u8>, u64)> {
+    let out: Vec<(Vec<u8>, u64)> = []
+    let i: u64 = 0
+    while i < d.len() {
+        let n = ending(d, i, .Universal)
+        let size = if n > 0 { n } else { python.text.cp_len(d[i]) }
+        out.push((if n > 0 { b"\n".to_vec() } else { d[i..i + size].to_vec() }, i + size))
+        i += size
+    }
+    out
+}
+
+test "a translated read takes the characters it counts" {
+    verify.property(seed: 2, trials: 2000) { mut t =>
+        let d = a_text(mut t)
+        let n = t.uint_span(0, 30)
+        let want: Vec<u8> = []
+        let used: u64 = 0
+        let chars = slow_translate(d)
+        for i in 0..std.num.min(n, chars.len()) {
+            want.push_bytes(chars[i].0)
+            used = chars[i].1
+        }
+        let out: Vec<u8> = []
+        translate(d, n, mut out).to_u64() == used && out == want
+    }
+}
+
+test "a count of characters ends at a boundary" {
+    let text = std.bytes.of_str("aé€🙂b")
+    let ends: [u32; 7] = [0, 1, 3, 6, 10, 11, 11]
+    for n in 0..7u64 { assert chars_end(text, n, false) == ends[n] }
+    assert chars_end(b"abc", 2, true) == 2
+}

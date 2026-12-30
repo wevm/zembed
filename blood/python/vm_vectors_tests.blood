@@ -1,0 +1,173 @@
+// What the Zig engine of src/python answers for the programs in blood/tools/pyprobe/programs: the
+// output, the fuel each used, the heap's top, the collections and a hash of the heap.
+//
+// Recorded by blood/tools/pyprobe/record.py at 540b43a6. Do not edit.
+namespace python.vm_vectors_tests
+
+@derive(Copy)
+pub struct Run { memory: u32, status: u32, fuel: u64, top: u32, collections: u32, heap: u64 }
+
+pub struct Vector { name: str, source: [u8], stdout: [u8], stderr: [u8], runs: [Run; 2] }
+
+pub const VECTORS: [Vector; 16] = [
+    Vector {
+        name: "arithmetic",
+        source: b"print(7 + 3, 7 - 9, 7 * 6, 7 // 2, -7 // 2, 7 % -3, 7 / 2, 2 ** 10, 2 ** -1)\nprint(1 << 70, -(1 << 70) >> 3, 5 & 3, 5 | 8, 5 ^ 1, ~5, -5, +5, not 5)\nprint(0.1 + 0.2, 1e308 * 10, 7.5 // 2, -7.5 % 2, 3 * 1.5, (1 + 2j) * (3 - 1j))\nprint(1 < 2 < 3, 1 == 1.0, 2 != 2, 3 is None, 'a' in 'cat', 3 not in (1, 2))\nx = 5\nx += 2; x *= 3; x -= 1; x //= 2; x **= 2; x %= 7; x <<= 3; x |= 1\nprint(x, 12345678901234567890 * 98765432109876543210, -17 // 5, divmod(17, -5))\n",
+        stdout: b"10 -2 42 3 -4 -2 3.5 1024 0.5\n1180591620717411303424 -147573952589676412928 1 13 4 -6 -5 5 False\n0.30000000000000004 inf 3.0 0.5 4.5 (5+5j)\nTrue True False False True True\n17 1219326311370217952237463801111263526900 -4 (-4, -3)\n",
+        stderr: b"",
+        runs: [
+            Run { memory: 16777216, status: 0, fuel: 239, top: 1582232, collections: 0, heap: 0x486a46e2825367c6 },
+            Run { memory: 1703936, status: 0, fuel: 239, top: 1582232, collections: 0, heap: 0x486a46e2825367c6 },
+        ],
+    },
+    Vector {
+        name: "classes",
+        source: b"class A:\n    x = 1\n    def __init__(self, v): self.v = v\n    def m(self): return self.v + self.x\n    def __add__(self, o): return A(self.v + o.v)\n    def __eq__(self, o): return self.v == o.v\n    def __repr__(self): return 'A!'\nclass B(A):\n    x = 10\n    def m(self): return super().m() * 2\n    @property\n    def twice(self): return self.v * 2\n    @staticmethod\n    def s(a): return a\n    @classmethod\n    def c(cls): return cls.x\nb = B(4)\nb.w = 5\nprint(b.m(), b.twice, B.s(3), b.c(), b.w, isinstance(b, A), issubclass(B, A))\nprint((A(1) + A(2)).v, A(1) == A(1), A(1) != A(2), repr(A(1)), B.__mro__[1] is A, type(b) is B)\nclass S:\n    __slots__ = ('p', 'q')\ns = S(); s.p = 1\nprint(s.p, hasattr(s, 'q'), getattr(s, 'q', 9))\ndel b.w\nprint(hasattr(b, 'w'))\n",
+        stdout: b"28 8 3 10 5 True True\n3 True True A! True True\n1 False 9\nFalse\n",
+        stderr: b"",
+        runs: [
+            Run { memory: 16777216, status: 0, fuel: 2100, top: 1606032, collections: 0, heap: 0xb60b4503c6ec5fd },
+            Run { memory: 1703936, status: 0, fuel: 2100, top: 1606032, collections: 0, heap: 0xb60b4503c6ec5fd },
+        ],
+    },
+    Vector {
+        name: "closures",
+        source: b"def outer(a):\n    b = a * 2\n    def inner(c):\n        nonlocal b\n        b += c\n        return a, b, c\n    return inner\nf = outer(3)\nprint(f(1), f(10))\ng = lambda x, y=2, *z, k=5, **o: (x, y, z, k, o)\nprint(g(1), g(1, 3, 4, 5, k=6, m=7), g(*[1, 2, 3], **{'q': 1}))\ndef total():\n    global seen\n    seen = 4\ntotal()\nprint(seen)\ndef rec(n): return 1 if n < 2 else n * rec(n - 1)\nprint(rec(20))\ndel f\n",
+        stdout: b"(3, 7, 1) (3, 17, 10)\n(1, 2, (), 5, {}) (1, 3, (4, 5), 6, {'m': 7}) (1, 2, (3,), 5, {'q': 1})\n4\n2432902008176640000\n",
+        stderr: b"",
+        runs: [
+            Run { memory: 16777216, status: 0, fuel: 484, top: 1586704, collections: 0, heap: 0xb1bc80a56a4859e9 },
+            Run { memory: 1703936, status: 0, fuel: 484, top: 1586704, collections: 0, heap: 0xb1bc80a56a4859e9 },
+        ],
+    },
+    Vector {
+        name: "collect",
+        source: b"# Garbage in cycles, a finalizer order, and tables that grow and shrink while the heap moves.\nclass Node:\n    def __init__(self, n):\n        self.n = n\n        self.me = self\n        self.pad = [n] * 40\nkept = []\nfor i in range(400):\n    x = Node(i)\n    if i % 97 == 0:\n        kept.append(x)\nprint([k.n for k in kept], kept[1].me is kept[1])\ntable = {}\nfor i in range(2000):\n    table[i % 50, str(i % 7)] = 'v' + str(i)\nprint(len(table), table[3, '3'], sum([len(v) for v in table.values()]))\ntext = ''\nfor i in range(300):\n    text = text + '\xc3\xa9' + str(i)\nprint(len(text), text[-5:])\nbig = 1\nfor i in range(1, 200):\n    big *= i\nprint(big % (10 ** 9 + 7))\n",
+        stdout: b"[0, 97, 194, 291, 388] True\n350 v1753 1750\n1090 8\xc3\xa9299\n928612402\n",
+        stderr: b"",
+        runs: [
+            Run { memory: 16777216, status: 0, fuel: 81961, top: 2224856, collections: 0, heap: 0x173761ddf31a5a3b },
+            Run { memory: 1703936, status: 0, fuel: 81961, top: 1656624, collections: 7, heap: 0x4c9afe7a0ffa6f4d },
+        ],
+    },
+    Vector {
+        name: "containers",
+        source: b"l = [1, 2, 3, 4, 5]\nl[0] = 9; l[1:3] = [7]; del l[-1]\nprint(l, l[::-1], l[1:], (1, 2, 3)[-2:], 'hello'[1:4], 'h\\u00e9llo'[1], b'abc'[1])\nd = {'a': 1, 2: 'b', None: (1,)}\nd['z'] = l; d['a'] += 1; del d[2]\nprint(d, len(d), 'a' in d, {**d, 'k': 1}, [*l, *(1, 2)], {1, 2} | {3})\n(x, y), z = [(1, 2), 3]\nm, *n, o = 'abcd'\nprint(x, y, z, m, n, o, [0] * 3 + [1], (1,) * 2, 'ab' * 3)\nprint([1, 2] < [1, 3], (1, 'a') == (1, 'a'), {1: 2} == {1: 2.0}, 'a' < 'b')\n",
+        stdout: b"[9, 7, 4] [4, 7, 9] [7, 4] (2, 3) ell \xc3\xa9 98\n{'a': 2, None: (1,), 'z': [9, 7, 4]} 3 True {'a': 2, None: (1,), 'z': [9, 7, 4], 'k': 1} [9, 7, 4, 1, 2] {1, 2, 3}\n1 2 3 a ['b', 'c'] d [0, 0, 0, 1] (1, 1) ababab\nTrue True True True\n",
+        stderr: b"",
+        runs: [
+            Run { memory: 16777216, status: 0, fuel: 313, top: 1585264, collections: 0, heap: 0x25b78909f4c684a4 },
+            Run { memory: 1703936, status: 0, fuel: 313, top: 1585264, collections: 0, heap: 0x25b78909f4c684a4 },
+        ],
+    },
+    Vector {
+        name: "control",
+        source: b"total = 0\nfor i in range(10):\n    if i == 3: continue\n    if i == 8: break\n    total += i\nelse:\n    print('never')\nn = 0\nwhile n < 5:\n    n += 1\nelse:\n    print('done', n)\nprint(total, 'yes' if total else 'no', total and 7, 0 or 'x', None or 0)\nassert total\n",
+        stdout: b"done 5\n25 yes 7 x 0\n",
+        stderr: b"",
+        runs: [
+            Run { memory: 16777216, status: 0, fuel: 288, top: 1578888, collections: 0, heap: 0x770a9a2ac2931f5b },
+            Run { memory: 1703936, status: 0, fuel: 288, top: 1578888, collections: 0, heap: 0x770a9a2ac2931f5b },
+        ],
+    },
+    Vector {
+        name: "exceptions",
+        source: b"def f(k):\n    try:\n        if k == 0: raise ValueError('bad')\n        if k == 1: return 1 // 0\n        if k == 2: return [][3]\n        return 'ok'\n    except ValueError as e:\n        return 'V'\n    except (ZeroDivisionError, IndexError) as e:\n        return type(e) is ZeroDivisionError\n    else:\n        return 'else'\n    finally:\n        print('fin', k)\nprint(f(0), f(1), f(2), f(3))\ntry:\n    try: raise KeyError(1)\n    except KeyError as e: raise RuntimeError from e\nexcept RuntimeError as e:\n    print(type(e.__cause__) is KeyError, e.__context__ is e.__cause__)\nclass E(Exception): pass\nfor i in range(3):\n    try:\n        if i: raise E\n    except E:\n        continue\n    finally:\n        print(i)\n",
+        stdout: b"fin 0\nfin 1\nfin 2\nfin 3\nV True False ok\nTrue True\n0\n1\n2\n",
+        stderr: b"",
+        runs: [
+            Run { memory: 16777216, status: 0, fuel: 710, top: 1588888, collections: 0, heap: 0xaa7996133cbdfe2f },
+            Run { memory: 1703936, status: 0, fuel: 710, top: 1588888, collections: 0, heap: 0xaa7996133cbdfe2f },
+        ],
+    },
+    Vector {
+        name: "finally_and_loops",
+        source: b"def f():\n    for i in range(3):\n        for j in range(3):\n            try:\n                if j == 1: break\n                if i == 2: return i, j\n            finally:\n                print(i, j)\nprint(f())\nx = [i for i in range(300)]\nprint(len(x), x[-1], len([y for y in x if y % 7 == 0]))\nt = ()\nfor i in range(200): t += (i,)\nprint(len(t))\ns = ''\nfor i in range(500): s += 'ab'\nprint(len(s), s[-3:])\n",
+        stdout: b"0 0\n0 1\n1 0\n1 1\n2 0\n(2, 0)\n300 299 43\n200\n1000 bab\n",
+        stderr: b"",
+        runs: [
+            Run { memory: 16777216, status: 0, fuel: 11996, top: 1794128, collections: 0, heap: 0x518086ebee5d68d1 },
+            Run { memory: 1703936, status: 0, fuel: 11996, top: 1673856, collections: 1, heap: 0xaac7f5931019149d },
+        ],
+    },
+    Vector {
+        name: "formats",
+        source: b"n = 42; s = 'a\\'b'; f = 3.14159\nprint(f'{n} {n:>6}|{n:<6}|{n:^6}|{n:06d} {n:x} {n:#b} {n:,}', f'{s!r} {f:.2f} {f:e} {f:10.3f}|{n!s:>4}')\nprint(f'{1e16} {1e15} {0.0001} {0.00001} {100.0} {1/3} {-0.0} {float(\"inf\") if 0 else 1e999}', f'{n=}')\nprint(1234567.891, 5e-324, 1.7976931348623157e308, 0.1, 2.5, 123456789012345680.0)\nprint(f'{12345678:_} {255:#X} {-5:+} {5:+} {1.5:%} {f:g}', f'{\"x\":*^7}')\n",
+        stdout: b"42     42|42    |  42  |000042 2a 0b101010 42 \"a'b\" 3.14 3.141590e+00      3.142|  42\n1e+16 1000000000000000.0 0.0001 1e-05 100.0 0.3333333333333333 -0.0 inf n=42\n1234567.891 5e-324 1.7976931348623157e+308 0.1 2.5 1.2345678901234568e+17\n12_345_678 0XFF -5 +5 150.000000% 3.14159 ***x***\n",
+        stderr: b"",
+        runs: [
+            Run { memory: 16777216, status: 0, fuel: 264, top: 1582704, collections: 0, heap: 0x480d34d7286b2fa },
+            Run { memory: 1703936, status: 0, fuel: 264, top: 1582704, collections: 0, heap: 0x480d34d7286b2fa },
+        ],
+    },
+    Vector {
+        name: "generators",
+        source: b"def g(n):\n    try:\n        for i in range(n):\n            got = yield i\n            if got: print('got', got)\n    finally:\n        print('closed')\n    return 'end'\ndef d():\n    r = yield from g(2)\n    print(r)\n    yield 9\nfor v in d(): print(v)\nh = g(5)\na, b, *c = g(5)\nprint(a, b, c, next(h), next(h))\nprint([x * y for x in range(3) for y in range(3) if x != y], {k: k + 1 for k in range(3)}, {x % 2 for x in range(5)})\nprint(sum(x for x in range(10)) if 'sum' == 1 else 0)\n",
+        stdout: b"0\n1\nclosed\nend\n9\nclosed\n0 1 [2, 3, 4] 0 1\n[0, 0, 0, 2, 0, 2] {0: 1, 1: 2, 2: 3} {0, 1}\n0\n",
+        stderr: b"",
+        runs: [
+            Run { memory: 16777216, status: 0, fuel: 618, top: 1585704, collections: 0, heap: 0xbb20434d88b4a8d2 },
+            Run { memory: 1703936, status: 0, fuel: 618, top: 1585704, collections: 0, heap: 0xbb20434d88b4a8d2 },
+        ],
+    },
+    Vector {
+        name: "library",
+        source: b"import _native, sys\nprint(_native.library_names())\nprint(sys.builtin_module_names)\nprint([n for n in (\"hashlib\", \"json\", \"enum\", \"_socket\", \"nope\") if _native.is_library(n)])\n",
+        stdout: b"",
+        stderr: b"Traceback (most recent call last):\n  File \"main.py\", line 1, in <module>\nModuleNotFoundError: No module named '_native'\n",
+        runs: [
+            Run { memory: 16777216, status: 1, fuel: 379, top: 1582384, collections: 0, heap: 0x804bacccc9682c28 },
+            Run { memory: 1703936, status: 1, fuel: 379, top: 1582384, collections: 0, heap: 0x804bacccc9682c28 },
+        ],
+    },
+    Vector {
+        name: "library_natives",
+        source: b"# `_native` stays out of a guest's imports, and a call that reaches it through a library module's\n# globals has its arguments checked.\nimport gc\nimport sys\n\n\ndef attempt(f, *args):\n    try:\n        print(f(*args))\n    except Exception as e:\n        print(type(e).__name__, e)\n\n\nattempt(__import__, \"_native\")\nprint(\"_native\" in sys.modules, hasattr(gc._native, \"prelude\"))\nnative = gc._native\nattempt(native.class_layout)\nattempt(native.class_layout, 1)\nattempt(native.gen_state, len)\nattempt(native.write, 3, \"x\")\nattempt(native.box, int, \"a\")\nattempt(native.sort, [2, 1], [1], False)\nattempt(native.bytearray_splice, bytearray(b\"abc\"), 2, 1, b\"\")\nattempt(native.code_make, (1, 2))\n\n\ndef f(a, b=2):\n    return a, b\n\n\nf.__defaults__ = (1, 2, 3, 4)\nprint(f(), f(9))\nattempt(f.__code__.replace, 1)\nattempt(type(f).__dict__[\"__code__\"].fset, f)\nprint(type(eval((x for x in ()).gi_code, {\".0\": iter([])})).__name__)\n\n\ndef helper_globals():\n    return sorted(map(lambda _: globals() is f.__globals__, [1]))\n\n\nprint(helper_globals())\ndeep = ()\nfor _ in range(3000):\n    deep = (deep,)\nattempt(hash, deep)\n",
+        stdout: b"ModuleNotFoundError No module named '_native'\nFalse False\nTypeError class_layout() takes 1 arguments (0 given)\nTypeError class_layout() argument 1 must not be int\nTypeError gen_state() argument 1 must not be builtin_function_or_method\nValueError write() takes stdout or stderr\nTypeError box() needs a value of the class's base\nValueError sort() needs a key for each item\nIndexError bytearray_splice() slice out of range\nValueError bad marshal data (code fields)\n(3, 4) (9, 4)\nTypeError replace() takes no positional arguments\n",
+        stderr: b"Traceback (most recent call last):\n  File \"main.py\", line 34, in <module>\nAttributeError: 'getset_descriptor' object has no attribute 'fset'\n",
+        runs: [
+            Run { memory: 16777216, status: 1, fuel: 4173, top: 1623024, collections: 0, heap: 0xb12bc5897a873a45 },
+            Run { memory: 1703936, status: 1, fuel: 4173, top: 1623024, collections: 0, heap: 0xb12bc5897a873a45 },
+        ],
+    },
+    Vector {
+        name: "match",
+        source: b"class P:\n    __match_args__ = ('x', 'y')\n    def __init__(self, x, y): self.x = x; self.y = y\ndef f(v):\n    match v:\n        case 0 | 1: return 'small'\n        case int(n) if n > 100: return 'big'\n        case [a, b]: return a, b\n        case [a, *rest]: return rest\n        case {'k': w, **o}: return w, o\n        case P(1, y=q): return q\n        case P(): return 'P'\n        case str() as s: return s\n        case None: return 'none'\n        case _: return 'other'\nfor v in (0, 500, [1, 2], [1, 2, 3], {'k': 4, 'z': 5}, P(1, 7), P(2, 7), 's', None, 2.5): print(f(v))\n",
+        stdout: b"small\nbig\n(1, 2)\n[2, 3]\n(4, {'z': 5})\n7\nP\ns\nnone\nother\n",
+        stderr: b"",
+        runs: [
+            Run { memory: 16777216, status: 0, fuel: 2472, top: 1593528, collections: 0, heap: 0x6759fa8ebfcca7b5 },
+            Run { memory: 1703936, status: 0, fuel: 2472, top: 1593528, collections: 0, heap: 0x6759fa8ebfcca7b5 },
+        ],
+    },
+    Vector {
+        name: "syntax_error",
+        source: b"x = 1\ndef f(:\n    pass\n",
+        stdout: b"",
+        stderr: b"  File \"main.py\", line 2\n    def f(:\nSyntaxError: invalid syntax\n",
+        runs: [
+            Run { memory: 16777216, status: 1, fuel: 294, top: 1579784, collections: 0, heap: 0xf59b5ad1f978a5ed },
+            Run { memory: 1703936, status: 1, fuel: 294, top: 1579784, collections: 0, heap: 0xf59b5ad1f978a5ed },
+        ],
+    },
+    Vector {
+        name: "traceback",
+        source: b"def a(x):\n    return b(x) + 1\ndef b(x):\n    y = [1, 2]\n    return y[x]\ntry:\n    a(0)\n    a(5)\nexcept IndexError as e:\n    raise TypeError('outer') from e\n",
+        stdout: b"",
+        stderr: b"Traceback (most recent call last):\n  File \"main.py\", line 8, in <module>\n  File \"main.py\", line 2, in a\n  File \"main.py\", line 5, in b\nIndexError: list index out of range\n\nThe above exception was the direct cause of the following exception:\n\nTraceback (most recent call last):\n  File \"main.py\", line 10, in <module>\nTypeError: outer\n",
+        runs: [
+            Run { memory: 16777216, status: 1, fuel: 755, top: 1586392, collections: 0, heap: 0xa15dadcc1fa8f023 },
+            Run { memory: 1703936, status: 1, fuel: 755, top: 1586392, collections: 0, heap: 0xa15dadcc1fa8f023 },
+        ],
+    },
+    Vector {
+        name: "with_and_async",
+        source: b"class C:\n    def __init__(self, n, eat=False): self.n = n; self.eat = eat\n    def __enter__(self): print('in', self.n); return self\n    def __exit__(self, t, v, tb): print('out', self.n, t is None); return self.eat\nwith C(1) as a, C(2, True):\n    print(a.n)\n    1 / 0\nprint('after')\nclass W:\n    def __await__(self):\n        r = yield 'w'\n        return r\nasync def co(): return await W() + 1\nc = co()\nprint(c.send(None))\ntry: c.send(41)\nexcept StopIteration as e: print(e.value)\n",
+        stdout: b"in 1\nin 2\n1\nout 2 False\nout 1 True\nafter\nw\n42\n",
+        stderr: b"",
+        runs: [
+            Run { memory: 16777216, status: 0, fuel: 1133, top: 1594152, collections: 0, heap: 0xc4384b58c7173ceb },
+            Run { memory: 1703936, status: 0, fuel: 1133, top: 1594152, collections: 0, heap: 0xc4384b58c7173ceb },
+        ],
+    },
+]

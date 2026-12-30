@@ -1,0 +1,256 @@
+// Ports src/python/image.zig at 540b43a6.
+//
+// The Python startup image: the heap, its counters and the machine's roots after `builtins.init`
+// and the prelude ran and a collection left out their garbage. `tools/pyimage.zig` records it at
+// build time from the same sources, and `Machine.init` restores it instead of compiling and
+// running the prelude, so a fresh machine copies its live bytes and starts.
+//
+// The image is little-endian and independent of the target. A header carries a magic number, a
+// version, a key that hashes the shape of the machine (classes, names, opcodes, natives, roots and
+// the prelude's length) and a hash of the payload. A restore rejects an image whose header
+// disagrees with the running code, so a stale image never seeds a machine.
+//
+// Difference from Zig: `KEY` is a constant that the tests compare with the recorded image, since
+// the hash covers the names of Zig's types.
+namespace python.image
+
+/// The image format's version, bumped with each change to its layout or the heap's encoding.
+const VERSION: u32 = 5
+const MAGIC: u32 = 0x4950_595A
+
+/// Fuel the prelude may spend when a machine boots without an image.
+pub const PRELUDE_FUEL: u64 = 50_000_000
+
+/// The bytes of the fixed fields: the magic number, the version, the key, the hash, the heap's top,
+/// its count of identities, and the two epochs.
+const HEADER: u32 = 48
+
+/// The count of 64-bit words the roots encode to, one per `u32` or `Value` slot.
+const ROOT_WORDS: u32 = 382
+
+/// The bytes before the heap: the header and the roots.
+const PREFIX: u32 = HEADER + ROOT_WORDS * 8
+
+/// The shape of the machine the image assumes, as `src/python/image.zig` hashes it.
+pub const KEY: u64 = 0x697721d362143da2
+
+/// Why a machine did not start.
+@derive(Copy, Eq, Show)
+pub enum StartError {
+    OutOfMemory
+    PreludeFailed
+    /// The image does not belong to this code.
+    Invalid
+}
+
+/// Brings a machine whose fields hold their defaults to its state after the prelude, from the
+/// linked image. A machine that boots and one that restores hold the same bytes, roots and counters.
+/// The caller sets the run's fuel afterwards, so startup spends none of it.
+pub fn start(mut vm: python.Vm) fails { StartError } {
+    assert vm.heap.top == python.HEAP_FIRST
+    restore_from(mut vm, pylib.IMAGE, pylib.IMAGE_REST, true) catch {
+        StartError.Invalid => fail .PreludeFailed,
+        e => fail e,
+    }
+    assert vm.heap.top > python.HEAP_FIRST
+    for _ in 0..2 {
+        match try bind(mut vm) {
+            .Ok(_) => return,
+            .Err(.NeedGc) => {
+                python.gc.collect(mut vm)
+                vm.collections = 0
+            },
+            .Err(_) => fail .PreludeFailed,
+        }
+    }
+    fail .OutOfMemory
+}
+
+/// Binds a booted or restored machine to its host: the prelude's `_cwd` takes the working
+/// directory, and a machine with a tool host gains the `tools` builtin. The prelude reads
+/// neither at init, so the image holds no host's state.
+pub fn bind(mut vm: python.Vm) fails { python.Error } {
+    let dir = vm.cwd.clone()
+    let cwd = python.text.new_str(mut vm, dir)?
+    // An allocation that asks for a collection repeats the whole binding (`start`), so no
+    // offset read here outlives a move.
+    let cwd_name = python.text.intern(mut vm, b"_cwd")?
+    let holder = python.must(python.coll.dict_get(mut vm, vm.roots.prelude, cwd_name)?)
+    let items = python.coll.list_items(vm, holder.as_ref())
+    assert items.n == 1
+    vm.heap.put(items, 0, cwd)
+    if !vm.host.serves.tools { return }
+    let tools_name = python.text.intern(mut vm, b"_tools")?
+    let tools = python.must(python.coll.dict_get(mut vm, vm.roots.prelude, tools_name)?)
+    let public_name = python.text.intern(mut vm, b"tools")?
+    python.coll.dict_set(mut vm, vm.roots.builtins, public_name, tools)?
+    assert vm.roots.frame == 0
+}
+
+/// Builds the builtins, runs the prelude and collects what it left behind.
+pub fn boot(mut vm: python.Vm) fails { StartError } {
+    assert vm.heap.top == python.HEAP_FIRST
+    vm.fuel = PRELUDE_FUEL
+    python.builtins.init(mut vm) catch { _ => fail .OutOfMemory }
+    python.builtins.load_prelude(mut vm) catch { _ => fail .PreludeFailed }
+    match vm.run(PRELUDE_FUEL) {
+        .Done(r) => if r.status != 0 { fail .PreludeFailed },
+        .Paused | .Asking => fail .PreludeFailed,
+    }
+    vm.done = .None
+    vm.depth = 0
+    // The prelude's run ended through the exit hooks, which a user's run starts again.
+    vm.exit_hooks_ran = false
+    vm.report_status = 1
+    python.gc.collect(mut vm)
+    vm.collections = 0
+    fresh(mut vm.heap)
+    assert vm.roots.frame == 0
+    assert vm.final_len == 0
+}
+
+/// The machine's image. The machine must sit between runs with no frame.
+pub fn write(vm: python.Vm) -> Vec<u8> {
+    assert vm.roots.frame == 0
+    assert vm.final_len == 0
+    let out: Vec<u8> = Vec.with_capacity((PREFIX + vm.heap.top).to_u64())
+    out.push_bytes(std.Vec.zeroed_u8(HEADER.to_u64()))
+    push_roots(mut out, vm.roots)
+    assert out.len() == PREFIX.to_u64()
+    out.push_bytes(vm.heap.bytes[..vm.heap.top])
+    let sum = js.wyhash.hash(out[HEADER..], KEY)
+    std.bytes.store_u32_le_slice(mut out, 0, MAGIC)
+    std.bytes.store_u32_le_slice(mut out, 4, VERSION)
+    std.bytes.store_u64_le_slice(mut out, 8, KEY)
+    std.bytes.store_u64_le_slice(mut out, 16, sum)
+    std.bytes.store_u32_le_slice(mut out, 24, vm.heap.top)
+    std.bytes.store_u32_le_slice(mut out, 28, vm.heap.ids)
+    std.bytes.store_u64_le_slice(mut out, 32, vm.attr_epoch)
+    std.bytes.store_u64_le_slice(mut out, 40, vm.move_epoch)
+    out
+}
+
+@inline
+priv fn push_word(mut out: Vec<u8>, x: u64) {
+    let at = out.len()
+    out.push_bytes([0; 8])
+    std.bytes.store_u64_le_slice(mut out, at, x)
+}
+
+/// The roots in the order of `Roots`.
+priv fn push_roots(mut out: Vec<u8>, r: python.Roots) {
+    for x in [r.frame, r.builtins, r.modules] { push_word(mut out, x.to_u64()) }
+    push_word(mut out, r.native.bits)
+    push_word(mut out, r.interned.to_u64())
+    for v in [
+        r.exc, r.handled, r.tail_callee, r.tail_args, r.tail_kwargs, r.switch_save, r.switch_load,
+        r.preempt_fn, r.preempt_globals, r.alarm_fn,
+    ] { push_word(mut out, v.bits) }
+    push_word(mut out, r.prelude.to_u64())
+    push_word(mut out, r.memory_error.bits)
+    push_word(mut out, r.recursion_error.bits)
+    push_word(mut out, r.empty_tuple.to_u64())
+    push_word(mut out, r.sys.to_u64())
+    for x in r.classes { push_word(mut out, x.to_u64()) }
+    for x in r.names { push_word(mut out, x.to_u64()) }
+    for x in r.chars { push_word(mut out, x.to_u64()) }
+    push_word(mut out, r.empty_str.to_u64())
+    for v in r.scratch { push_word(mut out, v.bits) }
+}
+
+/// Reads the roots of an image in the order `push_roots` writes them.
+struct Reader { at: u64 }
+
+@inline
+priv fn Reader.word(mut r: Reader, image: [u8]) -> u64 {
+    let x = std.bytes.load_u64_le(image, r.at)
+    r.at += 8
+    x
+}
+
+@inline
+priv fn Reader.value(mut r: Reader, image: [u8]) -> python.Value { python.Value { bits: r.word(image) } }
+
+priv fn Reader.offset(mut r: Reader, image: [u8]) -> u32 fails { StartError } {
+    let x = r.word(image)
+    if x > 0xFFFF_FFFF { fail .Invalid }
+    x.to_u32()
+}
+
+priv fn read_roots(mut to: python.Roots, image: [u8]) fails { StartError } {
+    let r = Reader { at: HEADER.to_u64() }
+    to.frame = r.offset(image)?
+    to.builtins = r.offset(image)?
+    to.modules = r.offset(image)?
+    to.native = r.value(image)
+    to.interned = r.offset(image)?
+    to.exc = r.value(image)
+    to.handled = r.value(image)
+    to.tail_callee = r.value(image)
+    to.tail_args = r.value(image)
+    to.tail_kwargs = r.value(image)
+    to.switch_save = r.value(image)
+    to.switch_load = r.value(image)
+    to.preempt_fn = r.value(image)
+    to.preempt_globals = r.value(image)
+    to.alarm_fn = r.value(image)
+    to.prelude = r.offset(image)?
+    to.memory_error = r.value(image)
+    to.recursion_error = r.value(image)
+    to.empty_tuple = r.offset(image)?
+    to.sys = r.offset(image)?
+    for i in 0..python.CLASS_COUNT {
+        let x = r.offset(image)?
+        to.classes[i] = x
+    }
+    for i in 0..python.NAME_COUNT {
+        let x = r.offset(image)?
+        to.names[i] = x
+    }
+    for i in 0..128 {
+        let x = r.offset(image)?
+        to.chars[i] = x
+    }
+    to.empty_str = r.offset(image)?
+    for i in 0..4 { to.scratch[i] = r.value(image) }
+    assert r.at == PREFIX.to_u64()
+}
+
+/// Restores `image` into a machine whose fields hold their defaults, or reports that the image
+/// does not belong to this code or does not fit the heap.
+@inline
+pub fn restore(mut vm: python.Vm, image: [u8]) fails { StartError } { restore_from(mut vm, image, b"", false)? }
+
+/// `restore`, where the build's own recording comes from the program's read-only data, so only an
+/// image from elsewhere pays for the hash of its 1.5 MB. `rest` follows `image`, since a constant
+/// holds at most 1 MiB.
+priv fn restore_from(mut vm: python.Vm, image: [u8], rest: [u8], own: bool) fails { StartError } {
+    assert vm.heap.top == python.HEAP_FIRST
+    assert vm.roots.frame == 0
+    if image.len() < PREFIX.to_u64() { fail .Invalid }
+    if std.bytes.load_u32_le(image, 0) != MAGIC || std.bytes.load_u32_le(image, 4) != VERSION { fail .Invalid }
+    if std.bytes.load_u64_le(image, 8) != KEY { fail .Invalid }
+    let top = std.bytes.load_u32_le(image, 24)
+    if top < python.HEAP_FIRST { fail .Invalid }
+    let first = image.len() - PREFIX.to_u64()
+    if first + rest.len() != top.to_u64() { fail .Invalid }
+    if top > vm.heap.end { fail .OutOfMemory }
+    if !own && js.wyhash.hash(image[HEADER..], KEY) != std.bytes.load_u64_le(image, 16) { fail .Invalid }
+    vm.heap.put_bytes(python.Span { at: 0, n: first.to_u32() }, image[PREFIX..])
+    vm.heap.put_bytes(python.Span { at: first.to_u32(), n: rest.len().to_u32() }, rest)
+    read_roots(mut vm.roots, image)?
+    vm.heap.top = top
+    vm.heap.ids = std.bytes.load_u32_le(image, 28)
+    fresh(mut vm.heap)
+    vm.attr_epoch = std.bytes.load_u64_le(image, 32)
+    vm.move_epoch = std.bytes.load_u64_le(image, 40)
+}
+
+/// Gives the heap the first limit of a fresh arena, so a script grows as far before its first
+/// collection as it did when every machine ran the prelude.
+priv fn fresh(mut heap: python.Heap) {
+    heap.limit = std.num.max(heap.top, std.num.min(heap.end, python.INITIAL_LIMIT))
+    heap.wanted = 0
+    assert heap.limit <= heap.end
+    assert heap.limit >= heap.top
+}

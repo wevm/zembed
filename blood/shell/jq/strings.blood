@@ -84,6 +84,7 @@ fn Machine.call_text(mut m: Machine, mut r: Runner, mut sh: shell.Shell, f: Nati
         .Gmtime | .Localtime => {
             let .Number { f: t, .. } = v else { fail m.h.raise(["gmtime() requires a number"]) }
             let second = t.floor()
+            if !(second.abs() < MAX_SECONDS) { fail m.h.raise([BAD_EPOCH]) }
             let c = shell.civil(second.to_i64())
             let out: Vec<Value> = [num(c.year.to_f64()), count(c.month - 1), num(c.day.to_f64()), num(c.hour.to_f64()), num(c.minute.to_f64())]
             out.push(num(c.second.to_f64() + (t - second)))
@@ -92,7 +93,8 @@ fn Machine.call_text(mut m: Machine, mut r: Runner, mut sh: shell.Shell, f: Nati
             .Array(m.h.put_list(out)?)
         }
         .Mktime => {
-            let .Some(t) = m.h.broken_time(v) else { fail m.h.raise(["mktime requires array of 6 numbers"]) }
+            if !(v is .Array(s) && s.n >= 6) { fail m.h.raise(["mktime requires array of 6 numbers"]) }
+            let .Some(t) = m.h.broken_time(v) else { fail m.h.raise(["mktime requires parsed datetime inputs"]) }
             num(t.to_f64())
         }
         _ => {
@@ -104,13 +106,21 @@ fn Machine.call_text(mut m: Machine, mut r: Runner, mut sh: shell.Shell, f: Nati
     yield(value, next)
 }
 
-/// The seconds of a time as `gmtime` breaks it into numbers, whose months count from 0.
-@overflow(wrap)
+/// The first second whose year less 1900 no longer fits the int of C's `struct tm`.
+const MAX_SECONDS: f64 = 67_768_036_191_676_800.0
+const BAD_EPOCH: str = "error converting number of seconds since epoch to datetime"
+
+/// The seconds of a time as `gmtime` breaks it into numbers, whose months count from 0, or nothing if
+/// a part does not fit the C int that jq keeps it in.
 priv fn Heap.broken_time(h: Heap, v: Value) -> Option<i64> {
     let .Array(s) = v else { return .None }
     if s.n < 6 { return .None }
     let parts: Vec<i64> = []
-    for i in 0u32..6 { parts.push(to_int(number_or_zero(h.values[s.at + i]))) }
+    for i in 0u32..6 {
+        let part = to_int(number_or_zero(h.values[s.at + i]))
+        if part.abs() > std.i32.MAX.to_i64() { return .None }
+        parts.push(part)
+    }
     .Some(shell.date.plain_day(parts[0], parts[1] + 1, parts[2]) * 86400 + parts[3] * 3600 + parts[4] * 60 + parts[5])
 }
 
@@ -145,6 +155,7 @@ fn Machine.call_text_with(mut m: Machine, mut r: Runner, mut sh: shell.Shell, na
         .Indices => m.h.indices(v, first)?
         .Strftime | .Strflocaltime => {
             if !(first is .Text(_)) { fail m.h.raise(["strftime/1 requires a string format"]) }
+            if v is .Number { f: x, .. } && !(x.floor().abs() < MAX_SECONDS) { fail m.h.raise([BAD_EPOCH]) }
             let at = if v is .Number { f: x, .. } { Option.Some(to_int(x.floor())) } else { m.h.broken_time(v) }
             let .Some(epoch) = at else { fail m.h.raise(["strftime/1 requires parsed datetime inputs"]) }
             let out: Vec<u8> = []

@@ -16,6 +16,11 @@ const Error = interp.Error;
 const max_len = std.math.maxInt(u32);
 const ns_per_s: i64 = 1_000_000_000;
 
+/// The farthest a zone's standard time lies from UTC, in seconds.
+const max_off = 24 * 3600 + 59 * 60;
+/// The widest field a conversion pads to, so a format cannot take the shell's memory.
+const max_width = 1 << 20;
+
 /// A time zone: its standard and daylight offsets east of UTC in seconds, their names, and
 /// the rule that switches between them.
 const Zone = struct {
@@ -56,17 +61,18 @@ fn zone(tz: Bytes) Zone {
         i += 1;
     }
     var hours: i32 = 0;
-    while (i < spec.len and std.ascii.isDigit(
-        spec[i],
-    )) : (i += 1) hours = hours * 10 + spec[i] - '0';
+    while (i < spec.len and std.ascii.isDigit(spec[i])) : (i += 1) {
+        hours = hours *| 10 +| (spec[i] - '0');
+    }
     var minutes: i32 = 0;
     if (i < spec.len and spec[i] == ':') {
         i += 1;
         while (i < spec.len and std.ascii.isDigit(spec[i])) : (i += 1) {
-            minutes = minutes * 10 + spec[i] - '0';
+            minutes = minutes *| 10 +| (spec[i] - '0');
         }
     }
-    z.std_off = sign * (hours * 3600 + minutes * 60);
+    // glibc caps an offset at 24 hours and 59 minutes.
+    z.std_off = sign * (@min(hours, 24) * 3600 + @min(minutes, 59) * 60);
     z.dst_off = z.std_off;
     const start = i;
     while (i < spec.len and std.ascii.isAlphabetic(spec[i])) i += 1;
@@ -77,6 +83,27 @@ fn zone(tz: Bytes) Zone {
     }
     assert(z.std_name.len > 0);
     return z;
+}
+
+/// The last second GNU date prints, whose year less 1900 fills a C int. A time further from
+/// the epoch than this is out of range.
+const max_secs = 67_768_036_191_676_799;
+/// The largest year, month, day, hour, minute or second a date takes. The product of two such
+/// fields and a day's seconds stays inside 64 bits.
+const max_field = 1 << 36;
+
+/// The seconds since the epoch of the local date and time `f`, or null when a field or the
+/// time is out of range.
+fn wallOf(f: Fields) ?i64 {
+    inline for (@typeInfo(Fields).@"struct".field_names) |name| {
+        if (@abs(@field(f, name)) > max_field) return null;
+    }
+    const wall = daysFrom(f.year, f.month, f.day) * 86400 + f.hour * 3600 + f.minute * 60 + f.second;
+    return inRange(wall);
+}
+
+fn inRange(t: i64) ?i64 {
+    return if (@abs(t) <= max_secs) t else null;
 }
 
 /// The day of the `n`th Sunday of a month (0 for the last), as days since the epoch.
@@ -94,9 +121,11 @@ fn sunday(year: i64, month: u8, n: u8) i64 {
     return first + to_sunday + 7 * @as(i64, n - 1);
 }
 
+/// Days since the epoch of a date, where a month outside 1 to 12 carries into the year and
+/// a day outside its month into the months around it.
 fn daysFrom(year: i64, month: i64, day: i64) i64 {
-    assert(month >= -1200);
-    assert(month <= 1200);
+    assert(@abs(year) <= max_field);
+    assert(@abs(month) <= max_field + 12);
     const y0 = year + @divFloor(month - 1, 12);
     const m = @mod(month - 1, 12) + 1;
     const y = if (m <= 2) y0 - 1 else y0;
@@ -138,7 +167,7 @@ fn fromLocal(z: Zone, wall: i64) i64 {
     assert(z.std_name.len > 0);
     const guess = wall - z.std_off;
     if (daylight(z, guess - (z.dst_off - z.std_off))) return wall - z.dst_off;
-    assert(guess <= wall + 86400);
+    assert(@abs(z.std_off) <= max_off);
     return guess;
 }
 
@@ -170,9 +199,9 @@ fn format(a: Allocator, out: *std.ArrayList(u8), fmt: Bytes, m: Moment) Error!vo
             };
         }
         while (i < fmt.len and std.ascii.isDigit(fmt[i])) : (i += 1) {
-            spec.width = spec.width * 10 + (fmt[i] - '0');
+            spec.width = @min(spec.width * 10 + (fmt[i] - '0'), max_width);
         }
-        while (i < fmt.len and fmt[i] == ':') : (i += 1) spec.colons += 1;
+        while (i < fmt.len and fmt[i] == ':') : (i += 1) spec.colons = @min(spec.colons + 1, 8);
         if (i >= fmt.len) break;
         try convert(a, out, fmt[i], spec, m);
     }
@@ -315,7 +344,7 @@ fn named_conversion(
 
 fn offset(a: Allocator, off: i32, colons: u8) Error!Bytes {
     assert(colons <= 8);
-    assert(off > -86400);
+    assert(@abs(off) <= max_off + 3600);
     const sign: u8 = if (off < 0) '-' else '+';
     const abs: u32 = @abs(off);
     const h = abs / 3600;
@@ -431,10 +460,11 @@ fn dayOf(word: Bytes) ?u8 {
 /// Adds a relative item: `count` of `unit`, where a negative unit counts days or months.
 fn relative(p: *Parsed, count: i64, unit: i64) void {
     assert(unit != 0);
-    assert(count > std.math.minInt(i64) / 4);
-    if (unit == -100) p.rel_months += count else if (unit == -1200) {
-        p.rel_months += count * 12;
-    } else if (unit < 0) p.rel_days += count * -unit else p.rel_secs += count * unit;
+    assert(count > std.math.minInt(i64));
+    // `resolve` refuses a sum out of range, so a saturated one names no date.
+    if (unit == -100) p.rel_months +|= count else if (unit == -1200) {
+        p.rel_months +|= count *| 12;
+    } else if (unit < 0) p.rel_days +|= count *| -unit else p.rel_secs +|= count *| unit;
 }
 
 fn unitOf(word: Bytes) ?i64 {
@@ -464,7 +494,7 @@ fn clockTime(p: *Parsed, word: Bytes) bool {
         secs = std.fmt.parseInt(i64, s[0..dot], 10) catch return false;
         if (dot < s.len) p.ns = fraction(s[dot + 1 ..]);
     }
-    if (h > 24 or mins > 59 or secs > 60) return false;
+    if (h < 0 or h > 24 or mins < 0 or mins > 59 or secs < 0 or secs > 60) return false;
     p.hour = if (meridian == 'p' and h < 12) h + 12 else if (meridian == 'a' and h == 12) 0 else h;
     p.minute = mins;
     p.second = secs;
@@ -601,20 +631,20 @@ fn parseString(a: Allocator, input: Bytes, p: *Parsed) Error!bool {
         }
         if (eql(lw, "now") or eql(lw, "today")) continue;
         if (eql(lw, "yesterday") or eql(lw, "tomorrow")) {
-            p.rel_days += if (eql(lw, "yesterday")) -1 else 1;
+            p.rel_days +|= if (eql(lw, "yesterday")) -1 else 1;
             continue;
         }
         if (eql(lw, "ago")) {
-            p.rel_months = -p.rel_months;
-            p.rel_days = -p.rel_days;
-            p.rel_secs = -p.rel_secs;
+            p.rel_months = 0 -| p.rel_months;
+            p.rel_days = 0 -| p.rel_days;
+            p.rel_secs = 0 -| p.rel_secs;
             continue;
         }
         if (eql(lw, "next") or eql(lw, "last") or eql(lw, "this")) {
             const n: i64 = if (eql(lw, "next")) 1 else if (eql(lw, "last")) -1 else 0;
             if (dayOf(next)) |d| {
                 p.weekday = d;
-                if (n < 0) p.rel_days -= 7;
+                if (n < 0) p.rel_days -|= 7;
                 i += 1;
                 continue;
             }
@@ -707,15 +737,23 @@ pub fn instantOf(sh: *Shell, input: Bytes, now: i64) Error!?i64 {
     var p: Parsed = .{};
     if (!try parseString(sh.alloc(), input, &p)) return null;
     const z = zone(sh.scalar("TZ") orelse "UTC");
-    const t = resolve(p, @divFloor(now, ns_per_s), z);
+    const t = resolve(p, @divFloor(now, ns_per_s), z) orelse return null;
     const timed = p.epoch != null or p.hour != null or p.year != null or p.day != null;
-    return t * ns_per_s + (if (timed) p.ns else @mod(now, ns_per_s));
+    // A volume keeps times in 64-bit nanoseconds, from 1677 to 2262.
+    const ns = std.math.mul(i64, t, ns_per_s) catch return null;
+    return std.math.add(i64, ns, if (timed) p.ns else @mod(now, ns_per_s)) catch null;
 }
 
-/// The instant a parsed date string names, from `now` in zone `z`.
-fn resolve(p: Parsed, now: i64, z: Zone) i64 {
-    assert(p.rel_months > -1_000_000);
-    if (p.epoch) |e| return e + p.rel_secs + p.rel_days * 86400;
+/// The instant a parsed date string names, from `now` in zone `z`, or null when it is out of
+/// range.
+fn resolve(p: Parsed, now: i64, z: Zone) ?i64 {
+    assert(@abs(now) <= max_secs);
+    const secs_on = inRange(p.rel_secs) orelse return null;
+    if (@abs(p.rel_months) > max_field or @abs(p.rel_days) > max_field) return null;
+    if (p.epoch) |e| {
+        const from = inRange(e) orelse return null;
+        return inRange(from + secs_on + p.rel_days * 86400);
+    }
     const base = clock.civil(now + local(z, now).off);
     const dated = p.year != null or p.month != null or p.day != null;
     const year = p.year orelse base.year;
@@ -725,14 +763,16 @@ fn resolve(p: Parsed, now: i64, z: Zone) i64 {
         day += @mod(@as(i64, w) - base.weekday + 7, 7);
     };
     const timed = p.hour != null or dated;
-    const secs = if (timed)
-        (p.hour orelse 0) * 3600 + p.minute * 60 + p.second
-    else
-        @as(i64, base.hour) * 3600 + @as(i64, base.minute) * 60 + base.second;
-    const wall = daysFrom(year, month, day) * 86400 + secs;
+    const wall = wallOf(.{
+        .year = year,
+        .month = month,
+        .day = day,
+        .hour = if (timed) p.hour orelse 0 else base.hour,
+        .minute = if (timed) p.minute else base.minute,
+        .second = if (timed) p.second else base.second,
+    }) orelse return null;
     const t = if (p.off) |off| wall - off else fromLocal(z, wall);
-    assert(month > -1_000_000);
-    return t + p.rel_secs;
+    return inRange(t + secs_on);
 }
 
 const Options = struct {
@@ -895,7 +935,7 @@ pub fn date(sh: *Shell, argv: []const Bytes) Error!u8 {
             ns = @mod(st.meta.mtime, ns_per_s);
         } else if (allDigits(path)) {
             // BSD reads digits that name no file as seconds since the epoch.
-            t = std.fmt.parseInt(i64, path, 10) catch 0;
+            t = inRange(std.fmt.parseInt(i64, path, 10) catch 0) orelse 0;
             ns = 0;
         } else {
             try sh.print(2, "date: {s}: No such file or directory\n", .{path});
@@ -930,11 +970,11 @@ pub fn date(sh: *Shell, argv: []const Bytes) Error!u8 {
     }
     if (o.date) |text_| {
         var p: Parsed = .{};
-        if (!try parseString(a, text_, &p)) {
+        const found = if (try parseString(a, text_, &p)) resolve(p, t, z) else null;
+        t = found orelse {
             try sh.print(2, "date: invalid date ‘{s}’\n", .{text_});
             return 1;
-        }
-        t = resolve(p, t, z);
+        };
         ns = if (p.epoch != null or p.hour != null or p.year != null or p.day != null) p.ns else ns;
     }
     const l = local(z, t);
@@ -972,15 +1012,10 @@ fn fields(t: i64, z: Zone) Fields {
     };
 }
 
-fn instant(f: Fields, z: Zone) i64 {
-    assert(f.month > -100_000);
+/// The instant the local fields `f` name, or null when it is out of range.
+fn instant(f: Fields, z: Zone) ?i64 {
     assert(z.std_name.len > 0);
-    const wall = daysFrom(
-        f.year,
-        f.month,
-        f.day,
-    ) * 86400 + f.hour * 3600 + f.minute * 60 + f.second;
-    return fromLocal(z, wall);
+    return inRange(fromLocal(z, wallOf(f) orelse return null));
 }
 
 fn monthDays(year: i64, month: i64) i64 {
@@ -997,6 +1032,7 @@ fn adjust(spec: Bytes, t: i64, z: Zone) ?i64 {
     const sign: i64 = if (spec[0] == '-') -1 else if (spec[0] == '+') 1 else 0;
     const digits = spec[@intFromBool(sign != 0) .. spec.len - 1];
     const n = std.fmt.parseInt(i64, digits, 10) catch return null;
+    if (@abs(n) > max_field) return null;
     var f = fields(t, z);
     const unit = spec[spec.len - 1];
     if (sign == 0) {
@@ -1018,14 +1054,16 @@ fn adjust(spec: Bytes, t: i64, z: Zone) ?i64 {
                 if (unit == 'y') 12 else 1,
             );
             f.year = @divFloor(months, 12);
+            assert(@abs(f.year) <= 2 * max_field);
+            if (@abs(f.year) > max_field - 1) return null;
             f.month = @mod(months, 12) + 1;
             f.day = @min(f.day, monthDays(f.year, f.month));
             return instant(f, z);
         },
         'w', 'd' => f.day += sign * n * @as(i64, if (unit == 'w') 7 else 1),
-        'H' => return t + sign * n * 3600,
-        'M' => return t + sign * n * 60,
-        'S' => return t + sign * n,
+        'H' => return inRange(t + sign * n * 3600),
+        'M' => return inRange(t + sign * n * 60),
+        'S' => return inRange(t + sign * n),
         else => return null,
     }
     return instant(f, z);
@@ -1104,7 +1142,7 @@ fn strptime(fmt: Bytes, text_: Bytes, t: i64, z: Zone) ?i64 {
             'H' => f.hour = v,
             'M' => f.minute = v,
             'S' => f.second = v,
-            's' => return v,
+            's' => return inRange(v),
             else => return null,
         }
     }

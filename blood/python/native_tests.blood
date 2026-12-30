@@ -1,0 +1,162 @@
+// The native modules: programs over the library's native functions answer as the Zig engine does, with
+// valid input, malformed input and arguments of the wrong type, on a wide heap and on one that collects.
+namespace python.native_tests
+
+priv const FUEL: u64 = 5_000_000
+
+priv fn boot(memory: u32, source: [u8]) -> python.Machine {
+    let m = python.world_tests.started(python.Options { memory, fuel: FUEL })
+    assert m.start(source, b"main.py")
+    m
+}
+
+/// The hash the recording takes: the heap with the slots above each stack pointer zeroed.
+priv fn heap_hash(mut m: python.Machine) -> u64 {
+    let at = python.HEAP_FIRST
+    while at < m.vm.heap.top {
+        let size = m.vm.heap.size(at)
+        if m.vm.heap.kind(at) == .Frame {
+            let sp = m.vm.heap.get(at, python.F_SP).as_small().to_u32()
+            m.vm.heap.zero(at + python.HEADER_SIZE + 8 * sp, at + size)
+        }
+        at += size
+    }
+    js.wyhash.hash(m.vm.heap.bytes[..m.vm.heap.top], 0)
+}
+
+/// Runs a program in slices of `slice` units of fuel. Returns how what it leaves differs from the
+/// recording, or nothing. A frame that ended keeps the place where a slice last stopped it, so only a
+/// run in one piece compares the hash of the heap.
+priv fn difference(v: python.native_vectors_tests.Vector, run: python.native_vectors_tests.Run, slice: u64) -> str {
+    let m = boot(run.memory, v.source)
+    let r = loop { if m.run(slice) is .Done(done) { break done } }
+    let status = r.status.to_u32()
+    let name = v.name
+    if m.vm.stdout != v.stdout { return "$name writes ${first_change(m.vm.stdout, v.stdout)} for ${first_change(v.stdout, m.vm.stdout)}" }
+    if m.vm.stderr != v.stderr { return "$name raises ${first_change(m.vm.stderr, v.stderr)}" }
+    let used = FUEL - m.vm.fuel
+    let collections = m.vm.collections
+    let top = m.vm.heap.top
+    let heap = if slice < FUEL { run.heap } else { heap_hash(mut m) }
+    let left = python.native_vectors_tests.Run { memory: run.memory, status, fuel: used, top, collections, heap }
+    if left != run { return "$name leaves $left for $run" }
+    if python.gc.verify(m.vm) { "" } else { "$name breaks the heap" }
+}
+
+/// The line of `a` that first differs from `b`.
+priv fn first_change(a: [u8], b: [u8]) -> str {
+    let start: u64 = 0
+    for i in 0..a.len() {
+        if i >= b.len() || a[i] != b[i] { break }
+        if a[i] == '\n' { start = i + 1 }
+    }
+    str.from_utf8_lossy(a[start..std.num.min(a.len(), start + 200)])
+}
+
+priv fn differences(at: u64, slice: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    for v in python.native_vectors_tests.VECTORS {
+        let d = difference(v, v.runs[at], slice)
+        if !d.is_empty() { out.push(d) }
+    }
+    out
+}
+
+/// Fails with the first of `found`.
+priv fn expect_none(found: [str]) needs { std.test.Asserts } { if !found.is_empty() { std.test.fail_msg(found[0]) } }
+
+test "each program answers as Zig does" {
+    expect_none(differences(0, FUEL))
+}
+
+test "each program in slices on a small heap answers as Zig does" {
+    expect_none(differences(1, 997))
+}
+
+// Values that no library module passes, which a program can through a module's `_native`. The Zig
+// engine gives the same answers.
+const STRAY: str = """
+import gc
+N = gc._native
+class I(int): pass
+D = (44, 34, -1, 1, 0, 0, 0)
+E = ValueError
+code = N.struct_compile(E, "2c")[0]
+def reader(**k):
+    st = [iter([]), 0, D, [], "", 0, False, [9], E, None]
+    for i, v in k.items(): st[int(i[1:])] = v
+    return st
+for name, *a in (
+    ("struct_pack", E, code, 2, (b"a", I(5)), None, 0), ("struct_pack", E, code, 1, (b"a", b"b"), None, 0),
+    ("struct_pack", E, code, 2, (b"a",), None, 0), ("struct_pack", E, code, 2, (b"a", bytearray(b"b")), None, 0),
+    ("struct_pack", int, code, 2, (b"a", b"bc"), None, 0), ("struct_pack", E, code, 1 << 40, (), None, 0),
+    ("struct_kinds", bytearray()), ("struct_kinds", b"\\0x" + bytes(24)), ("struct_unpack", b"\\0q", 8, b"abc", 0),
+    ("bin_crc_hqx", I(5), 0), ("bin_b2a_qp", b"a b", 1, 2, 3), ("charmap_decode", b"a", 0, 0), ("charmap_decode", b"a", {97: -1}, 0),
+    ("charmap_encode", "a", 5, 0), ("csv_join", ["a"], (D, 5, E), 0), ("csv_join", [D, 5, E], ["a"], None),
+    ("csv_join", [D, "", E], ["a"], [True, False]), ("csv_join", [D[:6], "", E], ["a"], None),
+    ("csv_join", [(44, -1, -1, 1, 0, 0, 0), "", E], ["a"], None), ("csv_join", [(44, -1, -1, 1, 0, 0, 3), "", E], ["a"], [True]),
+    ("csv_parse_line", [], 2), ("csv_parse_line", reader(), 2), ("csv_parse_line", reader(_1=1 << 41), "a"),
+    ("csv_parse_line", reader(_5=9), "a"), ("csv_parse_line", reader(_7=[None]), "a"), ("csv_parse_line", reader(_2=D[1:]), "a"),
+    ("zlib_adler32", I(5), 1), ("sre_pack", [1], 1 << 40), ("hash_update", bytearray(3), b""), ("lzma_decode", b"", 9, None),
+    ("mt_random", bytearray(9)), ("array_get", b"abc", "i", 0), ("weak_new",), ("range_raw", 1), ("range_raw", 0, 5, 0, 5),
+    ("range_raw", 0, 1 << 70, 1 << 69, 3), ("range_raw", 0, 1 << 70, 1 << 69, 2), ("range_raw", 1 << 70, 0, -(1 << 69), 2),
+    ("range_raw", 5, 0, 1, 0), ("range_raw", I(0), 5, 1, 5), ("ast_compile", [99999], "a", "exec"), ("bz2_decode", b"", 0, 0, 0),
+):
+    try: print(name, getattr(N, name)(*a))
+    except Exception as e: print(name, type(e).__name__, e)
+print(type(N.weak_new(8)).__name__, N.weak_get(N.weak_new(8)))
+"""
+
+const REFUSALS: str = """
+struct_pack ValueError char format requires a bytes object of length 1
+struct_pack ValueError bad struct codes
+struct_pack ValueError bad struct codes
+struct_pack ValueError char format requires a bytes object of length 1
+struct_pack TypeError an exception class is required
+struct_pack MemoryError 
+struct_kinds ValueError bad struct codes
+struct_kinds ValueError bad struct codes
+struct_unpack ValueError bad struct codes
+bin_crc_hqx TypeError a bytes-like object is required, not 'I'
+bin_b2a_qp b'a=20b'
+charmap_decode TypeError the character mapping has the wrong type
+charmap_decode TypeError character mapping must be in range(0x110000)
+charmap_encode TypeError the character mapping has the wrong type
+csv_join TypeError csv_join() argument 3 must not be int
+csv_join TypeError bad csv writer
+csv_join TypeError bad csv writer
+csv_join TypeError bad csv dialect
+csv_join TypeError bad csv dialect
+csv_join TypeError quotechar must be set if quoting enabled
+csv_parse_line TypeError bad csv reader
+csv_parse_line TypeError bad csv line
+csv_parse_line TypeError bad csv reader
+csv_parse_line TypeError bad csv reader
+csv_parse_line TypeError bad csv reader
+csv_parse_line TypeError bad csv dialect
+zlib_adler32 TypeError a bytes-like object is required, not 'I'
+sre_pack RuntimeError invalid SRE code
+hash_update ValueError invalid hash state
+lzma_decode ValueError bad format
+mt_random ValueError generator state has the wrong size
+array_get TypeError array buffer must be a bytearray
+weak_new TypeError weak_new() takes 1 arguments (0 given)
+range_raw TypeError range_raw() takes 4 arguments (1 given)
+range_raw ValueError range() arg 3 must not be zero
+range_raw ValueError range_raw() length does not fit its bounds
+range_raw range(0, 1180591620717411303424, 590295810358705651712)
+range_raw range(1180591620717411303424, 0, -590295810358705651712)
+range_raw range(5, 0)
+range_raw TypeError range_raw() needs exact ints
+ast_compile SystemError malformed AST program
+bz2_decode ValueError bad decoder state
+object 8
+
+"""
+
+test "a stray value raises" {
+    let m = boot(8_000_000, std.bytes.of_str(STRAY))
+    while !(m.run(FUEL) is .Done(_)) {}
+    let got = str.from_utf8_lossy(m.vm.stdout)
+    if got != REFUSALS { std.test.fail_msg("got $got ${str.from_utf8_lossy(m.vm.stderr)}") }
+}

@@ -1,7 +1,8 @@
-/// The Python the runtime runs `py` scripts with. This build has none: every script is refused.
+/// The Python machine: compiler, heap, collector and interpreter. Pure: the program that runs it
+/// answers `Vm.asked` for the host.
 Package {
     name: "python"
     caps: []
-    deps: [Dep { name: "files" }, Dep { name: "js" }]
+    deps: [Dep { name: "files" }, Dep { name: "js" }, Dep { name: "libm" }, Dep { name: "pylib" }]
     test_deps: [Dep { name: "verify", source: .Blood }]
 }

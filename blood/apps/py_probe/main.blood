@@ -1,0 +1,236 @@
+// The twin of `blood/tools/pyprobe/pyprobe.zig`: both programs write the same bytes for the same
+// input, so a byte comparison of their output proves a part of the port.
+//
+// py-probe compile PACK [START]   compiles each source of PACK and writes its code or its error
+// py-probe run PACK START MEMORY FUEL SLICE [trace | dump]
+//     runs each module of PACK in slices and writes its status, its output, its fuel, the heap's top,
+//     the count of collections and a hash of the heap. `trace` writes the state after each slice, and
+//     `dump` writes the heap's bytes after the output.
+// py-probe image                  boots a machine and writes its startup image
+namespace py_probe
+
+@derive(Copy)
+enum Fault { Usage, File, Boot }
+
+fn texts(mut out: Vec<u8>, a: python.Arena, name: [u8], l: python.List<python.Text>) {
+    out.push_bytes(name)
+    for i in 0..l.n {
+        out.push_bytes(b" [")
+        out.push_bytes(a.view(a.names[l.at + i]))
+        out.push(']')
+    }
+    out.push('\n')
+}
+
+const HEX: [u8; 16] = b"0123456789abcdef"
+
+fn hex(mut out: Vec<u8>, bytes: [u8]) {
+    for b in bytes {
+        out.push(HEX[b >> 4])
+        out.push(HEX[b & 15])
+    }
+}
+
+fn dump_unit(mut out: Vec<u8>, a: python.Arena, unit: u32) {
+    let u = a.units[unit]
+    out.push_bytes(python.cat([
+        b"unit ", a.view(u.name), b" ", a.view(u.qualname), b" ", python.dec(u.flags.to_u64()), b" ",
+        python.dec(u.argcount.to_u64()), b" ", python.dec(u.posonly.to_u64()), b" ", python.dec(u.kwonly.to_u64()), b" ",
+        python.dec(u.first_line.to_u64()), b" ", python.dec(u.stacksize.to_u64()), b" ", python.dec(u.blocksize.to_u64()),
+        b"\ncode ",
+    ]))
+    hex(mut out, a.view(u.bytecode))
+    out.push('\n')
+    texts(mut out, a, b"names", u.names)
+    texts(mut out, a, b"varnames", u.varnames)
+    texts(mut out, a, b"cellvars", u.cellvars)
+    texts(mut out, a, b"freevars", u.freevars)
+    out.push_bytes(b"params")
+    for p in u.cell_params {
+        out.push(' ')
+        out.push_bytes(python.dec_i(p.to_i64()))
+    }
+    out.push_bytes(b"\nlines")
+    for i in 0..u.lines.n {
+        let l = a.lines[u.lines.at + i]
+        out.push_bytes(python.cat([b" ", python.dec(l.pc.to_u64()), b":", python.dec(l.line.to_u64())]))
+    }
+    out.push('\n')
+    for i in 0..u.consts.n { dump_const(mut out, a, a.consts[u.consts.at + i]) }
+    out.push_bytes(b"end\n")
+}
+
+fn dump_bits(mut out: Vec<u8>, name: [u8], bits: u64) {
+    out.push_bytes(name)
+    out.push_bytes(python.digits(bits, 16, 1))
+    out.push('\n')
+}
+
+fn dump_text(mut out: Vec<u8>, name: [u8], bytes: [u8]) {
+    out.push_bytes(name)
+    hex(mut out, bytes)
+    out.push('\n')
+}
+
+fn dump_const(mut out: Vec<u8>, a: python.Arena, c: python.compiler.Const) {
+    match c {
+        .None => out.push_bytes(b"none\n"),
+        .True => out.push_bytes(b"true\n"),
+        .False => out.push_bytes(b"false\n"),
+        .Ellipsis => out.push_bytes(b"ellipsis\n"),
+        .Int(t) => {
+            out.push_bytes(b"int ")
+            out.push_bytes(a.view(t))
+            out.push('\n')
+        },
+        .Float(x) => dump_bits(mut out, b"float ", x.to_bits()),
+        .Imag(x) => dump_bits(mut out, b"imag ", x.to_bits()),
+        .Str(t) => dump_text(mut out, b"str ", a.view(t)),
+        .Name(t) => dump_text(mut out, b"name ", a.view(t)),
+        .Bytes(t) => dump_text(mut out, b"bytes ", a.view(t)),
+        .Code(u) => dump_unit(mut out, a, u),
+        .Tuple(items) => {
+            out.push_bytes(python.cat([b"tuple ", python.dec(items.n.to_u64()), b"\n"]))
+            for i in 0..items.n { dump_const(mut out, a, a.consts[items.at + i]) }
+        },
+    }
+}
+
+fn compile(pack: [u8], start: u64) needs { std.sys.Stdio } fails { Fault } {
+    let out: Vec<u8> = []
+    let at: u64 = 0
+    let index: u64 = 0
+    while at < pack.len() {
+        let mode = pack[at]
+        let len = std.bytes.load_u32_le(pack, at + 1).to_u64()
+        let source = pack[at + 5..at + 5 + len]
+        at += 5 + len
+        index += 1
+        if index <= start { continue }
+        out.push_bytes(python.cat([b"# ", python.dec(index - 1), b"\n"]))
+        // The marker is out before the compiler runs, so a record that traps is named.
+        std.sys.Stdio.write_out(out) catch { _ => { fail .File } }
+        out.clear()
+        let a = python.Arena.new()
+        let text = a.text(source)
+        let failure = python.compiler.Failure {}
+        let outcome = match mode {
+            'e' => try python.compiler.compile_eval(mut a, text, mut failure),
+            's' => try python.compiler.compile_interactive(mut a, text, mut failure),
+            _ => try python.compiler.compile_module(mut a, text, mut failure),
+        }
+        match outcome {
+            .Ok(unit) => dump_unit(mut out, a, unit),
+            .Err(_) => out.push_bytes(python.cat([
+                b"error ", python.dec(failure.line.to_u64()), b" ", python.dec(failure.col.to_u64()), b" ",
+                if failure.indentation { b"true"[..] } else { b"false"[..] }, b" ", failure.message, b"\n",
+            ])),
+        }
+    }
+    std.sys.Stdio.write_out(out) catch { _ => { fail .File } }
+}
+
+/// A hash of the heap. It first zeroes the slots above each frame's stack pointer, which a frame
+/// leaves as the arena held them and nothing reads.
+fn hash_of(mut m: python.Machine) -> Vec<u8> {
+    let at = python.HEAP_FIRST
+    while at < m.vm.heap.top {
+        let size = m.vm.heap.size(at)
+        if m.vm.heap.kind(at) == .Frame {
+            let sp = m.vm.heap.get(at, python.F_SP).as_small().to_u32()
+            m.vm.heap.zero(at + python.HEADER_SIZE + 8 * sp, at + size)
+        }
+        at += size
+    }
+    python.digits(js.wyhash.hash(m.vm.heap.bytes[..m.vm.heap.top], 0), 16, 1)
+}
+
+fn write(mut out: Vec<u8>) needs { std.sys.Stdio } fails { Fault } {
+    std.sys.Stdio.write_out(out) catch { _ => { fail .File } }
+    out.clear()
+}
+
+@derive(Copy)
+struct Plan { start: u64, memory: u32, fuel: u64, slice: u64, trace: bool, dump: bool }
+
+fn limit_name(l: Option<python.Limit>) -> str {
+    match l {
+        .None => "none",
+        .Some(.Fuel) => "fuel",
+        .Some(.Memory) => "memory",
+    }
+}
+
+fn runs(pack: [u8], plan: Plan) needs { std.sys.Stdio } fails { Fault } {
+    let out: Vec<u8> = []
+    let at: u64 = 0
+    let index: u64 = 0
+    while at < pack.len() {
+        let len = std.bytes.load_u32_le(pack, at + 1).to_u64()
+        let source = pack[at + 5..at + 5 + len]
+        at += 5 + len
+        index += 1
+        if index <= plan.start { continue }
+        out.push_bytes(python.cat([b"# ", python.dec(index - 1), b"\n"]))
+        write(mut out)?
+        let m = python.Machine.new(python.Options { memory: plan.memory, fuel: plan.fuel }) catch { _ => { fail .Boot } }
+        if !m.start(source, b"main.py") {
+            out.push_bytes(b"no room\n")
+            continue
+        }
+        let status: Option<python.Result> = .None
+        while status.is_none() {
+            let stop = m.run(plan.slice)
+            if plan.trace {
+                let hash = hash_of(mut m)
+                out.push_bytes(python.cat([
+                    python.dec(m.vm.fuel), b" ", python.dec(m.vm.heap.top.to_u64()), b" ", hash, b"\n",
+                ]))
+            }
+            if stop is .Done(r) { status = .Some(r) }
+        }
+        let .Some(r) = status else { continue }
+        let hash = hash_of(mut m)
+        out.push_bytes(python.cat([
+            b"status ", python.dec(r.status.to_u64()), b" ", limit_name(r.limited), b" fuel ", python.dec(m.vm.fuel),
+            b" top ", python.dec(m.vm.heap.top.to_u64()), b" ids ", python.dec(m.vm.heap.ids.to_u64()), b" collections ",
+            python.dec(m.vm.collections.to_u64()), b" heap ", hash, b"\nstdout ", python.dec(m.vm.stdout.len()), b"\n",
+            m.vm.stdout, b"\nstderr ", python.dec(m.vm.stderr.len()), b"\n", m.vm.stderr, b"\n",
+        ]))
+        if plan.dump { out.push_bytes(m.vm.heap.bytes[..m.vm.heap.top]) }
+    }
+    write(mut out)?
+}
+
+fn number(text: str) -> u64 fails { Fault } { std.num.parse_u64(text) catch { _ => { fail .Usage } } }
+
+fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Fault } {
+    let args = std.os.args()
+    if args.len() >= 2 && args[0] == "compile" {
+        let pack = std.sys.Fs.read(args[1]) catch { _ => { fail .File } }
+        let start = if args.len() > 2 { std.num.parse_u64(args[2]) catch { _ => 0 } } else { 0 }
+        return compile(pack, start)?
+    }
+    if args.len() >= 6 && args[0] == "run" {
+        let pack = std.sys.Fs.read(args[1]) catch { _ => { fail .File } }
+        let plan = Plan {
+            start: number(args[2])?, memory: number(args[3])?.to_u32(), fuel: number(args[4])?, slice: number(args[5])?,
+            trace: args.len() > 6 && args[6] == "trace", dump: args.len() > 6 && args[6] == "dump",
+        }
+        return runs(pack, plan)?
+    }
+    if args.len() == 1 && args[0] == "image" {
+        let m = python.Machine.boot(python.Options {}) catch { _ => { fail .Boot } }
+        let out = m.write_image()
+        return write(mut out)?
+    }
+    fail .Usage
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    match try run() {
+        .Ok(_) => 0,
+        .Err(.Usage) => 2,
+        .Err(_) => 1,
+    }
+}

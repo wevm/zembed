@@ -144,11 +144,8 @@ pub const entries = [_]Entry{
     m(.dict_items, "__iter__", iterDunder),
     .{ .owner = .native, .name = "sort", .func = sortNative, .kind = .function },
     .{ .owner = .native, .name = "count_elements", .func = countElements, .kind = .function },
-    .{ .owner = .native, .name = "dict_view", .func = dictViewNative, .kind = .function },
     .{ .owner = .native, .name = "list_set_items", .func = listSetItems, .kind = .function },
     .{ .owner = .native, .name = "set_add_hashed", .func = setAddHashedNative, .kind = .function },
-    .{ .owner = .native, .name = "set_merge", .func = setMergeNative, .kind = .function },
-    .{ .owner = .native, .name = "set_op", .func = setOpNative, .kind = .function },
     .{ .owner = .native, .name = "dict_set_hashed", .func = dictSetHashedNative, .kind = .function },
     .{ .owner = .native, .name = "iter_state", .func = iterState, .kind = .function },
     .{ .owner = .native, .name = "iter_set_index", .func = iterSetIndex, .kind = .function },
@@ -389,7 +386,9 @@ fn enumerateNew(vm: *Vm, a: Args) Err!Value {
 /// `enumerate_make(cls, it, start)`: the enumerate `_enumerate_new` builds.
 fn enumerateMake(vm: *Vm, a: Args) Err!Value {
     try natives.arity(vm, a, "enumerate_make", 3, 3);
-    assert(object.isClass(vm, a.at(0)));
+    if (!object.isSubclass(vm, a.at(0).asRef(), vm.class(.enumerate))) {
+        return vm.typeError("enumerate_make() needs an enumerate class", .{});
+    }
     return newEnumerate(vm, a.at(0).asRef(), a.at(1), a.at(2));
 }
 
@@ -888,6 +887,9 @@ fn sortNative(vm: *Vm, a: Args) Err!Value {
     // `sort(list, keys, reverse)`: true when the native sort handled it.
     const l = a.at(0).asRef();
     const keys = if (a.at(1) == .none) null else coll.listItems(vm, a.at(1).asRef());
+    if (keys != null and keys.?.len != coll.listLen(vm, l)) {
+        return vm.raiseMsg(.ValueError, "sort() needs a key for each item");
+    }
     return .boolean(try sortValues(vm, coll.listItems(vm, l), keys, a.at(2) == .true));
 }
 
@@ -895,6 +897,8 @@ fn listSetItems(vm: *Vm, a: Args) Err!Value {
     // `list_set_items(list, items)`: replace the contents with the items of a list.
     const l = a.at(0).asRef();
     const src = a.at(1);
+    // A copy onto itself would alias.
+    if (src == a.at(0)) return .none;
     const n: u32 = @intCast((try coll.fastItems(vm, src)).?.len);
     // An empty list may have no items buffer, and a reserve of zero does not make one.
     if (n > 0) {
@@ -1107,10 +1111,6 @@ fn dictItems(vm: *Vm, a: Args) Err!Value {
     return newView(vm, try dictSelf(vm, a, "items"), 2);
 }
 
-fn dictViewNative(vm: *Vm, a: Args) Err!Value {
-    return newView(vm, a.at(0).asRef(), a.at(1).asSmall());
-}
-
 fn dictUpdate(vm: *Vm, a: Args) Err!Value {
     const d = try dictSelf(vm, a, "update");
     if (a.count() > 2) return vm.typeError("update expected at most 1 argument, got {d}", .{a.count() - 1});
@@ -1307,29 +1307,6 @@ fn setIop(comptime op: @import("code.zig").BinOp) natives.Fn {
 fn setAddHashedNative(vm: *Vm, a: Args) Err!Value {
     try coll.setAddHashed(vm, a.at(0).asRef(), a.at(1), num.toI64(vm, a.at(2)).?);
     return .none;
-}
-
-fn setMergeNative(vm: *Vm, a: Args) Err!Value {
-    if (!coll.setsNative(vm, a.at(0).asRef(), a.at(1).asRef())) return vm.preludeTail("_set_update", &.{ a.at(0), a.at(1) });
-    try coll.setMerge(vm, a.at(0).asRef(), a.at(1).asRef());
-    return .none;
-}
-
-fn setOpNative(vm: *Vm, a: Args) Err!Value {
-    // `set_op(a, b, op, inplace)` with sets `a` and `b` and `op` a binary operator index.
-    const op: @import("code.zig").BinOp = @fromBackingInt(@as(u8, @intCast(a.at(2).asSmall())));
-    if (!coll.setsNative(vm, a.at(0).asRef(), a.at(1).asRef())) return vm.preludeTail("_set_binop", &.{ a.at(0), a.at(1), a.at(2), a.at(3) });
-    if (a.at(3) == .true) {
-        switch (op) {
-            .@"or" => try coll.setMerge(vm, a.at(0).asRef(), a.at(1).asRef()),
-            .@"and" => try seq.setIntersectInPlace(vm, a.at(0).asRef(), a.at(1).asRef()),
-            .sub => try seq.setDifferenceInPlace(vm, a.at(0).asRef(), a.at(1).asRef()),
-            .xor => try seq.setSymmetricInPlace(vm, a.at(0).asRef(), a.at(1).asRef()),
-            else => {},
-        }
-        return a.at(0);
-    }
-    return (try seq.setOp(vm, op, a.at(0), a.at(1))).?;
 }
 
 // range and slice

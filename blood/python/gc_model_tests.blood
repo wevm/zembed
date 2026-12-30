@@ -1,0 +1,283 @@
+// The generations of the collector as a model, checked in every state that three cells and two roots
+// can reach, and followed edge by edge on a real heap. A minor collection takes the old cells as
+// roots and ages the rest, and a full one frees all that the roots do not reach.
+namespace python.gc
+
+const CELLS: u8 = 3
+const STATES: u64 = 45_770
+const EDGES: u64 = 411_092
+/// No referent.
+const NIL: u8 = 3
+/// A reference to a cell that a collection freed.
+const LOST: u8 = 4
+
+@derive(Copy, Eq, Ord, Hash)
+priv enum Age { Absent, Young, Survivor, Old }
+
+@derive(Copy, Eq, Ord, Hash)
+priv struct Unit { age: Age, weak: bool, to: u8 }
+
+const ABSENT: Unit = Unit { age: .Absent, weak: false, to: NIL }
+
+/// The cells in heap order, and whether nothing happened since a full collection.
+@derive(Copy, Eq, Ord, Hash)
+priv struct Generations { cells: [Unit; 3], roots: [u8; 2], full: bool }
+
+@derive(Copy, Eq, Ord, Hash, Show)
+priv enum Move {
+    /// A cell that refers to what the root named takes the root.
+    Make(u8)
+    MakeWeak(u8)
+    /// The first root's cell points at what the second root names, the other way around, or nowhere.
+    Point(u8)
+    PointBack(u8)
+    Clear(u8)
+    /// A root moves on to its cell's referent.
+    Follow(u8)
+    Drop(u8)
+    Minor
+    Full
+}
+
+@derive(Copy, Eq)
+priv enum Slip {
+    None
+    /// A minor collection misses the references of old cells.
+    NoRemembered
+    /// A weak reference outlives its referent.
+    KeptWeak
+    /// A full collection takes the old cells as roots.
+    OldRoots
+    /// The second minor collection takes a survivor for a new cell.
+    Rejuvenated
+}
+
+@derive(Copy)
+priv struct Collector { slip: Slip, room: u8 = CELLS, weak: bool = true }
+
+priv fn Generations.count(g: Generations) -> u8 {
+    let n: u8 = 0
+    for c in g.cells { if c.age != .Absent { n += 1 } }
+    n
+}
+
+/// The cells that the roots, and the old cells when `old` is set, keep alive.
+priv fn Generations.kept(g: Generations, old: bool, remembered: bool) -> [bool; 3] {
+    let live = [false; 3]
+    for r in g.roots { if r < CELLS { live[r] = true } }
+    for i in 0..3u64 { if old && g.cells[i].age == .Old { live[i] = true } }
+    for _ in 0..3u64 {
+        for i in 0..3u64 {
+            let c = g.cells[i]
+            if !live[i] || c.weak || c.to >= CELLS { continue }
+            if remembered || c.age != .Old { live[c.to] = true }
+        }
+    }
+    live
+}
+
+priv fn Generations.collect(g: Generations, minor: bool, slip: Slip) -> Generations {
+    let live = g.kept(minor || slip == .OldRoots, slip != .NoRemembered)
+    let place = [LOST; 3]
+    let next = Generations { cells: [ABSENT; 3], roots: [NIL; 2], full: !minor }
+    let n: u8 = 0
+    for i in 0..3u64 {
+        if !live[i] { continue }
+        place[i] = n
+        n += 1
+    }
+    for i in 0..3u64 {
+        if !live[i] { continue }
+        let c = g.cells[i]
+        if c.to < CELLS {
+            let lost = if c.weak && slip != .KeptWeak { NIL } else { LOST }
+            c.to = if live[c.to] { place[c.to] } else { lost }
+        }
+        c.age = if minor && c.age == .Young {
+            .Survivor
+        } else if minor && c.age == .Survivor && slip == .Rejuvenated { .Young } else { .Old }
+        next.cells[place[i]] = c
+    }
+    for r in 0..2u64 { if g.roots[r] < CELLS { next.roots[r] = place[g.roots[r]] } }
+    next
+}
+
+priv fn Collector.moved(m: Collector, g: Generations, a: Move) -> Option<Generations> {
+    let next = g
+    next.full = false
+    match a {
+        .Make(r) | .MakeWeak(r) => {
+            let n = g.count()
+            if n == m.room { return .None }
+            next.cells[n] = Unit { age: .Young, weak: a is .MakeWeak(_), to: g.roots[r] }
+            next.roots[r] = n
+        },
+        .Point(r) | .PointBack(r) | .Clear(r) => {
+            if g.roots[r] >= CELLS { return .None }
+            next.cells[g.roots[r]].to = match a {
+                .Point(_) => g.roots[r ^ 1],
+                .PointBack(_) => g.roots[r],
+                _ => NIL,
+            }
+        },
+        .Follow(r) => {
+            if g.roots[r] >= CELLS { return .None }
+            next.roots[r] = g.cells[g.roots[r]].to
+        },
+        .Drop(r) => {
+            if g.roots[r] >= CELLS { return .None }
+            next.roots[r] = NIL
+        },
+        // Without an old cell every collection is full.
+        .Minor => return .Some(g.collect(g.cells[0].age == .Old, m.slip)),
+        .Full => return .Some(g.collect(false, m.slip)),
+    }
+    .Some(next)
+}
+
+const MOVES: [Move; 16] = [
+    .Make(0), .Make(1), .MakeWeak(0), .MakeWeak(1), .Point(0), .Point(1), .PointBack(0), .PointBack(1),
+    .Clear(0), .Clear(1), .Follow(0), .Follow(1), .Drop(0), .Drop(1), .Minor, .Full,
+]
+
+priv fn law(name: str) -> verify.FailureId { verify.FailureId.invariant("generations", verify.FailureKind.Custom(name.clone())) }
+
+impl verify.Model<Generations, Move> for Collector {
+    fn init(m: Self, mut out: Vec<Generations>) {
+        out.push(Generations { cells: [ABSENT; 3], roots: [NIL; 2], full: false })
+    }
+    fn actions(m: Self, s: Generations, mut out: Vec<Move>) {
+        for a in MOVES {
+            if !m.weak && a is .MakeWeak(_) { continue }
+            if m.moved(s, a) is .Some(_) { out.push(a) }
+        }
+    }
+    fn step(m: Self, s: Generations, a: Move) -> Option<Generations> { m.moved(s, a) }
+    fn check(m: Self, s: Generations, mut broken: Vec<verify.FailureId>) {
+        let n = s.count()
+        for c in s.cells { if c.to != NIL && c.to >= n { broken.push(law("Whole")) } }
+        for r in s.roots { if r != NIL && r >= n { broken.push(law("Whole")) } }
+        // A minor collection finds the old cells below one offset.
+        for i in 1..n.to_u64() { if s.cells[i].age > s.cells[i - 1].age { broken.push(law("Ordered")) } }
+        if s.full {
+            let live = s.kept(false, true)
+            for i in 0..n.to_u64() { if !live[i] { broken.push(law("Freed")) } }
+        }
+    }
+}
+
+impl verify.Named<Move> for Collector { fn action_name(m: Self, a: Move) -> str { "$a" } }
+
+priv fn explore(slip: Slip) -> verify.Proof<Move> {
+    verify.spec<Collector, Generations, Move>(Collector { slip }).try_explore(.{ name: "generations" }).verdict
+}
+
+test "no collection loses a cell, and a full one frees all that nothing reaches" {
+    let assert .Proved { stats: .Graph { states, edges, .. } } = explore(.None)
+    assert states == STATES
+    assert edges == EDGES
+}
+
+priv fn caught(name: str, slip: Slip, broken: str) -> verify.BreakVerdict {
+    verify.breaks(name, explore(slip), op: .Some("generations"), kind: .Some(verify.FailureKind.Custom(broken.clone())))
+}
+
+test "each planted slip of a collection breaks its law" {
+    verify.assert_all_break([
+        caught("forgotten old cells", .NoRemembered, "Whole"),
+        caught("kept weak reference", .KeptWeak, "Whole"),
+        caught("old cells as roots", .OldRoots, "Freed"),
+        caught("a survivor made young", .Rejuvenated, "Ordered"),
+    ])
+}
+
+/// A machine whose heap holds the model's cells. `blind` plants one whose write into an old cell is
+/// lost, as a missing barrier would lose it.
+priv struct Machine { vm: python.Vm, room: u8, fulls: bool, blind: bool }
+
+priv fn machine(room: u8, blind: bool) -> Machine { Machine { vm: bare(8), room, fulls: false, blind } }
+
+priv fn Machine.place(m: Machine, r: u8) -> u32 {
+    let v = m.vm.roots.scratch[r]
+    if v.is_ref() { v.as_ref() } else { 0 }
+}
+
+priv fn Machine.take(mut m: Machine, a: Move) fails { verify.Refused } {
+    m.fulls = false
+    match a {
+        .Make(r) | .MakeWeak(r) => {
+            if m.vm.heap.top - python.HEAP_FIRST == m.room.to_u32() * CELL { fail verify.Refused {} }
+            let kind = if a is .MakeWeak(_) { python.Kind.Weakcell } else { python.Kind.Cell }
+            let at = placed(try m.vm.heap.alloc_values(kind, 0, 1, m.vm.roots.scratch[r]))
+            m.vm.roots.scratch[r] = python.ref(at)
+        },
+        .Point(r) | .PointBack(r) | .Clear(r) => {
+            let at = m.place(r)
+            if at == 0 { fail verify.Refused {} }
+            if m.blind && at < m.vm.heap.old { return }
+            m.vm.heap.set(at, 0, match a {
+                .Point(_) => m.vm.roots.scratch[r ^ 1],
+                .PointBack(_) => python.ref(at),
+                _ => python.NONE,
+            })
+        },
+        .Follow(r) => {
+            if m.place(r) == 0 { fail verify.Refused {} }
+            m.vm.roots.scratch[r] = m.vm.heap.get(m.place(r), 0)
+        },
+        .Drop(r) => {
+            if m.place(r) == 0 { fail verify.Refused {} }
+            m.vm.roots.scratch[r] = python.NONE
+        },
+        .Minor => {
+            collect_for(mut m.vm, false)
+            m.fulls = !m.vm.heap.minor
+        },
+        .Full => {
+            collect(mut m.vm)
+            m.fulls = true
+        },
+    }
+}
+
+const CELL: u32 = python.HEADER_SIZE + 8
+
+priv fn Machine.number(m: Machine, v: python.Value) -> u8 {
+    if !v.is_ref() { return NIL }
+    if v.as_ref() >= m.vm.heap.top { return LOST }
+    ((v.as_ref() - python.HEAP_FIRST) / CELL).to_u8()
+}
+
+impl verify.Sut<Generations, Move> for Machine {
+    fn reset(mut sut: Self) { sut = machine(sut.room, sut.blind) }
+    fn apply(mut sut: Self, a: Move) fails { verify.Refused } { sut.take(a)? }
+    fn observe(sut: Self) -> Generations {
+        let h = sut.vm.heap
+        let out = Generations { cells: [ABSENT; 3], roots: [NIL; 2], full: sut.fulls }
+        for r in 0..2u64 { out.roots[r] = sut.number(sut.vm.roots.scratch[r]) }
+        let at = python.HEAP_FIRST
+        let i: u64 = 0
+        while at < h.top {
+            let age = if at < h.old { Age.Old } else if at < h.aged { Age.Survivor } else { Age.Young }
+            out.cells[i] = Unit { age, weak: h.kind(at) == .Weakcell, to: sut.number(h.get(at, 0)) }
+            i += 1
+            at += h.size(at)
+        }
+        out
+    }
+}
+
+priv fn follow(room: u8, weak: bool, blind: bool) -> verify.Proof<Move> {
+    let sp = verify.spec<Collector, Generations, Move>(Collector { slip: .None, room, weak })
+    let found = sp.try_explore(.{ name: "generations" })
+    let sut = machine(room, blind)
+    sp.try_conform(found.space, mut sut, .{ name: "generations" })
+}
+
+test "the collector follows each edge between three cells" { follow(3, false, false).assert_proved() }
+
+test "the collector follows each edge between two cells, weak ones among them" { follow(2, true, false).assert_proved() }
+
+test "the edges catch a write that an old cell loses" {
+    verify.breaks("lost write", follow(3, false, true), .{}).assert_caught()
+}

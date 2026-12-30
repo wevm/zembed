@@ -1,0 +1,913 @@
+// The instructions of src/python/vm.zig at 540b43a6, one arm of `Vm.exec` each.
+//
+// An instruction allocates first and mutates last, so one that fails with `NeedGc` changed nothing
+// and runs again after the collection. The hot loop in loop.blood runs the common cases itself.
+namespace python
+
+/// The local of a local variable instruction, whose operand indexes the frame's values.
+@inline
+priv fn Vm.local(vm: Vm, frame: u32, c: u32, index: u32) -> u32 {
+    assert index >= vm.locals_base(c)
+    assert index < vm.cells_base(c)
+    vm.heap.field(frame, index)
+}
+
+/// The cell of a cell variable instruction, whose operand indexes the frame's values.
+priv fn Vm.bound_cell(vm: Vm, frame: u32, c: u32, slot: u32) -> u32 {
+    assert slot >= vm.cells_base(c)
+    assert slot < vm.stack_base(c)
+    let cell = vm.heap.at(vm.frame_values(frame), slot)
+    assert cell.is_ref()
+    Vm.ref_of(cell)
+}
+
+@inline
+priv fn Vm.cell_at(vm: Vm, frame: u32, c: u32, index: u32) -> u32 {
+    let cell = vm.heap.at(vm.frame_values(frame), vm.cells_base(c) + index)
+    assert cell.is_ref()
+    Vm.ref_of(cell)
+}
+
+pub fn Vm.const_at(vm: Vm, c: u32, index: u32) -> Value {
+    assert vm.heap.kind(c) == .Code
+    vm.heap.at(vm.cell_values(Vm.ref_of(vm.heap.at(vm.cell_values(c), C_CONSTS))), index)
+}
+
+pub fn Vm.name_at(vm: Vm, c: u32, index: u32) -> Value {
+    assert vm.heap.kind(c) == .Code
+    vm.heap.at(vm.cell_values(Vm.ref_of(vm.heap.at(vm.cell_values(c), C_NAMES))), index)
+}
+
+pub fn Vm.exec(mut vm: Vm, frame: u32, c: u32, op: python.code.Op, arg: u32, pc: u32, next: u32) fails { Error } {
+    match op {
+        .Nop => vm.drop(0, next),
+        .PopTop => vm.drop(1, next),
+        .Copy => vm.push1(0, vm.peek(arg), next),
+        .Swap => {
+            let v = vm.top(arg)
+            let t = vm.heap.at(v, arg - 1)
+            vm.heap.put(v, arg - 1, vm.heap.at(v, 0))
+            vm.heap.put(v, 0, t)
+            vm.drop(0, next)
+        },
+        .LoadConst => vm.push1(0, vm.const_at(c, arg), next),
+        .LoadFast => {
+            let v = vm.heap.value(vm.local(frame, c, arg))
+            if v == EMPTY { fail vm.unbound_local(c, arg) }
+            vm.push1(0, v, next)
+        },
+        .StoreFast => {
+            vm.heap.put_value(vm.local(frame, c, arg), vm.peek(1))
+            vm.drop(1, next)
+        },
+        .DeleteFast => {
+            if vm.heap.value(vm.local(frame, c, arg)) == EMPTY { fail vm.unbound_local(c, arg) }
+            vm.heap.put_value(vm.local(frame, c, arg), EMPTY)
+            vm.drop(0, next)
+        },
+        .LoadFastAndClear => {
+            let slot = vm.local(frame, c, arg)
+            let v = vm.heap.value(slot)
+            vm.heap.put_value(slot, EMPTY)
+            vm.push1(0, v, next)
+        },
+        .SwapCell => {
+            assert arg >= vm.cells_base(c)
+            assert arg < vm.stack_base(c)
+            // The slot of a module's or class's frame starts empty, with no cell.
+            let cell = vm.heap.alloc_values(.Cell, vm.class(.Cell), 1, EMPTY)?
+            let v = vm.frame_values(frame)
+            let old = vm.heap.at(v, arg)
+            vm.heap.put(v, arg, ref(cell))
+            vm.push1(0, old, next)
+        },
+        .StoreCell => {
+            assert arg >= vm.cells_base(c)
+            assert arg < vm.stack_base(c)
+            vm.heap.put(vm.frame_values(frame), arg, vm.peek(1))
+            vm.drop(1, next)
+        },
+        .LoadClosure => vm.push1(0, ref(vm.bound_cell(frame, c, arg)), next),
+        .LoadDeref => {
+            let v = vm.heap.get(vm.bound_cell(frame, c, arg), 0)
+            if v == EMPTY { fail vm.unbound_deref(c, arg - vm.cells_base(c)) }
+            vm.push1(0, v, next)
+        },
+        .StoreDeref => {
+            vm.heap.set(vm.bound_cell(frame, c, arg), 0, vm.peek(1))
+            vm.drop(1, next)
+        },
+        .DeleteDeref => {
+            let cell = vm.bound_cell(frame, c, arg)
+            if vm.heap.get(cell, 0) == EMPTY { fail vm.unbound_deref(c, arg - vm.cells_base(c)) }
+            vm.heap.set(cell, 0, EMPTY)
+            vm.drop(0, next)
+        },
+        .LoadGlobal => vm.load_global(frame, vm.name_at(c, arg), Site { code: c, pc, next })?,
+        .StoreGlobal => {
+            let globals = vm.heap.get(frame, F_GLOBALS).as_ref()
+            let key = vm.name_at(c, arg)
+            python.coll.dict_set(mut vm, globals, key, vm.peek(1))?
+            if vm.heap.cls(globals) == vm.class(.Dict) {
+                vm.remember_global(globals, Site { code: c, pc, next }, key)?
+            }
+            vm.drop(1, next)
+        },
+        .DeleteGlobal => {
+            let key = vm.name_at(c, arg)
+            if !python.coll.dict_delete(mut vm, vm.heap.get(frame, F_GLOBALS).as_ref(), key)? {
+                fail vm.name_error(key)
+            }
+            vm.drop(0, next)
+        },
+        .LoadName => vm.load_name(frame, vm.name_at(c, arg), Site { code: c, pc, next })?,
+        .StoreName => vm.store_name(frame, vm.name_at(c, arg), Site { code: c, pc, next })?,
+        .DeleteName => {
+            let key = vm.name_at(c, arg)
+            let ns = vm.names_dict(frame)
+            if !python.coll.dict_delete(mut vm, ns, key)? { fail vm.name_error(key) }
+            vm.drop(0, next)
+        },
+        .LoadClassderef => {
+            let key = vm.name_at(c, arg & 0xFFFF)
+            let ns = vm.names_dict(frame)
+            if python.coll.dict_get(mut vm, ns, key)? is .Some(v) { return vm.push1(0, v, next) }
+            let v = vm.heap.get(vm.cell_at(frame, c, arg >> 16), 0)
+            if v == EMPTY { fail vm.unbound_deref(c, arg >> 16) }
+            vm.push1(0, v, next)
+        },
+        .LoadFromClassdict => {
+            let key = vm.name_at(c, arg & 0xFFFF)
+            let ns = vm.heap.get(vm.cell_at(frame, c, arg >> 16), 0)
+            if python.object.is_kind(vm, ns, .Dict) {
+                if python.coll.dict_get_any(mut vm, ns.as_ref(), key)? is .Some(v) { return vm.push1(0, v, next) }
+            }
+            vm.load_global(frame, key, Site { code: c, pc, next })?
+        },
+        .LoadFromClassdictOrDeref => {
+            let cell = vm.cell_at(frame, c, arg & 0xFFFF)
+            let ns = vm.heap.get(vm.cell_at(frame, c, arg >> 16), 0)
+            if python.object.is_kind(vm, ns, .Dict) {
+                let key = vm.deref_name(c, arg & 0xFFFF)
+                if python.coll.dict_get_any(mut vm, ns.as_ref(), key)? is .Some(v) { return vm.push1(0, v, next) }
+            }
+            let v = vm.heap.get(cell, 0)
+            if v == EMPTY { fail vm.unbound_deref(c, arg & 0xFFFF) }
+            vm.push1(0, v, next)
+        },
+        .StoreClassdict => {
+            let ns = vm.names_dict(frame)
+            vm.heap.set(vm.cell_at(frame, c, arg), 0, ref(ns))
+            vm.drop(0, next)
+        },
+        .LoadAttr => {
+            let key = vm.name_at(c, arg)
+            vm.remember_attr(vm.peek(1), key, c, pc)?
+            let outcome = try python.object.get_attr(mut vm, vm.peek(1), key)
+            vm.dispatch(1, outcome, next, pc)?
+        },
+        .StoreAttr => {
+            let key = vm.name_at(c, arg)
+            let obj = vm.peek(1)
+            let outcome = try python.object.set_attr(mut vm, obj, key, vm.peek(2))
+            vm.dispatch_void(2, outcome, next)?
+            // After the store the key is in the dict, so the next store at this site can
+            // write the entry in place. A store that raised or ran Python leaves no site.
+            if vm.roots.frame == frame && vm.frame_int(frame, F_PC) == next && !vm.unwinding {
+                vm.remember_store(obj, key, c, pc)?
+            }
+        },
+        .DeleteAttr => {
+            let outcome = try python.object.del_attr(mut vm, vm.peek(1), vm.name_at(c, arg))
+            vm.dispatch_void(1, outcome, next)?
+        },
+        .LoadMethod => vm.load_method(vm.name_at(c, arg), Site { code: c, pc, next })?,
+        .BinaryOp | .InplaceOp => {
+            let o: python.code.BinOp = python.code.bin_op_at(arg.to_u8().to_u32())
+            let outcome = try python.ops.binary(mut vm, o, vm.peek(2), vm.peek(1), op == .InplaceOp)
+            vm.dispatch(2, outcome, next, pc)?
+        },
+        .UnaryOp => {
+            let outcome = try python.ops.unary(mut vm, python.code.unary_op_at(arg.to_u8().to_u32()), vm.peek(1))
+            vm.dispatch(1, outcome, next, pc)?
+        },
+        .CompareOp => {
+            let outcome = try python.ops.compare(
+                mut vm, python.code.cmp_op_at(arg.to_u8().to_u32()), vm.peek(2), vm.peek(1),
+            )
+            vm.dispatch(2, outcome, next, pc)?
+        },
+        .IsOp => {
+            let same = python.ops.identical(vm, vm.peek(2), vm.peek(1))
+            vm.push1(2, boolean(same != (arg == 1)), next)
+        },
+        .ContainsOp => vm.contains_op(arg == 1, next, pc)?,
+        .BinarySubscr => {
+            let outcome = try python.ops.get_item(mut vm, vm.peek(2), vm.peek(1))
+            vm.dispatch(2, outcome, next, pc)?
+        },
+        .StoreSubscr => {
+            let outcome = try python.ops.set_item(mut vm, vm.peek(2), vm.peek(1), vm.peek(3))
+            vm.dispatch_void(3, outcome, next)?
+        },
+        .DeleteSubscr => {
+            let outcome = try python.ops.del_item(mut vm, vm.peek(2), vm.peek(1))
+            vm.dispatch_void(2, outcome, next)?
+        },
+        .BuildSlice => {
+            let items = vm.top(arg)
+            let s = python.object.new_slice(
+                mut vm, vm.heap.at(items, 0), vm.heap.at(items, 1), if arg == 3 { vm.heap.at(items, 2) } else { NONE },
+            )?
+            vm.push1(arg, s, next)
+        },
+        .BuildTuple => {
+            let t = python.object.new_tuple(mut vm, vm.top(arg))?
+            vm.push1(arg, t, next)
+        },
+        .BuildList => {
+            let l = python.coll.new_list(mut vm, vm.top(arg))?
+            vm.push1(arg, l, next)
+        },
+        .BuildSet => {
+            let outcome = try python.coll.new_set_from(mut vm, vm.top(arg))
+            vm.dispatch(arg, outcome, next, pc)?
+        },
+        .BuildMap => {
+            let outcome = try python.coll.new_dict_from(mut vm, vm.top(2 * arg))
+            vm.dispatch(2 * arg, outcome, next, pc)?
+        },
+        .BuildString => {
+            let s = python.text.join(mut vm, vm.top(arg))?
+            vm.push1(arg, s, next)
+        },
+        .ListAppend => {
+            python.coll.list_append(mut vm, vm.peek(arg + 1).as_ref(), vm.peek(1))?
+            vm.drop(1, next)
+        },
+        .SetAdd => {
+            let outcome = try python.coll.set_add_value(mut vm, vm.peek(arg + 1), vm.peek(1))
+            vm.dispatch_void(1, outcome, next)?
+        },
+        .MapAdd => {
+            let outcome = try python.coll.dict_set_value(mut vm, vm.peek(arg + 2), vm.peek(2), vm.peek(1))
+            vm.dispatch_void(2, outcome, next)?
+        },
+        .ListExtend => {
+            let outcome = try python.coll.star_extend_value(mut vm, vm.peek(arg + 1), vm.peek(1))
+            vm.dispatch_void(1, outcome, next)?
+        },
+        .SetUpdate => {
+            let outcome = try python.coll.set_update_value(mut vm, vm.peek(arg + 1), vm.peek(1))
+            vm.dispatch_void(1, outcome, next)?
+        },
+        .DictUpdate => {
+            let outcome = try python.coll.dict_update_value(mut vm, vm.peek(arg + 1), vm.peek(1))
+            vm.dispatch_void(1, outcome, next)?
+        },
+        .DictMerge => {
+            let outcome = try python.coll.dict_merge_value(mut vm, vm.peek(2), vm.peek(1))
+            vm.dispatch_void(1, outcome, next)?
+        },
+        .ListToTuple => {
+            let t = python.object.new_tuple(mut vm, python.coll.list_items(vm, vm.peek(1).as_ref()))?
+            vm.push1(1, t, next)
+        },
+        .FormatValue => {
+            let n = 1 + (arg & 1)
+            let spec = if n == 2 { vm.peek(1) } else { NONE }
+            let outcome = try python.text.format_value(mut vm, vm.peek(n), (arg >> 1 & 3).to_u8(), spec)
+            vm.dispatch(n, outcome, next, pc)?
+        },
+        .UnpackSequence => vm.unpack(arg, .None, next, pc)?,
+        .UnpackEx => vm.unpack(arg & 0xFF, .Some(arg >> 8), next, pc)?,
+        .Jump => vm.drop(0, arg),
+        .PopJumpIfFalse | .PopJumpIfTrue => {
+            let want = op == .PopJumpIfTrue
+            let truth = vm.truth_or_call(vm.peek(1), pc)?
+            vm.drop(1, if truth == want { arg } else { next })
+        },
+        .PopJumpIfNone => vm.drop(1, if vm.peek(1) == NONE { arg } else { next }),
+        .PopJumpIfNotNone => vm.drop(1, if vm.peek(1) != NONE { arg } else { next }),
+        .GetIter => {
+            let outcome = try python.ops.iter(mut vm, vm.peek(1))
+            vm.dispatch(1, outcome, next, pc)?
+        },
+        .ForIter => vm.for_iter(arg, next)?,
+        .Call => vm.call_op(arg, .None, next)?,
+        .CallKw => vm.call_op(arg, .Some(vm.peek(1).as_ref()), next)?,
+        .CallEx => vm.call_ex(arg == 1, next)?,
+        .CallMethod => vm.call_method(arg, next)?,
+        .MakeFunction => {
+            let f = python.object.make_function(mut vm, frame, arg)?
+            vm.push1(arg.popcount() + 1, f, next)
+        },
+        .LoadBuildClass => {
+            let item = vm.build_class(frame)?
+            vm.push1(0, item, next)
+        },
+        .SetupClass => vm.drop(0, next),
+        .ReturnValue => vm.return_value(vm.peek(1))?,
+        .ReturnConst => vm.return_value(vm.const_at(c, arg))?,
+        .YieldValue => python.call.yield_value(mut vm, vm.peek(1)),
+        .AsyncGenWrap => {
+            let w = vm.heap.alloc_values(.Tuple, vm.class(.AsyncGenWrapped), 1, vm.peek(1))?
+            vm.push1(1, ref(w), next)
+        },
+        .GetYieldFromIter => {
+            let outcome = try python.ops.yield_from_iter(mut vm, vm.peek(1))
+            vm.dispatch(1, outcome, next, pc)?
+        },
+        .GetAwaitable => {
+            let outcome = try python.ops.awaitable(mut vm, vm.peek(1))
+            vm.dispatch(1, outcome, next, pc)?
+        },
+        .GetAiter => {
+            let outcome = try python.ops.aiter(mut vm, vm.peek(1))
+            vm.dispatch(1, outcome, next, pc)?
+        },
+        .GetAnext => {
+            let outcome = try python.ops.anext(mut vm, vm.peek(1))
+            vm.dispatch(0, outcome, next, pc)?
+        },
+        .Send => python.call.send(mut vm, arg, next)?,
+        .Raise => vm.raise_op(arg)?,
+        .Reraise => {
+            vm.roots.exc = vm.peek(1)
+            vm.drop(1, pc)
+            vm.reraise = true
+            vm.reraise_op = true
+            fail .Raise
+        },
+        .PushExcInfo => {
+            let e = vm.peek(1)
+            let prev = vm.roots.handled
+            vm.push_block(frame, -1, vm.sp() - 1)?
+            vm.roots.handled = e
+            vm.commit(1, vm.vals([prev, e]), next)
+        },
+        .PopExcept => {
+            let bp = vm.frame_int(frame, F_BP)
+            assert bp > 0
+            vm.set_frame_int(frame, F_BP, bp - 1)
+            vm.roots.handled = vm.peek(1)
+            vm.drop(1, next)
+        },
+        .CheckExcMatch => {
+            let outcome = try python.object.exc_match_keep(mut vm, vm.peek(2), vm.peek(1))
+            vm.dispatch(1, outcome, next, pc)?
+        },
+        .CheckEgMatch => {
+            let helper = if arg == 0 { b"_eg_match"[..] } else { b"_eg_reraise"[..] }
+            let outcome = try vm.prelude_call(helper, vm.vals([vm.peek(2), vm.peek(1)]))
+            vm.dispatch(2, outcome, next, pc)?
+        },
+        .ExcArgs => {
+            let e = vm.peek(arg)
+            let t = ref(python.object.class_of(vm, e))
+            let is_exception = python.object.is_kind(vm, e, .Exception)
+            let tb = if is_exception { vm.heap.get(e.as_ref(), 1) } else { NONE }
+            vm.commit(0, vm.vals([t, e, tb]), next)
+        },
+        .BeforeWith => {
+            vm.enter_context(.Exit, .Enter, b"context manager", b" (missed __enter__ method)", next)?
+        },
+        .BeforeAsyncWith => vm.enter_context(.Aexit, .Aenter, b"asynchronous context manager", b"", next)?,
+        .WithExit => vm.with_exit(next)?,
+        .SetupFinally => {
+            vm.push_block(frame, arg.to_i64(), vm.sp())?
+            vm.drop(0, next)
+        },
+        .PopBlock => {
+            let bp = vm.frame_int(frame, F_BP)
+            assert bp > 0
+            vm.set_frame_int(frame, F_BP, bp - 1)
+            vm.drop(0, next)
+        },
+        .ImportName => {
+            let module = vm.name_at(c, arg & python.code.IMPORT_NAME_MASK)
+            let outcome = if arg & (python.code.IMPORT_LAZY | python.code.IMPORT_ELIGIBLE) != 0 {
+                try python.imports.lazy_import_name(
+                    mut vm, frame, module, vm.peek(1), vm.peek(2), arg & python.code.IMPORT_LAZY != 0,
+                )
+            } else {
+                try python.imports.import_name(mut vm, frame, module, vm.peek(1), vm.peek(2))
+            }
+            vm.dispatch(2, outcome, next, pc)?
+        },
+        .ImportFrom => {
+            let outcome = try python.imports.import_from(mut vm, vm.peek(1), vm.name_at(c, arg))
+            vm.dispatch(0, outcome, next, pc)?
+        },
+        .ImportStar => {
+            let outcome = try python.imports.import_star(mut vm, vm.names_dict(frame), vm.peek(1))
+            vm.dispatch_void(1, outcome, next)?
+        },
+        .LoadAssertionError => vm.push1(0, ref(vm.class(.AssertionError)), next),
+        .GetLen => {
+            let outcome = try python.ops.len_value(mut vm, vm.peek(1))
+            vm.dispatch(0, outcome, next, pc)?
+        },
+        .MatchMapping => vm.push1(0, boolean(python.object.is_mapping(mut vm, vm.peek(1))), next),
+        .MatchSequence => vm.push1(0, boolean(python.object.is_sequence(mut vm, vm.peek(1))), next),
+        .MatchKeys => {
+            let outcome = try vm.prelude_call(b"_match_keys", vm.vals([vm.peek(2), vm.peek(1)]))
+            vm.dispatch(0, outcome, next, pc)?
+        },
+        .MatchClass => {
+            let n = int(arg.to_i64())
+            let outcome = try vm.prelude_call(b"_match_class", vm.vals([vm.peek(3), vm.peek(2), n, vm.peek(1)]))
+            vm.dispatch(3, outcome, next, pc)?
+        },
+        .GeneratorCheck => vm.drop(0, next),
+        .PrintExpr => vm.drop(1, next),
+    }
+}
+
+priv fn Vm.truth_or_call(mut vm: Vm, v: Value, pc: u32) -> bool fails { Error } {
+    if python.ops.fast_truth(vm, v) is .Some(t) { return t }
+    let outcome = vm.prelude_call(b"_truth", vm.vals([v]))?
+    match outcome {
+        .Value(r) => return r == TRUE,
+        .Frame(f) => {
+            vm.drop(1, pc)
+            vm.enter(f, .Redo, pc)
+            fail .Entered
+        },
+        .None => unreachable(),
+    }
+}
+
+/// Whether `v` is a `lazy_import` that a read must import first (PEP 810).
+pub fn Vm.is_lazy_import(mut vm: Vm, v: Value) -> bool fails { Error } {
+    if !python.object.is_kind(vm, v, .Instance) { return false }
+    let .Some(cls) = vm.prelude_find(b"_lazy_type")? else { return false }
+    assert cls.is_ref()
+    if vm.heap.cls(v.as_ref()) != cls.as_ref() { return false }
+    vm.lazy_imports = true
+    true
+}
+
+/// Imports the lazy object a read of `key` in `ns` found and pushes the result, which
+/// replaces it in `ns`. The read's site stays uncached, so a later read checks again.
+priv fn Vm.reify_read(mut vm: Vm, ns: u32, key: Value, lazy: Value, next: u32) fails { Error } {
+    assert ns != 0
+    assert lazy.is_ref()
+    let outcome = vm.settled(try vm.prelude_call(b"_lazy_reify", vm.vals([ref(ns), key, lazy])))?
+    vm.push_or_enter(0, outcome, next)
+}
+
+/// Pops `pop` values and pushes the outcome's value, or enters its frame, which pushes its own.
+priv fn Vm.push_or_enter(mut vm: Vm, pop: u32, outcome: Outcome, next: u32) {
+    match outcome {
+        .Value(v) => vm.push1(pop, v, next),
+        .Frame(f) => {
+            vm.drop(pop, next)
+            vm.enter(f, .Call, 0)
+        },
+        .None => unreachable(),
+    }
+}
+
+priv fn Vm.load_global(mut vm: Vm, frame: u32, key: Value, site: Site) fails { Error } {
+    let next = site.next
+    let globals = vm.heap.get(frame, F_GLOBALS).as_ref()
+    if python.coll.dict_get(mut vm, globals, key)? is .Some(v) {
+        if vm.is_lazy_import(v)? { return vm.reify_read(globals, key, v, next)? }
+        if vm.heap.cls(globals) == vm.class(.Dict) { vm.remember_global(globals, site, key)? }
+        return vm.push1(0, v, next)
+    }
+    // Globals of a dict subclass answer through `__getitem__`, so `__missing__` applies.
+    if vm.heap.cls(globals) != vm.class(.Dict) {
+        let outcome = vm.settled(try vm.prelude_call(b"_load_global", vm.vals([ref(globals), key])))?
+        return vm.push_or_enter(0, outcome, next)
+    }
+    if vm.builtins_get(globals, key)? is .Some(v) {
+        vm.remember_global(globals, site, key)?
+        return vm.push1(0, v, next)
+    }
+    fail vm.name_error(key)
+}
+
+/// The frame's `__build_class__` from its builtins, as CPython's LOAD_BUILD_CLASS finds it.
+/// The prelude defines classes before it exports its own.
+priv fn Vm.build_class(mut vm: Vm, frame: u32) -> Value fails { Error } {
+    let globals = vm.heap.get(frame, F_GLOBALS).as_ref()
+    assert globals != 0
+    if vm.builtins_get(globals, vm.name(.BuildClass))? is .Some(v) { return v }
+    if globals == vm.roots.prelude { return vm.prelude_value(b"__build_class__")? }
+    fail vm.raise_msg(.NameError, b"__build_class__ not found")
+}
+
+/// The value of `key` in the builtins that `globals` name, a module or a dict, or else in the
+/// machine's.
+pub fn Vm.builtins_get(mut vm: Vm, globals: u32, key: Value) -> Option<Value> fails { Error } {
+    let own = python.coll.dict_get(mut vm, globals, vm.name(.Builtins))? ?? NONE
+    let dict = vm.roots.builtins
+    if own.is_ref() {
+        match vm.heap.kind(own.as_ref()) {
+            .Module => dict = python.object.module_dict(vm, own.as_ref()),
+            .Dict => dict = own.as_ref(),
+            _ => {},
+        }
+    }
+    python.coll.dict_get(mut vm, dict, key)?
+}
+
+@inline
+pub fn Vm.names_dict(vm: Vm, frame: u32) -> u32 {
+    let locals = vm.heap.get(frame, F_LOCALS)
+    if locals.is_ref() { locals.as_ref() } else { vm.heap.get(frame, F_GLOBALS).as_ref() }
+}
+
+priv fn Vm.load_name(mut vm: Vm, frame: u32, key: Value, site: Site) fails { Error } {
+    let next = site.next
+    let ns = vm.names_dict(frame)
+    let globals = vm.heap.get(frame, F_GLOBALS).as_ref()
+    // Module code reads its globals, so the `load_global` cache serves it too.
+    let cacheable = ns == globals && vm.heap.cls(globals) == vm.class(.Dict)
+    if python.coll.dict_get_any(mut vm, ns, key)? is .Some(v) {
+        if vm.heap.kind(ns) == .Dict && vm.is_lazy_import(v)? { return vm.reify_read(ns, key, v, next)? }
+        if cacheable { vm.remember_global(globals, site, key)? }
+        return vm.push1(0, v, next)
+    }
+    if ns != globals {
+        if python.coll.dict_get(mut vm, globals, key)? is .Some(v) {
+            if vm.is_lazy_import(v)? { return vm.reify_read(globals, key, v, next)? }
+            return vm.push1(0, v, next)
+        }
+    }
+    if vm.builtins_get(globals, key)? is .Some(v) {
+        if cacheable { vm.remember_global(globals, site, key)? }
+        return vm.push1(0, v, next)
+    }
+    fail vm.name_error(key)
+}
+
+priv fn Vm.store_name(mut vm: Vm, frame: u32, key: Value, site: Site) fails { Error } {
+    let next = site.next
+    let ns = vm.names_dict(frame)
+    if vm.heap.kind(ns) == .Dict && python.object.class_of(vm, ref(ns)) == vm.class(.Dict) {
+        python.coll.dict_set(mut vm, ns, key, vm.peek(1))?
+        if ns == vm.heap.get(frame, F_GLOBALS).as_ref() { vm.remember_global(ns, site, key)? }
+        return vm.drop(1, next)
+    }
+    // A metaclass `__prepare__` namespace runs its own `__setitem__`.
+    let outcome = try python.ops.set_item(mut vm, ref(ns), key, vm.peek(1))
+    vm.dispatch_void(1, outcome, next)?
+}
+
+priv fn Vm.load_method(mut vm: Vm, key: Value, site: Site) fails { Error } {
+    let next = site.next
+    let receiver = vm.peek(1)
+    let epoch = vm.attr_epoch
+    if python.object.lookup_method(mut vm, receiver, key)? is .Some(method) {
+        vm.remember_method(receiver, key, method, site, epoch)
+        return vm.commit(1, vm.vals([method, receiver]), next)
+    }
+    // A method through `super` passes its receiver without a bound method, and charges
+    // the unit of fuel `object.getAttr` would.
+    if python.object.is_kind(vm, receiver, .Super) {
+        if python.object.super_method(mut vm, receiver, key)? is .Some(pair) {
+            vm.charge(1)?
+            return vm.commit(1, vm.vals(pair), next)
+        }
+    }
+    let outcome = vm.settled(try python.object.get_attr(mut vm, receiver, key))?
+    match outcome {
+        .Value(v) => {
+            vm.remember_module_attr(receiver, key, site)?
+            vm.commit(1, vm.vals([v, EMPTY]), next)
+        },
+        .Frame(f) => {
+            vm.drop(1, next)
+            vm.enter(f, .Method, 0)
+        },
+        .None => unreachable(),
+    }
+}
+
+priv fn Vm.contains_op(mut vm: Vm, negate: bool, next: u32, pc: u32) fails { Error } {
+    let outcome = vm.settled(try python.ops.contains(mut vm, vm.peek(1), vm.peek(2)))?
+    match outcome {
+        .Value(v) => vm.push1(2, boolean((v == TRUE) != negate), next),
+        .Frame(f) => {
+            vm.drop(2, next)
+            vm.enter(f, if negate { .Negate } else { .Call }, 0)
+        },
+        .None => unreachable(),
+    }
+}
+
+/// `unpack_sequence` and `unpack_ex`: the items replace the sequence, the first on top. With
+/// `after`, the items between the first `before` and the last `after` become one list.
+pub fn Vm.unpack(mut vm: Vm, before: u32, after: Option<u32>, next: u32, pc: u32) fails { Error } {
+    let .Some(items) = python.coll.iter_items(mut vm, vm.peek(1))? else {
+        return vm.prelude_unpack(before, after, next, pc)?
+    }
+    let vals = vm.frame_values(vm.roots.frame)
+    let base = vm.sp() - 1
+    let .Some(tail) = after else {
+        if items.n != before { fail vm.unpack_error(items.n.to_u64(), before, false) }
+        for i in 0..items.n { vm.heap.put(vals, base + items.n - 1 - i, vm.heap.at(items, i)) }
+        vm.set_frame_int(vm.roots.frame, F_SP, base + items.n)
+        return vm.drop(0, next)
+    }
+    let count = before + tail
+    if items.n < count { fail vm.unpack_error(items.n.to_u64(), count, true) }
+    let middle = python.coll.new_list(mut vm, items.sub(before, items.n - tail))?
+    if count >= 256 { fail vm.raise_msg(.SyntaxError, b"too many expressions in star-unpacking assignment") }
+    for i in 0..tail { vm.heap.put(vals, base + i, vm.heap.at(items, items.n - 1 - i)) }
+    vm.heap.put(vals, base + tail, middle)
+    for i in 0..before { vm.heap.put(vals, base + count - i, vm.heap.at(items, i)) }
+    vm.set_frame_int(vm.roots.frame, F_SP, base + count + 1)
+    vm.drop(0, next)
+}
+
+/// The prelude turns the iterable into a list. The instruction then runs again on it.
+priv fn Vm.prelude_unpack(mut vm: Vm, before: u32, after: Option<u32>, next: u32, pc: u32) fails { Error } {
+    let tail = if after is .Some(n) { int(n.to_i64()) } else { NONE }
+    match vm.prelude_call(b"_unpack", vm.vals([vm.peek(1), int(before.to_i64()), tail]))? {
+        .Value(v) => vm.push1(1, v, pc),
+        .Frame(f) => {
+            vm.drop(1, pc)
+            vm.enter(f, .Redo, pc)
+        },
+        .None => unreachable(),
+    }
+}
+
+priv fn Vm.unpack_error(mut vm: Vm, got: u64, want: u32, star: bool) -> Error {
+    let few = if star || got <= want.to_u64() { b"not enough"[..] } else { b"too many"[..] }
+    let least = if star { b"at least "[..] } else { NOTHING[..] }
+    vm.raise_fmt(.ValueError, cat([
+        few, b" values to unpack (expected ", least, dec(want.to_u64()), b", got ", dec(got), b")",
+    ]))
+}
+
+priv fn Vm.for_iter(mut vm: Vm, target: u32, next: u32) fails { Error } {
+    let outcome = vm.settled(try python.ops.next(mut vm, vm.peek(1)))?
+    match outcome {
+        .Value(v) => {
+            if v == EMPTY { return vm.drop(1, target) }
+            vm.push1(0, v, next)
+        },
+        .Frame(f) => {
+            vm.drop(0, next)
+            vm.enter(f, .Iternext, target)
+        },
+        .None => unreachable(),
+    }
+}
+
+priv fn Vm.call_op(mut vm: Vm, argc: u32, names: Option<u32>, next: u32) fails { Error } {
+    let pop = argc + 1 + bit(names.is_some())
+    let operands = vm.top(pop)
+    let callee = vm.heap.at(operands, 0)
+    let args = operands.sub(1, 1 + argc)
+    if names.is_none() {
+        if argc == 1 && callee == ref(vm.class(.Int)) {
+            if python.call.short_int(vm, vm.heap.at(args, 0)) is .Some(v) {
+                // The unit that the native call would charge.
+                vm.charge(1)?
+                return vm.push1(pop, v, next)
+            }
+        }
+        if vm.call_native(callee, EMPTY, args, Commit { pop, next })? { return }
+        if vm.call_builtin_class(callee, args, Commit { pop, next })? { return }
+    }
+    let keywords = if names is .Some(n) { ref(n) } else { NONE }
+    let outcome = vm.settled(try python.call.prepare_stack(mut vm, callee, EMPTY, args, keywords))?
+    vm.finish_call(pop, outcome, next)
+}
+
+priv fn Vm.call_method(mut vm: Vm, argc: u32, next: u32) fails { Error } {
+    let operands = vm.top(argc + 2)
+    let method = vm.heap.at(operands, 0)
+    let receiver = vm.heap.at(operands, 1)
+    let args = operands.from(2)
+    if vm.call_native(method, receiver, args, Commit { pop: argc + 2, next })? { return }
+    let outcome = vm.settled(try python.call.prepare_stack(mut vm, method, receiver, args, NONE))?
+    vm.finish_call(argc + 2, outcome, next)
+}
+
+/// How a call instruction commits: the values it pops and the instruction that follows.
+@derive(Copy)
+pub struct Commit {
+    pop: u32
+    next: u32
+}
+
+/// The index of the native function that `v` refers to.
+@inline(always)
+priv fn Vm.native_index(vm: Vm, v: Value) -> u32 { vm.heap.at(vm.cell_values(Vm.ref_of(v)), 0).as_small().to_u32() }
+
+/// A call of a native with positional arguments, as `call.prepare_with` runs it without
+/// building its outcome. Returns false for any other callee.
+priv fn Vm.call_native(mut vm: Vm, callee: Value, receiver: Value, args: Vals, at: Commit) -> bool fails { Error } {
+    if !callee.is_ref() || vm.heap.kind(Vm.ref_of(callee)) != .Native { return false }
+    let bound = vm.heap.at(vm.cell_values(Vm.ref_of(callee)), 1)
+    // A bound native called with a receiver prepends it, which `prepare_with` handles.
+    if bound != EMPTY && receiver != EMPTY { return false }
+    let self_ = if bound != EMPTY { bound } else { receiver }
+    match try python.natives.call(mut vm, vm.native_index(callee), python.call.Args { self_, pos: args }) {
+        .Ok(v) => vm.push1(at.pop, v, at.next),
+        .Err(.TailCall) => vm.finish_call(at.pop, vm.prepare_tail()?, at.next),
+        .Err(e) => fail e,
+    }
+    true
+}
+
+/// A call of a class of `type` whose `__new__` and `__init__` are native, such as
+/// `str(i)`, `float(i)` or an exception class, with positional arguments. It runs both as
+/// `call.call_class_inner` does: `__new__`'s result whatever its class, and `__init__` only
+/// on an instance of the class, skipping `object.__init__`. Returns false for any other callee.
+priv fn Vm.call_builtin_class(mut vm: Vm, callee: Value, args: Vals, at: Commit) -> bool fails { Error } {
+    if !callee.is_ref() { return false }
+    let cls = Vm.ref_of(callee)
+    // `type(x)` and a metaclass's `__call__` take `call.call_class_inner`.
+    if vm.heap.kind(cls) != .Class || vm.heap.cls(cls) != vm.class(.Type) || cls == vm.class(.Type) { return false }
+    let .Some(site) = vm.native_class(cls)? else { return false }
+    let plain = site.init == EMPTY
+    let instance = match try python.natives.construct(
+        mut vm, site.new, cls, python.call.Args { pos: args }, plain,
+    ) {
+        .Ok(v) => v,
+        .Err(.TailCall) => {
+            vm.finish_call(at.pop, vm.prepare_tail()?, at.next)
+            return true
+        },
+        .Err(e) => fail e,
+    }
+    if !plain && python.object.is_instance(vm, instance, cls) {
+        match try python.natives.call(
+            mut vm, vm.native_index(site.init), python.call.Args { self_: instance, pos: args },
+        ) {
+            .Ok(_) => {},
+            .Err(.TailCall) => {
+                if vm.prepare_tail()? is .Frame(f) {
+                    python.call.returns_instance(mut vm, f, instance)
+                    vm.finish_call(at.pop, .Frame(f), at.next)
+                    return true
+                }
+            },
+            .Err(e) => fail e,
+        }
+    }
+    vm.push1(at.pop, instance, at.next)
+    true
+}
+
+/// The native `__new__` and `__init__` of the class `cls`, or none when either is written in Python.
+/// `class_sites` keeps them while no class dict changes.
+priv fn Vm.native_class(mut vm: Vm, cls: u32) -> Option<ClassSite> fails { Error } {
+    let slot = cache_slot(cls, 0, CLASS_SITE_LEN)
+    let epoch = vm.attr_epoch
+    let site = vm.class_sites[slot]
+    if site.epoch == epoch && site.cls == cls { return .Some(site) }
+    let .Some(found) = python.object.lookup_class(mut vm, cls, vm.name(.New))? else { return .None }
+    let .Some(new) = python.call.native_new(vm, found) else { return .None }
+    let init = EMPTY
+    if python.object.lookup_class(mut vm, cls, vm.name(.Init))? is .Some(own) {
+        if !python.call.is_native(vm, own) { return .None }
+        if !python.natives.is_object_init(vm.native_index(own)) {
+            // A metaclass with its own `__init__` finishes in the prelude.
+            if python.object.is_subclass(vm, cls, vm.class(.Type)) { return .None }
+            init = own
+        }
+    }
+    if vm.attr_epoch != epoch { return .None }
+    vm.class_sites[slot] = ClassSite { epoch, cls, new, init }
+    .Some(vm.class_sites[slot])
+}
+
+/// `call_ex`: the callee, a tuple of arguments and, when `has_kwargs`, a dict of keywords.
+priv fn Vm.call_ex(mut vm: Vm, has_kwargs: bool, next: u32) fails { Error } {
+    let pop = 2 + bit(has_kwargs)
+    let operands = vm.top(pop)
+    let args = python.object.tuple_items(vm, vm.heap.at(operands, 1).as_ref())
+    let kwargs = if has_kwargs { vm.heap.at(operands, 2) } else { NONE }
+    let outcome = vm.settled(try python.call.prepare(mut vm, vm.heap.at(operands, 0), EMPTY, args, kwargs))?
+    vm.finish_call(pop, outcome, next)
+}
+
+priv fn Vm.finish_call(mut vm: Vm, pop: u32, outcome: Outcome, next: u32) {
+    match outcome {
+        .Value(v) => vm.push1(pop, v, next),
+        .None => vm.drop(pop, next),
+        .Frame(f) => {
+            vm.drop(pop, next)
+            vm.enter(f, vm.prepared_mode(f), 0)
+        },
+    }
+}
+
+/// Pushes the `exit` method of the context manager on top and calls its `enter` method.
+/// `protocol` names what an object without `exit` does not support, and `missed` ends the message
+/// for one without `enter`.
+priv fn Vm.enter_context(
+    mut vm: Vm, exit_name: Name, enter_name: Name, protocol: [u8], missed: [u8], next: u32,
+) fails { Error } {
+    let manager = vm.peek(1)
+    let .Some(exit) = python.object.lookup_special(mut vm, manager, vm.name(exit_name))? else {
+        fail vm.unsupported(manager, protocol, b"")
+    }
+    let .Some(enter) = python.object.lookup_special(mut vm, manager, vm.name(enter_name))? else {
+        fail vm.unsupported(manager, protocol, missed)
+    }
+    match vm.settled(try python.call.prepare(mut vm, enter, EMPTY, NO_VALS, NONE))? {
+        .Value(v) => vm.commit(1, vm.vals([exit, v]), next),
+        .Frame(f) => {
+            vm.push1(1, exit, next)
+            vm.enter(f, .Call, 0)
+        },
+        .None => unreachable(),
+    }
+}
+
+priv fn Vm.unsupported(mut vm: Vm, v: Value, protocol: [u8], missed: [u8]) -> Error {
+    vm.type_error(cat([
+        b"'", vm.type_name(v), b"' object does not support the ", protocol,
+        b" protocol", missed,
+    ]))
+}
+
+priv fn Vm.with_exit(mut vm: Vm, next: u32) fails { Error } {
+    let nothing = vm.vals([NONE, NONE, NONE])
+    let outcome = vm.settled(try python.call.prepare(mut vm, vm.peek(1), EMPTY, nothing, NONE))?
+    vm.drop(1, next)
+    if outcome is .Frame(f) { vm.enter(f, .Discard, 0) }
+}
+
+priv fn Vm.push_block(mut vm: Vm, frame: u32, handler: i64, level: u32) fails { Error } {
+    let bp = vm.frame_int(frame, F_BP)
+    if bp >= vm.code_int(vm.code_of(frame), C_BLOCKSIZE) { fail vm.raise_msg(.SystemError, b"too many nested blocks") }
+    vm.heap.set(frame, F_HEAD + 2 * bp, int(handler))
+    vm.heap.set(frame, F_HEAD + 2 * bp + 1, int(level.to_i64()))
+    vm.set_frame_int(frame, F_BP, bp + 1)
+}
+
+priv fn Vm.raise_op(mut vm: Vm, n: u32) fails { Error } {
+    if n == 0 {
+        if vm.roots.handled == NONE { fail vm.raise_msg(.RuntimeError, b"No active exception to reraise") }
+        vm.roots.exc = vm.roots.handled
+        vm.reraise = true
+        vm.drop(0, vm.frame_int(vm.roots.frame, F_PC))
+        fail .Raise
+    }
+    let cause = if n == 2 { vm.peek(1) } else { EMPTY }
+    let exc = vm.peek(n)
+    let instance = python.object.make_exception(mut vm, exc)?
+    if instance == EMPTY {
+        // Instantiating a class needs its constructor to run first.
+        let args = vm.vals([exc, if cause == EMPTY { NONE } else { cause }, boolean(cause != EMPTY)])
+        let outcome = try vm.prelude_call(b"_raise_from", args)
+        return vm.dispatch(0, outcome, vm.frame_int(vm.roots.frame, F_PC), 0)?
+    }
+    if cause != EMPTY { python.object.set_cause(mut vm, instance, cause)? }
+    vm.drop(n, vm.frame_int(vm.roots.frame, F_PC))
+    fail vm.throw(instance)
+}
+
+/// The UnboundLocalError of a local variable instruction, whose operand is `index`.
+priv fn Vm.unbound_local(mut vm: Vm, c: u32, index: u32) -> Error {
+    let names = python.object.tuple_items(vm, vm.heap.get(c, C_VARNAMES).as_ref())
+    vm.unbound(.UnboundLocalError, b"local", vm.heap.at(names, index - vm.locals_base(c)), b"")
+}
+
+priv fn Vm.unbound(mut vm: Vm, cls: Cls, sort: [u8], name: Value, scope: [u8]) -> Error {
+    vm.raise_fmt(cls, cat([
+        b"cannot access ", sort, b" variable '", vm.str_bytes(name),
+        b"' where it is not associated with a value", scope,
+    ]))
+}
+
+/// The name of the cell or free variable `index` of code `c`.
+priv fn Vm.deref_name(vm: Vm, c: u32, index: u32) -> Value {
+    let cells = python.object.tuple_items(vm, vm.heap.get(c, C_CELLVARS).as_ref())
+    if index < cells.n { return vm.heap.at(cells, index) }
+    vm.heap.at(python.object.tuple_items(vm, vm.heap.get(c, C_FREEVARS).as_ref()), index - cells.n)
+}
+
+@inline
+priv fn Vm.unbound_deref(mut vm: Vm, c: u32, index: u32) -> Error {
+    let name = vm.deref_name(c, index)
+    if index < vm.layout_of(c).ncells { return vm.unbound(.UnboundLocalError, b"local", name, b"") }
+    vm.unbound(.NameError, b"free", name, b" in enclosing scope")
+}
+
+priv fn Vm.name_error(mut vm: Vm, key: Value) -> Error {
+    let msg = cat([b"name '", vm.str_bytes(key), b"' is not defined"])
+    if msg.len() > 512 { return vm.raise_msg(.NameError, b"name is not defined") }
+    match try vm.name_error_of(key, msg) {
+        .Ok(e) => vm.throw(e),
+        .Err(e) => e,
+    }
+}
+
+priv fn Vm.name_error_of(mut vm: Vm, key: Value, msg: [u8]) -> Value fails { Error } {
+    let s = python.text.new_str(mut vm, msg)?
+    let e = python.object.new_exception(mut vm, vm.class(.NameError), vm.vals([s]))?
+    python.object.set_exc_attr(mut vm, e, vm.name(.PlainName), key)?
+    e
+}

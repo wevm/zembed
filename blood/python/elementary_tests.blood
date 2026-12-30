@@ -1,0 +1,62 @@
+// The laws of the elementary functions, whose bits the recorded programs compare with Zig's.
+namespace python.elementary
+
+/// Whether `a` is within `ulps` steps of `b`.
+fn near(a: f64, b: f64, ulps: u64) -> bool {
+    if a == b { return true }
+    if (a < 0.0) != (b < 0.0) || !a.is_finite() || !b.is_finite() { return false }
+    std.num.max(a.to_bits(), b.to_bits()) - std.num.min(a.to_bits(), b.to_bits()) <= ulps
+}
+
+fn a_float(mut t: std.Tape, top: f64) -> f64 { (t.int_span(-1_000_000_000, 1_000_000_000).to_f64() / 1_000_000_000.0) * top }
+
+test "the odd functions are odd and the inverses undo them" {
+    verify.property(seed: 1, trials: 2000) { mut t =>
+        let x = a_float(mut t, 0.9)
+        if asin(-x) != -asin(x) || sinh(-x) != -sinh(x) || tanh(-x) != -tanh(x) || asinh(-x) != -asinh(x) { return false }
+        if atanh(-x) != -atanh(x) || erf(-x) != -erf(x) || cosh(-x) != cosh(x) { return false }
+        near(expm1(log1p(x)), x, 16) && near(sinh(asinh(x)), x, 16) && near(tanh(atanh(x)), x, 32)
+    }
+}
+
+test "asin and acos add up to a right angle" {
+    verify.property(seed: 2, trials: 2000) { mut t =>
+        let x = a_float(mut t, 1.0)
+        (asin(x) + acos(x) - HALF_PI).abs() < 1e-15
+    }
+}
+
+test "gamma is a factorial and grows by its argument" {
+    let f: f64 = 1.0
+    for n in 1..22 {
+        assert gamma(n.to_f64() + 1.0) == f * n.to_f64()
+        f *= n.to_f64()
+    }
+    verify.property(seed: 3, trials: 1000) { mut t =>
+        let x = a_float(mut t, 40.0)
+        x == x.trunc() || ((gamma(x + 1.0) - x * gamma(x)) / gamma(x + 1.0)).abs() < 1e-11
+    }
+}
+
+test "the next float has no float between" {
+    verify.property(seed: 4, trials: 3000) { mut t =>
+        let x = std.f64.from_bits(t.draw<u64>())
+        if x.is_nan() || x.is_infinite() { return true }
+        let up = next_after(x, INF)
+        up > x && next_after(up, -INF) == x && (x == 0.0 || (x + (up - x) / 4.0 == x))
+    }
+}
+
+// Small integers make the exact remainder a computation in i64.
+test "the remainder picks the nearest multiple and the even one of a tie" {
+    for x in -60i64..61 {
+        for y in 1i64..13 {
+            let r = remainder(x.to_f64(), y.to_f64())
+            let low = x.div_floor(y)
+            let m = x - low * y
+            let up = 2 * m > y || (2 * m == y && low % 2 != 0)
+            assert r == (if up { m - y } else { m }).to_f64()
+            assert remainder(x.to_f64(), -y.to_f64()) == r
+        }
+    }
+}

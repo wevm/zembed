@@ -1,0 +1,193 @@
+// The host's side of the machine. It calls no host function: `Vm.host_call` records a question, and
+// the instruction runs again once the host has answered it.
+namespace python
+
+/// What a question asks the host for. Paths are absolute.
+@derive(Copy, Eq, Show, std.EnumTag)
+@repr(u8)
+pub enum AskOp {
+    /// The bytes of the file `path`.
+    Read
+    /// At most `b` bytes of the file `path` from byte `a`.
+    ReadRange
+    /// Write `data` to the file `path`, at its end when `a` is 1.
+    Write
+    /// Write `data` over the file `path` from byte `a`.
+    WriteAt
+    Stat
+    /// `Stat` of a final symbolic link itself.
+    Lstat
+    /// The names in the directory `path`.
+    List
+    /// Remove `path`, a directory when `a` is 1.
+    Remove
+    Mkdir
+    /// Rename `path` to `data`.
+    Rename
+    /// Set the access time `a` and the modification time `b` of `path`, in nanoseconds.
+    Utime
+    /// Set the permission bits of `path` to `a`.
+    Chmod
+    /// Set the owner of `path` to `a` and its group to `b`.
+    Chown
+    /// Create the symbolic link `path` that points to `data`.
+    Symlink
+    /// The target of the symbolic link `path`.
+    Readlink
+    /// Create the hard link `data` of the file `path`.
+    Link
+    /// Nanoseconds on the `Clock` whose tag is `a`.
+    Clock
+    /// `a` random bytes.
+    Entropy
+    /// The result of the tool `path` for the JSON input `data`, empty when the call has none.
+    Tool
+}
+
+/// A question for the host.
+pub struct Ask {
+    op: AskOp
+    path: Vec<u8> = []
+    data: Vec<u8> = []
+    a: i64 = 0
+    b: i64 = 0
+}
+
+/// One entry's metadata. Fields a host cannot report keep their defaults: an access or
+/// change time of null reads as the modification time, and an inode of 0 as a hash of the path.
+@derive(Copy)
+pub struct Stat {
+    directory: bool = false
+    size: u64 = 0
+    mtime_ns: i64 = 0
+    mode: u32 = 0x1A4
+    /// Whether the entry is a symbolic link, which only `Lstat` reports.
+    link: bool = false
+    atime_ns: Option<i64> = .None
+    ctime_ns: Option<i64> = .None
+    nlink: u32 = 1
+    uid: u32 = 0
+    gid: u32 = 0
+    ino: u64 = 0
+}
+
+/// The host's answer: why the operation failed, or what the question asked for.
+pub struct Reply {
+    error: Option<Error> = .None
+    bytes: Vec<u8> = []
+    names: Vec<Vec<u8>> = []
+    stat: Stat = Stat {}
+    /// A clock's reading.
+    value: i64 = 0
+    /// A tool answered with a failure's message.
+    failed: bool = false
+}
+
+/// What the host serves. Without `files` each path is missing, and an operation whose flag is off
+/// takes the fallback `src/python/vm.zig` names at `Files`. Without `clock` the wall clock reads 0,
+/// the other clocks advance 1 µs per read, and there is no entropy.
+@derive(Copy)
+pub struct Serves {
+    files: bool = false
+    utime: bool = false
+    read_range: bool = false
+    write_at: bool = false
+    lstat: bool = false
+    chmod: bool = false
+    chown: bool = false
+    symlink: bool = false
+    readlink: bool = false
+    link: bool = false
+    tools: bool = false
+    clock: bool = false
+}
+
+/// The conversation with the host during one instruction: the answers it has so far, how many the
+/// current attempt took, and the open question.
+pub struct Exchange {
+    serves: Serves = Serves {}
+    log: Vec<Reply> = []
+    next: u64 = 0
+    ask: Option<Ask> = .None
+    /// The log holds a tool's answer, which outlives a collection, since a tool runs once.
+    keep: bool = false
+    /// The floor of the slice that a question interrupted.
+    floor: Option<u64> = .None
+    /// The heap at the start of the instruction, which a question restores.
+    top: u32 = 0
+    ids: u32 = 0
+    interned: u64 = 0
+}
+
+/// Asks the host. The first attempt fails with `NeedHost`, and the attempt after the answer
+/// returns it. An attempt repeats the questions of the one before in the same order, so the log
+/// answers those by position.
+pub fn Vm.host_call(mut vm: Vm, move ask: Ask) -> Reply fails { Error } {
+    let at = vm.host.next
+    if at < vm.host.log.len() {
+        vm.host.next += 1
+        return vm.host.log[at].clone()
+    }
+    vm.host.ask = .Some(ask)
+    fail .NeedHost
+}
+
+/// The question that a run which returned `Stop.Asking` waits on.
+pub fn Vm.question(vm: Vm) -> Option<view Ask> from { vm } {
+    match vm.host.ask {
+        .Some(q) => .Some(q),
+        .None => .None,
+    }
+}
+
+/// Answers the open question. The next `run` repeats the instruction that asked it, in the slice
+/// the question interrupted.
+pub fn Vm.answer(mut vm: Vm, move reply: Reply) {
+    let tool = match vm.host.ask {
+        .Some(q) => q.op == .Tool,
+        .None => unreachable(),
+    }
+    if tool { vm.host.keep = true }
+    vm.host.ask = .None
+    vm.host.log.push(reply)
+}
+
+/// Forgets the answers of the instruction that ended.
+@cold
+pub fn Vm.end_exchange(mut vm: Vm) {
+    vm.host.log.clear()
+    vm.host.next = 0
+    vm.host.keep = false
+}
+
+/// Notes the heap an instruction starts with.
+@inline(always)
+pub fn Vm.begin(mut vm: Vm) {
+    vm.host.top = vm.heap.top
+    vm.host.ids = vm.heap.ids
+}
+
+/// Undoes the allocations of an instruction that asked a question. The strings it interned keep
+/// theirs, since the table of interned strings names them.
+@cold
+pub fn Vm.withdraw(mut vm: Vm) {
+    vm.host.next = 0
+    if vm.interns(vm.host.top) { return }
+    vm.heap.top = vm.host.top
+    vm.heap.ids = vm.host.ids
+}
+
+/// Whether a cell above `top` holds an interned string or belongs to the table of them.
+priv fn Vm.interns(vm: Vm, top: u32) -> bool {
+    let at = top
+    let table = vm.heap.values(vm.roots.interned)
+    for i in 0..table.n {
+        let v = vm.heap.at(table, i)
+        if v.is_ref() && v.as_ref() >= top { return true }
+    }
+    while at < vm.heap.top {
+        if vm.heap.kind(at) == .Str && vm.heap.flags(at) & INTERNED != 0 { return true }
+        at += vm.heap.size(at)
+    }
+    false
+}

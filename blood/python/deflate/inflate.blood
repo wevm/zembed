@@ -259,16 +259,36 @@ fn stored_block(mut r: Bits, max: u64, mut out: Vec<u8>) -> bool fails { Fault }
     out.len() >= max
 }
 
+/// The bytes past the output that a decoded symbol may write: the longest match, and a word that its last
+/// step overruns.
+const SLACK: u64 = MAX_MATCH + 8
+
 /// Decodes a block of literals and matches, and returns whether the limit stopped it. The limit stops it
 /// at the first literal or match that does not fit, so a stream that ends at the limit ends.
 fn coded_block(
     mut r: Bits, literals: Decoder, distances: Decoder, max: u64, mut out: Vec<u8>,
 ) -> bool fails { Fault } {
+    // `out` runs ahead of its end while the block decodes, so that a symbol writes without growing it.
+    let at = out.len()
+    let full = try decode_symbols(mut r, literals, distances, max, mut out, mut at)
+    out.truncate(at)
+    full?
+}
+
+@inline(always)
+fn decode_symbols(
+    mut r: Bits, literals: Decoder, distances: Decoder, max: u64, mut out: Vec<u8>, mut at: u64,
+) -> bool fails { Fault } {
     while true {
+        if at + SLACK > out.len() {
+            let ahead = std.num.min((r.data.len() - (r.pos >> 3)) * 4, 65_536)
+            out.resize_u8(at + SLACK + ahead, 0)
+        }
         let symbol = literals.symbol(mut r)?
         if symbol < 256 {
-            if out.len() >= max { return true }
-            out.push(symbol.to_u8())
+            if at >= max { return true }
+            out[at] = symbol.to_u8()
+            at += 1
             continue
         }
         if symbol == 256 { return false }
@@ -279,24 +299,29 @@ fn coded_block(
         if code > 29 { fail Fault.Code }
         let (near, more) = distance_code(code)
         let distance = (near + r.take(more)? + 1).to_u64()
-        let n = std.num.min(length, max - out.len())
+        let n = std.num.min(length, max - at)
         if n > 0 {
-            if distance > out.len() { fail Fault.Distance }
-            copy_back(mut out, distance, n)
+            if distance > at { fail Fault.Distance }
+            copy_back(mut out, at, distance, n)
+            at += n
         }
         if n < length { return true }
     }
     false
 }
 
-/// Repeats the `n` bytes that start `distance` back, which may overlap what they write.
+/// Repeats at `at` the `n` bytes that start `distance` back, which may overlap what they write. May write
+/// up to 7 bytes more.
 @inline(always)
-fn copy_back(mut out: Vec<u8>, distance: u64, n: u64) {
-    let at = out.len()
-    out.resize_u8(at + n, 0)
-    if distance >= n {
-        out.copy_within(at, at - distance, n)
-    } else {
-        for i in at..at + n { out[i] = out[i - distance] }
+fn copy_back(mut out: [u8], at: u64, distance: u64, n: u64) {
+    if distance >= 8 {
+        let i: u64 = 0
+        while i < n {
+            let word = std.bytes.load_u64_le(out, at + i - distance)
+            std.bytes.store_u64_le_slice(mut out, at + i, word)
+            i += 8
+        }
+        return
     }
+    for i in at..at + n { out[i] = out[i - distance] }
 }

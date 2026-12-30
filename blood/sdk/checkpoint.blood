@@ -8,7 +8,7 @@ namespace sdk
 
 /// The magic and the format version, an ASCII digit (specs/core/010-versioning).
 const CHECKPOINT_MAGIC: [u8; 4] = b"ZCP5"
-const SPEC_VERSION: u32 = 8
+const SPEC_VERSION: u32 = 9
 /// The magic, the spec version, the fingerprint and the frame count.
 const CHECKPOINT_HEADER: u64 = 20
 /// The record a staged apply leaves in its overlay: the root and revision it replaced, then the

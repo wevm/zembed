@@ -88,12 +88,12 @@ priv fn Machine.step(mut m: Machine, mut sh: shell.Shell, inst: Inst) -> End nee
             let x = m.pop_value()?
             let order = m.order(x, y)?
             let yes = match inst.op {
-                .Lt => order == .Less
-                .Le => order != .Greater
-                .Gt => order == .Greater
-                .Ge => order != .Less
-                .Eq => order == .Equal
-                _ => order != .Equal
+                .Lt => order is .Some(.Less)
+                .Le => order is .Some(.Less | .Equal)
+                .Gt => order is .Some(.Greater)
+                .Ge => order is .Some(.Greater | .Equal)
+                .Eq => order is .Some(.Equal)
+                _ => !(order is .Some(.Equal))
             }
             m.push_value(flag(yes))?
         }
@@ -230,7 +230,7 @@ priv fn Machine.arithmetic(mut m: Machine, op: Op, x: f64, y: f64) -> f64 fails 
 
 /// `x` to the power `y`. A whole exponent multiplies, as in gawk.
 fn power(x: f64, y: f64) -> f64 {
-    if y != y.trunc() || y.abs() >= 1024.0 { return shell.pow(x, y) }
+    if y != y.trunc() || y.abs() >= 1024.0 { return libm.pow(x, y) }
     let r = 1.0
     let b = x
     let k = y.abs().to_u64()
@@ -243,8 +243,8 @@ fn power(x: f64, y: f64) -> f64 {
 }
 
 @inline
-priv fn Machine.order(mut m: Machine, x: Value, y: Value) -> std.Ordering fails { shell.Error } {
-    if x.kind == .Number && y.kind == .Number { return if x.n < y.n { .Less } else if x.n == y.n { .Equal } else { .Greater } }
+priv fn Machine.order(mut m: Machine, x: Value, y: Value) -> Option<std.Ordering> fails { shell.Error } {
+    if x.kind == .Number && y.kind == .Number { return order_of(x.n, y.n) }
     let convfmt = m.special(CONVFMT)?
     m.store.compare(x, y, convfmt)
 }

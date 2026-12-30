@@ -1011,11 +1011,11 @@ pub fn build(b: *std.Build) void {
         corpora.dependOn(&shell_corpus.step);
     }
 
-    // Python's fuzz targets (tests/python/fuzz.zig), the compiler and the machine, on the same
-    // plan as the shell's: test-corpora runs both corpora, and -Dpython-fuzz=NAME builds one
-    // target for zig build fuzz-python --fuzz=N.
+    // Python's fuzz targets (tests/python/fuzz.zig), the compiler, the machine and the LZMA decoder,
+    // on the same plan as the shell's: test-corpora runs every corpus, and -Dpython-fuzz=NAME
+    // builds one target for zig build fuzz-python --fuzz=N.
     {
-        const only = b.option([]const u8, "python-fuzz", "One Python fuzz target for fuzz-python: compile or run");
+        const only = b.option([]const u8, "python-fuzz", "One Python fuzz target for fuzz-python: compile, run or lzma");
         const python_fuzz = b.addTest(.{
             .name = "python-fuzz",
             .root_module = b.createModule(.{

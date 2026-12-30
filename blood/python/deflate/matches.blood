@@ -47,8 +47,8 @@ struct Compressor {
     effort: Effort
     w: BitWriter
     tokens: Tokens
-    head: Vec<u32>
-    links: Vec<u32>
+    head: Vec<u16>
+    links: Vec<u16>
     newest: u32 = 0x7fff
     from: u64 = 0
     end: u64 = 0
@@ -140,11 +140,11 @@ fn Compressor.add(mut c: Compressor, i: u64, h: u64) {
     if i >= HISTORY {
         // The number belonged to the position that now leaves the window.
         let old = c.hash(i - HISTORY)
-        if c.head[old] == number { c.head[old] = number | NO_LINK }
+        if c.head[old].to_u32() == number { c.head[old] = (number | NO_LINK).to_u16() }
     }
-    let before = c.head[h]
-    c.links[number.to_u64()] = (number.wrapping_sub(before) & 0x7fff) | before & NO_LINK
-    c.head[h] = number
+    let before = c.head[h].to_u32()
+    c.links[number.to_u64()] = ((number.wrapping_sub(before) & 0x7fff) | before & NO_LINK).to_u16()
+    c.head[h] = number.to_u16()
 }
 
 /// The best match at `i` longer than `least`, or one of length `least` when there is none. Links `i`.
@@ -152,7 +152,7 @@ fn Compressor.add(mut c: Compressor, i: u64, h: u64) {
 fn Compressor.find(mut c: Compressor, i: u64, least: u64, chain: u64, good: u64) -> Match {
     let h = c.hash(i)
     let best = Match { distance: 0, len: least }
-    let first = c.head[h]
+    let first = c.head[h].to_u32()
     if first & NO_LINK == 0 {
         let most = std.num.min(MAX_MATCH, c.end - i)
         let nice = std.num.min(c.effort.nice, most)
@@ -171,7 +171,7 @@ fn Compressor.find(mut c: Compressor, i: u64, least: u64, chain: u64, good: u64)
                 }
             }
             if left == 0 { break }
-            let link = c.links[(c.newest.wrapping_sub(back) & 0x7fff).to_u64()]
+            let link = c.links[(c.newest.wrapping_sub(back) & 0x7fff).to_u64()].to_u32()
             back += link & 0x7fff
             if (back | link) & NO_LINK != 0 { break }
         }
@@ -183,7 +183,12 @@ fn Compressor.find(mut c: Compressor, i: u64, least: u64, chain: u64, good: u64)
 /// How many bytes, up to `most`, are the same at `a` and at `b`, or 0 when no more than `least` are.
 @inline(always)
 fn match_len(data: [u8], a: u64, b: u64, least: u64, most: u64) -> u64 {
-    if least < most && data[a + least] != data[b + least] { return 0 }
+    // A longer match also holds the last bytes of the best one, and those rule out most candidates.
+    if least < most {
+        if least < MIN_MATCH {
+            if data[a + least] != data[b + least] { return 0 }
+        } else if std.bytes.load_u32_le(data, a + least - 3) != std.bytes.load_u32_le(data, b + least - 3) { return 0 }
+    }
     let n: u64 = 0
     while n + 8 <= most {
         let differ = std.bytes.load_u64_le(data, a + n) ^ std.bytes.load_u64_le(data, b + n)

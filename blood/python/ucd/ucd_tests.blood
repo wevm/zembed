@@ -2,7 +2,7 @@ namespace python.ucd
 
 fn text_of(cps: [u32]) -> Vec<u8> {
     let out: Vec<u8> = []
-    for c in cps { python.wtf8.push(mut out, c) }
+    for c in cps { python.text.push_cp(mut out, c) }
     out
 }
 

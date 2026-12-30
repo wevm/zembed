@@ -22,10 +22,8 @@ import warnings
 # `main` imports these modules after numpy and pandas.
 contextlib = importlib = inspect = math = re = None
 
-try:
-    import _native
-except ImportError:
-    _native = None
+# The library keeps `_native` from an import, and its `gc` holds it. CPython has neither.
+_native = getattr(__import__("gc"), "_native", None)
 
 # Each test's fuel when the interpreter offers an alarm, so one test that never ends fails
 # alone, and the module goes on to the next.

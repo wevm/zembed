@@ -1,0 +1,249 @@
+// The collector against a walk of the same random graph that knows the cells' format but nothing of
+// the collector: a collection keeps what the roots reach in its order, clears a weak reference to
+// what they do not, and a full one leaves nothing else.
+namespace python.gc
+
+const HEAP: u32 = 65_536
+
+/// A defect planted in the harness, which stands for one in the collector.
+@derive(Copy, Eq)
+priv enum Bug {
+    None
+    /// Marking misses a root.
+    LostRoot
+    /// The slide leaves a reference at its old offset.
+    StaleReference
+    /// A dead cell stays.
+    KeptGarbage
+    /// A weak reference to a dead cell stays set.
+    KeptWeak
+}
+
+/// A machine without a prelude, whose roots are the scratch slots.
+priv fn bare(marks: u32) -> python.Vm { python.Vm.new(python.Options { memory: HEAP, marks }) }
+
+priv fn placed(at: std.Result<u32, python.Error>) -> u32 {
+    match at {
+        .Ok(at) => at,
+        .Err(_) => {
+            assert false
+            0
+        },
+    }
+}
+
+/// A new cell without references: text, a view of a buffer, or limbs.
+priv fn leaf(mut h: python.Heap, mut t: std.Tape) -> u32 {
+    let text = t.bytes(20)
+    match t.pick(3) {
+        0 => placed(try h.new_str(0, text, text.len().to_u32())),
+        1 => {
+            let buffer = placed(try h.new_raw(.Raw, 0, 24))
+            h.put_bytes(h.data(buffer), text)
+            let view = placed(try h.alloc(.Str, 0, python.STR_SIZE))
+            h.set_link(view, buffer)
+            h.set_str_len(view, text.len().to_u32())
+            view
+        },
+        _ => {
+            let big = placed(try h.new_big(0, 1 + t.pick(3).to_u32(), t.bool()))
+            h.put_limb(h.limbs(big), 0, t.draw<u64>())
+            big
+        },
+    }
+}
+
+/// A number or a reference to one of `cells`.
+priv fn any(mut t: std.Tape, cells: [u32]) -> python.Value {
+    if cells.len() == 0 || t.pick(4) == 0 { return python.int(t.pick(1000).to_i64()) }
+    python.ref(cells[t.pick(cells.len())])
+}
+
+/// Adds up to `count` cells to `cells`, then edges between random ones, which close cycles.
+priv fn grow(mut vm: python.Vm, mut t: std.Tape, mut cells: Vec<u32>, count: u64) {
+    for _ in 0..t.uint_span(1, count) {
+        if t.pick(3) == 0 {
+            cells.push(leaf(mut vm.heap, mut t))
+            continue
+        }
+        let (kind, n) = match t.pick(5) {
+            0 => (python.Kind.Tuple, t.pick(6).to_u32()),
+            1 => (python.Kind.Array, t.pick(12).to_u32()),
+            2 => (python.Kind.Slice, 3u32),
+            3 => (python.Kind.Weakcell, 1u32),
+            _ => (python.Kind.Cell, 1u32),
+        }
+        let at = placed(try vm.heap.alloc_values(kind, 0, n, python.NONE))
+        for i in 0..n { vm.heap.set(at, i, any(mut t, cells)) }
+        cells.push(at)
+    }
+    for _ in 0..count / 4 {
+        let at = cells[t.pick(cells.len())]
+        if !vm.heap.kind(at).traced() || vm.heap.values(at).n == 0 { continue }
+        let slot = t.pick(vm.heap.values(at).n.to_u64()).to_u32()
+        vm.heap.set(at, slot, any(mut t, cells))
+    }
+    for i in 0..4u64 {
+        if t.bool() { vm.roots.scratch[i] = any(mut t, cells) }
+    }
+    // `verify` refuses an empty heap, which no machine has, so one cell always lives.
+    vm.roots.scratch[3] = python.ref(cells[cells.len() - 1])
+}
+
+/// The reachable cells in the order a walk from the roots meets them.
+struct Walk { cells: Vec<u32>, number: std.Map<u32, u64> }
+
+priv fn Walk.meet(mut w: Walk, at: u32) {
+    if w.number.contains(at) { return }
+    w.number.insert(at, w.cells.len())
+    w.cells.push(at)
+}
+
+priv fn walk(vm: python.Vm) -> Walk {
+    let w = Walk { cells: [], number: std.Map.new() }
+    for v in vm.roots.scratch {
+        if v.is_ref() { w.meet(v.as_ref()) }
+    }
+    let next: u64 = 0
+    while next < w.cells.len() {
+        let at = w.cells[next]
+        next += 1
+        if vm.heap.link(at) != 0 { w.meet(vm.heap.link(at)) }
+        let kind = vm.heap.kind(at)
+        if !kind.traced() || kind == .Weakcell { continue }
+        let values = vm.heap.values(at)
+        for i in 0..values.n {
+            let v = vm.heap.at(values, i)
+            if v.is_ref() { w.meet(v.as_ref()) }
+        }
+    }
+    w
+}
+
+/// A value with a reference replaced by its cell's number, and a dead one by None.
+priv fn Walk.name(w: Walk, v: python.Value) -> u64 {
+    if !v.is_ref() { return v.bits }
+    match w.number.get_cloned(v.as_ref()) {
+        .Some(n) => 1000 + n,
+        .None => python.NONE.bits,
+    }
+}
+
+/// The graph without its offsets: each cell's header, text and named references.
+priv fn Walk.graph(w: Walk, vm: python.Vm) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for v in vm.roots.scratch { out.push(w.name(v)) }
+    for at in w.cells {
+        out.push(vm.heap.head(at))
+        if vm.heap.link(at) != 0 { out.push(w.name(python.ref(vm.heap.link(at)))) }
+        if vm.heap.kind(at).traced() {
+            let values = vm.heap.values(at)
+            for i in 0..values.n { out.push(w.name(vm.heap.at(values, i))) }
+        } else {
+            out.push(js.wyhash.hash(vm.heap.bytes[at + python.HEADER_SIZE..at + vm.heap.size(at)], 0))
+        }
+    }
+    out
+}
+
+/// The walk's numbers in the order of the cells in the heap.
+priv fn Walk.layout(w: Walk) -> Vec<u64> {
+    let sorted = w.cells.clone()
+    sorted.sort()
+    let out: Vec<u64> = []
+    for at in sorted {
+        if w.number.get_cloned(at) is .Some(n) { out.push(n) }
+    }
+    out
+}
+
+priv fn Walk.size(w: Walk, vm: python.Vm) -> u32 {
+    let total: u32 = 0
+    for at in w.cells { total += vm.heap.size(at) }
+    total
+}
+
+/// The offset of a live weak cell whose referent is dead, or 0.
+priv fn Walk.dying(w: Walk, vm: python.Vm) -> u32 {
+    for at in w.cells {
+        if vm.heap.kind(at) != .Weakcell { continue }
+        let v = vm.heap.get(at, 0)
+        if v.is_ref() && !w.number.contains(v.as_ref()) { return at }
+    }
+    0
+}
+
+/// Collects a random graph in full and checks everything a full collection promises.
+priv fn full(mut t: std.Tape, marks: u32, count: u64, bug: Bug) -> bool {
+    let vm = bare(marks)
+    let cells: Vec<u32> = []
+    grow(mut vm, mut t, mut cells, count)
+    let before = walk(vm)
+    let graph = before.graph(vm)
+    let layout = before.layout()
+    let size = before.size(vm)
+    let dying = before.dying(vm)
+    let first = vm.roots.scratch[0]
+    if bug == .LostRoot { vm.roots.scratch[0] = python.NONE }
+    collect(mut vm)
+    match bug {
+        .LostRoot | .StaleReference => vm.roots.scratch[0] = first,
+        .KeptGarbage => { let _ = placed(try vm.heap.new_raw(.Raw, 0, 8)) },
+        .KeptWeak => {
+            for v in vm.roots.scratch {
+                if dying != 0 && python.object.is_kind(vm, v, .Weakcell) { vm.heap.set(
+                    v.as_ref(), 0, python.TRUE,
+                ) }
+            }
+        },
+        .None => {},
+    }
+    if vm.heap.top != python.HEAP_FIRST + size || !verify(vm) { return false }
+    let after = walk(vm)
+    after.graph(vm) == graph && after.layout() == layout
+}
+
+priv fn fulls(marks: u32, count: u64, trials: u64, bug: Bug) -> verify.Proof<()> {
+    verify.check(.{ name: "graph", seed: 71, trials, shrink_replays: 200 }) { mut t => full(mut t, marks, count, bug) }
+}
+
+test "a full collection keeps the reachable graph and frees the rest" { fulls(4096, 40, 1500, .None).assert_ok() }
+
+test "a mark stack that overflows marks the same cells" { fulls(4, 300, 300, .None).assert_ok() }
+
+test "the graph check catches planted defects" {
+    verify.breaks("lost root", fulls(4096, 40, 300, .LostRoot), .{}).assert_caught()
+    verify.breaks("stale reference", fulls(4096, 40, 300, .StaleReference), .{}).assert_caught()
+    verify.breaks("kept garbage", fulls(4096, 40, 300, .KeptGarbage), .{}).assert_caught()
+    verify.breaks("kept weak reference", fulls(4096, 40, 300, .KeptWeak), .{}).assert_caught()
+}
+
+/// Grows one heap through several collections, most of them minor, and checks the graph after each.
+/// A write into an old cell needs no barrier, so the growth writes into cells of every age.
+priv fn aged(mut t: std.Tape, bug: Bug) -> bool {
+    let vm = bare(if t.bool() { 4096 } else { 8 })
+    let minors: u32 = 0
+    for _ in 0..5 {
+        let cells = walk(vm).cells
+        grow(mut vm, mut t, mut cells, 60)
+        let graph = walk(vm).graph(vm)
+        collect_for(mut vm, false)
+        if bug == .StaleReference { vm.roots.scratch[0] = vm.roots.scratch[3] }
+        if vm.heap.minor { minors += 1 }
+        if !verify(vm) || walk(vm).graph(vm) != graph { return false }
+    }
+    let live = walk(vm)
+    let size = live.size(vm)
+    collect(mut vm)
+    minors >= 3 && vm.heap.top == python.HEAP_FIRST + size
+}
+
+priv fn ages(trials: u64, bug: Bug) -> verify.Proof<()> {
+    verify.check(.{ name: "ages", seed: 72, trials, shrink_replays: 200 }) { mut t => aged(mut t, bug) }
+}
+
+test "minor collections keep the reachable graph" { ages(400, .None).assert_ok() }
+
+test "the age check catches a stale reference" { verify.breaks("stale reference", ages(
+    100, .StaleReference,
+), .{}).assert_caught() }

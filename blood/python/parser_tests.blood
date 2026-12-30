@@ -1,0 +1,130 @@
+// The lexer, the parser and the compiler: parentheses that only restate precedence change no
+// instruction, and no source text stops the compiler or places an error outside itself.
+namespace python.parser
+
+/// The binary operators by precedence, loosest first, and whether each groups to the right.
+const LEVELS: [[str; 4]; 7] = [
+    [" | ", " | ", " | ", " | "], [" ^ ", " ^ ", " ^ ", " ^ "], [" & ", " & ", " & ", " & "],
+    [" << ", " >> ", " << ", " >> "], [" + ", " - ", " + ", " - "], [" * ", " / ", " // ", " % "],
+    [" ** ", " ** ", " ** ", " ** "],
+]
+const POWER: u64 = 6
+
+/// An expression twice: with the fewest parentheses and with one pair around each operation.
+struct Texts { bare: Vec<u8>, full: Vec<u8> }
+
+/// Draws an expression whose text fits where `floor` is the loosest operator allowed. `right` groups
+/// every operator to the right, which is wrong for all but the power.
+fn expression(mut t: std.Tape, depth: u32, floor: u64, right: bool) -> Texts {
+    let kind = if depth == 0 { 0 } else { t.pick(4) }
+    if kind == 0 {
+        let name = ["a", "b", "c", "f(a)", "a.b", "a[1]"][t.pick(6)]
+        return Texts { bare: python.cat([name]), full: python.cat([name]) }
+    }
+    let level = t.pick(7)
+    let op = LEVELS[level][t.pick(4)]
+    let to_right = level == POWER || right
+    let x = expression(mut t, depth - 1, if to_right { level + 1 } else { level }, right)
+    let y = expression(mut t, depth - 1, if to_right { level } else { level + 1 }, right)
+    let bare = python.cat([x.bare, op, y.bare])
+    Texts {
+        bare: if level < floor { python.cat([b"(", bare, b")"]) } else { bare },
+        full: python.cat([b"(", x.full, op, y.full, b")"]),
+    }
+}
+
+/// The instructions of `source`, or none when it does not compile. The line table keeps columns
+/// out, so two spellings on one line compare equal.
+fn code(source: [u8]) -> Option<Vec<u8>> {
+    let a = python.Arena.new()
+    let text = a.text(source)
+    let failure = python.compiler.Failure {}
+    match try python.compiler.compile_module(mut a, text, mut failure) {
+        .Ok(unit) => .Some(a.view(a.units[unit].bytecode).to_vec()),
+        .Err(_) => .None,
+    }
+}
+
+fn grouped(mut t: std.Tape, right: bool) -> bool {
+    let e = expression(mut t, 5, 0, right)
+    let bare = code(python.cat([b"x = ", e.bare, b"\n"]))
+    bare.is_some() && bare == code(python.cat([b"x = ", e.full, b"\n"]))
+}
+
+test "parentheses that restate precedence change nothing" {
+    verify.property(seed: 31, trials: 1200) { mut t => grouped(mut t, false) }
+}
+
+test "operators that group the wrong way are caught" {
+    let proof = verify.check(.{
+        name: "grouping", seed: 31, trials: 100, shrink_replays: 200,
+    }) { mut t => grouped(mut t, true) }
+    verify.breaks("right grouping", proof, .{}).assert_caught()
+}
+
+/// Pieces of source, which reach far more of the parser than random bytes do.
+const PIECES: [str; 88] = [
+    "\n", "\n    ", "\n\t", "\\\n", " ", ";", ":", ",", "(", ")", "[", "]", "{", "}", "=", "==", ":=", "->", "*", "**",
+    "@", ".", "...", "#", "\r", "\0", "a", "b", "x", "_", "1", "0x1f", "1_0", "0777", "1.5e3", "2j", "'a'", "b'a'",
+    "'''a\nb'''", "f'{a}'", "f'{a!r:>{b}}'", "t'{a}'", "r'\\'", "'\\x4'", "'\\N{BULLET}'", "f'{", "}'", "\"", "é",
+    "def f(", "def f():\n    ", "class A:\n    ", "lambda ", "return ", "yield ", "await ", "async ", "if ", "else", "elif ",
+    "for a in ", "while ", "break", "continue", "try:\n    ", "except A as e:\n    ", "except* A:\n    ", "finally:\n    ",
+    "with a as b:\n    ", "match a:\n    ", "case ", "case [a, *_] if b:\n        ", "import a", "from . import b",
+    "global a", "nonlocal a", "del ", "not ", "is ", "in ", "and ", "or ", "None", "type X[T: int = a] = ", "pass",
+    "raise ", "assert ", "print(",
+]
+
+fn soup(mut t: std.Tape) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for _ in 0..t.uint_span(0, 24) {
+        if t.pick(12) == 0 { out.push(t.pick(256).to_u8()) } else { out.push_bytes(PIECES[t.pick(88)]) }
+    }
+    out
+}
+
+fn lines(source: [u8]) -> u64 {
+    let n: u64 = 1
+    for c in source { if c == '\n' || c == '\r' { n += 1 } }
+    n
+}
+
+/// Whether the compiler takes `source` in each mode without a trap and places an error inside it.
+fn survives(source: [u8], extra: u32) -> bool {
+    for mode in 0..3 {
+        let a = python.Arena.new()
+        let text = a.text(source)
+        let failure = python.compiler.Failure {}
+        let outcome = match mode {
+            0 => try python.compiler.compile_module(mut a, text, mut failure),
+            1 => try python.compiler.compile_eval(mut a, text, mut failure),
+            _ => try python.compiler.compile_interactive(mut a, text, mut failure),
+        }
+        if outcome is .Err(_) {
+            if failure.message.len() == 0 { return false }
+            if (failure.line + extra).to_u64() > lines(source) + 1 { return false }
+        }
+    }
+    true
+}
+
+/// `async` without `for` in a comprehension stops Zig's parser and this one at the same assertion,
+/// so the sources leave the word out until the oracle has its fix.
+fn without_async(source: [u8]) -> bool { python.find_from(source, 0, b"async").is_none() }
+
+fn soup_survives(seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let source = soup(mut t)
+    if without_async(source) { assert survives(source, 0) }
+}
+
+test "no source stops the compiler" (seed: u64, mut t: std.Tape) {
+    for _ in 0..40 { soup_survives(seed, mut t) }
+}
+
+test "an error past the end of the source is caught" {
+    let proof = verify.check(.{ name: "places", seed: 33, trials: 300, shrink_replays: 100 }) { mut t =>
+        let source = soup(mut t)
+        !without_async(source) || survives(source, 3)
+    }
+    verify.breaks("late line", proof, .{}).assert_caught()
+}

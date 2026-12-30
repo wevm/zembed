@@ -150,16 +150,23 @@ fn Store.push_value(s: Store, mut out: Vec<u8>, v: Value, fmt: Text) {
     if v.kind == .Number { push_number(mut out, v.n, s.bytes(fmt)) } else { out.push_bytes(s.bytes(v.s)) }
 }
 
-/// Orders two values: by number if both compare as numbers, and otherwise by bytes. A NaN comes after
-/// any number, as in gawk.
-fn Store.compare(s: Store, x: Value, y: Value, convfmt: Text) -> std.Ordering {
-    if x.kind != .Text && y.kind != .Text { return if x.n < y.n { .Less } else if x.n == y.n { .Equal } else { .Greater } }
-    if x.kind != .Number && y.kind != .Number { return std.bytes.cmp(s.bytes(x.s), s.bytes(y.s)) }
+/// Orders two numbers. A NaN has no order.
+@inline
+fn order_of(x: f64, y: f64) -> Option<std.Ordering> {
+    if x < y { return .Some(.Less) }
+    if x > y { return .Some(.Greater) }
+    if x == y { .Some(.Equal) } else { .None }
+}
+
+/// Orders two values: by number if both compare as numbers, and otherwise by bytes.
+fn Store.compare(s: Store, x: Value, y: Value, convfmt: Text) -> Option<std.Ordering> {
+    if x.kind != .Text && y.kind != .Text { return order_of(x.n, y.n) }
+    if x.kind != .Number && y.kind != .Number { return .Some(std.bytes.cmp(s.bytes(x.s), s.bytes(y.s))) }
     let a: Vec<u8> = []
     let b: Vec<u8> = []
     s.push_value(mut a, x, convfmt)
     s.push_value(mut b, y, convfmt)
-    std.bytes.cmp(a, b)
+    .Some(std.bytes.cmp(a, b))
 }
 
 /// Appends a number: an integer in full, and any other in the format `fmt`.

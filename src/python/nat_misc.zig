@@ -54,6 +54,34 @@ fn fieldSetter(comptime kind: heap_mod.Kind, comptime field: u32) natives.Fn {
     }.set;
 }
 
+/// A setter of a function's field that takes a value of one kind, and None for a field that
+/// may be empty. A call reads these fields by their layout, so no other value may land there.
+fn functionSetter(
+    comptime name: []const u8,
+    comptime field: u32,
+    comptime want: enum { str, tuple, dict },
+) natives.Fn {
+    return struct {
+        fn set(vm: *Vm, a: Args) Err!Value {
+            const f = a.at(0);
+            const v = a.at(1);
+            assert(isKind(vm, f, .function));
+            const fits = switch (want) {
+                .str => text.isStr(vm, v),
+                .tuple => v == .none or isKind(vm, v, .tuple),
+                .dict => v == .none or isKind(vm, v, .dict),
+            };
+            const kind = switch (want) {
+                .str => "string",
+                .tuple, .dict => @tagName(want),
+            };
+            if (!fits) return vm.typeError(name ++ " must be set to a " ++ kind ++ " object", .{});
+            vm.heap.field(f.asRef(), field).* = v;
+            return .none;
+        }
+    }.set;
+}
+
 /// A deleter that stores None in `field`, as CPython's `func_set_defaults` does for a delete.
 fn fieldClearer(comptime kind: heap_mod.Kind, comptime field: u32) natives.Fn {
     return struct {
@@ -85,10 +113,10 @@ pub const entries = [_]Entry{
     prop(.BaseException, "__context__", excContext),
     prop(.BaseException, "__suppress_context__", excSuppress),
     setter(.BaseException, "args", excSetArgs),
-    setter(.BaseException, "__traceback__", fieldSetter(.exception, EX.traceback)),
+    setter(.BaseException, "__traceback__", excSetTraceback),
     setter(.BaseException, "__cause__", excSetCause),
-    setter(.BaseException, "__context__", fieldSetter(.exception, EX.context)),
-    setter(.BaseException, "__suppress_context__", fieldSetter(.exception, EX.suppress)),
+    setter(.BaseException, "__context__", excSetContext),
+    setter(.BaseException, "__suppress_context__", excSetSuppress),
     prop(.BaseException, "__dict__", excDict),
     setter(.BaseException, "__dict__", excSetDict),
     native("exc_attrs", excAttrsNative),
@@ -115,17 +143,17 @@ pub const entries = [_]Entry{
     prop(.function, "__annotations__", functionAnnotations),
     prop(.function, "__annotate__", functionAnnotate),
     native("fn_cache_annotations", fnCacheAnnotations),
-    setter(.function, "__name__", fieldSetter(.function, Fn.name)),
-    setter(.function, "__qualname__", fieldSetter(.function, Fn.qualname)),
-    setter(.function, "__defaults__", fieldSetter(.function, Fn.defaults)),
-    setter(.function, "__kwdefaults__", fieldSetter(.function, Fn.kwdefaults)),
-    setter(.function, "__code__", fieldSetter(.function, Fn.code_)),
+    setter(.function, "__name__", functionSetter("__name__", Fn.name, .str)),
+    setter(.function, "__qualname__", functionSetter("__qualname__", Fn.qualname, .str)),
+    setter(.function, "__defaults__", functionSetter("__defaults__", Fn.defaults, .tuple)),
+    setter(.function, "__kwdefaults__", functionSetter("__kwdefaults__", Fn.kwdefaults, .dict)),
+    setter(.function, "__code__", functionSetCode),
     setter(.function, "__module__", fieldSetter(.function, Fn.module)),
     deleter(.function, "__module__", functionClearModule),
     deleter(.function, "__defaults__", fieldClearer(.function, Fn.defaults)),
     deleter(.function, "__kwdefaults__", fieldClearer(.function, Fn.kwdefaults)),
     setter(.function, "__doc__", fieldSetter(.function, Fn.doc)),
-    setter(.function, "__dict__", fieldSetter(.function, Fn.dict)),
+    setter(.function, "__dict__", functionSetDict),
     setter(.function, "__annotations__", functionSetAnnotations),
     setter(.function, "__annotate__", functionSetAnnotate),
     .{ .owner = .{ .class = .method }, .name = "__new__", .func = methodNew, .kind = .static },
@@ -286,15 +314,10 @@ pub const entries = [_]Entry{
     .{ .owner = .{ .class = .ellipsis }, .name = "__new__", .func = ellipsisNew, .kind = .static },
     m(.ellipsis, "__repr__", ellipsisRepr),
     native("exc_get", excGet),
-    native("exc_handled", excHandled),
     native("gen_state", genState),
     native("sum_items", sumItems),
     native("gen_close", genClose),
-    native("set_property", setProperty),
-    native("make_cell", makeCell),
-    native("code_of", codeOf),
     native("traceback_entries", tracebackEntries),
-    native("compile", compileNative),
     native("import_step", @import("imports.zig").importStep),
     native("forget_module", forgetModule),
     native("is_library", @import("imports.zig").isLibrary),
@@ -468,9 +491,19 @@ fn keyErrorStr(vm: *Vm, a: Args) Err!Value {
 }
 
 fn excWithTraceback(vm: *Vm, a: Args) Err!Value {
+    try natives.methodArity(vm, a, "with_traceback", 1, 1);
+    _ = try excSetTraceback(vm, a);
+    return a.at(0);
+}
+
+fn excSetTraceback(vm: *Vm, a: Args) Err!Value {
     const e = try excSelf(vm, a);
-    vm.heap.field(e, EX.traceback).* = a.at(1);
-    return .ref(e);
+    const v = a.at(1);
+    if (v != .none and object.classOf(vm, v) != vm.class(.traceback)) {
+        return vm.typeError("__traceback__ must be a traceback or None", .{});
+    }
+    vm.heap.field(e, EX.traceback).* = v;
+    return .none;
 }
 
 fn excArgs(vm: *Vm, a: Args) Err!Value {
@@ -519,6 +552,23 @@ fn excSetCause(vm: *Vm, a: Args) Err!Value {
     return .none;
 }
 
+fn excSetContext(vm: *Vm, a: Args) Err!Value {
+    const e = try excSelf(vm, a);
+    const v = a.at(1);
+    if (v != .none and !object.isException(vm, v)) {
+        return vm.typeError("exception context must be None or derive from BaseException", .{});
+    }
+    vm.heap.field(e, EX.context).* = v;
+    return .none;
+}
+
+fn excSetSuppress(vm: *Vm, a: Args) Err!Value {
+    const e = try excSelf(vm, a);
+    if (!a.at(1).isBool()) return vm.typeError("attribute value type must be bool", .{});
+    vm.heap.field(e, EX.suppress).* = a.at(1);
+    return .none;
+}
+
 fn exitCode(vm: *Vm, a: Args) Err!Value {
     const e = try excSelf(vm, a);
     if (try object.getExcAttr(vm, .ref(e), try text.intern(vm, "code"))) |v| return v;
@@ -528,11 +578,6 @@ fn exitCode(vm: *Vm, a: Args) Err!Value {
 fn excGet(vm: *Vm, a: Args) Err!Value {
     _ = a;
     return vm.roots.handled;
-}
-
-fn excHandled(vm: *Vm, a: Args) Err!Value {
-    vm.roots.handled = a.at(0);
-    return .none;
 }
 
 // Functions and methods.
@@ -599,6 +644,12 @@ fn functionNew(vm: *Vm, a: Args) Err!Value {
     const nfree = object.tupleLen(vm, vm.heap.field(c.asRef(), vm_mod.C.freevars).asRef());
     const ncells: u32 = if (isKind(vm, closure, .tuple)) @intCast(object.tupleLen(vm, closure.asRef())) else 0;
     if (closure != .none and !isKind(vm, closure, .tuple)) return vm.typeError("arg 5 (closure) must be None or tuple", .{});
+    for (0..ncells) |i| {
+        const cell = object.tupleItems(vm, closure.asRef())[i];
+        if (isKind(vm, cell, .cell)) continue;
+        const got = object.typeName(vm, cell);
+        return vm.typeError("arg 5 (closure) expected cell, found {s}", .{got});
+    }
     if (ncells != nfree) return vm.raiseFmt(.ValueError, "{s} requires closure of length {d}, not {d}", .{ text.slice(vm, vm.heap.field(c.asRef(), vm_mod.C.name).*), nfree, ncells });
     const f = try vm.heap.allocValues(.function, vm.class(.function), Fn.count, .none);
     const v = vm.heap.values(f);
@@ -626,7 +677,8 @@ fn functionBuiltins(vm: *Vm, a: Args) Err!Value {
 }
 
 fn functionGlobals(vm: *Vm, a: Args) Err!Value {
-    return fnField(vm, a, Fn.globals);
+    const d = vm.heap.field(a.at(0).asRef(), Fn.globals).asRef();
+    return @import("nat_core.zig").globalsOf(vm, d);
 }
 
 fn functionClosure(vm: *Vm, a: Args) Err!Value {
@@ -675,6 +727,35 @@ fn functionAnnotate(vm: *Vm, a: Args) Err!Value {
 }
 
 /// Setting `__annotate__` drops the annotations it built, as CPython does.
+/// The new code must have as many free variables as the closure has cells.
+fn functionSetCode(vm: *Vm, a: Args) Err!Value {
+    const f = a.at(0).asRef();
+    const c = a.at(1);
+    assert(vm.heap.kind(f) == .function);
+    if (!isKind(vm, c, .code)) return vm.typeError("__code__ must be set to a code object", .{});
+    const nfree = object.tupleLen(vm, vm.heap.field(c.asRef(), vm_mod.C.freevars).asRef());
+    const closure = vm.heap.field(f, Fn.closure).*;
+    const cells = if (closure == .none) 0 else object.tupleLen(vm, closure.asRef());
+    if (nfree != cells) {
+        const name = text.slice(vm, vm.heap.field(f, Fn.name).*);
+        const fmt = "{s}() requires a code object with {d} free vars, not {d}";
+        return vm.raiseFmt(.ValueError, fmt, .{ name, cells, nfree });
+    }
+    vm.heap.field(f, Fn.code_).* = c;
+    return .none;
+}
+
+fn functionSetDict(vm: *Vm, a: Args) Err!Value {
+    const f = a.at(0).asRef();
+    assert(vm.heap.kind(f) == .function);
+    if (!isKind(vm, a.at(1), .dict)) {
+        const got = object.typeName(vm, a.at(1));
+        return vm.typeError("__dict__ must be set to a dictionary, not a '{s}'", .{got});
+    }
+    vm.heap.field(f, Fn.dict).* = a.at(1);
+    return .none;
+}
+
 fn functionSetAnnotate(vm: *Vm, a: Args) Err!Value {
     if (!isKind(vm, a.at(0), .function)) return vm.typeError("descriptor applied to the wrong type", .{});
     const v = a.at(1);
@@ -1057,6 +1138,8 @@ fn sumInt(v: Value) ?i64 {
 }
 
 fn genClose(vm: *Vm, a: Args) Err!Value {
+    const state = vm.heap.field(a.at(0).asRef(), G.state).asSmall();
+    if (state == call_mod.running) return vm.raiseMsg(.ValueError, "generator already executing");
     vm.heap.field(a.at(0).asRef(), G.state).* = Value.small(call_mod.closed).?;
     return .none;
 }
@@ -1149,9 +1232,15 @@ fn getsetNew(vm: *Vm, a: Args) Err!Value {
     return .ref(p);
 }
 
+/// A class keeps its names in a dict of its own, which only `type.__dict__` shows.
+fn classDictRefused(vm: *Vm) Err {
+    return vm.raiseMsg(.AttributeError, "attribute '__dict__' of 'type' objects is not writable");
+}
+
 /// The getter of the `__dict__` descriptor: the instance dict, created on first read.
 fn instanceDict(vm: *Vm, a: Args) Err!Value {
     if (a.count() != 1) return vm.typeError("descriptor '__dict__' expects one object", .{});
+    if (object.isClass(vm, a.at(0))) return classDictRefused(vm);
     const d = try object.ensureDict(vm, a.at(0)) orelse {
         const shown = object.typeName(vm, a.at(0));
         return vm.raiseFmt(.AttributeError, "'{s}' object has no attribute '__dict__'", .{shown});
@@ -1163,6 +1252,7 @@ fn instanceDict(vm: *Vm, a: Args) Err!Value {
 /// The setter of the `__dict__` descriptor, which takes only a dict.
 fn instanceDictSet(vm: *Vm, a: Args) Err!Value {
     if (a.count() != 2) return vm.typeError("descriptor '__dict__' expects an object and a value", .{});
+    if (object.isClass(vm, a.at(0))) return classDictRefused(vm);
     if (try object.setInstanceDict(vm, a.at(0), a.at(1))) return .none;
     const shown = object.typeName(vm, a.at(0));
     return vm.raiseFmt(.AttributeError, "'{s}' object has no attribute '__dict__'", .{shown});
@@ -1171,6 +1261,7 @@ fn instanceDictSet(vm: *Vm, a: Args) Err!Value {
 /// The deleter of the `__dict__` descriptor: the next read finds an empty dict.
 fn instanceDictDel(vm: *Vm, a: Args) Err!Value {
     if (a.count() != 1) return vm.typeError("descriptor '__dict__' expects one object", .{});
+    if (object.isClass(vm, a.at(0))) return classDictRefused(vm);
     const fresh = try coll.newDict(vm, 0);
     if (try object.setInstanceDict(vm, a.at(0), fresh)) return .none;
     const shown = object.typeName(vm, a.at(0));
@@ -1257,13 +1348,6 @@ fn propertyDoc(vm: *Vm, a: Args) Err!Value {
 
 fn propertyAbstract(vm: *Vm, a: Args) Err!Value {
     return vm.preludeTail("_property_abstract", &.{a.at(0)});
-}
-
-fn setProperty(vm: *Vm, a: Args) Err!Value {
-    // `set_property(p, fget, fset, fdel, doc)` for properties built in Python.
-    const p = a.at(0).asRef();
-    for (0..4) |i| vm.heap.field(p, @intCast(i)).* = a.at(i + 1);
-    return .none;
 }
 
 fn staticNew(vm: *Vm, a: Args) Err!Value {
@@ -1408,12 +1492,6 @@ fn cellNew(vm: *Vm, a: Args) Err!Value {
     return .ref(c);
 }
 
-fn makeCell(vm: *Vm, a: Args) Err!Value {
-    const c = try vm.heap.allocValues(.cell, vm.class(.cell), 1, .empty);
-    if (a.count() > 0) vm.heap.field(c, 0).* = a.at(0);
-    return .ref(c);
-}
-
 fn codeField(vm: *Vm, a: Args, field: u32) Value {
     return vm.heap.field(a.at(0).asRef(), field).*;
 }
@@ -1523,6 +1601,61 @@ fn codeLines(vm: *Vm, a: Args) Err!Value {
     return out;
 }
 
+/// The flags that decide how a frame of the code is laid out and runs.
+const layout_flags = code_mod.flags.optimized | code_mod.flags.newlocals | code_mod.flags.varargs |
+    code_mod.flags.varkeywords | code_mod.flags.class_body | code_mod.flags.module;
+/// The flags that make a call return a generator, which `yield` relies on.
+const suspend_flags = code_mod.flags.generator | code_mod.flags.coroutine | code_mod.flags.async_generator;
+
+/// Raises ValueError or TypeError for a replacement that the code's instructions cannot run
+/// with: another number of names or constants, a name that is no str, or a constant or flag
+/// that changes what an instruction or a call reads.
+fn checkReplacement(vm: *Vm, src: u32, a: Args) Err!void {
+    const line = a.at(4);
+    if (line != .none and (line.asSmall() < 0 or line.asSmall() > std.math.maxInt(i32))) {
+        return vm.raiseMsg(.ValueError, "co_firstlineno must be a positive integer");
+    }
+    if (a.at(5) != .none) {
+        const flags = a.at(5).asSmall();
+        if (flags < 0 or flags > std.math.maxInt(i32)) {
+            return vm.raiseMsg(.ValueError, "code: co_flags out of range");
+        }
+        const old = vm.codeInt(src, C.flags);
+        const new: u32 = @intCast(flags);
+        const lost = old & suspend_flags & ~new;
+        if ((old ^ new) & layout_flags != 0 or lost != 0) {
+            return vm.raiseMsg(.ValueError, "replace() cannot change these co_flags");
+        }
+    }
+    for ([_]struct { u32, u32 }{ .{ 6, C.consts }, .{ 7, C.names }, .{ 8, C.varnames } }) |pair| {
+        const given = a.at(pair[0]);
+        if (given == .none) continue;
+        const new = object.tupleItems(vm, given.asRef());
+        const old = object.tupleItems(vm, vm.heap.field(src, pair[1]).asRef());
+        if (new.len != old.len) return vm.raiseMsg(.ValueError, "replace() cannot change a length");
+        for (new, old) |n, o| {
+            const constant = pair[1] == C.consts;
+            if (if (constant) sameShape(vm, n, o) else text.isExactStr(vm, n)) continue;
+            return vm.typeError("replace() cannot put a {s} there", .{object.typeName(vm, n)});
+        }
+    }
+}
+
+/// Whether the constant `new` can stand where `old` does. Code must take the same variables
+/// from the function that makes it.
+fn sameShape(vm: *Vm, new: Value, old: Value) bool {
+    const n = constShape(vm, new);
+    const o = constShape(vm, old);
+    if (o == .other) return true;
+    if (o == .names) return n == .names and n.names == o.names;
+    if (n != .code) return false;
+    const free = vm.heap.field(new.asRef(), C.freevars).asRef();
+    const held = vm.heap.field(old.asRef(), C.freevars).asRef();
+    const flags = vm.codeInt(new.asRef(), C.flags) ^ vm.codeInt(old.asRef(), C.flags);
+    return flags & layout_flags == 0 and
+        object.tupleLen(vm, free) == object.tupleLen(vm, held);
+}
+
 /// `code_replace(code, name, qualname, filename, firstlineno, flags, consts, names,
 /// varnames)`: a copy of the code with each argument that is not None in place of its field.
 /// A new first line shifts every line, and new flags reach the layout the machine reads.
@@ -1530,6 +1663,7 @@ fn codeReplace(vm: *Vm, a: Args) Err!Value {
     assert(a.count() == 9);
     const src = a.at(0).asRef();
     assert(vm.heap.kind(src) == .code);
+    try checkReplacement(vm, src, a);
     const c = try vm.heap.allocValues(.code, vm.class(.code), C.count, .none);
     const n: u32 = @intCast(vm.heap.data(vm.heap.field(src, C.lines).asRef()).len);
     const lines = try vm.heap.newRaw(.raw, 0, n);
@@ -1575,18 +1709,133 @@ fn isRawCodeField(i: u32) bool {
     return std.mem.indexOfScalar(u32, &raw_code_fields, i) != null;
 }
 
-/// `code_parts(code)`: a tuple of the code's fields, with each raw cell as bytes.
+const HmacSha256 = std.crypto.auth.hmac.sha2.HmacSha256;
+
+fn badParts(vm: *Vm) Err {
+    return vm.raiseMsg(.ValueError, "bad marshal data (code fields)");
+}
+
+/// How deep code nests in the constants of other code. The parser's own bound is lower.
+const max_code_depth = 100;
+
+/// Adds to `h` what the instructions of a code object rely on: its fields as `codeParts`
+/// lists them, except names and constants, which count by kind. A constant that is code is
+/// part of its parent, since `make_function` reads its layout.
+fn hashShape(vm: *Vm, h: *HmacSha256, fields: []const Value) Err!void {
+    // The constants left to read of each code object on the path to the current one.
+    var stack: [max_code_depth][]const Value = undefined;
+    stack[0] = try hashFields(vm, h, fields);
+    var n: u32 = 1;
+    while (n > 0) {
+        assert(n <= stack.len);
+        const left = &stack[n - 1];
+        if (left.len == 0) {
+            n -= 1;
+            continue;
+        }
+        const v = left.*[0];
+        left.* = left.*[1..];
+        try hashConst(vm, h, v);
+        if (!isKind(vm, v, .code)) continue;
+        if (n == stack.len) return vm.raiseMsg(.ValueError, "code nests too deep");
+        stack[n] = try hashFields(vm, h, vm.heap.values(v.asRef()));
+        n += 1;
+    }
+}
+
+/// Adds a code object's own fields and how many constants it has, and returns the constants.
+fn hashFields(vm: *Vm, h: *HmacSha256, f: []const Value) Err![]const Value {
+    assert(f.len >= C.count);
+    try vm.charge(1);
+    for (f[0..C.count], 0..) |v, i| {
+        if (i != C.consts) try hashField(vm, h, v);
+    }
+    const consts = object.tupleItems(vm, f[C.consts].asRef());
+    var word: [8]u8 = undefined;
+    std.mem.writeInt(u64, &word, consts.len, .little);
+    h.update(&word);
+    return consts;
+}
+
+/// Adds one field: a raw cell or bytes by content, a tuple of names by length and an int by
+/// value. The names and the file name count only as str.
+fn hashField(vm: *Vm, h: *HmacSha256, v: Value) Err!void {
+    var word: [9]u8 = @splat(0);
+    var data: []const u8 = "";
+    if (v.isSmall()) {
+        word[0] = 1;
+        std.mem.writeInt(i64, word[1..9], v.asSmall(), .little);
+    } else if (text.isStr(vm, v)) {
+        word[0] = 2;
+    } else if (isKind(vm, v, .tuple)) {
+        word[0] = 3;
+        const items = object.tupleItems(vm, v.asRef());
+        for (items) |x| if (!text.isStr(vm, x)) return badParts(vm);
+        std.mem.writeInt(u64, word[1..9], items.len, .little);
+    } else if (isKind(vm, v, .raw) or isKind(vm, v, .bytes)) {
+        word[0] = 4;
+        data = vm.heap.data(v.asRef());
+        std.mem.writeInt(u64, word[1..9], data.len, .little);
+        try vm.charge(data.len / 64 + 1);
+    } else if (v != .none) return badParts(vm);
+    h.update(&word);
+    h.update(data);
+}
+
+/// The kinds of a constant that an instruction may read without a check.
+const ConstShape = union(enum) { code, names: u32, other };
+
+/// The shape of a constant: code, the names of a call's keywords or a class pattern's
+/// attributes, or a value that instructions only push.
+fn constShape(vm: *Vm, v: Value) ConstShape {
+    if (isKind(vm, v, .code)) return .code;
+    if (!isKind(vm, v, .tuple)) return .other;
+    const items = object.tupleItems(vm, v.asRef());
+    if (items.len == 0) return .other;
+    for (items) |x| if (!text.isStr(vm, x)) return .other;
+    return .{ .names = @intCast(items.len) };
+}
+
+fn hashConst(vm: *Vm, h: *HmacSha256, v: Value) Err!void {
+    var word: [5]u8 = @splat(0);
+    const shape = constShape(vm, v);
+    word[0] = @backingInt(std.meta.activeTag(shape));
+    if (shape == .names) std.mem.writeInt(u32, word[1..5], shape.names, .little);
+    h.update(&word);
+}
+
+/// The tag that lets `code_make` accept a code object's parts: an HMAC under a key the
+/// machine draws once and no guest can read. Null when the host supplies no entropy.
+fn codeTag(vm: *Vm, fields: []const Value) Err!?[HmacSha256.mac_length]u8 {
+    if (vm.code_key == null) {
+        const host = vm.host orelse return null;
+        var key: [32]u8 = undefined;
+        if (!host.entropy(host.context, &key)) return null;
+        vm.code_key = key;
+    }
+    var h = HmacSha256.init(&vm.code_key.?);
+    try hashShape(vm, &h, fields);
+    var tag: [HmacSha256.mac_length]u8 = undefined;
+    h.final(&tag);
+    return tag;
+}
+
+/// `code_parts(code)`: a tuple of the code's fields, with each raw cell as bytes, then the
+/// tag of their shape.
 fn codeParts(vm: *Vm, a: Args) Err!Value {
     assert(a.count() == 1);
     const c = a.at(0).asRef();
     assert(vm.heap.kind(c) == .code);
-    const t = try vm.heap.allocValues(.tuple, vm.class(.tuple), C.count, .none);
+    const tag = try codeTag(vm, vm.heap.values(c));
+    const sealed: Value = if (tag) |*bytes| try seq.newBytes(vm, bytes) else .none;
+    const t = try vm.heap.allocValues(.tuple, vm.class(.tuple), C.count + 1, .none);
+    vm.heap.values(t)[C.count] = sealed;
     for (0..C.count) |i| {
         const idx: u32 = @intCast(i);
         const f = vm.heap.field(c, idx).*;
         vm.heap.values(t)[i] = if (isRawCodeField(idx) and f != .none) try seq.newBytes(vm, vm.heap.data(f.asRef())) else f;
     }
-    assert(vm.heap.values(t).len == C.count);
+    assert(vm.heap.values(t).len == C.count + 1);
     return .ref(t);
 }
 
@@ -1595,12 +1844,21 @@ fn codeParts(vm: *Vm, a: Args) Err!Value {
 fn codeMake(vm: *Vm, a: Args) Err!Value {
     assert(a.count() == 1);
     const t = a.at(0);
-    if (!(t.isRef() and vm.heap.kind(t.asRef()) == .tuple) or object.tupleLen(vm, t.asRef()) != C.count) {
-        return vm.raiseMsg(.ValueError, "bad marshal data (code fields)");
-    }
+    if (!isKind(vm, t, .tuple)) return badParts(vm);
+    if (object.tupleLen(vm, t.asRef()) != C.count + 1) return badParts(vm);
     for (raw_code_fields) |i| {
         const f = object.tupleItems(vm, t.asRef())[i];
-        if (!(f.isRef() and vm.heap.kind(f.asRef()) == .bytes)) return vm.raiseMsg(.ValueError, "bad marshal data (code fields)");
+        if (!isKind(vm, f, .bytes)) return badParts(vm);
+    }
+    const fields = object.tupleItems(vm, t.asRef());
+    if (!isKind(vm, fields[C.consts], .tuple)) return badParts(vm);
+    // Instructions trust their code, so only parts that `code_parts` wrote make a code object.
+    const tag = try codeTag(vm, fields[0..C.count]);
+    const given = fields[C.count];
+    const ours = tag != null and isKind(vm, given, .bytes) and
+        std.mem.eql(u8, &tag.?, seq.bytesOf(vm, given));
+    if (!ours) {
+        return vm.raiseMsg(.ValueError, "bad marshal data (code from another process)");
     }
     const lay = seq.bytesOf(vm, object.tupleItems(vm, t.asRef())[C.layout]);
     if (lay.len != @sizeOf(code_mod.Layout)) return vm.raiseMsg(.ValueError, "bad marshal data (code layout)");
@@ -1610,16 +1868,12 @@ fn codeMake(vm: *Vm, a: Args) Err!Value {
         raws[k] = try vm.heap.newRaw(.raw, 0, n);
     }
     const c = try vm.heap.allocValues(.code, vm.class(.code), C.count, .none);
-    @memcpy(vm.heap.values(c), object.tupleItems(vm, t.asRef()));
+    @memcpy(vm.heap.values(c), object.tupleItems(vm, t.asRef())[0..C.count]);
     for (raw_code_fields, 0..) |i, k| {
         @memcpy(vm.heap.data(raws[k]), seq.bytesOf(vm, object.tupleItems(vm, t.asRef())[i]));
         vm.heap.values(c)[i] = .ref(raws[k]);
     }
     return .ref(c);
-}
-
-fn codeOf(vm: *Vm, a: Args) Err!Value {
-    return vm.heap.field(a.at(0).asRef(), F.code_).*;
 }
 
 fn tbLineno(vm: *Vm, a: Args) Err!Value {
@@ -1690,7 +1944,7 @@ fn frameCode(vm: *Vm, a: Args) Err!Value {
 }
 
 fn frameGlobals(vm: *Vm, a: Args) Err!Value {
-    return vm.heap.field(a.at(0).asRef(), F.globals).*;
+    return @import("nat_core.zig").globalsOf(vm, vm.heap.field(a.at(0).asRef(), F.globals).asRef());
 }
 
 fn frameLocals(vm: *Vm, a: Args) Err!Value {
@@ -1716,15 +1970,6 @@ fn frameBack(vm: *Vm, a: Args) Err!Value {
     if (back != .none) vm.heap.header(back.asRef()).flags |= heap_mod.escaped;
     assert(back == .none or vm.heap.kind(back.asRef()) == .frame);
     return back;
-}
-
-fn compileNative(vm: *Vm, a: Args) Err!Value {
-    // `compile(source, filename, mode)` with mode "exec", "eval" or "single".
-    const mode = text.slice(vm, a.at(2));
-    const is_eval = std.mem.eql(u8, mode, "eval");
-    const src = a.at(0);
-    const source: []const u8 = if (text.isStr(vm, src)) text.slice(vm, src) else @import("seq.zig").bytesOf(vm, src);
-    return .ref(try @import("imports.zig").compileSource(vm, source, text.slice(vm, a.at(1)), is_eval));
 }
 
 // Singletons.
@@ -1827,6 +2072,8 @@ fn threadFrame(vm: *Vm, a: Args) Err!Value {
         .frame => |f| {
             assert(vm.heap.kind(f) == .frame);
             vm.heap.header(f).flags |= heap_mod.escaped | heap_mod.parked;
+            // A thread's function never returns, and one that does ends the run.
+            vm.setFrameInt(f, F.mode, @backingInt(vm_mod.Mode.top));
             return .ref(f);
         },
         else => return vm.raiseMsg(.SystemError, "a thread needs a Python function"),
@@ -1847,6 +2094,9 @@ fn threadSwitch(vm: *Vm, a: Args) Err!Value {
     const depth = load[2];
     if (load[3] == .true and !(depth.isSmall() and depth.asSmall() >= 1 and depth.asSmall() <= vm_mod.max_depth)) {
         return vm.raiseMsg(.SystemError, "a thread record has no depth");
+    }
+    if (load[1] != .none and !object.isException(vm, load[1])) {
+        return vm.raiseMsg(.SystemError, "a thread record handles no exception");
     }
     const frame = load[0];
     if (!(frame.isRef() and vm.heap.kind(frame.asRef()) == .frame and vm.heap.header(frame.asRef()).flags & heap_mod.parked != 0)) return vm.raiseMsg(.SystemError, "the thread has no frame to run");

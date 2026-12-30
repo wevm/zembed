@@ -150,7 +150,6 @@ pub const entries = [_]Entry{
     .{ .owner = .native, .name = "str_intern", .func = strIntern, .kind = .function },
     .{ .owner = .native, .name = "str_ascii", .func = strAscii, .kind = .function },
     .{ .owner = .native, .name = "bytes_from_list", .func = bytesFromList, .kind = .function },
-    .{ .owner = .native, .name = "bytearray_from_list", .func = bytearrayFromList, .kind = .function },
     .{ .owner = .native, .name = "bytearray_set", .func = bytearraySet, .kind = .function },
     .{ .owner = .native, .name = "bytearray_splice", .func = bytearraySplice, .kind = .function },
 };
@@ -1369,14 +1368,6 @@ fn bytesFromList(vm: *Vm, a: Args) Err!Value {
     return seq.newBytes(vm, b.items());
 }
 
-fn bytearrayFromList(vm: *Vm, a: Args) Err!Value {
-    var b = text.Buf.init(vm);
-    defer b.deinit();
-    const items = (try coll.fastItems(vm, a.at(1))).?;
-    for (items) |item| try b.byte(try seq.byteValue(vm, item));
-    return seq.newBytearray(vm, a.at(0).asRef(), b.items());
-}
-
 fn bytesRepr(vm: *Vm, a: Args) Err!Value {
     const v = a.at(0);
     var b = text.Buf.init(vm);
@@ -1604,10 +1595,13 @@ fn bytearrayDelitem(vm: *Vm, a: Args) Err!Value {
 fn bytearraySplice(vm: *Vm, a: Args) Err!Value {
     const target = a.at(0).asRef();
     const n = seq.bytesOf(vm, a.at(0)).len;
-    const start: usize = @intCast(a.at(1).asSmall());
-    const stop: usize = @intCast(a.at(2).asSmall());
-    assert(start <= stop);
-    assert(stop <= n);
+    const from = a.at(1).asSmall();
+    const to = a.at(2).asSmall();
+    if (from < 0 or from > to or to > n) {
+        return vm.raiseMsg(.IndexError, "bytearray_splice() slice out of range");
+    }
+    const start: usize = @intCast(from);
+    const stop: usize = @intCast(to);
     const m = seq.bytesOf(vm, a.at(3)).len;
     const len = n - (stop - start) + m;
     try seq.bytearrayReserve(vm, target, len);
