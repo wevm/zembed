@@ -1049,8 +1049,8 @@ pub fn set_symmetric_in_place(mut vm: python.Vm, s: u32, other: u32) fails { pyt
 }
 
 /// The bytes of a bytes or bytearray value.
-pub fn bytes_of(vm: python.Vm, v0: python.Value) -> python.Span {
-    let v = if kind_of(vm, v0) == .Some(.Boxed) { vm.heap.get(v0.as_ref(), 0) } else { v0 }
+pub fn bytes_of(vm: python.Vm, v: python.Value) -> python.Span {
+    let v = if kind_of(vm, v) == .Some(.Boxed) { vm.heap.get(v.as_ref(), 0) } else { v }
     let off = v.as_ref()
     match vm.heap.kind(off) {
         .Bytes => vm.heap.data(off),

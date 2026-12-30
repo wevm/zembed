@@ -47,15 +47,15 @@ priv fn unbox(vm: python.Vm, v: python.Value) -> python.Value {
 }
 
 /// True for an `int`, a `bool`, or an instance of a subclass of `int`.
-pub fn is_int(vm: python.Vm, v0: python.Value) -> bool {
-    let v = unbox(vm, v0)
+pub fn is_int(vm: python.Vm, v: python.Value) -> bool {
+    let v = unbox(vm, v)
     if v.is_small() || v.is_bool() { return true }
     v.is_ref() && vm.heap.kind(v.as_ref()) == .Bigint
 }
 
 @inline
-pub fn is_float(vm: python.Vm, v0: python.Value) -> bool {
-    unbox(vm, v0).is_float()
+pub fn is_float(vm: python.Vm, v: python.Value) -> bool {
+    unbox(vm, v).is_float()
 }
 
 /// The float value of a `float` or a subclass instance.
@@ -580,8 +580,8 @@ pub fn float_floor_div(x: f64, y: f64) -> f64 {
 
 /// The integer as a view, or null when `v` is no integer. An immediate's magnitude lies in the
 /// spill area.
-pub fn view_(mut vm: python.Vm, v0: python.Value) -> Option<Int> {
-    let v = unbox(vm, v0)
+pub fn view_(mut vm: python.Vm, v: python.Value) -> Option<Int> {
+    let v = unbox(vm, v)
     if v.is_ref() {
         let off = v.as_ref()
         if vm.heap.kind(off) != .Bigint { return .None }
@@ -600,8 +600,8 @@ pub fn view_(mut vm: python.Vm, v0: python.Value) -> Option<Int> {
 }
 
 /// The integer as an `i64`, or null when it does not fit or is no integer.
-pub fn to_i64(vm: python.Vm, v0: python.Value) -> Option<i64> {
-    let v = unbox(vm, v0)
+pub fn to_i64(vm: python.Vm, v: python.Value) -> Option<i64> {
+    let v = unbox(vm, v)
     if v.is_small() { return .Some(v.as_small()) }
     if v.is_bool() { return .Some(python.bit(v == python.TRUE).to_i64()) }
     if !v.is_ref() || vm.heap.kind(v.as_ref()) != .Bigint { return .None }
@@ -700,8 +700,8 @@ pub fn bitwise(mut vm: python.Vm, op: BitOp, a: Int, b: Int) -> python.Value fai
 pub fn hash_small(i: i64) -> i64 { if i == -1 { -2 } else { i } }
 
 /// CPython's hash of an integer: its value modulo 2^61 - 1, with the sign kept.
-pub fn hash_int(vm: python.Vm, v0: python.Value) -> i64 {
-    let v = unbox(vm, v0)
+pub fn hash_int(vm: python.Vm, v: python.Value) -> i64 {
+    let v = unbox(vm, v)
     let p: u64 = (1u64 << 61) - 1
     if v.is_bool() { return python.bit(v == python.TRUE).to_i64() }
     if v.is_small() { return hash_small(v.as_small()) }
@@ -768,8 +768,8 @@ pub fn write_decimal(mut vm: python.Vm, mut b: python.text.Buf, v: python.Value)
     b.add(digits)
 }
 
-pub fn is_negative(vm: python.Vm, v0: python.Value) -> bool {
-    let v = unbox(vm, v0)
+pub fn is_negative(vm: python.Vm, v: python.Value) -> bool {
+    let v = unbox(vm, v)
     if v.is_small() { return v.as_small() < 0 }
     if !v.is_ref() || vm.heap.kind(v.as_ref()) != .Bigint { return false }
     vm.heap.negative(v.as_ref()) != 0 && python.bigint.trimmed(vm, vm.heap.limbs(v.as_ref())) != 0

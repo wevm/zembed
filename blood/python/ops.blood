@@ -345,9 +345,9 @@ const NUM_ORDER_ALL: [NumOrder; 4] = [.Lt, .Eq, .Gt, .Unordered]
 @inline
 pub fn num_order_at(i: u32) -> NumOrder { NUM_ORDER_ALL[i] }
 
-priv fn num_cmp(mut vm: python.Vm, a0: python.Value, b0: python.Value) -> NumOrder fails { python.Error } {
-    let a = unbox(vm, a0)
-    let b = unbox(vm, b0)
+priv fn num_cmp(mut vm: python.Vm, a: python.Value, b: python.Value) -> NumOrder fails { python.Error } {
+    let a = unbox(vm, a)
+    let b = unbox(vm, b)
     if is_complex(vm, a) || is_complex(vm, b) {
         let x = complex_parts(mut vm, a)?
         // An int too large for a float equals no complex number.
@@ -751,19 +751,19 @@ priv fn inplace_native(
 
 /// The native result of `a op b` for builtin operands, or null when neither type supports it.
 pub fn native_binary(
-    mut vm: python.Vm, op: python.code.BinOp, a0: python.Value, b0: python.Value,
+    mut vm: python.Vm, op: python.code.BinOp, a: python.Value, b: python.Value,
 ) -> Option<python.Value> fails { python.Error } {
     // `bool.__and__`, `__or__` and `__xor__` return a bool when both operands are bools.
-    if a0.is_bool() && b0.is_bool() {
+    if a.is_bool() && b.is_bool() {
         match op {
-            .And => return .Some(python.boolean(a0 == python.TRUE && b0 == python.TRUE)),
-            .Or => return .Some(python.boolean(a0 == python.TRUE || b0 == python.TRUE)),
-            .Xor => return .Some(python.boolean(a0 != b0)),
+            .And => return .Some(python.boolean(a == python.TRUE && b == python.TRUE)),
+            .Or => return .Some(python.boolean(a == python.TRUE || b == python.TRUE)),
+            .Xor => return .Some(python.boolean(a != b)),
             _ => {},
         }
     }
-    let a = unbox(vm, a0)
-    let b = unbox(vm, b0)
+    let a = unbox(vm, a)
+    let b = unbox(vm, b)
     if is_number(vm, a) && is_number(vm, b) { return num_binary(mut vm, op, a, b)? }
     let ka = kind_of(vm, a)
     let kb = kind_of(vm, b)
@@ -1062,9 +1062,9 @@ pub fn unary(mut vm: python.Vm, op: python.code.UnaryOp, v: python.Value) -> pyt
 }
 
 pub fn native_unary(
-    mut vm: python.Vm, op: python.code.UnaryOp, v0: python.Value,
+    mut vm: python.Vm, op: python.code.UnaryOp, v: python.Value,
 ) -> Option<python.Value> fails { python.Error } {
-    let v = unbox(vm, v0)
+    let v = unbox(vm, v)
     if v.is_small() {
         let x = v.as_small()
         return match op {
@@ -1199,11 +1199,11 @@ pub fn cmp_result(op: python.code.CmpOp, o: NumOrder) -> bool {
 
 /// The native result of a comparison, or null when Python must decide or no order exists.
 pub fn native_compare(
-    mut vm: python.Vm, op: python.code.CmpOp, a0: python.Value, b0: python.Value,
+    mut vm: python.Vm, op: python.code.CmpOp, a: python.Value, b: python.Value,
 ) -> Option<python.Value> fails { python.Error } {
-    if !is_builtin(vm, a0) || !is_builtin(vm, b0) { return .None }
-    let a = unbox(vm, a0)
-    let b = unbox(vm, b0)
+    if !is_builtin(vm, a) || !is_builtin(vm, b) { return .None }
+    let a = unbox(vm, a)
+    let b = unbox(vm, b)
     if is_number(vm, a) && is_number(vm, b) {
         if (is_complex(vm, a) || is_complex(vm, b)) && op != .Eq && op != .Ne { return .None }
         return .Some(python.boolean(cmp_result(op, num_cmp(mut vm, a, b)?)))

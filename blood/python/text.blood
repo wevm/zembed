@@ -36,22 +36,22 @@ pub fn len(vm: python.Vm, v: python.Value) -> u32 {
 /// Decodes the code point at `i` and advances past it. Text is WTF-8 that the machine wrote,
 /// so a malformed sequence is a bug.
 pub fn next_cp(bytes: [u8], mut i: u64) -> u32 {
-    let b0 = bytes[i]
-    if b0 < 0x80 {
+    let first = bytes[i]
+    if first < 0x80 {
         i += 1
-        return b0.to_u32()
+        return first.to_u32()
     }
-    if b0 < 0xE0 {
-        let cp = (b0 & 0x1F).to_u32() << 6 | (bytes[i + 1] & 0x3F).to_u32()
+    if first < 0xE0 {
+        let cp = (first & 0x1F).to_u32() << 6 | (bytes[i + 1] & 0x3F).to_u32()
         i += 2
         return cp
     }
-    if b0 < 0xF0 {
-        let cp = (b0 & 0x0F).to_u32() << 12 | (bytes[i + 1] & 0x3F).to_u32() << 6 | (bytes[i + 2] & 0x3F).to_u32()
+    if first < 0xF0 {
+        let cp = (first & 0x0F).to_u32() << 12 | (bytes[i + 1] & 0x3F).to_u32() << 6 | (bytes[i + 2] & 0x3F).to_u32()
         i += 3
         return cp
     }
-    let cp = (b0 & 7).to_u32() << 18 | (bytes[i + 1] & 0x3F).to_u32() << 12 | (bytes[i + 2] & 0x3F).to_u32() << 6
+    let cp = (first & 7).to_u32() << 18 | (bytes[i + 1] & 0x3F).to_u32() << 12 | (bytes[i + 2] & 0x3F).to_u32() << 6
         | (bytes[i + 3] & 0x3F).to_u32()
     i += 4
     cp
@@ -75,10 +75,10 @@ pub fn offset_in(bytes: [u8], index: u32) -> u64 {
     i
 }
 
-pub fn cp_len(b0: u8) -> u64 {
-    if b0 < 0x80 { return 1 }
-    if b0 < 0xE0 { return 2 }
-    if b0 < 0xF0 { return 3 }
+pub fn cp_len(first: u8) -> u64 {
+    if first < 0x80 { return 1 }
+    if first < 0xE0 { return 2 }
+    if first < 0xF0 { return 3 }
     4
 }
 
