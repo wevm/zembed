@@ -127,12 +127,13 @@ fn Matcher.scan_lead(mut m: Matcher, start: u32, first: First) -> Exec {
     let len = m.s.len
     let set = first.set
     while true {
+        let text: [u8] = m.s.bytes[0..len.to_u64()]
         // A lead always consumes a character, so no match starts at the end. A match of a word
         // start cannot begin after a word byte.
         let b: u32 = 0
         while true {
             if at >= len { return .NoMatch }
-            b = m.s.bytes[at.to_u64()].to_u32()
+            b = text[at.to_u64()].to_u32()
             if has_byte(set, b) && !(first.word_start && at > 0 && is_word(m.s.unit(at - 1), false)) { break }
             at += 1
         }
@@ -141,7 +142,7 @@ fn Matcher.scan_lead(mut m: Matcher, start: u32, first: First) -> Exec {
             if m.steps < 2 { return .OutOfSteps }
             let cap = at + std.num.min(span.max, len - at)
             let end = at
-            while end < cap && has_byte(set, m.s.bytes[end.to_u64()].to_u32()) { end += 1 }
+            while end < cap && has_byte(set, text[end.to_u64()].to_u32()) { end += 1 }
             if end - at >= span.min {
                 m.steps -= 2
                 // A group repeated zero times has no code, so the program may still count it.
@@ -545,8 +546,9 @@ fn Matcher.scan_run(m: Matcher, pc: u32, limit: u32) -> u32 {
             pos += 1
         }
     } else {
+        let text: [u8] = s.bytes[0..end.to_u64()]
         while pos < end {
-            let c = s.bytes[pos.to_u64()].to_u32()
+            let c = text[pos.to_u64()].to_u32()
             if (c < p.low || c > p.high) && (c < q.low || c > q.high) { break }
             pos += 1
         }

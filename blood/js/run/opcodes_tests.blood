@@ -156,6 +156,7 @@ test "classes" {
         case("let s = ''; class A { static { s += 'b' } static ['m' + 1]() { return s } } return A.m1()", "b"),
         case("class A extends Array { last() { return this[this.length - 1] } } const a = new A; a.push(4, 5); return a.last() + a.length", "7"),
         case("class A { static #m() { return 3 } static go() { return A.#m() } accessor z = 2 } return A.go() + new A().z", "5"),
+        case("class A { #p = 1; read(k) { return this[k] } } const a = new A; return [a.read('#p'), '#p' in a, Object.keys(a).length].join()", ",false,0"),
     ])
 }
 

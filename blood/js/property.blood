@@ -78,13 +78,17 @@ fn Vm.scan_own(mut vm: Vm, at: u32, k: u32) -> Option<u32> {
             end = start
         }
     }
+    // Most keys differ in length from `k`, so the lengths compare first, on one borrow of the heap.
+    let from = o.props.to_u64() + 16
+    let bytes: [u8] = vm.heap.bytes
+    let table: [u8] = bytes[from..from + end.to_u64() * 16]
+    let len = std.bytes.load_u32_le(bytes, k.to_u64() + 12)
     for i in 0..end {
-        let p = vm.heap.prop(o.props, i)
-        if p.flags & PROP_PRIVATE != 0 { continue }
-        if vm.heap.str_eq(p.key, k) {
-            vm.own_cache[slot] = i
-            return .Some(i)
-        }
+        let head = std.bytes.load_u64_le(table, i.to_u64() * 16)
+        if std.bytes.load_u32_le(bytes, head.to_u32().to_u64() + 12) != len { continue }
+        if (head >> 32).to_u32() & PROP_PRIVATE != 0 || !vm.heap.str_eq(head.to_u32(), k) { continue }
+        vm.own_cache[slot] = i
+        return .Some(i)
     }
     .None
 }

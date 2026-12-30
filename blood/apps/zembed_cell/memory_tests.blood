@@ -49,7 +49,7 @@ priv layer Memory(mode: Mode): cell.Host needs { pages.Sys } {
 
 /// Runs that use little, reach deep frames and handlers, fail there, grow the heap past the first
 /// commit, and collect with much and with nothing alive.
-priv const SOURCES: [str; 10] = [
+priv const SOURCES: [str; 13] = [
     "return 1 + 1",
     "const f = n => n ? 1 + f(n - 1) : 0\nreturn f(3000)",
     "const f = () => f() + 1\ntry { f() } catch (e) { return e.message }",
@@ -60,6 +60,9 @@ priv const SOURCES: [str; 10] = [
     "const a = []\nfor (let i = 0; i < 30000; i++) a.push([i])\nconst r = await tools.echo(a.length)\nreturn [r, a[29999][0]]",
     "const b = new Uint8Array(2 << 20).fill(7)\nlet n = 0\nfor (let i = 0; i < b.length; i += 64) n += b[i]\nreturn n",
     "const all = []\nfor (let i = 1; i < 30; i++) all.push(new Uint8Array(100000).fill(i))\nlet n = 0\nfor (const b of all) for (let i = 0; i < b.length; i += 8) n += b[i]\nreturn n",
+    "const s = 'ab'.repeat(200000), t = s.toUpperCase(), u = (s + t).split('A')\nreturn [u.length, (t + s).length, u.join('--').length]",
+    "const m = new Map()\nlet n = 0\nfor (let i = 0; i < 90000; i++) { m.set(i, { i, s: 'k' + i }); if (i >= 50) m.delete(i - 50) }\nfor (const v of m.values()) n += v.i\nreturn [m.size, n]",
+    "const f = (n, a) => { for (let i = 0; i < 30000; i++) a.push({ n, i }); return a }\nlet n = 0\nfor (const k of [1, 2, 3]) n += f(k, []).length\nreturn n",
 ]
 
 priv fn push_state(c: cell.Cell, mut seen: Vec<u8>) {
@@ -113,14 +116,14 @@ priv fn services_change_nothing(image: cell.Image, order: [u64]) needs { pages.S
 }
 
 test "memory services change no byte of a cell's life" (seed: u64, mut t: std.Tape) {
-    let order: Vec<u64> = [t.pick(10), t.pick(10), t.pick(10), t.pick(10)]
+    let order: Vec<u64> = [t.pick(13), t.pick(13), t.pick(13), t.pick(13)]
     let ran: Result<(), cell.Error> = .Ok(())
     provide { pages.Sys, realm.Linked } { realm.Linked.image { stored => ran = try services_change_nothing(image_of(stored), order) } }
     ran?
 }
 
 priv fn wrong_services_show(image: cell.Image) needs { pages.Sys } fails { cell.Error } {
-    let order: [u64; 11] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0]
+    let order: [u64; 14] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 0]
     let plain = life_in(.Plain, image, order)?
     assert life_in(.Paged, image, order)? == plain
     assert life_in(.Junk, image, order)? == plain

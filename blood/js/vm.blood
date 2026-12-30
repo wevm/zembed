@@ -326,6 +326,7 @@ pub struct Vm {
     /// The most bytes of backtrack stack a regular expression match takes.
     regexp_scratch: u32
     regexp_cache: js.regexp.Cache
+    trace: js.trace.Buffers
     matches: [MatchSpans; 8]
     next_match: u32
     json_tokens: JsonTokens
@@ -366,6 +367,8 @@ pub struct Vm {
     /// The end of the heap's pages that the host committed ahead of its top, or 0 for a host that
     /// commits none.
     populated: u32
+    /// Whether a register loop left dispatch for pages alone.
+    loop_waits: bool
     /// How far the host commits for the next `Ask.Pages` at least.
     pages_to: u32
     /// The heap's top when the instruction that `step` runs started, or 0 outside one.
@@ -455,6 +458,7 @@ pub fn Vm.new(sizes: Sizes) -> Vm {
         mark_top: 0,
         regexp_scratch: sizes.regexp_scratch,
         regexp_cache: js.regexp.Cache.new(),
+        trace: js.trace.Buffers {},
         matches: [NO_SPANS; 8],
         next_match: 0,
         json_tokens: JsonTokens { epoch: 0, source: 0, cell: 0, count: 0 },
@@ -481,6 +485,7 @@ pub fn Vm.new(sizes: Sizes) -> Vm {
         collect_after: COLLECTION_WINDOW,
         leave_after: COLLECTION_WINDOW,
         populated: 0,
+        loop_waits: false,
         pages_to: 0,
         step_top: 0,
         kept_edges: 0,

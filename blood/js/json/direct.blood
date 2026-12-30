@@ -1,0 +1,276 @@
+// The direct walk's fast path: arrays and plain objects of data properties whose text needs no
+// indentation, no key list and no JavaScript. `walk` in `write.blood` states the rules. This path
+// serves the values that follow them without an exception, on one borrow of the heap's bytes, and
+// leaves the first member it does not serve to `next_child`, with the levels and the output as that
+// walk would have them there.
+namespace js.json
+
+/// The level that `write_run` is in. `from` is the heap offset of its elements or properties.
+@derive(Copy)
+priv struct Place { v: js.Value, list: bool, from: u64, count: u32, i: u32, any: bool }
+
+/// The longest text of a number.
+const NUMBER_ROOM: u64 = 32
+
+/// Writes members from the last of `levels` on, and closes and opens containers, until it closes the
+/// first level or meets a member it does not serve.
+fn write_run(mut b: [u8], mut levels: Vec<Level>, mut sink: Sink) {
+    assert sink.mode == .Direct
+    let depth = levels.len()
+    if depth == 0 || sink.failed { return }
+    let .Some(p) = resume(b, levels[depth - 1]) else { return }
+    let end = sink.base + sink.cap.to_u64()
+    let out = sink.base + sink.len.to_u64()
+    assert out <= end && end <= b.len()
+    while true {
+        if p.i == p.count {
+            if out == end { break }
+            b[out] = if p.list { ']' } else { '}' }
+            out += 1
+            depth -= 1
+            levels.truncate(depth)
+            if depth == 0 { break }
+            // Only this path opens a level above one it serves.
+            let .Some(outer) = resume(b, levels[depth - 1]) else { break }
+            p = outer
+            continue
+        }
+        // Where the member starts, to which a member this path does not serve returns.
+        let start = out
+        let v = js.UNDEFINED
+        if p.list {
+            v = js.Value { raw: std.bytes.load_u64_le(b, p.from + p.i.to_u64() * 8) }
+            if v == js.HOLE || out == end { break }
+            if p.any {
+                b[out] = ','
+                out += 1
+            }
+            if v == js.UNDEFINED || v.is_symbol() { v = js.NULL }
+        } else {
+            let at = p.from + p.i.to_u64() * 16
+            let head = std.bytes.load_u64_le(b, at)
+            v = js.Value { raw: std.bytes.load_u64_le(b, at + 8) }
+            if (head >> 32).to_u32() & (js.PROP_HIDDEN | js.PROP_PRIVATE | js.PROP_MAPPED | js.PROP_ACCESSOR) != 0 { break }
+            if v == js.UNDEFINED || v.is_symbol() {
+                p.i += 1
+                continue
+            }
+            if out == end { break }
+            if p.any {
+                b[out] = ','
+                out += 1
+            }
+            let after = key_out(mut b, mut sink, head.to_u32(), out, end)
+            if after == 0 {
+                out = start
+                break
+            }
+            out = after
+        }
+        if v.is_object() {
+            let inner = open_plain(b, sink, v)
+            if inner is .None || out == end || depth >= MAX_WRITE_DEPTH || open_already(levels, v) {
+                out = start
+                break
+            }
+            let .Some(next) = inner else { break }
+            b[out] = if next.list { '[' } else { '{' }
+            out += 1
+            levels[depth - 1].i = p.i + 1
+            levels[depth - 1].any = true
+            levels.push(Level { v, keys: if next.list { js.UNDEFINED } else { js.NULL } })
+            depth += 1
+            p = next
+            continue
+        }
+        let after = scalar_text(mut b, mut sink, v, out, end)
+        if after == 0 {
+            out = start
+            break
+        }
+        out = after
+        p.any = true
+        p.i += 1
+    }
+    if depth != 0 {
+        levels[depth - 1].i = p.i
+        levels[depth - 1].any = p.any
+    }
+    sink.len = (out - sink.base).to_u32()
+    // The next write replaces a key whose member this path gave up.
+    for i in 0..sink.prefixes.len() {
+        if sink.prefixes[i].start + sink.prefixes[i].len > sink.len { sink.prefixes[i] = Prefix {} }
+    }
+}
+
+/// Where a level that this path serves continues.
+@inline
+priv fn resume(b: [u8], level: Level) -> Option<Place> {
+    let .Some(p) = table_of(b, level.v) else { return .None }
+    if level.keys != (if p.list { js.UNDEFINED } else { js.NULL }) || level.i > p.count { return .None }
+    .Some(Place { i: level.i, any: level.any, ..p })
+}
+
+/// The elements of an array without unbuffered ones, or the property table of a plain object.
+@inline(always)
+priv fn table_of(b: [u8], v: js.Value) -> Option<Place> {
+    let at = v.payload().to_u64()
+    let o: [u8] = b[at..at + 64]
+    let class = o[16]
+    if class == js.Class.Array.byte() {
+        let count = std.bytes.load_u32_le(o, 40)
+        if count > std.bytes.load_u32_le(o, 44) { return .None }
+        let from = std.bytes.load_u32_le(o, 36).to_u64() + 16
+        return .Some(Place { v, list: true, from, count, i: 0, any: false })
+    }
+    if class != js.Class.Plain.byte() { return .None }
+    let from = std.bytes.load_u32_le(o, 24).to_u64() + 16
+    .Some(Place { v, list: false, from, count: std.bytes.load_u32_le(o, 28), i: 0, any: false })
+}
+
+@inline(always)
+priv fn open_already(levels: Vec<Level>, v: js.Value) -> bool {
+    for level in levels { if level.v == v { return true } }
+    false
+}
+
+/// Object `v` as a level, when `prepare` would return it and `open` would read it in place: an array
+/// or a plain object without an accessor, an index key or a `toJSON`, whose prototype has none.
+@inline
+priv fn open_plain(b: [u8], sink: Sink, v: js.Value) -> Option<Place> {
+    let .Some(p) = table_of(b, v) else { return .None }
+    let at = v.payload().to_u64()
+    let bits = std.bytes.load_u16_le(b, at + 18)
+    if bits & (js.HAS_ACCESSOR | js.IS_RAW_JSON) != 0 { return .None }
+    let proto = std.bytes.load_u32_le(b, at + 20)
+    let known = proto == 0
+    for c in sink.protos {
+        if c.at == proto && c.found is .Value(f) { known = known || f == js.UNDEFINED }
+    }
+    if !known { return .None }
+    // An array's own properties are not its members, and few arrays have any.
+    if p.list { return if std.bytes.load_u32_le(b, at + 28) == 0 { .Some(p) } else { .None } }
+    for i in 0..p.count.to_u64() {
+        let head = std.bytes.load_u64_le(b, p.from + i * 16)
+        if (head >> 32).to_u32() & js.PROP_ACCESSOR != 0 { return .None }
+        let k = head.to_u32()
+        let prefix = sink.prefixes[prefix_slot(k)]
+        // A key written before is no index. With its quotes and colon, `toJSON` takes nine bytes.
+        if prefix.key == k && prefix.len != 9 { continue }
+        let cell = k.to_u64()
+        let first = b[cell + 16]
+        if b[cell + 1] & js.WIDE != 0 || first <= '9' || is_to_json(b, cell) { return .None }
+    }
+    .Some(p)
+}
+
+/// Whether the narrow string cell at `cell` holds `toJSON`.
+@inline(always)
+priv fn is_to_json(b: [u8], cell: u64) -> bool {
+    std.bytes.load_u32_le(b, cell + 12) == 6 && std.bytes.load_u32_le(b, cell + 16) == 0x534A_6F74
+        && std.bytes.load_u16_le(b, cell + 20) == 0x4E4F
+}
+
+/// Writes key `k`, quoted, and its colon at `out`. Returns the offset after them, or 0 for a key that
+/// needs an escape, is a symbol or does not fit.
+@inline
+priv fn key_out(mut b: [u8], mut sink: Sink, k: u32, out: u64, end: u64) -> u64 {
+    let slot = prefix_slot(k)
+    let known = sink.prefixes[slot]
+    if known.key == k {
+        let n = known.len.to_u64()
+        if end - out < n { return 0 }
+        copy_text(mut b, out, sink.base + known.start.to_u64(), n)
+        return out + n
+    }
+    if b[k.to_u64() + 1] & js.SYMBOL_FLAG != 0 { return 0 }
+    let after = string_text(mut b, k, out, end)
+    if after == 0 || after == end { return 0 }
+    b[after] = ':'
+    sink.prefixes[slot] = Prefix { key: k, start: (out - sink.base).to_u32(), len: (after + 1 - out).to_u32() }
+    after + 1
+}
+
+/// Writes string `s` quoted at `out`. Returns the offset after it, or 0 for one that is wide, needs
+/// an escape or does not fit.
+@inline
+priv fn string_text(mut b: [u8], s: u32, out: u64, end: u64) -> u64 {
+    let at = s.to_u64()
+    if b[at + 1] & js.WIDE != 0 { return 0 }
+    let n = std.bytes.load_u32_le(b, at + 12).to_u64()
+    if end - out < n + 2 { return 0 }
+    let from = at + 16
+    if find_special(b, from, from + n) != from + n { return 0 }
+    b[out] = '"'
+    copy_text(mut b, out + 1, from, n)
+    b[out + 1 + n] = '"'
+    out + n + 2
+}
+
+/// Writes a value other than an object. Returns the offset after it, or 0 for one this path does not
+/// serve.
+@inline
+priv fn scalar_text(mut b: [u8], mut sink: Sink, v: js.Value, out: u64, end: u64) -> u64 {
+    if v.is_string() { return string_text(mut b, v.payload(), out, end) }
+    if end - out < NUMBER_ROOM { return 0 }
+    if v.is_number() {
+        let x = v.as_number()
+        let i = js.low_bits(x)
+        if i.to_f64() == x && i < 100000000 {
+            // The text of a short integer and the zeros past it, which the next write replaces.
+            let (word, count) = js.number.short_digits(i)
+            std.bytes.store_u64_le_slice(mut b, out, word)
+            return out + count.to_u64()
+        }
+        return number_text(mut b, mut sink, x, out)
+    }
+    let (word, count) = if v == js.NULL {
+        (0x6C6C_756Eu32, 4u64)
+    } else if v == js.TRUE {
+        (0x6575_7274u32, 4u64)
+    } else if v == js.FALSE {
+        (0x736C_6166u32, 5u64)
+    } else {
+        return 0
+    }
+    std.bytes.store_u32_le_slice(mut b, out, word)
+    if count == 5 { b[out + 4] = 'e' }
+    out + count
+}
+
+priv fn number_text(mut b: [u8], mut sink: Sink, x: f64, out: u64) -> u64 {
+    if !x.is_finite() {
+        std.bytes.store_u32_le_slice(mut b, out, 0x6C6C_756E)
+        return out + 4
+    }
+    let text = std.mem.replace(mut sink.text, [])
+    text.clear()
+    js.number.push_number(mut text, x)
+    let n = text.len()
+    assert n <= NUMBER_ROOM
+    for i in 0..n { b[out + i] = text[i] }
+    sink.text = move text
+    out + n
+}
+
+/// Copies `n` bytes from `from` to `to`, a later range that does not overlap it.
+@inline
+priv fn copy_text(mut b: [u8], to: u64, from: u64, n: u64) {
+    assert from + n <= to
+    if n >= 16 {
+        let i: u64 = 0
+        while i + 16 < n {
+            std.simd.u8x16.store_slice(std.simd.u8x16.load_slice(b, from + i), mut b, to + i)
+            i += 16
+        }
+        std.simd.u8x16.store_slice(std.simd.u8x16.load_slice(b, from + n - 16), mut b, to + n - 16)
+    } else if n >= 8 {
+        std.bytes.store_u64_le_slice(mut b, to, std.bytes.load_u64_le(b, from))
+        std.bytes.store_u64_le_slice(mut b, to + n - 8, std.bytes.load_u64_le(b, from + n - 8))
+    } else if n >= 4 {
+        std.bytes.store_u32_le_slice(mut b, to, std.bytes.load_u32_le(b, from))
+        std.bytes.store_u32_le_slice(mut b, to + n - 4, std.bytes.load_u32_le(b, from + n - 4))
+    } else {
+        for i in 0..n { b[to + i] = b[from + i] }
+    }
+}
