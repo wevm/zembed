@@ -1,0 +1,205 @@
+// Ports the reader of src/python/nat_csv.zig at 540b43a6, which runs the state machine of CPython 3.15's
+// `Modules/_csv.c`. The machine collects the text of a record's fields, and the caller makes the values.
+// It must make those of the fields so far before it raises a fault, since CPython converts each number as
+// its field ends.
+namespace python.csv
+
+/// The states, numbered as CPython numbers them.
+@derive(Copy, Eq, Show)
+pub enum State {
+    StartRecord
+    StartField
+    EscapedChar
+    InField
+    InQuotedField
+    EscapeInQuotedField
+    QuoteInQuotedField
+    EatLineBreak
+    AfterEscapedLineBreak
+}
+
+/// The message of the module's error.
+@derive(Eq, Show)
+pub struct Fault { pub message: str }
+
+/// One record being read. `text` holds the text of the fields that ended and then that of the open one,
+/// which has `chars` code points.
+pub struct Reader {
+    pub dialect: Dialect
+    /// The most code points of a field, which may be negative.
+    pub limit: i64
+    pub state: State = .StartRecord
+    /// Whether the open field started without a quote.
+    pub is_unquoted: bool = false
+    pub text: Vec<u8> = []
+    pub chars: u64 = 0
+    pub fields: Vec<Field> = []
+}
+
+/// Adds `n` code points to the open field. CPython checks the limit before each character.
+fn Reader.add(mut r: Reader, bytes: [u8], n: u64) fails { Fault } {
+    if n == 0 { return }
+    if r.limit < 0 || r.chars + n > r.limit.to_u64() {
+        let limit = r.limit
+        fail Fault { message: "field larger than field limit ($limit)" }
+    }
+    r.text.push_bytes(bytes)
+    r.chars += n
+}
+
+/// Ends the open field.
+pub fn Reader.save(mut r: Reader) {
+    r.fields.push(Field { end: r.text.len(), chars: r.chars, is_quoted: !r.is_unquoted })
+    r.chars = 0
+}
+
+fn is_break(c: u32) -> bool { c == 10 || c == 13 || c == END_OF_LINE }
+
+fn Reader.end_line(mut r: Reader, c: u32) {
+    r.save()
+    r.state = if c == END_OF_LINE { .StartRecord } else { .EatLineBreak }
+}
+
+/// CPython's `parse_process_char` for the code point `c`, whose bytes are `bytes`, or the end of the line.
+fn Reader.step(mut r: Reader, c: u32, bytes: [u8]) fails { Fault } {
+    let d = r.dialect
+    if r.state is .StartRecord {
+        if c == END_OF_LINE { return }
+        if is_break(c) {
+            r.state = .EatLineBreak
+            return
+        }
+        r.state = .StartField
+    }
+    if r.state is .AfterEscapedLineBreak {
+        if c == END_OF_LINE { return }
+        r.state = .InField
+    }
+    // An escaped end of a line is a newline in the field.
+    let shown: [u8] = if c == END_OF_LINE { "\n" } else { bytes }
+    match r.state {
+        .StartField => r.start_field(c, bytes)?,
+        .EscapedChar => {
+            r.add(shown, 1)?
+            r.state = if c == 10 || c == 13 { .AfterEscapedLineBreak } else { .InField }
+        },
+        .InField => {
+            if is_break(c) {
+                r.end_line(c)
+            } else if c == d.escape {
+                r.state = .EscapedChar
+            } else if c == d.delimiter {
+                r.save()
+                r.state = .StartField
+            } else {
+                r.add(bytes, 1)?
+            }
+        },
+        .InQuotedField => {
+            if c == END_OF_LINE { return }
+            if c == d.escape {
+                r.state = .EscapeInQuotedField
+            } else if c == d.active_quote() {
+                r.state = if d.double_quote { .QuoteInQuotedField } else { .InField }
+            } else {
+                r.add(bytes, 1)?
+            }
+        },
+        .EscapeInQuotedField => {
+            r.add(shown, 1)?
+            r.state = .InQuotedField
+        },
+        .QuoteInQuotedField => r.after_quote(c, bytes)?,
+        _ => {
+            if c == END_OF_LINE {
+                r.state = .StartRecord
+            } else if !is_break(c) {
+                fail Fault {
+                    message: "new-line character seen in unquoted field - do you need to open the file with newline=''?",
+                }
+            }
+        },
+    }
+}
+
+fn Reader.start_field(mut r: Reader, c: u32, bytes: [u8]) fails { Fault } {
+    let d = r.dialect
+    r.is_unquoted = true
+    if is_break(c) {
+        r.end_line(c)
+    } else if c == d.active_quote() {
+        r.is_unquoted = false
+        r.state = .InQuotedField
+    } else if c == d.escape {
+        r.state = .EscapedChar
+    } else if c == 32 && d.skip_space {
+        return
+    } else if c == d.delimiter {
+        r.save()
+    } else {
+        r.add(bytes, 1)?
+        r.state = .InField
+    }
+}
+
+/// Reads the character after a quote in a quoted field.
+fn Reader.after_quote(mut r: Reader, c: u32, bytes: [u8]) fails { Fault } {
+    let d = r.dialect
+    if c == d.active_quote() {
+        r.add(bytes, 1)?
+        r.state = .InQuotedField
+    } else if c == d.delimiter {
+        r.save()
+        r.state = .StartField
+    } else if is_break(c) {
+        r.end_line(c)
+    } else if !d.strict {
+        r.add(bytes, 1)?
+        r.state = .InField
+    } else {
+        let message: Vec<u8> = []
+        message.push_bytes("'")
+        python.wtf8.push(mut message, d.delimiter)
+        message.push_bytes("' expected after '")
+        python.wtf8.push(mut message, d.quote)
+        message.push_bytes("'")
+        fail Fault { message: str.from_utf8_lossy(message) }
+    }
+}
+
+/// Feeds one line, a newline after it for `newline`, and its end. Runs of characters that the state reads as
+/// plain go to the field at once. The record is whole when the state is `StartRecord` again.
+pub fn Reader.line(mut r: Reader, bytes: [u8], newline: bool) fails { Fault } {
+    let d = r.dialect
+    let has_runs = d.is_ascii()
+    let escape = byte_or(d.escape, 10)
+    let quote = byte_or(d.active_quote(), escape)
+    let at: u64 = 0
+    while at < bytes.len() {
+        if has_runs && (r.state is .InField || r.state is .InQuotedField) {
+            let stops: [u8; 4] = if r.state is .InField {
+                [d.delimiter.to_u8(), escape, 10, 13]
+            } else {
+                [quote, escape, quote, escape]
+            }
+            let stop = find(bytes, at, stops)
+            r.add(bytes[at..stop], python.wtf8.count(bytes[at..stop]))?
+            at = stop
+            if at == bytes.len() { break }
+        }
+        let next = at
+        let c = python.wtf8.next(bytes, mut next)
+        r.step(c, bytes[at..next])?
+        at = next
+    }
+    if newline { r.step(10, "\n")? }
+    r.step(END_OF_LINE, "")?
+}
+
+/// Ends the input. Returns whether a record stands, which an open field leaves, or none does.
+pub fn Reader.finish(mut r: Reader) -> bool fails { Fault } {
+    if r.chars == 0 && !(r.state is .InQuotedField) { return false }
+    if r.dialect.strict { fail Fault { message: "unexpected end of data" } }
+    r.save()
+    true
+}
