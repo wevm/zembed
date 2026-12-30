@@ -2,14 +2,10 @@
 target datalayout = "e-m:e-p:32:32-p10:8:8-p20:8:8-i64:64-i128:128-n32:64-S128-ni:1:10:20"
 target triple = "wasm32-unknown-unknown"
 
-; The product of two words, low word first.
-define hidden fastcc noundef { i64, i64 } @product(i64 noundef %a, i64 %b) unnamed_addr #0 {
-  %x = zext i64 %a to i128
-  %y = zext i64 %b to i128
-  %p = mul i128 %x, %y
-  %low = trunc i128 %p to i64
-  %up = lshr i128 %p, 64
-  %high = trunc i128 %up to i64
+; Two words, the product first and then the exclusive or.
+define hidden fastcc noundef { i64, i64 } @both(i64 noundef %a, i64 %b) unnamed_addr #0 {
+  %low = mul i64 %a, %b
+  %high = xor i64 %a, %b
   %r0 = insertvalue { i64, i64 } poison, i64 %low, 0
   %r1 = insertvalue { i64, i64 } %r0, i64 %high, 1
   ret { i64, i64 } %r1
@@ -18,7 +14,7 @@ define hidden fastcc noundef { i64, i64 } @product(i64 noundef %a, i64 %b) unnam
 ; Uses the low word in a comparison and then adds the high word. LLVM 22's `experimental-mv` ABI
 ; reads the high word before the call that returns it.
 define i64 @digit(i64 %a) {
-  %r = call fastcc { i64, i64 } @product(i64 %a, i64 10)
+  %r = call fastcc { i64, i64 } @both(i64 %a, i64 10)
   %low = extractvalue { i64, i64 } %r, 0
   %high = extractvalue { i64, i64 } %r, 1
   %over = icmp ugt i64 %low, 9223372036854775801
@@ -29,8 +25,8 @@ define i64 @digit(i64 %a) {
 
 ; Two calls whose results mix, so a second word read late is the wrong one.
 define i64 @mixed(i64 %a, i64 %b) {
-  %r = call fastcc { i64, i64 } @product(i64 %a, i64 %a)
-  %s = tail call fastcc { i64, i64 } @product(i64 %b, i64 %b)
+  %r = call fastcc { i64, i64 } @both(i64 %a, i64 %b)
+  %s = tail call fastcc { i64, i64 } @both(i64 %b, i64 5)
   %rh = extractvalue { i64, i64 } %r, 1
   %sh = extractvalue { i64, i64 } %s, 1
   %d = sub i64 %rh, %sh

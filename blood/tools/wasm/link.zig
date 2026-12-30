@@ -413,12 +413,12 @@ fn writeSite(
 const check =
     \\const { exports: e } = new WebAssembly.Instance(new WebAssembly.Module(
     \\  require("fs").readFileSync(process.argv[1])));
-    \\const word = (n) => BigInt.asIntN(64, n), high = (a, b) => (a * b) >> 64n;
+    \\const word = (n) => BigInt.asIntN(64, n), high = (a, b) => a ^ b;
     \\const equal = (a, b) => { if (a !== b) throw new Error(`${a} is not ${b}`); };
     \\for (const a of [0n, 1n, 1844674407370955162n, 5n << 60n, (1n << 64n) - 1n]) {
     \\  const low = BigInt.asUintN(64, a * 10n);
-    \\  equal(e.digit(word(a)), high(a, 10n) + (low > 9223372036854775801n ? 1n : 0n));
-    \\  for (const b of [0n, 3n << 62n]) equal(e.mixed(word(a), word(b)), word(high(a, a) - high(b, b)));
+    \\  equal(e.digit(word(a)), word(high(a, 10n) + (low > 9223372036854775801n ? 1n : 0n)));
+    \\  for (const b of [0n, 3n << 62n]) equal(e.mixed(word(a), word(b)), word(high(a, b) - high(b, 5n)));
     \\}
     \\for (let a = 0; a < 255; a++) equal(e.compare(a + 512), a > 200 ? 1 : 0);
     \\equal(e.moved(21n), 63n);
