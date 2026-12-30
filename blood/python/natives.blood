@@ -18,9 +18,10 @@ pub enum Owner {
 /// The payload of `Class`, for a value known to be one.
 @inline
 pub fn Owner.as_class(x: Owner) -> python.Cls {
-    let .Class(v) = x else { assert false
-        return python.Cls.Object }
-    v
+    match x {
+        .Class(cls) => cls,
+        _ => python.unreachable(),
+    }
 }
 
 /// A `setter` entry supplies the `fset` of the property entry with the same name.
@@ -63,7 +64,7 @@ pub fn entry(index: u32) -> Entry {
             0 => .Builtins,
             1 => .Sys,
             2 => .Native,
-            _ => .Class(python.cls_at((o - 3).to_u32())),
+            _ => .Class(python.cls_at((o - FIRST_CLASS).to_u32())),
         },
         name: python.natives_table.NAMES[index],
         kind: KIND_ALL[python.natives_table.KINDS[index]],
@@ -88,123 +89,145 @@ const SLOT_NAMES: [str; 80] = [
     "__contains__",
 ]
 
+priv fn is_slot_name(name: str) -> bool {
+    for slot in SLOT_NAMES { if slot == name { return true } }
+    false
+}
+
+/// Calls the native at `index` once the arguments have the count and the receiver it reads.
 pub fn call(mut vm: python.Vm, index: u32, a: python.call.Args) -> python.Value fails { python.Error } {
-    assert index < COUNT
     vm.charge(1)?
+    if !accepts(vm, index, a) { fail refusal(mut vm, index, a) }
+    run(mut vm, index, a)?
+}
+
+/// `OWNERS` of the first class. The owners below it are modules.
+const FIRST_CLASS: u8 = 3
+
+/// Whether the native takes the arguments: enough of them, a receiver of the class whose layout a
+/// method reads, and for a `__new__` a class that it may instantiate.
+@inline
+priv fn accepts(vm: python.Vm, index: u32, a: python.call.Args) -> bool {
+    let n = a.count()
+    if n < python.natives_table.MINS[index].to_u64() { return false }
+    let owner = python.natives_table.OWNERS[index]
+    if owner < FIRST_CLASS { return true }
+    let cls = vm.class(python.cls_at((owner - FIRST_CLASS).to_u32()))
+    match KIND_ALL[python.natives_table.KINDS[index]] {
+        .Method => n > 0 && python.object.is_instance(vm, a.at(vm, 0), cls),
+        .Static => n == 0 || python.natives_table.NAMES[index] != "__new__" || makes(vm, a.at(vm, 0), cls),
+        _ => true,
+    }
+}
+
+/// Whether `cls` is `base` or a class below it.
+@inline
+priv fn makes(vm: python.Vm, cls: python.Value, base: u32) -> bool {
+    python.object.is_class(vm, cls) && python.object.is_subclass(vm, cls.as_ref(), base)
+}
+
+/// The error of a call that `accepts` refuses.
+@cold
+priv fn refusal(mut vm: python.Vm, index: u32, a: python.call.Args) -> python.Error {
     let e = entry(index)
-    // Each method reads its receiver as argument 0, so an unbound call without one stops here.
-    if e.kind == .Method && e.owner is .Class(_) && a.count() == 0 {
-        let owner = python.object.class_name(vm, vm.class(e.owner.as_class()))
-        let message = python.cat([b"unbound method ", vm.heap.view(owner), b".", e.name, b"() needs an argument"])
-        fail vm.type_error(message)
-    }
-    if a.count() < e.min.to_u64() {
-        fail too_few(mut vm, e, a.count())
-    }
-    if e.kind == .Method && e.owner is .Class(_) && !python.object.is_instance(
-        vm, a.at(vm, 0), vm.class(e.owner.as_class()),
-    ) {
-        // A method reads its receiver's layout, so a receiver of another class stops here.
-        let owner = python.object.class_name(vm, vm.class(e.owner.as_class()))
-        let shown = python.object.type_name(vm, a.at(vm, 0))
-        // A slot wrapper words it as CPython's `wrapperdescr_call`, a method as `descr_check`.
-        for n in SLOT_NAMES {
-            if std.bytes.eq(n, e.name) {
-                fail vm.type_error(python.cat([
-                    b"descriptor '", e.name, b"' requires a '", vm.heap.view(owner), b"' object but received a '",
-                    vm.heap.view(shown), b"'",
-                ]))
-            }
-        }
-        fail vm.type_error(python.cat([
-            b"descriptor '", e.name, b"' for '", vm.heap.view(owner), b"' objects doesn't apply to a '",
-            vm.heap.view(shown), b"' object",
+    let owned = e.owner is .Class(_)
+    if a.count() < e.min.to_u64() && !(owned && e.kind == .Method && a.count() == 0) { return too_few(mut vm, e, a.count()) }
+    let base = vm.class(e.owner.as_class())
+    let owner = python.object.class_name(vm, base)
+    if a.count() == 0 {
+        return vm.type_error(python.cat([
+            b"unbound method ", vm.heap.view(owner), b".", e.name, b"() needs an argument",
         ]))
     }
-    if e.kind == .Static && e.owner is .Class(_) && a.count() > 0 && std.bytes.eq(e.name, b"__new__") {
-        // Each `__new__` reads argument 0 as a class it may instantiate.
-        let base = vm.class(e.owner.as_class())
-        let owner = python.object.class_name(vm, base)
-        let cls = a.at(vm, 0)
-        if !python.object.is_class(vm, cls) {
-            fail vm.type_error(python.cat([
-                vm.heap.view(owner), b".__new__(X): X is not a type object (",
-                vm.heap.view(python.object.type_name(vm, cls)), b")",
+    let first = a.at(vm, 0)
+    let shown = python.object.type_name(vm, first)
+    if e.kind == .Static {
+        if !python.object.is_class(vm, first) {
+            return vm.type_error(python.cat([
+                vm.heap.view(owner), b".__new__(X): X is not a type object (", vm.heap.view(shown), b")",
             ]))
         }
-        if !python.object.is_subclass(vm, cls.as_ref(), base) {
-            let sub = python.object.class_name(vm, cls.as_ref())
-            fail vm.type_error(python.cat([
-                vm.heap.view(owner), b".__new__(", vm.heap.view(sub), b"): ", vm.heap.view(sub),
-                b" is not a subtype of ", vm.heap.view(owner),
-            ]))
-        }
+        let sub = python.object.class_name(vm, first.as_ref())
+        return vm.type_error(python.cat([
+            vm.heap.view(owner), b".__new__(", vm.heap.view(sub), b"): ", vm.heap.view(sub),
+            b" is not a subtype of ", vm.heap.view(owner),
+        ]))
     }
-    run(mut vm, index, a)?
+    // A slot wrapper words it as CPython's `wrapperdescr_call`, a method as `descr_check`.
+    if is_slot_name(e.name) {
+        return vm.type_error(python.cat([
+            b"descriptor '", e.name, b"' requires a '", vm.heap.view(owner), b"' object but received a '",
+            vm.heap.view(shown), b"'",
+        ]))
+    }
+    vm.type_error(python.cat([
+        b"descriptor '", e.name, b"' for '", vm.heap.view(owner), b"' objects doesn't apply to a '",
+        vm.heap.view(shown), b"' object",
+    ]))
 }
 
 /// Runs the native at `index`.
 priv fn run(mut vm: python.Vm, index: u32, a: python.call.Args) -> python.Value fails { python.Error } {
-    if index < python.natives_table.NAT_NUM { return python.nat_core.native(
-        mut vm, index - python.natives_table.NAT_CORE, a,
-    )? }
-    if index < python.natives_table.NAT_STR { return python.nat_num.native(
-        mut vm, index - python.natives_table.NAT_NUM, a,
-    )? }
-    if index < python.natives_table.NAT_COLL { return python.nat_str.native(
-        mut vm, index - python.natives_table.NAT_STR, a,
-    )? }
-    if index < python.natives_table.NAT_MISC { return python.nat_coll.native(
-        mut vm, index - python.natives_table.NAT_COLL, a,
-    )? }
-    if index < python.natives_table.NAT_LIB { return python.nat_misc.native(
-        mut vm, index - python.natives_table.NAT_MISC, a,
-    )? }
-    if index < python.natives_table.NAT_SRE { return python.nat_lib.native(
-        mut vm, index - python.natives_table.NAT_LIB, a,
-    )? }
-    if index < python.natives_table.NAT_CODECS { return python.nat_sre.native(
-        mut vm, index - python.natives_table.NAT_SRE, a,
-    )? }
-    if index < python.natives_table.NAT_UCD { return python.nat_codecs.native(
-        mut vm, index - python.natives_table.NAT_CODECS, a,
-    )? }
-    if index < python.natives_table.NAT_HASH { return python.nat_ucd.native(
-        mut vm, index - python.natives_table.NAT_UCD, a,
-    )? }
-    if index < python.natives_table.NAT_BIN { return python.nat_hash.native(
-        mut vm, index - python.natives_table.NAT_HASH, a,
-    )? }
-    if index < python.natives_table.NAT_STRUCT { return python.nat_bin.native(
-        mut vm, index - python.natives_table.NAT_BIN, a,
-    )? }
-    if index < python.natives_table.NAT_RAND { return python.nat_struct.native(
-        mut vm, index - python.natives_table.NAT_STRUCT, a,
-    )? }
-    if index < python.natives_table.NAT_ZLIB { return python.nat_rand.native(
-        mut vm, index - python.natives_table.NAT_RAND, a,
-    )? }
-    if index < python.natives_table.NAT_LZMA { return python.nat_zlib.native(
-        mut vm, index - python.natives_table.NAT_ZLIB, a,
-    )? }
-    if index < python.natives_table.NAT_BZ2 { return python.nat_lzma.native(
-        mut vm, index - python.natives_table.NAT_LZMA, a,
-    )? }
-    if index < python.natives_table.NAT_AST { return python.nat_bz2.native(
-        mut vm, index - python.natives_table.NAT_BZ2, a,
-    )? }
-    if index < python.natives_table.NAT_ARRAY { return python.nat_ast.native(
-        mut vm, index - python.natives_table.NAT_AST, a,
-    )? }
-    if index < python.natives_table.NAT_IO { return python.nat_array.native(
-        mut vm, index - python.natives_table.NAT_ARRAY, a,
-    )? }
-    if index < python.natives_table.NAT_CSV { return python.nat_io.native(
-        mut vm, index - python.natives_table.NAT_IO, a,
-    )? }
-    if index < python.natives_table.SLOTS { return python.nat_csv.native(
-        mut vm, index - python.natives_table.NAT_CSV, a,
-    )? }
+    if index < python.natives_table.NAT_NUM {
+        return python.nat_core.native(mut vm, index - python.natives_table.NAT_CORE, a)?
+    }
+    if index < python.natives_table.NAT_STR {
+        return python.nat_num.native(mut vm, index - python.natives_table.NAT_NUM, a)?
+    }
+    if index < python.natives_table.NAT_COLL {
+        return python.nat_str.native(mut vm, index - python.natives_table.NAT_STR, a)?
+    }
+    if index < python.natives_table.NAT_MISC {
+        return python.nat_coll.native(mut vm, index - python.natives_table.NAT_COLL, a)?
+    }
+    if index < python.natives_table.NAT_LIB {
+        return python.nat_misc.native(mut vm, index - python.natives_table.NAT_MISC, a)?
+    }
+    if index < python.natives_table.NAT_SRE {
+        return python.nat_lib.native(mut vm, index - python.natives_table.NAT_LIB, a)?
+    }
+    if index < python.natives_table.NAT_CODECS {
+        return python.nat_sre.native(mut vm, index - python.natives_table.NAT_SRE, a)?
+    }
+    if index < python.natives_table.NAT_UCD {
+        return python.nat_codecs.native(mut vm, index - python.natives_table.NAT_CODECS, a)?
+    }
+    if index < python.natives_table.NAT_HASH {
+        return python.nat_ucd.native(mut vm, index - python.natives_table.NAT_UCD, a)?
+    }
+    if index < python.natives_table.NAT_BIN {
+        return python.nat_hash.native(mut vm, index - python.natives_table.NAT_HASH, a)?
+    }
+    if index < python.natives_table.NAT_STRUCT {
+        return python.nat_bin.native(mut vm, index - python.natives_table.NAT_BIN, a)?
+    }
+    if index < python.natives_table.NAT_RAND {
+        return python.nat_struct.native(mut vm, index - python.natives_table.NAT_STRUCT, a)?
+    }
+    if index < python.natives_table.NAT_ZLIB {
+        return python.nat_rand.native(mut vm, index - python.natives_table.NAT_RAND, a)?
+    }
+    if index < python.natives_table.NAT_LZMA {
+        return python.nat_zlib.native(mut vm, index - python.natives_table.NAT_ZLIB, a)?
+    }
+    if index < python.natives_table.NAT_BZ2 {
+        return python.nat_lzma.native(mut vm, index - python.natives_table.NAT_LZMA, a)?
+    }
+    if index < python.natives_table.NAT_AST {
+        return python.nat_bz2.native(mut vm, index - python.natives_table.NAT_BZ2, a)?
+    }
+    if index < python.natives_table.NAT_ARRAY {
+        return python.nat_ast.native(mut vm, index - python.natives_table.NAT_AST, a)?
+    }
+    if index < python.natives_table.NAT_IO {
+        return python.nat_array.native(mut vm, index - python.natives_table.NAT_ARRAY, a)?
+    }
+    if index < python.natives_table.NAT_CSV {
+        return python.nat_io.native(mut vm, index - python.natives_table.NAT_IO, a)?
+    }
+    if index < python.natives_table.SLOTS {
+        return python.nat_csv.native(mut vm, index - python.natives_table.NAT_CSV, a)?
+    }
     python.slots.native(mut vm, index - python.natives_table.SLOTS, a)?
 }
 
@@ -225,20 +248,14 @@ priv fn too_few(mut vm: python.Vm, e: Entry, n: u64) -> python.Error {
 }
 
 @inline
-pub fn is_object_init(index: u32) -> bool {
-    index == python.natives_table.OBJECT_INIT
-}
+pub fn is_object_init(index: u32) -> bool { index == python.natives_table.OBJECT_INIT }
 
 @inline
-pub fn is_object_new(index: u32) -> bool {
-    index == python.natives_table.OBJECT_NEW
-}
+pub fn is_object_new(index: u32) -> bool { index == python.natives_table.OBJECT_NEW }
 
 /// Whether the native at `index` is the builtin `len`.
 @inline
-pub fn is_len(index: u32) -> bool {
-    index == python.natives_table.LEN
-}
+pub fn is_len(index: u32) -> bool { index == python.natives_table.LEN }
 
 /// Runs a native `__new__` for a class call: `new(cls, *args)`. When the class keeps
 /// `object.__init__`, `object.__new__` refuses arguments as CPython does.
@@ -268,12 +285,8 @@ priv fn construct_with(
 /// counting the receiver, and no keywords.
 pub fn arity(mut vm: python.Vm, a: python.call.Args, name: [u8], min: u64, max: u64) fails { python.Error } {
     let n = a.count()
-    if a.names.n != 0 {
-        fail vm.type_error(python.cat([name, b"() takes no keyword arguments"]))
-    }
-    if n >= min && n <= max {
-        return
-    }
+    if a.names.n != 0 { fail vm.type_error(python.cat([name, b"() takes no keyword arguments"])) }
+    if n >= min && n <= max { return }
     if min == max {
         if min == 1 {
             fail vm.type_error(python.cat([name, b"() takes exactly one argument (", python.dec(n), b" given)"]))
@@ -301,12 +314,8 @@ pub fn method_arity(mut vm: python.Vm, a: python.call.Args, name: [u8], min: u64
         fail vm.type_error(python.cat([b"descriptor '", name, b"' needs an argument"]))
     }
     let n = a.count() - 1
-    if a.names.n != 0 {
-        fail vm.type_error(python.cat([name, b"() takes no keyword arguments"]))
-    }
-    if n >= min && n <= max {
-        return
-    }
+    if a.names.n != 0 { fail vm.type_error(python.cat([name, b"() takes no keyword arguments"])) }
+    if n >= min && n <= max { return }
     if min == max {
         if min == 0 {
             fail vm.type_error(python.cat([name, b"() takes no arguments (", python.dec(n), b" given)"]))
@@ -347,14 +356,8 @@ pub fn receiver(
 
 /// The positional argument `i`, the keyword `key`, or `default`.
 pub fn opt(vm: python.Vm, a: python.call.Args, i: u64, key: [u8], default: python.Value) -> python.Value {
-    if i < a.count() {
-        return a.at(vm, i)
-    }
-    if key.len() > 0 {
-        if a.kwarg(vm, key) is .Some(v) {
-            return v
-        }
-    }
+    if i < a.count() { return a.at(vm, i) }
+    if key.len() > 0 { return a.kwarg(vm, key) ?? default }
     default
 }
 
@@ -369,7 +372,7 @@ pub fn keywords(mut vm: python.Vm, a: python.call.Args, name: [u8], allowed: [Ve
 }
 
 priv fn allows(allowed: [Vec<u8>], key: [u8]) -> bool {
-    for ok in allowed { if std.bytes.eq(ok, key) { return true } }
+    for ok in allowed { if ok == key { return true } }
     false
 }
 

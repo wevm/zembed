@@ -34,7 +34,7 @@ fn heap_hash(mut m: python.Machine) -> u64 {
 }
 
 fn answers(mut m: python.Machine, status: u32, v: python.vm_vectors_tests.Vector, run: python.vm_vectors_tests.Run) -> bool {
-    status == run.status && std.bytes.eq(m.vm.stdout, v.stdout) && std.bytes.eq(m.vm.stderr, v.stderr)
+    status == run.status && m.vm.stdout == v.stdout && m.vm.stderr == v.stderr
         && 5_000_000 - m.vm.fuel == run.fuel && python.gc.verify(m.vm)
 }
 

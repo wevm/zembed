@@ -111,7 +111,7 @@ pub fn Arena.byte(a: Arena, t: Text, i: u32) -> u8 {
 @inline
 pub fn Arena.same(a: Arena, x: Text, y: Text) -> bool {
     if x.n != y.n { return false }
-    x.at == y.at || std.bytes.eq(a.view(x), a.view(y))
+    x.at == y.at || a.view(x) == a.view(y)
 }
 
 @inline
@@ -394,7 +394,7 @@ priv fn text_of(bytes: [u8], t: Text) -> [u8] from { bytes } { bytes[t.at..t.at 
 
 @inline
 priv fn same(bytes: [u8], x: Text, y: Text) -> bool {
-    x.n == y.n && (x.at == y.at || std.bytes.eq(text_of(bytes, x), text_of(bytes, y)))
+    x.n == y.n && (x.at == y.at || text_of(bytes, x) == text_of(bytes, y))
 }
 
 /// The position of `name`, or none. `bytes` holds the texts, which are `Arena.bytes`.

@@ -47,7 +47,7 @@ priv fn parse(argv: [Vec<u8>]) -> Option<Command> {
     let i: u64 = 1
     while i < argv.len() {
         let arg: [u8] = argv[i]
-        if std.bytes.eq(arg, b"--") {
+        if arg == b"--" {
             i += 1
             break
         }
@@ -84,7 +84,7 @@ priv fn parse(argv: [Vec<u8>]) -> Option<Command> {
         }
         i += 1
     }
-    if i < argv.len() && !std.bytes.eq(argv[i], b"-") {
+    if i < argv.len() && argv[i] != b"-" {
         cmd.kind = .Script
         cmd.target = argv[i].clone()
     }
@@ -198,7 +198,7 @@ priv fn start(mut vm: python.Vm, a: python.call.Args) -> Option<(i64, Vec<u8>)> 
     let .Some(cmd) = parse(argv) else { return .Some((2, b"Argument expected for the option\n".to_vec())) }
     if lazy_mode(cmd, env) is .Some(mode) {
         let (value, source) = mode
-        if !std.bytes.eq(value, b"all") && !std.bytes.eq(value, b"normal") {
+        if value != b"all" && value != b"normal" {
             return .Some((1, python.cat([
                 b"Fatal Python error: config_init_lazy_imports: ", source,
                 b": invalid value; expected 'all' or 'normal'\nPython runtime state: preinitialized\n\n",
@@ -421,7 +421,7 @@ priv fn setup(mut child: python.Vm, cmd: Command, path: [Vec<u8>]) fails { pytho
         let state = child.prelude_value(b"_lazy_state")?
         let items = python.coll.list_items(child, state.as_ref())
         assert items.n == 3
-        child.heap.put(items, 0, python.boolean(std.bytes.eq(value, b"all")))
+        child.heap.put(items, 0, python.boolean(value == b"all"))
         child.heap.put(items, 1, name)
     }
     set_flags(mut child, cmd)?
@@ -440,7 +440,7 @@ priv fn set_flags(mut child: python.Vm, cmd: Command) fails { python.Error } {
     assert items.n > 16
     let ignore_env = cmd.isolated || cmd.ignore_env
     let dev = !ignore_env && env_set(child, b"PYTHONDEVMODE")
-    for x in cmd.xopt { if std.bytes.eq(x, b"dev") { dev = true } }
+    for x in cmd.xopt { if x == b"dev" { dev = true } }
     let safe = cmd.isolated || cmd.safe_path || !ignore_env && env_set(child, b"PYTHONSAFEPATH")
     // The fields of `_sys_setup` in the prelude: ignore_environment, isolated, dev_mode and safe_path.
     child.heap.put(items, 7, python.int(if ignore_env { 1 } else { 0 }))

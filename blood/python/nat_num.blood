@@ -128,7 +128,7 @@ priv fn int_new(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { 
     let base = if n >= 2 { a.at(vm, 2) } else { python.EMPTY }
     for i in 0..a.names.n {
         let key = kept(vm, python.text.slice(vm, vm.heap.at(a.names, i)))
-        if !std.bytes.eq(key, b"base") {
+        if key != b"base" {
             fail refuse(mut vm, [b"int() got an unexpected keyword argument '", key, b"'"])
         }
         base = vm.heap.at(a.kw, i)
@@ -315,8 +315,8 @@ priv fn little_arg(mut vm: python.Vm, a: python.call.Args) -> bool fails { pytho
         fail refuse(mut vm, [b"to_bytes() argument 'byteorder' must be str, not ", shown])
     }
     let s = vm.heap.view(python.text.slice(vm, order))
-    if std.bytes.eq(s, b"little") { return true }
-    if std.bytes.eq(s, b"big") { return false }
+    if s == b"little" { return true }
+    if s == b"big" { return false }
     fail vm.raise_msg(.ValueError, b"byteorder must be either 'little' or 'big'")
 }
 
@@ -537,9 +537,9 @@ priv fn complex_new(mut vm: python.Vm, a: python.call.Args) -> python.Value fail
     let im = if a.count() > 2 { a.at(vm, 2) } else { python.EMPTY }
     for i in 0..a.names.n {
         let key = kept(vm, python.text.slice(vm, vm.heap.at(a.names, i)))
-        if std.bytes.eq(key, b"real") {
+        if key == b"real" {
             re = vm.heap.at(a.kw, i)
-        } else if std.bytes.eq(key, b"imag") {
+        } else if key == b"imag" {
             im = vm.heap.at(a.kw, i)
         } else {
             fail refuse(mut vm, [b"complex() got an unexpected keyword argument '", key, b"'"])

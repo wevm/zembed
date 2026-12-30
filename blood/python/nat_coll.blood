@@ -1112,7 +1112,7 @@ priv fn slice_indices(mut vm: python.Vm, a: python.call.Args) -> python.Value fa
 priv fn keyword_is(mut vm: python.Vm, a: python.call.Args, i: u32, name: [u8]) fails { python.Error } {
     assert i < a.names.n
     let k = kept(vm, python.text.slice(vm, vm.heap.at(a.names, i)))
-    if !std.bytes.eq(k, name) {
+    if k != name {
         fail refuse(mut vm, [b"'", k, b"' is an invalid keyword argument for enumerate()"])
     }
 }

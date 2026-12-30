@@ -524,7 +524,7 @@ priv fn Table.stmt(mut t: Table, s: u32) fails { python.Error } {
         .ImportFrom(f) => {
             for i6 in 0..f.names.n {
                 let alias = t.a.aliases[f.names.at + i6]
-                if std.bytes.eq(t.a.view(alias.name), b"*") {
+                if t.a.view(alias.name) == b"*" {
                     // The compiler reports a lazy star import with its own message.
                     if t.a.scopes[t.current].kind != .Module && !t.a.stmts[s].lazy {
                         let text = t.a.text(b"import * only allowed at module level")
@@ -714,10 +714,10 @@ priv fn Table.expr(mut t: Table, e: u32) fails { python.Error } {
     match t.a.exprs[e].kind {
         .Name(n) => {
             t.add(n, USE, t.a.exprs[e].line)?
-            if std.bytes.eq(t.a.view(n), b"super") && t.a.scopes[t.current].kind == .Function {
+            if t.a.view(n) == b"super" && t.a.scopes[t.current].kind == .Function {
                 t.a.scopes[t.current].needs_class = true
             }
-            if std.bytes.eq(t.a.view(n), b"__class__") && t.a.scopes[t.current].kind != .Class {
+            if t.a.view(n) == b"__class__" && t.a.scopes[t.current].kind != .Class {
                 t.a.scopes[t.current].needs_class = true
             }
         },
@@ -892,11 +892,9 @@ priv fn Table.expr(mut t: Table, e: u32) fails { python.Error } {
 priv fn Table.mark_generator(mut t: Table, line: u32) fails { python.Error } {
     if t.a.scopes[t.current].kind == .Comprehension {
         let name = t.a.scopes[t.current].name
-        fail t.fail_(if std.bytes.eq(
-            t.a.view(name), b"<listcomp>",
-        ) { let text = t.a.text(b"'yield' inside list comprehension")
-                text } else if std.bytes.eq(t.a.view(name), b"<setcomp>") { let text = t.a.text(b"'yield' inside set comprehension")
-                text } else if std.bytes.eq(t.a.view(name), b"<dictcomp>") { let text = t.a.text(b"'yield' inside dict comprehension")
+        fail t.fail_(if t.a.view(name) == b"<listcomp>" { let text = t.a.text(b"'yield' inside list comprehension")
+                text } else if t.a.view(name) == b"<setcomp>" { let text = t.a.text(b"'yield' inside set comprehension")
+                text } else if t.a.view(name) == b"<dictcomp>" { let text = t.a.text(b"'yield' inside dict comprehension")
                 text } else { let text = t.a.text(b"'yield' inside generator expression")
                 text }, line)
     }
@@ -1081,7 +1079,7 @@ priv fn Table.host_slots(mut t: Table, h: u32) {
         for i: u64 in 0..t.a.scopes[s].bindings.keys.len() {
             let name = t.a.scopes[s].bindings.keys[i]
             let b = t.a.scopes[s].bindings.values[i]
-            if std.bytes.eq(t.a.view(name), b".0") {
+            if t.a.view(name) == b".0" {
                 continue
             }
             if b == .Local && Scope.local_index(t.a, h, name).is_none() {
@@ -1112,7 +1110,7 @@ priv fn Table.adopt(mut t: Table, s: u32, child: u32) {
         if uncaptured && local {
             continue
         }
-        let class_name = std.bytes.eq(t.a.view(name), b"__class__")
+        let class_name = t.a.view(name) == b"__class__"
         if t.a.scopes[s].kind == .Class && class_name && uncaptured {
             // An inlined comprehension in a class body reads `__class__` as a global, as
             // CPython's `inline_comprehension` drops it from the class's free names.
@@ -1126,7 +1124,7 @@ priv fn Table.adopt(mut t: Table, s: u32, child: u32) {
             }
             continue
         }
-        if t.a.scopes[s].kind == .Class && std.bytes.eq(t.a.view(name), b"__classdict__") {
+        if t.a.scopes[s].kind == .Class && t.a.view(name) == b"__classdict__" {
             t.a.scopes[s].classdict_cell = true
             if !Table.contains(t.a, t.a.scopes[s].cellvars, name) {
                 t.a.scopes[s].cellvars.push(name)

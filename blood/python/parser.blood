@@ -12,7 +12,7 @@ pub const KEYWORDS: [[u8]; 35] = [
 ]
 pub fn is_keyword(a: python.Arena, name: python.Text) -> bool {
     for k in KEYWORDS {
-        if std.bytes.eq(k, a.view(name)) {
+        if k == a.view(name) {
             return true
         }
     }
@@ -135,11 +135,11 @@ priv fn Parser.peek(mut p: Parser) -> python.lexer.Token fails { python.Error } 
 }
 
 priv fn Parser.is_op(p: Parser, text: [u8]) -> bool {
-    p.tok.kind == .Op && std.bytes.eq(p.a.view(p.tok.text), text)
+    p.tok.kind == .Op && p.a.view(p.tok.text) == text
 }
 
 priv fn Parser.is_word(p: Parser, text: [u8]) -> bool {
-    p.tok.kind == .Name && std.bytes.eq(p.a.view(p.tok.text), text)
+    p.tok.kind == .Name && p.a.view(p.tok.text) == text
 }
 
 priv fn Parser.take_op(mut p: Parser, text: [u8]) -> bool fails { python.Error } {
@@ -161,7 +161,7 @@ priv fn Parser.take_word(mut p: Parser, text: [u8]) -> bool fails { python.Error
 priv fn Parser.expect_op(mut p: Parser, text: [u8]) fails { python.Error } {
     if !p.take_op(text)? {
         let after = ParserPos { line: p.last_line, col: p.last_col }
-        if std.bytes.eq(text, b":") {
+        if text == b":" {
             fail p.fail_pos(after, b"expected ':'")
         }
         fail p.fail_(b"invalid syntax")
@@ -355,28 +355,28 @@ priv fn Parser.block(mut p: Parser) -> python.List<u32> fails { python.Error } {
 priv fn Parser.compound(mut p: Parser) -> Option<u32> fails { python.Error } {
     let word = p.tok.text
     let line = p.here()
-    if std.bytes.eq(p.a.view(word), b"if") {
+    if p.a.view(word) == b"if" {
         return .Some(p.if_stmt()?)
     }
-    if std.bytes.eq(p.a.view(word), b"while") {
+    if p.a.view(word) == b"while" {
         return .Some(p.while_stmt()?)
     }
-    if std.bytes.eq(p.a.view(word), b"for") {
+    if p.a.view(word) == b"for" {
         return .Some(p.for_stmt(false, line)?)
     }
-    if std.bytes.eq(p.a.view(word), b"try") {
+    if p.a.view(word) == b"try" {
         return .Some(p.try_stmt()?)
     }
-    if std.bytes.eq(p.a.view(word), b"with") {
+    if p.a.view(word) == b"with" {
         return .Some(p.with_stmt(false, line)?)
     }
-    if std.bytes.eq(p.a.view(word), b"def") {
+    if p.a.view(word) == b"def" {
         return .Some(p.func_def(python.List { at: 0, n: 0 }, false, line)?)
     }
-    if std.bytes.eq(p.a.view(word), b"class") {
+    if p.a.view(word) == b"class" {
         return .Some(p.class_def(python.List { at: 0, n: 0 }, line)?)
     }
-    if std.bytes.eq(p.a.view(word), b"async") {
+    if p.a.view(word) == b"async" {
         let next_tok = p.peek()?
         if next_tok.kind != .Name {
             return .None
@@ -393,7 +393,7 @@ priv fn Parser.compound(mut p: Parser) -> Option<u32> fails { python.Error } {
         }
         fail p.fail_(b"invalid syntax")
     }
-    if std.bytes.eq(p.a.view(word), b"match") {
+    if p.a.view(word) == b"match" {
         return p.match_stmt()?
     }
     .None
@@ -583,7 +583,7 @@ priv fn Parser.func_def(
 ) -> u32 fails { python.Error } {
     let _ = p.advance()?
     let name = p.identifier()?
-    if std.bytes.eq(p.a.view(name), b"__debug__") {
+    if p.a.view(name) == b"__debug__" {
         fail p.fail_(b"cannot assign to __debug__")
     }
     let tparams: python.List<python.ast.TypeParam> = if p.is_op(b"[") { p.type_params()? } else { python.List {
@@ -678,7 +678,7 @@ priv fn Parser.type_params(mut p: Parser) -> python.List<python.ast.TypeParam> f
 priv fn Parser.class_def(mut p: Parser, decorators: python.List<u32>, line: ParserPos) -> u32 fails { python.Error } {
     let _ = p.advance()?
     let name = p.identifier()?
-    if std.bytes.eq(p.a.view(name), b"__debug__") {
+    if p.a.view(name) == b"__debug__" {
         fail p.fail_(b"cannot assign to __debug__")
     }
     let tparams: python.List<python.ast.TypeParam> = if p.is_op(b"[") { p.type_params()? } else { python.List {
@@ -833,11 +833,11 @@ priv fn Parser.simple(mut p: Parser) -> u32 fails { python.Error } {
     let line = p.here()
     if p.tok.kind == .Name {
         let w = p.tok.text
-        if std.bytes.eq(p.a.view(w), b"pass") {
+        if p.a.view(w) == b"pass" {
             let _ = p.advance()?
             return p.stmt(line, .Pass)
         }
-        if std.bytes.eq(p.a.view(w), b"break") {
+        if p.a.view(w) == b"break" {
             let _ = p.advance()?
             if p.star_block && !p.ast_mode {
                 fail p.fail_(STAR_EXIT)
@@ -847,7 +847,7 @@ priv fn Parser.simple(mut p: Parser) -> u32 fails { python.Error } {
             }
             return p.stmt(line, .Break)
         }
-        if std.bytes.eq(p.a.view(w), b"continue") {
+        if p.a.view(w) == b"continue" {
             let _ = p.advance()?
             if p.star_block && !p.ast_mode {
                 fail p.fail_(STAR_EXIT)
@@ -857,20 +857,20 @@ priv fn Parser.simple(mut p: Parser) -> u32 fails { python.Error } {
             }
             return p.stmt(line, .Continue)
         }
-        if std.bytes.eq(p.a.view(w), b"return") {
+        if p.a.view(w) == b"return" {
             return p.return_stmt()?
         }
-        if std.bytes.eq(p.a.view(w), b"yield") {
+        if p.a.view(w) == b"yield" {
             let item: python.ast.StmtKind = .Expr(p.yield_expr()?)
             return p.stmt(line, item)
         }
-        if std.bytes.eq(p.a.view(w), b"raise") {
+        if p.a.view(w) == b"raise" {
             return p.raise_stmt()?
         }
-        if std.bytes.eq(p.a.view(w), b"global") || std.bytes.eq(p.a.view(w), b"nonlocal") {
+        if p.a.view(w) == b"global" || p.a.view(w) == b"nonlocal" {
             return p.scope_stmt()?
         }
-        if std.bytes.eq(p.a.view(w), b"del") {
+        if p.a.view(w) == b"del" {
             let _ = p.advance()?
             if p.is_op(b"*") {
                 fail p.fail_(b"cannot delete starred")
@@ -882,19 +882,19 @@ priv fn Parser.simple(mut p: Parser) -> u32 fails { python.Error } {
             }
             return p.stmt(line, .Delete(targets))
         }
-        if std.bytes.eq(p.a.view(w), b"assert") {
+        if p.a.view(w) == b"assert" {
             let _ = p.advance()?
             let cond = p.expression()?
             let msg: Option<u32> = if p.take_op(b",")? { .Some(p.expression()?) } else { .None }
             return p.stmt(line, .Assert(python.ast.StmtAssert { cond, msg }))
         }
-        if std.bytes.eq(p.a.view(w), b"import") {
+        if p.a.view(w) == b"import" {
             return p.import_stmt(line)?
         }
-        if std.bytes.eq(p.a.view(w), b"from") {
+        if p.a.view(w) == b"from" {
             return p.from_stmt(line)?
         }
-        if std.bytes.eq(p.a.view(w), b"type") {
+        if p.a.view(w) == b"type" {
             let n = p.peek()?
             if n.kind == .Name {
                 return p.type_alias()?
@@ -902,15 +902,11 @@ priv fn Parser.simple(mut p: Parser) -> u32 fails { python.Error } {
         }
         // `lazy` is a soft keyword before `import` and `from` (PEP 810). The import runs
         // at once, which differs from CPython 3.15 only in when its side effects happen.
-        if std.bytes.eq(p.a.view(w), b"lazy") {
+        if p.a.view(w) == b"lazy" {
             let n = p.peek()?
-            if n.kind == .Name && (std.bytes.eq(p.a.view(n.text), b"import") || std.bytes.eq(
-                p.a.view(n.text), b"from",
-            )) {
+            if n.kind == .Name && (p.a.view(n.text) == b"import" || p.a.view(n.text) == b"from") {
                 let _ = p.advance()?
-                let s = if std.bytes.eq(
-                    p.a.view(n.text), b"import",
-                ) { p.import_stmt(line)? } else { p.from_stmt(line)? }
+                let s = if p.a.view(n.text) == b"import" { p.import_stmt(line)? } else { p.from_stmt(line)? }
                 p.a.stmts[s].lazy = true
                 return s
             }
@@ -966,7 +962,7 @@ priv fn Parser.scope_stmt(mut p: Parser) -> u32 fails { python.Error } {
             break
         }
     }
-    if std.bytes.eq(p.a.view(t.text), b"global") {
+    if p.a.view(t.text) == b"global" {
         let value = Parser.at(t)
         let list = p.a.list_names(names)
         return p.stmt(value, .Global(list))
@@ -1051,9 +1047,9 @@ priv fn Parser.from_stmt(mut p: Parser, line: ParserPos) -> u32 fails { python.E
         }
     }
     if module_name is .Some(m) {
-        if std.bytes.eq(p.a.view(m), b"__future__") {
+        if p.a.view(m) == b"__future__" {
             for ax in names {
-                if std.bytes.eq(p.a.view(ax.name), b"annotations") {
+                if p.a.view(ax.name) == b"annotations" {
                     p.future_annotations = true
                 }
             }
@@ -1070,7 +1066,7 @@ priv fn Parser.aug_op(a: python.Arena, text: python.Text) -> Option<python.ast.B
         (b"&=", .Bitand),
     ]
     for entry in table {
-        if std.bytes.eq(entry.0, a.view(text)) {
+        if entry.0 == a.view(text) {
             return .Some(entry.1)
         }
     }
@@ -1263,7 +1259,7 @@ priv fn Parser.check_debug(mut p: Parser, e: u32, verb: python.Text) fails { pyt
         .Attribute(ax) => ax.name,
         _ => return,
     }
-    if std.bytes.eq(p.a.view(n), b"__debug__") {
+    if p.a.view(n) == b"__debug__" {
         fail p.fail_pos(Parser.start_of(p.a, e), python.cat([b"cannot ", p.a.view(verb), b" __debug__"]))
     }
 }
@@ -1458,11 +1454,11 @@ priv fn Parser.star_expression(mut p: Parser) -> u32 fails { python.Error } {
 priv fn Parser.named_expression(mut p: Parser) -> u32 fails { python.Error } {
     if p.tok.kind == .Name && !is_keyword(p.a, p.tok.text) {
         let n = p.peek()?
-        if n.kind == .Op && std.bytes.eq(p.a.view(n.text), b":=") {
+        if n.kind == .Op && p.a.view(n.text) == b":=" {
             let line = p.here()
             let name = p.advance()?.text
             let _ = p.advance()?
-            if std.bytes.eq(p.a.view(name), b"__debug__") {
+            if p.a.view(name) == b"__debug__" {
                 fail p.fail_(b"cannot assign to __debug__")
             }
             return p.new(line, .Named(python.ast.ExprNamed { target: name, value: p.expression()? }))?
@@ -1577,7 +1573,7 @@ priv fn Parser.compare_op(mut p: Parser) -> Option<python.ast.CmpOp> fails { pyt
             [u8], python.ast.CmpOp,
         ); 6] = [(b"<", .Lt), (b"<=", .Le), (b">", .Gt), (b">=", .Ge), (b"==", .Eq), (b"!=", .Ne)]
         for entry in table {
-            if std.bytes.eq(entry.0, p.a.view(p.tok.text)) {
+            if entry.0 == p.a.view(p.tok.text) {
                 let _ = p.advance()?
                 return .Some(entry.1)
             }
@@ -1589,7 +1585,7 @@ priv fn Parser.compare_op(mut p: Parser) -> Option<python.ast.CmpOp> fails { pyt
     }
     if p.is_word(b"not") {
         let n = p.peek()?
-        if n.kind == .Name && std.bytes.eq(p.a.view(n.text), b"in") {
+        if n.kind == .Name && p.a.view(n.text) == b"in" {
             let _ = p.advance()?
             let _ = p.advance()?
             return .Some(.NotIn)
@@ -1846,7 +1842,7 @@ priv fn Parser.call_arguments(
 }
 
 priv fn Parser.is_assign(a: python.Arena, t: python.lexer.Token) -> bool {
-    t.kind == .Op && std.bytes.eq(a.view(t.text), b"=")
+    t.kind == .Op && a.view(t.text) == b"="
 }
 
 priv fn Parser.comprehensions(mut p: Parser) -> python.List<python.ast.Comprehension> fails { python.Error } {
@@ -1919,15 +1915,15 @@ priv fn Parser.atom_name(mut p: Parser) -> u32 fails { python.Error } {
     let t = p.tok
     let consts: [([u8], python.ast.Constant); 3] = [(b"None", .None), (b"True", .True), (b"False", .False)]
     for c in consts {
-        if std.bytes.eq(c.0, p.a.view(t.text)) {
+        if c.0 == p.a.view(t.text) {
             let _ = p.advance()?
             return p.new(Parser.at(t), .Constant(c.1))?
         }
     }
-    if std.bytes.eq(p.a.view(t.text), b"yield") {
+    if p.a.view(t.text) == b"yield" {
         fail p.fail_(b"invalid syntax")
     }
-    if is_keyword(p.a, t.text) && !std.bytes.eq(p.a.view(t.text), b"await") {
+    if is_keyword(p.a, t.text) && p.a.view(t.text) != b"await" {
         fail p.fail_(b"invalid syntax")
     }
     let _ = p.advance()?
@@ -2481,7 +2477,7 @@ priv fn Parser.sub_expression(mut p: Parser, src: python.Text, start: ParserPos)
                 }
                 // Two expressions side by side inside the field's parentheses read as a missing
                 // comma, as CPython's `invalid_expression` rule reports.
-                if std.bytes.eq(p.a.view(p.lex.message), b"invalid syntax") && Parser.starts_expression(p.a, sub.tok) {
+                if p.a.view(p.lex.message) == b"invalid syntax" && Parser.starts_expression(p.a, sub.tok) {
                     p.lex.message = p.a.text(b"invalid syntax. Perhaps you forgot a comma?")
                 }
                 p.lex.error_line = start.line
@@ -2590,7 +2586,7 @@ priv fn Parser.pattern_as(mut p: Parser) -> u32 fails { python.Error } {
     let line = p.here()
     if p.take_op(b"*")? {
         let name = p.identifier()?
-        return p.pat(line, .Star(if std.bytes.eq(p.a.view(name), b"_") { .None } else { .Some(name) }))
+        return p.pat(line, .Star(if p.a.view(name) == b"_" { .None } else { .Some(name) }))
     }
     let first = p.pattern_closed()?
     if p.is_op(b"|") {
@@ -2604,7 +2600,7 @@ priv fn Parser.pattern_as(mut p: Parser) -> u32 fails { python.Error } {
     }
     if p.take_word(b"as")? {
         let name = p.identifier()?
-        if std.bytes.eq(p.a.view(name), b"_") {
+        if p.a.view(name) == b"_" {
             fail p.fail_(b"cannot use '_' as a target")
         }
         return p.pat(line, .As(python.ast.PatternAs { pattern: .Some(first), name: .Some(name) }))
@@ -2689,10 +2685,10 @@ priv fn Parser.unplus(a: python.Arena, e: u32) -> u32 {
 
 priv fn Parser.pattern_name(mut p: Parser, line: ParserPos) -> u32 fails { python.Error } {
     let n = p.peek()?
-    let dotted = n.kind == .Op && (std.bytes.eq(p.a.view(n.text), b".") || std.bytes.eq(p.a.view(n.text), b"("))
+    let dotted = n.kind == .Op && (p.a.view(n.text) == b"." || p.a.view(n.text) == b"(")
     if !dotted {
         let name = p.advance()?.text
-        return p.pat(line, .Capture(if std.bytes.eq(p.a.view(name), b"_") { .None } else { .Some(name) }))
+        return p.pat(line, .Capture(if p.a.view(name) == b"_" { .None } else { .Some(name) }))
     }
     let e = p.new(line, .Name(p.advance()?.text))?
     while p.take_op(b".")? {
@@ -2737,7 +2733,7 @@ priv fn Parser.pattern_mapping(mut p: Parser, line: ParserPos) -> u32 fails { py
         }
         if p.take_op(b"**")? {
             rest = .Some(p.identifier()?)
-            if std.bytes.eq(p.a.view(python.must(rest)), b"_") {
+            if p.a.view(python.must(rest)) == b"_" {
                 fail p.fail_(b"invalid syntax")
             }
         } else {

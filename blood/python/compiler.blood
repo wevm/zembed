@@ -641,7 +641,7 @@ priv fn Compiler.async_stmt(mut c: Compiler, what: python.Text, line: u32) fails
     if c.await_allowed() {
         return
     }
-    fail c.fail_(if std.bytes.eq(c.a.view(what), b"for") { let text = c.a.text(b"'async for' outside async function")
+    fail c.fail_(if c.a.view(what) == b"for" { let text = c.a.text(b"'async for' outside async function")
             text } else { let text = c.a.text(b"'async with' outside async function")
             text }, line)
 }
@@ -978,7 +978,7 @@ priv fn Compiler.name_op(mut c: Compiler, raw: python.Text, access: CompilerAcce
                 return
             }
             // A type parameter's own scope binds it in a cell, which the class cannot shadow.
-            let own = b == .Cell || std.bytes.eq(c.a.view(name), b"__classdict__")
+            let own = b == .Cell || c.a.view(name) == b"__classdict__"
             if access == .Load && c.a.scopes[s].class_annotate && !own {
                 let text = c.a.text(b"__classdict__")
                 let classdict = python.must(python.symtable.Scope.deref_index(mut c.a, s, text))
@@ -1480,12 +1480,12 @@ priv fn Compiler.stmt(mut c: Compiler, s: u32) fails { python.Error } {
             c.import_stmt(names, item)?
         },
         .ImportFrom(f) => {
-            if c.a.stmts[s].lazy && f.module.is_some() && std.bytes.eq(c.a.view(python.must(f.module)), b"__future__") {
+            if c.a.stmts[s].lazy && f.module.is_some() && c.a.view(python.must(f.module)) == b"__future__" {
                 let text = c.a.text(b"lazy from __future__ import is not allowed")
                 fail c.fail_(text, c.a.stmts[s].line)
             }
             let flags = c.import_flags(s)?
-            if c.a.stmts[s].lazy && f.names.n == 1 && std.bytes.eq(c.a.view(c.a.aliases[f.names.at + 0].name), b"*") {
+            if c.a.stmts[s].lazy && f.names.n == 1 && c.a.view(c.a.aliases[f.names.at + 0].name) == b"*" {
                 let text = c.a.text(b"lazy from ... import * is not allowed")
                 fail c.fail_(text, c.a.stmts[s].line)
             }
@@ -1587,7 +1587,7 @@ priv fn Compiler.static_attributes(mut c: Compiler, attrs: u32) fails { python.E
 priv fn Compiler.note_static_attribute(mut c: Compiler, value: u32, name: python.Text) {
     let .Some(list) = c.static_attrs else { return }
     let .Name(owner) = c.a.exprs[value].kind else { return }
-    if !std.bytes.eq(c.a.view(owner), b"self") { return }
+    if c.a.view(owner) != b"self" { return }
     for i in 0..c.a.attr_lists[list].len() {
         if c.a.same(c.a.attr_lists[list][i], name) { return }
     }
@@ -2350,7 +2350,7 @@ priv fn Compiler.import_from(
         list[i] = .Str(alias.name)
     }
     c.load_const(.Tuple(c.a.list_consts(list)))?
-    let star = names.n == 1 && std.bytes.eq(c.a.view(c.a.aliases[names.at + 0].name), b"*")
+    let star = names.n == 1 && c.a.view(c.a.aliases[names.at + 0].name) == b"*"
     // A star import binds every name now, so it stays eager.
     let item = c.name_index(match module_name {
             .Some(v) => v,
@@ -3565,7 +3565,7 @@ priv fn Compiler.inline_comprehension(
     for i: u64 in 0..c.a.scopes[scope_].bindings.keys.len() {
         let name = c.a.scopes[scope_].bindings.keys[i]
         let b = c.a.scopes[scope_].bindings.values[i]
-        if std.bytes.eq(c.a.view(name), b".0") {
+        if c.a.view(name) == b".0" {
             continue
         }
         let cell = b == .Cell || b == .Local && Compiler.host_cell(c.a, c.scope_, name)

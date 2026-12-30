@@ -98,11 +98,11 @@ priv fn str_new(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { 
     for i in 0..a.names.n {
         let key = kept(vm, python.text.slice(vm, vm.heap.at(a.names, i)))
         let v = vm.heap.at(a.kw, i)
-        if std.bytes.eq(key, b"object") {
+        if key == b"object" {
             x = v
-        } else if std.bytes.eq(key, b"encoding") {
+        } else if key == b"encoding" {
             encoding = v
-        } else if std.bytes.eq(key, b"errors") {
+        } else if key == b"errors" {
             errors = v
         } else {
             fail refuse(mut vm, [b"str() got an unexpected keyword argument '", key, b"'"])
@@ -182,10 +182,26 @@ priv fn str_join(mut vm: python.Vm, a: python.call.Args) -> python.Value fails {
     python.ref(cell)
 }
 
+/// What a byte says of the code point it starts: ASCII that is no space, an ASCII space, or a code
+/// point above ASCII.
+const WORD: u8 = 0
+const SPACE: u8 = 1
+const WIDE: u8 = 2
+const BYTES: [u8; 256] = byte_classes()
+
+priv fn byte_classes() -> [u8; 256] {
+    let all: [u8; 256] = [WORD; 256]
+    for i: u64 in 0..256 {
+        if i >= 0x80 { all[i] = WIDE } else if python.text.is_space(i.to_u32()) { all[i] = SPACE }
+    }
+    all
+}
+
 /// The bytes of the whitespace code point at `i`, or 0 when it is not whitespace.
+@inline
 priv fn space_at(bytes: [u8], i: u64) -> u64 {
-    let b = bytes[i]
-    if b < 0x80 { return if b == ' ' || b >= 9 && b <= 13 || b >= 0x1C && b <= 0x1F { 1 } else { 0 } }
+    let class = BYTES[bytes[i]]
+    if class != WIDE { return if class == SPACE { 1 } else { 0 } }
     let j = i
     if !python.text.is_space(python.text.next_cp(bytes, mut j)) { return 0 }
     j - i
@@ -208,7 +224,7 @@ priv fn split_at(bytes: [u8], sep: [u8], limit: u64) -> Vec<(u32, u32)> {
 /// The ends of the words of `bytes`, at most `limit` splits. The rest keeps its trailing
 /// whitespace, as CPython's split_whitespace keeps it.
 priv fn split_words(bytes: [u8], limit: u64) -> Vec<(u32, u32)> {
-    let out: Vec<(u32, u32)> = []
+    let out: Vec<(u32, u32)> = Vec.with_capacity(std.num.min(limit, bytes.len() / 8 + 1))
     let i: u64 = 0
     loop {
         while i < bytes.len() {
@@ -222,7 +238,11 @@ priv fn split_words(bytes: [u8], limit: u64) -> Vec<(u32, u32)> {
             return out
         }
         let start = i
-        while i < bytes.len() && space_at(bytes, i) == 0 { i += python.text.cp_len(bytes[i]) }
+        loop {
+            while i < bytes.len() && BYTES[bytes[i]] == WORD { i += 1 }
+            if i >= bytes.len() || space_at(bytes, i) != 0 { break }
+            i += python.text.cp_len(bytes[i])
+        }
         out.push((start.to_u32(), i.to_u32()))
     }
 }
@@ -570,10 +590,12 @@ priv fn case_map(mode: Case, bytes: [u8]) -> (Vec<u8>, u64) {
     while i < bytes.len() {
         if simple && bytes[i] < 0x80 {
             // ASCII maps by one bit and leaves the code point count alone.
-            let n = ascii_run(bytes, i)
-            ascii_case(mut out, bytes[i..i + n], mode == .Upper)
-            i += n
-            chars += n
+            let end = std.bytes.find_non_ascii(bytes, i, bytes.len())
+            let at = out.len()
+            out.push_bytes(bytes[i..end])
+            ascii_case(mut out[..], at, at, end - i, mode == .Upper)
+            chars += end - i
+            i = end
             continue
         }
         let c = python.text.next_cp(bytes, mut i)
@@ -593,31 +615,22 @@ priv fn case_map(mode: Case, bytes: [u8]) -> (Vec<u8>, u64) {
     (out, chars)
 }
 
-/// The count of ASCII bytes of `bytes` from `i`.
-priv fn ascii_run(bytes: [u8], i: u64) -> u64 {
-    let j = i
-    while j + 16 <= bytes.len() {
-        let high = (std.simd.u8x16.load(bytes, j) >= std.simd.u8x16.splat(0x80)).bitmask()
-        if high != 0 { return j - i + high.trailing_zeros().to_u64() }
-        j += 16
-    }
-    while j < bytes.len() && bytes[j] < 0x80 { j += 1 }
-    j - i
-}
-
-/// Appends the ASCII `src` in upper or lower case, sixteen bytes at a time.
-priv fn ascii_case(mut out: Vec<u8>, src: [u8], upper: bool) {
-    let from: u8 = if upper { 'a' } else { 'A' }
+/// Copies `n` ASCII bytes of `mem` in upper or lower case, sixteen at a time.
+priv fn ascii_case(mut mem: [u8], to: u64, from: u64, n: u64, upper: bool) {
+    let first: u8 = if upper { 'a' } else { 'A' }
     let i: u64 = 0
-    while i + 16 <= src.len() {
-        let x = std.simd.u8x16.load(src, i)
-        let flip = std.simd.u8x16.select(
-            std.simd.u8x16.in_range(x, from, from + 25), std.simd.u8x16.splat(0x20), std.simd.u8x16.splat(0),
-        )
-        out.push_bytes((x ^ flip).to_array())
+    while i + 16 <= n {
+        let x = std.simd.u8x16.load_slice(mem, from + i)
+        let letters = std.simd.u8x16.in_range(x, first, first + 25)
+        let flip = std.simd.u8x16.select(letters, std.simd.u8x16.splat(0x20), std.simd.u8x16.splat(0))
+        std.simd.u8x16.store_slice(x ^ flip, mut mem, to + i)
         i += 16
     }
-    for b in src[i..] { out.push(if b >= from && b <= from + 25 { b ^ 0x20 } else { b }) }
+    while i < n {
+        let b = mem[from + i]
+        mem[to + i] = if b >= first && b <= first + 25 { b ^ 0x20 } else { b }
+        i += 1
+    }
 }
 
 priv fn map_case(
@@ -630,6 +643,12 @@ priv fn map_case(
     // Most mappings keep each code point's byte length or shorten it, so the cell has the source's
     // size and gives back what it did not use. A longer result takes a second cell.
     let cell = python.text.new_blank(mut vm, s.n.to_u64(), 0)?
+    if s.n == python.text.len(vm, v) && (mode == .Upper || mode == .Lower) {
+        let to = vm.heap.text(cell).at.to_u64()
+        ascii_case(mut vm.heap.bytes[..], to, s.at.to_u64(), s.n.to_u64(), mode == .Upper)
+        vm.heap.set_chars(cell, s.n)
+        return python.ref(cell)
+    }
     let (mapped, chars) = case_map(mode, vm.heap.view(s))
     let size = mapped.len().to_u32()
     if size <= s.n {
@@ -1293,7 +1312,7 @@ priv fn method(mut vm: python.Vm, id: u32, a: python.call.Args) -> python.Value 
         49 => {
             let v = str_self(mut vm, a, b"isascii")?
             let bytes = vm.heap.view(python.text.slice(vm, v))
-            python.boolean(ascii_run(bytes, 0) == bytes.len())
+            python.boolean(std.bytes.find_non_ascii(bytes, 0, bytes.len()) == bytes.len())
         },
         50 => {
             let v = str_self(mut vm, a, b"isidentifier")?

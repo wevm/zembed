@@ -64,10 +64,10 @@ pub fn compile_mode(
 /// Raises the SyntaxError or IndentationError that `failure` describes.
 pub fn syntax_error(mut vm: python.Vm, source: [u8], filename: [u8], failure: python.compiler.Failure) -> python.Error {
     // Source nested past the parser's or the compiler's bound raises as CPython's limits do.
-    if std.bytes.eq(failure.message, python.ast.TOO_COMPLEX) {
+    if failure.message == python.ast.TOO_COMPLEX {
         return vm.raise_msg(.MemoryError, python.ast.TOO_COMPLEX)
     }
-    if std.bytes.eq(failure.message, python.ast.TOO_DEEP) {
+    if failure.message == python.ast.TOO_DEEP {
         return vm.raise_msg(.RecursionError, python.ast.TOO_DEEP)
     }
     match try syntax_exception(mut vm, source, filename, failure) {
@@ -417,7 +417,7 @@ priv fn resolve(
                 let item = vm.heap.at(items, i)
                 if !python.text.is_str(vm, item) { continue }
                 let sub = python.text.slice(vm, item)
-                if std.bytes.eq(vm.heap.view(sub), b"*") { continue }
+                if vm.heap.view(sub) == b"*" { continue }
                 if has(mut vm, python.object.module_dict(vm, module.as_ref()), item)? { continue }
                 let full = python.cat([abs, b".", vm.heap.view(sub)])
                 if full.len() > MAX_NAME { continue }
@@ -685,7 +685,7 @@ priv fn packed_module(name: [u8]) -> Option<Packed> {
                 size: std.bytes.load_u32_le(blob, at + 2 + len),
                 at: offset,
                 len: size,
-                extra: std.bytes.eq(name, b"urllib.request"),
+                extra: name == b"urllib.request",
             })
         }
         at += 10 + len
@@ -852,8 +852,8 @@ priv fn catches_import(a: python.Arena, h: python.ast.Handler) -> bool {
 priv fn names_import(a: python.Arena, e: u32) -> bool {
     let .Name(n) = a.exprs[e].kind else { return false }
     let name = a.view(n)
-    std.bytes.eq(name, b"ImportError") || std.bytes.eq(name, b"ModuleNotFoundError")
-        || std.bytes.eq(name, b"Exception") || std.bytes.eq(name, b"BaseException")
+    name == b"ImportError" || name == b"ModuleNotFoundError"
+        || name == b"Exception" || name == b"BaseException"
 }
 
 /// Appends the top-level module of the dotted `module` unless `names` holds it already.
@@ -861,7 +861,7 @@ priv fn add_module(mut names: Vec<Vec<u8>>, module: [u8]) {
     assert module.len() > 0
     let top = module[..std.bytes.find_byte(module, 0, module.len(), '.')]
     assert top.len() > 0
-    for i in 0..names.len() { if std.bytes.eq(names[i], top) { return } }
+    for i in 0..names.len() { if names[i] == top { return } }
     names.push(top.to_vec())
 }
 

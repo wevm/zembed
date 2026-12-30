@@ -119,7 +119,7 @@ pub fn object_repr(mut vm: python.Vm, a: python.call.Args) -> python.Value fails
     let mod = vm.heap.get(cls, python.K_MODULE)
     let b = python.text.Buf {}
     b.byte('<')
-    if python.text.is_str(vm, mod) && !std.bytes.eq(vm.heap.view(python.text.slice(vm, mod)), b"builtins") {
+    if python.text.is_str(vm, mod) && vm.heap.view(python.text.slice(vm, mod)) != b"builtins" {
         b.add(vm.heap.view(python.text.slice(vm, mod)))
         b.byte('.')
     }
@@ -438,7 +438,7 @@ priv fn type_repr(mut vm: python.Vm, a: python.call.Args) -> python.Value fails 
     assert python.text.is_str(vm, qual)
     let b = python.text.Buf {}
     b.add(b"<class '")
-    if python.text.is_str(vm, mod) && !std.bytes.eq(vm.heap.view(python.text.slice(vm, mod)), b"builtins") {
+    if python.text.is_str(vm, mod) && vm.heap.view(python.text.slice(vm, mod)) != b"builtins" {
         b.add(vm.heap.view(python.text.slice(vm, mod)))
         b.byte('.')
     }
@@ -590,7 +590,7 @@ priv fn super_new(mut vm: python.Vm, a: python.call.Args) -> python.Value fails 
         let free = python.object.tuple_items(vm, vm.heap.get(c, python.C_FREEVARS).as_ref())
         for i in 0..free.n {
             let fname = vm.heap.at(free, i)
-            if std.bytes.eq(vm.heap.view(python.text.slice(vm, fname)), b"__class__") {
+            if vm.heap.view(python.text.slice(vm, fname)) == b"__class__" {
                 let cell = vm.heap.get(frame, vm.cells_base(c) + (cells.n + i)).as_ref()
                 start = vm.heap.get(cell, 0)
             }
@@ -670,13 +670,13 @@ priv fn print(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { py
         let n = vm.heap.at(a.names, i1)
         let v = vm.heap.at(a.kw, i1)
         let k = python.text.slice(vm, n)
-        if std.bytes.eq(vm.heap.view(k), b"sep") {
+        if vm.heap.view(k) == b"sep" {
             sep = v
-        } else if std.bytes.eq(vm.heap.view(k), b"end") {
+        } else if vm.heap.view(k) == b"end" {
             end = v
-        } else if std.bytes.eq(vm.heap.view(k), b"file") {
+        } else if vm.heap.view(k) == b"file" {
             file = v
-        } else if std.bytes.eq(vm.heap.view(k), b"flush") {
+        } else if vm.heap.view(k) == b"flush" {
         } else {
             let message = python.cat([b"print() got an unexpected keyword argument '", vm.heap.view(k), b"'"])
             fail vm.type_error(message)
@@ -1168,7 +1168,7 @@ priv fn compile(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { 
     let m = match mode_of(vm.heap.view(python.text.slice(vm, mode))) {
         .Some(v) => v,
         .None => {
-            if std.bytes.eq(vm.heap.view(python.text.slice(vm, mode)), b"func_type") {
+            if vm.heap.view(python.text.slice(vm, mode)) == b"func_type" {
                 if flags & ONLY_AST == 0 {
                     fail vm.raise_msg(.ValueError, b"compile() mode 'func_type' requires flag PyCF_ONLY_AST")
                 }
@@ -1352,9 +1352,9 @@ priv fn write(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { py
 }
 
 priv fn mode_of(name: [u8]) -> Option<python.imports.Mode> {
-    if std.bytes.eq(name, b"exec") { return .Some(.Exec) }
-    if std.bytes.eq(name, b"eval") { return .Some(.Eval) }
-    if std.bytes.eq(name, b"single") { return .Some(.Single) }
+    if name == b"exec" { return .Some(.Exec) }
+    if name == b"eval" { return .Some(.Eval) }
+    if name == b"single" { return .Some(.Single) }
     .None
 }
 
@@ -1639,7 +1639,7 @@ priv fn class_dict_set(mut vm: python.Vm, a: python.call.Args) -> python.Value f
             python.NOTHING[..]
         }
         let key = python.text.slice(vm, a.at(vm, 1))
-        if was.len() > 0 && (was[0] == '_' || was[0] == '<') && !std.bytes.eq(was, vm.heap.view(key)) {
+        if was.len() > 0 && (was[0] == '_' || was[0] == '<') && was != vm.heap.view(key) {
             let q = python.cat([vm.heap.view(python.object.class_name(vm, cls)), b".", vm.heap.view(key)])
             if q.len() > 256 { q = vm.heap.view(key).to_vec() }
             let qs = python.text.new_str(mut vm, q)?
