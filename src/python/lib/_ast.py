@@ -321,7 +321,7 @@ def _signature(doc):
 def _make():
     g = globals()
     # A second import of the module keeps the classes of the first, as CPython's does.
-    saved = _native.prelude.get("_ast_classes")
+    saved = _native.ast_state["classes"]
     if saved is not None:
         g.update(saved)
         return
@@ -362,7 +362,7 @@ def _make():
     saved = {cls.__name__: cls for cls, spec in rows}
     saved["AST"] = AST
     saved["_ABSTRACT"] = _ABSTRACT
-    _native.prelude["_ast_classes"] = saved
+    _native.ast_state["classes"] = saved
 
 
 _ABSTRACT = {AST}
@@ -1414,4 +1414,4 @@ def _check_feature(tree, minor, filename):
                     stack.append((item, where))
 
 
-_native.prelude["_ast_impl"] = _compile
+_native.ast_state["compile"] = _compile

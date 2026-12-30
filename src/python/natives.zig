@@ -10,6 +10,7 @@ const call_mod = @import("call.zig");
 const object = @import("object.zig");
 const text = @import("text.zig");
 
+const nat_args = @import("nat_args.zig");
 const nat_core = @import("nat_core.zig");
 const nat_num = @import("nat_num.zig");
 const nat_str = @import("nat_str.zig");
@@ -43,7 +44,8 @@ pub const Fn = *const fn (vm: *Vm, a: Args) Err!Value;
 pub const Owner = union(enum) {
     builtins,
     sys,
-    /// A module the prelude imports as `_native`, for helpers Python code calls.
+    /// A module that only library modules import, for helpers Python code calls. `nat_args.zig`
+    /// checks the arguments of each.
     native,
     class: vm_mod.Cls,
 };
@@ -125,6 +127,7 @@ pub fn call(vm: *Vm, index: u32, a: Args) Err!Value {
         return vm.typeError("unbound method {s}.{s}() needs an argument", .{ owner, e.name });
     }
     if (a.count() < e.min) return tooFew(vm, e, a.count());
+    if (e.owner == .native) try nat_args.check(vm, index, a);
     // The accessors of a property read a receiver, and a setter a value. A guest reaches them
     // without the property's checks through its `fget`, `fset` and `fdel`.
     const accessor = e.kind == .property or e.kind == .setter or e.kind == .deleter;

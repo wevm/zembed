@@ -32,7 +32,7 @@ def release_lock():
 
 
 def is_builtin(name):
-    if name in ("sys", "builtins", "_imp", "_native"):
+    if name in ("sys", "builtins", "_imp"):
         return -1
     return 1 if _native.is_library(name) else 0
 

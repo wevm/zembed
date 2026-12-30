@@ -65,7 +65,12 @@ fn optBytes(vm: *Vm, v: Value) Err!?[]const u8 {
 
 /// Raises an instance of the exception class `cls` with `msg` as its only argument.
 pub fn raiseIn(vm: *Vm, cls: Value, msg: []const u8) Err {
-    if (!object.isClass(vm, cls)) return vm.raiseMsg(.TypeError, "an exception class is required");
+    // The heap cell of an exception under any other class would break what reads that class.
+    if (!object.isClass(vm, cls) or
+        !object.isSubclass(vm, cls.asRef(), vm.class(.BaseException)))
+    {
+        return vm.raiseMsg(.TypeError, "an exception class is required");
+    }
     assert(cls.isRef());
     const s = try text.newStr(vm, msg);
     const e = try object.newException(vm, cls.asRef(), &.{s});
@@ -84,9 +89,7 @@ pub fn raiseInFmt(vm: *Vm, cls: Value, comptime fmt: []const u8, args: anytype) 
 
 /// The truth of a bool or int flag the Python module passed.
 fn flag(v: Value) bool {
-    assert(v.isBool() or v.isSmall() or v == .none);
     if (v.isSmall()) return v.asSmall() != 0;
-    assert(!v.isSmall());
     return v == .true;
 }
 

@@ -168,8 +168,9 @@ pub fn init(vm: *Vm) Err!void {
     try coll.dictSet(vm, vm.roots.sys, try text.intern(vm, "modules"), .ref(vm.roots.modules));
     try coll.dictSet(vm, native_dict, builtins_name, b);
     try coll.dictSet(vm, native_dict, try text.intern(vm, "sys"), sys);
-    try coll.dictSet(vm, native_dict, try text.intern(vm, "prelude"), .ref(vm.roots.prelude));
-    try coll.dictSet(vm, vm.roots.modules, try text.intern(vm, "_native"), native);
+    // Only library modules import `_native` (`imports.zig`), so `sys.modules` leaves it out.
+    vm.roots.native = native;
+    _ = try coll.dictDelete(vm, vm.roots.modules, try text.intern(vm, "_native"));
     try coll.dictSet(vm, vm.roots.prelude, vm.name(.__name__), builtins_name);
     try coll.dictSet(vm, vm.roots.prelude, vm.name(.__builtins__), b);
     try coll.dictSet(vm, vm.roots.prelude, try text.intern(vm, "_native"), native);
