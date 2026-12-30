@@ -283,11 +283,10 @@ priv fn function_new(mut vm: python.Vm, a: python.call.Args) -> python.Value fai
     let free = python.object.tuple_len(vm, vm.heap.get(code.as_ref(), python.C_FREEVARS).as_ref())
     let cells = if closure == python.NONE { 0 } else { python.object.tuple_len(vm, closure.as_ref()) }
     if cells != free {
-        let message = python.cat([
+        fail vm.raise_fmt(.ValueError, python.cat([
             vm.heap.view(python.text.slice(vm, vm.heap.get(code.as_ref(), python.C_NAME))),
             b" requires closure of length ", python.dec(free.to_u64()), b", not ", python.dec(cells.to_u64()),
-        ])
-        fail vm.raise_fmt(.ValueError, message)
+        ]))
     }
     let f = vm.heap.alloc_values(.Function, vm.class(.Function), python.FN_COUNT, python.NONE)?
     vm.heap.set(f, python.FN_CODE, code)
@@ -551,8 +550,7 @@ priv fn gen_throw(mut vm: python.Vm, a: python.call.Args) -> python.Value fails 
     if target != python.NONE {
         let rest = thrown(mut vm, a)?
         let f = vm.prelude_value(b"_gen_throw_yf")?
-        let args = vm.vals([target, rest])
-        let via = python.call.prepare(mut vm, f, python.EMPTY, args, python.NONE)?
+        let via = python.call.prepare(mut vm, f, python.EMPTY, vm.vals([target, rest]), python.NONE)?
         // The arguments as given decide the walk in `Vm.delegate_throw`, and only a marker
         // stands in for None, since `throw_into` set to None delivers nothing.
         fail enter_thrown(mut vm, g, if exc == python.NONE { python.FALSE } else { exc }, via.as_value())
@@ -670,26 +668,22 @@ priv fn property_call(
 ) -> python.Value fails { python.Error } {
     let f = vm.heap.get(a.at(vm, 0).as_ref(), slot)
     if f == python.NONE {
-        let message = python.cat([b"property has no ", what])
-        fail vm.raise_msg(.AttributeError, message)
+        fail vm.raise_msg(.AttributeError, python.cat([b"property has no ", what]))
     }
     fail vm.tail_call(f, args, python.NONE)
 }
 
 priv fn property_get(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     if a.count() < 2 || a.at(vm, 1) == python.NONE { return a.at(vm, 0) }
-    let args = vm.vals([a.at(vm, 1)])
-    property_call(mut vm, a, 0, b"getter", args)?
+    property_call(mut vm, a, 0, b"getter", vm.vals([a.at(vm, 1)]))?
 }
 
 priv fn property_set(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
-    let args = vm.vals([a.at(vm, 1), a.at(vm, 2)])
-    property_call(mut vm, a, 1, b"setter", args)?
+    property_call(mut vm, a, 1, b"setter", vm.vals([a.at(vm, 1), a.at(vm, 2)]))?
 }
 
 priv fn property_delete(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
-    let args = vm.vals([a.at(vm, 1)])
-    property_call(mut vm, a, 2, b"deleter", args)?
+    property_call(mut vm, a, 2, b"deleter", vm.vals([a.at(vm, 1)]))?
 }
 
 /// A copy of the property with argument 1 in slot `slot`.
@@ -756,8 +750,7 @@ priv fn getset_repr(mut vm: python.Vm, a: python.call.Args) -> python.Value fail
 /// Raises that the class of `v` has no `__dict__`.
 priv fn no_dict(mut vm: python.Vm, v: python.Value) -> python.Error {
     let shown = kept(vm, python.object.type_name(vm, v))
-    let message = python.cat([b"'", shown, b"' object has no attribute '__dict__'"])
-    vm.raise_fmt(.AttributeError, message)
+    vm.raise_fmt(.AttributeError, python.cat([b"'", shown, b"' object has no attribute '__dict__'"]))
 }
 
 /// The getter of the `__dict__` descriptor: the instance dict, created on first read.
@@ -840,8 +833,7 @@ priv fn module_repr(mut vm: python.Vm, a: python.call.Args) -> python.Value fail
     let spec = python.coll.dict_get(mut vm, d, vm.name(.Spec))?.unwrap_or(python.NONE)
     if spec != python.NONE {
         let f = vm.prelude_value(b"_module_repr_spec")?
-        let args = vm.vals([m, spec])
-        fail vm.tail_call(f, args, python.NONE)
+        fail vm.tail_call(f, vm.vals([m, spec]), python.NONE)
     }
     let name = python.coll.dict_get(mut vm, d, vm.name(.Name))?.unwrap_or(python.NONE)
     let file = python.coll.dict_get(mut vm, d, vm.name(.File))?.unwrap_or(python.NONE)
@@ -1136,11 +1128,10 @@ priv fn recursion_limit(mut vm: python.Vm, a: python.call.Args) -> python.Value 
     let n = a.at(vm, 0).as_small()
     let depth = vm.depth.to_i64() - 1
     if n <= depth {
-        let message = python.cat([
+        fail vm.raise_fmt(.RecursionError, python.cat([
             b"cannot set the recursion limit to ", python.dec_i(n), b" at the recursion depth ",
             python.dec_i(depth), b": the limit is too low",
-        ])
-        fail vm.raise_fmt(.RecursionError, message)
+        ]))
     }
     vm.recursion_limit = std.num.min(n, python.MAX_DEPTH.to_i64()).to_u32()
     python.NONE

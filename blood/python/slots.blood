@@ -59,7 +59,7 @@ pub fn same_layout(mut vm: python.Vm, a: u32, b: u32) -> bool fails { python.Err
     if slot_count(vm, a) != slot_count(vm, b) { return false }
     // Equal counts make a match of every member of `a` a one-to-one map onto those of `b`.
     let items = python.object.mro(vm, a)
-    for i: u32 in 0..items.n {
+    for i in 0..items.n {
         let c = vm.heap.at(items, i)
         let it = python.coll.DictIter.init(vm, vm.heap.get(c.as_ref(), python.K_DICT).as_ref())
         while it.next(vm) is .Some(entry) {
@@ -94,8 +94,7 @@ priv fn member_qualname(mut vm: python.Vm, a: python.call.Args) -> python.Value 
     let cls = vm.heap.get(d, M_OBJCLASS).as_ref()
     let qual = python.text.slice(vm, vm.heap.get(cls, python.K_QUALNAME))
     let b = python.text.Buf.init(vm)
-    let message = python.cat([vm.heap.view(qual), b".", vm.heap.view(python.text.slice(vm, vm.heap.get(d, M_NAME)))])
-    b.add(message)
+    b.add(python.cat([vm.heap.view(qual), b".", vm.heap.view(python.text.slice(vm, vm.heap.get(d, M_NAME)))]))
     let result = b.to_str(mut vm)?
     b.deinit()
     result
@@ -123,8 +122,7 @@ priv fn member_new(mut vm: python.Vm, a: python.call.Args) -> python.Value fails
 priv fn member_get(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     let d = receiver(mut vm, a)?
     if a.count() < 2 {
-        let message = python.cat([b"__get__ expected at least 1 argument, got ", python.dec(a.count() - 1)])
-        fail vm.type_error(message)
+        fail vm.type_error(python.cat([b"__get__ expected at least 1 argument, got ", python.dec(a.count() - 1)]))
     }
     let obj = a.at(vm, 1)
     if obj == python.NONE {
@@ -138,8 +136,7 @@ priv fn member_get(mut vm: python.Vm, a: python.call.Args) -> python.Value fails
 priv fn member_set(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     let d = receiver(mut vm, a)?
     if a.count() != 3 {
-        let message = python.cat([b"expected 2 arguments, got ", python.dec(a.count().saturating_sub(1))])
-        fail vm.type_error(message)
+        fail vm.type_error(python.cat([b"expected 2 arguments, got ", python.dec(a.count().saturating_sub(1))]))
     }
     set(mut vm, d, a.at(vm, 1), a.at(vm, 2))?
     python.NONE
@@ -148,8 +145,7 @@ priv fn member_set(mut vm: python.Vm, a: python.call.Args) -> python.Value fails
 priv fn member_delete(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     let d = receiver(mut vm, a)?
     if a.count() != 2 {
-        let message = python.cat([b"expected 1 argument, got ", python.dec(a.count().saturating_sub(1))])
-        fail vm.type_error(message)
+        fail vm.type_error(python.cat([b"expected 1 argument, got ", python.dec(a.count().saturating_sub(1))]))
     }
     set(mut vm, d, a.at(vm, 1), python.EMPTY)?
     python.NONE
@@ -161,10 +157,9 @@ priv fn receiver(mut vm: python.Vm, a: python.call.Args) -> u32 fails { python.E
     let self_ = a.at(vm, 0)
     if !is_member(vm, self_) {
         let shown = python.object.type_name(vm, self_)
-        let message = python.cat([
+        fail vm.type_error(python.cat([
             b"descriptor for 'member_descriptor' objects doesn't apply to a '", vm.heap.view(shown), b"' object",
-        ])
-        fail vm.type_error(message)
+        ]))
     }
     assert is_member(vm, self_)
     self_.as_ref()
@@ -175,11 +170,10 @@ priv fn check(mut vm: python.Vm, d: u32, obj: python.Value) fails { python.Error
     let cls = vm.heap.get(d, M_OBJCLASS).as_ref()
     if python.object.is_instance(vm, obj, cls) && obj.is_ref() { return }
     let name = python.text.slice(vm, vm.heap.get(d, M_NAME))
-    let message = python.cat([
+    fail vm.type_error(python.cat([
         b"descriptor '", vm.heap.view(name), b"' for '", vm.heap.view(python.object.class_name(vm, cls)),
         b"' objects doesn't apply to a '", vm.heap.view(python.object.type_name(vm, obj)), b"' object",
-    ])
-    fail vm.type_error(message)
+    ]))
 }
 
 /// The value cell that member `d` reads and writes in instances of `cls`, or null when the
@@ -306,7 +300,7 @@ pub struct Inherited {
 
 priv fn inherit(mut vm: python.Vm, bases: python.Vals) -> Inherited fails { python.Error } {
     let out = Inherited {}
-    for i: u32 in 0..bases.n {
+    for i in 0..bases.n {
         let b = vm.heap.at(bases, i)
         let cls = b.as_ref()
         let l = python.object.layout(vm, cls)
@@ -333,7 +327,7 @@ priv fn solid_base(vm: python.Vm, cls: u32) -> u32 {
     let n = slot_count(vm, cls)
     let solid = cls
     let items = python.object.mro(vm, cls)
-    for i: u32 in 0..items.n {
+    for i in 0..items.n {
         let c = vm.heap.at(items, i)
         if slot_count(vm, c.as_ref()) == n && python.object.is_subclass(vm, solid, c.as_ref()) {
             solid = c.as_ref()
@@ -389,12 +383,11 @@ pub fn class_layout(
     let add_dict = false
     let add_weak = false
     let real: u32 = 0
-    for i: u32 in 0..names.n {
+    for i in 0..names.n {
         let n = vm.heap.at(names, i)
         if !python.text.is_str(vm, n) {
             let shown = python.object.type_name(vm, n)
-            let message = python.cat([b"__slots__ items must be strings, not '", vm.heap.view(shown), b"'"])
-            fail vm.type_error(message)
+            fail vm.type_error(python.cat([b"__slots__ items must be strings, not '", vm.heap.view(shown), b"'"]))
         }
         let s = python.text.slice(vm, n)
         if !python.nat_ucd.is_identifier(vm.heap.view(s)) { fail vm.type_error(b"__slots__ must be identifiers") }
@@ -442,7 +435,7 @@ priv fn add_descriptors(mut vm: python.Vm, d: u32, dict: bool, weak: bool) fails
 
 /// Whether a base's instances vary in size, as an int, tuple or bytes subclass's do.
 priv fn var_sized(vm: python.Vm, bases: python.Vals) -> bool {
-    for i: u32 in 0..bases.n {
+    for i in 0..bases.n {
         let b = vm.heap.at(bases, i)
         let cls = b.as_ref()
         if python.object.is_subclass(vm, cls, vm.class(.Int)) { return true }
@@ -455,7 +448,7 @@ priv fn var_sized(vm: python.Vm, bases: python.Vals) -> bool {
 
 /// Rejects named slots on a subclass of a type whose instances vary in size.
 priv fn check_var_sized(mut vm: python.Vm, bases: python.Vals) fails { python.Error } {
-    for i: u32 in 0..bases.n {
+    for i in 0..bases.n {
         let b = vm.heap.at(bases, i)
         let cls = b.as_ref()
         let varsized = python.object.is_subclass(vm, cls, vm.class(.Int))
@@ -512,8 +505,7 @@ priv fn mangle(mut vm: python.Vm, class_name: python.Value, n: python.Value) -> 
     let stripped = python.trim_start(vm.heap.view(python.text.slice(vm, class_name)), b"_")
     if !private || stripped.len() == 0 { return python.text.intern_value(mut vm, n)? }
     let b = python.text.Buf.init(vm)
-    let message = python.cat([b"_", stripped, vm.heap.view(s)])
-    b.add(message)
+    b.add(python.cat([b"_", stripped, vm.heap.view(s)]))
     let out = b.to_str(mut vm)?
     assert python.text.is_str(vm, out)
     let result = python.text.intern_value(mut vm, out)?
@@ -537,7 +529,7 @@ pub struct Install {
 priv fn install(mut vm: python.Vm, options: Install) -> u32 fails { python.Error } {
     let mangled: [python.Value; 256] = [python.NONE; 256]
     let n: u32 = 0
-    for i1: u32 in 0..options.names.n {
+    for i1 in 0..options.names.n {
         let raw = vm.heap.at(options.names, i1)
         let s = python.text.slice(vm, raw)
         if vm.heap.view(s) == b"__dict__" || vm.heap.view(s) == b"__weakref__" { continue }

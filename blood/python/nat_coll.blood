@@ -709,12 +709,10 @@ priv fn dict_getitem(mut vm: python.Vm, a: python.call.Args) -> python.Value fai
     let cls = python.object.class_of(vm, self_)
     if cls != vm.class(.Dict) {
         if python.object.lookup_class(mut vm, cls, vm.name(.Missing))? is .Some(missing) {
-            let args = vm.vals([self_, k])
-            fail vm.tail_call(missing, args, python.NONE)
+            fail vm.tail_call(missing, vm.vals([self_, k]), python.NONE)
         }
     }
-    let args = vm.vals([k])
-    fail vm.raise_with(.KeyError, args)
+    fail vm.raise_with(.KeyError, vm.vals([k]))
 }
 
 /// Whether `count_elements` may count into `mapping` with dict operations, as CPython's C
@@ -819,8 +817,7 @@ priv fn dict_pop(mut vm: python.Vm, a: python.call.Args) -> python.Value fails {
         return v
     }
     if has_default { return default }
-    let args = vm.vals([k])
-    fail vm.raise_with(.KeyError, args)
+    fail vm.raise_with(.KeyError, vm.vals([k]))
 }
 
 priv fn dict_popitem(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
@@ -954,8 +951,7 @@ priv fn set_discard(
     }
     let found = python.coll.set_discard_hashed(mut vm, s, key, h)?
     if found || !must { return python.NONE }
-    let args = vm.vals([k])
-    fail vm.raise_with(.KeyError, args)
+    fail vm.raise_with(.KeyError, vm.vals([k]))
 }
 
 priv fn set_pop(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {

@@ -73,8 +73,7 @@ priv fn Builder.format_only(mut b: Builder) -> u32 fails { python.Error } {
     let one = b.expr(.Constant(.Int(text)))
     let text = b.a.text(b"format")
     let l3 = b.a.list_args([python.ast.Arg { name: text, line: b.line }])
-    let l4 = b.a.list_ids([one])
-    b.a.arguments[args] = python.ast.Arguments { posonly: l3, defaults: l4 }
+    b.a.arguments[args] = python.ast.Arguments { posonly: l3, defaults: b.a.list_ids([one]) }
     assert b.a.arguments[args].defaults.n == 1
     args
 }
@@ -86,8 +85,7 @@ priv fn Builder.guard(mut b: Builder, body: u32) -> u32 fails { python.Error } {
     let two = b.expr(.Constant(.Int(text)))
     let text = b.a.text(b"format")
     let l3 = b.a.list_cmp_ops([.Le])
-    let l4 = b.a.list_ids([two])
-    let cond = b.expr(.Compare(python.ast.ExprCompare { left: b.name(text)?, ops: l3, rights: l4 }))
+    let cond = b.expr(.Compare(python.ast.ExprCompare { left: b.name(text)?, ops: l3, rights: b.a.list_ids([two]) }))
     let text = b.a.text(b"_not_implemented")
     let item = b.typing(text)?
     let refuse = b.call(item, python.List { at: 0, n: 0 })?
@@ -137,7 +135,7 @@ priv fn make_param(mut b: Builder, mut out: Vec<u32>, param: python.ast.TypePara
 /// `Generic[T, *Ts, P]` over the parameters, the base a generic class gains.
 priv fn generic_base(mut b: Builder, params: python.List<python.ast.TypeParam>) -> u32 fails { python.Error } {
     let items: Vec<u32> = []
-    for i: u32 in 0..params.n {
+    for i in 0..params.n {
         let param = b.a.type_params[params.at + i]
         let n = b.name(param.name)?
         let item = if param.kind == .Typevartuple { b.expr(.Starred(n)) } else { n }
@@ -169,10 +167,9 @@ pub fn wrap(
     let list = b.a.list_ids([b.str(text)?])
     let import = b.call(t2, list)?
     let text = b.a.text(b".tp")
-    let t6 = b.name(text)?
-    body.push(b.assign(t6, import)?)
+    body.push(b.assign(b.name(text)?, import)?)
     let names: Vec<u32> = []
-    for i7: u32 in 0..params.n {
+    for i7 in 0..params.n {
         let param = b.a.type_params[params.at + i7]
         make_param(mut b, mut body, param)?
         names.push(b.name(param.name)?)
@@ -180,8 +177,7 @@ pub fn wrap(
     let list = b.a.list_ids(names)
     let tuple = b.expr(.Tuple(list))
     let text = b.a.text(b".type_params")
-    let t10 = b.name(text)?
-    body.push(b.assign(t10, tuple)?)
+    body.push(b.assign(b.name(text)?, tuple)?)
     body.push(inner)
     match b.a.stmts[inner].kind {
         .Class(c) => {
@@ -194,8 +190,7 @@ pub fn wrap(
             let text = b.a.text(b"__type_params__")
             let t13 = b.name(text)?
             let text = b.a.text(b".type_params")
-            let t15 = b.name(text)?
-            let own = b.assign(t13, t15)?
+            let own = b.assign(t13, b.name(text)?)?
             let cbody: Vec<u32> = Vec.filled((c.body.n + 1).to_u64(), 0)
             cbody[0] = own
             for i in 0..c.body.n { cbody[i + 1] = b.a.ids[c.body.at + i] }
@@ -208,8 +203,7 @@ pub fn wrap(
             let text = b.a.text(b"__type_params__")
             let target = b.attr(t17, text)?
             let text = b.a.text(b".type_params")
-            let t20 = b.name(text)?
-            body.push(b.assign(target, t20)?)
+            body.push(b.assign(target, b.name(text)?)?)
         },
     }
     let t21: python.ast.StmtKind = .Return(.Some(b.name(inner_name)?))
@@ -240,7 +234,7 @@ pub fn alias(
     let item = b.name(text)?
     body.push(b.assign(item, import)?)
     let names: Vec<u32> = []
-    for i: u32 in 0..params.n {
+    for i in 0..params.n {
         let param = b.a.type_params[params.at + i]
         make_param(mut b, mut body, param)?
         names.push(b.name(param.name)?)

@@ -85,9 +85,7 @@ pub fn split(mut a: python.Arena, token: python.Text) -> Literal {
                 lit.fmt = true
                 lit.template = true
             },
-            _ => {
-
-            },
+            _ => {},
         }
         i += 1
     }
@@ -155,7 +153,7 @@ priv fn hex_value(a: python.Arena, s: python.Text, start: u32, count: u32) -> u3
     }
     let v: u32 = 0
     let items = s.sub(start, start + count)
-    for i: u32 in 0..items.n {
+    for i in 0..items.n {
         let d = a.byte(items, i)
         v = v * 16 + (match python.char_to_digit(d, 16) {
                 .Some(v) => v,
@@ -299,9 +297,7 @@ pub fn field_end(a: python.Arena, body: python.Text, start: u32) -> Option<Field
                         expr_end = .Some(i)
                     }
                 },
-                _ => {
-
-                },
+                _ => {},
             }
         } else if spec_depth > 0 && (c == '"' || c == '\'') {
             // A string in a nested field's expression may hold a brace, as `{3:{"}"}>10}` does.

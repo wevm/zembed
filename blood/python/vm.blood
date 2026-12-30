@@ -829,7 +829,7 @@ priv fn Vm.finalize(mut vm: Vm) {
 
 /// Enter a call of `function()` that drops its result, and report whether it started.
 priv fn Vm.interrupt(mut vm: Vm, function: Value) -> bool {
-    let outcome: Outcome = match try python.call.prepare(mut vm, function, EMPTY, Vals { at: 0, n: 0 }, NONE) {
+    let outcome: Outcome = match try python.call.prepare(mut vm, function, EMPTY, NO_VALS, NONE) {
         .Ok(v) => v,
         .Err(_) => {
             // A tail call that never runs leaves no frame for a later one to enter.
@@ -838,12 +838,8 @@ priv fn Vm.interrupt(mut vm: Vm, function: Value) -> bool {
         },
     }
     match outcome {
-        .Frame(f) => {
-            vm.enter(f, .Discard, 0)
-        },
-        _ => {
-
-        },
+        .Frame(f) => vm.enter(f, .Discard, 0),
+        _ => {},
     }
     true
 }
@@ -994,8 +990,7 @@ priv fn Vm.trace_emit(mut vm: Vm, frame: u32, event: [u8], arg: Value) -> bool f
     vm.trace_event = event.to_vec()
     let f = vm.prelude_value(b"_trace_event")?
     let ev = python.text.intern(mut vm, event)?
-    let args = vm.vals([ref(frame), ev, arg])
-    let outcome = python.call.prepare(mut vm, f, EMPTY, args, NONE)?
+    let outcome = python.call.prepare(mut vm, f, EMPTY, vm.vals([ref(frame), ev, arg]), NONE)?
     match outcome {
         .Frame(d) => {
             vm.heap.set_flags(frame, vm.heap.flags(frame) | ESCAPED)
@@ -1013,15 +1008,13 @@ pub fn Vm.trace_stop_iteration(mut vm: Vm, gen_frame: u32, value: Value) -> u32 
     let caller = vm.heap.get(gen_frame, F_BACK).as_ref()
     assert caller != 0
     if !vm.traceable(caller) { return 0 }
-    let args = if value == NONE { Vals { at: 0, n: 0 } } else { let v1 = vm.vals([value])
+    let args = if value == NONE { NO_VALS } else { let v1 = vm.vals([value])
         v1 }
     let e = python.object.new_exception(mut vm, vm.class(.StopIteration), args)?
-    let v2 = vm.vals([ref(vm.class(.StopIteration)), e, NONE])
-    let arg = python.object.new_tuple(mut vm, v2)?
+    let arg = python.object.new_tuple(mut vm, vm.vals([ref(vm.class(.StopIteration)), e, NONE]))?
     let f = vm.prelude_value(b"_trace_event")?
     let ev = python.text.intern(mut vm, b"exception")?
-    let v3 = vm.vals([ref(caller), ev, arg])
-    let outcome = python.call.prepare(mut vm, f, EMPTY, v3, NONE)?
+    let outcome = python.call.prepare(mut vm, f, EMPTY, vm.vals([ref(caller), ev, arg]), NONE)?
     match outcome {
         .Frame(d) => d,
         _ => 0,
@@ -1045,8 +1038,7 @@ priv fn Vm.trace_exception(mut vm: Vm, frame: u32, event: [u8]) -> bool fails { 
     vm.trace_event = event.to_vec()
     let f = vm.prelude_value(b"_trace_exception")?
     let ev = python.text.intern(mut vm, event)?
-    let args = vm.vals([ref(frame), vm.roots.exc, ev])
-    let outcome = python.call.prepare(mut vm, f, EMPTY, args, NONE)?
+    let outcome = python.call.prepare(mut vm, f, EMPTY, vm.vals([ref(frame), vm.roots.exc, ev]), NONE)?
     match outcome {
         .Frame(d) => {
             vm.heap.set_flags(frame, vm.heap.flags(frame) | (TRACED_EXC | ESCAPED))
@@ -1102,7 +1094,7 @@ pub fn Vm.commit(mut vm: Vm, pop: u32, push: Vals, next: u32) {
     let s: u32 = vm.heap.at(v, F_SP).as_small().to_u32()
     s -= pop
     assert s + push.n <= v.n
-    for i: u32 in 0..push.n {
+    for i in 0..push.n {
         let item = vm.heap.at(push, i)
         vm.heap.put(v, s, item)
         s += 1
@@ -1111,9 +1103,20 @@ pub fn Vm.commit(mut vm: Vm, pop: u32, push: Vals, next: u32) {
     vm.heap.put(v, F_PC, int(next.to_i64()))
 }
 
+/// `commit` that pops `count` values and pushes none.
+@inline
+pub fn Vm.drop(mut vm: Vm, count: u32, next: u32) {
+    let vals = vm.frame_values(vm.roots.frame)
+    vm.heap.put(vals, F_SP, int((vm.heap.at(vals, F_SP).as_small().to_u32() - count).to_i64()))
+    vm.heap.put(vals, F_PC, int(next.to_i64()))
+}
+
 pub fn Vm.push1(mut vm: Vm, pop: u32, value: Value, next: u32) {
-    let args = vm.vals([value])
-    vm.commit(pop, args, next)
+    let vals = vm.frame_values(vm.roots.frame)
+    let sp = vm.heap.at(vals, F_SP).as_small().to_u32() - pop
+    vm.heap.put(vals, sp, value)
+    vm.heap.put(vals, F_SP, int((sp + 1).to_i64()))
+    vm.heap.put(vals, F_PC, int(next.to_i64()))
 }
 
 /// The local of a local variable instruction, whose operand indexes the frame's values.
@@ -1150,25 +1153,17 @@ pub fn Vm.name_at(vm: Vm, c: u32, index: u32) -> Value {
 
 pub fn Vm.exec(mut vm: Vm, frame: u32, c: u32, op: python.code.Op, arg: u32, pc: u32, next: u32) fails { Error } {
     match op {
-        .Nop => {
-            vm.commit(0, Vals { at: 0, n: 0 }, next)
-        },
-        .PopTop => {
-            vm.commit(1, Vals { at: 0, n: 0 }, next)
-        },
-        .Copy => {
-            vm.push1(0, vm.peek(arg), next)
-        },
+        .Nop => vm.drop(0, next),
+        .PopTop => vm.drop(1, next),
+        .Copy => vm.push1(0, vm.peek(arg), next),
         .Swap => {
             let v = vm.top(arg)
             let t = vm.heap.at(v, arg - 1)
             vm.heap.put(v, arg - 1, vm.heap.at(v, 0))
             vm.heap.put(v, 0, t)
-            vm.commit(0, Vals { at: 0, n: 0 }, next)
+            vm.drop(0, next)
         },
-        .LoadConst => {
-            vm.push1(0, vm.const_at(c, arg), next)
-        },
+        .LoadConst => vm.push1(0, vm.const_at(c, arg), next),
         .LoadFast => {
             let v = vm.heap.value(vm.local(frame, c, arg))
             if v == EMPTY { fail vm.unbound_local(c, arg) }
@@ -1176,12 +1171,12 @@ pub fn Vm.exec(mut vm: Vm, frame: u32, c: u32, op: python.code.Op, arg: u32, pc:
         },
         .StoreFast => {
             vm.heap.put_value(vm.local(frame, c, arg), vm.peek(1))
-            vm.commit(1, Vals { at: 0, n: 0 }, next)
+            vm.drop(1, next)
         },
         .DeleteFast => {
             if vm.heap.value(vm.local(frame, c, arg)) == EMPTY { fail vm.unbound_local(c, arg) }
             vm.heap.put_value(vm.local(frame, c, arg), EMPTY)
-            vm.commit(0, Vals { at: 0, n: 0 }, next)
+            vm.drop(0, next)
         },
         .LoadFastAndClear => {
             let slot = vm.local(frame, c, arg)
@@ -1203,11 +1198,9 @@ pub fn Vm.exec(mut vm: Vm, frame: u32, c: u32, op: python.code.Op, arg: u32, pc:
             assert arg >= vm.cells_base(c)
             assert arg < vm.stack_base(c)
             vm.heap.put(vm.frame_values(frame), arg, vm.peek(1))
-            vm.commit(1, Vals { at: 0, n: 0 }, next)
+            vm.drop(1, next)
         },
-        .LoadClosure => {
-            vm.push1(0, ref(vm.bound_cell(frame, c, arg)), next)
-        },
+        .LoadClosure => vm.push1(0, ref(vm.bound_cell(frame, c, arg)), next),
         .LoadDeref => {
             let v = vm.heap.get(vm.bound_cell(frame, c, arg), 0)
             if v == EMPTY { fail vm.unbound_deref(c, arg - vm.cells_base(c)) }
@@ -1215,17 +1208,15 @@ pub fn Vm.exec(mut vm: Vm, frame: u32, c: u32, op: python.code.Op, arg: u32, pc:
         },
         .StoreDeref => {
             vm.heap.set(vm.bound_cell(frame, c, arg), 0, vm.peek(1))
-            vm.commit(1, Vals { at: 0, n: 0 }, next)
+            vm.drop(1, next)
         },
         .DeleteDeref => {
             let cell = vm.bound_cell(frame, c, arg)
             if vm.heap.get(cell, 0) == EMPTY { fail vm.unbound_deref(c, arg - vm.cells_base(c)) }
             vm.heap.set(cell, 0, EMPTY)
-            vm.commit(0, Vals { at: 0, n: 0 }, next)
+            vm.drop(0, next)
         },
-        .LoadGlobal => {
-            vm.load_global(frame, vm.name_at(c, arg), Site { code: c, pc, next })?
-        },
+        .LoadGlobal => vm.load_global(frame, vm.name_at(c, arg), Site { code: c, pc, next })?,
         .StoreGlobal => {
             let globals = vm.heap.get(frame, F_GLOBALS).as_ref()
             let key = vm.name_at(c, arg)
@@ -1233,26 +1224,22 @@ pub fn Vm.exec(mut vm: Vm, frame: u32, c: u32, op: python.code.Op, arg: u32, pc:
             if vm.heap.cls(globals) == vm.class(.Dict) {
                 vm.remember_global(globals, Site { code: c, pc, next }, key)?
             }
-            vm.commit(1, Vals { at: 0, n: 0 }, next)
+            vm.drop(1, next)
         },
         .DeleteGlobal => {
             let key = vm.name_at(c, arg)
             if !python.coll.dict_delete(mut vm, vm.heap.get(frame, F_GLOBALS).as_ref(), key)? {
                 fail vm.name_error(key)
             }
-            vm.commit(0, Vals { at: 0, n: 0 }, next)
+            vm.drop(0, next)
         },
-        .LoadName => {
-            vm.load_name(frame, vm.name_at(c, arg), Site { code: c, pc, next })?
-        },
-        .StoreName => {
-            vm.store_name(frame, vm.name_at(c, arg), Site { code: c, pc, next })?
-        },
+        .LoadName => vm.load_name(frame, vm.name_at(c, arg), Site { code: c, pc, next })?,
+        .StoreName => vm.store_name(frame, vm.name_at(c, arg), Site { code: c, pc, next })?,
         .DeleteName => {
             let key = vm.name_at(c, arg)
             let ns = vm.names_dict(frame)
             if !python.coll.dict_delete(mut vm, ns, key)? { fail vm.name_error(key) }
-            vm.commit(0, Vals { at: 0, n: 0 }, next)
+            vm.drop(0, next)
         },
         .LoadClassderef => {
             let key = vm.name_at(c, arg & 0xFFFF)
@@ -1284,7 +1271,7 @@ pub fn Vm.exec(mut vm: Vm, frame: u32, c: u32, op: python.code.Op, arg: u32, pc:
         .StoreClassdict => {
             let ns = vm.names_dict(frame)
             vm.heap.set(vm.cell_at(frame, c, arg), 0, ref(ns))
-            vm.commit(0, Vals { at: 0, n: 0 }, next)
+            vm.drop(0, next)
         },
         .LoadAttr => {
             let key = vm.name_at(c, arg)
@@ -1307,9 +1294,7 @@ pub fn Vm.exec(mut vm: Vm, frame: u32, c: u32, op: python.code.Op, arg: u32, pc:
             let outcome = try python.object.del_attr(mut vm, vm.peek(1), vm.name_at(c, arg))
             vm.dispatch_void(1, outcome, next)?
         },
-        .LoadMethod => {
-            vm.load_method(vm.name_at(c, arg), Site { code: c, pc, next })?
-        },
+        .LoadMethod => vm.load_method(vm.name_at(c, arg), Site { code: c, pc, next })?,
         .BinaryOp | .InplaceOp => {
             let o: python.code.BinOp = python.code.bin_op_at(arg.to_u8().to_u32())
             let outcome = try python.ops.binary(mut vm, o, vm.peek(2), vm.peek(1), op == .InplaceOp)
@@ -1329,9 +1314,7 @@ pub fn Vm.exec(mut vm: Vm, frame: u32, c: u32, op: python.code.Op, arg: u32, pc:
             let same = python.ops.identical(vm, vm.peek(2), vm.peek(1))
             vm.push1(2, boolean(same != (arg == 1)), next)
         },
-        .ContainsOp => {
-            vm.contains_op(arg == 1, next, pc)?
-        },
+        .ContainsOp => vm.contains_op(arg == 1, next, pc)?,
         .BinarySubscr => {
             let outcome = try python.ops.get_item(mut vm, vm.peek(2), vm.peek(1))
             vm.dispatch(2, outcome, next, pc)?
@@ -1373,7 +1356,7 @@ pub fn Vm.exec(mut vm: Vm, frame: u32, c: u32, op: python.code.Op, arg: u32, pc:
         },
         .ListAppend => {
             python.coll.list_append(mut vm, vm.peek(arg + 1).as_ref(), vm.peek(1))?
-            vm.commit(1, Vals { at: 0, n: 0 }, next)
+            vm.drop(1, next)
         },
         .SetAdd => {
             let outcome = try python.coll.set_add_value(mut vm, vm.peek(arg + 1), vm.peek(1))
@@ -1412,45 +1395,25 @@ pub fn Vm.exec(mut vm: Vm, frame: u32, c: u32, op: python.code.Op, arg: u32, pc:
             let outcome = try python.text.format_value(mut vm, value, conv, spec)
             vm.dispatch(n, outcome, next, pc)?
         },
-        .UnpackSequence => {
-            vm.unpack(arg, .None, next, pc)?
-        },
-        .UnpackEx => {
-            vm.unpack(arg & 0xFF, .Some(arg >> 8), next, pc)?
-        },
-        .Jump => {
-            vm.commit(0, Vals { at: 0, n: 0 }, arg)
-        },
+        .UnpackSequence => vm.unpack(arg, .None, next, pc)?,
+        .UnpackEx => vm.unpack(arg & 0xFF, .Some(arg >> 8), next, pc)?,
+        .Jump => vm.drop(0, arg),
         .PopJumpIfFalse | .PopJumpIfTrue => {
             let want = op == .PopJumpIfTrue
             let truth = vm.truth_or_call(vm.peek(1), pc)?
-            vm.commit(1, Vals { at: 0, n: 0 }, if truth == want { arg } else { next })
+            vm.drop(1, if truth == want { arg } else { next })
         },
-        .PopJumpIfNone => {
-            vm.commit(1, Vals { at: 0, n: 0 }, if vm.peek(1) == NONE { arg } else { next })
-        },
-        .PopJumpIfNotNone => {
-            vm.commit(1, Vals { at: 0, n: 0 }, if vm.peek(1) != NONE { arg } else { next })
-        },
+        .PopJumpIfNone => vm.drop(1, if vm.peek(1) == NONE { arg } else { next }),
+        .PopJumpIfNotNone => vm.drop(1, if vm.peek(1) != NONE { arg } else { next }),
         .GetIter => {
             let outcome = try python.ops.iter(mut vm, vm.peek(1))
             vm.dispatch(1, outcome, next, pc)?
         },
-        .ForIter => {
-            vm.for_iter(arg, next)?
-        },
-        .Call => {
-            vm.call_op(arg, .None, next)?
-        },
-        .CallKw => {
-            vm.call_op(arg, .Some(vm.peek(1).as_ref()), next)?
-        },
-        .CallEx => {
-            vm.call_ex(arg == 1, next)?
-        },
-        .CallMethod => {
-            vm.call_method(arg, next)?
-        },
+        .ForIter => vm.for_iter(arg, next)?,
+        .Call => vm.call_op(arg, .None, next)?,
+        .CallKw => vm.call_op(arg, .Some(vm.peek(1).as_ref()), next)?,
+        .CallEx => vm.call_ex(arg == 1, next)?,
+        .CallMethod => vm.call_method(arg, next)?,
         .MakeFunction => {
             let f = python.object.make_function(mut vm, frame, arg)?
             vm.push1(arg.popcount() + 1, f, next)
@@ -1463,15 +1426,9 @@ pub fn Vm.exec(mut vm: Vm, frame: u32, c: u32, op: python.code.Op, arg: u32, pc:
             let outcome = python.object.setup_class(vm, vm.peek(1))
             vm.dispatch(0, .Ok(outcome), next, pc)?
         },
-        .ReturnValue => {
-            vm.return_value(vm.peek(1))?
-        },
-        .ReturnConst => {
-            vm.return_value(vm.const_at(c, arg))?
-        },
-        .YieldValue => {
-            python.call.yield_value(mut vm, vm.peek(1))
-        },
+        .ReturnValue => vm.return_value(vm.peek(1))?,
+        .ReturnConst => vm.return_value(vm.const_at(c, arg))?,
+        .YieldValue => python.call.yield_value(mut vm, vm.peek(1)),
         .AsyncGenWrap => {
             let w = vm.heap.alloc_values(.Tuple, vm.class(.AsyncGenWrapped), 1, vm.peek(1))?
             vm.push1(1, ref(w), next)
@@ -1492,15 +1449,11 @@ pub fn Vm.exec(mut vm: Vm, frame: u32, c: u32, op: python.code.Op, arg: u32, pc:
             let outcome = try python.ops.anext(mut vm, vm.peek(1))
             vm.dispatch(0, outcome, next, pc)?
         },
-        .Send => {
-            python.call.send(mut vm, arg, next)?
-        },
-        .Raise => {
-            vm.raise_op(arg)?
-        },
+        .Send => python.call.send(mut vm, arg, next)?,
+        .Raise => vm.raise_op(arg)?,
         .Reraise => {
             vm.roots.exc = vm.peek(1)
-            vm.commit(1, Vals { at: 0, n: 0 }, pc)
+            vm.drop(1, pc)
             vm.reraise = true
             vm.reraise_op = true
             fail .Raise
@@ -1510,15 +1463,14 @@ pub fn Vm.exec(mut vm: Vm, frame: u32, c: u32, op: python.code.Op, arg: u32, pc:
             let prev = vm.roots.handled
             vm.push_block(frame, -1, vm.sp() - 1)?
             vm.roots.handled = e
-            let v26 = vm.vals([prev, e])
-            vm.commit(1, v26, next)
+            vm.commit(1, vm.vals([prev, e]), next)
         },
         .PopExcept => {
             let bp = vm.frame_int(frame, F_BP)
             assert bp > 0
             vm.set_frame_int(frame, F_BP, bp - 1)
             vm.roots.handled = vm.peek(1)
-            vm.commit(1, Vals { at: 0, n: 0 }, next)
+            vm.drop(1, next)
         },
         .CheckExcMatch => {
             let outcome = try python.object.exc_match_keep(mut vm, vm.peek(2), vm.peek(1))
@@ -1526,8 +1478,7 @@ pub fn Vm.exec(mut vm: Vm, frame: u32, c: u32, op: python.code.Op, arg: u32, pc:
         },
         .CheckEgMatch => {
             let helper = if arg == 0 { b"_eg_match"[..] } else { b"_eg_reraise"[..] }
-            let v28 = vm.vals([vm.peek(2), vm.peek(1)])
-            let outcome = try vm.prelude_call(helper, v28)
+            let outcome = try vm.prelude_call(helper, vm.vals([vm.peek(2), vm.peek(1)]))
             vm.dispatch(2, outcome, next, pc)?
         },
         .ExcArgs => {
@@ -1536,27 +1487,20 @@ pub fn Vm.exec(mut vm: Vm, frame: u32, c: u32, op: python.code.Op, arg: u32, pc:
             let tb = if e.is_ref() && vm.heap.kind(e.as_ref()) == .Exception { vm.heap.get(
                 e.as_ref(), 1,
             ) } else { NONE }
-            let v30 = vm.vals([t, e, tb])
-            vm.commit(0, v30, next)
+            vm.commit(0, vm.vals([t, e, tb]), next)
         },
-        .BeforeWith => {
-            vm.before_with(next)?
-        },
-        .BeforeAsyncWith => {
-            vm.before_async_with(next)?
-        },
-        .WithExit => {
-            vm.with_exit(next)?
-        },
+        .BeforeWith => vm.before_with(next)?,
+        .BeforeAsyncWith => vm.before_async_with(next)?,
+        .WithExit => vm.with_exit(next)?,
         .SetupFinally => {
             vm.push_block(frame, arg.to_i64(), vm.sp())?
-            vm.commit(0, Vals { at: 0, n: 0 }, next)
+            vm.drop(0, next)
         },
         .PopBlock => {
             let bp = vm.frame_int(frame, F_BP)
             assert bp > 0
             vm.set_frame_int(frame, F_BP, bp - 1)
-            vm.commit(0, Vals { at: 0, n: 0 }, next)
+            vm.drop(0, next)
         },
         .ImportName => {
             let module = vm.name_at(c, arg & python.code.IMPORT_NAME_MASK)
@@ -1577,36 +1521,24 @@ pub fn Vm.exec(mut vm: Vm, frame: u32, c: u32, op: python.code.Op, arg: u32, pc:
             let outcome = try python.imports.import_star(mut vm, vm.names_dict(frame), vm.peek(1))
             vm.dispatch_void(1, outcome, next)?
         },
-        .LoadAssertionError => {
-            vm.push1(0, ref(vm.class(.AssertionError)), next)
-        },
+        .LoadAssertionError => vm.push1(0, ref(vm.class(.AssertionError)), next),
         .GetLen => {
             let outcome = try python.ops.len_value(mut vm, vm.peek(1))
             vm.dispatch(0, outcome, next, pc)?
         },
-        .MatchMapping => {
-            vm.push1(0, boolean(python.object.is_mapping(mut vm, vm.peek(1))), next)
-        },
-        .MatchSequence => {
-            vm.push1(0, boolean(python.object.is_sequence(mut vm, vm.peek(1))), next)
-        },
+        .MatchMapping => vm.push1(0, boolean(python.object.is_mapping(mut vm, vm.peek(1))), next),
+        .MatchSequence => vm.push1(0, boolean(python.object.is_sequence(mut vm, vm.peek(1))), next),
         .MatchKeys => {
-            let v35 = vm.vals([vm.peek(2), vm.peek(1)])
-            let outcome = try vm.prelude_call(b"_match_keys", v35)
+            let outcome = try vm.prelude_call(b"_match_keys", vm.vals([vm.peek(2), vm.peek(1)]))
             vm.dispatch(0, outcome, next, pc)?
         },
         .MatchClass => {
             let n = int(arg.to_i64())
-            let v37 = vm.vals([vm.peek(3), vm.peek(2), n, vm.peek(1)])
-            let outcome = try vm.prelude_call(b"_match_class", v37)
+            let outcome = try vm.prelude_call(b"_match_class", vm.vals([vm.peek(3), vm.peek(2), n, vm.peek(1)]))
             vm.dispatch(3, outcome, next, pc)?
         },
-        .GeneratorCheck => {
-            vm.commit(0, Vals { at: 0, n: 0 }, next)
-        },
-        .PrintExpr => {
-            vm.commit(1, Vals { at: 0, n: 0 }, next)
-        },
+        .GeneratorCheck => vm.drop(0, next),
+        .PrintExpr => vm.drop(1, next),
     }
 }
 
@@ -1660,7 +1592,7 @@ pub fn Vm.prepare_tail(mut vm: Vm) -> Outcome fails { Error } {
         let callee = vm.roots.tail_callee
         let args = vm.roots.tail_args
         let kwargs = vm.roots.tail_kwargs
-        let v1 = if args == NONE { Vals { at: 0, n: 0 } } else { python.object.tuple_items(vm, args.as_ref()) }
+        let v1 = if args == NONE { NO_VALS } else { python.object.tuple_items(vm, args.as_ref()) }
         let outcome = python.call.prepare(mut vm, callee, EMPTY, v1, kwargs) catch {
             Error.TailCall => {
                 rounds += 1
@@ -1844,12 +1776,11 @@ pub fn Vm.prelude_tail(mut vm: Vm, key: [u8], args: Vals) -> Error {
 
 priv fn Vm.truth_or_call(mut vm: Vm, v: Value, pc: u32) -> bool fails { Error } {
     if python.ops.fast_truth(vm, v) is .Some(t) { return t }
-    let args = vm.vals([v])
-    let outcome = vm.prelude_call(b"_truth", args)?
+    let outcome = vm.prelude_call(b"_truth", vm.vals([v]))?
     match outcome {
         .Value(r) => return r == TRUE,
         .Frame(f) => {
-            vm.commit(1, Vals { at: 0, n: 0 }, pc)
+            vm.drop(1, pc)
             vm.enter(f, .Redo, pc)
             fail .Entered
         },
@@ -1872,17 +1803,14 @@ pub fn Vm.is_lazy_import(mut vm: Vm, v: Value) -> bool fails { Error } {
 priv fn Vm.reify_read(mut vm: Vm, ns: u32, key: Value, lazy: Value, next: u32) fails { Error } {
     assert ns != 0
     assert lazy.is_ref()
-    let args = vm.vals([ref(ns), key, lazy])
-    let outcome = vm.prelude_call(b"_lazy_reify", args) catch {
+    let outcome = vm.prelude_call(b"_lazy_reify", vm.vals([ref(ns), key, lazy])) catch {
         Error.TailCall => vm.prepare_tail()?,
         e => fail e,
     }
     match outcome {
-        .Value(v) => {
-            vm.push1(0, v, next)
-        },
+        .Value(v) => vm.push1(0, v, next),
         .Frame(f) => {
-            vm.commit(0, Vals { at: 0, n: 0 }, next)
+            vm.drop(0, next)
             vm.enter(f, .Call, 0)
         },
         .None => python.unreachable(),
@@ -1901,17 +1829,14 @@ priv fn Vm.load_global(mut vm: Vm, frame: u32, key: Value, site: Site) fails { E
     }
     // Globals of a dict subclass answer through `__getitem__`, so `__missing__` applies.
     if vm.heap.cls(globals) != vm.class(.Dict) {
-        let args = vm.vals([ref(globals), key])
-        let outcome: Outcome = vm.prelude_call(b"_load_global", args) catch {
+        let outcome: Outcome = vm.prelude_call(b"_load_global", vm.vals([ref(globals), key])) catch {
             Error.TailCall => vm.prepare_tail()?,
             e => fail e,
         }
         match outcome {
-            .Value(v) => {
-                vm.push1(0, v, next)
-            },
+            .Value(v) => vm.push1(0, v, next),
             .Frame(f) => {
-                vm.commit(0, Vals { at: 0, n: 0 }, next)
+                vm.drop(0, next)
                 vm.enter(f, .Call, 0)
             },
             .None => { python.unreachable<()>() },
@@ -1990,7 +1915,7 @@ priv fn Vm.store_name(mut vm: Vm, frame: u32, key: Value, site: Site) fails { Er
         if ns == vm.heap.get(frame, F_GLOBALS).as_ref() {
             vm.remember_global(ns, site, key)?
         }
-        return vm.commit(1, Vals { at: 0, n: 0 }, next)
+        return vm.drop(1, next)
     }
     // A metaclass `__prepare__` namespace runs its own `__setitem__`.
     let outcome = try python.ops.set_item(mut vm, ref(ns), key, vm.peek(1))
@@ -2024,11 +1949,10 @@ priv fn Vm.load_method(mut vm: Vm, key: Value, site: Site) fails { Error } {
     match outcome {
         .Value(v) => {
             vm.remember_module_attr(receiver, key, site)?
-            let args = vm.vals([v, EMPTY])
-            vm.commit(1, args, next)
+            vm.commit(1, vm.vals([v, EMPTY]), next)
         },
         .Frame(f) => {
-            vm.commit(1, Vals { at: 0, n: 0 }, next)
+            vm.drop(1, next)
             vm.enter(f, .Method, 0)
         },
         .None => python.unreachable(),
@@ -2041,11 +1965,9 @@ priv fn Vm.contains_op(mut vm: Vm, negate: bool, next: u32, pc: u32) fails { Err
         e => fail e,
     }
     match outcome {
-        .Value(v) => {
-            vm.push1(2, boolean((v == TRUE) != negate), next)
-        },
+        .Value(v) => vm.push1(2, boolean((v == TRUE) != negate), next),
         .Frame(f) => {
-            vm.commit(2, Vals { at: 0, n: 0 }, next)
+            vm.drop(2, next)
             vm.enter(f, if negate { .Negate } else { .Call }, 0)
         },
         .None => python.unreachable(),
@@ -2093,7 +2015,7 @@ priv fn Vm.unpack(mut vm: Vm, before: u32, after: Option<u32>, next: u32, pc: u3
         let v = vm.frame_values(frame)
         let base = vm.sp() - 1
         assert base + items.n <= v.n
-        for i: u32 in 0..items.n {
+        for i in 0..items.n {
             let item = vm.heap.at(items, i)
             vm.heap.put(v, base + items.n - 1 - i, item)
         }
@@ -2107,15 +2029,11 @@ priv fn Vm.unpack(mut vm: Vm, before: u32, after: Option<u32>, next: u32, pc: u3
 priv fn Vm.prelude_unpack(mut vm: Vm, before: u32, after: Option<u32>, next: u32, pc: u32) fails { Error } {
     // The prelude turns the iterable into a list. The instruction then runs again on it.
     let a = if after is .Some(x) { int(x.to_i64()) } else { NONE }
-    let args = vm.vals([vm.peek(1), int(before.to_i64()), a])
-    let outcome = vm.prelude_call(b"_unpack", args)?
+    let outcome = vm.prelude_call(b"_unpack", vm.vals([vm.peek(1), int(before.to_i64()), a]))?
     match outcome {
-        .Value(v) => {
-            let args = vm.vals([v])
-            vm.commit(1, args, pc)
-        },
+        .Value(v) => vm.commit(1, vm.vals([v]), pc),
         .Frame(f) => {
-            vm.commit(1, Vals { at: 0, n: 0 }, pc)
+            vm.drop(1, pc)
             vm.enter(f, .Redo, pc)
         },
         .None => python.unreachable(),
@@ -2145,11 +2063,11 @@ priv fn Vm.for_iter(mut vm: Vm, target: u32, next: u32) fails { Error } {
     }
     match outcome {
         .Value(v) => {
-            if v == EMPTY { return vm.commit(1, Vals { at: 0, n: 0 }, target) }
+            if v == EMPTY { return vm.drop(1, target) }
             vm.push1(0, v, next)
         },
         .Frame(f) => {
-            vm.commit(0, Vals { at: 0, n: 0 }, next)
+            vm.drop(0, next)
             let mode: Mode = .Iternext
             vm.enter(f, mode, target)
         },
@@ -2298,9 +2216,7 @@ priv fn Vm.call_builtin_class(mut vm: Vm, callee: Value, args: Vals, at: Commit)
                     vm.heap.set(f, F_EXTRA, instance)
                     vm.finish_call(at.pop, outcome, at.next)
                 },
-                _ => {
-                    vm.push1(at.pop, instance, at.next)
-                },
+                _ => vm.push1(at.pop, instance, at.next),
             }
             return true
         },
@@ -2326,14 +2242,10 @@ priv fn Vm.call_ex(mut vm: Vm, has_kwargs: bool, next: u32) fails { Error } {
 
 priv fn Vm.finish_call(mut vm: Vm, pop: u32, outcome: Outcome, next: u32) {
     match outcome {
-        .Value(v) => {
-            vm.push1(pop, v, next)
-        },
-        .None => {
-            vm.commit(pop, Vals { at: 0, n: 0 }, next)
-        },
+        .Value(v) => vm.push1(pop, v, next),
+        .None => vm.drop(pop, next),
         .Frame(f) => {
-            vm.commit(pop, Vals { at: 0, n: 0 }, next)
+            vm.drop(pop, next)
             vm.enter(f, vm.prepared_mode(f), 0)
         },
     }
@@ -2344,36 +2256,30 @@ priv fn Vm.before_with(mut vm: Vm, next: u32) fails { Error } {
     let exit = match python.object.lookup_special(mut vm, mgr, vm.name(.Exit))? {
         .Some(v) => v,
         .None => {
-            let message = cat([
+            fail vm.raise_fmt(.TypeError, cat([
                 b"'", vm.heap.view(python.object.type_name(vm, mgr)),
                 b"' object does not support the context manager protocol",
-            ])
-            fail vm.raise_fmt(.TypeError, message)
+            ]))
         },
     }
     let enter = match python.object.lookup_special(mut vm, mgr, vm.name(.Enter))? {
         .Some(v) => v,
         .None => {
-            let message = cat([
+            fail vm.raise_fmt(.TypeError, cat([
                 b"'", vm.heap.view(python.object.type_name(vm, mgr)),
                 b"' object does not support the context manager protocol (missed __enter__ method)",
-            ])
-            fail vm.raise_fmt(.TypeError, message)
+            ]))
         },
     }
-    let outcome = python.call.prepare(mut vm, enter, EMPTY, Vals { at: 0, n: 0 }, NONE) catch {
+    let outcome = python.call.prepare(mut vm, enter, EMPTY, NO_VALS, NONE) catch {
         Error.TailCall => vm.prepare_tail()?,
         e => fail e,
     }
     match outcome {
-        .Value(v) => {
-            let args = vm.vals([exit, v])
-            vm.commit(1, args, next)
-        },
+        .Value(v) => vm.commit(1, vm.vals([exit, v]), next),
         .None => python.unreachable(),
         .Frame(f) => {
-            let args = vm.vals([exit])
-            vm.commit(1, args, next)
+            vm.commit(1, vm.vals([exit]), next)
             vm.enter(f, .Call, 0)
         },
     }
@@ -2384,36 +2290,30 @@ priv fn Vm.before_async_with(mut vm: Vm, next: u32) fails { Error } {
     let exit = match python.object.lookup_special(mut vm, mgr, vm.name(.Aexit))? {
         .Some(v) => v,
         .None => {
-            let message = cat([
+            fail vm.raise_fmt(.TypeError, cat([
                 b"'", vm.heap.view(python.object.type_name(vm, mgr)),
                 b"' object does not support the asynchronous context manager protocol",
-            ])
-            fail vm.raise_fmt(.TypeError, message)
+            ]))
         },
     }
     let enter = match python.object.lookup_special(mut vm, mgr, vm.name(.Aenter))? {
         .Some(v) => v,
         .None => {
-            let message = cat([
+            fail vm.raise_fmt(.TypeError, cat([
                 b"'", vm.heap.view(python.object.type_name(vm, mgr)),
                 b"' object does not support the asynchronous context manager protocol",
-            ])
-            fail vm.raise_fmt(.TypeError, message)
+            ]))
         },
     }
-    let outcome = python.call.prepare(mut vm, enter, EMPTY, Vals { at: 0, n: 0 }, NONE) catch {
+    let outcome = python.call.prepare(mut vm, enter, EMPTY, NO_VALS, NONE) catch {
         Error.TailCall => vm.prepare_tail()?,
         e => fail e,
     }
     match outcome {
-        .Value(v) => {
-            let args = vm.vals([exit, v])
-            vm.commit(1, args, next)
-        },
+        .Value(v) => vm.commit(1, vm.vals([exit, v]), next),
         .None => python.unreachable(),
         .Frame(f) => {
-            let args = vm.vals([exit])
-            vm.commit(1, args, next)
+            vm.commit(1, vm.vals([exit]), next)
             vm.enter(f, .Call, 0)
         },
     }
@@ -2421,17 +2321,14 @@ priv fn Vm.before_async_with(mut vm: Vm, next: u32) fails { Error } {
 
 priv fn Vm.with_exit(mut vm: Vm, next: u32) fails { Error } {
     let exit = vm.peek(1)
-    let args = vm.vals([NONE, NONE, NONE])
-    let outcome = python.call.prepare(mut vm, exit, EMPTY, args, NONE) catch {
+    let outcome = python.call.prepare(mut vm, exit, EMPTY, vm.vals([NONE, NONE, NONE]), NONE) catch {
         Error.TailCall => vm.prepare_tail()?,
         e => fail e,
     }
     match outcome {
-        .Value(_) | .None => {
-            vm.commit(1, Vals { at: 0, n: 0 }, next)
-        },
+        .Value(_) | .None => vm.drop(1, next),
         .Frame(f) => {
-            vm.commit(1, Vals { at: 0, n: 0 }, next)
+            vm.drop(1, next)
             vm.enter(f, .Discard, 0)
         },
     }
@@ -2451,7 +2348,7 @@ priv fn Vm.raise_op(mut vm: Vm, n: u32) fails { Error } {
         if vm.roots.handled == NONE { fail vm.raise_msg(.RuntimeError, b"No active exception to reraise") }
         vm.roots.exc = vm.roots.handled
         vm.reraise = true
-        vm.commit(0, Vals { at: 0, n: 0 }, vm.frame_int(vm.roots.frame, F_PC))
+        vm.drop(0, vm.frame_int(vm.roots.frame, F_PC))
         fail .Raise
     }
     let cause = if n == 2 { vm.peek(1) } else { EMPTY }
@@ -2466,7 +2363,7 @@ priv fn Vm.raise_op(mut vm: Vm, n: u32) fails { Error } {
     if cause != EMPTY {
         python.object.set_cause(mut vm, instance, cause)?
     }
-    vm.commit(n, Vals { at: 0, n: 0 }, vm.frame_int(vm.roots.frame, F_PC))
+    vm.drop(n, vm.frame_int(vm.roots.frame, F_PC))
     fail vm.throw(instance)
 }
 
@@ -2490,11 +2387,10 @@ pub fn Vm.raise_with(mut vm: Vm, cls: Cls, args: Vals) -> Error {
 /// The UnboundLocalError of a local variable instruction, whose operand is `index`.
 priv fn Vm.unbound_local(mut vm: Vm, c: u32, index: u32) -> Error {
     let n = vm.heap.at(python.object.tuple_items(vm, vm.heap.get(c, C_VARNAMES).as_ref()), index - vm.locals_base(c))
-    let message = cat([
+    vm.raise_fmt(.UnboundLocalError, cat([
         b"cannot access local variable '", vm.heap.view(python.text.slice(vm, n)),
         b"' where it is not associated with a value",
-    ])
-    vm.raise_fmt(.UnboundLocalError, message)
+    ]))
 }
 
 /// The name of the cell or free variable `index` of code `c`.
@@ -2512,18 +2408,16 @@ priv fn Vm.unbound_deref(mut vm: Vm, c: u32, index: u32) -> Error {
     let ncells = python.object.tuple_len(vm, cells)
     if index < ncells {
         let n = vm.heap.at(python.object.tuple_items(vm, cells), index)
-        let message = cat([
+        return vm.raise_fmt(.UnboundLocalError, cat([
             b"cannot access local variable '", vm.heap.view(python.text.slice(vm, n)),
             b"' where it is not associated with a value",
-        ])
-        return vm.raise_fmt(.UnboundLocalError, message)
+        ]))
     }
     let n = vm.heap.at(python.object.tuple_items(vm, vm.heap.get(c, C_FREEVARS).as_ref()), index - ncells)
-    let message = cat([
+    vm.raise_fmt(.NameError, cat([
         b"cannot access free variable '", vm.heap.view(python.text.slice(vm, n)),
         b"' where it is not associated with a value in enclosing scope",
-    ])
-    vm.raise_fmt(.NameError, message)
+    ]))
 }
 
 // Returns and unwinding.
@@ -2562,18 +2456,10 @@ pub fn Vm.deliver(mut vm: Vm, frame: u32, value: Value) fails { Error } {
     vm.depth -= 1
     vm.reclaim(frame)
     match mode {
-        .Call | .Iternext | .GenCall => {
-            vm.push_result(value)
-        },
-        .Send => {
-            vm.push_result(value)
-        },
-        .Discard => {
-
-        },
-        .Init | .Import => {
-            vm.push_result(extra)
-        },
+        .Call | .Iternext | .GenCall => vm.push_result(value),
+        .Send => vm.push_result(value),
+        .Discard => {},
+        .Init | .Import => vm.push_result(extra),
         .Redo => {
             vm.push_result(value)
             vm.set_frame_int(vm.roots.frame, F_PC, arg)
@@ -2582,12 +2468,8 @@ pub fn Vm.deliver(mut vm: Vm, frame: u32, value: Value) fails { Error } {
             vm.push_result(value)
             vm.push_result(EMPTY)
         },
-        .Negate => {
-            vm.push_result(boolean(value != TRUE))
-        },
-        .Jump => {
-            vm.set_frame_int(vm.roots.frame, F_PC, arg)
-        },
+        .Negate => vm.push_result(boolean(value != TRUE)),
+        .Jump => vm.set_frame_int(vm.roots.frame, F_PC, arg),
         .Top | .Report | .First | .Hash | .Capi => python.unreachable(),
     }
 }
@@ -2613,8 +2495,7 @@ priv fn Vm.deliver_protocol(mut vm: Vm, frame: u32, mode: Mode, value: Value) fa
     } else if python.ops.hash_result(mut vm, value)? is .Some(hv) {
         result = hv
     } else {
-        let args = vm.vals([value])
-        let outcome = vm.prelude_call(b"_hash_result", args)?
+        let outcome = vm.prelude_call(b"_hash_result", vm.vals([value]))?
         assert outcome is .Frame(_)
         helper = outcome.as_frame()
     }
@@ -2677,8 +2558,7 @@ priv fn Vm.unwind(mut vm: Vm) fails { Error } {
         }
         vm.set_frame_int(frame, F_SP, level)
         vm.unwinding = false
-        let args = vm.vals([vm.roots.exc])
-        vm.commit(0, args, handler.to_u32())
+        vm.commit(0, vm.vals([vm.roots.exc]), handler.to_u32())
         vm.roots.exc = NONE
         return
     }
@@ -2719,14 +2599,13 @@ priv fn Vm.unwind_frame(mut vm: Vm, frame: u32) fails { Error } {
     if mode == .Iternext && is_stop {
         vm.unwinding = false
         vm.roots.exc = NONE
-        return vm.commit(1, Vals { at: 0, n: 0 }, arg)
+        return vm.drop(1, arg)
     }
     if mode == .Send && is_stop {
         vm.unwinding = false
         vm.roots.exc = NONE
         let value = python.object.stop_value(mut vm, e)
-        let args = vm.vals([value])
-        return vm.commit(1, args, arg)
+        return vm.commit(1, vm.vals([value]), arg)
     }
     // The caller adds its own traceback entry as the exception passes through.
 }
@@ -2745,8 +2624,7 @@ priv fn Vm.uncaught(mut vm: Vm, e: Value) fails { Error } {
         return vm.dispatch_exit(e, hooks)?
     }
     vm.report_status = 1
-    let args = vm.vals([e])
-    let outcome = vm.prelude_call(b"_report", args) catch {
+    let outcome = vm.prelude_call(b"_report", vm.vals([e])) catch {
         Error.NeedGc => {
             vm.reraise = true
             fail .NeedGc
@@ -2777,9 +2655,7 @@ priv fn Vm.report_failed(mut vm: Vm) {
     vm.depth = 0
     match try vm.write(2, b"error: the uncaught exception could not be reported\n") {
         .Ok(_) => {},
-        .Err(_) => {
-
-        },
+        .Err(_) => {},
     }
     vm.done = .Some(Result { status: 1 })
 }
@@ -2801,8 +2677,7 @@ priv fn Vm.dispatch_exit(mut vm: Vm, e: Value, hooks: Option<u32>) fails { Error
         vm.exit_hooks_ran = false
     }
     vm.report_status = 1
-    let args = vm.vals([code_value])
-    let outcome = vm.prelude_call(b"_report_exit", args)?
+    let outcome = vm.prelude_call(b"_report_exit", vm.vals([code_value]))?
     vm.roots.frame = 0
     match outcome {
         .Frame(f) => {
@@ -2820,7 +2695,7 @@ priv fn Vm.dispatch_exit(mut vm: Vm, e: Value, hooks: Option<u32>) fails { Error
 /// the atexit callbacks as CPython's finalization does, or null once they started.
 priv fn Vm.exit_hooks(mut vm: Vm) -> Option<u32> fails { Error } {
     if vm.exit_hooks_ran { return .None }
-    let outcome = vm.prelude_call(b"_exit_hooks", Vals { at: 0, n: 0 })?
+    let outcome = vm.prelude_call(b"_exit_hooks", NO_VALS)?
     vm.exit_hooks_ran = true
     match outcome {
         .Frame(f) => .Some(f),
@@ -2864,8 +2739,7 @@ priv fn Vm.syntax_at_top(mut vm: Vm) fails { Error } {
     // A syntax error in the main source reports as CPython reports it, then ends the run.
     let e = vm.roots.exc
     vm.roots.exc = NONE
-    let args = vm.vals([e])
-    let outcome = vm.prelude_call(b"_report", args)?
+    let outcome = vm.prelude_call(b"_report", vm.vals([e]))?
     match outcome {
         .Frame(f) => {
             vm.roots.frame = 0
@@ -3441,21 +3315,17 @@ pub fn Vm.dispatch(mut vm: Vm, pop: u32, result: std.Result<Outcome, Error>, nex
         .Err(e) => fail e,
     }
     match outcome {
-        .Value(v) => {
-            vm.push1(pop, v, next)
-        },
-        .None => {
-            vm.commit(pop, Vals { at: 0, n: 0 }, next)
-        },
+        .Value(v) => vm.push1(pop, v, next),
+        .None => vm.drop(pop, next),
         .Frame(f) => {
             // An operator's `first` frame leaves its operands to the frame's return.
             if vm.frame_int(f, F_MODE) == Mode.First.tag().to_u32() {
                 assert pop == 2
-                vm.commit(0, Vals { at: 0, n: 0 }, next)
+                vm.drop(0, next)
                 let item = vm.frame_int(f, F_ARG)
                 return vm.enter(f, .First, item)
             }
-            vm.commit(pop, Vals { at: 0, n: 0 }, next)
+            vm.drop(pop, next)
             let item = vm.prepared_mode(f)
             vm.enter(f, item, 0)
         },
@@ -3469,14 +3339,12 @@ pub fn Vm.dispatch_void(mut vm: Vm, pop: u32, result: std.Result<Outcome, Error>
         .Err(e) => fail e,
     }
     match outcome {
-        .Value(_) | .None => {
-            vm.commit(pop, Vals { at: 0, n: 0 }, next)
-        },
+        .Value(_) | .None => vm.drop(pop, next),
         .Frame(f) => {
             // The frame stays at the store while the method runs, so its `f_lineno` and a
             // traceback through it report the store's line, as CPython's do.
             assert next >= python.code.INST_SIZE
-            vm.commit(pop, Vals { at: 0, n: 0 }, next - python.code.INST_SIZE)
+            vm.drop(pop, next - python.code.INST_SIZE)
             vm.enter(f, .Jump, next)
         },
     }
@@ -3496,7 +3364,6 @@ priv fn Vm.name_error_of(mut vm: Vm, key: Value, msg: [u8]) -> Value fails { Err
     let args = vm.vals([s])
     let cls = vm.class(.NameError)
     let e = python.object.new_exception(mut vm, cls, args)?
-    let name = vm.name(.PlainName)
-    python.object.set_exc_attr(mut vm, e, name, key)?
+    python.object.set_exc_attr(mut vm, e, vm.name(.PlainName), key)?
     e
 }

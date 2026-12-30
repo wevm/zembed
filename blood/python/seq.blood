@@ -149,8 +149,7 @@ pub fn write_bytes_repr(mut b: python.text.Buf, data: [u8]) {
                     b.byte('\\')
                     b.byte(c)
                 } else if c < 0x20 || c >= 0x7f {
-                    let message = python.cat([b"\\x", python.digits(c.to_u64(), 16, 2)])
-                    b.add(message)
+                    b.add(python.cat([b"\\x", python.digits(c.to_u64(), 16, 2)]))
                 } else {
                     b.byte(c)
                 }
@@ -393,18 +392,16 @@ priv fn normalize(mut vm: python.Vm, i: i64, n: u64, what: [u8]) -> u64 fails { 
     let length: i64 = n.to_i64()
     let j = if i < 0 { i + length } else { i }
     if j < 0 || j >= length {
-        let message = python.cat([what, b" index out of range"])
-        fail vm.raise_fmt(.IndexError, message)
+        fail vm.raise_fmt(.IndexError, python.cat([what, b" index out of range"]))
     }
     j.to_u64()
 }
 
 priv fn bad_index(mut vm: python.Vm, o: python.Value, k: python.Value) -> python.Error {
-    let message = python.cat([
+    vm.type_error(python.cat([
         vm.heap.view(python.object.type_name(vm, o)), b" indices must be integers or slices, not ",
         vm.heap.view(python.object.type_name(vm, k)),
-    ])
-    vm.type_error(message)
+    ]))
 }
 
 /// `o[k]` for a builtin container, or null when Python must handle it.
@@ -435,10 +432,9 @@ pub fn native_get_item(
             }
             if is_slice(vm, k) { return .Some(slice_str(mut vm, o, k.as_ref())?) }
             if !python.ops.is_builtin(vm, k) { return .None }
-            let message = python.cat([
+            fail vm.type_error(python.cat([
                 b"string indices must be integers, not '", vm.heap.view(python.object.type_name(vm, k)), b"'",
-            ])
-            fail vm.type_error(message)
+            ]))
         },
         .Bytes | .Bytearray => {
             if index_arg(mut vm, k)? is .Some(i) {
@@ -448,26 +444,23 @@ pub fn native_get_item(
                 let j = if i < 0 { i + length } else { i }
                 if j < 0 || j >= length {
                     if kind == .Bytes { fail vm.raise_msg(.IndexError, b"index out of range") }
-                    let message = python.cat([what, b" out of range"])
-                    fail vm.raise_fmt(.IndexError, message)
+                    fail vm.raise_fmt(.IndexError, python.cat([what, b" out of range"]))
                 }
                 return .Some(python.int(vm.heap.byte(data, j.to_u32()).to_i64()))
             }
             if is_slice(vm, k) { return .Some(slice_bytes(mut vm, o, k.as_ref())?) }
             if !python.ops.is_builtin(vm, k) { return .None }
             let what = if kind == .Bytes { b"byte"[..] } else { b"bytearray"[..] }
-            let message = python.cat([
+            fail vm.type_error(python.cat([
                 what, b" indices must be integers or slices, not ", vm.heap.view(python.object.type_name(vm, k)),
-            ])
-            fail vm.type_error(message)
+            ]))
         },
         .Dict => {
             let .Some(h) = python.ops.hash_of(mut vm, k)? else { return .None }
             vm.eq_deferred = false
             if python.coll.dict_get_hashed(mut vm, o.as_ref(), k, h)? is .Some(v) { return .Some(v) }
             if vm.eq_deferred { return .None }
-            let args = vm.vals([k])
-            fail vm.raise_with(.KeyError, args)
+            fail vm.raise_with(.KeyError, vm.vals([k]))
         },
         .Range => return range_get_item(mut vm, o, k)?,
         .Class => return .None,
@@ -568,10 +561,9 @@ priv fn range_get_item(
         return .Some(new_range(mut vm, start + r.start * step, start + r.stop * step, step * r.step)?)
     }
     if !python.ops.is_builtin(vm, k) { return .None }
-    let message = python.cat([
+    fail vm.type_error(python.cat([
         b"range indices must be integers or slices, not ", vm.heap.view(python.object.type_name(vm, k)),
-    ])
-    fail vm.type_error(message)
+    ]))
 }
 
 /// The length of a range, which fits 64 bits without a sign for all bounds and steps.
@@ -634,10 +626,9 @@ pub fn native_set_item(
             return bytearray_set_slice(mut vm, o, k, v)?
         },
         .Tuple | .Str | .Bytes | .Range | .Frozenset => {
-            let message = python.cat([
+            fail vm.type_error(python.cat([
                 b"'", vm.heap.view(python.object.type_name(vm, o)), b"' object does not support item assignment",
-            ])
-            fail vm.type_error(message)
+            ]))
         },
         _ => return false,
     }
@@ -655,7 +646,7 @@ pub fn bytearray_set_slice(
     if data_kind != .Bytes && data_kind != .Bytearray { return false }
     let f = vm.heap.values(key.as_ref())
     let items = f.sub(0, 3)
-    for i: u32 in 0..items.n {
+    for i in 0..items.n {
         let bound = vm.heap.at(items, i)
         if bound != python.NONE && !bound.is_small() { return false }
     }
@@ -713,11 +704,10 @@ priv fn list_set_slice(mut vm: python.Vm, l: u32, s: u32, v: python.Value) -> bo
     let copy_ = python.object.new_tuple(mut vm, src_items)?
     if r.step != 1 {
         if m.to_u64() != r.len {
-            let message = python.cat([
+            fail vm.raise_fmt(.ValueError, python.cat([
                 b"attempt to assign sequence of size ", python.dec(m.to_u64()), b" to extended slice of size ",
                 python.dec(r.len),
-            ])
-            fail vm.raise_fmt(.ValueError, message)
+            ]))
         }
         let items = python.coll.list_items(vm, l)
         let src = python.object.tuple_items(vm, copy_.as_ref())
@@ -795,8 +785,7 @@ pub fn native_del_item(mut vm: python.Vm, o: python.Value, k: python.Value) -> b
             vm.eq_deferred = false
             if !python.coll.dict_delete_hashed(mut vm, o.as_ref(), k, h)? {
                 if vm.eq_deferred { return false }
-                let args = vm.vals([k])
-                fail vm.raise_with(.KeyError, args)
+                fail vm.raise_with(.KeyError, vm.vals([k]))
             }
             return true
         },
@@ -814,10 +803,9 @@ pub fn native_del_item(mut vm: python.Vm, o: python.Value, k: python.Value) -> b
             return false
         },
         .Tuple | .Str | .Bytes | .Range => {
-            let message = python.cat([
+            fail vm.type_error(python.cat([
                 b"'", vm.heap.view(python.object.type_name(vm, o)), b"' object doesn't support item deletion",
-            ])
-            fail vm.type_error(message)
+            ]))
         },
         _ => return false,
     }
@@ -872,7 +860,7 @@ pub fn tuple_less(vm: python.Vm, x: python.Value, y: python.Value) -> Option<boo
     let n = std.num.min(xs.n, ys.n)
     let xs2 = xs.sub(0, n)
     let xs3 = ys.sub(0, n)
-    for i: u32 in 0..xs2.n {
+    for i in 0..xs2.n {
         let a = vm.heap.at(xs2, i)
         let b = vm.heap.at(xs3, i)
         let .Some(ka) = scalar_kind(vm, a) else { return .None }
@@ -912,11 +900,10 @@ pub fn native_contains(
         },
         .Str => {
             if !python.text.is_str(vm, item) {
-                let message = python.cat([
+                fail vm.type_error(python.cat([
                     b"'in <string>' requires string as left operand, not ",
                     vm.heap.view(python.object.type_name(vm, item)),
-                ])
-                fail vm.type_error(message)
+                ]))
             }
             return .Some(python.search.find(
                 vm.heap.view(python.text.slice(vm, container)), vm.heap.view(python.text.slice(vm, item)), 0,
@@ -939,10 +926,9 @@ pub fn native_contains(
             }
             // An instance may export a buffer, which `bytes.__contains__` reads in Python.
             if ik == .Some(.Instance) { return .None }
-            let message = python.cat([
+            fail vm.type_error(python.cat([
                 b"a bytes-like object is required, not '", vm.heap.view(python.object.type_name(vm, item)), b"'",
-            ])
-            fail vm.type_error(message)
+            ]))
         },
         .Dict => {
             let .Some(h) = python.ops.hash_of(mut vm, item)? else { return .None }

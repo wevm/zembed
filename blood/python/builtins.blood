@@ -195,9 +195,7 @@ pub fn init(mut vm: python.Vm) fails { python.Error } {
     let _ = python.text.new_str(mut vm, b"")?
     vm.roots.memory_error = python.object.new_exception(mut vm, vm.class(.MemoryError), python.Vals { at: 0, n: 0 })?
     let rec = python.text.new_str(mut vm, b"maximum recursion depth exceeded")?
-    let value = vm.class(.RecursionError)
-    let args = vm.vals([rec])
-    vm.roots.recursion_error = python.object.new_exception(mut vm, value, args)?
+    vm.roots.recursion_error = python.object.new_exception(mut vm, vm.class(.RecursionError), vm.vals([rec]))?
 }
 
 priv fn fill_class(mut vm: python.Vm, c: python.Cls, module: python.Value) fails { python.Error } {
@@ -237,15 +235,9 @@ priv fn layout_of(s: Spec) -> i64 {
     // Exceptions and modules keep instance dicts, and sets accept weak references, so a
     // subclass's `__slots__` may not name them again.
     match s.kind {
-        .Exception | .Module => {
-            layout |= python.INSTANCE_DICT
-        },
-        .Set | .Frozenset => {
-            layout |= python.WEAKREFABLE
-        },
-        _ => {
-
-        },
+        .Exception | .Module => layout |= python.INSTANCE_DICT,
+        .Set | .Frozenset => layout |= python.WEAKREFABLE,
+        _ => {},
     }
     layout
 }
@@ -341,12 +333,10 @@ pub fn main_module(mut vm: python.Vm, filename: [u8]) -> python.Value fails { py
     let m = new_module(mut vm, b"__main__", d)?
     python.coll.dict_set(mut vm, d, vm.name(.Package), python.NONE)?
     let value = vm.name(.Builtins)
-    let t1 = python.text.intern(mut vm, b"builtins")?
-    let t3 = python.must(python.coll.dict_get(mut vm, vm.roots.modules, t1)?)
+    let t3 = python.must(python.coll.dict_get(mut vm, vm.roots.modules, python.text.intern(mut vm, b"builtins")?)?)
     python.coll.dict_set(mut vm, d, value, t3)?
     if filename.len() > 0 && filename[0] != '<' {
-        let t4 = python.text.new_str(mut vm, filename)?
-        python.coll.dict_set(mut vm, d, vm.name(.File), t4)?
+        python.coll.dict_set(mut vm, d, vm.name(.File), python.text.new_str(mut vm, filename)?)?
     }
     m
 }

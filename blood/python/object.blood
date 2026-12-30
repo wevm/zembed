@@ -109,7 +109,7 @@ pub fn mro(vm: python.Vm, cls: u32) -> python.Vals {
 pub fn is_subclass(vm: python.Vm, cls: u32, base: u32) -> bool {
     if cls == base { return true }
     let items = mro(vm, cls)
-    for i: u32 in 0..items.n {
+    for i in 0..items.n {
         let c = vm.heap.at(items, i)
         if c.as_ref() == base { return true }
     }
@@ -153,7 +153,7 @@ pub fn lookup_class(mut vm: python.Vm, cls: u32, key: python.Value) -> Option<py
 
 priv fn lookup_mro(mut vm: python.Vm, cls: u32, key: python.Value) -> Option<python.Value> fails { python.Error } {
     let items = mro(vm, cls)
-    for i: u32 in 0..items.n {
+    for i in 0..items.n {
         let c = vm.heap.at(items, i)
         if python.coll.dict_get(mut vm, vm.heap.get(c.as_ref(), python.K_DICT).as_ref(), key)? is .Some(v) {
             return .Some(v)
@@ -207,13 +207,13 @@ priv fn key_index(mut vm: python.Vm, cls: u32, n: u32, key: python.Value) -> Opt
     assert n <= keys.n
     assert python.text.is_exact_str(vm, key)
     let items = keys.sub(0, n)
-    for i: u32 in 0..items.n {
+    for i in 0..items.n {
         let k = vm.heap.at(items, i)
         if k == key { return .Some(i) }
     }
     if vm.heap.flags(key.as_ref()) & python.INTERNED != 0 { return .None }
     let items = keys.sub(0, n)
-    for i: u32 in 0..items.n {
+    for i in 0..items.n {
         let k = vm.heap.at(items, i)
         if same_key(mut vm, k, key) { return .Some(i) }
     }
@@ -228,7 +228,7 @@ priv fn inline_cap(mut vm: python.Vm, cls: u32) -> u32 fails { python.Error } {
     if known.is_small() { return known.as_small().to_u32() }
     let n: u32 = 0
     let items = mro(vm, cls)
-    for i: u32 in 0..items.n {
+    for i in 0..items.n {
         let c = vm.heap.at(items, i)
         let d = vm.heap.get(c.as_ref(), python.K_DICT).as_ref()
         let .Some(init) = python.coll.dict_get(mut vm, d, vm.name(.Init))? else { continue }
@@ -285,7 +285,7 @@ priv fn materialize(mut vm: python.Vm, off: u32) -> u32 fails { python.Error } {
     assert base + n <= all_.n
     let xs2 = keys.sub(0, n)
     let xs3 = all_.sub(base, base + n)
-    for i: u32 in 0..xs2.n {
+    for i in 0..xs2.n {
         let k = vm.heap.at(xs2, i)
         let v = vm.heap.at(xs3, i)
         python.coll.dict_set(mut vm, d, k, v)?
@@ -429,15 +429,9 @@ pub fn ensure_dict(mut vm: python.Vm, v: python.Value) -> Option<u32> fails { py
     let d = python.coll.new_dict(mut vm, 0)?
     // Re-read the slot: the allocation does not move cells, but keep the order explicit.
     match vm.heap.kind(hd) {
-        .Instance | .Module => {
-            vm.heap.set(off, 0, d)
-        },
-        .Function => {
-            vm.heap.set(off, python.FN_DICT, d)
-        },
-        .Exception => {
-            vm.heap.set(off, EX_DICT, d)
-        },
+        .Instance | .Module => vm.heap.set(off, 0, d),
+        .Function => vm.heap.set(off, python.FN_DICT, d),
+        .Exception => vm.heap.set(off, EX_DICT, d),
         _ => {
             let all_ = vm.heap.values(off)
             vm.heap.put(all_, all_.n - 1, d)
@@ -454,20 +448,13 @@ pub fn set_instance_dict(mut vm: python.Vm, obj: python.Value, value: python.Val
     }
     if !is_kind(vm, value, .Dict) {
         let shown = type_name(vm, value)
-        let message = python.cat([b"__dict__ must be set to a dictionary, not a '", vm.heap.view(shown), b"'"])
-        fail vm.type_error(message)
+        fail vm.type_error(python.cat([b"__dict__ must be set to a dictionary, not a '", vm.heap.view(shown), b"'"]))
     }
     let off = obj.as_ref()
     match vm.heap.kind(off) {
-        .Instance | .Module => {
-            vm.heap.set(off, 0, value)
-        },
-        .Function => {
-            vm.heap.set(off, python.FN_DICT, value)
-        },
-        .Exception => {
-            vm.heap.set(off, EX_DICT, value)
-        },
+        .Instance | .Module => vm.heap.set(off, 0, value),
+        .Function => vm.heap.set(off, python.FN_DICT, value),
+        .Exception => vm.heap.set(off, EX_DICT, value),
         _ => {
             let all_ = vm.heap.values(off)
             vm.heap.put(all_, all_.n - 1, value)
@@ -548,14 +535,12 @@ priv fn bind(
         .Property => {
             let fget = vm.heap.get(attr.as_ref(), 0)
             if fget == python.NONE { fail vm.raise_msg(.AttributeError, b"property has no getter") }
-            let args = vm.vals([obj])
-            return python.call.prepare(mut vm, fget, python.EMPTY, args, python.NONE)?
+            return python.call.prepare(mut vm, fget, python.EMPTY, vm.vals([obj]), python.NONE)?
         },
         _ => {
             if python.slots.is_member(vm, attr) { return .Value(python.slots.get(mut vm, attr.as_ref(), obj)?) }
             if has_get(mut vm, attr)? {
-                let args = vm.vals([attr, obj, python.ref(cls)])
-                return vm.prelude_call(b"_descr_get", args)?
+                return vm.prelude_call(b"_descr_get", vm.vals([attr, obj, python.ref(cls)]))?
             }
             return .Value(attr)
         },
@@ -594,12 +579,10 @@ pub fn get_attr(mut vm: python.Vm, obj: python.Value, key: python.Value) -> pyth
             let attr: Option<python.Value> = if custom || module { .None } else { lookup_class(mut vm, cls, key)? }
             let descriptor = if attr is .Some(a) { is_data_descriptor(mut vm, a)? } else { false }
             if custom || descriptor || module {
-                let args = vm.vals([obj, key, hook])
-                return vm.prelude_call(b"_getattr_hooked", args)?
+                return vm.prelude_call(b"_getattr_hooked", vm.vals([obj, key, hook]))?
             }
         } else if custom {
-            let args = vm.vals([obj, key, python.must(ga)])
-            return vm.prelude_call(b"_getattribute_call", args)?
+            return vm.prelude_call(b"_getattribute_call", vm.vals([obj, key, python.must(ga)]))?
         }
     }
     assert !is_class(vm, obj)
@@ -752,8 +735,7 @@ priv fn lookup_attr(
         if is_data_descriptor(mut vm, a)? {
             if is_kind(vm, a, .Property) { return bind(mut vm, a, obj, cls)? }
             if python.slots.is_member(vm, a) { return .Value(python.slots.get(mut vm, a.as_ref(), obj)?) }
-            let args = vm.vals([a, obj, python.ref(cls)])
-            return vm.prelude_call(b"_descr_get", args)?
+            return vm.prelude_call(b"_descr_get", vm.vals([a, obj, python.ref(cls)]))?
         }
     }
     if attr.is_none() && vm.heap.view(python.text.slice(vm, key)) == b"__dict__" {
@@ -773,8 +755,7 @@ priv fn lookup_attr(
     if is_kind(vm, obj, .Method) { return get_attr(mut vm, vm.heap.get(obj.as_ref(), 0), key)? }
     if hooked && !is_builtin_class(vm, cls) {
         if lookup_class(mut vm, cls, vm.name(.Getattr))? is .Some(hook) {
-            let args = vm.vals([obj, key, hook])
-            return vm.prelude_call(b"_getattr_hook", args)?
+            return vm.prelude_call(b"_getattr_hook", vm.vals([obj, key, hook]))?
         }
     }
     fail attribute_error(mut vm, obj, key)
@@ -869,9 +850,7 @@ priv fn attribute_error_msg(mut vm: python.Vm, obj: python.Value, key: python.Va
         .Ok(v) => v,
         .Err(e) => return e,
     }
-    let value = vm.class(.AttributeError)
-    let args = vm.vals([s])
-    let e = match try new_exception(mut vm, value, args) {
+    let e = match try new_exception(mut vm, vm.class(.AttributeError), vm.vals([s])) {
         .Ok(v) => v,
         .Err(e) => return e,
     }
@@ -909,8 +888,7 @@ priv fn get_module_attr(
     if python.coll.dict_get(mut vm, d, key)? is .Some(v) {
         // A lazy import the module binds imports on its first read from outside (PEP 810).
         if vm.is_lazy_import(v)? {
-            let args = vm.vals([python.ref(d), key, v])
-            return vm.prelude_call(b"_lazy_reify_attr", args)?
+            return vm.prelude_call(b"_lazy_reify_attr", vm.vals([python.ref(d), key, v]))?
         }
         return .Value(v)
     }
@@ -918,20 +896,17 @@ priv fn get_module_attr(
     if vm.heap.view(python.text.slice(vm, key)) == b"__class__" { return .Value(python.ref(class_of(vm, obj))) }
     // A module's annotations come from its `__annotate__` on first read (PEP 649).
     if key == vm.name(.Annotations) || vm.heap.view(python.text.slice(vm, key)) == b"__annotations__" {
-        let args = vm.vals([obj])
-        return vm.prelude_call(b"_module_annotations", args)?
+        return vm.prelude_call(b"_module_annotations", vm.vals([obj]))?
     }
     // The module type's attributes come next, as CPython's generic lookup finds `__dir__`.
     let cls = class_of(vm, obj)
     if lookup_class(mut vm, cls, key)? is .Some(a) { return bind(mut vm, a, obj, cls)? }
     // A pending lazy submodule answers before the module's `__getattr__` (PEP 810).
     if vm.lazy_imports {
-        let args = vm.vals([obj, key])
-        return vm.prelude_call(b"_lazy_module_getattr", args)?
+        return vm.prelude_call(b"_lazy_module_getattr", vm.vals([obj, key]))?
     }
     if python.coll.dict_get(mut vm, d, vm.name(.Getattr))? is .Some(hook) {
-        let args = vm.vals([key])
-        return python.call.prepare(mut vm, hook, python.EMPTY, args, python.NONE)?
+        return python.call.prepare(mut vm, hook, python.EMPTY, vm.vals([key]), python.NONE)?
     }
     let mname = match python.coll.dict_get(mut vm, d, vm.name(.Name))? {
         .Some(v) => v,
@@ -941,8 +916,7 @@ priv fn get_module_attr(
     // The prelude's own start reads modules before it defines the helper.
     let helper = vm.static_name(b"_module_getattr_error")?
     if python.text.is_str(vm, mname) && python.coll.dict_get(mut vm, d, vm.name(.Spec))?.is_some() && python.coll.dict_get(mut vm, vm.roots.prelude, helper)?.is_some() {
-        let args = vm.vals([obj, key])
-        return vm.prelude_call(b"_module_getattr_error", args)?
+        return vm.prelude_call(b"_module_getattr_error", vm.vals([obj, key]))?
     }
     let shown = if python.text.is_str(vm, mname) { vm.heap.view(python.text.slice(vm, mname)) } else { b"?"[..] }
     let msg = python.cat([b"module '", shown, b"' has no attribute '", vm.heap.view(python.text.slice(vm, key)), b"'"])
@@ -968,8 +942,7 @@ priv fn get_class_attr(mut vm: python.Vm, cls: u32, key: python.Value) -> python
     if meta_attr is .Some(a) { return bind(mut vm, a, python.ref(cls), meta)? }
     if !is_builtin_class(vm, meta) {
         if lookup_class(mut vm, meta, vm.name(.Getattr))? is .Some(hook) {
-            let args = vm.vals([python.ref(cls), key])
-            return python.call.prepare(mut vm, hook, python.EMPTY, args, python.NONE)?
+            return python.call.prepare(mut vm, hook, python.EMPTY, vm.vals([python.ref(cls), key]), python.NONE)?
         }
     }
     let msg = python.cat([
@@ -1015,8 +988,7 @@ pub fn lookup_special(
         // Another descriptor binds when the call happens, through the prelude's `__get__` call.
         _ => .Some({
                 if !has_get(mut vm, attr)? { return .Some(attr) }
-                let args = vm.vals([attr, obj, python.ref(cls)])
-                let target = new_tuple(mut vm, args)?
+                let target = new_tuple(mut vm, vm.vals([attr, obj, python.ref(cls)]))?
                 let item = vm.prelude_value(b"_special_bound")?
                 return .Some(bind_method(mut vm, item, target)?)
             }),
@@ -1030,18 +1002,16 @@ pub fn set_attr(
     if is_class(vm, obj) {
         let cls = obj.as_ref()
         if is_immutable_class(vm, cls) {
-            let message = python.cat([
+            fail vm.type_error(python.cat([
                 b"cannot set '", vm.heap.view(python.text.slice(vm, key)), b"' attribute of immutable type '",
                 vm.heap.view(class_name(vm, cls)), b"'",
-            ])
-            fail vm.type_error(message)
+            ]))
         }
         let meta = class_of(vm, obj)
         if !is_builtin_class(vm, meta) {
             if lookup_class(mut vm, meta, vm.name(.Setattr))? is .Some(hook) {
                 if !is_kind(vm, hook, .Native) {
-                    let args = vm.vals([obj, key, value])
-                    return python.call.prepare(mut vm, hook, python.EMPTY, args, python.NONE)?
+                    return python.call.prepare(mut vm, hook, python.EMPTY, vm.vals([obj, key, value]), python.NONE)?
                 }
             }
         }
@@ -1051,8 +1021,7 @@ pub fn set_attr(
     if !is_builtin_class(vm, cls) {
         if lookup_class(mut vm, cls, vm.name(.Setattr))? is .Some(hook) {
             if !is_kind(vm, hook, .Native) {
-                let args = vm.vals([obj, key, value])
-                return python.call.prepare(mut vm, hook, python.EMPTY, args, python.NONE)?
+                return python.call.prepare(mut vm, hook, python.EMPTY, vm.vals([obj, key, value]), python.NONE)?
             }
         }
     }
@@ -1081,8 +1050,7 @@ pub fn type_set_attr(
                 return discard(python.call.prepare(mut vm, fset, python.EMPTY, args, python.NONE)?)
             }
         } else if !is_builtin_class(vm, meta) && is_data_descriptor(mut vm, attr)? {
-            let args = vm.vals([attr, python.ref(cls), value])
-            return discard(vm.prelude_call(b"_descr_set", args)?)
+            return discard(vm.prelude_call(b"_descr_set", vm.vals([attr, python.ref(cls), value]))?)
         }
     }
     python.coll.dict_set(mut vm, vm.heap.get(cls, python.K_DICT).as_ref(), key, value)?
@@ -1111,11 +1079,10 @@ priv fn set_class_name(
         return false
     }
     if !python.text.is_str(vm, value) {
-        let message = python.cat([
+        fail vm.type_error(python.cat([
             b"can only assign string to ", vm.heap.view(class_name(vm, cls)), b".", vm.heap.view(k), b", not '",
             vm.heap.view(type_name(vm, value)), b"'",
-        ])
-        fail vm.type_error(message)
+        ]))
     }
     if field == python.K_NAME && std.bytes.find_byte_opt(vm.heap.view(python.text.slice(vm, value)), 0).is_some() {
         fail vm.raise_msg(.ValueError, b"type name must not contain null characters")
@@ -1135,16 +1102,14 @@ pub fn generic_set_attr(
         if is_kind(vm, attr, .Property) {
             let fset = vm.heap.get(attr.as_ref(), 1)
             if fset == python.NONE { fail read_only(mut vm, obj, key, attr) }
-            let args = vm.vals([obj, value])
-            return discard(python.call.prepare(mut vm, fset, python.EMPTY, args, python.NONE)?)
+            return discard(python.call.prepare(mut vm, fset, python.EMPTY, vm.vals([obj, value]), python.NONE)?)
         }
         if python.slots.is_member(vm, attr) {
             python.slots.set(mut vm, attr.as_ref(), obj, value)?
             return .None
         }
         if is_data_descriptor(mut vm, attr)? {
-            let args = vm.vals([attr, obj, value])
-            return discard(vm.prelude_call(b"_descr_set", args)?)
+            return discard(vm.prelude_call(b"_descr_set", vm.vals([attr, obj, value]))?)
         }
     }
     if vm.heap.view(python.text.slice(vm, key)) == b"__dict__" {
@@ -1162,19 +1127,17 @@ pub fn generic_set_attr(
 /// The error for setting or deleting an attribute of an object without an instance dict.
 priv fn no_dict(mut vm: python.Vm, obj: python.Value, key: python.Value) -> python.Error {
     assert !is_class(vm, obj)
-    let message = python.cat([
+    vm.raise_fmt(.AttributeError, python.cat([
         b"'", vm.heap.view(type_name(vm, obj)), b"' object has no attribute '", vm.heap.view(python.text.slice(vm, key)),
         b"' and no __dict__ for setting new attributes",
-    ])
-    vm.raise_fmt(.AttributeError, message)
+    ]))
 }
 
 priv fn read_only(mut vm: python.Vm, obj: python.Value, key: python.Value, attr: python.Value) -> python.Error {
-    let message = python.cat([
+    vm.raise_fmt(.AttributeError, python.cat([
         b"property '", vm.heap.view(python.text.slice(vm, key)), b"' of '", vm.heap.view(type_name(vm, obj)),
         b"' object has no setter",
-    ])
-    vm.raise_fmt(.AttributeError, message)
+    ]))
 }
 
 /// A setter's frame: its result is dropped, as a statement's.
@@ -1203,8 +1166,7 @@ pub fn del_attr(mut vm: python.Vm, obj: python.Value, key: python.Value) -> pyth
     if !is_class(vm, obj) && !is_builtin_class(vm, cls) {
         if lookup_class(mut vm, cls, vm.name(.Delattr))? is .Some(hook) {
             if !is_kind(vm, hook, .Native) {
-                let args = vm.vals([obj, key])
-                return discard(python.call.prepare(mut vm, hook, python.EMPTY, args, python.NONE)?)
+                return discard(python.call.prepare(mut vm, hook, python.EMPTY, vm.vals([obj, key]), python.NONE)?)
             }
         }
     }
@@ -1213,8 +1175,7 @@ pub fn del_attr(mut vm: python.Vm, obj: python.Value, key: python.Value) -> pyth
     if is_class(vm, obj) && !is_builtin_class(vm, cls) {
         if lookup_class(mut vm, cls, vm.name(.Delattr))? is .Some(hook) {
             if !is_kind(vm, hook, .Native) {
-                let args = vm.vals([obj, key])
-                return discard(python.call.prepare(mut vm, hook, python.EMPTY, args, python.NONE)?)
+                return discard(python.call.prepare(mut vm, hook, python.EMPTY, vm.vals([obj, key]), python.NONE)?)
             }
         }
     }
@@ -1230,43 +1191,37 @@ pub fn del_attr(mut vm: python.Vm, obj: python.Value, key: python.Value) -> pyth
             if is_kind(vm, attr, .Property) {
                 let fdel = vm.heap.get(attr.as_ref(), 2)
                 if fdel == python.NONE {
-                    let message = python.cat([
+                    fail vm.raise_fmt(.AttributeError, python.cat([
                         b"property '", vm.heap.view(python.text.slice(vm, key)), b"' of '",
                         vm.heap.view(type_name(vm, obj)), b"' object has no deleter",
-                    ])
-                    fail vm.raise_fmt(.AttributeError, message)
+                    ]))
                 }
-                let args = vm.vals([obj])
-                return discard(python.call.prepare(mut vm, fdel, python.EMPTY, args, python.NONE)?)
+                return discard(python.call.prepare(mut vm, fdel, python.EMPTY, vm.vals([obj]), python.NONE)?)
             }
         }
         if lookup_class(mut vm, cls, key)? is .Some(attr) {
             if is_data_descriptor(mut vm, attr)? {
-                let args = vm.vals([attr, obj])
-                return discard(vm.prelude_call(b"_descr_delete", args)?)
+                return discard(vm.prelude_call(b"_descr_delete", vm.vals([attr, obj]))?)
             }
         }
     }
     if is_class(vm, obj) && is_immutable_class(vm, obj.as_ref()) {
-        let message = python.cat([
+        fail vm.type_error(python.cat([
             b"cannot delete '", vm.heap.view(python.text.slice(vm, key)), b"' attribute of immutable type '",
             vm.heap.view(class_name(vm, obj.as_ref())), b"'",
-        ])
-        fail vm.type_error(message)
+        ]))
     }
     if is_class(vm, obj) {
         let k = python.text.slice(vm, key)
         if vm.heap.view(k) == b"__name__" || vm.heap.view(k) == b"__qualname__" {
             let shown = class_name(vm, obj.as_ref())
-            let message = python.cat([
+            fail vm.type_error(python.cat([
                 b"cannot delete '", vm.heap.view(k), b"' attribute of type '", vm.heap.view(shown), b"'",
-            ])
-            fail vm.type_error(message)
+            ]))
         }
     }
     if is_class(vm, obj) && vm.heap.view(python.text.slice(vm, key)) == b"__abstractmethods__" {
-        let args = vm.vals([obj])
-        return discard(vm.prelude_call(b"_type_abstract_del", args)?)
+        return discard(vm.prelude_call(b"_type_abstract_del", vm.vals([obj]))?)
     }
     // Deleting `__dict__` leaves an empty one, as CPython creates on the next read.
     if !is_class(vm, obj) && vm.heap.view(python.text.slice(vm, key)) == b"__dict__" {
@@ -1343,10 +1298,10 @@ pub fn compute_mro(mut vm: python.Vm, cls: u32, bases: python.Vals) -> python.Va
     let starts: [u32; 32] = [0; 32]
     if bases.n + 1 > 32 { fail vm.raise_msg(.TypeError, b"too many base classes") }
     // A base listed twice is refused before any merge, as CPython's `check_duplicates`.
-    for i: u32 in 0..bases.n {
+    for i in 0..bases.n {
         let b = vm.heap.at(bases, i)
         let items = bases.from(i + 1)
-        for i1: u32 in 0..items.n {
+        for i1 in 0..items.n {
             let other = vm.heap.at(items, i1)
             if b == other {
                 let message = python.cat([b"duplicate base class ", vm.heap.view(class_name(vm, b.as_ref()))])
@@ -1354,7 +1309,7 @@ pub fn compute_mro(mut vm: python.Vm, cls: u32, bases: python.Vals) -> python.Va
             }
         }
     }
-    for i: u32 in 0..bases.n {
+    for i in 0..bases.n {
         let b = vm.heap.at(bases, i)
         seqs[i] = mro(vm, b.as_ref())
     }
@@ -1371,7 +1326,7 @@ pub fn compute_mro(mut vm: python.Vm, cls: u32, bases: python.Vals) -> python.Va
             let in_tail = false
             for j: u32 in 0..nseq {
                 let tail = seqs[j].from(std.num.min(starts[j] + 1, seqs[j].n))
-                for i4: u32 in 0..tail.n {
+                for i4 in 0..tail.n {
                     let t = vm.heap.at(tail, i4)
                     if t == head {
                         in_tail = true
@@ -1413,7 +1368,7 @@ priv fn mro_conflict(mut vm: python.Vm, bases: python.Vals) -> python.Error {
     let buf: [u8; 512] = [0; 512]
     let w = python.Fixed.new(buf.len())
     w.add(b"Cannot create a consistent method resolution order (MRO) for bases ")
-    for i: u32 in 0..bases.n {
+    for i in 0..bases.n {
         let b = vm.heap.at(bases, i)
         if i > 0 {
             w.add(b", ")
@@ -1437,7 +1392,7 @@ pub fn new_class(
     }
     let kind: python.Kind = .Instance
     let flags: i64 = 0
-    for i: u32 in 0..bases.n {
+    for i in 0..bases.n {
         let b = vm.heap.at(bases, i)
         if !is_class(vm, b) { fail vm.type_error(b"bases must be types") }
         let bl = layout(vm, b.as_ref())
@@ -1500,7 +1455,7 @@ pub fn new_class(
         }
     }
     wrap_implicit(mut vm, d.as_ref())?
-    for i: u32 in 0..bases.n {
+    for i in 0..bases.n {
         let b = vm.heap.at(bases, i)
         add_subclass(mut vm, b.as_ref(), cls)?
     }
@@ -1544,7 +1499,7 @@ pub fn subclasses(mut vm: python.Vm, cls: u32) -> python.Value fails { python.Er
             continue
         }
         let items = python.coll.list_items(vm, out.as_ref())
-        let seen = for i1: u32 in 0..items.n {
+        let seen = for i1 in 0..items.n {
             let x = vm.heap.at(items, i1)
             if x == sub { break true }
         } else {
@@ -1586,11 +1541,10 @@ priv fn wrap_implicit(mut vm: python.Vm, d: u32) fails { python.Error } {
 pub fn new_instance(mut vm: python.Vm, cls: u32) -> python.Value fails { python.Error } {
     let kind = layout_kind(vm, cls)
     if kind != .Instance {
-        let message = python.cat([
+        fail vm.type_error(python.cat([
             b"object.__new__(", vm.heap.view(class_name(vm, cls)), b") is not safe, use ",
             vm.heap.view(class_name(vm, cls)), b".__new__()",
-        ])
-        fail vm.type_error(message)
+        ]))
     }
     // Slot cells follow the dict cell, which stays empty for a class without instance dicts.
     // A class with instance dicts reserves inline values after them, and the dict cell
@@ -1734,14 +1688,14 @@ pub fn exc_match_keep(mut vm: python.Vm, e: python.Value, spec: python.Value) ->
     }
     if is_kind(vm, spec, .Tuple) {
         let items = tuple_items(vm, spec.as_ref())
-        for i: u32 in 0..items.n {
+        for i in 0..items.n {
             let item = vm.heap.at(items, i)
             if !is_class(vm, item) || !is_subclass(vm, item.as_ref(), vm.class(.BaseException)) {
                 fail vm.raise_msg(.TypeError, b"catching classes that do not inherit from BaseException is not allowed")
             }
         }
         let items = tuple_items(vm, spec.as_ref())
-        for i: u32 in 0..items.n {
+        for i in 0..items.n {
             let item = vm.heap.at(items, i)
             if is_instance(vm, e, item.as_ref()) { return .Value(python.TRUE) }
         }

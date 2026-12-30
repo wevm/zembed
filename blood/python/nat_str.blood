@@ -120,8 +120,7 @@ priv fn str_new(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { 
         // A subclass of str converts through its own `__str__`, which may override str's.
         r = python.text.new_str_at(mut vm, python.text.slice(vm, x))?
     } else {
-        let args = vm.vals([cls, x])
-        fail vm.prelude_tail(b"_str_slow", args)
+        fail vm.prelude_tail(b"_str_slow", vm.vals([cls, x]))
     }
     python.nat_num.box_as(mut vm, cls.as_ref(), r)?
 }
@@ -132,8 +131,7 @@ priv fn str_format(mut vm: python.Vm, a: python.call.Args) -> python.Value fails
     let spec = a.at(vm, 1)
     // An empty spec formats a subclass's instance through its own `__str__`.
     if !python.text.is_exact_str(vm, v) && python.text.is_str(vm, spec) && python.text.slice(vm, spec).n == 0 {
-        let args = vm.vals([v])
-        fail vm.prelude_tail(b"str", args)
+        fail vm.prelude_tail(b"str", vm.vals([v]))
     }
     let wanted = kept(vm, str_arg(mut vm, spec, b"format spec")?)
     let s = kept(vm, python.text.slice(vm, v))
@@ -145,8 +143,7 @@ priv fn str_join(mut vm: python.Vm, a: python.call.Args) -> python.Value fails {
     python.natives.method_arity(mut vm, a, b"join", 1, 1)?
     let it = a.at(vm, 1)
     let .Some(items) = python.coll.iter_items(mut vm, it)? else {
-        let args = vm.vals([sep, it])
-        fail vm.prelude_tail(b"_str_join", args)
+        fail vm.prelude_tail(b"_str_join", vm.vals([sep, it]))
     }
     let between = items.n.saturating_sub(1).to_u64()
     let total = python.text.slice(vm, sep).n.to_u64() * between
@@ -273,8 +270,7 @@ priv fn rsplit(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { p
     let symmetric = sep == python.NONE || python.text.is_str(vm, sep) && python.text.slice(vm, sep).n == 1
     if limit < 0 && symmetric { return split(mut vm, a)? }
     let count = python.num.from_i64(mut vm, limit)?
-    let args = vm.vals([v, sep, count])
-    fail vm.prelude_tail(b"_str_rsplit", args)
+    fail vm.prelude_tail(b"_str_rsplit", vm.vals([v, sep, count]))
 }
 
 priv fn is_line_break(c: u32) -> bool {
@@ -871,8 +867,7 @@ priv fn encode(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { p
     if python.nat_codecs.builtin_of(name) is .Some(codec) {
         if python.nat_codecs.encode_str(mut vm, v, codec, handler)? is .Some(r) { return r }
     }
-    let args = vm.vals([v, encoding, errors])
-    fail vm.prelude_tail(b"_encode", args)
+    fail vm.prelude_tail(b"_encode", vm.vals([v, encoding, errors]))
 }
 
 priv fn decode(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
@@ -887,8 +882,7 @@ priv fn decode(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { p
         if python.nat_codecs.decode_bytes(mut vm, data, codec, handler)? is .Some(r) { return r }
     }
     if encoding == python.NONE { encoding = python.text.new_str(mut vm, b"utf-8")? }
-    let args = vm.vals([v, encoding, errors])
-    fail vm.prelude_tail(b"_decode", args)
+    fail vm.prelude_tail(b"_decode", vm.vals([v, encoding, errors]))
 }
 
 // bytes and bytearray
@@ -944,8 +938,7 @@ priv fn bytes_new(mut vm: python.Vm, a: python.call.Args) -> python.Value fails 
         r = .Some(python.seq.new_bytes(mut vm, data)?)
     }
     if r is .Some(v) { return python.nat_num.box_as(mut vm, cls.as_ref(), v)? }
-    let args = vm.vals([cls, x, encoding, errors])
-    fail vm.prelude_tail(b"_bytes_new", args)
+    fail vm.prelude_tail(b"_bytes_new", vm.vals([cls, x, encoding, errors]))
 }
 
 priv fn bytes_repr(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
@@ -966,16 +959,14 @@ priv fn bytes_getitem(mut vm: python.Vm, a: python.call.Args) -> python.Value fa
     let k = a.at(vm, 1)
     let data = python.ops.unbox(vm, a.at(vm, 0))
     if python.seq.native_get_item(mut vm, data, k)? is .Some(v) { return v }
-    let args = vm.vals([a.at(vm, 0), k])
-    fail vm.prelude_tail(b"_index_getitem", args)
+    fail vm.prelude_tail(b"_index_getitem", vm.vals([a.at(vm, 0), k]))
 }
 
 priv fn bytes_contains(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     let data = python.ops.unbox(vm, a.at(vm, 0))
     let item = a.at(vm, 1)
     if python.seq.native_contains(mut vm, data, item)? is .Some(found) { return python.boolean(found) }
-    let args = vm.vals([data, item])
-    fail vm.prelude_tail(b"_bytes_contains_buffer", args)
+    fail vm.prelude_tail(b"_bytes_contains_buffer", vm.vals([data, item]))
 }
 
 priv fn bytes_hex(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
@@ -983,8 +974,7 @@ priv fn bytes_hex(mut vm: python.Vm, a: python.call.Args) -> python.Value fails 
     let sep = python.natives.opt(vm, a, 1, b"sep", python.EMPTY)
     if sep != python.EMPTY {
         let per = python.natives.opt(vm, a, 2, b"bytes_per_sep", python.int(1))
-        let args = vm.vals([a.at(vm, 0), sep, per])
-        fail vm.prelude_tail(b"_bytes_hex_sep", args)
+        fail vm.prelude_tail(b"_bytes_hex_sep", vm.vals([a.at(vm, 0), sep, per]))
     }
     let digits: [u8] = b"0123456789abcdef"
     let b = python.text.Buf.init(vm)
@@ -1100,8 +1090,7 @@ priv fn bytearray_append(mut vm: python.Vm, a: python.call.Args) -> python.Value
     let ba = a.at(vm, 0)
     let item = a.at(vm, 1)
     if !python.num.is_int(vm, item) {
-        let args = vm.vals([ba, item])
-        fail vm.prelude_tail(b"_ba_append", args)
+        fail vm.prelude_tail(b"_ba_append", vm.vals([ba, item]))
     }
     let b = python.seq.byte_value(mut vm, item)?
     let n = python.seq.bytes_of(vm, ba).n
@@ -1116,8 +1105,7 @@ priv fn bytearray_extend(mut vm: python.Vm, a: python.call.Args) -> python.Value
     let ba = a.at(vm, 0)
     let other = a.at(vm, 1)
     if !is_bytes(vm, other) {
-        let args = vm.vals([ba, other])
-        fail vm.prelude_tail(b"_bytearray_extend", args)
+        fail vm.prelude_tail(b"_bytearray_extend", vm.vals([ba, other]))
     }
     python.seq.bytearray_extend(mut vm, ba.as_ref(), other)?
     python.NONE
@@ -1158,8 +1146,7 @@ priv fn bytearray_setitem(mut vm: python.Vm, a: python.call.Args) -> python.Valu
     let v = a.at(vm, 2)
     if python.seq.bytearray_set_slice(mut vm, ba, k, v)? { return python.NONE }
     let .Some(i) = python.seq.index_arg(mut vm, k)? else {
-        let args = vm.vals([ba, k, v])
-        fail vm.prelude_tail(b"_ba_setitem", args)
+        fail vm.prelude_tail(b"_ba_setitem", vm.vals([ba, k, v]))
     }
     let b = python.seq.byte_value(mut vm, v)?
     let data = python.seq.bytes_of(vm, ba)
@@ -1173,8 +1160,7 @@ priv fn bytearray_delitem(mut vm: python.Vm, a: python.call.Args) -> python.Valu
     let ba = a.at(vm, 0)
     let k = a.at(vm, 1)
     let .Some(i) = python.seq.index_arg(mut vm, k)? else {
-        let args = vm.vals([ba, k])
-        fail vm.prelude_tail(b"_ba_delitem", args)
+        fail vm.prelude_tail(b"_ba_delitem", vm.vals([ba, k]))
     }
     let at = byte_index(mut vm, i, python.seq.bytes_of(vm, ba).n, b"bytearray index out of range")?
     bytearray_drop(mut vm, ba, at)
@@ -1232,8 +1218,7 @@ priv fn dunder(mut vm: python.Vm, id: u32, a: python.call.Args) -> python.Value 
             let v = python.ops.unbox(vm, str_self(mut vm, a, b"__getitem__")?)
             let k = a.at(vm, 1)
             if python.seq.native_get_item(mut vm, v, k)? is .Some(r) { return r }
-            let args = vm.vals([v, k])
-            fail vm.prelude_tail(b"_index_getitem", args)
+            fail vm.prelude_tail(b"_index_getitem", vm.vals([v, k]))
         },
         7 => {
             let v = python.ops.unbox(vm, str_self(mut vm, a, b"__contains__")?)

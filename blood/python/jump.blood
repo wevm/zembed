@@ -138,9 +138,7 @@ priv fn Model.step(mut m: Model, bytes: [u8], pc: u32) {
     let st = m.stacks[pc]
     let bl = m.blocks[pc]
     match op {
-        .Jump => {
-            m.set(arg, st, bl)
-        },
+        .Jump => m.set(arg, st, bl),
         .PopJumpIfFalse | .PopJumpIfTrue | .PopJumpIfNone | .PopJumpIfNotNone => {
             m.set(arg, pop(st), bl)
             m.set(next, pop(st), bl)
@@ -153,9 +151,7 @@ priv fn Model.step(mut m: Model, bytes: [u8], pc: u32) {
             m.set(next, st, bl)
             m.set(arg, pop(st), bl)
         },
-        .GetIter | .GetAiter => {
-            m.set(next, push(pop(st), ITERATOR), bl)
-        },
+        .GetIter | .GetAiter => m.set(next, push(pop(st), ITERATOR), bl),
         .SetupFinally => {
             let level = if st < 0 { 0 } else { depth(st) }
             let item = m.node(bl, arg.to_i64(), level)
@@ -171,15 +167,9 @@ priv fn Model.step(mut m: Model, bytes: [u8], pc: u32) {
             let item = m.node(bl, -1, level)
             m.set(next, push(st, EXCEPT), item)
         },
-        .ReturnValue | .ReturnConst | .Raise | .Reraise => {
-
-        },
-        .Copy => {
-            m.set(next, if st < 0 { st } else { push(st, peek(st, arg)) }, bl)
-        },
-        .Swap => {
-            m.set(next, swap(st, arg), bl)
-        },
+        .ReturnValue | .ReturnConst | .Raise | .Reraise => {},
+        .Copy => m.set(next, if st < 0 { st } else { push(st, peek(st, arg)) }, bl),
+        .Swap => m.set(next, swap(st, arg), bl),
         _ => {
             let s = st
             let delta = python.compiler.Compiler.effect(op, arg, false)
@@ -250,8 +240,7 @@ pub fn set_line(mut vm: python.Vm, frame: u32, line: i64, commit: bool) -> u32 f
         bytes.n.to_u64(), 0,
     ), nodes: [], work: [] }
     let _ = m.node(0, 0, 0)
-    let bytes_4 = vm.heap.view(bytes).to_vec()
-    m.run(bytes_4)
+    m.run(vm.heap.view(bytes).to_vec())
     let pc = vm.frame_int(frame, python.F_PC)
     let start = m.stacks[pc]
     let target: Option<Target> = .None
@@ -292,7 +281,7 @@ priv fn unbound_locals(mut vm: python.Vm, frame: u32, c: u32, bind: bool) -> u32
     assert layout.locals_base <= layout.cells_base
     let locals = vm.frame_values(frame).sub(layout.locals_base, layout.cells_base)
     let n: u32 = 0
-    for i: u32 in 0..locals.n {
+    for i in 0..locals.n {
         if vm.heap.value(locals.slot(i)) != python.EMPTY { continue }
         n += 1
         if bind {

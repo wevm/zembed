@@ -172,6 +172,5 @@ priv fn extend_with(
         vm.heap.set(l, L_LEN, python.int(at.to_i64()))
         return .None
     }
-    let args = vm.vals([list, iterable])
-    vm.prelude_call(helper, args)?
+    vm.prelude_call(helper, vm.vals([list, iterable]))?
 }

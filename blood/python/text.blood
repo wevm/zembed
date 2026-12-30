@@ -173,7 +173,7 @@ priv fn intern_find(vm: python.Vm, table: u32, bytes: [u8], h: i64) -> Option<py
 pub fn join(mut vm: python.Vm, items: python.Vals) -> python.Value fails { python.Error } {
     let total: u64 = 0
     let chars: u64 = 0
-    for i: u32 in 0..items.n {
+    for i in 0..items.n {
         let it = vm.heap.at(items, i)
         let st = cell_of(vm, it)
         total += vm.heap.str_len(st).to_u64()
@@ -184,7 +184,7 @@ pub fn join(mut vm: python.Vm, items: python.Vals) -> python.Value fails { pytho
     let cell = new_blank(mut vm, total, chars)?
     let out = vm.heap.text(cell)
     let at: u64 = 0
-    for i: u32 in 0..items.n {
+    for i in 0..items.n {
         let it = vm.heap.at(items, i)
         let b = vm.heap.text(cell_of(vm, it))
         vm.heap.copy_span(out.sub(at.to_u32(), (at + b.n.to_u64()).to_u32()), b)
@@ -209,12 +209,10 @@ pub fn concat(mut vm: python.Vm, a: python.Value, b: python.Value) -> python.Val
     if a_bytes.n == 0 && is_exact_str(vm, b) { return b }
     let total = a_bytes.n + b_bytes.n
     if total.to_u64() < VIEW_MIN || !is_exact_str(vm, a) {
-        let args = vm.vals([a, b])
-        return join(mut vm, args)?
+        return join(mut vm, vm.vals([a, b]))?
     }
     if total > 2147483647 {
-        let args = vm.vals([a, b])
-        return join(mut vm, args)?
+        return join(mut vm, vm.vals([a, b]))?
     }
     let chars = len(vm, a) + len(vm, b)
     let buffer = vm.heap.link(a.as_ref())
@@ -411,14 +409,11 @@ pub fn write_repr(mut b: Buf, bytes: [u8], ascii_only: bool) {
                 } else if !ascii_only && c >= 0x80 && is_printable(c) {
                     b.cp(c)
                 } else if c < 0x100 {
-                    let message = python.cat([b"\\x", python.digits(c.to_u64(), 16, 2)])
-                    b.add(message)
+                    b.add(python.cat([b"\\x", python.digits(c.to_u64(), 16, 2)]))
                 } else if c < 0x10000 {
-                    let message = python.cat([b"\\u", python.digits(c.to_u64(), 16, 4)])
-                    b.add(message)
+                    b.add(python.cat([b"\\u", python.digits(c.to_u64(), 16, 4)]))
                 } else {
-                    let message = python.cat([b"\\U", python.digits(c.to_u64(), 16, 8)])
-                    b.add(message)
+                    b.add(python.cat([b"\\U", python.digits(c.to_u64(), 16, 8)]))
                 }
             },
         }
@@ -443,14 +438,11 @@ pub fn ascii_escape(mut vm: python.Vm, s: [u8]) -> python.Value fails { python.E
         if c < 0x80 {
             b.byte(c.to_u8())
         } else if c < 0x100 {
-            let message = python.cat([b"\\x", python.digits(c.to_u64(), 16, 2)])
-            b.add(message)
+            b.add(python.cat([b"\\x", python.digits(c.to_u64(), 16, 2)]))
         } else if c < 0x10000 {
-            let message = python.cat([b"\\u", python.digits(c.to_u64(), 16, 4)])
-            b.add(message)
+            b.add(python.cat([b"\\u", python.digits(c.to_u64(), 16, 4)]))
         } else {
-            let message = python.cat([b"\\U", python.digits(c.to_u64(), 16, 8)])
-            b.add(message)
+            b.add(python.cat([b"\\U", python.digits(c.to_u64(), 16, 8)]))
         }
     }
     let result = b.to_str(mut vm)?
@@ -625,17 +617,13 @@ pub fn format_value(
     if conv == 0 && spec != python.NONE {
         let sp = slice(vm, spec)
         if is_exact_str(vm, value) {
-            let bytes_1 = vm.heap.view(slice(vm, value)).to_vec()
-            let bytes_2 = vm.heap.view(sp).to_vec()
-            return .Value(format_str(mut vm, bytes_1, bytes_2)?)
+            return .Value(format_str(mut vm, vm.heap.view(slice(vm, value)).to_vec(), vm.heap.view(sp).to_vec())?)
         }
         if value.is_small() || value.is_float() || value.is_ref() && vm.heap.kind(value.as_ref()) == .Bigint {
-            let bytes_3 = vm.heap.view(sp).to_vec()
-            if python.num.format(mut vm, value, bytes_3)? is .Some(s) { return .Value(s) }
+            if python.num.format(mut vm, value, vm.heap.view(sp).to_vec())? is .Some(s) { return .Value(s) }
         }
     }
-    let args = vm.vals([value, python.int(conv.to_i64()), spec])
-    vm.prelude_call(b"_format_value", args)?
+    vm.prelude_call(b"_format_value", vm.vals([value, python.int(conv.to_i64()), spec]))?
 }
 
 // Searching.

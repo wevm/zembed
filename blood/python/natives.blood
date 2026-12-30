@@ -108,18 +108,16 @@ pub fn call(mut vm: python.Vm, index: u32, a: python.call.Args) -> python.Value 
         // A slot wrapper words it as CPython's `wrapperdescr_call`, a method as `descr_check`.
         for n in SLOT_NAMES {
             if std.bytes.eq(n, e.name) {
-                let message = python.cat([
+                fail vm.type_error(python.cat([
                     b"descriptor '", e.name, b"' requires a '", vm.heap.view(owner), b"' object but received a '",
                     vm.heap.view(shown), b"'",
-                ])
-                fail vm.type_error(message)
+                ]))
             }
         }
-        let message = python.cat([
+        fail vm.type_error(python.cat([
             b"descriptor '", e.name, b"' for '", vm.heap.view(owner), b"' objects doesn't apply to a '",
             vm.heap.view(shown), b"' object",
-        ])
-        fail vm.type_error(message)
+        ]))
     }
     if e.kind == .Static && e.owner is .Class(_) && a.count() > 0 && std.bytes.eq(e.name, b"__new__") {
         // Each `__new__` reads argument 0 as a class it may instantiate.
@@ -127,19 +125,17 @@ pub fn call(mut vm: python.Vm, index: u32, a: python.call.Args) -> python.Value 
         let owner = python.object.class_name(vm, base)
         let cls = a.at(vm, 0)
         if !python.object.is_class(vm, cls) {
-            let message = python.cat([
+            fail vm.type_error(python.cat([
                 vm.heap.view(owner), b".__new__(X): X is not a type object (",
                 vm.heap.view(python.object.type_name(vm, cls)), b")",
-            ])
-            fail vm.type_error(message)
+            ]))
         }
         if !python.object.is_subclass(vm, cls.as_ref(), base) {
             let sub = python.object.class_name(vm, cls.as_ref())
-            let message = python.cat([
+            fail vm.type_error(python.cat([
                 vm.heap.view(owner), b".__new__(", vm.heap.view(sub), b"): ", vm.heap.view(sub),
                 b" is not a subtype of ", vm.heap.view(owner),
-            ])
-            fail vm.type_error(message)
+            ]))
         }
     }
     run(mut vm, index, a)?
@@ -216,16 +212,14 @@ priv fn too_few(mut vm: python.Vm, e: Entry, n: u64) -> python.Error {
         vm, vm.class(c),
     )) } else { python.NOTHING[..] }
     if e.kind == .Static {
-        let message = python.cat([owner, b".", e.name, b"(): not enough arguments"])
-        return vm.type_error(message)
+        return vm.type_error(python.cat([owner, b".", e.name, b"(): not enough arguments"]))
     }
     let want = e.min - 1
     let plural = if want == 1 { python.NOTHING[..] } else { b"s"[..] }
-    let message = python.cat([
+    vm.type_error(python.cat([
         e.name, b"() takes at least ", python.dec(want.to_u64()), b" argument", plural, b" (",
         python.dec(n.saturating_sub(1)), b" given)",
-    ])
-    vm.type_error(message)
+    ]))
 }
 
 pub fn is_object_init(index: u32) -> bool {
@@ -259,8 +253,7 @@ pub fn construct(
 priv fn construct_with(
     mut vm: python.Vm, index: u32, cls: u32, a: python.call.Args,
 ) -> python.Value fails { python.Error } {
-    let buf = vm.room(64)
-    let pos = python.call.prepend(mut vm, buf, python.ref(cls), a.pos)?
+    let pos = python.call.prepend(mut vm, python.ref(cls), a.pos)?
     call(mut vm, index, python.call.Args { pos, names: a.names, kw: a.kw })?
 }
 
@@ -271,76 +264,63 @@ priv fn construct_with(
 pub fn arity(mut vm: python.Vm, a: python.call.Args, name: [u8], min: u64, max: u64) fails { python.Error } {
     let n = a.count()
     if a.names.n != 0 {
-        let message = python.cat([name, b"() takes no keyword arguments"])
-        fail vm.type_error(message)
+        fail vm.type_error(python.cat([name, b"() takes no keyword arguments"]))
     }
     if n >= min && n <= max {
         return
     }
     if min == max {
         if min == 1 {
-            let message = python.cat([name, b"() takes exactly one argument (", python.dec(n), b" given)"])
-            fail vm.type_error(message)
+            fail vm.type_error(python.cat([name, b"() takes exactly one argument (", python.dec(n), b" given)"]))
         }
         if min == 0 {
-            let message = python.cat([name, b"() takes no arguments (", python.dec(n), b" given)"])
-            fail vm.type_error(message)
+            fail vm.type_error(python.cat([name, b"() takes no arguments (", python.dec(n), b" given)"]))
         }
-        let message = python.cat([name, b" expected ", python.dec(min), b" arguments, got ", python.dec(n)])
-        fail vm.type_error(message)
+        fail vm.type_error(python.cat([name, b" expected ", python.dec(min), b" arguments, got ", python.dec(n)]))
     }
     if n < min {
-        let message = python.cat([
+        fail vm.type_error(python.cat([
             name, b" expected at least ", python.dec(min), b" argument",
             if min == 1 { python.NOTHING[..] } else { b"s"[..] }, b", got ", python.dec(n),
-        ])
-        fail vm.type_error(message)
+        ]))
     }
-    let message = python.cat([
+    fail vm.type_error(python.cat([
         name, b" expected at most ", python.dec(max), b" argument",
         if max == 1 { python.NOTHING[..] } else { b"s"[..] }, b", got ", python.dec(n),
-    ])
-    fail vm.type_error(message)
+    ]))
 }
 
 /// The same check for a method, whose receiver does not count in the message.
 pub fn method_arity(mut vm: python.Vm, a: python.call.Args, name: [u8], min: u64, max: u64) fails { python.Error } {
     if a.count() == 0 {
-        let msg1 = python.cat([b"descriptor '", name, b"' needs an argument"])
-        fail vm.type_error(msg1)
+        fail vm.type_error(python.cat([b"descriptor '", name, b"' needs an argument"]))
     }
     let n = a.count() - 1
     if a.names.n != 0 {
-        let msg2 = python.cat([name, b"() takes no keyword arguments"])
-        fail vm.type_error(msg2)
+        fail vm.type_error(python.cat([name, b"() takes no keyword arguments"]))
     }
     if n >= min && n <= max {
         return
     }
     if min == max {
         if min == 0 {
-            let msg3 = python.cat([name, b"() takes no arguments (", python.dec(n), b" given)"])
-            fail vm.type_error(msg3)
+            fail vm.type_error(python.cat([name, b"() takes no arguments (", python.dec(n), b" given)"]))
         }
         if min == 1 {
-            let msg4 = python.cat([name, b"() takes exactly one argument (", python.dec(n), b" given)"])
-            fail vm.type_error(msg4)
+            fail vm.type_error(python.cat([name, b"() takes exactly one argument (", python.dec(n), b" given)"]))
         }
-        let msg5 = python.cat([name, b" expected ", python.dec(min), b" arguments, got ", python.dec(n)])
-        fail vm.type_error(msg5)
+        fail vm.type_error(python.cat([name, b" expected ", python.dec(min), b" arguments, got ", python.dec(n)]))
     }
     if n < min {
-        let msg6 = python.cat([
+        fail vm.type_error(python.cat([
             name, b" expected at least ", python.dec(min), b" argument",
             if min == 1 { python.NOTHING[..] } else { b"s"[..] }, b", got ", python.dec(n),
-        ])
-        fail vm.type_error(msg6)
+        ]))
     }
-    let msg7 = python.cat([
+    fail vm.type_error(python.cat([
         name, b" expected at most ", python.dec(max), b" argument",
         if max == 1 { python.NOTHING[..] } else { b"s"[..] }, b", got ", python.dec(n),
-    ])
-    fail vm.type_error(msg7)
+    ]))
 }
 
 /// Raises TypeError unless the receiver is an instance of `cls`.
@@ -348,16 +328,14 @@ pub fn receiver(
     mut vm: python.Vm, a: python.call.Args, cls: python.Cls, name: [u8],
 ) -> python.Value fails { python.Error } {
     if a.count() == 0 {
-        let message = python.cat([b"unbound method ", name, b"() needs an argument"])
-        fail vm.type_error(message)
+        fail vm.type_error(python.cat([b"unbound method ", name, b"() needs an argument"]))
     }
     let self_ = a.at(vm, 0)
     if !python.object.is_instance(vm, self_, vm.class(cls)) {
-        let message = python.cat([
+        fail vm.type_error(python.cat([
             b"descriptor '", name, b"' for '", vm.heap.view(python.object.class_name(vm, vm.class(cls))),
             b"' objects doesn't apply to a '", vm.heap.view(python.object.type_name(vm, self_)), b"' object",
-        ])
-        fail vm.type_error(message)
+        ]))
     }
     self_
 }
@@ -380,8 +358,7 @@ pub fn keywords(mut vm: python.Vm, a: python.call.Args, name: [u8], allowed: [Ve
     for i in 0..a.names.n {
         let k = python.text.slice(vm, vm.heap.at(a.names, i))
         if !allows(allowed, vm.heap.view(k)) {
-            let msg = python.cat([name, b"() got an unexpected keyword argument '", vm.heap.view(k), b"'"])
-            fail vm.type_error(msg)
+            fail vm.type_error(python.cat([name, b"() got an unexpected keyword argument '", vm.heap.view(k), b"'"]))
         }
     }
 }
@@ -393,8 +370,7 @@ priv fn allows(allowed: [Vec<u8>], key: [u8]) -> bool {
 
 /// The error of a native whose file is not ported yet.
 pub fn missing(mut vm: python.Vm, id: u32, a: python.call.Args) -> python.Error {
-    let msg = python.cat([
+    vm.raise_msg(.NotImplementedError, python.cat([
         b"native ", python.dec(id.to_u64()), b" of ", python.dec(a.count()), b" arguments is not ported",
-    ])
-    vm.raise_msg(.NotImplementedError, msg)
+    ]))
 }

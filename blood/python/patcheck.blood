@@ -14,7 +14,7 @@ pub struct Problem {
 
 /// The first problem among the cases' patterns, or null when they compile.
 pub fn cases(mut a: python.Arena, list: python.List<python.ast.Case>) -> Option<Problem> fails { python.Error } {
-    for i: u32 in 0..list.n {
+    for i in 0..list.n {
         let case = a.cases[list.at + i]
         let names: Vec<python.Text> = []
         if pattern(mut a, case.pattern, mut names)? is .Some(problem) {
@@ -64,8 +64,7 @@ priv fn unreachable(mut a: python.Arena, p: u32) -> Problem {
     }
     assert a.patterns[p].line >= 1
     if name is .Some(n) {
-        let text = python.cat([b"name capture '", a.view(n), b"' makes remaining patterns unreachable"])
-        let bytes = a.text(text)
+        let bytes = a.text(python.cat([b"name capture '", a.view(n), b"' makes remaining patterns unreachable"]))
         return Problem { message: bytes, line: a.patterns[p].line }
     }
     let bytes = a.text(b"wildcard makes remaining patterns unreachable")
@@ -79,8 +78,7 @@ priv fn bind(
     assert n.n > 0
     for seen in names {
         if a.same(seen, n) {
-            let text = python.cat([b"multiple assignments to name '", a.view(n), b"' in pattern"])
-            let bytes = a.text(text)
+            let bytes = a.text(python.cat([b"multiple assignments to name '", a.view(n), b"' in pattern"]))
             return .Some(Problem { message: bytes, line })
         }
     }
@@ -105,7 +103,7 @@ priv fn pattern(mut a: python.Arena, p: u32, mut names: Vec<python.Text>) -> Opt
         },
         .Sequence(items) => {
             let stars: u32 = 0
-            for i1: u32 in 0..items.n {
+            for i1 in 0..items.n {
                 let item = a.ids[items.at + i1]
                 if a.patterns[item].kind is .Star(_) {
                     stars += 1
@@ -122,21 +120,20 @@ priv fn pattern(mut a: python.Arena, p: u32, mut names: Vec<python.Text>) -> Opt
         },
         .Mapping(m) => return mapping(mut a, p, m.keys, m.patterns, m.rest, mut names)?,
         .Class(k) => {
-            for i: u32 in 0..k.names.n {
+            for i in 0..k.names.n {
                 let n = a.names[k.names.at + i]
                 let list = k.names.sub(0, i)
-                for i3: u32 in 0..list.n {
+                for i3 in 0..list.n {
                     let before = a.names[list.at + i3]
                     if a.same(n, before) {
-                        let text = python.cat([b"attribute name repeated in class pattern: ", a.view(n)])
-                        let bytes = a.text(text)
+                        let bytes = a.text(python.cat([b"attribute name repeated in class pattern: ", a.view(n)]))
                         return .Some(Problem { message: bytes, line: a.patterns[p].line })
                     }
                 }
             }
             let list = [k.patterns, k.kw_patterns]
             for group in list {
-                for i8: u32 in 0..group.n {
+                for i8 in 0..group.n {
                     let item = a.ids[group.at + i8]
                     if pattern(mut a, item, mut names)? is .Some(problem) {
                         return .Some(problem)
@@ -155,7 +152,7 @@ priv fn alternatives(
     assert alts.n >= 2
     let base = names.len()
     let first: python.List<python.Text> = python.List { at: 0, n: 0 }
-    for i: u32 in 0..alts.n {
+    for i in 0..alts.n {
         let alt = a.ids[alts.at + i]
         if i + 1 < alts.n && irrefutable(a, alt) {
             return .Some(unreachable(mut a, alt))
@@ -189,7 +186,7 @@ priv fn alternatives(
 }
 
 priv fn contains(a: python.Arena, list: python.List<python.Text>, name: python.Text) -> bool {
-    for i: u32 in 0..list.n {
+    for i in 0..list.n {
         let n = a.names[list.at + i]
         if a.same(n, name) {
             return true
@@ -203,25 +200,24 @@ priv fn mapping(
     mut names: Vec<python.Text>,
 ) -> Option<Problem> fails { python.Error } {
     assert keys.n == patterns.n
-    for i: u32 in 0..keys.n {
+    for i in 0..keys.n {
         let k = a.ids[keys.at + i]
         if value(mut a, k, true) is .Some(problem) {
             return .Some(problem)
         }
         let .Some(key) = literal_key(mut a, k) else { continue }
         let items = keys.sub(0, i)
-        for i1: u32 in 0..items.n {
+        for i1 in 0..items.n {
             let before = a.ids[items.at + i1]
             let .Some(other) = literal_key(mut a, before) else { continue }
             if !key.eql(a, other) {
                 continue
             }
-            let text = python.cat([b"mapping pattern checks duplicate key (", a.view(key.repr), b")"])
-            let bytes = a.text(text)
+            let bytes = a.text(python.cat([b"mapping pattern checks duplicate key (", a.view(key.repr), b")"]))
             return .Some(Problem { message: bytes, line: a.patterns[p].line })
         }
     }
-    for i4: u32 in 0..patterns.n {
+    for i4 in 0..patterns.n {
         let item = a.ids[patterns.at + i4]
         if pattern(mut a, item, mut names)? is .Some(problem) {
             return .Some(problem)
@@ -327,7 +323,7 @@ priv fn literal_key(mut a: python.Arena, e: u32) -> Option<Key> {
 priv fn int_value(a: python.Arena, digits: python.Text) -> Option<f64> {
     assert digits.n > 0
     let v: f64 = 0.0
-    for i: u32 in 0..digits.n {
+    for i in 0..digits.n {
         let d = a.byte(digits, i)
         match d {
             x if x >= '0' && x <= '9' => {

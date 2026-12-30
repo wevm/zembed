@@ -147,7 +147,7 @@ pub fn Table.build(mut t: Table, module: python.ast.Module) fails { python.Error
     let text = t.a.text(b"<module>")
     t.top = t.open(.Module, text, 0, 0)?
     t.current = t.top
-    for i: u32 in 0..module.body.n {
+    for i in 0..module.body.n {
         let s = t.a.ids[module.body.at + i]
         t.stmt(s)?
     }
@@ -314,7 +314,7 @@ priv fn Table.annotate(
     let groups = [t.a.arguments[args].posonly, t.a.arguments[args].args, t.a.arguments[args].kwonly]
     let any = returns.is_some()
     for g in groups {
-        for i: u32 in 0..g.n {
+        for i in 0..g.n {
             let ax = t.a.args[g.at + i]
             if ax.annotation.is_some() {
                 any = true
@@ -341,7 +341,7 @@ priv fn Table.annotate(
     let text = t.a.text(b"format")
     t.add(text, DEF_PARAM, line)?
     for g in groups {
-        for i: u32 in 0..g.n {
+        for i in 0..g.n {
             let ax = t.a.args[g.at + i]
             if ax.annotation is .Some(e) {
                 t.expr(e)?
@@ -392,7 +392,7 @@ priv fn Table.body_annotation(mut t: Table, e: u32, line: u32) fails { python.Er
 priv fn Table.body(mut t: Table, s: u32, list: python.List<u32>) fails { python.Error } {
     let saved = t.current
     t.current = s
-    for i: u32 in 0..list.n {
+    for i in 0..list.n {
         let st = t.a.ids[list.at + i]
         t.stmt(st)?
     }
@@ -400,7 +400,7 @@ priv fn Table.body(mut t: Table, s: u32, list: python.List<u32>) fails { python.
 }
 
 priv fn Table.stmts(mut t: Table, list: python.List<u32>) fails { python.Error } {
-    for i: u32 in 0..list.n {
+    for i in 0..list.n {
         let s = t.a.ids[list.at + i]
         t.stmt(s)?
     }
@@ -408,12 +408,10 @@ priv fn Table.stmts(mut t: Table, list: python.List<u32>) fails { python.Error }
 
 priv fn Table.stmt(mut t: Table, s: u32) fails { python.Error } {
     match t.a.stmts[s].kind {
-        .Expr(e) => {
-            t.expr(e)?
-        },
+        .Expr(e) => t.expr(e)?,
         .Assign(ax) => {
             t.expr(ax.value)?
-            for i1: u32 in 0..ax.targets.n {
+            for i1 in 0..ax.targets.n {
                 let e = t.a.ids[ax.targets.at + i1]
                 t.store(e)?
             }
@@ -443,29 +441,21 @@ priv fn Table.stmt(mut t: Table, s: u32) fails { python.Error } {
                 t.store(ax.target)?
             }
         },
-        .TypeAlias(ax) => {
-            t.store(ax.name)?
-        },
-        .Function(f) => {
-            t.function_def(python.stmt_key(s), f, t.a.stmts[s].line)?
-        },
-        .Class(c) => {
-            t.class_def(s, c)?
-        },
+        .TypeAlias(ax) => t.store(ax.name)?,
+        .Function(f) => t.function_def(python.stmt_key(s), f, t.a.stmts[s].line)?,
+        .Class(c) => t.class_def(s, c)?,
         .Return(v) => {
             if v is .Some(e) {
                 t.expr(e)?
             }
         },
         .Delete(list) => {
-            for i2: u32 in 0..list.n {
+            for i2 in 0..list.n {
                 let e = t.a.ids[list.at + i2]
                 t.store(e)?
             }
         },
-        .Pass | .Break | .Continue => {
-
-        },
+        .Pass | .Break | .Continue => {},
         .If(i) => {
             t.expr(i.cond)?
             t.stmts(i.body)?
@@ -483,7 +473,7 @@ priv fn Table.stmt(mut t: Table, s: u32) fails { python.Error } {
             t.stmts(f.else_body)?
         },
         .With(w) => {
-            for i3: u32 in 0..w.items.n {
+            for i3 in 0..w.items.n {
                 let item = t.a.with_items[w.items.at + i3]
                 t.expr(item.context)?
                 if item.vars is .Some(v) {
@@ -502,7 +492,7 @@ priv fn Table.stmt(mut t: Table, s: u32) fails { python.Error } {
         },
         .Try(tr) => {
             t.stmts(tr.body)?
-            for i4: u32 in 0..tr.handlers.n {
+            for i4 in 0..tr.handlers.n {
                 let h = t.a.handlers[tr.handlers.at + i4]
                 if h.type_ is .Some(e) {
                     t.expr(e)?
@@ -522,7 +512,7 @@ priv fn Table.stmt(mut t: Table, s: u32) fails { python.Error } {
             }
         },
         .Import(names) => {
-            for i5: u32 in 0..names.n {
+            for i5 in 0..names.n {
                 let alias = t.a.aliases[names.at + i5]
                 let bound = match alias.asname {
                     .Some(v) => v,
@@ -532,7 +522,7 @@ priv fn Table.stmt(mut t: Table, s: u32) fails { python.Error } {
             }
         },
         .ImportFrom(f) => {
-            for i6: u32 in 0..f.names.n {
+            for i6 in 0..f.names.n {
                 let alias = t.a.aliases[f.names.at + i6]
                 if std.bytes.eq(t.a.view(alias.name), b"*") {
                     // The compiler reports a lazy star import with its own message.
@@ -549,7 +539,7 @@ priv fn Table.stmt(mut t: Table, s: u32) fails { python.Error } {
             }
         },
         .Global(names) => {
-            for i8: u32 in 0..names.n {
+            for i8 in 0..names.n {
                 let n = t.a.names[names.at + i8]
                 t.add(n, DEF_GLOBAL, t.a.stmts[s].line)?
             }
@@ -559,14 +549,14 @@ priv fn Table.stmt(mut t: Table, s: u32) fails { python.Error } {
                 let text = t.a.text(b"nonlocal declaration not allowed at module level")
                 fail t.fail_(text, t.a.stmts[s].line)
             }
-            for i10: u32 in 0..names.n {
+            for i10 in 0..names.n {
                 let n = t.a.names[names.at + i10]
                 t.add(n, DEF_NONLOCAL, t.a.stmts[s].line)?
             }
         },
         .Match(m) => {
             t.expr(m.subject)?
-            for i11: u32 in 0..m.cases.n {
+            for i11 in 0..m.cases.n {
                 let c = t.a.cases[m.cases.at + i11]
                 t.pattern(c.pattern)?
                 if c.guard is .Some(g) {
@@ -584,7 +574,7 @@ priv fn Table.first_part(a: python.Arena, name: python.Text) -> python.Text {
 }
 
 priv fn Table.function_def(mut t: Table, key: u64, f: python.ast.StmtFunction, line: u32) fails { python.Error } {
-    for i: u32 in 0..f.decorators.n {
+    for i in 0..f.decorators.n {
         let d = t.a.ids[f.decorators.at + i]
         t.expr(d)?
     }
@@ -605,15 +595,15 @@ priv fn Table.function_def(mut t: Table, key: u64, f: python.ast.StmtFunction, l
 }
 
 priv fn Table.class_def(mut t: Table, s: u32, c: python.ast.StmtClass) fails { python.Error } {
-    for i: u32 in 0..c.decorators.n {
+    for i in 0..c.decorators.n {
         let d = t.a.ids[c.decorators.at + i]
         t.expr(d)?
     }
-    for i: u32 in 0..c.bases.n {
+    for i in 0..c.bases.n {
         let b = t.a.ids[c.bases.at + i]
         t.expr(b)?
     }
-    for i: u32 in 0..c.keywords.n {
+    for i in 0..c.keywords.n {
         let k = t.a.keywords[c.keywords.at + i]
         t.expr(k.value)?
     }
@@ -627,12 +617,8 @@ priv fn Table.class_def(mut t: Table, s: u32, c: python.ast.StmtClass) fails { p
 
 priv fn Table.pattern(mut t: Table, p: u32) fails { python.Error } {
     match t.a.patterns[p].kind {
-        .Value(e) => {
-            t.expr(e)?
-        },
-        .Singleton(_) => {
-
-        },
+        .Value(e) => t.expr(e)?,
+        .Singleton(_) => {},
         .Capture(n) => {
             if n is .Some(name) {
                 t.add(name, DEF_LOCAL, t.a.patterns[p].line)?
@@ -644,17 +630,17 @@ priv fn Table.pattern(mut t: Table, p: u32) fails { python.Error } {
             }
         },
         .Sequence(items) | .Alternatives(items) => {
-            for i: u32 in 0..items.n {
+            for i in 0..items.n {
                 let item = t.a.ids[items.at + i]
                 t.pattern(item)?
             }
         },
         .Mapping(m) => {
-            for i: u32 in 0..m.keys.n {
+            for i in 0..m.keys.n {
                 let k = t.a.ids[m.keys.at + i]
                 t.expr(k)?
             }
-            for i: u32 in 0..m.patterns.n {
+            for i in 0..m.patterns.n {
                 let item = t.a.ids[m.patterns.at + i]
                 t.pattern(item)?
             }
@@ -664,11 +650,11 @@ priv fn Table.pattern(mut t: Table, p: u32) fails { python.Error } {
         },
         .Class(c) => {
             t.expr(c.cls)?
-            for i: u32 in 0..c.patterns.n {
+            for i in 0..c.patterns.n {
                 let item = t.a.ids[c.patterns.at + i]
                 t.pattern(item)?
             }
-            for i: u32 in 0..c.kw_patterns.n {
+            for i in 0..c.kw_patterns.n {
                 let item = t.a.ids[c.kw_patterns.at + i]
                 t.pattern(item)?
             }
@@ -686,12 +672,10 @@ priv fn Table.pattern(mut t: Table, p: u32) fails { python.Error } {
 
 /// Visits the replacement fields of an f-string or a t-string.
 priv fn Table.fields(mut t: Table, parts: python.List<python.ast.FString>) fails { python.Error } {
-    for i: u32 in 0..parts.n {
+    for i in 0..parts.n {
         let part = t.a.f_strings[parts.at + i]
         match part {
-            .Literal(_) => {
-
-            },
+            .Literal(_) => {},
             .Field(f) => {
                 t.expr(f.value)?
                 if f.spec is .Some(s) {
@@ -704,28 +688,20 @@ priv fn Table.fields(mut t: Table, parts: python.List<python.ast.FString>) fails
 
 priv fn Table.store(mut t: Table, e: u32) fails { python.Error } {
     match t.a.exprs[e].kind {
-        .Name(n) => {
-            t.add(n, DEF_LOCAL, t.a.exprs[e].line)?
-        },
+        .Name(n) => t.add(n, DEF_LOCAL, t.a.exprs[e].line)?,
         .Tuple(items) | .List(items) => {
-            for i: u32 in 0..items.n {
+            for i in 0..items.n {
                 let item = t.a.ids[items.at + i]
                 t.store(item)?
             }
         },
-        .Starred(inner) => {
-            t.store(inner)?
-        },
-        .Attribute(ax) => {
-            t.expr(ax.value)?
-        },
+        .Starred(inner) => t.store(inner)?,
+        .Attribute(ax) => t.expr(ax.value)?,
         .Subscript(s) => {
             t.expr(s.value)?
             t.expr(s.index)?
         },
-        _ => {
-            t.expr(e)?
-        },
+        _ => t.expr(e)?,
     }
 }
 
@@ -745,52 +721,44 @@ priv fn Table.expr(mut t: Table, e: u32) fails { python.Error } {
                 t.a.scopes[t.current].needs_class = true
             }
         },
-        .Constant(_) => {
-
-        },
+        .Constant(_) => {},
         .Template(parts) => {
             // The compiler lowers a t-string to a call of `__template__`.
             let text = t.a.text(b"__template__")
             t.add(text, USE, t.a.exprs[e].line)?
             t.fields(parts)?
         },
-        .Joined(parts) => {
-            t.fields(parts)?
-        },
+        .Joined(parts) => t.fields(parts)?,
         .Binop(b) => {
             t.expr(b.left)?
             t.expr(b.right)?
         },
-        .Unary(u) => {
-            t.expr(u.operand)?
-        },
+        .Unary(u) => t.expr(u.operand)?,
         .Boolop(b) => {
-            for i4: u32 in 0..b.values.n {
+            for i4 in 0..b.values.n {
                 let v = t.a.ids[b.values.at + i4]
                 t.expr(v)?
             }
         },
         .Compare(c) => {
             t.expr(c.left)?
-            for i5: u32 in 0..c.rights.n {
+            for i5 in 0..c.rights.n {
                 let r = t.a.ids[c.rights.at + i5]
                 t.expr(r)?
             }
         },
         .Call(c) => {
             t.expr(c.func)?
-            for i6: u32 in 0..c.args.n {
+            for i6 in 0..c.args.n {
                 let ax = t.a.ids[c.args.at + i6]
                 t.expr(ax)?
             }
-            for i7: u32 in 0..c.keywords.n {
+            for i7 in 0..c.keywords.n {
                 let k = t.a.keywords[c.keywords.at + i7]
                 t.expr(k.value)?
             }
         },
-        .Attribute(ax) => {
-            t.expr(ax.value)?
-        },
+        .Attribute(ax) => t.expr(ax.value)?,
         .Subscript(s) => {
             t.expr(s.value)?
             t.expr(s.index)?
@@ -806,23 +774,21 @@ priv fn Table.expr(mut t: Table, e: u32) fails { python.Error } {
                 t.expr(x)?
             }
         },
-        .Starred(inner) => {
-            t.expr(inner)?
-        },
+        .Starred(inner) => t.expr(inner)?,
         .List(items) | .Tuple(items) | .Set(items) => {
-            for i8: u32 in 0..items.n {
+            for i8 in 0..items.n {
                 let item = t.a.ids[items.at + i8]
                 t.expr(item)?
             }
         },
         .Dict(d) => {
-            for i9: u32 in 0..d.keys.n {
+            for i9 in 0..d.keys.n {
                 let k = t.a.opt_ids[d.keys.at + i9]
                 if k is .Some(key) {
                     t.expr(key)?
                 }
             }
-            for i10: u32 in 0..d.values.n {
+            for i10 in 0..d.values.n {
                 let v = t.a.ids[d.values.at + i10]
                 t.expr(v)?
             }
@@ -967,14 +933,14 @@ priv fn Table.comprehension(
     t.current = s
     let text = t.a.text(b".0")
     t.add(text, DEF_PARAM, t.a.exprs[e].line)?
-    for i: u32 in 0..gens.n {
+    for i in 0..gens.n {
         let g = t.a.comprehensions[gens.at + i]
         if i != 0 {
             t.expr(g.iter)?
         }
         t.store(g.target)?
         t.mark_iter(g.target)?
-        for i6: u32 in 0..g.ifs.n {
+        for i6 in 0..g.ifs.n {
             let cond = t.a.ids[g.ifs.at + i6]
             t.expr(cond)?
         }
@@ -982,7 +948,7 @@ priv fn Table.comprehension(
             t.a.scopes[s].coroutine = true
         }
     }
-    for i7: u32 in 0..elts.n {
+    for i7 in 0..elts.n {
         let x = t.a.ids[elts.at + i7]
         t.expr(x)?
     }
@@ -1002,17 +968,13 @@ priv fn Table.mark_iter(mut t: Table, target: u32) fails { python.Error } {
             t.a.scopes[t.current].flags.values[entry.0] |= DEF_ITER
         },
         .Tuple(items) | .List(items) => {
-            for i: u32 in 0..items.n {
+            for i in 0..items.n {
                 let item = t.a.ids[items.at + i]
                 t.mark_iter(item)?
             }
         },
-        .Starred(inner) => {
-            t.mark_iter(inner)?
-        },
-        _ => {
-
-        },
+        .Starred(inner) => t.mark_iter(inner)?,
+        _ => {},
     }
 }
 

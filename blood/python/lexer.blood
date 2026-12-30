@@ -296,7 +296,7 @@ priv fn Lexer.incompatible(mut a: python.Arena, word: python.Text) -> Option<Vec
         return .None
     }
     let seen: [bool; 26] = [false; 26]
-    for i: u32 in 0..word.n {
+    for i in 0..word.n {
         let c = a.byte(word, i)
         let lower = python.ascii_lower(c)
         if std.bytes.find_byte_opt(b"rbfut", lower).is_none() {
@@ -314,8 +314,7 @@ priv fn Lexer.incompatible(mut a: python.Arena, word: python.Text) -> Option<Vec
     let s5 = a.text(b"'u' and 't' prefixes are incompatible")
     let s6 = a.text(b"'b' and 'f' prefixes are incompatible")
     let s7 = a.text(b"'b' and 't' prefixes are incompatible")
-    let s8 = a.text(b"'f' and 't' prefixes are incompatible")
-    let messages = [s2, s3, s4, s5, s6, s7, s8]
+    let messages = [s2, s3, s4, s5, s6, s7, a.text(b"'f' and 't' prefixes are incompatible")]
     for i: u64 in 0..pairs.len() {
         let pair = pairs[i]
         let message = messages[i]
@@ -329,7 +328,7 @@ priv fn Lexer.incompatible(mut a: python.Arena, word: python.Text) -> Option<Vec
 
 priv fn Lexer.is_prefix(a: python.Arena, word: python.Text) -> bool {
     let seen: [bool; 5] = [false, false, false, false, false]
-    for i1: u32 in 0..word.n {
+    for i1 in 0..word.n {
         let c = a.byte(word, i1)
         let i: u32 = match python.ascii_lower(c) {
             'r' => 0,
@@ -357,7 +356,7 @@ priv fn Lexer.string(mut l: Lexer, mut a: python.Arena, start: u32) -> Token fai
     let prefix = l.src.sub(start, l.pos)
     let raw = false
     let kind: u8 = 0
-    for i: u32 in 0..prefix.n {
+    for i in 0..prefix.n {
         let c = a.byte(prefix, i)
         match python.ascii_lower(c) {
             'r' => {
@@ -366,9 +365,7 @@ priv fn Lexer.string(mut l: Lexer, mut a: python.Arena, start: u32) -> Token fai
             'f' | 't' => {
                 kind = python.ascii_lower(c)
             },
-            _ => {
-
-            },
+            _ => {},
         }
     }
     let q = a.byte(l.src, l.pos)
@@ -548,13 +545,7 @@ priv fn Lexer.keyword_follows(l: Lexer, mut a: python.Arena) -> bool {
     let rest = l.src.from(l.pos)
     let s1 = a.text(b"and")
     let s2 = a.text(b"else")
-    let s3 = a.text(b"for")
-    let s4 = a.text(b"if")
-    let s5 = a.text(b"in")
-    let s6 = a.text(b"is")
-    let s7 = a.text(b"or")
-    let s8 = a.text(b"not")
-    let words = [s1, s2, s3, s4, s5, s6, s7, s8]
+    let words = [s1, s2, a.text(b"for"), a.text(b"if"), a.text(b"in"), a.text(b"is"), a.text(b"or"), a.text(b"not")]
     for w in words {
         if std.bytes.starts_with(a.view(rest), a.view(w)) {
             return true
@@ -608,9 +599,7 @@ priv fn Lexer.operator(mut l: Lexer, mut a: python.Arena) -> Token fails { pytho
             }
             l.depth -= 1
         },
-        _ => {
-
-        },
+        _ => {},
     }
     l.pos += 1
     l.token(.Op, start)

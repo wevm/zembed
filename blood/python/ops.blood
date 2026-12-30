@@ -77,7 +77,7 @@ pub fn hash_of(mut vm: python.Vm, v: python.Value) -> Option<i64> fails { python
         .List | .Dict | .Set | .Bytearray => fail unhashable(mut vm, v),
         .Slice => {
             let items = vm.heap.values(off).sub(0, 3)
-            for i1: u32 in 0..items.n {
+            for i1 in 0..items.n {
                 let item = vm.heap.at(items, i1)
                 if hash_of(mut vm, item)?.is_none() { return .None }
             }
@@ -86,8 +86,7 @@ pub fn hash_of(mut vm: python.Vm, v: python.Value) -> Option<i64> fails { python
         },
         .Range => {
             let r = vm.heap.values(off)
-            let args = vm.vals([vm.heap.at(r, 3), vm.heap.at(r, 0), vm.heap.at(r, 2)])
-            let t = python.object.new_tuple(mut vm, args)?
+            let t = python.object.new_tuple(mut vm, vm.vals([vm.heap.at(r, 3), vm.heap.at(r, 0), vm.heap.at(r, 2)]))?
             return hash_of(mut vm, t)?
         },
         .Method | .Native => {
@@ -148,8 +147,7 @@ priv fn shuffle(h: u64) -> u64 {
 }
 
 priv fn unhashable(mut vm: python.Vm, v: python.Value) -> python.Error {
-    let message = python.cat([b"unhashable type: '", vm.heap.view(python.object.type_name(vm, v)), b"'"])
-    vm.type_error(message)
+    vm.type_error(python.cat([b"unhashable type: '", vm.heap.view(python.object.type_name(vm, v)), b"'"]))
 }
 
 // Equality.
@@ -381,9 +379,7 @@ priv fn num_cmp(mut vm: python.Vm, a0: python.Value, b0: python.Value) -> NumOrd
     if a.is_float() && b.is_float() { return float_order(a.as_float(), b.as_float()) }
     if a.is_float() { return invert_order(int_float_cmp(mut vm, b, a.as_float())?) }
     if b.is_float() { return int_float_cmp(mut vm, a, b.as_float())? }
-    let t1 = python.must(python.num.view_(mut vm, a))
-    let t2 = python.must(python.num.view_(mut vm, b))
-    from_order(python.num.cmp(vm, t1, t2))
+    from_order(python.num.cmp(vm, python.must(python.num.view_(mut vm, a)), python.must(python.num.view_(mut vm, b))))
 }
 
 priv fn complex_parts_no_raise(mut vm: python.Vm, v: python.Value) -> Option<(f64, f64)> {
@@ -428,9 +424,7 @@ priv fn int_float_cmp(mut vm: python.Vm, i: python.Value, f: f64) -> NumOrder fa
     let t = f.trunc()
     // A collection reruns the comparison, which changed nothing before this allocation.
     let iv = python.num.from_float(mut vm, t)?
-    let t1 = python.must(python.num.view_(mut vm, i))
-    let t2 = python.must(python.num.view_(mut vm, iv))
-    let o = python.num.cmp(vm, t1, t2)
+    let o = python.num.cmp(vm, python.must(python.num.view_(mut vm, i)), python.must(python.num.view_(mut vm, iv)))
     if o != .Equal { return from_order(o) }
     if f > t { return .Lt }
     if f < t { return .Gt }
@@ -633,8 +627,7 @@ pub fn binary(
             if inplace_native(mut vm, op, a, b)? is .Some(r) { return .Value(r) }
             // `list += x` extends the list by any iterable, as `list.__iadd__` does.
             if op == .Add && kind_of(vm, a) == .Some(.List) {
-                let args = vm.vals([a, b])
-                return vm.prelude_call(b"_list_iadd", args)?
+                return vm.prelude_call(b"_list_iadd", vm.vals([a, b]))?
             }
         }
         if native_binary(mut vm, op, a, b)? is .Some(r) { return .Value(r) }
@@ -645,23 +638,19 @@ pub fn binary(
         if !by_python {
             if op == .Mod && python.text.is_str(vm, a) {
                 if python.nat_str.percent_fast(mut vm, a, b)? is .Some(r) { return .Value(r) }
-                let args = vm.vals([a, b])
-                return vm.prelude_call(b"_str_mod", args)?
+                return vm.prelude_call(b"_str_mod", vm.vals([a, b]))?
             }
             if op == .Mod && kind_of(vm, a) == .Some(.Bytes) {
-                let args = vm.vals([a, b])
-                return vm.prelude_call(b"_bytes_mod", args)?
+                return vm.prelude_call(b"_bytes_mod", vm.vals([a, b]))?
             }
             if op == .Mod && kind_of(vm, a) == .Some(.Bytearray) {
-                let args = vm.vals([a, b])
-                return vm.prelude_call(b"_bytearray_mod", args)?
+                return vm.prelude_call(b"_bytearray_mod", vm.vals([a, b]))?
             }
             fail binary_type_error(mut vm, op, a, b, inplace)
         }
     }
     if binary_first(mut vm, op, a, b, inplace)? is .Some(outcome) { return outcome }
-    let args = vm.vals([a, b, python.int(op.tag().to_u32().to_i64()), python.boolean(inplace)])
-    vm.prelude_call(b"_binary", args)?
+    vm.prelude_call(b"_binary", vm.vals([a, b, python.int(op.tag().to_u32().to_i64()), python.boolean(inplace)]))?
 }
 
 pub fn binary_type_error(
@@ -671,32 +660,28 @@ pub fn binary_type_error(
         let ta = python.object.type_name(vm, a)
         let kind = if python.text.is_str(vm, a) { b"str"[..] } else { vm.heap.view(ta) }
         if !python.text.is_str(vm, a) || !inplace {
-            let message = python.cat([
+            return vm.type_error(python.cat([
                 b"can only concatenate ", kind, b" (not \"", vm.heap.view(python.object.type_name(vm, b)), b"\") to ",
                 kind,
-            ])
-            return vm.type_error(message)
+            ]))
         }
-        let message = python.cat([
+        return vm.type_error(python.cat([
             b"can only concatenate ", kind, b" (not \"", vm.heap.view(python.object.type_name(vm, b)), b"\") to ", kind,
-        ])
-        return vm.type_error(message)
+        ]))
     }
     if op == .Mul && (is_sequence(vm, a) || is_sequence(vm, b)) {
         let other = if is_sequence(vm, a) { b } else { a }
-        let message = python.cat([
+        return vm.type_error(python.cat([
             b"can't multiply sequence by non-int of type '", vm.heap.view(python.object.type_name(vm, other)), b"'",
-        ])
-        return vm.type_error(message)
+        ]))
     }
     let sym = if inplace { python.cat([
         if op == .Pow { "**" } else { op_symbol(op) }, b"=",
     ]) } else { python.cat([op_symbol(op)]) }
-    let message = python.cat([
+    vm.type_error(python.cat([
         b"unsupported operand type(s) for ", sym, b": '", vm.heap.view(python.object.type_name(vm, a)), b"' and '",
         vm.heap.view(python.object.type_name(vm, b)), b"'",
-    ])
-    vm.type_error(message)
+    ]))
 }
 
 priv fn is_sequence(vm: python.Vm, v: python.Value) -> bool {
@@ -763,18 +748,10 @@ priv fn inplace_native(
         if kb != .Set && kb != .Frozenset { return .None }
         if !python.coll.sets_native(vm, a.as_ref(), b.as_ref()) { return .None }
         match op {
-            .Or => {
-                python.coll.set_merge(mut vm, a.as_ref(), b.as_ref())?
-            },
-            .And => {
-                python.seq.set_intersect_in_place(mut vm, a.as_ref(), b.as_ref())?
-            },
-            .Sub => {
-                python.seq.set_difference_in_place(mut vm, a.as_ref(), b.as_ref())?
-            },
-            .Xor => {
-                python.seq.set_symmetric_in_place(mut vm, a.as_ref(), b.as_ref())?
-            },
+            .Or => python.coll.set_merge(mut vm, a.as_ref(), b.as_ref())?,
+            .And => python.seq.set_intersect_in_place(mut vm, a.as_ref(), b.as_ref())?,
+            .Sub => python.seq.set_difference_in_place(mut vm, a.as_ref(), b.as_ref())?,
+            .Xor => python.seq.set_symmetric_in_place(mut vm, a.as_ref(), b.as_ref())?,
             _ => return .None,
         }
         return .Some(a)
@@ -811,9 +788,7 @@ pub fn native_binary(
             .And => return .Some(python.boolean(a0 == python.TRUE && b0 == python.TRUE)),
             .Or => return .Some(python.boolean(a0 == python.TRUE || b0 == python.TRUE)),
             .Xor => return .Some(python.boolean(a0 != b0)),
-            _ => {
-
-            },
+            _ => {},
         }
     }
     let a = unbox(vm, a0)
@@ -1078,12 +1053,11 @@ priv fn complex_binary(
             return .Some(new_complex(mut vm, modulus * js.natives.cos(phase), modulus * js.natives.sin(phase))?)
         },
         .Floordiv | .Mod => {
-            let message = python.cat([
+            fail vm.type_error(python.cat([
                 b"unsupported operand type(s) for ", op_symbol(op), b": '",
                 vm.heap.view(python.object.type_name(vm, a)), b"' and '", vm.heap.view(python.object.type_name(vm, b)),
                 b"'",
-            ])
-            fail vm.type_error(message)
+            ]))
         },
         _ => return .None,
     }
@@ -1093,8 +1067,7 @@ pub fn unary(mut vm: python.Vm, op: python.code.UnaryOp, v: python.Value) -> pyt
     vm.charge(1)?
     if op == .Not {
         if fast_truth(vm, v) is .Some(t) { return .Value(python.boolean(!t)) }
-        let args = vm.vals([v])
-        return vm.prelude_call(b"_not", args)?
+        return vm.prelude_call(b"_not", vm.vals([v]))?
     }
     if is_builtin(vm, v) {
         if native_unary(mut vm, op, v)? is .Some(r) { return .Value(r) }
@@ -1105,13 +1078,11 @@ pub fn unary(mut vm: python.Vm, op: python.code.UnaryOp, v: python.Value) -> pyt
             .Pos => "+",
             .Invert | .Not => "~",
         }
-        let message = python.cat([
+        fail vm.type_error(python.cat([
             b"bad operand type for unary ", sym, b": '", vm.heap.view(python.object.type_name(vm, v)), b"'",
-        ])
-        fail vm.type_error(message)
+        ]))
     }
-    let args = vm.vals([v, python.int(op.tag().to_u32().to_i64())])
-    vm.prelude_call(b"_unary", args)?
+    vm.prelude_call(b"_unary", vm.vals([v, python.int(op.tag().to_u32().to_i64())]))?
 }
 
 pub fn native_unary(
@@ -1183,8 +1154,7 @@ pub fn compare(
         }
     }
     if compare_first(mut vm, op, a, b)? is .Some(outcome) { return outcome }
-    let args = vm.vals([a, b, python.int(op.tag().to_u32().to_i64())])
-    vm.prelude_call(b"_compare", args)?
+    vm.prelude_call(b"_compare", vm.vals([a, b, python.int(op.tag().to_u32().to_i64())]))?
 }
 
 /// The special methods of each comparison in `CmpOp` order and their reflections, as the
@@ -1207,13 +1177,11 @@ priv fn compare_first(
         }
     }
     if usable(python.object.lookup_class(mut vm, ta, vm.name(names[0]))?) is .Some(f) {
-        let args = vm.vals([rest[0], rest[1], rest[2], python.int(2)])
-        return first_call(mut vm, b"_compare_first", [f, a, b], args)?
+        return first_call(mut vm, b"_compare_first", [f, a, b], vm.vals([rest[0], rest[1], rest[2], python.int(2)]))?
     }
     // No method of the subclass ran, so `_compare` has not checked the reflection yet.
     if usable(python.object.lookup_class(mut vm, tb, vm.name(names[1]))?) is .Some(f) {
-        let args = vm.vals([rest[0], rest[1], rest[2], python.int(3)])
-        return first_call(mut vm, b"_compare_first", [f, b, a], args)?
+        return first_call(mut vm, b"_compare_first", [f, b, a], vm.vals([rest[0], rest[1], rest[2], python.int(3)]))?
     }
     .None
 }
@@ -1232,11 +1200,10 @@ pub fn compare_type_error(mut vm: python.Vm, op: python.code.CmpOp, a: python.Va
         .Eq => b"=="[..],
         .Ne => b"!="[..],
     }
-    let message = python.cat([
+    vm.type_error(python.cat([
         b"'", sym, b"' not supported between instances of '", vm.heap.view(python.object.type_name(vm, a)), b"' and '",
         vm.heap.view(python.object.type_name(vm, b)), b"'",
-    ])
-    vm.type_error(message)
+    ]))
 }
 
 pub fn cmp_result(op: python.code.CmpOp, o: NumOrder) -> bool {
@@ -1383,8 +1350,7 @@ pub fn len(vm: python.Vm, v: python.Value) -> Option<u64> {
 /// `get_len` for `match`: the length on top, as a new value pushed above it.
 pub fn len_value(mut vm: python.Vm, v: python.Value) -> python.Outcome fails { python.Error } {
     if len(vm, v) is .Some(n) { return .Value(python.num.from_u64(mut vm, n)?) }
-    let args = vm.vals([v])
-    vm.prelude_call(b"len", args)?
+    vm.prelude_call(b"len", vm.vals([v]))?
 }
 
 // Subscripts.
@@ -1394,7 +1360,7 @@ pub fn len_value(mut vm: python.Vm, v: python.Value) -> python.Outcome fails { p
 priv fn index_slice(vm: python.Vm, k: python.Value) -> bool {
     if !k.is_ref() || vm.heap.kind(k.as_ref()) != .Slice { return false }
     let items = vm.heap.values(k.as_ref()).sub(0, 3)
-    for i: u32 in 0..items.n {
+    for i in 0..items.n {
         let b = vm.heap.at(items, i)
         if b == python.NONE || b.is_small() || b.is_bool() || python.num.is_int(vm, b) { continue }
         return true
@@ -1405,18 +1371,15 @@ priv fn index_slice(vm: python.Vm, k: python.Value) -> bool {
 pub fn get_item(mut vm: python.Vm, o: python.Value, k: python.Value) -> python.Outcome fails { python.Error } {
     vm.charge(1)?
     if is_builtin(vm, o) && index_slice(vm, k) {
-        let args = vm.vals([o, k])
-        return vm.prelude_call(b"_slice_getitem", args)?
+        return vm.prelude_call(b"_slice_getitem", vm.vals([o, k]))?
     }
     if is_builtin(vm, o) {
         if python.seq.native_get_item(mut vm, o, k)? is .Some(r) { return .Value(r) }
     }
     if !is_builtin(vm, o) && !python.object.is_class(vm, o) {
-        let args = vm.vals([k])
-        if call_special(mut vm, o, .Getitem, args)? is .Some(outcome) { return outcome }
+        if call_special(mut vm, o, .Getitem, vm.vals([k]))? is .Some(outcome) { return outcome }
     }
-    let args = vm.vals([o, k])
-    vm.prelude_call(b"_getitem", args)?
+    vm.prelude_call(b"_getitem", vm.vals([o, k]))?
 }
 
 pub fn set_item(
@@ -1424,35 +1387,29 @@ pub fn set_item(
 ) -> python.Outcome fails { python.Error } {
     vm.charge(1)?
     if is_builtin(vm, o) && index_slice(vm, k) {
-        let args = vm.vals([o, k, v])
-        return discard(vm.prelude_call(b"_slice_setitem", args)?)
+        return discard(vm.prelude_call(b"_slice_setitem", vm.vals([o, k, v]))?)
     }
     if is_builtin(vm, o) {
         if python.seq.native_set_item(mut vm, o, k, v)? { return .None }
     }
     if !is_builtin(vm, o) {
-        let args = vm.vals([k, v])
-        if call_special(mut vm, o, .Setitem, args)? is .Some(outcome) { return discard(outcome) }
+        if call_special(mut vm, o, .Setitem, vm.vals([k, v]))? is .Some(outcome) { return discard(outcome) }
     }
-    let args = vm.vals([o, k, v])
-    discard(vm.prelude_call(b"_setitem", args)?)
+    discard(vm.prelude_call(b"_setitem", vm.vals([o, k, v]))?)
 }
 
 pub fn del_item(mut vm: python.Vm, o: python.Value, k: python.Value) -> python.Outcome fails { python.Error } {
     vm.charge(1)?
     if is_builtin(vm, o) && index_slice(vm, k) {
-        let args = vm.vals([o, k])
-        return discard(vm.prelude_call(b"_slice_delitem", args)?)
+        return discard(vm.prelude_call(b"_slice_delitem", vm.vals([o, k]))?)
     }
     if is_builtin(vm, o) {
         if python.seq.native_del_item(mut vm, o, k)? { return .None }
     }
     if !is_builtin(vm, o) {
-        let args = vm.vals([k])
-        if call_special(mut vm, o, .Delitem, args)? is .Some(outcome) { return discard(outcome) }
+        if call_special(mut vm, o, .Delitem, vm.vals([k]))? is .Some(outcome) { return discard(outcome) }
     }
-    let args = vm.vals([o, k])
-    discard(vm.prelude_call(b"_delitem", args)?)
+    discard(vm.prelude_call(b"_delitem", vm.vals([o, k]))?)
 }
 
 priv fn discard(outcome: python.Outcome) -> python.Outcome {
@@ -1469,8 +1426,7 @@ pub fn contains(
     if is_builtin(vm, container) {
         if python.seq.native_contains(mut vm, container, item)? is .Some(r) { return .Value(python.boolean(r)) }
     }
-    let args = vm.vals([container, item])
-    vm.prelude_call(b"_contains", args)?
+    vm.prelude_call(b"_contains", vm.vals([container, item]))?
 }
 
 // Iteration.
@@ -1544,37 +1500,31 @@ pub fn native_iter_of(mut vm: python.Vm, v: python.Value) -> Option<python.Value
 
 pub fn iter(mut vm: python.Vm, v: python.Value) -> python.Outcome fails { python.Error } {
     if native_iter(mut vm, v)? is .Some(it) { return .Value(it) }
-    let args = vm.vals([v])
-    vm.prelude_call(b"iter", args)?
+    vm.prelude_call(b"iter", vm.vals([v]))?
 }
 
 /// The next item of an iterator: a value, `.empty` when it is exhausted, or a frame.
 pub fn next(mut vm: python.Vm, it: python.Value) -> python.Outcome fails { python.Error } {
     vm.charge(1)?
     if !it.is_ref() {
-        let args = vm.vals([it])
-        return vm.prelude_call(b"_next", args)?
+        return vm.prelude_call(b"_next", vm.vals([it]))?
     }
     let off = it.as_ref()
     match vm.heap.kind(off) {
         .Iterator => {
             if native_next(mut vm, off)? is .Some(v) { return .Value(v) }
             if python.object.class_of(vm, it) == vm.class(.Enumerate) {
-                let args = vm.vals([it, vm.heap.get(off, I_SOURCE)])
-                return vm.prelude_call(b"_enumerate_next", args)?
+                return vm.prelude_call(b"_enumerate_next", vm.vals([it, vm.heap.get(off, I_SOURCE)]))?
             }
         },
         .Generator => {
             if python.object.class_of(vm, it) != vm.class(.Generator) {
-                let args = vm.vals([it])
-                return vm.prelude_call(b"_next", args)?
+                return vm.prelude_call(b"_next", vm.vals([it]))?
             }
             let .Some(frame) = python.call.resume_gen(mut vm, off, python.NONE)? else { return .Value(python.EMPTY) }
             return .Frame(frame)
         },
-        _ => {
-
-        },
+        _ => {},
     }
     // A Python `__next__` runs in its own frame, so a StopIteration it raises ends a `for`
     // loop as `_next` would. A native one would raise in the loop's frame instead.
@@ -1589,8 +1539,7 @@ pub fn next(mut vm: python.Vm, it: python.Value) -> python.Outcome fails { pytho
             if is_native_method(vm, m) { return native_method_next(mut vm, m, it)? }
         }
     }
-    let args = vm.vals([it])
-    vm.prelude_call(b"_next", args)?
+    vm.prelude_call(b"_next", vm.vals([it]))?
 }
 
 /// Whether `m` is an unbound native method, as a library class takes one from `_native`.
@@ -1761,19 +1710,16 @@ pub fn awaitable(mut vm: python.Vm, v: python.Value) -> python.Outcome fails { p
     if v.is_ref() && vm.heap.kind(v.as_ref()) == .Generator && python.object.class_of(vm, v) == vm.class(.Coroutine) {
         return .Value(v)
     }
-    let args = vm.vals([v])
-    vm.prelude_call(b"_awaitable", args)?
+    vm.prelude_call(b"_awaitable", vm.vals([v]))?
 }
 
 pub fn aiter(mut vm: python.Vm, v: python.Value) -> python.Outcome fails { python.Error } {
-    let args = vm.vals([v])
-    vm.prelude_call(b"aiter", args)?
+    vm.prelude_call(b"aiter", vm.vals([v]))?
 }
 
 /// `get_anext`: push the awaitable for the next item above the async iterator.
 pub fn anext(mut vm: python.Vm, v: python.Value) -> python.Outcome fails { python.Error } {
-    let args = vm.vals([v])
-    vm.prelude_call(b"_anext_awaitable", args)?
+    vm.prelude_call(b"_anext_awaitable", vm.vals([v]))?
 }
 
 // Text of values without Python.
@@ -1839,24 +1785,16 @@ pub fn write_repr(
             b.add(b"NotImplemented")
             return true
         },
-        _ => {
-
-        },
+        _ => {},
     }
     if !v.is_ref() { return false }
     let off = v.as_ref()
     let cls = python.object.class_of(vm, v)
     if !python.object.is_builtin_class(vm, cls) { return false }
     match vm.heap.kind(off) {
-        .Str => {
-            python.text.write_repr(mut b, vm.heap.view(vm.heap.text(off)), false)
-        },
-        .Bytes => {
-            python.seq.write_bytes_repr(mut b, vm.heap.view(vm.heap.data(off)))
-        },
-        .Complex => {
-            write_complex_repr(vm, mut b, vm.heap.get(off, 0).as_float(), vm.heap.get(off, 1).as_float())?
-        },
+        .Str => python.text.write_repr(mut b, vm.heap.view(vm.heap.text(off)), false),
+        .Bytes => python.seq.write_bytes_repr(mut b, vm.heap.view(vm.heap.data(off))),
+        .Complex => write_complex_repr(vm, mut b, vm.heap.get(off, 0).as_float(), vm.heap.get(off, 1).as_float())?,
         .List | .Tuple => {
             let is_list = vm.heap.kind(off) == .List
             let list = vm.repr_stack[..vm.repr_depth.to_u64()]

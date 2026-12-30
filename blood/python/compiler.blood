@@ -166,7 +166,7 @@ priv fn single_statement(mut p: python.parser.Parser, body: python.List<u32>) fa
     let source = p.lex.src
     assert source.n <= 0xffffffff
     let items = body.from(std.num.min(body.n, 1))
-    for i1: u32 in 0..items.n {
+    for i1 in 0..items.n {
         let s = p.a.ids[items.at + i1]
         let i = 1 + i1
         let before = p.a.ids[body.at + (i - 1)]
@@ -182,8 +182,7 @@ priv fn single_statement(mut p: python.parser.Parser, body: python.List<u32>) fa
         let from_ = line_offset(p.a, source, p.a.stmts[before].span.end_line) + p.a.stmts[before].span.end_col
         let to = line_offset(p.a, source, p.a.stmts[s].line) + p.a.stmts[s].span.col
         if from_ > to || std.bytes.find_byte_opt(p.a.view(source.sub(from_, to)), ';').is_none() {
-            let message = b"multiple statements found while compiling a single statement"
-            let text = p.a.text(message)
+            let text = p.a.text(b"multiple statements found while compiling a single statement")
             fail single_fail(mut p, text, p.a.stmts[p.a.ids[body.at + 0]].line)
         }
     }
@@ -219,7 +218,7 @@ priv fn display_hooks(mut a: python.Arena, tree: python.ast.Module) fails { pyth
     work.push(tree.body)
     assert work.len() == 1
     while work.try_pop() is .Some(body) {
-        for i: u32 in 0..body.n {
+        for i in 0..body.n {
             let s = a.ids[body.at + i]
             match a.stmts[s].kind {
                 .If(x) => {
@@ -234,20 +233,18 @@ priv fn display_hooks(mut a: python.Arena, tree: python.ast.Module) fails { pyth
                     { work.push(x.body)
                         work.push(x.else_body) }
                 },
-                .With(x) => {
-                    work.push(x.body)
-                },
+                .With(x) => work.push(x.body),
                 .Try(x) => {
                     { work.push(x.body)
                         work.push(x.else_body)
                         work.push(x.final) }
-                    for i: u32 in 0..x.handlers.n {
+                    for i in 0..x.handlers.n {
                         let h = a.handlers[x.handlers.at + i]
                         work.push(h.body)
                     }
                 },
                 .Match(x) => {
-                    for i: u32 in 0..x.cases.n {
+                    for i in 0..x.cases.n {
                         let case = a.cases[x.cases.at + i]
                         work.push(case.body)
                     }
@@ -273,9 +270,7 @@ priv fn display_hooks(mut a: python.Arena, tree: python.ast.Module) fails { pyth
                         func: hook, args: list, keywords: python.List { at: 0, n: 0 },
                     })))
                 },
-                _ => {
-
-                },
+                _ => {},
             }
         }
     }
@@ -325,9 +320,7 @@ priv fn parse_root(mut p: python.parser.Parser, mode: AstMode) -> python.astenco
             single_statement(mut p, body)?
             return .Interactive(body)
         },
-        .Eval | .FuncType => {
-
-        },
+        .Eval | .FuncType => {},
     }
     while p.tok.kind == .Newline {
         p.tok = p.lex.next(mut p.a)?
@@ -388,12 +381,10 @@ priv fn lower_template(
 ) -> u32 fails { python.Error } {
     assert a.exprs[e].kind is .Template(_)
     let args: Vec<u32> = []
-    for i: u32 in 0..parts.n {
+    for i in 0..parts.n {
         let part = a.f_strings[parts.at + i]
         match part {
-            .Literal(l) => {
-                args.push(new_expr(mut a, a.exprs[e].line, .Constant(.Str(l.text))))
-            },
+            .Literal(l) => args.push(new_expr(mut a, a.exprs[e].line, .Constant(.Str(l.text)))),
             .Field(f) => {
                 let conversion: python.ast.Constant = if f.conversion == 0 { .None } else { let bytes = a.text([f.conversion])
                     .Str(bytes) }
@@ -876,7 +867,7 @@ priv fn Compiler.patch_to(mut c: Compiler, at: u32, target: u32) {
 priv fn Compiler.line_at(a: python.Arena, lines: python.List<Line>, pc: u32) -> u32 {
     assert lines.n > 0
     let line = a.lines[lines.at + 0].line
-    for i: u32 in 0..lines.n {
+    for i in 0..lines.n {
         let entry = a.lines[lines.at + i]
         if entry.pc > pc {
             break
@@ -1143,8 +1134,7 @@ priv fn Compiler.module(mut c: Compiler, tree: python.ast.Module, result: Option
         c.expr(e)?
     } else {
         let value = tree.body
-        let s3 = c.a.text(b"__annotate__")
-        c.body_annotate(value, s3, 1)?
+        c.body_annotate(value, c.a.text(b"__annotate__"), 1)?
         c.body(tree.body, true)?
         c.load_const(.None)?
     }
@@ -1175,18 +1165,10 @@ priv fn Compiler.collect_annotations(
                         out.push(s)
                     }
                 },
-                .If(x) => {
-                    Compiler.push_bodies(a, mut pending, [x.body, x.else_body])
-                },
-                .For(x) => {
-                    Compiler.push_bodies(a, mut pending, [x.body, x.else_body])
-                },
-                .While(x) => {
-                    Compiler.push_bodies(a, mut pending, [x.body, x.else_body])
-                },
-                .With(x) => {
-                    Compiler.push_bodies(a, mut pending, [x.body])
-                },
+                .If(x) => Compiler.push_bodies(a, mut pending, [x.body, x.else_body]),
+                .For(x) => Compiler.push_bodies(a, mut pending, [x.body, x.else_body]),
+                .While(x) => Compiler.push_bodies(a, mut pending, [x.body, x.else_body]),
+                .With(x) => Compiler.push_bodies(a, mut pending, [x.body]),
                 .Try(x) => {
                     Compiler.push_bodies(a, mut pending, [x.final])
                     Compiler.push_bodies(a, mut pending, [x.else_body])
@@ -1204,9 +1186,7 @@ priv fn Compiler.collect_annotations(
                         Compiler.push_bodies(a, mut pending, [a.cases[m.cases.at + k.to_u32()].body])
                     }
                 },
-                _ => {
-
-                },
+                _ => {},
             }
         }
     }
@@ -1285,7 +1265,7 @@ priv fn Compiler.body(mut c: Compiler, list: python.List<u32>, doc: bool) fails 
             rest = list.from(1)
         }
     }
-    for i: u32 in 0..rest.n {
+    for i in 0..rest.n {
         let s = c.a.ids[rest.at + i]
         c.stmt(s)?
     }
@@ -1312,7 +1292,7 @@ priv fn Compiler.clean_doc(mut a: python.Arena, text: python.Text) -> python.Tex
         let out: Vec<u8> = Vec.filled(text.n.to_u64() + tabs * 7, 0)
             let n: u64 = 0
             let col: u64 = 0
-            for i1: u32 in 0..text.n {
+            for i1 in 0..text.n {
                 let b = a.byte(text, i1)
                 if b == '\t' {
                     let pad = 8 - col % 8
@@ -1396,7 +1376,7 @@ priv fn Compiler.stmts(mut c: Compiler, list: python.List<u32>) fails { python.E
         let text = c.a.text(b"too many statically nested blocks")
         fail c.fail_(text, c.a.stmts[c.a.ids[list.at + 0]].line)
     }
-    for i: u32 in 0..list.n {
+    for i in 0..list.n {
         let s = c.a.ids[list.at + i]
         c.stmt(s)?
     }
@@ -1428,7 +1408,7 @@ priv fn Compiler.stmt(mut c: Compiler, s: u32) fails { python.Error } {
                 return
             }
             c.expr(ax.value)?
-            for i: u32 in 0..ax.targets.n {
+            for i in 0..ax.targets.n {
                 let t = c.a.ids[ax.targets.at + i]
                 if i + 1 < ax.targets.n {
                     c.emit(.Copy, 1)?
@@ -1436,46 +1416,26 @@ priv fn Compiler.stmt(mut c: Compiler, s: u32) fails { python.Error } {
                 c.store(t)?
             }
         },
-        .AugAssign(ax) => {
-            c.aug_assign(ax.target, ax.op, ax.value)?
-        },
-        .AnnAssign(ax) => {
-            c.ann_assign(ax)?
-        },
+        .AugAssign(ax) => c.aug_assign(ax.target, ax.op, ax.value)?,
+        .AnnAssign(ax) => c.ann_assign(ax)?,
         .TypeAlias(t) => {
             c.load_const(.None)?
             c.store(t.name)?
         },
-        .Function(f) => {
-            c.function_def(python.stmt_key(s), f, c.a.stmts[s].line)?
-        },
-        .Class(cl) => {
-            c.class_def(s, cl)?
-        },
-        .Return(v) => {
-            c.return_stmt(v, c.a.stmts[s].line)?
-        },
+        .Function(f) => c.function_def(python.stmt_key(s), f, c.a.stmts[s].line)?,
+        .Class(cl) => c.class_def(s, cl)?,
+        .Return(v) => c.return_stmt(v, c.a.stmts[s].line)?,
         .Delete(list) => {
-            for i1: u32 in 0..list.n {
+            for i1 in 0..list.n {
                 let t = c.a.ids[list.at + i1]
                 c.delete(t)?
             }
         },
-        .Pass => {
-            c.pass_stmt()?
-        },
-        .Break => {
-            c.break_stmt(c.a.stmts[s].line)?
-        },
-        .Continue => {
-            c.continue_stmt(c.a.stmts[s].line)?
-        },
-        .If(i) => {
-            c.if_stmt(i.cond, i.body, i.else_body)?
-        },
-        .While(w) => {
-            c.while_stmt(w.cond, w.body, w.else_body)?
-        },
+        .Pass => c.pass_stmt()?,
+        .Break => c.break_stmt(c.a.stmts[s].line)?,
+        .Continue => c.continue_stmt(c.a.stmts[s].line)?,
+        .If(i) => c.if_stmt(i.cond, i.body, i.else_body)?,
+        .While(w) => c.while_stmt(w.cond, w.body, w.else_body)?,
         .For(f) => {
             if f.is_async {
                 let text = c.a.text(b"for")
@@ -1502,9 +1462,7 @@ priv fn Compiler.stmt(mut c: Compiler, s: u32) fails { python.Error } {
             }
             c.emit(.Raise, n)?
         },
-        .Try(t) => {
-            c.try_stmt(t)?
-        },
+        .Try(t) => c.try_stmt(t)?,
         .Assert(ax) => {
             let ok = c.jump_if(ax.cond, true)?
             c.op0(.LoadAssertionError)?
@@ -1533,12 +1491,8 @@ priv fn Compiler.stmt(mut c: Compiler, s: u32) fails { python.Error } {
             }
             c.import_from(f.module, f.names, f.level, flags)?
         },
-        .Global(_) | .Nonlocal(_) => {
-
-        },
-        .Match(m) => {
-            c.match_stmt(m.subject, m.cases)?
-        },
+        .Global(_) | .Nonlocal(_) => {},
+        .Match(m) => c.match_stmt(m.subject, m.cases)?,
     }
     assert c.depth == start_depth
 }
@@ -1573,15 +1527,11 @@ priv fn Compiler.aug_assign(mut c: Compiler, target: u32, op: python.ast.BinOp, 
         .Attribute(ax) => {
             c.expr(ax.value)?
             c.emit(.Copy, 1)?
-            let t1 = c.mangle(ax.name)
-            let t2 = c.name_index(t1)
-            c.emit(.LoadAttr, t2)?
+            c.emit(.LoadAttr, c.name_index(c.mangle(ax.name)))?
             c.expr(value)?
             c.emit(.InplaceOp, bop)?
             c.emit(.Swap, 2)?
-            let t3 = c.mangle(ax.name)
-            let t4 = c.name_index(t3)
-            c.emit(.StoreAttr, t4)?
+            c.emit(.StoreAttr, c.name_index(c.mangle(ax.name)))?
         },
         .Subscript(sub) => {
             c.expr(sub.value)?
@@ -1627,9 +1577,8 @@ priv fn Compiler.static_attributes(mut c: Compiler, attrs: u32) fails { python.E
     let names = c.a.list_names(list)
     c.a.sort_names(names)
     let items: Vec<Const> = []
-    for i: u32 in 0..names.n { items.push(.Str(c.a.names[names.at + i])) }
-    let l2 = c.a.list_consts(items)
-    c.load_const(.Tuple(l2))?
+    for i in 0..names.n { items.push(.Str(c.a.names[names.at + i])) }
+    c.load_const(.Tuple(c.a.list_consts(items)))?
     let text = c.a.text(b"__static_attributes__")
     c.name_op(text, .Store)?
 }
@@ -1647,24 +1596,18 @@ priv fn Compiler.note_static_attribute(mut c: Compiler, value: u32, name: python
 
 priv fn Compiler.store(mut c: Compiler, t: u32) fails { python.Error } {
     match c.a.exprs[t].kind {
-        .Name(n) => {
-            c.name_op(n, .Store)?
-        },
+        .Name(n) => c.name_op(n, .Store)?,
         .Attribute(ax) => {
             c.note_static_attribute(ax.value, ax.name)
             c.expr(ax.value)?
-            let t1 = c.mangle(ax.name)
-            let t2 = c.name_index(t1)
-            c.emit(.StoreAttr, t2)?
+            c.emit(.StoreAttr, c.name_index(c.mangle(ax.name)))?
         },
         .Subscript(s) => {
             c.expr(s.value)?
             c.expr(s.index)?
             c.op0(.StoreSubscr)?
         },
-        .Tuple(items) | .List(items) => {
-            c.unpack(items, c.a.exprs[t].line)?
-        },
+        .Tuple(items) | .List(items) => c.unpack(items, c.a.exprs[t].line)?,
         .Starred(_) => {
             let text = c.a.text(b"starred assignment target must be in a list or tuple")
             fail c.fail_(text, c.a.exprs[t].line)
@@ -1695,24 +1638,24 @@ priv fn Compiler.swap_assign(mut c: Compiler, targets: python.List<u32>, value: 
     if names.n != values.n || names.n < 2 || names.n > 3 {
         return false
     }
-    for i: u32 in 0..names.n {
+    for i in 0..names.n {
         let t = c.a.ids[names.at + i]
         if c.a.exprs[t].kind is .Starred(_) {
             return false
         }
     }
-    for i: u32 in 0..values.n {
+    for i in 0..values.n {
         let v = c.a.ids[values.at + i]
         if c.a.exprs[v].kind is .Starred(_) {
             return false
         }
     }
-    for i: u32 in 0..values.n {
+    for i in 0..values.n {
         let v = c.a.ids[values.at + i]
         c.expr(v)?
     }
     c.emit(.Swap, values.n)?
-    for i: u32 in 0..names.n {
+    for i in 0..names.n {
         let t = c.a.ids[names.at + i]
         c.store(t)?
     }
@@ -1721,7 +1664,7 @@ priv fn Compiler.swap_assign(mut c: Compiler, targets: python.List<u32>, value: 
 
 priv fn Compiler.unpack(mut c: Compiler, items: python.List<u32>, line: u32) fails { python.Error } {
     let star: Option<u64> = .None
-    for i: u32 in 0..items.n {
+    for i in 0..items.n {
         let item = c.a.ids[items.at + i]
         if c.a.exprs[item].kind is .Starred(_) {
             if star.is_some() {
@@ -1741,7 +1684,7 @@ priv fn Compiler.unpack(mut c: Compiler, items: python.List<u32>, line: u32) fai
     } else {
         c.emit(.UnpackSequence, items.n)?
     }
-    for i3: u32 in 0..items.n {
+    for i3 in 0..items.n {
         let item = c.a.ids[items.at + i3]
         c.store(if c.a.exprs[item].kind is .Starred(_) { c.a.exprs[item].kind.as_starred() } else { item })?
     }
@@ -1749,14 +1692,10 @@ priv fn Compiler.unpack(mut c: Compiler, items: python.List<u32>, line: u32) fai
 
 priv fn Compiler.delete(mut c: Compiler, t: u32) fails { python.Error } {
     match c.a.exprs[t].kind {
-        .Name(n) => {
-            c.name_op(n, .Delete)?
-        },
+        .Name(n) => c.name_op(n, .Delete)?,
         .Attribute(ax) => {
             c.expr(ax.value)?
-            let t1 = c.mangle(ax.name)
-            let t2 = c.name_index(t1)
-            c.emit(.DeleteAttr, t2)?
+            c.emit(.DeleteAttr, c.name_index(c.mangle(ax.name)))?
         },
         .Subscript(s) => {
             c.expr(s.value)?
@@ -1764,7 +1703,7 @@ priv fn Compiler.delete(mut c: Compiler, t: u32) fails { python.Error } {
             c.op0(.DeleteSubscr)?
         },
         .Tuple(items) | .List(items) => {
-            for i: u32 in 0..items.n {
+            for i in 0..items.n {
                 let item = c.a.ids[items.at + i]
                 c.delete(item)?
             }
@@ -1807,7 +1746,7 @@ priv fn Compiler.jump_if(mut c: Compiler, cond: u32, when: bool) -> Vec<u32> fai
         .Boolop(b) => {
             if b.is_and != when {
                 // `a and b` jumping on false: any false operand jumps.
-                for i: u32 in 0..b.values.n {
+                for i in 0..b.values.n {
                     let v = c.a.ids[b.values.at + i]
                     let inner = c.jump_if(v, when)?
                     python.extend(mut jumps, inner)
@@ -1817,7 +1756,7 @@ priv fn Compiler.jump_if(mut c: Compiler, cond: u32, when: bool) -> Vec<u32> fai
             // `a and b` jumping on true: all must be true.
             let fails_: Vec<u32> = []
             let items = b.values.sub(0, b.values.n - 1)
-            for i: u32 in 0..items.n {
+            for i in 0..items.n {
                 let v = c.a.ids[items.at + i]
                 let inner = c.jump_if(v, !when)?
                 python.extend(mut fails_, inner)
@@ -1829,9 +1768,7 @@ priv fn Compiler.jump_if(mut c: Compiler, cond: u32, when: bool) -> Vec<u32> fai
             }
             return jumps
         },
-        _ => {
-
-        },
+        _ => {},
     }
     c.expr(cond)?
     jumps.push(c.jump_from(if when { .PopJumpIfTrue } else { .PopJumpIfFalse })?)
@@ -2006,9 +1943,7 @@ priv fn Compiler.unwind(mut c: Compiler, to_loop: bool, preserve: bool) -> Optio
                     c.op0(.WithExit)?
                 }
             },
-            .Setup => {
-                c.op0(.PopBlock)?
-            },
+            .Setup => c.op0(.PopBlock)?,
             .StarHandler(_) => {
                 let text = c.a.text(b"'break', 'continue' and 'return' cannot appear in an except* block")
                 fail c.fail_(text, c.line)
@@ -2128,7 +2063,7 @@ priv fn Compiler.try_except(
     c.depth = base + 1
     c.op0(.PushExcInfo)?
     let ends: Vec<u32> = []
-    for i: u32 in 0..handlers.n {
+    for i in 0..handlers.n {
         let h = c.a.handlers[handlers.at + i]
         c.line = h.line
         let next: Option<u32> = .None
@@ -2206,7 +2141,7 @@ priv fn Compiler.try_except_star(
     c.emit(.Copy, 1)?
     c.emit(.BuildList, 0)?
     c.emit(.Swap, 2)?
-    for i: u32 in 0..handlers.n {
+    for i in 0..handlers.n {
         let h = c.a.handlers[handlers.at + i]
         c.star_handler(h, base + 4)?
     }
@@ -2372,7 +2307,7 @@ priv fn Compiler.import_flags(mut c: Compiler, s: u32) -> u32 fails { python.Err
 }
 
 priv fn Compiler.import_stmt(mut c: Compiler, names: python.List<python.ast.Alias>, flags: u32) fails { python.Error } {
-    for i: u32 in 0..names.n {
+    for i in 0..names.n {
         let alias = c.a.aliases[names.at + i]
         let text = c.a.text(b"0")
         c.load_const(.Int(text))?
@@ -2410,12 +2345,11 @@ priv fn Compiler.import_from(
     let text = c.a.text(level_text)
     c.load_const(.Int(text))?
     let list: Vec<Const> = Vec.filled(names.n.to_u64(), Const.None)
-    for i: u32 in 0..names.n {
+    for i in 0..names.n {
         let alias = c.a.aliases[names.at + i]
         list[i] = .Str(alias.name)
     }
-    let l3 = c.a.list_consts(list)
-    c.load_const(.Tuple(l3))?
+    c.load_const(.Tuple(c.a.list_consts(list)))?
     let star = names.n == 1 && std.bytes.eq(c.a.view(c.a.aliases[names.at + 0].name), b"*")
     // A star import binds every name now, so it stays eager.
     let item = c.name_index(match module_name {
@@ -2428,7 +2362,7 @@ priv fn Compiler.import_from(
         c.op0(.ImportStar)?
         return
     }
-    for i: u32 in 0..names.n {
+    for i in 0..names.n {
         let alias = c.a.aliases[names.at + i]
         let item = c.name_index(alias.name)
         c.emit(.ImportFrom, item)?
@@ -2441,7 +2375,7 @@ priv fn Compiler.import_from(
 }
 
 priv fn Compiler.decorators(mut c: Compiler, list: python.List<u32>) fails { python.Error } {
-    for i: u32 in 0..list.n {
+    for i in 0..list.n {
         let d = c.a.ids[list.at + i]
         c.expr(d)?
     }
@@ -2668,7 +2602,7 @@ priv fn Compiler.annotations(
         list } else { python.List { at: 0, n: 0 } }
     let groups = [c.a.arguments[args].posonly, c.a.arguments[args].args, vararg, c.a.arguments[args].kwonly, kwarg]
     for group in groups {
-        for i: u32 in 0..group.n {
+        for i in 0..group.n {
             let ax = c.a.args[group.at + i]
             if ax.annotation is .Some(e) {
                 let item: Const = .Str(c.mangle(ax.name))
@@ -2761,7 +2695,7 @@ priv fn Compiler.match_stmt(mut c: Compiler, subject: u32, cases: python.List<py
     }
     c.expr(subject)?
     let ends: Vec<u32> = []
-    for i: u32 in 0..cases.n {
+    for i in 0..cases.n {
         let case = c.a.cases[cases.at + i]
         c.line = c.a.patterns[case.pattern].line
         let last = i + 1 == cases.n
@@ -2827,18 +2761,10 @@ priv fn Compiler.pattern(mut c: Compiler, p: u32, mut fails_: Vec<u32>) fails { 
                 c.op0(.PopTop)?
             }
         },
-        .Alternatives(alts) => {
-            c.pattern_or(alts, mut fails_)?
-        },
-        .Sequence(items) => {
-            c.pattern_sequence(items, mut fails_)?
-        },
-        .Mapping(m) => {
-            c.pattern_mapping(m, mut fails_)?
-        },
-        .Class(k) => {
-            c.pattern_class(k, mut fails_)?
-        },
+        .Alternatives(alts) => c.pattern_or(alts, mut fails_)?,
+        .Sequence(items) => c.pattern_sequence(items, mut fails_)?,
+        .Mapping(m) => c.pattern_mapping(m, mut fails_)?,
+        .Class(k) => c.pattern_class(k, mut fails_)?,
         .Star(_) => {
             let text = c.a.text(b"can't use starred name here")
             fail c.fail_(text, c.a.patterns[p].line)
@@ -2865,7 +2791,7 @@ priv fn Compiler.pattern_keep(mut c: Compiler, p: u32, mut fails_: Vec<u32>) fai
 
 priv fn Compiler.pattern_or(mut c: Compiler, alts: python.List<u32>, mut fails_: Vec<u32>) fails { python.Error } {
     let oks: Vec<u32> = []
-    for i: u32 in 0..alts.n {
+    for i in 0..alts.n {
         let alt = c.a.ids[alts.at + i]
         let last = i + 1 == alts.n
         if !last {
@@ -2894,7 +2820,7 @@ priv fn Compiler.pattern_sequence(
     mut c: Compiler, items: python.List<u32>, mut fails_: Vec<u32>,
 ) fails { python.Error } {
     let star: Option<u64> = .None
-    for i: u32 in 0..items.n {
+    for i in 0..items.n {
         let item = c.a.ids[items.at + i]
         if c.a.patterns[item].kind is .Star(_) {
             star = .Some(i.to_u64())
@@ -2912,7 +2838,7 @@ priv fn Compiler.pattern_sequence(
     } else {
         c.emit(.UnpackSequence, items.n)?
     }
-    for i: u32 in 0..items.n {
+    for i in 0..items.n {
         let item = c.a.ids[items.at + i]
         let remaining: u32 = items.n - i - 1
         if c.a.patterns[item].kind is .Star(_) {
@@ -2955,7 +2881,7 @@ priv fn Compiler.pattern_mapping(
 ) fails { python.Error } {
     c.op0(.MatchMapping)?
     c.fail_keeping(mut fails_)?
-    for i1: u32 in 0..m.keys.n {
+    for i1 in 0..m.keys.n {
         let k = c.a.ids[m.keys.at + i1]
         c.expr(k)?
     }
@@ -2971,7 +2897,7 @@ priv fn Compiler.pattern_mapping(
     c.depth += 3
     c.patch(ok)
     c.emit(.UnpackSequence, m.keys.n)?
-    for i: u32 in 0..m.patterns.n {
+    for i in 0..m.patterns.n {
         let item = c.a.ids[m.patterns.at + i]
         let remaining: u32 = m.patterns.n - i - 1
         let inner: Vec<u32> = []
@@ -3016,7 +2942,7 @@ priv fn Compiler.pattern_class(
 ) fails { python.Error } {
     c.expr(k.cls)?
     let names: Vec<Const> = Vec.filled(k.names.n.to_u64(), Const.None)
-    for i1: u32 in 0..k.names.n {
+    for i1 in 0..k.names.n {
         let n = c.a.names[k.names.at + i1]
         names[i1] = .Str(n)
     }
@@ -3035,7 +2961,7 @@ priv fn Compiler.pattern_class(
     let i: u64 = 0
     let items = [k.patterns, k.kw_patterns]
     for group in items {
-        for i5: u32 in 0..group.n {
+        for i5 in 0..group.n {
             let item = c.a.ids[group.at + i5]
             let remaining: u32 = (total.to_u64() - i - 1).to_u32()
             i += 1
@@ -3067,19 +2993,10 @@ priv fn Compiler.expr(mut c: Compiler, e: u32) fails { python.Error } {
     let saved_line = c.line
     c.line = c.a.exprs[e].line
     match c.a.exprs[e].kind {
-        .Name(n) => {
-            c.name_op(n, .Load)?
-        },
-        .Constant(k) => {
-            c.load_const(Compiler.constant(k))?
-        },
-        .Joined(parts) => {
-            c.joined(parts)?
-        },
-        .Template(parts) => {
-            let t3 = lower_template(mut c.a, e, parts)?
-            c.expr(t3)?
-        },
+        .Name(n) => c.name_op(n, .Load)?,
+        .Constant(k) => c.load_const(Compiler.constant(k))?,
+        .Joined(parts) => c.joined(parts)?,
+        .Template(parts) => c.expr(lower_template(mut c.a, e, parts)?)?,
         .Binop(b) => {
             if c.fold(e) is .Some(folded) {
                 let result = c.load_const(folded)?
@@ -3107,9 +3024,7 @@ priv fn Compiler.expr(mut c: Compiler, e: u32) fails { python.Error } {
                         c.nest -= 1
                         return result
                     },
-                    _ => {
-
-                    },
+                    _ => {},
                 }
             }
             c.expr(u.operand)?
@@ -3122,7 +3037,7 @@ priv fn Compiler.expr(mut c: Compiler, e: u32) fails { python.Error } {
         },
         .Boolop(b) => {
             let ends: Vec<u32> = []
-            for i: u32 in 0..b.values.n {
+            for i in 0..b.values.n {
                 let v = c.a.ids[b.values.at + i]
                 c.expr(v)?
                 if i + 1 < b.values.n {
@@ -3133,17 +3048,11 @@ priv fn Compiler.expr(mut c: Compiler, e: u32) fails { python.Error } {
                 c.patch(at)
             }
         },
-        .Compare(cmp) => {
-            c.compare(cmp.left, cmp.ops, cmp.rights)?
-        },
-        .Call(k) => {
-            c.call(k.func, k.args, k.keywords)?
-        },
+        .Compare(cmp) => c.compare(cmp.left, cmp.ops, cmp.rights)?,
+        .Call(k) => c.call(k.func, k.args, k.keywords)?,
         .Attribute(ax) => {
             c.expr(ax.value)?
-            let t9 = c.mangle(ax.name)
-            let t10 = c.name_index(t9)
-            c.emit(.LoadAttr, t10)?
+            c.emit(.LoadAttr, c.name_index(c.mangle(ax.name)))?
         },
         .Subscript(s) => {
             c.expr(s.value)?
@@ -3172,24 +3081,12 @@ priv fn Compiler.expr(mut c: Compiler, e: u32) fails { python.Error } {
             let text = c.a.text(b"can't use starred expression here")
             fail c.fail_(text, c.a.exprs[e].line)
         },
-        .List(items) => {
-            c.sequence(items, .BuildList)?
-        },
-        .Tuple(items) => {
-            c.sequence(items, .BuildTuple)?
-        },
-        .Set(items) => {
-            c.sequence(items, .BuildSet)?
-        },
-        .Dict(d) => {
-            c.dict(d.keys, d.values)?
-        },
-        .ListComp(comp) | .SetComp(comp) | .Generator(comp) => {
-            c.comprehension(e, comp.generators, comp.elt, .None)?
-        },
-        .DictComp(comp) => {
-            c.comprehension(e, comp.generators, comp.key, .Some(comp.value))?
-        },
+        .List(items) => c.sequence(items, .BuildList)?,
+        .Tuple(items) => c.sequence(items, .BuildTuple)?,
+        .Set(items) => c.sequence(items, .BuildSet)?,
+        .Dict(d) => c.dict(d.keys, d.values)?,
+        .ListComp(comp) | .SetComp(comp) | .Generator(comp) => c.comprehension(e, comp.generators, comp.elt, .None)?,
+        .DictComp(comp) => c.comprehension(e, comp.generators, comp.key, .Some(comp.value))?,
         .Lambda(l) => {
             let x14 = c.table.lookup(python.expr_key(e))
             let x15 = l.args
@@ -3284,12 +3181,10 @@ priv fn Compiler.joined(mut c: Compiler, parts: python.List<python.ast.FString>)
         let text = c.a.text(b"")
         return c.load_const(.Str(text))?
     }
-    for i: u32 in 0..parts.n {
+    for i in 0..parts.n {
         let part = c.a.f_strings[parts.at + i]
         match part {
-            .Literal(l) => {
-                c.load_const(.Str(l.text))?
-            },
+            .Literal(l) => c.load_const(.Str(l.text))?,
             .Field(f) => {
                 c.expr(f.value)?
                 let conv: u32 = match f.conversion {
@@ -3321,7 +3216,7 @@ priv fn Compiler.compare(
     let cleanups: Vec<u32> = []
     let xs2 = ops.sub(0, ops.n - 1)
     let xs3 = rights.sub(0, rights.n - 1)
-    for i: u32 in 0..xs2.n {
+    for i in 0..xs2.n {
         let op = c.a.cmp_ops[xs2.at + i]
         let r = c.a.ids[xs3.at + i]
         c.expr(r)?
@@ -3345,41 +3240,21 @@ priv fn Compiler.compare(
 
 priv fn Compiler.compare_op(mut c: Compiler, op: python.ast.CmpOp) fails { python.Error } {
     match op {
-        .Lt => {
-            c.emit(.CompareOp, python.code.CmpOp.Lt.tag().to_u32())?
-        },
-        .Le => {
-            c.emit(.CompareOp, python.code.CmpOp.Le.tag().to_u32())?
-        },
-        .Gt => {
-            c.emit(.CompareOp, python.code.CmpOp.Gt.tag().to_u32())?
-        },
-        .Ge => {
-            c.emit(.CompareOp, python.code.CmpOp.Ge.tag().to_u32())?
-        },
-        .Eq => {
-            c.emit(.CompareOp, python.code.CmpOp.Eq.tag().to_u32())?
-        },
-        .Ne => {
-            c.emit(.CompareOp, python.code.CmpOp.Ne.tag().to_u32())?
-        },
-        .Is => {
-            c.emit(.IsOp, 0)?
-        },
-        .IsNot => {
-            c.emit(.IsOp, 1)?
-        },
-        .In => {
-            c.emit(.ContainsOp, 0)?
-        },
-        .NotIn => {
-            c.emit(.ContainsOp, 1)?
-        },
+        .Lt => c.emit(.CompareOp, python.code.CmpOp.Lt.tag().to_u32())?,
+        .Le => c.emit(.CompareOp, python.code.CmpOp.Le.tag().to_u32())?,
+        .Gt => c.emit(.CompareOp, python.code.CmpOp.Gt.tag().to_u32())?,
+        .Ge => c.emit(.CompareOp, python.code.CmpOp.Ge.tag().to_u32())?,
+        .Eq => c.emit(.CompareOp, python.code.CmpOp.Eq.tag().to_u32())?,
+        .Ne => c.emit(.CompareOp, python.code.CmpOp.Ne.tag().to_u32())?,
+        .Is => c.emit(.IsOp, 0)?,
+        .IsNot => c.emit(.IsOp, 1)?,
+        .In => c.emit(.ContainsOp, 0)?,
+        .NotIn => c.emit(.ContainsOp, 1)?,
     }
 }
 
 priv fn Compiler.has_star(a: python.Arena, items: python.List<u32>) -> bool {
-    for i: u32 in 0..items.n {
+    for i in 0..items.n {
         let item = a.ids[items.at + i]
         if a.exprs[item].kind is .Starred(_) {
             return true
@@ -3398,7 +3273,7 @@ priv fn Compiler.sequence(mut c: Compiler, items: python.List<u32>, build: pytho
         // A long display builds its collection item by item, as CPython's
         // `starunpack_helper` does past its stack guideline, so the stack stays small.
         if items.n <= 30 {
-            for i: u32 in 0..items.n {
+            for i in 0..items.n {
                 let item = c.a.ids[items.at + i]
                 c.expr(item)?
             }
@@ -3416,7 +3291,7 @@ priv fn Compiler.sequence(mut c: Compiler, items: python.List<u32>, build: pytho
                 return
             }
         }
-        for i: u32 in 0..items.n {
+        for i in 0..items.n {
             let item = c.a.ids[items.at + i]
             c.expr(item)?
             c.emit(if kind == .BuildSet { .SetAdd } else { .ListAppend }, 1)?
@@ -3430,7 +3305,7 @@ priv fn Compiler.sequence(mut c: Compiler, items: python.List<u32>, build: pytho
     let kind: python.code.Op = if build == .BuildSet { .BuildSet } else { .BuildList }
     let pending: u32 = 0
     let built = false
-    for i: u32 in 0..items.n {
+    for i in 0..items.n {
         let item = c.a.ids[items.at + i]
         if c.a.exprs[item].kind is .Starred(_) {
             if !built {
@@ -3460,7 +3335,7 @@ priv fn Compiler.const_tuple(mut c: Compiler, items: python.List<u32>) -> Option
         return .Some(.Tuple(python.List { at: 0, n: 0 }))
     }
     let out: Vec<Const> = Vec.filled(items.n.to_u64(), Const.None)
-    for i: u32 in 0..items.n {
+    for i in 0..items.n {
         let item = c.a.ids[items.at + i]
         if !(c.a.exprs[item].kind is .Constant(_)) {
             return .None
@@ -3476,7 +3351,7 @@ priv fn Compiler.dict(
 ) fails { python.Error } {
     let pending: u32 = 0
     let built = false
-    for i: u32 in 0..keys.n {
+    for i in 0..keys.n {
         let k = c.a.opt_ids[keys.at + i]
         let v = c.a.ids[values.at + i]
         if k is .Some(key) {
@@ -3520,10 +3395,8 @@ priv fn Compiler.call(
     if c.a.exprs[func].kind is .Attribute(_) && !Compiler.has_star(c.a, args) && kws.n == 0 {
         let ax = c.a.exprs[func].kind.as_attribute()
         c.expr(ax.value)?
-        let t1 = c.mangle(ax.name)
-        let t2 = c.name_index(t1)
-        c.emit(.LoadMethod, t2)?
-        for i: u32 in 0..args.n {
+        c.emit(.LoadMethod, c.name_index(c.mangle(ax.name)))?
+        for i in 0..args.n {
             let arg = c.a.ids[args.at + i]
             c.expr(arg)?
         }
@@ -3538,14 +3411,14 @@ priv fn Compiler.call_args(
     mut c: Compiler, args: python.List<u32>, kws: python.List<python.ast.Keyword>, extra: u32,
 ) fails { python.Error } {
     let double_star = false
-    for i: u32 in 0..kws.n {
+    for i in 0..kws.n {
         let k = c.a.keywords[kws.at + i]
         if k.name.is_none() {
             double_star = true
         }
     }
     if !Compiler.has_star(c.a, args) && !double_star {
-        for i: u32 in 0..args.n {
+        for i in 0..args.n {
             let arg = c.a.ids[args.at + i]
             c.expr(arg)?
         }
@@ -3554,7 +3427,7 @@ priv fn Compiler.call_args(
             return c.emit(.Call, n)?
         }
         let names: Vec<Const> = Vec.filled(kws.n.to_u64(), Const.None)
-        for i: u32 in 0..kws.n {
+        for i in 0..kws.n {
             let k = c.a.keywords[kws.at + i]
             c.expr(k.value)?
             names[i] = .Name(python.must(k.name))
@@ -3565,7 +3438,7 @@ priv fn Compiler.call_args(
     }
     // Collect positionals into a tuple and keywords into a dict.
     c.emit(.BuildList, extra)?
-    for i: u32 in 0..args.n {
+    for i in 0..args.n {
         let arg = c.a.ids[args.at + i]
         if c.a.exprs[arg].kind is .Starred(_) {
             c.expr(c.a.exprs[arg].kind.as_starred())?
@@ -3580,7 +3453,7 @@ priv fn Compiler.call_args(
         return c.emit(.CallEx, 0)?
     }
     c.emit(.BuildMap, 0)?
-    for i: u32 in 0..kws.n {
+    for i in 0..kws.n {
         let k = c.a.keywords[kws.at + i]
         if k.name is .Some(name) {
             c.load_const(.Name(name))?
@@ -3736,13 +3609,11 @@ priv fn Compiler.inline_comprehension(
     c.depth = base + 1
     c.emit(.Swap, 2)?
     c.op0(.PopTop)?
-    let l3 = c.a.list_saved(saved)
-    c.restore_saved(l3)?
+    c.restore_saved(c.a.list_saved(saved))?
     c.op0(.Reraise)?
     c.depth = base
     c.patch(end)
-    let l4 = c.a.list_saved(saved)
-    c.restore_saved(l4)?
+    c.restore_saved(c.a.list_saved(saved))?
 }
 
 /// Restores the slots `inlineComprehension` saved, which lie under the top value.
@@ -3778,7 +3649,7 @@ priv fn Compiler.comprehension_loop(
     let exit = c.jump_from(.ForIter)?
     c.store(g.target)?
     let skips: Vec<u32> = []
-    for i: u32 in 0..g.ifs.n {
+    for i in 0..g.ifs.n {
         let cond = c.a.ids[g.ifs.at + i]
         let s = c.jump_if(cond, false)?
         python.extend(mut skips, s)
@@ -3833,7 +3704,7 @@ priv fn Compiler.async_comprehension(
     c.op0(.PopBlock)?
     c.store(g.target)?
     let skips: Vec<u32> = []
-    for i: u32 in 0..g.ifs.n {
+    for i in 0..g.ifs.n {
         let cond = c.a.ids[g.ifs.at + i]
         let s = c.jump_if(cond, false)?
         python.extend(mut skips, s)

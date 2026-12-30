@@ -293,15 +293,11 @@ pub fn pow(mut vm: python.Vm, base: python.Value, e: u64) -> python.Value fails 
     let k = e
     while k > 0 {
         if k & 1 == 1 {
-            let t1 = python.must(view_(mut vm, result))
-            let t2 = python.must(view_(mut vm, sq))
-            result = mul(mut vm, t1, t2)?
+            result = mul(mut vm, python.must(view_(mut vm, result)), python.must(view_(mut vm, sq)))?
         }
         k >>= 1
         if k > 0 {
-            let t3 = python.must(view_(mut vm, sq))
-            let t4 = python.must(view_(mut vm, sq))
-            sq = mul(mut vm, t3, t4)?
+            sq = mul(mut vm, python.must(view_(mut vm, sq)), python.must(view_(mut vm, sq)))?
         }
     }
     result
@@ -489,11 +485,10 @@ pub fn parse_int(mut vm: python.Vm, s0: [u8], base0: u32) -> Option<python.Value
         digits += 1
     }
     if base == 10 && digits > MAX_STR_DIGITS.to_u64() {
-        let message = python.cat([
+        fail vm.raise_fmt(.ValueError, python.cat([
             b"Exceeds the limit (4300 digits) for integer string conversion: value has ", python.dec(digits),
             b" digits; use sys.set_int_max_str_digits() to increase the limit",
-        ])
-        fail vm.raise_fmt(.ValueError, message)
+        ]))
     }
     // Accumulate into a cell sized for the digits: each digit adds at most 6 bits.
     let limbs = digits * 6 / 64 + 2
@@ -583,8 +578,7 @@ priv fn layout(
         b.byte('.')
     }
     let e = decpt - 1
-    let message = python.cat([[e_char], [if e < 0 { '-' } else { '+' }], python.digits(python.abs(e.to_i64()), 10, 2)])
-    b.add(message)
+    b.add(python.cat([[e_char], [if e < 0 { '-' } else { '+' }], python.digits(python.abs(e.to_i64()), 10, 2)]))
 }
 
 pub fn float_repr(mut vm: python.Vm, x: f64) -> python.Value fails { python.Error } {
@@ -752,17 +746,14 @@ pub fn format_float(
 ) fails { python.Error } {
     if empty { return write_shortest(mut b, x, true)? }
     match spec.kind {
-        0 | 'e' | 'E' | 'f' | 'F' | 'g' | 'G' | '%' | 'n' => {
-
-        },
+        0 | 'e' | 'E' | 'f' | 'F' | 'g' | 'G' | '%' | 'n' => {},
         _ => {
             let message = python.cat([b"Unknown format code '", [spec.kind], b"' for object of type 'float'"])
             fail vm.raise_fmt(.ValueError, message)
         },
     }
     if spec.kind == 'n' && spec.grouping != 0 {
-        let message = python.cat([b"Cannot specify '", [spec.grouping], b"' with 'n'."])
-        fail vm.raise_fmt(.ValueError, message)
+        fail vm.raise_fmt(.ValueError, python.cat([b"Cannot specify '", [spec.grouping], b"' with 'n'."]))
     }
     let body = python.text.Buf.init(vm)
     format_abs(mut vm, mut body, x.abs(), spec.kind, spec.precision, spec.alternate)?
@@ -790,9 +781,7 @@ pub fn format_int(
             let item = to_float(mut vm, v)?
             return format_float(mut vm, mut b, item, spec, false)?
         },
-        0 | 'd' | 'n' | 'b' | 'o' | 'x' | 'X' | 'c' => {
-
-        },
+        0 | 'd' | 'n' | 'b' | 'o' | 'x' | 'X' | 'c' => {},
         _ => {
             let message = python.cat([b"Unknown format code '", [spec.kind], b"' for object of type 'int'"])
             fail vm.raise_fmt(.ValueError, message)
@@ -841,9 +830,7 @@ pub fn format_int(
                 }
             }
         },
-        _ => {
-            write_decimal(mut vm, mut body, v)?
-        },
+        _ => write_decimal(mut vm, mut body, v)?,
     }
     write_number(mut vm, mut b, spec, negative, prefix, body.items(), true)?
     body.deinit()
@@ -891,8 +878,7 @@ priv fn write_number(
     }
     if spec.grouping != 0 && int_end > 0 {
         if spec.grouping == ',' && group == 4 {
-            let message = python.cat([b"Cannot specify ',' with '", [spec.kind], b"'."])
-            fail vm.raise_fmt(.ValueError, message)
+            fail vm.raise_fmt(.ValueError, python.cat([b"Cannot specify ',' with '", [spec.kind], b"'."]))
         }
         let digits = body[..int_end]
         let padded = python.text.Buf.init(vm)
@@ -959,8 +945,7 @@ pub fn round_float(mut vm: python.Vm, x: f64, ndigits: i64) -> f64 fails { pytho
     let d = round_scaled(x.abs(), n)
     let b = python.text.Buf.init(vm)
     b.add(d)
-    let message = python.cat([b"e", python.dec_i((-n).to_i64())])
-    b.add(message)
+    b.add(python.cat([b"e", python.dec_i((-n).to_i64())]))
     let r = python.must(python.parse_float(b.items()))
     if r.is_infinite() { fail vm.raise_msg(.OverflowError, b"rounded value too large to represent") }
     let result = r.copysign(x)
