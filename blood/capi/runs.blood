@@ -1,0 +1,310 @@
+// The steps of the C ABI's jobs: `zembed_runtime_exec`, `zembed_runtime_invoke`, and the step,
+// settle and result of every job.
+namespace capi
+
+@export("zb_exec")
+pub fn exec(view: u64, source: [u8], options: [u8], mut out: u64) -> i32 {
+    provide { std.Unsafe } { provide { Shim } {
+        let v = view_of(view)
+        let made = provide { Program(v.host), Storage(v.host) } {
+            provide { sdk.Served(v.remotes) } { v.image.with { own => try begin_run(v, realm_of(own, realm.IMAGE), source, options) } }
+        }
+        match move made {
+            .Ok(steps) => box_job(Job { kind: .Steps, runs: [move steps], home: move v }, mut out),
+            .Err(e) => {
+                v.drop()
+                e.status()
+            },
+        }
+    } }
+}
+
+fn begin_run(v: View, image: cell.Image, source: [u8], options: [u8]) -> sdk.Steps needs { sdk.Host, files.Host } fails { sdk.Error } {
+    v.rt.begin(v.policy, image, source, sdk.parse_exec(options)?)?
+}
+
+@export("zb_invoke")
+pub fn invoke(view: u64, name: [u8], input: [u8], mut out: u64) -> i32 {
+    provide { std.Unsafe } { provide { Shim } {
+        let v = view_of(view)
+        match move try v.rt.invoke(v.policy, name, input) {
+            .Ok(call) => {
+                // A synchronous action answers during the call, as it does for a guest.
+                let settled = call.sync
+                let answer: Option<sdk.Answer> = if settled { .Some(provide { Program(v.host) } { call.answer() }) } else { .None }
+                box_job(Job { kind: .Invoke, calls: [move call], home: move v, answer: move answer, settled }, mut out)
+            },
+            .Err(e) => {
+                v.drop()
+                e.status()
+            },
+        }
+    } }
+}
+
+@export("zb_declarations")
+pub fn declarations(view: u64, reply: u64) -> i32 {
+    provide { std.Unsafe } { provide { Shim } {
+        let v = view_of(view)
+        let text = try v.rt.declarations(v.policy)
+        v.drop()
+        match text {
+            .Ok(written) => give(reply, written),
+            .Err(e) => e.status(),
+        }
+    } }
+}
+
+fn push_done(mut out: Vec<u8>, result: [u8]) {
+    out.push_bytes("{\"progress\":\"done\",\"work\":[],\"events\":[],\"result\":")
+    out.push_bytes(result)
+    out.push('}')
+}
+
+const PROGRESS: [str; 4] = ["done", "waiting", "idle", "slice"]
+
+@export("zb_job_step")
+pub fn job_step(job: u64, reply: u64) -> i32 {
+    provide { std.Unsafe } { provide { Shim } {
+        let j = job_of(job)
+        let out: Vec<u8> = []
+        let of_cell = j.kind == .Cell || j.kind == .Turn
+        let remotes = j.home.remotes.share()
+        let done = provide { Program(j.home.host), Storage(j.home.host) } { provide { sdk.Served(remotes) } { try j.step(mut out) } }
+        remotes.release_mutex()
+        put_back(job, move j)
+        match done {
+            .Ok(_) => give(reply, out),
+            .Err(e) => if of_cell { e.cell_status() } else { e.status() },
+        }
+    } }
+}
+
+fn Job.step(mut j: Job, mut out: Vec<u8>) needs { sdk.Host, files.Host, Shim } fails { sdk.Error } {
+    j.idle = false
+    j.cursor = .None
+    if j.result is .Some(result) { return push_done(mut out, result) }
+    if j.kind == .Invoke { return j.step_invoke(mut out)? }
+    if j.kind == .Steps { return j.step_run(mut out)? }
+    let o = move j.open()?
+    let own = j.home.image.share()
+    let moved = own.with { set => try o.m.advance_cell(realm_of(set, realm.IMAGE)) }
+    own.release()
+    let done = try j.report_cell(mut o.m, moved, mut out)
+    j.shut(move o)
+    if done is .Err(e) { fail e }
+}
+
+/// Appends what a step of a manual cell reached.
+fn Job.report_cell(mut j: Job, mut m: sdk.Machine, moved: Result<sdk.Progress, sdk.Error>, mut out: Vec<u8>) needs { Shim } fails { sdk.Error } {
+    let progress = match moved {
+        .Ok(p) => p,
+        .Err(e) => { fail e },
+    }
+    push_step(mut out, progress, j.home, m.take_work(), "")?
+    if progress == .Idle {
+        j.idle = true
+        out.push_bytes(",\"state\":")
+        let whole: Option<Option<sdk.Cursor>> = .None
+        m.push_cell_state(true, mut whole, mut out)
+    }
+    if progress == .Done {
+        let result: Vec<u8> = []
+        m.push_result(mut result)?
+        out.push_bytes(",\"result\":")
+        out.push_bytes(result)
+        j.result = .Some(move result)
+    }
+    out.push('}')
+}
+
+fn Job.step_run(mut j: Job, mut out: Vec<u8>) needs { sdk.Host, files.Host, Shim } fails { sdk.Error } {
+    let own = j.home.image.share()
+    let moved = own.with { set => try j.runs[0].step(realm_of(set, realm.IMAGE)) }
+    own.release()
+    let progress = match moved {
+        .Ok(p) => p,
+        .Err(e) => { fail e },
+    }
+    let events = j.runs[0].take_events()
+    push_step(mut out, progress, j.home, j.runs[0].take_work(), events)?
+    if progress == .Done {
+        let result: Vec<u8> = []
+        j.conclude(mut result)?
+        out.push_bytes(",\"result\":")
+        out.push_bytes(result)
+        j.result = .Some(move result)
+    }
+    out.push('}')
+}
+
+/// Writes a run's outcome, and gives a session its cell back.
+fn Job.conclude(mut j: Job, mut out: Vec<u8>) needs { Shim } fails { sdk.Error } {
+    j.runs[0].push_result(mut out)?
+    if j.seat == 0 { return }
+    let s = seat_of(j.seat)
+    s.receive(move j.runs[0].give_back(true))
+    seat_back(j.seat, move s)
+}
+
+/// Appends the start of a step's report: the progress, the work and the events.
+fn push_step(mut out: Vec<u8>, progress: sdk.Progress, home: View, move work: Vec<sdk.Work>, events: [u8]) needs { Shim } fails { sdk.Error } {
+    out.push_bytes("{\"progress\":\"")
+    out.push_bytes(PROGRESS[progress.tag()])
+    out.push_bytes("\",\"work\":[")
+    let first = true
+    for item in move work {
+        if !first { out.push(',') }
+        first = false
+        push_work(mut out, home, item)?
+    }
+    out.push_bytes("],\"events\":[")
+    out.push_bytes(events)
+    out.push(']')
+}
+
+fn push_work(mut out: Vec<u8>, home: View, item: sdk.Work) needs { Shim } fails { sdk.Error } {
+    out.push_bytes("{\"token\":")
+    sdk.json.push_u64(mut out, item.token)
+    match item.kind {
+        .Timer(delay) => {
+            out.push_bytes(",\"type\":\"timer\",\"delayMs\":")
+            sdk.json.push_u64(mut out, delay.to_u64())
+        },
+        .Fetch(url) => {
+            out.push_bytes(",\"type\":\"fetch\",\"url\":")
+            sdk.json.push_text(mut out, url)
+        },
+        .Load => { out.push_bytes(",\"type\":\"load\"") },
+        .Tool { view, id, name, input, omitted, operation } => {
+            let handle = lend_view(home, view)?
+            out.push_bytes(",\"type\":\"tool\",\"id\":")
+            sdk.json.push_u64(mut out, id.to_u64())
+            out.push_bytes(",\"name\":")
+            sdk.json.push_text(mut out, name)
+            out.push_bytes(",\"input\":")
+            out.push_bytes(input)
+            out.push_bytes(if omitted { ",\"omitted\":true,\"operationId\":" } else { ",\"omitted\":false,\"operationId\":" })
+            sdk.json.push_text(mut out, operation)
+            out.push_bytes(",\"view\":")
+            sdk.json.push_u64(mut out, handle)
+        },
+    }
+    out.push('}')
+}
+
+/// The address of a new handle of an action's view, which the host releases.
+fn lend_view(home: View, policy: u64) -> u64 needs { Shim } fails { sdk.Error } {
+    let v = home.share()
+    v.policy = policy
+    v.owner = false
+    let raw: u64 = 0
+    if box_view(move v, mut raw) != 0 {
+        home.rt.drop_view(policy)
+        fail .OutOfMemory
+    }
+    let handle = Shim.handle(raw, home.host)
+    if handle == 0 {
+        if move std.hot.try_box_into_inner<View>(raw) is .Some(back) { back.drop() }
+        home.rt.drop_view(policy)
+        fail .OutOfMemory
+    }
+    handle
+}
+
+fn Job.step_invoke(mut j: Job, mut out: Vec<u8>) needs { Shim } fails { sdk.Error } {
+    if std.mem.replace(mut j.answer, .None) is .Some(given) {
+        let result: Vec<u8> = []
+        if (try j.calls[0].push_result(given, mut result)) is .Err(e) {
+            j.answer = .Some(move given)
+            fail e
+        }
+        push_done(mut out, result)
+        j.result = .Some(move result)
+        return
+    }
+    // A revocation, a close or the end of the calling view ends the wait.
+    if j.calls[0].ended() { fail .Closed }
+    let work: Vec<sdk.Work> = if j.reported { [] } else { [j.calls[0].work()] }
+    j.reported = true
+    push_step(mut out, .Waiting, j.home, move work, "")?
+    out.push('}')
+}
+
+@export("zb_job_settle")
+pub fn job_settle(job: u64, token: u64, reply: [u8]) -> i32 {
+    provide { std.Unsafe } { provide { Shim } {
+        let read = try sdk.parse_reply(reply)
+        let given = match move read {
+            .Ok(r) => move r,
+            .Err(e) => { return e.status() },
+        }
+        let j = job_of(job)
+        let remotes = j.home.remotes.share()
+        let done = provide { Program(j.home.host), Storage(j.home.host) } { provide { sdk.Served(remotes) } { try j.settle(token, move given) } }
+        remotes.release_mutex()
+        put_back(job, move j)
+        code_of(done)
+    } }
+}
+
+fn Job.settle(mut j: Job, token: u64, move reply: sdk.Reply) needs { sdk.Host, files.Host, Shim } fails { sdk.Error } {
+    if j.kind == .Steps { return j.runs[0].settle(token, move reply)? }
+    if j.kind == .Invoke {
+        if token != 1 || j.settled { return }
+        if move reply is .Answer(a) {
+            j.answer = .Some(move a)
+            j.settled = true
+        }
+        return
+    }
+    let o = move j.open()?
+    let done = try o.m.settle_work(token, move reply)
+    j.shut(move o)
+    if done is .Err(e) { fail e }
+}
+
+/// Cancels a run of `zembed_runtime_exec` or `zembed_session_exec`.
+@export("zb_job_cancel")
+pub fn job_cancel(job: u64) -> i32 {
+    provide { std.Unsafe } { provide { Shim } {
+        let j = job_of(job)
+        let runs = j.kind == .Steps
+        if runs { j.runs[0].cancel() }
+        put_back(job, move j)
+        if runs { 0 } else { sdk.Error.Unsupported.status() }
+    } }
+}
+
+/// Writes the result the `done` step reported.
+@export("zb_job_result")
+pub fn job_result(job: u64, reply: u64) -> i32 {
+    provide { std.Unsafe } { provide { Shim } {
+        let j = job_of(job)
+        let result = j.result.clone()
+        put_back(job, move j)
+        match result {
+            .Some(text) => give(reply, text),
+            .None => sdk.Error.NotPaused.status(),
+        }
+    } }
+}
+
+const ACTIONS: [files.live.Action; 7] = [.RejectBinding, .Fenced, .Conflict, .Uncertain, .Replay, .Retry, .Commit]
+
+/// A live mount worker's journal decision, or -1 for a record past the table.
+@export("zb_live_decide")
+pub fn live_decide(flags: u32, record: u32) -> i32 {
+    let held: files.live.Record = if record == 0 { .Vacant } else if record == 1 { .Intent } else if record == 2 { .Saved } else { return -1 }
+    let seen = files.live.Observation {
+        binding_matches: flags & 1 != 0,
+        epoch_matches: flags & 2 != 0,
+        exact: flags & 4 != 0,
+        record: held,
+        revision_matches: flags & 8 != 0,
+        append: flags & 16 != 0,
+    }
+    let action = files.live.decide(seen)
+    for i in 0..ACTIONS.len() { if ACTIONS[i] == action { return i.to_i32() } }
+    -1
+}

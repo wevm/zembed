@@ -1,0 +1,340 @@
+// The jobs of the C ABI: a cell its host drives by answers, a run or a turn it drives by step and
+// settle, and a direct call of an action.
+//
+// A manual turn's job refers to its session's box, which it takes out for each call. The box
+// outlives the session until the last job that borrowed it goes.
+namespace capi
+
+@derive(Copy, Eq, Show)
+enum Kind { Cell, Steps, Turn, Invoke }
+
+linear struct Job {
+    kind: Kind
+    /// The job's own cell, run or call, by its kind. Each list holds at most one item, and a call
+    /// takes the cell out while it runs.
+    cells: Vec<sdk.Machine> = []
+    runs: Vec<sdk.Steps> = []
+    calls: Vec<sdk.Invoking> = []
+    /// The session's generation when the job is a manual turn.
+    generation: u64 = 0
+    home: View
+    cursor: Option<sdk.Cursor> = .None
+    /// The last step stopped at `idle`, so the state reports that pass with its events until the
+    /// next call changes the cell.
+    idle: bool = false
+    /// The result the `done` step wrote, which every later step repeats.
+    result: Option<Vec<u8>> = .None
+    /// The session's box, or 0, and the loan the job holds.
+    seat: u64 = 0
+    loan: u64 = 0
+    /// A direct call reported its work.
+    reported: bool = false
+    /// The host answered it, once.
+    settled: bool = false
+    answer: Option<sdk.Answer> = .None
+}
+
+/// The cell a call works on, with its session's box when it has one.
+linear struct Open { m: sdk.Machine, seat: Option<Seat> }
+
+fn box_job(move j: Job, mut out: u64) -> i32 needs { Shim } {
+    match move std.hot.try_box_new_shared<Job>(move j) {
+        .Ok(raw) => {
+            out = raw
+            0
+        },
+        .Err(back) => {
+            back.drop()
+            sdk.Error.OutOfMemory.status()
+        },
+    }
+}
+
+/// Takes the job behind `raw`, which the call puts back.
+fn job_of(raw: u64) -> Job needs { Shim } {
+    loop {
+        if move std.hot.try_box_take<Job>(raw) is .Some(taken) { return move taken }
+        Shim.pause()
+    }
+}
+
+fn put_back(raw: u64, move j: Job) needs { Shim } { if move std.hot.try_box_put(raw, move j) is .Some(back) { back.drop() } }
+
+fn Job.drop(move j: Job) needs { Shim } {
+    let Job { kind, cells, runs, calls, generation, home, seat, loan, .. } = move j
+    for m in move cells { m.release() }
+    for call in move calls { call.release() }
+    for run in move runs {
+        let s = move run
+        if seat != 0 { leave_steps(seat, loan, move s.give_back(false)) }
+        s.release()
+    }
+    if kind == .Turn { leave_turn(seat, loan, generation) }
+    home.drop()
+}
+
+/// The cell of a job. A run and a direct call have none of their own.
+fn Job.open(mut j: Job) -> Open needs { Shim } fails { sdk.Error } {
+    if j.kind != .Cell && j.kind != .Turn { fail .NotPaused }
+    if move j.cells.try_pop() is .Some(m) { return Open { m: move m, seat: .None } }
+    if j.seat == 0 { fail .Closed }
+    let s = seat_of(j.seat)
+    if move s.machine_for(j.generation) is .Some(m) { return Open { m: move m, seat: .Some(move s) } }
+    seat_back(j.seat, move s)
+    fail .SessionUnavailable
+}
+
+/// Puts back what `Job.open` took.
+fn Job.shut(mut j: Job, move o: Open) needs { Shim } {
+    let Open { m, seat } = move o
+    match move seat {
+        .None => { j.cells.push(move m) },
+        .Some(taken) => {
+            let s = move taken
+            s.keep_machine(move m)
+            seat_back(j.seat, move s)
+        },
+    }
+}
+
+@export("zb_spawn")
+pub fn spawn(view: u64, source: [u8], options: [u8], previous: u64, mut out: u64) -> i32 {
+    provide { std.Unsafe } { provide { Shim } {
+        let v = view_of(view)
+        let spare = spare_of(previous, v)
+        if !v.owner {
+            v.drop()
+            return sdk.Error.Unsupported.status()
+        }
+        let made = provide { Program(v.host), Storage(v.host) } {
+            provide { sdk.Served(v.remotes) } {
+                v.image.with { own => try spawned(v, realm_of(own, realm.IMAGE), source, options, std.mem.replace(mut spare, .None)) }
+            }
+        }
+        match move made {
+            .Ok(c) => box_job(Job { kind: .Cell, cells: [sdk.manual_machine(move c)], home: move v }, mut out),
+            .Err(e) => {
+                v.drop()
+                e.cell_status()
+            },
+        }
+    } }
+}
+
+/// The engine of a finished cell of the same runtime, whose memory a new cell may take. The job
+/// goes in either case.
+fn spare_of(previous: u64, v: View) -> Option<cell.Cell> needs { Shim } {
+    if previous == 0 { return .None }
+    let .Some(taken) = move std.hot.try_box_into_inner<Job>(previous) else { return .None }
+    let j = move taken
+    if j.kind != .Cell || j.home.host != v.host {
+        j.drop()
+        return .None
+    }
+    let own = move j.cells.try_pop()
+    j.drop()
+    match move own {
+        .Some(m) => m.surrender(),
+        .None => .None,
+    }
+}
+
+fn spawned(v: View, image: cell.Image, source: [u8], options: [u8], move spare: Option<cell.Cell>) -> sdk.Cell needs { sdk.Host, files.Host } fails { sdk.Error } {
+    let read = sdk.parse_spawn(options)?
+    // No interpreter of scripts runs in this build.
+    if read.language != .Js { fail .CapabilityDenied }
+    v.rt.spawn(v.policy, image, source, move read.cell, move spare)?
+}
+
+@export("zb_restore")
+pub fn restore(view: u64, snapshot: [u8], options: [u8], mut out: u64) -> i32 {
+    provide { std.Unsafe } { provide { Shim } {
+        let v = view_of(view)
+        let made = provide { Program(v.host), Storage(v.host) } {
+            provide { sdk.Served(v.remotes) } { v.image.with { own => try restored(v, realm_of(own, realm.IMAGE), snapshot, options) } }
+        }
+        match move made {
+            .Ok(c) => box_job(Job { kind: .Cell, cells: [sdk.manual_machine(move c)], home: move v }, mut out),
+            .Err(e) => {
+                v.drop()
+                e.cell_status()
+            },
+        }
+    } }
+}
+
+fn restored(v: View, image: cell.Image, snapshot: [u8], options: [u8]) -> sdk.Cell needs { sdk.Host, files.Host } fails { sdk.Error } {
+    v.rt.restore(v.policy, image, snapshot, sdk.parse_restore(options)?)?
+}
+
+@export("zb_job_release")
+pub fn job_release(job: u64) {
+    provide { std.Unsafe } { provide { Shim } { if move std.hot.try_box_into_inner<Job>(job) is .Some(j) { j.drop() } } }
+}
+
+@export("zb_job_state")
+pub fn job_state(job: u64, incremental: u32, reply: u64) -> i32 {
+    provide { std.Unsafe } { provide { Shim } {
+        let j = job_of(job)
+        match move try j.open() {
+            .Ok(opened) => {
+                let o = move opened
+                let out: Vec<u8> = []
+                let idle = j.idle
+                let cursor: Option<Option<sdk.Cursor>> = if incremental != 0 && !idle { .Some(j.cursor) } else { .None }
+                o.m.push_cell_state(idle, mut cursor, mut out)
+                j.shut(move o)
+                let code = give(reply, out)
+                // The cursor moves only once the host owns the update, so a failed write loses no
+                // edit.
+                if code == 0 { if cursor is .Some(at) { j.cursor = at } }
+                put_back(job, move j)
+                code
+            },
+            .Err(e) => {
+                put_back(job, move j)
+                e.cell_status()
+            },
+        }
+    } }
+}
+
+/// NaN leaves a deterministic cell's clock where it is.
+fn moment(now: f64) -> Option<f64> { if now.is_nan() { .None } else { .Some(now) } }
+
+/// What a host does to a job's cell between steps.
+enum Move { Resolve(u32), Reject(u32), Proceed }
+
+fn change(job: u64, act: Move, text: [u8], now: f64) -> i32 needs { Shim } {
+    let j = job_of(job)
+    match move try j.open() {
+        .Ok(opened) => {
+            let o = move opened
+            j.idle = false
+            let done = provide { Program(j.home.host), Storage(j.home.host) } {
+                provide { sdk.Served(j.home.remotes) } { try changed(mut o.m, act, text, moment(now)) }
+            }
+            j.shut(move o)
+            put_back(job, move j)
+            cell_code(done)
+        },
+        .Err(e) => {
+            put_back(job, move j)
+            e.cell_status()
+        },
+    }
+}
+
+fn changed(mut m: sdk.Machine, act: Move, text: [u8], now: Option<f64>) needs { sdk.Host, files.Host } fails { sdk.Error } {
+    match act {
+        .Resolve(id) => m.resolve_call(id, if text.is_empty() { "null" } else { text }, now)?,
+        .Reject(id) => m.reject_call(id, text, now)?,
+        .Proceed => m.proceed_cell()?,
+    }
+}
+
+@export("zb_job_resolve")
+pub fn job_resolve(job: u64, id: u32, value: [u8], now: f64) -> i32 { provide { std.Unsafe } { provide { Shim } { change(job, .Resolve(id), value, now) } } }
+
+@export("zb_job_reject")
+pub fn job_reject(job: u64, id: u32, message: [u8], now: f64) -> i32 { provide { std.Unsafe } { provide { Shim } { change(job, .Reject(id), message, now) } } }
+
+@export("zb_job_proceed")
+pub fn job_proceed(job: u64) -> i32 { provide { std.Unsafe } { provide { Shim } { change(job, .Proceed, "", 0.0) } } }
+
+@export("zb_job_snapshot")
+pub fn job_snapshot(job: u64, reply: u64) -> i32 {
+    provide { std.Unsafe } { provide { Shim } {
+        let j = job_of(job)
+        let out: Vec<u8> = []
+        let done: Result<(), sdk.Error> = match move try j.open() {
+            .Ok(opened) => {
+                let o = move opened
+                let taken = j.home.image.with { own => try o.m.snapshot(realm_of(own, realm.IMAGE), mut out) }
+                j.shut(move o)
+                taken
+            },
+            .Err(e) => .Err(e),
+        }
+        put_back(job, move j)
+        if done is .Err(e) { return e.status() }
+        snapshotted(reply, out)
+    } }
+}
+
+/// Writes the last clean wait with the driver's state, its nested runs and the volume.
+@export("zb_job_checkpoint")
+pub fn job_checkpoint(job: u64, reply: u64) -> i32 {
+    provide { std.Unsafe } { provide { Shim } {
+        let j = job_of(job)
+        if j.kind != .Cell {
+            put_back(job, move j)
+            return sdk.Error.Unsupported.status()
+        }
+        let out: Vec<u8> = []
+        let done: Result<(), sdk.Error> = match move try j.open() {
+            .Ok(opened) => {
+                let o = move opened
+                let taken = provide { Program(j.home.host), Storage(j.home.host) } {
+                    provide { sdk.Served(j.home.remotes) } { j.home.image.with { own => try o.m.checkpoint(realm_of(own, realm.IMAGE), mut out) } }
+                }
+                j.shut(move o)
+                taken
+            },
+            .Err(e) => .Err(e),
+        }
+        put_back(job, move j)
+        if done is .Err(e) { return e.cell_status() }
+        give(reply, out)
+    } }
+}
+
+/// Opens the cell a checkpoint holds. Its first step delivers the replies in order.
+@export("zb_restore_checkpoint")
+pub fn restore_checkpoint(view: u64, language: [u8], checkpoint: [u8], replies: [u8], mut out: u64) -> i32 {
+    provide { std.Unsafe } { provide { Shim } {
+        let v = view_of(view)
+        let made = provide { Program(v.host), Storage(v.host) } {
+            provide { sdk.Served(v.remotes) } { v.image.with { own => try resumed(v, realm_of(own, realm.IMAGE), language, checkpoint, replies) } }
+        }
+        match move made {
+            .Ok(m) => box_job(Job { kind: .Cell, cells: [move m], home: move v }, mut out),
+            .Err(e) => {
+                v.drop()
+                e.cell_status()
+            },
+        }
+    } }
+}
+
+fn resumed(v: View, image: cell.Image, language: [u8], checkpoint: [u8], replies: [u8]) -> sdk.Machine needs { sdk.Host, files.Host } fails { sdk.Error } {
+    if !v.owner { fail .Unsupported }
+    let script = language == b"sh" || language == b"py"
+    if language != b"js" && !script { fail .Unsupported }
+    let queued = sdk.parse_deliveries(replies)?
+    // No interpreter of scripts runs in this build.
+    if script { fail .CapabilityDenied }
+    v.rt.restore_checkpoint(v.policy, image, checkpoint, move queued)?
+}
+
+/// Every host refuses a snapshot past the shared bound, as the cell process does.
+fn snapshotted(reply: u64, out: [u8]) -> i32 needs { Shim } { if out.len() > cell.MAX_SNAPSHOT_BYTES { sdk.Error.Limit.status() } else { give(reply, out) } }
+
+@export("zb_job_answers")
+pub fn job_answers(job: u64, reply: u64) -> i32 {
+    provide { std.Unsafe } { provide { Shim } {
+        let j = job_of(job)
+        let out: Vec<u8> = []
+        let done: Result<(), sdk.Error> = match move try j.open() {
+            .Ok(opened) => {
+                let o = move opened
+                sdk.push_answers(mut out, o.m.take_answers())
+                j.shut(move o)
+                .Ok(())
+            },
+            .Err(e) => .Err(e),
+        }
+        put_back(job, move j)
+        if done is .Err(e) { e.cell_status() } else { give(reply, out) }
+    } }
+}

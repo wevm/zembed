@@ -1,0 +1,163 @@
+// One live mount over a worker with a journal: a retry replays its saved reply, a later claim
+// fences an older one, and a worker that issues no epochs is fenced by the core.
+namespace sdk
+
+/// A worker's file and journal. `bug` 1 reports another binding.
+struct Journal {
+    epoch: u32 = 0
+    revision: u32 = 1
+    data: Vec<u8> = []
+    ids: Vec<Vec<u8>> = []
+    replies: Vec<Vec<u8>> = []
+    claims: bool = true
+    foreign: bool = false
+}
+
+fn Journal.saved(j: Journal) -> Vec<u8> {
+    let out: Vec<u8> = []
+    push_le32(mut out, j.revision)
+    out.push_bytes(j.data)
+    out
+}
+
+fn Journal.run(mut j: Journal, arg: [u8], mut reply: Vec<u8>) -> u32 {
+    let size = std.bytes.load_u32_le(arg, 12).to_u64()
+    let id = arg[16..16 + size].to_vec()
+    if j.claims && std.bytes.load_u32_le(arg, 0) != j.epoch { return 13 }
+    for i in 0..j.ids.len() {
+        if j.ids[i] == id {
+            reply = j.replies[i].clone()
+            return 0
+        }
+    }
+    if std.bytes.load_u32_le(arg, 4) == 1 {
+        j.revision += 1
+        j.data.push_bytes(arg[16 + size..])
+    }
+    reply = j.saved()
+    j.ids.push(move id)
+    j.replies.push(reply.clone())
+    0
+}
+
+layer Working(kept: view Shared<Mutex<Journal>>): Backends {
+    fn call(op: u32, _path: [u8], arg: [u8], mut reply: Vec<u8>) -> u32 {
+        kept.with_mutex { mut j =>
+            match op & 255 {
+                9 => {
+                    reply = if j.foreign { b"t\0p\0w\0x\0".to_vec() } else { b"t\0p\0w\0i\0".to_vec() }
+                    0
+                },
+                10 => {
+                    if !j.claims { return 18 }
+                    j.epoch += 1
+                    push_le32(mut reply, j.epoch)
+                    0
+                },
+                11 => j.run(arg, mut reply),
+                _ => 1,
+            }
+        }
+    }
+}
+
+const LIVE_TOOLS: str = r#"{"lite":true,"tools":[{"type":"fs","mounts":["/l"],"live":[0],"liveBindings":["t","p","w","i"],"liveBytes":[8]}]}"#
+
+priv fn live_runtime() -> Runtime needs { Host, files.Host } fails { Error } {
+    let named: Vec<Slot> = []
+    let options = parse_create(LIVE_TOOLS, true, 0, mut named)?
+    let remotes = Shared.new_mutex(Remotes {})
+    let made = try sdk.create(move options, remotes)
+    remotes.release_mutex()
+    match move made {
+        .Ok(rt) => move rt,
+        .Err(e) => { fail e },
+    }
+}
+
+priv fn appending(id: str, path: str, data: str) -> Effect {
+    Effect { id: std.bytes.of_str(id), path: std.bytes.of_str(path), op: .Append, bytes: std.bytes.of_str(data) }
+}
+
+/// Appends the reply's revision and bytes, or the error.
+priv fn note(rt: Runtime, claim: Claim, e: Effect, mut log: Vec<u8>) needs { Backends } {
+    let out: Vec<u8> = []
+    match try rt.run_live(claim, [e.clone()], mut out) {
+        .Ok(_) => {
+            sdk.json.push_u64(mut log, std.bytes.load_u32_le(out, 0).to_u64())
+            log.push(' ')
+            log.push_bytes(out[8..])
+        },
+        .Err(e) => log.push_bytes("$e"),
+    }
+    log.push('\n')
+}
+
+priv fn worked(rt: Runtime, kept: Shared<Mutex<Journal>>, mut log: Vec<u8>) needs { Backends } fails { Error } {
+    let first = rt.claim_live(rt.root(), "/l")?
+    note(rt, first, appending("a", "/l/f", "one"), mut log)
+    note(rt, first, appending("a", "/l/f", "one"), mut log)
+    note(rt, first, appending("b", "/other", "one"), mut log)
+    note(rt, first, appending("c", "/l/f", "ninebytes"), mut log)
+    note(rt, first, appending("", "/l/f", "x"), mut log)
+    let second = rt.claim_live(rt.root(), "/l")?
+    note(rt, first, appending("d", "/l/f", "two"), mut log)
+    note(rt, second, appending("e", "/l/f", "two"), mut log)
+    kept.with_mutex { mut j => { j.foreign = true } }
+    note(rt, second, appending("g", "/l/f", "z"), mut log)
+}
+
+priv fn live_log(claims: bool) -> Vec<u8> {
+    let log: Vec<u8> = []
+    let kept = Shared.new_mutex(Journal { claims })
+    provide { Fixed, Working(kept) } {
+        let remotes = Shared.new_mutex(Remotes {})
+        let made = provide { Served(remotes) } { try live_runtime() }
+        remotes.release_mutex()
+        match move made {
+            .Ok(rt) => {
+                let own = move rt
+                if (try worked(own, kept, mut log)) is .Err(e) { log.push_bytes("$e") }
+                own.release()
+            },
+            .Err(e) => log.push_bytes("$e"),
+        }
+    }
+    kept.release_mutex()
+    log
+}
+
+test "a live mount replays saved effects and fences an older claim" {
+    let want = "2 one\n2 one\nError.Denied\nError.Limit\nError.Invalid\nError.Fenced\n3 onetwo\nError.Denied\n"
+    std.test.assert_eq_str("log", std.text.from_utf8_lossy(live_log(true)), want)
+    std.test.assert_eq_str("log", std.text.from_utf8_lossy(live_log(false)), want)
+}
+
+test "effects read back what a host wrote, and other bytes refuse" (word: u64, mut t: std.Tape) {
+    let bytes: Vec<u8> = []
+    let count = t.pick(4)
+    for _ in 0..count {
+        let id = t.bytes(5)
+        let path = t.bytes(9)
+        let data = t.bytes(20)
+        push_le32(mut bytes, t.pick(3).to_u32())
+        push_le32(mut bytes, (word & 65535).to_u32())
+        push_le32(mut bytes, id.len().to_u32())
+        push_le32(mut bytes, path.len().to_u32())
+        push_le32(mut bytes, data.len().to_u32())
+        bytes.push_bytes(id)
+        bytes.push_bytes(path)
+        bytes.push_bytes(data)
+    }
+    let read = parse_effects(bytes)?
+    assert read.len() == count
+    if !bytes.is_empty() {
+        assert (try parse_effects(bytes[..bytes.len() - 1])) is .Err(.Invalid)
+        let at = t.pick(bytes.len())
+        bytes[at] = t.pick(256).to_u8()
+        match try parse_effects(bytes) {
+            .Ok(list) => assert list.len() * 20 <= bytes.len(),
+            .Err(e) => assert e == .Invalid,
+        }
+    }
+}

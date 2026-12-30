@@ -1,0 +1,64 @@
+// Ports `zembed_live_claim` and `zembed_live_execute` of src/abi/exports.zig at 6818f0cd: a
+// session of one live mount, which its host's worker answers.
+namespace capi
+
+/// One claim, which holds a share of its runtime until the host releases it.
+linear struct LiveSession { view: View, claim: sdk.Claim }
+
+fn LiveSession.drop(move s: LiveSession) needs { Shim } {
+    let LiveSession { view, .. } = move s
+    view.drop()
+}
+
+@export("zb_live_claim")
+pub fn live_claim(view: u64, mount: [u8], mut out: u64) -> i32 {
+    provide { std.Unsafe } { provide { Shim } {
+        let v = view_of(view)
+        let made = provide { Storage(v.host) } { try v.rt.claim_live(v.policy, mount) }
+        match made {
+            .Ok(claim) => {
+                match move std.hot.try_box_new_shared<LiveSession>(LiveSession { view: move v, claim }) {
+                    .Ok(raw) => {
+                        out = raw
+                        0
+                    },
+                    .Err(back) => {
+                        back.drop()
+                        sdk.Error.OutOfMemory.status()
+                    },
+                }
+            },
+            .Err(e) => {
+                v.drop()
+                e.status()
+            },
+        }
+    } }
+}
+
+@export("zb_live_release")
+pub fn live_release(raw: u64) {
+    provide { std.Unsafe } { provide { Shim } { if move std.hot.try_box_into_inner<LiveSession>(raw) is .Some(s) { s.drop() } } }
+}
+
+/// Runs effects in order, and writes each reply as its revision, its length and its bytes.
+/// Malformed effects fail before the first one runs.
+@export("zb_live_execute")
+pub fn live_execute(raw: u64, requests: [u8], reply: u64) -> i32 {
+    provide { std.Unsafe } { provide { Shim } {
+        let effects = match try sdk.parse_effects(requests) {
+            .Ok(list) => list,
+            .Err(e) => { return e.status() },
+        }
+        loop {
+            if move std.hot.try_box_take<LiveSession>(raw) is .Some(taken) {
+                let s = move taken
+                let out: Vec<u8> = []
+                let done = provide { Storage(s.view.host) } { try s.view.rt.run_live(s.claim, effects, mut out) }
+                if move std.hot.try_box_put(raw, move s) is .Some(back) { back.drop() }
+                return if done is .Err(e) { e.status() } else { give(reply, out) }
+            }
+            Shim.pause()
+        }
+    } }
+}

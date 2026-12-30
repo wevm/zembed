@@ -1,0 +1,265 @@
+// Ports `spawn`, `parseAnswer` and `writeAnswers` of src/abi/wire.zig at 6818f0cd: a cell's
+// options and its answers as JSON in the TypeScript SDK's shapes.
+namespace sdk
+
+/// The language of a cell.
+@derive(Copy, Eq, Show)
+pub enum Interpreter { Js, Sh, Py }
+
+/// A cell's options. The streams and the commands belong to scripts, and `cell` to JavaScript.
+pub struct SpawnOptions {
+    language: Interpreter = .Js
+    cell: Spawn = Spawn {}
+    stdin: Vec<u8> = []
+    argv: Vec<Vec<u8>> = []
+    host_commands: Vec<Vec<u8>> = []
+}
+
+const SPAWN_FIELDS: [str; 15] = [
+    "language", "stdin", "argv", "hostCommands", "allTools", "context", "bytes", "deterministic", "typescript", "limits",
+    "stored", "storageBytes", "timers", "answers", "id",
+]
+
+/// What a spawn's options say, as the typed read of Zig's `SpawnJson` holds it.
+struct SpawnJson {
+    language: Vec<u8> = [106, 115]
+    stdin: Option<Vec<u8>> = .None
+    argv: Option<Vec<Vec<u8>>> = .None
+    commands: Option<Vec<Vec<u8>>> = .None
+    bytes: Option<u32> = .None
+    seed: Option<Deterministic> = .None
+    typescript: Option<bool> = .None
+    limits: Option<u32> = .None
+    stored: Option<u32> = .None
+    storage: Option<u32> = .None
+    timers: Option<Vec<u8>> = .None
+    answers: Vec<u32> = []
+    id: Option<Vec<u8>> = .None
+}
+
+fn optional_list(d: sdk.json.Doc, m: u32) -> Option<Vec<Vec<u8>>> fails { sdk.json.Refusal } {
+    if given(d, m) is .Some(n) { .Some(d.names(n)?) } else { .None }
+}
+
+fn read_seed(d: sdk.json.Doc, n: u32) -> Deterministic fails { sdk.json.Refusal } {
+    let f = d.fields(n, ["seed", "startedAt"], false)?
+    Deterministic { seed: d.unsigned(d.required(f[0])?, std.u64.MAX)?, started_at: d.number(d.required(f[1])?)? }
+}
+
+fn read_spawn(d: sdk.json.Doc) -> SpawnJson fails { sdk.json.Refusal } {
+    let f = d.fields(0, SPAWN_FIELDS, false)?
+    let out = SpawnJson {
+        stdin: optional_text(d, f[1])?,
+        argv: optional_list(d, f[2])?,
+        commands: optional_list(d, f[3])?,
+        bytes: raw_value(d, f[6])?,
+        limits: raw_value(d, f[9])?,
+        stored: raw_value(d, f[10])?,
+        timers: optional_text(d, f[12])?,
+        id: optional_text(d, f[14])?,
+    }
+    if f[0] != NONE { out.language = d.bytes(f[0])? }
+    if given(d, f[7]) is .Some(n) { out.seed = .Some(read_seed(d, n)?) }
+    if given(d, f[8]) is .Some(n) { out.typescript = .Some(d.boolean(n)?) }
+    if given(d, f[11]) is .Some(n) { out.storage = .Some(d.u32_of(n)?) }
+    if f[13] != NONE {
+        if d.kind(f[13]) != .Array { fail .Mismatch }
+        let i = d.first(f[13])
+        while i != NONE {
+            out.answers.push(d.value(i)?)
+            i = d.next(f[13], i)
+        }
+    }
+    d.finish()?
+    out
+}
+
+/// Reads a cell's options. An unknown key or a value of the wrong type is a policy the cell
+/// cannot apply, so every host refuses it alike. Only text that is not JSON reads as such.
+pub fn parse_spawn(source: [u8]) -> SpawnOptions fails { Error } {
+    if source.is_empty() { return SpawnOptions {} }
+    let d = sdk.json.parse(source)
+    let read = read_spawn(d) catch { e => { fail strict_error(e, .InvalidPolicy) } }
+    let answers: Vec<Answered> = []
+    for n in read.answers { answers.push(parse_answer(d, n)?) }
+    let tools = raw_member(source, "allTools")
+    let context = raw_member(source, "context")
+    if read.language != b"js" {
+        let language: Interpreter = if read.language == b"sh" { .Sh } else if read.language == b"py" { .Py } else { fail .Unsupported }
+        let extra = tools.is_some() || context.is_some() || read.bytes.is_some() || read.typescript.is_some()
+            || read.limits.is_some() || read.stored.is_some() || read.storage.is_some() || read.timers.is_some()
+        if extra { fail .Unsupported }
+        return SpawnOptions {
+            language,
+            cell: Spawn { deterministic: read.seed, answers: move answers, id: move read.id },
+            stdin: read.stdin ?? [],
+            argv: read.argv ?? [],
+            host_commands: read.commands ?? [],
+        }
+    }
+    if read.stdin.is_some() || read.argv.is_some() || read.commands.is_some() { fail .Unsupported }
+    let limits = cell_limits(d, read.limits, true)?
+    let handles = byte_handles(d, read.bytes)?
+    let stored = stored_values(d, read.stored)?
+    let out = Spawn {
+        handles: move handles,
+        deterministic: read.seed,
+        typescript: read.typescript,
+        limits,
+        stored: move stored,
+        storage_bytes: read.storage,
+        manual_timers: (read.timers ?? []) == b"manual",
+        answers: move answers,
+        id: move read.id,
+    }
+    if tools is .Some(all) { out.all_tools = all.to_vec() }
+    if context is .Some(attached) { out.context = .Some(attached.to_vec()) }
+    SpawnOptions { cell: move out }
+}
+
+/// The text of a member that is not `null`, as the host wrote it.
+fn raw_member(source: [u8], key: [u8]) -> Option<[u8]> from { source } {
+    let found = sdk.json.member(source, key)?
+    if found == b"null" { .None } else { .Some(found) }
+}
+
+/// Byte handles cross as base64 strings by name.
+fn byte_handles(d: sdk.json.Doc, m: Option<u32>) -> Vec<Handle> fails { Error } {
+    let out: Vec<Handle> = []
+    let .Some(n) = m else { return out }
+    if d.kind(n) != .Object { fail .InvalidJson }
+    let i = d.first(n)
+    while i != NONE {
+        if d.kind(i) != .String { fail .InvalidJson }
+        out.push(Handle { name: d.key(i).to_vec(), data: sdk.json.decode_base64(d.string_of(i)) ?? { fail .InvalidJson } })
+        i = d.next(n, i)
+    }
+    out
+}
+
+/// Initial `load` values cross as one JSON object, kept in its key order.
+fn stored_values(d: sdk.json.Doc, m: Option<u32>) -> Vec<Stored> fails { Error } {
+    let out: Vec<Stored> = []
+    let .Some(n) = m else { return out }
+    if d.kind(n) != .Object { fail .InvalidJson }
+    let i = d.first(n)
+    while i != NONE {
+        out.push(Stored { key: d.key(i).to_vec(), value: d.to_text(i) })
+        i = d.next(n, i)
+    }
+    out
+}
+
+fn required_member(d: sdk.json.Doc, n: u32, key: [u8]) -> u32 fails { Error } {
+    let m = d.get(n, key)
+    if m == NONE { fail .InvalidJson }
+    m
+}
+
+/// A number the document holds as an integer or a float.
+fn plain_number(d: sdk.json.Doc, n: u32) -> f64 fails { Error } {
+    match d.kind(n) {
+        .Integer => d.integer(n).to_f64(),
+        .Float => d.float(n),
+        _ => { fail .InvalidJson },
+    }
+}
+
+fn plain_u32(d: sdk.json.Doc, n: u32) -> u32 fails { Error } {
+    if d.kind(n) != .Integer { fail .InvalidJson }
+    let v = d.integer(n)
+    if v < 0 || v > 4294967295 { fail .InvalidJson }
+    v.to_u32()
+}
+
+fn plain_text(d: sdk.json.Doc, n: u32) -> Vec<u8> fails { Error } {
+    if d.kind(n) != .String { fail .InvalidJson }
+    d.string_of(n).to_vec()
+}
+
+/// The TypeScript form of an answer, which `push_answers` writes.
+fn parse_answer(d: sdk.json.Doc, n: u32) -> Answered fails { Error } {
+    if d.kind(n) != .Object { fail .InvalidJson }
+    let call = required_member(d, n, "call")?
+    if d.kind(call) != .Object { fail .InvalidJson }
+    let kind = plain_text(d, required_member(d, call, "type")?)?
+    if kind == b"clock" { return Answered { clock: readings(d, required_member(d, n, "value")?)? } }
+    let id = plain_u32(d, required_member(d, call, "id")?)?
+    let out = Answered {}
+    if kind == b"timer" {
+        let ms = plain_u32(d, required_member(d, call, "delayMs")?)?
+        out.call = Call { id, tool: b"setTimeout".to_vec(), input: b"null".to_vec(), timer_ms: .Some(ms) }
+    } else {
+        if kind != b"tool" { fail .InvalidJson }
+        out.call = Call {
+            id,
+            tool: plain_text(d, required_member(d, call, "name")?)?,
+            input: d.to_text(required_member(d, call, "input")?),
+            omitted: d.get(call, "omitted") != NONE,
+        }
+    }
+    let message = d.get(n, "message")
+    if message != NONE { out.message = .Some(plain_text(d, message)?) }
+    let value = d.get(n, "value")
+    if value != NONE { out.value = d.to_text(value) }
+    let now = d.get(n, "now")
+    if now != NONE { out.now = .Some(plain_number(d, now)?) }
+    let sync = d.get(n, "sync")
+    out.sync = sync != NONE && d.kind(sync) == .True
+    out
+}
+
+/// A clock run's readings as `[milliseconds, count]` pairs. The replay rejects a negative reading
+/// or a zero count as diverged.
+fn readings(d: sdk.json.Doc, n: u32) -> Vec<ClockRun> fails { Error } {
+    if d.kind(n) != .Array { fail .InvalidJson }
+    let out: Vec<ClockRun> = []
+    let i = d.first(n)
+    while i != NONE {
+        if d.kind(i) != .Array || d.count(i) != 2 { fail .InvalidJson }
+        let ms = d.first(i)
+        out.push(ClockRun { count: plain_u32(d, d.next(i, ms))?, ms: plain_number(d, ms)? })
+        i = d.next(n, i)
+    }
+    out
+}
+
+/// Appends answers in the TypeScript SDK's `Answer` shape, which `parse_spawn` reads back.
+pub fn push_answers(mut out: Vec<u8>, answers: Vec<Answered>) {
+    out.push('[')
+    for i in 0..answers.len() {
+        if i != 0 { out.push(',') }
+        push_answer(mut out, answers[i])
+    }
+    out.push(']')
+}
+
+fn push_answer(mut out: Vec<u8>, a: Answered) {
+    if !a.clock.is_empty() {
+        out.push_bytes("{\"call\":{\"type\":\"clock\"},\"value\":[")
+        for i in 0..a.clock.len() {
+            out.push_bytes(if i == 0 { "[" } else { ",[" })
+            sdk.json.push_f64(mut out, a.clock[i].ms)
+            out.push(',')
+            sdk.json.push_u64(mut out, a.clock[i].count.to_u64())
+            out.push(']')
+        }
+        out.push_bytes("]}")
+        return
+    }
+    out.push_bytes("{\"call\":")
+    push_call(mut out, a.call, "")
+    if a.message is .Some(message) {
+        out.push_bytes(",\"message\":")
+        sdk.json.push_text(mut out, message)
+    } else {
+        out.push_bytes(",\"value\":")
+        out.push_bytes(a.value)
+    }
+    if a.now is .Some(now) {
+        out.push_bytes(",\"now\":")
+        sdk.json.push_f64(mut out, now)
+    }
+    if a.sync { out.push_bytes(",\"sync\":true") }
+    out.push('}')
+}

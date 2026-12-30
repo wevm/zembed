@@ -1,0 +1,190 @@
+// Ports the steps of `Cell` of src/sdk/root.zig at 6818f0cd: an answer to a call, the next slice,
+// snapshots, and the answers a deterministic cell recorded.
+namespace sdk
+
+/// Settles one call with a JSON value. A timer needs only its id. `now` moves a deterministic
+/// cell's clock before it reads the answer. Other cells ignore it.
+pub fn Cell.resolve(mut c: Cell, id: u32, value: [u8], now: Option<f64>) needs { Host, files.Host } fails { Error } {
+    if !sdk.json.valid(value) { fail .InvalidJson }
+    c.settle(id, value, .None, now)?
+}
+
+/// Rejects one tool promise with a plain error message.
+pub fn Cell.reject(mut c: Cell, id: u32, message: [u8], now: Option<f64>) needs { Host, files.Host } fails { Error } {
+    if !std.bytes.is_valid_utf8(message) { fail .InvalidJson }
+    let text: Vec<u8> = []
+    sdk.json.push_text(mut text, message)
+    c.settle(id, text, .Some(message), now)?
+}
+
+fn Cell.check(c: Cell) fails { Error } {
+    if c.rt.is_closed() { fail .Closed }
+    if c.closed() { fail .Closed }
+}
+
+/// Fails unless the cell waits on the call `id`.
+fn Cell.awaits(c: Cell, id: u32) fails { Error } { if c.current.status != .Waiting || c.find(id).is_none() { fail .UnknownCall } }
+
+fn Cell.settle(mut c: Cell, id: u32, value: [u8], message: Option<[u8]>, now: Option<f64>) needs { Host, files.Host } fails { Error } {
+    c.check()?
+    if c.current.status != .Waiting { fail .UnknownCall }
+    let .Some(index) = c.find(id) else { fail .UnknownCall }
+    if c.manual { c.rt.check_owner(c.recovering)? }
+    // The answer enters the tape before the step, whose synchronous calls follow it.
+    let at: u64 = 0
+    if c.records {
+        let kept = Answered { call: c.calls[index].clone(), now }
+        match message {
+            .Some(text) => { kept.message = .Some(text.to_vec()) },
+            .None => { kept.value = value.to_vec() },
+        }
+        at = c.bridge.with_mutex { mut b =>
+            b.tape.keep(move kept)
+            b.tape.answers.len() - 1
+        }
+    }
+    if now is .Some(time) { c.raw[0].advance(time) }
+    let before = c.settled
+    c.enter()
+    let result = provide { Engine(c.rt, c.bridge) } { try c.answer(index, id, value, message.is_some()) }
+    c.leave()
+    if c.settled != before { c.mark_revision() }
+    if result is .Err(e) {
+        if c.records && c.settled == before { c.bridge.with_mutex { mut b => b.tape.answers.truncate(at) } }
+        fail e
+    }
+}
+
+fn Cell.answer(mut c: Cell, index: u64, id: u32, value: [u8], failed: bool) needs { cell.Host } fails { Error } {
+    let state = c.raw[0].resolve(id, value, failed) catch { e => { fail cell_error(e) } }
+    c.settled += 1
+    c.remove(index)
+    c.update(state)?
+}
+
+fn Cell.next_slice(mut c: Cell) needs { cell.Host } fails { Error } {
+    let state = c.raw[0].proceed() catch { e => { fail cell_error(e) } }
+    c.update(state)?
+}
+
+fn Cell.list_waits(mut c: Cell) needs { cell.Host } fails { Error } {
+    if !c.raw[0].write_waiting() { fail .InvalidReport }
+    c.update(.Waiting)?
+}
+
+/// Continues a paused cell with its next slice.
+pub fn Cell.proceed(mut c: Cell) needs { Host, files.Host } fails { Error } {
+    c.check()?
+    if c.manual { c.rt.check_owner(c.recovering)? }
+    c.enter()
+    let result = provide { Engine(c.rt, c.bridge) } { try c.next_slice() }
+    c.leave()
+    if result is .Err(e) { fail e }
+}
+
+/// Moves out the answers settled since the last take, oldest first, with those a replay
+/// settled. Empty unless the cell is deterministic.
+pub fn Cell.take_answers(mut c: Cell) -> Vec<Answered> {
+    if !c.records { return [] }
+    c.bridge.with_mutex { mut b => b.tape.take() }
+}
+
+/// Appends the stable id of the call `id`: the run's id, then the call's number. A replay with
+/// the same name writes the same text, and a raw restore's unnamed run writes none.
+pub fn Cell.push_operation(c: Cell, id: u32, mut out: Vec<u8>) {
+    if c.run_id.is_empty() { return }
+    out.push_bytes(c.run_id)
+    out.push('/')
+    sdk.json.push_u64(mut out, id.to_u64())
+}
+
+// A snapshot of a runtime with locales ends with one entry for each: its zero-padded tag of 16
+// bytes and its SHA-256, then the count and this magic.
+const LOCALE_MAGIC: [u8; 8] = b"ZEMBLOC1"
+const LOCALE_ENTRY: u64 = 48
+const LOCALE_TAG: u64 = 16
+const MAX_LOCALES: u32 = 256
+
+/// The snapshot without its locales, which this runtime must serve. It serves none yet, so a
+/// snapshot that names one is stale, and the runtime keeps the reason.
+fn Runtime.take_locales(rt: Runtime, saved: [u8]) -> [u8] from { saved } fails { Error } {
+    rt.core.with_mutex { mut c => { c.refusal = [] } }
+    let len = saved.len()
+    if len < 12 || saved[len - 8..] != LOCALE_MAGIC { return saved }
+    let count = std.bytes.load_u32_le(saved, len - 12)
+    if count == 0 || count > MAX_LOCALES || (len - 12) / LOCALE_ENTRY < count.to_u64() { fail .InvalidSnapshot }
+    let start = len - 12 - count.to_u64() * LOCALE_ENTRY
+    let size: u64 = 0
+    while size < LOCALE_TAG && saved[start + size] != 0 {
+        let b = saved[start + size]
+        if !is_alpha(b) && !is_num(b) && b != '-' { fail .InvalidSnapshot }
+        size += 1
+    }
+    if size == 0 { fail .InvalidSnapshot }
+    let text: Vec<u8> = b"locale ".to_vec()
+    text.push_bytes(saved[start..start + size])
+    text.push_bytes(" missing")
+    rt.core.with_mutex { mut c => { c.refusal = move text } }
+    fail .StaleSnapshot
+}
+
+/// Opens the cell a snapshot holds, with a heap size and tighter budgets within the runtime's
+/// ceilings. It issues no call again, and the view's grants apply.
+pub fn Runtime.restore(rt: Runtime, policy: u64, image: cell.Image, saved: [u8], request: Limits) -> Cell needs { Host, files.Host } fails { Error } {
+    let base = rt.setup.with { s => s.script.limits }
+    let c = move rt.thaw_cell(policy, base, image, saved, request, false)?
+    c.manual = true
+    c.unnamed = true
+    move c
+}
+
+/// Thaws a cell within the limits of `base`.
+fn Runtime.thaw_cell(rt: Runtime, policy: u64, base: Limits, image: cell.Image, saved: [u8], request: Limits, session: bool) -> Cell needs { Host, files.Host } fails { Error } {
+    let _ = rt.granted(policy)?
+    let bytes = rt.take_locales(saved)?
+    // An unset check count leaves the snapshot's budget under the runtime's ceiling.
+    let limits = base.effective(Limits { max_checks: .Some(request.max_checks ?? 0), seed: .None, ..request })?
+    let thawed = provide { Plain } {
+        if session { try cell.Cell.thaw_session(limits, image, bytes) } else { try cell.Cell.thaw(limits, image, bytes) }
+    }
+    let raw = match move thawed {
+        .Ok(raw) => move raw,
+        .Err(e) => { fail thaw_error(e) },
+    }
+    raw.clamp(limits.slice)
+    let c = rt.wrap(policy, move raw, Bridge { policy, manual: !session })
+    // A session's turn reports only its own writes, so only a cell recovers its stores.
+    c.restored = !session
+    match try c.recover(session) {
+        .Ok(_) => move c,
+        .Err(e) => {
+            c.release()
+            fail e
+        },
+    }
+}
+
+fn thaw_error(e: cell.ThawError) -> Error {
+    match e {
+        .OutOfMemory => .OutOfMemory,
+        .InvalidSnapshot => .InvalidSnapshot,
+        .StaleSnapshot => .StaleSnapshot,
+    }
+}
+
+/// Lists the calls a thawed cell waits on. Only the values it stored become events.
+fn Cell.recover(mut c: Cell, session: bool) needs { Host, files.Host } fails { Error } {
+    match c.raw[0].run.phase {
+        // A blocked cell waits on its blocked call beside its other calls.
+        .Waiting | .Blocked => {
+            let listed = provide { Engine(c.rt, c.bridge) } { try c.list_waits() }
+            if listed is .Err(e) { fail e }
+            let kept: Vec<Event> = []
+            for event in move std.mem.replace(mut c.current.events, []) { if !session && event is .Store(_) { kept.push(move event) } }
+            c.current.events = move kept
+        },
+        .Paused => { c.recover_pending = true },
+        .Done => { if session { c.current.status = .Ok } else { fail .InvalidSnapshot } },
+        _ => { fail .InvalidSnapshot },
+    }
+}

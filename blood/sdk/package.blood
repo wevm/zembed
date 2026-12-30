@@ -1,0 +1,14 @@
+/// The runtime: tools, grants, cells, sessions and stores over the cell and the volume. Pure: the
+/// C ABI answers `sdk.Host`, `files.Host` and `cell.Host` for the embedding program.
+Package {
+    name: "sdk"
+    caps: []
+    deps: [
+        Dep { name: "cell" },
+        Dep { name: "files" },
+        Dep { name: "js" },
+        Dep { name: "python" },
+        Dep { name: "shell" },
+    ]
+    test_deps: [Dep { name: "realm" }, Dep { name: "verify", source: .Blood }]
+}
