@@ -422,16 +422,14 @@ pub fn write_repr(mut b: Buf, bytes: [u8], ascii_only: bool) {
 }
 
 pub fn repr_of(mut vm: python.Vm, v: python.Value) -> python.Value fails { python.Error } {
-    let b = Buf.init(vm)
+    let b = Buf {}
     write_repr(mut b, vm.heap.view(slice(vm, v)), false)
-    let result = b.to_str(mut vm)?
-    b.deinit()
-    result
+    b.to_str(mut vm)?
 }
 
 /// `ascii()` of a string's repr: non-ASCII code points escaped.
 pub fn ascii_escape(mut vm: python.Vm, s: [u8]) -> python.Value fails { python.Error } {
-    let b = Buf.init(vm)
+    let b = Buf {}
     let i: u64 = 0
     while i < s.len() {
         let c = next_cp(s, mut i)
@@ -445,9 +443,7 @@ pub fn ascii_escape(mut vm: python.Vm, s: [u8]) -> python.Value fails { python.E
             b.add(python.cat([b"\\U", python.digits(c.to_u64(), 16, 8)]))
         }
     }
-    let result = b.to_str(mut vm)?
-    b.deinit()
-    result
+    b.to_str(mut vm)?
 }
 
 // The format specification mini-language.
@@ -595,15 +591,13 @@ pub fn format_str(mut vm: python.Vm, s: [u8], spec_text: [u8]) -> python.Value f
     if spec.precision is .Some(p) {
         body = s[..offset_in(s, std.num.min(p, 0xffffffff).to_u32())]
     }
-    let b = Buf.init(vm)
+    let b = Buf {}
     let sp = spec
     if spec.zero && !spec.fill_set {
         sp.fill = '0'
     }
     pad(mut b, sp, body, '<')?
-    let result = b.to_str(mut vm)?
-    b.deinit()
-    result
+    b.to_str(mut vm)?
 }
 
 /// `format_value`: an f-string field. Conversion 1 is `!s`, 2 `!r` and 3 `!a`.

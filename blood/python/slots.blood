@@ -93,25 +93,21 @@ priv fn member_qualname(mut vm: python.Vm, a: python.call.Args) -> python.Value 
     let d = receiver(mut vm, a)?
     let cls = vm.heap.get(d, M_OBJCLASS).as_ref()
     let qual = python.text.slice(vm, vm.heap.get(cls, python.K_QUALNAME))
-    let b = python.text.Buf.init(vm)
+    let b = python.text.Buf {}
     b.add(python.cat([vm.heap.view(qual), b".", vm.heap.view(python.text.slice(vm, vm.heap.get(d, M_NAME)))]))
-    let result = b.to_str(mut vm)?
-    b.deinit()
-    result
+    b.to_str(mut vm)?
 }
 
 priv fn member_repr(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     let d = receiver(mut vm, a)?
     let cls = vm.heap.get(d, M_OBJCLASS).as_ref()
-    let b = python.text.Buf.init(vm)
+    let b = python.text.Buf {}
     let name = python.text.slice(vm, vm.heap.get(d, M_NAME))
     let message = python.cat([
         b"<member '", vm.heap.view(name), b"' of '", vm.heap.view(python.object.class_name(vm, cls)), b"' objects>",
     ])
     b.add(message)
-    let result = b.to_str(mut vm)?
-    b.deinit()
-    result
+    b.to_str(mut vm)?
 }
 
 priv fn member_new(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
@@ -504,13 +500,11 @@ priv fn mangle(mut vm: python.Vm, class_name: python.Value, n: python.Value) -> 
         && std.bytes.find_byte_opt(vm.heap.view(s), '.').is_none()
     let stripped = python.trim_start(vm.heap.view(python.text.slice(vm, class_name)), b"_")
     if !private || stripped.len() == 0 { return python.text.intern_value(mut vm, n)? }
-    let b = python.text.Buf.init(vm)
+    let b = python.text.Buf {}
     b.add(python.cat([b"_", stripped, vm.heap.view(s)]))
     let out = b.to_str(mut vm)?
     assert python.text.is_str(vm, out)
-    let result = python.text.intern_value(mut vm, out)?
-    b.deinit()
-    result
+    python.text.intern_value(mut vm, out)?
 }
 
 @derive(Copy)

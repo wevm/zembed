@@ -18,10 +18,8 @@ pub fn native_str(mut vm: python.Vm, v: python.Value) -> Option<python.Value> fa
 
 /// `repr(v)` for values whose repr needs no Python, else none.
 pub fn native_repr(mut vm: python.Vm, v: python.Value) -> Option<python.Value> fails { python.Error } {
-    let b = python.text.Buf.init(vm)
-    let text: Option<python.Value> = if write_repr(mut vm, mut b, v, 0)? { .Some(b.to_str(mut vm)?) } else { .None }
-    b.deinit()
-    text
+    let b = python.text.Buf {}
+    if write_repr(mut vm, mut b, v, 0)? { .Some(b.to_str(mut vm)?) } else { .None }
 }
 
 /// Writes `repr(v)` into `b`, or returns false when some part needs Python.
@@ -202,11 +200,10 @@ priv fn write_complex_part(vm: python.Vm, mut b: python.text.Buf, x: f64, sign: 
     if sign && (!python.signbit(x) || x.is_nan()) { b.byte('+') }
     if x.is_nan() { return b.add(b"nan") }
     if x.is_infinite() { return b.add(if x < 0.0 { b"-inf"[..] } else { b"inf"[..] }) }
-    let tmp = python.text.Buf.init(vm)
+    let tmp = python.text.Buf {}
     python.num.write_float_repr(mut tmp, x)?
     let s = tmp.items()
     // A complex part drops the ".0" that float repr adds.
     if std.bytes.ends_with(s, b".0") { return b.add(s[..s.len() - 2]) }
     b.add(s)
-    tmp.deinit()
 }

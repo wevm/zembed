@@ -115,7 +115,7 @@ pub fn object_repr(mut vm: python.Vm, a: python.call.Args) -> python.Value fails
     let self_ = a.at(vm, 0)
     let cls = python.object.class_of(vm, self_)
     let mod = vm.heap.get(cls, python.K_MODULE)
-    let b = python.text.Buf.init(vm)
+    let b = python.text.Buf {}
     b.byte('<')
     if python.text.is_str(vm, mod) && !std.bytes.eq(vm.heap.view(python.text.slice(vm, mod)), b"builtins") {
         b.add(vm.heap.view(python.text.slice(vm, mod)))
@@ -124,9 +124,7 @@ pub fn object_repr(mut vm: python.Vm, a: python.call.Args) -> python.Value fails
     b.add(vm.heap.view(python.text.slice(vm, vm.heap.get(cls, python.K_QUALNAME))))
     let ident: u64 = if self_.is_ref() { vm.heap.identity(self_.as_ref()).to_u64() } else { self_.bits & 0xffffff }
     b.add(python.cat([b" object at 0x7f", python.digits(ident * 16, 16, 10), b">"]))
-    let result = b.to_str(mut vm)?
-    b.deinit()
-    result
+    b.to_str(mut vm)?
 }
 
 priv fn object_str(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
@@ -434,7 +432,7 @@ priv fn type_repr(mut vm: python.Vm, a: python.call.Args) -> python.Value fails 
     let mod = vm.heap.get(off, python.K_MODULE)
     let qual = vm.heap.get(off, python.K_QUALNAME)
     assert python.text.is_str(vm, qual)
-    let b = python.text.Buf.init(vm)
+    let b = python.text.Buf {}
     b.add(b"<class '")
     if python.text.is_str(vm, mod) && !std.bytes.eq(vm.heap.view(python.text.slice(vm, mod)), b"builtins") {
         b.add(vm.heap.view(python.text.slice(vm, mod)))
@@ -442,9 +440,7 @@ priv fn type_repr(mut vm: python.Vm, a: python.call.Args) -> python.Value fails 
     }
     b.add(vm.heap.view(python.text.slice(vm, qual)))
     b.add(b"'>")
-    let result = b.to_str(mut vm)?
-    b.deinit()
-    result
+    b.to_str(mut vm)?
 }
 
 priv fn type_mro(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
@@ -705,7 +701,7 @@ priv fn print(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { py
             }
             break 0
         } }
-    let b = python.text.Buf.init(vm)
+    let b = python.text.Buf {}
     if fd != 0 {
         for i: u64 in 0..a.count() {
             if i > 0 {
@@ -714,22 +710,16 @@ priv fn print(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { py
             let s = match python.ops.native_str(mut vm, a.at(vm, i))? {
                 .Some(v) => v,
                 .None => {
-                    let r8 = print_slow(mut vm, a, sep, end, file)?
-                    b.deinit()
-                    return r8
+                    return print_slow(mut vm, a, sep, end, file)?
                 },
             }
             b.add(vm.heap.view(python.text.slice(vm, s)))
         }
         b.add(if end == python.NONE { b"\n"[..] } else { vm.heap.view(python.text.slice(vm, end)) })
         vm.write(fd, b.items())?
-        let r9 = python.NONE
-        b.deinit()
-        return r9
+        return python.NONE
     }
-    let r10 = print_slow(mut vm, a, sep, end, file)?
-    b.deinit()
-    r10
+    print_slow(mut vm, a, sep, end, file)?
 }
 
 // The file descriptor of `sys.stdout` or `sys.stderr` when it is the machine's own stream.

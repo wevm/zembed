@@ -510,7 +510,7 @@ priv fn slice_str(mut vm: python.Vm, o: python.Value, s: u32) -> python.Value fa
         ) }
         return python.text.new_str_from_heap(mut vm, o, a, b)?
     }
-    let b = python.text.Buf.init(vm)
+    let b = python.text.Buf {}
     let ascii = bytes.n == n
     for j: u64 in 0..r.len {
         let ci: u64 = (r.start + j.to_i64() * r.step).to_u64()
@@ -520,24 +520,18 @@ priv fn slice_str(mut vm: python.Vm, o: python.Value, s: u32) -> python.Value fa
             bytes_now, at.to_u32(),
         ))).to_u32())))
     }
-    let result = b.to_str(mut vm)?
-    b.deinit()
-    result
+    b.to_str(mut vm)?
 }
 
 priv fn slice_bytes(mut vm: python.Vm, o: python.Value, s: u32) -> python.Value fails { python.Error } {
     let n = bytes_of(vm, o).n
     let r = slice_indices(mut vm, s, n.to_u64())?
-    let b = python.text.Buf.init(vm)
+    let b = python.text.Buf {}
     for j: u64 in 0..r.len { b.byte(vm.heap.byte(bytes_of(vm, o), (r.start + j.to_i64() * r.step).to_u32())) }
     if kind_of(vm, o) == .Some(.Bytearray) {
-        let result = new_bytearray(mut vm, vm.class(.Bytearray), b.items())?
-        b.deinit()
-        return result
+        return new_bytearray(mut vm, vm.class(.Bytearray), b.items())?
     }
-    let result = new_bytes(mut vm, b.items())?
-    b.deinit()
-    result
+    new_bytes(mut vm, b.items())?
 }
 
 priv fn range_get_item(
