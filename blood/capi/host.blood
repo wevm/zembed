@@ -10,6 +10,7 @@ extern service Shim {
     fn awake() -> i64 = "zbs_awake"
     fn entropy(mut out: [u8]) = "zbs_entropy"
     fn pause() = "zbs_pause"
+    fn grows() -> i32 = "zbs_grows"
     fn wall(host: u64) -> f64 = "zbs_wall"
     fn monotonic(host: u64) -> f64 = "zbs_monotonic"
     fn number(host: u64) -> f64 = "zbs_number"
@@ -19,6 +20,18 @@ extern service Shim {
     fn backend(host: u64, op: u32, path: [u8], arg: [u8], mut sink: u64, mut len: u64) -> u32 = "zbs_backend"
     fn reply(sink: u64, mut out: [u8]) = "zbs_reply"
     fn store(host: u64) -> u64 = "zbs_store"
+    fn sql_open(path: [u8]) -> u64 = "zbs_sql_open"
+    fn sql_close(db: u64) = "zbs_sql_close"
+    fn sql_exec(db: u64, sql: [u8]) -> u32 = "zbs_sql_exec"
+    fn sql_prepare(db: u64, sql: [u8]) -> u64 = "zbs_sql_prepare"
+    fn sql_finalize(stmt: u64) = "zbs_sql_finalize"
+    fn sql_step(stmt: u64, id: [u8], digest: [u8], data: [u8], token: u64) -> u32 = "zbs_sql_step"
+    fn sql_reset(stmt: u64) -> u32 = "zbs_sql_reset"
+    fn sql_changes(db: u64) -> u32 = "zbs_sql_changes"
+    fn sql_kind(stmt: u64, column: u32) -> u32 = "zbs_sql_kind"
+    fn sql_size(stmt: u64, column: u32) -> i32 = "zbs_sql_size"
+    fn sql_integer(stmt: u64, column: u32) -> i64 = "zbs_sql_integer"
+    fn sql_blob(stmt: u64, column: u32, mut out: [u8]) -> u32 = "zbs_sql_blob"
     fn slot(host: u64, slot: u32) -> u64 = "zbs_slot"
     fn slot_copy(host: u64, slot: u32, mut out: [u8]) = "zbs_slot_copy"
     fn give(reply: u64, bytes: [u8]) -> u32 = "zbs_give"
@@ -74,6 +87,7 @@ layer Program(host: u64): sdk.Host needs { realm.Linked, Shim } {
     }
 
     fn pause() { Shim.pause() }
+    fn grows() -> bool { Shim.grows() != 0 }
     fn linked() -> sdk.Library { sdk.Library { lib: realm.LIB, intl: realm.INTL } }
     fn linked_locales() -> Vec<u8> { realm.LOCALE_SUMS.to_vec() }
     fn format(files: [intl.data.Supplied], every: bool, request: [u8]) -> Option<Vec<u8>> { realm.format(files, every, request, MAX_FORMATTED) }

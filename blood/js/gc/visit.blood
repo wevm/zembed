@@ -144,6 +144,7 @@ fn fill_words(mut bits: [u32], from: u32, end: u32, set: bool) {
 fn begin_mark(mut vm: js.Vm) -> Marker {
     // The bitmap and the table cover the whole heap, so the stack holds the words a host sized
     // it for. Only the words up to the top need clearing.
+    vm.ready_marks()
     let len = vm.heap.bytes.len()
     let words = (len >> 9) + 1
     assert vm.marks.len() >= mark_words(len, MIN_STACK)

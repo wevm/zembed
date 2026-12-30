@@ -1,0 +1,430 @@
+// Ports src/shell/awk/vm.zig at 540b43a6: the machine that runs compiled awk code. It has a stack of
+// values, the globals, a stack of function frames with their locals, and the current record and its
+// fields.
+//
+// One loop runs every instruction, so a call of a user's function adds a frame to a list instead of a
+// native one. Each instruction spends one unit of the shell's fuel. A record splits into fields at the
+// first read of a field or of NF.
+namespace shell.awk
+
+/// A variable: a scalar, an array by its index, or a parameter that names the caller's variable until
+/// one of the two gets a type.
+@derive(Copy)
+enum Cell { Val(Value), Arr(u32), Alias(Place) }
+
+/// An entry of the stack: a value, a place that holds one, or a literal regular expression.
+@derive(Copy)
+enum Item {
+    Val(Value)
+    Nothing
+    Var(Place)
+    Elem { array: u32, key: Text }
+    Field(u32)
+    Regex(u32)
+}
+
+/// How a piece of code ended.
+@derive(Copy, Eq)
+enum End { Done, Next, NextFile, Exit }
+
+@derive(Copy)
+struct Frame { back: u32, locals: u64, stack: u64, loops: u64 }
+
+/// A `for (k in a)` loop. Its keys are `names[at..end]` of the machine, and `base` is where they began.
+@derive(Copy)
+struct Loop { base: u64, at: u64, end: u64 }
+
+const MAX_STACK: u64 = 1 << 20
+const MAX_DEPTH: u64 = 4096
+/// The highest number of a field.
+const MAX_FIELDS: f64 = 1048576.0
+const NONE: u32 = 0xffff_ffff
+/// What an element takes with its share of the slots, and while its array grows. With these two
+/// a run holds at least as many elements as src/shell/awk holds in the same memory.
+const ELEMENT_BYTES: u64 = 128
+/// What an array takes without its elements.
+const ARRAY_BYTES: u64 = 224
+
+struct Machine {
+    p: Program
+    store: Store = Store {}
+    texts: Vec<Text> = []
+    globals: Vec<Cell> = []
+    locals: Vec<Cell> = []
+    arrays: Vec<Array> = []
+    /// The bytes that the arrays and their elements take, which count against memory as texts do.
+    held: u64 = 0
+    stack: Vec<Item> = []
+    frames: Vec<Frame> = []
+    loops: Vec<Loop> = []
+    names: Vec<Text> = []
+    record: Text = Text {}
+    /// The FS that held when the record was read, by which its fields split.
+    record_fs: Text = Text {}
+    fields: Vec<Value> = []
+    is_split: bool = true
+    parts: Vec<Text> = []
+    line: Vec<u8> = []
+    /// For each rule, whether its range is open.
+    ranges: Vec<bool> = []
+    regexes: Vec<shell.regex.Regex> = []
+    /// For each literal regular expression, its index in `regexes`.
+    literals: Vec<u32> = []
+    /// The index in `regexes` of each text that served as a regular expression.
+    dynamic: Array = Array {}
+    /// The keys "1", "2" and so on, with their hashes.
+    counts: Vec<(Text, u32)> = []
+    operand: u64 = 1
+    source: Option<Source> = Option.None
+    any_file: bool = false
+    streams: Vec<Stream> = []
+    pc: u64 = 0
+    status: u8 = 0
+    seed: f64 = 0.0
+    random: u64 = 0
+    /// The message of the fatal error that ended the run.
+    message: Vec<u8> = []
+}
+
+/// A machine for a program, with its constants in the store and its variables unset.
+fn machine(move p: Program) -> Machine fails { shell.Error } {
+    let m = Machine { p }
+    for t in m.p.texts { m.texts.push(m.store.put_kept(t)?) }
+    m.globals = Vec.filled(m.p.globals.len(), Cell.Val(Value {}))
+    m.ranges = Vec.filled(m.p.rules.len(), false)
+    m.literals = Vec.filled(m.p.regexes.len(), NONE)
+    m
+}
+
+/// Notes a fatal error and returns the error that ends the run.
+@cold
+fn Machine.fatal(mut m: Machine, parts: [[u8]]) -> shell.Error {
+    m.message = b"awk: cmd. line:1: fatal: ".to_vec()
+    for part in parts { m.message.push_bytes(part) }
+    m.message.push('\n')
+    .Discard
+}
+
+/// The text of a value, by CONVFMT.
+@inline
+fn Machine.to_text(mut m: Machine, v: Value) -> Text fails { shell.Error } {
+    if v.kind != .Number { return v.s }
+    m.number_text(v.n, CONVFMT)?
+}
+
+/// Writes a number into scratch, by the format in a special variable.
+fn Machine.number_text(mut m: Machine, n: f64, format: u32) -> Text fails { shell.Error } {
+    let from = m.store.mark()
+    if n == n.trunc() && n.abs() < 1e18 { m.store.segments[SCRATCH].push_i64(n.to_i64()); return m.store.since(from)? }
+    let fmt = m.special(format)?
+    let out: Vec<u8> = []
+    push_number(mut out, n, m.store.bytes(fmt))
+    m.store.put(out)?
+}
+
+/// The text of a special variable, which is empty for an array.
+@inline
+fn Machine.special(mut m: Machine, slot: u32) -> Text fails { shell.Error } {
+    let .Val(v) = m.globals[slot] else { return Text {} }
+    if v.kind != .Number { return v.s }
+    let out: Vec<u8> = []
+    push_number(mut out, v.n, "%.6g")
+    m.store.put(out)?
+}
+
+fn Machine.set_global(mut m: Machine, slot: u32, v: Value) fails { shell.Error } {
+    if slot == NF { m.set_count(v)?; return }
+    m.globals[slot] = .Val(m.keep(v)?)
+}
+
+/// A value whose text outlives the record.
+@inline
+fn Machine.keep(mut m: Machine, v: Value) -> Value fails { shell.Error } {
+    if v.kind == .Number || v.s.segment != SCRATCH { return v }
+    Value { kind: v.kind, n: v.n, s: m.store.keep(v.s)? }
+}
+
+@inline
+fn Machine.push(mut m: Machine, item: Item) fails { shell.Error } {
+    if m.stack.len() >= MAX_STACK { fail m.fatal(["expression stack overflow"]) }
+    m.stack.push(item)
+}
+
+@inline
+fn Machine.push_value(mut m: Machine, v: Value) fails { shell.Error } { m.push(.Val(v))? }
+
+@inline
+fn Machine.pop(mut m: Machine) -> Item { m.stack.try_pop() ?? .Nothing }
+
+@inline
+fn Machine.pop_value(mut m: Machine) -> Value fails { shell.Error } {
+    let item = m.pop()
+    m.value_of(item)?
+}
+
+@inline
+fn Machine.pop_number(mut m: Machine) -> f64 fails { shell.Error } {
+    let v = m.pop_value()?
+    m.store.number(v)
+}
+
+/// The value of a stack entry.
+@inline
+fn Machine.value_of(mut m: Machine, item: Item) -> Value fails { shell.Error } {
+    match item {
+        .Val(v) => v
+        .Regex(k) => {
+            let re = m.literal(k)?
+            flag(m.matches(re, m.record)?)
+        }
+        _ => m.load(item)?
+    }
+}
+
+fn Machine.matches(mut m: Machine, re: u32, t: Text) -> bool fails { shell.Error } {
+    let found = try m.regexes[re].matches(m.store.bytes(t), 0)
+    if found is .Ok(yes) { return yes }
+    fail m.fatal(["regular expression too complex"])
+}
+
+/// The first match at or after `from` and its groups.
+fn Machine.search(mut m: Machine, re: u32, t: Text, from: u64) -> Option<Vec<Option<shell.regex.Span>>> fails { shell.Error } {
+    let found = try m.regexes[re].search(m.store.bytes(t), from)
+    if found is .Ok(groups) { return groups.clone() }
+    fail m.fatal(["regular expression too complex"])
+}
+
+/// The span of the first match at or after `from`.
+fn Machine.find(mut m: Machine, re: u32, t: Text, from: u64) -> Option<shell.regex.Span> fails { shell.Error } {
+    if m.search(re, t, from)? is .Some(groups) { groups[0] } else { .None }
+}
+
+/// The index of literal expression `k`, which compiles when the program first needs it.
+fn Machine.literal(mut m: Machine, k: u32) -> u32 fails { shell.Error } {
+    if m.literals[k] == NONE {
+        let source = m.p.regexes[k].clone()
+        m.literals[k] = m.compile_regex(source)?
+    }
+    m.literals[k]
+}
+
+/// The index of the expression that a text names.
+fn Machine.regex_of_text(mut m: Machine, t: Text) -> u32 fails { shell.Error } {
+    let hash = hash_of(m.store.bytes(t))
+    if m.dynamic.find(m.store, m.store.bytes(t), hash) is .Some(i) { return m.dynamic.entries[i].value.n.to_u32() }
+    let index = m.compile_regex(m.store.bytes(t).to_vec())?
+    let key = m.store.keep(t)?
+    let _ = m.dynamic.add(key, hash, count(index.to_u64()))
+    index
+}
+
+priv fn Machine.compile_regex(mut m: Machine, source: [u8]) -> u32 fails { shell.Error } {
+    let fold = m.globals[IGNORECASE] is .Val(v) && v.is_true()
+    let compiled = try shell.regex.compile(translate(source), fold)
+    let .Ok(re) = compiled else { fail m.fatal(["invalid regexp: /", source, "/"]) }
+    m.regexes.push(re.clone())
+    m.regexes.len().to_u32() - 1
+}
+
+fn Machine.regex_of(mut m: Machine, item: Item) -> u32 fails { shell.Error } {
+    if item is .Regex(k) { return m.literal(k)? }
+    let v = m.value_of(item)?
+    let t = m.to_text(v)?
+    m.regex_of_text(t)?
+}
+
+/// Rewrites awk's escapes in an expression as `shell.regex` has them: `\n` and its like become the
+/// character, and `\y` a word boundary.
+fn translate(source: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < source.len() {
+        let c = source[i]
+        i += 1
+        if c != '\\' || i == source.len() { out.push(c); continue }
+        let d = source[i]
+        i += 1
+        match d {
+            'n' => out.push('\n')
+            't' => out.push('\t')
+            'r' => out.push('\r')
+            'f' => out.push(12)
+            'v' => out.push(11)
+            'a' => out.push(7)
+            'b' => out.push(8)
+            '/' | '"' => out.push(d)
+            'y' => out.push_bytes("\\b")
+            _ => { out.push('\\'); out.push(d) }
+        }
+    }
+    out
+}
+
+@inline
+fn Machine.cell(m: Machine, at: Place) -> Cell { if at.local { m.locals[at.index] } else { m.globals[at.index] } }
+
+@inline
+fn Machine.set_cell(mut m: Machine, at: Place, c: Cell) { if at.local { m.locals[at.index] = c } else { m.globals[at.index] = c } }
+
+/// The variable at the end of a chain of parameters.
+@inline
+fn Machine.target(m: Machine, at: Place) -> Place {
+    let place = at
+    while m.cell(place) is .Alias(next) { place = next }
+    place
+}
+
+/// Reads a place. An element that is missing appears, empty.
+fn Machine.load(mut m: Machine, item: Item) -> Value fails { shell.Error } {
+    match item {
+        .Val(v) => v
+        .Nothing | .Regex(_) => Value {}
+        .Field(i) => m.field(i)?
+        .Elem { array, key } => {
+            let i = m.slot(array, key)?
+            m.arrays[array].entries[i].value
+        }
+        .Var(at) => {
+            if !at.local && at.index == NF { m.split_record()?; return count(m.fields.len()) }
+            if m.cell(at) is .Val(v) { return v }
+            if m.cell(m.target(at)) is .Val(v) { return v }
+            fail m.fatal(["attempt to use array in a scalar context"])
+        }
+    }
+}
+
+/// The index of the element `key` of an array. A missing one appears, empty.
+fn Machine.slot(mut m: Machine, array: u32, key: Text) -> u64 fails { shell.Error } {
+    let hash = hash_of(m.store.bytes(key))
+    if m.arrays[array].find(m.store, m.store.bytes(key), hash) is .Some(i) { return i }
+    let kept = m.store.keep(key)?
+    m.add_element(array, kept, hash, Value {})?
+}
+
+/// Adds an element that the array lacks. Its key and value outlive the record.
+fn Machine.add_element(mut m: Machine, array: u32, key: Text, hash: u32, v: Value) -> u64 fails { shell.Error } {
+    m.hold(ELEMENT_BYTES)?
+    let i = m.arrays[array].entries.len()
+    let at = m.arrays[array].add(key, hash, v)
+    // A rehash drops the deleted elements.
+    m.held -= (i - at) * ELEMENT_BYTES
+    at
+}
+
+priv fn Machine.hold(mut m: Machine, bytes: u64) fails { shell.Error } {
+    if m.held + bytes > m.store.limit { fail .OutOfMemory }
+    m.held += bytes
+}
+
+fn Machine.clear_array(mut m: Machine, array: u32) {
+    m.held -= m.arrays[array].entries.len() * ELEMENT_BYTES
+    m.arrays[array].clear()
+}
+
+fn Machine.put_element(mut m: Machine, array: u32, key: Text, v: Value) fails { shell.Error } {
+    let i = m.slot(array, key)?
+    m.arrays[array].entries[i].value = m.keep(v)?
+}
+
+/// Writes to a place.
+fn Machine.assign(mut m: Machine, item: Item, v: Value) fails { shell.Error } {
+    match item {
+        .Val(_) | .Nothing | .Regex(_) => {}
+        .Field(i) => m.set_field(i, v)?
+        .Elem { array, key } => m.put_element(array, key, v)?
+        .Var(at) => {
+            if !at.local && at.index == NF { m.set_count(v)?; return }
+            if m.cell(m.target(at)) is .Arr(_) { fail m.fatal(["attempt to use array in a scalar context"]) }
+            // A local ends with its call, which ends before the record.
+            m.set_cell(at, .Val(if at.local { v } else { m.keep(v)? }))
+        }
+    }
+}
+
+/// The array that an item names. A variable without a type becomes an empty one.
+fn Machine.array_of(mut m: Machine, item: Item) -> u32 fails { shell.Error } {
+    let .Var(at) = item else { fail m.fatal(["attempt to use scalar as array"]) }
+    let end = m.target(at)
+    match m.cell(end) {
+        .Arr(a) => return a
+        .Val(v) if v.kind == .Unset => {}
+        _ => fail m.fatal(["attempt to use scalar as array"])
+    }
+    m.hold(ARRAY_BYTES)?
+    m.arrays.push(Array {})
+    let a = m.arrays.len().to_u32() - 1
+    m.set_cell(end, .Arr(a))
+    if m.cell(at) is .Alias(_) { m.set_cell(at, .Arr(a)) }
+    a
+}
+
+/// The array that an item names, if it names one already.
+fn Machine.array_if(m: Machine, item: Item) -> Option<u32> {
+    let .Var(at) = item else { return .None }
+    if m.cell(m.target(at)) is .Arr(a) { .Some(a) } else { .None }
+}
+
+fn Machine.set_record(mut m: Machine, t: Text) fails { shell.Error } {
+    m.record = t
+    m.is_split = false
+    m.record_fs = m.special(FS)?
+    m.fields.clear()
+}
+
+fn Machine.split_record(mut m: Machine) fails { shell.Error } {
+    if m.is_split { return }
+    m.is_split = true
+    let paragraph = m.special(RS)?.n == 0
+    m.parts.clear()
+    m.split(m.record, m.record_fs, paragraph)?
+    m.fields.clear()
+    for t in m.parts { m.fields.push(m.store.input(t)) }
+}
+
+@inline
+fn Machine.field(mut m: Machine, i: u32) -> Value fails { shell.Error } {
+    if i == 0 { return m.store.input(m.record) }
+    if !m.is_split { m.split_record()? }
+    if i.to_u64() > m.fields.len() { Value {} } else { m.fields[i - 1] }
+}
+
+fn Machine.set_field(mut m: Machine, i: u32, v: Value) fails { shell.Error } {
+    if i == 0 { let t = m.to_text(v)?; m.set_record(t)?; return }
+    m.split_record()?
+    while m.fields.len() < i.to_u64() { m.fields.push(Value {}) }
+    m.fields[i - 1] = v
+    m.join_fields()?
+}
+
+/// Assigns to NF, which adds or drops fields.
+priv fn Machine.set_count(mut m: Machine, v: Value) fails { shell.Error } {
+    let n = m.store.number(v)
+    m.split_record()?
+    if n < 0.0 || n > MAX_FIELDS { fail m.fatal(["NF set to negative value"]) }
+    while m.fields.len() < n.to_u64() { m.fields.push(Value {}) }
+    m.fields.truncate(n.to_u64())
+    m.join_fields()?
+}
+
+/// Makes the record of the fields, with OFS between them.
+priv fn Machine.join_fields(mut m: Machine) fails { shell.Error } {
+    let ofs = m.special(OFS)?
+    let out: Vec<u8> = []
+    for i in 0..m.fields.len() {
+        if i > 0 { out.push_bytes(m.store.bytes(ofs)) }
+        let v = m.fields[i]
+        if v.kind == .Number { let t = m.to_text(v)?; out.push_bytes(m.store.bytes(t)) } else { out.push_bytes(m.store.bytes(v.s)) }
+    }
+    m.record = m.store.put(out)?
+}
+
+fn Machine.field_number(mut m: Machine, v: Value) -> u32 fails { shell.Error } {
+    let n = m.store.number(v)
+    if n < 0.0 {
+        let text: Vec<u8> = []
+        text.push_i64(n.to_i64())
+        fail m.fatal(["attempt to access field ", text])
+    }
+    if n > MAX_FIELDS { fail m.fatal(["field index too large"]) }
+    n.to_u32()
+}

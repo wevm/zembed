@@ -1,0 +1,341 @@
+// Ports src/shell/git/changes.zig at 540b43a6: `git status`, `git diff`, `git ls-files` and `git grep`,
+// after git's wt-status.c, builtin/diff.c, builtin/ls-files.c and builtin/grep.c.
+namespace shell.git
+
+/// The name of a ref without `refs/heads/`, `refs/remotes/` or `refs/tags/`.
+fn short_ref(ref: [u8]) -> [u8] from { ref } {
+    for dir in ["refs/heads/", "refs/remotes/", "refs/tags/"] { if shell.starts(ref, std.bytes.of_str(dir)) { return ref[dir.len()..] } }
+    ref
+}
+
+/// The untracked files. A directory without a tracked file is here once, as `dir/`.
+priv fn Repo.untracked(r: Repo, mut sh: shell.Shell, index: [Item]) -> Vec<Vec<u8>> needs { shell.Host } fails { shell.Error, Missing } {
+    let tracked = path_set(index)
+    let dirs: shell.Table<bool> = shell.Table.new()
+    for item in index {
+        for k in 0..item.path.len() { if item.path[k] == '/' && !dirs.has(item.path[..k]) { let _ = dirs.put(item.path[..k], true) } }
+    }
+    let out: Vec<Vec<u8>> = []
+    for f in r.walk_work(mut sh)? {
+        if f.ignored || f.dir || tracked.has(f.path) { continue }
+        let shown = f.path[..]
+        for k in 0..f.path.len() { if f.path[k] == '/' && !dirs.has(f.path[..k]) { shown = f.path[..k + 1]; break } }
+        if out.len() > 0 && out[out.len() - 1] == shown { continue }
+        out.push(shown.to_vec())
+    }
+    out
+}
+
+@derive(Copy, Eq)
+priv enum StatusFormat { Long, Short, Porcelain }
+
+/// A path of `git status`: the code of its staged change, that of the work tree, and its old path.
+priv struct StatusLine { x: u8, y: u8, path: Vec<u8>, from: Option<Vec<u8>> = Option.None }
+
+/// `git status`, with `--short`, `--porcelain` and `--branch`.
+fn run_status(mut sh: shell.Shell, overrides: [Override], args: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error, Corrupt, Missing } {
+    let format: StatusFormat = .Long
+    let branch = false
+    let untracked = true
+    let paths: Vec<Vec<u8>> = []
+    for arg in args[1..] {
+        match word(arg) {
+            "-s" | "--short" => format = .Short
+            "--porcelain" | "--porcelain=v1" => format = .Porcelain
+            "-b" | "--branch" => branch = true
+            "-sb" | "-bs" => { format = .Short; branch = true }
+            "-uno" | "--untracked-files=no" => untracked = false
+            _ => if arg.len() > 0 && arg[0] != '-' { paths.push(arg.clone()) }
+        }
+    }
+    let .Some(r) = open(mut sh, overrides)? else { return 128 }
+    if r.work is .None { return fatal(mut sh, ["this operation must be run in a work tree"]) }
+    let lines = r.status_lines(mut sh, untracked, paths)?
+    let out: Vec<u8> = []
+    if format == .Long { r.push_status(mut sh, mut out, lines) } else {
+        if branch { r.push_branch(mut sh, mut out)? }
+        for l in lines {
+            out.push(l.x)
+            out.push(l.y)
+            out.push(' ')
+            if l.from is .Some(from) { shell.diff.push_all(mut out, [if format == .Short { r.from_cwd(from) } else { from.clone() }, " -> "]) }
+            shell.diff.push_all(mut out, [if format == .Short { r.from_cwd(l.path) } else { l.path.clone() }, "\n"])
+        }
+    }
+    sh.write(1, out)?
+    0
+}
+
+/// The changed paths in their order and then the untracked ones.
+priv fn Repo.status_lines(
+    r: Repo, mut sh: shell.Shell, untracked: bool, paths: [Vec<u8>],
+) -> Vec<StatusLine> needs { shell.Host } fails { shell.Error, Corrupt, Missing } {
+    let head = r.head_items(mut sh)?
+    let index = r.read_index(mut sh)?
+    let staged = renames(compare(head, index))
+    let unstaged = compare(index, r.work_items(mut sh, index)?)
+    let specs = r.pathspecs(sh, paths)?
+    let out: Vec<StatusLine> = []
+    let known: shell.Table<u64> = shell.Table.new()
+    for p in staged {
+        if !any_matches(specs, p.path) { continue }
+        let x: u8 = if p.from is .Some(_) { 'R' } else if p.old is .None { 'A' } else if p.new is .None { 'D' } else { 'M' }
+        let line = StatusLine { x, y: ' ', path: p.path.clone(), from: p.from.clone() }
+        if known.find(p.path) is .Some(at) { out[known.value(at)] = line; continue }
+        let _ = known.put(p.path, out.len())
+        out.push(line)
+    }
+    for p in unstaged {
+        if !any_matches(specs, p.path) { continue }
+        let y: u8 = if p.new is .None { 'D' } else { 'M' }
+        if known.find(p.path) is .Some(at) { out[known.value(at)].y = y; continue }
+        let _ = known.put(p.path, out.len())
+        out.push(StatusLine { x: ' ', y, path: p.path.clone() })
+    }
+    out.sort_by({ x, y => std.bytes.cmp(x.path, y.path) })
+    if untracked {
+        for path in r.untracked(mut sh, index)? { if any_matches(specs, path) { out.push(StatusLine { x: '?', y: '?', path: path.clone() }) } }
+    }
+    out
+}
+
+/// Appends `## main...origin/main [ahead 1]`, as git's `wt_shortstatus_print_tracking` does.
+priv fn Repo.push_branch(r: Repo, mut sh: shell.Shell, mut out: Vec<u8>) needs { shell.Host } fails { shell.Error, Corrupt, Missing } {
+    let .Some(ref) = r.head_ref(mut sh) else { out.push_bytes("## HEAD (no branch)\n"); return }
+    let name = short_ref(ref)
+    if r.head(mut sh) is .None { shell.diff.push_all(mut out, ["## No commits yet on ", name, "\n"]); return }
+    shell.diff.push_all(mut out, ["## ", name])
+    if r.upstream(mut sh, name)? is .Some(up) {
+        shell.diff.push_all(mut out, ["...", up.name])
+        if up.ahead > 0 { out.push_bytes(" [ahead "); out.push_u64(up.ahead) }
+        if up.behind > 0 { out.push_bytes(if up.ahead > 0 { ", behind " } else { " [behind " }); out.push_u64(up.behind) }
+        if up.ahead > 0 || up.behind > 0 { out.push(']') }
+    }
+    out.push('\n')
+}
+
+priv fn verb(code: u8) -> str { match code { 'A' => "\tnew file:   ", 'D' => "\tdeleted:    ", 'R' => "\trenamed:    ", _ => "\tmodified:   " } }
+
+/// Appends the long form of `git status`.
+priv fn Repo.push_status(r: Repo, mut sh: shell.Shell, mut out: Vec<u8>, lines: [StatusLine]) needs { shell.Host } {
+    if r.head_ref(mut sh) is .Some(ref) { shell.diff.push_all(mut out, ["On branch ", short_ref(ref), "\n"]) } else { out.push_bytes("HEAD detached\n") }
+    if r.head(mut sh) is .None { out.push_bytes("\nNo commits yet\n") }
+    let staged: Vec<u8> = []
+    let unstaged: Vec<u8> = []
+    let others: Vec<u8> = []
+    for l in lines {
+        let path = r.from_cwd(l.path)
+        path.push('\n')
+        if l.x == '?' { others.push('\t'); others.push_bytes(path); continue }
+        if l.x != ' ' { staged.push_bytes(verb(l.x)); staged.push_bytes(path) }
+        if l.y != ' ' { unstaged.push_bytes(verb(l.y)); unstaged.push_bytes(path) }
+    }
+    if staged.len() > 0 {
+        shell.diff.push_all(mut out, ["Changes to be committed:\n  (use \"git restore --staged <file>...\" to unstage)\n", staged, "\n"])
+    }
+    if unstaged.len() > 0 {
+        out.push_bytes("Changes not staged for commit:\n  (use \"git add <file>...\" to update what will be committed)\n")
+        shell.diff.push_all(mut out, ["  (use \"git restore <file>...\" to discard changes in working directory)\n", unstaged, "\n"])
+    }
+    if others.len() > 0 {
+        shell.diff.push_all(mut out, ["Untracked files:\n  (use \"git add <file>...\" to include in what will be committed)\n", others, "\n"])
+    }
+    if staged.len() > 0 { return }
+    out.push_bytes(if unstaged.len() > 0 { "no changes added to commit (use \"git add\" and/or \"git commit -a\")\n" } else if others.len() > 0 {
+        "nothing added to commit but untracked files present (use \"git add\" to track)\n"
+    } else { "nothing to commit, working tree clean\n" })
+}
+
+priv struct DiffOptions {
+    style: DiffStyle = .Patch
+    cached: bool = false
+    exit_code: bool = false
+    context: u32 = 3
+    revs: Vec<Vec<u8>> = []
+    paths: Vec<Vec<u8>> = []
+}
+
+priv fn DiffOptions.read(mut o: DiffOptions, args: [Vec<u8>]) {
+    for i in 1..args.len() {
+        let arg: [u8] = args[i]
+        match word(arg) {
+            "--" => { for p in args[i + 1..] { o.paths.push(p.clone()) }; return }
+            "--cached" | "--staged" => o.cached = true
+            "--stat" => o.style = .Stat
+            "--name-only" => o.style = .NameOnly
+            "--name-status" => o.style = .NameStatus
+            "--numstat" => o.style = .Numbers
+            "--check" => o.style = .Check
+            "--quiet" => { o.style = .Nothing; o.exit_code = true }
+            "--exit-code" => o.exit_code = true
+            _ => {
+                if shell.starts(arg, "--unified=") || shell.starts(arg, "-U") {
+                    o.context = shell.parse_u32(arg[(shell.index_of(arg, '=') ?? 1) + 1..]) ?? 3
+                } else if arg.is_empty() || arg[0] != '-' { o.revs.push(arg.to_vec()) }
+            }
+        }
+    }
+}
+
+/// The two sides that `git diff` compares. `is_work` says whether the new one is the work tree.
+priv struct DiffSides { old: Vec<Item>, new: Vec<Item>, is_work: bool = false }
+
+/// `git diff`: the work tree against the index, with `--cached` the index against HEAD, and one or two
+/// revisions against the work tree or each other.
+fn run_diff(mut sh: shell.Shell, overrides: [Override], args: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error, Corrupt, Missing } {
+    let o = DiffOptions {}
+    o.read(args)
+    let .Some(r) = open(mut sh, overrides)? else { return 128 }
+    // A name that is no revision starts the paths, as in `git diff file`.
+    while o.revs.len() > 0 {
+        if r.resolve(mut sh, o.revs[o.revs.len() - 1])? is .Some(_) { break }
+        if o.revs.try_pop() is .Some(name) { let _ = try o.paths.insert(0, name) }
+    }
+    let .Some(sides) = r.diff_sides(mut sh, o)? else { return 128 }
+    let specs = r.pathspecs(sh, o.paths)?
+    let pairs: Vec<Pair> = []
+    for p in compare(sides.old, sides.new) { if any_matches(specs, p.path) { pairs.push(p.clone()) } }
+    let out: Vec<u8> = []
+    let is_bad = r.push_pairs(mut sh, mut out, o.style, pairs, sides.is_work, o.context)?
+    sh.write(1, out)?
+    if o.exit_code && pairs.len() > 0 { 1 } else if is_bad { 2 } else { 0 }
+}
+
+/// The sides that the options ask for. If there are none it writes git's error.
+priv fn Repo.diff_sides(r: Repo, mut sh: shell.Shell, o: DiffOptions) -> Option<DiffSides> needs { shell.Host } fails { shell.Error, Corrupt, Missing } {
+    let index = r.read_index(mut sh)?
+    if o.revs.is_empty() {
+        if o.cached { return .Some(DiffSides { old: r.head_items(mut sh)?, new: index }) }
+        if r.work is .None { let _ = fatal(mut sh, ["this operation must be run in a work tree"]); return .None }
+        let new = r.work_items(mut sh, index)?
+        return .Some(DiffSides { old: index, new, is_work: true })
+    }
+    if o.revs.len() > 1 || shell.find_text(o.revs[0], 0, "..") is .Some(_) {
+        let .Some((x, y)) = r.range(mut sh, o.revs)? else { let _ = unknown_revision(mut sh, o.revs[0]); return .None }
+        let old = r.tree_items(mut sh, x)?
+        return .Some(DiffSides { old, new: r.tree_items(mut sh, y)? })
+    }
+    let .Some(id) = r.resolve(mut sh, o.revs[0])? else { let _ = unknown_revision(mut sh, o.revs[0]); return .None }
+    let old = r.tree_items(mut sh, id)?
+    if o.cached { return .Some(DiffSides { old, new: index }) }
+    // The work tree can have a file that only one of the commit and the index has.
+    let known = index.clone()
+    let tracked = path_set(index)
+    for i in old { if !tracked.has(i.path) { known.push(i.clone()) } }
+    sort_items(mut known)
+    .Some(DiffSides { old, new: r.work_items(mut sh, known)?, is_work: true })
+}
+
+/// `git ls-files`: the tracked files below the working directory, or with `--others` the untracked ones.
+fn run_ls_files(mut sh: shell.Shell, overrides: [Override], args: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error, Corrupt, Missing } {
+    let others = false
+    let standard = false
+    let modified = false
+    let deleted = false
+    let paths: Vec<Vec<u8>> = []
+    for arg in args[1..] {
+        match word(arg) {
+            "-o" | "--others" => others = true
+            "--exclude-standard" => standard = true
+            "-m" | "--modified" => modified = true
+            "-d" | "--deleted" => deleted = true
+            _ => if arg.len() > 0 && arg[0] != '-' { paths.push(arg.clone()) }
+        }
+    }
+    let .Some(r) = open(mut sh, overrides)? else { return 128 }
+    let index = r.read_index(mut sh)?
+    let specs = r.pathspecs(sh, paths)?
+    let list: Vec<Vec<u8>> = []
+    if others {
+        let tracked = path_set(index)
+        for f in r.walk_work(mut sh)? { if !f.dir && !tracked.has(f.path) && !(standard && f.ignored) { list.push(f.path.clone()) } }
+    } else if modified || deleted {
+        for p in compare(index, r.work_items(mut sh, index)?) { if modified || p.new is .None { list.push(p.path.clone()) } }
+    } else { for i in index { list.push(i.path.clone()) } }
+    let out: Vec<u8> = []
+    for p in list { if shell.starts(p, r.prefix) && any_matches(specs, p) { shell.diff.push_all(mut out, [p[r.prefix.len()..], "\n"]) } }
+    sh.write(1, out)?
+    0
+}
+
+priv struct GrepOptions {
+    numbers: bool = false
+    fold: bool = false
+    names: bool = false
+    count: bool = false
+    invert: bool = false
+    extended: bool = false
+    fixed: bool = false
+    pattern: Option<Vec<u8>> = Option.None
+    paths: Vec<Vec<u8>> = []
+}
+
+priv fn GrepOptions.read(mut o: GrepOptions, args: [Vec<u8>]) {
+    let i: u64 = 1
+    while i < args.len() {
+        let arg: [u8] = args[i]
+        i += 1
+        if arg == b"--" { for p in args[i..] { o.paths.push(p.clone()) }; return }
+        // An empty argument is a pattern or a path, as `git grep ''` finds every line.
+        if arg.is_empty() || arg[0] != '-' {
+            if o.pattern is .None { o.pattern = .Some(arg.to_vec()) } else { o.paths.push(arg.to_vec()) }
+            continue
+        }
+        if arg == b"-e" && i < args.len() { o.pattern = .Some(args[i].clone()); i += 1; continue }
+        for c in arg[1..] {
+            match c {
+                'n' => o.numbers = true
+                'i' => o.fold = true
+                'l' => o.names = true
+                'c' => o.count = true
+                'v' => o.invert = true
+                'E' => o.extended = true
+                'F' => o.fixed = true
+                _ => {}
+            }
+        }
+    }
+}
+
+/// `git grep`: the tracked files of the work tree below the working directory.
+fn run_grep(mut sh: shell.Shell, overrides: [Override], args: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error, Corrupt, Missing } {
+    let o = GrepOptions {}
+    o.read(args)
+    let .Some(pattern) = o.pattern else { return fatal(mut sh, ["no pattern given"]) }
+    let .Some(r) = open(mut sh, overrides)? else { return 128 }
+    let source: Vec<u8> = []
+    if o.fixed {
+        for c in pattern { if shell.has_byte("\\^$.[]|()*+?{}", c) { source.push('\\') }; source.push(c) }
+    } else { source = if o.extended { pattern.clone() } else { shell.regex.from_basic(pattern) } }
+    let .Ok(re) = try shell.regex.compile(source, o.fold) else { return fatal(mut sh, ["invalid pattern: ", pattern]) }
+    let specs = r.pathspecs(sh, o.paths)?
+    let out: Vec<u8> = []
+    let is_found = false
+    for e in r.read_index(mut sh)? {
+        if !shell.starts(e.path, r.prefix) || !any_matches(specs, e.path) { continue }
+        let .Some(data) = read_whole(mut sh, r.work_path(e.path)?) else { continue }
+        if push_hits(mut out, o, re, e.path[r.prefix.len()..], data)? { is_found = true }
+    }
+    sh.write(1, out)?
+    if is_found { 0 } else { 1 }
+}
+
+/// Appends the lines of a file that match. Returns whether there are any.
+priv fn push_hits(mut out: Vec<u8>, o: GrepOptions, re: shell.regex.Regex, name: [u8], data: [u8]) -> bool fails { shell.Error } {
+    let hits: u64 = 0
+    let number: u64 = 0
+    let at: u64 = 0
+    while next_part(data, mut at, '\n') is .Some(line) {
+        if at > data.len() && line.is_empty() { break }
+        number += 1
+        if re.matches(line, 0)? == o.invert { continue }
+        hits += 1
+        if o.names || o.count { continue }
+        out.push_bytes(name)
+        if o.numbers { out.push(':'); out.push_u64(number) }
+        shell.diff.push_all(mut out, [":", line, "\n"])
+    }
+    if hits > 0 && o.names { shell.diff.push_all(mut out, [name, "\n"]) }
+    if hits > 0 && o.count { out.push_bytes(name); out.push(':'); out.push_u64(hits); out.push('\n') }
+    hits > 0
+}

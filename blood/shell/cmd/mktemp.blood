@@ -1,0 +1,110 @@
+// Ports `mktemp` of src/shell/meta.zig at 6818f0cd. A `-t` argument without X's is a prefix, and each
+// of several templates makes a name, both as BSD does.
+namespace shell.cmd.meta
+
+const NAME_CHARS: [u8] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+const TEMPLATE: [u8] = "tmp.XXXXXXXXXX"
+
+struct TempOptions {
+    dir: bool = false
+    dry: bool = false
+    quiet: bool = false
+    prefix: Option<Vec<u8>> = Option.None
+    tmpdir: Option<Vec<u8>> = Option.None
+    suffix: Vec<u8> = []
+}
+
+pub fn mktemp(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error } {
+    let o = TempOptions {}
+    let templates: Vec<Vec<u8>> = []
+    let i: u64 = 1
+    while i < argv.len() {
+        let arg = argv[i][..]
+        i += 1
+        if shell.starts(arg, "--suffix=") { o.suffix = arg[9..].to_vec(); continue }
+        if shell.starts(arg, "--tmpdir=") { o.tmpdir = .Some(arg[9..].to_vec()); continue }
+        if arg == b"--tmpdir" { o.tmpdir = .Some([]); continue }
+        if arg.len() < 2 || arg[0] != '-' { templates.push(arg.to_vec()); continue }
+        for k in 1..arg.len() {
+            match arg[k] {
+                'd' => { o.dir = true }
+                'u' => { o.dry = true }
+                'q' => { o.quiet = true }
+                'p' | 't' => {
+                    let v = arg[k + 1..].to_vec()
+                    if v.is_empty() {
+                        if i >= argv.len() { return sh.try_help("mktemp", ["option requires an argument -- '", arg[k..k + 1], "'"], 1) }
+                        v = argv[i].clone()
+                        i += 1
+                    }
+                    if arg[k] == 'p' { o.tmpdir = .Some(v) } else { o.prefix = .Some(v) }
+                    break
+                }
+                _ => return sh.try_help("mktemp", ["invalid option -- '", arg[k..k + 1], "'"], 1)
+            }
+        }
+    }
+    if o.prefix is .Some(p) { templates.push(p.clone()) }
+    if templates.is_empty() { templates.push(TEMPLATE.to_vec()) }
+    let status: u8 = 0
+    for t in templates { status |= make_temp(mut sh, o, t)? }
+    status
+}
+
+/// `/tmp`, or the first directory that the shell may write if its grants leave `/tmp` out.
+priv fn default_tmp(sh: shell.Shell) -> Vec<u8> {
+    let roots = sh.k.write[..]
+    let at: u64 = 0
+    while at <= roots.len() {
+        let end = shell.find_or_end(roots, at, 0)
+        if roots[at..end] == b"/tmp" || roots[at..end] == b"/" { return b"/tmp".to_vec() }
+        at = end + 1
+    }
+    let first = roots[..shell.find_or_end(roots, 0, 0)]
+    if first.is_empty() { b"/tmp".to_vec() } else { first.to_vec() }
+}
+
+/// The directory a name goes in, or `None` for the working directory.
+priv fn temp_dir(sh: shell.Shell, o: TempOptions, template: [u8]) -> Option<Vec<u8>> {
+    if o.tmpdir is .Some(d) && !d.is_empty() { return .Some(d.clone()) }
+    if o.tmpdir is .None && o.prefix is .None && template != TEMPLATE { return .None }
+    if sh.env.vars.get("TMPDIR") is .Some(v) && v.kind is .Scalar && !v.text.is_empty() { return .Some(v.text.clone()) }
+    .Some(default_tmp(sh))
+}
+
+priv fn make_temp(mut sh: shell.Shell, o: TempOptions, template: [u8]) -> u8 needs { shell.Host } fails { shell.Error } {
+    let bare = o.prefix is .Some(p) && template == p[..] && shell.find_text(template, 0, "XXX") is .None
+    let name = if bare { shell.concat([template, ".XXXXXXXXXX"]) } else { template.to_vec() }
+    let from = shell.trim_right(name, "X").len()
+    if name.len() - from < 3 {
+        sh.usage(["mktemp: too few X's in template \u{2018}", template, "\u{2019}"])
+        return 1
+    }
+    let dir = temp_dir(sh, o, template)
+    let kind: [u8] = if o.dir { "directory" } else { "file" }
+    for _ in 0..100 {
+        for k in from..name.len() {
+            sh.random = sh.random.wrapping_mul(1103515245).wrapping_add(12345)
+            name[k] = NAME_CHARS[(sh.random >> 16).to_u64() % NAME_CHARS.len()]
+        }
+        let path = match dir {
+            .Some(d) => shell.concat([shell.trim_right(d, "/"), "/", name[..], o.suffix[..]])
+            .None => shell.concat([name[..], o.suffix[..]])
+        }
+        if sh.lstat(path) is .Some(_) { continue }
+        if !o.dry {
+            let made = try sh.volume_op(files.Request { op: if o.dir { .Mkdir } else { .Create }, path })
+            if made is .Err(e) {
+                if !o.quiet {
+                    sh.usage(["mktemp: failed to create ", kind, " via template \u{2018}", template, "\u{2019}: ", shell.change_message(e)])
+                }
+                return 1
+            }
+            let _ = sh.volume_op(files.Request { op: .Chmod, path, start: if o.dir { 448 } else { 384 } })?
+        }
+        sh.print(1, [path[..], "\n"])?
+        return 0
+    }
+    sh.usage(["mktemp: failed to create file via template \u{2018}", template, "\u{2019}: File exists"])
+    1
+}

@@ -130,7 +130,7 @@ fn thaw_as(limits: Limits, image: Image, bytes: [u8], session: bool) -> Cell nee
     // A growable heap first grows to the snapshot's top, which the reader checks again.
     if bytes.len() >= 22 {
         let top = std.bytes.load_u32_le(bytes, 18)
-        if !c.vm.heap.expand(top.to_u64()) { fail .OutOfMemory }
+        if !js.gc.grow(mut c.vm, top.to_u64()) { fail .OutOfMemory }
         // The reader checks the top. A false one commits at most the heap the cell may use.
         let from = c.vm.pinned.to_u64()
         let end = std.num.min(top.to_u64(), c.vm.heap.bytes.len())

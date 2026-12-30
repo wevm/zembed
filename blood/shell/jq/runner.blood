@@ -1,0 +1,244 @@
+// Ports the inputs and the outputs of src/shell/jq/jq.zig at 540b43a6: values from files or standard
+// input, `--slurp`, `--raw-input` and `--stream`, and the output with its messages.
+namespace shell.jq
+
+struct Settings {
+    null_input: bool = false
+    raw: bool = false
+    /// Whether outputs follow each other without a newline, and whether a NUL ends each.
+    join: bool = false
+    nul: bool = false
+    slurp: bool = false
+    raw_input: bool = false
+    exit_status: bool = false
+    seq: bool = false
+    stream: bool = false
+    style: Style = Style { indent: 2 }
+}
+
+/// A part of the input that is read line by line.
+@derive(Copy)
+priv struct Lines { source: Span, at: u64 = 0 }
+
+struct Runner {
+    o: Settings
+    sources: Vec<Vec<u8>>
+    next_source: u64 = 0
+    reader: Option<Reader> = Option.None
+    lines: Option<Lines> = Option.None
+    /// The name of the file in hand.
+    current: Value = Value.Null
+    out: Vec<u8> = []
+    status: u8 = 0
+    outputs: u64 = 0
+    is_last_true: bool = false
+    has_failed_open: bool = false
+    has_read_stdin: bool = false
+    has_slurped: bool = false
+    /// The events of `--stream` that are left, the next one last.
+    events: Vec<Value> = []
+    /// The heap below this outlives an input.
+    floor: Mark = Mark { bytes: 0, values: 0, pairs: 0 }
+}
+
+/// Writes the output so far and then a message.
+fn Runner.message(mut r: Runner, mut sh: shell.Shell, parts: [[u8]]) needs { shell.Host } {
+    r.flush(mut sh)
+    let _ = try sh.write(2, shell.concat(parts))
+}
+
+fn Runner.flush(mut r: Runner, mut sh: shell.Shell) needs { shell.Host } {
+    if r.out.is_empty() { return }
+    let _ = try sh.write(1, r.out)
+    r.out.clear()
+}
+
+fn Runner.output(mut r: Runner, h: Heap, mut sh: shell.Shell, v: Value) needs { shell.Host } {
+    r.outputs += 1
+    r.is_last_true = v.is_true()
+    if r.o.seq { r.out.push(0x1e) }
+    if r.o.raw && v is .Text(s) { r.out.push_bytes(h.text(s)) } else { h.write(mut r.out, v, r.o.style) }
+    if r.o.nul { r.out.push(0) } else if !r.o.join { r.out.push('\n') }
+    if r.out.len() > 1 << 16 { r.flush(mut sh) }
+}
+
+/// Opens the next source and returns its text.
+priv fn Runner.open(mut r: Runner, mut h: Heap, mut sh: shell.Shell) -> Option<Span> needs { shell.Host } fails { Stop } {
+    let data: Vec<u8> = []
+    if r.sources.is_empty() {
+        if r.has_read_stdin { return .None }
+        r.has_read_stdin = true
+        data = sh.take_input()
+    } else {
+        let path: Vec<u8> = []
+        while true {
+            if r.next_source == r.sources.len() { return .None }
+            path = r.sources[r.next_source].clone()
+            r.next_source += 1
+            let read = try sh.read_path(path)
+            if read is .Ok(bytes) { data = bytes.clone(); break }
+            r.message(mut sh, ["jq: error: Could not open ", path, ": No such file or directory\n"])
+            r.has_failed_open = true
+        }
+        r.current = h.put_text(path)?
+    }
+    let source = h.put(data)?
+    r.floor = h.mark()
+    .Some(source)
+}
+
+/// The next input. The text and the values of an open source stay in the heap.
+fn Runner.next_input(mut r: Runner, mut h: Heap, mut sh: shell.Shell) -> Option<Value> needs { shell.Host } fails { Stop } {
+    if !r.o.slurp { return if r.o.raw_input { r.next_line(mut h, mut sh)? } else { r.next_value(mut h, mut sh)? } }
+    if r.has_slurped { return .None }
+    r.has_slurped = true
+    if r.o.raw_input {
+        let all: Vec<u8> = []
+        while r.open(mut h, mut sh)? is .Some(s) { all.push_bytes(h.text(s)) }
+        return .Some(h.put_text(all)?)
+    }
+    let all: Vec<Value> = []
+    while r.next_value(mut h, mut sh)? is .Some(v) { all.push(v) }
+    .Some(.Array(h.put_list(all)?))
+}
+
+priv fn Runner.next_line(mut r: Runner, mut h: Heap, mut sh: shell.Shell) -> Option<Value> needs { shell.Host } fails { Stop } {
+    // The rounds are those of src/shell/jq/jq.zig, which gives up after several empty files.
+    for _ in 0..r.sources.len() + 2 {
+        if r.lines is .Some(lines) {
+            let text = h.text(lines.source)
+            if lines.at <= text.len() {
+                let end = shell.find_or_end(text, lines.at, '\n')
+                r.lines = .Some(Lines { source: lines.source, at: end + 1 })
+                if end == text.len() && end == lines.at { continue }
+                return .Some(.Text(lines.source.part(lines.at, end)))
+            }
+            r.lines = .None
+        }
+        let .Some(source) = r.open(mut h, mut sh)? else { return .None }
+        r.lines = .Some(Lines { source })
+    }
+    .None
+}
+
+priv fn Runner.next_value(mut r: Runner, mut h: Heap, mut sh: shell.Shell) -> Option<Value> needs { shell.Host } fails { Stop } {
+    if r.events.try_pop() is .Some(event) { return .Some(event) }
+    while true {
+        if std.mem.take(mut r.reader) is .Some(open) {
+            let reader = open
+            let read = try reader.next(mut h)
+            let .Ok(found) = read else {
+                let (line, column) = reader.place(h)
+                let place: Vec<u8> = b" at line ".to_vec()
+                place.push_u64(line)
+                place.push_bytes(", column ")
+                place.push_u64(column)
+                r.message(mut sh, ["jq: parse error: ", reader.message, place, "\n"])
+                r.status = 5
+                return .None
+            }
+            if found is .Some(v) {
+                r.reader = .Some(reader)
+                if !r.o.stream { return .Some(v) }
+                r.events = h.events(v)?
+                return r.events.try_pop()
+            }
+        }
+        let .Some(source) = r.open(mut h, mut sh)? else { return .None }
+        r.reader = .Some(Reader { source })
+    }
+    .None
+}
+
+@derive(Copy)
+priv struct Walk { v: Value, path: Span, at: u32 = 0 }
+
+/// The events of `--stream`, the last one first: each value without parts with its path, and after the
+/// last part of a container, the path of that part.
+priv fn Heap.events(mut h: Heap, root: Value) -> Vec<Value> fails { Stop } {
+    let events: Vec<Value> = []
+    let open: Vec<Walk> = []
+    if size_of(root) == 0 {
+        events.push(.Array(h.put_list([.Array(Span {}), root])?))
+        return events
+    }
+    open.push(Walk { v: root, path: Span {} })
+    while open.len() > 0 {
+        let k = open.len() - 1
+        let w = open[k]
+        let is_done = w.at == size_of(w.v)
+        let at = if is_done { w.at - 1 } else { w.at }
+        let key = Value.Null
+        let child = Value.Null
+        match w.v {
+            .Array(s) => { key = count(at.to_u64()); child = h.values[s.at + at] }
+            .Object(s) => { key = .Text(h.pairs[s.at + at].key); child = h.pairs[s.at + at].value }
+            _ => {}
+        }
+        let last = h.put_list([key])?
+        let path = h.join_lists(w.path, last)?
+        if is_done {
+            events.push(.Array(h.put_list([.Array(path)])?))
+            open.truncate(k)
+            continue
+        }
+        open[k].at += 1
+        if size_of(child) == 0 { events.push(.Array(h.put_list([.Array(path), child])?)) } else { open.push(Walk { v: child, path }) }
+    }
+    let reversed: Vec<Value> = []
+    while events.try_pop() is .Some(event) { reversed.push(event) }
+    reversed
+}
+
+/// Runs the program on every input. Returns whether it halted.
+fn Runner.drive(mut r: Runner, mut m: Machine, mut sh: shell.Shell) -> bool needs { shell.Host } fails { Stop } {
+    r.floor = m.h.mark()
+    if r.o.null_input { return r.run_one(mut m, mut sh, .Null)? }
+    while r.next_input(mut m.h, mut sh)? is .Some(v) {
+        if r.run_one(mut m, mut sh, v)? { return true }
+        if r.events.is_empty() { m.h.shrink(r.floor) }
+    }
+    false
+}
+
+priv fn Runner.run_one(mut r: Runner, mut m: Machine, mut sh: shell.Shell, v: Value) -> bool needs { shell.Host } fails { Stop } {
+    r.outputs = 0
+    let ran = try m.run(mut r, mut sh, v)
+    if ran is .Err(e) { if e is .Halt { return true }; fail e }
+    if ran is .Ok(.Some(error)) {
+        let place: [u8] = if r.o.null_input { "<unknown>" } else { "<stdin>:1" }
+        if error is .Text(s) {
+            r.message(mut sh, ["jq: error (at ", place, "): ", m.h.text(s), "\n"])
+        } else {
+            r.message(mut sh, ["jq: error (at ", place, ") (not a string): ", m.h.json(error), "\n"])
+        }
+        r.status = 5
+        return false
+    }
+    r.status = if !r.o.exit_status || r.outputs > 0 && r.is_last_true { 0 } else if r.outputs == 0 { 4 } else { 1 }
+    false
+}
+
+/// Binds what `--arg` and its like name, `$ARGS`, and the value of `$ENV`.
+fn Machine.bind_options(mut m: Machine, sh: shell.Shell, named: [Pair], positional: [Value]) fails { Stop } {
+    let env: Vec<Pair> = []
+    for e in sh.exported() {
+        let key = m.h.put(e.name)?
+        env.push(Pair { key, value: m.h.put_text(e.value)? })
+    }
+    m.env_value = .Object(m.h.put_pairs(env)?)
+    for p in named {
+        let name = m.name_of(m.h.text(p.key))
+        m.globals = m.bind(Binding { name, kind: .Value, value: p.value, next: m.globals })
+    }
+    let texts = Pair { key: m.h.put("positional")?, value: .Array(m.h.put_list(positional)?) }
+    let names = Pair { key: m.h.put("named")?, value: .Object(m.h.put_pairs(named)?) }
+    let all = m.h.put_pairs([texts, names])?
+    m.globals = m.bind(Binding { name: m.name_of(b"ARGS"), kind: .Value, value: .Object(all), next: m.globals })
+}
+
+/// The number of a name, or `NONE` if the program lacks it.
+priv fn Machine.name_of(m: Machine, text: [u8]) -> u32 {
+    for i in 0..m.tree.names.len() { if m.tree.names[i] == text { return i.to_u32() } }
+    NONE
+}

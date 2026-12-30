@@ -252,7 +252,7 @@ pub fn invoke(mut vm: js.Vm, callee: js.Value, receiver: js.Value, list: [js.Val
         vm.redirect = js.UNDEFINED
         assert vm.is_class(f, .Closure)
     }
-    if ret_sp + n + 16 >= vm.stack_len { fail vm.throw_range(js.TOO_DEEP) }
+    if !vm.stack_fits(ret_sp + n + 16) { fail vm.throw_range(js.TOO_DEEP) }
     let saved: [js.Value; 4] = [js.UNDEFINED; 4]
     let sp = vm.sp
     for i: u32 in 0..n {
@@ -296,7 +296,7 @@ pub fn enter(mut vm: js.Vm, callee: js.Value, this: js.Value, ret_sp: u32, args:
 
 priv fn wrap_proxy(mut vm: js.Vm, p: js.Value, this: js.Value, args: u32, argc: u32, flags: u8) -> js.Value fails { js.Error } {
     assert flags & js.FRAME_CONSTRUCT == 0
-    if args + 3 >= vm.stack_len { fail vm.throw_range(js.TOO_DEEP) }
+    if !vm.stack_fits(args + 3) { fail vm.throw_range(js.TOO_DEEP) }
     let list = argument_list(mut vm, args, argc)?
     let f = slow_function(mut vm, "proxyCall")?
     vm.put(args, p)
@@ -311,7 +311,7 @@ priv fn enter_closure(mut vm: js.Vm, callee: js.Value, this: js.Value, ret_sp: u
     let c = vm.heap.code(code)
     let nslots = c.nslots.to_u32()
     let nparams = c.nparams.to_u32()
-    if !vm.frame_fits() || args + nslots + c.stack + 16 >= vm.stack_len {
+    if !vm.frame_fits() || !vm.stack_fits(args + nslots + c.stack + 16) {
         fail vm.throw_range(js.TOO_DEEP)
     }
     let bound_this = bind_this(mut vm, c.flags, this)?
@@ -371,7 +371,7 @@ priv fn call_spread(mut vm: js.Vm, end: u32, is_new: bool, next: u32) fails { js
     let list = vm.at(end - 1)
     let o = vm.obj(list)
     let n = o.b
-    if end + n + 16 >= vm.stack_len { fail vm.throw_range(js.TOO_DEEP) }
+    if !vm.stack_fits(end + n + 16) { fail vm.throw_range(js.TOO_DEEP) }
     assert o.buffered() == n
     vm.load_slots(end - 1, o.a, 0, n)
     vm.sp = end - 1 + n

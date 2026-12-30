@@ -1,0 +1,141 @@
+// Ports the code construction of Zig 0.17.1's std.compress.flate.Compress, whose bytes
+// src/python/nat_zlib.zig at 540b43a6 returns. Ties between equal frequencies follow its heap, so a
+// block gets the same codes. The approach is zlib's (trees.c, v1.3.1, line 625).
+namespace python.deflate
+
+const MAX_LEAFS: u64 = 286
+const MAX_NODES: u64 = 572
+
+/// The codes of an alphabet, their bits in the order a stream holds them, and the lengths, 0 for a
+/// symbol without a code. `cost` is the bits that every symbol takes together, and `last` the last
+/// symbol with a code.
+struct Codes { codes: Vec<u16>, bits: Vec<u8>, cost: u32, last: u64 }
+
+/// A node of the tree, with the frequency above the depth, so that the lighter and then the shallower
+/// node compares less.
+fn node_weight(freq: u16, depth: u32) -> u32 { freq.to_u32() << 16 | depth }
+
+fn sift_down(weights: [u32; 572], mut heap: [u16; 572], len: u64, start: u64) {
+    let i = start
+    while true {
+        let least = i
+        for child in i * 2 + 1..std.num.min(i * 2 + 3, len) {
+            if weights[heap[child].to_u64()] < weights[heap[least].to_u64()] { least = child }
+        }
+        if least == i { return }
+        let moved = heap[i]
+        heap[i] = heap[least]
+        heap[least] = moved
+        i = least
+    }
+}
+
+/// Codes of at most `max_bits` bits for `freqs`. At least one symbol gets a code, and at least two
+/// unless `lone` allows a single one.
+fn build_codes(freqs: [u16], max_bits: u64, lone: bool) -> Codes {
+    let out = Codes { codes: Vec.filled(freqs.len(), 0), bits: Vec.filled(freqs.len(), 0), cost: 0, last: 0 }
+    // Leaves come first, and inner nodes from MAX_LEAFS on.
+    let weights: [u32; 572] = [0; 572]
+    let parents: [u16; 572] = [0; 572]
+    // The heap lies at the start, and at the end the nodes that left it, the heaviest first.
+    let nodes: [u16; 572] = [0; 572]
+    let heap_len: u64 = 0
+    for i in 0..freqs.len() {
+        weights[i] = node_weight(freqs[i], 0)
+        if freqs[i] != 0 {
+            nodes[heap_len] = i.to_u16()
+            heap_len += 1
+        }
+    }
+    if heap_len == 0 {
+        nodes[0] = 0
+        heap_len = 1
+    }
+    if heap_len == 1 && lone {
+        out.last = nodes[0].to_u64()
+        out.bits[out.last] = 1
+        out.cost = freqs[out.last].to_u32()
+        return out
+    }
+    out.last = std.num.max(nodes[heap_len - 1].to_u64(), 1)
+    if heap_len == 1 {
+        nodes[1] = if nodes[0] == 0 { 1 } else { 0 }
+        heap_len = 2
+    }
+    for i in 0..heap_len / 2 { sift_down(weights, mut nodes, heap_len, heap_len / 2 - 1 - i) }
+    let inner = MAX_LEAFS
+    let sorted = MAX_NODES
+    while heap_len > 1 {
+        let a = nodes[0].to_u64()
+        nodes[0] = nodes[heap_len - 1]
+        heap_len -= 1
+        sift_down(weights, mut nodes, heap_len, 0)
+        let b = nodes[0].to_u64()
+        sorted -= 2
+        nodes[sorted] = b.to_u16()
+        nodes[sorted + 1] = a.to_u16()
+        let depth = std.num.max(weights[a] & 0xffff, weights[b] & 0xffff) + 1
+        weights[inner] = node_weight((weights[a] >> 16).to_u16() + (weights[b] >> 16).to_u16(), depth)
+        parents[a] = inner.to_u16()
+        parents[b] = inner.to_u16()
+        nodes[0] = inner.to_u16()
+        inner += 1
+        sift_down(weights, mut nodes, heap_len, 0)
+    }
+    sorted -= 1
+    nodes[sorted] = nodes[0]
+    let counts: [u32; 16] = [0; 16]
+    assign_bits(mut out.bits, mut counts, parents, nodes[sorted..], max_bits)
+    out.assign_codes(freqs, counts)
+    out
+}
+
+/// Gives each leaf its depth in the tree as its length, then shortens the codes longer than `max_bits`.
+/// `sorted` holds the root first, and a node after its parent.
+fn assign_bits(mut bits: [u8], mut counts: [u32; 16], parents: [u16; 572], sorted: [u16], max_bits: u64) {
+    let depths: [u8; 572] = [0; 572]
+    let over: u64 = 0
+    for i in 1..sorted.len() {
+        let node = sorted[i].to_u64()
+        let depth = depths[parents[node].to_u64()].to_u64()
+        if depth == max_bits { over += 1 } else { depth += 1 }
+        depths[node] = depth.to_u8()
+        if node < MAX_LEAFS {
+            counts[depth] += 1
+            bits[node] = depth.to_u8()
+        }
+    }
+    if over == 0 { return }
+    while over > 0 {
+        let deepest = max_bits - 1
+        while counts[deepest] == 0 { deepest -= 1 }
+        while over > 0 && deepest < max_bits {
+            // An inner node takes the place of a leaf, which moves below it beside one that was too deep.
+            counts[deepest] -= 1
+            counts[deepest + 1] += 2
+            counts[max_bits] -= 1
+            over -= 2
+            deepest += 1
+        }
+    }
+    let i: u64 = 0
+    for len in 1..16 {
+        for _ in 0..counts[len] {
+            while sorted[i].to_u64() >= MAX_LEAFS { i += 1 }
+            bits[sorted[i].to_u64()] = len.to_u8()
+            i += 1
+        }
+    }
+}
+
+fn Codes.assign_codes(mut c: Codes, freqs: [u16], counts: [u32; 16]) {
+    let next: [u32; 17] = [0; 17]
+    for len in 1..16 { next[len + 1] = (next[len] + counts[len]) * 2 }
+    for i in 0..freqs.len() {
+        let len = c.bits[i].to_u64()
+        if len == 0 { continue }
+        c.codes[i] = reverse(next[len], len.to_u32()).to_u16()
+        next[len] += 1
+        c.cost += freqs[i].to_u32() * len.to_u32()
+    }
+}

@@ -181,7 +181,7 @@ priv fn class_body(mut c: Compiler, outer_name: u32, decorated: bool) fails { Er
     let s = c.open_scope()
     let class_decs = EMPTY
     if decorated { class_decs = hidden_const(mut c, s, "%cdecs")? }
-    if c.tok.kind is .Ident | .EscapedIdent && !c.is("extends") && !(c.typed && c.is("implements")) {
+    if c.tok.kind is .Ident | .EscapedIdent && !c.is("extends") && !(c.typed() && c.is("implements")) {
         let at = c.tok.start
         name = c.binding_name()?
         if strict_reserved(name) { fail c.err(at, "invalid variable name in strict mode") }
@@ -193,14 +193,14 @@ priv fn class_body(mut c: Compiler, outer_name: u32, decorated: bool) fails { Er
         }
     }
     c.hint = .None
-    if c.typed && c.is("<") { c.ts_parameters()? }
+    if c.typed() && c.is("<") { c.ts_parameters()? }
     let derived = c.eat("extends")?
     if derived {
         let t = c.call_member()?
         c.materialize(t)?
         c.emit(.Heritage)
     }
-    if c.typed {
+    if c.typed() {
         if derived && c.is("<") { type_arguments(mut c)? }
         c.ts_implements()?
     }
@@ -280,11 +280,11 @@ priv fn class_element(mut c: Compiler, mut b: ClassBody) fails { Error } {
         c.decorators()?
         m.decs = hidden_const(mut c, b.scope, "%decs")?
     }
-    let erased = c.typed && c.ts_modifiers()?
-    if c.is("static") && !c.next_is("(") && !c.next_is("=") && !c.next_is(";") && !c.next_is("}") && (!c.typed || modifier(mut c) || c.next_is("{")) {
+    let erased = c.typed() && c.ts_modifiers()?
+    if c.is("static") && !c.next_is("(") && !c.next_is("=") && !c.next_is(";") && !c.next_is("}") && (!c.typed() || modifier(mut c) || c.next_is("{")) {
         c.advance()?
         m.is_static = true
-        if c.typed {
+        if c.typed() {
             let more = c.ts_modifiers()?
             erased = erased || more
         }
@@ -295,7 +295,7 @@ priv fn class_element(mut c: Compiler, mut b: ClassBody) fails { Error } {
         }
     }
     m.start = c.tok.start
-    if c.typed && c.ts_index_signature()? { return }
+    if c.typed() && c.ts_index_signature()? { return }
     // An ambient key must not evaluate its expression or allocate a field.
     if erased && c.eat("[")? {
         c.skip_balanced()?
@@ -312,7 +312,7 @@ priv fn class_element(mut c: Compiler, mut b: ClassBody) fails { Error } {
     member_prefix(mut c, mut m)?
     if c.tok.kind == .PrivateName {
         if erased { fail c.unexpected() }
-        if c.next_is("(") || (c.typed && c.next_is("<")) {
+        if c.next_is("(") || (c.typed() && c.next_is("<")) {
             private_method(mut c, mut b, m)?
         } else {
             class_field(mut c, mut b, m)?
@@ -324,7 +324,7 @@ priv fn class_element(mut c: Compiler, mut b: ClassBody) fails { Error } {
         c.assignment()?
         c.expect("]")?
         c.emit(.ToPropertyKey)
-        if c.typed { if c.is("<") { c.ts_parameters()? } else { c.ts_field_type()? } }
+        if c.typed() { if c.is("<") { c.ts_parameters()? } else { c.ts_field_type()? } }
         if c.is("(") { computed_method(mut c, mut b, m)? } else { computed_field(mut c, mut b, m)? }
         return
     }
@@ -342,7 +342,7 @@ priv fn named_element(mut c: Compiler, mut b: ClassBody, m: Member, erased: bool
     let key = c.property_key()?
     let is_ctor = !m.is_static && named == CONSTRUCTOR
     let static_proto = m.is_static && named == PROTOTYPE
-    if c.typed {
+    if c.typed() {
         c.eat("?")?
         if !is_ctor && c.is("<") { c.ts_parameters()? }
         if c.is("(") && c.ts_signature()? { return }
@@ -391,7 +391,7 @@ priv fn method_options(m: Member, loc: u32, name: u32) -> FnOptions {
 
 /// Reads a member's `async`, `get` or `set`, and `*` prefixes into `m`.
 priv fn member_prefix(mut c: Compiler, mut m: Member) fails { Error } {
-    if c.typed && c.tok.kind == .Ident && !modifier(mut c) { return }
+    if c.typed() && c.tok.kind == .Ident && !modifier(mut c) { return }
     if c.is("async") && !c.next_is("(") && !c.next_is("=") && !c.next_newline() {
         c.advance()?
         m.is_async = true
@@ -472,7 +472,7 @@ priv fn class_field(mut c: Compiler, mut b: ClassBody, m: Member) fails { Error 
     } else {
         k = c.property_key()?
     }
-    if c.typed { c.ts_field_type()? }
+    if c.typed() { c.ts_field_type()? }
     c.emit_ref(THIS, .Get)?
     if !private { c.emit_u16(.PushConst, k) }
     if c.eat("=")? { c.named_value(if private { name } else { EMPTY })? } else { c.emit(.PushUndefined) }

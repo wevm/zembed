@@ -1,0 +1,406 @@
+// Ports src/sdk/history.zig at 0d603e44: Git objects and an index rebuilt from GitHub's REST
+// replies, for the `.git` directory that github_git.blood serves.
+//
+// Trees and blobs rebuild exactly. GitHub reports a commit's times in UTC, so `commit_text` tries
+// each time zone in use until the bytes have the commit's name. A signed commit rebuilds from the
+// payload GitHub verified. A commit with a header the API leaves out, such as `mergetag`, matches
+// no try and keeps UTC times without that header. Every function here is pure.
+//
+// Differences from Zig: a try patches the two zones in one buffer instead of printing the commit
+// again, and `sort_entries` is stable where Zig's heap sort is not. Only a tree that names one
+// entry twice, which Git refuses, can order its entries another way.
+namespace sdk.history
+
+@derive(Copy, Eq, Show)
+pub enum Kind { Blob, Tree, Commit }
+
+pub const MODE_TREE: u32 = 0x4000
+pub const MODE_LINK: u32 = 0xA000
+pub const MODE_SUBMODULE: u32 = 0xE000
+
+pub struct Person { name: Vec<u8> = [], email: Vec<u8> = [], date: Vec<u8> }
+
+/// A commit as a `commits` reply holds it. `tree` and `parents` hold hexadecimal names.
+pub struct Commit {
+    author: Person
+    committer: Person
+    message: Vec<u8>
+    tree: Vec<u8>
+    payload: Option<Vec<u8>> = .None
+    signature: Option<Vec<u8>> = .None
+    parents: Vec<Vec<u8>> = []
+}
+
+/// Minutes east of UTC of the zones in use, with the most common ones first.
+const ZONES: [i32; 40] = [
+    0, -480, -420, 60, 120, -300, -240, 480, 330, 540, -360, 180, 600, 660, 420, 780, -180, 720, 300, 240,
+    210, 270, 345, 360, 390, 525, 570, 630, 765, 825, 840, -60, -120, -150, -210, -540, -570, -600, -660, -720,
+]
+
+fn kind_name(kind: Kind) -> str {
+    match kind {
+        .Blob => "blob",
+        .Tree => "tree",
+        .Commit => "commit",
+    }
+}
+
+fn header(kind: Kind, len: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_bytes(kind_name(kind))
+    out.push(' ')
+    sdk.json.push_u64(mut out, len)
+    out.push(0)
+    out
+}
+
+/// The name Git gives an object: the SHA-1 of its header and its bytes.
+pub fn name(kind: Kind, data: [u8]) -> [u8; 20] {
+    let hash = std.crypto.Sha1.new()
+    hash.update(header(kind, data.len()))
+    hash.update(data)
+    hash.finish()
+}
+
+fn hex_digit(b: u8) -> Option<u8> {
+    if b >= '0' && b <= '9' { return .Some(b - '0') }
+    if b >= 'a' && b <= 'f' { return .Some(b - 'a' + 10) }
+    if b >= 'A' && b <= 'F' { .Some(b - 'A' + 10) } else { .None }
+}
+
+/// The byte two hexadecimal digits write.
+pub fn hex_byte(high: u8, low: u8) -> Option<u8> {
+    let .Some(a) = hex_digit(high) else { return .None }
+    let .Some(b) = hex_digit(low) else { return .None }
+    .Some(a * 16 + b)
+}
+
+/// The object name that 40 hexadecimal digits write.
+pub fn parse_oid(text: [u8]) -> Option<[u8; 20]> {
+    if text.len() != 40 { return .None }
+    let out: [u8; 20] = [0; 20]
+    for i in 0..20 {
+        let .Some(b) = hex_byte(text[i * 2], text[i * 2 + 1]) else { return .None }
+        out[i] = b
+    }
+    .Some(out)
+}
+
+const DIGITS: [u8; 16] = b"0123456789abcdef"
+
+pub fn push_hex(mut out: Vec<u8>, bytes: [u8]) {
+    for b in bytes {
+        out.push(DIGITS[(b >> 4).to_u64()])
+        out.push(DIGITS[(b & 15).to_u64()])
+    }
+}
+
+/// An unsigned number up to `max`, as Zig's `parseInt` reads it: a sign, and underscores between
+/// digits.
+pub fn read_number(text: [u8], base: u64, max: u64) -> Option<u64> {
+    let negative = !text.is_empty() && text[0] == '-'
+    let digits = if negative || (!text.is_empty() && text[0] == '+') { text[1..] } else { text }
+    if digits.is_empty() || digits[0] == '_' || digits[digits.len() - 1] == '_' { return .None }
+    let v: u64 = 0
+    for b in digits {
+        if b == '_' { continue }
+        if b < '0' || (b - '0').to_u64() >= base { return .None }
+        v = v * base + (b - '0').to_u64()
+        if v > max { return .None }
+    }
+    if negative && v != 0 { .None } else { .Some(v) }
+}
+
+fn push_padded(mut out: Vec<u8>, n: u32) {
+    out.push('0' + (n / 10).to_u8())
+    out.push('0' + (n % 10).to_u8())
+}
+
+fn zone_text(minutes: i32) -> Vec<u8> {
+    let span = (if minutes < 0 { -minutes } else { minutes }).to_u32()
+    assert span < 1440
+    let out: Vec<u8> = [if minutes < 0 { '-' } else { '+' }]
+    push_padded(mut out, span / 60)
+    push_padded(mut out, span % 60)
+    out
+}
+
+/// Seconds since the epoch of `2026-12-28T00:00:00Z`, the one form GitHub sends.
+fn seconds(text: [u8]) -> Option<i64> {
+    if text.len() != 20 || text[19] != 'Z' { return .None }
+    let part: [i64; 6] = [0; 6]
+    let starts: [u64; 7] = [0, 5, 8, 11, 14, 17, 20]
+    for i in 0..6 {
+        let .Some(v) = read_number(text[starts[i]..starts[i + 1] - 1], 10, 4294967295) else { return .None }
+        part[i] = v.to_i64()
+    }
+    let month = part[1]
+    let day = part[2]
+    if month < 1 || month > 12 || day < 1 || day > 31 { return .None }
+    // Count years from March, so a leap day ends its year. Year 0 starts in the year before it.
+    let y = if month <= 2 { part[0] - 1 } else { part[0] }
+    let m = (month + 9) % 12
+    let leaps = if y < 0 { -1 } else { y / 4 - y / 100 + y / 400 }
+    let days = 365 * y + leaps + (153 * m + 2) / 5 + day - 1 - 719468
+    .Some(((days * 24 + part[3]) * 60 + part[4]) * 60 + part[5])
+}
+
+/// A commit's bytes, and where its two zones start.
+struct Draft { text: Vec<u8>, authored: u64 = 0, committed: u64 = 0 }
+
+fn Draft.person(mut d: Draft, role: str, who: Person, time: i64) -> u64 {
+    d.text.push_bytes(role)
+    d.text.push_bytes(who.name)
+    d.text.push_bytes(" <")
+    d.text.push_bytes(who.email)
+    d.text.push_bytes("> ")
+    sdk.json.push_i64(mut d.text, time)
+    d.text.push(' ')
+    let at = d.text.len()
+    d.text.push_bytes("+0000\n")
+    at
+}
+
+fn draft(json: Commit, written: i64, committed: i64, end: str) -> Draft {
+    let d = Draft { text: [] }
+    d.text.push_bytes("tree ")
+    d.text.push_bytes(json.tree)
+    d.text.push('\n')
+    for parent in json.parents {
+        d.text.push_bytes("parent ")
+        d.text.push_bytes(parent)
+        d.text.push('\n')
+    }
+    let first = d.person("author ", json.author, written)
+    d.authored = first
+    let second = d.person("committer ", json.committer, committed)
+    d.committed = second
+    d.text.push('\n')
+    d.text.push_bytes(json.message)
+    d.text.push_bytes(end)
+    d
+}
+
+fn Draft.set_zones(mut d: Draft, theirs: [u8], ours: [u8]) {
+    for i in 0..5 {
+        d.text[d.authored + i] = theirs[i]
+        d.text[d.committed + i] = ours[i]
+    }
+}
+
+/// The bytes of commit `oid`. None for a date GitHub never sends.
+pub fn commit_text(oid: [u8; 20], json: Commit) -> Option<Vec<u8>> {
+    if json.payload is .Some(payload) {
+        if json.signature is .Some(signature) { if signed_text(oid, payload, signature) is .Some(text) { return .Some(text) } }
+    }
+    let .Some(written) = seconds(json.author.date) else { return .None }
+    let .Some(committed) = seconds(json.committer.date) else { return .None }
+    // GitHub drops the newline that ends most messages.
+    let whole = draft(json, written, committed, "\n")
+    let bare = draft(json, written, committed, "")
+    let names: Vec<Vec<u8>> = []
+    for zone in ZONES { names.push(zone_text(zone)) }
+    for i in 0..ZONES.len() { if whole.matches(mut bare, names[i], names[i], oid) is .Some(text) { return .Some(text) } }
+    // One person at one moment used one zone, which spares a merge the search over pairs.
+    let single = written == committed && json.author.email == json.committer.email
+    if !single {
+        for i in 0..ZONES.len() {
+            for j in 0..ZONES.len() {
+                if i == j { continue }
+                if whole.matches(mut bare, names[i], names[j], oid) is .Some(text) { return .Some(text) }
+            }
+        }
+    }
+    whole.set_zones(names[0], names[0])
+    .Some(whole.text)
+}
+
+fn Draft.matches(mut whole: Draft, mut bare: Draft, theirs: [u8], ours: [u8], oid: [u8; 20]) -> Option<Vec<u8>> {
+    whole.set_zones(theirs, ours)
+    if name(.Commit, whole.text) == oid { return .Some(whole.text.clone()) }
+    bare.set_zones(theirs, ours)
+    if name(.Commit, bare.text) == oid { .Some(bare.text.clone()) } else { .None }
+}
+
+/// The signature is the last header, and each of its lines after the first starts with a space.
+fn signed_text(oid: [u8; 20], payload: [u8], signature: [u8]) -> Option<Vec<u8>> {
+    let split = std.bytes.find(payload, 0, payload.len(), "\n\n")
+    if split >= payload.len() { return .None }
+    let len = signature.len()
+    while len > 0 && signature[len - 1] == '\n' { len -= 1 }
+    for tail in 0..3 {
+        let text = payload[..split].to_vec()
+        text.push_bytes("\ngpgsig ")
+        for b in signature[..len] {
+            text.push(b)
+            if b == '\n' { text.push(' ') }
+        }
+        for _ in 0..tail { text.push_bytes("\n ") }
+        text.push_bytes(payload[split..])
+        if name(.Commit, text) == oid { return .Some(text) }
+        text.push('\n')
+        if name(.Commit, text) == oid { return .Some(text) }
+    }
+    .None
+}
+
+/// The tree and the parents a commit's bytes name, or none for bytes that are no commit.
+pub fn links(text: [u8]) -> Option<([u8; 20], Vec<[u8; 20]>)> {
+    if text.len() < 46 || !text.starts_with("tree ") || text[45] != '\n' { return .None }
+    let .Some(tree) = parse_oid(text[5..45]) else { return .None }
+    let parents: Vec<[u8; 20]> = []
+    let at: u64 = 46
+    while text[at..].starts_with("parent ") {
+        let end = std.bytes.find_byte_opt(text[at..], '\n') ?? (text.len() - at)
+        let .Some(parent) = parse_oid(text[at + 7..at + end]) else { return .None }
+        parents.push(parent)
+        at = std.num.min(at + end + 1, text.len())
+    }
+    .Some((tree, parents))
+}
+
+pub struct Entry { mode: u32, name: Vec<u8>, oid: [u8; 20] }
+
+pub fn order(a: [u8], b: [u8]) -> std.Ordering {
+    let n = std.num.min(a.len(), b.len())
+    for i in 0..n { if a[i] != b[i] { return a[i].cmp(b[i]) } }
+    a.len().cmp(b.len())
+}
+
+/// The byte after `at` bytes of the name, where a directory's name ends in `/`.
+fn Entry.byte(e: Entry, at: u64) -> u8 {
+    if at < e.name.len() { return e.name[at] }
+    if e.mode == MODE_TREE { '/' } else { 0 }
+}
+
+fn before(a: Entry, b: Entry) -> std.Ordering {
+    let shared = std.num.min(a.name.len(), b.name.len())
+    let first = order(a.name[..shared], b.name[..shared])
+    if first == .Equal { a.byte(shared).cmp(b.byte(shared)) } else { first }
+}
+
+fn push_octal(mut out: Vec<u8>, n: u32) {
+    let shift: u32 = 0
+    while n >> shift > 7 { shift += 3 }
+    loop {
+        out.push('0' + (n >> shift & 7).to_u8())
+        if shift == 0 { break }
+        shift -= 3
+    }
+}
+
+/// A tree object of `entries`, in the order Git keeps them.
+pub fn tree_text(move entries: Vec<Entry>) -> Vec<u8> {
+    let list = move entries
+    list.sort_by { a, b => before(a, b) }
+    let out: Vec<u8> = []
+    for e in list {
+        push_octal(mut out, e.mode)
+        out.push(' ')
+        out.push_bytes(e.name)
+        out.push(0)
+        out.push_bytes(e.oid)
+    }
+    out
+}
+
+/// Reads the entry of a tree object at `at`, and moves `at` past it. A damaged tree ends early.
+pub fn next_entry(tree: [u8], mut at: u64) -> Option<Entry> {
+    let rest = tree[at..]
+    let .Some(space) = std.bytes.find_byte_opt(rest, ' ') else { return .None }
+    let .Some(past) = std.bytes.find_byte_opt(rest[space..], 0) else { return .None }
+    let nul = space + past
+    if rest.len() < nul + 21 { return .None }
+    let .Some(mode) = read_number(rest[..space], 8, 4294967295) else { return .None }
+    let oid: [u8; 20] = [0; 20]
+    for i in 0..20 { oid[i] = rest[nul + 1 + i] }
+    at += nul + 21
+    .Some(Entry { mode: mode.to_u32(), name: rest[space + 1..nul].to_vec(), oid })
+}
+
+/// The bytes of one stored block of a zlib stream, at most.
+const MAX_STORED: u64 = 65535
+const ADLER: u32 = 65521
+
+struct Adler { a: u32 = 1, b: u32 = 0 }
+
+/// 5552 bytes keep both sums within 32 bits before they reduce.
+fn Adler.update(mut s: Adler, data: [u8]) {
+    let at: u64 = 0
+    while at < data.len() {
+        let end = std.num.min(at + 5552, data.len())
+        let a = s.a
+        let b = s.b
+        for byte in data[at..end] {
+            a += byte.to_u32()
+            b += a
+        }
+        s.a = a % ADLER
+        s.b = b % ADLER
+        at = end
+    }
+}
+
+/// Appends an object's loose file: a zlib stream that stores its header and bytes.
+pub fn push_loose(mut out: Vec<u8>, kind: Kind, data: [u8]) {
+    let head = header(kind, data.len())
+    let sum = Adler {}
+    sum.update(head)
+    sum.update(data)
+    out.push(0x78)
+    out.push(1)
+    push_stored(mut out, head, data.is_empty())
+    let at: u64 = 0
+    while at < data.len() {
+        let end = std.num.min(at + MAX_STORED, data.len())
+        push_stored(mut out, data[at..end], end == data.len())
+        at = end
+    }
+    push_be32(mut out, sum.b << 16 | sum.a)
+}
+
+fn push_stored(mut out: Vec<u8>, data: [u8], last: bool) {
+    let size = data.len().to_u32()
+    out.push(if last { 1 } else { 0 })
+    push_le16(mut out, size)
+    push_le16(mut out, size ^ 65535)
+    out.push_bytes(data)
+}
+
+fn push_le16(mut out: Vec<u8>, n: u32) {
+    out.push((n & 255).to_u8())
+    out.push((n >> 8 & 255).to_u8())
+}
+
+fn push_be32(mut out: Vec<u8>, n: u32) { for i in 0u32..4 { out.push((n >> (24 - 8 * i) & 255).to_u8()) } }
+
+/// Starts a version 2 index of `count` entries, one `push_staged` each in path order.
+pub fn index_start(count: u32) -> Vec<u8> {
+    let out: Vec<u8> = b"DIRC".to_vec()
+    push_be32(mut out, 2)
+    push_be32(mut out, count)
+    out
+}
+
+/// The times, device, inode and owner stay zero, so Git compares each file by content.
+pub fn push_staged(mut out: Vec<u8>, path: [u8], mode: u32, size: u32, oid: [u8; 20]) {
+    assert !path.is_empty()
+    let first = out.len()
+    for _ in 0..6 { push_be32(mut out, 0) }
+    push_be32(mut out, mode)
+    push_be32(mut out, 0)
+    push_be32(mut out, 0)
+    push_be32(mut out, size)
+    out.push_bytes(oid)
+    let named = std.num.min(path.len(), 0xFFF).to_u32()
+    out.push((named >> 8).to_u8())
+    out.push((named & 255).to_u8())
+    out.push_bytes(path)
+    // One to eight zero bytes end the path and align the next entry.
+    for _ in 0..8 - (out.len() - first) % 8 { out.push(0) }
+}
+
+pub fn index_finish(mut out: Vec<u8>) {
+    let sum = std.crypto.sha1(out)
+    out.push_bytes(sum)
+}

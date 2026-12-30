@@ -1,0 +1,297 @@
+// Ports src/shell/copy.zig at 6818f0cd: `cp` and `mv` of GNU coreutils 9.4.
+namespace shell.cmd.copy
+
+const MAX_ENTRIES: u64 = 1 << 20
+const WRITABLE: u32 = 128
+
+struct Options {
+    name: Vec<u8>
+    recursive: bool = false
+    preserve: bool = false
+    no_clobber: bool = false
+    verbose: bool = false
+    update: bool = false
+    /// Copies links as links. Without it only a recursive copy does, below its operands.
+    links: bool = false
+    follow: bool = false
+    hard: bool = false
+    soft: bool = false
+    parents: bool = false
+    backup: bool = false
+    no_dir: bool = false
+    dir: Option<Vec<u8>> = Option.None
+}
+
+/// A source and where it goes.
+struct Pair { from: Vec<u8>, to: Vec<u8> }
+
+priv fn refuse(mut sh: shell.Shell, o: Options, parts: [[u8]]) -> u8 needs { shell.Host } {
+    sh.usage([o.name[..], ": ", shell.concat(parts)[..]])
+    1
+}
+
+priv fn no_source(mut sh: shell.Shell, o: Options, path: [u8]) -> u8 needs { shell.Host } {
+    refuse(mut sh, o, ["cannot stat '", path, "': No such file or directory"])
+}
+
+/// Reads the command line. `None` after a message.
+priv fn parse(mut sh: shell.Shell, argv: [Vec<u8>], mut o: Options) -> Option<Vec<Vec<u8>>> needs { shell.Host } {
+    let words: Vec<Vec<u8>> = []
+    let i: u64 = 1
+    while i < argv.len() {
+        let arg = argv[i][..]
+        i += 1
+        if arg.len() < 2 || arg[0] != '-' { words.push(arg.to_vec()); continue }
+        if shell.starts(arg, "--") {
+            if shell.starts(arg, "--target-directory=") { o.dir = .Some(arg[19..].to_vec()) }
+            if arg == b"--parents" { o.parents = true }
+            if arg == b"--recursive" { o.recursive = true }
+            if arg == b"--verbose" { o.verbose = true }
+            if arg == b"--no-clobber" { o.no_clobber = true }
+            continue
+        }
+        for k in 1..arg.len() {
+            if arg[k] == 't' {
+                if k + 1 < arg.len() { o.dir = .Some(arg[k + 1..].to_vec()); break }
+                if i >= argv.len() {
+                    let _ = sh.try_help(o.name, ["option requires an argument -- 't'"], 1)
+                    return .None
+                }
+                o.dir = .Some(argv[i].clone())
+                i += 1
+                break
+            }
+            if !o.set(arg[k]) {
+                let _ = sh.try_help(o.name, ["invalid option -- '", arg[k..k + 1], "'"], 1)
+                return .None
+            }
+        }
+    }
+    .Some(words)
+}
+
+priv fn Options.set(mut o: Options, c: u8) -> bool {
+    match c {
+        'r' | 'R' => { o.recursive = true }
+        'p' => { o.preserve = true }
+        'a' => { o.recursive = true; o.preserve = true; o.links = true }
+        'n' => { o.no_clobber = true }
+        'f' => { o.no_clobber = false }
+        'i' | 'c' | 'H' => {}
+        'v' => { o.verbose = true }
+        'u' => { o.update = true }
+        'P' | 'd' => { o.links = true }
+        'L' => { o.follow = true }
+        'l' => { o.hard = true }
+        's' => { o.soft = true }
+        'b' => { o.backup = true }
+        'T' => { o.no_dir = true }
+        _ => return false
+    }
+    true
+}
+
+/// Pairs each source with its destination. `None` after a message.
+priv fn plan(mut sh: shell.Shell, o: Options, words: [Vec<u8>]) -> Option<Vec<Pair>> needs { shell.Host } {
+    if words.is_empty() {
+        let _ = sh.try_help(o.name, ["missing file operand"], 1)
+        return .None
+    }
+    let out: Vec<Pair> = []
+    if o.dir is .Some(d) {
+        for s in words { out.push(Pair { from: s.clone(), to: into(d, s, o.parents) }) }
+        return .Some(out)
+    }
+    if words.len() == 1 {
+        let _ = sh.try_help(o.name, ["missing destination file operand after '", words[0][..], "'"], 1)
+        return .None
+    }
+    let last = words[words.len() - 1][..]
+    let is_dir = !o.no_dir && sh.is_dir(last)
+    if !is_dir && (words.len() > 2 || o.parents) {
+        let _ = refuse(mut sh, o, ["target '", last, "': Not a directory"])
+        return .None
+    }
+    for s in words[..words.len() - 1] {
+        out.push(Pair { from: s.clone(), to: if is_dir { into(last, s, o.parents) } else { last.to_vec() } })
+    }
+    .Some(out)
+}
+
+priv fn into(dir: [u8], src: [u8], parents: bool) -> Vec<u8> {
+    let tail = if parents { shell.trim_left(src, "/") } else { shell.base_name(shell.trim_right(src, "/")) }
+    shell.concat([shell.trim_right(dir, "/"), "/", tail])
+}
+
+/// Whether `to` is below the directory `from`.
+priv fn below(to: [u8], from: [u8]) -> bool { shell.starts(to, from) && to.len() > from.len() && to[from.len()] == '/' }
+
+/// Runs a request whose failure does not matter.
+priv fn attempt(mut sh: shell.Shell, r: files.Request) needs { shell.Host } { let _ = try sh.volume_op(r) }
+
+pub fn cp(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error } {
+    let o = Options { name: b"cp".to_vec() }
+    let .Some(words) = parse(mut sh, argv, mut o) else { return 1 }
+    let .Some(pairs) = plan(mut sh, o, words) else { return 1 }
+    let status: u8 = 0
+    for p in pairs { status |= copy_one(mut sh, o, p.from, p.to)? }
+    status
+}
+
+priv fn copy_one(mut sh: shell.Shell, o: Options, src: [u8], dest: [u8]) -> u8 needs { shell.Host } fails { shell.Error } {
+    if !(sh.open_fd(src) is .Closed) || !(sh.open_fd(dest) is .Closed) { return copy_device(mut sh, o, src, dest)? }
+    let found = sh.stat(src)
+    if found is .None { found = sh.lstat(src) }
+    let .Some(st) = found else { return no_source(mut sh, o, src) }
+    if st.directory && !o.recursive { return refuse(mut sh, o, ["-r not specified; omitting directory '", src, "'"]) }
+    let from = sh.resolve(src)
+    let to = sh.resolve(dest)
+    if from[..] == to[..] { return refuse(mut sh, o, ["'", src, "' and '", dest, "' are the same file"]) }
+    if st.directory && below(to, from) {
+        attempt(mut sh, files.Request { op: .Mkdir, path: dest })
+        return refuse(mut sh, o, ["cannot copy a directory, '", src, "', into itself, '", dest, "'"])
+    }
+    if o.parents && shell.dir_name(dest) is .Some(d) { attempt(mut sh, files.Request { op: .Mkdir, path: d, whole: true }) }
+    if st.directory { copy_tree(mut sh, o, src, dest)? } else { copy_entry(mut sh, o, src, dest, true)? }
+}
+
+/// Copies from or to a descriptor.
+priv fn copy_device(mut sh: shell.Shell, o: Options, src: [u8], dest: [u8]) -> u8 needs { shell.Host } fails { shell.Error } {
+    let read = try sh.read_path(src)
+    if read is .Err(e) {
+        if e is .OutOfMemory | .Limit { fail e }
+        return no_source(mut sh, o, src)
+    }
+    let data = read?
+    let wrote = try sh.write_path(dest, data, false)
+    if wrote is .Err(e) {
+        if e is .OutOfMemory | .Limit { fail e }
+        return refuse(mut sh, o, ["cannot create regular file '", dest, "': ", shell.change_message(e)])
+    }
+    0
+}
+
+/// Copies a directory and all below it, in the order of their names.
+priv fn copy_tree(mut sh: shell.Shell, o: Options, src: [u8], dest: [u8]) -> u8 needs { shell.Host } fails { shell.Error } {
+    let stack: Vec<Pair> = [Pair { from: shell.trim_right(src, "/").to_vec(), to: dest.to_vec() }]
+    let status: u8 = 0
+    let count: u64 = 0
+    while stack.try_pop() is .Some(p) {
+        if count >= MAX_ENTRIES { fail .Limit }
+        let top = count == 0
+        count += 1
+        let .Some(l) = sh.lstat(p.from) else { continue }
+        let link = shell.is_link(l.meta.mode)
+        let kept = link && !o.follow && !top
+        let st = l
+        // The mode of the scratch directory comes from its stat.
+        if !kept && (link || !sh.k.tmp.is_empty() && sh.resolve(p.from)[..] == sh.k.tmp[..]) { st = sh.stat(p.from) ?? l }
+        if !st.directory || kept {
+            status |= copy_entry(mut sh, o, p.from, p.to, top)?
+            continue
+        }
+        if !sh.is_dir(p.to) {
+            let made = try sh.volume_op(files.Request { op: .Mkdir, path: p.to })
+            if made is .Err(e) {
+                status |= refuse(mut sh, o, ["cannot create directory '", p.to[..], "': ", shell.change_message(e)])
+                continue
+            }
+            set_mode(mut sh, o, p.to, st.meta)?
+        }
+        if o.verbose { sh.print(1, ["'", p.from[..], "' -> '", p.to[..], "'\n"])? }
+        let names = sh.list_dir(p.from)
+        let k = names.len()
+        while k > 0 {
+            k -= 1
+            stack.push(Pair { from: shell.concat([p.from[..], "/", names[k][..]]), to: shell.concat([p.to[..], "/", names[k][..]]) })
+        }
+    }
+    status
+}
+
+/// Sets the mode of a new entry, and its times with `-p`.
+priv fn set_mode(mut sh: shell.Shell, o: Options, path: [u8], m: files.Meta) needs { shell.Host } fails { shell.Error } {
+    let mode = if o.preserve { m.mode & 4095 } else { m.mode & 511 & ~sh.env.umask }
+    let _ = sh.volume_op(files.Request { op: .Chmod, path, start: mode })?
+    if o.preserve {
+        let _ = sh.volume_op(files.Request { op: .Utimes, path, atime: m.atime, mtime: m.mtime })?
+    }
+}
+
+/// Copies one entry that is not a directory. `top` is whether it is an operand.
+priv fn copy_entry(mut sh: shell.Shell, o: Options, src: [u8], dest: [u8], top: bool) -> u8 needs { shell.Host } fails { shell.Error } {
+    let .Some(l) = sh.lstat(src) else { return no_source(mut sh, o, src) }
+    let keep_link = shell.is_link(l.meta.mode) && !o.follow && (o.links || o.recursive && !top)
+    let old = sh.lstat(dest)
+    if old is .Some(d) && (o.no_clobber || o.update && d.meta.mtime >= l.meta.mtime) { return 0 }
+    if o.verbose { sh.print(1, ["'", src, "' -> '", dest, "'\n"])? }
+    if keep_link || o.soft || o.hard {
+        if old is .Some(_) { attempt(mut sh, files.Request { op: .Remove, path: dest }) }
+        let target: Vec<u8> = []
+        if keep_link {
+            let r = sh.volume_op(files.Request { op: .Readlink, path: src })?
+            target = sh.reply_data(r).to_vec()
+        } else if o.soft { target = src.to_vec() } else { target = sh.resolve(dest) }
+        let made = if keep_link || o.soft {
+            try sh.volume_op(files.Request { op: .Symlink, path: dest, a: target })
+        } else {
+            let full = sh.resolve(src)
+            try sh.volume_op(files.Request { op: .Link, path: full, a: target })
+        }
+        if made is .Err(e) { return refuse(mut sh, o, ["cannot create '", dest, "': ", shell.change_message(e)]) }
+        return 0
+    }
+    let .Some(st) = sh.stat(src) else { return no_source(mut sh, o, src) }
+    let data = sh.read_file(src)?
+    let writable = old is .Some(d) && d.meta.mode & WRITABLE != 0
+    if old is .Some(_) && !writable { attempt(mut sh, files.Request { op: .Remove, path: dest }) }
+    let wrote = try sh.file_op(.Put, dest, data)
+    if wrote is .Err(e) { return refuse(mut sh, o, ["cannot create regular file '", dest, "': ", shell.change_message(e)]) }
+    if !writable || o.preserve { set_mode(mut sh, o, dest, st.meta)? }
+    0
+}
+
+pub fn mv(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error } {
+    let o = Options { name: b"mv".to_vec() }
+    let .Some(words) = parse(mut sh, argv, mut o) else { return 1 }
+    let .Some(pairs) = plan(mut sh, o, words) else { return 1 }
+    let status: u8 = 0
+    for p in pairs { status |= move_one(mut sh, o, p.from, p.to)? }
+    status
+}
+
+priv fn move_one(mut sh: shell.Shell, o: Options, src: [u8], dest: [u8]) -> u8 needs { shell.Host } fails { shell.Error } {
+    let .Some(l) = sh.lstat(src) else { return no_source(mut sh, o, src) }
+    let from = sh.resolve(src)
+    let to = sh.resolve(dest)
+    if from[..] == to[..] { return refuse(mut sh, o, ["'", src, "' and '", dest, "' are the same file"]) }
+    if l.directory && below(to, from) {
+        return refuse(mut sh, o, ["cannot move '", src, "' to a subdirectory of itself, '", dest, "'"])
+    }
+    if sh.lstat(dest) is .Some(d) {
+        if o.no_clobber || o.update && d.meta.mtime >= l.meta.mtime { return 0 }
+        if l.directory && !d.directory {
+            return refuse(mut sh, o, ["cannot overwrite non-directory '", dest, "' with directory '", src, "'"])
+        }
+        if !l.directory && d.directory {
+            return refuse(mut sh, o, ["cannot overwrite directory '", dest, "' with non-directory '", src, "'"])
+        }
+        if o.backup {
+            let _ = sh.volume_op(files.Request { op: .Rename, path: dest, a: shell.concat([dest, "~"]) })?
+        } else {
+            let gone = try sh.volume_op(files.Request { op: .Remove, path: dest, start: if d.directory { 4 } else { 0 } })
+            if gone is .Err(e) { return not_moved(mut sh, o, src, dest, e) }
+        }
+    }
+    let moved = try sh.volume_op(files.Request { op: .Rename, path: src, a: dest, whole: true, start: 2 })
+    if moved is .Err(e) { return not_moved(mut sh, o, src, dest, e) }
+    let old = sh.resolve(src)
+    let new = sh.resolve(dest)
+    sh.follow_rename(old, new)
+    if o.verbose { sh.print(1, ["renamed '", src, "' -> '", dest, "'\n"])? }
+    0
+}
+
+priv fn not_moved(mut sh: shell.Shell, o: Options, src: [u8], dest: [u8], e: shell.Error) -> u8 needs { shell.Host } {
+    refuse(mut sh, o, ["cannot move '", src, "' to '", dest, "': ", shell.change_message(e)])
+}

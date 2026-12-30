@@ -1,0 +1,518 @@
+// The store's commit order over a small SQLite: a model of two owners and one file explored whole,
+// the shipped calls replayed along each of its edges, a cut at each database call, damaged rows,
+// and random proposals against the store in memory.
+namespace sdk
+
+const BOX: str = "box"
+const VAULT: [u8; 32] = [7; 32]
+
+/// A proposal: a volume with one file, and the image that names its blocks.
+struct Draft { image: files.Image, tree: files.Volume }
+
+priv fn draft(text: str) -> Draft fails { files.Error } {
+    let tree = files.Volume.new()
+    let image = files.Image.new(VAULT, [9; 16], BOX, files.Access {})?
+    let _ = tree.apply_private(files.Access {}, files.Request { op: .Upsert, path: "/work/f", a: text })?
+    image.create(tree)?
+    Draft { image, tree }
+}
+
+/// A column's type code and value.
+struct Column { kind: u32 = 4, bytes: Vec<u8> = [], integer: i64 = 0 }
+
+struct HeadRow { id: Vec<u8>, token: Column, body: Column, previous: Column }
+
+struct BlockRow { id: Vec<u8>, digest: Vec<u8>, data: Column }
+
+struct Tables { heads: Vec<HeadRow> = [], blocks: Vec<BlockRow> = [] }
+
+@derive(Copy, Eq)
+enum Lost {
+    None
+    /// Every statement commits by itself.
+    Autocommit
+    /// A commit writes the head and forgets the blocks.
+    Blocks
+}
+
+struct Statement { sql: Vec<u8>, row: Vec<Column> = [], stepped: bool = false }
+
+/// The file, the open transaction and what the connection has changed.
+struct Disk {
+    file: Tables = Tables {}
+    open: Vec<Tables> = []
+    statements: Vec<Statement> = []
+    changed: u32 = 0
+    /// The calls left before the power goes, and whether a commit loses its answer.
+    left: u32 = 4294967295
+    silent: bool = false
+    bug: Lost = .None
+}
+
+priv fn Disk.dead(mut d: Disk) -> bool {
+    if d.left == 0 { return true }
+    d.left -= 1
+    false
+}
+
+priv fn Tables.head(t: Tables, id: [u8]) -> Option<u64> {
+    for i in 0..t.heads.len() { if t.heads[i].id == id { return .Some(i) } }
+    .None
+}
+
+priv fn Tables.block(t: Tables, id: [u8], digest: [u8]) -> Option<u64> {
+    for i in 0..t.blocks.len() { if t.blocks[i].id == id && t.blocks[i].digest == digest { return .Some(i) } }
+    .None
+}
+
+priv fn Disk.run(mut d: Disk, sql: str) -> bool {
+    if d.dead() { return false }
+    if sql == "BEGIN IMMEDIATE" {
+        if !d.open.is_empty() { return false }
+        d.open = [d.file.clone()]
+    } else if sql == "COMMIT" {
+        if d.open.is_empty() { return false }
+        let done = d.open[0].clone()
+        if d.bug == .Blocks { done.blocks = d.file.blocks.clone() }
+        d.file = move done
+        d.open = []
+        return !d.silent
+    } else if sql == "ROLLBACK" {
+        if d.open.is_empty() { return false }
+        d.open = []
+    }
+    true
+}
+
+priv fn Disk.step(mut d: Disk, stmt: u64, id: [u8], digest: [u8], data: [u8], token: u64) -> Step {
+    if d.dead() { return .Failed }
+    let i = stmt - 1
+    let sql = d.statements[i].sql.clone()
+    if sql == std.bytes.of_str("PRAGMA journal_mode=WAL") {
+        let again = d.statements[i].stepped
+        d.statements[i].stepped = true
+        d.statements[i].row = [Column { kind: 3, bytes: b"wal".to_vec() }]
+        return if again { .Done } else { .Row }
+    }
+    let t = if d.open.is_empty() { d.file.clone() } else { d.open[0].clone() }
+    if sql == std.bytes.of_str(SELECT_HEAD) {
+        let .Some(at) = t.head(id) else { return .Done }
+        d.statements[i].row = [t.heads[at].token.clone(), t.heads[at].body.clone(), t.heads[at].previous.clone()]
+        return .Row
+    }
+    if sql == std.bytes.of_str(SELECT_BLOCK) {
+        let .Some(at) = t.block(id, digest) else { return .Done }
+        d.statements[i].row = [t.blocks[at].data.clone()]
+        return .Row
+    }
+    d.changed = 1
+    if sql == std.bytes.of_str(INSERT_BLOCK) {
+        match t.block(id, digest) {
+            .Some(at) => { if t.blocks[at].data.bytes != data { d.changed = 0 } },
+            .None => t.blocks.push(BlockRow { id: id.to_vec(), digest: digest.to_vec(), data: Column { bytes: data.to_vec() } }),
+        }
+    } else {
+        assert sql == std.bytes.of_str(INSERT_HEAD)
+        let fresh = Column { kind: 1, integer: token.to_i64() }
+        match t.head(id) {
+            .Some(at) => {
+                t.heads[at].token = move fresh
+                t.heads[at].previous = t.heads[at].body.clone()
+                t.heads[at].body = Column { bytes: data.to_vec() }
+            },
+            .None => t.heads.push(HeadRow { id: id.to_vec(), token: move fresh, body: Column { bytes: data.to_vec() }, previous: Column { kind: 5 } }),
+        }
+    }
+    if d.bug == .Autocommit { d.file = t.clone() }
+    if d.open.is_empty() { d.file = move t } else { d.open = [move t] }
+    .Done
+}
+
+/// SQLite's answers to the statements of sqlite.blood, over one `Disk`.
+layer Small(kept: view Shared<Mutex<Disk>>): Sqlite {
+    fn open(path: [u8]) -> u64 { if path == b"/none" { 0 } else { 1 } }
+
+    fn close(_db: u64) {
+        // A power cut ends the connection with its transaction.
+        kept.with_mutex { mut d => { d.open = [] } }
+    }
+
+    fn exec(_db: u64, sql: str) -> bool { kept.with_mutex { mut d => d.run(sql) } }
+
+    fn prepare(_db: u64, sql: str) -> u64 {
+        kept.with_mutex { mut d => {
+            if d.dead() { return 0 }
+            d.statements.push(Statement { sql: std.bytes.of_str(sql) })
+            d.statements.len()
+        } }
+    }
+
+    fn finalize(stmt: u64) {
+        assert stmt != 0
+        kept.with_mutex { mut d => { d.statements[stmt - 1].row = [] } }
+    }
+
+    fn step(stmt: u64, id: [u8], digest: [u8], data: [u8], token: u64) -> Step { kept.with_mutex { mut d => d.step(stmt, id, digest, data, token) } }
+    fn reset(_stmt: u64) -> bool { kept.with_mutex { mut d => !d.dead() } }
+    fn changes(_db: u64) -> u32 { kept.with_mutex { mut d => d.changed } }
+    fn kind(stmt: u64, column: u32) -> u32 { kept.with_mutex { mut d => d.statements[stmt - 1].row[column.to_u64()].kind } }
+    fn size(stmt: u64, column: u32) -> i32 { kept.with_mutex { mut d => d.statements[stmt - 1].row[column.to_u64()].bytes.len().to_i32() } }
+    fn integer(stmt: u64, column: u32) -> i64 { kept.with_mutex { mut d => d.statements[stmt - 1].row[column.to_u64()].integer } }
+
+    fn blob(stmt: u64, column: u32, len: u64) -> Option<Vec<u8>> {
+        kept.with_mutex { mut d => {
+            let bytes = d.statements[stmt - 1].row[column.to_u64()].bytes.clone()
+            assert bytes.len() == len
+            .Some(bytes)
+        } }
+    }
+}
+
+// ## The model
+
+/// What an owner heard of its last proposal.
+@derive(Copy, Eq, Ord, Hash, Show)
+enum Told { Nothing, Stored, Replayed, Conflict, Unsure }
+
+/// The token an owner holds, and the one it named in its last proposal.
+@derive(Copy, Eq, Ord, Hash, Show)
+struct Holder { token: u8 = 0, over: u8 = 0, told: Told = .Nothing }
+
+/// The committed file: the token, which owner's proposals the last two heads are, counted from 1,
+/// and whether every block of each proposal is there. Each owner sends one proposal of its own.
+@derive(Copy, Eq, Ord, Hash, Show)
+struct StoreShape { token: u8 = 0, body: u8 = 0, previous: u8 = 0, blocks: [bool; 2] = [false; 2], owners: [Holder; 2] = [Holder {}, Holder {}] }
+
+@derive(Copy, Eq, Ord, Hash, Show)
+enum Move {
+    /// The owner reads the head and holds its token.
+    Claim(u8)
+    /// The owner sends its proposal over its token.
+    Send(u8)
+    /// As `Send`, but the answer to a commit is lost.
+    Silent(u8)
+    /// As `Send`, but the power goes before the commit.
+    Cut(u8)
+    /// The owner sends its last proposal again.
+    Again(u8)
+}
+
+@derive(Copy, Eq)
+enum Flaw { None, Early, Forget, Blind, Amnesia }
+
+@derive(Copy)
+struct Commits { flaw: Flaw = .None, most: u8 = 3 }
+
+/// The answer to owner `o`'s proposal over `over`, and the file after it.
+priv fn Commits.answer(m: Commits, s: StoreShape, o: u8, over: u8) -> (Told, StoreShape) {
+    let next = s
+    if over != s.token && m.flaw != .Blind {
+        if over > s.token || s.token - over > 2 { return (.Unsure, s) }
+        let old = if s.token - over == 1 { s.body } else { s.previous }
+        return (if old == o + 1 && m.flaw != .Amnesia { Told.Replayed } else { Told.Conflict }, s)
+    }
+    next.token += 1
+    next.previous = s.body
+    next.body = o + 1
+    if m.flaw != .Forget { next.blocks[o.to_u64()] = true }
+    (.Stored, next)
+}
+
+priv fn Commits.sent(m: Commits, s: StoreShape, o: u8, over: u8, silent: bool) -> StoreShape {
+    let i = o.to_u64()
+    let (told, next) = m.answer(s, o, over)
+    next.owners[i].over = over
+    next.owners[i].told = if silent && told == .Stored { .Unsure } else { told }
+    if told == .Stored && !silent { next.owners[i].token = over + 1 }
+    next
+}
+
+priv fn Commits.advance(m: Commits, s: StoreShape, a: Move) -> Option<StoreShape> {
+    let room = s.token < m.most
+    match a {
+        .Claim(o) => {
+            let next = s
+            next.owners[o.to_u64()] = Holder { token: s.token }
+            .Some(next)
+        },
+        .Send(o) => if room { .Some(m.sent(s, o, s.owners[o.to_u64()].token, false)) } else { .None },
+        .Silent(o) => if room { .Some(m.sent(s, o, s.owners[o.to_u64()].token, true)) } else { .None },
+        .Again(o) => if room && s.owners[o.to_u64()].told != .Nothing { .Some(m.sent(s, o, s.owners[o.to_u64()].over, false)) } else { .None },
+        .Cut(o) => {
+            let i = o.to_u64()
+            let next = s
+            next.owners[i].over = s.owners[i].token
+            next.owners[i].told = .Unsure
+            if m.flaw == .Early {
+                if !room { return .None }
+                next.token += 1
+                next.previous = s.body
+                next.body = o + 1
+            }
+            .Some(next)
+        },
+    }
+}
+
+priv fn law(text: str) -> verify.FailureId { verify.FailureId.invariant("commit", verify.FailureKind.Custom(text.clone())) }
+
+impl verify.Model<StoreShape, Move> for Commits {
+    fn init(m: Self, mut out: Vec<StoreShape>) { out.push(StoreShape {}) }
+
+    fn actions(m: Self, s: StoreShape, mut out: Vec<Move>) {
+        for o: u8 in 0..2 {
+            let all: [Move; 5] = [.Claim(o), .Send(o), .Silent(o), .Cut(o), .Again(o)]
+            for a in all { if m.advance(s, a) is .Some(_) { out.push(a) } }
+        }
+    }
+
+    fn step(m: Self, s: StoreShape, a: Move) -> Option<StoreShape> { m.advance(s, a) }
+
+    fn check(m: Self, s: StoreShape, mut broken: Vec<verify.FailureId>) {
+        // K1. The file holds every block that its two heads name.
+        if s.body != 0 && !s.blocks[s.body.to_u64() - 1] || s.previous != 0 && !s.blocks[s.previous.to_u64() - 1] { broken.push(law("K1")) }
+        for i in 0..2 {
+            let h = s.owners[i]
+            let mine = (i + 1).to_u8()
+            let there = h.over + 1 == s.token && s.body == mine || h.over + 2 == s.token && s.previous == mine
+            // K2. An acknowledged proposal is one of the two heads until two more follow it.
+            if (h.told == .Stored || h.told == .Replayed) && !there && h.over + 2 >= s.token { broken.push(law("K2")) }
+            // K3. A refused proposal is neither head.
+            if h.told == .Conflict && there { broken.push(law("K3")) }
+        }
+        // K4. Two owners never both store over one token.
+        let a = s.owners[0]
+        let b = s.owners[1]
+        if a.told == .Stored && b.told == .Stored && a.over == b.over { broken.push(law("K4")) }
+    }
+}
+
+impl verify.Named<Move> for Commits { fn action_name(m: Self, a: Move) -> str { "$a" } }
+
+/// The shipped calls over one disk.
+struct Real { disk: Disk, drafts: Vec<Draft>, owners: [Holder; 2] = [Holder {}, Holder {}] }
+
+priv fn told_by(answer: Result<Exchange, files.Error>) -> Told {
+    match answer {
+        .Ok(.Stored(_)) => .Stored,
+        .Ok(.Replayed) => .Replayed,
+        .Ok(.Conflict) => .Conflict,
+        .Ok(.Uncertain) => .Unsure,
+        .Err(_) => .Unsure,
+    }
+}
+
+priv fn Real.propose(mut r: Real, o: u64, over: u8) -> Result<Exchange, files.Error> {
+    let kept = Shared.new_mutex(r.disk.clone())
+    let answer = provide { Small(kept) } { try Database { db: 1 }.exchange(BOX, over.to_u64(), r.drafts[o].image, r.drafts[o].tree, 0) }
+    r.disk = kept.with_mutex { mut d => d.clone() }
+    kept.release_mutex()
+    answer
+}
+
+priv fn Real.token(r: Real) -> Result<u8, files.Error> {
+    let kept = Shared.new_mutex(r.disk.clone())
+    let head = provide { Small(kept) } { try Database { db: 1 }.load(BOX) }
+    kept.release_mutex()
+    match head {
+        .Ok(.Some(h)) => .Ok(h.token.to_u8()),
+        .Ok(.None) => .Ok(0),
+        .Err(e) => .Err(e),
+    }
+}
+
+/// Sends the proposal once for each call the power can cut, up to the commit.
+priv fn Real.cut(mut r: Real, o: u64, over: u8) -> bool {
+    let before = r.disk.file.clone()
+    let token = before.heads.map { h => h.token.integer }
+    let sound = true
+    for left in 0u32..64 {
+        r.disk.left = left
+        let answer = r.propose(o, over)
+        if r.disk.file.heads.map({ h => h.token.integer }) != token || r.disk.file.blocks.len() != before.blocks.len() {
+            if !(answer is .Ok(_)) { sound = false }
+        }
+        r.disk = Disk { file: before.clone(), bug: r.disk.bug }
+        if answer is .Ok(_) { return sound }
+    }
+    false
+}
+
+priv fn Real.apply_move(mut r: Real, a: Move) -> bool {
+    match a {
+        .Claim(o) => {
+            let .Ok(token) = r.token() else { return false }
+            r.owners[o.to_u64()] = Holder { token }
+        },
+        .Send(o) | .Silent(o) | .Again(o) => {
+            let i = o.to_u64()
+            let over = if a is .Again(_) { r.owners[i].over } else { r.owners[i].token }
+            r.disk.silent = a is .Silent(_)
+            let told = told_by(r.propose(i, over))
+            r.disk.silent = false
+            r.owners[i].over = over
+            r.owners[i].told = told
+            if told == .Stored { r.owners[i].token = over + 1 }
+        },
+        .Cut(o) => {
+            let i = o.to_u64()
+            let over = r.owners[i].token
+            if !r.cut(i, over) { return false }
+            r.owners[i].over = over
+            r.owners[i].told = .Unsure
+        },
+    }
+    true
+}
+
+priv fn Real.whose(r: Real, head: [u8]) -> u8 {
+    if head.is_empty() { return 0 }
+    for i in 0..2 { if r.drafts[i].image.head() == head { return (i + 1).to_u8() } }
+    9
+}
+
+impl verify.Sut<StoreShape, Move> for Real {
+    fn reset(mut sut: Self) {
+        sut.disk = Disk { bug: sut.disk.bug }
+        sut.owners = [Holder {}, Holder {}]
+    }
+
+    fn apply(mut sut: Self, a: Move) fails { verify.Refused } { if !sut.apply_move(a) { fail verify.Refused {} } }
+
+    fn observe(sut: Self) -> StoreShape {
+        let file = sut.disk.file.clone()
+        let out = StoreShape { owners: sut.owners }
+        if !file.heads.is_empty() {
+            out.token = file.heads[0].token.integer.to_u8()
+            out.body = sut.whose(file.heads[0].body.bytes)
+            out.previous = sut.whose(file.heads[0].previous.bytes)
+        }
+        for i in 0..2 {
+            let whole = true
+            for b in sut.drafts[i].image.batch { if file.block(BOX, b.digest) is .None { whole = false } }
+            out.blocks[i] = whole
+        }
+        out
+    }
+}
+
+/// Two commits fill both heads, and a third costs minutes under `--guard`.
+priv fn conforms(bug: Lost) -> verify.Proof<Move> fails { files.Error } {
+    let sp = verify.spec<Commits, StoreShape, Move>(Commits { most: 2 })
+    let found = sp.try_explore(.{ name: "sqlite" })
+    let real = Real { disk: Disk { bug }, drafts: [draft("one")?, draft("two")?] }
+    sp.try_conform(found.space, mut real, .{ name: "sqlite" })
+}
+
+test "each acknowledged head stays in the file with its blocks" {
+    let proof = verify.spec<Commits, StoreShape, Move>(Commits {}).try_explore(.{ name: "sqlite" }).verdict
+    let assert .Proved { stats: .Graph { states, edges, .. } } = proof
+    std.test.assert_eq_str("size", "$states $edges", "500 3476")
+    let flaws: [Flaw; 4] = [.Early, .Forget, .Blind, .Amnesia]
+    for flaw in flaws {
+        let found = verify.spec<Commits, StoreShape, Move>(Commits { flaw }).try_explore(.{ name: "sqlite" }).verdict
+        verify.breaks("flaw", found, .{}).assert_caught()
+    }
+}
+
+test "the shipped calls follow each edge of the model" {
+    conforms(.None)?.assert_ok()
+    verify.breaks("each statement commits by itself", conforms(.Autocommit)?, .{}).assert_caught()
+    verify.breaks("a commit without its blocks", conforms(.Blocks)?, .{}).assert_caught()
+}
+
+// ## Rows
+
+/// Reads the head and one block after `spoil` changed the rows of a committed proposal.
+priv fn spoiled(spoil: |mut Tables| -> ()) -> str {
+    let kept = Shared.new_mutex(Disk {})
+    let log = provide { Small(kept) } { try answers(kept, spoil) }
+    kept.release_mutex()
+    match log { .Ok(text) => text, .Err(e) => "$e" }
+}
+
+priv fn answers(kept: view Shared<Mutex<Disk>>, spoil: |mut Tables| -> ()) -> str needs { Sqlite } fails { files.Error } {
+    let d = draft("one")?
+    let db = Database { db: 1 }
+    let _ = db.exchange(BOX, 0, d.image, d.tree, 0)?
+    kept.with_mutex { mut disk => spoil(mut disk.file) }
+    let head = match try db.load(BOX) { .Ok(.Some(_)) => "head", .Ok(.None) => "none", .Err(e) => "$e" }
+    let block = match try db.read(BOX, d.image.batch[0].digest) { .Ok(_) => "block", .Err(e) => "$e" }
+    let next = match try db.exchange(BOX, 0, d.image, d.tree, 0) { .Ok(e) => "$e", .Err(e) => "$e" }
+    "$head $block $next"
+}
+
+test "a damaged row refuses its reader" {
+    std.test.assert_eq_str("sound", spoiled { _ => () }, "head block Exchange.Replayed")
+    std.test.assert_eq_str("no head", spoiled { mut t => { t.heads = [] } }, "none block Exchange.Stored { 0: 1 }")
+    std.test.assert_eq_str("no blocks", spoiled { mut t => { t.blocks = [] } }, "head Error.Corrupt Exchange.Replayed")
+    std.test.assert_eq_str("text token", spoiled { mut t => { t.heads[0].token.kind = 3 } }, "Error.Corrupt block Error.Corrupt")
+    std.test.assert_eq_str("token 0", spoiled { mut t => { t.heads[0].token.integer = 0 } }, "Error.Corrupt block Error.Corrupt")
+    std.test.assert_eq_str("token 2^53", spoiled { mut t => { t.heads[0].token.integer = 9007199254740992 } }, "Error.Corrupt block Error.Corrupt")
+    std.test.assert_eq_str("largest token", spoiled { mut t => { t.heads[0].token.integer = 9007199254740991 } }, "head block Exchange.Uncertain")
+    std.test.assert_eq_str("empty body", spoiled { mut t => { t.heads[0].body.bytes = [] } }, "Error.Corrupt block Error.Corrupt")
+    std.test.assert_eq_str("long body", spoiled { mut t => { t.heads[0].body.bytes = Vec.filled(4097, 1) } }, "Error.Corrupt block Error.Corrupt")
+    std.test.assert_eq_str("empty blocks", spoiled { mut t => { for i in 0..t.blocks.len() { t.blocks[i].data.bytes = [] } } }, "head Error.Corrupt Exchange.Replayed")
+}
+
+test "an open refuses a path it cannot name and a database it cannot open" {
+    let kept = Shared.new_mutex(Disk {})
+    provide { Small(kept) } {
+        assert (try open_database("")) is .Err(.Unsupported)
+        assert (try open_database("/none")) is .Err(.Storage)
+        assert (try open_database("/file")) is .Ok(_)
+        // Each call of the set-up can fail.
+        for left in 0u32..5 {
+            kept.with_mutex { mut d => { d.left = left } }
+            assert (try open_database("/file")) is .Err(.Storage)
+        }
+    }
+    kept.release_mutex()
+}
+
+// ## Against the store in memory
+
+/// Sends random proposals to both stores, and compares each answer, head and block.
+priv fn agrees(mut t: std.Tape, bug: Lost) -> bool {
+    let kept = Shared.new_mutex(Disk { bug })
+    let memory = Memory {}
+    let db = Database { db: 1 }
+    let same = provide { Small(kept) } { compared(mut t, db, mut memory) }
+    kept.release_mutex()
+    same
+}
+
+priv fn compared(mut t: std.Tape, db: Database, mut memory: Memory) -> bool needs { Sqlite } {
+    let names: [str; 2] = ["a", "b"]
+    for _ in 0..t.pick(12) + 1 {
+        let made = try draft("text ${t.pick(3)}")
+        let .Ok(d) = made else { return false }
+        let id = names[t.pick(2)]
+        let over = t.pick(5)
+        let last = d.image.batch.len()
+        let from = t.pick(last + 1)
+        if from != 0 {
+            let a = try db.write(id, d.image, d.tree, 0, from)
+            let b = try memory.write(id, d.image, d.tree, 0, from)
+            if a != b { return false }
+        }
+        let a = try db.exchange(id, over, d.image, d.tree, from)
+        let b = try memory.exchange(id, over, d.image, d.tree, from)
+        if a != b { return false }
+        let x = try db.load(id)
+        let y = memory.load(id)
+        let same = match x {
+            .Ok(.Some(p)) => match y { .Some(q) => p.token == q.token && p.bytes == q.bytes, .None => false },
+            .Ok(.None) => y is .None,
+            .Err(_) => false,
+        }
+        if !same { return false }
+        for block in d.image.batch { if (try db.read(id, block.digest)) != (try memory.read(id, block.digest)) { return false } }
+    }
+    true
+}
+
+test "random proposals get the answers of the store in memory" (seed: u64) {
+    verify.property(seed: seed, trials: 150) { mut t => agrees(mut t, .None) }
+    verify.breaks("lost blocks", verify.check(name: "stores", seed: 5, trials: 60, shrink_replays: 0) { mut t => agrees(mut t, .Blocks) }, .{}).assert_caught()
+}

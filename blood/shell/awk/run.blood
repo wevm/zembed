@@ -1,0 +1,279 @@
+// Ports the instructions of src/shell/awk/vm.zig at 540b43a6. `shell.awk.vm` has the machine.
+namespace shell.awk
+
+/// Runs the code at `entry` until it ends or leaves the rule. The code of a pattern leaves its value on
+/// the stack.
+fn Machine.run(mut m: Machine, mut sh: shell.Shell, entry: u32) -> End needs { shell.Host } fails { shell.Error } {
+    m.pc = entry.to_u64()
+    while true {
+        if sh.k.fuel == 0 { fail .Limit }
+        sh.k.fuel -= 1
+        let inst = m.p.code[m.pc]
+        m.pc += 1
+        if inst.op == .Done { return .Done }
+        let end = m.step(mut sh, inst)?
+        if end != .Done {
+            m.frames.clear()
+            m.locals.clear()
+            m.loops.clear()
+            m.names.clear()
+            m.stack.clear()
+            return end
+        }
+    }
+    .Done
+}
+
+/// Runs one instruction. Returns `Done` if the code goes on.
+priv fn Machine.step(mut m: Machine, mut sh: shell.Shell, inst: Inst) -> End needs { shell.Host } fails { shell.Error } {
+    match inst.op {
+        .PushNum => m.push_value(num(m.p.nums[inst.a]))?
+        .PushText => m.push_value(text(m.texts[inst.a]))?
+        .PushRegex => m.push(.Regex(inst.a))?
+        .PushNothing => m.push(.Nothing)?
+        .Global => m.push(.Var(Place { local: false, index: inst.a }))?
+        .Local => m.push(.Var(m.local(inst.a)))?
+        .GlobalElement | .LocalElement => {
+            let key = m.join(inst.b)?
+            let at = if inst.op == .LocalElement { m.local(inst.a) } else { Place { local: false, index: inst.a } }
+            let array = m.array_of(.Var(at))?
+            m.push(.Elem { array, key })?
+        }
+        .Field => {
+            let v = m.pop_value()?
+            let i = m.field_number(v)?
+            m.push(.Field(i))?
+        }
+        .FieldAt => m.push(.Field(inst.a))?
+        .Join => { let t = m.join(inst.b)?; m.push_value(text(t))? }
+        // A statement that only names an element creates it.
+        .Pop => { let _ = m.pop_value()? }
+        .Assign => {
+            let v = m.pop_value()?
+            let item = m.pop()
+            if item is .Val(_) | .Regex(_) { fail m.fatal(["assignment to a non-variable"]) }
+            m.assign(item, v)?
+            m.push_value(v)?
+        }
+        .AssignOp => {
+            let y = m.pop_number()?
+            let item = m.pop()
+            if item is .Val(_) | .Regex(_) { fail m.fatal(["assignment to a non-variable"]) }
+            m.update(item, ARITHMETIC[inst.a], y, false)?
+        }
+        .PreIncr | .PreDecr | .PostIncr | .PostDecr => {
+            let item = m.pop()
+            if item is .Val(_) | .Regex(_) { fail m.fatal(["increment of a non-variable"]) }
+            let down = inst.op == .PreDecr || inst.op == .PostDecr
+            m.update(item, .Add, if down { -1.0 } else { 1.0 }, inst.op == .PostIncr || inst.op == .PostDecr)?
+        }
+        .Add | .Sub | .Mul | .Div | .Mod | .Pow => {
+            let y = m.pop_number()?
+            let x = m.pop_number()?
+            let r = m.arithmetic(inst.op, x, y)?
+            m.push_value(num(r))?
+        }
+        .Negate => { let x = m.pop_number()?; m.push_value(num(-x))? }
+        .Plus => { let x = m.pop_number()?; m.push_value(num(x))? }
+        .Not => { let v = m.pop_value()?; m.push_value(flag(!v.is_true()))? }
+        .Concat => {
+            let y = m.pop_value()?
+            let b = m.to_text(y)?
+            let x = m.pop_value()?
+            let a = m.to_text(x)?
+            m.push_value(text(m.store.concat(a, b)?))?
+        }
+        .Lt | .Le | .Gt | .Ge | .Eq | .Ne => {
+            let y = m.pop_value()?
+            let x = m.pop_value()?
+            let order = m.order(x, y)?
+            let yes = match inst.op {
+                .Lt => order == .Less
+                .Le => order != .Greater
+                .Gt => order == .Greater
+                .Ge => order != .Less
+                .Eq => order == .Equal
+                _ => order != .Equal
+            }
+            m.push_value(flag(yes))?
+        }
+        .Match | .NoMatch => {
+            let item = m.pop()
+            let re = m.regex_of(item)?
+            let v = m.pop_value()?
+            let t = m.to_text(v)?
+            let yes = m.matches(re, t)?
+            m.push_value(flag(yes == (inst.op == .Match)))?
+        }
+        .InArray => {
+            let array = m.array_if(m.pop())
+            let v = m.pop_value()?
+            let key = m.to_text(v)?
+            let bytes = m.store.bytes(key)
+            m.push_value(flag(array is .Some(a) && m.arrays[a].find(m.store, bytes, hash_of(bytes)) is .Some(_)))?
+        }
+        .AndJump | .OrJump => {
+            let yes = m.pop_value()?.is_true()
+            if yes == (inst.op == .OrJump) { m.push_value(flag(yes))?; m.pc = inst.a.to_u64() }
+        }
+        .ToBool => { let v = m.pop_value()?; m.push_value(flag(v.is_true()))? }
+        .Jump => m.pc = inst.a.to_u64()
+        .JumpFalse => if !m.pop_value()?.is_true() { m.pc = inst.a.to_u64() }
+        .JumpTrue => if m.pop_value()?.is_true() { m.pc = inst.a.to_u64() }
+        .Call => m.call(inst.a, inst.b.to_u64())?
+        .Return | .ReturnNothing => {
+            let v = if inst.op == .Return { m.pop_value()? } else { Value {} }
+            let f = m.frames.pop() ?? Frame { back: 0, locals: 0, stack: 0, loops: 0 }
+            m.locals.truncate(f.locals)
+            m.stack.truncate(f.stack)
+            m.drop_loops(f.loops)
+            m.pc = f.back.to_u64()
+            m.push_value(v)?
+        }
+        .Builtin => m.builtin(mut sh, BUILTINS[inst.a].1, inst.b.to_u64())?
+        .Print | .Printf => m.print(mut sh, inst)?
+        .GetlineMain | .GetlineFile | .GetlineCommand => m.getline(mut sh, inst.op)?
+        .Next => return .Next
+        .NextFile => return .NextFile
+        .Exit => {
+            let n = m.pop_number()?.trunc()
+            m.status = (bound(n, -1e18, 1e18).to_i64() & 255).to_u8()
+            return .Exit
+        }
+        .ExitNothing => return .Exit
+        .DeleteAll => { let item = m.pop(); let a = m.array_of(item)?; m.clear_array(a) }
+        .DeleteElement => {
+            let .Elem { array, key } = m.pop() else { fail m.fatal(["delete of a non-element"]) }
+            let bytes = m.store.bytes(key)
+            if m.arrays[array].find(m.store, bytes, hash_of(bytes)) is .Some(i) { m.arrays[array].remove(i) }
+        }
+        .ForInStart => {
+            let item = m.pop()
+            let a = m.array_of(item)?
+            let base = m.names.len()
+            for e in m.arrays[a].entries { if e.live { m.names.push(e.key) } }
+            m.loops.push(Loop { base, at: base, end: m.names.len() })
+        }
+        .ForInNext => {
+            let item = m.pop()
+            let k = m.loops.len() - 1
+            let at = m.loops[k].at
+            if at == m.loops[k].end { m.pc = inst.a.to_u64(); return .Done }
+            m.loops[k].at = at + 1
+            if item is .Val(_) | .Regex(_) { fail m.fatal(["for-in over a non-variable"]) }
+            m.assign(item, m.store.input(m.names[at]))?
+        }
+        .ForInEnd => m.drop_loops(m.loops.len() - 1)
+        .Done => {}
+    }
+    .Done
+}
+
+/// `x` within two bounds, and the upper one for a NaN.
+fn bound(x: f64, lo: f64, hi: f64) -> f64 { if x < lo { lo } else if x < hi { x } else { hi } }
+
+priv fn Machine.drop_loops(mut m: Machine, n: u64) {
+    if m.loops.len() <= n { return }
+    m.names.truncate(m.loops[n].base)
+    m.loops.truncate(n)
+}
+
+@inline
+priv fn Machine.local(m: Machine, k: u32) -> Place { Place { local: true, index: m.frames[m.frames.len() - 1].locals.to_u32() + k } }
+
+/// Takes `n` subscripts and returns their key, with SUBSEP between them.
+priv fn Machine.join(mut m: Machine, n: u32) -> Text fails { shell.Error } {
+    if n == 1 { let v = m.pop_value()?; return m.to_text(v)? }
+    let first = m.stack.len() - n.to_u64()
+    let separator = m.special(SUBSEP)?
+    let out: Vec<u8> = []
+    for k in first..m.stack.len() {
+        if k > first { out.push_bytes(m.store.bytes(separator)) }
+        let v = m.value_of(m.stack[k])?
+        let t = m.to_text(v)?
+        out.push_bytes(m.store.bytes(t))
+    }
+    m.stack.truncate(first)
+    m.store.put(out)?
+}
+
+/// Applies an operator to a place and pushes the new value, or the old number if `post` holds.
+@inline
+priv fn Machine.update(mut m: Machine, item: Item, op: Op, y: f64, post: bool) fails { shell.Error } {
+    let old: f64 = 0.0
+    let new: f64 = 0.0
+    if item is .Elem { array, key } {
+        let i = m.slot(array, key)?
+        old = m.store.number(m.arrays[array].entries[i].value)
+        new = m.arithmetic(op, old, y)?
+        m.arrays[array].entries[i].value = num(new)
+    } else {
+        let v = m.load(item)?
+        old = m.store.number(v)
+        new = m.arithmetic(op, old, y)?
+        m.assign(item, num(new))?
+    }
+    m.push_value(num(if post { old } else { new }))?
+}
+
+@inline
+priv fn Machine.arithmetic(mut m: Machine, op: Op, x: f64, y: f64) -> f64 fails { shell.Error } {
+    match op {
+        .Add => x + y
+        .Sub => x - y
+        .Mul => x * y
+        .Div => { if y == 0.0 { fail m.fatal(["division by zero attempted"]) }; x / y }
+        .Mod => { if y == 0.0 { fail m.fatal(["division by zero attempted in `%'"]) }; x % y }
+        _ => power(x, y)
+    }
+}
+
+/// `x` to the power `y`. A whole exponent multiplies, as in gawk.
+fn power(x: f64, y: f64) -> f64 {
+    if y != y.trunc() || y.abs() >= 1024.0 { return shell.pow(x, y) }
+    let r = 1.0
+    let b = x
+    let k = y.abs().to_u64()
+    while k > 0 {
+        if k & 1 == 1 { r *= b }
+        b *= b
+        k >>= 1
+    }
+    if y < 0.0 { 1.0 / r } else { r }
+}
+
+@inline
+priv fn Machine.order(mut m: Machine, x: Value, y: Value) -> std.Ordering fails { shell.Error } {
+    if x.kind == .Number && y.kind == .Number { return if x.n < y.n { .Less } else if x.n == y.n { .Equal } else { .Greater } }
+    let convfmt = m.special(CONVFMT)?
+    m.store.compare(x, y, convfmt)
+}
+
+priv fn Machine.call(mut m: Machine, index: u32, n: u64) fails { shell.Error } {
+    let params = m.p.functions[index].params.to_u64()
+    if n > params {
+        let name = m.p.functions[index].name.clone()
+        fail m.fatal(["function `", name, "' called with more arguments than declared"])
+    }
+    if m.frames.len() >= MAX_DEPTH { fail m.fatal(["function call nesting too deep"]) }
+    let first = m.stack.len() - n
+    let locals = m.locals.len()
+    for k in 0..params {
+        let c = if k < n { m.argument(m.stack[first + k])? } else { Cell.Val(Value {}) }
+        m.locals.push(c)
+    }
+    m.stack.truncate(first)
+    m.frames.push(Frame { back: m.pc.to_u32(), locals, stack: first, loops: m.loops.len() })
+    m.pc = m.p.functions[index].entry.to_u64()
+}
+
+/// The parameter for an argument: an array as itself, a variable without a type by its name, and
+/// anything else by its value.
+priv fn Machine.argument(mut m: Machine, item: Item) -> Cell fails { shell.Error } {
+    if item is .Var(at) && (at.local || at.index != NF) {
+        let end = m.target(at)
+        let c = m.cell(end)
+        return if c is .Val(v) && v.kind == .Unset { .Alias(end) } else { c }
+    }
+    .Val(m.value_of(item)?)
+}

@@ -1,0 +1,62 @@
+// `sort` of whole lines, which radix passes order, against a selection sort by bytes.
+namespace shell.cmd.sort
+
+/// Lines that share long prefixes, in groups large enough for a second radix pass.
+fn draw_lines(mut t: std.Tape) -> str {
+    let out: Vec<u8> = []
+    for _ in 0..t.pick(120) {
+        for _ in 0..t.pick(4) { out.push_bytes(["aaaaaaaa", "aaaaaaab", "a", "bbbbbbbbbbbbbbbbb"][t.pick(4)]) }
+        out.push('0' + t.pick(10).to_u8())
+        out.push('\n')
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+fn split_text(text: [u8]) -> Vec<Line> {
+    let lines: Vec<Line> = []
+    let at: u64 = 0
+    while at < text.len() {
+        let end = shell.find_or_end(text, at, '\n')
+        lines.push(Line { rank: 0, at: at.to_u32(), n: (end - at).to_u32() })
+        at = end + 1
+    }
+    lines
+}
+
+fn joined(lines: [Line], text: [u8]) -> str {
+    let out: Vec<u8> = []
+    for l in lines { out.push_bytes(l.of(text)); out.push('\n') }
+    std.text.from_utf8_lossy(out)
+}
+
+fn sorted_fast(text: [u8]) -> str {
+    let lines = split_text(text)
+    order_lines(mut lines, Options {}, text)
+    joined(lines, text)
+}
+
+/// The least line first, by its first `width` bytes. A planted bug ignores the rest.
+fn sorted_slow(text: [u8], width: u64) -> str {
+    let left = split_text(text)
+    let out: Vec<Line> = []
+    while !left.is_empty() {
+        let best: u64 = 0
+        for i in 1..left.len() {
+            let a = left[i].of(text)
+            let b = left[best].of(text)
+            if shell.less(a[..std.num.min(width, a.len())], b[..std.num.min(width, b.len())]) { best = i }
+        }
+        out.push(left[best])
+        let _ = try left.remove(best)
+    }
+    joined(out, text)
+}
+
+test "radix passes order lines as their bytes do" (seed: u64) {
+    verify.compare<str, str>(.{ name: "sort", seed, trials: 100 }, { mut t => draw_lines(mut t) }, { s => sorted_fast(s) }, { s => sorted_slow(s, std.u64.MAX) })
+}
+
+test "the comparison catches an order by the first 16 bytes" {
+    let proof = verify.check_compare<str, str>(.{ name: "sort", seed: 1, trials: 100 }, { mut t => draw_lines(mut t) }, { s => sorted_fast(s) }, { s => sorted_slow(s, 16) })
+    verify.breaks("bytes past two ranks do not count", proof, .{}).assert_caught()
+}

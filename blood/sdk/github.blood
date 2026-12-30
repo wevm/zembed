@@ -1,0 +1,444 @@
+// Ports src/sdk/github.zig at 0d603e44: a read-only backend that serves one GitHub repository at
+// a pinned commit. github_git.blood holds its `.git` directory.
+//
+// The first call resolves `ref` to a commit with one request and loads every path and size with
+// one recursive Git Trees request, so later `list` and `stat` calls answer from memory. A tree
+// that GitHub truncates loads one directory at a time instead. A file's bytes load on its first
+// read from `raw.githubusercontent.com` at the pinned commit, and the backend keeps them by blob
+// SHA after it checks that SHA. The backend makes no request itself: `Fetcher` performs each GET,
+// and one that waits on its host fails with `Pending`, so the volume call retries once the answer
+// lands.
+//
+// Differences from Zig, each for a reply GitHub never sends. A file list adds its entries only
+// once the whole reply reads well, where Zig keeps the entries before the bad one unsorted, which
+// hides files from every later call. A page of commits with a wrong count, and a signed payload
+// that is no commit, fail with `Storage` where Zig stops at an assertion. Entries of one path keep
+// the reply's order.
+namespace sdk.github
+
+/// Performs one HTTP GET for the backend.
+pub service Fetcher {
+    /// Requests `url` with `headers`, one `Name: value` line each, appends the body to `out` and
+    /// returns the HTTP status. A fetcher that waits on its host fails with `Pending`.
+    fn fetch(url: [u8], headers: [u8], mut out: Vec<u8>) -> u32 fails { files.Error };
+}
+
+/// The repository and revision to serve.
+pub struct Options {
+    owner: Vec<u8>
+    repo: Vec<u8>
+    /// A branch, tag or commit. `HEAD` names the default branch.
+    ref: Vec<u8> = [72, 69, 65, 68]
+    /// A token for private repositories and the higher rate limit, sent as a bearer token.
+    token: Option<Vec<u8>> = .None
+    /// Globs relative to the repository root whose files `prepare` loads, for synchronous
+    /// readers. After a truncated tree, they match only the root's entries.
+    preload: Vec<Vec<u8>> = []
+    /// The newest commits that `.git` holds, at most `MAX_HISTORY`. Zero serves no `.git`. A tree
+    /// that GitHub truncates has no index, so `prepare` then fails with `Storage`.
+    history: u32 = 0
+}
+
+/// The most commits `history` asks for, in requests of 100.
+pub const MAX_HISTORY: u32 = 1000
+/// Glob steps one path may spend against one preload pattern.
+const MAX_STEPS: u32 = 16384
+/// Blob bytes the backend keeps at most. Older blobs drop first, and a read loads them again.
+pub const MAX_CACHE: u64 = 67108864
+/// The longest URL with a path, each of whose bytes may take three, and the longest one without.
+const MAX_URL: u64 = 12544
+const MAX_SHORT: u64 = 1024
+const JSON: str = "application/vnd.github+json"
+
+/// One path of the repository. `mode` holds a file's permission bits, from its Git mode. Only the
+/// index and the trees show a submodule, which has no bytes in this repository.
+struct Entry { path: Vec<u8>, kind: files.Kind, size: u64, sha: [u8; 20], mode: u32, submodule: bool }
+
+struct Blob { sha: [u8; 20], data: Vec<u8> }
+
+/// An object's name, as words that hash fast.
+@derive(Copy, Eq, Hash)
+struct Name { a: u64, b: u64, c: u32 }
+
+fn name_of(sha: [u8; 20]) -> Name {
+    Name { a: std.bytes.load_u64_le(sha, 0), b: std.bytes.load_u64_le(sha, 8), c: std.bytes.load_u32_le(sha, 16) }
+}
+
+/// An object's kind, and its place in the file list when HEAD's tree holds it. The root has none.
+@derive(Copy)
+struct Known { sha: [u8; 20], kind: sdk.history.Kind, entry: Option<u64> = .None }
+
+/// A listed commit and its bytes.
+struct Listed { sha: [u8; 20], text: Vec<u8> }
+
+pub struct GitHub {
+    options: Options
+    commit: Vec<u8> = []
+    /// Every loaded entry, sorted by path. Paths have no leading slash.
+    entries: Vec<Entry> = []
+    /// Whether one recursive request loaded the whole tree, or GitHub cut it off.
+    complete: bool = false
+    truncated: bool = false
+    /// The directories loaded one at a time after a truncated tree. Empty bytes name the root.
+    loaded: Vec<Vec<u8>> = []
+    /// Blobs by SHA, oldest first, with their total size.
+    blobs: Vec<Blob> = []
+    cached: u64 = 0
+    /// Each object `.git` can name so far. A tree's entries join once it loads.
+    known: Map<Name, Known> = Map.new()
+    /// The listed commits' bytes, which never drop, so a walk makes no request for them.
+    commits: Map<Name, Listed> = Map.new()
+    /// The parents of listed commits that the list leaves out.
+    shallow: Vec<[u8; 20]> = []
+    root: [u8; 20] = [0; 20]
+    index: Vec<u8> = []
+    listed: bool = false
+}
+
+pub fn GitHub.new(move options: Options) -> GitHub {
+    let own = move options
+    assert !own.owner.is_empty()
+    assert !own.repo.is_empty()
+    assert own.history <= MAX_HISTORY
+    for i in 0..own.preload.len() {
+        let slashes: u64 = 0
+        while slashes < own.preload[i].len() && own.preload[i][slashes] == '/' { slashes += 1 }
+        own.preload[i] = own.preload[i][slashes..].to_vec()
+    }
+    GitHub { options: move own }
+}
+
+/// The path below the root. The volume passes an absolute one.
+fn relative(path: [u8]) -> [u8] {
+    assert !path.is_empty()
+    assert path[0] == '/'
+    path[1..]
+}
+
+fn parent_of(name: [u8]) -> [u8] {
+    let end = name.len()
+    while end > 0 && name[end - 1] != '/' { end -= 1 }
+    name[..end.saturating_sub(1)]
+}
+
+/// Where the part of `path` after `dir/` starts, or none for a path outside `dir`.
+fn child_at(dir: [u8], path: [u8]) -> Option<u64> {
+    if dir.is_empty() { return .Some(0) }
+    if path.len() <= dir.len() + 1 || !path.starts_with(dir) || path[dir.len()] != '/' { return .None }
+    .Some(dir.len() + 1)
+}
+
+fn has_slash(name: [u8]) -> bool { std.bytes.find_byte_opt(name, '/').is_some() }
+
+// ## The backend's calls
+
+/// Pins the commit, loads the file list and the history, and loads each file a preload glob
+/// matches. A retry after `Pending` skips what already loaded.
+pub fn GitHub.prepare(mut g: GitHub) needs { Fetcher } fails { files.Error } {
+    g.pin()?
+    g.reach("")?
+    if g.options.history != 0 { g.load_history()? }
+    if g.options.preload.is_empty() { return }
+    for i in 0..g.entries.len() {
+        if g.entries[i].kind != .File || g.entries[i].submodule { continue }
+        if g.preloads(i)? && g.cached_blob(g.entries[i].sha) is .None { let _ = g.load_entry(i)? }
+    }
+}
+
+fn GitHub.preloads(g: GitHub, i: u64) -> bool fails { files.Error } {
+    for pattern in g.options.preload {
+        let fuel = MAX_STEPS
+        match try files.glob(pattern, g.entries[i].path, mut fuel) {
+            .Ok(matches) => { if matches { return true } },
+            .Err(_) => { fail .Storage },
+        }
+    }
+    false
+}
+
+pub fn GitHub.version(mut g: GitHub, mut out: Vec<u8>) needs { Fetcher } fails { files.Error } {
+    g.pin()?
+    out.push_bytes(g.commit)
+}
+
+pub fn GitHub.stat(mut g: GitHub, path: [u8]) -> files.Stat needs { Fetcher } fails { files.Error } {
+    let name = relative(path)
+    if name.is_empty() { return files.Stat { kind: .Directory } }
+    if g.git_path(name) is .Some(at) { return g.git_stat(name[at..])? }
+    g.reach(parent_of(name))?
+    let i = g.find(name) ?? { fail .NotFound }
+    match g.entries[i].kind {
+        .Directory => files.Stat { kind: .Directory },
+        .Link => files.Stat { kind: .Link, size: g.entries[i].size, blob: .Some(g.entries[i].sha) },
+        .File => files.Stat { kind: .File, size: g.entries[i].size, mode: .Some(g.entries[i].mode), blob: .Some(g.entries[i].sha) },
+    }
+}
+
+pub fn GitHub.list(mut g: GitHub, path: [u8], mut out: files.Entries) needs { Fetcher } fails { files.Error } {
+    let name = relative(path)
+    if g.git_path(name) is .Some(at) { return g.git_list(name[at..], mut out)? }
+    if !name.is_empty() {
+        g.reach(parent_of(name))?
+        let i = g.find(name) ?? { fail .NotFound }
+        if g.entries[i].kind != .Directory { fail .NotDirectory }
+    }
+    g.reach(name)?
+    if name.is_empty() && g.options.history != 0 { out.add(".git", .Directory)? }
+    for i in g.lower_bound(name)..g.entries.len() {
+        let entry = g.entries[i].path
+        let .Some(at) = child_at(name, entry) else {
+            if g.entries[i].path[..].starts_with(name) { continue }
+            break
+        }
+        if g.entries[i].submodule || has_slash(entry[at..]) { continue }
+        out.add(entry[at..], g.entries[i].kind)?
+    }
+}
+
+pub fn GitHub.read(mut g: GitHub, path: [u8], mut out: Vec<u8>) needs { Fetcher } fails { files.Error } {
+    let name = relative(path)
+    if name.is_empty() { fail .IsDirectory }
+    if g.git_path(name) is .Some(at) { return g.git_read(name[at..], mut out)? }
+    g.reach(parent_of(name))?
+    let i = g.find(name) ?? { fail .NotFound }
+    if g.entries[i].kind == .Directory { fail .IsDirectory }
+    let held = g.cached_blob(g.entries[i].sha)
+    let at = match held {
+        .Some(at) => at,
+        .None => g.load_entry(i)?,
+    }
+    out.push_bytes(g.blobs[at].data)
+}
+
+// ## Requests
+
+/// Sends one GET and maps its status: 404 and 422 read as a missing path, 401 and 403 as a
+/// refusal, and any other status other than 200 as a storage failure.
+fn GitHub.get(g: GitHub, url: [u8], bound: u64, accept: str) -> Vec<u8> needs { Fetcher } fails { files.Error } {
+    let headers: Vec<u8> = b"Accept: ".to_vec()
+    headers.push_bytes(accept)
+    headers.push_bytes("\nUser-Agent: zembed\nX-GitHub-Api-Version: 2022-11-28\n")
+    if g.options.token is .Some(token) {
+        headers.push_bytes("Authorization: Bearer ")
+        headers.push_bytes(token)
+        headers.push('\n')
+    }
+    if url.len() > bound || headers.len() > MAX_SHORT { fail .Storage }
+    let body: Vec<u8> = []
+    match Fetcher.fetch(url, headers, mut body)? {
+        200 => body,
+        404 | 422 => { fail .NotFound },
+        401 | 403 => { fail .Denied },
+        _ => { fail .Storage },
+    }
+}
+
+/// A URL of the repository on the REST API, up to `rest`.
+fn GitHub.api(g: GitHub, rest: str) -> Vec<u8> {
+    let out: Vec<u8> = b"https://api.github.com/repos/".to_vec()
+    out.push_bytes(g.options.owner)
+    out.push('/')
+    out.push_bytes(g.options.repo)
+    out.push('/')
+    out.push_bytes(rest)
+    out
+}
+
+const UPPER: [u8; 16] = b"0123456789ABCDEF"
+
+/// Appends `raw` with every byte outside the unreserved set and `/` percent-encoded.
+fn push_escaped(mut out: Vec<u8>, raw: [u8]) {
+    for b in raw {
+        let letter = b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9'
+        if letter || b == '-' || b == '.' || b == '_' || b == '~' || b == '/' {
+            out.push(b)
+        } else {
+            out.push('%')
+            out.push(UPPER[(b >> 4).to_u64()])
+            out.push(UPPER[(b & 15).to_u64()])
+        }
+    }
+}
+
+/// Resolves `ref` to a commit once. A 40-digit hexadecimal ref is already a commit.
+fn GitHub.pin(mut g: GitHub) needs { Fetcher } fails { files.Error } {
+    if !g.commit.is_empty() { return }
+    if sdk.history.parse_oid(g.options.ref).is_some() {
+        g.commit = g.options.ref.clone()
+        return
+    }
+    let url = g.api("commits/")
+    push_escaped(mut url, g.options.ref)
+    let body = g.get(url, MAX_URL, "application/vnd.github.sha")?
+    let from: u64 = 0
+    let to = body.len()
+    while from < to && is_space(body[from]) { from += 1 }
+    while to > from && is_space(body[to - 1]) { to -= 1 }
+    if sdk.history.parse_oid(body[from..to]).is_none() { fail .Storage }
+    g.commit = body[from..to].to_vec()
+}
+
+fn is_space(b: u8) -> bool { b == ' ' || b == '\r' || b == '\n' }
+
+// ## The file list
+
+/// Loads every directory from the root down to `dir`, so its entries are known.
+fn GitHub.reach(mut g: GitHub, dir: [u8]) needs { Fetcher } fails { files.Error } {
+    if g.complete { return }
+    if !g.truncated { g.load_recursive()? }
+    if g.complete { return }
+    let end: u64 = 0
+    // Each pass loads one more directory of the chain, at most one for each path segment.
+    loop {
+        g.load_directory(dir[..end])?
+        if end == dir.len() { break }
+        let next = end + 1
+        while next < dir.len() && dir[next] != '/' { next += 1 }
+        end = next
+    }
+}
+
+fn GitHub.load_recursive(mut g: GitHub) needs { Fetcher } fails { files.Error } {
+    g.pin()?
+    let url = g.api("git/trees/")
+    url.push_bytes(g.commit)
+    url.push_bytes("?recursive=1")
+    let body = g.get(url, MAX_URL, JSON)?
+    let tree = read_tree(body)?
+    let entries = entries_of("", tree)?
+    g.truncated = tree.truncated
+    g.complete = !tree.truncated
+    if g.complete { g.add_entries(move entries) }
+}
+
+/// Loads one directory's direct entries after a truncated tree.
+fn GitHub.load_directory(mut g: GitHub, dir: [u8]) needs { Fetcher } fails { files.Error } {
+    for own in g.loaded { if own == dir { return } }
+    let url = g.api("git/trees/")
+    if dir.is_empty() {
+        g.pin()?
+        url.push_bytes(g.commit)
+    } else {
+        let i = g.find(dir) ?? { fail .NotFound }
+        if g.entries[i].kind != .Directory { fail .NotDirectory }
+        sdk.history.push_hex(mut url, g.entries[i].sha)
+    }
+    let body = g.get(url, MAX_URL, JSON)?
+    let tree = read_tree(body)?
+    let entries = entries_of(dir, tree)?
+    if tree.truncated { fail .Storage }
+    g.add_entries(move entries)
+    g.loaded.push(dir.to_vec())
+}
+
+struct Item { path: Vec<u8>, mode: Vec<u8>, kind: Vec<u8>, sha: Vec<u8>, size: u64 }
+
+struct Tree { truncated: bool, items: Vec<Item> }
+
+/// Reads a reply as JSON. Any refusal is a storage failure.
+fn read_tree(text: [u8]) -> Tree fails { files.Error } {
+    let d = sdk.json.parse(text)
+    tree_of(d) catch { _ => { fail .Storage } }
+}
+
+fn tree_of(d: sdk.json.Doc) -> Tree fails { sdk.json.Refusal } {
+    let f = d.fields(0, ["truncated", "tree"], true)?
+    let out = Tree { truncated: if f[0] == sdk.json.NONE_INDEX { false } else { d.boolean(f[0])? }, items: [] }
+    let list = d.required(f[1])?
+    if d.kind(list) != .Array { fail .Mismatch }
+    let i = d.first(list)
+    while i != sdk.json.NONE_INDEX {
+        let m = d.fields(i, ["path", "mode", "type", "sha", "size"], true)?
+        out.items.push(Item {
+            path: d.bytes(d.required(m[0])?)?,
+            mode: bytes_or(d, m[1])?,
+            kind: d.bytes(d.required(m[2])?)?,
+            sha: d.bytes(d.required(m[3])?)?,
+            size: if m[4] == sdk.json.NONE_INDEX { 0 } else { d.unsigned(m[4], std.u64.MAX)? },
+        })
+        i = d.next(list, i)
+    }
+    d.finish()?
+    out
+}
+
+fn bytes_or(d: sdk.json.Doc, m: u32) -> Vec<u8> fails { sdk.json.Refusal } { if m == sdk.json.NONE_INDEX { [] } else { d.bytes(m)? } }
+
+/// A tree reply's entries, as they lie below `dir`.
+fn entries_of(dir: [u8], tree: Tree) -> Vec<Entry> fails { files.Error } {
+    let out: Vec<Entry> = []
+    for item in tree.items {
+        let submodule = item.kind == b"commit"
+        let blob = item.kind == b"blob"
+        if !submodule && !blob && item.kind != b"tree" { continue }
+        // A blob of mode 120000 holds a symbolic link's target.
+        let kind: files.Kind = if item.kind == b"tree" { .Directory } else if item.mode == b"120000" { .Link } else { .File }
+        let .Some(sha) = sdk.history.parse_oid(item.sha) else { fail .Storage }
+        if item.path.is_empty() || item.path.len() > files.MAX_PATH { fail .Storage }
+        let path = dir.to_vec()
+        if !dir.is_empty() { path.push('/') }
+        path.push_bytes(item.path)
+        out.push(Entry { path, kind, size: item.size, sha, mode: if item.mode == b"100755" { 0x1ED } else { 0x1A4 }, submodule })
+    }
+    out
+}
+
+fn GitHub.add_entries(mut g: GitHub, move entries: Vec<Entry>) {
+    for e in move entries { g.entries.push(move e) }
+    g.entries.sort_by { a, b => sdk.history.order(a.path, b.path) }
+}
+
+/// The first entry whose path is not before `name`.
+fn GitHub.lower_bound(g: GitHub, name: [u8]) -> u64 {
+    let low: u64 = 0
+    let high = g.entries.len()
+    while low < high {
+        let mid = (low + high) / 2
+        if sdk.history.order(g.entries[mid].path, name) == .Less { low = mid + 1 } else { high = mid }
+    }
+    low
+}
+
+fn GitHub.find(g: GitHub, name: [u8]) -> Option<u64> {
+    let i = g.lower_bound(name)
+    if i == g.entries.len() || g.entries[i].submodule || g.entries[i].path != name { return .None }
+    .Some(i)
+}
+
+// ## Blobs
+
+fn GitHub.cached_blob(g: GitHub, sha: [u8; 20]) -> Option<u64> {
+    for i in 0..g.blobs.len() { if g.blobs[i].sha == sha { return .Some(i) } }
+    .None
+}
+
+/// Loads a file from the pinned commit and keeps it once its size and SHA match the list's.
+fn GitHub.load_entry(mut g: GitHub, i: u64) -> u64 needs { Fetcher } fails { files.Error } {
+    g.pin()?
+    let url: Vec<u8> = b"https://raw.githubusercontent.com/".to_vec()
+    url.push_bytes(g.options.owner)
+    url.push('/')
+    url.push_bytes(g.options.repo)
+    url.push('/')
+    url.push_bytes(g.commit)
+    url.push('/')
+    push_escaped(mut url, g.entries[i].path)
+    let data = g.get(url, MAX_URL, "*/*")?
+    let sha = g.entries[i].sha
+    if data.len() != g.entries[i].size || sdk.history.name(.Blob, data) != sha { fail .Storage }
+    g.keep(sha, move data)
+}
+
+/// Takes `data` into the cache and returns its place. Older blobs drop first, so the kept bytes
+/// stay within the bound.
+fn GitHub.keep(mut g: GitHub, sha: [u8; 20], move data: Vec<u8>) -> u64 {
+    let drops: u64 = 0
+    while drops < g.blobs.len() && g.cached + data.len() > MAX_CACHE {
+        g.cached -= g.blobs[drops].data.len()
+        drops += 1
+    }
+    for _ in 0..drops { let _ = g.blobs.try_remove(0) }
+    g.cached += data.len()
+    g.blobs.push(Blob { sha, data: move data })
+    g.blobs.len() - 1
+}

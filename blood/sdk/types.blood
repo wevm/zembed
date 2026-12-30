@@ -55,6 +55,8 @@ pub service Host {
     fn sync_tool(name: [u8], input: [u8]) -> Answer;
     /// Lets another thread run while this one waits for a budget another cell uses.
     fn pause();
+    /// Whether each cell's heap starts small and grows (`cell.Host.grows`).
+    fn grows() -> bool { false }
     /// What the linked image serves.
     fn linked() -> Library;
     /// The trailer entry of each locale file the program links or names, sorted by tag, or empty

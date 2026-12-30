@@ -1,0 +1,250 @@
+// Ports the output formats of src/shell/diff.zig at 540b43a6: normal, unified, context and side by
+// side (GNU diff's side.c), and the colors of `--color=always`.
+namespace shell.diff
+
+priv fn push_line(mut out: Vec<u8>, lead: [u8], t: Text, k: u64) {
+    out.push_bytes(lead)
+    out.push_bytes(t.line(k))
+    out.push('\n')
+    if t.bare_end && k + 1 == t.lines.len() { out.push_bytes("\\ No newline at end of file\n") }
+}
+
+/// Appends lines `lo..hi` as `LO,HI` from 1, or as one number.
+priv fn push_range(mut out: Vec<u8>, lo: u64, hi: u64) {
+    if hi > lo + 1 { out.push_u64(lo + 1); out.push(',') }
+    out.push_u64(hi)
+}
+
+fn push_normal(mut out: Vec<u8>, x: Text, y: Text, list: [Change]) {
+    for c in list {
+        push_range(mut out, c.a0, c.a1)
+        out.push(if c.a0 == c.a1 { 'a' } else if c.b0 == c.b1 { 'd' } else { 'c' })
+        push_range(mut out, c.b0, c.b1)
+        out.push('\n')
+        for k in c.a0..c.a1 { push_line(mut out, "< ", x, k) }
+        if c.a0 < c.a1 && c.b0 < c.b1 { out.push_bytes("---\n") }
+        for k in c.b0..c.b1 { push_line(mut out, "> ", y, k) }
+    }
+}
+
+/// The lines of both files that a hunk covers, and the end of its changes.
+@derive(Copy)
+priv struct Hunk { to: u64, a_lo: u64, a_hi: u64, b_lo: u64, b_hi: u64 }
+
+/// The hunk that begins with change `from`. Changes share one if at most twice the context parts them.
+priv fn hunk(list: [Change], from: u64, context: u64, lines: u64) -> Hunk {
+    let to = from + 1
+    while to < list.len() && list[to].a0 - list[to - 1].a1 <= 2 * context { to += 1 }
+    let first = list[from]
+    let last = list[to - 1]
+    let a_lo = if first.a0 > context { first.a0 - context } else { 0 }
+    let a_hi = std.num.min(lines, last.a1 + context)
+    Hunk { to, a_lo, a_hi, b_lo: first.b0 - (first.a0 - a_lo), b_hi: last.b1 + (a_hi - last.a1) }
+}
+
+/// Appends the last line before `at` that names a function. git drops the blanks that end it.
+priv fn push_head(mut out: Vec<u8>, o: Options, x: Text, at: u64) fails { shell.Error } {
+    if o.heads is .Nothing { return }
+    let k = at
+    while k > 0 {
+        k -= 1
+        let line = x.line(k)
+        let found = match o.heads {
+            .Nothing => false
+            .Letters => line.len() > 0 && (shell.is_alpha(line[0]) || line[0] == '$' || line[0] == '_')
+            .Matching(re) => re.matches(line, 0)?
+        }
+        if !found { continue }
+        let name = line[..std.num.min(o.head_width, line.len())]
+        out.push(' ')
+        out.push_bytes(if o.head_width == 40 { name } else { shell.trim_right(name, " \t\r") })
+        return
+    }
+}
+
+/// Appends lines `lo..hi` as `START,COUNT`.
+priv fn push_counted(mut out: Vec<u8>, lo: u64, hi: u64) {
+    out.push_u64(if hi == lo { lo } else { lo + 1 })
+    if hi != lo + 1 { out.push(','); out.push_u64(hi - lo) }
+}
+
+fn push_unified(mut out: Vec<u8>, o: Options, x: Text, y: Text, list: [Change]) fails { shell.Error } {
+    let from: u64 = 0
+    while from < list.len() {
+        let h = hunk(list, from, o.context.to_u64(), x.lines.len())
+        out.push_bytes("@@ -")
+        push_counted(mut out, h.a_lo, h.a_hi)
+        out.push_bytes(" +")
+        push_counted(mut out, h.b_lo, h.b_hi)
+        out.push_bytes(" @@")
+        push_head(mut out, o, x, h.a_lo)?
+        out.push('\n')
+        let pos = h.a_lo
+        for c in list[from..h.to] {
+            for k in pos..c.a0 { push_line(mut out, " ", x, k) }
+            for k in c.a0..c.a1 { push_line(mut out, "-", x, k) }
+            for k in c.b0..c.b1 { push_line(mut out, "+", y, k) }
+            pos = c.a1
+        }
+        for k in pos..h.a_hi { push_line(mut out, " ", x, k) }
+        from = h.to
+    }
+}
+
+fn push_context(mut out: Vec<u8>, o: Options, x: Text, y: Text, list: [Change]) fails { shell.Error } {
+    let from: u64 = 0
+    while from < list.len() {
+        let h = hunk(list, from, o.context.to_u64(), x.lines.len())
+        out.push_bytes("***************")
+        push_head(mut out, o, x, h.a_lo)?
+        out.push_bytes("\n*** ")
+        push_range(mut out, h.a_lo, h.a_hi)
+        out.push_bytes(" ****\n")
+        push_half(mut out, x, list[from..h.to], h.a_lo, h.a_hi, true)
+        out.push_bytes("--- ")
+        push_range(mut out, h.b_lo, h.b_hi)
+        out.push_bytes(" ----\n")
+        push_half(mut out, y, list[from..h.to], h.b_lo, h.b_hi, false)
+        from = h.to
+    }
+}
+
+/// One file's lines in a context hunk, which stay out if none of them changed.
+priv fn push_half(mut out: Vec<u8>, t: Text, group: [Change], lo: u64, hi: u64, first: bool) {
+    let changed = false
+    for c in group { changed = changed || (if first { c.a1 > c.a0 } else { c.b1 > c.b0 }) }
+    if !changed { return }
+    let pos = lo
+    for c in group {
+        let start = if first { c.a0 } else { c.b0 }
+        let end = if first { c.a1 } else { c.b1 }
+        for k in pos..start { push_line(mut out, "  ", t, k) }
+        let lead: str = if c.a1 > c.a0 && c.b1 > c.b0 { "! " } else if first { "- " } else { "+ " }
+        for k in start..end { push_line(mut out, lead, t, k) }
+        pos = end
+    }
+    for k in pos..hi { push_line(mut out, "  ", t, k) }
+}
+
+/// Moves from column `from` to column `to` with tabs, then spaces. Returns `to`.
+priv fn push_tabs(mut out: Vec<u8>, from: u64, to: u64) -> u64 {
+    let column = from
+    while column + 8 - column % 8 <= to { out.push('\t'); column += 8 - column % 8 }
+    for _ in column..std.num.max(column, to) { out.push(' ') }
+    to
+}
+
+/// Appends up to `bound` columns of a line that starts at column `indent`. Returns the column where
+/// it ends.
+priv fn push_columns(mut out: Vec<u8>, text: [u8], indent: u64, bound: u64) -> u64 {
+    let limit = indent + bound
+    let read = indent
+    let written = indent
+    for c in text {
+        if c == '\t' {
+            let stop = written + 8 - read % 8
+            if read == written && stop < limit { written = stop; out.push(c) }
+            read += 8 - read % 8
+            continue
+        }
+        if read < limit { written = read + 1; out.push(c) }
+        read += 1
+    }
+    written
+}
+
+/// The columns of side by side output: the width of each half, and where the right one starts.
+@derive(Copy)
+priv struct Columns { half: u64, right: u64 }
+
+priv fn columns(width: u64) -> Columns {
+    let off = (width + 11) / 16 * 8
+    let half = if off > 3 && width > off { std.num.min(off - 3, width - off) } else { 0 }
+    Columns { half, right: if half > 0 { off } else { width } }
+}
+
+priv fn push_pair(mut out: Vec<u8>, c: Columns, left: [u8], mark: u8, right: [u8]) {
+    let column = push_columns(mut out, left, 0, c.half)
+    if mark != ' ' {
+        let middle = c.half + c.right
+        column = push_tabs(mut out, column, if middle > 0 { (middle - 1) / 2 } else { 0 }) + 1
+        out.push(mark)
+    }
+    if right.len() > 0 {
+        column = push_tabs(mut out, column, c.right)
+        push_columns(mut out, right, column, c.half)
+    }
+    out.push('\n')
+}
+
+fn push_side(mut out: Vec<u8>, o: Options, x: Text, y: Text, list: [Change]) {
+    let c = columns(o.width.to_u64())
+    let i: u64 = 0
+    let j: u64 = 0
+    for n in 0..list.len() + 1 {
+        let ends = Change { a0: x.lines.len(), a1: x.lines.len(), b0: y.lines.len(), b1: y.lines.len() }
+        let next = if n < list.len() { list[n] } else { ends }
+        while i < next.a0 {
+            if !o.suppress_common {
+                if o.left_column { push_pair(mut out, c, x.line(i), '(', "") } else { push_pair(mut out, c, x.line(i), ' ', y.line(j)) }
+            }
+            i += 1
+            j += 1
+        }
+        let pairs = std.num.min(next.a1 - next.a0, next.b1 - next.b0)
+        for k in 0..pairs { push_pair(mut out, c, x.line(next.a0 + k), '|', y.line(next.b0 + k)) }
+        for k in next.a0 + pairs..next.a1 { push_pair(mut out, c, x.line(k), '<', "") }
+        for k in next.b0 + pairs..next.b1 { push_pair(mut out, c, "", '>', y.line(k)) }
+        i = next.a1
+        j = next.b1
+    }
+}
+
+/// `text` with each line in GNU diff's default colors: headers bold, hunk lines cyan, removed lines
+/// red and added lines green.
+pub fn painted(format: Format, text: [u8]) -> Vec<u8> {
+    if format == .Side { return text.to_vec() }
+    let out: Vec<u8> = []
+    let heading = format != .Normal
+    let new_side = false
+    let at: u64 = 0
+    while at < text.len() {
+        let end = shell.find_or_end(text, at, '\n')
+        let line = text[at..end]
+        at = end + 1
+        let color: str = if line.is_empty() {
+            ""
+        } else if line == b"***************" {
+            heading = false
+            ""
+        } else if heading && (shell.starts(line, "--- ") || shell.starts(line, "+++ ") || shell.starts(line, "*** ")) {
+            "1"
+        } else {
+            heading = false
+            match format {
+                .Unified => line_color(line[0], "@-+")
+                .Context if line[0] == '*' || line[0] == '-' => { new_side = line[0] == '-'; "36" }
+                .Context => if new_side { "32" } else { "31" }
+                _ => if shell.is_digit(line[0]) { "36" } else { line_color(line[0], "?<>") }
+            }
+        }
+        if color.is_empty() { out.push_bytes(line); out.push('\n'); continue }
+        push_all(mut out, ["\x1b[", color, "m", line, "\x1b[0m\n"])
+    }
+    out
+}
+
+/// The color of a line by its first byte, given the marks of a hunk, a removed and an added line.
+priv fn line_color(first: u8, marks: str) -> str {
+    if first == marks.byte(0) { "36" } else if first == marks.byte(1) { "31" } else if first == marks.byte(2) { "32" } else { "" }
+}
+
+/// Appends a word as GNU's quotearg does in its shell style.
+pub fn push_quoted(mut out: Vec<u8>, word: [u8]) {
+    let safe = word.len() > 0
+    for c in word { safe = safe && (shell.is_alnum(c) || shell.has_byte("%+,-./:@^_", c)) }
+    if safe { out.push_bytes(word); return }
+    out.push('\'')
+    for c in word { if c == '\'' { out.push_bytes("'\\''") } else { out.push(c) } }
+    out.push('\'')
+}

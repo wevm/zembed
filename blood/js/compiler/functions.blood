@@ -26,7 +26,7 @@ pub fn Compiler.function_declaration(mut c: Compiler, is_async: bool, start: u32
     let is_generator = c.eat("*")?
     let at = c.tok.start
     let name = c.function_name()?
-    if c.typed && !is_generator && c.ts_signature()? { return }
+    if c.typed() && !is_generator && c.ts_signature()? { return }
     let k = c.function(FnOptions { start, loc, kind: .Declaration, is_async, is_generator, name })?
     let ordinary = !is_async && !is_generator
     let f = c.func
@@ -118,9 +118,9 @@ pub fn Compiler.function(mut c: Compiler, options: FnOptions) -> u32 fails { Err
     c.funcs[f].body = body
     c.s = body
     let params_at = c.tok.start
-    if c.typed && c.is("<") { c.ts_parameters()? }
+    if c.typed() && c.is("<") { c.ts_parameters()? }
     function_head(mut c, f, body)?
-    if c.typed { c.ts_annotation()? }
+    if c.typed() { c.ts_annotation()? }
     c.funcs[f].await_head = false
     // ECMA-262 15.4.1: a getter has no parameters and a setter has exactly one, not a rest.
     let nparams = c.funcs[f].nparams
@@ -205,7 +205,7 @@ priv fn function_head(mut c: Compiler, f: u64, body: u64) fails { Error } {
     }
     c.expect("(")?
     // A receiver annotation reserves no argument slot and does not affect length.
-    if c.typed && !is_arrow && !c.funcs[f].is_class && c.eat("this")? {
+    if c.typed() && !is_arrow && !c.funcs[f].is_class && c.eat("this")? {
         c.expect(":")?
         c.ts_read()?
         if !c.is(")") { c.expect(",")? }
@@ -262,7 +262,7 @@ priv fn declare_parameters(mut c: Compiler, f: u64, body: u64) fails { Error } {
             c.funcs[f].simple = false
             c.skip_pattern()?
         }
-        if c.typed { c.ts_parameter_type(rest)? }
+        if c.typed() { c.ts_parameter_type(rest)? }
         // A rest parameter comes last, with no initializer or trailing comma (ECMA-262 15.1).
         if rest && !c.is(")") { fail c.err(c.tok.start, "rest parameter must be last") }
         if c.is("=") {
@@ -327,7 +327,7 @@ priv fn parameter(mut c: Compiler, f: u64, i: u32, source: u32) fails { Error } 
     c.funcs[f].decls[i].used = true
     if c.tok.kind == .Ident {
         let name = c.binding_name()?
-        if c.typed { c.ts_parameter_type(false)? }
+        if c.typed() { c.ts_parameter_type(false)? }
         if c.is("=") {
             c.emit_u16(.RefGet, source)
             c.default_value(name)?
@@ -340,7 +340,7 @@ priv fn parameter(mut c: Compiler, f: u64, i: u32, source: u32) fails { Error } 
         c.emit_u16(.RefGet, source)
         let pattern = c.save()
         c.skip_pattern()?
-        if c.typed { c.ts_parameter_type(false)? }
+        if c.typed() { c.ts_parameter_type(false)? }
         if c.is("=") { c.default_value(EMPTY)? }
         let after = c.save()
         c.restore(pattern)

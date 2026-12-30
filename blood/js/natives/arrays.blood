@@ -157,7 +157,9 @@ pub fn dense_slice(mut vm: js.Vm, a: js.Value, args: js.Args) -> Option<js.Value
 }
 
 fn splice(mut vm: js.Vm, a: js.Value, args: js.Args) -> js.Value fails { js.Error } {
-    if !open_array(vm, a) || !vm.plain_append() || !plain_species(mut vm, a) { return vm.slow_path("arraySplice")? }
+    if !js.SPEED || !open_array(vm, a) || !vm.plain_append() || !plain_species(mut vm, a) {
+        return vm.slow_path("arraySplice")?
+    }
     if vm.arg(args, 0).is_object() || vm.arg(args, 1).is_object() { return vm.slow_path("arraySplice")? }
     let len = vm.obj(a).b
     let start = rel_index(mut vm, vm.arg(args, 0), len, 0)?
@@ -256,7 +258,7 @@ fn proto_has_index(vm: js.Vm, at: u32) -> bool {
 }
 
 fn concat(mut vm: js.Vm, this: js.Value, args: js.Args) -> js.Value fails { js.Error } {
-    if !concat_plain(mut vm, this, args)? { return vm.slow_path("arrayConcat")? }
+    if !js.SPEED || !concat_plain(mut vm, this, args)? { return vm.slow_path("arrayConcat")? }
     let total = vm.obj(this).b.to_u64()
     let holey = vm.obj(this).bits & js.HOLEY != 0
     for i in 0..args.n {
@@ -406,7 +408,9 @@ fn iterate(mut vm: js.Vm, this: js.Value, slow: [u8], mode: u32) -> js.Value fai
 }
 
 fn flat(mut vm: js.Vm, a: js.Value, levels: js.Value) -> js.Value fails { js.Error } {
-    if !realm_array(vm, a) || !plain_species(mut vm, a) || levels.is_object() { return vm.slow_path("arrayFlat")? }
+    if !js.SPEED || !realm_array(vm, a) || !plain_species(mut vm, a) || levels.is_object() {
+        return vm.slow_path("arrayFlat")?
+    }
     let d: f64 = 1.0
     if levels != js.UNDEFINED { d = vm.to_number(levels)?.trunc() }
     if d > 32.0 { return vm.slow_path("arrayFlat")? }

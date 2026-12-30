@@ -80,7 +80,7 @@ pub fn call(mut vm: js.Vm, f: js.Value, this: js.Value, args: [js.Value]) -> js.
     let floor = vm.fp
     let base = vm.sp
     let n = args.len().to_u32()
-    if base + n + 2 >= vm.stack_len { return .Threw(js.UNDEFINED) }
+    if !vm.stack_fits(base + n + 2) { return .Threw(js.UNDEFINED) }
     vm.put(base, this)
     vm.put(base + 1, f)
     for i: u32 in 0..n { vm.put(base + 2 + i, args[i.to_u64()]) }

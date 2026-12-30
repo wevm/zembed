@@ -1,0 +1,267 @@
+// The `history` and `fc` builtins. Ports src/shell/history.zig at 6818f0cd.
+namespace shell.cmd.history
+
+struct Request {
+    clear: bool = false
+    delete: Option<Vec<u8>> = Option.None
+    /// The letter of `-a`, `-n`, `-r` or `-w`.
+    file_op: u8 = 0
+    store: bool = false
+    expand: bool = false
+    rest: Vec<Vec<u8>> = []
+}
+
+priv fn usage(mut sh: shell.Shell) needs { shell.Host } {
+    sh.usage(["history: usage: history [-c] [-d offset] [n] or history -anrw [filename] or history -ps arg [arg...]"])
+}
+
+/// The status of a wrong command line, whose message is written.
+struct Refused { status: u8 }
+
+/// Reads the command line.
+priv fn parse(mut sh: shell.Shell, argv: [Vec<u8>]) -> Request needs { shell.Host } fails { Refused } {
+    let r = Request {}
+    let conflict = false
+    let i: u64 = 1
+    while i < argv.len() {
+        let arg = argv[i][..]
+        if arg == b"--" { i += 1; break }
+        if arg.len() < 2 || arg[0] != '-' { break }
+        i += 1
+        for k in 1..arg.len() {
+            let c = arg[k]
+            match c {
+                'c' => { r.clear = true }
+                's' => { r.store = true }
+                'p' => { r.expand = true }
+                'a' | 'n' | 'r' | 'w' => {
+                    conflict = conflict || r.file_op != 0 && r.file_op != c
+                    r.file_op = c
+                }
+                'd' => {
+                    if k + 1 < arg.len() { r.delete = .Some(arg[k + 1..].to_vec()) } else if i >= argv.len() {
+                        sh.report(["history: -d: option requires an argument"])
+                        usage(mut sh)
+                        fail Refused { status: 2 }
+                    } else {
+                        if argv[i][..] != b"--" { r.delete = .Some(argv[i].clone()) }
+                        i += 1
+                    }
+                    if k + 1 < arg.len() { break }
+                }
+                _ => {
+                    if arg[1] == '-' { sh.report(["history: ", arg, ": invalid option"]) } else { sh.report(["history: -", [c][..], ": invalid option"]) }
+                    usage(mut sh)
+                    fail Refused { status: 2 }
+                }
+            }
+        }
+    }
+    if conflict {
+        sh.report(["history: cannot use more than one of -anrw"])
+        fail Refused { status: 1 }
+    }
+    r.rest = argv[i..].to_vec()
+    r
+}
+
+pub fn run(mut sh: shell.Shell, tree: shell.syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { shell.Host } fails { shell.Error } {
+    let r = match try parse(mut sh, argv) { .Ok(r) => r, .Err(e) => return .Some(e.status) }
+    if r.store { return .Some(store(mut sh, r)) }
+    if r.expand {
+        for arg in r.rest {
+            let text = sh.expand_events(arg)? ?? arg.clone()
+            sh.print(1, [text[..], "\n"])?
+        }
+        return .Some(0)
+    }
+    if r.clear {
+        sh.history.lines.clear()
+        sh.history.session = 0
+        if r.file_op == 0 { return .Some(0) }
+    }
+    if r.delete is .Some(offset) { return .Some(delete(mut sh, offset)) }
+    if r.file_op != 0 { return .Some(file_op(mut sh, r)) }
+    show(mut sh, r.rest)?
+}
+
+/// `-s` puts its arguments in place of the current line.
+priv fn store(mut sh: shell.Shell, r: Request) -> u8 {
+    if r.clear { sh.history.lines.clear(); return 0 }
+    if sh.history.lines.try_pop() is .Some(_) { sh.history.session = sh.history.session.saturating_sub(1) }
+    if r.rest.is_empty() { return 0 }
+    sh.add_line(shell.join(r.rest, " "))
+    sh.history.session = sh.history.session.saturating_add(1)
+    0
+}
+
+priv fn bad_offset(mut sh: shell.Shell, offset: [u8]) -> u8 needs { shell.Host } {
+    sh.report(["history: ", offset, ": history position out of range"])
+    1
+}
+
+/// Deletes the line at an offset, or those of a range `LO-HI`.
+priv fn delete(mut sh: shell.Shell, offset: [u8]) -> u8 needs { shell.Host } {
+    let base = sh.history.base.to_i64()
+    let count = sh.history.lines.len().to_i64()
+    let dash = shell.find_or_end(offset, 0, '-')
+    let lo: i64 = 0
+    let hi: i64 = 0
+    if dash > 0 && dash < offset.len() {
+        let .Some(a) = shell.parse_i64(offset[..dash]) else { return bad_offset(mut sh, offset) }
+        let .Some(b) = shell.parse_i64(offset[dash + 1..]) else { return bad_offset(mut sh, offset) }
+        if a < base || b >= base + count || a > b { return bad_offset(mut sh, offset) }
+        lo = a - base
+        hi = b - base
+    } else {
+        let .Some(n) = shell.parse_i64(offset) else { return bad_offset(mut sh, offset) }
+        lo = if n < 0 { count.saturating_add(n) } else { n - base }
+        if lo < 0 || lo >= count { return bad_offset(mut sh, offset) }
+        hi = lo
+    }
+    while hi >= lo {
+        sh.history.remove(hi.to_u64())
+        sh.history.session = sh.history.session.saturating_sub(1)
+        hi -= 1
+    }
+    0
+}
+
+priv fn file_op(mut sh: shell.Shell, r: Request) -> u8 needs { shell.Host } {
+    let path = if r.rest.is_empty() { sh.scalar_or("HISTFILE", "") } else { r.rest[0].clone() }
+    if path.is_empty() { return 0 }
+    if r.file_op == 'w' { sh.write_history(path); return 0 }
+    if r.file_op == 'a' { sh.append_history(path); return 0 }
+    let .Ok(data) = try sh.read_path(path) else { return 1 }
+    let n: u32 = 0
+    for line in shell.file_lines(data) {
+        n += 1
+        if r.file_op == 'n' && n <= sh.history.in_file { continue }
+        sh.add_line(line)
+        // The new lines of `-n` count as the session's (history.def).
+        if r.file_op == 'n' { sh.history.session = sh.history.session.saturating_add(1) }
+    }
+    sh.history.in_file = n
+    0
+}
+
+/// Lists the lines, or the last of them.
+priv fn show(mut sh: shell.Shell, rest: [Vec<u8>]) -> Option<u8> needs { shell.Host } fails { shell.Error } {
+    sh.trim_history()
+    if rest.len() > 1 {
+        // bash drops the rest of the line after this message.
+        sh.report(["history: too many arguments"])
+        sh.status = 2
+        sh.unwind = .Some(shell.Unwind { kind: .Discard })
+        return .None
+    }
+    let from: u64 = 0
+    if rest.len() == 1 {
+        let .Some(n) = shell.parse_u32(rest[0]) else {
+            sh.report(["history: ", rest[0][..], ": numeric argument required"])
+            return .Some(2)
+        }
+        from = sh.history.lines.len().saturating_sub(n.to_u64())
+    }
+    // HISTTIMEFORMAT stamps each line with its time, which is the shell's clock here.
+    let stamp: Vec<u8> = []
+    let form = sh.scalar_or("HISTTIMEFORMAT", "")
+    if !form.is_empty() { shell.strftime(mut stamp, form, shell.div_floor(sh.clock_now(), 1_000_000_000)) }
+    for k in from..sh.history.lines.len() {
+        let line: Vec<u8> = []
+        shell.push_padded(mut line, sh.history.base.to_i64() + k.to_i64(), 5, ' ')
+        line.push_str("  ")
+        line.push_bytes(stamp)
+        line.push_bytes(sh.history.lines[k])
+        line.push('\n')
+        sh.write(1, line)?
+    }
+    .Some(0)
+}
+
+/// `fc`: lists lines with `-l`, and runs one again with `-s`.
+pub fn fc(mut sh: shell.Shell, tree: shell.syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { shell.Host } fails { shell.Error } {
+    let listing = false
+    let numbers = true
+    let reverse = false
+    let i: u64 = 1
+    while i < argv.len() && argv[i].len() > 1 && argv[i][0] == '-' && !shell.is_digit(argv[i][1]) {
+        i += 1
+        for c in argv[i - 1][1..] {
+            match c {
+                'l' => { listing = true }
+                'n' => { numbers = false }
+                'r' => { reverse = true }
+                's' => return rerun(mut sh, argv[i..])?
+                _ => {
+                    sh.report(["fc: -", [c][..], ": invalid option"])
+                    sh.usage(["fc: usage: fc [-e ename] [-lnr] [first] [last] or fc -s [pat=rep] [command]"])
+                    return .Some(2)
+                }
+            }
+        }
+    }
+    .Some(if listing { list(mut sh, argv[i..], numbers, reverse)? } else { 1 })
+}
+
+priv fn list(mut sh: shell.Shell, rest: [Vec<u8>], numbers: bool, reverse: bool) -> u8 needs { shell.Host } fails { shell.Error } {
+    let count = sh.history.before().to_i64()
+    if count == 0 { return 0 }
+    let lo = std.num.max(0, count - 16)
+    let hi = count - 1
+    if !rest.is_empty() {
+        let .Some(from) = position(sh, rest[0], count) else { return 1 }
+        lo = from
+    }
+    if rest.len() > 1 {
+        let .Some(to) = position(sh, rest[1], count) else { return 1 }
+        hi = to
+    }
+    // A range given backward lists the newest first, with `-r` or without (fc.def).
+    let backward = reverse || lo > hi
+    let first = std.num.clamp(std.num.min(lo, hi), 0, count - 1)
+    let last = std.num.clamp(std.num.max(lo, hi), 0, count - 1)
+    for k in first..last + 1 {
+        let at = if backward { last - (k - first) } else { k }
+        let mark = if numbers { shell.number(sh.history.base.to_i64() + at) } else { [] }
+        let line = sh.history.lines[at.to_u64()].clone()
+        sh.print(1, [mark[..], "\t ", line[..], "\n"])?
+    }
+    0
+}
+
+/// The place an operand names among the first `count` lines: a number, a number back from the
+/// current line, or the start of the newest line.
+priv fn position(sh: shell.Shell, text: [u8], count: i64) -> Option<i64> {
+    if shell.parse_i64(text) is .Some(n) { return .Some(if n <= 0 { count.saturating_add(std.num.min(n, -1)) } else { n - sh.history.base.to_i64() }) }
+    let k = count
+    while k > 0 {
+        k -= 1
+        if shell.starts(sh.history.lines[k.to_u64()], text) { return .Some(k) }
+    }
+    .None
+}
+
+/// Runs a line again in place of the current one, with `PAT=REP` applied to it.
+priv fn rerun(mut sh: shell.Shell, rest: [Vec<u8>]) -> Option<u8> needs { shell.Host } fails { shell.Error } {
+    let count = sh.history.before().to_i64()
+    if count == 0 { return .Some(1) }
+    let eq: Option<u64> = if rest.is_empty() { .None } else { shell.index_of(rest[0], '=') }
+    let k: u64 = if eq is .Some(_) { 1 } else { 0 }
+    let at = count - 1
+    if k < rest.len() {
+        let .Some(found) = position(sh, rest[k], count) else {
+            sh.report(["fc: no command found"])
+            return .Some(1)
+        }
+        at = found
+    }
+    if at < 0 || at >= count { return .Some(1) }
+    let line = sh.history.lines[at.to_u64()].clone()
+    if eq is .Some(e) { line = shell.replace_all(line, rest[0][..e], rest[0][e + 1..]) }
+    let _ = sh.history.lines.try_pop()
+    sh.add_line(line)
+    sh.print(2, [line[..], "\n"])?
+    sh.push_program(line, .Eval)?
+    .None
+}

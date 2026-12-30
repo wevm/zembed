@@ -1,0 +1,392 @@
+// Ports the `.git` directory of src/sdk/github.zig at 0d603e44: a shallow repository whose HEAD is
+// the pinned commit.
+//
+// One request lists up to 100 commits, and HEAD's trees and the index come from the file list. An
+// older commit, tree or blob loads by its name on its first read. `.git/shallow` names each parent
+// outside the list, where history ends.
+namespace sdk.github
+
+const GIT_FILES: [str; 4] = ["HEAD", "config", "index", "shallow"]
+const GIT_DIRECTORIES: [str; 4] = ["objects", "refs", "refs/heads", "refs/tags"]
+
+fn one_of(names: [str], name: [u8]) -> bool {
+    for item in names {
+        let bytes: [u8] = item
+        if bytes == name { return true }
+    }
+    false
+}
+
+/// Where the path below `.git/` starts, or none for a path outside it.
+fn GitHub.git_path(g: GitHub, name: [u8]) -> Option<u64> {
+    if g.options.history == 0 || !name.starts_with(".git") { return .None }
+    if name.len() == 4 { return .Some(4) }
+    if name[4] == '/' { .Some(5) } else { .None }
+}
+
+/// The first byte of the objects in `objects/xx`.
+fn fan_of(name: [u8]) -> Option<u8> {
+    if name.len() != 10 || !name.starts_with("objects/") { return .None }
+    sdk.history.hex_byte(name[8], name[9])
+}
+
+/// The object that `objects/xx/yy` holds.
+fn object_of(name: [u8]) -> Option<[u8; 20]> {
+    if name.len() != 49 || !name.starts_with("objects/") || name[10] != '/' { return .None }
+    let text = name[8..10].to_vec()
+    text.push_bytes(name[11..])
+    sdk.history.parse_oid(text)
+}
+
+fn GitHub.git_stat(mut g: GitHub, name: [u8]) -> files.Stat needs { Fetcher } fails { files.Error } {
+    g.load_history()?
+    if name.is_empty() || one_of(GIT_DIRECTORIES, name) { return files.Stat { kind: .Directory } }
+    if fan_of(name) is .Some(byte) {
+        for k in g.known.values_view() { if k.sha[0] == byte { return files.Stat { kind: .Directory } } }
+        fail .NotFound
+    }
+    // An object's size stays zero, since only a request tells it.
+    if object_of(name) is .Some(sha) {
+        if !g.known.contains(name_of(sha)) { fail .NotFound }
+        return files.Stat { kind: .File }
+    }
+    if !one_of(GIT_FILES, name) { fail .NotFound }
+    let text: Vec<u8> = []
+    g.push_git_file(name, mut text)
+    files.Stat { kind: .File, size: text.len() }
+}
+
+fn GitHub.git_list(mut g: GitHub, name: [u8], mut out: files.Entries) needs { Fetcher } fails { files.Error } {
+    g.load_history()?
+    if fan_of(name) is .Some(byte) {
+        for k in g.known.values_view() {
+            if k.sha[0] != byte { continue }
+            let text: Vec<u8> = []
+            sdk.history.push_hex(mut text, k.sha[1..])
+            out.add(text, .File)?
+        }
+        return
+    }
+    if name == b"objects" {
+        let fans: [bool; 256] = [false; 256]
+        for k in g.known.values_view() { fans[k.sha[0].to_u64()] = true }
+        for i in 0..256 {
+            if !fans[i] { continue }
+            let text: Vec<u8> = []
+            sdk.history.push_hex(mut text, [i.to_u8()])
+            out.add(text, .Directory)?
+        }
+        return
+    }
+    if !name.is_empty() && !one_of(GIT_DIRECTORIES, name) {
+        if one_of(GIT_FILES, name) || object_of(name).is_some() { fail .NotDirectory }
+        fail .NotFound
+    }
+    for item in GIT_DIRECTORIES {
+        let path: [u8] = item
+        if child_at(name, path) is .Some(at) { if !has_slash(path[at..]) { out.add(path[at..], .Directory)? } }
+    }
+    if name.is_empty() { for file in GIT_FILES { out.add(file, .File)? } }
+}
+
+fn GitHub.git_read(mut g: GitHub, name: [u8], mut out: Vec<u8>) needs { Fetcher } fails { files.Error } {
+    g.load_history()?
+    if object_of(name) is .Some(sha) {
+        let (kind, held) = g.object(sha)?
+        sdk.history.push_loose(mut out, kind, g.held_bytes(held))
+        return
+    }
+    if name.is_empty() || one_of(GIT_DIRECTORIES, name) || fan_of(name).is_some() { fail .IsDirectory }
+    if !one_of(GIT_FILES, name) { fail .NotFound }
+    g.push_git_file(name, mut out)
+}
+
+/// Appends the bytes of one of `GIT_FILES`.
+fn GitHub.push_git_file(g: GitHub, name: [u8], mut out: Vec<u8>) {
+    if name == b"HEAD" {
+        out.push_bytes(g.commit)
+        out.push('\n')
+    } else if name == b"config" {
+        out.push_bytes("[core]\n\trepositoryformatversion = 0\n\tbare = false\n[remote \"origin\"]\n\turl = https://github.com/")
+        out.push_bytes(g.options.owner)
+        out.push('/')
+        out.push_bytes(g.options.repo)
+        out.push_bytes("\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n")
+    } else if name == b"index" {
+        out.push_bytes(g.index)
+    } else {
+        for sha in g.shallow {
+            sdk.history.push_hex(mut out, sha)
+            out.push('\n')
+        }
+    }
+}
+
+// ## The commits
+
+/// Lists the commits, then names every object of HEAD's tree. A retry after `Pending` starts at
+/// the first page not yet read.
+fn GitHub.load_history(mut g: GitHub) needs { Fetcher } fails { files.Error } {
+    if g.listed { return }
+    g.pin()?
+    g.reach("")?
+    if g.truncated { fail .Storage }
+    let most = g.options.history.to_u64()
+    let size = std.num.min(most, 100)
+    // Each pass reads one full page or ends the loop.
+    while g.commits.len() < most {
+        // A page past its size leaves no page number to go on with.
+        if g.commits.len() % size != 0 { fail .Storage }
+        let url = g.api("commits?sha=")
+        url.push_bytes(g.commit)
+        url.push_bytes("&per_page=")
+        sdk.json.push_u64(mut url, size)
+        url.push_bytes("&page=")
+        sdk.json.push_u64(mut url, g.commits.len() / size + 1)
+        if g.load_page(url)? < size { break }
+    }
+    let head = sdk.history.parse_oid(g.commit) ?? { fail .Storage }
+    let root: Option<[u8; 20]> = match g.commits.get_view(name_of(head)) {
+        .Some(own) => match sdk.history.links(own.text) {
+            .Some((tree, _)) => .Some(tree),
+            .None => .None,
+        },
+        .None => .None,
+    }
+    g.root = root ?? { fail .Storage }
+    g.name_objects()
+    g.listed = true
+}
+
+/// Reads one page whole or not at all, and returns the commits it held.
+fn GitHub.load_page(mut g: GitHub, url: [u8]) -> u64 needs { Fetcher } fails { files.Error } {
+    let body = g.get(url, MAX_SHORT, JSON)?
+    let page = read_commits(body)?
+    let fresh: Vec<Listed> = []
+    for item in page {
+        if g.commits.len() + fresh.len() == g.options.history.to_u64() { break }
+        let .Some(sha) = sdk.history.parse_oid(item.sha) else { fail .Storage }
+        let text = commit_of(sha, item.commit)?
+        if g.commits.contains(name_of(sha)) { fail .Storage }
+        for other in fresh { if other.sha == sha { fail .Storage } }
+        fresh.push(Listed { sha, text })
+    }
+    let count = fresh.len()
+    for one in move fresh { let _ = g.commits.put(name_of(one.sha), move one) }
+    count
+}
+
+struct ListedJson { sha: Vec<u8>, commit: sdk.history.Commit }
+
+fn read_commits(text: [u8]) -> Vec<ListedJson> fails { files.Error } {
+    let d = sdk.json.parse(text)
+    commits_of(d) catch { _ => { fail .Storage } }
+}
+
+fn commits_of(d: sdk.json.Doc) -> Vec<ListedJson> fails { sdk.json.Refusal } {
+    if d.is_empty() || d.kind(0) != .Array { fail .Mismatch }
+    let out: Vec<ListedJson> = []
+    let i = d.first(0)
+    while i != sdk.json.NONE_INDEX {
+        let f = d.fields(i, ["sha", "commit", "parents"], true)?
+        let sha = d.bytes(d.required(f[0])?)?
+        let commit = commit_json(d, d.required(f[1])?)?
+        let parents = d.required(f[2])?
+        if d.kind(parents) != .Array { fail .Mismatch }
+        let p = d.first(parents)
+        while p != sdk.json.NONE_INDEX {
+            commit.parents.push(sha_of(d, p)?)
+            p = d.next(parents, p)
+        }
+        out.push(ListedJson { sha, commit })
+        i = d.next(0, i)
+    }
+    d.finish()?
+    out
+}
+
+fn sha_of(d: sdk.json.Doc, n: u32) -> Vec<u8> fails { sdk.json.Refusal } {
+    let f = d.fields(n, ["sha"], true)?
+    d.bytes(d.required(f[0])?)?
+}
+
+fn person_of(d: sdk.json.Doc, n: u32) -> sdk.history.Person fails { sdk.json.Refusal } {
+    let f = d.fields(n, ["name", "email", "date"], true)?
+    sdk.history.Person { name: bytes_or(d, f[0])?, email: bytes_or(d, f[1])?, date: d.bytes(d.required(f[2])?)? }
+}
+
+fn commit_json(d: sdk.json.Doc, n: u32) -> sdk.history.Commit fails { sdk.json.Refusal } {
+    let f = d.fields(n, ["author", "committer", "message", "tree", "verification"], true)?
+    let out = sdk.history.Commit {
+        author: person_of(d, d.required(f[0])?)?,
+        committer: person_of(d, d.required(f[1])?)?,
+        message: d.bytes(d.required(f[2])?)?,
+        tree: sha_of(d, d.required(f[3])?)?,
+    }
+    if f[4] != sdk.json.NONE_INDEX {
+        let v = d.fields(f[4], ["payload", "signature"], true)?
+        if v[0] != sdk.json.NONE_INDEX { out.payload = d.optional_bytes(v[0])? }
+        if v[1] != sdk.json.NONE_INDEX { out.signature = d.optional_bytes(v[1])? }
+    }
+    out
+}
+
+/// The bytes of commit `sha`, which name a tree and parents.
+fn commit_of(sha: [u8; 20], json: sdk.history.Commit) -> Vec<u8> fails { files.Error } {
+    if sdk.history.parse_oid(json.tree).is_none() { fail .Storage }
+    for parent in json.parents { if sdk.history.parse_oid(parent).is_none() { fail .Storage } }
+    let .Some(text) = sdk.history.commit_text(sha, json) else { fail .Storage }
+    if sdk.history.links(text).is_none() { fail .Storage }
+    text
+}
+
+// ## The objects
+
+fn Entry.git_mode(e: Entry) -> u32 {
+    if e.submodule { return sdk.history.MODE_SUBMODULE }
+    match e.kind {
+        .Directory => sdk.history.MODE_TREE,
+        .Link => sdk.history.MODE_LINK,
+        .File => 0x8000 | e.mode,
+    }
+}
+
+fn GitHub.name_objects(mut g: GitHub) {
+    assert g.complete
+    let count: u32 = 0
+    let _ = g.known.put(name_of(g.root), Known { sha: g.root, kind: .Tree })
+    for i in 0..g.entries.len() {
+        let folder = g.entries[i].kind == .Directory
+        if !folder { count += 1 }
+        if g.entries[i].submodule { continue }
+        let sha = g.entries[i].sha
+        let _ = g.known.put(name_of(sha), Known { sha, kind: if folder { .Tree } else { .Blob }, entry: .Some(i) })
+    }
+    for i in 0..g.commits.len() {
+        let sha = g.commits.values_view()[i].sha
+        let .Some((tree, parents)) = sdk.history.links(g.commits.values_view()[i].text) else { continue }
+        let _ = g.known.put(name_of(sha), Known { sha, kind: .Commit })
+        g.learn(tree, .Tree)
+        for parent in parents {
+            if g.commits.contains(name_of(parent)) { continue }
+            if !g.shallow.contains(parent) { g.shallow.push(parent) }
+            let _ = g.known.put(name_of(parent), Known { sha: parent, kind: .Commit })
+        }
+    }
+    g.index = sdk.history.index_start(count)
+    for e in g.entries {
+        if e.kind == .Directory { continue }
+        sdk.history.push_staged(mut g.index, e.path, e.git_mode(), std.num.min(e.size, 4294967295).to_u32(), e.sha)
+    }
+    sdk.history.index_finish(mut g.index)
+}
+
+fn GitHub.learn(mut g: GitHub, sha: [u8; 20], kind: sdk.history.Kind) { if !g.known.contains(name_of(sha)) { let _ = g.known.put(name_of(sha), Known { sha, kind }) } }
+
+/// Where an object's bytes lie, until the next object loads.
+@derive(Copy)
+enum Held { Commit(u64), Blob(u64) }
+
+fn GitHub.held_bytes(g: GitHub, held: Held) -> [u8] {
+    match held {
+        .Commit(i) => g.commits.values_view()[i].text,
+        .Blob(at) => g.blobs[at].data,
+    }
+}
+
+/// An object's kind and bytes. A restored overlay can name an older tree or blob that this backend
+/// has not reached yet, so an unknown name asks for each. It asks for no commit, since a walk from
+/// one outside the list would never end.
+fn GitHub.object(mut g: GitHub, sha: [u8; 20]) -> (sdk.history.Kind, Held) needs { Fetcher } fails { files.Error } {
+    assert g.listed
+    let found: Option<Known> = match g.known.get_view(name_of(sha)) {
+        .Some(k) => .Some(k),
+        .None => .None,
+    }
+    if found is .Some(k) { return (k.kind, g.bytes_of(sha, k)?) }
+    let kinds: [sdk.history.Kind; 2] = [.Tree, .Blob]
+    for kind in kinds {
+        match try g.bytes_of(sha, Known { sha, kind }) {
+            .Ok(held) => {
+                g.learn(sha, kind)
+                return (kind, held)
+            },
+            .Err(.NotFound) => {},
+            .Err(e) => { fail e },
+        }
+    }
+    fail .NotFound
+}
+
+fn GitHub.bytes_of(mut g: GitHub, sha: [u8; 20], known: Known) -> Held needs { Fetcher } fails { files.Error } {
+    if g.commits.index_of_opt(name_of(sha)) is .Some(i) { return .Commit(i) }
+    if g.cached_blob(sha) is .Some(at) { return .Blob(at) }
+    if known.entry is .Some(i) { if known.kind == .Blob { return .Blob(g.load_entry(i)?) } }
+    // HEAD's trees rebuild from the file list. A mode that Git no longer writes changes the name,
+    // and the tree then loads as GitHub holds it.
+    if known.entry.is_some() || sha == g.root {
+        let text = match known.entry {
+            .Some(i) => g.listed_tree(g.entries[i].path),
+            .None => g.listed_tree(""),
+        }
+        if sdk.history.name(.Tree, text) == sha { return .Blob(g.keep(sha, move text)) }
+    }
+    g.load_object(sha, known.kind)?
+}
+
+fn GitHub.listed_tree(g: GitHub, dir: [u8]) -> Vec<u8> {
+    let children: Vec<sdk.history.Entry> = []
+    let below = dir.to_vec()
+    if !dir.is_empty() { below.push('/') }
+    for i in g.lower_bound(below)..g.entries.len() {
+        let path = g.entries[i].path
+        let .Some(at) = child_at(dir, path) else { break }
+        if has_slash(path[at..]) { continue }
+        children.push(sdk.history.Entry { mode: g.entries[i].git_mode(), name: path[at..].to_vec(), oid: g.entries[i].sha })
+    }
+    sdk.history.tree_text(move children)
+}
+
+/// Loads an object by its name from the Git database API.
+fn GitHub.load_object(mut g: GitHub, sha: [u8; 20], kind: sdk.history.Kind) -> Held needs { Fetcher } fails { files.Error } {
+    let url = g.api(match kind {
+        .Blob => "git/blobs/",
+        .Tree => "git/trees/",
+        .Commit => "commits?per_page=1&sha=",
+    })
+    sdk.history.push_hex(mut url, sha)
+    let body = g.get(url, MAX_SHORT, if kind == .Blob { "application/vnd.github.raw+json" } else { JSON })?
+    let data = match kind {
+        .Blob => body,
+        .Tree => git_tree(read_tree(body)?)?,
+        .Commit => boundary_of(sha, body)?,
+    }
+    // GitHub answers a commit's name with its tree, so another object's bytes read as a miss.
+    if kind != .Commit && sdk.history.name(kind, data) != sha { fail .NotFound }
+    if kind == .Commit { if sdk.history.links(data) is .Some((tree, _)) { g.learn(tree, .Tree) } }
+    if kind == .Tree {
+        let at: u64 = 0
+        while sdk.history.next_entry(data, mut at) is .Some(entry) {
+            if entry.mode == sdk.history.MODE_SUBMODULE { continue }
+            g.learn(entry.oid, if entry.mode == sdk.history.MODE_TREE { .Tree } else { .Blob })
+        }
+    }
+    .Blob(g.keep(sha, move data))
+}
+
+fn git_tree(tree: Tree) -> Vec<u8> fails { files.Error } {
+    let entries: Vec<sdk.history.Entry> = []
+    for item in tree.items {
+        let .Some(mode) = sdk.history.read_number(item.mode, 8, 4294967295) else { fail .Storage }
+        let .Some(oid) = sdk.history.parse_oid(item.sha) else { fail .Storage }
+        entries.push(sdk.history.Entry { mode: mode.to_u32(), name: item.path.clone(), oid })
+    }
+    sdk.history.tree_text(move entries)
+}
+
+/// A commit past the list's end, as a list of one.
+fn boundary_of(sha: [u8; 20], body: [u8]) -> Vec<u8> fails { files.Error } {
+    let page = read_commits(body)?
+    if page.len() != 1 { fail .Storage }
+    commit_of(sha, page[0].commit)?
+}

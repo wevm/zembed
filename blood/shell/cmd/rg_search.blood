@@ -1,0 +1,401 @@
+// The files `rg` searches, and how it prints what it finds. Ports `typeGlobs` to `searchTarget` of
+// src/shell/rg.zig at 6818f0cd.
+namespace shell.cmd.rg
+
+/// A `-g` or a glob of a file type.
+struct Rule { re: shell.regex.Regex, negate: bool, glob: bool }
+
+/// One input: its printed name, and whether to read standard input for it. The command line named an
+/// `explicit` one, which is searched up to its first match even if it is binary.
+struct Target { shown: Vec<u8>, stdin: bool = false, explicit: bool = false }
+
+/// The counts a message of `--json` reports.
+@derive(Copy)
+struct Stats { printed: u64 = 0, searched: u64 = 0, lines: u64 = 0, matches: u64 = 0, searches: u64 = 0, with_match: u64 = 0 }
+
+struct Run {
+    out: Vec<u8> = []
+    found: bool = false
+    /// A path was missing.
+    failed: bool = false
+    /// A line was printed, so the next group of context starts with a separator.
+    printed: bool = false
+    heading_printed: bool = false
+    with_name: bool = false
+    searched: u32 = 0
+    /// `--json`: whether the file's first message went out, its counts, and those of all files.
+    begun: bool = false
+    file: Stats = Stats {}
+    total: Stats = Stats {}
+}
+
+/// The globs of a file type, those of `--type-add` first, or `None` for an unknown one.
+priv fn globs_of(o: Options, name: [u8]) -> Option<Vec<Vec<u8>>> {
+    let globs: Vec<Vec<u8>> = []
+    for def in o.added { if shell.index_of(def, ':') is .Some(colon) && def[..colon] == name { globs.push(def[colon + 1..].to_vec()) } }
+    for line in shell.texts.TYPES {
+        let colon = shell.find_or_end(line, 0, ':')
+        if line[..colon] != name { continue }
+        for g in shell.words_of(line[colon + 2..], ',') { globs.push(shell.trim_left(g, " ").to_vec()) }
+    }
+    if globs.is_empty() { .None } else { .Some(globs) }
+}
+
+/// Builds the rules of the globs and types. Returns `None` after a message.
+fn parse_rules(mut sh: shell.Shell, o: Options) -> Option<Vec<Rule>> needs { shell.Host } {
+    let out: Vec<Rule> = []
+    for g in o.globs {
+        let negate = shell.starts(g.text, "!")
+        let text = g.text[if negate { 1 } else { 0 }..]
+        if text.is_empty() { continue }
+        let .Ok(re) = try shell.walk.compile_glob(text, g.fold) else {
+            complain(mut sh, ["error parsing glob '", text, "': unclosed character class; missing ']'"])
+            return .None
+        }
+        out.push(Rule { re, negate, glob: true })
+    }
+    for negate in [false, true] {
+        for name in if negate { o.negate } else { o.select } {
+            let .Some(globs) = globs_of(o, name) else {
+                complain(mut sh, ["unrecognized file type: ", name[..]])
+                return .None
+            }
+            for g in globs {
+                if (try shell.walk.compile_glob(g, false)) is .Ok(re) { out.push(Rule { re, negate, glob: false }) }
+            }
+        }
+    }
+    .Some(out)
+}
+
+/// Whether a file passes the rules. The last glob that matches decides, and a file no glob matches
+/// passes only where every glob negates. A selected type must match, and a negated one must not.
+priv fn allowed(rules: [Rule], rel: [u8]) -> bool fails { shell.Error } {
+    let globbed: Option<bool> = .None
+    let wants_glob = false
+    let wants_type = false
+    let selected = false
+    for r in rules {
+        if !r.negate { if r.glob { wants_glob = true } else { wants_type = true } }
+        if !r.covers(rel)? { continue }
+        if r.glob { globbed = .Some(!r.negate) } else if r.negate { return false } else { selected = true }
+    }
+    if !(globbed ?? !wants_glob) { return false }
+    !wants_type || selected
+}
+
+/// Whether a rule matches a path. One that negates also matches a directory above it.
+priv fn Rule.covers(r: Rule, rel: [u8]) -> bool fails { shell.Error } {
+    let part = rel
+    while true {
+        if r.re.matches(part, 0)? { return true }
+        if !r.negate { return false }
+        let .Some(slash) = shell.last_index_of(part, '/') else { return false }
+        part = rel[..slash]
+    }
+    false
+}
+
+/// Lists what to search, in order.
+fn Run.targets(mut r: Run, mut sh: shell.Shell, o: Options, rules: [Rule]) -> Vec<Target> needs { shell.Host } fails { shell.Error } {
+    let out: Vec<Target> = []
+    if o.paths.is_empty() {
+        if sh.stdin_readable() && !o.files { return [Target { shown: b"<stdin>".to_vec(), stdin: true, explicit: true }] }
+        r.with_name = true
+        add_files(mut sh, o, rules, "", mut out)?
+        return out
+    }
+    r.with_name = o.paths.len() > 1
+    for p in o.paths {
+        if p[..] == b"-" { out.push(Target { shown: b"<stdin>".to_vec(), stdin: true, explicit: true }) } else if sh.is_dir(p) {
+            r.with_name = true
+            add_files(mut sh, o, rules, p, mut out)?
+        } else if sh.exists(p) || !(sh.open_fd(p) is .Closed) { out.push(Target { shown: p.clone(), explicit: true }) } else {
+            r.failed = true
+            if o.no_messages { continue }
+            // ripgrep names the operation where the path is the only one.
+            let why: [u8] = ": No such file or directory (os error 2)"
+            if o.paths.len() == 1 { complain(mut sh, [p[..], ": IO error for operation on ", p[..], why]) } else { complain(mut sh, [p[..], why]) }
+        }
+    }
+    out
+}
+
+/// Adds the files below a directory that the rules let through.
+priv fn add_files(mut sh: shell.Shell, o: Options, rules: [Rule], root: [u8], mut out: Vec<Target>) needs { shell.Host } fails { shell.Error } {
+    let skip = root.len() + if root.is_empty() || shell.ends(root, "/") { 0 } else { 1 }
+    let list: Vec<Target> = []
+    for e in shell.walk.run(mut sh, root, root, o.walk)? {
+        // ripgrep skips a link it does not follow.
+        if e.link || !allowed(rules, e.path[std.num.min(skip, e.path.len())..])? { continue }
+        list.push(Target { shown: e.path.clone() })
+    }
+    if o.reverse { list.reverse() }
+    for t in list { out.push(t.clone()) }
+}
+
+/// Writes the output so far. Returns false once the reader closed its pipe, which ends rg with
+/// status 0, since ripgrep ignores SIGPIPE and stops at the broken pipe.
+fn Run.flush(mut r: Run, mut sh: shell.Shell) -> bool needs { shell.Host } {
+    if r.out.is_empty() { return true }
+    if (try sh.write(1, r.out)) is .Err(_) { return false }
+    r.out.clear()
+    if sh.signal != 13 { return true }
+    sh.signal = 0
+    false
+}
+
+/// Writes text in a color of `ESC[3Nm`.
+priv fn Run.push_colored(mut r: Run, o: Options, code: u8, bold: bool, text: [u8]) {
+    if o.color {
+        r.out.push_str(if bold { "\x1b[0m\x1b[1m\x1b[3" } else { "\x1b[0m\x1b[3" })
+        r.out.push(code)
+        r.out.push('m')
+    }
+    r.out.push_bytes(text)
+    if o.color { r.out.push_str("\x1b[0m") }
+}
+
+fn Run.push_match(mut r: Run, o: Options, text: [u8]) { r.push_colored(o, o.match_color, true, text) }
+
+/// Prints the path, line and column before a line.
+priv fn Run.push_prefix(mut r: Run, o: Options, t: Target, line: u64, column: Option<u64>, sep: u8) {
+    if !o.heading && (o.vimgrep || (o.filename ?? r.with_name)) {
+        r.push_colored(o, '5', false, t.shown)
+        r.out.push(if o.nul { 0 } else { sep })
+    }
+    if o.number ?? (o.column || o.vimgrep) {
+        r.push_colored(o, '2', false, shell.number(line.to_i64()))
+        r.out.push(sep)
+    }
+    if column is .Some(c) && (o.column || o.vimgrep) { r.out.push_u64(c); r.out.push(sep) }
+}
+
+/// Every match of a text, one after another.
+fn Search.all(s: Search, text: [u8]) -> Vec<Vec<Option<shell.regex.Span>>> fails { shell.Error } {
+    let list: Vec<Vec<Option<shell.regex.Span>>> = []
+    let from: u64 = 0
+    while from <= text.len() {
+        let .Some(spans) = s.re.search(text, from)? else { break }
+        let m = whole(spans)
+        from = if m.end > m.start { m.end } else { m.end + 1 }
+        list.push(spans)
+    }
+    list
+}
+
+/// The span of a whole match.
+@inline
+fn whole(spans: [Option<shell.regex.Span>]) -> shell.regex.Span { spans[0] ?? shell.regex.Span { start: 0, end: 0 } }
+
+/// Expands `$0`, `$N`, `${N}`, `${name}` and `$$` in the replacement.
+fn Search.push_replacement(s: Search, mut out: Vec<u8>, form: [u8], line: [u8], spans: [Option<shell.regex.Span>]) {
+    let i: u64 = 0
+    while i < form.len() {
+        let c = form[i]
+        i += 1
+        if c != '$' || i >= form.len() { out.push(c); continue }
+        if form[i] == '$' { out.push('$'); i += 1; continue }
+        let braced = form[i] == '{'
+        let from = i + if braced { 1 } else { 0 }
+        let end = from
+        while end < form.len() && (shell.is_alnum(form[end]) || form[end] == '_') { end += 1 }
+        let name = form[from..end]
+        i = if braced && end < form.len() && form[end] == '}' { end + 1 } else { end }
+        let .Some(g) = s.group(name) else { continue }
+        if g < spans.len() && spans[g] is .Some(m) { out.push_bytes(line[m.start..m.end]) }
+    }
+}
+
+/// The number of a group in the expression, by its number in the pattern or its name.
+priv fn Search.group(s: Search, name: [u8]) -> Option<u64> {
+    if shell.parse_u32(name) is .Some(n) {
+        if n == 0 { return .Some(0) }
+        return if n.to_u64() <= s.groups.len() { .Some(s.groups[n - 1].0) } else { .None }
+    }
+    for (g, known) in s.groups { if known is .Some(k) && k[..] == name { return .Some(g) } }
+    .None
+}
+
+/// Prints one line: a match where `hit` holds, and context otherwise.
+priv fn Run.push_line(mut r: Run, o: Options, s: Search, t: Target, n: u64, line: [u8], hit: bool) fails { shell.Error } {
+    let sep: u8 = if hit { ':' } else { '-' }
+    let end: u8 = if o.nul_data { 0 } else { '\n' }
+    let wanted = hit && (o.only || o.vimgrep || o.column || o.replace is .Some(_) || o.color)
+    let found = if wanted { s.all(line)? } else { [] }
+    if hit && (o.only || o.vimgrep) {
+        for spans in found {
+            let m = whole(spans)
+            r.push_prefix(o, t, n, .Some(m.start + 1), sep)
+            if o.vimgrep && !o.only { r.out.push_bytes(line) } else if o.replace is .Some(form) { s.push_replacement(mut r.out, form, line, spans) } else {
+                r.push_match(o, line[m.start..m.end])
+            }
+            r.out.push(end)
+        }
+        return
+    }
+    r.push_prefix(o, t, n, if found.is_empty() { .None } else { .Some(whole(found[0]).start + 1) }, sep)
+    let shown = if o.trim { shell.trim_left(line, " \t") } else { line }
+    if o.max_columns is .Some(m) && shown.len() > m {
+        if o.preview { r.out.push_bytes(shown[..m]); r.out.push_str(" [... omitted end of long line]") } else {
+            r.out.push_str(if hit { "[Omitted long matching line]" } else { "[Omitted long context line]" })
+        }
+    } else if hit && !found.is_empty() && (o.replace is .Some(_) || o.color) {
+        let last: u64 = 0
+        for spans in found {
+            let m = whole(spans)
+            r.out.push_bytes(line[last..m.start])
+            if o.replace is .Some(form) { s.push_replacement(mut r.out, form, line, spans) } else { r.push_match(o, line[m.start..m.end]) }
+            last = m.end
+        }
+        r.out.push_bytes(line[last..])
+    } else { r.out.push_bytes(if hit && o.replace is .Some(_) { line } else { shown }) }
+    r.out.push(end)
+}
+
+/// The matching lines and the matches of one input. A `broken` one met a closed pipe.
+@derive(Copy)
+struct Counts { lines: u64 = 0, hits: u64 = 0, broken: bool = false }
+
+/// Searches one input line by line.
+fn Run.search_lines(mut r: Run, mut sh: shell.Shell, o: Options, s: Search, t: Target, data: [u8], print: bool) -> Counts needs { shell.Host } fails { shell.Error } {
+    let end: u8 = if o.nul_data { 0 } else { '\n' }
+    let c = Counts {}
+    let context = o.before > 0 || o.after > 0
+    let last: Option<u64> = .None
+    let after: u32 = 0
+    // The lines that wait to be context before a match: from this one to line `n`.
+    let held: u64 = 0
+    let waiting: u64 = 0
+    let n: u64 = 0
+    let at: u64 = 0
+    while at < data.len() {
+        let from = at
+        let to = shell.find_or_end(data, at, end)
+        let line = data[from..to]
+        at = to + 1
+        n += 1
+        let capped = o.max_count is .Some(m) && c.lines >= m
+        if capped && after == 0 { break }
+        let hit = !capped && s.re.matches(line, 0)? != o.invert
+        if hit {
+            c.lines += 1
+            if o.count_matches { c.hits += s.all(line)?.len() }
+            if o.quiet { return c }
+        }
+        if !print { continue }
+        if hit || o.passthru {
+            let gap = match last { .Some(l) => n - waiting > l + 1, .None => true }
+            if context && r.printed && gap && !o.json { r.out.push_bytes(o.separator); r.out.push('\n') }
+            let b = held
+            while waiting > 0 {
+                let stop = shell.find_or_end(data, b, end)
+                r.push_any(o, s, t, data, n - waiting, b, stop, false)?
+                b = stop + 1
+                waiting -= 1
+            }
+            r.push_any(o, s, t, data, n, from, to, hit)?
+            r.printed = true
+            last = .Some(n)
+            if hit { after = o.after }
+        } else if after > 0 {
+            r.push_any(o, s, t, data, n, from, to, false)?
+            last = .Some(n)
+            after -= 1
+        } else if o.before > 0 {
+            if waiting == 0 { held = from }
+            if waiting < o.before.to_u64() { waiting += 1 } else { held = shell.find_or_end(data, held, end) + 1 }
+        }
+        if r.out.len() > 65536 && !r.flush(mut sh) { c.broken = true; return c }
+    }
+    c
+}
+
+/// Prints the line at `from`, as text or as a message.
+priv fn Run.push_any(mut r: Run, o: Options, s: Search, t: Target, data: [u8], n: u64, from: u64, to: u64, hit: bool) fails { shell.Error } {
+    if o.json { r.push_message(o, s, t, data, n, from, to, hit)? } else { r.push_line(o, s, t, n, data[from..to], hit)? }
+}
+
+/// Searches the whole input at once for `-U`, and prints each line a match touches, or with `-o`
+/// each match.
+priv fn Run.search_whole(mut r: Run, o: Options, s: Search, t: Target, data: [u8], print: bool) -> Counts fails { shell.Error } {
+    let found = s.all(data)?
+    // A lone empty match shows its line, and counts for nothing.
+    let lone = found.len() == 1 && whole(found[0]).start == whole(found[0]).end
+    let shown_to: u64 = 0
+    let lines: u64 = 0
+    for spans in found {
+        let m = whole(spans)
+        if m.end == m.start && !lone { continue }
+        let start = match shell.last_index_of(data[..m.start], '\n') { .Some(k) => k + 1, .None => 0 }
+        let end = shell.find_or_end(data, if m.end > m.start { m.end - 1 } else { m.end }, '\n')
+        let from = std.num.max(start, shown_to)
+        lines += shell.count_of(data[from..std.num.max(from, end)], '\n') + 1
+        if !print { continue }
+        if o.only {
+            r.push_prefix(o, t, shell.count_of(data[..start], '\n') + 1, .Some(m.start - start + 1), ':')
+            r.out.push_bytes(data[m.start..m.end])
+            r.out.push('\n')
+            continue
+        }
+        if end + 1 <= shown_to { continue }
+        let at = from
+        let n = shell.count_of(data[..from], '\n')
+        while at < end {
+            let to = std.num.min(shell.find_or_end(data, at, '\n'), end)
+            n += 1
+            r.push_prefix(o, t, n, .None, ':')
+            r.out.push_bytes(data[at..to])
+            r.out.push('\n')
+            at = to + 1
+        }
+        shown_to = end + 1
+    }
+    if lone { Counts {} } else { Counts { lines, hits: found.len() } }
+}
+
+priv fn Run.search_data(mut r: Run, mut sh: shell.Shell, o: Options, s: Search, t: Target, data: [u8], print: bool) -> Counts needs { shell.Host } fails { shell.Error } {
+    if o.multiline { r.search_whole(o, s, t, data, print)? } else { r.search_lines(mut sh, o, s, t, data, print)? }
+}
+
+/// Reads and searches one target, then prints its count, its name, or its lines. Returns false once
+/// the reader closed its pipe.
+fn Run.search(mut r: Run, mut sh: shell.Shell, o: Options, s: Search, t: Target) -> bool needs { shell.Host } fails { shell.Error } {
+    let data: Vec<u8> = []
+    if t.stdin { data = sh.take_input() } else {
+        let .Ok(d) = try sh.read_path(t.shown) else { return true }
+        data = d
+    }
+    r.searched += 1
+    if o.json { return r.search_json(mut sh, o, s, t, data)? }
+    let nul: Option<u64> = if o.text || o.nul_data { .None } else { shell.index_of(data, 0) }
+    if nul is .Some(_) && !t.explicit && !o.binary { return true }
+    let print = !(o.count || o.count_matches || o.list || o.without || o.quiet || nul is .Some(_))
+    let named = o.filename ?? r.with_name
+    if print && o.heading && named {
+        let c = r.search_data(mut sh, o, s, t, data, false)?
+        if c.lines == 0 { return true }
+        if r.heading_printed { r.out.push('\n') }
+        r.heading_printed = true
+        r.push_colored(o, '5', false, t.shown)
+        r.out.push('\n')
+    }
+    let c = r.search_data(mut sh, o, s, t, data, print)?
+    if c.broken { return false }
+    if c.lines > 0 { r.found = true }
+    if nul is .Some(at) {
+        if c.lines == 0 { return true }
+        if named { r.out.push_bytes(t.shown); r.out.push_str(": ") }
+        r.out.push_str("binary file matches (found \"\\0\" byte around offset ")
+        r.out.push_u64(at)
+        r.out.push_str(")\n")
+        return true
+    }
+    if o.list && c.lines > 0 || o.without && c.lines == 0 { r.out.push_bytes(t.shown); r.out.push(if o.nul { 0 } else { '\n' }) } else if (o.count || o.count_matches) && c.lines > 0 {
+        if named { r.out.push_bytes(t.shown); r.out.push(if o.nul { 0 } else { ':' }) }
+        r.out.push_u64(if o.count_matches { c.hits } else { c.lines })
+        r.out.push('\n')
+    }
+    if o.without && c.lines == 0 { r.found = true }
+    true
+}

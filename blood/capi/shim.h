@@ -66,6 +66,7 @@ int32_t zb_images_check(const uint8_t *image, size_t image_len);
 int32_t zb_images_build(const uint8_t *scripts, size_t scripts_len, uint64_t reply);
 
 int32_t zb_store_open(const uint8_t *key, size_t key_len, uint32_t external, uint64_t *out);
+int32_t zb_store_sqlite(const uint8_t *path, size_t path_len, const uint8_t *key, size_t key_len, uint64_t *out);
 void zb_store_release(uint64_t store);
 int32_t zb_store_head(uint64_t store, const uint8_t *id, size_t id_len, uint64_t token, const uint8_t *bytes, size_t len, uint32_t present);
 int32_t zb_store_block(uint64_t store, const uint8_t *data, size_t len);

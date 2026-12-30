@@ -1,0 +1,946 @@
+// The parser of src/shell/syntax.zig at 6818f0cd: it turns one complete command at a time into
+// nodes of a tree. POSIX.1-2024, Shell Command Language sections 2.3, 2.9 and 2.10, with the bash
+// 5.3 forms the corpus uses: `[[ ]]`, `(( ))`, `for (( ))`, `function`, `|&`, `&>`, here-strings
+// and `;&`.
+//
+// The parser keeps words as raw source text. The expander scans each word again, so a command
+// substitution is parsed only when it runs, as bash parses it. Parsing returns after each complete
+// command, so a later syntax error lets earlier commands run, as bash does.
+namespace shell.syntax
+
+/// Where and why parsing stopped: the token bash names, or the end of input.
+pub struct Failure {
+    token: Vec<u8> = []
+    line: u32 = 0
+    eof: bool = false
+    /// At the end of input, the keyword of the innermost open construct and its line.
+    opener: Vec<u8> = []
+    opened: u32 = 0
+    /// The token closed a command substitution early, which bash names with the `)` it looked for.
+    in_sub: bool = false
+    /// The token sits in a compound assignment, after which bash's parser reads on from the next
+    /// line.
+    goes_on: bool = false
+}
+
+@derive(Copy, Eq)
+enum BlockKind { Root, Group, Subshell, IfCond, IfBody, ElseBody, LoopCond, LoopBody, ForBody, CaseItems, CaseBody, Function }
+
+/// What stands before a pipeline: `!`, `time` and `coproc NAME`.
+@derive(Copy)
+struct Prefix {
+    negate: bool = false
+    /// A `!` started the pipeline, even when a second one cancelled its negation.
+    bang: bool = false
+    time: bool = false
+    time_posix: bool = false
+    coproc: Option<Text> = Option.None
+}
+
+/// One open construct of the parser, with the list it collects and its own clauses.
+struct Block {
+    kind: BlockKind
+    line: u32
+    /// The keyword or operator that opened the block, for errors at the end of input.
+    opener: Text = Text {}
+    list: Vec<Command> = []
+    /// A complete command that still accepts redirections and then a link.
+    pending: Option<Command> = Option.None
+    redirects: Vec<Redirect> = []
+    /// The words of a simple command under construction.
+    words: Vec<Word> = []
+    building: bool = false
+    /// A redirection followed a word, so no later word is in command position.
+    redirect_after_word: bool = false
+    /// A link operator waits for its right-hand command.
+    need: bool = false
+    prefix: Prefix = Prefix {}
+    clauses: Vec<Clause> = []
+    cond: List<Command> = List {}
+    until: bool = false
+    name: Text = Text {}
+    for_words: Option<List<Word>> = Option.None
+    arith: [Text; 3] = [Text {}; 3]
+    arith_for: bool = false
+    /// A `for` body in braces, which bash takes in place of `do` and `done`.
+    brace: bool = false
+    select: bool = false
+    word: Word = Word {}
+    items: Vec<CaseItem> = []
+    patterns: Vec<Word> = []
+    start: u32 = 0
+}
+
+@derive(Copy)
+struct Active { name: Text, end: u32 }
+
+/// Parses one complete command at a time from the text its lexer reads.
+pub struct Parser {
+    lex: Lexer
+    blocks: Vec<Block> = []
+    peeked: Option<Token> = Option.None
+    failure: Failure = Failure {}
+    /// `shopt -s extglob` before this command: `@(...)` and friends are words.
+    extglob: bool = true
+    /// Aliases being expanded, with where their text ends, so none expands inside itself.
+    active: Vec<Active> = []
+    /// The last alias ended in a blank, so the next word is checked too.
+    alias_next: bool = false
+    /// Where the value of that alias ends, so only a word from there on is checked.
+    alias_after: u32 = 0
+    /// A parser of a command substitution's text, which leaves nested ones to its caller.
+    nested: bool = false
+}
+
+/// What a token did.
+@derive(Copy)
+enum Fed {
+    More
+    /// The token acts again on the block's new state.
+    Again
+    /// A complete list ended at a top-level newline or at the end.
+    Done(List<Command>)
+    End
+}
+
+/// The words that start or continue a compound command, or stand before a pipeline.
+const COMMAND_WORDS: [[u8]; 21] = [
+    b"!", b"time", b"-p", b"coproc", b"}", b"then", b"elif", b"else", b"fi", b"do", b"done", b"esac", b"{", b"if",
+    b"while", b"until", b"for", b"select", b"case", b"function", b"[[",
+]
+const OPENERS: [[u8]; 8] = [b"{", b"if", b"while", b"until", b"for", b"select", b"case", b"[["]
+const CLOSERS: [[u8]; 8] = [b"}", b"then", b"elif", b"else", b"fi", b"do", b"done", b"esac"]
+/// The builtins whose arguments bash's parser reads as assignments (PST_ASSIGNOK).
+const DECLARATIONS: [[u8]; 8] = [b"alias", b"declare", b"eval", b"export", b"let", b"local", b"readonly", b"typeset"]
+
+@inline
+priv fn is_command_word(t: [u8]) -> bool { t.len() <= 8 && shell.among(t, COMMAND_WORDS) }
+priv fn is_opener(t: [u8]) -> bool { shell.among(t, OPENERS) }
+priv fn is_closer(t: [u8]) -> bool { shell.among(t, CLOSERS) }
+
+/// Whether `raw` starts with `NAME=`, `NAME+=` or `NAME[...]=`.
+priv fn assigns(raw: [u8]) -> bool {
+    let eq = shell.find_or_end(raw, 0, '=')
+    eq < raw.len() && is_assignment(raw[..eq + 1])
+}
+
+// Whether a word may hold an array value, as bash's parser allows: before the command name, or
+// after an assignment builtin, `eval` or `let` named as written (PST_ASSIGNOK).
+priv fn compound_allowed(tree: Tree, before: [Word], text: [u8]) -> bool {
+    let .Some(open) = shell.find_text(text, 0, b"=(") else { return true }
+    if !is_assignment(text[..open + 1]) { return true }
+    for w in before {
+        let raw = tree.raw(w)
+        if !assigns(raw) { return shell.among(raw, DECLARATIONS) }
+    }
+    true
+}
+
+// Whether the next word of a simple command is its command name for alias expansion: every word so
+// far assigns, and no redirection followed one, as bash's parser decides.
+priv fn command_position(tree: Tree, b: Block) -> bool {
+    if b.redirect_after_word { return false }
+    for w in b.words { if !assigns(tree.raw(w)) { return false } }
+    true
+}
+
+// Whether the command that `b` builds names a declaration builtin first, whose arguments may
+// assign arrays.
+priv fn declares(tree: Tree, b: Block) -> bool {
+    if !b.building { return false }
+    for w in b.words {
+        let raw = tree.raw(w)
+        if !assigns(raw) { return shell.among(raw, DECLARATIONS) }
+    }
+    false
+}
+
+// Where an unquoted operator stands in the value of the compound assignment `word`, which bash's
+// parse_compound_assignment refuses, or none.
+priv fn array_operator(word: [u8], extglob: bool) -> Option<u32> {
+    let .Some(eq) = shell.find_text(word, 0, b"=(") else { return .None }
+    if !is_assignment(word[..eq + 1]) || word[word.len() - 1] != ')' { return .None }
+    let end = length(word) - 1
+    let i = eq.to_u32() + 2
+    while i < end {
+        let c = word[i]
+        let prev = word[i - 1]
+        if c == ' ' || c == '\t' || c == '\n' {
+            i += 1
+        } else if c == '#' && shell.has_byte(b" \t\n(", prev) {
+            i = seek(word, i, '\n')
+            if i == length(word) { i = end }
+        } else if (c == '<' || c == '>') && word[i + 1] == '(' {
+            i = balanced(word, i + 1) ?? NO_END
+            if i == NO_END { return .None }
+        } else if c == '(' && extglob && shell.has_byte(b"@!?*+", prev) {
+            i = balanced(word, i) ?? NO_END
+            if i == NO_END { return .None }
+        } else if shell.has_byte(b"&;|<>()", c) {
+            return .Some(i)
+        } else {
+            i = skip_one(word, i, false) ?? NO_END
+            if i == NO_END { return .None }
+        }
+    }
+    .None
+}
+
+const NO_END: u32 = 0xFFFFFFFF
+
+/// A parser of `src`, a span of the tree every call takes.
+pub fn Parser.new(src: Text) -> Parser { Parser { lex: Lexer.new(src) } }
+
+/// Forgets the last command, whose nodes left the tree.
+pub fn Parser.restart(mut p: Parser) {
+    p.blocks.truncate(1)
+    p.lex.pending.clear()
+    p.active.clear()
+}
+
+priv fn take(mut p: Parser, mut tree: Tree) -> Token fails { shell.Error } {
+    if p.peeked is .Some(t) {
+        p.peeked = .None
+        return t
+    }
+    p.lex.next(mut tree)?
+}
+
+@inline
+priv fn top(p: Parser) -> u64 { p.blocks.len() - 1 }
+
+// Records `tok` as the place where parsing stopped.
+priv fn refuse(mut p: Parser, tree: Tree, tok: Token) -> shell.Error {
+    let eof = tok.tag is .Eof
+    let failure = Failure { line: tok.line, eof }
+    if tok.tag is .Newline { failure.token.push_bytes(b"newline") } else { failure.token.push_bytes(tree.view_text(tok.text)) }
+    if eof && p.blocks.len() > 1 {
+        let b = top(p)
+        failure.opener.push_bytes(tree.view_text(p.blocks[b].opener))
+        failure.opened = p.blocks[b].line
+    }
+    p.failure = failure
+    .Syntax
+}
+
+// Refuses the operator at `at` in the compound assignment `tok`.
+priv fn refuse_array(mut p: Parser, tree: Tree, tok: Token, at: u32) -> shell.Error {
+    let text = tree.view_text(tok.text)
+    let len: u32 = 1
+    for o in OPERATORS {
+        if starts_at(text, at, o.text[..o.len.to_u64()]) { len = std.num.max(len, o.len.to_u32()) }
+    }
+    let line = tok.line + shell.count_lines(text[..at])
+    let e = refuse(mut p, tree, Token { tag: .Word, text: tok.text.sub(at, at + len), line })
+    p.failure.goes_on = true
+    e
+}
+
+// The commands of the innermost block as a list of the tree, which leaves the block's own empty.
+priv fn take_list(mut p: Parser, mut tree: Tree) -> List<Command> {
+    let b = top(p)
+    let l: List<Command> = List { at: tree.commands.len().to_u32(), n: p.blocks[b].list.len().to_u32() }
+    for c in p.blocks[b].list { tree.commands.push(c) }
+    p.blocks[b].list.clear()
+    l
+}
+
+priv fn add_words(mut tree: Tree, words: [Word]) -> List<Word> {
+    let at = tree.words.len().to_u32()
+    for w in words { tree.words.push(w) }
+    List { at, n: words.len().to_u32() }
+}
+
+/// The next complete command list, or none at the end of input. `aliases` expand in command
+/// position, and the table is empty when `expand_aliases` is off. After a `Syntax` failure,
+/// `failure` names the token, or the lexer's `unclosed` the byte the end of input cut off.
+pub fn Parser.next(mut p: Parser, mut tree: Tree, aliases: shell.Table<Vec<u8>>) -> Option<List<Command>> fails { shell.Error } {
+    p.blocks.truncate(1)
+    if p.blocks.is_empty() { p.blocks.push(Block { kind: .Root, line: 0 }) }
+    let words = std.mem.take(mut p.blocks[0].words)
+    let list = std.mem.take(mut p.blocks[0].list)
+    words.clear()
+    list.clear()
+    p.blocks[0] = Block { kind: .Root, line: p.lex.line, words, list }
+    let bound = p.lex.src.n.to_u64() * 4 + 16
+    for _ in 0..bound {
+        let b = top(p)
+        p.lex.assign_ok = !p.blocks[b].building || command_position(tree, p.blocks[b])
+        p.lex.array_ok = p.lex.assign_ok || declares(tree, p.blocks[b])
+        p.lex.extglob = p.extglob
+        let tok = take(mut p, mut tree)?
+        p.lex.assign_ok = false
+        p.lex.array_ok = false
+        if tok.tag is .Word && !p.nested { check_subs(mut p, mut tree, aliases, tok)? }
+        match feed(mut p, mut tree, aliases, tok)? {
+            .Done(l) => return .Some(l)
+            .End => return .None
+            .More | .Again => ()
+        }
+    }
+    fail .Limit
+}
+
+// Parses each command substitution in a word, as bash's parse_comsub does when it reads the word.
+// A substitution that ends early fails on its `)`, and one with a bad token names it "while looking
+// for matching `)'".
+priv fn check_subs(mut p: Parser, mut tree: Tree, aliases: shell.Table<Vec<u8>>, tok: Token) fails { shell.Error } {
+    if shell.find_text(tree.view_text(tok.text), 0, b"$(") is .None { return }
+    let todo: Vec<Text> = []
+    subs_of(tree.view_text(tok.text), tok.text, mut todo)
+    for _ in 0..MAX_SUBS {
+        let .Some(inner) = todo.try_pop() else { return }
+        // A here-document body may follow the substitution's line, out of this text. An operator
+        // without a delimiter fails on the `)` after it.
+        let text = tree.view_text(inner)
+        if shell.find_text(text, 0, b"<<") is .Some(at) {
+            if !shell.trim(text[at + 2..], b" \t-").is_empty() { continue }
+        }
+        let mark = tree.mark()
+        let sub = Parser { nested: true, extglob: p.extglob, ..Parser.new(inner) }
+        parse_all(mut sub, mut tree, aliases) catch {
+            shell.Error.Syntax => {
+                let eof = sub.failure.eof
+                p.failure = Failure { token: b")".to_vec(), line: tok.line, in_sub: !eof }
+                if !eof { p.failure.token = std.mem.take(mut sub.failure.token) }
+                fail .Syntax
+            }
+            e => fail e
+        }
+        tree.cut(mark)
+        subs_of(tree.view_text(inner), inner, mut todo)
+    }
+}
+
+priv fn parse_all(mut sub: Parser, mut tree: Tree, aliases: shell.Table<Vec<u8>>) fails { shell.Error } {
+    for _ in 0u32..sub.lex.src.n + 2 {
+        if sub.next(mut tree, aliases)? is .None { return }
+    }
+}
+
+fn feed(mut p: Parser, mut tree: Tree, aliases: shell.Table<Vec<u8>>, tok: Token) -> Fed fails { shell.Error } {
+    if p.blocks[top(p)].building {
+        if feed_simple(mut p, mut tree, aliases, tok)? { return .More }
+        finish_simple(mut p, mut tree)
+    }
+    while true {
+        let fed = if p.blocks[top(p)].pending is .Some(_) { feed_after(mut p, mut tree, tok)? } else {
+            feed_start(mut p, mut tree, aliases, tok)?
+        }
+        if !(fed is .Again) { return fed }
+    }
+    .More
+}
+
+// Extends a simple command. Returns false when the token ends it.
+priv fn feed_simple(mut p: Parser, mut tree: Tree, aliases: shell.Table<Vec<u8>>, tok: Token) -> bool fails { shell.Error } {
+    let b = top(p)
+    match tok.tag {
+        .Word => {
+            // Only the word after the value of an alias that ends in a blank expands.
+            if p.alias_next && tok.start >= p.alias_after {
+                p.alias_next = false
+                if expand_alias(mut p, mut tree, aliases, tok) { return true }
+            }
+            if aliases.len() > 0 && command_position(tree, p.blocks[b]) {
+                if expand_alias(mut p, mut tree, aliases, tok) { return true }
+            }
+            let text = tree.view_text(tok.text)
+            if !compound_allowed(tree, p.blocks[b].words, text) {
+                fail refuse(mut p, tree, Token { tag: .Lparen, text: paren_of(tree, tok.text), line: tok.line })
+            }
+            if array_operator(text, p.extglob) is .Some(at) { fail refuse_array(mut p, tree, tok, at) }
+            p.blocks[b].words.push(Word { raw: tok.text, line: tok.line })
+        }
+        .Redirect => {
+            if !p.blocks[b].words.is_empty() { p.blocks[b].redirect_after_word = true }
+            add_redirect(mut p, mut tree, tok)?
+        }
+        .Lparen => {
+            let shut = take(mut p, mut tree)?
+            if p.blocks[b].words.len() != 1 || !p.blocks[b].redirects.is_empty() || !(shut.tag is .Rparen) {
+                fail refuse(mut p, tree, shut)
+            }
+            let name = p.blocks[b].words[0].raw
+            p.blocks[b].building = false
+            p.blocks[b].words.clear()
+            open_function(mut p, name, tok.line)?
+        }
+        _ => return false
+    }
+    true
+}
+
+// The span of the `(` that opens the array value in `text`.
+priv fn paren_of(tree: Tree, text: Text) -> Text {
+    let at = shell.find_or_end(tree.view_text(text), 0, '(').to_u32()
+    text.sub(at, at + 1)
+}
+
+priv fn add_redirect(mut p: Parser, mut tree: Tree, tok: Token) fails { shell.Error } {
+    let target = take(mut p, mut tree)?
+    if !(target.tag is .Word) { fail refuse(mut p, tree, target) }
+    let doc: Option<u32> = .None
+    if tok.op is .Heredoc {
+        let raw = tree.view_text(target.text)
+        let quoted = shell.has_any(raw, b"'\"\\")
+        let plain: Vec<u8> = []
+        unquote(raw, mut plain)
+        let delimiter = tree.add_text(plain)
+        let id = tree.docs.len().to_u32()
+        tree.docs.push(Heredoc { quoted, strip: tok.strip, delimiter })
+        p.lex.pending.push(id)
+        doc = .Some(id)
+    }
+    let word = Word { raw: target.text, line: target.line }
+    p.blocks[top(p)].redirects.push(Redirect { op: tok.op, fd: tok.fd, fd_var: tok.fd_var, target: word, heredoc: doc })
+}
+
+priv fn finish_simple(mut p: Parser, mut tree: Tree) {
+    let b = top(p)
+    p.blocks[b].building = false
+    p.blocks[b].redirect_after_word = false
+    let line = p.lex.line
+    if !p.blocks[b].words.is_empty() {
+        // bash makes the command at the line its first word ends on, past any newline or
+        // here-document inside the word.
+        let first = p.blocks[b].words[0]
+        line = first.line + shell.count_lines(tree.raw(first))
+    } else if !p.blocks[b].redirects.is_empty() {
+        line = p.blocks[b].redirects[0].target.line
+    }
+    let words = add_words(mut tree, p.blocks[b].words)
+    p.blocks[b].words.clear()
+    suspend(mut p, .Simple(words), line)
+}
+
+// Leaves a finished command pending in the innermost block, under the block's pipeline prefix.
+priv fn suspend(mut p: Parser, kind: Kind, line: u32) {
+    let b = top(p)
+    let x = p.blocks[b].prefix
+    p.blocks[b].pending = .Some(Command {
+        kind
+        line
+        negate: x.negate
+        time: x.time
+        time_posix: x.time_posix
+        coproc: x.coproc
+    })
+    p.blocks[b].prefix = Prefix {}
+}
+
+// Moves the pending command into the list with `link`.
+priv fn commit(mut p: Parser, mut tree: Tree, link: Link) {
+    let b = top(p)
+    let .Some(cmd) = p.blocks[b].pending else { return }
+    p.blocks[b].pending = .None
+    let c = cmd
+    c.next = link
+    c.redirects = List { at: tree.redirects.len().to_u32(), n: p.blocks[b].redirects.len().to_u32() }
+    for r in p.blocks[b].redirects { tree.redirects.push(r) }
+    p.blocks[b].redirects.clear()
+    p.blocks[b].list.push(c)
+    p.blocks[b].need = link is .Pipe | .PipeBoth | .AndIf | .OrIf
+}
+
+// Handles a token after a complete command: redirections, links and separators.
+priv fn feed_after(mut p: Parser, mut tree: Tree, tok: Token) -> Fed fails { shell.Error } {
+    if tok.tag is .Redirect {
+        add_redirect(mut p, mut tree, tok)?
+        return .More
+    }
+    while p.blocks[top(p)].kind is .Function { close_function(mut p, mut tree, tok.start) }
+    match tok.tag {
+        .Pipe => commit(mut p, mut tree, .Pipe)
+        .PipeAmp => commit(mut p, mut tree, .PipeBoth)
+        .AndIf => commit(mut p, mut tree, .AndIf)
+        .OrIf => commit(mut p, mut tree, .OrIf)
+        .Semi => commit(mut p, mut tree, .Seq)
+        .Amp => commit(mut p, mut tree, .Background)
+        .Newline => {
+            commit(mut p, mut tree, .Seq)
+            if p.blocks[top(p)].kind is .Root { return .Done(take_list(mut p, mut tree)) }
+        }
+        // A command does not follow another without a separator, as in `(a)(b)`.
+        .Lparen => fail refuse(mut p, tree, tok)
+        // A closing reserved word may follow a compound command at once, as in
+        // `if { true; } then`.
+        .Word => {
+            if !is_closer(tree.view_text(tok.text)) { fail refuse(mut p, tree, tok) }
+            commit(mut p, mut tree, .End)
+            return .Again
+        }
+        _ => {
+            commit(mut p, mut tree, .End)
+            return .Again
+        }
+    }
+    .More
+}
+
+// Handles a token where a command may start.
+priv fn feed_start(mut p: Parser, mut tree: Tree, aliases: shell.Table<Vec<u8>>, tok: Token) -> Fed fails { shell.Error } {
+    let b = top(p)
+    let x = p.blocks[b].prefix
+    // `time` or `!` with no pipeline runs a null command, as bash's parser allows.
+    let ends = tok.tag is .Newline | .Eof | .Semi | .Amp | .AndIf | .OrIf
+    let lone = x.bang && !(tok.tag is .AndIf | .OrIf)
+    if ends && (x.time || lone) {
+        finish_simple(mut p, mut tree)
+        return .Again
+    }
+    let ready = p.blocks[b].kind is .Root && !p.blocks[b].need
+    match tok.tag {
+        .Newline => if ready { .Done(take_list(mut p, mut tree)) } else { .More }
+        .Eof => {
+            if !ready { fail refuse(mut p, tree, tok) }
+            if p.blocks[b].list.is_empty() { .End } else { .Done(take_list(mut p, mut tree)) }
+        }
+        .Word => start_word(mut p, mut tree, aliases, tok)?
+        .Redirect => {
+            p.blocks[b].building = true
+            add_redirect(mut p, mut tree, tok)?
+            .More
+        }
+        .Lparen => open_paren(mut p, mut tree, tok)?
+        .Rparen => close_block(mut p, mut tree, tok)?
+        .Dsemi | .SemiAmp | .DsemiAmp => end_item(mut p, mut tree, tok)?
+        _ => fail refuse(mut p, tree, tok)
+    }
+}
+
+priv fn push_block(mut p: Parser, kind: BlockKind, tok: Token) fails { shell.Error } {
+    if p.blocks.len() >= MAX_DEPTH.to_u64() { fail .Limit }
+    p.blocks.push(Block { kind, line: tok.line, opener: tok.text, start: tok.start })
+}
+
+// A word at the start of a command: a reserved word or the first word of a simple one.
+priv fn start_word(mut p: Parser, mut tree: Tree, aliases: shell.Table<Vec<u8>>, tok: Token) -> Fed fails { shell.Error } {
+    let b = top(p)
+    if p.blocks[b].kind is .CaseItems { return case_pattern(mut p, mut tree, tok)? }
+    if expand_alias(mut p, mut tree, aliases, tok) { return .More }
+    let t = tree.view_text(tok.text)
+    let lacks_body = p.blocks[b].kind is .Function && p.blocks[b].list.is_empty()
+    // Most command words are no reserved word, so one lookup skips the checks below.
+    if is_command_word(t) {
+        let x = p.blocks[b].prefix
+        if t == b"!" {
+            // bash's grammar inverts the status once for each `!`.
+            p.blocks[b].prefix.negate = !x.negate
+            p.blocks[b].prefix.bang = true
+            return .More
+        }
+        if t == b"time" {
+            p.blocks[b].prefix.time = true
+            return .More
+        }
+        if t == b"-p" && x.time && !x.time_posix {
+            p.blocks[b].prefix.time_posix = true
+            return .More
+        }
+        if t == b"coproc" && x.coproc is .None {
+            let name = coproc_name(mut p, mut tree)?
+            p.blocks[b].prefix.coproc = .Some(name)
+            return .More
+        }
+        if is_closer(t) { return close_block(mut p, mut tree, tok)? }
+        if lacks_body && !is_opener(t) { fail refuse(mut p, tree, tok) }
+        if t == b"{" || t == b"if" {
+            push_block(mut p, if t[0] == '{' { .Group } else { .IfCond }, tok)?
+            return .More
+        }
+        if t == b"while" || t == b"until" {
+            push_block(mut p, .LoopCond, tok)?
+            p.blocks[top(p)].until = t[0] == 'u'
+            return .More
+        }
+        if t == b"for" || t == b"select" { return open_for(mut p, mut tree, aliases, tok)? }
+        if t == b"case" { return open_case(mut p, mut tree, tok)? }
+        if t == b"function" { return open_keyword_function(mut p, mut tree, tok)? }
+        if t == b"[[" { return open_cond(mut p, mut tree, tok)? }
+    } else if lacks_body { fail refuse(mut p, tree, tok) }
+    if array_operator(t, p.extglob) is .Some(at) { fail refuse_array(mut p, tree, tok, at) }
+    p.blocks[b].building = true
+    p.blocks[b].words.push(Word { raw: tok.text, line: tok.line })
+    .More
+}
+
+// Reads the name after `coproc`: a name followed by a compound command. Otherwise the coprocess is
+// `COPROC` and the tokens stay for the command.
+priv fn coproc_name(mut p: Parser, mut tree: Tree) -> Text fails { shell.Error } {
+    let saved_i = p.lex.i
+    let saved_line = p.lex.line
+    let saved_peek = p.peeked
+    let first = take(mut p, mut tree)?
+    let text = tree.view_text(first.text)
+    // Any word names the coprocess, and running it checks the name, as bash's grammar takes
+    // `coproc WORD compound_command`.
+    if first.tag is .Word && !is_opener(text) && !is_closer(text) {
+        let after_i = p.lex.i
+        let after_line = p.lex.line
+        let second = take(mut p, mut tree)?
+        let compound = second.tag is .Lparen || second.tag is .Word && is_opener(tree.view_text(second.text))
+        if compound && p.lex.pending.is_empty() {
+            p.lex.i = after_i
+            p.lex.line = after_line
+            p.peeked = .None
+            return first.text
+        }
+    }
+    p.lex.i = saved_i
+    p.lex.line = saved_line
+    p.peeked = saved_peek
+    tree.add_text(b"COPROC")
+}
+
+// Replaces an alias name in command position with its value in the source, so the following tokens
+// read the value. Returns false when the word is no alias.
+priv fn expand_alias(mut p: Parser, mut tree: Tree, aliases: shell.Table<Vec<u8>>, tok: Token) -> bool {
+    if aliases.len() == 0 { return false }
+    let .Some(value) = aliases.get(tree.view_text(tok.text)) else { return false }
+    for a in p.active {
+        if tok.start < a.end && tree.view_text(a.name) == tree.view_text(tok.text) { return false }
+    }
+    if p.active.len() >= 64 { return false }
+    let src = p.lex.src
+    let to = tree.text.len().to_u32()
+    let value_end = tok.start + value.len().to_u32()
+    tree.push_span(src.sub(0, tok.start))
+    tree.text.push_bytes(value[..])
+    tree.push_span(src.sub(tok.start + tok.text.n, src.n))
+    for i in 0..p.active.len() {
+        let end = p.active[i].end
+        if end > tok.start { p.active[i].end = end + value.len().to_u32() - tok.text.n }
+    }
+    p.active.push(Active { name: tok.text, end: value_end })
+    p.lex.src = tree.tail(to)
+    p.lex.i = tok.start
+    p.peeked = .None
+    if p.alias_next && tok.start < p.alias_after {
+        // An alias inside the value of one that ends in a blank leaves that one pending.
+        p.alias_after = p.alias_after + value.len().to_u32() - tok.text.n
+    } else {
+        p.alias_next = !value.is_empty() && (value[value.len() - 1] == ' ' || value[value.len() - 1] == '\t')
+        p.alias_after = value_end
+    }
+    true
+}
+
+// Closes the innermost block at a closing keyword or `)`.
+priv fn close_block(mut p: Parser, mut tree: Tree, tok: Token) -> Fed fails { shell.Error } {
+    let b = top(p)
+    let kind = p.blocks[b].kind
+    let line = p.blocks[b].line
+    if p.blocks[b].need { fail refuse(mut p, tree, tok) }
+    let list = take_list(mut p, mut tree)
+    let full = !list.is_empty()
+    let shut = tok.tag is .Rparen
+    let t = tree.view_text(tok.text)
+    if shut && kind is .Subshell && full { return emit(mut p, .Subshell(list), line) }
+    if t == b"}" && kind is .Group && full { return emit(mut p, .Group(list), line) }
+    if t == b"then" && kind is .IfCond && full {
+        p.blocks[b].cond = list
+        p.blocks[b].kind = .IfBody
+        return .More
+    }
+    let chain = t == b"elif" || t == b"else" || t == b"fi"
+    if chain && kind is .IfBody && full {
+        let cond = p.blocks[b].cond
+        p.blocks[b].clauses.push(Clause { cond, body: list })
+        if t == b"fi" { return emit_if(mut p, mut tree, .None) }
+        p.blocks[b].kind = if t == b"elif" { .IfCond } else { .ElseBody }
+        return .More
+    }
+    if t == b"fi" && kind is .ElseBody && full { return emit_if(mut p, mut tree, .Some(list)) }
+    if t == b"do" && kind is .LoopCond && full {
+        p.blocks[b].cond = list
+        p.blocks[b].kind = .LoopBody
+        return .More
+    }
+    if t == b"done" && kind is .LoopBody && full {
+        let id = tree.loops.len().to_u32()
+        tree.loops.push(Loop { until: p.blocks[b].until, cond: p.blocks[b].cond, body: list })
+        return emit(mut p, .Loop(id), line)
+    }
+    if kind is .ForBody && full && t == (if p.blocks[b].brace { b"}"[..] } else { b"done"[..] }) {
+        return emit_for(mut p, mut tree, list)
+    }
+    if t == b"esac" && kind is .CaseBody {
+        // The last item, without `;;`, belongs to the case's list of items.
+        let patterns = add_words(mut tree, p.blocks[b].patterns)
+        p.blocks.truncate(b)
+        p.blocks[b - 1].items.push(CaseItem { patterns, body: list, next: .Stop })
+        return close_case(mut p, mut tree)
+    }
+    if t == b"esac" && kind is .CaseItems { return close_case(mut p, mut tree) }
+    fail refuse(mut p, tree, tok)
+}
+
+priv fn emit_if(mut p: Parser, mut tree: Tree, otherwise: Option<List<Command>>) -> Fed {
+    let b = top(p)
+    let clauses: List<Clause> = List { at: tree.clauses.len().to_u32(), n: p.blocks[b].clauses.len().to_u32() }
+    for c in p.blocks[b].clauses { tree.clauses.push(c) }
+    let id = tree.ifs.len().to_u32()
+    tree.ifs.push(If { clauses, otherwise })
+    let line = p.blocks[b].line
+    emit(mut p, .If(id), line)
+}
+
+priv fn emit_for(mut p: Parser, mut tree: Tree, body: List<Command>) -> Fed {
+    let b = top(p)
+    let line = p.blocks[b].line
+    if p.blocks[b].arith_for {
+        let part = p.blocks[b].arith
+        let id = tree.arith_fors.len().to_u32()
+        tree.arith_fors.push(ArithFor { init: part[0], cond: part[1], step: part[2], body })
+        return emit(mut p, .ArithFor(id), line)
+    }
+    let id = tree.fors.len().to_u32()
+    tree.fors.push(For { name: p.blocks[b].name, words: p.blocks[b].for_words, body, select: p.blocks[b].select })
+    emit(mut p, .For(id), line)
+}
+
+// Drops the innermost block and leaves `kind` pending in its parent.
+priv fn emit(mut p: Parser, kind: Kind, line: u32) -> Fed {
+    p.blocks.truncate(top(p))
+    suspend(mut p, kind, line)
+    .More
+}
+
+priv fn close_case(mut p: Parser, mut tree: Tree) -> Fed {
+    let b = top(p)
+    let items: List<CaseItem> = List { at: tree.items.len().to_u32(), n: p.blocks[b].items.len().to_u32() }
+    for x in p.blocks[b].items { tree.items.push(x) }
+    let id = tree.cases.len().to_u32()
+    tree.cases.push(Case { word: p.blocks[b].word, items })
+    let line = p.blocks[b].line
+    emit(mut p, .Case(id), line)
+}
+
+priv fn end_item(mut p: Parser, mut tree: Tree, tok: Token) -> Fed fails { shell.Error } {
+    let b = top(p)
+    if !(p.blocks[b].kind is .CaseBody) || p.blocks[b].need { fail refuse(mut p, tree, tok) }
+    let next: ItemEnd = match tok.tag {
+        .Dsemi => .Stop
+        .SemiAmp => .Fall
+        _ => .Retest
+    }
+    let body = take_list(mut p, mut tree)
+    let patterns = add_words(mut tree, p.blocks[b].patterns)
+    p.blocks.truncate(b)
+    p.blocks[b - 1].items.push(CaseItem { patterns, body, next })
+    .More
+}
+
+priv fn case_pattern(mut p: Parser, mut tree: Tree, tok: Token) -> Fed fails { shell.Error } {
+    if tree.view_text(tok.text) == b"esac" { return close_case(mut p, mut tree) }
+    let patterns: Vec<Word> = [Word { raw: tok.text, line: tok.line }]
+    for _ in 0u32..p.lex.src.n + 1 {
+        let t = take(mut p, mut tree)?
+        if t.tag is .Rparen { break }
+        if !(t.tag is .Pipe) { fail refuse(mut p, tree, t) }
+        let w = take(mut p, mut tree)?
+        if !(w.tag is .Word) { fail refuse(mut p, tree, w) }
+        patterns.push(Word { raw: w.text, line: w.line })
+    }
+    push_block(mut p, .CaseBody, tok)?
+    p.blocks[top(p)].patterns = patterns
+    .More
+}
+
+priv fn is_reserved(tree: Tree, tok: Token, word: [u8]) -> bool { tok.tag is .Word && tree.view_text(tok.text) == word }
+
+priv fn open_case(mut p: Parser, mut tree: Tree, tok: Token) -> Fed fails { shell.Error } {
+    let word = take(mut p, mut tree)?
+    if !(word.tag is .Word) { fail refuse(mut p, tree, word) }
+    let t = take(mut p, mut tree)?
+    while t.tag is .Newline { t = take(mut p, mut tree)? }
+    if !is_reserved(tree, t, b"in") { fail refuse(mut p, tree, t) }
+    push_block(mut p, .CaseItems, tok)?
+    p.blocks[top(p)].word = Word { raw: word.text, line: word.line }
+    .More
+}
+
+priv fn open_paren(mut p: Parser, mut tree: Tree, tok: Token) -> Fed fails { shell.Error } {
+    if p.blocks[top(p)].kind is .CaseItems { return .More }
+    let from = p.lex.src
+    let src = tree.view_text(from)
+    // A backslash-newline may stand between the two parentheses, and inside.
+    if op_end(src, tok.start, b"((") is .Some(past) {
+        // One that closes with `) )` instead of `))` is a nested subshell, as bash's
+        // parse_arith_cmd falls back to one.
+        let end = close(src, past - 2, Context { kind: .Arith, start: past }, 2) ?? past
+        if end > past && src[end - 2] == ')' {
+            count_newlines(mut p.lex, src[p.lex.i..end])
+            p.lex.i = end
+            let raw = src[past..end - 2]
+            let text = from.sub(past, end - 2)
+            if shell.find_text(raw, 0, b"\\\n") is .Some(_) {
+                let joined: Vec<u8> = []
+                let i: u64 = 0
+                while i < raw.len() {
+                    if raw[i] == '\\' && i + 1 < raw.len() && raw[i + 1] == '\n' {
+                        i += 2
+                        continue
+                    }
+                    joined.push(raw[i])
+                    i += 1
+                }
+                text = tree.add_text(joined)
+            }
+            suspend(mut p, .Arith(text), tok.line)
+            return .More
+        }
+    }
+    push_block(mut p, .Subshell, tok)?
+    .More
+}
+
+// Takes the next token of a `for` clause. A word after the value of an alias that ends in a blank
+// expands, as bash's alias expansion checks every such word.
+priv fn take_aliased(mut p: Parser, mut tree: Tree, aliases: shell.Table<Vec<u8>>) -> Token fails { shell.Error } {
+    let tok = take(mut p, mut tree)?
+    // The first word of an alias's value stands where the alias did, so it expands too.
+    let again = false
+    for _ in 0u32..64 {
+        let blank = p.alias_next && tok.start >= p.alias_after
+        if !(tok.tag is .Word) || !(blank || again) { return tok }
+        if blank { p.alias_next = false }
+        if !expand_alias(mut p, mut tree, aliases, tok) { return tok }
+        again = true
+        tok = take(mut p, mut tree)?
+    }
+    tok
+}
+
+// Reads `for NAME [in WORDS]` or `for ((A; B; C))` up to `do`, then opens the body.
+priv fn open_for(mut p: Parser, mut tree: Tree, aliases: shell.Table<Vec<u8>>, tok: Token) -> Fed fails { shell.Error } {
+    let name = take_aliased(mut p, mut tree, aliases)?
+    let select = tree.view_text(tok.text)[0] == 's'
+    let b = Block { kind: .ForBody, line: tok.line, opener: tok.text, select }
+    if name.tag is .Lparen && !select {
+        let from = p.lex.src
+        let src = tree.view_text(from)
+        let end = close(src, name.start, Context { kind: .Arith, start: name.start + 2 }, 2) ?? 0
+        if end == 0 { fail refuse(mut p, tree, name) }
+        count_newlines(mut p.lex, src[p.lex.i..end])
+        p.lex.i = end
+        b.arith_for = true
+        // Three parts lie between two semicolons.
+        let at = name.start + 2
+        let text = src[..end - 2]
+        for k in 0u64..3 {
+            let to = seek(text, at, ';')
+            if (to == end - 2) != (k == 2) { fail refuse(mut p, tree, name) }
+            b.arith[k] = from.sub(at, to)
+            at = to + 1
+        }
+    } else {
+        // bash's execute_for_command checks the name when the loop runs, not here.
+        if !(name.tag is .Word) { fail refuse(mut p, tree, name) }
+        b.name = name.text
+    }
+    let t = take_aliased(mut p, mut tree, aliases)?
+    while t.tag is .Newline { t = take(mut p, mut tree)? }
+    if !b.arith_for && is_reserved(tree, t, b"in") {
+        let words: Vec<Word> = []
+        t = take_aliased(mut p, mut tree, aliases)?
+        while t.tag is .Word {
+            words.push(Word { raw: t.text, line: t.line })
+            t = take_aliased(mut p, mut tree, aliases)?
+        }
+        if !(t.tag is .Semi | .Newline) { fail refuse(mut p, tree, t) }
+        b.for_words = .Some(add_words(mut tree, words))
+        t = take(mut p, mut tree)?
+    } else if t.tag is .Semi { t = take(mut p, mut tree)? }
+    while t.tag is .Newline { t = take(mut p, mut tree)? }
+    b.brace = is_reserved(tree, t, b"{")
+    if !b.brace && !is_reserved(tree, t, b"do") { fail refuse(mut p, tree, t) }
+    if p.blocks.len() >= MAX_DEPTH.to_u64() { fail .Limit }
+    p.blocks.push(b)
+    .More
+}
+
+priv fn open_keyword_function(mut p: Parser, mut tree: Tree, tok: Token) -> Fed fails { shell.Error } {
+    let name = take(mut p, mut tree)?
+    if !(name.tag is .Word) { fail refuse(mut p, tree, name) }
+    let next = take(mut p, mut tree)?
+    if next.tag is .Lparen {
+        let r = take(mut p, mut tree)?
+        if !(r.tag is .Rparen) { fail refuse(mut p, tree, r) }
+    } else { p.peeked = .Some(next) }
+    open_function(mut p, name.text, tok.line)?
+    .More
+}
+
+priv fn open_function(mut p: Parser, name: Text, line: u32) fails { shell.Error } {
+    if p.blocks.len() >= MAX_DEPTH.to_u64() { fail .Limit }
+    let start = match p.peeked { .Some(t) => t.start, .None => p.lex.i }
+    p.blocks.push(Block { kind: .Function, line, name, start })
+}
+
+// Ends a function definition after its body and the body's redirections, before the token at `end`,
+// which may be a case item's `;;`.
+priv fn close_function(mut p: Parser, mut tree: Tree, end: u32) {
+    commit(mut p, mut tree, .End)
+    let b = top(p)
+    let body = tree.commands.len().to_u32()
+    tree.commands.push(p.blocks[b].list[0])
+    let from = p.blocks[b].start
+    let src = tree.view_text(p.lex.src)
+    let to = end
+    while from < to && shell.has_byte(b" \t\n", src[from]) { from += 1 }
+    while to > from && shell.has_byte(b" \t\n", src[to - 1]) { to -= 1 }
+    let id = tree.functions.len().to_u32()
+    tree.functions.push(Function { name: p.blocks[b].name, body, source: p.lex.src.sub(from, to) })
+    let line = p.blocks[b].line
+    let _ = emit(mut p, .Function(id), line)
+}
+
+// Reads the tokens of `[[ ... ]]` up to the closing `]]`.
+priv fn open_cond(mut p: Parser, mut tree: Tree, tok: Token) -> Fed fails { shell.Error } {
+    let out: Vec<CondToken> = []
+    let breaks: Vec<bool> = []
+    let from = p.lex.src
+    let src = tree.view_text(from)
+    let regex = false
+    // The right side of `==`, `=` or `!=` is a pattern, whose `!(` is a word.
+    let pattern = false
+    for _ in 0u32..from.n + 1 {
+        lex_blank(mut p.lex, src)
+        let before = p.lex.i
+        while p.lex.i < from.n && src[p.lex.i] == '\n' {
+            p.lex.i += 1
+            p.lex.line += p.lex.step
+        }
+        let newline = p.lex.i > before
+        lex_blank(mut p.lex, src)
+        let i = p.lex.i
+        let line = p.lex.line
+        if i >= from.n { fail refuse(mut p, tree, Token { tag: .Eof, line }) }
+        if keyword_at(src, i, b"]]") {
+            if bad_cond(tree, out, breaks, newline) is .Some(at) {
+                let text = if at < out.len() { out[at].word.raw } else { from.sub(i, i + 2) }
+                fail refuse(mut p, tree, Token { tag: .Word, text, line })
+            }
+            p.lex.i += 2
+            let list: List<CondToken> = List { at: tree.cond_tokens.len().to_u32(), n: out.len().to_u32() }
+            for t in out { tree.cond_tokens.push(t) }
+            suspend(mut p, .Cond(list), tok.line)
+            return .More
+        }
+        let end = cond_end(src, i, regex, p.lex.extglob || pattern)?
+        let word = src[i..end]
+        if regex && shell.has_byte(b";&<>", src[i]) {
+            fail refuse(mut p, tree, Token { tag: .Word, text: from.sub(i, end), line })
+        }
+        let op = word == b"&&" || word == b"||" || word == b"(" || word == b")" || word == b"!"
+        out.push(CondToken { word: Word { raw: from.sub(i, end), line }, op })
+        breaks.push(newline)
+        count_newlines(mut p.lex, word)
+        p.lex.i = end
+        regex = word == b"=~"
+        pattern = word == b"==" || word == b"=" || word == b"!="
+    }
+    fail .Limit
+}

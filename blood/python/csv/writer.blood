@@ -1,0 +1,98 @@
+// Ports the writer of src/python/nat_csv.zig at 540b43a6, CPython's `join_append` and its row rules.
+namespace python.csv
+
+/// What a field of a row holds. A `Number` is the text of an int, a float or a bool.
+@derive(Copy, Eq, Show)
+pub enum Cell { Null, Number, Text }
+
+/// Whether the quoting rule quotes a field for what it holds.
+pub fn quotes(quoting: u8, cell: Cell) -> bool {
+    match quoting {
+        QUOTE_ALL => true,
+        QUOTE_NONNUMERIC => !(cell is .Number),
+        QUOTE_STRINGS => cell is .Text,
+        QUOTE_NOTNULL => !(cell is .Null),
+        _ => false,
+    }
+}
+
+/// One row being written onto `out`.
+pub struct Row {
+    pub dialect: Dialect
+    pub terminator: Vec<u8>
+    pub out: Vec<u8> = []
+    count: u64 = 0
+    /// Whether the last field was None.
+    ends_null: bool = false
+}
+
+pub fn Row.new(dialect: Dialect, terminator: [u8]) -> Row { Row { dialect, terminator: terminator.to_vec() } }
+
+fn Row.is_special(w: Row, c: u32) -> bool {
+    let d = w.dialect
+    if c == d.delimiter || c == d.escape || c == d.quote || c == 10 || c == 13 { return true }
+    let at: u64 = 0
+    while at < w.terminator.len() { if python.wtf8.next(w.terminator, mut at) == c { return true } }
+    false
+}
+
+/// Whether a None must not take quotes under the rule.
+fn keeps_null(quoting: u8) -> bool { quoting == QUOTE_STRINGS || quoting == QUOTE_NOTNULL }
+
+/// Writes a field, whose text is empty for None. `is_quoted` asks for quotes, and special characters can
+/// need them too.
+pub fn Row.push(mut w: Row, text: [u8], cell: Cell, is_quoted: bool) fails { Fault } {
+    let d = w.dialect
+    let quoted = is_quoted
+    if text.len() == 0 && d.delimiter == 32 && d.skip_space {
+        if d.quoting == QUOTE_NONE || cell is .Null && keeps_null(d.quoting) {
+            fail Fault { message: "empty field must be quoted if delimiter is a space and skipinitialspace is true" }
+        }
+        quoted = true
+    }
+    if w.count > 0 { python.wtf8.push(mut w.out, d.delimiter) }
+    let start = w.out.len()
+    // Most fields have nothing special, so their bytes go out as they are.
+    let from: u64 = 0
+    let at: u64 = 0
+    while at < text.len() {
+        let here = at
+        let c = python.wtf8.next(text, mut at)
+        if !w.is_special(c) { continue }
+        w.out.push_bytes(text[from..here])
+        from = here
+        if d.quoting == QUOTE_NONE || c == d.quote && !d.double_quote || c == d.escape && c != d.quote {
+            if d.escape == UNSET { fail Fault { message: "need to escape, but no escapechar set" } }
+            python.wtf8.push(mut w.out, d.escape)
+        } else {
+            if c == d.quote { python.wtf8.push(mut w.out, c) }
+            quoted = true
+        }
+    }
+    w.out.push_bytes(text[from..])
+    if quoted {
+        let mark: Vec<u8> = []
+        python.wtf8.push(mut mark, d.quote)
+        w.out.push_bytes(mark)
+        w.out.push_bytes(mark)
+        // Moves the field between its quotes.
+        let len = w.out.len() - 2 * mark.len() - start
+        w.out.copy_within(start + mark.len(), start, len)
+        for i in 0..mark.len() { w.out[start + i] = mark[i] }
+    }
+    w.count += 1
+    w.ends_null = cell is .Null
+}
+
+/// Ends the row with the line terminator. A row of one empty field takes quotes, since an empty line reads
+/// as no field.
+pub fn Row.finish(mut w: Row) fails { Fault } {
+    if w.count > 0 && w.out.len() == 0 {
+        if w.dialect.quoting == QUOTE_NONE || w.ends_null && keeps_null(w.dialect.quoting) {
+            fail Fault { message: "single empty field record must be quoted" }
+        }
+        w.count = 0
+        w.push("", .Null, true)?
+    }
+    w.out.push_bytes(w.terminator)
+}

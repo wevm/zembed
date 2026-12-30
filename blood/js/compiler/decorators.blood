@@ -316,7 +316,7 @@ priv fn auto_accessor(mut c: Compiler, mut b: ClassBody, m: Member) fails { Erro
     } else {
         pair = public_accessor(mut c, b.scope, m, getter, setter)?
     }
-    if c.typed { c.ts_field_type()? }
+    if c.typed() { c.ts_field_type()? }
     let rec = field_record(mut c, mut b, m, pair.key, 4)?
     if rec != EMPTY {
         let last = b.decorated.len() - 1

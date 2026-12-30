@@ -1,0 +1,123 @@
+// Ports the bindings of src/shell/jq/parse.zig at 540b43a6: `source as PATTERN | body`, the
+// alternatives of `?//`, and the sources of `reduce` and `foreach`.
+namespace shell.jq
+
+/// The `as` after a source.
+fn Parser.binding(mut p: Parser, h: Heap) fails { SyntaxError } {
+    let _ = p.take()
+    let source = p.pop()?
+    let pattern = p.read_pattern(h)?
+    p.is_expecting = true
+    if p.ops.len() > 0 {
+        let kind = p.ops[p.ops.len() - 1].kind
+        if kind == .Reduce || kind == .Foreach {
+            let _ = p.expect(.LeftParen)?
+            let _ = p.ops.try_pop()
+            p.push(OpEntry { kind: .ReduceArguments, tag: if kind == .Reduce { .Star } else { .Slash }, a: source, b: pattern })?
+            return
+        }
+    }
+    let items: Vec<u32> = []
+    while p.takes(.AlternativePattern) { let next = p.read_pattern(h)?; items.push(next) }
+    let _ = p.expect(.Pipe)?
+    p.push(OpEntry { kind: .As, level: PIPE, a: source, b: pattern, items })?
+}
+
+priv struct OpenPattern { is_array: bool, items: Vec<u32> = [], entry: PatternEntry = PatternEntry {}, has_key: bool = false }
+
+/// Reads a pattern, with a stack of its open brackets.
+priv fn Parser.read_pattern(mut p: Parser, h: Heap) -> u32 fails { SyntaxError } {
+    let open: Vec<OpenPattern> = []
+    while true {
+        let t = p.take()
+        let value = NONE
+        let in_object = open.len() > 0 && !open[open.len() - 1].is_array
+        match t.tag {
+            .LeftBracket | .LeftBrace => { open.push(OpenPattern { is_array: t.tag == .LeftBracket }); continue }
+            .Word | .Text => {
+                if !in_object { fail SyntaxError {} }
+                let k = open.len() - 1
+                // An empty key counts as none, so a variable after it is an entry of its own.
+                open[k].entry = PatternEntry { key: t.text }
+                open[k].has_key = t.text.n > 0
+                let _ = p.expect(.Colon)?
+                continue
+            }
+            .Variable => {
+                let name = p.name(h.text(t.text))
+                if in_object && !open[open.len() - 1].has_key {
+                    let k = open.len() - 1
+                    open[k].entry = PatternEntry { key: t.text, name }
+                    open[k].has_key = true
+                    if p.takes(.Colon) { continue }
+                } else {
+                    value = p.pattern(Pattern { kind: .Variable, name })
+                }
+            }
+            _ => fail SyntaxError {}
+        }
+        // A finished pattern goes into its bracket, which it can finish in turn.
+        while true {
+            if open.is_empty() { return value }
+            let k = open.len() - 1
+            let is_array = open[k].is_array
+            if is_array {
+                open[k].items.push(value)
+            } else {
+                let entry = open[k].entry
+                entry.child = value
+                p.tree.entries.push(entry)
+                open[k].items.push(p.tree.entries.len().to_u32() - 1)
+                open[k].entry = PatternEntry {}
+                open[k].has_key = false
+            }
+            if p.takes(.Comma) { break }
+            let _ = p.expect(if is_array { .RightBracket } else { .RightBrace })?
+            let list = p.list(open[k].items)
+            let n = open[k].items.len().to_u32()
+            value = p.pattern(Pattern { kind: if is_array { .Array } else { .Object }, list, n })
+            open.truncate(k)
+        }
+    }
+    fail SyntaxError {}
+}
+
+/// Builds `source as P1 ?// P2 ... | body`: every variable of every pattern starts as null, and an
+/// error under one alternative but the last tries the next one.
+fn Parser.alternatives(mut p: Parser, source: u32, first: u32, rest: [u32], body: u32) -> u32 {
+    let (held, kept) = (p.name(b"__alt_v"), p.name(b"__alt_in"))
+    let value = p.node(Node { kind: .Variable, name: held })
+    let input = p.node(Node { kind: .Variable, name: kept })
+    let chain = p.node(Node { kind: .As, a: value, b: body, c: rest[rest.len() - 1] })
+    for i in 0..rest.len() {
+        let k = rest.len() - i
+        let c = if k == 1 { first } else { rest[k - 2] }
+        let next = p.node(Node { kind: .Pipe, a: input, b: chain })
+        let bind = p.node(Node { kind: .As, a: value, b: body, c })
+        chain = p.node(Node { kind: .Try, a: bind, b: next })
+    }
+    let id = p.node(Node { kind: .Identity })
+    chain = p.bind(kept, id, chain)
+    chain = p.bind(held, source, chain)
+    let nothing = p.node(Node { kind: .Literal })
+    let work: Vec<u32> = [first]
+    for x in rest { work.push(x) }
+    while work.try_pop() is .Some(i) {
+        let t = p.tree.patterns[i]
+        if t.kind == .Variable { chain = p.bind(t.name, nothing, chain); continue }
+        for k in t.list..t.list + t.n {
+            let item = p.tree.lists[k]
+            if t.kind == .Array { work.push(item); continue }
+            let e = p.tree.entries[item]
+            if e.name != NONE { chain = p.bind(e.name, nothing, chain) }
+            if e.child != NONE { work.push(e.child) }
+        }
+    }
+    chain
+}
+
+/// Builds `a as $name | body`.
+priv fn Parser.bind(mut p: Parser, name: u32, a: u32, body: u32) -> u32 {
+    let c = p.pattern(Pattern { kind: .Variable, name })
+    p.node(Node { kind: .As, a, b: body, c })
+}

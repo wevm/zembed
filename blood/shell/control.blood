@@ -1,0 +1,484 @@
+// Ports the job builtins of src/shell/jobs.zig at 6818f0cd: `wait`, `jobs`, `disown`, `fg`, `bg`,
+// the targets of `kill`, `ps` and `mkfifo`.
+namespace shell
+
+/// The numbers of this shell's jobs, in the order of their job numbers.
+priv fn Shell.job_pids(sh: Shell) -> Vec<u32> {
+    let list: Vec<(u32, u32)> = []
+    for i in 0..sh.k.procs.len() {
+        let c = sh.proc(i)
+        if c.p.gone || c.p.psub || c.p.pid == MAIN_PID { continue }
+        if c.p.ppid != sh.env.pid && c.p.ppid != sh.env.owner { continue }
+        let at = list.len()
+        while at > 0 && list[at - 1].0 > c.p.job { at -= 1 }
+        list.insert(at, (c.p.job, c.p.pid)) ?? ()
+    }
+    let pids: Vec<u32> = []
+    for e in list { pids.push(e.1) }
+    pids
+}
+
+/// How many jobs `\j` of a prompt counts.
+pub fn Shell.job_count(sh: Shell) -> u64 { sh.job_pids().len() }
+
+/// The process of a job, which `job_pids` listed.
+priv fn Shell.job(sh: Shell, pid: u32) -> view Proc from { sh } { sh.proc(sh.find_proc(pid) ?? 0).p }
+
+/// The job a spec such as `%2`, `%-` or `%name` names.
+priv fn Shell.job_spec(sh: Shell, spec: [u8]) -> Option<u32> {
+    let pids = sh.job_pids()
+    let rest = spec[1..]
+    if rest.is_empty() || rest == b"%" || rest == b"+" { return if pids.is_empty() { .None } else { .Some(pids[pids.len() - 1]) } }
+    if rest == b"-" { return if pids.len() < 2 { .None } else { .Some(pids[pids.len() - 2]) } }
+    if parse_u32(rest) is .Some(n) {
+        for pid in pids { if sh.job(pid).job == n { return .Some(pid) } }
+        return .None
+    }
+    let i = pids.len()
+    while i > 0 {
+        i -= 1
+        let text = sh.job(pids[i]).text[..]
+        let hit = if rest[0] == '?' { find_text(text, 0, rest[1..]) is .Some(_) } else { starts(text, rest) }
+        if hit { return .Some(pids[i]) }
+    }
+    .None
+}
+
+/// The process an operand names, or `None` after a message.
+priv fn Shell.job_target(mut sh: Shell, name: [u8], arg: [u8]) -> Option<u32> needs { Host } {
+    if starts(arg, "%") {
+        let found = sh.job_spec(arg)
+        if found is .None { sh.fault(name, [arg, ": no such job"]) }
+        return found
+    }
+    let pid = parse_u32(arg)
+    if pid is .None {
+        if name == b"wait" { sh.fault(name, ["`", arg, "': not a pid or valid job spec"]) } else {
+            sh.fault(name, [arg, ": arguments must be process or job IDs"])
+        }
+    }
+    pid
+}
+
+struct WaitOptions { any: bool = false, report: Option<Vec<u8>> = Option.None, at: u64 = 1 }
+
+priv fn Shell.wait_options(mut sh: Shell, argv: [Vec<u8>]) -> Option<WaitOptions> needs { Host } {
+    let o = WaitOptions {}
+    while o.at < argv.len() && argv[o.at].len() > 1 && argv[o.at][0] == '-' {
+        let arg = argv[o.at][..]
+        o.at += 1
+        if arg == b"--" { break }
+        for i in 1..arg.len() {
+            if arg[i] == 'n' { o.any = true } else if arg[i] == 'p' {
+                if i + 1 < arg.len() { o.report = .Some(arg[i + 1..].to_vec()) } else if o.at < argv.len() {
+                    o.report = .Some(argv[o.at].clone())
+                    o.at += 1
+                } else {
+                    sh.fault("wait", ["-p: option requires an argument"])
+                    return .None
+                }
+                break
+            } else if arg[i] != 'f' {
+                let _ = sh.bad_letter("wait", arg[i], "[-fn] [-p var] [id ...]")
+                return .None
+            }
+        }
+    }
+    .Some(o)
+}
+
+/// The status of a child that was forgotten.
+priv fn Shell.saved_status(sh: Shell, pid: u32) -> Option<u8> {
+    for q in sh.k.saved { if q.pid == pid && q.ppid == sh.env.pid { return .Some(q.status) } }
+    .None
+}
+
+pub fn Shell.builtin_wait(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { Host } fails { Error } {
+    let .Some(o) = sh.wait_options(argv) else { return .Some(2) }
+    let ids = argv[o.at..]
+    sh.p.targets.clear()
+    sh.p.any = o.any
+    sh.p.report = o.report.clone()
+    let status: u8 = 0
+    for arg in ids {
+        let .Some(pid) = sh.job_target("wait", arg) else {
+            status = if starts(arg, "%") { 127 } else { 1 }
+            continue
+        }
+        let child: Option<u64> = match sh.find_proc(pid) {
+            .Some(i) => if sh.proc(i).p.ppid == sh.env.pid && !sh.proc(i).p.gone { .Some(i) } else { .None }
+            .None => .None
+        }
+        let .Some(i) = child else {
+            if sh.saved_status(pid) is .Some(st) {
+                if o.any { return .Some(st) }
+                status = st
+                continue
+            }
+            sh.fault("wait", ["pid ", number(pid.to_i64())[..], " is not a child of this shell"])
+            status = 127
+            continue
+        }
+        if sh.proc(i).p.state is .Stopped(_) && sh.env.options.monitor {
+            let job = number(sh.proc(i).p.job.to_i64())
+            sh.report(["warning: wait_for_job: job ", job[..], " is stopped"])
+        }
+        if o.any && sh.proc(i).p.state is .Done {
+            let st = sh.proc(i).p.status
+            sh.report_pid(pid)
+            sh.reap_pid(pid)
+            return .Some(st)
+        }
+        sh.p.targets.push(pid)
+        status = 0
+    }
+    if !ids.is_empty() && sh.p.targets.is_empty() { return .Some(status) }
+    if o.any && ids.is_empty() && !sh.has_children() { return .Some(127) }
+    let found = sh.start_wait()
+    .Some(if status != 0 && !o.any && found is .Some(_) { status } else { found ?? 0 })
+}
+
+/// Waits for `sh.p.targets`. Returns the status if the wait is over at once.
+priv fn Shell.start_wait(mut sh: Shell) -> Option<u8> needs { Host } {
+    sh.p.state = .Wait
+    let found = sh.waited(sh.k.at)?
+    sh.complete_wait(found)
+    .Some(found.status)
+}
+
+priv fn Shell.has_children(sh: Shell) -> bool {
+    for i in 0..sh.k.procs.len() {
+        let c = sh.proc(i)
+        if c.p.ppid == sh.env.pid && !c.p.gone && c.p.pid != MAIN_PID { return true }
+    }
+    false
+}
+
+/// How `jobs` words the state of a process.
+priv fn state_text(q: Proc) -> Vec<u8> {
+    if q.state is .Stopped(sig) {
+        let how: [u8] = match sig { 19 => " (signal)", 21 => " (tty input)", 22 => " (tty output)", _ => "" }
+        return concat(["Stopped", how])
+    }
+    if !(q.state is .Done) { return b"Running".to_vec() }
+    let known: [u8] = match q.sig {
+        0 => if q.status == 0 { "Done" } else { return concat(["Exit ", number(q.status.to_i64())[..]]) }
+        1 => "Hangup"
+        2 => "Interrupt"
+        9 => "Killed"
+        10 => "User defined signal 1"
+        12 => "User defined signal 2"
+        13 => "Broken pipe"
+        15 => "Terminated"
+        _ => return concat(["Signal ", number(q.sig.to_i64())[..]])
+    }
+    known.to_vec()
+}
+
+pub fn Shell.builtin_jobs(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { Host } fails { Error } {
+    let seen: Vec<u8> = []
+    for arg in argv[1..] {
+        if arg.len() < 2 || arg[0] != '-' { continue }
+        for c in arg[1..] {
+            if !has_byte("plrsn", c) {
+                sh.fault("jobs", ["-", [c][..], ": invalid option"])
+                sh.usage(["jobs: usage: jobs [-lnprs] [jobspec ...] or jobs -x command [args]"])
+                return .Some(2)
+            }
+            seen.push(c)
+        }
+    }
+    let all = sh.job_pids()
+    let shown: Vec<u32> = []
+    let status: u8 = 0
+    let named = false
+    for arg in argv[1..] {
+        if arg.len() > 1 && arg[0] == '-' && !named { continue }
+        named = true
+        let found: Option<u32> = if starts(arg, "%") { sh.job_spec(arg) } else {
+            match parse_u32(arg) { .Some(pid) => if all.contains(pid) { .Some(pid) } else { .None }, .None => .None }
+        }
+        if found is .Some(pid) { shown.push(pid) } else {
+            sh.fault("jobs", [arg[..], ": no such job"])
+            status = 1
+        }
+    }
+    if !named { shown = all.clone() }
+    for pid in shown {
+        let state = sh.job(pid).state
+        let ended = state is .Done
+        let stopped = state is .Stopped(_)
+        if has_byte(seen, 's') && !stopped || has_byte(seen, 'r') && (ended || stopped) { continue }
+        if has_byte(seen, 'p') {
+            sh.print(1, [number(pid.to_i64())[..], "\n"])?
+            continue
+        }
+        let mark: [u8] = if all[all.len() - 1] == pid { "+" } else if all.len() > 1 && all[all.len() - 2] == pid { "-" } else { " " }
+        let id = if has_byte(seen, 'l') { concat([" ", number(pid.to_i64())[..]]) } else { b" ".to_vec() }
+        let line = concat([
+            "[", number(sh.job(pid).job.to_i64())[..], "]", mark, id[..], " ", padded(state_text(sh.job(pid)), 24)[..]
+            sh.job(pid).text[..], if ended || stopped { "\n" } else { " &\n" }
+        ])
+        sh.write(1, line)?
+    }
+    if !has_byte(seen, 'p') { for pid in shown { if sh.job(pid).state is .Done { sh.disown_job(pid) } } }
+    .Some(status)
+}
+
+/// Takes a process off the job list.
+priv fn Shell.disown_job(mut sh: Shell, pid: u32) {
+    let .Some(i) = sh.find_proc(pid) else { return }
+    if i != sh.k.at { sh.k.procs[i].p.gone = true }
+}
+
+pub fn Shell.builtin_disown(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { Host } fails { Error } {
+    let pids = sh.job_pids()
+    let all = false
+    let named = false
+    let status: u8 = 0
+    for arg in argv[1..] {
+        if arg.len() > 1 && arg[0] == '-' && !named {
+            for c in arg[1..] {
+                if c == 'a' { all = true } else if c != 'h' && c != 'r' {
+                    return .Some(sh.bad_letter("disown", c, "[-h] [-ar] [jobspec ... | pid ...]"))
+                }
+            }
+            continue
+        }
+        named = true
+        if sh.job_target("disown", arg) is .Some(pid) { if pids.contains(pid) { sh.disown_job(pid) } } else { status = 1 }
+    }
+    if all { for pid in pids { sh.disown_job(pid) } } else if !named {
+        if pids.is_empty() {
+            sh.fault("disown", ["current: no such job"])
+            return .Some(1)
+        }
+        sh.disown_job(pids[pids.len() - 1])
+    }
+    .Some(status)
+}
+
+/// Lets a stopped process go on.
+priv fn Shell.continue_job(mut sh: Shell, pid: u32) {
+    let .Some(i) = sh.find_proc(pid) else { return }
+    if i != sh.k.at && !(sh.k.procs[i].p.state is .Done) { sh.k.procs[i].take_signal(18) }
+}
+
+/// `fg` and `bg`.
+pub fn Shell.builtin_foreground(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { Host } fails { Error } {
+    let name = argv[0][..]
+    if !sh.env.options.monitor {
+        sh.fault(name, ["no job control"])
+        return .Some(1)
+    }
+    let spec: [u8] = if argv.len() > 1 { argv[1][..] } else { "%+" }
+    let found: Option<u32> = if starts(spec, "%") { sh.job_spec(spec) } else { .None }
+    let .Some(pid) = found else {
+        sh.fault(name, [if argv.len() > 1 { spec } else { "current" }, ": no such job"])
+        return .Some(1)
+    }
+    let stopped = sh.job(pid).state is .Stopped(_)
+    let ended = sh.job(pid).state is .Done
+    let job = number(sh.job(pid).job.to_i64())
+    let text = sh.job(pid).text.clone()
+    sh.continue_job(pid)
+    if name == b"bg" {
+        if stopped { sh.print(1, ["[", job[..], "]+ ", text[..], " &\n"])? } else if !ended {
+            sh.fault(name, ["job ", job[..], " already in background"])
+        }
+        return .Some(0)
+    }
+    sh.print(1, [text[..], "\n"])?
+    sh.p.targets = [pid]
+    sh.p.any = false
+    .Some(sh.start_wait() ?? 0)
+}
+
+/// Sends a signal to what an operand of `kill` names. Returns false after a message.
+fn Shell.kill(mut sh: Shell, arg: [u8], sig: u32) -> bool needs { Host } {
+    if arg == b"0" || arg == b"-0" {
+        sh.send_group(sig)
+        return true
+    }
+    if arg[0] == '-' {
+        let .Some(group) = parse_u32(arg[1..]) else {
+            sh.fault("kill", [arg, ": arguments must be process or job IDs"])
+            return false
+        }
+        if group == MAIN_PID {
+            sh.send_group(sig)
+            return true
+        }
+        if sh.send(group, sig) { return true }
+        sh.fault("kill", ["(", arg, ") - No such process"])
+        return false
+    }
+    let .Some(pid) = sh.job_target("kill", arg) else { return false }
+    if !sh.send(pid, sig) {
+        sh.fault("kill", ["(", number(pid.to_i64())[..], ") - No such process"])
+        return false
+    }
+    // A stopped job goes on to end by the signal.
+    if arg[0] == '%' && (sig == 1 || sig == 15) && sh.find_proc(pid) is .Some(i) {
+        if sh.proc(i).p.state is .Stopped(_) { sh.continue_job(pid) }
+    }
+    true
+}
+
+/// The mode text of `mkfifo`'s last mode option, with the operands moved to `names`. `None` after a
+/// message.
+priv fn Shell.fifo_options(mut sh: Shell, argv: [Vec<u8>], mut names: Vec<Vec<u8>>) -> Option<Option<Vec<u8>>> needs { Host } {
+    let mode: Option<Vec<u8>> = .None
+    let i: u64 = 1
+    while i < argv.len() {
+        let arg = argv[i][..]
+        i += 1
+        if arg == b"--" {
+            for rest in argv[i..] { names.push(rest.clone()) }
+            break
+        }
+        if arg.len() < 2 || arg[0] != '-' { names.push(arg.to_vec()); continue }
+        if starts(arg, "--mode=") { mode = .Some(arg[7..].to_vec()); continue }
+        if arg == b"-m" || arg == b"--mode" {
+            if i < argv.len() { mode = .Some(argv[i].clone()); i += 1; continue }
+            let why: [u8] = if arg.len() == 2 { "option requires an argument -- 'm'" } else { "option '--mode' requires an argument" }
+            let _ = sh.try_help("mkfifo", [why], 1)
+            return .None
+        }
+        if arg[1] == 'm' { mode = .Some(arg[2..].to_vec()); continue }
+        let _ = if arg[1] == '-' { sh.try_help("mkfifo", ["unrecognized option '", arg, "'"], 1) } else {
+            sh.try_help("mkfifo", ["invalid option -- '", arg[1..2], "'"], 1)
+        }
+        return .None
+    }
+    .Some(mode)
+}
+
+/// `mkfifo [-m MODE] NAME...`: a named pipe that the shell's processes share, over an empty file.
+/// A symbolic mode starts from `a=rw`, and only a pipe without `-m` takes the umask's bits off.
+pub fn Shell.mkfifo(mut sh: Shell, argv: [Vec<u8>]) -> u8 needs { Host } fails { Error } {
+    let names: Vec<Vec<u8>> = []
+    let .Some(text) = sh.fifo_options(argv, mut names) else { return 1 }
+    if names.is_empty() { return sh.try_help("mkfifo", ["missing operand"], 1) }
+    let mode = 438 & ~sh.env.umask
+    if text is .Some(t) {
+        let .Some(m) = cmd.meta.parse_mode(t, 438, sh.env.umask, false) else {
+            sh.usage(["mkfifo: invalid mode"])
+            return 1
+        }
+        mode = m
+    }
+    if mode > 511 { sh.usage(["mkfifo: mode must specify only file permission bits"]); return 1 }
+    let status: u8 = 0
+    for arg in names {
+        if !arg.is_empty() && (sh.fifo(arg) is .Some(_) || sh.exists(arg)) {
+            sh.report(["mkfifo: cannot create fifo '", arg[..], "': File exists"])
+            status = 1
+            continue
+        }
+        // An empty name is no file, though the volume resolves it to the working directory.
+        let made: Result<(), Error> = if arg.is_empty() { .Err(.File(.NotFound)) } else { try sh.file_op(.Put, arg, "") }
+        if made is .Err(e) {
+            let why: [u8] = if e == Error.File(.NotFound) { "No such file or directory" } else { "Permission denied" }
+            sh.report(["mkfifo: cannot create fifo '", arg[..], "': ", why])
+            status = 1
+            continue
+        }
+        let full = sh.resolve(arg)
+        // 4096 is the type of a named pipe.
+        let _ = try sh.apply(files.Request { op: .Chmod, path: full, start: 4096 | mode, whole: true })
+        let pipe = sh.new_pipe()?
+        sh.k.pipes[pipe].path = full
+    }
+    status
+}
+
+/// The numbers of the live processes, and of the shells their subshells stand for.
+priv fn Shell.live_pids(sh: Shell) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for i in 0..sh.k.procs.len() {
+        let q = sh.proc(i)
+        if q.p.state is .Done { continue }
+        for f in q.frames {
+            if f.kind is .Subshell { out.push(q.subshells[f.at].saved.pid) }
+            if f.kind is .Capture { out.push(if q.captures[f.at].saved is .Some(env) { env.pid } else { q.env.pid }) }
+        }
+        out.push(q.env.pid)
+    }
+    std.slice.sort(mut out)
+    out
+}
+
+/// One cell of `ps -o`: the header if `pid` is `None`.
+priv fn push_cell(mut line: Vec<u8>, spec: [u8], pid: Option<u32>) {
+    let eq = index_of(spec, '=')
+    let name = spec[..eq ?? spec.len()]
+    let numeric = among(name, ["pid", "ppid", "pgid"])
+    let text: Vec<u8> = if pid is .Some(id) {
+        if name == b"pid" { number(id.to_i64()) } else if numeric {
+            number(if name == b"ppid" && id == MAIN_PID { 1 } else { MAIN_PID.to_i64() })
+        } else if name == b"stat" { b"S".to_vec() } else if name == b"tty" || name == b"tt" { b"?".to_vec() } else if name == b"time" {
+            b"00:00:00".to_vec()
+        } else if name == b"user" { b"user".to_vec() } else { b"bash".to_vec() }
+    } else if eq is .Some(e) { spec[e + 1..].to_vec() } else if name == b"comm" || name == b"args" { b"COMMAND".to_vec() } else if name == b"tty" {
+        b"TT".to_vec()
+    } else if numeric || among(name, ["cmd", "stat", "user", "time"]) {
+        let up: Vec<u8> = []
+        for c in name { up.push(to_upper(c)) }
+        up
+    } else { name.to_vec() }
+    if numeric {
+        for _ in text.len()..std.num.max(7, text.len()) { line.push(' ') }
+        line.push_bytes(text)
+        line.push(' ')
+    } else {
+        line.push_bytes(padded(text, 9))
+    }
+}
+
+/// The words of an option of `ps`.
+priv fn ps_words(text: [u8]) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = [[]]
+    for c in text { if c == ',' || c == ' ' { out.push([]) } else { out[out.len() - 1].push(c) } }
+    out
+}
+
+pub fn Shell.ps(mut sh: Shell, argv: [Vec<u8>]) -> u8 needs { Host } fails { Error } {
+    let cols: Vec<Vec<u8>> = []
+    let only: Vec<u32> = []
+    let picked = false
+    let i: u64 = 1
+    while i < argv.len() {
+        let arg = argv[i][..]
+        i += 1
+        if arg == b"-o" || arg == b"-p" {
+            let value = ps_words(if i < argv.len() { argv[i][..] } else { "" })
+            i += 1
+            picked = picked || arg == b"-p"
+            for w in value {
+                if arg == b"-p" { only.push(parse_u32(w) ?? 0) } else if !w.is_empty() { cols.push(w.clone()) }
+            }
+        } else if !arg.is_empty() && arg[0] != '-' {
+            picked = true
+            only.push(parse_u32(arg) ?? 0)
+        }
+    }
+    let header: Vec<u8> = []
+    for c in cols { push_cell(mut header, c, .None) }
+    if cols.is_empty() { sh.write(1, "    PID TTY          TIME CMD\n")? } else if !trim(header, " ").is_empty() {
+        sh.print(1, [trim_right(header, " "), "\n"])?
+    }
+    let found = false
+    for pid in sh.live_pids() {
+        if picked && !only.contains(pid) { continue }
+        found = true
+        let line: Vec<u8> = []
+        if cols.is_empty() {
+            push_padded(mut line, pid.to_i64(), 7, ' ')
+            line.push_str(" ?        00:00:00 bash")
+        }
+        for c in cols { push_cell(mut line, c, .Some(pid)) }
+        sh.print(1, [trim_right(line, " "), "\n"])?
+    }
+    if picked && !found { 1 } else { 0 }
+}

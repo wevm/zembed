@@ -1,0 +1,309 @@
+namespace python.sre
+
+// A pattern tree. Children are indices into the arena that holds them.
+@derive(Show)
+enum Node {
+    Lit(u32)
+    Any
+    NotIn(u32, u32)
+    Bol
+    Eol
+    Cat(Vec<u64>)
+    Alt(Vec<u64>)
+    Group(u64, u64)
+    Rep { body: u64, min: u32, max: u32, lazy: bool }
+    Look { body: u64, negative: bool }
+    Same(u64)
+}
+
+@derive(Show)
+struct Case { nodes: Vec<Node>, root: u64, groups: u64, text: Vec<u32>, start: u64 }
+
+fn add(mut nodes: Vec<Node>, move n: Node) -> u64 {
+    nodes.push(n)
+    nodes.len() - 1
+}
+
+const LETTERS: [u32; 4] = [97, 98, 99, 10]
+
+fn grow(mut t: std.Tape, mut c: Case, depth: u64) -> u64 {
+    match t.pick(if depth == 0 { 6 } else { 14 }) {
+        0 | 1 | 2 => {
+            let x = LETTERS[t.pick(3)]
+            add(mut c.nodes, .Lit(x))
+        },
+        3 => add(mut c.nodes, .Any),
+        4 => {
+            let x = LETTERS[t.pick(4)]
+            add(mut c.nodes, .NotIn(97, x))
+        },
+        5 => {
+            let at = if t.bool() { Node.Bol } else { Node.Eol }
+            add(mut c.nodes, at)
+        },
+        6 | 7 => {
+            let parts: Vec<u64> = []
+            for _ in 0..t.uint_span(0, 3) { parts.push(grow(mut t, mut c, depth - 1)) }
+            add(mut c.nodes, .Cat(parts))
+        },
+        8 => {
+            let parts: Vec<u64> = []
+            for _ in 0..t.uint_span(2, 3) { parts.push(grow(mut t, mut c, depth - 1)) }
+            add(mut c.nodes, .Alt(parts))
+        },
+        9 | 10 => {
+            let body = grow(mut t, mut c, depth - 1)
+            c.groups += 1
+            add(mut c.nodes, .Group(c.groups, body))
+        },
+        11 | 12 => {
+            let body = grow(mut t, mut c, depth - 1)
+            let min = t.pick(3).to_u32()
+            let max = if t.bool() { MAXREPEAT } else { min + t.pick(3).to_u32() }
+            let lazy = t.bool()
+            add(mut c.nodes, .Rep { body, min, max, lazy })
+        },
+        _ => {
+            if c.groups > 0 && t.bool() {
+                let g = t.uint_span(1, c.groups)
+                return add(mut c.nodes, .Same(g))
+            }
+            let body = grow(mut t, mut c, depth - 1)
+            let negative = t.bool()
+            add(mut c.nodes, .Look { body, negative })
+        },
+    }
+}
+
+fn draw_case(mut t: std.Tape) -> Case {
+    let c = Case { nodes: [], root: 0, groups: 0, text: [], start: 0 }
+    c.root = grow(mut t, mut c, 3)
+    for _ in 0..t.uint_span(0, 7) { c.text.push(LETTERS[t.pick(4)]) }
+    c.start = t.uint_span(0, c.text.len())
+    c
+}
+
+// Writes the code CPython's compiler would, without its INFO block.
+fn emit(c: Case, at: u64, mut out: Vec<u32>) {
+    match c.nodes[at] {
+        .Lit(x) => push(mut out, [LITERAL, x]),
+        .Any => out.push(ANY),
+        .NotIn(a, b) => push(mut out, [IN, 7, NEGATE, LITERAL, a, LITERAL, b, FAILURE]),
+        .Bol => push(mut out, [AT, 0]),
+        .Eol => push(mut out, [AT, 5]),
+        .Cat(parts) => for p in parts { emit(c, p, mut out) },
+        .Alt(parts) => {
+            out.push(BRANCH)
+            let jumps: Vec<u64> = []
+            for p in parts {
+                let from = out.len()
+                out.push(0)
+                emit(c, p, mut out)
+                push(mut out, [JUMP, 0])
+                jumps.push(out.len() - 1)
+                out[from] = (out.len() - from).to_u32()
+            }
+            out.push(0)
+            for j in jumps { out[j] = (out.len() - j).to_u32() }
+        },
+        .Group(g, body) => {
+            push(mut out, [MARK, (g * 2 - 2).to_u32()])
+            emit(c, body, mut out)
+            push(mut out, [MARK, (g * 2 - 1).to_u32()])
+        },
+        .Rep { body, min, max, lazy } => {
+            let from = out.len()
+            let single = c.nodes[body] is .Lit(_) | .Any | .NotIn(_, _)
+            push(mut out, [if !single { REPEAT } else if lazy { MIN_REPEAT_ONE } else { REPEAT_ONE }, 0, min, max])
+            emit(c, body, mut out)
+            if single { out.push(SUCCESS) }
+            out[from + 1] = (out.len() - from - 1).to_u32()
+            if !single { out.push(if lazy { MIN_UNTIL } else { MAX_UNTIL }) }
+        },
+        .Look { body, negative } => {
+            let from = out.len()
+            push(mut out, [if negative { ASSERT_NOT } else { ASSERT }, 0, 0])
+            emit(c, body, mut out)
+            out.push(SUCCESS)
+            out[from + 1] = (out.len() - from - 1).to_u32()
+        },
+        .Same(g) => push(mut out, [GROUPREF, (g - 1).to_u32()]),
+    }
+}
+
+fn push(mut out: Vec<u32>, words: [u32]) { for w in words { out.push(w) } }
+
+// Where a match stands: its position and the span of each group, by group number.
+struct Spot { pos: u64, spans: Vec<Option<(u64, u64)>> }
+
+// What the reference gets wrong when a test plants a bug.
+@derive(Copy, Eq)
+enum Bug { None, EolAtEndOnly, LazyIsGreedy }
+
+// The reference: every way to match a node, in the order a backtracking matcher tries them.
+struct Slow { c: Case, bug: Bug }
+
+fn Slow.ways(s: Slow, at: u64, from: Spot) -> Vec<Spot> {
+    let text: [u32] = s.c.text
+    let p = from.pos
+    let one: Vec<Spot> = []
+    match s.c.nodes[at] {
+        .Lit(x) => if p < text.len() && text[p] == x { one.push(from.moved(p + 1)) },
+        .Any => if p < text.len() && text[p] != 10 { one.push(from.moved(p + 1)) },
+        .NotIn(a, b) => if p < text.len() && text[p] != a && text[p] != b { one.push(from.moved(p + 1)) },
+        .Bol => if p == 0 { one.push(from.moved(p)) },
+        .Eol => {
+            let before_last = p + 1 == text.len() && text[p] == 10 && s.bug != .EolAtEndOnly
+            if p == text.len() || before_last { one.push(from.moved(p)) }
+        },
+        .Cat(parts) => {
+            one.push(from.moved(p))
+            for part in parts {
+                let next: Vec<Spot> = []
+                for way in one { for more in move s.ways(part, way) { next.push(more) } }
+                one = next
+            }
+        },
+        .Alt(parts) => for part in parts { for way in move s.ways(part, from) { one.push(way) } },
+        .Group(g, body) => {
+            for way in move s.ways(body, from) {
+                let done = way
+                done.spans[g] = .Some((p, done.pos))
+                one.push(done)
+            }
+        },
+        .Rep { .. } => s.repeats(at, from, 0, .None, mut one),
+        .Look { body, negative } => {
+            let found = s.ways(body, from)
+            if negative {
+                if found.len() == 0 { one.push(from.moved(p)) }
+            } else if found.len() > 0 {
+                one.push(found[0].moved(p))
+            }
+        },
+        .Same(g) => {
+            if from.spans[g] is .Some(span) {
+                let n = span.1 - span.0
+                if p + n <= text.len() && text[span.0..span.1].eq(text[p..p + n]) { one.push(from.moved(p + n)) }
+            }
+        },
+    }
+    one
+}
+
+// The ways to match a repeat after `count` iterations. An iteration that starts where the one before it
+// started ends the repeat.
+fn Slow.repeats(s: Slow, at: u64, from: Spot, count: u32, last: Option<u64>, mut out: Vec<Spot>) {
+    let .Rep { body, min, max, lazy } = s.c.nodes[at] else { return }
+    let first = lazy && s.bug != .LazyIsGreedy
+    if count >= min && first { out.push(from.moved(from.pos)) }
+    if count < min || count < max && last != .Some(from.pos) {
+        let here = if count < min { last } else { Option.Some(from.pos) }
+        for way in s.ways(body, from) { s.repeats(at, way, count + 1, here, mut out) }
+    }
+    if count >= min && !first { out.push(from.moved(from.pos)) }
+}
+
+fn Spot.moved(s: Spot, pos: u64) -> Spot { Spot { pos, spans: s.spans.clone() } }
+
+// The first match at or after `start`: its span, then the span of each group.
+fn slow_search(c: Case, bug: Bug) -> Vec<Option<(u64, u64)>> {
+    let s = Slow { c: c.clone(), bug }
+    for start in c.start..c.text.len() + 1 {
+        let ways = s.ways(c.root, Spot { pos: start, spans: Vec.filled(c.groups + 1, .None) })
+        if ways.len() > 0 {
+            let out = ways[0].spans.clone()
+            out[0] = .Some((start, ways[0].pos))
+            return out
+        }
+    }
+    []
+}
+
+fn bytes_of(words: [u32]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for w in words { for i: u32 in 0..4 { out.push((w >> (i * 8)).to_u8()) } }
+    out
+}
+
+fn fast_search(c: Case) -> Vec<Option<(u64, u64)>> {
+    let words: Vec<u32> = []
+    emit(c, c.root, mut words)
+    words.push(SUCCESS)
+    let code = bytes_of(words)
+    let st = State.new(c.groups.to_u32(), 1_000_000)
+    let e = Request<u32> { code: Code { bytes: code }, s: c.text, start: c.start.to_u32(), end: c.text.len().to_u32() }
+    let found = try e.search(mut st)
+    if found != .Ok(true) { return [] }
+    let out: Vec<Option<(u64, u64)>> = [.Some((st.start.to_u64(), st.pos.to_u64()))]
+    for g in 1..c.groups.to_u32() + 1 {
+        out.push(match st.group(g) {
+            .Some(span) => .Some((span.0.to_u64(), span.1.to_u64())),
+            .None => .None,
+        })
+    }
+    out
+}
+
+fn agrees(move name: str, trials: u64, bug: Bug) -> verify.Proof<()> {
+    verify.check_compare<Case, Vec<Option<(u64, u64)>>>(
+        .{ name, seed: 7, trials },
+        { mut t: std.Tape => draw_case(mut t) },
+        { c: Case => fast_search(c) },
+        { c: Case => slow_search(c, bug) },
+    )
+}
+
+test "a search finds the match that trying every way in order finds" { agrees("search", 4000, .None).assert_ok() }
+
+test "the comparison catches a wrong anchor and a greedy lazy repeat" {
+    verify.breaks("eol", agrees("eol", 4000, .EolAtEndOnly), .{}).assert_caught()
+    verify.breaks("lazy", agrees("lazy", 4000, .LazyIsGreedy), .{}).assert_caught()
+}
+
+// Any words are safe to run: the search ends within its fuel, and its spans lie in the subject.
+test "damaged code stays within its fuel and its subject" (seed: u64, mut t: std.Tape) {
+    let c = draw_case(mut t)
+    let words: Vec<u32> = []
+    emit(c, c.root, mut words)
+    words.push(SUCCESS)
+    for _ in 0..t.uint_span(1, 6) {
+        let at = t.pick(words.len())
+        words[at] = if t.bool() { t.pick(43).to_u32() } else { t.draw<u32>() }
+    }
+    if t.bool() {
+        let info: Vec<u32> = [INFO, t.pick(20).to_u32(), t.pick(8).to_u32(), t.pick(9).to_u32()]
+        for w in words { info.push(w) }
+        words = info
+    }
+    let code = bytes_of(words)
+    let len = c.text.len().to_u32()
+    let st = State.new(c.groups.to_u32(), 5000)
+    let e = Request<u32> { code: Code { bytes: code }, s: c.text, start: c.start.to_u32(), end: len }
+    let found = try e.search(mut st)
+    assert st.fuel <= 5000
+    if found == .Err(.Fuel) { assert st.fuel == 0 }
+    if found == .Ok(true) {
+        assert st.start <= len
+        assert st.pos <= len
+        for g in 1..c.groups.to_u32() + 1 { if st.group(g) is .Some(span) { assert span.0 <= len && span.1 <= len } }
+    }
+}
+
+test "a catastrophic pattern ends when its fuel runs out" {
+    // (a*)*b over a run of the letter a.
+    let words: Vec<u32> = [REPEAT, 13, 0, MAXREPEAT, MARK, 0, REPEAT_ONE, 5, 0, MAXREPEAT, ANY, SUCCESS]
+    push(mut words, [MARK, 1, MAX_UNTIL, LITERAL, 98, SUCCESS])
+    let code = bytes_of(words)
+    let text: Vec<u8> = Vec.filled(40, 'a')
+    let st = State.new(1, 100_000)
+    let e = Request<u8> { code: Code { bytes: code }, s: text, start: 0, end: 40 }
+    let spent = try e.match_at(mut st)
+    assert spent == .Err(.Fuel)
+    text.push('b')
+    let whole = Request<u8> { code: Code { bytes: code }, s: text, start: 0, end: 41 }
+    let again = State.new(1, 100_000)
+    let found = try whole.match_at(mut again)
+    assert found == .Ok(true)
+    assert again.pos == 41
+}

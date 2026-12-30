@@ -20,6 +20,10 @@ pub const MAX_DEPTH: u32 = 16
 @derive(Copy, Eq, Show)
 pub struct Id { raw: u32 }
 
+/// The node's place in its `Trees`, for a host that names nodes by number.
+pub fn Id.index(id: Id) -> u64 { id.raw.to_u64() }
+pub fn Id.of(index: u64) -> Id { Id { raw: index.to_u32() } }
+
 /// Fuel and heap lent to a run the engine does not step, such as a nested shell or Python
 /// script, until `repay`.
 @derive(Copy, Eq, Show)

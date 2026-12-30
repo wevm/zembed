@@ -125,3 +125,11 @@ test "warm reads, listings and small writes allocate nothing" {
     assert reads(mut v)
     assert reads_without_heap(mut v)
 }
+
+test "the small checksum is CRC-32" (seed: u64) {
+    assert small_crc32(b"123456789") == 0xcbf43926
+    verify.property(seed: seed, trials: 400) { mut t =>
+        let data = letters(mut t, b"\x00\x01az\x7f\x80\xff", 40)
+        small_crc32(data) == std.hash.crc32(data)
+    }
+}

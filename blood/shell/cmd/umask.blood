@@ -1,0 +1,108 @@
+// Ports src/shell/umask.zig at 6818f0cd: the `umask` builtin.
+namespace shell.cmd.umask
+
+const ALL: u32 = 511
+
+pub fn run(mut sh: shell.Shell, tree: shell.syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { shell.Host } fails { shell.Error } {
+    let .Some(l) = sh.letters(argv, "Sp", "[-p] [-S] [mode]") else { return .Some(2) }
+    let symbolic = l.has('S')
+    if l.at >= argv.len() {
+        if l.has('p') { sh.print(1, ["umask", if symbolic { " -S " } else { " " }])? }
+        if symbolic { show(mut sh)? } else {
+            let out: Vec<u8> = []
+            shell.push_octal_padded(mut out, sh.env.umask.to_u64(), 4, '0')
+            out.push('\n')
+            sh.write(1, out)?
+        }
+        return .Some(0)
+    }
+    let mode = argv[l.at][..]
+    if !mode.is_empty() && shell.is_digit(mode[0]) {
+        let .Some(v) = octal(mode) else {
+            sh.fault("umask", [mode, ": octal number out of range"])
+            return .Some(1)
+        }
+        sh.env.umask = v
+    } else {
+        match try permissions(mode, ~sh.env.umask & ALL) {
+            .Ok(bits) => sh.env.umask = ALL & ~bits
+            .Err(e) => {
+                sh.fault("umask", ["`", [e.byte][..], "': invalid symbolic mode ", if e.operator { "operator" } else { "character" }])
+                return .Some(1)
+            }
+        }
+    }
+    if symbolic { show(mut sh)? }
+    .Some(0)
+}
+
+/// Prints the mask as the permissions it leaves.
+priv fn show(mut sh: shell.Shell) needs { shell.Host } fails { shell.Error } {
+    let out: Vec<u8> = []
+    for k in 0u32..3 {
+        if k > 0 { out.push(',') }
+        out.push(b"ugo"[k])
+        out.push('=')
+        for b in 0u32..3 { if sh.env.umask >> (6 - 3 * k) & (4u32 >> b) == 0 { out.push(b"rwx"[b]) } }
+    }
+    out.push('\n')
+    sh.write(1, out)?
+}
+
+priv fn octal(text: [u8]) -> Option<u32> {
+    let v: u32 = 0
+    for c in text {
+        if c < '0' || c > '7' { return .None }
+        v = v * 8 + (c - '0').to_u32()
+        if v > 4095 { return .None }
+    }
+    .Some(v)
+}
+
+/// The byte a symbolic mode fails at, and whether an operator was due there.
+@derive(Copy)
+struct BadMode { byte: u8, operator: bool }
+
+/// One class of `bits` as the permissions of all three.
+priv fn spread(bits: u32, shift: u32) -> u32 { (bits >> shift & 7) * 73 }
+
+/// Applies a symbolic mode to the permissions `initial`.
+priv fn permissions(mode: [u8], initial: u32) -> u32 fails { BadMode } {
+    let bits = initial
+    let s: u64 = 0
+    while s <= mode.len() {
+        let who: u32 = 0
+        while s < mode.len() && shell.has_byte("agou", mode[s]) {
+            who |= match mode[s] { 'u' => 448, 'g' => 56, 'o' => 7, _ => ALL }
+            s += 1
+        }
+        if who == 0 { who = ALL }
+        while true {
+            let op: u8 = if s < mode.len() { mode[s] } else { 0 }
+            s += 1
+            if op != '+' && op != '-' && op != '=' { fail BadMode { byte: op, operator: true } }
+            let perm: u32 = 0
+            while s < mode.len() && shell.has_byte("rwxXstugo", mode[s]) {
+                perm = match mode[s] {
+                    'u' => spread(initial, 6)
+                    'g' => spread(initial, 3)
+                    'o' => spread(initial, 0)
+                    'r' => perm | 292
+                    'w' => perm | 146
+                    'x' => perm | 73
+                    'X' => if initial & 73 != 0 { perm | 73 } else { perm }
+                    's' => perm | 3072
+                    _ => perm | 512
+                }
+                s += 1
+            }
+            perm &= who
+            bits = match op { '+' => bits | perm, '-' => bits & ~perm, _ => bits & ~who | perm }
+            if s >= mode.len() { return bits & ALL }
+            if mode[s] == ',' { break }
+            if !shell.has_byte("+-=", mode[s]) { fail BadMode { byte: mode[s], operator: false } }
+        }
+        s += 1
+    }
+    bits & ALL
+}

@@ -1,0 +1,221 @@
+// Ports BLAKE2b and BLAKE2s of src/python/nat_hash.zig at 540b43a6. A state holds the chain value, the
+// counter as two words, the last block, its length, the last-node flag and the digest size. The last
+// block stays in the buffer until the digest, which flags it.
+namespace python.digest
+
+/// The message schedule BLAKE2 shares with BLAKE. BLAKE2b's rounds 10 and 11 reuse rows 0 and 1.
+const SIGMA: [[u8; 16]; 12] = [
+    [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+    [14, 10, 4, 8, 9, 15, 13, 6, 1, 12, 0, 2, 11, 7, 5, 3],
+    [11, 8, 12, 0, 5, 2, 15, 13, 10, 14, 3, 6, 7, 1, 9, 4],
+    [7, 9, 3, 1, 13, 12, 11, 14, 2, 6, 5, 10, 4, 0, 15, 8],
+    [9, 0, 5, 7, 2, 4, 10, 15, 14, 1, 11, 12, 6, 8, 3, 13],
+    [2, 12, 6, 10, 0, 11, 8, 3, 4, 13, 7, 5, 15, 14, 1, 9],
+    [12, 5, 1, 15, 14, 13, 4, 10, 0, 7, 6, 3, 9, 2, 8, 11],
+    [13, 11, 7, 14, 12, 1, 3, 9, 5, 0, 15, 4, 8, 6, 2, 10],
+    [6, 15, 14, 9, 11, 3, 0, 8, 12, 2, 13, 7, 1, 4, 10, 5],
+    [10, 2, 8, 4, 7, 6, 1, 5, 15, 11, 9, 14, 3, 12, 13, 0],
+    [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+    [14, 10, 4, 8, 9, 15, 13, 6, 1, 12, 0, 2, 11, 7, 5, 3],
+]
+
+/// The parameter block of RFC 7693 and the BLAKE2 paper. `key`, `salt` and `person` fit their fields,
+/// which hold 64, 16 and 16 bytes for BLAKE2b and half that for BLAKE2s.
+pub struct Blake2Params {
+    pub digest_size: u8
+    pub key: Vec<u8> = []
+    pub salt: Vec<u8> = []
+    pub person: Vec<u8> = []
+    pub fanout: u8 = 1
+    pub depth: u8 = 1
+    pub leaf_size: u32 = 0
+    pub node_offset: u64 = 0
+    pub node_depth: u8 = 0
+    pub inner_size: u8 = 0
+    pub last_node: bool = false
+}
+
+// The bytes of a word: 8 for BLAKE2b and 4 for BLAKE2s.
+fn blake2_word(algo: u8) -> u64 { if algo == BLAKE2B { 8 } else { 4 } }
+
+fn blake2_len(word: u64) -> u64 { 26 * word + 3 }
+
+/// The state of a fresh BLAKE2 hash.
+pub fn blake2_fresh(algo: u8, p: Blake2Params) -> Vec<u8> {
+    let word = blake2_word(algo)
+    let state: Vec<u8> = Vec.filled(1 + blake2_len(word), 0)
+    state[0] = algo
+    let h = state.slice_mut(1, 1 + 8 * word)
+    h[0] = p.digest_size
+    h[1] = p.key.len().to_u8()
+    h[2] = p.fanout
+    h[3] = p.depth
+    std.bytes.store_u32_le_slice(mut h, 4, p.leaf_size)
+    // BLAKE2s has a node offset of 48 bits.
+    std.bytes.store_u64_le_slice(mut h, 8, p.node_offset)
+    let depth_at: u64 = if algo == BLAKE2B { 16 } else { 14 }
+    h[depth_at] = p.node_depth
+    h[depth_at + 1] = p.inner_size
+    for i in 0..p.salt.len() { h[4 * word + i] = p.salt[i] }
+    for i in 0..p.person.len() { h[6 * word + i] = p.person[i] }
+    for i in 0..8 {
+        if word == 8 {
+            std.bytes.store_u64_le_slice(mut h, i * 8, std.bytes.load_u64_le(h, i * 8) ^ SHA512_START[i])
+        } else {
+            std.bytes.store_u32_le_slice(mut h, i * 4, std.bytes.load_u32_le(h, i * 4) ^ SHA256_START[i])
+        }
+    }
+    let buf = 1 + 10 * word
+    if p.key.len() > 0 {
+        for i in 0..p.key.len() { state[buf + i] = p.key[i] }
+        state[buf + 16 * word] = (16 * word).to_u8()
+    }
+    state[buf + 16 * word + 1] = if p.last_node { 1 } else { 0 }
+    state[buf + 16 * word + 2] = p.digest_size
+    state
+}
+
+/// Whether the fields after the block hold values that `update` and `finish` accept.
+fn blake2_valid(word: u64, state: [u8]) -> bool {
+    let at = 26 * word
+    let size = state[at + 2].to_u64()
+    state[at].to_u64() <= 16 * word && state[at + 1] <= 1 && size >= 1 && size <= 8 * word
+}
+
+/// Adds `n` bytes to the counter and runs one block.
+fn blake2_block(word: u64, mut state: [u8], block: [u8], n: u64, last: bool) {
+    let node = last && state[26 * word + 1] == 1
+    if word == 8 {
+        let low = std.bytes.load_u64_le(state, 64).wrapping_add(n)
+        std.bytes.store_u64_le_slice(mut state, 64, low)
+        if low < n { std.bytes.store_u64_le_slice(mut state, 72, std.bytes.load_u64_le(state, 72).wrapping_add(1)) }
+        blake2b_compress(mut state, block, last, node)
+    } else {
+        let low = std.bytes.load_u32_le(state, 32).wrapping_add(n.to_u32())
+        std.bytes.store_u32_le_slice(mut state, 32, low)
+        if low < n.to_u32() { std.bytes.store_u32_le_slice(mut state, 36, std.bytes.load_u32_le(state, 36).wrapping_add(1)) }
+        blake2s_compress(mut state, block, last, node)
+    }
+}
+
+/// Runs the block in the buffer, which stays.
+fn blake2_buffered(word: u64, mut state: [u8], n: u64, last: bool) {
+    let block: [u8; 128] = [0; 128]
+    for i in 0..16 * word { block[i] = state[10 * word + i] }
+    blake2_block(word, mut state, block[0..16 * word], n, last)
+}
+
+fn blake2_update(word: u64, mut state: [u8], data: [u8]) {
+    let size = 16 * word
+    let buf = 10 * word
+    let held = state[buf + size].to_u64()
+    let i: u64 = 0
+    while i < data.len() {
+        if held == size {
+            blake2_buffered(word, mut state, size, false)
+            held = 0
+        }
+        while held == 0 && data.len() - i > size {
+            blake2_block(word, mut state, data[i..i + size], size, false)
+            i += size
+        }
+        let take = std.num.min(size - held, data.len() - i)
+        for k in 0..take { state[buf + held + k] = data[i + k] }
+        held += take
+        i += take
+    }
+    state[buf + size] = held.to_u8()
+}
+
+/// The digest of a state, which is spent.
+fn blake2_finish(word: u64, mut state: [u8]) -> Vec<u8> {
+    let end = 26 * word
+    let held = state[end].to_u64()
+    std.slice.fill(mut state[10 * word + held..end], 0)
+    blake2_buffered(word, mut state, held, true)
+    state[0..state[end + 2].to_u64()].to_vec()
+}
+
+@overflow(wrap)
+fn blake2b_compress(mut state: [u8], block: [u8], last: bool, node: bool) {
+    let m: [u64; 16] = [0; 16]
+    for i in 0..16 { m[i] = std.bytes.load_u64_le(block, i * 8) }
+    let h: [u64; 8] = [0; 8]
+    for i in 0..8 { h[i] = std.bytes.load_u64_le(state, i * 8) }
+    let v: [u64; 16] = [0; 16]
+    for i in 0..8 {
+        v[i] = h[i]
+        v[i + 8] = SHA512_START[i]
+    }
+    v[12] ^= std.bytes.load_u64_le(state, 64)
+    v[13] ^= std.bytes.load_u64_le(state, 72)
+    if last { v[14] = ~v[14] }
+    if node { v[15] = ~v[15] }
+    for round in 0..12 {
+        let s = SIGMA[round]
+        mix64(mut v, 0, 4, 8, 12, m[(s[0] & 15).to_u64()], m[(s[1] & 15).to_u64()])
+        mix64(mut v, 1, 5, 9, 13, m[(s[2] & 15).to_u64()], m[(s[3] & 15).to_u64()])
+        mix64(mut v, 2, 6, 10, 14, m[(s[4] & 15).to_u64()], m[(s[5] & 15).to_u64()])
+        mix64(mut v, 3, 7, 11, 15, m[(s[6] & 15).to_u64()], m[(s[7] & 15).to_u64()])
+        mix64(mut v, 0, 5, 10, 15, m[(s[8] & 15).to_u64()], m[(s[9] & 15).to_u64()])
+        mix64(mut v, 1, 6, 11, 12, m[(s[10] & 15).to_u64()], m[(s[11] & 15).to_u64()])
+        mix64(mut v, 2, 7, 8, 13, m[(s[12] & 15).to_u64()], m[(s[13] & 15).to_u64()])
+        mix64(mut v, 3, 4, 9, 14, m[(s[14] & 15).to_u64()], m[(s[15] & 15).to_u64()])
+    }
+    for i in 0..8 { std.bytes.store_u64_le_slice(mut state, i * 8, h[i] ^ v[i] ^ v[i + 8]) }
+}
+
+@inline(always)
+@overflow(wrap)
+fn mix64(mut v: [u64; 16], a: u64, b: u64, c: u64, d: u64, x: u64, y: u64) {
+    v[a] = v[a] + v[b] + x
+    v[d] = (v[d] ^ v[a]).rotate_right(32)
+    v[c] = v[c] + v[d]
+    v[b] = (v[b] ^ v[c]).rotate_right(24)
+    v[a] = v[a] + v[b] + y
+    v[d] = (v[d] ^ v[a]).rotate_right(16)
+    v[c] = v[c] + v[d]
+    v[b] = (v[b] ^ v[c]).rotate_right(63)
+}
+
+@overflow(wrap)
+fn blake2s_compress(mut state: [u8], block: [u8], last: bool, node: bool) {
+    let m: [u32; 16] = [0; 16]
+    for i in 0..16 { m[i] = std.bytes.load_u32_le(block, i * 4) }
+    let h: [u32; 8] = [0; 8]
+    for i in 0..8 { h[i] = std.bytes.load_u32_le(state, i * 4) }
+    let v: [u32; 16] = [0; 16]
+    for i in 0..8 {
+        v[i] = h[i]
+        v[i + 8] = SHA256_START[i]
+    }
+    v[12] ^= std.bytes.load_u32_le(state, 32)
+    v[13] ^= std.bytes.load_u32_le(state, 36)
+    if last { v[14] = ~v[14] }
+    if node { v[15] = ~v[15] }
+    for round in 0..10 {
+        let s = SIGMA[round]
+        mix32(mut v, 0, 4, 8, 12, m[(s[0] & 15).to_u64()], m[(s[1] & 15).to_u64()])
+        mix32(mut v, 1, 5, 9, 13, m[(s[2] & 15).to_u64()], m[(s[3] & 15).to_u64()])
+        mix32(mut v, 2, 6, 10, 14, m[(s[4] & 15).to_u64()], m[(s[5] & 15).to_u64()])
+        mix32(mut v, 3, 7, 11, 15, m[(s[6] & 15).to_u64()], m[(s[7] & 15).to_u64()])
+        mix32(mut v, 0, 5, 10, 15, m[(s[8] & 15).to_u64()], m[(s[9] & 15).to_u64()])
+        mix32(mut v, 1, 6, 11, 12, m[(s[10] & 15).to_u64()], m[(s[11] & 15).to_u64()])
+        mix32(mut v, 2, 7, 8, 13, m[(s[12] & 15).to_u64()], m[(s[13] & 15).to_u64()])
+        mix32(mut v, 3, 4, 9, 14, m[(s[14] & 15).to_u64()], m[(s[15] & 15).to_u64()])
+    }
+    for i in 0..8 { std.bytes.store_u32_le_slice(mut state, i * 4, h[i] ^ v[i] ^ v[i + 8]) }
+}
+
+@inline(always)
+@overflow(wrap)
+fn mix32(mut v: [u32; 16], a: u64, b: u64, c: u64, d: u64, x: u32, y: u32) {
+    v[a] = v[a] + v[b] + x
+    v[d] = (v[d] ^ v[a]).rotate_right(16)
+    v[c] = v[c] + v[d]
+    v[b] = (v[b] ^ v[c]).rotate_right(12)
+    v[a] = v[a] + v[b] + y
+    v[d] = (v[d] ^ v[a]).rotate_right(8)
+    v[c] = v[c] + v[d]
+    v[b] = (v[b] ^ v[c]).rotate_right(7)
+}

@@ -5,7 +5,7 @@
 # Without it the script builds the commit, about 17 minutes on 4 cores, and needs clang and lld 22
 # ($BLOOD_CC). It replaces the 0.0.26 release in ~/.blood, since the fork keeps that version number.
 set -eu
-commit=57b3d0ff06d7d2ad745191b89f6e8bd34103271e
+commit=3f5cad021aebf44c43d7704ff42ea7e00e26dad7
 version=0.0.26
 home=$HOME/.blood/toolchains/v$version
 stamp=$home/zembed-commit

@@ -333,7 +333,8 @@ fn printTable(io: std.Io, text: []const u8) !void {
 }
 
 const tracked = [_]Workload{startup} ++ workloads;
-const scripts = tracked ++ suite.extra;
+/// Every script, which `blood/tools/order` runs too.
+pub const scripts = tracked ++ suite.extra;
 
 // Keep the historical scores. The process metrics also cover rows that Cells scores.
 fn nativeMetrics(ctx: *Ctx, engine: Engine, snap: []const u8) !void {

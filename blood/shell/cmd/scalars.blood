@@ -1,0 +1,258 @@
+// Ports src/shell/utils/scalars.zig at 6818f0cd: `basename`, `dirname` and `expr`. numfmt.blood holds
+// `factor` and `numfmt`.
+namespace shell.cmd.scalars
+
+pub fn accepts(name: [u8], args: [Vec<u8>]) -> bool {
+    if name == b"expr" { return expression(args) is .Some(_) }
+    if name == b"basename" || name == b"dirname" { return parse_paths(args, name == b"basename") is .Some(_) }
+    if name == b"factor" { return parse_factor(args) is .Some(_) }
+    name == b"numfmt" && parse_format(args) is .Some(_)
+}
+
+pub fn run(name: [u8], s: shell.Stream, mut w: shell.Sink) -> u8 fails { shell.StreamError } {
+    let args = s.args
+    if name == b"factor" { return write_factors(s, mut w)? }
+    if name == b"numfmt" { return write_formatted(s, mut w)? }
+    if name != b"expr" {
+        let .Some(p) = parse_paths(args, name == b"basename") else { fail .Unsupported }
+        return write_paths(mut w, p, args)?
+    }
+    let .Some(v) = expression(args) else { fail .Unsupported }
+    match v {
+        .Failure(why) => {
+            w.complain(["expr: ", why[..], "\n"])?
+            2
+        }
+        _ => {
+            w.put(v.text())?
+            w.put_byte('\n')?
+            if v.truth() { 0 } else { 1 }
+        }
+    }
+}
+
+/// A call of `basename` or `dirname`. The operands start at `at` and end before `end`.
+struct Paths {
+    base: bool
+    at: u64 = 0
+    end: u64
+    suffix: Vec<u8> = []
+    last: u8 = 10
+    /// The operand too many, or empty if there is none at all.
+    usage: Option<Vec<u8>> = Option.None
+}
+
+priv fn parse_paths(args: [Vec<u8>], base: bool) -> Option<Paths> {
+    let p = Paths { base, end: args.len() }
+    let multi = !base
+    let dashes = false
+    while p.at < args.len() && args[p.at].len() > 1 && args[p.at][0] == '-' {
+        let a = args[p.at][..]
+        p.at += 1
+        if a == b"--" { dashes = true; break }
+        if base && shell.starts(a, "--suffix") {
+            multi = true
+            if a.len() > "--suffix".len() {
+                if a["--suffix".len()] != '=' { return .None }
+                p.suffix = a["--suffix".len() + 1..].to_vec()
+                continue
+            }
+            if p.at == args.len() { return .None }
+            p.suffix = args[p.at].clone()
+            p.at += 1
+        } else if a == b"--zero" { p.last = 0 } else if base && a == b"--multiple" { multi = true } else {
+            for i in 1..a.len() {
+                if a[i] == 'z' { p.last = 0; continue }
+                if !base || a[i] != 'a' && a[i] != 's' { return .None }
+                multi = true
+                if a[i] == 'a' { continue }
+                if i + 1 < a.len() { p.suffix = a[i + 1..].to_vec() } else {
+                    if p.at == args.len() { return .None }
+                    p.suffix = args[p.at].clone()
+                    p.at += 1
+                }
+                break
+            }
+        }
+    }
+    let count = args.len() - p.at
+    if count == 0 { p.usage = .Some([]); return .Some(p) }
+    if !multi && count > 2 { p.usage = .Some(args[p.at + 2].clone()); return .Some(p) }
+    if !multi && count == 2 {
+        p.suffix = args[p.at + 1].clone()
+        p.end -= 1
+    }
+    if !base && !dashes { for a in args[p.at..] { if a.len() > 1 && a[0] == '-' { return .None } } }
+    .Some(p)
+}
+
+priv fn write_paths(mut w: shell.Sink, p: Paths, args: [Vec<u8>]) -> u8 fails { shell.StreamError } {
+    if p.usage is .Some(extra) {
+        let name: [u8] = if p.base { "basename" } else { "dirname" }
+        if extra.is_empty() { w.complain([name, ": missing operand\n"])? } else {
+            w.complain([name, ": extra operand \u{2018}", extra[..], "\u{2019}\n"])?
+        }
+        w.complain(["Try '", name, " --help' for more information.\n"])?
+        return 1
+    }
+    for arg in args[p.at..p.end] {
+        let path = shell.trim_right(arg, "/")
+        let split = if shell.last_index_of(path, '/') is .Some(k) { k + 1 } else { 0 }
+        let part = if p.base { path[split..] } else { shell.trim_right(path[..split], "/") }
+        if part.is_empty() && shell.starts(arg, "/") { part = b"/" }
+        if part.is_empty() && !p.base { part = b"." }
+        if part.len() > p.suffix.len() && shell.ends(part, p.suffix) { part = part[..part.len() - p.suffix.len()] }
+        w.put(part)?
+        w.put_byte(p.last)?
+    }
+    0
+}
+
+/// A value of `expr`.
+enum Value { Text(Vec<u8>), Number(i64), Failure(Vec<u8>) }
+
+priv fn Value.text(v: Value) -> Vec<u8> {
+    match v { .Text(t) => t.clone(), .Number(n) => shell.number(n), .Failure(_) => [] }
+}
+
+priv fn Value.truth(v: Value) -> bool {
+    match v {
+        .Text(t) => !t.is_empty() && (integer(t) ?? 1) != 0
+        .Number(n) => n != 0
+        .Failure(_) => true
+    }
+}
+
+/// Digits after an optional `-`, at most 20 bytes in all.
+fn integer(s: [u8]) -> Option<i64> {
+    if s.is_empty() || s.len() > 20 { return .None }
+    for c in s[if s[0] == '-' { 1 } else { 0 }..] { if !shell.is_digit(c) { return .None } }
+    shell.parse_i64(s)
+}
+
+priv fn rank_of(op: [u8]) -> u32 {
+    if op == b"|" { return 1 }
+    if op == b"&" { return 2 }
+    if shell.among(op, ["<", "<=", "=", "==", "!=", ">=", ">"]) { return 3 }
+    if op == b"+" || op == b"-" { return 4 }
+    if op == b"*" || op == b"/" || op == b"%" { return 5 }
+    0
+}
+
+/// The value of an operator, or `None` where the arithmetic overflows.
+priv fn combine(move l: Value, op: [u8], move r: Value) -> Option<Value> {
+    if l is .Failure(_) { return .Some(l) }
+    if op == b"|" && l.truth() { return .Some(l) }
+    if op == b"&" && !l.truth() { return .Some(.Number(0)) }
+    if r is .Failure(_) { return .Some(r) }
+    if op == b"|" { return .Some(if r.truth() { r } else { .Number(0) }) }
+    if op == b"&" { return .Some(if r.truth() { l } else { .Number(0) }) }
+    let a = l.text()
+    let b = r.text()
+    let x = integer(a)
+    let y = integer(b)
+    if rank_of(op) == 3 {
+        let lt = if x is .Some(m) && y is .Some(n) { m < n } else { shell.less(a, b) }
+        let eq = if x is .Some(m) && y is .Some(n) { m == n } else { a[..] == b[..] }
+        let also = op.len() == 2 && eq
+        let yes = match op[0] { '=' => eq, '!' => !eq, '<' => lt || also, _ => !lt && !eq || also }
+        return .Some(.Number(if yes { 1 } else { 0 }))
+    }
+    let .Some(m) = x else { return .Some(.Failure(b"non-integer argument".to_vec())) }
+    let .Some(n) = y else { return .Some(.Failure(b"non-integer argument".to_vec())) }
+    let c = op[0]
+    if (c == '/' || c == '%') && n == 0 { return .Some(.Failure(b"division by zero".to_vec())) }
+    if (c == '/' || c == '%') && m == std.i64.MIN && n == -1 { return .None }
+    let made: std.Result<i64, std.Overflow> = match c {
+        '+' => try m.checked_add(n)
+        '-' => try m.checked_sub(n)
+        '*' => try m.checked_mul(n)
+        '/' => .Ok(m / n)
+        _ => .Ok(m % n)
+    }
+    match made { .Ok(v) => .Some(.Number(v)), .Err(_) => .None }
+}
+
+/// Reads an operand at `at`: a word, or `length`, `index` or `substr` with its words.
+priv fn primary(args: [Vec<u8>], mut at: u64) -> Option<Value> {
+    let head = args[at][..]
+    at += 1
+    if head == b"match" || head == b")" { return .None }
+    if head == b"+" {
+        if at == args.len() { return .None }
+        at += 1
+        return .Some(.Text(args[at - 1].clone()))
+    }
+    let arity: u64 = if head == b"length" { 1 } else if head == b"index" { 2 } else if head == b"substr" { 3 } else { return .Some(.Text(head.to_vec())) }
+    if args.len() - at < arity { return .None }
+    let words = args[at..at + arity]
+    at += arity
+    for w in words { if shell.among(w, ["(", ")", "+", "length", "index", "substr", "match"]) { return .None } }
+    let s = words[0][..]
+    if arity == 1 { return .Some(.Number(s.len().to_i64())) }
+    if arity == 2 {
+        for i in 0..s.len() { if shell.has_byte(words[1], s[i]) { return .Some(.Number(i.to_i64() + 1)) } }
+        return .Some(.Number(0))
+    }
+    let start = integer(words[1])?
+    let len = integer(words[2])?
+    if start <= 0 || start > s.len().to_i64() || len <= 0 { return .Some(.Text([])) }
+    let tail = s[start.to_u64() - 1..]
+    .Some(.Text(tail[..std.num.min(tail.len(), len.to_u64())].to_vec()))
+}
+
+/// Whether an argument stays within ASCII and, if it is a number, within 64 bits.
+priv fn word_accepted(arg: [u8]) -> bool {
+    for c in arg { if c >= 128 { return false } }
+    if arg.is_empty() || integer(arg) is .Some(_) { return true }
+    let digits = arg[if arg[0] == '-' { 1 } else { 0 }..]
+    for c in digits { if !shell.is_digit(c) { return true } }
+    digits.is_empty()
+}
+
+priv fn expression(input: [Vec<u8>]) -> Option<Value> {
+    if input.is_empty() || input.len() > 128 { return .None }
+    if input[0][..] == b"--help" || input[0][..] == b"--version" { return .None }
+    let args = if input[0][..] == b"--" { input[1..] } else { input }
+    for arg in args { if !word_accepted(arg) { return .None } }
+    let ops: Vec<Vec<u8>> = []
+    let values: Vec<Value> = []
+    let need = true
+    let at: u64 = 0
+    while true {
+        let end = at == args.len()
+        let next: [u8] = if end { "" } else { args[at][..] }
+        if need {
+            if end { return .None }
+            if next != b"(" {
+                values.push(primary(args, mut at)?)
+                need = false
+                continue
+            }
+        } else {
+            let close = next == b")"
+            let rank = rank_of(next)
+            if !end && !close && rank == 0 { return .None }
+            while !ops.is_empty() {
+                if ops[ops.len() - 1][..] == b"(" || rank_of(ops[ops.len() - 1]) < rank { break }
+                let .Some(op) = ops.try_pop() else { return .None }
+                let .Some(r) = values.try_pop() else { return .None }
+                let .Some(l) = values.try_pop() else { return .None }
+                values.push(combine(l, op, r)?)
+            }
+            if end {
+                if !ops.is_empty() || values.len() != 1 { return .None }
+                return values.try_pop()
+            }
+            if close {
+                if ops.try_pop() is .None { return .None }
+                at += 1
+                continue
+            }
+        }
+        ops.push(next.to_vec())
+        need = true
+        at += 1
+    }
+    .None
+}

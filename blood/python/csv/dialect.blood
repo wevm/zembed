@@ -1,0 +1,91 @@
+// Ports the dialects and the fast paths of src/python/nat_csv.zig at 540b43a6.
+namespace python.csv
+
+/// The quoting rules, as the csv module numbers them.
+pub const QUOTE_MINIMAL: u8 = 0
+pub const QUOTE_ALL: u8 = 1
+pub const QUOTE_NONNUMERIC: u8 = 2
+pub const QUOTE_NONE: u8 = 3
+pub const QUOTE_STRINGS: u8 = 4
+pub const QUOTE_NOTNULL: u8 = 5
+
+/// No character: an unset quote or escape character, which no code point equals.
+pub const UNSET: u32 = 0x11_0000
+/// The event that ends each line, which no code point equals.
+const END_OF_LINE: u32 = 0x11_0001
+
+@derive(Copy)
+pub struct Dialect {
+    pub delimiter: u32
+    pub quote: u32
+    pub escape: u32
+    pub double_quote: bool
+    pub skip_space: bool
+    pub strict: bool
+    pub quoting: u8
+}
+
+/// The quote character when it starts or ends a quoted field, else `UNSET`.
+fn Dialect.active_quote(d: Dialect) -> u32 { if d.quoting == QUOTE_NONE { UNSET } else { d.quote } }
+
+/// Whether every special character is ASCII, so a byte past ASCII is never special.
+fn Dialect.is_ascii(d: Dialect) -> bool {
+    d.delimiter < 0x80 && (d.quote == UNSET || d.quote < 0x80) && (d.escape == UNSET || d.escape < 0x80)
+}
+
+/// The byte of a special character, or `other` for an unset one.
+fn byte_or(c: u32, other: u8) -> u8 { if c == UNSET { other } else { c.to_u8() } }
+
+/// The fuel for `len` bytes read or written.
+pub fn cost(len: u64) -> u64 { len / 16 + 1 }
+
+/// The first of `stops` in `bytes` at or after `from`, or the end.
+fn find(bytes: [u8], from: u64, stops: [u8; 4]) -> u64 {
+    let at = from
+    while at < bytes.len() {
+        let b = bytes[at]
+        if b == stops[0] || b == stops[1] || b == stops[2] || b == stops[3] { break }
+        at += 1
+    }
+    at
+}
+
+/// A field of a record: its text ends at `end` in the record's text and holds `chars` code points.
+/// `is_quoted` leaves out a field that a quote started.
+@derive(Copy, Eq, Show)
+pub struct Field { pub end: u64, pub chars: u64, pub is_quoted: bool }
+
+/// What a field becomes: None, a float of its text, or its text.
+@derive(Copy, Eq, Show)
+pub enum Reading { Null, Number, Text }
+
+/// The reading of a field under a quoting rule.
+pub fn Field.reading(f: Field, quoting: u8) -> Reading {
+    if f.is_quoted { return .Text }
+    if f.chars == 0 { return if quoting == QUOTE_NOTNULL || quoting == QUOTE_STRINGS { .Null } else { .Text } }
+    if quoting == QUOTE_NONNUMERIC || quoting == QUOTE_STRINGS { .Number } else { .Text }
+}
+
+/// Splits a line that needs no state machine: ASCII special characters, no quote or escape character, no
+/// inner line break and no spaces to skip. Writes the range of each field, without the delimiters. Returns
+/// false for any other line, and for a field past `limit`, whose error the machine raises.
+pub fn split_simple(d: Dialect, limit: i64, line: [u8], mut fields: Vec<(u64, u64)>) -> bool {
+    if !d.is_ascii() || d.skip_space { return false }
+    let end = line.len()
+    while end > 0 && (line[end - 1] == 10 || line[end - 1] == 13) { end -= 1 }
+    let body: [u8] = line[0..end]
+    if find(body, 0, [byte_or(d.active_quote(), 10), byte_or(d.escape, 10), 10, 13]) != end { return false }
+    if end == 0 { return true }
+    let delimiter = d.delimiter.to_u8()
+    let start: u64 = 0
+    while true {
+        let stop = start + (std.bytes.find_byte_opt(body[start..], delimiter) ?? end - start)
+        // Bytes bound code points, so only a field near the limit needs the count.
+        let len = (stop - start).to_i64()
+        if len > limit && python.wtf8.count(body[start..stop]).to_i64() > limit { return false }
+        fields.push((start, stop))
+        if stop == end { break }
+        start = stop + 1
+    }
+    true
+}

@@ -52,7 +52,7 @@ pub fn Compiler.is(c: Compiler, s: [u8]) -> bool {
 }
 
 pub fn Compiler.advance(mut c: Compiler) fails { Error } {
-    if c.typed {
+    if c.typed() {
         if c.type_work == 0 { fail c.err(c.tok.start, "type syntax too complex") }
         c.type_work -= 1
     }
@@ -253,7 +253,7 @@ pub fn Compiler.skip_until(mut c: Compiler, stop: Stop) fails { Error } {
                     questions -= 1
                 }
             }
-            if c.typed && depth == 0 && stop == .Comma && prev_value && single && s == '<' {
+            if c.typed() && depth == 0 && stop == .Comma && prev_value && single && s == '<' {
                 c.ts_call_types()?
                 if c.tok.start != t.start { continue }
             }

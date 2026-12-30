@@ -1,0 +1,119 @@
+namespace python.ucd
+
+fn text_of(cps: [u32]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for c in cps { python.wtf8.push(mut out, c) }
+    out
+}
+
+// Code points that compose, decompose, reorder or stand alone.
+fn code_points(mut t: std.Tape) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for _ in 0..t.uint_span(0, 12) {
+        out.push(match t.pick(8) {
+            0 => t.uint_span(0x41, 0x7a).to_u32(),
+            1 => t.uint_span(0xc0, 0x17f).to_u32(),
+            2 | 3 => t.uint_span(0x300, 0x345).to_u32(),
+            4 => t.uint_span(0x1100, 0x11c2).to_u32(),
+            5 => t.uint_span(0xac00, 0xd7a3).to_u32(),
+            6 => t.uint_span(0xf900, 0xffee).to_u32(),
+            _ => t.uint_span(0, 0x10ffff).to_u32(),
+        })
+    }
+    out
+}
+
+fn normal(mut d: Database, text: [u8], form: Form) -> Vec<u8> {
+    let out: Vec<u8> = []
+    d.normalize(text, form, false, mut out)
+    out
+}
+
+// The laws of UAX #15: each form is idempotent, and a form of another form is that form.
+fn forms_agree(bug: bool) -> verify.Proof<()> {
+    verify.check(.{ name: "forms", seed: 8, trials: 400 }) { mut t =>
+        let d = Database {}
+        let text = text_of(code_points(mut t))
+        let c = normal(mut d, text, .Nfc)
+        let e = normal(mut d, text, .Nfd)
+        let kc = normal(mut d, text, if bug { .Nfc } else { .Nfkc })
+        let ke = normal(mut d, text, .Nfkd)
+        normal(mut d, c, .Nfc) == c && normal(mut d, e, .Nfd) == e && normal(mut d, c, .Nfd) == e
+            && normal(mut d, e, .Nfc) == c && normal(mut d, e, .Nfkd) == ke && normal(mut d, kc, .Nfkd) == ke
+            && normal(mut d, ke, .Nfkc) == kc && is_quickly_normal(e, .Nfd, false)
+    }
+}
+
+test "the normalization forms agree" { forms_agree(false).assert_ok() }
+
+test "the laws catch a compatibility form that is canonical" {
+    verify.breaks("form", forms_agree(true), .{}).assert_caught()
+}
+
+fn names_look_up(bug: bool) -> verify.Proof<()> {
+    let d = Database {}
+    verify.check(.{ name: "names", seed: 9, trials: 300 }) { mut t =>
+        let cp = match t.pick(4) {
+            0 => t.uint_span(0xac00, 0xd7a3).to_u32(),
+            1 => t.uint_span(0x3400, 0x9fff).to_u32(),
+            2 => t.uint_span(0x20, 0x33ff).to_u32(),
+            _ => t.uint_span(0x10000, 0x1ffff).to_u32(),
+        }
+        let name: Vec<u8> = []
+        if !d.name(cp, mut name) { return true }
+        if bug { name.push('S') }
+        let found = d.lookup(name, false)
+        found is .Some(cps) && cps.len() == 1 && cps[0] == cp
+    }
+}
+
+test "a character's name finds it" { names_look_up(false).assert_ok() }
+
+test "the name law catches a changed name" { verify.breaks("name", names_look_up(true), .{}).assert_caught() }
+
+// Values from UnicodeData.txt, NameAliases.txt and NamedSequences.txt of Unicode 17.0.0.
+test "known names and aliases" {
+    let d = Database {}
+    let out: Vec<u8> = []
+    assert d.name(0x1f600, mut out)
+    assert out[0..].eq("GRINNING FACE")
+    assert !d.name(0x0a, mut out)
+    assert !d.name(0xe000, mut out)
+    assert d.lookup("line feed", false) == .Some([10])
+    assert lookup_once("line feed", false) == .Some([10])
+    assert lookup_once("greek small letter alpha", false) == .Some([0x3b1])
+    assert d.lookup("KEYCAP DIGIT ONE", false) == .None
+    assert d.lookup("KEYCAP DIGIT ONE", true) == .Some([0x31, 0xfe0f, 0x20e3])
+    assert d.lookup("CJK UNIFIED IDEOGRAPH-4e00", false) == .Some([0x4e00])
+    assert d.lookup("CJK UNIFIED IDEOGRAPH-04E00", false) == .None
+    assert d.lookup("HANGUL SYLLABLE GAG", false) == .Some([0xac01])
+}
+
+test "known properties" {
+    assert category(0x41, false).eq("Lu")
+    assert category(0x1f600, true).eq("Cn")
+    assert bidirectional(0x5d0, false).eq("R")
+    assert east_asian_width(0x4e00, false).eq("W")
+    assert combining(0x301, false) == 230
+    assert is_mirrored(0x28, false)
+    assert numeric(0xbd, false) == .Some(Numeric { value: 0.5, is_decimal: false, is_digit: false })
+    assert numeric(0x39, false) == .Some(Numeric { value: 9.0, is_decimal: true, is_digit: true })
+    assert numeric(0x41, false) == .None
+    assert is_identifier("_x1")
+    assert !is_identifier("1x")
+    assert !is_identifier("")
+    assert is_identifier("\u{e9}t\u{e9}")
+}
+
+test "known decompositions" {
+    let d = Database {}
+    let out: Vec<u8> = []
+    d.decomposition(0xe9, false, mut out)
+    assert out[0..].eq("0065 0301")
+    out.clear()
+    d.decomposition(0xbd, false, mut out)
+    assert out[0..].eq("<fraction> 0031 2044 0032")
+    out.clear()
+    d.decomposition(0xac01, false, mut out)
+    assert out[0..].eq("1100 1161 11A8")
+}

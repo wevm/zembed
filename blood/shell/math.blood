@@ -1,0 +1,163 @@
+// Ports `pow` and `atan2` of Zig 0.17.1's std.math and `exp` and `exp2` of its compiler_rt, which awk and jq
+// round as src/shell at 540b43a6 does. The other functions come from `js`, which ports the same compiler_rt.
+namespace shell
+
+/// A fraction in 0.5..1 and an exponent whose product is `x`, which is finite and not 0.
+@derive(Copy)
+pub struct Parts { fraction: f64, exponent: i64 }
+
+pub fn frexp(x: f64) -> Parts {
+    let bits = x.to_bits()
+    let e = (bits >> 52 & 0x7ff).to_i64()
+    if e == 0 { let p = frexp(x * 18014398509481984.0); return Parts { fraction: p.fraction, exponent: p.exponent - 54 } }
+    Parts { fraction: f64.from_bits(bits & 0x800f_ffff_ffff_ffff | 1022u64 << 52), exponent: e - 1022 }
+}
+
+/// `x` times 2 to the `n`, rounded once.
+pub fn scale(x: f64, n: i64) -> f64 {
+    let y = x
+    let k = n
+    if k > 1023 {
+        y *= f64.from_bits(2046u64 << 52)
+        k -= 1023
+        if k > 1023 { y *= f64.from_bits(2046u64 << 52); k = std.num.min(k - 1023, 1023) }
+    } else if k < -1022 {
+        // 2^-969 leaves the 53 bits of the product in the last step, which rounds alone.
+        y *= f64.from_bits(54u64 << 52)
+        k += 969
+        if k < -1022 { y *= f64.from_bits(54u64 << 52); k = std.num.max(k + 969, -1022) }
+    }
+    y * f64.from_bits((1023 + k).to_u64() << 52)
+}
+
+priv fn is_odd(x: f64) -> bool { x.abs() < 9007199254740992.0 && x == x.trunc() && x.to_i64() & 1 == 1 }
+
+/// `x` to the power `y`, by the squarings of Go's math.Pow.
+pub fn pow(x: f64, y: f64) -> f64 {
+    if y == 0.0 || x == 1.0 { return 1.0 }
+    if x.is_nan() || y.is_nan() { return std.f64.NAN }
+    if y == 1.0 { return x }
+    let huge = std.f64.INFINITY
+    if x == 0.0 {
+        if is_odd(y) { return if y < 0.0 { huge.copysign(x) } else { x } }
+        return if y < 0.0 { huge } else { 0.0 }
+    }
+    if y.is_infinite() { return if x == -1.0 { 1.0 } else if (x.abs() < 1.0) == (y > 0.0) { 0.0 } else { huge } }
+    if x.is_infinite() {
+        if x < 0.0 { return pow(1.0 / x, -y) }
+        return if y < 0.0 { 0.0 } else { huge }
+    }
+    if y == 0.5 { return x.sqrt() }
+    if y == -0.5 { return 1.0 / x.sqrt() }
+    let whole = y.abs().trunc()
+    let rest = y.abs() - whole
+    if rest != 0.0 && x < 0.0 { return std.f64.NAN }
+    if whole >= 9223372036854775808.0 { return exp(y * js.natives.log(x.abs())) }
+    let a = 1.0
+    if rest != 0.0 {
+        if rest > 0.5 { rest -= 1.0; whole += 1.0 }
+        a = exp(rest * js.natives.log(x))
+    }
+    let p = frexp(x)
+    let square = p.fraction
+    let e = p.exponent
+    let sum: i64 = 0
+    let i = whole.to_i64()
+    while i != 0 {
+        // Past this exponent the result is 0 or infinite.
+        if e.abs() > 4096 { sum += e; break }
+        if i & 1 == 1 { a *= square; sum += e }
+        square *= square
+        e *= 2
+        if square < 0.5 { square += square; e -= 1 }
+        i >>= 1
+    }
+    if y < 0.0 { scale(1.0 / a, -sum) } else { scale(a, sum) }
+}
+
+/// `e` to the power `x`, by the polynomial of FreeBSD's e_exp.c.
+pub fn exp(x: f64) -> f64 {
+    if x.is_nan() { return x }
+    if x > 709.782712893383973096 { return std.f64.INFINITY }
+    if x < -745.13321910194110842 { return 0.0 }
+    let high = x.to_bits() >> 32 & 0x7fff_ffff
+    if high <= 0x3e30_0000 { return 1.0 + x }
+    let k: i64 = 0
+    if high > 0x3ff0_a2b2 {
+        k = (1.44269504088896338700 * x + (if x < 0.0 { -0.5 } else { 0.5 })).to_i64()
+    } else if high > 0x3fd6_2e42 {
+        k = if x < 0.0 { -1 } else { 1 }
+    }
+    let hi = x - k.to_f64() * 6.93147180369123816490e-01
+    let lo = k.to_f64() * 1.90821492927058770002e-10
+    let r = hi - lo
+    let s = r * r
+    let c = r - s * (1.66666666666666019037e-01 + s * (-2.77777777770155933842e-03 + s * (6.61375632143793436117e-05 + s * (-1.65339022054652515390e-06 + s * 4.13813679705723846039e-08))))
+    scale(1.0 + (r * c / (2.0 - c) - lo + hi), k)
+}
+
+/// 2 to the power `x`, by the table and the polynomial of FreeBSD's s_exp2.c.
+pub fn exp2(x: f64) -> f64 {
+    if x.is_nan() { return std.f64.NAN }
+    if x >= 1024.0 { return std.f64.INFINITY }
+    if x <= -1075.0 { return 0.0 }
+    if x.to_bits() >> 32 & 0x7fff_ffff < 0x3c90_0000 { return 1.0 + x }
+    // The sum with 1.5 * 2^44 rounds `x` to a multiple of 1/256.
+    let shift = 26388279066624.0
+    let near = x + shift
+    let i = (near.to_bits() & 0xffff_ffff) + 128
+    let k = (i / 256 & 0xff_ffff).to_i64()
+    if k >= 1 << 23 { k -= 1 << 24 }
+    let point = EXP2_TABLE[i & 255]
+    let t = f64.from_bits(point[0])
+    let z = x - (near - shift) - f64.from_bits(point[1])
+    let p = f64.from_bits(0x3fe62e42fefa39ef) + z * (f64.from_bits(0x3fcebfbdff82c575) + z * (f64.from_bits(0x3fac6b08d704a0a6) + z * (f64.from_bits(0x3f83b2ab88f70400) + z * f64.from_bits(0x3f55d88003875c74))))
+    scale(t + t * z * p, k)
+}
+
+// The arcs whose tangents are 1/2, 1, 3/2 and infinity, in two parts.
+const ARCS: [(f64, f64); 4] = [
+    (4.63647609000806093515e-01, 2.26987774529616870924e-17), (7.85398163397448278999e-01, 3.06161699786838301793e-17),
+    (9.82793723247329054082e-01, 1.39033110312309984516e-17), (1.57079632679489655800e+00, 6.12323399573676603587e-17),
+]
+
+/// The arc whose tangent is `x`, by FreeBSD's s_atan.c.
+pub fn atan(x: f64) -> f64 {
+    if x.is_nan() { return x }
+    let high = x.to_bits() >> 32 & 0x7fff_ffff
+    if high >= 0x4410_0000 { return ARCS[3].0.copysign(x) }
+    if high < 0x3e40_0000 { return x }
+    let a = x.abs()
+    let (r, arc): (f64, u64) = if high < 0x3fdc_0000 { (x, 4) }
+        else if high < 0x3fe6_0000 { ((2.0 * a - 1.0) / (2.0 + a), 0) }
+        else if high < 0x3ff3_0000 { ((a - 1.0) / (a + 1.0), 1) }
+        else if high < 0x4003_8000 { ((a - 1.5) / (1.0 + 1.5 * a), 2) }
+        else { (-1.0 / a, 3) }
+    let z = r * r
+    let w = z * z
+    let s1 = z * (3.33333333333329318027e-01 + w * (1.42857142725034663711e-01 + w * (9.09088713343650656196e-02 + w * (6.66107313738753120669e-02 + w * (4.97687799461593236017e-02 + w * 1.62858201153657823623e-02)))))
+    let s2 = w * (-1.99999999998764832476e-01 + w * (-1.11111104054623557880e-01 + w * (-7.69187620504482999495e-02 + w * (-5.83357013379057348645e-02 + w * -3.65315727442169155270e-02))))
+    if arc == 4 { return r - r * (s1 + s2) }
+    let v = ARCS[arc].0 - (r * (s1 + s2) - ARCS[arc].1 - r)
+    if x < 0.0 { -v } else { v }
+}
+
+/// The angle of the point (`x`, `y`), by FreeBSD's e_atan2.c.
+pub fn atan2(y: f64, x: f64) -> f64 {
+    if x.is_nan() || y.is_nan() { return x + y }
+    if x == 1.0 { return atan(y) }
+    let pi: f64 = 3.1415926535897931160
+    let is_left = x.to_bits() >> 63 == 1
+    if y == 0.0 { return if is_left { pi.copysign(y) } else { y } }
+    if x == 0.0 { return (pi / 2.0).copysign(y) }
+    if x.is_infinite() {
+        let v = if y.is_infinite() { if is_left { 3.0 * pi / 4.0 } else { pi / 4.0 } } else if is_left { pi } else { 0.0 }
+        return v.copysign(y)
+    }
+    let across = x.to_bits() >> 32 & 0x7fff_ffff
+    let up = y.to_bits() >> 32 & 0x7fff_ffff
+    if across + (64 << 20) < up || y.is_infinite() { return (pi / 2.0).copysign(y) }
+    let z = if is_left && up + (64 << 20) < across { 0.0 } else { atan((y / x).abs()) }
+    if is_left { z = pi - (z - 1.2246467991473531772e-16) }
+    if y < 0.0 { -z } else { z }
+}

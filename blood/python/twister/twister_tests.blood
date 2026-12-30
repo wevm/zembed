@@ -1,0 +1,60 @@
+namespace python.twister
+
+fn seeded(key: [u32]) -> Vec<u8> {
+    let state: Vec<u8> = Vec.filled(STATE_LEN, 0)
+    seed(mut state, key)
+    state
+}
+
+// The first words that mt19937ar.c prints, for the key 0x123, 0x234, 0x345, 0x456.
+test "the words of the reference program" {
+    let state = seeded([0x123, 0x234, 0x345, 0x456])
+    let first: [u32; 5] = [1067595299, 955945823, 477289528, 4107218783, 4228976476]
+    for w in first { assert next(mut state) == w }
+    for _ in 5..999 { let _ = next(mut state) }
+    // The thousandth word lies in the second block.
+    assert next(mut state) == 3460025646
+}
+
+// Python 3: `random.seed(5); random.random()`, then `getrandbits(70)`.
+test "floats and bits of CPython" {
+    let state = seeded([5])
+    assert random(mut state) == 0.6229016948897019
+    let limbs: Vec<u64> = []
+    bits(mut state, 70, mut limbs)
+    assert limbs == [0x5bc8fbbcbde5c099, 0x32]
+}
+
+// `getrandbits(k)` holds the words that single calls return, lowest first.
+fn bits_are_words(bug: bool) -> verify.Proof<()> {
+    verify.check(.{ name: "bits", seed: 2, trials: 300 }) { mut t =>
+        let state = seeded([t.pick(1 << 32).to_u32(), t.pick(9).to_u32()])
+        let copy = state.clone()
+        let count = t.uint_span(1, 400)
+        let limbs: Vec<u64> = []
+        bits(mut state, count, mut limbs)
+        let left = count
+        for i in 0..(count + 31) / 32 {
+            let w = next(mut copy) >> (32 - std.num.min(left, 32)).to_u32()
+            let half = limbs[i / 2] >> (if bug { 0 } else { i % 2 * 32 }) & 0xffff_ffff
+            if half != w.to_u64() { return false }
+            left = left.saturating_sub(32)
+        }
+        state == copy && limbs.len() == (count + 63) / 64
+    }
+}
+
+test "bits hold the generator's words" { bits_are_words(false).assert_ok() }
+
+test "the law of bits catches one half read twice" { verify.breaks("half", bits_are_words(true), .{}).assert_caught() }
+
+test "an empty key is a zero" { assert seeded([]) == seeded([0]) }
+
+test "a float lies in its range" (seed: u64, mut t: std.Tape) {
+    let state = seeded([t.pick(1 << 32).to_u32()])
+    for _ in 0..50 {
+        let x = random(mut state)
+        assert x >= 0.0
+        assert x < 1.0
+    }
+}
