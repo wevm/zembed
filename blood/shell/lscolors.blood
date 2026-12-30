@@ -106,7 +106,7 @@ pub fn Colors.entry(c: Colors, name: [u8], mode: u32, dangling: bool) -> Option<
 priv fn parse_style(code: [u8]) -> Option<Style> {
     if code.is_empty() || code == b"0" || code == b"00" { return .None }
     let parts: Vec<u8> = []
-    for text in shell.words_of(code, ';') {
+    for text in shell.split(code, ';') {
         let n = shell.parse_u64(text)?
         if n > 255 || parts.len() == 64 { return .None }
         parts.push(n.to_u8())

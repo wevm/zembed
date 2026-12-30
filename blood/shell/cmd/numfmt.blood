@@ -136,8 +136,8 @@ priv fn Format.amount(f: Format, arg: [u8]) -> Option<Amount> {
     let parts = shell.wide(n.to_u64()).times(scale).divided(shell.wide(divisor))
     let exact = parts.rest.is_zero()
     if f.to[..] != b"none" && !exact { return .None }
-    if parts.quotient.hi != 0 || parts.quotient.lo == std.u64.MAX && !exact { return .None }
-    .Some(Amount { negative: negative && n > 0, magnitude: parts.quotient.lo + if exact { 0 } else { 1 } })
+    if !parts.quotient.is_narrow() || parts.quotient.w[0] == std.u64.MAX && !exact { return .None }
+    .Some(Amount { negative: negative && n > 0, magnitude: parts.quotient.w[0] + if exact { 0 } else { 1 } })
 }
 
 /// Appends a number in the units of `--to`.

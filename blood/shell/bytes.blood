@@ -207,6 +207,18 @@ pub fn words_of(s: [u8], sep: u8) -> Vec<Vec<u8>> {
     out
 }
 
+/// The parts of `s` between each `sep`, which may be empty.
+pub fn split(s: [u8], sep: u8) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    let at: u64 = 0
+    while at <= s.len() {
+        let end = find_or_end(s, at, sep)
+        out.push(s[at..end].to_vec())
+        at = end + 1
+    }
+    out
+}
+
 /// Whether `s` holds `needle` at `at`, with ASCII letters of either case.
 priv fn folds_at(s: [u8], at: u64, needle: [u8]) -> bool {
     for k in 0..needle.len() { if to_lower(s[at + k]) != to_lower(needle[k]) { return false } }

@@ -85,6 +85,7 @@ fn Shell.step_program(mut sh: Shell, i: u64, mut tree: syntax.Tree) needs { file
         tree.cut(sh.programs[i].mark)
         sh.programs[i].parser.restart()
     }
+    if !sh.programs[i].started && sh.programs[i].load_history { sh.load_history() }
     sh.programs[i].started = true
     sh.programs[i].parser.extglob = sh.env.options.extglob
     let reads = main && (sh.programs[i].prompts || sh.env.options.history && !sh.env.mode_c)
@@ -92,6 +93,7 @@ fn Shell.step_program(mut sh: Shell, i: u64, mut tree: syntax.Tree) needs { file
         sh.programs[i].prompted = true
         if sh.prompt_command()? { return }
     }
+    if reads && sh.env.options.histexpand { sh.expand_line(i, mut tree)? }
     let from = sh.feed_in(i, tree)
     let closed = sh.programs[i].feed is .Some(_) && sh.env.fd(0) is .Closed
     let list: Option<syntax.List<syntax.Command>> = .None
@@ -189,13 +191,35 @@ priv fn file_cat(mut tree: syntax.Tree, c: syntax.Command) -> syntax.List<syntax
     syntax.List { at: tree.commands.len().to_u32() - 1, n: 1 }
 }
 
-/// Echoes the lines just read with their prompts, as an interactive shell without a terminal does.
+/// Applies history expansion to the next line, which bash does to each line it reads.
+priv fn Shell.expand_line(mut sh: Shell, i: u64, mut tree: syntax.Tree) needs { files.Host } fails { Error } {
+    let src = tree.view_text(sh.programs[i].parser.lex.src).to_vec()
+    let at = sh.programs[i].parser.lex.i.to_u64()
+    if at >= src.len() { return }
+    let end = find_or_end(src, at, '\n')
+    let .Ok(expanded) = try sh.expand_events(src[at..end]) else {
+        sh.programs[i].parser.lex.i = std.num.min(end + 1, src.len()).to_u32()
+        sh.status = 1
+        return
+    }
+    let .Some(line) = expanded else { return }
+    sh.print(2, [line[..], "\n"])?
+    sh.programs[i].parser.lex.src = tree.add_text(concat([src[..at], line[..], src[end..]]))
+}
+
+/// Echoes the lines just read with their prompts, as an interactive shell without a terminal does,
+/// and records them in the history.
 priv fn Shell.read_lines(mut sh: Shell, i: u64, tree: syntax.Tree, from: u32, end: bool) needs { files.Host } fails { Error } {
-    if !sh.programs[i].prompts { return }
     let src = tree.view_text(sh.programs[i].parser.lex.src)
     let stop = std.num.min(sh.programs[i].parser.lex.i.to_u64(), src.len())
     let text: [u8] = if from.to_u64() <= stop { src[from.to_u64()..stop] } else { "" }
     if ends(text, "\n") { text = text[..text.len() - 1] }
+    if sh.programs[i].prompts { sh.echo_lines(text, end)? }
+    let entry = trim(text, "\n")
+    if sh.env.options.history && !end && !trim(entry, " \t").is_empty() { sh.record_line(join_lines(entry))? }
+}
+
+priv fn Shell.echo_lines(mut sh: Shell, text: [u8], end: bool) needs { files.Host } fails { Error } {
     let first = true
     let at: u64 = 0
     while at <= text.len() && !(end && text.is_empty()) {
@@ -213,7 +237,6 @@ priv fn Shell.read_lines(mut sh: Shell, i: u64, tree: syntax.Tree, from: u32, en
         let shown = sh.prompt_text(ps)?
         sh.print(2, [shown[..], "exit\n"])?
     }
-    // history.blood records the lines here.
 }
 
 /// Reports a syntax error and ends the program, or goes on after the line where bash does.

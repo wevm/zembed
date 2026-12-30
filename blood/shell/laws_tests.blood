@@ -423,24 +423,31 @@ test "the comparison catches a tool that leaves a last line open" {
     verify.breaks("a last line stays open", proof, .{}).assert_caught()
 }
 
-// 128-bit numbers.
+// 256-bit numbers.
 
 fn draw_wide(mut t: std.Tape) -> Wide {
-    let hi = t.pick_any() >> (1 + t.pick(63))
-    Wide { hi: if t.bool() { 0 } else { hi }, lo: t.pick_any() >> t.pick(64) }
+    let out = wide(t.pick_any() >> t.pick(64))
+    for k in 1u64..1 + t.pick(4) { out.w[k] = t.pick_any() }
+    // The number is not negative.
+    out.w[3] >>= 1 + t.pick(63)
+    out
 }
 
 /// Whether `a = b * q + r` with `r < b`. `off` is added to the quotient.
 fn divides(a: Wide, b: Wide, off: u64) -> bool {
     let d = a.divided(b)
     let q = d.quotient.plus(wide(off))
-    // The product in halves, since `times` takes 64 bits.
-    let high = b.times(q.hi)
-    let whole = Wide { hi: high.lo, lo: 0 }.plus(b.times(q.lo)).plus(d.rest)
-    whole == a && (d.rest.hi < b.hi || d.rest.hi == b.hi && d.rest.lo < b.lo)
+    // The product in parts, since `times` takes 64 bits.
+    let whole = d.rest
+    for k in 0u64..4 {
+        let part = b.times(q.w[k])
+        for _ in 0..k { part = Wide { w: [0, part.w[0], part.w[1], part.w[2]] } }
+        whole = whole.plus(part)
+    }
+    whole == a && d.rest.below(b)
 }
 
-test "a 128-bit division leaves a rest below its divisor" (seed: u64) {
+test "a 256-bit division leaves a rest below its divisor" (seed: u64) {
     verify.property(seed: seed, trials: 2000) { mut t =>
         let a = draw_wide(mut t)
         let b = draw_wide(mut t)
@@ -453,7 +460,7 @@ test "a 128-bit division leaves a rest below its divisor" (seed: u64) {
     verify.breaks("a quotient off by one", proof, .{}).assert_caught()
 }
 
-test "128-bit digits read back" (seed: u64) {
+test "256-bit digits read back" (seed: u64) {
     verify.property(seed: seed, trials: 1000) { mut t =>
         let a = draw_wide(mut t)
         let digits: Vec<u8> = []

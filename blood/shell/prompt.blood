@@ -58,8 +58,7 @@ priv fn Shell.prompt_escape(sh: Shell, mut out: Vec<u8>, d: u8, vars: bool) {
         'j' => out.push_u64(sh.job_count())
         'l' => out.push_str("tty")
         '#' => out.push_u64(sh.env.commands.to_u64())
-        // history.blood counts the entries here.
-        '!' => out.push('1')
+        '!' => out.push_u64(if sh.env.options.history { sh.history.base.to_u64() + sh.history.lines.len() } else { 1 })
         'd' => strftime(mut out, "%a %b %d", 0)
         't' => strftime(mut out, "%H:%M:%S", 0)
         'T' => strftime(mut out, "%I:%M:%S", 0)

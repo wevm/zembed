@@ -188,7 +188,7 @@ priv fn attached(w: [u8]) -> Option<[u8]> from { w } {
     if w.len() > 2 { .Some(w[2..]) } else { .None }
 }
 
-/// Splits an `-S` string into words: blanks separate, quotes group, backslashes escape, `$${NAME}`
+/// Splits an `-S` string into words: blanks separate, quotes group, backslashes escape, `${NAME}`
 /// expands, `#` at the start of a word begins a comment, and `\c` ends the string.
 priv fn split_string(sh: shell.Shell, text: [u8]) -> Vec<Vec<u8>> {
     let words: Vec<Vec<u8>> = []

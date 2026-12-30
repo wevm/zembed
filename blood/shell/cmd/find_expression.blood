@@ -194,7 +194,7 @@ priv fn leaf(mut sh: shell.Shell, extended: bool, arg: [u8], value: [u8]) -> Opt
         return .Some(.Matches(re))
     }
     if arg == b"-type" || arg == b"-xtype" {
-        for t in shell.words_of(value, ',') {
+        for t in shell.split(value, ',') {
             if t.len() == 1 && shell.has_byte("bcdpflsD", t[0]) { continue }
             complain(mut sh, ["Unknown argument to ", arg, ": ", value])
             return .None

@@ -618,6 +618,7 @@ pub struct Shell {
     resuming: Option<Resume> = Option.None
     parking: Option<Resume> = Option.None
     expander: Expander = Expander {}
+    history: History = History {}
     /// The operands of the declaration builtin that runs.
     decls: Decls = Decls {}
     /// The builtins that `enable -n` turned off.

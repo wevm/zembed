@@ -240,8 +240,7 @@ priv fn Shell.dynamic(mut sh: Shell, name: [u8], key: Option<Vec<u8>>) -> Option
         return .Some(one(text))
     }
     if name == b"BASHPID" { return .Some(one_number(sh.env.pid.to_i64())) }
-    // history.blood keeps no lines yet, so the next command is the first.
-    if name == b"HISTCMD" { return .Some(one_number(if sh.env.options.history { 0 } else { 1 })) }
+    if name == b"HISTCMD" { return .Some(one_number(if sh.env.options.history { sh.history.base.to_i64() + sh.history.lines.len().to_i64() - 1 } else { 1 })) }
     if name == b"BASH_SUBSHELL" { return .Some(one_number(sh.subshell.to_i64())) }
     if name == b"BASH_ALIASES" { return .Some(sh.alias_values(key)) }
     let list: Vec<Vec<u8>> = if name == b"FUNCNAME" {
@@ -513,7 +512,8 @@ pub fn Shell.set_var(mut sh: Shell, name: [u8], move value: Vec<u8>, move o: Set
             sh.env.vars.map.entries[i].value.attrs.unset = false
         }
     }
-    // history.blood hooks HISTSIZE and HISTFILESIZE here.
+    if n == b"HISTSIZE" { sh.trim_history() }
+    if n == b"HISTFILESIZE" { sh.size_history_file() }
 }
 
 /// Whether the shell computes `name` even if a script set it.
