@@ -2,8 +2,7 @@ namespace shell.date
 
 fn written(z: Zone, fmt: [u8], t: i64, ns: i64) -> Vec<u8> {
     let out: Vec<u8> = []
-    let done: Option<()> = try format(mut out, fmt, Moment.of(z, t, ns))
-    assert done is .Some(_)
+    format(mut out, fmt, Moment.of(z, t, ns))
     out
 }
 

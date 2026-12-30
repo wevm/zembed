@@ -3,8 +3,8 @@
 namespace shell.date
 
 const NS_PER_S: i64 = 1_000_000_000
-/// The widest field. GNU's date stops for memory long before it.
-const MAX_WIDTH: u64 = 1 << 26
+/// The widest field a conversion pads to, so a format cannot take the shell's memory.
+const MAX_WIDTH: u64 = 1 << 20
 
 /// A time to format: seconds since the epoch, nanoseconds, and the offset and name of its zone.
 pub struct Moment { t: i64, ns: i64, off: i64, name: Vec<u8> }
@@ -15,8 +15,8 @@ pub fn Moment.of(z: Zone, t: i64, ns: i64) -> Moment { Moment { t, ns, off: z.of
 priv struct Spec { flag: u8 = 0, width: u64 = 0, colons: u64 = 0, upper: bool = false, swap: bool = false }
 
 /// Appends `fmt` with each conversion replaced.
-pub fn format(mut out: Vec<u8>, fmt: [u8], m: Moment) fails { shell.Error } {
-    let t = shell.civil(m.t.wrapping_add(m.off))
+pub fn format(mut out: Vec<u8>, fmt: [u8], m: Moment) {
+    let t = shell.civil(m.t + m.off)
     let i: u64 = 0
     while i < fmt.len() {
         if fmt[i] != '%' || i + 1 == fmt.len() { out.push(fmt[i]); i += 1; continue }
@@ -31,8 +31,7 @@ pub fn format(mut out: Vec<u8>, fmt: [u8], m: Moment) fails { shell.Error } {
             i += 1
         }
         while i < fmt.len() && shell.is_digit(fmt[i]) {
-            spec.width = spec.width * 10 + (fmt[i] - '0').to_u64()
-            if spec.width > MAX_WIDTH { fail .OutOfMemory }
+            spec.width = std.num.min(spec.width * 10 + (fmt[i] - '0').to_u64(), MAX_WIDTH)
             i += 1
         }
         while i < fmt.len() && fmt[i] == ':' { spec.colons += 1; i += 1 }
