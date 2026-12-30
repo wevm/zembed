@@ -8118,3 +8118,23 @@ test "sh: awk keeps the last record for END after a rule rebuilds it" {
         \\printf 'a1b\n' | awk -v FS=1 '{ $0 = $0 "1c" } END { print $3; print gensub(/[a-c]/, "<&>", "g") }'
     , 0, "3005 300 end\nc dx\ndx 2 123456789\nc\n<a>1<b>1<c>\n", "");
 }
+
+test "sh: awk takes a huge gensub count and compares a NaN" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
+    defer box.deinit();
+    // gawk 5.2.1 printed this: a NaN differs from every number and sorts after them.
+    try expectScript(box.sh,
+        \\awk 'BEGIN {
+        \\  print gensub(/a/, "b", 1e300, "aaa"), gensub(/a/, "b", 4294967297, "aaa"), gensub(/a/, "b", 2, "aaa")
+        \\  n = log(-1)
+        \\  print (n < 1), (n > 1), (n == 1), (n != 1), (n == n), (n <= 1), (n >= 1), (1 < n), (1 > n)
+        \\  a[1] = n; a[2] = 5; a[3] = "x"; a[4] = -1
+        \\  k = asort(a)
+        \\  print k, a[1], a[2], a[4], mktime("9223372036854775807 1 1 0 0 0")
+        \\}' 2>&1
+        \\echo x | awk '{ print $(log(-1)) }' 2>&1
+        \\echo x | awk '{ print $(-1e300) }' 2>&1
+    , 2, "aaa aaa aba\n0 0 0 1 0 0 0 0 0\n4 -1 5 x -1\n" ++
+        "awk: cmd. line:1: fatal: attempt to access field -2147483648\n" ++
+        "awk: cmd. line:1: fatal: attempt to access field -2147483648\n", "");
+}

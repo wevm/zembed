@@ -96,8 +96,11 @@ pub fn numStr(a: Allocator, n: f64, fmt: Bytes) Allocator.Error!Bytes {
     return format.sprintf(a, fmt, &.{Value.num(n)}, .{});
 }
 
+/// What `compare` returns for a NaN, which is not less than, equal to or greater than a value.
+pub const unordered: i32 = 2;
+
 /// Compares two values as awk does: numerically when both are numeric, else as strings
-/// converted with CONVFMT. Returns less than, equal to, or greater than zero.
+/// converted with CONVFMT. Returns -1, 0 or 1, or `unordered` when a number is NaN.
 pub fn compare(a: Allocator, x: Value, y: Value, convfmt: Bytes) Allocator.Error!i32 {
     assert(x.s.len <= max_len);
     assert(convfmt.len <= max_len);
@@ -105,11 +108,8 @@ pub fn compare(a: Allocator, x: Value, y: Value, convfmt: Bytes) Allocator.Error
         const p = x.toNum();
         const q = y.toNum();
         if (p < q) return -1;
-        assert(p >= q);
         if (p > q) return 1;
-        if (p == q) return 0;
-        // NaN compares as gawk's does: unordered values are equal to nothing but report 1.
-        return 1;
+        return if (p == q) 0 else unordered;
     }
     const s = try toStr(a, x, convfmt);
     const t = try toStr(a, y, convfmt);
