@@ -1,0 +1,338 @@
+// Ports src/shell/git/work.zig at 540b43a6: trees as lists of paths, the work tree with the rules of
+// gitignore.txt, and pathspecs.
+namespace shell.git
+
+/// The most files and directories that one walk visits.
+const MAX_WALK: u64 = 1 << 20
+
+priv fn sort_items(mut items: Vec<Item>) { items.sort_by({ x, y => std.bytes.cmp(x.path, y.path) }) }
+
+/// `dir` and `name` as one path.
+priv fn under(dir: [u8], name: [u8]) -> Vec<u8> { if dir.is_empty() { name.to_vec() } else { shell.concat([dir, "/", name]) } }
+
+/// A set of paths.
+fn path_set(items: [Item]) -> shell.Table<bool> {
+    let set: shell.Table<bool> = shell.Table.new()
+    for i in items { let _ = set.put(i.path, true) }
+    set
+}
+
+/// The first item of each path.
+fn by_path(items: [Item]) -> shell.Table<u64> {
+    let map: shell.Table<u64> = shell.Table.new()
+    for k in 0..items.len() { if !map.has(items[k].path) { let _ = map.put(items[k].path, k) } }
+    map
+}
+
+/// Every file below a tree, in the order of the paths.
+fn Repo.flatten(r: Repo, mut sh: shell.Shell, tree: [u8; 20]) -> Vec<Item> needs { files.Host } fails { shell.Error, Corrupt, Missing } {
+    let stack: Vec<(Vec<u8>, [u8; 20])> = [([], tree)]
+    let out: Vec<Item> = []
+    let steps: u64 = 0
+    while stack.try_pop() is .Some((dir, id)) {
+        if steps >= MAX_WALK { fail .Limit }
+        steps += 1
+        for e in parse_tree(r.read(mut sh, id, .Tree)?)? {
+            let path = under(dir, e.name)
+            if e.mode == MODE_TREE { stack.push((path, e.id)) } else { out.push(Item { path, id: e.id, mode: e.mode }) }
+        }
+    }
+    sort_items(mut out)
+    out
+}
+
+/// The files of a commit's tree.
+fn Repo.tree_items(r: Repo, mut sh: shell.Shell, commit: [u8; 20]) -> Vec<Item> needs { files.Host } fails { shell.Error, Corrupt, Missing } {
+    let tree = r.commit(mut sh, commit)?.tree
+    r.flatten(mut sh, tree)?
+}
+
+/// The files of HEAD's tree. Before the first commit there are none.
+fn Repo.head_items(r: Repo, mut sh: shell.Shell) -> Vec<Item> needs { files.Host } fails { shell.Error, Corrupt, Missing } {
+    match r.head(mut sh) { .Some(id) => r.tree_items(mut sh, id)?, .None => [] }
+}
+
+/// A directory of a tree that `write_tree` builds, and its depth.
+priv struct Dir { path: Vec<u8>, depth: u64, entries: Vec<TreeEntry> }
+
+/// Writes the trees of sorted items, the deepest directories first. Returns the name of the top one.
+fn Repo.write_tree(r: Repo, mut sh: shell.Shell, items: [Item]) -> [u8; 20] needs { files.Host } fails { shell.Error, Corrupt } {
+    let dirs: Vec<Dir> = [Dir { path: [], depth: 0, entries: [] }]
+    let known: shell.Table<u64> = shell.Table.new()
+    let _ = known.put("", 0)
+    for item in items {
+        let path = item.path[..]
+        let (mode, id) = (item.mode, item.id)
+        while true {
+            let slash = shell.last_index_of(path, '/')
+            let dir: [u8] = if slash is .Some(k) { path[..k] } else { "" }
+            let entry = TreeEntry { mode, name: if slash is .Some(k) { path[k + 1..].to_vec() } else { path.to_vec() }, id }
+            if known.find(dir) is .Some(at) { dirs[known.value(at)].entries.push(entry); break }
+            let _ = known.put(dir, dirs.len())
+            dirs.push(Dir { path: dir.to_vec(), depth: shell.count_of(dir, '/') + 1, entries: [entry] })
+            // The parent names this directory, whose tree is not written yet.
+            mode = MODE_TREE
+            id = ZERO
+            path = dir
+        }
+    }
+    dirs.sort_by({ x, y => if x.depth > y.depth { .Less } else if x.depth < y.depth { .Greater } else { std.bytes.cmp(x.path, y.path) } })
+    let done: shell.Table<[u8; 20]> = shell.Table.new()
+    let last = ZERO
+    for d in 0..dirs.len() {
+        for k in 0..dirs[d].entries.len() {
+            if dirs[d].entries[k].mode != MODE_TREE { continue }
+            let .Some(sub) = done.find(under(dirs[d].path, dirs[d].entries[k].name)) else { fail Corrupt {} }
+            dirs[d].entries[k].id = done.value(sub)
+        }
+        last = r.write_object(mut sh, .Tree, encode_tree(mut dirs[d].entries))?
+        let _ = done.put(dirs[d].path, last)
+    }
+    last
+}
+
+/// A line of a `.gitignore`.
+priv struct Rule {
+    /// The directory of the file, from the top.
+    base: Vec<u8>
+    pattern: shell.glob.Pattern
+    negate: bool
+    dir_only: bool
+    /// Whether the pattern has a slash before its end, so that it matches a path from `base`.
+    anchored: bool
+}
+
+priv fn push_rules(mut rules: Vec<Rule>, base: [u8], text: [u8]) fails { shell.Error } {
+    let at: u64 = 0
+    while next_part(text, mut at, '\n') is .Some(raw) {
+        let line = shell.trim_right(raw, " \r")
+        if line.is_empty() || line[0] == '#' { continue }
+        let negate = line[0] == '!'
+        if negate { line = line[1..] }
+        let dir_only = line.len() > 0 && line[line.len() - 1] == '/'
+        if dir_only { line = line[..line.len() - 1] }
+        if line.is_empty() { continue }
+        let anchored = shell.has_byte(line, '/')
+        if line[0] == '/' { line = line[1..] }
+        rules.push(Rule { base: base.to_vec(), pattern: shell.glob.compile(line, [], shell.glob.Mode {})?, negate, dir_only, anchored })
+    }
+}
+
+/// Whether the last rule that matches a path from the top ignores it.
+priv fn is_ignored(rules: [Rule], path: [u8], dir: bool) -> bool {
+    let i = rules.len()
+    while i > 0 {
+        i -= 1
+        if rules[i].dir_only && !dir { continue }
+        let .Some(rel) = within(rules[i].base, path) else { continue }
+        if shell.glob.matches(rules[i].pattern, if rules[i].anchored { rel } else { shell.base_name(rel) }, false) { return !rules[i].negate }
+    }
+    false
+}
+
+/// `path` from `base` on, if it is below it.
+fn within(base: [u8], path: [u8]) -> Option<[u8]> from { path } {
+    if base.is_empty() { return .Some(path) }
+    if path.len() <= base.len() || !shell.starts(path, base) || path[base.len()] != '/' { return .None }
+    .Some(path[base.len() + 1..])
+}
+
+/// A file or a directory that a walk of the work tree reached.
+struct Found { path: Vec<u8>, dir: bool, ignored: bool }
+
+/// The work tree without `.git`, in the order of the paths. Of an ignored directory only its name is here.
+fn Repo.walk_work(r: Repo, mut sh: shell.Shell) -> Vec<Found> needs { files.Host } fails { shell.Error, Missing } {
+    let rules: Vec<Rule> = []
+    if read_whole(mut sh, r.path("info/exclude")) is .Some(text) { push_rules(mut rules, "", text)? }
+    let out: Vec<Found> = []
+    let stack: Vec<Vec<u8>> = [[]]
+    let steps: u64 = 0
+    while stack.try_pop() is .Some(dir) {
+        if steps >= MAX_WALK { fail .Limit }
+        steps += 1
+        let top = r.work_path(dir)?
+        let entries = sh.list_kinds(top)
+        for e in entries {
+            if e.name != b".gitignore" { continue }
+            if read_whole(mut sh, r.work_path(under(dir, e.name))?) is .Some(text) { push_rules(mut rules, dir, text)? }
+        }
+        for e in entries {
+            if e.name == b".git" { continue }
+            let path = under(dir, e.name)
+            // git tracks a link itself, so the walk never enters the directory that it names.
+            let is_dir = e.kind == 'd'
+            let ignored = is_ignored(rules, path, is_dir)
+            if is_dir && !ignored { stack.push(path.clone()) }
+            out.push(Found { path, dir: is_dir, ignored })
+        }
+    }
+    out.sort_by({ x, y => std.bytes.cmp(x.path, y.path) })
+    out
+}
+
+/// A file or a link of the work tree as `git add` stages it. The volume can know the name of a blob
+/// that it did not read, and `data` is then none.
+struct WorkFile { item: Item, data: Option<Vec<u8>> }
+
+/// The file or link at a path from the top. The mode tells only a link from a file.
+fn Repo.work_file(r: Repo, mut sh: shell.Shell, path: [u8]) -> Option<WorkFile> needs { files.Host } fails { Missing } {
+    let full = r.work_path(path)?
+    let .Ok(found) = try sh.volume_op(files.Request { op: .Lstat, path: full }) else { return .None }
+    if found.whole { return .None }
+    let is_link = found.meta.is_link()
+    let mode = if is_link { MODE_LINK } else { MODE_FILE }
+    if found.blob is .Some(id) { return .Some(WorkFile { item: Item { path: path.to_vec(), id, mode, size: found.count }, data: .None }) }
+    let .Some(data) = if is_link { read_link(mut sh, full) } else { read_whole(mut sh, full) } else { return .None }
+    let item = Item { path: path.to_vec(), id: name(.Blob, data), mode, size: data.len().to_u32() }
+    .Some(WorkFile { item, data: .Some(data) })
+}
+
+/// The work tree's version of each tracked path that is still there.
+fn Repo.work_items(r: Repo, mut sh: shell.Shell, known: [Item]) -> Vec<Item> needs { files.Host } fails { Missing } {
+    let out: Vec<Item> = []
+    for t in known {
+        // The shell checks out no submodule, and git does not report that as a change.
+        if t.mode == MODE_SUBMODULE { out.push(t.clone()); continue }
+        let .Some(f) = r.work_file(mut sh, t.path)? else { continue }
+        let item = f.item
+        if item.mode != MODE_LINK && t.mode != MODE_LINK { item.mode = t.mode }
+        out.push(item)
+    }
+    out
+}
+
+/// Whether the work tree already has the file of an item.
+fn Repo.holds(r: Repo, mut sh: shell.Shell, item: Item) -> bool needs { files.Host } fails { Missing } {
+    if item.mode == MODE_SUBMODULE { return true }
+    let .Some(f) = r.work_file(mut sh, item.path)? else { return false }
+    (f.item.mode == MODE_LINK) == (item.mode == MODE_LINK) && f.item.id == item.id
+}
+
+/// Writes the blob of an item to the work tree.
+fn Repo.check_out(r: Repo, mut sh: shell.Shell, path: [u8], id: [u8; 20]) needs { files.Host } fails { shell.Error, Corrupt, Missing } {
+    let full = r.work_path(path)?
+    write_file(mut sh, full, r.read(mut sh, id, .Blob)?)?
+}
+
+/// A path from the top that a user wrote. It means a file, a directory or a pattern.
+struct Pathspec { path: Vec<u8>, pattern: Option<shell.glob.Pattern> = Option.None }
+
+fn pathspec_of(move path: Vec<u8>) -> Pathspec fails { shell.Error } {
+    if !shell.glob.special(path, [], false) { return Pathspec { path } }
+    let pattern = shell.glob.compile(path, [], shell.glob.Mode {})?
+    Pathspec { path, pattern: .Some(pattern) }
+}
+
+fn Pathspec.matches(p: Pathspec, path: [u8]) -> bool {
+    let n = p.path.len()
+    if n == 0 || p.path == path { return true }
+    if path.len() > n && shell.starts(path, p.path) && (path[n] == '/' || p.path[n - 1] == '/') { return true }
+    if p.pattern is .Some(pattern) { shell.glob.matches(pattern, path, false) } else { false }
+}
+
+/// Whether one of `specs` matches a path. No specs match every path.
+fn any_matches(specs: [Pathspec], path: [u8]) -> bool {
+    for p in specs { if p.matches(path) { return true } }
+    specs.is_empty()
+}
+
+/// Reads paths of the working directory.
+fn Repo.pathspecs(r: Repo, sh: shell.Shell, args: [Vec<u8>]) -> Vec<Pathspec> fails { shell.Error, Missing } {
+    let out: Vec<Pathspec> = []
+    for arg in args { out.push(pathspec_of(r.from_top(sh, arg)?)?) }
+    out
+}
+
+/// A path of the working directory as one from the top. A path outside the work tree fails.
+fn Repo.from_top(r: Repo, sh: shell.Shell, arg: [u8]) -> Vec<u8> fails { Missing } {
+    let .Some(top) = r.work else { return arg.to_vec() }
+    let full = sh.resolve(arg)
+    if full == top { return [] }
+    let base: [u8] = if top == b"/" { "" } else { top }
+    let .Some(rel) = within(base, full) else { fail Missing {} }
+    let out = rel.to_vec()
+    if arg.len() > 0 && arg[arg.len() - 1] == '/' { out.push('/') }
+    out
+}
+
+/// A path from the top as the working directory sees it, such as `../README.md` in `src`.
+fn Repo.from_cwd(r: Repo, path: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let n = r.prefix.len()
+    while n > 0 && !shell.starts(path, r.prefix[..n]) {
+        n -= 1
+        while n > 0 && r.prefix[n - 1] != '/' { n -= 1 }
+        out.push_bytes("../")
+    }
+    out.push_bytes(path[n..])
+    out
+}
+
+/// The bytes of one side of a pair, from the work tree or from the objects.
+fn Repo.content(
+    r: Repo, mut sh: shell.Shell, path: [u8], side: Option<Side>, is_work: bool,
+) -> Vec<u8> needs { files.Host } fails { Corrupt, Missing } {
+    let .Some(s) = side else { return [] }
+    if s.mode == MODE_SUBMODULE { return shell.concat(["Subproject commit ", hex_of(s.id), "\n"]) }
+    if !is_work { return r.read(mut sh, s.id, .Blob)? }
+    let full = r.work_path(path)?
+    (if s.mode == MODE_LINK { read_link(mut sh, full) } else { read_whole(mut sh, full) }) ?? []
+}
+
+/// The bytes of both sides of a pair. `is_work` says whether the new side is the work tree.
+fn Repo.sides(r: Repo, mut sh: shell.Shell, p: Pair, is_work: bool) -> (Vec<u8>, Vec<u8>) needs { files.Host } fails { Corrupt, Missing } {
+    let old = r.content(mut sh, p.path, p.old, false)?
+    (old, r.content(mut sh, p.path, p.new, is_work)?)
+}
+
+/// The lines that each pair gained and lost.
+fn Repo.counts(
+    r: Repo, mut sh: shell.Shell, pairs: [Pair], is_work: bool,
+) -> Vec<(u64, u64)> needs { files.Host } fails { shell.Error, Corrupt, Missing } {
+    let out: Vec<(u64, u64)> = []
+    for p in pairs {
+        let (old, new) = r.sides(mut sh, p, is_work)?
+        out.push(line_counts(old, new)?)
+    }
+    out
+}
+
+/// How `git diff`, `git log` and `git show` print pairs.
+@derive(Copy, Eq)
+enum DiffStyle { Nothing, Patch, Stat, NameOnly, NameStatus, Numbers, Check }
+
+/// Appends pairs. Returns whether `--check` found any trouble.
+fn Repo.push_pairs(
+    r: Repo, mut sh: shell.Shell, mut out: Vec<u8>, style: DiffStyle, pairs: [Pair], is_work: bool, context: u32,
+) -> bool needs { files.Host } fails { shell.Error, Corrupt, Missing } {
+    let is_bad = false
+    if style == .Stat { push_stat(mut out, pairs, r.counts(mut sh, pairs, is_work)?) }
+    for p in pairs {
+        match style {
+            .Patch => {
+                let sides: (Vec<u8>, Vec<u8>) = ([], [])
+                // A rename keeps its bytes, so its patch is a header.
+                if p.from is .None { sides = r.sides(mut sh, p, is_work)? }
+                push_patch(mut out, p, sides.0, sides.1, context)?
+            }
+            .NameOnly => shell.diff.push_all(mut out, [p.path, "\n"])
+            .NameStatus => shell.diff.push_all(mut out, [if p.old is .None { "A" } else if p.new is .None { "D" } else { "M" }, "\t", p.path, "\n"])
+            .Numbers => {
+                let (old, new) = r.sides(mut sh, p, is_work)?
+                let (added, removed) = line_counts(old, new)?
+                out.push_u64(added)
+                out.push('\t')
+                out.push_u64(removed)
+                shell.diff.push_all(mut out, ["\t", p.path, "\n"])
+            }
+            .Check => {
+                if p.new is .None { continue }
+                let (old, new) = r.sides(mut sh, p, is_work)?
+                if is_binary(new) { continue }
+                if push_check(mut out, p.path, shell.diff.hunks(old, new, 3)?.text) { is_bad = true }
+            }
+            .Nothing | .Stat => {}
+        }
+    }
+    is_bad
+}

@@ -1,0 +1,117 @@
+// Ports `init`, `rev-parse` and `config` of src/shell/git/cmds.zig at 540b43a6.
+namespace shell.git
+
+const CONFIG: str = "[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = false\n\tlogallrefupdates = true\n"
+const BARE_CONFIG: str = "[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = true\n"
+
+/// `git init [-q] [-b NAME] [--bare] [DIR]`: the files of git's template without the hooks.
+fn run_init(mut sh: shell.Shell, args: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } {
+    let quiet = false
+    let bare = false
+    let branch: Vec<u8> = b"master".to_vec()
+    let dir: Vec<u8> = b".".to_vec()
+    let i: u64 = 1
+    while i < args.len() {
+        let arg: [u8] = args[i]
+        i += 1
+        if i < args.len() && (arg == b"-b" || arg == b"--initial-branch") { branch = args[i].clone(); i += 1; continue }
+        match word(arg) {
+            "-q" | "--quiet" => quiet = true
+            "--bare" => bare = true
+            _ => if shell.starts(arg, "--initial-branch=") { branch = arg[17..].to_vec() } else if arg.len() > 0 && arg[0] != '-' { dir = arg.to_vec() }
+        }
+    }
+    let top = sh.resolve(dir)
+    let r = Repo { dir: if bare { top } else { shell.concat([if top == b"/" { b"" } else { top[..] }, "/.git"]) } }
+    let is_again = sh.exists(r.path("HEAD"))
+    if !is_again {
+        for sub in ["objects/info", "objects/pack", "refs/heads", "refs/tags", "info"] { make_dirs(mut sh, r.path(sub))? }
+        write_file(mut sh, r.path("HEAD"), shell.concat(["ref: refs/heads/", branch, "\n"]))?
+        write_file(mut sh, r.path("config"), if bare { BARE_CONFIG } else { CONFIG })?
+        write_file(mut sh, r.path("description"), "Unnamed repository; edit this file 'description' to name the repository.\n")?
+        write_file(mut sh, r.path("info/exclude"), "# git ls-files --others --exclude-from=.git/info/exclude\n")?
+    }
+    if !quiet { sh.print(1, [if is_again { "Reinitialized existing" } else { "Initialized" }, " empty Git repository in ", r.dir, "/\n"])? }
+    0
+}
+
+/// `git rev-parse`: a line for each option and revision, in their order.
+fn run_rev_parse(mut sh: shell.Shell, overrides: [Override], args: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error, Corrupt, Missing } {
+    let .Some(r) = open(mut sh, overrides)? else { return 128 }
+    let out: Vec<u8> = []
+    let short: Option<u32> = .None
+    let abbrev_ref = false
+    let verify = false
+    for arg in args[1..] {
+        match word(arg) {
+            "--show-toplevel" => {
+                let .Some(top) = r.work else { return fatal(mut sh, ["this operation must be run in a work tree"]) }
+                out.push_bytes(top)
+            }
+            "--show-prefix" => out.push_bytes(r.prefix)
+            "--show-cdup" => for _ in 0..shell.count_of(r.prefix, '/') { out.push_bytes("../") }
+            "--git-dir" => if r.prefix.is_empty() && r.work is .Some(_) { out.push_bytes(".git") } else { out.push_bytes(r.dir) }
+            "--absolute-git-dir" => out.push_bytes(r.dir)
+            "--is-inside-work-tree" => out.push_bytes(if r.work is .Some(_) { "true" } else { "false" })
+            "--is-bare-repository" => out.push_bytes(if r.work is .None { "true" } else { "false" })
+            "--is-inside-git-dir" => out.push_bytes("false")
+            "--abbrev-ref" => { abbrev_ref = true; continue }
+            "--short" => { short = .Some(7); continue }
+            "--verify" | "-q" | "--quiet" => { verify = true; continue }
+            "--" => continue
+            _ => {
+                if shell.starts(arg, "--short=") { short = .Some(shell.parse_u32(arg[8..]) ?? 7); continue }
+                let .Some(id) = r.resolve(mut sh, arg)? else {
+                    sh.write(1, out)?
+                    if verify { return fatal(mut sh, ["Needed a single revision"]) }
+                    sh.print(1, [arg, "\n"])?
+                    return fatal(mut sh, [
+                        "ambiguous argument '", arg, "': unknown revision or path not in the working tree.\n",
+                        "Use '--' to separate paths from revisions, like this:\n'git <command> [<revision>...] -- [<file>...]'",
+                    ])
+                }
+                if abbrev_ref {
+                    let is_head = arg == b"HEAD" || arg == b"@"
+                    let ref = if is_head { r.head_ref(mut sh) } else { r.ref_of(mut sh, arg) }
+                    match ref { .Some(name) => out.push_bytes(short_ref(name)), .None => out.push_bytes(if is_head { "HEAD" } else { arg[..] }) }
+                } else if short is .Some(n) {
+                    // Zig's `git` stops the shell for more than 40 digits.
+                    let name = r.abbrev(mut sh, id)
+                    if n.to_u64() > name.len() { name = hex_of(id); name.truncate(std.num.min(n.to_u64(), 40)) }
+                    out.push_bytes(name)
+                } else { push_hex(mut out, id) }
+            }
+        }
+        out.push('\n')
+    }
+    sh.write(1, out)?
+    0
+}
+
+/// `git config [--get] NAME [VALUE]` and `--list`.
+fn run_config(mut sh: shell.Shell, overrides: [Override], args: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error, Corrupt, Missing } {
+    let words: Vec<Vec<u8>> = []
+    let is_list = false
+    for arg in args[1..] { if arg == b"--list" || arg == b"-l" { is_list = true } else if arg.len() > 0 && arg[0] != '-' { words.push(arg.clone()) } }
+    let .Some(r) = open(mut sh, overrides)? else { return 128 }
+    if is_list {
+        let text = read_whole(mut sh, r.path("config")) ?? []
+        let out: Vec<u8> = []
+        let section: Vec<u8> = []
+        let at: u64 = 0
+        while next_part(text, mut at, '\n') is .Some(raw) {
+            match config_line(raw, .Nothing) {
+                .Section(s) => section = s
+                .Value { name, value } => shell.diff.push_all(mut out, [section, ".", name, "=", value, "\n"])
+                .Nothing => {}
+            }
+        }
+        sh.write(1, out)?
+        return 0
+    }
+    if words.is_empty() { sh.usage(["error: no action specified"]); return 129 }
+    if words.len() > 1 { r.set_config(mut sh, words[0], words[1])?; return 0 }
+    let .Some(value) = r.config(mut sh, words[0]) else { return 1 }
+    sh.print(1, [value, "\n"])?
+    0
+}

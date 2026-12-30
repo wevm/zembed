@@ -66,7 +66,7 @@ priv fn Heap.multiply(mut h: Heap, x: Value, y: Value) -> Value fails { Stop } {
             if n <= 0.0 { return .Null }
             let times = n.ceil().min(MAX_ROUNDS.to_f64()).to_u64()
             let from = h.bytes.len()
-            if from + times * s.n.to_u64() > 0xffff_ffff { fail .Limit }
+            if from + times * s.n.to_u64() > h.limit { fail .Limit }
             let piece = h.text(s).to_vec()
             for _ in 0..times { h.bytes.push_bytes(piece) }
             .Text(h.since(from)?)

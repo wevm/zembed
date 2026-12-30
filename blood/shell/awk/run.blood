@@ -141,7 +141,7 @@ priv fn Machine.step(mut m: Machine, mut sh: shell.Shell, inst: Inst) -> End nee
             return .Exit
         }
         .ExitNothing => return .Exit
-        .DeleteAll => { let item = m.pop(); let a = m.array_of(item)?; m.arrays[a].clear() }
+        .DeleteAll => { let item = m.pop(); let a = m.array_of(item)?; m.clear_array(a) }
         .DeleteElement => {
             let .Elem { array, key } = m.pop() else { fail m.fatal(["delete of a non-element"]) }
             let bytes = m.store.bytes(key)

@@ -31,12 +31,9 @@ priv fn cannot_open(mut sh: shell.Shell, path: [u8]) -> Option<u8> needs { files
     .Some(2)
 }
 
-/// A heap that is full ends the run as a cap does.
-priv fn full(e: shell.jq.Stop) -> shell.Error { .Limit }
-
 priv fn Line.put(mut l: Line, bytes: [u8]) -> shell.jq.Value fails { shell.Error } {
     let made = try l.h.put_text(bytes)
-    match made { .Ok(v) => v, .Err(e) => fail full(e) }
+    match made { .Ok(v) => v, .Err(_) => fail .OutOfMemory }
 }
 
 /// The first value of a JSON text, or none if the text is wrong or empty.
@@ -143,7 +140,7 @@ priv fn Line.read_long(mut l: Line, mut sh: shell.Shell, argv: [Vec<u8>], arg: [
                 all.push(v)
             }
             let made = try l.h.put_list(all)
-            value = match made { .Ok(list) => .Array(list), .Err(e) => fail full(e) }
+            value = match made { .Ok(list) => .Array(list), .Err(_) => fail .OutOfMemory }
         }
     }
     let .Text(key) = l.put(argv[i])? else { return .None }
@@ -178,6 +175,7 @@ priv fn Line.set_flag(mut l: Line, arg: [u8]) -> bool {
 
 pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } {
     let l = Line {}
+    l.h.limit = std.num.min(sh.memory / 2, 0xffff_ffff)
     if l.read(mut sh, argv)? is .Some(status) { return status }
     let filter = l.filter ?? []
     let .Text(source) = l.put(shell.jq.with_prelude(filter))? else { return 3 }
@@ -192,13 +190,13 @@ pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fail
     let m = shell.jq.machine(l.h.clone(), tree.clone())
     let r = shell.jq.Runner { o: l.o.clone(), sources: l.files.clone() }
     let bound = try m.bind_options(sh, l.named, l.positional)
-    if bound is .Err(e) { fail full(e) }
+    if bound is .Err(_) { fail .OutOfMemory }
     match try r.drive(mut m, mut sh) {
         .Ok(has_halted) => {
             r.flush(mut sh)
             if has_halted { m.halt_status } else if r.has_failed_open { 2 } else { r.status }
         }
         .Err(.Unknown) => { r.flush(mut sh); 3 }
-        .Err(_) => fail .Limit
+        .Err(_) => if sh.k.fuel == 0 { fail .Limit } else { fail .OutOfMemory }
     }
 }

@@ -1,0 +1,234 @@
+namespace shell.git
+
+/// What a script writes to standard output in a shell of its own, and its status.
+fn ran(script: [u8]) -> (Vec<u8>, u8) {
+    provide { files.Host.None } {
+        let v = files.Volume.new()
+        let made = try v.apply(files.Access { read: b"/work", write: b"/work" }, files.Request { op: .Mkdir, path: b"/work/case", whole: true })
+        assert made is .Ok(_)
+        let names = ["PATH=/bin", "GIT_AUTHOR_NAME=Ann", "GIT_AUTHOR_EMAIL=a@x", "GIT_AUTHOR_DATE=2024-01-02T03:04:05 +0130", "GIT_COMMITTER_NAME=Ann", "GIT_COMMITTER_EMAIL=a@x", "GIT_COMMITTER_DATE=2024-01-02T03:04:05 +0130"]
+        let env: Vec<shell.Entry> = []
+        for text in names {
+            let (name, value) = split_at_equals(std.bytes.of_str(text))
+            env.push(shell.Entry { name, value })
+        }
+        let p = shell.Process.new(shell.Config {
+            argv: [b"-c".to_vec(), script.to_vec()], name: b"bash".to_vec(), env, volume: .Some(v), cwd: b"/work/case".to_vec()
+            read: b"/work".to_vec(), write: b"/work".to_vec(), tmp: b"/work/tmp".to_vec(), fuel: 20_000_000, memory: 64 << 20
+        })
+        let _ = p.advance(.None)
+        let r = p.result()
+        assert !r.limited
+        (r.stdout, r.status)
+    }
+}
+
+fn split_at_equals(text: [u8]) -> (Vec<u8>, Vec<u8>) {
+    let at = shell.find_or_end(text, 0, '=')
+    (text[..at].to_vec(), text[at + 1..].to_vec())
+}
+
+// git 2.55.0 prints WANTED for this script.
+const SCRIPT: [str; 11] = [
+    "git init -q -b main\n",
+    "mkdir -p src; printf 'fn a() {}\\n' > src/a.rs; printf 'one\\ntwo\\nthree\\n' > t.txt; printf '*.o\\n!keep.o\\n/out/\\n' > .gitignore\n",
+    "git add -A; git commit -m 'first' -m 'body  '\n",
+    "git log --format='%H %T %an %ae %ad|%s|%b' --date=iso\n",
+    "git checkout -q -b topic/x; printf 'one\\n2\\nthree\\nfour \\n' > t.txt; git mv src/a.rs src/b.rs; : > keep.o; : > x.o; mkdir out; : > out/y\n",
+    "git status --short; git diff --stat; git diff; git diff --check; echo \"st $$?\"\n",
+    "git commit -qam 'second'; git log --oneline; git show -s --format=%h; git show HEAD~1:t.txt\n",
+    "printf 'zz\\n' >> t.txt; git stash -q; git stash list; git status -s; git stash pop -q; git diff --numstat\n",
+    "git checkout main 2>&1; git restore t.txt; git checkout -q main; git branch; git ls-files; git grep -n t\n",
+    "git rev-parse --short HEAD; git rev-parse --abbrev-ref HEAD\n",
+    "echo n > n; git add n; git commit -qm third; git checkout -q topic/x; git rebase -q main; git log --oneline -n 3; git status; git status -sb; git status -s -b src\n",
+]
+
+const WANTED: [str; 60] = [
+    "[main (root-commit) f47484e] first\n",
+    " 3 files changed, 7 insertions(+)\n",
+    " create mode 100644 .gitignore\n",
+    " create mode 100644 src/a.rs\n",
+    " create mode 100644 t.txt\n",
+    "f47484e4c1b41daf6a9747c07c35523f138ebfc7 d244f7eea128ac54ec411d4995efda28f9fe6f36 Ann a@x 2024-01-02 03:04:05 +0130|first|body\n",
+    "\n",
+    "R  src/a.rs -> src/b.rs\n",
+    " M t.txt\n",
+    "?? keep.o\n",
+    " t.txt | 3 ++-\n",
+    " 1 file changed, 2 insertions(+), 1 deletion(-)\n",
+    "diff --git a/t.txt b/t.txt\n",
+    "index 4cb29ea..07e037d 100644\n",
+    "--- a/t.txt\n",
+    "+++ b/t.txt\n",
+    "@@ -1,3 +1,4 @@\n",
+    " one\n",
+    "-two\n",
+    "+2\n",
+    " three\n",
+    "+four \n",
+    "t.txt:4: trailing whitespace.\n",
+    "+four \n",
+    "st 2\n",
+    "78bdd27 second\n",
+    "f47484e first\n",
+    "78bdd27\n",
+    "one\n",
+    "two\n",
+    "three\n",
+    "stash@{0}: WIP on topic/x: 78bdd27 second\n",
+    "?? keep.o\n",
+    "1\t0\tt.txt\n",
+    "error: Your local changes to the following files would be overwritten by checkout:\n",
+    "\tt.txt\n",
+    "Please commit your changes or stash them before you switch branches.\n",
+    "Aborting\n",
+    "* main\n",
+    "  topic/x\n",
+    ".gitignore\n",
+    "src/a.rs\n",
+    "t.txt\n",
+    ".gitignore:3:/out/\n",
+    "t.txt:2:two\n",
+    "t.txt:3:three\n",
+    "f47484e\n",
+    "main\n",
+    "e62a466 second\n",
+    "84d4189 third\n",
+    "f47484e first\n",
+    "On branch topic/x\n",
+    "Untracked files:\n",
+    "  (use \"git add <file>...\" to include in what will be committed)\n",
+    "\tkeep.o\n",
+    "\n",
+    "nothing added to commit but untracked files present (use \"git add\" to track)\n",
+    "## topic/x\n",
+    "?? keep.o\n",
+    "## topic/x\n",
+]
+
+test "a day of work as git prints it" {
+    let script: Vec<u8> = []
+    for line in SCRIPT { script.push_bytes(line) }
+    let wanted: Vec<u8> = []
+    for line in WANTED { wanted.push_bytes(line) }
+    let got = ran(script).0
+    assert got == wanted
+}
+
+/// What a model knows of a repository: the bytes at each path of the work tree, the index and a commit.
+priv struct State { work: [u8; 5], index: [u8; 5], branches: [[u8; 5]; 2], on: u64 }
+
+const PATHS: [str; 5] = ["a", "a.c", "b/c", "b/d/e", "z"]
+
+/// Appends commands that make the work tree hold `to`. No two paths have the same bytes, and 0 is no file.
+priv fn push_edits(mut script: Vec<u8>, from: [u8; 5], to: [u8; 5]) {
+    for k in 0u64..5 {
+        if from[k] == to[k] { continue }
+        let path = PATHS[k]
+        if to[k] == 0 { shell.diff.push_all(mut script, ["rm ", path, "\n"]); continue }
+        shell.diff.push_all(mut script, ["mkdir -p b/d; echo ", path, " ", [to[k] + '0'], " > ", path, "\n"])
+    }
+}
+
+/// Appends what `git status --porcelain` prints for a state.
+priv fn push_expected(mut out: Vec<u8>, s: State) {
+    let (head, tail): (Vec<u8>, Vec<u8>) = ([], [])
+    for k in 0u64..5 {
+        let (c, i, w) = (s.branches[s.on][k], s.index[k], s.work[k])
+        let x: u8 = if c == i { ' ' } else if c == 0 { 'A' } else if i == 0 { 'D' } else { 'M' }
+        let y: u8 = if i == 0 || w == i { ' ' } else if w == 0 { 'D' } else { 'M' }
+        if x != ' ' || y != ' ' { shell.diff.push_all(mut head, [[x, y, ' '], PATHS[k], "\n"]) }
+        if i != 0 || w == 0 { continue }
+        // A directory without a tracked file stands for its files.
+        let shown = PATHS[k]
+        if k == 2 && s.index[3] == 0 || k == 3 && s.index[2] == 0 { shown = "b/" } else if k == 3 { shown = "b/d/" }
+        let line = shell.concat(["?? ", shown, "\n"])
+        if !shell.ends(tail, line) { tail.push_bytes(line) }
+    }
+    out.push_bytes(head)
+    out.push_bytes(tail)
+}
+
+/// Runs random commands and compares each status and each file with the model.
+fn follows_the_model(bug: bool) -> verify.Proof<()> {
+    verify.check(.{ name: "commands", seed: 71, trials: 60 }) { mut t =>
+        let script = b"git init -q -b m0; git commit -q --allow-empty -m 0; git branch m1\n".to_vec()
+        let wanted: Vec<u8> = []
+        let s = State { work: [0; 5], index: [0; 5], branches: [[0; 5]; 2], on: 0 }
+        for _ in 0..12u64 {
+            match t.pick(7) {
+                0 | 1 | 2 => {
+                    let next = s.work
+                    let k = t.pick(5)
+                    next[k] = t.pick(4).to_u8()
+                    push_edits(mut script, s.work, next)
+                    s.work = next
+                }
+                3 => { script.push_bytes("git add -A\n"); s.index = s.work }
+                4 => {
+                    script.push_bytes("git commit -q --allow-empty -m x\n")
+                    s.branches[s.on] = s.index
+                    if bug && t.pick(3) == 0 { s.index = s.work }
+                }
+                5 => {
+                    let k = t.pick(5)
+                    shell.diff.push_all(mut script, ["git restore --staged ", PATHS[k], " 2>/dev/null\n"])
+                    s.index[k] = s.branches[s.on][k]
+                }
+                _ => {
+                    // Without changes a checkout moves every file.
+                    script.push_bytes("git add -A; git commit -q --allow-empty -m y; git checkout -q m")
+                    s.branches[s.on] = s.work
+                    s.on = 1 - s.on
+                    script.push('0' + s.on.to_u8())
+                    script.push('\n')
+                    s.work = s.branches[s.on]
+                    s.index = s.work
+                }
+            }
+            script.push_bytes("git status --porcelain; cat a a.c b/c b/d/e z 2>/dev/null\n")
+            push_expected(mut wanted, s)
+            for k in 0u64..5 { if s.work[k] != 0 { shell.diff.push_all(mut wanted, [PATHS[k], " ", [s.work[k] + '0'], "\n"]) } }
+        }
+        let got = ran(script).0
+        got == wanted
+    }
+}
+
+test "commands follow a model" { follows_the_model(false).assert_ok() }
+
+test "the model catches a commit that stages" { verify.breaks("stages", follows_the_model(true), .{}).assert_caught() }
+
+const REPOSITORY: str = "git init -q -b main; mkdir d; echo 1 > a; echo 2 > d/b; git add -A; git commit -qm one; echo 3 >> a; git commit -qam two; git branch side; echo 4 > a; git stash -q\n"
+const VISITS: str = "for c in 'status -s' 'log --stat --format=%H%d' 'diff HEAD~1' 'show side:d/b' 'ls-files' 'checkout -q side' 'stash list' 'stash pop' 'add -A' 'commit -qm x' 'branch -a' 'rebase main'; do git $$c > /dev/null 2>&1; echo $$?; done"
+
+/// Replaces bytes of a file below `.git` and runs commands. Each must end with a status of git.
+fn damage_is_refused() -> verify.Proof<()> {
+    verify.check(.{ name: "damage", seed: 72, trials: 80 }) { mut t =>
+        let script = std.bytes.of_str(REPOSITORY)
+        for _ in 0..1 + t.pick(3) {
+            script.push_bytes("f=$$(find .git -type f | sort | sed -n ")
+            script.push_u64(1 + t.pick(24))
+            script.push_bytes("p); { head -c ")
+            let at = t.pick(200)
+            script.push_u64(at)
+            script.push_bytes(" \"$$f\"; printf '")
+            for _ in 0..t.pick(4) { script.push('\\'); script.push_bytes(["000", "012", "040", "057", "377", "061"][t.pick(6)]) }
+            script.push_bytes("'; tail -c +")
+            script.push_u64(at + 1 + t.pick(5))
+            script.push_bytes(" \"$$f\"; } > .git/t 2>/dev/null; cat .git/t > \"$$f\"; rm .git/t\n")
+        }
+        script.push_bytes(VISITS)
+        let (out, status) = ran(script)
+        let at: u64 = 0
+        let lines: u64 = 0
+        while next_part(out, mut at, '\n') is .Some(line) {
+            if line.is_empty() { continue }
+            lines += 1
+            if !shell.among(line, ["0", "1", "2", "128", "129"]) { return false }
+        }
+        status == 0 && lines == 12
+    }
+}
+
+test "damaged repositories end in a status" { damage_is_refused().assert_ok() }
