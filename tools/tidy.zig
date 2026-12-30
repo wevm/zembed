@@ -20,6 +20,9 @@
 //! 11. Each Intl table file under `src/intl/data` holds the SHA-256 of its body in its header,
 //!     and a locale file names its own tag there. `sdk.locales.builtin` binds snapshots by that
 //!     sum without hashing the body at creation.
+//! 12. Each mutation in a `mutations.json` table finds its text exactly once in its file, so a
+//!     change that moves the text updates the table with it. `tools/mutate.zig` plants them, and
+//!     only the Nightly run plants every one.
 //!
 //! zempo's `src/tidy.zig` does the same job.
 const std = @import("std");
@@ -55,6 +58,15 @@ pub fn main(init: std.process.Init) !void {
             const text = try std.Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(16 << 20));
             if (std.mem.endsWith(u8, path, ".zig")) problems += checkZig(path, text);
             if (std.mem.endsWith(u8, path, ".zint")) problems += checkZint(path, text);
+        }
+    }
+    for ([_][]const u8{ "specs", "tests" }) |root| {
+        var tables: std.ArrayList([]const u8) = .empty;
+        try collect(arena, io, root, &tables);
+        for (tables.items) |path| {
+            if (!std.mem.endsWith(u8, path, "mutations.json")) continue;
+            files += 1;
+            problems += try checkMutations(arena, io, path);
         }
     }
     var docs: std.ArrayList([]const u8) = .empty;
@@ -115,6 +127,36 @@ fn checkZint(path: []const u8, bytes: []const u8) usize {
     std.debug.assert(bytes.len >= 96);
     std.debug.assert(sum.len == 32);
     return 0;
+}
+
+/// The fields of a mutation table that name a text to patch. `tools/mutate.zig` reads the rest.
+const Mutations = struct {
+    file: []const u8,
+    code: []const struct { id: []const u8, file: []const u8 = "", find: []const u8 },
+};
+
+/// Checks that each mutation of a table finds its text exactly once (rule 12).
+fn checkMutations(arena: std.mem.Allocator, io: std.Io, path: []const u8) !usize {
+    const cwd = std.Io.Dir.cwd();
+    const text = try cwd.readFileAlloc(io, path, arena, .limited(16 << 20));
+    const table = try std.json.parseFromSliceLeaky(Mutations, arena, text, .{
+        .ignore_unknown_fields = true,
+    });
+    const source = try cwd.readFileAlloc(io, table.file, arena, .limited(16 << 20));
+    var problems: usize = 0;
+    for (table.code) |m| {
+        std.debug.assert(m.find.len > 0);
+        const target = if (m.file.len > 0)
+            try cwd.readFileAlloc(io, m.file, arena, .limited(16 << 20))
+        else
+            source;
+        const count = std.mem.count(u8, target, m.find);
+        if (count == 1) continue;
+        const found = try arena.print("{d} times for {s}", .{ count, m.id });
+        problems += report(path, 1, "a mutation finds its text exactly once in its file", found);
+    }
+    std.debug.assert(problems <= table.code.len);
+    return problems;
 }
 
 fn collect(
