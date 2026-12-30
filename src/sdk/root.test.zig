@@ -8722,3 +8722,20 @@ test "sh: jq orders a NaN below every number" {
         \\
     , "");
 }
+
+test "py: a power of 0, 1 or -1 takes no time for its exponent" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // CPython 3.13 printed this. One step for each unit of the exponent would take minutes.
+    try expectPython(box.py,
+        \\n = 10 ** 12
+        \\print(1 ** n, 0 ** n, (-1) ** n, (-1) ** (n + 1), 0 ** 0, True ** n)
+        \\print((1).__pow__(n), pow(-1, n + 1), pow(-1, n + 1, 7), pow(0, n, 7), n.__rpow__(1))
+        \\print(2 ** 62, (-2) ** 63, 3 ** 40)
+    , 0,
+        \\1 0 1 -1 1 1
+        \\1 -1 6 0 1
+        \\4611686018427387904 -9223372036854775808 12157665459056928801
+        \\
+    , "");
+}
