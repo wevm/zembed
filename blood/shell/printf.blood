@@ -258,7 +258,7 @@ priv fn Shell.printf_float(mut sh: Shell, mut p: Printf, spec: PrintSpec, conv: 
             strto_int(t, false).bits.to_i64().to_f64()
         }
     }
-    if v.is_finite() && !p.fits(spec.precision ?? 0) { return }
+    if v.is_finite() && !p.fits(float_precision(conv, spec.precision ?? 0, spec.alt)) { return }
     let body = format_float(v, conv, spec.precision ?? 6, spec.alt)
     let sign: [u8] = if !(v >= 0.0) || v.to_bits() >> 63 != 0 { "" } else if spec.plus { "+" } else if spec.space { " " } else { "" }
     p.pad(spec, concat([sign, body[..]]), v.is_finite())

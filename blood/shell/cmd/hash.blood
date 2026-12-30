@@ -70,7 +70,7 @@ pub fn run(mut sh: shell.Shell, tree: shell.syntax.Tree, argv: [Vec<u8>]) -> Opt
     let status: u8 = 0
     for name in names {
         if o.path is .Some(path) {
-            if sh.is_dir(path) {
+            if !path.is_empty() && sh.is_dir(path) {
                 sh.fault("hash", [path[..], ": Is a directory"])
                 status = 1
                 continue

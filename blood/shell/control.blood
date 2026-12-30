@@ -95,6 +95,10 @@ priv fn Shell.saved_status(sh: Shell, pid: u32) -> Option<u8> {
 
 pub fn Shell.builtin_wait(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { Host } fails { Error } {
     let .Some(o) = sh.wait_options(argv) else { return .Some(2) }
+    if o.report is .Some(name) && !valid_target(name) {
+        sh.fault("wait", ["`", name[..], "': not a valid identifier"])
+        return .Some(1)
+    }
     let ids = argv[o.at..]
     sh.p.targets.clear()
     sh.p.any = o.any

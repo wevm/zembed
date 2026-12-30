@@ -171,6 +171,11 @@ priv fn Shell.foreign_script(mut sh: Shell, path: [u8]) -> bool needs { Host } {
 /// Runs a command that names a path.
 priv fn Shell.run_path(mut sh: Shell, x: u64, tree: syntax.Tree, argv: [Vec<u8>], shown: [u8]) needs { Host } fails { Error } {
     let name = argv[0][..]
+    // `hash -p ''` records an empty path, and no file has an empty name.
+    if name.is_empty() {
+        sh.report([": No such file or directory"])
+        return sh.finish(127)
+    }
     if sh.is_dir(name) {
         sh.report([name, ": Is a directory"])
         return sh.finish(126)
@@ -192,6 +197,7 @@ priv fn Shell.run_path(mut sh: Shell, x: u64, tree: syntax.Tree, argv: [Vec<u8>]
         copy[0] = base.to_vec()
         sh.program = if sh.bare { [] } else { name.to_vec() }
         sh.bare = false
+        if is_shell(base) { return sh.nested_shell(tree, name, argv[1..])? }
         return sh.run_provided(x, tree, base, copy)?
     }
     let at: u64 = 0
@@ -295,7 +301,8 @@ priv fn Shell.probe_utility(mut sh: Shell, name: [u8], argv: [Vec<u8>]) -> Optio
 priv fn Shell.external(mut sh: Shell, x: u64, tree: syntax.Tree, argv: [Vec<u8>]) needs { Host } fails { Error } {
     sh.child_ended()
     let name = argv[0][..]
-    if name.is_empty() {
+    // An empty name runs only by the path `hash -p` recorded for it.
+    if name.is_empty() && sh.hashed_path(name) is .None {
         sh.report([": command not found"])
         return sh.finish(127)
     }
@@ -401,6 +408,7 @@ priv fn in_dir(dir: [u8], name: [u8]) -> Vec<u8> { concat([dir, if ends(dir, "/"
 /// Every program of this name on PATH.
 pub fn Shell.look_paths(mut sh: Shell, name: [u8]) -> Vec<Vec<u8>> needs { Host } {
     let list: Vec<Vec<u8>> = []
+    if name.is_empty() { return list }
     if has_byte(name, '/') {
         if sh.stat(name) is .Some(st) && !st.directory && st.meta.mode & 73 != 0 { list.push(name.to_vec()) }
         return list

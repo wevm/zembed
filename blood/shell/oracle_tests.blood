@@ -1,8 +1,8 @@
 // Scripts whose output bash 5.2.37, GNU coreutils 9.7, sed 4.9 and diff, rg 14.1.0, git 2.55.0 and jq 1.7
-// printed. The rows are those of the Zig tests in src/sdk/root.test.zig at 669296ea.
+// printed. The rows are those of the Zig tests in src/sdk/root.test.zig at 22f80cc7.
 namespace shell
 
-const ORACLE_ROWS: [(str, str, str, str, str); 23] = [
+const ORACLE_ROWS: [(str, str, str, str, str); 27] = [
     ("seq 1; seq 50000 | wc -l\n/usr/bin/seq 50000 | wc -l\nseq 50000 | tail -n 1", "", "1\n50000\n50000\n50000\n", "", "0"),
     ("printf 'foo boo\\nbar oo\\n' > f\nrg -U 'o+' f; rg -nU 'oo\\nbar|oo' f", "", "foo boo\nbar oo\n1:foo boo\n2:bar oo\n", "", "0"),
     ("{\nexport GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@b GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@b\ngit init -q -b main r; cd r\ngit commit --amend; echo \"amend $$?\"\necho a > a; git add a; git commit -qm one\nmkdir -p .git/logs/refs; git rev-parse HEAD > .git/refs/stash\nprintf '%040d %s a <a@b> 1 +0000\\tx\\n' 0 $$(git rev-parse HEAD) > .git/logs/refs/stash\nfor c in show pop apply; do git stash $$c; echo \"stash $$c $$?\"; done\ngit rev-parse --short=50 HEAD | wc -c\n} 2>&1", "", "fatal: You have nothing to amend.\namend 128\nfatal: 'refs/stash@{0}' is not a stash-like commit\nstash show 128\nfatal: 'refs/stash@{0}' is not a stash-like commit\nstash pop 128\nfatal: 'refs/stash@{0}' is not a stash-like commit\nstash apply 128\n41\n", "", "0"),
@@ -26,6 +26,10 @@ const ORACLE_ROWS: [(str, str, str, str, str); 23] = [
     ("seq 400000 > f; rg -B 200000 zz f; rg -B 300000 '^400000$$' f | cksum\nseq 20 > s; rg -n -B 2 '^(5|6|12|20)$$' s | tr '\\n' ' '; echo\nrg -U '1\\n' f | cksum; rg -Un '9\\n1|7' s | tr '\\n' ' '; echo\ntr '\\n' ' ' < f > g; rg -Uo '9 ' g | wc -l", "", "1121926857 2100007\n3-3 4-4 5:5 6:6 -- 10-10 11-11 12:12 -- 18-18 19-19 20:20 \n2978388568 268889\n7:7 9:9 10:10 17:17 \n40000\n", "", "0"),
     ("printf '%s\\n' -nan ' nan' 1 nan | sort -g | tr '\\n' ,; printf %5.1f, -nan; echo -nan | awk '{ print $$1 + 0 }'", "", " nan,-nan,nan,1,  nan,0\n", "", "0"),
     ("pushd d >/dev/null; pushd --9223372036854775807; echo $$?; pushd +-9223372036854775808; echo $$?", "", "1\n1\n", "bash: line 1: pushd: --9223372036854775807: directory stack index out of range\nbash: line 1: pushd: +-9223372036854775808: directory stack index out of range\n", "0"),
+    ("mkdir z; cd z; hash -r\nexec 2>&1; > z\ndeclare -p ''; typeset -p '' x\nhash -t ''; echo $$?; hash -p /bin/ls ''; hash | tr '\\t' '|'; hash -l; hash -t ''\n'' z; type ''; type -a ''; type -t ''; command -v ''; command -V ''; \\\n  hash -d ''; hash -d ''; echo $$?\ntype -a ''; '' z; echo $$?\nhash -p '' ls ''; hash -t ls; hash -l; ls z; echo $$?; ''; echo $$?; type ls\nhash -r; hash -p '' ls; command -v ls; type -aP ''; echo $$?\nhash -p nofile ls; ls z; echo $$?; hash -p /bin/bash ''; '' -c 'echo in'; dirs -v +0", "", "bash: line 3: declare: : not found\nbash: line 3: typeset: : not found\nbash: line 3: typeset: x: not found\nbash: line 4: hash: : not found\n1\nhits|command\n   0|/bin/ls\nbuiltin hash -p /bin/ls \n/bin/ls\nz\n is hashed (/bin/ls)\nbash: line 5: type: : not found\nfile\n/bin/ls\n is hashed (/bin/ls)\nbash: line 6: hash: : not found\n1\nbash: line 7: type: : not found\nbash: line 7: : command not found\n127\n\nbuiltin hash -p  ls\nbuiltin hash -p  \nbash: line 8: : No such file or directory\n127\nbash: line 8: : No such file or directory\n127\nls is hashed ()\n\n1\nbash: line 10: nofile: No such file or directory\n127\nin\n 0  /work/case/z\n", "", "0"),
+    ("mkdir z; cd z\nexec 2>&1\nsleep 0 & wait -p '' $$!; echo $$?; wait -p 'a b'; echo $$?; wait; echo $$?\necho a | xargs -I '' echo b; echo $$?; echo a | xargs -I '' echo ''; echo a | xargs -I ''\nmkdir d; > d/f; fd -E ''; echo $$?; fd -E x; bind -p '' 2> /dev/null\ndiff '' ''; echo $$?; diff -N '' ''; echo $$?; diff -N '' nofile; echo $$?", "", "bash: line 3: wait: `': not a valid identifier\n1\nbash: line 3: wait: `a b': not a valid identifier\n1\n0\nxargs: command too long\n1\na\n\n0\nd/\nd/f\n#  (not bound)\ndiff: : No such file or directory\n2\ndiff: : No such file or directory\n2\ndiff: : No such file or directory\n2\n", "", "0"),
+    ("mkdir z; cd z\nexec 2>&1; > a; > b\nmv -l a b; echo $$?; cut -O x a; echo $$?; cut -C -b 1 a; echo $$?; ls", "", "mv: invalid option -- 'l'\nTry 'mv --help' for more information.\n1\ncut: invalid option\nTry 'cut --help' for more information.\n1\ncut: invalid option\nTry 'cut --help' for more information.\n1\na\nb\n", "", "0"),
+    ("mkdir z; cd z\nprintf %.350f 1 | wc -c; printf %.400f 0.5 | tail -c 5; echo; printf %.100f 1e300 | wc -c\nprintf %.350e 1.5 | tail -c 6; echo; printf '%#.400g' 1.5 | wc -c; printf '%.400g\\n' 1.5\nawk 'BEGIN { printf \"%.400f\", 0.5 }' | wc -c; seq -f %.400f 1 | wc -c; \\\n  seq -f %.350e 1 | wc -c\nprintf '%.1e %.4000000000g\\n' 1.5e-323 1\nprintf '%.16e %.1e %.0e\\n' 1.7976931348623157e308 9.99e-308 0", "", "352\n00000\n402\n00e+00\n401\n1.5\n402\n403\n357\n1.5e-323 1\n1.7976931348623157e+308 1.0e-307 0e+00\n", "", "0"),
 ]
 
 fn check_oracle(rows: [u64]) {
@@ -79,6 +83,14 @@ test "an array's index wraps past the largest one" { check_oracle([17]) }
 test "tr bounds the characters of a set and looks each up once" { check_oracle([18, 19]) }
 
 test "rg passes over its input once with -B and -U" { check_oracle([20]) }
+
+test "declare and hash take an empty name and an empty path" { check_oracle([23]) }
+
+test "wait, xargs, fd, bind and diff take an empty word" { check_oracle([24]) }
+
+test "mv and cut refuse the options they lack" { check_oracle([25]) }
+
+test "printf, awk and seq print each digit of a float" { check_oracle([26]) }
 
 test "a set of tr or a call past its bound ends the script with its limit" {
     for script in ["echo abc | tr a-c '[x*65536]y'", "f() { f a b; }; f a", "f() { f a b; }; x=1 f a"] {
