@@ -1,0 +1,181 @@
+namespace intl.collator_tests
+
+const LOCALES: str = "en de da vi zh ja ko hu tr es"
+
+/// Letters whose order a tailoring or a contraction changes, each with its NFD form.
+const LETTERS: [(str, str); 36] = [
+    ("a", "a"), ("A", "A"), ("ä", "a\u{308}"), ("å", "a\u{30a}"), ("é", "e\u{301}"), ("ê", "e\u{302}"),
+    ("ế", "e\u{302}\u{301}"), ("ệ", "e\u{323}\u{302}"), ("ǚ", "u\u{308}\u{30c}"), ("ü", "u\u{308}"),
+    ("ö", "o\u{308}"), ("ő", "o\u{30b}"), ("ñ", "n\u{303}"), ("ç", "c\u{327}"), ("ş", "s\u{327}"),
+    ("İ", "I\u{307}"), ("ı", "ı"), ("ø", "ø"), ("ch", "ch"), ("ccs", "ccs"), ("dz", "dz"), ("LL", "LL"),
+    ("가", "\u{1100}\u{1161}"), ("각", "\u{1100}\u{1161}\u{11a8}"), ("が", "か\u{3099}"), ("カ", "カ"),
+    ("中", "中"), ("一", "一"), ("й", "и\u{306}"), ("я", "я"), ("0", "0"), ("10", "10"), ("9", "9"),
+    ("-", "-"), (" ", " "), ("เก", "เก"),
+]
+const TAGS: [str; 13] = ["en", "de", "de-u-co-phonebk", "da", "vi", "zh", "zh-u-co-stroke", "ja", "ko", "hu", "tr", "es-u-co-trad", "en-u-kn-kf-upper"]
+const LEVELS: [str; 4] = ["base", "accent", "case", "variant"]
+
+/// A word in composed and decomposed form.
+@derive(Show)
+struct Word { nfc: Vec<u8>, nfd: Vec<u8> }
+
+fn word(mut t: std.Tape) -> Word {
+    let w = Word { nfc: [], nfd: [] }
+    for _ in 0..t.pick(6) {
+        let (nfc, nfd) = LETTERS[t.pick(LETTERS.len())]
+        w.nfc.push_bytes(nfc)
+        w.nfd.push_bytes(nfd)
+    }
+    w
+}
+
+fn specs(world: intl.world_tests.Files) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    for i in 0..TAGS.len() {
+        for level in LEVELS { out.push(world.resolve("Collator", TAGS[i], std.bytes.of_str("sensitivity\x02${level}"))) }
+    }
+    out
+}
+
+fn order(world: intl.world_tests.Files, spec: [u8], a: [u8], b: [u8]) -> i64 { intl.parse_int(world.value(["f", "Collator", spec, a, b])) ?? 9 }
+
+test "each collation orders words totally, and equal forms are equal" (seed: u64) {
+    let world = provide { std.sys.SystemFs } { intl.world_tests.files(LOCALES) }
+    let all = specs(world)
+    verify.property(.{ name: "collator_order", seed, trials: 400 }) { mut t =>
+        let s = all[t.pick(all.len())].clone()
+        let a = word(mut t)
+        let b = word(mut t)
+        let c = word(mut t)
+        let ab = order(world, s, a.nfc, b.nfc)
+        let bc = order(world, s, b.nfc, c.nfc)
+        let ac = order(world, s, a.nfc, c.nfc)
+        let is_antisymmetric = order(world, s, b.nfc, a.nfc) == -ab
+        let is_transitive = !(ab <= 0 && bc <= 0) || (ac <= 0 && (ab == 0 && bc == 0) == (ac == 0))
+        is_antisymmetric && is_transitive && order(world, s, a.nfc, a.nfd) == 0 && order(world, s, a.nfd, b.nfc) == ab
+    }
+}
+
+test "a finer sensitivity keeps the order of a coarser one" (seed: u64) {
+    let world = provide { std.sys.SystemFs } { intl.world_tests.files(LOCALES) }
+    let all = specs(world)
+    verify.property(.{ name: "collator_levels", seed, trials: 400 }) { mut t =>
+        let i = t.pick(TAGS.len()) * 4
+        let a = word(mut t)
+        let b = word(mut t)
+        let base = order(world, all[i], a.nfc, b.nfc)
+        let accent = order(world, all[i + 1], a.nfc, b.nfc)
+        let variant = order(world, all[i + 3], a.nfc, b.nfc)
+        (base == 0 || (accent == base && variant == base && order(world, all[i + 2], a.nfc, b.nfc) == base)) && (accent == 0 || variant == accent)
+    }
+}
+
+/// The root order of ASCII letters and digits by hand: digits before letters, then letters without
+/// case, then the first lowercase letter first. `numeric` compares each run of digits by value.
+fn plain_order(a: [u8], b: [u8], numeric: bool) -> i64 {
+    let x = keys(a, numeric)
+    let y = keys(b, numeric)
+    let n = std.num.min(x.len(), y.len())
+    for i in 0..n { if x[i] != y[i] { return if x[i] < y[i] { -1 } else { 1 } } }
+    if x.len() != y.len() { return if x.len() < y.len() { -1 } else { 1 } }
+    let c = letters(a)
+    let d = letters(b)
+    for i in 0..c.len() { if c[i] != d[i] { return if intl.is_lower(c[i]) { -1 } else { 1 } } }
+    0
+}
+
+fn letters(s: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for b in s { if intl.is_alpha(b) { out.push(b) } }
+    out
+}
+
+/// The primary keys of a word: a digit's or a number's value, or a letter past every number.
+fn keys(s: [u8], numeric: bool) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let i: u64 = 0
+    while i < s.len() {
+        if !intl.is_digit(s[i]) {
+            out.push((1 << 60) + intl.lower(s[i]).to_u64())
+            i += 1
+            continue
+        }
+        let v = (s[i] - '0').to_u64()
+        i += 1
+        while numeric && i < s.len() && intl.is_digit(s[i]) {
+            v = v * 10 + (s[i] - '0').to_u64()
+            i += 1
+        }
+        out.push(v)
+    }
+    out
+}
+
+@derive(Show)
+struct Plain { a: Vec<u8>, b: Vec<u8>, numeric: bool }
+
+fn plain_word(mut t: std.Tape) -> Vec<u8> {
+    let pool: [u8] = "aAbBzZ0129"
+    let out: Vec<u8> = []
+    for _ in 0..t.pick(9) { out.push(pool[t.pick(10)]) }
+    out
+}
+
+fn plain(mut t: std.Tape) -> Plain {
+    let a = plain_word(mut t)
+    let b = if t.pick(2) == 0 { plain_word(mut t) } else { a.clone() }
+    if b.len() > 0 && t.pick(2) == 0 { b[t.pick(b.len())] = 'B' }
+    Plain { a, b, numeric: t.pick(2) == 1 }
+}
+
+test "ASCII words sort as a hand order does" (seed: u64) {
+    let world = provide { std.sys.SystemFs } { intl.world_tests.files("en") }
+    let text = world.resolve("Collator", "en", "")
+    let number = world.resolve("Collator", "en-u-kn", "")
+    verify.compare<Plain, i64>(
+        .{ name: "collator_ascii", seed, trials: 1500 },
+        { mut t: std.Tape => plain(mut t) },
+        { p: Plain => order(world, if p.numeric { number } else { text }, p.a, p.b) },
+        { p: Plain => plain_order(p.a, p.b, p.numeric) },
+    )
+}
+
+test "a collator that takes a number for its digits is caught" {
+    let world = provide { std.sys.SystemFs } { intl.world_tests.files("en") }
+    let text = world.resolve("Collator", "en", "")
+    let proof = verify.check_compare<Plain, i64>(
+        .{ name: "collator_ascii", seed: 1, trials: 1500 },
+        { mut t: std.Tape => plain(mut t) },
+        { p: Plain => order(world, text, p.a, p.b) },
+        { p: Plain => plain_order(p.a, p.b, p.numeric) },
+    )
+    verify.breaks("digits", proof, .{}).assert_caught()
+}
+
+test "a variant order that starts with the case is caught" {
+    let world = provide { std.sys.SystemFs } { intl.world_tests.files("en") }
+    let base = world.resolve("Collator", "en", "sensitivity\x02base")
+    let proof = verify.check(.{ name: "collator_levels", seed: 1, trials: 400 }) { mut t =>
+        let a = word(mut t)
+        let b = word(mut t)
+        // The planted bug: bytes order the words, so a capital sorts before every small letter.
+        let variant: i64 = match std.bytes.cmp(a.nfc, b.nfc) { .Less => -1, .Equal => 0, .Greater => 1 }
+        let coarse = order(world, base, a.nfc, b.nfc)
+        coarse == 0 || variant == coarse
+    }
+    verify.breaks("case_first", proof, .{}).assert_caught()
+}
+
+test "any bytes collate, and a text equals itself" (seed: u64, mut t: std.Tape) {
+    let world = provide { std.sys.SystemFs } { intl.world_tests.files("en ja") }
+    let spec = world.resolve("Collator", "ja-u-kn", "")
+    let a = t.bytes(80)
+    let b = t.bytes(80)
+    assert order(world, spec, a, a) == 0
+    assert order(world, spec, a, b) == -order(world, spec, b, a)
+    // More combining marks than the window holds.
+    let marks: Vec<u8> = []
+    marks.push('a')
+    for _ in 0..t.uint_span(100, 400) { marks.push_bytes(if t.pick(2) == 0 { "\u{301}" } else { "\u{323}" }) }
+    assert order(world, spec, marks, a) == -order(world, spec, a, marks)
+}

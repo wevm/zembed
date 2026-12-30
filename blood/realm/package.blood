@@ -1,6 +1,9 @@
-/// The realm image a program links. `blood/tools/realm/realm.zig` writes `image.blood`, which git
+/// The realm image a program links, and the locale files its Intl calls format with.
+/// `blood/tools/realm/realm.zig` writes `image.blood`, `image.inc` and `locales.inc`, which git
 /// ignores: its header states the command.
 Package {
     name: "realm"
     caps: []
+    ffi: Ffi { symbols: ["zembed_realm_*"], common: Link { c_sources: ["realm.c"], c_flags: ["-std=c23", "-O2"] } }
+    deps: [Dep { name: "intl" }]
 }

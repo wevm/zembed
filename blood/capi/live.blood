@@ -12,7 +12,7 @@ fn LiveSession.drop(move s: LiveSession) needs { Shim } {
 
 @export("zb_live_claim")
 pub fn live_claim(view: u64, mount: [u8], mut out: u64) -> i32 {
-    provide { std.Unsafe } { provide { Shim } {
+    provide { std.Unsafe } { provide { Shim, realm.Linked } {
         let v = view_of(view)
         let made = provide { Storage(v.host) } { try v.rt.claim_live(v.policy, mount) }
         match made {
@@ -38,14 +38,14 @@ pub fn live_claim(view: u64, mount: [u8], mut out: u64) -> i32 {
 
 @export("zb_live_release")
 pub fn live_release(raw: u64) {
-    provide { std.Unsafe } { provide { Shim } { if move std.hot.try_box_into_inner<LiveSession>(raw) is .Some(s) { s.drop() } } }
+    provide { std.Unsafe } { provide { Shim, realm.Linked } { if move std.hot.try_box_into_inner<LiveSession>(raw) is .Some(s) { s.drop() } } }
 }
 
 /// Runs effects in order, and writes each reply as its revision, its length and its bytes.
 /// Malformed effects fail before the first one runs.
 @export("zb_live_execute")
 pub fn live_execute(raw: u64, requests: [u8], reply: u64) -> i32 {
-    provide { std.Unsafe } { provide { Shim } {
+    provide { std.Unsafe } { provide { Shim, realm.Linked } {
         let effects = match try sdk.parse_effects(requests) {
             .Ok(list) => list,
             .Err(e) => { return e.status() },

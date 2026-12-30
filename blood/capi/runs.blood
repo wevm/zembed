@@ -4,10 +4,10 @@ namespace capi
 
 @export("zb_exec")
 pub fn exec(view: u64, source: [u8], options: [u8], mut out: u64) -> i32 {
-    provide { std.Unsafe } { provide { Shim } {
+    provide { std.Unsafe } { provide { Shim, realm.Linked } {
         let v = view_of(view)
         let made = provide { Program(v.host), Storage(v.host) } {
-            provide { sdk.Served(v.remotes) } { v.image.with { own => try begin_run(v, realm_of(own, realm.IMAGE), source, options) } }
+            provide { sdk.Served(v.remotes) } { with_realm(v.image) { image => try begin_run(v, image, source, options) } }
         }
         match move made {
             .Ok(steps) => box_job(Job { kind: .Steps, runs: [move steps], home: move v }, mut out),
@@ -25,7 +25,7 @@ fn begin_run(v: View, image: cell.Image, source: [u8], options: [u8]) -> sdk.Ste
 
 @export("zb_invoke")
 pub fn invoke(view: u64, name: [u8], input: [u8], mut out: u64) -> i32 {
-    provide { std.Unsafe } { provide { Shim } {
+    provide { std.Unsafe } { provide { Shim, realm.Linked } {
         let v = view_of(view)
         match move try v.rt.invoke(v.policy, name, input) {
             .Ok(call) => {
@@ -44,7 +44,7 @@ pub fn invoke(view: u64, name: [u8], input: [u8], mut out: u64) -> i32 {
 
 @export("zb_declarations")
 pub fn declarations(view: u64, reply: u64) -> i32 {
-    provide { std.Unsafe } { provide { Shim } {
+    provide { std.Unsafe } { provide { Shim, realm.Linked } {
         let v = view_of(view)
         let text = try v.rt.declarations(v.policy)
         v.drop()
@@ -65,7 +65,7 @@ const PROGRESS: [str; 4] = ["done", "waiting", "idle", "slice"]
 
 @export("zb_job_step")
 pub fn job_step(job: u64, reply: u64) -> i32 {
-    provide { std.Unsafe } { provide { Shim } {
+    provide { std.Unsafe } { provide { Shim, realm.Linked } {
         let j = job_of(job)
         let out: Vec<u8> = []
         let of_cell = j.kind == .Cell || j.kind == .Turn
@@ -80,7 +80,7 @@ pub fn job_step(job: u64, reply: u64) -> i32 {
     } }
 }
 
-fn Job.step(mut j: Job, mut out: Vec<u8>) needs { sdk.Host, files.Host, Shim } fails { sdk.Error } {
+fn Job.step(mut j: Job, mut out: Vec<u8>) needs { sdk.Host, files.Host, realm.Linked, Shim } fails { sdk.Error } {
     j.idle = false
     j.cursor = .None
     if j.result is .Some(result) { return push_done(mut out, result) }
@@ -88,7 +88,7 @@ fn Job.step(mut j: Job, mut out: Vec<u8>) needs { sdk.Host, files.Host, Shim } f
     if j.kind == .Steps { return j.step_run(mut out)? }
     let o = move j.open()?
     let own = j.home.image.share()
-    let moved = own.with { set => try o.m.advance_cell(realm_of(set, realm.IMAGE)) }
+    let moved = with_realm(own) { image => try o.m.advance_cell(image) }
     own.release()
     let done = try j.report_cell(mut o.m, moved, mut out)
     j.shut(move o)
@@ -118,9 +118,9 @@ fn Job.report_cell(mut j: Job, mut m: sdk.Machine, moved: Result<sdk.Progress, s
     out.push('}')
 }
 
-fn Job.step_run(mut j: Job, mut out: Vec<u8>) needs { sdk.Host, files.Host, Shim } fails { sdk.Error } {
+fn Job.step_run(mut j: Job, mut out: Vec<u8>) needs { sdk.Host, files.Host, realm.Linked, Shim } fails { sdk.Error } {
     let own = j.home.image.share()
-    let moved = own.with { set => try j.runs[0].step(realm_of(set, realm.IMAGE)) }
+    let moved = with_realm(own) { image => try j.runs[0].step(image) }
     own.release()
     let progress = match moved {
         .Ok(p) => p,
@@ -233,7 +233,7 @@ fn Job.step_invoke(mut j: Job, mut out: Vec<u8>) needs { Shim } fails { sdk.Erro
 
 @export("zb_job_settle")
 pub fn job_settle(job: u64, token: u64, reply: [u8]) -> i32 {
-    provide { std.Unsafe } { provide { Shim } {
+    provide { std.Unsafe } { provide { Shim, realm.Linked } {
         let read = try sdk.parse_reply(reply)
         let given = match move read {
             .Ok(r) => move r,
@@ -267,7 +267,7 @@ fn Job.settle(mut j: Job, token: u64, move reply: sdk.Reply) needs { sdk.Host, f
 /// Cancels a run of `zembed_runtime_exec` or `zembed_session_exec`.
 @export("zb_job_cancel")
 pub fn job_cancel(job: u64) -> i32 {
-    provide { std.Unsafe } { provide { Shim } {
+    provide { std.Unsafe } { provide { Shim, realm.Linked } {
         let j = job_of(job)
         let runs = j.kind == .Steps
         if runs { j.runs[0].cancel() }
@@ -279,7 +279,7 @@ pub fn job_cancel(job: u64) -> i32 {
 /// Writes the result the `done` step reported.
 @export("zb_job_result")
 pub fn job_result(job: u64, reply: u64) -> i32 {
-    provide { std.Unsafe } { provide { Shim } {
+    provide { std.Unsafe } { provide { Shim, realm.Linked } {
         let j = job_of(job)
         let result = j.result.clone()
         put_back(job, move j)

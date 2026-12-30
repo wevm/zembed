@@ -1,0 +1,396 @@
+// Ports src/intl/collate.zig at 6818f0cd: the Unicode Collation Algorithm over the CLDR root
+// collation, as ICU's root collator computes it. A string goes to NFD through a window of code
+// points, then to collation elements: contractions (with discontiguous matching), prefix mappings,
+// and implicit weights for Han and unassigned code points. `intl.collator` adds a locale's
+// tailorings, numeric collation, variable weighting and caseFirst.
+//
+// The root (`collation.zint`) holds the packed elements, Han's radical-stroke order, the canonical
+// decompositions and the combining classes. A comparison holds no buffer that grows with its
+// strings. Departure from ICU, as in Zig: a segment of more than 128 combining marks loses
+// canonical order past the window.
+namespace intl.collate
+
+const IMPLICIT_WORD: u32 = 0xFFFF_FFFF
+
+/// One collation element. `p` is the primary as a sort key: the main weight in the high half (0:
+/// ignorable), a sub-weight for tailored, numeric and reordered primaries in the low half. `case`
+/// is 0 lower, 1 mixed, 2 upper.
+@derive(Copy)
+pub struct Ce { p: u64, s: u32, t: u32, case: u32 = 0 }
+
+/// The root collation's tables, read in place.
+pub struct Root {
+    var_top: u32
+    trailing: u32
+    common_s: u32
+    common_t: u32
+    digit_zero: u32
+    unified: intl.data.Table
+    map: intl.data.Table
+    contractions: intl.data.Table
+    sequence: intl.data.Table
+    pool: intl.data.Table
+    prefix: intl.data.Table
+    zeros: intl.data.Table
+    han: intl.data.Table
+    decomp: intl.data.Table
+    decomp_pool: intl.data.Table
+    classes: intl.data.Table
+    groups: intl.data.Table
+}
+
+/// The root of `collation.zint`'s bytes, or none for another file.
+pub fn open(bytes: [u8]) -> Option<Root> {
+    let .Some(f) = intl.data.open(bytes, intl.data.COLLATION) else { return .None }
+    let consts = f.known(1)
+    let r = Root {
+        var_top: consts.cell(0, 0),
+        trailing: consts.cell(0, 1),
+        common_s: consts.cell(0, 2) << 3,
+        common_t: consts.cell(0, 3),
+        digit_zero: consts.cell(0, 4),
+        unified: f.known(2),
+        map: f.known(3),
+        contractions: f.known(4),
+        sequence: f.known(5),
+        pool: f.known(6),
+        prefix: f.known(7),
+        zeros: f.known(8),
+        han: f.known(9),
+        decomp: f.known(10),
+        decomp_pool: f.known(11),
+        classes: f.known(12),
+        groups: f.known(13),
+    }
+    assert r.trailing > r.var_top
+    assert r.map.rows > 0
+    .Some(r)
+}
+
+/// How many rows of `t`, sorted by the number in their first two cells, hold at most `cp`.
+fn rows_up_to(t: intl.data.Table, cp: u32) -> u64 {
+    let lo: u64 = 0
+    let hi = t.rows
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if t.word(mid, 0) <= cp { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+
+/// The main keys of a script group's primaries, such as `Cyrl`'s. Han's are the implicit ones, by
+/// radical and strokes or a locale's order.
+pub fn Root.group(r: Root, code: [u8]) -> Option<(u64, u64)> {
+    if code.len() != 4 { return .None }
+    if code.eq("Hani") { return .Some((0x1_0000, 0x4_0000 - 1)) }
+    let word = std.bytes.load_u32_le(code, 0)
+    for i in 0..r.groups.rows {
+        if r.groups.word(i, 0) == word { return .Some((r.main_key(r.groups.cell(i, 2)), r.main_key(r.groups.cell(i, 3)))) }
+    }
+    .None
+}
+
+/// The sort-key position of a primary rank: implicit primaries sit between the explicit ones and
+/// the trailing ones (U+FFFD, U+FFFF). U+FDD1's primary is between Han and the other implicit ones.
+pub fn Root.main_key(r: Root, rank: u32) -> u64 {
+    if rank + 1 < r.trailing { return rank.to_u64() }
+    if rank + 1 == r.trailing { 0x4_0000 } else { rank.to_u64() + 0x20_0000 }
+}
+
+pub fn Root.unpack(r: Root, w: u32) -> Ce {
+    let rank = w >> 16
+    Ce { p: if rank == 0 { 0 } else { r.main_key(rank) << 32 }, s: ((w >> 7) & 0x1FF) << 3, t: (w >> 2) & 31, case: w & 3 }
+}
+
+/// A Han run's packed value: its position and its first code point.
+fn run_value(t: intl.data.Table, i: u64) -> u64 { t.word(i, 0).to_u64() | t.cell(i, 2).to_u64() << 32 }
+
+fn run_start(v: u64) -> u32 { (v & 0x3_FFFF).to_u32() + 0x3400 }
+
+/// The radical-stroke position of a Han code point, or none.
+pub fn Root.han_position(r: Root, cp: u32) -> Option<u64> {
+    if cp < 0x3400 { return .None }
+    let is_han = false
+    for i in 0..r.unified.rows { if cp >= r.unified.word(i, 0) && cp <= r.unified.word(i, 2) { is_han = true } }
+    if !is_han { return .None }
+    let lo: u64 = 0
+    let hi = r.han.rows
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if run_start(run_value(r.han, mid)) <= cp { lo = mid + 1 } else { hi = mid }
+    }
+    if lo == 0 { return .None }
+    let v = run_value(r.han, lo - 1)
+    .Some((v >> 18) + (cp - run_start(v)).to_u64())
+}
+
+/// Implicit weights, after the table's explicit primaries: Han by radical and strokes, then
+/// everything else by code point.
+fn Root.implicit(r: Root, cp: u32, t: u32, case: u32) -> Ce {
+    let key = match r.han_position(cp) { .Some(at) => 0x1_0000 + at, .None => 0x4_0001 + cp.to_u64() }
+    Ce { p: key << 32, s: r.common_s, t, case }
+}
+
+/// The implicit element a pool word after `IMPLICIT_WORD` packs.
+fn Root.implicit_word(r: Root, w: u32) -> Ce { r.implicit(w & 0x1F_FFFF, (w >> 21) & 31, (w >> 26) & 3) }
+
+/// Appends the elements a packed pool span names: its start, then its length in five bits.
+pub fn Root.push_words(r: Root, span: u32, mut q: Queue) {
+    let i = (span >> 5).to_u64()
+    let end = i + (span & 31).to_u64()
+    while i < end {
+        let w = r.pool.word(i, 0)
+        if w == IMPLICIT_WORD && i + 1 < end {
+            q.push(r.implicit_word(r.pool.word(i + 1, 0)))
+            i += 2
+        } else {
+            q.push(r.unpack(w))
+            i += 1
+        }
+    }
+}
+
+/// The map entry whose run holds a code point: its first code point, its kind and its word.
+@derive(Copy)
+struct Entry { start: u32, kind: u32, word: u32 }
+
+fn Root.entry(r: Root, cp: u32) -> Option<Entry> {
+    let lo: u64 = 0
+    let hi = r.map.rows
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if r.map.word(mid, 0) >> 11 <= cp { lo = mid + 1 } else { hi = mid }
+    }
+    if lo == 0 { return .None }
+    let head = r.map.word(lo - 1, 0)
+    if cp - (head >> 11) > head & 0x1FF { return .None }
+    .Some(Entry { start: head >> 11, kind: (head >> 9) & 3, word: r.map.word(lo - 1, 2) })
+}
+
+/// Appends the elements of one code point without context.
+pub fn Root.single(r: Root, cp: u32, mut q: Queue) {
+    let .Some(e) = r.entry(cp) else { return q.push(r.implicit(cp, r.common_t, 0)) }
+    match e.kind {
+        0 => q.push(r.unpack(e.word + ((cp - e.start) << 16))),
+        1 => q.push(r.unpack(e.word)),
+        _ => r.push_words(e.word, mut q),
+    }
+}
+
+/// The first element of one code point without context.
+pub fn Root.first(r: Root, cp: u32) -> Ce {
+    let .Some(e) = r.entry(cp) else { return r.implicit(cp, r.common_t, 0) }
+    if e.kind == 0 { return r.unpack(e.word + ((cp - e.start) << 16)) }
+    if e.kind == 1 { return r.unpack(e.word) }
+    let at = (e.word >> 5).to_u64()
+    let w = r.pool.word(at, 0)
+    if w == IMPLICIT_WORD { r.implicit_word(r.pool.word(at + 1, 0)) } else { r.unpack(w) }
+}
+
+/// The canonical combining class of `cp`.
+fn Root.combining(r: Root, cp: u32) -> u32 {
+    if cp < 0x300 { return 0 }
+    let n = rows_up_to(r.classes, cp)
+    if n == 0 { return 0 }
+    if cp - r.classes.word(n - 1, 0) >= r.classes.cell(n - 1, 2) { 0 } else { r.classes.cell(n - 1, 3) }
+}
+
+/// Puts the canonical decomposition of `cp` in `out`, and returns its length.
+fn Root.decompose(r: Root, cp: u32, mut out: [u32; 4]) -> u64 {
+    out[0] = cp
+    if cp < 0xC0 { return 1 }
+    if cp >= 0xAC00 && cp <= 0xD7A3 {
+        let s = cp - 0xAC00
+        out[0] = 0x1100 + s / 588
+        out[1] = 0x1161 + s % 588 / 28
+        out[2] = 0x11A7 + s % 28
+        return if s % 28 == 0 { 2 } else { 3 }
+    }
+    let lo: u64 = 0
+    let hi = r.decomp.rows
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        let w = r.decomp.word(mid, 0)
+        let key = w & 0xFF_FFFF
+        if key == cp {
+            let n = std.num.min((w >> 24).to_u64(), 4)
+            let at = r.decomp.cell(mid, 2).to_u64()
+            for k in 0..n { out[k] = r.decomp_pool.word(at + k, 0) & 0x1F_FFFF }
+            return n
+        }
+        if key < cp { lo = mid + 1 } else { hi = mid }
+    }
+    1
+}
+
+/// The value of a decimal digit, or none.
+pub fn Root.digit(r: Root, cp: u32) -> Option<u8> {
+    if cp < '0' { return .None }
+    if cp <= '9' { return .Some((cp - '0').to_u8()) }
+    if cp < 0x660 { return .None }
+    let n = rows_up_to(r.zeros, cp)
+    if n == 0 { return .None }
+    let v = cp - r.zeros.word(n - 1, 0)
+    if v < 10 { .Some(v.to_u8()) } else { .None }
+}
+
+/// The prefix mapping of `cp` after `before`, as a packed element.
+pub fn Root.prefix_of(r: Root, before: u32, cp: u32) -> Option<u32> {
+    let lo: u64 = 0
+    let hi = r.prefix.rows
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if r.prefix.word(mid, 0) < cp { lo = mid + 1 } else { hi = mid }
+    }
+    while lo < r.prefix.rows && r.prefix.word(lo, 0) == cp {
+        if r.prefix.word(lo, 2) == before { return .Some(r.prefix.word(lo, 4)) }
+        lo += 1
+    }
+    .None
+}
+
+/// The most elements a position yields. It yields at most 31 pool words, so a queue holds every
+/// one, and a full queue drops what it cannot hold.
+const MAX_QUEUE: u64 = 64
+
+/// The elements one position yields.
+pub struct Queue { items: Vec<Ce> = [] }
+
+pub fn Queue.push(mut q: Queue, e: Ce) { if q.items.len() < MAX_QUEUE { q.items.push(e) } }
+
+const WINDOW: u64 = 256
+
+/// A string in NFD through a window of code points. `pos` is the position being collated, and the
+/// code point before it stays in the window for prefix mappings. Each call takes the same root and
+/// string.
+pub struct Text {
+    at: u64 = 0
+    cps: [u32; 256] = [0; 256]
+    classes: [u32; 256] = [0; 256]
+    used: [bool; 256] = [false; 256]
+    len: u64 = 0
+    pos: u64 = 0
+    stage: [u32; 4] = [0; 4]
+    stage_len: u64 = 0
+    stage_at: u64 = 0
+}
+
+pub fn Text.reset(mut t: Text) {
+    t.at = 0
+    t.len = 0
+    t.pos = 0
+    t.stage_len = 0
+    t.stage_at = 0
+}
+
+/// The next code point of the NFD text, not yet in the window.
+fn Text.peek(mut t: Text, r: Root, src: [u8]) -> Option<u32> {
+    if t.stage_at == t.stage_len {
+        if t.at >= src.len() { return .None }
+        let next = decode(src, t.at)
+        t.at += next.len
+        t.stage_len = r.decompose(next.cp, mut t.stage)
+        t.stage_at = 0
+    }
+    .Some(t.stage[t.stage_at])
+}
+
+/// Appends the next code point in canonical order, or returns false at the end.
+fn Text.append_one(mut t: Text, r: Root, src: [u8]) -> bool {
+    if t.len == WINDOW { return false }
+    let .Some(cp) = t.peek(r, src) else { return false }
+    t.stage_at += 1
+    let class = r.combining(cp)
+    let k = t.len
+    t.used[k] = false
+    t.len += 1
+    while class != 0 && k > t.pos && t.classes[k - 1] > class {
+        t.cps[k] = t.cps[k - 1]
+        t.classes[k] = t.classes[k - 1]
+        k -= 1
+    }
+    t.cps[k] = cp
+    t.classes[k] = class
+    true
+}
+
+/// Fills the window through index `i` and the end of its segment, as far as the text goes.
+pub fn Text.ensure(mut t: Text, r: Root, src: [u8], i: u64) {
+    while t.len <= i { if !t.append_one(r, src) { return } }
+    while t.peek(r, src) is .Some(cp) { if r.combining(cp) == 0 || !t.append_one(r, src) { return } }
+}
+
+pub fn Text.get(mut t: Text, r: Root, src: [u8], i: u64) -> Option<u32> {
+    t.ensure(r, src, i)
+    if i < t.len { .Some(t.cps[i]) } else { .None }
+}
+
+/// Moves to the next position, sliding the window when it passes its middle.
+pub fn Text.advance(mut t: Text) {
+    assert t.pos < t.len
+    t.pos += 1
+    if t.pos <= WINDOW / 2 { return }
+    let shift = t.pos - 1
+    let keep = t.len - shift
+    for i in 0..keep {
+        t.cps[i] = t.cps[i + shift]
+        t.classes[i] = t.classes[i + shift]
+        t.used[i] = t.used[i + shift]
+    }
+    t.len = keep
+    t.pos = 1
+}
+
+/// The code point at `at`, U+FFFD for each byte of an invalid sequence.
+@inline
+pub fn decode(src: [u8], at: u64) -> intl.Scalar { intl.scalar_at(src, at) ?? intl.Scalar { cp: 0xFFFD, len: 1 } }
+
+/// A contraction's packed pool span, and the positions it takes besides the first.
+@derive(Copy)
+pub struct Match { span: u32, taken: [u64; 8] = [0; 8], count: u64 = 0 }
+
+/// The longest contraction that starts at position `i`, matched past combining marks.
+pub fn Root.contraction(r: Root, mut t: Text, src: [u8], i: u64) -> Option<Match> {
+    let c = t.cps[i]
+    let lo: u64 = 0
+    let hi = r.contractions.rows
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if r.first_of(mid) < c { lo = mid + 1 } else { hi = mid }
+    }
+    while lo < r.contractions.rows && r.first_of(lo) == c {
+        let m = r.match_at(mut t, src, i, lo)
+        if m is .Some(_) { return m }
+        lo += 1
+    }
+    .None
+}
+
+/// The first code point of contraction `e`.
+fn Root.first_of(r: Root, e: u64) -> u32 { r.sequence.word((r.contractions.word(e, 0) >> 3).to_u64(), 0) }
+
+fn Root.match_at(r: Root, mut t: Text, src: [u8], i: u64, e: u64) -> Option<Match> {
+    let head = r.contractions.word(e, 0)
+    let at = (head >> 3).to_u64()
+    let m = Match { span: r.contractions.word(e, 2) }
+    let j = i + 1
+    // The highest combining class skipped over (a discontiguous match).
+    let skipped: u32 = 0
+    for k in 1..(head & 7).to_u64() {
+        let want = r.sequence.word(at + k, 0)
+        while true {
+            let .Some(cp) = t.get(r, src, j) else { return .None }
+            let class = t.classes[j]
+            j += 1
+            if t.used[j - 1] { continue }
+            if cp == want && (skipped == 0 || (class != 0 && skipped < class)) {
+                m.taken[m.count] = j - 1
+                m.count += 1
+                break
+            }
+            if class == 0 { return .None }
+            skipped = std.num.max(skipped, class)
+        }
+    }
+    .Some(m)
+}

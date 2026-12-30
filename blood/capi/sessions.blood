@@ -114,10 +114,10 @@ fn Seat.receive(mut s: Seat, move kept: Option<sdk.Returned>) {
 
 @export("zb_session_create")
 pub fn session_create(view: u64, options: [u8], mut out: u64) -> i32 {
-    provide { std.Unsafe } { provide { Shim } {
+    provide { std.Unsafe } { provide { Shim, realm.Linked } {
         let v = view_of(view)
         let made = provide { Program(v.host), Storage(v.host) } {
-            provide { sdk.Served(v.remotes) } { v.image.with { own => try created(v, realm_of(own, realm.IMAGE), options) } }
+            provide { sdk.Served(v.remotes) } { with_realm(v.image) { image => try created(v, image, options) } }
         }
         seated(move v, move made, mut out)
     } }
@@ -130,10 +130,10 @@ fn created(v: View, image: cell.Image, options: [u8]) -> sdk.Session needs { sdk
 
 @export("zb_session_restore")
 pub fn session_restore(view: u64, snapshot: [u8], options: [u8], mut out: u64) -> i32 {
-    provide { std.Unsafe } { provide { Shim } {
+    provide { std.Unsafe } { provide { Shim, realm.Linked } {
         let v = view_of(view)
         let made = provide { Program(v.host), Storage(v.host) } {
-            provide { sdk.Served(v.remotes) } { v.image.with { own => try reopened(v, realm_of(own, realm.IMAGE), snapshot, options) } }
+            provide { sdk.Served(v.remotes) } { with_realm(v.image) { image => try reopened(v, image, snapshot, options) } }
         }
         seated(move v, move made, mut out)
     } }
@@ -156,7 +156,7 @@ fn seated(move v: View, move made: Result<sdk.Session, sdk.Error>, mut out: u64)
 
 @export("zb_session_release")
 pub fn session_release(session: u64) {
-    provide { std.Unsafe } { provide { Shim } {
+    provide { std.Unsafe } { provide { Shim, realm.Linked } {
         let s = seat_of(session)
         for own in move std.mem.replace(mut s.session, []) { own.release() }
         s.shares -= 1
@@ -167,7 +167,7 @@ pub fn session_release(session: u64) {
 /// Refuses every later call on the session, or fails while a turn holds it.
 @export("zb_session_close")
 pub fn session_close(session: u64) -> i32 {
-    provide { std.Unsafe } { provide { Shim } {
+    provide { std.Unsafe } { provide { Shim, realm.Linked } {
         let s = seat_of(session)
         let refused = s.refusal()
         let busy = refused == .Some(.Busy)
@@ -179,7 +179,7 @@ pub fn session_close(session: u64) -> i32 {
 
 @export("zb_session_snapshot")
 pub fn session_snapshot(session: u64, reply: u64) -> i32 {
-    provide { std.Unsafe } { provide { Shim } {
+    provide { std.Unsafe } { provide { Shim, realm.Linked } {
         let s = seat_of(session)
         let out: Vec<u8> = []
         // A session writes its active manual turn, so only a close refuses here.
@@ -187,7 +187,7 @@ pub fn session_snapshot(session: u64, reply: u64) -> i32 {
             .Err(.Closed)
         } else {
             let setup = s.home.image.share()
-            let taken = setup.with { own => try s.session[0].snapshot(realm_of(own, realm.IMAGE), mut out) }
+            let taken = with_realm(setup) { image => try s.session[0].snapshot(image, mut out) }
             setup.release()
             taken
         }
@@ -199,7 +199,7 @@ pub fn session_snapshot(session: u64, reply: u64) -> i32 {
 /// Claims the manual turn a restored session holds at a pause or wait.
 @export("zb_session_current")
 pub fn session_current(session: u64, mut out: u64) -> i32 {
-    provide { std.Unsafe } { provide { Shim } {
+    provide { std.Unsafe } { provide { Shim, realm.Linked } {
         let s = seat_of(session)
         let refused = s.refusal()
         if refused is .None { if !s.session[0].current() { refused = .Some(.NotPaused) } }
@@ -235,7 +235,7 @@ fn Seat.turn_job(mut s: Seat, raw: u64, generation: u64, holds: bool, mut out: u
 
 @export("zb_session_spawn")
 pub fn session_spawn(session: u64, source: [u8], options: [u8], mut out: u64) -> i32 {
-    provide { std.Unsafe } { provide { Shim } {
+    provide { std.Unsafe } { provide { Shim, realm.Linked } {
         let s = seat_of(session)
         if s.refusal() is .Some(e) {
             seat_back(session, move s)
@@ -263,7 +263,7 @@ fn turned(mut s: sdk.Session, source: [u8], options: [u8]) -> u64 needs { sdk.Ho
 
 @export("zb_session_exec")
 pub fn session_exec(session: u64, source: [u8], options: [u8], mut out: u64) -> i32 {
-    provide { std.Unsafe } { provide { Shim } {
+    provide { std.Unsafe } { provide { Shim, realm.Linked } {
         let s = seat_of(session)
         if s.refusal() is .Some(e) {
             seat_back(session, move s)

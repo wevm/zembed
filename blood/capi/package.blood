@@ -8,8 +8,8 @@ Package {
         Dep { name: "cell" },
         Dep { name: "files" },
         Dep { name: "js" },
-        Dep { name: "realm" },
-        Dep { name: "sdk" },
+        Dep { name: "realm", allow_ffi: true },
+        Dep { name: "sdk", allow_ffi: true },
     ]
     ffi: Ffi {
         symbols: ["zb_*", "zbs_*"]

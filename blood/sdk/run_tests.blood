@@ -18,7 +18,10 @@ layer Absent: Backends { fn call(_op: u32, _path: [u8], _arg: [u8], mut _reply: 
 
 const TOOLS: str = r#"{"tools":[{"type":"javascript"},{"type":"fs"},{"type":"tool","name":"web","actions":[{"name":"get"}]},{"type":"tool","name":"calc","actions":[{"name":"same","sync":true},{"name":"fail","sync":true}]}],"files":[{"path":"/work/a","data":"aGk="}]}"#
 
-priv fn realm_image(linked: realm.Aligned) -> cell.Image from { linked } { cell.Image { stored: linked.bytes, linked: linked.bytes, engine: realm.ENGINE, prelude: realm.PRELUDE } }
+/// Lends `body` the realm the test program links.
+priv fn lent<T: std.Storable + ?Discard>(body: cell.Image -> T from {}) -> T needs { realm.Linked } {
+    realm.lend { stored => body(cell.Image { stored, linked: stored, engine: realm.ENGINE, prelude: realm.PRELUDE }) }
+}
 
 priv fn test_runtime() -> Runtime needs { Host, files.Host } fails { Error } {
     let named: Vec<Slot> = []
@@ -33,10 +36,10 @@ priv fn test_runtime() -> Runtime needs { Host, files.Host } fails { Error } {
 }
 
 /// Drives a run to its end. Each tool call echoes its input, and each timer fires.
-priv fn driven(mut s: Steps, mut trace: Vec<u8>) -> Vec<u8> needs { Host, files.Host } fails { Error } {
+priv fn driven(image: cell.Image, mut s: Steps, mut trace: Vec<u8>) -> Vec<u8> needs { Host, files.Host } fails { Error } {
     let out: Vec<u8> = []
     for _ in 0..100 {
-        let progress = s.step(realm_image(realm.IMAGE))?
+        let progress = s.step(image)?
         if progress == .Done {
             s.push_result(mut out)?
             return out
@@ -59,9 +62,9 @@ priv fn driven(mut s: Steps, mut trace: Vec<u8>) -> Vec<u8> needs { Host, files.
     fail .Limited
 }
 
-priv fn begun(rt: Runtime, source: str, options: str, mut trace: Vec<u8>) -> Vec<u8> needs { Host, files.Host } fails { Error } {
-    let s = move rt.begin(rt.root(), realm_image(realm.IMAGE), source, parse_exec(options)?)?
-    let done = try driven(mut s, mut trace)
+priv fn begun(image: cell.Image, rt: Runtime, source: str, options: str, mut trace: Vec<u8>) -> Vec<u8> needs { Host, files.Host } fails { Error } {
+    let s = move rt.begin(rt.root(), image, source, parse_exec(options)?)?
+    let done = try driven(image, mut s, mut trace)
     s.release()
     match done {
         .Ok(text) => text,
@@ -69,9 +72,9 @@ priv fn begun(rt: Runtime, source: str, options: str, mut trace: Vec<u8>) -> Vec
     }
 }
 
-priv fn hosted(source: str, options: str, mut trace: Vec<u8>) -> Vec<u8> needs { Host, files.Host } fails { Error } {
+priv fn hosted(image: cell.Image, source: str, options: str, mut trace: Vec<u8>) -> Vec<u8> needs { Host, files.Host } fails { Error } {
     let rt = move test_runtime()?
-    let done = try begun(rt, source, options, mut trace)
+    let done = try begun(image, rt, source, options, mut trace)
     rt.release()
     match done {
         .Ok(text) => text,
@@ -79,10 +82,10 @@ priv fn hosted(source: str, options: str, mut trace: Vec<u8>) -> Vec<u8> needs {
     }
 }
 
-priv fn ran(source: str, options: str, mut trace: Vec<u8>) -> Vec<u8> fails { Error } {
+priv fn ran(source: str, options: str, mut trace: Vec<u8>) -> Vec<u8> needs { realm.Linked } fails { Error } {
     provide { Fixed, Absent } {
         let remotes = Shared.new_mutex(Remotes {})
-        let done = provide { Served(remotes) } { try hosted(source, options, mut trace) }
+        let done = provide { Served(remotes) } { lent { image => try hosted(image, source, options, mut trace) } }
         remotes.release_mutex()
         match done {
             .Ok(text) => text,
@@ -92,8 +95,10 @@ priv fn ran(source: str, options: str, mut trace: Vec<u8>) -> Vec<u8> fails { Er
 }
 
 test "a run settles its calls and names each operation" {
-    let trace: Vec<u8> = []
-    let out = ran(r#"const a = await tools.web.get({ q: 1 }); await new Promise((r) => setTimeout(r, 5)); text(a.q); 3"#, r#"{"id":"r"}"#, mut trace)?
-    std.test.assert_eq_str("text", std.text.from_utf8_lossy(trace), "web.get {\"q\":1} r/1\n")
-    std.test.assert_eq_str("text", std.text.from_utf8_lossy(out), r#"{"status":"ok","output":[{"type":"text","text":"1"}],"logs":[],"stored":{},"value":3}"#)
+    provide { realm.Linked } {
+        let trace: Vec<u8> = []
+        let out = ran(r#"const a = await tools.web.get({ q: 1 }); await new Promise((r) => setTimeout(r, 5)); text(a.q); 3"#, r#"{"id":"r"}"#, mut trace)?
+        std.test.assert_eq_str("text", std.text.from_utf8_lossy(trace), "web.get {\"q\":1} r/1\n")
+        std.test.assert_eq_str("text", std.text.from_utf8_lossy(out), r#"{"status":"ok","output":[{"type":"text","text":"1"}],"logs":[],"stored":{},"value":3}"#)
+    }
 }

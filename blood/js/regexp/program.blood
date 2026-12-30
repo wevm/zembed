@@ -130,7 +130,8 @@ fn range_at(code: [u8], pc: u32, i: u32) -> js.unicode.Range {
         return js.unicode.Range { low: c, high: c }
     }
     let at = pc + 4 + i * 8
-    js.unicode.Range { low: read_u32(code, at), high: read_u32(code, at + 4) }
+    let pair = std.bytes.load_u64_le(code, at.to_u64())
+    js.unicode.Range { low: pair.to_u32(), high: (pair >> 32).to_u32() }
 }
 
 /// Whether the character tests at `a` and `b`, each a character or a class of sorted ranges,

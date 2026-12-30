@@ -2,7 +2,8 @@
 // around it: a request line in, a completion line out.
 namespace zembed_cell
 
-struct Running { id: Vec<u8>, cell: cell.Cell }
+/// `cell` holds the one cell, since a move of a cell copies ten kilobytes.
+struct Running { id: Vec<u8>, cell: Vec<cell.Cell> }
 
 /// The cells of one process.
 pub struct Server {
@@ -10,8 +11,9 @@ pub struct Server {
     /// In the order they started.
     running: Vec<Running> = []
     /// The last cell that ended, which the next cell reuses (`cell.Cell.recycle`), so a process
-    /// that runs cells one after another restores the realm into memory it already holds.
-    idle: Option<cell.Cell> = .None
+    /// that runs cells one after another restores the realm into memory it already holds. Empty
+    /// without one.
+    idle: Vec<cell.Cell> = []
     /// No cell of this protocol shares its budget, so the trees stay empty.
     trees: cell.budget.Trees
 }
@@ -37,9 +39,9 @@ pub fn Server.serve(mut s: Server, image: cell.Image, line: [u8], mut out: Vec<u
         .Silent => {},
         .Refused(report) => push_reply(mut out, 2, report, ""),
         .Ran { at, state } => {
-            let text = if snapshot && state == .Waiting { encode_snapshot(mut s.running[at].cell, image) } else { [] }
+            let text = if snapshot && state == .Waiting { encode_snapshot(mut s.running[at].cell[0], image) } else { [] }
             let full: [u8] = "{\"error\":\"out of memory\"}"
-            let written = s.running[at].cell.report()
+            let written = s.running[at].cell[0].report()
             push_reply(mut out, state.byte(), if written.is_empty() { full } else { written }, text)
             if state != .Waiting { s.retire(at) }
         },
@@ -70,14 +72,14 @@ fn Server.step(mut s: Server, image: cell.Image, line: [u8], request: Request) -
             .Some(given) => given,
             .None => cell.EMPTY_CONTEXT,
         }
-        return .Ran { at, state: s.running[at].cell.start_with_language(image, context, source, language) }
+        return .Ran { at, state: s.running[at].cell[0].start_with_language(image, context, source, language) }
     }
     let .Some(at) = s.find(id) else { return .Refused("{\"error\":\"the cell is not running\"}") }
     let value = settled_value(line)
     if request.call is .None || value is .None {
         return .Refused("{\"error\":\"the cell's request names no call\"}")
     }
-    match try s.running[at].cell.resolve(request.call ?? 0, value ?? "", request.failed) {
+    match try s.running[at].cell[0].resolve(request.call ?? 0, value ?? "", request.failed) {
         .Ok(state) => .Ran { at, state },
         .Err(_) => .Refused("{\"error\":\"the cell has no such call waiting\"}"),
     }
@@ -99,22 +101,20 @@ fn Server.find(s: Server, id: [u8]) -> Option<u64> {
 }
 
 /// A fresh cell: the idle one recycled, or a new one when there is none or it fails.
-fn Server.fresh(mut s: Server, image: cell.Image) -> cell.Cell needs { cell.Host } fails { cell.Error } {
-    if std.mem.replace(mut s.idle, .None) is .Some(last) {
-        let c = move last
-        if (try c.recycle(mut s.trees, image)) is .Ok(_) { return c }
-    }
-    cell.Cell.open(s.limits, image)?
+fn Server.fresh(mut s: Server, image: cell.Image) -> Vec<cell.Cell> needs { cell.Host } fails { cell.Error } {
+    let last = std.mem.replace(mut s.idle, [])
+    if !last.is_empty() && (try last[0].recycle(mut s.trees, image)) is .Ok(_) { return last }
+    [cell.Cell.open(s.limits, image)?]
 }
 
 /// Ends the running cell at `at`. It stays as the idle one unless another cell is idle.
 fn Server.retire(mut s: Server, at: u64) {
     if s.running.try_remove(at) is .Some(ended) {
         let c = ended.cell
-        if s.idle is .None {
-            s.idle = .Some(move c)
+        if s.idle.is_empty() {
+            s.idle = move c
         } else {
-            c.close(mut s.trees)
+            c[0].close(mut s.trees)
         }
     }
 }
@@ -149,14 +149,14 @@ fn encode_snapshot(mut c: cell.Cell, image: cell.Image) -> Vec<u8> {
 
 /// A cell thawed from base64 snapshot `encoded`, whose report lists every call it waits on, or
 /// none when the text or the snapshot is refused.
-fn thaw(limits: cell.Limits, image: cell.Image, encoded: [u8]) -> Option<cell.Cell> needs { cell.Host } {
+fn thaw(limits: cell.Limits, image: cell.Image, encoded: [u8]) -> Option<Vec<cell.Cell>> needs { cell.Host } {
     let bytes = match try std.enc.base64_decode_vec_with(encoded, .Standard, .Strict) {
         .Ok(bytes) => bytes,
         .Err(_) => return .None,
     }
-    let c = match try cell.Cell.thaw(limits, image, bytes) {
-        .Ok(thawed) => thawed,
+    let c: Vec<cell.Cell> = match try cell.Cell.thaw(limits, image, bytes) {
+        .Ok(thawed) => [thawed],
         .Err(_) => return .None,
     }
-    if c.write_waiting() { .Some(c) } else { .None }
+    if c[0].write_waiting() { .Some(c) } else { .None }
 }

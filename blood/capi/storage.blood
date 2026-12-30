@@ -3,7 +3,7 @@ namespace capi
 
 @export("zb_fs")
 pub fn fs(view: u64, binary: u32, action: [u8], input: [u8], data: [u8], reply: u64) -> i32 {
-    provide { std.Unsafe } { provide { Shim } {
+    provide { std.Unsafe } { provide { Shim, realm.Linked } {
         let v = view_of(view)
         let out: Vec<u8> = []
         let done = provide { Program(v.host), Storage(v.host) } {
@@ -52,7 +52,7 @@ fn read_window(mut c: sdk.Core, who: sdk.Caller, path: [u8], offset: u64, length
 
 @export("zb_fs_read")
 pub fn fs_read(view: u64, path: [u8], offset: u64, length: u32, reserve: u64, out: u64) -> i32 {
-    provide { std.Unsafe } { provide { Shim } {
+    provide { std.Unsafe } { provide { Shim, realm.Linked } {
         let v = view_of(view)
         let who = v.rt.caller(v.policy)
         let done = provide { Program(v.host), Storage(v.host) } {
@@ -73,7 +73,7 @@ fn read_names(mut c: sdk.Core, who: sdk.Caller, path: [u8], reserve: u64, out: u
 
 @export("zb_fs_readdir")
 pub fn fs_readdir(view: u64, path: [u8], reserve: u64, out: u64) -> i32 {
-    provide { std.Unsafe } { provide { Shim } {
+    provide { std.Unsafe } { provide { Shim, realm.Linked } {
         let v = view_of(view)
         let who = v.rt.caller(v.policy)
         let done = provide { Program(v.host), Storage(v.host) } {
@@ -103,7 +103,7 @@ fn write_file(mut c: sdk.Core, who: sdk.Caller, mode: u32, path: [u8], data: [u8
 
 @export("zb_fs_write")
 pub fn fs_write(view: u64, mode: u32, path: [u8], data: [u8], out: u64) -> i32 {
-    provide { std.Unsafe } { provide { Shim } {
+    provide { std.Unsafe } { provide { Shim, realm.Linked } {
         let v = view_of(view)
         let who = v.rt.caller(v.policy)
         let done = provide { Program(v.host), Storage(v.host) } {
@@ -121,7 +121,7 @@ fn read_stat(mut c: sdk.Core, who: sdk.Caller, path: [u8], follow: bool, out: u6
 
 @export("zb_fs_stat")
 pub fn fs_stat(view: u64, path: [u8], follow: u32, out: u64) -> i32 {
-    provide { std.Unsafe } { provide { Shim } {
+    provide { std.Unsafe } { provide { Shim, realm.Linked } {
         let v = view_of(view)
         let who = v.rt.caller(v.policy)
         let done = provide { Program(v.host), Storage(v.host) } {
