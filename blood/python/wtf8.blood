@@ -53,10 +53,23 @@ pub fn count(text: [u8]) -> u64 {
 
 /// The byte offset of code point `index`, or the length of `text` past its last one.
 pub fn offset(text: [u8], index: u64) -> u64 {
+    // A code point starts at each byte but `10xxxxxx`, so whole words pass while they hold no more starts
+    // than remain.
     let at: u64 = 0
-    for _ in 0..index {
-        if at >= text.len() { break }
-        at += len(text[at])
+    let left = index
+    while at + 8 <= text.len() {
+        let w = std.bytes.load_u64_le(text, at)
+        let starts = 8 - (w >> 7 & ~(w >> 6) & 0x0101_0101_0101_0101).popcount()
+        if starts > left { break }
+        left -= starts
+        at += 8
+    }
+    while at < text.len() {
+        if text[at] & 0xC0 != 0x80 {
+            if left == 0 { break }
+            left -= 1
+        }
+        at += 1
     }
     at
 }

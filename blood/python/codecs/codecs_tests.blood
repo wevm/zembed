@@ -143,3 +143,17 @@ test "encoding names" {
     normalize_name("--ISO 8859--1.x-", mut out)
     assert out[0..].eq("ISO_8859_1.x")
 }
+
+test "the offset of a code point is where a walk reaches it" {
+    verify.property(seed: 35, trials: 1000) { mut t =>
+        let plain = text(mut t, true)
+        let at: u64 = 0
+        let index: u64 = 0
+        while at < plain.len() {
+            if python.wtf8.offset(plain, index) != at { return false }
+            let _ = python.wtf8.next(plain, mut at)
+            index += 1
+        }
+        python.wtf8.offset(plain, index) == plain.len() && python.wtf8.offset(plain, index + 9) == plain.len()
+    }
+}
