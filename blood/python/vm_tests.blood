@@ -126,6 +126,11 @@ test "values that stop the Zig engine's host raise" {
         == b"'str' object cannot be interpreted as an integer\n"
 }
 
+test "a property's slots called without their arguments raise" {
+    assert printed(b"p = property(len, len, len)\nfor n in ('__set__', '__delete__', 'setter'):\n  try: getattr(p, n)()\n  except TypeError as e: print(e)")
+        == b"expected 2 arguments, got 0\nexpected 1 argument, got 0\nexpected 1 argument, got 0\n"
+}
+
 test "a comparison that fails leaves the next one its whole depth" {
     assert printed(b"def deep(n):\n  x = []\n  for i in range(n): x = [x]\n  return x\nfor i in range(3):\n  try: deep(3000) == deep(3000)\n  except RecursionError: pass\nprint(deep(990) == deep(990))")
         == b"True\n"

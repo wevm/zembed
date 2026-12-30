@@ -677,30 +677,41 @@ priv fn property_init(mut vm: python.Vm, a: python.call.Args) -> python.Value fa
 
 /// Calls the function in slot `slot` of a property, or raises that the property has no `what`.
 priv fn property_call(
-    mut vm: python.Vm, a: python.call.Args, slot: u32, what: [u8], args: python.Vals,
+    mut vm: python.Vm, a: python.call.Args, slot: u32, what: [u8], want: u64,
 ) -> python.Value fails { python.Error } {
     let f = vm.heap.get(a.at(vm, 0).as_ref(), slot)
     if f == python.NONE { fail vm.raise_msg(.AttributeError, python.cat([b"property has no ", what])) }
+    takes(mut vm, a, want)?
+    let args = if want == 1 { vm.vals([a.at(vm, 1)]) } else { vm.vals([a.at(vm, 1), a.at(vm, 2)]) }
     fail vm.tail_call(f, args, python.NONE)
 }
 
 priv fn property_get(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     if a.count() < 2 || a.at(vm, 1) == python.NONE { return a.at(vm, 0) }
-    property_call(mut vm, a, 0, b"getter", vm.vals([a.at(vm, 1)]))?
+    property_call(mut vm, a, 0, b"getter", 1)?
 }
 
 @inline
 priv fn property_set(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
-    property_call(mut vm, a, 1, b"setter", vm.vals([a.at(vm, 1), a.at(vm, 2)]))?
+    property_call(mut vm, a, 1, b"setter", 2)?
 }
 
 @inline
 priv fn property_delete(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
-    property_call(mut vm, a, 2, b"deleter", vm.vals([a.at(vm, 1)]))?
+    property_call(mut vm, a, 2, b"deleter", 1)?
+}
+
+/// Raises CPython's error of a slot wrapper that lacks one of the `want` arguments after its receiver,
+/// which stops the Zig engine's host.
+priv fn takes(mut vm: python.Vm, a: python.call.Args, want: u64) fails { python.Error } {
+    if a.count() > want { return }
+    let plural = if want == 1 { b" argument, got "[..] } else { b" arguments, got "[..] }
+    fail vm.type_error(python.cat([b"expected ", python.dec(want), plural, python.dec(a.count().saturating_sub(1))]))
 }
 
 /// A copy of the property with argument 1 in slot `slot`.
 priv fn property_copy(mut vm: python.Vm, a: python.call.Args, slot: u32) -> python.Value fails { python.Error } {
+    takes(mut vm, a, 1)?
     let old = a.at(vm, 0)
     let p = new_property(mut vm, python.object.class_of(vm, old))?.as_ref()
     vm.heap.copy_vals(vm.heap.values(p).sub(0, 5), vm.heap.values(old.as_ref()).sub(0, 5))
