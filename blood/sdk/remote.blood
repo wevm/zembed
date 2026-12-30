@@ -69,7 +69,11 @@ pub struct Remote {
     owner: Vec<Owner> = []
 }
 
-pub struct Remotes { all: Vec<Remote> = [] }
+pub struct Remotes {
+    all: Vec<Remote> = []
+    /// The places of the live mounts, whose files no volume call reaches.
+    refused: Vec<u32> = []
+}
 
 /// The backend at `place`, which each layer call names. The first call makes it.
 fn Remotes.at(mut r: Remotes, place: u32) -> u64 {
@@ -77,6 +81,9 @@ fn Remotes.at(mut r: Remotes, place: u32) -> u64 {
     r.all.push(Remote { place })
     r.all.len() - 1
 }
+
+/// A worker's answer serves one request.
+fn serves_once(op: u32) -> bool { is_change(op) || op >= OP_BINDING }
 
 fn is_change(op: u32) -> bool { op == OP_WRITE || op == OP_MKDIR || op == OP_REMOVE || op == OP_RENAME }
 
@@ -127,7 +134,7 @@ fn Remote.prepare(mut r: Remote, op: u32, path: [u8], arg: [u8], mut reply: Vec<
         if !r.answers[i].same(op, path, arg) { continue }
         reply.push_bytes(r.answers[i].reply)
         let code = r.answers[i].code
-        if is_change(op) { let _ = r.answers.try_remove(i) }
+        if serves_once(op) { let _ = r.answers.try_remove(i) }
         return r.finish(op, path, arg, code, reply)
     }
     if is_change(op) {
@@ -189,11 +196,38 @@ fn kind_of(b: u8) -> files.Kind fails { files.Error } {
 }
 
 fn request(remotes: Shared<Mutex<Remotes>>, id: u32, op: u32, path: [u8], arg: [u8], mut reply: Vec<u8>) needs { Backends } fails { files.Error } {
+    let refused = remotes.with_mutex { mut all => {
+        for place in all.refused { if place == id { return true } }
+        false
+    } }
+    if refused { fail .Denied }
+    reply_error(ask_host(remotes, id, op, path, arg, mut reply))?
+}
+
+/// Ends an operation at `place`.
+fn ended_attempt(remotes: Shared<Mutex<Remotes>>, place: u32, pending: bool) {
+    remotes.with_mutex { mut all =>
+        let i = all.at(place)
+        all.all[i].end_attempt(pending)
+    }
+}
+
+/// A pending operation keeps its answers for the retry. A call that reached the host and ended
+/// otherwise drops them. A call that never reached it leaves them alone.
+fn Remote.end_attempt(mut r: Remote, pending: bool) {
+    let touched = r.touched
+    r.touched = false
+    r.cursor = 0
+    if touched && !pending { r.records.clear() }
+}
+
+/// The host's code for one request, from a replayed answer, the table or the host.
+fn ask_host(remotes: Shared<Mutex<Remotes>>, id: u32, op: u32, path: [u8], arg: [u8], mut reply: Vec<u8>) -> u32 needs { Backends } {
     let next = remotes.with_mutex { mut all =>
         let i = all.at(id)
         all.all[i].prepare(op, path, arg, mut reply)
     }
-    let code = match next {
+    match next {
         .Answered(code) => code,
         .Ask => {
             let code = Backends.call(op | id << 8, path, arg, mut reply)
@@ -204,7 +238,6 @@ fn request(remotes: Shared<Mutex<Remotes>>, id: u32, op: u32, path: [u8], arg: [
             code
         },
     }
-    reply_error(code)?
 }
 
 fn change(remotes: Shared<Mutex<Remotes>>, id: u32, op: u32, path: [u8], arg: [u8]) needs { Backends } fails { files.Error } {
@@ -278,17 +311,7 @@ pub layer Served(remotes: view Shared<Mutex<Remotes>>): files.Host needs { Backe
         }
     }
 
-    /// A pending operation keeps its answers for the retry. A call that reached the host and
-    /// ended otherwise drops them. A call that never reached it leaves them alone.
-    fn attempt(id: u32, pending: bool) {
-        remotes.with_mutex { mut all =>
-            let i = all.at(id)
-            let touched = all.all[i].touched
-            all.all[i].touched = false
-            all.all[i].cursor = 0
-            if touched && !pending { all.all[i].records.clear() }
-        }
-    }
+    fn attempt(id: u32, pending: bool) { ended_attempt(remotes, id, pending) }
 
     fn commit(id: u32, mut upper: files.Volume, request: files.Request) -> files.Reply fails { files.Error } {
         remotes.with_mutex { mut all => {

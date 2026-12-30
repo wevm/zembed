@@ -280,6 +280,7 @@ pub struct Core {
     /// started from.
     overlay_paths: Vec<Vec<u8>> = []
     initial: Vec<u32> = []
+    lives: Vec<Live> = []
     /// Why the last restore refused its snapshot's locales, or empty.
     refusal: Vec<u8> = []
     /// The restored runs that guard the volume.

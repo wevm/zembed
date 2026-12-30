@@ -60,6 +60,7 @@ typedef struct {
 } zb_host;
 
 struct zembed_store { uint64_t raw; };
+struct zembed_live { uint64_t raw; };
 struct zembed_runtime { uint64_t raw; zb_host *host; bool owner; };
 struct zembed_job { uint64_t raw; zb_host *host; };
 struct zembed_session { uint64_t raw; zb_host *host; };
@@ -761,6 +762,35 @@ void zembed_store_release(zembed_store *store) {
   free(store);
 }
 
+int32_t zembed_live_claim(zembed_runtime *view, zembed_str mount, zembed_live **out) {
+  *out = NULL;
+  uint64_t raw = 0;
+  int32_t code = zb_live_claim(view->raw, STR(mount), &raw);
+  CHECK();
+  if (code != 0) return code;
+  zembed_live *live = malloc(sizeof(zembed_live));
+  if (live == NULL) {
+    zb_live_release(raw);
+    CHECK();
+    return ZEMBED_STATUS_OUT_OF_MEMORY;
+  }
+  *live = (zembed_live){raw};
+  *out = live;
+  return 0;
+}
+
+int32_t zembed_live_execute(zembed_live *live, zembed_str requests, zembed_buf *out) {
+  int32_t code = zb_live_execute(live->raw, STR(requests), address_of(out));
+  CHECK();
+  return code;
+}
+
+void zembed_live_release(zembed_live *live) {
+  zb_live_release(live->raw);
+  CHECK();
+  free(live);
+}
+
 int32_t zembed_live_decide(uint32_t flags, uint32_t record) {
   int32_t action = zb_live_decide(flags, record);
   CHECK();
@@ -790,19 +820,6 @@ int32_t zembed_runtime_py(zembed_runtime *view, zembed_str source, zembed_str op
   return ZEMBED_STATUS_DENIED;
 }
 
-int32_t zembed_live_claim(zembed_runtime *view, zembed_str mount, zembed_live **out) {
-  (void)view, (void)mount;
-  *out = NULL;
-  return ZEMBED_STATUS_UNSUPPORTED;
-}
-
-int32_t zembed_live_execute(zembed_live *live, zembed_str requests, zembed_buf *out) {
-  (void)live, (void)requests, (void)out;
-  return ZEMBED_STATUS_UNSUPPORTED;
-}
-
-void zembed_live_release(zembed_live *live) { (void)live; }
-
 // Images.
 
 int32_t zembed_libraries(zembed_buf *out) {
@@ -822,3 +839,7 @@ int32_t zembed_images_build(zembed_str scripts, zembed_buf *out) {
   CHECK();
   return code;
 }
+
+#if defined(__wasm__)
+#include "js.inc.h"
+#endif

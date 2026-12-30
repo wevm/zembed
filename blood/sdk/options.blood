@@ -277,6 +277,11 @@ fn mounted(item: ToolJson, place: u32) -> files.Backend {
     files.Backend { source: .Host(place), writable, version: true }
 }
 
+fn live_at(item: ToolJson, place: u64) -> Option<u64> {
+    for n in 0..item.live.len() { if item.live[n].to_u64() == place { return .Some(n) } }
+    .None
+}
+
 fn filesystem(item: ToolJson, serves: bool) -> Filesystem fails { Error } {
     if !serves {
         if item.backend || !item.mounts.is_empty() { fail .Unsupported }
@@ -284,14 +289,31 @@ fn filesystem(item: ToolJson, serves: bool) -> Filesystem fails { Error } {
     }
     if item.bindings.len() != item.live.len() * 4 || item.live_bytes.len() != item.live.len() { fail .Unsupported }
     if item.mounts.len() >= MAX_PLACES { fail .Unsupported }
-    // The package serves neither GitHub repositories nor live mounts yet.
-    if item.github != 0 || !item.live.is_empty() { fail .Unsupported }
+    // The package serves no GitHub repositories yet.
+    if item.github != 0 { fail .Unsupported }
+    for place in item.live { if item.backend || place.to_u64() >= item.mounts.len() { fail .Unsupported } }
     let mounts: Vec<files.Mount> = []
-    for i in 0..item.mounts.len() { mounts.push(files.Mount { path: item.mounts[i].clone(), backend: mounted(item, i.to_u32()) }) }
+    let lives: Vec<Live> = []
+    for i in 0..item.mounts.len() {
+        let path = item.mounts[i].clone()
+        if live_at(item, i) is .Some(n) {
+            // Guest calls never reach the worker, so its backend refuses each one.
+            mounts.push(files.Mount { path: path.clone(), backend: files.Backend.host(i.to_u32()) })
+            // Four empty parts name a mount without a binding.
+            let parts = item.bindings[n * 4..n * 4 + 4].to_vec()
+            let bound = false
+            for part in parts { if !part.is_empty() { bound = true } }
+            if !bound { parts = [] }
+            lives.push(Live { path: move path, place: i.to_u32(), binding: move parts, limit: item.live_bytes[n] })
+        } else {
+            mounts.push(files.Mount { path: move path, backend: mounted(item, i.to_u32()) })
+        }
+    }
     Filesystem {
         backend: if item.backend { .Some(mounted(item, 0)) } else { .None },
         root: item.root.clone(),
         mounts: move mounts,
+        lives: move lives,
     }
 }
 

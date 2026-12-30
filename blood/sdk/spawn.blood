@@ -259,6 +259,10 @@ fn Cell.replay(mut c: Cell) needs { Host, files.Host } fails { Error } {
             continue
         }
         let answer = c.bridge.with_mutex { mut b => b.tape.replay[b.tape.cursor].clone() }
+        if answer.sync && answer.call.tool == b"js.leaf" {
+            c.replay_leaf(move answer)?
+            continue
+        }
         // A synchronous answer or a clock run at the cursor while the run waits is a call or a
         // read the run never made.
         if answer.sync || !answer.clock.is_empty() { fail .Diverged }
@@ -283,6 +287,25 @@ fn Cell.replay(mut c: Cell) needs { Host, files.Host } fails { Error } {
         }
     }
     c.bridge.with_mutex { mut b => { b.tape.replay = [] } }
+}
+
+/// Reserves the number a nested run's leaf took between its siblings' answers. A nested run that
+/// ended replays as one `js.exec` result, and without that result only a checkpoint resumes it.
+fn Cell.replay_leaf(mut c: Cell, move answer: Answered) fails { Error } {
+    let id = sdk.json.read_unsigned(answer.call.input) ?? { fail .Diverged }
+    if id > std.u32.MAX.to_u64() || answer.call.id != 0 { fail .Diverged }
+    let .Some(at) = c.find(id.to_u32()) else { fail .Diverged }
+    if c.calls[at].tool != b"js.exec" { fail .Diverged }
+    let ends = c.bridge.with_mutex { mut b => {
+        for i in b.tape.cursor + 1..b.tape.replay.len() { if b.tape.replay[i].call.id == id.to_u32() && !b.tape.replay[i].sync { return true } }
+        false
+    } }
+    if !ends { fail .Diverged }
+    let _ = c.new_leaf() catch { _ => { fail .Diverged } }
+    c.bridge.with_mutex { mut b => {
+        b.tape.keep(move answer)
+        b.tape.cursor += 1
+    } }
 }
 
 fn Cell.replaying(c: Cell) -> bool { c.bridge.with_mutex { mut b => b.tape.replaying() } }

@@ -8,6 +8,8 @@ pub struct Filesystem {
     backend: Option<files.Backend> = .None
     root: Vec<u8> = [47, 119, 111, 114, 107]
     mounts: Vec<files.Mount> = []
+    /// The mounts whose files belong to a worker, which `mounts` lists too.
+    lives: Vec<Live> = []
 }
 
 pub struct JavaScript {
@@ -178,6 +180,11 @@ fn Core.writable(mut c: Core, lower: files.Backend, path: [u8]) -> files.Backend
     made
 }
 
+fn Filesystem.is_live(f: Filesystem, path: [u8]) -> bool {
+    for l in f.lives { if l.path == path { return true } }
+    false
+}
+
 /// The volume with its mounts and the seeded files.
 fn Core.build(mut c: Core, fs: Filesystem, seeds: Vec<Seed>, clock: bool) needs { Host, files.Host } fails { files.Error } {
     if fs.backend is .Some(remote) {
@@ -188,6 +195,7 @@ fn Core.build(mut c: Core, fs: Filesystem, seeds: Vec<Seed>, clock: bool) needs 
         let backend = c.writable(m.backend, m.path)?
         c.tree.mount(m.path, backend)?
     }
+    for l in fs.lives { c.lives.push(l.clone()) }
     let top = c.tree.root.clone()
     for seed in seeds {
         let time = file_time(clock)
@@ -217,7 +225,7 @@ pub fn create(move options: Create, remotes: Shared<Mutex<Remotes>>) -> Runtime 
     if fs is .Some(f) {
         if f.backend.is_some() && (store || !f.mounts.is_empty()) { fail .Unsupported }
         // A store keeps only a read-only mount's edits. A writable backend keeps no receipts.
-        if store { for m in f.mounts { if m.backend.writable { fail .Unsupported } } }
+        if store { for m in f.mounts { if m.backend.writable && !f.is_live(m.path) { fail .Unsupported } } }
         if f.backend.is_none() && f.root != b"/work" { fail .Unsupported }
     }
     if js is .Some(j) {
@@ -228,6 +236,8 @@ pub fn create(move options: Create, remotes: Shared<Mutex<Remotes>>) -> Runtime 
     let core = Core { tree: files.Volume.new(), trees: cell.budget.Trees.new() }
     if fs is .Some(f) {
         core.has_tree = true
+        remotes.with_mutex { mut all => { for l in f.lives { all.refused.push(l.place) } } }
+        for l in f.lives { l.validate()? }
         core.build(f, seeds, clock) catch { e => { fail file_error(e) } }
         if store { core.open_stored(id ?? b"default".to_vec(), restore, scope, remotes)? }
     }
