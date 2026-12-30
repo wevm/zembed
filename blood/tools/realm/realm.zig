@@ -7,7 +7,9 @@
 //! zig run blood/tools/realm/realm.zig -- zig-out/realm/esnext
 //!
 //! For another library, run `zig build realm -Dlib=node -Dintl` and pass `zig-out/realm/node-intl`.
-//! An Intl image links every locale file, or English alone with `english` as the second argument.
+//! An Intl image links every locale file, or English alone with `english` as the second argument,
+//! as a Wasm module does. `LOCALE_SUMS` names the files a runtime of the program may bind without
+//! supplying them: every one, also in an image without Intl, or none with `english`.
 //! Git ignores the three files, since an Intl image is 36 MB and all locales are 9 MB.
 const std = @import("std");
 
@@ -68,6 +70,7 @@ pub fn main(init: std.process.Init) !void {
     try bytes(w, deferred);
     try w.writeAll("\"\n");
     try writeLocales(init.io, arena, w, has_intl, args.len == 3);
+    try writeSums(init.io, arena, w, args.len == 3);
     const cwd = std.Io.Dir.cwd();
     try cwd.writeFile(init.io, .{ .sub_path = output, .data = out.written() });
     // `realm.c` aligns these zeros to a page, so the image's heap starts 16 bytes into one.
@@ -81,18 +84,11 @@ fn writeLocales(io: std.Io, arena: std.mem.Allocator, w: *std.Io.Writer, has_int
     var tags: std.ArrayList([]const u8) = .empty;
     var all: std.ArrayList(u8) = .empty;
     if (has_intl) {
-        var dir = try std.Io.Dir.cwd().openDir(io, locales_input, .{ .iterate = true });
+        var dir = try std.Io.Dir.cwd().openDir(io, locales_input, .{});
         defer dir.close(io);
-        var it = dir.iterate();
-        while (try it.next(io)) |entry| {
-            if (!std.mem.endsWith(u8, entry.name, ".zint")) continue;
-            const tag = try arena.dupe(u8, entry.name[0 .. entry.name.len - ".zint".len]);
-            const is_shared = for (shared) |name| {
-                if (std.mem.eql(u8, name, tag)) break true;
-            } else false;
-            if (!is_shared and (!english or isEnglish(tag))) try tags.append(arena, tag);
-        }
-        std.mem.sort([]const u8, tags.items, {}, lessThan);
+        var listed: std.ArrayList([]const u8) = .empty;
+        try listTags(io, arena, &listed);
+        for (listed.items) |tag| if (!english or isEnglish(tag)) try tags.append(arena, tag);
         try tags.insertSlice(arena, 0, &shared);
         try w.print("/// Where each locale file lies in `Linked.locales`.\nconst LOCALES: [Place; {d}] = [\n", .{tags.items.len});
         for (tags.items) |tag| {
@@ -111,6 +107,40 @@ fn writeLocales(io: std.Io, arena: std.mem.Allocator, w: *std.Io.Writer, has_int
         try all.append(arena, 0);
     }
     try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = locales_output, .data = all.items });
+}
+
+/// Writes the entry a snapshot binds for each locale file: its zero-padded tag and the SHA-256 of
+/// its body, both from the file's header.
+fn writeSums(io: std.Io, arena: std.mem.Allocator, w: *std.Io.Writer, english: bool) !void {
+    var tags: std.ArrayList([]const u8) = .empty;
+    if (!english) try listTags(io, arena, &tags);
+    try w.print("/// The tag and the SHA-256 of each locale file a runtime may name, 48 bytes each.\n" ++
+        "pub const LOCALE_SUMS: [u8; {d}] = ", .{tags.items.len * 48});
+    if (tags.items.len == 0) return w.writeAll("[]\n");
+    var dir = try std.Io.Dir.cwd().openDir(io, locales_input, .{});
+    defer dir.close(io);
+    try w.writeAll("b\"");
+    for (tags.items) |tag| {
+        const path = try std.mem.concat(arena, u8, &.{ tag, ".zint" });
+        const file = try dir.readFileAlloc(io, path, arena, .unlimited);
+        if (!std.mem.eql(u8, std.mem.sliceTo(file[24..][0..16], 0), tag)) return error.WrongTag;
+        try bytes(w, file[24..][0..48]);
+    }
+    try w.writeAll("\"\n");
+}
+
+/// Lists the locales with a file of their own, sorted.
+fn listTags(io: std.Io, arena: std.mem.Allocator, tags: *std.ArrayList([]const u8)) !void {
+    var dir = try std.Io.Dir.cwd().openDir(io, locales_input, .{ .iterate = true });
+    defer dir.close(io);
+    var it = dir.iterate();
+    next: while (try it.next(io)) |entry| {
+        if (!std.mem.endsWith(u8, entry.name, ".zint")) continue;
+        const tag = entry.name[0 .. entry.name.len - ".zint".len];
+        for (shared) |name| if (std.mem.eql(u8, name, tag)) continue :next;
+        try tags.append(arena, try arena.dupe(u8, tag));
+    }
+    std.mem.sort([]const u8, tags.items, {}, lessThan);
 }
 
 fn isEnglish(tag: []const u8) bool {

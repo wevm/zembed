@@ -88,7 +88,7 @@ pub fn store_release(raw: u64) { provide { std.Unsafe } { let _ = move std.hot.t
 pub fn store_head(raw: u64, id: [u8], token: u64, bytes: [u8], present: u32) -> i32 {
     if id.is_empty() || (present != 0 && token == 0) { return sdk.Error.Unsupported.status() }
     if present != 0 && bytes.len() > files.MAX_HEAD { return sdk.Error.Corrupt.status() }
-    provide { std.Unsafe } { provide { Shim, realm.Linked } {
+    provide { std.Unsafe } { provide { Shim } {
         let v = take_vault(raw)
         v.external[0].feed_head(id, if present != 0 { .Some(sdk.Head { token, bytes: bytes.to_vec() }) } else { .None })
         put_vault(raw, move v)
@@ -99,7 +99,7 @@ pub fn store_head(raw: u64, id: [u8], token: u64, bytes: [u8], present: u32) -> 
 @export("zb_store_block")
 pub fn store_block(raw: u64, data: [u8]) -> i32 {
     if data.len() > files.MAX_BLOCK { return sdk.Error.Corrupt.status() }
-    provide { std.Unsafe } { provide { Shim, realm.Linked } {
+    provide { std.Unsafe } { provide { Shim } {
         let v = take_vault(raw)
         v.external[0].feed_block(data)
         put_vault(raw, move v)
@@ -110,7 +110,7 @@ pub fn store_block(raw: u64, data: [u8]) -> i32 {
 /// Writes the reads that refused, or takes the outbox. Writes nothing when there is none.
 @export("zb_store_take")
 pub fn store_take(raw: u64, outbox: u32, reply: u64) -> i32 {
-    provide { std.Unsafe } { provide { Shim, realm.Linked } {
+    provide { std.Unsafe } { provide { Shim } {
         let v = take_vault(raw)
         let out: Vec<u8> = []
         if outbox != 0 { out = v.external[0].take_outbox() } else { v.external[0].push_misses(mut out) }
@@ -122,7 +122,7 @@ pub fn store_take(raw: u64, outbox: u32, reply: u64) -> i32 {
 
 @export("zb_store_fence")
 pub fn store_fence(raw: u64) {
-    provide { std.Unsafe } { provide { Shim, realm.Linked } {
+    provide { std.Unsafe } { provide { Shim } {
         let v = take_vault(raw)
         v.external[0].fenced = true
         put_vault(raw, move v)
@@ -131,7 +131,7 @@ pub fn store_fence(raw: u64) {
 
 @export("zb_store_heads")
 pub fn store_heads(view: u64, reply: u64) -> i32 {
-    provide { std.Unsafe } { provide { Shim, realm.Linked } {
+    provide { std.Unsafe } { provide { Shim } {
         let v = view_of(view)
         let out: Vec<u8> = []
         v.rt.push_heads(mut out)
@@ -153,7 +153,7 @@ pub fn store_prefetch(view: u64) -> i32 {
 /// Writes the runtime's store id as a JSON string, or `null` without a store.
 @export("zb_id")
 pub fn id(view: u64, reply: u64) -> i32 {
-    provide { std.Unsafe } { provide { Shim, realm.Linked } {
+    provide { std.Unsafe } { provide { Shim } {
         let v = view_of(view)
         let own = v.rt.store_id()
         v.drop()

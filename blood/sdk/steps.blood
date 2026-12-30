@@ -98,36 +98,6 @@ pub fn Cell.push_operation(c: Cell, id: u32, mut out: Vec<u8>) {
     sdk.json.push_u64(mut out, id.to_u64())
 }
 
-// A snapshot of a runtime with locales ends with one entry for each: its zero-padded tag of 16
-// bytes and its SHA-256, then the count and this magic.
-const LOCALE_MAGIC: [u8; 8] = b"ZEMBLOC1"
-const LOCALE_ENTRY: u64 = 48
-const LOCALE_TAG: u64 = 16
-const MAX_LOCALES: u32 = 256
-
-/// The snapshot without its locales, which this runtime must serve. It serves none yet, so a
-/// snapshot that names one is stale, and the runtime keeps the reason.
-fn Runtime.take_locales(rt: Runtime, saved: [u8]) -> [u8] from { saved } fails { Error } {
-    rt.core.with_mutex { mut c => { c.refusal = [] } }
-    let len = saved.len()
-    if len < 12 || saved[len - 8..] != LOCALE_MAGIC { return saved }
-    let count = std.bytes.load_u32_le(saved, len - 12)
-    if count == 0 || count > MAX_LOCALES || (len - 12) / LOCALE_ENTRY < count.to_u64() { fail .InvalidSnapshot }
-    let start = len - 12 - count.to_u64() * LOCALE_ENTRY
-    let size: u64 = 0
-    while size < LOCALE_TAG && saved[start + size] != 0 {
-        let b = saved[start + size]
-        if !is_alpha(b) && !is_num(b) && b != '-' { fail .InvalidSnapshot }
-        size += 1
-    }
-    if size == 0 { fail .InvalidSnapshot }
-    let text: Vec<u8> = b"locale ".to_vec()
-    text.push_bytes(saved[start..start + size])
-    text.push_bytes(" missing")
-    rt.core.with_mutex { mut c => { c.refusal = move text } }
-    fail .StaleSnapshot
-}
-
 /// Opens the cell a snapshot holds, with a heap size and tighter budgets within the runtime's
 /// ceilings. It issues no call again, and the view's grants apply.
 pub fn Runtime.restore(rt: Runtime, policy: u64, image: cell.Image, saved: [u8], request: Limits) -> Cell needs { Host, files.Host } fails { Error } {

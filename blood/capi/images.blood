@@ -2,7 +2,17 @@
 namespace capi
 
 @export("zb_libraries")
-pub fn libraries(reply: u64) -> i32 { provide { std.Unsafe } { provide { Shim, realm.Linked } { give(reply, "[\"esnext\"]") } } }
+pub fn libraries(reply: u64) -> i32 { provide { std.Unsafe } { provide { Shim } { give(reply, library_names()) } } }
+
+/// The `lib` names the image serves, as a JSON list.
+fn library_names() -> Vec<u8> {
+    let out: Vec<u8> = b"[\"esnext\"".to_vec()
+    if realm.INTL { out.push_bytes(",\"esnext.intl\",\"esnext.temporal\"") }
+    if realm.LIB == 2 { out.push_bytes(",\"node\"") }
+    if realm.LIB >= 1 { out.push_bytes(",\"web\"") }
+    out.push(']')
+    out
+}
 
 @export("zb_images_check")
 pub fn images_check(image: [u8]) -> i32 { provide { realm.Linked } { code_of(try check_setup(image)) } }

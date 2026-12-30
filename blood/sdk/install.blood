@@ -16,6 +16,8 @@ pub struct JavaScript {
     typescript: bool = true
     /// Libraries the guest needs, by tsconfig name.
     libraries: Vec<Vec<u8>> = []
+    /// The host's locale files, unchecked.
+    locales: Vec<Locale> = []
     limits: Limits = Limits {}
     storage_bytes: Option<u32> = .None
 }
@@ -228,10 +230,13 @@ pub fn create(move options: Create, remotes: Shared<Mutex<Remotes>>) -> Runtime 
         if store { for m in f.mounts { if m.backend.writable && !f.is_live(m.path) { fail .Unsupported } } }
         if f.backend.is_none() && f.root != b"/work" { fail .Unsupported }
     }
+    let has_js = js.is_some()
     if js is .Some(j) {
         let library = Host.linked()
         for name in j.libraries { if !linked(library, name) { fail .Unsupported } }
     }
+    let options = js ?? JavaScript {}
+    let locales = own_locales(std.mem.replace(mut options.locales, []))?
     let names = register(custom, net, search)?
     let core = Core { tree: files.Volume.new(), trees: cell.budget.Trees.new() }
     if fs is .Some(f) {
@@ -247,7 +252,7 @@ pub fn create(move options: Create, remotes: Shared<Mutex<Remotes>>) -> Runtime 
     if core.has_tree && core.tree.private { for m in core.tree.mounts { roots.push(m.path.clone()) } }
     let joined = join_roots(roots)?
     let languages: Vec<Vec<u8>> = []
-    if js.is_some() { languages.push(b"js".to_vec()) }
+    if has_js { languages.push(b"js".to_vec()) }
     if sh { languages.push(b"sh".to_vec()) }
     if py { languages.push(b"py".to_vec()) }
     let has_files = fs.is_some()
@@ -268,7 +273,6 @@ pub fn create(move options: Create, remotes: Shared<Mutex<Remotes>>) -> Runtime 
     core.policies.push(move ceiling)
     let own = Scope { fuel: .Some(scope.fuel ?? DEFAULT_FUEL), ..move scope }
     let root = core.scope(false, 0, own)?
-    let options = js ?? JavaScript {}
     core.publish_stored()?
     let script = configure(core.policies[slot_of(root)].grants, options)
     let setup = Setup {
@@ -276,7 +280,7 @@ pub fn create(move options: Create, remotes: Shared<Mutex<Remotes>>) -> Runtime 
         network: net,
         search,
         typescript: options.typescript,
-        has_js: js.is_some(),
+        has_js,
         script,
         env: move env,
         clock,
@@ -284,6 +288,7 @@ pub fn create(move options: Create, remotes: Shared<Mutex<Remotes>>) -> Runtime 
         number,
         stored: store,
         root,
+        locales: move locales,
     }
     Runtime { setup: Shared.new(move setup), core: Shared.new_mutex(move core), closed: Shared.new_atomic(false), remotes: remotes.share() }
 }

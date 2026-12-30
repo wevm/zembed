@@ -183,7 +183,7 @@ fn scoped(v: View, options: [u8]) -> u64 needs { files.Host } fails { sdk.Error 
 
 @export("zb_close")
 pub fn close(view: u64) {
-    provide { std.Unsafe } { provide { Shim, realm.Linked } {
+    provide { std.Unsafe } { provide { Shim } {
         let v = view_of(view)
         v.rt.close()
         v.drop()
@@ -192,7 +192,7 @@ pub fn close(view: u64) {
 
 @export("zb_revoke")
 pub fn revoke(view: u64) {
-    provide { std.Unsafe } { provide { Shim, realm.Linked } {
+    provide { std.Unsafe } { provide { Shim } {
         let v = view_of(view)
         v.rt.revoke(v.policy)
         v.drop()
@@ -201,7 +201,7 @@ pub fn revoke(view: u64) {
 
 @export("zb_release")
 pub fn release(view: u64) {
-    provide { std.Unsafe } { provide { Shim, realm.Linked } {
+    provide { std.Unsafe } { provide { Shim } {
         if move std.hot.try_box_into_inner<View>(view) is .Some(v) {
             if !v.owner { v.rt.drop_view(v.policy) }
             v.drop()
@@ -211,7 +211,7 @@ pub fn release(view: u64) {
 
 @export("zb_capabilities")
 pub fn capabilities(view: u64, reply: u64) -> i32 {
-    provide { std.Unsafe } { provide { Shim, realm.Linked } {
+    provide { std.Unsafe } { provide { Shim } {
         let v = view_of(view)
         let text = try v.rt.capabilities(v.policy)
         v.drop()
@@ -224,7 +224,7 @@ pub fn capabilities(view: u64, reply: u64) -> i32 {
 
 @export("zb_refusal")
 pub fn refusal(view: u64, reply: u64) -> i32 {
-    provide { std.Unsafe } { provide { Shim, realm.Linked } {
+    provide { std.Unsafe } { provide { Shim } {
         let v = view_of(view)
         let text = v.rt.refusal()
         v.drop()
@@ -234,7 +234,7 @@ pub fn refusal(view: u64, reply: u64) -> i32 {
 
 @export("zb_backend_answer")
 pub fn backend_answer(view: u64, op: u32, path: [u8], arg: [u8], code: u32, reply: [u8]) -> i32 {
-    provide { std.Unsafe } { provide { Shim, realm.Linked } {
+    provide { std.Unsafe } { provide { Shim } {
         let v = view_of(view)
         let kept = v.remotes.with_mutex { mut all => try all.answer(op, path, arg, code, reply) }
         v.drop()

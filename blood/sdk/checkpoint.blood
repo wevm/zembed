@@ -247,6 +247,7 @@ fn Machine.save_frame(mut m: Machine, i: u64, image: cell.Image, binding: [u8; 3
     if at - start > cell.MAX_SNAPSHOT_BYTES { fail .Limit }
     push_le32(mut out, 0)
     m.nodes[i].cell.raw[0].snapshot_branch(image, mut out) catch { _ => { fail .Limit } }
+    m.rt.push_locales(mut out)
     if out.len() - start + 32 > cell.MAX_SNAPSHOT_BYTES { fail .Limit }
     let size = (out.len() - at - 4).to_u32()
     std.bytes.store_u32_le_slice(mut out, at, size)

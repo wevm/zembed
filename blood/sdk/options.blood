@@ -321,12 +321,16 @@ const LIBRARIES: [str; 5] = ["esnext", "esnext.intl", "esnext.temporal", "web", 
 
 fn javascript(d: sdk.json.Doc, move item: ToolJson) -> JavaScript fails { Error } {
     for name in item.lib { if !among(LIBRARIES, name) { fail .Unsupported } }
-    // The cell serves no locale files yet, so each file reads as damaged.
-    if !item.locales.is_empty() { fail .InvalidLocale }
+    let files = std.mem.replace(mut item.locales, [])
+    let locales: Vec<Locale> = []
+    for entry in move files {
+        let LocaleJson { tag, data } = move entry
+        locales.push(Locale { tag: move tag, bytes: sdk.json.decode_base64(data) ?? { fail .InvalidLocale } })
+    }
     // The tool refuses any other key or value as its policy.
     let limits = cell_limits(d, item.limits, true) catch { _ => { fail .InvalidPolicy } }
     if limits.memory_bytes is .Some(n) { if n < 1048576 { fail .InvalidPolicy } }
-    JavaScript { typescript: item.typescript, libraries: move item.lib, limits, storage_bytes: item.storage }
+    JavaScript { typescript: item.typescript, libraries: move item.lib, locales: move locales, limits, storage_bytes: item.storage }
 }
 
 fn custom(d: sdk.json.Doc, move item: ToolJson) -> Tool fails { Error } {
@@ -380,8 +384,9 @@ pub fn parse_create(source: [u8], serves: bool, slots: u32, mut named: Vec<Slot>
     let list: Vec<Install> = []
     let image: Vec<u8> = []
     for item in move tools {
-        if item.kind == b"javascript" { if item.image is .Some(text) { image = sdk.json.decode_base64(text) ?? { fail .InvalidJson } } }
+        let text: Option<Vec<u8>> = if item.kind == b"javascript" { std.mem.replace(mut item.image, .None) } else { .None }
         list.push(install(d, move item, serves)?)
+        if text is .Some(data) { image = sdk.json.decode_base64(data) ?? { fail .InvalidJson } }
     }
     let files: Vec<Seed> = []
     for item in move seeds {
