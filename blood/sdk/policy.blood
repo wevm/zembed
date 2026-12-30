@@ -58,6 +58,8 @@ fn slot_of(id: u64) -> u64 { id & 0xFFFFFFFF }
 
 /// Keeps `p` and returns its number. A slot that counted to its end stays unused.
 fn Core.keep(mut c: Core, move p: Policy) -> u64 {
+    // A narrower policy starts as a copy of its parent, whose handles are its own.
+    p.handles = 0
     if c.spare.try_pop() is .Some(at) {
         let i = at.to_u64()
         p.past = c.policies[i].past + 1
