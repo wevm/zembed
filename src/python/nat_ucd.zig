@@ -913,6 +913,30 @@ fn push(vm: *Vm, list: *std.ArrayList(u21), c: u21) Err!void {
     list.append(vm.gpa, c) catch return vm.raiseMsg(.MemoryError, "");
 }
 
+/// The longest run an insertion sort takes, whose time grows with the square of the run.
+const long_run = 32;
+
+/// Sorts a run by combining class in one pass over it, keeping equal classes in order.
+fn countingSort(vm: *Vm, run: []u21) Err!void {
+    assert(run.len > long_run);
+    const from = vm.gpa.dupe(u21, run) catch return vm.raiseMsg(.MemoryError, "");
+    defer vm.gpa.free(from);
+    var next: [256]u32 = @splat(0);
+    for (from) |c| next[combining(c)] += 1;
+    var at: u32 = 0;
+    for (&next) |*n| {
+        const count = n.*;
+        n.* = at;
+        at += count;
+    }
+    assert(at == run.len);
+    for (from) |c| {
+        const class = combining(c);
+        run[next[class]] = c;
+        next[class] += 1;
+    }
+}
+
 /// Sorts each run of non-starters by combining class, keeping equal classes in order.
 fn reorder(vm: *Vm, cps: []u21) Err!void {
     var i: usize = 0;
@@ -924,7 +948,7 @@ fn reorder(vm: *Vm, cps: []u21) Err!void {
         var j = i;
         while (j < cps.len and combining(cps[j]) != 0) j += 1;
         try vm.charge(j - i);
-        std.sort.insertion(u21, cps[i..j], {}, struct {
+        if (j - i > long_run) try countingSort(vm, cps[i..j]) else std.sort.insertion(u21, cps[i..j], {}, struct {
             fn less(_: void, x: u21, y: u21) bool {
                 return combining(x) < combining(y);
             }
@@ -933,6 +957,9 @@ fn reorder(vm: *Vm, cps: []u21) Err!void {
     }
     assert(i == cps.len);
 }
+
+/// The lowest second character of a composing pair, so most text needs no scan of the pairs.
+const first_second = 0x300;
 
 /// The primary composite of `a` and `b`, if one exists.
 fn composite(t: Table, a: u21, b: u21, old: bool) ?u21 {
@@ -944,6 +971,7 @@ fn composite(t: Table, a: u21, b: u21, old: bool) ?u21 {
     }
     // Unicode 3.2.0 composes with the current pairs, as CPython does.
     _ = old;
+    if (b < first_second) return null;
     for (t.entries) |e| {
         if (!e.composes) continue;
         const p = t.cps(e);
@@ -967,7 +995,7 @@ fn composeAll(vm: *Vm, t: Table, cps: []u21, old: bool) Err!usize {
         if (starter) |st| {
             const adjacent = w - 1 == st;
             if (adjacent or (last_ccc != 0 and last_ccc < ccc)) {
-                try vm.charge(1);
+                try vm.charge(if (c < first_second) 1 else t.entries.len / 64);
                 if (composite(t, cps[st], c, old)) |comp| {
                     cps[st] = comp;
                     continue;
