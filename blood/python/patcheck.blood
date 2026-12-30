@@ -22,7 +22,7 @@ pub fn cases(mut a: python.Arena, list: python.List<python.ast.Case>) -> Option<
         }
         let last = i + 1 == list.n
         if !last && case.guard.is_none() && irrefutable(a, case.pattern) {
-            return .Some(unreachable(mut a, case.pattern)?)
+            return .Some(unreachable(mut a, case.pattern))
         }
     }
     .None
@@ -39,7 +39,7 @@ priv fn irrefutable(a: python.Arena, p: u32) -> bool {
 }
 
 /// The message for an irrefutable pattern that other patterns follow.
-priv fn unreachable(mut a: python.Arena, p: u32) -> Problem fails { python.Error } {
+priv fn unreachable(mut a: python.Arena, p: u32) -> Problem {
     assert irrefutable(a, p)
     let at = p
     loop {
@@ -74,7 +74,7 @@ priv fn unreachable(mut a: python.Arena, p: u32) -> Problem fails { python.Error
 
 priv fn bind(
     mut a: python.Arena, mut names: Vec<python.Text>, name: Option<python.Text>, line: u32,
-) -> Option<Problem> fails { python.Error } {
+) -> Option<Problem> {
     let .Some(n) = name else { return .None }
     assert n.n > 0
     for seen in names {
@@ -91,8 +91,8 @@ priv fn bind(
 priv fn pattern(mut a: python.Arena, p: u32, mut names: Vec<python.Text>) -> Option<Problem> fails { python.Error } {
     assert a.patterns[p].line >= 1
     match a.patterns[p].kind {
-        .Capture(n) => return bind(mut a, mut names, n, a.patterns[p].line)?,
-        .Star(n) => return bind(mut a, mut names, n, a.patterns[p].line)?,
+        .Capture(n) => return bind(mut a, mut names, n, a.patterns[p].line),
+        .Star(n) => return bind(mut a, mut names, n, a.patterns[p].line),
         .Singleton(_) => return .None,
         .Value(e) => return value(mut a, e, false),
         .As(ax) => {
@@ -101,7 +101,7 @@ priv fn pattern(mut a: python.Arena, p: u32, mut names: Vec<python.Text>) -> Opt
                     return .Some(problem)
                 }
             }
-            return bind(mut a, mut names, ax.name, a.patterns[p].line)?
+            return bind(mut a, mut names, ax.name, a.patterns[p].line)
         },
         .Sequence(items) => {
             let stars: u32 = 0
@@ -158,7 +158,7 @@ priv fn alternatives(
     for i: u32 in 0..alts.n {
         let alt = a.ids[alts.at + i]
         if i + 1 < alts.n && irrefutable(a, alt) {
-            return .Some(unreachable(mut a, alt)?)
+            return .Some(unreachable(mut a, alt))
         }
         let own: Vec<python.Text> = []
         python.extend(mut own, names)
@@ -227,7 +227,7 @@ priv fn mapping(
             return .Some(problem)
         }
     }
-    bind(mut a, mut names, rest, a.patterns[p].line)?
+    bind(mut a, mut names, rest, a.patterns[p].line)
 }
 
 @derive(Copy, Eq, Show, std.EnumTag)

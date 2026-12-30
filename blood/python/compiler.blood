@@ -255,23 +255,23 @@ priv fn display_hooks(mut a: python.Arena, tree: python.ast.Module) fails { pyth
                 .Expr(e) => {
                     let key = a.exprs[e].line
                     let text = a.text(b"__import__")
-                    let import = new_expr(mut a, key, .Name(text))?
+                    let import = new_expr(mut a, key, .Name(text))
                     let key = a.exprs[e].line
                     let text = a.text(b"sys")
-                    let sys = new_expr(mut a, key, .Constant(.Str(text)))?
+                    let sys = new_expr(mut a, key, .Constant(.Str(text)))
                     let key = a.exprs[e].line
                     let list = a.list_ids([sys])
                     let module = new_expr(mut a, key, .Call(python.ast.ExprCall {
                         func: import, args: list, keywords: python.List { at: 0, n: 0 },
-                    }))?
+                    }))
                     let key = a.exprs[e].line
                     let text = a.text(b"displayhook")
-                    let hook = new_expr(mut a, key, .Attribute(python.ast.ExprAttribute { value: module, name: text }))?
+                    let hook = new_expr(mut a, key, .Attribute(python.ast.ExprAttribute { value: module, name: text }))
                     let key = a.exprs[e].line
                     let list = a.list_ids([e])
                     a.stmts[s].kind = .Expr(new_expr(mut a, key, .Call(python.ast.ExprCall {
                         func: hook, args: list, keywords: python.List { at: 0, n: 0 },
-                    }))?)
+                    })))
                 },
                 _ => {
 
@@ -375,7 +375,7 @@ pub fn compile_root(
     }
 }
 
-priv fn new_expr(mut a: python.Arena, line: u32, kind: python.ast.ExprKind) -> u32 fails { python.Error } {
+priv fn new_expr(mut a: python.Arena, line: u32, kind: python.ast.ExprKind) -> u32 {
     let e = a.new_expr()
     a.exprs[e] = python.ast.Expr { line, kind }
     e
@@ -392,7 +392,7 @@ priv fn lower_template(
         let part = a.f_strings[parts.at + i]
         match part {
             .Literal(l) => {
-                args.push(new_expr(mut a, a.exprs[e].line, .Constant(.Str(l.text)))?)
+                args.push(new_expr(mut a, a.exprs[e].line, .Constant(.Str(l.text))))
             },
             .Field(f) => {
                 let conversion: python.ast.Constant = if f.conversion == 0 { .None } else { let bytes = a.text([f.conversion])
@@ -401,24 +401,24 @@ priv fn lower_template(
                     .Some(v) => v,
                     .None => { let key = a.exprs[e].line
                         let bytes = a.text(b"")
-                        new_expr(mut a, key, .Constant(.Str(bytes)))? },
+                        new_expr(mut a, key, .Constant(.Str(bytes))) },
                 }
                 let fields = [f.value, new_expr(
                     mut a, a.exprs[e].line, .Constant(.Str(f.source)),
-                )?, new_expr(mut a, a.exprs[e].line, .Constant(conversion))?, spec]
+                ), new_expr(mut a, a.exprs[e].line, .Constant(conversion)), spec]
                 let key = a.exprs[e].line
                 let list = a.list_ids(fields)
-                args.push(new_expr(mut a, key, .Tuple(list))?)
+                args.push(new_expr(mut a, key, .Tuple(list)))
             },
         }
     }
     let key = a.exprs[e].line
     let bytes = a.text(b"__template__")
-    let func = new_expr(mut a, key, .Name(bytes))?
+    let func = new_expr(mut a, key, .Name(bytes))
     assert args.len() == parts.n.to_u64()
     let key = a.exprs[e].line
     let list = a.list_ids(args)
-    new_expr(mut a, key, .Call(python.ast.ExprCall { func, args: list, keywords: python.List { at: 0, n: 0 } }))?
+    new_expr(mut a, key, .Call(python.ast.ExprCall { func, args: list, keywords: python.List { at: 0, n: 0 } }))
 }
 
 /// Compiles an expression for `eval`.
@@ -701,7 +701,7 @@ pub fn Compiler.effect(op: python.code.Op, arg: u32, jump: bool) -> i32 {
 
 /// Each code object starts with a `nop` on its first line, line 0 for a module, where
 /// CPython places RESUME, so `f_lineno` and `co_lines` agree at a traced call.
-priv fn Compiler.prologue(mut c: Compiler) fails { python.Error } {
+priv fn Compiler.prologue(mut c: Compiler) {
     if c.buf.len() != 0 {
         return
     }
@@ -718,7 +718,7 @@ priv fn Compiler.prologue(mut c: Compiler) fails { python.Error } {
 }
 
 priv fn Compiler.emit(mut c: Compiler, op: python.code.Op, arg: u32) fails { python.Error } {
-    c.prologue()?
+    c.prologue()
     if c.pass_nop is .Some(at) {
         c.pass_nop = .None
         // The instruction takes the place of a `pass` nop on its line, whose entry in the
@@ -776,7 +776,7 @@ priv fn Compiler.here(mut c: Compiler) -> u32 {
 /// and no jump targets the `nop`, CPython drops it and so does `emit`, which keeps loops
 /// such as `for x in r: pass` free of it. A `nop` that stays charges one unit of fuel.
 priv fn Compiler.pass_stmt(mut c: Compiler) fails { python.Error } {
-    c.prologue()?
+    c.prologue()
     assert c.lines.len() > 0
     if c.lines[c.lines.len() - 1].line == c.line {
         return
@@ -886,7 +886,7 @@ priv fn Compiler.line_at(a: python.Arena, lines: python.List<Line>, pc: u32) -> 
     line
 }
 
-priv fn Compiler.const_index(mut c: Compiler, value: Const) -> u32 fails { python.Error } {
+priv fn Compiler.const_index(mut c: Compiler, value: Const) -> u32 {
     for i: u64 in 0..c.consts.len() {
         let existing = c.consts[i]
         if Compiler.same_const(c.a, existing, value) {
@@ -915,11 +915,11 @@ priv fn Compiler.same_const(a: python.Arena, x: Const, y: Const) -> bool {
 }
 
 priv fn Compiler.load_const(mut c: Compiler, value: Const) fails { python.Error } {
-    let item = c.const_index(value)?
+    let item = c.const_index(value)
     c.emit(.LoadConst, item)?
 }
 
-priv fn Compiler.name_index(mut c: Compiler, name: python.Text) -> u32 fails { python.Error } {
+priv fn Compiler.name_index(mut c: Compiler, name: python.Text) -> u32 {
     for i: u64 in 0..c.names.len() {
         let existing = c.names[i]
         if c.a.same(existing, name) {
@@ -931,7 +931,7 @@ priv fn Compiler.name_index(mut c: Compiler, name: python.Text) -> u32 fails { p
 }
 
 /// Private names in a class body are mangled to `_Class__name`.
-priv fn Compiler.mangle(mut c: Compiler, name: python.Text) -> python.Text fails { python.Error } {
+priv fn Compiler.mangle(mut c: Compiler, name: python.Text) -> python.Text {
     if c.in_class_name.n == 0 {
         return name
     }
@@ -964,10 +964,10 @@ pub fn compiler_access_at(i: u32) -> CompilerAccess { COMPILER_ACCESS_ALL[i] }
 
 priv fn Compiler.name_op(mut c: Compiler, raw: python.Text, access: CompilerAccess) fails { python.Error } {
     if c.inlined is .Some(comp) {
-        let item = c.mangle(raw)?
+        let item = c.mangle(raw)
         return c.inlined_name_op(comp, item, access)?
     }
-    let name = c.mangle(raw)?
+    let name = c.mangle(raw)
     let b = python.symtable.Scope.binding(c.a, c.scope_, name)
     let s = c.scope_
     match b {
@@ -982,7 +982,7 @@ priv fn Compiler.name_op(mut c: Compiler, raw: python.Text, access: CompilerAcce
         .Cell | .Free => {
             let index = python.must(python.symtable.Scope.deref_index(mut c.a, s, name))
             if access == .Load && c.a.scopes[s].kind == .Class {
-                let item = c.name_index(name)? | index << 16
+                let item = c.name_index(name) | index << 16
                 c.emit(.LoadClassderef, item)?
                 return
             }
@@ -1002,12 +1002,12 @@ priv fn Compiler.name_op(mut c: Compiler, raw: python.Text, access: CompilerAcce
         },
         .GlobalImplicit => {
             if access == .Load && c.a.scopes[s].class_annotate {
-                let value = c.name_index(name)?
+                let value = c.name_index(name)
                 let text = c.a.text(b"__classdict__")
                 let item = value | python.must(python.symtable.Scope.deref_index(mut c.a, s, text)) << 16
                 c.emit(.LoadFromClassdict, item)?
             } else {
-                let item = c.name_index(name)?
+                let item = c.name_index(name)
                 c.emit(match access {
                         .Load => .LoadGlobal,
                         .Store => .StoreGlobal,
@@ -1016,7 +1016,7 @@ priv fn Compiler.name_op(mut c: Compiler, raw: python.Text, access: CompilerAcce
             }
         },
         .GlobalExplicit => {
-            let item = c.name_index(name)?
+            let item = c.name_index(name)
             c.emit(match access {
                     .Load => .LoadGlobal,
                     .Store => .StoreGlobal,
@@ -1024,7 +1024,7 @@ priv fn Compiler.name_op(mut c: Compiler, raw: python.Text, access: CompilerAcce
                 }, item)?
         },
         .Name => {
-            let item = c.name_index(name)?
+            let item = c.name_index(name)
             c.emit(match access {
                     .Load => .LoadName,
                     .Store => .StoreName,
@@ -1080,7 +1080,7 @@ priv fn Compiler.inlined_name_op(
                 .Store => .StoreGlobal,
                 .Delete => .DeleteGlobal,
             },
-        }, if slot == .LoadDeref { python.must(deref) } else { c.name_index(name)? })?
+        }, if slot == .LoadDeref { python.must(deref) } else { c.name_index(name) })?
 }
 
 /// Whether the host keeps `name` in a cell, which a local of an inlined comprehension of
@@ -1137,7 +1137,7 @@ priv fn Compiler.module(mut c: Compiler, tree: python.ast.Module, result: Option
     let s2 = c.a.text(b"<module>")
     c.a.units[unit] = Unit { name: s1, qualname: s2, first_line: 1, flags: python.code.FLAGS_MODULE }
     c.unit = unit
-    c.prologue()?
+    c.prologue()
     if result is .Some(e) {
         assert tree.body.n == 1
         c.expr(e)?
@@ -1176,32 +1176,32 @@ priv fn Compiler.collect_annotations(
                     }
                 },
                 .If(x) => {
-                    Compiler.push_bodies(a, mut pending, [x.body, x.else_body])?
+                    Compiler.push_bodies(a, mut pending, [x.body, x.else_body])
                 },
                 .For(x) => {
-                    Compiler.push_bodies(a, mut pending, [x.body, x.else_body])?
+                    Compiler.push_bodies(a, mut pending, [x.body, x.else_body])
                 },
                 .While(x) => {
-                    Compiler.push_bodies(a, mut pending, [x.body, x.else_body])?
+                    Compiler.push_bodies(a, mut pending, [x.body, x.else_body])
                 },
                 .With(x) => {
-                    Compiler.push_bodies(a, mut pending, [x.body])?
+                    Compiler.push_bodies(a, mut pending, [x.body])
                 },
                 .Try(x) => {
-                    Compiler.push_bodies(a, mut pending, [x.final])?
-                    Compiler.push_bodies(a, mut pending, [x.else_body])?
+                    Compiler.push_bodies(a, mut pending, [x.final])
+                    Compiler.push_bodies(a, mut pending, [x.else_body])
                     let h: u64 = x.handlers.n.to_u64()
                     while h > 0 {
                         h -= 1
-                        Compiler.push_bodies(a, mut pending, [a.handlers[x.handlers.at + h.to_u32()].body])?
+                        Compiler.push_bodies(a, mut pending, [a.handlers[x.handlers.at + h.to_u32()].body])
                     }
-                    Compiler.push_bodies(a, mut pending, [x.body])?
+                    Compiler.push_bodies(a, mut pending, [x.body])
                 },
                 .Match(m) => {
                     let k: u64 = m.cases.n.to_u64()
                     while k > 0 {
                         k -= 1
-                        Compiler.push_bodies(a, mut pending, [a.cases[m.cases.at + k.to_u32()].body])?
+                        Compiler.push_bodies(a, mut pending, [a.cases[m.cases.at + k.to_u32()].body])
                     }
                 },
                 _ => {
@@ -1215,7 +1215,7 @@ priv fn Compiler.collect_annotations(
 /// Push `bodies` onto `pending` so the first statement of the first body pops first.
 priv fn Compiler.push_bodies(
     a: python.Arena, mut pending: Vec<u32>, bodies: [python.List<u32>],
-) fails { python.Error } {
+) {
     let b: u64 = bodies.len()
     while b > 0 {
         b -= 1
@@ -1245,8 +1245,8 @@ priv fn Compiler.body_annotate(
     let line_ = line
     let class_ = c.in_class_name
     let outer = c.enter(scope_, unit, qualname, class_, line_, .None)
-    c.prologue()?
-    let _ = c.const_index(.None)?
+    c.prologue()
+    let _ = c.const_index(.None)
     let text = c.a.text(b"format")
     c.name_op(text, .Load)?
     let text = c.a.text(b"2")
@@ -1260,7 +1260,7 @@ priv fn Compiler.body_annotate(
     for s in anns {
         let an = c.a.stmts[s].kind.as_ann_assign()
         c.line = c.a.stmts[s].line
-        let item: Const = .Str(c.mangle(c.a.exprs[an.target].kind.as_name())?)
+        let item: Const = .Str(c.mangle(c.a.exprs[an.target].kind.as_name()))
         c.load_const(item)?
         c.expr(an.annotation)?
     }
@@ -1278,7 +1278,7 @@ priv fn Compiler.body(mut c: Compiler, list: python.List<u32>, doc: bool) fails 
     if doc && list.n > 0 {
         if Compiler.doc_string(c.a, c.a.ids[list.at + 0]) is .Some(text) {
             c.line = c.a.stmts[c.a.ids[list.at + 0]].line
-            let item: Const = .Str(Compiler.clean_doc(mut c.a, text)?)
+            let item: Const = .Str(Compiler.clean_doc(mut c.a, text))
             c.load_const(item)?
             let bytes = c.a.text(b"__doc__")
             c.name_op(bytes, .Store)?
@@ -1305,7 +1305,7 @@ priv fn Compiler.doc_string(a: python.Arena, s: u32) -> Option<python.Text> {
 /// The docstring `text` as CPython's compiler stores it: tabs expanded to columns of eight,
 /// the first line's leading spaces removed, and the margin that the later lines with text
 /// share removed from every later line. The tree keeps the text as written.
-priv fn Compiler.clean_doc(mut a: python.Arena, text: python.Text) -> python.Text fails { python.Error } {
+priv fn Compiler.clean_doc(mut a: python.Arena, text: python.Text) -> python.Text {
     let tabs = python.count_of(a.view(text), b"\t")
     let doc = text
     if tabs != 0 {
@@ -1573,14 +1573,14 @@ priv fn Compiler.aug_assign(mut c: Compiler, target: u32, op: python.ast.BinOp, 
         .Attribute(ax) => {
             c.expr(ax.value)?
             c.emit(.Copy, 1)?
-            let t1 = c.mangle(ax.name)?
-            let t2 = c.name_index(t1)?
+            let t1 = c.mangle(ax.name)
+            let t2 = c.name_index(t1)
             c.emit(.LoadAttr, t2)?
             c.expr(value)?
             c.emit(.InplaceOp, bop)?
             c.emit(.Swap, 2)?
-            let t3 = c.mangle(ax.name)?
-            let t4 = c.name_index(t3)?
+            let t3 = c.mangle(ax.name)
+            let t4 = c.name_index(t3)
             c.emit(.StoreAttr, t4)?
         },
         .Subscript(sub) => {
@@ -1653,8 +1653,8 @@ priv fn Compiler.store(mut c: Compiler, t: u32) fails { python.Error } {
         .Attribute(ax) => {
             c.note_static_attribute(ax.value, ax.name)
             c.expr(ax.value)?
-            let t1 = c.mangle(ax.name)?
-            let t2 = c.name_index(t1)?
+            let t1 = c.mangle(ax.name)
+            let t2 = c.name_index(t1)
             c.emit(.StoreAttr, t2)?
         },
         .Subscript(s) => {
@@ -1754,8 +1754,8 @@ priv fn Compiler.delete(mut c: Compiler, t: u32) fails { python.Error } {
         },
         .Attribute(ax) => {
             c.expr(ax.value)?
-            let t1 = c.mangle(ax.name)?
-            let t2 = c.name_index(t1)?
+            let t1 = c.mangle(ax.name)
+            let t2 = c.name_index(t1)
             c.emit(.DeleteAttr, t2)?
         },
         .Subscript(s) => {
@@ -1898,7 +1898,7 @@ priv fn Compiler.async_for(mut c: Compiler, f: python.ast.StmtFor) fails { pytho
     c.depth = base + 2
     c.op0(.PushExcInfo)?
     let text = c.a.text(b"StopAsyncIteration")
-    let item = c.name_index(text)?
+    let item = c.name_index(text)
     c.emit(.LoadGlobal, item)?
     c.op0(.CheckExcMatch)?
     let other = c.jump_from(.PopJumpIfFalse)?
@@ -2377,7 +2377,7 @@ priv fn Compiler.import_stmt(mut c: Compiler, names: python.List<python.ast.Alia
         let text = c.a.text(b"0")
         c.load_const(.Int(text))?
         c.load_const(.None)?
-        let item = c.name_index(alias.name)? | flags
+        let item = c.name_index(alias.name) | flags
         c.emit(.ImportName, item)?
         if alias.asname is .Some(as_) {
             let rest = alias.name
@@ -2387,7 +2387,7 @@ priv fn Compiler.import_stmt(mut c: Compiler, names: python.List<python.ast.Alia
                     .Some(v) => v,
                     .None => rest.n.to_u64(),
                 }
-                let item = c.name_index(rest.sub(0, next_dot.to_u32()))?
+                let item = c.name_index(rest.sub(0, next_dot.to_u32()))
                 c.emit(.ImportFrom, item)?
                 c.emit(.Swap, 2)?
                 c.op0(.PopTop)?
@@ -2422,7 +2422,7 @@ priv fn Compiler.import_from(
             .Some(v) => v,
             .None => { let text = c.a.text(b"")
                 text },
-        })? | (if star { 0 } else { flags })
+        }) | (if star { 0 } else { flags })
     c.emit(.ImportName, item)?
     if star {
         c.op0(.ImportStar)?
@@ -2430,7 +2430,7 @@ priv fn Compiler.import_from(
     }
     for i: u32 in 0..names.n {
         let alias = c.a.aliases[names.at + i]
-        let item = c.name_index(alias.name)?
+        let item = c.name_index(alias.name)
         c.emit(.ImportFrom, item)?
         c.name_op(match alias.asname {
                 .Some(v) => v,
@@ -2471,7 +2471,7 @@ priv fn Compiler.qualify(mut c: Compiler, name: python.Text) -> python.Text fail
         return name
     }
     // A name the enclosing scope declares `global` qualifies as a module-level name.
-    let item = c.mangle(name)?
+    let item = c.mangle(name)
     if python.symtable.Scope.binding(c.a, c.scope_, item) == .GlobalExplicit {
         return name
     }
@@ -2499,7 +2499,7 @@ priv fn Compiler.make_function(
     let flag: u32 = 0
     if c.a.arguments[args].defaults.n > 0 {
         // Constant defaults load as one tuple, as CPython folds them.
-        if c.const_tuple(c.a.arguments[args].defaults)? is .Some(k) {
+        if c.const_tuple(c.a.arguments[args].defaults) is .Some(k) {
             c.load_const(k)?
         } else {
             for i: u32 in 0..c.a.arguments[args].defaults.n {
@@ -2515,7 +2515,7 @@ priv fn Compiler.make_function(
         let ax = c.a.args[c.a.arguments[args].kwonly.at + i]
         let d = c.a.opt_ids[c.a.arguments[args].kw_defaults.at + i]
         if d is .Some(e) {
-            let item: Const = .Str(c.mangle(ax.name)?)
+            let item: Const = .Str(c.mangle(ax.name))
             c.load_const(item)?
             c.expr(e)?
             kwcount += 1
@@ -2557,7 +2557,7 @@ priv fn Compiler.make_function(
     let line_ = line
     let class_ = c.in_class_name
     let outer = c.enter(scope_, unit, qualname, class_, line_, .None)
-    c.prologue()?
+    c.prologue()
     if lambda_body is .Some(e) {
         c.expr(e)?
         if c.a.scopes[scope_].generator {
@@ -2568,8 +2568,8 @@ priv fn Compiler.make_function(
     } else {
         if fbody.n > 0 {
             if Compiler.doc_string(c.a, c.a.ids[fbody.at + 0]) is .Some(doc) {
-                let item: Const = .Str(Compiler.clean_doc(mut c.a, doc)?)
-                let _ = c.const_index(item)?
+                let item: Const = .Str(Compiler.clean_doc(mut c.a, doc))
+                let _ = c.const_index(item)
                 c.a.units[unit].flags |= python.code.FLAGS_HAS_DOCSTRING
             }
         }
@@ -2647,8 +2647,8 @@ priv fn Compiler.annotations(
     let line_ = line
     let class_ = c.in_class_name
     let outer = c.enter(scope_, unit, qualname, class_, line_, .None)
-    c.prologue()?
-    let _ = c.const_index(.None)?
+    c.prologue()
+    let _ = c.const_index(.None)
     // Formats past VALUE_WITH_FAKE_GLOBALS are for `annotationlib` to emulate.
     let text = c.a.text(b"format")
     c.name_op(text, .Load)?
@@ -2671,7 +2671,7 @@ priv fn Compiler.annotations(
         for i: u32 in 0..group.n {
             let ax = c.a.args[group.at + i]
             if ax.annotation is .Some(e) {
-                let item: Const = .Str(c.mangle(ax.name)?)
+                let item: Const = .Str(c.mangle(ax.name))
                 c.load_const(item)?
                 c.expr(e)?
                 count += 1
@@ -2707,7 +2707,7 @@ priv fn Compiler.class_def(mut c: Compiler, s: u32, cl: python.ast.StmtClass) fa
     let line_ = c.a.stmts[s].line
     let class_ = cl.name
     let outer = c.enter(scope_, unit, qualname, class_, line_, .Some(attrs))
-    c.prologue()?
+    c.prologue()
     let text = c.a.text(b"__name__")
     c.name_op(text, .Load)?
     let text = c.a.text(b"__module__")
@@ -3081,7 +3081,7 @@ priv fn Compiler.expr(mut c: Compiler, e: u32) fails { python.Error } {
             c.expr(t3)?
         },
         .Binop(b) => {
-            if c.fold(e)? is .Some(folded) {
+            if c.fold(e) is .Some(folded) {
                 let result = c.load_const(folded)?
                 c.line = saved_line
                 c.nest -= 1
@@ -3141,8 +3141,8 @@ priv fn Compiler.expr(mut c: Compiler, e: u32) fails { python.Error } {
         },
         .Attribute(ax) => {
             c.expr(ax.value)?
-            let t9 = c.mangle(ax.name)?
-            let t10 = c.name_index(t9)?
+            let t9 = c.mangle(ax.name)
+            let t10 = c.name_index(t9)
             c.emit(.LoadAttr, t10)?
         },
         .Subscript(s) => {
@@ -3275,7 +3275,7 @@ priv fn Compiler.constant(k: python.ast.Constant) -> Const {
 }
 
 // Fold a constant tuple expression, as CPython's optimizer folds `(1, 2)`.
-priv fn Compiler.fold(c: Compiler, e: u32) -> Option<Const> fails { python.Error } {
+priv fn Compiler.fold(c: Compiler, e: u32) -> Option<Const> {
     .None
 }
 
@@ -3391,7 +3391,7 @@ priv fn Compiler.has_star(a: python.Arena, items: python.List<u32>) -> bool {
 priv fn Compiler.sequence(mut c: Compiler, items: python.List<u32>, build: python.code.Op) fails { python.Error } {
     if !Compiler.has_star(c.a, items) {
         if build == .BuildTuple {
-            if c.const_tuple(items)? is .Some(k) {
+            if c.const_tuple(items) is .Some(k) {
                 return c.load_const(k)?
             }
         }
@@ -3407,7 +3407,7 @@ priv fn Compiler.sequence(mut c: Compiler, items: python.List<u32>, build: pytho
         let kind: python.code.Op = if build == .BuildSet { .BuildSet } else { .BuildList }
         c.emit(kind, 0)?
         if build != .BuildSet {
-            if c.const_tuple(items)? is .Some(k) {
+            if c.const_tuple(items) is .Some(k) {
                 c.load_const(k)?
                 c.emit(.ListExtend, 1)?
                 if build == .BuildTuple {
@@ -3455,7 +3455,7 @@ priv fn Compiler.sequence(mut c: Compiler, items: python.List<u32>, build: pytho
     }
 }
 
-priv fn Compiler.const_tuple(mut c: Compiler, items: python.List<u32>) -> Option<Const> fails { python.Error } {
+priv fn Compiler.const_tuple(mut c: Compiler, items: python.List<u32>) -> Option<Const> {
     if items.n == 0 {
         return .Some(.Tuple(python.List { at: 0, n: 0 }))
     }
@@ -3520,8 +3520,8 @@ priv fn Compiler.call(
     if c.a.exprs[func].kind is .Attribute(_) && !Compiler.has_star(c.a, args) && kws.n == 0 {
         let ax = c.a.exprs[func].kind.as_attribute()
         c.expr(ax.value)?
-        let t1 = c.mangle(ax.name)?
-        let t2 = c.name_index(t1)?
+        let t1 = c.mangle(ax.name)
+        let t2 = c.name_index(t1)
         c.emit(.LoadMethod, t2)?
         for i: u32 in 0..args.n {
             let arg = c.a.ids[args.at + i]
@@ -3622,7 +3622,7 @@ priv fn Compiler.comprehension(
     let line_ = c.a.exprs[e].line
     let class_ = c.in_class_name
     let outer = c.enter(scope_, unit, qualname, class_, line_, .None)
-    c.prologue()?
+    c.prologue()
     if !is_gen {
         c.emit(match c.a.exprs[e].kind {
                 .ListComp(_) => .BuildList,
@@ -3852,7 +3852,7 @@ priv fn Compiler.async_comprehension(
     c.depth = base + 2
     c.op0(.PushExcInfo)?
     let text = c.a.text(b"StopAsyncIteration")
-    let item = c.name_index(text)?
+    let item = c.name_index(text)
     c.emit(.LoadGlobal, item)?
     c.op0(.CheckExcMatch)?
     let other = c.jump_from(.PopJumpIfFalse)?

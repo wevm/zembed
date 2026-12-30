@@ -4,11 +4,11 @@
 // `print`, `len`, `isinstance`, `getattr`, `iter`, `next` and their relatives.
 namespace python.nat_core
 
-priv fn noop(vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+priv fn noop(vm: python.Vm, a: python.call.Args) -> python.Value {
     python.NONE
 }
 
-priv fn not_implemented(vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+priv fn not_implemented(vm: python.Vm, a: python.call.Args) -> python.Value {
     python.NOT_IMPLEMENTED
 }
 
@@ -144,7 +144,7 @@ priv fn object_str(mut vm: python.Vm, a: python.call.Args) -> python.Value fails
     fail vm.prelude_tail(b"repr", args)
 }
 
-priv fn object_eq(vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+priv fn object_eq(vm: python.Vm, a: python.call.Args) -> python.Value {
     if a.count() < 2 {
         return python.NOT_IMPLEMENTED
     }
@@ -320,11 +320,11 @@ priv fn object_set_class(mut vm: python.Vm, a: python.call.Args) -> python.Value
     python.NONE
 }
 
-priv fn object_class(vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+priv fn object_class(vm: python.Vm, a: python.call.Args) -> python.Value {
     python.ref(python.object.class_of(vm, a.at(vm, 0)))
 }
 
-priv fn object_sizeof(vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+priv fn object_sizeof(vm: python.Vm, a: python.call.Args) -> python.Value {
     let self_ = a.at(vm, 0)
     if !self_.is_ref() {
         return python.int(24)
@@ -412,7 +412,7 @@ priv fn type_new(mut vm: python.Vm, a: python.call.Args) -> python.Value fails {
     fail vm.prelude_tail(b"_class_hooks", v9)
 }
 
-priv fn type_init(vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+priv fn type_init(vm: python.Vm, a: python.call.Args) -> python.Value {
     python.NONE
 }
 
@@ -486,20 +486,20 @@ priv fn type_name(mut vm: python.Vm, a: python.call.Args) -> python.Value fails 
     python.text.new_str_at(mut vm, full.from((dot + 1).to_u32()))?
 }
 
-priv fn type_qualname(vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+priv fn type_qualname(vm: python.Vm, a: python.call.Args) -> python.Value {
     vm.heap.get(a.at(vm, 0).as_ref(), python.K_QUALNAME)
 }
 
-priv fn type_bases(vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+priv fn type_bases(vm: python.Vm, a: python.call.Args) -> python.Value {
     vm.heap.get(a.at(vm, 0).as_ref(), python.K_BASES)
 }
 
-priv fn type_base(vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+priv fn type_base(vm: python.Vm, a: python.call.Args) -> python.Value {
     let bases = python.object.tuple_items(vm, vm.heap.get(a.at(vm, 0).as_ref(), python.K_BASES).as_ref())
     if bases.n == 0 { python.NONE } else { vm.heap.at(bases, 0) }
 }
 
-priv fn type_mro_attr(vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+priv fn type_mro_attr(vm: python.Vm, a: python.call.Args) -> python.Value {
     vm.heap.get(a.at(vm, 0).as_ref(), python.K_MRO)
 }
 
@@ -662,15 +662,15 @@ priv fn super_field(vm: python.Vm, a: python.call.Args, field: u32) -> python.Va
     vm.heap.get(s, field)
 }
 
-priv fn super_thisclass(vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+priv fn super_thisclass(vm: python.Vm, a: python.call.Args) -> python.Value {
     super_field(vm, a, 0)
 }
 
-priv fn super_self(vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+priv fn super_self(vm: python.Vm, a: python.call.Args) -> python.Value {
     super_field(vm, a, 1)
 }
 
-priv fn super_self_class(vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+priv fn super_self_class(vm: python.Vm, a: python.call.Args) -> python.Value {
     super_field(vm, a, 2)
 }
 
@@ -1585,7 +1585,7 @@ priv fn new_class_native(mut vm: python.Vm, a: python.call.Args) -> python.Value
     python.object.new_class(mut vm, a.at(vm, 0).as_ref(), a.at(vm, 1), a.at(vm, 2), a.at(vm, 3).as_ref())?
 }
 
-priv fn frame_caller(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+priv fn frame_caller(mut vm: python.Vm, a: python.call.Args) -> python.Value {
     let f = vm.roots.frame
     let back = vm.heap.get(f, python.F_BACK)
     if back != python.NONE {
@@ -1594,7 +1594,7 @@ priv fn frame_caller(mut vm: python.Vm, a: python.call.Args) -> python.Value fai
     back
 }
 
-priv fn object_subclasshook(vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+priv fn object_subclasshook(vm: python.Vm, a: python.call.Args) -> python.Value {
     python.NOT_IMPLEMENTED
 }
 
@@ -1639,7 +1639,7 @@ priv fn set_class(mut vm: python.Vm, a: python.call.Args) -> python.Value fails 
     python.NONE
 }
 
-priv fn set_qualname(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+priv fn set_qualname(mut vm: python.Vm, a: python.call.Args) -> python.Value {
     let cls = a.at(vm, 0)
     vm.heap.set(cls.as_ref(), python.K_QUALNAME, a.at(vm, 1))
     if a.count() > 2 {
@@ -1712,24 +1712,24 @@ pub fn native(mut vm: python.Vm, id: u32, a: python.call.Args) -> python.Value f
         1 => object_init(mut vm, a)?,
         2 => object_repr(mut vm, a)?,
         3 => object_str(mut vm, a)?,
-        4 => object_eq(vm, a)?,
+        4 => object_eq(vm, a),
         5 => object_ne(mut vm, a)?,
         6 => object_hash(mut vm, a)?,
         7 => object_getattribute(mut vm, a)?,
         8 => object_setattr(mut vm, a)?,
         9 => object_delattr(mut vm, a)?,
         10 => object_init_subclass(mut vm, a)?,
-        11 => object_subclasshook(vm, a)?,
+        11 => object_subclasshook(vm, a),
         12 => object_format(mut vm, a)?,
-        13 => object_class(vm, a)?,
+        13 => object_class(vm, a),
         14 => object_set_class(mut vm, a)?,
-        15 => object_sizeof(vm, a)?,
-        16 => not_implemented(vm, a)?,
-        17 => not_implemented(vm, a)?,
-        18 => not_implemented(vm, a)?,
-        19 => not_implemented(vm, a)?,
+        15 => object_sizeof(vm, a),
+        16 => not_implemented(vm, a),
+        17 => not_implemented(vm, a),
+        18 => not_implemented(vm, a),
+        19 => not_implemented(vm, a),
         20 => type_new(mut vm, a)?,
-        21 => type_init(vm, a)?,
+        21 => type_init(vm, a),
         22 => type_call(mut vm, a)?,
         23 => self_call(mut vm, a)?,
         24 => self_call(mut vm, a)?,
@@ -1738,10 +1738,10 @@ pub fn native(mut vm: python.Vm, id: u32, a: python.call.Args) -> python.Value f
         27 => type_repr(mut vm, a)?,
         28 => type_mro(mut vm, a)?,
         29 => type_name(mut vm, a)?,
-        30 => type_qualname(vm, a)?,
-        31 => type_bases(vm, a)?,
-        32 => type_base(vm, a)?,
-        33 => type_mro_attr(vm, a)?,
+        30 => type_qualname(vm, a),
+        31 => type_bases(vm, a),
+        32 => type_base(vm, a),
+        33 => type_mro_attr(vm, a),
         34 => type_dict(mut vm, a)?,
         35 => type_module(mut vm, a)?,
         36 => type_instancecheck(mut vm, a)?,
@@ -1750,11 +1750,11 @@ pub fn native(mut vm: python.Vm, id: u32, a: python.call.Args) -> python.Value f
         39 => type_or(mut vm, a)?,
         40 => type_or(mut vm, a)?,
         41 => super_new(mut vm, a)?,
-        42 => noop(vm, a)?,
+        42 => noop(vm, a),
         43 => super_getattribute(mut vm, a)?,
-        44 => super_thisclass(vm, a)?,
-        45 => super_self(vm, a)?,
-        46 => super_self_class(vm, a)?,
+        44 => super_thisclass(vm, a),
+        45 => super_self(vm, a),
+        46 => super_self_class(vm, a),
         47 => print(mut vm, a)?,
         48 => len(mut vm, a)?,
         49 => repr(mut vm, a)?,
@@ -1784,9 +1784,9 @@ pub fn native(mut vm: python.Vm, id: u32, a: python.call.Args) -> python.Value f
         73 => new_class_native(mut vm, a)?,
         74 => native_repr(mut vm, a)?,
         75 => object_repr(mut vm, a)?,
-        76 => frame_caller(mut vm, a)?,
+        76 => frame_caller(mut vm, a),
         77 => set_class(mut vm, a)?,
-        78 => set_qualname(mut vm, a)?,
+        78 => set_qualname(mut vm, a),
         79 => fuel(mut vm, a)?,
         80 => lookup(mut vm, a)?,
         81 => class_dict_set(mut vm, a)?,

@@ -905,7 +905,7 @@ priv fn set_discard(
 priv fn set_pop(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     let s = set_self(mut vm, a, b"pop")?
     if python.coll.set_len(vm, s) == 0 { fail vm.raise_msg(.KeyError, b"pop from an empty set") }
-    python.coll.set_pop(mut vm, s)?
+    python.coll.set_pop(mut vm, s)
 }
 
 priv fn set_copy(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {

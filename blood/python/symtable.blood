@@ -177,7 +177,7 @@ priv fn Table.open(mut t: Table, kind: Kind, name: python.Text, key: u64, line: 
 }
 
 /// `__x` in a class `C`, or in a scope nested in it, becomes `_C__x`.
-priv fn Table.mangle(mut t: Table, name: python.Text) -> python.Text fails { python.Error } {
+priv fn Table.mangle(mut t: Table, name: python.Text) -> python.Text {
     if t.private.n == 0 {
         return name
     }
@@ -198,7 +198,7 @@ priv fn Table.mangle(mut t: Table, name: python.Text) -> python.Text fails { pyt
 }
 
 priv fn Table.add(mut t: Table, raw: python.Text, flag: u8, line: u32) fails { python.Error } {
-    let name = t.mangle(raw)?
+    let name = t.mangle(raw)
     let s = t.current
     let entry = t.a.scopes[s].flags.entry(t.a.bytes, name, 0)
     if !entry.1 {
@@ -857,7 +857,7 @@ priv fn Table.expr(mut t: Table, e: u32) fails { python.Error } {
         .Named(named) => {
             t.expr(named.value)?
             let n = named
-            n.target = t.mangle(named.target)?
+            n.target = t.mangle(named.target)
             let inside = t.current
             while t.a.scopes[inside].kind == .Comprehension {
                 if (match t.a.scopes[inside].flags.get(t.a.bytes, n.target) {
@@ -1000,7 +1000,7 @@ priv fn Table.comprehension(
 priv fn Table.mark_iter(mut t: Table, target: u32) fails { python.Error } {
     match t.a.exprs[target].kind {
         .Name(n) => {
-            let mangled = t.mangle(n)?
+            let mangled = t.mangle(n)
             let entry = t.a.scopes[t.current].flags.entry(t.a.bytes, mangled, 0)
             assert entry.1
             t.a.scopes[t.current].flags.values[entry.0] |= DEF_ITER
@@ -1068,7 +1068,7 @@ priv fn Table.analyze(mut t: Table, s: u32, bound: [python.Text]) fails { python
         t.a.scopes[child].inlined = t.a.scopes[child].kind == .Comprehension && !t.a.scopes[child].generator
             && !t.a.scopes[s].class_annotate
         t.analyze(child, inner)?
-        t.adopt(s, child)?
+        t.adopt(s, child)
     }
     for i: u64 in 0..t.a.scopes[s].bindings.keys.len() {
         let name = t.a.scopes[s].bindings.keys[i]
@@ -1078,14 +1078,14 @@ priv fn Table.analyze(mut t: Table, s: u32, bound: [python.Text]) fails { python
         }
     }
     if t.a.scopes[s].inlined {
-        t.captures(s)?
+        t.captures(s)
     } else {
-        t.host_slots(s)?
+        t.host_slots(s)
     }
 }
 
 /// Records the free names of the inlined `s` that a closure inside it reads.
-priv fn Table.captures(mut t: Table, s: u32) fails { python.Error } {
+priv fn Table.captures(mut t: Table, s: u32) {
     assert t.a.scopes[s].inlined
     for i: u64 in 0..t.a.scopes[s].children.len() {
         let child = t.a.scopes[s].children[i]
@@ -1108,7 +1108,7 @@ priv fn Table.captures(mut t: Table, s: u32) fails { python.Error } {
 
 /// Gives the comprehensions inlined into `h` slots in its frame: a local slot for each of
 /// their locals, and a cell slot for each of their cells that `h` lacks.
-priv fn Table.host_slots(mut t: Table, h: u32) fails { python.Error } {
+priv fn Table.host_slots(mut t: Table, h: u32) {
     assert !t.a.scopes[h].inlined
     let pending: Vec<u32> = []
     for i: u64 in 0..t.a.scopes[h].children.len() {
@@ -1143,7 +1143,7 @@ priv fn Table.host_slots(mut t: Table, h: u32) fails { python.Error } {
 }
 
 // Turn this scope's locals that a child reads freely into cells, and pass other free names up.
-priv fn Table.adopt(mut t: Table, s: u32, child: u32) fails { python.Error } {
+priv fn Table.adopt(mut t: Table, s: u32, child: u32) {
     for i: u64 in 0..t.a.scopes[child].freevars.len() {
         let name = t.a.scopes[child].freevars[i]
         let current = t.a.scopes[s].bindings.get(t.a.bytes, name)

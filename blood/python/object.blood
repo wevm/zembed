@@ -1551,7 +1551,7 @@ pub fn make_function(mut vm: python.Vm, frame: u32, flags: u32) -> python.Value 
     python.ref(f)
 }
 
-pub fn setup_class(vm: python.Vm, cls: python.Value) -> python.Outcome fails { python.Error } {
+pub fn setup_class(vm: python.Vm, cls: python.Value) -> python.Outcome {
     .None
 }
 

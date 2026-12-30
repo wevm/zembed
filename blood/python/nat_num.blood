@@ -78,9 +78,9 @@ priv fn bad_text(mut vm: python.Vm, head: [u8], x: python.Value) -> python.Error
     let b = python.text.Buf.init(vm)
     b.add(head)
     if python.text.is_str(vm, x) {
-        python.text.write_repr(mut b, vm.heap.view(python.text.slice(vm, x)), false)?
+        python.text.write_repr(mut b, vm.heap.view(python.text.slice(vm, x)), false)
     } else {
-        python.seq.write_bytes_repr(mut b, vm.heap.view(python.seq.bytes_of(vm, x)))?
+        python.seq.write_bytes_repr(mut b, vm.heap.view(python.seq.bytes_of(vm, x)))
     }
     vm.raise_msg(.ValueError, b.items())
 }
@@ -454,7 +454,7 @@ priv fn float_new(mut vm: python.Vm, a: python.call.Args) -> python.Value fails 
 /// The float the str, bytes or bytearray `x` spells.
 pub fn float_from_text(mut vm: python.Vm, x: python.Value) -> python.Value fails { python.Error } {
     let digits = ascii_digits(vm, x)
-    if python.num.parse_float(vm, digits)? is .Some(f) { return python.float(f) }
+    if python.num.parse_float(vm, digits) is .Some(f) { return python.float(f) }
     fail bad_text(mut vm, b"could not convert string to float: ", x)?
 }
 
@@ -823,7 +823,7 @@ priv fn base_text(
     let b = python.text.Buf.init(vm)
     if python.num.is_negative(vm, plain(v)) { b.byte('-') }
     b.add(prefix)
-    python.num.write_base(mut vm, mut b, plain(v), base)?
+    python.num.write_base(mut vm, mut b, plain(v), base)
     b.to_str(mut vm)?
 }
 

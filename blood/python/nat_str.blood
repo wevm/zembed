@@ -957,7 +957,7 @@ priv fn bytes_repr(mut vm: python.Vm, a: python.call.Args) -> python.Value fails
         b.add(vm.heap.view(python.object.type_name(vm, v)))
         b.byte('(')
     }
-    python.seq.write_bytes_repr(mut b, vm.heap.view(python.seq.bytes_of(vm, v)))?
+    python.seq.write_bytes_repr(mut b, vm.heap.view(python.seq.bytes_of(vm, v)))
     if is_array { b.byte(')') }
     b.to_str(mut vm)?
 }
