@@ -899,7 +899,8 @@ priv fn Vm.preempt(mut vm: Vm) {
     if vm.heap.get(vm.roots.frame, F_GLOBALS) == vm.roots.preempt_globals {
         return
     }
-    let _ = vm.interrupt(vm.roots.preempt_fn)
+    let f = vm.roots.preempt_fn
+    let _ = vm.interrupt(f)
 }
 
 /// Call the alarm's function once, between two instructions, as a signal handler runs.
@@ -912,7 +913,8 @@ priv fn Vm.alarm(mut vm: Vm) {
     if vm.depth + 2 >= MAX_DEPTH {
         return
     }
-    if vm.interrupt(vm.roots.alarm_fn) {
+    let f = vm.roots.alarm_fn
+    if vm.interrupt(f) {
         vm.alarm_at = if vm.alarm_every == 0 { 0 } else { vm.fuel.saturating_sub(vm.alarm_every) }
         if vm.alarm_at == 0 {
             vm.roots.alarm_fn = NONE

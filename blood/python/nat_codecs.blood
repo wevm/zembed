@@ -1,6 +1,33 @@
 // Will port src/python/nat_codecs.zig at 540b43a6.
 namespace python.nat_codecs
 
+/// A codec of `str.encode` and `bytes.decode` that runs without the registry.
+@derive(Copy)
+pub struct Builtin { bom: bool = false }
+
+/// Matches the names CPython's encoding fast paths and the matching `encodings` modules accept.
+///
+/// Not ported yet: it knows no codec, so each call takes the prelude's path.
+pub fn builtin_of(name: [u8]) -> Option<Builtin> {
+    let _ = name.len()
+    .None
+}
+
+/// Runs a built-in codec for `str.encode`: the bytes, or none when an error stopped it and
+/// the caller must take the Python path, which raises or calls the handler.
+pub fn encode_str(
+    mut vm: python.Vm, s: python.Value, codec: Builtin, errors: [u8],
+) -> Option<python.Value> fails { python.Error } {
+    fail python.natives.missing(mut vm, 0, python.call.Args {})
+}
+
+/// Runs a built-in codec for `bytes.decode`: the text, or none as for `encode_str`.
+pub fn decode_bytes(
+    mut vm: python.Vm, data: python.Span, codec: Builtin, errors: [u8],
+) -> Option<python.Value> fails { python.Error } {
+    fail python.natives.missing(mut vm, 0, python.call.Args {})
+}
+
 /// Runs the native at `id` among this file's entries.
 pub fn native(mut vm: python.Vm, id: u32, a: python.call.Args) -> python.Value fails { python.Error } {
     fail python.natives.missing(mut vm, id, a)

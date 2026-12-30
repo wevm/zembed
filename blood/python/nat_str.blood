@@ -1,10 +1,11 @@
-// Ports part of src/python/nat_str.zig at 540b43a6.
+// Ports src/python/nat_str.zig at 540b43a6.
 //
 // Natives of `str`, `bytes` and `bytearray`.
 //
-// Only the natives that `native` lists are ported: the constructor of `str`, `join`, the
-// searches, the comparisons, and the repr of bytes. Each other id raises NotImplementedError
-// through `missing`.
+// Differences from Zig: `split` finds its pieces once and keeps their ends, where Zig counts them
+// first. A case mapping is built beside the heap and copied in. When it is longer than its source,
+// Zig abandons a cell of the source's size whose tail holds what its vector lanes left, and here
+// that dead cell holds the mapping cut to the size.
 namespace python.nat_str
 
 priv fn refuse(mut vm: python.Vm, parts: [[u8]]) -> python.Error {
@@ -35,6 +36,38 @@ priv fn str_arg(mut vm: python.Vm, v: python.Value, what: [u8]) -> python.Span f
         fail refuse(mut vm, [what, gap, b"must be str, not ", shown])
     }
     python.text.slice(vm, v)
+}
+
+/// The integer `v` stands for, or a TypeError.
+priv fn int_arg(mut vm: python.Vm, v: python.Value) -> i64 fails { python.Error } {
+    if python.num.to_i64(vm, v) is .Some(n) { return n }
+    let shown = kept(vm, python.object.type_name(vm, v))
+    fail refuse(mut vm, [b"'", shown, b"' object cannot be interpreted as an integer"])
+}
+
+/// Raises TypeError when a method takes more than `max` positional arguments after its
+/// receiver.
+priv fn at_most(mut vm: python.Vm, a: python.call.Args, name: [u8], max: u64) fails { python.Error } {
+    assert a.count() > 0
+    let n = a.count() - 1
+    if n <= max { return }
+    let plural: [u8] = if max == 1 { b"" } else { b"s" }
+    fail refuse(mut vm, [
+        name, b"() takes at most ", python.dec(max), b" argument", plural, b" (", python.dec(n), b" given)",
+    ])
+}
+
+/// Stops a call that would build a text of `n` bytes which no heap of this machine can hold,
+/// before the bytes are built. It ends as the allocation of the string would.
+priv fn need_room(mut vm: python.Vm, n: u64) fails { python.Error } {
+    if n > 0xFFFF_FFBF { fail vm.raise_msg(.MemoryError, b"") }
+    if n > vm.heap.bytes.len() { let _ = vm.heap.bump(.Str, vm.class(.Str), 40 + n.to_u32())? }
+}
+
+/// `v` itself when it is an exact str, else its text as one.
+priv fn exact(mut vm: python.Vm, v: python.Value) -> python.Value fails { python.Error } {
+    if python.text.is_exact_str(vm, v) { return v }
+    python.text.new_str_at(mut vm, python.text.slice(vm, v))?
 }
 
 /// Whether the class of `v` takes `__str__` from `str` itself rather than from Python or
@@ -147,6 +180,234 @@ priv fn str_join(mut vm: python.Vm, a: python.call.Args) -> python.Value fails {
     }
     assert at.to_u64() == total
     python.ref(cell)
+}
+
+/// The bytes of the whitespace code point at `i`, or 0 when it is not whitespace.
+priv fn space_at(bytes: [u8], i: u64) -> u64 {
+    let b = bytes[i]
+    if b < 0x80 { return if b == ' ' || b >= 9 && b <= 13 || b >= 0x1C && b <= 0x1F { 1 } else { 0 } }
+    let j = i
+    if !python.text.is_space(python.text.next_cp(bytes, mut j)) { return 0 }
+    j - i
+}
+
+/// The ends of the pieces of `bytes` between `sep`, at most `limit` splits.
+priv fn split_at(bytes: [u8], sep: [u8], limit: u64) -> Vec<(u32, u32)> {
+    assert !sep.is_empty()
+    let out: Vec<(u32, u32)> = []
+    let start: u64 = 0
+    while out.len() < limit {
+        let .Some(end) = python.text.find(bytes, sep, start) else { break }
+        out.push((start.to_u32(), end.to_u32()))
+        start = end + sep.len()
+    }
+    out.push((start.to_u32(), bytes.len().to_u32()))
+    out
+}
+
+/// The ends of the words of `bytes`, at most `limit` splits. The rest keeps its trailing
+/// whitespace, as CPython's split_whitespace keeps it.
+priv fn split_words(bytes: [u8], limit: u64) -> Vec<(u32, u32)> {
+    let out: Vec<(u32, u32)> = []
+    let i: u64 = 0
+    loop {
+        while i < bytes.len() {
+            let n = space_at(bytes, i)
+            if n == 0 { break }
+            i += n
+        }
+        if i >= bytes.len() { return out }
+        if out.len() >= limit {
+            out.push((i.to_u32(), bytes.len().to_u32()))
+            return out
+        }
+        let start = i
+        while i < bytes.len() && space_at(bytes, i) == 0 { i += python.text.cp_len(bytes[i]) }
+        out.push((start.to_u32(), i.to_u32()))
+    }
+}
+
+priv fn max_split(mut vm: python.Vm, a: python.call.Args) -> i64 fails { python.Error } {
+    let v = python.natives.opt(vm, a, 2, b"maxsplit", python.int(-1))
+    int_arg(mut vm, v)?
+}
+
+priv fn split(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    let v = str_self(mut vm, a, b"split")?
+    python.natives.keywords(mut vm, a, b"split", [b"sep", b"maxsplit"])?
+    at_most(mut vm, a, b"split", 2)?
+    let sep = python.natives.opt(vm, a, 1, b"sep", python.NONE)
+    let given = max_split(mut vm, a)?
+    let limit = if given < 0 { std.u64.MAX } else { given.to_u64() }
+    let all = python.text.slice(vm, v)
+    let pieces = if sep == python.NONE { split_words(vm.heap.view(all), limit) } else {
+        let between = str_arg(mut vm, sep, b"must be str or None, not")?
+        if between.n == 0 { fail vm.raise_msg(.ValueError, b"empty separator") }
+        split_at(vm.heap.view(all), vm.heap.view(between), limit)
+    }
+    let ascii = all.n == python.text.len(vm, v)
+    let out = python.coll.new_list(mut vm, python.Vals { at: 0, n: 0 })?
+    if pieces.is_empty() { return out }
+    let n = pieces.len().to_u32()
+    python.coll.list_reserve(mut vm, out.as_ref(), n)?
+    let items = vm.heap.values(vm.heap.get(out.as_ref(), python.coll.L_ITEMS).as_ref())
+    for k in 0..n {
+        let (start, end) = pieces[k]
+        let whole = start == 0 && end == all.n && python.text.is_exact_str(vm, v)
+        let part = python.Span { at: all.at + start, n: end - start }
+        let piece = if whole { v } else { python.text.new_sub_at(mut vm, part, ascii)? }
+        vm.heap.put(items, k, piece)
+    }
+    python.coll.list_set_len(mut vm, out.as_ref(), n)
+    out
+}
+
+priv fn rsplit(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    let v = str_self(mut vm, a, b"rsplit")?
+    python.natives.keywords(mut vm, a, b"rsplit", [b"sep", b"maxsplit"])?
+    at_most(mut vm, a, b"rsplit", 2)?
+    let sep = python.natives.opt(vm, a, 1, b"sep", python.NONE)
+    let limit = max_split(mut vm, a)?
+    // A separator of one code unit cannot overlap itself, so splitting from either end
+    // finds the same pieces. A longer one, as "bb" in "abbbc", splits from the right.
+    let symmetric = sep == python.NONE || python.text.is_str(vm, sep) && python.text.slice(vm, sep).n == 1
+    if limit < 0 && symmetric { return split(mut vm, a)? }
+    let count = python.num.from_i64(mut vm, limit)?
+    let args = vm.vals([v, sep, count])
+    fail vm.prelude_tail(b"_str_rsplit", args)
+}
+
+priv fn is_line_break(c: u32) -> bool {
+    match c {
+        '\n' | '\r' | 0x0B | 0x0C | 0x1C | 0x1D | 0x1E | 0x85 | 0x2028 | 0x2029 => true,
+        _ => false,
+    }
+}
+
+priv fn splitlines(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    let v = str_self(mut vm, a, b"splitlines")?
+    at_most(mut vm, a, b"splitlines", 1)?
+    let keep = python.ops.fast_truth(vm, python.natives.opt(vm, a, 1, b"keepends", python.FALSE)).unwrap_or(false)
+    let out = python.coll.new_list(mut vm, python.Vals { at: 0, n: 0 })?
+    let s = python.text.slice(vm, v)
+    let i: u64 = 0
+    let start: u64 = 0
+    while i < s.n.to_u64() {
+        let end = i
+        let c = python.text.next_cp(vm.heap.view(s), mut end)
+        if is_line_break(c) {
+            if c == '\r' && end < s.n.to_u64() && vm.heap.byte(s, end.to_u32()) == '\n' { end += 1 }
+            let line = python.text.new_str_from_heap(mut vm, v, start, if keep { end } else { i })?
+            python.coll.list_append(mut vm, out.as_ref(), line)?
+            start = end
+        }
+        i = end
+    }
+    if start < s.n.to_u64() {
+        let line = python.text.new_str_from_heap(mut vm, v, start, s.n.to_u64())?
+        python.coll.list_append(mut vm, out.as_ref(), line)?
+    }
+    out
+}
+
+/// Whether a strip removes `c`: a character of `set`, or whitespace when `blanks` is set.
+priv fn strips(set: [u8], blanks: bool, c: u32) -> bool {
+    if blanks { return python.text.is_space(c) }
+    let i: u64 = 0
+    while i < set.len() { if python.text.next_cp(set, mut i) == c { return true } }
+    false
+}
+
+priv fn strip(
+    mut vm: python.Vm, a: python.call.Args, name: [u8], left: bool, right: bool,
+) -> python.Value fails { python.Error } {
+    let v = str_self(mut vm, a, name)?
+    python.natives.method_arity(mut vm, a, name, 0, 1)?
+    let chars = python.natives.opt(vm, a, 1, b"", python.NONE)
+    if chars != python.NONE && !python.text.is_str(vm, chars) {
+        fail refuse(mut vm, [name, b" arg must be None or str"])
+    }
+    let bytes = vm.heap.view(python.text.slice(vm, v))
+    let blanks = chars == python.NONE
+    let set = if blanks { bytes } else { vm.heap.view(python.text.slice(vm, chars)) }
+    let start: u64 = 0
+    let end = bytes.len()
+    while left && start < end {
+        let j = start
+        if !strips(set, blanks, python.text.next_cp(bytes, mut j)) { break }
+        start = j
+    }
+    while right && end > start {
+        let k = end - 1
+        while k > start && bytes[k] & 0xC0 == 0x80 { k -= 1 }
+        let j = k
+        if !strips(set, blanks, python.text.next_cp(bytes, mut j)) { break }
+        end = k
+    }
+    if start == 0 && end == bytes.len() && python.text.is_exact_str(vm, v) { return v }
+    python.text.new_str_from_heap(mut vm, v, start, end)?
+}
+
+priv fn replace(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    let v = str_self(mut vm, a, b"replace")?
+    python.natives.keywords(mut vm, a, b"replace", [b"count"])?
+    if a.count() < 3 {
+        let n = python.dec(a.count() - 1)
+        fail refuse(mut vm, [b"replace expected at least 2 arguments, got ", n])
+    }
+    let old = str_arg(mut vm, a.at(vm, 1), b"replace() argument 1")?
+    let new = str_arg(mut vm, a.at(vm, 2), b"replace() argument 2")?
+    let given = python.num.to_i64(vm, python.natives.opt(vm, a, 3, b"count", python.int(-1))).unwrap_or(-1)
+    let limit = if given < 0 { std.u64.MAX } else { given.to_u64() }
+    let all = python.text.slice(vm, v)
+    let chars = python.text.len(vm, v).to_u64()
+    if old.n == 0 { return spread(mut vm, all, new, std.num.min(limit, chars + 1))? }
+    let found: Vec<u32> = []
+    let i: u64 = 0
+    while found.len() < limit {
+        let .Some(at) = python.text.find(vm.heap.view(all), vm.heap.view(old), i) else { break }
+        found.push(at.to_u32())
+        i = at + old.n.to_u64()
+    }
+    if found.is_empty() { return exact(mut vm, v)? }
+    let size = all.n.to_u64() - found.len() * old.n.to_u64() + found.len() * new.n.to_u64()
+    if size == 0 { return python.text.new_str(mut vm, b"")? }
+    chars -= found.len() * python.text.count_chars(vm.heap.view(old)).to_u64()
+    chars += found.len() * python.text.count_chars(vm.heap.view(new)).to_u64()
+    let cell = python.text.new_blank(mut vm, size, chars)?
+    let out = vm.heap.text(cell).at
+    let from: u32 = 0
+    for at in found {
+        vm.heap.copy_span(python.Span { at: out, n: at - from }, python.Span { at: all.at + from, n: at - from })
+        out += at - from
+        vm.heap.copy_span(python.Span { at: out, n: new.n }, new)
+        out += new.n
+        from = at + old.n
+    }
+    let rest = all.n - from
+    vm.heap.copy_span(python.Span { at: out, n: rest }, python.Span { at: all.at + from, n: rest })
+    python.ref(cell)
+}
+
+/// `replace` of the empty string: `new` before each of the first `n` characters, and at the end
+/// when `n` passes them.
+priv fn spread(
+    mut vm: python.Vm, all: python.Span, new: python.Span, n: u64,
+) -> python.Value fails { python.Error } {
+    need_room(mut vm, all.n.to_u64() + n * new.n.to_u64())?
+    let b = python.text.Buf.init(vm)
+    let bytes = vm.heap.view(all)
+    let i: u64 = 0
+    let k: u64 = 0
+    loop {
+        if k < n { b.add(vm.heap.view(new)) }
+        k += 1
+        if i >= bytes.len() { break }
+        let j = i + python.text.cp_len(bytes[i])
+        b.add(bytes[i..j])
+        i = j
+    }
+    b.to_str(mut vm)?
 }
 
 // Searches.
@@ -272,7 +533,420 @@ priv fn has_affix(vm: python.Vm, s: python.Span, p: python.Span, end: bool) -> b
     if end { std.bytes.ends_with(bytes, part) } else { std.bytes.starts_with(bytes, part) }
 }
 
+// Case.
+
+@derive(Copy, Eq)
+enum Case { Upper, Lower, Swap, Capitalize, Title }
+
+/// Whether a code point is a letter with a case, as `title` takes the end of a word.
+priv fn is_cased(c: u32) -> bool {
+    python.text.is_alpha_cp(c) && (python.text.is_upper_cp(c) || python.text.is_lower_cp(c) || c > 0x7F)
+}
+
+/// Whether `mode` writes `c` in upper case, where `first` marks the first code point and
+/// `in_word` tells that the one before was cased.
+priv fn takes_upper(mode: Case, c: u32, first: bool, in_word: bool) -> bool {
+    match mode {
+        .Upper => true,
+        .Lower => false,
+        .Swap => !python.text.is_upper_cp(c),
+        .Capitalize => first,
+        .Title => !in_word,
+    }
+}
+
+/// The case mapping of `bytes` and its count of code points. U+00DF becomes `SS` or `Ss` in
+/// upper case.
+priv fn case_map(mode: Case, bytes: [u8]) -> (Vec<u8>, u64) {
+    let out: Vec<u8> = []
+    out.reserve(bytes.len() + 16)
+    let simple = mode == .Upper || mode == .Lower
+    let i: u64 = 0
+    let chars: u64 = 0
+    let first = true
+    let in_word = false
+    while i < bytes.len() {
+        if simple && bytes[i] < 0x80 {
+            // ASCII maps by one bit and leaves the code point count alone.
+            let n = ascii_run(bytes, i)
+            ascii_case(mut out, bytes[i..i + n], mode == .Upper)
+            i += n
+            chars += n
+            continue
+        }
+        let c = python.text.next_cp(bytes, mut i)
+        chars += 1
+        let upper = takes_upper(mode, c, first, in_word)
+        if c == 0xDF && (upper || mode == .Swap) {
+            out.push_bytes(if mode == .Title || mode == .Capitalize { b"Ss" } else { b"SS" })
+            chars += 1
+        } else {
+            let tmp: [u8; 4] = [0; 4]
+            let n = python.text.encode_cp(if upper { python.text.upper_cp(c) } else { python.text.lower_cp(c) }, mut tmp)
+            out.push_bytes(tmp[..n])
+        }
+        first = false
+        if mode == .Title { in_word = is_cased(c) }
+    }
+    (out, chars)
+}
+
+/// The count of ASCII bytes of `bytes` from `i`.
+priv fn ascii_run(bytes: [u8], i: u64) -> u64 {
+    let j = i
+    while j + 16 <= bytes.len() {
+        let high = (std.simd.u8x16.load(bytes, j) >= std.simd.u8x16.splat(0x80)).bitmask()
+        if high != 0 { return j - i + high.trailing_zeros().to_u64() }
+        j += 16
+    }
+    while j < bytes.len() && bytes[j] < 0x80 { j += 1 }
+    j - i
+}
+
+/// Appends the ASCII `src` in upper or lower case, sixteen bytes at a time.
+priv fn ascii_case(mut out: Vec<u8>, src: [u8], upper: bool) {
+    let from: u8 = if upper { 'a' } else { 'A' }
+    let i: u64 = 0
+    while i + 16 <= src.len() {
+        let x = std.simd.u8x16.load(src, i)
+        let flip = std.simd.u8x16.select(
+            std.simd.u8x16.in_range(x, from, from + 25), std.simd.u8x16.splat(0x20), std.simd.u8x16.splat(0),
+        )
+        out.push_bytes((x ^ flip).to_array())
+        i += 16
+    }
+    for b in src[i..] { out.push(if b >= from && b <= from + 25 { b ^ 0x20 } else { b }) }
+}
+
+priv fn map_case(
+    mut vm: python.Vm, a: python.call.Args, name: [u8], mode: Case,
+) -> python.Value fails { python.Error } {
+    let v = str_self(mut vm, a, name)?
+    python.natives.method_arity(mut vm, a, name, 0, 0)?
+    let s = python.text.slice(vm, v)
+    if s.n == 0 { return python.text.new_str(mut vm, b"")? }
+    // Most mappings keep each code point's byte length or shorten it, so the cell has the source's
+    // size and gives back what it did not use. A longer result takes a second cell.
+    let cell = python.text.new_blank(mut vm, s.n.to_u64(), 0)?
+    let (mapped, chars) = case_map(mode, vm.heap.view(s))
+    let size = mapped.len().to_u32()
+    if size <= s.n {
+        vm.heap.put_bytes(python.Span { at: vm.heap.text(cell).at, n: size }, mapped)
+        vm.heap.shrink_last(cell, python.STR_SIZE + size)
+        vm.heap.set_str_len(cell, size)
+        vm.heap.set_chars(cell, chars.to_u32())
+        return python.ref(cell)
+    }
+    vm.heap.put_bytes(vm.heap.text(cell), mapped[..s.n])
+    let long = python.text.new_blank(mut vm, size.to_u64(), chars)?
+    vm.heap.put_bytes(vm.heap.text(long), mapped)
+    python.ref(long)
+}
+
+priv fn casefold(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    let v = map_case(mut vm, a, b"casefold", .Lower)?
+    let bytes = vm.heap.view(python.text.slice(vm, v))
+    let sharp: [u8] = b"\xc3\x9f"
+    if python.text.find(bytes, sharp, 0) is .None { return v }
+    let b = python.text.Buf.init(vm)
+    let i: u64 = 0
+    while python.text.find(bytes, sharp, i) is .Some(at) {
+        b.add(bytes[i..at])
+        b.add(b"ss")
+        i = at + 2
+    }
+    b.add(bytes[i..])
+    b.to_str(mut vm)?
+}
+
+// Class tests.
+
+/// Whether the receiver is not empty and every character passes `pred`.
+priv fn all_chars(
+    mut vm: python.Vm, a: python.call.Args, name: [u8], pred: (u32) -> bool,
+) -> python.Value fails { python.Error } {
+    let v = str_self(mut vm, a, name)?
+    python.natives.method_arity(mut vm, a, name, 0, 0)?
+    let bytes = vm.heap.view(python.text.slice(vm, v))
+    let i: u64 = 0
+    while i < bytes.len() { if !pred(python.text.next_cp(bytes, mut i)) { return python.FALSE } }
+    python.boolean(i > 0)
+}
+
+/// The ideographs from U+4E00 that stand for one to ten.
+const NUMERALS: [u32; 10] = [0x4E00, 0x4E8C, 0x4E09, 0x56DB, 0x4E94, 0x516D, 0x4E03, 0x516B, 0x4E5D, 0x5341]
+
+priv fn is_numeric(c: u32) -> bool {
+    if python.text.is_digit_cp(c) { return true }
+    match c {
+        0xB2 | 0xB3 | 0xB9 | 0xBC | 0xBD | 0xBE | 0x3007 => true,
+        c if c >= 0x2070 && c <= 0x2079 || c >= 0x2080 && c <= 0x2089 => true,
+        c if c >= 0x2150 && c <= 0x2189 || c >= 0x2460 && c <= 0x249B => true,
+        _ => {
+            for n in NUMERALS { if n == c { return true } }
+            false
+        },
+    }
+}
+
+/// `isupper`, or `islower` when `upper` is false: some letter has the case, and none the other.
+priv fn case_test(
+    mut vm: python.Vm, a: python.call.Args, name: [u8], upper: bool,
+) -> python.Value fails { python.Error } {
+    let v = str_self(mut vm, a, name)?
+    python.natives.method_arity(mut vm, a, name, 0, 0)?
+    let bytes = vm.heap.view(python.text.slice(vm, v))
+    let cased = false
+    let i: u64 = 0
+    while i < bytes.len() {
+        let c = python.text.next_cp(bytes, mut i)
+        let is_upper = python.text.is_upper_cp(c)
+        let is_lower = python.text.is_lower_cp(c)
+        if if upper { is_lower } else { is_upper } { return python.FALSE }
+        if is_upper || is_lower { cased = true }
+    }
+    python.boolean(cased)
+}
+
+priv fn istitle(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    let v = str_self(mut vm, a, b"istitle")?
+    python.natives.method_arity(mut vm, a, b"istitle", 0, 0)?
+    let bytes = vm.heap.view(python.text.slice(vm, v))
+    let cased = false
+    let in_word = false
+    let i: u64 = 0
+    while i < bytes.len() {
+        let c = python.text.next_cp(bytes, mut i)
+        let is_upper = python.text.is_upper_cp(c)
+        let is_letter = is_upper || python.text.is_lower_cp(c)
+        // A word starts with its only upper case letter.
+        if is_letter && is_upper == in_word { return python.FALSE }
+        in_word = is_letter
+        cased = cased || is_letter
+    }
+    python.boolean(cased)
+}
+
+// Padding and partition.
+
+@derive(Copy, Eq)
+enum Align { Left, Right, Center }
+
+priv fn pad(
+    mut vm: python.Vm, a: python.call.Args, name: [u8], align: Align,
+) -> python.Value fails { python.Error } {
+    let v = str_self(mut vm, a, name)?
+    python.natives.method_arity(mut vm, a, name, 1, 2)?
+    let width = int_arg(mut vm, a.at(vm, 1))?
+    let fill: u32 = ' '
+    if a.count() > 2 {
+        let f = a.at(vm, 2)
+        if !python.text.is_str(vm, f) || python.text.len(vm, f) != 1 {
+            fail vm.type_error(b"The fill character must be exactly one character long")
+        }
+        let i: u64 = 0
+        fill = python.text.next_cp(vm.heap.view(python.text.slice(vm, f)), mut i)
+    }
+    let n = python.text.len(vm, v).to_i64()
+    if width <= n { return exact(mut vm, v)? }
+    let extra = (width - n).to_u64()
+    // The character a center cannot share goes left when the width is odd.
+    let left = match align {
+        .Left => 0,
+        .Right => extra,
+        .Center => extra / 2 + (extra & width.to_u64() & 1),
+    }
+    need_room(mut vm, extra)?
+    let b = python.text.Buf.init(vm)
+    b.repeat(fill, left)
+    b.add(vm.heap.view(python.text.slice(vm, v)))
+    b.repeat(fill, extra - left)
+    b.to_str(mut vm)?
+}
+
+priv fn zfill(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    let v = str_self(mut vm, a, b"zfill")?
+    python.natives.method_arity(mut vm, a, b"zfill", 1, 1)?
+    let width = python.num.to_i64(vm, a.at(vm, 1)).unwrap_or(0)
+    let n = python.text.len(vm, v).to_i64()
+    let s = python.text.slice(vm, v)
+    if width <= n { return python.text.new_str_at(mut vm, s)? }
+    let extra = (width - n).to_u64()
+    need_room(mut vm, extra)?
+    let bytes = vm.heap.view(s)
+    let b = python.text.Buf.init(vm)
+    let signed = !bytes.is_empty() && (bytes[0] == '+' || bytes[0] == '-')
+    if signed { b.byte(bytes[0]) }
+    b.repeat('0', extra)
+    b.add(bytes[if signed { 1 } else { 0 }..])
+    b.to_str(mut vm)?
+}
+
+priv fn partition(
+    mut vm: python.Vm, a: python.call.Args, name: [u8], reverse: bool,
+) -> python.Value fails { python.Error } {
+    let v = str_self(mut vm, a, name)?
+    python.natives.method_arity(mut vm, a, name, 1, 1)?
+    let sep = a.at(vm, 1)
+    let between = str_arg(mut vm, sep, b"")?
+    if between.n == 0 { fail vm.raise_msg(.ValueError, b"empty separator") }
+    let s = python.text.slice(vm, v)
+    let found = if reverse { python.search.find_last(vm.heap.view(s), vm.heap.view(between)) } else {
+        python.search.find(vm.heap.view(s), vm.heap.view(between), 0)
+    }
+    let empty = python.text.new_str(mut vm, b"")?
+    let parts = if found is .Some(i) {
+        let before = python.text.new_str_from_heap(mut vm, v, 0, i)?
+        let after = python.text.new_str_from_heap(mut vm, v, i + between.n.to_u64(), s.n.to_u64())?
+        [before, sep, after]
+    } else {
+        let whole = exact(mut vm, v)?
+        if reverse { [empty, empty, whole] } else { [whole, empty, empty] }
+    }
+    let items = vm.vals(parts)
+    python.object.new_tuple(mut vm, items)?
+}
+
+priv fn expandtabs(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    let v = str_self(mut vm, a, b"expandtabs")?
+    at_most(mut vm, a, b"expandtabs", 1)?
+    let size = python.num.to_i64(vm, python.natives.opt(vm, a, 1, b"tabsize", python.int(8))).unwrap_or(8)
+    let bytes = kept(vm, python.text.slice(vm, v))
+    let b = python.text.Buf.init(vm)
+    let col: i64 = 0
+    let i: u64 = 0
+    while i < bytes.len() {
+        let c = python.text.next_cp(bytes, mut i)
+        if c == '\t' {
+            if size > 0 {
+                let n = size - col % size
+                need_room(mut vm, b.list.len() + n.to_u64())?
+                b.repeat(' ', n.to_u64())
+                col += n
+            }
+            continue
+        }
+        b.cp(c)
+        col = if c == '\n' || c == '\r' { 0 } else { col + 1 }
+    }
+    b.to_str(mut vm)?
+}
+
+/// `removeprefix`, or `removesuffix` when `end` is set.
+priv fn remove_affix(
+    mut vm: python.Vm, a: python.call.Args, name: [u8], end: bool,
+) -> python.Value fails { python.Error } {
+    let v = str_self(mut vm, a, name)?
+    python.natives.method_arity(mut vm, a, name, 1, 1)?
+    let part = str_arg(mut vm, a.at(vm, 1), python.cat([name, b"() argument"]))?
+    let s = python.text.slice(vm, v)
+    if !has_affix(vm, s, part, end) || end && part.n == 0 { return python.text.new_str_at(mut vm, s)? }
+    if end { return python.text.new_str_from_heap(mut vm, v, 0, (s.n - part.n).to_u64())? }
+    python.text.new_str_from_heap(mut vm, v, part.n.to_u64(), s.n.to_u64())?
+}
+
+// Codecs.
+
+/// The text of the argument `what` of a codec's function `name`, or `default` for None.
+priv fn codec_arg(
+    mut vm: python.Vm, v: python.Value, name: [u8], what: [u8], default: [u8],
+) -> Vec<u8> fails { python.Error } {
+    if v == python.NONE { return default.to_vec() }
+    if !python.text.is_str(vm, v) {
+        let shown = kept(vm, python.object.type_name(vm, v))
+        fail refuse(mut vm, [name, b"() argument '", what, b"' must be str, not ", shown])
+    }
+    kept(vm, python.text.slice(vm, v))
+}
+
+/// Runs the built-in codecs natively, and every other codec, error handler or failure
+/// through the prelude's `_encode`, which reaches `_codecs`.
+priv fn encode(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    let v = str_self(mut vm, a, b"encode")?
+    python.natives.keywords(mut vm, a, b"encode", [b"encoding", b"errors"])?
+    let encoding = python.natives.opt(vm, a, 1, b"encoding", python.NONE)
+    let errors = python.natives.opt(vm, a, 2, b"errors", python.NONE)
+    let name = codec_arg(mut vm, encoding, b"encode", b"encoding", b"utf-8")?
+    let handler = codec_arg(mut vm, errors, b"encode", b"errors", b"strict")?
+    if python.nat_codecs.builtin_of(name) is .Some(codec) {
+        if python.nat_codecs.encode_str(mut vm, v, codec, handler)? is .Some(r) { return r }
+    }
+    let args = vm.vals([v, encoding, errors])
+    fail vm.prelude_tail(b"_encode", args)
+}
+
+priv fn decode(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.keywords(mut vm, a, b"decode", [b"encoding", b"errors"])?
+    let v = a.at(vm, 0)
+    let encoding = python.natives.opt(vm, a, 1, b"encoding", python.NONE)
+    let errors = python.natives.opt(vm, a, 2, b"errors", python.NONE)
+    let name = codec_arg(mut vm, encoding, b"decode", b"encoding", b"utf-8")?
+    let handler = codec_arg(mut vm, errors, b"decode", b"errors", b"strict")?
+    if python.nat_codecs.builtin_of(name) is .Some(codec) {
+        let data = python.seq.bytes_of(vm, v)
+        if python.nat_codecs.decode_bytes(mut vm, data, codec, handler)? is .Some(r) { return r }
+    }
+    if encoding == python.NONE { encoding = python.text.new_str(mut vm, b"utf-8")? }
+    let args = vm.vals([v, encoding, errors])
+    fail vm.prelude_tail(b"_decode", args)
+}
+
 // bytes and bytearray
+
+priv fn is_bytes(vm: python.Vm, v: python.Value) -> bool {
+    v.is_ref() && (vm.heap.kind(v.as_ref()) == .Bytes || vm.heap.kind(v.as_ref()) == .Bytearray)
+}
+
+/// The bytes the ints of `items` stand for.
+priv fn bytes_of_ints(mut vm: python.Vm, items: python.Vals) -> Vec<u8> fails { python.Error } {
+    let out: Vec<u8> = []
+    for i in 0..items.n { out.push(python.seq.byte_value(mut vm, vm.heap.at(items, i))?) }
+    out
+}
+
+/// Whether every item is an int, so no `__index__` needs a call.
+priv fn all_ints(vm: python.Vm, items: python.Vals) -> bool {
+    for i in 0..items.n { if !python.num.is_int(vm, vm.heap.at(items, i)) { return false } }
+    true
+}
+
+priv fn bytes_new(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    let cls = a.at(vm, 0)
+    if a.count() == 1 && a.names.n == 0 {
+        let empty = python.seq.new_bytes(mut vm, b"")?
+        return python.nat_num.box_as(mut vm, cls.as_ref(), empty)?
+    }
+    if a.count() > 4 {
+        let n = python.dec(a.count() - 1)
+        fail refuse(mut vm, [b"bytes() takes at most 3 arguments (", n, b" given)"])
+    }
+    let x = python.natives.opt(vm, a, 1, b"source", python.EMPTY)
+    let encoding = python.natives.opt(vm, a, 2, b"encoding", python.NONE)
+    let errors = python.natives.opt(vm, a, 3, b"errors", python.NONE)
+    let r: Option<python.Value> = .None
+    if x != python.EMPTY && python.text.is_str(vm, x) {
+        if encoding == python.NONE { fail vm.type_error(b"string argument without an encoding") }
+        let name = codec_arg(mut vm, encoding, b"bytes", b"encoding", b"utf-8")?
+        if errors == python.NONE && python.nat_codecs.builtin_of(name) is .Some(codec) {
+            r = python.nat_codecs.encode_str(mut vm, x, codec, b"strict")?
+        }
+    } else if encoding != python.NONE {
+        fail vm.type_error(b"encoding without a string argument")
+    } else if x.is_small() {
+        if x.as_small() < 0 { fail vm.raise_msg(.ValueError, b"negative count") }
+        r = .Some(python.seq.new_bytes_len(mut vm, x.as_small().to_u64())?)
+    } else if is_bytes(vm, x) {
+        if vm.heap.kind(x.as_ref()) == .Bytes && cls.as_ref() == vm.class(.Bytes) { return x }
+        let data = kept(vm, python.seq.bytes_of(vm, x))
+        r = .Some(python.seq.new_bytes(mut vm, data)?)
+    } else if python.coll.iter_items(mut vm, x)? is .Some(items) && all_ints(vm, items) {
+        let data = bytes_of_ints(mut vm, items)?
+        r = .Some(python.seq.new_bytes(mut vm, data)?)
+    }
+    if r is .Some(v) { return python.nat_num.box_as(mut vm, cls.as_ref(), v)? }
+    let args = vm.vals([cls, x, encoding, errors])
+    fail vm.prelude_tail(b"_bytes_new", args)
+}
 
 priv fn bytes_repr(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     let v = a.at(vm, 0)
@@ -288,13 +962,317 @@ priv fn bytes_repr(mut vm: python.Vm, a: python.call.Args) -> python.Value fails
     b.to_str(mut vm)?
 }
 
+priv fn bytes_getitem(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    let k = a.at(vm, 1)
+    let data = python.ops.unbox(vm, a.at(vm, 0))
+    if python.seq.native_get_item(mut vm, data, k)? is .Some(v) { return v }
+    let args = vm.vals([a.at(vm, 0), k])
+    fail vm.prelude_tail(b"_index_getitem", args)
+}
+
+priv fn bytes_contains(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    let data = python.ops.unbox(vm, a.at(vm, 0))
+    let item = a.at(vm, 1)
+    if python.seq.native_contains(mut vm, data, item)? is .Some(found) { return python.boolean(found) }
+    let args = vm.vals([data, item])
+    fail vm.prelude_tail(b"_bytes_contains_buffer", args)
+}
+
+priv fn bytes_hex(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    // Only bytes_per_sep, with no separator, leaves the digits whole.
+    let sep = python.natives.opt(vm, a, 1, b"sep", python.EMPTY)
+    if sep != python.EMPTY {
+        let per = python.natives.opt(vm, a, 2, b"bytes_per_sep", python.int(1))
+        let args = vm.vals([a.at(vm, 0), sep, per])
+        fail vm.prelude_tail(b"_bytes_hex_sep", args)
+    }
+    let digits: [u8] = b"0123456789abcdef"
+    let b = python.text.Buf.init(vm)
+    for c in vm.heap.view(python.seq.bytes_of(vm, a.at(vm, 0))) {
+        b.byte(digits[c >> 4])
+        b.byte(digits[c & 15])
+    }
+    b.to_str(mut vm)?
+}
+
+/// The bytes a search looks for: one for an int, else those of a bytes-like object.
+priv fn needle(mut vm: python.Vm, v: python.Value) -> Vec<u8> fails { python.Error } {
+    if python.num.is_int(vm, v) { return [python.seq.byte_value(mut vm, v)?] }
+    if is_bytes(vm, v) { return kept(vm, python.seq.bytes_of(vm, v)) }
+    let shown = kept(vm, python.object.type_name(vm, v))
+    fail refuse(mut vm, [b"argument should be integer or bytes-like object, not '", shown, b"'"])
+}
+
+/// A bound of a bytes search at argument `i`, counted from the end when negative.
+priv fn bytes_bound(vm: python.Vm, a: python.call.Args, i: u64, n: i64, default: i64) -> i64 {
+    if a.count() <= i || a.at(vm, i) == python.NONE { return default }
+    let given = python.num.to_i64(vm, a.at(vm, i)).unwrap_or(default)
+    if given < 0 { std.num.max(0, given + n) } else { given }
+}
+
+priv fn bytes_find(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.method_arity(mut vm, a, b"find", 1, 3)?
+    let sub = needle(mut vm, a.at(vm, 1))?
+    let data = python.seq.bytes_of(vm, a.at(vm, 0))
+    let n = data.n.to_i64()
+    let start = bytes_bound(vm, a, 2, n, 0)
+    let end = std.num.min(bytes_bound(vm, a, 3, n, n), n)
+    if start > end { return python.int(-1) }
+    match python.search.find(vm.heap.view(data)[..end.to_u64()], sub, start.to_u64()) {
+        .Some(at) => python.int(at.to_i64()),
+        .None => python.int(-1),
+    }
+}
+
+priv fn bytes_count(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.method_arity(mut vm, a, b"count", 1, 3)?
+    let data = python.seq.bytes_of(vm, a.at(vm, 0))
+    let n = data.n.to_i64()
+    let start = bytes_bound(vm, a, 2, n, 0)
+    let end = std.num.min(bytes_bound(vm, a, 3, n, n), n)
+    if start > end { return python.int(0) }
+    let sub = needle(mut vm, a.at(vm, 1))?
+    python.int(python.search.count(vm.heap.view(data)[start.to_u64()..end.to_u64()], sub).to_i64())
+}
+
+/// `startswith`, or `endswith` when `end` is set.
+priv fn bytes_affix(
+    mut vm: python.Vm, a: python.call.Args, name: [u8], end: bool,
+) -> python.Value fails { python.Error } {
+    python.natives.method_arity(mut vm, a, name, 1, 3)?
+    let want = a.at(vm, 1)
+    if a.count() > 2 {
+        let args = vm.vals([
+            a.at(vm, 0), want, python.boolean(end), a.at(vm, 2),
+            python.natives.opt(vm, a, 3, b"", python.NONE),
+        ])
+        fail vm.prelude_tail(b"_bytes_affix", args)
+    }
+    let data = python.seq.bytes_of(vm, a.at(vm, 0))
+    if want.is_ref() && vm.heap.kind(want.as_ref()) == .Tuple {
+        let items = python.object.tuple_items(vm, want.as_ref())
+        for i in 0..items.n {
+            let w = vm.heap.at(items, i)
+            if !is_bytes(vm, w) {
+                let shown = kept(vm, python.object.type_name(vm, w))
+                fail refuse(mut vm, [b"a bytes-like object is required, not '", shown, b"'"])
+            }
+            if has_affix(vm, data, python.seq.bytes_of(vm, w), end) { return python.TRUE }
+        }
+        return python.FALSE
+    }
+    if !is_bytes(vm, want) {
+        let shown = kept(vm, python.object.type_name(vm, want))
+        fail refuse(mut vm, [name, b" first arg must be bytes or a tuple of bytes, not ", shown])
+    }
+    python.boolean(has_affix(vm, data, python.seq.bytes_of(vm, want), end))
+}
+
+/// The buffer of a bytearray, which holds its bytes and spare room.
+priv fn room_of(vm: python.Vm, ba: u32) -> python.Span { vm.heap.data(vm.heap.get(ba, 1).as_ref()) }
+
+priv fn bytearray_new(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    let cls = a.at(vm, 0).as_ref()
+    if a.count() == 1 && a.names.n == 0 { return python.seq.new_bytearray(mut vm, cls, b"")? }
+    let x = python.natives.opt(vm, a, 1, b"source", python.EMPTY)
+    if x.is_small() {
+        if x.as_small() < 0 { fail vm.raise_msg(.ValueError, b"negative count") }
+        let n = x.as_small().to_u64()
+        let out = python.seq.new_bytearray(mut vm, cls, b"")?
+        python.seq.bytearray_reserve(mut vm, out.as_ref(), n)?
+        if n > 0 { vm.heap.fill_bytes(python.Span { at: room_of(vm, out.as_ref()).at, n: n.to_u32() }, 0) }
+        python.seq.bytearray_set_len(mut vm, out.as_ref(), n)
+        return out
+    }
+    if is_bytes(vm, x) {
+        let data = kept(vm, python.seq.bytes_of(vm, x))
+        return python.seq.new_bytearray(mut vm, cls, data)?
+    }
+    let args = vm.vals([
+        python.ref(cls), x, python.natives.opt(vm, a, 2, b"encoding", python.NONE),
+        python.natives.opt(vm, a, 3, b"errors", python.NONE),
+    ])
+    fail vm.prelude_tail(b"_bytearray_new", args)
+}
+
+priv fn bytearray_append(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.method_arity(mut vm, a, b"append", 1, 1)?
+    let ba = a.at(vm, 0)
+    let item = a.at(vm, 1)
+    if !python.num.is_int(vm, item) {
+        let args = vm.vals([ba, item])
+        fail vm.prelude_tail(b"_ba_append", args)
+    }
+    let b = python.seq.byte_value(mut vm, item)?
+    let n = python.seq.bytes_of(vm, ba).n
+    python.seq.bytearray_reserve(mut vm, ba.as_ref(), n.to_u64() + 1)?
+    vm.heap.put_byte(room_of(vm, ba.as_ref()), n, b)
+    python.seq.bytearray_set_len(mut vm, ba.as_ref(), n.to_u64() + 1)
+    python.NONE
+}
+
+priv fn bytearray_extend(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.method_arity(mut vm, a, b"extend", 1, 1)?
+    let ba = a.at(vm, 0)
+    let other = a.at(vm, 1)
+    if !is_bytes(vm, other) {
+        let args = vm.vals([ba, other])
+        fail vm.prelude_tail(b"_bytearray_extend", args)
+    }
+    python.seq.bytearray_extend(mut vm, ba.as_ref(), other)?
+    python.NONE
+}
+
+/// Removes byte `at` of a bytearray.
+priv fn bytearray_drop(mut vm: python.Vm, ba: python.Value, at: u32) {
+    let data = python.seq.bytes_of(vm, ba)
+    assert at < data.n
+    let rest = data.n - at - 1
+    vm.heap.copy_span(python.Span { at: data.at + at, n: rest }, python.Span { at: data.at + at + 1, n: rest })
+    python.seq.bytearray_set_len(mut vm, ba.as_ref(), (data.n - 1).to_u64())
+}
+
+/// The index `i` of a bytearray of `n` bytes, or an IndexError of `message`.
+priv fn byte_index(mut vm: python.Vm, i: i64, n: u32, message: [u8]) -> u32 fails { python.Error } {
+    let j = if i < 0 { i + n.to_i64() } else { i }
+    if j < 0 || j >= n.to_i64() { fail vm.raise_msg(.IndexError, message) }
+    j.to_u32()
+}
+
+priv fn bytearray_pop(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    let ba = a.at(vm, 0)
+    let data = python.seq.bytes_of(vm, ba)
+    if data.n == 0 { fail vm.raise_msg(.IndexError, b"pop from empty bytearray") }
+    let i = if a.count() > 1 { python.num.to_i64(vm, a.at(vm, 1)).unwrap_or(0) } else { -1 }
+    let at = byte_index(mut vm, i, data.n, b"pop index out of range")?
+    let v = vm.heap.byte(data, at)
+    bytearray_drop(mut vm, ba, at)
+    python.int(v.to_i64())
+}
+
+/// `ba[i] = v` natively. A slice or an index object goes to the prelude.
+priv fn bytearray_setitem(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.method_arity(mut vm, a, b"__setitem__", 2, 2)?
+    let ba = a.at(vm, 0)
+    let k = a.at(vm, 1)
+    let v = a.at(vm, 2)
+    if python.seq.bytearray_set_slice(mut vm, ba, k, v)? { return python.NONE }
+    let .Some(i) = python.seq.index_arg(mut vm, k)? else {
+        let args = vm.vals([ba, k, v])
+        fail vm.prelude_tail(b"_ba_setitem", args)
+    }
+    let b = python.seq.byte_value(mut vm, v)?
+    let data = python.seq.bytes_of(vm, ba)
+    let at = byte_index(mut vm, i, data.n, b"bytearray index out of range")?
+    vm.heap.put_byte(data, at, b)
+    python.NONE
+}
+
+priv fn bytearray_delitem(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    python.natives.method_arity(mut vm, a, b"__delitem__", 1, 1)?
+    let ba = a.at(vm, 0)
+    let k = a.at(vm, 1)
+    let .Some(i) = python.seq.index_arg(mut vm, k)? else {
+        let args = vm.vals([ba, k])
+        fail vm.prelude_tail(b"_ba_delitem", args)
+    }
+    let at = byte_index(mut vm, i, python.seq.bytes_of(vm, ba).n, b"bytearray index out of range")?
+    bytearray_drop(mut vm, ba, at)
+    python.NONE
+}
+
+/// Replaces `ba[start:stop]` with the bytes of `data` in one move. `data` does not alias `ba`
+/// unless the range is the whole of it, since a reserve can move its buffer.
+priv fn splice(
+    mut vm: python.Vm, ba: python.Value, start: u32, stop: u32, data: python.Value,
+) fails { python.Error } {
+    let n = python.seq.bytes_of(vm, ba).n
+    assert start <= stop
+    assert stop <= n
+    let m = python.seq.bytes_of(vm, data).n
+    let size = n - (stop - start) + m
+    python.seq.bytearray_reserve(mut vm, ba.as_ref(), size.to_u64())?
+    if size > 0 {
+        let room = room_of(vm, ba.as_ref()).at
+        let tail = python.Span { at: room + stop, n: n - stop }
+        vm.heap.copy_span(python.Span { at: room + start + m, n: n - stop }, tail)
+        vm.heap.copy_span(python.Span { at: room + start, n: m }, python.seq.bytes_of(vm, data))
+    }
+    python.seq.bytearray_set_len(mut vm, ba.as_ref(), size.to_u64())
+}
+
 /// Runs the native at `id` among this file's entries.
 pub fn native(mut vm: python.Vm, id: u32, a: python.call.Args) -> python.Value fails { python.Error } {
+    if id < 19 { return dunder(mut vm, id, a)? }
+    if id < 62 { return method(mut vm, id, a)? }
+    if id < 89 { return of_bytes(mut vm, id, a)? }
+    if id < 110 { return of_bytearray(mut vm, id, a)? }
+    helper(mut vm, id, a)?
+}
+
+/// The special methods of `str`.
+priv fn dunder(mut vm: python.Vm, id: u32, a: python.call.Args) -> python.Value fails { python.Error } {
     match id {
         0 => str_new(mut vm, a)?,
+        1 => {
+            let v = str_self(mut vm, a, b"__repr__")?
+            python.text.repr_of(mut vm, v)?
+        },
+        2 => {
+            let v = str_self(mut vm, a, b"__str__")?
+            exact(mut vm, v)?
+        },
+        3 => text_hash(mut vm, a)?,
+        4 => {
+            let v = str_self(mut vm, a, b"__len__")?
+            python.int(python.text.len(vm, v).to_i64())
+        },
         5 => str_format(mut vm, a)?,
-        13 | 14 | 15 | 16 | 17 | 18 => python.nat_num.compare_at(mut vm, a, id - 13)?,
+        6 => {
+            let v = python.ops.unbox(vm, str_self(mut vm, a, b"__getitem__")?)
+            let k = a.at(vm, 1)
+            if python.seq.native_get_item(mut vm, v, k)? is .Some(r) { return r }
+            let args = vm.vals([v, k])
+            fail vm.prelude_tail(b"_index_getitem", args)
+        },
+        7 => {
+            let v = python.ops.unbox(vm, str_self(mut vm, a, b"__contains__")?)
+            let item = a.at(vm, 1)
+            python.boolean(python.must(python.seq.native_contains(mut vm, v, item)?))
+        },
+        8 => text_iter(mut vm, a)?,
+        9 => python.nat_num.bin_dunder(mut vm, a, .Add, false)?,
+        10 => python.nat_num.bin_dunder(mut vm, a, .Mul, false)?,
+        11 => python.nat_num.bin_dunder(mut vm, a, .Mul, true)?,
+        12 => python.nat_num.bin_dunder(mut vm, a, .Mod, false)?,
+        _ => python.nat_num.compare_at(mut vm, a, id - 13)?,
+    }
+}
+
+/// `__hash__` of str and bytes.
+priv fn text_hash(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    let v = python.ops.unbox(vm, a.at(vm, 0))
+    let h = python.must(python.ops.hash_of(mut vm, v)?)
+    python.num.from_i64(mut vm, h)?
+}
+
+/// `__iter__` of str, bytes and bytearray.
+priv fn text_iter(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    let v = python.ops.unbox(vm, a.at(vm, 0))
+    python.must(python.ops.native_iter_of(mut vm, v)?)
+}
+
+/// The methods of `str`.
+priv fn method(mut vm: python.Vm, id: u32, a: python.call.Args) -> python.Value fails { python.Error } {
+    match id {
         19 => str_join(mut vm, a)?,
+        20 => split(mut vm, a)?,
+        21 => rsplit(mut vm, a)?,
+        22 => splitlines(mut vm, a)?,
+        23 => strip(mut vm, a, b"strip", true, true)?,
+        24 => strip(mut vm, a, b"lstrip", true, false)?,
+        25 => strip(mut vm, a, b"rstrip", false, true)?,
+        26 => replace(mut vm, a)?,
         27 => find(mut vm, a, b"find", false, false)?,
         28 => find(mut vm, a, b"rfind", true, false)?,
         29 => find(mut vm, a, b"index", false, true)?,
@@ -302,21 +1280,296 @@ pub fn native(mut vm: python.Vm, id: u32, a: python.call.Args) -> python.Value f
         31 => count(mut vm, a)?,
         32 => affix(mut vm, a, b"startswith", false)?,
         33 => affix(mut vm, a, b"endswith", true)?,
-        63 | 64 | 90 => bytes_repr(mut vm, a)?,
-        73 | 74 | 75 | 76 | 77 | 78 => python.nat_num.compare_at(mut vm, a, id - 73)?,
+        34 => map_case(mut vm, a, b"upper", .Upper)?,
+        35 => map_case(mut vm, a, b"lower", .Lower)?,
+        36 => casefold(mut vm, a)?,
+        37 => map_case(mut vm, a, b"swapcase", .Swap)?,
+        38 => map_case(mut vm, a, b"capitalize", .Capitalize)?,
+        39 => map_case(mut vm, a, b"title", .Title)?,
+        // `isdecimal` fails under the name `isdigit`, as in Zig.
+        40 | 41 => all_chars(mut vm, a, b"isdigit", python.text.is_digit_cp)?,
+        42 => all_chars(mut vm, a, b"isnumeric", is_numeric)?,
+        43 => all_chars(mut vm, a, b"isalpha", python.text.is_alpha_cp)?,
+        44 => all_chars(mut vm, a, b"isalnum") { c => python.text.is_alpha_cp(c) || is_numeric(c) }?,
+        45 => all_chars(mut vm, a, b"isspace", python.text.is_space)?,
+        46 => case_test(mut vm, a, b"isupper", true)?,
+        47 => case_test(mut vm, a, b"islower", false)?,
+        48 => istitle(mut vm, a)?,
+        49 => {
+            let v = str_self(mut vm, a, b"isascii")?
+            let bytes = vm.heap.view(python.text.slice(vm, v))
+            python.boolean(ascii_run(bytes, 0) == bytes.len())
+        },
+        50 => {
+            let v = str_self(mut vm, a, b"isidentifier")?
+            python.boolean(python.nat_ucd.is_identifier(vm.heap.view(python.text.slice(vm, v))))
+        },
+        51 => {
+            let v = str_self(mut vm, a, b"isprintable")?
+            let bytes = vm.heap.view(python.text.slice(vm, v))
+            let i: u64 = 0
+            while i < bytes.len() {
+                let c = python.text.next_cp(bytes, mut i)
+                if !python.text.is_printable(c) && c != ' ' { return python.FALSE }
+            }
+            python.TRUE
+        },
+        52 => pad(mut vm, a, b"center", .Center)?,
+        53 => pad(mut vm, a, b"ljust", .Left)?,
+        54 => pad(mut vm, a, b"rjust", .Right)?,
+        55 => zfill(mut vm, a)?,
+        56 => partition(mut vm, a, b"partition", false)?,
+        57 => partition(mut vm, a, b"rpartition", true)?,
+        58 => expandtabs(mut vm, a)?,
+        59 => encode(mut vm, a)?,
+        60 => remove_affix(mut vm, a, b"removeprefix", false)?,
+        _ => {
+            assert id == 61
+            remove_affix(mut vm, a, b"removesuffix", true)?
+        },
+    }
+}
+
+/// The methods of `bytes`, and the searches of `bytearray`, which read their receiver in place.
+priv fn of_bytes(mut vm: python.Vm, id: u32, a: python.call.Args) -> python.Value fails { python.Error } {
+    match id {
+        62 => bytes_new(mut vm, a)?,
+        63 | 64 => bytes_repr(mut vm, a)?,
+        65 => text_hash(mut vm, a)?,
+        66 => python.int(python.seq.bytes_of(vm, a.at(vm, 0)).n.to_i64()),
+        67 => bytes_getitem(mut vm, a)?,
+        68 => bytes_contains(mut vm, a)?,
+        69 => text_iter(mut vm, a)?,
+        70 => python.nat_num.bin_dunder(mut vm, a, .Add, false)?,
+        71 => python.nat_num.bin_dunder(mut vm, a, .Mul, false)?,
+        72 => python.nat_num.bin_dunder(mut vm, a, .Mul, true)?,
+        79 => decode(mut vm, a)?,
+        80 => bytes_hex(mut vm, a)?,
+        81 | 85 => bytes_find(mut vm, a)?,
+        82 | 86 => bytes_count(mut vm, a)?,
+        83 | 87 => bytes_affix(mut vm, a, b"startswith", false)?,
+        84 | 88 => bytes_affix(mut vm, a, b"endswith", true)?,
+        _ => python.nat_num.compare_at(mut vm, a, id - 73)?,
+    }
+}
+
+priv fn of_bytearray(mut vm: python.Vm, id: u32, a: python.call.Args) -> python.Value fails { python.Error } {
+    match id {
+        89 => bytearray_new(mut vm, a)?,
+        90 => bytes_repr(mut vm, a)?,
+        91 => python.int(python.seq.bytes_of(vm, a.at(vm, 0)).n.to_i64()),
+        92 => bytes_getitem(mut vm, a)?,
+        93 => bytes_contains(mut vm, a)?,
+        94 => text_iter(mut vm, a)?,
+        95 => python.nat_num.bin_dunder(mut vm, a, .Add, false)?,
+        96 => python.nat_num.compare(mut vm, a, .Eq)?,
+        97 => python.nat_num.compare(mut vm, a, .Ne)?,
+        98 => python.nat_num.compare(mut vm, a, .Lt)?,
+        99 => python.nat_num.compare(mut vm, a, .Le)?,
+        100 => python.nat_num.compare(mut vm, a, .Gt)?,
+        101 => python.nat_num.compare(mut vm, a, .Ge)?,
+        102 => decode(mut vm, a)?,
+        103 => bytes_hex(mut vm, a)?,
+        104 => bytearray_append(mut vm, a)?,
+        105 => bytearray_setitem(mut vm, a)?,
+        106 => bytearray_delitem(mut vm, a)?,
+        107 => bytearray_extend(mut vm, a)?,
+        108 => bytearray_pop(mut vm, a)?,
+        _ => {
+            assert id == 109
+            python.seq.bytearray_set_len(mut vm, a.at(vm, 0).as_ref(), 0)
+            python.NONE
+        },
+    }
+}
+
+/// The natives at 110 to 115, which only the prelude calls.
+priv fn helper(mut vm: python.Vm, id: u32, a: python.call.Args) -> python.Value fails { python.Error } {
+    match id {
+        110 => {
+            // `str_intern(s)`: the interned str equal to the exact str `s`, which the names in
+            // compiled code share, as `sys.intern` returns.
+            python.natives.arity(mut vm, a, b"str_intern", 1, 1)?
+            let v = a.at(vm, 0)
+            if !python.text.is_exact_str(vm, v) { fail vm.type_error(b"intern() argument must be str") }
+            python.text.intern_value(mut vm, v)?
+        },
+        111 => {
+            // `str_ascii(text)`: the text with every character above 127 escaped, the step
+            // `ascii()` takes after `repr()`.
+            python.natives.arity(mut vm, a, b"str_ascii", 1, 1)?
+            let v = a.at(vm, 0)
+            if !python.text.is_str(vm, v) { fail vm.type_error(b"str_ascii() takes a str") }
+            let out = python.text.Buf.init(vm)
+            write_ascii(mut out, vm.heap.view(python.text.slice(vm, v)))
+            out.to_str(mut vm)?
+        },
+        112 => {
+            let items = python.must(python.coll.fast_items(vm, a.at(vm, 0))?)
+            let data = bytes_of_ints(mut vm, items)?
+            python.seq.new_bytes(mut vm, data)?
+        },
+        113 => {
+            let items = python.must(python.coll.fast_items(vm, a.at(vm, 1))?)
+            let data = bytes_of_ints(mut vm, items)?
+            python.seq.new_bytearray(mut vm, a.at(vm, 0).as_ref(), data)?
+        },
+        114 => {
+            // `bytearray_set(ba, data)`: replaces the contents with the bytes of `data`.
+            let ba = a.at(vm, 0)
+            splice(mut vm, ba, 0, python.seq.bytes_of(vm, ba).n, a.at(vm, 1))?
+            python.NONE
+        },
+        115 => {
+            // `bytearray_splice(ba, start, stop, data)`. The caller clamps the range.
+            let start = a.at(vm, 1).as_small().to_u32()
+            splice(mut vm, a.at(vm, 0), start, a.at(vm, 2).as_small().to_u32(), a.at(vm, 3))?
+            python.NONE
+        },
         _ => fail python.natives.missing(mut vm, id, a),
     }
 }
 
-/// `fmt % args` for the common specs, or null to leave the rest to the prelude's `_percent`:
-/// flags `-` and `0`, a width, and the conversions `s`, `d`, `i`, `x`, `X` and `o` on exact
-/// strings and ints, with exactly as many items as specs. The result equals `_percent`'s.
-///
-/// Not ported yet: it leaves every format to `_percent`.
+/// Writes `bytes` with each character above 127 escaped as `ascii()` writes it.
+priv fn write_ascii(mut out: python.text.Buf, bytes: [u8]) {
+    let i: u64 = 0
+    while i < bytes.len() {
+        let c = python.text.next_cp(bytes, mut i)
+        if c < 0x80 {
+            out.byte(c.to_u8())
+            continue
+        }
+        let (mark, width): (u8, u64) = if c < 0x100 { ('x', 2) } else if c < 0x10000 { ('u', 4) } else { ('U', 8) }
+        out.byte('\\')
+        out.byte(mark)
+        out.add(python.digits(c.to_u64(), 16, width))
+    }
+}
+
+priv fn exact_int(vm: python.Vm, v: python.Value) -> bool {
+    v.is_small() || v.is_ref() && vm.heap.kind(v.as_ref()) == .Bigint
+}
+
+priv fn has_byte(bytes: [u8], c: u8) -> bool {
+    for b in bytes { if b == c { return true } }
+    false
+}
+
+/// One conversion of a `%` format.
+@derive(Copy)
+struct Conversion { left: bool, zero: bool, width: u64, precision: Option<u64>, kind: u8 }
+
+/// The conversion of `fmt` whose flags start at `i`, or none for one that `_percent` handles. A
+/// width of more than 4 digits, a precision of more than 2, and a precision of a conversion that
+/// is not for floats take that path. Moves `i` past the conversion.
+priv fn conversion(fmt: [u8], mut i: u64) -> Option<Conversion> {
+    let c = Conversion { left: false, zero: false, width: 0, precision: .None, kind: 0 }
+    while i < fmt.len() && (fmt[i] == '-' || fmt[i] == '0') {
+        if fmt[i] == '-' { c.left = true } else { c.zero = true }
+        i += 1
+    }
+    c.width = digits_at(fmt, mut i, 4)?
+    if i < fmt.len() && fmt[i] == '.' {
+        i += 1
+        c.precision = .Some(digits_at(fmt, mut i, 2)?)
+    }
+    if i >= fmt.len() { return .None }
+    c.kind = fmt[i]
+    i += 1
+    if c.precision.is_some() && !has_byte(b"eEfFgG", c.kind) { return .None }
+    .Some(c)
+}
+
+/// The number of up to `most` digits at `i`, 0 without one, or none for a longer one.
+priv fn digits_at(fmt: [u8], mut i: u64, most: u64) -> Option<u64> {
+    let start = i
+    let n: u64 = 0
+    while i < fmt.len() && python.is_digit(fmt[i]) {
+        if i - start == most { return .None }
+        n = n * 10 + (fmt[i] - '0').to_u64()
+        i += 1
+    }
+    .Some(n)
+}
+
+/// The text of `v` under a conversion of `kind`, or none for one that `_percent` handles.
+priv fn converted(
+    mut vm: python.Vm, v: python.Value, c: Conversion,
+) -> Option<Vec<u8>> fails { python.Error } {
+    let body = python.text.Buf.init(vm)
+    match c.kind {
+        'e' | 'E' | 'f' | 'F' | 'g' | 'G' => {
+            if !v.is_float() && !v.is_small() { return .None }
+            let f = if v.is_float() { v.as_float() } else { v.as_small().to_f64() }
+            // A zero pad of a non-finite value pads with spaces, which this path skips.
+            if c.zero && !f.is_finite() { return .None }
+            let spec = python.cat([b".", python.dec(c.precision.unwrap_or(6)), [c.kind]])
+            let .Some(r) = python.num.format(mut vm, python.float(f), spec)? else { return .None }
+            return .Some(kept(vm, python.text.slice(vm, r)))
+        },
+        's' | 'r' | 'a' => if python.text.is_exact_str(vm, v) {
+            if c.kind == 's' { return .Some(kept(vm, python.text.slice(vm, v))) }
+            let r = python.text.repr_of(mut vm, v)?
+            let shown = vm.heap.view(python.text.slice(vm, r))
+            if c.kind == 'a' { write_ascii(mut body, shown) } else { body.add(shown) }
+            return .Some(body.items().to_vec())
+        },
+        'd' | 'i' | 'x' | 'X' | 'o' => {},
+        _ => return .None,
+    }
+    if !exact_int(vm, v) { return .None }
+    let kind = if c.kind == 'x' || c.kind == 'X' || c.kind == 'o' { c.kind } else { 'd' }
+    python.num.format_int(mut vm, mut body, v, python.text.Spec { kind })?
+    .Some(body.items().to_vec())
+}
+
+/// `fmt % args` for the common specs, or none to leave the rest to the prelude's `_percent`:
+/// flags `-` and `0`, a width, and the conversions `s`, `r`, `a`, `d`, `i`, `x`, `X`, `o` and
+/// those of floats on exact strings and numbers, with exactly as many items as specs. The result
+/// equals `_percent`'s.
 pub fn percent_fast(
-    mut vm: python.Vm, fmt: python.Value, args: python.Value,
+    mut vm: python.Vm, format: python.Value, args: python.Value,
 ) -> Option<python.Value> fails { python.Error } {
-    assert python.text.is_str(vm, fmt)
-    assert args != python.EMPTY
-    .None
+    let items = if python.seq.is_exact_tuple(vm, args) {
+        python.object.tuple_items(vm, args.as_ref())
+    } else if exact_int(vm, args) || args.is_float() || python.text.is_exact_str(vm, args) {
+        vm.vals([args])
+    } else {
+        return .None
+    }
+    let fmt = kept(vm, python.text.slice(vm, format))
+    let out = python.text.Buf.init(vm)
+    let used: u32 = 0
+    let i: u64 = 0
+    while i < fmt.len() {
+        let .Some(at) = python.text.find(fmt, b"%", i) else {
+            out.add(fmt[i..])
+            break
+        }
+        out.add(fmt[i..at])
+        i = at + 1
+        let .Some(c) = conversion(fmt, mut i) else { return .None }
+        if c.kind == '%' {
+            if i != at + 2 { return .None }
+            out.byte('%')
+            continue
+        }
+        if used >= items.n { return .None }
+        let .Some(body) = converted(mut vm, vm.heap.at(items, used), c)? else { return .None }
+        used += 1
+        let space = c.width.saturating_sub(python.text.count_chars(body).to_u64())
+        let signed = c.zero && !c.left && !has_byte(b"sra", c.kind)
+        if signed {
+            let negative = !body.is_empty() && body[0] == '-'
+            if negative { out.byte('-') }
+            out.repeat('0', space)
+            out.add(body[if negative { 1 } else { 0 }..])
+        } else {
+            if !c.left { out.repeat(' ', space) }
+            out.add(body)
+            if c.left { out.repeat(' ', space) }
+        }
+    }
+    if used != items.n { return .None }
+    .Some(out.to_str(mut vm)?)
 }

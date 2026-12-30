@@ -2,9 +2,9 @@
 
 usage: python3 blood/tools/pyprobe/stub.py DIR
 
-A native whose id has no arm in the `native` function of its Blood file raises the
-NotImplementedError that `natives.missing` raises in Blood, so both programs run any source to the
-same output, fuel and heap while the port is not whole. A new arm in Blood needs no change here.
+A native of a Blood file that is still a stub, or that LATER names, raises the NotImplementedError
+that `natives.missing` raises in Blood, so both programs run any source to the same output, fuel
+and heap while the port is not whole.
 """
 import os
 import re
@@ -14,16 +14,16 @@ import sys
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../..")
 BLOOD = os.path.join(ROOT, "blood/python")
 
+# The natives that a ported file still leaves out.
+LATER = {"nat_misc": {184, 185}}
 
-def ported(name):
-    """The ids of the arms of `native` in the Blood file `name`, or None when it has no fallback."""
+
+def stub(name):
+    """Whether `native` in the Blood file `name` only raises."""
     with open(os.path.join(BLOOD, name + ".blood")) as f:
         text = f.read()
     body = text[text.index("pub fn native("):]
-    body = body[:body.index("\n}\n")]
-    if "natives.missing(" not in body:
-        return None
-    return {int(i) for arm in re.findall(r"(?m)^        ([\d |]+) =>", body) for i in arm.split("|")}
+    return body[:body.index("\n}")].split("{\n", 1)[1].strip().startswith("fail python.natives.missing(")
 
 
 def waits(name, function):
@@ -58,10 +58,10 @@ def main():
     natives = os.path.join(out, "natives.zig")
     checks = ""
     for n in re.findall(r"(\w+)\.entries", re.search(r"pub const all = (.*?);", open(natives).read()).group(1)):
-        live = ported(n)
-        if live is not None:
-            known = "".join(f" and index != at + {i}" for i in sorted(live))
-            checks += f"    if (index >= at and index < at + {n}.entries.len{known}) return missing(vm, index - at, a);\n"
+        if stub(n):
+            checks += f"    if (index >= at and index < at + {n}.entries.len) return missing(vm, index - at, a);\n"
+        for i in sorted(LATER.get(n, ())):
+            checks += f"    if (index == at + {i}) return missing(vm, {i}, a);\n"
         checks += f"    at += {n}.entries.len;\n"
     edit(natives, "    return e.func(vm, a);\n}\n", f"""    var at: usize = 0;
 {checks}    return e.func(vm, a);
@@ -71,8 +71,8 @@ fn missing(vm: *Vm, id: usize, a: Args) Err {{
     return vm.raiseFmt(.NotImplementedError, "native {{d}} of {{d}} arguments is not ported", .{{ id, a.count() }});
 }}
 """)
-    if waits("nat_str", "percent_fast"):
-        opening(out, "nat_str.zig", "pub fn percentFast(", "if (fmt_v != .empty) return null;")
+    if waits("nat_codecs", "builtin_of"):
+        opening(out, "nat_codecs.zig", "pub fn builtinOf(", "if (name.len < 1 << 32) return null;")
     if waits("nat_ucd", "lookup_key"):
         opening(out, "nat_ucd.zig", "pub fn lookupKey(", "if (raw.len < 1 << 32) return null;")
     if waits("nat_ucd", "identifier"):
