@@ -126,5 +126,8 @@ def exec_dynamic(mod):
 
 def source_hash(key, source):
     # The hash is SHA-256 under the key, where CPython uses SipHash-1-3. Both return 8 bytes.
-    import _sha2
-    return _sha2.sha256(key.to_bytes(8, "little") + bytes(source)).digest()[:8]
+    # The natives hash it without an import, as CPython's C function does, so it works while a
+    # program blocks imports. 3 names SHA-256 (`Algo` in `nat_hash.zig`).
+    state = _native.hash_new(3)
+    _native.hash_update(state, key.to_bytes(8, "little") + bytes(source))
+    return _native.hash_digest(state, 0)[:8]
