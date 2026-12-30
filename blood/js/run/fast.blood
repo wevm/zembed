@@ -602,7 +602,7 @@ priv fn fast(mut vm: js.Vm, floor: u32, mut edges: u32, mut memo: Memo) -> Exit 
                 // Keep short traces intact. Deep calls share portable dispatch's frame reuse.
                 if vm.fp >= 32 && returns_call(vm, at, (at.ip + 2 - at.code).to_u32()) { break }
                 if vm.fp.to_u64() >= vm.frames.len() { break }
-                if args + (last.nslots + last.depth).to_u64() + 16 >= vm.stack_len.to_u64() { break }
+                if args + (last.nslots + last.depth).to_u64() + 16 >= vm.stack.len() { break }
                 if vm.fuel == 0 {
                     exit = .OutOfFuel
                     break

@@ -247,7 +247,7 @@ priv fn super_spread(mut vm: js.Vm, end: u32, next: u32) -> bool fails { js.Erro
     let list = vm.at(end - 1)
     let o = vm.obj(list)
     let n = o.b
-    if end + n + 16 >= vm.stack_len { fail vm.throw_range(js.TOO_DEEP) }
+    if !vm.stack_fits(end + n + 16) { fail vm.throw_range(js.TOO_DEEP) }
     let base = end - 1
     vm.load_slots(base, o.a, 0, n)
     vm.sp = base + n

@@ -1,0 +1,101 @@
+// A VM holds the stack slots a run reached and adds the rest as calls need them. A program must
+// not tell that stack from one that was whole from the start: same results, same limit, same fuel.
+namespace js.run.stack_tests
+
+/// Runs that push the stack past what a VM holds first, by each way a call finds its slots. Those
+/// that never end a recursion report how deep the limit let them go.
+/// Wide frames reach the limit of the stack before the limit of the frames.
+/// A call in tail position reuses its frame, so a recursion wraps its result.
+priv const SOURCES: [str; 18] = [
+    "const f = n => n ? 1 + f(n - 1) : 0; f(200)",
+    "let d = 0; const f = (p0, p1, p2, p3, p4, p5, p6, p7, p8, p9, p10, p11, p12, p13, p14, p15, p16, p17, p18, p19, p20, p21, p22, p23) => { d++; f(1) }; try { f() } catch (e) { d + e.message }",
+    "let d = 0; const f = (a, b, c, e, g, h) => { d++; const x = a + b, y = c + e, z = g + h; f(x, y, z, a, b, c) }; try { f(1, 2, 3, 4, 5, 6) } catch (e) { d + e.message }",
+    "const list = Array.from({ length: 900 }, (_, i) => i); const f = (...r) => r.length + r[899]; f(...list) + f.apply(null, list)",
+    "const list = Array.from({ length: 5000 }, (_, i) => i); let s = Math.max(...list.slice(0, 3000)); try { Math.max(...list) } catch (e) { s + e.message }",
+    "class A { constructor(...r) { this.n = r.length } } class B extends A { constructor(...r) { super(...r, ...r) } } new B(...new Array(700)).n",
+    "function g(...r) { return this.k + r.length } const b = g.bind({ k: 1 }, ...new Array(300)); b(...new Array(400)) + b.call(null, 1)",
+    "const p = new Proxy(function (...r) { return r.length }, { apply: (t, s, r) => t(...r) + 1 }); const f = n => n ? [f(n - 1)][0] : p(1, 2, 3); f(180)",
+    "function* g(n) { let a = n, b = a + 1, c = b + 1, d = c + 1; yield a; yield b; if (n) yield* g(n - 1); return c + d } let s = 0; const f = n => n ? [f(n - 1)][0] : [...g(40)].reduce((x, y) => x + y, 0); f(150)",
+    "const f = n => n ? [f(n - 1)][0] : [5, 3, 9, 1, 7, 2, 8].sort((a, b) => { const c = a - b; return c }).join(); let s = ''; for (let i = 20; i < 200; i++) s += f(i); s",
+    "const f = n => n ? [f(n - 1)][0] : [1, 2, 3, 4, 5, 6, 7, 8, 9].filter(x => x % 2).map(x => x * 2).every(x => x < 99); let s = ''; for (let i = 20; i < 200; i++) s += f(i); s",
+    "const f = n => { let s = 0; if (n) return [f(n - 1)][0]; for (let i = 0; i < 300; i++) s += i * 2; return s }; let t = 0; for (let i = 20; i < 200; i++) t += f(i); t",
+    "const o = { get x() { return Math.max(...new Array(200).fill(3)) }, toString() { return String(Reflect.apply(Math.min, null, new Array(200).fill(4))) } }; const f = n => n ? [f(n - 1)][0] : o.x + `$${o}`; f(180)",
+    "let d = 0; const o = { toString() { d++; return `$${o}` } }; try { `$${o}` } catch (e) { d + e.message }",
+    "let d = 0; class C { constructor(p0, p1, p2, p3, p4, p5, p6, p7, p8, p9, p10, p11, p12, p13, p14, p15, p16, p17, p18, p19, p20, p21, p22, p23) { d++; new C() } } try { new C() } catch (e) { d + e.message }",
+    "let d = 0; const f = (x, y, z, p0, p1, p2, p3, p4, p5, p6, p7, p8, p9, p10, p11, p12, p13, p14, p15, p16, p17, p18, p19, p20, p21, p22, p23) => { d++; [1].forEach(f) }; try { f() } catch (e) { d + e.message }",
+    "function* g() { let v0 = 0, v1 = 1, v2 = 2, v3 = 3, v4 = 4, v5 = 5, v6 = 6, v7 = 7, v8 = 8, v9 = 9, v10 = 10, v11 = 11, v12 = 12, v13 = 13, v14 = 14, v15 = 15, v16 = 16, v17 = 17, v18 = 18, v19 = 19, v20 = 20, v21 = 21, v22 = 22, v23 = 23, v24 = 24, v25 = 25, v26 = 26, v27 = 27, v28 = 28, v29 = 29, v30 = 30, v31 = 31, v32 = 32, v33 = 33, v34 = 34, v35 = 35, v36 = 36, v37 = 37, v38 = 38, v39 = 39, v40 = 40, v41 = 41, v42 = 42, v43 = 43, v44 = 44, v45 = 45, v46 = 46, v47 = 47; for (;;) v1 += yield v1 + v47 } const it = g(); it.next(); const f = n => n ? [f(n - 1)][0] : it.next(1).value; let s = 0; for (let i = 0; i < 200; i++) s += f(i); s",
+    "function* g() { let v0 = 0, v1 = 1, v2 = 2, v3 = 3, v4 = 4, v5 = 5, v6 = 6, v7 = 7, v8 = 8, v9 = 9, v10 = 10, v11 = 11, v12 = 12, v13 = 13, v14 = 14, v15 = 15, v16 = 16, v17 = 17, v18 = 18, v19 = 19, v20 = 20, v21 = 21, v22 = 22, v23 = 23, v24 = 24, v25 = 25, v26 = 26, v27 = 27, v28 = 28, v29 = 29, v30 = 30, v31 = 31, v32 = 32, v33 = 33, v34 = 34, v35 = 35, v36 = 36, v37 = 37, v38 = 38, v39 = 39, v40 = 40, v41 = 41, v42 = 42, v43 = 43, v44 = 44, v45 = 45, v46 = 46, v47 = 47; for (;;) yield v1 + v47 } const it = g(); const f = n => { if (n) return [f(n - 1)][0]; let k = 0; for (const x of { [Symbol.iterator]: () => ({ next: () => it.next() }) }) { k += x; if (k > 200) return k } }; let s = 0; for (let i = 0; i < 200; i++) s += f(i); s",
+]
+
+/// The result and the fuel of `source` in a VM that holds its whole stack from the start, or not.
+priv fn play(mut w: js.run.world_tests.World, source: str, whole: bool) -> (str, u64) {
+    w.vm.renew_buffers()
+    w.back()
+    if whole { assert w.vm.stack_fits(w.vm.stack_len - 1) }
+    let v = w.script(source)
+    // A program that stays in the first window tests nothing.
+    assert w.vm.stack.len() > 256
+    (js.run.world_tests.text(w.vm, v), w.vm.fuel)
+}
+
+/// How many of `SOURCES` run differently in the two VMs. `short` slots are missing from the
+/// growing one.
+priv fn differing(short: u32) -> u64 {
+    let a = js.run.world_tests.world("")
+    let b = js.run.world_tests.world("")
+    b.vm.stack_len -= short
+    let n: u64 = 0
+    for source in SOURCES {
+        let (want, used) = play(mut a, source, true)
+        let (got, spent) = play(mut b, source, false)
+        assert want.len() > 0
+        if got != want || spent != used { n += 1 }
+    }
+    n
+}
+
+test "a stack that grows runs as a whole one" { assert differing(0) == 0 }
+
+test "a stack whose limit is lower shows" { assert differing(64) >= 3 }
+
+test "a VM holds few slots first, and each new one is zero" (seed: u64, mut t: std.Tape) {
+    let vm = js.run.world_tests.new_vm()
+    assert vm.stack.len() < 512
+    for _ in 0..12 {
+        let was = vm.stack.len()
+        let at = t.pick(5000).to_u32()
+        assert vm.stack_fits(at) == (at < vm.stack_len)
+        assert vm.stack.len() <= vm.stack_len.to_u64()
+        if at < vm.stack_len { assert at.to_u64() < vm.stack.len() }
+        for i in was..vm.stack.len() { assert vm.stack[i] == 0 }
+        for i in 0..vm.stack.len() { vm.stack[i] = 0xEE }
+    }
+    assert !vm.stack_fits(vm.stack_len)
+    assert vm.stack_fits(vm.stack_len - 1)
+    assert vm.stack.len() == vm.stack_len.to_u64()
+    vm.renew_buffers()
+    for bits in vm.stack { assert bits == 0 }
+}
+
+test "arguments beside the stack keep their values and their places" (seed: u64, mut t: std.Tape) {
+    let vm = js.run.world_tests.new_vm()
+    let lists: Vec<(js.Args, Vec<js.Value>)> = []
+    for _ in 0..20 {
+        let n = t.pick(200)
+        if vm.spilled.to_u64() + n > js.SPILL_SLOTS.to_u64() { break }
+        let values: Vec<js.Value> = []
+        for i in 0..n { values.push(js.Value.of_u32(t.pick(1000).to_u32())) }
+        // Half of them come from the stack, as a call that keeps its operands copies them.
+        let args = if t.bool() {
+            vm.spill(values)
+        } else {
+            for i in 0..n { vm.put(i.to_u32(), values[i]) }
+            vm.spill_slots_from(0, n.to_u32())
+        }
+        lists.push((args, move values))
+    }
+    for (args, values) in lists {
+        for i in 0..values.len() { assert vm.arg(args, i.to_u32()) == values[i] }
+        assert vm.arg(args, args.n) == js.UNDEFINED
+    }
+}
