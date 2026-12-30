@@ -35,16 +35,23 @@ const TERMINATOR: u32 = 1
 const WRITER_ERROR: u32 = 2
 const WRITER_FIELDS: u32 = 3
 
+/// The most lines that a reader counts, which leaves room for the lines of one record.
+const MAX_LINES: i64 = 1_099_511_627_776
+
 /// The dialect from the tuple that `_csv._dialect_key` builds: delimiter, quotechar and escapechar as
 /// code points or -1, then doublequote, skipinitialspace, strict and quoting.
 priv fn dialect_of(mut vm: python.Vm, v: python.Value) -> python.csv.Dialect fails { python.Error } {
     let n: [i64; 7] = [-1; 7]
-    if python.nat_bin.kind_of(vm, v) is .Some(.Tuple) {
-        let t = python.object.tuple_items(vm, v.as_ref())
-        if t.n == 7 { for i: u32 in 0..7 { if vm.heap.at(t, i).is_small() { n[i] = vm.heap.at(t, i).as_small() } } }
+    if python.nat_bin.kind_of(vm, v) != .Some(.Tuple) { fail bad_dialect(mut vm) }
+    let t = python.object.tuple_items(vm, v.as_ref())
+    if t.n != 7 { fail bad_dialect(mut vm) }
+    for i: u32 in 0..7 {
+        let x = vm.heap.at(t, i)
+        if !x.is_small() || x.as_small() > 0x10ffff { fail bad_dialect(mut vm) }
+        n[i] = x.as_small()
     }
-    let are_characters = n[0] >= 0 && n[0] <= 0x10ffff && n[1] <= 0x10ffff && n[2] <= 0x10ffff
-    if !are_characters || n[6] < 0 || n[6] > python.csv.QUOTE_NOTNULL.to_i64() { fail bad_state(mut vm) }
+    let lacks_quote = n[1] < 0 && n[6] != python.csv.QUOTE_NONE.to_i64()
+    if n[0] < 0 || n[6] < 0 || n[6] > python.csv.QUOTE_NOTNULL.to_i64() || lacks_quote { fail bad_dialect(mut vm) }
     python.csv.Dialect {
         delimiter: n[0].to_u32(),
         quote: character(n[1]),
@@ -59,44 +66,48 @@ priv fn dialect_of(mut vm: python.Vm, v: python.Value) -> python.csv.Dialect fai
 @inline
 priv fn character(n: i64) -> u32 { if n < 0 { python.csv.UNSET } else { n.to_u32() } }
 
-/// The TypeError for a state that `lib/_csv.py` does not build.
-priv fn bad_state(mut vm: python.Vm) -> python.Error { vm.type_error(b"bad csv state") }
+// The TypeErrors for what `lib/_csv.py` does not build. A program can write any value into a state.
 
-/// The items of the list `v`, which must have `n` of them.
-priv fn list_of(mut vm: python.Vm, v: python.Value, n: u32) -> python.Vals fails { python.Error } {
-    if python.nat_bin.kind_of(vm, v) is .Some(.List) {
-        let items = python.coll.list_items(vm, v.as_ref())
-        if items.n == n { return items }
-    }
-    fail bad_state(mut vm)
+priv fn bad_dialect(mut vm: python.Vm) -> python.Error { vm.type_error(b"bad csv dialect") }
+
+priv fn bad_reader(mut vm: python.Vm) -> python.Error { vm.type_error(b"bad csv reader") }
+
+priv fn bad_writer(mut vm: python.Vm) -> python.Error { vm.type_error(b"bad csv writer") }
+
+/// The items of the list `v`, or none when it is no list of `n` items.
+priv fn list_of(vm: python.Vm, v: python.Value, n: u32) -> Option<python.Vals> {
+    if python.nat_bin.kind_of(vm, v) != .Some(.List) { return .None }
+    let items = python.coll.list_items(vm, v.as_ref())
+    if items.n == n { .Some(items) } else { .None }
 }
 
-/// The text of a field of a state.
-priv fn text_of(mut vm: python.Vm, v: python.Value) -> python.Span fails { python.Error } {
-    if python.text.is_str(vm, v) { python.text.slice(vm, v) } else { fail bad_state(mut vm) }
+/// Raises what `python.csv` refused, as the module's `error` unless it is a TypeError.
+priv fn raised(mut vm: python.Vm, error: python.Value, f: python.csv.Fault) -> python.Error {
+    let message = std.bytes.of_str(f.message)
+    if f.is_type_error { vm.type_error(message) } else { python.nat_bin.raise_in(mut vm, error, message) }
 }
 
 priv fn state_items(mut vm: python.Vm, st: python.Value) -> python.Vals fails { python.Error } {
-    if python.nat_bin.kind_of(vm, st) is .Some(.List) {
-        let items = python.coll.list_items(vm, st.as_ref())
-        if items.n == READER_FIELDS { return items }
-    }
-    fail vm.type_error(b"bad csv reader")
+    let .Some(items) = list_of(vm, st, READER_FIELDS) else { fail bad_reader(mut vm) }
+    let lines = vm.heap.at(items, LINE_NUM)
+    if !lines.is_small() || lines.as_small() < 0 || lines.as_small() > MAX_LINES { fail bad_reader(mut vm) }
+    items
 }
 
 /// The reader's state list, which `_csv.reader` stores in `_st`, its first slot.
 priv fn state_of(mut vm: python.Vm, reader: python.Value) -> python.Vals fails { python.Error } {
     let is_reader = python.nat_bin.kind_of(vm, reader) is .Some(.Instance)
         && python.slots.slot_count(vm, python.object.class_of(vm, reader)) != 0
-    if !is_reader { fail vm.type_error(b"bad csv reader") }
+    if !is_reader { fail bad_reader(mut vm) }
     // The first slot follows the cell of the instance's dict.
     let cells = vm.heap.values(reader.as_ref())
     state_items(mut vm, vm.heap.at(cells, 1))?
 }
 
 priv fn limit_of(mut vm: python.Vm, st: python.Vals) -> i64 fails { python.Error } {
-    let limits = list_of(mut vm, vm.heap.at(st, LIMIT), 1)?
+    let .Some(limits) = list_of(vm, vm.heap.at(st, LIMIT), 1) else { fail bad_reader(mut vm) }
     let v = vm.heap.at(limits, 0)
+    if !python.num.is_int(vm, v) { fail bad_reader(mut vm) }
     let far = if python.num.is_negative(vm, v) { std.i64.MIN } else { std.i64.MAX }
     python.num.to_i64(vm, v).unwrap_or(far)
 }
@@ -140,7 +151,6 @@ priv fn source_of(mut vm: python.Vm, st: python.Vals) -> Option<Source> fails { 
         vm.heap.put(st, FILE, python.NONE)
     }
     let v = vm.heap.at(st, SOURCE)
-    if !vm.heap.at(st, LINE_NUM).is_small() { fail bad_state(mut vm) }
     match python.nat_bin.kind_of(vm, v) {
         .Some(.Iterator) => {
             let cls = python.object.class_of(vm, v)
@@ -245,7 +255,7 @@ priv fn Record.settle(mut r: Record, mut vm: python.Vm, fault: Option<python.csv
         r.start = f.end
     }
     r.reader.fields.clear()
-    if fault is .Some(f) { fail python.nat_bin.raise_in(mut vm, r.error, std.bytes.of_str(f.message)) }
+    if fault is .Some(f) { fail raised(mut vm, r.error, f) }
 }
 
 priv fn field_value(mut vm: python.Vm, reading: python.csv.Reading, text: [u8], chars: u32) -> python.Value fails { python.Error } {
@@ -357,21 +367,23 @@ const STATES: [python.csv.State; 9] = [
 priv fn parse_line(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     python.natives.arity(mut vm, a, b"csv_parse_line", 2, 2)?
     let st = state_items(mut vm, a.at(vm, 0))?
-    let r = Record.new(mut vm, st)?
     let state = vm.heap.at(st, STATE)
     let known = vm.heap.at(st, RECORD)
     let is_built = state.is_small() && state.as_small() >= 0 && state.as_small() < STATES.len().to_i64()
-        && python.nat_bin.kind_of(vm, known) is .Some(.List)
-    if !is_built { fail bad_state(mut vm) }
+        && python.nat_bin.kind_of(vm, known) is .Some(.List) && python.text.is_str(vm, vm.heap.at(st, OPEN))
+    if !is_built { fail bad_reader(mut vm) }
+    let next = a.at(vm, 1)
+    if next != python.NONE && !python.text.is_str(vm, next) { fail vm.type_error(b"bad csv line") }
+    let r = Record.new(mut vm, st)?
     r.reader.state = STATES[state.as_small().to_u64()]
     r.reader.is_unquoted = vm.heap.at(st, UNQUOTED) == python.TRUE
     let before = python.coll.list_items(vm, known.as_ref())
     for i: u32 in 0..before.n { r.values.push(vm.heap.at(before, i)) }
-    let open = text_of(mut vm, vm.heap.at(st, OPEN))?
+    let open = python.text.slice(vm, vm.heap.at(st, OPEN))
     r.reader.text.push_bytes(vm.heap.view(open))
     r.reader.chars = python.text.count_chars(vm.heap.view(open)).to_u64()
-    let line = if a.at(vm, 1) == python.NONE { python.NO_BYTES } else { text_of(mut vm, a.at(vm, 1))? }
-    if a.at(vm, 1) == python.NONE {
+    let line = if next == python.NONE { python.NO_BYTES } else { python.text.slice(vm, next) }
+    if next == python.NONE {
         r.reader.save()
         r.settle(mut vm, .None)?
     } else {
@@ -419,17 +431,22 @@ priv fn cell_text(mut vm: python.Vm, v: python.Value, mut out: python.text.Buf) 
 /// for each. Returns NotImplemented for a row that needs Python.
 priv fn join(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     python.natives.arity(mut vm, a, b"csv_join", 3, 3)?
-    let st = list_of(mut vm, a.at(vm, 0), WRITER_FIELDS)?
     let row = a.at(vm, 1)
     let flags = a.at(vm, 2)
     let cls = python.object.class_of(vm, row)
     if cls != vm.class(.List) && cls != vm.class(.Tuple) { return python.NOT_IMPLEMENTED }
+    let .Some(st) = list_of(vm, a.at(vm, 0), WRITER_FIELDS) else { fail bad_writer(mut vm) }
+    let terminator = vm.heap.at(st, TERMINATOR)
+    if !python.text.is_str(vm, terminator) { fail bad_writer(mut vm) }
     let d = dialect_of(mut vm, vm.heap.at(st, WRITER_DIALECT))?
-    let terminator = text_of(mut vm, vm.heap.at(st, TERMINATOR))?
-    let w = python.csv.Row.new(d, vm.heap.view(terminator))
+    let w = python.csv.Row.new(d, vm.heap.view(python.text.slice(vm, terminator)))
     let error = vm.heap.at(st, WRITER_ERROR)
     let .Some(items) = python.coll.fast_items(vm, row)? else { return python.NOT_IMPLEMENTED }
-    let marks = if flags == python.NONE { python.NO_VALS } else { list_of(mut vm, flags, items.n)? }
+    let marks = python.NO_VALS
+    if flags != python.NONE {
+        let .Some(list) = list_of(vm, flags, items.n) else { fail bad_writer(mut vm) }
+        marks = list
+    }
     let shown = python.text.Buf.init(vm)
     for i: u32 in 0..items.n {
         shown.list.clear()
@@ -439,9 +456,9 @@ priv fn join(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { pyt
         } else {
             vm.heap.at(marks, i) == python.TRUE
         }
-        w.push(shown.items(), cell, is_quoted) catch { f => fail python.nat_bin.raise_in(mut vm, error, std.bytes.of_str(f.message)) }
+        w.push(shown.items(), cell, is_quoted) catch { f => fail raised(mut vm, error, f) }
     }
-    w.finish() catch { f => fail python.nat_bin.raise_in(mut vm, error, std.bytes.of_str(f.message)) }
+    w.finish() catch { f => fail raised(mut vm, error, f) }
     vm.charge(python.csv.cost(w.out.len()))?
     python.text.new_str(mut vm, w.out)?
 }

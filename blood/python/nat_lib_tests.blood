@@ -99,7 +99,7 @@ struct Ran { out: Vec<u8>, fuel: u64, asks: u64 }
 
 fn ran(program: str, serves: python.Serves, slice: u64) -> Ran {
     let m = python.world_tests.started(python.Options { memory: 4_000_000, serves })
-    let source = python.cat([b"import _native as N\n", std.bytes.of_str(program)])
+    let source = python.cat([b"import gc\nN = gc._native\n", std.bytes.of_str(program)])
     assert m.start(source, b"main.py")
     let h = Host { files: [] }
     loop {

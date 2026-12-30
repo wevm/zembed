@@ -1,4 +1,4 @@
-// Ports the `.xz` container of src/python/nat_lzma.zig at 540b43a6. The decoder verifies every block check.
+// Ports the `.xz` container of src/python/nat_lzma.zig at 58596f99. The decoder verifies every block check.
 // The encoder writes one block of LZMA2 chunks stored without compression, which every LZMA2 decoder reads.
 namespace python.lzma
 
@@ -63,8 +63,8 @@ pub struct Decoded { pub used: u64, pub check: u8 }
 struct Record { packed: u64, size: u64 }
 
 /// Decodes the `.xz` stream at the start of `data` onto `out`. When the input ends early, `out` keeps a
-/// prefix of the whole output.
-pub fn decode_xz(data: [u8], mut out: Vec<u8>) -> Decoded fails { Fault } {
+/// prefix of the whole output, and it holds at most `cap` bytes.
+pub fn decode_xz(data: [u8], cap: u64, mut out: Vec<u8>) -> Decoded fails { Fault } {
     if data.len() < 12 { fail Fault.More }
     if data[0..6] != MAGIC { fail Fault.Unsupported }
     if std.hash.crc32(data[6..8]) != std.bytes.load_u32_le(data, 8) { fail Fault.Corrupt }
@@ -79,7 +79,7 @@ pub fn decode_xz(data: [u8], mut out: Vec<u8>) -> Decoded fails { Fault } {
         let start = r.at
         let before = out.len()
         read_block_header(mut r)?
-        r.at = decode_lzma2(data, r.at, mut out)?
+        r.at = decode_lzma2(data, r.at, cap, mut out)?
         let packed = r.at - start + check_len
         r.padding(start)?
         verify_check(mut r, check, out[before..])?

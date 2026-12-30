@@ -34,9 +34,7 @@ pub fn kind_of(vm: python.Vm, v: python.Value) -> Option<python.Kind> {
 
 /// Whether `v` has the layout of a bytes or bytearray object, or of a subclass of one.
 @inline
-pub fn is_bytes(vm: python.Vm, v: python.Value) -> bool {
-    match kind_of(vm, python.ops.unbox(vm, v)) { .Some(k) => k == .Bytes || k == .Bytearray, .None => false }
-}
+pub fn is_bytes(vm: python.Vm, v: python.Value) -> bool { python.seq.is_bytes(vm, v) }
 
 /// The optional bytes argument: None reads as `.None`.
 pub fn opt_bytes(mut vm: python.Vm, v: python.Value) -> Option<python.Span> fails { python.Error } {
@@ -47,7 +45,10 @@ pub fn opt_bytes(mut vm: python.Vm, v: python.Value) -> Option<python.Span> fail
 
 /// An instance of the exception class `cls` with `message` as its only argument, thrown.
 pub fn raise_in(mut vm: python.Vm, cls: python.Value, message: [u8]) -> python.Error {
-    if !python.object.is_class(vm, cls) { return vm.raise_msg(.TypeError, b"an exception class is required") }
+    // The cell of an exception under any other class would break what reads that class.
+    if !python.object.is_class(vm, cls) || !python.object.is_subclass(vm, cls.as_ref(), vm.class(.BaseException)) {
+        return vm.raise_msg(.TypeError, b"an exception class is required")
+    }
     let s = match try python.text.new_str(mut vm, message) { .Ok(v) => v, .Err(e) => { return e } }
     let args = vm.vals([s])
     match try python.object.new_exception(mut vm, cls.as_ref(), args) {
