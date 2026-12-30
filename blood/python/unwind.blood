@@ -177,7 +177,7 @@ priv fn Vm.reclaim(mut vm: Vm, frame: u32) {
     if vm.heap.flags(frame) & ESCAPED != 0 || vm.heap.id(frame) != 0 { return }
     if vm.heap.get(frame, F_GEN) != NONE { return }
     // A frame below other cells waits for the next frame of its size.
-    if frame + vm.heap.size(frame) == vm.heap.top { vm.heap.top = frame } else { vm.heap.keep_frame(frame) }
+    if frame + vm.heap.size(frame) == vm.heap.top { vm.heap.drop_frame(frame) } else { vm.heap.keep_frame(frame) }
 }
 
 priv fn Vm.push_result(mut vm: Vm, value: Value) {

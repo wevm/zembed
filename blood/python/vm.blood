@@ -240,12 +240,17 @@ pub fn Vm.charge_step(mut vm: Vm, i: u64) fails { Error } {
     if i % 1024 == 1023 { vm.charge_items(1024)? }
 }
 
-/// Charges the bytes an instruction wrote to the heap, which ended at `from` before it. Fuel that
+/// Charges the bytes an instruction wrote to the heap since `Heap.written` was `from`. Fuel that
 /// does not cover them ends the run at the next instruction.
 @inline
-pub fn Vm.charge_growth(mut vm: Vm, from: u32) {
-    let grown = vm.heap.top.saturating_sub(from).to_u64()
-    if grown >= LONG_PASS { vm.fuel = vm.fuel.saturating_sub(grown / PASS_UNIT) }
+pub fn Vm.charge_growth(mut vm: Vm, from: u64) {
+    vm.fuel = vm.fuel.saturating_sub(growth_cost(vm.heap.written().saturating_sub(from)))
+}
+
+/// The fuel of an instruction for the bytes it allocated.
+@inline
+pub fn growth_cost(bytes: u64) -> u64 {
+    if bytes < LONG_PASS { 0 } else { bytes / PASS_UNIT }
 }
 
 /// Enters a container that a native comparison or hash recurses into, and charges for it, so shared
@@ -474,9 +479,9 @@ pub fn Vm.step(mut vm: Vm) fails { Error } {
     let op: python.code.Op = python.code.op_at(vm.heap.byte(bytes, pc).to_u32())
     let arg: u32 = if op.has_arg() { python.code.read_arg(vm.heap.view(bytes), pc) } else { 0 }
     let next = pc + op.size()
-    let top = vm.heap.top
+    let written = vm.heap.written()
     vm.exec(frame, c, op, arg, pc, next)?
-    vm.charge_growth(top)
+    vm.charge_growth(written)
     vm.retry_after_gc = false
 }
 

@@ -74,7 +74,11 @@ fn slices(mut t: std.Tape, bug: Bug) -> bool {
 }
 
 test "each program answers as Zig does" {
-    for v in python.vm_vectors_tests.VECTORS { for run in v.runs { assert whole(v, v.source, run) } }
+    for v in python.vm_vectors_tests.VECTORS {
+        for run in v.runs { assert whole(v, v.source, run) }
+        // The small heap collects more often, which charges no fuel.
+        assert v.runs[0].fuel == v.runs[1].fuel
+    }
 }
 
 test "a program in slices ends as it does in one piece" {

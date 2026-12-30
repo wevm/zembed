@@ -12,6 +12,11 @@ const PACKS: u32 = python.code.FLAGS_VARARGS | python.code.FLAGS_VARKEYWORDS | p
     | python.code.FLAGS_COROUTINE | python.code.FLAGS_ASYNC_GENERATOR
 /// The bytes of a cell object, which holds one value.
 const CELL_SIZE: u32 = HEADER_SIZE + 8
+/// The most values in a frame or an instance that a quick call creates, so that a call whose bytes
+/// cost fuel takes `exec`, which charges for them.
+const QUICK_VALUES: u32 = 192
+/// The most cell variables a quick call creates.
+const QUICK_CELLS: u32 = 8
 const PLAIN_CALL: Value = int(Mode.Call.tag().to_i64())
 
 /// Enters `func` with the arguments `args` from the window `w`, whose stack drops to `base` and
@@ -26,6 +31,7 @@ pub fn Vm.enter_function(mut vm: Vm, w: Window, func: u32, args: Vals, base: u64
     let site = vm.code_site(owner)
     let layout = vm.code_sites[site].layout
     if layout.flags & PACKS != 0 || layout.kwonly != 0 || args.n > layout.argcount { return .None }
+    if layout.frame_size > QUICK_VALUES { return .None }
     let defaults = NO_VALS
     if args.n < layout.argcount {
         let .Some(last) = vm.last_defaults(vm.heap.at(parts, FN_DEFAULTS), layout.argcount - args.n) else { return .None }
@@ -75,7 +81,7 @@ priv fn Vm.last_defaults(vm: Vm, defaults: Value, missing: u32) -> Option<Vals> 
 
 /// Allocates `n` empty cells side by side and returns the first.
 priv fn Vm.new_cells(mut vm: Vm, n: u32) -> Option<u32> {
-    if n > 8 { return .None }
+    if n > QUICK_CELLS { return .None }
     let first = vm.heap.top
     for _ in 0..n {
         let .Some(cell) = vm.heap.try_bump(.Cell, vm.class(.Cell), CELL_SIZE) else {
@@ -212,7 +218,8 @@ pub fn Vm.enter_init(mut vm: Vm, w: Window, cls: u32, base: u64, pc: u64, sp: u6
     let top = vm.heap.top
     let .Ok(instance) = try python.object.new_instance(mut vm, cls) else { return false }
     w.put(mut vm, base, instance)
-    if !vm.enter_method(w, Vm.ref_of(init), w.range(base, sp), base, pc + 8) {
+    let small = vm.heap.top - top <= HEADER_SIZE + QUICK_VALUES * 8
+    if !small || !vm.enter_method(w, Vm.ref_of(init), w.range(base, sp), base, pc + 8) {
         vm.heap.top = top
         w.put(mut vm, base, ref(cls))
         return false

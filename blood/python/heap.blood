@@ -173,6 +173,9 @@ pub struct Heap {
     /// size for the next frame of that size. Nothing refers to them, and a collection, which frees
     /// them, empties the table.
     frames: [u32; 16] = [0; 16]
+    /// The bytes of the kept frames that `alloc_uninit` returned and of the frames that `drop_frame`
+    /// took from the top, for `written`.
+    reused: u64 = 0
     /// The next free byte of the spill area.
     spill: u32
 }
@@ -387,8 +390,25 @@ pub fn Heap.alloc_uninit(mut h: Heap, kind: Kind, cls: u32, count: u32) -> u32 f
     assert kind == .Frame
     assert count <= (0xFFFF_FFFF - 64) / 8
     let size = HEADER_SIZE + count * 8
-    if h.take_frame(size, cls) is .Some(at) { return at }
+    if h.take_frame(size, cls) is .Some(at) {
+        h.reused += size.to_u64()
+        return at
+    }
     h.bump(kind, cls, size)?
+}
+
+/// A count that an instruction raises by the size of each cell it allocates. `top` alone follows
+/// where collections fell, since they decide which frames are kept or dropped.
+@inline(always)
+pub fn Heap.written(h: Heap) -> u64 { h.top.to_u64() + h.reused }
+
+/// Gives the frame at `at`, the newest cell, back to the heap.
+@inline
+pub fn Heap.drop_frame(mut h: Heap, at: u32) {
+    assert h.kind(at) == .Frame
+    assert at + h.size(at) == h.top
+    h.reused += (h.top - at).to_u64()
+    h.top = at
 }
 
 /// Keeps the frame at `at`, which returned and which nothing refers to, for the next frame of its

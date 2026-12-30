@@ -9,10 +9,13 @@ namespace python
 @inline(always)
 pub fn has_identity(v: Value) -> bool { !v.is_float() && !v.is_small() }
 
-/// Whether `v` hashes without running Python: a small int or an exact str.
+/// Whether a set or dict finds `v` with no Python and no charge for its length: a small int or an
+/// exact str below the length from which a hash and a comparison charge.
 @inline(always)
 priv fn Vm.is_plain_key(vm: Vm, v: Value) -> bool {
-    v.is_small() || (v.is_ref() && vm.heap.kind(Vm.ref_of(v)) == .Str)
+    if v.is_small() { return true }
+    if !v.is_ref() || vm.heap.kind(Vm.ref_of(v)) != .Str { return false }
+    vm.heap.str_len(Vm.ref_of(v)).to_u64() < LONG_PASS
 }
 
 /// The items of the exact list at `off`.
@@ -142,6 +145,10 @@ pub fn Vm.append_in_place(mut vm: Vm, list: Value, item: Value) -> bool {
 @derive(Copy)
 priv struct SliceBounds { start: Option<i64>, stop: Option<i64>, step: i64 }
 
+/// The fuel of a `build_slice` and the subscript after it, which run as one: one unit for the slice
+/// and two for the subscript, as `exec` and `ops` charge them.
+pub const SLICE_COST: u64 = 3
+
 /// The bounds that `parts` hold. A small int lies within the range `seq.sliceBound` clamps to.
 priv fn Vm.slice_bounds(vm: Vm, parts: Vals) -> Option<SliceBounds> {
     assert parts.n == 2 || parts.n == 3
@@ -160,21 +167,24 @@ priv fn Vm.slice_bounds(vm: Vm, parts: Vals) -> Option<SliceBounds> {
 }
 
 /// Runs a `build_slice` and the subscript after it with no slice object: a read of a slice of an
-/// exact list or tuple, or a store of one to a slice of an exact list. Returns the new stack top.
-pub fn Vm.quick_slice(mut vm: Vm, w: Window, pc: u64, sp: u64, parts: u64) -> Option<u64> {
-    if pc + 16 > w.code_end - w.code { return .None }
+/// exact list or tuple, or a store of one to a slice of an exact list. Returns the fuel both charge,
+/// with the bytes that `exec` allocates for them, or 0 to leave both to `exec`.
+pub fn Vm.quick_slice(mut vm: Vm, w: Window, pc: u64, sp: u64, parts: u64) -> u64 {
+    if pc + 16 > w.code_end - w.code { return 0 }
     let next: python.code.Op = OPS[w.word(vm, pc + 8) & 0xFF]
-    if next != .BinarySubscr && next != .StoreSubscr { return .None }
-    let bounds = vm.slice_bounds(w.range(sp - parts, sp))?
+    if next != .BinarySubscr && next != .StoreSubscr { return 0 }
+    let .Some(bounds) = vm.slice_bounds(w.range(sp - parts, sp)) else { return 0 }
     let at = sp - parts - 1
     let o = w.at(vm, at)
     if next == .BinarySubscr {
-        let v = vm.read_slice(o, bounds)?
+        let top = vm.heap.top
+        let .Some(v) = vm.read_slice(o, bounds) else { return 0 }
         w.put(mut vm, at, v)
-        return .Some(at + 1)
+        return SLICE_COST + growth_cost((vm.heap.top - top).to_u64())
     }
-    if !vm.write_slice(o, w.at(vm, at - 1), bounds) { return .None }
-    .Some(at - 1)
+    let .Some(count) = vm.write_slice(o, w.at(vm, at - 1), bounds) else { return 0 }
+    // `seq.list_set_slice` copies the items to a tuple first, which is short for no items.
+    SLICE_COST + growth_cost((HEADER_SIZE + count * 8).to_u64())
 }
 
 /// `o[slice]` for an exact list or tuple, as `seq.nativeGetItem` builds it.
@@ -222,36 +232,36 @@ priv fn Vm.copy_every(mut vm: Vm, dst: Vals, src: Vals, start: i64, step: i64) {
 }
 
 /// `list[slice] = value` for an exact list and another exact list or tuple, as `seq.listSetSlice`
-/// assigns it, when the list's array holds the result.
-priv fn Vm.write_slice(mut vm: Vm, list: Value, value: Value, b: SliceBounds) -> bool {
-    if !list.is_ref() || list == value || vm.heap.cls(Vm.ref_of(list)) != vm.class(.List) { return false }
-    let .Some(items) = vm.exact_items(value, true) else { return false }
+/// assigns it, when the list's array holds the result. Returns the count of items in `value`.
+priv fn Vm.write_slice(mut vm: Vm, list: Value, value: Value, b: SliceBounds) -> Option<u32> {
+    if !list.is_ref() || list == value || vm.heap.cls(Vm.ref_of(list)) != vm.class(.List) { return .None }
+    let .Some(items) = vm.exact_items(value, true) else { return .None }
     let fields = vm.cell_values(Vm.ref_of(list))
     let n = vm.heap.at(fields, python.coll.L_LEN).as_small().to_u32()
-    if n == 0 && items.n == 0 { return true }
-    if vm.heap.at(fields, python.coll.L_ITEMS) == NONE { return false }
+    if n == 0 && items.n == 0 { return .Some(items.n) }
+    if vm.heap.at(fields, python.coll.L_ITEMS) == NONE { return .None }
     let array = vm.cell_values(Vm.ref_of(vm.heap.at(fields, python.coll.L_ITEMS)))
     // Two lists never share an array.
     assert items.n == 0 || items != array
     let range = python.seq.adjust_indices(b.start, b.stop, b.step, n.to_u64())
     if range.step != 1 {
-        if items.n.to_u64() != range.len { return false }
+        if items.n.to_u64() != range.len { return .None }
         let at = range.start
         for i in 0..items.n {
             vm.heap.put(array, at.to_u32(), vm.heap.at(items, i))
             at += range.step
         }
-        return true
+        return .Some(items.n)
     }
     let from = range.start.to_u32()
     let to = std.num.max(range.start, range.stop).to_u32()
     let len = n - (to - from) + items.n
-    if len > array.n { return false }
+    if len > array.n { return .None }
     if items.n != to - from { vm.heap.copy_vals(array.sub(from + items.n, len), array.sub(to, n)) }
     vm.heap.copy_vals(array.sub(from, from + items.n), items)
     if len < n { vm.heap.fill_vals(array.sub(len, n), NONE) }
     vm.heap.put(fields, python.coll.L_LEN, int(len.to_i64()))
-    true
+    .Some(items.n)
 }
 
 // `super()`.
