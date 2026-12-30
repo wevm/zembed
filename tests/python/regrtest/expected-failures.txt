@@ -2765,7 +2765,6 @@ test.test_int.IntSubclassStrDigitLimitsTests.test_underscores_ignored
 test.test_int.IntTestCases.test_int_base_indexable
 test.test_int.IntTestCases.test_int_base_limits
 test.test_int.IntTestCases.test_int_returns_int_subclass
-test.test_int.PyLongModuleTests.test_pylong_compute_powers
 test.test_int.PyLongModuleTests.test_pylong_int_to_decimal
 test.test_int.PyLongModuleTests.test_pylong_int_to_decimal_2
 test.test_int.PyLongModuleTests.test_pylong_roundtrip
@@ -5499,7 +5498,6 @@ test.test_selectors.PollSelectorTestCase.test_above_fd_setsize
 test.test_selectors.PollSelectorTestCase.test_unregister_after_fd_close_and_reuse
 test.test_selectors.SelectSelectorTestCase.test_unregister_after_fd_close_and_reuse
 test.test_set.TestFrozenSet.test_do_not_rehash_dict_keys
-test.test_set.TestFrozenSet.test_frozen_as_dictkey
 test.test_set.TestFrozenSet.test_iterator_pickling
 test.test_set.TestFrozenSet.test_new_or_init
 test.test_set.TestFrozenSetSubclass.test_do_not_rehash_dict_keys

@@ -8367,3 +8367,22 @@ test "py: a comparison or hash of deep nesting raises RecursionError" {
         \\
     , "");
 }
+
+test "py: a set keeps each member when it grows" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // The hashes share their low bits, so each insert fills a run and jumps past it.
+    try expectPython(box.py,
+        \\s = {n << 20 for n in range(24)}
+        \\print(len(s), all(n << 20 in s for n in range(24)), len(s | {n << 20 for n in range(24)}))
+        \\for shift in range(4, 40):
+        \\    for size in 5, 24, 100, 700:
+        \\        s = set(n << shift for n in range(size))
+        \\        assert all(n << shift in s for n in range(size)), (shift, size)
+        \\        s.difference_update([n << shift for n in range(size)])
+        \\        assert not s, (shift, size)
+    , 0,
+        \\24 True 24
+        \\
+    , "");
+}
