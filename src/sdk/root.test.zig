@@ -8629,3 +8629,19 @@ test "sh: a tool that the command hash finds waits on a full pipe" {
         \\
     , "");
 }
+
+test "sh: rg shows a line with two multiline matches once" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
+    defer box.deinit();
+    // ripgrep 14.1.0 printed this.
+    try expectScript(box.sh,
+        \\printf 'foo boo\nbar oo\n' > f
+        \\rg -U 'o+' f; rg -nU 'oo\nbar|oo' f
+    , 0,
+        \\foo boo
+        \\bar oo
+        \\1:foo boo
+        \\2:bar oo
+        \\
+    , "");
+}
