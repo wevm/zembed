@@ -6,6 +6,10 @@
 //!     runs each module of PACK in slices and writes its status, its output, its fuel, the heap's top,
 //!     the count of collections and a hash of the heap. `trace` writes the state after each slice, and
 //!     `dump` writes the heap's bytes after the output.
+//! pyprobe cases VOLUME CWD PACK START MEMORY FUEL SLICE full | plain
+//!     runs each module of PACK as `run` does, on a host with the files of VOLUME and in the directory
+//!     CWD, and writes a hash of the files it leaves. The first line of a record names its script.
+//!     `plain` serves only the operations that every host has.
 //! pyprobe image                  boots a machine and writes its startup image
 //!
 //! A pack is a run of records: a mode byte (`m` module, `e` eval, `s` single), a `u32` length and
@@ -13,6 +17,7 @@
 const std = @import("std");
 const python = @import("python");
 const compiler = python.compiler;
+const Host = @import("host.zig").Host;
 const Writer = std.Io.Writer;
 
 pub fn main(init: std.process.Init) !void {
@@ -21,12 +26,18 @@ pub fn main(init: std.process.Init) !void {
     var file = std.Io.File.stdout().writerStreaming(init.io, &buffer);
     const out = &file.interface;
     if (std.mem.eql(u8, args[1], "image")) return image(out);
+    if (std.mem.eql(u8, args[1], "cases")) {
+        const volume = try std.Io.Dir.cwd().readFileAlloc(init.io, args[2], init.arena.allocator(), .unlimited);
+        const cases = try std.Io.Dir.cwd().readFileAlloc(init.io, args[4], init.arena.allocator(), .unlimited);
+        const setting: Setting = .{ .volume = volume, .cwd = args[3], .full = std.mem.eql(u8, args[9], "full") };
+        return runs(out, cases, try std.fmt.parseInt(usize, args[5], 10), args[2..9], setting);
+    }
     const pack = try std.Io.Dir.cwd().readFileAlloc(init.io, args[2], init.arena.allocator(), .unlimited);
     var at: usize = 0;
     var index: usize = 0;
     // A record that stops the program is skipped by a second run from the record after it.
     const start = if (args.len > 3) try std.fmt.parseInt(usize, args[3], 10) else 0;
-    if (std.mem.eql(u8, args[1], "run")) return runs(out, pack, start, args);
+    if (std.mem.eql(u8, args[1], "run")) return runs(out, pack, start, args, null);
     var scratch: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
     while (at < pack.len) : (index += 1) {
         const mode = pack[at];
@@ -67,7 +78,10 @@ fn image(out: *Writer) !void {
     try out.flush();
 }
 
-fn runs(out: *Writer, pack: []const u8, start: usize, args: []const [:0]const u8) !void {
+/// The host of `cases`.
+const Setting = struct { volume: []const u8, cwd: []const u8, full: bool };
+
+fn runs(out: *Writer, pack: []const u8, start: usize, args: []const [:0]const u8, setting: ?Setting) !void {
     const gpa = std.heap.page_allocator;
     const memory_len: usize = @intCast(try number(args[4]));
     const fuel = try number(args[5]);
@@ -91,8 +105,19 @@ fn runs(out: *Writer, pack: []const u8, start: usize, args: []const [:0]const u8
         defer gpa.destroy(m);
         var arena: std.heap.ArenaAllocator = .init(gpa);
         defer arena.deinit();
-        try m.init(.{ .memory = memory, .marks = marks, .gpa = arena.allocator(), .fuel = fuel });
-        m.start(source, "main.py") catch {
+        var host: Host = .{ .arena = arena.allocator(), .seed = index + 1 };
+        const line = if (setting == null) 0 else std.mem.indexOfScalar(u8, source, '\n').?;
+        const name = if (setting == null) "main.py" else source[0..line];
+        var options: python.Options = .{ .memory = memory, .marks = marks, .gpa = arena.allocator(), .fuel = fuel };
+        if (setting) |s| {
+            try host.load(s.volume);
+            options.files = host.files(s.full);
+            options.host = host.host();
+            options.cwd = s.cwd;
+            options.argv = &.{name};
+        }
+        try m.init(options);
+        m.start(if (setting == null) source else source[line + 1 ..], name) catch {
             try out.writeAll("no room\n");
             continue;
         };
@@ -109,6 +134,11 @@ fn runs(out: *Writer, pack: []const u8, start: usize, args: []const [:0]const u8
             status.status, limited, m.vm.fuel, m.vm.heap.top, m.vm.heap.ids, m.vm.collections, hashOf(m),
         });
         try out.print("stdout {d}\n{s}\nstderr {d}\n{s}\n", .{ m.stdout().len, m.stdout(), m.stderr().len, m.stderr() });
+        if (setting != null) {
+            var state: std.Io.Writer.Allocating = .init(arena.allocator());
+            try host.state(&state.writer);
+            try out.print("files {x}\n", .{std.hash.Wyhash.hash(0, state.written())});
+        }
         if (dump) try out.writeAll(m.vm.heap.bytes[0..m.vm.heap.top]);
     }
     try out.flush();
