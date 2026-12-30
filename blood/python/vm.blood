@@ -127,6 +127,8 @@ pub struct Vm {
     /// Method loads by code and program counter, which hold while their epoch equals
     /// `attr_epoch`.
     method_sites: [MethodSite; 512] = [MethodSite {}; 512]
+    /// The parts of code objects, which hold while their epoch equals `move_epoch`.
+    code_sites: [CodeSite; 64] = [CodeSite {}; 64]
     /// Interned static keys by address, which hold while their epoch equals `move_epoch`.
     static_keys: [StaticKey; 64] = [StaticKey {}; 64]
     /// Class calls by code and program counter, which hold while their epoch equals

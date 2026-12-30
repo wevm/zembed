@@ -80,31 +80,28 @@ priv fn Window.saved_sp(w: Window, vm: Vm) -> u64 { w.at(vm, F_SP.to_u64()).as_s
 
 /// The window of the frame that runs.
 @inline
-priv fn Vm.window(vm: Vm) -> Window {
+priv fn Vm.window(mut vm: Vm) -> Window {
     let frame = vm.roots.frame
     assert frame != 0
-    let vals = vm.heap.values(frame)
-    vm.window_of(Vm.ref_of(vm.heap.at(vals, F_CODE)), vals)
+    let vals = vm.cell_values(frame)
+    let code = vm.code_site(Vm.ref_of(vm.heap.at(vals, F_CODE)))
+    vm.window_of(code, vals)
 }
 
-/// The window of a frame with the values `vals` that runs the code object `code`.
+/// The window of a frame with the values `vals` that runs the code object of `code_sites[site]`.
 @inline(always)
-pub fn Vm.window_of(vm: Vm, code: u32, vals: Vals) -> Window {
-    let parts = vm.cell_values(code)
-    assert parts.n == C_COUNT
-    let layout = vm.cell_bytes(Vm.ref_of(vm.heap.at(parts, C_LAYOUT))).at
-    assert python.code.layout_frame_size(vm, layout) <= vals.n
-    let bytes = vm.cell_bytes(Vm.ref_of(vm.heap.at(parts, C_BYTECODE)))
-    let consts = vm.cell_values(Vm.ref_of(vm.heap.at(parts, C_CONSTS)))
+pub fn Vm.window_of(vm: Vm, site: u32, vals: Vals) -> Window {
+    let e: view CodeSite = vm.code_sites[site]
+    assert e.layout.frame_size <= vals.n
     Window {
-        owner: code,
-        code: bytes.at.to_u64(),
-        code_end: bytes.at.to_u64() + bytes.n.to_u64(),
+        owner: e.code,
+        code: e.bytecode.at.to_u64(),
+        code_end: e.bytecode.at.to_u64() + e.bytecode.n.to_u64(),
         vals: vals.at,
         count: vals.n,
-        consts: consts.at,
-        const_count: consts.n,
-        stack: python.code.layout_stack_base(vm, layout),
+        consts: e.consts.at,
+        const_count: e.consts.n,
+        stack: e.layout.stack_base,
     }
 }
 

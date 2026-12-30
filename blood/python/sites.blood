@@ -22,24 +22,44 @@ const GLOBAL_CACHE_LEN: u32 = 512
 /// `GlobalEntry.at` for a name that the builtins hold.
 const IN_BUILTINS: u32 = 0xFFFF_FFFF
 
-/// Where a `load_global` found its name: an entry of the globals, or of the builtins.
+/// Where a `load_global` found its name: an entry of the globals, or of the builtins. A collection
+/// or a new array of entries ends it, so each offset names the same field while it holds.
 @derive(Copy)
 pub struct GlobalEntry {
     epoch: u64 = 0
-    code: u32 = 0
-    pc: u32 = 0
-    /// The instruction's name, which never changes for one code object and program counter.
+    /// The code object and the program counter.
+    site: u64 = 0
+    /// The instruction's name, which never changes for one site.
     key: Value = EMPTY
     globals: u32 = 0
-    entries: u32 = 0
-    at: u32 = 0
+    /// The name's entry in the globals, or `IN_BUILTINS`.
+    at: u32 = IN_BUILTINS
+    /// The globals' entries.
+    entries: Value = NONE
     /// For a builtin: the globals' entry count, which a new global would raise.
-    count: u32 = 0
-    /// For a builtin: the entry of `__builtins__` in the globals and the dict it names.
-    builtins_at: u32 = 0
+    count: Value = NONE
+    /// For a builtin: the entry of `__builtins__` in the globals and the module or dict it names.
+    named_at: u32 = 0
+    named: Value = NONE
     builtins: u32 = 0
-    builtins_entries: u32 = 0
+    builtins_entries: Value = NONE
     builtin_at: u32 = 0
+}
+
+const CODE_SITE_LEN: u32 = 64
+const NO_LAYOUT: python.code.Layout = python.code.Layout {
+    locals_base: 0, cells_base: 0, stack_base: 0, frame_size: 0, argcount: 0, kwonly: 0, flags: 0, ncells: 0
+}
+
+/// Where the parts of a code object lie, which no instruction changes. It holds until a collection
+/// moves cells.
+@derive(Copy)
+pub struct CodeSite {
+    epoch: u64 = 0
+    code: u32 = 0
+    bytecode: Span = NO_BYTES
+    consts: Vals = NO_VALS
+    layout: python.code.Layout = NO_LAYOUT
 }
 
 const NEW_SITE_LEN: u32 = 64
@@ -73,8 +93,8 @@ const ATTR_SITE_LEN: u32 = 512
 @derive(Copy)
 pub struct AttrSite {
     epoch: u64 = 0
-    code: u32 = 0
-    pc: u32 = 0
+    /// The code object and the program counter.
+    site: u64 = 0
     key: Value = EMPTY
     cls: u32 = 0
     at: u32 = 0
@@ -91,8 +111,8 @@ const BUILTIN_RECEIVER: u32 = 0xFFFF_FFFF
 @derive(Copy)
 pub struct MethodSite {
     epoch: u64 = 0
-    code: u32 = 0
-    pc: u32 = 0
+    /// The code object and the program counter.
+    site: u64 = 0
     key: Value = EMPTY
     /// The module's dict, or the receiver's class.
     owner: u32 = 0
@@ -129,7 +149,35 @@ const WAYS: u32 = 4
 @inline(always)
 priv fn site_base(code: u32, pc: u32, len: u32) -> u32 { cache_slot(code, pc, len / WAYS) * WAYS }
 
+// Code objects.
+
+/// The index in `code_sites` of the parts of the code object at `code`.
+@inline(always)
+pub fn Vm.code_site(mut vm: Vm, code: u32) -> u32 {
+    let at = (code >> 3).wrapping_mul(0x9E3779B1) >> (32 - CODE_SITE_LEN.trailing_zeros())
+    let e: view CodeSite = vm.code_sites[at]
+    if e.code != code || e.epoch != vm.move_epoch { vm.read_code(at, code) }
+    at
+}
+
+priv fn Vm.read_code(mut vm: Vm, at: u32, code: u32) {
+    assert vm.heap.kind(code) == .Code
+    let parts = vm.heap.values(code)
+    assert parts.n == C_COUNT
+    vm.code_sites[at] = CodeSite {
+        epoch: vm.move_epoch,
+        code,
+        bytecode: vm.heap.data(vm.heap.at(parts, C_BYTECODE).as_ref()),
+        consts: vm.heap.values(vm.heap.at(parts, C_CONSTS).as_ref()),
+        layout: vm.code_layout(parts),
+    }
+}
+
 // Globals.
+
+/// The code object `code` and the program counter `pc` as one word.
+@inline(always)
+priv fn site_of(code: u32, pc: u32) -> u64 { code.to_u64() << 32 | pc.to_u64() }
 
 /// The home entry of a global's site. Every read and write of a module-level name takes this, so the
 /// hash is two independent products. Their top bits pick the entry, since the low bits put
@@ -140,21 +188,21 @@ priv fn global_home(code: u32, pc: u32) -> u32 {
     (code.wrapping_mul(0x9E3779B1) ^ pc.wrapping_mul(0x85EBCA77)) >> (32 - GLOBAL_CACHE_LEN.trailing_zeros())
 }
 
-/// The entry of the global's site at `code` and `pc`, or another site's.
+/// The entry of the global's site at `code` and `pc` while it holds: no collection moved a cell and
+/// the globals kept the array that the entry indexes.
 @inline(always)
-priv fn Vm.global_way(vm: Vm, code: u32, pc: u32) -> u32 {
-    let home = global_home(code, pc)
-    let e: view GlobalEntry = vm.global_cache[home]
-    if e.code == code && e.pc == pc { home } else { home ^ 1 }
+priv fn Vm.global_way(vm: Vm, globals: u32, code: u32, pc: u32) -> Option<u32> {
+    let way = global_home(code, pc)
+    if vm.global_cache[way].site != site_of(code, pc) { way = way ^ 1 }
+    let e: view GlobalEntry = vm.global_cache[way]
+    if e.site != site_of(code, pc) || e.epoch != vm.move_epoch || e.globals != globals { return .None }
+    if vm.dict_field(globals, python.coll.D_ENTRIES) != e.entries { return .None }
+    .Some(way)
 }
 
-/// Whether the entry `e` still holds for the site and its globals: no collection moved a cell and
-/// the dict kept the array that the entry indexes.
+/// Field `i` of a dict that a site read before.
 @inline(always)
-priv fn Vm.global_holds(vm: Vm, e: view GlobalEntry, globals: u32, code: u32, pc: u32) -> bool {
-    e.epoch == vm.move_epoch && e.code == code && e.pc == pc && e.globals == globals
-        && vm.heap.at(vm.cell_values(globals), python.coll.D_ENTRIES) == Vm.make_ref(e.entries)
-}
+priv fn Vm.dict_field(vm: Vm, dict: u32, i: u32) -> Value { vm.heap.value(dict + HEADER_SIZE + i * 8) }
 
 /// The byte offset of the value of entry `at` in a dict's `entries`, when it still holds `key`.
 @inline(always)
@@ -169,10 +217,9 @@ priv fn Vm.entry_slot(vm: Vm, entries: Vals, at: u32, key: Value) -> Option<u32>
 /// The value that the `load_global` at `pc` finds where it found it before.
 @inline(always)
 pub fn Vm.cached_global(vm: Vm, globals: u32, code: u32, pc: u32) -> Option<Value> {
-    let e: view GlobalEntry = vm.global_cache[vm.global_way(code, pc)]
-    if !vm.global_holds(e, globals, code, pc) { return .None }
+    let e: view GlobalEntry = vm.global_cache[vm.global_way(globals, code, pc)?]
     let v = if e.at == IN_BUILTINS { vm.cached_builtin(e)? } else {
-        vm.heap.value(vm.entry_slot(vm.cell_values(e.entries), e.at, e.key)?)
+        vm.heap.value(vm.entry_slot(vm.cell_values(Vm.ref_of(e.entries)), e.at, e.key)?)
     }
     // A `lazy_import` is an instance, and a read imports it first (PEP 810).
     if vm.lazy_imports && v.is_ref() && vm.heap.kind(Vm.ref_of(v)) == .Instance { return .None }
@@ -182,28 +229,23 @@ pub fn Vm.cached_global(vm: Vm, globals: u32, code: u32, pc: u32) -> Option<Valu
 /// A builtin holds while no global was added and `__builtins__` names the same dict.
 @inline(always)
 priv fn Vm.cached_builtin(vm: Vm, e: view GlobalEntry) -> Option<Value> {
-    if vm.heap.at(vm.cell_values(e.globals), python.coll.D_COUNT) != int(e.count.to_i64()) { return .None }
-    let slot = vm.entry_slot(vm.cell_values(e.entries), e.builtins_at, vm.name(.Builtins))?
+    if vm.dict_field(e.globals, python.coll.D_COUNT) != e.count { return .None }
+    let slot = vm.entry_slot(vm.cell_values(Vm.ref_of(e.entries)), e.named_at, vm.name(.Builtins))?
+    if vm.heap.value(slot) != e.named { return .None }
     // `__builtins__` names a module whose dict holds the builtins, or the dict itself.
-    let named = vm.heap.value(slot)
-    if !named.is_ref() { return .None }
-    let owner = match vm.heap.kind(Vm.ref_of(named)) {
-        .Module => vm.heap.at(vm.cell_values(Vm.ref_of(named)), 0),
-        .Dict => named,
-        _ => return .None,
-    }
-    if owner != Vm.make_ref(e.builtins) { return .None }
-    let entries = vm.heap.at(vm.cell_values(e.builtins), python.coll.D_ENTRIES)
-    if entries != Vm.make_ref(e.builtins_entries) { return .None }
-    .Some(vm.heap.value(vm.entry_slot(vm.cell_values(e.builtins_entries), e.builtin_at, e.key)?))
+    let named = Vm.ref_of(e.named)
+    if named != e.builtins && vm.dict_field(named, 0) != Vm.make_ref(e.builtins) { return .None }
+    if vm.dict_field(e.builtins, python.coll.D_ENTRIES) != e.builtins_entries { return .None }
+    let entries = vm.cell_values(Vm.ref_of(e.builtins_entries))
+    .Some(vm.heap.value(vm.entry_slot(entries, e.builtin_at, e.key)?))
 }
 
 /// The value slot that a store at `pc` writes, when the globals still hold its key there.
 @inline(always)
 pub fn Vm.cached_slot(vm: Vm, globals: u32, code: u32, pc: u32) -> Option<u32> {
-    let e: view GlobalEntry = vm.global_cache[vm.global_way(code, pc)]
-    if !vm.global_holds(e, globals, code, pc) || e.at == IN_BUILTINS { return .None }
-    vm.entry_slot(vm.cell_values(e.entries), e.at, e.key)
+    let e: view GlobalEntry = vm.global_cache[vm.global_way(globals, code, pc)?]
+    if e.at == IN_BUILTINS { return .None }
+    vm.entry_slot(vm.cell_values(Vm.ref_of(e.entries)), e.at, e.key)
 }
 
 /// Whether the names of a frame are its globals, as in module code, where `load_name` and
@@ -229,52 +271,42 @@ priv fn Vm.builtins_dict(vm: Vm, v: Value) -> u32 {
 pub fn Vm.remember_global(mut vm: Vm, globals: u32, site: Site, key: Value) fails { Error } {
     let entries = vm.heap.get(globals, python.coll.D_ENTRIES)
     if entries == NONE { return }
-    let e = GlobalEntry {
-        epoch: vm.move_epoch,
-        code: site.code,
-        pc: site.pc,
-        key,
-        globals,
-        entries: entries.as_ref(),
-        at: IN_BUILTINS,
-    }
+    let e = GlobalEntry { epoch: vm.move_epoch, site: site_of(site.code, site.pc), key, globals, entries }
     if python.coll.dict_index(mut vm, globals, key)? is .Some(at) {
         e.at = at
-        if vm.entry_slot(vm.heap.values(e.entries), at, key).is_none() { return }
+        if vm.entry_slot(vm.heap.values(entries.as_ref()), at, key).is_none() { return }
     } else {
         // A deleted global that `coll.reusesTail` may restore leaves the count as it is.
         if python.coll.tail_holds(vm, globals, key) { return }
-        let .Some(named) = python.coll.dict_index(mut vm, globals, vm.name(.Builtins))? else { return }
-        let builtins = vm.builtins_dict(vm.heap.at(python.coll.entries(vm, globals), named * 3 + 2))
+        let .Some(named_at) = python.coll.dict_index(mut vm, globals, vm.name(.Builtins))? else { return }
+        let named = vm.heap.at(python.coll.entries(vm, globals), named_at * 3 + 2)
+        let builtins = vm.builtins_dict(named)
         if builtins == 0 || vm.heap.cls(builtins) != vm.class(.Dict) { return }
         let found = vm.heap.get(builtins, python.coll.D_ENTRIES)
         if found == NONE { return }
         let .Some(at) = python.coll.dict_index(mut vm, builtins, key)? else { return }
         if vm.entry_slot(vm.heap.values(found.as_ref()), at, key).is_none() { return }
-        e.count = python.coll.dict_count(vm, globals)
-        e.builtins_at = named
+        e.count = vm.heap.get(globals, python.coll.D_COUNT)
+        e.named_at = named_at
+        e.named = named
         e.builtins = builtins
-        e.builtins_entries = found.as_ref()
+        e.builtins_entries = found
         e.builtin_at = at
     }
     // The lookups allocate nothing, so no collection moved what the entry names.
     assert e.epoch == vm.move_epoch
-    vm.claim_global(e)
+    vm.claim_global(global_home(site.code, site.pc), e)
 }
 
 /// Stores `e`. A live entry of another site in the home moves to the neighbor, so the newest site
 /// keeps the home.
-priv fn Vm.claim_global(mut vm: Vm, e: GlobalEntry) {
-    let home = global_home(e.code, e.pc)
-    let near = vm.global_cache[home ^ 1]
-    if near.code == e.code && near.pc == e.pc {
+priv fn Vm.claim_global(mut vm: Vm, home: u32, e: GlobalEntry) {
+    if vm.global_cache[home ^ 1].site == e.site {
         vm.global_cache[home ^ 1] = e
         return
     }
     let old = vm.global_cache[home]
-    if old.epoch == vm.move_epoch && old.code != 0 && (old.code != e.code || old.pc != e.pc) {
-        vm.global_cache[home ^ 1] = old
-    }
+    if old.epoch == vm.move_epoch && old.site != 0 && old.site != e.site { vm.global_cache[home ^ 1] = old }
     vm.global_cache[home] = e
 }
 
@@ -286,7 +318,7 @@ priv fn Vm.attr_way(vm: Vm, code: u32, pc: u32, cls: u32) -> Option<u32> {
     let base = site_base(code, pc, ATTR_SITE_LEN)
     for way in base..base + WAYS {
         let e: view AttrSite = vm.attr_sites[way]
-        if e.cls == cls && e.pc == pc && e.code == code && e.epoch == vm.attr_epoch { return .Some(way) }
+        if e.site == site_of(code, pc) && e.cls == cls && e.epoch == vm.attr_epoch { return .Some(way) }
     }
     .None
 }
@@ -372,7 +404,7 @@ pub fn Vm.remember_attr(mut vm: Vm, o: Value, key: Value, code: u32, pc: u32) fa
     }
     let .Some(property) = python.object.plain_property(mut vm, o, key)? else { return }
     if vm.attr_epoch != epoch { return }
-    vm.claim_attr_site(AttrSite { epoch, code, pc, key: property, cls, where_: .Property })
+    vm.claim_attr_site(AttrSite { epoch, site: site_of(code, pc), key: property, cls, where_: .Property })
 }
 
 /// Records the entry that a `store_attr` at `pc` wrote. A site whose entry is live keeps it, so
@@ -388,22 +420,22 @@ pub fn Vm.remember_store(mut vm: Vm, o: Value, key: Value, code: u32, pc: u32) f
 priv fn Vm.claim_plain(mut vm: Vm, plain: python.object.Plain, key: Value, code: u32, pc: u32, epoch: u64) {
     if vm.attr_epoch != epoch { return }
     vm.claim_attr_site(AttrSite {
-        epoch, code, pc, key, cls: plain.cls, at: plain.at, base: plain.base, where_: plain.where_,
+        epoch, site: site_of(code, pc), key, cls: plain.cls, at: plain.at, base: plain.base, where_: plain.where_,
     })
 }
 
 /// Stores `e` in the way that holds its site and class, or else in the newest after the others age
 /// by one.
 priv fn Vm.claim_attr_site(mut vm: Vm, e: AttrSite) {
-    let base = site_base(e.code, e.pc, ATTR_SITE_LEN)
+    let base = site_base((e.site >> 32).to_u32(), e.site.to_u32(), ATTR_SITE_LEN)
     let way = base
     while way < base + WAYS - 1 {
         let old: view AttrSite = vm.attr_sites[way]
-        if old.code == e.code && old.pc == e.pc && old.cls == e.cls { break }
+        if old.site == e.site && old.cls == e.cls { break }
         way += 1
     }
     let last: view AttrSite = vm.attr_sites[way]
-    if last.code != e.code || last.pc != e.pc || last.cls != e.cls {
+    if last.site != e.site || last.cls != e.cls {
         while way > base {
             vm.attr_sites[way] = vm.attr_sites[way - 1]
             way -= 1
@@ -426,7 +458,7 @@ pub fn Vm.cached_method(vm: Vm, o: Value, code: u32, pc: u32) -> Option<Bound> {
     let base = site_base(code, pc, METHOD_SITE_LEN)
     for way in base..base + WAYS {
         let e: view MethodSite = vm.method_sites[way]
-        if e.epoch != vm.attr_epoch || e.code != code || e.pc != pc { continue }
+        if e.site != site_of(code, pc) || e.epoch != vm.attr_epoch { continue }
         if e.method == EMPTY {
             if vm.module_entry(e, o) is .Some(v) { return .Some(Bound { method: v, receiver: EMPTY }) }
         } else if e.owner == cls && vm.unshadowed(e, Vm.ref_of(o)) {
@@ -472,7 +504,7 @@ pub fn Vm.remember_method(mut vm: Vm, o: Value, key: Value, method: Value, site:
     }
     if !python.text.is_exact_str(vm, key) || vm.heap.flags(Vm.ref_of(key)) & INTERNED == 0 { return }
     if vm.attr_epoch != epoch { return }
-    vm.claim_method_site(MethodSite { epoch, code: site.code, pc: site.pc, key, owner: cls, at, method })
+    vm.claim_method_site(MethodSite { epoch, site: site_of(site.code, site.pc), key, owner: cls, at, method })
 }
 
 /// The last place of `key` among `keys`, or their count.
@@ -505,21 +537,21 @@ pub fn Vm.remember_module_attr(mut vm: Vm, o: Value, key: Value, site: Site) fai
     let .Some(at) = python.coll.dict_index(mut vm, dict, key)? else { return }
     if vm.entry_slot(vm.heap.values(entries.as_ref()), at, key).is_none() { return }
     vm.claim_method_site(MethodSite {
-        epoch: vm.attr_epoch, code: site.code, pc: site.pc, key, owner: dict, entries: entries.as_ref(), at,
+        epoch: vm.attr_epoch, site: site_of(site.code, site.pc), key, owner: dict, entries: entries.as_ref(), at,
     })
 }
 
 /// `claim_attr_site` for a method's site.
 priv fn Vm.claim_method_site(mut vm: Vm, e: MethodSite) {
-    let base = site_base(e.code, e.pc, METHOD_SITE_LEN)
+    let base = site_base((e.site >> 32).to_u32(), e.site.to_u32(), METHOD_SITE_LEN)
     let way = base
     while way < base + WAYS - 1 {
         let old: view MethodSite = vm.method_sites[way]
-        if old.code == e.code && old.pc == e.pc && old.owner == e.owner { break }
+        if old.site == e.site && old.owner == e.owner { break }
         way += 1
     }
     let last: view MethodSite = vm.method_sites[way]
-    if last.code != e.code || last.pc != e.pc || last.owner != e.owner {
+    if last.site != e.site || last.owner != e.owner {
         while way > base {
             vm.method_sites[way] = vm.method_sites[way - 1]
             way -= 1

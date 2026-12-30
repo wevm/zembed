@@ -23,7 +23,8 @@ pub fn Vm.enter_function(mut vm: Vm, w: Window, func: u32, args: Vals, base: u64
     let code = vm.heap.at(parts, FN_CODE)
     if !code.is_ref() || vm.heap.kind(Vm.ref_of(code)) != .Code { return .None }
     let owner = Vm.ref_of(code)
-    let layout = vm.code_layout(vm.cell_values(owner))
+    let site = vm.code_site(owner)
+    let layout = vm.code_sites[site].layout
     if layout.flags & PACKS != 0 || layout.kwonly != 0 || args.n > layout.argcount { return .None }
     let defaults = NO_VALS
     if args.n < layout.argcount {
@@ -54,7 +55,7 @@ pub fn Vm.enter_function(mut vm: Vm, w: Window, func: u32, args: Vals, base: u64
     vm.heap.put(vals, F_BACK, Vm.make_ref(vm.roots.frame))
     vm.roots.frame = frame
     vm.depth += 1
-    .Some(vm.window_of(owner, vals))
+    .Some(vm.window_of(site, vals))
 }
 
 /// `enter_function` for the callers whose own work costs more than the call.
