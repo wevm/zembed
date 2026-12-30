@@ -320,7 +320,7 @@ Citation keys:
 ### Build
 
 - **GitHub Actions.** Separate YAML sections, jobs and steps with blank lines. Capitalize workflow, action and job display names. Give every step a one- to three-word label, such as `Clone repository` or `Check types`.
-- **Zero dependencies in `build.zig.zon`.** Dependencies "inevitably lead to supply chain attacks, safety and performance risk, and slow install times" (TS L476-L493). fx's `.dependencies = .{}` matches. No other engine links into any build.
+- **Zero dependencies in `build.zig.zon`.** Dependencies "inevitably lead to supply chain attacks, safety and performance risk, and slow install times" (TS L476-L493). fx's `.dependencies = .{}` matches. No other engine links into any build. The commit of a release alone pins its own C libraries there, each a lazy dependency that `tools/zigpins.zig` writes, so a build with `-Dbinding` fetches the one it links.
 - **List every file a consumer's build reads in `.paths` of `build.zig.zon`.** The repository's own builds never notice a missing one. v0.38.1 shipped without `tools/pyimage.zig`, so a consumer could not build Python. Verify's `Package · Zig` job fetches the archive of the commit into `tests/package` and runs Python from it.
 - **Tooling is Zig.** Write tools as `tools/*.zig` run by the build, not system tools (TS L476-L493, build system docs, Generating Files). A shell script is allowed only as a bootstrap before a Zig binary exists or as a thin wrapper with no logic.
 - **Expose `standardTargetOptions` and `standardOptimizeOption`, and pass config through `b.addOptions()`** ([build system docs](https://ziglang.org/learn/build-system/)). "Libraries should not dictate the consumer's optimization mode" (fx `references/testing-build-size.md`).
@@ -611,6 +611,7 @@ python3 blood/tools/pyprobe/conform.py /tmp/py-zig /tmp/py-blood
 - **Tool names.** Use established Unix command names (`sh`, `grep`) and Node or Bun API names (`fs`, `readFile`, `readdir`). Match the name to the behavior. Reserve implementation names such as `bash` and `node` for compatible implementations.
 - **Registration.** Register tools through `tools` and define custom actions with `tool()`. Guests call `tools.name.action()`.
 - **Swift.** `bindings/swift` drives the runtime core through its C ABI (`include/zembed.h`, `src/abi`). `zig build swift` builds `Zembed.xcframework` with the image `-Dlib` selects, since a Swift package cannot pass features to a binary target. Each release uploads the default image's xcframework, and the tagged root `Package.swift` names its URL and checksum.
+- **Zig.** `bindings/zig` is the Zig SDK over the C ABI, whose [rules](bindings/zig/AGENTS.md) are its own. `-Dbinding` makes the root package's module `sdk` this binding.
 - **One engine.** Keep execution, fuel, snapshot validation and call state in Zig. Never dispatch an outstanding call again on restore.
 - **The C ABI is the source of truth.** Every rule an SDK applies lives behind `include/zembed.h`. This covers validation, defaults, derived values, refusals, error mapping and cached state.
 - **Bindings are thin.** A binding builds and parses the wire JSON and maps statuses to its error type. It also bridges host callbacks and offers language types such as `Decodable` or serde inputs.

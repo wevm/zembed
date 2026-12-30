@@ -16,6 +16,7 @@
 //! `-Dwasm-opt=`, `WASM_OPT`, or `wasm-opt` on `PATH`. `proofs` needs `-Dlean=`. Each fails when
 //! its tool is missing, so no check passes by skipping.
 const std = @import("std");
+const binding = @import("bindings/zig/build.zig");
 const tests = @import("src/build/tests.zig");
 const capi = @import("src/build/capi.zig");
 
@@ -228,6 +229,12 @@ fn imageModules(b: *std.Build, stored_files: *std.Build.Step.WriteFile, files: *
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
+
+    // The module `sdk` over a prebuilt C library, which builds none of the engine below.
+    if (b.option(bool, "binding", "Make `sdk` the binding over the C library, not the engine (default off)") orelse false) {
+        _ = binding.add(b, "bindings/zig/", binding.arguments(b, target, optimize));
+        return;
+    }
 
     const java = b.option([]const u8, "java", "Java runtime for TLC") orelse b.graph.environ_map.get("JAVA") orelse "java";
     const tla2tools = b.option([]const u8, "tla2tools", "Path to tla2tools.jar") orelse b.graph.environ_map.get("TLA2TOOLS_JAR");
