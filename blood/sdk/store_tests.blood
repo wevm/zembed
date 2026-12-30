@@ -127,21 +127,21 @@ priv fn claims(mut log: Vec<u8>) needs { Host, files.Host } fails { Error } {
 @derive(Copy, Eq)
 enum Scene { Claims, Crashes, Edits, Receipts }
 
-priv fn play(scene: Scene, kept: Shared<Mutex<Fault>>, mut log: Vec<u8>) needs { Host, files.Host } fails { Error } {
+priv fn play(image: cell.Image, scene: Scene, kept: Shared<Mutex<Fault>>, mut log: Vec<u8>) needs { Host, files.Host } fails { Error } {
     match scene {
         .Claims => claims(mut log)?,
         .Crashes => crashes(kept, mut log)?,
         .Edits => edits(mut log)?,
-        .Receipts => receipts(mut log)?,
+        .Receipts => receipts(image, mut log)?,
     }
 }
 
 /// Plays `scene` over a fresh store.
-priv fn with_store(bug: u32, scene: Scene) -> Vec<u8> fails { Error } {
+priv fn with_store(bug: u32, scene: Scene) -> Vec<u8> needs { realm.Linked } fails { Error } {
     let kept = Shared.new_mutex(Fault { bug })
     let remotes = Shared.new_mutex(Remotes {})
     let log: Vec<u8> = []
-    let done = provide { Storing(kept), Absent } { provide { Served(remotes) } { try play(scene, kept, mut log) } }
+    let done = provide { Storing(kept), Absent } { provide { Served(remotes) } { lent { image => try play(image, scene, kept, mut log) } } }
     remotes.release_mutex()
     kept.release_mutex()
     if done is .Err(e) { fail e }
@@ -151,7 +151,9 @@ priv fn with_store(bug: u32, scene: Scene) -> Vec<u8> fails { Error } {
 const CLAIMED: str = "Error.NotFound\nok\nError.AlreadyExists\n\"A\"\nok\nError.OwnershipLost\nError.OwnershipLost\n\"AB\"\n"
 
 test "a claim fences the owner before it" {
-    std.test.assert_eq_str("log", std.text.from_utf8_lossy(with_store(0, .Claims)?), CLAIMED)
+    provide { realm.Linked } {
+        std.test.assert_eq_str("log", std.text.from_utf8_lossy(with_store(0, .Claims)?), CLAIMED)
+    }
 }
 
 /// Loses the store at each call in turn. A claim then holds every acknowledged append, and at most
@@ -177,9 +179,11 @@ priv fn crashes(kept: Shared<Mutex<Fault>>, mut log: Vec<u8>) needs { Host, file
 }
 
 test "a crash at any store call keeps every acknowledged append" {
-    assert with_store(0, .Crashes)?.is_empty()
-    // A store that commits a head without its blocks loses the files it names.
-    assert (try with_store(1, .Crashes)) is .Err(.Corrupt)
+    provide { realm.Linked } {
+        assert with_store(0, .Crashes)?.is_empty()
+        // A store that commits a head without its blocks loses the files it names.
+        assert (try with_store(1, .Crashes)) is .Err(.Corrupt)
+    }
 }
 
 /// Repeats one numbered edit, before and after a claim.
@@ -202,17 +206,17 @@ priv fn edits(mut log: Vec<u8>) needs { Host, files.Host } fails { Error } {
 }
 
 /// Runs a fetch, loses its owner before the reply, then settles it by hand.
-priv fn receipts(mut log: Vec<u8>) needs { Host, files.Host } fails { Error } {
+priv fn receipts(image: cell.Image, mut log: Vec<u8>) needs { Host, files.Host } fails { Error } {
     let first = move stored_runtime(false, "")?
-    sent(first, 200, mut log)
-    sent(first, 200, mut log)
-    sent(first, 0, mut log)
+    sent(image, first, 200, mut log)
+    sent(image, first, 200, mut log)
+    sent(image, first, 0, mut log)
     let second = try stored_runtime(true, "")
-    sent(first, 200, mut log)
+    sent(image, first, 200, mut log)
     first.release()
     let rt = move second?
     net(rt, "uncertain", "", mut log)
-    sent(rt, 0, mut log)
+    sent(image, rt, 0, mut log)
     rt.release()
 }
 
@@ -226,26 +230,26 @@ priv fn net(rt: Runtime, action: str, input: str, mut log: Vec<u8>) needs { Host
 }
 
 /// Runs one fetch under the name `n`, or `lost` when `status` is 0, whose reply never comes.
-priv fn sent(rt: Runtime, status: u32, mut log: Vec<u8>) needs { Host, files.Host } {
+priv fn sent(image: cell.Image, rt: Runtime, status: u32, mut log: Vec<u8>) needs { Host, files.Host } {
     let options: str = if status == 0 { r#"{"id":"lost"}"# } else { r#"{"id":"n"}"# }
     let source = "text(await tools.net.fetch({url:'https://ok.dev/a'}).then((r) => r.body, String))"
-    match try fetched_once(rt, source, options, status, mut log) {
+    match try fetched_once(image, rt, source, options, status, mut log) {
         .Ok(_) => {},
         .Err(e) => push_error(e, mut log),
     }
     log.push('\n')
 }
 
-priv fn fetched_once(rt: Runtime, source: str, options: str, status: u32, mut log: Vec<u8>) needs { Host, files.Host } fails { Error } {
-    let s = move rt.begin(rt.root(), realm_image(realm.IMAGE), source, parse_exec(options)?)?
-    let done = try steps_of(mut s, status, mut log)
+priv fn fetched_once(image: cell.Image, rt: Runtime, source: str, options: str, status: u32, mut log: Vec<u8>) needs { Host, files.Host } fails { Error } {
+    let s = move rt.begin(rt.root(), image, source, parse_exec(options)?)?
+    let done = try steps_of(image, mut s, status, mut log)
     s.release()
     if done is .Err(e) { fail e }
 }
 
-priv fn steps_of(mut s: Steps, status: u32, mut log: Vec<u8>) needs { Host, files.Host } fails { Error } {
+priv fn steps_of(image: cell.Image, mut s: Steps, status: u32, mut log: Vec<u8>) needs { Host, files.Host } fails { Error } {
     for _ in 0..10 {
-        if s.step(realm_image(realm.IMAGE))? == .Done { return s.push_result(mut log)? }
+        if s.step(image)? == .Done { return s.push_result(mut log)? }
         for w in s.take_work() {
             log.push_bytes("sent ")
             if status == 0 { return }
@@ -255,14 +259,18 @@ priv fn steps_of(mut s: Steps, status: u32, mut log: Vec<u8>) needs { Host, file
 }
 
 test "a numbered edit applies once across owners" {
-    let log = std.text.from_utf8_lossy(with_store(0, .Edits)?)
-    let edited = r#"{"paths":["/work/log"],"status":"committed","version":"07070707070707070707070707070707:3"}"#
-    std.test.assert_eq_str("log", log, "ok\n$edited\nok\n$edited\nError.Mismatch\nError.Gap\n{\"status\":\"conflict\"}\nError.Retired\n\"BC\"\n")
+    provide { realm.Linked } {
+        let log = std.text.from_utf8_lossy(with_store(0, .Edits)?)
+        let edited = r#"{"paths":["/work/log"],"status":"committed","version":"07070707070707070707070707070707:3"}"#
+        std.test.assert_eq_str("log", log, "ok\n$edited\nok\n$edited\nError.Mismatch\nError.Gap\n{\"status\":\"conflict\"}\nError.Retired\n\"BC\"\n")
+    }
 }
 
 test "a saved reply answers a rerun and a lost one stays uncertain" {
-    let log = std.text.from_utf8_lossy(with_store(0, .Receipts)?)
-    let short = log.replace(r#","logs":[],"stored":{}}"#, "").replace(r#"{"status":"ok","output":[{"type":"text","text":"#, "")
-    let id = "7daa6c1b05a0903b81a6c19a0722191c51dd183c7dd4eb90fc238bd723d9ebe3"
-    std.test.assert_eq_str("log", short, "sent \"hi\"}]\n\"hi\"}]\nsent \n\"Error: OwnershipLost\"}]\n[{\"id\":\"$id\",\"run\":\"lost\",\"sequence\":0,\"hop\":0,\"url\":\"https://ok.dev/a\",\"generation\":1}]\n\"Error: Uncertain\"}]\n")
+    provide { realm.Linked } {
+        let log = std.text.from_utf8_lossy(with_store(0, .Receipts)?)
+        let short = log.replace(r#","logs":[],"stored":{}}"#, "").replace(r#"{"status":"ok","output":[{"type":"text","text":"#, "")
+        let id = "7daa6c1b05a0903b81a6c19a0722191c51dd183c7dd4eb90fc238bd723d9ebe3"
+        std.test.assert_eq_str("log", short, "sent \"hi\"}]\n\"hi\"}]\nsent \n\"Error: OwnershipLost\"}]\n[{\"id\":\"$id\",\"run\":\"lost\",\"sequence\":0,\"hop\":0,\"url\":\"https://ok.dev/a\",\"generation\":1}]\n\"Error: Uncertain\"}]\n")
+    }
 }

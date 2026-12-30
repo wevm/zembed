@@ -27,9 +27,9 @@ priv fn loop_runtime(text: str) -> Runtime needs { Host, files.Host } fails { Er
 }
 
 /// Steps until the cell waits on the host or ends. Tools echo their input.
-priv fn settle_all(mut m: Machine) -> Progress needs { Host, files.Host } fails { Error } {
+priv fn settle_all(image: cell.Image, mut m: Machine) -> Progress needs { Host, files.Host } fails { Error } {
     for _ in 0..50 {
-        let progress = m.advance_cell(realm_image(realm.IMAGE))?
+        let progress = m.advance_cell(image)?
         if progress != .Waiting { return progress }
         for w in m.take_work() {
             match w.kind {
@@ -50,9 +50,9 @@ priv fn state_text(mut m: Machine) -> Vec<u8> {
 }
 
 /// Answers the oldest host call through the state's order, until the cell ends.
-priv fn finish_cell(mut m: Machine, mut trace: Vec<u8>, resume: bool, setup: str) needs { Host, files.Host } fails { Error } {
+priv fn finish_cell(image: cell.Image, mut m: Machine, mut trace: Vec<u8>, resume: bool, setup: str) needs { Host, files.Host } fails { Error } {
     for _ in 0..20 {
-        let progress = settle_all(mut m)?
+        let progress = settle_all(image, mut m)?
         trace.push_bytes(state_text(mut m))
         trace.push('\n')
         if progress == .Done { return }
@@ -61,9 +61,9 @@ priv fn finish_cell(mut m: Machine, mut trace: Vec<u8>, resume: bool, setup: str
         let reply = Delivery { id: calls[0].id, value: calls[0].input.clone() }
         if resume {
             let saved: Vec<u8> = []
-            m.checkpoint(realm_image(realm.IMAGE), mut saved)?
+            m.checkpoint(image, mut saved)?
             let rt = move loop_runtime(setup)?
-            let next = try rt.restore_checkpoint(rt.root(), realm_image(realm.IMAGE), saved, [reply])
+            let next = try rt.restore_checkpoint(rt.root(), image, saved, [reply])
             rt.release()
             let resumed = move next?
             std.mem.swap(mut m, mut resumed)
@@ -75,22 +75,22 @@ priv fn finish_cell(mut m: Machine, mut trace: Vec<u8>, resume: bool, setup: str
     fail .Limited
 }
 
-priv fn looped(resume: bool, setup: str, mut trace: Vec<u8>) needs { Host, files.Host } fails { Error } {
+priv fn looped(image: cell.Image, resume: bool, setup: str, mut trace: Vec<u8>) needs { Host, files.Host } fails { Error } {
     let options = parse_spawn("{\"id\":\"m\"}")?
     let rt = move loop_runtime(setup)?
-    let made = try rt.spawn(rt.root(), realm_image(realm.IMAGE), LOOP_CELL, move options.cell, .None)
+    let made = try rt.spawn(rt.root(), image, LOOP_CELL, move options.cell, .None)
     rt.release()
     let m = manual_machine(move made?)
-    let done = try finish_cell(mut m, mut trace, resume, setup)
+    let done = try finish_cell(image, mut m, mut trace, resume, setup)
     m.release()
     done?
 }
 
-priv fn traced(resume: bool, setup: str) -> Vec<u8> {
+priv fn traced(resume: bool, setup: str) -> Vec<u8> needs { realm.Linked } {
     let trace: Vec<u8> = []
     provide { Fixed, Absent } {
         let remotes = Shared.new_mutex(Remotes {})
-        let done = provide { Served(remotes) } { try looped(resume, setup, mut trace) }
+        let done = provide { Served(remotes) } { lent { image => try looped(image, resume, setup, mut trace) } }
         remotes.release_mutex()
         if done is .Err(e) { trace.push_bytes("$e") }
     }
@@ -98,10 +98,12 @@ priv fn traced(resume: bool, setup: str) -> Vec<u8> {
 }
 
 test "a cell resumed from a checkpoint at each wait ends as one that never stopped" {
-    let straight = traced(false, LOOP_TOOLS)
-    assert std.text.from_utf8_lossy(straight).contains("\"status\":\"ok\"")
-    assert std.text.from_utf8_lossy(straight).contains("\"status\":\"ok\"")
-    std.test.assert_eq_str("trace", std.text.from_utf8_lossy(traced(true, LOOP_TOOLS)), std.text.from_utf8_lossy(straight))
+    provide { realm.Linked } {
+        let straight = traced(false, LOOP_TOOLS)
+        assert std.text.from_utf8_lossy(straight).contains("\"status\":\"ok\"")
+        assert std.text.from_utf8_lossy(straight).contains("\"status\":\"ok\"")
+        std.test.assert_eq_str("trace", std.text.from_utf8_lossy(traced(true, LOOP_TOOLS)), std.text.from_utf8_lossy(straight))
+    }
 }
 
 /// Recomputes the digest over all but the last 32 bytes, so a changed header passes it.
@@ -113,8 +115,8 @@ priv fn resealed(bytes: Vec<u8>) -> Vec<u8> {
 }
 
 /// The name of the error a restore of `bytes` refuses with, or `ok`.
-priv fn refusal_of(rt: Runtime, bytes: Vec<u8>) -> Vec<u8> needs { Host, files.Host } {
-    match move try rt.restore_checkpoint(rt.root(), realm_image(realm.IMAGE), bytes, []) {
+priv fn refusal_of(image: cell.Image, rt: Runtime, bytes: Vec<u8>) -> Vec<u8> needs { Host, files.Host } {
+    match move try rt.restore_checkpoint(rt.root(), image, bytes, []) {
         .Ok(m) => {
             m.release()
             b"ok".to_vec()
@@ -128,12 +130,12 @@ priv fn refusal_of(rt: Runtime, bytes: Vec<u8>) -> Vec<u8> needs { Host, files.H
 }
 
 /// The checkpoint of a cell at its first wait.
-priv fn first_wait(rt: Runtime) -> Vec<u8> needs { Host, files.Host } fails { Error } {
+priv fn first_wait(image: cell.Image, rt: Runtime) -> Vec<u8> needs { Host, files.Host } fails { Error } {
     let options = parse_spawn("{\"id\":\"m\"}")?
-    let m = manual_machine(move rt.spawn(rt.root(), realm_image(realm.IMAGE), LOOP_CELL, move options.cell, .None)?)
-    let done = try settle_all(mut m)
+    let m = manual_machine(move rt.spawn(rt.root(), image, LOOP_CELL, move options.cell, .None)?)
+    let done = try settle_all(image, mut m)
     let out: Vec<u8> = []
-    let saved = try m.checkpoint(realm_image(realm.IMAGE), mut out)
+    let saved = try m.checkpoint(image, mut out)
     m.release()
     done?
     saved?
@@ -142,33 +144,33 @@ priv fn first_wait(rt: Runtime) -> Vec<u8> needs { Host, files.Host } fails { Er
 
 /// The refusal of each change to a checkpoint's header, of a damaged byte and of a runtime with
 /// other tools.
-priv fn refusals(mut log: Vec<u8>) needs { Host, files.Host } fails { Error } {
+priv fn refusals(image: cell.Image, mut log: Vec<u8>) needs { Host, files.Host } fails { Error } {
     let rt = move loop_runtime(LOOP_TOOLS)?
-    let made = try first_wait(rt)
+    let made = try first_wait(image, rt)
     if made is .Ok(saved) {
         let marks: [(u64, u8, bool); 7] = [(3, 1, false), (4, 1, false), (4, 1, true), (8, 1, true), (0, 1, true), (900, 1, false), (16, 0, false)]
         for (at, flip, seal) in marks {
             let copy = saved.clone()
             copy[at] = copy[at] ^ flip
-            log.push_bytes(refusal_of(rt, if seal { resealed(copy) } else { copy }))
+            log.push_bytes(refusal_of(image, rt, if seal { resealed(copy) } else { copy }))
             log.push('\n')
         }
     }
     rt.release()
     let saved = made?
     let other = move loop_runtime(r#"{"lite":true,"tools":[{"type":"javascript"},{"type":"fs"},{"type":"tool","name":"web","actions":[{"name":"put"}]}]}"#)?
-    log.push_bytes(refusal_of(other, saved))
+    log.push_bytes(refusal_of(image, other, saved))
     other.release()
 }
 
 test "a checkpoint of another release, damaged bytes and other tools name their refusal" {
     let log: Vec<u8> = []
-    provide { Fixed, Absent } {
+    provide { realm.Linked } { provide { Fixed, Absent } {
         let remotes = Shared.new_mutex(Remotes {})
-        let done = provide { Served(remotes) } { try refusals(mut log) }
+        let done = provide { Served(remotes) } { lent { image => try refusals(image, mut log) } }
         remotes.release_mutex()
         if done is .Err(e) { log.push_bytes("$e") }
-    }
+    } }
     std.test.assert_eq_str("refusals", std.text.from_utf8_lossy(log), "Error.IncompatibleFormat\nError.InvalidSnapshot\nError.IncompatibleSpecVersion\nError.IncompatibleFingerprint\nError.InvalidSnapshot\nError.InvalidSnapshot\nok\nError.StaleSnapshot")
 }
 

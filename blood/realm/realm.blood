@@ -18,6 +18,22 @@ pub extern service Linked {
 @derive(Copy)
 struct Place { from: u64, to: u64 }
 
+/// What `body` returns for the stored image, which it reads in place. `Linked.image` lends it to a
+/// body without a result.
+pub fn lend<T: std.Storable + ?Discard>(body: [u8] -> T from {}) -> T needs { Linked } {
+    let made: Vec<T> = []
+    Linked.image { stored => made.push(body(stored)) }
+    // `realm.c` calls the body once.
+    assert made.len() == 1
+    let value: T = loop { if move made.try_pop() is .Some(only) { break move only } }
+    loop {
+        match move made.into_empty() {
+            .Ok(_) => { return move value },
+            .Err(rest) => { made = move rest },
+        }
+    }
+}
+
 /// A copy of the stored image, for a test that does not map it.
 pub fn copied_image() -> Vec<u8> needs { Linked } {
     let out: Vec<u8> = []

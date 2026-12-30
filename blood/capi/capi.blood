@@ -84,17 +84,42 @@ fn cell_code(result: Result<(), sdk.Error>) -> i32 {
     }
 }
 
-/// The realm the runtime's cells restore: its own setup image, or `linked`, the program's.
-fn realm_of(own: [u8], linked: realm.Aligned) -> cell.Image from { own, linked } {
-    let set = !own.is_empty()
-    cell.Image { stored: if set { own } else { linked.bytes }, linked: linked.bytes, engine: realm.ENGINE, prelude: realm.PRELUDE, id: if set { 1 } else { 0 } }
+/// Lends `body` the realm the program links.
+fn with_linked<T: std.Storable + ?Discard>(body: cell.Image -> T from {}) -> T needs { realm.Linked } {
+    realm.lend { linked =>
+        body(cell.Image {
+            stored: linked,
+            linked,
+            engine: realm.ENGINE,
+            prelude: realm.PRELUDE,
+            lib: realm.LIB,
+            intl: realm.INTL,
+            scripts: realm.HAS_SCRIPTS,
+            formatter: realm.INTL,
+        })
+    }
+}
+
+/// Lends `body` the realm a runtime's cells restore: `own`, its setup image, or for an empty one
+/// the program's.
+fn with_realm<T: std.Storable + ?Discard>(own: Shared<Vec<u8>>, body: cell.Image -> T from {}) -> T needs { realm.Linked } {
+    with_linked { image => own.with { set => body(if set.is_empty() { image } else { cell.Image { stored: set, id: 1, ..image } }) } }
+}
+
+/// Refuses bytes that are no setup image of the program's realm.
+fn check_setup(image: [u8]) needs { realm.Linked } fails { sdk.Error } {
+    match with_linked({ linked => try cell.check_image(linked, image) }) {
+        .Ok(_) => {},
+        .Err(.OutOfMemory) => { fail .OutOfMemory },
+        .Err(.InvalidImage) => { fail .InvalidImage },
+    }
 }
 
 // ## Runtimes
 
 @export("zb_open")
 pub fn open(options: [u8], host: u64, serves: u32, slots: u32, mut out: u64) -> i32 {
-    provide { std.Unsafe } { provide { Shim } {
+    provide { std.Unsafe } { provide { Shim, realm.Linked } {
         let remotes = Shared.new_mutex(sdk.Remotes {})
         let made = provide { Program(host), Storage(host) } {
             provide { sdk.Served(remotes) } { try opened(options, host, serves, slots, remotes) }
@@ -114,7 +139,7 @@ pub fn open(options: [u8], host: u64, serves: u32, slots: u32, mut out: u64) -> 
     } }
 }
 
-fn opened(options: [u8], host: u64, serves: u32, slots: u32, remotes: Shared<Mutex<sdk.Remotes>>) -> (sdk.Runtime, Vec<u8>) needs { sdk.Host, files.Host, Shim } fails { sdk.Error } {
+fn opened(options: [u8], host: u64, serves: u32, slots: u32, remotes: Shared<Mutex<sdk.Remotes>>) -> (sdk.Runtime, Vec<u8>) needs { sdk.Host, files.Host, realm.Linked, Shim } fails { sdk.Error } {
     let named: Vec<sdk.Slot> = []
     let create = sdk.parse_create(options, serves & SERVES_FILES != 0, slots, mut named)?
     for item in named {
@@ -128,7 +153,7 @@ fn opened(options: [u8], host: u64, serves: u32, slots: u32, remotes: Shared<Mut
     create.number = serves & SERVES_NUMBER != 0
     let image = std.mem.replace(mut create.image, [])
     if !image.is_empty() {
-        cell.check_image(realm_of("", realm.IMAGE), image) catch { e => { fail if e == .OutOfMemory { sdk.Error.OutOfMemory } else { sdk.Error.InvalidImage } } }
+        check_setup(image)?
     }
     let rt = sdk.create(move create, remotes)?
     (move rt, move image)
@@ -136,7 +161,7 @@ fn opened(options: [u8], host: u64, serves: u32, slots: u32, remotes: Shared<Mut
 
 @export("zb_scope")
 pub fn scope(view: u64, options: [u8], mut out: u64) -> i32 {
-    provide { std.Unsafe } { provide { Shim } {
+    provide { std.Unsafe } { provide { Shim, realm.Linked } {
         let v = view_of(view)
         let made = provide { Program(v.host), Storage(v.host) } { provide { sdk.Served(v.remotes) } { try scoped(v, options) } }
         match made {
@@ -158,7 +183,7 @@ fn scoped(v: View, options: [u8]) -> u64 needs { files.Host } fails { sdk.Error 
 
 @export("zb_close")
 pub fn close(view: u64) {
-    provide { std.Unsafe } { provide { Shim } {
+    provide { std.Unsafe } { provide { Shim, realm.Linked } {
         let v = view_of(view)
         v.rt.close()
         v.drop()
@@ -167,7 +192,7 @@ pub fn close(view: u64) {
 
 @export("zb_revoke")
 pub fn revoke(view: u64) {
-    provide { std.Unsafe } { provide { Shim } {
+    provide { std.Unsafe } { provide { Shim, realm.Linked } {
         let v = view_of(view)
         v.rt.revoke(v.policy)
         v.drop()
@@ -176,7 +201,7 @@ pub fn revoke(view: u64) {
 
 @export("zb_release")
 pub fn release(view: u64) {
-    provide { std.Unsafe } { provide { Shim } {
+    provide { std.Unsafe } { provide { Shim, realm.Linked } {
         if move std.hot.try_box_into_inner<View>(view) is .Some(v) {
             if !v.owner { v.rt.drop_view(v.policy) }
             v.drop()
@@ -186,7 +211,7 @@ pub fn release(view: u64) {
 
 @export("zb_capabilities")
 pub fn capabilities(view: u64, reply: u64) -> i32 {
-    provide { std.Unsafe } { provide { Shim } {
+    provide { std.Unsafe } { provide { Shim, realm.Linked } {
         let v = view_of(view)
         let text = try v.rt.capabilities(v.policy)
         v.drop()
@@ -199,7 +224,7 @@ pub fn capabilities(view: u64, reply: u64) -> i32 {
 
 @export("zb_refusal")
 pub fn refusal(view: u64, reply: u64) -> i32 {
-    provide { std.Unsafe } { provide { Shim } {
+    provide { std.Unsafe } { provide { Shim, realm.Linked } {
         let v = view_of(view)
         let text = v.rt.refusal()
         v.drop()
@@ -209,7 +234,7 @@ pub fn refusal(view: u64, reply: u64) -> i32 {
 
 @export("zb_backend_answer")
 pub fn backend_answer(view: u64, op: u32, path: [u8], arg: [u8], code: u32, reply: [u8]) -> i32 {
-    provide { std.Unsafe } { provide { Shim } {
+    provide { std.Unsafe } { provide { Shim, realm.Linked } {
         let v = view_of(view)
         let kept = v.remotes.with_mutex { mut all => try all.answer(op, path, arg, code, reply) }
         v.drop()

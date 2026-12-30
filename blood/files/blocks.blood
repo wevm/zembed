@@ -334,6 +334,7 @@ pub fn File.overwrite(mut f: File, mut s: Space, data: [u8]) fails { Error } {
         // Repeated front deletions followed by whole writes must not grow the head.
         compact(mut f)
         f.blocks.reserve((count - old).to_u64())
+        keep_together(mut s, count - old)
         for _ in old..count {
             let page = take_page(mut s)
             f.blocks.push(Block { page })

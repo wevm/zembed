@@ -99,7 +99,7 @@ fn Job.shut(mut j: Job, move o: Open) needs { Shim } {
 
 @export("zb_spawn")
 pub fn spawn(view: u64, source: [u8], options: [u8], previous: u64, mut out: u64) -> i32 {
-    provide { std.Unsafe } { provide { Shim } {
+    provide { std.Unsafe } { provide { Shim, realm.Linked } {
         let v = view_of(view)
         let spare = spare_of(previous, v)
         if !v.owner {
@@ -108,7 +108,7 @@ pub fn spawn(view: u64, source: [u8], options: [u8], previous: u64, mut out: u64
         }
         let made = provide { Program(v.host), Storage(v.host) } {
             provide { sdk.Served(v.remotes) } {
-                v.image.with { own => try spawned(v, realm_of(own, realm.IMAGE), source, options, std.mem.replace(mut spare, .None)) }
+                with_realm(v.image) { image => try spawned(v, image, source, options, std.mem.replace(mut spare, .None)) }
             }
         }
         match move made {
@@ -148,10 +148,10 @@ fn spawned(v: View, image: cell.Image, source: [u8], options: [u8], move spare: 
 
 @export("zb_restore")
 pub fn restore(view: u64, snapshot: [u8], options: [u8], mut out: u64) -> i32 {
-    provide { std.Unsafe } { provide { Shim } {
+    provide { std.Unsafe } { provide { Shim, realm.Linked } {
         let v = view_of(view)
         let made = provide { Program(v.host), Storage(v.host) } {
-            provide { sdk.Served(v.remotes) } { v.image.with { own => try restored(v, realm_of(own, realm.IMAGE), snapshot, options) } }
+            provide { sdk.Served(v.remotes) } { with_realm(v.image) { image => try restored(v, image, snapshot, options) } }
         }
         match move made {
             .Ok(c) => box_job(Job { kind: .Cell, cells: [sdk.manual_machine(move c)], home: move v }, mut out),
@@ -169,12 +169,12 @@ fn restored(v: View, image: cell.Image, snapshot: [u8], options: [u8]) -> sdk.Ce
 
 @export("zb_job_release")
 pub fn job_release(job: u64) {
-    provide { std.Unsafe } { provide { Shim } { if move std.hot.try_box_into_inner<Job>(job) is .Some(j) { j.drop() } } }
+    provide { std.Unsafe } { provide { Shim, realm.Linked } { if move std.hot.try_box_into_inner<Job>(job) is .Some(j) { j.drop() } } }
 }
 
 @export("zb_job_state")
 pub fn job_state(job: u64, incremental: u32, reply: u64) -> i32 {
-    provide { std.Unsafe } { provide { Shim } {
+    provide { std.Unsafe } { provide { Shim, realm.Linked } {
         let j = job_of(job)
         match move try j.open() {
             .Ok(opened) => {
@@ -234,23 +234,23 @@ fn changed(mut m: sdk.Machine, act: Move, text: [u8], now: Option<f64>) needs { 
 }
 
 @export("zb_job_resolve")
-pub fn job_resolve(job: u64, id: u32, value: [u8], now: f64) -> i32 { provide { std.Unsafe } { provide { Shim } { change(job, .Resolve(id), value, now) } } }
+pub fn job_resolve(job: u64, id: u32, value: [u8], now: f64) -> i32 { provide { std.Unsafe } { provide { Shim, realm.Linked } { change(job, .Resolve(id), value, now) } } }
 
 @export("zb_job_reject")
-pub fn job_reject(job: u64, id: u32, message: [u8], now: f64) -> i32 { provide { std.Unsafe } { provide { Shim } { change(job, .Reject(id), message, now) } } }
+pub fn job_reject(job: u64, id: u32, message: [u8], now: f64) -> i32 { provide { std.Unsafe } { provide { Shim, realm.Linked } { change(job, .Reject(id), message, now) } } }
 
 @export("zb_job_proceed")
-pub fn job_proceed(job: u64) -> i32 { provide { std.Unsafe } { provide { Shim } { change(job, .Proceed, "", 0.0) } } }
+pub fn job_proceed(job: u64) -> i32 { provide { std.Unsafe } { provide { Shim, realm.Linked } { change(job, .Proceed, "", 0.0) } } }
 
 @export("zb_job_snapshot")
 pub fn job_snapshot(job: u64, reply: u64) -> i32 {
-    provide { std.Unsafe } { provide { Shim } {
+    provide { std.Unsafe } { provide { Shim, realm.Linked } {
         let j = job_of(job)
         let out: Vec<u8> = []
         let done: Result<(), sdk.Error> = match move try j.open() {
             .Ok(opened) => {
                 let o = move opened
-                let taken = j.home.image.with { own => try o.m.snapshot(realm_of(own, realm.IMAGE), mut out) }
+                let taken = with_realm(j.home.image) { image => try o.m.snapshot(image, mut out) }
                 j.shut(move o)
                 taken
             },
@@ -265,7 +265,7 @@ pub fn job_snapshot(job: u64, reply: u64) -> i32 {
 /// Writes the last clean wait with the driver's state, its nested runs and the volume.
 @export("zb_job_checkpoint")
 pub fn job_checkpoint(job: u64, reply: u64) -> i32 {
-    provide { std.Unsafe } { provide { Shim } {
+    provide { std.Unsafe } { provide { Shim, realm.Linked } {
         let j = job_of(job)
         if j.kind != .Cell {
             put_back(job, move j)
@@ -276,7 +276,7 @@ pub fn job_checkpoint(job: u64, reply: u64) -> i32 {
             .Ok(opened) => {
                 let o = move opened
                 let taken = provide { Program(j.home.host), Storage(j.home.host) } {
-                    provide { sdk.Served(j.home.remotes) } { j.home.image.with { own => try o.m.checkpoint(realm_of(own, realm.IMAGE), mut out) } }
+                    provide { sdk.Served(j.home.remotes) } { with_realm(j.home.image) { image => try o.m.checkpoint(image, mut out) } }
                 }
                 j.shut(move o)
                 taken
@@ -292,10 +292,10 @@ pub fn job_checkpoint(job: u64, reply: u64) -> i32 {
 /// Opens the cell a checkpoint holds. Its first step delivers the replies in order.
 @export("zb_restore_checkpoint")
 pub fn restore_checkpoint(view: u64, language: [u8], checkpoint: [u8], replies: [u8], mut out: u64) -> i32 {
-    provide { std.Unsafe } { provide { Shim } {
+    provide { std.Unsafe } { provide { Shim, realm.Linked } {
         let v = view_of(view)
         let made = provide { Program(v.host), Storage(v.host) } {
-            provide { sdk.Served(v.remotes) } { v.image.with { own => try resumed(v, realm_of(own, realm.IMAGE), language, checkpoint, replies) } }
+            provide { sdk.Served(v.remotes) } { with_realm(v.image) { image => try resumed(v, image, language, checkpoint, replies) } }
         }
         match move made {
             .Ok(m) => box_job(Job { kind: .Cell, cells: [move m], home: move v }, mut out),
@@ -322,7 +322,7 @@ fn snapshotted(reply: u64, out: [u8]) -> i32 needs { Shim } { if out.len() > cel
 
 @export("zb_job_answers")
 pub fn job_answers(job: u64, reply: u64) -> i32 {
-    provide { std.Unsafe } { provide { Shim } {
+    provide { std.Unsafe } { provide { Shim, realm.Linked } {
         let j = job_of(job)
         let out: Vec<u8> = []
         let done: Result<(), sdk.Error> = match move try j.open() {

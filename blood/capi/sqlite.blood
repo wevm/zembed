@@ -32,7 +32,7 @@ layer Linked3: sdk.Sqlite needs { Shim } {
 /// Opens a store under `key` in the SQLite file at `path`.
 @export("zb_store_sqlite")
 pub fn store_sqlite(path: [u8], key: [u8], mut out: u64) -> i32 {
-    provide { std.Unsafe } { provide { Shim } {
+    provide { std.Unsafe } { provide { Shim, realm.Linked } {
         let opened = provide { Linked3 } { try sdk.open_database(path) }
         match opened {
             .Ok(database) => box_vault(Vault { key: key_bytes(key), database: [database] }, mut out),

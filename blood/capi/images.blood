@@ -2,29 +2,26 @@
 namespace capi
 
 @export("zb_libraries")
-pub fn libraries(reply: u64) -> i32 { provide { std.Unsafe } { provide { Shim } { give(reply, "[\"esnext\"]") } } }
+pub fn libraries(reply: u64) -> i32 { provide { std.Unsafe } { provide { Shim, realm.Linked } { give(reply, "[\"esnext\"]") } } }
 
 @export("zb_images_check")
-pub fn images_check(image: [u8]) -> i32 {
-    match try cell.check_image(realm_of("", realm.IMAGE), image) {
-        .Ok(_) => 0,
-        .Err(.OutOfMemory) => sdk.Error.OutOfMemory.status(),
-        .Err(.InvalidImage) => sdk.Error.InvalidImage.status(),
-    }
-}
+pub fn images_check(image: [u8]) -> i32 { provide { realm.Linked } { code_of(try check_setup(image)) } }
 
 /// Builds an image from a JSON list of scripts, or from `{"scripts":[...],"memoryBytes":n}`. A
 /// failed build writes the error and the script's message.
 @export("zb_images_build")
 pub fn images_build(scripts: [u8], reply: u64) -> i32 {
-    provide { std.Unsafe } { provide { Shim } {
+    provide { std.Unsafe } { provide { Shim, realm.Linked } {
         let options = match try sdk.parse_build(scripts) {
             .Ok(options) => options,
             .Err(e) => return e.status(),
         }
         let message: Vec<u8> = []
-        let image = realm_of("", realm.IMAGE)
-        let made = provide { Program(0) } { provide { sdk.Plain } { try cell.build_image(image, options.memory_bytes, options.scripts, mut message) } }
+        let made = provide { Program(0) } {
+            provide { sdk.Plain } {
+                with_linked { image => try cell.build_image(image, options.memory_bytes, options.scripts, mut message) }
+            }
+        }
         match made {
             .Ok(bytes) => give(reply, bytes),
             .Err(e) => {
