@@ -1,0 +1,262 @@
+// Ports src/intl/number.zig at 6818f0cd: Intl.NumberFormat's option resolution (ECMA-402 16), as
+// Node does it over ICU 78: InitializeNumberFormat's digit, style and notation options.
+namespace intl.number
+
+const CTOR: str = "Intl.NumberFormat"
+
+fn is_unit(u: [u8]) -> bool {
+    if intl.numdata.unit_index(u) is .Some(_) { return true }
+    let .Some(at) = intl.find(u, "-per-") else { return false }
+    intl.numdata.unit_index(u[..at]) is .Some(_) && intl.numdata.unit_index(u[at + 5..]) is .Some(_)
+}
+
+/// An option the surface converted with ToNumber, whole and between `min` and `max`.
+fn digit_option(mut c: intl.spec.Ctx, raw: intl.spec.Spec, name: [u8], min: u32, max: u32) -> Option<u32> fails { intl.Error } {
+    let .Some(v) = raw.value(name) else { return .None }
+    let n = intl.parse_float(v)
+    if n.is_nan() || n < min.to_f64() || n > max.to_f64() { fail c.range([name, " value is out of range."]) }
+    .Some(n.floor().to_u32())
+}
+
+/// The digits of a currency's amounts, as ICU has them, or 2 for one it lacks.
+fn currency_digits(chain: intl.numdata.Chain, code: [u8]) -> u32 {
+    match chain.row_of(intl.numdata.CURRENCY, code) {
+        .Some(row) => row.num(3),
+        .None => 2,
+    }
+}
+
+@derive(Copy)
+struct Roundings { mode: [u8], priority: [u8], tzd: [u8], inc: u32 }
+
+fn is_increment(k: u32) -> bool {
+    match k {
+        1 | 2 | 5 | 10 | 20 | 25 | 50 | 100 | 200 | 250 | 500 | 1000 | 2000 | 2500 | 5000 => true,
+        _ => false,
+    }
+}
+
+/// Refuses rounding options outside their values.
+fn check_rounding(mut c: intl.spec.Ctx, raw: intl.spec.Spec) fails { intl.Error } {
+    let inc = digit_option(mut c, raw, "roundingIncrement", 1, 5000)? ?? 1
+    if !is_increment(inc) { fail c.range(["roundingIncrement value is out of range."]) }
+    raw.check(mut c, "roundingMode", [
+        "ceil", "floor", "expand", "trunc", "halfCeil", "halfFloor", "halfExpand", "halfTrunc", "halfEven",
+    ], CTOR)?
+    raw.check(mut c, "roundingPriority", ["auto", "morePrecision", "lessPrecision"], CTOR)?
+    raw.check(mut c, "trailingZeroDisplay", ["auto", "stripIfInteger"], CTOR)?
+}
+
+fn rounding_options(raw: intl.spec.Spec) -> Roundings {
+    Roundings {
+        mode: raw.str("roundingMode", "halfExpand"),
+        priority: raw.str("roundingPriority", "auto"),
+        tzd: raw.str("trailingZeroDisplay", "auto"),
+        inc: intl.parse_float(raw.str("roundingIncrement", "1")).floor().to_u32(),
+    }
+}
+
+/// SetNumberFormatDigitOptions (ECMA-402 15.1.3) and the rounding options it writes. `fewest` and
+/// `most` are the default fraction digits.
+pub fn digit_options(mut c: intl.spec.Ctx, raw: intl.spec.Spec, mut out: intl.spec.Out, fewest: u32, most: u32, compact: bool, week: bool) fails { intl.Error } {
+    let min_int = digit_option(mut c, raw, "minimumIntegerDigits", 1, 21)? ?? 1
+    let has_sd = raw.has("minimumSignificantDigits") || raw.has("maximumSignificantDigits")
+    let has_fd = raw.has("minimumFractionDigits") || raw.has("maximumFractionDigits")
+    check_rounding(mut c, raw)?
+    let r = rounding_options(raw)
+    let auto = r.priority.eq("auto")
+    let need_sd = !auto || has_sd
+    let need_fd = !auto || !(need_sd || (!has_fd && compact))
+    let g = intl.decimal.Digits { min_int, min_fd: 0, max_fd: 0 }
+    if need_sd && has_sd {
+        g.min_sd = digit_option(mut c, raw, "minimumSignificantDigits", 1, 21)? ?? 1
+        g.max_sd = digit_option(mut c, raw, "maximumSignificantDigits", g.min_sd, 21)? ?? 21
+    }
+    if need_fd {
+        g.min_fd = fewest
+        g.max_fd = most
+        if has_fd { fraction_digits(mut c, raw, mut g)? }
+    }
+    let priority = r.priority
+    if !need_sd && !need_fd {
+        g = intl.decimal.Digits { min_int, min_fd: 0, max_fd: 0, min_sd: 1, max_sd: 2, kind: .More }
+        priority = if r.tzd.eq("stripIfInteger") { "auto" } else { "morePrecision" }
+    } else if auto {
+        g.kind = if has_sd { .Significant } else { .Fraction }
+    } else {
+        g.kind = if r.priority.eq("morePrecision") { .More } else { .Less }
+    }
+    if r.inc != 1 {
+        if g.kind != .Fraction { fail c.type_error(["RoundingType is not fractionDigits"]) }
+        if g.max_fd != g.min_fd { fail c.range(["maximumFractionDigits value is out of range."]) }
+    }
+    g.inc = r.inc
+    write_digits(mut out, g, r, priority, week)?
+}
+
+/// Replaces the default fraction digits `g` holds by the options'.
+fn fraction_digits(mut c: intl.spec.Ctx, raw: intl.spec.Spec, mut g: intl.decimal.Digits) fails { intl.Error } {
+    let low = digit_option(mut c, raw, "minimumFractionDigits", 0, 100)?
+    let high = digit_option(mut c, raw, "maximumFractionDigits", 0, 100)?
+    match high {
+        .Some(h) => {
+            let l = low ?? std.num.min(g.min_fd, h)
+            if l > h { fail c.range(["maximumFractionDigits value is out of range."]) }
+            g.min_fd = l
+            g.max_fd = h
+        },
+        .None => {
+            g.min_fd = low ?? 0
+            g.max_fd = std.num.max(g.max_fd, g.min_fd)
+        },
+    }
+}
+
+fn write_digits(mut out: intl.spec.Out, g: intl.decimal.Digits, r: Roundings, priority: [u8], week: bool) fails { intl.Error } {
+    out.num("minimumIntegerDigits", g.min_int.to_u64())?
+    if g.kind != .Significant {
+        out.num("minimumFractionDigits", g.min_fd.to_u64())?
+        out.num("maximumFractionDigits", g.max_fd.to_u64())?
+    }
+    if g.kind != .Fraction {
+        out.num("minimumSignificantDigits", g.min_sd.to_u64())?
+        out.num("maximumSignificantDigits", g.max_sd.to_u64())?
+    }
+    out.put("@kind", g.kind.name())?
+    out.num("roundingIncrement", g.inc.to_u64())?
+    out.put("roundingMode", r.mode)?
+    out.put("roundingPriority", priority)?
+    // As Node: resolvedOptions says auto for weeks, which still strip.
+    out.put("trailingZeroDisplay", if week { "auto" } else { r.tzd })?
+    if week { out.put("@strip", "!t")? }
+}
+
+/// The numbering system, the -u-nu- keyword the resolved locale keeps, and the locale's own
+/// system for a range when the option chose latn over it.
+@derive(Copy)
+struct Systems { nu: [u8], keep: Option<[u8]>, range_nu: Option<[u8]> }
+
+fn systems(d: intl.data.Source, mut c: intl.spec.Ctx, locale: [u8], tags: [u8], raw: intl.spec.Spec) -> Systems fails { intl.Error } {
+    let lang = intl.spec.language(locale)
+    let source = tags[..intl.end_of(tags, 0, '\n')]
+    let it = intl.Fields {}
+    while it.next(tags, '\n') is .Some(t) {
+        if intl.spec.language(t).eq(lang) {
+            source = t
+            break
+        }
+    }
+    let key = intl.spec.keyword(source, "nu") ?? ""
+    let has_key = intl.numdata.supported(key)
+    let option = raw.value("numberingSystem")
+    let own = intl.numdata.default_system(d, intl.spec.base_locale(locale))
+    if option is .Some(v) {
+        if !intl.locale.is_type(v) { fail c.range(["Invalid numberingSystem : ", v]) }
+        if intl.numdata.supported(v) {
+            let range_nu: Option<[u8]> = if v.eq("latn") && !own.eq("latn") && !has_key { .Some(own) } else { .None }
+            let keep: Option<[u8]> = if has_key && v.eq(key) { .Some(key) } else { .None }
+            return Systems { nu: v, keep, range_nu }
+        }
+    }
+    if has_key { return Systems { nu: key, keep: .Some(key), range_nu: .None } }
+    Systems { nu: own, keep: .None, range_nu: .None }
+}
+
+/// InitializeNumberFormat's resolution of `raw` for `locale` into resolved options.
+pub fn resolve(d: intl.data.Source, mut c: intl.spec.Ctx, locale: [u8], tags: [u8], raw: intl.spec.Spec, mut out: intl.spec.Out) fails { intl.Error } {
+    let s = systems(d, mut c, locale, tags, raw)?
+    let shown: Vec<u8> = locale.to_vec()
+    if s.keep is .Some(k) {
+        shown.push_bytes("-u-nu-")
+        shown.push_bytes(k)
+    }
+    out.put("locale", shown)?
+    out.put("numberingSystem", s.nu)?
+    if s.range_nu is .Some(r) { out.put("@rnu", r)? }
+    raw.check(mut c, "style", ["decimal", "percent", "currency", "unit"], CTOR)?
+    let style = raw.str("style", "decimal")
+    let currency: Vec<u8> = []
+    if raw.value("currency") is .Some(v) {
+        if v.len() != 3 || !intl.all_alpha(v) { fail c.range(["Invalid currency code : ", v]) }
+        for b in v { currency.push(intl.upper(b)) }
+    }
+    raw.check(mut c, "currencyDisplay", ["code", "symbol", "narrowSymbol", "name"], CTOR)?
+    let cd = raw.str("currencyDisplay", "symbol")
+    raw.check(mut c, "currencySign", ["standard", "accounting"], CTOR)?
+    let cs = raw.str("currencySign", "standard")
+    // As Test262's constructor-unit: a currency style without a currency fails before the unit.
+    if style.eq("currency") && currency.is_empty() { fail c.type_error(["Currency code is required with currency style."]) }
+    let unit = raw.value("unit")
+    if unit is .Some(u) {
+        if !is_unit(u) { fail c.range(["Invalid unit argument for Intl.NumberFormat() '", u, "'"]) }
+    }
+    raw.check(mut c, "unitDisplay", ["short", "narrow", "long"], CTOR)?
+    let ud = raw.str("unitDisplay", "short")
+    if style.eq("unit") && unit is .None { fail c.type_error(["Invalid unit argument for Intl.NumberFormat() ''"]) }
+    out.put("style", style)?
+    raw.check(mut c, "notation", ["standard", "scientific", "engineering", "compact"], CTOR)?
+    let notation = raw.str("notation", "standard")
+    let fewest: u32 = 0
+    let most: u32 = 3
+    if style.eq("currency") {
+        out.put("currency", currency)?
+        out.put("currencyDisplay", cd)?
+        // As Node: signDisplay never drops the accounting form.
+        let never = raw.str("signDisplay", "").eq("never")
+        out.put("currencySign", if never { "standard" } else { cs })?
+        // ECMA-402 2025: the currency's digits apply in standard notation only.
+        if notation.eq("standard") {
+            let chain = intl.numdata.open(d, intl.spec.base_locale(locale))
+            fewest = currency_digits(chain, currency)
+            most = fewest
+        }
+    } else if style.eq("unit") {
+        out.put("unit", unit ?? "")?
+        out.put("unitDisplay", ud)?
+    } else if style.eq("percent") {
+        most = 0
+    }
+    let week = style.eq("unit") && (unit ?? "").eq("week")
+    digit_options(mut c, raw, mut out, fewest, most, notation.eq("compact"), week)?
+    resolve_rest(mut c, raw, mut out, notation)?
+}
+
+fn resolve_rest(mut c: intl.spec.Ctx, raw: intl.spec.Spec, mut out: intl.spec.Out, notation: [u8]) fails { intl.Error } {
+    let compact = notation.eq("compact")
+    raw.check(mut c, "compactDisplay", ["short", "long"], CTOR)?
+    let shown = raw.str("compactDisplay", "short")
+    let grouping = if compact { "min2" } else { "auto" }
+    if raw.value("useGrouping") is .Some(g) {
+        if g.eq("false") {
+            grouping = "!f"
+        } else if g.eq("true") || g.eq("always") {
+            grouping = "always"
+        } else if g.eq("min2") {
+            grouping = "min2"
+        } else if g.eq("auto") {
+            grouping = "auto"
+        } else {
+            fail c.range(["Value ", g, " out of range for ", CTOR, " options property useGrouping"])
+        }
+    }
+    out.put("useGrouping", grouping)?
+    out.put("notation", notation)?
+    if compact { out.put("compactDisplay", shown)? }
+    raw.check(mut c, "signDisplay", ["auto", "never", "always", "exceptZero", "negative"], CTOR)?
+    let sign = raw.str("signDisplay", "auto")
+    out.put("signDisplay", sign)?
+}
+
+/// The digit settings a resolved list holds.
+pub fn digits_of(s: intl.spec.Spec) -> intl.decimal.Digits {
+    let kind = s.str("@kind", "fraction")
+    intl.decimal.Digits {
+        min_int: s.int("minimumIntegerDigits", 1),
+        min_fd: s.int("minimumFractionDigits", 0),
+        max_fd: s.int("maximumFractionDigits", 3),
+        min_sd: s.int("minimumSignificantDigits", 1),
+        max_sd: s.int("maximumSignificantDigits", 21),
+        kind: if kind.eq("significant") { .Significant } else if kind.eq("more") { .More } else if kind.eq("less") { .Less } else { .Fraction },
+        inc: s.int("roundingIncrement", 1),
+    }
+}

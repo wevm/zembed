@@ -1,0 +1,272 @@
+// Ports src/intl/numdata.zig at 6818f0cd: a locale's number data, its file and its parents'
+// (`src/intl/gen/numbers.mjs`), the numbering systems, and which file serves a locale. A regional
+// file leaves out what its parent holds, so a row table looks a key up along the chain, and a
+// whole table comes from the nearest file that has it.
+namespace intl.numdata
+
+/// Table ids of a locale file.
+const INFO: u32 = 1
+const SYMBOLS: u32 = 2
+pub const UNITS: u32 = 5
+pub const PER: u32 = 6
+pub const COMPOUND: u32 = 7
+pub const PERCENT_PER: u32 = 8
+pub const COMPACT: u32 = 9
+pub const CURRENCY: u32 = 10
+
+/// Symbol row columns.
+pub const SYM_DECIMAL: u64 = 1
+pub const SYM_GROUP: u64 = 2
+pub const SYM_CUR_DECIMAL: u64 = 3
+pub const SYM_CUR_GROUP: u64 = 4
+pub const SYM_MINUS: u64 = 5
+pub const SYM_PLUS: u64 = 6
+pub const SYM_PERCENT: u64 = 7
+pub const SYM_EXP: u64 = 8
+pub const SYM_NAN: u64 = 9
+pub const SYM_INFINITY: u64 = 10
+pub const SYM_DEC_NEG: u64 = 11
+pub const SYM_CUR: u64 = 12
+pub const SYM_CUR_NEG: u64 = 13
+pub const SYM_ACCT: u64 = 14
+pub const SYM_ACCT_NEG: u64 = 15
+pub const SYM_PCT: u64 = 16
+pub const SYM_PCT_NEG: u64 = 17
+
+/// Info row columns.
+const INFO_PARENT: u64 = 0
+pub const INFO_RANGE_SEP: u64 = 2
+pub const INFO_APPROX: u64 = 3
+pub const INFO_PCT_GAP: u64 = 4
+pub const INFO_MIN2: u64 = 5
+
+/// The simple units ECMA-402 sanctions (Table 2), in the order the files index them.
+const UNIT_NAMES: [str; 45] = [
+    "acre", "bit", "byte", "celsius", "centimeter", "day", "degree", "fahrenheit", "fluid-ounce",
+    "foot", "gallon", "gigabit", "gigabyte", "gram", "hectare", "hour", "inch", "kilobit",
+    "kilobyte", "kilogram", "kilometer", "liter", "megabit", "megabyte", "meter", "microsecond",
+    "mile", "mile-scandinavian", "milliliter", "millimeter", "millisecond", "minute", "month",
+    "nanosecond", "ounce", "percent", "petabyte", "pound", "second", "stone", "terabit",
+    "terabyte", "week", "yard", "year",
+]
+
+pub fn unit_index(u: [u8]) -> Option<u32> {
+    for i in 0..UNIT_NAMES.len() { if u.eq(UNIT_NAMES[i]) { return .Some(i.to_u32()) } }
+    .None
+}
+
+/// The most files of a chain.
+const MAX_CHAIN: u64 = 3
+
+/// A file and its parents, nearest first. It holds at least one.
+pub struct Chain { files: Vec<intl.data.File> }
+
+/// The chain of the file that serves a base locale, or of English when `d` lacks one.
+pub fn open(d: intl.data.Source, base: [u8]) -> Chain { chain_at(d, file_for(d, base)) }
+
+fn chain_at(d: intl.data.Source, place: Option<intl.data.Place>) -> Chain {
+    let files: Vec<intl.data.File> = []
+    let next = place
+    while files.len() < MAX_CHAIN {
+        let .Some(at) = next else { break }
+        let .Some(f) = intl.data.open(d.file(at), intl.data.LOCALE) else { break }
+        files.push(f)
+        let .Some(t) = f.table(INFO) else { break }
+        let parent = t.text(0, INFO_PARENT)
+        if parent.is_empty() { break }
+        next = d.place(parent)
+    }
+    if files.is_empty() {
+        let english = intl.data.open(d.english, intl.data.LOCALE)
+        assert english is .Some(_)
+        if english is .Some(f) { files.push(f) }
+    }
+    Chain { files }
+}
+
+/// The nearest file's table `id`.
+pub fn Chain.whole(c: Chain, id: u32) -> Option<intl.data.Table> {
+    for f in c.files { if f.table(id) is .Some(t) { return .Some(t) } }
+    .None
+}
+
+/// The row of a table whose first column holds the string `key`, along the chain.
+pub fn Chain.row_of(c: Chain, id: u32, key: [u8]) -> Option<Row> {
+    for f in c.files {
+        let .Some(t) = f.table(id) else { continue }
+        for r in 0..t.rows { if t.text(r, 0).eq(key) { return .Some(Row { table: t, index: r }) } }
+    }
+    .None
+}
+
+/// The row of a table whose first two columns hold `a` and `b`, along the chain.
+pub fn Chain.row_at(c: Chain, id: u32, a: u32, b: u32) -> Option<Row> {
+    for f in c.files {
+        let .Some(t) = f.table(id) else { continue }
+        for r in 0..t.rows { if t.cell(r, 0) == a && t.cell(r, 1) == b { return .Some(Row { table: t, index: r }) } }
+    }
+    .None
+}
+
+pub fn Chain.info(c: Chain, column: u64) -> [u8] {
+    let .Some(t) = c.files[0].table(INFO) else { return "" }
+    t.text(0, column)
+}
+
+@derive(Copy)
+pub struct Row { table: intl.data.Table, index: u64 }
+
+pub fn Row.text(r: Row, column: u64) -> [u8] { r.table.text(r.index, column) }
+
+pub fn Row.num(r: Row, column: u64) -> u32 { r.table.cell(r.index, column) }
+
+/// The text of a plural column group that starts at `column`: the category's, else other's.
+pub fn Row.plural(r: Row, column: u64, category: intl.plural.Category) -> [u8] {
+    let own = r.text(column + category.tag())
+    if own.is_empty() { r.text(column + 5) } else { own }
+}
+
+/// The symbol row of numbering system `nu`, else the latn row.
+pub fn Chain.symbols(c: Chain, nu: [u8]) -> Row {
+    if c.row_of(SYMBOLS, nu) is .Some(r) { return r }
+    if c.row_of(SYMBOLS, "latn") is .Some(r) { return r }
+    let whole = c.whole(SYMBOLS)
+    assert whole is .Some(_)
+    Row { table: whole ?? c.files[0].known(SYMBOLS), index: 0 }
+}
+
+/// The file that serves a base locale: lang-region, lang-script, the script a region implies,
+/// Latin American Spanish, then the language, then English.
+fn file_for(d: intl.data.Source, base: [u8]) -> Option<intl.data.Place> {
+    let it = intl.Fields {}
+    let lang = it.next(base, '-') ?? base
+    let script: [u8] = ""
+    let territory: [u8] = ""
+    while it.next(base, '-') is .Some(p) {
+        if p.len() == 4 && script.is_empty() && territory.is_empty() {
+            script = p
+        } else if (p.len() == 2 || p.len() == 3) && territory.is_empty() {
+            territory = p
+        }
+    }
+    if !territory.is_empty() && (script.is_empty() || !lang.eq("zh")) {
+        let at = d.place(joined(lang, territory))
+        if at is .Some(_) { return at }
+    }
+    let implied = implied_script(lang, script, territory)
+    if !implied.is_empty() {
+        let hong_kong = territory.eq("HK") || territory.eq("MO")
+        if lang.eq("zh") && implied.eq("Hant") && hong_kong && d.has("zh-HK") { return d.place("zh-HK") }
+        let at = d.place(joined(lang, implied))
+        if at is .Some(_) { return at }
+    }
+    if lang.eq("es") && is_latin_america(territory) && d.has("es-419") { return d.place("es-419") }
+    if d.has(lang) { d.place(lang) } else { d.place("en") }
+}
+
+fn joined(lang: [u8], part: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = lang.to_vec()
+    out.push('-')
+    out.push_bytes(part)
+    out
+}
+
+fn implied_script(lang: [u8], script: [u8], territory: [u8]) -> [u8] {
+    if !script.is_empty() { return script }
+    if lang.eq("zh") && intl.one_of(territory, ["TW", "HK", "MO"]) { "Hant" } else { "" }
+}
+
+fn is_latin_america(territory: [u8]) -> bool {
+    intl.one_of(territory, [
+        "419", "AR", "BO", "BR", "BZ", "CL", "CO", "CR", "CU", "DO", "EC", "GT", "HN", "MX", "NI",
+        "PA", "PE", "PR", "PY", "SV", "US", "UY", "VE",
+    ])
+}
+
+struct System { name: str, zero: u32 }
+
+/// The decimal numbering systems ICU formats in, with each one's zero digit.
+const SYSTEMS: [System; 77] = [
+    System { name: "adlm", zero: 0x1E950 }, System { name: "ahom", zero: 0x11730 },
+    System { name: "arab", zero: 0x660 }, System { name: "arabext", zero: 0x6F0 },
+    System { name: "bali", zero: 0x1B50 }, System { name: "beng", zero: 0x9E6 },
+    System { name: "bhks", zero: 0x11C50 }, System { name: "brah", zero: 0x11066 },
+    System { name: "cakm", zero: 0x11136 }, System { name: "cham", zero: 0xAA50 },
+    System { name: "deva", zero: 0x966 }, System { name: "diak", zero: 0x11950 },
+    System { name: "fullwide", zero: 0xFF10 }, System { name: "gara", zero: 0x10D40 },
+    System { name: "gong", zero: 0x11DA0 }, System { name: "gonm", zero: 0x11D50 },
+    System { name: "gujr", zero: 0xAE6 }, System { name: "gukh", zero: 0x16130 },
+    System { name: "guru", zero: 0xA66 }, System { name: "hmng", zero: 0x16B50 },
+    System { name: "hmnp", zero: 0x1E140 }, System { name: "java", zero: 0xA9D0 },
+    System { name: "kali", zero: 0xA900 }, System { name: "kawi", zero: 0x11F50 },
+    System { name: "khmr", zero: 0x17E0 }, System { name: "knda", zero: 0xCE6 },
+    System { name: "krai", zero: 0x16D70 }, System { name: "lana", zero: 0x1A80 },
+    System { name: "lanatham", zero: 0x1A90 }, System { name: "laoo", zero: 0xED0 },
+    System { name: "latn", zero: 0x30 }, System { name: "lepc", zero: 0x1C40 },
+    System { name: "limb", zero: 0x1946 }, System { name: "mathbold", zero: 0x1D7CE },
+    System { name: "mathdbl", zero: 0x1D7D8 }, System { name: "mathmono", zero: 0x1D7F6 },
+    System { name: "mathsanb", zero: 0x1D7EC }, System { name: "mathsans", zero: 0x1D7E2 },
+    System { name: "mlym", zero: 0xD66 }, System { name: "modi", zero: 0x11650 },
+    System { name: "mong", zero: 0x1810 }, System { name: "mroo", zero: 0x16A60 },
+    System { name: "mtei", zero: 0xABF0 }, System { name: "mymr", zero: 0x1040 },
+    System { name: "mymrepka", zero: 0x116DA }, System { name: "mymrpao", zero: 0x116D0 },
+    System { name: "mymrshan", zero: 0x1090 }, System { name: "mymrtlng", zero: 0xA9F0 },
+    System { name: "nagm", zero: 0x1E4F0 }, System { name: "newa", zero: 0x11450 },
+    System { name: "nkoo", zero: 0x7C0 }, System { name: "olck", zero: 0x1C50 },
+    System { name: "onao", zero: 0x1E5F1 }, System { name: "orya", zero: 0xB66 },
+    System { name: "osma", zero: 0x104A0 }, System { name: "outlined", zero: 0x1CCF0 },
+    System { name: "rohg", zero: 0x10D30 }, System { name: "saur", zero: 0xA8D0 },
+    System { name: "segment", zero: 0x1FBF0 }, System { name: "shrd", zero: 0x111D0 },
+    System { name: "sind", zero: 0x112F0 }, System { name: "sinh", zero: 0xDE6 },
+    System { name: "sora", zero: 0x110F0 }, System { name: "sund", zero: 0x1BB0 },
+    System { name: "sunu", zero: 0x11BF0 }, System { name: "takr", zero: 0x116C0 },
+    System { name: "talu", zero: 0x19D0 }, System { name: "tamldec", zero: 0xBE6 },
+    System { name: "telu", zero: 0xC66 }, System { name: "thai", zero: 0xE50 },
+    System { name: "tibt", zero: 0xF20 }, System { name: "tirh", zero: 0x114D0 },
+    System { name: "tnsa", zero: 0x16AC0 }, System { name: "tols", zero: 0x11DE0 },
+    System { name: "vaii", zero: 0xA620 }, System { name: "wara", zero: 0x118E0 },
+    System { name: "wcho", zero: 0x1E2F0 },
+]
+const HANIDEC: [u32; 10] = [0x3007, 0x4E00, 0x4E8C, 0x4E09, 0x56DB, 0x4E94, 0x516D, 0x4E03, 0x516B, 0x4E5D]
+
+/// The zero digit of numbering system `nu`, or none for one ICU does not format in.
+fn zero_of(nu: [u8]) -> Option<u32> {
+    for i in 0..SYSTEMS.len() { if nu.eq(SYSTEMS[i].name) { return .Some(SYSTEMS[i].zero) } }
+    .None
+}
+
+pub fn supported(nu: [u8]) -> bool { nu.eq("hanidec") || zero_of(nu) is .Some(_) }
+
+/// Writes ASCII digits `s` in numbering system `nu`.
+pub fn write_digits(mut w: intl.Writer, nu: [u8], s: [u8]) fails { intl.Error } {
+    if nu.is_empty() || nu.eq("latn") { return w.put(s)? }
+    let han = nu.eq("hanidec")
+    let zero = zero_of(nu) ?? '0'
+    let one: Vec<u8> = []
+    for c in s {
+        if !intl.is_digit(c) {
+            w.byte(c)?
+            continue
+        }
+        let digit = (c - '0').to_u32()
+        one.clear()
+        let _ = one.push_scalar(if han { HANIDEC[digit.to_u64()] } else { zero + digit })
+        w.put(one)?
+    }
+}
+
+/// The locale's own numbering system: Locale data's first, as ICU's resource fallback finds it.
+pub fn default_system(d: intl.data.Source, base: [u8]) -> [u8] {
+    let it = intl.Fields {}
+    let lang = it.next(base, '-') ?? base
+    let script: [u8] = ""
+    let territory: [u8] = ""
+    while it.next(base, '-') is .Some(p) {
+        if p.len() == 4 && script.is_empty() { script = p } else if p.len() == 2 || p.len() == 3 { territory = p }
+    }
+    let text = intl.locale.table_text(d, intl.locale.LOCALE_NU)
+    let hit = intl.locale_api.fallback(text, lang, script, territory)
+    if !hit.found { return "latn" }
+    let v = hit.of(text)
+    v[..intl.end_of(v, 0, ',')]
+}

@@ -1,0 +1,414 @@
+// Ports src/intl/date.zig at 6818f0cd: Intl.DateTimeFormat's option resolution (ECMA-402 11.1,
+// CreateDateTimeFormat) as Node does it over ICU 78: the locale's calendar, numbering system, hour
+// cycle and time zone, and the pattern its fields or styles select. The locale tables come from
+// ICU's own output, so a pattern is looked up by its fields, not built from a skeleton.
+//
+// `pattern.blood` holds the patterns, `datefmt.blood` formats with the resolved one,
+// `daterange.blood` formats ranges, and `calendar.blood` holds the other calendars.
+namespace intl.date
+
+const CTOR: str = "Intl.DateTimeFormat"
+
+/// The option values, each list's first entry standing for an absent option.
+const WIDTHS: [str; 4] = ["", "long", "short", "narrow"]
+const NUMS: [str; 3] = ["", "numeric", "2-digit"]
+const MONTHS: [str; 6] = ["", "numeric", "2-digit", "long", "short", "narrow"]
+
+fn width_name(i: u32) -> [u8] { match i { 1 => "long", 2 => "short", 3 => "narrow", _ => "" } }
+
+fn month_name(i: u32) -> [u8] {
+    match i { 1 => "numeric", 2 => "2-digit", 3 => "long", 4 => "short", 5 => "narrow", _ => "" }
+}
+
+const CYCLES: [str; 4] = ["h12", "h23", "h11", "h24"]
+const STYLES: [str; 4] = ["full", "long", "medium", "short"]
+
+/// The languages DateTimeFormat has data for (ResolveLocale's available locales).
+const LANGUAGES: [str; 37] = [
+    "en", "de", "fr", "es", "it", "pt", "nl", "ja", "zh", "ko", "ru", "pl", "tr", "ar", "hi", "id",
+    "vi", "hu", "nb", "no", "he", "ta", "sr", "cs", "uk", "sv", "da", "ms", "ro", "bn", "el", "sw",
+    "ur", "fil", "ca", "th", "fa",
+]
+
+/// Whether DateTimeFormat resolves to language `lang` among the files `d` holds.
+pub fn has_language(d: intl.data.Source, lang: [u8]) -> bool {
+    index_of(LANGUAGES, lang) is .Some(_) && d.has_language(lang)
+}
+
+fn index_of(list: [str], v: [u8]) -> Option<u32> {
+    for i in 0..list.len() { if v.eq(list[i]) { return .Some(i.to_u32()) } }
+    .None
+}
+
+/// The options CreateDateTimeFormat reads, resolved against the locale's keywords. `cycle` and
+/// `cycle_kept` index `CYCLES`, `date_style` and `time_style` index `STYLES`, and `zone_name` is a
+/// kind of `intl.date.ZONE_NAMES`.
+struct Options {
+    cal: u32 = 0
+    cal_kept: bool = false
+    nu: Vec<u8> = b"latn"
+    nu_kept: bool = false
+    hour12: Option<bool> = .None
+    cycle: Option<u32> = .None
+    cycle_kept: Option<u32> = .None
+    zone: Vec<u8> = b"UTC"
+    fields: Fields = Fields {}
+    fsd: u32 = 0
+    zone_name: Option<u32> = .None
+    date_style: Option<u32> = .None
+    time_style: Option<u32> = .None
+}
+
+/// A -u- keyword of the first requested tag in the locale's language.
+fn keyword_of(tags: [u8], lang: [u8], key: [u8]) -> Option<[u8]> {
+    let it = intl.Fields {}
+    while it.next(tags, '\n') is .Some(t) {
+        if intl.spec.language(t).eq(lang) { return intl.spec.keyword(t, key) }
+    }
+    .None
+}
+
+/// The locale's own numbering system for dates.
+fn default_system(locale: [u8]) -> [u8] {
+    let it = intl.Fields {}
+    let lang = it.next(locale, '-') ?? locale
+    if lang.eq("bn") { return "beng" }
+    if lang.eq("fa") { return "arabext" }
+    if !lang.eq("ar") { return "latn" }
+    while it.next(locale, '-') is .Some(s) {
+        if intl.one_of(s, [
+            "BH", "DJ", "EG", "ER", "IL", "IQ", "JO", "KM", "KW", "LB", "MR", "OM", "PS", "QA", "SA",
+            "SD", "SO", "SS", "SY", "TD", "YE",
+        ]) { return "arab" }
+    }
+    "latn"
+}
+
+/// The value of an option as its index in `list`, or V8's RangeError for one the list lacks.
+fn choose(mut c: intl.spec.Ctx, raw: intl.spec.Spec, name: [u8], list: [str]) -> Option<u32> fails { intl.Error } {
+    let .Some(v) = raw.value(name) else { return .None }
+    let at = index_of(list, v)
+    if at is .None || v.is_empty() { fail c.range(["Value ", v, " out of range for ", CTOR, " options property ", name]) }
+    at
+}
+
+fn read_keywords(d: intl.data.Source, mut c: intl.spec.Ctx, mut o: Options, locale: [u8], tags: [u8], raw: intl.spec.Spec) fails { intl.Error } {
+    let lang = intl.spec.language(locale)
+    let calendar = raw.str("calendar", "gregory")
+    if !intl.locale.is_type(calendar) { fail c.range(["Invalid calendar : ", calendar]) }
+    let cal_key = intl.calendar.canonical(keyword_of(tags, lang, "ca") ?? "")
+    let own: Option<u32> = if raw.has("calendar") { intl.calendar.canonical(calendar) } else { .None }
+    o.cal = own ?? (cal_key ?? intl.calendar.default_for(locale))
+    o.cal_kept = cal_key is .Some(_) && cal_key == .Some(o.cal)
+    let nu = raw.str("numberingSystem", "latn")
+    if !intl.locale.is_type(nu) { fail c.range(["Invalid numberingSystem : ", nu]) }
+    let nu_key = keyword_of(tags, lang, "nu") ?? ""
+    let keyed = intl.numdata.supported(nu_key)
+    if raw.has("numberingSystem") && intl.numdata.supported(nu) {
+        o.nu = nu.to_vec()
+        o.nu_kept = keyed && nu_key.eq(nu)
+    } else if keyed {
+        o.nu = nu_key.to_vec()
+        o.nu_kept = true
+    } else {
+        o.nu = default_system(locale).to_vec()
+    }
+    if raw.value("hour12") is .Some(v) { o.hour12 = .Some(v.eq("true")) }
+    let cycle = choose(mut c, raw, "hourCycle", CYCLES)?
+    // A supported -u-hc- keyword stands in for hourCycle when neither hourCycle nor hour12 is
+    // given. It stays in the resolved locale then, or when hourCycle names the same cycle
+    // (ResolveLocale keeps a keyword its option repeats).
+    let cycle_key = index_of(CYCLES, keyword_of(tags, lang, "hc") ?? "")
+    if o.hour12 is .None && (cycle is .None || cycle == cycle_key) { o.cycle_kept = cycle_key }
+    o.cycle = if cycle is .Some(_) { cycle } else { o.cycle_kept }
+    if raw.value("timeZone") is .Some(z) {
+        let .Some(name) = intl.tz.canonical(d, z) else { fail c.range(["Invalid time zone specified: ", z]) }
+        o.zone = name
+        return
+    }
+    // The host's zone, as minutes east of UTC.
+    let offset = intl.parse_int(raw.str("@offset", "0")) ?? 0
+    if offset != 0 {
+        let w = intl.Writer.new(64)
+        let _ = try w.byte(if offset < 0 { '-' } else { '+' })
+        let _ = try intl.tz.write_offset(mut w, offset * 60, true)
+        o.zone = w.bytes
+    }
+}
+
+fn read_fields(mut c: intl.spec.Ctx, mut o: Options, raw: intl.spec.Spec) fails { intl.Error } {
+    o.fields.weekday = choose(mut c, raw, "weekday", WIDTHS)? ?? 0
+    o.fields.era = choose(mut c, raw, "era", WIDTHS)? ?? 0
+    o.fields.year = choose(mut c, raw, "year", NUMS)? ?? 0
+    o.fields.month = choose(mut c, raw, "month", MONTHS)? ?? 0
+    o.fields.day = choose(mut c, raw, "day", NUMS)? ?? 0
+    o.fields.period = choose(mut c, raw, "dayPeriod", WIDTHS)? ?? 0
+    o.fields.hour = choose(mut c, raw, "hour", NUMS)? ?? 0
+    o.fields.minute = choose(mut c, raw, "minute", NUMS)? ?? 0
+    o.fields.second = choose(mut c, raw, "second", NUMS)? ?? 0
+    if raw.value("fractionalSecondDigits") is .Some(v) {
+        let x = intl.parse_float(v)
+        if x.is_nan() || x < 1.0 || x > 3.0 { fail c.range(["fractionalSecondDigits value is out of range."]) }
+        o.fsd = x.to_u32()
+    }
+    o.zone_name = choose(mut c, raw, "timeZoneName", ZONE_NAMES)?
+    raw.check(mut c, "formatMatcher", ["basic", "best fit"], CTOR)?
+    o.date_style = choose(mut c, raw, "dateStyle", STYLES)?
+    o.time_style = choose(mut c, raw, "timeStyle", STYLES)?
+    let styled = o.date_style is .Some(_) || o.time_style is .Some(_)
+    let f = o.fields
+    let has_time = f.has_time() || o.fsd != 0
+    if styled && (f.has_date() || f.era != 0 || has_time || o.zone_name is .Some(_)) { fail c.type_error(["Invalid option : option"]) }
+    // ToDateTimeOptions: toLocaleDateString takes no timeStyle, toLocaleTimeString no dateStyle.
+    let need = raw.str("@required", "any")
+    if need.eq("date") && o.time_style is .Some(_) { fail c.type_error(["Invalid option : timeStyle"]) }
+    if need.eq("time") && o.date_style is .Some(_) { fail c.type_error(["Invalid option : dateStyle"]) }
+    if styled { return }
+    let defaults = raw.str("@defaults", "date")
+    let enough = if need.eq("date") { f.has_date() } else if need.eq("time") { has_time } else { f.has_date() || has_time }
+    if enough { return }
+    if !defaults.eq("time") {
+        o.fields.year = 1
+        o.fields.month = 1
+        o.fields.day = 1
+    }
+    if !defaults.eq("date") {
+        o.fields.hour = 1
+        o.fields.minute = 1
+        o.fields.second = 1
+    }
+}
+
+/// The date locale serving a base locale: the nearest file of its chain with date tables.
+fn date_locale(chain: intl.numdata.Chain) -> Option<intl.datedata.Locale> {
+    for f in chain.files { if intl.datedata.open(f) is .Some(l) { return .Some(l) } }
+    .None
+}
+
+/// The file of a date locale's tag, or English's.
+pub fn file_of(d: intl.data.Source, tag: [u8]) -> intl.data.File {
+    if d.place(tag) is .Some(at) { if intl.data.open(d.file(at), intl.data.LOCALE) is .Some(f) { return f } }
+    english(d)
+}
+
+pub fn english(d: intl.data.Source) -> intl.data.File {
+    let f = intl.data.open(d.english, intl.data.LOCALE)
+    assert f is .Some(_)
+    f ?? intl.data.File { bytes: d.english, strings: 0, ends: 0, pool: 0, tables: 0, directory: 0 }
+}
+
+/// A locale's own numeric patterns (en-CA): date, time, glue, time without seconds, am, pm.
+fn local_table(chain: intl.numdata.Chain) -> Option<intl.data.Table> { chain.whole(intl.datedata.LOCAL) }
+
+/// The pattern for the option bag or styles, without a calendar's own date patterns.
+fn build(d: intl.data.Source, own: Option<intl.datedata.Locale>, local: Option<intl.data.Table>, o: Options, f: Fields, date_style: Option<u32>) -> Pat {
+    if own is .Some(l) {
+        if date_style is .Some(_) || o.time_style is .Some(_) { return style_pattern(l, cycle_key(o), date_style, o.time_style) }
+        return bag_pattern(l, f, o.fsd, cycle_key(o), o.zone_name)
+    }
+    let en = english(d)
+    if date_style is .Some(_) || o.time_style is .Some(_) { return english_styles(en, cycle_of(o), date_style, o.time_style) }
+    let custom = o.hour12 is .Some(_) || o.cycle is .Some(_) || o.zone_name is .Some(_) || o.fsd != 0
+    if local is .Some(t) {
+        if !custom {
+            let p = local_pattern(t, f)
+            if !p.bytes.is_empty() { return p }
+        }
+    }
+    english_bag(en, f, o.fsd, cycle_of(o), o.zone_name)
+}
+
+/// The hour cycle English's tables index: h12, h23, h11 or h24.
+fn cycle_of(o: Options) -> u32 {
+    if o.hour12 is .Some(h) { return if h { 0 } else { 1 } }
+    o.cycle ?? 0
+}
+
+/// The hour cycle choice a date locale's tables index: none, hour12 true or false, then hourCycle
+/// h12, h23, h11 or h24.
+fn cycle_key(o: Options) -> u32 {
+    if o.hour12 is .Some(h) { return if h { 1 } else { 2 } }
+    if o.cycle is .Some(x) { 3 + x } else { 0 }
+}
+
+/// ResolveLocale and CreateDateTimeFormat for `locale`, chosen from the requested `tags`.
+pub fn resolve(d: intl.data.Source, mut c: intl.spec.Ctx, locale: [u8], tags: [u8], raw: intl.spec.Spec, mut out: intl.spec.Out) fails { intl.Error } {
+    let o = Options {}
+    read_keywords(d, mut c, mut o, locale, tags, raw)?
+    read_fields(mut c, mut o, raw)?
+    let chain = intl.numdata.open(d, locale)
+    let own = date_locale(chain)
+    let local: Option<intl.data.Table> = if own is .None { local_table(chain) } else { .None }
+    let file = match own { .Some(l) => l.file, .None => english(d) }
+    let cal: Option<intl.calendar.Cal> = if o.cal != 0 { intl.calendar.open(file, o.cal) } else { .None }
+    if cal is .None {
+        // Without names or patterns for this calendar in this locale: format Gregorian, as
+        // resolvedOptions then reports.
+        if o.cal != 0 { o.cal_kept = false }
+        o.cal = 0
+    }
+    let pattern = match cal {
+        .Some(own_cal) => calendar_pattern(d, own_cal, own, local, o),
+        .None => build(d, own, local, o, o.fields, o.date_style),
+    }
+    if pattern.full { fail c.range(["Intl.DateTimeFormat pattern too long"]) }
+    write_resolved(mut out, o, locale, pattern.bytes, own, local, raw)?
+}
+
+/// The pattern of a calendar other than the Gregorian one.
+fn calendar_pattern(d: intl.data.Source, cal: intl.calendar.Cal, own: Option<intl.datedata.Locale>, local: Option<intl.data.Table>, o: Options) -> Pat {
+    let zoned = o.zone_name is .Some(_)
+    let has_time = o.fields.has_time() || o.fsd != 0 || o.time_style is .Some(_)
+    let time = Pat {}
+    if has_time {
+        if cal.time(o.fields, o.fsd, cycle_key(o), o.time_style, zoned) is .Some(t) {
+            if o.zone_name is .Some(z) { time.add_zoned(t, z) } else { time.add(t) }
+        } else {
+            time = build(d, own, local, o, o.fields.time_only(), .None)
+        }
+    }
+    let p = Pat {}
+    cal.compose(mut p, o.fields, o.date_style, time.bytes, zoned)
+    p.full = p.full || time.full
+    if zoned && !has_time {
+        let out = Pat { full: p.full }
+        out.add_zoned(p.bytes, o.zone_name ?? 0)
+        return out
+    }
+    p
+}
+
+fn write_resolved(mut out: intl.spec.Out, o: Options, locale: [u8], pattern: [u8], own: Option<intl.datedata.Locale>, local: Option<intl.data.Table>, raw: intl.spec.Spec) fails { intl.Error } {
+    let shown: Vec<u8> = locale.to_vec()
+    // Unicode extension keywords in key order: ca, hc, nu.
+    let calendar = intl.calendar.name(o.cal)
+    if o.cal_kept { push_keyword(mut shown, locale.len(), "ca", calendar) }
+    if o.cycle_kept is .Some(x) { push_keyword(mut shown, locale.len(), "hc", CYCLES[x.to_u64()]) }
+    if o.nu_kept { push_keyword(mut shown, locale.len(), "nu", o.nu) }
+    out.put("locale", shown)?
+    out.put("calendar", calendar)?
+    if o.cal != 0 {
+        let id = intl.Writer.new(4)
+        id.digits(o.cal.to_u64(), 1)?
+        out.put("@cal", id.bytes)?
+    }
+    out.put("numberingSystem", o.nu)?
+    // V8 resolves a link to ICU's canonical zone, so Asia/Kolkata reads Asia/Calcutta, where
+    // ECMA-402 keeps the requested name.
+    out.put("timeZone", o.zone)?
+    if intl.tz.is_greenwich(raw.str("timeZone", "")) {
+        out.put("@zone", "Africa/Abidjan")?
+        out.put("@gmt", "1")?
+    }
+    if field_width(pattern, 'j') != 0 {
+        let h12 = field_width(pattern, 'h') != 0
+        let h11 = !h12 && field_width(pattern, 'K') != 0
+        out.put("hourCycle", if h12 { "h12" } else if h11 { "h11" } else if field_width(pattern, 'k') != 0 { "h24" } else { "h23" })?
+        out.put("hour12", if h12 || h11 { "!t" } else { "!f" })?
+    }
+    if o.date_style is .None && o.time_style is .None { write_fields(mut out, o, pattern, own)? }
+    if o.date_style is .Some(s) { out.put("dateStyle", STYLES[s.to_u64()])? }
+    if o.time_style is .Some(s) { out.put("timeStyle", STYLES[s.to_u64()])? }
+    if local is .Some(t) {
+        let halves: Vec<u8> = t.text(0, 4).to_vec()
+        halves.push(',')
+        halves.push_bytes(t.text(0, 5))
+        out.put("@ampm", halves)?
+    }
+    if own is .Some(l) { out.put("@dl", l.file.tag())? }
+    out.put("@pattern", pattern)?
+    // The range key: fields, fractional digits, cycle choice, zone name kind, styles.
+    let f = o.fields
+    let zone_name = if o.zone_name is .Some(z) { z + 1 } else { 0 }
+    let key: Vec<u8> = []
+    for x in [f.weekday, f.era, f.year, f.month, f.day, f.period, f.hour, f.minute, f.second, o.fsd, cycle_key(o), zone_name, o.date_style ?? 9, o.time_style ?? 9] {
+        key.push(x.to_u8() + '0')
+    }
+    out.put("@rk", key)?
+}
+
+/// Appends keyword `key` to a locale whose base takes `base` bytes.
+fn push_keyword(mut shown: Vec<u8>, base: u64, key: [u8], value: [u8]) {
+    shown.push_bytes(if shown.len() == base { "-u-" } else { "-" })
+    shown.push_bytes(key)
+    shown.push('-')
+    shown.push_bytes(value)
+}
+
+fn numeric_of(count: u32) -> [u8] { if count == 2 { "2-digit" } else { "numeric" } }
+
+fn text_of(count: u32) -> [u8] { if count == 4 { "long" } else if count == 5 { "narrow" } else { "short" } }
+
+/// Writes the fields resolvedOptions reads off the pattern.
+fn write_fields(mut out: intl.spec.Out, o: Options, pattern: [u8], own: Option<intl.datedata.Locale>) fails { intl.Error } {
+    let f = o.fields
+    let weekday = quoted_width(pattern, 'E')
+    if weekday != 0 { out.put("weekday", shown_name(own, pattern, 'E', width_name(f.weekday), text_of(weekday)))? }
+    let era = quoted_width(pattern, 'G')
+    if era != 0 { out.put("era", shown_name(own, pattern, 'G', width_name(f.era), text_of(era)))? }
+    let year = quoted_width(pattern, 'y')
+    if year != 0 { out.put("year", numeric_of(year))? }
+    let month = quoted_width(pattern, 'M')
+    if month != 0 {
+        let v = match month { 1 => "numeric", 2 => "2-digit", 3 => "short", 4 => "long", _ => "narrow" }
+        out.put("month", shown_name(own, pattern, 'M', month_name(f.month), v))?
+    }
+    let day = quoted_width(pattern, 'd')
+    if day != 0 { out.put("day", numeric_of(day))? }
+    if field_width(pattern, 'B') != 0 {
+        out.put("dayPeriod", if f.period == 3 { "narrow" } else if f.period == 2 { "short" } else { "long" })?
+    }
+    let hour = field_width(pattern, 'j')
+    if hour != 0 { out.put("hour", numeric_of(hour))? }
+    let minute = quoted_width(pattern, 'm')
+    if minute != 0 { out.put("minute", numeric_of(minute))? }
+    let second = quoted_width(pattern, 's')
+    if second != 0 { out.put("second", numeric_of(second))? }
+    let fraction = field_width(pattern, 'S')
+    if fraction != 0 { out.num("fractionalSecondDigits", fraction.to_u64())? }
+    if field_width(pattern, 'z') != 0 { out.put("timeZoneName", ZONE_NAMES[(o.zone_name ?? 0).to_u64()])? }
+}
+
+/// The width resolvedOptions reports for a text field whose letters say `v` and whose option was
+/// `asked`. The locale tables come from ICU's output, so where two widths print the same names
+/// they can hold the other width's letters. ICU's own pattern has the requested width then, and V8
+/// reports it.
+fn shown_name(own: Option<intl.datedata.Locale>, pattern: [u8], letter: u8, asked: [u8], v: [u8]) -> [u8] {
+    if asked.is_empty() || asked.eq(v) { return v }
+    let .Some(l) = own else { return v }
+    if same_names(l, pattern, letter, asked, v) { asked } else { v }
+}
+
+/// The place of a text width in the names row, or 3 for a numeric one.
+fn width_index(s: [u8]) -> u64 { if s.eq("long") { 0 } else if s.eq("short") { 1 } else if s.eq("narrow") { 2 } else { 3 } }
+
+/// Whether row columns `a` and `b` of `count` names each hold the same strings.
+fn same_run(l: intl.datedata.Locale, a: u64, b: u64, count: u64) -> bool {
+    for i in 0..count { if l.names.cell(0, a + i) != l.names.cell(0, b + i) { return false } }
+    true
+}
+
+/// Whether a locale prints a text field the same at two widths. Only the form the pattern prints
+/// counts: format (E, M) or stand-alone (c, L).
+fn same_names(l: intl.datedata.Locale, pattern: [u8], letter: u8, a: [u8], b: [u8]) -> bool {
+    let x = width_index(a)
+    let y = width_index(b)
+    let texts = x < 3 && y < 3
+    if letter == 'G' { return texts && same_run(l, intl.datedata.COL_ERAS + x * 2, intl.datedata.COL_ERAS + y * 2, 2) }
+    let alone: u8 = if letter == 'E' { 'c' } else { 'L' }
+    let form: u64 = if field_width(pattern, alone) != 0 && unquoted_count(pattern, letter) == 0 { 3 } else { 0 }
+    if letter == 'E' { return texts && same_run(l, intl.datedata.COL_DAYS + (form + x) * 7, intl.datedata.COL_DAYS + (form + y) * 7, 7) }
+    let at = intl.datedata.COL_MONTHS
+    if texts { return same_run(l, at + (form + x) * 12, at + (form + y) * 12, 12) }
+    // Narrow months that are bare numbers print like M. ICU's pattern has MMMMM unless text is
+    // glued to the number (ja M月, cs d. M.), which V8 reports as numeric.
+    if x != 2 || !b.eq("numeric") { return false }
+    let number: Vec<u8> = []
+    for i in 0..12 {
+        number.clear()
+        if i >= 9 { number.push('1') }
+        number.push((i + 1).to_u8() % 10 + '0')
+        if !l.name(at + (form + 2) * 12 + i).eq(number) { return false }
+    }
+    !month_has_suffix(pattern)
+}

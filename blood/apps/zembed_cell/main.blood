@@ -17,6 +17,9 @@ namespace zembed_cell
 
 const MAX_LINE: u64 = 16_777_216
 
+/// The most bytes of an Intl reply the engine takes.
+const MAX_REPLY: u64 = 1_048_576
+
 /// The system's clocks and entropy for every cell of the process.
 layer SystemHost: cell.Host needs { pages.Sys, std.sys.Clock, std.sys.Random } {
     fn wall_ms() -> f64 {
@@ -36,6 +39,10 @@ layer SystemHost: cell.Host needs { pages.Sys, std.sys.Clock, std.sys.Random } {
             .Err(_) => std.sys.Clock.wall().ns.to_u64().wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ std.sys.Clock.now(),
         }
     }
+
+    fn image_script(request: [u8]) -> Option<Vec<u8>> { cell.deferred_script(realm.SCRIPTS, request) }
+
+    fn format(locales: u64, request: [u8]) -> Option<Vec<u8>> { realm.format([], locales != cell.ENGLISH, request, MAX_REPLY) }
 
     fn map_realm(mut heap: [u8], realm: [u8]) -> cell.Mapping {
         match pages.Sys.map(mut heap, realm) {
@@ -94,6 +101,10 @@ fn run() needs { cell.Host, std.sys.Env, std.sys.Stdio } fails { Fault } {
         linked: linked.bytes,
         engine: realm.ENGINE,
         prelude: realm.PRELUDE,
+        lib: realm.LIB,
+        intl: realm.INTL,
+        scripts: realm.HAS_SCRIPTS,
+        formatter: realm.INTL,
     }
     let input = std.bytes.Bytes.new()
     let out: Vec<u8> = []

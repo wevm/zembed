@@ -1,26 +1,45 @@
-//! Writes `blood/realm/image.blood`, the realm image that a Blood program links, from the files
-//! `zig build realm` installs: the stored image, the engine's digest and the deferred scripts.
-//! Run both from the repository root after a change to `src/`:
+//! Writes the package `blood/realm`, which a Blood program links, from the files `zig build realm`
+//! installs. `image.blood` holds the stored image, the engine's digest and the deferred scripts,
+//! and `locales.blood` the locale files an Intl image formats with. Run both from the repository
+//! root after a change to `src/`:
 //!
 //! zig build realm
 //! zig run blood/tools/realm/realm.zig -- zig-out/realm/esnext
 //!
-//! The file is 2.1 MB of string literal, so git ignores it. A byte array constant stays in the
-//! executable's read-only data, and a process pays only for the pages a cell copies.
+//! For another library, run `zig build realm -Dlib=node -Dintl` and pass `zig-out/realm/node-intl`.
+//! An Intl image links every locale file, or English alone with `english` as the second argument.
+//!
+//! The image is 2.1 MB of string literal and all locales are 21 MB, so git ignores both files. A
+//! byte array constant stays in the executable's read-only data, and a process pays only for the
+//! pages a cell copies or a formatter reads.
+//!
+//! An Intl image is 36 MB, and Blood v0.0.26 needs more than 6 GB of memory to build its literal.
+//! All locales alone take 1.4 GB.
 const std = @import("std");
 
 const output = "blood/realm/image.blood";
+const locales_output = "blood/realm/locales.blood";
+const locales_input = "src/intl/data";
+/// The tables every locale shares.
+const shared = [_][]const u8{ "locale", "zones", "collation" };
 /// The header a stored image starts with. The prelude's source follows it.
 const image_header = 360;
 
 pub fn main(init: std.process.Init) !void {
     const arena = init.arena.allocator();
     const args = try init.minimal.args.toSlice(arena);
-    if (args.len != 2) {
-        std.debug.print("usage: realm DIRECTORY\n", .{});
+    if (args.len < 2 or args.len > 3 or (args.len == 3 and !std.mem.eql(u8, args[2], "english"))) {
+        std.debug.print("usage: realm DIRECTORY [english]\n", .{});
         std.process.exit(2);
     }
-    var dir = try std.Io.Dir.cwd().openDir(init.io, args[1], .{});
+    const directory = std.mem.trimEnd(u8, args[1], "/");
+    const name = std.fs.path.basename(directory);
+    const has_intl = std.mem.endsWith(u8, name, "-intl");
+    const library = if (has_intl) name[0 .. name.len - "-intl".len] else name;
+    const lib = for ([_][]const u8{ "esnext", "web", "node" }, 0..) |known, i| {
+        if (std.mem.eql(u8, known, library)) break i;
+    } else return error.UnknownLibrary;
+    var dir = try std.Io.Dir.cwd().openDir(init.io, directory, .{});
     defer dir.close(init.io);
     const stored = try dir.readFileAlloc(init.io, "realm.stored", arena, .unlimited);
     const digest = try dir.readFileAlloc(init.io, "engine.sum", arena, .unlimited);
@@ -40,13 +59,19 @@ pub fn main(init: std.process.Init) !void {
         \\pub const ENGINE: u64 = 0x{x}
         \\/// The length of the prelude's source, which follows the image's header.
         \\pub const PRELUDE: u32 = {d}
+        \\/// The library the image holds: 0 for esnext, 1 for web, 2 for node.
+        \\pub const LIB: u32 = {d}
+        \\/// The image holds Intl and Temporal.
+        \\pub const INTL: bool = {}
+        \\/// The image has deferred scripts.
+        \\pub const HAS_SCRIPTS: bool = {}
         \\/// The stored image (`js.engine.stored_image`), whose heap starts 16 bytes into a page, where an
         \\/// allocator starts a cell's heap. A program can then map the one over the other (`blood/pages`).
         \\/// Borrow `IMAGE` as a view, since reading its field alone copies the bytes.
         \\@repr(C) @align(4096)
         \\pub struct Aligned {{ priv offset: [u8; 16], bytes: [u8; {d}] }}
         \\pub const IMAGE: Aligned = Aligned {{ offset: [0; 16], bytes: b"
-    , .{ std.mem.readInt(u64, digest[0..8], .little), prelude, stored.len });
+    , .{ std.mem.readInt(u64, digest[0..8], .little), prelude, lib, has_intl, scripts.len != 0, stored.len });
     try bytes(w, stored);
     try w.writeAll("\" }\n");
     const deferred = if (scripts.len == 0) "\x00" else scripts;
@@ -55,6 +80,91 @@ pub fn main(init: std.process.Init) !void {
     try bytes(w, deferred);
     try w.writeAll("\"\n");
     try std.Io.Dir.cwd().writeFile(init.io, .{ .sub_path = output, .data = out.written() });
+    try writeLocales(init.io, arena, has_intl, args.len == 3);
+}
+
+/// Writes `realm.format`, which answers an Intl request over the caller's files and then the ones
+/// this links, or links none and answers none for an image without Intl.
+fn writeLocales(io: std.Io, arena: std.mem.Allocator, has_intl: bool, english: bool) !void {
+    var out: std.Io.Writer.Allocating = .init(arena);
+    const w = &out.writer;
+    try w.writeAll(
+        \\// Generated by blood/tools/realm/realm.zig. Do not edit.
+        \\namespace realm
+        \\
+        \\
+    );
+    const head = "/// The reply of `intl.reply` over `files` and then the locale files this program links, or none.\n" ++
+        "/// Without `every`, only the linked files of English and its regions serve.\n" ++
+        "pub fn format(files: [intl.data.Supplied], every: bool, request: [u8], room: u64) -> Option<Vec<u8>> {";
+    if (!has_intl) {
+        try w.print("{s} .None }}\n", .{head});
+        return std.Io.Dir.cwd().writeFile(io, .{ .sub_path = locales_output, .data = out.written() });
+    }
+    var dir = try std.Io.Dir.cwd().openDir(io, locales_input, .{ .iterate = true });
+    defer dir.close(io);
+    var tags: std.ArrayList([]const u8) = .empty;
+    var it = dir.iterate();
+    while (try it.next(io)) |entry| {
+        if (!std.mem.endsWith(u8, entry.name, ".zint")) continue;
+        const tag = try arena.dupe(u8, entry.name[0 .. entry.name.len - ".zint".len]);
+        const is_shared = for (shared) |name| {
+            if (std.mem.eql(u8, name, tag)) break true;
+        } else false;
+        if (!is_shared and (!english or isEnglish(tag))) try tags.append(arena, tag);
+    }
+    std.mem.sort([]const u8, tags.items, {}, lessThan);
+    for (shared) |name| try locale(io, arena, dir, w, name);
+    for (tags.items) |tag| try locale(io, arena, dir, w, tag);
+    try w.print("{s}\n    let linked: Vec<intl.data.Supplied> = [\n", .{head});
+    for (tags.items) |tag| {
+        if (isEnglish(tag)) try w.print("        intl.data.Supplied {{ tag: \"{s}\", bytes: {s} }},\n", .{ tag, try constantName(arena, tag) });
+    }
+    try w.writeAll("    ]\n    if every {\n");
+    for (tags.items) |tag| {
+        if (!isEnglish(tag)) try w.print("        linked.push(intl.data.Supplied {{ tag: \"{s}\", bytes: {s} }})\n", .{ tag, try constantName(arena, tag) });
+    }
+    try w.writeAll(
+        \\    }
+        \\    let source = intl.data.Source {
+        \\        english: EN,
+        \\        locale_tables: LOCALE,
+        \\        zones: ZONES,
+        \\        collation: COLLATION,
+        \\        linked,
+        \\        files,
+        \\    }
+        \\    intl.reply(source, request, room)
+        \\}
+        \\
+    );
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = locales_output, .data = out.written() });
+}
+
+fn isEnglish(tag: []const u8) bool {
+    return std.mem.eql(u8, tag, "en") or std.mem.startsWith(u8, tag, "en-");
+}
+
+fn lessThan(_: void, a: []const u8, b: []const u8) bool {
+    return std.mem.order(u8, a, b) == .lt;
+}
+
+/// The constant that holds a file, such as `DE_AT`.
+fn constantName(arena: std.mem.Allocator, tag: []const u8) ![]const u8 {
+    const name = try std.ascii.allocUpperString(arena, tag);
+    std.mem.replaceScalar(u8, name, '-', '_');
+    return name;
+}
+
+fn locale(io: std.Io, arena: std.mem.Allocator, dir: std.Io.Dir, w: *std.Io.Writer, tag: []const u8) !void {
+    const data = try dir.readFileAlloc(io, try std.mem.concat(arena, u8, &.{ tag, ".zint" }), arena, .unlimited);
+    try constant(w, "const", try constantName(arena, tag), data);
+}
+
+fn constant(w: *std.Io.Writer, keyword: []const u8, name: []const u8, data: []const u8) !void {
+    try w.print("{s} {s}: [u8; {d}] = b\"", .{ keyword, name, data.len });
+    try bytes(w, data);
+    try w.writeAll("\"\n");
 }
 
 /// Writes the inside of a byte string literal.

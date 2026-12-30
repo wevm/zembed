@@ -1,0 +1,40 @@
+namespace cell.image_tests
+
+/// The stream of deferred scripts an image's builder writes.
+fn stream(scripts: Vec<Vec<u8>>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for s in scripts {
+        let coded = js.lzma.compress(s) ?? Vec.new()
+        out.push_u32_le(s.len().to_u32())
+        out.push_u32_le(coded.len().to_u32())
+        out.push_bytes(coded)
+    }
+    out
+}
+
+fn made(mut t: std.Tape) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    for _ in 0..t.uint_span(1, 13) { out.push(t.bytes(60)) }
+    out
+}
+
+test "each deferred script comes back under its index, and no other index has one" (seed: u64) {
+    verify.property(.{ name: "deferred_scripts", seed, trials: 60 }) { mut t =>
+        let scripts = made(mut t)
+        let all = stream(scripts)
+        let ok = cell.deferred_script(all, "${scripts.len()}") is .None && cell.deferred_script(all, "") is .None && cell.deferred_script(all, "01") is .None
+        for i in 0..scripts.len() {
+            ok = ok && match cell.deferred_script(all, "${i}") { .Some(got) => std.bytes.eq(got, scripts[i]), .None => false }
+        }
+        ok
+    }
+    assert cell.deferred_script("\0", "0") is .None
+}
+
+test "an index taken for the next one is caught" {
+    let proof = verify.check(.{ name: "deferred_scripts", seed: 1, trials: 30 }) { mut t =>
+        let scripts = made(mut t)
+        match cell.deferred_script(stream(scripts), "1") { .Some(got) => std.bytes.eq(got, scripts[0]), .None => true }
+    }
+    verify.breaks("index", proof, .{}).assert_caught()
+}
