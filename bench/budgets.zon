@@ -198,7 +198,9 @@
     // numbers in `seq`, took it from 3,142,339 to 3,153,814.
     // Those checks, and git's answers in a bare repository or without parents, took it from
     // 3,153,814 to 3,155,069.
-    .core_sh_wasm_bytes = 3_155_500,
+    // The checks of the third batch, with a hash map for the sets of `tr`, took it from 3,155,069
+    // to 3,157,052.
+    .core_sh_wasm_bytes = 3_157_500,
     // The same core with the shell and Python, which `python()` selects. It was 3,188,598 bytes
     // packed when Python landed, 479,967 bytes over the shell module, with the shell's room.
     // Running CPython's regression suite took it to 4,008,779 bytes: green threads, loopback
@@ -328,5 +330,7 @@
     // arguments of `_native` functions and the shell's bounds, as above, took it to 6,268,010.
     // The changes above, the arguments of a property's methods and the linear `int(text, 16)`
     // took it from 6,268,010 to 6,270,034.
-    .core_py_wasm_bytes = 6_270_500,
+    // The changes above, the fuel that natives charge for what they pass over and the checks of a
+    // tree from `ast` took it from 6,270,034 to 6,276,573.
+    .core_py_wasm_bytes = 6_277_000,
 }
