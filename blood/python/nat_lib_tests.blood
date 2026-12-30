@@ -192,6 +192,16 @@ TypeError an integer is required
 """)
 }
 
+test "a child that asks the host pays for its start" {
+    shows("""
+def cost(code):
+    before = N.fuel()
+    N.run_python(["python", "-c", code], None, [], b"", False, [])
+    return before - N.fuel()
+print(cost("pass") > 100000, cost("import posix; posix.stat('/')") > 100000)
+""", ALL, "True True\n")
+}
+
 // The bound on nested code counts depth, so functions beside one another never reach it.
 const MARSHAL: str = """
 import marshal
