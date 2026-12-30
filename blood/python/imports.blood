@@ -541,16 +541,16 @@ pub fn import_step(mut vm: python.Vm, a: python.call.Args) -> python.Value fails
         let p = python.coll.new_list(mut vm, vm.vals([dir]))?
         python.coll.dict_set(mut vm, d, vm.name(.Path), p)?
     }
-    let value = vm.name(.Builtins)
-    let t7 = python.must(python.coll.dict_get(mut vm, modules(vm), python.text.intern(mut vm, b"builtins")?)?)
-    python.coll.dict_set(mut vm, d, value, t7)?
+    let builtins = python.text.intern(mut vm, b"builtins")?
+    let builtins_module = python.must(python.coll.dict_get(mut vm, modules(vm), builtins)?)
+    python.coll.dict_set(mut vm, d, vm.name(.Builtins), builtins_module)?
     let code_obj = compile_source(mut vm, found.source, if found.path.len() > 0 { found.path } else { missing }, false)?
     python.coll.dict_set(mut vm, modules(vm), name, python.ref(m))?
     if parent_end is .Some(i) {
         if loaded(mut vm, missing[..i])? is .Some(parent) {
             if is_module(vm, parent) {
-                let t8 = python.text.intern(mut vm, missing[i + 1..])?
-                python.coll.dict_set(mut vm, python.object.module_dict(vm, parent.as_ref()), t8, python.ref(m))?
+                let child = python.text.intern(mut vm, missing[i + 1..])?
+                python.coll.dict_set(mut vm, python.object.module_dict(vm, parent.as_ref()), child, python.ref(m))?
             }
         }
     }

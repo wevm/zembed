@@ -94,7 +94,8 @@ priv fn Parser.deeper(mut p: Parser) fails { python.Error } {
 
 priv fn Parser.fail_(mut p: Parser, text: [u8]) -> python.Error {
     if p.lex.message.n == 0 {
-        p.lex.message = if p.template && std.bytes.starts_with(text, b"f-string") { p.a.text(python.cat([b"t", text[1..]])) } else { p.a.text(text) }
+        let of_template = p.template && std.bytes.starts_with(text, b"f-string")
+        p.lex.message = if of_template { p.a.text(python.cat([b"t", text[1..]])) } else { p.a.text(text) }
         p.lex.error_line = p.tok.line
         p.lex.error_col = p.tok.col + 1
     }
@@ -522,7 +523,7 @@ priv fn Parser.func_def(
         type_params: if p.ast_mode { tparams } else { python.List { at: 0, n: 0 } },
     }))
     if keep { return def }
-    python.typeparams.wrap(mut p.a, tparams, def, decorators)?
+    python.typeparams.wrap(mut p.a, tparams, def, decorators)
 }
 
 /// A type parameter list after a function or class name, through its `]` (PEP 695).
@@ -605,7 +606,7 @@ priv fn Parser.class_def(mut p: Parser, decorators: python.List<u32>, line: Pars
         type_params: if p.ast_mode { tparams } else { python.List { at: 0, n: 0 } },
     }))
     if keep { return class }
-    python.typeparams.wrap(mut p.a, tparams, class, decorators)?
+    python.typeparams.wrap(mut p.a, tparams, class, decorators)
 }
 
 /// Parameters up to `close`. Lambdas take no annotations.
@@ -791,7 +792,7 @@ priv fn Parser.type_alias(mut p: Parser) -> u32 fails { python.Error } {
     p.expect_op(b"=")?
     let v = p.expression()?
     if !p.ast_mode {
-        return python.typeparams.alias(mut p.a, p.a.exprs[alias_name].kind.as_name(), params, v, line.line)?
+        return python.typeparams.alias(mut p.a, p.a.exprs[alias_name].kind.as_name(), params, v, line.line)
     }
     p.stmt(line, .TypeAlias(python.ast.StmtTypeAlias { name: alias_name, params, value: v }))
 }
@@ -1228,19 +1229,13 @@ priv fn Parser.star_item(mut p: Parser, named: bool) -> u32 fails { python.Error
     e
 }
 
+/// The operators that end an expression, beside those of an augmented assignment.
+priv const ENDS: [[u8]; 6] = [b")", b"]", b"}", b"=", b";", b":"]
+
 priv fn Parser.ends_expression(mut p: Parser) -> bool {
     if p.tok.kind == .Newline || p.tok.kind == .End { return true }
     if p.tok.kind != .Op { return p.is_word(b"in") || p.is_word(b"for") }
-    let s2 = p.a.text(b")")
-    let s3 = p.a.text(b"]")
-    let s4 = p.a.text(b"}")
-    let s5 = p.a.text(b"=")
-    let s6 = p.a.text(b";")
-    let s7 = p.a.text(b":")
-    for i: u64 in 0..[s2, s3, s4, s5, s6, s7].len() {
-        let op = [s2, s3, s4, s5, s6, s7][i]
-        if p.is_op(p.a.view(op)) { return true }
-    }
+    for op in ENDS { if p.is_op(op) { return true } }
     Parser.aug_op(p.a, p.tok.text).is_some()
 }
 

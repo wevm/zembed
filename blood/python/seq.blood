@@ -835,11 +835,9 @@ pub fn tuple_less(vm: python.Vm, x: python.Value, y: python.Value) -> Option<boo
     let xs = python.object.tuple_items(vm, x.as_ref())
     let ys = python.object.tuple_items(vm, y.as_ref())
     let n = std.num.min(xs.n, ys.n)
-    let xs2 = xs.sub(0, n)
-    let xs3 = ys.sub(0, n)
-    for i in 0..xs2.n {
-        let a = vm.heap.at(xs2, i)
-        let b = vm.heap.at(xs3, i)
+    for i in 0..n {
+        let a = vm.heap.at(xs, i)
+        let b = vm.heap.at(ys, i)
         let .Some(ka) = scalar_kind(vm, a) else { return .None }
         if scalar_kind(vm, b) != .Some(ka) { return .None }
         if ka == .Str {

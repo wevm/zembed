@@ -1141,13 +1141,9 @@ priv fn exec_or_eval(mut vm: python.Vm, a: python.call.Args, is_eval: bool) -> p
         fail vm.type_error(b"locals must be a mapping")
     }
     if python.coll.dict_get(mut vm, g.as_ref(), vm.name(.Builtins))?.is_none() {
-        let x4 = g.as_ref()
-        let x5 = vm.name(.Builtins)
-        let t6 = match python.coll.dict_get(mut vm, vm.roots.modules, python.text.intern(mut vm, b"builtins")?)? {
-            .Some(v) => v,
-            .None => python.NONE,
-        }
-        python.coll.dict_set(mut vm, x4, x5, t6)?
+        let name = python.text.intern(mut vm, b"builtins")?
+        let builtins = python.coll.dict_get(mut vm, vm.roots.modules, name)? ?? python.NONE
+        python.coll.dict_set(mut vm, g.as_ref(), vm.name(.Builtins), builtins)?
     }
     let code_obj: u32 = 0
     if src.is_ref() && vm.heap.kind(src.as_ref()) == .Code {

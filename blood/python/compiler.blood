@@ -183,7 +183,7 @@ priv fn single_statement(mut p: python.parser.Parser, body: python.List<u32>) fa
         let to = line_offset(p.a, source, p.a.stmts[s].line) + p.a.stmts[s].span.col
         if from_ > to || std.bytes.find_byte_opt(p.a.view(source.sub(from_, to)), ';').is_none() {
             let text = p.a.text(b"multiple statements found while compiling a single statement")
-            fail single_fail(mut p, text, p.a.stmts[p.a.ids[body.at + 0]].line)
+            fail single_fail(mut p, text, p.a.stmts[p.a.ids[body.at]].line)
         }
     }
 }
@@ -825,7 +825,7 @@ priv fn Compiler.patch_to(mut c: Compiler, at: u32, target: u32) {
 
 priv fn Compiler.line_at(a: python.Arena, lines: python.List<Line>, pc: u32) -> u32 {
     assert lines.n > 0
-    let line = a.lines[lines.at + 0].line
+    let line = a.lines[lines.at].line
     for i in 0..lines.n {
         let entry = a.lines[lines.at + i]
         if entry.pc > pc { break }
@@ -1032,26 +1032,21 @@ priv fn Compiler.finish(mut c: Compiler, unit: u32) fails { python.Error } {
     c.a.units[unit].cellvars = list
     let list = c.a.list_names(c.a.scopes[s].freevars)
     c.a.units[unit].freevars = list
-    let params: Vec<i32> = Vec.filled(c.a.scopes[s].cellvars.len(), 0)
-    let nparams = c.a.units[unit].argcount + c.a.units[unit].kwonly + python.bit(c.a.units[unit].flags & python.code.FLAGS_VARARGS != 0) + python.bit(c.a.units[unit].flags & python.code.FLAGS_VARKEYWORDS != 0)
-    for i8: u64 in 0..c.a.scopes[s].cellvars.len() {
-        let name = c.a.scopes[s].cellvars[i8]
-        params[i8] = -1
-        if python.symtable.Scope.local_index(c.a, s, name) is .Some(i) {
-            if i < nparams { params[i8] = i.to_i32() }
-        }
+    let u: view Unit = c.a.units[unit]
+    let nparams = u.argcount + u.kwonly + python.bit(u.flags & python.code.FLAGS_VARARGS != 0)
+        + python.bit(u.flags & python.code.FLAGS_VARKEYWORDS != 0)
+    let params: Vec<i32> = []
+    for i in 0..c.a.scopes[s].cellvars.len() {
+        let place = python.symtable.Scope.local_index(c.a, s, c.a.scopes[s].cellvars[i]) ?? nparams
+        params.push(if place < nparams { place.to_i32() } else { -1 })
     }
     c.a.units[unit].cell_params = params
-    if c.a.scopes[s].cellvars.len() == 0 && c.a.scopes[s].freevars.len() == 0 && c.a.scopes[s].kind != .Module && c.a.scopes[s].kind != .Class {
-        c.a.units[unit].flags |= 0
-    }
 }
 
 priv fn Compiler.module(mut c: Compiler, tree: python.ast.Module, result: Option<u32>) -> u32 fails { python.Error } {
     let unit = c.a.new_unit()
-    let s1 = c.a.text(b"<module>")
-    let s2 = c.a.text(b"<module>")
-    c.a.units[unit] = Unit { name: s1, qualname: s2, first_line: 1, flags: python.code.FLAGS_MODULE }
+    let name = c.a.text(b"<module>")
+    c.a.units[unit] = Unit { name, qualname: name, first_line: 1, flags: python.code.FLAGS_MODULE }
     c.unit = unit
     c.prologue()
     if result is .Some(e) {
@@ -1179,8 +1174,8 @@ priv fn Compiler.body_annotate(
 priv fn Compiler.body(mut c: Compiler, list: python.List<u32>, doc: bool) fails { python.Error } {
     let rest = list
     if doc && list.n > 0 {
-        if Compiler.doc_string(c.a, c.a.ids[list.at + 0]) is .Some(text) {
-            c.line = c.a.stmts[c.a.ids[list.at + 0]].line
+        if Compiler.doc_string(c.a, c.a.ids[list.at]) is .Some(text) {
+            c.line = c.a.stmts[c.a.ids[list.at]].line
             let item: Const = .Str(Compiler.clean_doc(mut c.a, text))
             c.load_const(item)?
             let bytes = c.a.text(b"__doc__")
@@ -1280,7 +1275,7 @@ priv fn Compiler.clean_doc(mut a: python.Arena, text: python.Text) -> python.Tex
 
 priv fn Compiler.stmts(mut c: Compiler, list: python.List<u32>) fails { python.Error } {
     if list.n != 0 && c.static_blocks() > MAX_STATIC_BLOCKS.to_u64() {
-        fail c.refuse(b"too many statically nested blocks", c.a.stmts[c.a.ids[list.at + 0]].line)
+        fail c.refuse(b"too many statically nested blocks", c.a.stmts[c.a.ids[list.at]].line)
     }
     for i in 0..list.n {
         let s = c.a.ids[list.at + i]
@@ -1380,7 +1375,7 @@ priv fn Compiler.stmt(mut c: Compiler, s: u32) fails { python.Error } {
                 fail c.refuse(b"lazy from __future__ import is not allowed", c.a.stmts[s].line)
             }
             let flags = c.import_flags(s)?
-            if c.a.stmts[s].lazy && f.names.n == 1 && c.a.view(c.a.aliases[f.names.at + 0].name) == b"*" {
+            if c.a.stmts[s].lazy && f.names.n == 1 && c.a.view(c.a.aliases[f.names.at].name) == b"*" {
                 fail c.refuse(b"lazy from ... import * is not allowed", c.a.stmts[s].line)
             }
             c.import_from(f.module, f.names, f.level, flags)?
@@ -1514,7 +1509,7 @@ priv fn Compiler.store(mut c: Compiler, t: u32) fails { python.Error } {
 /// assignment.
 priv fn Compiler.swap_assign(mut c: Compiler, targets: python.List<u32>, value: u32) -> bool fails { python.Error } {
     if targets.n != 1 { return false }
-    let names: python.List<u32> = match c.a.exprs[c.a.ids[targets.at + 0]].kind {
+    let names: python.List<u32> = match c.a.exprs[c.a.ids[targets.at]].kind {
         .Tuple(items) | .List(items) => items,
         _ => return false,
     }
@@ -2159,7 +2154,7 @@ priv fn Compiler.import_from(
         list[i] = .Str(alias.name)
     }
     c.load_const(.Tuple(c.a.list_consts(list)))?
-    let star = names.n == 1 && c.a.view(c.a.aliases[names.at + 0].name) == b"*"
+    let star = names.n == 1 && c.a.view(c.a.aliases[names.at].name) == b"*"
     // A star import binds every name now, so it stays eager.
     let item = c.name_index(match module_name {
             .Some(v) => v,
@@ -2289,7 +2284,7 @@ priv fn Compiler.make_function(
         c.op0(.ReturnValue)?
     } else {
         if fbody.n > 0 {
-            if Compiler.doc_string(c.a, c.a.ids[fbody.at + 0]) is .Some(doc) {
+            if Compiler.doc_string(c.a, c.a.ids[fbody.at]) is .Some(doc) {
                 let item: Const = .Str(Compiler.clean_doc(mut c.a, doc))
                 let _ = c.const_index(item)
                 c.a.units[unit].flags |= python.code.FLAGS_HAS_DOCSTRING
@@ -2907,7 +2902,7 @@ priv fn Compiler.joined(mut c: Compiler, parts: python.List<python.ast.FString>)
             },
         }
     }
-    if parts.n != 1 || !(c.a.f_strings[parts.at + 0] is .Field(_)) { c.emit(.BuildString, parts.n)? }
+    if parts.n != 1 || !(c.a.f_strings[parts.at] is .Field(_)) { c.emit(.BuildString, parts.n)? }
 }
 
 priv fn Compiler.compare(
@@ -2915,23 +2910,20 @@ priv fn Compiler.compare(
 ) fails { python.Error } {
     c.expr(left)?
     if ops.n == 1 {
-        c.expr(c.a.ids[rights.at + 0])?
-        return c.compare_op(c.a.cmp_ops[ops.at + 0])?
+        c.expr(c.a.ids[rights.at])?
+        return c.compare_op(c.a.cmp_ops[ops.at])?
     }
     let cleanups: Vec<u32> = []
-    let xs2 = ops.sub(0, ops.n - 1)
-    let xs3 = rights.sub(0, rights.n - 1)
-    for i in 0..xs2.n {
-        let op = c.a.cmp_ops[xs2.at + i]
-        let r = c.a.ids[xs3.at + i]
-        c.expr(r)?
+    let last = ops.n - 1
+    for i in 0..last {
+        c.expr(c.a.ids[rights.at + i])?
         c.emit(.Swap, 2)?
         c.emit(.Copy, 2)?
-        c.compare_op(op)?
+        c.compare_op(c.a.cmp_ops[ops.at + i])?
         cleanups.push(c.jump_keeping(false)?)
     }
-    c.expr(c.a.ids[rights.at + (rights.n - 1)])?
-    c.compare_op(c.a.cmp_ops[ops.at + (ops.n - 1)])?
+    c.expr(c.a.ids[rights.at + last])?
+    c.compare_op(c.a.cmp_ops[ops.at + last])?
     let end = c.jump_from(.Jump)?
     for at in cleanups { c.patch(at) }
     // Stack: the kept operand, the false result.
@@ -3180,8 +3172,8 @@ priv fn Compiler.comprehension(
     c.finish(unit)?
     c.leave(outer)
     c.closure(scope_, unit, 0)?
-    c.expr(c.a.comprehensions[gens.at + 0].iter)?
-    c.op0(if c.a.comprehensions[gens.at + 0].is_async { .GetAiter } else { .GetIter })?
+    c.expr(c.a.comprehensions[gens.at].iter)?
+    c.op0(if c.a.comprehensions[gens.at].is_async { .GetAiter } else { .GetIter })?
     c.emit(.Call, 1)?
     if c.a.scopes[scope_].coroutine && !is_gen { c.await_top()? }
 }
@@ -3219,8 +3211,8 @@ priv fn Compiler.inline_comprehension(
     assert c.a.scopes[scope_].inlined
     assert !(c.a.exprs[e].kind is .Generator(_))
     c.async_comprehension_allowed(scope_, c.a.exprs[e].line)?
-    c.expr(c.a.comprehensions[gens.at + 0].iter)?
-    c.op0(if c.a.comprehensions[gens.at + 0].is_async { .GetAiter } else { .GetIter })?
+    c.expr(c.a.comprehensions[gens.at].iter)?
+    c.op0(if c.a.comprehensions[gens.at].is_async { .GetAiter } else { .GetIter })?
     let saved: Vec<CompilerSaved> = []
     for i: u64 in 0..c.a.scopes[scope_].bindings.keys.len() {
         let name = c.a.scopes[scope_].bindings.keys[i]
