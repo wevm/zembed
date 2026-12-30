@@ -8942,6 +8942,59 @@ test "sh: an empty name is no command, variable or hashed tool" {
     , "");
 }
 
+test "sh: declare and hash take an empty name and an empty path" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
+    defer box.deinit();
+    // bash 5.2.37 printed this, with its own name before each message.
+    try expectScript(box.sh,
+        \\exec 2>&1; > z
+        \\declare -p ''; typeset -p '' x
+        \\hash -t ''; echo $?; hash -p /bin/ls ''; hash | tr '\t' '|'; hash -l; hash -t ''
+        \\'' z; type ''; type -a ''; type -t ''; command -v ''; command -V ''; \
+        \\  hash -d ''; hash -d ''; echo $?
+        \\type -a ''; '' z; echo $?
+        \\hash -p '' ls ''; hash -t ls; hash -l; ls z; echo $?; ''; echo $?; type ls
+        \\hash -r; hash -p '' ls; command -v ls; type -aP ''; echo $?
+        \\hash -p nofile ls; ls z; echo $?; hash -p /bin/bash ''; '' -c 'echo in'; dirs -v +0
+    , 0,
+        \\sh: line 2: declare: : not found
+        \\sh: line 2: typeset: : not found
+        \\sh: line 2: typeset: x: not found
+        \\sh: line 3: hash: : not found
+        \\1
+        \\hits|command
+        \\   0|/bin/ls
+        \\builtin hash -p /bin/ls 
+        \\/bin/ls
+        \\z
+        \\ is hashed (/bin/ls)
+        \\sh: line 4: type: : not found
+        \\file
+        \\/bin/ls
+        \\ is hashed (/bin/ls)
+        \\sh: line 5: hash: : not found
+        \\1
+        \\sh: line 6: type: : not found
+        \\sh: line 6: : command not found
+        \\127
+        \\
+        \\builtin hash -p  ls
+        \\builtin hash -p  
+        \\sh: line 7: : No such file or directory
+        \\127
+        \\sh: line 7: : No such file or directory
+        \\127
+        \\ls is hashed ()
+        \\
+        \\1
+        \\sh: line 9: nofile: No such file or directory
+        \\127
+        \\in
+        \\ 0  /work
+        \\
+    , "");
+}
+
 test "sh: cat reports an empty operand" {
     var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
     defer box.deinit();
