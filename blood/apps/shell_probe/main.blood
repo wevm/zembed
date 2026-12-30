@@ -2,7 +2,7 @@
 // returns. The same inputs go to a probe over src/shell, and the two outputs must be equal.
 //
 // shell-probe syntax FILE [quiet]            the tree of each NUL-separated script
-// shell-probe run FILE [quiet|slices|host] [ROUNDS]      each case of the file, as run.blood describes them
+// shell-probe run FILE [quiet|slices|host|inspect] [ROUNDS]      each case of the file, as run.blood describes them
 namespace shell_probe
 
 @derive(Copy)
@@ -17,8 +17,8 @@ fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Fault } {
         let rounds: u64 = if args.len() > 3 { std.num.parse_u64(args[3]) catch { _ => { fail .Usage } } } else { 1 }
         // Slices of three steps show what a caller between them may change.
         let slices = args.len() > 2 && args[2] == "slices"
-        let host = args.len() > 2 && args[2] == "host"
-        let done = provide { files.Host.None, shell.Commands = Answers } { try run_cases(all.view_of(), args.len() > 2 && !slices && !host, host, if slices { .Some(3) } else { .None }, rounds, mut out) }
+        let how: How = if args.len() < 3 || slices { .Run } else if args[2] == "host" { .Host } else if args[2] == "inspect" { .Inspect } else { .Quiet }
+        let done = provide { files.Host.None, shell.Commands = Answers } { try run_cases(all.view_of(), how, if slices { .Some(3) } else { .None }, rounds, mut out) }
         if done is .Err(_) { fail .File }
     } else { fail .Usage }
     std.sys.Stdio.write_out(out) catch { _ => { fail .File } }
@@ -28,7 +28,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     match try run() {
         .Ok(_) => 0,
         .Err(.Usage) => {
-            std.sys.Stdio.eprintln("usage: shell-probe syntax|run FILE [quiet|slices|host] [ROUNDS]")
+            std.sys.Stdio.eprintln("usage: shell-probe syntax|run FILE [quiet|slices|host|inspect] [ROUNDS]")
             2
         },
         .Err(_) => 1,

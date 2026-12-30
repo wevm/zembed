@@ -1,0 +1,492 @@
+// Ports `Inspector` and `run` of src/shell/inspect.zig at 6818f0cd: each command a script can run, what
+// runs it, whether the utility takes its arguments, and whether the grants allow its redirections.
+// A host reads the report to choose between running a whole script here and sending it elsewhere, so a
+// script never starts here and then runs again on another machine.
+//
+// Inspection parses with the parser that runs the script and finds the substitutions that the shell
+// runs. It resolves each name with `Shell.classify`, which takes the branches of `Shell.dispatch`, and
+// checks arguments with `Shell.probe_arguments`, which runs the utility until its first read, write
+// or file request. Nothing in the script runs.
+//
+// A command whose name comes from an expansion, or whose resolution depends on state that only running
+// reveals, is dynamic, with the reason. The state it tracks in source order is in `State`. A loop
+// applies the changes of its body before its first command, and the body of a function takes the worst
+// state anywhere in the script, since either may run at any later point.
+namespace shell.survey
+
+/// The most commands one report lists.
+const MAX_COMMANDS: u64 = 4096
+
+/// The words of a simple command: leading assignments, then the name and arguments.
+struct Words {
+    assigns: shell.syntax.List<shell.syntax.Word>
+    rest: shell.syntax.List<shell.syntax.Word>
+    /// The name after quote removal, or `None` when it expands.
+    name: Option<Vec<u8>> = Option.None
+    /// `None` when any word expands.
+    argv: Option<Vec<Vec<u8>>> = Option.None
+}
+
+/// The definitions of one function name: those that run once in order at the top of the script, and
+/// the others, which `unset` counts among too.
+@derive(Copy)
+struct Def { straight: u32 = 0, other: u32 = 0 }
+
+pub struct Inspector {
+    tree: shell.syntax.Tree
+    subs: Subs = Subs {}
+    options: shell.InspectOptions
+    /// The working directory the script starts in.
+    start: Vec<u8>
+    defs: shell.Table<Def> = shell.Table.new()
+    aliases: shell.Table<bool> = shell.Table.new()
+    /// Some `alias` names an expansion, so any name may be an alias.
+    any_alias: bool = false
+    /// Some `unset` names an expansion, so any function may be gone.
+    any_unset: bool = false
+    /// The arguments of every command that may write files it names, anywhere in the script. Such a
+    /// command creates no file whose name none of them holds.
+    named: Vec<Vec<u8>> = []
+    /// The effects of the whole script, and of every function body together.
+    global: Effects = Effects {}
+    calls: Effects = Effects {}
+    state: State
+    saved: Vec<State> = []
+    /// The functions straight-line code defined so far.
+    defined: shell.Table<bool> = shell.Table.new()
+    /// The paths static redirections wrote so far.
+    written: Vec<Vec<u8>> = []
+    entries: Vec<Entry> = []
+}
+
+/// Inspects `source` on `sh`, a shell that started and ran nothing, over the volume, the grants, the
+/// environment and the working directory of the script. Returns the report as JSON.
+pub fn run(mut sh: shell.Shell, source: [u8], options: shell.InspectOptions) -> Vec<u8> needs { shell.Host } fails { shell.Error } {
+    let start = sh.env.cwd.clone()
+    let ins = Inspector {
+        tree: shell.syntax.Tree.new(), options: options.clone(), start: start.clone()
+        state: State { cwd: .Some(start), cdpath: sh.scalar("CDPATH") is .Some(_) }
+    }
+    let src = ins.tree.add_text(source)
+    let parser = shell.syntax.Parser.new(src)
+    let roots: Vec<shell.syntax.List<shell.syntax.Command>> = []
+    let failed = parse_lists(mut parser, mut ins.tree, mut roots)?
+    let failure: Option<Failure> = if failed {
+        let token: Vec<u8> = if parser.failure.eof { b"end of file".to_vec() } else { parser.failure.token.clone() }
+        .Some(Failure { line: parser.failure.line, token })
+    } else {
+        .None
+    }
+    ins.survey(mut sh, roots)?
+    ins.walk(mut sh, roots)?
+    Report { failure, commands: ins.entries }.json()
+}
+
+/// Reads the words of a simple command.
+priv fn Inspector.words(ins: Inspector, mut sh: shell.Shell, words: shell.syntax.List<shell.syntax.Word>) -> Words needs { shell.Host } fails { shell.Error } {
+    let k: u32 = 0
+    while k < words.n && shell.assign_eq(ins.tree.raw(ins.tree.word(words, k))) is .Some(_) { k += 1 }
+    let w = Words { assigns: shell.syntax.List { at: words.at, n: k }, rest: shell.syntax.List { at: words.at + k, n: words.n - k } }
+    if w.rest.is_empty() || !is_static(ins.tree.raw(ins.tree.word(w.rest, 0))) { return w }
+    let first = sh.fields(ins.tree, [], shell.syntax.List { at: w.rest.at, n: 1 }, true)?
+    if first.len() != 1 { return w }
+    w.name = .Some(first[0].clone())
+    for i in 1u32..w.rest.n { if !is_static(ins.tree.raw(ins.tree.word(w.rest, i))) { return w } }
+    w.argv = .Some(sh.fields(ins.tree, [], w.rest, true)?)
+    w
+}
+
+/// What a simple command may change, before inspection knows what runs it.
+priv fn Inspector.effects(ins: Inspector, cmd: u32, w: Words) -> Effects {
+    let e = Effects { wrote: ins.writes(cmd, false) }
+    for list in [w.assigns, w.rest] {
+        for i in 0u32..list.n {
+            let raw = ins.tree.raw(ins.tree.word(list, i))
+            if shell.find_text(raw, 0, "$${PATH=") is .Some(_) || shell.find_text(raw, 0, "$${PATH:=") is .Some(_) { e.search = true }
+        }
+    }
+    if w.rest.is_empty() {
+        for i in 0u32..w.assigns.n { e.assign(assigned(ins.tree.raw(ins.tree.word(w.assigns, i)))) }
+        return e
+    }
+    let .Some(name) = w.name else {
+        // An expanded name may be any builtin, `cd` and `eval` among them.
+        e.blind = true
+        e.wrote = true
+        return e
+    }
+    if changes(name) { match w.argv { .Some(argv) => e.add_builtin(name, argv[1..]), .None => e.blind = true } }
+    if name[..] == b"alias" && w.argv is .None { e.blind = true }
+    if !shell.is_builtin(name) && !is_pure(name) && (w.argv is .None || computes(name)) { e.wrote = true }
+    if ins.defs.has(name) { e.merge(ins.calls) }
+    e
+}
+
+/// Records the facts of the whole script that `resolve` reads, before the walk.
+priv fn Inspector.survey(mut ins: Inspector, mut sh: shell.Shell, roots: [shell.syntax.List<shell.syntax.Command>]) needs { shell.Host } fails { shell.Error } {
+    let w = Walker.new(roots, true)?
+    let depth: u32 = 0
+    while w.next(mut ins.tree, mut ins.subs)? is .Some(e) {
+        match e {
+            .Define { name, straight } => {
+                let at = ins.definition(ins.tree.view_text(name).to_vec())
+                if straight { ins.defs.entries[at].value.straight += 1 } else { ins.defs.entries[at].value.other += 1 }
+            }
+            .Enter(s) => { if s is .Function { depth += 1 } }
+            .Leave(s) => { if s is .Function { depth -= 1 } }
+            _ => {
+                let found = ins.facts(mut sh, e, true)?
+                ins.global.merge(found)
+                if depth > 0 { ins.calls.merge(found) }
+            }
+        }
+    }
+}
+
+/// The entry of function `name` in `defs`.
+priv fn Inspector.definition(mut ins: Inspector, name: [u8]) -> u64 {
+    match ins.defs.find(name) { .Some(at) => at, .None => ins.defs.put(name, Def {}) }
+}
+
+/// What a survey or a loop's scan learns from one event. A survey also records the names `alias`
+/// defines, the functions `unset` may remove and the files commands may write.
+priv fn Inspector.facts(mut ins: Inspector, mut sh: shell.Shell, e: Event, survey: bool) -> Effects needs { shell.Host } fails { shell.Error } {
+    let found = Effects {}
+    match e {
+        .Simple(site) => {
+            let .Simple(words) = ins.tree.commands[site.cmd].kind else { return found }
+            let w = ins.words(mut sh, words)?
+            found = ins.effects(site.cmd, w)
+            if survey {
+                // The survey counts every write, since the body of a function may run at any later point.
+                if ins.writes(site.cmd, true) { found.wrote = true }
+                ins.record_names(w)
+                ins.record_files(w)
+            }
+        }
+        .Compound(site) => { found.wrote = ins.writes(site.cmd, false) || survey && ins.writes(site.cmd, true) }
+        .LoopName(name) => found.assign(ins.tree.view_text(name))
+        _ => {}
+    }
+    found
+}
+
+/// Records the aliases a command defines and the functions it may unset.
+priv fn Inspector.record_names(mut ins: Inspector, w: Words) {
+    let .Some(name) = w.name else { return }
+    let alias = name[..] == b"alias"
+    if !alias && name[..] != b"unset" { return }
+    let .Some(argv) = w.argv else {
+        if alias { ins.any_alias = true } else { ins.any_unset = true }
+        return
+    }
+    for arg in argv[1..] {
+        if arg.is_empty() || arg[0] == '-' { continue }
+        let key = arg[..shell.find_or_end(arg, 0, '=')]
+        if alias {
+            if !ins.aliases.has(key) { let _ = ins.aliases.put(key, true) }
+        } else {
+            let at = ins.definition(key)
+            ins.defs.entries[at].value.other += 1
+        }
+    }
+}
+
+/// Records the arguments of a command that may write the files they name.
+priv fn Inspector.record_files(mut ins: Inspector, w: Words) {
+    let .Some(name) = w.name else { return }
+    let .Some(argv) = w.argv else { return }
+    if shell.is_builtin(name) || is_pure(name) { return }
+    for arg in argv[1..] { ins.named.push(arg.clone()) }
+}
+
+/// Whether a command that names its files may have written `full`: an argument holds its base name.
+priv fn Inspector.may_name(ins: Inspector, full: [u8]) -> bool {
+    let base = after_slash(full)
+    if base.is_empty() { return false }
+    for arg in ins.named { if shell.find_text(arg, 0, base) is .Some(_) { return true } }
+    false
+}
+
+/// Whether the redirections of a command write a file whose name is static, or else expands.
+priv fn Inspector.writes(ins: Inspector, cmd: u32, static_name: bool) -> bool {
+    let list = ins.tree.commands[cmd].redirects
+    for k in 0u32..list.n {
+        let r = ins.tree.redirect(list, k)
+        if opens(ins.tree, r) is .Some(true) && is_static(ins.tree.raw(r.target)) == static_name { return true }
+    }
+    false
+}
+
+/// The effects anywhere in a loop, which apply before its first iteration since any later one sees
+/// them. Static writes join `written`.
+priv fn Inspector.loop_effects(mut ins: Inspector, mut sh: shell.Shell, cmd: u32) -> Effects needs { shell.Host } fails { shell.Error } {
+    let w = Walker.new([shell.syntax.List { at: cmd, n: 1 }], false)?
+    let all = Effects {}
+    while w.next(mut ins.tree, mut ins.subs)? is .Some(e) {
+        all.merge(ins.facts(mut sh, e, false)?)
+        let site: Option<Site> = match e { .Simple(s) => .Some(s), .Compound(s) => .Some(s), _ => .None }
+        if site is .Some(s) { for p in ins.redirects(mut sh, s.cmd)? { ins.note(p) } }
+    }
+    all
+}
+
+/// Visits the script in source order and records an entry for each command.
+priv fn Inspector.walk(mut ins: Inspector, mut sh: shell.Shell, roots: [shell.syntax.List<shell.syntax.Command>]) needs { shell.Host } fails { shell.Error } {
+    let w = Walker.new(roots, true)?
+    while w.next(mut ins.tree, mut ins.subs)? is .Some(e) {
+        match e {
+            .Simple(site) => ins.simple(mut sh, site)?
+            .Compound(site) => ins.compound(mut sh, site)?
+            .Define { name, straight } => {
+                let name = ins.tree.view_text(name).to_vec()
+                if straight && !ins.defined.has(name) { let _ = ins.defined.put(name, true) }
+            }
+            .Enter(s) => ins.enter(mut sh, s)?
+            .Leave(s) => ins.leave(s)
+            .LoopName(name) => {
+                let x = Effects {}
+                x.assign(ins.tree.view_text(name))
+                ins.state.apply(x)
+            }
+            .Unparsed(line) => ins.add(Entry { line, kind: .Dynamic(.Syntax) })?
+        }
+    }
+    assert ins.saved.is_empty()
+}
+
+priv fn Inspector.enter(mut ins: Inspector, mut sh: shell.Shell, s: Scope) needs { shell.Host } fails { shell.Error } {
+    ins.saved.push(ins.state.clone())
+    match s {
+        .Subshell | .Branch => {}
+        .Loop(cmd) => {
+            let e = ins.loop_effects(mut sh, cmd)?
+            ins.state.apply(e)
+        }
+        .Function => {
+            ins.state = State { cwd: .Some(ins.start.clone()), cdpath: ins.state.cdpath }
+            ins.state.apply(ins.global)
+        }
+    }
+}
+
+/// A subshell keeps only the files it wrote, and a branch or a loop that may have changed the
+/// directory leaves it unknown.
+priv fn Inspector.leave(mut ins: Inspector, s: Scope) {
+    let .Some(before) = ins.saved.try_pop() else { return }
+    match s {
+        .Subshell => {
+            let wrote = ins.state.wrote
+            ins.state = before
+            ins.state.wrote = ins.state.wrote || wrote
+        }
+        .Function => ins.state = before
+        .Branch | .Loop(_) => { if ins.state.cwd != before.cwd { ins.state.cwd = .None } }
+    }
+}
+
+priv fn Inspector.add(mut ins: Inspector, move e: Entry) fails { shell.Error } {
+    if ins.entries.len() == MAX_COMMANDS { fail .Limit }
+    ins.entries.push(e)
+}
+
+/// Adds a static path a redirection writes to `written`. A relative path under an unknown directory
+/// may land anywhere.
+priv fn Inspector.note(mut ins: Inspector, p: PathCheck) {
+    if !p.write { return }
+    if p.allowed is .None { ins.state.wrote = true } else { ins.written.push(p.path.clone()) }
+}
+
+priv fn Inspector.compound(mut ins: Inspector, mut sh: shell.Shell, site: Site) needs { shell.Host } fails { shell.Error } {
+    ins.state.apply(Effects { wrote: ins.writes(site.cmd, false) })
+    let paths = ins.redirects(mut sh, site.cmd)?
+    for p in paths { ins.note(p) }
+    if paths.is_empty() { return }
+    ins.add(Entry { line: ins.tree.commands[site.cmd].line, argv: .Some([]), kind: .Redirection, paths })?
+}
+
+priv fn Inspector.simple(mut ins: Inspector, mut sh: shell.Shell, site: Site) needs { shell.Host } fails { shell.Error } {
+    let c = ins.tree.commands[site.cmd]
+    let .Simple(words) = c.kind else { return }
+    let w = ins.words(mut sh, words)?
+    let e = ins.effects(site.cmd, w)
+    let paths = ins.redirects(mut sh, site.cmd)?
+    for p in paths { ins.note(p) }
+    if w.rest.is_empty() {
+        ins.state.apply(e)
+        if !paths.is_empty() { ins.add(Entry { line: c.line, argv: .Some([]), kind: .Redirection, paths })? }
+        return
+    }
+    let .Some(name) = w.name else {
+        ins.state.apply(e)
+        return ins.add(Entry { line: c.line, kind: .Dynamic(.Expansion), paths })?
+    }
+    let kind = ins.resolve(mut sh, site, name, w)?
+    let options: Option<bool> = match w.argv {
+        .Some(argv) if kind is .Utility => ins.probe(mut sh, argv)?
+        _ => .None
+    }
+    ins.add(Entry { line: c.line, name: .Some(name.clone()), argv: w.argv.clone(), kind, options, paths, urls: urls_of(w.argv, ins.options.hosts) })?
+    if kind is .Tool | .Unknown {
+        // A tool or the host answers with streams and writes no file but its redirections'.
+        e.wrote = ins.writes(site.cmd, false)
+    } else if !(kind is .Function) && nests(name, w.argv) is .Some(reason) {
+        ins.add(Entry { line: c.line, kind: .Dynamic(reason) })?
+    }
+    if kind is .Builtin && name[..] == b"cd" {
+        e.cd = false
+        ins.state.cwd = ins.after_cd(mut sh, w.argv)
+    }
+    ins.state.apply(e)
+}
+
+/// What runs a command with the static name `name`.
+priv fn Inspector.resolve(mut ins: Inspector, mut sh: shell.Shell, site: Site, name: [u8], w: Words) -> Kind needs { shell.Host } fails { shell.Error } {
+    if ins.state.blind { return .Dynamic(.Eval) }
+    if ins.state.posix { return .Dynamic(.Posix) }
+    if (ins.global.aliases || ins.global.posix) && (ins.any_alias || ins.aliases.has(name)) { return .Dynamic(.Alias) }
+    if ins.defs.find(name) is .Some(at) {
+        if ins.any_unset || !site.straight || ins.defs.entries[at].value.other > 0 { return .Dynamic(.Function) }
+        if ins.defined.has(name) { return .Function }
+        // Only straight-line definitions further on exist, so none runs here yet.
+    }
+    ins.stand(mut sh)
+    let found = sh.classify(name)?
+    if found is .Builtin { return if ins.state.enabled { .Dynamic(.Search) } else { .Builtin } }
+    for i in 0u32..w.assigns.n { if assigned(ins.tree.raw(ins.tree.word(w.assigns, i))) == b"PATH" { return .Dynamic(.Search) } }
+    if ins.state.search { return .Dynamic(.Search) }
+    if ins.depends(mut sh, name) is .Some(reason) { return .Dynamic(reason) }
+    match found {
+        .Utility => .Utility
+        .Script => .Dynamic(.Script)
+        .Path => .Dynamic(.Path)
+        .Builtin | .Missing => ins.hosted(sh, name, w.argv)
+    }
+}
+
+/// What answers a command the shell sends to its host: Python or `curl` in the runtime, a registered
+/// tool, or the host itself. The first two need the arguments. A command the invocation hides goes to
+/// the host first.
+priv fn Inspector.hosted(ins: Inspector, sh: shell.Shell, name: [u8], argv: Option<Vec<Vec<u8>>>) -> Kind {
+    for h in sh.k.hidden { if h[..] == name { return .Unknown } }
+    let python = ins.options.python && (name == b"python" || name == b"python3")
+    if python || name == b"curl" && ins.registered("net.fetch") {
+        let .Some(args) = argv else { return .Dynamic(.Expansion) }
+        if if python { shell.python_command(args) } else { shell.curl_command(args) is .Get { .. } } { return .Utility }
+    }
+    if ins.registered(name) { .Tool } else { .Unknown }
+}
+
+/// Whether the runtime answers the tool `name`, which the host would then not receive.
+priv fn Inspector.registered(ins: Inspector, name: [u8]) -> bool {
+    for r in ins.options.registered { if r[..] == name { return true } }
+    false
+}
+
+/// Points the shell at the working directory, or at the first one when it is unknown.
+priv fn Inspector.stand(ins: Inspector, mut sh: shell.Shell) {
+    sh.env.cwd = match ins.state.cwd { .Some(dir) => dir.clone(), .None => ins.start.clone() }
+    sh.env.phys = .None
+}
+
+/// Why the file a name resolves to may differ when the command runs: the working directory is unknown,
+/// or an earlier command may create a file PATH finds first.
+priv fn Inspector.depends(ins: Inspector, mut sh: shell.Shell, name: [u8]) -> Option<Reason> {
+    let lost = ins.state.cwd is .None
+    if shell.has_byte(name, '/') {
+        if name[0] != '/' && lost { return .Some(.Directory) }
+        let full = sh.resolve(name)
+        return if !sh.system_utility(full) && ins.may_exist(sh, full) { .Some(.Files) } else { .None }
+    }
+    // Without PATH, a name runs the file of that name in the working directory.
+    let path = sh.scalar_or("PATH", "")
+    let provided = sh.provides(name)
+    for entry in shell.split(path, ':') {
+        let dir: [u8] = if entry.is_empty() { "." } else { entry[..] }
+        if dir == b"/usr/bin" || dir == b"/bin" {
+            if provided { return .None }
+            continue
+        }
+        if dir[0] != '/' && lost { return .Some(.Directory) }
+        if ins.may_exist(sh, sh.resolve(shell.concat([dir, "/", name]))) { return .Some(.Files) }
+    }
+    .None
+}
+
+/// Whether an earlier command may have created `full`: a static redirection wrote it, or a command
+/// whose writes inspection cannot see ran while its directory is writable.
+priv fn Inspector.may_exist(ins: Inspector, sh: shell.Shell, full: [u8]) -> bool {
+    for p in ins.written { if p[..] == full { return true } }
+    if !ins.state.wrote && !ins.may_name(full) { return false }
+    let slash = shell.last_index_of(full, '/') ?? 0
+    files.allows(sh.k.write, if slash == 0 { "/" } else { full[..slash] })
+}
+
+/// The working directory after a `cd` that runs here, or `None` when only running tells. A `cd` to a
+/// directory that does not exist fails and leaves it.
+priv fn Inspector.after_cd(ins: Inspector, mut sh: shell.Shell, argv: Option<Vec<Vec<u8>>>) -> Option<Vec<u8>> needs { shell.Host } {
+    let args = argv?
+    if ins.state.cdpath { return .None }
+    let target: Vec<u8> = if args.len() == 1 {
+        match sh.scalar("HOME") { .Some(home) => home.to_vec(), .None => return ins.state.cwd.clone() }
+    } else if args.len() == 2 && !args[1].is_empty() && args[1][0] != '-' {
+        args[1].clone()
+    } else {
+        return .None
+    }
+    if target.is_empty() || target[0] != '/' && ins.state.cwd is .None { return .None }
+    ins.stand(mut sh)
+    let full = sh.resolve(target)
+    // No command creates or removes a directory outside the write grants, or the root.
+    let root = sh.has_volume() && full[..] == sh.k.volume[0].root[..]
+    if (ins.state.wrote || ins.may_name(full)) && !root && files.allows(sh.k.write, full) { return .None }
+    if sh.is_dir(full) { .Some(full) } else { ins.state.cwd.clone() }
+}
+
+/// Whether the utility takes `argv`, or `None` when the probe cannot say.
+priv fn Inspector.probe(ins: Inspector, mut sh: shell.Shell, argv: [Vec<u8>]) -> Option<bool> needs { shell.Host } fails { shell.Error } {
+    ins.stand(mut sh)
+    match try sh.probe_arguments(argv) {
+        .Ok(takes) => takes
+        .Err(.OutOfMemory) => fail .OutOfMemory
+        .Err(_) => .None
+    }
+}
+
+/// The files the redirections of a command open, each with the verdict of the grants.
+priv fn Inspector.redirects(ins: Inspector, mut sh: shell.Shell, cmd: u32) -> Vec<PathCheck> needs { shell.Host } fails { shell.Error } {
+    let out: Vec<PathCheck> = []
+    let list = ins.tree.commands[cmd].redirects
+    for k in 0u32..list.n {
+        let r = ins.tree.redirect(list, k)
+        let .Some(write) = opens(ins.tree, r) else { continue }
+        let raw = ins.tree.raw(r.target)
+        if !is_static(raw) {
+            out.push(PathCheck { path: raw.to_vec(), write, allowed: .None })
+            continue
+        }
+        let target = sh.expand_text(raw, r.target.raw.at, [], .Text, false)?
+        if r.op is .DupOut && is_descriptor(target) || is_device(target) { continue }
+        if target.is_empty() || target[0] != '/' && ins.state.cwd is .None {
+            out.push(PathCheck { path: target, write, allowed: .None })
+            continue
+        }
+        ins.stand(mut sh)
+        let full = sh.resolve(target)
+        let allowed = permits(sh, full, r.op)
+        out.push(PathCheck { path: full, write, allowed: .Some(allowed) })
+    }
+    out
+}
+
+/// Whether the grants let a redirection open `full`, as the volume decides before any lookup. The shell
+/// reads /etc/passwd from its own copy.
+priv fn permits(sh: shell.Shell, full: [u8], op: shell.syntax.RedirectOp) -> bool {
+    if !sh.has_volume() { return false }
+    let access = files.Access { cwd: sh.env.cwd[..], read: sh.k.read[..], write: sh.k.write[..], anchor: sh.k.anchor[..] }
+    let read = (try sh.k.volume[0].permits(access, .Read, full)) is .Ok(_)
+    if op is .Read { return full == b"/etc/passwd" || read }
+    let kind: files.Operation = if op is .Append | .BothAppend { .Append } else { .Put }
+    let write = (try sh.k.volume[0].permits(access, kind, full)) is .Ok(_)
+    write && (!(op is .ReadWrite) || read)
+}

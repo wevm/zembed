@@ -1,0 +1,259 @@
+// Ports `Walker` of src/shell/inspect.zig at 6818f0cd: every command of a script in the order it
+// would first run, substitutions before the command that holds them, with the scopes around each
+// construct.
+//
+// The script and the text of each substitution are in one `shell.syntax.Tree`, so an event names its command
+// by index. A loop is walked once more for each loop around it, so `Subs` keeps what the text of a
+// substitution parsed to, and the tree holds each text once.
+namespace shell.survey
+
+/// The most pending items of a walk, nested constructs and substitutions together.
+const MAX_ITEMS: u64 = 4096
+
+/// Where a walk changes the state it tracks: a subshell restores it, a branch or a loop forgets a
+/// directory it changed, and a function body starts from the worst state.
+@derive(Copy)
+enum Scope { Subshell, Branch, Loop(u32), Function }
+
+/// A command, and whether it runs exactly once in source order at the top of the script.
+@derive(Copy)
+struct Site { cmd: u32, straight: bool }
+
+@derive(Copy)
+enum Event {
+    Simple(Site)
+    /// A compound command's redirections.
+    Compound(Site)
+    Define { name: shell.syntax.Text, straight: bool }
+    Enter(Scope)
+    Leave(Scope)
+    /// The variable of a `for` or `select` loop, which each iteration assigns.
+    LoopName(shell.syntax.Text)
+    /// The text of a substitution failed to parse at this line.
+    Unparsed(u32)
+}
+
+@derive(Copy)
+struct Run { cmds: shell.syntax.List<shell.syntax.Command>, i: u32 = 0, straight: bool, chained: bool = false }
+
+@derive(Copy)
+enum Item {
+    List(Run)
+    Event(Event)
+    /// The commands of a substitution, parsed when the walk reaches them.
+    Sub { raw: shell.syntax.Text, quoted: bool, line: u32 }
+}
+
+/// What the text of a substitution parsed to: its lists, as a run of `Subs.lists`, and the line of
+/// a syntax error after them.
+@derive(Copy)
+struct Parsed { from: u64, to: u64, failed: Option<u32> }
+
+struct Subs { by_place: std.Map<u64, Parsed> = std.Map.new(), lists: Vec<shell.syntax.List<shell.syntax.Command>> = [] }
+
+struct Walker { stack: Vec<Item> = [] }
+
+/// A walk of `roots`, whose first list comes first.
+fn Walker.new(roots: [shell.syntax.List<shell.syntax.Command>], straight: bool) -> Walker fails { shell.Error } {
+    let w = Walker {}
+    for k in 0..roots.len() { w.push(.List(Run { cmds: roots[roots.len() - 1 - k], straight }))? }
+    w
+}
+
+priv fn Walker.push(mut w: Walker, item: Item) fails { shell.Error } {
+    if w.stack.len() == MAX_ITEMS { fail .Limit }
+    w.stack.push(item)
+}
+
+/// Pushes `cmds` inside `scope`, so the walk enters, visits and leaves in that order.
+priv fn Walker.scoped(mut w: Walker, scope: Scope, cmds: shell.syntax.List<shell.syntax.Command>, straight: bool) fails { shell.Error } {
+    w.push(.Event(.Leave(scope)))?
+    w.push(.List(Run { cmds, straight }))?
+    w.push(.Event(.Enter(scope)))?
+}
+
+fn Walker.next(mut w: Walker, mut tree: shell.syntax.Tree, mut subs: Subs) -> Option<Event> fails { shell.Error } {
+    loop {
+        match w.stack.try_pop() {
+            .None => return .None
+            .Some(.Event(e)) => return .Some(e)
+            .Some(.Sub { raw, quoted, line }) => w.enter_sub(mut tree, mut subs, raw, quoted, line)?
+            .Some(.List(l)) => {
+                if l.i >= l.cmds.n { continue }
+                let next = tree.command(l.cmds, l.i).next
+                let rest = l
+                rest.i += 1
+                rest.chained = next is .AndIf | .OrIf || l.chained && next is .Pipe | .PipeBoth
+                w.push(.List(rest))?
+                let before: shell.syntax.Link = if l.i > 0 { tree.command(l.cmds, l.i - 1).next } else { .End }
+                w.command(tree, l.cmds.at + l.i, l.straight, l.chained, before)?
+            }
+        }
+    }
+}
+
+/// Pushes one command of a list: a stage of a pipeline or a background command runs in a subshell,
+/// and a command after `&&` or `||` may not run.
+priv fn Walker.command(mut w: Walker, tree: shell.syntax.Tree, at: u32, straight: bool, chained: bool, before: shell.syntax.Link) fails { shell.Error } {
+    let c = tree.commands[at]
+    let apart = c.next is .Pipe | .PipeBoth | .Background || before is .Pipe | .PipeBoth || c.coproc is .Some(_)
+    let scope: Option<Scope> = if apart { .Some(.Subshell) } else if chained { .Some(.Branch) } else { .None }
+    if scope is .Some(s) { w.push(.Event(.Leave(s)))? }
+    w.body(tree, at, straight && scope is .None)?
+    w.substitutions(tree, at)?
+    if scope is .Some(s) { w.push(.Event(.Enter(s)))? }
+}
+
+/// Pushes what a command runs inside it, after its own substitutions.
+priv fn Walker.body(mut w: Walker, tree: shell.syntax.Tree, at: u32, here: bool) fails { shell.Error } {
+    let site = Site { cmd: at, straight: here }
+    match tree.commands[at].kind {
+        .Simple(_) => return w.push(.Event(.Simple(site)))?
+        .Group(cmds) => w.push(.List(Run { cmds, straight: here }))?
+        .Subshell(cmds) => w.scoped(.Subshell, cmds, false)?
+        .If(i) => {
+            let f = tree.ifs[i]
+            if f.otherwise is .Some(cmds) { w.scoped(.Branch, cmds, false)? }
+            for k in 0u32..f.clauses.n {
+                let c = tree.clause(f.clauses, f.clauses.n - 1 - k)
+                w.scoped(.Branch, c.body, false)?
+                w.scoped(.Branch, c.cond, false)?
+            }
+        }
+        .Loop(i) => {
+            w.push(.Event(.Leave(.Loop(at))))?
+            w.push(.List(Run { cmds: tree.loops[i].body, straight: false }))?
+            w.push(.List(Run { cmds: tree.loops[i].cond, straight: false }))?
+            w.push(.Event(.Enter(.Loop(at))))?
+        }
+        .For(i) => {
+            w.push(.Event(.Leave(.Loop(at))))?
+            w.push(.List(Run { cmds: tree.fors[i].body, straight: false }))?
+            w.push(.Event(.LoopName(tree.fors[i].name)))?
+            w.push(.Event(.Enter(.Loop(at))))?
+        }
+        .ArithFor(i) => w.scoped(.Loop(at), tree.arith_fors[i].body, false)?
+        .Case(i) => {
+            let items = tree.cases[i].items
+            for k in 0u32..items.n { w.scoped(.Branch, tree.item(items, items.n - 1 - k).body, false)? }
+        }
+        .Function(i) => {
+            let f = tree.functions[i]
+            w.scoped(.Function, shell.syntax.List { at: f.body, n: 1 }, false)?
+            return w.push(.Event(.Define { name: f.name, straight: here }))?
+        }
+        .Cond(_) | .Arith(_) => {}
+    }
+    w.push(.Event(.Compound(site)))?
+}
+
+/// Pushes the substitutions a command runs before it expands its words, each in the subshell that
+/// runs it, in the order in which the command collects them.
+priv fn Walker.substitutions(mut w: Walker, tree: shell.syntax.Tree, at: u32) fails { shell.Error } {
+    let c = tree.commands[at]
+    let list: Vec<Item> = []
+    for k in 0u32..c.redirects.n {
+        let r = tree.redirect(c.redirects, k)
+        in_word(tree, r.target, c.line, mut list)
+        if r.heredoc is .Some(d) && !tree.docs[d].quoted { in_text(tree, tree.docs[d].body, c.line, mut list) }
+    }
+    match c.kind {
+        .Simple(words) => in_words(tree, words, c.line, mut list)
+        .For(i) => { if tree.fors[i].words is .Some(words) { in_words(tree, words, c.line, mut list) } }
+        .Case(i) => {
+            in_word(tree, tree.cases[i].word, c.line, mut list)
+            let items = tree.cases[i].items
+            for k in 0u32..items.n { in_words(tree, tree.item(items, k).patterns, c.line, mut list) }
+        }
+        .Cond(tokens) => {
+            for k in 0u32..tokens.n {
+                let t = tree.cond_token(tokens, k)
+                if !t.op { in_word(tree, t.word, c.line, mut list) }
+            }
+        }
+        .Arith(text) => in_text(tree, text, c.line, mut list)
+        .ArithFor(i) => {
+            in_text(tree, tree.arith_fors[i].init, c.line, mut list)
+            in_text(tree, tree.arith_fors[i].cond, c.line, mut list)
+            in_text(tree, tree.arith_fors[i].step, c.line, mut list)
+        }
+        _ => {}
+    }
+    for k in 0..list.len() {
+        let item = list[list.len() - 1 - k]
+        // A `${ cmd; }` runs in the shell itself, so its changes may outlast it.
+        let scope: Scope = if item is .Sub { raw, .. } && shell.starts(tree.view_text(raw), "$${") { .Branch } else { .Subshell }
+        w.push(.Event(.Leave(scope)))?
+        w.push(item)?
+        w.push(.Event(.Enter(scope)))?
+    }
+}
+
+priv fn in_words(tree: shell.syntax.Tree, words: shell.syntax.List<shell.syntax.Word>, line: u32, mut list: Vec<Item>) {
+    for k in 0u32..words.n { in_word(tree, tree.word(words, k), line, mut list) }
+}
+
+priv fn in_word(tree: shell.syntax.Tree, word: shell.syntax.Word, line: u32, mut list: Vec<Item>) {
+    let raw = tree.raw(word)
+    let spans: Vec<shell.syntax.Text> = []
+    shell.scan_subs(raw, word.raw.at, false, mut spans)
+    for s in spans { list.push(.Sub { raw: s, quoted: raw[s.at - word.raw.at] == '`' && shell.quoted_at(raw, s.at - word.raw.at), line }) }
+}
+
+/// The substitutions of a here-document or an arithmetic text, which have no quotes of their own.
+priv fn in_text(tree: shell.syntax.Tree, text: shell.syntax.Text, line: u32, mut list: Vec<Item>) {
+    let spans: Vec<shell.syntax.Text> = []
+    shell.scan_subs(tree.view_text(text), text.at, true, mut spans)
+    for s in spans { list.push(.Sub { raw: s, quoted: false, line }) }
+}
+
+/// Pushes the commands of a substitution, and the line of a syntax error after them.
+priv fn Walker.enter_sub(mut w: Walker, mut tree: shell.syntax.Tree, mut subs: Subs, raw: shell.syntax.Text, quoted: bool, line: u32) fails { shell.Error } {
+    let place = raw.at.to_u64() << 32 | raw.n.to_u64()
+    let p = match try subs.by_place.get(place) {
+        .Ok(p) => p
+        .Err(_) => {
+            let p = parse_sub(mut tree, mut subs.lists, raw, quoted, line)?
+            subs.by_place.insert(place, p)
+            p
+        }
+    }
+    if p.failed is .Some(at) { w.push(.Event(.Unparsed(at)))? }
+    for k in 0..p.to - p.from { w.push(.List(Run { cmds: subs.lists[p.to - 1 - k], straight: false }))? }
+}
+
+/// Parses a substitution as the shell does when it runs.
+priv fn parse_sub(mut tree: shell.syntax.Tree, mut lists: Vec<shell.syntax.List<shell.syntax.Command>>, raw: shell.syntax.Text, quoted: bool, line: u32) -> Parsed fails { shell.Error } {
+    let text = tree.view_text(raw)
+    let end = text.len() - 1
+    let body: Vec<u8> = if text[0] == '`' {
+        shell.backtick(text[1..end], quoted)
+    } else if shell.starts(text, "$${|") {
+        text[3..end].to_vec()
+    } else {
+        text[2..end].to_vec()
+    }
+    let src = tree.add_text(body)
+    let parser = shell.syntax.Parser.new(src)
+    parser.nested = true
+    parser.lex.line = std.num.max(line, 1)
+    let from = lists.len()
+    let failed = parse_lists(mut parser, mut tree, mut lists)?
+    let at: Option<u32> = if failed { .Some(std.num.max(parser.failure.line, line)) } else { .None }
+    Parsed { from, to: lists.len(), failed: at }
+}
+
+/// Parses to the end. Returns whether a syntax error ended it early.
+fn parse_lists(mut parser: shell.syntax.Parser, mut tree: shell.syntax.Tree, mut lists: Vec<shell.syntax.List<shell.syntax.Command>>) -> bool fails { shell.Error } {
+    let none: shell.Table<Vec<u8>> = shell.Table.new()
+    let bound = parser.lex.src.n.to_u64() + 2
+    for _ in 0..bound {
+        match try parser.next(mut tree, none) {
+            .Ok(.Some(cmds)) => lists.push(cmds)
+            .Ok(.None) => break
+            .Err(.Syntax) => return true
+            .Err(e) => fail e
+        }
+    }
+    false
+}

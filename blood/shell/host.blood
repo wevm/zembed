@@ -184,8 +184,18 @@ pub struct InspectOptions {
     python: bool = false
 }
 
-/// The JSON report of each command `source` can run, without running any. src/shell/inspect.zig has
-/// yet to be ported, so this refuses every script.
+/// The JSON report of each command `source` can run, as a run of `invocation` would run it, without
+/// running any. It reads the volume and changes nothing on it.
 pub fn inspect(move invocation: Invocation, mut tree: files.Volume, source: [u8], options: InspectOptions) -> Vec<u8> needs { Host } fails { Error } {
-    fail .Limit
+    let i = invocation
+    let on_volume = i.files
+    i.argv = [b"-c".to_vec(), []]
+    let r = Running.create(i)?
+    if on_volume { r.p.sh.k.volume.push(std.mem.replace(mut tree, files.Volume.new())) }
+    let json: Vec<u8> = []
+    let failed: Option<Error> = .None
+    try { json = r.p.inspect(source, options)? } catch { e => failed = .Some(e) }
+    if r.p.sh.k.volume.try_pop() is .Some(v) { tree = v }
+    if failed is .Some(e) { fail if e is .OutOfMemory { Error.OutOfMemory } else { Error.Limit } }
+    json
 }

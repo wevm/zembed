@@ -532,3 +532,82 @@ test "the comparison catches a search that ends one byte late past two blocks" {
     let proof = verify.check_compare<Lines, u64>(.{ name: "lines", seed: 1, trials: 60 }, { mut t => draw_lines(mut t) }, { l => nth_fast(l) }, { l => nth_slow(l, 1) })
     verify.breaks("the end is one byte late", proof, .{}).assert_caught()
 }
+
+// Ranges of numbers, near the carries and the blocks that `seq` writes.
+
+@derive(Show)
+struct Range { first: u64, count: u64, separator: str }
+
+const POWERS: [u64; 6] = [1, 10, 100, 1000, 10000, 1000000000]
+const SEPARATORS: [str; 4] = ["\n", ", ", "", "99"]
+
+fn draw_range(mut t: std.Tape) -> Range {
+    let power = POWERS[t.pick(6)]
+    let first = power * (1 + t.pick(9)) - t.pick(std.num.min(power, 30) + 1)
+    let count = 1 + t.pick(2500)
+    Range { first, count, separator: SEPARATORS[t.pick(4)] }
+}
+
+fn range_in_shell(r: Range) -> str {
+    let last = r.first + r.count - 1
+    output_of(concat(["seq -s '", std.bytes.of_str(r.separator)[..], "' ", number(r.first.to_i64())[..], " ", number(last.to_i64())[..]]), "", 100000, .None)
+}
+
+/// The numbers one by one. With `bug`, a carry past two digits is lost.
+fn range_text(r: Range, bug: bool) -> str {
+    let out: Vec<u8> = []
+    for k in 0..r.count {
+        if k > 0 { out.push_str(r.separator) }
+        let n = r.first + k
+        out.push_u64(if bug && k > 0 && n % 100 == 0 { n - 100 } else { n })
+    }
+    out.push('\n')
+    bytes_text(out)
+}
+
+test "seq counts across carries and blocks" (seed: u64) {
+    verify.compare<Range, str>(.{ name: "range", seed, trials: 200 }, { mut t => draw_range(mut t) }, { r => range_in_shell(r) }, { r => range_text(r, false) })
+}
+
+test "the comparison catches a carry that seq loses" {
+    let proof = verify.check_compare<Range, str>(.{ name: "range", seed: 1, trials: 200 }, { mut t => draw_range(mut t) }, { r => range_in_shell(r) }, { r => range_text(r, true) })
+    verify.breaks("a carry past two digits", proof, .{}).assert_caught()
+}
+
+// Commands in one shell, whose buffers the next command takes over.
+
+const LINES: [str; 10] = [
+    "echo $$_", "true", "echo a bb ccc", ": x y", "set -- p q; echo $$# $$_", "v=1 echo $$BASH_COMMAND", "f() { echo $$1 $$_; }; f z", "echo \"$$_\" \"a  b\"", "(( 1 + 2 )); echo $$_", "x=$$(echo hi there); echo $$x $$_",
+]
+
+fn draw_batch(mut t: std.Tape) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for _ in 0..1 + t.pick(12) { out.push(t.pick(10)) }
+    out
+}
+
+/// What the lines print one after another, each after a `: w`, which makes `$_` the same for each.
+fn lines_together(lines: [u64], reset: bool) -> str {
+    let script: Vec<u8> = []
+    for i in lines {
+        if reset { script.push_str(": w\n") }
+        script.push_str(LINES[i])
+        script.push('\n')
+    }
+    output_of(script, "", 100000, .None)
+}
+
+fn lines_apart(lines: [u64]) -> str {
+    let out = ""
+    for i in lines { out = "$out${lines_together([i], true)}" }
+    out
+}
+
+test "a command prints the same after any other" (seed: u64) {
+    verify.compare<Vec<u64>, str>(.{ name: "lines", seed, trials: 100 }, { mut t => draw_batch(mut t) }, { l => lines_together(l, true) }, { l => lines_apart(l) })
+}
+
+test "the comparison catches a word of the command before" {
+    let proof = verify.check_compare<Vec<u64>, str>(.{ name: "lines", seed: 1, trials: 100 }, { mut t => draw_batch(mut t) }, { l => lines_together(l, false) }, { l => lines_apart(l) })
+    verify.breaks("$$_ of the command before", proof, .{}).assert_caught()
+}
