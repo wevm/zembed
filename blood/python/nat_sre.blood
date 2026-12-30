@@ -35,7 +35,7 @@ priv fn sre_pack(mut vm: python.Vm, a: python.call.Args) -> python.Value fails {
         let v = python.num.to_i64(vm, w).unwrap_or(std.i64.MAX)
         if v < 0 { fail vm.raise_msg(.OverflowError, b"can't convert negative value to unsigned int") }
         if v > 0xffff_ffff { fail vm.raise_msg(.OverflowError, b"regular expression code size limit exceeded") }
-        vm.heap.write_u32(data, i + 1, v.to_u32())
+        vm.heap.write_u32(data, 4 * i + 4, v.to_u32())
     }
     out
 }

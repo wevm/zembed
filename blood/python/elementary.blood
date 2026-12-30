@@ -1,0 +1,449 @@
+// Ports the float functions of `math` that src/python/nat_lib.zig takes from Zig 0.17.1's
+// `lib/std/math` and `lib/compiler_rt/exp2.zig`, which follow musl and FreeBSD's msun.
+//
+// They round some inputs differently from `js.libm`, whose functions fuse their products.
+// `python.libm` holds the functions that other natives share.
+namespace python.elementary
+
+const INF: f64 = std.f64.INFINITY
+const NAN: f64 = std.f64.NAN
+const LN2: f64 = 0.693147180559945309417232121458176568
+const LN2_HI: f64 = 6.93147180369123816490e-01
+const LN2_LO: f64 = 1.90821492927058770002e-10
+const HALF_PI: f64 = 1.57079632679489655800e+00
+/// What `HALF_PI` lacks.
+const HALF_PI_LO: f64 = 6.12323399573676603587e-17
+
+@inline
+priv fn high(x: f64) -> u32 { (x.to_bits() >> 32).to_u32() }
+
+/// `x` with its low 32 bits cleared.
+@inline
+priv fn top(x: f64) -> f64 { std.f64.from_bits(x.to_bits() & 0xffff_ffff_0000_0000) }
+
+@inline
+priv fn exponent(x: f64) -> u64 { x.to_bits() >> 52 & 0x7ff }
+
+/// `2^e` for an exponent of a normal number.
+@inline
+priv fn power(e: i32) -> f64 { std.f64.from_bits((0x3ff + e).to_u64() << 52) }
+
+const ASIN_P: [f64; 6] = [
+    1.66666666666666657415e-01, -3.25565818622400915405e-01, 2.01212532134862925881e-01,
+    -4.00555345006794114027e-02, 7.91534994289814532176e-04, 3.47933107596021167570e-05,
+]
+const ASIN_Q: [f64; 4] = [
+    -2.40339491173441421878e+00, 2.02094576023350569471e+00, -6.88283971605453293030e-01,
+    7.70381505559019352791e-02,
+]
+
+/// `(asin(sqrt(z)) - sqrt(z)) / sqrt(z)` for `z` up to 1/4.
+priv fn asin_ratio(z: f64) -> f64 {
+    let p = z * (ASIN_P[0] + z * (ASIN_P[1] + z * (ASIN_P[2] + z * (ASIN_P[3] + z * (ASIN_P[4] + z * ASIN_P[5])))))
+    p / (1.0 + z * (ASIN_Q[0] + z * (ASIN_Q[1] + z * (ASIN_Q[2] + z * ASIN_Q[3]))))
+}
+
+pub fn asin(x: f64) -> f64 {
+    let size = x.abs()
+    if size == 1.0 { return x * HALF_PI }
+    if !(size < 1.0) { return NAN }
+    if size < 0.5 {
+        // Below 2^-26 the result rounds to x. A subnormal takes the series, as in msun.
+        let ix = high(size)
+        if ix < 0x3e50_0000 && ix >= 0x0010_0000 { return x }
+        return x + x * asin_ratio(x * x)
+    }
+    let z = (1.0 - size) * 0.5
+    let s = z.sqrt()
+    let r = asin_ratio(z)
+    let y = if high(size) >= 0x3fef_3333 {
+        HALF_PI - (2.0 * (s + s * r) - HALF_PI_LO)
+    } else {
+        let f = top(s)
+        let c = (z - f * f) / (s + f)
+        0.5 * HALF_PI - (2.0 * s * r - (HALF_PI_LO - 2.0 * c) - (0.5 * HALF_PI - 2.0 * f))
+    }
+    if x < 0.0 { -y } else { y }
+}
+
+pub fn acos(x: f64) -> f64 {
+    let size = x.abs()
+    if size == 1.0 { return if x < 0.0 { 2.0 * HALF_PI } else { 0.0 } }
+    if !(size < 1.0) { return NAN }
+    if size < 0.5 {
+        if high(size) <= 0x3c60_0000 { return HALF_PI }
+        return HALF_PI - (x - (HALF_PI_LO - x * asin_ratio(x * x)))
+    }
+    if x < 0.0 {
+        let z = (1.0 + x) * 0.5
+        let s = z.sqrt()
+        let w = asin_ratio(z) * s - HALF_PI_LO
+        return 2.0 * (HALF_PI - (s + w))
+    }
+    let z = (1.0 - x) * 0.5
+    let s = z.sqrt()
+    let f = top(s)
+    let c = (z - f * f) / (s + f)
+    2.0 * (f + (asin_ratio(z) * s + c))
+}
+
+const EXPM1: [f64; 5] = [
+    -3.33333333333331316428e-02, 1.58730158725481460165e-03, -7.93650757867487942473e-05,
+    4.00821782732936239552e-06, -2.01099218183624371326e-07,
+]
+
+/// `e^x - 1`.
+pub fn expm1(x: f64) -> f64 {
+    if x.is_nan() { return NAN }
+    let size = high(x.abs())
+    let is_negative = x < 0.0
+    if size >= 0x4043_687a {
+        // Past 56 * ln2 the 1 does not count.
+        if is_negative { return -1.0 }
+        if x > 7.09782712893383973096e+02 { return INF }
+    }
+    if size < 0x3c90_0000 { return x }
+    if size <= 0x3fd6_2e42 { return expm1_reduced(x, 0.0, 0) }
+    // x = k * ln2 + hi - lo.
+    let half: f64 = if is_negative { -0.5 } else { 0.5 }
+    let k = if size >= 0x3ff0_a2b2 {
+        (1.44269504088896338700e+00 * x + half).to_i32()
+    } else if is_negative { -1 } else { 1 }
+    let n = k.to_f64()
+    let hi = x - n * LN2_HI
+    let lo = n * LN2_LO
+    let r = hi - lo
+    expm1_reduced(r, (hi - r) - lo, k)
+}
+
+/// `2^k * e^(x + c) - 1` for `x` up to `ln2 / 2` and the correction `c` of its rounding.
+priv fn expm1_reduced(x: f64, c: f64, k: i32) -> f64 {
+    let half = 0.5 * x
+    let z = x * half
+    let r = 1.0 + z * (EXPM1[0] + z * (EXPM1[1] + z * (EXPM1[2] + z * (EXPM1[3] + z * EXPM1[4]))))
+    let t = 3.0 - r * half
+    let e = z * ((r - t) / (6.0 - x * t))
+    if k == 0 { return x - (x * e - z) }
+    e = x * (e - c) - c
+    e -= z
+    if k == -1 { return 0.5 * (x - e) - 0.5 }
+    if k == 1 { return if x < -0.25 { -2.0 * (e - (x + 0.5)) } else { 1.0 + 2.0 * (x - e) } }
+    if k < 0 || k > 56 {
+        let y = x - e + 1.0
+        // 2^1024 has no float, so the largest result scales twice.
+        return (if k == 1024 { y * 2.0 * power(1023) } else { y * power(k) }) - 1.0
+    }
+    let unit = power(-k)
+    if k < 20 { (x - e + (1.0 - unit)) * power(k) } else { (x - (e + unit) + 1.0) * power(k) }
+}
+
+const LOG1P: [f64; 7] = [
+    6.666666666666735130e-01, 3.999999999940941908e-01, 2.857142874366239149e-01, 2.222219843214978396e-01,
+    1.818357216161805012e-01, 1.531383769920937332e-01, 1.479819860511658591e-01,
+]
+
+/// `log(1 + x)`.
+pub fn log1p(x: f64) -> f64 {
+    let hx = high(x)
+    if x == -1.0 { return -INF }
+    if x < -1.0 { return NAN }
+    if !x.is_finite() { return x }
+    if hx & 0x7fff_ffff < 0x3ca0_0000 { return x }
+    // 1 + x = 2^k * (1 + f) with 1 + f from sqrt(2)/2 to sqrt(2), where `c` corrects the rounding.
+    let k: i32 = 0
+    let c: f64 = 0.0
+    let f = x
+    if hx >= 0x3fda_827a && x > 0.0 || hx > 0xbfd2_bec4 {
+        let u = 1.0 + x
+        let iu = high(u) + (0x3ff0_0000 - 0x3fe6_a09e)
+        k = (iu >> 20).to_i32() - 0x3ff
+        if k < 54 { c = (if k >= 2 { 1.0 - (u - x) } else { x - (u - 1.0) }) / u }
+        let top = (iu & 0x000f_ffff) + 0x3fe6_a09e
+        f = std.f64.from_bits(top.to_u64() << 32 | u.to_bits() & 0xffff_ffff) - 1.0
+    }
+    let square = 0.5 * f * f
+    let s = f / (2.0 + f)
+    let z = s * s
+    let w = z * z
+    let even = w * (LOG1P[1] + w * (LOG1P[3] + w * LOG1P[5]))
+    let odd = z * (LOG1P[0] + w * (LOG1P[2] + w * (LOG1P[4] + w * LOG1P[6])))
+    let n = k.to_f64()
+    s * (square + (odd + even)) + (n * LN2_LO + c) - square + f + n * LN2_HI
+}
+
+/// `e^x / 2` for `x` past the largest whose `e^x` is finite.
+priv fn half_exp(x: f64) -> f64 {
+    // 2^1021, the half of the power of two that the exponent gives up, taken twice.
+    let scale = std.f64.from_bits(0x7fc0_0000_0000_0000)
+    python.libm.exp(x - 1416.0996898839683) * scale * scale
+}
+
+pub fn sinh(x: f64) -> f64 {
+    if x == 0.0 || x.is_nan() { return x }
+    let half: f64 = if x < 0.0 { -0.5 } else { 0.5 }
+    let size = x.abs()
+    let w = high(size)
+    if w >= 0x4086_2e42 { return 2.0 * half * half_exp(size) }
+    let t = expm1(size)
+    if w >= 0x3ff0_0000 { return half * (t + t / (t + 1.0)) }
+    if w < 0x3ff0_0000 - (26 << 20) { return x }
+    half * (2.0 * t - t * t / (t + 1.0))
+}
+
+pub fn cosh(x: f64) -> f64 {
+    let size = x.abs()
+    let w = high(size)
+    if w < 0x3fe6_2e42 {
+        if w < 0x3ff0_0000 - (26 << 20) { return 1.0 }
+        let t = expm1(size)
+        return 1.0 + t * t / (2.0 * (1.0 + t))
+    }
+    if w < 0x4086_2e42 {
+        let t = python.libm.exp(size)
+        return 0.5 * (t + 1.0 / t)
+    }
+    half_exp(size)
+}
+
+pub fn tanh(x: f64) -> f64 {
+    let size = x.abs()
+    let w = high(size)
+    let t = if w > 0x4034_0000 {
+        1.0 - 0.0 / size
+    } else if w > 0x3fe1_93ea {
+        1.0 - 2.0 / (expm1(2.0 * size) + 2.0)
+    } else if w > 0x3fd0_58ae {
+        let e = expm1(2.0 * size)
+        e / (e + 2.0)
+    } else if w >= 0x0010_0000 {
+        let e = expm1(-2.0 * size)
+        -e / (e + 2.0)
+    } else { size }
+    if x.to_bits() >> 63 != 0 { -t } else { t }
+}
+
+pub fn asinh(x: f64) -> f64 {
+    let size = x.abs()
+    let e = exponent(x)
+    let y = if e >= 0x3ff + 26 {
+        js.natives.log(size) + LN2
+    } else if e >= 0x3ff + 1 {
+        js.natives.log(2.0 * size + 1.0 / ((size * size + 1.0).sqrt() + size))
+    } else if e >= 0x3ff - 26 {
+        log1p(size + size * size / ((size * size + 1.0).sqrt() + 1.0))
+    } else { size }
+    if x.to_bits() >> 63 != 0 { -y } else { y }
+}
+
+pub fn acosh(x: f64) -> f64 {
+    let e = exponent(x)
+    if e < 0x3ff + 1 { return log1p(x - 1.0 + ((x - 1.0) * (x - 1.0) + 2.0 * (x - 1.0)).sqrt()) }
+    if e < 0x3ff + 26 { return js.natives.log(2.0 * x - 1.0 / (x + (x * x - 1.0).sqrt())) }
+    js.natives.log(x) + LN2
+}
+
+pub fn atanh(x: f64) -> f64 {
+    let size = x.abs()
+    if size == 1.0 { return INF.copysign(x) }
+    let e = exponent(x)
+    let y = if e >= 0x3ff - 1 {
+        0.5 * log1p(2.0 * (size / (1.0 - size)))
+    } else if e >= 0x3ff - 32 {
+        0.5 * log1p(2.0 * size + 2.0 * size * size / (1.0 - size))
+    } else { size }
+    if x.to_bits() >> 63 != 0 { -y } else { y }
+}
+
+/// `2^x`.
+pub fn exp2(x: f64) -> f64 {
+    if x.is_nan() { return NAN }
+    if x >= 1024.0 { return INF }
+    if x <= -1075.0 { return 0.0 }
+    if x.abs() < 5.551115123125783e-17 { return 1.0 + x }
+    // The sum with 1.5 * 2^52 / 256 leaves the nearest 256th of x in the low bits.
+    let grid = 26388279066624.0
+    let sum = x + grid
+    let i = (sum.to_bits() & 0xffff_ffff).to_u32().wrapping_add(128)
+    let k = (i & 0xffff_ff00).to_i32() / 256
+    let at = (i & 0xff) * 2
+    let t = std.f64.from_bits(EXP2[at])
+    let z = x - (sum - grid) - std.f64.from_bits(EXP2[at + 1])
+    let p = EXP2_P[0] + z * (EXP2_P[1] + z * (EXP2_P[2] + z * (EXP2_P[3] + z * EXP2_P[4])))
+    python.libm.ldexp(t + t * z * p, k)
+}
+
+const EXP2_P: [f64; 5] = [
+    0.6931471805599453, 0.2402265069591, 0.0555041086648214, 0.009618129842126066, 0.0013333559164630223,
+]
+
+/// The float after `x` toward `y`.
+pub fn next_after(x: f64, y: f64) -> f64 {
+    if x == y { return y }
+    if x.is_nan() || y.is_nan() { return NAN }
+    if x == 0.0 { return std.f64.from_bits(1).copysign(y) }
+    let bits = x.to_bits()
+    std.f64.from_bits(if (x > 0.0) == (y > x) { bits + 1 } else { bits - 1 })
+}
+
+/// The factorials below 22!, which `gamma` returns for small integers. The first is unused.
+const FACTORIALS: [f64; 23] = [
+    INF, 1.0, 1.0, 2.0, 6.0, 24.0, 120.0, 720.0, 5040.0, 40320.0, 362880.0, 3628800.0, 39916800.0, 479001600.0,
+    6227020800.0, 87178291200.0, 1307674368000.0, 20922789888000.0, 355687428096000.0, 6402373705728000.0,
+    121645100408832000.0, 2432902008176640000.0, 51090942171709440000.0,
+]
+
+/// Lanczos's constant `g`, and it less a half.
+const LANCZOS: f64 = 6.024680040776729583740234375
+const LANCZOS_LESS: f64 = 5.524680040776729583740234375
+
+const LANCZOS_NUM: [f64; 13] = [
+    23531376880.410759688572007674451636754734846804940, 42919803642.649098768957899047001988850926355848959,
+    35711959237.355668049440185451547166705960488635843, 17921034426.037209699919755754458931112671403265390,
+    6039542586.3520280050642916443072979210699388420708, 1439720407.3117216736632230727949123939715485786772,
+    248874557.86205415651146038641322942321632125127801, 31426415.585400194380614231628318205362874684987640,
+    2876370.6289353724412254090516208496135991145378768, 186056.26539522349504029498971604569928220784236328,
+    8071.6720023658162106380029022722506138218516325024, 210.82427775157934587250973392071336271166969580291,
+    2.5066282746310002701649081771338373386264310793408,
+]
+const LANCZOS_DEN: [f64; 13] = [
+    0.0, 39916800.0, 120543840.0, 150917976.0, 105258076.0, 45995730.0, 13339535.0, 2637558.0, 357423.0, 32670.0,
+    1925.0, 66.0, 1.0,
+]
+
+/// Lanczos's sum at `x`. Each branch takes the order that does not overflow.
+priv fn lanczos_sum(x: f64) -> f64 {
+    let num: f64 = 0.0
+    let den: f64 = 0.0
+    for i in 0..13 {
+        if x < 8.0 {
+            num = num * x + LANCZOS_NUM[12 - i]
+            den = den * x + LANCZOS_DEN[12 - i]
+        } else {
+            num = num / x + LANCZOS_NUM[i]
+            den = den / x + LANCZOS_DEN[i]
+        }
+    }
+    num / den
+}
+
+/// `sin(pi * x)` for a positive `x` that is no integer.
+priv fn sin_pi(x: f64) -> f64 {
+    let rest = x % 2.0
+    let n = ((4.0 * rest).to_u32() + 1) / 2
+    let y = std.f64.PI * (rest - 0.5 * n.to_f64())
+    match n {
+        0 | 4 => js.natives.sin(y),
+        1 => js.natives.cos(y),
+        2 => -js.natives.sin(y),
+        _ => -js.natives.cos(y),
+    }
+}
+
+pub fn gamma(x: f64) -> f64 {
+    if x == x.trunc() {
+        if x < 0.0 { return NAN }
+        if x == 0.0 { return 1.0 / x }
+        if x < 23.0 { return FACTORIALS[x.to_u32()] }
+    }
+    // Below this the result underflows with the sign of its interval, and above the next it
+    // overflows.
+    if x < -184.0 {
+        let rest = -x % 2.0
+        return if rest < 1.0 { -0.0 } else { 0.0 }
+    }
+    if x > 172.0 { return INF }
+    let size = x.abs()
+    if size < 5.551115123125783e-17 { return 1.0 / x }
+    let base = size + LANCZOS_LESS
+    let half_power = 0.5 * (size - 0.5)
+    // CPython's correction for the rounding of `base`.
+    let e = if size > LANCZOS_LESS { base - size - LANCZOS_LESS } else { base - LANCZOS_LESS - size }
+    let correction = LANCZOS * e / base
+    let first = lanczos_sum(size) * python.libm.exp(-base)
+    if x < 0.0 {
+        let reflected = -std.f64.PI / (size * sin_pi(size) * first)
+        let p = python.libm.pow(base, -half_power)
+        return (reflected - reflected * correction) * p * p
+    }
+    let p = python.libm.pow(base, half_power)
+    (first + first * correction) * p * p
+}
+
+/// The natural logarithm of `|gamma(x)|`.
+pub fn lgamma(x: f64) -> f64 {
+    if x == x.trunc() {
+        if x <= 0.0 || x == INF { return INF }
+        if x < 23.0 { return js.natives.log(FACTORIALS[x.to_u32()]) }
+    }
+    let size = x.abs()
+    if size < 5.551115123125783e-17 { return -js.natives.log(size) }
+    if size < 128.0 { return js.natives.log(gamma(x).abs()) }
+    let base = js.natives.log(size + LANCZOS_LESS) - 1.0
+    let first = (size - 0.5) * base + js.natives.log(lanczos_sum(size)) - LANCZOS
+    if x < 0.0 {
+        let reflected = std.f64.PI / (size * sin_pi(size))
+        return js.natives.log(reflected.abs()) - first
+    }
+    first
+}
+
+const SQRT_PI: f64 = 1.7724538509055160272981674833411451828
+
+/// `erfc(x)` for `x` from 1.5 by its continued fraction, without the cancellation of
+/// `1 - erf(x)`.
+priv fn erfc_tail(x: f64) -> f64 {
+    if x >= 30.0 { return 0.0 }
+    let square = x * x
+    let a: f64 = 0.0
+    let da: f64 = 0.5
+    let p: f64 = 1.0
+    let p_last: f64 = 0.0
+    let q = da + square
+    let q_last: f64 = 1.0
+    for _ in 0..50 {
+        a += da
+        da += 2.0
+        let b = da + square
+        let p_next = b * p - a * p_last
+        p_last = p
+        p = p_next
+        let q_next = b * q - a * q_last
+        q_last = q
+        q = q_next
+    }
+    p / q * x * python.libm.exp(-square) / SQRT_PI
+}
+
+pub fn erfc(x: f64) -> f64 {
+    if x.is_nan() { return x }
+    if x.abs() < 1.5 { return 1.0 - erf(x) }
+    if x > 0.0 { erfc_tail(x) } else { 2.0 - erfc_tail(-x) }
+}
+
+/// The error function: its Taylor series below 1.5 and the continued fraction above, as CPython
+/// computed it before it called the platform's `erf`.
+pub fn erf(x: f64) -> f64 {
+    if x.is_nan() { return x }
+    if x.abs() < 1.5 {
+        let sum: f64 = 0.0
+        let k: f64 = 25.5
+        let square = x * x
+        for _ in 0..25 {
+            sum = 2.0 + square * sum / k
+            k -= 1.0
+        }
+        return sum * x * python.libm.exp(-square) / SQRT_PI
+    }
+    if x > 0.0 { 1.0 - erfc_tail(x) } else { erfc_tail(-x) - 1.0 }
+}
+
+/// The IEEE 754 remainder of a finite `x` and a finite `y` that is not 0. It is exact, as `%` and
+/// the last step are, which picks the nearer of `m` and `m - |y|` and the even one of a tie.
+pub fn remainder(x: f64, y: f64) -> f64 {
+    let ax = x.abs()
+    let ay = y.abs()
+    let m = ax % ay
+    let c = ay - m
+    let r = if m < c { m } else if m > c { -c } else { m - 2.0 * (0.5 * (ax - m) % ay) }
+    if x.to_bits() >> 63 != 0 { -1.0 * r } else { r }
+}

@@ -188,7 +188,7 @@ priv fn mt_setstate(mut vm: python.Vm, a: python.call.Args) -> python.Value fail
         if w < 0 || w > limit { fail vm.raise_msg(.ValueError, b"invalid state") }
         words.push(w.to_u32())
     }
-    for i in 0..items.n { vm.heap.write_u32(s, i, words[i]) }
+    for i in 0..items.n { vm.heap.write_u32(s, i * 4, words[i]) }
     python.NONE
 }
 
