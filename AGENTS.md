@@ -488,7 +488,7 @@ These bugs are open on 0.0.26, and most pass `blood check`. Write the safe form 
 - **Compare a Wasm module with the Zig one through `blood/tools/wasm/lockstep.mjs EXPECTED ACTUAL`.** It checks replies, waiting lists, snapshots, and thaws across the two modules.
 - **Do not use LLVM 22's `experimental-mv` ABI.** It reads the second result of a call before the call when the first result is used to its right. `digit` in `blood/tools/wasm/self.ll` is the case.
 - **Build Linux programs for `x86_64-unknown-linux-musl`.** Zembed's Zig programs are static too. An empty static program started in 0.11 ms with 155 KB resident, against 0.59 ms and 1,564 KB with glibc and 0.17 ms and 428 KB in Zig.
-- **Link `zembed-cell` in the order of its calls.** `BLOOD_CC=$PWD/tools/order/clang` puts the functions of `blood/tools/order/functions.txt` first. The kernel maps text in 64 KB windows, so one cell held 1,760 KB of the text without the order and 676 KB with it. A stale list costs only pages, and `blood/tools/order/order.zig` records a new one.
+- **Link `zembed-cell` in the order of its calls.** `BLOOD_CC=$PWD/tools/order/clang` puts the functions of `blood/tools/order/functions.txt` first. The kernel maps text in 64 KB windows, so one cell held 1,760 KB of the text without the order and 676 KB with it. The mark `*` in the list keeps a function compiled for speed, and the rest compiles for size, which took the program from 3,126,600 to 2,752,488 bytes. A stale list costs pages, and a hot function without its mark loses its vector loops, so record the list after a change to a hot path with `blood/tools/order/order.zig`. A line in `blood/tools/order/natives.js` covers natives that the bench never calls. `--strip-blame` drops the source location that a trap prints, 259,864 bytes, and keeps the check. To find the location, run the same input on a build without the flag.
 - **Measure copies on musl.** Its `memcpy` ran 2.6 to 6.7 times slower than Zig's, and it frees blocks of about 8 KB and up slowly (#9187). Reuse large buffers.
 - **Keep `u64` indexes in loops.** `u32` indexes ran 15% to 33% slower in two of three loops.
 - **Take one local view of the bytecode.** Repeated `s.byte(i)` on an owned `str` checks where the text lives each time (G:perf).
@@ -553,7 +553,7 @@ zig build jsmod
 /tmp/conform --jsmod tests/js/modules.txt
 
 # JavaScript cases and typed cells, which take any program that speaks the cell's protocol.
-(cd blood && BLOOD_CC=$PWD/tools/order/clang blood build apps/zembed_cell --release --target x86_64-unknown-linux-musl -o /tmp/cell)
+(cd blood && BLOOD_CC=$PWD/tools/order/clang blood build apps/zembed_cell --release --strip-blame --target x86_64-unknown-linux-musl -o /tmp/cell)
 zig build jsdiff wasm wasm-ts
 J=$(ls -t .zig-cache/o/*/jsdiff | head -1)
 "$J" /tmp/cell tests/js --departures tests/js/departures.txt
