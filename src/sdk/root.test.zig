@@ -9109,3 +9109,21 @@ test "py: a slice with a step passes over text once" {
         \\
     , "");
 }
+
+test "py: normalize orders a long run of marks in linear time" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // CPython 3.13 printed this. A sort in quadratic time would take minutes.
+    try expectPython(box.py,
+        \\from unicodedata import normalize
+        \\from hashlib import sha256
+        \\marks = "\u0301\u0316\u0345\u031b\u0327" * 100000
+        \\for form in ("NFC", "NFD"): print(sha256(normalize(form, "e" + marks).encode()).hexdigest()[:8])
+        \\print(ascii(normalize("NFD", "\u0301\u0316" * 20))[:30], len(normalize("NFC", "e\u0301 " * 5000)))
+    , 0,
+        \\d9817153
+        \\0fae788f
+        \\'\u0316\u0316\u0316\u0316\u031 10000
+        \\
+    , "");
+}
