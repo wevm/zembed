@@ -1,5 +1,6 @@
 //! The Zig SDK over Zembed's C library. `add` makes the module `sdk`, which links the library
-//! that the release published for the target and image, or a local one that `library` names.
+//! that the release published for the target and image, or a local one that `library` or
+//! `libraries` names.
 const std = @import("std");
 const Build = std.Build;
 
@@ -15,6 +16,9 @@ pub const Options = struct {
     image: Image = .{},
     /// A library file to link in place of the release's, such as one built from a checkout.
     library: ?Build.LazyPath = null,
+    /// A directory to take the libraries from, for offline builds and several targets. It holds
+    /// each as `zembedcore-TARGET-IMAGE.a`, or `.lib` for Windows.
+    libraries: ?Build.LazyPath = null,
     /// Link the system's SQLite, for a `library` built with it. No released library is.
     sqlite: bool = false,
 };
@@ -86,13 +90,18 @@ fn examples(b: *Build, sdk: *Build.Module, options: Options) void {
         "pandas", "persist",  "python",     "replay",       "sdk",           "search", "shell",   "shipping",
         "store",  "tools",    "upgrade",
     }) |name| {
+        // Its scopes hold 8 MiB, less than a realm with Intl takes.
+        if (options.image.intl and std.mem.eql(u8, name, "os")) continue;
         const program = b.addExecutable(.{ .name = b.fmt("example-{s}", .{name}), .root_module = b.createModule(.{
             .root_source_file = b.path(b.fmt("../../examples/{s}.zig", .{name})),
             .target = options.target,
             .optimize = options.optimize,
             .imports = &.{.{ .name = "sdk", .module = sdk }},
         }) });
-        step.dependOn(&b.addRunArtifact(program).step);
+        const run = b.addRunArtifact(program);
+        // `locales` reads a locale file of the repository.
+        run.setCwd(b.path("../.."));
+        step.dependOn(&run.step);
     }
 }
 
@@ -105,6 +114,7 @@ pub fn arguments(b: *Build, target: Build.ResolvedTarget, optimize: std.builtin.
         .optimize = optimize,
         .image = .{ .lib = lib, .intl = intl },
         .library = b.option(Build.LazyPath, "library", "Link this C library in place of the release's"),
+        .libraries = b.option(Build.LazyPath, "libraries", "Take the C libraries of each target and image from this directory"),
         .sqlite = b.option(bool, "sqlite", "Link the system's SQLite, for a library built with it") orelse false,
     };
 }
@@ -137,19 +147,21 @@ fn link(b: *Build, sdk: *Build.Module, options: Options) void {
         options.image.lib,
         if (options.image.intl) "-intl" else "",
     });
+    const windows = options.target.result.os.tag == .windows;
+    if (options.libraries) |libraries|
+        return sdk.addObjectFile(libraries.path(b, b.fmt("{s}{s}", .{ name, if (windows) ".lib" else ".a" })));
     for (b.available_deps) |dep| {
         if (std.mem.eql(u8, dep[0], name)) break;
     } else {
         // A module cannot fail alone, so the missing file does when a program links it.
-        const missing = b.addFail(b.fmt("no release library {s} is pinned: pass -Dlibrary=PATH, or build a tagged release for a target it ships", .{name}));
+        const missing = b.addFail(b.fmt("no release library {s} is pinned: pass -Dlibrary or -Dlibraries, or build a tagged release for a target it ships", .{name}));
         const absent = b.addWriteFiles();
         absent.step.dependOn(&missing.step);
         return sdk.addObjectFile(absent.add("missing.a", ""));
     }
     // Null while the build runner still has to fetch the archive, after which it runs again.
     const core = b.lazyDependency(name, .{}) orelse return;
-    const file = if (options.target.result.os.tag == .windows) "zembedcore.lib" else "libzembedcore.a";
-    sdk.addObjectFile(core.path(file));
+    sdk.addObjectFile(core.path(if (windows) "zembedcore.lib" else "libzembedcore.a"));
 }
 
 // The release's name for a target, which is Rust's, as the crate links the same files.
