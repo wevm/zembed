@@ -246,7 +246,11 @@ fn show(sh: *Shell, e: *const Entry, path: Bytes, options: Show) Error!void {
 
 /// Looks a name up in PATH and records it with no hits. A name with a slash is a path.
 fn learn(sh: *Shell, name: Bytes) Error!bool {
-    assert(name.len > 0);
+    assert(sh.frames.items.len <= interp.max_frames);
+    if (name.len == 0) {
+        fail(sh, ": not found", .{});
+        return false;
+    }
     if (std.mem.indexOfScalar(u8, name, '/') != null) return true;
     if (builtins.isBuiltin(name)) return true;
     if (sh.env.functions.contains(name)) return true;

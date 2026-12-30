@@ -93,7 +93,6 @@ const specials = std.StaticStringMap(void).initComptime(.{
 
 pub fn isSpecial(name: Bytes) bool {
     assert(name.len <= max_len);
-    assert(name.len > 0);
     return specials.has(name);
 }
 
