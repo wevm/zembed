@@ -1709,7 +1709,10 @@ test "upper and lower case map a code point at each place in sixteen bytes" {
     let tmp: [u8; 4] = [0; 4]
     for c in CASES {
         for before: u64 in 0..17 {
-            let source: Vec<u8> = Vec.filled(before, 'q')
+            // The first letter ends the ASCII run, so the lanes start with it.
+            let source: Vec<u8> = Vec.filled(before + 2, 'q')
+            source[0] = 0xC3
+            source[1] = 0xA9
             source.push_bytes(tmp[..python.text.encode_cp(c, mut tmp)])
             source.push_bytes(std.bytes.of_str("àÀa"))
             check_cases(source)
