@@ -977,6 +977,10 @@ fn undefinedStop(i: usize, end: usize) Stop {
     return .{ .start = i, .end = end, .reason = "character maps to <undefined>" };
 }
 
+fn badMapping(vm: *Vm) Err {
+    return vm.typeError("the character mapping has the wrong type", .{});
+}
+
 /// `charmap_decode(data, mapping, pos)`: `(text, pos, stop)`, for a str table or a dict.
 fn charmapDecode(vm: *Vm, a: Args) Err!Value {
     try natives.arity(vm, a, "charmap_decode", 3, 3);
@@ -987,6 +991,7 @@ fn charmapDecode(vm: *Vm, a: Args) Err!Value {
     var out = Buf.init(vm);
     defer out.deinit();
     const is_str = text.isStr(vm, mapping);
+    if (!is_str and !object.isInstance(vm, mapping, vm.class(.dict))) return badMapping(vm);
     var stop: ?Stop = null;
     while (i < data.len) : (i += 1) {
         const ok = if (is_str) try mapStr(vm, mapping, data[i], &out) else try mapDict(vm, mapping, data[i], &out);
@@ -1097,6 +1102,9 @@ fn charmapEncode(vm: *Vm, a: Args) Err!Value {
     try natives.arity(vm, a, "charmap_encode", 3, 3);
     const s = try strArg(vm, a.at(0));
     const mapping = a.at(1);
+    if (!seq.isBytes(vm, mapping) and !object.isInstance(vm, mapping, vm.class(.dict))) {
+        return badMapping(vm);
+    }
     var p: Pos = .{ .char = try posArg(vm, a.at(2), text.len(vm, a.at(0))), .byte = 0 };
     p.byte = text.offsetIn(s, @intCast(p.char));
     try vm.charge(s.len / 4 + 1);

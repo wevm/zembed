@@ -43,7 +43,8 @@ const runner =
     \\import os
     \\# The host lets a module write only under its working directory, as regrtest's temp cwd.
     \\os.environ.setdefault("TMPDIR", os.getcwd())
-    \\import unittest, _native
+    \\import gc, unittest
+    \\_native = gc._native
     \\def say(kind, test, err=None):
     \\    _native.fuel_alarm(0, None)
     \\    tid = test.id() if hasattr(test, "id") else str(test)

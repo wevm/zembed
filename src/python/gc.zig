@@ -94,7 +94,7 @@ const Marker = struct {
 fn eachRoot(vm: *Vm, context: anytype, comptime visit: fn (@TypeOf(context), *u32) void, comptime visit_value: fn (@TypeOf(context), *Value) void) void {
     const r = &vm.roots;
     inline for (.{ "frame", "builtins", "modules", "interned", "prelude", "empty_tuple", "sys", "empty_str" }) |f| visit(context, &@field(r, f));
-    inline for (.{ "exc", "handled", "tail_callee", "tail_args", "tail_kwargs", "memory_error", "recursion_error", "switch_save", "switch_load", "preempt_fn", "preempt_globals", "alarm_fn" }) |f| visit_value(context, &@field(r, f));
+    inline for (.{ "native", "exc", "handled", "tail_callee", "tail_args", "tail_kwargs", "memory_error", "recursion_error", "switch_save", "switch_load", "preempt_fn", "preempt_globals", "alarm_fn" }) |f| visit_value(context, &@field(r, f));
     for (&r.classes) |*c| visit(context, c);
     for (&r.names) |*n| visit(context, n);
     for (&r.chars) |*c| visit(context, c);

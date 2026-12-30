@@ -321,7 +321,7 @@ def _tabledoc(cls, name, index):
     if cls is None or not _native_class(cls):
         return None
     import _native
-    return _native.prelude['_BuiltinDoc'].lookup(cls.__name__ + '.' + name, index)
+    return _native.builtin_doc.lookup(cls.__name__ + '.' + name, index)
 
 
 def classname(object, modname):

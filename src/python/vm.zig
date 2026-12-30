@@ -434,6 +434,8 @@ pub const Roots = struct {
     frame: u32 = 0,
     builtins: u32 = 0,
     modules: u32 = 0,
+    /// The `_native` module, which only library modules import.
+    native: Value = .none,
     interned: u32 = 0,
     /// The exception being raised while frames unwind, or None.
     exc: Value = .none,
@@ -861,6 +863,8 @@ pub const Vm = struct {
     trace_event: []const u8 = "",
     /// `thread_switch` returned, so the loop swaps threads before the next instruction.
     switch_pending: bool = false,
+    /// The key that signs the code objects `marshal` writes, once drawn from the host.
+    code_key: ?[32]u8 = null,
     /// With more than one thread, a preemption runs every `preempt_slice` units of fuel,
     /// when the fuel falls to `preempt_at`. Zero turns preemption off.
     preempt_slice: u64 = 0,
@@ -1066,13 +1070,11 @@ pub const Vm = struct {
         vm.heap.header(frame).flags &= ~heap_mod.parked;
         vm.roots.frame = frame;
         vm.roots.handled = load[1];
-        if (load[3] == .true) {
-            vm.depth = @intCast(load[2].asSmall());
-        } else {
-            vm.heap.field(frame, F.back).* = .none;
-            vm.setFrameInt(frame, F.mode, @backingInt(Mode.discard));
-            vm.depth = 1;
-        }
+        // The chain's own length, since a guest can write another depth into the record.
+        vm.depth = 1;
+        var back = vm.heap.field(frame, F.back).*;
+        while (back != .none) : (back = vm.heap.field(back.asRef(), F.back).*) vm.depth += 1;
+        assert(vm.depth <= max_depth);
         load[0] = .none;
         load[1] = .none;
     }

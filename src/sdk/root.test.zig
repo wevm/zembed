@@ -1130,13 +1130,15 @@ test "py: a nested interpreter spends its parent's fuel and memory" {
     const view = try box.scope(.{ .limits = .{ .fuel = 5_000_000, .memory_bytes = 32 << 20 } });
     // Each start pays for the realm image it copies, so the loop ends on the parent's fuel.
     try expectError(error.Limit, view.py.exec(
-        \\import _native, sys
+        \\import gc, sys
+        \\_native = gc._native
         \\for i in range(1000):
         \\    _native.run_python([sys.executable, '-c', 'pass'], '/work', [], b'', False, [])
     , .{}));
     // The child's heap is the part of its parent's above the parent's live cells.
     try expectPython(view.py,
-        \\import _native, sys
+        \\import gc, sys
+        \\_native = gc._native
         \\keep = bytes(16 << 20)
         \\child = 'x = bytes(20 << 20)'
         \\r = _native.run_python([sys.executable, '-c', child], '/work', [], b'', False, [])
@@ -2547,10 +2549,102 @@ test "py: eval of a generator's code makes the generator" {
     , 0, "[('generator', 'orders'), ('coroutine', 'ship')] A-1\nsent None\n", "");
 }
 
-test "py: marshal signs code after its hash module becomes unimportable" {
+test "py: a guest cannot import _native, and its functions refuse wrong arguments" {
     var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
     defer box.deinit();
-    // `marshal` loads its hash with itself, as CPython's C marshal needs no import. CPython
+    // A library module's globals still hold `_native`, so each function gets each value in
+    // each number of arguments. The last line prints only if none of them stopped the host.
+    try expectPython(box.py,
+        \\import gc, importlib, sys
+        \\for load in (lambda: __import__('_native'), lambda: importlib.import_module('_native')):
+        \\    try:
+        \\        load()
+        \\    except ModuleNotFoundError as e:
+        \\        print(e)
+        \\print('_native' in sys.modules, '_type_call' in sorted.__globals__)
+        \\class Price(int): pass
+        \\values = [None, 7, -1, 1 << 70, 2.5, 'sku', b'sku', bytearray(3), [], [1, 'a'], (), (1, 2),
+        \\          {}, {1}, Price, Price(5), len, (lambda: 1), (lambda: 1).__code__, iter([1]),
+        \\          (n for n in 'a'), sys._getframe(), KeyError(1), enumerate('a'), range(3)]
+        \\native = gc._native
+        \\calls = 0
+        \\for name, f in list(vars(native).items()):
+        \\    if not callable(f) or name.startswith(('__', 'thread_', 'trace_')):
+        \\        continue
+        \\    for count in range(7):
+        \\        for value in values:
+        \\            calls += 1
+        \\            try:
+        \\                f(*[value] * count)
+        \\            except Exception:
+        \\                pass
+        \\print(calls > 30_000)
+    , 0, "No module named '_native'\nNo module named '_native'\nFalse False\nTrue\n", "");
+}
+
+test "py: code that a guest forges for marshal is refused" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // The bytecode of `lambda: 42` with one more byte, under the tag of the original. CPython
+    // has no tag, and reads this library's code no more than this library reads CPython's.
+    try expectPython(box.py,
+        \\import gc, marshal
+        \\parts = gc._native.code_parts((lambda: 42).__code__)
+        \\print(eval(gc._native.code_make(parts)))
+        \\try:
+        \\    gc._native.code_make((parts[0] + b'\0',) + parts[1:])
+        \\except ValueError as e:
+        \\    print(e)
+        \\print(hasattr(marshal, '_KEY'))
+    , 0, "42\nbad marshal data (code from another process)\nFalse\n", "");
+}
+
+test "py: marshal writes a module of many functions" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // The bound on nested code counts depth, so functions beside one another never reach it.
+    try expectPython(box.py,
+        \\import marshal
+        \\source = ''.join(f'def f{i}():\n    return lambda: {i}\n' for i in range(300))
+        \\code = marshal.loads(marshal.dumps(compile(source, 'price.py', 'exec')))
+        \\scope = {}
+        \\exec(code, scope)
+        \\print(sum(scope[f'f{i}']()() for i in range(300)))
+    , 0, "44850\n", "");
+}
+
+test "py: a damaged struct or csv state raises instead of stopping the host" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    try expectPython(box.py,
+        \\import csv, struct
+        \\s = struct.Struct('<iq')
+        \\said = set()
+        \\for codes in (b'', b'\1' + b'i' * 25, b'\7' + s._codes[1:], s._codes[:-1]):
+        \\    s._codes = codes
+        \\    for use in (lambda: s.pack(1, 2), lambda: s.unpack(bytes(12))):
+        \\        try:
+        \\            use()
+        \\        except ValueError as e:
+        \\            said.add(str(e))
+        \\print(said)
+        \\rows = csv.reader(['sku,price', '"a,1'])
+        \\for i in range(len(rows._st)):
+        \\    held = rows._st[i]
+        \\    rows._st[i] = 'damaged'
+        \\    try:
+        \\        next(rows)
+        \\    except (TypeError, StopIteration):
+        \\        pass
+        \\    rows._st[i] = held
+        \\print('done')
+    , 0, "{'bad struct codes'}\ndone\n", "");
+}
+
+test "py: marshal signs code without its hash module" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // The machine signs the code, as CPython's C marshal needs no import. CPython
     // 3.15 printed this.
     try expectPython(box.py,
         \\import marshal, sys
@@ -6388,7 +6482,8 @@ test "py: a nested interpreter's flags follow its options and environment" {
     defer box.deinit();
     // `-E` hides PYTHONDEVMODE, and `-I` isolates the child and keeps its path safe.
     try expectPython(box.py,
-        \\import _native, sys
+        \\import gc, sys
+        \\_native = gc._native
         \\fields = 'dev_mode ignore_environment isolated safe_path'.split()
         \\show = f'import sys; print(*(getattr(sys.flags, n) for n in {fields!r}))'
         \\for opts in ([], ['-E'], ['-I', '-X', 'dev']):

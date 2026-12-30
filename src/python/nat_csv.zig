@@ -104,16 +104,23 @@ const Dialect = struct {
 
     /// The dialect from the tuple `_csv._dialect_key` builds: delimiter, quotechar and
     /// escapechar as code points or -1, then doublequote, skipinitialspace, strict and quoting.
-    fn of(vm: *Vm, v: Value) Dialect {
+    /// A guest can replace the one a reader or writer keeps, so a damaged one is TypeError.
+    fn of(vm: *Vm, v: Value) Err!Dialect {
+        const bad = "bad csv dialect";
+        if (!v.isRef() or vm.heap.kind(v.asRef()) != .tuple) return vm.typeError(bad, .{});
         const t = object.tupleItems(vm, v.asRef());
-        assert(t.len == 7);
+        if (t.len != 7) return vm.typeError(bad, .{});
+        for (t) |x| if (!x.isSmall() or x.asSmall() > 0x10ffff) return vm.typeError(bad, .{});
         const cp = struct {
             fn f(x: Value) u32 {
                 return if (x.asSmall() < 0) unset else @intCast(x.asSmall());
             }
         }.f;
-        const q: u8 = @intCast(t[6].asSmall());
-        assert(q <= @backingInt(Quoting.notnull));
+        const quoting = t[6].asSmall();
+        if (quoting < 0 or quoting > @backingInt(Quoting.notnull)) return vm.typeError(bad, .{});
+        const q: u8 = @intCast(quoting);
+        const unquotable = cp(t[1]) == unset and q != @backingInt(Quoting.none);
+        if (cp(t[0]) == unset or unquotable) return vm.typeError(bad, .{});
         return .{
             .delimiter = cp(t[0]),
             .quotechar = cp(t[1]),
@@ -551,23 +558,35 @@ fn stateItems(vm: *Vm, st: Value) Err![]Value {
     if (coll.listLen(vm, st.asRef()) != R.count) return vm.typeError("bad csv reader", .{});
     const items = coll.listItems(vm, st.asRef());
     assert(items.len == R.count);
+    // A guest can write any value into the list, so each field a reader relies on is checked.
+    const lines = items[R.line_num];
+    if (!lines.isSmall() or lines.asSmall() < 0 or lines.asSmall() > max_lines) {
+        return vm.typeError("bad csv reader", .{});
+    }
     return items;
 }
 
-fn limitOf(vm: *Vm, st: []Value) i64 {
-    const limits = coll.listItems(vm, st[R.limit].asRef());
-    assert(limits.len == 1);
+/// The most lines a reader counts, which leaves room for one record's lines.
+const max_lines = 1 << 40;
+
+fn limitOf(vm: *Vm, st: []Value) Err!i64 {
+    const l = st[R.limit];
+    if (!l.isRef() or vm.heap.kind(l.asRef()) != .list or coll.listLen(vm, l.asRef()) != 1) {
+        return vm.typeError("bad csv reader", .{});
+    }
+    const limits = coll.listItems(vm, l.asRef());
+    if (!num.isInt(vm, limits[0])) return vm.typeError("bad csv reader", .{});
     const negative = num.isNegative(vm, limits[0]);
     const far: i64 = if (negative) std.math.minInt(i64) else std.math.maxInt(i64);
     return num.toI64(vm, limits[0]) orelse far;
 }
 
-fn parser(vm: *Vm, st: []Value) Parser {
+fn parser(vm: *Vm, st: []Value) Err!Parser {
     return .{
         .vm = vm,
-        .d = Dialect.of(vm, st[R.dialect]),
+        .d = try Dialect.of(vm, st[R.dialect]),
         .field = Buf.init(vm),
-        .limit = limitOf(vm, st),
+        .limit = try limitOf(vm, st),
         .err = st[R.err],
     };
 }
@@ -593,14 +612,14 @@ pub fn readerNext(vm: *Vm, a: Args) Err!Value {
 /// over as many lines as the record takes.
 fn readRecord(vm: *Vm, st: []Value, src: *Source) Err!Value {
     const first = try take(vm, src);
-    const d = Dialect.of(vm, st[R.dialect]);
+    const d = try Dialect.of(vm, st[R.dialect]);
     if (first == .line) {
         src.lines += 1;
         src.bytes += first.line.bytes.len;
-        const limit = limitOf(vm, st);
+        const limit = try limitOf(vm, st);
         if (try simpleRecord(vm, d, limit, first.line.bytes, src.ascii)) |record| return record;
     }
-    var p = parser(vm, st);
+    var p = try parser(vm, st);
     p.init();
     defer p.deinit();
     var next = first;
@@ -686,7 +705,13 @@ fn parseLine(vm: *Vm, a: Args) Err!Value {
     try natives.arity(vm, a, "csv_parse_line", 2, 2);
     const st = try stateItems(vm, a.at(0));
     const line = a.at(1);
-    var p = parser(vm, st);
+    const held = st[R.fields];
+    const resumes = held.isRef() and vm.heap.kind(held.asRef()) == .list and
+        text.isStr(vm, st[R.field]) and st[R.state].isSmall() and st[R.state].asSmall() >= 0 and
+        st[R.state].asSmall() <= @backingInt(State.after_escaped_crnl);
+    if (!resumes) return vm.typeError("bad csv reader", .{});
+    if (line != .none and !text.isStr(vm, line)) return vm.typeError("bad csv line", .{});
+    var p = try parser(vm, st);
     p.init();
     defer p.deinit();
     const items = st;
@@ -704,7 +729,7 @@ fn parseLine(vm: *Vm, a: Args) Err!Value {
     if (line == .none) try p.save() else try p.line(text.slice(vm, line), false);
     const fields = try coll.newList(vm, p.fields.items);
     const field = try text.newStrChars(vm, p.sofar(), @intCast(p.chars));
-    try vm.charge(text.slice(vm, line).len / 16 + 1);
+    try vm.charge((if (line == .none) 0 else text.slice(vm, line).len) / 16 + 1);
     const out = st;
     out[R.fields] = fields;
     out[R.field] = field;
@@ -749,7 +774,10 @@ fn join(vm: *Vm, a: Args) Err!Value {
     const flags = a.at(2);
     const cls = object.classOf(vm, row);
     if (cls != vm.class(.list) and cls != vm.class(.tuple)) return .not_implemented;
-    const d = Dialect.of(vm, st[W.dialect]);
+    if (st.len != W.count or !text.isStr(vm, st[W.lineterminator])) {
+        return vm.typeError("bad csv writer", .{});
+    }
+    const d = try Dialect.of(vm, st[W.dialect]);
     var w: Writer = .{
         .vm = vm,
         .d = d,
@@ -761,6 +789,9 @@ fn join(vm: *Vm, a: Args) Err!Value {
     var tmp = Buf.init(vm);
     defer tmp.deinit();
     const items = (try coll.fastItems(vm, row)).?;
+    if (flags != .none and coll.listLen(vm, flags.asRef()) != items.len) {
+        return vm.typeError("bad csv writer", .{});
+    }
     var null_field = false;
     for (items, 0..) |v, i| {
         const t = try fieldText(vm, v, &tmp) orelse return .not_implemented;
@@ -840,6 +871,9 @@ const Writer = struct {
             try body.add(s[start..i]);
         }
         if (!first) try w.out.cp(@intCast(d.delimiter));
+        if (quoted and d.quotechar == unset) {
+            return w.vm.typeError("quotechar must be set if quoting enabled", .{});
+        }
         if (quoted) try w.out.cp(@intCast(d.quotechar));
         try w.out.add(body.items());
         if (quoted) try w.out.cp(@intCast(d.quotechar));
