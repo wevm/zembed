@@ -438,7 +438,7 @@ priv fn Shell.open_read(mut sh: Shell, x: u64, fd: u32, op: syntax.RedirectOp, p
 }
 
 /// Opens `path` as descriptor `fd` of command `x`.
-priv fn Shell.open_path(mut sh: Shell, x: u64, fd: u32, op: syntax.RedirectOp, path: [u8]) needs { files.Host } fails { Error } {
+fn Shell.open_path(mut sh: Shell, x: u64, fd: u32, op: syntax.RedirectOp, path: [u8]) needs { files.Host } fails { Error } {
     if sh.env.options.restricted && !(op is .Read) {
         sh.report([path, ": restricted: cannot redirect output"])
         fail .Redirect

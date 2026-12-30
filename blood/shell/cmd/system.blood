@@ -1,16 +1,90 @@
-// A stub of src/shell/builtins.zig (`which` to `tty`) at 6818f0cd, which has yet to be ported.
+// Ports `which` and the commands of fixed facts of src/shell/builtins.zig at 6818f0cd.
 namespace shell.cmd.system
 
-pub fn which(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } { shell.not_ported(mut sh, argv)? }
+pub fn which(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } {
+    let all = false
+    let silent = false
+    let at: u64 = 1
+    while at < argv.len() && argv[at].len() > 1 && argv[at][0] == '-' {
+        at += 1
+        if argv[at - 1][..] == b"--" { break }
+        for c in argv[at - 1][1..] {
+            if c == 'a' { all = true } else if c == 's' { silent = true } else { return 2 }
+        }
+    }
+    if at >= argv.len() { return 1 }
+    let status: u8 = 0
+    for name in argv[at..] {
+        let found = programs(mut sh, name, all)
+        if found.is_empty() { status = 1 }
+        if !silent { for path in found { sh.print(1, [path[..], "\n"])? } }
+    }
+    status
+}
 
-pub fn uname(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } { shell.not_ported(mut sh, argv)? }
+/// The programs of a name on PATH: the first, or all.
+priv fn programs(mut sh: shell.Shell, name: [u8], all: bool) -> Vec<Vec<u8>> needs { files.Host } {
+    let out: Vec<Vec<u8>> = []
+    if name.is_empty() { return out }
+    if shell.has_byte(name, '/') {
+        if sh.command_path(name) is .Some(path) { out.push(path) }
+        return out
+    }
+    let path = sh.scalar_or("PATH", "")
+    let at: u64 = 0
+    while at <= path.len() {
+        let end = shell.find_or_end(path, at, ':')
+        let dir: [u8] = if end == at { "." } else { path[at..end] }
+        at = end + 1
+        let full = shell.concat([dir, "/", name])
+        let hit = if dir == b"/usr/bin" || dir == b"/bin" { sh.provides(name) } else {
+            match sh.stat(full) { .Some(st) => !st.directory && st.meta.mode & 73 != 0, .None => false }
+        }
+        if !hit { continue }
+        out.push(full)
+        if !all { break }
+    }
+    out
+}
 
-pub fn id(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } { shell.not_ported(mut sh, argv)? }
+pub fn uname(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } {
+    let f = shell.flags(argv)
+    sh.write(1, if f.has('a') { "Linux zembed 6.1.0 #1 SMP x86_64 GNU/Linux\n" } else if f.has('m') { "x86_64\n" } else { "Linux\n" })?
+    0
+}
 
-pub fn whoami(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } { shell.not_ported(mut sh, argv)? }
+pub fn id(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } {
+    let f = shell.flags(argv)
+    let one = f.has('u') || f.has('g')
+    sh.write(1, if !one { "uid=1000(user) gid=1000(user) groups=1000(user)\n" } else if f.has('n') { "user\n" } else { "1000\n" })?
+    0
+}
 
-pub fn hostname(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } { shell.not_ported(mut sh, argv)? }
+pub fn whoami(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } {
+    sh.write(1, "user\n")?
+    0
+}
 
-pub fn tty(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } { shell.not_ported(mut sh, argv)? }
+pub fn hostname(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } {
+    sh.write(1, "zembed\n")?
+    0
+}
 
-pub fn chown(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } { shell.not_ported(mut sh, argv)? }
+pub fn tty(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } {
+    sh.write(1, "not a tty\n")?
+    1
+}
+
+/// `chown` and `sync`: the volume has one owner and writes through, so they only check that each
+/// operand but the first exists.
+pub fn chown(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } {
+    let status: u8 = 0
+    let f = shell.flags(argv)
+    if f.operands.len() < 2 { return 0 }
+    for path in f.operands[1..] {
+        if sh.exists(path) { continue }
+        sh.print(2, [argv[0][..], ": cannot access '", path[..], "': No such file or directory\n"])?
+        status = 1
+    }
+    status
+}

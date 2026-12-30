@@ -287,7 +287,7 @@ priv fn Shell.share_frames(sh: Shell, mut child: Shell) {
     child.base = child.frames.len()
 }
 
-priv fn Shell.new_pipe(mut sh: Shell) -> u32 fails { Error } {
+fn Shell.new_pipe(mut sh: Shell) -> u32 fails { Error } {
     let free: Option<u64> = .None
     let live: u64 = 0
     for i in 0..sh.k.pipes.len() { if sh.k.pipes[i].live { live += 1 } else { free = .Some(i) } }
@@ -820,7 +820,7 @@ priv fn Shell.has_ended(sh: Shell, pid: u32) -> bool {
 struct Waited { status: u8, pid: Option<u32>, end_ns: i64 }
 
 /// What process `me`, which waits, has to wait for no longer.
-priv fn Shell.waited(sh: Shell, me: u64) -> Option<Waited> {
+fn Shell.waited(sh: Shell, me: u64) -> Option<Waited> {
     let q = sh.proc(me)
     let out = Waited { status: 0, pid: .None, end_ns: q.now }
     if q.p.targets.is_empty() {
@@ -851,7 +851,7 @@ priv fn Shell.waited(sh: Shell, me: u64) -> Option<Waited> {
 }
 
 /// Ends the wait of the running process.
-priv fn Shell.complete_wait(mut sh: Shell, found: Waited) needs { files.Host } {
+fn Shell.complete_wait(mut sh: Shell, found: Waited) needs { files.Host } {
     sh.now = std.num.max(sh.now, found.end_ns)
     sh.status = found.status
     if sh.p.fg_int && found.status == 130 {
@@ -873,13 +873,13 @@ priv fn Shell.complete_wait(mut sh: Shell, found: Waited) needs { files.Host } {
 }
 
 /// Sets the variable of `wait -p`.
-priv fn Shell.report_pid(mut sh: Shell, pid: u32) needs { files.Host } {
+fn Shell.report_pid(mut sh: Shell, pid: u32) needs { files.Host } {
     let name: Vec<u8> = match sh.p.report { .Some(n) => n.clone(), .None => return }
     sh.set_var(name, number(pid.to_i64()), SetOptions {}) ?? ()
 }
 
 /// Forgets a process that ended, but not its status.
-priv fn Shell.reap_pid(mut sh: Shell, pid: u32) {
+fn Shell.reap_pid(mut sh: Shell, pid: u32) {
     for i in 0..sh.k.procs.len() {
         if i == sh.k.at || sh.k.procs[i].p.pid != pid || !(sh.k.procs[i].p.state is .Done) { continue }
         return sh.forget(i)
@@ -1024,7 +1024,7 @@ priv fn Shell.signal_at(mut q: Shell, sig: u32, now: i64) {
     if slept && q.p.state is .Run { q.now = std.num.min(q.now, now) }
 }
 
-priv fn Shell.take_signal(mut q: Shell, sig: u32) {
+fn Shell.take_signal(mut q: Shell, sig: u32) {
     if sig == 18 && q.p.state is .Stopped(_) { q.p.state = q.p.before }
     if sig == 0 || q.ignores(sig) { return }
     let catchable = sig != 9 && sig != 19

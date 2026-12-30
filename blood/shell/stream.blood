@@ -1,0 +1,231 @@
+// Ports src/shell/utils/root.zig, utils/context.zig and `utility` of src/shell/interp.zig at
+// 6818f0cd: the commands that only read and write text.
+//
+// A stream command sees its arguments, one input and the environment, and nothing of the shell. It
+// has two parts in the module of its group: `accepts` says whether it takes its arguments, and
+// `run` writes to a `Sink` through calls that fail at the output limit.
+namespace shell
+
+/// Why a stream command ended without a status.
+@derive(Copy, Eq)
+pub enum StreamError { Unsupported, Denied, Limit }
+
+/// One run of a stream command.
+pub struct Stream {
+    args: [Vec<u8>]
+    stdin: [u8]
+    /// What the input is called in messages. It grants no read.
+    input_name: Option<[u8]>
+    env: [Entry2]
+    /// The files of `cat`, by their operands.
+    files: [Entry2]
+}
+
+/// What a stream command wrote.
+pub struct Sink { out: Vec<u8> = [], err: Vec<u8> = [], limit: u64 }
+
+const STREAM_ERRORS: u64 = 64 << 10
+
+/// Appends to standard output.
+pub fn Sink.put(mut s: Sink, bytes: [u8]) fails { StreamError } {
+    if s.out.len() + bytes.len() > s.limit { fail .Limit }
+    s.out.push_bytes(bytes)
+}
+
+@inline
+pub fn Sink.put_byte(mut s: Sink, c: u8) fails { StreamError } {
+    if s.out.len() >= s.limit { fail .Limit }
+    s.out.push(c)
+}
+
+/// Appends to standard error.
+pub fn Sink.complain(mut s: Sink, parts: [[u8]]) fails { StreamError } {
+    let text = concat(parts)
+    if s.err.len() + text.len() > STREAM_ERRORS { fail .Limit }
+    s.err.push_bytes(text)
+}
+
+/// Whether the arguments stay within the bounds of every stream command.
+priv fn args_bounded(args: [Vec<u8>]) -> bool {
+    if args.len() > 4096 { return false }
+    for a in args { if a.len() > 1 << 20 { return false } }
+    true
+}
+
+/// Whether stream command `name` takes `args`.
+pub fn stream_accepts(name: [u8], args: [Vec<u8>]) -> bool {
+    let .Some(group) = find_stream(name) else { return false }
+    args_bounded(args) && group_accepts(group, name, args)
+}
+
+priv fn group_accepts(group: Group, name: [u8], args: [Vec<u8>]) -> bool {
+    match group {
+        .Basic => cmd.basic.accepts(name, args)
+        .Binary => cmd.binary.accepts(name, args)
+        .Lines => cmd.lines.accepts(name, args)
+        .Scalars => cmd.scalars.accepts(name, args)
+    }
+}
+
+/// Whether the last of `args` can only be a file, by the grammar of a filter.
+priv fn last_is_file(group: Group, name: [u8], args: [Vec<u8>]) -> bool {
+    if args.is_empty() || args.len() > 4096 { return false }
+    let last = args[args.len() - 1][..]
+    if last.is_empty() || last.len() > 4096 || last[0] == '-' || has_byte(last, 0) { return false }
+    let before = args[..args.len() - 1]
+    if !args_bounded(before) || group_accepts(group, name, args) { return false }
+    match group {
+        .Lines => cmd.lines.accepts_file(name, before)
+        .Binary => cmd.binary.accepts_file(name, before)
+        _ => false
+    }
+}
+
+/// Where the files of a filter start in its arguments, or `None` if it has none.
+fn input_files(name: [u8], args: [Vec<u8>]) -> Option<u64> {
+    if args.len() > 4096 { return .None }
+    let group = find_stream(name)?
+    let k = args.len()
+    while k > 0 {
+        k -= 1
+        let arg = args[k][..]
+        if arg.is_empty() || arg.len() > 4096 || arg[0] == '-' || has_byte(arg, 0) { return .None }
+        if !last_is_file(group, name, args[..k + 1]) { continue }
+        // Only these take more than one file.
+        let many = among(name, ["rev", "tac", "fold", "od", "expand", "unexpand", "fmt", "strings"])
+        return if k + 1 == args.len() || many { .Some(k) } else { .None }
+    }
+    .None
+}
+
+/// Runs a stream command as the command of frame `x`.
+fn Shell.run_stream(mut sh: Shell, x: u64, argv: [Vec<u8>]) needs { files.Host } fails { Error } {
+    let name = argv[0][..]
+    let args = argv[1..].to_vec()
+    if name == b"base64" {
+        if output_operand(args) is .Some(k) {
+            let path = args[k + 1].clone()
+            match try sh.open_path(x, 1, .Write, path) {
+                .Ok(_) => {}
+                .Err(.Redirect) => return sh.finish(1)
+                .Err(e) => fail e
+            }
+            let _ = try args.remove(k)
+            let _ = try args.remove(k)
+        }
+    }
+    // A script on standard input stays there for the shell.
+    let input = sh.input()
+    let pos = if input is .Some(i) { sh.k.ins[i].pos } else { 0 }
+    let done = try sh.stream_status(name, args)
+    if input is .Some(i) && sh.k.ins[i].feed { sh.k.ins[i].pos = pos }
+    sh.finish(done?)
+}
+
+priv fn Shell.stream_status(mut sh: Shell, name: [u8], args: [Vec<u8>]) -> u8 needs { files.Host } fails { Error } {
+    let entries: Vec<Entry2> = []
+    if name == b"cat" {
+        for arg in args {
+            if arg[..] == b"-" || arg.len() > 1 && arg[0] == '-' { continue }
+            let .Ok(value) = try sh.read_path(arg) else { continue }
+            entries.push(Entry2 { name: arg.clone(), value })
+        }
+    } else if input_files(name, args) is .Some(k) {
+        return sh.stream_files(name, args[..k], args[k..])?
+    }
+    let stdin = sh.take_input()
+    sh.stream_once(name, args, stdin, .None, entries)?
+}
+
+/// Where `base64 -o FILE` names its output.
+priv fn output_operand(args: [Vec<u8>]) -> Option<u64> {
+    for i in 0..args.len() {
+        if args[i][..] == b"--" { return .None }
+        if args[i][..] == b"-o" && i + 1 < args.len() { return .Some(i) }
+    }
+    .None
+}
+
+/// Runs a filter on each file, except `od`, which reads its files as one text.
+priv fn Shell.stream_files(mut sh: Shell, name: [u8], args: [Vec<u8>], paths: [Vec<u8>]) -> u8 needs { files.Host } fails { Error } {
+    let joined = name == b"od"
+    let all: Vec<u8> = []
+    let status: u8 = 0
+    for path in paths {
+        let data = match try sh.read_path(path) {
+            .Ok(data) => data
+            .Err(e) => {
+                let why = io_message(e)
+                if name == b"rev" { sh.print(2, ["rev: cannot open ", path[..], ": ", why, "\n"])? } else if name == b"tac" {
+                    sh.print(2, ["tac: failed to open '", path[..], "' for reading: ", why, "\n"])?
+                } else { sh.print(2, [name, ": ", path[..], ": ", why, "\n"])? }
+                status = 1
+                continue
+            }
+        }
+        if joined { all.push_bytes(data); continue }
+        status = std.num.max(status, sh.stream_once(name, args, data, .Some(path[..]), [])?)
+    }
+    if !joined || all.is_empty() && status != 0 { return status }
+    let label: Option<[u8]> = if paths.len() == 1 { .Some(paths[0][..]) } else { .None }
+    std.num.max(status, sh.stream_once(name, args, all, label, [])?)
+}
+
+/// Runs a stream command on one text and writes what it wrote.
+priv fn Shell.stream_once(mut sh: Shell, name: [u8], args: [Vec<u8>], stdin: [u8], label: Option<[u8]>, entries: [Entry2]) -> u8 needs { files.Host } fails { Error } {
+    if name == b"expr" && sh.expr_match(args)? is .Some(status) { return status }
+    let env = sh.program_env()
+    let s = Stream { args, stdin, input_name: label, env, files: entries }
+    let w = Sink { limit: std.num.min(stdin.len() * 4 + (1 << 20), 32 << 20) }
+    let done = try run_group(name, s, mut w)
+    match done {
+        .Ok(status) => {
+            sh.write(1, w.out)?
+            sh.write(2, w.err)?
+            sh.check_write(name, status)
+        }
+        .Err(e) => {
+            sh.report([name, ": ", match e {
+                .Unsupported => "unsupported arguments"
+                .Denied => "permission denied"
+                .Limit => "output limit reached"
+            }])
+            2
+        }
+    }
+}
+
+priv fn run_group(name: [u8], s: Stream, mut w: Sink) -> u8 fails { StreamError } {
+    if s.stdin.len() > 16 << 20 { fail .Limit }
+    if !stream_accepts(name, s.args) { fail .Unsupported }
+    match find_stream(name) {
+        .Some(.Basic) => cmd.basic.run(name, s, mut w)?
+        .Some(.Binary) => cmd.binary.run(name, s, mut w)?
+        .Some(.Lines) => cmd.lines.run(name, s, mut w)?
+        .Some(.Scalars) => cmd.scalars.run(name, s, mut w)?
+        .None => fail .Unsupported
+    }
+}
+
+/// `expr TEXT : PATTERN` and `expr match TEXT PATTERN`. `None` for any other form.
+priv fn Shell.expr_match(mut sh: Shell, args: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { Error } {
+    if args.len() != 3 { return .None }
+    let keyword = args[0][..] == b"match"
+    if !keyword && args[1][..] != b":" { return .None }
+    let text = args[if keyword { 1 } else { 0 }][..]
+    let pattern = args[2][..]
+    let anchored = if starts(pattern, "^") { pattern.to_vec() } else { concat(["^", pattern]) }
+    let .Ok(re) = try regex.compile(regex.from_basic(anchored), false) else { return .None }
+    let spans = re.search(text, 0)?
+    if find_text(pattern, 0, "\\(") is .Some(_) {
+        let group: [u8] = match spans {
+            .Some(g) => if g.len() > 1 && g[1] is .Some(at) { text[at.start..at.end] } else { "" }
+            .None => ""
+        }
+        sh.print(1, [group, "\n"])?
+        return .Some(if group.is_empty() { 1 } else { 0 })
+    }
+    let len: u64 = match spans { .Some(g) => if g[0] is .Some(at) { at.end - at.start } else { 0 }, .None => 0 }
+    sh.print(1, [number(len.to_i64())[..], "\n"])?
+    .Some(if len == 0 { 1 } else { 0 })
+}

@@ -42,7 +42,7 @@ priv fn Shell.stdout_id(sh: Shell) -> Option<u32> {
 }
 
 /// Reports a write that failed. Returns the status that remains.
-priv fn Shell.check_write(mut sh: Shell, name: [u8], status: u8) -> u8 needs { files.Host } {
+fn Shell.check_write(mut sh: Shell, name: [u8], status: u8) -> u8 needs { files.Host } {
     let .Some(o) = sh.stdout_id() else {
         if !sh.bad_write || !(sh.env.fd(1) is .In(_)) { return status }
         sh.bad_write = false
