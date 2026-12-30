@@ -1,6 +1,258 @@
-// A stub of src/shell/sums.zig at 6818f0cd, which has yet to be ported.
+// Ports the commands of src/shell/sums.zig at 540b43a6: md5sum, the sha*sum commands and b2sum as in
+// GNU coreutils 9.4, Perl's shasum 6.02, and BSD's md5. `shell.sums` has the lines they share.
 namespace shell.cmd.sums
 
-pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } { shell.not_ported(mut sh, argv)? }
+struct Options {
+    name: Vec<u8>
+    algo: u64
+    /// Perl's shasum, whose messages and checks differ from GNU's.
+    perl: bool
+    check: bool = false
+    binary: bool = false
+    tag: bool = false
+    zero: bool = false
+    quiet: bool = false
+    status: bool = false
+    strict: bool = false
+    warn: bool = false
+    ignore_missing: bool = false
+    files: Vec<Vec<u8>> = []
+}
 
-pub fn md5(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } { shell.not_ported(mut sh, argv)? }
+pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } {
+    let name = shell.base_name(argv[0])
+    let perl = name == b"shasum"
+    let o = Options { name: name.to_vec(), algo: if perl { shell.sums.SHA1 } else { shell.sums.of_command(name) ?? 0 }, perl }
+    if o.read(mut sh, argv) is .Some(status) { return status }
+    if o.files.is_empty() { o.files.push(b"-".to_vec()) }
+    let status: u8 = 0
+    for path in o.files {
+        if !(if o.check { check(mut sh, o, path)? } else { write(mut sh, o, path)? }) { status = 1 }
+    }
+    status
+}
+
+/// Reports a wrong command line and returns its status.
+priv fn Options.refuse(o: Options, mut sh: shell.Shell, parts: [[u8]]) -> u8 needs { files.Host } {
+    let text = shell.concat(parts)
+    if o.perl { sh.usage(["shasum: ", text, "\nType shasum -h for help"]); return 1 }
+    sh.try_help(o.name, [text], 1)
+}
+
+/// Reads the command line. Returns a status if it ends the command.
+priv fn Options.read(mut o: Options, mut sh: shell.Shell, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } {
+    let i: u64 = 1
+    let done = false
+    while i < argv.len() {
+        let arg: [u8] = argv[i]
+        i += 1
+        if done || arg.len() < 2 || arg[0] != '-' { o.files.push(arg.to_vec()); continue }
+        if arg == b"--" { done = true; continue }
+        if arg[1] == '-' {
+            if !o.set_long(arg) { return .Some(o.refuse(mut sh, ["unrecognized option '", arg, "'"])) }
+            continue
+        }
+        for k in 1..arg.len() {
+            match arg[k] {
+                'b' => o.binary = true
+                't' => o.binary = false
+                'c' => o.check = true
+                'z' => o.zero = true
+                'w' => o.warn = true
+                's' => o.status = true
+                'q' => o.quiet = true
+                'a' => {
+                    if k + 1 == arg.len() && i == argv.len() {
+                        return .Some(o.refuse(mut sh, ["option requires an argument -- 'a'"]))
+                    }
+                    if !o.perl { return .Some(o.refuse(mut sh, ["invalid option -- 'a'"])) }
+                    let value: [u8] = if k + 1 < arg.len() { arg[k + 1..] } else { argv[i] }
+                    if k + 1 == arg.len() { i += 1 }
+                    let .Some(algo) = shell.sums.of_bits(value) else {
+                        return .Some(o.refuse(mut sh, ["Unrecognized algorithm"]))
+                    }
+                    o.algo = algo
+                    break
+                }
+                c => return .Some(o.refuse(mut sh, ["invalid option -- '", [c], "'"]))
+            }
+        }
+    }
+    o.refuse_mixed(mut sh)
+}
+
+priv fn Options.set_long(mut o: Options, arg: [u8]) -> bool {
+    if arg == b"--text" { o.binary = false }
+    else if arg == b"--binary" { o.binary = true }
+    else if arg == b"--check" { o.check = true }
+    else if arg == b"--tag" { o.tag = true }
+    else if arg == b"--zero" { o.zero = true }
+    else if arg == b"--quiet" { o.quiet = true }
+    else if arg == b"--status" { o.status = true }
+    else if arg == b"--strict" { o.strict = true }
+    else if arg == b"--warn" { o.warn = true }
+    else if arg == b"--ignore-missing" { o.ignore_missing = true }
+    else { return false }
+    true
+}
+
+/// GNU refuses the options of a check when it writes sums, and `--tag` in a check.
+priv fn Options.refuse_mixed(o: Options, mut sh: shell.Shell) -> Option<u8> needs { files.Host } {
+    if o.perl { return .None }
+    if o.check {
+        if !o.tag { return .None }
+        return .Some(o.refuse(mut sh, ["the --tag option is meaningless when verifying checksums"]))
+    }
+    let name: str = if o.ignore_missing { "--ignore-missing" } else if o.quiet { "--quiet" } else if o.status {
+        "--status"
+    } else if o.strict { "--strict" } else if o.warn { "--warn" } else { return .None }
+    .Some(o.refuse(mut sh, ["the ", name, " option is meaningful only when verifying checksums"]))
+}
+
+/// An operand as messages name it.
+priv fn Options.shown(o: Options, path: [u8]) -> Vec<u8> {
+    let label: [u8] = if path == b"-" { "standard input" } else { path }
+    if o.perl { return label.to_vec() }
+    let out: Vec<u8> = []
+    shell.sums.push_quoted(mut out, label)
+    out
+}
+
+/// Reads an operand. A failure reports it and returns nothing.
+priv fn Options.contents(o: Options, mut sh: shell.Shell, path: [u8]) -> Option<Vec<u8>> needs { files.Host } {
+    if path == b"-" { return .Some(sh.take_input()) }
+    let why: str = if sh.is_dir(path) { "Is a directory" } else {
+        let read = try sh.read_path(path)
+        if read is .Ok(data) { return .Some(data.clone()) }
+        if read is .Err(.File(.NotFound)) { "No such file or directory" } else { "Permission denied" }
+    }
+    sh.usage([o.name, ": ", o.shown(path), ": ", why])
+    .None
+}
+
+/// Writes the line of one file.
+priv fn write(mut sh: shell.Shell, o: Options, path: [u8]) -> bool needs { files.Host } fails { shell.Error } {
+    let .Some(data) = o.contents(mut sh, path) else { return false }
+    let out: Vec<u8> = []
+    let style = shell.sums.Style { binary: o.binary, tag: o.tag, zero: o.zero }
+    shell.sums.push_line(mut out, o.algo, style, path, shell.sums.digest(o.algo, data))
+    sh.write(1, out)?
+    true
+}
+
+/// Checks the sums that a file lists. Returns false if a check failed.
+priv fn check(mut sh: shell.Shell, o: Options, path: [u8]) -> bool needs { files.Host } fails { shell.Error } {
+    let .Some(data) = o.contents(mut sh, path) else { return false }
+    let label: Vec<u8> = []
+    if o.perl { label.push_bytes("SHA") } else { shell.sums.push_label(mut label, o.algo) }
+    let t = shell.sums.Tally {}
+    let number: i64 = 0
+    let at: u64 = 0
+    while at < data.len() {
+        let end = shell.find_or_end(data, at, '\n')
+        let text = shell.trim_right(data[at..end], "\r")
+        at = end + 1
+        number += 1
+        if text.is_empty() || text[0] == '#' { continue }
+        let .Some(line) = shell.sums.parse_line(text, o.algo, o.perl) else {
+            t.bad += 1
+            if o.warn {
+                sh.usage([o.name, ": ", o.shown(path), ": ", shell.number(number), ": improperly formatted ", label, " checksum line"])
+            }
+            continue
+        }
+        t.lines += 1
+        verify(mut sh, o, line, mut t)?
+    }
+    if t.lines == 0 {
+        sh.usage([o.name, ": ", o.shown(path), ": no properly formatted ", if o.perl { "SHA " } else { "" }, "checksum lines found"])
+        return false
+    }
+    let warnings: Vec<u8> = []
+    if !o.status { t.push_warnings(mut warnings, o.name) }
+    sh.write(2, warnings)?
+    t.passed(o.strict)
+}
+
+/// Reads a listed file and compares its digest.
+priv fn verify(
+    mut sh: shell.Shell, o: Options, line: shell.sums.Line, mut t: shell.sums.Tally,
+) needs { files.Host } fails { shell.Error } {
+    if o.ignore_missing && line.name[..] != b"-" && !sh.exists(line.name) { return }
+    let out: Vec<u8> = []
+    if line.escaped { out.push('\\') }
+    shell.sums.push_name(mut out, line.name, line.escaped)
+    if o.contents(mut sh, line.name) is .Some(data) {
+        let holds = line.holds(data)
+        if !holds { t.mismatched += 1 }
+        if o.status || holds && o.quiet { return }
+        out.push_bytes(if holds { ": OK\n" } else { ": FAILED\n" })
+    } else {
+        t.unread += 1
+        if o.status { return }
+        out.push_bytes(": FAILED open or read\n")
+    }
+    sh.write(1, out)?
+}
+
+/// BSD's `md5 [-pqr] [-c HASH] [-s STRING] [FILE]...`, as in macOS 15.
+pub fn md5(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } {
+    let set: [bool; 128] = [false; 128]
+    let want: Option<Vec<u8>> = .None
+    let strings: Vec<Vec<u8>> = []
+    let i: u64 = 1
+    while i < argv.len() && argv[i].len() > 1 && argv[i][0] == '-' {
+        let arg: [u8] = argv[i]
+        i += 1
+        if arg == b"--" { break }
+        for k in 1..arg.len() {
+            let c = arg[k]
+            if c != 's' && c != 'c' { if c < 128 { set[c] = true }; continue }
+            if k + 1 == arg.len() && i == argv.len() {
+                sh.usage(["md5: option requires an argument -- ", [c]])
+                return 1
+            }
+            let text = if k + 1 < arg.len() { arg[k + 1..].to_vec() } else { i += 1; argv[i - 1].clone() }
+            if c == 's' { strings.push(text) } else { want = .Some(text) }
+            break
+        }
+    }
+    for text in strings { sh.print(1, [md5_hex(text), "\n"])? }
+    if i == argv.len() && strings.is_empty() {
+        let data = sh.take_input()
+        if set['p'] { sh.write(1, data)? }
+        sh.print(1, [md5_hex(data), "\n"])?
+        return 0
+    }
+    let status: u8 = 0
+    for path in argv[i..] {
+        let data = match try sh.read_path(path) {
+            .Ok(data) => data
+            .Err(e) => { status = sh.tool_error("md5", path, e); continue }
+        }
+        let hex = md5_hex(data)
+        let failed = want is .Some(w) && !same_hex(w, hex)
+        if set['q'] {
+            sh.write(1, hex)?
+        } else if set['r'] {
+            sh.print(1, [hex, " ", path])?
+        } else {
+            sh.print(1, ["MD5 (", path, ") = ", hex])?
+        }
+        sh.write(1, if failed { " [ Failed ]\n" } else { "\n" })?
+        if failed { status = 2 }
+    }
+    status
+}
+
+priv fn md5_hex(data: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    shell.sums.push_hex(mut out, shell.sums.digest(shell.sums.MD5, data))
+    out
+}
+
+priv fn same_hex(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if shell.to_lower(a[i]) != b[i] { return false } }
+    true
+}
