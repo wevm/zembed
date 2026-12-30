@@ -163,6 +163,8 @@ pub fn Vm.hot(mut vm: Vm, slice_floor: u64) fails { Error } {
     let pc = w.saved_pc(vm)
     let sp = w.saved_sp(vm)
     let fuel = vm.fuel
+    // A borrow, since each jump would copy an array it indexes.
+    let ops: view [python.code.Op; 512] = OPS
     loop {
         // The compiler gives each arm its own jump to the next one, which needs a loop with no
         // branch before the `match`. So the fuel that ran out turns the opcode into `STOP`, and
@@ -171,7 +173,7 @@ pub fn Vm.hot(mut vm: Vm, slice_floor: u64) fails { Error } {
             let word = std.bytes.load_u64_le(vm.heap.bytes[w.code..w.code_end], pc)
             let arg = word >> 32
             let stop = fuel.wrapping_sub(fast_floor + 1) >> 55 & OUT_OF_FUEL
-            let op: python.code.Op = OPS[word & 0xFF | stop]
+            let op: python.code.Op = ops[word & 0xFF | stop]
             match op {
                 .Nop => {
                     pc += 8
