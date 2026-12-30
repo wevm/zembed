@@ -182,9 +182,10 @@ fn resolve_plural(d: intl.data.Source, mut c: intl.spec.Ctx, locale: [u8], tags:
     // As V8: with a roundingPriority, resolvedOptions shows no fraction digits.
     let hides_fraction = match raw.value("roundingPriority") { .Some(p) => !p.eq("auto"), .None => false }
     copy_digits(mut out, digits.w.text(), hides_fraction, true)?
+    let rules = intl.plural.rules_of(d, lang, ty.eq("ordinal")) ?? ""
     let names: Vec<u8> = ['@']
     for i in 0..CATEGORIES.len() {
-        if !intl.plural.has_category(d, lang, ty.eq("ordinal"), CATEGORIES[i]) { continue }
+        if !intl.plural.has_category(rules, CATEGORIES[i]) { continue }
         if names.len() > 1 { names.push(',') }
         names.push_bytes(CATEGORIES[i].name())
     }

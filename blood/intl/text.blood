@@ -22,7 +22,8 @@ pub enum Error {
 /// Text that grows to at most `room` bytes. A write past it keeps what fits and fails.
 pub struct Writer { bytes: Vec<u8> = [], room: u64 }
 
-pub fn Writer.new(room: u64) -> Writer { Writer { room } }
+/// A writer that takes at most `room` bytes. Most texts are short, so it starts with 64.
+pub fn Writer.new(room: u64) -> Writer { Writer { bytes: Vec.with_capacity(std.num.min(room, 64)), room } }
 
 pub fn Writer.text(w: Writer) -> [u8] { w.bytes }
 

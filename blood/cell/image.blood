@@ -64,7 +64,7 @@ pub fn build_image(linked: Image, memory_bytes: u64, scripts: [[u8]], mut messag
     c.vm.heap.frozen = 0
     c.vm.pinned = 0
     // An image records its setup on English alone, so a native and a Wasm build record alike.
-    c.limits.locales = 0
+    c.limits.locales = ENGLISH
     c.vm.compiles = true
     c.bind()
     c.vm.fuel = js.setup.RUNTIME_FUEL

@@ -1,0 +1,60 @@
+namespace jsimage.image_tests
+
+/// Where two images first differ, or their length.
+fn first_difference(a: [u8], b: [u8]) -> u64 {
+    let n = std.num.min(a.len(), b.len())
+    for i in 0..n { if a[i] != b[i] { return i } }
+    n
+}
+
+test "the recorded image is the one the Zig tool records" {
+    // `realm` links what `zig build realm` recorded. An image with a library also runs scripts
+    // that `build.zig` joins, which `probes` compare.
+    if realm.LIB != 0 || realm.INTL { return }
+    provide { std.sys.SystemFs, std.sys.SystemStdio } {
+        let prelude = std.sys.Fs.read("../src/cell/prelude.js")?
+        let made = jsimage.record(prelude, "", [], jsimage.Locales {})?
+        assert made.engine == realm.ENGINE
+        assert made.prelude.len() == realm.PRELUDE.to_u64()
+        assert first_difference(made.stored, realm.IMAGE) == realm.IMAGE.len()
+        assert made.stored.len() == realm.IMAGE.len()
+        assert made.deferred.is_empty()
+    }
+}
+
+const RUNS: str = "globalThis.answer = 42; globalThis.later = () => __zembedScript;"
+const DEFERS: str = "// Deferred initializer.\nglobalThis.late = [1, 2, 3].map((x) => x * 2);"
+const HASHES: str = "globalThis.sum = __zembedSha256(new Uint8Array([97, 98, 99])).length; let top = 1n << 70n;"
+
+fn sums(contract: str, first: str, second: str) -> (str, str) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, jsimage.Fault } {
+    let scripts: Vec<jsimage.Script> = []
+    for text in [first.clone(), DEFERS, second.clone()] { scripts.push(jsimage.Script { path: "setup.js", text: std.bytes.of_str(text) }) }
+    let prelude = std.sys.Fs.read("../src/cell/prelude.js")?
+    let made = jsimage.record(prelude, contract, scripts, jsimage.Locales {})?
+    (std.enc.hex_str(std.crypto.sha256(made.stored)), std.enc.hex_str(std.crypto.sha256(made.deferred)))
+}
+
+test "a contract and setup scripts record the image and the stream the Zig tool records" {
+    // The sums of STORED and DEFERRED that `tools/jsimage.zig` writes for the contract
+    // `read write` and these three scripts. A change to the engine's builtins records new ones.
+    let stored = "da57ea8c708222903e8c685fc18c3001c30b09d643550e69610784f1d15a2049"
+    let deferred = "dca9cf773aa76c805d45893ef04845acd4225a57a7d9c851f278b63a85dc35e1"
+    provide { std.sys.SystemFs, std.sys.SystemStdio } {
+        let made = sums("read write", RUNS, HASHES)?
+        assert made.0 == stored
+        assert made.1 == deferred
+        // An image that leaves out the contract, or runs its scripts in another order, differs.
+        assert sums("read", RUNS, HASHES)?.0 != stored
+        assert sums("read write", HASHES, RUNS)?.0 != stored
+    }
+}
+
+test "the digest counts the reserved cell as the bytes Zig leaves there" {
+    let heap = std.Vec.zeroed_u8(64)
+    let sum = jsimage.digest(heap)
+    assert sum != js.wyhash.hash(heap, js.engine.LAYOUT)
+    heap[15] = 1
+    assert jsimage.digest(heap) == sum
+    heap[16] = 1
+    assert jsimage.digest(heap) != sum
+}

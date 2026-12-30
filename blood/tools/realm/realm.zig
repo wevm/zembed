@@ -12,6 +12,9 @@
 //! The image is 2.1 MB of string literal and all locales are 21 MB, so git ignores both files. A
 //! byte array constant stays in the executable's read-only data, and a process pays only for the
 //! pages a cell copies or a formatter reads.
+//!
+//! An Intl image is 36 MB, and Blood v0.0.26 needs more than 6 GB of memory to build its literal.
+//! All locales alone take 1.4 GB.
 const std = @import("std");
 
 const output = "blood/realm/image.blood";
@@ -84,7 +87,8 @@ fn writeLocales(io: std.Io, arena: std.mem.Allocator, has_intl: bool, english: b
         \\
     );
     const head = "/// The reply of `intl.reply` over `files` and then the locale files this program links, or none.\n" ++
-        "pub fn format(files: [intl.data.Supplied], request: [u8], room: u64) -> Option<Vec<u8>> {";
+        "/// Without `every`, only the linked files of English and its regions serve.\n" ++
+        "pub fn format(files: [intl.data.Supplied], every: bool, request: [u8], room: u64) -> Option<Vec<u8>> {";
     if (!has_intl) {
         try w.print("{s} .None }}\n", .{head});
         return std.Io.Dir.cwd().writeFile(io, .{ .sub_path = locales_output, .data = out.written() });
@@ -99,18 +103,21 @@ fn writeLocales(io: std.Io, arena: std.mem.Allocator, has_intl: bool, english: b
         const is_shared = for (shared) |name| {
             if (std.mem.eql(u8, name, tag)) break true;
         } else false;
-        const is_english = std.mem.eql(u8, tag, "en") or std.mem.startsWith(u8, tag, "en-");
-        if (!is_shared and (!english or is_english)) try tags.append(arena, tag);
+        if (!is_shared and (!english or isEnglish(tag))) try tags.append(arena, tag);
     }
     std.mem.sort([]const u8, tags.items, {}, lessThan);
     for (shared) |name| try locale(io, arena, dir, w, name);
     for (tags.items) |tag| try locale(io, arena, dir, w, tag);
     try w.print("{s}\n    let linked: Vec<intl.data.Supplied> = [\n", .{head});
     for (tags.items) |tag| {
-        try w.print("        intl.data.Supplied {{ tag: \"{s}\", bytes: {s} }},\n", .{ tag, try constantName(arena, tag) });
+        if (isEnglish(tag)) try w.print("        intl.data.Supplied {{ tag: \"{s}\", bytes: {s} }},\n", .{ tag, try constantName(arena, tag) });
+    }
+    try w.writeAll("    ]\n    if every {\n");
+    for (tags.items) |tag| {
+        if (!isEnglish(tag)) try w.print("        linked.push(intl.data.Supplied {{ tag: \"{s}\", bytes: {s} }})\n", .{ tag, try constantName(arena, tag) });
     }
     try w.writeAll(
-        \\    ]
+        \\    }
         \\    let source = intl.data.Source {
         \\        english: EN,
         \\        locale_tables: LOCALE,
@@ -124,6 +131,10 @@ fn writeLocales(io: std.Io, arena: std.mem.Allocator, has_intl: bool, english: b
         \\
     );
     try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = locales_output, .data = out.written() });
+}
+
+fn isEnglish(tag: []const u8) bool {
+    return std.mem.eql(u8, tag, "en") or std.mem.startsWith(u8, tag, "en-");
 }
 
 fn lessThan(_: void, a: []const u8, b: []const u8) bool {

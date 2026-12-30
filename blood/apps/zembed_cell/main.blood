@@ -42,7 +42,7 @@ layer SystemHost: cell.Host needs { std.sys.Clock, std.sys.Random } {
 
     fn image_script(request: [u8]) -> Option<Vec<u8>> { cell.deferred_script(realm.SCRIPTS, request) }
 
-    fn format(locales: u64, request: [u8]) -> Option<Vec<u8>> { realm.format([], request, MAX_REPLY) }
+    fn format(locales: u64, request: [u8]) -> Option<Vec<u8>> { realm.format([], locales != cell.ENGLISH, request, MAX_REPLY) }
 }
 
 @derive(Copy)

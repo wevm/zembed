@@ -2,12 +2,12 @@
 namespace jsimage
 
 /// The files of `src/intl/data`: the shared tables, then each locale's under its tag.
-struct Locales { tags: Vec<str>, files: Vec<Vec<u8>>, tables: Vec<Vec<u8>> }
+struct Locales { tags: Vec<str> = [], files: Vec<Vec<u8>> = [], tables: Vec<Vec<u8>> = [] }
 
 const TABLES: [str; 4] = ["en", "locale", "zones", "collation"]
 
 fn read_locales(dir: str) -> Locales needs { std.sys.Fs } fails { Fault } {
-    let out = Locales { tags: [], files: [], tables: [] }
+    let out = Locales {}
     for name in TABLES { out.tables.push(read("${dir}/${name}.zint")?) }
     let names = std.sys.Fs.list(dir) catch { _ => { fail .File } }
     for entry in names {

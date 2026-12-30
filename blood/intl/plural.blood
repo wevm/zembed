@@ -95,10 +95,10 @@ pub fn rules_of(d: intl.data.Source, lang: [u8], ordinal: bool) -> Option<[u8]> 
     .Some(if text.eq("-") { text[1..] } else { text })
 }
 
-/// Whether a language has category `c`. Every language has other.
-pub fn has_category(d: intl.data.Source, lang: [u8], ordinal: bool, c: Category) -> bool {
+/// Whether the rules text of a language, as `rules_of` returns it, has category `c`. Every
+/// language has other.
+pub fn has_category(rules: [u8], c: Category) -> bool {
     if c == .Other { return true }
-    let .Some(rules) = rules_of(d, lang, ordinal) else { return false }
     let it = intl.Fields {}
     while it.next(rules, ';') is .Some(rule) {
         let .Some(colon) = std.bytes.find_byte_opt(rule, ':') else { continue }

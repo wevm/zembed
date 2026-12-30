@@ -596,7 +596,7 @@ fn canonical_tag(d: intl.data.Source, mut t: Tag) fails { intl.Error } {
 /// CanonicalizeUnicodeLocaleId as V8 does it, or none for a tag it refuses.
 pub fn canonicalize(d: intl.data.Source, tag: [u8]) -> Option<Tag> {
     if !starts_with_language_id(tag) || tag.len() > 1024 { return .None }
-    let t = Tag {}
+    let t = Tag { pool: Vec.with_capacity(64) }
     if (try parse(mut t, intl.to_lower(tag))) is .Err(_) { return .None }
     if (try canonical_tag(d, mut t)) is .Err(_) { return .None }
     .Some(t)
