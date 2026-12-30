@@ -121,3 +121,10 @@ test "a stray value raises" {
     let got = str.from_utf8_lossy(m.vm.stdout)
     if got != REFUSALS { std.test.fail_msg("got $got ${str.from_utf8_lossy(m.vm.stderr)}") }
 }
+
+test "a weak cell shows a class" {
+    let m = boot(8_000_000, b"import _native as N\nc = N.weak_new(8)\nprint(type(c).__name__, N.weak_get(c))\n")
+    while !(m.run(FUEL) is .Done(_)) {}
+    let got = str.from_utf8_lossy(m.vm.stdout)
+    if got != "object 8\n" { std.test.fail_msg("got $got ${str.from_utf8_lossy(m.vm.stderr)}") }
+}
