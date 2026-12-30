@@ -9003,3 +9003,13 @@ test "sh: diff takes a context longer than its files" {
         \\diff -C 4294967295 a b | tail -n +3 | head -n 3 | tr '\n' ' '
     , 0, "@@ -1,9 +1,7 @@ -1  2  3  4  5  6  7  8 -9 *************** *** 1,9 **** - 1 ", "");
 }
+
+test "sh: sort -g orders a NaN below every number" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
+    defer box.deinit();
+    // GNU sort 9.7 printed this.
+    try expectScript(box.sh,
+        \\printf '%s\n' nan -nan 1 -0 x inf -inf 0 | sort -g | tr '\n' ' '
+        \\printf '%s\n' nan -nan 1 -0 x inf -inf 0 | sort -gr | tr '\n' ' '
+    , 0, "x -nan nan -inf -0 0 1 inf inf 1 0 -0 -inf nan -nan x ", "");
+}
