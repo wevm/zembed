@@ -167,9 +167,7 @@ pub fn Shell.builtin_shift(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) ->
         if sh.env.options.shift_verbose || sh.env.options.posix { sh.fault("shift", [number(n)[..], ": shift count out of range"]) }
         return .Some(1)
     }
-    let kept: Vec<Vec<u8>> = Vec.with_capacity(sh.env.positional.len())
-    for i in n.to_u64()..sh.env.positional.len() { kept.push(std.mem.take(mut sh.env.positional[i])) }
-    sh.env.positional = kept
+    sh.env.positional.drop_front(n.to_u64())
     .Some(0)
 }
 
