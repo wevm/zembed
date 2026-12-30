@@ -1,6 +1,6 @@
 //! Stands in for `BLOOD_WASM_LD` in the build of `zembed-cell.wasm`. It links twice around a second
 //! optimization of the whole program, and edits LLVM's text in between. Blood's compiler does not do
-//! these three things for a 32-bit Wasm target yet, and each edit keeps the program's meaning:
+//! these four things for a 32-bit Wasm target yet, and each edit keeps the program's meaning:
 //!
 //! - **Pairs return without memory.** Wasm functions return one value here, so LLVM returns a
 //!   `{ i64, i64 }` through a stack slot. The callee writes the second word to the Wasm global
@@ -11,14 +11,23 @@
 //! - **A copied static buffer keeps its header in place.** `__blood_buf_cow` takes the address of a
 //!   header. Blood copies the header to a stack slot around each call, about 45 bytes of code, where
 //!   the header's own address does.
+//! - **A drop tests its buffer inside the call.** Blood tests at each of 1,650 places in the core
+//!   whether a buffer owns memory. A call that tests inside is 7 bytes shorter, and 14 where it takes
+//!   the header's address.
 //!
-//! The fourth edit is a choice of speed. `--opt z` ignores `@inline(always)` in the interpreter's
-//! dispatch loop too, where five small calls then cost more than an instruction does. The functions
-//! in `loop` compile without `minsize`, and inline their calls of `inlined`.
+//! The fifth edit is a choice of speed. `--opt z` ignores `@inline(always)` in the interpreter's
+//! dispatch loops too, where five small calls then cost more than an instruction does. The functions
+//! in `loop` compile without `minsize`, and those of `hot` keep it. Both inline their calls of `leaves`.
 //!
-//! The fifth edit drops the wait for a lock. A module has one thread, so a lock that is held when it is
-//! asked for never opens. `mutex_lock_slow_inner` of Blood's std traps instead of parking the thread,
-//! which leaves out its scheduler, 38 KB of the runtime core.
+//! The sixth edit makes two kinds of function trap at once:
+//!
+//! - A module has one thread, so a lock that is held when it is asked for never opens.
+//!   `mutex_lock_slow_inner` of Blood's std would park the thread, and it brings a scheduler, 38 KB
+//!   of the runtime core.
+//! - Each failed check first records its kind and its place in memory that no export returns. One
+//!   function that takes nothing traps for all of them, so their calls merge: 3,900 bytes of the
+//!   cell. The host sees the same `RuntimeError`. A bare `unreachable` at each place costs 10 KB
+//!   more, since Binaryen then writes an `if` for each instead of a branch to one block.
 //!
 //! `ZEMBED_LINK_EXPORTS` names a file with one export a line. The module exports those functions and
 //! no other, so the optimizer drops what only Blood's own exports reach, such as the last trap's
@@ -36,10 +45,67 @@ const features = "+simd128,+bulk-memory,+mutable-globals,+sign-ext,+nontrapping-
 const pair = "{ i64, i64 }";
 const second = "@blood_second";
 const stack = "stack-size=16777216";
+const passes = "-passes=default<Oz>,mergefunc";
 
-/// The dispatch loop of `blood/js/run/run.blood`.
-const loop = [_][]const u8{ "run.run", "run.run_frames", "run.step_once", "run.step" };
-const inlined = [_][]const u8{ "run.step_once", "run.current", "Vm.frame", "Op.info" };
+/// The dispatch loops of `blood/js/run`, which compile for speed.
+const loop = [_][]const u8{
+    "run.run", "run.run_frames", "run.step_once", "run.step", "run.short",
+};
+
+/// What the loops call for most instructions. These compile for size, and still inline `leaves`: each
+/// took 20 to 800 bytes more, where a copy of an object's 48 bytes was a tenth of a run.
+const hot = [_][]const u8{
+    "Heap.alloc",           "Heap.alloc_unset",     "Heap.str_eq",               "Heap.substring",
+    "Vm.array_index",       "Vm.array_push",        "Vm.box",                    "Vm.closure_special",
+    "Vm.dense_array",       "Vm.element",           "Vm.find_own",               "Vm.get_elem",
+    "Vm.get_prop",          "Vm.land",              "Vm.lookup",                 "Vm.new_object",
+    "Vm.new_plain_object",  "Vm.push_frame",        "Vm.put_element",            "Vm.read_element",
+    "Vm.scan_own",          "Vm.set_elem",          "Vm.set_index",              "Vm.set_own",
+    "Vm.set_prop",          "Vm.write_prop",        "builtins.call_native",      "gc.drain",
+    "gc.forward",           "gc.mark_array",        "gc.mark_cell",              "gc.mark_elements",
+    "gc.mark_fields",       "gc.mark_refs",         "gc.mark_target",            "gc.ref_at",
+    "gc.refs",              "gc.slide",             "gc.visit",                  "gc.visit_fields",
+    "generator.resume_gen", "iter.iter_next",       "iter.next",                 "json.add_member",
+    "json.close_container", "json.close_object",    "json.container",            "json.fill_members",
+    "json.find_special",    "json.intern",          "json.next",                 "json.next_child",
+    "json.number_token",    "json.object_key",      "json.parse",                "json.parse_tokens",
+    "json.plain_data",      "json.prepare",         "json.prepare_object",       "json.push",
+    "json.put_unit",        "json.quote",           "json.quote_plain",          "json.record",
+    "json.scalar",          "json.scalar_out",      "json.scan_number",          "json.separate",
+    "json.serializable",    "json.string_token",    "json.to_json_of",           "json.walk",
+    "json.write_key",       "natives.build_index",  "natives.collection_native", "natives.index_add",
+    "natives.key_hash",     "natives.perform_then", "natives.pop",               "natives.probe",
+    "natives.push",         "natives.put",          "natives.remove_entry",      "natives.shared_native",
+    "ops.make_closure",     "promise.add_reaction", "promise.call_job",          "promise.create",
+    "promise.enqueue",      "promise.push_job",     "promise.reaction_handler",  "promise.resolve",
+    "promise.resolve_then", "promise.run_job",      "promise.run_jobs",          "promise.settle",
+    "promise.to_promise",   "run.call",             "run.do_return",             "run.enter",
+    "run.enter_closure",    "run.frame_regs",       "run.invoke",
+};
+
+/// Accessors of a few instructions. Inlined, most of an object's copy goes unread and disappears.
+const leaves = [_][]const u8{
+    "Heap.capacity",     "Heap.cell_flags", "Heap.cell_len",      "Heap.cell_size",
+    "Heap.claim",        "Heap.class",      "Heap.code",          "Heap.code_flags",
+    "Heap.is_sym",       "Heap.is_wide",    "Heap.narrow",        "Heap.obj",
+    "Heap.prop",         "Heap.put_u32",    "Heap.put_value",     "Heap.put_word",
+    "Heap.set_a",        "Heap.set_b",      "Heap.set_c",         "Heap.set_cap",
+    "Heap.set_count",    "Heap.set_d",      "Heap.set_props",     "Heap.set_value",
+    "Heap.str_is",       "Heap.str_len",    "Heap.u64_at",        "Heap.units",
+    "Heap.value_at",     "Heap.word_at",    "Op.info",            "Units.at",
+    "Vm.arg",            "Vm.at",           "Vm.frame",           "Vm.frame_fits",
+    "Vm.is_class",       "Vm.obj",          "Vm.prop",            "Vm.put",
+    "Vm.set_pc",         "Vm.slot",         "Vm.stack_fits",      "Vm.top_frame",
+    "json.is_char",      "json.is_digit",   "json.is_low",        "json.or_nul",
+    "json.serializable", "json.unit_at",    "natives.entry_room", "op_of",
+    "own_slot",          "run.after_jump",  "run.cached_field",   "run.current",
+    "run.element",       "run.frame_regs",  "run.literal",        "run.reg",
+    "run.set_reg",       "run.step_once",   "run.truthy",         "run.u16_at",
+    "run.value_word",
+};
+
+/// The loads of `std.bytes`.
+const loads = "@\"blood$std.bytes.load_";
 
 const Tools = struct {
     init: std.process.Init,
@@ -141,7 +207,7 @@ fn link(tools: *const Tools, args: []const []const u8) !void {
     try tools.run("llvm-link", try concat(tools, &.{ "-S", "-o", joined }, bitcode.items));
     _ = try editText(tools, joined, text, hideExports);
     if (try editText(tools, text, text, inlineLoop) == 0) return error.NoLoop;
-    _ = try editText(tools, text, text, dropWaits);
+    if (try editText(tools, text, text, trapAtOnce) == 0) return error.NoTrap;
     const headers = try editText(tools, text, text, keepHeaders);
     try tools.run("llvm-as", &.{ text, "-o", edited });
 
@@ -150,8 +216,10 @@ fn link(tools: *const Tools, args: []const []const u8) !void {
     try tools.run("wasm-ld", try concat(tools, rest.items, &.{ edited, "--save-temps", "-o", first }));
     const whole = try tools.path("first.wasm.0.4.opt.bc");
     const small = try tools.path("small.ll");
-    const passes = "-passes=default<Oz>,mergefunc";
     try tools.run("opt", &.{ whole, "-S", passes, "-o", small });
+    // Before the second run, LLVM still finds buffers that are always empty and deletes their drops.
+    const drops = try editText(tools, small, small, dropBuffers);
+    try tools.run("opt", &.{ small, "-S", passes, "-o", small });
     const calls = try editText(tools, small, small, passPairs);
     const object = try tools.path("small.o");
     // `mergeicmps` crashes when the module defines a `memcmp` of another type than C's.
@@ -160,7 +228,9 @@ fn link(tools: *const Tools, args: []const []const u8) !void {
         small, "-o",                   object,
     });
     try tools.run("wasm-ld", try concat(tools, rest.items, &.{ object, "-o", out }));
-    std.debug.print("link: {d} headers kept in place, {d} pairs returned\n", .{ headers, calls });
+    std.debug.print("link: {d} headers kept in place, {d} pairs returned, {d} drops in one call\n", .{
+        headers, calls, drops,
+    });
 }
 
 fn concat(tools: *const Tools, a: []const []const u8, b: []const []const u8) ![]const []const u8 {
@@ -176,8 +246,10 @@ fn isBitcode(tools: *const Tools, name: []const u8) !bool {
     return count == 4 and std.mem.eql(u8, &magic, "BC\xc0\xde");
 }
 
-/// Makes the function that waits for a lock trap. Returns the functions changed.
-fn dropWaits(_: Allocator, text: []const u8, w: *Writer) !u32 {
+/// Makes the function that waits for a lock trap, and each function that records why the program
+/// stopped before it does, through one function. Returns the functions changed.
+fn trapAtOnce(_: Allocator, text: []const u8, w: *Writer) !u32 {
+    const names = [_][]const u8{ "@\"blood$std.sync.mutex_lock_slow_inner$", "@__blood_trap_", "@__blood_rt_trap(" };
     var changed: u32 = 0;
     var inside = false;
     var lines = std.mem.splitScalar(u8, text, '\n');
@@ -186,16 +258,31 @@ fn dropWaits(_: Allocator, text: []const u8, w: *Writer) !u32 {
             inside = !std.mem.eql(u8, line, "}");
             continue;
         }
-        try w.print("{s}\n", .{line});
-        if (!std.mem.startsWith(u8, line, "define ")) continue;
-        if (std.mem.indexOf(u8, line, "@\"blood$std.sync.mutex_lock_slow_inner$") == null) continue;
-        assert(std.mem.endsWith(u8, line, "{"));
-        try w.writeAll("  call void @llvm.trap()\n  unreachable\n}\n");
+        const known = for (names) |name| {
+            if (std.mem.startsWith(u8, line, "define ") and std.mem.indexOf(u8, line, name) != null) break true;
+        } else false;
+        if (!known) {
+            try w.print("{s}\n", .{line});
+            continue;
+        }
+        // The attribute group names `noinline`, so the function gets attributes of its own.
+        const end = std.mem.lastIndexOf(u8, line, " #") orelse return error.UnreadableFunction;
+        assert(std.mem.endsWith(u8, line, " {"));
+        try w.print("{s} alwaysinline cold noreturn nounwind {{\n", .{line[0..end]});
+        try w.writeAll("  call fastcc void @zembed_trap()\n  unreachable\n}\n");
         inside = true;
         changed += 1;
     }
-    const known = std.mem.indexOf(u8, text, "\ndeclare void @llvm.trap()") != null;
-    if (changed != 0 and !known) try w.writeAll("declare void @llvm.trap()\n");
+    if (std.mem.indexOf(u8, text, "\ndeclare void @llvm.trap()") == null) {
+        try w.writeAll("declare void @llvm.trap()\n");
+    }
+    try w.writeAll(
+        \\define internal fastcc void @zembed_trap() noinline cold noreturn nounwind {
+        \\  call void @llvm.trap()
+        \\  unreachable
+        \\}
+        \\
+    );
     return changed;
 }
 
@@ -228,15 +315,18 @@ fn hideExports(_: Allocator, text: []const u8, w: *Writer) !u32 {
     return removed;
 }
 
-/// Compiles the functions of `loop` for speed. Returns the calls it inlines.
+/// Compiles the functions of `loop` for speed, and inlines the leaves there and in `hot`. Returns the
+/// calls it inlines.
 fn inlineLoop(arena: Allocator, text: []const u8, w: *Writer) !u32 {
     var groups: std.StringHashMapUnmanaged(void) = .empty;
     var inside = false;
+    var fused = false;
     var calls: u32 = 0;
     var lines = std.mem.splitScalar(u8, text, '\n');
     while (lines.next()) |line| {
         if (std.mem.startsWith(u8, line, "define ")) {
             inside = isOneOf(line, &loop);
+            fused = inside or isOneOf(line, &hot) or isOneOf(line, &leaves);
             if (inside) {
                 const at = std.mem.lastIndexOf(u8, line, ") ") orelse return error.UnreadableFunction;
                 const mark = std.mem.indexOfPos(u8, line, at, " #") orelse return error.UnreadableFunction;
@@ -246,7 +336,7 @@ fn inlineLoop(arena: Allocator, text: []const u8, w: *Writer) !u32 {
                 continue;
             }
         }
-        if (inside and std.mem.indexOf(u8, line, "call ") != null and isOneOf(line, &inlined)) {
+        if (fused and std.mem.indexOf(u8, line, "call ") != null and isLeaf(line)) {
             const open = argumentsAt(line, std.mem.indexOf(u8, line, "@\"").?) orelse return error.UnreadableCall;
             const close = closing(line, open) orelse return error.UnreadableCall;
             try w.print("{s} alwaysinline{s}\n", .{ line[0 .. close + 1], line[close + 1 ..] });
@@ -264,6 +354,10 @@ fn inlineLoop(arena: Allocator, text: []const u8, w: *Writer) !u32 {
         try w.print("{s}{s}{s}\n", .{ prefix, fast, plain });
     }
     return calls;
+}
+
+fn isLeaf(line: []const u8) bool {
+    return isOneOf(line, &leaves) or std.mem.indexOf(u8, line, loads) != null;
 }
 
 /// Starts the number of each attribute group `inlineLoop` adds.
@@ -557,6 +651,199 @@ fn writeSite(
     }
 }
 
+const free = "@\"blood$std.rt.buf_free_sized$";
+
+/// Replaces each `if capacity != 0 { buf_free_sized(pointer) }` by a call of a function that tests the
+/// capacity. The block may load the pointer too, which reads the same header as the capacity. Returns
+/// the places changed.
+fn dropBuffers(arena: Allocator, text: []const u8, w: *Writer) !u32 {
+    var lines: std.ArrayList([]const u8) = .empty;
+    var split = std.mem.splitScalar(u8, text, '\n');
+    while (split.next()) |line| try lines.append(arena, line);
+    var callee: ?[]const u8 = null;
+    var changed: u32 = 0;
+    var labels: std.StringHashMapUnmanaged(usize) = .empty;
+    var zeros: std.StringHashMapUnmanaged([]const u8) = .empty;
+    var block: []const u8 = "";
+    for (lines.items, 0..) |line, at| {
+        if (std.mem.startsWith(u8, line, "define ")) {
+            labels.clearRetainingCapacity();
+            zeros.clearRetainingCapacity();
+            block = "";
+            for (lines.items[at..], at..) |inner, place| {
+                if (std.mem.eql(u8, inner, "}")) break;
+                if (labelOf(inner)) |label| try labels.put(arena, label, place);
+            }
+        }
+        if (labelOf(line)) |label| block = label;
+        const test_mark = " = icmp eq i64 ";
+        if (std.mem.indexOf(u8, line, test_mark)) |mark| {
+            const compared = bare(line[mark + test_mark.len ..]);
+            if (std.mem.endsWith(u8, compared, ", 0")) {
+                try zeros.put(arena, nameOf(line), compared[0 .. compared.len - ", 0".len]);
+            }
+        }
+        const drop = dropAt(lines.items, line, &labels, &zeros) orelse continue;
+        if (!try joinBlocks(arena, lines.items, drop.end, block, drop.start)) continue;
+        lines.items[at] = try arena.print("  br label %{s}", .{drop.start});
+        const call = lines.items[drop.call];
+        const name = std.mem.indexOf(u8, call, free).?;
+        const open = argumentsAt(call, name).?;
+        const close = closing(call, open).?;
+        callee = call[name..open];
+        // The header may lie in the caller's frame, which a `tail` call does not read.
+        lines.items[drop.call] = if (headerOf(lines.items, at, drop)) |header|
+            try arena.print("  call fastcc void @zembed_drop_header(ptr {s}{s}", .{ header, call[close..] })
+        else
+            try arena.print("{s}@zembed_drop_buffer{s}, i64 {s}{s}", .{
+                call[0..name], call[open..close], drop.capacity, call[close..],
+            });
+        changed += 1;
+    }
+    for (lines.items) |line| try w.print("{s}\n", .{line});
+    try w.print(
+        \\define internal fastcc void @zembed_drop_buffer(i64 %pointer, i64 %capacity) noinline nounwind minsize optsize {{
+        \\  %empty = icmp eq i64 %capacity, 0
+        \\  br i1 %empty, label %end, label %full
+        \\full:
+        \\  call fastcc void {s}(i64 %pointer)
+        \\  br label %end
+        \\end:
+        \\  ret void
+        \\}}
+        \\define internal fastcc void @zembed_drop_header(ptr %header) noinline nounwind minsize optsize {{
+        \\  %pointer = load i32, ptr %header, align 4
+        \\  %wide = zext i32 %pointer to i64
+        \\  %place = getelementptr inbounds i8, ptr %header, i32 16
+        \\  %capacity = load i64, ptr %place, align 4
+        \\  tail call fastcc void @zembed_drop_buffer(i64 %wide, i64 %capacity)
+        \\  ret void
+        \\}}
+        \\
+    , .{callee orelse return error.NoDrop});
+    return changed;
+}
+
+/// The header that holds the pointer and the capacity of a drop, when neither changes from the load
+/// of the capacity to the branch at line `at`.
+fn headerOf(lines: []const []const u8, at: usize, drop: Drop) ?[]const u8 {
+    const pointer = drop.call - 3;
+    if (std.mem.indexOf(u8, lines[pointer + 1], "= ptrtoint ptr ") == null) return null;
+    if (std.mem.indexOf(u8, lines[pointer + 2], "= zext i32 ") == null) return null;
+    const header = loadedFrom(lines[pointer], "ptr") orelse return null;
+    var index = at;
+    const load = while (index > 0) {
+        index -= 1;
+        const line = lines[index];
+        if (line.len == 0 or line[0] != ' ') return null;
+        if (std.mem.eql(u8, nameOf(line), drop.capacity)) break line;
+        const writes = [_][]const u8{ "  store ", " call ", " atomicrmw ", " cmpxchg " };
+        for (writes) |name| if (std.mem.indexOf(u8, line, name) != null) return null;
+    } else return null;
+    const place = loadedFrom(load, "i64") orelse return null;
+    while (index > 0) {
+        index -= 1;
+        if (std.mem.startsWith(u8, lines[index], "define ")) return null;
+        if (!std.mem.eql(u8, nameOf(lines[index]), place)) continue;
+        const field = fieldOf(lines[index]) orelse return null;
+        if (!std.mem.eql(u8, field.offset, "16") or !std.mem.eql(u8, field.base, header)) return null;
+        return header;
+    }
+    return null;
+}
+
+/// The address that a line loads a `kind` from.
+fn loadedFrom(line: []const u8, kind: []const u8) ?[]const u8 {
+    const marker = " = load ";
+    const at = (std.mem.indexOf(u8, line, marker) orelse return null) + marker.len;
+    if (!std.mem.startsWith(u8, line[at..], kind)) return null;
+    const middle = ", ptr ";
+    if (!std.mem.startsWith(u8, line[at + kind.len ..], middle)) return null;
+    const address = line[at + kind.len + middle.len ..];
+    return address[0 .. std.mem.indexOfScalar(u8, address, ',') orelse return null];
+}
+
+/// A branch to block `start`, which frees a buffer in line `call`, or to `end`, which follows it.
+const Drop = struct { capacity: []const u8, start: []const u8, end: usize, call: usize };
+
+fn dropAt(
+    lines: []const []const u8,
+    line: []const u8,
+    labels: *const std.StringHashMapUnmanaged(usize),
+    zeros: *const std.StringHashMapUnmanaged([]const u8),
+) ?Drop {
+    const branch = "  br i1 ";
+    if (!std.mem.startsWith(u8, line, branch)) return null;
+    var parts = std.mem.splitSequence(u8, bare(line[branch.len..]), ", label %");
+    const capacity = zeros.get(parts.first()) orelse return null;
+    const end = parts.next() orelse return null;
+    const start = parts.next() orelse return null;
+    const top = labels.get(start) orelse return null;
+    // Only this branch enters the block, so its own test is the one that guards the call.
+    const enters = std.mem.indexOf(u8, lines[top], "; preds = ") orelse return null;
+    if (std.mem.count(u8, lines[top][enters..], "%") != 1) return null;
+    var at = top + 1;
+    while (std.mem.indexOf(u8, lines[at], free) == null) : (at += 1) {
+        const value = std.mem.indexOf(u8, lines[at], " = ") orelse return null;
+        const known = [_][]const u8{ "load ptr,", "load i64,", "getelementptr ", "ptrtoint ptr ", "zext i32 " };
+        for (known) |name| {
+            if (std.mem.startsWith(u8, lines[at][value + 3 ..], name)) break;
+        } else return null;
+    }
+    if (std.mem.indexOf(u8, lines[at], "call fastcc void ") == null) return null;
+    const jump = "  br label %";
+    if (!std.mem.startsWith(u8, lines[at + 1], jump)) return null;
+    if (!std.mem.eql(u8, bare(lines[at + 1][jump.len..]), end)) return null;
+    return .{ .capacity = capacity, .start = start, .end = labels.get(end) orelse return null, .call = at };
+}
+
+/// Removes `block` from the blocks that enter the one at line `top`. Returns false, with
+/// no line changed, when a value there depends on whether `through` ran.
+fn joinBlocks(arena: Allocator, lines: [][]const u8, top: usize, block: []const u8, through: []const u8) !bool {
+    var edits: std.ArrayList([]const u8) = .empty;
+    for (lines[top + 1 ..]) |line| {
+        const mark = std.mem.indexOf(u8, line, " = phi ") orelse break;
+        var skipped: ?[]const u8 = null;
+        var kept: ?[]const u8 = null;
+        var out: Writer.Allocating = .init(arena);
+        const open = std.mem.indexOf(u8, line[mark..], " [ ") orelse return false;
+        try out.writer.writeAll(line[0 .. mark + open]);
+        var entries = std.mem.splitSequence(u8, line[mark + open ..], " [ ");
+        assert(entries.first().len == 0);
+        var count: u32 = 0;
+        var tail: []const u8 = "";
+        while (entries.next()) |entry| {
+            const close = std.mem.lastIndexOf(u8, entry, " ]") orelse return false;
+            const comma = std.mem.lastIndexOf(u8, entry[0..close], ", %") orelse return false;
+            const from = entry[comma + ", %".len .. close];
+            if (std.mem.eql(u8, from, through)) kept = entry[0..comma];
+            tail = std.mem.trimStart(u8, entry[close + " ]".len ..], ",");
+            if (std.mem.eql(u8, from, block)) {
+                skipped = entry[0..comma];
+                continue;
+            }
+            try out.writer.print("{s} [ {s} ]", .{ if (count == 0) "" else ",", entry[0..close] });
+            count += 1;
+        }
+        try out.writer.writeAll(if (tail.len == 0) "" else try arena.print(",{s}", .{tail}));
+        if (kept == null or skipped == null or !std.mem.eql(u8, kept.?, skipped.?)) return false;
+        try edits.append(arena, out.written());
+    }
+    for (edits.items, top + 1..) |line, at| lines[at] = line;
+    return true;
+}
+
+/// The label that starts a block, as branches name it.
+fn labelOf(line: []const u8) ?[]const u8 {
+    if (line.len == 0 or line[0] == ' ' or line[0] == '}') return null;
+    if (line[0] == '"') {
+        const close = std.mem.indexOfScalarPos(u8, line, 1, '"') orelse return null;
+        return if (close + 1 < line.len and line[close + 1] == ':') line[0 .. close + 1] else null;
+    }
+    const end = std.mem.indexOfAny(u8, line, ": ") orelse return null;
+    return if (line[end] == ':') line[0..end] else null;
+}
+
 /// Compares what the edited module returns with arithmetic that JavaScript does on its own.
 const check =
     \\const { exports: e } = new WebAssembly.Instance(new WebAssembly.Module(
@@ -570,20 +857,32 @@ const check =
     \\}
     \\for (let a = 0; a < 255; a++) equal(e.compare(a + 512), a > 200 ? 1 : 0);
     \\equal(e.moved(21n), 63n);
+    \\equal(e.dropped(3n, 4n), 3n);
+    \\equal(e.dropped(5n, 0n), 3n);
+    \\equal(e.dropped(8n, 1n), 11n);
+    \\equal(e.dropped_header(20n, 0n), 11n);
+    \\equal(e.dropped_header(20n, 9n), 31n);
     \\let trapped = false;
     \\try { e.locked(1); } catch (error) { trapped = error instanceof WebAssembly.RuntimeError; }
     \\equal(trapped, true);
+    \\equal(e.checked(9), 0);
+    \\try { e.checked(10); trapped = false; } catch {}
+    \\equal(trapped, true);
+    \\equal(e.checked(0), 0);
 ;
 
-/// Runs both edits on `self.ll`, whose results are known.
+/// Runs the edits on `self.ll`, optimizes it as the program, and compares its results with known ones.
 fn selfTest(tools: *const Tools) !void {
     const source = try tools.path("self.ll");
     try tools.write(source, @embedFile("self.ll"));
-    if (try editText(tools, source, source, dropWaits) != 1) return error.WaitNotDropped;
+    if (try editText(tools, source, source, trapAtOnce) != 2) return error.TrapNotAtOnce;
     if (try editText(tools, source, source, keepHeaders) != 1) return error.HeaderNotKept;
     const text = try tools.read(source);
     if (std.mem.indexOf(u8, text, "@__blood_buf_cow_test(ptr nonnull %place, ") == null) return error.HeaderNotKept;
     if (try editText(tools, source, source, passPairs) != 3) return error.PairNotReturned;
+    if (try editText(tools, source, source, dropBuffers) != 2) return error.DropNotMoved;
+    if (std.mem.indexOf(u8, try tools.read(source), "@zembed_drop_header(ptr %header)") == null) return error.DropNotMoved;
+    try tools.run("opt", &.{ source, "-S", passes, "-o", source });
     const object = try tools.path("self.o");
     const module = try tools.path("self.wasm");
     try tools.run("llc", &.{ "-O2", "-filetype=obj", "-mattr=" ++ features, source, "-o", object });

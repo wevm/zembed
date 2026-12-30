@@ -138,6 +138,8 @@ priv fn run_frames(mut vm: js.Vm, floor: u32) -> js.Status {
                 },
             }
             if vm.fp <= floor { break }
+        } else if !js.SPEED && may_run_short(vm) {
+            short(mut vm, floor, mut edges)
         }
         let stop = if vm.answer.is_some() {
             step_answered(mut vm, floor, mut edges, mut retry)

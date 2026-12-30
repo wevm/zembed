@@ -28,7 +28,9 @@ tree=${ZEMBED_WASM_TREE:-${TMPDIR:-/tmp}/zembed-wasm-tree}
 rm -rf "$tree"
 cp -R "$root/blood" "$tree"
 sed "s/^pub const \($off\): bool = true$/pub const \1: bool = false/" "$root/blood/js/features.blood" >"$tree/js/features.blood"
-sed 's/^const SPEED: bool = true$/const SPEED: bool = false/' "$root/blood/files/features.blood" >"$tree/files/features.blood"
+for file in files/features sdk/sha1; do
+  sed "s/^const SPEED: bool = true\$/const SPEED: bool = false/" "$root/blood/$file.blood" >"$tree/$file.blood"
+done
 work=$(mktemp -d "${TMPDIR:-/tmp}/zembed-wasm.XXXXXX")
 trap 'rm -rf "$work" "$tree"' EXIT
 
@@ -56,10 +58,13 @@ zig build-exe -OReleaseSafe --cache-dir "$work/zig" "$tools/link.zig" -femit-bin
 # of the cell.
 "${WASM_OPT:-wasm-opt}" --flatten --rereloop -Oz -Oz --converge --strip-debug --strip-producers --enable-bulk-memory-opt \
   --enable-call-indirect-overlong --enable-extended-const --enable-multivalue --enable-mutable-globals \
-  --enable-nontrapping-float-to-int --enable-sign-ext --enable-simd --const-hoisting --reorder-functions \
+  --enable-nontrapping-float-to-int --enable-sign-ext --enable-simd --reorder-functions \
   --low-memory-unused "$work/raw.wasm" -o "$work/small.wasm"
 
 # tools/pack.zig compresses the data segments and makes `zcc_unpack` the start function.
 (cd "$root" && zig run -OReleaseSafe --dep js -Mroot=tools/pack.zig -Mjs=src/zembed.zig -- \
   16777216 "$work/small.wasm" "$work/packed.wasm")
-mv "$work/packed.wasm" "$out"
+
+# pool.zig keeps repeated constants in globals, which saves 22 KB of the cell and 49 KB of the core.
+zig run -OReleaseSafe --cache-dir "$work/zig" "$tools/pool.zig" -- --self-test
+zig run -OReleaseSafe --cache-dir "$work/zig" "$tools/pool.zig" -- "$work/packed.wasm" "$out"

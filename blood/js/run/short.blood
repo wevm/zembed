@@ -1,0 +1,177 @@
+// The dispatch loop of a build without `js.SPEED`.
+//
+// `short` runs the few instructions that make up most loops and calls, with the code's position and
+// the stack's top in locals. Every other instruction, each miss of a guard and each spent budget
+// goes to `step`, which runs the same instruction from the start. Nothing here allocates, so no
+// cell moves, and nothing throws.
+namespace js.run
+
+/// Whether `short` may run: nothing in the VM waits for the next instruction to complete.
+@inline(always)
+priv fn may_run_short(vm: js.Vm) -> bool {
+    !vm.gc_retry && vm.realm.converted == 0 && !vm.heap.inject_hold && vm.answer.is_none()
+}
+
+/// Runs instructions from the top frame's pc until one needs `step`. A build with `js.LOOPS` leaves
+/// the back edge that probes for a register loop to `step` too.
+@inline(never)
+priv fn short(mut vm: js.Vm, floor: u32, mut edges: u32) {
+    let at = current(mut vm)
+    let sp = vm.sp.to_u64()
+    loop {
+        let op = js.op_of(vm.heap.bytes[at.ip])
+        match op {
+            .GetLoc => {
+                let v = reg(vm, at.base + u16_at(vm, at.ip + 1).to_u64())
+                if is(v, js.HOLE) { break }
+                set_reg(mut vm, sp, v)
+                sp += 1
+                at.ip += 3
+            },
+            .SetLoc => {
+                let v = reg(vm, sp - 1)
+                sp -= 1
+                set_reg(mut vm, at.base + u16_at(vm, at.ip + 1).to_u64(), v)
+                at.ip += 3
+            },
+            .PushI8 => {
+                set_reg(mut vm, sp, js.Value.number(vm.heap.bytes[at.ip + 1].to_i8().to_f64()))
+                sp += 1
+                at.ip += 2
+            },
+            .PushConst => {
+                set_reg(mut vm, sp, literal(vm, at.consts, u16_at(vm, at.ip + 1)))
+                sp += 1
+                at.ip += 3
+            },
+            .PushUndefined => {
+                set_reg(mut vm, sp, js.UNDEFINED)
+                sp += 1
+                at.ip += 1
+            },
+            .Pop => {
+                sp -= 1
+                at.ip += 1
+            },
+            .Dup => {
+                set_reg(mut vm, sp, reg(vm, sp - 1))
+                sp += 1
+                at.ip += 1
+            },
+            .GetCap => {
+                let cell = js.ops.cap_box(vm, u16_at(vm, at.ip + 1)).payload()
+                let v = value_word(vm, cell.to_u64() + 48)
+                if is(v, js.HOLE) { break }
+                set_reg(mut vm, sp, v)
+                sp += 1
+                at.ip += 3
+            },
+            .Add | .Sub | .Mul | .Mod | .Lt | .Le | .Gt | .Ge | .Band | .Bor | .Shr | .Sar | .Shl | .Bxor | .Div => {
+                let b = reg(vm, sp - 1)
+                let a = reg(vm, sp - 2)
+                if !a.is_number() || !b.is_number() { break }
+                sp -= 1
+                set_reg(mut vm, sp - 1, binary(op, a.as_number(), b.as_number()))
+                at.ip += 1
+            },
+            .Inc | .Dec => {
+                let v = reg(vm, sp - 1)
+                if !v.is_number() { break }
+                set_reg(mut vm, sp - 1, js.Value.number(v.as_number() + if op == .Inc { 1.0 } else { -1.0 }))
+                at.ip += 1
+            },
+            .RegMath => {
+                let a = reg(vm, at.base + vm.heap.bytes[at.ip + 1].to_u64())
+                let b = reg(vm, at.base + vm.heap.bytes[at.ip + 2].to_u64())
+                if !a.is_number() || !b.is_number() { break }
+                let x = a.as_number()
+                let v = match js.op_of(vm.heap.bytes[at.ip + 3]) {
+                    .Inc => js.Value.number(x + 1.0),
+                    .Dec => js.Value.number(x - 1.0),
+                    math => binary(math, x, b.as_number()),
+                }
+                set_reg(mut vm, sp, v)
+                sp += 1
+                at.ip += 4
+            },
+            .GetElem => {
+                let .Some(v) = element(vm, reg(vm, sp - 2), reg(vm, sp - 1)) else { break }
+                sp -= 1
+                set_reg(mut vm, sp - 1, v)
+                at.ip += 1
+            },
+            .GetField => {
+                let .Some(v) = cached_field(vm, reg(vm, sp - 1), literal(vm, at.consts, u16_at(vm, at.ip + 1))) else { break }
+                set_reg(mut vm, sp - 1, v)
+                at.ip += 3
+            },
+            .Jump => {
+                if vm.fuel == 0 { break }
+                let to = after_jump(vm, at.ip, true)
+                if js.LOOPS && to < at.ip {
+                    if edges == 0 || edges == 60 { break }
+                    edges += 1
+                }
+                vm.fuel -= 1
+                at.ip = to
+            },
+            .JumpFalse | .JumpTrue => {
+                if vm.fuel == 0 { break }
+                vm.fuel -= 1
+                sp -= 1
+                at.ip = after_jump(vm, at.ip, truthy(vm, reg(vm, sp)) == (op == .JumpTrue))
+            },
+            .Call | .CallMethod => {
+                let argc = vm.heap.bytes[at.ip + 1].to_u64()
+                let args = sp - argc
+                let callee = reg(vm, args - 1)
+                if vm.fuel == 0 || !vm.is_class(callee, .Closure) { break }
+                // A deep call may take its caller's frame, which `call` decides.
+                if vm.fp >= 32 && returns_call(vm, at, (at.ip + 2 - at.code).to_u32()) { break }
+                let code = vm.obj(callee).a
+                if vm.heap.code_flags(code) & EXCLUDED != 0 { break }
+                let nslots = vm.heap.code(code).nslots.to_u32()
+                if !vm.frame_fits() || !vm.stack_fits(args.to_u32() + nslots + vm.heap.code(code).stack + 16) { break }
+                vm.fuel -= 1
+                let method = op == .CallMethod
+                let to = if method { args - 2 } else { args - 1 }
+                let this = if method { reg(vm, to) } else { js.UNDEFINED }
+                let caller = vm.top_frame()
+                vm.frames[caller].pc = (at.ip + 2 - at.code).to_u32()
+                push_frame(mut vm, callee, code, this, to.to_u32(), args.to_u32(), argc.to_u32())
+                at = current(mut vm)
+                sp = vm.sp.to_u64()
+            },
+            .Ret => {
+                let top = vm.fp.to_u64()
+                let f: js.Frame = vm.frames[top - 1]
+                if f.flags != 0 || vm.nh != f.handlers || vm.fp - 1 <= floor { break }
+                if vm.heap.code_flags(f.code) & SUSPENDS != 0 { break }
+                let v = reg(vm, sp - 1)
+                sp = f.ret_sp.to_u64()
+                set_reg(mut vm, sp, v)
+                sp += 1
+                vm.fp -= 1
+                at = frame_regs(mut vm, top - 2)
+            },
+            _ => break,
+        }
+    }
+    vm.sp = sp.to_u32()
+    let top = vm.top_frame()
+    vm.frames[top].pc = (at.ip - at.code).to_u32()
+}
+
+/// Own data property `key` of plain object `base` at the index where `find_own` last found the key.
+@inline
+priv fn cached_field(vm: js.Vm, base: js.Value, key: js.Value) -> Option<js.Value> {
+    if !base.is_object() { return .None }
+    let o = vm.obj(base)
+    if o.class != .Plain || o.bits & js.IS_ARGUMENTS != 0 || o.props == 0 { return .None }
+    let k = key.payload()
+    let guess = vm.own_cache[js.own_slot(k, o.count).to_u64()]
+    if guess >= o.count { return .None }
+    let p = vm.heap.prop(o.props, guess)
+    if p.key != k || p.flags & (js.PROP_ACCESSOR | js.PROP_PRIVATE) != 0 { return .None }
+    .Some(p.value)
+}
