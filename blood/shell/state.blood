@@ -537,7 +537,13 @@ pub service Commands default Commands.None {
     /// Whether the owner ended the run at the file call that just failed. The shell then runs no
     /// further step.
     fn stopped() -> bool { false }
+    /// Receives the branch that runs each command. A simulation compares them with an inspection.
+    fn reached(branch: Branch, name: [u8], args: [Vec<u8>]) {}
 }
+
+/// What the shell found for a command's name. `None` is a name that only the host may have.
+@derive(Copy, Eq)
+pub enum Branch { Function, Builtin, Utility, Script, Path, None }
 
 /// No such command.
 pub layer Commands.None: Commands {

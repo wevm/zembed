@@ -14,9 +14,11 @@ pub fn Shell.dispatch(mut sh: Shell, x: u64, tree: syntax.Tree, argv: [Vec<u8>],
     let name = argv[0][..]
     let special = sh.env.options.posix && is_special(name) && !sh.is_disabled(name)
     if o.functions && !special && sh.env.functions.find(name) is .Some(i) {
+        Commands.reached(.Function, name, argv[1..])
         return sh.call_function(x, sh.env.functions.value(i), argv)?
     }
     if o.builtins && sh.recent_builtin(name) is .Some(id) && !sh.is_disabled(name) {
+        Commands.reached(.Builtin, name, argv[1..])
         sh.special_error = false
         sh.bad_write = false
         let done = cmd.help.option(mut sh, argv)?
@@ -173,26 +175,31 @@ priv fn Shell.run_path(mut sh: Shell, x: u64, tree: syntax.Tree, argv: [Vec<u8>]
     let name = argv[0][..]
     // `hash -p ''` records an empty path, and no file has an empty name.
     if name.is_empty() {
+        Commands.reached(.Path, shown, argv[1..])
         sh.report([": No such file or directory"])
         return sh.finish(127)
     }
     if sh.is_dir(name) {
+        Commands.reached(.Path, shown, argv[1..])
         sh.report([name, ": Is a directory"])
         return sh.finish(126)
     }
     let there = sh.stat(name)
     if there is .Some(st) && st.meta.mode & 73 == 0 {
+        Commands.reached(.Path, shown, argv[1..])
         sh.report([name, ": Permission denied"])
         return sh.finish(126)
     }
     let full = sh.resolve(name)
     // A second look, as Zig takes: a journal holds each one.
     if !sh.system_utility(full) && sh.exists(name) {
+        Commands.reached(.Script, shown, argv[1..])
         if sh.foreign_script(name) && sh.call_host(x, argv, .Script { name: name.to_vec(), args: argv.to_vec() })? { return }
         return sh.nested_shell(tree, name, argv)?
     }
     let base = base_name(name)
     if !starts(name, "/work/") && !base.is_empty() && sh.provides(base) {
+        Commands.reached(.Utility, shown, argv[1..])
         let copy = argv.to_vec()
         copy[0] = base.to_vec()
         sh.program = if sh.bare { [] } else { name.to_vec() }
@@ -200,6 +207,7 @@ priv fn Shell.run_path(mut sh: Shell, x: u64, tree: syntax.Tree, argv: [Vec<u8>]
         if is_shell(base) { return sh.nested_shell(tree, name, argv[1..])? }
         return sh.run_provided(x, tree, base, copy)?
     }
+    Commands.reached(.Path, shown, argv[1..])
     let at: u64 = 0
     while at <= name.len() {
         let end = find_or_end(name, at, '/')
@@ -303,11 +311,13 @@ priv fn Shell.external(mut sh: Shell, x: u64, tree: syntax.Tree, argv: [Vec<u8>]
     let name = argv[0][..]
     // An empty name runs only by the path `hash -p` recorded for it.
     if name.is_empty() && sh.hashed_path(name) is .None {
+        Commands.reached(.None, name, argv[1..])
         sh.report([": command not found"])
         return sh.finish(127)
     }
     sh.locale_warning(x, tree)
     if is_shell(name) {
+        Commands.reached(.Utility, name, argv[1..])
         let path: Vec<u8> = if has_byte(name, '/') { name.to_vec() } else {
             match sh.look_path(name)? { .Some(found) => found.path, .None => [] }
         }
@@ -331,6 +341,7 @@ priv fn Shell.external(mut sh: Shell, x: u64, tree: syntax.Tree, argv: [Vec<u8>]
     if sh.look_path(name)? is .Some(found) {
         sh.remember_path(name, found)?
         if found.script {
+            Commands.reached(.Script, name, argv[1..])
             if sh.stat(found.path) is .Some(st) && st.meta.mode & 73 == 0 {
                 sh.report([found.path[..], ": Permission denied"])
                 return sh.finish(126)
@@ -343,9 +354,11 @@ priv fn Shell.external(mut sh: Shell, x: u64, tree: syntax.Tree, argv: [Vec<u8>]
         sh.program = if sh.bare { [] } else { found.path.clone() }
         sh.bare = false
         if find_runner(name) is .Some(_) || find_tool(name) is .Some(_) || find_stream(name) is .Some(_) {
+            Commands.reached(.Utility, name, argv[1..])
             return sh.run_provided(x, tree, name, argv)?
         }
     }
+    Commands.reached(.None, name, argv[1..])
     if sh.call_host(x, argv, .Missing)? { return }
     sh.not_found(name)
 }
@@ -529,6 +542,7 @@ fn Shell.host_answer(mut sh: Shell, x: u64, tree: syntax.Tree, move r: Resume) n
 /// Runs function `f` with the arguments after its name.
 pub fn Shell.call_function(mut sh: Shell, x: u64, f: Function, argv: [Vec<u8>]) needs { Host } fails { Error } {
     let merge = sh.execs.len() == x + 1 && sh.execs[x].scoped
+    sh.grow_state(texts_size(argv))?
     let positional = argv[1..].to_vec()
     let keep_return = (sh.env.options.functrace || f.trace) && !sh.in_debug
     let err_trap: Option<Vec<u8>> = if sh.env.options.errtrace { .None } else { sh.env.traps.take(TRAP_ERR) }
@@ -542,7 +556,6 @@ pub fn Shell.call_function(mut sh: Shell, x: u64, f: Function, argv: [Vec<u8>]) 
     sh.loops = 0
     // The body is in the function's own tree.
     let caller = sh.tree
-    sh.grow_state(texts_size(argv))?
     sh.tree = f.tree
     let started = try sh.push_exec_kind(f)
     sh.tree = caller
