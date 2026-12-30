@@ -394,6 +394,8 @@ pub struct Exec {
     last_called: bool = false
     argv: Vec<Vec<u8>> = []
     expanded: bool = false
+    /// How many words assign before the command.
+    assigns: u32 = 0
     outsubs: Vec<OutSub> = []
     parked: Option<Resume> = Option.None
 }

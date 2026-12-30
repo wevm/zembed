@@ -37,6 +37,11 @@ struct Prefix {
     coproc: Option<Text> = Option.None
 }
 
+/// What the words of a simple command start with: assignments alone so far, or a name after them,
+/// which may be one of `DECLARATIONS`.
+@derive(Copy, Eq)
+enum Lead { Assigns, Name, Declaration }
+
 /// One open construct of the parser, with the list it collects and its own clauses.
 struct Block {
     kind: BlockKind
@@ -49,6 +54,7 @@ struct Block {
     redirects: Vec<Redirect> = []
     /// The words of a simple command under construction.
     words: Vec<Word> = []
+    lead: Lead = Lead.Assigns
     building: bool = false
     /// A redirection followed a word, so no later word is in command position.
     redirect_after_word: bool = false
@@ -144,21 +150,24 @@ priv fn compound_allowed(tree: Tree, before: [Word], text: [u8]) -> bool {
 
 // Whether the next word of a simple command is its command name for alias expansion: every word so
 // far assigns, and no redirection followed one, as bash's parser decides.
-priv fn command_position(tree: Tree, b: Block) -> bool {
-    if b.redirect_after_word { return false }
-    for w in b.words { if !assigns(tree.raw(w)) { return false } }
-    true
-}
+@inline
+priv fn command_position(b: Block) -> bool { !b.redirect_after_word && b.lead == .Assigns }
 
 // Whether the command that `b` builds names a declaration builtin first, whose arguments may
 // assign arrays.
-priv fn declares(tree: Tree, b: Block) -> bool {
-    if !b.building { return false }
-    for w in b.words {
-        let raw = tree.raw(w)
-        if !assigns(raw) { return shell.among(raw, DECLARATIONS) }
-    }
-    false
+@inline
+priv fn declares(b: Block) -> bool { b.building && b.lead == .Declaration }
+
+// Appends a word of the simple command.
+priv fn add_word(mut b: Block, raw: [u8], w: Word) {
+    if b.lead == .Assigns && !assigns(raw) { b.lead = if shell.among(raw, DECLARATIONS) { .Declaration } else { .Name } }
+    b.words.push(w)
+}
+
+@inline
+priv fn clear_words(mut b: Block) {
+    b.words.clear()
+    b.lead = .Assigns
 }
 
 // Where an unquoted operator stands in the value of the compound assignment `word`, which bash's
@@ -263,7 +272,7 @@ priv fn restart_root(mut b: Block, line: u32) {
     b.list.clear()
     b.pending = .None
     b.redirects.clear()
-    b.words.clear()
+    clear_words(mut b)
     b.building = false
     b.redirect_after_word = false
     b.need = false
@@ -280,8 +289,8 @@ pub fn Parser.next(mut p: Parser, mut tree: Tree, aliases: shell.Table<Vec<u8>>)
     let bound = p.lex.src.n.to_u64() * 4 + 16
     for _ in 0..bound {
         let b = top(p)
-        p.lex.assign_ok = !p.blocks[b].building || command_position(tree, p.blocks[b])
-        p.lex.array_ok = p.lex.assign_ok || declares(tree, p.blocks[b])
+        p.lex.assign_ok = !p.blocks[b].building || command_position(p.blocks[b])
+        p.lex.array_ok = p.lex.assign_ok || declares(p.blocks[b])
         p.lex.extglob = p.extglob
         let tok = take(mut p, mut tree)?
         p.lex.assign_ok = false
@@ -357,7 +366,7 @@ priv fn feed_simple(mut p: Parser, mut tree: Tree, aliases: shell.Table<Vec<u8>>
                 p.alias_next = false
                 if expand_alias(mut p, mut tree, aliases, tok) { return true }
             }
-            if aliases.len() > 0 && command_position(tree, p.blocks[b]) {
+            if aliases.len() > 0 && command_position(p.blocks[b]) {
                 if expand_alias(mut p, mut tree, aliases, tok) { return true }
             }
             let text = tree.view_text(tok.text)
@@ -365,7 +374,7 @@ priv fn feed_simple(mut p: Parser, mut tree: Tree, aliases: shell.Table<Vec<u8>>
                 fail refuse(mut p, tree, Token { tag: .Lparen, text: paren_of(tree, tok.text), line: tok.line })
             }
             if array_operator(text, p.extglob) is .Some(at) { fail refuse_array(mut p, tree, tok, at) }
-            p.blocks[b].words.push(Word { raw: tok.text, line: tok.line })
+            add_word(mut p.blocks[b], tree.view_text(tok.text), Word { raw: tok.text, line: tok.line })
         }
         .Redirect => {
             if !p.blocks[b].words.is_empty() { p.blocks[b].redirect_after_word = true }
@@ -378,7 +387,7 @@ priv fn feed_simple(mut p: Parser, mut tree: Tree, aliases: shell.Table<Vec<u8>>
             }
             let name = p.blocks[b].words[0].raw
             p.blocks[b].building = false
-            p.blocks[b].words.clear()
+            clear_words(mut p.blocks[b])
             open_function(mut p, name, tok.line)?
         }
         _ => return false
@@ -425,7 +434,7 @@ priv fn finish_simple(mut p: Parser, mut tree: Tree) {
         line = p.blocks[b].redirects[0].target.line
     }
     let words = add_words(mut tree, p.blocks[b].words)
-    p.blocks[b].words.clear()
+    clear_words(mut p.blocks[b])
     suspend(mut p, .Simple(words), line)
 }
 
@@ -576,7 +585,7 @@ priv fn start_word(mut p: Parser, mut tree: Tree, aliases: shell.Table<Vec<u8>>,
     } else if lacks_body { fail refuse(mut p, tree, tok) }
     if array_operator(t, p.extglob) is .Some(at) { fail refuse_array(mut p, tree, tok, at) }
     p.blocks[b].building = true
-    p.blocks[b].words.push(Word { raw: tok.text, line: tok.line })
+    add_word(mut p.blocks[b], tree.view_text(tok.text), Word { raw: tok.text, line: tok.line })
     .More
 }
 

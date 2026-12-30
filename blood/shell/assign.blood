@@ -260,6 +260,7 @@ priv fn leading_assigns(tree: syntax.Tree, words: syntax.List<syntax.Word>) -> u
 fn Shell.expand_simple(mut sh: Shell, x: u64, mut tree: syntax.Tree, cmd: syntax.Command, subs: [Sub]) needs { Host } fails { Error } {
     let .Simple(words) = cmd.kind else { return }
     let assigns = leading_assigns(tree, words)
+    sh.execs[x].assigns = assigns
     let rest: syntax.List<syntax.Word> = syntax.List { at: words.at + assigns, n: words.n - assigns }
     let lead: u32 = 0
     if sh.env.options.posix && !sh.env.functions.has("command") {
@@ -339,7 +340,7 @@ fn Shell.simple(mut sh: Shell, x: u64, tree: syntax.Tree, words: syntax.List<syn
         sh.execs[x].last = .Some([])
         return sh.pop()
     }
-    let assigns = leading_assigns(tree, words)
+    let assigns = sh.execs[x].assigns
     let declares = assigns < words.n && is_declaration(tree.raw(tree.word(words, assigns))) && !sh.env.functions.has(tree.raw(tree.word(words, assigns)))
     if declares {
         let w = tree.word(words, words.n - 1)
