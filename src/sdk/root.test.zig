@@ -9077,3 +9077,18 @@ test "sh: rg passes over its input once with -B and -U" {
         \\
     , "");
 }
+
+test "py: byteswap refuses bytes that are no whole number of items" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    try expectPython(box.py,
+        \\import array, gc
+        \\swap = gc._native.array_swap
+        \\for size in (1, 7, 9):
+        \\    try: swap(bytearray(size), "d")
+        \\    except ValueError as e: print(e)
+        \\b = bytearray(range(8)); swap(b, "d"); swap(bytearray(), "d"); print(b.hex())
+        \\a = array.array("H", [1, 256]); a.byteswap(); print(a.tolist())
+    , 0, "bytes length not a multiple of item size\n" ++ "bytes length not a multiple of item size\n" ++
+        "bytes length not a multiple of item size\n" ++ "0706050403020100\n[256, 1]\n", "");
+}
