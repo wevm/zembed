@@ -271,10 +271,17 @@ pub fn Heap.new(len: u32, ceiling: u32) -> Heap { Heap.over(len, ceiling, []) }
 /// `Heap.new` with the bytes of `realm` at its start, unless it is empty.
 pub fn Heap.over(len: u32, ceiling: u32, realm: [u8]) -> Heap {
     assert len >= 4 * RESERVE
-    assert ceiling == 0 || ceiling >= len
     assert realm.len() < len.to_u64()
+    Heap.of(if realm.is_empty() { zeroed_heap(len) } else { heap_over(len, realm) }, ceiling)
+}
+
+/// A heap in `bytes`, which may hold anything past the realm that `js.engine.restore` lays out.
+pub fn Heap.of(move bytes: Vec<u8>, ceiling: u32) -> Heap {
+    let len = bytes.len().to_u32()
+    assert len > RESERVE
+    assert ceiling == 0 || ceiling >= len
     Heap {
-        bytes: if realm.is_empty() { zeroed_heap(len) } else { heap_over(len, realm) },
+        bytes: move bytes,
         end: len,
         ceiling,
         skip: 0,

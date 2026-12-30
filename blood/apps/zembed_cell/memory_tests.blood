@@ -201,6 +201,47 @@ test "a growing heap holds no more than its cell needs" {
     ran?
 }
 
+/// What a cell on the memory of a closed one computes, down to its heap. The closed cell ran source
+/// `first`, and other bytes follow its realm. With `whole` unset one byte of the frozen cells is wrong.
+priv fn seen_after(image: cell.Image, first: u64, next: u64, whole: bool) -> Vec<u8> needs { cell.Host } fails { cell.Error } {
+    let trees = cell.budget.Trees.new()
+    let used = cell.Cell.open(cell.Limits { memory_bytes: 1 << 24 }, image)?
+    let _ = used.start(image, cell.EMPTY_CONTEXT, SOURCES[first])
+    used.close(mut trees)
+    let realm = used.vm.pinned
+    let memory = (move used).memory()
+    if !memory.bytes.is_empty() {
+        for i in realm.to_u64()..memory.bytes.len() { memory.bytes[i] = 0xEE }
+        if !whole { memory.bytes[memory.frozen.to_u64() - 24] ^= 1 }
+    }
+    ran_on(image, move memory, next)?
+}
+
+priv fn ran_on(image: cell.Image, move memory: cell.Memory, at: u64) -> Vec<u8> needs { cell.Host } fails { cell.Error } {
+    let seen: Vec<u8> = []
+    let c = cell.Cell.open_on(cell.Limits { memory_bytes: 1 << 24 }, image, move memory)?
+    push_state(c, true, mut seen)
+    let _ = c.start(image, cell.EMPTY_CONTEXT, SOURCES[at])
+    push_state(c, true, mut seen)
+    seen
+}
+
+priv fn memory_serves_again(image: cell.Image) needs { pages.Sys } fails { cell.Error } {
+    provide { Memory(.Grows) } {
+        for at in 0..SOURCES.len() {
+            let next = (at * 5 + 1) % SOURCES.len()
+            assert seen_after(image, at, next, true)? == ran_on(image, cell.Memory {}, next)?
+        }
+        assert seen_after(image, 0, 0, false)? != ran_on(image, cell.Memory {}, 0)?
+    }
+}
+
+test "a cell runs alike on the memory of a closed one" {
+    let ran: Result<(), cell.Error> = .Ok(())
+    provide { pages.Sys, realm.Linked } { realm.Linked.image { stored => ran = try memory_serves_again(image_of(stored)) } }
+    ran?
+}
+
 /// Returns how many of the maps, of 1,000 to 64,000 strings, end without an index. Such a map compares
 /// each key it looks for with all the others.
 priv fn maps_without_index(image: cell.Image) -> u32 needs { pages.Sys } fails { cell.Error } {

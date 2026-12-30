@@ -121,7 +121,7 @@ fn stops_agree(run: cell.run_protocol.State, paused: js.PausedKind) -> bool {
 fn thaw_as(limits: Limits, image: Image, bytes: [u8], session: bool) -> Cell needs { Host } fails { ThawError } {
     let .Some(prefix) = read_prefix(bytes) else { fail .InvalidSnapshot }
     if prefix.session != session { fail .InvalidSnapshot }
-    let c = match try Cell.create(limits, image) {
+    let c = match try Cell.create(limits, image, Memory {}) {
         .Ok(made) => made,
         .Err(_) => { fail .OutOfMemory },
     }
