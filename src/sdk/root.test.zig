@@ -8138,3 +8138,19 @@ test "sh: awk takes a huge gensub count and compares a NaN" {
         "awk: cmd. line:1: fatal: attempt to access field -2147483648\n" ++
         "awk: cmd. line:1: fatal: attempt to access field -2147483648\n", "");
 }
+
+test "sh: jq checks a slice named by an object path" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
+    defer box.deinit();
+    // jq 1.7.1 printed this.
+    try expectScript(box.sh,
+        \\for p in 'delpaths([[{"a":1}]])' 'delpaths([[{}]])' 'delpaths([[{"start":"x","end":1}]])' 'setpath([{"end":1}];[3])' 'getpath([{"a":1}])' 'setpath([20000000000];3)' 'delpaths([[{"end":1,"start":0}]])' 'setpath([{"start":0,"end":1,"z":2}];[3])'; do
+        \\  jq -nc "[1,2] | try $p catch ."
+        \\done
+    , 0, "\"Array/string slice indices must be integers\"\n" ++
+        "\"Array/string slice indices must be integers\"\n" ++
+        "\"Array/string slice indices must be integers\"\n" ++
+        "\"Array/string slice indices must be integers\"\n" ++
+        "\"Array/string slice indices must be integers\"\n" ++
+        "\"Array index too large\"\n[2]\n[3,2]\n", "");
+}
