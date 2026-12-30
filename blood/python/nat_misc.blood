@@ -21,13 +21,13 @@ priv fn is_kind(vm: python.Vm, v: python.Value, k: python.Kind) -> bool {
     v.is_ref() && vm.heap.kind(v.as_ref()) == k
 }
 
-/// The dict in slot `field` of cell `c`, made on its first read.
+/// The dict in slot `field` of cell `c`, made on its first read. A program can store another value
+/// there, as `f.__dict__ = 5` does.
 priv fn dict_at(mut vm: python.Vm, c: u32, field: u32) -> python.Value fails { python.Error } {
     if vm.heap.get(c, field) == python.NONE {
         let d = python.coll.new_dict(mut vm, 0)?
         vm.heap.set(c, field, d)
     }
-    assert is_kind(vm, vm.heap.get(c, field), .Dict)
     vm.heap.get(c, field)
 }
 

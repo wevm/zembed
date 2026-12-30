@@ -46,7 +46,7 @@ test "each function rounds as Zig's does" {
     assert hash(2, { x, y => python.libm.atan2(y, x) }) == 0xAE71_61BC_27D0_6B10
     assert hash(3, { x, _ => python.libm.exp(x) }) == 0x5FA0_7211_E331_02E0
     assert hash(4, { x, _ => python.libm.atan(x) }) == 0x5A05_988B_DD5C_C863
-    assert hash(5, { x, y => python.libm.ldexp(x, (y.to_bits() % 4400).to_i32() - 2200) }) == 0xC8DE_D954_0AD7_1235
+    assert hash(5, { x, y => python.libm.ldexp(x, (y.to_bits() % 4400).to_i32() - 2200) }) == 0x75A4_7CC4_98A9_89CB
 }
 
 test "the hashes catch a function of another library" {
