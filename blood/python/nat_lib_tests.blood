@@ -173,8 +173,7 @@ print(N.file_read("/f"), N.file_stat("/f"), N.file_list("/"), N.file_mkdir("/d")
 """, python.Serves {}, "13 13 13 13 13\n")
 }
 
-// Zig's host stops on the first two values, which no library module passes.
-// Zig writes nothing for data that is not bytes.
+// No library module passes these values. Zig writes nothing for data that is not bytes.
 test "a wrong argument raises" {
     shows("""
 for f, *a in (N.file_write, "/f", 5, False), (N.file_write_at, "/f", 0, "s"), (N.file_read, "f"), (N.file_read, 1), (N.file_read, "/f", -1), (N.urandom, -1), (N.clock_ns, 9), (N.file_chown, "/f", "a", 1):

@@ -68,7 +68,7 @@ def main():
         f.write(f"""// What the Zig engine of src/python answers for the programs in blood/tools/pyprobe/{GROUP}: the
 // output, the fuel each used, the heap's top, the collections and a hash of the heap.
 //
-// Recorded by blood/tools/pyprobe/record.py at 7ce9d207. Do not edit.
+// Recorded by blood/tools/pyprobe/record.py at 3f7b3592. Do not edit.
 namespace python.{NAME}
 
 @derive(Copy, Eq, Show)

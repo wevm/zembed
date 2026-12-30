@@ -1,7 +1,7 @@
 // What the Zig engine of src/python answers for the programs in blood/tools/pyprobe/programs: the
 // output, the fuel each used, the heap's top, the collections and a hash of the heap.
 //
-// Recorded by blood/tools/pyprobe/record.py at 7ce9d207. Do not edit.
+// Recorded by blood/tools/pyprobe/record.py at 3f7b3592. Do not edit.
 namespace python.vm_vectors_tests
 
 @derive(Copy, Eq, Show)
@@ -9,7 +9,7 @@ pub struct Run { memory: u32, status: u32, fuel: u64, top: u32, collections: u32
 
 pub struct Vector { name: str, source: [u8], stdout: [u8], stderr: [u8], runs: [Run; 2] }
 
-pub const VECTORS: [Vector; 16] = [
+pub const VECTORS: [Vector; 17] = [
     Vector {
         name: "arithmetic",
         source: b"print(7 + 3, 7 - 9, 7 * 6, 7 // 2, -7 // 2, 7 % -3, 7 / 2, 2 ** 10, 2 ** -1)\nprint(1 << 70, -(1 << 70) >> 3, 5 & 3, 5 | 8, 5 ^ 1, ~5, -5, +5, not 5)\nprint(0.1 + 0.2, 1e308 * 10, 7.5 // 2, -7.5 % 2, 3 * 1.5, (1 + 2j) * (3 - 1j))\nprint(1 < 2 < 3, 1 == 1.0, 2 != 2, 3 is None, 'a' in 'cat', 3 not in (1, 2))\nx = 5\nx += 2; x *= 3; x -= 1; x //= 2; x **= 2; x %= 7; x <<= 3; x |= 1\nprint(x, 12345678901234567890 * 98765432109876543210, -17 // 5, divmod(17, -5))\n",
@@ -18,6 +18,16 @@ pub const VECTORS: [Vector; 16] = [
         runs: [
             Run { memory: 16777216, status: 0, fuel: 239, top: 1582232, collections: 0, heap: 0x486a46e2825367c6 },
             Run { memory: 1703936, status: 0, fuel: 239, top: 1582232, collections: 0, heap: 0x486a46e2825367c6 },
+        ],
+    },
+    Vector {
+        name: "checks",
+        source: b"p = property(lambda self: 1, lambda self, v: None, lambda self: None)\nfor name in \"__get__\", \"__set__\", \"__delete__\", \"getter\", \"setter\", \"deleter\":\n    for args in (), (1,), (1, 2), (1, 2, 3):\n        try:\n            print(name, len(args), type(getattr(p, name)(*args)).__name__)\n        except TypeError as e:\n            print(name, len(args), e)\nfor q in property(), property(None, None, None, 'd'):\n    for name, args in (\"__get__\", (1,)), (\"__set__\", (1, 2)), (\"__set__\", (1,)), (\"__delete__\", (1,)), (\"__delete__\", ()):\n        try:\n            print(name, getattr(q, name)(*args))\n        except (AttributeError, TypeError) as e:\n            print(name, type(e).__name__, e)\n\nn = 10 ** 18\nfor a in -1, 0, 1, True, False:\n    print(a ** (n + 1), a ** n, a ** 0, a ** 1, a ** (n ** 2), a ** (n ** 2 + 1), pow(a, n, 7), n.__rpow__(a))\nprint(2 ** 62, (-2) ** 62, 2 ** 63, (-2) ** 63, 3 ** 40, -3 ** 39)\nprint(b\"\" * n, bytearray() * n, \"\" * n, () * n, [] * n, b\"ab\" * 0, b\"ab\" * -3, bytearray(b\"ab\") * 2, b\"ab\" * 3)\nx = bytearray(b\"ab\") * 0\nx += b\"c\"\nprint(x, bytearray(b\"ab\") * 0 is x)\n\nfor base in 2, 3, 4, 8, 10, 16, 32, 36:\n    top = \"0123456789abcdefghijklmnopqrstuvwxyz\"[base - 1]\n    for k in 1, 13, 64, 150:\n        assert int(top * k, base) == base ** k - 1 and int(\"-1\" + \"0\" * k, base) == -base ** k\n        assert int(\"_\".join(top * k), base) == base ** k - 1\nprint(int(\"f1_e0\" + \"9a\" * 40, 16), int(\"vutsr0123456789\", 32), int(\"-0o7654321076543210765432107\", 0), int(\"1\" * 70, 2))\nprint(hex(int(\"9a\" * 600, 16))[-9:], int(\"z\" * 400, 36) % 1000007, int(\"0\" * 500, 2), int(\"+0B_1\", 0), int(\" 0x_f \", 16))\nfor s, base in (\"1__0\", 16), (\"_1\", 2), (\"1_\", 8), (\"0x\", 16), (\"2\", 2), (\"\", 4), (\"g\", 16):\n    try:\n        print(int(s, base))\n    except ValueError as e:\n        print(e)\n",
+        stdout: b"__get__ 0 property\n__get__ 1 int\n__get__ 2 int\n__get__ 3 int\n__set__ 0  expected 2 arguments, got 0\n__set__ 1  expected 2 arguments, got 1\n__set__ 2 NoneType\n__set__ 3  expected 2 arguments, got 3\n__delete__ 0 expected 1 argument, got 0\n__delete__ 1 NoneType\n__delete__ 2 expected 1 argument, got 2\n__delete__ 3 expected 1 argument, got 3\ngetter 0 property.getter() takes exactly one argument (0 given)\ngetter 1 property\ngetter 2 property.getter() takes exactly one argument (2 given)\ngetter 3 property.getter() takes exactly one argument (3 given)\nsetter 0 property.setter() takes exactly one argument (0 given)\nsetter 1 property\nsetter 2 property.setter() takes exactly one argument (2 given)\nsetter 3 property.setter() takes exactly one argument (3 given)\ndeleter 0 property.deleter() takes exactly one argument (0 given)\ndeleter 1 property\ndeleter 2 property.deleter() takes exactly one argument (2 given)\ndeleter 3 property.deleter() takes exactly one argument (3 given)\n__get__ AttributeError property has no getter\n__set__ AttributeError property has no setter\n__set__ TypeError  expected 2 arguments, got 1\n__delete__ AttributeError property has no deleter\n__delete__ TypeError expected 1 argument, got 0\n__get__ AttributeError property has no getter\n__set__ AttributeError property has no setter\n__set__ TypeError  expected 2 arguments, got 1\n__delete__ AttributeError property has no deleter\n__delete__ TypeError expected 1 argument, got 0\n-1 1 1 -1 1 -1 1 1\n0 0 1 0 0 0 0 0\n1 1 1 1 1 1 1 1\n1 1 1 1 True True 1 1\n0 0 1 0 False False 0 0\n4611686018427387904 4611686018427387904 9223372036854775808 -9223372036854775808 12157665459056928801 -4052555153018976267\nb'' bytearray(b'')  () [] b'' b'' bytearray(b'abab') b'ababab'\nbytearray(b'c') False\n132261607232864053557400484568931412469633380951760970591695607903048334133426557832499081192373131930 37739618817081529801993 -37007935826994711114823 1180591620717411303423\na9a9a9a9a 347281 0 1 15\ninvalid literal for int() with base 16: '1__0'\ninvalid literal for int() with base 2: '_1'\ninvalid literal for int() with base 8: '1_'\ninvalid literal for int() with base 16: '0x'\ninvalid literal for int() with base 2: '2'\ninvalid literal for int() with base 4: ''\ninvalid literal for int() with base 16: 'g'\n",
+        stderr: b"",
+        runs: [
+            Run { memory: 16777216, status: 0, fuel: 92759, top: 1882032, collections: 0, heap: 0x304dcce6e57b184d },
+            Run { memory: 1703936, status: 0, fuel: 92759, top: 1648264, collections: 2, heap: 0xb6e6f0acce2b988a },
         ],
     },
     Vector {

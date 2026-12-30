@@ -519,6 +519,17 @@ pub fn parse_int(mut vm: python.Vm, text: [u8], wanted: u32) -> Option<python.Va
     let off = new_mag(mut vm, digits * 6 / 64 + 2, negative)?
     let l = vm.heap.limbs(off)
     vm.heap.fill_limbs(l, 0)
+    let is_power = base & (base - 1) == 0
+    // The bits of a digit, rounded up.
+    let bits = 32 - (base - 1).leading_zeros()
+    let filled = digits * bits.to_u64() / python.bigint.LIMB_BITS
+    if is_power {
+        charge_linear(mut vm, filled)?
+        pack_digits(mut vm, l, s, bits)
+        return .Some(finish(mut vm, off))
+    }
+    // Each chunk below folds into every limb so far, so the work grows with the square.
+    charge_limbs(mut vm, filled * filled / 2)?
     let used: u64 = 1
     // Gather digits into one limb while base^k fits, then fold the chunk in with one pass.
     let chunk: u64 = 0
@@ -536,6 +547,30 @@ pub fn parse_int(mut vm: python.Vm, text: [u8], wanted: u32) -> Option<python.Va
     }
     let _ = fold_chunk(mut vm, l, used, scale, chunk)
     .Some(finish(mut vm, off))
+}
+
+/// Writes checked digits of `bits` bits each into `l`, which holds zeros, from the last digit up.
+priv fn pack_digits(mut vm: python.Vm, l: python.Limbs, s: [u8], bits: u32) {
+    assert bits >= 1
+    assert bits <= 5
+    let word: u64 = 0
+    let low: u32 = 0
+    let at: u32 = 0
+    let i = s.len()
+    while i > 0 {
+        i -= 1
+        if s[i] == '_' { continue }
+        let d = python.must(python.char_to_digit(s[i], 36)).to_u64()
+        word |= d << low
+        low += bits
+        if low < 64 { continue }
+        vm.heap.put_limb(l, at, word)
+        // A digit that crosses a limb leaves its high bits in the next one.
+        low -= 64
+        word = d >> (bits - low)
+        at += 1
+    }
+    vm.heap.put_limb(l, at, word)
 }
 
 /// l = l * scale + chunk over the `used` low limbs. Returns the new count of used limbs.
