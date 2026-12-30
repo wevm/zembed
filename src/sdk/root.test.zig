@@ -8113,8 +8113,8 @@ test "sh: awk keeps the last record for END after a rule rebuilds it" {
     defer box.deinit();
     // gawk 5.2.1 printed this. Each `$0` is long enough to live outside the first scratch block.
     try expectScript(box.sh,
-        \\seq 1 3 | awk '{ $0 = $0 " " sprintf("%5000d", $1); $3 = "end" } END { print length($0), $1, $2, $3 }'
+        \\seq 1 3 | awk '{ $0 = $0 sprintf("%03000d", $1); $2 = "end" } END { print length($0), substr($1, 1, 3), $2 }'
         \\printf 'a b\nc d\n' | awk '{ $2 = $2 "x" } END { s = "12345678" "9"; print $0; print $2, NF, s }'
         \\printf 'a1b\n' | awk -v FS=1 '{ $0 = $0 "1c" } END { print $3; print gensub(/[a-c]/, "<&>", "g") }'
-    , 0, "5006 3 3 end\nc dx\ndx 2 123456789\nc\n<a>1<b>1<c>\n", "");
+    , 0, "3005 300 end\nc dx\ndx 2 123456789\nc\n<a>1<b>1<c>\n", "");
 }
