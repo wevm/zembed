@@ -1,0 +1,8 @@
+/// Runs a Python script on a machine that links the C API's test extension, for the comparison with
+/// the outputs in `tests/python/capi/cases`.
+Package {
+    name: "py_ext"
+    entry: "py_ext.main"
+    caps: [.Env, .Fs, .Stdio]
+    deps: [Dep { name: "python" }, Dep { name: "pyext", allow_ffi: true }]
+}

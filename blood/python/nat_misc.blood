@@ -403,6 +403,12 @@ priv fn entry_of(vm: python.Vm, f: python.Value) -> python.natives.Entry {
     python.natives.entry(vm.heap.get(f.as_ref(), 0).as_small().to_u32())
 }
 
+/// The name of the C function `f`, or nothing for a native of the registry.
+priv fn c_name(vm: python.Vm, f: python.Value) -> Option<Vec<u8>> {
+    let index = vm.heap.get(f.as_ref(), 0).as_small().to_u32()
+    if index < python.natives.COUNT { .None } else { .Some(vm.ext.names[index - python.natives.COUNT].clone()) }
+}
+
 /// The class that owns a native. A method of the `_native` module belongs to no builtin class
 /// and reports `object`.
 @inline
@@ -415,6 +421,10 @@ priv fn owner_class(vm: python.Vm, e: python.natives.Entry) -> u32 {
 priv fn native_owner(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     python.natives.arity(mut vm, a, b"native_owner", 1, 1)?
     if !python.object.is_kind(vm, a.at(vm, 0), .Native) { return python.NONE }
+    if c_name(vm, a.at(vm, 0)).is_some() {
+        let bound = field(vm, a, 1)
+        return if python.object.is_kind(vm, bound, .Module) { bound } else { python.NONE }
+    }
     match entry_of(vm, a.at(vm, 0)).owner {
         .Class(c) => python.ref(vm.class(c)),
         .Builtins => python.text.intern(mut vm, b"builtins")?,
@@ -423,7 +433,7 @@ priv fn native_owner(mut vm: python.Vm, a: python.call.Args) -> python.Value fai
 }
 
 priv fn builtin_repr(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
-    let name = entry_of(vm, a.at(vm, 0)).name
+    let name = shown_name(vm, a.at(vm, 0))
     let bound = field(vm, a, 1)
     if bound == python.EMPTY || bound == python.NONE || python.object.is_class(vm, bound)
         || python.object.is_kind(vm, bound, .Module)
@@ -438,9 +448,14 @@ priv fn builtin_repr(mut vm: python.Vm, a: python.call.Args) -> python.Value fai
     python.text.new_str(mut vm, shown)?
 }
 
+priv fn shown_name(vm: python.Vm, f: python.Value) -> Vec<u8> {
+    if c_name(vm, f) is .Some(name) { return name }
+    std.bytes.of_str(entry_of(vm, f).name)
+}
+
 @inline
 priv fn builtin_name(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
-    let name = entry_of(vm, a.at(vm, 0)).name
+    let name = shown_name(vm, a.at(vm, 0))
     python.text.intern(mut vm, name)?
 }
 

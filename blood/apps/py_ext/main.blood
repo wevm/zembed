@@ -1,0 +1,38 @@
+// py-ext SCRIPT [MEMORY [FUEL]]: runs a script and writes its output, then its status and fuel to
+// standard error.
+namespace py_ext
+
+@derive(Copy)
+enum Fault { Usage, File, Boot }
+
+fn number(args: [str], i: u64, otherwise: u64) -> u64 fails { Fault } {
+    if args.len() <= i { return otherwise }
+    std.num.parse_u64(args[i]) catch { _ => { fail .Usage } }
+}
+
+fn run() -> u8 needs { pyext.Shim, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Fault } {
+    let args = std.os.args()
+    if args.is_empty() { fail .Usage }
+    let source = std.sys.Fs.read(args[0]) catch { _ => { fail .File } }
+    let fuel = number(args, 2, 100_000_000)?
+    let options = python.Options { memory: number(args, 1, 64 << 20)?.to_u32(), fuel }
+    let m = python.Machine.new(options) catch { _ => { fail .Boot } }
+    if !m.start(source, b"main.py") { fail .Boot }
+    let (ended, result) = pyext.run(move m)
+    std.sys.Stdio.write_out(ended.vm.stdout) catch { _ => { fail .File } }
+    let report = python.cat([
+        ended.vm.stderr, b"status ", python.dec(result.status.to_u64()), b" fuel ", python.dec(fuel - ended.vm.fuel),
+        b" collections ", python.dec(ended.vm.collections.to_u64()), b"\n",
+    ])
+    std.sys.Stdio.write_err_bytes(report) catch { _ => { fail .File } }
+    result.status
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    provide { pyext.Shim } {
+        match try run() {
+            .Ok(status) => status,
+            .Err(_) => 2,
+        }
+    }
+}

@@ -1,0 +1,17 @@
+/// Python's C extension interface: the guest's half of src/python/capi. `shim.c` holds the C half:
+/// the C heap, the mirrors that `PyObject *` names, and the C API over the exports here. The program
+/// links the test extension of `tests/python/capi/ext`. A package reads only its own files, so copy the
+/// headers first: `sh blood/pyext/headers.sh`.
+Package {
+    name: "pyext"
+    caps: []
+    deps: [Dep { name: "python" }]
+    ffi: Ffi {
+        symbols: ["px_*", "pc_*"]
+        common: Link {
+            c_sources: ["shim.c", "varargs.c", "statics.c", "capsule.c", "spec.c", "stubs.c", "test_ext.c"]
+            include_dirs: ["include", "include/cpython", "ext"]
+            c_flags: ["-O2", "-w", "-std=gnu23", "-fno-strict-aliasing", "-fwrapv", "-DNDEBUG", "-DCYTHON_LIMITED_API=1"]
+        }
+    }
+}

@@ -526,6 +526,9 @@ pub fn import_step(mut vm: python.Vm, a: python.call.Args) -> python.Value fails
         .Missing(m) => m,
     }
     // A C extension the build links loads by its init, then the import resolves again.
+    if vm.ext_import(missing)?.is_some() {
+        if resolve(mut vm, globals, a.at(vm, 0), a.at(vm, 2), a.at(vm, 3))? is .Value(v) { return v }
+    }
     let .Some(found) = find(mut vm, missing)? else { fail not_found(mut vm, missing) }
     if found.stored is .Some(p) { found = Found { source: unpack(mut vm, p)?, package: p.package } }
     let name = python.text.new_str(mut vm, missing)?

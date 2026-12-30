@@ -137,6 +137,7 @@ pub struct Vm {
     tail_frame: u32 = 0
     /// Values the embedder keeps alive across collections, which update them in place.
     extra_roots: Vec<Value> = []
+    ext: Ext = Ext {}
     /// Scratch for building file paths.
     path_buf: [u8; 1024] = [0; 1024]
     /// An exception a generator's `throw` raises in the frame it enters next.
@@ -393,7 +394,7 @@ pub fn Vm.collect(mut vm: Vm) -> bool {
     true
 }
 
-priv fn Vm.raise_memory(mut vm: Vm) -> bool {
+pub fn Vm.raise_memory(mut vm: Vm) -> bool {
     if vm.roots.memory_error == NONE { return false }
     vm.retry_after_gc = false
     vm.roots.exc = vm.roots.memory_error
@@ -403,7 +404,7 @@ priv fn Vm.raise_memory(mut vm: Vm) -> bool {
 }
 
 @inline
-priv fn Vm.begin_unwind(mut vm: Vm) {
+pub fn Vm.begin_unwind(mut vm: Vm) {
     vm.unwinding = true
     vm.retry_after_gc = false
 }

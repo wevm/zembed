@@ -1,0 +1,430 @@
+// The guest's half of src/python/capi at 540b43a6: what the C half (`shim.c`) asks of the machine.
+//
+// The machine lies in a box of `std.hot` for the whole run, and nothing borrows it while C runs. A C
+// call leaves the run loop as a question. `run` answers it by calling `pc_serve`, and each export
+// below borrows the machine only until it returns. So C may call back at any depth, and a `longjmp`
+// out of an extension crosses no frame of this language. C sees handles, numbers and byte slices,
+// never an offset or an address of the guest heap.
+namespace pyext
+
+/// The box holds the machine behind a pointer, since a borrow moves what the box holds.
+struct Held { machine: Vec<python.Machine> }
+
+pub extern service Shim {
+    /// Attaches the C half to the machine in the box `vm`, and returns how many extensions it links.
+    fn open(vm: u64) -> u32 = "pc_open"
+    fn name(i: u32, mut out: [u8]) -> u64 = "pc_name"
+    /// Runs the C function that the machine asks for, and answers.
+    fn serve(vm: u64) = "pc_serve"
+    fn close(vm: u64) = "pc_close"
+}
+
+/// Lends the machine of the box `raw` to `body`.
+priv fn lend<T: std.Storable>(raw: u64, body: (mut python.Vm) -> T from {}) -> T {
+    match std.hot.try_with_box_mut<Held, T>(raw, { mut held => body(mut held.machine[0].vm) }) {
+        .Some(v) => v,
+        .None => python.unreachable(),
+    }
+}
+
+/// What C reads of a value at once.
+@repr(C)
+@derive(Copy)
+pub struct Shape {
+    kind: u32
+    /// The value's identity, or 0 for a value that has none.
+    id: u32
+    /// The identity of its class.
+    cls: u32
+    /// The bytes of a str or bytes, the items of a container, the 30-bit digits of an int.
+    len: u32
+    chars: u32
+    negative: u32
+    /// A small int, or the bits of a float.
+    bits: i64
+}
+
+const OTHER: u32 = 0
+const INT: u32 = 1
+const BIG: u32 = 2
+const FLOAT: u32 = 3
+const STR: u32 = 4
+const BYTES: u32 = 5
+const TUPLE: u32 = 6
+const LIST: u32 = 7
+const DICT: u32 = 8
+const CLASS: u32 = 9
+const MODULE: u32 = 10
+const NATIVE: u32 = 11
+const NONE: u32 = 12
+const TRUE: u32 = 13
+const FALSE: u32 = 14
+const ELLIPSIS: u32 = 15
+const NOT_IMPLEMENTED: u32 = 16
+
+fn shape_of(mut vm: python.Vm, v: python.Value) -> Shape {
+    let s = Shape { kind: OTHER, id: 0, cls: 0, len: 0, chars: 0, negative: 0, bits: 0 }
+    if v == python.NONE { s.kind = NONE; return s }
+    if v == python.TRUE { s.kind = TRUE; return s }
+    if v == python.FALSE { s.kind = FALSE; return s }
+    if v == python.ELLIPSIS { s.kind = ELLIPSIS; return s }
+    if v == python.NOT_IMPLEMENTED { s.kind = NOT_IMPLEMENTED; return s }
+    if v.is_small() {
+        s.kind = INT
+        s.bits = v.as_small()
+        return s
+    }
+    if v.is_float() {
+        s.kind = FLOAT
+        s.bits = v.as_float().to_bits().to_i64()
+        return s
+    }
+    let off = v.as_ref()
+    s.id = vm.heap.identity(off)
+    s.cls = vm.heap.identity(vm.heap.cls(off))
+    match vm.heap.kind(off) {
+        .Str => {
+            s.kind = STR
+            s.len = vm.heap.text(off).n
+            s.chars = vm.heap.chars(off)
+        },
+        .Bytes => {
+            s.kind = BYTES
+            s.len = python.seq.bytes_of(vm, v).n
+        },
+        .Bigint => {
+            s.kind = BIG
+            s.negative = vm.heap.negative(off)
+            let mag = vm.heap.limbs(off)
+            let n = python.bigint.trimmed(vm, mag)
+            let top = vm.heap.limb(mag, n - 1)
+            s.len = ((n - 1) * 64 + (64 - top.leading_zeros().to_u32()) + 29) / 30
+        },
+        .Tuple => {
+            s.kind = TUPLE
+            s.len = python.object.tuple_len(vm, off)
+        },
+        .List => {
+            s.kind = LIST
+            s.len = python.coll.list_len(vm, off)
+        },
+        .Dict => {
+            s.kind = DICT
+            s.len = python.coll.dict_len(vm, off)
+        },
+        .Class => { s.kind = CLASS },
+        .Module => { s.kind = MODULE },
+        .Native => { s.kind = NATIVE },
+        _ => {},
+    }
+    s
+}
+
+@export("px_shape")
+pub fn shape(vm: u64, h: u32, mut out: Shape) { out = lend(vm, { mut m => let v = m.held(h); shape_of(mut m, v) }) }
+
+/// The text of a str or the contents of a bytes object.
+@export("px_bytes")
+pub fn bytes(vm: u64, h: u32, mut out: [u8]) {
+    lend(vm, { mut m =>
+        let v = m.held(h)
+        let from = if python.text.is_str(m, v) { python.text.slice(m, v) } else { python.seq.bytes_of(m, v) }
+        let _ = std.slice.copy_bytes(mut out, m.heap.view(from))
+    })
+}
+
+/// The 30-bit digits of an int outside the immediate range.
+@export("px_digits")
+pub fn digits(vm: u64, h: u32, mut out: [u32]) {
+    lend(vm, { mut m =>
+        let mag = m.heap.limbs(m.held(h).as_ref())
+        for i: u32 in 0..out.len().to_u32() {
+            let bit = i * 30
+            let low = m.heap.limb(mag, bit / 64) >> (bit % 64)
+            let high = if bit % 64 > 34 && bit / 64 + 1 < mag.n { m.heap.limb(mag, bit / 64 + 1) << (64 - bit % 64) } else { 0 }
+            out[i] = ((low | high) & 0x3FFF_FFFF).to_u32()
+        }
+    })
+}
+
+/// New handles of a container's items: a dict's are its keys and values in turn.
+@export("px_items")
+pub fn items(vm: u64, h: u32, mut out: [u32]) {
+    lend(vm, { mut m =>
+        let off = m.held(h).as_ref()
+        if m.heap.kind(off) == .Dict {
+            let it = python.coll.DictIter.init(m, off)
+            let at: u64 = 0
+            while at < out.len() && it.next(m) is .Some(entry) {
+                out[at] = m.hold(entry.key)
+                out[at + 1] = m.hold(entry.value)
+                at += 2
+            }
+            return
+        }
+        let from = if m.heap.kind(off) == .List { python.coll.list_items(m, off) } else { python.object.tuple_items(m, off) }
+        for i: u32 in 0..out.len().to_u32() { out[i] = m.hold(m.heap.at(from, i)) }
+    })
+}
+
+@export("px_free")
+pub fn free(vm: u64, h: u32) { lend(vm, { mut m => m.let_go(h) }) }
+
+@export("px_dup")
+pub fn dup(vm: u64, h: u32) -> u32 { lend(vm, { mut m => let v = m.held(h); m.hold(v) }) }
+
+/// Work that allocates: a collection it needs runs in place, and the work runs again.
+priv fn made(mut m: python.Vm, make: (mut python.Vm) -> std.Result<python.Value, python.Error> from {}, mut out: u32) -> i32 {
+    for _ in 0..3 {
+        match make(mut m) {
+            .Ok(v) => {
+                out = m.hold(v)
+                return 0
+            },
+            .Err(.NeedGc) => {
+                python.gc.collect(mut m)
+                m.collections += 1
+            },
+            .Err(_) => {
+                out = m.hold(m.roots.exc)
+                m.roots.exc = python.NONE
+                return 1
+            },
+        }
+    }
+    out = m.hold(m.roots.memory_error)
+    1
+}
+
+/// Makes a value of `data`: a small int or a float of 8 bytes, an int of 30-bit digits, a str or
+/// bytes.
+@export("px_make")
+pub fn make(vm: u64, kind: u32, negative: u32, data: [u8], mut out: u32) -> i32 {
+    lend(vm, { mut m => made(mut m, { mut m => try value_of(mut m, kind, negative, data) }, mut out) })
+}
+
+fn value_of(mut m: python.Vm, kind: u32, negative: u32, data: [u8]) -> python.Value fails { python.Error } {
+    match kind {
+        INT => python.num.from_i64(mut m, std.bytes.load_u64_le(data, 0).to_i64())?,
+        FLOAT => python.num.from_float(mut m, f64.from_bits(std.bytes.load_u64_le(data, 0)))?,
+        STR => python.text.new_str(mut m, data)?,
+        BYTES => python.seq.new_bytes(mut m, data)?,
+        BIG => {
+            let count = (data.len() / 4).to_u32()
+            let mag = m.limbs_room((count * 30 + 63) / 64)
+            m.heap.fill_limbs(mag, 0)
+            for i in 0..count {
+                let d = std.bytes.load_u32_le(data, i.to_u64() * 4).to_u64()
+                let bit = i * 30
+                m.heap.put_limb(mag, bit / 64, m.heap.limb(mag, bit / 64) | d << (bit % 64))
+                if bit % 64 > 34 && bit / 64 + 1 < mag.n {
+                    m.heap.put_limb(mag, bit / 64 + 1, m.heap.limb(mag, bit / 64 + 1) | d >> (64 - bit % 64))
+                }
+            }
+            python.num.from_mag(mut m, mag, negative != 0)?
+        },
+        _ => python.unreachable(),
+    }
+}
+
+/// Makes a tuple, a list or a dict of the values that `from` holds.
+@export("px_gather")
+pub fn gather(vm: u64, kind: u32, from: [u32], mut out: u32) -> i32 {
+    lend(vm, { mut m => made(mut m, { mut m => try gathered(mut m, kind, from) }, mut out) })
+}
+
+fn gathered(mut m: python.Vm, kind: u32, from: [u32]) -> python.Value fails { python.Error } {
+    if kind == DICT {
+        let d = python.coll.new_dict(mut m, (from.len() / 2).to_u32())?
+        for i in 0..from.len() / 2 {
+            python.coll.dict_set(mut m, d.as_ref(), m.held(from[2 * i]), m.held(from[2 * i + 1]))?
+        }
+        d
+    } else {
+        let cells = m.room(from.len().to_u32())
+        for i: u32 in 0..cells.n { m.heap.put(cells, i, m.held(from[i])) }
+        if kind == LIST { python.coll.new_list(mut m, cells)? } else { python.object.new_tuple(mut m, cells)? }
+    }
+}
+
+/// The value under the str `name` in the dict `h`, or 0.
+@export("px_find")
+pub fn find(vm: u64, h: u32, name: [u8]) -> u32 {
+    lend(vm, { mut m =>
+        let out: u32 = 0
+        let _ = made(mut m, { mut m => try found(mut m, h, name) }, mut out)
+        if m.held(out) == python.EMPTY {
+            m.let_go(out)
+            return 0
+        }
+        out
+    })
+}
+
+fn found(mut m: python.Vm, h: u32, name: [u8]) -> python.Value fails { python.Error } {
+    let key = python.text.intern(mut m, name)?
+    match python.coll.dict_get(mut m, m.held(h).as_ref(), key)? {
+        .Some(v) => v,
+        .None => python.EMPTY,
+    }
+}
+
+/// A handle of the builtins' dict (0), `sys.modules` (1) or the MemoryError (2).
+@export("px_root")
+pub fn root(vm: u64, which: u32) -> u32 {
+    lend(vm, { mut m =>
+        let v = match which {
+            0 => python.ref(m.roots.builtins),
+            1 => python.ref(m.roots.modules),
+            _ => m.roots.memory_error,
+        }
+        m.hold(v)
+    })
+}
+
+/// Makes a module over a new dict, as `PyModule_New` does.
+@export("px_module")
+pub fn module(vm: u64, name: [u8], mut out: u32) -> i32 {
+    lend(vm, { mut m => made(mut m, { mut m => try module_of(mut m, name) }, mut out) })
+}
+
+fn module_of(mut m: python.Vm, name: [u8]) -> python.Value fails { python.Error } {
+    let d = python.coll.new_dict(mut m, 16)?.as_ref()
+    let cell = m.heap.alloc_values(.Module, m.class(.Module), 1, python.NONE)?
+    m.heap.set(cell, 0, python.ref(d))
+    python.coll.dict_set(mut m, d, m.name(.Name), python.text.intern(mut m, name)?)?
+    python.coll.dict_set(mut m, d, m.name(.Doc), python.NONE)?
+    python.coll.dict_set(mut m, d, m.name(.Package), python.NONE)?
+    python.coll.dict_set(mut m, d, m.name(.Loader), python.NONE)?
+    python.coll.dict_set(mut m, d, m.name(.Spec), python.NONE)?
+    python.ref(cell)
+}
+
+/// Makes the function `name` of the module `owner`. C calls it by the index above
+/// `natives.COUNT` that the count of these calls gives it.
+@export("px_function")
+pub fn function(vm: u64, owner: u32, name: [u8], mut out: u32) -> i32 {
+    lend(vm, { mut m =>
+        let index = python.natives.COUNT + m.ext.names.len().to_u32()
+        m.ext.names.push(name.to_vec())
+        made(mut m, { mut m => try function_of(mut m, index, owner, name) }, mut out)
+    })
+}
+
+fn function_of(mut m: python.Vm, index: u32, owner: u32, name: [u8]) -> python.Value fails { python.Error } {
+    let shown = python.text.intern(mut m, name)?
+    let cell = m.heap.alloc_values(.Native, m.class(.BuiltinFunction), 3, python.NONE)?
+    m.heap.set(cell, 0, python.int(index.to_i64()))
+    m.heap.set(cell, 1, m.held(owner))
+    m.heap.set(cell, 2, shown)
+    python.ref(cell)
+}
+
+/// Hands C what an operation left: a value (0), an exception (1), or why the run ends.
+priv fn ended(mut m: python.Vm, end: python.ExtEnd, mut out: u32) -> i32 {
+    if end == .Returned || end == .Raised {
+        out = m.hold(m.ext.result)
+        m.ext.result = python.NONE
+    }
+    end.tag().to_i32()
+}
+
+@export("px_call")
+pub fn call(vm: u64, f: u32, args: [u32], kwargs: u32, helper: u32, mut out: u32) -> i32 {
+    lend(vm, { mut m => let end = m.ext_invoke(f, args, kwargs, helper); ended(mut m, end, mut out) })
+}
+
+/// Goes on with the nested run that asked, now that it has its answer.
+@export("px_resume")
+pub fn resume(vm: u64, mut out: u32) -> i32 { lend(vm, { mut m => let end = m.ext_run(); ended(mut m, end, mut out) }) }
+
+/// Runs `source` as a module with its own globals, whose dict is the result.
+@export("px_source")
+pub fn source(vm: u64, text: [u8], mut out: u32) -> i32 {
+    lend(vm, { mut m =>
+        let status = made(mut m, { mut m => try unit_of(mut m, text) }, mut out)
+        if status != 0 { return status }
+        let globals = m.held(out).as_ref()
+        match try python.call.module_frame(mut m, m.ext.result.as_ref(), globals) {
+            .Ok(frame) => m.ext_enter(frame).tag().to_i32(),
+            .Err(_) => 3,
+        }
+    })
+}
+
+fn unit_of(mut m: python.Vm, text: [u8]) -> python.Value fails { python.Error } {
+    let unit = python.imports.compile_source(mut m, text, b"<capi>", false)?
+    let code = m.hold(python.ref(unit))
+    let d = python.coll.new_dict(mut m, 32)?
+    python.coll.dict_set(mut m, d.as_ref(), m.name(.Builtins), python.ref(m.roots.builtins))?
+    python.coll.dict_set(mut m, d.as_ref(), m.name(.Name), python.text.intern(mut m, b"_capi")?)?
+    m.ext.result = m.held(code)
+    m.let_go(code)
+    d
+}
+
+/// The C function that the machine asks for, and a handle of its call tuple. Returns false for a
+/// question that only the host answers.
+@export("px_asked")
+pub fn asked(vm: u64, mut index: u32, mut args: u32) -> i32 {
+    let (ext, i, h) = lend(vm, { mut m =>
+        match m.host.ask {
+            .Some(q) => (q.op == .Ext, q.a.to_u32(), q.b.to_u32()),
+            .None => (false, 0u32, 0u32),
+        }
+    })
+    if !ext { return 0 }
+    index = if i >= python.EXT_INIT { i } else { i - python.natives.COUNT }
+    args = h
+    1
+}
+
+@export("px_answer")
+pub fn answer(vm: u64, h: u32, failed: u32) { lend(vm, { mut m => m.ext_answer(h, failed != 0) }) }
+
+/// Charges the fuel that C API calls spent, and returns 0 when none is left.
+@export("px_spend")
+pub fn spend(vm: u64, n: u64) -> u32 {
+    lend(vm, { mut m =>
+        m.fuel = m.fuel.saturating_sub(n)
+        if m.fuel == 0 { 0 } else { 1 }
+    })
+}
+
+/// Makes the refusal of a call, `cls(message)`, without running Python.
+@export("px_error")
+pub fn error(vm: u64, cls: u32, message: [u8], mut out: u32) -> i32 {
+    lend(vm, { mut m => made(mut m, { mut m => try error_of(mut m, cls, message) }, mut out) })
+}
+
+fn error_of(mut m: python.Vm, cls: u32, message: [u8]) -> python.Value fails { python.Error } {
+    let text = python.text.new_str(mut m, message)?
+    python.object.new_exception(mut m, m.held(cls).as_ref(), m.vals([text]))?
+}
+
+/// Runs a machine that has started to its end, with the extensions the program links.
+pub fn run(move m: python.Machine) -> (python.Machine, python.Result) needs { Shim } {
+    let raw = match move std.hot.try_box_new<Held>(Held { machine: [m] }) {
+        .Ok(raw) => raw,
+        .Err(_) => { python.unreachable<()>(); 0 },
+    }
+    let count = Shim.open(raw)
+    for i in 0..count {
+        let name = std.Vec.zeroed_u8(256)
+        let n = Shim.name(i, mut name)
+        lend(raw, { mut m => m.ext.modules.push(name[..n].to_vec()) })
+    }
+    let result: Option<python.Result> = .None
+    while result.is_none() {
+        match lend(raw, { mut m => m.run(std.u64.MAX) }) {
+            .Paused => {},
+            .Asking => Shim.serve(raw),
+            .Done(r) => { result = .Some(r) },
+        }
+    }
+    Shim.close(raw)
+    let .Some(held) = std.hot.try_box_take<Held>(raw) else { return python.unreachable() }
+    let Held { machine } = held
+    let .Ok(m) = try machine.pop() else { return python.unreachable() }
+    (m, python.must(result))
+}

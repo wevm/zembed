@@ -1,0 +1,286 @@
+// The seam for C extensions, from src/python/capi/bridge.zig and `runCapi` of src/python/vm.zig
+// at 540b43a6. This package calls no C: the `pyext` package does, through what this file offers.
+//
+// A native cell whose index is `natives.COUNT` or more names a C function. Its call is a question,
+// as a host call is: the instruction fails with `NeedHost`, the program runs the C function with no
+// borrow of the machine, and the instruction runs again and takes the answer from its log. So C
+// runs once per instruction however often the instruction runs again (PY-001, law X4), and no table
+// of pending results is needed.
+//
+// C names a guest value by a handle, an index into `Vm.extra_roots`, which the collector marks and
+// rewrites (laws X1 and X2). Python that C calls runs in `ext_run`, a nested run that never pauses
+// (law X5). It returns `Asking` when its own instruction calls C.
+namespace python
+
+/// The first index that asks for an extension's init function rather than a C function.
+pub const EXT_INIT: u32 = 0x4000_0000
+
+pub struct Ext {
+    /// The extension modules the program links.
+    modules: Vec<Vec<u8>> = []
+    /// The names of the C functions, by index above `natives.COUNT`.
+    names: Vec<Vec<u8>> = []
+    free: Vec<u32> = []
+    /// The handles of the answers the running instruction holds.
+    spent: Vec<u32> = []
+    /// The nested runs under way, each with the exchange of the instruction that called C.
+    nests: Vec<Nest> = []
+    /// The innermost nested run's frame returned or raised.
+    stopping: bool = false
+    result: Value = NONE
+}
+
+pub struct Nest { host: Exchange, depth: u32 }
+
+/// How a nested run stopped, or an operation of C ended.
+@derive(Copy, Eq, Show, std.EnumTag)
+@repr(u8)
+pub enum ExtEnd {
+    /// `Ext.result` holds the value.
+    Returned
+    /// `Ext.result` holds the exception.
+    Raised
+    Fuel
+    Memory
+    /// The question is in `Vm.question`. `ext_run` goes on once it is answered.
+    Asking
+}
+
+/// A handle that roots `v`. Handle 0 is none.
+pub fn Vm.hold(mut vm: Vm, v: Value) -> u32 {
+    if vm.extra_roots.is_empty() { vm.extra_roots.push(EMPTY) }
+    match try vm.ext.free.pop() {
+        .Ok(h) => {
+            vm.extra_roots[h] = v
+            return h
+        },
+        .Err(_) => {},
+    }
+    vm.extra_roots.push(v)
+    vm.extra_roots.len().to_u32() - 1
+}
+
+pub fn Vm.held(vm: Vm, h: u32) -> Value {
+    assert h != 0
+    vm.extra_roots[h]
+}
+
+pub fn Vm.let_go(mut vm: Vm, h: u32) {
+    assert h != 0
+    vm.extra_roots[h] = EMPTY
+    vm.ext.free.push(h)
+}
+
+/// Calls the C function at `index`, or an extension's init from `EXT_INIT` on.
+pub fn Vm.ext_call(mut vm: Vm, index: u32, a: python.call.Args) -> Value fails { Error } {
+    let at = vm.host.next
+    if at < vm.host.log.len() {
+        vm.host.next += 1
+        let h = vm.host.log[at].value.to_u32()
+        let v = vm.held(h)
+        if vm.host.log[at].failed { fail vm.throw(v) }
+        return v
+    }
+    let pos = python.object.new_tuple(mut vm, a.pos)?
+    let names = if a.names.n == 0 { NONE } else { python.object.new_tuple(mut vm, a.names)? }
+    let kw = if a.kw.n == 0 { NONE } else { python.object.new_tuple(mut vm, a.kw)? }
+    let self_ = if a.self_ == EMPTY { NONE } else { a.self_ }
+    let call = python.object.new_tuple(mut vm, vm.vals([self_, pos, names, kw]))?
+    let h = vm.hold(call)
+    vm.host.ask = .Some(Ask { op: .Ext, a: index.to_i64(), b: h.to_i64() })
+    fail .NeedHost
+}
+
+/// Imports the extension `name`, or returns nothing when the program links none of that name.
+pub fn Vm.ext_import(mut vm: Vm, name: [u8]) -> Option<Value> fails { Error } {
+    for i in 0..vm.ext.modules.len() {
+        if !std.bytes.eq(vm.ext.modules[i], name) { continue }
+        let m = vm.ext_call(EXT_INIT + i.to_u32(), python.call.Args { pos: Vals { at: 0, n: 0 } })?
+        python.coll.dict_set(mut vm, vm.roots.modules, python.text.new_str(mut vm, name)?, m)?
+        return .Some(m)
+    }
+    .None
+}
+
+/// Answers a C call with the value or the exception that `h` holds, which the log takes over.
+pub fn Vm.ext_answer(mut vm: Vm, h: u32, failed: bool) {
+    vm.answer(Reply { value: h.to_i64(), failed })
+    vm.host.keep = true
+    vm.ext.spent.push(h)
+}
+
+/// Releases the answers of the instruction that ended.
+pub fn Vm.ext_forget(mut vm: Vm) {
+    // An instruction that called C outside this nested run keeps its own.
+    let n = vm.host.log.len()
+    for i in 0..n {
+        if vm.ext.spent.is_empty() { return }
+        let h = vm.host.log[n - 1 - i].value
+        if vm.ext.spent[vm.ext.spent.len() - 1].to_i64() == h {
+            let _ = try vm.ext.spent.pop()
+            vm.let_go(h.to_u32())
+        }
+    }
+}
+
+/// Ends a nested run's frame: `deliver` and `unwind` call it for the mode `Capi`.
+@cold
+pub fn Vm.ext_deliver(mut vm: Vm, frame: u32, value: Value) {
+    let back = vm.heap.get(frame, F_BACK)
+    vm.heap.set(frame, F_BACK, NONE)
+    vm.roots.frame = if back == NONE { 0 } else { back.as_ref() }
+    vm.depth -= 1
+    vm.ext.result = value
+    vm.ext.stopping = true
+}
+
+/// Whether C may enter the frame `prepare` makes for `f`, or takes its value at once.
+priv fn is_direct(vm: Vm, f: Value) -> bool {
+    if python.object.is_kind(vm, f, .Function) { return true }
+    if python.object.is_kind(vm, f, .Native) { return vm.heap.get(f.as_ref(), 0).as_small() < python.natives.COUNT.to_i64() }
+    python.object.is_kind(vm, f, .Method) && python.object.is_kind(vm, vm.heap.get(f.as_ref(), 0), .Function)
+}
+
+/// Calls `f` with the handles `args` and the dict `kwargs`, or 0, from C. `helper` is a Python
+/// function `call(f, args, kwargs)` for a callee that takes more than a frame.
+pub fn Vm.ext_invoke(mut vm: Vm, f: u32, args: [u32], kwargs: u32, helper: u32) -> ExtEnd {
+    let tries: u32 = 0
+    loop {
+        let before = vm.fuel
+        match try vm.ext_prepare(f, args, kwargs, helper, tries) {
+            .Ok(.Value(v)) => {
+                vm.ext.result = v
+                return .Returned
+            },
+            .Ok(.None) => {
+                vm.ext.result = NONE
+                return .Returned
+            },
+            .Ok(.Frame(frame)) => return vm.ext_enter(frame),
+            .Err(e) => if vm.ext_failed(e, before, mut tries) is .Some(end) { return end },
+        }
+    }
+}
+
+priv fn Vm.ext_prepare(mut vm: Vm, f: u32, args: [u32], kwargs: u32, helper: u32, tries: u32) -> Outcome fails { Error } {
+    let callee = vm.held(f)
+    let pos = vm.room(args.len().to_u32())
+    for i: u32 in 0..args.len().to_u32() { vm.heap.put(pos, i, vm.held(args[i])) }
+    let kw = if kwargs == 0 { NONE } else { vm.held(kwargs) }
+    if is_direct(vm, callee) {
+        let before = vm.fuel
+        match try python.call.prepare(mut vm, callee, EMPTY, pos, kw) {
+            .Ok(o) => {
+                let .Frame(frame) = o else { return o }
+                if vm.prepared_mode(frame) == .Call { return o }
+            },
+            // The native needs Python or the host, so it runs as an instruction of the helper.
+            .Err(.TailCall) | .Err(.NeedHost) => {
+                vm.host.ask = .None
+                vm.host.next = 0
+                vm.tail_frame = 0
+                vm.roots.tail_callee = NONE
+                vm.roots.tail_args = NONE
+                vm.roots.tail_kwargs = NONE
+            },
+            .Err(e) => fail e,
+        }
+        vm.fuel = before
+    }
+    let t = python.object.new_tuple(mut vm, pos)?
+    python.call.prepare(mut vm, vm.held(helper), EMPTY, vm.vals([callee, t, kw]), NONE)?
+}
+
+/// What ends work that C asked for with `e`, or nothing when it should run again.
+priv fn Vm.ext_failed(mut vm: Vm, e: Error, before: u64, mut tries: u32) -> Option<ExtEnd> {
+    match e {
+        .NeedGc => {
+            vm.fuel = before
+            if tries == 2 {
+                vm.ext.result = vm.roots.memory_error
+                return .Some(.Raised)
+            }
+            tries += 1
+            python.gc.collect(mut vm)
+            vm.collections += 1
+            .None
+        },
+        .Raise => {
+            vm.ext.result = vm.roots.exc
+            vm.roots.exc = NONE
+            .Some(.Raised)
+        },
+        .Limit => .Some(.Fuel),
+        _ => unreachable(),
+    }
+}
+
+/// Starts a nested run of `frame`.
+pub fn Vm.ext_enter(mut vm: Vm, frame: u32) -> ExtEnd {
+    vm.ext.nests.push(Nest { host: std.mem.replace(mut vm.host, Exchange { serves: vm.host.serves }), depth: vm.depth })
+    vm.enter(frame, .Capi, 0)
+    vm.ext.stopping = false
+    vm.ext_run()
+}
+
+/// Runs the innermost nested run until its frame ends or asks a question.
+pub fn Vm.ext_run(mut vm: Vm) -> ExtEnd {
+    let end = vm.ext_loop()
+    if end == .Asking { return end }
+    vm.ext.stopping = false
+    let .Ok(nest) = try vm.ext.nests.pop() else { return unreachable() }
+    while vm.depth > nest.depth && vm.roots.frame != 0 {
+        let (frame, result) = (vm.roots.frame, vm.ext.result)
+        vm.ext_deliver(frame, result)
+    }
+    vm.ext.stopping = false
+    vm.host = nest.host
+    end
+}
+
+priv fn Vm.ext_loop(mut vm: Vm) -> ExtEnd {
+    loop {
+        if vm.ext.stopping {
+            if vm.roots.exc == NONE { return .Returned }
+            vm.ext.result = vm.roots.exc
+            vm.roots.exc = NONE
+            return .Raised
+        }
+        if vm.done.is_some() || vm.fuel == 0 {
+            vm.unwinding = false
+            vm.roots.exc = NONE
+            return .Fuel
+        }
+        vm.begin()
+        let outcome = if vm.unwinding { vm.unwind1() } else if vm.tracing() { try vm.trace_step() } else { try vm.hot(0) }
+        let .Err(err) = outcome else {
+            if vm.host.log.len() != 0 { vm.end_exchange() }
+            continue
+        }
+        if err == .NeedHost {
+            vm.withdraw()
+            vm.tail_frame = 0
+            vm.repr_depth = 0
+            return .Asking
+        }
+        if err != .NeedGc && vm.host.log.len() != 0 { vm.end_exchange() }
+        match err {
+            .NeedGc => {
+                if vm.host.log.len() != 0 && !vm.host.keep { vm.host.log.clear() }
+                vm.host.next = 0
+                vm.tail_frame = 0
+                vm.throw_into = NONE
+                vm.throw_via = NONE
+                vm.repr_depth = 0
+                if !vm.collect() {
+                    if vm.unwinding && vm.roots.exc == vm.roots.memory_error { return .Memory }
+                    if !vm.raise_memory() { return .Memory }
+                }
+            },
+            .Raise => vm.begin_unwind(),
+            .Entered => {},
+            .Limit => { vm.fuel = 0 },
+            _ => { unreachable<()>() },
+        }
+    }
+}

@@ -1,0 +1,41 @@
+namespace pyext
+
+/// What `source` prints on a machine that links the test extension, and its status.
+fn printed(source: str, memory: u32 = 67_108_864) -> (Vec<u8>, u8) needs { Shim } {
+    let options = python.Options { memory, fuel: 100_000_000 }
+    let m = python.Machine.new(options) catch { _ => { python.unreachable() } }
+    assert m.start(std.bytes.of_str(source), b"main.py")
+    let (m, result) = run(move m)
+    if result.status != 0 { let _ = dbg(std.text.from_utf8_lossy(m.vm.stderr)) }
+    // Every nested run ended, and the extension kept no answer.
+    assert m.vm.ext.nests.is_empty()
+    assert m.vm.ext.spent.is_empty()
+    (m.vm.stdout, result.status)
+}
+
+// The lines are what CPython prints for the same script and extension (tests/python/capi/cases).
+test "module functions take and return ints, strings and tuples" {
+    let source = "import _capi_test as t\nprint(t.version(), t.add(2, 3), t.double_it('ab'), t.sum_fast(1, 2, 3))\nprint(t.kw_fast(1, 2, a=3, b='x'), t.describe((1, 2)), t.ANSWER)\n"
+    assert provide { Shim } { printed(source) } == (b"capi-test 1 5 abab 6\n(2, {'a': 3, 'b': 'x'}) tuple 2 first 1 42\n".to_vec(), 0)
+}
+
+test "an error raised in C reaches Python, and one raised in Python crosses C" {
+    let source = "import _capi_test as t\ndef bad(x):\n    raise ValueError(f'bad {x}')\nfor f in (lambda: t.raise_value('v'), lambda: t.add(1), lambda: t.call_with(lambda x: t.call_with(bad, x), 3)):\n    try:\n        f()\n    except (ValueError, TypeError) as e:\n        print(type(e).__name__, e)\n"
+    assert provide { Shim } { printed(source) } == (b"ValueError v\nTypeError add() takes exactly 2 arguments (1 given)\nValueError bad 3\n".to_vec(), 0)
+}
+
+test "an object that C holds survives collections that move it" {
+    let source = "import _capi_test as t, gc\njunk = [[i] * 20 for i in range(2000)]\nkept = {'a': [1, 2], 't': (1, 'x', 2.5)}\nt.hold(kept)\ni = id(kept)\ndel kept, junk\nfor _ in range(4):\n    [bytes(5000) for _ in range(200)]\n    gc.collect()\nprint(t.held(), id(t.held()) == i)\n"
+    assert provide { Shim } { printed(source) } == (b"{'a': [1, 2], 't': (1, 'x', 2.5)} True\n".to_vec(), 0)
+}
+
+// A collection inside the innermost call moves every frame, and each outer instruction runs again.
+test "C calls Python that calls C, and each C function runs once" {
+    let source = "import _capi_test as t, gc\ndef inner(x):\n    gc.collect()\n    return t.add(x, t.tick())\nprint(t.map_calls(lambda x: t.call_with(inner, x) * 10, 4), t.tick())\ndef deep(n):\n    return 0 if n == 0 else 1 + t.call_with(deep, n - 1)\nprint(deep(40))\n"
+    assert provide { Shim } { printed(source) } == (b"[10, 30, 50, 70] 5\n40\n".to_vec(), 0)
+}
+
+test "an abort unwinds C alone, at any depth" {
+    let source = "import _capi_test as t\nfor f in (t.c_abort, lambda: t.call_with(lambda x: t.c_abort(), 1)):\n    try:\n        f()\n    except SystemError as e:\n        print('SystemError')\nprint(t.version())\n"
+    assert provide { Shim } { printed(source) } == (b"SystemError\nSystemError\ncapi-test 1\n".to_vec(), 0)
+}

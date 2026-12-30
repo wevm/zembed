@@ -112,6 +112,10 @@ pub fn Vm.deliver(mut vm: Vm, frame: u32, value: Value) fails { Error } {
         return vm.finish(hooks, status)
     }
     if mode == .First || mode == .Hash { return vm.deliver_protocol(frame, mode, value)? }
+    if mode == .Capi {
+        vm.ext_deliver(frame, value)
+        fail .Entered
+    }
     let extra = vm.heap.get(frame, F_EXTRA)
     let arg = vm.frame_int(frame, F_ARG)
     vm.heap.set(frame, F_BACK, NONE)
@@ -238,6 +242,11 @@ priv fn Vm.unwind_frame(mut vm: Vm, frame: u32) fails { Error } {
     if vm.heap.get(frame, F_GEN) != NONE { python.call.generator_raised(mut vm, frame)? }
     let e = vm.roots.exc
     if mode == .Top { return vm.uncaught(e)? }
+    if mode == .Capi {
+        vm.ext_deliver(frame, NONE)
+        vm.unwinding = false
+        return
+    }
     if mode == .Report {
         // The reporter itself failed. End the run without another report.
         vm.roots.frame = 0
