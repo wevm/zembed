@@ -750,25 +750,26 @@ static Err helper_value(Bridge *b, const char *name, Value *out) {
     return px_raise(VM(b), "SystemError", text);
 }
 
-/* The entry points of `pyext.blood`. */
+/* The entry points of `pyext.blood`, which holds the bridge's address as 64 bits on every target. */
+#define AT(bridge) ((Bridge *)(uintptr_t)(bridge))
 
-/* Makes a bridge in the C heap `buffer`, or returns NULL when the buffer is too small. */
-Bridge *zembed_attach(u8 *buffer, size_t len) {
+/* Makes a bridge in the C heap `buffer`, or returns 0 when the buffer is too small. */
+u64 zembed_attach(u8 *buffer, size_t len) {
     size_t skip = -(uintptr_t)buffer & 15;
-    if (len < 64 << 10) return NULL;
+    if (len < 64 << 10) return 0;
     Heap heap;
     heap_init(&heap, buffer + skip, (len - skip) & ~(size_t)15);
     Bridge *b = heap_alloc(&heap, sizeof *b);
-    if (b == NULL) return NULL;
+    if (b == NULL) return 0;
     Value *handles = heap_alloc(&heap, 256 * sizeof(Value));
-    if (handles == NULL) return NULL;
+    if (handles == NULL) return 0;
     memset(b, 0, sizeof *b);
     for (u32 i = 0; i < 256; i++) handles[i] = NONE;
     b->heap = heap;
     b->handles = handles;
     b->handle_cap = 256;
     b->handle_top = FIRST_FREE_SLOT;
-    return b;
+    return (uintptr_t)b;
 }
 
 /* Whether the registry holds the extension `name` at `i`. */
@@ -779,7 +780,8 @@ bool zembed_extension(u32 i, const char *name, size_t len) {
 
 /* Answers the machine's question, which lies in the box `vm` now. `host` answers what C and the Python it
  * calls ask the program's host for. */
-void zembed_serve(Bridge *b, u64 vm, void (*host)(void)) {
+void zembed_serve(u64 bridge, u64 vm, void (*host)(void)) {
+    Bridge *b = AT(bridge);
     b->vm = vm;
     b->host = host;
     b->cx = (Cx){0};
@@ -788,12 +790,16 @@ void zembed_serve(Bridge *b, u64 vm, void (*host)(void)) {
 }
 
 /* Refuses every C allocation after `n` more, for the simulation. */
-void zembed_fail_after(Bridge *b, u64 n) { b->heap.fail_after = b->heap.allocations + n; }
+void zembed_fail_after(u64 bridge, u64 n) {
+    Heap *h = &AT(bridge)->heap;
+    h->fail_after = h->allocations + n;
+}
 
 /* Checks what the bridge keeps between C calls, for the simulation, and returns 0 or the number of the
  * broken rule. Every mirror has a C reference (law X3) and a handle that names the guest cell of its
  * identity (laws X1 and X2), no C frame is open (law X5), and the C heap stays in its buffer (X7). */
-u32 zembed_verify(Bridge *b, u64 vm) {
+u32 zembed_verify(u64 bridge, u64 vm) {
+    Bridge *b = AT(bridge);
     b->vm = vm;
     b->cx = (Cx){0};
     if (b->depth != 0) return 1;
@@ -815,7 +821,8 @@ u32 zembed_verify(Bridge *b, u64 vm) {
 
 /* The objects in the C heap: mirrors, C instances, and the values and containers C built, for the
  * check that a program leaves none behind (law X3). */
-u32 zembed_object_count(const Bridge *b, u64 *allocations) {
+u32 zembed_object_count(u64 bridge, u64 *allocations) {
+    const Bridge *b = AT(bridge);
     *allocations = b->heap.allocations;
     u32 n = 0, walk = 16;
     for (void *p; (p = step_block(&b->heap, &walk)) != NULL;) {

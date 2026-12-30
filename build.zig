@@ -588,7 +588,16 @@ pub fn build(b: *std.Build) void {
         const archive = b.addLibrary(.{ .name = "pyext", .root_module = b.createModule(.{ .target = target, .optimize = optimize, .pic = true }) });
         capi.linkDir(b, archive.root_module, dir);
         archive.bundle_compiler_rt = false;
-        b.step("blood-pyext", "Build the C half of Blood's C API bridge with the extensions of -Dpy-ext").dependOn(&b.addInstallArtifact(archive, .{}).step);
+        const step_pyext = b.step("blood-pyext", "Build the C half of Blood's C API bridge with the extensions of -Dpy-ext");
+        step_pyext.dependOn(&b.addInstallArtifact(archive, .{}).step);
+        // On wasm the runtime is a library of its own, whose members a link takes as it needs them.
+        for (archive.root_module.link_objects.items) |item| switch (item) {
+            .other_step => |runtime| {
+                runtime.bundle_compiler_rt = true;
+                step_pyext.dependOn(&b.addInstallArtifact(runtime, .{}).step);
+            },
+            else => {},
+        };
     }
 
     // numpy's and pandas' own tests on a native core with the extensions of -Dpy-ext, scored

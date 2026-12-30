@@ -9,6 +9,9 @@
 # about two minutes. ZEMBED_RAW names a file that receives the linked module with its symbol names,
 # before wasm-opt and the packer, and ZEMBED_LINK_DIR a directory that keeps what link.zig writes.
 #
+# ZEMBED_PY_EXT names a directory of C extensions that `core-py` links into Python, as `-Dpy-ext` does
+# (blood/tools/pyext/apply.sh).
+#
 # The program comes from a copy of the tree whose js/features.blood turns off what the Zig module
 # leaves out. The copy only hints at each inline that the native build forces, since they cost the
 # cell 350 KB at `--opt z`. link.zig forces the few that a hot loop needs.
@@ -34,6 +37,15 @@ case $1 in
 core) "$tools/../without/apply.sh" "$tree" none ;;
 core-sh) "$tools/../without/apply.sh" "$tree" sh ;;
 esac
+extensions=
+[ "$1" != core-py ] || extensions=${ZEMBED_PY_EXT:-}
+if [ -n "$extensions" ]; then
+  "$tools/../pyext/apply.sh" "$tree" "$extensions" -Dtarget=wasm32-freestanding -Doptimize=ReleaseSmall
+  # The C library of the extensions allocates in the C heap and writes to the guest, unlike Blood's.
+  export ZEMBED_LINK_APART="$tree/pyext/lib/symbols"
+  "${ZEMBED_LLVM_BIN:-/usr/lib/llvm-22/bin}/llvm-nm" --defined-only --extern-only --just-symbol-name "$tree/pyext/lib/libpyext.a" 2>/dev/null |
+    sed '/:$/d; /^$/d' | sort -u >"$ZEMBED_LINK_APART"
+fi
 grep -rl --include='*.blood' '^ *@inline(always)$' "$tree" | while read -r file; do
   sed 's/^\( *\)@inline(always)$/\1@inline/' "$file" >"$file.hint"
   mv "$file.hint" "$file"
@@ -62,8 +74,9 @@ zig build-exe -OReleaseSafe --cache-dir "$work/zig" "$tools/link.zig" -femit-bin
 
 # The flags of build.zig, with the SIMD that Blood's std uses. The 16 MiB stack comes first, so no
 # object lies in the lowest 1,024 bytes. Flat code lays out its blocks again, which saves 5,700 bytes
-# of the cell.
-"${WASM_OPT:-wasm-opt}" --flatten --rereloop -Oz -Oz --converge --strip-debug --strip-producers --enable-bulk-memory-opt \
+# of the cell. Binaryen cannot flatten the exception handlers of the C extensions.
+if [ -z "$extensions" ]; then set -- --flatten --rereloop; else set -- --enable-exception-handling; fi
+"${WASM_OPT:-wasm-opt}" "$@" -Oz -Oz --converge --strip-debug --strip-producers --enable-bulk-memory-opt \
   --enable-call-indirect-overlong --enable-extended-const --enable-multivalue --enable-mutable-globals \
   --enable-nontrapping-float-to-int --enable-sign-ext --enable-simd --reorder-functions \
   --low-memory-unused "$work/raw.wasm" -o "$work/small.wasm"
@@ -72,6 +85,8 @@ zig build-exe -OReleaseSafe --cache-dir "$work/zig" "$tools/link.zig" -femit-bin
 (cd "$root" && zig run -OReleaseSafe --dep js -Mroot=tools/pack.zig -Mjs=src/zembed.zig -- \
   16777216 "$work/small.wasm" "$work/packed.wasm")
 
-# pool.zig keeps repeated constants in globals, which saves 22 KB of the cell and 49 KB of the core.
+# pool.zig keeps repeated constants in globals, which saves 22 KB of the cell and 49 KB of the core. It
+# does not read exception handlers.
+[ -z "$extensions" ] || { mv "$work/packed.wasm" "$out"; exit; }
 zig run -OReleaseSafe --cache-dir "$work/zig" "$tools/pool.zig" -- --self-test
 zig run -OReleaseSafe --cache-dir "$work/zig" "$tools/pool.zig" -- "$work/packed.wasm" "$out"

@@ -15,8 +15,10 @@
 # and Microsoft's SDKs, and LLVM 22's tools.
 # ZEMBED_SQLITE=1 or 0 overrides whether the library opens SQLite stores. ZEMBED_INTERPRETERS=none or
 # sh leaves the shell and Python, or Python alone, out of the library (blood/tools/without/apply.sh).
+# ZEMBED_PY_EXT names a directory of C extensions that a Linux library or the npm module links into
+# Python, as `-Dpy-ext` does (blood/tools/pyext/apply.sh).
 set -eu
-[ $# -eq 2 ] || { sed -n '2,18s/^# \{0,1\}//p' "$0" >&2; exit 1; }
+[ $# -eq 2 ] || { sed -n '2,20s/^# \{0,1\}//p' "$0" >&2; exit 1; }
 tools=$(CDPATH='' cd "$(dirname "$0")" && pwd)
 root=$(CDPATH='' cd "$tools/../.." && pwd)
 case $2 in /*) out=$2 ;; *) out=$PWD/$2 ;; esac
@@ -40,7 +42,9 @@ ios-arm64-simulator) format=macho target=ios-sim-arm64 triple=arm64-apple-ios17.
 x86_64-pc-windows-msvc) format=coff target=windows-x64 triple=x86_64-w64-windows-gnu ;;
 aarch64-pc-windows-msvc) format=coff target=windows-arm64 triple=aarch64-w64-windows-gnu ;;
 wasm32-unknown-unknown)
-  case ${ZEMBED_INTERPRETERS:-none} in none) module=core ;; *) module=core-$ZEMBED_INTERPRETERS ;; esac
+  interpreters=${ZEMBED_INTERPRETERS:-none}
+  [ -z "${ZEMBED_PY_EXT:-}" ] || interpreters=py
+  case $interpreters in none) module=core ;; *) module=core-$interpreters ;; esac
   exec "$tools/wasm/build.sh" "$module" "$out"
   ;;
 *) echo "release: no library for target $1" >&2; exit 1 ;;
@@ -56,6 +60,14 @@ if [ "${ZEMBED_INTERPRETERS:-py}" != py ]; then
   blood=$work/blood
   cp -R "$root/blood" "$blood"
   "$tools/without/apply.sh" "$blood" "$ZEMBED_INTERPRETERS"
+elif [ -n "${ZEMBED_PY_EXT:-}" ]; then
+  [ $format = elf ] || { echo "release: C extensions link into Linux libraries and the npm module" >&2; exit 1; }
+  blood=$work/blood
+  cp -R "$root/blood" "$blood"
+  "$tools/pyext/apply.sh" "$blood" "$ZEMBED_PY_EXT" -Dtarget="$triple" -Dcpu=baseline -Doptimize=ReleaseSafe
+  # Blood refuses a static library of a package that names one, so its objects join the rest below.
+  sed '/common: Link/d' "$blood/pyext/package.blood" >"$work/package.blood"
+  mv "$work/package.blood" "$blood/pyext/package.blood"
 fi
 
 # A library runs on every processor of its architecture, as the Zig one does.
@@ -123,6 +135,13 @@ ls "$work/objects" >"$work/own"
 count=$("$ar" t "$work/blood.a" | cat - "$work/own" | wc -l)
 (cd "$work/objects" && "$ar" x "$work/blood.a")
 [ "$(ls "$work/objects" | wc -l)" -eq "$count" ] || { echo "release: two objects share a name" >&2; exit 1; }
+if [ -f "$blood/pyext/lib/libpyext.a" ]; then
+  # Blood keeps the exports of `capi` alone, and the C of the extensions calls those of `pyext`.
+  for object in "$work"/objects/*; do "$objcopy" --wildcard --globalize-symbol='px_*' --globalize-symbol='pxn_*' "$object"; done
+  mkdir "$work/pyext"
+  (cd "$work/pyext" && "$ar" x "$blood/pyext/lib/libpyext.a")
+  for object in "$work"/pyext/*; do mv "$object" "$work/objects/pyext-${object##*/}"; done
+fi
 
 # Only the symbols of include/zembed.h keep their names, so a program can link a second library
 # that Blood built.
@@ -133,7 +152,7 @@ grep -ohE '\bzembed_[a-z_]+\(' "$root/include/zembed.h" | sed "s/^/$prefix/; s/(
   sed '/:$/d; /^$/d' | sort -u >"$work/defined"
 [ -z "$(comm -13 "$work/defined" "$work/kept")" ] || { echo "release: the library lacks a symbol of zembed.h" >&2; exit 1; }
 "$nm" --undefined-only --just-symbol-name "$work"/objects/* 2>/dev/null | sed '/:$/d; /^$/d' | sort -u >"$work/undefined"
-if comm -23 "$work/undefined" "$work/defined" | grep -E '^_*(\.|blood[$_]|qconst|zbs?_|zembed)' | grep -vE '^blood_(rt_scope_unwind|restore_abnormal_exit(_async)?)$' >"$work/missing"; then
+if comm -23 "$work/undefined" "$work/defined" | grep -E '^_*(\.|blood[$_]|qconst|zbs?_|pxn?_|zembed)' | grep -vE '^blood_(rt_scope_unwind|restore_abnormal_exit(_async)?)$' >"$work/missing"; then
   echo "release: the library lacks symbols of its own:" >&2
   head "$work/missing" >&2
   exit 1

@@ -36,7 +36,13 @@ od -An -v -tu1 "$root/src/python/capi/helpers.py" | sed 's/  */,/g; s/^,//; s/$/
 echo "ZEMBED_CAPI_CHECK=${ZEMBED_CAPI_CHECK:-0}" >"$work/ext/zembed-bridge/defines"
 (cd "$root" && zig build blood-pyext -Dpy-ext="$work/ext" --prefix "$work/out" "$@")
 mkdir -p "$tree/pyext/lib"
-mv "$work"/out/lib/*pyext.* "$tree/pyext/lib/libpyext.a"
+# On wasm the C runtime is an archive of its own.
+{
+  echo "create $work/libpyext.a"
+  for archive in "$work"/out/lib/*; do echo "addlib $archive"; done
+  printf 'save\nend\n'
+} | zig ar -M
+mv "$work/libpyext.a" "$tree/pyext/lib"
 
 edit() {
   sed "$2" "$tree/$1" >"$work/edited"

@@ -396,8 +396,9 @@ blood/pages/            the host's page mapping, commit and release, in C
 blood/realm/            the realm image and locale files a program links, in C
 blood/sh/               the shell and its utilities (pure)
 blood/py/               the Python interpreter (pure)
+blood/pyext/            the C API bridge of Python, in Blood and C, for builds with C extensions
 blood/runtime/          the Runtime: tools, sessions, stores, journal
-blood/capi/             the exports of include/zembed.h, the only package with `@export`
+blood/capi/             the exports of include/zembed.h. Only it and `pyext` have an `@export`
 blood/apps/             the programs: zembed-cell and the oracle tools
 ```
 
@@ -420,7 +421,7 @@ blood/apps/             the programs: zembed-cell and the oracle tools
 
 - **The heap is a `Vec<u8>` addressed by `u32` offsets.** Read and write fields through typed accessors over `std.bytes.load_*_le` and `store_*_le_slice`. The cell layout stays byte for byte the Zig layout, so images and snapshots cross between the cores.
 - **No `std.Unsafe` outside `capi` and `apps`.** Blood's repository allows none (BA, Zero `unsafe`). **Probed:** a property loop ran in 1.74 s on a bounds-checked `Vec<u8>` and in 1.96 to 2.11 s through `MutPtr`, 400 million steps on one orb.
-- **`blood/pages` and `blood/realm` are the libraries that declare `ffi`.** The C of `pages` maps the realm from the program's file, commits heap pages ahead of the top and releases them, and takes whole slices, so no caller needs `std.Unsafe`. The C of `realm` holds linked files. Add no third one.
+- **`blood/pages`, `blood/realm` and `blood/pyext` are the libraries that declare `ffi`.** The C of `pages` maps the realm from the program's file, commits heap pages ahead of the top and releases them, and takes whole slices, so no caller needs `std.Unsafe`. The C of `realm` holds linked files. `pyext` is in builds with C extensions alone. Add no fourth one.
 - **Link a large file with `#embed`, and lend it.** A Blood byte string costs about 170 bytes of compiler memory for each byte: the 36 MB Intl image needed over 6 GB. `realm.c` embeds each file as read-only data, and `realm.Linked.image { stored => ... }` lends it as a `[u8]` that cannot leave the block. The block may capture and call services, but it cannot `fail`, so it assigns a `Result`. Name such a file `*.inc`, since Blood's cache of compiled C watches it like a header.
 - **Pure packages reach a system call through a service.** A library cannot `provide` an extern service (`provide it at the root`), so `js` sets `Vm.ask`, `cell` calls `cell.Host`, and the program's layer calls `pages.Sys`. A program that provides it declares `ffi: Ffi {}`.
 - **Keep a buffer's unused pages untouched.** `Vec.filled` takes zeroed pages from the system only for a scalar zero, and fills a vector of structs. **Probed:** filling the VM's stack, frames and handlers touched 225 pages for each cell. Hold bits as `Vec<u64>`, or reserve with `with_capacity` and push.
@@ -506,6 +507,9 @@ These bugs are open on 0.0.26, and most pass `blood check`. Write the safe form 
 
 - **`blood/tools/release.sh TARGET OUT` builds the core library of each target**: the six Rust targets, the four Swift ones, both musl ones and the npm module. `--emit staticlib` covers Linux alone here: it refuses Windows and Intel Macs, and runs a Mac's `/usr/bin/ld` for the rest (TGT, #354, #4565).
 - **Leave an interpreter out with `ZEMBED_INTERPRETERS=none` or `sh`**, as `-Dcore-interpreters` does for the Zig library. `blood/tools/without/apply.sh` puts a stand-in in place of the package `shell` or `python` in a copy of the tree. Its `AVAILABLE` is false, so the runtime refuses the tool. A new name that `sdk` calls in either package goes into its stand-in too.
+- **Link C extensions with `ZEMBED_PY_EXT=DIR`**, as `-Dpy-ext=DIR` does for Zig. `release.sh` takes it for a Linux library and the npm module, and `wasm/build.sh` for `core-py`. `blood/tools/pyext/apply.sh` prepares the copy of the tree: `zig build blood-pyext` compiles `blood/pyext/c` with the C of `src/python/capi`, and the copy names the extensions in `python/features.blood`. The tree itself names none, so each hook in `python` folds to nothing.
+- **Test C extensions with `blood/tools/pyext/test.sh`.** The packages `pyext` and `apps/py_ext` link C, so only such a copy has them in its workspace. `test.sh mutate` plants each bug of `mutations.tsv`. `apps/py_ext` is the twin of `pyprobe cases` for a comparison with Zig.
+- **C and Blood never hold the machine at once.** `pyext.serve` puts the machine in a `std.hot` box while C runs, and each `px_` export takes it for one step and calls no C. So C calls back at any depth, and `longjmp` crosses no Blood frame. A C call is a question of the run loop (`python/ext.blood`), not a call from the interpreter.
 - **Archive the final link for the rest.** `blood/tools/link/clang` stands in for the compiler of `--emit cdylib` and writes the objects to an archive. release.sh then renames each symbol that `include/zembed.h` lacks, since `--rt-prefix` acts on the link that the archive replaces.
 - **Remove `.drectve` from Blood's COFF objects.** It exports each `@export` by its old name and asks for the shared C library, which a program with a static one must not link.
 - **Build Apple objects with `--lto off`.** `--release` leaves LLVM 22 bitcode in them, which Apple's linker does not read.

@@ -6,6 +6,11 @@ namespace python
 @derive(Copy, Eq, Show)
 pub enum Clock { Realtime, Monotonic, Process, Thread }
 
+/// What a host of C extensions serves.
+pub struct Machine {}
+pub struct Ask {}
+pub struct Reply {}
+
 /// The parts of a message joined.
 pub fn cat(parts: [[u8]]) -> Vec<u8> {
     let out: Vec<u8> = []
@@ -22,4 +27,9 @@ pub fn must<T: std.Storable>(move x: Option<T>) -> T {
             must(x)
         },
     }
+}
+
+pub fn unreachable<T: std.Storable>() -> T {
+    assert false
+    unreachable()
 }
