@@ -9013,3 +9013,26 @@ test "sh: sort -g orders a NaN below every number" {
         \\printf '%s\n' nan -nan 1 -0 x inf -inf 0 | sort -gr | tr '\n' ' '
     , 0, "x -nan nan -inf -0 0 1 inf inf 1 0 -0 -inf nan -nan x ", "");
 }
+
+test "sh: a redirection refuses a descriptor past the table" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
+    defer box.deinit();
+    // bash 5.2.37 under `ulimit -n 256` printed this.
+    try expectScript(box.sh,
+        \\exec 2>&1
+        \\300>&1 echo a; echo $?
+        \\{ echo b; } 1000000>&1; echo $?
+        \\echo x > f; cat 300<f; echo $?
+        \\255>&1 echo c; 300>&- echo d
+    , 0,
+        \\sh: line 2: 1: Bad file descriptor
+        \\1
+        \\sh: line 3: 1: Bad file descriptor
+        \\1
+        \\sh: line 4: 300: Bad file descriptor
+        \\1
+        \\c
+        \\d
+        \\
+    , "");
+}

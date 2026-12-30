@@ -4664,7 +4664,8 @@ pub const Shell = struct {
             sh.report("{s}: ambiguous redirect", .{r.target.raw});
             return error.Redirect;
         };
-        if (from >= max_fd or sh.env.fds[from] == null) {
+        // dup2(2) refuses a descriptor past the table, and bash names the source.
+        if (from >= max_fd or fd >= max_fd or sh.env.fds[from] == null) {
             sh.report("{s}: Bad file descriptor", .{digits});
             return error.Redirect;
         }
@@ -4715,7 +4716,7 @@ pub const Shell = struct {
     /// and its reads fail.
     fn openRead(sh: *Shell, index: u32, fd: u32, op: syntax.RedirectOp, path: Bytes) Error!void {
         assert(op == .read or op == .read_write);
-        assert(fd < max_fd);
+        assert(sh.frames.items.len <= max_frames);
         const a = sh.alloc();
         if (op == .read and sh.isDir(a, path)) {
             const in = try sh.newIn(index, "");
