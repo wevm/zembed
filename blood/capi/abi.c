@@ -770,8 +770,12 @@ static int32_t store_of(const char *path, const uint8_t *key, uint32_t external,
   uint8_t drawn[32];
   if (key == NULL) zbs_entropy(drawn, sizeof(drawn));
   if (key == NULL) key = drawn;
+#ifdef ZEMBED_SQLITE
   int32_t code = path != NULL ? zb_store_sqlite((const uint8_t *)path, strlen(path), key, 32, &store->raw)
                               : zb_store_open(key, 32, external, &store->raw);
+#else
+  int32_t code = zb_store_open(key, 32, external, &store->raw);
+#endif
   CHECK();
   if (code != 0) {
     free(store);
