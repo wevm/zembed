@@ -1388,9 +1388,11 @@ pub const Vm = struct {
             const frame = vm.roots.frame;
             r.save(vm);
             vm.fuel = fuel - 1;
+            const top_before = vm.heap.top;
             vm.exec(frame, r.codeOff(), op, @truncate(w >> 32), r.pc, r.pc + code.inst_size) catch |err| {
                 return refund(vm, err, fuel);
             };
+            vm.chargeGrowth(top_before);
             fuel = vm.fuel;
             vm.retry_after_gc = false;
             if (vm.done != null or vm.unwinding or vm.throw_into != .none) return;
@@ -2657,7 +2659,9 @@ pub const Vm = struct {
         const op: Op = @fromBackingInt(bytes[pc]);
         const arg: u32 = if (op.hasArg()) code.readArg(bytes, pc) else 0;
         const next = pc + op.size();
+        const top_before = vm.heap.top;
         try vm.exec(frame, c, op, arg, pc, next);
+        vm.chargeGrowth(top_before);
         vm.retry_after_gc = false;
     }
 

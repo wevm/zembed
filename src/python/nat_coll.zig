@@ -512,6 +512,7 @@ fn listInsert(vm: *Vm, a: Args) Err!Value {
     if (i < 0) i = @max(0, i + n);
     const at: u32 = @intCast(@min(i, n));
     const arr = vm.heap.values(vm.heap.field(l, coll.L.items).asRef());
+    try vm.chargeItems(n - at);
     std.mem.copyBackwards(Value, arr[at + 1 .. n + 1], arr[at..n]);
     arr[at] = a.at(2);
     vm.heap.field(l, coll.L.len).* = Value.small(n + 1).?;
@@ -530,6 +531,7 @@ fn listPop(vm: *Vm, a: Args) Err!Value {
     const at: u32 = @intCast(i);
     const arr = coll.listItems(vm, l);
     const v = arr[at];
+    try vm.chargeItems(n - at);
     @memmove(arr[at .. n - 1], arr[at + 1 .. n]);
     coll.listSetLen(vm, l, n - 1);
     return v;
@@ -541,11 +543,13 @@ fn listRemove(vm: *Vm, a: Args) Err!Value {
     const x = a.at(1);
     var i: u32 = 0;
     while (i < coll.listLen(vm, l)) : (i += 1) {
+        try vm.chargeStep(i);
         const item = coll.listItems(vm, l)[i];
         const eq = if (item == x) true else try ops.eqNative(vm, item, x) orelse return vm.preludeTail("_list_remove", &.{ .ref(l), x, Value.small(i).? });
         if (eq) {
             const n = coll.listLen(vm, l);
             const arr = coll.listItems(vm, l);
+            try vm.chargeItems(n - i);
             @memmove(arr[i .. n - 1], arr[i + 1 .. n]);
             coll.listSetLen(vm, l, n - 1);
             return .none;
@@ -570,6 +574,7 @@ fn seqIndex(vm: *Vm, a: Args) Err!Value {
     while (i < stop) : (i += 1) {
         const items = (try coll.fastItems(vm, base(vm, s))).?;
         if (i >= items.len) break;
+        try vm.chargeStep(@intCast(i - start));
         const item = items[@intCast(i)];
         const eq = if (item == x) true else try ops.eqNative(vm, item, x) orelse return vm.preludeTail("_seq_index", &.{ s, x, try num.fromI64(vm, i), try num.fromI64(vm, stop) });
         if (eq) return num.fromI64(vm, i);
@@ -587,6 +592,7 @@ fn seqCount(vm: *Vm, a: Args) Err!Value {
     while (true) : (i += 1) {
         const items = (try coll.fastItems(vm, base(vm, s))).?;
         if (i >= items.len) break;
+        try vm.chargeStep(i);
         const eq = if (items[i] == x) true else try ops.eqNative(vm, items[i], x) orelse return vm.preludeTail("_seq_count", &.{ s, x });
         if (eq) n += 1;
     }
@@ -1270,6 +1276,7 @@ fn setIsdisjoint(vm: *Vm, a: Args) Err!Value {
         return vm.preludeTail("_set_isdisjoint", &.{ .ref(s), other });
     }
     if (!coll.setsNative(vm, s, other.asRef())) return vm.preludeTail("_set_isdisjoint", &.{ .ref(s), other });
+    try vm.chargeItems(coll.setLen(vm, s));
     var it: coll.SetIter = .{ .s = s };
     while (it.next(vm)) |e| if (try coll.setFind(vm, other.asRef(), e.key, e.hash) != null) return .false;
     return .true;

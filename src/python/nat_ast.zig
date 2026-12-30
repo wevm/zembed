@@ -73,6 +73,7 @@ fn astParse(vm: *Vm, a: Args) Err!Value {
     if (std.mem.indexOfScalar(u8, source, 0) != null) {
         return vm.raiseMsg(.SyntaxError, "source code string cannot contain null bytes");
     }
+    try imports.chargeSource(vm, source.len);
     var arena = std.heap.ArenaAllocator.init(vm.gpa);
     defer arena.deinit();
     var failure: compiler.Failure = .{};
