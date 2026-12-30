@@ -52,6 +52,7 @@ pub const Call = struct {
     gpa: Allocator,
     memory: u32,
     unread: *bool,
+    waits: bool,
 };
 
 /// The host's side of a run that never starts.

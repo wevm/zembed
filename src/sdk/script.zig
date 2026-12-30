@@ -150,6 +150,8 @@ pub const Pass = struct {
     /// A call left through `issue` and has no reply yet.
     asked: bool = false,
     answer: ?Reply = null,
+    /// The live shell runs a command inside a tool that keeps no frames, so no call can wait.
+    held: bool = false,
     /// A `python3` the live shell runs, kept across its waits and slices.
     nested: ?Nested = null,
 
@@ -206,6 +208,7 @@ pub const Pass = struct {
     // to the next pass, so a fresh write cannot become the answer to the next read.
     fn request(p: *Pass, kind: Kind, name: Bytes, input: Bytes) Error!?Reply {
         if (p.live) {
+            if (p.held) return .{ .failed = true, .value = "\"cannot wait inside another command\"" };
             if (p.answer) |reply| {
                 p.answer = null;
                 return reply;
@@ -321,11 +324,12 @@ pub const Pass = struct {
     // when a live run waits or its slice ended: the shell runs the command again to go on.
     fn runPython(p: *Pass, call: shell.Call) Error!?python.Execution {
         const nested = p.nested orelse try p.startPython(call);
-        p.nested = if (p.live) nested else null;
+        const keeps = p.live and !p.held;
+        p.nested = if (keeps) nested else null;
         // A live run ends here on every path but its waits.
         const running = nested.running;
         const ended = while (!running.advance()) {
-            if (p.live) {
+            if (keeps) {
                 p.waiting = true;
                 return null;
             }
@@ -463,6 +467,8 @@ pub const Pass = struct {
     fn command(ctx: ?*anyopaque, call: shell.Call, out: *Writer, err: *Writer) ?u8 {
         const p: *Pass = @ptrCast(@alignCast(ctx.?));
         if (p.stopped) return 0;
+        p.held = p.live and !call.waits;
+        defer p.held = false;
         return p.execute(call, out, err) catch |failure| {
             p.stop(if (failure == error.WriteFailed) error.Limit else @errorCast(failure));
             return 0;

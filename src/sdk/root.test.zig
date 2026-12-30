@@ -8806,3 +8806,65 @@ test "sh: a function with arguments that nests too deep ends with its limit" {
     try expectError(error.Limit, box.sh.exec("f() { f a b; }; x=1 f a"));
     try expectScript(box.sh, "f() { echo $# $2; }; f a b", 0, "2 b\n", "");
 }
+
+test "tools: a call inside awk, sed or fd fails in exec instead of waiting" {
+    var peer: Peer = .{};
+    defer peer.log.deinit(gpa);
+    var site: Site = .{};
+    defer site.sent.deinit(gpa);
+    var box = try Runtime.create(gpa, io, .{
+        .permissions = .{ .net = &.{"api.example.org"} },
+        .tools = &.{
+            sdk.fs(.{}),                                                                                             sdk.sh(),
+            sdk.python(),                                                                                            sdk.network(.{ .context = &site, .send = Site.send }),
+            sdk.tool(.{ .name = "market", .actions = &.{.{ .name = "price", .context = &peer, .run = Peer.run }} }),
+        },
+    });
+    defer box.deinit();
+    // These tools keep no frames, so a shell inside one cannot wait for the host.
+    const held =
+        \\awk 'BEGIN { system("market.price 1; echo $?") }'
+        \\awk 'BEGIN { "market.price 2" | getline x; print "[" x "]" }'
+        \\awk 'BEGIN { print 3 | "xargs market.price" }'
+        \\awk 'BEGIN { system("curl -s https://api.example.org/price; echo $?") }'
+        \\echo | sed 'e market.price 4'
+        \\awk 'BEGIN { system("python3 -c \"print(6 * 7)\nfor n in range(200000): pass\"") }'
+        \\market.price 5
+    ;
+    var ran = try box.sh.exec(held);
+    defer ran.deinit();
+    try expectEqualStrings("1\n[]\n7\n\n42\n5\n", ran.stdout);
+    // `curl -s` says nothing, and `sed` leaves out what its command printed to stderr.
+    try expectEqualStrings(
+        \\market.price: cannot wait inside another command
+        \\market.price: cannot wait inside another command
+        \\market.price: cannot wait inside another command
+        \\
+    , ran.stderr);
+    try expectEqualStrings("5 ", peer.log.items);
+    try expectEqual(0, site.sent.items.len);
+    // `xargs`, `find` and `timeout` run their commands in the shell's own frames, which wait.
+    try expectScript(box.sh, "echo 6 | xargs market.price; timeout 9 market.price 7; env market.price 8", 0, "6\n7\n8\n", "");
+}
+
+test "tools: python3 inside awk ends a call after its first slice" {
+    var peer: Peer = .{};
+    defer peer.log.deinit(gpa);
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{
+        sdk.fs(.{}),
+        sdk.sh(),
+        sdk.python(),
+        sdk.tool(.{ .name = "market", .actions = &.{.{ .name = "price", .context = &peer, .run = Peer.run }} }),
+    } });
+    defer box.deinit();
+    // The loop outlasts one slice, so the call falls in a later one.
+    try expectScript(box.sh,
+        \\echo 'for n in range(300000): pass
+        \\try: tools.market.price(1)
+        \\except Exception as e: print(e)
+        \\print("after")' > call.py
+        \\awk 'BEGIN { system("python3 call.py") }'
+        \\echo end
+    , 0, "cannot wait inside another command\nafter\nend\n", "");
+    try expectEqualStrings("", peer.log.items);
+}
