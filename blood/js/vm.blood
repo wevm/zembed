@@ -326,6 +326,7 @@ pub struct Vm {
     /// The most bytes of backtrack stack a regular expression match takes.
     regexp_scratch: u32
     regexp_cache: js.regexp.Cache
+    trace: js.trace.Buffers
     matches: [MatchSpans; 8]
     next_match: u32
     json_tokens: JsonTokens
@@ -448,6 +449,7 @@ pub fn Vm.new(sizes: Sizes) -> Vm {
         mark_top: 0,
         regexp_scratch: sizes.regexp_scratch,
         regexp_cache: js.regexp.Cache.new(),
+        trace: js.trace.Buffers {},
         matches: [NO_SPANS; 8],
         next_match: 0,
         json_tokens: JsonTokens { epoch: 0, source: 0, cell: 0, count: 0 },
