@@ -629,14 +629,14 @@ priv fn write_shortest(mut b: python.text.Buf, x: f64, add_dot_0: bool) fails { 
         return b.add(if add_dot_0 { b"0.0"[..] } else { b"0"[..] })
     }
     let sh = shortest(ax)
-    layout(mut b, sh.digits, sh.decpt, 16, add_dot_0, false, 'e')?
+    layout(mut b, sh.digits, sh.decpt, 16, add_dot_0, false, 'e')
 }
 
 /// Lays out digits with a decimal point position, in fixed notation when
 /// -4 < decpt <= threshold and scientific otherwise.
 priv fn layout(
     mut b: python.text.Buf, digits: [u8], decpt: i32, threshold: i32, add_dot_0: bool, alternate: bool, e_char: u8,
-) fails { python.Error } {
+) {
     if decpt > -4 && decpt <= threshold {
         if decpt <= 0 {
             b.add(b"0.")
@@ -679,7 +679,7 @@ pub fn float_repr(mut vm: python.Vm, x: f64) -> python.Value fails { python.Erro
 }
 
 /// Writes the digits of a value scaled by 10^p as a fixed-point number with `p` decimals.
-priv fn write_fixed(mut b: python.text.Buf, d: [u8], p: u32, alternate: bool) fails { python.Error } {
+priv fn write_fixed(mut b: python.text.Buf, d: [u8], p: u32, alternate: bool) {
     assert d.len() > 0
     if d.len() <= p.to_u64() {
         b.byte('0')
@@ -731,7 +731,7 @@ priv fn format_abs(
                 b.repeat('0', p.to_u64())
             } else {
                     let d = round_scaled(v, p.to_i32())
-                    write_fixed(mut b, d, p, alternate)?
+                    write_fixed(mut b, d, p, alternate)
             }
             if lower == '%' {
                 b.byte('%')
@@ -796,12 +796,12 @@ priv fn format_abs(
             }
             let decpt = r.exp + 1
             if decpt > -4 && decpt <= p.to_i32() {
-                layout(mut b, digits, decpt, p.to_i32(), add_dot_0, alternate, e_char)?
+                layout(mut b, digits, decpt, p.to_i32(), add_dot_0, alternate, e_char)
                 if alternate && decpt > 0 && decpt.to_u64() < digits.len() {
                 }
                 // Digits already hold the trailing zeros.
             } else {
-                layout(mut b, digits, decpt, -100, false, alternate, e_char)?
+                layout(mut b, digits, decpt, -100, false, alternate, e_char)
             }
         },
         'r' => return write_shortest_abs(mut b, ax)?,
@@ -814,7 +814,7 @@ priv fn write_shortest_abs(mut b: python.text.Buf, ax: f64) fails { python.Error
         return b.add(b"0.0")
     }
     let sh = shortest(ax)
-    layout(mut b, sh.digits, sh.decpt, 16, true, false, 'e')?
+    layout(mut b, sh.digits, sh.decpt, 16, true, false, 'e')
 }
 
 /// `format(x, spec)` for an int or float, or null when another type must handle it.
@@ -923,7 +923,7 @@ pub fn format_int(
                 'o' => 8,
                 _ => 16,
             }
-            write_base(mut vm, mut body, v, base)?
+            write_base(mut vm, mut body, v, base)
             if spec.kind == 'X' {
                 for i: u64 in 0..body.list.len() {
                     body.list[i] = python.ascii_upper(body.list[i])
@@ -1078,7 +1078,7 @@ pub fn round_float(mut vm: python.Vm, x: f64, ndigits: i64) -> f64 fails { pytho
 }
 
 /// Parses `float(text)`. Returns null when it is malformed.
-pub fn parse_float(vm: python.Vm, s0: [u8]) -> Option<f64> fails { python.Error } {
+pub fn parse_float(vm: python.Vm, s0: [u8]) -> Option<f64> {
     let s = python.trim(s0, b" \t\n\r\x0b\x0c")
     let i: u64 = 0
     let negative = false
@@ -1398,7 +1398,7 @@ pub fn is_negative(vm: python.Vm, v0: python.Value) -> bool {
 }
 
 /// Digits in base 2, 8 or 16 without a prefix or sign.
-pub fn write_base(mut vm: python.Vm, mut b: python.text.Buf, v: python.Value, base: u8) fails { python.Error } {
+pub fn write_base(mut vm: python.Vm, mut b: python.text.Buf, v: python.Value, base: u8) {
     let i = python.must(view_(mut vm, v))
     let bits: u32 = match base {
         2 => 1,

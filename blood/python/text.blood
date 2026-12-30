@@ -463,7 +463,7 @@ pub fn is_printable(c: u32) -> bool {
     true
 }
 
-pub fn write_repr(mut b: Buf, bytes: [u8], ascii_only: bool) fails { python.Error } {
+pub fn write_repr(mut b: Buf, bytes: [u8], ascii_only: bool) {
     let has_single = false
     let has_double = false
     for c in bytes {
@@ -518,7 +518,7 @@ pub fn write_repr(mut b: Buf, bytes: [u8], ascii_only: bool) fails { python.Erro
 
 pub fn repr_of(mut vm: python.Vm, v: python.Value) -> python.Value fails { python.Error } {
     let b = Buf.init(vm)
-    write_repr(mut b, vm.heap.view(slice(vm, v)), false)?
+    write_repr(mut b, vm.heap.view(slice(vm, v)), false)
     let result = b.to_str(mut vm)?
     b.deinit()
     result

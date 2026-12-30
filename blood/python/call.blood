@@ -727,7 +727,7 @@ priv fn gen_word(vm: python.Vm, g: u32) -> [u8] {
     b"generator"
 }
 
-pub fn yield_value(mut vm: python.Vm, value: python.Value) fails { python.Error } {
+pub fn yield_value(mut vm: python.Vm, value: python.Value) {
     let frame = vm.roots.frame
     let g = gen_of(vm, frame)
     let pc = vm.frame_int(frame, python.F_PC)

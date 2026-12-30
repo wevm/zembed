@@ -2815,8 +2815,8 @@ priv fn Vm.exec(mut vm: Vm, frame: u32, c: u32, op: python.code.Op, arg: u32, pc
             vm.push1(0, item, next)
         },
         .SetupClass => {
-            let outcome = try python.object.setup_class(vm, vm.peek(1))
-            vm.dispatch(0, outcome, next, pc)?
+            let outcome = python.object.setup_class(vm, vm.peek(1))
+            vm.dispatch(0, .Ok(outcome), next, pc)?
         },
         .ReturnValue => {
             vm.return_value(vm.peek(1))?
@@ -2825,7 +2825,7 @@ priv fn Vm.exec(mut vm: Vm, frame: u32, c: u32, op: python.code.Op, arg: u32, pc
             vm.return_value(vm.const_at(c, arg))?
         },
         .YieldValue => {
-            python.call.yield_value(mut vm, vm.peek(1))?
+            python.call.yield_value(mut vm, vm.peek(1))
         },
         .AsyncGenWrap => {
             let w = vm.heap.alloc_values(.Tuple, vm.class(.AsyncGenWrapped), 1, vm.peek(1))?
@@ -4092,7 +4092,7 @@ priv fn Vm.call_op(mut vm: Vm, argc: u32, names: Option<u32>, next: u32) fails {
         Error.TailCall => vm.prepare_tail()?,
         e => fail e,
     }
-    vm.finish_call(argc + 1 + extra, outcome, next)?
+    vm.finish_call(argc + 1 + extra, outcome, next)
 }
 
 priv fn Vm.call_method(mut vm: Vm, argc: u32, next: u32) fails { Error } {
@@ -4107,7 +4107,7 @@ priv fn Vm.call_method(mut vm: Vm, argc: u32, next: u32) fails { Error } {
         Error.TailCall => vm.prepare_tail()?,
         e => fail e,
     }
-    vm.finish_call(argc + 2, outcome, next)?
+    vm.finish_call(argc + 2, outcome, next)
 }
 
 /// How a call instruction commits: the values it pops and the instruction that follows.
@@ -4134,7 +4134,7 @@ priv fn Vm.call_native(mut vm: Vm, callee: Value, receiver: Value, args: Vals, a
     let v = python.natives.call(mut vm, index, python.call.Args { self_, pos: args }) catch {
         Error.TailCall => {
             let item = vm.prepare_tail()?
-            vm.finish_call(at.pop, item, at.next)?
+            vm.finish_call(at.pop, item, at.next)
             return true
         },
         e => fail e,
@@ -4197,7 +4197,7 @@ priv fn Vm.call_builtin_class(mut vm: Vm, callee: Value, args: Vals, at: Commit)
     ) catch {
         Error.TailCall => {
             let item = vm.prepare_tail()?
-            vm.finish_call(at.pop, item, at.next)?
+            vm.finish_call(at.pop, item, at.next)
             return true
         },
         e => fail e,
@@ -4214,7 +4214,7 @@ priv fn Vm.call_builtin_class(mut vm: Vm, callee: Value, args: Vals, at: Commit)
                 .Frame(f) => {
                     vm.set_frame_int(f, F_MODE, Mode.Init.tag().to_u32())
                     vm.heap.set(f, F_EXTRA, instance)
-                    vm.finish_call(at.pop, outcome, at.next)?
+                    vm.finish_call(at.pop, outcome, at.next)
                 },
                 _ => {
                     vm.push1(at.pop, instance, at.next)
@@ -4239,10 +4239,10 @@ priv fn Vm.call_ex(mut vm: Vm, has_kwargs: bool, next: u32) fails { Error } {
         Error.TailCall => vm.prepare_tail()?,
         e => fail e,
     }
-    vm.finish_call(n, outcome, next)?
+    vm.finish_call(n, outcome, next)
 }
 
-priv fn Vm.finish_call(mut vm: Vm, pop: u32, outcome: Outcome, next: u32) fails { Error } {
+priv fn Vm.finish_call(mut vm: Vm, pop: u32, outcome: Outcome, next: u32) {
     match outcome {
         .Value(v) => {
             vm.push1(pop, v, next)

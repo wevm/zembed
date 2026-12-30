@@ -434,7 +434,7 @@ pub fn class_layout(
             // A base that already holds a dict or weak references keeps its descriptor, as
             // exceptions and modules do, and a var-sized base takes no weak references.
             let no_dict = kind == .Exception || kind == .Module || kind == .Class
-            let no_weak = kind == .Module || kind == .Class || var_sized(vm, bases)?
+            let no_weak = kind == .Module || kind == .Class || var_sized(vm, bases)
             add_descriptors(mut vm, d, !info.dict && !no_dict, !info.weak && !no_weak)?
             return flags_of(true, true, info.count)
         },
@@ -506,7 +506,7 @@ priv fn add_descriptors(mut vm: python.Vm, d: u32, dict: bool, weak: bool) fails
 }
 
 /// Whether a base's instances vary in size, as an int, tuple or bytes subclass's do.
-priv fn var_sized(vm: python.Vm, bases: python.Vals) -> bool fails { python.Error } {
+priv fn var_sized(vm: python.Vm, bases: python.Vals) -> bool {
     for i: u32 in 0..bases.n {
         let b = vm.heap.at(bases, i)
         let cls = b.as_ref()

@@ -128,7 +128,7 @@ pub fn bytes_repeat(mut vm: python.Vm, a: python.Value, count: i64) -> python.Va
     out
 }
 
-pub fn write_bytes_repr(mut b: python.text.Buf, data: [u8]) fails { python.Error } {
+pub fn write_bytes_repr(mut b: python.text.Buf, data: [u8]) {
     let has_single = false
     let has_double = false
     for c in data {

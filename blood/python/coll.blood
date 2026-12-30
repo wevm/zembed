@@ -1497,7 +1497,7 @@ pub fn dict_last_entry(vm: python.Vm, d: u32) -> Option<Entry> {
 }
 
 /// `set.pop()`: the first live slot at or after the finger, as CPython's `set_pop`.
-pub fn set_pop(mut vm: python.Vm, s: u32) -> python.Value fails { python.Error } {
+pub fn set_pop(mut vm: python.Vm, s: u32) -> python.Value {
     assert set_len(vm, s) > 0
     let mask = s_int(vm, s, S_MASK)
     let table = set_table(vm, s)

@@ -86,7 +86,7 @@ pub fn hash_of(mut vm: python.Vm, v: python.Value) -> Option<i64> fails { python
             vm.nested -= 1
             return r?
         },
-        .Frozenset => return frozenset_hash(mut vm, off)?,
+        .Frozenset => return frozenset_hash(mut vm, off),
         .Complex => {
             let re = vm.heap.get(off, 0).as_float()
             let im = vm.heap.get(off, 1).as_float()
@@ -152,7 +152,7 @@ priv fn tuple_hash(mut vm: python.Vm, off: u32) -> Option<i64> fails { python.Er
     .Some(acc.to_i64())
 }
 
-priv fn frozenset_hash(mut vm: python.Vm, off: u32) -> Option<i64> fails { python.Error } {
+priv fn frozenset_hash(mut vm: python.Vm, off: u32) -> Option<i64> {
     let cached = vm.heap.get(off, python.coll.S_HASH)
     if cached != python.NONE {
         return .Some(cached.as_small())
@@ -297,7 +297,7 @@ pub fn eq_native(mut vm: python.Vm, a: python.Value, b: python.Value) -> Option<
 
 /// The deepest nesting that one comparison or hash follows. Zig has no bound, so two equal lists that
 /// hold themselves overflow its host's stack. CPython raises as this port does.
-const MAX_NEST: u32 = 2_000
+const MAX_NEST: u32 = 1_000
 
 /// The equality of two sequences or two dicts, one level down.
 priv fn nested_eq(mut vm: python.Vm, a: python.Value, b: python.Value) -> Option<bool> fails { python.Error } {
@@ -2288,10 +2288,10 @@ pub fn write_repr(
     }
     match vm.heap.kind(off) {
         .Str => {
-            python.text.write_repr(mut b, vm.heap.view(vm.heap.text(off)), false)?
+            python.text.write_repr(mut b, vm.heap.view(vm.heap.text(off)), false)
         },
         .Bytes => {
-            python.seq.write_bytes_repr(mut b, vm.heap.view(vm.heap.data(off)))?
+            python.seq.write_bytes_repr(mut b, vm.heap.view(vm.heap.data(off)))
         },
         .Complex => {
             write_complex_repr(vm, mut b, vm.heap.get(off, 0).as_float(), vm.heap.get(off, 1).as_float())?

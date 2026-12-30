@@ -848,13 +848,13 @@ priv fn module_repr(mut vm: python.Vm, a: python.call.Args) -> python.Value fail
     let b = python.text.Buf.init(vm)
     b.add(b"<module ")
     if python.text.is_str(vm, name) {
-        python.text.write_repr(mut b, vm.heap.view(python.text.slice(vm, name)), false)?
+        python.text.write_repr(mut b, vm.heap.view(python.text.slice(vm, name)), false)
     } else {
         b.add(b"'?'")
     }
     if python.text.is_str(vm, file) {
         b.add(b" from ")
-        python.text.write_repr(mut b, vm.heap.view(python.text.slice(vm, file)), false)?
+        python.text.write_repr(mut b, vm.heap.view(python.text.slice(vm, file)), false)
     } else {
         b.add(b" (built-in)")
     }
