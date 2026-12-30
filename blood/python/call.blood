@@ -160,7 +160,7 @@ priv fn call_class(mut vm: python.Vm, cls: u32, self_: python.Value, a: Args) ->
 }
 
 /// `int(s)` for a short decimal string, which `int.__new__` would read the same way.
-priv fn short_int(vm: python.Vm, s: python.Value) -> Option<python.Value> {
+pub fn short_int(vm: python.Vm, s: python.Value) -> Option<python.Value> {
     if !python.text.is_exact_str(vm, s) { return .None }
     python.small(python.num.small_decimal(vm.heap.view(python.text.slice(vm, s)))?)
 }
@@ -174,7 +174,7 @@ priv fn meta_call(mut vm: python.Vm, cls: u32) -> Option<python.Value> fails { p
 }
 
 /// The native that `new`, a class's `__new__`, is or wraps as a static method.
-priv fn native_new(vm: python.Vm, new: python.Value) -> Option<python.Value> {
+pub fn native_new(vm: python.Vm, new: python.Value) -> Option<python.Value> {
     if !new.is_ref() { return .None }
     let func = if vm.heap.kind(new.as_ref()) == .Staticmethod { vm.heap.get(new.as_ref(), 0) } else { new }
     if is_native(vm, func) { .Some(func) } else { .None }
@@ -187,7 +187,7 @@ priv fn call_in_prelude(mut vm: python.Vm, cls: u32, a: Args) -> python.Outcome 
 }
 
 /// Makes the frame `f` of an `__init__` return `instance`.
-priv fn returns_instance(mut vm: python.Vm, f: u32, instance: python.Value) {
+pub fn returns_instance(mut vm: python.Vm, f: u32, instance: python.Value) {
     vm.set_frame_int(f, python.F_MODE, python.Mode.Init.tag().to_u32())
     vm.heap.set(f, python.F_EXTRA, instance)
 }
@@ -258,7 +258,7 @@ priv fn call_native_init(
     .Value(instance)
 }
 
-priv fn is_native(vm: python.Vm, v: python.Value) -> bool {
+pub fn is_native(vm: python.Vm, v: python.Value) -> bool {
     v.is_ref() && vm.heap.kind(v.as_ref()) == .Native
 }
 
@@ -690,10 +690,7 @@ pub fn send(mut vm: python.Vm, target: u32, next: u32) fails { python.Error } {
         vm.drop(1, next)
         return vm.enter(frame, .Send, target)
     }
-    let outcome = send_to(mut vm, it, value) catch {
-        python.Error.TailCall => vm.prepare_tail()?,
-        e => fail e,
-    }
+    let outcome = vm.settled(try send_to(mut vm, it, value))?
     match outcome {
         .Value(v) => if v == python.EMPTY { vm.push1(2, python.NONE, target) } else { vm.push1(1, v, next) },
         .Frame(f) => {

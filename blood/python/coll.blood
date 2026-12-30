@@ -8,9 +8,7 @@ namespace python.coll
 pub const L_LEN: u32 = 0
 pub const L_ITEMS: u32 = 1
 
-pub fn list_len(vm: python.Vm, l: u32) -> u32 {
-    vm.heap.get(l, L_LEN).as_small().to_u32()
-}
+pub fn list_len(vm: python.Vm, l: u32) -> u32 { vm.heap.get(l, L_LEN).as_small().to_u32() }
 
 pub fn list_items(vm: python.Vm, l: u32) -> python.Vals {
     let n = list_len(vm, l)
@@ -27,18 +25,16 @@ pub fn list_capacity(vm: python.Vm, l: u32) -> u32 {
 pub fn new_list_cls(
     mut vm: python.Vm, cls: u32, items: python.Vals, extra_dict: bool,
 ) -> python.Value fails { python.Error } {
-    let n: u32 = items.n
-    let arr = if n == 0 { python.NONE } else {
-        let a = vm.heap.alloc_values(.Array, 0, n, python.NONE)?
+    let array = python.NONE
+    if items.n != 0 {
+        let a = vm.heap.alloc_values(.Array, 0, items.n, python.NONE)?
         vm.heap.copy_vals(vm.heap.values(a), items)
-        python.ref(a)
+        array = python.ref(a)
     }
     let l = vm.heap.alloc_values(.List, cls, if extra_dict { 3 } else { 2 }, python.NONE)?
-    vm.heap.set(l, L_LEN, python.int(n.to_i64()))
-    vm.heap.set(l, L_ITEMS, arr)
-    if extra_dict {
-        vm.heap.set_flags(l, vm.heap.flags(l) | python.HAS_DICT)
-    }
+    vm.heap.set(l, L_LEN, python.int(items.n.to_i64()))
+    vm.heap.set(l, L_ITEMS, array)
+    if extra_dict { vm.heap.set_flags(l, vm.heap.flags(l) | python.HAS_DICT) }
     python.ref(l)
 }
 
@@ -46,15 +42,15 @@ pub fn new_list(mut vm: python.Vm, items: python.Vals) -> python.Value fails { p
     new_list_cls(mut vm, vm.class(.List), items, false)?
 }
 
-/// The capacity `listReserve` gives an array that must hold `need` items, which is less than
+/// The most values an array holds.
+const MOST_ITEMS: u64 = 268_435_455
+
+/// The capacity `list_reserve` gives an array that must hold `need` items, which is less than
 /// `need` only past the largest array the heap holds.
 @inline
 pub fn grown_capacity(need: u32) -> u32 {
-    let grown: u32 = std.num.min(
-        need.to_u64() + (need >> 3).to_u64() + (if need < 9 { 3 } else { 6 }), 268435455,
-    ).to_u32()
-    assert grown <= 268435455
-    grown
+    let spare = (need >> 3) + if need < 9 { 3 } else { 6 }
+    std.num.min(need.to_u64() + spare.to_u64(), MOST_ITEMS).to_u32()
 }
 
 /// Grow the list's array to hold `need` items, following CPython's growth pattern.
@@ -86,7 +82,7 @@ pub fn list_set_len(mut vm: python.Vm, l: u32, n: u32) {
     vm.heap.set(l, L_LEN, python.int(n.to_i64()))
 }
 
-/// The items of a tuple or list, or null for other kinds.
+/// The items of a tuple or list, or none for other kinds.
 pub fn fast_items(vm: python.Vm, v: python.Value) -> Option<python.Vals> fails { python.Error } {
     if !v.is_ref() { return .None }
     match vm.heap.kind(v.as_ref()) {
@@ -96,7 +92,7 @@ pub fn fast_items(vm: python.Vm, v: python.Value) -> Option<python.Vals> fails {
     }
 }
 
-/// The items of a tuple or list that iteration would yield: null for a subclass whose
+/// The items of a tuple or list that iteration would yield: none for a subclass whose
 /// `__iter__` differs from its base's, as CPython iterates all but an exact tuple or list.
 pub fn iter_items(mut vm: python.Vm, v: python.Value) -> Option<python.Vals> fails { python.Error } {
     if !v.is_ref() { return .None }
@@ -110,9 +106,8 @@ pub fn iter_items(mut vm: python.Vm, v: python.Value) -> Option<python.Vals> fai
         let own = python.object.lookup_class(mut vm, cls, vm.name(.Iter))?
         let inherited = python.object.lookup_class(mut vm, base, vm.name(.Iter))?
         assert inherited.is_some()
-        if own.is_none() || python.must(own) != python.must(inherited) { return .None }
+        if own != inherited { return .None }
     }
-    assert v.is_ref()
     fast_items(vm, v)?
 }
 
@@ -120,7 +115,7 @@ pub fn is_exact_dict(vm: python.Vm, v: python.Value) -> bool {
     v.is_ref() && vm.heap.kind(v.as_ref()) == .Dict && python.object.class_of(vm, v) == vm.class(.Dict)
 }
 
-/// Whether `listExtendValue` copies `v` natively in one step: a tuple or list that iterates
+/// Whether `list_extend_value` copies `v` natively in one step: a tuple or list that iterates
 /// as its base, or an exact dict.
 pub fn extends_natively(mut vm: python.Vm, v: python.Value) -> bool fails { python.Error } {
     is_exact_dict(vm, v) || iter_items(mut vm, v)?.is_some()
@@ -148,9 +143,10 @@ priv fn extend_with(
         if items.n == 0 { return .None }
         let n = list_len(vm, l)
         list_reserve(mut vm, l, n + items.n)?
+        // A list that extends itself reads its new array.
         let again = python.must(fast_items(vm, iterable)?)
-        let arr = vm.heap.values(vm.heap.get(l, L_ITEMS).as_ref())
-        vm.heap.copy_vals(arr.sub(n, n + again.n), again)
+        let array = vm.heap.values(vm.heap.get(l, L_ITEMS).as_ref())
+        vm.heap.copy_vals(array.sub(n, n + again.n), again)
         vm.heap.set(l, L_LEN, python.int((n + again.n).to_i64()))
         return .None
     }
@@ -159,16 +155,16 @@ priv fn extend_with(
     if is_exact_dict(vm, iterable) {
         let d = iterable.as_ref()
         if dict_len(vm, d) == 0 { return .None }
-        let n = list_len(vm, l)
-        list_reserve(mut vm, l, n + dict_len(vm, d))?
-        let arr = vm.heap.values(vm.heap.get(l, L_ITEMS).as_ref())
-        let at = n
-        let it = DictIter.init(vm, d)
-        while it.next(vm) is .Some(entry) {
-            vm.heap.put(arr, at, entry.key)
+        let at = list_len(vm, l)
+        let end = at + dict_len(vm, d)
+        list_reserve(mut vm, l, end)?
+        let array = vm.heap.values(vm.heap.get(l, L_ITEMS).as_ref())
+        let entries = DictIter.init(vm, d)
+        while entries.next(vm) is .Some(entry) {
+            vm.heap.put(array, at, entry.key)
             at += 1
         }
-        assert at == n + dict_len(vm, d)
+        assert at == end
         vm.heap.set(l, L_LEN, python.int(at.to_i64()))
         return .None
     }
