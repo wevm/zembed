@@ -420,14 +420,14 @@ priv fn bind(mut vm: python.Vm, func: u32, c: u32, frame: u32, self_: python.Val
     let slot = argcount + kwonly
     if flags & python.code.FLAGS_VARARGS != 0 {
         let n = npos.saturating_sub(argcount)
-        let t = if n == 0 { python.object.new_tuple(mut vm, python.Vals { at: 0, n: 0 })? } else { {
-                let r = vm.heap.alloc_values(.Tuple, vm.class(.Tuple), n, python.NONE)?
-                let items = vm.heap.values(r)
-                for i: u32 in 0..items.n {
-                    vm.heap.put_value(items.slot(i), a.at(vm, (argcount + i).to_u64()))
-                }
-                python.ref(r)
-            } }
+        let t = if n == 0 { python.object.new_tuple(mut vm, python.Vals { at: 0, n: 0 })? } else {
+            let r = vm.heap.alloc_values(.Tuple, vm.class(.Tuple), n, python.NONE)?
+            let items = vm.heap.values(r)
+            for i: u32 in 0..items.n {
+                vm.heap.put_value(items.slot(i), a.at(vm, (argcount + i).to_u64()))
+            }
+            python.ref(r)
+        }
         vm.heap.put(vm.heap.values(frame), base + slot, t)
         slot += 1
     }
@@ -828,8 +828,10 @@ pub fn send(mut vm: python.Vm, target: u32, next: u32) fails { python.Error } {
     let it = vm.peek(2)
     let value = vm.peek(1)
     if it.is_ref() && vm.heap.kind(it.as_ref()) == .Generator {
-        let .Some(frame) = resume_gen(mut vm, it.as_ref(), value)? else { { let args = vm.vals([python.NONE])
-                return vm.commit(2, args, target) } }
+        let .Some(frame) = resume_gen(mut vm, it.as_ref(), value)? else {
+            let args = vm.vals([python.NONE])
+            return vm.commit(2, args, target)
+        }
         vm.commit(1, python.Vals { at: 0, n: 0 }, next)
         vm.enter(frame, .Send, target)
         return

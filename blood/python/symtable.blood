@@ -733,7 +733,6 @@ priv fn Table.expr(mut t: Table, e: u32) fails { python.Error } {
     t.nest += 1
     if t.nest > python.ast.MAX_NEST {
         let text = t.a.text(python.ast.TOO_DEEP)
-        let text = t.a.text(python.ast.TOO_DEEP)
         fail t.fail_(text, t.a.exprs[e].line)
     }
     match t.a.exprs[e].kind {
@@ -885,7 +884,6 @@ priv fn Table.expr(mut t: Table, e: u32) fails { python.Error } {
             }
             if t.a.scopes[s].kind == .Class {
                 let text = t.a.text(b"assignment expression within a comprehension cannot be used in a class body")
-                let text = t.a.text(b"assignment expression within a comprehension cannot be used in a class body")
                 fail t.fail_(text, t.a.exprs[e].line)
             }
             let saved = t.current
@@ -1030,13 +1028,13 @@ priv fn Table.analyze(mut t: Table, s: u32, bound: [python.Text]) fails { python
     for i: u64 in 0..t.a.scopes[s].flags.len() {
         let name = t.a.scopes[s].flags.keys[i]
         let f = t.a.scopes[s].flags.values[i]
-        let b: Binding = if f & DEF_GLOBAL != 0 { .GlobalExplicit } else if f & DEF_NONLOCAL != 0 { {
-                if !Table.contains(t.a, bound, name) {
-                    let text = t.a.text(python.cat([b"no binding for nonlocal '", t.a.view(name), b"' found"]))
-                    fail t.fail_(text, t.a.scopes[s].line)
-                }
-                .Free
-            } } else if f & (DEF_LOCAL | DEF_PARAM | DEF_ANNOT) != 0 { if function_like { Binding.Local } else { .Name } } else if Table.contains(t.a, bound, name) && t.a.scopes[s].kind != .Module { .Free } else if function_like { .GlobalImplicit } else { .Name }
+        let b: Binding = if f & DEF_GLOBAL != 0 { .GlobalExplicit } else if f & DEF_NONLOCAL != 0 {
+            if !Table.contains(t.a, bound, name) {
+                let text = t.a.text(python.cat([b"no binding for nonlocal '", t.a.view(name), b"' found"]))
+                fail t.fail_(text, t.a.scopes[s].line)
+            }
+            .Free
+        } else if f & (DEF_LOCAL | DEF_PARAM | DEF_ANNOT) != 0 { if function_like { Binding.Local } else { .Name } } else if Table.contains(t.a, bound, name) && t.a.scopes[s].kind != .Module { .Free } else if function_like { .GlobalImplicit } else { .Name }
         t.a.scopes[s].bindings.put(t.a.bytes, name, b)
         if function_like && b == .Local {
             inner.push(name)

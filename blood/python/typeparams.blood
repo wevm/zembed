@@ -58,8 +58,10 @@ priv fn Builder.assign(mut b: Builder, target: u32, value: u32) -> u32 fails { p
 
 /// `lambda format=1, /: body`, an evaluator that `_typing` calls on first use.
 priv fn Builder.evaluator(mut b: Builder, body: Option<u32>) -> u32 fails { python.Error } {
-    let .Some(e) = body else { { let text = b.a.text(b"_unset")
-            return b.typing(text)? } }
+    let .Some(e) = body else {
+        let text = b.a.text(b"_unset")
+        return b.typing(text)?
+    }
     let args = b.format_only()?
     b.expr(.Lambda(python.ast.ExprLambda { args, body: b.guard(e)?, evaluator: true }))?
 }

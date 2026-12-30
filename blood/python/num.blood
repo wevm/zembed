@@ -361,16 +361,16 @@ pub fn true_div(mut vm: python.Vm, a: Int, b: Int) -> f64 fails { python.Error }
     let den_mag = if shift < 0 { vm.heap.new_raw(
         .Raw, 0, ((b.mag.n.to_u64() + (-shift).to_u64() / 64 + 2) * 8).to_u32(),
     )? } else { 0 }
-    let numer = if shift > 0 { {
-            let s = limbs_of_raw(vm, num_mag)
-            python.bigint.shl(mut vm, s, a.mag, shift.to_u64())
-            s
-        } } else { a.mag }
-    let denom = if shift < 0 { {
-            let s = limbs_of_raw(vm, den_mag)
-            python.bigint.shl(mut vm, s, b.mag, (-shift).to_u64())
-            s
-        } } else { b.mag }
+    let numer = if shift > 0 {
+        let s = limbs_of_raw(vm, num_mag)
+        python.bigint.shl(mut vm, s, a.mag, shift.to_u64())
+        s
+    } else { a.mag }
+    let denom = if shift < 0 {
+        let s = limbs_of_raw(vm, den_mag)
+        python.bigint.shl(mut vm, s, b.mag, (-shift).to_u64())
+        s
+    } else { b.mag }
     let nn = python.bigint.trimmed(vm, numer)
     let dn = python.bigint.trimmed(vm, denom)
     charge_limbs(mut vm, (nn - dn + 1).to_u64() * dn.to_u64() + nn.to_u64())?
@@ -990,7 +990,6 @@ priv fn write_number(
     }
     if spec.grouping != 0 && int_end > 0 {
         if spec.grouping == ',' && group == 4 {
-            let message = python.cat([b"Cannot specify ',' with '", [spec.kind], b"'."])
             let message = python.cat([b"Cannot specify ',' with '", [spec.kind], b"'."])
             fail vm.raise_fmt(.ValueError, message)
         }

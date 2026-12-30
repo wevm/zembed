@@ -27,11 +27,11 @@ pub fn new_bytes_len(mut vm: python.Vm, n: u64) -> python.Value fails { python.E
 }
 
 pub fn new_bytearray(mut vm: python.Vm, cls: u32, data: [u8]) -> python.Value fails { python.Error } {
-    let buf = if data.len() == 0 { python.NONE } else { {
-            let r = vm.heap.new_raw(.Raw, 0, data.len().to_u32())?
-            vm.heap.put_bytes(vm.heap.data(r), data)
-            python.ref(r)
-        } }
+    let buf = if data.len() == 0 { python.NONE } else {
+        let r = vm.heap.new_raw(.Raw, 0, data.len().to_u32())?
+        vm.heap.put_bytes(vm.heap.data(r), data)
+        python.ref(r)
+    }
     // An instance of a subclass keeps its instance dict in a last cell, as a list's does.
     let extra_dict = cls != vm.class(.Bytearray)
     let ba = vm.heap.alloc_values(.Bytearray, cls, if extra_dict { 4 } else { 3 }, python.NONE)?
@@ -800,10 +800,12 @@ pub fn byte_value(mut vm: python.Vm, v: python.Value) -> u8 fails { python.Error
     if python.num.is_int(vm, v) && !v.is_small() && !v.is_bool() && python.num.to_i64(vm, v).is_none() {
         fail vm.raise_msg(.ValueError, b"byte must be in range(0, 256)")
     }
-    let .Some(i) = index_arg(mut vm, v)? else { { let message = python.cat([
-        b"'", vm.heap.view(python.object.type_name(vm, v)), b"' object cannot be interpreted as an integer",
-    ])
-            fail vm.type_error(message) } }
+    let .Some(i) = index_arg(mut vm, v)? else {
+        let message = python.cat([
+            b"'", vm.heap.view(python.object.type_name(vm, v)), b"' object cannot be interpreted as an integer",
+        ])
+                fail vm.type_error(message)
+    }
     if i < 0 || i > 255 {
         fail vm.raise_msg(.ValueError, b"byte must be in range(0, 256)")
     }

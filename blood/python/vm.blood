@@ -1223,10 +1223,10 @@ priv fn Vm.quick_op(mut vm: Vm, mut r: Regs, op: python.code.Op, arg: u32, next:
         .BinarySubscr => {
             let o = vm.heap.at(vals, r.s - 2)
             let k = vm.heap.at(vals, r.s - 1)
-            let v = if vm.quick_items(o, true) is .Some(items) { {
-                    let .Some(at) = Vm.quick_index(k, items.n.to_u64()) else { return .None }
-                    vm.heap.at(items, at.to_u32())
-                } } else { vm.heap.value(match vm.quick_dict_slot(o, k, false) {
+            let v = if vm.quick_items(o, true) is .Some(items) {
+                let .Some(at) = Vm.quick_index(k, items.n.to_u64()) else { return .None }
+                vm.heap.at(items, at.to_u32())
+            } else { vm.heap.value(match vm.quick_dict_slot(o, k, false) {
                         .Some(v) => v,
                         .None => return .None,
                     }) }
@@ -1236,10 +1236,10 @@ priv fn Vm.quick_op(mut vm: Vm, mut r: Regs, op: python.code.Op, arg: u32, next:
         .StoreSubscr => {
             let o = vm.heap.at(vals, r.s - 2)
             let k = vm.heap.at(vals, r.s - 1)
-            let slot = if vm.quick_items(o, false) is .Some(items) { {
-                    let .Some(at) = Vm.quick_index(k, items.n.to_u64()) else { return .None }
-                    items.slot(at.to_u32())
-                } } else { match vm.quick_dict_slot(o, k, true) {
+            let slot = if vm.quick_items(o, false) is .Some(items) {
+                let .Some(at) = Vm.quick_index(k, items.n.to_u64()) else { return .None }
+                items.slot(at.to_u32())
+            } else { match vm.quick_dict_slot(o, k, true) {
                     .Some(v) => v,
                     .None => return .None,
                 } }
@@ -1581,13 +1581,13 @@ priv fn Vm.quick_slice_get(mut vm: Vm, o: Value, b: SliceBounds) -> Option<Value
     if capacity < n {
         return .None
     }
-    let items = if n == 0 { NONE } else { {
-            let a = match try vm.heap.alloc_values(kind, if is_list { 0 } else { cls }, capacity, NONE) {
-                .Ok(v) => v,
-                .Err(_) => return .None,
-            }
-            Vm.make_ref(a)
-        } }
+    let items = if n == 0 { NONE } else {
+        let a = match try vm.heap.alloc_values(kind, if is_list { 0 } else { cls }, capacity, NONE) {
+            .Ok(v) => v,
+            .Err(_) => return .None,
+        }
+        Vm.make_ref(a)
+    }
     if n != 0 {
         let dst = vm.cell_values(Vm.ref_of(items))
         let at = range.start
@@ -3274,13 +3274,13 @@ priv fn Vm.global_at(vm: Vm, e: GlobalEntry, globals: u32, c: u32, pc: u32) -> O
         return .None
     }
     let g = vm.cell_values(e.entries)
-    let v = if e.at != IN_BUILTINS { {
-            let at = e.at * 3
-            if at + 2 >= g.n || vm.heap.at(g, at + 1) != e.key {
-                return .None
-            }
-            vm.heap.at(g, at + 2)
-        } } else { match vm.cached_builtin(e, gv, g) {
+    let v = if e.at != IN_BUILTINS {
+        let at = e.at * 3
+        if at + 2 >= g.n || vm.heap.at(g, at + 1) != e.key {
+            return .None
+        }
+        vm.heap.at(g, at + 2)
+    } else { match vm.cached_builtin(e, gv, g) {
             .Some(v) => v,
             .None => return .None,
         } }

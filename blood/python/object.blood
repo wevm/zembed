@@ -437,13 +437,13 @@ pub fn instance_dict(vm: python.Vm, v: python.Value) -> Option<u32> {
         .Function => vm.heap.get(off, python.FN_DICT),
         .Exception => vm.heap.get(off, EX_DICT),
         .Class => vm.heap.get(off, python.K_DICT),
-        _ => if vm.heap.flags(hd) & python.HAS_DICT != 0 { {
-                if dict_hidden(vm, off) {
-                    return .None
-                }
-                let all_ = vm.heap.values(off)
-                vm.heap.at(all_, all_.n - 1)
-            } } else { return .None },
+        _ => if vm.heap.flags(hd) & python.HAS_DICT != 0 {
+            if dict_hidden(vm, off) {
+                return .None
+            }
+            let all_ = vm.heap.values(off)
+            vm.heap.at(all_, all_.n - 1)
+        } else { return .None },
     }
     if !d.is_ref() {
         return .None
@@ -478,10 +478,10 @@ pub fn ensure_dict(mut vm: python.Vm, v: python.Value) -> Option<u32> fails { py
         .Instance | .Module => vm.heap.field(off, 0),
         .Function => vm.heap.field(off, python.FN_DICT),
         .Exception => vm.heap.field(off, EX_DICT),
-        _ => if vm.heap.flags(hd) & python.HAS_DICT != 0 { {
-                let all_ = vm.heap.values(off)
-                all_.slot(all_.n - 1)
-            } } else { return .None },
+        _ => if vm.heap.flags(hd) & python.HAS_DICT != 0 {
+            let all_ = vm.heap.values(off)
+            all_.slot(all_.n - 1)
+        } else { return .None },
     }
     if vm.heap.value(slot) == python.EMPTY && vm.heap.kind(hd) == .Instance {
         return .None
@@ -1512,22 +1512,22 @@ pub fn make_function(mut vm: python.Vm, frame: u32, flags: u32) -> python.Value 
     let items = vm.top(n)
     let c = vm.heap.at(items, n - 1)
     let i: u32 = 0
-    let defaults = if flags & 1 != 0 { {
-            i += 1
-            vm.heap.at(items, i - 1)
-        } } else { python.NONE }
-    let kwdefaults = if flags & 2 != 0 { {
-            i += 1
-            vm.heap.at(items, i - 1)
-        } } else { python.NONE }
-    let annotations = if flags & 4 != 0 { {
-            i += 1
-            vm.heap.at(items, i - 1)
-        } } else { python.NONE }
-    let closure = if flags & 8 != 0 { {
-            i += 1
-            vm.heap.at(items, i - 1)
-        } } else { python.NONE }
+    let defaults = if flags & 1 != 0 {
+        i += 1
+        vm.heap.at(items, i - 1)
+    } else { python.NONE }
+    let kwdefaults = if flags & 2 != 0 {
+        i += 1
+        vm.heap.at(items, i - 1)
+    } else { python.NONE }
+    let annotations = if flags & 4 != 0 {
+        i += 1
+        vm.heap.at(items, i - 1)
+    } else { python.NONE }
+    let closure = if flags & 8 != 0 {
+        i += 1
+        vm.heap.at(items, i - 1)
+    } else { python.NONE }
     let f = vm.heap.alloc_values(.Function, vm.class(.Function), python.FN_COUNT, python.NONE)?
     let globals = vm.heap.get(frame, python.F_GLOBALS)
     let v = vm.heap.values(f)

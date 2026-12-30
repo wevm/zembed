@@ -1227,19 +1227,19 @@ priv fn compile(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { 
             return ast_compile(mut vm, a, src, flags_v)?
         },
     }
-    let fname = if python.text.is_str(vm, filename) { vm.heap.view(python.text.slice(vm, filename)) } else if filename.is_ref() && vm.heap.kind(filename.as_ref()) == .Bytes { vm.heap.view(python.seq.bytes_of(vm, filename)) } else { {
-            let message = python.cat([
-                b"compile() argument 'filename' must be str, bytes or os.PathLike, not ",
-                vm.heap.view(python.object.type_name(vm, filename)),
-            ])
-            fail vm.type_error(message)
-        } }
+    let fname = if python.text.is_str(vm, filename) { vm.heap.view(python.text.slice(vm, filename)) } else if filename.is_ref() && vm.heap.kind(filename.as_ref()) == .Bytes { vm.heap.view(python.seq.bytes_of(vm, filename)) } else {
+        let message = python.cat([
+            b"compile() argument 'filename' must be str, bytes or os.PathLike, not ",
+            vm.heap.view(python.object.type_name(vm, filename)),
+        ])
+        fail vm.type_error(message)
+    }
     if flags & ONLY_AST != 0 || !is_text {
         return ast_compile(mut vm, a, src, flags_v)?
     }
-    let source = if python.text.is_str(vm, src) { vm.heap.view(python.text.slice(vm, src)) } else if src.is_ref() && (vm.heap.kind(src.as_ref()) == .Bytes || vm.heap.kind(src.as_ref()) == .Bytearray) { vm.heap.view(python.seq.bytes_of(vm, src)) } else { {
-            fail vm.type_error(b"compile() arg 1 must be a string, bytes or AST object")
-        } }
+    let source = if python.text.is_str(vm, src) { vm.heap.view(python.text.slice(vm, src)) } else if src.is_ref() && (vm.heap.kind(src.as_ref()) == .Bytes || vm.heap.kind(src.as_ref()) == .Bytearray) { vm.heap.view(python.seq.bytes_of(vm, src)) } else {
+        fail vm.type_error(b"compile() arg 1 must be a string, bytes or AST object")
+    }
     // Bytes that declare an encoding decode in the prelude, which compiles the text.
     if !python.text.is_str(vm, src) && declares_encoding(source) {
         let dont_inherit = python.natives.opt(vm, a, 4, b"dont_inherit", python.FALSE)
@@ -1316,12 +1316,12 @@ priv fn exec_or_eval(mut vm: python.Vm, a: python.call.Args, is_eval: bool) -> p
     if src.is_ref() && vm.heap.kind(src.as_ref()) == .Code {
         code_obj = src.as_ref()
     } else {
-        let source = if python.text.is_str(vm, src) { vm.heap.view(python.text.slice(vm, src)) } else if src.is_ref() && (vm.heap.kind(src.as_ref()) == .Bytes || vm.heap.kind(src.as_ref()) == .Bytearray) { vm.heap.view(python.seq.bytes_of(vm, src)) } else { {
-                // A memoryview reaches the compiler as the bytes it views, and the prelude refuses
-                // any other source.
-                let args = vm.vals([src, g, l, python.boolean(is_eval)])
-                fail vm.prelude_tail(b"_exec_buffer", args)
-            } }
+        let source = if python.text.is_str(vm, src) { vm.heap.view(python.text.slice(vm, src)) } else if src.is_ref() && (vm.heap.kind(src.as_ref()) == .Bytes || vm.heap.kind(src.as_ref()) == .Bytearray) { vm.heap.view(python.seq.bytes_of(vm, src)) } else {
+            // A memoryview reaches the compiler as the bytes it views, and the prelude refuses
+            // any other source.
+            let args = vm.vals([src, g, l, python.boolean(is_eval)])
+            fail vm.prelude_tail(b"_exec_buffer", args)
+        }
         if !python.text.is_str(vm, src) && declares_encoding(source) {
             let args = vm.vals([src, g, l, python.boolean(is_eval)])
             fail vm.prelude_tail(b"_exec_buffer", args)

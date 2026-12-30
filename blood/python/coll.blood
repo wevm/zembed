@@ -42,11 +42,11 @@ pub fn new_list_cls(
     mut vm: python.Vm, cls: u32, items: python.Vals, extra_dict: bool,
 ) -> python.Value fails { python.Error } {
     let n: u32 = items.n
-    let arr = if n == 0 { python.NONE } else { {
-            let a = vm.heap.alloc_values(.Array, 0, n, python.NONE)?
-            vm.heap.copy_vals(vm.heap.values(a), items)
-            python.ref(a)
-        } }
+    let arr = if n == 0 { python.NONE } else {
+        let a = vm.heap.alloc_values(.Array, 0, n, python.NONE)?
+        vm.heap.copy_vals(vm.heap.values(a), items)
+        python.ref(a)
+    }
     let l = vm.heap.alloc_values(.List, cls, if extra_dict { 3 } else { 2 }, python.NONE)?
     vm.heap.set(l, L_LEN, python.int(n.to_i64()))
     vm.heap.set(l, L_ITEMS, arr)
@@ -812,8 +812,10 @@ pub fn new_dict_from(mut vm: python.Vm, items: python.Vals) -> python.Outcome fa
 pub fn dict_set_value(
     mut vm: python.Vm, dict: python.Value, key: python.Value, value: python.Value,
 ) -> python.Outcome fails { python.Error } {
-    let .Some(hash) = python.ops.hash_of(mut vm, key)? else { { let args = vm.vals([dict, key, value])
-            return vm.prelude_call(b"_setitem_slow", args)? } }
+    let .Some(hash) = python.ops.hash_of(mut vm, key)? else {
+        let args = vm.vals([dict, key, value])
+        return vm.prelude_call(b"_setitem_slow", args)?
+    }
     dict_set_hashed(mut vm, dict.as_ref(), key, value, hash)?
     .None
 }
@@ -1341,8 +1343,10 @@ pub fn set_update_dict(mut vm: python.Vm, s: u32, d: u32) fails { python.Error }
 }
 
 pub fn set_add_value(mut vm: python.Vm, set: python.Value, key: python.Value) -> python.Outcome fails { python.Error } {
-    let .Some(hash) = python.ops.hash_of(mut vm, key)? else { { let args = vm.vals([set, key])
-            return vm.prelude_call(b"_set_add_slow", args)? } }
+    let .Some(hash) = python.ops.hash_of(mut vm, key)? else {
+        let args = vm.vals([set, key])
+        return vm.prelude_call(b"_set_add_slow", args)?
+    }
     if set_python_keys(vm, set.as_ref()) {
         let args = vm.vals([set, key])
         return vm.prelude_call(b"_set_add_slow", args)?

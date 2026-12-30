@@ -264,10 +264,12 @@ pub fn set_line(mut vm: python.Vm, frame: u32, line: i64, commit: bool) -> u32 f
             best_line = .Some(l)
         }
     }
-    let .Some(new_line) = best_line else { { let msg3 = python.cat([
-        b"line ", python.dec_i(line), b" comes after the current code block",
-    ])
-            fail vm.raise_fmt(.ValueError, msg3) } }
+    let .Some(new_line) = best_line else {
+        let msg3 = python.cat([
+            b"line ", python.dec_i(line), b" comes after the current code block",
+        ])
+                fail vm.raise_fmt(.ValueError, msg3)
+    }
     let m = Model { stacks: Vec.filled(bytes.n.to_u64(), UNINITIALIZED), blocks: Vec.filled(
         bytes.n.to_u64(), 0,
     ), nodes: [], work: [] }
