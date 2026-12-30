@@ -8918,3 +8918,26 @@ test "sh: inspect reports a command with an empty name" {
     }
     try expectScript(box.sh, "if ''; then echo a; else echo $?; fi", 0, "127\n", "sh: line 1: : command not found\n");
 }
+
+test "sh: an empty name is no command, variable or hashed tool" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
+    defer box.deinit();
+    // bash 5.2.37 printed this, with its own name before each message.
+    try expectScript(box.sh,
+        \\exec 2>&1
+        \\hash ''; echo $?
+        \\test -v ''; echo $?; [[ -v '' ]]; echo $?; [[ -v '[1]' ]]; echo $?
+        \\set -o posix; '' a; echo $?; f() { ''; }; f; echo $?
+    , 0,
+        \\sh: line 2: hash: : not found
+        \\1
+        \\1
+        \\1
+        \\1
+        \\sh: line 4: : command not found
+        \\127
+        \\sh: line 4: : command not found
+        \\127
+        \\
+    , "");
+}

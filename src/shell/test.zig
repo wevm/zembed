@@ -173,6 +173,7 @@ fn isSet(sh: *Shell, raw: Bytes) Error!bool {
         name = raw[0..open];
         key = raw[open + 1 .. raw.len - 1];
     };
+    if (name.len == 0) return false;
     if (name.len == 1 or std.ascii.isDigit(name[0])) {
         if (std.fmt.parseInt(
             u32,

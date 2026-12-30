@@ -6034,7 +6034,8 @@ pub const Shell = struct {
     }
 
     pub fn lookPath(sh: *Shell, a: Allocator, name: Bytes) Error!?Found {
-        assert(name.len > 0);
+        // No file has an empty name.
+        if (name.len == 0) return null;
         assert(std.mem.findScalar(u8, name, '/') == null);
         const value = if (sh.default_path) "/bin:/usr/bin" else sh.scalar("PATH");
         // Without PATH, bash's find_user_command_in_path runs a file here by its own name.
