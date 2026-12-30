@@ -367,18 +367,25 @@ priv fn start(m: python.Limbs) -> u64 { m.at.to_u64() }
 @inline(always)
 priv fn one(carry: bool) -> u64 { if carry { 1 } else { 0 } }
 
+/// Limb `i` of the run at `at`. The slice checks an offset that wraps.
 @inline(always)
-priv fn load(mem: [u8], at: u64) -> u64 { std.bytes.load_u64_le(mem, at) }
+priv fn load(mem: [u8], at: u64, i: u64) -> u64 {
+    let from = at.wrapping_add(i << 3)
+    std.bytes.load_u64_le(mem[from..from + 8], 0)
+}
 
 @inline(always)
-priv fn store(mut mem: [u8], at: u64, x: u64) { std.bytes.store_u64_le_slice(mut mem, at, x) }
+priv fn store(mut mem: [u8], at: u64, i: u64, x: u64) {
+    let from = at.wrapping_add(i << 3)
+    std.bytes.store_u64_le_slice(mut mem[from..from + 8], 0, x)
+}
 
 /// out = a + b. Returns the carry.
 priv fn add_row(mut mem: [u8], out: u64, a: u64, b: u64, n: u64) -> u64 {
     let carry = false
     for i in 0..n {
-        let (sum, over) = load(mem, a + i * 8).carrying_add(load(mem, b + i * 8), carry)
-        store(mut mem, out + i * 8, sum)
+        let (sum, over) = load(mem, a, i).carrying_add(load(mem, b, i), carry)
+        store(mut mem, out, i, sum)
         carry = over
     }
     one(carry)
@@ -388,8 +395,8 @@ priv fn add_row(mut mem: [u8], out: u64, a: u64, b: u64, n: u64) -> u64 {
 priv fn carry_row(mut mem: [u8], out: u64, a: u64, n: u64, carry: u64) -> u64 {
     let term = carry
     for i in 0..n {
-        let (sum, over) = load(mem, a + i * 8).carrying_add(term, false)
-        store(mut mem, out + i * 8, sum)
+        let (sum, over) = load(mem, a, i).carrying_add(term, false)
+        store(mut mem, out, i, sum)
         term = one(over)
     }
     term
@@ -399,8 +406,8 @@ priv fn carry_row(mut mem: [u8], out: u64, a: u64, n: u64, carry: u64) -> u64 {
 priv fn sub_row(mut mem: [u8], out: u64, a: u64, b: u64, n: u64) -> u64 {
     let borrow = false
     for i in 0..n {
-        let (rest, under) = load(mem, a + i * 8).borrowing_sub(load(mem, b + i * 8), borrow)
-        store(mut mem, out + i * 8, rest)
+        let (rest, under) = load(mem, a, i).borrowing_sub(load(mem, b, i), borrow)
+        store(mut mem, out, i, rest)
         borrow = under
     }
     one(borrow)
@@ -410,8 +417,8 @@ priv fn sub_row(mut mem: [u8], out: u64, a: u64, b: u64, n: u64) -> u64 {
 priv fn borrow_row(mut mem: [u8], out: u64, a: u64, n: u64, borrow: u64) -> u64 {
     let term = borrow
     for i in 0..n {
-        let (rest, under) = load(mem, a + i * 8).borrowing_sub(term, false)
-        store(mut mem, out + i * 8, rest)
+        let (rest, under) = load(mem, a, i).borrowing_sub(term, false)
+        store(mut mem, out, i, rest)
         term = one(under)
     }
     term
@@ -421,8 +428,8 @@ priv fn borrow_row(mut mem: [u8], out: u64, a: u64, n: u64, borrow: u64) -> u64 
 priv fn mul_row(mut mem: [u8], out: u64, a: u64, n: u64, f: u64, term: u64) -> u64 {
     let carry = term
     for i in 0..n {
-        let t = mul_add(load(mem, a + i * 8), f, carry, 0)
-        store(mut mem, out + i * 8, t.lo)
+        let t = mul_add(load(mem, a, i), f, carry, 0)
+        store(mut mem, out, i, t.lo)
         carry = t.hi
     }
     carry
@@ -432,8 +439,8 @@ priv fn mul_row(mut mem: [u8], out: u64, a: u64, n: u64, f: u64, term: u64) -> u
 priv fn mul_add_row(mut mem: [u8], out: u64, a: u64, n: u64, f: u64) -> u64 {
     let carry: u64 = 0
     for i in 0..n {
-        let t = mul_add(load(mem, a + i * 8), f, load(mem, out + i * 8), carry)
-        store(mut mem, out + i * 8, t.lo)
+        let t = mul_add(load(mem, a, i), f, load(mem, out, i), carry)
+        store(mut mem, out, i, t.lo)
         carry = t.hi
     }
     carry
@@ -444,9 +451,9 @@ priv fn mul_add_row(mut mem: [u8], out: u64, a: u64, n: u64, f: u64) -> u64 {
 priv fn sub_mul_row(mut mem: [u8], out: u64, a: u64, b: u64, n: u64, f: u64) -> u64 {
     let carry: u64 = 0
     for i in 0..n {
-        let p = mul_add(load(mem, b + i * 8), f, carry, 0)
-        let (rest, under) = load(mem, a + i * 8).borrowing_sub(p.lo, false)
-        store(mut mem, out + i * 8, rest)
+        let p = mul_add(load(mem, b, i), f, carry, 0)
+        let (rest, under) = load(mem, a, i).borrowing_sub(p.lo, false)
+        store(mut mem, out, i, rest)
         carry = p.hi + one(under)
     }
     carry
@@ -455,15 +462,15 @@ priv fn sub_mul_row(mut mem: [u8], out: u64, a: u64, b: u64, n: u64, f: u64) -> 
 /// m = (m << s) / d for a normalized divisor `d`, whose quotient fits `m`. Returns the remainder.
 priv fn div_row(mut mem: [u8], m: u64, n: u64, d: u64, s: u64) -> u64 {
     let recip = reciprocal(d)
-    let x = load(mem, m + (n - 1) * 8)
+    let x = load(mem, m, n - 1)
     let r = if s == 0 { 0 } else { x >> (64 - s) }
     let i = n
     while i > 0 {
         i -= 1
-        let next = if i > 0 { load(mem, m + (i - 1) * 8) } else { 0 }
+        let next = if i > 0 { load(mem, m, i - 1) } else { 0 }
         let below = if s == 0 { 0 } else { next >> (64 - s) }
         let t = div_two(r, x << s | below, d, recip)
-        store(mut mem, m + i * 8, t.hi)
+        store(mut mem, m, i, t.hi)
         r = t.lo
         x = next
     }
