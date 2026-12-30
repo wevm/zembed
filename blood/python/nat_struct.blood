@@ -137,7 +137,8 @@ priv fn Pack.one(
 ) -> Packed fails { python.Error } {
     match c {
         'c' => {
-            let data = if python.nat_bin.is_bytes(vm, v) { python.seq.bytes_of(vm, v) } else { python.NO_BYTES }
+            let is_fixed = python.nat_bin.is_bytes(vm, v) && !python.object.is_kind(vm, v, .Bytearray)
+            let data = if is_fixed { python.seq.bytes_of(vm, v) } else { python.NO_BYTES }
             if data.n != 1 {
                 fail python.nat_bin.raise_in(mut vm, p.err, b"char format requires a bytes object of length 1")
             }

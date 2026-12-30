@@ -81,7 +81,8 @@ class I(int): pass
 D = (44, 34, -1, 1, 0, 0, 0)
 code = N.struct_compile(ValueError, "2c")[0]
 for name, *a in (
-    ("struct_pack", ValueError, code, 2, (b"a", I(5)), None, 0), ("struct_kinds", bytearray()), ("struct_unpack", b"\\0q", 8, b"abc", 0),
+    ("struct_pack", ValueError, code, 2, (b"a", I(5)), None, 0),
+    ("struct_pack", ValueError, code, 2, (b"a", bytearray(b"a")), None, 0), ("struct_kinds", bytearray()), ("struct_unpack", b"\\0q", 8, b"abc", 0),
     ("bin_crc_hqx", I(5), 0), ("bin_b2a_qp", b"a b", 1, 2, 3), ("charmap_decode", b"a", 0, 0), ("charmap_decode", b"a", {97: -1}, 0),
     ("csv_join", ["a"], (D, 5, ValueError), 0), ("csv_parse_line", [], 2), ("zlib_adler32", I(5), 1), ("sre_pack", [1], 1 << 40),
     ("hash_update", bytearray(3), b""), ("lzma_decode", b"", 9, None), ("mt_random", bytearray(9)), ("array_get", b"abc", "i", 0),
@@ -92,6 +93,7 @@ for name, *a in (
 """
 
 const REFUSALS: str = """
+struct_pack ValueError char format requires a bytes object of length 1
 struct_pack ValueError char format requires a bytes object of length 1
 struct_kinds ValueError bad compiled format
 struct_unpack ValueError bad compiled format
