@@ -157,8 +157,10 @@ pub fn init(mut vm: python.Vm) fails { python.Error } {
     define(mut vm, vm.roots.sys, b"modules", python.ref(vm.roots.modules))?
     python.coll.dict_set(mut vm, native_dict, builtins_name, b)?
     define(mut vm, native_dict, b"sys", sys)?
-    define(mut vm, native_dict, b"prelude", python.ref(vm.roots.prelude))?
-    define(mut vm, vm.roots.modules, b"_native", native)?
+    // Only library modules import `_native` (`imports.blood`), so `sys.modules` leaves it out.
+    vm.roots.native = native
+    let hidden = python.text.intern(mut vm, b"_native")?
+    let _ = python.coll.dict_delete(mut vm, vm.roots.modules, hidden)?
     python.coll.dict_set(mut vm, vm.roots.prelude, vm.name(.Name), builtins_name)?
     python.coll.dict_set(mut vm, vm.roots.prelude, vm.name(.Builtins), b)?
     define(mut vm, vm.roots.prelude, b"_native", native)?

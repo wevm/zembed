@@ -1420,20 +1420,20 @@ priv fn helper(mut vm: python.Vm, id: u32, a: python.call.Args) -> python.Value 
             python.seq.new_bytes(mut vm, data)?
         },
         113 => {
-            let items = python.must(python.coll.fast_items(vm, a.at(vm, 1))?)
-            let data = bytes_of_ints(mut vm, items)?
-            python.seq.new_bytearray(mut vm, a.at(vm, 0).as_ref(), data)?
-        },
-        114 => {
             // `bytearray_set(ba, data)`: replaces the contents with the bytes of `data`.
             let ba = a.at(vm, 0)
             splice(mut vm, ba, 0, python.seq.bytes_of(vm, ba).n, a.at(vm, 1))?
             python.NONE
         },
-        115 => {
-            // `bytearray_splice(ba, start, stop, data)`. The caller clamps the range.
-            let start = a.at(vm, 1).as_small().to_u32()
-            splice(mut vm, a.at(vm, 0), start, a.at(vm, 2).as_small().to_u32(), a.at(vm, 3))?
+        114 => {
+            // `bytearray_splice(ba, start, stop, data)`.
+            let ba = a.at(vm, 0)
+            let start = a.at(vm, 1).as_small()
+            let stop = a.at(vm, 2).as_small()
+            if start < 0 || start > stop || stop > python.seq.bytes_of(vm, ba).n.to_i64() {
+                fail vm.raise_msg(.IndexError, b"bytearray_splice() slice out of range")
+            }
+            splice(mut vm, ba, start.to_u32(), stop.to_u32(), a.at(vm, 3))?
             python.NONE
         },
         _ => fail python.natives.missing(mut vm, id, a),

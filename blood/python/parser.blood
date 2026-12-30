@@ -1526,7 +1526,10 @@ priv fn Parser.comprehensions(mut p: Parser) -> python.List<python.ast.Comprehen
     let gens: Vec<python.ast.Comprehension> = []
     loop {
         let is_async = p.take_word(b"async")?
-        if !p.take_word(b"for")? { break }
+        if !p.take_word(b"for")? {
+            if is_async { fail p.fail_(b"invalid syntax") }
+            break
+        }
         let t = p.target_list()?
         p.expect_word(b"in")?
         let iter = p.disjunction()?
@@ -1535,8 +1538,7 @@ priv fn Parser.comprehensions(mut p: Parser) -> python.List<python.ast.Comprehen
         let list = p.a.list_ids(ifs)
         gens.push(python.ast.Comprehension { target: t, iter, ifs: list, is_async })
     }
-    // `async` with no `for` stops the Zig parser.
-    if gens.is_empty() { fail p.fail_(b"invalid syntax") }
+    assert !gens.is_empty()
     p.a.list_comprehensions(gens)
 }
 

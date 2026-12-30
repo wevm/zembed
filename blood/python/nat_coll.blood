@@ -596,6 +596,8 @@ priv fn compare_tuples(vm: python.Vm, x: python.Value, y: python.Value) -> std.O
 
 /// `list_set_items(list, items)`: replaces the contents with the items of a list.
 priv fn list_set_items(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
+    // A copy onto itself would alias.
+    if a.at(vm, 1) == a.at(vm, 0) { return python.NONE }
     let l = a.at(vm, 0).as_ref()
     let src = python.must(python.coll.fast_items(vm, a.at(vm, 1))?)
     // An empty list may have no items buffer, and a reserve of zero does not make one.
@@ -1010,32 +1012,6 @@ priv fn set_iop(
     python.ref(s)
 }
 
-/// `set_op(a, b, op, inplace)` with sets `a` and `b` and `op` a binary operator index.
-priv fn set_op(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
-    let x = a.at(vm, 0)
-    let y = a.at(vm, 1)
-    if !python.coll.sets_native(vm, x.as_ref(), y.as_ref()) {
-        fail slow(mut vm, b"_set_binop", [x, y, a.at(vm, 2), a.at(vm, 3)])
-    }
-    let op = python.code.bin_op_at(a.at(vm, 2).as_small().to_u32())
-    if a.at(vm, 3) == python.TRUE {
-        set_apply(mut vm, op, x.as_ref(), y.as_ref())?
-        return x
-    }
-    python.must(python.seq.set_op(mut vm, op, x, y)?)
-}
-
-/// `set_merge(a, b)`: adds the keys of `b` to `a`.
-priv fn set_merge(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
-    let s = a.at(vm, 0)
-    let other = a.at(vm, 1)
-    if !python.coll.sets_native(vm, s.as_ref(), other.as_ref()) {
-        fail slow(mut vm, b"_set_update", [s, other])
-    }
-    python.coll.set_merge(mut vm, s.as_ref(), other.as_ref())?
-    python.NONE
-}
-
 /// `set_add_hashed(s, key, hash)`: adds a key that the caller hashed and compared.
 priv fn set_add_known(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { python.Error } {
     let h = python.must(python.num.to_i64(vm, a.at(vm, 2)))
@@ -1200,20 +1176,23 @@ pub fn native(mut vm: python.Vm, id: u32, a: python.call.Args) -> python.Value f
     if id < 46 { return of_dict(mut vm, id, a)? }
     if id < 71 { return of_set(mut vm, id, a)? }
     if id < 91 { return of_range(mut vm, id, a)? }
-    if id < 101 { return helper(mut vm, id, a)? }
-    if id < 167 { return container(mut vm, (id - 101) % 11, a)? }
-    if id < 197 { return iterator(mut vm, (id - 167) % 3, a)? }
+    if id < 98 { return helper(mut vm, id, a)? }
+    if id < 164 { return container(mut vm, (id - 98) % 11, a)? }
+    if id < 194 { return iterator(mut vm, (id - 164) % 3, a)? }
     match id {
-        197 => enumerate_new(mut vm, a)?,
-        198 => a.at(vm, 0),
-        199 => enumerate_next(mut vm, a)?,
-        200 => enumerate_reduce(mut vm, a)?,
-        201 => {
+        194 => enumerate_new(mut vm, a)?,
+        195 => a.at(vm, 0),
+        196 => enumerate_next(mut vm, a)?,
+        197 => enumerate_reduce(mut vm, a)?,
+        198 => {
             // `enumerate_make(cls, it, start)`: the enumerate `_enumerate_new` builds.
             python.natives.arity(mut vm, a, b"enumerate_make", 3, 3)?
+            if !python.object.is_subclass(vm, a.at(vm, 0).as_ref(), vm.class(.Enumerate)) {
+                fail vm.type_error(b"enumerate_make() needs an enumerate class")
+            }
             enumerate_make(mut vm, a.at(vm, 0).as_ref(), a.at(vm, 1), a.at(vm, 2))?
         },
-        202 => enumerate_take(mut vm, a)?,
+        199 => enumerate_take(mut vm, a)?,
         _ => fail python.natives.missing(mut vm, id, a),
     }
 }
@@ -1354,23 +1333,23 @@ priv fn helper(mut vm: python.Vm, id: u32, a: python.call.Args) -> python.Value 
             // `sort(list, keys, reverse)`: true when the native sort handled it.
             let items = python.coll.list_items(vm, a.at(vm, 0).as_ref())
             let given = a.at(vm, 1)
+            if given != python.NONE && python.coll.list_len(vm, given.as_ref()) != items.n {
+                fail vm.raise_msg(.ValueError, b"sort() needs a key for each item")
+            }
             let keys = if given == python.NONE { items } else { python.coll.list_items(vm, given.as_ref()) }
             python.boolean(sort_values(mut vm, items, keys, a.at(vm, 2) == python.TRUE)?)
         },
         92 => count_elements(mut vm, a)?,
-        93 => new_view(mut vm, a.at(vm, 0).as_ref(), a.at(vm, 1).as_small())?,
-        94 => list_set_items(mut vm, a)?,
-        95 => set_add_known(mut vm, a)?,
-        96 => set_merge(mut vm, a)?,
-        97 => set_op(mut vm, a)?,
-        98 => {
+        93 => list_set_items(mut vm, a)?,
+        94 => set_add_known(mut vm, a)?,
+        95 => {
             let h = python.must(python.num.to_i64(vm, a.at(vm, 3)))
             python.coll.dict_set_hashed(mut vm, a.at(vm, 0).as_ref(), a.at(vm, 1), a.at(vm, 2), h)?
             python.NONE
         },
-        99 => iter_state(mut vm, a)?,
+        96 => iter_state(mut vm, a)?,
         _ => {
-            assert id == 100
+            assert id == 97
             iter_set_index(mut vm, a)?
         },
     }
