@@ -4699,7 +4699,7 @@ test "checkpoint: refuse another release's format, spec version and fingerprint 
     const saved = try order.checkpoint();
     defer gpa.free(saved);
     try expectEqualStrings("ZCP5", saved[0..4]);
-    try expectEqual(8, sdk.spec_version);
+    try expectEqual(9, sdk.spec_version);
     try expectEqual(sdk.spec_version, std.mem.readInt(u32, saved[4..8], .little));
     try expectEqual(sdk.fingerprint, std.mem.readInt(u64, saved[8..16], .little));
     try expect(sdk.fingerprint != 0);
