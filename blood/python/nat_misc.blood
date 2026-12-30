@@ -31,12 +31,17 @@ priv fn exc_self(mut vm: python.Vm, a: python.call.Args) -> u32 fails { python.E
     e.as_ref()
 }
 
+priv fn under(vm: python.Vm, cls: u32, base: python.Cls) -> bool {
+    python.object.is_subclass(vm, cls, vm.class(base))
+}
+
 /// Whether an exception of class `cls` takes the keyword `key` and keeps it as an attribute.
 priv fn takes_keyword(vm: python.Vm, cls: u32, key: [u8]) -> bool {
-    let of = { c => python.object.is_subclass(vm, cls, vm.class(c)) }
-    if std.bytes.eq(key, b"name") { return of(.NameError) || of(.AttributeError) || of(.ImportError) }
-    if std.bytes.eq(key, b"obj") { return of(.AttributeError) }
-    if std.bytes.eq(key, b"path") || std.bytes.eq(key, b"name_from") { return of(.ImportError) }
+    if std.bytes.eq(key, b"name") {
+        return under(vm, cls, .NameError) || under(vm, cls, .AttributeError) || under(vm, cls, .ImportError)
+    }
+    if std.bytes.eq(key, b"obj") { return under(vm, cls, .AttributeError) }
+    if std.bytes.eq(key, b"path") || std.bytes.eq(key, b"name_from") { return under(vm, cls, .ImportError) }
     false
 }
 
