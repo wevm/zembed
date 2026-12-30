@@ -1,0 +1,110 @@
+// The shell's place in a core built without it, as src/shell/none.zig is at 6818f0cd.
+//
+// The runtime calls the shell through the names below, which the real package keeps with
+// `AVAILABLE` set. A run never calls its host. `Running.advance` returns when the script ends,
+// when its slice is spent, or when it reaches a command the host may provide, as `Stop` says. The
+// caller answers a command with `Running.answer` and advances again. The volume passes through
+// each call by `mut`, so no run holds it between slices.
+namespace shell
+
+/// Whether this package runs scripts. The runtime refuses the `sh` tool without it.
+pub const AVAILABLE: bool = false
+
+@derive(Copy, Eq, Show)
+pub enum Error { OutOfMemory, Limit }
+
+/// One exported variable.
+pub struct Entry { name: Vec<u8>, value: Vec<u8> }
+
+pub struct Invocation {
+    argv: Vec<Vec<u8>>
+    env: Vec<Entry> = []
+    stdin: Vec<u8> = []
+    /// The script sees the volume. Without it every file operation fails.
+    files: bool = false
+    cwd: Vec<u8> = []
+    /// The roots of `files.Access`, separated by zero bytes.
+    read: Vec<u8> = []
+    write: Vec<u8> = []
+    fuel: u64
+    memory: u64
+    /// Commands the script leaves to its host, though the shell provides them.
+    hidden: Vec<Vec<u8>> = []
+}
+
+/// The result of a script that ended.
+pub struct Execution {
+    stdout: Vec<u8> = []
+    stderr: Vec<u8> = []
+    exit_code: u8 = 0
+    signal: u8 = 0
+    limited: bool = false
+    fuel_left: u64 = 0
+}
+
+/// A command the shell offers its host.
+pub struct Call {
+    argv: Vec<Vec<u8>>
+    cwd: Vec<u8>
+    stdin: Vec<u8>
+    env: Vec<Entry>
+    /// The fuel and memory a nested interpreter may take. `Answer.fuel` returns what is left.
+    fuel: u64
+    memory: u32
+}
+
+/// The host's reply to a command.
+pub enum Answer {
+    /// No such command.
+    Unknown
+    Ran { status: u8, stdout: Vec<u8>, stderr: Vec<u8>, fuel: u64, unread: bool }
+}
+
+pub enum Stop {
+    Ended
+    /// The slice is spent.
+    Sliced
+    Command(Call)
+}
+
+/// A script that runs in slices.
+pub struct Running { priv fuel: u64 }
+
+pub fn Running.create(move invocation: Invocation) -> Running fails { Error } {
+    assert invocation.fuel > 0
+    fail .Limit
+}
+
+/// Runs at most `steps` steps of every process, or to the next stop without a bound.
+pub fn Running.advance(mut r: Running, mut tree: files.Volume, steps: Option<u64>) -> Stop needs { files.Host } { .Ended }
+
+/// Answers the command `advance` stopped at.
+pub fn Running.answer(mut r: Running, move answer: Answer) {}
+
+pub fn Running.finish(move r: Running) -> Execution fails { Error } { fail .Limit }
+
+pub fn Running.fuel_left(r: Running) -> u64 { r.fuel }
+
+/// Whether the host may run `argv` in the Python the runtime links.
+pub fn python_command(argv: Vec<Vec<u8>>) -> bool { false }
+
+/// What a `curl` command asks for.
+pub enum Curl {
+    /// Another command, or options the runtime does not serve.
+    Other
+    Get { url: Vec<u8>, quiet: bool, fail_on_error: bool, output: Option<Vec<u8>> }
+}
+
+pub fn curl_command(argv: Vec<Vec<u8>>) -> Curl { .Other }
+
+pub struct InspectOptions {
+    /// The tools a script can call, and the hosts `curl` can reach.
+    registered: Vec<Vec<u8>> = []
+    hosts: Vec<Vec<u8>> = []
+    python: bool = false
+}
+
+/// The JSON report of each command `source` can run, without running any.
+pub fn inspect(move invocation: Invocation, mut tree: files.Volume, source: [u8], options: InspectOptions) -> Vec<u8> needs { files.Host } fails { Error } {
+    fail .Limit
+}

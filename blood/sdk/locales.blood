@@ -1,0 +1,130 @@
+// The locale files a runtime's Intl formatter serves beside English, and the trailer that binds
+// them into each snapshot.
+//
+// A host supplies each file, or names every file the program links by the lone tag `*`. An image
+// without Intl binds them alike and formats nothing. Zig borrows its built-in list by address.
+// Here the program lends the tags and sums of its files (`Host.linked_locales`), and the formatter
+// finds their bytes itself.
+namespace sdk
+
+/// A snapshot of a runtime with locales ends with one entry for each, sorted by tag: its
+/// zero-padded tag of 16 bytes and the SHA-256 its header holds. The count and this magic follow.
+const LOCALE_MAGIC: [u8; 8] = b"ZEMBLOC1"
+const LOCALE_ENTRY: u64 = 48
+const LOCALE_TAG: u64 = 16
+/// Where a locale file's header holds the SHA-256 of its body.
+const LOCALE_SUM_AT: u64 = 40
+
+/// One locale file under the tag its header names.
+pub struct Locale { tag: Vec<u8>, bytes: Vec<u8> }
+
+/// The locales every cell of a runtime serves.
+pub struct Locales {
+    /// The host's files, sorted by tag.
+    files: Vec<Locale> = []
+    /// The program's own files serve instead.
+    every: bool = false
+    /// The entries of the trailer.
+    entries: Vec<u8> = []
+}
+
+/// Checks a host's locale files and sorts them by tag. A damaged file, one whose header names
+/// another tag and a repeated tag refuse.
+fn own_locales(move given: Vec<Locale>) -> Locales needs { Host } fails { Error } {
+    if given.len() == 1 && given[0].tag == b"*" && given[0].bytes.is_empty() {
+        let entries = Host.linked_locales()
+        if !entries.is_empty() { return Locales { every: true, entries: move entries } }
+    }
+    if given.len() > intl.data.MAX_SUPPLIED { fail .InvalidLocale }
+    for item in given { if !intl.data.is_locale(item.bytes, item.tag) { fail .InvalidLocale } }
+    given.sort_by({ (a: Locale, b: Locale) -> Ordering => a.tag.cmp(b.tag) })
+    let entries: Vec<u8> = Vec.with_capacity(given.len() * LOCALE_ENTRY)
+    for i in 0..given.len() {
+        if i > 0 && given[i].tag == given[i - 1].tag { fail .InvalidLocale }
+        entries.push_bytes(given[i].tag)
+        entries.resize_u8(i * LOCALE_ENTRY + LOCALE_TAG, 0)
+        entries.push_bytes(given[i].bytes[LOCALE_SUM_AT..LOCALE_SUM_AT + 32])
+    }
+    assert entries.len() == given.len() * LOCALE_ENTRY
+    Locales { files: move given, entries: move entries }
+}
+
+/// Appends the trailer to a snapshot of a runtime that has locales.
+fn Runtime.push_locales(rt: Runtime, mut out: Vec<u8>) {
+    rt.setup.with { s =>
+        let entries = s.locales.entries
+        if !entries.is_empty() {
+            out.push_bytes(entries)
+            push_le32(mut out, (entries.len() / LOCALE_ENTRY).to_u32())
+            out.push_bytes(LOCALE_MAGIC)
+        }
+    }
+}
+
+/// The tag an entry starts with.
+fn entry_tag(entry: [u8]) -> [u8] {
+    let len: u64 = 0
+    while len < LOCALE_TAG && entry[len] != 0 { len += 1 }
+    entry[..len]
+}
+
+fn entry_at(entries: [u8], i: u64) -> [u8] { entries[i * LOCALE_ENTRY..(i + 1) * LOCALE_ENTRY] }
+
+/// The entry of `entries` under `tag`, or none.
+fn find_entry(entries: [u8], tag: [u8]) -> Option<u64> {
+    for i in 0..entries.len() / LOCALE_ENTRY { if entry_tag(entry_at(entries, i)) == tag { return .Some(i) } }
+    .None
+}
+
+/// The reason to refuse a snapshot whose entries are `saved`, such as `locale fr extra`, or empty
+/// when `here` holds the same tags and sums.
+fn locale_refusal(saved: [u8], here: [u8]) -> Vec<u8> fails { Error } {
+    for i in 0..saved.len() / LOCALE_ENTRY {
+        let entry = entry_at(saved, i)
+        let tag = entry_tag(entry)
+        if tag.is_empty() { fail .InvalidSnapshot }
+        for b in tag { if !is_alpha(b) && !is_num(b) && b != '-' { fail .InvalidSnapshot } }
+        let .Some(at) = find_entry(here, tag) else { return stale(tag, "missing") }
+        if entry_at(here, at)[LOCALE_TAG..] != entry[LOCALE_TAG..] { return stale(tag, "differs") }
+    }
+    for i in 0..here.len() / LOCALE_ENTRY {
+        let tag = entry_tag(entry_at(here, i))
+        if find_entry(saved, tag).is_none() { return stale(tag, "extra") }
+    }
+    []
+}
+
+fn stale(tag: [u8], cause: str) -> Vec<u8> {
+    let out: Vec<u8> = b"locale ".to_vec()
+    out.push_bytes(tag)
+    out.push(' ')
+    out.push_bytes(cause)
+    out
+}
+
+/// The snapshot without its trailer, once its locales match the runtime's. A runtime that refuses
+/// one keeps the first cause.
+fn Runtime.take_locales(rt: Runtime, saved: [u8]) -> [u8] from { saved } fails { Error } {
+    rt.core.with_mutex { mut c => { c.refusal = [] } }
+    let end = saved.len()
+    let start = end
+    if end >= 12 && saved[end - 8..] == LOCALE_MAGIC {
+        let count = std.bytes.load_u32_le(saved, end - 12).to_u64()
+        end -= 12
+        if count == 0 || count > intl.data.MAX_SUPPLIED || end / LOCALE_ENTRY < count { fail .InvalidSnapshot }
+        start = end - count * LOCALE_ENTRY
+    }
+    let cause = rt.setup.with({ s => try locale_refusal(saved[start..end], s.locales.entries) })?
+    if cause.is_empty() { return saved[..start] }
+    rt.core.with_mutex { mut c => { c.refusal = move cause } }
+    fail .StaleSnapshot
+}
+
+/// The formatter's reply over the runtime's locales.
+fn Runtime.format(rt: Runtime, request: [u8]) -> Option<Vec<u8>> needs { Host } {
+    rt.setup.with { s =>
+        let supplied: Vec<intl.data.Supplied> = Vec.with_capacity(s.locales.files.len())
+        for item in s.locales.files { supplied.push(intl.data.Supplied { tag: item.tag, bytes: item.bytes }) }
+        Host.format(supplied, s.locales.every, request)
+    }
+}

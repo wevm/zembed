@@ -1,0 +1,339 @@
+// Ports the shared types of src/sdk/root.zig at 6818f0cd.
+//
+// # How the runtime meets its host
+//
+// `Runtime` holds what every handle of one runtime shares: the settings no call changes, the
+// volume with the policies under one lock, and the closed flag. A handle keeps its own share, so
+// two cells run on two threads, and only a file call or a synchronous call takes the lock.
+//
+// `Host` is what the runtime asks of its program: the system's clocks and entropy, the sources
+// that replace them, and the synchronous tools. `files.Host` serves the backends. A caller
+// provides both around each call. Each cell runs under the layer `Engine`, which answers
+// `cell.Host` from the cell's `Bridge` and the runtime.
+//
+// Views and policies have numbers instead of addresses: a slot, and above bit 32 the count of
+// policies the slot held before. A run and an action give their slot back when they end, and the
+// number then names an ended policy. A narrowed view keeps its slot until the runtime goes, as
+// Zig's arena keeps it.
+//
+// Limits: a run issues at most `MAX_PENDING` calls at once. The context, handles and reports of
+// a cell have the bounds below.
+namespace sdk
+
+pub const MAX_PENDING: u32 = 256
+/// The VM issues low ids. Scripts and nested cells share the upper range in each cell.
+const FIRST_LEAF: u32 = 0x80000000
+/// The largest JSON context one cell accepts, in bytes.
+const MAX_CONTEXT: u64 = 1048576
+/// The most byte handles one cell accepts, and their names and data together, in bytes.
+const MAX_HANDLES: u64 = 256
+const MAX_HANDLE_BYTES: u64 = 8388608
+/// The fuel of a run without its own limit, and the most a host may grant.
+pub const DEFAULT_FUEL: u64 = 100000000
+pub const MAX_FUEL: u64 = 10000000000
+const DEFAULT_MEMORY: u32 = 67108864
+const MIB: u64 = 1048576
+/// The longest report a cell may write, in bytes.
+const MAX_REPORT: u64 = 16777216
+
+/// The program that embeds the runtime.
+pub service Host {
+    /// The system's wall clock in nanoseconds since the Unix epoch.
+    fn now() -> i64;
+    /// The system's monotonic clock in nanoseconds.
+    fn awake() -> i64;
+    /// `len` bytes of the system's entropy.
+    fn entropy(len: u64) -> Vec<u8>;
+    /// The clock that replaces the system's, in milliseconds, when `Setup.clock` is set.
+    fn wall() -> f64;
+    fn monotonic() -> f64;
+    /// A number in [0, 1), when `Setup.number` is set.
+    fn number() -> f64;
+    /// Random bytes that replace the system's, when `Setup.random` is set, or none on failure.
+    fn bytes(len: u64) -> Option<Vec<u8>>;
+    /// Runs the synchronous action `name`, a `tool.action`, with JSON text.
+    fn sync_tool(name: [u8], input: [u8]) -> Answer;
+    /// Lets another thread run while this one waits for a budget another cell uses.
+    fn pause();
+    /// What the linked image serves.
+    fn linked() -> Library;
+    /// The trailer entry of each locale file the program links or names, sorted by tag, or empty
+    /// for a program that links English alone. Each is a zero-padded tag of 16 bytes and the
+    /// SHA-256 of the file's body.
+    fn linked_locales() -> Vec<u8> { [] }
+    /// The Intl formatter's reply to `request` over `files` and the linked files, all of them or,
+    /// without `every`, English alone. A program without Intl returns none.
+    fn format(files: [intl.data.Supplied], every: bool, request: [u8]) -> Option<Vec<u8>> { .None }
+    /// The source of the image's deferred script `request` names, or none.
+    fn image_script(request: [u8]) -> Option<Vec<u8>> { .None }
+    /// The key that authenticates the heads of the runtime's store. A runtime calls this and the
+    /// store calls below only when it opened with a store.
+    fn store_key() -> [u8; 32] { [0; 32] }
+    fn store_load(id: [u8]) -> Option<Head> fails { files.Error } { fail .Storage }
+    /// The block `digest` of the machine `id`, or `Corrupt` when the store lacks it.
+    fn store_read(id: [u8], digest: [u8; 32]) -> Vec<u8> fails { files.Error } { fail .Storage }
+    /// Keeps the blocks `from` to `to` of the image's proposal over `tree`.
+    fn store_write(id: [u8], image: files.Image, tree: files.Volume, from: u64, to: u64) fails { files.Error } { fail .Storage }
+    /// Replaces the head whose token is `expected` with the image's, and keeps the blocks from
+    /// `from` on with it.
+    fn store_exchange(id: [u8], expected: u64, image: files.Image, tree: files.Volume, from: u64) -> Exchange fails { files.Error } { fail .Storage }
+}
+
+/// What the linked image serves.
+@derive(Copy, Eq, Show)
+pub struct Library {
+    /// 0 for esnext, 1 for web and 2 for node.
+    lib: u32 = 0
+    intl: bool = false
+}
+
+/// A tool returns JSON or a plain rejection message.
+pub enum Answer { Value(Vec<u8>), Message(Vec<u8>) }
+
+/// Values use JSON text. Keys, names and messages use plain UTF-8.
+pub struct Stored { key: Vec<u8>, value: Vec<u8> }
+
+pub struct Call {
+    id: u32
+    tool: Vec<u8> = []
+    input: Vec<u8> = []
+    /// No argument or explicit undefined, distinct from JSON null.
+    omitted: bool = false
+    /// Only a timer has a delay. A tool may also have the name `setTimeout`.
+    timer_ms: Option<u32> = .None
+    /// The run's id, then the number of each enclosing call from the root, then this call's,
+    /// joined by `/`. A replay, a restored checkpoint and a takeover issue the same id.
+    operation_id: Vec<u8> = []
+}
+
+/// A single-use binary input, which the guest takes once.
+pub struct Handle { name: Vec<u8>, data: Vec<u8> }
+
+pub enum Output {
+    Text(Vec<u8>)
+    Image { url: Vec<u8>, detail: Vec<u8> }
+    Audio(Vec<u8>)
+}
+
+@derive(Copy, Eq, Show, std.EnumTag)
+pub enum Level { Debug, Error, Info, Log, Warn }
+
+const LEVELS: [str; 5] = ["debug", "error", "info", "log", "warn"]
+
+pub enum Event {
+    Call(Call)
+    Output(Output)
+    Store(Stored)
+    Cleared(u32)
+    /// `data` is JSON text, `null` when the guest passed none.
+    Message { name: Vec<u8>, data: Vec<u8> }
+    Log { level: Level, text: Vec<u8> }
+    /// Text from `notify`.
+    Notice(Vec<u8>)
+    Yield
+}
+
+pub struct Failure { message: Vec<u8>, stack: Option<Vec<u8>> = .None }
+
+/// The message ends where the guest's frames start.
+fn failure_from(text: [u8]) -> Failure {
+    let end = std.bytes.find(text, 0, text.len(), "\n    at ")
+    if end >= text.len() { return Failure { message: text.to_vec() } }
+    Failure { message: text[0..end].to_vec(), stack: .Some(text.to_vec()) }
+}
+
+@derive(Copy, Eq, Show, std.EnumTag)
+pub enum Status { Waiting, Paused, Ok, Failed, Limited }
+
+const STATUS_NAMES: [str; 5] = ["waiting", "paused", "ok", "failed", "limited"]
+
+@derive(Copy, Eq, Show)
+pub enum LimitKind { Fuel, MemoryBytes, Operations, OutputBytes }
+
+/// How the last step of a cell ended.
+pub struct Current {
+    status: Status
+    events: Vec<Event> = []
+    /// Set when the status is `Failed`.
+    error: Option<Failure> = .None
+    /// Set when the status is `Limited`.
+    limit: Option<LimitKind> = .None
+    /// The JSON text of the value a run produced.
+    value: Option<Vec<u8>> = .None
+}
+
+/// Unset fields inherit the tool's limit, then the runtime's.
+@derive(Copy)
+pub struct Limits {
+    memory_bytes: Option<u64> = .None
+    /// Zero inherits the ceiling. Each check adds 10,000 fuel to the initial 10,000.
+    max_checks: Option<u64> = .None
+    /// Zero means no slicing.
+    slice: Option<u64> = .None
+    seed: Option<u64> = .None
+}
+
+fn cap(a: u64, b: u64) -> u64 { if a == 0 || b == 0 { std.num.max(a, b) } else { std.num.min(a, b) } }
+
+fn Limits.effective(base: Limits, request: Limits) -> cell.Limits fails { Error } {
+    let heap = request.memory_bytes ?? base.memory_bytes ?? 67108864
+    let memory = std.num.min(base.memory_bytes ?? heap, heap)
+    let checks = request.max_checks ?? base.max_checks ?? 1000000
+    // The cell rounds smaller heaps up to one MiB.
+    if memory < MIB { fail .OutOfMemory }
+    cell.Limits {
+        memory_bytes: memory,
+        max_checks: cap(base.max_checks ?? 0, checks),
+        slice: cap(base.slice ?? 0, request.slice ?? 0),
+        seed: base.seed ?? request.seed ?? 0,
+    }
+}
+
+/// A repeatable cell. `Date` and `performance.now()` read the runtime's clock in whole
+/// milliseconds, and the cell records each reading in its answers.
+@derive(Copy)
+pub struct Deterministic {
+    /// A nonzero seed.
+    seed: u64
+    /// Milliseconds since the Unix epoch.
+    started_at: f64
+}
+
+/// Consecutive clock reads that returned one reading.
+@derive(Copy)
+pub struct ClockRun { ms: f64, count: u32 }
+
+/// One settled call of a deterministic cell. A rejection sets `message`. A synchronous call sets
+/// `sync`: its call has id 0 and the name `tool.action`. A run of clock reads between two other
+/// answers sets `clock` alone.
+pub struct Answered {
+    call: Call = Call { id: 0, input: [110, 117, 108, 108] }
+    value: Vec<u8> = [110, 117, 108, 108]
+    message: Option<Vec<u8>> = .None
+    /// The clock the host passed with the answer.
+    now: Option<f64> = .None
+    sync: bool = false
+    clock: Vec<ClockRun> = []
+}
+
+/// The options of a cell a host drives itself.
+pub struct Spawn {
+    /// JSON metadata for `ALL_TOOLS`.
+    all_tools: Vec<u8> = [91, 93]
+    handles: Vec<Handle> = []
+    context: Option<Vec<u8>> = .None
+    deterministic: Option<Deterministic> = .None
+    /// Erase TypeScript types before the run. None follows the JavaScript tool.
+    typescript: Option<bool> = .None
+    limits: Limits = Limits {}
+    stored: Vec<Stored> = []
+    storage_bytes: Option<u32> = .None
+    /// Leave each timer to the host, and keep a cell with nothing pending waiting.
+    manual_timers: bool = false
+    /// Settle these answers in order before the spawn returns.
+    answers: Vec<Answered> = []
+    /// Names the run and starts each operation id of its calls.
+    id: Option<Vec<u8>> = .None
+}
+
+/// One custom tool. Guests call each action of a `sync` tool without `await`.
+pub struct Tool { name: Vec<u8>, actions: Vec<Action>, sync: bool = false }
+
+pub struct Action { name: Vec<u8>, description: Vec<u8> = [], schema: Option<Vec<u8>> = .None }
+
+/// One variable that guests read from `process.env`.
+pub struct Variable { name: Vec<u8>, value: Vec<u8> }
+
+/// The settings of the JavaScript tool.
+@derive(Copy)
+pub struct Script {
+    limits: Limits = Limits {}
+    storage_bytes: Option<u32> = .None
+}
+
+/// What no call of a runtime changes.
+pub struct Setup {
+    tools: Vec<Tool> = []
+    /// Guests reach the network through `fetch`.
+    network: bool = false
+    search: bool = false
+    typescript: bool = true
+    has_js: bool = false
+    script: Script = Script {}
+    env: Vec<Variable> = []
+    /// The host's sources replace the system's.
+    clock: bool = false
+    random: bool = false
+    number: bool = false
+    /// The host's store keeps the private files.
+    stored: bool = false
+    /// The owner's own policy.
+    root: u64 = 0
+    locales: Locales = Locales {}
+}
+
+/// What the lock orders: file calls, admissions and revocations.
+pub struct Core {
+    tree: files.Volume
+    has_tree: bool = false
+    policies: Vec<Policy> = []
+    /// The slots that ended runs and actions gave back.
+    spare: Vec<u32> = []
+    meters: Vec<Meter> = []
+    spare_meters: Vec<u32> = []
+    trees: cell.budget.Trees
+    /// The store's owner of the private files, or empty without a store.
+    stored: Vec<Owner> = []
+    /// The machine that stamps file versions, drawn on first use.
+    identity: Option<[u8; 16]> = .None
+    /// The path each of the volume's overlays mounts at, and the revision its private volume
+    /// started from.
+    overlay_paths: Vec<Vec<u8>> = []
+    initial: Vec<u32> = []
+    lives: Vec<Live> = []
+    /// Why the last restore refused its snapshot's locales, or empty.
+    refusal: Vec<u8> = []
+    /// The restored runs that guard the volume.
+    recoveries: Vec<Recovery> = []
+    /// Host handlers a run waits on.
+    pending: u32 = 0
+    /// The runs that hold a meter.
+    active: u32 = 0
+    /// The last work token.
+    tokens: u64 = 0
+}
+
+/// One share of a runtime.
+pub linear struct Runtime {
+    setup: Shared<Setup>
+    core: Shared<Mutex<Core>>
+    closed: Shared<Atomic<bool>>
+    /// The answers of the host's file storage, and the owners of stored overlays.
+    remotes: Shared<Mutex<Remotes>>
+}
+
+pub fn Runtime.share(rt: Runtime) -> Runtime {
+    Runtime { setup: rt.setup.share(), core: rt.core.share(), closed: rt.closed.share(), remotes: rt.remotes.share() }
+}
+
+/// Gives this share back. The last one frees the runtime.
+pub fn Runtime.release(move rt: Runtime) {
+    let Runtime { setup, core, closed, remotes } = move rt
+    setup.release()
+    core.release_mutex()
+    closed.release_atomic()
+    remotes.release_mutex()
+}
+
+/// Refuses every later call of the runtime and its views.
+pub fn Runtime.close(rt: Runtime) { rt.closed.with { flag => flag.store(true, .Release) } }
+
+pub fn Runtime.is_closed(rt: Runtime) -> bool { rt.closed.with { flag => flag.load(.Acquire) } }
+
+/// Whether `names` holds `name`.
+fn contains(names: Vec<Vec<u8>>, name: [u8]) -> bool {
+    for item in names { if item == name { return true } }
+    false
+}
+
+fn has_byte(s: [u8], b: u8) -> bool { std.bytes.find_byte_opt(s, b).is_some() }

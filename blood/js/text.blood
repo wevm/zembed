@@ -11,6 +11,16 @@ pub fn Heap.new_string(mut h: Heap, len: u32, is_wide: bool) -> u32 fails { Erro
     at
 }
 
+/// `new_string` for a caller that writes every unit at once.
+@inline(always)
+fn Heap.new_string_unset(mut h: Heap, len: u32, is_wide: bool) -> u32 fails { Error } {
+    assert len <= 0x7FFF_FFFF
+    let at = h.alloc_unset(.String, if is_wide { len * 2 } else { len })?
+    h.set_cell_len(at, len)
+    if is_wide { h.set_cell_flags(at, WIDE) }
+    at
+}
+
 /// A new string of narrow string `s` and then the digits of `x`, an integer of at most 2^53 in
 /// magnitude, in one cell.
 @inline
@@ -22,9 +32,18 @@ pub fn Heap.append_integer(mut h: Heap, s: u32, x: f64) -> u32 fails { Error } {
     let fits = h.top.to_u64() + len.to_u64() + 64 <= h.bytes.len()
     if fits && x >= 0.0 && x < 100000000.0 {
         let (word, count) = js.number.short_digits(x.to_u32())
-        let at = h.new_string(len + count, false)?
-        h.move_bytes(at + 16, s + 16, len)
-        std.bytes.store_u64_le_slice(mut h.bytes, (at + 16 + len).to_u64(), word)
+        let at = h.new_string_unset(len + count, false)?
+        let from = at.to_u64() + 16
+        let after = from + len.to_u64()
+        if len <= 16 {
+            // The digits and the zeros after them replace what this copies past the prefix.
+            let prefix = std.simd.u8x16.load_slice(h.bytes, s.to_u64() + 16)
+            std.simd.u8x16.store_slice(prefix, mut h.bytes, from)
+        } else {
+            h.bytes.copy_within(from, s.to_u64() + 16, len.to_u64())
+        }
+        std.bytes.store_u64_le_slice(mut h.bytes, after, word)
+        std.bytes.store_u64_le_slice(mut h.bytes, after + 8, 0)
         return at
     }
     let digits: [u8; 24] = [0; 24]
@@ -93,7 +112,7 @@ pub fn Heap.put_unit(mut h: Heap, at: u32, i: u32, u: u16) {
 
 /// A string from ASCII or Latin-1 bytes. `text` lies outside the heap.
 pub fn Heap.latin1(mut h: Heap, text: [u8]) -> u32 fails { Error } {
-    let at = h.new_string(text.len().to_u32(), false)?
+    let at = h.new_string_unset(text.len().to_u32(), false)?
     copy_in(mut h.bytes, at.to_u64() + 16, text)
     at
 }
@@ -197,7 +216,7 @@ pub fn Heap.concat(mut h: Heap, a: u32, b: u32) -> u32 fails { Error } {
     let na = h.str_len(a)
     let nb = h.str_len(b)
     let is_wide = h.is_wide(a) || h.is_wide(b)
-    let at = h.new_string(na + nb, is_wide)?
+    let at = h.new_string_unset(na + nb, is_wide)?
     h.copy_units(at, 0, a, 0, na)
     h.copy_units(at, na, b, 0, nb)
     at
@@ -230,7 +249,7 @@ pub fn Heap.substring(mut h: Heap, s: u32, from: u32, to: u32) -> u32 fails { Er
     if h.is_wide(s) {
         for i in from..to { is_wide = is_wide || h.unit(s, i) >= 0x100 }
     }
-    let at = h.new_string(to - from, is_wide)?
+    let at = h.new_string_unset(to - from, is_wide)?
     if is_wide || !h.is_wide(s) {
         h.copy_units(at, 0, s, from, to - from)
     } else {

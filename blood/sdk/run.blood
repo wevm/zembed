@@ -1,0 +1,188 @@
+// Ports `Steps` and `Scoped.begin` of src/sdk/root.zig at 6818f0cd: a fresh run or a session's
+// turn that its host drives by step and settle (006-host-abi). After each step the host runs the
+// work and settles each token once.
+//
+// Differences from Zig: a turn's steps own the session's cell, and `conclude` returns it.
+namespace sdk
+
+pub linear struct Steps {
+    rt: Runtime
+    /// None when the run stopped before its first step.
+    machine: Vec<Machine> = []
+    /// The run's job until a machine takes it.
+    job: Option<Job> = .None
+    outcome: Option<Outcome> = .None
+    /// A view's run holds one admission and charges its result to the enclosing call.
+    metered: bool = false
+}
+
+/// A session's cell after its turn. The session stays unavailable when the turn stopped mid-run.
+pub linear struct Returned { cell: Cell, available: bool }
+
+/// The bytes a guest's `js.exec` sends for these options, which a handler's direct call pays too.
+fn wire_size(source: [u8], options: Exec) -> u64 {
+    let out: Vec<u8> = []
+    out.push_bytes("{\"source\":")
+    sdk.json.push_text(mut out, source)
+    if options.tools is .Some(names) {
+        out.push_bytes(",\"tools\":")
+        push_names(mut out, names)
+    }
+    if options.fuel.is_some() || options.memory_bytes.is_some() {
+        out.push_bytes(",\"limits\":{")
+        if options.fuel is .Some(fuel) {
+            out.push_bytes("\"fuel\":")
+            sdk.json.push_u64(mut out, fuel)
+        }
+        if options.memory_bytes is .Some(memory) {
+            if options.fuel.is_some() { out.push(',') }
+            out.push_bytes("\"memoryBytes\":")
+            sdk.json.push_u64(mut out, memory.to_u64())
+        }
+        out.push('}')
+    }
+    out.push('}')
+    // The guest wire carries the context, but no bytes.
+    let context: u64 = if options.context is .Some(text) { 11 + text.len() } else { 0 }
+    out.len() + context
+}
+
+/// Starts a fresh run under the view `id`, without a session's providers or mutable globals.
+pub fn Runtime.begin(rt: Runtime, id: u64, image: cell.Image, source: [u8], move options: Exec) -> Steps needs { Host, files.Host } fails { Error } {
+    let closed = rt.is_closed()
+    let scope = Scope { tools: options.tools.clone(), fuel: options.fuel, memory_bytes: options.memory_bytes }
+    let made = rt.core.with_mutex { mut c => try c.narrow(closed, id, scope) }
+    let policy = match move made {
+        .Ok(p) => move p,
+        .Err(e) => { fail e },
+    }
+    if !contains(policy.grants.languages, "js") { fail .Denied }
+    validate_inputs(options.context, options.handles)?
+    let metered = policy.meter.is_some()
+    // Only the owner's views name a run.
+    if options.id is .Some(name) { if metered || !valid_run(name) { fail .Unsupported } }
+    let job = rt.enter_job(move policy)
+    // Only a store journals the run's fetch hops.
+    if options.id is .Some(name) { if rt.keeps() { rt.core.with_mutex { mut c => { c.meters[job.meter.to_u64()].run = .Some(name.clone()) } } } }
+    if metered {
+        if (try rt.admit_run(mut job, wire_size(source, options))) is .Err(e) {
+            rt.leave_job(job)
+            fail e
+        }
+    }
+    // A run that an action starts extends the action's operation id.
+    let nested: Option<Vec<u8>> = if options.id.is_none() { rt.core.with_mutex { mut c => c.next_operation(id) } } else { .None }
+    let name: Result<Vec<u8>, Error> = match nested {
+        .Some(text) => if valid_name_text(text) { .Ok(text.clone()) } else { .Err(.Unsupported) },
+        .None => try run_name(options.id),
+    }
+    let started: Result<Opened, Error> = match name {
+        .Ok(text) => {
+            let input = Spawn { context: std.mem.replace(mut options.context, .None), handles: std.mem.replace(mut options.handles, []) }
+            try rt.open_run(job, image, source, input, .Some(text.clone()), false)
+        },
+        .Err(e) => .Err(e),
+    }
+    match move started {
+        .Ok(.Started(c)) => {
+            let m = machine_of(rt, move c, move job)
+            Steps { rt: rt.share(), machine: [move m], metered }
+        },
+        .Ok(.Stopped(ending)) => Steps { rt: rt.share(), job: .Some(move job), outcome: .Some(Outcome { ending: move ending }), metered },
+        .Err(e) => {
+            rt.leave_job(job)
+            if metered { rt.leave() }
+            fail e
+        },
+    }
+}
+
+/// Charges a handler's direct run to the enclosing call, and moves it one level deeper.
+fn Runtime.admit_run(rt: Runtime, mut job: Job, bytes: u64) fails { Error } {
+    if !rt.charge(job, bytes, true) { fail .Limit }
+    rt.acquire(job.policy)?
+    job.depth += 1
+    rt.core.with_mutex { mut c => { c.policies[slot_of(job.policy)].depth += 1 } }
+}
+
+/// Runs everything the core can do itself, then returns. A close and a revocation end the run.
+pub fn Steps.step(mut s: Steps, image: cell.Image) -> Progress needs { Host, files.Host } fails { Error } {
+    if s.outcome.is_some() { return .Done }
+    if s.machine.is_empty() { fail .NotPaused }
+    match try s.machine[0].step(image) {
+        .Ok(progress) => {
+            if progress == .Done { s.outcome = .Some(s.machine[0].take_outcome()) }
+            progress
+        },
+        .Err(e) => {
+            s.stop(e)?
+            .Done
+        },
+    }
+}
+
+/// A close reads as a cancellation, and an oversized report as an output limit.
+fn Steps.stop(mut s: Steps, e: Error) fails { Error } {
+    let ending: Ending = match e {
+        .Closed => .Cancelled,
+        .ReportLimit => .Limited(.OutputBytes),
+        _ => { fail e },
+    }
+    s.outcome = .Some(Outcome { ending: move ending })
+}
+
+/// Settles one token. An unknown or settled token changes nothing.
+pub fn Steps.settle(mut s: Steps, token: u64, move reply: Reply) needs { Host, files.Host } fails { Error } {
+    if s.machine.is_empty() || s.outcome.is_some() { return }
+    if (try s.machine[0].settle(token, move reply)) is .Err(e) { s.stop(e)? }
+}
+
+/// Stops the run for its caller. The next step reports a cancelled outcome, and a run that
+/// already ended keeps its own.
+pub fn Steps.cancel(mut s: Steps) { if s.outcome.is_none() { s.outcome = .Some(Outcome { ending: .Cancelled }) } }
+
+/// The work reported since the last call.
+pub fn Steps.take_work(mut s: Steps) -> Vec<Work> { if s.machine.is_empty() { [] } else { s.machine[0].take_work() } }
+
+/// The events since the last call, joined by commas.
+pub fn Steps.take_events(mut s: Steps) -> Vec<u8> { if s.machine.is_empty() { [] } else { std.mem.replace(mut s.machine[0].events, []) } }
+
+/// Appends the outcome once `step` returned `Done`, as a guest's `js.exec` reads it.
+pub fn Steps.push_result(mut s: Steps, mut out: Vec<u8>) fails { Error } {
+    let outcome = std.mem.replace(mut s.outcome, .None) ?? { fail .NotPaused }
+    let text: Vec<u8> = []
+    outcome.write(mut text)
+    if s.metered && !(outcome.ending is .Cancelled) {
+        let paid = if s.machine.is_empty() {
+            if s.job is .Some(job) { s.rt.charge(job, text.len(), false) } else { false }
+        } else {
+            s.rt.charge(s.machine[0].nodes[0].job, text.len(), false)
+        }
+        if !paid { fail .Limit }
+    }
+    out.push_bytes(text)
+}
+
+/// Ends the turn's machine and returns the session's cell. A driver's stop leaves the turn
+/// mid-run, and a fuel or heap stop fails the session's phase.
+pub fn Steps.give_back(mut s: Steps, ended: bool) -> Option<Returned> {
+    let .Some(last) = move s.machine.try_pop() else { return .None }
+    let m = move last
+    let whole = ended && m.nodes[0].job.stop.is_none()
+    let .Some(c) = move m.into_cell() else { return .None }
+    let own = move c
+    let available = whole && own.raw[0].run.phase == .Done
+    .Some(Returned { cell: move own, available })
+}
+
+/// Drops the run and any work still out.
+pub fn Steps.release(move s: Steps) {
+    let Steps { rt, machine, job, metered, .. } = move s
+    for m in move machine { m.release() }
+    if job is .Some(kept) { rt.leave_job(kept) }
+    if metered { rt.leave() }
+    rt.release()
+}
+
+/// The work reported since the last call. Each tool's view is a handle for `drop_view`.
+pub fn Machine.take_work(mut m: Machine) -> Vec<Work> { std.mem.replace(mut m.work, []) }

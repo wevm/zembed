@@ -1,0 +1,113 @@
+// Ports src/sdk/net.zig at 6818f0cd: which hosts a guest's `fetch` may reach, and where a
+// redirect leads. The runtime applies these rules before a transport sees a hop. Only the
+// authority decides a grant, so paths stay as the guest wrote them.
+namespace sdk.net
+
+/// A larger body rejects the request.
+pub const MAX_BODY: u64 = 1048576
+
+const SCHEME: [u8; 8] = b"https://"
+
+fn lower(b: u8) -> u8 { if b >= 'A' && b <= 'Z' { b + 32 } else { b } }
+
+fn same_text(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if lower(a[i]) != lower(b[i]) { return false } }
+    true
+}
+
+/// The ends of the host and of the authority, or none for another scheme, a user or a port that
+/// is not the default one. WHATWG drops the default port, so `:443` and an empty port name the
+/// same origin.
+fn authority(url: [u8]) -> Option<(u64, u64)> {
+    if url.len() < 8 || !same_text(url[..8], SCHEME) { return .None }
+    let end = url.len()
+    for i in 8..url.len() {
+        if url[i] == '/' || url[i] == '\\' || url[i] == '?' || url[i] == '#' {
+            end = i
+            break
+        }
+    }
+    let host = end
+    for i in 8..end {
+        if url[i] == '@' { return .None }
+        if url[i] == ':' && host == end { host = i }
+    }
+    if host != end {
+        let port = url[host + 1..end]
+        if !port.is_empty() && port != b"443" { return .None }
+    }
+    .Some((host, end))
+}
+
+/// Whether `url` is an `https` URL whose host is exactly one of `allow`. Parsers disagree on
+/// where the authority ends after a backslash, a space or a control byte, so a URL with one is
+/// refused: the transport could reach a host the grant never saw.
+pub fn granted(url: [u8], allow: Vec<Vec<u8>>) -> bool {
+    for b in url { if b <= ' ' || b == 0x7F || b == '\\' { return false } }
+    let .Some((host, _)) = authority(url) else { return false }
+    if host == 8 { return false }
+    for name in allow { if same_text(name, url[8..host]) { return true } }
+    false
+}
+
+/// Whether a status with a `Location` header redirects.
+pub fn redirects(status: u32) -> bool {
+    match status {
+        301 | 302 | 303 | 307 | 308 => true,
+        _ => false,
+    }
+}
+
+fn is_letter(b: u8) -> bool { lower(b) >= 'a' && lower(b) <= 'z' }
+
+fn schemed(location: [u8]) -> bool {
+    let .Some(colon) = std.bytes.find_byte_opt(location, ':') else { return false }
+    if colon == 0 || !is_letter(location[0]) { return false }
+    for b in location[..colon] {
+        let digit = b >= '0' && b <= '9'
+        if !is_letter(b) && !digit && b != '+' && b != '-' && b != '.' { return false }
+    }
+    true
+}
+
+/// Resolves a `Location` header against the hop that returned it.
+pub fn resolve(base: [u8], location: [u8]) -> Vec<u8> {
+    if schemed(location) { return location.to_vec() }
+    let out: Vec<u8> = []
+    if location.starts_with("//") || location.starts_with("\\\\") {
+        out.push_bytes("https:")
+        out.push_bytes(location)
+        return out
+    }
+    let .Some((_, origin)) = authority(base) else { return location.to_vec() }
+    let path = base.len()
+    for i in origin..base.len() {
+        if base[i] == '?' || base[i] == '#' {
+            path = i
+            break
+        }
+    }
+    let first: u8 = if location.is_empty() { '#' } else { location[0] }
+    if first == '#' { return base[..path].to_vec() }
+    if first == '/' || first == '\\' { out.push_bytes(base[..origin]) } else if first == '?' { out.push_bytes(base[..path]) } else {
+        let cut = path
+        while cut > origin && base[cut - 1] != '/' { cut -= 1 }
+        out.push_bytes(base[..cut])
+        if cut == origin { out.push('/') }
+    }
+    out.push_bytes(location)
+    out
+}
+
+/// The final response as the guest reads it. Ill-formed UTF-8 decodes to U+FFFD as WHATWG's
+/// decoder does.
+pub fn response(status: u32, body: [u8]) -> Vec<u8> {
+    assert body.len() <= MAX_BODY
+    let out: Vec<u8> = b"{\"body\":".to_vec()
+    sdk.json.push_text(mut out, sdk.node_text(body))
+    out.push_bytes(",\"status\":")
+    sdk.json.push_u64(mut out, status.to_u64())
+    out.push('}')
+    out
+}

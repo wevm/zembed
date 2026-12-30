@@ -40,6 +40,15 @@ struct Call {
 
 const NO_CALL: Call = Call { closure: 0, code: 0, len: 0, consts: 0, pc: 0, base: 0, stack: 0, locals: [0; 16] }
 
+/// The memory of a trace's vectors, which a VM keeps for the next one: a loop that no trace covers
+/// refuses one at each of its polls.
+pub struct Buffers {
+    nodes: Vec<Node> = []
+    values: Vec<js.Value> = []
+    order: Vec<u16> = []
+    records: Vec<Record> = []
+}
+
 struct Trace {
     calls: [Call; 12]
     depth: u32
@@ -87,18 +96,23 @@ pub fn run(mut vm: js.Vm, target: u32, end: u32) {
 }
 
 priv fn run_block(mut vm: js.Vm, f: js.Frame, target: u32, len: u32, count: u32) {
+    let kept = std.mem.replace(mut vm.trace, Buffers {})
+    if kept.nodes.cap() == 0 {
+        kept.nodes = Vec.with_capacity<Node>(LIMIT.to_u64())
+        kept.values = Vec.with_capacity<js.Value>(LIMIT.to_u64())
+    }
     let t = Trace {
         calls: [NO_CALL; 12],
         depth: 0,
         inputs: [0; 16],
         stack: [0; 128],
         sp: 0,
-        nodes: Vec.with_capacity<Node>(LIMIT.to_u64()),
-        values: Vec.with_capacity<js.Value>(LIMIT.to_u64()),
-        order: [],
+        nodes: move kept.nodes,
+        values: move kept.values,
+        order: move kept.order,
         operations: 0,
         next: 1,
-        records: [],
+        records: move kept.records,
         used: 0,
         cost: 1,
         charge: 0,
@@ -107,6 +121,15 @@ priv fn run_block(mut vm: js.Vm, f: js.Frame, target: u32, len: u32, count: u32)
         every: .None,
         props: 0,
     }
+    follow(mut vm, mut t, f, target, len, count)
+    t.nodes.clear()
+    t.values.clear()
+    t.order.clear()
+    t.records.clear()
+    vm.trace = Buffers { nodes: move t.nodes, values: move t.values, order: move t.order, records: move t.records }
+}
+
+priv fn follow(mut vm: js.Vm, mut t: Trace, f: js.Frame, target: u32, len: u32, count: u32) {
     t.nodes.push(NO_NODE)
     t.values.push(js.UNDEFINED)
     t.calls[0].closure = f.closure

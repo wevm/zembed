@@ -346,7 +346,7 @@ priv fn element_slot(vm: js.Vm, base: js.Value, k: js.Value) -> u64 {
     let o: [u8] = vm.heap.bytes[from..from + 64]
     if o[16] != js.Class.Array.byte() { return 0 }
     let x = std.f64.from_bits(k.raw)
-    let i = x.to_u32()
+    let i = js.low_bits(x)
     if i.to_f64() != x || i >= std.bytes.load_u32_le(o, 40) || i >= std.bytes.load_u32_le(o, 44) { return 0 }
     std.bytes.load_u32_le(o, 36).to_u64() + 16 + i.to_u64() * 8
 }

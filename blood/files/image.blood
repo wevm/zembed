@@ -178,7 +178,8 @@ priv fn read_meta(mut r: Reader, directory: bool) -> Meta fails { Error } {
     if mode & ~(MODE_TYPE | PERMISSIONS) != 0 { fail .Corrupt }
     let kind = mode & MODE_TYPE
     if directory != (kind == MODE_DIRECTORY) { fail .Corrupt }
-    if !directory && kind != MODE_FILE && kind != MODE_LINK { fail .Corrupt }
+    // A named pipe keeps its name and mode. Its bytes live in the run that opened it.
+    if !directory && kind != MODE_FILE && kind != MODE_LINK && kind != MODE_FIFO { fail .Corrupt }
     let uid = read_u32(mut r)?
     let gid = read_u32(mut r)?
     let atime = read_u64(mut r)?

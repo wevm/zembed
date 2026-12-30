@@ -1,0 +1,250 @@
+// Ports src/sdk/live.zig and the live half of src/abi/backend.zig at 6818f0cd: a live mount,
+// whose files, revisions and effect journal belong to one outside worker
+// (specs/core/008-mounts).
+//
+// A claim fences every older owner with a new epoch. Each effect carries a caller-stable id, so
+// a retry after a lost reply returns the saved reply instead of running twice. The core checks
+// the view's grants, the request and the worker's binding before and after each call, and checks
+// each reply. Guest calls never reach a live mount.
+//
+// A worker may answer the binding or the claim with `Unsupported`. Without a binding the core
+// skips the identity check. Without a claim the core issues each epoch and fences an older
+// session before its effect reaches the worker.
+namespace sdk
+
+const OP_BINDING: u32 = 9
+const OP_CLAIM: u32 = 10
+const OP_EXECUTE: u32 = 11
+
+/// A live mount and what the core learned about its worker.
+pub struct Live {
+    path: Vec<u8>
+    /// The worker's place among the backends.
+    place: u32
+    /// The tenant, provider, workspace and incarnation the worker must report, or empty.
+    binding: Vec<Vec<u8>> = []
+    /// The largest request body and reply.
+    limit: u32
+    /// The last epoch the core saw.
+    epoch: u32 = 0
+    no_binding: bool = false
+    no_claim: bool = false
+}
+
+/// One claim of a live mount. A later claim of the same mount fences it.
+@derive(Copy)
+pub struct Claim { policy: u64, index: u64, epoch: u32 }
+
+/// One effect. The same id names only the exact same request on the original binding.
+pub struct Effect {
+    id: Vec<u8>
+    /// Absolute and below the mount point, which the worker's own path leaves out.
+    path: Vec<u8>
+    op: files.live.Op
+    bytes: Vec<u8> = []
+    /// The positive revision a replacement expects, or 0.
+    revision: u32 = 0
+}
+
+/// Fails on a cap of zero or past 16 MiB, and on an empty or non-UTF-8 part of the binding.
+fn Live.validate(l: Live) fails { Error } {
+    if l.limit == 0 || l.limit > files.live.MAX_BYTES { fail .Limit }
+    for part in l.binding { if part.is_empty() || !std.bytes.is_valid_utf8(part) { fail .Unsupported } }
+}
+
+fn worker_error(code: u32) fails { Error } {
+    match code {
+        0 => {},
+        1 => { fail .NotFound },
+        6 => { fail .Denied },
+        10 => { fail .Pending },
+        12 => { fail .Conflict },
+        13 => { fail .Fenced },
+        14 => { fail .Uncertain },
+        15 => { fail .Limit },
+        17 => { fail .Invalid },
+        18 => { fail .Unsupported },
+        _ => { fail .Unavailable },
+    }
+}
+
+fn work(remotes: Shared<Mutex<Remotes>>, place: u32, op: u32, path: [u8], arg: [u8]) -> Vec<u8> needs { Backends } fails { Error } {
+    let reply: Vec<u8> = []
+    worker_error(ask_host(remotes, place, op, path, arg, mut reply))?
+    reply
+}
+
+fn Core.rights(c: Core, closed: bool, policy: u64, path: [u8]) -> files.live.Rights fails { Error } {
+    if closed || c.ended(policy) { fail .Closed }
+    let p: view Policy = c.policies[slot_of(policy)]
+    if !p.files { fail .Denied }
+    files.live.Rights { read: files.allows(p.access.read, path), write: files.allows(p.access.write, path) }
+}
+
+fn push_binding(parts: Vec<Vec<u8>>, mut out: Vec<u8>) {
+    for part in parts {
+        out.push_bytes(part)
+        out.push(0)
+    }
+}
+
+/// The view still reads the mount, and the worker still reports the expected binding.
+fn Core.verify(mut c: Core, remotes: Shared<Mutex<Remotes>>, closed: bool, policy: u64, at: u64) -> files.live.Rights needs { Backends } fails { Error } {
+    let rights = c.rights(closed, policy, c.lives[at].path)?
+    if !rights.read { fail .Denied }
+    if c.lives[at].binding.is_empty() || c.lives[at].no_binding { return rights }
+    let told = match try work(remotes, c.lives[at].place, OP_BINDING, "/", "") {
+        .Ok(reply) => reply,
+        .Err(e) => {
+            if e != .Unsupported { fail e }
+            c.lives[at].no_binding = true
+            return rights
+        },
+    }
+    let ends: u64 = 0
+    for b in told { if b == 0 { ends += 1 } }
+    if ends != 4 || told[told.len() - 1] != 0 { fail .Invalid }
+    let expected: Vec<u8> = []
+    push_binding(c.lives[at].binding, mut expected)
+    if told != expected { fail .Denied }
+    rights
+}
+
+fn Core.claim(mut c: Core, remotes: Shared<Mutex<Remotes>>, closed: bool, policy: u64, at: u64) -> u32 needs { Backends } fails { Error } {
+    let rights = c.verify(remotes, closed, policy, at)?
+    let issued: Option<u32> = .None
+    if !c.lives[at].no_claim {
+        let arg: Vec<u8> = []
+        push_flag(mut arg, rights.read)
+        push_flag(mut arg, rights.write)
+        push_le32(mut arg, c.lives[at].limit)
+        push_binding(c.lives[at].binding, mut arg)
+        match try work(remotes, c.lives[at].place, OP_CLAIM, "/", arg) {
+            .Ok(reply) => {
+                if reply.len() != 4 { fail .Invalid }
+                issued = .Some(std.bytes.load_u32_le(reply, 0))
+            },
+            .Err(e) => { if e != .Unsupported { fail e } },
+        }
+    }
+    let _ = c.verify(remotes, closed, policy, at)?
+    if issued is .None {
+        c.lives[at].no_claim = true
+        // The core's epochs continue past the last one the worker issued, and never wrap.
+        if c.lives[at].epoch == std.u32.MAX { fail .Limit }
+    }
+    let epoch = issued ?? c.lives[at].epoch + 1
+    if epoch == 0 { fail .Invalid }
+    c.lives[at].epoch = epoch
+    epoch
+}
+
+/// Runs one effect at `epoch`, and appends its reply: the revision, the length and the bytes.
+fn Core.effect(mut c: Core, remotes: Shared<Mutex<Remotes>>, closed: bool, claim: Claim, e: Effect, mut out: Vec<u8>) needs { Backends } fails { Error } {
+    let at = claim.index
+    let _ = c.verify(remotes, closed, claim.policy, at)?
+    // A worker without claims cannot fence, so the core fences on its behalf.
+    if c.lives[at].no_claim && claim.epoch != c.lives[at].epoch { fail .Fenced }
+    if e.id.is_empty() || !std.bytes.is_valid_utf8(e.id) { fail .Invalid }
+    let limit = c.lives[at].limit
+    if e.bytes.len() > limit.to_u64() { fail .Limit }
+    let refused = files.live.check(files.live.Request {
+        mount: c.lives[at].path,
+        path: e.path,
+        op: e.op,
+        rights: c.rights(closed, claim.policy, e.path)?,
+        size: e.bytes.len().to_u32(),
+        limit,
+        revision: e.revision,
+    })
+    match refused {
+        .Some(.Denied) => { fail .Denied },
+        .Some(.Invalid) => { fail .Invalid },
+        .Some(.Limit) => { fail .Limit },
+        .None => {},
+    }
+    let arg: Vec<u8> = []
+    push_le32(mut arg, claim.epoch)
+    push_le32(mut arg, match e.op {
+        .Read => 0,
+        .Append => 1,
+        .Replace => 2,
+    })
+    push_le32(mut arg, e.revision)
+    push_le32(mut arg, e.id.len().to_u32())
+    arg.push_bytes(e.id)
+    arg.push_bytes(e.bytes)
+    let reply = work(remotes, c.lives[at].place, OP_EXECUTE, e.path[c.lives[at].path.len()..], arg)?
+    if reply.len() < 4 { fail .Invalid }
+    let _ = c.verify(remotes, closed, claim.policy, at)?
+    if reply.len() - 4 > limit.to_u64() { fail .Limit }
+    if std.bytes.load_u32_le(reply, 0) == 0 { fail .Invalid }
+    out.push_bytes(reply[..4])
+    push_le32(mut out, (reply.len() - 4).to_u32())
+    out.push_bytes(reply[4..])
+}
+
+/// Claims the live mount at `mount` for the view, which fences every earlier session of it. A
+/// worker that answers later fails with `Pending`, and a retry once the answer lands continues.
+pub fn Runtime.claim_live(rt: Runtime, policy: u64, mount: [u8]) -> Claim needs { Backends } fails { Error } {
+    let closed = rt.is_closed()
+    let done: Result<Claim, Error> = rt.core.with_mutex { mut c => {
+        let found: Option<u64> = .None
+        for i in 0..c.lives.len() { if c.lives[i].path == mount { found = .Some(i) } }
+        let .Some(at) = found else { return .Err(Error.NotFound) }
+        let made = try c.claim(rt.remotes, closed, policy, at)
+        ended_attempt(rt.remotes, c.lives[at].place, made is .Err(.Pending))
+        match made {
+            .Ok(epoch) => .Ok(Claim { policy, index: at, epoch }),
+            .Err(e) => .Err(e),
+        }
+    } }
+    match done {
+        .Ok(claim) => claim,
+        .Err(e) => { fail e },
+    }
+}
+
+/// Runs each effect in order and stops at the first failure. After an interruption the same list
+/// with the same ids replays its saved prefix.
+pub fn Runtime.run_live(rt: Runtime, claim: Claim, effects: Vec<Effect>, mut out: Vec<u8>) needs { Backends } fails { Error } {
+    let closed = rt.is_closed()
+    let done = rt.core.with_mutex { mut c => {
+        let ran = try c.effects(rt.remotes, closed, claim, effects, mut out)
+        ended_attempt(rt.remotes, c.lives[claim.index].place, ran is .Err(.Pending))
+        ran
+    } }
+    if done is .Err(e) { fail e }
+}
+
+fn Core.effects(mut c: Core, remotes: Shared<Mutex<Remotes>>, closed: bool, claim: Claim, effects: Vec<Effect>, mut out: Vec<u8>) needs { Backends } fails { Error } {
+    for e in effects { c.effect(remotes, closed, claim, e, mut out)? }
+}
+
+const LIVE_OPS: [files.live.Op; 3] = [.Read, .Append, .Replace]
+
+/// Reads effects from the host: each one's operation, expected revision, id length, path length
+/// and byte count as little-endian `u32`s, then its id, path and bytes.
+pub fn parse_effects(source: [u8]) -> Vec<Effect> fails { Error } {
+    let out: Vec<Effect> = []
+    let at: u64 = 0
+    while at < source.len() {
+        if source.len() - at < 20 { fail .Invalid }
+        let op = std.bytes.load_u32_le(source, at)
+        let revision = std.bytes.load_u32_le(source, at + 4)
+        let id = std.bytes.load_u32_le(source, at + 8).to_u64()
+        let path = std.bytes.load_u32_le(source, at + 12).to_u64()
+        let size = std.bytes.load_u32_le(source, at + 16).to_u64()
+        at += 20
+        if id + path + size > source.len() - at || op > 2 { fail .Invalid }
+        out.push(Effect {
+            id: source[at..at + id].to_vec(),
+            path: source[at + id..at + id + path].to_vec(),
+            op: LIVE_OPS[op.to_u64()],
+            bytes: source[at + id + path..at + id + path + size].to_vec(),
+            revision,
+        })
+        at += id + path + size
+    }
+    out
+}

@@ -1,0 +1,158 @@
+// Ports `Runtime.Files` and `Shared.machine` of src/sdk/root.zig at 6818f0cd: volume calls under
+// a view's grants. The caller holds the runtime's lock.
+namespace sdk
+
+/// One numbered edit of a stream, which a repeat with the same input never applies twice.
+pub struct Retry { stream: Vec<u8>, sequence: u32 }
+
+/// Who makes a file call.
+pub struct Caller {
+    /// The policy whose grants apply.
+    view: u64
+    /// The runtime closed.
+    closed: bool = false
+    /// `Setup.clock`.
+    clock: bool = false
+    /// Nanoseconds that replace the runtime's clock, which a cell's `fs` sets to its own.
+    time: Option<i64> = .None
+    /// Makes an edit of a stored runtime repeatable.
+    ticket: Option<Retry> = .None
+    /// The operation id each change carries to a backend.
+    operation: Vec<u8> = []
+}
+
+/// The caller of view `id`.
+pub fn Runtime.caller(rt: Runtime, id: u64) -> Caller {
+    Caller { view: id, closed: rt.is_closed(), clock: rt.setup.with { s => s.clock } }
+}
+
+/// The machine that stamps this runtime's versions.
+pub fn Core.machine(mut c: Core) -> [u8; 16] needs { Host } {
+    if c.identity is .Some(known) { return known }
+    let drawn = Host.entropy(16)
+    let made: [u8; 16] = [0; 16]
+    for i in 0..16 { made[i] = drawn[i] }
+    c.identity = .Some(made)
+    made
+}
+
+/// Runs one volume call. The reply's bytes stay with the volume until its next call.
+pub fn Core.file(mut c: Core, who: Caller, r: files.Request) -> files.Reply needs { Host, files.Host } fails { Error } {
+    if who.closed || c.ended(who.view) { fail .Closed }
+    if !c.policies[slot_of(who.view)].files { fail .Denied }
+    // A read stamps nothing, so it skips the host's clock. A store still receives a time for every
+    // request.
+    let reads = match r.op {
+        .Read | .Text | .Stat | .List | .Glob | .Readlink => true,
+        _ => false,
+    }
+    let time: Option<i64> = if who.time.is_some() { who.time } else if reads && c.stored.is_empty() { .None } else { .Some(file_time(who.clock)) }
+    let access = c.policies[slot_of(who.view)].access.view()
+    let request = files.Request { time, operation: who.operation, ..r }
+    if c.stored.is_empty() && who.ticket.is_some() { fail .Unsupported }
+    let ticket: Option<files.Ticket> = match who.ticket {
+        .Some(t) => .Some(files.Ticket { stream: t.stream, sequence: t.sequence }),
+        .None => .None,
+    }
+    let done = if c.stored.is_empty() { try c.tree.apply(access, request) } else { try c.stored[0].apply(mut c.tree, access, request, ticket) }
+    match done {
+        .Ok(reply) => reply,
+        .Err(e) => { fail file_error(e) },
+    }
+}
+
+/// The reply's bytes, whatever form the volume lends them in.
+fn reply_bytes(tree: files.Volume, reply: files.Reply) -> Vec<u8> {
+    let out: Vec<u8> = []
+    tree.append_data(reply, mut out)
+    out
+}
+
+/// A version of one of the runtime's files.
+@derive(Copy)
+pub struct Version { machine: [u8; 16] = [0; 16], revision: u32 = 0 }
+
+/// A window of a file a reader observed, which an edit names again.
+pub struct Observed { path: Vec<u8>, version: Version = Version {}, start: u32 = 0, end: u32 = 0, whole: bool = false }
+
+/// The outcome of a write.
+pub struct Commit { status: files.Status, path: Vec<u8> = [], version: Version = Version {} }
+
+/// Runs a change, against the version `seen` names when this machine made it.
+pub fn Core.change(mut c: Core, who: Caller, r: files.Request, seen: Option<Observed>) -> Commit needs { Host, files.Host } fails { Error } {
+    let machine = c.machine()
+    let request = files.Request { ..r }
+    if seen is .Some(f) {
+        if f.version.machine == machine { request.revision = f.version.revision }
+        request.start = f.start
+        request.end = f.end
+        request.whole = f.whole
+    }
+    let reply = c.file(who, request)?
+    if reply.status != .Ok { return Commit { status: reply.status } }
+    Commit { status: .Ok, path: c.tree.path(reply).to_vec(), version: Version { machine, revision: reply.revision } }
+}
+
+/// Node's `Stats` fields. Times are milliseconds since the Unix epoch.
+@derive(Copy)
+pub struct Stat {
+    size: u32
+    /// 0 for a file, 1 for a directory and 2 for a symbolic link.
+    kind: u32
+    mode: u32
+    nlink: u32
+    uid: u32
+    gid: u32
+    atime: f64
+    mtime: f64
+    ctime: f64
+    birthtime: f64
+}
+
+/// Describes `path`, following a final link when `follow` is set.
+pub fn Core.stat(mut c: Core, who: Caller, path: [u8], follow: bool) -> Stat needs { Host, files.Host } fails { Error } {
+    let op: files.Operation = if follow { .Stat } else { .Lstat }
+    let reply = c.file(who, files.Request { op, path })?
+    let m = reply.meta
+    let kind = m.mode & files.MODE_TYPE
+    assert kind != 0
+    Stat {
+        size: reply.count,
+        kind: if reply.whole { 1 } else if kind == files.MODE_LINK { 2 } else { 0 },
+        mode: m.mode,
+        nlink: m.nlink,
+        uid: m.uid,
+        gid: m.gid,
+        atime: files.milliseconds(m.atime),
+        mtime: files.milliseconds(m.mtime),
+        ctime: files.milliseconds(m.ctime),
+        birthtime: files.milliseconds(m.birthtime),
+    }
+}
+
+/// Runs each read-only mount's preparation. No linked backend has any.
+pub fn Core.prepare(mut c: Core, who: Caller) fails { Error } {}
+
+/// The overlay at `mount`, once the grant that `op` checks on the mount point allows it.
+fn Core.overlay_at(mut c: Core, who: Caller, mount: [u8], op: files.Operation) -> u64 needs { files.Host } fails { Error } {
+    if who.closed || c.ended(who.view) { fail .Closed }
+    if !c.policies[slot_of(who.view)].files { fail .Denied }
+    let found: Option<u64> = .None
+    for i in 0..c.overlay_paths.len() { if c.overlay_paths[i] == mount { found = .Some(i) } }
+    if found is .None { fail .NotFound }
+    let access = c.policies[slot_of(who.view)].access.view()
+    match try c.tree.apply(access, files.Request { op, path: mount, whole: true }) {
+        .Ok(_) => {},
+        .Err(e) => { fail file_error(e) },
+    }
+    found ?? 0
+}
+
+/// Runs the host's file action `name` with JSON `input`, and appends the reply. A binary action
+/// takes its bytes in `data`, or replies with the file's bytes.
+pub fn Runtime.file_action(rt: Runtime, view: u64, binary: bool, name: [u8], input: [u8], data: [u8], mut out: Vec<u8>) needs { Host, files.Host } fails { Error } {
+    let who = rt.caller(view)
+    let shape = Shape { host: true, binary, size: files.MAX_FILE }
+    let done = rt.core.with_mutex { mut c => try c.guest_call(who, shape, name, input, data, mut out) }
+    if done is .Err(e) { fail e }
+}

@@ -1,0 +1,196 @@
+// Ports `Report` of src/sdk/root.zig at 6818f0cd: a cell's report as events.
+//
+// A cell writes its report as JSON. A report with one call, one packed batch or one store comes
+// from the cell's own fields instead, without the JSON (`cell.Simple`).
+namespace sdk
+
+/// What one stop of a cell reported.
+struct Report {
+    calls: Vec<Call> = []
+    stores: Vec<Stored> = []
+    cleared: Vec<u32> = []
+    /// Every effect in the order the guest made it, except the calls and the stores of a report
+    /// without its events (`Report.lists`).
+    events: Vec<Event> = []
+    value: Option<Vec<u8>> = .None
+    error: Option<Vec<u8>> = .None
+}
+
+const FIELDS: [str; 11] = [
+    "calls", "output", "stores", "cleared", "messages", "logs", "notices", "yield", "order", "value", "error",
+]
+/// The letter of each kind of effect in `order`, in the order of `FIELDS`.
+const TAGS: [u8; 8] = b"costmlny"
+
+fn invalid(_e: sdk.json.Refusal) -> Error { .InvalidReport }
+
+/// The one effect `s` of the cell's report, or the empty report.
+fn simple_report(raw: cell.Cell, s: cell.Simple) -> Report {
+    let out = Report {}
+    if s.id is .Some(id) {
+        let count = std.num.max(raw.effect_count(s), 1)
+        for i in 0..count {
+            let call = Call { id: id + i, tool: raw.effect_key(s).to_vec(), input: raw.effect_input(s, i).to_vec() }
+            out.events.push(.Call(call.clone()))
+            out.calls.push(move call)
+        }
+        return out
+    }
+    if s.text is .None { return out }
+    let entry = Stored { key: raw.effect_key(s).to_vec(), value: raw.effect_input(s, 0).to_vec() }
+    out.events.push(.Store(entry.clone()))
+    out.stores.push(move entry)
+    out
+}
+
+/// The report the cell wrote at its last stop.
+fn read_report(raw: cell.Cell) -> Report fails { Error } {
+    if raw.report().len() > MAX_REPORT { fail .ReportLimit }
+    if raw.simple is .Some(s) { return simple_report(raw, s) }
+    let d = sdk.json.parse(raw.report())
+    decode_report(d)?
+}
+
+fn list_at(d: sdk.json.Doc, n: u32) -> u32 fails { Error } {
+    if n == sdk.json.NONE_INDEX { return 0 }
+    if d.kind(n) != .Array { fail .InvalidReport }
+    d.count(n)
+}
+
+/// The string member `m`, which must be there.
+fn text_at(d: sdk.json.Doc, m: u32) -> Vec<u8> fails { Error } {
+    if m == sdk.json.NONE_INDEX { fail .InvalidReport }
+    d.bytes(m) catch { e => { fail invalid(e) } }
+}
+
+fn read_call(d: sdk.json.Doc, n: u32) -> Call fails { Error } {
+    let f = d.fields(n, ["id", "tool", "input", "omitted", "timer"], false) catch { e => { fail invalid(e) } }
+    if f[0] == sdk.json.NONE_INDEX { fail .InvalidReport }
+    let id = d.u32_of(f[0]) catch { e => { fail invalid(e) } }
+    let made = Call { id, tool: text_at(d, f[1])?, input: text_at(d, f[2])? }
+    if f[3] != sdk.json.NONE_INDEX { made.omitted = d.boolean(f[3]) catch { e => { fail invalid(e) } } }
+    if f[4] != sdk.json.NONE_INDEX && (d.boolean(f[4]) catch { e => { fail invalid(e) } }) {
+        let .Some(ms) = sdk.json.read_unsigned(made.input) else { fail .TimerLimit }
+        if ms > 4294967295 { fail .TimerLimit }
+        made.timer_ms = .Some(ms.to_u32())
+    }
+    made
+}
+
+fn read_output(d: sdk.json.Doc, n: u32) -> Output fails { Error } {
+    let f = d.fields(n, ["type", "text", "image_url", "audio_url", "detail"], false) catch { e => { fail invalid(e) } }
+    if f[0] == sdk.json.NONE_INDEX { fail .InvalidReport }
+    let kind = d.choice(f[0], ["text", "image", "audio"]) catch { e => { fail invalid(e) } }
+    match kind {
+        0 => .Text(text_at(d, f[1])?),
+        1 => .Image { url: text_at(d, f[2])?, detail: text_at(d, f[4])? },
+        _ => .Audio(text_at(d, f[3])?),
+    }
+}
+
+/// The members `first` and `second` of the object `n`. A missing second is JSON `null` for a
+/// message without data.
+fn two_texts(d: sdk.json.Doc, n: u32, names: [str], optional: bool) -> (Vec<u8>, Vec<u8>) fails { Error } {
+    let f = d.fields(n, names, false) catch { e => { fail invalid(e) } }
+    let a = text_at(d, f[0])?
+    let b: Vec<u8> = if optional && f[1] == sdk.json.NONE_INDEX { [] } else { text_at(d, f[1])? }
+    (move a, move b)
+}
+
+fn read_log(d: sdk.json.Doc, n: u32) -> Event fails { Error } {
+    let f = d.fields(n, ["level", "text"], false) catch { e => { fail invalid(e) } }
+    if f[0] == sdk.json.NONE_INDEX { fail .InvalidReport }
+    let at = d.choice(f[0], LEVELS) catch { e => { fail invalid(e) } }
+    let level: Level = match at {
+        0 => .Debug,
+        1 => .Error,
+        2 => .Info,
+        3 => .Log,
+        _ => .Warn,
+    }
+    .Log { level, text: text_at(d, f[1])? }
+}
+
+/// The effects of `d` in the order the guest made them.
+fn decode_report(d: sdk.json.Doc) -> Report fails { Error } {
+    let f = d.fields(0, FIELDS, false) catch { e => { fail invalid(e) } }
+    d.finish() catch { e => { fail invalid(e) } }
+    let out = Report {}
+    if f[9] != sdk.json.NONE_INDEX { out.value = d.optional_bytes(f[9]) catch { e => { fail invalid(e) } } }
+    if f[10] != sdk.json.NONE_INDEX { out.error = d.optional_bytes(f[10]) catch { e => { fail invalid(e) } } }
+    let given: Option<Vec<u8>> = .None
+    if f[8] != sdk.json.NONE_INDEX { given = d.optional_bytes(f[8]) catch { e => { fail invalid(e) } } }
+    let lengths: [u32; 8] = [0; 8]
+    let at: [u32; 8] = [0; 8]
+    let total: u64 = 0
+    for k in 0..7 {
+        lengths[k] = list_at(d, f[k])?
+        if lengths[k] != 0 { at[k] = d.first(f[k]) }
+        total += lengths[k].to_u64()
+    }
+    let yielded = f[7] != sdk.json.NONE_INDEX && (d.boolean(f[7]) catch { e => { fail invalid(e) } })
+    lengths[7] = match given {
+        .Some(order) => count_byte(order, 'y'),
+        .None => if yielded { 1 } else { 0 },
+    }
+    total += lengths[7].to_u64()
+    let order = pick_order(given, lengths, total, out.error.is_some())
+    if order.len() != total { fail .InvalidReport }
+    for tag in order {
+        let k: u64 = 0
+        while k < 8 && TAGS[k] != tag { k += 1 }
+        if k == 8 || lengths[k] == 0 { fail .InvalidReport }
+        lengths[k] -= 1
+        let n = at[k]
+        if k < 7 { at[k] = d.next(f[k], n) }
+        let made: Event = match k {
+            0 => {
+                let call = read_call(d, n)?
+                out.calls.push(call.clone())
+                .Call(move call)
+            },
+            1 => .Output(read_output(d, n)?),
+            2 => {
+                let (key, value) = move two_texts(d, n, ["key", "value"], false)?
+                let entry = Stored { key: move key, value: move value }
+                out.stores.push(entry.clone())
+                .Store(move entry)
+            },
+            3 => {
+                let id = d.u32_of(n) catch { e => { fail invalid(e) } }
+                out.cleared.push(id)
+                .Cleared(id)
+            },
+            4 => {
+                let (name, data) = move two_texts(d, n, ["name", "data"], true)?
+                .Message { name: move name, data: move data }
+            },
+            5 => read_log(d, n)?,
+            6 => .Notice(d.bytes(n) catch { e => { fail invalid(e) } }),
+            _ => .Yield,
+        }
+        out.events.push(move made)
+    }
+    out
+}
+
+fn count_byte(s: [u8], b: u8) -> u32 {
+    let n: u32 = 0
+    for c in s { if c == b { n += 1 } }
+    n
+}
+
+/// The order of a report's effects. A hard stop can land between the prelude's push to a list and
+/// its push to the order, so a failed run's order can disagree with its lists. Its effects then
+/// follow the grouped order.
+fn pick_order(given: Option<Vec<u8>>, lengths: [u32; 8], total: u64, failed: bool) -> Vec<u8> {
+    if given is .Some(order) {
+        if !failed { return order.clone() }
+        let counted: u64 = 0
+        for k in 0..8 { if count_byte(order, TAGS[k]) == lengths[k] { counted += lengths[k].to_u64() } }
+        if counted == total && order.len() == total { return order.clone() }
+    }
+    let grouped: Vec<u8> = Vec.with_capacity<u8>(total)
+    for k in 0..8 { for _ in 0..lengths[k] { grouped.push(TAGS[k]) } }
+    grouped
+}

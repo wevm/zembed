@@ -1,0 +1,334 @@
+// Ports `Remote` of src/abi/backend.zig at 6818f0cd: host file storage behind one call.
+//
+// `op` is a backend operation of src/abi/contract.zon: read, write (the argument holds the
+// data), list, stat, mkdir, remove, rename (the argument holds the target) and version. Bits 8
+// and up hold the backend's place. A read replies with the file's bytes, or a link's target. A
+// list replies with each entry as a kind byte (0 file, 1 directory, 2 symbolic link), the name
+// and a zero byte. A stat replies with the kind byte and a little-endian u64 size. Its long form
+// adds a flags byte (1 for the mode, 2 for the time), a u32 of permission bits and an i64
+// modification time in nanoseconds. A change's path ends with a zero byte and the operation id
+// of the guest call that makes it.
+//
+// A host whose backend answers later replies `PENDING`, then passes the answer to `answer`, from
+// any thread and even before the call returns. The remote notes each request before the call for
+// that reason, and holds no lock during it. The volume call fails with `Pending`, and the host
+// retries the same request once its answers land. The remote serves the retry from its table, so
+// the host never sees a request twice. A read, list, stat or version answer serves every later
+// request until a change reaches the host. A change answer serves one request. A change that
+// reaches the host drops every answer, and an answer to a request made before it is ignored.
+// After the first `PENDING`, the remote also records each answer of an operation and replays them
+// in order on the retry. A synchronous backend records nothing.
+namespace sdk
+
+/// The program's file storage.
+pub service Backends {
+    /// Answers `op` with a reply code, and fills `reply`.
+    fn call(op: u32, path: [u8], arg: [u8], mut reply: Vec<u8>) -> u32;
+}
+
+pub const OP_READ: u32 = 0
+pub const OP_WRITE: u32 = 1
+pub const OP_LIST: u32 = 2
+pub const OP_STAT: u32 = 3
+pub const OP_MKDIR: u32 = 4
+pub const OP_REMOVE: u32 = 5
+pub const OP_RENAME: u32 = 6
+pub const OP_VERSION: u32 = 7
+pub const REPLY_OK: u32 = 0
+pub const REPLY_STORAGE: u32 = 7
+pub const REPLY_PENDING: u32 = 10
+/// The late answers a table keeps at most, oldest dropped first.
+const MAX_ANSWERS: u64 = 1024
+/// The length of a stat reply's long form.
+const STAT_BYTES: u64 = 22
+
+/// One answered call of the current operation, or one late answer in the table.
+struct Record { op: u32, path: Vec<u8>, arg: Vec<u8>, code: u32, reply: Vec<u8> }
+
+/// A request that awaits an answer, with the change count when it left.
+struct Asked { op: u32, path: Vec<u8>, arg: Vec<u8>, changes: u64 }
+
+/// One backend's answers.
+pub struct Remote {
+    /// The backend's place among the mounts.
+    place: u32
+    /// Set once the host answered `PENDING`. Only then does an operation keep its answers.
+    recording: bool = false
+    /// The answers of the operation in flight, and the next one a retry replays.
+    records: Vec<Record> = []
+    cursor: u64 = 0
+    /// Whether the volume call in flight reached the host.
+    touched: bool = false
+    /// Late answers by request, oldest first, and the requests still awaiting one.
+    answers: Vec<Record> = []
+    asked: Vec<Asked> = []
+    changes: u64 = 0
+    /// The current request's operation id.
+    operation: Vec<u8> = []
+    /// The store's owner of the overlay above this backend, or empty.
+    owner: Vec<Owner> = []
+}
+
+pub struct Remotes {
+    all: Vec<Remote> = []
+    /// The places of the live mounts, whose files no volume call reaches.
+    refused: Vec<u32> = []
+}
+
+/// The backend at `place`, which each layer call names. The first call makes it.
+fn Remotes.at(mut r: Remotes, place: u32) -> u64 {
+    for i in 0..r.all.len() { if r.all[i].place == place { return i } }
+    r.all.push(Remote { place })
+    r.all.len() - 1
+}
+
+/// A worker's answer serves one request.
+fn serves_once(op: u32) -> bool { is_change(op) || op >= OP_BINDING }
+
+fn is_change(op: u32) -> bool { op == OP_WRITE || op == OP_MKDIR || op == OP_REMOVE || op == OP_RENAME }
+
+fn Record.same(r: Record, op: u32, path: [u8], arg: [u8]) -> bool { r.op == op && r.path == path && r.arg == arg }
+
+fn Asked.same(a: Asked, op: u32, path: [u8], arg: [u8]) -> bool { a.op == op && a.path == path && a.arg == arg }
+
+fn Remote.find_asked(r: Remote, op: u32, path: [u8], arg: [u8]) -> Option<u64> {
+    for i in 0..r.asked.len() { if r.asked[i].same(op, path, arg) { return .Some(i) } }
+    .None
+}
+
+/// Keeps the host's late answer. An answer to a request that never pended fails with
+/// `UnknownCall`. One whose request a change outdated is dropped.
+pub fn Remotes.answer(mut all: Remotes, op: u32, path: [u8], arg: [u8], code: u32, reply: [u8]) fails { Error } {
+    let place = op >> 8
+    let own = op & 255
+    for i in 0..all.all.len() { if all.all[i].place == place { return all.all[i].take_answer(own, path, arg, code, reply)? } }
+    fail .UnknownCall
+}
+
+fn Remote.take_answer(mut r: Remote, op: u32, path: [u8], arg: [u8], code: u32, reply: [u8]) fails { Error } {
+    let .Some(i) = r.find_asked(op, path, arg) else { fail .UnknownCall }
+    let changes = r.asked[i].changes
+    let _ = try r.asked.swap_remove(i)
+    if changes != r.changes { return }
+    if r.answers.len() == MAX_ANSWERS { let _ = r.answers.try_remove(0) }
+    r.answers.push(Record { op, path: path.to_vec(), arg: arg.to_vec(), code, reply: reply.to_vec() })
+}
+
+/// How a request goes on before the host sees it.
+enum Next { Answered(u32), Ask }
+
+/// The reply to a request from the replayed records or the table, or notes that it awaits one.
+fn Remote.prepare(mut r: Remote, op: u32, path: [u8], arg: [u8], mut reply: Vec<u8>) -> Next {
+    if r.cursor < r.records.len() {
+        if r.records[r.cursor].same(op, path, arg) {
+            r.touched = true
+            reply.push_bytes(r.records[r.cursor].reply)
+            r.cursor += 1
+            return .Answered(r.records[r.cursor - 1].code)
+        }
+        // Another request ran since the answers were kept, so they no longer apply.
+        r.records.truncate(r.cursor)
+    }
+    r.touched = true
+    for i in 0..r.answers.len() {
+        if !r.answers[i].same(op, path, arg) { continue }
+        reply.push_bytes(r.answers[i].reply)
+        let code = r.answers[i].code
+        if serves_once(op) { let _ = r.answers.try_remove(i) }
+        return r.finish(op, path, arg, code, reply)
+    }
+    if is_change(op) {
+        // Every kept answer and every awaited one goes stale.
+        r.changes += 1
+        r.answers.clear()
+    } else {
+        // A read the host still owes an answer to waits for it instead of a copy.
+        for a in r.asked { if a.changes == r.changes && a.same(op, path, arg) { return r.finish(op, path, arg, REPLY_PENDING, reply) } }
+    }
+    // The host may pass its answer from another thread before the call returns.
+    if r.find_asked(op, path, arg) is .None {
+        r.asked.push(Asked { op, path: path.to_vec(), arg: arg.to_vec(), changes: r.changes })
+    }
+    .Ask
+}
+
+/// Records an answer once the host has pended before.
+fn Remote.finish(mut r: Remote, op: u32, path: [u8], arg: [u8], code: u32, reply: [u8]) -> Next {
+    if code == REPLY_PENDING {
+        r.recording = true
+    } else if r.recording {
+        r.records.push(Record { op, path: path.to_vec(), arg: arg.to_vec(), code, reply: reply.to_vec() })
+        r.cursor = r.records.len()
+    }
+    .Answered(code)
+}
+
+/// Ends a request the host answered at once, which owes nothing.
+fn Remote.settled(mut r: Remote, op: u32, path: [u8], arg: [u8], code: u32, reply: [u8]) {
+    if code != REPLY_PENDING { if r.find_asked(op, path, arg) is .Some(i) { let _ = try r.asked.swap_remove(i) } }
+    let _ = r.finish(op, path, arg, code, reply)
+}
+
+fn reply_error(code: u32) fails { files.Error } {
+    match code {
+        0 => {},
+        1 => { fail .NotFound },
+        2 => { fail .Exists },
+        3 => { fail .NotDirectory },
+        4 => { fail .IsDirectory },
+        5 => { fail .NotEmpty },
+        6 => { fail .Denied },
+        8 => { fail .CrossDevice },
+        9 => { fail .Busy },
+        10 => { fail .Pending },
+        11 => { fail .InvalidPath },
+        _ => { fail .Storage },
+    }
+}
+
+fn kind_of(b: u8) -> files.Kind fails { files.Error } {
+    match b {
+        0 => .File,
+        1 => .Directory,
+        2 => .Link,
+        _ => { fail .Storage },
+    }
+}
+
+fn request(remotes: Shared<Mutex<Remotes>>, id: u32, op: u32, path: [u8], arg: [u8], mut reply: Vec<u8>) needs { Backends } fails { files.Error } {
+    let refused = remotes.with_mutex { mut all => {
+        for place in all.refused { if place == id { return true } }
+        false
+    } }
+    if refused { fail .Denied }
+    reply_error(ask_host(remotes, id, op, path, arg, mut reply))?
+}
+
+/// Ends an operation at `place`.
+fn ended_attempt(remotes: Shared<Mutex<Remotes>>, place: u32, pending: bool) {
+    remotes.with_mutex { mut all =>
+        let i = all.at(place)
+        all.all[i].end_attempt(pending)
+    }
+}
+
+/// A pending operation keeps its answers for the retry. A call that reached the host and ended
+/// otherwise drops them. A call that never reached it leaves them alone.
+fn Remote.end_attempt(mut r: Remote, pending: bool) {
+    let touched = r.touched
+    r.touched = false
+    r.cursor = 0
+    if touched && !pending { r.records.clear() }
+}
+
+/// The host's code for one request, from a replayed answer, the table or the host.
+fn ask_host(remotes: Shared<Mutex<Remotes>>, id: u32, op: u32, path: [u8], arg: [u8], mut reply: Vec<u8>) -> u32 needs { Backends } {
+    let next = remotes.with_mutex { mut all =>
+        let i = all.at(id)
+        all.all[i].prepare(op, path, arg, mut reply)
+    }
+    match next {
+        .Answered(code) => code,
+        .Ask => {
+            let code = Backends.call(op | id << 8, path, arg, mut reply)
+            remotes.with_mutex { mut all =>
+                let i = all.at(id)
+                all.all[i].settled(op, path, arg, code, reply)
+            }
+            code
+        },
+    }
+}
+
+fn change(remotes: Shared<Mutex<Remotes>>, id: u32, op: u32, path: [u8], arg: [u8]) needs { Backends } fails { files.Error } {
+    // No path holds a zero byte, so the id after one never reads as a part of it.
+    let tagged = path.to_vec()
+    tagged.push(0)
+    remotes.with_mutex { mut all =>
+        let i = all.at(id)
+        tagged.push_bytes(all.all[i].operation)
+    }
+    let reply: Vec<u8> = []
+    request(remotes, id, op, tagged, arg, mut reply)?
+}
+
+fn read_stat(b: [u8]) -> files.Stat fails { files.Error } {
+    if b.len() != 9 && b.len() != STAT_BYTES { fail .Storage }
+    let out = files.Stat { kind: kind_of(b[0])?, size: std.bytes.load_u64_le(b, 1) }
+    if b.len() == 9 { return out }
+    let flags = b[9]
+    if flags > 3 { fail .Storage }
+    let mode = std.bytes.load_u32_le(b, 10)
+    if mode > files.PERMISSIONS { fail .Storage }
+    if flags & 1 != 0 { out.mode = .Some(mode) }
+    if flags & 2 != 0 { out.mtime = .Some(std.bytes.load_u64_le(b, 14).cast_signed()) }
+    out
+}
+
+/// The volume's backends, each forwarded to the host.
+pub layer Served(remotes: view Shared<Mutex<Remotes>>): files.Host needs { Backends, Host } {
+    fn read(id: u32, path: [u8], mut out: Vec<u8>) fails { files.Error } {
+        // The remote keeps a reply whole, so bytes already in `out` stay apart from it.
+        if out.is_empty() { return request(remotes, id, OP_READ, path, "", mut out)? }
+        let reply: Vec<u8> = []
+        request(remotes, id, OP_READ, path, "", mut reply)?
+        out.push_bytes(reply)
+    }
+
+    fn list(id: u32, path: [u8], mut entries: files.Entries) fails { files.Error } {
+        let reply: Vec<u8> = []
+        request(remotes, id, OP_LIST, path, "", mut reply)?
+        let at: u64 = 0
+        while at < reply.len() {
+            let kind = kind_of(reply[at])?
+            let end = std.bytes.find_byte_opt(reply[at + 1..], 0) ?? { fail .Storage }
+            if end == 0 { fail .Storage }
+            entries.add(reply[at + 1..at + 1 + end], kind)?
+            at += end + 2
+        }
+    }
+
+    fn stat(id: u32, path: [u8]) -> files.Stat fails { files.Error } {
+        let reply: Vec<u8> = []
+        request(remotes, id, OP_STAT, path, "", mut reply)?
+        read_stat(reply)?
+    }
+
+    fn write(id: u32, path: [u8], data: [u8]) fails { files.Error } { change(remotes, id, OP_WRITE, path, data)? }
+    fn mkdir(id: u32, path: [u8]) fails { files.Error } { change(remotes, id, OP_MKDIR, path, "")? }
+    fn remove(id: u32, path: [u8]) fails { files.Error } { change(remotes, id, OP_REMOVE, path, "")? }
+    fn rename(id: u32, path: [u8], target: [u8]) fails { files.Error } { change(remotes, id, OP_RENAME, path, target)? }
+    fn symlink(id: u32, target: [u8], path: [u8]) fails { files.Error } { fail .Unsupported }
+    fn chmod(id: u32, path: [u8], mode: u32) fails { files.Error } { fail .Unsupported }
+    fn utimes(id: u32, path: [u8], atime: i64, mtime: i64) fails { files.Error } { fail .Unsupported }
+    fn version(id: u32, mut out: Vec<u8>) fails { files.Error } { request(remotes, id, OP_VERSION, "/", "", mut out)? }
+    fn clock(id: u32, now: i64) {}
+
+    fn operation(id: u32, operation: [u8]) {
+        remotes.with_mutex { mut all =>
+            let i = all.at(id)
+            all.all[i].operation = operation.to_vec()
+        }
+    }
+
+    fn attempt(id: u32, pending: bool) { ended_attempt(remotes, id, pending) }
+
+    fn commit(id: u32, mut upper: files.Volume, request: files.Request) -> files.Reply fails { files.Error } {
+        remotes.with_mutex { mut all => {
+            let i = all.at(id)
+            if all.all[i].owner.is_empty() { fail .Storage }
+            provide { files.Host.None } { all.all[i].owner[0].apply(mut upper, files.Access {}, request, .None)? }
+        } }
+    }
+
+    fn replace(id: u32, mut upper: files.Volume, note: [u8; 32]) fails { files.Error } {
+        remotes.with_mutex { mut all => {
+            let i = all.at(id)
+            if all.all[i].owner.is_empty() { fail .Storage }
+            all.all[i].owner[0].replace(mut upper, note)?
+        } }
+    }
+
+    fn before(access: files.Access, request: files.Request) -> Option<files.Replay> fails { files.Error } { .None }
+    fn after(volume: files.Volume, result: Result<files.Reply, files.Error>) fails { files.Error } {}
+}
