@@ -10,7 +10,7 @@ struct Step { node: u32, stage: u8 = 0 }
 
 /// Walks the tree for one file with short circuits. With a script, actions other than `-prune`,
 /// `-delete` and `-quit` wait for the script, and `-exec` counts as true.
-fn evaluate(mut sh: shell.Shell, mut f: Finder, e: Expression, at: Entry) -> bool needs { files.Host } fails { shell.Error } {
+fn evaluate(mut sh: shell.Shell, mut f: Finder, e: Expression, at: Entry) -> bool needs { shell.Host } fails { shell.Error } {
     let stack = std.mem.take(mut f.stack)
     stack.clear()
     stack.push(Step { node: e.root })
@@ -40,7 +40,7 @@ fn evaluate(mut sh: shell.Shell, mut f: Finder, e: Expression, at: Entry) -> boo
 }
 
 /// Whether a file passes a test. An action does its work and passes.
-priv fn holds(mut sh: shell.Shell, mut f: Finder, n: Node, at: Entry) -> bool needs { files.Host } fails { shell.Error } {
+priv fn holds(mut sh: shell.Shell, mut f: Finder, n: Node, at: Entry) -> bool needs { shell.Host } fails { shell.Error } {
     match n {
         .Name { pattern, fold } => shell.glob.matches(pattern, name_of(at.path), fold)
         .Path { pattern, fold } => shell.glob.matches(pattern, at.path, fold)
@@ -100,12 +100,12 @@ priv fn kind_of(at: Entry) -> u8 {
 
 /// The type of the file a link names, as `-xtype` and `%Y` read it, or `None` for a link that leads
 /// nowhere.
-priv fn target_kind(mut sh: shell.Shell, at: Entry) -> Option<u8> needs { files.Host } {
+priv fn target_kind(mut sh: shell.Shell, at: Entry) -> Option<u8> needs { shell.Host } {
     if !at.link { return .Some(kind_of(at)) }
     .Some(if sh.stat(at.path)?.directory { 'd' } else { 'f' })
 }
 
-priv fn link_target(mut sh: shell.Shell, at: Entry) -> Option<Vec<u8>> needs { files.Host } {
+priv fn link_target(mut sh: shell.Shell, at: Entry) -> Option<Vec<u8>> needs { shell.Host } {
     match try sh.volume_op(files.Request { op: .Readlink, path: at.path }) { .Ok(r) => .Some(sh.reply_data(r).to_vec()), .Err(_) => .None }
 }
 
@@ -113,7 +113,7 @@ priv fn time_of(at: Entry, field: TimeField) -> i64 {
     match field { .Access => at.meta.atime, .Change => at.meta.ctime, .Modify => at.meta.mtime }
 }
 
-priv fn delete(mut sh: shell.Shell, mut f: Finder, at: Entry) -> bool needs { files.Host } {
+priv fn delete(mut sh: shell.Shell, mut f: Finder, at: Entry) -> bool needs { shell.Host } {
     if at.depth == 0 && at.path[..] == b"." { return true }
     if !sh.has_volume() { return false }
     let full = sh.resolve(at.path)
@@ -135,7 +135,7 @@ fn push_quoted(mut s: Vec<u8>, text: [u8]) {
 
 /// Writes one file's expression as a shell command: tests the volume decides become `true` or
 /// `false`, and actions become the commands that carry them out.
-fn push_line(mut sh: shell.Shell, mut f: Finder, e: Expression, at: Entry) needs { files.Host } fails { shell.Error } {
+fn push_line(mut sh: shell.Shell, mut f: Finder, e: Expression, at: Entry) needs { shell.Host } fails { shell.Error } {
     let stack = std.mem.take(mut f.stack)
     stack.clear()
     stack.push(Step { node: e.root })
@@ -164,7 +164,7 @@ fn push_line(mut sh: shell.Shell, mut f: Finder, e: Expression, at: Entry) needs
     f.stack = stack
 }
 
-priv fn push_leaf(mut sh: shell.Shell, mut f: Finder, n: Node, at: Entry) needs { files.Host } fails { shell.Error } {
+priv fn push_leaf(mut sh: shell.Shell, mut f: Finder, n: Node, at: Entry) needs { shell.Host } fails { shell.Error } {
     match n {
         .Print(end) => {
             let text = at.path.clone()
@@ -248,7 +248,7 @@ priv fn digits(n: u64) -> Vec<u8> {
 }
 
 /// The value of one `-printf` directive, or `None` for an unknown one.
-priv fn directive(mut sh: shell.Shell, at: Entry, c: u8) -> Option<Vec<u8>> needs { files.Host } {
+priv fn directive(mut sh: shell.Shell, at: Entry, c: u8) -> Option<Vec<u8>> needs { shell.Host } {
     .Some(match c {
         'p' => at.path.clone()
         'f' => name_of(at.path).to_vec()
@@ -312,7 +312,7 @@ priv fn small_number(s: [u8], mut i: u64) -> u64 {
 
 /// Writes a `-printf` format for one file: directives with flags, widths and precisions, and
 /// backslash escapes.
-priv fn format(mut sh: shell.Shell, at: Entry, form: [u8], mut out: Vec<u8>) needs { files.Host } {
+priv fn format(mut sh: shell.Shell, at: Entry, form: [u8], mut out: Vec<u8>) needs { shell.Host } {
     let i: u64 = 0
     while i < form.len() {
         let c = form[i]

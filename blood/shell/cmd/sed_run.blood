@@ -69,7 +69,7 @@ struct Exec {
 }
 
 /// Reads the next chunk of a lazy input.
-priv fn Exec.load(mut x: Exec, mut sh: shell.Shell) needs { files.Host } fails { shell.Error } {
+priv fn Exec.load(mut x: Exec, mut sh: shell.Shell) needs { shell.Host } fails { shell.Error } {
     let .Some(l) = x.input.lazy else { return }
     let data = sh.read_range(l.full, l.offset, CHUNK)?
     x.input.body.push_bytes(data)
@@ -79,7 +79,7 @@ priv fn Exec.load(mut x: Exec, mut sh: shell.Shell) needs { files.Host } fails {
 @inline
 priv fn Exec.loaded(x: Exec) -> bool { match x.input.lazy { .Some(l) => l.done, .None => true } }
 
-priv fn Exec.at_last(mut x: Exec, mut sh: shell.Shell) -> bool needs { files.Host } fails { shell.Error } {
+priv fn Exec.at_last(mut x: Exec, mut sh: shell.Shell) -> bool needs { shell.Host } fails { shell.Error } {
     if x.input.lazy is .None { return x.pos >= x.input.count }
     while !x.loaded() && x.input.at >= x.input.body.len() { x.load(mut sh)? }
     x.input.at >= x.input.body.len()
@@ -93,7 +93,7 @@ priv fn Exec.emit(mut x: Exec, text: [u8], newline: bool) {
 }
 
 /// Prints the pattern space, without the newline that the last line lacks.
-priv fn Exec.emit_pattern(mut x: Exec, mut sh: shell.Shell) needs { files.Host } fails { shell.Error } {
+priv fn Exec.emit_pattern(mut x: Exec, mut sh: shell.Shell) needs { shell.Host } fails { shell.Error } {
     let last = x.at_last(mut sh)?
     let n = x.input.body.len()
     let bare = last && if x.input.lazy is .Some(_) { n > 0 && x.input.body[n - 1] != x.delim } else { x.input.bare_end }
@@ -113,7 +113,7 @@ priv fn Exec.file_name(x: Exec) -> Vec<u8> {
     x.input.name.clone()
 }
 
-priv fn Exec.matches(mut x: Exec, mut sh: shell.Shell, script: Script, a: Address) -> bool needs { files.Host } fails { shell.Error } {
+priv fn Exec.matches(mut x: Exec, mut sh: shell.Shell, script: Script, a: Address) -> bool needs { shell.Host } fails { shell.Error } {
     match a {
         .Line(n) => x.line == n
         .Last => x.at_last(mut sh)?
@@ -128,7 +128,7 @@ priv fn Exec.matches(mut x: Exec, mut sh: shell.Shell, script: Script, a: Addres
 }
 
 /// Whether the addresses of command `k` take the line.
-priv fn Exec.selects(mut x: Exec, mut sh: shell.Shell, script: Script, k: u64) -> bool needs { files.Host } fails { shell.Error } {
+priv fn Exec.selects(mut x: Exec, mut sh: shell.Shell, script: Script, k: u64) -> bool needs { shell.Host } fails { shell.Error } {
     let cmd = script.cmds[k]
     let .Some(from) = cmd.from else { return true }
     let .Some(to) = cmd.to else { return x.matches(mut sh, script, from)? }
@@ -200,7 +200,7 @@ priv fn push_replacement(mut out: Vec<u8>, s: [u8], repl: [u8], spans: [Option<s
 }
 
 /// Runs an `s`. Returns whether it replaced anything.
-priv fn Exec.substitute(mut x: Exec, mut sh: shell.Shell, script: Script, cmd: Command) -> bool needs { files.Host } fails { shell.Error } {
+priv fn Exec.substitute(mut x: Exec, mut sh: shell.Shell, script: Script, cmd: Command) -> bool needs { shell.Host } fails { shell.Error } {
     if cmd.regex is .Some(_) { x.last = cmd.regex }
     let .Some(re) = x.last else { return false }
     let s = x.pattern[..]
@@ -234,7 +234,7 @@ priv fn Exec.substitute(mut x: Exec, mut sh: shell.Shell, script: Script, cmd: C
 }
 
 /// Runs the pattern space as a script and takes its output, without one last newline.
-priv fn Exec.run_pattern(mut x: Exec, mut sh: shell.Shell) needs { files.Host } {
+priv fn Exec.run_pattern(mut x: Exec, mut sh: shell.Shell) needs { shell.Host } {
     let r = sh.run_apart(x.pattern, "")
     x.pattern = r.stdout.clone()
     if !x.pattern.is_empty() && x.pattern[x.pattern.len() - 1] == '\n' { x.pattern.truncate(x.pattern.len() - 1) }
@@ -262,7 +262,7 @@ priv fn Exec.list(mut x: Exec, o: Options, width: Option<u64>) {
 }
 
 /// Writes a line for `w`.
-priv fn Exec.write_to(mut x: Exec, mut sh: shell.Shell, o: Options, path: [u8], len: u64) needs { files.Host } fails { shell.Error } {
+priv fn Exec.write_to(mut x: Exec, mut sh: shell.Shell, o: Options, path: [u8], len: u64) needs { shell.Host } fails { shell.Error } {
     if path == b"/dev/stdout" {
         // With `-i` the output goes to the file, and this path is still sed's own output.
         if o.in_place is .Some(_) { x.stdout.push_bytes(x.pattern[..len]); x.stdout.push(x.delim) } else { x.out.push_bytes(x.pattern[..len]); x.out.push(x.delim) }
@@ -280,7 +280,7 @@ priv fn Exec.write_to(mut x: Exec, mut sh: shell.Shell, o: Options, path: [u8], 
 priv fn Exec.first_line(x: Exec) -> u64 { shell.find_or_end(x.pattern, 0, '\n') }
 
 /// Runs the command at `pc`, and moves `pc` to the next one.
-priv fn Exec.step(mut x: Exec, mut sh: shell.Shell, o: Options, script: Script, mut pc: u64) -> Flow needs { files.Host } fails { shell.Error } {
+priv fn Exec.step(mut x: Exec, mut sh: shell.Shell, o: Options, script: Script, mut pc: u64) -> Flow needs { shell.Host } fails { shell.Error } {
     let k = pc
     let cmd = script.cmds[k]
     if x.selects(mut sh, script, k)? == cmd.negate {
@@ -352,7 +352,7 @@ priv fn Exec.step(mut x: Exec, mut sh: shell.Shell, o: Options, script: Script, 
 }
 
 /// Puts the next line of a file after the line, for `R`.
-priv fn Exec.read_one(mut x: Exec, mut sh: shell.Shell, path: [u8]) needs { files.Host } {
+priv fn Exec.read_one(mut x: Exec, mut sh: shell.Shell, path: [u8]) needs { shell.Host } {
     let k: u64 = 0
     while k < x.readers.len() && x.readers[k].path[..] != path { k += 1 }
     if k == x.readers.len() {
@@ -369,7 +369,7 @@ priv fn Exec.read_one(mut x: Exec, mut sh: shell.Shell, path: [u8]) needs { file
 }
 
 /// Reads the next line into the pattern space, after what it holds if `append`.
-priv fn Exec.read_line(mut x: Exec, mut sh: shell.Shell, append: bool) needs { files.Host } fails { shell.Error } {
+priv fn Exec.read_line(mut x: Exec, mut sh: shell.Shell, append: bool) needs { shell.Host } fails { shell.Error } {
     let end = shell.find_or_end(x.input.body, x.input.at, x.delim)
     while end == x.input.body.len() && !x.loaded() {
         x.load(mut sh)?
@@ -391,7 +391,7 @@ priv fn Exec.flush(mut x: Exec) {
 }
 
 /// Runs the script over the input.
-fn Exec.run(mut x: Exec, mut sh: shell.Shell, o: Options, script: Script) needs { files.Host } fails { shell.Error } {
+fn Exec.run(mut x: Exec, mut sh: shell.Shell, o: Options, script: Script) needs { shell.Host } fails { shell.Error } {
     let restart = false
     let bound = (script.cmds.len() * 64 + 1024) * (x.input.count + 1)
     while restart || !x.at_last(mut sh)? {

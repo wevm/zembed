@@ -82,7 +82,7 @@ pub fn file_lines(data: [u8]) -> Vec<Vec<u8>> {
 }
 
 /// Reads the history file into an empty list, without its timestamps.
-pub fn Shell.load_history(mut sh: Shell) needs { files.Host } {
+pub fn Shell.load_history(mut sh: Shell) needs { Host } {
     let path = sh.scalar_or("HISTFILE", "")
     if path.is_empty() || !sh.history.lines.is_empty() { return }
     let .Ok(data) = try sh.read_path(path) else { return }
@@ -92,7 +92,7 @@ pub fn Shell.load_history(mut sh: Shell) needs { files.Host } {
 
 /// Saves the session's lines as a shell that exits does: it appends them, or writes the whole list
 /// where the session added more than the list holds and `append` is false.
-pub fn Shell.save_history(mut sh: Shell, append: bool) needs { files.Host } {
+pub fn Shell.save_history(mut sh: Shell, append: bool) needs { Host } {
     let path = sh.scalar_or("HISTFILE", "")
     if !sh.env.options.history || path.is_empty() || sh.history.session == 0 { return }
     if sh.history.session.to_u64() > sh.history.lines.len() && !append {
@@ -103,7 +103,7 @@ pub fn Shell.save_history(mut sh: Shell, append: bool) needs { files.Host } {
 }
 
 /// Keeps the last HISTFILESIZE lines of the history file.
-pub fn Shell.size_history_file(mut sh: Shell) needs { files.Host } {
+pub fn Shell.size_history_file(mut sh: Shell) needs { Host } {
     let .Some(size) = parse_u32(sh.scalar_or("HISTFILESIZE", "")) else { return }
     let path = sh.scalar_or("HISTFILE", "")
     if path.is_empty() { return }
@@ -115,14 +115,14 @@ pub fn Shell.size_history_file(mut sh: Shell) needs { files.Host } {
 }
 
 /// Writes the whole list to a file.
-pub fn Shell.write_history(mut sh: Shell, path: [u8]) needs { files.Host } {
+pub fn Shell.write_history(mut sh: Shell, path: [u8]) needs { Host } {
     let out: Vec<u8> = []
     for l in sh.history.lines { out.push_bytes(l); out.push('\n') }
     let _ = try sh.file_op(.Put, path, out)
 }
 
 /// Appends the last lines that the session added to a file.
-pub fn Shell.append_history(mut sh: Shell, path: [u8]) needs { files.Host } {
+pub fn Shell.append_history(mut sh: Shell, path: [u8]) needs { Host } {
     let n = sh.history.lines.len()
     let out: Vec<u8> = []
     for l in sh.history.lines[n.saturating_sub(sh.history.session.to_u64())..] { out.push_bytes(l); out.push('\n') }
@@ -154,7 +154,7 @@ priv fn Shell.history_event(sh: Shell, spec: [u8]) -> Option<Vec<u8>> {
 }
 
 /// Expands `!!`, `!N`, `!-N` and `!PREFIX` in a line. Returns `None` where the line has none.
-pub fn Shell.expand_events(mut sh: Shell, line: [u8]) -> Option<Vec<u8>> needs { files.Host } fails { Error } {
+pub fn Shell.expand_events(mut sh: Shell, line: [u8]) -> Option<Vec<u8>> needs { Host } fails { Error } {
     if !has_byte(line, '!') { return .None }
     let out: Vec<u8> = []
     let changed = false

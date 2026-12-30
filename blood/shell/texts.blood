@@ -11,7 +11,7 @@ pub const RG_SHORT: u64 = 2
 pub const RG_LONG: u64 = 3
 
 /// Writes a help text to standard output.
-pub fn write(mut sh: shell.Shell, index: u64) needs { files.Host } fails { shell.Error } {
+pub fn write(mut sh: shell.Shell, index: u64) needs { shell.Host } fails { shell.Error } {
     let packed: Vec<u8> = []
     let bits: u32 = 0
     let held: u32 = 0

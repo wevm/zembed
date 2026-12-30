@@ -2,7 +2,7 @@ namespace shell.jq
 
 /// What `script` writes to standard output, and its status.
 fn ran(script: [u8], input: [u8]) -> (Vec<u8>, u8) {
-    provide { files.Host.None } {
+    provide { files.Host.None, shell.Commands.None } {
         let v = files.Volume.new()
         let made = try v.apply(files.Access { read: b"/work", write: b"/work" }, files.Request { op: .Mkdir, path: b"/work", whole: true })
         assert made is .Ok(_)

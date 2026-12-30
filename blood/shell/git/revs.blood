@@ -6,7 +6,7 @@ namespace shell.git
 const MAX_COMMITS: u64 = 1 << 20
 
 /// The ref that a name means, in the order of git's `dwim_ref`.
-fn Repo.ref_of(r: Repo, mut sh: shell.Shell, name: [u8]) -> Option<Vec<u8>> needs { files.Host } {
+fn Repo.ref_of(r: Repo, mut sh: shell.Shell, name: [u8]) -> Option<Vec<u8>> needs { shell.Host } {
     if name.is_empty() { return .None }
     for (before, after) in [("", ""), ("refs/", ""), ("refs/tags/", ""), ("refs/heads/", ""), ("refs/remotes/", ""), ("refs/remotes/", "/HEAD")] {
         let ref = shell.concat([before, name, after])
@@ -16,7 +16,7 @@ fn Repo.ref_of(r: Repo, mut sh: shell.Shell, name: [u8]) -> Option<Vec<u8>> need
 }
 
 /// The object that a revision names.
-fn Repo.resolve(r: Repo, mut sh: shell.Shell, text: [u8]) -> Option<[u8; 20]> needs { files.Host } fails { Corrupt, Missing } {
+fn Repo.resolve(r: Repo, mut sh: shell.Shell, text: [u8]) -> Option<[u8; 20]> needs { shell.Host } fails { Corrupt, Missing } {
     // The name of a ref has no `~` and no `^`, so the first one starts the steps.
     let i: u64 = 0
     while i < text.len() && text[i] != '~' && text[i] != '^' { i += 1 }
@@ -47,7 +47,7 @@ fn Repo.resolve(r: Repo, mut sh: shell.Shell, text: [u8]) -> Option<[u8; 20]> ne
     .Some(id)
 }
 
-priv fn Repo.resolve_name(r: Repo, mut sh: shell.Shell, name: [u8]) -> Option<[u8; 20]> needs { files.Host } {
+priv fn Repo.resolve_name(r: Repo, mut sh: shell.Shell, name: [u8]) -> Option<[u8; 20]> needs { shell.Host } {
     if name.is_empty() || name == b"@" { return r.head(mut sh) }
     if shell.starts(name, "stash@{") { return r.resolve_ref(mut sh, "refs/stash") }
     if r.ref_of(mut sh, name) is .Some(ref) { return r.resolve_ref(mut sh, ref) }
@@ -62,7 +62,7 @@ priv fn Repo.resolve_name(r: Repo, mut sh: shell.Shell, name: [u8]) -> Option<[u
 }
 
 /// The object files below the directory of two digits.
-priv fn object_names(mut sh: shell.Shell, r: Repo, digits: [u8]) -> Vec<Vec<u8>> needs { files.Host } {
+priv fn object_names(mut sh: shell.Shell, r: Repo, digits: [u8]) -> Vec<Vec<u8>> needs { shell.Host } {
     sh.list_dir(shell.concat([r.dir, "/objects/", digits]))
 }
 
@@ -78,7 +78,7 @@ priv fn find_prefix(names: [Vec<u8>], hex: [u8]) -> Option<[u8; 20]> {
 }
 
 /// The shortest name of an object, of at least seven digits, that no other object shares.
-fn Repo.abbrev(r: Repo, mut sh: shell.Shell, id: [u8; 20]) -> Vec<u8> needs { files.Host } {
+fn Repo.abbrev(r: Repo, mut sh: shell.Shell, id: [u8; 20]) -> Vec<u8> needs { shell.Host } {
     let h = hex_of(id)
     let names = object_names(mut sh, r, h[..2])
     let n: u64 = 7
@@ -88,7 +88,7 @@ fn Repo.abbrev(r: Repo, mut sh: shell.Shell, id: [u8; 20]) -> Vec<u8> needs { fi
 }
 
 /// The two commits that `A..B` or two names mean.
-fn Repo.range(r: Repo, mut sh: shell.Shell, names: [Vec<u8>]) -> Option<([u8; 20], [u8; 20])> needs { files.Host } fails { Corrupt, Missing } {
+fn Repo.range(r: Repo, mut sh: shell.Shell, names: [Vec<u8>]) -> Option<([u8; 20], [u8; 20])> needs { shell.Host } fails { Corrupt, Missing } {
     let left = names[0].clone()
     let right: Vec<u8> = []
     if names.len() == 1 {
@@ -110,7 +110,7 @@ priv struct Queued { id: [u8; 20], time: i64, seq: u64, parents: Vec<[u8; 20]> }
 
 priv struct DateQueue { items: Vec<Queued> = [], seen: shell.Table<bool>, reached: u64 = 0 }
 
-priv fn DateQueue.add(mut q: DateQueue, mut sh: shell.Shell, r: Repo, id: [u8; 20]) needs { files.Host } fails { Corrupt, Missing } {
+priv fn DateQueue.add(mut q: DateQueue, mut sh: shell.Shell, r: Repo, id: [u8; 20]) needs { shell.Host } fails { Corrupt, Missing } {
     if q.seen.has(id) { return }
     let _ = q.seen.put(id, true)
     let c = r.commit(mut sh, id)?
@@ -132,7 +132,7 @@ priv fn DateQueue.take(mut q: DateQueue) -> Option<Queued> {
 /// The commits that `include` reaches and `exclude` does not, newest first, as `rev-list` lists them.
 fn Repo.walk(
     r: Repo, mut sh: shell.Shell, include: [[u8; 20]], exclude: [[u8; 20]],
-) -> Vec<[u8; 20]> needs { files.Host } fails { shell.Error, Corrupt, Missing } {
+) -> Vec<[u8; 20]> needs { shell.Host } fails { shell.Error, Corrupt, Missing } {
     let hidden = r.reach(mut sh, exclude)?
     let q = DateQueue { seen: shell.Table.new() }
     for id in include { q.add(mut sh, r, id)? }
@@ -146,7 +146,7 @@ fn Repo.walk(
 }
 
 /// The set of commits that `starts` reach.
-fn Repo.reach(r: Repo, mut sh: shell.Shell, starts: [[u8; 20]]) -> shell.Table<bool> needs { files.Host } fails { shell.Error, Corrupt, Missing } {
+fn Repo.reach(r: Repo, mut sh: shell.Shell, starts: [[u8; 20]]) -> shell.Table<bool> needs { shell.Host } fails { shell.Error, Corrupt, Missing } {
     let seen: shell.Table<bool> = shell.Table.new()
     let stack = starts.to_vec()
     while stack.try_pop() is .Some(id) {
@@ -161,7 +161,7 @@ fn Repo.reach(r: Repo, mut sh: shell.Shell, starts: [[u8; 20]]) -> shell.Table<b
 struct Upstream { name: Vec<u8>, ahead: u64, behind: u64 }
 
 /// The branch that `branch` tracks, and the commits that each has and the other lacks.
-fn Repo.upstream(r: Repo, mut sh: shell.Shell, branch: [u8]) -> Option<Upstream> needs { files.Host } fails { shell.Error, Corrupt, Missing } {
+fn Repo.upstream(r: Repo, mut sh: shell.Shell, branch: [u8]) -> Option<Upstream> needs { shell.Host } fails { shell.Error, Corrupt, Missing } {
     let .Some(remote) = r.config(mut sh, shell.concat(["branch.", branch, ".remote"])) else { return .None }
     let .Some(merge) = r.config(mut sh, shell.concat(["branch.", branch, ".merge"])) else { return .None }
     let name = shell.concat([remote, "/", if shell.starts(merge, "refs/heads/") { merge[11..] } else { merge[..] }])

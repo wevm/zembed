@@ -53,13 +53,13 @@ struct Hit { path: Vec<u8>, directory: bool }
 struct Stop { status: u8 }
 
 /// Reports a wrong command line as clap words it.
-priv fn clap(mut sh: shell.Shell, parts: [[u8]], usage: [u8]) -> Option<Stop> needs { files.Host } {
+priv fn clap(mut sh: shell.Shell, parts: [[u8]], usage: [u8]) -> Option<Stop> needs { shell.Host } {
     let tail = if usage.is_empty() { [] } else { shell.concat(["Usage: ", usage, "\n\n"]) }
     sh.usage(["error: ", shell.concat(parts)[..], "\n\n", tail[..], "For more information, try '--help'."])
     .Some(Stop { status: 2 })
 }
 
-priv fn complain(mut sh: shell.Shell, parts: [[u8]]) -> Option<Stop> needs { files.Host } {
+priv fn complain(mut sh: shell.Shell, parts: [[u8]]) -> Option<Stop> needs { shell.Host } {
     sh.usage(["[fd error]: ", shell.concat(parts)[..]])
     .Some(Stop { status: 1 })
 }
@@ -80,7 +80,7 @@ priv fn parse_size(text: [u8]) -> Option<SizeTest> {
 }
 
 /// Applies an option with a value.
-priv fn set_value(mut sh: shell.Shell, mut o: Options, name: [u8], v: [u8]) -> Option<Stop> needs { files.Host } {
+priv fn set_value(mut sh: shell.Shell, mut o: Options, name: [u8], v: [u8]) -> Option<Stop> needs { shell.Host } {
     if name == b"type" {
         // Each type is its first letter, except `executable`, which is `x`.
         let t: u8 = if v == b"executable" { 'x' } else if v.is_empty() { 0 } else { v[0] }
@@ -165,7 +165,7 @@ priv fn takes_value(name: [u8]) -> bool {
 }
 
 /// Reads the options and operands.
-priv fn parse(mut sh: shell.Shell, argv: [Vec<u8>], mut o: Options) -> Option<Stop> needs { files.Host } fails { shell.Error } {
+priv fn parse(mut sh: shell.Shell, argv: [Vec<u8>], mut o: Options) -> Option<Stop> needs { shell.Host } fails { shell.Error } {
     let operands: Vec<Vec<u8>> = []
     let i: u64 = 1
     let ended = false
@@ -196,7 +196,7 @@ priv fn parse(mut sh: shell.Shell, argv: [Vec<u8>], mut o: Options) -> Option<St
 }
 
 /// Reads the letters of the word before `i`.
-priv fn letters(mut sh: shell.Shell, mut o: Options, argv: [Vec<u8>], mut i: u64) -> Option<Stop> needs { files.Host } fails { shell.Error } {
+priv fn letters(mut sh: shell.Shell, mut o: Options, argv: [Vec<u8>], mut i: u64) -> Option<Stop> needs { shell.Host } fails { shell.Error } {
     let arg = argv[i - 1][..]
     if arg == b"-h" {
         shell.texts.write(mut sh, shell.texts.FD_SHORT)?
@@ -216,7 +216,7 @@ priv fn letters(mut sh: shell.Shell, mut o: Options, argv: [Vec<u8>], mut i: u64
 }
 
 /// Reads the long option before `i`.
-priv fn long(mut sh: shell.Shell, mut o: Options, argv: [Vec<u8>], mut i: u64) -> Option<Stop> needs { files.Host } fails { shell.Error } {
+priv fn long(mut sh: shell.Shell, mut o: Options, argv: [Vec<u8>], mut i: u64) -> Option<Stop> needs { shell.Host } fails { shell.Error } {
     if argv[i - 1][..] == b"--help" {
         shell.texts.write(mut sh, shell.texts.FD_LONG)?
         return .Some(Stop { status: 0 })
@@ -297,7 +297,7 @@ priv fn stem(p: [u8]) -> [u8] {
 struct Filters { patterns: Vec<shell.regex.Regex> = [], excludes: Vec<shell.regex.Regex> = [] }
 
 /// Whether an entry passes the filters. `full` is its absolute path.
-priv fn passes(mut sh: shell.Shell, o: Options, f: Filters, e: shell.walk.Entry, full: [u8]) -> bool needs { files.Host } fails { shell.Error } {
+priv fn passes(mut sh: shell.Shell, o: Options, f: Filters, e: shell.walk.Entry, full: [u8]) -> bool needs { shell.Host } fails { shell.Error } {
     if e.depth < o.min_depth { return false }
     let name = name_of(e.path)
     if !o.types.is_empty() && !has_type(mut sh, o.types, e, full) { return false }
@@ -322,7 +322,7 @@ priv fn passes(mut sh: shell.Shell, o: Options, f: Filters, e: shell.walk.Entry,
 }
 
 /// Whether an entry has one of the types. `empty` filters what the others let through.
-priv fn has_type(mut sh: shell.Shell, types: [u8], e: shell.walk.Entry, full: [u8]) -> bool needs { files.Host } {
+priv fn has_type(mut sh: shell.Shell, types: [u8], e: shell.walk.Entry, full: [u8]) -> bool needs { shell.Host } {
     let any = false
     let others = false
     for t in types {
@@ -356,7 +356,7 @@ priv fn excluded(f: Filters, rel: [u8]) -> bool fails { shell.Error } {
 }
 
 /// Walks one search path and appends the results that pass.
-priv fn search(mut sh: shell.Shell, o: Options, f: Filters, root: [u8], shown: [u8], mut out: Vec<Hit>) needs { files.Host } fails { shell.Error } {
+priv fn search(mut sh: shell.Shell, o: Options, f: Filters, root: [u8], shown: [u8], mut out: Vec<Hit>) needs { shell.Host } fails { shell.Error } {
     let skip = shown.len() + if shown.is_empty() || shell.ends(shown, "/") { 0 } else { 1 }
     // Entries below these are left out, since `--prune` or `--ignore-contain` ends there.
     let pruned: Vec<u8> = []
@@ -402,7 +402,7 @@ priv fn placeholders(arg: [u8], path: [u8]) -> Option<Vec<u8>> {
 }
 
 /// Runs one command line in a shell of its own.
-priv fn run_line(mut sh: shell.Shell, o: Options, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } {
+priv fn run_line(mut sh: shell.Shell, o: Options, argv: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error } {
     let line: Vec<u8> = []
     if o.base is .Some(b) {
         line.push_str("cd ")
@@ -420,7 +420,7 @@ priv fn run_line(mut sh: shell.Shell, o: Options, argv: [Vec<u8>]) -> u8 needs {
     r.status
 }
 
-priv fn run_each(mut sh: shell.Shell, o: Options, hits: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } {
+priv fn run_each(mut sh: shell.Shell, o: Options, hits: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error } {
     let status: u8 = 0
     for path in hits {
         for command in o.each {
@@ -439,7 +439,7 @@ priv fn run_each(mut sh: shell.Shell, o: Options, hits: [Vec<u8>]) -> u8 needs {
     status
 }
 
-priv fn run_batch(mut sh: shell.Shell, o: Options, command: [Vec<u8>], hits: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } {
+priv fn run_batch(mut sh: shell.Shell, o: Options, command: [Vec<u8>], hits: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error } {
     if hits.is_empty() { return 0 }
     let argv: Vec<Vec<u8>> = []
     let any = false
@@ -485,7 +485,7 @@ priv fn display(o: Options, h: Hit, implicit: bool) -> Vec<u8> {
 
 /// Writes a result as fd colors it: the parent and the slash at the end as a directory, and the name
 /// in its own style.
-priv fn push_colored(mut sh: shell.Shell, mut out: Vec<u8>, c: shell.lscolors.Colors, text: [u8], h: Hit) needs { files.Host } {
+priv fn push_colored(mut sh: shell.Shell, mut out: Vec<u8>, c: shell.lscolors.Colors, text: [u8], h: Hit) needs { shell.Host } {
     let shown = if h.directory { text[..text.len() - 1] } else { text }
     let cut = match shell.last_index_of(shown, '/') { .Some(k) => k + 1, .None => 0 }
     let dir = c.directory() ?? shell.lscolors.Style {}
@@ -498,7 +498,7 @@ priv fn push_colored(mut sh: shell.Shell, mut out: Vec<u8>, c: shell.lscolors.Co
 }
 
 /// Reports a pattern that cannot match a name.
-priv fn check_patterns(mut sh: shell.Shell, o: Options) -> Option<Stop> needs { files.Host } {
+priv fn check_patterns(mut sh: shell.Shell, o: Options) -> Option<Stop> needs { shell.Host } {
     for p in o.patterns {
         if !o.full && shell.has_byte(p, '/') {
             return complain(mut sh, [
@@ -514,7 +514,7 @@ priv fn check_patterns(mut sh: shell.Shell, o: Options) -> Option<Stop> needs { 
     .None
 }
 
-priv fn compile_all(mut sh: shell.Shell, o: Options) -> Option<Filters> needs { files.Host } {
+priv fn compile_all(mut sh: shell.Shell, o: Options) -> Option<Filters> needs { shell.Host } {
     let f = Filters {}
     for p in o.patterns {
         if p.is_empty() { continue }
@@ -535,7 +535,7 @@ priv fn compile_all(mut sh: shell.Shell, o: Options) -> Option<Filters> needs { 
 }
 
 /// Reports a wrong expression, with a caret under the group that stays open.
-priv fn report_pattern(mut sh: shell.Shell, p: [u8]) needs { files.Host } {
+priv fn report_pattern(mut sh: shell.Shell, p: [u8]) needs { shell.Host } {
     let depth: u32 = 0
     let first: u64 = 0
     let k: u64 = 0
@@ -560,7 +560,7 @@ priv fn report_pattern(mut sh: shell.Shell, p: [u8]) needs { files.Host } {
 }
 
 /// Reports options that cannot go together.
-priv fn conflicts(mut sh: shell.Shell, o: Options) -> Option<Stop> needs { files.Host } {
+priv fn conflicts(mut sh: shell.Shell, o: Options) -> Option<Stop> needs { shell.Host } {
     if o.glob && o.fixed { return clap(mut sh, ["the argument '--glob' cannot be used with '--fixed-strings'"], "fd --glob <pattern> [path]...") }
     if o.exact_depth && o.max_depth {
         return clap(mut sh, ["the argument '--exact-depth <depth>' cannot be used with '--max-depth <depth>'"], "fd --exact-depth <depth> [pattern] [path]...")
@@ -575,7 +575,7 @@ priv fn conflicts(mut sh: shell.Shell, o: Options) -> Option<Stop> needs { files
     if n > 1 { clap(mut sh, ["Only one placeholder allowed for batch commands"], usage) } else { .None }
 }
 
-pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } {
+pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error } {
     let o = Options {}
     if parse(mut sh, argv, mut o)? is .Some(stop) { return stop.status }
     if conflicts(mut sh, o) is .Some(stop) { return stop.status }
@@ -611,7 +611,7 @@ pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fail
     finish(mut sh, o, hits, implicit)?
 }
 
-priv fn finish(mut sh: shell.Shell, o: Options, hits: [Hit], implicit: bool) -> u8 needs { files.Host } fails { shell.Error } {
+priv fn finish(mut sh: shell.Shell, o: Options, hits: [Hit], implicit: bool) -> u8 needs { shell.Host } fails { shell.Error } {
     if o.quiet { return if hits.is_empty() { 1 } else { 0 } }
     if o.before || o.walk.max_depth is .Some(0) { return 0 }
     if !o.each.is_empty() || o.batch is .Some(_) {

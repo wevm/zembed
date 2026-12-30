@@ -8,7 +8,7 @@ const MAX_YES: u64 = 64 << 20
 const CAT_CHUNK: u64 = 256 << 10
 
 /// Writes its operands, or `y`, one line at a time until the pipe closes.
-pub fn yes(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } {
+pub fn yes(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error } {
     let from = sh.unpark() ?? shell.Resume {}
     let line = if argv.len() > 1 { shell.join(argv[1..], " ") } else { b"y".to_vec() }
     line.push('\n')
@@ -29,7 +29,7 @@ pub fn yes(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fail
 }
 
 /// Copies standard input to standard output and to each file.
-pub fn tee(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } {
+pub fn tee(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error } {
     let append = false
     let paths: Vec<Vec<u8>> = []
     let done = false
@@ -55,7 +55,7 @@ pub fn tee(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fail
 }
 
 /// Reads a file operand, where `-` is standard input. `None` after a message.
-priv fn input(mut sh: shell.Shell, name: [u8], path: [u8]) -> Option<Vec<u8>> needs { files.Host } {
+priv fn input(mut sh: shell.Shell, name: [u8], path: [u8]) -> Option<Vec<u8>> needs { shell.Host } {
     if path == b"-" { return .Some(sh.take_input()) }
     match try sh.read_path(path) {
         .Ok(data) => .Some(data)
@@ -85,7 +85,7 @@ priv fn order(fold: bool, x: [u8], y: [u8]) -> i64 {
 }
 
 /// Prints the lines only in the first of two sorted files, only in the second, and in both.
-pub fn comm(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } {
+pub fn comm(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error } {
     let o = Comm { delim: b"\t".to_vec() }
     if comm_args(mut sh, argv, mut o) is .Some(status) { return status }
     let .Some(first) = input(mut sh, "comm", o.paths[0]) else { return 1 }
@@ -136,7 +136,7 @@ pub fn comm(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fai
     1
 }
 
-priv fn comm_args(mut sh: shell.Shell, argv: [Vec<u8>], mut o: Comm) -> Option<u8> needs { files.Host } {
+priv fn comm_args(mut sh: shell.Shell, argv: [Vec<u8>], mut o: Comm) -> Option<u8> needs { shell.Host } {
     let done = false
     for arg in argv[1..] {
         if done || arg.len() < 2 || arg[0] != '-' {
@@ -223,7 +223,7 @@ priv fn skips(v: [u8]) -> Option<[u64; 2]> {
     .Some([first, if colon < v.len() { byte_count(v[colon + 1..])? } else { first }])
 }
 
-priv fn cmp_args(mut sh: shell.Shell, argv: [Vec<u8>], mut o: Cmp) -> Option<u8> needs { files.Host } {
+priv fn cmp_args(mut sh: shell.Shell, argv: [Vec<u8>], mut o: Cmp) -> Option<u8> needs { shell.Host } {
     let operands: Vec<Vec<u8>> = []
     let k: u64 = 1
     while k < argv.len() {
@@ -281,7 +281,7 @@ priv fn cmp_args(mut sh: shell.Shell, argv: [Vec<u8>], mut o: Cmp) -> Option<u8>
 }
 
 /// Compares two files byte by byte. Returns 0 if they are equal, 1 if they differ, 2 on trouble.
-pub fn cmp(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } {
+pub fn cmp(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error } {
     let o = Cmp {}
     if cmp_args(mut sh, argv, mut o) is .Some(status) { return status }
     let data: Vec<Vec<u8>> = []
@@ -419,7 +419,7 @@ priv fn long_flag(name: [u8]) -> Option<u8> {
 
 /// Writes each operand in order. Without flags it parks on a full pipe it writes or an empty one
 /// it reads, and goes on from the same operand and offset.
-pub fn cat(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } {
+pub fn cat(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error } {
     let f = CatFlags {}
     let paths: Vec<Vec<u8>> = []
     let done = false
@@ -457,7 +457,7 @@ pub fn cat(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fail
     status
 }
 
-priv fn cat_plain(mut sh: shell.Shell, argv: [Vec<u8>], paths: [Vec<u8>], from: shell.Resume) -> u8 needs { files.Host } fails { shell.Error } {
+priv fn cat_plain(mut sh: shell.Shell, argv: [Vec<u8>], paths: [Vec<u8>], from: shell.Resume) -> u8 needs { shell.Host } fails { shell.Error } {
     let status = from.status
     let offset = from.offset
     for item in from.item..paths.len() {
@@ -481,7 +481,7 @@ priv fn cat_plain(mut sh: shell.Shell, argv: [Vec<u8>], paths: [Vec<u8>], from: 
 enum Streamed { Done, Parked, Other }
 
 /// Copies a file of the volume from `offset` to a captured output in chunks.
-priv fn cat_stream(mut sh: shell.Shell, path: [u8], mut offset: u64) -> Streamed needs { files.Host } fails { shell.Error } {
+priv fn cat_stream(mut sh: shell.Shell, path: [u8], mut offset: u64) -> Streamed needs { shell.Host } fails { shell.Error } {
     let .Out(o) = sh.env.fd(1) else { return .Other }
     if !(sh.k.outs[o].kind is .Capture) { return .Other }
     let .Some(full) = sh.volume_file(path) else { return .Other }
@@ -495,7 +495,7 @@ priv fn cat_stream(mut sh: shell.Shell, path: [u8], mut offset: u64) -> Streamed
 }
 
 /// Copies standard input as it arrives. Returns whether it waits for a pipe.
-priv fn cat_input(mut sh: shell.Shell) -> bool needs { files.Host } fails { shell.Error } {
+priv fn cat_input(mut sh: shell.Shell) -> bool needs { shell.Host } fails { shell.Error } {
     loop {
         if sh.copy_input()? {
             if sh.signal == 13 { return false }

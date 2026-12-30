@@ -4,7 +4,7 @@ namespace shell.cmd.git
 
 /// Runs `git [-C DIR] [-c NAME=VALUE] COMMAND ARGS`. A damaged repository or a missing object ends the
 /// command with git's status for a fatal error.
-pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } {
+pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error } {
     let cwd = sh.env.cwd.clone()
     let status = try { run_command(mut sh, argv)? } catch {
         shell.git.Corrupt {} => shell.git.fatal(mut sh, ["bad object"])
@@ -16,7 +16,7 @@ pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fail
 }
 
 /// Reads the options before the command and runs it in the directory of `-C`.
-priv fn run_command(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error, shell.git.Corrupt, shell.git.Missing } {
+priv fn run_command(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error, shell.git.Corrupt, shell.git.Missing } {
     let set: Vec<shell.git.Override> = []
     // Paths of `-C` count from the shell's directory, not from an earlier `-C`.
     let cwd = sh.env.cwd.clone()

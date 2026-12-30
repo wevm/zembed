@@ -42,18 +42,18 @@ struct Runner {
 }
 
 /// Writes the output so far and then a message.
-fn Runner.message(mut r: Runner, mut sh: shell.Shell, parts: [[u8]]) needs { files.Host } {
+fn Runner.message(mut r: Runner, mut sh: shell.Shell, parts: [[u8]]) needs { shell.Host } {
     r.flush(mut sh)
     let _ = try sh.write(2, shell.concat(parts))
 }
 
-fn Runner.flush(mut r: Runner, mut sh: shell.Shell) needs { files.Host } {
+fn Runner.flush(mut r: Runner, mut sh: shell.Shell) needs { shell.Host } {
     if r.out.is_empty() { return }
     let _ = try sh.write(1, r.out)
     r.out.clear()
 }
 
-fn Runner.output(mut r: Runner, h: Heap, mut sh: shell.Shell, v: Value) needs { files.Host } {
+fn Runner.output(mut r: Runner, h: Heap, mut sh: shell.Shell, v: Value) needs { shell.Host } {
     r.outputs += 1
     r.is_last_true = v.is_true()
     if r.o.seq { r.out.push(0x1e) }
@@ -63,7 +63,7 @@ fn Runner.output(mut r: Runner, h: Heap, mut sh: shell.Shell, v: Value) needs { 
 }
 
 /// Opens the next source and returns its text.
-priv fn Runner.open(mut r: Runner, mut h: Heap, mut sh: shell.Shell) -> Option<Span> needs { files.Host } fails { Stop } {
+priv fn Runner.open(mut r: Runner, mut h: Heap, mut sh: shell.Shell) -> Option<Span> needs { shell.Host } fails { Stop } {
     let data: Vec<u8> = []
     if r.sources.is_empty() {
         if r.has_read_stdin { return .None }
@@ -88,7 +88,7 @@ priv fn Runner.open(mut r: Runner, mut h: Heap, mut sh: shell.Shell) -> Option<S
 }
 
 /// The next input. The text and the values of an open source stay in the heap.
-fn Runner.next_input(mut r: Runner, mut h: Heap, mut sh: shell.Shell) -> Option<Value> needs { files.Host } fails { Stop } {
+fn Runner.next_input(mut r: Runner, mut h: Heap, mut sh: shell.Shell) -> Option<Value> needs { shell.Host } fails { Stop } {
     if !r.o.slurp { return if r.o.raw_input { r.next_line(mut h, mut sh)? } else { r.next_value(mut h, mut sh)? } }
     if r.has_slurped { return .None }
     r.has_slurped = true
@@ -102,7 +102,7 @@ fn Runner.next_input(mut r: Runner, mut h: Heap, mut sh: shell.Shell) -> Option<
     .Some(.Array(h.put_list(all)?))
 }
 
-priv fn Runner.next_line(mut r: Runner, mut h: Heap, mut sh: shell.Shell) -> Option<Value> needs { files.Host } fails { Stop } {
+priv fn Runner.next_line(mut r: Runner, mut h: Heap, mut sh: shell.Shell) -> Option<Value> needs { shell.Host } fails { Stop } {
     // The rounds are those of src/shell/jq/jq.zig, which gives up after several empty files.
     for _ in 0..r.sources.len() + 2 {
         if r.lines is .Some(lines) {
@@ -121,7 +121,7 @@ priv fn Runner.next_line(mut r: Runner, mut h: Heap, mut sh: shell.Shell) -> Opt
     .None
 }
 
-priv fn Runner.next_value(mut r: Runner, mut h: Heap, mut sh: shell.Shell) -> Option<Value> needs { files.Host } fails { Stop } {
+priv fn Runner.next_value(mut r: Runner, mut h: Heap, mut sh: shell.Shell) -> Option<Value> needs { shell.Host } fails { Stop } {
     if r.events.try_pop() is .Some(event) { return .Some(event) }
     while true {
         if std.mem.take(mut r.reader) is .Some(open) {
@@ -191,7 +191,7 @@ priv fn Heap.events(mut h: Heap, root: Value) -> Vec<Value> fails { Stop } {
 }
 
 /// Runs the program on every input. Returns whether it halted.
-fn Runner.drive(mut r: Runner, mut m: Machine, mut sh: shell.Shell) -> bool needs { files.Host } fails { Stop } {
+fn Runner.drive(mut r: Runner, mut m: Machine, mut sh: shell.Shell) -> bool needs { shell.Host } fails { Stop } {
     r.floor = m.h.mark()
     if r.o.null_input { return r.run_one(mut m, mut sh, .Null)? }
     while r.next_input(mut m.h, mut sh)? is .Some(v) {
@@ -201,7 +201,7 @@ fn Runner.drive(mut r: Runner, mut m: Machine, mut sh: shell.Shell) -> bool need
     false
 }
 
-priv fn Runner.run_one(mut r: Runner, mut m: Machine, mut sh: shell.Shell, v: Value) -> bool needs { files.Host } fails { Stop } {
+priv fn Runner.run_one(mut r: Runner, mut m: Machine, mut sh: shell.Shell, v: Value) -> bool needs { shell.Host } fails { Stop } {
     r.outputs = 0
     let ran = try m.run(mut r, mut sh, v)
     if ran is .Err(e) { if e is .Halt { return true }; fail e }

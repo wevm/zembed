@@ -2,7 +2,7 @@
 // run on, is in links.blood.
 namespace shell.cmd.meta
 
-pub fn readlink(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } {
+pub fn readlink(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error } {
     let need: Option<shell.Need> = .None
     let newline = true
     let verbose = false
@@ -50,7 +50,7 @@ pub fn readlink(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host }
     status
 }
 
-pub fn realpath(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } {
+pub fn realpath(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error } {
     let need: shell.Need = .Parent
     let follow = true
     let quiet = false
@@ -92,14 +92,14 @@ pub fn realpath(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host }
 }
 
 /// The physical path, or with `-s` the absolute path with its links kept.
-priv fn resolve_for(mut sh: shell.Shell, name: [u8], need: shell.Need, follow: bool) -> Vec<u8> needs { files.Host } fails { shell.Error } {
+priv fn resolve_for(mut sh: shell.Shell, name: [u8], need: shell.Need, follow: bool) -> Vec<u8> needs { shell.Host } fails { shell.Error } {
     if follow { return sh.canonical(name, need, true)? }
     let path = sh.resolve(name)
     if need is .All && !sh.exists(path) { fail .File(.NotFound) }
     path
 }
 
-priv fn physical(mut sh: shell.Shell, path: [u8], follow: bool) -> Vec<u8> needs { files.Host } {
+priv fn physical(mut sh: shell.Shell, path: [u8], follow: bool) -> Vec<u8> needs { shell.Host } {
     match try resolve_for(mut sh, path, .Nothing, follow) { .Ok(p) => p, .Err(_) => sh.resolve(path) }
 }
 
@@ -141,7 +141,7 @@ struct LnOptions {
     dir: Option<Vec<u8>> = Option.None
 }
 
-pub fn ln(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } {
+pub fn ln(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error } {
     let o = LnOptions {}
     let words: Vec<Vec<u8>> = []
     let i: u64 = 1
@@ -177,7 +177,7 @@ pub fn ln(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails
 
 priv fn last_part(path: [u8]) -> [u8] from { path } { shell.base_name(shell.trim_right(path, "/")) }
 
-priv fn link_all(mut sh: shell.Shell, o: LnOptions, words: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } {
+priv fn link_all(mut sh: shell.Shell, o: LnOptions, words: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error } {
     if words.is_empty() { return sh.try_help("ln", ["missing file operand"], 1) }
     let status: u8 = 0
     if o.dir is .Some(d) {
@@ -199,12 +199,12 @@ priv fn link_all(mut sh: shell.Shell, o: LnOptions, words: [Vec<u8>]) -> u8 need
     status
 }
 
-priv fn not_linked(mut sh: shell.Shell, parts: [[u8]]) -> u8 needs { files.Host } {
+priv fn not_linked(mut sh: shell.Shell, parts: [[u8]]) -> u8 needs { shell.Host } {
     sh.usage(["ln: ", shell.concat(parts)[..]])
     1
 }
 
-priv fn link_one(mut sh: shell.Shell, o: LnOptions, target: [u8], name: [u8]) -> u8 needs { files.Host } fails { shell.Error } {
+priv fn link_one(mut sh: shell.Shell, o: LnOptions, target: [u8], name: [u8]) -> u8 needs { shell.Host } fails { shell.Error } {
     let kind: [u8] = if o.symbolic { "symbolic link" } else { "hard link" }
     if !o.symbolic {
         let .Some(st) = sh.stat(target) else {
@@ -236,7 +236,7 @@ priv fn link_one(mut sh: shell.Shell, o: LnOptions, target: [u8], name: [u8]) ->
 }
 
 /// The target of `ln -r`: its path from the link's directory.
-priv fn relative_target(mut sh: shell.Shell, target: [u8], name: [u8]) -> Vec<u8> needs { files.Host } {
+priv fn relative_target(mut sh: shell.Shell, target: [u8], name: [u8]) -> Vec<u8> needs { shell.Host } {
     let t = physical(mut sh, target, true)
     let full = sh.resolve(name)
     let parent = (shell.dir_name(full) ?? "/").to_vec()

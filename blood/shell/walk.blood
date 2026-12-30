@@ -145,7 +145,7 @@ priv fn add_rules(mut all: Vec<Rules>, next: Option<u32>, base: [u8], text: [u8]
 
 /// Adds the ignore files of a directory, the strongest last. A listing leaves out the files the
 /// directory lacks.
-priv fn load(mut sh: shell.Shell, mut all: Vec<Rules>, above: Option<u32>, dir: [u8], git: bool, o: Options, names: Option<[shell.Named]>) -> Option<u32> needs { files.Host } {
+priv fn load(mut sh: shell.Shell, mut all: Vec<Rules>, above: Option<u32>, dir: [u8], git: bool, o: Options, names: Option<[shell.Named]>) -> Option<u32> needs { shell.Host } {
     let ignores: [([u8], [u8], bool); 4] = [
         (b".git", b".git/info/exclude", o.vcs && git), (b".gitignore", b".gitignore", o.vcs && git)
         (b".ignore", b".ignore", o.dot), (o.own, o.own, o.dot)
@@ -160,7 +160,7 @@ priv fn load(mut sh: shell.Shell, mut all: Vec<Rules>, above: Option<u32>, dir: 
 
 /// Walks below `root`, whose entries print below `shown`, with the entries of a directory in byte
 /// order after it.
-pub fn run(mut sh: shell.Shell, root: [u8], shown: [u8], o: Options) -> Vec<Entry> needs { files.Host } fails { shell.Error } {
+pub fn run(mut sh: shell.Shell, root: [u8], shown: [u8], o: Options) -> Vec<Entry> needs { shell.Host } fails { shell.Error } {
     let out: Vec<Entry> = []
     let all: Vec<Rules> = []
     let full = sh.resolve(if root.is_empty() { "." } else { root })
@@ -194,7 +194,7 @@ pub fn run(mut sh: shell.Shell, root: [u8], shown: [u8], o: Options) -> Vec<Entr
 
 /// The rules above a root: those of the command line, then those of its parents from `/` down.
 /// Returns also whether the root lies in a repository.
-priv fn root_rules(mut sh: shell.Shell, mut all: Vec<Rules>, full: [u8], o: Options) -> (Option<u32>, bool) needs { files.Host } {
+priv fn root_rules(mut sh: shell.Shell, mut all: Vec<Rules>, full: [u8], o: Options) -> (Option<u32>, bool) needs { shell.Host } {
     let first: Option<u32> = .None
     let cwd = sh.resolve(".")
     for path in o.extra { if (try sh.read_path(path)) is .Ok(text) { first = add_rules(mut all, first, cwd, text) } }

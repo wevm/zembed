@@ -196,7 +196,7 @@ priv fn escapes(text: [u8], expression: bool) -> Vec<u8> {
 }
 
 /// Parses the script. Returns a status after a message.
-fn Parser.parse(mut p: Parser, mut sh: shell.Shell, src: [u8]) -> Option<u8> needs { files.Host } fails { shell.Error } {
+fn Parser.parse(mut p: Parser, mut sh: shell.Shell, src: [u8]) -> Option<u8> needs { shell.Host } fails { shell.Error } {
     while true {
         while p.i < src.len() && shell.has_byte(b" \t\n;", src[p.i]) { p.i += 1 }
         if p.i >= src.len() { break }
@@ -213,7 +213,7 @@ fn Parser.parse(mut p: Parser, mut sh: shell.Shell, src: [u8]) -> Option<u8> nee
 }
 
 /// Finds the commands that jumps go to.
-priv fn Parser.link(mut p: Parser, mut sh: shell.Shell) -> Option<u8> needs { files.Host } {
+priv fn Parser.link(mut p: Parser, mut sh: shell.Shell) -> Option<u8> needs { shell.Host } {
     let n = p.script.cmds.len()
     for k in 0..n {
         if !shell.has_byte(b"btT", p.script.cmds[k].op) { continue }
@@ -235,7 +235,7 @@ priv fn Parser.refuse(mut p: Parser, why: [[u8]]) fails { shell.Error } {
 }
 
 /// Reads one command with its addresses.
-priv fn Parser.command(mut p: Parser, mut sh: shell.Shell, src: [u8]) needs { files.Host } fails { shell.Error } {
+priv fn Parser.command(mut p: Parser, mut sh: shell.Shell, src: [u8]) needs { shell.Host } fails { shell.Error } {
     let cmd = Command { from: p.address(src)? }
     if cmd.from is .Some(_) && p.peek(src) == ',' {
         p.i += 1
@@ -268,7 +268,7 @@ priv fn Parser.command(mut p: Parser, mut sh: shell.Shell, src: [u8]) needs { fi
 }
 
 /// Reads what follows the letter of a command, and adds it to the script.
-priv fn Parser.arguments(mut p: Parser, mut sh: shell.Shell, src: [u8], mut cmd: Command) needs { files.Host } fails { shell.Error } {
+priv fn Parser.arguments(mut p: Parser, mut sh: shell.Shell, src: [u8], mut cmd: Command) needs { shell.Host } fails { shell.Error } {
     match cmd.op {
         '{' => p.blocks.push(p.script.cmds.len())
         '}' => {
@@ -402,7 +402,7 @@ priv fn length_of(s: [u8]) -> u64 {
     n
 }
 
-priv fn Parser.transliteration(mut p: Parser, mut sh: shell.Shell, src: [u8], mut cmd: Command) needs { files.Host } fails { shell.Error } {
+priv fn Parser.transliteration(mut p: Parser, mut sh: shell.Shell, src: [u8], mut cmd: Command) needs { shell.Host } fails { shell.Error } {
     if p.i >= src.len() { fail .Syntax }
     let delim = src[p.i]
     p.i += 1

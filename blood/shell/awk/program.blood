@@ -29,7 +29,7 @@ fn Machine.set_up(mut m: Machine, sh: shell.Shell, fs: [u8], operands: [Vec<u8>]
 }
 
 /// Runs BEGIN, the records and END. An `exit` skips to END, and one in END ends the run.
-fn Machine.run_program(mut m: Machine, mut sh: shell.Shell) needs { files.Host } fails { shell.Error } {
+fn Machine.run_program(mut m: Machine, mut sh: shell.Shell) needs { shell.Host } fails { shell.Error } {
     let exited = false
     for k in 0..m.p.begins.len() {
         if m.run(mut sh, m.p.begins[k])? == .Exit { exited = true; break }
@@ -39,7 +39,7 @@ fn Machine.run_program(mut m: Machine, mut sh: shell.Shell) needs { files.Host }
 }
 
 /// Runs the rules on every record, until the input ends or a rule runs `exit`.
-priv fn Machine.run_records(mut m: Machine, mut sh: shell.Shell) needs { files.Host } fails { shell.Error } {
+priv fn Machine.run_records(mut m: Machine, mut sh: shell.Shell) needs { shell.Host } fails { shell.Error } {
     while m.next_record(mut sh)? is .Some(record) {
         // Whatever outlives the last record is out of scratch. END still reads that record, so scratch
         // empties only when another one follows.
@@ -57,7 +57,7 @@ priv fn Machine.run_records(mut m: Machine, mut sh: shell.Shell) needs { files.H
 }
 
 /// Runs a rule on the record. Returns `Done` unless its code left the rule.
-priv fn Machine.apply(mut m: Machine, mut sh: shell.Shell, k: u64) -> End needs { files.Host } fails { shell.Error } {
+priv fn Machine.apply(mut m: Machine, mut sh: shell.Shell, k: u64) -> End needs { shell.Host } fails { shell.Error } {
     let rule = m.p.rules[k]
     if rule.kind != .Always && !m.ranges[k] {
         let end = m.run(mut sh, rule.first)?

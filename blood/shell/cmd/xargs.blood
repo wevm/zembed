@@ -22,10 +22,10 @@ struct Options {
 
 struct Item { text: Vec<u8>, line_end: bool }
 
-priv fn complain(mut sh: shell.Shell, parts: [[u8]]) needs { files.Host } { sh.usage(["xargs: ", shell.concat(parts)[..]]) }
+priv fn complain(mut sh: shell.Shell, parts: [[u8]]) needs { shell.Host } { sh.usage(["xargs: ", shell.concat(parts)[..]]) }
 
 /// A count of at least 1, or `None` after a message.
-priv fn count(mut sh: shell.Shell, text: [u8], name: u8) -> Option<u32> needs { files.Host } {
+priv fn count(mut sh: shell.Shell, text: [u8], name: u8) -> Option<u32> needs { shell.Host } {
     let .Some(n) = shell.parse_u32(text) else {
         complain(mut sh, ["invalid number \"", text, "\" for -", [name][..], " option"])
         return .None
@@ -54,7 +54,7 @@ priv fn long_letter(name: [u8]) -> Option<u8> {
 }
 
 /// Reads the options before the command. Returns `None` after a message.
-priv fn options(mut sh: shell.Shell, argv: [Vec<u8>]) -> Option<Options> needs { files.Host } {
+priv fn options(mut sh: shell.Shell, argv: [Vec<u8>]) -> Option<Options> needs { shell.Host } {
     let o = Options {}
     let k: u64 = 1
     while k < argv.len() {
@@ -94,7 +94,7 @@ priv fn options(mut sh: shell.Shell, argv: [Vec<u8>]) -> Option<Options> needs {
 }
 
 /// Sets one option, whose value is `v`. Returns false after a message.
-priv fn set(mut sh: shell.Shell, mut o: Options, letter: u8, move v: Vec<u8>) -> bool needs { files.Host } {
+priv fn set(mut sh: shell.Shell, mut o: Options, letter: u8, move v: Vec<u8>) -> bool needs { shell.Host } {
     match letter {
         '0' => { o.delim = .Some(0) }
         't' => { o.trace = true }
@@ -137,7 +137,7 @@ priv fn set(mut sh: shell.Shell, mut o: Options, letter: u8, move v: Vec<u8>) ->
 
 /// Splits input on blanks and newlines, with quotes and backslashes. With a replacement string only
 /// newlines end an item. Returns `None` after a message about an unmatched quote.
-priv fn split_blanks(mut sh: shell.Shell, data: [u8], o: Options) -> Option<Vec<Item>> needs { files.Host } fails { shell.Error } {
+priv fn split_blanks(mut sh: shell.Shell, data: [u8], o: Options) -> Option<Vec<Item>> needs { shell.Host } fails { shell.Error } {
     let items: Vec<Item> = []
     let cur: Vec<u8> = []
     let has = false
@@ -241,7 +241,7 @@ priv fn push_groups(mut s: Vec<u8>, items: [Item], o: Options) {
     }
 }
 
-pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { shell.Error } {
+pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> Option<u8> needs { shell.Host } fails { shell.Error } {
     let .Some(o) = options(mut sh, argv) else { return .Some(1) }
     let data: Vec<u8> = []
     if o.file is .Some(path) {

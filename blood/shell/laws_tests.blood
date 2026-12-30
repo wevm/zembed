@@ -5,11 +5,11 @@ namespace shell
 /// Runs `script` over a fresh volume and returns what it printed, or its status if it failed.
 /// `steps` cuts the run into slices of that many steps.
 fn output_of(script: [u8], stdin: [u8], fuel: u64, steps: Option<u64>) -> str {
-    let r = provide { files.Host.None } { finish_script(script, stdin, fuel, steps) }
+    let r = provide { files.Host.None, Commands.None } { finish_script(script, stdin, fuel, steps) }
     if r.status == 0 { std.text.from_utf8_lossy(r.stdout) } else { "status ${r.status}: ${std.text.from_utf8_lossy(r.stderr)}" }
 }
 
-fn finish_script(script: [u8], stdin: [u8], fuel: u64, steps: Option<u64>) -> Outcome needs { files.Host } {
+fn finish_script(script: [u8], stdin: [u8], fuel: u64, steps: Option<u64>) -> Outcome needs { Host } {
     let v = files.Volume.new()
     let access = files.Access { read: b"/work", write: b"/work" }
     let made = try v.apply(access, files.Request { op: .Mkdir, path: b"/work/case", whole: true })

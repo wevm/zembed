@@ -82,7 +82,7 @@ struct Format {
 
 struct Options { equal: bool = false, separator: Vec<u8> = [], format: Option<Vec<u8>> = Option.None, operands: Vec<Vec<u8>> = [] }
 
-pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } {
+pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error } {
     let o = Options { separator: b"\n".to_vec() }
     if options(mut sh, argv, mut o) is .Some(status) { return status }
     let numbers: Vec<Decimal> = []
@@ -107,7 +107,7 @@ pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fail
     write(mut sh, argv, plan)?
 }
 
-priv fn options(mut sh: shell.Shell, argv: [Vec<u8>], mut o: Options) -> Option<u8> needs { files.Host } {
+priv fn options(mut sh: shell.Shell, argv: [Vec<u8>], mut o: Options) -> Option<u8> needs { shell.Host } {
     let i: u64 = 1
     while i < argv.len() {
         let a = argv[i][..]
@@ -135,7 +135,7 @@ priv fn options(mut sh: shell.Shell, argv: [Vec<u8>], mut o: Options) -> Option<
     .None
 }
 
-priv fn parse_format(mut sh: shell.Shell, text: [u8]) -> Option<Format> needs { files.Host } {
+priv fn parse_format(mut sh: shell.Shell, text: [u8]) -> Option<Format> needs { shell.Host } {
     let f = Format {}
     let found = false
     let start: u64 = 0
@@ -159,7 +159,7 @@ priv fn parse_format(mut sh: shell.Shell, text: [u8]) -> Option<Format> needs { 
     .Some(f)
 }
 
-priv fn refuse(mut sh: shell.Shell, text: [u8], why: [u8], c: [u8], end: [u8]) -> Option<Format> needs { files.Host } {
+priv fn refuse(mut sh: shell.Shell, text: [u8], why: [u8], c: [u8], end: [u8]) -> Option<Format> needs { shell.Host } {
     sh.usage(["seq: format \u{2018}", text, "\u{2019} ", why, c, end])
     .None
 }
@@ -197,7 +197,7 @@ priv fn digits(text: [u8], mut i: u64) -> u64 {
 struct Plan { first: Decimal, step: Decimal, last: Decimal, equal: bool, separator: Vec<u8>, format: Option<Format> }
 
 /// Writes the numbers in blocks, and parks on a full pipe with the number to go on from.
-priv fn write(mut sh: shell.Shell, argv: [Vec<u8>], plan: Plan) -> u8 needs { files.Host } fails { shell.Error } {
+priv fn write(mut sh: shell.Shell, argv: [Vec<u8>], plan: Plan) -> u8 needs { shell.Host } fails { shell.Error } {
     let from = match sh.unpark() { .Some(r) => r.offset, .None => 0 }
     let places = std.num.max(plan.first.places, plan.step.places)
     let common = std.num.max(places, plan.last.places)

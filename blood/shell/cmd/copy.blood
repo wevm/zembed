@@ -25,17 +25,17 @@ struct Options {
 /// A source and where it goes.
 struct Pair { from: Vec<u8>, to: Vec<u8> }
 
-priv fn refuse(mut sh: shell.Shell, o: Options, parts: [[u8]]) -> u8 needs { files.Host } {
+priv fn refuse(mut sh: shell.Shell, o: Options, parts: [[u8]]) -> u8 needs { shell.Host } {
     sh.usage([o.name[..], ": ", shell.concat(parts)[..]])
     1
 }
 
-priv fn no_source(mut sh: shell.Shell, o: Options, path: [u8]) -> u8 needs { files.Host } {
+priv fn no_source(mut sh: shell.Shell, o: Options, path: [u8]) -> u8 needs { shell.Host } {
     refuse(mut sh, o, ["cannot stat '", path, "': No such file or directory"])
 }
 
 /// Reads the command line. `None` after a message.
-priv fn parse(mut sh: shell.Shell, argv: [Vec<u8>], mut o: Options) -> Option<Vec<Vec<u8>>> needs { files.Host } {
+priv fn parse(mut sh: shell.Shell, argv: [Vec<u8>], mut o: Options) -> Option<Vec<Vec<u8>>> needs { shell.Host } {
     let words: Vec<Vec<u8>> = []
     let i: u64 = 1
     while i < argv.len() {
@@ -92,7 +92,7 @@ priv fn Options.set(mut o: Options, c: u8) -> bool {
 }
 
 /// Pairs each source with its destination. `None` after a message.
-priv fn plan(mut sh: shell.Shell, o: Options, words: [Vec<u8>]) -> Option<Vec<Pair>> needs { files.Host } {
+priv fn plan(mut sh: shell.Shell, o: Options, words: [Vec<u8>]) -> Option<Vec<Pair>> needs { shell.Host } {
     if words.is_empty() {
         let _ = sh.try_help(o.name, ["missing file operand"], 1)
         return .None
@@ -127,9 +127,9 @@ priv fn into(dir: [u8], src: [u8], parents: bool) -> Vec<u8> {
 priv fn below(to: [u8], from: [u8]) -> bool { shell.starts(to, from) && to.len() > from.len() && to[from.len()] == '/' }
 
 /// Runs a request whose failure does not matter.
-priv fn attempt(mut sh: shell.Shell, r: files.Request) needs { files.Host } { let _ = try sh.volume_op(r) }
+priv fn attempt(mut sh: shell.Shell, r: files.Request) needs { shell.Host } { let _ = try sh.volume_op(r) }
 
-pub fn cp(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } {
+pub fn cp(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error } {
     let o = Options { name: b"cp".to_vec() }
     let .Some(words) = parse(mut sh, argv, mut o) else { return 1 }
     let .Some(pairs) = plan(mut sh, o, words) else { return 1 }
@@ -138,7 +138,7 @@ pub fn cp(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails
     status
 }
 
-priv fn copy_one(mut sh: shell.Shell, o: Options, src: [u8], dest: [u8]) -> u8 needs { files.Host } fails { shell.Error } {
+priv fn copy_one(mut sh: shell.Shell, o: Options, src: [u8], dest: [u8]) -> u8 needs { shell.Host } fails { shell.Error } {
     if !(sh.open_fd(src) is .Closed) || !(sh.open_fd(dest) is .Closed) { return copy_device(mut sh, o, src, dest)? }
     let found = sh.stat(src)
     if found is .None { found = sh.lstat(src) }
@@ -156,7 +156,7 @@ priv fn copy_one(mut sh: shell.Shell, o: Options, src: [u8], dest: [u8]) -> u8 n
 }
 
 /// Copies from or to a descriptor.
-priv fn copy_device(mut sh: shell.Shell, o: Options, src: [u8], dest: [u8]) -> u8 needs { files.Host } fails { shell.Error } {
+priv fn copy_device(mut sh: shell.Shell, o: Options, src: [u8], dest: [u8]) -> u8 needs { shell.Host } fails { shell.Error } {
     let read = try sh.read_path(src)
     if read is .Err(e) {
         if e is .OutOfMemory | .Limit { fail e }
@@ -172,7 +172,7 @@ priv fn copy_device(mut sh: shell.Shell, o: Options, src: [u8], dest: [u8]) -> u
 }
 
 /// Copies a directory and all below it, in the order of their names.
-priv fn copy_tree(mut sh: shell.Shell, o: Options, src: [u8], dest: [u8]) -> u8 needs { files.Host } fails { shell.Error } {
+priv fn copy_tree(mut sh: shell.Shell, o: Options, src: [u8], dest: [u8]) -> u8 needs { shell.Host } fails { shell.Error } {
     let stack: Vec<Pair> = [Pair { from: shell.trim_right(src, "/").to_vec(), to: dest.to_vec() }]
     let status: u8 = 0
     let count: u64 = 0
@@ -210,7 +210,7 @@ priv fn copy_tree(mut sh: shell.Shell, o: Options, src: [u8], dest: [u8]) -> u8 
 }
 
 /// Sets the mode of a new entry, and its times with `-p`.
-priv fn set_mode(mut sh: shell.Shell, o: Options, path: [u8], m: files.Meta) needs { files.Host } fails { shell.Error } {
+priv fn set_mode(mut sh: shell.Shell, o: Options, path: [u8], m: files.Meta) needs { shell.Host } fails { shell.Error } {
     let mode = if o.preserve { m.mode & 4095 } else { m.mode & 511 & ~sh.env.umask }
     let _ = sh.volume_op(files.Request { op: .Chmod, path, start: mode })?
     if o.preserve {
@@ -219,7 +219,7 @@ priv fn set_mode(mut sh: shell.Shell, o: Options, path: [u8], m: files.Meta) nee
 }
 
 /// Copies one entry that is not a directory. `top` is whether it is an operand.
-priv fn copy_entry(mut sh: shell.Shell, o: Options, src: [u8], dest: [u8], top: bool) -> u8 needs { files.Host } fails { shell.Error } {
+priv fn copy_entry(mut sh: shell.Shell, o: Options, src: [u8], dest: [u8], top: bool) -> u8 needs { shell.Host } fails { shell.Error } {
     let .Some(l) = sh.lstat(src) else { return no_source(mut sh, o, src) }
     let keep_link = shell.is_link(l.meta.mode) && !o.follow && (o.links || o.recursive && !top)
     let old = sh.lstat(dest)
@@ -251,7 +251,7 @@ priv fn copy_entry(mut sh: shell.Shell, o: Options, src: [u8], dest: [u8], top: 
     0
 }
 
-pub fn mv(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } {
+pub fn mv(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error } {
     let o = Options { name: b"mv".to_vec() }
     let .Some(words) = parse(mut sh, argv, mut o) else { return 1 }
     let .Some(pairs) = plan(mut sh, o, words) else { return 1 }
@@ -260,7 +260,7 @@ pub fn mv(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails
     status
 }
 
-priv fn move_one(mut sh: shell.Shell, o: Options, src: [u8], dest: [u8]) -> u8 needs { files.Host } fails { shell.Error } {
+priv fn move_one(mut sh: shell.Shell, o: Options, src: [u8], dest: [u8]) -> u8 needs { shell.Host } fails { shell.Error } {
     let .Some(l) = sh.lstat(src) else { return no_source(mut sh, o, src) }
     let from = sh.resolve(src)
     let to = sh.resolve(dest)
@@ -292,6 +292,6 @@ priv fn move_one(mut sh: shell.Shell, o: Options, src: [u8], dest: [u8]) -> u8 n
     0
 }
 
-priv fn not_moved(mut sh: shell.Shell, o: Options, src: [u8], dest: [u8], e: shell.Error) -> u8 needs { files.Host } {
+priv fn not_moved(mut sh: shell.Shell, o: Options, src: [u8], dest: [u8], e: shell.Error) -> u8 needs { shell.Host } {
     refuse(mut sh, o, ["cannot move '", src, "' to '", dest, "': ", shell.change_message(e)])
 }

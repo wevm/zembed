@@ -12,14 +12,14 @@ fn is_binary_test(op: [u8]) -> bool {
 }
 
 /// An integer, or the failure `Bad` after a message.
-priv fn Shell.test_integer(mut sh: Shell, name: [u8], text: [u8]) -> i64 needs { files.Host } fails { Error } {
+priv fn Shell.test_integer(mut sh: Shell, name: [u8], text: [u8]) -> i64 needs { Host } fails { Error } {
     if parse_number(text) is .Some(n) { return n }
     sh.report([name, ": ", text, ": integer expected"])
     fail .Bad
 }
 
 /// The value of a unary test of command `name`.
-fn Shell.unary_test(mut sh: Shell, name: [u8], op: u8, arg: [u8]) -> bool needs { files.Host } fails { Error } {
+fn Shell.unary_test(mut sh: Shell, name: [u8], op: u8, arg: [u8]) -> bool needs { Host } fails { Error } {
     match op {
         'z' => return arg.is_empty()
         'n' => return !arg.is_empty()
@@ -79,14 +79,14 @@ priv fn Shell.test_fd(sh: Shell, open: Open, op: u8) -> bool {
     }
 }
 
-priv fn Shell.newer(mut sh: Shell, l: [u8], r: [u8]) -> bool needs { files.Host } {
+priv fn Shell.newer(mut sh: Shell, l: [u8], r: [u8]) -> bool needs { Host } {
     let .Some(x) = sh.stat(l) else { return false }
     let .Some(y) = sh.stat(r) else { return true }
     x.meta.mtime > y.meta.mtime
 }
 
 /// The path a stat ends at, after links.
-pub fn Shell.stat_path(mut sh: Shell, path: [u8]) -> Vec<u8> needs { files.Host } {
+pub fn Shell.stat_path(mut sh: Shell, path: [u8]) -> Vec<u8> needs { Host } {
     let full = sh.resolve(path)
     match try sh.apply(files.Request { op: .Stat, path: full }) {
         .Ok(r) => sh.k.volume[0].path(r).to_vec()
@@ -94,7 +94,7 @@ pub fn Shell.stat_path(mut sh: Shell, path: [u8]) -> Vec<u8> needs { files.Host 
     }
 }
 
-priv fn Shell.same_file(mut sh: Shell, l: [u8], r: [u8]) -> bool needs { files.Host } {
+priv fn Shell.same_file(mut sh: Shell, l: [u8], r: [u8]) -> bool needs { Host } {
     let .Some(x) = sh.stat(l) else { return false }
     let .Some(y) = sh.stat(r) else { return false }
     if sh.stat_path(l) == sh.stat_path(r) { return true }
@@ -103,7 +103,7 @@ priv fn Shell.same_file(mut sh: Shell, l: [u8], r: [u8]) -> bool needs { files.H
 }
 
 /// Whether a variable, an element or a parameter is set.
-priv fn Shell.is_set(mut sh: Shell, raw: [u8]) -> bool needs { files.Host } fails { Error } {
+priv fn Shell.is_set(mut sh: Shell, raw: [u8]) -> bool needs { Host } fails { Error } {
     let name = raw
     let key: Option<Vec<u8>> = .None
     if index_of(raw, '[') is .Some(open) && raw[raw.len() - 1] == ']' {
@@ -120,7 +120,7 @@ priv fn Shell.is_set(mut sh: Shell, raw: [u8]) -> bool needs { files.Host } fail
     if whole { !v.list.is_empty() } else { v.set }
 }
 
-fn Shell.binary_test(mut sh: Shell, name: [u8], op: [u8], l: [u8], r: [u8]) -> bool needs { files.Host } fails { Error } {
+fn Shell.binary_test(mut sh: Shell, name: [u8], op: [u8], l: [u8], r: [u8]) -> bool needs { Host } fails { Error } {
     if op == b"=" || op == b"==" { return l == r }
     if op == b"!=" { return l != r }
     if op == b"<" { return less(l, r) }
@@ -186,9 +186,9 @@ priv fn Machine.finish(mut m: Machine) -> bool fails { Error } {
     m.values[0]
 }
 
-pub fn Shell.builtin_test(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { Error } { .Some(sh.test_tool(argv)?) }
+pub fn Shell.builtin_test(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { Host } fails { Error } { .Some(sh.test_tool(argv)?) }
 
-pub fn Shell.test_tool(mut sh: Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { Error } {
+pub fn Shell.test_tool(mut sh: Shell, argv: [Vec<u8>]) -> u8 needs { Host } fails { Error } {
     let name = argv[0][..]
     let args = argv[1..]
     if name == b"[" {
@@ -206,7 +206,7 @@ pub fn Shell.test_tool(mut sh: Shell, argv: [Vec<u8>]) -> u8 needs { files.Host 
 }
 
 /// The rules of POSIX for up to four operands.
-priv fn Shell.posix_test(mut sh: Shell, name: [u8], args: [Vec<u8>]) -> bool needs { files.Host } fails { Error } {
+priv fn Shell.posix_test(mut sh: Shell, name: [u8], args: [Vec<u8>]) -> bool needs { Host } fails { Error } {
     match args.len() {
         0 => return false
         1 => return !args[0].is_empty()
@@ -225,7 +225,7 @@ priv fn Shell.posix_test(mut sh: Shell, name: [u8], args: [Vec<u8>]) -> bool nee
     sh.long_test(name, args)?
 }
 
-priv fn Shell.two_operands(mut sh: Shell, name: [u8], first: [u8], second: [u8]) -> bool needs { files.Host } fails { Error } {
+priv fn Shell.two_operands(mut sh: Shell, name: [u8], first: [u8], second: [u8]) -> bool needs { Host } fails { Error } {
     if first == b"!" { return second.is_empty() }
     if is_unary_test(first) { return sh.unary_test(name, first[1], second)? }
     sh.report([name, ": ", first, ": unary operator expected"])
@@ -233,7 +233,7 @@ priv fn Shell.two_operands(mut sh: Shell, name: [u8], first: [u8], second: [u8])
 }
 
 /// An expression of any length.
-priv fn Shell.long_test(mut sh: Shell, name: [u8], args: [Vec<u8>]) -> bool needs { files.Host } fails { Error } {
+priv fn Shell.long_test(mut sh: Shell, name: [u8], args: [Vec<u8>]) -> bool needs { Host } fails { Error } {
     let m = Machine {}
     // Whether an operand comes next, so `-a` and `-o` are operands.
     let operand = true
@@ -273,13 +273,13 @@ priv fn Shell.long_test(mut sh: Shell, name: [u8], args: [Vec<u8>]) -> bool need
     }
 }
 
-priv fn Shell.unexpected(mut sh: Shell, name: [u8], arg: [u8]) -> bool needs { files.Host } fails { Error } {
+priv fn Shell.unexpected(mut sh: Shell, name: [u8], arg: [u8]) -> bool needs { Host } fails { Error } {
     sh.report([name, ": ", arg, ": unexpected argument"])
     fail .Bad
 }
 
 /// Runs `[[`, and returns its status. An error is status 2.
-pub fn Shell.condition(mut sh: Shell, tree: syntax.Tree, subs: [Sub], tokens: syntax.List<syntax.CondToken>) -> u8 needs { files.Host } fails { Error } {
+pub fn Shell.condition(mut sh: Shell, tree: syntax.Tree, subs: [Sub], tokens: syntax.List<syntax.CondToken>) -> u8 needs { Host } fails { Error } {
     let m = Machine {}
     let trace: Vec<Vec<u8>> = [b"[[".to_vec()]
     let i: u32 = 0
@@ -332,7 +332,7 @@ pub fn Shell.condition(mut sh: Shell, tree: syntax.Tree, subs: [Sub], tokens: sy
 }
 
 /// A binary test of `[[`, whose right side can be a pattern or an expression.
-priv fn Shell.compare(mut sh: Shell, subs: [Sub], op: [u8], l: [u8], raw: [u8], base: u32, mut trace: Vec<Vec<u8>>) -> bool needs { files.Host } fails { Error } {
+priv fn Shell.compare(mut sh: Shell, subs: [Sub], op: [u8], l: [u8], raw: [u8], base: u32, mut trace: Vec<Vec<u8>>) -> bool needs { Host } fails { Error } {
     if op == b"==" || op == b"=" || op == b"!=" {
         let f = sh.expand_flagged(raw, base, subs, .Pattern, false)?
         trace.push(f.bytes.clone())
@@ -393,7 +393,7 @@ priv fn last_of_bracket(src: [u8], open: u64) -> u64 {
 }
 
 /// `=~`, which leaves the groups in `BASH_REMATCH`.
-priv fn Shell.regex_test(mut sh: Shell, subject: [u8], f: Flagged) -> bool needs { files.Host } fails { Error } {
+priv fn Shell.regex_test(mut sh: Shell, subject: [u8], f: Flagged) -> bool needs { Host } fails { Error } {
     let src: Vec<u8> = []
     for i in 0..f.bytes.len() {
         if f.flags[i] & 1 != 0 && has_byte("\\.[]()*+?{}|^$", f.bytes[i]) { src.push('\\') }

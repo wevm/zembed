@@ -27,7 +27,7 @@ struct Options {
     utf8: bool = false
 }
 
-priv fn usage(mut sh: shell.Shell, why: [u8]) -> Option<u8> needs { files.Host } { .Some(sh.try_help("cut", [why], 1)) }
+priv fn usage(mut sh: shell.Shell, why: [u8]) -> Option<u8> needs { shell.Host } { .Some(sh.try_help("cut", [why], 1)) }
 
 /// Whether a position prints.
 priv fn Options.selected(o: Options, index: u64) -> bool {
@@ -35,7 +35,7 @@ priv fn Options.selected(o: Options, index: u64) -> bool {
     o.complement
 }
 
-pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } {
+pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error } {
     let o = Options {}
     if parse(mut sh, argv, mut o) is .Some(status) { return status }
     if ranges(mut sh, mut o) is .Some(status) { return status }
@@ -67,7 +67,7 @@ priv fn is_utf8(sh: shell.Shell) -> bool {
     false
 }
 
-priv fn parse(mut sh: shell.Shell, argv: [Vec<u8>], mut o: Options) -> Option<u8> needs { files.Host } {
+priv fn parse(mut sh: shell.Shell, argv: [Vec<u8>], mut o: Options) -> Option<u8> needs { shell.Host } {
     let longs: [[u8]; 8] = [
         b"bytes", b"characters", b"fields", b"delimiter", b"only-delimited", b"zero-terminated", b"complement", b"output-delimiter"
     ]
@@ -100,7 +100,7 @@ priv fn parse(mut sh: shell.Shell, argv: [Vec<u8>], mut o: Options) -> Option<u8
 }
 
 /// Reads the cluster of letters before `i`.
-priv fn shorts(mut sh: shell.Shell, argv: [Vec<u8>], mut i: u64, mut o: Options) -> Option<u8> needs { files.Host } {
+priv fn shorts(mut sh: shell.Shell, argv: [Vec<u8>], mut i: u64, mut o: Options) -> Option<u8> needs { shell.Host } {
     let arg = argv[i - 1][..]
     for k in 1..arg.len() {
         if !shell.has_byte(b"bcfd", arg[k]) {
@@ -119,7 +119,7 @@ priv fn shorts(mut sh: shell.Shell, argv: [Vec<u8>], mut i: u64, mut o: Options)
     .None
 }
 
-priv fn apply(mut sh: shell.Shell, mut o: Options, key: u8, v: [u8]) -> Option<u8> needs { files.Host } {
+priv fn apply(mut sh: shell.Shell, mut o: Options, key: u8, v: [u8]) -> Option<u8> needs { shell.Host } {
     match key {
         'b' | 'c' | 'f' => {
             if !(o.mode is .None) { return usage(mut sh, "only one list may be specified") }
@@ -139,7 +139,7 @@ priv fn apply(mut sh: shell.Shell, mut o: Options, key: u8, v: [u8]) -> Option<u
 }
 
 /// Reads the list into `spans`.
-priv fn ranges(mut sh: shell.Shell, mut o: Options) -> Option<u8> needs { files.Host } {
+priv fn ranges(mut sh: shell.Shell, mut o: Options) -> Option<u8> needs { shell.Host } {
     if o.mode is .None { return usage(mut sh, "you must specify a list of bytes, characters, or fields") }
     let fields = o.mode is .Fields
     if o.delimiter is .Some(_) && !fields {

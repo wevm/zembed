@@ -7,7 +7,7 @@ namespace shell.cmd.runners
 
 /// Runs `command WORD...` after the start of a subshell in `s`. An environment without `_` runs the
 /// program through `exec`, which passes none.
-priv fn start(mut sh: shell.Shell, move s: Vec<u8>, command: [Vec<u8>], bare: bool) needs { files.Host } fails { shell.Error } {
+priv fn start(mut sh: shell.Shell, move s: Vec<u8>, command: [Vec<u8>], bare: bool) needs { shell.Host } fails { shell.Error } {
     s.push_str(if bare { "exec " } else { "command " })
     for arg in command {
         s.push_bytes(shell.shell_quote(arg))
@@ -18,7 +18,7 @@ priv fn start(mut sh: shell.Shell, move s: Vec<u8>, command: [Vec<u8>], bare: bo
 }
 
 /// `nohup` runs its command as it is, since no descriptor is a terminal.
-pub fn nohup(mut sh: shell.Shell, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { shell.Error } {
+pub fn nohup(mut sh: shell.Shell, argv: [Vec<u8>]) -> Option<u8> needs { shell.Host } fails { shell.Error } {
     let k: u64 = if argv.len() > 1 && argv[1][..] == b"--" { 2 } else { 1 }
     if k >= argv.len() { return .Some(sh.try_help("nohup", ["missing operand"], 125)) }
     start(mut sh, b"( ".to_vec(), argv[k..], false)?
@@ -26,7 +26,7 @@ pub fn nohup(mut sh: shell.Shell, argv: [Vec<u8>]) -> Option<u8> needs { files.H
 }
 
 /// `nice` and `stdbuf`, whose effects the shell does not model. `nice` alone prints 0.
-pub fn nice(mut sh: shell.Shell, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { shell.Error } {
+pub fn nice(mut sh: shell.Shell, argv: [Vec<u8>]) -> Option<u8> needs { shell.Host } fails { shell.Error } {
     let stdbuf = argv[0][..] == b"stdbuf"
     let k: u64 = 1
     while k < argv.len() && argv[k].len() > 1 && argv[k][0] == '-' {
@@ -55,7 +55,7 @@ struct EnvPlan {
 }
 
 /// `env` prints the environment, or runs a command in a changed one.
-pub fn env(mut sh: shell.Shell, tree: shell.syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { shell.Error } {
+pub fn env(mut sh: shell.Shell, tree: shell.syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { shell.Host } fails { shell.Error } {
     let .Some(e) = env_args(mut sh, argv) else { return .Some(125) }
     if e.command.is_empty() {
         if e.dir is .Some(_) { return .Some(sh.try_help("env", ["must specify command with --chdir (-C)"], 125)) }
@@ -92,7 +92,7 @@ pub fn env(mut sh: shell.Shell, tree: shell.syntax.Tree, argv: [Vec<u8>]) -> Opt
 
 priv fn sets(item: [u8], name: [u8]) -> bool { item.len() > name.len() && item[name.len()] == '=' && shell.starts(item, name) }
 
-priv fn print_env(mut sh: shell.Shell, tree: shell.syntax.Tree, e: EnvPlan) needs { files.Host } fails { shell.Error } {
+priv fn print_env(mut sh: shell.Shell, tree: shell.syntax.Tree, e: EnvPlan) needs { shell.Host } fails { shell.Error } {
     let out: Vec<u8> = []
     let end: u8 = if e.nul { 0 } else { '\n' }
     if !e.clear {
@@ -116,7 +116,7 @@ priv fn print_env(mut sh: shell.Shell, tree: shell.syntax.Tree, e: EnvPlan) need
 }
 
 /// Lists each exported function as bash passes it to a child: `BASH_FUNC_NAME%%=() {...}`.
-priv fn exported_functions(mut sh: shell.Shell, tree: shell.syntax.Tree, mut out: Vec<u8>, end: u8) needs { files.Host } fails { shell.Error } {
+priv fn exported_functions(mut sh: shell.Shell, tree: shell.syntax.Tree, mut out: Vec<u8>, end: u8) needs { shell.Host } fails { shell.Error } {
     for at in 0..sh.env.functions.slots() {
         let .Some(i) = sh.env.functions.entry_at(at) else { continue }
         let f = sh.env.functions.value(i)
@@ -130,7 +130,7 @@ priv fn exported_functions(mut sh: shell.Shell, tree: shell.syntax.Tree, mut out
 
 /// Reads env's options, assignments and command. The words of `-S` take the place of the option.
 /// Returns `None` after a message.
-priv fn env_args(mut sh: shell.Shell, argv: [Vec<u8>]) -> Option<EnvPlan> needs { files.Host } {
+priv fn env_args(mut sh: shell.Shell, argv: [Vec<u8>]) -> Option<EnvPlan> needs { shell.Host } {
     let e = EnvPlan {}
     let words = argv[1..].to_vec()
     let k: u64 = 0

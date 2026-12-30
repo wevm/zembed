@@ -103,7 +103,7 @@ priv fn Described.format(d: Described, format: [u8], escapes: bool) -> Vec<u8> {
     out
 }
 
-pub fn stat(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } {
+pub fn stat(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error } {
     let format: Option<Vec<u8>> = .None
     let printf = false
     let follow = false
@@ -145,7 +145,7 @@ pub fn stat(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fai
     status
 }
 
-priv fn describe(mut sh: shell.Shell, name: [u8], follow: bool) -> Option<Described> needs { files.Host } {
+priv fn describe(mut sh: shell.Shell, name: [u8], follow: bool) -> Option<Described> needs { shell.Host } {
     let null = sh.resolve(name)[..] == b"/dev/null"
     let st = if follow { sh.stat(name) } else { sh.lstat(name) }?
     let target: Option<Vec<u8>> = .None
@@ -170,7 +170,7 @@ struct DuOptions {
 /// A directory that `du` is in, whose entries from `next` on are left.
 struct Level { path: Vec<u8>, names: Vec<Vec<u8>>, next: u64, sum: u64 }
 
-pub fn du(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } {
+pub fn du(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error } {
     let o = DuOptions {}
     let names: Vec<Vec<u8>> = []
     let i: u64 = 1
@@ -232,7 +232,7 @@ priv fn du_own(o: DuOptions, mut seen: std.Map<u64, ()>, st: shell.Stat) -> u64 
 }
 
 /// Prints each directory after what is in it, and each file with `-a`. Returns the total.
-priv fn du_tree(mut sh: shell.Shell, o: DuOptions, mut seen: std.Map<u64, ()>, root: [u8], top: shell.Stat) -> u64 needs { files.Host } fails { shell.Error } {
+priv fn du_tree(mut sh: shell.Shell, o: DuOptions, mut seen: std.Map<u64, ()>, root: [u8], top: shell.Stat) -> u64 needs { shell.Host } fails { shell.Error } {
     let own = du_own(o, mut seen, top)
     if !top.directory { du_line(mut sh, o, own, root)?; return own }
     let stack: Vec<Level> = [Level { path: root.to_vec(), names: sh.list_dir(root), next: 0, sum: own }]
@@ -273,7 +273,7 @@ priv fn DuOptions.excludes(o: DuOptions, name: [u8]) -> bool {
     false
 }
 
-priv fn du_line(mut sh: shell.Shell, o: DuOptions, n: u64, name: [u8]) needs { files.Host } fails { shell.Error } {
+priv fn du_line(mut sh: shell.Shell, o: DuOptions, n: u64, name: [u8]) needs { shell.Host } fails { shell.Error } {
     let text = if o.bytes { shell.number(n.to_i64()) } else if o.human { shell.human_size(n) } else { shell.number(((n + 1023) / 1024).to_i64()) }
     sh.print(1, [text[..], "\t", name, "\n"])?
 }

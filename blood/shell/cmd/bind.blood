@@ -284,7 +284,7 @@ priv fn invokers(list: [Leaf], f: u16) -> Vec<Vec<u8>> {
 }
 
 /// Prints the key sequences of one function, as readline's rl_print_keybinding does.
-priv fn print_function(mut sh: shell.Shell, list: [Leaf], name: [u8], readable: bool) needs { files.Host } fails { shell.Error } {
+priv fn print_function(mut sh: shell.Shell, list: [Leaf], name: [u8], readable: bool) needs { shell.Host } fails { shell.Error } {
     let found: Vec<Vec<u8>> = match function_named(name) { .Some(f) => invokers(list, f), .None => [] }
     if readable {
         if found.is_empty() { sh.print(1, ["# ", name, " (not bound)\n"])? }
@@ -297,13 +297,13 @@ priv fn print_function(mut sh: shell.Shell, list: [Leaf], name: [u8], readable: 
 }
 
 /// Prints up to five key sequences, and `...` when more follow.
-priv fn print_sequences(mut sh: shell.Shell, list: [Vec<u8>]) needs { files.Host } fails { shell.Error } {
+priv fn print_sequences(mut sh: shell.Shell, list: [Vec<u8>]) needs { shell.Host } fails { shell.Error } {
     for i in 0..std.num.min(list.len(), 5) { sh.print(1, ["\"", list[i][..], if i + 1 < list.len() { "\", " } else { "\".\n" }])? }
     if list.len() > 5 { sh.print(1, ["...\n"])? }
 }
 
 /// `-s`, `-S` and `-X` print the macros or the commands.
-priv fn print_texts(mut sh: shell.Shell, s: Keymaps, commands: bool, readable: bool) needs { files.Host } fails { shell.Error } {
+priv fn print_texts(mut sh: shell.Shell, s: Keymaps, commands: bool, readable: bool) needs { shell.Host } fails { shell.Error } {
     for l in s.leaves() {
         let text = match l.binding {
             .Macro(t) => if commands { continue } else { t }
@@ -318,7 +318,7 @@ priv fn print_texts(mut sh: shell.Shell, s: Keymaps, commands: bool, readable: b
 }
 
 /// `-v` and `-V` print each variable (rl_variable_dumper).
-priv fn print_variables(mut sh: shell.Shell, s: Keymaps, readable: bool) needs { files.Host } fails { shell.Error } {
+priv fn print_variables(mut sh: shell.Shell, s: Keymaps, readable: bool) needs { shell.Host } fails { shell.Error } {
     for i in 0..SWITCHES.len() { print_variable(mut sh, SWITCHES[i].name, if s.switches[i] { "on" } else { "off" }, readable)? }
     for i in 0..SETTINGS.len() {
         let name = SETTINGS[i].name
@@ -326,19 +326,19 @@ priv fn print_variables(mut sh: shell.Shell, s: Keymaps, readable: bool) needs {
     }
 }
 
-priv fn print_variable(mut sh: shell.Shell, name: [u8], value: [u8], readable: bool) needs { files.Host } fails { shell.Error } {
+priv fn print_variable(mut sh: shell.Shell, name: [u8], value: [u8], readable: bool) needs { shell.Host } fails { shell.Error } {
     if readable { sh.print(1, ["set ", name, " ", value, "\n"])? } else { sh.print(1, [name, " is set to `", value, "'\n"])? }
 }
 
 /// The function an option names, or none after a message.
-priv fn wanted(mut sh: shell.Shell, name: [u8]) -> Option<u16> needs { files.Host } {
+priv fn wanted(mut sh: shell.Shell, name: [u8]) -> Option<u16> needs { shell.Host } {
     let f = function_named(name)
     if f is .None { sh.report(["bind: `", name, "': unknown function name"]) }
     f
 }
 
 /// `-q NAME` (query_bindings in bind.def).
-priv fn query(mut sh: shell.Shell, s: Keymaps, name: [u8]) -> u8 needs { files.Host } fails { shell.Error } {
+priv fn query(mut sh: shell.Shell, s: Keymaps, name: [u8]) -> u8 needs { shell.Host } fails { shell.Error } {
     let .Some(f) = wanted(mut sh, name) else { return 1 }
     let found = invokers(s.leaves(), f)
     if found.is_empty() {
@@ -351,7 +351,7 @@ priv fn query(mut sh: shell.Shell, s: Keymaps, name: [u8]) -> u8 needs { files.H
 }
 
 /// `-u NAME` unbinds every key sequence of a function (rl_unbind_function_in_map).
-priv fn unbind_function(mut sh: shell.Shell, mut s: Keymaps, name: [u8]) -> u8 needs { files.Host } {
+priv fn unbind_function(mut sh: shell.Shell, mut s: Keymaps, name: [u8]) -> u8 needs { shell.Host } {
     let .Some(f) = wanted(mut sh, name) else { return 1 }
     let stack = [s.current].to_vec()
     while stack.try_pop() is .Some(map) {
@@ -365,7 +365,7 @@ priv fn unbind_function(mut sh: shell.Shell, mut s: Keymaps, name: [u8]) -> u8 n
 }
 
 /// `-r SEQ` unbinds one key sequence (unbind_keyseq in bind.def).
-priv fn unbind_sequence(mut sh: shell.Shell, mut s: Keymaps, seq: [u8]) -> u8 needs { files.Host } fails { shell.Error } {
+priv fn unbind_sequence(mut sh: shell.Shell, mut s: Keymaps, seq: [u8]) -> u8 needs { shell.Host } fails { shell.Error } {
     let .Some(keys) = translate(seq, MAX_KEYS) else {
         sh.report(["bind: `", seq, "': cannot unbind"])
         return 1
@@ -410,7 +410,7 @@ priv fn skip_blanks(line: [u8], start: u64) -> u64 {
 priv fn quote_at(line: [u8], i: u64) -> u8 { if i < line.len() && (line[i] == '"' || line[i] == '\'') { line[i] } else { 0 } }
 
 /// `-x '"SEQ": COMMAND'` (bind_keyseq_to_unix_command in bashline.c).
-priv fn bind_command(mut sh: shell.Shell, mut s: Keymaps, line: [u8]) -> u8 needs { files.Host } fails { shell.Error } {
+priv fn bind_command(mut sh: shell.Shell, mut s: Keymaps, line: [u8]) -> u8 needs { shell.Host } fails { shell.Error } {
     let start = skip_blanks(line, 0)
     if start >= line.len() || line[start] != '"' {
         sh.report(["bind: ", line, ": first non-whitespace character is not `\"'"])
@@ -453,7 +453,7 @@ priv fn bind_command(mut sh: shell.Shell, mut s: Keymaps, line: [u8]) -> u8 need
 
 /// Carries out one line of an inputrc: `set NAME VALUE`, `"SEQ": FUNCTION`, `"SEQ": "MACRO"` or
 /// `KEYNAME: FUNCTION`, as readline's rl_parse_and_bind reads it.
-priv fn bind_line(mut sh: shell.Shell, mut s: Keymaps, text: [u8]) needs { files.Host } fails { shell.Error } {
+priv fn bind_line(mut sh: shell.Shell, mut s: Keymaps, text: [u8]) needs { shell.Host } fails { shell.Error } {
     let line = shell.trim_left(text, " \t")
     if line.is_empty() || line[0] == '#' || line[0] == '$' { return }
     let end: u64 = 0
@@ -514,7 +514,7 @@ priv fn old_key(name: [u8]) -> Option<Vec<u8>> {
 }
 
 /// `set NAME VALUE` (rl_variable_bind). A switch takes `on`, `1` or nothing for on.
-priv fn set_variable(mut sh: shell.Shell, mut s: Keymaps, text: [u8]) needs { files.Host } {
+priv fn set_variable(mut sh: shell.Shell, mut s: Keymaps, text: [u8]) needs { shell.Host } {
     let line = shell.trim_left(text, " \t")
     if line.is_empty() { return }
     let end: u64 = 0
@@ -559,12 +559,12 @@ struct Options {
     operands: Vec<Vec<u8>> = []
 }
 
-priv fn usage(mut sh: shell.Shell) needs { files.Host } {
+priv fn usage(mut sh: shell.Shell) needs { shell.Host } {
     if shell.cmd.help.synopsis("bind") is .Some(s) { sh.usage(["bind: usage: ", s]) }
 }
 
 /// Reads the options as bash's internal_getopt reads `lvpVPsSXf:q:u:m:r:x:`. None after a message.
-priv fn parse(mut sh: shell.Shell, argv: [Vec<u8>]) -> Option<Options> needs { files.Host } {
+priv fn parse(mut sh: shell.Shell, argv: [Vec<u8>]) -> Option<Options> needs { shell.Host } {
     let o = Options {}
     let i: u64 = 1
     while i < argv.len() && argv[i].len() > 1 && argv[i][0] == '-' {
@@ -603,7 +603,7 @@ priv fn parse(mut sh: shell.Shell, argv: [Vec<u8>]) -> Option<Options> needs { f
     .Some(o)
 }
 
-pub fn run(mut sh: shell.Shell, tree: shell.syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { shell.Error } {
+pub fn run(mut sh: shell.Shell, tree: shell.syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { shell.Host } fails { shell.Error } {
     sh.report(["bind: warning: line editing not enabled"])
     let .Some(o) = parse(mut sh, argv) else { return .Some(2) }
     let s = std.mem.replace(mut sh.keymaps, Keymaps {})
@@ -623,7 +623,7 @@ pub fn run(mut sh: shell.Shell, tree: shell.syntax.Tree, argv: [Vec<u8>]) -> Opt
 }
 
 /// Carries out the options in bind.def's order and then binds each operand.
-priv fn carry_out(mut sh: shell.Shell, mut s: Keymaps, o: Options) -> u8 needs { files.Host } fails { shell.Error } {
+priv fn carry_out(mut sh: shell.Shell, mut s: Keymaps, o: Options) -> u8 needs { shell.Host } fails { shell.Error } {
     let bound = true
     if o.set['l'] { for name in FUNCTIONS { sh.print(1, [name, "\n"])? } }
     for c in b"pP" {

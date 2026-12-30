@@ -50,7 +50,7 @@ priv fn digits_end(s: [u8]) -> u64 {
 }
 
 /// Reads the value of `-n` or `-c`. Returns whether it is a count.
-priv fn set_count(mut sh: shell.Shell, mut o: Options, text: [u8]) -> bool needs { files.Host } {
+priv fn set_count(mut sh: shell.Shell, mut o: Options, text: [u8]) -> bool needs { shell.Host } {
     let signed = !text.is_empty() && (text[0] == '+' || text[0] == '-')
     o.other_end = signed && (text[0] == '+') == o.tail
     let digits = if signed { text[1..] } else { text }
@@ -99,7 +99,7 @@ priv fn Options.set(mut o: Options, c: u8) -> bool {
 
 /// Reads the long option at `i`, and moves `i` past a value of its own. Returns a status that
 /// ends the command.
-priv fn long(mut sh: shell.Shell, argv: [Vec<u8>], mut i: u64, mut o: Options) -> Option<u8> needs { files.Host } {
+priv fn long(mut sh: shell.Shell, argv: [Vec<u8>], mut i: u64, mut o: Options) -> Option<u8> needs { shell.Host } {
     let arg = argv[i][..]
     let f = shell.long_flag(arg)
     let .Some(c) = long_letter(f.name) else { return .Some(sh.try_help(o.name(), ["unrecognized option '", arg, "'"], 1)) }
@@ -115,7 +115,7 @@ priv fn long(mut sh: shell.Shell, argv: [Vec<u8>], mut i: u64, mut o: Options) -
 }
 
 /// Reads the cluster of letters at `i`.
-priv fn short(mut sh: shell.Shell, argv: [Vec<u8>], mut i: u64, mut o: Options) -> Option<u8> needs { files.Host } {
+priv fn short(mut sh: shell.Shell, argv: [Vec<u8>], mut i: u64, mut o: Options) -> Option<u8> needs { shell.Host } {
     let arg = argv[i][..]
     for k in 1..arg.len() {
         let c = arg[k]
@@ -142,7 +142,7 @@ priv fn old_fits(argv: [Vec<u8>]) -> bool {
     argv.len() <= 4 && next == b"--"
 }
 
-priv fn parse(mut sh: shell.Shell, argv: [Vec<u8>], mut o: Options) -> Option<u8> needs { files.Host } {
+priv fn parse(mut sh: shell.Shell, argv: [Vec<u8>], mut o: Options) -> Option<u8> needs { shell.Host } {
     let i: u64 = 1
     if argv.len() > 1 && old_form(mut o, argv[1]) { i = 2 }
     if i == 2 && o.tail && !old_fits(argv) {
@@ -168,7 +168,7 @@ priv fn parse(mut sh: shell.Shell, argv: [Vec<u8>], mut o: Options) -> Option<u8
 /// Whether the command reads only standard input.
 priv fn Options.alone(o: Options) -> bool { o.paths.is_empty() || o.paths.len() == 1 && o.paths[0][..] == b"-" }
 
-pub fn head(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } {
+pub fn head(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error } {
     let o = Options { tail: false }
     let resumed = sh.unpark()
     if parse(mut sh, argv, mut o) is .Some(status) { return status }
@@ -185,7 +185,7 @@ pub fn head(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fai
 
 /// Passes on the first lines or bytes of a pipe as they arrive. `values` holds what is still to
 /// pass and the bytes read.
-priv fn head_stream(mut sh: shell.Shell, o: Options, argv: [Vec<u8>], from: shell.Resume) -> u8 needs { files.Host } fails { shell.Error } {
+priv fn head_stream(mut sh: shell.Shell, o: Options, argv: [Vec<u8>], from: shell.Resume) -> u8 needs { shell.Host } fails { shell.Error } {
     let need = from.values[0]
     let before = from.values[1]
     loop {
@@ -213,7 +213,7 @@ priv fn at_end(sh: shell.Shell) -> bool {
     match sh.input() { .Some(i) => sh.in_rest(i).is_empty(), .None => true }
 }
 
-pub fn tail(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } {
+pub fn tail(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error } {
     let o = Options { tail: true }
     let resumed = sh.unpark()
     if parse(mut sh, argv, mut o) is .Some(status) { return status }
@@ -232,7 +232,7 @@ pub fn tail(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fai
 
 /// Keeps the last lines or bytes of a pipe until its writers end, and then passes them on in
 /// blocks. `printing` is whether it passes them on already.
-priv fn tail_window(mut sh: shell.Shell, o: Options, argv: [Vec<u8>], printing: bool) -> u8 needs { files.Host } fails { shell.Error } {
+priv fn tail_window(mut sh: shell.Shell, o: Options, argv: [Vec<u8>], printing: bool) -> u8 needs { shell.Host } fails { shell.Error } {
     let ended = printing || sh.input_ended()
     let data = sh.take_some(std.u64.MAX)
     let at = if printing { 0 } else { slice(o, data).from }
@@ -258,7 +258,7 @@ priv fn tail_window(mut sh: shell.Shell, o: Options, argv: [Vec<u8>], printing: 
 }
 
 /// Drops the first `skip` lines or bytes of a pipe and passes on the rest as it arrives.
-priv fn tail_from(mut sh: shell.Shell, o: Options, argv: [Vec<u8>], skip: u64) -> u8 needs { files.Host } fails { shell.Error } {
+priv fn tail_from(mut sh: shell.Shell, o: Options, argv: [Vec<u8>], skip: u64) -> u8 needs { shell.Host } fails { shell.Error } {
     let left = skip
     loop {
         let data = sh.take_some(std.u64.MAX)
@@ -274,7 +274,7 @@ priv fn tail_from(mut sh: shell.Shell, o: Options, argv: [Vec<u8>], skip: u64) -
 }
 
 /// Reads one operand. `None` after a message.
-priv fn read(mut sh: shell.Shell, o: Options, path: [u8]) -> Option<Vec<u8>> needs { files.Host } {
+priv fn read(mut sh: shell.Shell, o: Options, path: [u8]) -> Option<Vec<u8>> needs { shell.Host } {
     match try sh.read_path(path) {
         .Ok(data) => .Some(data)
         .Err(e) => {
@@ -291,7 +291,7 @@ priv fn read(mut sh: shell.Shell, o: Options, path: [u8]) -> Option<Vec<u8>> nee
 }
 
 /// Runs over files and an input that has ended.
-priv fn run(mut sh: shell.Shell, move o: Options) -> u8 needs { files.Host } fails { shell.Error } {
+priv fn run(mut sh: shell.Shell, move o: Options) -> u8 needs { shell.Host } fails { shell.Error } {
     if o.paths.is_empty() { o.paths.push(b"-".to_vec()) }
     let headers = o.verbose || o.paths.len() > 1 && !o.quiet
     let status: u8 = 0
@@ -321,7 +321,7 @@ priv fn run(mut sh: shell.Shell, move o: Options) -> u8 needs { files.Host } fai
 }
 
 /// Reads only the end of a file of the volume that the command shows, or `None` for a device.
-priv fn ends(mut sh: shell.Shell, o: Options, path: [u8]) -> Option<Vec<u8>> needs { files.Host } fails { shell.Error } {
+priv fn ends(mut sh: shell.Shell, o: Options, path: [u8]) -> Option<Vec<u8>> needs { shell.Host } fails { shell.Error } {
     let .Some(full) = sh.volume_file(path) else { return .None }
     if !o.tail { return .Some(first(mut sh, o, full)?) }
     let .Some(st) = sh.stat(full) else { return .None }
@@ -341,7 +341,7 @@ priv fn ends(mut sh: shell.Shell, o: Options, path: [u8]) -> Option<Vec<u8>> nee
 }
 
 /// Reads the first lines or bytes of a file.
-priv fn first(mut sh: shell.Shell, o: Options, full: [u8]) -> Vec<u8> needs { files.Host } fails { shell.Error } {
+priv fn first(mut sh: shell.Shell, o: Options, full: [u8]) -> Vec<u8> needs { shell.Host } fails { shell.Error } {
     let out: Vec<u8> = []
     let left = o.count
     let offset: u64 = 0

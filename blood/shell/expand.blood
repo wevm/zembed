@@ -166,7 +166,7 @@ priv fn Shell.keep_expander(mut sh: Shell, move e: Expander) {
     sh.expander = e
 }
 
-priv fn Shell.run_word(mut sh: Shell, mut e: Expander, src: Source, w: WordTask) needs { files.Host } fails { Error } {
+priv fn Shell.run_word(mut sh: Shell, mut e: Expander, src: Source, w: WordTask) needs { Host } fails { Error } {
     let floor = e.kinds.len()
     e.push_word(w)?
     for _ in 0..EXPAND_STEPS {
@@ -200,7 +200,7 @@ priv fn Expander.exp_flag(e: Expander, dq: bool) -> u8 { if dq { QUOTED } else i
 priv fn lit_flag(dq: bool) -> u8 { if dq { QUOTED } else { 0 } }
 
 /// Expands characters of the top word until it ends or a nested task must run first.
-priv fn Shell.step_word(mut sh: Shell, mut e: Expander, src: Source) needs { files.Host } fails { Error } {
+priv fn Shell.step_word(mut sh: Shell, mut e: Expander, src: Source) needs { Host } fails { Error } {
     let at = e.words.len() - 1
     let raw = part(src.raw, e.words[at].raw)
     // Each character moves on, so the loop ends.
@@ -214,7 +214,7 @@ priv fn Shell.step_word(mut sh: Shell, mut e: Expander, src: Source) needs { fil
     }
 }
 
-priv fn Shell.word_char(mut sh: Shell, mut e: Expander, src: Source, raw: [u8], at: u64) -> bool needs { files.Host } fails { Error } {
+priv fn Shell.word_char(mut sh: Shell, mut e: Expander, src: Source, raw: [u8], at: u64) -> bool needs { Host } fails { Error } {
     let t = e.words[at]
     let i = t.i.to_u64()
     let dq = t.base || t.dq
@@ -348,7 +348,7 @@ priv fn emit_sub(mut e: Expander, src: Source, at: u32, text: [u8], out: u32, dq
     e.builders[out].add(trim_right(find_sub(src, at, text), "\n"), flag)
 }
 
-priv fn Shell.dollar(mut sh: Shell, mut e: Expander, src: Source, raw: [u8], at: u64) -> bool needs { files.Host } fails { Error } {
+priv fn Shell.dollar(mut sh: Shell, mut e: Expander, src: Source, raw: [u8], at: u64) -> bool needs { Host } fails { Error } {
     let t = e.words[at]
     let i = t.i.to_u64()
     let dq = t.base || t.dq
@@ -412,7 +412,7 @@ priv fn quote_end(raw: [u8], i: u64) -> Option<u64> {
 }
 
 /// A parameter whose name continues over a joined line.
-priv fn Shell.dollar_joined(mut sh: Shell, mut e: Expander, raw: [u8], at: u64) -> bool needs { files.Host } fails { Error } {
+priv fn Shell.dollar_joined(mut sh: Shell, mut e: Expander, raw: [u8], at: u64) -> bool needs { Host } fails { Error } {
     let t = e.words[at]
     let name: Vec<u8> = []
     let k = t.i.to_u64() + 1
@@ -436,7 +436,7 @@ priv fn Shell.dollar_joined(mut sh: Shell, mut e: Expander, raw: [u8], at: u64) 
 }
 
 /// `$(..)`, `$((..))` and `${..}`.
-priv fn Shell.dollar_open(mut sh: Shell, mut e: Expander, src: Source, raw: [u8], at: u64) -> bool needs { files.Host } fails { Error } {
+priv fn Shell.dollar_open(mut sh: Shell, mut e: Expander, src: Source, raw: [u8], at: u64) -> bool needs { Host } fails { Error } {
     let t = e.words[at]
     let i = t.i.to_u64()
     let dq = t.base || t.dq
@@ -480,18 +480,18 @@ priv fn Shell.dollar_open(mut sh: Shell, mut e: Expander, src: Source, raw: [u8]
     true
 }
 
-priv fn Shell.unclosed(mut sh: Shell, close: [u8], text: [u8]) -> shell.Error needs { files.Host } {
+priv fn Shell.unclosed(mut sh: Shell, close: [u8], text: [u8]) -> shell.Error needs { Host } {
     sh.report(["bad substitution: no closing ", close, " in ", text])
     .Expansion
 }
 
-priv fn Shell.bad_sub(mut sh: Shell, text: [u8]) -> shell.Error needs { files.Host } {
+priv fn Shell.bad_sub(mut sh: Shell, text: [u8]) -> shell.Error needs { Host } {
     sh.report([text, ": bad substitution"])
     .Expansion
 }
 
 /// `$name`, `$1` and `$?`.
-priv fn Shell.simple_param(mut sh: Shell, mut e: Expander, at: u64, name: [u8]) needs { files.Host } fails { Error } {
+priv fn Shell.simple_param(mut sh: Shell, mut e: Expander, at: u64, name: [u8]) needs { Host } fails { Error } {
     let t = e.words[at]
     let dq = t.base || t.dq
     let flag = e.exp_flag(dq)
@@ -511,7 +511,7 @@ priv fn Shell.simple_param(mut sh: Shell, mut e: Expander, at: u64, name: [u8]) 
 }
 
 /// Fails on an unset parameter under `set -u`.
-priv fn Shell.check_set(mut sh: Shell, name: [u8], v: Val) needs { files.Host } fails { Error } {
+priv fn Shell.check_set(mut sh: Shell, name: [u8], v: Val) needs { Host } fails { Error } {
     if v.set || !sh.env.options.nounset || is_all(name) || ends(name, "[@]") || ends(name, "[*]") { return }
     sh.report([name, ": unbound variable"])
     fail .Fatal
@@ -545,7 +545,7 @@ priv fn Shell.emit(sh: Shell, mut e: Expander, out: u32, dq: bool, v: Val) -> bo
     false
 }
 
-priv fn Shell.heredoc_char(mut sh: Shell, mut e: Expander, src: Source, raw: [u8], at: u64) -> bool needs { files.Host } fails { Error } {
+priv fn Shell.heredoc_char(mut sh: Shell, mut e: Expander, src: Source, raw: [u8], at: u64) -> bool needs { Host } fails { Error } {
     let t = e.words[at]
     let i = t.i.to_u64()
     let n: u8 = if i + 1 < raw.len() { raw[i + 1] } else { 0 }
@@ -754,7 +754,7 @@ priv fn parse_spec(raw: [u8], span: syntax.Text) -> Option<Spec> {
 }
 
 /// The value of a variable, an argument or a special parameter.
-priv fn Shell.lookup(mut sh: Shell, name: [u8], key: Option<Vec<u8>>) -> Val needs { files.Host } fails { Error } {
+priv fn Shell.lookup(mut sh: Shell, name: [u8], key: Option<Vec<u8>>) -> Val needs { Host } fails { Error } {
     if is_digit(name[0]) {
         let n = parse_u32(name) ?? 0xffffffff
         if n == 0 { return one(sh.env.arg0.clone()) }
@@ -775,7 +775,7 @@ priv fn Shell.lookup(mut sh: Shell, name: [u8], key: Option<Vec<u8>>) -> Val nee
     sh.lookup_var(name, key)?
 }
 
-priv fn Shell.step_param(mut sh: Shell, mut e: Expander, src: Source) needs { files.Host } fails { Error } {
+priv fn Shell.step_param(mut sh: Shell, mut e: Expander, src: Source) needs { Host } fails { Error } {
     let at = e.params.len() - 1
     match e.params[at].phase {
         0 => {
@@ -806,7 +806,7 @@ priv fn pop_param(mut e: Expander, at: u64) {
 priv fn Expander.text(e: Expander, builder: u32) -> Vec<u8> { e.builders[builder].joined().bytes }
 
 /// Applies the operator, once the subscript is known.
-priv fn Shell.resolve_param(mut sh: Shell, mut e: Expander, src: Source, at: u64) needs { files.Host } fails { Error } {
+priv fn Shell.resolve_param(mut sh: Shell, mut e: Expander, src: Source, at: u64) needs { Host } fails { Error } {
     let spec = e.params[at].spec
     let dq = e.params[at].dq
     let out = e.params[at].out
@@ -889,7 +889,7 @@ priv fn Shell.finish_param(sh: Shell, mut e: Expander, at: u64, v: Val) {
 }
 
 /// `${name=word}`.
-priv fn Shell.finish_assign(mut sh: Shell, mut e: Expander, src: Source, at: u64) needs { files.Host } fails { Error } {
+priv fn Shell.finish_assign(mut sh: Shell, mut e: Expander, src: Source, at: u64) needs { Host } fails { Error } {
     let spec = e.params[at].spec
     let value = e.text(e.params[at].tmp)
     let name = part(src.raw, spec.name)
@@ -911,7 +911,7 @@ priv fn Shell.finish_assign(mut sh: Shell, mut e: Expander, src: Source, at: u64
 }
 
 /// `${name?word}`.
-priv fn Shell.finish_error(mut sh: Shell, e: Expander, src: Source, at: u64) needs { files.Host } fails { Error } {
+priv fn Shell.finish_error(mut sh: Shell, e: Expander, src: Source, at: u64) needs { Host } fails { Error } {
     let spec = e.params[at].spec
     let message = e.text(e.params[at].tmp)
     let name = part(src.raw, spec.name)
@@ -921,7 +921,7 @@ priv fn Shell.finish_error(mut sh: Shell, e: Expander, src: Source, at: u64) nee
 }
 
 /// `${!name}`: the value of the variable that `name` names.
-priv fn Shell.indirect(mut sh: Shell, src: Source, spec: Spec, key: Option<Vec<u8>>) -> Val needs { files.Host } fails { Error } {
+priv fn Shell.indirect(mut sh: Shell, src: Source, spec: Spec, key: Option<Vec<u8>>) -> Val needs { Host } fails { Error } {
     let name = part(src.raw, spec.name)
     let all = key is .Some(k) && is_all(k)
     if all && spec.op.is_none() { return sh.keys(name, key is .Some(k) && k[0] == '*') }
@@ -953,7 +953,7 @@ priv fn Shell.indirect(mut sh: Shell, src: Source, spec: Spec, key: Option<Vec<u
 }
 
 /// `${#name}`, `${name}`, `${!prefix*}` and `${name@Q}`.
-priv fn Shell.simple_op(mut sh: Shell, src: Source, spec: Spec, move v: Val, key: Option<Vec<u8>>) -> Val needs { files.Host } fails { Error } {
+priv fn Shell.simple_op(mut sh: Shell, src: Source, spec: Spec, move v: Val, key: Option<Vec<u8>>) -> Val needs { Host } fails { Error } {
     let name = part(src.raw, spec.name)
     if spec.op.double() && spec.op.first == '!' { return sh.names(name, spec.op.second == '*') }
     if spec.length {
@@ -981,7 +981,7 @@ priv fn Shell.simple_op(mut sh: Shell, src: Source, spec: Spec, move v: Val, key
     v
 }
 
-priv fn Shell.transform(mut sh: Shell, move s: Vec<u8>, letter: u8) -> Vec<u8> needs { files.Host } fails { Error } {
+priv fn Shell.transform(mut sh: Shell, move s: Vec<u8>, letter: u8) -> Vec<u8> needs { Host } fails { Error } {
     match letter {
         'Q' => return quote(s)
         'E' => return ansi(s)
@@ -1073,7 +1073,7 @@ pub fn dquote(s: [u8]) -> Vec<u8> {
 }
 
 /// `${name#word}`, `${name%word}`, `${name/word/with}`, `${name^word}` and `${name:1:2}`.
-priv fn Shell.finish_pattern(mut sh: Shell, mut e: Expander, src: Source, at: u64) needs { files.Host } fails { Error } {
+priv fn Shell.finish_pattern(mut sh: Shell, mut e: Expander, src: Source, at: u64) needs { Host } fails { Error } {
     let spec = e.params[at].spec
     let v = std.mem.replace(mut e.params[at].val, Val {})
     let op = spec.op
@@ -1318,7 +1318,7 @@ priv fn case_rune(cp: u32, upper: bool) -> u32 {
 }
 
 /// `${name:offset:length}`.
-priv fn Shell.substring(mut sh: Shell, name: [u8], indirect: bool, move v: Val, offset: [u8], length: Option<Vec<u8>>) -> Val needs { files.Host } fails { Error } {
+priv fn Shell.substring(mut sh: Shell, name: [u8], indirect: bool, move v: Val, offset: [u8], length: Option<Vec<u8>>) -> Val needs { Host } fails { Error } {
     let from = sh.arith(offset)?
     let count: Option<i64> = if length is .Some(l) { .Some(sh.arith(l)?) } else { .None }
     let stored = sh.env.vars.find(sh.target(name))
@@ -1338,13 +1338,13 @@ priv fn Shell.substring(mut sh: Shell, name: [u8], indirect: bool, move v: Val, 
     one(s[char_offset(s, off.to_u64())..char_offset(s, end.to_u64())].to_vec())
 }
 
-priv fn Shell.negative(mut sh: Shell, length: Option<Vec<u8>>) -> shell.Error needs { files.Host } {
+priv fn Shell.negative(mut sh: Shell, length: Option<Vec<u8>>) -> shell.Error needs { Host } {
     if length is .Some(l) { sh.report([l[..], ": substring expression < 0"]) }
     .Discard
 }
 
 /// The items of an array or of the arguments from an offset. An indexed array counts by index.
-priv fn Shell.array_slice(mut sh: Shell, name: [u8], indirect: bool, move v: Val, offset: i64, count: Option<i64>, length: Option<Vec<u8>>) -> Val needs { files.Host } fails { Error } {
+priv fn Shell.array_slice(mut sh: Shell, name: [u8], indirect: bool, move v: Val, offset: i64, count: Option<i64>, length: Option<Vec<u8>>) -> Val needs { Host } fails { Error } {
     let list = std.mem.take(mut v.list)
     let keys: Vec<i64> = []
     let indexed = false
@@ -1385,7 +1385,7 @@ priv fn Shell.array_slice(mut sh: Shell, name: [u8], indirect: bool, move v: Val
 /// Whether an expression needs no expansion.
 pub fn plain_arith(text: [u8]) -> bool { !has_any(text, "$`\"'\\") }
 
-priv fn Shell.step_arith(mut sh: Shell, mut e: Expander, src: Source) needs { files.Host } fails { Error } {
+priv fn Shell.step_arith(mut sh: Shell, mut e: Expander, src: Source) needs { Host } fails { Error } {
     let at = e.ariths.len() - 1
     let t = e.ariths[at]
     let text = part(src.raw, t.text)
@@ -1575,7 +1575,7 @@ priv fn split_field(ifs: [u8], b: Builder, k: u64, mut next: u64, mut pieces: Ve
 }
 
 /// The paths a pattern matches in order, or none.
-priv fn Shell.pathnames(mut sh: Shell, bytes: [u8], flags: [u8]) -> Vec<Vec<u8>> needs { files.Host } fails { Error } {
+priv fn Shell.pathnames(mut sh: Shell, bytes: [u8], flags: [u8]) -> Vec<Vec<u8>> needs { Host } fails { Error } {
     let rooted = !bytes.is_empty() && bytes[0] == '/'
     let paths: Vec<Vec<u8>> = [if rooted { b"/".to_vec() } else { [] }]
     let i: u64 = if rooted { 1 } else { 0 }
@@ -1721,7 +1721,7 @@ priv fn unescape(comp: [u8], flags: [u8]) -> Vec<u8> {
 }
 
 /// `**`: every directory below `dirs`, and every file if it is the last part.
-priv fn Shell.globstar(mut sh: Shell, dirs: [Vec<u8>], last: bool) -> Vec<Vec<u8>> needs { files.Host } {
+priv fn Shell.globstar(mut sh: Shell, dirs: [Vec<u8>], last: bool) -> Vec<Vec<u8>> needs { Host } {
     let dotglob = sh.env.options.dotglob || !sh.scalar_or("GLOBIGNORE", "").is_empty()
     let o: Vec<Vec<u8>> = []
     let work: Vec<Vec<u8>> = []
@@ -1745,7 +1745,7 @@ priv fn Shell.globstar(mut sh: Shell, dirs: [Vec<u8>], last: bool) -> Vec<Vec<u8
 }
 
 /// The entries of `dirs` that match one part of a pattern.
-priv fn Shell.match_dir(mut sh: Shell, dirs: [Vec<u8>], comp: [u8], flags: [u8], dir_only: bool) -> Vec<Vec<u8>> needs { files.Host } fails { Error } {
+priv fn Shell.match_dir(mut sh: Shell, dirs: [Vec<u8>], comp: [u8], flags: [u8], dir_only: bool) -> Vec<Vec<u8>> needs { Host } fails { Error } {
     let opts = sh.env.options
     let dotglob = opts.dotglob || !sh.scalar_or("GLOBIGNORE", "").is_empty()
     let o: Vec<Vec<u8>> = []
@@ -1767,7 +1767,7 @@ priv fn Shell.match_dir(mut sh: Shell, dirs: [Vec<u8>], comp: [u8], flags: [u8],
 }
 
 /// Expands one word to fields and appends them.
-priv fn Shell.word_fields(mut sh: Shell, mut e: Expander, src: Source, arg: bool, mut o: Vec<Vec<u8>>) needs { files.Host } fails { Error } {
+priv fn Shell.word_fields(mut sh: Shell, mut e: Expander, src: Source, arg: bool, mut o: Vec<Vec<u8>>) needs { Host } fails { Error } {
     e.used = 0
     let out = e.builder()
     let eq = find_or_end(src.raw, 0, '=')
@@ -1808,14 +1808,14 @@ priv fn literal(raw: [u8]) -> bool {
 
 /// Expands the words of a tree to fields. With `arg` they are arguments, where `name=~` finds a
 /// home directory.
-pub fn Shell.fields(mut sh: Shell, tree: syntax.Tree, subs: [Sub], words: syntax.List<syntax.Word>, arg: bool) -> Vec<Vec<u8>> needs { files.Host } fails { Error } {
+pub fn Shell.fields(mut sh: Shell, tree: syntax.Tree, subs: [Sub], words: syntax.List<syntax.Word>, arg: bool) -> Vec<Vec<u8>> needs { Host } fails { Error } {
     let o: Vec<Vec<u8>> = Vec.with_capacity(words.n.to_u64())
     for i in 0..words.n { sh.push_fields(tree.raw(tree.word(words, i)), tree.word(words, i).raw.at, subs, arg, mut o)? }
     o
 }
 
 /// Expands one word, which starts at `base` of its tree's text, and appends its fields.
-pub fn Shell.push_fields(mut sh: Shell, raw: [u8], base: u32, subs: [Sub], arg: bool, mut o: Vec<Vec<u8>>) needs { files.Host } fails { Error } {
+pub fn Shell.push_fields(mut sh: Shell, raw: [u8], base: u32, subs: [Sub], arg: bool, mut o: Vec<Vec<u8>>) needs { Host } fails { Error } {
     if literal(raw) { o.push(raw.to_vec()); return }
     let e = sh.take_expander(.Fields)
     if sh.env.options.braceexpand && has_byte(raw, '{') {
@@ -1830,7 +1830,7 @@ pub fn Shell.push_fields(mut sh: Shell, raw: [u8], base: u32, subs: [Sub], arg: 
 }
 
 /// Expands text to one string with its flags.
-pub fn Shell.expand_flagged(mut sh: Shell, raw: [u8], base: u32, subs: [Sub], mode: Mode, assign: bool) -> Flagged needs { files.Host } fails { Error } {
+pub fn Shell.expand_flagged(mut sh: Shell, raw: [u8], base: u32, subs: [Sub], mode: Mode, assign: bool) -> Flagged needs { Host } fails { Error } {
     let e = sh.take_expander(mode)
     let out = e.builder()
     let word = WordTask {
@@ -1847,7 +1847,7 @@ pub fn Shell.expand_flagged(mut sh: Shell, raw: [u8], base: u32, subs: [Sub], mo
 }
 
 /// Expands text to one string, without splitting and patterns.
-pub fn Shell.expand_text(mut sh: Shell, raw: [u8], base: u32, subs: [Sub], mode: Mode, assign: bool) -> Vec<u8> needs { files.Host } fails { Error } {
+pub fn Shell.expand_text(mut sh: Shell, raw: [u8], base: u32, subs: [Sub], mode: Mode, assign: bool) -> Vec<u8> needs { Host } fails { Error } {
     sh.expand_flagged(raw, base, subs, mode, assign)?.bytes
 }
 

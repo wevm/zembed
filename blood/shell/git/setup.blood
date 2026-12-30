@@ -5,7 +5,7 @@ const CONFIG: str = "[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\
 const BARE_CONFIG: str = "[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = true\n"
 
 /// `git init [-q] [-b NAME] [--bare] [DIR]`: the files of git's template without the hooks.
-fn run_init(mut sh: shell.Shell, args: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } {
+fn run_init(mut sh: shell.Shell, args: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error } {
     let quiet = false
     let bare = false
     let branch: Vec<u8> = b"master".to_vec()
@@ -36,7 +36,7 @@ fn run_init(mut sh: shell.Shell, args: [Vec<u8>]) -> u8 needs { files.Host } fai
 }
 
 /// `git rev-parse`: a line for each option and revision, in their order.
-fn run_rev_parse(mut sh: shell.Shell, overrides: [Override], args: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error, Corrupt, Missing } {
+fn run_rev_parse(mut sh: shell.Shell, overrides: [Override], args: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error, Corrupt, Missing } {
     let .Some(r) = open(mut sh, overrides)? else { return 128 }
     let out: Vec<u8> = []
     let short: Option<u32> = .None
@@ -89,7 +89,7 @@ fn run_rev_parse(mut sh: shell.Shell, overrides: [Override], args: [Vec<u8>]) ->
 }
 
 /// `git config [--get] NAME [VALUE]` and `--list`.
-fn run_config(mut sh: shell.Shell, overrides: [Override], args: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error, Corrupt, Missing } {
+fn run_config(mut sh: shell.Shell, overrides: [Override], args: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error, Corrupt, Missing } {
     let words: Vec<Vec<u8>> = []
     let is_list = false
     for arg in args[1..] { if arg == b"--list" || arg == b"-l" { is_list = true } else if arg.len() > 0 && arg[0] != '-' { words.push(arg.clone()) } }

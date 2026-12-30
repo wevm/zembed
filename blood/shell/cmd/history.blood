@@ -11,7 +11,7 @@ struct Request {
     rest: Vec<Vec<u8>> = []
 }
 
-priv fn usage(mut sh: shell.Shell) needs { files.Host } {
+priv fn usage(mut sh: shell.Shell) needs { shell.Host } {
     sh.usage(["history: usage: history [-c] [-d offset] [n] or history -anrw [filename] or history -ps arg [arg...]"])
 }
 
@@ -19,7 +19,7 @@ priv fn usage(mut sh: shell.Shell) needs { files.Host } {
 struct Refused { status: u8 }
 
 /// Reads the command line.
-priv fn parse(mut sh: shell.Shell, argv: [Vec<u8>]) -> Request needs { files.Host } fails { Refused } {
+priv fn parse(mut sh: shell.Shell, argv: [Vec<u8>]) -> Request needs { shell.Host } fails { Refused } {
     let r = Request {}
     let conflict = false
     let i: u64 = 1
@@ -65,7 +65,7 @@ priv fn parse(mut sh: shell.Shell, argv: [Vec<u8>]) -> Request needs { files.Hos
     r
 }
 
-pub fn run(mut sh: shell.Shell, tree: shell.syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { shell.Error } {
+pub fn run(mut sh: shell.Shell, tree: shell.syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { shell.Host } fails { shell.Error } {
     let r = match try parse(mut sh, argv) { .Ok(r) => r, .Err(e) => return .Some(e.status) }
     if r.store { return .Some(store(mut sh, r)) }
     if r.expand {
@@ -95,13 +95,13 @@ priv fn store(mut sh: shell.Shell, r: Request) -> u8 {
     0
 }
 
-priv fn bad_offset(mut sh: shell.Shell, offset: [u8]) -> u8 needs { files.Host } {
+priv fn bad_offset(mut sh: shell.Shell, offset: [u8]) -> u8 needs { shell.Host } {
     sh.report(["history: ", offset, ": history position out of range"])
     1
 }
 
 /// Deletes the line at an offset, or those of a range `LO-HI`.
-priv fn delete(mut sh: shell.Shell, offset: [u8]) -> u8 needs { files.Host } {
+priv fn delete(mut sh: shell.Shell, offset: [u8]) -> u8 needs { shell.Host } {
     let base = sh.history.base.to_i64()
     let count = sh.history.lines.len().to_i64()
     let dash = shell.find_or_end(offset, 0, '-')
@@ -127,7 +127,7 @@ priv fn delete(mut sh: shell.Shell, offset: [u8]) -> u8 needs { files.Host } {
     0
 }
 
-priv fn file_op(mut sh: shell.Shell, r: Request) -> u8 needs { files.Host } {
+priv fn file_op(mut sh: shell.Shell, r: Request) -> u8 needs { shell.Host } {
     let path = if r.rest.is_empty() { sh.scalar_or("HISTFILE", "") } else { r.rest[0].clone() }
     if path.is_empty() { return 0 }
     if r.file_op == 'w' { sh.write_history(path); return 0 }
@@ -146,7 +146,7 @@ priv fn file_op(mut sh: shell.Shell, r: Request) -> u8 needs { files.Host } {
 }
 
 /// Lists the lines, or the last of them.
-priv fn show(mut sh: shell.Shell, rest: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { shell.Error } {
+priv fn show(mut sh: shell.Shell, rest: [Vec<u8>]) -> Option<u8> needs { shell.Host } fails { shell.Error } {
     sh.trim_history()
     if rest.len() > 1 {
         // bash drops the rest of the line after this message.
@@ -180,7 +180,7 @@ priv fn show(mut sh: shell.Shell, rest: [Vec<u8>]) -> Option<u8> needs { files.H
 }
 
 /// `fc`: lists lines with `-l`, and runs one again with `-s`.
-pub fn fc(mut sh: shell.Shell, tree: shell.syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { shell.Error } {
+pub fn fc(mut sh: shell.Shell, tree: shell.syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { shell.Host } fails { shell.Error } {
     let listing = false
     let numbers = true
     let reverse = false
@@ -204,7 +204,7 @@ pub fn fc(mut sh: shell.Shell, tree: shell.syntax.Tree, argv: [Vec<u8>]) -> Opti
     .Some(if listing { list(mut sh, argv[i..], numbers, reverse)? } else { 1 })
 }
 
-priv fn list(mut sh: shell.Shell, rest: [Vec<u8>], numbers: bool, reverse: bool) -> u8 needs { files.Host } fails { shell.Error } {
+priv fn list(mut sh: shell.Shell, rest: [Vec<u8>], numbers: bool, reverse: bool) -> u8 needs { shell.Host } fails { shell.Error } {
     let count = sh.history.before().to_i64()
     if count == 0 { return 0 }
     let lo = std.num.max(0, count - 16)
@@ -243,7 +243,7 @@ priv fn position(sh: shell.Shell, text: [u8], count: i64) -> Option<i64> {
 }
 
 /// Runs a line again in place of the current one, with `PAT=REP` applied to it.
-priv fn rerun(mut sh: shell.Shell, rest: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { shell.Error } {
+priv fn rerun(mut sh: shell.Shell, rest: [Vec<u8>]) -> Option<u8> needs { shell.Host } fails { shell.Error } {
     let count = sh.history.before().to_i64()
     if count == 0 { return .Some(1) }
     let eq: Option<u64> = if rest.is_empty() { .None } else { shell.index_of(rest[0], '=') }

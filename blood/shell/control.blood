@@ -45,7 +45,7 @@ priv fn Shell.job_spec(sh: Shell, spec: [u8]) -> Option<u32> {
 }
 
 /// The process an operand names, or `None` after a message.
-priv fn Shell.job_target(mut sh: Shell, name: [u8], arg: [u8]) -> Option<u32> needs { files.Host } {
+priv fn Shell.job_target(mut sh: Shell, name: [u8], arg: [u8]) -> Option<u32> needs { Host } {
     if starts(arg, "%") {
         let found = sh.job_spec(arg)
         if found is .None { sh.fault(name, [arg, ": no such job"]) }
@@ -62,7 +62,7 @@ priv fn Shell.job_target(mut sh: Shell, name: [u8], arg: [u8]) -> Option<u32> ne
 
 struct WaitOptions { any: bool = false, report: Option<Vec<u8>> = Option.None, at: u64 = 1 }
 
-priv fn Shell.wait_options(mut sh: Shell, argv: [Vec<u8>]) -> Option<WaitOptions> needs { files.Host } {
+priv fn Shell.wait_options(mut sh: Shell, argv: [Vec<u8>]) -> Option<WaitOptions> needs { Host } {
     let o = WaitOptions {}
     while o.at < argv.len() && argv[o.at].len() > 1 && argv[o.at][0] == '-' {
         let arg = argv[o.at][..]
@@ -93,7 +93,7 @@ priv fn Shell.saved_status(sh: Shell, pid: u32) -> Option<u8> {
     .None
 }
 
-pub fn Shell.builtin_wait(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { Error } {
+pub fn Shell.builtin_wait(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { Host } fails { Error } {
     let .Some(o) = sh.wait_options(argv) else { return .Some(2) }
     let ids = argv[o.at..]
     sh.p.targets.clear()
@@ -139,7 +139,7 @@ pub fn Shell.builtin_wait(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> 
 }
 
 /// Waits for `sh.p.targets`. Returns the status if the wait is over at once.
-priv fn Shell.start_wait(mut sh: Shell) -> Option<u8> needs { files.Host } {
+priv fn Shell.start_wait(mut sh: Shell) -> Option<u8> needs { Host } {
     sh.p.state = .Wait
     let found = sh.waited(sh.k.at)?
     sh.complete_wait(found)
@@ -175,7 +175,7 @@ priv fn state_text(q: Proc) -> Vec<u8> {
     known.to_vec()
 }
 
-pub fn Shell.builtin_jobs(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { Error } {
+pub fn Shell.builtin_jobs(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { Host } fails { Error } {
     let seen: Vec<u8> = []
     for arg in argv[1..] {
         if arg.len() < 2 || arg[0] != '-' { continue }
@@ -231,7 +231,7 @@ priv fn Shell.disown_job(mut sh: Shell, pid: u32) {
     if i != sh.k.at { sh.k.procs[i].p.gone = true }
 }
 
-pub fn Shell.builtin_disown(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { Error } {
+pub fn Shell.builtin_disown(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { Host } fails { Error } {
     let pids = sh.job_pids()
     let all = false
     let named = false
@@ -265,7 +265,7 @@ priv fn Shell.continue_job(mut sh: Shell, pid: u32) {
 }
 
 /// `fg` and `bg`.
-pub fn Shell.builtin_foreground(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { Error } {
+pub fn Shell.builtin_foreground(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { Host } fails { Error } {
     let name = argv[0][..]
     if !sh.env.options.monitor {
         sh.fault(name, ["no job control"])
@@ -295,7 +295,7 @@ pub fn Shell.builtin_foreground(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>
 }
 
 /// Sends a signal to what an operand of `kill` names. Returns false after a message.
-fn Shell.kill(mut sh: Shell, arg: [u8], sig: u32) -> bool needs { files.Host } {
+fn Shell.kill(mut sh: Shell, arg: [u8], sig: u32) -> bool needs { Host } {
     if arg == b"0" || arg == b"-0" {
         sh.send_group(sig)
         return true
@@ -327,7 +327,7 @@ fn Shell.kill(mut sh: Shell, arg: [u8], sig: u32) -> bool needs { files.Host } {
 
 /// The mode text of `mkfifo`'s last mode option, with the operands moved to `names`. `None` after a
 /// message.
-priv fn Shell.fifo_options(mut sh: Shell, argv: [Vec<u8>], mut names: Vec<Vec<u8>>) -> Option<Option<Vec<u8>>> needs { files.Host } {
+priv fn Shell.fifo_options(mut sh: Shell, argv: [Vec<u8>], mut names: Vec<Vec<u8>>) -> Option<Option<Vec<u8>>> needs { Host } {
     let mode: Option<Vec<u8>> = .None
     let i: u64 = 1
     while i < argv.len() {
@@ -356,7 +356,7 @@ priv fn Shell.fifo_options(mut sh: Shell, argv: [Vec<u8>], mut names: Vec<Vec<u8
 
 /// `mkfifo [-m MODE] NAME...`: a named pipe that the shell's processes share, over an empty file.
 /// A symbolic mode starts from `a=rw`, and only a pipe without `-m` takes the umask's bits off.
-pub fn Shell.mkfifo(mut sh: Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { Error } {
+pub fn Shell.mkfifo(mut sh: Shell, argv: [Vec<u8>]) -> u8 needs { Host } fails { Error } {
     let names: Vec<Vec<u8>> = []
     let .Some(text) = sh.fifo_options(argv, mut names) else { return 1 }
     if names.is_empty() { return sh.try_help("mkfifo", ["missing operand"], 1) }
@@ -443,7 +443,7 @@ priv fn ps_words(text: [u8]) -> Vec<Vec<u8>> {
     out
 }
 
-pub fn Shell.ps(mut sh: Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { Error } {
+pub fn Shell.ps(mut sh: Shell, argv: [Vec<u8>]) -> u8 needs { Host } fails { Error } {
     let cols: Vec<Vec<u8>> = []
     let only: Vec<u32> = []
     let picked = false

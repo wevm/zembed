@@ -22,7 +22,7 @@ struct Carry { inside: bool = false, column: u64 = 0 }
 /// One counted input. `counts` is missing if it could not be read.
 struct Input { name: Option<Vec<u8>>, counts: Option<Counts>, regular: bool }
 
-priv fn long(mut sh: shell.Shell, arg: [u8], mut o: Options) -> Option<u8> needs { files.Host } {
+priv fn long(mut sh: shell.Shell, arg: [u8], mut o: Options) -> Option<u8> needs { shell.Host } {
     let names: [[u8]; 5] = [b"--lines", b"--words", b"--chars", b"--bytes", b"--max-line-length"]
     for k in 0u64..5 { if names[k] == arg { o.shown[k] = true; return .None } }
     if !shell.starts(arg, "--total=") { return .Some(sh.try_help("wc", ["unrecognized option '", arg, "'"], 1)) }
@@ -32,7 +32,7 @@ priv fn long(mut sh: shell.Shell, arg: [u8], mut o: Options) -> Option<u8> needs
     .Some(sh.try_help("wc", ["invalid argument \u{2018}", when, "\u{2019} for \u{2018}--total\u{2019}"], 1))
 }
 
-priv fn parse(mut sh: shell.Shell, argv: [Vec<u8>], mut o: Options) -> Option<u8> needs { files.Host } {
+priv fn parse(mut sh: shell.Shell, argv: [Vec<u8>], mut o: Options) -> Option<u8> needs { shell.Host } {
     let done = false
     for arg in argv[1..] {
         if done || arg.len() < 2 || arg[0] != '-' { o.paths.push(arg.clone()); continue }
@@ -125,7 +125,7 @@ priv fn count_from(data: [u8], mut carry: Carry) -> Counts {
     Counts { n }
 }
 
-pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } {
+pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error } {
     let o = Options {}
     if parse(mut sh, argv, mut o) is .Some(status) { return status }
     let inputs: Vec<Input> = []
@@ -197,7 +197,7 @@ priv fn width(o: Options, inputs: [Input]) -> u64 {
     std.num.max(shell.number(total.to_i64()).len(), least)
 }
 
-priv fn write(mut sh: shell.Shell, o: Options, inputs: [Input]) needs { files.Host } fails { shell.Error } {
+priv fn write(mut sh: shell.Shell, o: Options, inputs: [Input]) needs { shell.Host } fails { shell.Error } {
     let w = width(o, inputs)
     let out: Vec<u8> = []
     let sum = Counts {}

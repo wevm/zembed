@@ -17,7 +17,7 @@ priv fn Listing.id(l: Listing, path: [u8]) -> Option<[u8; 20]> { match l.map.fin
 /// would be lost it changes nothing and returns their paths.
 priv fn Repo.move_tree(
     r: Repo, mut sh: shell.Shell, from: Listing, to: Listing,
-) -> Vec<Vec<u8>> needs { files.Host } fails { shell.Error, Corrupt, Missing } {
+) -> Vec<Vec<u8>> needs { shell.Host } fails { shell.Error, Corrupt, Missing } {
     let index = listing(r.read_index(mut sh)?)
     // The paths whose blobs differ, those of `from` first.
     let changed: Vec<Vec<u8>> = []
@@ -46,7 +46,7 @@ priv fn Repo.move_tree(
 /// it refuses.
 priv fn Repo.move_head(
     r: Repo, mut sh: shell.Shell, target: [u8; 20], ref: Option<Vec<u8>>,
-) -> Option<u8> needs { files.Host } fails { shell.Error, Corrupt, Missing } {
+) -> Option<u8> needs { shell.Host } fails { shell.Error, Corrupt, Missing } {
     let from = listing(r.head_items(mut sh)?)
     let to = listing(r.tree_items(mut sh, target)?)
     let lost = r.move_tree(mut sh, from, to)?
@@ -67,7 +67,7 @@ priv fn branch_ref(name: [u8]) -> Vec<u8> { shell.concat(["refs/heads/", name]) 
 priv enum BranchMode { List, Current, Delete, Rename, Remotes, All }
 
 /// `git branch`: a list, `--show-current`, a new branch, `-d`, `-D` and `-m`.
-fn run_branch(mut sh: shell.Shell, overrides: [Override], args: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error, Corrupt, Missing } {
+fn run_branch(mut sh: shell.Shell, overrides: [Override], args: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error, Corrupt, Missing } {
     let .Some(r) = open(mut sh, overrides)? else { return 128 }
     let words: Vec<Vec<u8>> = []
     let mode: BranchMode = .List
@@ -98,7 +98,7 @@ fn run_branch(mut sh: shell.Shell, overrides: [Override], args: [Vec<u8>]) -> u8
     0
 }
 
-priv fn Repo.list_branches(r: Repo, mut sh: shell.Shell, mode: BranchMode) -> u8 needs { files.Host } fails { shell.Error } {
+priv fn Repo.list_branches(r: Repo, mut sh: shell.Shell, mode: BranchMode) -> u8 needs { shell.Host } fails { shell.Error } {
     let out: Vec<u8> = []
     if mode != .Remotes {
         let current = r.head_ref(mut sh)
@@ -115,7 +115,7 @@ priv fn Repo.list_branches(r: Repo, mut sh: shell.Shell, mode: BranchMode) -> u8
 }
 
 /// The names of the refs below a directory, sorted.
-priv fn Repo.ref_names(r: Repo, mut sh: shell.Shell, dir: [u8]) -> Vec<Vec<u8>> needs { files.Host } fails { shell.Error } {
+priv fn Repo.ref_names(r: Repo, mut sh: shell.Shell, dir: [u8]) -> Vec<Vec<u8>> needs { shell.Host } fails { shell.Error } {
     let out: Vec<Vec<u8>> = []
     let stack: Vec<Vec<u8>> = [[]]
     let steps: u64 = 0
@@ -131,7 +131,7 @@ priv fn Repo.ref_names(r: Repo, mut sh: shell.Shell, dir: [u8]) -> Vec<Vec<u8>> 
     out
 }
 
-priv fn Repo.delete_branches(r: Repo, mut sh: shell.Shell, names: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } {
+priv fn Repo.delete_branches(r: Repo, mut sh: shell.Shell, names: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error } {
     let status: u8 = 0
     for name in names {
         let ref = branch_ref(name)
@@ -152,7 +152,7 @@ priv fn Repo.delete_branches(r: Repo, mut sh: shell.Shell, names: [Vec<u8>]) -> 
     status
 }
 
-priv fn Repo.rename_branch(r: Repo, mut sh: shell.Shell, names: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } {
+priv fn Repo.rename_branch(r: Repo, mut sh: shell.Shell, names: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error } {
     if names.is_empty() { return fatal(mut sh, ["branch name required"]) }
     let old = names[0].clone()
     if names.len() == 1 {
@@ -195,7 +195,7 @@ priv fn Move.read(mut m: Move, args: [Vec<u8>], create_flags: [[u8]]) {
 }
 
 /// `git checkout [-q] [-b NAME] [REV] [-- PATHS]`.
-fn run_checkout(mut sh: shell.Shell, overrides: [Override], args: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error, Corrupt, Missing } {
+fn run_checkout(mut sh: shell.Shell, overrides: [Override], args: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error, Corrupt, Missing } {
     let m = Move {}
     m.read(args, ["-b", "-B"])
     let .Some(r) = open(mut sh, overrides)? else { return 128 }
@@ -208,12 +208,12 @@ fn run_checkout(mut sh: shell.Shell, overrides: [Override], args: [Vec<u8>]) -> 
 }
 
 /// Whether a name is no revision but a path.
-priv fn Repo.is_path_only(r: Repo, mut sh: shell.Shell, name: [u8]) -> bool needs { files.Host } fails { Corrupt, Missing } {
+priv fn Repo.is_path_only(r: Repo, mut sh: shell.Shell, name: [u8]) -> bool needs { shell.Host } fails { Corrupt, Missing } {
     r.resolve(mut sh, name)? is .None && r.work is .Some(_) && sh.exists(name)
 }
 
 /// `git switch [-q] [-c NAME] [--detach] BRANCH`.
-fn run_switch(mut sh: shell.Shell, overrides: [Override], args: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error, Corrupt, Missing } {
+fn run_switch(mut sh: shell.Shell, overrides: [Override], args: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error, Corrupt, Missing } {
     let m = Move {}
     m.read(args, ["-c", "-C", "--create"])
     let .Some(r) = open(mut sh, overrides)? else { return 128 }
@@ -224,7 +224,7 @@ fn run_switch(mut sh: shell.Shell, overrides: [Override], args: [Vec<u8>]) -> u8
     r.move_to(mut sh, m)?
 }
 
-priv fn Repo.move_to(r: Repo, mut sh: shell.Shell, m: Move) -> u8 needs { files.Host } fails { shell.Error, Corrupt, Missing } {
+priv fn Repo.move_to(r: Repo, mut sh: shell.Shell, m: Move) -> u8 needs { shell.Host } fails { shell.Error, Corrupt, Missing } {
     if m.create is .Some(name) {
         let from: Vec<u8> = m.target ?? b"HEAD".to_vec()
         let .Some(start) = r.resolve(mut sh, from)? else {
@@ -259,7 +259,7 @@ priv fn Repo.move_to(r: Repo, mut sh: shell.Shell, m: Move) -> u8 needs { files.
 }
 
 /// `git restore [--staged] [--worktree] [--source=REV] PATHS`.
-fn run_restore(mut sh: shell.Shell, overrides: [Override], args: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error, Corrupt, Missing } {
+fn run_restore(mut sh: shell.Shell, overrides: [Override], args: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error, Corrupt, Missing } {
     let staged = false
     let worktree = false
     let source: Option<Vec<u8>> = .None
@@ -284,7 +284,7 @@ fn run_restore(mut sh: shell.Shell, overrides: [Override], args: [Vec<u8>]) -> u
 /// Copies the named files of a revision, or of the index without one, to the index and the work tree.
 priv fn Repo.restore_paths(
     r: Repo, mut sh: shell.Shell, paths: [Vec<u8>], source: Option<Vec<u8>>, to_work: bool, to_index: bool,
-) -> u8 needs { files.Host } fails { shell.Error, Corrupt, Missing } {
+) -> u8 needs { shell.Host } fails { shell.Error, Corrupt, Missing } {
     let specs = r.pathspecs(sh, paths)?
     let index = r.read_index(mut sh)?
     let from = index.clone()

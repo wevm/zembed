@@ -3,7 +3,7 @@
 namespace shell.git
 
 /// The entries of the stash, the oldest first: `OLD NEW PERSON`, a tab and a message.
-priv fn Repo.stash_log(r: Repo, mut sh: shell.Shell) -> Vec<Vec<u8>> needs { files.Host } {
+priv fn Repo.stash_log(r: Repo, mut sh: shell.Shell) -> Vec<Vec<u8>> needs { shell.Host } {
     let out: Vec<Vec<u8>> = []
     let text = read_whole(mut sh, r.path("logs/refs/stash")) ?? []
     let at: u64 = 0
@@ -11,7 +11,7 @@ priv fn Repo.stash_log(r: Repo, mut sh: shell.Shell) -> Vec<Vec<u8>> needs { fil
     out
 }
 
-priv fn Repo.write_stash_log(r: Repo, mut sh: shell.Shell, lines: [Vec<u8>]) needs { files.Host } fails { shell.Error } {
+priv fn Repo.write_stash_log(r: Repo, mut sh: shell.Shell, lines: [Vec<u8>]) needs { shell.Host } fails { shell.Error } {
     if lines.is_empty() {
         remove_path(mut sh, r.path("logs/refs/stash"))
         remove_path(mut sh, r.path("refs/stash"))
@@ -22,7 +22,7 @@ priv fn Repo.write_stash_log(r: Repo, mut sh: shell.Shell, lines: [Vec<u8>]) nee
 }
 
 /// `git stash [push] [-q] [-m MSG]`, `list`, `pop`, `apply`, `drop` and `show`.
-fn run_stash(mut sh: shell.Shell, overrides: [Override], args: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error, Corrupt, Missing } {
+fn run_stash(mut sh: shell.Shell, overrides: [Override], args: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error, Corrupt, Missing } {
     let .Some(r) = open(mut sh, overrides)? else { return 128 }
     let quiet = false
     let message: Option<Vec<u8>> = .None
@@ -70,7 +70,7 @@ priv fn Commit.parent(c: Commit, k: u64) -> [u8; 20] fails { Corrupt } { if k < 
 
 priv fn Repo.push_stash(
     r: Repo, mut sh: shell.Shell, quiet: bool, message: Option<Vec<u8>>,
-) -> u8 needs { files.Host } fails { shell.Error, Corrupt, Missing } {
+) -> u8 needs { shell.Host } fails { shell.Error, Corrupt, Missing } {
     let .Some(head) = r.head(mut sh) else { return fatal(mut sh, ["You do not have the initial commit yet"]) }
     let base = r.head_items(mut sh)?
     let index = r.read_index(mut sh)?
@@ -110,7 +110,7 @@ priv fn Repo.push_stash(
 }
 
 /// Makes the index and the work tree hold `items`, and removes the files that only `extra` has.
-priv fn Repo.reset_to(r: Repo, mut sh: shell.Shell, items: [Item], extra: [Item]) needs { files.Host } fails { shell.Error, Corrupt, Missing } {
+priv fn Repo.reset_to(r: Repo, mut sh: shell.Shell, items: [Item], extra: [Item]) needs { shell.Host } fails { shell.Error, Corrupt, Missing } {
     let entries = items.to_vec()
     for k in 0..entries.len() {
         entries[k].size = 0
@@ -123,7 +123,7 @@ priv fn Repo.reset_to(r: Repo, mut sh: shell.Shell, items: [Item], extra: [Item]
 
 priv fn Repo.apply_stash(
     r: Repo, mut sh: shell.Shell, overrides: [Override], pop: bool, quiet: bool,
-) -> u8 needs { files.Host } fails { shell.Error, Corrupt, Missing } {
+) -> u8 needs { shell.Host } fails { shell.Error, Corrupt, Missing } {
     let .Some(top) = r.resolve_ref(mut sh, "refs/stash") else { sh.usage(["No stash entries found."]); return 1 }
     let w = r.commit(mut sh, top)?
     let base = r.tree_items(mut sh, w.parent(0)?)?
@@ -139,7 +139,7 @@ priv fn Repo.apply_stash(
     if pop { r.drop_stash(mut sh, quiet)? } else { 0 }
 }
 
-priv fn Repo.drop_stash(r: Repo, mut sh: shell.Shell, quiet: bool) -> u8 needs { files.Host } fails { shell.Error } {
+priv fn Repo.drop_stash(r: Repo, mut sh: shell.Shell, quiet: bool) -> u8 needs { shell.Host } fails { shell.Error } {
     let lines = r.stash_log(mut sh)
     let .Some(top) = lines.try_pop() else { sh.usage(["No stash entries found."]); return 1 }
     r.write_stash_log(mut sh, lines)?
@@ -148,7 +148,7 @@ priv fn Repo.drop_stash(r: Repo, mut sh: shell.Shell, quiet: bool) -> u8 needs {
 }
 
 /// `git remote [-v]`, `add NAME URL` and `get-url NAME`.
-fn run_remote(mut sh: shell.Shell, overrides: [Override], args: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error, Corrupt, Missing } {
+fn run_remote(mut sh: shell.Shell, overrides: [Override], args: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error, Corrupt, Missing } {
     let .Some(r) = open(mut sh, overrides)? else { return 128 }
     let verbose = false
     let w: Vec<Vec<u8>> = []
@@ -183,7 +183,7 @@ fn run_remote(mut sh: shell.Shell, overrides: [Override], args: [Vec<u8>]) -> u8
 }
 
 /// Copies the objects that a commit reaches and the other repository lacks.
-priv fn Repo.copy_objects(r: Repo, mut sh: shell.Shell, to: Repo, tip: [u8; 20]) needs { files.Host } fails { shell.Error, Corrupt, Missing } {
+priv fn Repo.copy_objects(r: Repo, mut sh: shell.Shell, to: Repo, tip: [u8; 20]) needs { shell.Host } fails { shell.Error, Corrupt, Missing } {
     let stack = [tip].to_vec()
     let steps: u64 = 0
     while stack.try_pop() is .Some(id) {
@@ -202,7 +202,7 @@ priv fn Repo.copy_objects(r: Repo, mut sh: shell.Shell, to: Repo, tip: [u8; 20])
 
 /// The repository that a URL names, from the top of the work tree. As in git's `enter_repo` it is the
 /// path itself or the path with `.git`, and no repository above it.
-priv fn Repo.open_remote(r: Repo, mut sh: shell.Shell, url: [u8]) -> Option<Repo> needs { files.Host } fails { Corrupt } {
+priv fn Repo.open_remote(r: Repo, mut sh: shell.Shell, url: [u8]) -> Option<Repo> needs { shell.Host } fails { Corrupt } {
     let local = if shell.starts(url, "file://") { url[7..] } else { url }
     let path = if local.len() > 0 && local[0] == '/' { local.to_vec() } else { sh.resolve(shell.concat([r.work ?? r.dir, "/", local])) }
     for candidate in [path.clone(), shell.concat([path, ".git"])] {
@@ -213,7 +213,7 @@ priv fn Repo.open_remote(r: Repo, mut sh: shell.Shell, url: [u8]) -> Option<Repo
 
 /// Refuses a URL that needs a network, as git does without its helpers and without ssh. A path of the
 /// volume returns none.
-priv fn refuse_transport(mut sh: shell.Shell, url: [u8]) -> Option<u8> needs { files.Host } {
+priv fn refuse_transport(mut sh: shell.Shell, url: [u8]) -> Option<u8> needs { shell.Host } {
     if shell.find_text(url, 0, "://") is .Some(k) {
         let scheme = url[..k]
         if scheme == b"file" { return .None }
@@ -237,7 +237,7 @@ priv fn split_spec(spec: [u8]) -> (Vec<u8>, Vec<u8>) {
 }
 
 /// `git push [-q] [-u] [REMOTE [BRANCH...]]`.
-fn run_push(mut sh: shell.Shell, overrides: [Override], args: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error, Corrupt, Missing } {
+fn run_push(mut sh: shell.Shell, overrides: [Override], args: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error, Corrupt, Missing } {
     let .Some(r) = open(mut sh, overrides)? else { return 128 }
     let quiet = false
     let track = false
@@ -282,7 +282,7 @@ fn run_push(mut sh: shell.Shell, overrides: [Override], args: [Vec<u8>]) -> u8 n
 /// Pushes one branch. Returns whether the remote refused it.
 priv fn Repo.push_one(
     r: Repo, mut sh: shell.Shell, there: Repo, remote: [u8], source: [u8], dest: [u8], mut report: Vec<u8>,
-) -> bool needs { files.Host } fails { shell.Error, Corrupt, Missing } {
+) -> bool needs { shell.Host } fails { shell.Error, Corrupt, Missing } {
     let .Some(id) = r.resolve(mut sh, source)? else {
         let _ = fatal(mut sh, ["src refspec ", source, " does not match any"])
         return true
@@ -305,7 +305,7 @@ priv fn Repo.push_one(
 }
 
 /// `git rebase [-q] UPSTREAM`: puts the branch's own commits on top of UPSTREAM.
-fn run_rebase(mut sh: shell.Shell, overrides: [Override], args: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error, Corrupt, Missing } {
+fn run_rebase(mut sh: shell.Shell, overrides: [Override], args: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error, Corrupt, Missing } {
     let .Some(r) = open(mut sh, overrides)? else { return 128 }
     let quiet = false
     let upstream: Option<Vec<u8>> = .None
@@ -338,7 +338,7 @@ fn run_rebase(mut sh: shell.Shell, overrides: [Override], args: [Vec<u8>]) -> u8
 
 /// Writes a commit again on a new base. Each file takes the side that changed it. If both sides changed
 /// one in different ways there is no commit.
-priv fn Repo.replay(r: Repo, mut sh: shell.Shell, base: [u8; 20], c: Commit) -> Option<[u8; 20]> needs { files.Host } fails { shell.Error, Corrupt, Missing } {
+priv fn Repo.replay(r: Repo, mut sh: shell.Shell, base: [u8; 20], c: Commit) -> Option<[u8; 20]> needs { shell.Host } fails { shell.Error, Corrupt, Missing } {
     let parent: Vec<Item> = if c.parents.is_empty() { [] } else { r.tree_items(mut sh, c.parents[0])? }
     let theirs = r.flatten(mut sh, c.tree)?
     let merged = r.tree_items(mut sh, base)?

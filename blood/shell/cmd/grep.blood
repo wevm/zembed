@@ -70,7 +70,7 @@ const VALUED: [[u8]; 7] = [
 ]
 const VALUED_LETTERS: [u8] = "efmABCd"
 
-priv fn usage(mut sh: shell.Shell) -> u8 needs { files.Host } {
+priv fn usage(mut sh: shell.Shell) -> u8 needs { shell.Host } {
     sh.usage(["Usage: grep [OPTION]... PATTERNS [FILE]...\nTry 'grep --help' for more information."])
     2
 }
@@ -107,7 +107,7 @@ priv fn Options.set(mut o: Options, c: u8) -> bool {
 }
 
 /// Sets an option with a value. Returns false after a message.
-priv fn valued(mut sh: shell.Shell, mut o: Options, c: u8, v: [u8]) -> bool needs { files.Host } {
+priv fn valued(mut sh: shell.Shell, mut o: Options, c: u8, v: [u8]) -> bool needs { shell.Host } {
     match c {
         'd' => {
             if v == b"skip" { o.skip_dirs = true }
@@ -140,7 +140,7 @@ priv fn valued(mut sh: shell.Shell, mut o: Options, c: u8, v: [u8]) -> bool need
 }
 
 /// Reads a long option.
-priv fn long(mut sh: shell.Shell, mut o: Options, arg: [u8], next: Option<Vec<u8>>) -> Taken needs { files.Host } fails { shell.Error } {
+priv fn long(mut sh: shell.Shell, mut o: Options, arg: [u8], next: Option<Vec<u8>>) -> Taken needs { shell.Host } fails { shell.Error } {
     let f = shell.long_flag(arg)
     let name = f.name[..]
     for k in 0u64..23 { if name == LONG[k] { let _ = o.set(LONG_LETTERS[k]); return .Words(0) } }
@@ -167,7 +167,7 @@ priv fn long(mut sh: shell.Shell, mut o: Options, arg: [u8], next: Option<Vec<u8
 }
 
 /// Reads a word of short options.
-priv fn short(mut sh: shell.Shell, mut o: Options, arg: [u8], next: Option<Vec<u8>>) -> Taken needs { files.Host } {
+priv fn short(mut sh: shell.Shell, mut o: Options, arg: [u8], next: Option<Vec<u8>>) -> Taken needs { shell.Host } {
     let k: u64 = 1
     while k < arg.len() {
         let c = arg[k]
@@ -198,7 +198,7 @@ priv fn short(mut sh: shell.Shell, mut o: Options, arg: [u8], next: Option<Vec<u
 }
 
 /// Reads the command line. Returns a status after a message.
-priv fn parse(mut sh: shell.Shell, argv: [Vec<u8>], mut o: Options) -> Option<u8> needs { files.Host } fails { shell.Error } {
+priv fn parse(mut sh: shell.Shell, argv: [Vec<u8>], mut o: Options) -> Option<u8> needs { shell.Host } fails { shell.Error } {
     let i: u64 = 1
     while i < argv.len() {
         let arg = argv[i][..]
@@ -244,7 +244,7 @@ priv fn skips_dir(o: Options, name: [u8]) -> bool {
 }
 
 /// Pushes the files below `root`, in the order of their names.
-priv fn walk(mut sh: shell.Shell, o: Options, root: [u8], mut out: Vec<Input>) needs { files.Host } fails { shell.Error } {
+priv fn walk(mut sh: shell.Shell, o: Options, root: [u8], mut out: Vec<Input>) needs { shell.Host } fails { shell.Error } {
     let todo: Vec<Vec<u8>> = [root.to_vec()]
     for _ in 0u32..1 << 16 {
         let .Some(dir) = todo.try_pop() else { return }
@@ -266,7 +266,7 @@ priv fn walk(mut sh: shell.Shell, o: Options, root: [u8], mut out: Vec<Input>) n
 /// The inputs of a command, and whether their names come before their lines.
 struct Inputs { list: Vec<Input> = [], many: bool = false }
 
-priv fn inputs_of(mut sh: shell.Shell, o: Options) -> Inputs needs { files.Host } fails { shell.Error } {
+priv fn inputs_of(mut sh: shell.Shell, o: Options) -> Inputs needs { shell.Host } fails { shell.Error } {
     let list: Vec<Input> = []
     if o.files.is_empty() {
         if !o.recursive { return Inputs { list: [Input { path: b"-".to_vec(), regular: false }] } }
@@ -292,7 +292,7 @@ priv fn hopeless(o: Options, m: Matcher) -> bool {
     o.max is .Some(0) || m.none && !o.invert && !o.line && !o.word
 }
 
-pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } {
+pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error } {
     let o = Options { separator: .Some(b"--".to_vec()), label: b"(standard input)".to_vec() }
     if argv[0][..] == b"egrep" { o.syntax = .Extended }
     if argv[0][..] == b"fgrep" { o.syntax = .Fixed }
@@ -346,7 +346,7 @@ pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fail
 
 /// Reads a pipe that a process still writes to. Standard input alone, without context, offsets or
 /// NUL lines, streams, and any other inputs wait for the end. `None` is for inputs to read whole.
-priv fn on_pipe(mut sh: shell.Shell, o: Options, m: Matcher, mut r: Run, argv: [Vec<u8>], inputs: Inputs) -> Option<u8> needs { files.Host } fails { shell.Error } {
+priv fn on_pipe(mut sh: shell.Shell, o: Options, m: Matcher, mut r: Run, argv: [Vec<u8>], inputs: Inputs) -> Option<u8> needs { shell.Host } fails { shell.Error } {
     let resumed = sh.unpark()
     let alone = inputs.list.len() == 1 && inputs.list[0].path[..] == b"-" && !o.recursive
     let plain = o.before == 0 && o.after == 0 && !o.byte_offset && !o.null_data
@@ -363,7 +363,7 @@ priv fn on_pipe(mut sh: shell.Shell, o: Options, m: Matcher, mut r: Run, argv: [
 /// Searches standard input as its pipe fills. `values` of a parked call are the lines selected, the
 /// lines before, whether a NUL byte came, and the lines selected since. A last line without its
 /// newline waits in the pipe. An input that turned out binary prints no more lines.
-priv fn stream(mut sh: shell.Shell, o: Options, m: Matcher, mut r: Run, argv: [Vec<u8>], show: bool, resumed: Option<shell.Resume>) -> u8 needs { files.Host } fails { shell.Error } {
+priv fn stream(mut sh: shell.Shell, o: Options, m: Matcher, mut r: Run, argv: [Vec<u8>], show: bool, resumed: Option<shell.Resume>) -> u8 needs { shell.Host } fails { shell.Error } {
     let v: [u64; 6] = match resumed { .Some(p) => p.values, .None => [0, 0, 0, 0, 0, 0] }
     let name: Option<[u8]> = if show { .Some(o.label[..]) } else { .None }
     let at = anchor(o, m, !r.codes.is_empty())
@@ -403,7 +403,7 @@ priv fn stream(mut sh: shell.Shell, o: Options, m: Matcher, mut r: Run, argv: [V
 
 /// Ends one input: a message in place of a binary file's lines, then the count or the name. Returns
 /// whether it had a selected line.
-priv fn settle(mut sh: shell.Shell, o: Options, mut r: Run, label: [u8], show: bool, count: u64, binary: bool, mark: u64) -> bool needs { files.Host } fails { shell.Error } {
+priv fn settle(mut sh: shell.Shell, o: Options, mut r: Run, label: [u8], show: bool, count: u64, binary: bool, mark: u64) -> bool needs { shell.Host } fails { shell.Error } {
     if binary && !o.lines_hidden() && count > 0 {
         r.out.truncate(mark)
         sh.write(1, r.out)?

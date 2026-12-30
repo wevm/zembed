@@ -157,7 +157,7 @@ fn Machine.set_operand(mut m: Machine, arg: [u8]) -> bool fails { shell.Error } 
 }
 
 /// Reads the next record of the main input, which its operands make up, and counts it.
-fn Machine.next_record(mut m: Machine, mut sh: shell.Shell) -> Option<Text> needs { files.Host } fails { shell.Error } {
+fn Machine.next_record(mut m: Machine, mut sh: shell.Shell) -> Option<Text> needs { shell.Host } fails { shell.Error } {
     while true {
         if m.source is .Some(from) {
             let source = from
@@ -181,7 +181,7 @@ priv fn Machine.bump(mut m: Machine, slot: u32) {
 }
 
 /// Opens the next file of the operands. Returns false at the end of the input.
-priv fn Machine.open_next(mut m: Machine, mut sh: shell.Shell) -> bool needs { files.Host } fails { shell.Error } {
+priv fn Machine.open_next(mut m: Machine, mut sh: shell.Shell) -> bool needs { shell.Host } fails { shell.Error } {
     let argc = if m.globals[ARGC] is .Val(v) { m.store.number(v) } else { 0.0 }
     while m.operand.to_f64() < argc {
         m.operand += 1
@@ -213,7 +213,7 @@ priv fn Machine.open_next(mut m: Machine, mut sh: shell.Shell) -> bool needs { f
     true
 }
 
-fn Machine.getline(mut m: Machine, mut sh: shell.Shell, op: Op) needs { files.Host } fails { shell.Error } {
+fn Machine.getline(mut m: Machine, mut sh: shell.Shell, op: Op) needs { shell.Host } fails { shell.Error } {
     let item = Item.Nothing
     let name = Text {}
     // A file's name is on top of its variable, and a command below it.
@@ -252,7 +252,7 @@ priv fn Machine.stream(m: Machine, name: [u8]) -> Option<u64> {
 }
 
 /// The stream that reads a file, or the output of a command.
-priv fn Machine.open_read(mut m: Machine, mut sh: shell.Shell, name: [u8], command: bool) -> Option<u64> needs { files.Host } fails { shell.Error } {
+priv fn Machine.open_read(mut m: Machine, mut sh: shell.Shell, name: [u8], command: bool) -> Option<u64> needs { shell.Host } fails { shell.Error } {
     if m.stream(name) is .Some(k) { return if m.streams[k].kind == .Read { .Some(k) } else { .None } }
     let status: u8 = 0
     let data: Vec<u8> = []
@@ -271,14 +271,14 @@ priv fn Machine.open_read(mut m: Machine, mut sh: shell.Shell, name: [u8], comma
 }
 
 /// Runs a command and writes its output. Returns its status.
-fn run_command(mut sh: shell.Shell, command: [u8], stdin: [u8]) -> f64 needs { files.Host } {
+fn run_command(mut sh: shell.Shell, command: [u8], stdin: [u8]) -> f64 needs { shell.Host } {
     let r = sh.run_apart(command, stdin)
     let _ = try sh.write(1, r.stdout)
     let _ = try sh.write(2, r.stderr)
     r.status.to_f64()
 }
 
-fn Machine.print(mut m: Machine, mut sh: shell.Shell, inst: Inst) needs { files.Host } fails { shell.Error } {
+fn Machine.print(mut m: Machine, mut sh: shell.Shell, inst: Inst) needs { shell.Host } fails { shell.Error } {
     let to = Text {}
     if inst.b != TO_OUTPUT { let v = m.pop_value()?; to = m.to_text(v)? }
     let first = m.stack.len() - inst.a.to_u64()
@@ -308,7 +308,7 @@ fn Machine.print(mut m: Machine, mut sh: shell.Shell, inst: Inst) needs { files.
 }
 
 /// Writes to a file or a pipe.
-priv fn Machine.emit(mut m: Machine, mut sh: shell.Shell, to: u32, name: [u8], line: [u8]) needs { files.Host } fails { shell.Error } {
+priv fn Machine.emit(mut m: Machine, mut sh: shell.Shell, to: u32, name: [u8], line: [u8]) needs { shell.Host } fails { shell.Error } {
     let open = m.stream(name)
     if to == TO_PIPE {
         if open is .None { m.streams.push(Stream { name: name.to_vec(), kind: .Pipe }) }
@@ -322,7 +322,7 @@ priv fn Machine.emit(mut m: Machine, mut sh: shell.Shell, to: u32, name: [u8], l
 }
 
 /// Closes a stream. Returns the status of its command, 0 for a file, or -1 if no stream has the name.
-fn Machine.close(mut m: Machine, mut sh: shell.Shell, name: [u8]) -> f64 needs { files.Host } {
+fn Machine.close(mut m: Machine, mut sh: shell.Shell, name: [u8]) -> f64 needs { shell.Host } {
     let .Some(k) = m.stream(name) else { return -1.0 }
     let .Some(s) = m.streams.try_remove(k) else { return -1.0 }
     match s.kind {
@@ -333,7 +333,7 @@ fn Machine.close(mut m: Machine, mut sh: shell.Shell, name: [u8]) -> f64 needs {
 }
 
 /// Closes every stream, so that the command of each pipe runs.
-fn Machine.close_all(mut m: Machine, mut sh: shell.Shell) needs { files.Host } {
+fn Machine.close_all(mut m: Machine, mut sh: shell.Shell) needs { shell.Host } {
     while !m.streams.is_empty() {
         let name = m.streams[0].name.clone()
         let _ = m.close(mut sh, name)

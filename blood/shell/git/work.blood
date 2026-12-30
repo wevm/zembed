@@ -25,7 +25,7 @@ fn by_path(items: [Item]) -> shell.Table<u64> {
 }
 
 /// Every file below a tree, in the order of the paths.
-fn Repo.flatten(r: Repo, mut sh: shell.Shell, tree: [u8; 20]) -> Vec<Item> needs { files.Host } fails { shell.Error, Corrupt, Missing } {
+fn Repo.flatten(r: Repo, mut sh: shell.Shell, tree: [u8; 20]) -> Vec<Item> needs { shell.Host } fails { shell.Error, Corrupt, Missing } {
     let stack: Vec<(Vec<u8>, [u8; 20])> = [([], tree)]
     let out: Vec<Item> = []
     let steps: u64 = 0
@@ -42,13 +42,13 @@ fn Repo.flatten(r: Repo, mut sh: shell.Shell, tree: [u8; 20]) -> Vec<Item> needs
 }
 
 /// The files of a commit's tree.
-fn Repo.tree_items(r: Repo, mut sh: shell.Shell, commit: [u8; 20]) -> Vec<Item> needs { files.Host } fails { shell.Error, Corrupt, Missing } {
+fn Repo.tree_items(r: Repo, mut sh: shell.Shell, commit: [u8; 20]) -> Vec<Item> needs { shell.Host } fails { shell.Error, Corrupt, Missing } {
     let tree = r.commit(mut sh, commit)?.tree
     r.flatten(mut sh, tree)?
 }
 
 /// The files of HEAD's tree. Before the first commit there are none.
-fn Repo.head_items(r: Repo, mut sh: shell.Shell) -> Vec<Item> needs { files.Host } fails { shell.Error, Corrupt, Missing } {
+fn Repo.head_items(r: Repo, mut sh: shell.Shell) -> Vec<Item> needs { shell.Host } fails { shell.Error, Corrupt, Missing } {
     match r.head(mut sh) { .Some(id) => r.tree_items(mut sh, id)?, .None => [] }
 }
 
@@ -56,7 +56,7 @@ fn Repo.head_items(r: Repo, mut sh: shell.Shell) -> Vec<Item> needs { files.Host
 priv struct Dir { path: Vec<u8>, depth: u64, entries: Vec<TreeEntry> }
 
 /// Writes the trees of sorted items, the deepest directories first. Returns the name of the top one.
-fn Repo.write_tree(r: Repo, mut sh: shell.Shell, items: [Item]) -> [u8; 20] needs { files.Host } fails { shell.Error, Corrupt } {
+fn Repo.write_tree(r: Repo, mut sh: shell.Shell, items: [Item]) -> [u8; 20] needs { shell.Host } fails { shell.Error, Corrupt } {
     let dirs: Vec<Dir> = [Dir { path: [], depth: 0, entries: [] }]
     let known: shell.Table<u64> = shell.Table.new()
     let _ = known.put("", 0)
@@ -141,7 +141,7 @@ fn within(base: [u8], path: [u8]) -> Option<[u8]> from { path } {
 struct Found { path: Vec<u8>, dir: bool, ignored: bool }
 
 /// The work tree without `.git`, in the order of the paths. Of an ignored directory only its name is here.
-fn Repo.walk_work(r: Repo, mut sh: shell.Shell) -> Vec<Found> needs { files.Host } fails { shell.Error, Missing } {
+fn Repo.walk_work(r: Repo, mut sh: shell.Shell) -> Vec<Found> needs { shell.Host } fails { shell.Error, Missing } {
     let rules: Vec<Rule> = []
     if read_whole(mut sh, r.path("info/exclude")) is .Some(text) { push_rules(mut rules, "", text)? }
     let out: Vec<Found> = []
@@ -175,7 +175,7 @@ fn Repo.walk_work(r: Repo, mut sh: shell.Shell) -> Vec<Found> needs { files.Host
 struct WorkFile { item: Item, data: Option<Vec<u8>> }
 
 /// The file or link at a path from the top. The mode tells only a link from a file.
-fn Repo.work_file(r: Repo, mut sh: shell.Shell, path: [u8]) -> Option<WorkFile> needs { files.Host } fails { Missing } {
+fn Repo.work_file(r: Repo, mut sh: shell.Shell, path: [u8]) -> Option<WorkFile> needs { shell.Host } fails { Missing } {
     let full = r.work_path(path)?
     let .Ok(found) = try sh.volume_op(files.Request { op: .Lstat, path: full }) else { return .None }
     if found.whole { return .None }
@@ -188,7 +188,7 @@ fn Repo.work_file(r: Repo, mut sh: shell.Shell, path: [u8]) -> Option<WorkFile> 
 }
 
 /// The work tree's version of each tracked path that is still there.
-fn Repo.work_items(r: Repo, mut sh: shell.Shell, known: [Item]) -> Vec<Item> needs { files.Host } fails { Missing } {
+fn Repo.work_items(r: Repo, mut sh: shell.Shell, known: [Item]) -> Vec<Item> needs { shell.Host } fails { Missing } {
     let out: Vec<Item> = []
     for t in known {
         // The shell checks out no submodule, and git does not report that as a change.
@@ -202,14 +202,14 @@ fn Repo.work_items(r: Repo, mut sh: shell.Shell, known: [Item]) -> Vec<Item> nee
 }
 
 /// Whether the work tree already has the file of an item.
-fn Repo.holds(r: Repo, mut sh: shell.Shell, item: Item) -> bool needs { files.Host } fails { Missing } {
+fn Repo.holds(r: Repo, mut sh: shell.Shell, item: Item) -> bool needs { shell.Host } fails { Missing } {
     if item.mode == MODE_SUBMODULE { return true }
     let .Some(f) = r.work_file(mut sh, item.path)? else { return false }
     (f.item.mode == MODE_LINK) == (item.mode == MODE_LINK) && f.item.id == item.id
 }
 
 /// Writes the blob of an item to the work tree.
-fn Repo.check_out(r: Repo, mut sh: shell.Shell, path: [u8], id: [u8; 20]) needs { files.Host } fails { shell.Error, Corrupt, Missing } {
+fn Repo.check_out(r: Repo, mut sh: shell.Shell, path: [u8], id: [u8; 20]) needs { shell.Host } fails { shell.Error, Corrupt, Missing } {
     let full = r.work_path(path)?
     write_file(mut sh, full, r.read(mut sh, id, .Blob)?)?
 }
@@ -271,7 +271,7 @@ fn Repo.from_cwd(r: Repo, path: [u8]) -> Vec<u8> {
 /// The bytes of one side of a pair, from the work tree or from the objects.
 fn Repo.content(
     r: Repo, mut sh: shell.Shell, path: [u8], side: Option<Side>, is_work: bool,
-) -> Vec<u8> needs { files.Host } fails { Corrupt, Missing } {
+) -> Vec<u8> needs { shell.Host } fails { Corrupt, Missing } {
     let .Some(s) = side else { return [] }
     if s.mode == MODE_SUBMODULE { return shell.concat(["Subproject commit ", hex_of(s.id), "\n"]) }
     if !is_work { return r.read(mut sh, s.id, .Blob)? }
@@ -280,7 +280,7 @@ fn Repo.content(
 }
 
 /// The bytes of both sides of a pair. `is_work` says whether the new side is the work tree.
-fn Repo.sides(r: Repo, mut sh: shell.Shell, p: Pair, is_work: bool) -> (Vec<u8>, Vec<u8>) needs { files.Host } fails { Corrupt, Missing } {
+fn Repo.sides(r: Repo, mut sh: shell.Shell, p: Pair, is_work: bool) -> (Vec<u8>, Vec<u8>) needs { shell.Host } fails { Corrupt, Missing } {
     let old = r.content(mut sh, p.path, p.old, false)?
     (old, r.content(mut sh, p.path, p.new, is_work)?)
 }
@@ -288,7 +288,7 @@ fn Repo.sides(r: Repo, mut sh: shell.Shell, p: Pair, is_work: bool) -> (Vec<u8>,
 /// The lines that each pair gained and lost.
 fn Repo.counts(
     r: Repo, mut sh: shell.Shell, pairs: [Pair], is_work: bool,
-) -> Vec<(u64, u64)> needs { files.Host } fails { shell.Error, Corrupt, Missing } {
+) -> Vec<(u64, u64)> needs { shell.Host } fails { shell.Error, Corrupt, Missing } {
     let out: Vec<(u64, u64)> = []
     for p in pairs {
         let (old, new) = r.sides(mut sh, p, is_work)?
@@ -304,7 +304,7 @@ enum DiffStyle { Nothing, Patch, Stat, NameOnly, NameStatus, Numbers, Check }
 /// Appends pairs. Returns whether `--check` found any trouble.
 fn Repo.push_pairs(
     r: Repo, mut sh: shell.Shell, mut out: Vec<u8>, style: DiffStyle, pairs: [Pair], is_work: bool, context: u32,
-) -> bool needs { files.Host } fails { shell.Error, Corrupt, Missing } {
+) -> bool needs { shell.Host } fails { shell.Error, Corrupt, Missing } {
     let is_bad = false
     if style == .Stat { push_stat(mut out, pairs, r.counts(mut sh, pairs, is_work)?) }
     for p in pairs {

@@ -222,7 +222,7 @@ priv fn invert_span(o: Options, mut r: Run, body: [u8], from: u64, to: u64, name
 const CHUNK: u64 = 128 << 10
 
 /// Searches a file of the volume in chunks. A line in two chunks moves to a buffer of its own.
-fn search_chunks(mut sh: shell.Shell, o: Options, m: Matcher, mut r: Run, a: Anchor, full: [u8], name: Option<[u8]>) -> Scan needs { files.Host } fails { shell.Error } {
+fn search_chunks(mut sh: shell.Shell, o: Options, m: Matcher, mut r: Run, a: Anchor, full: [u8], name: Option<[u8]>) -> Scan needs { shell.Host } fails { shell.Error } {
     let delim = o.delim()
     let settled = (o.quiet || o.list != 0) && !o.count
     let st = Scan {}

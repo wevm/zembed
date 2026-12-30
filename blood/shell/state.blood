@@ -512,7 +512,23 @@ pub struct HostReply {
     unread: bool = false
     /// The run's fuel after a command that spent from it.
     fuel: Option<u64> = Option.None
+    /// The run ends here, since its owner will start it again with the answer.
+    stopped: bool = false
 }
+
+/// Runs a command for a shell that the shell started inside one step, as `awk`'s `system` and
+/// `fd -x` do. That step cannot wait for `Process.asks`, so the command runs at once.
+pub service Commands default Commands.None {
+    fn run(call: HostCall) -> HostReply;
+}
+
+/// No such command.
+pub layer Commands.None: Commands {
+    fn run(call: HostCall) -> HostReply { HostReply { status: .None } }
+}
+
+/// What a step of the shell may reach outside of it.
+pub bundle Host = { files.Host, Commands }
 
 /// What the processes of one run share. It is inside the shell that runs.
 pub struct Kernel {

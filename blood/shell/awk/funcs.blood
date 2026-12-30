@@ -3,7 +3,7 @@
 namespace shell.awk
 
 /// Runs a builtin function on the top `n` entries of the stack and pushes its result.
-fn Machine.builtin(mut m: Machine, mut sh: shell.Shell, which: Builtin, n: u64) needs { files.Host } fails { shell.Error } {
+fn Machine.builtin(mut m: Machine, mut sh: shell.Shell, which: Builtin, n: u64) needs { shell.Host } fails { shell.Error } {
     let first = m.stack.len() - n
     let args = m.stack[first..].to_vec()
     m.stack.truncate(first)

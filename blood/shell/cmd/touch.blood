@@ -103,7 +103,7 @@ priv fn iso_date(t: [u8]) -> Option<i64> {
     in_ns(secs, ns)
 }
 
-pub fn touch(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } {
+pub fn touch(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error } {
     let o = TouchOptions {}
     let names: Vec<Vec<u8>> = []
     let done = false
@@ -143,7 +143,7 @@ pub fn touch(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fa
 }
 
 /// The time that `-t`, `-d` or `-r` names, or `None` after a message.
-priv fn touch_time(mut sh: shell.Shell, letter: u8, value: [u8]) -> Option<i64> needs { files.Host } {
+priv fn touch_time(mut sh: shell.Shell, letter: u8, value: [u8]) -> Option<i64> needs { shell.Host } {
     if letter == 'r' {
         if sh.stat(value) is .Some(st) { return .Some(st.meta.mtime) }
         sh.usage(["touch: failed to get attributes of '", value, "': No such file or directory"])
@@ -166,12 +166,12 @@ priv fn instant_of(sh: shell.Shell, value: [u8], now: i64) -> Option<i64> {
     in_ns(at.t, at.ns)
 }
 
-priv fn not_touched(mut sh: shell.Shell, what: [u8], name: [u8], why: [u8]) -> u8 needs { files.Host } {
+priv fn not_touched(mut sh: shell.Shell, what: [u8], name: [u8], why: [u8]) -> u8 needs { shell.Host } {
     sh.usage(["touch: ", what, " '", name, "': ", why])
     1
 }
 
-priv fn touch_one(mut sh: shell.Shell, o: TouchOptions, name: [u8]) -> u8 needs { files.Host } fails { shell.Error } {
+priv fn touch_one(mut sh: shell.Shell, o: TouchOptions, name: [u8]) -> u8 needs { shell.Host } fails { shell.Error } {
     let missing: [u8] = "No such file or directory"
     // An empty name is no file, though the volume resolves it to the working directory.
     if name.is_empty() { return if o.create { not_touched(mut sh, "cannot touch", name, missing) } else { 0 } }

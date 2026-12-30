@@ -36,7 +36,7 @@ fn put_octal(mut w: Vec<u8>, n: u32) {
 }
 
 /// Prints each entry below `dir` with its metadata and contents.
-fn put_files(mut w: Vec<u8>, mut v: files.Volume, dir: [u8]) needs { files.Host } {
+fn put_files(mut w: Vec<u8>, mut v: files.Volume, dir: [u8]) needs { shell.Host } {
     let access = files.Access { read: b"/work", write: b"/work" }
     let r = match try v.apply(access, files.Request { op: .List, path: dir }) { .Ok(r) => r, .Err(_) => return }
     if r.count == 0 { return }
@@ -81,7 +81,7 @@ fn put_files(mut w: Vec<u8>, mut v: files.Volume, dir: [u8]) needs { files.Host 
     }
 }
 
-fn seed(mut v: files.Volume, path: [u8], data: [u8]) needs { files.Host } fails { files.Error } {
+fn seed(mut v: files.Volume, path: [u8], data: [u8]) needs { shell.Host } fails { files.Error } {
     let access = files.Access { read: b"/work", write: b"/work" }
     let slash = path.len()
     while slash > 0 && path[slash - 1] != '/' { slash -= 1 }
@@ -129,7 +129,11 @@ fn answer(call: shell.HostCall) -> shell.HostReply {
     r
 }
 
-fn run_case(mut f: Fields, args: u64, n: u64, quiet: bool, host: bool, steps: Option<u64>, mut w: Vec<u8>) needs { files.Host } fails { files.Error } {
+layer Answers: shell.Commands {
+    fn run(call: shell.HostCall) -> shell.HostReply { answer(call) }
+}
+
+fn run_case(mut f: Fields, args: u64, n: u64, quiet: bool, host: bool, steps: Option<u64>, mut w: Vec<u8>) needs { shell.Host } fails { files.Error } {
     let argv: Vec<Vec<u8>> = []
     for _ in 0..args { argv.push(f.next().to_vec()) }
     let stdin = f.next().to_vec()
@@ -175,7 +179,7 @@ fn run_case(mut f: Fields, args: u64, n: u64, quiet: bool, host: bool, steps: Op
     if std.mem.take(mut r.volume) is .Some(left) { put_files(mut w, mut left, "/work") }
 }
 
-fn run_cases(all: [u8], quiet: bool, host: bool, steps: Option<u64>, rounds: u64, mut w: Vec<u8>) needs { files.Host } fails { files.Error } {
+fn run_cases(all: [u8], quiet: bool, host: bool, steps: Option<u64>, rounds: u64, mut w: Vec<u8>) needs { shell.Host } fails { files.Error } {
     let n: u64 = 0
     for _ in 0..rounds {
         let f = Fields { all, at: 0 }

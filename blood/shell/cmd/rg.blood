@@ -65,9 +65,9 @@ struct Options {
 /// Why the options end the command: with this status, after what it printed.
 struct Stop { status: u8 }
 
-fn complain(mut sh: shell.Shell, parts: [[u8]]) needs { files.Host } { sh.usage(["rg: ", shell.concat(parts)[..]]) }
+fn complain(mut sh: shell.Shell, parts: [[u8]]) needs { shell.Host } { sh.usage(["rg: ", shell.concat(parts)[..]]) }
 
-priv fn wrong(mut sh: shell.Shell, parts: [[u8]]) -> Option<Stop> needs { files.Host } {
+priv fn wrong(mut sh: shell.Shell, parts: [[u8]]) -> Option<Stop> needs { shell.Host } {
     complain(mut sh, parts)
     .Some(Stop { status: 2 })
 }
@@ -173,7 +173,7 @@ priv fn takes_value(name: [u8]) -> bool {
 }
 
 /// Applies an option with a value. Returns what ends the command.
-priv fn set_value(mut sh: shell.Shell, mut o: Options, name: [u8], v: [u8]) -> Option<Stop> needs { files.Host } {
+priv fn set_value(mut sh: shell.Shell, mut o: Options, name: [u8], v: [u8]) -> Option<Stop> needs { shell.Host } {
     if name == b"regexp" {
         o.patterns.push(v.to_vec())
         o.pattern_given = true
@@ -202,7 +202,7 @@ priv fn set_value(mut sh: shell.Shell, mut o: Options, name: [u8], v: [u8]) -> O
     .None
 }
 
-priv fn set_number(mut sh: shell.Shell, mut o: Options, name: [u8], v: [u8]) -> Option<Stop> needs { files.Host } {
+priv fn set_number(mut sh: shell.Shell, mut o: Options, name: [u8], v: [u8]) -> Option<Stop> needs { shell.Host } {
     if shell.among(name, ["threads", "encoding", "max-filesize", "engine", "path-separator"]) { return .None }
     let .Some(n) = shell.parse_u64(v) else { return wrong(mut sh, ["invalid value '", v, "' for flag ", name]) }
     let small = std.num.min(n, 0xffffffff).to_u32()
@@ -213,7 +213,7 @@ priv fn set_number(mut sh: shell.Shell, mut o: Options, name: [u8], v: [u8]) -> 
 }
 
 /// Reads the options and operands.
-priv fn parse(mut sh: shell.Shell, argv: [Vec<u8>], mut o: Options) -> Option<Stop> needs { files.Host } fails { shell.Error } {
+priv fn parse(mut sh: shell.Shell, argv: [Vec<u8>], mut o: Options) -> Option<Stop> needs { shell.Host } fails { shell.Error } {
     let operands: Vec<Vec<u8>> = []
     let i: u64 = 0
     let ended = false
@@ -236,7 +236,7 @@ priv fn parse(mut sh: shell.Shell, argv: [Vec<u8>], mut o: Options) -> Option<St
 }
 
 /// Reads the long option before `i`.
-priv fn long(mut sh: shell.Shell, mut o: Options, argv: [Vec<u8>], mut i: u64) -> Option<Stop> needs { files.Host } fails { shell.Error } {
+priv fn long(mut sh: shell.Shell, mut o: Options, argv: [Vec<u8>], mut i: u64) -> Option<Stop> needs { shell.Host } fails { shell.Error } {
     let f = shell.long_flag(argv[i - 1])
     let name = f.name[..]
     if name == b"version" { sh.write(1, "ripgrep 15.2.0\n\nfeatures:+pcre2\n")?; return .Some(Stop { status: 0 }) }
@@ -252,7 +252,7 @@ priv fn long(mut sh: shell.Shell, mut o: Options, argv: [Vec<u8>], mut i: u64) -
 }
 
 /// Reads the letters of the word before `i`.
-priv fn letters(mut sh: shell.Shell, mut o: Options, argv: [Vec<u8>], mut i: u64) -> Option<Stop> needs { files.Host } fails { shell.Error } {
+priv fn letters(mut sh: shell.Shell, mut o: Options, argv: [Vec<u8>], mut i: u64) -> Option<Stop> needs { shell.Host } fails { shell.Error } {
     let arg = argv[i - 1][..]
     for k in 1..arg.len() {
         let c = arg[k]
@@ -270,7 +270,7 @@ priv fn letters(mut sh: shell.Shell, mut o: Options, argv: [Vec<u8>], mut i: u64
 }
 
 /// The arguments after those of the file RIPGREP_CONFIG_PATH names.
-priv fn configured(mut sh: shell.Shell, argv: [Vec<u8>]) -> Vec<Vec<u8>> needs { files.Host } {
+priv fn configured(mut sh: shell.Shell, argv: [Vec<u8>]) -> Vec<Vec<u8>> needs { shell.Host } {
     for arg in argv { if arg[..] == b"--no-config" { return argv.to_vec() } }
     let path = sh.scalar_or("RIPGREP_CONFIG_PATH", "")
     if path.is_empty() { return argv.to_vec() }
@@ -291,7 +291,7 @@ priv fn configured(mut sh: shell.Shell, argv: [Vec<u8>]) -> Vec<Vec<u8>> needs {
 struct Search { re: shell.regex.Regex, groups: Vec<(u64, Option<Vec<u8>>)> = [] }
 
 /// Compiles the patterns into one expression. Returns `None` after a message.
-priv fn compile(mut sh: shell.Shell, o: Options) -> Option<Search> needs { files.Host } {
+priv fn compile(mut sh: shell.Shell, o: Options) -> Option<Search> needs { shell.Host } {
     let t = shell.perl.Translator { multiline: o.multiline, dotall: o.dotall }
     let upper = false
     for k in 0..o.patterns.len() {
@@ -322,7 +322,7 @@ priv fn compile(mut sh: shell.Shell, o: Options) -> Option<Search> needs { files
 }
 
 /// Prints what is wrong with a pattern, with carets under the place.
-priv fn report_pattern(mut sh: shell.Shell, p: [u8], f: shell.perl.Fault) needs { files.Host } {
+priv fn report_pattern(mut sh: shell.Shell, p: [u8], f: shell.perl.Fault) needs { shell.Host } {
     if f.message == b"\\n" {
         sh.usage([
             "rg: the literal \"\\n\" is not allowed in a regex\n\nConsider enabling multiline mode with the --multiline flag (or -U for short).\nWhen multiline mode is enabled, new line characters can be matched."
@@ -349,7 +349,7 @@ priv fn report_pattern(mut sh: shell.Shell, p: [u8], f: shell.perl.Fault) needs 
     complain(mut sh, ["regex parse error:\n    ", shown[..], "\n    ", carets[..], "\nerror: ", f.message])
 }
 
-pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } {
+pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error } {
     let o = Options { separator: b"--".to_vec() }
     let args = configured(mut sh, argv[1..])
     if parse(mut sh, args, mut o)? is .Some(stop) { return stop.status }

@@ -30,7 +30,7 @@ priv fn mode(text: [u8], grouping: bool) -> Option<Separate> {
     .None
 }
 
-priv fn set_number(mut sh: shell.Shell, mut o: Options, which: u8, text: [u8]) -> bool needs { files.Host } {
+priv fn set_number(mut sh: shell.Shell, mut o: Options, which: u8, text: [u8]) -> bool needs { shell.Host } {
     let what: [u8] = match which { 'f' => "fields to skip", 's' => "bytes to skip", _ => "bytes to compare" }
     let .Some(n) = shell.parse_clamped(text) else {
         sh.usage(["uniq: ", text, ": invalid number of ", what])
@@ -55,7 +55,7 @@ priv fn Options.set(mut o: Options, c: u8) -> bool {
 }
 
 /// Reads the long option at `i`, and moves `i` past a value of its own.
-priv fn long(mut sh: shell.Shell, argv: [Vec<u8>], mut i: u64, mut o: Options) -> Option<u8> needs { files.Host } {
+priv fn long(mut sh: shell.Shell, argv: [Vec<u8>], mut i: u64, mut o: Options) -> Option<u8> needs { shell.Host } {
     let arg = argv[i][..]
     let f = shell.long_flag(arg)
     let names: [[u8]; 10] = [
@@ -82,7 +82,7 @@ priv fn long(mut sh: shell.Shell, argv: [Vec<u8>], mut i: u64, mut o: Options) -
     if set_number(mut sh, mut o, which, value) { .None } else { .Some(1) }
 }
 
-priv fn short(mut sh: shell.Shell, argv: [Vec<u8>], mut i: u64, mut o: Options) -> Option<u8> needs { files.Host } {
+priv fn short(mut sh: shell.Shell, argv: [Vec<u8>], mut i: u64, mut o: Options) -> Option<u8> needs { shell.Host } {
     let arg = argv[i][..]
     for k in 1..arg.len() {
         let c = arg[k]
@@ -99,7 +99,7 @@ priv fn short(mut sh: shell.Shell, argv: [Vec<u8>], mut i: u64, mut o: Options) 
     .None
 }
 
-priv fn parse(mut sh: shell.Shell, argv: [Vec<u8>], mut o: Options) -> Option<u8> needs { files.Host } {
+priv fn parse(mut sh: shell.Shell, argv: [Vec<u8>], mut o: Options) -> Option<u8> needs { shell.Host } {
     let done = false
     let i: u64 = 1
     while i < argv.len() {
@@ -139,7 +139,7 @@ priv fn same(o: Options, a: [u8], b: [u8]) -> bool {
     true
 }
 
-pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } {
+pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error } {
     let o = Options {}
     if parse(mut sh, argv, mut o) is .Some(status) { return status }
     let data = if o.operands.is_empty() || o.operands[0][..] == b"-" { sh.take_input() } else {

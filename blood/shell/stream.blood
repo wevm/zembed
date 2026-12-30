@@ -105,7 +105,7 @@ fn input_files(name: [u8], args: [Vec<u8>]) -> Option<u64> {
 }
 
 /// Runs a stream command as the command of frame `x`.
-fn Shell.run_stream(mut sh: Shell, x: u64, argv: [Vec<u8>]) needs { files.Host } fails { Error } {
+fn Shell.run_stream(mut sh: Shell, x: u64, argv: [Vec<u8>]) needs { Host } fails { Error } {
     let name = argv[0][..]
     let args = argv[1..].to_vec()
     if name == b"base64" {
@@ -128,7 +128,7 @@ fn Shell.run_stream(mut sh: Shell, x: u64, argv: [Vec<u8>]) needs { files.Host }
     sh.finish(done?)
 }
 
-priv fn Shell.stream_status(mut sh: Shell, name: [u8], args: [Vec<u8>]) -> u8 needs { files.Host } fails { Error } {
+priv fn Shell.stream_status(mut sh: Shell, name: [u8], args: [Vec<u8>]) -> u8 needs { Host } fails { Error } {
     let entries: Vec<Entry> = []
     if name == b"cat" {
         for arg in args {
@@ -153,7 +153,7 @@ priv fn output_operand(args: [Vec<u8>]) -> Option<u64> {
 }
 
 /// Runs a filter on each file, except `od`, which reads its files as one text.
-priv fn Shell.stream_files(mut sh: Shell, name: [u8], args: [Vec<u8>], paths: [Vec<u8>]) -> u8 needs { files.Host } fails { Error } {
+priv fn Shell.stream_files(mut sh: Shell, name: [u8], args: [Vec<u8>], paths: [Vec<u8>]) -> u8 needs { Host } fails { Error } {
     let joined = name == b"od"
     let all: Vec<u8> = []
     let status: u8 = 0
@@ -178,7 +178,7 @@ priv fn Shell.stream_files(mut sh: Shell, name: [u8], args: [Vec<u8>], paths: [V
 }
 
 /// Runs a stream command on one text and writes what it wrote.
-priv fn Shell.stream_once(mut sh: Shell, name: [u8], args: [Vec<u8>], stdin: [u8], label: Option<[u8]>, entries: [Entry]) -> u8 needs { files.Host } fails { Error } {
+priv fn Shell.stream_once(mut sh: Shell, name: [u8], args: [Vec<u8>], stdin: [u8], label: Option<[u8]>, entries: [Entry]) -> u8 needs { Host } fails { Error } {
     if name == b"expr" && sh.expr_match(args)? is .Some(status) { return status }
     let env = sh.program_env()
     let s = Stream { args, stdin, input_name: label, env, files: entries }
@@ -214,7 +214,7 @@ priv fn run_group(name: [u8], s: Stream, mut w: Sink) -> u8 fails { StreamError 
 }
 
 /// `expr TEXT : PATTERN` and `expr match TEXT PATTERN`. `None` for any other form.
-priv fn Shell.expr_match(mut sh: Shell, args: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { Error } {
+priv fn Shell.expr_match(mut sh: Shell, args: [Vec<u8>]) -> Option<u8> needs { Host } fails { Error } {
     if args.len() != 3 { return .None }
     let keyword = args[0][..] == b"match"
     if !keyword && args[1][..] != b":" { return .None }

@@ -30,7 +30,7 @@ priv fn LogOptions.set_pretty(mut o: LogOptions, value: [u8], is_format: bool) {
 }
 
 /// Reads a command line. Returns a status if it is wrong.
-priv fn LogOptions.read(mut o: LogOptions, mut sh: shell.Shell, args: [Vec<u8>]) -> Option<u8> needs { files.Host } {
+priv fn LogOptions.read(mut o: LogOptions, mut sh: shell.Shell, args: [Vec<u8>]) -> Option<u8> needs { shell.Host } {
     let i: u64 = 1
     while i < args.len() {
         let arg: [u8] = args[i]
@@ -70,12 +70,12 @@ priv fn LogOptions.read(mut o: LogOptions, mut sh: shell.Shell, args: [Vec<u8>])
     .None
 }
 
-fn unknown_revision(mut sh: shell.Shell, name: [u8]) -> u8 needs { files.Host } {
+fn unknown_revision(mut sh: shell.Shell, name: [u8]) -> u8 needs { shell.Host } {
     fatal(mut sh, ["ambiguous argument '", name, "': unknown revision or path not in the working tree."])
 }
 
 /// `git log [OPTIONS] [REVISIONS] [-- PATHS]`.
-fn run_log(mut sh: shell.Shell, overrides: [Override], args: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error, Corrupt, Missing } {
+fn run_log(mut sh: shell.Shell, overrides: [Override], args: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error, Corrupt, Missing } {
     let o = LogOptions {}
     if o.read(mut sh, args) is .Some(status) { return status }
     let .Some(r) = open(mut sh, overrides)? else { return 128 }
@@ -121,7 +121,7 @@ fn run_log(mut sh: shell.Shell, overrides: [Override], args: [Vec<u8>]) -> u8 ne
 }
 
 /// The pairs between a commit and its first parent.
-priv fn Repo.parent_pairs(r: Repo, mut sh: shell.Shell, c: Commit) -> Vec<Pair> needs { files.Host } fails { shell.Error, Corrupt, Missing } {
+priv fn Repo.parent_pairs(r: Repo, mut sh: shell.Shell, c: Commit) -> Vec<Pair> needs { shell.Host } fails { shell.Error, Corrupt, Missing } {
     let old: Vec<Item> = if c.parents.is_empty() { [] } else { r.tree_items(mut sh, c.parents[0])? }
     compare(old, r.flatten(mut sh, c.tree)?)
 }
@@ -129,7 +129,7 @@ priv fn Repo.parent_pairs(r: Repo, mut sh: shell.Shell, c: Commit) -> Vec<Pair> 
 /// Appends a commit in the chosen format, and its pairs if the options ask for them.
 priv fn Repo.push_entry(
     r: Repo, mut sh: shell.Shell, mut out: Vec<u8>, o: LogOptions, id: [u8; 20],
-) needs { files.Host } fails { shell.Error, Corrupt, Missing } {
+) needs { shell.Host } fails { shell.Error, Corrupt, Missing } {
     let c = r.commit(mut sh, id)?
     let name = if o.abbrev { r.abbrev(mut sh, id) } else { hex_of(id) }
     let spaced = true
@@ -189,7 +189,7 @@ priv fn body(message: [u8]) -> [u8] from { message } {
 /// Appends a custom format with its placeholders replaced, as git's `format_commit_one` does.
 priv fn Repo.push_format(
     r: Repo, mut sh: shell.Shell, mut out: Vec<u8>, o: LogOptions, id: [u8; 20], c: Commit, format: [u8],
-) needs { files.Host } fails { shell.Error, Corrupt, Missing } {
+) needs { shell.Host } fails { shell.Error, Corrupt, Missing } {
     let i: u64 = 0
     while i < format.len() {
         if format[i] != '%' || i + 1 == format.len() { out.push(format[i]); i += 1; continue }
@@ -202,7 +202,7 @@ priv fn Repo.push_format(
 /// Appends what the placeholder at the start of `rest` stands for. Returns its length, or 0 for none.
 priv fn Repo.push_placeholder(
     r: Repo, mut sh: shell.Shell, mut out: Vec<u8>, o: LogOptions, id: [u8; 20], c: Commit, rest: [u8],
-) -> u64 needs { files.Host } fails { shell.Error, Corrupt, Missing } {
+) -> u64 needs { shell.Host } fails { shell.Error, Corrupt, Missing } {
     match rest[0] {
         'H' => push_hex(mut out, id)
         'h' => out.push_bytes(r.abbrev(mut sh, id))
@@ -246,7 +246,7 @@ priv fn Repo.push_placeholder(
 }
 
 /// Appends the refs that point at a commit, such as ` (HEAD -> main, origin/main)`.
-priv fn Repo.push_decorations(r: Repo, mut sh: shell.Shell, mut out: Vec<u8>, id: [u8; 20], parens: bool) needs { files.Host } {
+priv fn Repo.push_decorations(r: Repo, mut sh: shell.Shell, mut out: Vec<u8>, id: [u8; 20], parens: bool) needs { shell.Host } {
     let names: Vec<Vec<u8>> = []
     let head_ref = r.head_ref(mut sh)
     let head = r.head(mut sh)
@@ -263,7 +263,7 @@ priv fn Repo.push_decorations(r: Repo, mut sh: shell.Shell, mut out: Vec<u8>, id
 }
 
 /// `git show [OPTIONS] [OBJECT...]`: a commit with its patch, or the blob of `REV:PATH`.
-fn run_show(mut sh: shell.Shell, overrides: [Override], args: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error, Corrupt, Missing } {
+fn run_show(mut sh: shell.Shell, overrides: [Override], args: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error, Corrupt, Missing } {
     let o = LogOptions { diffs: .Patch }
     if o.read(mut sh, args) is .Some(status) { return status }
     let .Some(r) = open(mut sh, overrides)? else { return 128 }
@@ -289,7 +289,7 @@ fn run_show(mut sh: shell.Shell, overrides: [Override], args: [Vec<u8>]) -> u8 n
 }
 
 /// The blob at a path of a revision's tree. If there is none it writes git's error.
-priv fn Repo.blob_at(r: Repo, mut sh: shell.Shell, rev: [u8], path: [u8]) -> Option<Vec<u8>> needs { files.Host } fails { shell.Error, Corrupt, Missing } {
+priv fn Repo.blob_at(r: Repo, mut sh: shell.Shell, rev: [u8], path: [u8]) -> Option<Vec<u8>> needs { shell.Host } fails { shell.Error, Corrupt, Missing } {
     let name: [u8] = if rev.is_empty() { "HEAD" } else { rev }
     let .Some(id) = r.resolve(mut sh, name)? else {
         let _ = fatal(mut sh, ["invalid object name '", name, "'."])

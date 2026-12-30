@@ -8,7 +8,7 @@ const USAGE: [u8] = b"getopts: usage: getopts optstring name [arg ...]"
 /// as given.
 struct Found { c: Option<u8> = Option.None, value: Option<Vec<u8>> = Option.None, letter: u8 = 63 }
 
-priv fn scan(mut sh: shell.Shell, argv: [Vec<u8>], spec: [u8], reports: bool) -> Found needs { files.Host } fails { shell.Error } {
+priv fn scan(mut sh: shell.Shell, argv: [Vec<u8>], spec: [u8], reports: bool) -> Found needs { shell.Host } fails { shell.Error } {
     let st = sh.env.getopt
     let argc = argv.len().to_u32()
     if st.index >= argc {
@@ -60,7 +60,7 @@ priv fn scan(mut sh: shell.Shell, argv: [Vec<u8>], spec: [u8], reports: bool) ->
 }
 
 /// Sets the variable of the option. Returns the status.
-priv fn bind(mut sh: shell.Shell, name: [u8], c: u8) -> u8 needs { files.Host } fails { shell.Error } {
+priv fn bind(mut sh: shell.Shell, name: [u8], c: u8) -> u8 needs { shell.Host } fails { shell.Error } {
     if !shell.is_name(name) {
         sh.fault("getopts", ["`", name, "': not a valid identifier"])
         return 1
@@ -72,7 +72,7 @@ priv fn bind(mut sh: shell.Shell, name: [u8], c: u8) -> u8 needs { files.Host } 
     }
 }
 
-pub fn run(mut sh: shell.Shell, tree: shell.syntax.Tree, all: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { shell.Error } {
+pub fn run(mut sh: shell.Shell, tree: shell.syntax.Tree, all: [Vec<u8>]) -> Option<u8> needs { shell.Host } fails { shell.Error } {
     let argv = all[1..]
     if !argv.is_empty() && argv[0].len() > 1 && argv[0][0] == '-' {
         if argv[0][..] == b"--help" {

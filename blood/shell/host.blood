@@ -65,7 +65,7 @@ pub enum Stop {
 /// A script that runs in slices.
 pub struct Running { priv p: Process, priv files: bool }
 
-pub fn Running.create(move invocation: Invocation) -> Running needs { files.Host } fails { Error } {
+pub fn Running.create(move invocation: Invocation) -> Running needs { Host } fails { Error } {
     assert invocation.fuel > 0
     if invocation.memory == 0 { fail .Limit }
     let i = invocation
@@ -78,7 +78,7 @@ pub fn Running.create(move invocation: Invocation) -> Running needs { files.Host
 }
 
 /// Runs at most `steps` steps of every process, or to the next stop without a bound.
-pub fn Running.advance(mut r: Running, mut tree: files.Volume, steps: Option<u64>) -> Stop needs { files.Host } {
+pub fn Running.advance(mut r: Running, mut tree: files.Volume, steps: Option<u64>) -> Stop needs { Host } {
     assert r.p.sh.k.volume.is_empty()
     if r.files { r.p.sh.k.volume.push(std.mem.replace(mut tree, files.Volume.new())) }
     let ended = r.p.advance(steps)
@@ -186,6 +186,6 @@ pub struct InspectOptions {
 
 /// The JSON report of each command `source` can run, without running any. src/shell/inspect.zig has
 /// yet to be ported, so this refuses every script.
-pub fn inspect(move invocation: Invocation, mut tree: files.Volume, source: [u8], options: InspectOptions) -> Vec<u8> needs { files.Host } fails { Error } {
+pub fn inspect(move invocation: Invocation, mut tree: files.Volume, source: [u8], options: InspectOptions) -> Vec<u8> needs { Host } fails { Error } {
     fail .Limit
 }

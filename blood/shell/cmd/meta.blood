@@ -69,7 +69,7 @@ priv fn permissions(letters: [u8], mode: u32, start: u32, dir: bool) -> Option<u
     .Some(v)
 }
 
-pub fn mkdir(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } {
+pub fn mkdir(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error } {
     let parents = false
     let verbose = false
     let text: Option<Vec<u8>> = .None
@@ -112,12 +112,12 @@ pub fn mkdir(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fa
     status
 }
 
-priv fn not_made(mut sh: shell.Shell, name: [u8], e: shell.Error) -> u8 needs { files.Host } {
+priv fn not_made(mut sh: shell.Shell, name: [u8], e: shell.Error) -> u8 needs { shell.Host } {
     sh.usage(["mkdir: cannot create directory \u{2018}", name, "\u{2019}: ", shell.change_message(e)])
     1
 }
 
-priv fn make_one(mut sh: shell.Shell, name: [u8], mode: Option<u32>, verbose: bool) -> u8 needs { files.Host } fails { shell.Error } {
+priv fn make_one(mut sh: shell.Shell, name: [u8], mode: Option<u32>, verbose: bool) -> u8 needs { shell.Host } fails { shell.Error } {
     let made = try sh.volume_op(files.Request { op: .Mkdir, path: name })
     if made is .Err(e) { return not_made(mut sh, name, e) }
     let want = mode ?? 511 & ~sh.env.umask
@@ -127,7 +127,7 @@ priv fn make_one(mut sh: shell.Shell, name: [u8], mode: Option<u32>, verbose: bo
 }
 
 /// Makes each directory of a path that is missing. The ones above the last keep `u+wx`.
-priv fn make_parents(mut sh: shell.Shell, name: [u8], mode: Option<u32>, verbose: bool) -> u8 needs { files.Host } fails { shell.Error } {
+priv fn make_parents(mut sh: shell.Shell, name: [u8], mode: Option<u32>, verbose: bool) -> u8 needs { shell.Host } fails { shell.Error } {
     let end: u64 = 0
     let steps: u64 = 0
     while end < name.len() {
@@ -168,7 +168,7 @@ priv fn ChmodOptions.set(mut o: ChmodOptions, c: u8) -> bool {
     true
 }
 
-pub fn chmod(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } {
+pub fn chmod(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error } {
     let o = ChmodOptions {}
     let words: Vec<Vec<u8>> = []
     let reference: Option<Vec<u8>> = .None
@@ -208,7 +208,7 @@ pub fn chmod(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fa
 }
 
 /// Changes one operand, and with `-R` each entry below it. It does not follow the links inside.
-priv fn chmod_tree(mut sh: shell.Shell, o: ChmodOptions, mode: [u8], root: [u8]) -> u8 needs { files.Host } fails { shell.Error } {
+priv fn chmod_tree(mut sh: shell.Shell, o: ChmodOptions, mode: [u8], root: [u8]) -> u8 needs { shell.Host } fails { shell.Error } {
     let pending: Vec<Vec<u8>> = [root.to_vec()]
     let status: u8 = 0
     let steps: u32 = 0
@@ -251,7 +251,7 @@ priv fn mode_text(kind: u32, mode: u32) -> Vec<u8> {
     out
 }
 
-priv fn report_mode(mut sh: shell.Shell, o: ChmodOptions, path: [u8], old: u32, new: u32, kind: u32) needs { files.Host } fails { shell.Error } {
+priv fn report_mode(mut sh: shell.Shell, o: ChmodOptions, path: [u8], old: u32, new: u32, kind: u32) needs { shell.Host } fails { shell.Error } {
     if !o.verbose && (!o.changes || old == new) { return }
     if old == new { sh.print(1, ["mode of '", path, "' retained as ", mode_text(kind, new)[..], "\n"])?; return }
     sh.print(1, ["mode of '", path, "' changed from ", mode_text(kind, old)[..], " to ", mode_text(kind, new)[..], "\n"])?

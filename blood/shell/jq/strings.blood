@@ -23,7 +23,7 @@ fn Heap.split(mut h: Heap, s: Span, separator: Span) -> Span fails { Stop } {
 }
 
 /// Calls a function on a string or a time without arguments.
-fn Machine.call_text(mut m: Machine, mut r: Runner, mut sh: shell.Shell, f: Native, v: Value, next: u32) -> Step needs { files.Host } fails { Stop } {
+fn Machine.call_text(mut m: Machine, mut r: Runner, mut sh: shell.Shell, f: Native, v: Value, next: u32) -> Step needs { shell.Host } fails { Stop } {
     let value: Value = match f {
         .Utf8ByteLength => {
             let .Text(s) = v else { fail m.h.refuse_type(v, "only strings have UTF-8 byte length") }
@@ -115,7 +115,7 @@ priv fn Heap.broken_time(h: Heap, v: Value) -> Option<i64> {
 }
 
 /// Calls a function on a string or a time with arguments.
-fn Machine.call_text_with(mut m: Machine, mut r: Runner, mut sh: shell.Shell, name: u32, f: Native, v: Value, args: Span, next: u32) -> Step needs { files.Host } fails { Stop } {
+fn Machine.call_text_with(mut m: Machine, mut r: Runner, mut sh: shell.Shell, name: u32, f: Native, v: Value, args: Span, next: u32) -> Step needs { shell.Host } fails { Stop } {
     let first = m.h.values[args.at]
     let s = if v is .Text(s) { s } else { Span {} }
     let t = if first is .Text(t) { t } else { Span {} }

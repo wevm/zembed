@@ -37,7 +37,7 @@ priv fn resource(opt: u8) -> Option<u64> {
     .None
 }
 
-priv fn invalid(mut sh: shell.Shell, opt: [u8]) needs { files.Host } {
+priv fn invalid(mut sh: shell.Shell, opt: [u8]) needs { shell.Host } {
     sh.report(["ulimit: ", opt, ": invalid option"])
     sh.usage(["ulimit: usage: ulimit [-SHabcdefiklmnpqrstuvxPRT] [limit]"])
 }
@@ -47,7 +47,7 @@ fn Parsed.add(mut p: Parsed, move item: Item) { if p.items.len() < 34 { p.items.
 
 /// Reads the options: a resource takes a value attached or in the next operand that does not start
 /// with `-`. Returns `None` after a message.
-priv fn parse(mut sh: shell.Shell, argv: [Vec<u8>]) -> Option<Parsed> needs { files.Host } {
+priv fn parse(mut sh: shell.Shell, argv: [Vec<u8>]) -> Option<Parsed> needs { shell.Host } {
     let p = Parsed {}
     let i: u64 = 1
     while i < argv.len() {
@@ -82,7 +82,7 @@ priv fn parse(mut sh: shell.Shell, argv: [Vec<u8>]) -> Option<Parsed> needs { fi
     .Some(p)
 }
 
-pub fn run(mut sh: shell.Shell, tree: shell.syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { shell.Error } {
+pub fn run(mut sh: shell.Shell, tree: shell.syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { shell.Host } fails { shell.Error } {
     let .Some(p) = parse(mut sh, argv) else { return .Some(2) }
     if p.all { for res in 0u64..17 { show(mut sh, p.hard, res, true)? } }
     let labeled = p.items.len() > 1 || p.all
@@ -96,7 +96,7 @@ pub fn run(mut sh: shell.Shell, tree: shell.syntax.Tree, argv: [Vec<u8>]) -> Opt
 }
 
 /// Sets a limit. Returns false after a message.
-priv fn set(mut sh: shell.Shell, p: Parsed, res: u64, text: [u8]) -> bool needs { files.Host } {
+priv fn set(mut sh: shell.Shell, p: Parsed, res: u64, text: [u8]) -> bool needs { shell.Host } {
     let hard = sh.env.limits.hard[res]
     let value = if text == b"unlimited" { shell.UNLIMITED } else if text == b"soft" { sh.env.limits.soft[res] } else if text == b"hard" { hard } else {
         let .Some(n) = shell.parse_u64(text) else {
@@ -123,7 +123,7 @@ priv fn set(mut sh: shell.Shell, p: Parsed, res: u64, text: [u8]) -> bool needs 
     true
 }
 
-priv fn show(mut sh: shell.Shell, hard: bool, res: u64, labeled: bool) needs { files.Host } fails { shell.Error } {
+priv fn show(mut sh: shell.Shell, hard: bool, res: u64, labeled: bool) needs { shell.Host } fails { shell.Error } {
     let v = if hard { sh.env.limits.hard[res] } else { sh.env.limits.soft[res] }
     let value: Vec<u8> = []
     if v == shell.UNLIMITED { value.push_str("unlimited") } else { value.push_u64(v) }

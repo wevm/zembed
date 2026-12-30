@@ -18,7 +18,7 @@ fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Fault } {
         // Slices of three steps show what a caller between them may change.
         let slices = args.len() > 2 && args[2] == "slices"
         let host = args.len() > 2 && args[2] == "host"
-        let done = provide { files.Host.None } { try run_cases(all.view_of(), args.len() > 2 && !slices && !host, host, if slices { .Some(3) } else { .None }, rounds, mut out) }
+        let done = provide { files.Host.None, shell.Commands = Answers } { try run_cases(all.view_of(), args.len() > 2 && !slices && !host, host, if slices { .Some(3) } else { .None }, rounds, mut out) }
         if done is .Err(_) { fail .File }
     } else { fail .Usage }
     std.sys.Stdio.write_out(out) catch { _ => { fail .File } }

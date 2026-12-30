@@ -11,7 +11,7 @@ struct Options {
     at: u64 = 1
 }
 
-priv fn options(mut sh: shell.Shell, argv: [Vec<u8>]) -> Option<Options> needs { files.Host } {
+priv fn options(mut sh: shell.Shell, argv: [Vec<u8>]) -> Option<Options> needs { shell.Host } {
     let o = Options {}
     while o.at < argv.len() && argv[o.at].len() > 1 && argv[o.at][0] == '-' {
         let arg = argv[o.at][..]
@@ -55,7 +55,7 @@ priv fn remove(mut sh: shell.Shell, name: [u8]) -> bool {
     true
 }
 
-pub fn run(mut sh: shell.Shell, tree: shell.syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { shell.Error } {
+pub fn run(mut sh: shell.Shell, tree: shell.syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { shell.Host } fails { shell.Error } {
     let .Some(o) = options(mut sh, argv) else { return .Some(2) }
     if o.reset { sh.env.hashed.clear() }
     let names = argv[o.at..]
@@ -98,7 +98,7 @@ pub fn run(mut sh: shell.Shell, tree: shell.syntax.Tree, argv: [Vec<u8>]) -> Opt
 }
 
 /// Looks a name up again. Returns false after a message if nothing has it.
-priv fn learn(mut sh: shell.Shell, name: [u8]) -> bool needs { files.Host } fails { shell.Error } {
+priv fn learn(mut sh: shell.Shell, name: [u8]) -> bool needs { shell.Host } fails { shell.Error } {
     if shell.has_byte(name, '/') || shell.is_builtin(name) || sh.env.functions.has(name) { return true }
     let _ = remove(mut sh, name)
     if sh.look_path(name)? is .Some(found) {
@@ -112,7 +112,7 @@ priv fn learn(mut sh: shell.Shell, name: [u8]) -> bool needs { files.Host } fail
     false
 }
 
-priv fn list(mut sh: shell.Shell, reuse: bool) needs { files.Host } fails { shell.Error } {
+priv fn list(mut sh: shell.Shell, reuse: bool) needs { shell.Host } fails { shell.Error } {
     if sh.env.hashed.is_empty() { return sh.write(1, "hash: hash table empty\n")? }
     let out: Vec<u8> = []
     if !reuse { out.push_str("hits\tcommand\n") }

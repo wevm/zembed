@@ -33,7 +33,7 @@ priv fn style(text: [u8]) -> Option<Style> {
 }
 
 /// Sets an option with a value. Returns a status after a message.
-priv fn set(mut sh: shell.Shell, mut o: Options, which: u8, text: [u8]) -> Option<u8> needs { files.Host } {
+priv fn set(mut sh: shell.Shell, mut o: Options, which: u8, text: [u8]) -> Option<u8> needs { shell.Host } {
     match which {
         'b' | 'h' | 'f' => {
             let .Some(made) = style(text) else {
@@ -76,7 +76,7 @@ const LONG: [[u8]; 11] = [
     b"number-format", b"no-renumber", b"number-separator", b"starting-line-number", b"number-width"
 ]
 
-priv fn parse(mut sh: shell.Shell, argv: [Vec<u8>], mut o: Options) -> Option<u8> needs { files.Host } {
+priv fn parse(mut sh: shell.Shell, argv: [Vec<u8>], mut o: Options) -> Option<u8> needs { shell.Host } {
     let i: u64 = 1
     while i < argv.len() {
         let arg = argv[i][..]
@@ -173,7 +173,7 @@ priv fn State.push(mut s: State, mut out: Vec<u8>, o: Options, line: [u8]) fails
     out.push('\n')
 }
 
-pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } {
+pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error } {
     let o = Options { delim: b"\\:".to_vec(), separator: b"\t".to_vec() }
     if parse(mut sh, argv, mut o) is .Some(status) { return status }
     if o.files.is_empty() { o.files.push(b"-".to_vec()) }

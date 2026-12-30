@@ -16,7 +16,7 @@ pub struct Stat { directory: bool = false, size: u64 = 0, meta: files.Meta = fil
 pub fn Shell.has_volume(sh: Shell) -> bool { !sh.k.volume.is_empty() }
 
 /// Runs one request on the volume. The reply's bytes are read with `reply_data`.
-pub fn Shell.apply(mut sh: Shell, r: files.Request) -> files.Reply needs { files.Host } fails { Error } {
+pub fn Shell.apply(mut sh: Shell, r: files.Request) -> files.Reply needs { Host } fails { Error } {
     if sh.k.volume.is_empty() { fail .File(.Denied) }
     let cwd: [u8] = match sh.env.phys { .Some(p) => p[..], .None => sh.env.cwd[..] }
     let access = files.Access { cwd, read: sh.k.read[..], write: sh.k.write[..], anchor: sh.k.anchor[..] }
@@ -82,7 +82,7 @@ pub fn Shell.tick(mut sh: Shell) -> i64 {
 fn writes(op: files.Operation) -> bool { !(op is .Read | .Text | .Stat | .Lstat | .List | .Readlink | .Glob | .Scope) }
 
 /// Changes the file `path` names, at the shell's clock and with its umask.
-pub fn Shell.file_op(mut sh: Shell, op: files.Operation, path: [u8], data: [u8]) needs { files.Host } fails { Error } {
+pub fn Shell.file_op(mut sh: Shell, op: files.Operation, path: [u8], data: [u8]) needs { Host } fails { Error } {
     if sh.k.volume.is_empty() { fail .File(.Denied) }
     let full = sh.resolve(path)
     let time: Option<i64> = if writes(op) { .Some(sh.tick()) } else { .None }
@@ -109,7 +109,7 @@ pub fn Shell.file_op(mut sh: Shell, op: files.Operation, path: [u8], data: [u8])
 }
 
 /// The volume's path of a regular file, or `None` for anything else.
-pub fn Shell.volume_file(mut sh: Shell, path: [u8]) -> Option<Vec<u8>> needs { files.Host } {
+pub fn Shell.volume_file(mut sh: Shell, path: [u8]) -> Option<Vec<u8>> needs { Host } {
     let full = sh.volume_path(path)?
     let reply = try sh.apply(files.Request { op: .Stat, path: full })
     if reply is .Ok(r) && r.meta.mode & files.MODE_TYPE == files.MODE_FILE { .Some(full) } else { .None }
@@ -123,13 +123,13 @@ pub fn Shell.volume_path(sh: Shell, path: [u8]) -> Option<Vec<u8>> {
 }
 
 /// Bytes `from` to `from + len` of a file of the volume.
-pub fn Shell.read_range(mut sh: Shell, full: [u8], from: u64, len: u64) -> Vec<u8> needs { files.Host } fails { Error } {
+pub fn Shell.read_range(mut sh: Shell, full: [u8], from: u64, len: u64) -> Vec<u8> needs { Host } fails { Error } {
     let r = sh.apply(files.Request { op: .Read, path: full, start: from.to_u32(), end: len.to_u32() })?
     sh.reply_data(r).to_vec()
 }
 
 /// The bytes of a file of the volume.
-pub fn Shell.read_file(mut sh: Shell, path: [u8]) -> Vec<u8> needs { files.Host } fails { Error } {
+pub fn Shell.read_file(mut sh: Shell, path: [u8]) -> Vec<u8> needs { Host } fails { Error } {
     let full = sh.resolve(path)
     let r = sh.apply(files.Request { op: .Read, path: full, end: OUTPUT_LIMIT.to_u32() })?
     let out: Vec<u8> = Vec.with_capacity(sh.k.volume[0].data_len(r))
@@ -138,7 +138,7 @@ pub fn Shell.read_file(mut sh: Shell, path: [u8]) -> Vec<u8> needs { files.Host 
 }
 
 /// The stat of a path, with the directories and utilities the shell stands for.
-pub fn Shell.stat(mut sh: Shell, path: [u8]) -> Option<Stat> needs { files.Host } {
+pub fn Shell.stat(mut sh: Shell, path: [u8]) -> Option<Stat> needs { Host } {
     if sh.k.volume.is_empty() { return .None }
     let full = sh.resolve(path)
     if among(full, ["/", "/dev", "/tmp", "/usr", "/bin", "/usr/bin", "/etc"]) {
@@ -157,7 +157,7 @@ pub fn Shell.stat(mut sh: Shell, path: [u8]) -> Option<Stat> needs { files.Host 
 }
 
 /// The stat of a path that does not follow a final link.
-pub fn Shell.lstat(mut sh: Shell, path: [u8]) -> Option<Stat> needs { files.Host } {
+pub fn Shell.lstat(mut sh: Shell, path: [u8]) -> Option<Stat> needs { Host } {
     if sh.k.volume.is_empty() { return .None }
     let full = sh.resolve(path)
     let system = among(full, ["/", "/dev", "/dev/null", "/dev/full", "/tmp", "/usr", "/bin", "/usr/bin", "/etc", "/etc/passwd"])
@@ -174,11 +174,11 @@ pub fn Shell.system_utility(sh: Shell, full: [u8]) -> bool {
     !base.is_empty() && !has_byte(base, '/') && sh.provides(base)
 }
 
-pub fn Shell.exists(mut sh: Shell, path: [u8]) -> bool needs { files.Host } {
+pub fn Shell.exists(mut sh: Shell, path: [u8]) -> bool needs { Host } {
     sh.stat(if path.is_empty() { "." } else { path }) is .Some(_)
 }
 
-pub fn Shell.is_dir(mut sh: Shell, path: [u8]) -> bool needs { files.Host } {
+pub fn Shell.is_dir(mut sh: Shell, path: [u8]) -> bool needs { Host } {
     sh.stat(if path.is_empty() { "." } else { path }) is .Some(st) && st.directory
 }
 
@@ -186,7 +186,7 @@ pub fn Shell.is_dir(mut sh: Shell, path: [u8]) -> bool needs { files.Host } {
 pub struct Named { name: Vec<u8>, kind: u8 }
 
 /// The entries of a directory with their kinds.
-pub fn Shell.list_kinds(mut sh: Shell, dir: [u8]) -> Vec<Named> needs { files.Host } {
+pub fn Shell.list_kinds(mut sh: Shell, dir: [u8]) -> Vec<Named> needs { Host } {
     let out: Vec<Named> = []
     if sh.k.volume.is_empty() { return out }
     let full = sh.resolve(if dir.is_empty() { "." } else { dir })
@@ -203,7 +203,7 @@ pub fn Shell.list_kinds(mut sh: Shell, dir: [u8]) -> Vec<Named> needs { files.Ho
 }
 
 /// The names in a directory, in byte order.
-pub fn Shell.list_dir(mut sh: Shell, dir: [u8]) -> Vec<Vec<u8>> needs { files.Host } {
+pub fn Shell.list_dir(mut sh: Shell, dir: [u8]) -> Vec<Vec<u8>> needs { Host } {
     let out: Vec<Vec<u8>> = []
     if sh.k.volume.is_empty() { return out }
     let full = sh.resolve(if dir.is_empty() { "." } else { dir })
@@ -233,7 +233,7 @@ pub fn Shell.open_fd(sh: Shell, path: [u8]) -> Open {
 }
 
 /// Reads all of the file, device or descriptor a path names.
-pub fn Shell.read_path(mut sh: Shell, path: [u8]) -> Vec<u8> needs { files.Host } fails { Error } {
+pub fn Shell.read_path(mut sh: Shell, path: [u8]) -> Vec<u8> needs { Host } fails { Error } {
     if path == b"/dev/null" { return [] }
     if starts(path, "/proc/") { return sh.read_proc(path)? }
     if path == b"/etc/passwd" { return ETC_PASSWD.to_vec() }
@@ -266,7 +266,7 @@ pub fn Shell.read_path(mut sh: Shell, path: [u8]) -> Vec<u8> needs { files.Host 
 }
 
 /// Writes all of the file, device or descriptor a path names.
-pub fn Shell.write_path(mut sh: Shell, path: [u8], data: [u8], append: bool) needs { files.Host } fails { Error } {
+pub fn Shell.write_path(mut sh: Shell, path: [u8], data: [u8], append: bool) needs { Host } fails { Error } {
     if path.is_empty() { fail .File(.NotFound) }
     if path == b"/dev/null" { return }
     if dev_fd(path) is .Some(fd) {

@@ -42,7 +42,7 @@ priv fn globs_of(o: Options, name: [u8]) -> Option<Vec<Vec<u8>>> {
 }
 
 /// Builds the rules of the globs and types. Returns `None` after a message.
-fn parse_rules(mut sh: shell.Shell, o: Options) -> Option<Vec<Rule>> needs { files.Host } {
+fn parse_rules(mut sh: shell.Shell, o: Options) -> Option<Vec<Rule>> needs { shell.Host } {
     let out: Vec<Rule> = []
     for g in o.globs {
         let negate = shell.starts(g.text, "!")
@@ -97,7 +97,7 @@ priv fn Rule.covers(r: Rule, rel: [u8]) -> bool fails { shell.Error } {
 }
 
 /// Lists what to search, in order.
-fn Run.targets(mut r: Run, mut sh: shell.Shell, o: Options, rules: [Rule]) -> Vec<Target> needs { files.Host } fails { shell.Error } {
+fn Run.targets(mut r: Run, mut sh: shell.Shell, o: Options, rules: [Rule]) -> Vec<Target> needs { shell.Host } fails { shell.Error } {
     let out: Vec<Target> = []
     if o.paths.is_empty() {
         if sh.stdin_readable() && !o.files { return [Target { shown: b"<stdin>".to_vec(), stdin: true, explicit: true }] }
@@ -122,7 +122,7 @@ fn Run.targets(mut r: Run, mut sh: shell.Shell, o: Options, rules: [Rule]) -> Ve
 }
 
 /// Adds the files below a directory that the rules let through.
-priv fn add_files(mut sh: shell.Shell, o: Options, rules: [Rule], root: [u8], mut out: Vec<Target>) needs { files.Host } fails { shell.Error } {
+priv fn add_files(mut sh: shell.Shell, o: Options, rules: [Rule], root: [u8], mut out: Vec<Target>) needs { shell.Host } fails { shell.Error } {
     let skip = root.len() + if root.is_empty() || shell.ends(root, "/") { 0 } else { 1 }
     let list: Vec<Target> = []
     for e in shell.walk.run(mut sh, root, root, o.walk)? {
@@ -136,7 +136,7 @@ priv fn add_files(mut sh: shell.Shell, o: Options, rules: [Rule], root: [u8], mu
 
 /// Writes the output so far. Returns false once the reader closed its pipe, which ends rg with
 /// status 0, since ripgrep ignores SIGPIPE and stops at the broken pipe.
-fn Run.flush(mut r: Run, mut sh: shell.Shell) -> bool needs { files.Host } {
+fn Run.flush(mut r: Run, mut sh: shell.Shell) -> bool needs { shell.Host } {
     if r.out.is_empty() { return true }
     if (try sh.write(1, r.out)) is .Err(_) { return false }
     r.out.clear()
@@ -258,7 +258,7 @@ priv fn Run.push_line(mut r: Run, o: Options, s: Search, t: Target, n: u64, line
 struct Counts { lines: u64 = 0, hits: u64 = 0, broken: bool = false }
 
 /// Searches one input line by line.
-fn Run.search_lines(mut r: Run, mut sh: shell.Shell, o: Options, s: Search, t: Target, data: [u8], print: bool) -> Counts needs { files.Host } fails { shell.Error } {
+fn Run.search_lines(mut r: Run, mut sh: shell.Shell, o: Options, s: Search, t: Target, data: [u8], print: bool) -> Counts needs { shell.Host } fails { shell.Error } {
     let end: u8 = if o.nul_data { 0 } else { '\n' }
     let c = Counts {}
     let context = o.before > 0 || o.after > 0
@@ -354,13 +354,13 @@ priv fn Run.search_whole(mut r: Run, o: Options, s: Search, t: Target, data: [u8
     if lone { Counts {} } else { Counts { lines, hits: found.len() } }
 }
 
-priv fn Run.search_data(mut r: Run, mut sh: shell.Shell, o: Options, s: Search, t: Target, data: [u8], print: bool) -> Counts needs { files.Host } fails { shell.Error } {
+priv fn Run.search_data(mut r: Run, mut sh: shell.Shell, o: Options, s: Search, t: Target, data: [u8], print: bool) -> Counts needs { shell.Host } fails { shell.Error } {
     if o.multiline { r.search_whole(o, s, t, data, print)? } else { r.search_lines(mut sh, o, s, t, data, print)? }
 }
 
 /// Reads and searches one target, then prints its count, its name, or its lines. Returns false once
 /// the reader closed its pipe.
-fn Run.search(mut r: Run, mut sh: shell.Shell, o: Options, s: Search, t: Target) -> bool needs { files.Host } fails { shell.Error } {
+fn Run.search(mut r: Run, mut sh: shell.Shell, o: Options, s: Search, t: Target) -> bool needs { shell.Host } fails { shell.Error } {
     let data: Vec<u8> = []
     if t.stdin { data = sh.take_input() } else {
         let .Ok(d) = try sh.read_path(t.shown) else { return true }

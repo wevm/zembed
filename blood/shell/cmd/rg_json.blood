@@ -12,7 +12,7 @@ priv fn push_field(mut out: Vec<u8>, name: str, n: u64) {
 
 /// Searches one target: a begin message before its first line, one for each line, and an end message
 /// with its counts. Returns false once the reader closed its pipe.
-fn Run.search_json(mut r: Run, mut sh: shell.Shell, o: Options, s: Search, t: Target, data: [u8]) -> bool needs { files.Host } fails { shell.Error } {
+fn Run.search_json(mut r: Run, mut sh: shell.Shell, o: Options, s: Search, t: Target, data: [u8]) -> bool needs { shell.Host } fails { shell.Error } {
     r.begun = false
     r.file = Stats { searched: data.len(), searches: 1 }
     let c = r.search_lines(mut sh, o, s, t, data, true)?

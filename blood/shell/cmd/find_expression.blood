@@ -64,7 +64,7 @@ fn Expression.add(mut e: Expression, move n: Node) -> u32 {
 enum Token { Node(u32), Open, Close, Not, Binary(Join) }
 
 /// Parses the expression. Returns `None` after a message.
-fn parse(mut sh: shell.Shell, mut f: Finder, args: [Vec<u8>]) -> Option<Expression> needs { files.Host } fails { shell.Error } {
+fn parse(mut sh: shell.Shell, mut f: Finder, args: [Vec<u8>]) -> Option<Expression> needs { shell.Host } fails { shell.Error } {
     let e = Expression {}
     let tokens: Vec<Token> = []
     let actions = false
@@ -98,9 +98,9 @@ fn parse(mut sh: shell.Shell, mut f: Finder, args: [Vec<u8>]) -> Option<Expressi
     .Some(e)
 }
 
-priv fn missing(mut sh: shell.Shell, arg: [u8]) needs { files.Host } { complain(mut sh, ["missing argument to `", arg, "'"]) }
+priv fn missing(mut sh: shell.Shell, arg: [u8]) needs { shell.Host } { complain(mut sh, ["missing argument to `", arg, "'"]) }
 
-priv fn option(mut sh: shell.Shell, mut f: Finder, name: [u8], value: [u8]) -> bool needs { files.Host } {
+priv fn option(mut sh: shell.Shell, mut f: Finder, name: [u8], value: [u8]) -> bool needs { shell.Host } {
     if name == b"-regextype" {
         f.extended = !shell.among(value, ["emacs", "posix-basic", "grep", "sed"])
         return true
@@ -135,7 +135,7 @@ priv fn takes_value(arg: [u8]) -> bool {
 }
 
 /// Reads one word of the expression and the arguments it takes. Returns `None` after a message.
-priv fn word(mut sh: shell.Shell, mut f: Finder, mut e: Expression, args: [Vec<u8>], mut k: u64) -> Option<Token> needs { files.Host } fails { shell.Error } {
+priv fn word(mut sh: shell.Shell, mut f: Finder, mut e: Expression, args: [Vec<u8>], mut k: u64) -> Option<Token> needs { shell.Host } fails { shell.Error } {
     let arg = args[k - 1][..]
     if arg == b"(" { return .Some(.Open) }
     if arg == b")" { return .Some(.Close) }
@@ -178,7 +178,7 @@ priv fn word(mut sh: shell.Shell, mut f: Finder, mut e: Expression, args: [Vec<u
 }
 
 /// Builds the node of a test that takes a value. Returns `None` after a message.
-priv fn leaf(mut sh: shell.Shell, extended: bool, arg: [u8], value: [u8]) -> Option<Node> needs { files.Host } fails { shell.Error } {
+priv fn leaf(mut sh: shell.Shell, extended: bool, arg: [u8], value: [u8]) -> Option<Node> needs { shell.Host } fails { shell.Error } {
     if shell.among(arg, ["-name", "-iname", "-path", "-wholename", "-ipath", "-iwholename", "-lname", "-ilname"]) {
         let .Ok(pattern) = try shell.glob.compile(value, "", shell.glob.Mode {}) else { return .None }
         let fold = arg[1] == 'i'
@@ -219,7 +219,7 @@ priv fn signed(value: [u8]) -> (Sign, u64) {
 priv fn time_field(c: u8) -> TimeField { match c { 'a' => .Access, 'c' => .Change, _ => .Modify } }
 
 /// Builds a test of metadata: a number with an optional sign, a file, a mode, or an owner.
-priv fn meta_leaf(mut sh: shell.Shell, arg: [u8], value: [u8]) -> Option<Node> needs { files.Host } {
+priv fn meta_leaf(mut sh: shell.Shell, arg: [u8], value: [u8]) -> Option<Node> needs { shell.Host } {
     if shell.ends(arg, "newer") {
         let .Some(st) = sh.stat(value) else {
             complain(mut sh, ["‘", value, "’: No such file or directory"])
@@ -273,7 +273,7 @@ priv fn precedence(t: Token) -> u8 {
 priv fn join_name(op: Join) -> [u8] { match op { .And => "-a", .Or => "-o", .Comma => "," } }
 
 /// Builds the tree from the tokens in order. Returns `None` after a message.
-priv fn build(mut sh: shell.Shell, mut e: Expression, tokens: [Token]) -> Option<u32> needs { files.Host } {
+priv fn build(mut sh: shell.Shell, mut e: Expression, tokens: [Token]) -> Option<u32> needs { shell.Host } {
     let ops: Vec<Token> = []
     let values: Vec<u32> = []
     let before: Before = .Nothing

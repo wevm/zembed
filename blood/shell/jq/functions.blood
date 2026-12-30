@@ -55,7 +55,7 @@ fn Native.takes(f: Native, n: u32) -> bool {
 fn Heap.refuse_type(mut h: Heap, v: Value, why: str) -> Stop { h.raise([type_name(v), " (", h.brief(v), ") ", why]) }
 
 /// Calls a function without arguments.
-fn Machine.call_plain(mut m: Machine, mut r: Runner, mut sh: shell.Shell, f: Native, input: Item, next: u32) -> Step needs { files.Host } fails { Stop } {
+fn Machine.call_plain(mut m: Machine, mut r: Runner, mut sh: shell.Shell, f: Native, input: Item, next: u32) -> Step needs { shell.Host } fails { Stop } {
     let v = input.v
     let value: Value = match f {
         .Not => flag(!v.is_true())
@@ -114,7 +114,7 @@ fn Machine.call_plain(mut m: Machine, mut r: Runner, mut sh: shell.Shell, f: Nat
 }
 
 /// Writes the message of a halt and ends the run.
-priv fn Machine.halt(mut m: Machine, mut r: Runner, mut sh: shell.Shell, v: Value, status: u8) -> Stop needs { files.Host } {
+priv fn Machine.halt(mut m: Machine, mut r: Runner, mut sh: shell.Shell, v: Value, status: u8) -> Stop needs { shell.Host } {
     if v is .Text(s) { r.message(mut sh, [m.h.text(s)]) } else { r.message(mut sh, [m.h.json(v), "\n"]) }
     m.halt_status = status
     .Halt
@@ -202,7 +202,7 @@ priv fn Heap.reverse(mut h: Heap, v: Value) -> Value fails { Stop } {
 priv fn number_or_zero(v: Value) -> f64 { if v is .Number { f, .. } { f } else { 0.0 } }
 
 /// Calls a function with the values of its arguments.
-fn Machine.call_with(mut m: Machine, mut r: Runner, mut sh: shell.Shell, name: u32, input: Item, args: Span, next: u32) -> Step needs { files.Host } fails { Stop } {
+fn Machine.call_with(mut m: Machine, mut r: Runner, mut sh: shell.Shell, name: u32, input: Item, args: Span, next: u32) -> Step needs { shell.Host } fails { Stop } {
     let v = input.v
     let first = m.h.values[args.at]
     let second: Value = if args.n > 1 { m.h.values[args.at + 1] } else { .Null }

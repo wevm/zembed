@@ -307,9 +307,9 @@ priv fn Options.compare(o: Options, x: [u8], y: [u8]) -> i64 {
     if o.global.reverse { 0 - r } else { r }
 }
 
-priv fn usage(mut sh: shell.Shell, parts: [[u8]]) -> Option<u8> needs { files.Host } { .Some(sh.try_help("sort", parts, 2)) }
+priv fn usage(mut sh: shell.Shell, parts: [[u8]]) -> Option<u8> needs { shell.Host } { .Some(sh.try_help("sort", parts, 2)) }
 
-priv fn long(mut sh: shell.Shell, arg: [u8], mut o: Options) -> Option<u8> needs { files.Host } {
+priv fn long(mut sh: shell.Shell, arg: [u8], mut o: Options) -> Option<u8> needs { shell.Host } {
     let f = shell.long_flag(arg)
     let name = f.name[..]
     let value = f.value ?? []
@@ -327,7 +327,7 @@ priv fn long(mut sh: shell.Shell, arg: [u8], mut o: Options) -> Option<u8> needs
 }
 
 /// Reads the cluster of letters at `i`.
-priv fn short(mut sh: shell.Shell, argv: [Vec<u8>], mut i: u64, mut o: Options) -> Option<u8> needs { files.Host } {
+priv fn short(mut sh: shell.Shell, argv: [Vec<u8>], mut i: u64, mut o: Options) -> Option<u8> needs { shell.Host } {
     let arg = argv[i][..]
     for k in 1..arg.len() {
         let c = arg[k]
@@ -367,7 +367,7 @@ struct Line { rank: u64, at: u32, n: u32 }
 
 fn Line.of(l: Line, text: [u8]) -> [u8] from { text } { text[l.at.to_u64()..l.at.to_u64() + l.n.to_u64()] }
 
-pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } {
+pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error } {
     let o = Options {}
     let done = false
     let i: u64 = 1
@@ -529,7 +529,7 @@ priv fn order_lines(mut lines: Vec<Line>, o: Options, text: [u8]) {
 
 priv fn ordering(r: i64) -> Ordering { if r < 0 { .Less } else if r > 0 { .Greater } else { .Equal } }
 
-priv fn check(mut sh: shell.Shell, o: Options, text: [u8], lines: [Line]) -> u8 needs { files.Host } {
+priv fn check(mut sh: shell.Shell, o: Options, text: [u8], lines: [Line]) -> u8 needs { shell.Host } {
     for k in 1..std.num.max(lines.len(), 1) {
         let line = lines[k].of(text)
         let r = o.compare(lines[k - 1].of(text), line)

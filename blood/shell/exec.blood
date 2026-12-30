@@ -7,7 +7,7 @@ namespace shell
 pub enum Verdict { Run, Skip, Return }
 
 /// Takes one step of command `x`. `subs` are the texts of the substitutions that ran.
-fn Shell.step_exec(mut sh: Shell, x: u64, mut tree: syntax.Tree, mut subs: Vec<Sub>) needs { files.Host } fails { Error } {
+fn Shell.step_exec(mut sh: Shell, x: u64, mut tree: syntax.Tree, mut subs: Vec<Sub>) needs { Host } fails { Error } {
     let cmd = tree.commands[sh.execs[x].cmd]
     match sh.execs[x].phase {
         0 => {
@@ -41,7 +41,7 @@ fn Shell.step_exec(mut sh: Shell, x: u64, mut tree: syntax.Tree, mut subs: Vec<S
 }
 
 /// Runs the next substitution, or expands and redirects the command once all ran.
-priv fn Shell.prepare(mut sh: Shell, x: u64, mut tree: syntax.Tree, cmd: syntax.Command, mut subs: Vec<Sub>) needs { files.Host } fails { Error } {
+priv fn Shell.prepare(mut sh: Shell, x: u64, mut tree: syntax.Tree, cmd: syntax.Command, mut subs: Vec<Sub>) needs { Host } fails { Error } {
     if sh.execs[x].debugged {
         sh.execs[x].debugged = false
         match sh.debug_verdict() {
@@ -86,7 +86,7 @@ priv fn Shell.prepare(mut sh: Shell, x: u64, mut tree: syntax.Tree, cmd: syntax.
 }
 
 /// Goes on with a tool that waited, or answers what the host said.
-priv fn Shell.go_on(mut sh: Shell, x: u64, tree: syntax.Tree, move parked: Option<Resume>) needs { files.Host } fails { Error } {
+priv fn Shell.go_on(mut sh: Shell, x: u64, tree: syntax.Tree, move parked: Option<Resume>) needs { Host } fails { Error } {
     let .Some(r) = parked else { return sh.finish(0) }
     if r.host is .Some(_) { return sh.host_answer(x, tree, r)? }
     let argv = r.argv.clone()
@@ -182,7 +182,7 @@ priv fn tick_quoted(tree: syntax.Tree, cmd: syntax.Command, at: u32) -> bool {
 priv fn fd_path(fd: u32) -> Vec<u8> { concat(["/dev/fd/", number(fd.to_i64())]) }
 
 /// Gives `>(..)` a descriptor whose text the commands read when the command ends.
-priv fn Shell.start_out_sub(mut sh: Shell, x: u64, tree: syntax.Tree, span: syntax.Text, mut subs: Vec<Sub>) needs { files.Host } fails { Error } {
+priv fn Shell.start_out_sub(mut sh: Shell, x: u64, tree: syntax.Tree, span: syntax.Text, mut subs: Vec<Sub>) needs { Host } fails { Error } {
     let raw = tree.view_text(span)
     let fd = sh.env.high_fd()
     let out = sh.new_out(Out {})
@@ -192,7 +192,7 @@ priv fn Shell.start_out_sub(mut sh: Shell, x: u64, tree: syntax.Tree, span: synt
 }
 
 /// Starts the commands of `<(..)` and gives their output a descriptor.
-priv fn Shell.start_in_sub(mut sh: Shell, x: u64, tree: syntax.Tree, span: syntax.Text, mut subs: Vec<Sub>) needs { files.Host } fails { Error } {
+priv fn Shell.start_in_sub(mut sh: Shell, x: u64, tree: syntax.Tree, span: syntax.Text, mut subs: Vec<Sub>) needs { Host } fails { Error } {
     let raw = tree.view_text(span)
     let fd = sh.env.high_fd()
     let pipe = sh.spawn_reader(raw[2..raw.len() - 1])?
@@ -200,14 +200,14 @@ priv fn Shell.start_in_sub(mut sh: Shell, x: u64, tree: syntax.Tree, span: synta
     subs.push(Sub { at: span.at, src: raw.to_vec(), text: fd_path(fd) })
 }
 
-fn Shell.spawn_out_sub(mut sh: Shell, move o: OutSub) needs { files.Host } {
+fn Shell.spawn_out_sub(mut sh: Shell, move o: OutSub) needs { Host } {
     let data = std.mem.take(mut sh.k.outs[o.out].data)
     sh.drop_out(o.out)
     sh.spawn_text(o.text, data) ?? ()
 }
 
 /// Checks a substitution of a here-document, which the parser read as text.
-priv fn Shell.check_doc_sub(mut sh: Shell, tree: syntax.Tree, cmd: syntax.Command, span: syntax.Text) needs { files.Host } fails { Error } {
+priv fn Shell.check_doc_sub(mut sh: Shell, tree: syntax.Tree, cmd: syntax.Command, span: syntax.Text) needs { Host } fails { Error } {
     let doc: Option<syntax.Text> = .None
     for k in 0u32..cmd.redirects.n {
         if tree.redirect(cmd.redirects, k).heredoc is .Some(d) {
@@ -246,7 +246,7 @@ priv fn Shell.check_doc_sub(mut sh: Shell, tree: syntax.Tree, cmd: syntax.Comman
 }
 
 /// Runs a command substitution in a subshell whose output a capture keeps.
-priv fn Shell.start_capture(mut sh: Shell, x: u64, tree: syntax.Tree, cmd: syntax.Command, span: syntax.Text) needs { files.Host } fails { Error } {
+priv fn Shell.start_capture(mut sh: Shell, x: u64, tree: syntax.Tree, cmd: syntax.Command, span: syntax.Text) needs { Host } fails { Error } {
     let raw = tree.view_text(span)
     if raw[0] == '$' && raw[1] == '{' { return sh.start_funsub(x, span.at, raw)? }
     if raw[0] == '$' { sh.check_doc_sub(tree, cmd, span)? }
@@ -264,7 +264,7 @@ priv fn Shell.start_capture(mut sh: Shell, x: u64, tree: syntax.Tree, cmd: synta
 }
 
 /// Runs `${ ..; }` or `${| ..; }` in this shell, with locals of its own.
-priv fn Shell.start_funsub(mut sh: Shell, x: u64, at: u32, raw: [u8]) needs { files.Host } fails { Error } {
+priv fn Shell.start_funsub(mut sh: Shell, x: u64, at: u32, raw: [u8]) needs { Host } fails { Error } {
     let reply = raw[2] == '|'
     let out = sh.new_out(Out {})
     let fd1 = sh.env.fd(1)
@@ -291,7 +291,7 @@ fn Shell.end_capture(mut sh: Shell, mut c: Capture) -> Vec<u8> {
 }
 
 /// Gives the text of a capture to the command that waits for it.
-fn Shell.deliver(mut sh: Shell, move c: Capture, move text: Vec<u8>) needs { files.Host } {
+fn Shell.deliver(mut sh: Shell, move c: Capture, move text: Vec<u8>) needs { Host } {
     if has_byte(text, 0) {
         sh.report(["warning: command substitution: ignored null byte in input"])
         text.retain(|b| b != 0)
@@ -301,7 +301,7 @@ fn Shell.deliver(mut sh: Shell, move c: Capture, move text: Vec<u8>) needs { fil
 }
 
 /// Points descriptor `fd` at `open` until command `x` ends.
-priv fn Shell.set_fd(mut sh: Shell, x: u64, fd: u32, open: Open) needs { files.Host } fails { Error } {
+priv fn Shell.set_fd(mut sh: Shell, x: u64, fd: u32, open: Open) needs { Host } fails { Error } {
     if fd >= MAX_FD {
         if open is .Closed { return }
         sh.report([number(fd.to_i64()), ": Bad file descriptor"])
@@ -325,7 +325,7 @@ priv fn Shell.own_out(mut sh: Shell, x: u64, move o: Out) -> u32 {
 }
 
 /// The one word a redirection's target expands to.
-priv fn Shell.redirect_target(mut sh: Shell, tree: syntax.Tree, subs: [Sub], r: syntax.Redirect) -> Vec<u8> needs { files.Host } fails { Error } {
+priv fn Shell.redirect_target(mut sh: Shell, tree: syntax.Tree, subs: [Sub], r: syntax.Redirect) -> Vec<u8> needs { Host } fails { Error } {
     let list: Vec<Vec<u8>> = []
     sh.push_fields(tree.raw(r.target), r.target.raw.at, subs, false, mut list)?
     if list.len() != 1 {
@@ -336,7 +336,7 @@ priv fn Shell.redirect_target(mut sh: Shell, tree: syntax.Tree, subs: [Sub], r: 
 }
 
 /// Applies redirection `r` of command `x`.
-priv fn Shell.redirect(mut sh: Shell, x: u64, tree: syntax.Tree, subs: [Sub], r: syntax.Redirect) needs { files.Host } fails { Error } {
+priv fn Shell.redirect(mut sh: Shell, x: u64, tree: syntax.Tree, subs: [Sub], r: syntax.Redirect) needs { Host } fails { Error } {
     let reads = r.op is .Read | .DupIn | .Heredoc | .Herestring | .ReadWrite
     let fd = r.fd ?? if reads { 0 } else { 1 }
     if r.fd_var is .Some(var) {
@@ -373,7 +373,7 @@ priv fn Shell.redirect(mut sh: Shell, x: u64, tree: syntax.Tree, subs: [Sub], r:
 }
 
 /// `N>&M`, `N>&-` and `N>&M-`.
-priv fn Shell.duplicate_fd(mut sh: Shell, x: u64, fd: u32, tree: syntax.Tree, subs: [Sub], r: syntax.Redirect) needs { files.Host } fails { Error } {
+priv fn Shell.duplicate_fd(mut sh: Shell, x: u64, fd: u32, tree: syntax.Tree, subs: [Sub], r: syntax.Redirect) needs { Host } fails { Error } {
     let word = sh.redirect_target(tree, subs, r)?
     if word[..] == b"-" { return sh.set_fd(x, fd, .Closed)? }
     let moves = word.len() > 1 && word[word.len() - 1] == '-'
@@ -400,7 +400,7 @@ priv fn Shell.duplicate_fd(mut sh: Shell, x: u64, fd: u32, tree: syntax.Tree, su
 }
 
 /// The error of an open that the volume denied, which for a missing file is that it is missing.
-priv fn Shell.open_error(mut sh: Shell, path: [u8], e: Error, writing: bool) -> Error needs { files.Host } {
+priv fn Shell.open_error(mut sh: Shell, path: [u8], e: Error, writing: bool) -> Error needs { Host } {
     if e != Error.File(.Denied) { return e }
     if !writing { return if sh.exists(path) { e } else { .File(.NotFound) } }
     let full = sh.resolve(path)
@@ -409,7 +409,7 @@ priv fn Shell.open_error(mut sh: Shell, path: [u8], e: Error, writing: bool) -> 
 }
 
 /// Whether the process has as many open files as `ulimit -n` lets it.
-priv fn Shell.fds_full(mut sh: Shell, path: [u8]) -> bool needs { files.Host } {
+priv fn Shell.fds_full(mut sh: Shell, path: [u8]) -> bool needs { Host } {
     let lowest: u32 = 0
     while lowest < MAX_FD && !(sh.env.fd(lowest) is .Closed) { lowest += 1 }
     if lowest.to_u64() < sh.env.limits.soft[OPEN_FILES] { return false }
@@ -417,7 +417,7 @@ priv fn Shell.fds_full(mut sh: Shell, path: [u8]) -> bool needs { files.Host } {
     true
 }
 
-priv fn Shell.open_read(mut sh: Shell, x: u64, fd: u32, op: syntax.RedirectOp, path: [u8]) needs { files.Host } fails { Error } {
+priv fn Shell.open_read(mut sh: Shell, x: u64, fd: u32, op: syntax.RedirectOp, path: [u8]) needs { Host } fails { Error } {
     if op is .Read && sh.is_dir(path) {
         let i = sh.own_in(x, [])
         sh.k.ins[i].directory = true
@@ -438,7 +438,7 @@ priv fn Shell.open_read(mut sh: Shell, x: u64, fd: u32, op: syntax.RedirectOp, p
 }
 
 /// Opens `path` as descriptor `fd` of command `x`.
-fn Shell.open_path(mut sh: Shell, x: u64, fd: u32, op: syntax.RedirectOp, path: [u8]) needs { files.Host } fails { Error } {
+fn Shell.open_path(mut sh: Shell, x: u64, fd: u32, op: syntax.RedirectOp, path: [u8]) needs { Host } fails { Error } {
     if sh.env.options.restricted && !(op is .Read) {
         sh.report([path, ": restricted: cannot redirect output"])
         fail .Redirect

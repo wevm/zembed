@@ -3,7 +3,7 @@
 namespace shell
 
 /// Expands a prompt string: its escapes, and then with `promptvars` its parameters and commands.
-pub fn Shell.prompt_text(mut sh: Shell, raw: [u8]) -> Vec<u8> needs { files.Host } fails { Error } {
+pub fn Shell.prompt_text(mut sh: Shell, raw: [u8]) -> Vec<u8> needs { Host } fails { Error } {
     let vars = sh.shopt("promptvars")
     let decoded = sh.decode_prompt(raw, vars)
     if !vars { return decoded }

@@ -18,10 +18,10 @@ struct Options {
     line_length: u64 = 70
 }
 
-fn complain(mut sh: shell.Shell, parts: [[u8]]) needs { files.Host } { sh.usage(["sed: ", shell.concat(parts)[..]]) }
+fn complain(mut sh: shell.Shell, parts: [[u8]]) needs { shell.Host } { sh.usage(["sed: ", shell.concat(parts)[..]]) }
 
 /// Reads the command line. Returns a status after a message.
-priv fn parse_args(mut sh: shell.Shell, argv: [Vec<u8>], mut o: Options) -> Option<u8> needs { files.Host } {
+priv fn parse_args(mut sh: shell.Shell, argv: [Vec<u8>], mut o: Options) -> Option<u8> needs { shell.Host } {
     let i: u64 = 1
     let done = false
     while i < argv.len() {
@@ -63,7 +63,7 @@ priv fn Options.add_script(mut o: Options, text: [u8]) {
 }
 
 /// Reads a long option. Returns how many words of its own it took, or `None` if it is wrong.
-priv fn long(mut sh: shell.Shell, mut o: Options, arg: [u8], next: Option<Vec<u8>>) -> Option<u64> needs { files.Host } {
+priv fn long(mut sh: shell.Shell, mut o: Options, arg: [u8], next: Option<Vec<u8>>) -> Option<u64> needs { shell.Host } {
     let f = shell.long_flag(arg)
     let name = f.name[..]
     if shell.among(name, ["line-length", "expression", "file"]) {
@@ -86,7 +86,7 @@ priv fn long(mut sh: shell.Shell, mut o: Options, arg: [u8], next: Option<Vec<u8
 }
 
 /// Reads an option, as `long` does.
-priv fn option(mut sh: shell.Shell, mut o: Options, arg: [u8], next: Option<Vec<u8>>) -> Option<u64> needs { files.Host } {
+priv fn option(mut sh: shell.Shell, mut o: Options, arg: [u8], next: Option<Vec<u8>>) -> Option<u64> needs { shell.Host } {
     if shell.starts(arg, "--") { return long(mut sh, mut o, arg, next) }
     for k in 1..arg.len() {
         let c = arg[k]
@@ -120,7 +120,7 @@ priv fn option(mut sh: shell.Shell, mut o: Options, arg: [u8], next: Option<Vec<
 }
 
 /// The script of `-f`, or `None` after a message.
-priv fn script_file(mut sh: shell.Shell, path: [u8]) -> Option<Vec<u8>> needs { files.Host } {
+priv fn script_file(mut sh: shell.Shell, path: [u8]) -> Option<Vec<u8>> needs { shell.Host } {
     let data = if path == b"-" { sh.take_input() } else {
         let .Ok(data) = try sh.read_path(path) else {
             complain(mut sh, ["couldn't open file ", path, ": No such file or directory"])
@@ -142,7 +142,7 @@ priv fn backup_name(path: [u8], suffix: [u8]) -> Vec<u8> {
 }
 
 /// Runs the script over one file by itself, as `-s` and `-i` do.
-priv fn run_separate(mut sh: shell.Shell, o: Options, script: Script, mut x: Exec, path: [u8], data: [u8]) needs { files.Host } fails { shell.Error } {
+priv fn run_separate(mut sh: shell.Shell, o: Options, script: Script, mut x: Exec, path: [u8], data: [u8]) needs { shell.Host } fails { shell.Error } {
     x.input = Input.of(data, x.delim, path)
     x.pos = 0
     x.line = 0
@@ -153,7 +153,7 @@ priv fn run_separate(mut sh: shell.Shell, o: Options, script: Script, mut x: Exe
     let _ = try sh.file_op(.Put, path, out)
 }
 
-pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } {
+pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error } {
     let o = Options {}
     if parse_args(mut sh, argv, mut o) is .Some(status) { return status }
     // A script that starts with a line of `#n` runs as `-n` does.

@@ -38,7 +38,7 @@
 // **Commands.** `commands.blood` maps a name to a `Tool`, `Runner` or `Builtin` value, and
 // `run_tool`, `run_runner` and `run_builtin` `match` on it where Zig calls a function pointer. A
 // tool has the signature
-// `fn name(mut sh: Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { Error }`
+// `fn name(mut sh: Shell, argv: [Vec<u8>]) -> u8 needs { Host } fails { Error }`
 // and returns the exit status. It reads with `sh.take_input()` and `sh.read_path(p)`, writes with
 // `sh.write(1, bytes)`, and reports with `sh.usage([..])` or `sh.report([..])`.
 //

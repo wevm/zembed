@@ -53,13 +53,13 @@ fn Repo.work_path(r: Repo, name: [u8]) -> Vec<u8> fails { Missing } {
 }
 
 /// The bytes of a file, or nothing if it cannot be read.
-fn read_whole(mut sh: shell.Shell, path: [u8]) -> Option<Vec<u8>> needs { files.Host } { (try sh.read_file(path)).ok() }
+fn read_whole(mut sh: shell.Shell, path: [u8]) -> Option<Vec<u8>> needs { shell.Host } { (try sh.read_file(path)).ok() }
 
-fn read_link(mut sh: shell.Shell, path: [u8]) -> Option<Vec<u8>> needs { files.Host } {
+fn read_link(mut sh: shell.Shell, path: [u8]) -> Option<Vec<u8>> needs { shell.Host } {
     match try sh.volume_op(files.Request { op: .Readlink, path }) { .Ok(r) => .Some(sh.reply_data(r).to_vec()), .Err(_) => .None }
 }
 
-fn make_dirs(mut sh: shell.Shell, path: [u8]) needs { files.Host } fails { shell.Error } {
+fn make_dirs(mut sh: shell.Shell, path: [u8]) needs { shell.Host } fails { shell.Error } {
     if sh.is_dir(path) { return }
     match try sh.volume_op(files.Request { op: .Mkdir, path, whole: true }) {
         .Ok(_) | .Err(.File(.Exists)) => {}
@@ -67,13 +67,13 @@ fn make_dirs(mut sh: shell.Shell, path: [u8]) needs { files.Host } fails { shell
     }
 }
 
-fn write_file(mut sh: shell.Shell, path: [u8], data: [u8]) needs { files.Host } fails { shell.Error } {
+fn write_file(mut sh: shell.Shell, path: [u8], data: [u8]) needs { shell.Host } fails { shell.Error } {
     if shell.dir_name(path) is .Some(dir) { make_dirs(mut sh, dir)? }
     sh.file_op(.Put, path, data)?
 }
 
 /// Removes a file or a directory. A path that is not there stays so.
-fn remove_path(mut sh: shell.Shell, path: [u8]) needs { files.Host } {
+fn remove_path(mut sh: shell.Shell, path: [u8]) needs { shell.Host } {
     let _ = try sh.volume_op(files.Request { op: .Remove, path, start: 1 })
 }
 
@@ -82,14 +82,14 @@ fn Repo.object_path(r: Repo, id: [u8; 20]) -> Vec<u8> {
     shell.concat([r.dir, "/objects/", h[..2], "/", h[2..]])
 }
 
-fn Repo.has_object(r: Repo, mut sh: shell.Shell, id: [u8; 20]) -> bool needs { files.Host } { sh.exists(r.object_path(id)) }
+fn Repo.has_object(r: Repo, mut sh: shell.Shell, id: [u8; 20]) -> bool needs { shell.Host } { sh.exists(r.object_path(id)) }
 
-fn Repo.read_object(r: Repo, mut sh: shell.Shell, id: [u8; 20]) -> Object needs { files.Host } fails { Corrupt, Missing } {
+fn Repo.read_object(r: Repo, mut sh: shell.Shell, id: [u8; 20]) -> Object needs { shell.Host } fails { Corrupt, Missing } {
     let .Some(file) = read_whole(mut sh, r.object_path(id)) else { fail Missing {} }
     inflate(file)?
 }
 
-fn Repo.write_object(r: Repo, mut sh: shell.Shell, kind: Kind, data: [u8]) -> [u8; 20] needs { files.Host } fails { shell.Error } {
+fn Repo.write_object(r: Repo, mut sh: shell.Shell, kind: Kind, data: [u8]) -> [u8; 20] needs { shell.Host } fails { shell.Error } {
     let id = name(kind, data)
     let path = r.object_path(id)
     if !sh.exists(path) { write_file(mut sh, path, deflate(kind, data))? }
@@ -97,13 +97,13 @@ fn Repo.write_object(r: Repo, mut sh: shell.Shell, kind: Kind, data: [u8]) -> [u
 }
 
 /// The bytes of an object that must be of one kind.
-fn Repo.read(r: Repo, mut sh: shell.Shell, id: [u8; 20], kind: Kind) -> Vec<u8> needs { files.Host } fails { Corrupt, Missing } {
+fn Repo.read(r: Repo, mut sh: shell.Shell, id: [u8; 20], kind: Kind) -> Vec<u8> needs { shell.Host } fails { Corrupt, Missing } {
     let o = r.read_object(mut sh, id)?
     if o.kind != kind { fail Corrupt {} }
     o.data
 }
 
-fn Repo.commit(r: Repo, mut sh: shell.Shell, id: [u8; 20]) -> Commit needs { files.Host } fails { Corrupt, Missing } {
+fn Repo.commit(r: Repo, mut sh: shell.Shell, id: [u8; 20]) -> Commit needs { shell.Host } fails { Corrupt, Missing } {
     let c = parse_commit(r.read(mut sh, id, .Commit)?)?
     if r.shallow.contains(id) { c.parents = [] }
     c
@@ -118,7 +118,7 @@ priv fn target_of(text: [u8]) -> Target {
 }
 
 /// The object that a ref leads to.
-fn Repo.resolve_ref(r: Repo, mut sh: shell.Shell, ref: [u8]) -> Option<[u8; 20]> needs { files.Host } {
+fn Repo.resolve_ref(r: Repo, mut sh: shell.Shell, ref: [u8]) -> Option<[u8; 20]> needs { shell.Host } {
     let at = ref.to_vec()
     for _ in 0..MAX_LINKS {
         let .Some(text) = read_whole(mut sh, r.path(at)) else { return r.packed_ref(mut sh, at) }
@@ -130,7 +130,7 @@ fn Repo.resolve_ref(r: Repo, mut sh: shell.Shell, ref: [u8]) -> Option<[u8; 20]>
     .None
 }
 
-priv fn Repo.packed_ref(r: Repo, mut sh: shell.Shell, ref: [u8]) -> Option<[u8; 20]> needs { files.Host } {
+priv fn Repo.packed_ref(r: Repo, mut sh: shell.Shell, ref: [u8]) -> Option<[u8; 20]> needs { shell.Host } {
     let text = read_whole(mut sh, r.path("packed-refs"))?
     let at: u64 = 0
     while next_part(text, mut at, '\n') is .Some(line) {
@@ -140,34 +140,34 @@ priv fn Repo.packed_ref(r: Repo, mut sh: shell.Shell, ref: [u8]) -> Option<[u8; 
     .None
 }
 
-fn Repo.update_ref(r: Repo, mut sh: shell.Shell, ref: [u8], id: [u8; 20]) needs { files.Host } fails { shell.Error } {
+fn Repo.update_ref(r: Repo, mut sh: shell.Shell, ref: [u8], id: [u8; 20]) needs { shell.Host } fails { shell.Error } {
     write_file(mut sh, r.path(ref), shell.concat([hex_of(id), "\n"]))?
 }
 
 /// The branch that HEAD names, such as `refs/heads/main`. A detached HEAD names none.
-fn Repo.head_ref(r: Repo, mut sh: shell.Shell) -> Option<Vec<u8>> needs { files.Host } {
+fn Repo.head_ref(r: Repo, mut sh: shell.Shell) -> Option<Vec<u8>> needs { shell.Host } {
     match target_of(read_whole(mut sh, r.path("HEAD"))?) { .Ref(to) => .Some(to), .Id(_) => .None }
 }
 
-fn Repo.head(r: Repo, mut sh: shell.Shell) -> Option<[u8; 20]> needs { files.Host } { r.resolve_ref(mut sh, "HEAD") }
+fn Repo.head(r: Repo, mut sh: shell.Shell) -> Option<[u8; 20]> needs { shell.Host } { r.resolve_ref(mut sh, "HEAD") }
 
 /// Points HEAD's branch, or a detached HEAD itself, at a commit.
-fn Repo.advance(r: Repo, mut sh: shell.Shell, id: [u8; 20]) needs { files.Host } fails { shell.Error } {
+fn Repo.advance(r: Repo, mut sh: shell.Shell, id: [u8; 20]) needs { shell.Host } fails { shell.Error } {
     let ref = r.head_ref(mut sh) ?? b"HEAD".to_vec()
     r.update_ref(mut sh, ref, id)?
 }
 
-fn Repo.read_index(r: Repo, mut sh: shell.Shell) -> Vec<Item> needs { files.Host } fails { Corrupt } {
+fn Repo.read_index(r: Repo, mut sh: shell.Shell) -> Vec<Item> needs { shell.Host } fails { Corrupt } {
     let .Some(data) = read_whole(mut sh, r.path("index")) else { return [] }
     parse_index(data)?
 }
 
-fn Repo.write_index(r: Repo, mut sh: shell.Shell, mut items: Vec<Item>) needs { files.Host } fails { shell.Error } {
+fn Repo.write_index(r: Repo, mut sh: shell.Shell, mut items: Vec<Item>) needs { shell.Host } fails { shell.Error } {
     write_file(mut sh, r.path("index"), encode_index(mut items))?
 }
 
 /// The value of a config name with dots: that of `-c`, or that of the repository's file.
-fn Repo.config(r: Repo, mut sh: shell.Shell, key: [u8]) -> Option<Vec<u8>> needs { files.Host } {
+fn Repo.config(r: Repo, mut sh: shell.Shell, key: [u8]) -> Option<Vec<u8>> needs { shell.Host } {
     let i = r.overrides.len()
     while i > 0 {
         i -= 1
@@ -177,7 +177,7 @@ fn Repo.config(r: Repo, mut sh: shell.Shell, key: [u8]) -> Option<Vec<u8>> needs
 }
 
 /// Sets a config value in the first section of its name, or in a new one.
-fn Repo.set_config(r: Repo, mut sh: shell.Shell, key: [u8], value: [u8]) needs { files.Host } fails { shell.Error, Missing } {
+fn Repo.set_config(r: Repo, mut sh: shell.Shell, key: [u8], value: [u8]) needs { shell.Host } fails { shell.Error, Missing } {
     let text = read_whole(mut sh, r.path("config")) ?? []
     let .Some(dot) = shell.last_index_of(key, '.') else { fail Missing {} }
     let section = match shell.index_of(key[..dot], '.') {
@@ -248,7 +248,7 @@ priv fn same_key(x: [u8], y: [u8]) -> bool {
 }
 
 /// Finds the repository of a directory: a `.git` in it or above it, or a bare repository there.
-fn discover(mut sh: shell.Shell, start: [u8]) -> Option<Repo> needs { files.Host } fails { Corrupt } {
+fn discover(mut sh: shell.Shell, start: [u8]) -> Option<Repo> needs { shell.Host } fails { Corrupt } {
     let ceilings = sh.scalar_or("GIT_CEILING_DIRECTORIES", "")
     let dir = start.to_vec()
     for _ in 0..MAX_CLIMB {
@@ -270,7 +270,7 @@ fn discover(mut sh: shell.Shell, start: [u8]) -> Option<Repo> needs { files.Host
     .None
 }
 
-priv fn with_shallow(mut sh: shell.Shell, move r: Repo) -> Repo needs { files.Host } fails { Corrupt } {
+priv fn with_shallow(mut sh: shell.Shell, move r: Repo) -> Repo needs { shell.Host } fails { Corrupt } {
     let .Some(text) = read_whole(mut sh, r.path("shallow")) else { return r }
     let at: u64 = 0
     while next_part(text, mut at, '\n') is .Some(line) {
@@ -290,7 +290,7 @@ priv fn is_ceiling(list: [u8], dir: [u8]) -> bool {
     false
 }
 
-priv fn is_git_dir(mut sh: shell.Shell, dir: [u8]) -> bool needs { files.Host } {
+priv fn is_git_dir(mut sh: shell.Shell, dir: [u8]) -> bool needs { shell.Host } {
     let base: [u8] = if dir == b"/" { "" } else { dir }
     let head = shell.concat([base, "/HEAD"])
     sh.exists(head) && !sh.is_dir(head) && sh.is_dir(shell.concat([base, "/objects"]))

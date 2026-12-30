@@ -14,7 +14,7 @@ struct TempOptions {
     suffix: Vec<u8> = []
 }
 
-pub fn mktemp(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } {
+pub fn mktemp(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error } {
     let o = TempOptions {}
     let templates: Vec<Vec<u8>> = []
     let i: u64 = 1
@@ -72,7 +72,7 @@ priv fn temp_dir(sh: shell.Shell, o: TempOptions, template: [u8]) -> Option<Vec<
     .Some(default_tmp(sh))
 }
 
-priv fn make_temp(mut sh: shell.Shell, o: TempOptions, template: [u8]) -> u8 needs { files.Host } fails { shell.Error } {
+priv fn make_temp(mut sh: shell.Shell, o: TempOptions, template: [u8]) -> u8 needs { shell.Host } fails { shell.Error } {
     let bare = o.prefix is .Some(p) && template == p[..] && shell.find_text(template, 0, "XXX") is .None
     let name = if bare { shell.concat([template, ".XXXXXXXXXX"]) } else { template.to_vec() }
     let from = shell.trim_right(name, "X").len()

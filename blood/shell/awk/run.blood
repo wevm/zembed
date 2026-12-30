@@ -3,7 +3,7 @@ namespace shell.awk
 
 /// Runs the code at `entry` until it ends or leaves the rule. The code of a pattern leaves its value on
 /// the stack.
-fn Machine.run(mut m: Machine, mut sh: shell.Shell, entry: u32) -> End needs { files.Host } fails { shell.Error } {
+fn Machine.run(mut m: Machine, mut sh: shell.Shell, entry: u32) -> End needs { shell.Host } fails { shell.Error } {
     m.pc = entry.to_u64()
     while true {
         if sh.k.fuel == 0 { fail .Limit }
@@ -25,7 +25,7 @@ fn Machine.run(mut m: Machine, mut sh: shell.Shell, entry: u32) -> End needs { f
 }
 
 /// Runs one instruction. Returns `Done` if the code goes on.
-priv fn Machine.step(mut m: Machine, mut sh: shell.Shell, inst: Inst) -> End needs { files.Host } fails { shell.Error } {
+priv fn Machine.step(mut m: Machine, mut sh: shell.Shell, inst: Inst) -> End needs { shell.Host } fails { shell.Error } {
     match inst.op {
         .PushNum => m.push_value(num(m.p.nums[inst.a]))?
         .PushText => m.push_value(text(m.texts[inst.a]))?

@@ -10,7 +10,7 @@ struct Options { force: bool = false, recursive: bool = false, dir: bool = false
 /// An entry to remove. `open` is whether its own entries are gone.
 struct Entry { path: Vec<u8>, open: bool }
 
-priv fn usage(mut sh: shell.Shell, parts: [[u8]]) -> Option<u8> needs { files.Host } { .Some(sh.try_help("rm", parts, 1)) }
+priv fn usage(mut sh: shell.Shell, parts: [[u8]]) -> Option<u8> needs { shell.Host } { .Some(sh.try_help("rm", parts, 1)) }
 
 priv fn Options.set(mut o: Options, c: u8) -> bool {
     match c {
@@ -33,7 +33,7 @@ priv fn long(mut o: Options, arg: [u8]) -> bool {
     arg == b"--one-file-system" || arg == b"--interactive=never"
 }
 
-pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } {
+pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error } {
     let o = Options {}
     let paths: Vec<Vec<u8>> = []
     let done = false
@@ -52,7 +52,7 @@ pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fail
     status
 }
 
-priv fn refuse(mut sh: shell.Shell, path: [u8], what: [u8]) -> u8 needs { files.Host } {
+priv fn refuse(mut sh: shell.Shell, path: [u8], what: [u8]) -> u8 needs { shell.Host } {
     sh.usage(["rm: cannot remove '", path, "': ", what])
     1
 }
@@ -67,7 +67,7 @@ priv fn reason(e: shell.Error) -> [u8] {
 
 priv fn is_directory(m: files.Meta) -> bool { m.mode & files.MODE_TYPE == files.MODE_DIRECTORY }
 
-priv fn operand(mut sh: shell.Shell, o: Options, path: [u8]) -> u8 needs { files.Host } fails { shell.Error } {
+priv fn operand(mut sh: shell.Shell, o: Options, path: [u8]) -> u8 needs { shell.Host } fails { shell.Error } {
     if path.is_empty() { return if o.force { 0 } else { refuse(mut sh, path, "No such file or directory") } }
     let bare = shell.trim_right(path, "/")
     let base = shell.base_name(bare)
@@ -89,13 +89,13 @@ priv fn operand(mut sh: shell.Shell, o: Options, path: [u8]) -> u8 needs { files
 }
 
 /// Whether the directory of `path` does not let its entries go.
-priv fn parent_locked(mut sh: shell.Shell, path: [u8]) -> bool needs { files.Host } {
+priv fn parent_locked(mut sh: shell.Shell, path: [u8]) -> bool needs { shell.Host } {
     let bare = shell.trim_right(path, "/")
     let parent: [u8] = match shell.last_index_of(bare, '/') { .Some(0) => "/", .Some(i) => bare[..i], .None => "." }
     sh.stat(parent) is .Some(up) && up.meta.mode & WRITABLE == 0
 }
 
-priv fn remove_one(mut sh: shell.Shell, o: Options, path: [u8], dir: bool) -> u8 needs { files.Host } fails { shell.Error } {
+priv fn remove_one(mut sh: shell.Shell, o: Options, path: [u8], dir: bool) -> u8 needs { shell.Host } fails { shell.Error } {
     if parent_locked(mut sh, path) { return refuse(mut sh, path, "Permission denied") }
     let gone = try sh.volume_op(files.Request { op: .Remove, path, start: if dir { 4 } else { 2 } })
     if gone is .Err(e) { return refuse(mut sh, path, reason(e)) }
@@ -106,7 +106,7 @@ priv fn remove_one(mut sh: shell.Shell, o: Options, path: [u8], dir: bool) -> u8
 priv fn child(dir: [u8], name: [u8]) -> Vec<u8> { shell.concat([dir, if shell.ends(dir, "/") { "" } else { "/" }, name]) }
 
 /// Whether every directory of the tree lets its entries go, so that one request removes it all.
-priv fn writable_tree(mut sh: shell.Shell, path: [u8]) -> bool needs { files.Host } {
+priv fn writable_tree(mut sh: shell.Shell, path: [u8]) -> bool needs { shell.Host } {
     if parent_locked(mut sh, path) { return false }
     let dirs: Vec<Vec<u8>> = [path.to_vec()]
     let steps: u64 = 0
@@ -122,7 +122,7 @@ priv fn writable_tree(mut sh: shell.Shell, path: [u8]) -> bool needs { files.Hos
 }
 
 /// Removes a directory after its entries.
-priv fn remove_tree(mut sh: shell.Shell, o: Options, path: [u8]) -> u8 needs { files.Host } fails { shell.Error } {
+priv fn remove_tree(mut sh: shell.Shell, o: Options, path: [u8]) -> u8 needs { shell.Host } fails { shell.Error } {
     if !o.verbose && writable_tree(mut sh, path) {
         let gone = try sh.volume_op(files.Request { op: .Remove, path, start: 4, whole: true })
         if gone is .Ok(_) { return 0 }
@@ -146,7 +146,7 @@ priv fn remove_tree(mut sh: shell.Shell, o: Options, path: [u8]) -> u8 needs { f
 
 struct Rmdir { parents: bool = false, verbose: bool = false, ignore: bool = false }
 
-pub fn rmdir(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } {
+pub fn rmdir(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error } {
     let o = Rmdir {}
     let paths: Vec<Vec<u8>> = []
     let done = false
@@ -170,7 +170,7 @@ pub fn rmdir(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fa
 }
 
 /// Removes an empty directory, and with `-p` each one above it.
-priv fn rmdir_one(mut sh: shell.Shell, o: Rmdir, path: [u8]) -> u8 needs { files.Host } fails { shell.Error } {
+priv fn rmdir_one(mut sh: shell.Shell, o: Rmdir, path: [u8]) -> u8 needs { shell.Host } fails { shell.Error } {
     let at = shell.trim_right(path, "/")
     if at.is_empty() { at = path }
     let first = true

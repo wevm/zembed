@@ -17,7 +17,7 @@ priv fn Input.push_next(mut in: Input, end: u8, mut out: Vec<u8>) -> bool {
     true
 }
 
-priv fn parse(mut sh: shell.Shell, argv: [Vec<u8>], mut o: Options) -> Option<u8> needs { files.Host } {
+priv fn parse(mut sh: shell.Shell, argv: [Vec<u8>], mut o: Options) -> Option<u8> needs { shell.Host } {
     let i: u64 = 1
     while i < argv.len() {
         let arg = argv[i][..]
@@ -52,7 +52,7 @@ priv fn parse(mut sh: shell.Shell, argv: [Vec<u8>], mut o: Options) -> Option<u8
 }
 
 /// The delimiters of a list, where `None` stands for `\0`, an empty one. `None` after a message.
-priv fn delimiters(mut sh: shell.Shell, list: [u8]) -> Option<Vec<Option<u8>>> needs { files.Host } {
+priv fn delimiters(mut sh: shell.Shell, list: [u8]) -> Option<Vec<Option<u8>>> needs { shell.Host } {
     let out: Vec<Option<u8>> = []
     let i: u64 = 0
     while i < list.len() {
@@ -70,7 +70,7 @@ priv fn delimiters(mut sh: shell.Shell, list: [u8]) -> Option<Vec<Option<u8>>> n
     .Some(out)
 }
 
-pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } {
+pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error } {
     let o = Options { list: b"\t".to_vec() }
     if parse(mut sh, argv, mut o) is .Some(status) { return status }
     let .Some(list) = delimiters(mut sh, o.list) else { return 1 }

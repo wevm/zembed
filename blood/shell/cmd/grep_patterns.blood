@@ -53,7 +53,7 @@ priv fn word_bounded(line: [u8], s: shell.regex.Span) -> bool {
 }
 
 /// Compiles the patterns. `None` after a message.
-fn compile(mut sh: shell.Shell, o: Options) -> Option<Matcher> needs { files.Host } fails { shell.Error } {
+fn compile(mut sh: shell.Shell, o: Options) -> Option<Matcher> needs { shell.Host } fails { shell.Error } {
     let m = Matcher { fold: o.fold, word: o.word, line: o.line }
     let list: Vec<Vec<u8>> = []
     for p in o.patterns {

@@ -42,9 +42,9 @@ priv fn members(items: [u32]) -> Table {
     t
 }
 
-priv fn complain(mut sh: shell.Shell, parts: [[u8]]) needs { files.Host } { sh.usage(["tr: ", shell.concat(parts)[..]]) }
+priv fn complain(mut sh: shell.Shell, parts: [[u8]]) needs { shell.Host } { sh.usage(["tr: ", shell.concat(parts)[..]]) }
 
-priv fn parse(mut sh: shell.Shell, argv: [Vec<u8>], mut o: Options) -> Option<u8> needs { files.Host } {
+priv fn parse(mut sh: shell.Shell, argv: [Vec<u8>], mut o: Options) -> Option<u8> needs { shell.Host } {
     let longs: [[u8]; 4] = [b"--complement", b"--delete", b"--squeeze-repeats", b"--truncate-set1"]
     let operands = false
     for arg in argv[1..] {
@@ -73,7 +73,7 @@ priv fn parse(mut sh: shell.Shell, argv: [Vec<u8>], mut o: Options) -> Option<u8
     operand_error(mut sh, o)
 }
 
-priv fn operand_error(mut sh: shell.Shell, o: Options) -> Option<u8> needs { files.Host } {
+priv fn operand_error(mut sh: shell.Shell, o: Options) -> Option<u8> needs { shell.Host } {
     let n = o.operands.len()
     if n == 0 { return .Some(sh.try_help("tr", ["missing operand"], 1)) }
     let two = !(o.delete && !o.squeeze) && !(o.squeeze && !o.delete && n == 1)
@@ -137,7 +137,7 @@ priv fn in_class(name: [u8], c: u8) -> Option<bool> {
 
 /// Reads `[:class:]`, `[=c=]` or `[c*n]` at `i`. False if the bracket is an ordinary character,
 /// and `None` after a message.
-priv fn bracket(mut sh: shell.Shell, s: [u8], mut i: u64, mut set: Set, second: bool) -> Option<bool> needs { files.Host } fails { shell.Error } {
+priv fn bracket(mut sh: shell.Shell, s: [u8], mut i: u64, mut set: Set, second: bool) -> Option<bool> needs { shell.Host } fails { shell.Error } {
     let at = i
     if at + 1 >= s.len() { return .Some(false) }
     let kind = s[at + 1]
@@ -186,7 +186,7 @@ priv fn bracket(mut sh: shell.Shell, s: [u8], mut i: u64, mut set: Set, second: 
 }
 
 /// Reads a set. `None` after a message.
-priv fn expand(mut sh: shell.Shell, s: [u8], second: bool) -> Option<Set> needs { files.Host } fails { shell.Error } {
+priv fn expand(mut sh: shell.Shell, s: [u8], second: bool) -> Option<Set> needs { shell.Host } fails { shell.Error } {
     let set = Set {}
     let i: u64 = 0
     while i < s.len() {
@@ -220,7 +220,7 @@ struct Plan {
     last: u32
 }
 
-pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } {
+pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error } {
     let o = Options {}
     if parse(mut sh, argv, mut o) is .Some(status) { return status }
     let .Some(one) = expand(mut sh, o.operands[0], false)? else { return 1 }
@@ -245,7 +245,7 @@ pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fail
 }
 
 /// The map from the first set to the second. `None` after a message.
-priv fn build_map(mut sh: shell.Shell, o: Options, one: Set, two: Set) -> Option<Table> needs { files.Host } fails { shell.Error } {
+priv fn build_map(mut sh: shell.Shell, o: Options, one: Set, two: Set) -> Option<Table> needs { shell.Host } fails { shell.Error } {
     let from: Vec<u32> = []
     if o.complement {
         let member = members(one.items)

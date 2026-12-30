@@ -17,7 +17,7 @@ priv fn drop_item(mut index: Vec<Item>, path: [u8]) {
 /// stays as it is.
 priv fn Repo.stage(
     r: Repo, mut sh: shell.Shell, mut index: Vec<Item>, path: [u8], mode: u32,
-) -> bool needs { files.Host } fails { shell.Error, Corrupt, Missing } {
+) -> bool needs { shell.Host } fails { shell.Error, Corrupt, Missing } {
     let .Some(f) = r.work_file(mut sh, path)? else { return false }
     let item = f.item.clone()
     if item.mode != MODE_LINK && mode != MODE_LINK { item.mode = mode }
@@ -34,7 +34,7 @@ priv fn Repo.stage(
 /// Stages the paths that the specs name: changed files, removals and, without `tracked_only`, new files.
 priv fn Repo.stage_matching(
     r: Repo, mut sh: shell.Shell, mut index: Vec<Item>, specs: [Pathspec], tracked_only: bool,
-) needs { files.Host } fails { shell.Error, Corrupt, Missing } {
+) needs { shell.Host } fails { shell.Error, Corrupt, Missing } {
     if !tracked_only {
         for f in r.walk_work(mut sh)? {
             // The loop below stages a tracked path under the mode of its entry.
@@ -51,7 +51,7 @@ priv fn Repo.stage_matching(
 }
 
 /// `git add [-A | -u] [-f] PATHS`.
-fn run_add(mut sh: shell.Shell, overrides: [Override], args: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error, Corrupt, Missing } {
+fn run_add(mut sh: shell.Shell, overrides: [Override], args: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error, Corrupt, Missing } {
     let all = false
     let update = false
     let paths: Vec<Vec<u8>> = []
@@ -94,7 +94,7 @@ fn run_add(mut sh: shell.Shell, overrides: [Override], args: [Vec<u8>]) -> u8 ne
 }
 
 /// `git rm [--cached] [-r] [-q] [-f] PATHS`.
-fn run_rm(mut sh: shell.Shell, overrides: [Override], args: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error, Corrupt, Missing } {
+fn run_rm(mut sh: shell.Shell, overrides: [Override], args: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error, Corrupt, Missing } {
     let cached = false
     let recursive = false
     let quiet = false
@@ -132,7 +132,7 @@ fn run_rm(mut sh: shell.Shell, overrides: [Override], args: [Vec<u8>]) -> u8 nee
 }
 
 /// `git mv SOURCE... DESTINATION`.
-fn run_mv(mut sh: shell.Shell, overrides: [Override], args: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error, Corrupt, Missing } {
+fn run_mv(mut sh: shell.Shell, overrides: [Override], args: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error, Corrupt, Missing } {
     let paths: Vec<Vec<u8>> = []
     for arg in args[1..] { if arg.len() > 0 && arg[0] != '-' { paths.push(arg.clone()) } }
     if paths.len() < 2 { sh.usage(["usage: git mv [<options>] <source>... <destination>"]); return 129 }
@@ -166,7 +166,7 @@ priv struct CommitOptions {
 }
 
 /// Reads a command line. Returns a status if it is wrong.
-priv fn CommitOptions.read(mut o: CommitOptions, mut sh: shell.Shell, args: [Vec<u8>]) -> Option<u8> needs { files.Host } {
+priv fn CommitOptions.read(mut o: CommitOptions, mut sh: shell.Shell, args: [Vec<u8>]) -> Option<u8> needs { shell.Host } {
     let i: u64 = 1
     while i < args.len() {
         let arg: [u8] = args[i]
@@ -223,7 +223,7 @@ priv fn clean_message(texts: [Vec<u8>]) -> Vec<u8> {
 }
 
 /// `git commit [-a] [-q] [-m MSG]... [--allow-empty] [--amend]`.
-fn run_commit(mut sh: shell.Shell, overrides: [Override], args: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error, Corrupt, Missing } {
+fn run_commit(mut sh: shell.Shell, overrides: [Override], args: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error, Corrupt, Missing } {
     let o = CommitOptions {}
     if o.read(mut sh, args) is .Some(status) { return status }
     let .Some(r) = open(mut sh, overrides)? else { return 128 }
@@ -258,7 +258,7 @@ fn run_commit(mut sh: shell.Shell, overrides: [Override], args: [Vec<u8>]) -> u8
     0
 }
 
-priv fn no_identity(mut sh: shell.Shell) -> u8 needs { files.Host } {
+priv fn no_identity(mut sh: shell.Shell) -> u8 needs { shell.Host } {
     sh.usage([
         "Author identity unknown\n\n*** Please tell me who you are.\n\nRun\n\n",
         "  git config --global user.email \"you@example.com\"\n  git config --global user.name \"Your Name\"\n\n",
@@ -271,7 +271,7 @@ priv fn no_identity(mut sh: shell.Shell) -> u8 needs { files.Host } {
 /// that came, went, moved or changed their mode, as git's `print_summary` does.
 priv fn Repo.report_commit(
     r: Repo, mut sh: shell.Shell, id: [u8; 20], c: Commit, old: [Item], new: [Item],
-) needs { files.Host } fails { shell.Error, Corrupt, Missing } {
+) needs { shell.Host } fails { shell.Error, Corrupt, Missing } {
     let out: Vec<u8> = b"[".to_vec()
     match r.head_ref(mut sh) { .Some(ref) => out.push_bytes(short_ref(ref)), .None => out.push_bytes("detached HEAD") }
     if c.parents.is_empty() { out.push_bytes(" (root-commit)") }

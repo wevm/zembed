@@ -9,7 +9,7 @@ fn short_ref(ref: [u8]) -> [u8] from { ref } {
 }
 
 /// The untracked files. A directory without a tracked file is here once, as `dir/`.
-priv fn Repo.untracked(r: Repo, mut sh: shell.Shell, index: [Item]) -> Vec<Vec<u8>> needs { files.Host } fails { shell.Error, Missing } {
+priv fn Repo.untracked(r: Repo, mut sh: shell.Shell, index: [Item]) -> Vec<Vec<u8>> needs { shell.Host } fails { shell.Error, Missing } {
     let tracked = path_set(index)
     let dirs: shell.Table<bool> = shell.Table.new()
     for item in index {
@@ -33,7 +33,7 @@ priv enum StatusFormat { Long, Short, Porcelain }
 priv struct StatusLine { x: u8, y: u8, path: Vec<u8>, from: Option<Vec<u8>> = Option.None }
 
 /// `git status`, with `--short`, `--porcelain` and `--branch`.
-fn run_status(mut sh: shell.Shell, overrides: [Override], args: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error, Corrupt, Missing } {
+fn run_status(mut sh: shell.Shell, overrides: [Override], args: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error, Corrupt, Missing } {
     let format: StatusFormat = .Long
     let branch = false
     let untracked = true
@@ -69,7 +69,7 @@ fn run_status(mut sh: shell.Shell, overrides: [Override], args: [Vec<u8>]) -> u8
 /// The changed paths in their order and then the untracked ones.
 priv fn Repo.status_lines(
     r: Repo, mut sh: shell.Shell, untracked: bool, paths: [Vec<u8>],
-) -> Vec<StatusLine> needs { files.Host } fails { shell.Error, Corrupt, Missing } {
+) -> Vec<StatusLine> needs { shell.Host } fails { shell.Error, Corrupt, Missing } {
     let head = r.head_items(mut sh)?
     let index = r.read_index(mut sh)?
     let staged = renames(compare(head, index))
@@ -100,7 +100,7 @@ priv fn Repo.status_lines(
 }
 
 /// Appends `## main...origin/main [ahead 1]`, as git's `wt_shortstatus_print_tracking` does.
-priv fn Repo.push_branch(r: Repo, mut sh: shell.Shell, mut out: Vec<u8>) needs { files.Host } fails { shell.Error, Corrupt, Missing } {
+priv fn Repo.push_branch(r: Repo, mut sh: shell.Shell, mut out: Vec<u8>) needs { shell.Host } fails { shell.Error, Corrupt, Missing } {
     let .Some(ref) = r.head_ref(mut sh) else { out.push_bytes("## HEAD (no branch)\n"); return }
     let name = short_ref(ref)
     if r.head(mut sh) is .None { shell.diff.push_all(mut out, ["## No commits yet on ", name, "\n"]); return }
@@ -117,7 +117,7 @@ priv fn Repo.push_branch(r: Repo, mut sh: shell.Shell, mut out: Vec<u8>) needs {
 priv fn verb(code: u8) -> str { match code { 'A' => "\tnew file:   ", 'D' => "\tdeleted:    ", 'R' => "\trenamed:    ", _ => "\tmodified:   " } }
 
 /// Appends the long form of `git status`.
-priv fn Repo.push_status(r: Repo, mut sh: shell.Shell, mut out: Vec<u8>, lines: [StatusLine]) needs { files.Host } {
+priv fn Repo.push_status(r: Repo, mut sh: shell.Shell, mut out: Vec<u8>, lines: [StatusLine]) needs { shell.Host } {
     if r.head_ref(mut sh) is .Some(ref) { shell.diff.push_all(mut out, ["On branch ", short_ref(ref), "\n"]) } else { out.push_bytes("HEAD detached\n") }
     if r.head(mut sh) is .None { out.push_bytes("\nNo commits yet\n") }
     let staged: Vec<u8> = []
@@ -182,7 +182,7 @@ priv struct DiffSides { old: Vec<Item>, new: Vec<Item>, is_work: bool = false }
 
 /// `git diff`: the work tree against the index, with `--cached` the index against HEAD, and one or two
 /// revisions against the work tree or each other.
-fn run_diff(mut sh: shell.Shell, overrides: [Override], args: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error, Corrupt, Missing } {
+fn run_diff(mut sh: shell.Shell, overrides: [Override], args: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error, Corrupt, Missing } {
     let o = DiffOptions {}
     o.read(args)
     let .Some(r) = open(mut sh, overrides)? else { return 128 }
@@ -202,7 +202,7 @@ fn run_diff(mut sh: shell.Shell, overrides: [Override], args: [Vec<u8>]) -> u8 n
 }
 
 /// The sides that the options ask for. If there are none it writes git's error.
-priv fn Repo.diff_sides(r: Repo, mut sh: shell.Shell, o: DiffOptions) -> Option<DiffSides> needs { files.Host } fails { shell.Error, Corrupt, Missing } {
+priv fn Repo.diff_sides(r: Repo, mut sh: shell.Shell, o: DiffOptions) -> Option<DiffSides> needs { shell.Host } fails { shell.Error, Corrupt, Missing } {
     let index = r.read_index(mut sh)?
     if o.revs.is_empty() {
         if o.cached { return .Some(DiffSides { old: r.head_items(mut sh)?, new: index }) }
@@ -227,7 +227,7 @@ priv fn Repo.diff_sides(r: Repo, mut sh: shell.Shell, o: DiffOptions) -> Option<
 }
 
 /// `git ls-files`: the tracked files below the working directory, or with `--others` the untracked ones.
-fn run_ls_files(mut sh: shell.Shell, overrides: [Override], args: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error, Corrupt, Missing } {
+fn run_ls_files(mut sh: shell.Shell, overrides: [Override], args: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error, Corrupt, Missing } {
     let others = false
     let standard = false
     let modified = false
@@ -298,7 +298,7 @@ priv fn GrepOptions.read(mut o: GrepOptions, args: [Vec<u8>]) {
 }
 
 /// `git grep`: the tracked files of the work tree below the working directory.
-fn run_grep(mut sh: shell.Shell, overrides: [Override], args: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error, Corrupt, Missing } {
+fn run_grep(mut sh: shell.Shell, overrides: [Override], args: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error, Corrupt, Missing } {
     let o = GrepOptions {}
     o.read(args)
     let .Some(pattern) = o.pattern else { return fatal(mut sh, ["no pattern given"]) }

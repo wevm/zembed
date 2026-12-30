@@ -47,13 +47,13 @@ struct Finder {
     pruned: bool = false
 }
 
-fn complain(mut sh: shell.Shell, parts: [[u8]]) needs { files.Host } { sh.usage(["find: ", shell.concat(parts)[..]]) }
+fn complain(mut sh: shell.Shell, parts: [[u8]]) needs { shell.Host } { sh.usage(["find: ", shell.concat(parts)[..]]) }
 
 priv fn starts_expression(arg: [u8]) -> bool {
     shell.among(arg, ["(", "!", ")", ","]) || arg.len() > 1 && arg[0] == '-'
 }
 
-pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { shell.Error } {
+pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> Option<u8> needs { shell.Host } fails { shell.Error } {
     let f = Finder { now: sh.clock_now() }
     let k: u64 = 1
     while k < argv.len() && argv[k].len() == 2 && argv[k][0] == '-' {
@@ -89,7 +89,7 @@ pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> Option<u8> needs { files.Hos
 
 /// Reads a file's entry: through a link where the walk follows it, and the link itself where it
 /// does not or where the link leads nowhere.
-priv fn entry_at(mut sh: shell.Shell, follow: Follow, move path: Vec<u8>, start: u64, depth: u32) -> Option<Entry> needs { files.Host } {
+priv fn entry_at(mut sh: shell.Shell, follow: Follow, move path: Vec<u8>, start: u64, depth: u32) -> Option<Entry> needs { shell.Host } {
     let followed: Option<shell.Stat> = if follow is .Always || follow is .Start && depth == 0 { sh.stat(path) } else { .None }
     let st = if followed is .Some(s) { s } else { sh.lstat(path)? }
     let link = shell.is_link(st.meta.mode) && followed is .None
@@ -109,7 +109,7 @@ priv fn entry_of_kind(path: [u8], start: u64, depth: u32, kind: u8) -> Option<En
 }
 
 /// Walks one start path, depth first, with the entries of a directory in byte order.
-priv fn walk(mut sh: shell.Shell, mut f: Finder, e: Expression, start: [u8], kinds: bool) needs { files.Host } fails { shell.Error } {
+priv fn walk(mut sh: shell.Shell, mut f: Finder, e: Expression, start: [u8], kinds: bool) needs { shell.Host } fails { shell.Error } {
     // An empty name names no file.
     let top: Option<Entry> = if start.is_empty() { .None } else { entry_at(mut sh, f.follow, start.to_vec(), start.len(), 0) }
     let .Some(first) = top else {
@@ -149,7 +149,7 @@ priv fn walk(mut sh: shell.Shell, mut f: Finder, e: Expression, start: [u8], kin
 
 /// Whether a directory reached through a link is one of its own ancestors, as GNU find reports a
 /// file system loop under `-L`.
-priv fn looped(mut sh: shell.Shell, mut f: Finder, e: Entry) -> bool needs { files.Host } fails { shell.Error } {
+priv fn looped(mut sh: shell.Shell, mut f: Finder, e: Entry) -> bool needs { shell.Host } fails { shell.Error } {
     let .Some(l) = sh.lstat(e.path) else { return false }
     if !shell.is_link(l.meta.mode) { return false }
     let .Some(real) = sh.real_path(e.path) else { return false }
@@ -167,7 +167,7 @@ priv fn looped(mut sh: shell.Shell, mut f: Finder, e: Entry) -> bool needs { fil
     false
 }
 
-priv fn visit(mut sh: shell.Shell, mut f: Finder, e: Expression, at: Entry) needs { files.Host } fails { shell.Error } {
+priv fn visit(mut sh: shell.Shell, mut f: Finder, e: Expression, at: Entry) needs { shell.Host } fails { shell.Error } {
     f.pruned = false
     if at.depth < f.min_depth || f.max_depth is .Some(m) && at.depth > m { return }
     let _ = evaluate(mut sh, mut f, e, at)?

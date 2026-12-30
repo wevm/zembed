@@ -42,9 +42,9 @@ struct Options {
 /// An entry to show. `target` is where a link points, if it shows as a link.
 struct Item { name: Vec<u8>, path: Vec<u8>, st: shell.Stat, dir: bool, target: Option<Vec<u8>> = Option.None }
 
-priv fn usage(mut sh: shell.Shell, parts: [[u8]]) -> Option<u8> needs { files.Host } { .Some(sh.try_help("ls", parts, 2)) }
+priv fn usage(mut sh: shell.Shell, parts: [[u8]]) -> Option<u8> needs { shell.Host } { .Some(sh.try_help("ls", parts, 2)) }
 
-pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } {
+pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error } {
     let o = Options {}
     if sh.env.vars.find("COLUMNS") is .Some(_) && sh.scalar("COLUMNS") is .Some(v) { o.width = (shell.parse_u32(v) ?? 80).to_u64() }
     let names: Vec<Vec<u8>> = []
@@ -62,7 +62,7 @@ pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fail
     show(mut sh, o, names)?
 }
 
-priv fn long(mut sh: shell.Shell, arg: [u8], mut o: Options) -> Option<u8> needs { files.Host } {
+priv fn long(mut sh: shell.Shell, arg: [u8], mut o: Options) -> Option<u8> needs { shell.Host } {
     let f = shell.long_flag(arg)
     let value = f.value ?? []
     let letters: [[u8]; 9] = [
@@ -120,7 +120,7 @@ priv fn Options.set(mut o: Options, c: u8) -> bool {
 }
 
 /// Reads the cluster of letters at `i`.
-priv fn short(mut sh: shell.Shell, argv: [Vec<u8>], mut i: u64, mut o: Options) -> Option<u8> needs { files.Host } {
+priv fn short(mut sh: shell.Shell, argv: [Vec<u8>], mut i: u64, mut o: Options) -> Option<u8> needs { shell.Host } {
     let arg = argv[i][..]
     for k in 1..arg.len() {
         let c = arg[k]
@@ -143,7 +143,7 @@ priv fn short(mut sh: shell.Shell, argv: [Vec<u8>], mut i: u64, mut o: Options) 
     .None
 }
 
-priv fn show(mut sh: shell.Shell, o: Options, names: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } {
+priv fn show(mut sh: shell.Shell, o: Options, names: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error } {
     let status: u8 = 0
     let plain: Vec<Item> = []
     let dirs: Vec<Item> = []
@@ -168,13 +168,13 @@ priv fn show(mut sh: shell.Shell, o: Options, names: [Vec<u8>]) -> u8 needs { fi
     status
 }
 
-priv fn read_target(mut sh: shell.Shell, path: [u8]) -> Vec<u8> needs { files.Host } fails { shell.Error } {
+priv fn read_target(mut sh: shell.Shell, path: [u8]) -> Vec<u8> needs { shell.Host } fails { shell.Error } {
     let r = sh.volume_op(files.Request { op: .Readlink, path })?
     sh.reply_data(r).to_vec()
 }
 
 /// The item of an operand. A link to something shows as that unless an option looks at links.
-priv fn operand(mut sh: shell.Shell, o: Options, name: [u8]) -> Option<Item> needs { files.Host } fails { shell.Error } {
+priv fn operand(mut sh: shell.Shell, o: Options, name: [u8]) -> Option<Item> needs { shell.Host } fails { shell.Error } {
     let .Some(l) = sh.lstat(name) else { return .None }
     let item = Item { name: name.to_vec(), path: name.to_vec(), st: l, dir: l.directory }
     if shell.is_link(l.meta.mode) {
@@ -192,7 +192,7 @@ priv fn operand(mut sh: shell.Shell, o: Options, name: [u8]) -> Option<Item> nee
 /// A directory to list, and its name in the header.
 struct Pending { path: Vec<u8>, shown: Vec<u8> }
 
-priv fn list_tree(mut sh: shell.Shell, o: Options, root: Item, headers: bool, first: bool) needs { files.Host } fails { shell.Error } {
+priv fn list_tree(mut sh: shell.Shell, o: Options, root: Item, headers: bool, first: bool) needs { shell.Host } fails { shell.Error } {
     let stack: Vec<Pending> = [Pending { path: root.path.clone(), shown: root.name.clone() }]
     let count: u64 = 0
     while stack.try_pop() is .Some(dir) {
@@ -213,7 +213,7 @@ priv fn list_tree(mut sh: shell.Shell, o: Options, root: Item, headers: bool, fi
     }
 }
 
-priv fn entries(mut sh: shell.Shell, o: Options, dir: [u8]) -> Vec<Item> needs { files.Host } fails { shell.Error } {
+priv fn entries(mut sh: shell.Shell, o: Options, dir: [u8]) -> Vec<Item> needs { shell.Host } fails { shell.Error } {
     let out: Vec<Item> = []
     if o.all {
         for dot in [b"."[..], b".."[..]] {
@@ -328,7 +328,7 @@ priv fn push_total(mut out: Vec<u8>, items: [Item]) {
     out.push('\n')
 }
 
-priv fn print_items(mut sh: shell.Shell, o: Options, items: [Item], listing: bool) needs { files.Host } fails { shell.Error } {
+priv fn print_items(mut sh: shell.Shell, o: Options, items: [Item], listing: bool) needs { shell.Host } fails { shell.Error } {
     if o.layout is .Long { return print_long(mut sh, o, items, listing)? }
     let shown: Vec<Vec<u8>> = []
     for i in items {
@@ -414,7 +414,7 @@ priv fn push_commas(mut out: Vec<u8>, o: Options, names: [Vec<u8>]) {
 /// The columns of a long line whose widths depend on the other lines.
 struct Columns { links: Vec<u8>, owner: Vec<u8>, group: Vec<u8>, size: Vec<u8> }
 
-priv fn print_long(mut sh: shell.Shell, o: Options, items: [Item], listing: bool) needs { files.Host } fails { shell.Error } {
+priv fn print_long(mut sh: shell.Shell, o: Options, items: [Item], listing: bool) needs { shell.Host } fails { shell.Error } {
     let out: Vec<u8> = []
     if listing { push_total(mut out, items) }
     let list: Vec<Columns> = []

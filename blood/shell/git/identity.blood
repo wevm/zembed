@@ -3,13 +3,13 @@
 namespace shell.git
 
 /// Writes `fatal: ` and a message. Returns git's status for it.
-fn fatal(mut sh: shell.Shell, parts: [[u8]]) -> u8 needs { files.Host } {
+fn fatal(mut sh: shell.Shell, parts: [[u8]]) -> u8 needs { shell.Host } {
     sh.usage(["fatal: ", shell.concat(parts)])
     128
 }
 
 /// The repository of the working directory. Outside one it writes git's error and returns none.
-fn open(mut sh: shell.Shell, overrides: [Override]) -> Option<Repo> needs { files.Host } fails { Corrupt } {
+fn open(mut sh: shell.Shell, overrides: [Override]) -> Option<Repo> needs { shell.Host } fails { Corrupt } {
     let found = discover(mut sh, sh.env.cwd.clone())?
     if found is .Some(r) {
         for o in overrides { r.overrides.push(o.clone()) }
@@ -28,7 +28,7 @@ priv fn exported(sh: shell.Shell, name: [u8]) -> Option<Vec<u8>> {
 
 /// The person that `who`, AUTHOR or COMMITTER, stands for, by GIT_* and then by the config. The shell
 /// has no clock of its own, so a missing date is the epoch. A wrong date makes no identity.
-fn Repo.identity(r: Repo, mut sh: shell.Shell, who: [u8]) -> Option<Signature> needs { files.Host } {
+fn Repo.identity(r: Repo, mut sh: shell.Shell, who: [u8]) -> Option<Signature> needs { shell.Host } {
     let name = exported(sh, shell.concat(["GIT_", who, "_NAME"])) ?? r.config(mut sh, "user.name")?
     let email = exported(sh, shell.concat(["GIT_", who, "_EMAIL"])) ?? r.config(mut sh, "user.email")?
     let (time, offset) = parse_date(exported(sh, shell.concat(["GIT_", who, "_DATE"])) ?? b"0".to_vec())?
