@@ -37,17 +37,24 @@ test "a compiled format passes its own check, and just for its size" {
 }
 
 // The interpreter reads and writes at the places a format names, so no bytes may name one outside.
-test "a format of any bytes that passes the check stays within its size" {
-    verify.property(seed: 2, trials: 3000) { mut t =>
-        let .Some((desc, size)) = compiled(t.pick(3).to_u8(), a_format(mut t)) else { return true }
-        for _ in 0..t.uint_span(1, 3) { desc[t.pick(desc.len())] = [0u8, 1, 8, 255, 'q', 's'][t.pick(6)] }
-        if !is_layout(desc, size) { return true }
-        for i in 0..python.structs.item_count(desc) {
-            let item = python.structs.item_at(desc, i)
-            for k in [0u64, item.repeat - std.num.min(item.repeat, 1)] {
-                if item.repeat > 0 && item.offset + k * item.size + item.size > size { return false }
-            }
+fn stays_within(mut t: std.Tape) -> bool {
+    let .Some((desc, size)) = compiled(t.pick(3).to_u8(), a_format(mut t)) else { return true }
+    for _ in 0..t.uint_span(1, 3) { desc[t.pick(desc.len())] = [0u8, 1, 8, 255, 'q', 's'][t.pick(6)] }
+    if !is_layout(desc, size) { return true }
+    for i in 0..python.structs.item_count(desc) {
+        let item = python.structs.item_at(desc, i)
+        for k in [0u64, item.repeat - std.num.min(item.repeat, 1)] {
+            if item.repeat > 0 && item.offset + k * item.size + item.size > size { return false }
         }
-        true
     }
+    true
+}
+
+test "a format of any bytes that passes the check stays within its size" {
+    verify.property(seed: 2, trials: 3000) { mut t => stays_within(mut t) }
+}
+
+test "any layout is refused or stays within its size" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    assert stays_within(mut t)
 }
