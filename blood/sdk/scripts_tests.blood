@@ -163,6 +163,15 @@ awk 'BEGIN { system("python3 -c \"print(7)\"") }'"#
 
 const SMALL: str = r#"{"lite":true,"tools":[{"type":"py"}],"limits":{"memoryBytes":8000000}}"#
 
+test "a source hashes while Python cannot import the hash module" {
+    provide { realm.Linked } {
+        // CPython's `hashlib` computed the hash: SHA-256 over the key's 8 bytes and the source.
+        let source = "import _imp, sys\nsys.modules['_sha2'] = None\nprint(_imp.source_hash(0x1234, b'price = 6 * 7\\n').hex())"
+        let ran = std.text.from_utf8_lossy(quiet(.Py, source, false)?)
+        std.test.assert_eq_str("hash", ran, r#"{"exitCode":0,"stderr":"","stdout":"6d8f51f5bfca2d49\n"}"#)
+    }
+}
+
 test "a Python subprocess takes its heap from what its parent has free" {
     provide { realm.Linked } {
         // The script fails in 8,000,000 bytes and runs in 8,460,000, in the Zig library too.
