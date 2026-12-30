@@ -1,0 +1,357 @@
+// Ports src/shell/git/share.zig at 540b43a6: `git stash`, `remote`, `push` to a repository on the volume,
+// and `rebase` with a merge of whole files, after git's builtin/*.c.
+namespace shell.git
+
+/// The entries of the stash, the oldest first: `OLD NEW PERSON`, a tab and a message.
+priv fn Repo.stash_log(r: Repo, mut sh: shell.Shell) -> Vec<Vec<u8>> needs { files.Host } {
+    let out: Vec<Vec<u8>> = []
+    let text = read_whole(mut sh, r.path("logs/refs/stash")) ?? []
+    let at: u64 = 0
+    while next_part(text, mut at, '\n') is .Some(line) { if line.len() > 82 { out.push(line.to_vec()) } }
+    out
+}
+
+priv fn Repo.write_stash_log(r: Repo, mut sh: shell.Shell, lines: [Vec<u8>]) needs { files.Host } fails { shell.Error } {
+    if lines.is_empty() {
+        remove_path(mut sh, r.path("logs/refs/stash"))
+        remove_path(mut sh, r.path("refs/stash"))
+        return
+    }
+    write_file(mut sh, r.path("logs/refs/stash"), shell.concat([shell.join(lines, "\n"), "\n"]))?
+    write_file(mut sh, r.path("refs/stash"), shell.concat([lines[lines.len() - 1][41..81], "\n"]))?
+}
+
+/// `git stash [push] [-q] [-m MSG]`, `list`, `pop`, `apply`, `drop` and `show`.
+fn run_stash(mut sh: shell.Shell, overrides: [Override], args: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error, Corrupt, Missing } {
+    let .Some(r) = open(mut sh, overrides)? else { return 128 }
+    let quiet = false
+    let message: Option<Vec<u8>> = .None
+    let i: u64 = 1
+    while i < args.len() {
+        if args[i] == b"-q" || args[i] == b"--quiet" { quiet = true } else if args[i] == b"-m" && i + 1 < args.len() { i += 1; message = .Some(args[i].clone()) }
+        i += 1
+    }
+    let sub: Vec<u8> = if args.len() > 1 && args[1].len() > 0 && args[1][0] != '-' { args[1].clone() } else { b"push".to_vec() }
+    match word(sub) {
+        "push" | "save" => return r.push_stash(mut sh, quiet, message)?
+        "pop" | "apply" => return r.apply_stash(mut sh, overrides, sub == b"pop", quiet)?
+        "drop" => return r.drop_stash(mut sh, quiet)?
+        "list" => {
+            let lines = r.stash_log(mut sh)
+            let out: Vec<u8> = []
+            for k in 0..lines.len() {
+                let line = lines[lines.len() - 1 - k].clone()
+                let .Some(tab) = shell.index_of(line, '\t') else { continue }
+                out.push_bytes("stash@{")
+                out.push_u64(k)
+                shell.diff.push_all(mut out, ["}: ", line[tab + 1..], "\n"])
+            }
+            sh.write(1, out)?
+            return 0
+        }
+        "show" => {
+            let .Some(top) = r.resolve_ref(mut sh, "refs/stash") else { return fatal(mut sh, ["No stash entries found."]) }
+            let w = r.commit(mut sh, top)?
+            let old = r.tree_items(mut sh, w.parent(0)?)?
+            let pairs = compare(old, r.flatten(mut sh, w.tree)?)
+            let out: Vec<u8> = []
+            let _ = r.push_pairs(mut sh, mut out, .Stat, pairs, false, 3)?
+            sh.write(1, out)?
+            return 0
+        }
+        _ => {}
+    }
+    sh.usage(["error: unknown subcommand: `", sub, "'"])
+    129
+}
+
+/// The parent `k` of a commit. Zig's `git` stops the shell if a stash lacks it.
+priv fn Commit.parent(c: Commit, k: u64) -> [u8; 20] fails { Corrupt } { if k < c.parents.len() { c.parents[k] } else { fail Corrupt {} } }
+
+priv fn Repo.push_stash(
+    r: Repo, mut sh: shell.Shell, quiet: bool, message: Option<Vec<u8>>,
+) -> u8 needs { files.Host } fails { shell.Error, Corrupt, Missing } {
+    let .Some(head) = r.head(mut sh) else { return fatal(mut sh, ["You do not have the initial commit yet"]) }
+    let base = r.head_items(mut sh)?
+    let index = r.read_index(mut sh)?
+    let here = r.work_items(mut sh, index)?
+    if compare(base, index).is_empty() && compare(index, here).is_empty() {
+        if !quiet { sh.write(1, "No local changes to save\n")? }
+        return 0
+    }
+    let head_ref = r.head_ref(mut sh)
+    let subject_of_head = subject(r.commit(mut sh, head)?.message)
+    let branch: Vec<u8> = if head_ref is .Some(ref) { short_ref(ref).to_vec() } else { b"(no branch)".to_vec() }
+    let label = shell.concat([branch, ": ", r.abbrev(mut sh, head), " ", subject_of_head])
+    let .Some(who) = r.identity(mut sh, "COMMITTER") else { return fatal(mut sh, ["unable to auto-detect email address"]) }
+    let c = Commit { tree: r.write_tree(mut sh, index)?, parents: [head], author: who.clone(), committer: who.clone(), message: shell.concat(["index on ", label, "\n"]) }
+    let staged = r.write_object(mut sh, .Commit, encode_commit(c))?
+    let text = shell.concat(["WIP on ", label])
+    if message is .Some(m) { text = shell.concat(["On ", if head_ref is .Some(_) { branch[..] } else { "HEAD" }, ": ", m]) }
+    for i in here {
+        if i.mode == MODE_SUBMODULE || r.has_object(mut sh, i.id) { continue }
+        let data = r.content(mut sh, i.path, side(i), true)?
+        let _ = r.write_object(mut sh, .Blob, data)?
+    }
+    c.tree = r.write_tree(mut sh, here)?
+    c.parents.push(staged)
+    c.message = shell.concat([text, "\n"])
+    let id = r.write_object(mut sh, .Commit, encode_commit(c))?
+    let lines = r.stash_log(mut sh)
+    let line = hex_of(r.resolve_ref(mut sh, "refs/stash") ?? ZERO)
+    shell.diff.push_all(mut line, [" ", hex_of(id), " "])
+    who.push(mut line)
+    shell.diff.push_all(mut line, ["\t", text])
+    lines.push(line)
+    r.write_stash_log(mut sh, lines)?
+    r.reset_to(mut sh, base, here)?
+    if !quiet { sh.print(1, ["Saved working directory and index state ", text, "\n"])? }
+    0
+}
+
+/// Makes the index and the work tree hold `items`, and removes the files that only `extra` has.
+priv fn Repo.reset_to(r: Repo, mut sh: shell.Shell, items: [Item], extra: [Item]) needs { files.Host } fails { shell.Error, Corrupt, Missing } {
+    let entries = items.to_vec()
+    for k in 0..entries.len() {
+        entries[k].size = 0
+        if !r.holds(mut sh, entries[k])? { r.check_out(mut sh, entries[k].path, entries[k].id)? }
+    }
+    let kept = path_set(items)
+    for e in extra { if !kept.has(e.path) { remove_path(mut sh, r.work_path(e.path)?) } }
+    r.write_index(mut sh, mut entries)?
+}
+
+priv fn Repo.apply_stash(
+    r: Repo, mut sh: shell.Shell, overrides: [Override], pop: bool, quiet: bool,
+) -> u8 needs { files.Host } fails { shell.Error, Corrupt, Missing } {
+    let .Some(top) = r.resolve_ref(mut sh, "refs/stash") else { sh.usage(["No stash entries found."]); return 1 }
+    let w = r.commit(mut sh, top)?
+    let base = r.tree_items(mut sh, w.parent(0)?)?
+    let staged = r.tree_items(mut sh, w.parent(1)?)?
+    let stashed = r.flatten(mut sh, w.tree)?
+    let entries = r.read_index(mut sh)?
+    for p in compare(base, stashed) {
+        match p.new { .Some(n) => r.check_out(mut sh, p.path, n.id)?, .None => remove_path(mut sh, r.work_path(p.path)?) }
+    }
+    for p in compare(base, staged) { if p.old is .None && p.new is .Some(n) { entries.push(Item { path: p.path.clone(), id: n.id, mode: n.mode }) } }
+    r.write_index(mut sh, mut entries)?
+    if !quiet { let _ = run_status(mut sh, overrides, [b"status".to_vec()])? }
+    if pop { r.drop_stash(mut sh, quiet)? } else { 0 }
+}
+
+priv fn Repo.drop_stash(r: Repo, mut sh: shell.Shell, quiet: bool) -> u8 needs { files.Host } fails { shell.Error } {
+    let lines = r.stash_log(mut sh)
+    let .Some(top) = lines.try_pop() else { sh.usage(["No stash entries found."]); return 1 }
+    r.write_stash_log(mut sh, lines)?
+    if !quiet { sh.print(1, ["Dropped refs/stash@{0} (", top[41..81], ")\n"])? }
+    0
+}
+
+/// `git remote [-v]`, `add NAME URL` and `get-url NAME`.
+fn run_remote(mut sh: shell.Shell, overrides: [Override], args: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error, Corrupt, Missing } {
+    let .Some(r) = open(mut sh, overrides)? else { return 128 }
+    let verbose = false
+    let w: Vec<Vec<u8>> = []
+    for arg in args[1..] { if arg == b"-v" || arg == b"--verbose" { verbose = true } else if arg.len() > 0 && arg[0] != '-' { w.push(arg.clone()) } }
+    let is_add = w.len() > 2 && w[0] == b"add"
+    if is_add || w.len() > 1 && w[0] == b"get-url" {
+        let key = shell.concat(["remote.", w[1], ".url"])
+        let url = r.config(mut sh, key)
+        if is_add {
+            if url is .Some(_) { return fatal(mut sh, ["remote ", w[1], " already exists."]) }
+            r.set_config(mut sh, key, w[2])?
+            r.set_config(mut sh, shell.concat(["remote.", w[1], ".fetch"]), shell.concat(["+refs/heads/*:refs/remotes/", w[1], "/*"]))?
+            return 0
+        }
+        let .Some(u) = url else { return fatal(mut sh, ["No such remote '", w[1], "'"]) }
+        sh.print(1, [u, "\n"])?
+        return 0
+    }
+    let out: Vec<u8> = []
+    let text = read_whole(mut sh, r.path("config")) ?? []
+    let at: u64 = 0
+    while next_part(text, mut at, '\n') is .Some(raw) {
+        let line = shell.trim(raw, " \t")
+        let end = shell.find_or_end(line, 9, '"')
+        if !shell.starts(line, "[remote \"") || end == line.len() { continue }
+        let name = line[9..end]
+        let url = r.config(mut sh, shell.concat(["remote.", name, ".url"])) ?? []
+        if verbose { shell.diff.push_all(mut out, [name, "\t", url, " (fetch)\n", name, "\t", url, " (push)\n"]) } else { shell.diff.push_all(mut out, [name, "\n"]) }
+    }
+    sh.write(1, out)?
+    0
+}
+
+/// Copies the objects that a commit reaches and the other repository lacks.
+priv fn Repo.copy_objects(r: Repo, mut sh: shell.Shell, to: Repo, tip: [u8; 20]) needs { files.Host } fails { shell.Error, Corrupt, Missing } {
+    let stack = [tip].to_vec()
+    let steps: u64 = 0
+    while stack.try_pop() is .Some(id) {
+        if steps >= MAX_COMMITS { fail .Limit }
+        steps += 1
+        if to.has_object(mut sh, id) { continue }
+        let o = r.read_object(mut sh, id)?
+        let _ = to.write_object(mut sh, o.kind, o.data)?
+        if o.kind == .Commit {
+            let c = parse_commit(o.data)?
+            stack.push(c.tree)
+            for p in c.parents { stack.push(p) }
+        } else if o.kind == .Tree { for e in parse_tree(o.data)? { stack.push(e.id) } }
+    }
+}
+
+/// The repository that a URL names, from the top of the work tree. As in git's `enter_repo` it is the
+/// path itself or the path with `.git`, and no repository above it.
+priv fn Repo.open_remote(r: Repo, mut sh: shell.Shell, url: [u8]) -> Option<Repo> needs { files.Host } fails { Corrupt } {
+    let local = if shell.starts(url, "file://") { url[7..] } else { url }
+    let path = if local.len() > 0 && local[0] == '/' { local.to_vec() } else { sh.resolve(shell.concat([r.work ?? r.dir, "/", local])) }
+    for candidate in [path.clone(), shell.concat([path, ".git"])] {
+        if discover(mut sh, candidate)? is .Some(found) && (found.work ?? found.dir) == candidate { return .Some(found) }
+    }
+    .None
+}
+
+/// Refuses a URL that needs a network, as git does without its helpers and without ssh. A path of the
+/// volume returns none.
+priv fn refuse_transport(mut sh: shell.Shell, url: [u8]) -> Option<u8> needs { files.Host } {
+    if shell.find_text(url, 0, "://") is .Some(k) {
+        let scheme = url[..k]
+        if scheme == b"file" { return .None }
+        if !shell.among(scheme, ["ssh", "git+ssh", "ssh+git"]) {
+            sh.usage(["git: 'remote-", scheme, "' is not a git command. See 'git --help'."])
+            return .Some(fatal(mut sh, ["remote helper '", scheme, "' aborted session"]))
+        }
+    } else {
+        // `HOST:PATH` has its colon before any slash.
+        let colon = shell.find_or_end(url, 0, ':')
+        if colon == url.len() || colon > shell.find_or_end(url, 0, '/') { return .None }
+    }
+    sh.usage(["error: cannot run ssh: No such file or directory"])
+    .Some(fatal(mut sh, ["unable to fork"]))
+}
+
+/// The two names of `SRC:DST`. A name without a colon is both.
+priv fn split_spec(spec: [u8]) -> (Vec<u8>, Vec<u8>) {
+    let colon = shell.find_or_end(spec, 0, ':')
+    if colon == spec.len() { (spec.to_vec(), spec.to_vec()) } else { (spec[..colon].to_vec(), spec[colon + 1..].to_vec()) }
+}
+
+/// `git push [-q] [-u] [REMOTE [BRANCH...]]`.
+fn run_push(mut sh: shell.Shell, overrides: [Override], args: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error, Corrupt, Missing } {
+    let .Some(r) = open(mut sh, overrides)? else { return 128 }
+    let quiet = false
+    let track = false
+    let words: Vec<Vec<u8>> = []
+    for arg in args[1..] {
+        match word(arg) {
+            "-q" | "--quiet" => quiet = true
+            "-u" | "--set-upstream" => track = true
+            _ => if arg.len() > 0 && arg[0] != '-' { words.push(arg.clone()) }
+        }
+    }
+    let .Some(ref) = r.head_ref(mut sh) else { return fatal(mut sh, ["You are not currently on a branch."]) }
+    let current = short_ref(ref).to_vec()
+    let remote = if words.len() > 0 { words[0].clone() } else { r.config(mut sh, shell.concat(["branch.", current, ".remote"])) ?? b"origin".to_vec() }
+    if words.len() < 2 && !track && r.config(mut sh, shell.concat(["branch.", current, ".merge"])) is .None {
+        return fatal(mut sh, [
+            "The current branch ", current, " has no upstream branch.\nTo push the current branch and set the remote as upstream, use\n\n    git push --set-upstream ",
+            remote, " ", current, "\n",
+        ])
+    }
+    let url = r.config(mut sh, shell.concat(["remote.", remote, ".url"])) ?? remote.clone()
+    if refuse_transport(mut sh, url) is .Some(status) { return status }
+    let .Some(there) = r.open_remote(mut sh, url)? else {
+        let _ = fatal(mut sh, ["'", remote, "' does not appear to be a git repository"])
+        return fatal(mut sh, ["Could not read from remote repository.\n\nPlease make sure you have the correct access rights\nand the repository exists."])
+    }
+    let specs: Vec<Vec<u8>> = if words.len() > 1 { words[1..].to_vec() } else { [current] }
+    let report: Vec<u8> = []
+    let status: u8 = 0
+    for spec in specs {
+        let (source, dest) = split_spec(spec)
+        if r.push_one(mut sh, there, remote, source, dest, mut report)? { status = 1 }
+        if !track { continue }
+        r.set_config(mut sh, shell.concat(["branch.", source, ".remote"]), remote)?
+        r.set_config(mut sh, shell.concat(["branch.", source, ".merge"]), shell.concat(["refs/heads/", dest]))?
+        if !quiet { sh.print(1, ["branch '", source, "' set up to track '", remote, "/", dest, "'.\n"])? }
+    }
+    if !quiet || status != 0 { sh.write(2, shell.concat(["To ", url, "\n", report])) ?? () }
+    status
+}
+
+/// Pushes one branch. Returns whether the remote refused it.
+priv fn Repo.push_one(
+    r: Repo, mut sh: shell.Shell, there: Repo, remote: [u8], source: [u8], dest: [u8], mut report: Vec<u8>,
+) -> bool needs { files.Host } fails { shell.Error, Corrupt, Missing } {
+    let .Some(id) = r.resolve(mut sh, source)? else {
+        let _ = fatal(mut sh, ["src refspec ", source, " does not match any"])
+        return true
+    }
+    let ref = branch_ref(dest)
+    let old = there.resolve_ref(mut sh, ref)
+    if old is .Some(o) {
+        if o == id { report.push_bytes("Everything up-to-date\n"); return false }
+        if !r.reach(mut sh, [id])?.has(o) {
+            shell.diff.push_all(mut report, [" ! [rejected]        ", source, " -> ", dest, " (non-fast-forward)\n"])
+            return true
+        }
+    }
+    r.copy_objects(mut sh, there, id)?
+    there.update_ref(mut sh, ref, id)?
+    r.update_ref(mut sh, shell.concat(["refs/remotes/", remote, "/", dest]), id)?
+    if old is .Some(o) { shell.diff.push_all(mut report, ["   ", hex_of(o)[..7], "..", hex_of(id)[..7], "  "]) } else { report.push_bytes(" * [new branch]      ") }
+    shell.diff.push_all(mut report, [source, " -> ", dest, "\n"])
+    false
+}
+
+/// `git rebase [-q] UPSTREAM`: puts the branch's own commits on top of UPSTREAM.
+fn run_rebase(mut sh: shell.Shell, overrides: [Override], args: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error, Corrupt, Missing } {
+    let .Some(r) = open(mut sh, overrides)? else { return 128 }
+    let quiet = false
+    let upstream: Option<Vec<u8>> = .None
+    for arg in args[1..] { if arg == b"-q" || arg == b"--quiet" { quiet = true } else if arg.len() > 0 && arg[0] != '-' { upstream = .Some(arg.clone()) } }
+    let .Some(name) = upstream else { return fatal(mut sh, ["no upstream configured for the current branch"]) }
+    let .Some(onto) = r.resolve(mut sh, name)? else { return fatal(mut sh, ["invalid upstream '", name, "'"]) }
+    let .Some(head) = r.head(mut sh) else { return fatal(mut sh, ["no commits yet"]) }
+    let picks = r.walk(mut sh, [head], [onto])?
+    picks.reverse()
+    let from = r.head_items(mut sh)?
+    let tip = onto
+    for pick in picks {
+        let c = r.commit(mut sh, pick)?
+        let .Some(next) = r.replay(mut sh, tip, c)? else {
+            let short = r.abbrev(mut sh, pick)
+            sh.usage(["error: could not apply ", short, "... ", subject(c.message)])
+            return 1
+        }
+        tip = next
+    }
+    let to = r.tree_items(mut sh, tip)?
+    r.reset_to(mut sh, to, from)?
+    r.advance(mut sh, tip)?
+    if !quiet {
+        let ref = r.head_ref(mut sh) ?? b"HEAD".to_vec()
+        sh.usage(["Successfully rebased and updated ", ref, "."])
+    }
+    0
+}
+
+/// Writes a commit again on a new base. Each file takes the side that changed it. If both sides changed
+/// one in different ways there is no commit.
+priv fn Repo.replay(r: Repo, mut sh: shell.Shell, base: [u8; 20], c: Commit) -> Option<[u8; 20]> needs { files.Host } fails { shell.Error, Corrupt, Missing } {
+    let parent: Vec<Item> = if c.parents.is_empty() { [] } else { r.tree_items(mut sh, c.parents[0])? }
+    let theirs = r.flatten(mut sh, c.tree)?
+    let merged = r.tree_items(mut sh, base)?
+    for p in compare(parent, theirs) {
+        let (at, is_there) = find(merged, p.path)
+        let mine: Option<[u8; 20]> = if is_there { .Some(merged[at].id) } else { .None }
+        let old: Option<[u8; 20]> = if p.old is .Some(s) { .Some(s.id) } else { .None }
+        let new: Option<[u8; 20]> = if p.new is .Some(s) { .Some(s.id) } else { .None }
+        if mine != old && mine != new { return .None }
+        match p.new { .Some(n) => put_item(mut merged, Item { path: p.path.clone(), id: n.id, mode: n.mode }), .None => drop_item(mut merged, p.path) }
+    }
+    let tree = r.write_tree(mut sh, merged)?
+    let committer = r.identity(mut sh, "COMMITTER") ?? c.committer.clone()
+    let next = Commit { tree, parents: [base], author: c.author.clone(), committer, message: c.message.clone() }
+    .Some(r.write_object(mut sh, .Commit, encode_commit(next))?)
+}

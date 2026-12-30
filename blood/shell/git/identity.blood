@@ -1,0 +1,123 @@
+// Ports `identity` and `parseDate` of src/shell/git/git.zig and `date` of src/shell/git/history.zig at
+// 540b43a6: who makes a commit and when, and the styles that git prints a time in.
+namespace shell.git
+
+/// Writes `fatal: ` and a message. Returns git's status for it.
+fn fatal(mut sh: shell.Shell, parts: [[u8]]) -> u8 needs { files.Host } {
+    sh.usage(["fatal: ", shell.concat(parts)])
+    128
+}
+
+/// The repository of the working directory. Outside one it writes git's error and returns none.
+fn open(mut sh: shell.Shell, overrides: [Override]) -> Option<Repo> needs { files.Host } fails { Corrupt } {
+    let found = discover(mut sh, sh.env.cwd.clone())?
+    if found is .Some(r) {
+        for o in overrides { r.overrides.push(o.clone()) }
+        return .Some(r)
+    }
+    let _ = fatal(mut sh, ["not a git repository (or any of the parent directories): .git"])
+    .None
+}
+
+/// A variable that a child process would see.
+priv fn exported(sh: shell.Shell, name: [u8]) -> Option<Vec<u8>> {
+    let v = sh.env.vars.get(name)?
+    if !v.attrs.exported || v.attrs.unset || v.kind != .Scalar { return .None }
+    .Some(v.text.clone())
+}
+
+/// The person that `who`, AUTHOR or COMMITTER, stands for, by GIT_* and then by the config. The shell
+/// has no clock of its own, so a missing date is the epoch. A wrong date makes no identity.
+fn Repo.identity(r: Repo, mut sh: shell.Shell, who: [u8]) -> Option<Signature> needs { files.Host } {
+    let name = exported(sh, shell.concat(["GIT_", who, "_NAME"])) ?? r.config(mut sh, "user.name")?
+    let email = exported(sh, shell.concat(["GIT_", who, "_EMAIL"])) ?? r.config(mut sh, "user.email")?
+    let (time, offset) = parse_date(exported(sh, shell.concat(["GIT_", who, "_DATE"])) ?? b"0".to_vec())?
+    .Some(Signature { name, email, time, offset })
+}
+
+/// Reads ISO 8601, or seconds with or without `@`, each with an optional zone. Returns the time and the
+/// minutes east of UTC.
+fn parse_date(text: [u8]) -> Option<(i64, i64)> {
+    let t = shell.trim(text, " ")
+    if t.is_empty() { return .None }
+    let raw = if t[0] == '@' { t[1..] } else { t }
+    let space = shell.find_or_end(raw, 0, ' ')
+    let .Some(time) = shell.parse_i64(raw[..space]) else { return parse_iso(t) }
+    .Some((time, if space < raw.len() { parse_zone(raw[space + 1..])? } else { 0 }))
+}
+
+priv fn parse_iso(t: [u8]) -> Option<(i64, i64)> {
+    if t.len() < 19 { return .None }
+    let year = shell.parse_i64(t[..4])?
+    let month = shell.parse_i64(t[5..7])?
+    let day = shell.parse_i64(t[8..10])?
+    let hour = shell.parse_i64(t[11..13])?
+    let minute = shell.parse_i64(t[14..16])?
+    let second = shell.parse_i64(t[17..19])?
+    if month < 1 || month > 12 || day < 1 || day > 31 { return .None }
+    let rest = shell.trim(t[19..], " ")
+    let offset = if rest.is_empty() || rest == b"Z" { 0 } else { parse_zone(rest)? }
+    .Some((days_from_civil(year, month, day) * 86400 + hour * 3600 + minute * 60 + second - offset * 60, offset))
+}
+
+/// Reads `+HHMM` or `+HH:MM`.
+priv fn parse_zone(text: [u8]) -> Option<i64> {
+    let s = shell.trim(text, " ")
+    if s.len() < 5 || s[0] != '+' && s[0] != '-' { return .None }
+    let total = shell.parse_i64(s[1..3])? * 60 + shell.parse_i64(s[s.len() - 2..])?
+    .Some(if s[0] == '-' { -total } else { total })
+}
+
+/// The days from the epoch to a date, by Howard Hinnant's `days_from_civil`.
+priv fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let y = if month <= 2 { year - 1 } else { year }
+    let era = shell.div_floor(y, 400)
+    let yoe = y - era * 400
+    let doy = (153 * (if month > 2 { month - 3 } else { month + 9 }) + 2) / 5 + day - 1
+    era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468
+}
+
+@derive(Copy, Eq)
+enum DateStyle { Default, Short, Iso, IsoStrict, Unix, Raw, Rfc }
+
+fn date_style(name: [u8]) -> DateStyle {
+    match word(name) {
+        "short" => .Short
+        "iso" | "iso8601" => .Iso
+        "iso-strict" | "iso8601-strict" | "iso_strict" => .IsoStrict
+        "unix" => .Unix
+        "raw" => .Raw
+        "rfc" | "rfc2822" => .Rfc
+        _ => .Default
+    }
+}
+
+/// Appends the time of a signature in its own zone, as git's `show_date` does.
+fn push_date(mut out: Vec<u8>, s: Signature, style: DateStyle) {
+    if style == .Unix { out.push_i64(s.time); return }
+    let minutes = s.offset.abs()
+    let zone: Vec<u8> = [if s.offset < 0 { '-' } else { '+' }]
+    shell.push_padded(mut zone, minutes / 60, 2, '0')
+    if style == .IsoStrict { zone.push(':') }
+    shell.push_padded(mut zone, minutes % 60, 2, '0')
+    let local = s.time.saturating_add(s.offset * 60)
+    let day = shell.civil(local).day
+    match style {
+        .Raw => out.push_i64(s.time)
+        .Short => { shell.strftime(mut out, "%F", local); return }
+        .IsoStrict => { shell.strftime(mut out, "%FT%T", local); out.push_bytes(zone); return }
+        .Iso => shell.strftime(mut out, "%F %T", local)
+        .Rfc => {
+            shell.strftime(mut out, "%a, ", local)
+            out.push_i64(day)
+            shell.strftime(mut out, " %b %Y %T", local)
+        }
+        _ => {
+            shell.strftime(mut out, "%a %b ", local)
+            out.push_i64(day)
+            shell.strftime(mut out, " %T %Y", local)
+        }
+    }
+    out.push(' ')
+    out.push_bytes(zone)
+}
