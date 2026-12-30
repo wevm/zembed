@@ -8699,3 +8699,26 @@ test "sh: git refuses each work tree command in a bare repository" {
         \\
     , "");
 }
+
+test "sh: jq orders a NaN below every number" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
+    defer box.deinit();
+    // jq 1.7 printed this. A NaN is also below another NaN on its right, so none equals itself.
+    try expectScript(box.sh,
+        \\jq -nc '[nan,1,nan,2]|sort, ([1,nan]|min), ([nan,1]|max), ([nan,nan,1]|unique|length)'
+        \\jq -nc '[nan<nan, nan==nan, nan>nan, 1<nan, nan<=nan, nan>=nan, nan!=nan, [nan]<[nan]]'
+        \\jq -nc '([nan,nan]|group_by(.)|length), ([nan,1]|sort_by(.)), ([[nan,1],[nan,0]]|sort)'
+        \\jq -nc '[range(40)|if . % 3 == 0 then nan else 40 - . end]|sort|.[14:18]'
+    , 0,
+        \\[null,null,1,2]
+        \\null
+        \\1
+        \\3
+        \\[true,false,false,false,true,false,true,true]
+        \\2
+        \\[null,1]
+        \\[[null,1],[null,0]]
+        \\[2,3,5,6]
+        \\
+    , "");
+}

@@ -60,7 +60,7 @@ fn scalarOrder(x: Value, y: Value) ?i32 {
     assert(tx <= 6);
     if (tx != ty) return if (tx < ty) -1 else 1;
     return switch (x) {
-        .number => |n| if (n.f < y.number.f) -1 else if (n.f > y.number.f) 1 else 0,
+        .number => |n| numberOrder(n.f, y.number.f),
         .string => |str| switch (std.mem.order(u8, str, y.string)) {
             .lt => -1,
             .gt => 1,
@@ -69,6 +69,19 @@ fn scalarOrder(x: Value, y: Value) ?i32 {
         .array, .object => null,
         else => 0,
     };
+}
+
+/// The order of two numbers. As in jq 1.7, a NaN on the left is below every number, another NaN
+/// included, so no NaN equals itself.
+fn numberOrder(x: f64, y: f64) i32 {
+    if (x == y) return 0;
+    return if (x < y or std.math.isNan(x)) -1 else 1;
+}
+
+/// Whether a sort puts `p` before `q`. It asks whether `q` is above `p`, since each of two NaNs is
+/// below the other, and a sort needs neither to come first.
+fn sortsBefore(a: Allocator, p: Value, q: Value) bool {
+    return (compare(a, q, p) catch 0) > 0;
 }
 
 /// The order of two arrays of scalars, or null when either holds a container.
@@ -102,9 +115,8 @@ pub fn compare(a: Allocator, x: Value, y: Value) Error!i32 {
                 if (tx != ty) return if (tx < ty) -1 else 1;
                 switch (p[0]) {
                     .number => |n| {
-                        const m = p[1].number.f;
-                        if (n.f < m) return -1;
-                        if (n.f > m) return 1;
+                        const c = numberOrder(n.f, p[1].number.f);
+                        if (c != 0) return c;
                     },
                     .string => |s| switch (std.mem.order(u8, s, p[1].string)) {
                         .lt => return -1,
@@ -745,7 +757,7 @@ fn sortValues(a: Allocator, xs: []const Value) Error![]Value {
     const Ctx = struct {
         a: Allocator,
         fn less(ctx: @This(), p: Value, q: Value) bool {
-            return (compare(ctx.a, p, q) catch 0) < 0;
+            return sortsBefore(ctx.a, p, q);
         }
     };
     std.sort.block(Value, out, Ctx{ .a = a }, Ctx.less);
@@ -766,7 +778,7 @@ fn sortBy(a: Allocator, xs: []const Value, ks: []const Value) Error![]u32 {
         fn less(ctx: @This(), p: u32, q: u32) bool {
             assert(p < ctx.ks.len);
             assert(q < ctx.ks.len);
-            return (compare(ctx.a, ctx.ks[p], ctx.ks[q]) catch 0) < 0;
+            return sortsBefore(ctx.a, ctx.ks[p], ctx.ks[q]);
         }
     };
     std.sort.block(u32, idx, Ctx{ .a = a, .ks = ks }, Ctx.less);
