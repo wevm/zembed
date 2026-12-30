@@ -32,7 +32,7 @@ fn Row.is_special(w: Row, c: u32) -> bool {
     let d = w.dialect
     if c == d.delimiter || c == d.escape || c == d.quote || c == 10 || c == 13 { return true }
     let at: u64 = 0
-    while at < w.terminator.len() { if python.wtf8.next(w.terminator, mut at) == c { return true } }
+    while at < w.terminator.len() { if python.text.next_cp(w.terminator, mut at) == c { return true } }
     false
 }
 
@@ -50,29 +50,29 @@ pub fn Row.push(mut w: Row, text: [u8], cell: Cell, is_quoted: bool) fails { Fau
         }
         quoted = true
     }
-    if w.count > 0 { python.wtf8.push(mut w.out, d.delimiter) }
+    if w.count > 0 { python.text.push_cp(mut w.out, d.delimiter) }
     let start = w.out.len()
     // Most fields have nothing special, so their bytes go out as they are.
     let from: u64 = 0
     let at: u64 = 0
     while at < text.len() {
         let here = at
-        let c = python.wtf8.next(text, mut at)
+        let c = python.text.next_cp(text, mut at)
         if !w.is_special(c) { continue }
         w.out.push_bytes(text[from..here])
         from = here
         if d.quoting == QUOTE_NONE || c == d.quote && !d.double_quote || c == d.escape && c != d.quote {
             if d.escape == UNSET { fail Fault { message: "need to escape, but no escapechar set" } }
-            python.wtf8.push(mut w.out, d.escape)
+            python.text.push_cp(mut w.out, d.escape)
         } else {
-            if c == d.quote { python.wtf8.push(mut w.out, c) }
+            if c == d.quote { python.text.push_cp(mut w.out, c) }
             quoted = true
         }
     }
     w.out.push_bytes(text[from..])
     if quoted {
         let mark: Vec<u8> = []
-        python.wtf8.push(mut mark, d.quote)
+        python.text.push_cp(mut mark, d.quote)
         w.out.push_bytes(mark)
         w.out.push_bytes(mark)
         // Moves the field between its quotes.

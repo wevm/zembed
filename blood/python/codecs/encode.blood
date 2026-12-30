@@ -3,14 +3,14 @@ namespace python.codecs
 
 /// Encodes `text` from code point `from` onto `out`. The outcome counts code points.
 pub fn encode(codec: Codec, text: [u8], from: u64, handler: Handler, mut out: Vec<u8>) -> Outcome {
-    let start = python.wtf8.offset(text, from)
+    let start = python.text.offset_in(text, from.to_u32())
     match codec {
         .Utf7 => encode_utf7(text[start..], mut out),
         .UnicodeEscape => encode_escapes(text[start..], mut out),
         .RawUnicodeEscape => encode_raw_escapes(text[start..], mut out),
         _ => return encode_units(codec, text, start, from, handler, mut out),
     }
-    Outcome { at: from + python.wtf8.count(text[start..]) }
+    Outcome { at: from + python.text.count_chars(text[start..]).to_u64() }
 }
 
 fn encode_units(codec: Codec, text: [u8], start: u64, from: u64, handler: Handler, mut out: Vec<u8>) -> Outcome {
@@ -18,7 +18,7 @@ fn encode_units(codec: Codec, text: [u8], start: u64, from: u64, handler: Handle
     let index = from
     while at < text.len() {
         let next = at
-        let cp = python.wtf8.next(text, mut next)
+        let cp = python.text.next_cp(text, mut next)
         if can_encode(codec, cp) {
             push_unit(codec, cp, mut out)
             at = next
@@ -30,13 +30,13 @@ fn encode_units(codec: Codec, text: [u8], start: u64, from: u64, handler: Handle
         let end = next
         let end_index = index + 1
         while end < text.len() && (codec is .Utf8 || codec is .Ascii || codec is .Latin1) {
-            if can_encode(codec, python.wtf8.next(text, mut next)) { break }
+            if can_encode(codec, python.text.next_cp(text, mut next)) { break }
             end = next
             end_index += 1
         }
         let settled = settle_characters(handler, codec, text[at..end], mut out)
         if settled < end - at {
-            return stopped(index + python.wtf8.count(text[at..at + settled]), end_index, match codec {
+            return stopped(index + python.text.count_chars(text[at..at + settled]).to_u64(), end_index, match codec {
                 .Ascii => "ordinal not in range(128)",
                 .Latin1 => "ordinal not in range(256)",
                 _ => "surrogates not allowed",
@@ -61,7 +61,7 @@ fn can_encode(codec: Codec, cp: u32) -> bool {
 @inline(always)
 fn push_unit(codec: Codec, cp: u32, mut out: Vec<u8>) {
     match codec {
-        .Utf8 => python.wtf8.push(mut out, cp),
+        .Utf8 => python.text.push_cp(mut out, cp),
         .Utf16Le | .Utf16Be => {
             if cp < 0x10000 {
                 push_u16(mut out, cp, codec is .Utf16Be)
@@ -92,7 +92,7 @@ fn settle_characters(handler: Handler, codec: Codec, bad: [u8], mut out: Vec<u8>
             if !narrow { return 0 }
             while at < bad.len() {
                 let next = at
-                let cp = python.wtf8.next(bad, mut next)
+                let cp = python.text.next_cp(bad, mut next)
                 if cp < 0xdc80 || cp > 0xdcff { break }
                 out.push((cp - 0xdc00).to_u8())
                 at = next
@@ -102,13 +102,13 @@ fn settle_characters(handler: Handler, codec: Codec, bad: [u8], mut out: Vec<u8>
         .SurrogatePass => {
             if codec is .Ascii || codec is .Latin1 { return 0 }
             // The other codecs refuse only surrogates.
-            while at < bad.len() { push_unit(codec, python.wtf8.next(bad, mut at), mut out) }
+            while at < bad.len() { push_unit(codec, python.text.next_cp(bad, mut at), mut out) }
             bad.len()
         },
         .Replace | .BackslashReplace | .XmlCharRefReplace => {
             let shown: Vec<u8> = []
             while at < bad.len() {
-                let cp = python.wtf8.next(bad, mut at)
+                let cp = python.text.next_cp(bad, mut at)
                 match handler {
                     .Replace => shown.push('?'),
                     .XmlCharRefReplace => shown.push_bytes("&#$cp;"),
@@ -125,7 +125,7 @@ fn settle_characters(handler: Handler, codec: Codec, bad: [u8], mut out: Vec<u8>
 fn encode_escapes(text: [u8], mut out: Vec<u8>) {
     let at: u64 = 0
     while at < text.len() {
-        let cp = python.wtf8.next(text, mut at)
+        let cp = python.text.next_cp(text, mut at)
         if !push_short_escape(cp, mut out) {
             if cp >= 32 && cp < 127 { out.push(cp.to_u8()) } else { push_backslashed(mut out, cp) }
         }
@@ -147,7 +147,7 @@ fn push_short_escape(cp: u32, mut out: Vec<u8>) -> bool {
 fn encode_raw_escapes(text: [u8], mut out: Vec<u8>) {
     let at: u64 = 0
     while at < text.len() {
-        let cp = python.wtf8.next(text, mut at)
+        let cp = python.text.next_cp(text, mut at)
         if cp < 0x100 { out.push(cp.to_u8()) } else { push_backslashed(mut out, cp) }
     }
 }

@@ -3,7 +3,7 @@ namespace python.codecs
 fn text(mut t: std.Tape, surrogates: bool) -> Vec<u8> {
     let out: Vec<u8> = []
     for _ in 0..t.uint_span(0, 30) {
-        python.wtf8.push(mut out, match t.pick(5) {
+        python.text.push_cp(mut out, match t.pick(5) {
             0 | 1 => t.uint_span(0, 0x7f).to_u32(),
             2 => t.uint_span(0x80, 0xffff - 0x2000).to_u32() % 0xd800,
             3 => t.uint_span(0x10000, 0x10ffff).to_u32(),
@@ -27,7 +27,7 @@ fn round_trips(bug: bool) -> verify.Proof<()> {
         let back: Vec<u8> = []
         if bug && codec is .Utf16Be { codec = .Utf16Le }
         let read = decode(codec, bytes, 0, true, .Strict, mut names, mut back)
-        packed == Outcome { at: python.wtf8.count(plain) } && read == Outcome { at: bytes.len() } && back == plain
+        packed == Outcome { at: python.text.count_chars(plain).to_u64() } && read == Outcome { at: bytes.len() } && back == plain
     }
 }
 
@@ -84,7 +84,7 @@ test "any bytes decode or stop at an error" (seed: u64, mut t: std.Tape) {
     assert r.at <= data.len()
     if r.stop is .Some(stop) { assert stop.start < stop.end && stop.end <= data.len() }
     let again: Vec<u8> = []
-    assert encode(.Utf8, out, 0, .SurrogatePass, mut again).at == python.wtf8.count(out)
+    assert encode(.Utf8, out, 0, .SurrogatePass, mut again).at == python.text.count_chars(out).to_u64()
     assert again == out
 }
 
@@ -113,7 +113,7 @@ test "errors name CPython's ranges and reasons" {
 
 test "a charmap encodes what its table decodes" {
     let table: Vec<u8> = []
-    for i in 0..256 { python.wtf8.push(mut table, if i < 128 { i.to_u32() } else { 0x400 + i.to_u32() }) }
+    for i in 0..256 { python.text.push_cp(mut table, if i < 128 { i.to_u32() } else { 0x400 + i.to_u32() }) }
     let .Some(map) = charmap_build(table) else { assert false
         return }
     let out: Vec<u8> = []
@@ -150,10 +150,10 @@ test "the offset of a code point is where a walk reaches it" {
         let at: u64 = 0
         let index: u64 = 0
         while at < plain.len() {
-            if python.wtf8.offset(plain, index) != at { return false }
-            let _ = python.wtf8.next(plain, mut at)
+            if python.text.offset_in(plain, index.to_u32()) != at { return false }
+            let _ = python.text.next_cp(plain, mut at)
             index += 1
         }
-        python.wtf8.offset(plain, index) == plain.len() && python.wtf8.offset(plain, index + 9) == plain.len()
+        python.text.offset_in(plain, index.to_u32()) == plain.len() && python.text.offset_in(plain, (index + 9).to_u32()) == plain.len()
     }
 }

@@ -202,7 +202,7 @@ priv fn dict_decode(mut vm: python.Vm, d: u32, b: u8, mut out: Vec<u8>) -> bool 
         let n = v.as_small()
         if n < 0 || n > 0x10ffff { fail vm.type_error(b"character mapping must be in range(0x110000)") }
         if n == 0xfffe { return false }
-        python.wtf8.push(mut out, n.to_u32())
+        python.text.push_cp(mut out, n.to_u32())
         return true
     }
     if !python.text.is_str(vm, v) { fail vm.type_error(b"character mapping must return integer, None or str") }
@@ -250,7 +250,7 @@ priv fn dict_encode_all(
     let index = start
     let is_done = true
     while is_done && at < text.n.to_u64() {
-        let c = python.wtf8.next(vm.heap.view(text), mut at)
+        let c = python.text.next_cp(vm.heap.view(text), mut at)
         is_done = dict_encode(mut vm, d, c, mut out)?
         if is_done { index += 1 }
     }
@@ -258,7 +258,7 @@ priv fn dict_encode_all(
     let end = index + 1
     let probe: Vec<u8> = []
     while at < text.n.to_u64() {
-        let c = python.wtf8.next(vm.heap.view(text), mut at)
+        let c = python.text.next_cp(vm.heap.view(text), mut at)
         if dict_encode(mut vm, d, c, mut probe)? { break }
         end += 1
     }

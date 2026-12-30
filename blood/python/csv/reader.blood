@@ -159,9 +159,9 @@ fn Reader.after_quote(mut r: Reader, c: u32, bytes: [u8]) fails { Fault } {
     } else {
         let message: Vec<u8> = []
         message.push_bytes("'")
-        python.wtf8.push(mut message, d.delimiter)
+        python.text.push_cp(mut message, d.delimiter)
         message.push_bytes("' expected after '")
-        python.wtf8.push(mut message, d.quote)
+        python.text.push_cp(mut message, d.quote)
         message.push_bytes("'")
         fail Fault { message: str.from_utf8_lossy(message) }
     }
@@ -183,12 +183,12 @@ pub fn Reader.line(mut r: Reader, bytes: [u8], newline: bool) fails { Fault } {
                 [quote, escape, quote, escape]
             }
             let stop = find(bytes, at, stops)
-            r.add(bytes[at..stop], python.wtf8.count(bytes[at..stop]))?
+            r.add(bytes[at..stop], python.text.count_chars(bytes[at..stop]).to_u64())?
             at = stop
             if at == bytes.len() { break }
         }
         let next = at
-        let c = python.wtf8.next(bytes, mut next)
+        let c = python.text.next_cp(bytes, mut next)
         r.step(c, bytes[at..next])?
         at = next
     }

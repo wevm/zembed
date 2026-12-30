@@ -67,7 +67,7 @@ priv fn lookup(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { p
     keep(mut vm, t)?
     let .Some(cps) = found else { return python.NONE }
     let out: Vec<u8> = []
-    for cp in cps { python.wtf8.push(mut out, cp) }
+    for cp in cps { python.text.push_cp(mut out, cp) }
     python.text.new_str(mut vm, out)?
 }
 
@@ -120,7 +120,7 @@ priv fn cp_arg(mut vm: python.Vm, v: python.Value, name: str, argument: str) -> 
         fail vm.type_error(message)
     }
     let at: u64 = 0
-    python.wtf8.next(vm.heap.view(python.text.slice(vm, v)), mut at)
+    python.text.next_cp(vm.heap.view(python.text.slice(vm, v)), mut at)
 }
 
 /// A property that every character has.

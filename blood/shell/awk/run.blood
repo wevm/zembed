@@ -230,7 +230,7 @@ priv fn Machine.arithmetic(mut m: Machine, op: Op, x: f64, y: f64) -> f64 fails 
 
 /// `x` to the power `y`. A whole exponent multiplies, as in gawk.
 fn power(x: f64, y: f64) -> f64 {
-    if y != y.trunc() || y.abs() >= 1024.0 { return shell.pow(x, y) }
+    if y != y.trunc() || y.abs() >= 1024.0 { return libm.pow(x, y) }
     let r = 1.0
     let b = x
     let k = y.abs().to_u64()

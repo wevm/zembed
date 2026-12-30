@@ -27,12 +27,12 @@ fn Shift.take(mut s: Shift, c: u8, mut out: Vec<u8>) {
         let high = s.surrogate
         s.surrogate = 0
         if u >= 0xdc00 && u <= 0xdfff {
-            python.wtf8.push(mut out, 0x10000 + (high - 0xd800 << 10) + (u - 0xdc00))
+            python.text.push_cp(mut out, 0x10000 + (high - 0xd800 << 10) + (u - 0xdc00))
             return
         }
-        python.wtf8.push(mut out, high)
+        python.text.push_cp(mut out, high)
     }
-    if u >= 0xd800 && u <= 0xdbff { s.surrogate = u } else { python.wtf8.push(mut out, u) }
+    if u >= 0xd800 && u <= 0xdbff { s.surrogate = u } else { python.text.push_cp(mut out, u) }
 }
 
 fn decode_utf7(data: [u8], from: u64, is_final: bool, handler: Handler, mut out: Vec<u8>) -> Outcome {
@@ -55,7 +55,7 @@ fn decode_utf7(data: [u8], from: u64, is_final: bool, handler: Handler, mut out:
             } else if shift.held != 0 {
                 reason = "non-zero padding bits in shift sequence"
             } else {
-                if shift.surrogate != 0 && c < 0x80 { python.wtf8.push(mut out, shift.surrogate) }
+                if shift.surrogate != 0 && c < 0x80 { python.text.push_cp(mut out, shift.surrogate) }
                 if c == '-' { at += 1 }
                 continue
             }
@@ -110,7 +110,7 @@ fn encode_utf7(text: [u8], mut out: Vec<u8>) {
     let held: u32 = 0
     let at: u64 = 0
     while at < text.len() {
-        let cp = python.wtf8.next(text, mut at)
+        let cp = python.text.next_cp(text, mut at)
         if is_direct(cp) {
             if in_shift {
                 if bits > 0 { out.push(base64_digit(held << (6 - bits))) }

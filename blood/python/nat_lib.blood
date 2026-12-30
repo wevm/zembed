@@ -49,7 +49,7 @@ priv fn unary(op: u32, x: f64) -> f64 {
     if !inside { return std.f64.NAN }
     match op {
         0 => x.sqrt(),
-        1 => python.libm.exp(x),
+        1 => libm.exp(x),
         2 => js.natives.log(x),
         3 => js.natives.log2(x),
         4 => js.natives.log10(x),
@@ -58,7 +58,7 @@ priv fn unary(op: u32, x: f64) -> f64 {
         7 => js.natives.tan(x),
         8 => python.elementary.asin(x),
         9 => python.elementary.acos(x),
-        10 => python.libm.atan(x),
+        10 => libm.atan(x),
         11 => python.elementary.sinh(x),
         12 => python.elementary.cosh(x),
         13 => python.elementary.tanh(x),
@@ -71,7 +71,7 @@ priv fn unary(op: u32, x: f64) -> f64 {
         19 => python.elementary.expm1(x),
         20 => python.elementary.log1p(x),
         21 => js.natives.cbrt(x),
-        22 => python.elementary.exp2(x),
+        22 => libm.exp2(x),
         23 => python.elementary.erf(x),
         _ => python.elementary.erfc(x),
     }
@@ -100,18 +100,18 @@ priv fn checked(
 /// domain.
 priv fn binary(op: u32, x: f64, y: f64) -> f64 {
     match op {
-        0 => python.libm.atan2(x, y),
+        0 => libm.atan2(x, y),
         1 => {
             // `0.0 ** -inf` is inf, as Python 3.11's `math.pow` returns.
             if x == 0.0 && y < 0.0 && y.is_finite() { return std.f64.NAN }
             if x < 0.0 && y != y.floor() && y.is_finite() { return std.f64.NAN }
-            python.libm.pow(x, y)
+            libm.pow(x, y)
         },
         2 => {
             if x.is_infinite() || y == 0.0 { return std.f64.NAN }
             if y.is_infinite() && x.is_finite() { x } else { x % y }
         },
-        3 => python.libm.hypot(x, y),
+        3 => libm.hypot(x, y),
         4 => x.copysign(y),
         5 => {
             if x.is_nan() { return x }
@@ -172,11 +172,11 @@ priv fn math_norm(mut vm: python.Vm, a: python.call.Args) -> python.Value fails 
 /// exact, the squares sum in double-double, and one Newton step corrects the root.
 priv fn norm(vm: python.Vm, items: python.Vals, max: f64) -> f64 {
     assert max > 0.0
-    let e = python.frexp(max).1
+    let e = libm.frexp(max).1
     // For a subnormal `max`, 2^-e overflows, so the scale applies in two exact halves.
     let half = -e / 2
-    let first = python.libm.ldexp(1.0, half)
-    let second = python.libm.ldexp(1.0, -e - half)
+    let first = libm.ldexp(1.0, half)
+    let second = libm.ldexp(1.0, -e - half)
     let hi: f64 = 0.0
     let lo: f64 = 0.0
     for i in 0..items.n {
@@ -189,7 +189,7 @@ priv fn norm(vm: python.Vm, items: python.Vals, max: f64) -> f64 {
     }
     let root = (hi + lo).sqrt()
     let d = std.f64.fma(-root, root, hi) + lo
-    python.libm.ldexp(root + d / (2.0 * root), e)
+    libm.ldexp(root + d / (2.0 * root), e)
 }
 
 /// The partials `fsum_fast` holds. Doubles allow more, which no realistic sum reaches, and a sum

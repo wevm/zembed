@@ -309,25 +309,6 @@ pub fn Limbs.sub(v: Limbs, i: u32, j: u32) -> Limbs {
     Limbs { at: v.at + i * 8, n: j - i }
 }
 
-/// The significand of `x` in [0.5, 1) with its sign, and the exponent. Zero, infinity and NaN
-/// return themselves with 0.
-pub fn frexp(x: f64) -> (f64, i32) {
-    let bits = x.to_bits()
-    let e = (bits >> 52 & 0x7FF).to_i32()
-    if e == 0x7FF || x == 0.0 { return (x, 0) }
-    if e == 0 {
-        let (m, n) = frexp_normal(x * std.f64.from_bits(0x43F0_0000_0000_0000))
-        return (m, n - 64)
-    }
-    frexp_normal(x)
-}
-
-priv fn frexp_normal(x: f64) -> (f64, i32) {
-    let bits = x.to_bits()
-    let e = (bits >> 52 & 0x7FF).to_i32()
-    (std.f64.from_bits(bits & 0x800F_FFFF_FFFF_FFFF | 0x3FE0_0000_0000_0000), e - 1022)
-}
-
 /// `s` with its ASCII letters in lower case.
 pub fn lower(s: [u8]) -> Vec<u8> {
     let out = s.to_vec()

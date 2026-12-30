@@ -62,7 +62,7 @@ const ODD: [u32; 9] = [',', '"', '\\', ' ', 10, 13, 'a', 0xe9, 0x1f600]
 fn paths_agree(bug: bool) -> verify.Proof<()> {
     verify.check(.{ name: "paths", seed: 15, trials: 3000 }) { mut t =>
         let line: Vec<u8> = []
-        for _ in 0..t.pick(12) { python.wtf8.push(mut line, PLAIN[t.pick(8)]) }
+        for _ in 0..t.pick(12) { python.text.push_cp(mut line, PLAIN[t.pick(8)]) }
         let d = plain()
         if t.pick(4) == 0 { d.quoting = QUOTE_NONE }
         let limit = t.pick(5).to_i64()
@@ -129,11 +129,11 @@ test "any lines read or fault" (seed: u64, mut t: std.Tape) {
     let r = Reader { dialect: d, limit: t.pick(9).to_i64() - 1 }
     for _ in 0..t.pick(4) {
         let line: Vec<u8> = []
-        for _ in 0..t.pick(14) { python.wtf8.push(mut line, ODD[t.pick(9)]) }
+        for _ in 0..t.pick(14) { python.text.push_cp(mut line, ODD[t.pick(9)]) }
         let done = try r.line(line, t.bool())
         if done is .Err(_) { break }
     }
     let chars: u64 = r.chars
     for f in r.fields { chars += f.chars }
-    assert chars == python.wtf8.count(r.text)
+    assert chars == python.text.count_chars(r.text).to_u64()
 }

@@ -1317,11 +1317,11 @@ priv fn float_pow(mut vm: python.Vm, x: f64, y: f64) -> python.Value fails { pyt
     }
     if x < 0.0 && x.is_finite() && y.is_finite() && y.floor() != y {
         // A negative base with a fractional exponent gives a complex result.
-        let r = python.libm.pow(-x, y)
+        let r = libm.pow(-x, y)
         let theta = std.f64.PI * y
         return new_complex(mut vm, r * js.natives.cos(theta), r * js.natives.sin(theta))?
     }
-    let r = python.libm.pow(x, y)
+    let r = libm.pow(x, y)
     if r.is_infinite() && x.is_finite() && y.is_finite() {
         let args = vm.vals([python.int(34), python.text.new_str(mut vm, b"Numerical result out of range")?])
         fail vm.raise_with(.OverflowError, args)
@@ -1398,12 +1398,12 @@ priv fn complex_binary(
                 }
                 return .Some(new_complex(mut vm, rr, ri)?)
             }
-            let vabs = python.libm.hypot(ar, ai)
-            let modulus = python.libm.pow(vabs, br)
-            let at = python.libm.atan2(ai, ar)
+            let vabs = libm.hypot(ar, ai)
+            let modulus = libm.pow(vabs, br)
+            let at = libm.atan2(ai, ar)
             let phase = at * br
             if bi != 0.0 {
-                modulus /= python.libm.exp(at * bi)
+                modulus /= libm.exp(at * bi)
                 phase += bi * js.natives.log(vabs)
             }
             return .Some(new_complex(mut vm, modulus * js.natives.cos(phase), modulus * js.natives.sin(phase))?)

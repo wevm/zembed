@@ -494,7 +494,7 @@ pub fn to_float(vm: python.Vm, m: python.Limbs) -> f64 {
     if exp + 53 > 1024 {
         return std.f64.INFINITY
     }
-    python.libm.ldexp(mant.to_f64(), exp)
+    libm.ldexp(mant.to_f64(), exp)
 }
 
 

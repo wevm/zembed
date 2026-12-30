@@ -183,7 +183,7 @@ priv fn num_abs(mut vm: python.Vm, a: python.call.Args) -> python.Value fails { 
     if v.is_ref() && vm.heap.kind(v.as_ref()) == .Complex {
         let re = vm.heap.get(v.as_ref(), 0).as_float()
         let im = vm.heap.get(v.as_ref(), 1).as_float()
-        let r = python.libm.hypot(re, im)
+        let r = libm.hypot(re, im)
         if r.is_infinite() && re.is_finite() && im.is_finite() {
             fail vm.raise_msg(.OverflowError, b"absolute value too large")
         }
@@ -486,7 +486,7 @@ priv fn float_ratio(mut vm: python.Vm, a: python.call.Args) -> python.Value fail
     let x = float_self(mut vm, a)?
     if x.is_nan() { fail vm.raise_msg(.ValueError, b"cannot convert NaN to integer ratio") }
     if x.is_infinite() { fail vm.raise_msg(.OverflowError, b"cannot convert Infinity to integer ratio") }
-    let (m, e) = python.frexp(x)
+    let (m, e) = libm.frexp(x)
     for _ in 0..300 {
         if m == m.floor() { break }
         m *= 2.0

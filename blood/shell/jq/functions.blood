@@ -137,11 +137,11 @@ priv fn math(f: Native, x: f64) -> f64 {
         .Log => js.natives.log(x)
         .Log2 => js.natives.log2(x)
         .Log10 => js.natives.log10(x)
-        .Exp => shell.exp(x)
-        .Exp2 => shell.exp2(x)
-        .Exp10 => shell.pow(10.0, x)
+        .Exp => libm.exp(x)
+        .Exp2 => libm.exp2(x)
+        .Exp10 => libm.pow(10.0, x)
         .Trunc => x.trunc()
-        _ => if x == 0.0 { 0.0 } else { x / shell.pow(2.0, js.natives.log2(x.abs()).floor()) }
+        _ => if x == 0.0 { 0.0 } else { x / libm.pow(2.0, js.natives.log2(x.abs()).floor()) }
     }
 }
 
@@ -238,9 +238,9 @@ fn Machine.call_with(mut m: Machine, mut r: Runner, mut sh: shell.Shell, name: u
             m.choose(.Range { from: bounds[0], to: bounds[1], by: if args.n == 3 { bounds[2] } else { 1.0 } }, next)?
             return .Back
         }
-        .Pow => num(shell.pow(number_or_zero(first), number_or_zero(second)))
-        .Atan2 => num(shell.atan2(number_or_zero(first), number_or_zero(second)))
-        .Ldexp => num(number_or_zero(first) * shell.pow(2.0, number_or_zero(second)))
+        .Pow => num(libm.pow(number_or_zero(first), number_or_zero(second)))
+        .Atan2 => num(libm.atan2(number_or_zero(first), number_or_zero(second)))
+        .Ldexp => num(number_or_zero(first) * libm.pow(2.0, number_or_zero(second)))
         .SortBy | .GroupBy | .MinBy | .MaxBy => m.h.by_keys(f, v, first)?
         .HaltError => {
             let status = if first is .Number { f: x, .. } { to_int(x) } else { 5 }

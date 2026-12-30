@@ -227,8 +227,8 @@ priv fn Machine.math(mut m: Machine, which: Builtin, args: [Item]) -> Value fail
     num(match which {
         .Sin => signed(x, js.natives.sin(x))
         .Cos => signed(x, js.natives.cos(x))
-        .Atan2 => shell.atan2(x, m.number_at(args, 1)?)
-        .Exp => shell.exp(x)
+        .Atan2 => libm.atan2(x, m.number_at(args, 1)?)
+        .Exp => libm.exp(x)
         .Log => signed(x, js.natives.log(x))
         .Sqrt => x.sqrt()
         .Int => x.trunc()

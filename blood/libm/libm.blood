@@ -1,12 +1,31 @@
-// Ports the float functions the Python engine takes from Zig 0.17.1's `lib/std/math`
-// (`pow.zig`, `ldexp.zig`, `atan.zig`, `atan2.zig`) and `lib/compiler_rt/exp.zig`.
+// Ports the float functions the engine takes from Zig 0.17.1's `lib/std/math` (`pow.zig`, `ldexp.zig`,
+// `atan.zig`, `atan2.zig`) and `lib/compiler_rt` (`exp.zig`, `exp2.zig`).
 //
 // They round some inputs differently from the functions of `js.libm`, which ports the JavaScript
 // engine's own. `sin`, `cos` and `log` are the same builtins in both engines and lie in
 // `js.natives`.
-namespace python.libm
+namespace libm
 
 const INF: f64 = std.f64.INFINITY
+
+/// The significand of `x` in [0.5, 1) with its sign, and the exponent. Zero, infinity and NaN
+/// return themselves with 0.
+pub fn frexp(x: f64) -> (f64, i32) {
+    let bits = x.to_bits()
+    let e = (bits >> 52 & 0x7FF).to_i32()
+    if e == 0x7FF || x == 0.0 { return (x, 0) }
+    if e == 0 {
+        let (m, n) = frexp_normal(x * std.f64.from_bits(0x43F0_0000_0000_0000))
+        return (m, n - 64)
+    }
+    frexp_normal(x)
+}
+
+priv fn frexp_normal(x: f64) -> (f64, i32) {
+    let bits = x.to_bits()
+    let e = (bits >> 52 & 0x7FF).to_i32()
+    (std.f64.from_bits(bits & 0x800F_FFFF_FFFF_FFFF | 0x3FE0_0000_0000_0000), e - 1022)
+}
 
 /// `x * 2^n`, rounded once. A zero stays, where Zig's `ldexp` makes a power of two or an infinity of
 /// it for some `n`. No caller passes one there.
@@ -65,6 +84,28 @@ pub fn exp(x: f64) -> f64 {
     let y = 1.0 + (r * c / (2.0 - c) - lo + hi)
     if k == 0 { y } else { ldexp(y, k) }
 }
+
+/// `2^x`.
+pub fn exp2(x: f64) -> f64 {
+    if x.is_nan() { return std.f64.NAN }
+    if x >= 1024.0 { return INF }
+    if x <= -1075.0 { return 0.0 }
+    if x.abs() < 5.551115123125783e-17 { return 1.0 + x }
+    // The sum with 1.5 * 2^52 / 256 leaves the nearest 256th of x in the low bits.
+    let grid = 26388279066624.0
+    let sum = x + grid
+    let i = (sum.to_bits() & 0xffff_ffff).to_u32().wrapping_add(128)
+    let k = (i & 0xffff_ff00).to_i32() / 256
+    let at = (i & 0xff) * 2
+    let t = std.f64.from_bits(EXP2[at])
+    let z = x - (sum - grid) - std.f64.from_bits(EXP2[at + 1])
+    let p = EXP2_P[0] + z * (EXP2_P[1] + z * (EXP2_P[2] + z * (EXP2_P[3] + z * EXP2_P[4])))
+    ldexp(t + t * z * p, k)
+}
+
+const EXP2_P: [f64; 5] = [
+    0.6931471805599453, 0.2402265069591, 0.0555041086648214, 0.009618129842126066, 0.0013333559164630223,
+]
 
 /// The length of `(x, y)`, with a correction of the rounded root from fused products.
 pub fn hypot(x: f64, y: f64) -> f64 {
@@ -127,7 +168,7 @@ pub fn pow(x: f64, y: f64) -> f64 {
         }
         a = exp(part * js.natives.log(x))
     }
-    let (m, e) = python.frexp(x)
+    let (m, e) = frexp(x)
     let sum: i32 = 0
     let i = whole.to_i64()
     while i != 0 {

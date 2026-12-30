@@ -1,8 +1,8 @@
 // Ports the float functions of `math` that src/python/nat_lib.zig takes from Zig 0.17.1's
-// `lib/std/math` and `lib/compiler_rt/exp2.zig`, which follow musl and FreeBSD's msun.
+// `lib/std/math`, which follow musl and FreeBSD's msun.
 //
 // They round some inputs differently from `js.libm`, whose functions fuse their products.
-// `python.libm` holds the functions that other natives share.
+// `libm` holds the functions that other natives share.
 namespace python.elementary
 
 const INF: f64 = std.f64.INFINITY
@@ -175,7 +175,7 @@ pub fn log1p(x: f64) -> f64 {
 priv fn half_exp(x: f64) -> f64 {
     // 2^1021, the half of the power of two that the exponent gives up, taken twice.
     let scale = std.f64.from_bits(0x7fc0_0000_0000_0000)
-    python.libm.exp(x - 1416.0996898839683) * scale * scale
+    libm.exp(x - 1416.0996898839683) * scale * scale
 }
 
 pub fn sinh(x: f64) -> f64 {
@@ -199,7 +199,7 @@ pub fn cosh(x: f64) -> f64 {
         return 1.0 + t * t / (2.0 * (1.0 + t))
     }
     if w < 0x4086_2e42 {
-        let t = python.libm.exp(size)
+        let t = libm.exp(size)
         return 0.5 * (t + 1.0 / t)
     }
     half_exp(size)
@@ -253,28 +253,6 @@ pub fn atanh(x: f64) -> f64 {
     } else { size }
     if x.to_bits() >> 63 != 0 { -y } else { y }
 }
-
-/// `2^x`.
-pub fn exp2(x: f64) -> f64 {
-    if x.is_nan() { return NAN }
-    if x >= 1024.0 { return INF }
-    if x <= -1075.0 { return 0.0 }
-    if x.abs() < 5.551115123125783e-17 { return 1.0 + x }
-    // The sum with 1.5 * 2^52 / 256 leaves the nearest 256th of x in the low bits.
-    let grid = 26388279066624.0
-    let sum = x + grid
-    let i = (sum.to_bits() & 0xffff_ffff).to_u32().wrapping_add(128)
-    let k = (i & 0xffff_ff00).to_i32() / 256
-    let at = (i & 0xff) * 2
-    let t = std.f64.from_bits(EXP2[at])
-    let z = x - (sum - grid) - std.f64.from_bits(EXP2[at + 1])
-    let p = EXP2_P[0] + z * (EXP2_P[1] + z * (EXP2_P[2] + z * (EXP2_P[3] + z * EXP2_P[4])))
-    python.libm.ldexp(t + t * z * p, k)
-}
-
-const EXP2_P: [f64; 5] = [
-    0.6931471805599453, 0.2402265069591, 0.0555041086648214, 0.009618129842126066, 0.0013333559164630223,
-]
 
 /// The float after `x` toward `y`.
 pub fn next_after(x: f64, y: f64) -> f64 {
@@ -359,13 +337,13 @@ pub fn gamma(x: f64) -> f64 {
     // CPython's correction for the rounding of `base`.
     let e = if size > LANCZOS_LESS { base - size - LANCZOS_LESS } else { base - LANCZOS_LESS - size }
     let correction = LANCZOS * e / base
-    let first = lanczos_sum(size) * python.libm.exp(-base)
+    let first = lanczos_sum(size) * libm.exp(-base)
     if x < 0.0 {
         let reflected = -std.f64.PI / (size * sin_pi(size) * first)
-        let p = python.libm.pow(base, -half_power)
+        let p = libm.pow(base, -half_power)
         return (reflected - reflected * correction) * p * p
     }
-    let p = python.libm.pow(base, half_power)
+    let p = libm.pow(base, half_power)
     (first + first * correction) * p * p
 }
 
@@ -411,7 +389,7 @@ priv fn erfc_tail(x: f64) -> f64 {
         q_last = q
         q = q_next
     }
-    p / q * x * python.libm.exp(-square) / SQRT_PI
+    p / q * x * libm.exp(-square) / SQRT_PI
 }
 
 pub fn erfc(x: f64) -> f64 {
@@ -432,7 +410,7 @@ pub fn erf(x: f64) -> f64 {
             sum = 2.0 + square * sum / k
             k -= 1.0
         }
-        return sum * x * python.libm.exp(-square) / SQRT_PI
+        return sum * x * libm.exp(-square) / SQRT_PI
     }
     if x > 0.0 { 1.0 - erfc_tail(x) } else { erfc_tail(-x) - 1.0 }
 }

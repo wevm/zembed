@@ -38,10 +38,6 @@ test "gamma is a factorial and grows by its argument" {
     }
 }
 
-test "exp2 is exact at each whole power" {
-    for n in -1022i32..1024 { assert exp2(n.to_f64()) == power(n) }
-}
-
 test "the next float has no float between" {
     verify.property(seed: 4, trials: 3000) { mut t =>
         let x = std.f64.from_bits(t.draw<u64>())

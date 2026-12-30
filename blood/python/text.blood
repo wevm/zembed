@@ -75,14 +75,27 @@ pub fn byte_offset(vm: python.Vm, v: python.Value, index: u32) -> u64 {
     offset_in(vm.heap.view(bytes), index)
 }
 
-pub fn offset_in(bytes: [u8], index: u32) -> u64 {
-    let i: u64 = 0
-    let n: u32 = 0
-    while i < bytes.len() && n < index {
-        i += cp_len(bytes[i])
-        n += 1
+/// The byte offset of code point `index`, or the length of `text` past its last one.
+pub fn offset_in(text: [u8], index: u32) -> u64 {
+    // A code point starts at each byte but `10xxxxxx`, so whole words pass while they hold no more starts
+    // than remain.
+    let at: u64 = 0
+    let left = index
+    while at + 8 <= text.len() {
+        let w = std.bytes.load_u64_le(text, at)
+        let starts = 8 - (w >> 7 & ~(w >> 6) & 0x0101_0101_0101_0101).popcount().to_u32()
+        if starts > left { break }
+        left -= starts
+        at += 8
     }
-    i
+    while at < text.len() {
+        if text[at] & 0xC0 != 0x80 {
+            if left == 0 { break }
+            left -= 1
+        }
+        at += 1
+    }
+    at
 }
 
 pub fn cp_len(b0: u8) -> u64 {
@@ -985,6 +998,27 @@ pub fn count_chars(bytes: [u8]) -> u32 {
         i += 1
     }
     bytes.len().to_u32() - more
+}
+
+/// Writes a code point, which may be a surrogate.
+@inline(always)
+pub fn push_cp(mut out: Vec<u8>, cp: u32) {
+    if cp < 0x80 {
+        out.push(cp.to_u8())
+        return
+    }
+    if cp < 0x800 {
+        out.push((0xc0 | cp >> 6).to_u8())
+    } else {
+        if cp < 0x10000 {
+            out.push((0xe0 | cp >> 12).to_u8())
+        } else {
+            out.push((0xf0 | cp >> 18).to_u8())
+            out.push((0x80 | cp >> 12 & 0x3f).to_u8())
+        }
+        out.push((0x80 | cp >> 6 & 0x3f).to_u8())
+    }
+    out.push((0x80 | cp & 0x3f).to_u8())
 }
 
 /// Encodes a code point, surrogates included, into `out`. Returns the byte count.
