@@ -8868,3 +8868,34 @@ test "tools: python3 inside awk ends a call after its first slice" {
     , 0, "cannot wait inside another command\nafter\nend\n", "");
     try expectEqualStrings("", peer.log.items);
 }
+
+test "sh: touch refuses a time its files cannot hold" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
+    defer box.deinit();
+    // 2^63 nanoseconds end at 2262-04-11T23:47:16Z.
+    try expectScript(box.sh,
+        \\touch -d @9223372036 last && stat -c %Y last
+        \\touch -d @-9223372036 first && stat -c %Y first
+        \\touch -d 2262-04-11T23:47:16Z iso && stat -c %Y iso
+        \\for t in @9223372037 @68719476736 @-9223372037 9999-01-01 2262-04-11T23:47:17Z '9999999999 days ago' '99999999999999 weeks'
+        \\do touch -d "$t" q 2>&1; done
+        \\touch -t 999901010000 q 2>&1
+        \\ls
+    , 0,
+        \\9223372036
+        \\-9223372036
+        \\9223372036
+        \\touch: invalid date format ‘@9223372037’
+        \\touch: invalid date format ‘@68719476736’
+        \\touch: invalid date format ‘@-9223372037’
+        \\touch: invalid date format ‘9999-01-01’
+        \\touch: invalid date format ‘2262-04-11T23:47:17Z’
+        \\touch: invalid date format ‘9999999999 days ago’
+        \\touch: invalid date format ‘99999999999999 weeks’
+        \\touch: invalid date format ‘999901010000’
+        \\first
+        \\iso
+        \\last
+        \\
+    , "");
+}
