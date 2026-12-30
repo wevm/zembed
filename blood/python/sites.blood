@@ -19,8 +19,6 @@ pub struct AttrEntry {
 }
 
 const GLOBAL_CACHE_LEN: u32 = 512
-/// `GlobalEntry.at` for a name that the builtins hold.
-const IN_BUILTINS: u32 = 0xFFFF_FFFF
 
 /// Where a `load_global` found its name: an entry of the globals, or of the builtins. A collection
 /// or a new array of entries ends it, so each offset names the same field while it holds.
@@ -32,18 +30,20 @@ pub struct GlobalEntry {
     /// The instruction's name, which never changes for one site.
     key: Value = EMPTY
     globals: u32 = 0
-    /// The name's entry in the globals, or `IN_BUILTINS`.
-    at: u32 = IN_BUILTINS
+    /// The byte offset of the name's value in the globals' entries, or 0 for a builtin. Its key lies
+    /// before it.
+    slot: u32 = 0
     /// The globals' entries.
     entries: Value = NONE
     /// For a builtin: the globals' entry count, which a new global would raise.
     count: Value = NONE
-    /// For a builtin: the entry of `__builtins__` in the globals and the module or dict it names.
-    named_at: u32 = 0
+    /// For a builtin: the slot of `__builtins__` in the globals' entries and the module or dict it
+    /// names.
+    named_slot: u32 = 0
     named: Value = NONE
     builtins: u32 = 0
     builtins_entries: Value = NONE
-    builtin_at: u32 = 0
+    builtin_slot: u32 = 0
 }
 
 const CODE_SITE_LEN: u32 = 64
@@ -214,12 +214,17 @@ priv fn Vm.entry_slot(vm: Vm, entries: Vals, at: u32, key: Value) -> Option<u32>
     .Some(slot + 16)
 }
 
+/// Whether the entry whose value lies at `slot` still holds `key`.
+@inline(always)
+priv fn Vm.keeps(vm: Vm, slot: u32, key: Value) -> bool { vm.heap.value(slot - 8) == key }
+
 /// The value that the `load_global` at `pc` finds where it found it before.
 @inline(always)
 pub fn Vm.cached_global(vm: Vm, globals: u32, code: u32, pc: u32) -> Option<Value> {
     let e: view GlobalEntry = vm.global_cache[vm.global_way(globals, code, pc)?]
-    let v = if e.at == IN_BUILTINS { vm.cached_builtin(e)? } else {
-        vm.heap.value(vm.entry_slot(vm.cell_values(Vm.ref_of(e.entries)), e.at, e.key)?)
+    let v = if e.slot == 0 { vm.cached_builtin(e)? } else {
+        if !vm.keeps(e.slot, e.key) { return .None }
+        vm.heap.value(e.slot)
     }
     // A `lazy_import` is an instance, and a read imports it first (PEP 810).
     if vm.lazy_imports && v.is_ref() && vm.heap.kind(Vm.ref_of(v)) == .Instance { return .None }
@@ -230,22 +235,21 @@ pub fn Vm.cached_global(vm: Vm, globals: u32, code: u32, pc: u32) -> Option<Valu
 @inline(always)
 priv fn Vm.cached_builtin(vm: Vm, e: view GlobalEntry) -> Option<Value> {
     if vm.dict_field(e.globals, python.coll.D_COUNT) != e.count { return .None }
-    let slot = vm.entry_slot(vm.cell_values(Vm.ref_of(e.entries)), e.named_at, vm.name(.Builtins))?
-    if vm.heap.value(slot) != e.named { return .None }
+    if !vm.keeps(e.named_slot, vm.name(.Builtins)) || vm.heap.value(e.named_slot) != e.named { return .None }
     // `__builtins__` names a module whose dict holds the builtins, or the dict itself.
     let named = Vm.ref_of(e.named)
     if named != e.builtins && vm.dict_field(named, 0) != Vm.make_ref(e.builtins) { return .None }
     if vm.dict_field(e.builtins, python.coll.D_ENTRIES) != e.builtins_entries { return .None }
-    let entries = vm.cell_values(Vm.ref_of(e.builtins_entries))
-    .Some(vm.heap.value(vm.entry_slot(entries, e.builtin_at, e.key)?))
+    if !vm.keeps(e.builtin_slot, e.key) { return .None }
+    .Some(vm.heap.value(e.builtin_slot))
 }
 
 /// The value slot that a store at `pc` writes, when the globals still hold its key there.
 @inline(always)
 pub fn Vm.cached_slot(vm: Vm, globals: u32, code: u32, pc: u32) -> Option<u32> {
     let e: view GlobalEntry = vm.global_cache[vm.global_way(globals, code, pc)?]
-    if e.at == IN_BUILTINS { return .None }
-    vm.entry_slot(vm.cell_values(Vm.ref_of(e.entries)), e.at, e.key)
+    if e.slot == 0 || !vm.keeps(e.slot, e.key) { return .None }
+    .Some(e.slot)
 }
 
 /// Whether the names of a frame are its globals, as in module code, where `load_name` and
@@ -273,25 +277,27 @@ pub fn Vm.remember_global(mut vm: Vm, globals: u32, site: Site, key: Value) fail
     if entries == NONE { return }
     let e = GlobalEntry { epoch: vm.move_epoch, site: site_of(site.code, site.pc), key, globals, entries }
     if python.coll.dict_index(mut vm, globals, key)? is .Some(at) {
-        e.at = at
-        if vm.entry_slot(vm.heap.values(entries.as_ref()), at, key).is_none() { return }
+        let .Some(slot) = vm.entry_slot(vm.heap.values(entries.as_ref()), at, key) else { return }
+        e.slot = slot
     } else {
         // A deleted global that `coll.reusesTail` may restore leaves the count as it is.
         if python.coll.tail_holds(vm, globals, key) { return }
-        let .Some(named_at) = python.coll.dict_index(mut vm, globals, vm.name(.Builtins))? else { return }
-        let named = vm.heap.at(python.coll.entries(vm, globals), named_at * 3 + 2)
+        let name = vm.name(.Builtins)
+        let .Some(named_at) = python.coll.dict_index(mut vm, globals, name)? else { return }
+        let .Some(named_slot) = vm.entry_slot(vm.heap.values(entries.as_ref()), named_at, name) else { return }
+        let named = vm.heap.value(named_slot)
         let builtins = vm.builtins_dict(named)
         if builtins == 0 || vm.heap.cls(builtins) != vm.class(.Dict) { return }
         let found = vm.heap.get(builtins, python.coll.D_ENTRIES)
         if found == NONE { return }
         let .Some(at) = python.coll.dict_index(mut vm, builtins, key)? else { return }
-        if vm.entry_slot(vm.heap.values(found.as_ref()), at, key).is_none() { return }
+        let .Some(slot) = vm.entry_slot(vm.heap.values(found.as_ref()), at, key) else { return }
         e.count = vm.heap.get(globals, python.coll.D_COUNT)
-        e.named_at = named_at
+        e.named_slot = named_slot
         e.named = named
         e.builtins = builtins
         e.builtins_entries = found
-        e.builtin_at = at
+        e.builtin_slot = slot
     }
     // The lookups allocate nothing, so no collection moved what the entry names.
     assert e.epoch == vm.move_epoch

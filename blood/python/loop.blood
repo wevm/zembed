@@ -78,8 +78,9 @@ priv fn jump_to(pc: u64) -> u64 {
 @inline(always)
 priv fn Window.saved_sp(w: Window, vm: Vm) -> u64 { w.at(vm, F_SP.to_u64()).as_small().to_u64() }
 
-/// The window of the frame that runs.
-@inline
+/// The window of the frame that runs. A window that a call returns costs a stalled load, since the
+/// caller copies the fields in wider pieces than the callee stores.
+@inline(always)
 priv fn Vm.window(mut vm: Vm) -> Window {
     let frame = vm.roots.frame
     assert frame != 0
