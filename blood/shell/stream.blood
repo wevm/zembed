@@ -38,6 +38,12 @@ pub fn Sink.put_byte(mut s: Sink, c: u8) fails { StreamError } {
     s.out.push(c)
 }
 
+/// Appends `n` times `c`.
+pub fn Sink.fill(mut s: Sink, c: u8, n: u64) fails { StreamError } {
+    if s.out.len() + n > s.limit { fail .Limit }
+    for _ in 0..n { s.out.push(c) }
+}
+
 /// Appends to standard error.
 pub fn Sink.complain(mut s: Sink, parts: [[u8]]) fails { StreamError } {
     let text = concat(parts)

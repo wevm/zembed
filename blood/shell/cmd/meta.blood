@@ -1,5 +1,5 @@
-// Ports `mkdir` and the modes of src/shell/meta.zig at 6818f0cd. Its other commands have yet to be
-// ported. `canonical`, which `readlink` and `realpath` run on, is in links.blood.
+// Ports `chmod`, `mkdir` and the modes of src/shell/meta.zig at 6818f0cd. touch.blood, stat.blood,
+// ln.blood and mktemp.blood hold its other commands, and links.blood holds `canonical`.
 namespace shell.cmd.meta
 
 /// Every permission, with the bits for the user, the group and others to run as and `t`.
@@ -149,18 +149,110 @@ priv fn make_parents(mut sh: shell.Shell, name: [u8], mode: Option<u32>, verbose
     0
 }
 
-pub fn touch(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } { shell.not_ported(mut sh, argv)? }
+/// Whether an argument with a `-` is a mode, as in `chmod -x f`.
+priv fn mode_like(arg: [u8]) -> bool {
+    for c in arg[1..] { if !shell.has_byte(b"rwxXstugo,+-=", c) { return false } }
+    true
+}
 
-pub fn chmod(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } { shell.not_ported(mut sh, argv)? }
+struct ChmodOptions { recursive: bool = false, verbose: bool = false, changes: bool = false, quiet: bool = false }
 
-pub fn stat(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } { shell.not_ported(mut sh, argv)? }
+priv fn ChmodOptions.set(mut o: ChmodOptions, c: u8) -> bool {
+    match c {
+        'R' => { o.recursive = true }
+        'v' => { o.verbose = true }
+        'c' => { o.changes = true }
+        'f' => { o.quiet = true }
+        _ => return false
+    }
+    true
+}
 
-pub fn du(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } { shell.not_ported(mut sh, argv)? }
+pub fn chmod(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } {
+    let o = ChmodOptions {}
+    let words: Vec<Vec<u8>> = []
+    let reference: Option<Vec<u8>> = .None
+    let done = false
+    for arg in argv[1..] {
+        if done || arg.len() < 2 || arg[0] != '-' || mode_like(arg) { words.push(arg.clone()); continue }
+        if arg[..] == b"--" { done = true; continue }
+        if shell.starts(arg, "--reference=") { reference = .Some(arg[12..].to_vec()); continue }
+        if arg[..] == b"--recursive" { o.recursive = true; continue }
+        if arg[..] == b"--verbose" { o.verbose = true; continue }
+        if arg[..] == b"--changes" { o.changes = true; continue }
+        if arg[..] == b"--silent" || arg[..] == b"--quiet" { o.quiet = true; continue }
+        for k in 1..arg.len() {
+            if !o.set(arg[k]) { return sh.try_help("chmod", ["invalid option -- '", arg[k..k + 1], "'"], 1) }
+        }
+    }
+    if words.is_empty() { return sh.try_help("chmod", ["missing operand"], 1) }
+    let mode: Vec<u8> = []
+    let from: u64 = 0
+    if reference is .Some(path) {
+        let .Some(st) = sh.stat(path) else {
+            sh.usage(["chmod: failed to get attributes of '", path[..], "': No such file or directory"])
+            return 1
+        }
+        shell.push_octal_padded(mut mode, (st.meta.mode & ALL_BITS).to_u64(), 0, '0')
+    } else {
+        mode = words[0].clone()
+        from = 1
+        if words.len() == 1 { return sh.try_help("chmod", ["missing operand after \u{2018}", mode[..], "\u{2019}"], 1) }
+        if parse_mode(mode, 420, sh.env.umask, false) is .None {
+            return sh.try_help("chmod", ["invalid mode: \u{2018}", mode[..], "\u{2019}"], 1)
+        }
+    }
+    let status: u8 = 0
+    for path in words[from..] { status |= chmod_tree(mut sh, o, mode, path)? }
+    status
+}
 
-pub fn realpath(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } { shell.not_ported(mut sh, argv)? }
+/// Changes one operand, and with `-R` each entry below it. It does not follow the links inside.
+priv fn chmod_tree(mut sh: shell.Shell, o: ChmodOptions, mode: [u8], root: [u8]) -> u8 needs { files.Host } fails { shell.Error } {
+    let pending: Vec<Vec<u8>> = [root.to_vec()]
+    let status: u8 = 0
+    let steps: u32 = 0
+    while pending.try_pop() is .Some(path) {
+        if steps >= 4096 * 64 { fail .Limit }
+        steps += 1
+        if path[..] != root && sh.lstat(path) is .Some(l) && shell.is_link(l.meta.mode) { continue }
+        let .Some(st) = sh.stat(path) else {
+            if !o.quiet { sh.usage(["chmod: cannot access '", path[..], "': No such file or directory"]) }
+            status = 1
+            continue
+        }
+        let old = st.meta.mode & ALL_BITS
+        let new = parse_mode(mode, old, sh.env.umask, st.directory) ?? old
+        let done = try sh.volume_op(files.Request { op: .Chmod, path, start: new })
+        if done is .Err(e) {
+            if !o.quiet { sh.usage(["chmod: changing permissions of '", path[..], "': ", shell.change_message(e)]) }
+            status = 1
+            continue
+        }
+        report_mode(mut sh, o, path, old, new, st.meta.mode & files.MODE_TYPE)?
+        if !o.recursive || !st.directory { continue }
+        let names = sh.list_dir(path)
+        let k = names.len()
+        while k > 0 {
+            k -= 1
+            pending.push(shell.concat([path[..], "/", names[k][..]]))
+        }
+    }
+    status
+}
 
-pub fn readlink(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } { shell.not_ported(mut sh, argv)? }
+/// A mode as `0644 (rw-r--r--)`.
+priv fn mode_text(kind: u32, mode: u32) -> Vec<u8> {
+    let out: Vec<u8> = []
+    shell.push_octal_padded(mut out, mode.to_u64(), 4, '0')
+    out.push_str(" (")
+    out.push_bytes(shell.mode_string(kind | mode)[1..])
+    out.push(')')
+    out
+}
 
-pub fn ln(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } { shell.not_ported(mut sh, argv)? }
-
-pub fn mktemp(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { shell.Error } { shell.not_ported(mut sh, argv)? }
+priv fn report_mode(mut sh: shell.Shell, o: ChmodOptions, path: [u8], old: u32, new: u32, kind: u32) needs { files.Host } fails { shell.Error } {
+    if !o.verbose && (!o.changes || old == new) { return }
+    if old == new { sh.print(1, ["mode of '", path, "' retained as ", mode_text(kind, new)[..], "\n"])?; return }
+    sh.print(1, ["mode of '", path, "' changed from ", mode_text(kind, old)[..], " to ", mode_text(kind, new)[..], "\n"])?
+}

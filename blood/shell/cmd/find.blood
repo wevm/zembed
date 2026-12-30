@@ -1,4 +1,197 @@
-// A stub of src/shell/find.zig at 6818f0cd, which has yet to be ported.
+// The `find` command: start paths, options, and the walk. Ports src/shell/find.zig at 6818f0cd.
+//
+// `find_expression.blood` parses the expression into a tree of `Node`, and `find_tests.blood` walks
+// it for each file with a stack. An expression with `-exec` becomes a script that runs in a
+// subshell, one line per file, where each test the volume decides is already `true` or `false`.
 namespace shell.cmd.find
 
-pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { shell.Error } { .Some(shell.not_ported(mut sh, argv)?) }
+/// The most entries one walk visits.
+const MAX_ENTRIES: u32 = 1 << 20
+
+/// Which links the walk follows: none, the start paths, or every one.
+@derive(Copy, Eq)
+enum Follow { Never, Start, Always }
+
+/// One file the walk reaches. `link` holds for a symbolic link the walk does not follow.
+struct Entry {
+    path: Vec<u8>
+    /// The length of the start path that `path` begins with.
+    start: u64
+    depth: u32
+    directory: bool
+    size: u64 = 0
+    meta: files.Meta
+    link: bool = false
+    /// The entries below a directory were visited, as `-depth` has it.
+    done: bool = false
+}
+
+/// A file an `-exec ... +` collected, and its directory for `-execdir`.
+struct Target { dir: Vec<u8>, name: Vec<u8> }
+
+struct Finder {
+    follow: Follow = .Never
+    extended: bool = false
+    depth_first: bool = false
+    max_depth: Option<u32> = Option.None
+    min_depth: u32 = 0
+    now: i64
+    /// The expression has an `-exec`, so its actions go to `script`.
+    scripted: bool = false
+    script: Vec<u8> = []
+    batches: Vec<Vec<Target>> = []
+    out: Vec<u8> = []
+    stack: Vec<Step> = []
+    status: u8 = 0
+    quit: bool = false
+    pruned: bool = false
+}
+
+fn complain(mut sh: shell.Shell, parts: [[u8]]) needs { files.Host } { sh.usage(["find: ", shell.concat(parts)[..]]) }
+
+priv fn starts_expression(arg: [u8]) -> bool {
+    shell.among(arg, ["(", "!", ")", ","]) || arg.len() > 1 && arg[0] == '-'
+}
+
+pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { shell.Error } {
+    let f = Finder { now: sh.clock_now() }
+    let k: u64 = 1
+    while k < argv.len() && argv[k].len() == 2 && argv[k][0] == '-' {
+        match argv[k][1] {
+            'H' => { f.follow = .Start }
+            'L' => { f.follow = .Always }
+            'P' => { f.follow = .Never }
+            // BSD's -E selects extended expressions.
+            'E' => { f.extended = true }
+            _ => break
+        }
+        k += 1
+    }
+    let paths: Vec<Vec<u8>> = []
+    while k < argv.len() && !starts_expression(argv[k]) { paths.push(argv[k].clone()); k += 1 }
+    if paths.is_empty() { paths.push(b".".to_vec()) }
+    let .Some(e) = parse(mut sh, mut f, argv[k..])? else { return .Some(1) }
+    let kinds = !(f.follow is .Always) && !e.reads_meta()
+    if f.scripted { f.script.push_str("( __find_status=0\n") }
+    for p in paths {
+        if f.quit { break }
+        walk(mut sh, mut f, e, p, kinds)?
+    }
+    sh.write(1, f.out)?
+    if !f.scripted { return .Some(f.status) }
+    push_batches(mut f, e)
+    f.script.push_str("exit $$(( __find_status | ")
+    f.script.push_u64(f.status.to_u64())
+    f.script.push_str(" )) )\n")
+    sh.push_program(f.script, .Eval)?
+    .None
+}
+
+/// Reads a file's entry: through a link where the walk follows it, and the link itself where it
+/// does not or where the link leads nowhere.
+priv fn entry_at(mut sh: shell.Shell, follow: Follow, move path: Vec<u8>, start: u64, depth: u32) -> Option<Entry> needs { files.Host } {
+    let followed: Option<shell.Stat> = if follow is .Always || follow is .Start && depth == 0 { sh.stat(path) } else { .None }
+    let st = if followed is .Some(s) { s } else { sh.lstat(path)? }
+    let link = shell.is_link(st.meta.mode) && followed is .None
+    .Some(Entry { path, start, depth, directory: st.directory && !link, size: st.size, meta: st.meta, link })
+}
+
+/// An entry from the kind its directory's listing reports, without a stat.
+priv fn entry_of_kind(path: [u8], start: u64, depth: u32, kind: u8) -> Option<Entry> {
+    let mode = match kind {
+        'd' => files.MODE_DIRECTORY
+        'l' => files.MODE_LINK
+        'p' => files.MODE_FIFO
+        'f' => files.MODE_FILE
+        _ => return .None
+    }
+    .Some(Entry { path: path.to_vec(), start, depth, directory: kind == 'd', meta: files.Meta { mode }, link: kind == 'l' })
+}
+
+/// Walks one start path, depth first, with the entries of a directory in byte order.
+priv fn walk(mut sh: shell.Shell, mut f: Finder, e: Expression, start: [u8], kinds: bool) needs { files.Host } fails { shell.Error } {
+    // An empty name names no file.
+    let top: Option<Entry> = if start.is_empty() { .None } else { entry_at(mut sh, f.follow, start.to_vec(), start.len(), 0) }
+    let .Some(first) = top else {
+        complain(mut sh, ["‘", start, "’: No such file or directory"])
+        f.status = 1
+        return
+    }
+    let stack: Vec<Entry> = [first]
+    for _ in 0u32..MAX_ENTRIES {
+        let .Some(at) = stack.try_pop() else { return }
+        if f.quit { return }
+        if at.done { visit(mut sh, mut f, e, at)?; continue }
+        let descend = at.directory && (f.max_depth is .None || at.depth < (f.max_depth ?? 0))
+        let dir = at.path.clone()
+        let depth = at.depth + 1
+        if !f.depth_first || !descend {
+            visit(mut sh, mut f, e, at)?
+            if !descend || f.pruned { continue }
+        } else {
+            at.done = true
+            stack.push(at)
+        }
+        let names = sh.list_kinds(dir)
+        let k = names.len()
+        while k > 0 {
+            k -= 1
+            let path = shell.concat([dir[..], if shell.ends(dir, "/") { "" } else { "/" }, names[k].name[..]])
+            let typed: Option<Entry> = if kinds { entry_of_kind(path, start.len(), depth, names[k].kind) } else { .None }
+            if typed is .None { typed = entry_at(mut sh, f.follow, path, start.len(), depth) }
+            let .Some(child) = typed else { continue }
+            if child.directory && f.follow is .Always && looped(mut sh, mut f, child)? { continue }
+            stack.push(child)
+        }
+    }
+    fail .Limit
+}
+
+/// Whether a directory reached through a link is one of its own ancestors, as GNU find reports a
+/// file system loop under `-L`.
+priv fn looped(mut sh: shell.Shell, mut f: Finder, e: Entry) -> bool needs { files.Host } fails { shell.Error } {
+    let .Some(l) = sh.lstat(e.path) else { return false }
+    if !shell.is_link(l.meta.mode) { return false }
+    let .Some(real) = sh.real_path(e.path) else { return false }
+    let up = directory_of(e.path).to_vec()
+    for _ in 0..e.depth {
+        let .Some(above) = sh.real_path(up) else { return false }
+        if above[..] == real[..] {
+            complain(mut sh, ["File system loop detected; ‘", e.path[..], "’ is part of the same file system loop as ‘", up[..], "’."])
+            f.status = 1
+            return true
+        }
+        if up[..] == e.path[..e.start] { break }
+        up = directory_of(up).to_vec()
+    }
+    false
+}
+
+priv fn visit(mut sh: shell.Shell, mut f: Finder, e: Expression, at: Entry) needs { files.Host } fails { shell.Error } {
+    f.pruned = false
+    if at.depth < f.min_depth || f.max_depth is .Some(m) && at.depth > m { return }
+    let _ = evaluate(mut sh, mut f, e, at)?
+    if f.scripted {
+        push_line(mut sh, mut f, e, at)?
+        f.script.push('\n')
+    }
+}
+
+/// The part of a path before the slashes at its end.
+priv fn bare(path: [u8]) -> [u8] {
+    let end = path.len()
+    while end > 1 && path[end - 1] == '/' { end -= 1 }
+    path[..end]
+}
+
+/// The last part of a path, as `-name` and `%f` read it.
+fn name_of(path: [u8]) -> [u8] {
+    let p = bare(path)
+    if p == b"/" { return p }
+    match shell.last_index_of(p, '/') { .Some(slash) => p[slash + 1..], .None => p }
+}
+
+/// The directory of a path, as `%h` prints it: `.` for a path without a slash.
+fn directory_of(path: [u8]) -> [u8] {
+    match shell.last_index_of(bare(path), '/') { .None => ".", .Some(0) => "/", .Some(slash) => path[..slash] }
+}

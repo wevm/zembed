@@ -1,11 +1,228 @@
-// A stub of src/shell/utils/lines.zig at 6818f0cd, which has yet to be ported. stream.blood describes
-// the three functions of a group.
+// Ports src/shell/utils/lines.zig at 6818f0cd: `rev`, `tac`, `expand`, `unexpand`, `fold`, `column`
+// and `fmt`, which read all of their input and count widths in bytes. fmt.blood holds `fmt`. The
+// `sort` of the Zig module never runs, as the tool of that name comes first.
 namespace shell.cmd.lines
 
+const BLANKS: [u8] = " \t"
+
+/// What the options of a command came to.
+struct Options {
+    set: [bool; 128]
+    /// The value of the one option that takes one.
+    value: Option<Vec<u8>> = Option.None
+    /// An operand `-` came.
+    dash: bool = false
+    width: u64 = 0
+}
+
+@inline
+fn Options.has(o: Options, c: u8) -> bool { o.set[c] }
+
+/// The switches of a command, and the letter of the option with a value or 0.
+priv fn grammar(name: [u8]) -> ([u8], u8) {
+    if name == b"expand" { return (b"i", 't') }
+    if name == b"unexpand" { return (b"a", 't') }
+    if name == b"fold" { return (b"bs", 'w') }
+    if name == b"fmt" { return (b"su", 'w') }
+    if name == b"column" { return (b"t", 's') }
+    if name == b"tac" { return (b"b", 's') }
+    (b"", 0)
+}
+
+/// A width of digits only.
+priv fn width_of(s: [u8]) -> Option<u64> {
+    for c in s { if !shell.is_digit(c) { return .None } }
+    .Some(shell.parse_u32(s)?.to_u64())
+}
+
+priv fn parse(name: [u8], args: [Vec<u8>]) -> Option<Options> {
+    if name == b"sort" { return .None }
+    let (switches, valued) = grammar(name)
+    let set = [false; 128]
+    let value: Vec<Vec<u8>> = []
+    let dash = false
+    let done = false
+    let i: u64 = 0
+    while i < args.len() {
+        let arg = args[i][..]
+        i += 1
+        if !done && arg == b"--" { done = true; continue }
+        if done || arg.len() < 2 || arg[0] != '-' {
+            if arg != b"-" || dash { return .None }
+            dash = true
+            continue
+        }
+        if i == 1 && valued == 'w' && width_of(arg[1..]) is .Some(_) { value.push(arg[1..].to_vec()); continue }
+        for k in 1..arg.len() {
+            let c = arg[k]
+            if shell.has_byte(switches, c) { set[c] = true; continue }
+            if c != valued || !value.is_empty() { return .None }
+            if k + 1 < arg.len() { value.push(arg[k + 1..].to_vec()); break }
+            if i == args.len() { return .None }
+            value.push(args[i].clone())
+            i += 1
+            break
+        }
+    }
+    if name == b"column" && !set['t'] || valued == 's' && !value.is_empty() && value[0].is_empty() { return .None }
+    let width: u64 = 0
+    if valued == 't' || valued == 'w' {
+        width = if !value.is_empty() { width_of(value[0])? } else if valued == 't' { 8 } else if name == b"fold" { 80 } else { 75 }
+        if width == 0 || width > 4096 { return .None }
+    }
+    .Some(Options { set, value: value.try_pop(), dash, width })
+}
+
 /// Whether the command takes these arguments with its input on standard input.
-pub fn accepts(name: [u8], args: [Vec<u8>]) -> bool { false }
+pub fn accepts(name: [u8], args: [Vec<u8>]) -> bool { parse(name, args) is .Some(_) }
 
 /// Whether the command takes these arguments before the name of a file.
-pub fn accepts_file(name: [u8], args: [Vec<u8>]) -> bool { false }
+pub fn accepts_file(name: [u8], args: [Vec<u8>]) -> bool { parse(name, args) is .Some(o) && !o.dash }
 
-pub fn run(name: [u8], s: shell.Stream, mut w: shell.Sink) -> u8 fails { shell.StreamError } { fail .Unsupported }
+pub fn run(name: [u8], s: shell.Stream, mut w: shell.Sink) -> u8 fails { shell.StreamError } {
+    let .Some(o) = parse(name, s.args) else { fail .Unsupported }
+    if name == b"rev" { rev(s.stdin, mut w)? } else if name == b"tac" { tac(s.stdin, o, mut w)? } else if name == b"fold" { fold(s.stdin, o, mut w)? } else if name == b"column" {
+        column(s.stdin, o, mut w)?
+    } else if name == b"fmt" { fmt(s.stdin, o, mut w)? } else { tabs(s.stdin, o, name == b"expand", mut w)? }
+    0
+}
+
+/// Writes each line with its characters in reverse. A byte that is no UTF-8 is a character.
+priv fn rev(input: [u8], mut w: shell.Sink) fails { shell.StreamError } {
+    let out: Vec<u8> = Vec.with_capacity(input.len())
+    let at: u64 = 0
+    while at < input.len() {
+        let stop = shell.find_or_end(input, at, '\n')
+        let end = stop
+        while end > at {
+            let from = end - 1
+            if input[from] >= 128 {
+                while from > at && end - from < 4 && input[from] & 0xc0 == 0x80 { from -= 1 }
+                let whole = shell.sequence_len(input[from]).to_u64() == end - from && shell.decode_utf8(input[from..end]) is .Some(_)
+                if !whole { from = end - 1 }
+            }
+            out.push_bytes(input[from..end])
+            end = from
+        }
+        if stop < input.len() { out.push('\n') }
+        at = stop + 1
+    }
+    w.put(out)?
+}
+
+/// Writes the records in reverse. A separator ends its record, or with `-b` starts it.
+priv fn tac(input: [u8], o: Options, mut w: shell.Sink) fails { shell.StreamError } {
+    let sep: [u8] = match o.value { .Some(v) => v[..], .None => "\n" }
+    let cuts: Vec<u64> = []
+    let at: u64 = 0
+    while shell.find_text(input, at, sep) is .Some(pos) {
+        at = pos + sep.len()
+        cuts.push(if o.has('b') { pos } else { at })
+    }
+    let end = input.len()
+    while cuts.try_pop() is .Some(from) {
+        w.put(input[from..end])?
+        end = from
+    }
+    w.put(input[..end])?
+}
+
+/// `expand` and `unexpand`.
+priv fn tabs(input: [u8], o: Options, expand: bool, mut w: shell.Sink) fails { shell.StreamError } {
+    let all = if expand { !o.has('i') } else { o.has('a') || o.value is .Some(_) }
+    let initial = true
+    let pos: u64 = 0
+    let spaces: u64 = 0
+    for c in input {
+        let distance = o.width - pos % o.width
+        if c == '\t' && (initial || all) {
+            if expand { w.fill(' ', distance)? } else { w.put_byte('\t')? }
+            pos += distance
+            spaces = 0
+            continue
+        }
+        if !expand && c == ' ' && (initial || all) {
+            pos += 1
+            spaces += 1
+            if distance == 1 {
+                w.put_byte(if spaces > 1 { '\t' } else { ' ' })?
+                spaces = 0
+            }
+            continue
+        }
+        if spaces > 0 { w.fill(' ', spaces)?; spaces = 0 }
+        w.put_byte(c)?
+        if c != ' ' && c != '\t' { initial = c == '\n' }
+        pos = match c { '\n' => 0, 8 => pos.saturating_sub(1), _ => pos + 1 }
+    }
+    w.fill(' ', spaces)?
+}
+
+priv fn fold(input: [u8], o: Options, mut w: shell.Sink) fails { shell.StreamError } {
+    let from: u64 = 0
+    let pos: u64 = 0
+    // The offset after the last blank.
+    let split: u64 = 0
+    let i: u64 = 0
+    while i < input.len() {
+        let c = input[i]
+        if c == '\n' {
+            i += 1
+            w.put(input[from..i])?
+            from = i
+            pos = 0
+            continue
+        }
+        let next = if o.has('b') { pos + 1 } else { match c { '\t' => pos + 8 - pos % 8, '\r' => 0, 8 => pos.saturating_sub(1), _ => pos + 1 } }
+        if next > o.width && i > from {
+            let cut = if o.has('s') && split > from { split } else { i }
+            w.put(input[from..cut])?
+            w.put_byte('\n')?
+            from = cut
+            i = cut
+            pos = 0
+            continue
+        }
+        i += 1
+        if c == ' ' || c == '\t' { split = i }
+        pos = next
+    }
+    w.put(input[from..])?
+}
+
+/// Lays out a table for `column -t`, first its widths and then its rows.
+priv fn column(input: [u8], o: Options, mut w: shell.Sink) fails { shell.StreamError } {
+    let widths: Vec<u64> = []
+    let separators: [u8] = match o.value { .Some(v) => v[..], .None => BLANKS }
+    for pass in 0..2 {
+        for t in shell.line_spans(input, '\n') {
+            let line = shell.part(input, t)
+            if shell.trim(line, BLANKS).is_empty() { continue }
+            let n: u64 = 0
+            let at: u64 = 0
+            while at <= line.len() {
+                let from = at
+                while at < line.len() && !shell.has_byte(separators, line[at]) { at += 1 }
+                let field = line[from..at]
+                at += 1
+                if o.value is .None && field.is_empty() { continue }
+                if n == 128 { fail .Limit }
+                if pass == 0 {
+                    if n == widths.len() { widths.push(0) }
+                    widths[n] = std.num.max(widths[n], field.len())
+                } else {
+                    if n > 0 { w.put("  ")? }
+                    w.put(field)?
+                    if n + 1 < widths.len() { w.fill(' ', widths[n] - field.len())? }
+                }
+                n += 1
+            }
+            if pass == 0 { continue }
+            for k in n..widths.len() {
+                w.put("  ")?
+                if k + 1 < widths.len() { w.fill(' ', widths[k])? }
+            }
+            w.put_byte('\n')?
+        }
+    }
+}

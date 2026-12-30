@@ -325,16 +325,59 @@ fn Shell.kill(mut sh: Shell, arg: [u8], sig: u32) -> bool needs { files.Host } {
     true
 }
 
+/// The mode text of `mkfifo`'s last mode option, with the operands moved to `names`. `None` after a
+/// message.
+priv fn Shell.fifo_options(mut sh: Shell, argv: [Vec<u8>], mut names: Vec<Vec<u8>>) -> Option<Option<Vec<u8>>> needs { files.Host } {
+    let mode: Option<Vec<u8>> = .None
+    let i: u64 = 1
+    while i < argv.len() {
+        let arg = argv[i][..]
+        i += 1
+        if arg == b"--" {
+            for rest in argv[i..] { names.push(rest.clone()) }
+            break
+        }
+        if arg.len() < 2 || arg[0] != '-' { names.push(arg.to_vec()); continue }
+        if starts(arg, "--mode=") { mode = .Some(arg[7..].to_vec()); continue }
+        if arg == b"-m" || arg == b"--mode" {
+            if i < argv.len() { mode = .Some(argv[i].clone()); i += 1; continue }
+            let why: [u8] = if arg.len() == 2 { "option requires an argument -- 'm'" } else { "option '--mode' requires an argument" }
+            let _ = sh.try_help("mkfifo", [why], 1)
+            return .None
+        }
+        if arg[1] == 'm' { mode = .Some(arg[2..].to_vec()); continue }
+        let _ = if arg[1] == '-' { sh.try_help("mkfifo", ["unrecognized option '", arg, "'"], 1) } else {
+            sh.try_help("mkfifo", ["invalid option -- '", arg[1..2], "'"], 1)
+        }
+        return .None
+    }
+    .Some(mode)
+}
+
+/// `mkfifo [-m MODE] NAME...`: a named pipe that the shell's processes share, over an empty file.
+/// A symbolic mode starts from `a=rw`, and only a pipe without `-m` takes the umask's bits off.
 pub fn Shell.mkfifo(mut sh: Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } fails { Error } {
+    let names: Vec<Vec<u8>> = []
+    let .Some(text) = sh.fifo_options(argv, mut names) else { return 1 }
+    if names.is_empty() { return sh.try_help("mkfifo", ["missing operand"], 1) }
+    let mode = 438 & ~sh.env.umask
+    if text is .Some(t) {
+        let .Some(m) = cmd.meta.parse_mode(t, 438, sh.env.umask, false) else {
+            sh.usage(["mkfifo: invalid mode"])
+            return 1
+        }
+        mode = m
+    }
+    if mode > 511 { sh.usage(["mkfifo: mode must specify only file permission bits"]); return 1 }
     let status: u8 = 0
-    for arg in argv[1..] {
-        if arg.len() > 1 && arg[0] == '-' { continue }
-        if sh.fifo(arg) is .Some(_) || sh.exists(arg) {
+    for arg in names {
+        if !arg.is_empty() && (sh.fifo(arg) is .Some(_) || sh.exists(arg)) {
             sh.report(["mkfifo: cannot create fifo '", arg[..], "': File exists"])
             status = 1
             continue
         }
-        let made = try sh.file_op(.Put, arg, "")
+        // An empty name is no file, though the volume resolves it to the working directory.
+        let made: Result<(), Error> = if arg.is_empty() { .Err(.File(.NotFound)) } else { try sh.file_op(.Put, arg, "") }
         if made is .Err(e) {
             let why: [u8] = if e == Error.File(.NotFound) { "No such file or directory" } else { "Permission denied" }
             sh.report(["mkfifo: cannot create fifo '", arg[..], "': ", why])
@@ -342,8 +385,8 @@ pub fn Shell.mkfifo(mut sh: Shell, argv: [Vec<u8>]) -> u8 needs { files.Host } f
             continue
         }
         let full = sh.resolve(arg)
-        // Mode 0644 of a named pipe.
-        let _ = try sh.apply(files.Request { op: .Chmod, path: full, start: 4096 | 420, whole: true })
+        // 4096 is the type of a named pipe.
+        let _ = try sh.apply(files.Request { op: .Chmod, path: full, start: 4096 | mode, whole: true })
         let pipe = sh.new_pipe()?
         sh.k.pipes[pipe].path = full
     }

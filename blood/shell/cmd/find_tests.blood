@@ -1,0 +1,377 @@
+// The tests and actions of `find` for one file, and the script of an expression with `-exec`. Ports
+// `evaluate` to `escape` of src/shell/find.zig at 6818f0cd.
+namespace shell.cmd.find
+
+const NS_PER_S: i64 = 1_000_000_000
+
+/// A node on the way down the tree, and how many of its operands were taken.
+@derive(Copy)
+struct Step { node: u32, stage: u8 = 0 }
+
+/// Walks the tree for one file with short circuits. With a script, actions other than `-prune`,
+/// `-delete` and `-quit` wait for the script, and `-exec` counts as true.
+fn evaluate(mut sh: shell.Shell, mut f: Finder, e: Expression, at: Entry) -> bool needs { files.Host } fails { shell.Error } {
+    let stack = std.mem.take(mut f.stack)
+    stack.clear()
+    stack.push(Step { node: e.root })
+    let result = false
+    while !stack.is_empty() {
+        let top = stack.len() - 1
+        let stage = stack[top].stage
+        match e.nodes[stack[top].node] {
+            .Joined { op, left, right } => {
+                if stage == 2 || stage == 1 && (op is .And && !result || op is .Or && result) { stack.truncate(top); continue }
+                stack[top].stage = stage + 1
+                stack.push(Step { node: if stage == 0 { left } else { right } })
+            }
+            .Not(n) => {
+                if stage == 1 { result = !result; stack.truncate(top); continue }
+                stack[top].stage = 1
+                stack.push(Step { node: n })
+            }
+            n => {
+                result = holds(mut sh, mut f, n, at)?
+                stack.truncate(top)
+            }
+        }
+    }
+    f.stack = stack
+    result
+}
+
+/// Whether a file passes a test. An action does its work and passes.
+priv fn holds(mut sh: shell.Shell, mut f: Finder, n: Node, at: Entry) -> bool needs { files.Host } fails { shell.Error } {
+    match n {
+        .Name { pattern, fold } => shell.glob.matches(pattern, name_of(at.path), fold)
+        .Path { pattern, fold } => shell.glob.matches(pattern, at.path, fold)
+        .Matches(re) => re.matches(at.path, 0)?
+        .Type { kinds, target } => shell.has_byte(kinds, if target { target_kind(mut sh, at) ?? 'l' } else { kind_of(at) })
+        .Empty => if at.directory { sh.list_dir(at.path).is_empty() } else { at.size == 0 }
+        .Size { count, unit } => {
+            let units = at.size / unit + if at.size % unit > 0 { 1 } else { 0 }
+            match count.sign { .Over => units > count.n, .Under => units < count.n, .Exact => units == count.n }
+        }
+        .Constant(on) => on
+        .Prune => { f.pruned = true; true }
+        .Print(end) => {
+            if !f.scripted { f.out.push_bytes(at.path); f.out.push(end) }
+            true
+        }
+        .Printf(text) => {
+            if !f.scripted { format(mut sh, at, text, mut f.out) }
+            true
+        }
+        .Delete => delete(mut sh, mut f, at)
+        .Quit => { f.quit = true; true }
+        .Exec { batch, in_dir, .. } => {
+            if batch is .Some(b) {
+                f.batches[b].push(if in_dir { Target { dir: directory_of(at.path).to_vec(), name: shell.concat(["./", name_of(at.path)]) } } else {
+                    Target { dir: [], name: at.path.clone() }
+                })
+            }
+            true
+        }
+        .Age { count, field, unit } => count.passes(shell.div_floor(f.now.saturating_sub(time_of(at, field)), unit * NS_PER_S))
+        .Newer { field, than } => time_of(at, field) > than
+        .Perm { kind, mode } => {
+            let has = at.meta.mode & 4095
+            match kind { .All => has & mode == mode, .Any => mode == 0 || has & mode != 0, .Exact => has == mode }
+        }
+        .Links(count) => count.passes(at.meta.nlink.to_i64())
+        .User(count) => count.passes(at.meta.uid.to_i64())
+        .Group(count) => count.passes(at.meta.gid.to_i64())
+        .Executable => at.meta.mode & 73 != 0
+        .Target { pattern, fold } => at.link && match link_target(mut sh, at) { .Some(t) => shell.glob.matches(pattern, t, fold), .None => false }
+        .Joined { .. } | .Not(_) => false
+    }
+}
+
+priv fn Count.passes(c: Count, n: i64) -> bool {
+    let want = std.num.min(c.n, std.i64.MAX.to_u64()).to_i64()
+    match c.sign { .Over => n > want, .Under => n < want, .Exact => n == want }
+}
+
+/// The letter `-type` and `%y` print for a file.
+priv fn kind_of(at: Entry) -> u8 {
+    if at.link { return 'l' }
+    if at.directory { return 'd' }
+    if at.meta.mode & files.MODE_TYPE == files.MODE_FIFO { 'p' } else { 'f' }
+}
+
+/// The type of the file a link names, as `-xtype` and `%Y` read it, or `None` for a link that leads
+/// nowhere.
+priv fn target_kind(mut sh: shell.Shell, at: Entry) -> Option<u8> needs { files.Host } {
+    if !at.link { return .Some(kind_of(at)) }
+    .Some(if sh.stat(at.path)?.directory { 'd' } else { 'f' })
+}
+
+priv fn link_target(mut sh: shell.Shell, at: Entry) -> Option<Vec<u8>> needs { files.Host } {
+    match try sh.volume_op(files.Request { op: .Readlink, path: at.path }) { .Ok(r) => .Some(sh.reply_data(r).to_vec()), .Err(_) => .None }
+}
+
+priv fn time_of(at: Entry, field: TimeField) -> i64 {
+    match field { .Access => at.meta.atime, .Change => at.meta.ctime, .Modify => at.meta.mtime }
+}
+
+priv fn delete(mut sh: shell.Shell, mut f: Finder, at: Entry) -> bool needs { files.Host } {
+    if at.depth == 0 && at.path[..] == b"." { return true }
+    if !sh.has_volume() { return false }
+    let full = sh.resolve(at.path)
+    // 4 removes an empty directory, and 2 anything else.
+    let r = files.Request { op: .Remove, path: full, start: if at.directory { 4 } else { 2 } }
+    let access = files.Access { cwd: sh.env.cwd[..], read: sh.k.read[..], write: sh.k.write[..], anchor: sh.k.anchor[..] }
+    let .Err(e) = try sh.k.volume[0].apply(access, r) else { return true }
+    let why: [u8] = if e is .NotEmpty { "Directory not empty" } else { "Permission denied" }
+    complain(mut sh, ["cannot delete ‘", at.path[..], "’: ", why])
+    f.status = 1
+    false
+}
+
+fn push_quoted(mut s: Vec<u8>, text: [u8]) {
+    s.push('\'')
+    for c in text { if c == '\'' { s.push_str("'\\''") } else { s.push(c) } }
+    s.push('\'')
+}
+
+/// Writes one file's expression as a shell command: tests the volume decides become `true` or
+/// `false`, and actions become the commands that carry them out.
+fn push_line(mut sh: shell.Shell, mut f: Finder, e: Expression, at: Entry) needs { files.Host } fails { shell.Error } {
+    let stack = std.mem.take(mut f.stack)
+    stack.clear()
+    stack.push(Step { node: e.root })
+    while !stack.is_empty() {
+        let top = stack.len() - 1
+        let stage = stack[top].stage
+        match e.nodes[stack[top].node] {
+            .Joined { op, left, right } => {
+                if stage == 2 { f.script.push_str("; }"); stack.truncate(top); continue }
+                f.script.push_str(if stage == 0 { "{ " } else { match op { .And => " && ", .Or => " || ", .Comma => "; " } })
+                stack[top].stage = stage + 1
+                stack.push(Step { node: if stage == 0 { left } else { right } })
+            }
+            .Not(n) => {
+                if stage == 1 { f.script.push_str("; }"); stack.truncate(top); continue }
+                f.script.push_str("! { ")
+                stack[top].stage = 1
+                stack.push(Step { node: n })
+            }
+            n => {
+                push_leaf(mut sh, mut f, n, at)?
+                stack.truncate(top)
+            }
+        }
+    }
+    f.stack = stack
+}
+
+priv fn push_leaf(mut sh: shell.Shell, mut f: Finder, n: Node, at: Entry) needs { files.Host } fails { shell.Error } {
+    match n {
+        .Print(end) => {
+            let text = at.path.clone()
+            text.push(end)
+            push_printed(mut f.script, text)
+        }
+        .Printf(form) => {
+            let text: Vec<u8> = []
+            format(mut sh, at, form, mut text)
+            push_printed(mut f.script, text)
+        }
+        .Prune | .Delete => f.script.push_str("true")
+        .Quit => f.script.push_str("exit $$__find_status")
+        .Exec { argv, in_dir, batch } => {
+            if batch is .Some(_) { f.script.push_str("true"); return }
+            if in_dir {
+                f.script.push_str("( cd ")
+                push_quoted(mut f.script, directory_of(at.path))
+                f.script.push_str(" && ")
+            }
+            let target = if in_dir { shell.concat(["./", name_of(at.path)]) } else { at.path.clone() }
+            for k in 0..argv.len() {
+                if k > 0 { f.script.push(' ') }
+                push_quoted(mut f.script, shell.replace_all(argv[k], "{}", target))
+            }
+            if in_dir { f.script.push_str(" )") }
+        }
+        _ => {
+            let on = holds(mut sh, mut f, n, at)?
+            f.script.push_str(if on { "true" } else { "false" })
+        }
+    }
+}
+
+/// Writes the `printf` of a text. A NUL cannot live in a word, so each starts its own.
+priv fn push_printed(mut s: Vec<u8>, text: [u8]) {
+    s.push_str("printf '%s' ")
+    let at: u64 = 0
+    while at <= text.len() {
+        let end = shell.find_or_end(text, at, 0)
+        if at > 0 { s.push_str("; printf '\\0%s' ") }
+        push_quoted(mut s, text[at..end])
+        at = end + 1
+    }
+}
+
+/// Appends the commands of each `-exec ... +`, with the files it collected.
+fn push_batches(mut f: Finder, e: Expression) {
+    for n in e.nodes {
+        let .Exec { argv, in_dir, batch: .Some(b) } = n else { continue }
+        let list = f.batches[b]
+        let k: u64 = 0
+        while k < list.len() {
+            // `-execdir` runs once for each directory in a row.
+            let end = k + 1
+            while end < list.len() && list[end].dir[..] == list[k].dir[..] { end += 1 }
+            if in_dir {
+                f.script.push_str("( cd ")
+                push_quoted(mut f.script, list[k].dir)
+                f.script.push_str(" && ")
+            }
+            for arg in argv {
+                if arg[..] != b"{}" {
+                    push_quoted(mut f.script, arg)
+                    f.script.push(' ')
+                    continue
+                }
+                for t in list[k..end] { push_quoted(mut f.script, t.name); f.script.push(' ') }
+            }
+            if in_dir { f.script.push(')') }
+            f.script.push_str(" || __find_status=1\n")
+            k = end
+        }
+    }
+}
+
+priv fn digits(n: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_u64(n)
+    out
+}
+
+/// The value of one `-printf` directive, or `None` for an unknown one.
+priv fn directive(mut sh: shell.Shell, at: Entry, c: u8) -> Option<Vec<u8>> needs { files.Host } {
+    .Some(match c {
+        'p' => at.path.clone()
+        'f' => name_of(at.path).to_vec()
+        'h' => directory_of(at.path).to_vec()
+        'P' => if at.depth == 0 { [] } else { at.path[at.start + if at.path[at.start - 1] == '/' { 0 } else { 1 }..].to_vec() }
+        'H' => at.path[..at.start].to_vec()
+        'd' => digits(at.depth.to_u64())
+        'y' => [kind_of(at)]
+        'Y' => [target_kind(mut sh, at) ?? 'N']
+        's' => digits(if at.directory { 4096 } else { at.size })
+        'k' => digits(if at.directory { 4 } else { (at.size + 1023) / 1024 })
+        'b' => digits(if at.directory { 8 } else { (at.size + 511) / 512 })
+        'm' => {
+            let out: Vec<u8> = []
+            shell.push_octal_padded(mut out, (at.meta.mode & 4095).to_u64(), 1, '0')
+            out
+        }
+        'M' => shell.mode_string(at.meta.mode)
+        'n' => digits(at.meta.nlink.to_u64())
+        'u' => if at.meta.uid == 0 { b"root".to_vec() } else { digits(at.meta.uid.to_u64()) }
+        'g' => if at.meta.gid == 0 { b"root".to_vec() } else { digits(at.meta.gid.to_u64()) }
+        'U' => digits(at.meta.uid.to_u64())
+        'G' => digits(at.meta.gid.to_u64())
+        'l' => if at.link { link_target(mut sh, at) ?? [] } else { [] }
+        '%' => [c]
+        _ => return .None
+    })
+}
+
+/// A time directive of `-printf`: `%a`, `%c` and `%t` as ctime prints the time, and `%A`, `%C` and
+/// `%T` with a letter of strftime, `@` for seconds since the epoch, or `+`.
+priv fn time_text(at: Entry, d: u8, letter: u8) -> Vec<u8> {
+    let ns = time_of(at, match d { 'a' | 'A' => .Access, 'c' | 'C' => .Change, _ => .Modify })
+    let secs = shell.div_floor(ns, NS_PER_S)
+    let out: Vec<u8> = []
+    let part = shell.mod_floor(ns, NS_PER_S) * 10
+    if letter == '@' {
+        out.push_bytes(shell.number(secs))
+        out.push('.')
+        shell.push_padded(mut out, part, 10, '0')
+        return out
+    }
+    let form: [u8] = match letter { 0 => "%a %b %e %H:%M:%S", '+' => "%Y-%m-%d+%H:%M:%S", 'S' => "%S", 'T' => "%H:%M:%S", _ => "" }
+    if form.is_empty() {
+        shell.strftime(mut out, ['%', letter], secs)
+        return out
+    }
+    shell.strftime(mut out, form, secs)
+    out.push('.')
+    shell.push_padded(mut out, part, 10, '0')
+    if letter == 0 { shell.strftime(mut out, " %Y", secs) }
+    out
+}
+
+/// Reads the digits of a width or a precision, which stops at 4,096.
+priv fn small_number(s: [u8], mut i: u64) -> u64 {
+    let n: u64 = 0
+    while i < s.len() && shell.is_digit(s[i]) { n = std.num.min(n * 10 + (s[i] - '0').to_u64(), 4096); i += 1 }
+    n
+}
+
+/// Writes a `-printf` format for one file: directives with flags, widths and precisions, and
+/// backslash escapes.
+priv fn format(mut sh: shell.Shell, at: Entry, form: [u8], mut out: Vec<u8>) needs { files.Host } {
+    let i: u64 = 0
+    while i < form.len() {
+        let c = form[i]
+        i += 1
+        if c == '\\' && i < form.len() {
+            if form[i] == 'c' { return }
+            push_escape(form, mut i, mut out)
+            continue
+        }
+        if c != '%' || i >= form.len() { out.push(c); continue }
+        let left = form[i] == '-'
+        if left { i += 1 }
+        let zero = i < form.len() && form[i] == '0'
+        let width = small_number(form, mut i)
+        let precision: Option<u64> = .None
+        if i < form.len() && form[i] == '.' {
+            i += 1
+            precision = .Some(small_number(form, mut i))
+        }
+        if i >= form.len() { return }
+        let d = form[i]
+        i += 1
+        let value: Vec<u8> = []
+        if shell.has_byte("aActT", d) {
+            // The directives of uppercase letters take a second letter.
+            let letter: u8 = 0
+            if shell.is_upper(d) && i < form.len() { letter = form[i]; i += 1 }
+            value = time_text(at, d, letter)
+        } else {
+            let .Some(v) = directive(mut sh, at, d) else { out.push('%'); out.push(d); continue }
+            value = v
+        }
+        if precision is .Some(p) { value.truncate(std.num.min(p, value.len())) }
+        if left { out.push_bytes(value) }
+        for _ in value.len()..std.num.max(width, value.len()) { out.push(if zero && !left { '0' } else { ' ' }) }
+        if !left { out.push_bytes(value) }
+    }
+}
+
+/// Writes the escape at `i`, which is after its backslash.
+priv fn push_escape(form: [u8], mut i: u64, mut out: Vec<u8>) {
+    let e = form[i]
+    if e >= '0' && e <= '7' {
+        let v: u32 = 0
+        let end = std.num.min(i + 3, form.len())
+        while i < end && form[i] >= '0' && form[i] <= '7' { v = v * 8 + (form[i] - '0').to_u32(); i += 1 }
+        out.push((v & 255).to_u8())
+        return
+    }
+    i += 1
+    match e {
+        'n' => out.push('\n')
+        't' => out.push('\t')
+        'a' => out.push(7)
+        'b' => out.push(8)
+        'f' => out.push(12)
+        'r' => out.push('\r')
+        'v' => out.push(11)
+        '\\' => out.push('\\')
+        _ => { out.push('\\'); out.push(e) }
+    }
+}

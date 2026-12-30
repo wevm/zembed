@@ -1,0 +1,198 @@
+// Ports `factor` and `numfmt` of src/shell/utils/scalars.zig at 6818f0cd.
+namespace shell.cmd.scalars
+
+/// The divisions one `factor` may try.
+const FACTOR_BUDGET: u32 = 1_000_000
+
+/// A `factor` whose numbers start at `at`.
+struct Factor { powers: bool = false, at: u64 = 0 }
+
+priv fn natural(word: [u8]) -> Option<u64> {
+    if word.is_empty() || word.len() > 21 { return .None }
+    for c in word[if word[0] == '+' { 1 } else { 0 }..] { if !shell.is_digit(c) { return .None } }
+    shell.parse_u64(word)
+}
+
+fn parse_factor(args: [Vec<u8>]) -> Option<Factor> {
+    let f = Factor {}
+    for a in args {
+        if a[..] == b"--" { f.at += 1; break }
+        if a[..] != b"-h" && a[..] != b"--exponents" { break }
+        f.powers = true
+        f.at += 1
+    }
+    for a in args[f.at..] { if natural(a) is .None { return .None } }
+    .Some(f)
+}
+
+priv fn factor(mut w: shell.Sink, f: Factor, word: [u8], mut budget: u32) fails { shell.StreamError } {
+    let .Some(n) = natural(word) else { fail .Unsupported }
+    let line: Vec<u8> = []
+    line.push_u64(n)
+    line.push(':')
+    let d: u64 = 2
+    while d <= n / d {
+        if budget == 0 { fail .Limit }
+        budget -= 1
+        let power: u64 = 0
+        while n % d == 0 {
+            n /= d
+            if !f.powers || power == 0 { line.push(' '); line.push_u64(d) }
+            power += 1
+        }
+        if f.powers && power > 1 { line.push('^'); line.push_u64(power) }
+        d += if d == 2 { 1 } else { 2 }
+    }
+    if n > 1 { line.push(' '); line.push_u64(n) }
+    line.push('\n')
+    w.put(line)?
+}
+
+fn write_factors(s: shell.Stream, mut w: shell.Sink) -> u8 fails { shell.StreamError } {
+    let .Some(f) = parse_factor(s.args) else { fail .Unsupported }
+    let budget = FACTOR_BUDGET
+    for a in s.args[f.at..] { factor(mut w, f, a, mut budget)? }
+    if f.at < s.args.len() { return 0 }
+    let i: u64 = 0
+    while i < s.stdin.len() {
+        let from = i
+        while i < s.stdin.len() && !shell.is_space(s.stdin[i]) { i += 1 }
+        if i > from { factor(mut w, f, s.stdin[from..i], mut budget)? }
+        i += 1
+    }
+    0
+}
+
+/// The options of `numfmt`, whose operands start at `at`.
+struct Format { from: Vec<u8>, to: Vec<u8>, suffix: Vec<u8> = [], padding: i64 = 0, at: u64 = 0 }
+
+/// A number of `numfmt`. Its magnitude fits 64 bits.
+@derive(Copy)
+struct Amount { negative: bool, magnitude: u64 }
+
+const UNITS: [u8] = "KMGTPE"
+
+/// The value of the option at `at`, whose name is `prefix`, as `--from=si` or `--from si`.
+priv fn value(args: [Vec<u8>], mut at: u64, prefix: [u8]) -> Option<Vec<u8>> {
+    let arg = args[at][..]
+    at += 1
+    if arg.len() > prefix.len() { return if arg[prefix.len()] == '=' { .Some(arg[prefix.len() + 1..].to_vec()) } else { .None } }
+    if at == args.len() { return .None }
+    at += 1
+    .Some(args[at - 1].clone())
+}
+
+fn parse_format(args: [Vec<u8>]) -> Option<Format> {
+    let f = Format { from: b"none".to_vec(), to: b"none".to_vec() }
+    while f.at < args.len() && args[f.at].len() > 1 && args[f.at][0] == '-' {
+        let a = args[f.at][..]
+        if a == b"--" { f.at += 1; break }
+        if shell.starts(a, "--from") { f.from = value(args, mut f.at, "--from")? } else if shell.starts(a, "--to") { f.to = value(args, mut f.at, "--to")? } else if shell.starts(a, "--suffix") {
+            f.suffix = value(args, mut f.at, "--suffix")?
+        } else if shell.starts(a, "--padding") {
+            f.padding = integer(value(args, mut f.at, "--padding")?)?
+            if f.padding > 4096 || f.padding < -4096 || f.padding == 0 { return .None }
+        } else { return .None }
+    }
+    if f.to[..] == b"auto" { return .None }
+    for mode in [f.from[..], f.to[..]] { if !shell.among(mode, ["none", "auto", "si", "iec", "iec-i"]) { return .None } }
+    for a in args[f.at..] { if f.amount(a) is .None { return .None } }
+    .Some(f)
+}
+
+/// The number a word such as `1.5K` stands for, rounded away from zero.
+priv fn Format.amount(f: Format, arg: [u8]) -> Option<Amount> {
+    let word = if shell.ends(arg, f.suffix) { arg[..arg.len() - f.suffix.len()] } else { arg }
+    if word.is_empty() || word[0] == '+' { return .None }
+    let binary = word[word.len() - 1] == 'i'
+    if binary { word = word[..word.len() - 1] }
+    if word.is_empty() { return .None }
+    let letter = word[word.len() - 1]
+    let .Some(unit) = shell.index_of(UNITS, if letter == 'k' { 'K' } else { letter }) else {
+        if binary { return .None }
+        let n = integer(word)?
+        return .Some(Amount { negative: n < 0, magnitude: if n == std.i64.MIN { 1u64 << 63 } else { n.abs().to_u64() } })
+    }
+    let from = f.from[..]
+    if from == b"none" || from != b"auto" && (from == b"iec-i") != binary { return .None }
+    let scale: u64 = 1
+    for _ in 0..unit + 1 { scale *= if binary || from == b"iec" { 1024 } else { 1000 } }
+    // The digits as a whole number, and the power of ten it is divided by.
+    let text = word[..word.len() - 1]
+    let negative = !text.is_empty() && text[0] == '-'
+    let body = text[if negative || !text.is_empty() && text[0] == '+' { 1 } else { 0 }..]
+    if text.len() > 32 || body.is_empty() || body == b"." { return .None }
+    let divisor: u64 = 1
+    let point = false
+    let n: i64 = 0
+    for c in body {
+        if c == '.' && !point { point = true; continue }
+        if !shell.is_digit(c) || point && divisor == 1_000_000_000 { return .None }
+        if point { divisor *= 10 }
+        let .Ok(tens) = try n.checked_mul(10) else { return .None }
+        let .Ok(sum) = try tens.checked_add((c - '0').to_i64()) else { return .None }
+        n = sum
+    }
+    let parts = shell.wide(n.to_u64()).times(scale).divided(shell.wide(divisor))
+    let exact = parts.rest.is_zero()
+    if f.to[..] != b"none" && !exact { return .None }
+    if parts.quotient.hi != 0 || parts.quotient.lo == std.u64.MAX && !exact { return .None }
+    .Some(Amount { negative: negative && n > 0, magnitude: parts.quotient.lo + if exact { 0 } else { 1 } })
+}
+
+/// Appends a number in the units of `--to`.
+priv fn Format.render(f: Format, a: Amount, mut out: Vec<u8>) fails { shell.StreamError } {
+    if a.negative { out.push('-') }
+    let n = a.magnitude
+    let base: u64 = if f.to[..] == b"si" { 1000 } else { 1024 }
+    if f.to[..] == b"none" || n < base { out.push_u64(n); return }
+    let divisor = base
+    for k in 0..UNITS.len() {
+        let whole = n / divisor + if n % divisor > 0 { 1 } else { 0 }
+        if whole >= base {
+            if k == 5 { break }
+            divisor *= base
+            continue
+        }
+        let tenths = n / divisor * 10 + (n % divisor * 10 + divisor - 1) / divisor
+        if tenths < 100 {
+            out.push_u64(tenths / 10)
+            out.push('.')
+            out.push_u64(tenths % 10)
+        } else { out.push_u64(whole) }
+        out.push(if k == 0 && base == 1000 { 'k' } else { UNITS[k] })
+        if f.to[..] == b"iec-i" { out.push('i') }
+        return
+    }
+    fail .Limit
+}
+
+priv fn Format.field(f: Format, word: [u8], mut w: shell.Sink) fails { shell.StreamError } {
+    let .Some(a) = f.amount(word) else { fail .Unsupported }
+    let text: Vec<u8> = []
+    f.render(a, mut text)?
+    text.push_bytes(f.suffix)
+    let pad = f.padding.abs().to_u64().saturating_sub(text.len())
+    if f.padding > 0 { w.fill(' ', pad)? }
+    w.put(text)?
+    if f.padding < 0 { w.fill(' ', pad)? }
+}
+
+fn write_formatted(s: shell.Stream, mut w: shell.Sink) -> u8 fails { shell.StreamError } {
+    let .Some(f) = parse_format(s.args) else { fail .Unsupported }
+    for a in s.args[f.at..] {
+        f.field(a, mut w)?
+        w.put_byte('\n')?
+    }
+    if f.at < s.args.len() { return 0 }
+    let at: u64 = 0
+    while at < s.stdin.len() {
+        let end = shell.find_or_end(s.stdin, at, '\n')
+        let split = at
+        while split < end && s.stdin[split] != ' ' && s.stdin[split] != '\t' { split += 1 }
+        f.field(s.stdin[at..split], mut w)?
+        w.put(s.stdin[split..std.num.min(end + 1, s.stdin.len())])?
+        at = end + 1
+    }
+    0
+}

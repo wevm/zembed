@@ -314,12 +314,12 @@ pub fn Shell.run_tool(mut sh: Shell, id: Tool, argv: [Vec<u8>]) -> u8 needs { fi
 }
 
 /// Runs a command that starts another one.
-pub fn Shell.run_runner(mut sh: Shell, id: Runner, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { Error } {
+pub fn Shell.run_runner(mut sh: Shell, id: Runner, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { files.Host } fails { Error } {
     match id {
         .Find => cmd.find.run(mut sh, argv)?
         .Xargs => cmd.xargs.run(mut sh, argv)?
         .Timeout => cmd.timeout.run(mut sh, argv)?
-        .RunnersEnv => cmd.runners.env(mut sh, argv)?
+        .RunnersEnv => cmd.runners.env(mut sh, tree, argv)?
         .RunnersNohup => cmd.runners.nohup(mut sh, argv)?
         .RunnersNice => cmd.runners.nice(mut sh, argv)?
     }
