@@ -1,0 +1,377 @@
+// Ports `Policy`, `Branch` and `Scope` of src/sdk/root.zig at 6818f0cd: the grants of a view,
+// which each narrower view may only lose.
+namespace sdk
+
+/// The private roots a view reads and writes.
+pub struct Roots { read: Vec<Vec<u8>>, write: Vec<Vec<u8>> }
+
+/// The effective grants of a view.
+pub struct Capabilities {
+    /// Set with `fs`, as `permissions` is.
+    cwd: Option<Vec<u8>> = .None
+    permissions: Option<Roots> = .None
+    fuel: u64 = 100000000
+    memory_bytes: u32 = 67108864
+    /// The variables that guests read.
+    env: Vec<Vec<u8>> = []
+    /// The hosts that guests reach.
+    net: Vec<Vec<u8>> = []
+    languages: Vec<Vec<u8>> = []
+    /// The custom tools in registration order.
+    tools: Vec<Vec<u8>> = []
+}
+
+/// The bytes of a `files.Access`.
+pub struct Access { cwd: Vec<u8>, read: Vec<u8>, write: Vec<u8> }
+
+fn Access.view(a: view Access) -> files.Access from { a } { files.Access { cwd: a.cwd, read: a.read, write: a.write } }
+
+pub struct Policy {
+    /// The policy this one narrows, whose revocation ends it too.
+    parent: Option<u64> = .None
+    /// The policies this slot held before, which the high half of the policy's number repeats.
+    past: u32 = 0
+    revoked: bool = false
+    /// The run or the action that held the slot ended.
+    gone: bool = false
+    /// The host's handles of the view. The slot takes no other policy while one lives.
+    handles: u32 = 0
+    grants: Capabilities
+    files: bool = false
+    access: Access
+    /// The operation id of the `js.exec` call a nested cell answers. Empty for a root cell.
+    scope: Vec<u8> = []
+    /// The meter of the run whose action or nested cell has this policy. None on an owner's view.
+    meter: Option<u32> = .None
+    /// The budget of the cell that waits on the action.
+    parent_tree: Option<cell.budget.Id> = .None
+    depth: u32 = 0
+    /// An action's own operation id, which its nested calls and runs extend.
+    operation: Vec<u8> = []
+    /// The policy whose `nested` numbers those calls.
+    counter: u64 = 0
+    nested: u32 = 0
+}
+
+/// The slot of the policy `id`.
+fn slot_of(id: u64) -> u64 { id & 0xFFFFFFFF }
+
+/// Keeps `p` and returns its number. A slot that counted to its end stays unused.
+fn Core.keep(mut c: Core, move p: Policy) -> u64 {
+    // A narrower policy starts as a copy of its parent, whose handles are its own.
+    p.handles = 0
+    if c.spare.try_pop() is .Some(at) {
+        let i = at.to_u64()
+        p.past = c.policies[i].past + 1
+        let id = p.past.to_u64() << 32 | i
+        c.policies[i] = move p
+        return id
+    }
+    p.past = 0
+    c.policies.push(move p)
+    c.policies.len() - 1
+}
+
+/// Ends the policy `id`, whose views then read as closed but still name their grants. The slot
+/// goes back once the host holds no view of it.
+fn Core.forget(mut c: Core, id: u64) {
+    let i = slot_of(id)
+    assert c.policies[i].past.to_u64() == id >> 32
+    c.policies[i].revoked = true
+    c.policies[i].gone = true
+    c.recycle_slot(i)
+}
+
+fn Core.recycle_slot(mut c: Core, i: u64) {
+    if !c.policies[i].gone || c.policies[i].handles != 0 { return }
+    c.policies[i].grants = Capabilities {}
+    if c.policies[i].past < std.u32.MAX { c.spare.push(i.to_u32()) }
+}
+
+/// Counts one more handle of the view `id`, which must still hold its slot.
+pub fn Runtime.hold_view(rt: Runtime, id: u64) {
+    rt.core.with_mutex { mut c => {
+        assert c.policies[slot_of(id)].past.to_u64() == id >> 32
+        c.policies[slot_of(id)].handles += 1
+    } }
+}
+
+/// Gives back a handle that `hold_view` counted.
+pub fn Runtime.drop_view(rt: Runtime, id: u64) {
+    rt.core.with_mutex { mut c => {
+        let i = slot_of(id)
+        assert c.policies[i].past.to_u64() == id >> 32 && c.policies[i].handles != 0
+        c.policies[i].handles -= 1
+        c.recycle_slot(i)
+    } }
+}
+
+/// Naming `read` or `write` replaces both file lists. The others inherit when left out.
+pub struct Permissions {
+    read: Option<Vec<Vec<u8>>> = .None
+    write: Option<Vec<Vec<u8>>> = .None
+    env: Option<Vec<Vec<u8>>> = .None
+    net: Option<Vec<Vec<u8>>> = .None
+}
+
+/// Each omitted list inherits its parent. An empty list disables that category.
+pub struct Scope {
+    cwd: Option<Vec<u8>> = .None
+    permissions: Option<Permissions> = .None
+    tools: Option<Vec<Vec<u8>>> = .None
+    fuel: Option<u64> = .None
+    memory_bytes: Option<u32> = .None
+}
+
+/// Refuses an empty or repeated name.
+fn validate_names(names: Vec<Vec<u8>>) fails { Error } {
+    for i in 0..names.len() {
+        if names[i].is_empty() { fail .Unsupported }
+        for j in 0..i { if names[j] == names[i] { fail .Unsupported } }
+    }
+}
+
+/// Whether policy `id` or one it narrows ended. The caller holds the lock.
+fn Core.ended(c: Core, id: u64) -> bool {
+    let at: Option<u64> = .Some(id)
+    while at is .Some(i) {
+        let p: view Policy = c.policies[slot_of(i)]
+        if p.revoked || p.past.to_u64() != i >> 32 { return true }
+        at = p.parent
+    }
+    false
+}
+
+/// The names that `kept` lists, in the order of `all`.
+fn intersect(all: Vec<Vec<u8>>, kept: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    for name in all { if contains(kept, name) { out.push(name.clone()) } }
+    out
+}
+
+/// The names of `asked`, which the parent must hold.
+fn granted(held: Vec<Vec<u8>>, asked: Vec<Vec<u8>>) -> Vec<Vec<u8>> fails { Error } {
+    validate_names(asked)?
+    for name in asked { if !contains(held, name) { fail .Denied } }
+    asked.clone()
+}
+
+/// Joins roots with zero bytes, as `files.Access` holds them.
+fn join_roots(names: Vec<Vec<u8>>) -> Vec<u8> fails { Error } {
+    let out: Vec<u8> = []
+    for i in 0..names.len() {
+        if names[i].is_empty() || has_byte(names[i], 0) { fail .InvalidPath }
+        if i != 0 { out.push(0) }
+        out.push_bytes(names[i])
+        if out.len() > files.MAX_ROOTS { fail .Limit }
+    }
+    out
+}
+
+fn split_roots(joined: [u8]) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    let from: u64 = 0
+    for i in 0..joined.len() + 1 {
+        if i < joined.len() && joined[i] != 0 { continue }
+        if i > from { out.push(joined[from..i].to_vec()) }
+        from = i + 1
+    }
+    out
+}
+
+/// The grants of policy `id` under `options`, before its paths narrow.
+fn Core.narrow(c: Core, closed: bool, id: u64, options: Scope) -> Policy fails { Error } {
+    if closed || c.ended(id) { fail .Closed }
+    let held: view Policy = c.policies[slot_of(id)]
+    let g: view Capabilities = held.grants
+    let tools = g.tools.clone()
+    let languages = g.languages.clone()
+    let keeps_files = held.files
+    if options.tools is .Some(names) {
+        validate_names(names)?
+        for name in names {
+            if held.files && name == b"fs" { continue }
+            if contains(g.languages, name) { continue }
+            if !contains(g.tools, name) { fail .Denied }
+        }
+        tools = intersect(g.tools, names)
+        languages = intersect(g.languages, names)
+        keeps_files = contains(names, "fs")
+    }
+    let env = g.env.clone()
+    let net = g.net.clone()
+    if options.permissions is .Some(p) {
+        if p.env is .Some(names) { env = granted(g.env, names)? }
+        if p.net is .Some(names) { net = granted(g.net, names)? }
+    }
+    let fuel = options.fuel ?? g.fuel
+    let memory = options.memory_bytes ?? g.memory_bytes
+    if fuel == 0 || fuel > g.fuel { fail .Limit }
+    // The Node image and the collector's reserve exceed 1 MiB before guest code runs.
+    if memory < 2097152 || memory > g.memory_bytes { fail .Limit }
+    Policy {
+        parent: .Some(id),
+        grants: Capabilities {
+            cwd: if keeps_files { g.cwd.clone() } else { .None },
+            permissions: if keeps_files { g.permissions.clone() } else { .None },
+            fuel,
+            memory_bytes: memory,
+            env: move env,
+            net: move net,
+            languages: move languages,
+            tools: move tools,
+        },
+        files: keeps_files,
+        access: held.access.clone(),
+        scope: held.scope.clone(),
+        meter: held.meter,
+        parent_tree: held.parent_tree,
+        depth: held.depth,
+        operation: held.operation.clone(),
+        counter: held.counter,
+    }
+}
+
+/// Makes the view of policy `id` that `options` describe, and returns its number.
+fn Core.scope(mut c: Core, closed: bool, id: u64, options: Scope) -> u64 needs { files.Host } fails { Error } {
+    let made = c.narrow(closed, id, options)?
+    let named = match options.permissions {
+        .Some(p) => p.read.is_some() || p.write.is_some(),
+        .None => false,
+    }
+    if options.cwd.is_some() || named {
+        if !c.has_tree { fail .Unsupported }
+        if !c.policies[slot_of(id)].files { fail .Denied }
+        let read = c.policies[slot_of(id)].access.read.clone()
+        let write = c.policies[slot_of(id)].access.write.clone()
+        if options.permissions is .Some(p) {
+            if named {
+                read = join_roots(p.read ?? [])?
+                write = join_roots(p.write ?? [])?
+            }
+        }
+        let path = options.cwd ?? c.policies[slot_of(id)].access.cwd.clone()
+        let _ = c.tree.apply(c.policies[slot_of(id)].access.view(), files.Request { op: .Scope, path, a: read, b: write }) catch { e => { fail file_error(e) } }
+        if options.cwd.is_some() { made.access.cwd = path.clone() }
+        if made.files { made.grants.cwd = .Some(made.access.cwd.clone()) }
+        if named {
+            if made.files {
+                made.grants.permissions = .Some(Roots { read: split_roots(read), write: split_roots(write) })
+            }
+            made.access.read = move read
+            made.access.write = move write
+        }
+    }
+    c.keep(move made)
+}
+
+/// Narrows the view `id`, and returns the number of the new one.
+pub fn Runtime.scope(rt: Runtime, id: u64, options: Scope) -> u64 needs { files.Host } fails { Error } {
+    let closed = rt.is_closed()
+    let made = rt.core.with_mutex { mut c => try c.scope(closed, id, options) }
+    match made {
+        .Ok(view) => view,
+        .Err(e) => { fail e },
+    }
+}
+
+/// Ends the view `id` and the views it made. Siblings and the owner stay live.
+pub fn Runtime.revoke(rt: Runtime, id: u64) { rt.core.with_mutex { mut c => { if !c.ended(id) { c.policies[slot_of(id)].revoked = true } } } }
+
+/// Fails once the runtime or the view `id` ended.
+pub fn Runtime.live(rt: Runtime, id: u64) fails { Error } {
+    if rt.is_closed() { fail .Closed }
+    let ended = rt.core.with_mutex { mut c => c.ended(id) }
+    if ended { fail .Closed }
+}
+
+fn push_names(mut out: Vec<u8>, names: Vec<Vec<u8>>) {
+    out.push('[')
+    for i in 0..names.len() {
+        if i != 0 { out.push(',') }
+        sdk.json.push_text(mut out, names[i])
+    }
+    out.push(']')
+}
+
+/// Appends the grants as the TypeScript SDK's `Capabilities`.
+pub fn Capabilities.write(g: Capabilities, mut out: Vec<u8>) {
+    out.push_bytes("{\"cwd\":")
+    match g.cwd {
+        .Some(cwd) => sdk.json.push_text(mut out, cwd),
+        .None => { out.push_bytes("null") },
+    }
+    out.push_bytes(",\"env\":")
+    push_names(mut out, g.env)
+    out.push_bytes(",\"languages\":")
+    push_names(mut out, g.languages)
+    out.push_bytes(",\"limits\":{\"fuel\":")
+    sdk.json.push_u64(mut out, g.fuel)
+    out.push_bytes(",\"memoryBytes\":")
+    sdk.json.push_u64(mut out, g.memory_bytes.to_u64())
+    out.push_bytes("},\"net\":")
+    push_names(mut out, g.net)
+    out.push_bytes(",\"permissions\":")
+    match g.permissions {
+        .Some(p) => {
+            out.push_bytes("{\"read\":")
+            push_names(mut out, p.read)
+            out.push_bytes(",\"write\":")
+            push_names(mut out, p.write)
+            out.push('}')
+        },
+        .None => { out.push_bytes("null") },
+    }
+    out.push_bytes(",\"tools\":")
+    push_names(mut out, g.tools)
+    out.push('}')
+}
+
+/// Fails on the view of an action that ended.
+pub fn Runtime.capabilities(rt: Runtime, id: u64) -> Vec<u8> fails { Error } {
+    let out: Vec<u8> = []
+    let held = rt.core.with_mutex { mut c =>
+        let p: view Policy = c.policies[slot_of(id)]
+        let same = p.past.to_u64() == id >> 32
+        if same { p.grants.write(mut out) }
+        same
+    }
+    if !held { fail .Closed }
+    out
+}
+
+/// The tools a cell of policy `id` names to its prelude, in order.
+fn Policy.tool_names(p: Policy) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    if contains(p.grants.languages, "js") { out.push(b"js".to_vec()) }
+    if contains(p.grants.languages, "py") { out.push(b"py".to_vec()) }
+    if p.files { out.push(b"fs".to_vec()) }
+    for name in p.grants.tools { out.push(name.clone()) }
+    out
+}
+
+/// The owner's own view.
+pub fn Runtime.root(rt: Runtime) -> u64 { rt.setup.with { s => s.root } }
+
+/// Why the last restore refused its snapshot's locales, or empty.
+pub fn Runtime.refusal(rt: Runtime) -> Vec<u8> { rt.core.with_mutex { mut c => c.refusal.clone() } }
+
+/// The TypeScript declaration of the tools the view `id` grants.
+pub fn Runtime.declarations(rt: Runtime, id: u64) -> Vec<u8> fails { Error } {
+    let grants: Option<Capabilities> = rt.core.with_mutex { mut c =>
+        let p: view Policy = c.policies[slot_of(id)]
+        if p.past.to_u64() == id >> 32 { .Some(p.grants.clone()) } else { .None }
+    }
+    let .Some(g) = grants else { fail .Closed }
+    let held = sdk.declarations.Grants {
+        js: contains(g.languages, "js"),
+        py: contains(g.languages, "py"),
+        sh: contains(g.languages, "sh"),
+        fs: g.permissions.is_some(),
+        net: if contains(g.tools, "net") { .Some(g.net.clone()) } else { .None },
+        search: contains(g.tools, "search"),
+    }
+    let out: Vec<u8> = []
+    rt.setup.with { s => sdk.declarations.write(held, s.tools, g.tools, mut out) }
+    out
+}

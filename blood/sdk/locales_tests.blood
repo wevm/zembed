@@ -1,0 +1,46 @@
+namespace sdk
+
+const DRAWN_TAGS: [str; 4] = ["ar", "ar-EG", "de", "fr-CA"]
+
+/// Entries for a random set of tags in order, each with one of two sums, and what they hold.
+priv fn drawn_entries(mut t: std.Tape, mut held: Vec<u64>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..4 {
+        let sum = t.pick(3)
+        held.push(sum)
+        if sum == 0 { continue }
+        let from = out.len()
+        out.push_bytes(DRAWN_TAGS[i])
+        out.resize_u8(from + LOCALE_TAG, 0)
+        for _ in 0..32 { out.push(sum.to_u8()) }
+    }
+    out
+}
+
+/// The first cause in tag order: what the snapshot needs, then what only the runtime has.
+priv fn expected_refusal(saved: Vec<u64>, here: Vec<u64>) -> Vec<u8> {
+    for i in 0..4 {
+        if saved[i] == 0 { continue }
+        if here[i] == 0 { return stale(DRAWN_TAGS[i], "missing") }
+        if here[i] != saved[i] { return stale(DRAWN_TAGS[i], "differs") }
+    }
+    for i in 0..4 { if here[i] != 0 && saved[i] == 0 { return stale(DRAWN_TAGS[i], "extra") } }
+    []
+}
+
+test "a snapshot opens only over the locales it was saved with, and names the first that differs" (_seed: u64, mut t: std.Tape) {
+    let saved: Vec<u64> = []
+    let here: Vec<u64> = []
+    let a = drawn_entries(mut t, mut saved)
+    let b = drawn_entries(mut t, mut here)
+    assert locale_refusal(a, b)? == expected_refusal(saved, here)
+}
+
+test "an entry without a tag, or with another character in it, is no snapshot" {
+    let entry: Vec<u8> = Vec.filled(LOCALE_ENTRY, 0)
+    assert (try locale_refusal(entry, "")) is .Err(.InvalidSnapshot)
+    entry[0] = '_'
+    assert (try locale_refusal(entry, "")) is .Err(.InvalidSnapshot)
+    entry[0] = 'x'
+    assert locale_refusal(entry, "")? == b"locale x missing"
+}

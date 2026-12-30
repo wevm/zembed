@@ -372,3 +372,19 @@ test "the walk catches each planted fault" {
         walk_with("shared page", .Shared), walk_with("changed byte", .Bytes),
     ])
 }
+
+/// How many of the file counts below one slab leave a new 64 KB file in more than one run.
+priv fn split_files() -> u32 {
+    let data: Vec<u8> = Vec.filled(65_536, 'x')
+    let split: u32 = 0
+    for before in 0..SLAB_PAGES {
+        let v = Volume.new()
+        for i in 0..before { assert call(mut v, Request { op: .Upsert, path: "s$i", a: "x" }) }
+        assert call(mut v, Request { op: .Upsert, path: "big", a: data })
+        let read = try v.apply_private(Access {}, Request { op: .Read, path: "big", end: 65_536 })
+        if read is .Ok(reply) { if !(reply.data is .Page { .. }) { split += 1 } } else { split += 1 }
+    }
+    split
+}
+
+test "a borrowed read of a file written whole returns its pages, wherever a slab ends" { assert split_files() == 0 }

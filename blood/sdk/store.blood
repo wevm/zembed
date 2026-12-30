@@ -1,0 +1,123 @@
+// Ports `Store`, `Exchange` and `Memory` of src/sdk/stores.zig at 6818f0cd: the heads and blocks
+// that keep a runtime's private files across owners.
+//
+// The program holds the store and answers `Host.store_load` and the calls beside it. A store
+// serves one tenant. Its key authenticates each head. Zig's owners refuse with `Storage` when
+// another thread uses the store. Here the program orders the calls, so none refuses.
+namespace sdk
+
+/// The committed head of one machine, and the token its next writer must name.
+pub struct Head { token: u64, bytes: Vec<u8> }
+
+/// The store's answer to a proposed head.
+@derive(Copy, Eq, Show)
+pub enum Exchange {
+    Stored(u64)
+    /// This proposal is already the head.
+    Replayed
+    Conflict
+    Uncertain
+}
+
+/// A block's digest, as four words that hash fast.
+@derive(Copy, Eq, Hash)
+struct Key { a: u64, b: u64, c: u64, d: u64 }
+
+fn key_of(digest: [u8; 32]) -> Key {
+    Key {
+        a: std.bytes.load_u64_le(digest, 0),
+        b: std.bytes.load_u64_le(digest, 8),
+        c: std.bytes.load_u64_le(digest, 16),
+        d: std.bytes.load_u64_le(digest, 24),
+    }
+}
+
+/// The most machines one store in memory keeps, and the bytes of all its blocks.
+const MAX_MACHINES: u64 = 1024
+const MAX_RETAINED: u64 = 268435456
+/// What each kept block costs beside its bytes.
+const BLOCK_COST: u64 = 64
+const MAX_TOKEN: u64 = 18446744073709551615
+
+struct Kept {
+    token: u64 = 0
+    head: Vec<u8> = []
+    /// The digests of the last two heads, by the parity of the token they replaced.
+    even: [u8; 32] = [0; 32]
+    odd: [u8; 32] = [0; 32]
+    blocks: Map<Key, Vec<u8>> = Map.new()
+}
+
+/// Keeps private files across owners within this process.
+pub struct Memory {
+    machines: Map<Vec<u8>, u32> = Map.new()
+    kept: Vec<Kept> = []
+    retained: u64 = 0
+}
+
+fn Memory.at(m: Memory, id: [u8]) -> Option<u64> {
+    match m.machines.get_view(id.to_vec()) {
+        .Some(i) => .Some(i.to_u64()),
+        .None => .None,
+    }
+}
+
+pub fn Memory.load(m: Memory, id: [u8]) -> Option<Head> {
+    let .Some(i) = m.at(id) else { return .None }
+    if m.kept[i].token == 0 { return .None }
+    .Some(Head { token: m.kept[i].token, bytes: m.kept[i].head.clone() })
+}
+
+pub fn Memory.read(m: Memory, id: [u8], key: [u8; 32]) -> Vec<u8> fails { files.Error } {
+    let .Some(i) = m.at(id) else { fail .Corrupt }
+    match m.kept[i].blocks.get_view(key_of(key)) {
+        .Some(data) => data.to_owned(),
+        .None => fail .Corrupt,
+    }
+}
+
+/// The machine's place, which its first write makes.
+fn Memory.machine(mut m: Memory, id: [u8]) -> u64 fails { files.Error } {
+    if m.at(id) is .Some(i) { return i }
+    if m.kept.len() == MAX_MACHINES { fail .Limit }
+    let _ = m.machines.put(id.to_vec(), m.kept.len().to_u32())
+    m.kept.push(Kept {})
+    m.kept.len() - 1
+}
+
+/// Keeps the blocks `from` to `to` of a proposal.
+pub fn Memory.write(mut m: Memory, id: [u8], image: files.Image, tree: files.Volume, from: u64, to: u64) fails { files.Error } {
+    let i = m.machine(id)?
+    for k in from..to {
+        let key = image.batch[k].digest
+        let data = image.block(tree, k)
+        if m.kept[i].blocks.get_view(key_of(key)) is .Some(old) {
+            if old != data { fail .Corrupt }
+            continue
+        }
+        if data.len() + BLOCK_COST > MAX_RETAINED - m.retained { fail .Limit }
+        let _ = m.kept[i].blocks.put(key_of(key), data.to_vec())
+        m.retained += data.len() + BLOCK_COST
+    }
+}
+
+/// Replaces the head with the image's when its token is still `expected`, with the blocks from
+/// `from` on.
+pub fn Memory.exchange(mut m: Memory, id: [u8], expected: u64, image: files.Image, tree: files.Volume, from: u64) -> Exchange fails { files.Error } {
+    let hash = files.digest(image.head())
+    if m.at(id) is .Some(i) {
+        let token = m.kept[i].token
+        if expected != token {
+            if expected > token || token - expected > 2 { return .Uncertain }
+            let witness = if expected & 1 == 0 { m.kept[i].even } else { m.kept[i].odd }
+            return if hash == witness { .Replayed } else { .Conflict }
+        }
+    } else if expected != 0 { return .Uncertain }
+    if expected == MAX_TOKEN { fail .Limit }
+    m.write(id, image, tree, from, image.batch.len())?
+    let i = m.machine(id)?
+    m.kept[i].head = image.head().to_vec()
+    if expected & 1 == 0 { m.kept[i].even = hash } else { m.kept[i].odd = hash }
+    m.kept[i].token += 1
+    .Stored(m.kept[i].token)
+}

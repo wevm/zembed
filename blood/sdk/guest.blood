@@ -1,0 +1,499 @@
+// Ports src/sdk/guest_files.zig at 6818f0cd: the prelude's file actions and the synchronous
+// protocol of src/lib/fs.js, as JSON in and out. Only the second one carries base64.
+namespace sdk
+
+/// Which replies a caller reads.
+@derive(Copy)
+pub struct Shape {
+    /// A host reads each commit's path and version. Guests read only the status.
+    host: bool = false
+    /// A write's bytes come beside the JSON and a read's bytes are the reply.
+    binary: bool = false
+    /// The most bytes a reply holds.
+    size: u32 = 16777216
+}
+
+const ACTIONS: [str; 31] = [
+    "access", "appendFile", "apply", "changes", "chmod", "chown", "copyFile", "cp", "edit", "glob", "link", "lstat",
+    "lutimes", "mkdir", "mkdtemp", "prepare", "readdir", "readFile", "readlink", "readText", "realpath", "rename",
+    "rm", "rmdir", "stat", "symlink", "truncate", "unlink", "utimes", "writeFile", "writeText",
+]
+
+const KINDS: [str; 3] = ["file", "directory", "symlink"]
+
+/// A typed read that failed. The contract names no such error.
+fn refused(_r: sdk.json.Refusal) -> Error { .Other }
+
+/// The members `known` of the JSON object in `input`, of which the first `needed` must be there.
+fn inputs(d: sdk.json.Doc, known: [str], needed: u64) -> Vec<u32> fails { Error } {
+    let out = match try d.fields(0, known, false) {
+        .Ok(found) => found,
+        .Err(e) => { fail refused(e) },
+    }
+    if d.broken { fail .Other }
+    for i in 0..needed { if out[i] == sdk.json.NONE_INDEX { fail .Other } }
+    out
+}
+
+fn bytes_at(d: sdk.json.Doc, n: u32) -> Vec<u8> fails { Error } { d.bytes(n) catch { e => { fail refused(e) } } }
+
+fn u32_at(d: sdk.json.Doc, n: u32, fallback: u32) -> u32 fails { Error } {
+    if n == sdk.json.NONE_INDEX { return fallback }
+    d.u32_of(n) catch { e => { fail refused(e) } }
+}
+
+fn bool_at(d: sdk.json.Doc, n: u32, fallback: bool) -> bool fails { Error } {
+    if n == sdk.json.NONE_INDEX { return fallback }
+    d.boolean(n) catch { e => { fail refused(e) } }
+}
+
+/// Checks that each of `keys` holds a string or an object, or `null` where `nullable` allows it.
+/// The typed read would take a number for an enum.
+fn strict(d: sdk.json.Doc, keys: [str], nullable: bool) fails { Error } {
+    if d.is_empty() { fail .Other }
+    if d.kind(0) != .Object { fail .InvalidJson }
+    let m = d.first(0)
+    while m != sdk.json.NONE_INDEX {
+        if among(keys, d.key(m)) {
+            match d.kind(m) {
+                .String | .Object => {},
+                .Null => { if !nullable { fail .InvalidJson } },
+                _ => { fail .InvalidJson },
+            }
+        }
+        m = d.next(0, m)
+    }
+    if d.broken { fail .Other }
+}
+
+/// A host's or guest's `File` observation. A version of another form names no revision.
+fn observation(d: sdk.json.Doc, n: u32) -> Observed fails { Error } {
+    let f = d.fields(n, ["path", "version", "startByte", "endByte", "whole"], false) catch { e => { fail refused(e) } }
+    for m in f { if m == sdk.json.NONE_INDEX { fail .Other } }
+    Observed {
+        path: bytes_at(d, f[0])?,
+        version: read_version(bytes_at(d, f[1])?),
+        start: u32_at(d, f[2], 0)?,
+        end: u32_at(d, f[3], 0)?,
+        whole: bool_at(d, f[4], false)?,
+    }
+}
+
+/// `machine` in hexadecimal, a colon and the revision. Any other text is revision 0.
+fn read_version(text: [u8]) -> Version {
+    let out = Version {}
+    if text.len() <= 33 || text[32] != ':' { return out }
+    let bad = false
+    for i in 0..16 {
+        let high = sdk.json.hex_value(text[i * 2])
+        let low = sdk.json.hex_value(text[i * 2 + 1])
+        if high > 15 || low > 15 { return Version {} }
+        // The writer uses lower case, and another spelling names no revision.
+        if text[i * 2] < 'a' && high > 9 || text[i * 2 + 1] < 'a' && low > 9 { bad = true }
+        out.machine[i] = (high * 16 + low).to_u8()
+    }
+    let v: u64 = 0
+    for b in text[33..] {
+        if !is_num(b) { return out }
+        v = v * 10 + (b - '0').to_u64()
+        if v > 4294967295 { return out }
+    }
+    if !bad && (text[33] != '0' || text.len() == 34) { out.revision = v.to_u32() }
+    out
+}
+
+pub fn Version.push(v: Version, mut out: Vec<u8>) {
+    for b in v.machine {
+        out.push(sdk.json.HEX[(b >> 4).to_u64()])
+        out.push(sdk.json.HEX[(b & 15).to_u64()])
+    }
+    out.push(':')
+    sdk.json.push_u64(mut out, v.revision.to_u64())
+}
+
+fn push_commit(shape: Shape, result: Commit, mut out: Vec<u8>) {
+    if shape.host && result.status == .Ok {
+        out.push_bytes("{\"paths\":[")
+        sdk.json.push_text(mut out, result.path)
+        out.push_bytes("],\"status\":\"committed\",\"version\":\"")
+        result.version.push(mut out)
+        out.push_bytes("\"}")
+        return
+    }
+    out.push_bytes("{\"status\":\"")
+    out.push_bytes(match result.status {
+        .Ok => "committed",
+        .Conflict => "conflict",
+        .NoMatch => "no-match",
+        .Ambiguous => "ambiguous",
+    })
+    out.push_bytes("\"}")
+}
+
+/// Runs the action `name` with JSON `input`, and appends the reply. `payload` holds a binary
+/// write's bytes.
+pub fn Core.guest_call(mut c: Core, who: Caller, shape: Shape, name: [u8], input: [u8], payload: [u8], mut out: Vec<u8>) needs { Host, files.Host } fails { Error } {
+    if !among(ACTIONS, name) { fail .Unsupported }
+    if shape.binary {
+        if name == b"readFile" { if !payload.is_empty() { fail .Unsupported } } else if name != b"writeFile" && name != b"appendFile" { fail .Unsupported }
+    }
+    let d = sdk.json.parse(input)
+    if name == b"readText" || name == b"writeText" || name == b"edit" { return c.guest_text(who, shape, name, d, mut out)? }
+    if name == b"readFile" { return c.guest_read(who, shape, d, mut out)? }
+    if name == b"writeFile" || name == b"appendFile" { return c.guest_write(who, shape, name == b"appendFile", d, payload, mut out)? }
+    if name == b"readdir" || name == b"glob" { return c.guest_list(who, shape, name == b"glob", d, mut out)? }
+    if name == b"changes" || name == b"apply" || name == b"prepare" {
+        if !shape.host { fail .Unsupported }
+        if name == b"prepare" {
+            c.prepare(who)?
+            out.push_bytes("null")
+            return
+        }
+        return c.guest_changes(who, name == b"apply", d, mut out)?
+    }
+    if c.guest_described(who, shape, name, d, mut out)? { return }
+    c.guest_change(who, shape, name, d)?
+    out.push_bytes("null")
+}
+
+/// The actions that reply with what they read, or false for another action.
+fn Core.guest_described(mut c: Core, who: Caller, shape: Shape, name: [u8], d: sdk.json.Doc, mut out: Vec<u8>) -> bool needs { Host, files.Host } fails { Error } {
+    let stats = name == b"stat" || name == b"lstat"
+    let known = stats || name == b"mkdtemp" || name == b"realpath" || name == b"readlink"
+    if !known { return false }
+    let f = inputs(d, ["path"], 1)?
+    let path = bytes_at(d, f[0])?
+    if stats {
+        let s = c.stat(who, path, name == b"stat")?
+        push_stats(s, mut out)
+        return true
+    }
+    if name == b"readlink" {
+        let reply = c.file(who, files.Request { op: .Readlink, path, output: .Within(4096) })?
+        // The host reads the raw target, and a guest reads it as Node decodes it.
+        let target = reply_bytes(c.tree, reply)
+        if shape.host { sdk.json.push_text(mut out, target) } else { sdk.json.push_string(mut out, node_text(target)) }
+        return true
+    }
+    let op: files.Operation = if name == b"mkdtemp" { .Mkdtemp } else { .Stat }
+    let reply = c.file(who, files.Request { op, path })?
+    sdk.json.push_text(mut out, c.tree.path(reply))
+    true
+}
+
+fn push_stats(s: Stat, mut out: Vec<u8>) {
+    out.push_bytes("{\"atimeMs\":")
+    sdk.json.push_f64(mut out, s.atime)
+    out.push_bytes(",\"birthtimeMs\":")
+    sdk.json.push_f64(mut out, s.birthtime)
+    out.push_bytes(",\"ctimeMs\":")
+    sdk.json.push_f64(mut out, s.ctime)
+    out.push_bytes(",\"gid\":")
+    sdk.json.push_u64(mut out, s.gid.to_u64())
+    out.push_bytes(",\"mode\":")
+    sdk.json.push_u64(mut out, s.mode.to_u64())
+    out.push_bytes(",\"mtimeMs\":")
+    sdk.json.push_f64(mut out, s.mtime)
+    out.push_bytes(",\"nlink\":")
+    sdk.json.push_u64(mut out, s.nlink.to_u64())
+    out.push_bytes(",\"size\":")
+    sdk.json.push_u64(mut out, s.size.to_u64())
+    out.push_bytes(",\"type\":\"")
+    out.push_bytes(KINDS[s.kind.to_u64()])
+    out.push_bytes("\",\"uid\":")
+    sdk.json.push_u64(mut out, s.uid.to_u64())
+    out.push('}')
+}
+
+/// A time in seconds as milliseconds. A host's time must be finite and within the volume's
+/// nanoseconds. A guest's saturates.
+fn millis(shape: Shape, d: sdk.json.Doc, n: u32) -> f64 fails { Error } {
+    if d.is_null(n) { if shape.host { fail .InvalidRange } else { fail .Other } }
+    let seconds = d.number(n) catch { e => { fail refused(e) } }
+    let ms = seconds * 1000.0
+    if shape.host && !(ms.abs() <= 9.2e12) { fail .InvalidRange }
+    ms
+}
+
+/// The actions that change the tree and reply `null`.
+fn Core.guest_change(mut c: Core, who: Caller, shape: Shape, name: [u8], d: sdk.json.Doc) needs { Host, files.Host } fails { Error } {
+    let path: Vec<u8> = []
+    let a: Vec<u8> = []
+    let r = files.Request { op: .Stat, path: "" }
+    if name == b"access" || name == b"unlink" {
+        let f = inputs(d, ["path"], 1)?
+        path = bytes_at(d, f[0])?
+        if name == b"unlink" {
+            r.op = .Remove
+            r.start = 2
+        }
+    } else if name == b"copyFile" {
+        let f = inputs(d, ["path", "dest", "mode", "exclusive"], 2)?
+        path = bytes_at(d, f[0])?
+        a = bytes_at(d, f[1])?
+        r.op = .Copy
+        let exclusive = bool_at(d, f[3], false)? || u32_at(d, f[2], 0)? & 1 != 0
+        r.start = if exclusive { 1 } else { 0 }
+    } else if name == b"cp" {
+        let f = inputs(d, ["path", "dest", "recursive", "force"], 2)?
+        path = bytes_at(d, f[0])?
+        a = bytes_at(d, f[1])?
+        r.op = .Copy
+        r.whole = bool_at(d, f[2], false)?
+        r.start = if bool_at(d, f[3], true)? { 2 } else { 3 }
+    } else if name == b"mkdir" || name == b"rmdir" {
+        let f = inputs(d, ["path", "recursive"], 1)?
+        path = bytes_at(d, f[0])?
+        r.whole = bool_at(d, f[1], false)?
+        r.op = if name == b"mkdir" { .Mkdir } else { .Remove }
+        r.start = if name == b"mkdir" { 0 } else { 4 }
+    } else if name == b"rename" || name == b"link" {
+        let f = inputs(d, ["path", "dest"], 2)?
+        path = bytes_at(d, f[0])?
+        a = bytes_at(d, f[1])?
+        r.op = if name == b"rename" { .Rename } else { .Link }
+    } else if name == b"rm" {
+        let f = inputs(d, ["path", "recursive", "force"], 1)?
+        path = bytes_at(d, f[0])?
+        r.op = .Remove
+        r.whole = bool_at(d, f[1], false)?
+        r.start = if bool_at(d, f[2], false)? { 1 } else { 0 }
+    } else if name == b"truncate" {
+        let f = inputs(d, ["path", "length"], 1)?
+        path = bytes_at(d, f[0])?
+        r.op = .Truncate
+        r.start = u32_at(d, f[1], 0)?
+    } else if name == b"chmod" {
+        let f = inputs(d, ["path", "mode"], 2)?
+        path = bytes_at(d, f[0])?
+        r.op = .Chmod
+        r.start = u32_at(d, f[1], 0)?
+    } else if name == b"chown" {
+        let f = inputs(d, ["path", "uid", "gid"], 3)?
+        path = bytes_at(d, f[0])?
+        r.op = .Chown
+        r.start = u32_at(d, f[1], 0)?
+        r.end = u32_at(d, f[2], 0)?
+    } else if name == b"symlink" {
+        let f = inputs(d, ["target", "path"], 2)?
+        a = bytes_at(d, f[0])?
+        path = bytes_at(d, f[1])?
+        r.op = .Symlink
+    } else {
+        assert name == b"utimes" || name == b"lutimes"
+        let f = inputs(d, ["path", "atime", "mtime"], 3)?
+        path = bytes_at(d, f[0])?
+        r.op = .Utimes
+        r.whole = name == b"lutimes"
+        r.atime = files.nanoseconds(millis(shape, d, f[1])?)
+        r.mtime = files.nanoseconds(millis(shape, d, f[2])?)
+    }
+    let _ = c.file(who, files.Request { path, a, ..r })?
+}
+
+/// `readText`, `writeText` and `edit`.
+fn Core.guest_text(mut c: Core, who: Caller, shape: Shape, name: [u8], d: sdk.json.Doc, mut out: Vec<u8>) needs { Host, files.Host } fails { Error } {
+    if name == b"readText" {
+        let f = inputs(d, ["path", "startLine", "lineCount"], 1)?
+        let path = bytes_at(d, f[0])?
+        let start = u32_at(d, f[1], 1)?
+        let count = u32_at(d, f[2], 4294967295)?
+        let reply = c.file(who, files.Request { op: .Text, path, start, end: count, output: .Within(shape.size) })?
+        let version = Version { machine: c.machine(), revision: reply.revision }
+        let data = reply_bytes(c.tree, reply)
+        out.push_bytes("{\"file\":{\"path\":")
+        sdk.json.push_text(mut out, c.tree.path(reply))
+        out.push_bytes(",\"version\":\"")
+        version.push(mut out)
+        out.push_bytes("\",\"startByte\":")
+        sdk.json.push_u64(mut out, reply.start.to_u64())
+        out.push_bytes(",\"endByte\":")
+        sdk.json.push_u64(mut out, reply.start.to_u64() + data.len())
+        out.push_bytes(",\"whole\":")
+        sdk.json.push_bool(mut out, reply.whole)
+        out.push_bytes("},\"lineCount\":")
+        sdk.json.push_u64(mut out, reply.count.to_u64())
+        out.push_bytes(",\"startLine\":")
+        sdk.json.push_u64(mut out, start.to_u64())
+        out.push_bytes(",\"text\":")
+        sdk.json.push_text(mut out, data)
+        out.push_bytes(",\"truncated\":false}")
+        return
+    }
+    if name == b"writeText" {
+        let f = inputs(d, ["text", "path", "file"], 1)?
+        let text = bytes_at(d, f[0])?
+        let path: Option<Vec<u8>> = .None
+        let file: Option<Observed> = .None
+        if f[1] != sdk.json.NONE_INDEX { if !d.is_null(f[1]) { path = .Some(bytes_at(d, f[1])?) } }
+        if f[2] != sdk.json.NONE_INDEX { if !d.is_null(f[2]) { file = .Some(observation(d, f[2])?) } }
+        if path.is_none() == file.is_none() { fail .InvalidJson }
+        let op: files.Operation = if file.is_some() { .Replace } else { .Create }
+        let target: Vec<u8> = match file {
+            .Some(seen) => seen.path.clone(),
+            .None => path ?? [],
+        }
+        let result = c.change(who, files.Request { op, path: target, a: text }, file)?
+        push_commit(shape, result, mut out)
+        return
+    }
+    let f = inputs(d, ["file", "newText", "oldText", "replaceAll", "request"], 3)?
+    let seen = observation(d, f[0])?
+    let new = bytes_at(d, f[1])?
+    let old = bytes_at(d, f[2])?
+    let op: files.Operation = if bool_at(d, f[3], false)? { .All } else { .Edit }
+    let by = who.clone()
+    if f[4] != sdk.json.NONE_INDEX { if !d.is_null(f[4]) {
+        let g = d.fields(f[4], ["stream", "sequence"], false) catch { e => { fail refused(e) } }
+        let stream = bytes_at(d, d.required(g[0]) catch { e => { fail refused(e) } })?
+        let sequence = u32_at(d, d.required(g[1]) catch { e => { fail refused(e) } }, 0)?
+        by.ticket = .Some(Retry { stream, sequence })
+    } }
+    let path = seen.path.clone()
+    let result = c.change(by, files.Request { op, path, a: old, b: new }, .Some(move seen))?
+    push_commit(shape, result, mut out)
+}
+
+/// Reads at most `shape.size` bytes. One more tells a whole read from a cut one.
+fn Core.read_whole(mut c: Core, who: Caller, shape: Shape, path: [u8], offset: u64, length: u32) -> files.Reply needs { Host, files.Host } fails { Error } {
+    let most = std.num.min(length, files.MAX_FILE)
+    let size = std.num.min(shape.size + 1, most)
+    let start = std.num.min(offset, files.MAX_FILE.to_u64()).to_u32()
+    let reply = c.file(who, files.Request { op: .Read, path, start, end: size, output: .Runs })?
+    if c.tree.data_len(reply) > shape.size.to_u64() { fail .Limit }
+    reply
+}
+
+const ENCODINGS: [str; 3] = ["utf8", "utf-8", "buffer"]
+
+fn Core.guest_read(mut c: Core, who: Caller, shape: Shape, d: sdk.json.Doc, mut out: Vec<u8>) needs { Host, files.Host } fails { Error } {
+    strict(d, ["encoding", "range"], false)?
+    let f = inputs(d, ["path", "encoding", "range"], 1)?
+    let path = bytes_at(d, f[0])?
+    let encoding: u32 = 2
+    if f[1] != sdk.json.NONE_INDEX { encoding = d.choice(f[1], ENCODINGS) catch { e => { fail refused(e) } } }
+    let offset: u64 = 0
+    let length: u32 = 4294967295
+    if f[2] != sdk.json.NONE_INDEX {
+        let g = d.fields(f[2], ["offset", "length"], false) catch { e => { fail refused(e) } }
+        for m in g { if m == sdk.json.NONE_INDEX { fail .Other } }
+        offset = d.unsigned(g[0], std.u64.MAX) catch { e => { fail refused(e) } }
+        length = u32_at(d, g[1], 0)?
+    }
+    let reply = c.read_whole(who, shape, path, offset, length)?
+    if shape.binary { return c.tree.append_data(reply, mut out) }
+    let data: Vec<u8> = []
+    c.tree.append_data(reply, mut data)
+    if encoding == 2 { return sdk.json.push_bytes(mut out, data) }
+    sdk.json.push_string(mut out, node_text(data))
+}
+
+const FLAGS: [str; 8] = ["a", "a+", "ax", "ax+", "w", "w+", "wx", "wx+"]
+const MODES: [str; 3] = ["create", "replace", "upsert"]
+
+fn Core.guest_write(mut c: Core, who: Caller, shape: Shape, append: bool, d: sdk.json.Doc, payload: [u8], mut out: Vec<u8>) needs { Host, files.Host } fails { Error } {
+    strict(d, ["flag", "mode"], true)?
+    let f = if shape.binary { inputs(d, ["path", "flag", "mode"], 1)? } else { inputs(d, ["path", "flag", "mode", "data"], 1)? }
+    let path = bytes_at(d, f[0])?
+    let flag: u32 = if append { 0 } else { 4 }
+    if f[1] != sdk.json.NONE_INDEX { if !d.is_null(f[1]) { flag = d.choice(f[1], FLAGS) catch { e => { fail refused(e) } } } }
+    let mode: u32 = 2
+    if f[2] != sdk.json.NONE_INDEX { mode = d.choice(f[2], MODES) catch { e => { fail refused(e) } } }
+    let own: Vec<u8> = []
+    if !shape.binary {
+        if f[3] == sdk.json.NONE_INDEX { fail .Other }
+        own = bytes_at(d, f[3])?
+    }
+    let data: [u8] = if shape.binary { payload } else { own }
+    let op: files.Operation = if flag < 2 { .Append } else if flag != 4 && flag != 5 || mode == 0 { .Put } else if mode == 1 { .Overwrite } else { .Upsert }
+    let result = c.change(who, files.Request { op, path, a: data }, .None)?
+    if shape.host { return push_commit(shape, result, mut out) }
+    if result.status == .Conflict { fail .Exists }
+    out.push_bytes("null")
+}
+
+fn Core.guest_list(mut c: Core, who: Caller, shape: Shape, glob: bool, d: sdk.json.Doc, mut out: Vec<u8>) needs { Host, files.Host } fails { Error } {
+    let f = inputs(d, ["path", "withFileTypes"], 1)?
+    let path = bytes_at(d, f[0])?
+    let typed = bool_at(d, f[1], false)?
+    c.push_list(who, shape.size, path, if glob { .Glob } else if typed { .Typed } else { .Names }, mut out)?
+}
+
+@derive(Copy, Eq)
+enum Format { Glob, Names, Typed, Workspace }
+
+fn Core.push_list(mut c: Core, who: Caller, size: u32, path: [u8], format: Format, mut out: Vec<u8>) needs { Host, files.Host } fails { Error } {
+    let op: files.Operation = if format == .Glob { .Glob } else { .List }
+    let reply = c.file(who, files.Request { op, path, output: .Within(size) })?
+    let names = reply_bytes(c.tree, reply)
+    out.push('[')
+    let from: u64 = 0
+    let first = true
+    for i in 0..names.len() + 1 {
+        if i < names.len() && names[i] != 0 { continue }
+        let name = names[from..i]
+        from = i + 1
+        if name.is_empty() { continue }
+        let kind: u32 = 0
+        if format == .Typed || format == .Workspace {
+            let child: Vec<u8> = []
+            if path != b"." {
+                child.push_bytes(path)
+                child.push('/')
+            }
+            child.push_bytes(name)
+            if child.len() > files.MAX_PATH { fail .Limit }
+            kind = c.stat(who, child, false)?.kind
+        }
+        if !std.bytes.is_valid_utf8(name) { fail .InvalidText }
+        if !first { out.push(',') }
+        first = false
+        match format {
+            .Glob | .Names => sdk.json.push_string(mut out, name),
+            .Typed => {
+                out.push_bytes("{\"name\":")
+                sdk.json.push_string(mut out, name)
+                out.push_bytes(",\"type\":\"")
+                out.push_bytes(KINDS[kind.to_u64()])
+                out.push_bytes("\"}")
+            },
+            .Workspace => {
+                out.push('[')
+                sdk.json.push_string(mut out, name)
+                out.push_bytes(if kind == 1 { ",\"dir\"]" } else if kind == 2 { ",\"link\"]" } else { ",\"file\"]" })
+            },
+        }
+    }
+    out.push(']')
+}
+
+/// The most bytes `rest` holds of one UTF-8 scalar, and whether they form it.
+fn scalar_part(rest: [u8]) -> (u64, bool) {
+    let b = rest[0]
+    let len: u64 = if b < 0x80 { 1 } else if b >= 0xC2 && b <= 0xDF { 2 } else if b >= 0xE0 && b <= 0xEF { 3 } else if b >= 0xF0 && b <= 0xF4 { 4 } else { 0 }
+    let used: u64 = 1
+    while used < len && used < rest.len() {
+        let c = rest[used]
+        if c < 0x80 || c > 0xBF { break }
+        if used == 1 {
+            if b == 0xE0 && c < 0xA0 || b == 0xED && c >= 0xA0 { break }
+            if b == 0xF0 && c < 0x90 || b == 0xF4 && c >= 0x90 { break }
+        }
+        used += 1
+    }
+    (used, used == len)
+}
+
+/// Bytes as text, with a replacement character for each maximal invalid part, as Node's Buffer
+/// decodes them.
+fn node_text(data: [u8]) -> Vec<u8> {
+    if std.bytes.is_valid_utf8(data) { return data.to_vec() }
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < data.len() {
+        let part = scalar_part(data[i..])
+        if part.1 { out.push_bytes(data[i..i + part.0]) } else { out.push_bytes("\u{fffd}") }
+        i += part.0
+    }
+    out
+}
