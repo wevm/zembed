@@ -101,11 +101,11 @@ test "a collection that C does not drive keeps the guest object of an instance t
 }
 
 // Little but the results fills the heap, so most collections interrupt the copy of one. A second read
-// would lose 256 bytes of the input.
+// would lose 128 bytes of the input. The 125,000 calls are more than the boxes that a process may hold.
 test "C runs once when its result needs a collection" {
     provide { Bridge } {
         let m = machine(python.Options { memory: 6_291_456, fuel: 1_000_000_000, c_heap: 4_194_304, stdin: Vec.filled(16_000_000, 97) })
-        let source = "import _capi_test as t\nn = 0\nwhile got := t.c_read_stdin(256): n += len(got)\nprint(n)\n"
+        let source = "import _capi_test as t\nn = 0\nwhile got := t.c_read_stdin(128): n += len(got)\nprint(n)\n"
         assert finish(mut m, source, 100_000, { _ => python.unreachable() }).stdout == b"16000000\n"
         assert m.vm.collections > 4
     }

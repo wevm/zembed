@@ -10,8 +10,7 @@ priv fn boxed(move m: python.Machine) -> u64 {
 }
 
 priv fn unboxed(raw: u64) -> python.Machine {
-    let Held { machine } = python.must(std.hot.try_box_take<Held>(raw))
-    let _ = std.hot.try_box_drop<Held>(raw)
+    let Held { machine } = python.must(std.hot.try_box_into_inner<Held>(raw))
     let .Ok(m) = try machine.pop() else { return python.unreachable() }
     m
 }
