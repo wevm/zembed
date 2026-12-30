@@ -3,8 +3,12 @@
 namespace shell.date
 
 const DAY: i64 = 86400
-/// The most hours or minutes that a zone's text sets, which keeps offsets far from overflow.
-const MAX_PART: i64 = 1_000_000_000
+/// The last second GNU date prints, whose year less 1900 fills a C int. A time further from the epoch
+/// is out of range.
+const MAX_SECONDS: i64 = 67_768_036_191_676_799
+/// The largest year, month, day, hour, minute or second that a date takes. The seconds of two such
+/// fields stay inside 64 bits.
+const MAX_FIELD: i64 = 1 << 36
 
 @derive(Copy, Eq)
 enum Rule { Fixed, Us, Eu }
@@ -42,7 +46,7 @@ const NAMED: [Named; 26] = [
 priv fn take_number(s: [u8], mut i: u64) -> i64 {
     let v: i64 = 0
     while i < s.len() && shell.is_digit(s[i]) {
-        v = std.num.min(v * 10 + (s[i] - '0').to_i64(), MAX_PART)
+        v = std.num.min(v * 10 + (s[i] - '0').to_i64(), MAX_FIELD)
         i += 1
     }
     v
@@ -64,7 +68,8 @@ priv fn zone_of(spec: [u8]) -> Zone {
     let hours = take_number(spec, mut i)
     let minutes: i64 = 0
     if i < spec.len() && spec[i] == ':' { i += 1; minutes = take_number(spec, mut i) }
-    z.std_off = sign * (hours * 3600 + minutes * 60)
+    // glibc caps an offset at 24 hours and 59 minutes.
+    z.std_off = sign * (std.num.min(hours, 24) * 3600 + std.num.min(minutes, 59) * 60)
     z.dst_off = z.std_off
     let start = i
     while i < spec.len() && shell.is_alpha(spec[i]) { i += 1 }
@@ -108,9 +113,7 @@ fn plain_day(year: i64, month: i64, day: i64) -> i64 {
     era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468
 }
 
-/// Whether daylight saving time holds at `t`, in seconds since the epoch. A time at the edge of 64
-/// bits wraps.
-@overflow(wrap)
+/// Whether daylight saving time holds at `t`, in seconds since the epoch.
 priv fn Zone.is_daylight(z: Zone, t: i64) -> bool {
     if z.rule == .Fixed { return false }
     let year = shell.civil(t + z.std_off).year
@@ -124,8 +127,28 @@ pub fn Zone.offset(z: Zone, t: i64) -> i64 { if z.is_daylight(t) { z.dst_off } e
 /// The name of the zone at `t`.
 pub fn Zone.name(z: Zone, t: i64) -> [u8] from { z } { if z.is_daylight(t) { z.dst_name } else { z.std_name } }
 
+/// `t`, or nothing if it is out of range.
+pub fn in_range(t: i64) -> Option<i64> { if t < -MAX_SECONDS || t > MAX_SECONDS { .None } else { .Some(t) } }
+
+/// The local fields of an instant.
+@derive(Copy)
+struct Fields { year: i64, month: i64, day: i64, hour: i64, minute: i64, second: i64 }
+
+fn Fields.of(t: i64, z: Zone) -> Fields {
+    let c = shell.civil(t + z.offset(t))
+    Fields { year: c.year, month: c.month.to_i64(), day: c.day, hour: c.hour, minute: c.minute, second: c.second }
+}
+
+/// The local time that the fields name, in seconds, or nothing if a field or the time is out of range.
+fn Fields.wall(f: Fields) -> Option<i64> {
+    for part in [f.year, f.month, f.day, f.hour, f.minute, f.second] { if part < -MAX_FIELD || part > MAX_FIELD { return .None } }
+    in_range(days_from(f.year, f.month, f.day) * DAY + f.hour * 3600 + f.minute * 60 + f.second)
+}
+
+/// The instant that the fields name, or nothing if it is out of range.
+fn Fields.instant(f: Fields, z: Zone) -> Option<i64> { in_range(z.instant(f.wall()?)) }
+
 /// The instant that a local time names.
-@overflow(wrap)
 fn Zone.instant(z: Zone, wall: i64) -> i64 {
     let guess = wall - z.std_off
     if z.is_daylight(guess - (z.dst_off - z.std_off)) { wall - z.dst_off } else { guess }

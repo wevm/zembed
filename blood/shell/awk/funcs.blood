@@ -315,6 +315,8 @@ priv fn make_time(s: [u8]) -> f64 {
         let from = i
         while i < s.len() && !is_blank(s[i]) { i += 1 }
         let .Some(n) = shell.parse_i64(s[from..i]) else { return -1.0 }
+        // C's `struct tm` holds each part in an int, so gawk refuses a larger one too.
+        if n < std.i32.MIN.to_i64() || n > std.i32.MAX.to_i64() { return -1.0 }
         parts.push(n)
     }
     (shell.date.plain_day(parts[0], parts[1], parts[2]) * 86400 + parts[3] * 3600 + parts[4] * 60 + parts[5]).to_f64()
@@ -384,10 +386,11 @@ priv fn Machine.sort(mut m: Machine, args: [Item], keys: bool) -> Value fails { 
     count(values.len())
 }
 
-/// Numbers come before strings.
+/// Numbers come before strings, and a NaN after every other number.
 priv fn sort_order(s: Store, x: Value, y: Value) -> std.Ordering {
     if (x.kind == .Text) != (y.kind == .Text) { return if y.kind == .Text { .Less } else { .Greater } }
-    s.compare(x, y, Text {})
+    if s.compare(x, y, Text {}) is .Some(order) { return order }
+    if !x.n.is_nan() { .Less } else if y.n.is_nan() { .Equal } else { .Greater }
 }
 
 /// The result of a function of `x`. awk prints the sign of a NaN: that of `x`, or the one that the

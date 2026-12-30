@@ -2,30 +2,12 @@
 // and the input format of `-f`.
 namespace shell.date
 
-/// The local fields of an instant.
-@derive(Copy)
-priv struct Fields { year: i64, month: i64, day: i64, hour: i64, minute: i64, second: i64 }
-
-priv fn Fields.of(t: i64, z: Zone) -> Fields {
-    let c = shell.civil(t.wrapping_add(z.offset(t)))
-    Fields { year: c.year, month: c.month.to_i64(), day: c.day, hour: c.hour, minute: c.minute, second: c.second }
-}
-
-/// The instant that the fields name, or nothing for one outside 64 bits.
-priv fn Fields.instant(f: Fields, z: Zone) -> Option<i64> {
-    let limit: i64 = 1 << 38
-    let wide = f.year.abs() > limit || f.month.abs() > limit || f.day.abs() > limit * 64
-    if wide || f.hour.abs() > limit * 4096 || f.minute.abs() > limit << 16 || f.second.abs() > limit << 22 { return .None }
-    let days = days_from(f.year, f.month, f.day)
-    if days.abs() > limit * 128 { return .None }
-    .Some(z.instant(days * DAY + f.hour * 3600 + f.minute * 60 + f.second))
-}
-
 /// Applies `[+|-]N[ymwdHMS]`: a sign adds, and no sign sets the field.
 pub fn adjust(spec: [u8], t: i64, z: Zone) -> Option<i64> {
     if spec.len() < 2 { return .None }
     let sets = spec[0] != '-' && spec[0] != '+'
     let n = shell.parse_i64(spec[if sets { 0 } else { 1 }..spec.len() - 1])?
+    if n < -MAX_FIELD || n > MAX_FIELD { return .None }
     let f = Fields.of(t, z)
     let unit = spec[spec.len() - 1]
     if sets {
@@ -40,29 +22,23 @@ pub fn adjust(spec: [u8], t: i64, z: Zone) -> Option<i64> {
         }
         return f.instant(z)
     }
-    if n.abs() > 1 << 53 { return .None }
     let by = if spec[0] == '-' { 0 - n } else { n }
     match unit {
         'y' | 'm' => {
             let months = f.year * 12 + f.month - 1 + by * if unit == 'y' { 12 } else { 1 }
             f.year = shell.div_floor(months, 12)
+            if f.year.abs() > MAX_FIELD - 1 { return .None }
             f.month = shell.mod_floor(months, 12) + 1
             f.day = std.num.min(f.day, days_from(f.year, f.month + 1, 1) - days_from(f.year, f.month, 1))
         }
         'w' => f.day += by * 7
         'd' => f.day += by
-        'H' => return later(t, by, 3600)
-        'M' => return later(t, by, 60)
-        'S' => return later(t, by, 1)
+        'H' => return in_range(t + by * 3600)
+        'M' => return in_range(t + by * 60)
+        'S' => return in_range(t + by)
         _ => return .None
     }
     f.instant(z)
-}
-
-/// The time `n` units of `size` seconds after `t`.
-priv fn later(t: i64, n: i64, size: i64) -> Option<i64> {
-    let moved = try { t.checked_add(n.checked_mul(size)?)? }
-    if moved is .Ok(v) { .Some(v) } else { .None }
 }
 
 /// Reads `[[[mm]dd]HH]MM[[cc]yy][.ss]` over the time `t`.
@@ -123,7 +99,7 @@ pub fn strptime(fmt: [u8], text: [u8], t: i64, z: Zone) -> Option<i64> {
             'H' => f.hour = v
             'M' => f.minute = v
             'S' => f.second = v
-            's' => return .Some(v)
+            's' => return in_range(v)
             _ => return .None
         }
     }
