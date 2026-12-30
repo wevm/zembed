@@ -70,7 +70,7 @@ fn writeStashLog(r: *const Repo, lines: []const Bytes) Error!void {
 pub fn stash(c: *Ctx, args: []const Bytes) Error!u8 {
     assert(args.len <= max_len);
     assert(args.len > 0);
-    var r = (try c.need()) orelse return 128;
+    var r = (try c.needWork()) orelse return 128;
     var quiet = false;
     var message: ?Bytes = null;
     var sub: Bytes = "push";
@@ -511,7 +511,7 @@ fn pushOne(
 pub fn rebase(c: *Ctx, args: []const Bytes) Error!u8 {
     assert(args.len <= max_len);
     assert(args.len > 0);
-    var r = (try c.need()) orelse return 128;
+    var r = (try c.needWork()) orelse return 128;
     var quiet = false;
     var upstream: ?Bytes = null;
     for (args[1..]) |arg| {
