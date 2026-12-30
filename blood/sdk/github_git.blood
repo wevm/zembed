@@ -1,4 +1,4 @@
-// Ports the `.git` directory of src/sdk/github.zig at 0d603e44: a shallow repository whose HEAD is
+// Ports the `.git` directory of src/sdk/github.zig at 3f7b3592: a shallow repository whose HEAD is
 // the pinned commit.
 //
 // One request lists up to 100 commits, and HEAD's trees and the index come from the file list. An
@@ -135,15 +135,14 @@ fn GitHub.load_history(mut g: GitHub) needs { Fetcher } fails { files.Error } {
     let size = std.num.min(most, 100)
     // Each pass reads one full page or ends the loop.
     while g.commits.len() < most {
-        // A page past its size leaves no page number to go on with.
-        if g.commits.len() % size != 0 { fail .Storage }
+        assert g.commits.len() % size == 0
         let url = g.api("commits?sha=")
         url.push_bytes(g.commit)
         url.push_bytes("&per_page=")
         sdk.json.push_u64(mut url, size)
         url.push_bytes("&page=")
         sdk.json.push_u64(mut url, g.commits.len() / size + 1)
-        if g.load_page(url)? < size { break }
+        if g.load_page(url, size)? < size { break }
     }
     let head = sdk.history.parse_oid(g.commit) ?? { fail .Storage }
     let root: Option<[u8; 20]> = match g.commits.get_view(name_of(head)) {
@@ -158,10 +157,12 @@ fn GitHub.load_history(mut g: GitHub) needs { Fetcher } fails { files.Error } {
     g.listed = true
 }
 
-/// Reads one page whole or not at all, and returns the commits it held.
-fn GitHub.load_page(mut g: GitHub, url: [u8]) -> u64 needs { Fetcher } fails { files.Error } {
+/// Reads one page of at most `size` commits whole or not at all, and returns the commits it held.
+/// A longer page would shift every later one, so it is no reply to the request.
+fn GitHub.load_page(mut g: GitHub, url: [u8], size: u64) -> u64 needs { Fetcher } fails { files.Error } {
     let body = g.get(url, MAX_SHORT, JSON)?
     let page = read_commits(body)?
+    if page.len() > size { fail .Storage }
     let fresh: Vec<Listed> = []
     for item in page {
         if g.commits.len() + fresh.len() == g.options.history.to_u64() { break }
@@ -236,6 +237,7 @@ fn commit_of(sha: [u8; 20], json: sdk.history.Commit) -> Vec<u8> fails { files.E
     if sdk.history.parse_oid(json.tree).is_none() { fail .Storage }
     for parent in json.parents { if sdk.history.parse_oid(parent).is_none() { fail .Storage } }
     let .Some(text) = sdk.history.commit_text(sha, json) else { fail .Storage }
+    // A signed payload is GitHub's text, so its lines have had no check.
     if sdk.history.links(text).is_none() { fail .Storage }
     text
 }
