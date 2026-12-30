@@ -96,7 +96,25 @@ fn answer(call: shell.HostCall) -> shell.HostReply {
     let name = call.argv[0][..]
     let out: Vec<u8> = []
     let r = shell.HostReply { status: .Some(0) }
-    if name == b"hcat" || name == b"curl" || shell.ends(name, ".py") {
+    if name == b"curl" {
+        if shell.curl_command(call.argv) is .Get { url, quiet, show_error, fail_on_error, output } {
+            out.push_bytes("url=")
+            out.push_bytes(url)
+            out.push_bytes(" out=")
+            out.push_bytes(output ?? b"<none>".to_vec())
+            out.push_bytes(" f=")
+            put_flag(mut out, fail_on_error)
+            out.push_bytes(" quiet=")
+            put_flag(mut out, quiet)
+            out.push_bytes(" show=")
+            put_flag(mut out, show_error)
+            out.push('\n')
+        } else { r.status = .None }
+    } else if shell.starts(name, "python") {
+        out.push_bytes("python ")
+        put_flag(mut out, shell.python_command(call.argv))
+        out.push('\n')
+    } else if name == b"hcat" || shell.ends(name, ".py") {
         for a in call.argv { out.push_bytes(a); out.push(' ') }
         out.push(':')
         out.push_bytes(call.stdin)

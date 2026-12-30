@@ -34,7 +34,8 @@ pub struct Outcome {
     volume: Option<files.Volume> = Option.None
 }
 
-pub struct Process { sh: Shell, ended: bool = false, limited: bool = false }
+/// `argv` waits for the first `advance`, which starts the program over the volume of that call.
+pub struct Process { sh: Shell, argv: Option<Vec<Vec<u8>>>, ended: bool = false, limited: bool = false }
 
 pub fn Process.new(move c: Config) -> Process needs { Host } {
     let sh = Shell.new()
@@ -55,14 +56,7 @@ pub fn Process.new(move c: Config) -> Process needs { Host } {
     sh.env.arg0 = c.name
     sh.env.fds = [.In(sh.stdin), .Out(sh.stdout), .Out(sh.stderr)]
     for e in c.env { sh.export_text(e.name, e.value) }
-    sh.now = sh.clock_now()
-    sh.k.start_ns = sh.now
-    let p = Process { sh }
-    if p.sh.start(c.argv) is .Some(status) {
-        p.sh.status = status
-        p.ended = true
-    }
-    p
+    Process { sh, argv: .Some(c.argv) }
 }
 
 /// Starts the main program. Returns the status if the arguments end the run.
@@ -89,6 +83,14 @@ priv fn Shell.start_main(mut sh: Shell, l: Launch) needs { Host } fails { Error 
 /// Runs until the script ends (true), or until `steps` are spent or the host has to answer
 /// `asks` (false).
 pub fn Process.advance(mut p: Process, steps: Option<u64>) -> bool needs { Host } {
+    if std.mem.take(mut p.argv) is .Some(argv) {
+        p.sh.now = p.sh.clock_now()
+        p.sh.k.start_ns = p.sh.now
+        if p.sh.start(argv) is .Some(status) {
+            p.sh.status = status
+            p.ended = true
+        }
+    }
     if p.ended { return true }
     p.sh.k.steps = steps
     p.ended = match try p.sh.schedule() {
