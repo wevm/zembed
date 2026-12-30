@@ -1,0 +1,341 @@
+// Ports src/shell/awk/io.zig at 540b43a6: records from the operands and standard input, the splitting
+// of fields, `getline` in its three forms, `print` and `printf` with their redirections, and the
+// commands of `system` and of pipes.
+//
+// A command runs to its end in a shell of its own before its output is read. Output to a pipe collects
+// until the pipe closes, and then the command runs with it as standard input.
+namespace shell.awk
+
+/// Input in a segment of the store, and how far it is read.
+@derive(Copy)
+struct Source { segment: u32, at: u64 = 0 }
+
+@derive(Copy, Eq)
+enum StreamKind { Read, File, Pipe }
+
+struct Stream { name: Vec<u8>, kind: StreamKind, source: Source = Source { segment: KEPT }, output: Vec<u8> = [], status: u8 = 0 }
+
+/// Splits `t` into `parts` as the FS `fs` does: a space splits at runs of blanks, an empty FS into
+/// characters, another byte at itself, and a longer FS is a regular expression. In paragraph mode a
+/// newline also separates.
+fn Machine.split(mut m: Machine, t: Text, fs: Text, paragraph: bool) fails { shell.Error } {
+    if fs.n < 2 {
+        let parts = std.mem.take(mut m.parts)
+        let separator = m.store.bytes(fs)
+        if separator == b" " {
+            split_blanks(m.store.bytes(t), t, mut parts)
+        } else if separator.is_empty() {
+            split_characters(m.store.bytes(t), t, mut parts)
+        } else if separator[0] != '\\' && t.n > 0 {
+            split_at(m.store.bytes(t), t, separator[0], paragraph, mut parts)
+        }
+        let byte = separator.is_empty() || separator[0] != '\\'
+        m.parts = parts
+        if byte { return }
+    }
+    if t.n == 0 { return }
+    let source = fs
+    if paragraph {
+        let text = shell.concat(["(", m.store.bytes(fs), ")|\n"])
+        source = m.store.put(text)?
+    }
+    let re = m.regex_of_text(source)?
+    m.split_by(t, re)?
+}
+
+/// A part of a text.
+@inline
+fn Text.part(t: Text, from: u64, to: u64) -> Text { Text { segment: t.segment, at: t.at + from.to_u32(), n: (to - from).to_u32() } }
+
+priv fn split_blanks(s: [u8], t: Text, mut parts: Vec<Text>) {
+    let i: u64 = 0
+    while true {
+        while i < s.len() && is_blank(s[i]) { i += 1 }
+        if i == s.len() { return }
+        let from = i
+        while i < s.len() && !is_blank(s[i]) { i += 1 }
+        parts.push(t.part(from, i))
+    }
+}
+
+priv fn split_characters(s: [u8], t: Text, mut parts: Vec<Text>) {
+    let i: u64 = 0
+    while i < s.len() {
+        let end = std.num.min(i + shell.announced_len(s, i), s.len())
+        parts.push(t.part(i, end))
+        i = end
+    }
+}
+
+priv fn split_at(s: [u8], t: Text, c: u8, paragraph: bool, mut parts: Vec<Text>) {
+    let from: u64 = 0
+    for i in 0..s.len() {
+        if s[i] == c || paragraph && s[i] == '\n' { parts.push(t.part(from, i)); from = i + 1 }
+    }
+    parts.push(t.part(from, s.len()))
+}
+
+/// Splits `t` at the matches of a regular expression that are not empty.
+fn Machine.split_by(mut m: Machine, t: Text, re: u32) fails { shell.Error } {
+    let start: u64 = 0
+    let from: u64 = 0
+    let len = t.n.to_u64()
+    while from <= len {
+        let .Some(at) = m.find(re, t, from)? else { break }
+        if at.end == at.start { from = at.start + 1; continue }
+        m.parts.push(t.part(start, at.start))
+        start = at.end
+        from = at.end
+    }
+    m.parts.push(t.part(start, len))
+}
+
+/// Reads the next record of a source as RS separates it, and sets RT.
+priv fn Machine.read_record(mut m: Machine, mut from: Source) -> Option<Text> fails { shell.Error } {
+    let rs = m.special(RS)?
+    let len = m.store.segments[from.segment].len()
+    let whole = Text { segment: from.segment, at: 0, n: len.to_u32() }
+    let start = from.at
+    if rs.n == 0 { return m.read_paragraph(mut from, whole)? }
+    if start >= len { return .None }
+    if rs.n == 1 {
+        let end = shell.find_or_end(m.store.segments[from.segment], start, m.store.bytes(rs)[0])
+        from.at = std.num.min(end + 1, len)
+        m.set_global(RT, text(if end == len { Text {} } else { rs }))?
+        return .Some(whole.part(start, end))
+    }
+    let re = m.regex_of_text(rs)?
+    let at = start
+    while at <= len {
+        let .Some(found) = m.find(re, whole, at)? else { break }
+        if found.end == found.start { at = found.start + 1; continue }
+        from.at = found.end
+        m.set_global(RT, text(whole.part(found.start, found.end)))?
+        return .Some(whole.part(start, found.start))
+    }
+    from.at = len
+    m.set_global(RT, text(Text {}))?
+    .Some(whole.part(start, len))
+}
+
+/// Reads a record that blank lines end.
+priv fn Machine.read_paragraph(mut m: Machine, mut from: Source, whole: Text) -> Option<Text> fails { shell.Error } {
+    let len = whole.n.to_u64()
+    let data = m.store.segments[from.segment][..]
+    let start = from.at
+    while start < len && data[start] == '\n' { start += 1 }
+    from.at = start
+    if start == len { return .None }
+    let end = len
+    let stop = len
+    if shell.find_text(data, start, "\n\n") is .Some(at) {
+        end = at
+        stop = at
+        while stop < len && data[stop] == '\n' { stop += 1 }
+    } else {
+        while end > start && data[end - 1] == '\n' { end -= 1 }
+    }
+    from.at = stop
+    m.set_global(RT, text(whole.part(end, stop)))?
+    .Some(whole.part(start, end))
+}
+
+/// Applies a `name=value` operand. Returns false if `arg` is none.
+fn Machine.set_operand(mut m: Machine, arg: [u8]) -> bool fails { shell.Error } {
+    let eq = shell.find_or_end(arg, 0, '=')
+    let name = arg[..eq]
+    if eq == arg.len() || !shell.is_name(name) { return false }
+    let value = unescape(arg[eq + 1..])
+    for k in 0..m.p.globals.len() {
+        if m.p.globals[k] != name { continue }
+        if m.globals[k] is .Arr(_) { fail m.fatal(["cannot use array `", name, "' as a scalar"]) }
+        let t = m.store.put(value)?
+        m.set_global(k.to_u32(), m.store.input(t))?
+        break
+    }
+    true
+}
+
+/// Reads the next record of the main input, which its operands make up, and counts it.
+fn Machine.next_record(mut m: Machine, mut sh: shell.Shell) -> Option<Text> needs { shell.Host } fails { shell.Error } {
+    while true {
+        if m.source is .Some(from) {
+            let source = from
+            let record = m.read_record(mut source)?
+            if record is .Some(_) {
+                m.source = .Some(source)
+                m.bump(NR)
+                m.bump(FNR)
+                return record
+            }
+            m.source = .None
+        }
+        if !m.open_next(mut sh)? { return .None }
+    }
+    .None
+}
+
+priv fn Machine.bump(mut m: Machine, slot: u32) {
+    let n = if m.globals[slot] is .Val(v) { m.store.number(v) } else { 0.0 }
+    m.globals[slot] = .Val(num(n + 1.0))
+}
+
+/// Opens the next file of the operands. Returns false at the end of the input.
+priv fn Machine.open_next(mut m: Machine, mut sh: shell.Shell) -> bool needs { shell.Host } fails { shell.Error } {
+    let argc = if m.globals[ARGC] is .Val(v) { m.store.number(v) } else { 0.0 }
+    while m.operand.to_f64() < argc {
+        m.operand += 1
+        let .Arr(argv) = m.globals[ARGV] else { continue }
+        let (key, hash) = m.count_key(m.operand - 1)?
+        let .Some(i) = m.arrays[argv].find(m.store, m.store.bytes(key), hash) else { continue }
+        let name = m.to_text(m.arrays[argv].entries[i].value)?
+        let arg = m.store.bytes(name).to_vec()
+        if arg.is_empty() || m.set_operand(arg)? { continue }
+        m.any_file = true
+        if arg == b"-" || arg == b"/dev/stdin" {
+            m.source = .Some(Source { segment: m.store.add(sh.take_input()) })
+        } else {
+            let read = try sh.read_path(arg)
+            if read is .Ok(data) { m.source = .Some(Source { segment: m.store.add(data.clone()) }) }
+            if read is .Err(e) {
+                let why = if e == .File(.IsDirectory) { "Is a directory" } else { "No such file or directory" }
+                m.message = shell.concat(["awk: fatal: cannot open file `", arg, "' for reading: ", why, "\n"])
+                fail .Discard
+            }
+        }
+        m.set_global(FILENAME, text(name))?
+        m.globals[FNR] = .Val(num(0.0))
+        return true
+    }
+    if m.any_file { return false }
+    m.any_file = true
+    m.source = .Some(Source { segment: m.store.add(sh.take_input()) })
+    true
+}
+
+fn Machine.getline(mut m: Machine, mut sh: shell.Shell, op: Op) needs { shell.Host } fails { shell.Error } {
+    let item = Item.Nothing
+    let name = Text {}
+    // A file's name is on top of its variable, and a command below it.
+    if op == .GetlineFile { let v = m.pop_value()?; name = m.to_text(v)? }
+    item = m.pop()
+    if op == .GetlineMain {
+        let record = m.next_record(mut sh)?
+        m.deliver(item, record)?
+        return
+    }
+    if op == .GetlineCommand { let v = m.pop_value()?; name = m.to_text(v)? }
+    let .Some(k) = m.open_read(mut sh, m.store.bytes(name).to_vec(), op == .GetlineCommand)? else {
+        m.push_value(num(-1.0))?
+        return
+    }
+    let source = m.streams[k].source
+    let record = m.read_record(mut source)?
+    m.streams[k].source = source
+    if record is .Some(_) && op == .GetlineCommand { m.bump(NR) }
+    m.deliver(item, record)?
+}
+
+/// Stores what `getline` read in its variable, or in `$0`, and pushes its result.
+priv fn Machine.deliver(mut m: Machine, item: Item, record: Option<Text>) fails { shell.Error } {
+    let .Some(t) = record else { m.push_value(num(0.0))?; return }
+    match item {
+        .Var(_) | .Elem { .. } | .Field(_) => m.assign(item, m.store.input(t))?
+        _ => m.set_record(t)?
+    }
+    m.push_value(num(1.0))?
+}
+
+priv fn Machine.stream(m: Machine, name: [u8]) -> Option<u64> {
+    for k in 0..m.streams.len() { if m.streams[k].name == name { return .Some(k) } }
+    .None
+}
+
+/// The stream that reads a file, or the output of a command.
+priv fn Machine.open_read(mut m: Machine, mut sh: shell.Shell, name: [u8], command: bool) -> Option<u64> needs { shell.Host } fails { shell.Error } {
+    if m.stream(name) is .Some(k) { return if m.streams[k].kind == .Read { .Some(k) } else { .None } }
+    let status: u8 = 0
+    let data: Vec<u8> = []
+    if command {
+        let r = sh.run_apart(name, "")
+        let _ = try sh.write(2, r.stderr)
+        status = r.status
+        data = r.stdout
+    } else {
+        let .Ok(bytes) = try sh.read_path(name) else { return .None }
+        data = bytes.clone()
+    }
+    let source = Source { segment: m.store.add(data) }
+    m.streams.push(Stream { name: name.to_vec(), kind: .Read, source, status })
+    .Some(m.streams.len() - 1)
+}
+
+/// Runs a command and writes its output. Returns its status.
+fn run_command(mut sh: shell.Shell, command: [u8], stdin: [u8]) -> f64 needs { shell.Host } {
+    let r = sh.run_apart(command, stdin)
+    let _ = try sh.write(1, r.stdout)
+    let _ = try sh.write(2, r.stderr)
+    r.status.to_f64()
+}
+
+fn Machine.print(mut m: Machine, mut sh: shell.Shell, inst: Inst) needs { shell.Host } fails { shell.Error } {
+    let to = Text {}
+    if inst.b != TO_OUTPUT { let v = m.pop_value()?; to = m.to_text(v)? }
+    let first = m.stack.len() - inst.a.to_u64()
+    let line = std.mem.take(mut m.line)
+    line.clear()
+    if inst.op == .Printf {
+        let args: Vec<Value> = []
+        for k in first..m.stack.len() { args.push(m.value_of(m.stack[k])?) }
+        let fmt = m.to_text(args[0])?
+        let convfmt = m.special(CONVFMT)?
+        sprintf(mut line, m.store.bytes(fmt), args[1..], m.store, m.store.bytes(convfmt))
+    } else {
+        let ofmt = m.special(OFMT)?
+        let ofs = m.special(OFS)?
+        if inst.a == 0 { line.push_bytes(m.store.bytes(m.record)) }
+        for k in first..m.stack.len() {
+            if k > first { line.push_bytes(m.store.bytes(ofs)) }
+            let v = m.value_of(m.stack[k])?
+            m.store.push_value(mut line, v, ofmt)
+        }
+        let ors = m.special(ORS)?
+        line.push_bytes(m.store.bytes(ors))
+    }
+    m.stack.truncate(first)
+    if inst.b == TO_OUTPUT { let _ = try sh.write(1, line) } else { m.emit(mut sh, inst.b, m.store.bytes(to).to_vec(), line)? }
+    m.line = line
+}
+
+/// Writes to a file or a pipe.
+priv fn Machine.emit(mut m: Machine, mut sh: shell.Shell, to: u32, name: [u8], line: [u8]) needs { shell.Host } fails { shell.Error } {
+    let open = m.stream(name)
+    if to == TO_PIPE {
+        if open is .None { m.streams.push(Stream { name: name.to_vec(), kind: .Pipe }) }
+        m.streams[open ?? m.streams.len() - 1].output.push_bytes(line)
+        return
+    }
+    let append = to == TO_APPEND || open is .Some(k) && m.streams[k].kind == .File
+    let written = try sh.write_path(if name == b"-" { b"/dev/stdout".to_vec() } else { name.to_vec() }, line, append)
+    if written is .Err(_) { fail m.fatal(["can't redirect to `", name, "'"]) }
+    if open is .None { m.streams.push(Stream { name: name.to_vec(), kind: .File }) }
+}
+
+/// Closes a stream. Returns the status of its command, 0 for a file, or -1 if no stream has the name.
+fn Machine.close(mut m: Machine, mut sh: shell.Shell, name: [u8]) -> f64 needs { shell.Host } {
+    let .Some(k) = m.stream(name) else { return -1.0 }
+    let .Some(s) = m.streams.try_remove(k) else { return -1.0 }
+    match s.kind {
+        .File => 0.0
+        .Read => s.status.to_f64()
+        .Pipe => run_command(mut sh, name, s.output)
+    }
+}
+
+/// Closes every stream, so that the command of each pipe runs.
+fn Machine.close_all(mut m: Machine, mut sh: shell.Shell) needs { shell.Host } {
+    while !m.streams.is_empty() {
+        let name = m.streams[0].name.clone()
+        let _ = m.close(mut sh, name)
+    }
+}

@@ -1,0 +1,129 @@
+// Ports the `hash` builtin of src/shell/hash.zig at 6818f0cd. The table is `Env.hashed`, which
+// `hashed_path` and `put_hashed` in command.blood read and fill.
+namespace shell.cmd.hash
+
+struct Options {
+    reset: bool = false
+    path: Option<Vec<u8>> = Option.None
+    delete: bool = false
+    show: bool = false
+    reuse: bool = false
+    at: u64 = 1
+}
+
+priv fn options(mut sh: shell.Shell, argv: [Vec<u8>]) -> Option<Options> needs { shell.Host } {
+    let o = Options {}
+    while o.at < argv.len() && argv[o.at].len() > 1 && argv[o.at][0] == '-' {
+        let arg = argv[o.at][..]
+        o.at += 1
+        if arg == b"--" { break }
+        for k in 1..arg.len() {
+            match arg[k] {
+                'r' => o.reset = true
+                'd' => o.delete = true
+                't' => o.show = true
+                'l' => o.reuse = true
+                'p' => {
+                    if k + 1 < arg.len() { o.path = .Some(arg[k + 1..].to_vec()) } else if o.at < argv.len() {
+                        o.path = .Some(argv[o.at].clone())
+                        o.at += 1
+                    } else {
+                        sh.fault("hash", ["-p: option requires an argument"])
+                        return .None
+                    }
+                    break
+                }
+                c => {
+                    sh.fault("hash", ["-", [c][..], ": invalid option"])
+                    let _ = try sh.write(2, "hash: usage: hash [-lr] [-p pathname] [-dt] [name ...]\n")
+                    return .None
+                }
+            }
+        }
+    }
+    .Some(o)
+}
+
+priv fn entry(sh: shell.Shell, name: [u8]) -> Option<u64> {
+    for i in 0..sh.env.hashed.len() { if sh.env.hashed[i].name[..] == name { return .Some(i) } }
+    .None
+}
+
+priv fn remove(mut sh: shell.Shell, name: [u8]) -> bool {
+    let .Some(i) = entry(sh, name) else { return false }
+    let _ = try sh.env.hashed.remove(i)
+    true
+}
+
+pub fn run(mut sh: shell.Shell, tree: shell.syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { shell.Host } fails { shell.Error } {
+    let .Some(o) = options(mut sh, argv) else { return .Some(2) }
+    if o.reset { sh.env.hashed.clear() }
+    let names = argv[o.at..]
+    if names.is_empty() {
+        if o.show {
+            sh.fault("hash", ["-t: option requires an argument"])
+            return .Some(1)
+        }
+        if !o.reset && o.path is .None { list(mut sh, o.reuse)? }
+        return .Some(0)
+    }
+    let status: u8 = 0
+    for name in names {
+        if o.path is .Some(path) {
+            if sh.is_dir(path) {
+                sh.fault("hash", [path[..], ": Is a directory"])
+                status = 1
+                continue
+            }
+            let dot = if entry(sh, name) is .Some(i) { sh.env.hashed[i].dot } else { false }
+            sh.put_hashed(name, path, 0, dot)
+            continue
+        }
+        if !o.delete && !o.show {
+            if !learn(mut sh, name)? { status = 1 }
+            continue
+        }
+        let .Some(i) = entry(sh, name) else {
+            sh.fault("hash", [name[..], ": not found"])
+            status = 1
+            continue
+        }
+        if o.delete { let _ = remove(mut sh, name); continue }
+        let path = sh.hashed_path(name) ?? sh.env.hashed[i].path.clone()
+        if o.reuse { sh.print(1, ["builtin hash -p ", path[..], " ", name[..], "\n"])? } else if names.len() > 1 {
+            sh.print(1, [name[..], "\t", path[..], "\n"])?
+        } else { sh.print(1, [path[..], "\n"])? }
+    }
+    .Some(status)
+}
+
+/// Looks a name up again. Returns false after a message if nothing has it.
+priv fn learn(mut sh: shell.Shell, name: [u8]) -> bool needs { shell.Host } fails { shell.Error } {
+    if shell.has_byte(name, '/') || shell.is_builtin(name) || sh.env.functions.has(name) { return true }
+    let _ = remove(mut sh, name)
+    if sh.look_path(name)? is .Some(found) {
+        let runs = !found.script || (if sh.stat(found.path) is .Some(st) { st.meta.mode & 73 != 0 } else { false })
+        if runs {
+            sh.put_hashed(name, found.path, 0, found.dot)
+            return true
+        }
+    }
+    sh.fault("hash", [name, ": not found"])
+    false
+}
+
+priv fn list(mut sh: shell.Shell, reuse: bool) needs { shell.Host } fails { shell.Error } {
+    if sh.env.hashed.is_empty() { return sh.write(1, "hash: hash table empty\n")? }
+    let out: Vec<u8> = []
+    if !reuse { out.push_str("hits\tcommand\n") }
+    for h in sh.env.hashed {
+        if reuse {
+            let quoted = if shell.has_any(h.path, " \t\n'\"\\|&;()<>!{}*[?]^$`~#") { shell.quote(h.path) } else { h.path.clone() }
+            out.push_bytes(shell.concat(["builtin hash -p ", quoted[..], " ", h.name[..], "\n"]))
+        } else {
+            shell.push_padded(mut out, h.hits.to_i64(), 4, ' ')
+            out.push_bytes(shell.concat(["\t", h.path[..], "\n"]))
+        }
+    }
+    sh.write(1, out)?
+}

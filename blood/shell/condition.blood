@@ -1,0 +1,415 @@
+// Ports src/shell/test.zig at 6818f0cd: `test`, `[` and `[[`.
+//
+// Both forms run an operator precedence machine over two stacks, so no expression nests calls.
+namespace shell
+
+const MAX_OPERANDS: u64 = 64
+
+fn is_unary_test(op: [u8]) -> bool { op.len() == 2 && op[0] == '-' && has_byte("abcdefghknoprstuvwxzGLNORS", op[1]) }
+
+fn is_binary_test(op: [u8]) -> bool {
+    among(op, ["=", "==", "!=", "<", ">", "-eq", "-ne", "-lt", "-le", "-gt", "-ge", "-ef", "-nt", "-ot", "=~"])
+}
+
+/// An integer, or the failure `Bad` after a message.
+priv fn Shell.test_integer(mut sh: Shell, name: [u8], text: [u8]) -> i64 needs { Host } fails { Error } {
+    if parse_number(text) is .Some(n) { return n }
+    sh.report([name, ": ", text, ": integer expected"])
+    fail .Bad
+}
+
+/// The value of a unary test of command `name`.
+fn Shell.unary_test(mut sh: Shell, name: [u8], op: u8, arg: [u8]) -> bool needs { Host } fails { Error } {
+    match op {
+        'z' => return arg.is_empty()
+        'n' => return !arg.is_empty()
+        'o' => return sh.option_on(arg)
+        'v' => return sh.is_set(arg)?
+        'R' => return if sh.env.vars.get(arg) is .Some(v) { v.attrs.nameref && !v.attrs.unset } else { false }
+        't' => {
+            let _ = sh.test_integer(name, arg)?
+            return false
+        }
+        _ => {}
+    }
+    if arg.is_empty() { return false }
+    if starts(arg, "/dev/") && has_byte("aeprw", op) {
+        let open = sh.open_fd(arg)
+        if !(open is .Closed) { return sh.test_fd(open, op) }
+        if starts(arg, "/dev/fd/") { return false }
+    }
+    match op {
+        'c' => return among(arg, ["/dev/null", "/dev/zero", "/dev/urandom", "/dev/random"])
+        'a' | 'e' | 'O' | 'G' => return sh.exists(arg)
+        'f' => return sh.exists(arg) && !sh.is_dir(arg)
+        'd' => return sh.is_dir(arg)
+        's' => {
+            if !sh.exists(arg) { return false }
+            if sh.is_dir(arg) { return true }
+            return match try sh.read_path(arg) { .Ok(data) => !data.is_empty(), .Err(_) => false }
+        }
+        'h' | 'L' => return if sh.lstat(arg) is .Some(l) { is_link(l.meta.mode) } else { false }
+        'p' => { if sh.fifo(arg) is .Some(_) { return true } }
+        _ => {}
+    }
+    let .Some(st) = sh.stat(arg) else { return false }
+    let mode = st.meta.mode
+    let kind = mode & files.MODE_TYPE
+    match op {
+        'r' => mode & 292 != 0
+        'w' => mode & 146 != 0
+        'x' => mode & 73 != 0
+        'N' => st.meta.mtime > st.meta.atime
+        'k' => mode & 512 != 0
+        'u' => mode & 2048 != 0
+        'g' => mode & 1024 != 0
+        'p' => kind == 4096
+        'S' => kind == 49152
+        'b' => kind == 24576
+        _ => false
+    }
+}
+
+priv fn Shell.test_fd(sh: Shell, open: Open, op: u8) -> bool {
+    match op {
+        'r' => !(open is .Out(_))
+        'w' => !(open is .In(_))
+        'p' => if open is .In(i) { sh.k.ins[i].pipe } else { false }
+        _ => true
+    }
+}
+
+priv fn Shell.newer(mut sh: Shell, l: [u8], r: [u8]) -> bool needs { Host } {
+    let .Some(x) = sh.stat(l) else { return false }
+    let .Some(y) = sh.stat(r) else { return true }
+    x.meta.mtime > y.meta.mtime
+}
+
+/// The path a stat ends at, after links.
+pub fn Shell.stat_path(mut sh: Shell, path: [u8]) -> Vec<u8> needs { Host } {
+    let full = sh.resolve(path)
+    match try sh.apply(files.Request { op: .Stat, path: full }) {
+        .Ok(r) => sh.k.volume[0].path(r).to_vec()
+        .Err(_) => full
+    }
+}
+
+priv fn Shell.same_file(mut sh: Shell, l: [u8], r: [u8]) -> bool needs { Host } {
+    let .Some(x) = sh.stat(l) else { return false }
+    let .Some(y) = sh.stat(r) else { return false }
+    if sh.stat_path(l) == sh.stat_path(r) { return true }
+    if x.directory || y.directory || x.meta.nlink < 2 { return false }
+    x.meta == y.meta && x.size == y.size
+}
+
+/// Whether a variable, an element or a parameter is set.
+priv fn Shell.is_set(mut sh: Shell, raw: [u8]) -> bool needs { Host } fails { Error } {
+    let name = raw
+    let key: Option<Vec<u8>> = .None
+    if index_of(raw, '[') is .Some(open) && raw[raw.len() - 1] == ']' {
+        name = raw[..open]
+        key = .Some(raw[open + 1..raw.len() - 1].to_vec())
+    }
+    if !name.is_empty() && (name.len() == 1 || is_digit(name[0])) {
+        if parse_u32(name) is .Some(n) { return n.to_u64() <= sh.env.positional.len() }
+    }
+    if key is .None && sh.resolve_ref(name).key is .Some(_) { return false }
+    if key is .Some(k) { key = .Some(sh.subscript_key(name, k)?) }
+    let whole = if key is .Some(k) { is_all(k) } else { false }
+    let v = sh.lookup_var(name, key)?
+    if whole { !v.list.is_empty() } else { v.set }
+}
+
+fn Shell.binary_test(mut sh: Shell, name: [u8], op: [u8], l: [u8], r: [u8]) -> bool needs { Host } fails { Error } {
+    if op == b"=" || op == b"==" { return l == r }
+    if op == b"!=" { return l != r }
+    if op == b"<" { return less(l, r) }
+    if op == b">" { return less(r, l) }
+    if op == b"-ef" { return sh.same_file(l, r) }
+    if op == b"-nt" { return sh.newer(l, r) }
+    if op == b"-ot" { return sh.newer(r, l) }
+    let cond = name == b"[["
+    let x = if cond { sh.arith(l)? } else { sh.test_integer(name, l)? }
+    let y = if cond { sh.arith(r)? } else { sh.test_integer(name, r)? }
+    match op[1] {
+        'e' => x == y
+        'n' => x != y
+        'l' => if op[2] == 't' { x < y } else { x <= y }
+        _ => if op[2] == 't' { x > y } else { x >= y }
+    }
+}
+
+@derive(Copy, Eq)
+enum TestOp { Open, Or, And, Not }
+
+/// Combines the values of an expression by precedence.
+struct Machine { values: Vec<bool> = [], ops: Vec<TestOp> = [] }
+
+priv fn test_rank(op: TestOp) -> u32 { match op { .Open => 0, .Or => 1, .And => 2, .Not => 3 } }
+
+priv fn Machine.value(mut m: Machine, v: bool) fails { Error } {
+    if m.values.len() >= MAX_OPERANDS { fail .Limit }
+    m.values.push(v)
+}
+
+priv fn Machine.apply(mut m: Machine, op: TestOp) fails { Error } {
+    let .Some(r) = m.values.try_pop() else { fail .Bad }
+    if op is .Not { m.values.push(!r); return }
+    let .Some(l) = m.values.try_pop() else { fail .Bad }
+    m.values.push(if op is .And { l && r } else { l || r })
+}
+
+/// Applies the operators above the last open parenthesis that bind at least as tight as `rank`.
+priv fn Machine.reduce(mut m: Machine, rank: u32) fails { Error } {
+    while !m.ops.is_empty() {
+        let last = m.ops[m.ops.len() - 1]
+        if last is .Open || test_rank(last) < rank { return }
+        m.ops.truncate(m.ops.len() - 1)
+        m.apply(last)?
+    }
+}
+
+priv fn Machine.operator(mut m: Machine, op: TestOp) fails { Error } {
+    if op is .And || op is .Or { m.reduce(test_rank(op))? }
+    if m.ops.len() >= MAX_OPERANDS { fail .Limit }
+    m.ops.push(op)
+}
+
+priv fn Machine.close(mut m: Machine) fails { Error } {
+    m.reduce(0)?
+    if m.ops.try_pop() is .None { fail .Bad }
+}
+
+priv fn Machine.finish(mut m: Machine) -> bool fails { Error } {
+    m.reduce(0)?
+    if !m.ops.is_empty() || m.values.len() != 1 { fail .Bad }
+    m.values[0]
+}
+
+pub fn Shell.builtin_test(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { Host } fails { Error } { .Some(sh.test_tool(argv)?) }
+
+pub fn Shell.test_tool(mut sh: Shell, argv: [Vec<u8>]) -> u8 needs { Host } fails { Error } {
+    let name = argv[0][..]
+    let args = argv[1..]
+    if name == b"[" {
+        if args.is_empty() || args[args.len() - 1][..] != b"]" {
+            sh.report(["[: missing `]'"])
+            return 2
+        }
+        args = args[..args.len() - 1]
+    }
+    match try sh.posix_test(name, args) {
+        .Ok(holds) => if holds { 0 } else { 1 }
+        .Err(.Bad) => 2
+        .Err(e) => fail e
+    }
+}
+
+/// The rules of POSIX for up to four operands.
+priv fn Shell.posix_test(mut sh: Shell, name: [u8], args: [Vec<u8>]) -> bool needs { Host } fails { Error } {
+    match args.len() {
+        0 => return false
+        1 => return !args[0].is_empty()
+        2 => return sh.two_operands(name, args[0], args[1])?
+        3 => {
+            let op = args[1][..]
+            if is_binary_test(op) && op != b"=~" { return sh.binary_test(name, op, args[0], args[2])? }
+            if op == b"-a" { return !args[0].is_empty() && !args[2].is_empty() }
+            if op == b"-o" { return !args[0].is_empty() || !args[2].is_empty() }
+            if args[0][..] == b"!" { return !sh.two_operands(name, args[1], args[2])? }
+            if args[0][..] == b"(" && args[2][..] == b")" { return !args[1].is_empty() }
+        }
+        4 => { if args[0][..] == b"!" { return !sh.long_test(name, args[1..])? } }
+        _ => {}
+    }
+    sh.long_test(name, args)?
+}
+
+priv fn Shell.two_operands(mut sh: Shell, name: [u8], first: [u8], second: [u8]) -> bool needs { Host } fails { Error } {
+    if first == b"!" { return second.is_empty() }
+    if is_unary_test(first) { return sh.unary_test(name, first[1], second)? }
+    sh.report([name, ": ", first, ": unary operator expected"])
+    fail .Bad
+}
+
+/// An expression of any length.
+priv fn Shell.long_test(mut sh: Shell, name: [u8], args: [Vec<u8>]) -> bool needs { Host } fails { Error } {
+    let m = Machine {}
+    // Whether an operand comes next, so `-a` and `-o` are operands.
+    let operand = true
+    let i: u64 = 0
+    while i < args.len() {
+        let arg = args[i][..]
+        let rest = args.len() - i
+        let joins = !operand && (arg == b"-a" || arg == b"-o")
+        operand = arg == b"!" || arg == b"(" || joins
+        if operand || arg == b")" {
+            let done = if arg == b")" { try m.close() } else {
+                try m.operator(if arg == b"!" { .Not } else if arg == b"(" { .Open } else if arg == b"-a" { .And } else { .Or })
+            }
+            if done is .Err(e) {
+                if !(e is .Bad) && arg != b")" { fail e }
+                return sh.unexpected(name, arg)?
+            }
+            i += 1
+        } else if rest >= 3 && is_binary_test(args[i + 1]) && args[i + 1][..] != b"=~" {
+            m.value(sh.binary_test(name, args[i + 1], arg, args[i + 2])?)?
+            i += 3
+        } else if rest >= 2 && is_unary_test(arg) {
+            m.value(sh.unary_test(name, arg[1], args[i + 1])?)?
+            i += 2
+        } else {
+            if rest >= 2 && !among(args[i + 1], ["-a", "-o", ")"]) {
+                sh.report([name, ": ", args[i + 1][..], ": binary operator expected"])
+                fail .Bad
+            }
+            m.value(!arg.is_empty())?
+            i += 1
+        }
+    }
+    match try m.finish() {
+        .Ok(holds) => holds
+        .Err(_) => sh.unexpected(name, if args.is_empty() { "" } else { args[args.len() - 1][..] })?
+    }
+}
+
+priv fn Shell.unexpected(mut sh: Shell, name: [u8], arg: [u8]) -> bool needs { Host } fails { Error } {
+    sh.report([name, ": ", arg, ": unexpected argument"])
+    fail .Bad
+}
+
+/// Runs `[[`, and returns its status. An error is status 2.
+pub fn Shell.condition(mut sh: Shell, tree: syntax.Tree, subs: [Sub], tokens: syntax.List<syntax.CondToken>) -> u8 needs { Host } fails { Error } {
+    let m = Machine {}
+    let trace: Vec<Vec<u8>> = [b"[[".to_vec()]
+    let i: u32 = 0
+    while i < tokens.n {
+        let t = tree.cond_token(tokens, i)
+        let raw = tree.raw(t.word)
+        if t.op {
+            let done = if raw == b")" { try m.close() } else {
+                try m.operator(if raw == b"!" { .Not } else if raw == b"(" { .Open } else if raw == b"&&" { .And } else { .Or })
+            }
+            if done is .Err(_) { return 2 }
+            trace.push(raw.to_vec())
+            i += 1
+            continue
+        }
+        let rest = tokens.n - i
+        let next = if rest >= 2 { tree.cond_token(tokens, i + 1) } else { t }
+        let follows = rest >= 2 && (!next.op || tree.raw(next.word) == b"!")
+        if follows && is_unary_test(raw) {
+            let arg = sh.expand_text(tree.raw(next.word), next.word.raw.at, subs, .Text, false)?
+            trace.push(raw.to_vec())
+            trace.push(arg.clone())
+            let .Ok(holds) = try sh.unary_test("[[", raw[1], arg) else { return 2 }
+            m.value(holds)?
+            i += 2
+        } else if rest >= 3 && !next.op && is_binary_test(tree.raw(next.word)) {
+            let op = tree.raw(next.word)
+            let l = sh.expand_text(raw, t.word.raw.at, subs, .Text, false)?
+            trace.push(l.clone())
+            trace.push(op.to_vec())
+            let right = tree.cond_token(tokens, i + 2).word
+            let holds = match try sh.compare(subs, op, l, tree.raw(right), right.raw.at, mut trace) {
+                .Ok(holds) => holds
+                .Err(.Bad) => return 2
+                .Err(e) => fail e
+            }
+            m.value(holds)?
+            i += 3
+        } else {
+            let v = sh.expand_text(raw, t.word.raw.at, subs, .Text, false)?
+            m.value(!v.is_empty())?
+            trace.push(v)
+            i += 1
+        }
+    }
+    trace.push(b"]]".to_vec())
+    if sh.env.options.xtrace { sh.trace(trace)? }
+    let .Ok(holds) = try m.finish() else { return 2 }
+    if holds { 0 } else { 1 }
+}
+
+/// A binary test of `[[`, whose right side can be a pattern or an expression.
+priv fn Shell.compare(mut sh: Shell, subs: [Sub], op: [u8], l: [u8], raw: [u8], base: u32, mut trace: Vec<Vec<u8>>) -> bool needs { Host } fails { Error } {
+    if op == b"==" || op == b"=" || op == b"!=" {
+        let f = sh.expand_flagged(raw, base, subs, .Pattern, false)?
+        trace.push(f.bytes.clone())
+        let pat = glob.compile(f.bytes, f.flags, glob.Mode { extglob: true, bytes: sh.glob_mode().bytes })?
+        return glob.matches(pat, l, sh.env.options.nocasematch) != (op == b"!=")
+    }
+    if op == b"=~" {
+        let f = sh.expand_flagged(raw, base, subs, .Pattern, false)?
+        trace.push(f.bytes.clone())
+        return sh.regex_test(l, f)?
+    }
+    let r = sh.expand_text(raw, base, subs, .Text, false)?
+    trace.push(r.clone())
+    sh.binary_test("[[", op, l, r)?
+}
+
+/// Why glibc refuses an expression.
+priv fn regex_error(src: [u8]) -> Option<[u8]> {
+    let preceding: [u8] = "Invalid preceding regular expression"
+    let atom = false
+    let i: u64 = 0
+    while i < src.len() {
+        match src[i] {
+            '\\' => { i += 1; atom = true }
+            '[' => { i = last_of_bracket(src, i); atom = true }
+            '(' | '|' | '^' => atom = false
+            '*' | '+' | '?' => { if !atom { return .Some(preceding) } }
+            '{' => {
+                if !atom { return .Some(preceding) }
+                let .Some(close) = index_from(src, i, '}') else { return .Some("Unmatched \\{") }
+                let body = src[i + 1..close]
+                let commas: u64 = 0
+                let digits = true
+                for c in body { if c == ',' { commas += 1 } else if !is_digit(c) { digits = false } }
+                if !digits || commas > 1 || body.is_empty() || body == b"," { return .Some("Invalid content of \\{\\}") }
+                i = close
+            }
+            _ => atom = true
+        }
+        i += 1
+    }
+    .None
+}
+
+/// The offset of the `]` that ends the bracket expression at `open`, or of the last byte.
+priv fn last_of_bracket(src: [u8], open: u64) -> u64 {
+    let i = open + 1
+    if i < src.len() && src[i] == '^' { i += 1 }
+    if i < src.len() && src[i] == ']' { i += 1 }
+    while i < src.len() && src[i] != ']' {
+        if src[i] == '[' && i + 1 < src.len() && has_byte(":.=", src[i + 1]) {
+            let .Some(end) = find_text(src, i + 2, [src[i + 1], ']']) else { break }
+            i = end + 1
+        }
+        i += 1
+    }
+    std.num.min(i, src.len() - 1)
+}
+
+/// `=~`, which leaves the groups in `BASH_REMATCH`.
+priv fn Shell.regex_test(mut sh: Shell, subject: [u8], f: Flagged) -> bool needs { Host } fails { Error } {
+    let src: Vec<u8> = []
+    for i in 0..f.bytes.len() {
+        if f.flags[i] & 1 != 0 && has_byte("\\.[]()*+?{}|^$", f.bytes[i]) { src.push('\\') }
+        src.push(f.bytes[i])
+    }
+    if regex_error(src) is .Some(why) {
+        sh.report(["[[: invalid regular expression `", src[..], "': ", why])
+        fail .Bad
+    }
+    let .Ok(re) = try regex.compile(src, sh.env.options.nocasematch) else { fail .Bad }
+    let v = sh.env.vars.ensure("BASH_REMATCH")
+    sh.env.vars.map.entries[v].value.clear_array()
+    let .Some(groups) = re.search(subject, 0)? else { return false }
+    for k in 0..groups.len() {
+        let text: [u8] = if groups[k] is .Some(g) { subject[g.start..g.end] } else { "" }
+        sh.env.vars.map.entries[v].value.set_index(k.to_i64(), text)
+    }
+    true
+}

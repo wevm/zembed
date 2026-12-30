@@ -1,0 +1,101 @@
+// Ports the generator of src/python/nat_rand.zig at 540b43a6: CPython's MT19937, with its seeding by
+// `init_by_array`, its floats of 53 bits and its `getrandbits` words. A state is the bytes of 624
+// little-endian words and the index of the next one, which the Python object keeps in a bytearray.
+namespace python.twister
+
+const WORDS: u64 = 624
+const MIDDLE: u64 = 397
+pub const STATE_LEN: u64 = 2500
+
+@inline(always)
+fn word(state: [u8], i: u64) -> u32 { std.bytes.load_u32_le(state, i * 4) }
+
+@inline(always)
+fn put(mut state: [u8], i: u64, v: u32) { std.bytes.store_u32_le_slice(mut state, i * 4, v) }
+
+/// Makes the next 624 words.
+fn twist(mut state: [u8]) {
+    for i in 0..WORDS {
+        let y = word(state, i) & 0x8000_0000 | word(state, if i + 1 == WORDS { 0 } else { i + 1 }) & 0x7fff_ffff
+        let far = word(state, if i < WORDS - MIDDLE { i + MIDDLE } else { i + MIDDLE - WORDS })
+        put(mut state, i, far ^ y >> 1 ^ (if y & 1 != 0 { 0x9908_b0df } else { 0 }))
+    }
+}
+
+/// The next 32 random bits. The index of a valid `state` is at most 624.
+pub fn next(mut state: [u8]) -> u32 {
+    let i = word(state, WORDS).to_u64()
+    if i >= WORDS {
+        twist(mut state)
+        i = 0
+    }
+    let y = word(state, i)
+    put(mut state, WORDS, i.to_u32() + 1)
+    y ^= y >> 11
+    y ^= y << 7 & 0x9d2c_5680
+    y ^= y << 15 & 0xefc6_0000
+    y ^ y >> 18
+}
+
+/// The fuel to seed from `len` words.
+pub fn seed_cost(len: u64) -> u64 { std.num.max(len, 1) / 64 + 16 }
+
+/// Seeds the state from the words of a key, of which no words mean a zero.
+@overflow(wrap)
+pub fn seed(mut state: [u8], key: [u32]) {
+    put(mut state, 0, 19650218)
+    for i in 1..WORDS {
+        let last = word(state, i - 1)
+        put(mut state, i, 1812433253 * (last ^ last >> 30) + i.to_u32())
+    }
+    let i: u64 = 1
+    let j: u64 = 0
+    for _ in 0..std.num.max(WORDS, key.len()) {
+        let last = word(state, i - 1)
+        let k = if key.len() == 0 { 0 } else { key[j] }
+        put(mut state, i, (word(state, i) ^ (last ^ last >> 30) * 1664525) + k + j.to_u32())
+        next_word(mut state, mut i)
+        j += 1
+        if j >= key.len() { j = 0 }
+    }
+    for _ in 1..WORDS {
+        let last = word(state, i - 1)
+        put(mut state, i, (word(state, i) ^ (last ^ last >> 30) * 1566083941) - i.to_u32())
+        next_word(mut state, mut i)
+    }
+    put(mut state, 0, 0x8000_0000)
+    put(mut state, WORDS, WORDS.to_u32())
+}
+
+/// Moves past word `i`. After the last word comes word 1, with word 0 as the copy of the last.
+fn next_word(mut state: [u8], mut i: u64) {
+    i += 1
+    if i >= WORDS {
+        put(mut state, 0, word(state, WORDS - 1))
+        i = 1
+    }
+}
+
+/// A float in [0, 1) of 53 random bits.
+pub fn random(mut state: [u8]) -> f64 {
+    let high = (next(mut state) >> 5).to_f64()
+    let low = (next(mut state) >> 6).to_f64()
+    (high * 67108864.0 + low) * (1.0 / 9007199254740992.0)
+}
+
+/// The fuel of `count` random bits, which more than 32 cost.
+pub fn bits_cost(count: u64) -> u64 { if count <= 32 { 0 } else { (count - 1) / 32 / 8 + 1 } }
+
+/// Writes `count` random bits as the limbs of an integer, filled from its lowest 32 bits. The highest limbs
+/// may be 0.
+pub fn bits(mut state: [u8], count: u64, mut limbs: Vec<u64>) {
+    let left = count
+    let high = false
+    while left > 0 {
+        let r = next(mut state).to_u64()
+        if left < 32 { r >>= 32 - left }
+        if high { limbs[limbs.len() - 1] |= r << 32 } else { limbs.push(r) }
+        high = !high
+        left = left.saturating_sub(32)
+    }
+}

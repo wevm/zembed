@@ -1,0 +1,136 @@
+namespace python.digest
+
+@derive(Show)
+struct Case { algo: u8, parts: Vec<Vec<u8>>, key: Vec<u8>, out: u64 }
+
+fn draw_case(mut t: std.Tape) -> Case {
+    let algo = t.pick(ALGO_COUNT.to_u64()).to_u8()
+    let parts: Vec<Vec<u8>> = []
+    for _ in 0..t.uint_span(0, 4) {
+        // Lengths around the block and padding bounds of every algorithm.
+        let edges: [u64; 9] = [55, 63, 71, 103, 111, 127, 135, 143, 167]
+        let len = if t.bool() { edges[t.pick(9)] + t.pick(3) } else { t.uint_span(0, 300) }
+        let b = t.pick(256).to_u8()
+        let part: Vec<u8> = Vec.with_capacity(len)
+        for i in 0..len { part.push(b.wrapping_add((i * 7).to_u8())) }
+        parts.push(part)
+    }
+    let max: u64 = if algo == BLAKE2B { 64 } else { 32 }
+    let key: Vec<u8> = Vec.filled(if t.bool() { t.uint_span(0, max) } else { 0 }, 0x5a)
+    let out = if algo == SHAKE_128 || algo == SHAKE_256 { t.uint_span(0, 400) } else { t.uint_span(1, max) }
+    Case { algo, parts, key, out }
+}
+
+fn ours(c: Case, bug: bool) -> Vec<u8> {
+    let state = if c.algo < BLAKE2B { fresh(c.algo) } else {
+        blake2_fresh(c.algo, Blake2Params { digest_size: c.out.to_u8(), key: c.key.clone() })
+    }
+    for part in c.parts { update(mut state, part) }
+    if bug && c.algo <= SHA512 {
+        // The length field without its last carry.
+        let at = state.len() - 16
+        state[at + 1] = 0
+    }
+    digest(state, c.out)
+}
+
+// The standard library's one-shot hash over the joined parts. It has no SHA-224.
+fn reference(c: Case) -> Vec<u8> {
+    let data: Vec<u8> = []
+    for part in c.parts { data.push_bytes(part) }
+    match c.algo {
+        MD5 => std.crypto.md5(data).to_vec(),
+        SHA1 => std.crypto.sha1(data).to_vec(),
+        SHA224 => [],
+        SHA256 => std.crypto.sha256(data).to_vec(),
+        SHA384 => std.crypto.sha384(data).to_vec(),
+        SHA512 => std.crypto.sha512(data).to_vec(),
+        SHA3_224 => std.crypto.sha3_224(data).to_vec(),
+        SHA3_256 => std.crypto.sha3_256(data).to_vec(),
+        SHA3_384 => std.crypto.sha3_384(data).to_vec(),
+        SHA3_512 => std.crypto.sha3_512(data).to_vec(),
+        SHAKE_128 => std.crypto.shake128(data, c.out),
+        SHAKE_256 => std.crypto.shake256(data, c.out),
+        BLAKE2B => {
+            let sum: Vec<u8> = Vec.filled(c.out, 0)
+            let _ = try std.crypto.blake2b_keyed_into(c.key, data, mut sum)
+            sum
+        },
+        _ => {
+            let sum: Vec<u8> = Vec.filled(c.out, 0)
+            let _ = try std.crypto.blake2s_keyed_into(c.key, data, mut sum)
+            sum
+        },
+    }
+}
+
+fn agrees(move name: str, bug: bool) -> verify.Proof<()> {
+    verify.check_compare<Case, Vec<u8>>(
+        .{ name, seed: 3, trials: 3000 },
+        { mut t: std.Tape => draw_case(mut t) },
+        { c: Case => if c.algo == SHA224 { Vec.new() } else { ours(c, bug) } },
+        { c: Case => reference(c) },
+    )
+}
+
+test "a state fed in parts gives the digest of the joined parts" { agrees("parts", false).assert_ok() }
+
+test "the comparison catches a dropped carry in the length" {
+    verify.breaks("length", agrees("length", true), .{}).assert_caught()
+}
+
+test "SHA-224 gives the digests of FIPS 180-4's examples" {
+    let state = fresh(SHA224)
+    update(mut state, "abc")
+    assert hex(digest(state, 0)) == "23097d223405d8228642a477bda255b32aadbce4bda0b3f7e36c9da7"
+    let long = fresh(SHA224)
+    update(mut long, "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq")
+    assert hex(digest(long, 0)) == "75388b16512776cc5dba5da1fd890150b0c6455cb4f58b1952522525"
+}
+
+test "a digest leaves its state as it was" (seed: u64, mut t: std.Tape) {
+    let c = draw_case(mut t)
+    let state = if c.algo < BLAKE2B { fresh(c.algo) } else { blake2_fresh(c.algo, Blake2Params { digest_size: 20 }) }
+    for part in c.parts { update(mut state, part) }
+    let before = state.clone()
+    let first = digest(state, c.out)
+    assert first == digest(state, c.out)
+    assert state == before
+}
+
+// Bytes that pass `is_valid` are safe to feed and to finish.
+test "a damaged state is refused or safe" (seed: u64, mut t: std.Tape) {
+    let algo = t.pick(ALGO_COUNT.to_u64()).to_u8()
+    let state: Vec<u8> = []
+    for _ in 0..state_len(algo) { state.push(t.pick(256).to_u8()) }
+    state[0] = algo
+    let tail = state.len()
+    for i in 1..4 { if t.bool() { state[tail - i] = t.pick(4).to_u8() } }
+    if is_valid(state) {
+        let data: Vec<u8> = Vec.filled(t.uint_span(0, 300), 9)
+        update(mut state, data)
+        assert is_valid(state)
+        let _ = digest(state, 100)
+    }
+}
+
+test "scrypt's mix gives the ROMix example of RFC 7914" {
+    let input = "f7ce0b653d2d72a4108cf5abe912ffdd777616dbbb27a70e8204f3ae2d0f6fad89f68f4811d1e87bcc3bd7400a9ffd29094f0184639574f39ae5a1315217bcd7894991447213bb226c25b54da86370fbcd984380374666bb8ffcb5bf40c254b067d27c51ce4ad5fed829c90b505a571b7f4d1cad6a523cda770e67bceaaf7e89"
+    let work: Vec<u8> = Vec.filled(128 * 18, 0)
+    for i in 0..128 { work[i] = nibble(input.byte(i * 2)) * 16 + nibble(input.byte(i * 2 + 1)) }
+    scrypt_romix(mut work, 16)
+    assert hex(work[0..128]) == "79ccc193629debca047f0b70604bf6b62ce3dd4a9626e355fafc6198e6ea2b46d58413673b99b029d665c357601fb426a0b2f4bba200ee9f0a43d19b571a9c71ef1142e65d5a266fddca832ce59faa7cac0b9cf1be2bffca300d01ee387619c4ae12fd4438f203a0e4e1c47ec314861f4e9087cb33396a6873e8f9d2539a4b8e"
+}
+
+const DIGITS: str = "0123456789abcdef"
+
+fn hex(b: [u8]) -> str {
+    let out: Vec<u8> = []
+    for x in b {
+        out.push(DIGITS.byte((x / 16).to_u64()))
+        out.push(DIGITS.byte((x % 16).to_u64()))
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+fn nibble(c: u8) -> u8 { if c >= 'a' { c - 'a' + 10 } else { c - '0' } }

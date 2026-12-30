@@ -1,0 +1,219 @@
+// Ports `sed` of src/shell/sed.zig at 6818f0cd, as GNU sed 4.9 behaves: its options and the files it
+// reads. sed_script.blood parses a script into a flat list of commands, and sed_run.blood runs the
+// list over the lines of an input.
+namespace shell.cmd.sed
+
+struct Options {
+    quiet: bool = false
+    extended: bool = false
+    /// The suffix of `-i`.
+    in_place: Option<Vec<u8>> = Option.None
+    separate: bool = false
+    null_data: bool = false
+    posix: bool = false
+    script: Vec<u8> = []
+    has_script: bool = false
+    files: Vec<Vec<u8>> = []
+    /// Where `l` wraps. 0 and 1 never do.
+    line_length: u64 = 70
+}
+
+fn complain(mut sh: shell.Shell, parts: [[u8]]) needs { shell.Host } { sh.usage(["sed: ", shell.concat(parts)[..]]) }
+
+/// Reads the command line. Returns a status after a message.
+priv fn parse_args(mut sh: shell.Shell, argv: [Vec<u8>], mut o: Options) -> Option<u8> needs { shell.Host } {
+    let i: u64 = 1
+    let done = false
+    while i < argv.len() {
+        let arg = argv[i][..]
+        i += 1
+        if done || arg.len() < 2 || arg[0] != '-' {
+            if o.has_script { o.files.push(arg.to_vec()) } else { o.add_script(arg) }
+            continue
+        }
+        if arg == b"--" { done = true; continue }
+        // BSD's `-i ''` and `-i .bak`, if a script follows, also at the end of a word of switches.
+        if arg[arg.len() - 1] == 'i' && i + 1 < argv.len() && only_switches(arg[1..arg.len() - 1]) {
+            let word = argv[i][..]
+            if word.is_empty() || word[0] == '.' {
+                let _ = option(mut sh, mut o, arg[..arg.len() - 1], .None)
+                o.in_place = .Some(word.to_vec())
+                i += 1
+                continue
+            }
+        }
+        let next: Option<Vec<u8>> = if i < argv.len() { .Some(argv[i].clone()) } else { .None }
+        let .Some(used) = option(mut sh, mut o, arg, next) else { return .Some(1) }
+        i += used
+    }
+    if o.has_script { return .None }
+    sh.usage(["Usage: sed [OPTION]... {script-only-if-no-other-script} [input-file]...\n"])
+    .Some(1)
+}
+
+priv fn only_switches(s: [u8]) -> bool {
+    for c in s { if !shell.has_byte(b"nErsuz", c) { return false } }
+    true
+}
+
+priv fn Options.add_script(mut o: Options, text: [u8]) {
+    if o.has_script { o.script.push('\n') }
+    o.script.push_bytes(text)
+    o.has_script = true
+}
+
+/// Reads a long option. Returns how many words of its own it took, or `None` if it is wrong.
+priv fn long(mut sh: shell.Shell, mut o: Options, arg: [u8], next: Option<Vec<u8>>) -> Option<u64> needs { shell.Host } {
+    let f = shell.long_flag(arg)
+    let name = f.name[..]
+    if shell.among(name, ["line-length", "expression", "file"]) {
+        let used: u64 = if f.value is .None { 1 } else { 0 }
+        let v: Vec<u8> = match f.value { .Some(v) => v.clone(), .None => next?.clone() }
+        if name == b"line-length" { o.line_length = shell.parse_u64(v) ?? 70 } else if name == b"expression" { o.add_script(v) } else {
+            o.add_script(script_file(mut sh, v)?)
+        }
+        return .Some(used)
+    }
+    if name == b"quiet" || name == b"silent" { o.quiet = true } else if name == b"regexp-extended" { o.extended = true } else if name == b"separate" {
+        o.separate = true
+    } else if name == b"null-data" { o.null_data = true } else if name == b"posix" { o.posix = true } else if name == b"in-place" {
+        o.in_place = .Some(match f.value { .Some(v) => v.clone(), .None => [] })
+    } else if !shell.among(name, ["debug", "unbuffered", "sandbox", "follow-symlinks"]) {
+        complain(mut sh, ["unknown option -- '", name, "'"])
+        return .None
+    }
+    .Some(0)
+}
+
+/// Reads an option, as `long` does.
+priv fn option(mut sh: shell.Shell, mut o: Options, arg: [u8], next: Option<Vec<u8>>) -> Option<u64> needs { shell.Host } {
+    if shell.starts(arg, "--") { return long(mut sh, mut o, arg, next) }
+    for k in 1..arg.len() {
+        let c = arg[k]
+        match c {
+            'n' => { o.quiet = true }
+            'E' | 'r' => { o.extended = true }
+            's' => { o.separate = true }
+            'z' => { o.null_data = true }
+            'u' => {}
+            'i' => { o.in_place = .Some(arg[k + 1..].to_vec()); return .Some(0) }
+            'l' | 'e' | 'f' => {
+                let v = arg[k + 1..].to_vec()
+                let used: u64 = if v.is_empty() { 1 } else { 0 }
+                if used == 1 {
+                    let .Some(n) = next else {
+                        complain(mut sh, ["option requires an argument -- '", arg[k..k + 1], "'"])
+                        return .None
+                    }
+                    v = n.clone()
+                }
+                if c == 'l' {
+                    let .Some(n) = shell.parse_u64(v) else { complain(mut sh, ["invalid line length: ", v[..]]); return .None }
+                    o.line_length = n
+                } else if c == 'e' { o.add_script(v) } else { o.add_script(script_file(mut sh, v)?) }
+                return .Some(used)
+            }
+            _ => { complain(mut sh, ["invalid option -- '", arg[k..k + 1], "'"]); return .None }
+        }
+    }
+    .Some(0)
+}
+
+/// The script of `-f`, or `None` after a message.
+priv fn script_file(mut sh: shell.Shell, path: [u8]) -> Option<Vec<u8>> needs { shell.Host } {
+    let data = if path == b"-" { sh.take_input() } else {
+        let .Ok(data) = try sh.read_path(path) else {
+            complain(mut sh, ["couldn't open file ", path, ": No such file or directory"])
+            return .None
+        }
+        data
+    }
+    .Some(shell.trim_right(data, "\n").to_vec())
+}
+
+/// Where `-i SUFFIX` keeps a file as it was: SUFFIX goes after its name, or in the place of each `*`
+/// of SUFFIX goes its base name.
+priv fn backup_name(path: [u8], suffix: [u8]) -> Vec<u8> {
+    if !shell.has_byte(suffix, '*') { return shell.concat([path, suffix]) }
+    let base = shell.base_name(path)
+    let out = path[..path.len() - base.len()].to_vec()
+    for c in suffix { if c == '*' { out.push_bytes(base) } else { out.push(c) } }
+    out
+}
+
+/// Runs the script over one file by itself, as `-s` and `-i` do.
+priv fn run_separate(mut sh: shell.Shell, o: Options, script: Script, mut x: Exec, path: [u8], data: [u8]) needs { shell.Host } fails { shell.Error } {
+    x.input = Input.of(data, x.delim, path)
+    x.pos = 0
+    x.line = 0
+    x.run(mut sh, o, script)?
+    let .Some(suffix) = o.in_place else { return }
+    let out = std.mem.take(mut x.out)
+    if !suffix.is_empty() { let _ = try sh.file_op(.Put, backup_name(path, suffix), data) }
+    let _ = try sh.file_op(.Put, path, out)
+}
+
+pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error } {
+    let o = Options {}
+    if parse_args(mut sh, argv, mut o) is .Some(status) { return status }
+    // A script that starts with a line of `#n` runs as `-n` does.
+    if shell.starts(o.script, "#n") && (o.script.len() == 2 || o.script[2] == '\n') { o.quiet = true }
+    let p = Parser { extended: o.extended, utf8: utf8_locale(sh) }
+    if p.parse(mut sh, o.script)? is .Some(status) { return status }
+    let script = p.script
+    if o.files.is_empty() {
+        if o.in_place is .Some(_) { complain(mut sh, ["no input files"]); return 4 }
+        o.files.push(b"-".to_vec())
+    }
+    let x = Exec { delim: if o.null_data { 0 } else { '\n' }, ranges: Vec.filled(script.cmds.len(), Range {}) }
+    for c in script.cmds {
+        if (c.op == 'w' || c.op == 'W') && !c.file.is_empty() && !shell.starts(c.file, "/dev/") {
+            x.writes.push(shell.Entry { name: c.file.clone(), value: [] })
+        }
+    }
+    let each = o.in_place is .Some(_) || o.separate
+    let status: u8 = 0
+    let one = !each && o.files.len() == 1
+    let first = o.files[0][..]
+    let lazy: Option<Vec<u8>> = if one && first != b"-" { sh.volume_file(first) } else { .None }
+    if lazy is .Some(full) {
+        // One file of the volume runs as its lines are read.
+        let .Some(st) = sh.stat(full) else { fail .File(.NotFound) }
+        x.input = Input { count: std.num.max(st.size, 1) + 1, lazy: .Some(Lazy { full: full.clone() }), bounds: [Bound { line: 0, name: first.to_vec() }] }
+        x.run(mut sh, o, script)?
+    } else {
+        let joined: Vec<u8> = []
+        let bounds: Vec<Bound> = []
+        let lines: u64 = 0
+        let bare = false
+        for f in o.files {
+            let read: Result<Vec<u8>, shell.Error> = if f[..] == b"-" { .Ok(sh.take_input()) } else { try sh.read_path(f) }
+            let .Ok(data) = read else {
+                complain(mut sh, ["can't read ", f[..], ": No such file or directory"])
+                status = 2
+                continue
+            }
+            if each {
+                run_separate(mut sh, o, script, mut x, f, data)?
+                if x.quit is .Some(_) { break }
+                continue
+            }
+            bounds.push(Bound { line: lines, name: f.clone() })
+            lines += shell.count_of(data, x.delim)
+            bare = !data.is_empty() && data[data.len() - 1] != x.delim
+            if bare { lines += 1 }
+            if one { joined = data; break }
+            joined.push_bytes(data)
+            if bare { joined.push(x.delim) }
+        }
+        if !each && (!one || !bounds.is_empty()) {
+            x.input = Input.of(joined, x.delim, "-")
+            x.input.bare_end = bare
+            x.input.bounds = bounds
+            x.run(mut sh, o, script)?
+        }
+    }
+    for w in x.writes { let _ = try sh.file_op(.Put, w.name, w.value) }
+    sh.write(1, if o.in_place is .Some(_) { x.stdout[..] } else { x.out[..] })?
+    x.quit ?? status
+}

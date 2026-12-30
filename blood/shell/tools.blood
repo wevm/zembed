@@ -1,0 +1,235 @@
+// What the commands of /usr/bin share: messages in GNU's form, options, operands and lines. Ports
+// `flags`, `toolError` and `volumeOp` of src/shell/builtins.zig at 6818f0cd.
+namespace shell
+
+/// Reports why a tool failed on `path`, as `NAME: PATH: REASON`. Returns status 1.
+pub fn Shell.tool_error(mut sh: Shell, name: [u8], path: [u8], e: Error) -> u8 needs { Host } {
+    sh.usage([name, ": ", path, ": ", io_message(e)])
+    1
+}
+
+/// Reports a wrong command line of a tool and returns `status`.
+pub fn Shell.try_help(mut sh: Shell, name: [u8], parts: [[u8]], status: u8) -> u8 needs { Host } {
+    sh.usage([name, ": ", concat(parts)[..], "\nTry '", name, " --help' for more information."])
+    status
+}
+
+/// Runs a request of a tool on the volume, whose paths are as the script wrote them.
+pub fn Shell.volume_op(mut sh: Shell, r: files.Request) -> files.Reply needs { Host } fails { Error } {
+    if sh.k.volume.is_empty() { fail .File(.Denied) }
+    let path = sh.resolve(r.path)
+    let other = if !r.a.is_empty() && r.op is .Rename | .Copy { sh.resolve(r.a) } else { r.a.to_vec() }
+    let req = r
+    req.path = path
+    req.a = other
+    if writes(r.op) && r.time is .None { req.time = .Some(sh.tick()) }
+    let access = files.Access { cwd: sh.env.cwd[..], read: sh.k.read[..], write: sh.k.write[..], anchor: sh.k.anchor[..] }
+    try { sh.k.volume[0].apply(access, req)? } catch { e => fail file_error(e) }
+}
+
+/// The one-letter options of a command line and its operands.
+pub struct ToolFlags { set: [bool; 128], operands: Vec<Vec<u8>> }
+
+@inline
+pub fn ToolFlags.has(f: ToolFlags, c: u8) -> bool { f.set[c] }
+
+pub fn flags(argv: [Vec<u8>]) -> ToolFlags {
+    let f = ToolFlags { set: [false; 128], operands: [] }
+    let done = false
+    for arg in argv[1..] {
+        if !done && arg[..] == b"--" { done = true; continue }
+        if !done && arg.len() > 1 && arg[0] == '-' {
+            for c in arg[1..] { if c < 128 { f.set[c] = true } }
+            continue
+        }
+        f.operands.push(arg.clone())
+    }
+    f
+}
+
+/// Whether an operand names standard input as `-`.
+pub fn names_stdin(paths: [Vec<u8>]) -> bool {
+    for p in paths { if p[..] == b"-" { return true } }
+    false
+}
+
+/// The spans of the lines of `data`. A last line without a `delim` counts, and an empty one does
+/// not.
+pub fn line_spans(data: [u8], delim: u8) -> Vec<syntax.Text> {
+    let out: Vec<syntax.Text> = []
+    let at: u64 = 0
+    while at < data.len() {
+        let end = find_or_end(data, at, delim)
+        out.push(syntax.Text { at: at.to_u32(), n: (end - at).to_u32() })
+        at = end + 1
+    }
+    out
+}
+
+/// Appends `n` in octal, `width` wide.
+pub fn push_octal_padded(mut out: Vec<u8>, n: u64, width: u64, pad: u8) {
+    let digits: Vec<u8> = []
+    let v = n
+    while v > 0 || digits.is_empty() { digits.push('0' + (v & 7).to_u8()); v >>= 3 }
+    for _ in digits.len()..std.num.max(width, digits.len()) { out.push(pad) }
+    let k = digits.len()
+    while k > 0 { k -= 1; out.push(digits[k]) }
+}
+
+/// Reads a number as `parse_u64` does, where one that does not fit counts as the largest.
+pub fn parse_clamped(s: [u8]) -> Option<u64> {
+    if parse_u64(s) is .Some(n) { return .Some(n) }
+    let digits = if !s.is_empty() && (s[0] == '-' || s[0] == '+') { s[1..] } else { s }
+    if digits.is_empty() || digits[0] == '_' || digits[digits.len() - 1] == '_' { return .None }
+    for c in digits { if !is_digit(c) && c != '_' { return .None } }
+    .Some(std.u64.MAX)
+}
+
+/// The number of `c` in `s`.
+@inline
+pub fn count_of(s: [u8], c: u8) -> u64 { std.bytes.count_byte(s, c) }
+
+/// The bytes that `after_nth` counts at once.
+const NTH_BLOCK: u64 = 4096
+
+/// The offset after the `n`th `c` of `s`, or its length if it holds fewer.
+pub fn after_nth(s: [u8], c: u8, n: u64) -> u64 {
+    let at: u64 = 0
+    let left = n
+    // Whole blocks go by their count, and a search ends in the block that holds the last one.
+    while left > 0 && s.len() - at > NTH_BLOCK {
+        let count = std.bytes.count_byte(s[at..at + NTH_BLOCK], c)
+        if count >= left { break }
+        left -= count
+        at += NTH_BLOCK
+    }
+    while left > 0 && at < s.len() {
+        let end = find_or_end(s, at, c)
+        if end == s.len() { return end }
+        at = end + 1
+        left -= 1
+    }
+    at
+}
+
+/// The offset after the `n`th last `c` of `s`, or 0 if it holds fewer.
+pub fn after_nth_last(s: [u8], c: u8, n: u64) -> u64 {
+    let left = n
+    let at = s.len()
+    while at > NTH_BLOCK {
+        let count = std.bytes.count_byte(s[at - NTH_BLOCK..at], c)
+        if count >= left { break }
+        left -= count
+        at -= NTH_BLOCK
+    }
+    while at > 0 {
+        if s[at - 1] == c {
+            left -= 1
+            if left == 0 { return at }
+        }
+        at -= 1
+    }
+    0
+}
+
+@inline
+pub fn is_print(c: u8) -> bool { c >= 32 && c < 127 }
+
+/// The part of a long option before its `=`, and the value after it.
+pub struct LongFlag { name: Vec<u8>, value: Option<Vec<u8>> }
+
+pub fn long_flag(arg: [u8]) -> LongFlag {
+    match index_of(arg, '=') {
+        .Some(i) => LongFlag { name: arg[2..i].to_vec(), value: .Some(arg[i + 1..].to_vec()) }
+        .None => LongFlag { name: arg[2..].to_vec(), value: .None }
+    }
+}
+
+/// The reason a tool of coreutils prints for a failed change of the volume.
+pub fn change_message(e: Error) -> [u8] {
+    match e {
+        .File(.NotFound) => "No such file or directory"
+        .File(.IsDirectory) => "Is a directory"
+        .File(.NotDirectory) => "Not a directory"
+        .File(.Exists) => "File exists"
+        .File(.NotEmpty) => "Directory not empty"
+        .File(.Denied) => "Permission denied"
+        .File(.Loop) => "Too many levels of symbolic links"
+        .File(.InvalidPath) => "Invalid argument"
+        .File(.CrossDevice) => "Invalid cross-device link"
+        .File(.Busy) => "Device or resource busy"
+        _ => "Input/output error"
+    }
+}
+
+/// The type and permissions of a mode as `ls -l` shows them.
+pub fn mode_string(mode: u32) -> Vec<u8> {
+    let out = b"?rwxrwxrwx".to_vec()
+    out[0] = match mode >> 12 { 4 => 'd', 10 => 'l', 8 => '-', 1 => 'p', 2 => 'c', 6 => 'b', 12 => 's', _ => '?' }
+    for k in 0u32..9 { if mode & (256u32 >> k) == 0 { out[k + 1] = '-' } }
+    if mode & 2048 != 0 { out[3] = if out[3] == 'x' { 's' } else { 'S' } }
+    if mode & 1024 != 0 { out[6] = if out[6] == 'x' { 's' } else { 'S' } }
+    if mode & 512 != 0 { out[9] = if out[9] == 'x' { 't' } else { 'T' } }
+    out
+}
+
+/// The blocks of 512 bytes a file of `size` bytes takes, in pages of 4 KiB.
+pub fn block_count(size: u64) -> u64 { (size + 4095) / 4096 * 8 }
+
+/// The inode number of an entry, which stays the same while its metadata does.
+pub fn inode_of(m: files.Meta) -> u64 { meta_hash(m) % 10_000_000 + 2 }
+
+/// A hash of an entry's metadata, over the fields in the order Zig stores them.
+pub fn meta_hash(m: files.Meta) -> u64 {
+    let b: Vec<u8> = Vec.with_capacity(48)
+    for t in [m.atime, m.mtime, m.ctime, m.birthtime] { for k in 0u64..8 { b.push((t >> (8 * k).to_i64() & 255).to_u8()) } }
+    for n in [m.mode, m.uid, m.gid, m.nlink] { for k in 0u32..4 { b.push((n >> (8 * k)).to_u8()) } }
+    wyhash.hash(b, 0)
+}
+
+/// A time in nanoseconds as `--full-time` shows it.
+pub fn full_time(ns: i64) -> Vec<u8> {
+    let secs = ns.div_floor(1_000_000_000)
+    let out: Vec<u8> = []
+    strftime(mut out, "%Y-%m-%d %H:%M:%S", secs)
+    out.push('.')
+    push_padded(mut out, ns - secs * 1_000_000_000, 9, '0')
+    out.push_str(" +0000")
+    out
+}
+
+/// The directory of a path without its last part, or `None` for a bare name and the root.
+pub fn dir_name(path: [u8]) -> Option<[u8]> from { path } {
+    let bare = trim_right(path, "/")
+    let slash = last_index_of(bare, '/')?
+    let dir = trim_right(bare[..slash], "/")
+    .Some(if dir.is_empty() { path[..1] } else { dir })
+}
+
+/// A size in bytes, or in powers of 1024, rounded up, as `ls -h` and `du -h` show it.
+pub fn human_size(n: u64) -> Vec<u8> {
+    if n < 1024 { return number(n.to_i64()) }
+    let unit: u64 = 0
+    let scale: u64 = 1024
+    while n >= scale * 1024 && unit < 5 { scale *= 1024; unit += 1 }
+    let tenths = (n * 10 + scale - 1) / scale
+    let out: Vec<u8> = []
+    if tenths < 100 {
+        out.push_u64(tenths / 10)
+        out.push('.')
+        out.push_u64(tenths % 10)
+    } else { out.push_u64((n + scale - 1) / scale) }
+    out.push(b"KMGTPE"[unit])
+    out
+}
+
+/// Appends `n` in hexadecimal.
+pub fn push_hex(mut out: Vec<u8>, n: u64) {
+    let shift: u64 = 60
+    while shift > 0 && n >> shift == 0 { shift -= 4 }
+    while true {
+        out.push(b"0123456789abcdef"[n >> shift & 15])
+        if shift == 0 { return }
+        shift -= 4
+    }
+}

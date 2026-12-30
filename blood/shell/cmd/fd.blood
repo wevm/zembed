@@ -1,0 +1,639 @@
+// The `fd` command, as fd 10.5.1 behaves where its output is no terminal. Ports src/shell/fd.zig at
+// 6818f0cd.
+//
+// `walk.blood` lists the names below the search paths, and this file filters, sorts and prints them.
+// Commands of `-x` and `-X` run in a shell of their own on the same volume.
+namespace shell.cmd.fd
+
+@derive(Copy, Eq)
+enum Case { Smart, Exact, Fold }
+
+@derive(Copy, Eq)
+enum Bound { Least, Most, Same }
+
+@derive(Copy)
+struct SizeTest { bound: Bound, size: u64 }
+
+struct Options {
+    patterns: Vec<Vec<u8>> = []
+    paths: Vec<Vec<u8>> = []
+    glob: bool = false
+    fixed: bool = false
+    full: bool = false
+    case: Case = .Smart
+    types: Vec<u8> = []
+    extensions: Vec<Vec<u8>> = []
+    min_depth: u32 = 0
+    excludes: Vec<Vec<u8>> = []
+    prune: bool = false
+    /// A directory that holds this name is left out.
+    contain: Option<Vec<u8>> = Option.None
+    sizes: Vec<SizeTest> = []
+    nul: bool = false
+    format: Option<Vec<u8>> = Option.None
+    each: Vec<Vec<Vec<u8>>> = []
+    batch: Option<Vec<Vec<u8>>> = Option.None
+    base: Option<Vec<u8>> = Option.None
+    separator: Option<Vec<u8>> = Option.None
+    strip: Option<bool> = Option.None
+    absolute: bool = false
+    quiet: bool = false
+    exact_depth: bool = false
+    max_depth: bool = false
+    /// Every file reads as changed now, so none changed before a time.
+    before: bool = false
+    color: bool = false
+    walk: shell.walk.Options = shell.walk.Options { own: ".fdignore", dirs: true }
+}
+
+/// One result: its path, and whether it names a directory.
+struct Hit { path: Vec<u8>, directory: bool }
+
+/// Why the options end the command: with this status, after what it printed.
+struct Stop { status: u8 }
+
+/// Reports a wrong command line as clap words it.
+priv fn clap(mut sh: shell.Shell, parts: [[u8]], usage: [u8]) -> Option<Stop> needs { shell.Host } {
+    let tail = if usage.is_empty() { [] } else { shell.concat(["Usage: ", usage, "\n\n"]) }
+    sh.usage(["error: ", shell.concat(parts)[..], "\n\n", tail[..], "For more information, try '--help'."])
+    .Some(Stop { status: 2 })
+}
+
+priv fn complain(mut sh: shell.Shell, parts: [[u8]]) -> Option<Stop> needs { shell.Host } {
+    sh.usage(["[fd error]: ", shell.concat(parts)[..]])
+    .Some(Stop { status: 1 })
+}
+
+priv fn parse_size(text: [u8]) -> Option<SizeTest> {
+    if text.len() < 2 { return .None }
+    let bound: Bound = match text[0] { '+' => .Least, '-' => .Most, _ => .Same }
+    let t = if bound is .Same { text } else { text[1..] }
+    let k: u64 = 0
+    while k < t.len() && shell.is_digit(t[k]) { k += 1 }
+    let n = shell.parse_u64(t[..k])?
+    let unit: Vec<u8> = []
+    for c in t[k..] { unit.push(shell.to_lower(c)) }
+    let names: [[u8]; 7] = ["b", "k", "m", "g", "ki", "mi", "gi"]
+    let sizes: [u64; 7] = [1, 1000, 1_000_000, 1_000_000_000, 1024, 1 << 20, 1 << 30]
+    for i in 0u64..7 { if names[i] == unit[..] { return .Some(SizeTest { bound, size: n.saturating_mul(sizes[i]) }) } }
+    .None
+}
+
+/// Applies an option with a value.
+priv fn set_value(mut sh: shell.Shell, mut o: Options, name: [u8], v: [u8]) -> Option<Stop> needs { shell.Host } {
+    if name == b"type" {
+        // Each type is its first letter, except `executable`, which is `x`.
+        let t: u8 = if v == b"executable" { 'x' } else if v.is_empty() { 0 } else { v[0] }
+        if !shell.has_byte("fdlxespbc", t) {
+            return clap(mut sh, [
+                "invalid value '", v, "' for '--type <filetype>'\n  [possible values: file, directory, symlink, block-device, char-device, executable, empty, socket, pipe]"
+            ], "")
+        }
+        o.types.push(t)
+    } else if name == b"extension" { o.extensions.push(v[if shell.starts(v, ".") { 1 } else { 0 }..].to_vec()) } else if shell.among(name, ["max-depth", "min-depth", "exact-depth"]) {
+        let .Some(n) = shell.parse_u32(v) else {
+            return clap(mut sh, ["invalid value '", v, "' for '--", name, " <depth>': invalid digit found in string"], "")
+        }
+        if name == b"exact-depth" { o.exact_depth = true }
+        if name == b"max-depth" { o.max_depth = true } else { o.min_depth = n }
+        if name != b"min-depth" { o.walk.max_depth = .Some(n) }
+    } else if name == b"exclude" { o.excludes.push(v.to_vec()) } else if name == b"ignore-contain" { o.contain = .Some(v.to_vec()) } else if name == b"size" {
+        let .Some(s) = parse_size(v) else {
+            return clap(mut sh, ["invalid value '", v, "' for '--size <size>': '", v, "' is not a valid size constraint. See 'fd --help'."], "")
+        }
+        o.sizes.push(s)
+    } else if name == b"format" { o.format = .Some(v.to_vec()) } else if name == b"base-directory" { o.base = .Some(v.to_vec()) } else if name == b"search-path" {
+        o.paths.push(v.to_vec())
+    } else if name == b"path-separator" { o.separator = .Some(v.to_vec()) } else if name == b"ignore-file" { o.walk.extra.push(v.to_vec()) } else if name == b"and" {
+        o.patterns.push(v.to_vec())
+    } else if name == b"changed-before" || name == b"older" { o.before = true } else if name == b"color" { o.color = v == b"always" }
+    .None
+}
+
+/// Applies an option without a value. Returns false for an unknown one.
+priv fn set_flag(mut o: Options, name: [u8]) -> bool {
+    if name == b"hidden" || name == b"no-hidden" { o.walk.hidden = name[0] == 'h' } else if shell.among(name, ["no-ignore", "ignore", "unrestricted"]) {
+        let on = name == b"ignore"
+        if name == b"unrestricted" { o.walk.hidden = true }
+        o.walk.vcs = on
+        o.walk.dot = on
+        o.walk.parent = on
+    } else if name == b"no-ignore-vcs" { o.walk.vcs = false } else if name == b"no-ignore-parent" { o.walk.parent = false } else if name == b"no-require-git" {
+        o.walk.require_git = false
+    } else if name == b"case-sensitive" { o.case = .Exact } else if name == b"ignore-case" { o.case = .Fold } else if name == b"glob" || name == b"regex" {
+        o.glob = name[0] == 'g'
+    } else if name == b"fixed-strings" { o.fixed = true } else if name == b"full-path" { o.full = true } else if name == b"print0" { o.nul = true } else if name == b"prune" {
+        o.prune = true
+    } else if name == b"absolute-path" { o.absolute = true } else if name == b"quiet" || name == b"has-results" { o.quiet = true } else if name == b"follow" || name == b"no-follow" {
+        o.walk.follow = name[0] == 'f'
+    } else { return name == b"one-file-system" }
+    true
+}
+
+priv fn long_name(c: u8) -> [u8] {
+    match c {
+        'H' => "hidden"
+        'I' => "no-ignore"
+        'u' => "unrestricted"
+        's' => "case-sensitive"
+        'i' => "ignore-case"
+        'g' => "glob"
+        'F' => "fixed-strings"
+        'p' => "full-path"
+        '0' => "print0"
+        'a' => "absolute-path"
+        'q' => "quiet"
+        'L' => "follow"
+        't' => "type"
+        'e' => "extension"
+        'd' => "max-depth"
+        'E' => "exclude"
+        'S' => "size"
+        'C' => "base-directory"
+        'c' => "color"
+        'j' => "threads"
+        _ => ""
+    }
+}
+
+priv fn takes_value(name: [u8]) -> bool {
+    shell.among(name, [
+        "type", "extension", "max-depth", "min-depth", "exact-depth", "exclude", "ignore-contain", "size", "format", "base-directory"
+        "search-path", "path-separator", "ignore-file", "and", "color", "threads", "changed-within", "changed-before", "max-results"
+        "owner", "newer", "older"
+    ])
+}
+
+/// Reads the options and operands.
+priv fn parse(mut sh: shell.Shell, argv: [Vec<u8>], mut o: Options) -> Option<Stop> needs { shell.Host } fails { shell.Error } {
+    let operands: Vec<Vec<u8>> = []
+    let i: u64 = 1
+    let ended = false
+    while i < argv.len() {
+        let arg = argv[i][..]
+        i += 1
+        if ended || arg.len() < 2 || arg[0] != '-' { operands.push(arg.to_vec()); continue }
+        if arg == b"--" { ended = true; continue }
+        if shell.among(arg, ["-x", "--exec", "-X", "--exec-batch"]) {
+            let from = i
+            while i < argv.len() && argv[i][..] != b";" { i += 1 }
+            let command = argv[from..i].to_vec()
+            i += 1
+            if arg == b"-X" || arg == b"--exec-batch" { o.batch = .Some(command); continue }
+            if command.is_empty() { return clap(mut sh, ["a value is required for '--exec <cmd>...' but none was supplied"], "") }
+            o.each.push(command)
+            continue
+        }
+        let stop = if arg[1] == '-' { long(mut sh, mut o, argv, mut i)? } else { letters(mut sh, mut o, argv, mut i)? }
+        if stop is .Some(_) { return stop }
+    }
+    if operands.is_empty() { return .None }
+    if o.paths.is_empty() { o.paths = operands[1..].to_vec() }
+    let patterns = [operands[0].clone()].to_vec()
+    for p in o.patterns { patterns.push(p.clone()) }
+    o.patterns = patterns
+    .None
+}
+
+/// Reads the letters of the word before `i`.
+priv fn letters(mut sh: shell.Shell, mut o: Options, argv: [Vec<u8>], mut i: u64) -> Option<Stop> needs { shell.Host } fails { shell.Error } {
+    let arg = argv[i - 1][..]
+    if arg == b"-h" {
+        shell.texts.write(mut sh, shell.texts.FD_SHORT)?
+        return .Some(Stop { status: 0 })
+    }
+    if arg == b"-V" { sh.write(1, "fd 10.5.1\n")?; return .Some(Stop { status: 0 }) }
+    for k in 1..arg.len() {
+        let name = long_name(arg[k])
+        if name.is_empty() { return complain(mut sh, ["unexpected argument '-", arg[k..k + 1], "' found"]) }
+        if !takes_value(name) { let _ = set_flag(mut o, name); continue }
+        if k + 1 < arg.len() { return set_value(mut sh, mut o, name, arg[k + 1..]) }
+        if i >= argv.len() { return complain(mut sh, ["a value is required for '-", arg[k..k + 1], "' but none was supplied"]) }
+        i += 1
+        return set_value(mut sh, mut o, name, argv[i - 1])
+    }
+    .None
+}
+
+/// Reads the long option before `i`.
+priv fn long(mut sh: shell.Shell, mut o: Options, argv: [Vec<u8>], mut i: u64) -> Option<Stop> needs { shell.Host } fails { shell.Error } {
+    if argv[i - 1][..] == b"--help" {
+        shell.texts.write(mut sh, shell.texts.FD_LONG)?
+        return .Some(Stop { status: 0 })
+    }
+    let f = shell.long_flag(argv[i - 1])
+    let name = f.name[..]
+    if name == b"version" { sh.write(1, "fd 10.5.1\n")?; return .Some(Stop { status: 0 }) }
+    if name == b"strip-cwd-prefix" {
+        o.strip = .Some(!(f.value is .Some(v) && v[..] == b"never"))
+        return .None
+    }
+    if !takes_value(name) {
+        if set_flag(mut o, name) || name == b"exact" { return .None }
+        return complain(mut sh, ["unexpected argument '--", name, "' found"])
+    }
+    if f.value is .Some(v) { return set_value(mut sh, mut o, name, v) }
+    if i >= argv.len() {
+        return clap(mut sh, ["a value is required for '--", name, " <", if name == b"and" { "pattern" } else { name }, ">' but none was supplied"], "")
+    }
+    i += 1
+    set_value(mut sh, mut o, name, argv[i - 1])
+}
+
+/// Whether a pattern has an uppercase letter outside an escape.
+pub fn has_upper(p: [u8]) -> bool {
+    let i: u64 = 0
+    while i < p.len() {
+        if p[i] == '\\' { i += 2; continue }
+        if shell.is_upper(p[i]) { return true }
+        i += 1
+    }
+    false
+}
+
+/// Compiles one pattern: an expression, a glob or a fixed string.
+priv fn compile(o: Options, p: [u8]) -> shell.regex.Regex fails { shell.Error } {
+    let fold = match o.case { .Exact => false, .Fold => true, .Smart => !has_upper(p) }
+    let out: Vec<u8> = []
+    if o.glob {
+        out.push_str(if o.full { "^(.*/)?" } else { "^" })
+        shell.walk.push_glob(mut out, p)
+        out.push('$')
+    } else if o.fixed { for c in p { shell.walk.push_literal(mut out, c) } } else {
+        let folds = shell.starts(p, "(?i)")
+        fold = fold || folds
+        let i: u64 = if folds { 4 } else { 0 }
+        while i < p.len() {
+            let digit = shell.starts(p[i..], "\\d")
+            if digit { out.push_str("[0-9]") } else { out.push(p[i]) }
+            i += if digit { 2 } else { 1 }
+        }
+    }
+    shell.regex.compile(out, fold)?
+}
+
+/// Orders paths by their parts, so `/` sorts before every other byte.
+priv fn path_order(a: [u8], b: [u8]) -> std.Ordering {
+    for k in 0..std.num.min(a.len(), b.len()) {
+        if a[k] == b[k] { continue }
+        return if a[k] == '/' || b[k] != '/' && a[k] < b[k] { .Less } else { .Greater }
+    }
+    if a.len() < b.len() { .Less } else if a.len() > b.len() { .Greater } else { .Equal }
+}
+
+priv fn name_of(p: [u8]) -> [u8] { shell.base_name(shell.trim_right(p, "/")) }
+
+priv fn directory_of(p: [u8]) -> [u8] {
+    match shell.last_index_of(p, '/') { .None => ".", .Some(0) => "/", .Some(k) => p[..k] }
+}
+
+/// A path without the extension of its last name.
+priv fn stem(p: [u8]) -> [u8] {
+    let .Some(dot) = shell.last_index_of(p, '.') else { return p }
+    let first = match shell.last_index_of(p, '/') { .Some(slash) => slash + 1, .None => 0 }
+    if dot <= first { p } else { p[..dot] }
+}
+
+struct Filters { patterns: Vec<shell.regex.Regex> = [], excludes: Vec<shell.regex.Regex> = [] }
+
+/// Whether an entry passes the filters. `full` is its absolute path.
+priv fn passes(mut sh: shell.Shell, o: Options, f: Filters, e: shell.walk.Entry, full: [u8]) -> bool needs { shell.Host } fails { shell.Error } {
+    if e.depth < o.min_depth { return false }
+    let name = name_of(e.path)
+    if !o.types.is_empty() && !has_type(mut sh, o.types, e, full) { return false }
+    if !o.extensions.is_empty() {
+        let found = false
+        for x in o.extensions {
+            if name.len() <= x.len() + 1 || name[name.len() - x.len() - 1] != '.' { continue }
+            found = found || shell.same_folded(name[name.len() - x.len()..], x)
+        }
+        if !found { return false }
+    }
+    if !o.sizes.is_empty() {
+        if e.directory { return false }
+        let n = (try { sh.read_path(full)? } catch { _ => [] }).len()
+        for s in o.sizes {
+            let fits = match s.bound { .Least => n >= s.size, .Most => n <= s.size, .Same => n == s.size }
+            if !fits { return false }
+        }
+    }
+    for re in f.patterns { if !re.matches(if o.full { full } else { name }, 0)? { return false } }
+    true
+}
+
+/// Whether an entry has one of the types. `empty` filters what the others let through.
+priv fn has_type(mut sh: shell.Shell, types: [u8], e: shell.walk.Entry, full: [u8]) -> bool needs { shell.Host } {
+    let any = false
+    let others = false
+    for t in types {
+        others = others || t != 'e'
+        any = any || match t {
+            'f' => !e.directory && !e.link
+            'd' => e.directory
+            'l' => e.link
+            'x' => !e.directory && !e.link && sh.stat(full) is .Some(st) && st.meta.mode & 73 != 0
+            _ => false
+        }
+    }
+    if others && !any { return false }
+    if !shell.has_byte(types, 'e') { return true }
+    if e.link { return false }
+    if e.directory { return sh.list_dir(full).is_empty() }
+    (try { sh.read_path(full)? } catch { _ => [] }).is_empty()
+}
+
+/// Whether an `--exclude` matches a path or a directory above it.
+priv fn excluded(f: Filters, rel: [u8]) -> bool fails { shell.Error } {
+    for re in f.excludes {
+        let part = rel
+        while true {
+            if re.matches(part, 0)? { return true }
+            let .Some(slash) = shell.last_index_of(part, '/') else { break }
+            part = rel[..slash]
+        }
+    }
+    false
+}
+
+/// Walks one search path and appends the results that pass.
+priv fn search(mut sh: shell.Shell, o: Options, f: Filters, root: [u8], shown: [u8], mut out: Vec<Hit>) needs { shell.Host } fails { shell.Error } {
+    let skip = shown.len() + if shown.is_empty() || shell.ends(shown, "/") { 0 } else { 1 }
+    // Entries below these are left out, since `--prune` or `--ignore-contain` ends there.
+    let pruned: Vec<u8> = []
+    let contained: Vec<u8> = []
+    for e in shell.walk.run(mut sh, root, shown, o.walk)? {
+        let rel = e.path[std.num.min(skip, e.path.len())..]
+        if !pruned.is_empty() && shell.starts(e.path, pruned) || !contained.is_empty() && shell.starts(e.path, contained) { continue }
+        if excluded(f, rel)? { continue }
+        let full = sh.resolve(shell.concat([root, if root.is_empty() { "" } else { "/" }, rel]))
+        if o.contain is .Some(name) && e.directory && sh.exists(shell.concat([full[..], "/", name[..]])) {
+            contained = shell.concat([e.path[..], "/"])
+            continue
+        }
+        if !passes(mut sh, o, f, e, full)? { continue }
+        out.push(Hit { path: e.path.clone(), directory: e.directory })
+        if o.prune && e.directory { pruned = shell.concat([e.path[..], "/"]) }
+    }
+}
+
+/// Replaces fd's placeholders in one argument, or returns `None` where it has none.
+priv fn placeholders(arg: [u8], path: [u8]) -> Option<Vec<u8>> {
+    let out: Vec<u8> = []
+    let any = false
+    let i: u64 = 0
+    while i < arg.len() {
+        let rest = arg[i..]
+        let value: [u8] = path
+        let taken: u64 = 0
+        if shell.starts(rest, "{/.}") { value = stem(name_of(path)); taken = 4 } else if shell.starts(rest, "{//}") { value = directory_of(path); taken = 4 } else if shell.starts(rest, "{/}") {
+            value = name_of(path)
+            taken = 3
+        } else if shell.starts(rest, "{.}") {
+            value = stem(path)
+            if shell.starts(value, "./") { value = value[2..] }
+            taken = 3
+        } else if shell.starts(rest, "{}") { taken = 2 }
+        if taken == 0 { out.push(arg[i]); i += 1; continue }
+        any = true
+        out.push_bytes(value)
+        i += taken
+    }
+    if any { .Some(out) } else { .None }
+}
+
+/// Runs one command line in a shell of its own.
+priv fn run_line(mut sh: shell.Shell, o: Options, argv: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error } {
+    let line: Vec<u8> = []
+    if o.base is .Some(b) {
+        line.push_str("cd ")
+        shell.cmd.find.push_quoted(mut line, b)
+        line.push_str(" && ")
+    }
+    for arg in argv { shell.cmd.find.push_quoted(mut line, arg); line.push(' ') }
+    let r = sh.run_apart(line, "")
+    if r.status == 127 && shell.find_text(r.stderr, 0, "command not found") is .Some(_) {
+        let _ = complain(mut sh, ["Command not found: \"", argv[0][..], "\""])
+        return 1
+    }
+    sh.write(1, r.stdout)?
+    sh.write(2, r.stderr)?
+    r.status
+}
+
+priv fn run_each(mut sh: shell.Shell, o: Options, hits: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error } {
+    let status: u8 = 0
+    for path in hits {
+        for command in o.each {
+            let argv: Vec<Vec<u8>> = []
+            let any = false
+            for arg in command {
+                let v = placeholders(arg, path)
+                any = any || v is .Some(_)
+                argv.push(v ?? arg.clone())
+            }
+            if !any { argv.push(path.clone()) }
+            if run_line(mut sh, o, argv)? != 0 { status = 1 }
+            if o.nul { sh.write(1, "\x00")? }
+        }
+    }
+    status
+}
+
+priv fn run_batch(mut sh: shell.Shell, o: Options, command: [Vec<u8>], hits: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error } {
+    if hits.is_empty() { return 0 }
+    let argv: Vec<Vec<u8>> = []
+    let any = false
+    for arg in command {
+        if placeholders(arg, "") is .None { argv.push(arg.clone()); continue }
+        any = true
+        for p in hits { argv.push(placeholders(arg, p) ?? []) }
+    }
+    if !any { for p in hits { argv.push(p.clone()) } }
+    if run_line(mut sh, o, argv)? != 0 { 1 } else { 0 }
+}
+
+/// Expands a `--format`: `{{` and `}}` are literal braces, and a placeholder before a `}` stays
+/// literal, as fd's own parser leaves it.
+priv fn formatted(form: [u8], path: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < form.len() {
+        let rest = form[i..]
+        if shell.starts(rest, "{{") || shell.starts(rest, "}}") { out.push(form[i]); i += 2; continue }
+        if form[i] == '{' && shell.index_of(rest, '}') is .Some(close) && !shell.starts(rest[close + 1..], "}") {
+            if placeholders(rest[..close + 1], path) is .Some(v) {
+                out.push_bytes(v)
+                i += close + 1
+                continue
+            }
+        }
+        out.push(form[i])
+        i += 1
+    }
+    out
+}
+
+/// The text one result prints as.
+priv fn display(o: Options, h: Hit, implicit: bool) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let keep = match o.strip { .Some(on) => !on, .None => o.nul }
+    if implicit && (shell.starts(h.path, "-") || keep && !shell.starts(h.path, "./")) { out.push_str("./") }
+    out.push_bytes(h.path)
+    if h.directory { out.push('/') }
+    if o.separator is .Some(sep) { shell.replace_all(out, "/", sep) } else { out }
+}
+
+/// Writes a result as fd colors it: the parent and the slash at the end as a directory, and the name
+/// in its own style.
+priv fn push_colored(mut sh: shell.Shell, mut out: Vec<u8>, c: shell.lscolors.Colors, text: [u8], h: Hit) needs { shell.Host } {
+    let shown = if h.directory { text[..text.len() - 1] } else { text }
+    let cut = match shell.last_index_of(shown, '/') { .Some(k) => k + 1, .None => 0 }
+    let dir = c.directory() ?? shell.lscolors.Style {}
+    if cut > 0 { dir.paint(mut out, shown[..cut]) }
+    let mode: u32 = if sh.lstat(h.path) is .Some(st) { st.meta.mode } else { 33188 }
+    let dangling = shell.is_link(mode) && sh.stat(h.path) is .None
+    let style = c.entry(shown[cut..], mode, dangling) ?? shell.lscolors.Style {}
+    style.paint(mut out, shown[cut..])
+    if h.directory { dir.paint(mut out, text[text.len() - 1..]) }
+}
+
+/// Reports a pattern that cannot match a name.
+priv fn check_patterns(mut sh: shell.Shell, o: Options) -> Option<Stop> needs { shell.Host } {
+    for p in o.patterns {
+        if !o.full && shell.has_byte(p, '/') {
+            return complain(mut sh, [
+                "The search pattern '", p[..], "' contains a path-separation character and will not lead to any search results.\n\nIf you want to search for all files inside the '"
+                p[..], "' directory, use a match-all pattern:\n\n  fd . '", p[..]
+                "'\n\nInstead, if you want your pattern to match the full file path, use:\n\n  fd --full-path '", p[..], "'"
+            ])
+        }
+        if !o.walk.hidden && (shell.starts(p, "^\\.") || o.glob && shell.starts(p, ".")) {
+            return complain(mut sh, ["The pattern(s) seems to only match files with a leading dot, but hidden files are filtered by default. Consider adding -H/--hidden to search hidden files as well or adjust your search pattern(s)."])
+        }
+    }
+    .None
+}
+
+priv fn compile_all(mut sh: shell.Shell, o: Options) -> Option<Filters> needs { shell.Host } {
+    let f = Filters {}
+    for p in o.patterns {
+        if p.is_empty() { continue }
+        let .Ok(re) = try compile(o, p) else {
+            if o.glob { let _ = complain(mut sh, ["error parsing glob '", p[..], "': unclosed character class; missing ']'"]) } else { report_pattern(mut sh, p) }
+            return .None
+        }
+        f.patterns.push(re)
+    }
+    for g in o.excludes {
+        let .Ok(re) = try shell.walk.compile_glob(g, false) else {
+            let _ = complain(mut sh, ["Malformed exclude pattern: error parsing glob '!", g[..], "': unclosed character class; missing ']'"])
+            return .None
+        }
+        f.excludes.push(re)
+    }
+    .Some(f)
+}
+
+/// Reports a wrong expression, with a caret under the group that stays open.
+priv fn report_pattern(mut sh: shell.Shell, p: [u8]) needs { shell.Host } {
+    let depth: u32 = 0
+    let first: u64 = 0
+    let k: u64 = 0
+    while k < p.len() {
+        match p[k] {
+            '\\' => { k += 1 }
+            '(' => {
+                if depth == 0 { first = k }
+                depth += 1
+            }
+            ')' => { depth = depth.saturating_sub(1) }
+            _ => {}
+        }
+        k += 1
+    }
+    let pad: Vec<u8> = []
+    for _ in 0..first { pad.push(' ') }
+    let _ = complain(mut sh, [
+        "regex parse error:\n    ", p, "\n    ", pad[..], "^\nerror: ", if depth > 0 { "unclosed group" } else { "unsupported regex" }
+        "\n\nNote: You can search for literal substrings with '--fixed-strings' or literal strings with '--exact' options (instead of a regular expression). Alternatively, you can also use the '--glob' option to match on a glob pattern."
+    ])
+}
+
+/// Reports options that cannot go together.
+priv fn conflicts(mut sh: shell.Shell, o: Options) -> Option<Stop> needs { shell.Host } {
+    if o.glob && o.fixed { return clap(mut sh, ["the argument '--glob' cannot be used with '--fixed-strings'"], "fd --glob <pattern> [path]...") }
+    if o.exact_depth && o.max_depth {
+        return clap(mut sh, ["the argument '--exact-depth <depth>' cannot be used with '--max-depth <depth>'"], "fd --exact-depth <depth> [pattern] [path]...")
+    }
+    let .Some(batch) = o.batch else { return .None }
+    let usage: [u8] = "fd [OPTIONS] [pattern] [path]..."
+    if !batch.is_empty() && shell.starts(batch[0], "{") {
+        return clap(mut sh, ["First argument of --exec-batch must be a fixed executable, not a placeholder"], usage)
+    }
+    let n: u32 = 0
+    for arg in batch { if shell.has_byte(arg, '{') { n += 1 } }
+    if n > 1 { clap(mut sh, ["Only one placeholder allowed for batch commands"], usage) } else { .None }
+}
+
+pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error } {
+    let o = Options {}
+    if parse(mut sh, argv, mut o)? is .Some(stop) { return stop.status }
+    if conflicts(mut sh, o) is .Some(stop) { return stop.status }
+    for path in o.walk.extra {
+        if !sh.exists(path) { let _ = complain(mut sh, ["Malformed pattern in custom ignore file. ", path[..], ": No such file or directory (os error 2)."]) }
+    }
+    if check_patterns(mut sh, o) is .Some(stop) { return stop.status }
+    let .Some(f) = compile_all(mut sh, o) else { return 1 }
+    let base: Vec<u8> = if o.base is .Some(b) { b.clone() } else { [] }
+    if o.base is .Some(b) && !sh.is_dir(b) {
+        let _ = complain(mut sh, ["The '--base-directory' path \"", b[..], "\" is not a directory."])
+        return 1
+    }
+    let hits: Vec<Hit> = []
+    let implicit = o.paths.is_empty()
+    if implicit { search(mut sh, o, f, base, "", mut hits)? } else {
+        let valid = false
+        for p in o.paths {
+            let root = if base.is_empty() { p.clone() } else { shell.concat([base[..], "/", p[..]]) }
+            if !sh.is_dir(root) {
+                let _ = complain(mut sh, ["Search path \"", p[..], "\" is not a directory."])
+                continue
+            }
+            valid = true
+            search(mut sh, o, f, root, p, mut hits)?
+        }
+        if !valid {
+            let _ = complain(mut sh, ["No valid search paths given."])
+            return 1
+        }
+    }
+    std.slice.sort_by(mut hits, |a, b| path_order(a.path, b.path))
+    finish(mut sh, o, hits, implicit)?
+}
+
+priv fn finish(mut sh: shell.Shell, o: Options, hits: [Hit], implicit: bool) -> u8 needs { shell.Host } fails { shell.Error } {
+    if o.quiet { return if hits.is_empty() { 1 } else { 0 } }
+    if o.before || o.walk.max_depth is .Some(0) { return 0 }
+    if !o.each.is_empty() || o.batch is .Some(_) {
+        let paths: Vec<Vec<u8>> = []
+        for h in hits {
+            paths.push(if o.absolute { sh.resolve(h.path) } else if implicit && !(o.strip is .Some(true)) { shell.concat(["./", h.path[..]]) } else { h.path.clone() })
+        }
+        return if o.batch is .Some(command) { run_batch(mut sh, o, command, paths)? } else { run_each(mut sh, o, paths)? }
+    }
+    let out: Vec<u8> = []
+    let colors: Option<shell.lscolors.Colors> = if !o.color { .None } else if sh.scalar("LS_COLORS") is .Some(v) { .Some(shell.lscolors.parse(v)) } else {
+        .Some(shell.lscolors.of_fd())
+    }
+    for h in hits {
+        if o.format is .Some(form) { out.push_bytes(formatted(form, h.path)) } else if o.absolute {
+            out.push_bytes(sh.resolve(h.path))
+            if h.directory { out.push('/') }
+        } else if colors is .Some(c) { push_colored(mut sh, mut out, c, display(o, h, implicit), h) } else { out.push_bytes(display(o, h, implicit)) }
+        out.push(if o.nul { 0 } else { '\n' })
+    }
+    sh.write(1, out)?
+    // fd ignores SIGPIPE.
+    if sh.signal == 13 { sh.signal = 0 }
+    0
+}

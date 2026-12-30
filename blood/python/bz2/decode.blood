@@ -1,0 +1,277 @@
+// Ports the decoder of src/python/nat_bz2.zig at 540b43a6. It keeps no state between calls: it starts at
+// a bit position and returns the position after the last block it finished, so a decompressor object
+// keeps only the input of an unfinished block.
+namespace python.bz2
+
+const MAX_GROUPS: u64 = 6
+const MAX_CODE_LEN: u32 = 20
+/// libbzip2 reads every selector a block declares and keeps this many.
+const MAX_SELECTORS: u64 = 18001
+
+/// Why a decode stopped early: the input ended, or the bytes are not a valid stream.
+@derive(Copy, Eq, Show)
+pub enum Fault { More, Corrupt }
+
+/// Reads bits from the most significant end of each byte.
+struct Bits { data: [u8], pos: u64 }
+
+fn Bits.take(mut r: Bits, n: u32) -> u32 fails { Fault } {
+    if r.pos + n.to_u64() > r.data.len() * 8 { fail Fault.More }
+    let at = r.pos >> 3
+    let v: u32 = 0
+    if at + 8 <= r.data.len() {
+        v = (std.bytes.load_u64_be(r.data, at) << (r.pos & 7) >> (64 - n.to_u64())).to_u32()
+    } else {
+        for i in r.pos..r.pos + n.to_u64() { v = v << 1 | (r.data[i >> 3] >> (7 - (i & 7)).to_u8() & 1).to_u32() }
+    }
+    r.pos += n.to_u64()
+    v
+}
+
+@inline(always)
+fn Bits.flag(mut r: Bits) -> bool fails { Fault } {
+    if r.pos >> 3 >= r.data.len() { fail Fault.More }
+    let bit = r.data[r.pos >> 3] >> (7 - (r.pos & 7)).to_u8() & 1
+    r.pos += 1
+    bit == 1
+}
+
+/// One group's canonical Huffman code in libbzip2's limit, base and perm form.
+@derive(Copy)
+struct Table {
+    limit: [i32; 22] = [0; 22]
+    base: [i32; 22] = [0; 22]
+    perm: [u16; 258] = [0; 258]
+    min_len: u32 = 20
+    max_len: u32 = 0
+}
+
+fn Table.new(lens: [u8]) -> Table {
+    let t = Table {}
+    let count: [i32; 22] = [0; 22]
+    for l in lens {
+        t.min_len = std.num.min(t.min_len, l.to_u32())
+        t.max_len = std.num.max(t.max_len, l.to_u32())
+        count[l.to_u64() + 1] += 1
+    }
+    let used: u64 = 0
+    for len in t.min_len..t.max_len + 1 {
+        for i in 0..lens.len() {
+            if lens[i].to_u32() == len {
+                t.perm[used] = i.to_u16()
+                used += 1
+            }
+        }
+    }
+    for i in 1..22 { count[i] += count[i - 1] }
+    let code: i32 = 0
+    for len in t.min_len.to_u64()..t.max_len.to_u64() + 1 {
+        t.base[len] = code - count[len]
+        code += count[len + 1] - count[len]
+        t.limit[len] = code - 1
+        code *= 2
+    }
+    t
+}
+
+fn Table.symbol(t: Table, mut r: Bits) -> u16 fails { Fault } {
+    let len = t.min_len.to_u64()
+    let code = r.take(t.min_len)?.to_i32()
+    while len <= t.max_len.to_u64() {
+        if code <= t.limit[len] {
+            let at = code - t.base[len]
+            if at < 0 || at >= 258 { fail Fault.Corrupt }
+            return t.perm[at.to_u64()]
+        }
+        let bit = r.flag()?
+        code = code * 2 + (if bit { 1 } else { 0 })
+        len += 1
+    }
+    fail Fault.Corrupt
+}
+
+/// The part of a block that comes before its Huffman-coded symbols. `used` holds the bytes in use, in
+/// order, which move-to-front indexes.
+struct Header { crc: u32, row: u32, used: Vec<u8>, selectors: Vec<u8>, tables: Vec<Table> }
+
+fn read_header(mut r: Bits) -> Header fails { Fault } {
+    let crc = r.take(32)?
+    // Randomised blocks are obsolete since 0.9.5.
+    let random = r.flag()?
+    if random { fail Fault.Corrupt }
+    let row = r.take(24)?
+    let ranges = r.take(16)?
+    let used: Vec<u8> = []
+    for i: u32 in 0..16 {
+        if ranges >> (15 - i) & 1 == 0 { continue }
+        let map = r.take(16)?
+        for j: u32 in 0..16 { if map >> (15 - j) & 1 == 1 { used.push((i * 16 + j).to_u8()) } }
+    }
+    if used.len() == 0 { fail Fault.Corrupt }
+    let groups = r.take(3)?.to_u64()
+    if groups < 2 || groups > MAX_GROUPS { fail Fault.Corrupt }
+    let selectors = read_selectors(mut r, groups)?
+    let lens: Vec<u8> = Vec.filled(used.len() + 2, 0)
+    let tables: Vec<Table> = []
+    for _ in 0..groups {
+        let len = r.take(5)?
+        for i in 0..lens.len() {
+            while true {
+                if len < 1 || len > MAX_CODE_LEN { fail Fault.Corrupt }
+                let more = r.flag()?
+                if !more { break }
+                let down = r.flag()?
+                len = if down { len - 1 } else { len + 1 }
+            }
+            lens[i] = len.to_u8()
+        }
+        tables.push(Table.new(lens))
+    }
+    Header { crc, row, used, selectors, tables }
+}
+
+/// Reads the selectors, each a unary index into a move-to-front list of the groups.
+fn read_selectors(mut r: Bits, groups: u64) -> Vec<u8> fails { Fault } {
+    let count = r.take(15)?.to_u64()
+    if count == 0 { fail Fault.Corrupt }
+    let out: Vec<u8> = []
+    let recent: [u8; 6] = [0, 1, 2, 3, 4, 5]
+    for _ in 0..count {
+        let j: u64 = 0
+        while true {
+            let more = r.flag()?
+            if !more { break }
+            j += 1
+            if j >= groups { fail Fault.Corrupt }
+        }
+        to_front(mut recent, j)
+        if out.len() < MAX_SELECTORS { out.push(recent[0]) }
+    }
+    out
+}
+
+/// Moves item `j` to the front.
+@inline(always)
+fn to_front(mut list: [u8], j: u64) {
+    let v = list[j]
+    std.slice.copy_within(mut list, 1, 0, j)
+    list[0] = v
+}
+
+/// Decodes the symbols of a block to at most `max` bytes, as they are before the inverse transform.
+fn read_symbols(mut r: Bits, h: Header, max: u64, mut last: Vec<u32>) fails { Fault } {
+    let recent: [u8; 256] = [0; 256]
+    for i in 0..h.used.len() { recent[i] = h.used[i] }
+    let end = h.used.len() + 1
+    let run: u64 = 0
+    let run_bit: u64 = 1
+    for selector in h.selectors {
+        let table = h.tables.get_view(selector.to_u64())
+        let .Some(t) = table else { fail Fault.Corrupt }
+        for _ in 0..GROUP_SIZE {
+            let s = t.symbol(mut r)?.to_u64()
+            if s <= 1 {
+                if run_bit > max { fail Fault.Corrupt }
+                run += run_bit << s
+                run_bit <<= 1
+                continue
+            }
+            if run > 0 {
+                if run > max - last.len() { fail Fault.Corrupt }
+                for _ in 0..run { last.push(recent[0].to_u32()) }
+                run = 0
+                run_bit = 1
+            }
+            if s == end { return }
+            if s > end || last.len() >= max { fail Fault.Corrupt }
+            to_front(mut recent, s - 1)
+            last.push(recent[0].to_u32())
+        }
+    }
+    fail Fault.Corrupt
+}
+
+/// Undoes the transform and the run-length pass over `last`, appends the result to `out`, and returns
+/// its CRC. Each word of `last` gets the next row above its byte.
+fn unsort(mut last: Vec<u32>, row: u32, mut out: Vec<u8>) -> u32 fails { Fault } {
+    if row.to_u64() >= last.len() { fail Fault.Corrupt }
+    let first: [u32; 257] = [0; 257]
+    for v in last { first[(v & 255).to_u64() + 1] += 1 }
+    for i in 1..257 { first[i] += first[i - 1] }
+    for i in 0..last.len() {
+        let b = (last[i] & 255).to_u64()
+        last[first[b].to_u64()] |= i.to_u32() << 8
+        first[b] += 1
+    }
+    let crc = CRC_START
+    let next = last[row.to_u64()] >> 8
+    let before: u32 = 256
+    let same: u32 = 0
+    for _ in 0..last.len() {
+        let v = last[next.to_u64()]
+        let b = (v & 255).to_u8()
+        next = v >> 8
+        if same == 4 {
+            for _ in 0..b {
+                out.push(before.to_u8())
+                crc = crc_byte(crc, before.to_u8())
+            }
+            same = 0
+            before = 256
+            continue
+        }
+        same = if b.to_u32() == before { same + 1 } else { 1 }
+        before = b.to_u32()
+        out.push(b)
+        crc = crc_byte(crc, b)
+    }
+    ~crc
+}
+
+/// Where a decode stopped: whether the stream ended, the bit after the last whole block or the stream's
+/// end, and the combined CRC so far.
+@derive(Copy, Eq, Show)
+pub struct Decoded { pub done: bool, pub pos: u64, pub crc: u32 }
+
+/// Decodes the blocks of one stream from bit `start`, after its four-byte header, into `out`. It stops
+/// before a block whose input has not all arrived. The only failure is `Corrupt`, which can leave part
+/// of a block in `out`.
+pub fn decode(data: [u8], start: u64, level: u8, crc: u32, mut out: Vec<u8>) -> Decoded fails { Fault } {
+    let max = block_size(level)
+    let r = Bits { data, pos: start }
+    let last: Vec<u32> = []
+    let whole = Decoded { done: false, pos: start, crc }
+    while true {
+        let kept = out.len()
+        match try decode_block(mut r, whole.crc, max, mut last, mut out) {
+            .Ok(.Some(combined)) => whole = Decoded { done: false, pos: r.pos, crc: combined },
+            .Ok(.None) => return Decoded { done: true, pos: r.pos, crc: whole.crc },
+            .Err(.More) => {
+                out.truncate(kept)
+                return whole
+            },
+            .Err(.Corrupt) => fail Fault.Corrupt,
+        }
+    }
+    whole
+}
+
+/// Decodes one block and returns the combined CRC with it, or none at the end of the stream.
+fn decode_block(
+    mut r: Bits, combined: u32, max: u64, mut last: Vec<u32>, mut out: Vec<u8>,
+) -> Option<u32> fails { Fault } {
+    let high = r.take(24)?.to_u64()
+    let magic = high << 24 | r.take(24)?.to_u64()
+    if magic == END_MAGIC {
+        let want = r.take(32)?
+        if want != combined { fail Fault.Corrupt }
+        return .None
+    }
+    if magic != BLOCK_MAGIC { fail Fault.Corrupt }
+    let h = read_header(mut r)?
+    last.clear()
+    read_symbols(mut r, h, max, mut last)?
+    let crc = unsort(mut last, h.row, mut out)?
+    if crc != h.crc { fail Fault.Corrupt }
+    .Some(combined.rotate_left(1) ^ crc)
+}

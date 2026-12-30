@@ -1,0 +1,38 @@
+// Words and characters counted 32 bytes at a time by `wc`, against a count byte by byte.
+namespace shell.cmd.wc
+
+/// Text with runs of blanks and letters of many lengths, and some bytes past ASCII.
+fn draw_text(mut t: std.Tape) -> str {
+    let out: Vec<u8> = []
+    for _ in 0..t.pick(40) {
+        let c = b"a \n\tz\x0b\r~\x08\x0e!0"[t.pick(12)]
+        for _ in 0..1 + t.pick(9) { out.push(c) }
+        if t.pick(6) == 0 { out.push_str("é") }
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+/// The words of `s` byte by byte. `cut` forgets the byte before each block of 32, for a planted bug.
+fn words_slow(s: [u8], cut: bool) -> u64 {
+    let n: u64 = 0
+    for i in 0..s.len() {
+        let starts = i == 0 || shell.is_space(s[i - 1]) || cut && i % 32 == 0
+        if starts && !shell.is_space(s[i]) { n += 1 }
+    }
+    n
+}
+
+fn chars_slow(s: str) -> u64 {
+    let n: u64 = 0
+    for _ in s.chars() { n += 1 }
+    n
+}
+
+test "words and characters count the same by the block and by the byte" (seed: u64) {
+    verify.compare<str, (u64, u64)>(.{ name: "words", seed, trials: 200 }, { mut t => draw_text(mut t) }, { s => (count_words(s), count_chars(s)) }, { s => (words_slow(s, false), chars_slow(s)) })
+}
+
+test "the comparison catches a word counted twice across two blocks" {
+    let proof = verify.check_compare<str, u64>(.{ name: "words", seed: 1, trials: 200 }, { mut t => draw_text(mut t) }, { s => count_words(s) }, { s => words_slow(s, true) })
+    verify.breaks("a word that spans two blocks counts twice", proof, .{}).assert_caught()
+}

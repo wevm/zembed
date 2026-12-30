@@ -1,0 +1,129 @@
+// Ports the byte work of src/python/nat_zlib.zig at 540b43a6: deflate streams in the raw, zlib and gzip
+// formats. Nothing keeps state between calls. A compressor object keeps its input and its flush points,
+// and each flush compresses that input again from the start, which yields the same bytes up to the last
+// flush. A decompressor object keeps the compressed input of its stream and decodes it again from the
+// start. The compressed bytes differ from zlib's, but any inflater reads them.
+namespace python.deflate
+
+/// The container a `wbits` value selects. `Auto` reads a gzip or a zlib header.
+@derive(Copy, Eq, Show)
+pub enum Format { Raw, Zlib, Gzip, Auto }
+
+/// A decoded `wbits`: the container and the window size in bits, 0 for the header's.
+@derive(Copy, Eq, Show)
+pub struct Window { pub format: Format, pub bits: u8 }
+
+/// The window of a decompression `wbits`, or none for a value zlib refuses.
+pub fn inflate_window(wbits: i64) -> Option<Window> {
+    if wbits == 0 || wbits >= 8 && wbits <= 15 { return .Some(Window { format: .Zlib, bits: wbits.to_u8() }) }
+    if wbits >= -15 && wbits <= -8 { return .Some(Window { format: .Raw, bits: (-wbits).to_u8() }) }
+    if wbits == 16 || wbits >= 24 && wbits <= 31 {
+        return .Some(Window { format: .Gzip, bits: (wbits - 16).to_u8() })
+    }
+    if wbits == 32 || wbits >= 40 && wbits <= 47 {
+        return .Some(Window { format: .Auto, bits: (wbits - 32).to_u8() })
+    }
+    .None
+}
+
+/// The settings of a compression. `level` is 0 to 9, `window` 9 to 15, and `format` is not `Auto`. A
+/// zlib stream with `dict` names the dictionary in its header and uses none of it.
+pub struct Options {
+    pub level: u8
+    pub format: Format
+    pub window: u8
+    pub huffman_only: bool = false
+    pub dict: Option<Vec<u8>> = .None
+}
+
+/// Writes the zlib or gzip header that zlib writes for these settings.
+fn write_header(mut out: Vec<u8>, o: Options) {
+    let low = o.huffman_only || o.level < 2
+    match o.format {
+        .Zlib => {
+            let effort: u16 = if low { 0 } else if o.level <= 5 { 1 } else if o.level == 6 { 2 } else { 3 }
+            let header = (8 + (o.window.to_u16() - 8 << 4)) << 8 | effort << 6
+            if o.dict is .Some(_) { header |= 0x20 }
+            out.push_u16_be(header + 31 - header % 31)
+            if o.dict is .Some(d) { out.push_u32_be(std.compress.deflate.adler32(d)) }
+        },
+        .Gzip => {
+            let extra: u8 = if o.level == 9 { 2 } else if low { 4 } else { 0 }
+            out.push_bytes([0x1f, 0x8b, 8, 0, 0, 0, 0, 0, extra, 3])
+        },
+        _ => {},
+    }
+}
+
+/// The whole stream for `data` from its header, flushed at each offset of `flushes`, which rise and lie
+/// in `data`. `finish` adds the final block and the trailer.
+pub fn deflate(data: [u8], o: Options, flushes: [u64], finish: bool) -> Vec<u8> {
+    let out: Vec<u8> = []
+    write_header(mut out, o)
+    let w = BitWriter { out }
+    if o.level == 0 || o.huffman_only || o.window < 15 {
+        // 65,535 bytes fill a stored block, and a block with codes needs a token for its end.
+        let most: u64 = if o.level == 0 { 65535 } else { 65534 }
+        let at: u64 = 0
+        for flush in flushes {
+            simple_blocks(mut w, data[at..flush], most, false)
+            if o.level != 0 { w.align_with_blocks() }
+            w.out.push_bytes(FLUSH_MARK)
+            at = flush
+        }
+        // Without an end, the last block waits for the bytes that may follow it.
+        let rest: [u8] = data[at..]
+        if finish {
+            simple_blocks(mut w, rest, most, true)
+            w.align()
+        } else if rest.len() > WINDOW {
+            full_blocks(mut w, rest, most)
+        }
+    } else {
+        let c = Compressor.new(data, EFFORTS[(o.level - 1).to_u64()], w)
+        for flush in flushes {
+            c.write(flush)
+            c.flush()
+            c.w.out.push_bytes(FLUSH_MARK)
+        }
+        c.write(data.len())
+        if finish { c.finish() }
+        w = c.w
+    }
+    let done = w.out
+    if finish {
+        match o.format {
+            .Zlib => done.push_u32_be(std.compress.deflate.adler32(data)),
+            .Gzip => {
+                done.push_u32_le(std.hash.crc32(data))
+                done.push_u32_le((data.len() & 0xffff_ffff).to_u32())
+            },
+            _ => {},
+        }
+    }
+    done
+}
+
+/// An empty stored block ends each flush with the marker zlib's flushes end with.
+const FLUSH_MARK: [u8; 5] = [0, 0, 0, 0xff, 0xff]
+
+/// Writes `data` as blocks of `most` bytes without matches: stored, or for a `most` that leaves room for
+/// an end token, coded where that is shorter.
+fn simple_blocks(mut w: BitWriter, data: [u8], most: u64, finish: bool) {
+    let at = full_blocks(mut w, data, most)
+    if at < data.len() || finish { simple_block(mut w, data[at..], most, finish) }
+}
+
+/// Writes the blocks that more bytes follow, and returns where the last block starts.
+fn full_blocks(mut w: BitWriter, data: [u8], most: u64) -> u64 {
+    let at: u64 = 0
+    while data.len() - at > most {
+        simple_block(mut w, data[at..at + most], most, false)
+        at += most
+    }
+    at
+}
+
+fn simple_block(mut w: BitWriter, data: [u8], most: u64, final: bool) {
+    if most == 65535 { w.stored_header(data, data.len().to_u16(), final) } else { w.literal_block(data, final) }
+}

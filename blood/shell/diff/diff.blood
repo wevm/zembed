@@ -1,0 +1,279 @@
+// Ports the comparison of src/shell/diff.zig at 540b43a6, which follows GNU diffutils 3.10.
+//
+// Lines compare by Myers's O(ND) algorithm ("An O(ND) Difference Algorithm and Its Variations",
+// 1986), which keeps the furthest reaching paths of each step. Runs of changes then slide toward the
+// end of the file while the lines allow it, as GNU's `shift_boundaries` does.
+namespace shell.diff
+
+/// The most lines that either file has.
+const MAX_LINES: u64 = 1 << 20
+/// The most cells that the search keeps across its steps. Past them, every line counts as changed.
+const MAX_TRACE: u64 = 1 << 26
+
+@derive(Copy, Eq)
+pub enum Format { Normal, Unified, Context, Side }
+
+/// The lines that name the function of a hunk: those of `-p`, which begin with a letter, `$` or `_`,
+/// or those that match `-F`.
+pub enum Heads { Nothing, Letters, Matching(shell.regex.Regex) }
+
+pub struct Options {
+    format: Format = Format.Normal
+    context: u32 = 3
+    brief: bool = false
+    same: bool = false
+    all_space: bool = false
+    space_change: bool = false
+    fold: bool = false
+    blank: bool = false
+    strip_cr: bool = false
+    text: bool = false
+    ignore: Option<shell.regex.Regex> = Option.None
+    heads: Heads = Heads.Nothing
+    /// How many bytes of a function's line the header of a hunk keeps.
+    head_width: u64 = 40
+    width: u32 = 130
+    suppress_common: bool = false
+    left_column: bool = false
+}
+
+@derive(Copy)
+struct Line { at: u64, end: u64 }
+
+/// The lines of a file. Two lines have the same key if they are equal under the options.
+struct Text { data: Vec<u8>, lines: Vec<Line> = [], keys: Vec<u32> = [], bare_end: bool = false }
+
+fn Text.line(t: Text, k: u64) -> [u8] from { t } { t.data[t.lines[k].at..t.lines[k].end] }
+
+/// The distinct keys of both files, numbered in the order they appear.
+struct Keys { text: Vec<u8> = [], ends: Vec<u64> = [], slots: Vec<u32> = Vec.filled(1024, 0) }
+
+/// The number of the key that `text` ends with after `from`, which stays there only if it is new.
+priv fn Keys.number(mut keys: Keys, from: u64) -> u32 {
+    let mask = keys.slots.len() - 1
+    let at = std.hash.wyhash(keys.text[from..], 0) & mask
+    while keys.slots[at] != 0 {
+        let id = (keys.slots[at] - 1).to_u64()
+        let start = if id == 0 { 0 } else { keys.ends[id - 1] }
+        if keys.text[start..keys.ends[id]] == keys.text[from..] { keys.text.truncate(from); return id.to_u32() }
+        at = (at + 1) & mask
+    }
+    keys.ends.push(keys.text.len())
+    keys.slots[at] = keys.ends.len().to_u32()
+    if keys.ends.len() * 2 > keys.slots.len() { keys.grow() }
+    keys.ends.len().to_u32() - 1
+}
+
+priv fn Keys.grow(mut keys: Keys) {
+    let mask = keys.slots.len() * 4 - 1
+    let slots: Vec<u32> = Vec.filled(mask + 1, 0)
+    let start: u64 = 0
+    for id in 0..keys.ends.len() {
+        let at = std.hash.wyhash(keys.text[start..keys.ends[id]], 0) & mask
+        while slots[at] != 0 { at = (at + 1) & mask }
+        slots[at] = id.to_u32() + 1
+        start = keys.ends[id]
+    }
+    keys.slots = slots
+}
+
+/// Splits a file into its lines. A last line without a newline has a key of its own.
+fn load(o: Options, data: [u8], mut keys: Keys) -> Text fails { shell.Error } {
+    let t = Text { data: data.to_vec() }
+    let at: u64 = 0
+    while at < data.len() {
+        if t.lines.len() == MAX_LINES { fail .Limit }
+        let next = shell.find_or_end(data, at, '\n')
+        let end = if o.strip_cr && next > at && data[next - 1] == '\r' { next - 1 } else { next }
+        let from = keys.text.len()
+        o.push_key(mut keys.text, data[at..end])
+        if next == data.len() { t.bare_end = true; keys.text.push(0) }
+        t.keys.push(keys.number(from))
+        t.lines.push(Line { at, end })
+        at = next + 1
+    }
+    t
+}
+
+/// Appends what a line compares by: blanks and case as the options have them.
+priv fn Options.push_key(o: Options, mut out: Vec<u8>, line: [u8]) {
+    if !o.all_space && !o.space_change && !o.fold { out.push_bytes(line); return }
+    let from = out.len()
+    let space = false
+    for c in line {
+        let blank = c == ' ' || c == '\t' || c == '\r' || c == 11 || c == 12
+        if blank && o.all_space { continue }
+        if blank && o.space_change { space = true; continue }
+        if space && out.len() > from { out.push(' ') }
+        space = false
+        out.push(if o.fold { shell.to_lower(c) } else { c })
+    }
+}
+
+/// Marks the lines to delete from `x` and to insert from `y` along a shortest edit script.
+fn mark(x: [u32], y: [u32], mut del: Vec<bool>, mut ins: Vec<bool>) {
+    let n = x.len().to_i64()
+    let m = y.len().to_i64()
+    let max = n + m
+    let v: Vec<i32> = Vec.filled((2 * max + 3).to_u64(), 0)
+    // Step `d` keeps the `2d + 3` cells around diagonal 0 as they were before it.
+    let trace: Vec<i32> = []
+    for depth in 0..max + 1 {
+        let lo = (max - depth).to_u64()
+        let hi = (max + depth + 3).to_u64()
+        if trace.len() + (hi - lo) > MAX_TRACE {
+            for i in 0..del.len() { del[i] = true }
+            for i in 0..ins.len() { ins[i] = true }
+            return
+        }
+        for i in lo..hi { trace.push(v[i]) }
+        let k = -depth
+        while k <= depth {
+            let at = (k + max + 1).to_u64()
+            let down = k == -depth || k != depth && v[at - 1] < v[at + 1]
+            let px = (if down { v[at + 1] } else { v[at - 1] + 1 }).to_i64()
+            let py = px - k
+            while px < n && py < m && x[px.to_u64()] == y[py.to_u64()] { px += 1; py += 1 }
+            v[at] = px.to_i32()
+            if px >= n && py >= m { walk_back(trace, depth, n, m, mut del, mut ins); return }
+            k += 2
+        }
+    }
+}
+
+/// Follows the kept steps from the end of both files to their start.
+priv fn walk_back(trace: [i32], last: i64, n: i64, m: i64, mut del: Vec<bool>, mut ins: Vec<bool>) {
+    let px = n
+    let py = m
+    let depth = last
+    while depth > 0 {
+        let k = px - py
+        // Diagonal 0 of this step.
+        let mid = depth * depth + 2 * depth + depth + 1
+        let left = trace[(mid + k - 1).to_u64()]
+        let right = trace[(mid + k + 1).to_u64()]
+        let down = k == -depth || k != depth && left < right
+        px = (if down { right } else { left }).to_i64()
+        py = px - if down { k + 1 } else { k - 1 }
+        if down { ins[py.to_u64()] = true } else { del[px.to_u64()] = true }
+        depth -= 1
+    }
+}
+
+/// Slides each run of changed lines toward the end while the line after it equals its first line.
+fn slide(keys: [u32], mut changed: Vec<bool>) {
+    let i: u64 = 0
+    while i < changed.len() {
+        if !changed[i] { i += 1; continue }
+        let start = i
+        while i < changed.len() && changed[i] { i += 1 }
+        while i < changed.len() && keys[start] == keys[i] {
+            changed[start] = false
+            changed[i] = true
+            start += 1
+            while i < changed.len() && changed[i] { i += 1 }
+        }
+    }
+}
+
+/// A change: lines `a0..a1` of the first file become lines `b0..b1` of the second.
+@derive(Copy, Eq)
+struct Change { a0: u64, a1: u64, b0: u64, b1: u64 }
+
+/// The changes between two files that the options do not ignore.
+fn changes(o: Options, x: Text, y: Text) -> Vec<Change> fails { shell.Error } {
+    let del: Vec<bool> = Vec.filled(x.keys.len(), false)
+    let ins: Vec<bool> = Vec.filled(y.keys.len(), false)
+    mark(x.keys, y.keys, mut del, mut ins)
+    slide(x.keys, mut del)
+    slide(y.keys, mut ins)
+    let list: Vec<Change> = []
+    let i: u64 = 0
+    let j: u64 = 0
+    while i < del.len() || j < ins.len() {
+        let a0 = i
+        let b0 = j
+        while i < del.len() && del[i] { i += 1 }
+        while j < ins.len() && ins[j] { j += 1 }
+        if a0 == i && b0 == j { i += 1; j += 1; continue }
+        let c = Change { a0, a1: i, b0, b1: j }
+        if !o.ignores(x, y, c)? { list.push(c) }
+    }
+    list
+}
+
+/// Whether each line of a change is blank under `-B` or matches `-I`.
+priv fn Options.ignores(o: Options, x: Text, y: Text, c: Change) -> bool fails { shell.Error } {
+    if !o.blank && o.ignore is .None { return false }
+    for k in c.a0..c.a1 { if !o.ignores_line(x.line(k))? { return false } }
+    for k in c.b0..c.b1 { if !o.ignores_line(y.line(k))? { return false } }
+    true
+}
+
+priv fn Options.ignores_line(o: Options, line: [u8]) -> bool fails { shell.Error } {
+    if o.blank && shell.trim(line, " \t\r").is_empty() { return true }
+    if o.ignore is .Some(re) { re.matches(line, 0)? } else { false }
+}
+
+/// Whether a file counts as binary.
+fn is_binary(data: [u8]) -> bool { shell.has_byte(data[..std.num.min(data.len(), 32768)], 0) }
+
+/// Appends the comparison of two files. `names` are their names, and `heads` the texts of the header
+/// lines, which are labels or names with times. A comparison of directories puts `prefix` and both
+/// names before the differences. Returns whether the files differ.
+pub fn push_files(
+    mut out: Vec<u8>, o: Options, names: [Vec<u8>; 2], heads: [Vec<u8>; 2], old: [u8], new: [u8], prefix: [u8],
+) -> bool fails { shell.Error } {
+    let equal = old == new
+    if !equal && !o.text && (is_binary(old) || is_binary(new)) {
+        push_names(mut out, if o.brief { "Files " } else { "Binary files " }, names, " differ\n")
+        return true
+    }
+    let keys = Keys {}
+    let x = load(o, if equal { "" } else { old }, mut keys)?
+    let y = load(o, if equal { "" } else { new }, mut keys)?
+    let list = changes(o, x, y)?
+    if list.is_empty() {
+        if o.same { push_names(mut out, "Files ", names, " are identical\n") }
+        return false
+    }
+    if o.brief { push_names(mut out, "Files ", names, " differ\n"); return true }
+    if !prefix.is_empty() { push_all(mut out, [prefix, names[0], b" ", names[1], b"\n"]) }
+    match o.format {
+        .Normal => push_normal(mut out, x, y, list)
+        .Unified => {
+            push_all(mut out, [b"--- ", heads[0], b"\n+++ ", heads[1], b"\n"])
+            push_unified(mut out, o, x, y, list)?
+        }
+        .Context => {
+            push_all(mut out, [b"*** ", heads[0], b"\n--- ", heads[1], b"\n"])
+            push_context(mut out, o, x, y, list)?
+        }
+        .Side => push_side(mut out, o, x, y, list)
+    }
+    true
+}
+
+/// Appends the parts.
+pub fn push_all(mut out: Vec<u8>, parts: [[u8]]) { for part in parts { out.push_bytes(part) } }
+
+priv fn push_names(mut out: Vec<u8>, lead: [u8], names: [Vec<u8>; 2], end: [u8]) {
+    push_all(mut out, [lead, names[0], b" and ", names[1], end])
+}
+
+/// The hunks of a git diff, from the first `@@` line, and the lines that each side gained and lost.
+pub struct Hunks { text: Vec<u8> = [], added: u64 = 0, removed: u64 = 0 }
+
+/// Compares two texts as `git diff` does, with `context` lines around each change. A header names the
+/// function as `def_ff` in git's xdiff/xemit.c finds it.
+pub fn hunks(old: [u8], new: [u8], context: u32) -> Hunks fails { shell.Error } {
+    let o = Options { format: .Unified, context, heads: .Letters, head_width: 80 }
+    let keys = Keys {}
+    let x = load(o, old, mut keys)?
+    let y = load(o, new, mut keys)?
+    let list = changes(o, x, y)?
+    let h = Hunks {}
+    push_unified(mut h.text, o, x, y, list)?
+    for c in list { h.added += c.b1 - c.b0; h.removed += c.a1 - c.a0 }
+    h
+}

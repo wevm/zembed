@@ -1,110 +1,113 @@
-// The shell's place in a core built without it, as src/shell/none.zig is at 6818f0cd.
+// The shell. Ports src/shell/ at 6818f0cd: bash 5.3's language and the utilities that scripts
+// call, over the volume of `files`. It also has `jobs.reopen` of aaaef8a1.
 //
-// The runtime calls the shell through the names below, which the real package keeps with
-// `AVAILABLE` set. A run never calls its host. `Running.advance` returns when the script ends,
-// when its slice is spent, or when it reaches a command the host may provide, as `Stop` says. The
-// caller answers a command with `Running.answer` and advances again. The volume passes through
-// each call by `mut`, so no run holds it between slices.
+// # How a command runs
+//
+// `Process.new(config)` builds one shell run. `p.advance(steps)` runs it until it ends, spends
+// `steps`, or asks its host for a command, and `p.result()` returns what it wrote.
+//
+// **Frames, not calls.** A script's nesting is a stack of frames: a program, a list, a pipeline, a
+// command, a function call, a capture or a subshell. `Shell.run` takes one step of the top frame
+// at a time and no step calls another, so a script cannot overflow Blood's stack and a run can
+// stop between any two steps. `frames` holds each frame's kind and its index in the stack of that
+// kind (`execs`, `lists`, ..), so a step writes `sh.execs[x].phase = 2` in place.
+//
+// **Syntax by index.** A parsed source is a `syntax.Tree`, whose nodes are `Copy` values with
+// indices. Trees live in `Kernel.trees`, and a frame names its tree by number. `run` takes the
+// tree of the top frame out for the step and passes it beside `mut sh`, so a step can read a word
+// while it changes the shell. A function owns the tree of its own source, and no tree of a
+// function is freed before the run ends, as in Zig.
+//
+// **Processes.** A subshell on the frame stack swaps `env`. A job, a pipeline stage that waits and
+// a process substitution are whole `Shell`s in `Kernel.procs`. `Kernel` holds what they share: the
+// outputs, the inputs, the pipes, the trees, the volume and the fuel. It moves into the shell that
+// runs, so `sh.k` is always there, and the parked shells wait inside it.
+//
+// **Waits.** A command that reads a pipe with nothing in it sets `sh.p.state` and returns. The
+// scheduler then runs another process and comes back when the pipe has text. A tool that ran a
+// part of its work leaves a `Resume` in `sh.parking`, and its next call takes it back through
+// `sh.unpark()`. A command only the host can run is a `HostCall` in `Kernel.call`: `advance`
+// returns, the owner answers with `p.answer(..)`, and the frame goes on with the reply.
+//
+// **Fuel.** Each step costs 1, as in Zig, and a tool that does much work for one step charges
+// more. A run whose fuel ends fails with `Limit`.
+//
+// **Bounds.** An output holds 64 MiB, a pipe an eighth of the run's memory and at most 16 MiB, and
+// one expanded word half of the memory. Frames, processes, pipes and tasks have the caps of Zig.
+//
+// **Commands.** `commands.blood` maps a name to a `Tool`, `Runner` or `Builtin` value, and
+// `run_tool`, `run_runner` and `run_builtin` `match` on it where Zig calls a function pointer. A
+// tool has the signature
+// `fn name(mut sh: Shell, argv: [Vec<u8>]) -> u8 needs { Host } fails { Error }`
+// and returns the exit status. It reads with `sh.take_input()` and `sh.read_path(p)`, writes with
+// `sh.write(1, bytes)`, and reports with `sh.usage([..])` or `sh.report([..])`.
+//
+// **Memory.** Zig cuts a scratch buffer of half the memory at each frame. Here values are owned
+// and freed on their own, so a run that Zig stops for scratch space can finish here. The caps
+// above and the fuel are the same.
+//
+// **Snapshots.** Zig's shell writes none, and neither does this one: a run ends within its call or
+// waits for the host with the `Process` alive. What outlasts a run is the volume, which `files`
+// encodes. A `Process` holds only owned values and indices, so an encoding could walk it.
+//
+// **The host.** A shell asks its host for two things through the bundle `Host`: the host's own
+// files (`files.Host`) and commands that it answers at once (`Commands.run`). A script's own
+// command waits as a `HostCall`. A run inside a tool, as `awk`'s `system` or `git`'s hooks,
+// cannot wait, so `run_apart` asks `Commands` instead. An owner without either provides
+// `files.Host.None` and `shell.Commands.None`.
+//
+// **Shared helpers.** They are in tools.blood, links.blood, regex.blood, paths.blood, io.blood and
+// cmd/meta.blood.
+//
+// # Where the output differs from Zig
+//
+// Two defects of Zig are not here. Zig's `runPath` does not park a tool found by its path or
+// through the command hash, so `seq 1; seq 50000 | wc -l` prints 12781 there and 50000 here, and
+// such a script costs 1 more or less fuel. `rg -U` with a pattern as `o+` panics in Zig.
+//
+// `inspect.zig`, which reads a script without running it, is not ported.
 namespace shell
 
-/// Whether this package runs scripts. The runtime refuses the `sh` tool without it.
-pub const AVAILABLE: bool = false
-
-@derive(Copy, Eq, Show)
-pub enum Error { OutOfMemory, Limit }
-
-/// One exported variable.
-pub struct Entry { name: Vec<u8>, value: Vec<u8> }
-
-pub struct Invocation {
-    argv: Vec<Vec<u8>>
-    env: Vec<Entry> = []
-    stdin: Vec<u8> = []
-    /// The script sees the volume. Without it every file operation fails.
-    files: bool = false
-    cwd: Vec<u8> = []
-    /// The roots of `files.Access`, separated by zero bytes.
-    read: Vec<u8> = []
-    write: Vec<u8> = []
-    fuel: u64
-    memory: u64
-    /// Commands the script leaves to its host, though the shell provides them.
-    hidden: Vec<Vec<u8>> = []
+/// The failures of a step. Most end the command, and `failed` in run.blood says which end the run.
+@derive(Copy, Eq)
+pub enum Error {
+    OutOfMemory
+    /// The fuel or a cap ended.
+    Limit
+    Syntax
+    /// A redirection failed and its message is written.
+    Redirect
+    /// An assignment to a variable that takes none.
+    Readonly
+    /// An expansion failed and its message is written. The current command line ends.
+    Expansion
+    Discard
+    /// The shell exits, as after `${x?}`.
+    Fatal
+    Bad
+    /// Arithmetic failed, with its message in `Shell.arith_failure`.
+    Arith
+    File(files.Error)
 }
 
-/// The result of a script that ended.
-pub struct Execution {
-    stdout: Vec<u8> = []
-    stderr: Vec<u8> = []
-    exit_code: u8 = 0
-    signal: u8 = 0
-    limited: bool = false
-    fuel_left: u64 = 0
+/// The shell's name for a failure of the volume.
+pub fn file_error(e: files.Error) -> Error {
+    match e {
+        .OutOfMemory => .OutOfMemory
+        .Limit => .Limit
+        _ => .File(e)
+    }
 }
 
-/// A command the shell offers its host.
-pub struct Call {
-    argv: Vec<Vec<u8>>
-    cwd: Vec<u8>
-    stdin: Vec<u8>
-    env: Vec<Entry>
-    /// The fuel and memory a nested interpreter may take. `Answer.fuel` returns what is left.
-    fuel: u64
-    memory: u32
-}
-
-/// The host's reply to a command.
-pub enum Answer {
-    /// No such command.
-    Unknown
-    Ran { status: u8, stdout: Vec<u8>, stderr: Vec<u8>, fuel: u64, unread: bool }
-}
-
-pub enum Stop {
-    Ended
-    /// The slice is spent.
-    Sliced
-    Command(Call)
-}
-
-/// A script that runs in slices.
-pub struct Running { priv fuel: u64 }
-
-pub fn Running.create(move invocation: Invocation) -> Running fails { Error } {
-    assert invocation.fuel > 0
-    fail .Limit
-}
-
-/// Runs at most `steps` steps of every process, or to the next stop without a bound.
-pub fn Running.advance(mut r: Running, mut tree: files.Volume, steps: Option<u64>) -> Stop needs { files.Host } { .Ended }
-
-/// Answers the command `advance` stopped at.
-pub fn Running.answer(mut r: Running, move answer: Answer) {}
-
-pub fn Running.finish(move r: Running) -> Execution fails { Error } { fail .Limit }
-
-pub fn Running.fuel_left(r: Running) -> u64 { r.fuel }
-
-/// Whether the host may run `argv` in the Python the runtime links.
-pub fn python_command(argv: Vec<Vec<u8>>) -> bool { false }
-
-/// What a `curl` command asks for.
-pub enum Curl {
-    /// Another command, or options the runtime does not serve.
-    Other
-    Get { url: Vec<u8>, quiet: bool, fail_on_error: bool, output: Option<Vec<u8>> }
-}
-
-pub fn curl_command(argv: Vec<Vec<u8>>) -> Curl { .Other }
-
-pub struct InspectOptions {
-    /// The tools a script can call, and the hosts `curl` can reach.
-    registered: Vec<Vec<u8>> = []
-    hosts: Vec<Vec<u8>> = []
-    python: bool = false
-}
-
-/// The JSON report of each command `source` can run, without running any.
-pub fn inspect(move invocation: Invocation, mut tree: files.Volume, source: [u8], options: InspectOptions) -> Vec<u8> needs { files.Host } fails { Error } {
-    fail .Limit
+/// What a message says of a failure.
+pub fn io_message(e: Error) -> [u8] {
+    match e {
+        .File(.NotFound) => "No such file or directory"
+        .File(.IsDirectory) => "Is a directory"
+        .File(.NotDirectory) => "Not a directory"
+        .File(.Denied) => "Permission denied"
+        .File(.Exists) => "File exists"
+        .File(.NotEmpty) => "Directory not empty"
+        _ => "Input/output error"
+    }
 }

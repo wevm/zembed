@@ -1,0 +1,276 @@
+// Ports `type`, `command`, `builtin`, `alias` and `unalias` of src/shell/builtins.zig at
+// 6818f0cd, and what else tells which command a name runs.
+namespace shell
+
+const KEYWORDS: [[u8]; 22] = [
+    b"if", b"then", b"else", b"elif", b"fi", b"case", b"esac", b"for", b"select", b"while", b"until", b"do",
+    b"done", b"in", b"function", b"time", b"{", b"}", b"!", b"[[", b"]]", b"coproc",
+]
+
+/// What a name runs.
+@derive(Copy, Eq)
+enum NameKind { Alias, Keyword, Function, Builtin, File, None }
+
+priv fn kind_name(k: NameKind) -> [u8] {
+    match k {
+        .Alias => "alias"
+        .Keyword => "keyword"
+        .Function => "function"
+        .Builtin => "builtin"
+        _ => "file"
+    }
+}
+
+/// Whether `enable -n` turned a builtin off.
+pub fn Shell.is_disabled(sh: Shell, name: [u8]) -> bool {
+    for d in sh.disabled { if d[..] == name { return true } }
+    false
+}
+
+fn Shell.is_alias(sh: Shell, name: [u8]) -> bool { sh.env.options.expand_aliases && sh.env.aliases.has(name) }
+
+fn Shell.name_kind(mut sh: Shell, name: [u8], functions: bool) -> NameKind needs { Host } {
+    if name.is_empty() { return .None }
+    if sh.is_alias(name) { return .Alias }
+    if among(name, KEYWORDS) { return .Keyword }
+    let special = sh.env.options.posix && is_special(name) && !sh.is_disabled(name)
+    if functions && !special && sh.env.functions.has(name) { return .Function }
+    if is_builtin(name) && !sh.is_disabled(name) { return .Builtin }
+    if sh.command_path(name) is .Some(_) { .File } else { .None }
+}
+
+/// The program that `name` runs.
+fn Shell.command_path(mut sh: Shell, name: [u8]) -> Option<Vec<u8>> needs { Host } {
+    if has_byte(name, '/') {
+        if sh.stat(name) is .Some(st) {
+            return if st.directory || st.meta.mode & 73 == 0 { .None } else { .Some(name.to_vec()) }
+        }
+        if name == b"/work/bin/bash" { return .Some(name.to_vec()) }
+        return if !starts(name, "/work/") && is_provided(base_name(name)) { .Some(name.to_vec()) } else { .None }
+    }
+    if sh.hashed_path(name) is .Some(path) { return .Some(path) }
+    match try sh.look_path(name) {
+        .Ok(.Some(f)) => .Some(f.path)
+        _ => .None
+    }
+}
+
+/// A program's path as `command -V` shows it.
+priv fn Shell.shown_path(sh: Shell, name: [u8], path: [u8]) -> Vec<u8> {
+    if has_byte(name, '/') || path[0] == '/' { return path.to_vec() }
+    concat([sh.env.cwd[..], "/", if starts(path, "./") { path[2..] } else { path }])
+}
+
+fn Shell.is_hashed(sh: Shell, name: [u8]) -> bool {
+    for h in sh.env.hashed { if h.name[..] == name { return true } }
+    false
+}
+
+pub fn Shell.builtin_type(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { Host } fails { Error } {
+    let .Some(l) = sh.letters(argv, "tpPaf", "[-afptP] name [name ...]") else { return .Some(2) }
+    let mode: u8 = 0
+    for c in l.seen { if has_byte("tpP", c) { mode = c } }
+    let functions = !l.has('f')
+    let status: u8 = 0
+    for name in argv[l.at..] {
+        let found = if l.has('a') { sh.type_all(tree, name, mode, functions)? } else { sh.type_one(tree, name, mode, false, functions)? }
+        if !found { status = 1 }
+    }
+    .Some(status)
+}
+
+/// `type -a`: everything a name could run.
+priv fn Shell.type_all(mut sh: Shell, tree: syntax.Tree, name: [u8], mode: u8, functions: bool) -> bool needs { Host } fails { Error } {
+    if name.is_empty() { return false }
+    let found = false
+    let kinds: Vec<NameKind> = []
+    if sh.is_alias(name) { kinds.push(.Alias) }
+    if among(name, KEYWORDS) { kinds.push(.Keyword) }
+    if functions && sh.env.functions.has(name) { kinds.push(.Function) }
+    if is_builtin(name) { kinds.push(.Builtin) }
+    if mode != 'P' {
+        for kind in kinds {
+            found = true
+            if mode == 't' { sh.print(1, [kind_name(kind), "\n"])? }
+            if mode == 0 { sh.describe_name(tree, name, kind)? }
+        }
+    } else if !has_byte(name, '/') {
+        let path: Option<Vec<u8>> = .None
+        for h in sh.env.hashed { if h.name[..] == name { path = .Some(h.path.clone()) } }
+        if path is .Some(p) {
+            found = true
+            sh.print(1, [p[..], "\n"])?
+        }
+    }
+    for path in sh.look_paths(name) {
+        found = true
+        if mode == 't' { sh.write(1, "file\n")? } else if mode == 0 { sh.print(1, [name, " is ", path[..], "\n"])? } else {
+            sh.print(1, [path[..], "\n"])?
+        }
+    }
+    if !found && mode == 0 { sh.fault("type", [name, ": not found"]) }
+    found
+}
+
+/// Says what a name runs, in the form of `type -MODE`.
+priv fn Shell.type_one(mut sh: Shell, tree: syntax.Tree, name: [u8], mode: u8, absolute: bool, functions: bool) -> bool needs { Host } fails { Error } {
+    let kind: NameKind = if mode != 'P' { sh.name_kind(name, functions) } else if sh.command_path(name) is .Some(_) { .File } else { .None }
+    if kind is .None {
+        if mode == 0 { sh.fault("type", [name, ": not found"]) }
+        return false
+    }
+    if !(kind is .File) {
+        if mode == 't' { sh.print(1, [kind_name(kind), "\n"])? } else if mode != 'p' { sh.describe_name(tree, name, kind)? }
+        return true
+    }
+    if mode == 't' {
+        sh.write(1, "file\n")?
+        return true
+    }
+    let path = sh.command_path(name) ?? []
+    if mode == 'p' || mode == 'P' { sh.print(1, [path[..], "\n"])? } else if !has_byte(name, '/') && sh.is_hashed(name) {
+        sh.print(1, [name, " is hashed (", path[..], ")\n"])?
+    } else {
+        let shown = if absolute { sh.shown_path(name, path) } else { path }
+        sh.print(1, [name, " is ", shown[..], "\n"])?
+    }
+    true
+}
+
+priv fn Shell.describe_name(mut sh: Shell, tree: syntax.Tree, name: [u8], kind: NameKind) needs { Host } fails { Error } {
+    match kind {
+        .Alias => {
+            let value = (sh.env.aliases.get(name) ?? return).clone()
+            sh.print(1, [name, " is aliased to `", value[..], "'\n"])?
+        }
+        .Keyword => sh.print(1, [name, " is a shell keyword\n"])?
+        .Function => {
+            let i = sh.env.functions.find(name) ?? return
+            let text = sh.function_text(tree, name, sh.env.functions.entries[i].value)?
+            sh.print(1, [name, " is a function\n", text[..], "\n"])?
+        }
+        .Builtin => sh.print(1, [name, " is a shell builtin\n"])?
+        _ => {}
+    }
+}
+
+pub fn Shell.builtin_command(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { Host } fails { Error } {
+    let .Some(l) = sh.letters(argv, "vVp", "[-pVv] command [arg ...]") else { return .Some(2) }
+    let rest = argv[l.at..]
+    if rest.is_empty() { return .Some(0) }
+    let mode: u8 = 0
+    for c in l.seen { if c != 'p' { mode = c } }
+    sh.default_path = l.has('p')
+    let done = try sh.command_or_kind(tree, rest, mode)
+    sh.default_path = false
+    done?
+}
+
+priv fn Shell.command_or_kind(mut sh: Shell, tree: syntax.Tree, rest: [Vec<u8>], mode: u8) -> Option<u8> needs { Host } fails { Error } {
+    if mode == 0 {
+        sh.forward_decls(rest)
+        sh.dispatch(sh.top_exec() ?? 0, tree, rest, Lookup { functions: false })?
+        return .None
+    }
+    let status: u8 = 1
+    for name in rest {
+        let kind = sh.name_kind(name, true)
+        if kind is .None {
+            if mode == 'V' { sh.fault("command", [name[..], ": not found"]) }
+            continue
+        }
+        status = 0
+        if mode == 'V' { let _ = sh.type_one(tree, name, 0, true, true)? } else if kind is .File {
+            let path = sh.command_path(name) ?? []
+            sh.print(1, [path[..], "\n"])?
+        } else if kind is .Alias {
+            let value = quote((sh.env.aliases.get(name) ?? continue)[..])
+            sh.print(1, ["alias ", name[..], "=", value[..], "\n"])?
+        } else {
+            sh.print(1, [name[..], "\n"])?
+        }
+    }
+    .Some(status)
+}
+
+pub fn Shell.builtin_builtin(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { Host } fails { Error } {
+    let at: u64 = 1
+    if argv.len() > 1 {
+        let first = argv[1][..]
+        if first == b"--help" {
+            sh.write(1, "builtin: builtin [shell-builtin [arg ...]]\n")?
+            return .Some(2)
+        }
+        if first == b"--" { at = 2 } else if first.len() > 1 && first[0] == '-' {
+            sh.fault("builtin", [first[..2], ": invalid option"])
+            sh.usage(["builtin: usage: builtin [shell-builtin [arg ...]]"])
+            return .Some(2)
+        }
+    }
+    let rest = argv[at..]
+    if rest.is_empty() { return .Some(0) }
+    if !is_builtin(rest[0]) || sh.is_disabled(rest[0]) {
+        sh.fault("builtin", [rest[0][..], ": not a shell builtin"])
+        return .Some(1)
+    }
+    sh.forward_decls(rest)
+    sh.dispatch(sh.top_exec() ?? 0, tree, rest, Lookup { functions: false })?
+    .None
+}
+
+priv fn Shell.print_alias(mut sh: Shell, name: [u8], reusable: bool) needs { Host } fails { Error } {
+    let value = (sh.env.aliases.get(name) ?? return)[..].to_vec()
+    let quoted = if value[..] == b"'" { b"\\'".to_vec() } else { single_quote(value) }
+    let head: [u8] = if !reusable { "" } else if name[0] == '-' { "alias -- " } else { "alias " }
+    sh.print(1, [head, name, "=", quoted[..], "\n"])?
+}
+
+pub fn Shell.builtin_alias(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { Host } fails { Error } {
+    let .Some(l) = sh.letters(argv, "p", "[-p] [name[=value] ... ]") else { return .Some(2) }
+    let args = argv[l.at..]
+    let all = l.has('p')
+    let reusable = all || !sh.env.options.posix
+    if args.is_empty() || all {
+        let names: Vec<Vec<u8>> = []
+        for e in sh.env.aliases.entries { names.push(e.key.clone()) }
+        sort_bytes(mut names)
+        for n in names { sh.print_alias(n, reusable)? }
+        return .Some(0)
+    }
+    let status: u8 = 0
+    for arg in args {
+        let eq = index_of(arg, '=') ?? 0
+        if eq > 0 {
+            if has_any(arg[..eq], "()<>;&| \t\n\"'`\\$/") {
+                sh.fault(argv[0], ["`", arg[..eq], "': invalid alias name"])
+                status = 1
+            } else {
+                let _ = sh.env.aliases.put(arg[..eq], arg[eq + 1..].to_vec())
+            }
+        } else if sh.env.aliases.has(arg) { sh.print_alias(arg, reusable)? } else {
+            sh.fault(argv[0], [arg[..], ": not found"])
+            status = 1
+        }
+    }
+    .Some(status)
+}
+
+pub fn Shell.builtin_unalias(mut sh: Shell, tree: syntax.Tree, argv: [Vec<u8>]) -> Option<u8> needs { Host } fails { Error } {
+    let .Some(l) = sh.letters(argv, "a", "[-a] name [name ...]") else { return .Some(2) }
+    if l.has('a') {
+        sh.env.aliases.clear()
+        return .Some(0)
+    }
+    if l.at >= argv.len() {
+        sh.usage([argv[0][..], ": usage: ", argv[0][..], " [-a] name [name ...]"])
+        return .Some(2)
+    }
+    let status: u8 = 0
+    for name in argv[l.at..] {
+        if !sh.env.aliases.remove(name) {
+            sh.fault(argv[0], [name[..], ": not found"])
+            status = 1
+        }
+    }
+    .Some(status)
+}

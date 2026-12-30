@@ -1,0 +1,76 @@
+// Ports the command of src/shell/git/git.zig at 540b43a6: the part of git 2.47 that coding agents run, on
+// a real `.git` whose objects have git's own names. The commands are in `shell.git`.
+namespace shell.cmd.git
+
+/// Runs `git [-C DIR] [-c NAME=VALUE] COMMAND ARGS`. A damaged repository or a missing object ends the
+/// command with git's status for a fatal error.
+pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error } {
+    let cwd = sh.env.cwd.clone()
+    let status = try { run_command(mut sh, argv)? } catch {
+        shell.git.Corrupt {} => shell.git.fatal(mut sh, ["bad object"])
+        shell.git.Missing {} => shell.git.fatal(mut sh, ["bad revision"])
+        e => { sh.env.cwd = cwd.clone(); fail e }
+    }
+    sh.env.cwd = cwd
+    status
+}
+
+/// Reads the options before the command and runs it in the directory of `-C`.
+priv fn run_command(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error, shell.git.Corrupt, shell.git.Missing } {
+    let set: Vec<shell.git.Override> = []
+    // Paths of `-C` count from the shell's directory, not from an earlier `-C`.
+    let cwd = sh.env.cwd.clone()
+    let i: u64 = 1
+    while i < argv.len() && argv[i].len() > 1 && argv[i][0] == '-' {
+        let arg: [u8] = argv[i]
+        i += 1
+        if arg == b"-C" || arg == b"-c" {
+            if i == argv.len() { sh.usage(["error: switch `", arg[1..], "' requires a value"]); return 129 }
+            let value: [u8] = argv[i]
+            i += 1
+            if arg[1] == 'C' {
+                cwd = sh.resolve(value)
+                if !sh.is_dir(cwd) { return shell.git.fatal(mut sh, ["cannot change to '", value, "': No such file or directory"]) }
+                continue
+            }
+            let eq = shell.find_or_end(value, 0, '=')
+            set.push(shell.git.Override { key: value[..eq].to_vec(), value: if eq < value.len() { value[eq + 1..].to_vec() } else { b"true".to_vec() } })
+        } else if arg == b"--version" {
+            sh.write(1, "git version 2.47.3\n")?
+            return 0
+        } else if arg != b"-P" && arg != b"--no-pager" { sh.usage(["unknown option: ", arg]); return 129 }
+    }
+    if i >= argv.len() {
+        sh.write(1, "usage: git [-v | --version] [-h | --help] [-C <path>] [-c <name>=<value>]\n")?
+        return 1
+    }
+    sh.env.cwd = cwd
+    let args = argv[i..]
+    match shell.git.word(args[0]) {
+        "init" => shell.git.run_init(mut sh, args)?
+        "add" => shell.git.run_add(mut sh, set, args)?
+        "rm" => shell.git.run_rm(mut sh, set, args)?
+        "mv" => shell.git.run_mv(mut sh, set, args)?
+        "commit" => shell.git.run_commit(mut sh, set, args)?
+        "status" => shell.git.run_status(mut sh, set, args)?
+        "diff" => shell.git.run_diff(mut sh, set, args)?
+        "log" => shell.git.run_log(mut sh, set, args)?
+        "show" => shell.git.run_show(mut sh, set, args)?
+        "rev-parse" => shell.git.run_rev_parse(mut sh, set, args)?
+        "branch" => shell.git.run_branch(mut sh, set, args)?
+        "checkout" => shell.git.run_checkout(mut sh, set, args)?
+        "switch" => shell.git.run_switch(mut sh, set, args)?
+        "restore" => shell.git.run_restore(mut sh, set, args)?
+        "ls-files" => shell.git.run_ls_files(mut sh, set, args)?
+        "grep" => shell.git.run_grep(mut sh, set, args)?
+        "stash" => shell.git.run_stash(mut sh, set, args)?
+        "remote" => shell.git.run_remote(mut sh, set, args)?
+        "push" => shell.git.run_push(mut sh, set, args)?
+        "rebase" => shell.git.run_rebase(mut sh, set, args)?
+        "config" => shell.git.run_config(mut sh, set, args)?
+        _ => {
+            sh.usage(["git: '", args[0], "' is not a git command. See 'git --help'."])
+            1
+        }
+    }
+}

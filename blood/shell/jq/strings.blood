@@ -1,0 +1,331 @@
+// Ports src/shell/jq/strings.zig at 540b43a6: the builtin functions of jq 1.7.1 on strings and times,
+// and its formats. Regular expressions run on the shell's engine, which finds the longest match at the
+// leftmost place, where Oniguruma finds the first.
+namespace shell.jq
+
+/// The parts of a string between separators. An empty separator splits into characters.
+fn Heap.split(mut h: Heap, s: Span, separator: Span) -> Span fails { Stop } {
+    let out: Vec<Value> = []
+    let text = h.text(s)
+    let by = h.text(separator)
+    let at: u64 = 0
+    if by.is_empty() {
+        while at < text.len() {
+            let end = std.num.min(at + shell.announced_len(text, at), text.len())
+            out.push(.Text(s.part(at, end)))
+            at = end
+        }
+    } else if s.n > 0 {
+        while shell.find_text(text, at, by) is .Some(end) { out.push(.Text(s.part(at, end))); at = end + by.len() }
+        out.push(.Text(s.part(at, text.len())))
+    }
+    h.put_list(out)?
+}
+
+/// Calls a function on a string or a time without arguments.
+fn Machine.call_text(mut m: Machine, mut r: Runner, mut sh: shell.Shell, f: Native, v: Value, next: u32) -> Step needs { shell.Host } fails { Stop } {
+    let value: Value = match f {
+        .Utf8ByteLength => {
+            let .Text(s) = v else { fail m.h.refuse_type(v, "only strings have UTF-8 byte length") }
+            count(s.n.to_u64())
+        }
+        .FromJson => {
+            let .Text(s) = v else { fail m.h.refuse_type(v, "cannot be parsed as JSON") }
+            let reader = Reader { source: s }
+            let read = try reader.next(mut m.h)
+            let .Ok(x) = read else { fail m.h.raise([reader.message, " (while parsing '", m.h.text(s).to_vec(), "')"]) }
+            x ?? .Null
+        }
+        .ToNumber => {
+            if v is .Number { .. } { return yield(v, next) }
+            let .Text(s) = v else { fail m.h.refuse_type(v, "cannot be parsed as a number") }
+            let text = shell.trim(m.h.text(s), " \t\n\r").to_vec()
+            if shell.parse_float(text) is .None { fail m.h.raise(["Cannot parse '", m.h.text(s).to_vec(), "' as JSON"]) }
+            let trimmed = m.h.put(text)?
+            m.h.literal(trimmed)?
+        }
+        .Downcase | .Upcase => {
+            let .Text(s) = v else { fail m.h.refuse_type(v, "cannot be case-converted") }
+            let text = m.h.text(s).to_vec()
+            for i in 0..text.len() { text[i] = if f == .Downcase { shell.to_lower(text[i]) } else { shell.to_upper(text[i]) } }
+            m.h.put_text(text)?
+        }
+        .Explode => {
+            let .Text(s) = v else { fail m.h.refuse_type(v, "cannot be exploded") }
+            let text = m.h.text(s)
+            if !std.bytes.is_valid_utf8(text) { fail m.h.raise(["invalid UTF-8"]) }
+            let out: Vec<Value> = []
+            let i: u64 = 0
+            while i < text.len() {
+                let n = shell.char_len(text, i)
+                out.push(count((shell.decode_utf8(text[i..i + n]) ?? 0).to_u64()))
+                i += n
+            }
+            .Array(m.h.put_list(out)?)
+        }
+        .Implode => {
+            let .Array(s) = v else { fail m.h.raise(["Cannot implode ", type_name(v)]) }
+            let out: Vec<u8> = []
+            for x in m.h.list(s) {
+                let .Number { f: code, .. } = x else { fail m.h.raise(["Unicode codepoint must be numeric"]) }
+                shell.push_utf8(mut out, shell.awk.bound(code, 0.0, 1114111.0).to_u32())
+            }
+            m.h.put_text(out)?
+        }
+        .Trim | .LeftTrim | .RightTrim => {
+            let .Text(s) = v else { fail m.h.refuse_type(v, "cannot be trimmed") }
+            let text = m.h.text(s)
+            let end = text.len()
+            let start: u64 = 0
+            if f != .LeftTrim { while end > 0 && shell.is_space(text[end - 1]) { end -= 1 } }
+            if f != .RightTrim { while start < end && shell.is_space(text[start]) { start += 1 } }
+            .Text(s.part(start, end))
+        }
+        .Gmtime | .Localtime => {
+            let .Number { f: t, .. } = v else { fail m.h.raise(["gmtime() requires a number"]) }
+            let second = t.floor()
+            let c = shell.civil(second.to_i64())
+            let out: Vec<Value> = [num(c.year.to_f64()), count(c.month - 1), num(c.day.to_f64()), num(c.hour.to_f64()), num(c.minute.to_f64())]
+            out.push(num(c.second.to_f64() + (t - second)))
+            out.push(num(c.weekday.to_f64()))
+            out.push(num(c.yday.to_f64()))
+            .Array(m.h.put_list(out)?)
+        }
+        .Mktime => {
+            let .Some(t) = m.h.broken_time(v) else { fail m.h.raise(["mktime requires array of 6 numbers"]) }
+            num(t.to_f64())
+        }
+        _ => {
+            let name: u32 = 0
+            for i in 0..m.natives.len() { if m.natives[i] is .Some(g) && g == f { name = i.to_u32() } }
+            fail m.unknown_call(mut r, mut sh, name, 0)
+        }
+    }
+    yield(value, next)
+}
+
+/// The seconds of a time as `gmtime` breaks it into numbers, whose months count from 0.
+@overflow(wrap)
+priv fn Heap.broken_time(h: Heap, v: Value) -> Option<i64> {
+    let .Array(s) = v else { return .None }
+    if s.n < 6 { return .None }
+    let parts: Vec<i64> = []
+    for i in 0u32..6 { parts.push(to_int(number_or_zero(h.values[s.at + i]))) }
+    .Some(shell.date.plain_day(parts[0], parts[1] + 1, parts[2]) * 86400 + parts[3] * 3600 + parts[4] * 60 + parts[5])
+}
+
+/// Calls a function on a string or a time with arguments.
+fn Machine.call_text_with(mut m: Machine, mut r: Runner, mut sh: shell.Shell, name: u32, f: Native, v: Value, args: Span, next: u32) -> Step needs { shell.Host } fails { Stop } {
+    let first = m.h.values[args.at]
+    let s = if v is .Text(s) { s } else { Span {} }
+    let t = if first is .Text(t) { t } else { Span {} }
+    let are_texts = v is .Text(_) && first is .Text(_)
+    let value: Value = match f {
+        .Split if args.n == 1 => {
+            if !are_texts { fail m.h.raise(["split input and separator must be strings"]) }
+            .Array(m.h.split(s, t)?)
+        }
+        .LeftTrimText | .RightTrimText => {
+            let text = m.h.text(s)
+            let cut = m.h.text(t)
+            if !are_texts {
+                v
+            } else if f == .LeftTrimText && shell.starts(text, cut) {
+                .Text(s.part(cut.len(), text.len()))
+            } else if f == .RightTrimText && shell.ends(text, cut) {
+                .Text(s.part(0, text.len() - cut.len()))
+            } else {
+                v
+            }
+        }
+        .StartsWith | .EndsWith => {
+            if !are_texts { fail m.h.raise([if f == .StartsWith { "startswith" } else { "endswith" }, "() requires string inputs"]) }
+            flag(if f == .StartsWith { shell.starts(m.h.text(s), m.h.text(t)) } else { shell.ends(m.h.text(s), m.h.text(t)) })
+        }
+        .Indices => m.h.indices(v, first)?
+        .Strftime | .Strflocaltime => {
+            if !(first is .Text(_)) { fail m.h.raise(["strftime/1 requires a string format"]) }
+            let at = if v is .Number { f: x, .. } { Option.Some(to_int(x.floor())) } else { m.h.broken_time(v) }
+            let .Some(epoch) = at else { fail m.h.raise(["strftime/1 requires parsed datetime inputs"]) }
+            let out: Vec<u8> = []
+            shell.strftime(mut out, m.h.text(t), epoch)
+            m.h.put_text(out)?
+        }
+        .Strptime => {
+            if !are_texts { fail m.h.raise(["strptime/1 requires string inputs and arguments"]) }
+            m.h.strptime(s, t)?
+        }
+        .MatchImpl => m.match_all(v, args)?
+        _ => fail m.unknown_call(mut r, mut sh, name, args.n)
+    }
+    yield(value, next)
+}
+
+/// Where a string or a list has another.
+priv fn Heap.indices(mut h: Heap, v: Value, of: Value) -> Value fails { Stop } {
+    match (v, of) {
+        (.Null, _) => .Null
+        (.Text(s), .Text(t)) => {
+            if t.n == 0 { return .Null }
+            let out: Vec<Value> = []
+            let text = h.text(s)
+            let at: u64 = 0
+            while shell.find_text(text, at, h.text(t)) is .Some(p) { out.push(count(shell.awk.char_count(text[..p]))); at = p + 1 }
+            .Array(h.put_list(out)?)
+        }
+        (.Array(s), .Array(t)) => h.places(s, t)?
+        (.Array(s), _) => { let one = h.put_list([of])?; h.places(s, one)? }
+        _ => fail h.raise(["Cannot determine indices of ", type_name(of), " in ", type_name(v)])
+    }
+}
+
+/// Reads a time by a format with the common conversions, as the numbers of `gmtime`.
+priv fn Heap.strptime(mut h: Heap, text: Span, format: Span) -> Value fails { Stop } {
+    let s = h.text(text).to_vec()
+    let fmt = h.text(format).to_vec()
+    let mismatch: [[u8]; 5] = [b"date \"", s, b"\" does not match format \"", fmt, b"\""]
+    let parts: [i64; 6] = [1900, 0, 1, 0, 0, 0]
+    let i: u64 = 0
+    let j: u64 = 0
+    while j < fmt.len() {
+        let c = fmt[j]
+        j += 1
+        if c != '%' || j == fmt.len() {
+            if i >= s.len() || s[i] != c { fail h.raise(mismatch) }
+            i += 1
+            continue
+        }
+        let conversion = fmt[j]
+        j += 1
+        if (conversion | 32) == 'z' {
+            while i < s.len() && (shell.is_alnum(s[i]) || s[i] == '+' || s[i] == '-') { i += 1 }
+            continue
+        }
+        let .Some(k) = shell.index_of("YmdHMS", conversion) else { fail h.raise(["strptime/1: unsupported conversion %", [conversion]]) }
+        let end = std.num.min(i + (if k == 0 { 4u64 } else { 2 }), s.len())
+        let from = i
+        let n: i64 = 0
+        while i < end && shell.is_digit(s[i]) { n = n * 10 + (s[i] - '0').to_i64(); i += 1 }
+        if i == from { fail h.raise(mismatch) }
+        parts[k] = n
+    }
+    if i != s.len() { fail h.raise(mismatch) }
+    let c = shell.civil(shell.date.plain_day(parts[0], parts[1], parts[2]) * 86400)
+    parts[1] -= 1
+    let out: Vec<Value> = []
+    for x in parts { out.push(num(x.to_f64())) }
+    out.push(num(c.weekday.to_f64()))
+    out.push(num(c.yday.to_f64()))
+    .Array(h.put_list(out)?)
+}
+
+/// Applies the format with the number `name`.
+fn Machine.format(mut m: Machine, name: u32, v: Value) -> Value fails { Stop } {
+    let format: [u8] = m.tree.names[name].clone()
+    if format == b"text" { return m.h.to_text(v)? }
+    if format == b"json" { return m.h.put_text(m.h.json(v))? }
+    let out: Vec<u8> = []
+    if format == b"csv" || format == b"tsv" {
+        let .Array(_) = v else { return m.h.to_text(v)? }
+        m.h.push_row(mut out, v, format == b"csv")
+    } else if format == b"sh" {
+        m.h.push_words(mut out, v)
+    } else {
+        let whole = m.h.to_text(v)?
+        let .Text(t) = whole else { return whole }
+        let s = m.h.text(t)
+        if format == b"html" {
+            for c in s {
+                match c {
+                    '<' => out.push_bytes("&lt;")
+                    '>' => out.push_bytes("&gt;")
+                    '&' => out.push_bytes("&amp;")
+                    '\'' => out.push_bytes("&apos;")
+                    '"' => out.push_bytes("&quot;")
+                    _ => out.push(c)
+                }
+            }
+        } else if format == b"uri" {
+            for c in s {
+                if shell.is_alnum(c) || shell.has_byte("-_.~", c) { out.push(c); continue }
+                out.push('%')
+                for d in [c >> 4, c & 15] { out.push("0123456789ABCDEF".byte(d.to_u64())) }
+            }
+        } else if format == b"base64" {
+            push_base64(mut out, s)
+        } else if format == b"base64d" {
+            if !push_decoded(mut out, s) { return whole }
+        } else {
+            fail m.h.raise([format, " is not a valid format"])
+        }
+    }
+    m.h.put_text(out)?
+}
+
+const BASE64: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+priv fn push_base64(mut out: Vec<u8>, s: [u8]) {
+    let i: u64 = 0
+    while i < s.len() {
+        let n = std.num.min(s.len() - i, 3)
+        let v: u32 = 0
+        for k in 0u64..3 { v = v << 8 | (if k < n { s[i + k].to_u32() } else { 0 }) }
+        for k in 0u32..4 { out.push(if k.to_u64() <= n { BASE64.byte((v >> (18 - 6 * k) & 63).to_u64()) } else { '=' }) }
+        i += n
+    }
+}
+
+/// Decodes base64 with or without padding. Returns false if the text is none.
+priv fn push_decoded(mut out: Vec<u8>, text: [u8]) -> bool {
+    let s = shell.trim_right(text, "=")
+    let v: u32 = 0
+    let bits: u32 = 0
+    for c in s {
+        let digit = if shell.is_upper(c) { c - 'A' } else if shell.is_lower(c) { c - 'a' + 26 } else if shell.is_digit(c) { c - '0' + 52 } else if c == '+' { 62 } else if c == '/' { 63 } else { return false }
+        v = v << 6 & 0xffff | digit.to_u32()
+        bits += 6
+        if bits >= 8 { bits -= 8; out.push((v >> bits & 255).to_u8()) }
+    }
+    bits < 6 && v & ((1 << bits) - 1) == 0
+}
+
+/// Appends a row of CSV or TSV.
+priv fn Heap.push_row(h: Heap, mut out: Vec<u8>, v: Value, is_csv: bool) {
+    let .Array(s) = v else { return }
+    let xs = h.list(s)
+    for k in 0..xs.len() {
+        if k > 0 { out.push(if is_csv { ',' } else { '\t' }) }
+        match xs[k] {
+            .True => out.push_bytes("true")
+            .False => out.push_bytes("false")
+            .Number { .. } => h.write(mut out, xs[k], Style {})
+            .Text(t) if is_csv => {
+                out.push('"')
+                for c in h.text(t) { if c == '"' { out.push('"') }; out.push(c) }
+                out.push('"')
+            }
+            .Text(t) => for c in h.text(t) {
+                match c {
+                    '\t' => out.push_bytes("\\t")
+                    '\n' => out.push_bytes("\\n")
+                    '\r' => out.push_bytes("\\r")
+                    '\\' => out.push_bytes("\\\\")
+                    _ => out.push(c)
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Appends values as words of a shell.
+priv fn Heap.push_words(h: Heap, mut out: Vec<u8>, v: Value) {
+    let xs: Vec<Value> = if v is .Array(s) { h.list(s).to_vec() } else { [v] }
+    for k in 0..xs.len() {
+        if k > 0 { out.push(' ') }
+        let .Text(t) = xs[k] else { h.write(mut out, xs[k], Style {}); continue }
+        out.push('\'')
+        for c in h.text(t) { if c == '\'' { out.push_bytes("'\\''") } else { out.push(c) } }
+        out.push('\'')
+    }
+}

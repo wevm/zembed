@@ -1,0 +1,652 @@
+// Ports src/shell/regex.zig at 6818f0cd: POSIX extended regular expressions with `\w`, `\s`, `\b`
+// and back references, for `[[ =~ ]]`, grep, sed and awk.
+//
+// An expression becomes postfix tokens and then an automaton of indexed instructions. The search
+// in regex_run.blood steps all of its threads together, so its time is linear in the text. An
+// expression with a back reference backtracks instead, within a step limit.
+namespace shell.regex
+
+/// The end of a chain of instructions that is not connected yet.
+const DANGLING: u32 = 0xffffffff
+const MAX_PROGRAM: u64 = 1 << 14
+const MAX_LINEAR_GROUPS: u32 = 15
+
+/// A set of bytes.
+@derive(Copy)
+pub struct Set { bits: [u64; 4] = [0, 0, 0, 0] }
+
+@inline
+pub fn Set.has(s: Set, c: u8) -> bool { s.bits[c >> 6] >> (c & 63).to_u64() & 1 != 0 }
+
+fn Set.add(mut s: Set, c: u8) { s.bits[c >> 6] |= 1u64 << (c & 63).to_u64() }
+
+fn Set.add_range(mut s: Set, lo: u8, hi: u8) { for c in lo.to_u32()..hi.to_u32() + 1 { s.add(c.to_u8()) } }
+
+priv fn Set.inverted(s: Set) -> Set { Set { bits: [~s.bits[0], ~s.bits[1], ~s.bits[2], ~s.bits[3]] } }
+
+priv fn Set.union(s: Set, t: Set) -> Set {
+    Set { bits: [s.bits[0] | t.bits[0], s.bits[1] | t.bits[1], s.bits[2] | t.bits[2], s.bits[3] | t.bits[3]] }
+}
+
+fn Set.full() -> Set { Set {}.inverted() }
+
+fn Set.is_full(s: Set) -> bool { s.bits[0] & s.bits[1] & s.bits[2] & s.bits[3] == std.u64.MAX }
+
+/// The one byte of a set of one.
+priv fn Set.only(s: Set) -> Option<u8> {
+    let one: Option<u8> = .None
+    for c in 0u32..256 {
+        if !s.has(c.to_u8()) { continue }
+        if one is .Some(_) { return .None }
+        one = .Some(c.to_u8())
+    }
+    one
+}
+
+/// Where a word boundary holds: at either side, at neither, at a word's start, or at its end.
+@derive(Copy, Eq)
+pub enum Edge { Both, Neither, Start, End }
+
+@derive(Copy)
+pub enum Op {
+    /// Takes a byte of the set.
+    Set(u32)
+    Split
+    /// Stores the position in a capture slot.
+    Save(u32)
+    LineStart
+    LineEnd
+    Word(Edge)
+    Backref(u32)
+    Match
+}
+
+/// An instruction and the ones after it. `y` is the second branch of `Split`.
+@derive(Copy)
+pub struct Inst { op: Op, x: u32 = 0xffffffff, y: u32 = 0xffffffff }
+
+pub struct Regex {
+    /// The last instruction is the entry.
+    code: Vec<Inst> = []
+    sets: Vec<Set> = []
+    groups: u32 = 0
+    backrefs: bool = false
+    /// `^` and `$` match at each line, not only at the ends of the text.
+    multiline: bool = false
+    /// The bytes a match can begin with. A full set also stands for an empty match.
+    first: Set = Set {}
+    /// Text that every match holds, and text that every match begins with.
+    required: Vec<u8> = []
+    prefix: Vec<u8> = []
+    /// The sets of an expression without choices, in order. Empty for any other.
+    linear: Vec<u32> = []
+}
+
+/// Offsets of a match or a group.
+@derive(Copy, Eq)
+pub struct Span { start: u64, end: u64 }
+
+@derive(Copy)
+enum Token {
+    Set(u32)
+    LineStart
+    LineEnd
+    Word(Edge)
+    Backref(u32)
+    Empty
+    Cat
+    Alt
+    Star
+    Plus
+    Quest
+    Repeat { min: u32, max: Option<u32> }
+    Group(u32)
+}
+
+const CLASSES: [[u8]; 12] = [
+    b"alpha", b"digit", b"alnum", b"upper", b"lower", b"space", b"blank", b"punct", b"print", b"graph", b"cntrl",
+    b"xdigit",
+]
+
+priv fn in_class(k: u64, c: u8) -> bool {
+    let printed = c >= ' ' && c < 127
+    match k {
+        0 => shell.is_alpha(c)
+        1 => shell.is_digit(c)
+        2 => shell.is_alnum(c)
+        3 => shell.is_upper(c)
+        4 => shell.is_lower(c)
+        5 => shell.is_space(c)
+        6 => c == ' ' || c == '\t'
+        7 => printed && !shell.is_alnum(c) && c != ' '
+        8 => printed
+        9 => printed && c != ' '
+        10 => c < ' ' || c == 127
+        _ => shell.is_digit(c) || (c | 32) >= 'a' && (c | 32) <= 'f'
+    }
+}
+
+/// Adds the bytes of a named class. Returns false if there is none.
+pub fn Set.add_class(mut s: Set, name: [u8]) -> bool {
+    for k in 0..CLASSES.len() {
+        if CLASSES[k] != name { continue }
+        for c in 0u32..256 { if in_class(k, c.to_u8()) { s.add(c.to_u8()) } }
+        return true
+    }
+    false
+}
+
+/// Turns an expression into postfix tokens. `operand` says that an operator may follow.
+struct Parser {
+    i: u64 = 0
+    fold: bool
+    utf8: bool
+    sets: Vec<Set> = []
+    out: Vec<Token> = []
+    ops: Vec<Token> = []
+    groups: u32 = 0
+    backrefs: bool = false
+    operand: bool = false
+}
+
+priv fn Parser.add_set(mut p: Parser, set: Set) -> Token {
+    let s = set
+    if p.fold {
+        for c in 0u32..256 {
+            let b = c.to_u8()
+            if set.has(b) { s.add(shell.to_lower(b)); s.add(shell.to_upper(b)) }
+        }
+    }
+    p.sets.push(s)
+    .Set(p.sets.len().to_u32() - 1)
+}
+
+priv fn Parser.single(mut p: Parser, c: u8) -> Token {
+    let s = Set {}
+    s.add(c)
+    p.add_set(s)
+}
+
+priv fn precedence(t: Token) -> u32 { match t { .Alt => 1, .Cat => 2, _ => 0 } }
+
+priv fn Parser.push_op(mut p: Parser, op: Token) {
+    while !p.ops.is_empty() {
+        let last = p.ops[p.ops.len() - 1]
+        if last is .Group(_) || precedence(last) < precedence(op) { break }
+        p.out.push(last)
+        p.ops.truncate(p.ops.len() - 1)
+    }
+    p.ops.push(op)
+}
+
+priv fn Parser.atom(mut p: Parser, t: Token) {
+    if p.operand { p.push_op(.Cat) }
+    p.out.push(t)
+    p.operand = true
+}
+
+/// Reads a bracket expression after its `[`.
+priv fn Parser.bracket(mut p: Parser, src: [u8]) -> Token fails { shell.Error } {
+    let set = Set {}
+    let negate = p.i < src.len() && src[p.i] == '^'
+    if negate { p.i += 1 }
+    let first = true
+    while p.i < src.len() && (first || src[p.i] != ']') {
+        first = false
+        let c = src[p.i]
+        if c == '[' && p.i + 1 < src.len() && src[p.i + 1] == ':' {
+            let .Some(end) = shell.find_text(src, p.i + 2, ":]") else { fail .Syntax }
+            if !set.add_class(src[p.i + 2..end]) { fail .Syntax }
+            p.i = end + 2
+            continue
+        }
+        p.i += 1
+        if c == '\\' && p.i < src.len() {
+            c = src[p.i]
+            p.i += 1
+        }
+        if p.i + 1 < src.len() && src[p.i] == '-' && src[p.i + 1] != ']' {
+            let hi = src[p.i + 1]
+            p.i += 2
+            if hi < c { fail .Syntax }
+            set.add_range(c, hi)
+            continue
+        }
+        set.add(c)
+    }
+    if p.i >= src.len() { fail .Syntax }
+    p.i += 1
+    p.add_set(if negate { set.inverted() } else { set })
+}
+
+/// Reads an escape after its backslash.
+priv fn Parser.escape(mut p: Parser, src: [u8]) -> Token fails { shell.Error } {
+    if p.i >= src.len() { return p.single('\\') }
+    let c = src[p.i]
+    p.i += 1
+    let set = Set {}
+    match c {
+        'w' | 'W' => {
+            let _ = set.add_class("alnum")
+            set.add('_')
+            p.add_set(if c == 'W' { set.inverted() } else { set })
+        }
+        's' | 'S' => {
+            let _ = set.add_class("space")
+            p.add_set(if c == 'S' { set.inverted() } else { set })
+        }
+        'b' => .Word(.Both)
+        'B' => .Word(.Neither)
+        '<' => .Word(.Start)
+        '>' => .Word(.End)
+        d if d >= '1' && d <= '9' => {
+            let n = (d - '0').to_u32()
+            if n > p.groups { fail .Syntax }
+            p.backrefs = true
+            .Backref(n)
+        }
+        _ => p.single(c)
+    }
+}
+
+/// `.` over UTF-8: one whole sequence of one to four bytes.
+priv fn Parser.any_char(mut p: Parser) {
+    if p.operand { p.push_op(.Cat) }
+    let ranges: [(u8, u8); 5] = [(0, 0x7f), (0x80, 0xbf), (0xc2, 0xdf), (0xe0, 0xef), (0xf0, 0xf4)]
+    let base = p.sets.len().to_u32()
+    for r in ranges {
+        let set = Set {}
+        set.add_range(r.0, r.1)
+        p.sets.push(set)
+    }
+    p.out.push(.Set(base))
+    for width in 1u32..4 {
+        p.out.push(.Set(base + width + 1))
+        for _ in 0..width { p.out.push(.Set(base + 1)); p.out.push(.Cat) }
+        p.out.push(.Alt)
+    }
+    p.operand = true
+}
+
+priv fn Parser.postfix(mut p: Parser, t: Token) fails { shell.Error } {
+    if !p.operand { fail .Syntax }
+    p.out.push(t)
+}
+
+/// Reads a repeat count after its `{`, or `None` if the brace is plain text.
+priv fn Parser.braces(mut p: Parser, src: [u8]) -> Option<Token> fails { shell.Error } {
+    let .Some(close) = shell.index_from(src, p.i, '}') else { return .None }
+    let body = src[p.i..close]
+    let comma = shell.index_of(body, ',')
+    let low = body[..comma ?? body.len()]
+    let lo: u32 = if comma is .Some(_) && low.is_empty() && body.len() > 1 { 0 } else {
+        match shell.parse_u32(low) { .Some(n) => n, .None => return .None }
+    }
+    let hi: Option<u32> = .Some(lo)
+    if comma is .Some(k) {
+        hi = if k + 1 == body.len() { .None } else {
+            match shell.parse_u32(body[k + 1..]) { .Some(n) => .Some(n), .None => return .None }
+        }
+    }
+    if hi is .Some(n) && n < lo { fail .Syntax }
+    if lo > 255 || (hi ?? 0) > 255 { fail .Limit }
+    p.i = close + 1
+    .Some(.Repeat { min: lo, max: hi })
+}
+
+priv fn Parser.close_group(mut p: Parser) fails { shell.Error } {
+    if !p.operand { p.out.push(.Empty) }
+    while p.ops.try_pop() is .Some(op) {
+        p.out.push(op)
+        if op is .Group(_) {
+            p.operand = true
+            return
+        }
+    }
+    fail .Syntax
+}
+
+priv fn Parser.parse(mut p: Parser, src: [u8]) fails { shell.Error } {
+    while p.i < src.len() {
+        let c = src[p.i]
+        p.i += 1
+        match c {
+            '(' => {
+                if p.operand { p.push_op(.Cat) }
+                p.groups += 1
+                p.ops.push(.Group(p.groups))
+                p.operand = false
+            }
+            ')' => p.close_group()?
+            '|' => {
+                if !p.operand { p.out.push(.Empty) }
+                p.push_op(.Alt)
+                p.operand = false
+            }
+            '*' => p.postfix(.Star)?
+            '+' => p.postfix(.Plus)?
+            '?' => p.postfix(.Quest)?
+            '{' => {
+                if p.braces(src)? is .Some(t) { p.postfix(t)? } else {
+                    let t = p.single('{')
+                    p.atom(t)
+                }
+            }
+            '^' => p.atom(.LineStart)
+            '$' => p.atom(.LineEnd)
+            '.' => {
+                if p.utf8 { p.any_char() } else {
+                    let t = p.add_set(Set.full())
+                    p.atom(t)
+                }
+            }
+            '[' => {
+                let t = p.bracket(src)?
+                p.atom(t)
+            }
+            '\\' => {
+                let t = p.escape(src)?
+                p.atom(t)
+            }
+            _ => {
+                let t = p.single(c)
+                p.atom(t)
+            }
+        }
+    }
+    if !p.operand { p.out.push(.Empty) }
+    while p.ops.try_pop() is .Some(op) {
+        if op is .Group(_) { fail .Syntax }
+        p.out.push(op)
+    }
+}
+
+/// A branch of an instruction that leads nowhere yet: `x`, or `y`.
+@derive(Copy)
+struct Loose { pc: u32, y: bool }
+
+/// The instructions `lo` to `hi` of a part, where it starts, and its loose ends.
+struct Part { lo: u32, hi: u32, start: u32, outs: Vec<Loose> }
+
+priv fn emit(mut code: Vec<Inst>, i: Inst) -> u32 fails { shell.Error } {
+    if code.len() >= MAX_PROGRAM { fail .Limit }
+    code.push(i)
+    code.len().to_u32() - 1
+}
+
+priv fn connect(mut code: Vec<Inst>, outs: [Loose], target: u32) {
+    for o in outs { if o.y { code[o.pc].y = target } else { code[o.pc].x = target } }
+}
+
+priv fn emit_single(mut code: Vec<Inst>, op: Op) -> Part fails { shell.Error } {
+    let pc = emit(mut code, Inst { op })?
+    Part { lo: pc, hi: pc + 1, start: pc, outs: [Loose { pc, y: false }] }
+}
+
+priv fn emit_empty(mut code: Vec<Inst>) -> Part fails { shell.Error } {
+    let pc = emit(mut code, Inst { op: .Split })?
+    Part { lo: pc, hi: pc + 1, start: pc, outs: [Loose { pc, y: false }, Loose { pc, y: true }] }
+}
+
+/// Emits the instructions of a part again.
+priv fn emit_copy(mut code: Vec<Inst>, f: Part) -> Part fails { shell.Error } {
+    let base = code.len().to_u32()
+    let delta = base - f.lo
+    for pc in f.lo..f.hi {
+        let i = code[pc]
+        if i.x != DANGLING { i.x += delta }
+        if i.y != DANGLING { i.y += delta }
+        let _ = emit(mut code, i)?
+    }
+    let outs: Vec<Loose> = []
+    for o in f.outs { outs.push(Loose { pc: o.pc + delta, y: o.y }) }
+    Part { lo: base, hi: code.len().to_u32(), start: f.start + delta, outs }
+}
+
+priv fn emit_cat(mut code: Vec<Inst>, move a: Part, move b: Part) -> Part {
+    connect(mut code, a.outs, b.start)
+    Part { lo: a.lo, hi: b.hi, start: a.start, outs: b.outs }
+}
+
+priv fn emit_quest(mut code: Vec<Inst>, move f: Part) -> Part fails { shell.Error } {
+    let pc = emit(mut code, Inst { op: .Split, x: f.start })?
+    let outs = f.outs
+    outs.push(Loose { pc, y: true })
+    Part { lo: f.lo, hi: pc + 1, start: pc, outs }
+}
+
+priv fn emit_star(mut code: Vec<Inst>, move f: Part, plus: bool) -> Part fails { shell.Error } {
+    let pc = emit(mut code, Inst { op: .Split, x: f.start })?
+    connect(mut code, f.outs, pc)
+    Part { lo: f.lo, hi: pc + 1, start: if plus { f.start } else { pc }, outs: [Loose { pc, y: true }] }
+}
+
+priv fn emit_repeat(mut code: Vec<Inst>, move f: Part, min: u32, max: Option<u32>) -> Part fails { shell.Error } {
+    let total = max ?? min + 1
+    if total == 0 { return emit_empty(mut code)? }
+    let lo = f.lo
+    let copies: Vec<Part> = []
+    for _ in 1..total { copies.push(emit_copy(mut code, f)?) }
+    let whole = if min > 0 { f } else if max is .None { emit_star(mut code, f, false)? } else { emit_quest(mut code, f)? }
+    let k: u32 = 1
+    for c in copies {
+        let next = Part { lo: c.lo, hi: c.hi, start: c.start, outs: c.outs.clone() }
+        if k >= min { next = if max is .None { emit_star(mut code, next, false)? } else { emit_quest(mut code, next)? } }
+        whole = emit_cat(mut code, whole, next)
+        k += 1
+    }
+    whole.lo = lo
+    whole.hi = code.len().to_u32()
+    whole
+}
+
+priv fn generate(mut code: Vec<Inst>, tokens: [Token]) -> Part fails { shell.Error } {
+    let stack: Vec<Part> = []
+    for t in tokens {
+        let made: Part = match t {
+            .Set(s) => emit_single(mut code, .Set(s))?
+            .LineStart => emit_single(mut code, .LineStart)?
+            .LineEnd => emit_single(mut code, .LineEnd)?
+            .Word(edge) => emit_single(mut code, .Word(edge))?
+            .Backref(n) => emit_single(mut code, .Backref(n))?
+            .Empty => emit_empty(mut code)?
+            .Cat | .Alt => {
+                let .Some(b) = stack.try_pop() else { fail .Syntax }
+                let .Some(a) = stack.try_pop() else { fail .Syntax }
+                if t is .Cat { emit_cat(mut code, a, b) } else {
+                    let pc = emit(mut code, Inst { op: .Split, x: a.start, y: b.start })?
+                    let outs = a.outs
+                    for o in b.outs { outs.push(o) }
+                    Part { lo: a.lo, hi: pc + 1, start: pc, outs }
+                }
+            }
+            _ => {
+                let .Some(f) = stack.try_pop() else { fail .Syntax }
+                match t {
+                    .Star => emit_star(mut code, f, false)?
+                    .Plus => emit_star(mut code, f, true)?
+                    .Quest => emit_quest(mut code, f)?
+                    .Repeat { min, max } => emit_repeat(mut code, f, min, max)?
+                    .Group(n) => {
+                        let open = emit(mut code, Inst { op: .Save(n * 2), x: f.start })?
+                        let close = emit(mut code, Inst { op: .Save(n * 2 + 1) })?
+                        connect(mut code, f.outs, close)
+                        Part { lo: f.lo, hi: close + 1, start: open, outs: [Loose { pc: close, y: false }] }
+                    }
+                    _ => fail .Syntax
+                }
+            }
+        }
+        stack.push(made)
+    }
+    let .Some(whole) = stack.try_pop() else { fail .Syntax }
+    if !stack.is_empty() { fail .Syntax }
+    whole
+}
+
+/// Compiles an expression whose `.` takes one byte. `fold` ignores case.
+pub fn compile(src: [u8], fold: bool) -> Regex fails { shell.Error } { compile_with(src, fold, false)? }
+
+/// Compiles an expression. With `utf8`, a `.` takes a whole character. Fails with `Syntax`, or with
+/// `Limit` if the program is too long.
+pub fn compile_with(src: [u8], fold: bool, utf8: bool) -> Regex fails { shell.Error } {
+    let p = Parser { fold, utf8 }
+    p.parse(src)?
+    p.out.push(.Group(0))
+    let code: Vec<Inst> = []
+    let f = generate(mut code, p.out)?
+    let done = emit(mut code, Inst { op: .Match })?
+    connect(mut code, f.outs, done)
+    let _ = emit(mut code, Inst { op: .Split, x: f.start, y: f.start })?
+    let re = Regex { code, sets: p.sets.clone(), groups: p.groups, backrefs: p.backrefs }
+    re.first = re.first_bytes()
+    re.linear = re.linear_sets()
+    if fixed_text(p.out, p.sets) is .Some(fixed) {
+        re.required = fixed.required
+        re.prefix = fixed.prefix
+    }
+    re
+}
+
+/// The sets of an expression that is one run of bytes.
+priv fn Regex.linear_sets(re: Regex) -> Vec<u32> {
+    let out: Vec<u32> = []
+    if re.groups > MAX_LINEAR_GROUPS { return out }
+    let pc = re.code.len().to_u32() - 1
+    for _ in 0..re.code.len() {
+        if pc == DANGLING { return [] }
+        let i = re.code[pc]
+        match i.op {
+            .Save(_) => {}
+            .Set(s) => out.push(s)
+            .Match => return out
+            .Split => { if i.x != i.y { return [] } }
+            _ => return []
+        }
+        pc = i.x
+    }
+    []
+}
+
+/// The fixed text of a part: all of it if `exact`, and else what it begins, ends and holds.
+struct Fixed { exact: bool = false, prefix: Vec<u8> = [], suffix: Vec<u8> = [], required: Vec<u8> = [] }
+
+priv fn fixed_exact(text: [u8]) -> Fixed {
+    Fixed { exact: true, prefix: text.to_vec(), suffix: text.to_vec(), required: text.to_vec() }
+}
+
+priv fn longest(move a: Vec<u8>, move b: Vec<u8>) -> Vec<u8> { if b.len() > a.len() { b } else { a } }
+
+priv fn fixed_text(tokens: [Token], sets: [Set]) -> Option<Fixed> {
+    let stack: Vec<Fixed> = []
+    for t in tokens {
+        let made: Fixed = match t {
+            .Set(k) => if sets[k].only() is .Some(c) { fixed_exact([c]) } else { Fixed {} }
+            .Empty => fixed_exact("")
+            .Cat => {
+                let y = stack.try_pop()?
+                let x = stack.try_pop()?
+                if x.exact && y.exact { fixed_exact(shell.concat([x.prefix[..], y.prefix[..]])) } else {
+                    let prefix = if x.exact { shell.concat([x.prefix[..], y.prefix[..]]) } else { x.prefix.clone() }
+                    let suffix = if y.exact { shell.concat([x.suffix[..], y.suffix[..]]) } else { y.suffix.clone() }
+                    let middle = shell.concat([x.suffix[..], y.prefix[..]])
+                    let ends = longest(middle, longest(prefix.clone(), suffix.clone()))
+                    Fixed { prefix, suffix, required: longest(longest(x.required, y.required), ends) }
+                }
+            }
+            .Alt => {
+                let _ = stack.try_pop()?
+                let _ = stack.try_pop()?
+                Fixed {}
+            }
+            .Star | .Quest => {
+                let _ = stack.try_pop()?
+                Fixed {}
+            }
+            .Plus => {
+                let x = stack.try_pop()?
+                Fixed { prefix: x.prefix, suffix: x.suffix, required: x.required }
+            }
+            .Repeat { min, max: _ } => {
+                let x = stack.try_pop()?
+                if min == 0 { Fixed {} } else { Fixed { prefix: x.prefix, suffix: x.suffix, required: x.required } }
+            }
+            .Group(_) => stack.try_pop()?
+            _ => Fixed {}
+        }
+        stack.push(made)
+    }
+    let whole = stack.try_pop()?
+    if stack.is_empty() { .Some(whole) } else { .None }
+}
+
+priv fn Regex.first_bytes(re: Regex) -> Set {
+    let out = Set {}
+    let seen: Vec<bool> = Vec.filled(re.code.len(), false)
+    let stack: Vec<u32> = [re.code.len().to_u32() - 1]
+    while stack.try_pop() is .Some(pc) {
+        if pc == DANGLING || seen[pc] { continue }
+        seen[pc] = true
+        let i = re.code[pc]
+        match i.op {
+            .Split => { stack.push(i.y); stack.push(i.x) }
+            .Set(s) => out = out.union(re.sets[s])
+            .Match | .Backref(_) => return Set.full()
+            _ => stack.push(i.x)
+        }
+    }
+    out
+}
+
+/// Turns a basic expression into an extended one.
+pub fn from_basic(src: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    let start = true
+    while i < src.len() {
+        let c = src[i]
+        if c == '[' {
+            let end = bracket_end(src, i)
+            out.push_bytes(src[i..end])
+            i = end
+            start = false
+            continue
+        }
+        if c == '\\' && i + 1 < src.len() {
+            let n = src[i + 1]
+            i += 2
+            if !shell.has_byte("(){}|+?", n) { out.push('\\') }
+            out.push(n)
+            start = n == '(' || n == '|'
+            continue
+        }
+        let literal = match c {
+            '*' => start
+            '^' => !start
+            '$' => i + 1 < src.len() && !(src[i + 1] == '\\' && i + 2 < src.len() && (src[i + 2] == ')' || src[i + 2] == '|'))
+            _ => shell.has_byte("(){}|+?", c)
+        }
+        if literal { out.push('\\') }
+        out.push(c)
+        start = c == '^' && !literal
+        i += 1
+    }
+    out
+}
+
+/// The offset after the bracket expression that opens at `open`.
+priv fn bracket_end(src: [u8], open: u64) -> u64 {
+    let i = open + 1
+    if i < src.len() && src[i] == '^' { i += 1 }
+    if i < src.len() && src[i] == ']' { i += 1 }
+    while i < src.len() {
+        if src[i] == '[' && i + 1 < src.len() && shell.has_byte(":.=", src[i + 1]) {
+            let .Some(close) = shell.find_text(src, i + 2, [src[i + 1], ']']) else { return src.len() }
+            i = close + 2
+            continue
+        }
+        if src[i] == ']' { return i + 1 }
+        i += 1
+    }
+    src.len()
+}

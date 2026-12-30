@@ -1,0 +1,261 @@
+// The parsed form of src/shell/syntax.zig at 6818f0cd.
+//
+// A tree owns the bytes and nodes of one source. A text is a span of `Tree.text`, and a list is a
+// run of one vector, so nodes are `Copy` values that hold indices where Zig holds pointers. A word
+// keeps its raw text, which the expander scans again. A span stays valid while the tree grows: the
+// parser joins lines, expands aliases and moves here-documents in a new copy of the source.
+namespace shell.syntax
+
+/// Bytes of `Tree.text`.
+@derive(Copy, Eq)
+pub struct Text { at: u32 = 0, n: u32 = 0 }
+
+/// Bytes `from..to` of `t`.
+@inline
+pub fn Text.sub(t: Text, from: u32, to: u32) -> Text {
+    assert from <= to
+    assert to <= t.n
+    Text { at: t.at + from, n: to - from }
+}
+
+/// A run of items in the tree's vector for `T`.
+@derive(Copy, Eq)
+pub struct List<T> { at: u32 = 0, n: u32 = 0 }
+
+@inline
+pub fn List.is_empty<T>(l: List<T>) -> bool { l.n == 0 }
+
+/// A word as written, with its quotes and substitutions.
+@derive(Copy, Eq)
+pub struct Word { raw: Text = Text {}, line: u32 = 0 }
+
+@derive(Copy, Eq, std.EnumTag)
+pub enum RedirectOp {
+    /// `<`
+    Read
+    /// `>`
+    Write
+    /// `>>`
+    Append
+    /// `>|`
+    Clobber
+    /// `<>`
+    ReadWrite
+    /// `<&`
+    DupIn
+    /// `>&`
+    DupOut
+    /// `&>`
+    Both
+    /// `&>>`
+    BothAppend
+    /// `<<` and `<<-`
+    Heredoc
+    /// `<<<`
+    Herestring
+}
+
+@derive(Copy)
+pub struct Heredoc { body: Text = Text {}, quoted: bool, strip: bool, delimiter: Text }
+
+@derive(Copy)
+pub struct Redirect {
+    op: RedirectOp
+    /// The descriptor before the operator, if written.
+    fd: Option<u32>
+    /// The variable of a `{name}>` form, which receives a descriptor of 10 or more.
+    fd_var: Option<Text>
+    target: Word
+    /// The index in `Tree.docs` of a here-document.
+    heredoc: Option<u32>
+}
+
+/// What stands between a command and the next one.
+@derive(Copy, Eq, std.EnumTag)
+pub enum Link { End, Seq, Background, AndIf, OrIf, Pipe, PipeBoth }
+
+@derive(Copy)
+pub struct Clause { cond: List<Command>, body: List<Command> }
+
+/// `;;` ends the case, `;&` runs the next body, and `;;&` tests the next patterns.
+@derive(Copy, Eq, std.EnumTag)
+pub enum ItemEnd { Stop, Fall, Retest }
+
+@derive(Copy)
+pub struct CaseItem { patterns: List<Word>, body: List<Command>, next: ItemEnd }
+
+/// One token of a `[[ ]]` expression. Operators are `!`, `(`, `)`, `&&` and `||`.
+@derive(Copy)
+pub struct CondToken { word: Word, op: bool }
+
+@derive(Copy)
+pub struct If { clauses: List<Clause>, otherwise: Option<List<Command>> }
+@derive(Copy)
+pub struct Loop { until: bool, cond: List<Command>, body: List<Command> }
+@derive(Copy)
+pub struct For { name: Text, words: Option<List<Word>>, body: List<Command>, select: bool }
+@derive(Copy)
+pub struct ArithFor { init: Text, cond: Text, step: Text, body: List<Command> }
+@derive(Copy)
+pub struct Case { word: Word, items: List<CaseItem> }
+/// `body` indexes `Tree.commands`. `source` is the body as written, which `declare -f` prints.
+@derive(Copy)
+pub struct Function { name: Text, body: u32, source: Text }
+
+/// A command's kind. A `u32` indexes the tree's vector of that kind.
+@derive(Copy)
+pub enum Kind {
+    Simple(List<Word>)
+    Group(List<Command>)
+    Subshell(List<Command>)
+    If(u32)
+    Loop(u32)
+    For(u32)
+    ArithFor(u32)
+    Case(u32)
+    Function(u32)
+    Cond(List<CondToken>)
+    Arith(Text)
+}
+
+@derive(Copy)
+pub struct Command {
+    kind: Kind
+    redirects: List<Redirect> = List {}
+    next: Link = .End
+    /// `!` before the pipeline this command starts.
+    negate: bool = false
+    /// `time` before the pipeline this command starts.
+    time: bool = false
+    /// `time -p`, which reports in the POSIX format.
+    time_posix: bool = false
+    /// The name of the coprocess this command runs as, after `coproc`.
+    coproc: Option<Text> = Option.None
+    line: u32
+}
+
+pub struct Tree {
+    text: Vec<u8> = []
+    words: Vec<Word> = []
+    redirects: Vec<Redirect> = []
+    docs: Vec<Heredoc> = []
+    commands: Vec<Command> = []
+    cond_tokens: Vec<CondToken> = []
+    clauses: Vec<Clause> = []
+    items: Vec<CaseItem> = []
+    ifs: Vec<If> = []
+    loops: Vec<Loop> = []
+    fors: Vec<For> = []
+    arith_fors: Vec<ArithFor> = []
+    cases: Vec<Case> = []
+    functions: Vec<Function> = []
+}
+
+pub fn Tree.new() -> Tree { Tree {} }
+
+@inline
+pub fn Tree.view_text(t: Tree, x: Text) -> [u8] { t.text[x.at.to_u64()..x.at.to_u64() + x.n.to_u64()] }
+
+@inline
+pub fn Tree.raw(t: Tree, w: Word) -> [u8] { t.view_text(w.raw) }
+
+/// Appends `s` and returns its span.
+pub fn Tree.add_text(mut t: Tree, s: [u8]) -> Text {
+    let at = t.text.len().to_u32()
+    t.text.push_bytes(s)
+    Text { at, n: s.len().to_u32() }
+}
+
+/// Appends a copy of a span of this tree, whose end `Tree.tail` finds.
+pub fn Tree.push_span(mut t: Tree, x: Text) {
+    let at = t.text.len()
+    let n = x.n.to_u64()
+    if n == 0 { return }
+    t.text.resize_u8(at + n, 0)
+    t.text.copy_within(at, x.at.to_u64(), n)
+}
+
+/// The text from offset `at` to the end of the bytes.
+pub fn Tree.tail(t: Tree, at: u32) -> Text { Text { at, n: t.text.len().to_u32() - at } }
+
+@inline
+pub fn Tree.word(t: Tree, l: List<Word>, i: u32) -> Word { assert i < l.n; t.words[l.at + i] }
+@inline
+pub fn Tree.command(t: Tree, l: List<Command>, i: u32) -> Command { assert i < l.n; t.commands[l.at + i] }
+@inline
+pub fn Tree.redirect(t: Tree, l: List<Redirect>, i: u32) -> Redirect { assert i < l.n; t.redirects[l.at + i] }
+@inline
+pub fn Tree.cond_token(t: Tree, l: List<CondToken>, i: u32) -> CondToken { assert i < l.n; t.cond_tokens[l.at + i] }
+@inline
+pub fn Tree.clause(t: Tree, l: List<Clause>, i: u32) -> Clause { assert i < l.n; t.clauses[l.at + i] }
+@inline
+pub fn Tree.item(t: Tree, l: List<CaseItem>, i: u32) -> CaseItem { assert i < l.n; t.items[l.at + i] }
+
+/// The lengths of a tree's vectors.
+@derive(Copy)
+pub struct Mark {
+    text: u64
+    words: u64
+    redirects: u64
+    docs: u64
+    commands: u64
+    cond_tokens: u64
+    clauses: u64
+    items: u64
+    ifs: u64
+    loops: u64
+    fors: u64
+    arith_fors: u64
+    cases: u64
+    functions: u64
+}
+
+pub fn Tree.mark(t: Tree) -> Mark {
+    Mark {
+        text: t.text.len()
+        words: t.words.len()
+        redirects: t.redirects.len()
+        docs: t.docs.len()
+        commands: t.commands.len()
+        cond_tokens: t.cond_tokens.len()
+        clauses: t.clauses.len()
+        items: t.items.len()
+        ifs: t.ifs.len()
+        loops: t.loops.len()
+        fors: t.fors.len()
+        arith_fors: t.arith_fors.len()
+        cases: t.cases.len()
+        functions: t.functions.len()
+    }
+}
+
+/// Drops every node and byte added since `m`. No span or index past `m` may be used again.
+pub fn Tree.cut(mut t: Tree, m: Mark) {
+    t.text.truncate(m.text)
+    t.words.truncate(m.words)
+    t.redirects.truncate(m.redirects)
+    t.docs.truncate(m.docs)
+    t.commands.truncate(m.commands)
+    t.cond_tokens.truncate(m.cond_tokens)
+    t.clauses.truncate(m.clauses)
+    t.items.truncate(m.items)
+    t.ifs.truncate(m.ifs)
+    t.loops.truncate(m.loops)
+    t.fors.truncate(m.fors)
+    t.arith_fors.truncate(m.arith_fors)
+    t.cases.truncate(m.cases)
+    t.functions.truncate(m.functions)
+}
+
+/// Drops everything but keeps the memory.
+pub fn Tree.reset(mut t: Tree) {
+    t.cut(Mark {
+        text: 0, words: 0, redirects: 0, docs: 0, commands: 0, cond_tokens: 0, clauses: 0, items: 0, ifs: 0, loops: 0, fors: 0
+        arith_fors: 0, cases: 0, functions: 0
+    })
+}
+
+/// The bytes the tree's text and nodes take.
+pub fn Tree.size(t: Tree) -> u64 {
+    t.text.len() + t.words.len() * 12 + t.redirects.len() * 48 + t.commands.len() * 64
+}

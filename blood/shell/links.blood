@@ -1,0 +1,70 @@
+// Ports `canonical` of src/shell/meta.zig at 6818f0cd: a path without symbolic links.
+namespace shell
+
+const MAX_HOPS: u32 = 40
+const MAX_PATH_STEPS: u32 = 4096
+
+/// How much of a path must exist: all, as `readlink -e`, all but the last part, or nothing.
+@derive(Copy, Eq)
+pub enum Need { All, Parent, Nothing }
+
+pub fn is_link(mode: u32) -> bool { mode & files.MODE_TYPE == files.MODE_LINK }
+
+/// The physical path of `path` from the working directory, with links followed if `follow`.
+pub fn Shell.canonical(mut sh: Shell, path: [u8], need: Need, follow: bool) -> Vec<u8> needs { Host } fails { Error } {
+    let full = if !path.is_empty() && path[0] == '/' { path.to_vec() } else {
+        concat([match sh.env.phys { .Some(p) => p[..], .None => sh.env.cwd[..] }, "/", path])
+    }
+    // The parts still to walk, the next one last.
+    let rest: Vec<Vec<u8>> = []
+    push_parts(mut rest, full)
+    let cur: Vec<u8> = []
+    let hops: u32 = 0
+    let missing = false
+    let slash = path.len() > 1 && path[path.len() - 1] == '/'
+    for _ in 0u32..MAX_PATH_STEPS {
+        let .Some(part) = rest.try_pop() else { return if cur.is_empty() { b"/".to_vec() } else { cur } }
+        if part[..] == b"." { continue }
+        if part[..] == b".." {
+            cur.truncate(last_index_of(cur, '/') ?? 0)
+            continue
+        }
+        let last = rest.is_empty()
+        let before = cur.len()
+        cur.push('/')
+        cur.push_bytes(part)
+        if missing { continue }
+        let .Some(st) = sh.lstat(cur) else {
+            missing = true
+            if need is .All || need is .Parent && !last { fail .File(.NotFound) }
+            continue
+        }
+        if follow && is_link(st.meta.mode) {
+            hops += 1
+            if hops > MAX_HOPS { fail .File(.Loop) }
+            let r = sh.apply(files.Request { op: .Readlink, path: cur })?
+            let target = sh.reply_data(r).to_vec()
+            cur.truncate(if !target.is_empty() && target[0] == '/' { 0 } else { before })
+            push_parts(mut rest, target)
+            continue
+        }
+        if !st.directory && (!last || slash) && !(need is .Nothing) { fail .File(.NotDirectory) }
+    }
+    fail .File(.Loop)
+}
+
+/// Pushes the parts of `path` so that the first is popped first.
+priv fn push_parts(mut rest: Vec<Vec<u8>>, path: [u8]) {
+    let end = path.len()
+    while end > 0 {
+        let from = end
+        while from > 0 && path[from - 1] != '/' { from -= 1 }
+        if from < end { rest.push(path[from..end].to_vec()) }
+        end = from.saturating_sub(1)
+    }
+}
+
+/// The physical path of something that exists.
+pub fn Shell.real_path(mut sh: Shell, path: [u8]) -> Option<Vec<u8>> needs { Host } {
+    match try sh.canonical(path, .All, true) { .Ok(p) => .Some(p), .Err(_) => .None }
+}

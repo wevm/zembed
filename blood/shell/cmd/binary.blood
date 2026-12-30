@@ -1,0 +1,470 @@
+// Ports src/shell/utils/binary.zig at 6818f0cd: `base32`, `base64`, `cksum`, `strings`, `dd` and
+// `gzip`. dump.blood holds `od`, `hexdump` and `xxd`. The checksums that `cksum -a` writes are those of
+// `sums`, whose tools take the names of the other checksum commands.
+//
+// A command first parses its arguments to a plan. `accepts` stops there, and `run` writes it.
+namespace shell.cmd.binary
+
+/// Digits past those of any alphabet: `=`, and a byte that is none.
+const PAD: u8 = 0xfe
+const BAD: u8 = 0xff
+
+const ALPHABET_32: [u8] = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
+const ALPHABET_64: [u8] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+/// What a command is to do.
+enum Plan {
+    Base { decode: bool, ignore: bool, wrap: u64 }
+    Extra(Vec<u8>)
+    /// `algo` is one of `sums`, or `None` for the CRC of `cksum`.
+    Sum { algo: Option<u64>, style: shell.sums.Style, dash: bool }
+    Strings { min: u64, radix: u8, spaces: bool }
+    Hex(Hex)
+    Dump(Dump)
+    Copy(Copy)
+    Zip { decode: bool, check: bool }
+}
+
+/// The arguments of a command, read an option at a time. An operand is refused.
+struct Flags { args: Vec<Vec<u8>>, at: u64 = 0, rest: Vec<u8> = [], dash: bool = false }
+
+/// A long option, the letter it stands for, and whether it takes a value.
+@derive(Copy)
+struct Alias { letter: u8, name: [u8], valued: bool = false }
+
+/// The next option, or `None` at the end.
+fn Flags.next(mut f: Flags, aliases: [Alias]) -> Option<u8> fails { shell.StreamError } {
+    if f.rest.is_empty() {
+        if f.at == f.args.len() { return .None }
+        let arg = f.value()?
+        if arg.len() < 2 || arg[0] != '-' { fail .Unsupported }
+        if arg[1] == '-' {
+            if arg.len() == 2 && f.at == f.args.len() { return .None }
+            for a in aliases {
+                if arg[2..] == a.name { return .Some(a.letter) }
+                let n = a.name.len() + 2
+                if a.valued && arg.len() > n + 1 && arg[2..n] == a.name && arg[n] == '=' { f.rest = arg[n + 1..].to_vec(); return .Some(a.letter) }
+            }
+            fail .Unsupported
+        }
+        f.rest = arg[1..].to_vec()
+    }
+    let c = f.rest[0]
+    f.rest = f.rest[1..].to_vec()
+    .Some(c)
+}
+
+/// The value of the option that `next` returned.
+fn Flags.value(mut f: Flags) -> Vec<u8> fails { shell.StreamError } {
+    if !f.rest.is_empty() { return std.mem.take(mut f.rest) }
+    if f.at == f.args.len() { fail .Unsupported }
+    f.at += 1
+    f.args[f.at - 1].clone()
+}
+
+fn Flags.number(mut f: Flags) -> u64 fails { shell.StreamError } { number_of(f.value()?)? }
+
+fn number_of(s: [u8]) -> u64 fails { shell.StreamError } {
+    for c in s { if !shell.is_digit(c) { fail .Unsupported } }
+    let .Some(n) = shell.parse_u32(s) else { fail .Unsupported }
+    n.to_u64()
+}
+
+priv fn parse(name: [u8], args: [Vec<u8>]) -> Plan fails { shell.StreamError } {
+    if name == b"dd" { return .Copy(parse_copy(args)?) }
+    let dash = !args.is_empty() && args[args.len() - 1][..] == b"-"
+    let f = Flags { args: args[..args.len() - if dash { 1 } else { 0 }].to_vec(), dash }
+    if name == b"base32" || name == b"base64" { return parse_base(name, mut f)? }
+    if name == b"strings" { return parse_strings(mut f)? }
+    if name == b"xxd" { return .Hex(parse_hex(mut f)?) }
+    if name == b"od" || name == b"hexdump" { return .Dump(parse_dump(name == b"od", mut f)?) }
+    if name == b"gzip" || name == b"gunzip" || name == b"zcat" { return parse_zip(name, mut f)? }
+    parse_sum(name, mut f)?
+}
+
+/// Whether the command takes these arguments with its input on standard input.
+pub fn accepts(name: [u8], args: [Vec<u8>]) -> bool { try { parse(name, args)? } is .Ok(_) }
+
+/// Whether the command takes these arguments before the name of a file.
+pub fn accepts_file(name: [u8], args: [Vec<u8>]) -> bool {
+    // These write another form for a file, or change it.
+    if shell.among(name, ["dd", "gzip", "gunzip", "xxd"]) { return false }
+    if !args.is_empty() && args[args.len() - 1][..] == b"-" { return false }
+    accepts(name, args)
+}
+
+pub fn run(name: [u8], s: shell.Stream, mut w: shell.Sink) -> u8 fails { shell.StreamError } {
+    match parse(name, s.args)? {
+        .Base { decode, ignore, wrap } => {
+            let wide = name == b"base64"
+            let alphabet = if wide { ALPHABET_64 } else { ALPHABET_32 }
+            if !decode {
+                let out: Vec<u8> = Vec.with_capacity(s.stdin.len() * 2 + 8)
+                push_encoded(mut out, s.stdin, alphabet, wrap)
+                w.put(out)?
+                return 0
+            }
+            if decode_all(s.stdin, alphabet, ignore, mut w)? { return 0 }
+            w.complain([name, ": invalid input\n"])?
+            1
+        }
+        .Extra(arg) => {
+            w.complain([name, ": extra operand \u{2018}", arg[..], "\u{2019}\nTry '", name, " --help' for more information.\n"])?
+            1
+        }
+        .Sum { algo, style, dash } => { write_sum(s, algo, style, dash, mut w)?; 0 }
+        .Strings { min, radix, spaces } => { write_strings(s.stdin, min, radix, spaces, mut w)?; 0 }
+        .Hex(h) => h.run(s.stdin, mut w)?
+        .Dump(d) => d.run(s.stdin, mut w)?
+        .Copy(c) => { c.run(s.stdin, mut w)?; 0 }
+        .Zip { decode, check } => if decode || check { unzip(s.stdin, check, mut w)? } else { zip(s.stdin, mut w)?; 0 }
+    }
+}
+
+/// The second file of `base32` or `base64`, which GNU refuses.
+priv fn extra_operand(f: Flags) -> Option<Vec<u8>> {
+    let seen = false
+    let done = false
+    let i: u64 = 0
+    while i < f.args.len() {
+        let arg = f.args[i][..]
+        i += 1
+        if !done && arg == b"--" { done = true; continue }
+        if !done && arg.len() > 1 && arg[0] == '-' {
+            if arg == b"-w" || arg == b"-b" { i += 1 }
+            continue
+        }
+        if seen { return .Some(arg.to_vec()) }
+        seen = true
+    }
+    if seen && f.dash { .Some(b"-".to_vec()) } else { .None }
+}
+
+priv fn parse_base(name: [u8], mut f: Flags) -> Plan fails { shell.StreamError } {
+    if extra_operand(f) is .Some(arg) { return .Extra(arg) }
+    let wide = name == b"base64"
+    let decode = false
+    let ignore = false
+    let wrap: u64 = 76
+    let aliases = [
+        Alias { letter: 'd', name: b"decode" }, Alias { letter: 'i', name: b"ignore-garbage" }
+        Alias { letter: 'w', name: b"wrap", valued: true }
+    ]
+    while f.next(aliases)? is .Some(c) {
+        if c == 'd' || c == 'D' && wide { decode = true } else if c == 'i' { ignore = true } else if c == 'w' || c == 'b' && wide { wrap = f.number()? } else {
+            fail .Unsupported
+        }
+    }
+    .Base { decode, ignore, wrap }
+}
+
+/// Encodes groups of 3 or 5 bytes as 4 or 8 digits.
+fn push_encoded(mut out: Vec<u8>, input: [u8], alphabet: [u8], wrap: u64) {
+    let width: u64 = if alphabet.len() == 32 { 5 } else { 6 }
+    let digits: u64 = if width == 5 { 8 } else { 4 }
+    let bytes = digits * width / 8
+    let column: u64 = 0
+    let at: u64 = 0
+    while at < input.len() {
+        let n = std.num.min(bytes, input.len() - at)
+        let bits: u64 = 0
+        for k in 0..bytes { bits = bits << 8 | if k < n { input[at + k].to_u64() } else { 0 } }
+        at += n
+        let used = (n * 8 + width - 1) / width
+        for k in 0..digits {
+            out.push(if k < used { alphabet[bits >> ((digits - 1 - k) * width) & (alphabet.len() - 1)] } else { '=' })
+            column += 1
+            if column == wrap { out.push('\n'); column = 0 }
+        }
+    }
+    if wrap != 0 && column != 0 { out.push('\n') }
+}
+
+/// Decodes all of `input`. Returns false where it is not valid.
+priv fn decode_all(input: [u8], alphabet: [u8], ignore: bool, mut w: shell.Sink) -> bool fails { shell.StreamError } {
+    let width: u32 = if alphabet.len() == 32 { 5 } else { 6 }
+    let group: u64 = if width == 5 { 8 } else { 4 }
+    let values: [u8; 256] = [BAD; 256]
+    for i in 0..alphabet.len() { values[alphabet[i].to_u64()] = i.to_u8() }
+    values[b"="[0].to_u64()] = PAD
+    let block: Vec<u8> = Vec.with_capacity(8)
+    for c in input {
+        if c == '\n' { continue }
+        let v = values[c.to_u64()]
+        if v == BAD && ignore { continue }
+        block.push(v)
+        if block.len() < group { continue }
+        if !decode_block(block, width, mut w)? { return false }
+        block.clear()
+    }
+    if block.is_empty() { return true }
+    // GNU base32 leaves a short block unread if the last byte of the input is padding.
+    let padded = block[block.len() - 1] == PAD
+    let newline = !ignore && input[input.len() - 1] == '\n'
+    if width == 5 && padded && !newline { return false }
+    decode_block(block, width, mut w)? && (width == 5 || !padded)
+}
+
+priv fn decode_block(block: [u8], width: u32, mut w: shell.Sink) -> bool fails { shell.StreamError } {
+    let bits: u32 = 0
+    let left: u32 = 0
+    let padding = false
+    for v in block {
+        if v == PAD {
+            if left == 0 { return false }
+            padding = true
+            continue
+        }
+        if padding || v == BAD { return false }
+        bits = (bits << width | v.to_u32()) & 0xffff
+        left += width
+        if left >= 8 {
+            left -= 8
+            w.put_byte((bits >> left & 255).to_u8())?
+        }
+    }
+    left < width && bits & ((1u32 << left) - 1) == 0
+}
+
+priv fn parse_sum(name: [u8], mut f: Flags) -> Plan fails { shell.StreamError } {
+    let crc = name == b"cksum"
+    let perl = name == b"shasum"
+    let algo: Option<u64> = if crc { .None } else if perl { .Some(shell.sums.SHA1) } else { shell.sums.of_command(name) }
+    if algo is .None && !crc { fail .Unsupported }
+    let style = shell.sums.Style { tag: crc }
+    let aliases = [
+        Alias { letter: 'a', name: b"algorithm", valued: true }, Alias { letter: 'b', name: b"binary" }
+        Alias { letter: 't', name: b"text" }, Alias { letter: 'z', name: b"zero" }
+    ]
+    while f.at < f.args.len() || !f.rest.is_empty() {
+        if f.rest.is_empty() && f.args[f.at][..] == b"--tag" { style.tag = true; f.at += 1; continue }
+        if crc && f.rest.is_empty() && f.args[f.at][..] == b"--untagged" { style.tag = false; f.at += 1; continue }
+        let .Some(c) = f.next(aliases)? else { break }
+        match c {
+            'a' => { algo = algorithm(crc, perl, f.value()?)? }
+            'b' | 't' => { if crc { fail .Unsupported }; style.binary = c == 'b' }
+            'z' => { if perl { fail .Unsupported }; style.zero = true }
+            _ => fail .Unsupported
+        }
+    }
+    .Sum { algo, style, dash: f.dash }
+}
+
+priv fn algorithm(crc: bool, perl: bool, value: [u8]) -> Option<u64> fails { shell.StreamError } {
+    if crc && value == b"crc" { return .None }
+    let found = if perl { shell.sums.of_bits(value) } else if !crc { .None } else if value == b"blake2b" { shell.sums.of_command("b2sum") } else {
+        shell.sums.of_command(shell.concat([value, "sum"]))
+    }
+    if found is .None { fail .Unsupported }
+    found
+}
+
+/// The CRC of POSIX `cksum`: the text and then its length, from the highest bit.
+priv fn posix_crc(data: [u8]) -> u32 {
+    let table: [u32; 256] = [0; 256]
+    for i in 0u32..256 {
+        let c = i << 24
+        for _ in 0..8 { c = c << 1 ^ if c >> 31 != 0 { 0x04c11db7 } else { 0 } }
+        table[i.to_u64()] = c
+    }
+    let crc: u32 = 0
+    for b in data { crc = crc << 8 ^ table[(crc >> 24 ^ b.to_u32()).to_u64()] }
+    let n = data.len()
+    while n != 0 {
+        crc = crc << 8 ^ table[(crc >> 24 ^ (n & 255).to_u32()).to_u64()]
+        n >>= 8
+    }
+    ~crc
+}
+
+priv fn write_sum(s: shell.Stream, algo: Option<u64>, style: shell.sums.Style, dash: bool, mut w: shell.Sink) fails { shell.StreamError } {
+    let out: Vec<u8> = []
+    let path: [u8] = s.input_name ?? "-"
+    if algo is .Some(a) {
+        shell.sums.push_line(mut out, a, style, path, shell.sums.digest(a, s.stdin))
+        w.put(out)?
+        return
+    }
+    out.push_u64(posix_crc(s.stdin).to_u64())
+    out.push(' ')
+    out.push_u64(s.stdin.len())
+    if dash || s.input_name is .Some(_) { out.push(' '); out.push_bytes(path) }
+    out.push(if style.zero { 0 } else { '\n' })
+    w.put(out)?
+}
+
+priv fn parse_strings(mut f: Flags) -> Plan fails { shell.StreamError } {
+    let min: u64 = 4
+    let radix: u8 = 0
+    let spaces = false
+    let aliases = [
+        Alias { letter: 'a', name: b"all" }, Alias { letter: 'n', name: b"bytes", valued: true }
+        Alias { letter: 't', name: b"radix", valued: true }, Alias { letter: 'w', name: b"include-all-whitespace" }
+    ]
+    while f.next(aliases)? is .Some(c) {
+        match c {
+            'a' => {}
+            'w' => { spaces = true }
+            'o' => { radix = 'o' }
+            't' => {
+                let v = f.value()?
+                if v.len() != 1 || !shell.has_byte(b"dox", v[0]) { fail .Unsupported }
+                radix = v[0]
+            }
+            'n' => { min = f.number()? }
+            _ => {
+                if !shell.is_digit(c) { fail .Unsupported }
+                min = (c - '0').to_u64()
+                for d in f.rest {
+                    if !shell.is_digit(d) || min > 214748363 { fail .Unsupported }
+                    min = min * 10 + (d - '0').to_u64()
+                }
+                f.rest.clear()
+            }
+        }
+    }
+    if min == 0 { fail .Unsupported }
+    .Strings { min, radix, spaces }
+}
+
+priv fn write_strings(input: [u8], min: u64, radix: u8, spaces: bool, mut w: shell.Sink) fails { shell.StreamError } {
+    let from: u64 = 0
+    while from < input.len() {
+        let end = from
+        while end < input.len() && (shell.is_print(input[end]) || input[end] == '\t' || spaces && shell.is_space(input[end])) { end += 1 }
+        if end - from >= min {
+            if radix != 0 {
+                put_number(mut w, from, match radix { 'x' => 16, 'o' => 8, _ => 10 }, 7, ' ')?
+                w.put_byte(' ')?
+            }
+            w.put(input[from..end])?
+            w.put_byte('\n')?
+        }
+        from = end + 1
+    }
+}
+
+/// Writes `n` in a base, `width` wide.
+fn put_number(mut w: shell.Sink, n: u64, base: u64, width: u64, pad: u8) fails { shell.StreamError } {
+    let digits: [u8; 64] = [0; 64]
+    let at: u64 = 64
+    let v = n
+    while v > 0 || at == 64 {
+        at -= 1
+        digits[at] = b"0123456789abcdef"[v % base]
+        v /= base
+    }
+    w.fill(pad, width.saturating_sub(64 - at))?
+    w.put(digits[at..])?
+}
+
+/// The operands of `dd`, in bytes and blocks.
+@derive(Copy)
+struct Copy { input_size: u64 = 512, output_size: u64 = 512, skip: u64 = 0, count: u64 = 4294967295, quiet: bool = false }
+
+/// A number with a unit such as `4K`.
+priv fn scaled(s: [u8]) -> u64 fails { shell.StreamError } {
+    let factor: u64 = if s.len() < 2 { 1 } else { match s[s.len() - 1] { 'b' => 512, 'K' | 'k' => 1024, 'M' => 1 << 20, 'G' => 1 << 30, _ => 1 } }
+    let n = number_of(if factor == 1 { s } else { s[..s.len() - 1] })? * factor
+    if n > 0xffffffff { fail .Unsupported }
+    n
+}
+
+priv fn parse_copy(args: [Vec<u8>]) -> Copy fails { shell.StreamError } {
+    let c = Copy {}
+    let both: Option<u64> = .None
+    for arg in args {
+        if arg[..] == b"status=none" { c.quiet = true; continue }
+        if arg[..] == b"status=noxfer" { c.quiet = false; continue }
+        let .Some(eq) = shell.index_of(arg, '=') else { fail .Unsupported }
+        let key = arg[..eq]
+        let n = scaled(arg[eq + 1..])?
+        if key == b"skip" { c.skip = n } else if key == b"count" { c.count = n } else if n == 0 { fail .Unsupported } else if key == b"bs" { both = .Some(n) } else if key == b"ibs" {
+            c.input_size = n
+        } else if key == b"obs" { c.output_size = n } else { fail .Unsupported }
+    }
+    c.input_size = both ?? c.input_size
+    c.output_size = both ?? c.output_size
+    c
+}
+
+priv fn Copy.run(c: Copy, input: [u8], mut w: shell.Sink) fails { shell.StreamError } {
+    let from = std.num.min(c.skip * c.input_size, input.len())
+    let n = std.num.min(c.count * c.input_size, input.len() - from)
+    w.put(input[from..from + n])?
+    if c.quiet { return }
+    if c.skip * c.input_size > input.len() { w.complain(["dd: 'standard input': cannot skip to specified offset\n"])? }
+    let text: Vec<u8> = []
+    for part in [(c.input_size, "in"), (c.output_size, "out")] {
+        text.push_u64(n / part.0)
+        text.push('+')
+        text.push(if n % part.0 != 0 { '1' } else { '0' })
+        text.push_str(" records ")
+        text.push_str(part.1)
+        text.push('\n')
+    }
+    w.complain([text[..]])?
+}
+
+priv fn parse_zip(name: [u8], mut f: Flags) -> Plan fails { shell.StreamError } {
+    let decode = name != b"gzip"
+    let check = false
+    let aliases = [
+        Alias { letter: 'd', name: b"decompress" }, Alias { letter: 'd', name: b"uncompress" }, Alias { letter: 't', name: b"test" }
+        Alias { letter: 'c', name: b"stdout" }, Alias { letter: 'c', name: b"to-stdout" }, Alias { letter: 'n', name: b"no-name" }
+    ]
+    while f.next(aliases)? is .Some(c) {
+        match c { 'c' | 'n' => {}, 'd' => { decode = true }, 't' => { check = true }, _ => fail .Unsupported }
+    }
+    .Zip { decode, check }
+}
+
+/// Writes a gzip file whose blocks hold the bytes as they are.
+priv fn zip(input: [u8], mut w: shell.Sink) fails { shell.StreamError } {
+    let out: Vec<u8> = Vec.with_capacity(input.len() + 64)
+    out.push_bytes([0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 3])
+    let at: u64 = 0
+    while at < input.len() {
+        let n = std.num.min(input.len() - at, 65535)
+        out.push(0)
+        out.push_u16_le(n.to_u16())
+        out.push_u16_le(65535 - n.to_u16())
+        out.push_bytes(input[at..at + n])
+        at += n
+    }
+    out.push_bytes([1, 0, 0, 0xff, 0xff])
+    out.push_u32_le(std.hash.crc32(input))
+    out.push_u32_le(input.len().to_u32())
+    w.put(out)?
+}
+
+/// The bytes that one `gunzip` may write.
+const ZIP_LIMIT: u64 = 64 << 20
+
+/// Decodes each member of a gzip file.
+priv fn unzip(input: [u8], check: bool, mut w: shell.Sink) -> u8 fails { shell.StreamError } {
+    let at: u64 = 0
+    let budget = ZIP_LIMIT
+    while true {
+        let data = input[at..]
+        let out: Vec<u8> = []
+        let r = python.deflate.inflate(data, python.deflate.Window { format: .Gzip, bits: 15 }, "", 0, .Some(budget), mut out)
+        match r.ended {
+            .End(used) => {
+                budget -= out.len()
+                if !check { w.put(out)? }
+                at += used
+                if at == input.len() { return 0 }
+            }
+            .Limit(_) => fail .Limit
+            .Bad("incorrect data check") => { w.complain(["\ngzip: stdin: invalid compressed data--crc error\n"])?; return 1 }
+            .Bad("incorrect length check") => { w.complain(["\ngzip: stdin: invalid compressed data--length error\n"])?; return 1 }
+            _ => {
+                let wrong = data.len() >= 2 && !shell.starts(data, [0x1f, 0x8b])
+                w.complain(["\ngzip: stdin: ", if wrong { "not in gzip format" } else { "unexpected end of file" }, "\n"])?
+                return 1
+            }
+        }
+    }
+    0
+}

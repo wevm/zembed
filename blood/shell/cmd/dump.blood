@@ -1,0 +1,268 @@
+// Ports `od`, `hexdump` and `xxd` of src/shell/utils/binary.zig at 6818f0cd.
+namespace shell.cmd.binary
+
+const NO_LENGTH: u64 = 0xffffffff
+
+/// The options of `xxd`. `mode` is `p`, `b`, `i` or 0.
+struct Hex {
+    mode: u8 = 0
+    reverse: bool = false
+    upper: bool = false
+    columns: u64 = 16
+    /// The bytes between two blanks.
+    group: u64 = 2
+    skip: u64 = 0
+    length: u64 = 4294967295
+}
+
+fn parse_hex(mut f: Flags) -> Hex fails { shell.StreamError } {
+    let h = Hex {}
+    let columns: Option<u64> = .None
+    let group: Option<u64> = .None
+    while f.next([])? is .Some(c) {
+        match c {
+            'p' | 'b' | 'i' => { h.mode = c }
+            'u' => { h.upper = true }
+            'r' => { h.reverse = true }
+            'c' => { columns = .Some(f.number()?) }
+            'g' => { group = .Some(f.number()?) }
+            's' => { h.skip = f.number()? }
+            'l' => { h.length = f.number()? }
+            _ => fail .Unsupported
+        }
+    }
+    let width = columns ?? match h.mode { 'p' => 30, 'b' => 6, 'i' => 12, _ => 16 }
+    if width > 256 || width == 0 && h.mode != 'p' { fail .Unsupported }
+    if h.reverse && (h.mode != 'p' || h.skip != 0 || h.length != NO_LENGTH) { fail .Unsupported }
+    h.columns = if width == 0 { NO_LENGTH } else { width }
+    let size = group ?? if h.mode == 'b' { 1 } else { 2 }
+    h.group = if size == 0 { h.columns } else { size }
+    h
+}
+
+/// Reads digits back to bytes. Returns status 1 at one that is no digit.
+priv fn unhex(input: [u8], mut w: shell.Sink) -> u8 fails { shell.StreamError } {
+    let high: Option<u32> = .None
+    for c in input {
+        if shell.is_space(c) { continue }
+        let .Some(d) = shell.digit_value(c) else { return 1 }
+        if d >= 16 { return 1 }
+        if high is .Some(h) { w.put_byte((h << 4 | d).to_u8())?; high = .None } else { high = .Some(d) }
+    }
+    0
+}
+
+/// Writes the bytes, with a dot for each that does not print.
+priv fn put_ascii(mut w: shell.Sink, row: [u8]) fails { shell.StreamError } {
+    for c in row { w.put_byte(if shell.is_print(c) { c } else { '.' })? }
+}
+
+fn Hex.run(h: Hex, input: [u8], mut w: shell.Sink) -> u8 fails { shell.StreamError } {
+    if h.reverse { return unhex(input, mut w)? }
+    if h.skip > input.len() { w.complain(["xxd: Sorry, cannot seek.\n"])?; return 4 }
+    let stop = std.num.min(h.skip + h.length, input.len())
+    let addressed = h.mode != 'p' && h.mode != 'i'
+    let pos = h.skip
+    while pos < stop {
+        let row = input[pos..std.num.min(stop, pos + h.columns)]
+        if addressed { put_number(mut w, pos, 16, 8, '0')?; w.put(": ")? }
+        if h.mode == 'i' { w.put("  ")? }
+        for i in 0..row.len() {
+            if i != 0 && addressed && i % h.group == 0 { w.put_byte(' ')? }
+            if h.mode == 'i' { w.put(if h.upper { "0X" } else { "0x" })? }
+            if h.mode == 'b' { put_number(mut w, row[i].to_u64(), 2, 8, '0')? } else {
+                let digits: [u8] = if h.upper { "0123456789ABCDEF" } else { "0123456789abcdef" }
+                w.put_byte(digits[row[i] >> 4])?
+                w.put_byte(digits[row[i] & 15])?
+            }
+            if h.mode == 'i' && pos + i + 1 < stop { w.put(if i + 1 == h.columns { "," } else { ", " })? }
+        }
+        if addressed {
+            let digits: u64 = if h.mode == 'b' { 8 } else { 2 }
+            w.fill(' ', (h.columns - row.len()) * digits + (h.columns - 1) / h.group - (row.len() - 1) / h.group + 2)?
+            put_ascii(mut w, row)?
+        }
+        w.put_byte('\n')?
+        pos += row.len()
+    }
+    0
+}
+
+/// A format of `od` or `hexdump`: a letter of `coxud`, and the bytes of a field. `hexdump -x` is wider,
+/// and `C` is the layout of `hexdump -C`.
+@derive(Copy)
+struct Kind { letter: u8, size: u64, wide: bool = false }
+
+/// The digits of a field.
+priv fn Kind.width(k: Kind) -> u64 {
+    match k.letter {
+        'c' => 3
+        'x' => k.size * 2
+        'o' => (k.size * 8 + 2) / 3
+        'd' => if k.size == 1 { 4 } else { k.size * 5 / 2 + 1 }
+        _ => std.num.max(3, k.size * 5 / 2)
+    }
+}
+
+struct Dump {
+    od: bool
+    /// The base of the addresses, or `n` for none.
+    radix: u8
+    kinds: Vec<Kind> = []
+    verbose: bool = false
+    skip: u64 = 0
+    length: u64 = 4294967295
+    width: u64 = 16
+}
+
+fn parse_dump(od: bool, mut f: Flags) -> Dump fails { shell.StreamError } {
+    let d = Dump { od, radix: if od { 'o' } else { 'h' } }
+    while f.next([])? is .Some(c) {
+        if c == 'v' { d.verbose = true; continue }
+        if od && c == 'w' {
+            d.width = f.number()?
+            if d.width == 0 || d.width > 256 { fail .Unsupported }
+            continue
+        }
+        if c == if od { 'j' } else { 's' } { d.skip = f.number()?; continue }
+        if c == if od { 'N' } else { 'n' } { d.length = f.number()?; continue }
+        if od && c == 'A' {
+            let v = f.value()?
+            if v.len() != 1 || !shell.has_byte(b"doxn", v[0]) { fail .Unsupported }
+            d.radix = v[0]
+            continue
+        }
+        if !d.kinds.is_empty() && !od || d.kinds.len() == 8 { fail .Unsupported }
+        d.kinds.push(kind_of(od, c, mut f)?)
+        if c == 'C' { d.radix = 'C' }
+    }
+    if d.width != 16 && d.kinds.len() > 1 { fail .Unsupported }
+    if d.kinds.is_empty() { d.kinds.push(Kind { letter: if od { 'o' } else { 'x' }, size: 2 }) }
+    d
+}
+
+priv fn kind_of(od: bool, c: u8, mut f: Flags) -> Kind fails { shell.StreamError } {
+    match c {
+        'b' => return Kind { letter: 'o', size: 1 }
+        'c' => return Kind { letter: 'c', size: 1 }
+        'x' => return Kind { letter: 'x', size: 2, wide: !od }
+        'C' => if !od { return Kind { letter: 'C', size: 1 } }
+        'o' => if od { return Kind { letter: 'o', size: 2 } }
+        'd' => if od { return Kind { letter: 'u', size: 2 } }
+        't' => if od {
+            let k = f.value()?
+            if k[..] == b"c" { return Kind { letter: 'c', size: 1 } }
+            if k.len() == 2 && shell.has_byte(b"xoud", k[0]) && shell.has_byte(b"124", k[1]) { return Kind { letter: k[0], size: (k[1] - '0').to_u64() } }
+        }
+        _ => {}
+    }
+    fail .Unsupported
+}
+
+priv fn Dump.address(d: Dump, mut w: shell.Sink, pos: u64) fails { shell.StreamError } {
+    match d.radix {
+        'o' => put_number(mut w, pos, 8, 7, '0')?
+        'd' => put_number(mut w, pos, 10, 7, '0')?
+        'x' => put_number(mut w, pos, 16, 6, '0')?
+        'h' => put_number(mut w, pos, 16, 7, '0')?
+        'C' => put_number(mut w, pos, 16, 8, '0')?
+        _ => {}
+    }
+}
+
+/// Writes the field of a format at the start of `row`, without the blank before it.
+priv fn Kind.put(k: Kind, mut w: shell.Sink, row: [u8]) fails { shell.StreamError } {
+    let n: u64 = 0
+    for i in 0..std.num.min(k.size, row.len()) { n |= row[i].to_u64() << (8 * i) }
+    match k.letter {
+        'c' => {
+            let c = row[0]
+            if shell.is_print(c) { w.put([' ', ' ', c])?; return }
+            if shell.index_of([0, 7, 8, 9, 10, 11, 12, 13], c) is .Some(i) { w.put([' ', '\\', b"0abtnvfr"[i]])?; return }
+            put_number(mut w, n, 8, 3, '0')?
+        }
+        'x' => put_number(mut w, n, 16, k.width(), '0')?
+        'o' => put_number(mut w, n, 8, k.width(), '0')?
+        'u' => put_number(mut w, n, 10, k.width(), ' ')?
+        _ => {
+            let top = 1u64 << (k.size * 8 - 1)
+            let text = shell.number(if n & top != 0 { n.to_i64() - (top * 2).to_i64() } else { n.to_i64() })
+            w.fill(' ', k.width().saturating_sub(text.len()))?
+            w.put(text)?
+        }
+    }
+}
+
+/// Writes one row in one format.
+priv fn Dump.row(d: Dump, mut w: shell.Sink, k: Kind, row: [u8]) fails { shell.StreamError } {
+    if k.letter == 'C' {
+        w.put_byte(' ')?
+        for i in 0u64..16 {
+            if i == 8 { w.put_byte(' ')? }
+            if i < row.len() { w.put_byte(' ')?; put_number(mut w, row[i].to_u64(), 16, 2, '0')? } else { w.put("   ")? }
+        }
+        w.put("  |")?
+        put_ascii(mut w, row)?
+        w.put_byte('|')?
+        return
+    }
+    let i: u64 = 0
+    while i < row.len() {
+        w.put(if k.wide { "    " } else { " " })?
+        k.put(mut w, row[i..])?
+        i += k.size
+    }
+    // `hexdump` fills up a short row.
+    if !d.od { w.fill(' ', (16 - i) / k.size * if k.wide { 8 } else if k.size == 2 { 5 } else { 4 })? }
+}
+
+/// Writes one row in several formats, one below the other, each spread to the width of the widest.
+priv fn Dump.rows(d: Dump, mut w: shell.Sink, row: [u8], pos: u64) fails { shell.StreamError } {
+    let block: u64 = 0
+    for k in d.kinds { block = std.num.max(block, (k.width() + 1) * (16 / k.size)) }
+    for line in 0..d.kinds.len() {
+        let k = d.kinds[line]
+        if line == 0 { d.address(mut w, pos)? } else if d.radix != 'n' { w.fill(' ', if d.radix == 'x' { 6 } else { 7 })? }
+        let fields = 16 / k.size
+        let pad = block - (k.width() + 1) * fields
+        let left = pad
+        for i in 0..(row.len() + k.size - 1) / k.size {
+            let next = pad * (fields - i - 1) / fields
+            let field = shell.Sink { limit: 64 }
+            k.put(mut field, row[i * k.size..])?
+            let text = shell.trim_left(field.out, " ")
+            w.fill(' ', 1 + left - next + k.width() - text.len())?
+            w.put(text)?
+            left = next
+        }
+        w.put_byte('\n')?
+    }
+}
+
+fn Dump.run(d: Dump, input: [u8], mut w: shell.Sink) -> u8 fails { shell.StreamError } {
+    if !d.od && d.length == 0 { return 0 }
+    if d.skip > input.len() && d.od { w.complain(["od: cannot skip past end of combined input\n"])?; return 1 }
+    let end = std.num.min(input.len(), d.skip + d.length)
+    let pos = d.skip
+    let repeat = false
+    while pos < end {
+        let row = input[pos..std.num.min(pos + d.width, end)]
+        let at = pos
+        pos += d.width
+        if !d.verbose && at != d.skip && row == input[at - d.width..at] {
+            if !repeat { w.put("*\n")? }
+            repeat = true
+            continue
+        }
+        repeat = false
+        if d.kinds.len() > 1 { d.rows(mut w, row, at)?; continue }
+        d.address(mut w, at)?
+        d.row(mut w, d.kinds[0], row)?
+        w.put_byte('\n')?
+    }
+    if d.radix != 'n' && (d.od || end > 0) {
+        d.address(mut w, end)?
+        w.put_byte('\n')?
+    }
+    0
+}

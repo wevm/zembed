@@ -1,0 +1,419 @@
+// Ports src/shell/print.zig at 6818f0cd: a command as `declare -f`, `jobs` and `$BASH_COMMAND` show
+// it, in the layout of bash 5.3's print_cmd.c.
+//
+// A command nests, so the printer runs a stack of tasks. A here-document's body waits in `docs`
+// until the line that names it ends.
+namespace shell
+
+const MAX_PRINT_TASKS: u64 = 1 << 16
+
+/// At most 8 bytes a task writes.
+@derive(Copy)
+struct Lit { bytes: [u8; 8] = [0; 8], n: u64 = 0 }
+
+priv fn lit(s: [u8]) -> Lit {
+    let l = Lit { n: s.len() }
+    for i in 0..s.len() { l.bytes[i] = s[i] }
+    l
+}
+
+@derive(Copy)
+enum PrintTask {
+    Command(u32)
+    /// Command `at` of a list and what follows it. The last link of a `cut` list counts as none.
+    List { cmds: syntax.List<syntax.Command>, at: u32, cut: bool }
+    Link { link: syntax.Link, more: bool }
+    ListEnd
+    Text(Lit)
+    /// The patterns of a case item, by its index in the tree.
+    Patterns(u32)
+    Newline(Lit)
+    Semicolon
+    Indent(i64)
+    Skip
+    Deferred
+    Keyword(Lit)
+    Redirects(syntax.List<syntax.Redirect>)
+    ResetHeredoc
+    /// The clauses of an `if` from `from` on, which print as an `if` inside `else`.
+    Elif { index: u32, from: u32 }
+}
+
+struct Printer {
+    out: Vec<u8> = []
+    tasks: Vec<PrintTask> = []
+    indentation: i64 = 0
+    /// How many commands go on with the line instead of indenting.
+    skip: u32 = 0
+    /// How many connected lists enclose the command.
+    connection: u32 = 0
+    was_heredoc: bool = false
+    docs: Vec<u32> = []
+}
+
+priv fn Printer.text(mut p: Printer, s: [u8]) { p.out.push_bytes(s) }
+
+priv fn Printer.indent(mut p: Printer) {
+    assert p.indentation >= 0
+    for _ in 0..p.indentation { p.out.push(' ') }
+}
+
+/// Lets the next command go on with the line, or indents.
+priv fn Printer.lead(mut p: Printer) { if p.skip > 0 { p.skip -= 1 } else { p.indent() } }
+
+priv fn Printer.newline(mut p: Printer, s: [u8]) { p.text("\n"); p.indent(); p.text(s) }
+
+priv fn Printer.semicolon(mut p: Printer) {
+    if ends(p.out, "\n") || ends(p.out, " &") { return }
+    p.text(";")
+}
+
+/// Pushes tasks so that the first runs next.
+priv fn Printer.push(mut p: Printer, tasks: [PrintTask]) fails { Error } {
+    if p.tasks.len() + tasks.len() > MAX_PRINT_TASKS { fail .OutOfMemory }
+    let k = tasks.len()
+    while k > 0 { k -= 1; p.tasks.push(tasks[k]) }
+}
+
+priv fn Printer.document(mut p: Printer, tree: syntax.Tree, doc: u32) {
+    p.text(tree.view_text(tree.docs[doc].body))
+    p.text(tree.view_text(tree.docs[doc].delimiter))
+    p.text("\n")
+}
+
+/// Writes a connector and the here-documents that waited for the end of the line.
+priv fn Printer.deferred(mut p: Printer, tree: syntax.Tree, connector: [u8]) {
+    let shows = !connector.is_empty() && (connector[0] != ';' || connector.len() > 1)
+    if shows { p.text(connector) }
+    if p.docs.is_empty() { return }
+    p.text("\n")
+    let docs = std.mem.take(mut p.docs)
+    for doc in docs { p.document(tree, doc) }
+    if shows { p.text(" ") }
+    p.was_heredoc = true
+}
+
+/// The text of function `name`, whose body is command `body`.
+pub fn print_function(tree: syntax.Tree, name: [u8], body: u32) -> Vec<u8> fails { Error } {
+    let p = Printer {}
+    p.text(name)
+    p.text(" () \n{ \n")
+    p.indentation = 4
+    p.body(tree, body, false)?
+    p.run(tree)?
+    p.out
+}
+
+/// The inside of a function's braces. `nested` is a function inside another.
+priv fn Printer.body(mut p: Printer, tree: syntax.Tree, body: u32, nested: bool) fails { Error } {
+    let c = tree.commands[body]
+    let group = c.kind is .Group(_)
+    let redirected = group && !c.redirects.is_empty()
+    if redirected { p.push([.Redirects(c.redirects)])? }
+    if nested { p.push([.ResetHeredoc])? }
+    p.push([.Deferred, .Indent(-4), .Newline(lit(if redirected { "} " } else { "}" }))])?
+    if c.kind is .Group(cmds) { p.push([.List { cmds, at: 0, cut: false }])? } else { p.push([.Command(body)])? }
+}
+
+/// The text of a job: `cmds` on one line, unless a here-document needs more.
+pub fn print_job(tree: syntax.Tree, cmds: syntax.List<syntax.Command>) -> Vec<u8> fails { Error } {
+    let p = Printer {}
+    p.push([.List { cmds, at: 0, cut: true }])?
+    p.run(tree)?
+    if find_text(p.out, 0, "<<") is .Some(_) { return p.out }
+    flatten(p.out)
+}
+
+const LINE_OPENERS: [[u8]; 9] = [b";", b"&", b"{", b"(", b"|", b" then", b" do", b" else", b" in"]
+
+/// Joins the lines of a printed command with `;`, or a space where bash needs none.
+priv fn flatten(text: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let first = true
+    let pattern = false
+    let after_pattern = false
+    let i: u64 = 0
+    while i <= text.len() {
+        let end = find_or_end(text, i, '\n')
+        let line = trim(text[i..end], " ")
+        i = end + 1
+        if line.is_empty() { continue }
+        if after_pattern {
+            out.push(' ')
+        } else if !first {
+            let previous = trim_right(out, " ")
+            let opens = false
+            for o in LINE_OPENERS { if ends(previous, o) || o[0] == ' ' && previous == o[1..] { opens = true } }
+            out.push_bytes(if opens || starts(line, ";;") { " " } else { "; " })
+        }
+        first = false
+        out.push_bytes(line)
+        after_pattern = pattern && ends(line, ")")
+        pattern = starts(line, "case ") && ends(line, " in") || starts(line, ";;")
+    }
+    out
+}
+
+priv fn Printer.run(mut p: Printer, tree: syntax.Tree) fails { Error } {
+    for _ in 0..MAX_PRINT_TASKS * 4 {
+        let .Some(task) = p.tasks.try_pop() else { return }
+        match task {
+            .Command(at) => p.command(tree, at)?
+            .List { cmds, at, cut } => p.list(tree, cmds, at, cut)?
+            .Link { link, more } => p.link(tree, link, more)
+            .ListEnd => {
+                if p.connection == 1 { p.deferred(tree, "") }
+                p.connection -= 1
+            }
+            .Text(s) => p.text(s.bytes[..s.n])
+            .Patterns(at) => p.patterns(tree, tree.items[at].patterns)
+            .Newline(s) => p.newline(s.bytes[..s.n])
+            .Semicolon => p.semicolon()
+            .Indent(n) => p.indentation += n
+            .Skip => p.skip += 1
+            .Deferred => p.deferred(tree, "")
+            .Keyword(s) => if p.was_heredoc {
+                p.indent()
+                p.text(s.bytes[1..s.n])
+                p.was_heredoc = false
+            } else {
+                p.text(s.bytes[..s.n])
+            }
+            .Redirects(r) => p.redirects(tree, r)
+            .ResetHeredoc => p.was_heredoc = false
+            .Elif { index, from } => {
+                p.lead()
+                p.if_command(tree, index, from)?
+            }
+        }
+    }
+    fail .Limit
+}
+
+priv fn Printer.list(mut p: Printer, tree: syntax.Tree, cmds: syntax.List<syntax.Command>, at: u32, cut: bool) fails { Error } {
+    if cmds.is_empty() { return }
+    let background = !cut && tree.command(cmds, cmds.n - 1).next is .Background
+    if cmds.n == 1 && !background { return p.push([.Command(cmds.at)])? }
+    if at == 0 {
+        p.lead()
+        p.skip += 1
+        p.connection += 1
+    }
+    let this = PrintTask.Command(cmds.at + at)
+    if at + 1 < cmds.n {
+        return p.push([this, .Link { link: tree.command(cmds, at).next, more: true }, .List { cmds, at: at + 1, cut }])?
+    }
+    if background { return p.push([this, .Link { link: .Background, more: false }, .ListEnd])? }
+    p.push([this, .ListEnd])?
+}
+
+priv fn Printer.link(mut p: Printer, tree: syntax.Tree, l: syntax.Link, more: bool) {
+    match l {
+        .Pipe | .PipeBoth | .Background => {
+            if l is .PipeBoth { p.text(" 2>&1") }
+            p.deferred(tree, if l is .Background { " &" } else { " |" })
+            if !(l is .Background) || more {
+                p.text(" ")
+                p.skip += 1
+            }
+        }
+        .AndIf | .OrIf => {
+            p.deferred(tree, if l is .AndIf { " && " } else { " || " })
+            if more { p.skip += 1 }
+        }
+        .Seq | .End => {
+            if !p.docs.is_empty() {
+                p.deferred(tree, "")
+            } else if p.was_heredoc {
+                p.was_heredoc = false
+            } else {
+                p.text(";")
+            }
+            p.text("\n")
+        }
+    }
+}
+
+priv fn Printer.words(mut p: Printer, tree: syntax.Tree, words: syntax.List<syntax.Word>, sep: [u8]) {
+    for k in 0u32..words.n {
+        if k > 0 { p.text(sep) }
+        p.text(tree.raw(tree.word(words, k)))
+    }
+}
+
+priv fn Printer.patterns(mut p: Printer, tree: syntax.Tree, words: syntax.List<syntax.Word>) {
+    if !words.is_empty() && tree.raw(tree.word(words, 0)) == b"esac" { p.text("(") }
+    p.words(tree, words, " | ")
+    p.text(")\n")
+}
+
+priv fn Printer.command(mut p: Printer, tree: syntax.Tree, at: u32) fails { Error } {
+    let c = tree.commands[at]
+    p.lead()
+    if c.time { p.text("time ") }
+    if c.negate { p.text("! ") }
+    if !(c.kind is .Simple(_)) && !c.redirects.is_empty() { p.push([.Text(lit(" ")), .Redirects(c.redirects)])? }
+    match c.kind {
+        .Simple(words) => {
+            p.words(tree, words, " ")
+            if c.redirects.is_empty() { return }
+            if !words.is_empty() { p.text(" ") }
+            p.redirects(tree, c.redirects)
+        }
+        .Group(cmds) => p.push([
+            .Text(lit("{ \n")), .Indent(4), .List { cmds, at: 0, cut: false }, .Deferred, .Indent(-4), .Newline(lit("}")), .ResetHeredoc
+        ])?
+        .Subshell(cmds) => p.push([.Text(lit("( ")), .Skip, .List { cmds, at: 0, cut: false }, .Deferred, .Text(lit(" )")), .ResetHeredoc])?
+        .If(index) => p.if_command(tree, index, 0)?
+        .Loop(index) => {
+            let x = tree.loops[index]
+            p.push([
+                .Text(lit(if x.until { "until " } else { "while " })), .Skip, .List { cmds: x.cond, at: 0, cut: false }, .Deferred
+                .Semicolon, .Keyword(lit(" do\n")), .Indent(4), .List { cmds: x.body, at: 0, cut: false }, .Deferred, .Indent(-4)
+                .Semicolon, .Newline(lit("done"))
+            ])?
+        }
+        .For(index) => {
+            let x = tree.fors[index]
+            p.text(if x.select { "select " } else { "for " })
+            p.text(tree.view_text(x.name))
+            p.text(" in ")
+            if x.words is .Some(words) { p.words(tree, words, " ") } else { p.text("\"$@\"") }
+            p.text(";")
+            p.loop_body(x.body)?
+        }
+        .ArithFor(index) => {
+            let x = tree.arith_fors[index]
+            p.text(concat(["for ((", tree.view_text(x.init), "; ", tree.view_text(x.cond), "; ", tree.view_text(x.step), "))"]))
+            p.loop_body(x.body)?
+        }
+        .Case(index) => p.case_command(tree, tree.cases[index])?
+        .Function(index) => {
+            let f = tree.functions[index]
+            p.text(concat(["function ", tree.view_text(f.name), " () \n"]))
+            p.indent()
+            p.text("{ \n")
+            p.body(tree, f.body, true)?
+            p.push([.Indent(4)])?
+        }
+        .Cond(tokens) => {
+            p.text("[[ ")
+            for k in 0u32..tokens.n {
+                if k > 0 { p.text(" ") }
+                p.text(tree.raw(tree.cond_token(tokens, k).word))
+            }
+            p.text(" ]]")
+        }
+        .Arith(expr) => p.text(concat(["((", tree.view_text(expr), "))"]))
+    }
+}
+
+priv fn Printer.loop_body(mut p: Printer, cmds: syntax.List<syntax.Command>) fails { Error } {
+    p.push([
+        .Newline(lit("do\n")), .Indent(4), .List { cmds, at: 0, cut: false }, .Deferred, .Semicolon, .Indent(-4), .Newline(lit("done"))
+    ])?
+}
+
+priv fn Printer.if_command(mut p: Printer, tree: syntax.Tree, index: u32, from: u32) fails { Error } {
+    let x = tree.ifs[index]
+    let first = tree.clause(x.clauses, from)
+    p.push([.Semicolon, .Newline(lit("fi"))])?
+    let rest = from + 1 < x.clauses.n
+    if rest || x.otherwise is .Some(_) {
+        let inner = if rest { PrintTask.Elif { index, from: from + 1 } } else {
+            PrintTask.List { cmds: x.otherwise ?? syntax.List {}, at: 0, cut: false }
+        }
+        p.push([.Semicolon, .Newline(lit("else\n")), .Indent(4), inner, .Deferred, .Indent(-4)])?
+    }
+    p.push([
+        .Text(lit("if ")), .Skip, .List { cmds: first.cond, at: 0, cut: false }, .Deferred, .Semicolon, .Keyword(lit(" then\n")), .Indent(4)
+        .List { cmds: first.body, at: 0, cut: false }, .Deferred, .Indent(-4)
+    ])?
+}
+
+priv fn Printer.case_command(mut p: Printer, tree: syntax.Tree, x: syntax.Case) fails { Error } {
+    p.text(concat(["case ", tree.raw(x.word), " in "]))
+    p.push([.Indent(-4), .Newline(lit("esac"))])?
+    let k = x.items.n
+    while k > 0 {
+        k -= 1
+        let item = tree.item(x.items, k)
+        let close: [u8] = match item.next { .Stop => ";;", .Fall => ";&", .Retest => ";;&" }
+        p.push([
+            .Newline(lit("")), .Patterns(x.items.at + k), .Indent(4), .List { cmds: item.body, at: 0, cut: false }, .Indent(-4)
+            .Deferred, .Newline(lit(close))
+        ])?
+    }
+    p.push([.Indent(4)])?
+}
+
+/// The descriptor before an operator, unless it is the operator's own.
+priv fn Printer.descriptor(mut p: Printer, tree: syntax.Tree, r: syntax.Redirect, own: u32) {
+    if r.fd_var is .Some(v) { return p.text(concat(["{", tree.view_text(v), "}"])) }
+    if r.fd is .Some(fd) && fd != own { p.out.push_i64(fd.to_i64()) }
+}
+
+priv fn all_digits(s: [u8]) -> bool {
+    for c in s { if !is_digit(c) { return false } }
+    !s.is_empty()
+}
+
+priv fn Printer.redirect(mut p: Printer, tree: syntax.Tree, r: syntax.Redirect) {
+    let t = tree.raw(r.target)
+    match r.op {
+        .Read | .Write | .Append | .Clobber | .ReadWrite | .Herestring => {
+            p.descriptor(tree, r, if r.op is .Read | .ReadWrite | .Herestring { 0 } else { 1 })
+            p.text(match r.op {
+                .Read => "< "
+                .Write => "> "
+                .Append => ">> "
+                .Clobber => ">| "
+                .ReadWrite => "<> "
+                _ => "<<< "
+            })
+            p.text(t)
+        }
+        .DupIn | .DupOut => {
+            let own: u32 = if r.op is .DupIn { 0 } else { 1 }
+            let op: [u8] = if r.op is .DupIn { "<&" } else { ">&" }
+            let fixed = all_digits(t) || t == b"-" || t.len() > 1 && t[t.len() - 1] == '-' && all_digits(t[..t.len() - 1])
+            if fixed {
+                if r.fd_var is .Some(_) { p.descriptor(tree, r, own) } else { p.out.push_i64((r.fd ?? own).to_i64()) }
+                p.text(if t == b"-" { ">&" } else { op })
+            } else {
+                p.descriptor(tree, r, own)
+                p.text(op)
+            }
+            p.text(t)
+        }
+        .Both => { p.text("&> "); p.text(t) }
+        .BothAppend => { p.text("&>> "); p.text(t) }
+        .Heredoc => {
+            let doc = tree.docs[r.heredoc ?? 0]
+            p.descriptor(tree, r, 0)
+            p.text(if doc.strip { "<<-" } else { "<<" })
+            if doc.quoted { p.text("'") }
+            p.text(tree.view_text(doc.delimiter))
+            if doc.quoted { p.text("'") }
+        }
+    }
+}
+
+priv fn Printer.redirects(mut p: Printer, tree: syntax.Tree, list: syntax.List<syntax.Redirect>) {
+    p.was_heredoc = false
+    let docs: Vec<u32> = []
+    for k in 0u32..list.n {
+        if k > 0 { p.text(" ") }
+        let r = tree.redirect(list, k)
+        p.redirect(tree, r)
+        if r.heredoc is .Some(doc) { docs.push(doc) }
+    }
+    if docs.is_empty() { return }
+    if p.connection > 0 {
+        for doc in docs { p.docs.push(doc) }
+        return
+    }
+    p.text("\n")
+    for doc in docs { p.document(tree, doc) }
+    p.was_heredoc = true
+}

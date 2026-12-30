@@ -1,0 +1,229 @@
+// Ports src/shell/wc.zig at 6818f0cd: `wc` of GNU coreutils 9.4.
+namespace shell.cmd.wc
+
+/// The letters of the counts, in the order they print.
+const LETTERS: [u8] = "lwmcL"
+
+struct Options {
+    shown: [bool; 5] = [false, false, false, false, false]
+    /// When a total prints: `a`uto, al`w`ays, `o`nly or `n`ever.
+    total: u8 = 97
+    paths: Vec<Vec<u8>> = []
+}
+
+/// Lines, words, characters, bytes and the widest line.
+@derive(Copy)
+struct Counts { n: [u64; 5] = [0, 0, 0, 0, 0] }
+
+/// What a count goes on with in the next part of a text.
+@derive(Copy)
+struct Carry { inside: bool = false, column: u64 = 0 }
+
+/// One counted input. `counts` is missing if it could not be read.
+struct Input { name: Option<Vec<u8>>, counts: Option<Counts>, regular: bool }
+
+priv fn long(mut sh: shell.Shell, arg: [u8], mut o: Options) -> Option<u8> needs { shell.Host } {
+    let names: [[u8]; 5] = [b"--lines", b"--words", b"--chars", b"--bytes", b"--max-line-length"]
+    for k in 0u64..5 { if names[k] == arg { o.shown[k] = true; return .None } }
+    if !shell.starts(arg, "--total=") { return .Some(sh.try_help("wc", ["unrecognized option '", arg, "'"], 1)) }
+    let when = arg[8..]
+    let names2: [[u8]; 4] = [b"auto", b"always", b"only", b"never"]
+    for k in 0u64..4 { if names2[k] == when { o.total = b"awon"[k]; return .None } }
+    .Some(sh.try_help("wc", ["invalid argument \u{2018}", when, "\u{2019} for \u{2018}--total\u{2019}"], 1))
+}
+
+priv fn parse(mut sh: shell.Shell, argv: [Vec<u8>], mut o: Options) -> Option<u8> needs { shell.Host } {
+    let done = false
+    for arg in argv[1..] {
+        if done || arg.len() < 2 || arg[0] != '-' { o.paths.push(arg.clone()); continue }
+        if arg[..] == b"--" { done = true; continue }
+        if arg[1] == '-' {
+            let ended = long(mut sh, arg, mut o)
+            if ended is .Some(_) { return ended }
+            continue
+        }
+        for c in arg[1..] {
+            let .Some(k) = shell.index_of(LETTERS, c) else {
+                return .Some(sh.try_help("wc", ["invalid option -- '", [c][..], "'"], 1))
+            }
+            o.shown[k] = true
+        }
+    }
+    let any = false
+    for s in o.shown { if s { any = true } }
+    if !any { o.shown = [true, true, false, true, false] }
+    .None
+}
+
+priv fn count(data: [u8], shown: [bool; 5]) -> Counts {
+    let carry = Carry {}
+    if shown[4] { return count_from(data, mut carry) }
+    Counts { n: [
+        if shown[0] { shell.count_of(data, '\n') } else { 0 }
+        if shown[1] { count_words(data) } else { 0 }
+        if shown[2] { count_chars(data) } else { 0 }
+        data.len()
+        0
+    ] }
+}
+
+/// The runs of bytes other than blanks and line ends, 32 bytes at a time. A run starts at a byte
+/// after a blank.
+priv fn count_words(s: [u8]) -> u64 {
+    let n: u64 = 0
+    // Bit 0 holds whether the byte before is a blank.
+    let before: u32 = 1
+    let at: u64 = 0
+    while at + 32 <= s.len() {
+        let v = std.simd.u8x32.load(s, at)
+        let control = std.simd.boolx32.bitmask(v >= std.simd.u8x32.splat(9)) & std.simd.boolx32.bitmask(v <= std.simd.u8x32.splat(13))
+        let blank = std.simd.boolx32.bitmask(v == std.simd.u8x32.splat(' ')) | control
+        n += (~blank & ((blank & 0x7fff_ffff) << 1 | before)).popcount().to_u64()
+        before = blank >> 31
+        at += 32
+    }
+    let inside = before == 0
+    for c in s[at..] {
+        let word = !shell.is_space(c)
+        if word && !inside { n += 1 }
+        inside = word
+    }
+    n
+}
+
+/// The bytes that do not continue a UTF-8 sequence.
+priv fn count_chars(s: [u8]) -> u64 {
+    let n: u64 = 0
+    let at: u64 = 0
+    let top = std.simd.u8x32.splat(0xc0)
+    while at + 32 <= s.len() {
+        let v = std.simd.u8x32.load(s, at)
+        n += std.simd.boolx32.bitmask(v & top != std.simd.u8x32.splat(0x80)).popcount().to_u64()
+        at += 32
+    }
+    for c in s[at..] { if c & 0xc0 != 0x80 { n += 1 } }
+    n
+}
+
+/// Counts everything, from where the text before `data` left off.
+priv fn count_from(data: [u8], mut carry: Carry) -> Counts {
+    let n: [u64; 5] = [0, 0, 0, data.len(), carry.column]
+    let inside = carry.inside
+    let column = carry.column
+    for c in data {
+        if c == '\n' { n[0] += 1 }
+        let word = !shell.is_space(c)
+        if word && !inside { n[1] += 1 }
+        inside = word
+        if c & 0xc0 != 0x80 { n[2] += 1 }
+        if c == '\r' || c == '\n' || c == 12 { column = 0 } else if c == '\t' { column += 8 - column % 8 } else if shell.is_print(c) || c >= 0xc0 {
+            column += 1
+        }
+        n[4] = std.num.max(n[4], column)
+    }
+    carry = Carry { inside, column }
+    Counts { n }
+}
+
+pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error } {
+    let o = Options {}
+    if parse(mut sh, argv, mut o) is .Some(status) { return status }
+    let inputs: Vec<Input> = []
+    let status: u8 = 0
+    let resumed = sh.unpark()
+    let bare = o.paths.is_empty()
+    if bare && (resumed is .Some(_) || !sh.input_ended()) {
+        let .Some(counts) = stream(mut sh, argv, o.shown, resumed ?? shell.Resume {}) else { return 0 }
+        inputs.push(Input { name: .None, counts: .Some(counts), regular: false })
+    } else if (bare || shell.names_stdin(o.paths)) && sh.read_waits(.End) {
+        sh.parking = .Some(shell.Resume { tool: .Wc, argv: argv.to_vec() })
+        return 0
+    } else if bare {
+        inputs.push(Input { name: .None, counts: .Some(count(sh.take_input(), o.shown)), regular: false })
+    }
+    for path in o.paths {
+        let stdin = path[..] == b"-"
+        let counts: Option<Counts> = if stdin { .Some(count(sh.take_input(), o.shown)) } else {
+            match try sh.read_path(path) {
+                .Ok(data) => .Some(count(data, o.shown))
+                .Err(e) => { status = sh.tool_error("wc", path, e); .None }
+            }
+        }
+        let regular = !stdin && counts is .Some(_)
+        inputs.push(Input { name: .Some(path.clone()), counts, regular })
+    }
+    write(mut sh, o, inputs)?
+    status
+}
+
+/// Counts a pipe as it arrives. `None` once parked. `values` holds the counts, then the carry.
+priv fn stream(mut sh: shell.Shell, argv: [Vec<u8>], shown: [bool; 5], from: shell.Resume) -> Option<Counts> {
+    let v = from.values
+    let carry = Carry { inside: v[5] & 1 != 0, column: v[5] >> 1 }
+    loop {
+        let data = sh.held_input()
+        let c = if shown[4] { count_from(data, mut carry) } else {
+            let c = count(data, shown)
+            if !data.is_empty() {
+                if shown[1] && carry.inside && !shell.is_space(data[0]) { c.n[1] -= 1 }
+                carry.inside = !shell.is_space(data[data.len() - 1])
+            }
+            c
+        }
+        sh.skip_input(data.len())
+        for k in 0u64..4 { v[k] += c.n[k] }
+        v[4] = std.num.max(v[4], c.n[4])
+        v[5] = (if carry.inside { 1 } else { 0 }) | carry.column << 1
+        if sh.read_waits(.Some) {
+            sh.parking = .Some(shell.Resume { tool: .Wc, argv: argv.to_vec(), values: v })
+            return .None
+        }
+        let .Some(i) = sh.input() else { break }
+        if sh.in_rest(i).is_empty() { break }
+    }
+    .Some(Counts { n: [v[0], v[1], v[2], v[3], v[4]] })
+}
+
+/// The width of a column: that of the byte total of the files, and at least 7 with other inputs.
+priv fn width(o: Options, inputs: [Input]) -> u64 {
+    let fields: u64 = 0
+    for s in o.shown { if s { fields += 1 } }
+    if fields == 1 && inputs.len() == 1 { return 1 }
+    let least: u64 = 1
+    let total: u64 = 0
+    for i in inputs {
+        let .Some(c) = i.counts else { continue }
+        if i.regular { total += c.n[3] } else { least = 7 }
+    }
+    std.num.max(shell.number(total.to_i64()).len(), least)
+}
+
+priv fn write(mut sh: shell.Shell, o: Options, inputs: [Input]) needs { shell.Host } fails { shell.Error } {
+    let w = width(o, inputs)
+    let out: Vec<u8> = []
+    let sum = Counts {}
+    for i in inputs {
+        let .Some(c) = i.counts else { continue }
+        for k in 0u64..4 { sum.n[k] += c.n[k] }
+        sum.n[4] = std.num.max(sum.n[4], c.n[4])
+        if o.total == 'o' { continue }
+        push_line(mut out, o, w, c)
+        if i.name is .Some(name) { out.push(' '); out.push_bytes(name) }
+        out.push('\n')
+    }
+    if o.total == 'w' || o.total == 'o' || o.total == 'a' && inputs.len() > 1 {
+        push_line(mut out, o, w, sum)
+        out.push_str(if o.total == 'o' { "\n" } else { " total\n" })
+    }
+    sh.write(1, out)?
+}
+
+priv fn push_line(mut out: Vec<u8>, o: Options, w: u64, c: Counts) {
+    let first = true
+    for k in 0u64..5 {
+        if !o.shown[k] { continue }
+        if !first { out.push(' ') }
+        shell.push_padded(mut out, c.n[k].to_i64(), w, ' ')
+        first = false
+    }
+}

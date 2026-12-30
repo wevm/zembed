@@ -1,0 +1,534 @@
+// The laws of the shell's pure parts, each against a slow definition of its own: arithmetic,
+// patterns, regular expressions, quoting, printed functions, the text tools and 128-bit numbers.
+namespace shell
+
+/// Runs `script` over a fresh volume and returns what it printed, or its status if it failed.
+/// `steps` cuts the run into slices of that many steps.
+fn output_of(script: [u8], stdin: [u8], fuel: u64, steps: Option<u64>) -> str {
+    let r = provide { files.Host.None, Commands.None } { finish_script(script, stdin, fuel, steps) }
+    if r.status == 0 { std.text.from_utf8_lossy(r.stdout) } else { "status ${r.status}: ${std.text.from_utf8_lossy(r.stderr)}" }
+}
+
+fn finish_script(script: [u8], stdin: [u8], fuel: u64, steps: Option<u64>) -> Outcome needs { Host } {
+    let v = files.Volume.new()
+    let access = files.Access { read: b"/work", write: b"/work" }
+    let made = try v.apply(access, files.Request { op: .Mkdir, path: b"/work/case", whole: true })
+    assert made is .Ok(_)
+    let p = Process.new(Config {
+        argv: [b"-c".to_vec(), script.to_vec()], name: b"bash".to_vec(), stdin: stdin.to_vec(), volume: .Some(v), cwd: b"/work/case".to_vec()
+        env: [Entry { name: b"PATH".to_vec(), value: b"/usr/bin:/bin".to_vec() }], read: b"/work".to_vec(), write: b"/work".to_vec()
+        fuel, memory: 64 << 20
+    })
+    while !p.advance(steps) { assert p.asks() is .None }
+    p.result()
+}
+
+fn bytes_text(b: [u8]) -> str { std.text.from_utf8_lossy(b) }
+
+// Arithmetic: an expression is a list of tokens in postfix order, which has one value and one
+// infix text with the fewest parentheses.
+
+const OPS: [str; 18] = ["+", "-", "*", "/", "%", "<<", ">>", "&", "|", "^", "<", "<=", ">", ">=", "==", "!=", "&&", "||"]
+const RANKS: [u64; 18] = [9, 9, 10, 10, 10, 8, 8, 5, 3, 4, 7, 7, 7, 7, 6, 6, 2, 1]
+const NUMBERS: [i64; 8] = [0, 1, 2, 3, 7, 64, 255, 9223372036854775807]
+
+/// Each value below 8 pushes a number and each other joins two operands with `OPS[value - 8]`.
+fn draw_sum(mut t: std.Tape) -> Vec<u64> {
+    let out: Vec<u64> = [t.pick(8)]
+    let depth: u64 = 1
+    for _ in 0..t.pick(12) {
+        if depth > 1 && t.bool() { out.push(8 + t.pick(18)); depth -= 1 } else { out.push(t.pick(8)); depth += 1 }
+    }
+    while depth > 1 { out.push(8 + t.pick(18)); depth -= 1 }
+    out
+}
+
+struct Infix { text: Vec<u8>, rank: u64 }
+
+/// The text of an expression. `right` puts parentheses around a right operand of the same rank.
+fn infix_of(sum: [u64], right: bool) -> Vec<u8> {
+    let stack: Vec<Infix> = []
+    for s in sum {
+        if s < 8 { stack.push(Infix { text: number(NUMBERS[s]), rank: 99 }); continue }
+        let b = stack.try_pop() ?? Infix { text: [], rank: 0 }
+        let a = stack.try_pop() ?? Infix { text: [], rank: 0 }
+        let rank = RANKS[s - 8]
+        let text: Vec<u8> = []
+        if a.rank < rank { text.push_bytes(concat(["(", a.text[..], ")"])) } else { text.push_bytes(a.text) }
+        text.push(' ')
+        text.push_str(OPS[s - 8])
+        text.push(' ')
+        if b.rank < rank || right && b.rank == rank { text.push_bytes(concat(["(", b.text[..], ")"])) } else { text.push_bytes(b.text) }
+        stack.push(Infix { text, rank })
+    }
+    match stack.try_pop() { .Some(x) => x.text, .None => [] }
+}
+
+fn flag(b: bool) -> Option<i64> { .Some(if b { 1 } else { 0 }) }
+
+/// The value of two operands, or `None` for a division by zero.
+fn joined(op: str, x: Option<i64>, y: Option<i64>) -> Option<i64> {
+    let a = x?
+    // These read their right side only if the left does not decide.
+    if op == "&&" && a == 0 { return .Some(0) }
+    if op == "||" && a != 0 { return .Some(1) }
+    let b = y?
+    let count = (b & 63).to_u32()
+    match op {
+        "+" => .Some(a.wrapping_add(b))
+        "-" => .Some(a.wrapping_sub(b))
+        "*" => .Some(a.wrapping_mul(b))
+        "/" => if b == 0 { .None } else { .Some(a / b) }
+        "%" => if b == 0 { .None } else { .Some(a % b) }
+        "<<" => { let v = a; for _ in 0..count { v = v.wrapping_add(v) }; .Some(v) }
+        ">>" => { let v = a; for _ in 0..count { v = v.div_floor(2) }; .Some(v) }
+        "&" => .Some(a & b)
+        "|" => .Some(a | b)
+        "^" => .Some(a ^ b)
+        "<" => flag(a < b)
+        "<=" => flag(a <= b)
+        ">" => flag(a > b)
+        ">=" => flag(a >= b)
+        "==" => flag(a == b)
+        "!=" => flag(a != b)
+        _ => flag(b != 0)
+    }
+}
+
+fn value_of(sum: [u64]) -> str {
+    let stack: Vec<Option<i64>> = []
+    for s in sum {
+        if s < 8 { stack.push(.Some(NUMBERS[s])); continue }
+        let b = stack.try_pop() ?? Option.None
+        let a = stack.try_pop() ?? Option.None
+        stack.push(joined(OPS[s - 8], a, b))
+    }
+    match stack.try_pop() ?? Option.None { .Some(v) => "$v\n", .None => "error" }
+}
+
+fn sum_in_shell(sum: [u64], right: bool) -> str {
+    let out = output_of(concat(["echo $$((", infix_of(sum, right)[..], "))"]), "", 100000, .None)
+    if out.starts_with("status 1") && out.contains("division by 0") { "error" } else { out }
+}
+
+test "arithmetic has the value of its expression" (seed: u64) {
+    verify.compare<Vec<u64>, str>(.{ name: "arith", seed, trials: 500 }, { mut t => draw_sum(mut t) }, { s => sum_in_shell(s, true) }, { s => value_of(s) })
+}
+
+test "the comparison catches operators that group to the right" {
+    let proof = verify.check_compare<Vec<u64>, str>(.{ name: "arith", seed: 1, trials: 500 }, { mut t => draw_sum(mut t) }, { s => sum_in_shell(s, false) }, { s => value_of(s) })
+    verify.breaks("a - (b - c) without its parentheses", proof, .{}).assert_caught()
+}
+
+// Patterns: the positions a pattern reaches, one token at a time.
+
+@derive(Show)
+struct Match { pattern: str, subject: str }
+
+const TOKENS: [str; 9] = ["a", "b", "*", "?", "[ab]", "[!a]", "[a-b]*", "\\*", "[^b]"]
+
+fn draw_match(mut t: std.Tape) -> Match {
+    let pattern: Vec<u8> = []
+    for _ in 0..t.pick(6) { pattern.push_str(TOKENS[t.pick(9)]) }
+    let subject: Vec<u8> = []
+    for _ in 0..t.pick(7) { subject.push(b"abc*"[t.pick(4)]) }
+    Match { pattern: bytes_text(pattern), subject: bytes_text(subject) }
+}
+
+fn glob_fast(m: Match) -> bool {
+    let p = match try glob.compile(std.bytes.of_str(m.pattern), [], glob.Mode {}) { .Ok(p) => p, .Err(_) => return false }
+    glob.matches(p, std.bytes.of_str(m.subject), false)
+}
+
+/// `least` is how many characters a star takes at least.
+fn glob_slow(m: Match, least: u64) -> bool {
+    let p = std.bytes.of_str(m.pattern)
+    let s = std.bytes.of_str(m.subject)
+    let at: Vec<bool> = Vec.filled(s.len() + 1, false)
+    at[0] = true
+    let i: u64 = 0
+    while i < p.len() {
+        let next: Vec<bool> = Vec.filled(s.len() + 1, false)
+        if p[i] == '*' {
+            for k in 0..at.len() { if at[k] { for j in k + least..at.len() { next[j] = true } } }
+            i += 1
+        } else {
+            let end = i + 1
+            if p[i] == '\\' { end = i + 2 } else if p[i] == '[' { while p[end - 1] != ']' { end += 1 } }
+            for k in 0..s.len() { if at[k] && one_matches(p[i..end], s[k]) { next[k + 1] = true } }
+            i = end
+        }
+        at = next
+    }
+    at[s.len()]
+}
+
+fn one_matches(token: [u8], c: u8) -> bool {
+    match token[0] {
+        '?' => true
+        '\\' => c == token[1]
+        '[' => {
+            let not = token[1] == '!' || token[1] == '^'
+            let set = token[if not { 2 } else { 1 }..token.len() - 1]
+            let within = if set.len() == 3 { c >= set[0] && c <= set[2] } else { has_byte(set, c) }
+            within != not
+        }
+        _ => c == token[0]
+    }
+}
+
+test "a pattern matches as its definition" (seed: u64) {
+    verify.compare<Match, bool>(.{ name: "glob", seed, trials: 3000 }, { mut t => draw_match(mut t) }, { m => glob_fast(m) }, { m => glob_slow(m, 0) })
+}
+
+test "the comparison catches a star that needs a character" {
+    let proof = verify.check_compare<Match, bool>(.{ name: "glob", seed: 1, trials: 3000 }, { mut t => draw_match(mut t) }, { m => glob_fast(m) }, { m => glob_slow(m, 1) })
+    verify.breaks("star needs a character", proof, .{}).assert_caught()
+}
+
+// Regular expressions: sets of end positions over a tree in postfix order.
+
+const LEAVES: [str; 5] = ["a", "b", ".", "[ab]", "[^a]"]
+
+/// Below 5 is a leaf. 5 joins, 6 is an alternation, and 7, 8 and 9 repeat with `*`, `+` and `?`.
+fn draw_regex(mut t: std.Tape) -> Match {
+    let parts: Vec<Vec<u8>> = [std.bytes.of_str(LEAVES[t.pick(5)])]
+    for _ in 0..t.pick(9) {
+        let k = t.pick(10)
+        if k < 5 || k < 7 && parts.len() < 2 { parts.push(std.bytes.of_str(LEAVES[k % 5])); continue }
+        let b = parts.try_pop() ?? []
+        if k == 5 { let a = parts.try_pop() ?? []; parts.push(concat([a[..], b[..]])) } else if k == 6 {
+            let a = parts.try_pop() ?? []
+            parts.push(concat(["(", a[..], "|", b[..], ")"]))
+        } else { parts.push(concat(["(", b[..], ")", [b"*+?"[k - 7]][..]])) }
+    }
+    let subject: Vec<u8> = []
+    for _ in 0..t.pick(8) { subject.push(b"abc"[t.pick(3)]) }
+    Match { pattern: bytes_text(parts[parts.len() - 1]), subject: bytes_text(subject) }
+}
+
+/// Where the first match starts and ends.
+fn regex_fast(m: Match) -> str {
+    let re = match try regex.compile(std.bytes.of_str(m.pattern), false) { .Ok(re) => re, .Err(_) => return "refused" }
+    let found = match try re.search(std.bytes.of_str(m.subject), 0) { .Ok(f) => f, .Err(_) => return "failed" }
+    if found is .Some(g) && g[0] is .Some(s) { "${s.start}-${s.end}" } else { "none" }
+}
+
+/// Where a pattern may end that starts at `from`. `plus` is the fewest rounds of `+`.
+fn regex_ends(p: [u8], s: [u8], from: [bool], plus: u64) -> Vec<bool> {
+    let out: Vec<bool> = Vec.filled(from.len(), false)
+    let at = from.to_vec()
+    let i: u64 = 0
+    while i < p.len() {
+        if p[i] == '|' {
+            for k in 0..at.len() { if at[k] { out[k] = true } }
+            at = from.to_vec()
+            i += 1
+            continue
+        }
+        let end = i + 1
+        if p[i] == '[' { while p[end - 1] != ']' { end += 1 } }
+        if p[i] == '(' {
+            let depth: u64 = 1
+            while depth > 0 { if p[end] == '(' { depth += 1 } else if p[end] == ')' { depth -= 1 }; end += 1 }
+        }
+        let atom = p[i..end]
+        let mark: u8 = if end < p.len() && has_byte(b"*+?", p[end]) { p[end] } else { 0 }
+        i = if mark == 0 { end } else { end + 1 }
+        let reach = at.clone()
+        let total = at.clone()
+        if mark == 0 || mark == '+' && plus > 0 { for k in 0..total.len() { total[k] = false } }
+        for _ in 0..if mark == 0 || mark == '?' { 1 } else { s.len() + 1 } {
+            let next: Vec<bool> = Vec.filled(from.len(), false)
+            if atom[0] == '(' { next = regex_ends(atom[1..atom.len() - 1], s, reach, plus) } else {
+                for k in 0..s.len() { if reach[k] && (atom[0] == '.' || one_matches(atom, s[k])) { next[k + 1] = true } }
+            }
+            for k in 0..next.len() { if next[k] { total[k] = true } }
+            reach = next
+        }
+        at = total
+    }
+    for k in 0..at.len() { if at[k] { out[k] = true } }
+    out
+}
+
+fn regex_slow(m: Match, plus: u64) -> str {
+    let p = std.bytes.of_str(m.pattern)
+    let s = std.bytes.of_str(m.subject)
+    for start in 0..s.len() + 1 {
+        let from: Vec<bool> = Vec.filled(s.len() + 1, false)
+        from[start] = true
+        let ends = regex_ends(p, s, from, plus)
+        let k = ends.len()
+        while k > 0 { k -= 1; if ends[k] { return "$start-$k" } }
+    }
+    "none"
+}
+
+test "a regular expression finds the leftmost longest match" (seed: u64) {
+    verify.compare<Match, str>(.{ name: "regex", seed, trials: 2000 }, { mut t => draw_regex(mut t) }, { m => regex_fast(m) }, { m => regex_slow(m, 1) })
+}
+
+test "the comparison catches a plus that takes nothing" {
+    let proof = verify.check_compare<Match, str>(.{ name: "regex", seed: 1, trials: 2000 }, { mut t => draw_regex(mut t) }, { m => regex_fast(m) }, { m => regex_slow(m, 0) })
+    verify.breaks("plus takes nothing", proof, .{}).assert_caught()
+}
+
+// Quoting: what `printf %q` writes reads back as the same text.
+
+fn draw_text(mut t: std.Tape) -> str {
+    let out: Vec<u8> = []
+    for _ in 0..t.pick(12) { out.push(b"a b'\"\\$`!*?[]{}~#;&|<>()\n\t=-:"[t.pick(29)]) }
+    bytes_text(out)
+}
+
+fn requoted(s: str) -> str { output_of("x=$$(cat; echo .); x=$${x%.}; printf -v q %q \"$$x\"; eval \"y=$$q\"; printf %s \"$$y\"", std.bytes.of_str(s), 100000, .None) }
+
+test "quoted text reads back as itself" (seed: u64) {
+    verify.compare<str, str>(.{ name: "quote", seed, trials: 200 }, { mut t => draw_text(mut t) }, { s => requoted(s) }, { s => s.clone() })
+}
+
+test "the comparison catches a lost backslash" {
+    let proof = verify.check_compare<str, str>(.{ name: "quote", seed: 1, trials: 200 }, { mut t => draw_text(mut t) }, { s => requoted(s) }, { s => s.replace("\\", "") })
+    verify.breaks("a backslash is lost", proof, .{}).assert_caught()
+}
+
+// Printed functions, except `for ((..))`, whose parts gain a space each time in Zig too: the text `declare -f` prints defines the same function again.
+
+const SIMPLE: [str; 10] = [
+    "echo a", "x=1 y=$$((x + 2))", "echo \"$$x\" 'q' > f 2>&1", ":", "a=(1 '2 3' [5]=x)", "echo {a,b}*.c", "cat <<E\nhi $$x\nE", "local v=$${x:-d}", "[[ $$x == a* && -f y ]]", "((x++))"
+]
+const JOINS: [str; 6] = ["; ", "\n", " && ", " || ", " | ", " & "]
+
+fn draw_body(mut t: std.Tape, depth: u64) -> str {
+    let out = ""
+    for k in 0..1 + t.pick(3) {
+        // A here-document ends its line.
+        if k > 0 { out.push(if out.ends_with("\nE") { "\n" } else { JOINS[t.pick(6)] }) }
+        if depth == 0 || t.bool() { out.push(SIMPLE[t.pick(10)]); continue }
+        let a = draw_body(mut t, depth - 1)
+        out.push(match t.pick(7) {
+            0 => "if true; then $a\n fi"
+            1 => "for i in 1 2; do $a\n done"
+            2 => "while false; do $a\n done"
+            3 => "{ $a\n }"
+            4 => "( $a\n )"
+            5 => "case $$x in a|b) $a\n ;; *) echo no ;; esac"
+            _ => "until true; do $a\n done"
+        })
+    }
+    out
+}
+
+fn printed(body: str, script: str) -> str { output_of(std.bytes.of_str("f() { $body\n}\n$script"), "", 100000, .None) }
+
+test "a printed function defines itself again" (seed: u64) {
+    verify.compare<str, str>(
+        .{ name: "declare", seed, trials: 150 }, { mut t => draw_body(mut t, 2) }
+        { b => printed(b, "eval \"$$(declare -f f)\"; declare -f f") }, { b => printed(b, "declare -f f") }
+    )
+}
+
+test "the comparison catches a printer that drops quotes" {
+    let proof = verify.check_compare<str, str>(
+        .{ name: "declare", seed: 1, trials: 150 }, { mut t => draw_body(mut t, 2) }
+        { b => printed(b, "eval \"$$(declare -f f | tr -d \\')\"; declare -f f") }, { b => printed(b, "declare -f f") }
+    )
+    verify.breaks("the printer drops quotes", proof, .{}).assert_caught()
+}
+
+// The text tools against their definitions over a list of lines.
+
+@derive(Show)
+struct Filter { tool: u64, n: u64, text: str }
+
+const FILTERS: [str; 13] = [
+    "head -n ", "tail -n ", "tail -n +", "head -c ", "tail -c ", "cut -c ", "cut -d: -f ", "sort", "sort -r", "uniq", "tr a-b x", "head -n -", "wc -l"
+]
+/// The filters that take a number.
+const COUNTED: [bool; 13] = [true, true, true, true, true, true, true, false, false, false, false, true, false]
+
+fn draw_filter(mut t: std.Tape) -> Filter {
+    let text: Vec<u8> = []
+    for _ in 0..t.pick(8) {
+        for _ in 0..t.pick(4) { text.push(b"ab:c"[t.pick(4)]) }
+        text.push('\n')
+    }
+    if t.bool() { text.push('b') }
+    Filter { tool: t.pick(13), n: 1 + t.pick(5), text: bytes_text(text) }
+}
+
+fn filter_fast(f: Filter) -> str {
+    let command = std.bytes.of_str(FILTERS[f.tool])
+    if COUNTED[f.tool] { command.push_u64(f.n) }
+    output_of(command, std.bytes.of_str(f.text), 100000, .None)
+}
+
+/// `ends` is whether each tool ends a last line without a newline as it should.
+fn filter_slow(f: Filter, ends: bool) -> str {
+    let s = std.bytes.of_str(f.text)
+    let n = f.n
+    if f.tool == 3 { return bytes_text(s[..std.num.min(n, s.len())]) }
+    if f.tool == 4 { return bytes_text(s[s.len().saturating_sub(n)..]) }
+    if f.tool == 10 {
+        let out = s.clone()
+        for k in 0..out.len() { if out[k] == 'a' || out[k] == 'b' { out[k] = 'x' } }
+        return bytes_text(out)
+    }
+    if f.tool == 12 { return "${count_of(s, 10)}\n" }
+    let lines: Vec<Vec<u8>> = []
+    for l in line_spans(s, '\n') { lines.push(part(s, l).to_vec()) }
+    let count = lines.len()
+    let keep: Vec<Vec<u8>> = []
+    match f.tool {
+        0 => { for k in 0..std.num.min(n, count) { keep.push(lines[k].clone()) } }
+        1 => { for k in count.saturating_sub(n)..count { keep.push(lines[k].clone()) } }
+        2 => { for k in std.num.min(n - 1, count)..count { keep.push(lines[k].clone()) } }
+        11 => { for k in 0..count.saturating_sub(n) { keep.push(lines[k].clone()) } }
+        5 => { for l in lines { keep.push(if l.len() >= n { [l[n - 1]] } else { [] }) } }
+        6 => {
+            for l in lines {
+                let fields: Vec<Vec<u8>> = [[]]
+                for c in l { if c == ':' { fields.push([]) } else { let at = fields.len() - 1; fields[at].push(c) } }
+                keep.push(if fields.len() == 1 { l.clone() } else if fields.len() >= n { fields[n - 1].clone() } else { [] })
+            }
+        }
+        9 => { for k in 0..count { if k == 0 || lines[k][..] != lines[k - 1][..] { keep.push(lines[k].clone()) } } }
+        _ => {
+            // The least line that is left, one at a time.
+            let used: Vec<bool> = Vec.filled(count, false)
+            for _ in 0..count {
+                let best: Option<u64> = .None
+                for k in 0..count { if !used[k] && (best is .None || less(lines[k], lines[best ?? 0]) != (f.tool == 8) && lines[k][..] != lines[best ?? 0][..]) { best = .Some(k) } }
+                used[best ?? 0] = true
+                keep.push(lines[best ?? 0].clone())
+            }
+        }
+    }
+    let out: Vec<u8> = []
+    for l in keep { out.push_bytes(l); out.push('\n') }
+    // `head` and `tail` copy the last line as it is.
+    let copies = f.tool < 3
+    let cut = !s.is_empty() && s[s.len() - 1] != '\n' && !keep.is_empty() && (f.tool > 0 || n >= count)
+    if cut && (copies || !ends) && f.tool != 11 { out.truncate(out.len() - 1) }
+    bytes_text(out)
+}
+
+test "text tools do what they are defined to" (seed: u64) {
+    verify.compare<Filter, str>(.{ name: "filters", seed, trials: 600 }, { mut t => draw_filter(mut t) }, { f => filter_fast(f) }, { f => filter_slow(f, true) })
+}
+
+test "the comparison catches a tool that leaves a last line open" {
+    let proof = verify.check_compare<Filter, str>(.{ name: "filters", seed: 1, trials: 600 }, { mut t => draw_filter(mut t) }, { f => filter_fast(f) }, { f => filter_slow(f, false) })
+    verify.breaks("a last line stays open", proof, .{}).assert_caught()
+}
+
+// 256-bit numbers.
+
+fn draw_wide(mut t: std.Tape) -> Wide {
+    let out = wide(t.pick_any() >> t.pick(64))
+    for k in 1u64..1 + t.pick(4) { out.w[k] = t.pick_any() }
+    // The number is not negative.
+    out.w[3] >>= 1 + t.pick(63)
+    out
+}
+
+/// Whether `a = b * q + r` with `r < b`. `off` is added to the quotient.
+fn divides(a: Wide, b: Wide, off: u64) -> bool {
+    let d = a.divided(b)
+    let q = d.quotient.plus(wide(off))
+    // The product in parts, since `times` takes 64 bits.
+    let whole = d.rest
+    for k in 0u64..4 {
+        let part = b.times(q.w[k])
+        for _ in 0..k { part = Wide { w: [0, part.w[0], part.w[1], part.w[2]] } }
+        whole = whole.plus(part)
+    }
+    whole == a && d.rest.below(b)
+}
+
+test "a 256-bit division leaves a rest below its divisor" (seed: u64) {
+    verify.property(seed: seed, trials: 2000) { mut t =>
+        let a = draw_wide(mut t)
+        let b = draw_wide(mut t)
+        b.is_zero() || divides(a, b, 0)
+    }
+    let proof = verify.check(.{ name: "wide", seed: 1, trials: 200 }) { mut t =>
+        let b = draw_wide(mut t)
+        b.is_zero() || divides(draw_wide(mut t), b, 1)
+    }
+    verify.breaks("a quotient off by one", proof, .{}).assert_caught()
+}
+
+test "256-bit digits read back" (seed: u64) {
+    verify.property(seed: seed, trials: 1000) { mut t =>
+        let a = draw_wide(mut t)
+        let digits: Vec<u8> = []
+        a.push(mut digits, 1)
+        let back = wide(0)
+        for c in digits { back = back.scale(10, (c - '0').to_u32()) ?? wide(0) }
+        back == a
+    }
+}
+
+// Any bytes are a script: the parser and the interpreter end within the fuel.
+
+test "any script ends" (seed: u64, mut t: std.Tape) {
+    let script: Vec<u8> = []
+    for _ in 0..t.pick(40) {
+        if t.pick(4) == 0 { script.push(t.pick(256).to_u8()) } else {
+            script.push_str([
+                "echo ", "$$(", ")", "$${", "}", "((", "))", "[[ ", " ]]", "if ", "; then ", "; fi", "case x in ", "esac", ";;", "'", "\"", "`", "<<E\n", "E\n"
+                "|", "&", ">f", "<f", "for i in ", "; do ", "; done", "x=", "a=(", "\\", "\n", "*", "f() { ", "?(", "$$x", " "
+            ][t.pick(36)])
+        }
+    }
+    let _ = output_of(script, "", 20000, .None)
+}
+
+// The search for the nth line end, which counts whole blocks before it looks at bytes.
+
+@derive(Show)
+struct Lines { size: u64, gap: u64, n: u64, back: bool }
+
+fn draw_lines(mut t: std.Tape) -> Lines {
+    let gap = 1 + t.pick(60)
+    Lines { size: t.pick(20000), gap, n: 1 + t.pick(20000 / gap), back: t.pick(2) == 1 }
+}
+
+/// Lines of `gap` bytes or a few more.
+fn lines_text(l: Lines) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let left = l.gap
+    for i in 0..l.size {
+        left -= 1
+        if left == 0 { out.push('\n'); left = l.gap + i % 3 } else { out.push('x') }
+    }
+    out
+}
+
+fn nth_fast(l: Lines) -> u64 {
+    let s = lines_text(l)
+    if l.back { after_nth_last(s, '\n', l.n) } else { after_nth(s, '\n', l.n) }
+}
+
+/// The same byte by byte, `off` places away for a planted bug.
+fn nth_slow(l: Lines, off: u64) -> u64 {
+    let s = lines_text(l)
+    let seen: u64 = 0
+    for k in 0..s.len() {
+        let i = if l.back { s.len() - 1 - k } else { k }
+        if s[i] == '\n' { seen += 1 }
+        if seen == l.n { return i + 1 + (if s.len() > 9000 { off } else { 0 }) }
+    }
+    if l.back { 0 } else { s.len() }
+}
+
+test "the nth line end is where a count of bytes finds it" (seed: u64) {
+    verify.compare<Lines, u64>(.{ name: "lines", seed, trials: 60 }, { mut t => draw_lines(mut t) }, { l => nth_fast(l) }, { l => nth_slow(l, 0) })
+}
+
+test "the comparison catches a search that ends one byte late past two blocks" {
+    let proof = verify.check_compare<Lines, u64>(.{ name: "lines", seed: 1, trials: 60 }, { mut t => draw_lines(mut t) }, { l => nth_fast(l) }, { l => nth_slow(l, 1) })
+    verify.breaks("the end is one byte late", proof, .{}).assert_caught()
+}

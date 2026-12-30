@@ -1,0 +1,153 @@
+// Ports the encoders of src/python/nat_codecs.zig at 540b43a6.
+namespace python.codecs
+
+/// Encodes `text` from code point `from` onto `out`. The outcome counts code points.
+pub fn encode(codec: Codec, text: [u8], from: u64, handler: Handler, mut out: Vec<u8>) -> Outcome {
+    let start = python.wtf8.offset(text, from)
+    match codec {
+        .Utf7 => encode_utf7(text[start..], mut out),
+        .UnicodeEscape => encode_escapes(text[start..], mut out),
+        .RawUnicodeEscape => encode_raw_escapes(text[start..], mut out),
+        _ => return encode_units(codec, text, start, from, handler, mut out),
+    }
+    Outcome { at: from + python.wtf8.count(text[start..]) }
+}
+
+fn encode_units(codec: Codec, text: [u8], start: u64, from: u64, handler: Handler, mut out: Vec<u8>) -> Outcome {
+    let at = start
+    let index = from
+    while at < text.len() {
+        let next = at
+        let cp = python.wtf8.next(text, mut next)
+        if can_encode(codec, cp) {
+            push_unit(codec, cp, mut out)
+            at = next
+            index += 1
+            continue
+        }
+        // An error covers one character for UTF-16 and UTF-32, and for the others the run of characters
+        // that the codec cannot encode.
+        let end = next
+        let end_index = index + 1
+        while end < text.len() && (codec is .Utf8 || codec is .Ascii || codec is .Latin1) {
+            if can_encode(codec, python.wtf8.next(text, mut next)) { break }
+            end = next
+            end_index += 1
+        }
+        let settled = settle_characters(handler, codec, text[at..end], mut out)
+        if settled < end - at {
+            return stopped(index + python.wtf8.count(text[at..at + settled]), end_index, match codec {
+                .Ascii => "ordinal not in range(128)",
+                .Latin1 => "ordinal not in range(256)",
+                _ => "surrogates not allowed",
+            })
+        }
+        at = end
+        index = end_index
+    }
+    Outcome { at: index }
+}
+
+@inline(always)
+fn can_encode(codec: Codec, cp: u32) -> bool {
+    match codec {
+        .Ascii => cp < 0x80,
+        .Latin1 => cp < 0x100,
+        _ => !is_surrogate(cp),
+    }
+}
+
+/// Writes one code point in the codec's units.
+@inline(always)
+fn push_unit(codec: Codec, cp: u32, mut out: Vec<u8>) {
+    match codec {
+        .Utf8 => python.wtf8.push(mut out, cp),
+        .Utf16Le | .Utf16Be => {
+            if cp < 0x10000 {
+                push_u16(mut out, cp, codec is .Utf16Be)
+            } else {
+                push_u16(mut out, 0xd800 + (cp - 0x10000 >> 10), codec is .Utf16Be)
+                push_u16(mut out, 0xdc00 + (cp & 0x3ff), codec is .Utf16Be)
+            }
+        },
+        .Utf32Le => out.push_u32_le(cp),
+        .Utf32Be => out.push_u32_be(cp),
+        _ => out.push(cp.to_u8()),
+    }
+}
+
+fn push_u16(mut out: Vec<u8>, v: u32, big: bool) { if big { out.push_u16_be(v.to_u16()) } else { out.push_u16_le(v.to_u16()) } }
+
+/// Writes a byte order mark.
+pub fn push_mark(codec: Codec, mut out: Vec<u8>) { push_unit(codec, 0xfeff, mut out) }
+
+/// Settles an error over the characters `bad`, and returns the bytes of `bad` it settled: all, none, or for
+/// `surrogateescape` those before the first that it cannot escape, as CPython's encoders do.
+fn settle_characters(handler: Handler, codec: Codec, bad: [u8], mut out: Vec<u8>) -> u64 {
+    let narrow = codec is .Utf8 || codec is .Ascii || codec is .Latin1
+    let at: u64 = 0
+    match handler {
+        .Ignore => bad.len(),
+        .SurrogateEscape => {
+            if !narrow { return 0 }
+            while at < bad.len() {
+                let next = at
+                let cp = python.wtf8.next(bad, mut next)
+                if cp < 0xdc80 || cp > 0xdcff { break }
+                out.push((cp - 0xdc00).to_u8())
+                at = next
+            }
+            at
+        },
+        .SurrogatePass => {
+            if codec is .Ascii || codec is .Latin1 { return 0 }
+            // The other codecs refuse only surrogates.
+            while at < bad.len() { push_unit(codec, python.wtf8.next(bad, mut at), mut out) }
+            bad.len()
+        },
+        .Replace | .BackslashReplace | .XmlCharRefReplace => {
+            let shown: Vec<u8> = []
+            while at < bad.len() {
+                let cp = python.wtf8.next(bad, mut at)
+                match handler {
+                    .Replace => shown.push('?'),
+                    .XmlCharRefReplace => shown.push_bytes("&#$cp;"),
+                    _ => push_backslashed(mut shown, cp),
+                }
+            }
+            if narrow { out.push_bytes(shown) } else { for b in shown { push_unit(codec, b.to_u32(), mut out) } }
+            bad.len()
+        },
+        _ => 0,
+    }
+}
+
+fn encode_escapes(text: [u8], mut out: Vec<u8>) {
+    let at: u64 = 0
+    while at < text.len() {
+        let cp = python.wtf8.next(text, mut at)
+        if !push_short_escape(cp, mut out) {
+            if cp >= 32 && cp < 127 { out.push(cp.to_u8()) } else { push_backslashed(mut out, cp) }
+        }
+    }
+}
+
+/// Writes the backslash, tab, newline and carriage return as two characters, and nothing for the others.
+fn push_short_escape(cp: u32, mut out: Vec<u8>) -> bool {
+    match cp {
+        '\\' => out.push_bytes("\\\\"),
+        9 => out.push_bytes("\\t"),
+        10 => out.push_bytes("\\n"),
+        13 => out.push_bytes("\\r"),
+        _ => return false,
+    }
+    true
+}
+
+fn encode_raw_escapes(text: [u8], mut out: Vec<u8>) {
+    let at: u64 = 0
+    while at < text.len() {
+        let cp = python.wtf8.next(text, mut at)
+        if cp < 0x100 { out.push(cp.to_u8()) } else { push_backslashed(mut out, cp) }
+    }
+}

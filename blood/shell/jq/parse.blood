@@ -1,0 +1,671 @@
+// Ports src/shell/jq/parse.zig at 540b43a6: a jq program as a flat tree, by the grammar and the
+// precedence of jq 1.7.1: `|`, then `,`, `//`, the assignments, `or`, `and`, the comparisons, `+ -`,
+// `* / %`, unary minus, and the postfix forms of a term.
+//
+// A stack of operators, with a marker for each open bracket and keyword, takes the place of
+// recursion. Assignments and `$name` parameters become calls and bindings of the prelude.
+namespace shell.jq
+
+const NONE: u32 = 0xffff_ffff
+const MAX_OPERATORS: u64 = 4096
+
+@derive(Copy, Eq)
+enum Kind {
+    Identity, Field, Index, Slice, Iterate, Literal, Interpolation, Format, Array, Object, Negate, Pipe, Comma
+    Alternative, Operator, And, Or, As, Reduce, Foreach, If, Try, Label, Break, Variable, Call, Def
+}
+
+/// A node. `a` to `e` are nodes, or `NONE`. A list is `lists[list..list + n]` of the tree.
+@derive(Copy)
+struct Node {
+    kind: Kind
+    a: u32 = NONE
+    b: u32 = NONE
+    c: u32 = NONE
+    d: u32 = NONE
+    e: u32 = NONE
+    op: Tag = Tag.Eof
+    /// The number of a name in `names` of the tree.
+    name: u32 = 0
+    value: Value = Value.Null
+    list: u32 = 0
+    n: u32 = 0
+}
+
+@derive(Copy, Eq)
+enum PatternKind { Variable, Array, Object }
+
+/// A pattern of `as`: a name, patterns, or entries, by their numbers in `lists`.
+@derive(Copy)
+struct Pattern { kind: PatternKind, name: u32 = 0, list: u32 = 0, n: u32 = 0 }
+
+/// An entry of an object pattern: its key, the name that it also binds, and the pattern of its value.
+@derive(Copy)
+struct PatternEntry { key: Span = Span {}, name: u32 = NONE, child: u32 = NONE }
+
+struct Tree {
+    nodes: Vec<Node> = []
+    lists: Vec<u32> = []
+    patterns: Vec<Pattern> = []
+    entries: Vec<PatternEntry> = []
+    names: Vec<Vec<u8>> = []
+    root: u32 = 0
+}
+
+// The levels of precedence.
+const PIPE: u32 = 1
+const COMMA: u32 = 2
+const ALTERNATIVE: u32 = 3
+const ASSIGN: u32 = 4
+const OR: u32 = 5
+const AND: u32 = 6
+const COMPARE: u32 = 7
+const ADD: u32 = 8
+const MULTIPLY: u32 = 9
+const NEGATE: u32 = 10
+const POSTFIX: u32 = 11
+
+@derive(Copy, Eq)
+priv enum OpKind {
+    // Operators, which take the operands above them.
+    Binary, Negate, As, Label, DefScope, Try, Catch, Reduce, Foreach
+    // Markers of what is still open.
+    Group, Array, Object, Index, Slice, Call, Condition, Then, Else, Interpolation, ReduceArguments, DefBody
+}
+
+priv struct OpEntry {
+    kind: OpKind
+    level: u32 = 0
+    tag: Tag = Tag.Eof
+    a: u32 = NONE
+    b: u32 = NONE
+    name: u32 = NONE
+    /// The parts so far: arguments, pieces of a string, keys and values, clauses or patterns.
+    items: Vec<u32> = []
+    /// The parameters of a definition, each with whether it is a `$name`.
+    params: Vec<(u32, bool)> = []
+    /// Whether the marker computes the key of an object.
+    is_key: bool = false
+}
+
+priv fn OpEntry.is_marker(o: OpEntry) -> bool {
+    match o.kind {
+        .Binary | .Negate | .As | .Label | .DefScope | .Try | .Catch | .Reduce | .Foreach => false
+        _ => true
+    }
+}
+
+struct Parser {
+    tokens: Vec<Token>
+    i: u64 = 0
+    tree: Tree = Tree {}
+    numbers: Map<Vec<u8>, u32> = Map.new()
+    ops: Vec<OpEntry> = []
+    /// The operands. An object's shorthand entry leaves `NONE`.
+    out: Vec<u32> = []
+    is_expecting: bool = true
+}
+
+/// Parses the text `source` of a heap, whose literals stay in the heap.
+fn parse(mut h: Heap, source: Span) -> Tree fails { SyntaxError } {
+    let p = Parser { tokens: tokenize(mut h, source)? }
+    while p.is_expecting || p.after(mut h)? { if p.is_expecting { p.term(mut h)? } }
+    if p.peek() != .Eof { fail SyntaxError {} }
+    while p.ops.len() > 0 {
+        if p.ops[p.ops.len() - 1].is_marker() { fail SyntaxError {} }
+        p.reduce()?
+    }
+    if p.out.len() != 1 { fail SyntaxError {} }
+    p.tree.root = p.out[0]
+    p.tree
+}
+
+@inline
+fn Parser.peek(p: Parser) -> Tag { p.tokens[p.i].tag }
+
+fn Parser.take(mut p: Parser) -> Token {
+    let t = p.tokens[p.i]
+    if p.i + 1 < p.tokens.len() { p.i += 1 }
+    t
+}
+
+fn Parser.expect(mut p: Parser, tag: Tag) -> Token fails { SyntaxError } {
+    if p.peek() != tag { fail SyntaxError {} }
+    p.take()
+}
+
+/// Takes the next token if it is `tag`.
+fn Parser.takes(mut p: Parser, tag: Tag) -> bool {
+    if p.peek() != tag { return false }
+    let _ = p.take()
+    true
+}
+
+/// The number of a name.
+fn Parser.name(mut p: Parser, text: [u8]) -> u32 {
+    let key = text.to_vec()
+    let known = try p.numbers.get(key)
+    if known is .Ok(n) { return n }
+    let n = p.tree.names.len().to_u32()
+    p.tree.names.push(key.clone())
+    let _ = p.numbers.insert(key, n)
+    n
+}
+
+fn Parser.node(mut p: Parser, n: Node) -> u32 {
+    p.tree.nodes.push(n)
+    p.tree.nodes.len().to_u32() - 1
+}
+
+fn Parser.list(mut p: Parser, items: [u32]) -> u32 {
+    let at = p.tree.lists.len().to_u32()
+    for x in items { p.tree.lists.push(x) }
+    at
+}
+
+fn Parser.pattern(mut p: Parser, x: Pattern) -> u32 {
+    p.tree.patterns.push(x)
+    p.tree.patterns.len().to_u32() - 1
+}
+
+/// Adds an operand.
+priv fn Parser.operand(mut p: Parser, n: u32) { p.out.push(n); p.is_expecting = false }
+
+priv fn Parser.add(mut p: Parser, n: Node) { let i = p.node(n); p.operand(i) }
+
+fn Parser.pop(mut p: Parser) -> u32 fails { SyntaxError } {
+    let .Some(n) = p.out.try_pop() else { fail SyntaxError {} }
+    n
+}
+
+fn Parser.push(mut p: Parser, move o: OpEntry) fails { SyntaxError } {
+    if p.ops.len() > MAX_OPERATORS { fail SyntaxError {} }
+    p.ops.push(o)
+}
+
+/// The index of the innermost marker.
+priv fn Parser.marker(p: Parser) -> Option<u64> {
+    let k = p.ops.len()
+    while k > 0 { k -= 1; if p.ops[k].is_marker() { return .Some(k) } }
+    .None
+}
+
+priv fn Parser.call(mut p: Parser, name: [u8], arguments: [u32]) -> u32 {
+    let list = p.list(arguments)
+    let name = p.name(name)
+    p.node(Node { kind: .Call, name, list, n: arguments.len().to_u32() })
+}
+
+priv fn Parser.text_node(mut p: Parser, text: Span) -> u32 { p.node(Node { kind: .Literal, value: .Text(text) }) }
+
+priv fn Parser.field(mut p: Parser, target: u32, text: Span) { p.add(Node { kind: .Field, a: target, value: .Text(text) }) }
+
+/// Builds the operator on top of the stack.
+priv fn Parser.reduce(mut p: Parser) fails { SyntaxError } {
+    let .Some(o) = p.ops.try_pop() else { fail SyntaxError {} }
+    let right = p.pop()?
+    let n = match o.kind {
+        .Binary => { let left = p.pop()?; p.binary(o.tag, left, right) }
+        .Negate => p.node(Node { kind: .Negate, a: right })
+        .As => if o.items.is_empty() { p.node(Node { kind: .As, a: o.a, b: right, c: o.b }) } else { p.alternatives(o.a, o.b, o.items, right) }
+        .Label => p.node(Node { kind: .Label, name: o.name, a: right })
+        .DefScope => p.node(Node { kind: .Def, name: o.name, a: o.a, b: right, list: o.b, n: o.params.len().to_u32() })
+        .Try => p.node(Node { kind: .Try, a: right })
+        .Catch => p.node(Node { kind: .Try, a: o.a, b: right })
+        _ => fail SyntaxError {}
+    }
+    p.out.push(n)
+}
+
+priv fn Parser.binary(mut p: Parser, tag: Tag, a: u32, b: u32) -> u32 {
+    match tag {
+        .Pipe => p.node(Node { kind: .Pipe, a, b })
+        .Comma => p.node(Node { kind: .Comma, a, b })
+        .Alternative => p.node(Node { kind: .Alternative, a, b })
+        .Assign => p.call(b"_assign", [a, b])
+        .Update => p.call(b"_modify", [a, b])
+        .PlusAssign => p.call(b"_addeq", [a, b])
+        .MinusAssign => p.call(b"_subeq", [a, b])
+        .StarAssign => p.call(b"_muleq", [a, b])
+        .SlashAssign => p.call(b"_diveq", [a, b])
+        .PercentAssign => p.call(b"_modeq", [a, b])
+        .AlternativeAssign => p.call(b"_alteq", [a, b])
+        // `and` and `or` borrow the tags of braces, which are no operators.
+        .LeftBrace => p.node(Node { kind: .And, a, b })
+        .RightBrace => p.node(Node { kind: .Or, a, b })
+        _ => p.node(Node { kind: .Operator, a, b, op: tag })
+    }
+}
+
+/// Builds the operators that bind tighter than `level`, and those of the same level if `is_left`.
+priv fn Parser.reduce_above(mut p: Parser, level: u32, is_left: bool) fails { SyntaxError } {
+    while p.ops.len() > 0 {
+        let o = p.ops[p.ops.len() - 1]
+        if o.is_marker() || o.level < level || o.level == level && !is_left { return }
+        p.reduce()?
+    }
+}
+
+/// Builds every operator above the innermost marker, takes the operand, and returns both.
+fn Parser.close(mut p: Parser) -> (u64, u32) fails { SyntaxError } {
+    while p.ops.len() > 0 && !p.ops[p.ops.len() - 1].is_marker() { p.reduce()? }
+    if p.ops.is_empty() { fail SyntaxError {} }
+    let value = p.pop()?
+    (p.ops.len() - 1, value)
+}
+
+priv fn Parser.term(mut p: Parser, mut h: Heap) fails { SyntaxError } {
+    let t = p.take()
+    let id = Node { kind: .Identity }
+    match t.tag {
+        .Dot => if p.peek() == .Text {
+            let target = p.node(id)
+            let name = p.take().text
+            p.field(target, name)
+        } else {
+            p.add(id)
+        }
+        .DotDot => { let n = p.call(b"recurse", []); p.operand(n) }
+        .Field => { let target = p.node(id); p.field(target, t.text) }
+        .Number => {
+            let .Ok(value) = try h.literal(t.text) else { fail SyntaxError {} }
+            p.add(Node { kind: .Literal, value })
+        }
+        .Text => { let n = p.text_node(t.text); p.operand(n) }
+        .TextStart => p.open_text(NONE, t.text, false)?
+        .Format => {
+            let name = p.name(h.text(t.text))
+            match p.peek() {
+                .Text => { let text = p.take().text; let n = p.text_node(text); p.operand(n) }
+                .TextStart => { let text = p.take().text; p.open_text(name, text, false)? }
+                _ => p.add(Node { kind: .Format, name })
+            }
+        }
+        .LeftParen => p.push(OpEntry { kind: .Group })?
+        .LeftBracket => if p.takes(.RightBracket) { p.add(Node { kind: .Literal, value: .Array(Span {}) }) } else { p.push(OpEntry { kind: .Array })? }
+        .LeftBrace => if p.takes(.RightBrace) {
+            p.add(Node { kind: .Literal, value: .Object(Span {}) })
+        } else {
+            p.push(OpEntry { kind: .Object })?
+            p.key_start(mut h)?
+        }
+        .Minus => p.push(OpEntry { kind: .Negate, level: NEGATE })?
+        .Variable => { let n = p.variable(mut h, t)?; p.operand(n) }
+        .Word => p.word(h, t)?
+        _ => fail SyntaxError {}
+    }
+}
+
+priv fn Parser.variable(mut p: Parser, mut h: Heap, t: Token) -> u32 fails { SyntaxError } {
+    if h.text(t.text) != b"__loc__" { let name = p.name(h.text(t.text)); return p.node(Node { kind: .Variable, name }) }
+    let made = try place_of(mut h, t.line)
+    let .Ok(value) = made else { fail SyntaxError {} }
+    p.node(Node { kind: .Literal, value })
+}
+
+/// The value of `$__loc__` at a line.
+priv fn place_of(mut h: Heap, line: u64) -> Value fails { Stop } {
+    let file = Pair { key: h.put("file")?, value: h.put_text("<stdin>")? }
+    let at = Pair { key: h.put("line")?, value: count(line) }
+    .Object(h.put_pairs([file, at])?)
+}
+
+priv fn Parser.open_text(mut p: Parser, format: u32, text: Span, is_key: bool) fails { SyntaxError } {
+    let first = p.text_node(text)
+    p.push(OpEntry { kind: .Interpolation, name: format, items: [first], is_key })?
+}
+
+/// A term that starts with a word.
+priv fn Parser.word(mut p: Parser, h: Heap, t: Token) fails { SyntaxError } {
+    let w = h.text(t.text)
+    if w == b"if" { p.push(OpEntry { kind: .Condition })?; return }
+    if w == b"try" { p.push(OpEntry { kind: .Try, level: POSTFIX })?; return }
+    if w == b"reduce" { p.push(OpEntry { kind: .Reduce, level: POSTFIX })?; return }
+    if w == b"foreach" { p.push(OpEntry { kind: .Foreach, level: POSTFIX })?; return }
+    if w == b"def" { p.def_head(h)?; return }
+    if w == b"label" {
+        let v = p.expect(.Variable)?
+        let _ = p.expect(.Pipe)?
+        let name = p.name(h.text(v.text))
+        p.push(OpEntry { kind: .Label, level: PIPE, name })?
+        return
+    }
+    if w == b"break" {
+        let v = p.expect(.Variable)?
+        let name = p.name(h.text(v.text))
+        p.add(Node { kind: .Break, name })
+        return
+    }
+    if is_reserved(w) { fail SyntaxError {} }
+    let name = p.name(w)
+    if p.takes(.LeftParen) { p.push(OpEntry { kind: .Call, name })?; return }
+    let value: Value = if w == b"null" { Value.Null } else if w == b"false" { .False } else { .True }
+    let is_literal = w == b"null" || w == b"false" || w == b"true"
+    p.add(if is_literal { Node { kind: .Literal, value } } else { Node { kind: .Call, name } })
+}
+
+/// Whether a word starts no term.
+priv fn is_reserved(w: [u8]) -> bool {
+    let words: [[u8]; 8] = [b"then", b"elif", b"else", b"end", b"as", b"catch", b"and", b"or"]
+    for x in words { if w == x { return true } }
+    false
+}
+
+priv fn Parser.def_head(mut p: Parser, h: Heap) fails { SyntaxError } {
+    let name_token = p.expect(.Word)?
+    let params: Vec<(u32, bool)> = []
+    if p.takes(.LeftParen) {
+        while true {
+            let t = p.take()
+            if t.tag != .Variable && t.tag != .Word { fail SyntaxError {} }
+            let n = p.name(h.text(t.text))
+            params.push((n, t.tag == .Variable))
+            if p.peek() == .RightParen { break }
+            let _ = p.expect(.Semicolon)?
+        }
+        let _ = p.take()
+    }
+    let _ = p.expect(.Colon)?
+    let name = p.name(h.text(name_token.text))
+    p.push(OpEntry { kind: .DefBody, name, params })?
+}
+
+/// Ends the body of a definition and opens its scope over the rest.
+priv fn Parser.close_def(mut p: Parser) fails { SyntaxError } {
+    let (_, value) = p.close()?
+    let body = value
+    let .Some(def) = p.ops.try_pop() else { fail SyntaxError {} }
+    // A `$name` parameter binds the value of the filter with the same name.
+    for i in 0..def.params.len() {
+        let (name, is_value) = def.params[def.params.len() - 1 - i]
+        if !is_value { continue }
+        let a = p.node(Node { kind: .Call, name })
+        let c = p.pattern(Pattern { kind: .Variable, name })
+        body = p.node(Node { kind: .As, a, b: body, c })
+    }
+    let names: Vec<u32> = []
+    for (name, _) in def.params { names.push(name) }
+    let list = p.list(names)
+    p.push(OpEntry { kind: .DefScope, level: PIPE, name: def.name, a: body, b: list, params: def.params.clone() })?
+    p.is_expecting = true
+    if !starts_term(p.peek()) { p.add(Node { kind: .Identity }) }
+}
+
+/// Handles the token after an operand. Returns false at the end of the expression.
+priv fn Parser.after(mut p: Parser, mut h: Heap) -> bool fails { SyntaxError } {
+    let t = p.peek()
+    match t {
+        .Field => {
+            let name = p.take().text
+            let target = p.pop()?
+            p.field(target, name)
+            return true
+        }
+        .Dot => {
+            let _ = p.take()
+            if p.peek() == .Text {
+                let name = p.take().text
+                let target = p.pop()?
+                p.field(target, name)
+                return true
+            }
+            if p.peek() != .LeftBracket { fail SyntaxError {} }
+            p.bracket()?
+            return true
+        }
+        .LeftBracket => { p.bracket()?; return true }
+        .Question => {
+            let _ = p.take()
+            let target = p.pop()?
+            p.add(Node { kind: .Try, a: target })
+            return true
+        }
+        _ => {}
+    }
+    let level = level_of(t)
+    if level > 0 {
+        p.is_expecting = true
+        let _ = p.take()
+        if t == .Comma && p.marker() is .Some(k) && p.ops[k].kind == .Object {
+            p.end_value()?
+            p.key_start(mut h)?
+            return true
+        }
+        p.reduce_above(level, level != PIPE && level != ALTERNATIVE && level != ASSIGN)?
+        p.push(OpEntry { kind: .Binary, level, tag: t })?
+        return true
+    }
+    match t {
+        .Semicolon => p.semicolon()?
+        .RightParen => p.close_paren()?
+        .RightBracket => p.close_bracket()?
+        .RightBrace => p.close_brace()?
+        .Colon => {
+            let .Some(k) = p.marker() else { return false }
+            if p.ops[k].kind != .Index { fail SyntaxError {} }
+            let _ = p.take()
+            let (m, from) = p.close()?
+            p.ops[m].kind = .Slice
+            p.ops[m].b = from
+            p.is_expecting = p.peek() != .RightBracket
+            true
+        }
+        .TextMiddle | .TextEnd => { p.text_part(t == .TextEnd)?; true }
+        .Word => p.word_operator(mut h)?
+        _ => false
+    }
+}
+
+/// An operator that is a word.
+priv fn Parser.word_operator(mut p: Parser, mut h: Heap) -> bool fails { SyntaxError } {
+    let w = h.text(p.tokens[p.i].text)
+    if w == b"and" || w == b"or" {
+        let is_and = w == b"and"
+        let _ = p.take()
+        let level = if is_and { AND } else { OR }
+        p.reduce_above(level, true)?
+        p.push(OpEntry { kind: .Binary, level, tag: if is_and { .LeftBrace } else { .RightBrace } })?
+        p.is_expecting = true
+        return true
+    }
+    if w == b"as" { p.binding(h)?; return true }
+    if w == b"catch" {
+        let _ = p.take()
+        if p.ops.is_empty() || p.ops[p.ops.len() - 1].kind != .Try { fail SyntaxError {} }
+        let body = p.pop()?
+        let k = p.ops.len() - 1
+        p.ops[k].kind = .Catch
+        p.ops[k].a = body
+        p.is_expecting = true
+        return true
+    }
+    if w != b"then" && w != b"elif" && w != b"else" && w != b"end" { return false }
+    let clause = w[1]
+    let is_elif = w == b"elif"
+    let (m, value) = p.close()?
+    let _ = p.take()
+    let kind = p.ops[m].kind
+    p.ops[m].items.push(value)
+    p.is_expecting = true
+    if clause == 'h' {
+        if kind != .Condition { fail SyntaxError {} }
+        p.ops[m].kind = .Then
+        return true
+    }
+    if clause == 'l' {
+        if kind != .Then { fail SyntaxError {} }
+        p.ops[m].kind = if is_elif { .Condition } else { .Else }
+        return true
+    }
+    if kind != .Then && kind != .Else { fail SyntaxError {} }
+    let .Some(o) = p.ops.try_pop() else { fail SyntaxError {} }
+    let k = o.items.len()
+    let rest = NONE
+    if kind == .Else { k -= 1; rest = o.items[k] }
+    while k >= 2 {
+        rest = p.node(Node { kind: .If, a: o.items[k - 2], b: o.items[k - 1], c: rest })
+        k -= 2
+    }
+    p.operand(rest)
+    true
+}
+
+/// The `[` after an operand.
+priv fn Parser.bracket(mut p: Parser) fails { SyntaxError } {
+    let _ = p.take()
+    let target = p.pop()?
+    if p.takes(.RightBracket) { p.add(Node { kind: .Iterate, a: target }); return }
+    p.push(OpEntry { kind: if p.peek() == .Colon { .Slice } else { .Index }, a: target })?
+    let _ = p.takes(.Colon)
+    p.is_expecting = true
+}
+
+priv fn Parser.close_bracket(mut p: Parser) -> bool fails { SyntaxError } {
+    let .Some(k) = p.marker() else { return false }
+    let kind = p.ops[k].kind
+    if kind != .Index && kind != .Slice && kind != .Array { fail SyntaxError {} }
+    // In `.[e:]` the bound after the colon is missing.
+    let is_missing = kind == .Slice && p.tokens[p.i - 1].tag == .Colon
+    let _ = p.take()
+    let value = if is_missing { NONE } else { p.close()?.1 }
+    let .Some(o) = p.ops.try_pop() else { fail SyntaxError {} }
+    p.add(match kind {
+        .Index => Node { kind: .Index, a: o.a, b: value }
+        .Slice => Node { kind: .Slice, a: o.a, b: o.b, c: value }
+        _ => Node { kind: .Array, a: value }
+    })
+    true
+}
+
+priv fn Parser.close_paren(mut p: Parser) -> bool fails { SyntaxError } {
+    let .Some(k) = p.marker() else { return false }
+    let kind = p.ops[k].kind
+    if kind != .Group && kind != .Call && kind != .ReduceArguments { fail SyntaxError {} }
+    let _ = p.take()
+    let (_, value) = p.close()?
+    let .Some(o) = p.ops.try_pop() else { fail SyntaxError {} }
+    if kind == .Group {
+        if o.is_key { p.object_key(value) } else { p.operand(value) }
+        return true
+    }
+    o.items.push(value)
+    if kind == .Call {
+        let list = p.list(o.items)
+        p.add(Node { kind: .Call, name: o.name, list, n: o.items.len().to_u32() })
+        return true
+    }
+    let is_reduce = o.tag == .Star
+    let n = o.items.len()
+    if n != 2 && (is_reduce || n != 3) { fail SyntaxError {} }
+    p.add(Node { kind: if is_reduce { .Reduce } else { .Foreach }, a: o.a, b: o.items[0], c: o.items[1], d: o.b, e: if n == 3 { o.items[2] } else { NONE } })
+    true
+}
+
+priv fn Parser.semicolon(mut p: Parser) -> bool fails { SyntaxError } {
+    let .Some(k) = p.marker() else { return false }
+    let kind = p.ops[k].kind
+    if kind != .Call && kind != .ReduceArguments && kind != .DefBody { fail SyntaxError {} }
+    let _ = p.take()
+    if kind == .DefBody { p.close_def()?; return true }
+    let (m, value) = p.close()?
+    p.ops[m].items.push(value)
+    p.is_expecting = true
+    true
+}
+
+priv fn Parser.text_part(mut p: Parser, is_end: bool) fails { SyntaxError } {
+    let .Some(k) = p.marker() else { fail SyntaxError {} }
+    if p.ops[k].kind != .Interpolation { fail SyntaxError {} }
+    let text = p.take().text
+    let (m, value) = p.close()?
+    let next = p.text_node(text)
+    p.ops[m].items.push(value)
+    p.ops[m].items.push(next)
+    p.is_expecting = true
+    if !is_end { return }
+    let .Some(o) = p.ops.try_pop() else { fail SyntaxError {} }
+    let list = p.list(o.items)
+    let n = p.node(Node { kind: .Interpolation, name: o.name, list, n: o.items.len().to_u32() })
+    if o.is_key { p.object_key(n) } else { p.operand(n) }
+}
+
+/// Reads the key of an object's entry, and its value if the entry is a shorthand.
+priv fn Parser.key_start(mut p: Parser, mut h: Heap) fails { SyntaxError } {
+    let t = p.take()
+    p.is_expecting = true
+    match t.tag {
+        .Word | .Text => { let key = p.text_node(t.text); p.object_key(key) }
+        .Variable => {
+            let key = p.text_node(t.text)
+            if p.peek() == .Colon { fail SyntaxError {} }
+            let value = p.variable(mut h, t)?
+            p.shorthand(key, value)
+        }
+        .Format => {
+            if p.peek() == .Text { let text = p.take().text; let key = p.text_node(text); p.object_key(key); return }
+            let name = p.name(h.text(t.text))
+            let text = p.expect(.TextStart)?.text
+            p.open_text(name, text, true)?
+        }
+        .TextStart => p.open_text(NONE, t.text, true)?
+        .LeftParen => p.push(OpEntry { kind: .Group, is_key: true })?
+        _ => fail SyntaxError {}
+    }
+}
+
+/// Follows a key with `: value`, or makes the shorthand entry `{key}`.
+priv fn Parser.object_key(mut p: Parser, key: u32) {
+    if p.takes(.Colon) {
+        if p.marker() is .Some(k) { p.ops[k].items.push(key) }
+        p.is_expecting = true
+        return
+    }
+    let id = p.node(Node { kind: .Identity })
+    let value = p.node(Node { kind: .Index, a: id, b: key })
+    p.shorthand(key, value)
+}
+
+priv fn Parser.shorthand(mut p: Parser, key: u32, value: u32) {
+    if p.marker() is .Some(k) { p.ops[k].items.push(key); p.ops[k].items.push(value) }
+    p.operand(NONE)
+}
+
+/// Ends the value of an object's entry.
+priv fn Parser.end_value(mut p: Parser) fails { SyntaxError } {
+    let (m, value) = p.close()?
+    if value != NONE { p.ops[m].items.push(value) }
+    if p.ops[m].items.len() % 2 != 0 { fail SyntaxError {} }
+}
+
+priv fn Parser.close_brace(mut p: Parser) -> bool fails { SyntaxError } {
+    let .Some(k) = p.marker() else { return false }
+    if p.ops[k].kind != .Object { fail SyntaxError {} }
+    let _ = p.take()
+    p.end_value()?
+    let .Some(o) = p.ops.try_pop() else { fail SyntaxError {} }
+    let list = p.list(o.items)
+    p.add(Node { kind: .Object, list, n: (o.items.len() / 2).to_u32() })
+    true
+}
+
+/// The precedence of an operator, or 0 for another token.
+priv fn level_of(t: Tag) -> u32 {
+    match t {
+        .Pipe => PIPE
+        .Comma => COMMA
+        .Alternative => ALTERNATIVE
+        .Assign | .Update | .PlusAssign | .MinusAssign | .StarAssign | .SlashAssign | .PercentAssign | .AlternativeAssign => ASSIGN
+        .Eq | .Ne | .Lt | .Le | .Gt | .Ge => COMPARE
+        .Plus | .Minus => ADD
+        .Star | .Slash | .Percent => MULTIPLY
+        _ => 0
+    }
+}
+
+priv fn starts_term(t: Tag) -> bool {
+    match t {
+        .Dot | .DotDot | .Field | .Number | .Text | .TextStart | .Format => true
+        .LeftParen | .LeftBracket | .LeftBrace | .Minus | .Variable | .Word => true
+        _ => false
+    }
+}

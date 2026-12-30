@@ -1,0 +1,608 @@
+// Ports src/shell/jq/eval.zig at 540b43a6: the machine that runs a parsed program on one input and
+// yields each output in turn, by the backtracking of jq 1.7.1 (src/execute.c). A generator returns a
+// value to what follows it, and asking for the next value goes back to the last choice.
+//
+// What follows a filter, and the names it sees, are immutable records that link to each other by
+// index. So a choice saves the state of the machine in constant space, and the loop of `run` needs no
+// recursion. Each step spends one unit of the shell's fuel. A value can carry the path that reached
+// it from the input, for `path(f)` and the assignments.
+namespace shell.jq
+
+const MAX_CHOICES: u64 = 1 << 20
+
+/// A key and the path before it. Path 0 is empty.
+@derive(Copy)
+struct Path { key: Value, before: u32, n: u32 }
+
+/// A value and its path, or `NONE`.
+@derive(Copy)
+struct Item { v: Value, path: u32 = NONE }
+
+@derive(Copy, Eq)
+enum BindingKind {
+    Value
+    /// A parameter: a node and the names it sees.
+    Filter
+    Function
+    Label
+}
+
+/// A name in scope, and the binding outside it. `target` is the bindings that a filter sees, or the
+/// number of a label.
+@derive(Copy)
+struct Binding { name: u32, kind: BindingKind, arity: u32 = 0, value: Value = Value.Null, node: u32 = NONE, target: u32 = NONE, next: u32 }
+
+/// What `reduce`, `foreach`, `//` and `[f]` gather from their outputs.
+struct Cell { last: Value = Value.Null, items: Vec<Value> = [], is_found: bool = false }
+
+/// An open `try`, and the one outside it.
+@derive(Copy)
+struct Guard { id: u32, next: u32 }
+
+@derive(Copy, Eq)
+enum Then {
+    Output, Pipe, Field, IndexKey, IndexApply, SliceFrom, SliceTo, SliceApply, Iterate, Right, Left, And, Or, ToBool
+    Negate, Collect, Key, Member, Text, If, As, ReduceStart, ReduceItem, ReduceStore, ForeachStart, ForeachItem
+    ForeachUpdate, TryEnd, AlternativeEnd, PathEnd, Argument
+}
+
+/// What a value goes to next.
+@derive(Copy)
+struct Next {
+    then: Then
+    node: u32 = NONE
+    env: u32 = NONE
+    next: u32 = NONE
+    cell: u32 = NONE
+    index: u32 = 0
+    guards: u32 = NONE
+    input: Item = Item { v: Value.Null }
+    data: Value = Value.Null
+    extra: Value = Value.Null
+}
+
+@derive(Copy)
+enum ChoiceKind {
+    Resume { node: u32, input: Item, env: u32 }
+    /// The parts of a container from `at` on.
+    Each { input: Item, at: u32 }
+    Reduced(u32)
+    Collected(u32)
+    Otherwise { id: u32, cell: u32, node: u32, input: Item, env: u32 }
+    Try { id: u32, node: u32, input: Item, env: u32 }
+    Label(u32)
+    Range { from: f64, to: f64, by: f64 }
+}
+
+@derive(Copy)
+struct Choice { kind: ChoiceKind, next: u32, guards: u32 }
+
+@derive(Copy)
+enum Step {
+    Eval { node: u32, input: Item, env: u32, next: u32 }
+    Return { item: Item, next: u32 }
+    Back
+    Raise(Value)
+    End
+}
+
+struct Machine {
+    h: Heap
+    tree: Tree
+    /// The native function of each name.
+    natives: Vec<Option<Native>>
+    choices: Vec<Choice> = []
+    guards: u32 = NONE
+    next_id: u32 = 1
+    bindings: Vec<Binding> = []
+    nexts: Vec<Next> = []
+    paths: Vec<Path> = []
+    cells: Vec<Cell> = []
+    guard_list: Vec<Guard> = []
+    /// The definitions that open the program: the node after them, their bindings, which stay from input
+    /// to input, and the number of their steps.
+    start: u32 = NONE
+    globals: u32 = NONE
+    permanent: u64 = 0
+    head_steps: u64 = 0
+    /// For each call, the permanent binding that its name has, once known.
+    resolved: Vec<u32> = []
+    env_value: Value = Value.Null
+    expressions: Vec<Expression> = []
+    halt_status: u8 = 0
+}
+
+fn machine(move h: Heap, move tree: Tree) -> Machine {
+    let natives: Vec<Option<Native>> = []
+    for name in tree.names { natives.push(native_of(name)) }
+    let n = tree.nodes.len()
+    Machine { h, tree, natives, resolved: Vec.filled(n, NONE) }
+}
+
+@inline
+fn Machine.add_next(mut m: Machine, k: Next) -> u32 { m.nexts.push(k); m.nexts.len().to_u32() - 1 }
+
+@inline
+fn Machine.bind(mut m: Machine, b: Binding) -> u32 { m.bindings.push(b); m.bindings.len().to_u32() - 1 }
+
+fn Machine.choose(mut m: Machine, kind: ChoiceKind, next: u32) fails { Stop } {
+    if m.choices.len() >= MAX_CHOICES { fail .Limit }
+    m.choices.push(Choice { kind, next, guards: m.guards })
+}
+
+priv fn Machine.add_cell(mut m: Machine, last: Value) -> u32 { m.cells.push(Cell { last }); m.cells.len().to_u32() - 1 }
+
+@inline
+fn yield(v: Value, next: u32) -> Step { .Return { item: Item { v }, next } }
+
+/// Evaluates a node with a new record in front of what follows.
+@inline
+priv fn Machine.enter(mut m: Machine, node: u32, input: Item, env: u32, k: Next) -> Step { .Eval { node, input, env, next: m.add_next(k) } }
+
+/// Runs the program on one input to its last output. Returns the error that nothing caught.
+fn Machine.run(mut m: Machine, mut r: Runner, mut sh: shell.Shell, input: Value) -> Option<Value> needs { shell.Host } fails { Stop } {
+    m.choices.clear()
+    m.guards = NONE
+    m.nexts.clear()
+    m.paths.clear()
+    m.paths.push(Path { key: .Null, before: NONE, n: 0 })
+    m.cells.clear()
+    m.guard_list.clear()
+    m.next_id = 1
+    if m.start == NONE { m.read_head() }
+    m.bindings.truncate(m.permanent)
+    // The definitions at the head take a step each.
+    if sh.k.fuel < m.head_steps { sh.k.fuel = 0; fail .Limit }
+    sh.k.fuel -= m.head_steps
+    let step = m.enter(m.start, Item { v: input }, m.globals, Next { then: .Output })
+    while true {
+        if sh.k.fuel == 0 { fail .Limit }
+        sh.k.fuel -= 1
+        let done = match step {
+            .Eval { node, input, env, next } => try m.eval(mut r, mut sh, node, input, env, next)
+            .Return { item, next } => try m.follow(mut r, mut sh, item, next)
+            .Back => try m.back()
+            .Raise(v) => {
+                let caught = m.catch_error(v)
+                if caught is .End { return .Some(v) }
+                step = caught
+                continue
+            }
+            .End => return .None
+        }
+        match done {
+            .Ok(next) => {
+                step = next
+                if step is .End { return .None }
+            }
+            .Err(.Raise(v)) => step = .Raise(v)
+            .Err(e) => fail e
+        }
+    }
+    .None
+}
+
+/// Binds the definitions that open the program.
+priv fn Machine.read_head(mut m: Machine) {
+    let i = m.tree.root
+    while m.tree.nodes[i].kind == .Def {
+        m.globals = m.define(i, m.globals)
+        m.head_steps += 1
+        i = m.tree.nodes[i].b
+    }
+    m.start = i
+    m.permanent = m.bindings.len()
+}
+
+/// Binds a definition, which sees itself.
+priv fn Machine.define(mut m: Machine, i: u32, env: u32) -> u32 {
+    let n = m.tree.nodes[i]
+    let at = m.bindings.len().to_u32()
+    m.bind(Binding { name: n.name, kind: .Function, arity: n.n, node: i, target: at, next: env })
+}
+
+priv fn Machine.eval(mut m: Machine, mut r: Runner, mut sh: shell.Shell, i: u32, input: Item, env: u32, next: u32) -> Step needs { shell.Host } fails { Stop } {
+    let n = m.tree.nodes[i]
+    let plain = Item { v: input.v }
+    match n.kind {
+        .Identity => .Return { item: input, next }
+        .Literal => yield(n.value, next)
+        .Field => m.enter(n.a, input, env, Next { then: .Field, node: i, next })
+        .Index => m.enter(n.b, plain, env, Next { then: .IndexKey, node: i, input, env, next })
+        .Slice => {
+            let k = m.add_next(Next { then: .SliceFrom, node: i, input, env, next })
+            if n.b == NONE { return yield(.Null, k) }
+            .Eval { node: n.b, input: plain, env, next: k }
+        }
+        .Iterate => m.enter(n.a, input, env, Next { then: .Iterate, next })
+        .Try => {
+            let id = m.next_id
+            m.choose(.Try { id, node: n.b, input: plain, env }, next)?
+            let guards = m.guard(id)
+            m.enter(n.a, input, env, Next { then: .TryEnd, guards, next })
+        }
+        .Alternative => {
+            let id = m.next_id
+            let cell = m.add_cell(.Null)
+            m.choose(.Otherwise { id, cell, node: n.b, input, env }, next)?
+            let guards = m.guard(id)
+            m.enter(n.a, input, env, Next { then: .AlternativeEnd, cell, guards, next })
+        }
+        .Pipe => m.enter(n.a, input, env, Next { then: .Pipe, node: n.b, env, next })
+        .Comma => {
+            m.choose(.Resume { node: n.b, input, env }, next)?
+            .Eval { node: n.a, input, env, next }
+        }
+        .Negate => m.enter(n.a, plain, env, Next { then: .Negate, next })
+        .Operator => m.enter(n.b, plain, env, Next { then: .Right, node: i, input, env, next })
+        .And => m.enter(n.a, plain, env, Next { then: .And, node: n.b, input, env, next })
+        .Or => m.enter(n.a, plain, env, Next { then: .Or, node: n.b, input, env, next })
+        .Array => {
+            let cell = m.add_cell(.Null)
+            m.choose(.Collected(cell), next)?
+            if n.a == NONE { return .Back }
+            m.enter(n.a, plain, env, Next { then: .Collect, cell })
+        }
+        .Object => m.object(i, 0, Span {}, input, env, next)
+        .Interpolation => m.text(i, 0, Span {}, input, env, next)?
+        .Format => yield(m.format(n.name, input.v)?, next)
+        .If => m.enter(n.a, plain, env, Next { then: .If, node: i, input, env, next })
+        .As => m.enter(n.a, plain, env, Next { then: .As, node: i, input, env, next })
+        .Reduce => m.enter(n.b, plain, env, Next { then: .ReduceStart, node: i, input, env, next })
+        .Foreach => m.enter(n.b, plain, env, Next { then: .ForeachStart, node: i, input, env, next })
+        .Label => {
+            let id = m.next_id
+            m.next_id += 1
+            m.choose(.Label(id), NONE)?
+            let inner = m.bind(Binding { name: n.name, kind: .Label, target: id, next: env })
+            .Eval { node: n.a, input, env: inner, next }
+        }
+        .Break => {
+            let e = env
+            while e != NONE && (m.bindings[e].kind != .Label || m.bindings[e].name != n.name) { e = m.bindings[e].next }
+            if e == NONE { fail m.unknown(mut r, mut sh, ["$*label-", m.tree.names[n.name].clone()]) }
+            let id = m.bindings[e].target
+            while m.choices.try_pop() is .Some(c) { if c.kind is .Label(l) && l == id { break } }
+            .Back
+        }
+        .Variable => {
+            let e = env
+            while e != NONE {
+                let b = m.bindings[e]
+                if b.name == n.name && b.kind == .Value { return yield(b.value, next) }
+                e = b.next
+            }
+            let name = m.tree.names[n.name].clone()
+            if name == b"ENV" { return yield(m.env_value, next) }
+            if name == b"__prog_args" { return yield(.Array(Span {}), next) }
+            fail m.unknown(mut r, mut sh, ["$", name])
+        }
+        .Call => m.call(mut r, mut sh, i, input, env, next)?
+        .Def => .Eval { node: n.b, input, env: m.define(i, env), next }
+    }
+}
+
+/// Reports a name that the program lacks.
+@cold
+fn Machine.unknown(mut m: Machine, mut r: Runner, mut sh: shell.Shell, parts: [[u8]]) -> Stop needs { shell.Host } {
+    r.message(mut sh, ["jq: error: ", shell.concat(parts), " is not defined at <top-level>, line 1:\njq: 1 compile error\n"])
+    .Unknown
+}
+
+/// Opens a `try` with a number and returns the one outside it.
+priv fn Machine.guard(mut m: Machine, id: u32) -> u32 {
+    let outer = m.guards
+    m.next_id = id + 1
+    m.guard_list.push(Guard { id, next: outer })
+    m.guards = m.guard_list.len().to_u32() - 1
+    outer
+}
+
+/// Evaluates the key of entry `entry` of an object, after the members so far.
+priv fn Machine.object(mut m: Machine, i: u32, entry: u32, members: Span, input: Item, env: u32, next: u32) -> Step {
+    let n = m.tree.nodes[i]
+    if entry == n.n { return yield(.Object(members), next) }
+    let node = m.tree.lists[n.list + entry * 2]
+    m.enter(node, Item { v: input.v }, env, Next { then: .Key, node: i, index: entry, data: .Object(members), input, env, next })
+}
+
+/// Goes on with piece `piece` of a string with interpolations. The pieces at even places are literal.
+priv fn Machine.text(mut m: Machine, i: u32, piece: u32, so_far: Span, input: Item, env: u32, next: u32) -> Step fails { Stop } {
+    let n = m.tree.nodes[i]
+    let at = piece
+    let text = so_far
+    if at % 2 == 0 {
+        if m.tree.nodes[m.tree.lists[n.list + at]].value is .Text(s) { text = m.h.join_texts(text, s)? }
+        at += 1
+    }
+    if at >= n.n { return yield(.Text(text), next) }
+    let node = m.tree.lists[n.list + at]
+    m.enter(node, Item { v: input.v }, env, Next { then: .Text, node: i, index: at, data: .Text(text), input, env, next })
+}
+
+/// Goes back to the last choice.
+priv fn Machine.back(mut m: Machine) -> Step fails { Stop } {
+    while m.choices.try_pop() is .Some(c) {
+        m.guards = c.guards
+        match c.kind {
+            .Resume { node, input, env } => return .Eval { node, input, env, next: c.next }
+            .Each { input, at } => {
+                if at + 1 < size_of(input.v) { m.choices.push(Choice { kind: .Each { input, at: at + 1 }, next: c.next, guards: c.guards }) }
+                return .Return { item: m.part(input, at), next: c.next }
+            }
+            .Range { from, to, by } => {
+                if !(if by > 0.0 { from < to } else { from > to }) || by == 0.0 { continue }
+                m.choices.push(Choice { kind: .Range { from: from + by, to, by }, next: c.next, guards: c.guards })
+                return yield(num(from), c.next)
+            }
+            .Reduced(cell) => return yield(m.cells[cell].last, c.next)
+            .Collected(cell) => {
+                let items = std.mem.take(mut m.cells[cell].items)
+                return yield(.Array(m.h.put_list(items)?), c.next)
+            }
+            .Otherwise { cell, node, input, env, .. } => if !m.cells[cell].is_found { return .Eval { node, input, env, next: c.next } }
+            .Try { .. } | .Label(_) => {}
+        }
+    }
+    .End
+}
+
+fn size_of(v: Value) -> u32 { match v { .Array(s) | .Object(s) => s.n, _ => 0 } }
+
+/// Part `at` of a container, with its path.
+priv fn Machine.part(mut m: Machine, from: Item, at: u32) -> Item {
+    match from.v {
+        .Array(s) => Item { v: m.h.values[s.at + at], path: m.extend(from.path, count(at.to_u64())) }
+        .Object(s) => {
+            let p = m.h.pairs[s.at + at]
+            Item { v: p.value, path: m.extend(from.path, .Text(p.key)) }
+        }
+        _ => from
+    }
+}
+
+/// The path `path` and then `key`.
+@inline
+fn Machine.extend(mut m: Machine, path: u32, key: Value) -> u32 {
+    if path == NONE { return NONE }
+    m.paths.push(Path { key, before: path, n: m.paths[path].n + 1 })
+    m.paths.len().to_u32() - 1
+}
+
+/// Gives an error to the innermost `try`. Returns `End` if none is open.
+priv fn Machine.catch_error(mut m: Machine, error: Value) -> Step {
+    if m.guards == NONE { m.choices.clear(); return .End }
+    let target = m.guard_list[m.guards].id
+    while m.choices.try_pop() is .Some(c) {
+        match c.kind {
+            .Otherwise { id, node, input, env, .. } if id == target => {
+                m.guards = c.guards
+                return .Eval { node, input, env, next: c.next }
+            }
+            .Try { id, node, env, .. } if id == target => {
+                m.guards = c.guards
+                // An object with the one key `__jq` is what `break` raises in jq.
+                let is_break = error is .Object(s) && s.n == 1 && m.h.text(m.h.pairs[s.at].key) == b"__jq"
+                return if node == NONE || is_break { .Back } else { .Eval { node, input: Item { v: error }, env, next: c.next } }
+            }
+            _ => {}
+        }
+    }
+    .End
+}
+
+/// Gives a value to what follows it.
+priv fn Machine.follow(mut m: Machine, mut r: Runner, mut sh: shell.Shell, item: Item, at: u32) -> Step needs { shell.Host } fails { Stop } {
+    let k = m.nexts[at]
+    let v = item.v
+    match k.then {
+        .Output => { r.output(m.h, mut sh, v); .Back }
+        .Pipe => .Eval { node: k.node, input: item, env: k.env, next: k.next }
+        .TryEnd => { m.guards = k.guards; .Return { item, next: k.next } }
+        .AlternativeEnd => {
+            m.guards = k.guards
+            if !v.is_true() { return .Back }
+            m.cells[k.cell].is_found = true
+            .Return { item, next: k.next }
+        }
+        .Collect => { m.cells[k.cell].items.push(v); .Back }
+        .ToBool => yield(flag(v.is_true()), k.next)
+        .Negate => {
+            let .Number { f, .. } = v else { fail m.h.raise([type_name(v), " (", m.h.brief(v), ") cannot be negated"]) }
+            yield(num(-f), k.next)
+        }
+        .And | .Or => {
+            let yes = v.is_true()
+            if yes == (k.then == .Or) { return yield(flag(yes), k.next) }
+            m.enter(k.node, Item { v: k.input.v }, k.env, Next { then: .ToBool, next: k.next })
+        }
+        .If => {
+            let n = m.tree.nodes[k.node]
+            let branch = if v.is_true() { n.b } else { n.c }
+            if branch == NONE { return .Return { item: k.input, next: k.next } }
+            .Eval { node: branch, input: k.input, env: k.env, next: k.next }
+        }
+        .Field => m.index(item, m.tree.nodes[k.node].value, k.next)?
+        .IndexKey => m.enter(m.tree.nodes[k.node].a, k.input, k.env, Next { then: .IndexApply, data: v, next: k.next })
+        .IndexApply => m.index(item, k.data, k.next)?
+        .Iterate => {
+            let n = size_of(v)
+            if !(v is .Array(_) | .Object(_)) { fail m.h.raise(["Cannot iterate over ", type_name(v), " (", m.h.brief(v), ")"]) }
+            if n == 0 { return .Back }
+            if n > 1 { m.choose(.Each { input: item, at: 1 }, k.next)? }
+            .Return { item: m.part(item, 0), next: k.next }
+        }
+        .Right => m.enter(m.tree.nodes[k.node].a, Item { v: k.input.v }, k.env, Next { then: .Left, node: k.node, data: v, next: k.next })
+        .Left => yield(m.h.operate(m.tree.nodes[k.node].op, v, k.data)?, k.next)
+        .SliceFrom => {
+            let to = m.add_next(Next { then: .SliceTo, node: k.node, input: k.input, env: k.env, data: v, next: k.next })
+            let node = m.tree.nodes[k.node].c
+            if node == NONE { return yield(.Null, to) }
+            .Eval { node, input: Item { v: k.input.v }, env: k.env, next: to }
+        }
+        .SliceTo => m.enter(m.tree.nodes[k.node].a, k.input, k.env, Next { then: .SliceApply, data: k.data, extra: v, next: k.next })
+        .SliceApply => {
+            let from = Pair { key: m.h.put("start")?, value: k.data }
+            let to = Pair { key: m.h.put("end")?, value: k.extra }
+            let bounds = Value.Object(m.h.put_pairs([from, to])?)
+            m.index(item, bounds, k.next)?
+        }
+        .Key => {
+            if !(v is .Text(_)) { fail m.h.raise(["Object keys must be strings"]) }
+            let node = m.tree.lists[m.tree.nodes[k.node].list + k.index * 2 + 1]
+            m.enter(node, Item { v: k.input.v }, k.env, Next { then: .Member, node: k.node, index: k.index, data: k.data, extra: v, input: k.input, env: k.env, next: k.next })
+        }
+        .Member => {
+            let .Object(members) = k.data else { return .Back }
+            let .Text(key) = k.extra else { return .Back }
+            let all = m.h.with_member(members, key, v)?
+            m.object(k.node, k.index + 1, all, k.input, k.env, k.next)
+        }
+        .Text => {
+            let name = m.tree.nodes[k.node].name
+            let piece = if name == NONE { m.h.to_text(v)? } else { m.format(name, v)? }
+            let .Text(so_far) = k.data else { return .Back }
+            let .Text(more) = piece else { return .Back }
+            let all = m.h.join_texts(so_far, more)?
+            m.text(k.node, k.index + 1, all, k.input, k.env, k.next)?
+        }
+        .As => {
+            let n = m.tree.nodes[k.node]
+            let .Some(env) = m.destructure(k.env, n.c, v) else { fail m.h.raise(["Cannot index ", type_name(v), " with a pattern"]) }
+            .Eval { node: n.b, input: k.input, env, next: k.next }
+        }
+        .ReduceStart => {
+            let cell = m.add_cell(v)
+            m.choose(.Reduced(cell), k.next)?
+            m.enter(m.tree.nodes[k.node].a, Item { v: k.input.v }, k.env, Next { then: .ReduceItem, node: k.node, cell, env: k.env })
+        }
+        .ReduceItem => {
+            let n = m.tree.nodes[k.node]
+            let .Some(env) = m.destructure(k.env, n.d, v) else { fail m.h.raise(["Cannot destructure"]) }
+            let last = m.cells[k.cell].last
+            m.cells[k.cell].last = .Null
+            m.enter(n.c, Item { v: last }, env, Next { then: .ReduceStore, cell: k.cell })
+        }
+        .ReduceStore => { m.cells[k.cell].last = v; .Back }
+        .ForeachStart => {
+            let cell = m.add_cell(v)
+            m.enter(m.tree.nodes[k.node].a, Item { v: k.input.v }, k.env, Next { then: .ForeachItem, node: k.node, cell, env: k.env, next: k.next })
+        }
+        .ForeachItem => {
+            let n = m.tree.nodes[k.node]
+            let .Some(env) = m.destructure(k.env, n.d, v) else { fail m.h.raise(["Cannot destructure"]) }
+            m.enter(n.c, Item { v: m.cells[k.cell].last }, env, Next { then: .ForeachUpdate, node: k.node, cell: k.cell, env, next: k.next })
+        }
+        .ForeachUpdate => {
+            m.cells[k.cell].last = v
+            let node = m.tree.nodes[k.node].e
+            if node == NONE { return yield(v, k.next) }
+            .Eval { node, input: Item { v }, env: k.env, next: k.next }
+        }
+        .PathEnd => {
+            if item.path == NONE { fail m.h.raise(["Invalid path expression with result ", m.h.brief(v)]) }
+            yield(.Array(m.path_list(item.path)?), k.next)
+        }
+        .Argument => m.argument(mut r, mut sh, v, k)?
+    }
+}
+
+/// The keys of a path.
+priv fn Machine.path_list(mut m: Machine, path: u32) -> Span fails { Stop } {
+    let keys: Vec<Value> = Vec.filled(m.paths[path].n.to_u64(), Value.Null)
+    let p = m.paths[path]
+    while p.n > 0 { keys[p.n - 1] = p.key; p = m.paths[p.before] }
+    m.h.put_list(keys)?
+}
+
+priv fn Machine.index(mut m: Machine, target: Item, key: Value, next: u32) -> Step fails { Stop } {
+    let v = m.h.index(target.v, key)?
+    .Return { item: Item { v, path: m.extend(target.path, key) }, next }
+}
+
+/// Binds a pattern to a value. Returns none if the value has another type.
+priv fn Machine.destructure(mut m: Machine, env: u32, pattern: u32, v: Value) -> Option<u32> {
+    let e = env
+    let first = m.tree.patterns[pattern]
+    if first.kind == .Variable { return .Some(m.bind(Binding { name: first.name, kind: .Value, value: v, next: e })) }
+    let stack: Vec<(u32, Value)> = [(pattern, v)]
+    while stack.try_pop() is .Some((i, value)) {
+        let p = m.tree.patterns[i]
+        if p.kind == .Variable { e = m.bind(Binding { name: p.name, kind: .Value, value, next: e }); continue }
+        let parts = match value {
+            .Null => Span {}
+            .Array(s) if p.kind == .Array => s
+            .Object(s) if p.kind == .Object => s
+            _ => return .None
+        }
+        for k in 0..p.n {
+            let item = m.tree.lists[p.list + k]
+            if p.kind == .Array { stack.push((item, if k < parts.n { m.h.values[parts.at + k] } else { .Null })); continue }
+            let entry = m.tree.entries[item]
+            let x = m.h.get(parts, m.h.text(entry.key)) ?? .Null
+            if entry.name != NONE { e = m.bind(Binding { name: entry.name, kind: .Value, value: x, next: e }) }
+            if entry.child != NONE { stack.push((entry.child, x)) }
+        }
+    }
+    .Some(e)
+}
+
+/// The function or parameter that a call names.
+@inline
+priv fn Machine.resolve(mut m: Machine, i: u32, env: u32) -> u32 {
+    if m.resolved[i] != NONE { return m.resolved[i] }
+    let n = m.tree.nodes[i]
+    let e = env
+    while e != NONE {
+        let b = m.bindings[e]
+        if b.name == n.name && b.arity == n.n && (b.kind == .Function || b.kind == .Filter) { break }
+        e = b.next
+    }
+    // A name means the same binding each time that a call runs, so one at the head stays.
+    if e.to_u64() < m.permanent { m.resolved[i] = e }
+    e
+}
+
+priv fn Machine.call(mut m: Machine, mut r: Runner, mut sh: shell.Shell, i: u32, input: Item, env: u32, next: u32) -> Step needs { shell.Host } fails { Stop } {
+    let n = m.tree.nodes[i]
+    let found = m.resolve(i, env)
+    if found != NONE {
+        let b = m.bindings[found]
+        if b.kind == .Filter { return .Eval { node: b.node, input, env: b.target, next } }
+        let def = m.tree.nodes[b.node]
+        let e = b.target
+        for k in 0..def.n {
+            e = m.bind(Binding { name: m.tree.lists[def.list + k], kind: .Filter, node: m.tree.lists[n.list + k], target: env, next: e })
+        }
+        return .Eval { node: def.a, input, env: e, next }
+    }
+    let native = m.natives[n.name]
+    if native is .Some(f) {
+        if n.n == 0 && f == .Empty { return .Back }
+        if n.n == 1 && f == .Path { return m.enter(m.tree.lists[n.list], Item { v: input.v, path: 0 }, env, Next { then: .PathEnd, next }) }
+        if n.n == 0 { return m.call_plain(mut r, mut sh, f, input, next)? }
+        if f.takes(n.n) {
+            let node = m.tree.lists[n.list + n.n - 1]
+            return m.enter(node, Item { v: input.v }, env, Next { then: .Argument, node: i, index: n.n - 1, data: .Array(Span {}), input, env, next })
+        }
+    }
+    fail m.unknown_call(mut r, mut sh, n.name, n.n)
+}
+
+@cold
+fn Machine.unknown_call(mut m: Machine, mut r: Runner, mut sh: shell.Shell, name: u32, arity: u32) -> Stop needs { shell.Host } {
+    let n: Vec<u8> = []
+    n.push_u64(arity.to_u64())
+    m.unknown(mut r, mut sh, [m.tree.names[name].clone(), "/", n])
+}
+
+/// Gathers the arguments of a native function, the last one in the outermost loop.
+priv fn Machine.argument(mut m: Machine, mut r: Runner, mut sh: shell.Shell, v: Value, k: Next) -> Step needs { shell.Host } fails { Stop } {
+    let n = m.tree.nodes[k.node]
+    let .Array(got) = k.data else { return .Back }
+    let first = m.h.put_list([v])?
+    let args = m.h.join_lists(first, got)?
+    if k.index == 0 { return m.call_with(mut r, mut sh, n.name, k.input, args, k.next)? }
+    let node = m.tree.lists[n.list + k.index - 1]
+    m.enter(node, Item { v: k.input.v }, k.env, Next { then: .Argument, node: k.node, index: k.index - 1, data: .Array(args), input: k.input, env: k.env, next: k.next })
+}

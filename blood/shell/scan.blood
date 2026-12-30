@@ -1,0 +1,149 @@
+// Ports the scanners at the end of src/shell/interp.zig at 6818f0cd: where a word holds
+// substitutions, whether a place is quoted, and where an assignment has its `=`.
+namespace shell
+
+/// A substitution of a word, as a span of the tree, in `list`. A here-document's body has no
+/// quotes of its own.
+pub fn scan_subs(raw: [u8], base: u32, doc: bool, mut list: Vec<syntax.Text>) {
+    if !has_any(raw, "$`<>") { return }
+    let i: u32 = 0
+    let dq = false
+    let len = raw.len().to_u32()
+    while i < len {
+        let c = raw[i]
+        let n: u8 = if i + 1 < len { raw[i + 1] } else { 0 }
+        let third: u8 = if i + 2 < len { raw[i + 2] } else { 0 }
+        let inside = dq || doc
+        let end: Option<u32> = .None
+        if c == '\\' {
+            i += 2
+        } else if c == '\'' && !inside {
+            i = std.num.min(find_or_end(raw, i.to_u64() + 1, '\'') + 1, raw.len()).to_u32()
+        } else if c == '"' && !doc {
+            dq = !dq
+            i += 1
+        } else if c == '`' || c == '$' && n == '(' && (third != '(' || !is_arith(raw, i, inside)) || c == '$' && syntax.is_funsub(raw, i) {
+            let .Ok(to) = try syntax.skip_one(raw, i, inside) else { return }
+            end = .Some(to)
+        } else if (c == '<' || c == '>') && n == '(' && !inside {
+            let .Ok(to) = try syntax.balanced(raw, i + 1) else { return }
+            end = .Some(to)
+        } else if c == '$' && n == '\'' && !inside {
+            let .Ok(to) = try syntax.skip_one(raw, i, false) else { return }
+            i = to
+        } else {
+            i += 1
+        }
+        if end is .Some(to) {
+            list.push(syntax.Text { at: base + i, n: to - i })
+            i = to
+        }
+    }
+}
+
+/// Whether `$((` at `i` opens an arithmetic expansion rather than a subshell.
+priv fn is_arith(raw: [u8], i: u32, dq: bool) -> bool {
+    match try syntax.arith_end(raw, i, dq) {
+        .Ok(r) => r.end >= i + 5 && !r.fell
+        .Err(_) => true
+    }
+}
+
+/// The commands between backquotes, without the backslashes that protect them.
+pub fn backtick(body: [u8], quoted: bool) -> Vec<u8> {
+    let o: Vec<u8> = Vec.with_capacity(body.len())
+    let i: u64 = 0
+    while i < body.len() {
+        if body[i] == '\\' && i + 1 < body.len() {
+            let n = body[i + 1]
+            if n == '\n' { i += 2; continue }
+            if n == '$' || n == '`' || n == '\\' || quoted && n == '"' { i += 1 }
+        }
+        o.push(body[i])
+        i += 1
+    }
+    o
+}
+
+/// Whether offset `at` of a word stands in double quotes.
+pub fn quoted_at(raw: [u8], at: u32) -> bool {
+    let i: u32 = 0
+    let dq = false
+    while i < at {
+        let c = raw[i]
+        let n: u8 = if i.to_u64() + 1 < raw.len() { raw[i + 1] } else { 0 }
+        if c == '\\' {
+            i += 2
+        } else if c == '\'' && !dq {
+            i = std.num.min(find_or_end(raw, i.to_u64() + 1, '\'') + 1, raw.len()).to_u32()
+        } else if c == '"' {
+            dq = !dq
+            i += 1
+        } else if c == '`' || c == '$' && (n == '(' || n == '{') {
+            let .Ok(end) = try syntax.skip_one(raw, i, dq) else { return dq }
+            if end > at { return false }
+            i = end
+        } else {
+            i += 1
+        }
+    }
+    dq
+}
+
+/// The offset of the `=` of `NAME=`, `NAME+=` or `NAME[..]=`, or `None` for any other word.
+pub fn assign_eq(raw: [u8]) -> Option<u32> {
+    if raw.is_empty() || !has_byte(raw, '=') { return .None }
+    let len = raw.len().to_u32()
+    let i: u32 = 0
+    while i < len && is_name_char(raw[i]) { i += 1 }
+    if i == 0 || is_digit(raw[0]) { return .None }
+    if i < len && raw[i] == '[' {
+        i = subscript_end(raw, i)?
+        if i >= len { return .None }
+        i += 1
+    }
+    if i < len && raw[i] == '+' { i += 1 }
+    if i < len && raw[i] == '=' { .Some(i) } else { .None }
+}
+
+/// The offset of the `]` that closes the bracket at or after `i`, or the end.
+priv fn subscript_end(raw: [u8], i: u32) -> Option<u32> {
+    let k = i
+    let depth: u32 = 0
+    while k.to_u64() < raw.len() {
+        if raw[k] == '[' { depth += 1 }
+        if raw[k] == ']' {
+            depth = depth.saturating_sub(1)
+            if depth == 0 { return .Some(k) }
+        }
+        let .Ok(next) = try syntax.skip_one(raw, k, false) else { return .None }
+        k = next
+    }
+    .Some(k)
+}
+
+/// The offset of the `=` or `+=` after the subscript of `[key]=value` in a compound assignment.
+pub fn keyed(raw: [u8]) -> Option<u32> {
+    let i = subscript_end(raw, 0)?.to_u64()
+    if i + 1 >= raw.len() { return .None }
+    if raw[i + 1] == '=' { return .Some(i.to_u32() + 1) }
+    if raw[i + 1] == '+' && i + 2 < raw.len() && raw[i + 2] == '=' { return .Some(i.to_u32() + 2) }
+    .None
+}
+
+/// A word as `set -x` shows it.
+pub fn trace_word(w: [u8]) -> Vec<u8> {
+    if w.is_empty() { return b"''".to_vec() }
+    for c in w { if !is_alnum(c) && !has_byte("_./-+=:,@%^", c) { return quote(w) } }
+    w.to_vec()
+}
+
+/// Line `n` of `src`, from 0.
+pub fn line_of(src: [u8], n: u32) -> [u8] from { src } {
+    let at: u64 = 0
+    for _ in 0u32..n {
+        at = find_or_end(src, at, '\n') + 1
+        if at > src.len() { return "" }
+    }
+    src[at..find_or_end(src, at, '\n')]
+}

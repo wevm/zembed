@@ -1,0 +1,110 @@
+namespace shell.diff
+
+/// The new text by a unified diff's hunks over the old text, or none if they do not fit it.
+fn patched(old: [Vec<u8>], hunks: [u8]) -> Option<Vec<Vec<u8>>> {
+    let out: Vec<Vec<u8>> = []
+    let at: u64 = 0
+    let i: u64 = 0
+    while i < hunks.len() {
+        let end = shell.find_or_end(hunks, i, '\n')
+        let line = hunks[i..end]
+        i = end + 1
+        if line[0] == '@' {
+            let comma = std.num.min(shell.find_or_end(line, 4, ','), shell.find_or_end(line, 4, ' '))
+            let first = shell.parse_u64(line[4..comma])?
+            // A side without lines names the line before it.
+            let start = if shell.starts(line[comma..], ",0 ") { first } else { first - 1 }
+            while at < start { out.push(old[at].clone()); at += 1 }
+            continue
+        }
+        if line[0] != '+' {
+            if at == old.len() || old[at] != line[1..] { return .None }
+            at += 1
+        }
+        if line[0] != '-' { out.push(line[1..].to_vec()) }
+    }
+    while at < old.len() { out.push(old[at].clone()); at += 1 }
+    .Some(out)
+}
+
+/// The most lines that two texts have in common in order.
+fn common(x: [Vec<u8>], y: [Vec<u8>]) -> u64 {
+    let row: Vec<u64> = Vec.filled(y.len() + 1, 0)
+    for a in x {
+        let corner: u64 = 0
+        for j in 0..y.len() {
+            let above = row[j + 1]
+            row[j + 1] = if a == y[j] { corner + 1 } else { std.num.max(above, row[j]) }
+            corner = above
+        }
+    }
+    row[y.len()]
+}
+
+fn joined(lines: [Vec<u8>]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for line in lines { out.push_bytes(line); out.push('\n') }
+    out
+}
+
+fn lines_of(mut t: std.Tape, most: u64) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    for _ in 0..t.pick(most) { out.push(std.bytes.of_str(["a", "b", "", "f()", " x", "+"][t.pick(6)])) }
+    out
+}
+
+fn diffs_apply(bug: bool) -> verify.Proof<()> {
+    verify.check(.{ name: "diffs", seed: 23, trials: 1500 }) { mut t =>
+        let old = lines_of(mut t, 30)
+        let new = old.clone()
+        if t.bool() { new = lines_of(mut t, 30) } else {
+            for _ in 0..t.pick(4) {
+                let at = t.pick(new.len() + 1)
+                let kept = new[..at].to_vec()
+                for line in lines_of(mut t, 3) { kept.push(line.clone()) }
+                for line in new[std.num.min(at + t.pick(3), new.len())..] { kept.push(line.clone()) }
+                new = kept
+            }
+        }
+        let made = try hunks(joined(old), joined(new), t.pick(4).to_u32())
+        let .Ok(h) = made else { return false }
+        if bug && h.added > 0 { h.added -= 1 }
+        // The differences are the fewest that lead from one text to the other.
+        let both = common(old, new)
+        h.added == new.len() - both && h.removed == old.len() - both && patched(old, h.text) == .Some(new)
+    }
+}
+
+test "hunks lead from the old text to the new" { diffs_apply(false).assert_ok() }
+
+test "the hunk law catches a wrong count" { verify.breaks("count", diffs_apply(true), .{}).assert_caught() }
+
+fn compared(o: Options, old: str, new: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let names: [Vec<u8>; 2] = [b"a".to_vec(), b"b".to_vec()]
+    let differs = try push_files(mut out, o, names, names, std.bytes.of_str(old), std.bytes.of_str(new), "")
+    assert differs is .Ok(_)
+    out
+}
+
+// GNU diffutils 3 prints these.
+test "formats" {
+    let old = "one\ntwo\nthree\nfour\n"
+    let new = "one\n2\nthree\nfour\nfive"
+    assert compared(Options {}, old, new) == b"2c2\n< two\n---\n> 2\n4a5\n> five\n\\ No newline at end of file\n"
+    assert compared(Options { format: .Unified, context: 1 }, old, new) == b"--- a\n+++ b\n@@ -1,4 +1,5 @@\n one\n-two\n+2\n three\n four\n+five\n\\ No newline at end of file\n"
+    assert compared(Options { format: .Context, context: 0 }, old, new) == b"*** a\n--- b\n***************\n*** 2 ****\n! two\n--- 2 ----\n! 2\n***************\n*** 4 ****\n--- 5 ----\n+ five\n\\ No newline at end of file\n"
+    assert compared(Options { format: .Side, width: 20 }, "a\nb\nc\n", "a\nB\n") == b"a\ta\nb     |\tB\nc     <\n"
+}
+
+test "options that ignore differences" {
+    assert compared(Options { fold: true }, "A b\n", "a B\n") == b""
+    assert compared(Options { space_change: true }, "a  b \n", "a b\n") == b""
+    assert compared(Options { space_change: true }, "ab\n", "a b\n") != b""
+    assert compared(Options { all_space: true }, "ab\n", "a b\n") == b""
+    assert compared(Options { blank: true }, "a\n\nb\n", "a\nb\n") == b""
+    assert compared(Options { strip_cr: true }, "a\r\n", "a\n") == b""
+    assert compared(Options { brief: true }, "a\n", "b\n") == b"Files a and b differ\n"
+    assert compared(Options { same: true }, "a\n", "a\n") == b"Files a and b are identical\n"
+    assert compared(Options {}, "a\0\n", "b\n") == b"Binary files a and b differ\n"
+}

@@ -1,0 +1,183 @@
+// Ports src/shell/utils/basic.zig and utils/duration.zig at 6818f0cd: the small stream commands
+// that `env -i` and paths such as `/bin/echo` reach.
+namespace shell.cmd.basic
+
+/// How many leading arguments of `echo` are `-n`, or `None` if one has another option.
+priv fn echo_flags(args: [Vec<u8>]) -> Option<u64> {
+    let n: u64 = 0
+    for arg in args {
+        if arg.len() < 2 || arg[0] != '-' { break }
+        let plain = true
+        for c in arg[1..] {
+            if !shell.has_byte("neE", c) { return .Some(n) }
+            if c != 'n' { plain = false }
+        }
+        if !plain { return .None }
+        n += 1
+    }
+    .Some(n)
+}
+
+/// How many leading arguments of `printenv` are `-0`, or `None` if it has another option.
+priv fn printenv_flags(args: [Vec<u8>]) -> Option<u64> {
+    let n: u64 = 0
+    for arg in args {
+        if arg.len() < 2 || arg[0] != '-' { break }
+        if arg[..] != b"-0" && arg[..] != b"--null" { return .None }
+        n += 1
+    }
+    .Some(n)
+}
+
+/// Seconds with up to nine decimals and a unit, at most a day in all, in nanoseconds.
+pub fn duration(args: [Vec<u8>]) -> Option<u64> {
+    if args.is_empty() || args.len() > 128 { return .None }
+    let total: u64 = 0
+    for arg in args {
+        if arg.is_empty() || arg.len() > 24 { return .None }
+        let suffix = arg[arg.len() - 1]
+        let unit: u64 = match suffix {
+            's' => 1
+            'm' => 60
+            'h' => 3600
+            'd' => 86400
+            c if shell.is_digit(c) => 1
+            _ => return .None
+        }
+        let value = if shell.is_digit(suffix) { arg[..] } else { arg[..arg.len() - 1] }
+        if value.is_empty() { return .None }
+        let dot = shell.index_of(value, '.') ?? value.len()
+        let whole: u64 = 0
+        for c in value[..dot] {
+            if !shell.is_digit(c) { return .None }
+            whole = whole * 10 + (c - '0').to_u64()
+            if whole > 86400 { return .None }
+        }
+        let ns = whole * 1_000_000_000
+        if dot < value.len() {
+            let fraction = value[dot + 1..]
+            if fraction.is_empty() || fraction.len() > 9 { return .None }
+            let scale: u64 = 100_000_000
+            for c in fraction {
+                if !shell.is_digit(c) { return .None }
+                ns += (c - '0').to_u64() * scale
+                scale /= 10
+            }
+        }
+        total += ns * unit
+        if total > 86_400_000_000_000 { return .None }
+    }
+    .Some(total)
+}
+
+priv fn format_accepted(fmt: [u8]) -> bool {
+    let i: u64 = 0
+    while i < fmt.len() {
+        let c = fmt[i]
+        i += 1
+        if c != '%' && c != '\\' { continue }
+        if i == fmt.len() { return false }
+        if fmt[i] == '0' && i + 1 < fmt.len() && shell.is_digit(fmt[i + 1]) { return false }
+        if !shell.has_byte(if c == '%' { "%s" } else { "nrt0\\" }, fmt[i]) { return false }
+        i += 1
+    }
+    true
+}
+
+pub fn accepts(name: [u8], args: [Vec<u8>]) -> bool {
+    if name == b"sleep" { return duration(args) is .Some(0) }
+    if name == b"env" { return args.is_empty() }
+    if name == b"printf" { return !args.is_empty() && format_accepted(args[0]) }
+    if name == b"printenv" { return printenv_flags(args) is .Some(_) }
+    if name == b"cat" { for arg in args { if arg.len() > 1 && arg[0] == '-' { return false } } }
+    if name == b"echo" { return echo_flags(args) is .Some(_) }
+    true
+}
+
+pub fn run(name: [u8], s: shell.Stream, mut w: shell.Sink) -> u8 fails { shell.StreamError } {
+    if name == b"false" { return 1 }
+    if name == b"true" || name == b"sleep" { return 0 }
+    if name == b"printf" { print(s, mut w)? } else if name == b"echo" { echo(s, mut w)? } else if name == b"cat" { cat(s, mut w)? } else {
+        return printenv(s, mut w)?
+    }
+    0
+}
+
+priv fn echo(s: shell.Stream, mut w: shell.Sink) fails { shell.StreamError } {
+    let args = s.args
+    let from = echo_flags(args) ?? 0
+    for i in from..args.len() {
+        if i > from { w.put_byte(' ')? }
+        w.put(args[i])?
+    }
+    if from == 0 { w.put_byte('\n')? }
+}
+
+priv fn cat(s: shell.Stream, mut w: shell.Sink) fails { shell.StreamError } {
+    let args = s.args
+    let rest = s.stdin
+    if args.is_empty() { w.put(rest)? }
+    for arg in args {
+        if arg[..] == b"-" {
+            w.put(rest)?
+            rest = b""
+        } else {
+                    let .Some(data) = find_entry(s.files, arg) else { fail .Denied }
+            w.put(data)?
+        }
+    }
+}
+
+priv fn print(s: shell.Stream, mut w: shell.Sink) fails { shell.StreamError } {
+    let args = s.args
+    let fmt = args[0][..]
+    let next: u64 = 1
+    while true {
+        let start = next
+        let i: u64 = 0
+        while i < fmt.len() {
+            let c = fmt[i]
+            i += 1
+            if c != '%' && c != '\\' { w.put_byte(c)?; continue }
+            let d = fmt[i]
+            i += 1
+            if c == '%' && d != '%' {
+                if next < args.len() {
+                    w.put(args[next])?
+                    next += 1
+                }
+                continue
+            }
+            w.put_byte(match d { 'n' => 10, 't' => 9, 'r' => 13, '0' => 0, _ => c })?
+        }
+        if next == start || next == args.len() { return }
+    }
+}
+
+priv fn printenv(s: shell.Stream, mut w: shell.Sink) -> u8 fails { shell.StreamError } {
+    let args = s.args
+    let env = s.env
+    let skip = printenv_flags(args) ?? 0
+    let end: u8 = if skip > 0 { 0 } else { '\n' }
+    let status: u8 = 0
+    if skip == args.len() {
+        for e in env {
+            w.put(e.name)?
+            w.put_byte('=')?
+            w.put(e.value)?
+            w.put_byte(end)?
+        }
+    }
+    for name in args[skip..] {
+        if find_entry(env, name) is .Some(value) {
+            w.put(value)?
+            w.put_byte(end)?
+        } else { status = 1 }
+    }
+    status
+}
+
+priv fn find_entry(entries: [shell.Entry], name: [u8]) -> Option<[u8]> from { entries } {
+    for i in 0..entries.len() { if entries[i].name[..] == name { return .Some(entries[i].value[..]) } }
+    .None
+}

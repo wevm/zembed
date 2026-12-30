@@ -1,0 +1,370 @@
+// Ports the expressions of src/shell/awk/compile.zig at 540b43a6: operator precedence with a stack
+// of operators, so a nested expression costs an entry of the stack and no call.
+namespace shell.awk
+
+// How tight operators bind. `getline` follows gawk 5.3.
+const ASSIGNMENT: u8 = 1
+const TERNARY: u8 = 2
+const EITHER: u8 = 3
+const BOTH: u8 = 4
+const MEMBERSHIP: u8 = 5
+const MATCHING: u8 = 6
+const RELATION: u8 = 7
+const PIPED: u8 = 8
+const JOINED: u8 = 9
+const SUM: u8 = 10
+const PRODUCT: u8 = 11
+const UNARY: u8 = 12
+const POWER: u8 = 13
+const STEP: u8 = 14
+const READING: u8 = 15
+const FIELD: u8 = 16
+
+/// An entry of the operator stack. The last four are open brackets.
+@derive(Copy)
+enum EntryKind {
+    /// An operator that is one instruction.
+    Plain(Op)
+    /// An assignment, with its index in `ARITHMETIC` unless it is `=`.
+    Assign(Option<u32>)
+    /// `&&` or `||`, whose jump over its right side this is.
+    Logical(u32)
+    Question(u32)
+    Colon(u32)
+    /// A parenthesis. `first` says whether it can open the list of a `print`.
+    Group { first: bool }
+    Subscript(Place)
+    Call(u32)
+    Builtin(u32)
+}
+
+/// `count` is the number of commas inside a bracket.
+@derive(Copy)
+struct Entry { kind: EntryKind, tight: u8 = 0, count: u32 = 0 }
+
+priv fn Entry.is_bracket(e: Entry) -> bool { e.kind is .Group { .. } | .Subscript(_) | .Call(_) | .Builtin(_) }
+
+/// Compiles one expression, which ends at the first token that cannot continue it. `print` says
+/// whether it is an operand of `print`, where `>` and `|` redirect, and `first` whether it is the
+/// first one.
+fn Compiler.expression(mut c: Compiler, print: bool, first: bool) fails { Failure } {
+    let base = c.entries.len()
+    let start = c.here()
+    let wants = true
+    while true {
+        if wants { wants = c.operand(print && first, base, start)?; continue }
+        match c.operator(print, base)? {
+            .Operand => wants = true
+            .Operator => {}
+            .End => break
+        }
+    }
+    while c.entries.len() > base {
+        if c.entries[c.entries.len() - 1].is_bracket() { fail .Syntax }
+        c.reduce()?
+    }
+}
+
+/// Emits the operator on top of the stack.
+priv fn Compiler.reduce(mut c: Compiler) fails { Failure } {
+    let e = c.entries[c.entries.len() - 1]
+    c.entries.truncate(c.entries.len() - 1)
+    match e.kind {
+        .Plain(op) => {
+            if op == .Div || op == .Mod { c.refuse_zero(op)? }
+            c.emit(op, 0, 0)
+        }
+        .Assign(.None) => { c.emit(.Assign, 0, 0) }
+        .Assign(.Some(op)) => { c.emit(.AssignOp, op, 0) }
+        .Logical(jump) => { c.emit(.ToBool, 0, 0); let to = c.here(); c.patch(jump, to) }
+        .Colon(jump) => { let to = c.here(); c.patch(jump, to) }
+        _ => fail .Syntax
+    }
+}
+
+/// Refuses a division of one constant by a zero one, as gawk's parser does when it folds them.
+priv fn Compiler.refuse_zero(c: Compiler, op: Op) fails { Failure } {
+    let n = c.p.code.len()
+    if n < 2 || c.p.code[n - 2].op != .PushNum || c.p.code[n - 1].op != .PushNum { return }
+    if c.p.nums[c.p.code[n - 1].a] == 0.0 { if op == .Div { fail .DivZero } else { fail .ModZero } }
+}
+
+/// Emits the operators that bind tighter than `tight`, or as tight if `left` associates.
+priv fn Compiler.reduce_above(mut c: Compiler, base: u64, tight: u8, left: bool) fails { Failure } {
+    while c.entries.len() > base {
+        let top = c.entries[c.entries.len() - 1]
+        if top.is_bracket() || top.tight < tight || top.tight == tight && !left { return }
+        c.reduce()?
+    }
+}
+
+/// The index of the innermost open bracket above `base`.
+priv fn Compiler.bracket(c: Compiler, base: u64) -> Option<u64> {
+    let k = c.entries.len()
+    while k > base { k -= 1; if c.entries[k].is_bracket() { return .Some(k) } }
+    .None
+}
+
+/// Compiles the token that starts an operand. Returns whether another operand must follow it.
+priv fn Compiler.operand(mut c: Compiler, first: bool, base: u64, start: u32) -> bool fails { Failure } {
+    let t = c.take()
+    match c.tokens[t].tag {
+        .Number => c.push_num(c.tokens[t].num)
+        .Text => { c.p.texts.push(c.tokens[t].text.clone()); c.emit(.PushText, c.p.texts.len().to_u32() - 1, 0) }
+        .Ere => { c.p.regexes.push(c.tokens[t].text.clone()); c.emit(.PushRegex, c.p.regexes.len().to_u32() - 1, 0) }
+        .Name => {
+            if c.peek() == .LeftBracket {
+                c.advance()
+                let v = c.place(c.tokens[t].text.clone())
+                c.entries.push(Entry { kind: .Subscript(v) })
+                return true
+            }
+            c.variable(t)
+        }
+        .Function => {
+            let index = c.function_index(c.tokens[t].text.clone())
+            return c.open_call(.Call(index))?
+        }
+        .Builtin => {
+            let index = builtin_index(c.tokens[t].text) ?? 0
+            if c.peek() == .LeftParen { return c.open_call(.Builtin(index))? }
+            // Only `length` can stand without parentheses, for the length of the record.
+            if BUILTINS[index].1 != .Length { fail .Syntax }
+            c.emit(.Builtin, index, 0)
+        }
+        .Dollar => return c.prefix(.Field, FIELD)
+        .Sub => return c.prefix(.Negate, UNARY)
+        .Add => return c.prefix(.Plus, UNARY)
+        .Not => return c.prefix(.Not, UNARY)
+        .Incr => return c.prefix(.PreIncr, STEP)
+        .Decr => return c.prefix(.PreDecr, STEP)
+        .LeftParen => {
+            let here = c.here()
+            c.entries.push(Entry { kind: .Group { first: first && here == start && c.entries.len() == base } })
+            return true
+        }
+        .KwGetline => {
+            c.entries.push(Entry { kind: .Plain(.GetlineMain), tight: READING })
+            return c.getline_target()
+        }
+        _ => fail .Syntax
+    }
+    false
+}
+
+priv fn Compiler.prefix(mut c: Compiler, op: Op, tight: u8) -> bool {
+    c.entries.push(Entry { kind: .Plain(op), tight })
+    true
+}
+
+/// Returns whether a `getline` names its variable next. One without a variable gets nothing.
+priv fn Compiler.getline_target(mut c: Compiler) -> bool {
+    if c.peek() == .Name || c.peek() == .Dollar { return true }
+    c.emit(.PushNothing, 0, 0)
+    false
+}
+
+/// Opens the arguments of a call. Returns false if there are none.
+priv fn Compiler.open_call(mut c: Compiler, kind: EntryKind) -> bool fails { Failure } {
+    c.expect(.LeftParen)?
+    c.skip_newlines()
+    if c.peek() != .RightParen { c.entries.push(Entry { kind }); return true }
+    c.advance()
+    c.close_call(kind, 0)
+    false
+}
+
+priv fn Compiler.close_call(mut c: Compiler, kind: EntryKind, n: u32) {
+    if kind is .Call(index) { c.emit(.Call, index, n); return }
+    let .Builtin(index) = kind else { return }
+    let f = BUILTINS[index].1
+    // `sub` and `gsub` without a target change the record.
+    if (f == .Sub || f == .Gsub) && n == 2 {
+        c.push_num(0.0)
+        c.emit(.Field, 0, 0)
+        c.emit(.Builtin, index, 3)
+    } else {
+        c.emit(.Builtin, index, n)
+    }
+}
+
+/// What the token after an operand is: an operator before another operand, one after its operand, or
+/// the end of the expression.
+@derive(Copy)
+priv enum Found { Operand, Operator, End }
+
+priv fn Compiler.operator(mut c: Compiler, print: bool, base: u64) -> Found fails { Failure } {
+    let t = c.peek()
+    if binary_of(t) is .Some(b) {
+        if print && t == .Gt && c.bracket(base) is .None { return .End }
+        c.advance()
+        c.reduce_above(base, b.1, b.1 != POWER)?
+        c.entries.push(Entry { kind: .Plain(b.0), tight: b.1 })
+        return .Operand
+    }
+    if assignment_of(t) is .Some(op) {
+        c.advance()
+        c.reduce_above(base, ASSIGNMENT, false)?
+        c.entries.push(Entry { kind: .Assign(op), tight: ASSIGNMENT })
+        return .Operand
+    }
+    match t {
+        .Lt => return c.less(base)?
+        .Pipe => {
+            if c.peek_at(1) != .KwGetline {
+                if print && c.bracket(base) is .None { return .End }
+                fail .Syntax
+            }
+            c.advance()
+            c.advance()
+            c.reduce_above(base, PIPED, true)?
+            c.entries.push(Entry { kind: .Plain(.GetlineCommand), tight: PIPED })
+            return if c.getline_target() { .Operand } else { .Operator }
+        }
+        .KwIn => {
+            c.advance()
+            c.reduce_above(base, MEMBERSHIP, true)?
+            let name = c.take()
+            if c.tokens[name].tag != .Name { fail .Syntax }
+            c.variable(name)
+            c.emit(.InArray, 0, 0)
+            return .Operator
+        }
+        .Question => {
+            c.advance()
+            c.reduce_above(base, TERNARY, false)?
+            let j = c.jump(.JumpFalse)
+            c.entries.push(Entry { kind: .Question(j), tight: TERNARY })
+            c.skip_newlines()
+            return .Operand
+        }
+        .Colon => return c.colon(base)?
+        .And | .Or => {
+            c.advance()
+            let tight = if t == .And { BOTH } else { EITHER }
+            c.reduce_above(base, tight, true)?
+            let j = c.jump(if t == .And { .AndJump } else { .OrJump })
+            c.entries.push(Entry { kind: .Logical(j), tight })
+            c.skip_newlines()
+            return .Operand
+        }
+        .Incr | .Decr => {
+            c.advance()
+            c.reduce_above(base, STEP, true)?
+            c.emit(if t == .Incr { .PostIncr } else { .PostDecr }, 0, 0)
+            return .Operator
+        }
+        .Comma => {
+            let .Some(k) = c.bracket(base) else { return .End }
+            c.advance()
+            while c.entries.len() > k + 1 { c.reduce()? }
+            c.entries[k].count += 1
+            c.skip_newlines()
+            return .Operand
+        }
+        .RightParen | .RightBracket => return c.close(base, t)?
+        .Number | .Text | .Ere | .Name | .Function | .Builtin | .Dollar | .LeftParen => {
+            c.reduce_above(base, JOINED, true)?
+            c.entries.push(Entry { kind: .Plain(.Concat), tight: JOINED })
+            return .Operand
+        }
+        _ => return .End
+    }
+}
+
+/// Compiles `<`, which after a `getline` names its file and otherwise compares.
+priv fn Compiler.less(mut c: Compiler, base: u64) -> Found fails { Failure } {
+    c.advance()
+    c.reduce_above(base, READING + 1, true)?
+    let n = c.entries.len()
+    if n > base && c.entries[n - 1].kind is .Plain(.GetlineMain) {
+        c.entries[n - 1] = Entry { kind: .Plain(.GetlineFile), tight: READING }
+        return .Operand
+    }
+    c.reduce_above(base, RELATION, true)?
+    c.entries.push(Entry { kind: .Plain(.Lt), tight: RELATION })
+    .Operand
+}
+
+/// Compiles `:`, which ends the expression unless a `?` is open.
+priv fn Compiler.colon(mut c: Compiler, base: u64) -> Found fails { Failure } {
+    while c.entries.len() > base {
+        let k = c.entries.len() - 1
+        if c.entries[k].kind is .Question(probe) {
+            c.advance()
+            let j = c.jump(.Jump)
+            let to = c.here()
+            c.patch(probe, to)
+            c.entries[k] = Entry { kind: .Colon(j), tight: TERNARY }
+            c.skip_newlines()
+            return .Operand
+        }
+        if c.entries[k].is_bracket() { return .End }
+        c.reduce()?
+    }
+    .End
+}
+
+/// Closes the innermost bracket. Without one, the token ends the expression.
+priv fn Compiler.close(mut c: Compiler, base: u64, t: Tag) -> Found fails { Failure } {
+    let .Some(k) = c.bracket(base) else { return .End }
+    while c.entries.len() > k + 1 { c.reduce()? }
+    let e = c.entries[k]
+    c.entries.truncate(k)
+    c.advance()
+    let n = e.count + 1
+    match e.kind {
+        .Subscript(v) => {
+            if t != .RightBracket { fail .Syntax }
+            c.emit(if v.local { .LocalElement } else { .GlobalElement }, v.index, n)
+            return .Operator
+        }
+        .Group { first } => {
+            if t != .RightParen { fail .Syntax }
+            if n == 1 { return .Operator }
+            let next = c.peek()
+            if first && (ends_statement(next) || redirect_of(next) != TO_OUTPUT) { c.list = n; return .Operator }
+            if next != .KwIn { fail .Syntax }
+            c.emit(.Join, 0, n)
+        }
+        kind => {
+            if t != .RightParen { fail .Syntax }
+            c.close_call(kind, n)
+        }
+    }
+    .Operator
+}
+
+/// The instruction and the precedence of a binary operator that is one instruction.
+priv fn binary_of(t: Tag) -> Option<(Op, u8)> {
+    .Some(match t {
+        .Add => (.Add, SUM)
+        .Sub => (.Sub, SUM)
+        .Mul => (.Mul, PRODUCT)
+        .Div => (.Div, PRODUCT)
+        .Mod => (.Mod, PRODUCT)
+        .Pow => (.Pow, POWER)
+        .Le => (.Le, RELATION)
+        .Gt => (.Gt, RELATION)
+        .Ge => (.Ge, RELATION)
+        .Eq => (.Eq, RELATION)
+        .Ne => (.Ne, RELATION)
+        .Match => (.Match, MATCHING)
+        .NoMatch => (.NoMatch, MATCHING)
+        _ => return .None
+    })
+}
+
+/// The operator of an assignment: its index in `ARITHMETIC`, or none for `=`.
+priv fn assignment_of(t: Tag) -> Option<Option<u32>> {
+    .Some(match t {
+        .Assign => .None
+        .AddAssign => .Some(0)
+        .SubAssign => .Some(1)
+        .MulAssign => .Some(2)
+        .DivAssign => .Some(3)
+        .ModAssign => .Some(4)
+        .PowAssign => .Some(5)
+        _ => return .None
+    })
+}

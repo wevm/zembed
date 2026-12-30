@@ -1,0 +1,267 @@
+// Ports the command of src/shell/diff.zig at 540b43a6: GNU diffutils 3.10's options, and the
+// comparison of directories. `shell.diff` compares two files and writes their differences.
+namespace shell.cmd.diff
+
+/// The most pairs that a comparison of directories visits.
+const MAX_PAIRS: u64 = 1 << 20
+
+struct Command {
+    options: shell.diff.Options = shell.diff.Options {}
+    new_file: bool = false
+    recursive: bool = false
+    color: bool = false
+    labels: Vec<Vec<u8>> = []
+    excludes: Vec<shell.glob.Pattern> = []
+    /// The options as written, which a comparison of directories repeats before each pair.
+    written: Vec<Vec<u8>> = []
+    files: Vec<Vec<u8>> = []
+}
+
+const LONG: [([u8], u8); 24] = [
+    (b"brief", 'q'), (b"report-identical-files", 's'), (b"new-file", 'N'), (b"recursive", 'r'),
+    (b"ignore-all-space", 'w'), (b"ignore-space-change", 'b'), (b"ignore-case", 'i'), (b"ignore-blank-lines", 'B'),
+    (b"text", 'a'), (b"strip-trailing-cr", 'R'), (b"unified", 'u'), (b"context", 'c'),
+    (b"ignore-matching-lines", 'I'), (b"label", 'L'), (b"exclude", 'x'), (b"color", 'K'), (b"minimal", 'd'),
+    (b"expand-tabs", 't'), (b"side-by-side", 'y'), (b"width", 'W'), (b"show-c-function", 'p'),
+    (b"show-function-line", 'F'), (b"suppress-common-lines", 'S'), (b"left-column", 'l'),
+]
+
+priv fn refuse(mut sh: shell.Shell, parts: [[u8]]) -> Option<u8> needs { shell.Host } {
+    sh.usage(["diff: ", shell.concat(parts), "\ndiff: Try 'diff --help' for more information."])
+    .Some(2)
+}
+
+/// Reads the command line. Returns a status if it is wrong.
+priv fn Command.read(mut c: Command, mut sh: shell.Shell, argv: [Vec<u8>]) -> Option<u8> needs { shell.Host } fails { shell.Error } {
+    let k: u64 = 1
+    let done = false
+    while k < argv.len() {
+        let arg: [u8] = argv[k]
+        k += 1
+        if done || arg.len() < 2 || arg[0] != '-' { c.files.push(arg.to_vec()); continue }
+        if arg == b"--" { done = true; continue }
+        c.written.push(arg.to_vec())
+        if arg[1] == '-' {
+            if c.set_long(mut sh, argv, mut k)? is .Some(status) { return .Some(status) }
+            continue
+        }
+        for i in 1..arg.len() {
+            if !shell.has_byte("UCIxLWF", arg[i]) {
+                if c.set(mut sh, arg[i], .None)? is .Some(status) { return .Some(status) }
+                continue
+            }
+            if i + 1 == arg.len() {
+                if k == argv.len() { return refuse(mut sh, ["option requires an argument -- '", arg[i..], "'"]) }
+                c.written.push(argv[k].clone())
+                k += 1
+            }
+            let value: [u8] = if i + 1 == arg.len() { argv[k - 1] } else { arg[i + 1..] }
+            if c.set(mut sh, arg[i], .Some(value.to_vec()))? is .Some(status) { return .Some(status) }
+            break
+        }
+    }
+    .None
+}
+
+/// Applies the long option before `k`, which moves past a value of its own.
+priv fn Command.set_long(
+    mut c: Command, mut sh: shell.Shell, argv: [Vec<u8>], mut k: u64,
+) -> Option<u8> needs { shell.Host } fails { shell.Error } {
+    let arg: [u8] = argv[k - 1]
+    let eq = shell.find_or_end(arg, 2, '=')
+    let letter: u8 = 0
+    for l in LONG { if l.0 == arg[2..eq] { letter = l.1 } }
+    if letter == 0 { return refuse(mut sh, ["unrecognized option '", arg, "'"]) }
+    let value: Option<Vec<u8>> = if eq < arg.len() { .Some(arg[eq + 1..].to_vec()) } else { .None }
+    if shell.has_byte("ILxWF", letter) && value is .None {
+        if k == argv.len() { return refuse(mut sh, ["option '", arg, "' requires an argument"]) }
+        value = .Some(argv[k].clone())
+        c.written.push(argv[k].clone())
+        k += 1
+    }
+    if value is .Some(_) && letter == 'u' { letter = 'U' }
+    if value is .Some(_) && letter == 'c' { letter = 'C' }
+    c.set(mut sh, letter, value)?
+}
+
+/// Applies one option. Returns a status if it is wrong.
+priv fn Command.set(
+    mut c: Command, mut sh: shell.Shell, letter: u8, value: Option<Vec<u8>>,
+) -> Option<u8> needs { shell.Host } fails { shell.Error } {
+    let v: [u8] = match value { .Some(v) => v, .None => "" }
+    match letter {
+        'u' => c.options.format = .Unified
+        'c' => c.options.format = .Context
+        'U' | 'C' => {
+            c.options.format = if letter == 'U' { .Unified } else { .Context }
+            let .Some(n) = shell.parse_u32(v) else { return refuse(mut sh, ["invalid context length '", v, "'"]) }
+            c.options.context = n
+        }
+        'q' => c.options.brief = true
+        's' => c.options.same = true
+        'N' => c.new_file = true
+        'r' => c.recursive = true
+        'w' => c.options.all_space = true
+        'b' => c.options.space_change = true
+        'i' => c.options.fold = true
+        'B' => c.options.blank = true
+        'a' => c.options.text = true
+        'R' => c.options.strip_cr = true
+        'd' | 't' => {}
+        'K' => c.color = v == b"always"
+        'p' => c.options.heads = .Letters
+        'F' => {
+            let src = shell.regex.from_basic(v)
+            let .Ok(re) = try shell.regex.compile(src, false) else { return bad_regex(mut sh, src) }
+            c.options.heads = .Matching(re)
+        }
+        'y' => c.options.format = .Side
+        'S' => c.options.suppress_common = true
+        'l' => c.options.left_column = true
+        'W' => {
+            let .Some(n) = shell.parse_u32(v) else { return refuse(mut sh, ["invalid width '", v, "'"]) }
+            c.options.width = n
+        }
+        'I' => {
+            let .Ok(re) = try shell.regex.compile(shell.regex.from_basic(v), false) else { return bad_regex(mut sh, v) }
+            c.options.ignore = .Some(re)
+        }
+        'L' => c.labels.push(v.to_vec())
+        'x' => {
+            let .Ok(p) = try shell.glob.compile(v, "", shell.glob.Mode {}) else { return .Some(2) }
+            c.excludes.push(p)
+        }
+        _ => return refuse(mut sh, ["invalid option -- '", [letter], "'"])
+    }
+    .None
+}
+
+priv fn bad_regex(mut sh: shell.Shell, src: [u8]) -> Option<u8> needs { shell.Host } {
+    sh.usage(["diff: ", src, ": invalid regular expression"])
+    .Some(2)
+}
+
+/// Runs `diff`. Returns 0 if the inputs match, 1 if they differ, and 2 on trouble.
+pub fn run(mut sh: shell.Shell, argv: [Vec<u8>]) -> u8 needs { shell.Host } fails { shell.Error } {
+    let c = Command {}
+    if c.read(mut sh, argv)? is .Some(status) { return status }
+    match c.files.len() {
+        0 => return refuse(mut sh, ["missing operand after 'diff'"]) ?? 2
+        1 => return refuse(mut sh, ["missing operand after '", c.files[0], "'"]) ?? 2
+        2 => {}
+        _ => return refuse(mut sh, ["extra operand '", c.files[2], "'"]) ?? 2
+    }
+    let names = [c.files[0].clone(), c.files[1].clone()]
+    let dirs = [names[0][..] != b"-" && sh.is_dir(names[0]), names[1][..] != b"-" && sh.is_dir(names[1])]
+    let out: Vec<u8> = []
+    let differ = if dirs[0] && dirs[1] {
+        c.push_tree(mut sh, mut out, names)?
+    } else {
+        // A directory against a file compares the file of the same name inside it.
+        for k in 0u64..2 {
+            if dirs[k] { names[k] = shell.concat([shell.trim_right(names[k], "/"), "/", shell.base_name(names[1 - k])]) }
+        }
+        let .Some(old) = c.contents(mut sh, names[0], names[1])? else { return 2 }
+        let .Some(new) = c.contents(mut sh, names[1], names[0])? else { return 2 }
+        c.push_pair(mut sh, mut out, names, old, new, "")?
+    }
+    sh.write(1, if c.color { shell.diff.painted(c.options.format, out) } else { out })?
+    if differ { 1 } else { 0 }
+}
+
+/// Reads an operand. With `-N` a file that exists only on the other side reads as empty.
+priv fn Command.contents(
+    c: Command, mut sh: shell.Shell, name: [u8], other: [u8],
+) -> Option<Vec<u8>> needs { shell.Host } fails { shell.Error } {
+    if name == b"-" { return .Some(sh.take_input()) }
+    let read = try sh.read_path(name)
+    if read is .Ok(data) { return .Some(data.clone()) }
+    if read is .Err(.File(.NotFound)) && c.new_file && sh.exists(other) { return .Some([]) }
+    sh.usage(["diff: ", name, ": No such file or directory"])
+    .None
+}
+
+/// Appends the comparison of two files.
+priv fn Command.push_pair(
+    c: Command, mut sh: shell.Shell, mut out: Vec<u8>, names: [Vec<u8>; 2], old: [u8], new: [u8], prefix: [u8],
+) -> bool needs { shell.Host } fails { shell.Error } {
+    let heads: [Vec<u8>; 2] = [[], []]
+    if c.options.format == .Unified || c.options.format == .Context { heads = [c.head(mut sh, names, 0), c.head(mut sh, names, 1)] }
+    shell.diff.push_files(mut out, c.options, names, heads, old, new, prefix)?
+}
+
+/// The text of a header line: the label, or the name and the time of the file.
+priv fn Command.head(c: Command, mut sh: shell.Shell, names: [Vec<u8>; 2], k: u64) -> Vec<u8> needs { shell.Host } {
+    if k < c.labels.len() { return c.labels[k].clone() }
+    let st: Option<shell.Stat> = if names[k][..] == b"-" { .None } else { sh.stat(names[k]) }
+    let ns = if st is .Some(s) { s.meta.mtime } else { 0 }
+    let out = names[k].clone()
+    out.push('\t')
+    shell.strftime(mut out, "%Y-%m-%d %H:%M:%S.", shell.div_floor(ns, 1_000_000_000))
+    shell.push_padded(mut out, shell.mod_floor(ns, 1_000_000_000), 9, '0')
+    out.push_bytes(" +0000")
+    out
+}
+
+/// A pair of directories and the next name it reaches.
+priv struct Level { left: Vec<u8>, right: Vec<u8>, names: Vec<Vec<u8>>, at: u64 = 0 }
+
+/// The names in either directory, sorted, without excluded ones.
+priv fn Command.level(c: Command, mut sh: shell.Shell, left: [u8], right: [u8]) -> Level needs { shell.Host } {
+    let names: Vec<Vec<u8>> = []
+    for name in sh.list_dir(left) { if !c.excludes_name(name) { names.push(name.clone()) } }
+    for name in sh.list_dir(right) { if !c.excludes_name(name) { names.push(name.clone()) } }
+    names.sort()
+    names.dedup()
+    Level { left: left.to_vec(), right: right.to_vec(), names }
+}
+
+priv fn Command.excludes_name(c: Command, name: [u8]) -> bool {
+    for p in c.excludes { if shell.glob.matches(p, name, false) { return true } }
+    false
+}
+
+/// Appends the comparison of two directories in the order of their names.
+priv fn Command.push_tree(
+    c: Command, mut sh: shell.Shell, mut out: Vec<u8>, top: [Vec<u8>; 2],
+) -> bool needs { shell.Host } fails { shell.Error } {
+    let prefix = b"diff ".to_vec()
+    for w in c.written { shell.diff.push_quoted(mut prefix, w); prefix.push(' ') }
+    let stack = [c.level(mut sh, top[0], top[1])].to_vec()
+    let differ = false
+    for _ in 0..MAX_PAIRS {
+        if stack.is_empty() { return differ }
+        let last = stack.len() - 1
+        if stack[last].at == stack[last].names.len() { stack.truncate(last); continue }
+        let name = stack[last].names[stack[last].at].clone()
+        stack[last].at += 1
+        let paths = [
+            shell.concat([shell.trim_right(stack[last].left, "/"), "/", name]),
+            shell.concat([shell.trim_right(stack[last].right, "/"), "/", name]),
+        ]
+        let found = [sh.exists(paths[0]), sh.exists(paths[1])]
+        let dir = [found[0] && sh.is_dir(paths[0]), found[1] && sh.is_dir(paths[1])]
+        if dir[0] && dir[1] {
+            if c.recursive { stack.push(c.level(mut sh, paths[0], paths[1])) } else {
+                shell.diff.push_all(mut out, ["Common subdirectories: ", paths[0], " and ", paths[1], "\n"])
+            }
+            continue
+        }
+        if found[0] && found[1] && dir[0] != dir[1] {
+            let kinds: [str; 2] = if dir[0] { ["directory", "regular file"] } else { ["regular file", "directory"] }
+            shell.diff.push_all(mut out, ["File ", paths[0], " is a ", kinds[0], " while file ", paths[1], " is a ", kinds[1], "\n"])
+            differ = true
+            continue
+        }
+        if !(found[0] && found[1]) && (!c.new_file || dir[0] || dir[1]) {
+            let parent: [u8] = if found[0] { stack[last].left } else { stack[last].right }
+            shell.diff.push_all(mut out, ["Only in ", parent, ": ", name, "\n"])
+            differ = true
+            continue
+        }
+        let old: Vec<u8> = if found[0] { sh.read_path(paths[0]) ?? [] } else { [] }
+        let new: Vec<u8> = if found[1] { sh.read_path(paths[1]) ?? [] } else { [] }
+        if c.push_pair(mut sh, mut out, paths, old, new, prefix)? { differ = true }
+    }
+    fail .Limit
+}

@@ -1,0 +1,135 @@
+// A map from byte strings, in the slot order of `std.StringHashMapUnmanaged` of Zig 0.17.1
+// (lib/std/hash_map.zig), since `declare`, `alias` and an associative array print in that order.
+//
+// `marks` holds one byte per slot and `refs` the entry of each used slot. The entries lie dense in
+// one vector, so a slot costs five bytes and a clone copies no empty ones.
+namespace shell
+
+const FREE: u8 = 0
+const TOMBSTONE: u8 = 1
+const USED: u8 = 0x80
+
+struct TableEntry<V> { key: Vec<u8>, slot: u32, hash: u64, value: V }
+
+pub struct Table<V> { marks: Vec<u8> = [], refs: Vec<u32> = [], entries: Vec<TableEntry<V>> = [], available: u32 = 0 }
+
+pub fn Table.new<V>() -> Table<V> { Table {} }
+
+@inline
+pub fn Table.len<V>(t: Table<V>) -> u64 { t.entries.len() }
+
+/// The number of slots. Slot `i` of a walk is empty where `entry_at` returns none.
+@inline
+pub fn Table.slots<V>(t: Table<V>) -> u64 { t.marks.len() }
+
+/// The entry in slot `i`, for a walk in Zig's order.
+@inline
+pub fn Table.entry_at<V>(t: Table<V>, i: u64) -> Option<u64> {
+    if t.marks[i] < USED { .None } else { .Some(t.refs[i].to_u64()) }
+}
+
+@inline
+pub fn Table.key<V>(t: Table<V>, entry: u64) -> [u8] { t.entries[entry].key }
+@inline
+pub fn Table.value<V>(t: Table<V>, entry: u64) -> view V { t.entries[entry].value }
+
+/// The entry that holds `key`. The next insertion or removal ends its use.
+pub fn Table.find<V>(t: Table<V>, key: [u8]) -> Option<u64> {
+    if t.entries.is_empty() { return .None }
+    let hash = shell.wyhash.hash(key, 0)
+    let mask = t.marks.len() - 1
+    let want = USED | (hash >> 57).to_u8()
+    let i = hash & mask
+    for _ in 0..t.marks.len() {
+        let mark = t.marks[i]
+        if mark == FREE { return .None }
+        if mark == want {
+            let at = t.refs[i].to_u64()
+            if t.entries[at].hash == hash && t.entries[at].key[..] == key { return .Some(at) }
+        }
+        i = (i + 1) & mask
+    }
+    .None
+}
+
+@inline
+pub fn Table.has<V>(t: Table<V>, key: [u8]) -> bool { t.find(key) is .Some(_) }
+
+@inline
+pub fn Table.get<V>(t: Table<V>, key: [u8]) -> Option<view V> from { t } {
+    match t.find(key) { .Some(at) => .Some(t.entries[at].value), .None => .None }
+}
+
+/// Stores `value` under `key` and returns its entry.
+pub fn Table.put<V>(mut t: Table<V>, key: [u8], move value: V) -> u64 {
+    t.make_room()
+    if t.find(key) is .Some(at) {
+        t.entries[at].value = value
+        return at
+    }
+    let hash = shell.wyhash.hash(key, 0)
+    let mask = t.marks.len() - 1
+    let i = hash & mask
+    while t.marks[i] >= USED { i = (i + 1) & mask }
+    t.available -= 1
+    let at = t.entries.len()
+    t.marks[i] = USED | (hash >> 57).to_u8()
+    t.refs[i] = at.to_u32()
+    t.entries.push(TableEntry { key: key.to_vec(), slot: i.to_u32(), hash, value })
+    at
+}
+
+/// Removes `key`. Returns false where the table lacks it.
+pub fn Table.remove<V>(mut t: Table<V>, key: [u8]) -> bool {
+    let .Some(at) = t.find(key) else { return false }
+    t.marks[t.entries[at].slot] = TOMBSTONE
+    t.available += 1
+    let last = t.entries.len() - 1
+    let _ = try t.entries.swap_remove(at)
+    if at != last { t.refs[t.entries[at].slot] = at.to_u32() }
+    true
+}
+
+pub fn Table.clear<V>(mut t: Table<V>) { t = Table {} }
+
+/// Grows a full table. Zig does so before it looks for the key, so an update may grow one too.
+pub fn Table.make_room<V>(mut t: Table<V>) {
+    if t.available == 0 { t.grow() }
+}
+
+priv fn slots_for(size: u64) -> u64 {
+    let want = size * 100 / 80 + 1
+    let cap: u64 = 1
+    while cap < want { cap *= 2 }
+    cap
+}
+
+priv fn Table.grow<V>(mut t: Table<V>) {
+    let load = t.marks.len() * 80 / 100 - t.available.to_u64()
+    t.rehash(std.num.max(slots_for(load + 1), 8))
+}
+
+// Places every entry in `cap` fresh slots, in slot order.
+priv fn Table.rehash<V>(mut t: Table<V>, cap: u64) {
+    let old_marks = std.mem.replace(mut t.marks, Vec.zeroed_u8(cap))
+    let old = std.mem.replace(mut t.refs, Vec.filled(cap, 0u32))
+    let mask = cap - 1
+    for k in 0..old_marks.len() {
+        if old_marks[k] < USED { continue }
+        let at = old[k].to_u64()
+        let i = t.entries[at].hash & mask
+        while t.marks[i] != FREE { i = (i + 1) & mask }
+        t.marks[i] = old_marks[k]
+        t.refs[i] = at.to_u32()
+        t.entries[at].slot = i.to_u32()
+    }
+    t.available = (cap * 80 / 100 - t.entries.len()).to_u32()
+}
+
+/// A copy in the fewest slots that hold the entries, as Zig's `clone` makes one.
+pub fn Table.duplicate<V: std.Clone>(t: Table<V>) -> Table<V> {
+    if t.entries.is_empty() { return Table {} }
+    let out = Table { marks: t.marks.clone(), refs: t.refs.clone(), entries: t.entries.clone(), available: 0 }
+    out.rehash(slots_for(t.entries.len()))
+    out
+}
