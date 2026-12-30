@@ -184,6 +184,8 @@ pub fn Vars.depth(s: Vars) -> u32 { s.temps.len().to_u32() - 1 }
 @inline
 pub fn Vars.find(s: Vars, name: [u8]) -> Option<u64> { s.map.find(name) }
 
+/// The variable at `i`. Blood 0.0.26 copies a field of a returned view where a call takes it, as in
+/// `pair_index(vars.at(i).pairs, key)`: go through `vars.map.entries[i].value` or a `let` there.
 @inline
 pub fn Vars.at(s: Vars, i: u64) -> view Var { s.map.entries[i].value }
 

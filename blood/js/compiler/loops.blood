@@ -220,23 +220,28 @@ priv fn for_update_last(mut c: Compiler, head: u64, top: u32, exit: u32) fails {
 }
 
 /// Whether the `for` head at the cursor holds an assignment target and then `of` or `in` at
-/// its top level, before any `;`. Leaves the cursor at that `of` or `in`.
+/// its top level, before any `;` or unmatched closing bracket. Leaves the cursor at that `of` or
+/// `in`, or where the scan stopped.
 priv fn for_target_ahead(mut c: Compiler) -> bool fails { Error } {
     let depth: u32 = 0
     let consequent: u32 = 0
-    let after_dot = false
+    let prev = js.lexer.Token {}
+    let value = false
     let first = true
     while c.tok.kind != .Eof {
         if depth == 0 && c.is("?") { consequent += 1 }
         if depth == 0 && c.is(":") && consequent > 0 { consequent -= 1 }
+        let after_dot = c.follows(prev, ".") || c.follows(prev, "?.")
         if depth == 0 && consequent == 0 && !first && !after_dot && (c.is("of") || c.is("in")) { return true }
-        if depth == 0 && (c.is(";") || c.is(")") || c.is("=")) { return false }
-        // A closer without an opener is a syntax error the parse after this scan reports. The
-        // depth wraps below 0 there, so the scan runs on as it does inside brackets.
-        if c.is("[") || c.is("{") || c.is("(") { depth = depth.wrapping_add(1) }
-        if c.is("]") || c.is("}") || c.is(")") { depth = depth.wrapping_sub(1) }
-        after_dot = c.is(".") || c.is("?.")
+        let closes = c.is("]") || c.is("}") || c.is(")")
+        if depth == 0 && (closes || c.is(";") || c.is("=")) { return false }
+        if c.is("[") || c.is("{") || c.is("(") { depth += 1 }
+        if closes { depth -= 1 }
+        // A regular expression can hold brackets and quotes that are not tokens.
+        if !value && (c.is("/") || c.is("/=")) { c.tok = js.lexer.regexp(c.src, mut c.lex, c.tok.start) }
         if c.tok.kind == .TemplateHead { c.skip_template()? }
+        value = c.ends_value(prev, value)
+        prev = c.tok
         c.advance()?
         first = false
     }

@@ -136,7 +136,7 @@ priv fn run_block(mut vm: js.Vm, f: js.Frame, target: u32, len: u32, count: u32)
         if !t.carries_numbers(outputs) { return }
         if pending_cost != 0 {
             for i in 0..SLOTS.to_u64() {
-                if t.inputs[i] != 0 { vm.stack[f.base.to_u64() + i] = pending[i] }
+                if t.inputs[i] != 0 { vm.stack[f.base.to_u64() + i] = pending[i].raw }
             }
             vm.fuel -= pending_cost
         }
@@ -340,7 +340,7 @@ priv fn Trace.element(mut t: Trace, mut vm: js.Vm, method: bool) -> bool {
 
 priv fn Trace.enter(mut t: Trace, vm: js.Vm, method: bool, argc: u32) -> bool {
     let parent = t.calls[t.depth.to_u64()]
-    if t.depth + 1 == MAX_DEPTH || (vm.fp + t.depth).to_u64() >= vm.frames.len() { return false }
+    if t.depth + 1 == MAX_DEPTH || vm.fp + t.depth >= vm.frame_limit { return false }
     let args = t.sp - argc
     let callee = t.stack[(args - 1).to_u64()]
     let v = t.value(callee)

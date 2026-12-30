@@ -1,0 +1,36 @@
+#!/bin/sh
+# blood/tools/toolchain.sh [DIST] - install the Blood compiler Zembed pins: the wevm/blood fork.
+#
+# DIST is a folder with the archive and SHA256SUMS.txt of an earlier build of the pinned commit.
+# Without it the script builds the commit, about 17 minutes on 4 cores, and needs clang and lld 22
+# ($BLOOD_CC). It replaces the 0.0.26 release in ~/.blood, since the fork keeps that version number.
+set -eu
+commit=57b3d0ff06d7d2ad745191b89f6e8bd34103271e
+version=0.0.26
+home=$HOME/.blood/toolchains/v$version
+stamp=$home/zembed-commit
+
+if [ -f "$stamp" ] && [ "$(cat "$stamp")" = "$commit" ]; then exit 0; fi
+
+work=$(mktemp -d "${TMPDIR:-/tmp}/zembed-blood.XXXXXX")
+trap 'rm -rf "$work"' EXIT
+trap 'exit 130' INT TERM
+git init -q "$work/blood"
+git -C "$work/blood" fetch -q --depth 1 https://github.com/wevm/blood "$commit"
+git -C "$work/blood" checkout -q FETCH_HEAD
+
+dist=${1:-}
+if [ -z "$dist" ]; then
+    dist=$work/dist
+    sh "$work/blood/tools/build-zembed-toolchain.sh" "$dist"
+fi
+set -- "$dist"/blood-"$version"-*.tar.gz
+[ $# -eq 1 ] && [ -f "$1" ] || { echo "toolchain: no single archive in $dist" >&2; exit 1; }
+
+rm -rf "$home"
+sh "$work/blood/tools/install/install.sh" --version "$version" --repo wevm/blood \
+    --archive "$1" --checksums "$dist/SHA256SUMS.txt"
+case "$("$HOME/.blood/bin/blood" --version)" in
+    *"wevm/blood zembed"*) echo "$commit" >"$stamp" ;;
+    *) echo "toolchain: the installed compiler is not the fork" >&2; exit 1 ;;
+esac

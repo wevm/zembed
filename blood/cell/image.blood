@@ -64,7 +64,7 @@ pub fn build_image(linked: Image, memory_bytes: u64, scripts: [[u8]], mut messag
     c.vm.heap.frozen = 0
     c.vm.pinned = 0
     // An image records its setup on English alone, so a native and a Wasm build record alike.
-    c.limits.locales = 0
+    c.limits.locales = ENGLISH
     c.vm.compiles = true
     c.bind()
     c.vm.fuel = js.setup.RUNTIME_FUEL
@@ -88,4 +88,26 @@ fn Cell.run_setup(mut c: Cell, script: [u8], mut probe: js.setup.Probe, mut mess
         c.answer_ask()
         progress = js.setup.proceed(mut c.vm, mut probe, mut message)?
     }
+}
+
+/// The source of the deferred script whose index `request` holds in decimal, or none. `scripts`
+/// holds each of an image's deferred scripts after its length and its compressed length, as the
+/// image's builder wrote them, for a layer's `Host.image_script`.
+pub fn deferred_script(scripts: [u8], request: [u8]) -> Option<Vec<u8>> {
+    let at: u64 = 0
+    let i: u64 = 0
+    while scripts.len() - at >= 8 {
+        let len = std.bytes.load_u32_le(scripts, at).to_u64()
+        let size = std.bytes.load_u32_le(scripts, at + 4).to_u64()
+        at += 8
+        if request.eq("${i}") {
+            assert len <= 16 << 20
+            let out = std.Vec.zeroed_u8(len)
+            if !js.lzma.decompress(scripts[at..at + size], mut out) { return .None }
+            return .Some(out)
+        }
+        at += size
+        i += 1
+    }
+    .None
 }

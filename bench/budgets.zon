@@ -191,7 +191,8 @@
     // The GitHub mount's `history`, as in the core module above, with links, submodules and
     // `shallow` in `git` and base64 for binary file replies in a script's journal, took it to
     // 3,139,987.
-    .core_sh_wasm_bytes = 3_141_000,
+    // Named pipes that open again after a restore took it from 3,140,797 to 3,141,092.
+    .core_sh_wasm_bytes = 3_141_500,
     // The same core with the shell and Python, which `python()` selects. It was 3,188,598 bytes
     // packed when Python landed, 479,967 bytes over the shell module, with the shell's room.
     // Running CPython's regression suite took it to 4,008,779 bytes: green threads, loopback
@@ -315,5 +316,6 @@
     // The GitHub mount's `history`, as in the two modules above, took it from 6,209,465 to
     // 6,248,442.
     // One rule for a `/` in skipped code, as above, took it from 6,248,723 to 6,249,229.
-    .core_py_wasm_bytes = 6_249_500,
+    // Named pipes that open again, as in the shell module, took it from 6,249,253 to 6,249,545.
+    .core_py_wasm_bytes = 6_250_000,
 }

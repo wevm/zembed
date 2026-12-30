@@ -1,0 +1,209 @@
+namespace intl.intl_tests
+
+test "every operation writes the replies of the Zig formatter" {
+    let world = provide { std.sys.SystemFs } { intl.world_tests.files(intl.world_tests.ALL) }
+    let all = intl.vectors_tests.CALLS
+    let at: u64 = 0
+    let count: u64 = 0
+    while at < all.len() {
+        let n = std.bytes.load_u16_le(all, at).to_u64()
+        let m = std.bytes.load_u16_le(all, at + 2).to_u64()
+        at += 4
+        let got = world.reply(all[at..at + n])
+        assert std.bytes.eq(got, all[at + n..at + n + m])
+        at += n + m
+        count += 1
+    }
+    assert count > 1000
+}
+
+const LOCALES: str = "en ar de de-AT ja zh pl hi fr-CH"
+
+fn one(mut t: std.Tape, list: [str]) -> str { list[t.pick(list.len())].clone() }
+
+fn add(mut out: Vec<u8>, name: str, value: [u8]) {
+    if !out.is_empty() { out.push(1) }
+    out.push_bytes(name)
+    out.push(2)
+    out.push_bytes(value)
+}
+
+const TAGS: [str; 12] = ["en", "ar", "de", "de-AT", "ja", "zh", "pl", "hi", "fr-CH", "ar-EG-u-nu-latn", "de-u-nu-thai", "ja-JP-u-ca-japanese"]
+const STYLES: [str; 6] = ["decimal", "percent", "currency", "currency", "unit", "unit"]
+const NOTATIONS: [str; 4] = ["standard", "scientific", "engineering", "compact"]
+const SIGNS: [str; 5] = ["auto", "never", "always", "exceptZero", "negative"]
+const CURRENCIES: [str; 5] = ["USD", "EUR", "JPY", "INR", "KWD"]
+const DISPLAYS: [str; 4] = ["code", "symbol", "narrowSymbol", "name"]
+const UNITS: [str; 6] = ["meter", "liter-per-kilometer", "celsius", "percent", "day", "mile-per-hour"]
+const WIDTHS: [str; 3] = ["long", "short", "narrow"]
+const NUMBERS: [str; 14] = ["0", "-0", "1", "-1", "2", "5", "0.5", "1234.5678", "-1234567.891", "99999.5", "1e21", "NaN", "Infinity", "-Infinity"]
+
+fn number_options(mut t: std.Tape) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let style = one(mut t, STYLES)
+    add(mut out, "style", style)
+    if style == "currency" {
+        add(mut out, "currency", one(mut t, CURRENCIES))
+        add(mut out, "currencyDisplay", one(mut t, DISPLAYS))
+        if t.pick(2) == 1 { add(mut out, "currencySign", "accounting") }
+    }
+    if style == "unit" {
+        add(mut out, "unit", one(mut t, UNITS))
+        add(mut out, "unitDisplay", one(mut t, WIDTHS))
+    }
+    if t.pick(2) == 1 { add(mut out, "notation", one(mut t, NOTATIONS)) }
+    if t.pick(3) == 1 { add(mut out, "maximumSignificantDigits", std.bytes.of_str("${t.uint_span(1, 21)}")) }
+    if t.pick(2) == 1 { add(mut out, "signDisplay", one(mut t, SIGNS)) }
+    out
+}
+
+const DATE_PARTS: [str; 7] = ["year", "month", "day", "hour", "minute", "second", "weekday"]
+const CALENDARS: [str; 8] = ["gregory", "buddhist", "chinese", "hebrew", "islamic-umalqura", "japanese", "persian", "coptic"]
+const ZONES: [str; 5] = ["UTC", "America/New_York", "Asia/Kolkata", "+05:45", "Europe/London"]
+
+fn date_options(mut t: std.Tape) -> Vec<u8> {
+    let out: Vec<u8> = []
+    if t.pick(3) == 0 { add(mut out, "calendar", one(mut t, CALENDARS)) }
+    add(mut out, "timeZone", one(mut t, ZONES))
+    if t.pick(3) == 0 {
+        add(mut out, "dateStyle", one(mut t, ["full", "long", "medium", "short"]))
+        if t.pick(2) == 0 { add(mut out, "timeStyle", one(mut t, ["full", "long", "medium", "short"])) }
+    } else {
+        for i in 0..DATE_PARTS.len() {
+            if t.pick(2) == 0 { continue }
+            add(mut out, DATE_PARTS[i], if i == 6 { one(mut t, WIDTHS) } else { "numeric" })
+        }
+        if t.pick(4) == 0 { add(mut out, "timeZoneName", one(mut t, ["short", "long", "shortOffset", "longGeneric"])) }
+    }
+    add(mut out, "@required", "any")
+    add(mut out, "@defaults", "date")
+    out
+}
+
+/// The text of encoded parts.
+fn joined(parts: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let it = intl.Fields {}
+    while it.next(parts, 1) is .Some(part) {
+        let .Some(mid) = std.bytes.find_byte_opt(part, 2) else { continue }
+        out.push_bytes(part[mid + 1..])
+    }
+    out
+}
+
+@derive(Show)
+struct Format { kind: str, tag: str, raw: Vec<u8>, x: str, y: str }
+
+fn format(mut t: std.Tape) -> Format {
+    let is_date = t.pick(2) == 1
+    let x = if is_date { "${t.uint_span(0, 1 << 42)}" } else { one(mut t, NUMBERS) }
+    let y = if t.pick(2) == 0 { "" } else if is_date { "${t.uint_span(0, 1 << 42)}" } else { one(mut t, NUMBERS) }
+    Format {
+        kind: if is_date { "DateTimeFormat" } else { "NumberFormat" },
+        tag: one(mut t, TAGS),
+        raw: if is_date { date_options(mut t) } else { number_options(mut t) },
+        x,
+        y,
+    }
+}
+
+/// Whether the parts of a format, joined, are its text, and both refuse alike.
+fn agrees(world: intl.world_tests.Files, f: Format) -> bool {
+    let spec = world.resolve(f.kind, f.tag, f.raw)
+    let whole = world.ask(["f", f.kind, spec, f.x, f.y, ""])
+    let parts = world.ask(["f", f.kind, spec, f.x, f.y, "1"])
+    if whole[0] != 'v' { return std.bytes.eq(whole, parts) }
+    parts[0] == 'v' && std.bytes.eq(joined(parts[1..]), whole[1..])
+}
+
+test "the parts of a number, a date or a range join to its text" (seed: u64) {
+    let world = provide { std.sys.SystemFs } { intl.world_tests.files(LOCALES) }
+    verify.property(.{ name: "intl_parts", seed, trials: 600 }) { mut t => agrees(world, format(mut t)) }
+}
+
+test "a part that loses its last byte is caught" {
+    let world = provide { std.sys.SystemFs } { intl.world_tests.files(LOCALES) }
+    let proof = verify.check(.{ name: "intl_parts", seed: 1, trials: 100 }) { mut t =>
+        let f = format(mut t)
+        let spec = world.resolve(f.kind, f.tag, f.raw)
+        let parts = world.ask(["f", f.kind, spec, f.x, "", "1"])
+        let whole = world.ask(["f", f.kind, spec, f.x, "", ""])
+        std.bytes.eq(joined(parts[1..parts.len() - 1]), whole[1..])
+    }
+    verify.breaks("last_byte", proof, .{}).assert_caught()
+}
+
+/// The digits of a plain English number, without its groups.
+fn ungrouped(text: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for b in text { if b != ',' { out.push(b) } }
+    out
+}
+
+test "an English number without its groups reads back as the number" (seed: u64) {
+    let world = provide { std.sys.SystemFs } { intl.world_tests.files("en") }
+    let spec = world.resolve("NumberFormat", "en", "maximumFractionDigits\x0220")
+    verify.property(.{ name: "intl_number", seed, trials: 2000 }) { mut t =>
+        let whole = t.uint_span(0, 1 << 53)
+        let scales: [f64; 4] = [1.0, 10.0, 1000.0, 4096.0]
+        let x = whole.to_f64() / scales[t.pick(4)]
+        let text = world.value(["f", "NumberFormat", spec, "${x}", "", ""])
+        intl.parse_float(ungrouped(text)) == x
+    }
+}
+
+/// The time value an English `M/D/YYYY, H:MM:SS.mmm` in 24-hour UTC writes.
+fn time_of(text: [u8]) -> i64 {
+    let n: [i64; 7] = [0; 7]
+    let k: u64 = 0
+    for i in 0..text.len() {
+        if intl.is_digit(text[i]) { n[k] = n[k] * 10 + (text[i] - '0').to_i64() } else if i > 0 && intl.is_digit(text[i - 1]) { k += 1 }
+    }
+    let days = intl.tz.days_from_civil(n[2], n[0].to_u32(), n[1].to_u32())
+    (((days * 24 + n[3]) * 60 + n[4]) * 60 + n[5]) * 1000 + n[6]
+}
+
+test "an English date and time reads back as the instant" (seed: u64) {
+    let world = provide { std.sys.SystemFs } { intl.world_tests.files("en") }
+    let raw: Vec<u8> = []
+    for name in ["year", "month", "day", "hour", "minute", "second"] { add(mut raw, name, "numeric") }
+    add(mut raw, "fractionalSecondDigits", "3")
+    add(mut raw, "hourCycle", "h23")
+    add(mut raw, "timeZone", "UTC")
+    let spec = world.resolve("DateTimeFormat", "en-US", raw)
+    verify.property(.{ name: "intl_date", seed, trials: 2000 }) { mut t =>
+        let x = t.uint_span(0, 1 << 47).to_i64() - (1 << 45)
+        time_of(world.value(["f", "DateTimeFormat", spec, "${x}", "", ""])) == x
+    }
+}
+
+/// An argument from the words operations read, or any bytes.
+fn argument(mut t: std.Tape) -> Vec<u8> {
+    let out: Vec<u8> = []
+    if t.pick(3) == 0 { return t.bytes(40) }
+    for _ in 0..t.pick(8) {
+        out.push_bytes(one(mut t, ["en", "de", "-", "-u-", "nu", "ca", "co", "kn", "latn", "hebrew", "x", "\n", "\x01", "\x02", "style", "unit", "currency", "USD", "meter", "-per-", "calendar", "timeZone", "+05:30", "2", "99", "!t", "#", "@", "Latn", "US", "DateTimeFormat", "maximize"]))
+    }
+    out
+}
+
+test "every request without a forged spec has a reply" (seed: u64, mut t: std.Tape) {
+    let world = provide { std.sys.SystemFs } { intl.world_tests.files("en de") }
+    let kind = one(mut t, ["NumberFormat", "DateTimeFormat", "PluralRules", "Collator"])
+    let op = one(mut t, ["c", "s", "r", "L", "g"])
+    let first = if op == "r" { std.bytes.of_str(kind) } else { argument(mut t) }
+    let got = world.ask([op, first, argument(mut t), argument(mut t)])
+    assert got[0] == 'v' || got[0] == 'R' || got[0] == 'T' || got.view_of().eq("none")
+    let resolved = world.ask(["r", kind, "de", argument(mut t)])
+    if resolved[0] == 'v' {
+        let reply = world.ask(["f", kind, resolved[1..], argument(mut t), argument(mut t), "1"])
+        assert !reply.is_empty()
+    }
+}
+
+test "a damaged request has no reply" {
+    let world = provide { std.sys.SystemFs } { intl.world_tests.files("en") }
+    let whole = intl.world_tests.request(["c", "en-us"])
+    assert world.reply(whole).view_of().eq("ven-US")
+    for n in 1..whole.len() { if n != 5 { assert world.reply(whole[..n]).view_of().eq("none") } }
+}

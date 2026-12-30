@@ -458,6 +458,16 @@ pub fn Shell.fifo(sh: Shell, path: [u8]) -> Option<u32> {
     .None
 }
 
+/// A new empty pipe for `path` when the volume holds a named pipe there that an earlier run made,
+/// since a pipe's bytes end with the run that opened it.
+pub fn Shell.reopen(mut sh: Shell, path: [u8]) -> Option<u32> needs { files.Host } fails { Error } {
+    let .Some(found) = sh.lstat(path) else { return .None }
+    if found.meta.mode & files.MODE_TYPE != files.MODE_FIFO { return .None }
+    let pipe = sh.new_pipe()?
+    sh.k.pipes[pipe].path = sh.resolve(path)
+    .Some(pipe)
+}
+
 /// Whether process `me` finds what it waits for in a pipe.
 priv fn Shell.readable(sh: Shell, me: u64, pipe: u32) -> bool {
     let q = sh.proc(me)

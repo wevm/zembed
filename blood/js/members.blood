@@ -255,7 +255,7 @@ priv fn super_spread(mut vm: js.Vm, end: u32, next: u32) -> bool fails { js.Erro
     match try super_call(mut vm, base + n, n, next) {
         .Ok(moved) => moved,
         .Err(e) => {
-            if e == .NeedGc || e == .NeedJs {
+            if e.reruns() {
                 vm.put(base, list)
                 vm.sp = base + 1
             }
@@ -352,7 +352,7 @@ pub fn call_setter(mut vm: js.Vm, acc: js.Value, base: js.Value, v: js.Value, re
     match try js.run.invoke(mut vm, js.Value.object(setter), base, [v], ret_sp + 1, next, js.FRAME_DISCARD) {
         .Ok(_) => true,
         .Err(e) => {
-            if e == .NeedGc || e == .NeedJs { vm.put(ret_sp, receiver) }
+            if e.reruns() { vm.put(ret_sp, receiver) }
             fail e
         },
     }

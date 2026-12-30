@@ -49,7 +49,8 @@ priv fn whole_run(image: cell.Image, slice: u64, thaw: bool) -> Vec<u8> needs { 
 }
 
 test "slices and a thaw change nothing a host sees" {
-    let image = cell.Image { stored: realm.IMAGE, linked: realm.IMAGE, engine: realm.ENGINE, prelude: realm.PRELUDE }
+    let linked: view realm.Aligned = realm.IMAGE
+    let image = cell.Image { stored: linked.bytes, linked: linked.bytes, engine: realm.ENGINE, prelude: realm.PRELUDE }
     provide { Still } {
         let plain = whole_run(image, 0, false)?
         assert plain.len() > 40
@@ -60,7 +61,8 @@ test "slices and a thaw change nothing a host sees" {
 }
 
 test "a recycled cell runs as a fresh one" {
-    let image = cell.Image { stored: realm.IMAGE, linked: realm.IMAGE, engine: realm.ENGINE, prelude: realm.PRELUDE }
+    let linked: view realm.Aligned = realm.IMAGE
+    let image = cell.Image { stored: linked.bytes, linked: linked.bytes, engine: realm.ENGINE, prelude: realm.PRELUDE }
     provide { Still } {
         let fresh: Vec<u8> = []
         let c = started(image, 0)?
@@ -79,7 +81,8 @@ test "a recycled cell runs as a fresh one" {
 }
 
 test "a clock the cell answers costs no fuel" {
-    let image = cell.Image { stored: realm.IMAGE, linked: realm.IMAGE, engine: realm.ENGINE, prelude: realm.PRELUDE }
+    let linked: view realm.Aligned = realm.IMAGE
+    let image = cell.Image { stored: linked.bytes, linked: linked.bytes, engine: realm.ENGINE, prelude: realm.PRELUDE }
     provide { Still } {
         let fuels: Vec<u64> = []
         for source in ["return Date.now()", "return Date.UTC(1)", "Date.now(); return Date.now()"] {
@@ -106,15 +109,19 @@ priv fn thaw_any(image: cell.Image, bytes: [u8]) needs { cell.Host } {
     let _ = try c.snapshot(image, mut again)
 }
 
-test "a thaw takes any bytes" (seed: u64, mut t: std.Tape) {
-    let image = cell.Image { stored: realm.IMAGE, linked: realm.IMAGE, engine: realm.ENGINE, prelude: realm.PRELUDE }
+// The test VM cannot hold the realm image, so the test makes its own tape and runs natively. More
+// seeds search further: `blood test --seeds N`.
+test "a thaw takes any bytes" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    let linked: view realm.Aligned = realm.IMAGE
+    let image = cell.Image { stored: linked.bytes, linked: linked.bytes, engine: realm.ENGINE, prelude: realm.PRELUDE }
     provide { Still } {
         let c = started(image, 0)?
         let bytes: Vec<u8> = []
         assert (try c.snapshot(image, mut bytes)) is .Ok(_)
         for _ in 0..1 + t.pick(4) {
             // Half the edits land in the header, where each byte steers the reader.
-            let at = t.pick(if t.bool() { 200 } else { bytes.len() })
+            let at = t.pick(if t.bool() { 200 } else { bytes.len() + 1 })
             if at >= bytes.len() { continue }
             match t.pick(4) {
                 0 => bytes.truncate(at),
@@ -126,4 +133,63 @@ test "a thaw takes any bytes" (seed: u64, mut t: std.Tape) {
         thaw_any(image, bytes)
         thaw_any(image, t.bytes(400))
     }
+}
+
+/// Sorts 700 rows with comparators that the native sort runs, and with the same ones behind a call,
+/// which it leaves to JavaScript. The rows hold ties, a string, a getter and a missing field.
+priv const SORTS: str = "let x = 7\nconst rows = []\nfor (let i = 0; i < 700; i++) { x = (x * 1103 + 12345) % 65521; rows.push({ k: x % 13, t: x % 7, i }) }\nconst odd = rows.slice()\nodd[90] = { k: '4', t: 1, i: 90 }\nodd[300] = { get k() { return 5 }, t: 2, i: 300 }\nodd[640] = { k: 3, i: 640 }\nconst sorts = [(a, b) => a.k - b.k, (a, b) => b.k % 5 - a.k % 5 || a.t - b.t, (a, b) => a.k - b.k || b.t - a.t || b.i - a.i, (a, b) => 0 * a.t + b.k * 2 - 2 * a.k]\nconst order = (list, f) => list.slice().sort(f).map(r => r.i).join()\nreturn sorts.map(f => [rows, odd, rows.slice(0, 40)].map(list => order(list, f) === order(list, (a, b) => f(a, b)) && order(list, f) !== order(list, () => 0)))"
+
+test "the native sort orders rows as the comparator in JavaScript does" {
+    provide { Still } {
+        let linked: view realm.Aligned = realm.IMAGE
+        let image = cell.Image { stored: linked.bytes, linked: linked.bytes, engine: realm.ENGINE, prelude: realm.PRELUDE }
+        let .Ok(c) = try cell.Cell.open(cell.Limits {}, image) else {
+            assert false
+            return
+        }
+        assert c.start(image, cell.EMPTY_CONTEXT, SORTS) == .Done
+        let line = std.text.from_utf8_lossy(c.report())
+        assert line.contains("[[true,true,true],[true,true,true],[true,true,true],[true,true,true]]")
+    }
+}
+
+/// Runs `source`, which waits on no call, and returns its report.
+priv fn report_of(source: str) -> str fails { cell.Error } {
+    let linked: view realm.Aligned = realm.IMAGE
+    let image = cell.Image { stored: linked.bytes, linked: linked.bytes, engine: realm.ENGINE, prelude: realm.PRELUDE }
+    provide { Still } {
+        let c = cell.Cell.open(cell.Limits { seed: 1 }, image)?
+        let _ = c.start(image, cell.EMPTY_CONTEXT, source)
+        std.text.from_utf8_lossy(c.report())
+    }
+}
+
+test "a clock reading resumes a call the engine rewrote" {
+    // Each native reads the host's clock, so its instruction stops and runs again. The calls below
+    // move the stack first, and a rerun must find it as it was.
+    let source = "const at = 1700000000000, bad = []
+const cases = {
+  call: () => Date.now.call(null) === at,
+  apply: () => Date.now.apply(null, [1, 2]) === at,
+  bind: () => Date.now.bind(null)() === at,
+  spread: () => Date.now(...[1, 2]) === at,
+  construct: () => Reflect.construct(Date, []).getTime() === at,
+  parent: () => { class D extends Date { constructor() { super(...[]) } }; return new D().getTime() === at },
+  getter: () => Object.defineProperty({}, 'x', { get: Date.now }).x === at,
+  setter: () => { const o = Object.defineProperty({}, 'x', { set: Date.now }); return (o.x = 5) === 5 },
+  job: async () => (await Promise.resolve(1).then(Date.now)) === at,
+}
+for (const [name, f] of Object.entries(cases)) {
+  try { if (!(await f())) bad.push(name) } catch (e) { bad.push(name + ' ' + e) }
+}
+return 'bad: ' + bad"
+    let got = report_of(source)?
+    assert got == "{\"calls\":[],\"output\":[],\"value\":\"\\\"bad: \\\"\"}"
+}
+
+test "an instruction that reads the clock twice ends" {
+    let source = "const get = Date.now
+return Error.prototype.toString.call(Object.defineProperties({}, { name: { get }, message: { get } }))"
+    let got = report_of(source)?
+    assert got == "{\"calls\":[],\"output\":[],\"value\":\"\\\"1700000000000: 1700000000000\\\"\"}"
 }

@@ -17,8 +17,11 @@ namespace zembed_cell
 
 const MAX_LINE: u64 = 16_777_216
 
+/// The most bytes of an Intl reply the engine takes.
+const MAX_REPLY: u64 = 1_048_576
+
 /// The system's clocks and entropy for every cell of the process.
-layer SystemHost: cell.Host needs { std.sys.Clock, std.sys.Random } {
+layer SystemHost: cell.Host needs { pages.Sys, std.sys.Clock, std.sys.Random } {
     fn wall_ms() -> f64 {
         let ns = std.sys.Clock.wall().ns
         if ns < 0 { 0.0 } else { (ns / 1_000_000).to_f64() }
@@ -36,6 +39,22 @@ layer SystemHost: cell.Host needs { std.sys.Clock, std.sys.Random } {
             .Err(_) => std.sys.Clock.wall().ns.to_u64().wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ std.sys.Clock.now(),
         }
     }
+
+    fn image_script(request: [u8]) -> Option<Vec<u8>> { cell.deferred_script(realm.SCRIPTS, request) }
+
+    fn format(locales: u64, request: [u8]) -> Option<Vec<u8>> { realm.format([], locales != cell.ENGLISH, request, MAX_REPLY) }
+
+    fn map_realm(mut heap: [u8], realm: [u8]) -> cell.Mapping {
+        match pages.Sys.map(mut heap, realm) {
+            1 => .Mapped,
+            0 => .Copy,
+            _ => .OutOfMemory,
+        }
+    }
+
+    fn release(mut bytes: [u8]) -> bool { pages.Sys.release(mut bytes) != 0 }
+    fn commits() -> bool { pages.Sys.serves() != 0 }
+    fn commit(mut bytes: [u8]) { pages.Sys.commit(mut bytes) }
 }
 
 @derive(Copy)
@@ -73,14 +92,19 @@ fn read_u64(text: [u8]) -> Option<u64> {
     if negative && value != 0 { .None } else { .Some(value) }
 }
 
-fn run() needs { std.sys.Clock, std.sys.Env, std.sys.Random, std.sys.Stdio } fails { Fault } {
+fn run() needs { cell.Host, std.sys.Env, std.sys.Stdio } fails { Fault } {
     let args = std.os.args()
     let server = Server.new(read_limits(args)?)
+    let linked: view realm.Aligned = realm.IMAGE
     let image = cell.Image {
-        stored: realm.IMAGE,
-        linked: realm.IMAGE,
+        stored: linked.bytes,
+        linked: linked.bytes,
         engine: realm.ENGINE,
         prelude: realm.PRELUDE,
+        lib: realm.LIB,
+        intl: realm.INTL,
+        scripts: realm.HAS_SCRIPTS,
+        formatter: realm.INTL,
     }
     let input = std.bytes.Bytes.new()
     let out: Vec<u8> = []
@@ -106,7 +130,7 @@ fn run() needs { std.sys.Clock, std.sys.Env, std.sys.Random, std.sys.Stdio } fai
             if seen == 0 { return }
             end = seen
         }
-        let served = provide { SystemHost } { try server.serve(image, input.view_range(from, end), mut out) }
+        let served = try server.serve(image, input.view_range(from, end), mut out)
         if served is .Err(_) { fail .OutOfMemory }
         from = end + 1
         seen = from
@@ -122,7 +146,8 @@ fn write(bytes: [u8]) needs { std.sys.Stdio } fails { Fault } {
 }
 
 pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Random, std.sys.Stdio } {
-    match try run() {
+    let ran = provide { pages.Sys } { provide { SystemHost } { try run() } }
+    match ran {
         .Ok(_) => 0,
         .Err(fault) => {
             std.sys.Stdio.eprintln(match fault {

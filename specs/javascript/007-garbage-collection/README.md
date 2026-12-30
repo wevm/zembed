@@ -143,6 +143,9 @@ An array owns its elements cell. Marking marks that cell without queuing it, wri
 into slots at or above the logical length and visits only the prefix. Otherwise a shortened
 array could retain removed elements through spare capacity.
 
+Marking traces an element with an inline property table at once, without queuing it: its
+prototype, then its used entries.
+
 ### Conditional reachability
 
 A weak entry can expose a value that makes another key live. The collector finishes
@@ -261,6 +264,7 @@ work bounds, not measured pause times.
 | Spare capacity and cursors | [`array-shrink-releases` and `collection-iterate-across-compaction`](../../../tests/js/objects.js) cover four ways to shrink arrays and both direct and suspended iteration. The [runner](../../../tools/jsdiff.zig) compares replies, not reclaimed byte counts. |
 | Root and retry schedules | The [simulation](../../../tests/sim/zembed.zig) forces collections at stops, checks `gc.verify`, compares fuel and replies and checks snapshot round trips. Small-heap and injected schedules exempt memory exhaustion from equality. |
 | Rotating buffers and rows | On Linux, [`rotatingHeap`](../../../tests/sim/zembed.zig) checks peak heap commitments above the realm against 20 MiB for buffers and 10 MiB for batches. |
+| Elements traced in place | [`elementPrototypes`](../../../tests/sim/zembed.zig) collects while only array elements hold their prototypes. The [mutation table](../../../tests/sim/zembed_gc.mutations.json) omits that edge, and the simulation must detect it. |
 | Dead pinned storage | The [mutation table](../../../tests/sim/zembed_gc.mutations.json) omits the raw byte flag reset. The [simulation check](../../../tests/sim/zembed_check.sh) must detect it within 200 seeds. |
 | Overflow and offsets | A quarter of the simulation's schedules mark with a stack of 64 to 512 words. The same table skips pending cells, marks only a cell's first 16 bytes and drops the live granules below $M$ from the first table entry, and the simulation must detect each. |
 | Heap shape | The [snapshot target](../../../src/snapshot_fuzz.zig) edits a paused run, renews the checksum and checks accepted heaps before and after collection. It does not resume arbitrary edited code. |

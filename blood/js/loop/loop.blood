@@ -31,6 +31,8 @@ struct Projection {
     period: Option<u8>
     keys: [u32; 8]
     lengths: [bool; 8]
+    /// Where the last row held each key.
+    at_row: [u32; 8]
     count: u32
 }
 
@@ -138,7 +140,7 @@ priv fn new_block(at: u32, len: u32, base: u32, consts: u32) -> Block {
         view: .None,
         view_at: 0,
         view_len: 0,
-        projection: Projection { on: false, at: 0, len: 0, index: 0, period: .None, keys: [0; 8], lengths: [false; 8], count: 0 },
+        projection: Projection { on: false, at: 0, len: 0, index: 0, period: .None, keys: [0; 8], lengths: [false; 8], at_row: [0; 8], count: 0 },
         virtual: false,
         boxed: .None,
         lengths: [0; 32],
@@ -164,16 +166,16 @@ priv fn new_block(at: u32, len: u32, base: u32, consts: u32) -> Block {
     }
 }
 
-@inline
+@inline(always)
 fn Block.reg(l: Block, r: u8) -> f64 { l.regs[r.to_u64()] }
 
-@inline
+@inline(always)
 fn Block.set_reg(mut l: Block, r: u8, x: f64) { l.regs[r.to_u64()] = x }
 
-@inline
+@inline(always)
 fn Block.local(l: Block, vm: js.Vm, slot: u32) -> js.Value { vm.at(l.base + slot) }
 
-@inline
+@inline(always)
 fn Block.put_local(l: Block, mut vm: js.Vm, slot: u32, x: f64) { vm.put(l.base + slot, js.Value.number(x)) }
 
 /// The register of field `key`, or of its string length. `.None` when the block has no room.
@@ -199,7 +201,14 @@ fn Block.load_fields(mut l: Block, mut vm: js.Vm, item: js.Value) -> bool {
     let o = vm.heap.obj(at)
     if o.class != .Plain || o.bits & js.IS_ARGUMENTS != 0 { return false }
     for i in 0..l.projection.count {
-        let .Some(pos) = vm.find_own(at, l.projection.keys[i.to_u64()]) else { return false }
+        // Rows of one shape keep each key at one index, and keys are unique within an object.
+        let key = l.projection.keys[i.to_u64()]
+        let pos = l.projection.at_row[i.to_u64()]
+        if pos >= o.count || vm.heap.prop(o.props, pos).key != key {
+            let .Some(found) = vm.find_own(at, key) else { return false }
+            pos = found
+            l.projection.at_row[i.to_u64()] = found
+        }
         let p = vm.heap.prop(o.props, pos)
         if p.flags & (js.PROP_ACCESSOR | js.PROP_PRIVATE) != 0 { return false }
         let r = (FIRST_FIELD + i).to_u64()
@@ -269,7 +278,7 @@ pub fn run(mut vm: js.Vm, target: u32, end: u32) {
 }
 
 /// Whether the heap holds `bytes` more below its limit.
-@inline
+@inline(always)
 fn has_room(vm: js.Vm, bytes: u32) -> bool {
     vm.heap.limit >= vm.heap.top && vm.heap.limit - vm.heap.top >= bytes
 }
@@ -370,7 +379,7 @@ priv fn map_native(mut vm: js.Vm, id: u32, map: js.Value, values: [js.Value]) ->
     }
 }
 
-@inline
+@inline(always)
 priv fn whole(x: f64) -> bool { x.trunc() == x }
 
 /// `a * b % m`, for `a < m <= 2^53` and `b < 2^32`.
@@ -546,6 +555,7 @@ priv fn append_record(mut vm: js.Vm, l: Block, key: u8) -> bool {
     vm.heap.set_count(at, count)
     assert at >= vm.pinned
     let props = vm.heap.obj(at).props
+    let values: [js.Value; 8] = [js.UNDEFINED; 8]
     for i in 0..count {
         let pos = i.to_u64()
         let x = l.reg(l.record.values[pos])
@@ -561,7 +571,14 @@ priv fn append_record(mut vm: js.Vm, l: Block, key: u8) -> bool {
                 },
             }
         }
-        vm.heap.put_prop(props, i, js.Prop { key: l.record.keys[pos], flags: 0, value })
+        values[pos] = value
+    }
+    // The row is new, so its page needs no mark. A key and its flags, 0 here, share a word.
+    let start = props.to_u64() + 16
+    let table: [u8] = vm.heap.bytes.items.slice_mut(start, start + count.to_u64() * js.PROP_SIZE.to_u64())
+    for i in 0..count.to_u64() {
+        std.bytes.store_u64_le_slice(mut table, i * 16, l.record.keys[i].to_u64())
+        std.bytes.store_u64_le_slice(mut table, i * 16 + 8, values[i].raw)
     }
     if map {
         map_native(mut vm, js.id.MAP_PROTOTYPE_SET, dst, [js.Value.number(l.reg(key)), row])
@@ -571,42 +588,19 @@ priv fn append_record(mut vm: js.Vm, l: Block, key: u8) -> bool {
     vm.heap.set_b(dst.payload(), o.b + 1)
     // Rows stay live through this loop. Allow one extra collection window for them, even if a
     // later loop discards the whole array and starts another.
-    if vm.collect_after < 2 * js.COLLECTION_WINDOW { vm.collect_after += vm.heap.top - top }
+    if vm.collect_after < 2 * js.COLLECTION_WINDOW { vm.set_collect_after(vm.collect_after + (vm.heap.top - top)) }
     true
 }
 
 /// `prefix` then the digits of integer `x`, in the single allocation of an ordinary
 /// concatenation. Other numbers need ordinary conversion.
+@inline(always)
 priv fn prefixed(mut vm: js.Vm, prefix: u32, x: f64) -> Option<js.Value> {
     if !(x.abs() <= 9007199254740992.0) || !whole(x) { return .None }
-    let rest = x.abs().to_u64()
-    let digits: u32 = 1
-    let power: u64 = 10
-    while rest >= power {
-        digits += 1
-        power *= 10
+    match try vm.heap.append_integer(prefix, x) {
+        .Ok(at) => .Some(js.Value.string(at)),
+        .Err(_) => .None,
     }
-    assert digits <= 16
-    let negative = x < 0.0
-    let len = vm.heap.str_len(prefix)
-    assert len <= (1 << 30) - 32
-    let sign: u32 = if negative { 1 } else { 0 }
-    let size = len + sign + digits
-    let at: u32 = 0
-    match try vm.heap.new_string(size, false) {
-        .Ok(cell) => at = cell,
-        .Err(_) => return .None,
-    }
-    vm.heap.move_bytes(at + 16, prefix + 16, len)
-    let out = vm.heap.narrow_mut(at)
-    if negative { out[len.to_u64()] = 45 }
-    let p = size.to_u64()
-    for _ in 0..digits {
-        p -= 1
-        out[p] = (48 + rest % 10).to_u8()
-        rest /= 10
-    }
-    .Some(js.Value.string(at))
 }
 
 /// Leaves the last iteration to dispatch. It builds the last literal before any loop exit or fuel

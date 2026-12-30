@@ -45,7 +45,7 @@ pub const HAS_INDICES: u8 = 64
 pub const UNICODE_SETS: u8 = 128
 
 /// Whether one of the flags in `mask` is set.
-@inline
+@inline(always)
 pub fn Flags.has(f: Flags, mask: u8) -> bool { f.bits & mask != 0 }
 
 /// The outcome of `exec`.
@@ -118,7 +118,7 @@ fn header_of(program: [u8]) -> Header {
 }
 
 /// The code of `program`.
-@inline
+@inline(always)
 fn code_of(program: [u8], h: Header) -> [u8] { program[16..16 + h.code_len.to_u64()] }
 
 /// The number of capture groups of a program, not counting group 0.
@@ -196,7 +196,15 @@ pub fn exec(
         pc: 0,
         pos: 0,
     }
-    let result = m.scan(start, h.flags.has(STICKY), if input.wide { .None } else { lead })
+    let at = m.s.align_start(start)
+    let sticky = h.flags.has(STICKY)
+    // Only a Latin-1 subject has a byte to look up in a lead.
+    let result = if !input.wide && lead is .Some(first) {
+        assert !sticky
+        m.scan_lead(at, first)
+    } else {
+        m.scan(at, sticky)
+    }
     steps = m.steps
     std.mem.swap(mut captures, mut m.caps)
     std.mem.swap(mut scratch, mut m.mem)

@@ -238,7 +238,7 @@ priv fn replace_spans(mut vm: js.Vm, r: js.Value, s: u32, rep: u32, refs: [Refer
     finish_spans(mut vm, r, s, rep, refs, cell, used, total + literal.to_u64() * (used / stride).to_u64())?
 }
 
-@inline
+@inline(always)
 priv fn put_span(mut vm: js.Vm, cell: u32, i: u32, from: u32, len: u32) {
     vm.heap.put_word(cell, i * 2, from)
     vm.heap.put_word(cell, i * 2 + 1, len)
@@ -269,7 +269,7 @@ priv fn finish_spans(
 }
 
 /// Copies `n` units of `src` from `from` to unit `to` of `out`, and returns the unit after them.
-@inline
+@inline(always)
 priv fn append_units(mut vm: js.Vm, out: u32, to: u32, src: u32, from: u32, n: u32) -> u32 {
     if n != 0 { vm.heap.copy_units(out, to, src, from, n) }
     to + n
