@@ -39,8 +39,11 @@ const MAX_DEPTH: u64 = 4096
 /// The highest number of a field.
 const MAX_FIELDS: f64 = 1048576.0
 const NONE: u32 = 0xffff_ffff
-/// What an element takes with its share of the slots. An empty array counts as much.
-const ELEMENT_BYTES: u64 = 64
+/// What an element takes with its share of the slots, and while its array grows. With these two
+/// a run holds at least as many elements as src/shell/awk holds in the same memory.
+const ELEMENT_BYTES: u64 = 128
+/// What an array takes without its elements.
+const ARRAY_BYTES: u64 = 224
 
 struct Machine {
     p: Program
@@ -347,7 +350,7 @@ fn Machine.array_of(mut m: Machine, item: Item) -> u32 fails { shell.Error } {
         .Val(v) if v.kind == .Unset => {}
         _ => fail m.fatal(["attempt to use scalar as array"])
     }
-    m.hold(ELEMENT_BYTES)?
+    m.hold(ARRAY_BYTES)?
     m.arrays.push(Array {})
     let a = m.arrays.len().to_u32() - 1
     m.set_cell(end, .Arr(a))
