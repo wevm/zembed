@@ -198,17 +198,33 @@ pub fn Heap.none() -> Heap { Heap {
 
 // The accessors of single words.
 
+/// The word at byte offset `at`. A slice of the word's own length costs one comparison, where a load
+/// from the whole heap costs two.
 @inline(always)
-pub fn Heap.u32_at(h: Heap, at: u32) -> u32 { std.bytes.load_u32_le(h.bytes, at.to_u64()) }
+pub fn Heap.load(h: Heap, at: u64) -> u64 { std.bytes.load_u64_le(h.bytes[at..at + 8], 0) }
 
 @inline(always)
-pub fn Heap.u64_at(h: Heap, at: u32) -> u64 { std.bytes.load_u64_le(h.bytes, at.to_u64()) }
+pub fn Heap.store(mut h: Heap, at: u64, x: u64) { std.bytes.store_u64_le_slice(mut h.bytes[at..at + 8], 0, x) }
 
 @inline(always)
-pub fn Heap.put_u32(mut h: Heap, at: u32, x: u32) { std.bytes.store_u32_le_slice(mut h.bytes, at.to_u64(), x) }
+pub fn Heap.u32_at(h: Heap, at: u32) -> u32 {
+    let from = at.to_u64()
+    std.bytes.load_u32_le(h.bytes[from..from + 4], 0)
+}
+
 
 @inline(always)
-pub fn Heap.put_u64(mut h: Heap, at: u32, x: u64) { std.bytes.store_u64_le_slice(mut h.bytes, at.to_u64(), x) }
+pub fn Heap.u64_at(h: Heap, at: u32) -> u64 { h.load(at.to_u64()) }
+
+@inline(always)
+pub fn Heap.put_u32(mut h: Heap, at: u32, x: u32) {
+    let from = at.to_u64()
+    std.bytes.store_u32_le_slice(mut h.bytes[from..from + 4], 0, x)
+}
+
+
+@inline(always)
+pub fn Heap.put_u64(mut h: Heap, at: u32, x: u64) { h.store(at.to_u64(), x) }
 
 /// The value at byte offset `slot`.
 @inline(always)
@@ -242,10 +258,16 @@ pub fn Heap.mark(h: Heap, at: u32) -> u8 { h.bytes[at + 1] }
 pub fn Heap.set_mark(mut h: Heap, at: u32, m: u8) { h.bytes[at + 1] = m }
 
 @inline(always)
-pub fn Heap.flags(h: Heap, at: u32) -> u16 { std.bytes.load_u16_le(h.bytes, (at + 2).to_u64()) }
+pub fn Heap.flags(h: Heap, at: u32) -> u16 {
+    let from = at.to_u64() + 2
+    std.bytes.load_u16_le(h.bytes[from..from + 2], 0)
+}
 
 @inline(always)
-pub fn Heap.set_flags(mut h: Heap, at: u32, f: u16) { std.bytes.store_u16_le_slice(mut h.bytes, (at + 2).to_u64(), f) }
+pub fn Heap.set_flags(mut h: Heap, at: u32, f: u16) {
+    let from = at.to_u64() + 2
+    std.bytes.store_u16_le_slice(mut h.bytes[from..from + 2], 0, f)
+}
 
 @inline(always)
 pub fn Heap.size(h: Heap, at: u32) -> u32 { h.u32_at(at + 4) }

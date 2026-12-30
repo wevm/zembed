@@ -123,19 +123,31 @@ priv fn Marker.mark_all(mut m: Marker, mut mem: [u8], top: u32) {
 const MARKED: u64 = 1 << 8
 
 @inline(always)
-priv fn word(mem: [u8], at: u32) -> u64 { std.bytes.load_u64_le(mem, at.to_u64()) }
+priv fn word(mem: [u8], at: u32) -> u64 {
+    let from = at.to_u64()
+    std.bytes.load_u64_le(mem[from..from + 8], 0)
+}
 
 @inline(always)
-priv fn put_word(mut mem: [u8], at: u32, x: u64) { std.bytes.store_u64_le_slice(mut mem, at.to_u64(), x) }
+priv fn put_word(mut mem: [u8], at: u32, x: u64) {
+    let from = at.to_u64()
+    std.bytes.store_u64_le_slice(mut mem[from..from + 8], 0, x)
+}
 
 @inline(always)
 priv fn value_in(mem: [u8], slot: u32) -> python.Value { python.Value { bits: word(mem, slot) } }
 
 @inline(always)
-priv fn half(mem: [u8], at: u32) -> u32 { std.bytes.load_u32_le(mem, at.to_u64()) }
+priv fn half(mem: [u8], at: u32) -> u32 {
+    let from = at.to_u64()
+    std.bytes.load_u32_le(mem[from..from + 4], 0)
+}
 
 @inline(always)
-priv fn put_half(mut mem: [u8], at: u32, x: u32) { std.bytes.store_u32_le_slice(mut mem, at.to_u64(), x) }
+priv fn put_half(mut mem: [u8], at: u32, x: u32) {
+    let from = at.to_u64()
+    std.bytes.store_u32_le_slice(mut mem[from..from + 4], 0, x)
+}
 
 @inline(always)
 priv fn class_in(mem: [u8], off: u32) -> u32 { half(mem, off + 8) }

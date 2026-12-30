@@ -28,26 +28,27 @@ pub struct Window {
 @inline(always)
 pub fn Window.at(w: Window, vm: Vm, i: u64) -> Value {
     assert i < w.count.to_u64()
-    Value { bits: std.bytes.load_u64_le(vm.heap.bytes, w.vals.to_u64() + i * 8) }
+    Value { bits: vm.heap.load(w.vals.to_u64() + i * 8) }
 }
 
 @inline(always)
 pub fn Window.put(w: Window, mut vm: Vm, i: u64, v: Value) {
     assert i < w.count.to_u64()
-    std.bytes.store_u64_le_slice(mut vm.heap.bytes, w.vals.to_u64() + i * 8, v.bits)
+    vm.heap.store(w.vals.to_u64() + i * 8, v.bits)
 }
 
 @inline(always)
 priv fn Window.literal(w: Window, vm: Vm, i: u64) -> Value {
     assert i < w.const_count.to_u64()
-    Value { bits: std.bytes.load_u64_le(vm.heap.bytes, w.consts.to_u64() + i * 8) }
+    Value { bits: vm.heap.load(w.consts.to_u64() + i * 8) }
 }
 
-/// The instruction word at `pc`: the opcode in its low byte and the operand in its high half.
+/// The instruction word at `pc`: the opcode in its low byte and the operand in its high half. No `pc`
+/// lies before the code, and the end of the slice checks that none lies past it.
 @inline(always)
 pub fn Window.word(w: Window, vm: Vm, pc: u64) -> u64 {
-    assert pc % 8 == 0
-    std.bytes.load_u64_le(vm.heap.bytes[w.code..w.code_end], pc)
+    let at = w.code + pc
+    std.bytes.load_u64_le(vm.heap.bytes[..w.code_end][at..at + 8], 0)
 }
 
 /// The values from index `from` to `to`.
@@ -169,27 +170,29 @@ pub fn Vm.hot(mut vm: Vm, slice_floor: u64) fails { Error } {
         // The compiler gives each arm its own jump to the next one, which needs a loop with no
         // branch before the `match`. So the fuel that ran out turns the opcode into `STOP`, and
         // the slice checks the bounds. `jump_to` checks the alignment, which the arms keep.
+        // `left` is the fuel above `fast_floor + 1`, and wraps below zero when it runs out.
+        let left = fuel.wrapping_sub(fast_floor + 1)
         while true {
-            let word = std.bytes.load_u64_le(vm.heap.bytes[w.code..w.code_end], pc)
+            let word = w.word(vm, pc)
             let arg = word >> 32
-            let stop = fuel.wrapping_sub(fast_floor + 1) >> 55 & OUT_OF_FUEL
+            let stop = left >> 55 & OUT_OF_FUEL
             let op: python.code.Op = ops[word & 0xFF | stop]
             match op {
                 .Nop => {
                     pc += 8
-                    fuel -= 1
+                    left = left.wrapping_sub(1)
                 },
                 .PopTop => {
                     sp = sp.wrapping_sub(1)
                     pc += 8
-                    fuel -= 1
+                    left = left.wrapping_sub(1)
                 },
                 .Copy => {
                     let v = w.at(vm, sp.wrapping_sub(arg))
                     w.put(mut vm, sp, v)
                     sp += 1
                     pc += 8
-                    fuel -= 1
+                    left = left.wrapping_sub(1)
                 },
                 .Swap => {
                     let top = w.at(vm, sp.wrapping_sub(1))
@@ -197,14 +200,14 @@ pub fn Vm.hot(mut vm: Vm, slice_floor: u64) fails { Error } {
                     w.put(mut vm, sp.wrapping_sub(1), v)
                     w.put(mut vm, sp.wrapping_sub(arg), top)
                     pc += 8
-                    fuel -= 1
+                    left = left.wrapping_sub(1)
                 },
                 .LoadConst => {
                     let v = w.literal(vm, arg)
                     w.put(mut vm, sp, v)
                     sp += 1
                     pc += 8
-                    fuel -= 1
+                    left = left.wrapping_sub(1)
                 },
                 .LoadFast => {
                     let v = w.at(vm, arg)
@@ -212,14 +215,14 @@ pub fn Vm.hot(mut vm: Vm, slice_floor: u64) fails { Error } {
                     w.put(mut vm, sp, v)
                     sp += 1
                     pc += 8
-                    fuel -= 1
+                    left = left.wrapping_sub(1)
                 },
                 .StoreFast => {
                     sp = sp.wrapping_sub(1)
                     let v = w.at(vm, sp)
                     w.put(mut vm, arg, v)
                     pc += 8
-                    fuel -= 1
+                    left = left.wrapping_sub(1)
                 },
                 .LoadDeref => {
                     let cell = w.at(vm, arg)
@@ -229,7 +232,7 @@ pub fn Vm.hot(mut vm: Vm, slice_floor: u64) fails { Error } {
                     w.put(mut vm, sp, v)
                     sp += 1
                     pc += 8
-                    fuel -= 1
+                    left = left.wrapping_sub(1)
                 },
                 .StoreDeref => {
                     let cell = w.at(vm, arg)
@@ -238,11 +241,11 @@ pub fn Vm.hot(mut vm: Vm, slice_floor: u64) fails { Error } {
                     let v = w.at(vm, sp)
                     vm.heap.put(vm.cell_values(Vm.ref_of(cell)), 0, v)
                     pc += 8
-                    fuel -= 1
+                    left = left.wrapping_sub(1)
                 },
                 .Jump => {
                     pc = jump_to(arg)
-                    fuel -= 1
+                    left = left.wrapping_sub(1)
                 },
                 .PopJumpIfFalse | .PopJumpIfTrue => {
                     let v = w.at(vm, sp.wrapping_sub(1))
@@ -252,13 +255,13 @@ pub fn Vm.hot(mut vm: Vm, slice_floor: u64) fails { Error } {
                     }
                     sp = sp.wrapping_sub(1)
                     pc = if truth == (op == .PopJumpIfTrue) { jump_to(arg) } else { pc + 8 }
-                    fuel -= 1
+                    left = left.wrapping_sub(1)
                 },
                 .PopJumpIfNone | .PopJumpIfNotNone => {
                     sp = sp.wrapping_sub(1)
                     let is_none = w.at(vm, sp) == NONE
                     pc = if is_none == (op == .PopJumpIfNone) { jump_to(arg) } else { pc + 8 }
-                    fuel -= 1
+                    left = left.wrapping_sub(1)
                 },
                 .IsOp => {
                     let a = w.at(vm, sp.wrapping_sub(2))
@@ -267,7 +270,7 @@ pub fn Vm.hot(mut vm: Vm, slice_floor: u64) fails { Error } {
                     sp = sp.wrapping_sub(1)
                     w.put(mut vm, sp.wrapping_sub(1), boolean((a == b) != (arg == 1)))
                     pc += 8
-                    fuel -= 1
+                    left = left.wrapping_sub(1)
                 },
                 .BinaryOp | .InplaceOp => {
                     let a = w.at(vm, sp.wrapping_sub(2))
@@ -284,7 +287,7 @@ pub fn Vm.hot(mut vm: Vm, slice_floor: u64) fails { Error } {
                     sp = sp.wrapping_sub(1)
                     w.put(mut vm, sp.wrapping_sub(1), v)
                     pc += 8
-                    fuel -= 2
+                    left = left.wrapping_sub(2)
                 },
                 .CompareOp => {
                     let a = w.at(vm, sp.wrapping_sub(2))
@@ -293,14 +296,14 @@ pub fn Vm.hot(mut vm: Vm, slice_floor: u64) fails { Error } {
                     sp = sp.wrapping_sub(1)
                     w.put(mut vm, sp.wrapping_sub(1), boolean(holds))
                     pc += 8
-                    fuel -= 2
+                    left = left.wrapping_sub(2)
                 },
                 .UnaryOp => {
                     let v = w.at(vm, sp.wrapping_sub(1))
                     let .Some(r) = python.num_fast.unary(python.code.unary_op_at(arg.to_u8().to_u32()), v) else { break }
                     w.put(mut vm, sp.wrapping_sub(1), r)
                     pc += 8
-                    fuel -= 2
+                    left = left.wrapping_sub(2)
                 },
                 .ContainsOp => {
                     let container = w.at(vm, sp.wrapping_sub(1))
@@ -309,7 +312,7 @@ pub fn Vm.hot(mut vm: Vm, slice_floor: u64) fails { Error } {
                     sp = sp.wrapping_sub(1)
                     w.put(mut vm, sp.wrapping_sub(1), boolean(found != (arg == 1)))
                     pc += 8
-                    fuel -= 2
+                    left = left.wrapping_sub(2)
                 },
                 .LoadGlobal | .LoadName => {
                     let globals = w.at(vm, F_GLOBALS.to_u64())
@@ -318,7 +321,7 @@ pub fn Vm.hot(mut vm: Vm, slice_floor: u64) fails { Error } {
                     w.put(mut vm, sp, v)
                     sp += 1
                     pc += 8
-                    fuel -= 1
+                    left = left.wrapping_sub(1)
                 },
                 .StoreGlobal | .StoreName => {
                     let globals = w.at(vm, F_GLOBALS.to_u64())
@@ -327,14 +330,14 @@ pub fn Vm.hot(mut vm: Vm, slice_floor: u64) fails { Error } {
                     sp = sp.wrapping_sub(1)
                     vm.heap.put_value(slot, w.at(vm, sp))
                     pc += 8
-                    fuel -= 1
+                    left = left.wrapping_sub(1)
                 },
                 .LoadAttr => {
                     let o = w.at(vm, sp.wrapping_sub(1))
                     let .Some(v) = vm.cached_attr(o, w.owner, pc.to_u32()) else { break }
                     w.put(mut vm, sp.wrapping_sub(1), v)
                     pc += 8
-                    fuel -= 2
+                    left = left.wrapping_sub(2)
                 },
                 .StoreAttr => {
                     let o = w.at(vm, sp.wrapping_sub(1))
@@ -342,7 +345,7 @@ pub fn Vm.hot(mut vm: Vm, slice_floor: u64) fails { Error } {
                     sp = sp.wrapping_sub(2)
                     vm.heap.put_value(slot, w.at(vm, sp))
                     pc += 8
-                    fuel -= 2
+                    left = left.wrapping_sub(2)
                 },
                 .LoadMethod => {
                     let o = w.at(vm, sp.wrapping_sub(1))
@@ -352,7 +355,7 @@ pub fn Vm.hot(mut vm: Vm, slice_floor: u64) fails { Error } {
                     sp += 1
                     pc += 8
                     // A module's attribute costs a unit more, as `object.getAttr` charges it.
-                    fuel -= if found.receiver == EMPTY { 2 } else { 1 }
+                    left = left.wrapping_sub(if found.receiver == EMPTY { 2 } else { 1 })
                 },
                 .BinarySubscr => {
                     let o = w.at(vm, sp.wrapping_sub(2))
@@ -361,7 +364,7 @@ pub fn Vm.hot(mut vm: Vm, slice_floor: u64) fails { Error } {
                     sp = sp.wrapping_sub(1)
                     w.put(mut vm, sp.wrapping_sub(1), vm.heap.value(slot))
                     pc += 8
-                    fuel -= 2
+                    left = left.wrapping_sub(2)
                 },
                 .StoreSubscr => {
                     let o = w.at(vm, sp.wrapping_sub(2))
@@ -370,13 +373,13 @@ pub fn Vm.hot(mut vm: Vm, slice_floor: u64) fails { Error } {
                     sp = sp.wrapping_sub(3)
                     vm.heap.put_value(slot, w.at(vm, sp))
                     pc += 8
-                    fuel -= 2
+                    left = left.wrapping_sub(2)
                 },
                 .ListAppend => {
                     if !vm.append_in_place(w.at(vm, sp.wrapping_sub(1 + arg)), w.at(vm, sp.wrapping_sub(1))) { break }
                     sp = sp.wrapping_sub(1)
                     pc += 8
-                    fuel -= 1
+                    left = left.wrapping_sub(1)
                 },
                 .BuildTuple => {
                     if arg == 0 { break }
@@ -386,7 +389,7 @@ pub fn Vm.hot(mut vm: Vm, slice_floor: u64) fails { Error } {
                     sp = sp - arg + 1
                     w.put(mut vm, sp - 1, Vm.make_ref(t))
                     pc += 8
-                    fuel -= 1
+                    left = left.wrapping_sub(1)
                 },
                 .UnpackSequence => {
                     // The items replace the sequence, the first on top, as `unpack` pushes them.
@@ -400,11 +403,11 @@ pub fn Vm.hot(mut vm: Vm, slice_floor: u64) fails { Error } {
                         sp += 1
                     }
                     pc += 8
-                    fuel -= 1
+                    left = left.wrapping_sub(1)
                 },
                 .ForIter => {
                     let .Some(v) = vm.next_item(w.at(vm, sp.wrapping_sub(1))) else { break }
-                    fuel -= 2
+                    left = left.wrapping_sub(2)
                     if v == EMPTY {
                         sp = sp.wrapping_sub(1)
                         pc = jump_to(arg)
@@ -427,7 +430,7 @@ pub fn Vm.hot(mut vm: Vm, slice_floor: u64) fails { Error } {
                         w = next
                         sp = w.stack.to_u64()
                         pc = 0
-                        fuel -= 1
+                        left = left.wrapping_sub(1)
                         continue
                     }
                     if kind == .Native {
@@ -435,7 +438,7 @@ pub fn Vm.hot(mut vm: Vm, slice_floor: u64) fails { Error } {
                         w.put(mut vm, base, n)
                         sp = base + 1
                         pc += 8
-                        fuel -= 2
+                        left = left.wrapping_sub(2)
                         continue
                     }
                     if kind != .Class || method { break }
@@ -444,14 +447,14 @@ pub fn Vm.hot(mut vm: Vm, slice_floor: u64) fails { Error } {
                         w.put(mut vm, base, Vm.make_ref(python.object.class_of(vm, w.at(vm, base + 1))))
                         sp = base + 1
                         pc += 8
-                        fuel -= 1
+                        left = left.wrapping_sub(1)
                         continue
                     }
                     if !vm.enter_init(w, target, base, pc, sp) { break }
                     w = vm.window()
                     pc = 0
                     sp = w.stack.to_u64()
-                    fuel -= 2
+                    left = left.wrapping_sub(2)
                 },
                 .ReturnValue | .ReturnConst => {
                     let v = if op == .ReturnValue { w.at(vm, sp.wrapping_sub(1)) } else { w.literal(vm, arg) }
@@ -462,7 +465,7 @@ pub fn Vm.hot(mut vm: Vm, slice_floor: u64) fails { Error } {
                     sp = w.saved_sp(vm) - replaced
                     w.put(mut vm, sp, result)
                     sp += 1
-                    fuel -= 1
+                    left = left.wrapping_sub(1)
                 },
                 .YieldValue => {
                     let .Some(v) = vm.suspend(w, pc, sp) else { break }
@@ -471,13 +474,15 @@ pub fn Vm.hot(mut vm: Vm, slice_floor: u64) fails { Error } {
                     sp = w.saved_sp(vm)
                     w.put(mut vm, sp, v)
                     sp += 1
-                    fuel -= 1
+                    left = left.wrapping_sub(1)
                 },
                 _ => break,
             }
         }
+        fuel = left.wrapping_add(fast_floor + 1)
         // The slice ended, or an arm declined the instruction.
         if fuel <= floor { break }
+        assert pc % 8 == 0
         let word = w.word(vm, pc)
         let arg = (word >> 32).to_u32()
         let op: python.code.Op = OPS[word & 0xFF]
