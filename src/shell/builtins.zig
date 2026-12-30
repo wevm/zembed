@@ -748,22 +748,25 @@ fn trimZeros(a: Allocator, body: Bytes) Allocator.Error!Bytes {
     return std.mem.concat(a, u8, &.{ mant[0..end], body[e..] });
 }
 
+/// `D.DDDe+XX`. The shortest digits of a double are at most 17, and zeros follow them.
 fn expForm(a: Allocator, v: f64, prec: u32, upper: bool) Allocator.Error!Bytes {
-    var exp: i32 = if (v == 0) 0 else @intFromFloat(@floor(@log10(@abs(v))));
-    // A power of ten below the smallest normal double loses its digits, so a subnormal number
-    // scales up first.
-    const up: i32 = if (exp < -307) 300 else 0;
-    const scaled = v * std.math.pow(f64, 10, @floatFromInt(up));
-    var mant = if (v == 0) 0 else scaled / std.math.pow(f64, 10, @floatFromInt(exp + up));
-    var digits = try fixed(a, mant, prec);
-    if (std.mem.startsWith(u8, std.mem.trimStart(u8, digits, "-"), "10")) {
-        exp += 1;
-        mant /= 10;
-        digits = try fixed(a, mant, prec);
-    }
-    const sign: u8 = if (exp < 0) '-' else '+';
-    const e: u8 = if (upper) 'E' else 'e';
-    return a.print("{s}{c}{c}{d:0>2}", .{ digits, e, sign, @abs(exp) });
+    assert(std.math.isFinite(v));
+    const most = 16;
+    var buf: [std.fmt.float.min_buffer_size]u8 = undefined;
+    const text = std.fmt.float.render(&buf, v, .{
+        .mode = .scientific,
+        .precision = @min(prec, most),
+    }) catch unreachable;
+    const at = std.mem.findScalar(u8, text, 'e').?;
+    const down = text[at + 1] == '-';
+    const exp = text[at + 1 + @intFromBool(down) ..];
+    assert(exp.len > 0);
+    const zeros = try a.alloc(u8, prec -| most);
+    @memset(zeros, '0');
+    const e: Bytes = if (upper) "E" else "e";
+    const sign: Bytes = if (down) "-" else "+";
+    const pad: Bytes = if (exp.len < 2) "0" else "";
+    return std.mem.concat(a, u8, &.{ text[0..at], zeros, e, sign, pad, exp });
 }
 
 /// Quotes a word with backslashes, as `printf %q` does.

@@ -9435,13 +9435,15 @@ test "sh: mv and cut refuse the options they lack" {
 test "sh: printf, awk and seq print each digit of a float" {
     var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
     defer box.deinit();
-    // bash 5.2.37, gawk 5.2.1 and GNU coreutils 9.7 printed this, but for the last line, where
-    // bash refuses the precision.
+    // bash 5.2.37, gawk 5.2.1 and GNU coreutils 9.7 printed this, but for the line with a
+    // precision of 4,000,000,000, which bash refuses.
     try expectScript(box.sh,
         \\printf %.350f 1 | wc -c; printf %.400f 0.5 | tail -c 5; echo; printf %.100f 1e300 | wc -c
         \\printf %.350e 1.5 | tail -c 6; echo; printf '%#.400g' 1.5 | wc -c; printf '%.400g\n' 1.5
         \\awk 'BEGIN { printf "%.400f", 0.5 }' | wc -c; seq -f %.400f 1 | wc -c; \
         \\  seq -f %.350e 1 | wc -c
         \\printf '%.1e %.4000000000g\n' 1.5e-323 1
-    , 0, "352\n00000\n402\n00e+00\n401\n1.5\n402\n403\n357\n1.5e-323 1\n", "");
+        \\printf '%.16e %.1e %.0e\n' 1.7976931348623157e308 9.99e-308 0
+    , 0, "352\n00000\n402\n00e+00\n401\n1.5\n402\n403\n357\n1.5e-323 1\n" ++
+        "1.7976931348623157e+308 1.0e-307 0e+00\n", "");
 }
