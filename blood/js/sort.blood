@@ -1,0 +1,75 @@
+// Small sorts for the tables that regular expressions build. The sorts of `std` link about 18 KB
+// for each element type, for a speed that these lists do not need.
+namespace js.sort
+
+/// Sorts `list` by merging its ascending runs, two by two. The callers join sorted lists, so few
+/// passes merge them.
+pub fn merge_runs(mut list: Vec<u64>) {
+    let count = list.len()
+    // Where each run ends.
+    let ends: Vec<u64> = []
+    for i in 1..std.num.max(count, 1) { if list[i] < list[i - 1] { ends.push(i) } }
+    ends.push(count)
+    let other: Vec<u64> = Vec.with_capacity(if ends.len() > 1 { count } else { 0 })
+    while ends.len() > 1 {
+        other.clear()
+        let start: u64 = 0
+        let merged: u64 = 0
+        let next: u64 = 0
+        while next < ends.len() {
+            let end = ends[std.num.min(next + 1, ends.len() - 1)]
+            merge(mut other, list, start, ends[next], end)
+            ends[merged] = end
+            merged += 1
+            start = end
+            next += 2
+        }
+        assert other.len() == count
+        ends.truncate(merged)
+        std.mem.swap(mut list, mut other)
+    }
+}
+
+/// Appends the sorted runs `list[start..middle]` and `list[middle..end]` as one.
+fn merge(mut out: Vec<u64>, list: Vec<u64>, start: u64, middle: u64, end: u64) {
+    assert start <= middle
+    assert middle <= end
+    let i = start
+    let j = middle
+    while i < middle && j < end {
+        let second = list[j] < list[i]
+        out.push(if second { list[j] } else { list[i] })
+        if second { j += 1 } else { i += 1 }
+    }
+    for k in i..middle { out.push(list[k]) }
+    for k in j..end { out.push(list[k]) }
+}
+
+/// Sorts `list` in place by heapsort, so equal items may trade places. `less` is a strict order.
+pub fn heap_sort<T>(mut list: Vec<T>, less: |T, T| -> bool) {
+    let count = list.len()
+    let root = count / 2
+    while root > 0 {
+        root -= 1
+        sink(mut list, root, count, less)
+    }
+    let end = count
+    while end > 1 {
+        end -= 1
+        list.swap(0, end)
+        sink(mut list, 0, end, less)
+    }
+}
+
+/// Moves the item at `root` down until no child in `list[..end]` orders after it.
+fn sink<T>(mut list: Vec<T>, root: u64, end: u64, less: |T, T| -> bool) {
+    assert end <= list.len()
+    let at = root
+    while at < end / 2 {
+        let child = 2 * at + 1
+        if child + 1 < end && less(list[child], list[child + 1]) { child += 1 }
+        if !less(list[at], list[child]) { return }
+        list.swap(at, child)
+        at = child
+    }
+}

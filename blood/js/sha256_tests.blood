@@ -1,0 +1,13 @@
+namespace js.sha256
+
+test "digest equals the hash of std on each length around its blocks" {
+    let bytes: Vec<u8> = []
+    for i in 0u64..260 {
+        assert digest(bytes) == std.crypto.sha256(bytes)
+        bytes.push((i * 151 % 256).to_u8())
+    }
+}
+
+test "digest gives the example of FIPS 180-4" {
+    assert std.enc.hex_str(digest(b"abc")) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+}

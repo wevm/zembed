@@ -181,7 +181,7 @@ fn image_sha256(mut vm: js.Vm, input: js.Value) -> js.Value fails { js.Error } {
     let digest = match js.typed.span(vm, input) {
         .Some(s) => {
             let at = s.at.to_u64()
-            std.crypto.sha256(vm.heap.bytes[at..at + s.bytes.to_u64()])
+            js.sha256.digest(vm.heap.bytes[at..at + s.bytes.to_u64()])
         },
         .None => fail vm.throw_type("invalid input view"),
     }
