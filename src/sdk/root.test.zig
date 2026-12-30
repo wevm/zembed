@@ -8768,3 +8768,32 @@ test "py: int reads long digits in linear time or charges for them" {
     , "");
     try expectError(error.Limit, view.py.exec("int('1' * 2000000, 36)", .{}));
 }
+
+test "sh: a last pipeline command that ends early gives back the shell's input" {
+    var box = try Runtime.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.sh() } });
+    defer box.deinit();
+    // bash 5.2.37 printed this.
+    try expectScript(box.sh,
+        \\shopt -s lastpipe
+        \\exec <<END
+        \\one
+        \\two
+        \\three
+        \\END
+        \\echo a | while read l; do [[ ${l:0:1e} == x ]]; done 2>/dev/null
+        \\read x; echo "$? [$x]"
+        \\for i in 1 2; do echo b | { read y; break; }; done
+        \\read x; echo "$? [$x] $i $y"
+        \\f() { echo c | { read y; return 3; }; }
+        \\f; echo $?
+        \\read x; echo "$? [$x] $y"
+        \\echo d | cat
+    , 0,
+        \\0 [one]
+        \\0 [two] 1 b
+        \\3
+        \\0 [three] c
+        \\d
+        \\
+    , "");
+}
