@@ -484,6 +484,7 @@ These bugs are open on 0.0.26, and most pass `blood check`. Write the safe form 
 - **Do not work around the shared dispatch jump.** `while true { match op }` compiles to one indirect jump. Editing the compiler's output to give each opcode its own jump reached 1.03 and 1.06 on that kernel, so the fix belongs in Blood.
 - **Build wasm with `--opt s --strip-blame --lto full`, then `wasm-opt -O2`.** The ported heap and strings took 13,567 bytes at `--opt s` and 17,263 at `--opt 3` with the same other flags. `--opt z` ignores `@inline(always)` (#10103), which slowed a tokenizer. `--strip-blame` drops source locations from trap messages.
 - **Build Linux programs for `x86_64-unknown-linux-musl`.** Zembed's Zig programs are static too. An empty static program started in 0.11 ms with 155 KB resident, against 0.59 ms and 1,564 KB with glibc and 0.17 ms and 428 KB in Zig.
+- **Link `zembed-cell` in the order of its calls.** `BLOOD_CC=$PWD/tools/order/clang` puts the functions of `blood/tools/order/functions.txt` first. The kernel maps text in 64 KB windows, so one cell held 1,760 KB of the text without the order and 676 KB with it. A stale list costs only pages, and `blood/tools/order/order.zig` records a new one.
 - **Measure copies on musl.** Its `memcpy` ran 2.6 to 6.7 times slower than Zig's, and it frees blocks of about 8 KB and up slowly (#9187). Reuse large buffers.
 - **Keep `u64` indexes in loops.** `u32` indexes ran 15% to 33% slower in two of three loops.
 - **Take one local view of the bytecode.** Repeated `s.byte(i)` on an owned `str` checks where the text lives each time (G:perf).
@@ -548,7 +549,7 @@ zig build jsmod
 /tmp/conform --jsmod tests/js/modules.txt
 
 # JavaScript cases and typed cells, which take any program that speaks the cell's protocol.
-(cd blood && blood build apps/zembed_cell --release --target x86_64-unknown-linux-musl -o /tmp/cell)
+(cd blood && BLOOD_CC=$PWD/tools/order/clang blood build apps/zembed_cell --release --target x86_64-unknown-linux-musl -o /tmp/cell)
 zig build jsdiff wasm wasm-ts
 J=$(ls -t .zig-cache/o/*/jsdiff | head -1)
 "$J" /tmp/cell tests/js --departures tests/js/departures.txt
