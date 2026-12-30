@@ -1,0 +1,264 @@
+// The tailoring half of src/intl/collator.zig at 6818f0cd: a locale's tailored letters and Han
+// order, and the rules that stay code, which a collation row's flags select: zh's pinyin tones,
+// vi's tone marks, ko's Han by Hangul reading, hu's doubled digraphs, tr's dotted capital I and
+// ja's kana.
+namespace intl.tailor
+
+/// Row flags of a locale's collation, as `src/intl/gen/collation.mjs` writes them.
+pub const TONES: u32 = 1
+pub const VI: u32 = 2
+pub const KO: u32 = 4
+pub const HU: u32 = 8
+pub const DOTTED: u32 = 16
+pub const IGNORE: u32 = 32
+pub const UPPER: u32 = 64
+pub const AFTER: u32 = 128
+pub const KANA: u32 = 256
+
+/// What a comparison needs: the root, the locale's row and the resolved options.
+pub struct Rules {
+    root: intl.collate.Root
+    flags: u32 = 0
+    groups: Vec<(u64, u64)> = []
+    anchor: u64 = 0
+    tail: Option<intl.data.Table> = .None
+    han: Option<intl.data.Table> = .None
+    syllables: Option<intl.data.Table> = .None
+    numeric: bool = false
+    shifted: bool = false
+    search: bool = false
+    case_first: u32 = 0
+    /// The weights of vi's tone marks, in Vietnamese order.
+    marks: [u32; 5] = [0; 5]
+    /// ja: the tertiary weights of small kana (hiragana first), and of normal-size hiragana. ja
+    /// tells hiragana, katakana and half-width forms apart only past the tertiary level.
+    small: [u32; 4] = [0; 4]
+    normal: u32 = 0
+}
+
+pub fn Rules.has(o: Rules, flag: u32) -> bool { o.flags & flag != 0 }
+
+fn is_lower(cp: u32) -> bool { cp >= 'a' && cp <= 'z' }
+
+fn ascii_lower(cp: u32) -> u32 { if cp >= 'A' && cp <= 'Z' { cp + 32 } else { cp } }
+
+/// The most code points of a tailored letter.
+const MAX_LETTER: u64 = 8
+
+/// The tertiary weight of the uppercase of an ASCII letter.
+fn upper_tertiary(r: intl.collate.Root, c: u32) -> u32 { r.first(if is_lower(c) { c - 32 } else { c }).t }
+
+/// A tailored letter found in the text: its case (0 lower, 1 mixed, 2 upper) and length.
+@derive(Copy)
+struct Found { case: u32, len: u64 }
+
+/// Whether the letter `want` (UTF-8 of its NFD) starts at `cps[i]`, its first code point in either
+/// case, `upper` being the uppercase. Combining marks after it add their own elements, as ICU's
+/// contractions leave them.
+fn tail_match(cps: [u32], used: [bool], i: u64, want: [u8], upper: u32) -> Option<Found> {
+    let case: u32 = 0
+    let is_rest_lower = false
+    let at: u64 = 0
+    let n: u64 = 0
+    while at < want.len() && n < MAX_LETTER {
+        let w = intl.collate.decode(want, at)
+        at += w.len
+        if i + n >= cps.len() || used[i + n] { return .None }
+        let c = cps[i + n]
+        if n == 0 {
+            if c != w.cp {
+                if upper == 0 || c != upper { return .None }
+                case = 2
+            }
+        } else if w.cp != c {
+            if !is_lower(w.cp) || c != w.cp - 32 { return .None }
+        } else if is_lower(w.cp) {
+            is_rest_lower = true
+        }
+        n += 1
+    }
+    if n == 0 { return .None }
+    // Ch is mixed case, and CH, or an uppercase letter with combining marks, upper.
+    if case == 2 && is_rest_lower { case = 1 }
+    .Some(Found { case, len: n })
+}
+
+/// Appends the elements of a tailored letter or expansion at `cps[i]`, and returns how many code
+/// points it takes.
+pub fn Rules.tailored(o: Rules, cps: [u32], used: [bool], i: u64, mut q: intl.collate.Queue) -> Option<u64> {
+    // Turkish: dotted İ (I and U+0307 in NFD) is the uppercase of i.
+    if o.has(DOTTED) && cps[i] == 'I' && i + 1 < cps.len() && cps[i + 1] == 0x307 && !used[i + 1] {
+        let b = o.root.first('i')
+        q.push(intl.collate.Ce { p: b.p, s: b.s, t: upper_tertiary(o.root, 'i'), case: 2 })
+        return .Some(2)
+    }
+    let .Some(tail) = o.tail else { return .None }
+    for row in 0..tail.rows {
+        let .Some(m) = tail_match(cps, used, i, tail.text(row, 0), tail.cell(row, 1)) else { continue }
+        let expansion = tail.text(row, 5)
+        if !expansion.is_empty() {
+            expand(o.root, expansion, m.case, mut q)
+            return .Some(m.len)
+        }
+        let after = tail.cell(row, 2)
+        let anchor = tail.cell(row, 6)
+        let b = o.root.first(after)
+        // [before 1] anchor: the primary just before the anchor's.
+        if anchor != 0 { b.p = ((o.root.first(anchor).p >> 32) - 1) << 32 }
+        let t = match m.case {
+            2 => upper_tertiary(o.root, after) + if m.len > 1 { 1 } else { 0 },
+            1 => upper_tertiary(o.root, after),
+            _ => b.t,
+        }
+        q.push(intl.collate.Ce {
+            p: b.p | tail.cell(row, 3).to_u64(),
+            s: b.s + (tail.cell(row, 4) << 3),
+            t: tail.cell(row, 7) + t,
+            case: m.case,
+        })
+        return .Some(m.len)
+    }
+    .None
+}
+
+/// Appends an expansion, such as de-u-co-phonebk's ä as ae: the letters' elements, with a
+/// secondary just after the expansion's and before æ's (&AE<<ä).
+fn expand(r: intl.collate.Root, letters: [u8], case: u32, mut q: intl.collate.Queue) {
+    let start = q.items.len()
+    let at: u64 = 0
+    while at < letters.len() {
+        let c = intl.collate.decode(letters, at)
+        r.single(if case == 2 && at == 0 && is_lower(c.cp) { c.cp - 32 } else { c.cp }, mut q)
+        at += c.len
+    }
+    if start < q.items.len() { q.items[start].s += 4 }
+}
+
+/// Appends hu's doubled digraph (ccs, ggy, ssz, ddzs) as the digraph twice, and returns its length.
+pub fn Rules.hu_double(o: Rules, cps: [u32], used: [bool], i: u64, mut q: intl.collate.Queue) -> Option<u64> {
+    let .Some(tail) = o.tail else { return .None }
+    if i + 1 >= cps.len() || used[i + 1] || ascii_lower(cps[i]) != ascii_lower(cps[i + 1]) { return .None }
+    for row in 0..tail.rows {
+        let digraph = tail.text(row, 0)
+        let n = digraph.len()
+        if n < 2 || n > 3 || !intl.is_alpha(digraph[1]) || i + 1 + n > cps.len() { continue }
+        let is_same = true
+        for k in 0..n { is_same = is_same && !used[i + 1 + k] && ascii_lower(cps[i + 1 + k]) == digraph[k].to_u32() }
+        if !is_same { continue }
+        let free: [bool; 3] = [false; 3]
+        let one: [u32; 3] = [cps[i], cps[i + 2], if n == 3 { cps[i + 3] } else { 0 }]
+        if o.tailored(one[..n], free[..n], 0, mut q) is .None { return .None }
+        if o.tailored(cps[i + 1..i + 1 + n], free[..n], 0, mut q) is .None { return .None }
+        return .Some(n + 1)
+    }
+    .None
+}
+
+/// The secondary weight past every root one, where zh's ü and toned ê go.
+const LATE: u32 = 0x1000
+
+/// The place of a combining tone mark: macron, acute, caron, grave.
+fn tone_of(mark: u32) -> Option<u32> { match mark { 0x304 => .Some(0), 0x301 => .Some(1), 0x30C => .Some(2), 0x300 => .Some(3), _ => .None } }
+
+/// The code point at `k`, or 0 when it is taken or past the end.
+fn free_at(cps: [u32], used: [bool], k: u64) -> u32 { if k < cps.len() && !used[k] { cps[k] } else { 0 } }
+
+/// Appends one of zh's pinyin tones, and returns its length. A vowel (or m, n) with a macron,
+/// acute, caron or grave sorts just before the plain letter in that order. ü, with or without a
+/// tone, and ê with one sort after every other accent on their letter, in the same tone order, ü
+/// last.
+pub fn Rules.tone(o: Rules, cps: [u32], used: [bool], i: u64, mut q: intl.collate.Queue) -> Option<u64> {
+    let lower = ascii_lower(cps[i])
+    let mark = free_at(cps, used, i + 1)
+    let is_late = (lower == 'u' && mark == 0x308) || (lower == 'e' && mark == 0x302)
+    if !is_late && !(lower == 'a' || lower == 'e' || lower == 'i' || lower == 'o' || lower == 'u' || lower == 'm' || lower == 'n') { return .None }
+    let base: u64 = if is_late { 2 } else { 1 }
+    let tone = tone_of(free_at(cps, used, i + base))
+    if tone is .None && !(is_late && lower == 'u') { return .None }
+    let start = q.items.len()
+    o.root.single(cps[i], mut q)
+    let n = q.items.len()
+    if n == start { return .None }
+    let s = q.items[n - 1].s
+    q.items[n - 1].s = if is_late { LATE + (tone ?? 4) } else { s - (4 - (tone ?? 0)) }
+    .Some(if tone is .Some(_) { base + 1 } else { base })
+}
+
+/// The first and last code points a dense Han order ranks by position, and its size.
+const DENSE_FROM: u32 = 0x4E00
+const DENSE_LEN: u32 = 0x5200
+
+fn sparse_code(t: intl.data.Table, at: u64) -> u32 { t.cell(at, 0) | t.cell(at + 1, 0) << 16 }
+
+/// The place of a Han code point in a locale's Han order, whose u16 cells are a dense flag, a
+/// count, the dense ranks of U+4E00..U+9FFF, then code point low, high and rank by code point. A
+/// code point the order lacks follows, by radical and strokes.
+pub fn han_place(r: intl.collate.Root, t: intl.data.Table, cp: u32) -> Option<u64> {
+    let .Some(at) = r.han_position(cp) else { return .None }
+    let count = t.cell(1, 0).to_u64()
+    let rest: u64 = 2
+    if t.cell(0, 0) == 1 {
+        if cp >= DENSE_FROM && cp < DENSE_FROM + DENSE_LEN {
+            let rank = t.cell(2 + (cp - DENSE_FROM).to_u64(), 0)
+            return .Some(if rank == 0xFFFF { count + at } else { rank.to_u64() })
+        }
+        rest += DENSE_LEN.to_u64()
+    }
+    let n = (t.rows - rest) / 3
+    let lo: u64 = 0
+    let hi = n
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if sparse_code(t, rest + mid * 3) < cp { lo = mid + 1 } else { hi = mid }
+    }
+    if lo < n { if sparse_code(t, rest + lo * 3) == cp { return .Some(t.cell(rest + lo * 3 + 2, 0).to_u64()) } }
+    .Some(count + at)
+}
+
+/// Appends a ko Han's elements: its reading's, then a secondary for its place among that reading's
+/// Han. Returns whether `cp` has a reading.
+pub fn Rules.ko_han(o: Rules, cp: u32, mut q: intl.collate.Queue) -> bool {
+    let .Some(han) = o.han else { return false }
+    let .Some(syllables) = o.syllables else { return false }
+    let .Some(rank) = han_place(o.root, han, cp) else { return false }
+    if rank >= han.cell(1, 0).to_u64() || rank >= syllables.rows { return false }
+    let syllable = syllables.cell(rank, 0)
+    o.root.single(0x1100 + syllable / 588, mut q)
+    o.root.single(0x1161 + syllable % 588 / 28, mut q)
+    if syllable % 28 != 0 { o.root.single(0x11A7 + syllable % 28, mut q) }
+    q.push(intl.collate.Ce { p: 0, s: o.root.common_s + 1 + syllables.cell(rank, 1), t: o.root.common_t })
+    true
+}
+
+/// Moves the primaries of a reordered group's elements next to Latin: under the main key just
+/// before the anchor, by group and then original key. The group of an element is its primary's, as
+/// ICU reorders, so a symbol in a script's block stays a symbol.
+pub fn Rules.reorder(o: Rules, mut q: intl.collate.Queue) {
+    for i in 0..q.items.len() {
+        let main = q.items[i].p >> 32
+        if q.items[i].p == 0 { continue }
+        for k in 0..o.groups.len() {
+            let (from, to) = o.groups[k]
+            if main < from || main > to { continue }
+            // Every main key, a Han or implicit one too, fits in 24 bits.
+            q.items[i].p = ((o.anchor - 1) << 32) | ((k + 1) << 24) | (main & 0xFF_FFFF)
+            break
+        }
+    }
+}
+
+/// ja's kana: katakana and half-width forms take the hiragana tertiary weight of their size.
+/// Normal-size kana carry the upper case bits, and circled forms keep their own weight.
+pub fn Rules.fold_kana(o: Rules, mut q: intl.collate.Queue) {
+    let .Some((from, to)) = o.root.group("Hira") else { return }
+    for i in 0..q.items.len() {
+        let e = q.items[i]
+        let main = e.p >> 32
+        if e.p == 0 || main < from || main > to { continue }
+        if e.case == 2 {
+            q.items[i].t = o.normal
+        } else if e.t == o.small[0] || e.t == o.small[1] || e.t == o.small[2] || e.t == o.small[3] {
+            q.items[i].t = o.small[0]
+        }
+    }
+}

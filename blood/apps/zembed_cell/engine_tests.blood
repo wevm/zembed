@@ -8,6 +8,8 @@ priv layer Still: cell.Host {
     fn seed() -> u64 { 7 }
 }
 
+priv fn image_of(stored: [u8]) -> cell.Image { cell.Image { stored, linked: stored, engine: realm.ENGINE, prelude: realm.PRELUDE } }
+
 priv const ECHO: str = "const o = [Date.now()]\nfor (let i = 0; i < 200; i++) o.push({ i })\nconst r = await tools.echo(o.length)\nstore('k', [r, o.length])\nreturn [r, o.length, Math.random()]"
 
 priv fn started(image: cell.Image, slice: u64) -> cell.Cell needs { cell.Host } fails { cell.Error } {
@@ -49,8 +51,8 @@ priv fn whole_run(image: cell.Image, slice: u64, thaw: bool) -> Vec<u8> needs { 
 }
 
 test "slices and a thaw change nothing a host sees" {
-    let linked: view realm.Aligned = realm.IMAGE
-    let image = cell.Image { stored: linked.bytes, linked: linked.bytes, engine: realm.ENGINE, prelude: realm.PRELUDE }
+    let stored = provide { realm.Linked } { realm.copied_image() }
+    let image = image_of(stored)
     provide { Still } {
         let plain = whole_run(image, 0, false)?
         assert plain.len() > 40
@@ -61,8 +63,8 @@ test "slices and a thaw change nothing a host sees" {
 }
 
 test "a recycled cell runs as a fresh one" {
-    let linked: view realm.Aligned = realm.IMAGE
-    let image = cell.Image { stored: linked.bytes, linked: linked.bytes, engine: realm.ENGINE, prelude: realm.PRELUDE }
+    let stored = provide { realm.Linked } { realm.copied_image() }
+    let image = image_of(stored)
     provide { Still } {
         let fresh: Vec<u8> = []
         let c = started(image, 0)?
@@ -81,8 +83,8 @@ test "a recycled cell runs as a fresh one" {
 }
 
 test "a clock the cell answers costs no fuel" {
-    let linked: view realm.Aligned = realm.IMAGE
-    let image = cell.Image { stored: linked.bytes, linked: linked.bytes, engine: realm.ENGINE, prelude: realm.PRELUDE }
+    let stored = provide { realm.Linked } { realm.copied_image() }
+    let image = image_of(stored)
     provide { Still } {
         let fuels: Vec<u64> = []
         for source in ["return Date.now()", "return Date.UTC(1)", "Date.now(); return Date.now()"] {
@@ -113,8 +115,8 @@ priv fn thaw_any(image: cell.Image, bytes: [u8]) needs { cell.Host } {
 // seeds search further: `blood test --seeds N`.
 test "a thaw takes any bytes" (seed: u64) {
     let t = std.tape.fresh(seed)
-    let linked: view realm.Aligned = realm.IMAGE
-    let image = cell.Image { stored: linked.bytes, linked: linked.bytes, engine: realm.ENGINE, prelude: realm.PRELUDE }
+    let stored = provide { realm.Linked } { realm.copied_image() }
+    let image = image_of(stored)
     provide { Still } {
         let c = started(image, 0)?
         let bytes: Vec<u8> = []
@@ -141,8 +143,8 @@ priv const SORTS: str = "let x = 7\nconst rows = []\nfor (let i = 0; i < 700; i+
 
 test "the native sort orders rows as the comparator in JavaScript does" {
     provide { Still } {
-        let linked: view realm.Aligned = realm.IMAGE
-        let image = cell.Image { stored: linked.bytes, linked: linked.bytes, engine: realm.ENGINE, prelude: realm.PRELUDE }
+        let stored = provide { realm.Linked } { realm.copied_image() }
+        let image = image_of(stored)
         let .Ok(c) = try cell.Cell.open(cell.Limits {}, image) else {
             assert false
             return
@@ -150,5 +152,120 @@ test "the native sort orders rows as the comparator in JavaScript does" {
         assert c.start(image, cell.EMPTY_CONTEXT, SORTS) == .Done
         let line = std.text.from_utf8_lossy(c.report())
         assert line.contains("[[true,true,true],[true,true,true],[true,true,true],[true,true,true]]")
+    }
+}
+
+/// Runs `source`, which waits on no call, and returns its report.
+priv fn report_of(image: cell.Image, source: str) -> str fails { cell.Error } {
+    provide { Still } {
+        let c = cell.Cell.open(cell.Limits { seed: 1 }, image)?
+        let _ = c.start(image, cell.EMPTY_CONTEXT, source)
+        std.text.from_utf8_lossy(c.report())
+    }
+}
+
+test "a clock reading resumes a call the engine rewrote" {
+    // Each native reads the host's clock, so its instruction stops and runs again. The calls below
+    // move the stack first, and a rerun must find it as it was.
+    let source = "const at = 1700000000000, bad = []
+const cases = {
+  call: () => Date.now.call(null) === at,
+  apply: () => Date.now.apply(null, [1, 2]) === at,
+  bind: () => Date.now.bind(null)() === at,
+  spread: () => Date.now(...[1, 2]) === at,
+  construct: () => Reflect.construct(Date, []).getTime() === at,
+  parent: () => { class D extends Date { constructor() { super(...[]) } }; return new D().getTime() === at },
+  getter: () => Object.defineProperty({}, 'x', { get: Date.now }).x === at,
+  setter: () => { const o = Object.defineProperty({}, 'x', { set: Date.now }); return (o.x = 5) === 5 },
+  job: async () => (await Promise.resolve(1).then(Date.now)) === at,
+}
+for (const [name, f] of Object.entries(cases)) {
+  try { if (!(await f())) bad.push(name) } catch (e) { bad.push(name + ' ' + e) }
+}
+return 'bad: ' + bad"
+    let stored = provide { realm.Linked } { realm.copied_image() }
+    let got = report_of(image_of(stored), source)?
+    assert got == "{\"calls\":[],\"output\":[],\"value\":\"\\\"bad: \\\"\"}"
+}
+
+test "an instruction that reads the clock twice ends" {
+    let source = "const get = Date.now
+return Error.prototype.toString.call(Object.defineProperties({}, { name: { get }, message: { get } }))"
+    let stored = provide { realm.Linked } { realm.copied_image() }
+    let got = report_of(image_of(stored), source)?
+    assert got == "{\"calls\":[],\"output\":[],\"value\":\"\\\"1700000000000: 1700000000000\\\"\"}"
+}
+
+/// Compares `JSON.stringify(v)`, whose fast path writes plain containers itself, with the counted
+/// walk that an indented text takes, on 4,000 values with accessors, hidden, symbol and index keys,
+/// `toJSON` on a value, a prototype and later on a known prototype, holes, cycles and escapes. Then
+/// compares objects parsed from repeated keys with objects assigned member by member.
+priv const JSON_PATHS: str = """
+    let x = 11
+    const pick = n => ((x = (x * 75 + 74) % 65537) >> 3) % n
+    const proto = { toJSON() { return 'p' } }
+    const late = {}
+    const names = ['a', 'b', 'toJSON', 'toJSOM', 'length', '7', '07', '', 'é', '\\u{1F600}', 'q"', '\\ud800', 'key12', 'a']
+    const leaf = () => [null, true, false, pick(9), -pick(70000) * 65521, pick(99) / 7, 1e21, NaN, -0, 'abc', 'é"\\n', '\\ud801', 'plain text of some length', undefined, Symbol('s'), () => 1, new Date(pick(9)), new Map([[1, 2]]), Object('s'), 0.1, 123456789][pick(21)]
+    const put = (o, k, value) => Object.defineProperty(o, k, { value, enumerable: true, configurable: true, writable: true })
+    const tree = depth => {
+      if (depth === 0 || pick(4) === 0) return leaf()
+      const n = pick(6)
+      if (pick(2)) {
+        const list = Array.from({ length: n }, () => tree(depth - 1))
+        if (pick(9) === 0) list[n + 2] = 5
+        if (pick(20) === 0) list.toJSON = () => 'l'
+        if (pick(30) === 0) list.push(list)
+        return list
+      }
+      const o = pick(25) === 0 ? Object.create([proto, null, late][pick(3)]) : {}
+      for (let i = 0; i < n; i++) {
+        const k = names[pick(names.length)]
+        const kind = pick(24)
+        if (kind === 0) Object.defineProperty(o, k, { value: 1, enumerable: false, configurable: true })
+        else if (kind === 1) Object.defineProperty(o, k, { get: () => tree(0), enumerable: true, configurable: true })
+        else if (kind === 2) o[Symbol('k')] = 1
+        else if (kind === 3) put(o, k, o)
+        else if (kind === 4) put(o, k, function () { return this === o })
+        else put(o, k, tree(depth - 1))
+      }
+      return o
+    }
+    const set = [{ a: { toJSON() { return 1 } } }, { a: {}, b: [{ c: 1, toJSON() { return 2 } }] }, { a: { toJSON: 3, b: 4 } }]
+    const attempt = f => { try { return f() } catch (e) { return e.name + ': ' + e.message } }
+    let texts = 0, errors = 0, wrong = 0, bad = null
+    for (let i = 0; i < 4000; i++) {
+      if (i === 2000) late.toJSON = () => 'late'
+      const v = i < 3 ? set[i] : tree(4), at = x
+      const fast = attempt(() => JSON.stringify(v))
+      x = at
+      const slow = attempt(() => JSON.stringify(v, null, '\\t'))
+      const plain = typeof slow === 'string' && slow[0] !== 'T' ? slow.replace(/\\n\\t*/g, '').replace(/": /g, '":') : slow
+      if (typeof fast === 'string') { if (fast[0] === 'T') errors++; else texts++ }
+      if (fast !== plain) { wrong++; bad ??= [fast, plain] }
+    }
+    let repeats = 0
+    for (let i = 0; i < 3000; i++) {
+      const keys = Array.from({ length: 1 + pick(12) }, () => ['a', 'ab', 'b', 'ba', '!', 'é', '\\u0100', '', 'long key of this object', 'aa', '3', 'ac', 'c', 'd'][pick(14)])
+      const want = {}
+      keys.forEach((k, j) => { want[k] = j })
+      if (new Set(keys).size < keys.length) repeats++
+      const got = JSON.parse('{' + keys.map((k, j) => JSON.stringify(k) + ':' + j).join() + '}')
+      const list = o => Object.keys(o).map(k => k + '=' + o[k]).join('|')
+      if (list(got) !== list(want)) { wrong++; bad ??= [list(got), list(want)] }
+    }
+    return [texts > 2000, errors > 20, repeats > 1000, wrong, bad]
+    """
+
+test "JSON's fast paths answer as its general ones" {
+    let stored = provide { realm.Linked } { realm.copied_image() }
+    provide { Still } {
+        let .Ok(c) = try cell.Cell.open(cell.Limits {}, image_of(stored)) else {
+            assert false
+            return
+        }
+        assert c.start(image_of(stored), cell.EMPTY_CONTEXT, JSON_PATHS) == .Done
+        let line = std.text.from_utf8_lossy(c.report())
+        assert line.contains("[true,true,true,0,null]")
     }
 }

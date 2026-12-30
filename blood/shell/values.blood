@@ -183,13 +183,13 @@ priv fn Shell.lookup_plain(mut sh: Shell, name: [u8], key: Option<Vec<u8>>) -> V
         .Indexed => {
             let at: i64 = if key is .Some(k) { sh.subscript_index(k)? } else { 0 }
             let .Some(again) = sh.env.vars.find(name) else { return Val {} }
-            let items = sh.env.vars.at(again).items[..]
+            let items = sh.env.vars.map.entries[again].value.items[..]
             if at < 0 && !items.is_empty() { at += items[items.len() - 1].key + 1 }
             let slot = element_slot(items, at)
             if slot.found { one(items[slot.at].value.clone()) } else { Val {} }
         }
         .Assoc => {
-            let pairs = sh.env.vars.at(i).pairs[..]
+            let pairs = sh.env.vars.map.entries[i].value.pairs[..]
             let k: [u8] = if key is .Some(g) { g[..] } else { "0" }
             match pair_index(pairs, k) { .Some(at) => one(pairs[at].value.clone()), .None => Val {} }
         }
@@ -545,7 +545,7 @@ priv fn Shell.set_element(mut sh: Shell, name: [u8], key: [u8], value: [u8]) nee
     let index = sh.arith(key)?
     let at = sh.env.vars.ensure(name)
     if index < 0 {
-        let items = sh.env.vars.at(at).items[..]
+        let items = sh.env.vars.map.entries[at].value.items[..]
         if !items.is_empty() { index += items[items.len() - 1].key + 1 }
         if index < 0 {
             sh.report([name, "[", key, "]: bad array subscript"])

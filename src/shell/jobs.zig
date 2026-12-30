@@ -666,6 +666,21 @@ pub fn fifo(sh: *Shell, path: Bytes) Error!?*Pipe {
     return null;
 }
 
+/// Returns a new empty pipe for `path` when the volume holds a named pipe there that an
+/// earlier run made, since a pipe's bytes end with the run that opened it.
+pub fn reopen(sh: *Shell, path: Bytes) Error!?*Pipe {
+    const k = sh.kernel orelse return null;
+    assert(path.len > 0);
+    const found = sh.lstat(sh.alloc(), path) orelse return null;
+    if (found.meta.mode & files.mode_type != files.mode_fifo) return null;
+    const full = try sh.gpa.dupe(u8, try sh.resolve(sh.alloc(), path));
+    errdefer sh.gpa.free(full);
+    const pipe = try newPipe(k);
+    pipe.path = full;
+    assert(pipe.out.data.items.len == 0);
+    return pipe;
+}
+
 /// The `mkfifo` utility: a named pipe the shell's processes share, over an empty file.
 pub fn mkfifo(sh: *Shell, argv: []const Bytes) Error!u8 {
     assert(argv.len > 0);

@@ -1,0 +1,250 @@
+// Ports src/intl/intl.zig and src/intl/dtf.zig at 6818f0cd: Intl's resolution and formatting for
+// the JavaScript surface (src/lib/intl/native.js), which reads options in ECMA-402 order and asks
+// through the engine's `%Intl%` native. Every argument and the reply are UTF-8 text: the reply
+// starts with `v` and the value, or with `R` or `T` and the message of a RangeError or TypeError.
+//
+// The package is pure. Locale data comes from an `intl.data.Source`, read in place.
+//
+// Operations, by the first argument:
+// - `c` tags: the canonical list (CanonicalizeLocaleList), tags joined by LF.
+// - `s` tags kind: the tags a kind supports (SupportedLocales).
+// - `r` kind tags raw: the resolved options of a new object of `kind`.
+// - `f` kind spec x y parts: x formatted, a range when y is not empty, as parts when `1`. A
+//   Collator's `f` writes how x sorts against y: -1, 0 or 1.
+// - `L` tag raw: the canonical tag of `new Intl.Locale(tag, options)`.
+// - `g` tag what: a getter or method of Intl.Locale.prototype.
+namespace intl
+
+/// The most arguments an operation takes.
+pub const MAX_ARGS: u64 = 6
+
+/// The most bytes of one canonical tag of a list.
+const MAX_TAG: u64 = 1024
+
+/// An operation's arguments, over the bytes of a request.
+@derive(Copy)
+struct Args { request: [u8], from: [u64; 6], to: [u64; 6] }
+
+fn Args.at(a: Args, i: u64) -> [u8] { a.request[a.from[i]..a.to[i]] }
+
+/// The arguments of a request, each a little-endian u32 length and its bytes, or none for a
+/// damaged request. Arguments past the sixth change nothing.
+fn args_of(request: [u8]) -> Option<Args> {
+    let a = Args { request, from: [0; 6], to: [0; 6] }
+    let at: u64 = 0
+    let n: u64 = 0
+    while at < request.len() {
+        if request.len() - at < 4 { return .None }
+        let len = std.bytes.load_u32_le(request, at).to_u64()
+        at += 4
+        if len > request.len() - at { return .None }
+        if n < MAX_ARGS {
+            a.from[n] = at
+            a.to[n] = at + len
+        }
+        n += 1
+        at += len
+    }
+    .Some(a)
+}
+
+/// The reply to `request` over the locales of `d`, or none when it needs more than `room` bytes or
+/// the request is damaged.
+pub fn reply(d: intl.data.Source, request: [u8], room: u64) -> Option<Vec<u8>> {
+    let .Some(args) = args_of(request) else { return .None }
+    let w = Writer.new(room)
+    if (try w.byte('v')) is .Err(_) { return .None }
+    let c = intl.spec.Ctx {}
+    let kind: u8 = match try dispatch(d, mut c, args, mut w) {
+        .Ok(_) => return .Some(w.bytes),
+        .Err(.Range) => 'R',
+        .Err(.Type) => 'T',
+        .Err(_) => return .None,
+    }
+    let refusal = Writer.new(room)
+    if (try refusal.byte(kind)) is .Err(_) { return .None }
+    if (try refusal.put(c.message)) is .Err(_) { return .None }
+    .Some(refusal.bytes)
+}
+
+fn dispatch(d: intl.data.Source, mut c: intl.spec.Ctx, a: Args, mut w: Writer) fails { Error } {
+    let op = a.at(0)
+    if op.len() != 1 { fail c.type_error(["unknown Intl operation"]) }
+    match op[0] {
+        'c' => canonical_list(d, mut c, a.at(1), .None, mut w)?,
+        's' => canonical_list(d, mut c, a.at(1), .Some(a.at(2)), mut w)?,
+        'r' => resolve(d, mut c, a.at(1), a.at(2), intl.spec.Spec { text: a.at(3) }, mut w)?,
+        'f' => format(d, mut c, a, mut w)?,
+        'L' => intl.locale_api.construct(d, mut c, a.at(1), intl.spec.Spec { text: a.at(2) }, mut w)?,
+        'g' => intl.locale_api.property(d, mut c, a.at(1), a.at(2), mut w)?,
+        _ => fail c.type_error(["unknown Intl operation"]),
+    }
+}
+
+/// CanonicalizeLocaleList, then SupportedLocales for `kind` when given.
+fn canonical_list(d: intl.data.Source, mut c: intl.spec.Ctx, tags: [u8], kind: Option<[u8]>, mut w: Writer) fails { Error } {
+    if tags.is_empty() { return }
+    let start = w.bytes.len()
+    let count: u64 = 0
+    let it = Fields {}
+    while it.next(tags, '\n') is .Some(tag) {
+        let .Some(t) = intl.locale.canonicalize(d, tag) else { fail c.range(["Invalid language tag: ", tag]) }
+        let one = Writer.new(MAX_TAG)
+        t.write(mut one)?
+        if kind is .Some(k) { if !is_available(d, k, one.text()) { continue } }
+        if contains(w.bytes[start..], one.text()) { continue }
+        if count > 0 { w.byte('\n')? }
+        w.put(one.text())?
+        count += 1
+    }
+}
+
+fn contains(list: [u8], tag: [u8]) -> bool {
+    let it = Fields {}
+    while it.next(list, '\n') is .Some(t) { if t.eq(tag) { return true } }
+    false
+}
+
+/// Whether a kind has data for a tag's language among the locales of `d`.
+fn is_available(d: intl.data.Source, kind: [u8], tag: [u8]) -> bool {
+    let lang = intl.spec.language(tag)
+    if kind.eq("PluralRules") { return intl.plural.rules_of(d, lang, false) is .Some(_) }
+    if kind.eq("Collator") { return intl.collator.is_available(d, lang) }
+    if kind.eq("DateTimeFormat") { return intl.date.has_language(d, lang) }
+    d.has_language(lang)
+}
+
+/// The locale a kind resolves to (ResolveLocale with lookup): the first requested tag with data,
+/// keeping its language, script and regions, else en-US.
+fn resolve_locale(d: intl.data.Source, kind: [u8], tags: [u8]) -> Vec<u8> {
+    let it = Fields {}
+    while it.next(tags, '\n') is .Some(t) {
+        if t.is_empty() || !is_available(d, kind, t) { continue }
+        let out: Vec<u8> = []
+        let n: u64 = 0
+        let parts = Fields {}
+        while parts.next(intl.spec.base_locale(t), '-') is .Some(p) {
+            let is_script = p.len() == 4 && n == 1
+            let is_region = (p.len() == 2 || p.len() == 3) && (is_upper(p[0]) || is_digit(p[0]))
+            if n == 0 || is_script || is_region {
+                if n > 0 { out.push('-') }
+                out.push_bytes(p)
+            }
+            n += 1
+        }
+        return out
+    }
+    let fallback: Vec<u8> = []
+    fallback.push_bytes("en-US")
+    fallback
+}
+
+fn resolve(d: intl.data.Source, mut c: intl.spec.Ctx, kind: [u8], tags: [u8], raw: intl.spec.Spec, mut w: Writer) fails { Error } {
+    let locale = resolve_locale(d, kind, tags)
+    let out = intl.spec.Out { w: Writer.new(w.room - w.bytes.len()) }
+    if kind.eq("Collator") {
+        intl.collator.resolve(d, mut c, locale, tags, raw, mut out)?
+        return w.put(out.w.text())?
+    }
+    let name: [u8] = if kind.eq("PluralRules") { "Intl.PluralRules" } else if kind.eq("DateTimeFormat") { "Intl.DateTimeFormat" } else { "Intl.NumberFormat" }
+    raw.check(mut c, "localeMatcher", ["lookup", "best fit"], name)?
+    if kind.eq("NumberFormat") {
+        intl.number.resolve(d, mut c, locale, tags, raw, mut out)?
+    } else if kind.eq("PluralRules") {
+        resolve_plural(d, mut c, locale, tags, raw, mut out)?
+    } else if kind.eq("DateTimeFormat") {
+        intl.date.resolve(d, mut c, locale, tags, raw, mut out)?
+    } else {
+        fail c.type_error(["unknown Intl kind ", kind])
+    }
+    w.put(out.w.text())?
+}
+
+const PLURAL: str = "Intl.PluralRules"
+const CATEGORIES: [intl.plural.Category; 6] = [.Zero, .One, .Two, .Few, .Many, .Other]
+
+fn resolve_plural(d: intl.data.Source, mut c: intl.spec.Ctx, locale: [u8], tags: [u8], raw: intl.spec.Spec, mut out: intl.spec.Out) fails { Error } {
+    let lang = intl.spec.language(locale)
+    // ICU's plural data is per language (pt-PT has its own), so the region drops.
+    let is_default = locale.eq("en-US") && !has_rules(d, tags)
+    out.put("locale", if is_default || intl.spec.base_locale(locale).eq("pt-PT") { locale } else { lang })?
+    raw.check(mut c, "type", ["cardinal", "ordinal"], PLURAL)?
+    let ty = raw.str("type", "cardinal")
+    out.put("type", ty)?
+    raw.check(mut c, "notation", ["standard", "scientific", "engineering", "compact"], PLURAL)?
+    let notation = raw.str("notation", "standard")
+    out.put("notation", notation)?
+    raw.check(mut c, "compactDisplay", ["short", "long"], PLURAL)?
+    let is_compact = notation.eq("compact")
+    if is_compact { out.put("compactDisplay", raw.str("compactDisplay", "short"))? }
+    let digits = intl.spec.Out { w: Writer.new(512) }
+    intl.number.digit_options(mut c, raw, mut digits, 0, 3, is_compact, false)?
+    // As V8: with a roundingPriority, resolvedOptions shows no fraction digits.
+    let hides_fraction = match raw.value("roundingPriority") { .Some(p) => !p.eq("auto"), .None => false }
+    copy_digits(mut out, digits.w.text(), hides_fraction, true)?
+    let rules = intl.plural.rules_of(d, lang, ty.eq("ordinal")) ?? ""
+    let names: Vec<u8> = ['@']
+    for i in 0..CATEGORIES.len() {
+        if !intl.plural.has_category(rules, CATEGORIES[i]) { continue }
+        if names.len() > 1 { names.push(',') }
+        names.push_bytes(CATEGORIES[i].name())
+    }
+    out.put("pluralCategories", names)?
+    copy_digits(mut out, digits.w.text(), hides_fraction, false)?
+}
+
+/// Copies the digit options (`lead`) or the rounding options after them.
+fn copy_digits(mut out: intl.spec.Out, digits: [u8], hides_fraction: bool, lead: bool) fails { Error } {
+    let it = Fields {}
+    while it.next(digits, 1) is .Some(pair) {
+        let .Some(mid) = std.bytes.find_byte_opt(pair, 2) else { continue }
+        let name = pair[..mid]
+        if (name.ends_with("Digits") || name.starts_with("@")) != lead { continue }
+        if hides_fraction && name.ends_with("FractionDigits") {
+            let hidden: Vec<u8> = ['@']
+            hidden.push_bytes(name)
+            out.put(hidden, pair[mid + 1..])?
+        } else {
+            out.put(name, pair[mid + 1..])?
+        }
+    }
+}
+
+/// Whether a requested tag's language has plural rules.
+fn has_rules(d: intl.data.Source, tags: [u8]) -> bool {
+    let it = Fields {}
+    while it.next(tags, '\n') is .Some(t) { if !t.is_empty() && intl.plural.rules_of(d, intl.spec.language(t), false) is .Some(_) { return true } }
+    false
+}
+
+fn format(d: intl.data.Source, mut c: intl.spec.Ctx, a: Args, mut w: Writer) fails { Error } {
+    let kind = a.at(1)
+    let s = intl.spec.Spec { text: a.at(2) }
+    if kind.eq("Collator") { return w.int(intl.collator.compare(d, s, a.at(3), a.at(4)))? }
+    let as_parts = a.at(5).eq("1")
+    if kind.eq("DateTimeFormat") { return intl.datefmt.write(d, mut c, s, a.at(3), a.at(4), as_parts, mut w)? }
+    let x = intl.decimal.parse(a.at(3))
+    let f = intl.numfmt.open(d, s)
+    if kind.eq("PluralRules") { return select_plural(d, mut c, f, x, a.at(4), mut w)? }
+    if !kind.eq("NumberFormat") { fail c.type_error(["unknown Intl kind ", kind]) }
+    let p = intl.parts.Parts {}
+    if a.at(4).is_empty() {
+        let _ = intl.numfmt.format(f, x, false, .None, mut p)
+    } else {
+        p = intl.numrange.format(mut c, f, intl.numrange.Ends { x, y: intl.decimal.parse(a.at(4)), xs: a.at(3), ys: a.at(4) })?
+    }
+    if p.full { fail c.range(["Intl.NumberFormat result too long"]) }
+    if as_parts { p.write_encoded(mut w)? } else { p.write_text(mut w)? }
+}
+
+/// PluralRules' select, or selectRange when `y_text` is not empty.
+fn select_plural(d: intl.data.Source, mut c: intl.spec.Ctx, f: intl.numfmt.Fmt, x: intl.decimal.Num, y_text: [u8], mut w: Writer) fails { Error } {
+    let is_ordinal = f.s.str("type", "cardinal").eq("ordinal")
+    let category = intl.numfmt.category(f, x, is_ordinal)
+    if !y_text.is_empty() {
+        let y = intl.decimal.parse(y_text)
+        if x is .Nan || y is .Nan { fail c.range(["Invalid start or end value"]) }
+        category = intl.plural.range(d, f.lang, category, intl.numfmt.category(f, y, is_ordinal))
+    }
+    w.put(category.name())?
+}

@@ -1,4 +1,4 @@
-// Runs the shell on each case of a file, for `shell-probe run FILE [quiet] [ROUNDS]`. A case is
+// Runs the shell on each case of a file, for `shell-probe run FILE [quiet|slices] [ROUNDS]`. A case is
 // NUL-separated: the argument count, the arguments, the input, the file count, and then a path
 // and its contents for each file.
 namespace shell_probe
@@ -9,7 +9,7 @@ struct Fields { all: [u8], at: u64 }
 
 fn Fields.next(mut f: Fields) -> [u8] {
     let from = f.at
-    while f.at < f.all.len() && f.all[f.at] != 0 { f.at += 1 }
+    f.at = std.bytes.find_byte(f.all, from, f.all.len(), 0)
     f.at += 1
     f.all[from..f.at - 1]
 }
@@ -89,9 +89,9 @@ fn seed(mut v: files.Volume, path: [u8], data: [u8]) needs { files.Host } fails 
     let _ = v.apply(access, files.Request { op: .Put, path, a: data })?
 }
 
-fn entry(name: [u8], value: [u8]) -> shell.Entry2 { shell.Entry2 { name: name.to_vec(), value: value.to_vec() } }
+fn entry(name: [u8], value: [u8]) -> shell.Entry { shell.Entry { name: name.to_vec(), value: value.to_vec() } }
 
-fn run_case(mut f: Fields, args: u64, n: u64, quiet: bool, mut w: Vec<u8>) needs { files.Host } fails { files.Error } {
+fn run_case(mut f: Fields, args: u64, n: u64, quiet: bool, steps: Option<u64>, mut w: Vec<u8>) needs { files.Host } fails { files.Error } {
     let argv: Vec<Vec<u8>> = []
     for _ in 0..args { argv.push(f.next().to_vec()) }
     let stdin = f.next().to_vec()
@@ -111,7 +111,7 @@ fn run_case(mut f: Fields, args: u64, n: u64, quiet: bool, mut w: Vec<u8>) needs
         volume: .Some(v), cwd: b"/work/case".to_vec(), read: b"/work".to_vec(), write: b"/work".to_vec(), tmp: b"/work/tmp".to_vec()
         fuel: FUEL, memory: 256 << 20
     })
-    let _ = p.advance(.None)
+    while !p.advance(steps) {}
     let r = p.result()
     if quiet { return }
     w.push_str("== ")
@@ -134,7 +134,7 @@ fn run_case(mut f: Fields, args: u64, n: u64, quiet: bool, mut w: Vec<u8>) needs
     if std.mem.take(mut r.volume) is .Some(left) { put_files(mut w, mut left, "/work") }
 }
 
-fn run_cases(all: [u8], quiet: bool, rounds: u64, mut w: Vec<u8>) needs { files.Host } fails { files.Error } {
+fn run_cases(all: [u8], quiet: bool, steps: Option<u64>, rounds: u64, mut w: Vec<u8>) needs { files.Host } fails { files.Error } {
     let n: u64 = 0
     for _ in 0..rounds {
         let f = Fields { all, at: 0 }
@@ -142,7 +142,7 @@ fn run_cases(all: [u8], quiet: bool, rounds: u64, mut w: Vec<u8>) needs { files.
         while f.at < all.len() {
             n += 1
             let args = f.count()
-            run_case(mut f, args, n, quiet, mut w)?
+            run_case(mut f, args, n, quiet, steps, mut w)?
         }
     }
     if quiet { w.push_u64(n); w.push_str(" cases\n") }

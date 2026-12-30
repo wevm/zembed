@@ -1,0 +1,191 @@
+// The names the runtime runs scripts through: src/shell/root.zig and src/shell/curl.zig at
+// 6818f0cd over `Process`.
+//
+// A run never calls its host. `Running.advance` returns when the script ends, when its slice is
+// spent, or when it reaches a command the host may provide, as `Stop` says. The caller answers a
+// command with `Running.answer` and advances again. The volume passes through each call by `mut`,
+// so no run holds it between slices.
+namespace shell
+
+/// Whether the runtime offers the `sh` tool. It becomes true in the change that connects
+/// blood/sdk to `Running`, since the runtime would accept the tool and run nothing before that.
+pub const AVAILABLE: bool = false
+
+pub struct Invocation {
+    argv: Vec<Vec<u8>>
+    env: Vec<Entry> = []
+    stdin: Vec<u8> = []
+    /// The script sees the volume. Without it every file operation fails.
+    files: bool = false
+    cwd: Vec<u8> = []
+    /// The roots of `files.Access`, separated by zero bytes.
+    read: Vec<u8> = []
+    write: Vec<u8> = []
+    fuel: u64
+    memory: u64
+    /// Commands the script leaves to its host, though the shell provides them.
+    hidden: Vec<Vec<u8>> = []
+}
+
+/// The result of a script that ended.
+pub struct Execution {
+    stdout: Vec<u8> = []
+    stderr: Vec<u8> = []
+    exit_code: u8 = 0
+    signal: u8 = 0
+    limited: bool = false
+    fuel_left: u64 = 0
+}
+
+/// A command the shell offers its host.
+pub struct Call {
+    argv: Vec<Vec<u8>>
+    cwd: Vec<u8>
+    stdin: Vec<u8>
+    env: Vec<Entry>
+    /// The fuel and memory a nested interpreter may take. `Answer.fuel` returns what is left.
+    fuel: u64
+    memory: u32
+}
+
+/// The host's reply to a command.
+pub enum Answer {
+    /// No such command.
+    Unknown
+    Ran { status: u8, stdout: Vec<u8>, stderr: Vec<u8>, fuel: u64, unread: bool }
+}
+
+pub enum Stop {
+    Ended
+    /// The slice is spent.
+    Sliced
+    Command(Call)
+}
+
+/// A script that runs in slices.
+pub struct Running { priv p: Process, priv files: bool }
+
+pub fn Running.create(move invocation: Invocation) -> Running needs { files.Host } fails { Error } {
+    assert invocation.fuel > 0
+    if invocation.memory == 0 { fail .Limit }
+    let i = invocation
+    let on_volume = i.files
+    let p = Process.new(Config {
+        argv: i.argv, name: b"sh".to_vec(), stdin: i.stdin, env: i.env, cwd: i.cwd, read: i.read, write: i.write, hidden: i.hidden
+        fuel: i.fuel, memory: i.memory, host: true
+    })
+    Running { p, files: on_volume }
+}
+
+/// Runs at most `steps` steps of every process, or to the next stop without a bound.
+pub fn Running.advance(mut r: Running, mut tree: files.Volume, steps: Option<u64>) -> Stop needs { files.Host } {
+    assert r.p.sh.k.volume.is_empty()
+    if r.files { r.p.sh.k.volume.push(std.mem.replace(mut tree, files.Volume.new())) }
+    let ended = r.p.advance(steps)
+    if r.p.sh.k.volume.try_pop() is .Some(v) { tree = v }
+    if ended { return .Ended }
+    let fuel = r.p.sh.k.fuel
+    match r.p.asks() {
+        .None => .Sliced
+        .Some(c) => .Command(Call {
+            argv: c.argv.clone(), cwd: c.cwd.clone(), stdin: c.stdin.clone(), env: c.env.clone(), fuel, memory: std.num.min(c.memory, 0xffffffff).to_u32()
+        })
+    }
+}
+
+/// Answers the command `advance` stopped at.
+pub fn Running.answer(mut r: Running, move answer: Answer) {
+    r.p.answer(match move answer {
+        .Unknown => HostReply { status: .None }
+        .Ran { status, stdout, stderr, fuel, unread } => HostReply { status: .Some(status), stdout, stderr, unread, fuel: .Some(fuel) }
+    })
+}
+
+pub fn Running.finish(move r: Running) -> Execution fails { Error } {
+    let o = r.p.result()
+    Execution {
+        stdout: o.stdout, stderr: o.stderr, exit_code: o.status, signal: std.num.min(o.signal, 255).to_u8(), limited: o.limited, fuel_left: o.fuel_left
+    }
+}
+
+pub fn Running.fuel_left(r: Running) -> u64 { r.p.sh.k.fuel }
+
+/// Whether the host may run `argv` in the Python the runtime links: `python` or `python3` with `-c`
+/// and a source, `-m` and a module, `-` or nothing for a script on its input, or a script's path.
+pub fn python_command(argv: Vec<Vec<u8>>) -> bool {
+    if argv.is_empty() || !among(argv[0], ["python", "python3"]) { return false }
+    if argv.len() == 1 { return true }
+    let flag = argv[1][..]
+    if flag == b"-c" || flag == b"-m" { return argv.len() >= 3 }
+    flag == b"-" || !flag.is_empty() && flag[0] != '-'
+}
+
+/// What a `curl` command asks for.
+pub enum Curl {
+    /// Another command, or options the runtime does not serve.
+    Other
+    /// `quiet` without `-S` also hides the message of a failure.
+    Get { url: Vec<u8>, quiet: bool, show_error: bool, fail_on_error: bool, output: Option<Vec<u8>> }
+}
+
+/// Reads one GET of one URL. `-L` changes nothing, since the network tool follows redirects.
+pub fn curl_command(argv: Vec<Vec<u8>>) -> Curl {
+    if argv.is_empty() || argv[0][..] != b"curl" { return .Other }
+    let url: Vec<u8> = []
+    let output: Option<Vec<u8>> = .None
+    let on: [bool; 3] = [false, false, false]
+    let i: u64 = 1
+    while i < argv.len() {
+        let arg = argv[i][..]
+        i += 1
+        if arg.len() < 2 || arg[0] != '-' {
+            if arg.is_empty() || !url.is_empty() { return .Other }
+            url = arg.to_vec()
+            continue
+        }
+        let flags: Vec<u8> = match curl_long(arg) { .Some(c) => [c], .None => arg[1..].to_vec() }
+        let long = arg[1] == '-'
+        if long && flags.len() > 1 { return .Other }
+        for k in 0..flags.len() {
+            let c = flags[k]
+            if index_of("sSf", c) is .Some(at) { on[at] = true; continue }
+            if c == 'L' { continue }
+            if c != 'o' && !(long && c == 'u') { return .Other }
+            let value: Vec<u8> = flags[k + 1..].to_vec()
+            if value.is_empty() {
+                if i == argv.len() || long && argv[i].is_empty() { return .Other }
+                value = argv[i].clone()
+                i += 1
+            }
+            if c == 'u' {
+                if !url.is_empty() { return .Other }
+                url = value
+            } else {
+                output = if value[..] == b"-" { .None } else { .Some(value) }
+            }
+            break
+        }
+    }
+    if url.is_empty() { return .Other }
+    .Get { url, quiet: on[0], show_error: on[1], fail_on_error: on[2], output }
+}
+
+/// The letter of a long option of `curl`.
+priv fn curl_long(arg: [u8]) -> Option<u8> {
+    let names: [[u8]; 6] = [b"--fail", b"--silent", b"--show-error", b"--location", b"--output", b"--url"]
+    for i in 0u64..6 { if names[i] == arg { return .Some(b"fsSLou"[i]) } }
+    .None
+}
+
+pub struct InspectOptions {
+    /// The tools a script can call, and the hosts `curl` can reach.
+    registered: Vec<Vec<u8>> = []
+    hosts: Vec<Vec<u8>> = []
+    python: bool = false
+}
+
+/// The JSON report of each command `source` can run, without running any. src/shell/inspect.zig has
+/// yet to be ported, so this refuses every script.
+pub fn inspect(move invocation: Invocation, mut tree: files.Volume, source: [u8], options: InspectOptions) -> Vec<u8> needs { files.Host } fails { Error } {
+    fail .Limit
+}

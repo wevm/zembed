@@ -1,0 +1,134 @@
+// Ports src/intl/spec.zig at 6818f0cd: option lists, the text between the JavaScript surface
+// (src/lib/intl/native.js) and the formatters. A list is `name U+0002 value` pairs joined by
+// U+0001. A raw list holds the options a constructor read, in ECMA-402 order. A resolved list
+// holds the resolved options: a string, a number (`#12`), a boolean (`!t`, `!f`) or a list
+// (`@a,b`). A name that starts with `@` stays out of resolvedOptions.
+namespace intl.spec
+
+/// The most bytes of a refusal's message.
+const MESSAGE: u64 = 640
+
+/// The message of a refusal, which the surface throws as a RangeError or TypeError.
+pub struct Ctx { message: Vec<u8> = [] }
+
+/// A RangeError whose message joins `parts`.
+pub fn Ctx.range(mut c: Ctx, parts: [[u8]]) -> intl.Error {
+    c.set(parts)
+    intl.Error.Range
+}
+
+/// A TypeError whose message joins `parts`.
+pub fn Ctx.type_error(mut c: Ctx, parts: [[u8]]) -> intl.Error {
+    c.set(parts)
+    intl.Error.Type
+}
+
+fn Ctx.set(mut c: Ctx, parts: [[u8]]) {
+    c.message.clear()
+    for part in parts {
+        let left = MESSAGE - c.message.len()
+        c.message.push_bytes(if part.len() > left { part[..left] } else { part })
+    }
+}
+
+@derive(Copy)
+pub struct Spec { text: [u8] }
+
+/// The value of the last pair named `name`. A later pair overrides an earlier one.
+pub fn Spec.value(s: Spec, name: [u8]) -> Option<[u8]> {
+    let found: Option<[u8]> = .None
+    let it = intl.Fields {}
+    while it.next(s.text, 1) is .Some(pair) {
+        let .Some(mid) = std.bytes.find_byte_opt(pair, 2) else { continue }
+        if pair[..mid].eq(name) { found = .Some(pair[mid + 1..]) }
+    }
+    found
+}
+
+/// The value of `name` as a resolved string, `@`-prefixed names included.
+pub fn Spec.str(s: Spec, name: [u8], default: [u8]) -> [u8] {
+    match s.value(name) {
+        .Some(v) => v,
+        .None => default,
+    }
+}
+
+/// A resolved number (`#12`), or `default`.
+pub fn Spec.int(s: Spec, name: [u8], default: u32) -> u32 {
+    let .Some(v) = s.value(name) else { return default }
+    let digits = if v.starts_with("#") { v[1..] } else { v }
+    let .Some(n) = intl.parse_int(digits) else { return default }
+    if n < 0 || n > 0xFFFF_FFFF { default } else { n.to_u32() }
+}
+
+pub fn Spec.has(s: Spec, name: [u8]) -> bool { s.value(name) is .Some(_) }
+
+/// Refuses a value of `name` outside `values`, as GetOption does, with V8's RangeError. The
+/// caller then reads the value with `str`, since a view this returned would borrow `c` too.
+pub fn Spec.check(s: Spec, mut c: Ctx, name: [u8], values: [[u8]], ctor: [u8]) fails { intl.Error } {
+    let .Some(v) = s.value(name) else { return }
+    if !intl.one_of(v, values) { fail c.range(["Value ", v, " out of range for ", ctor, " options property ", name]) }
+}
+
+/// A resolved list under construction.
+pub struct Out { w: intl.Writer, first: bool = true }
+
+pub fn Out.put(mut o: Out, name: [u8], value: [u8]) fails { intl.Error } {
+    if !o.first { o.w.byte(1)? }
+    o.first = false
+    o.w.put(name)?
+    o.w.byte(2)?
+    o.w.put(value)?
+}
+
+pub fn Out.num(mut o: Out, name: [u8], value: u64) fails { intl.Error } {
+    if !o.first { o.w.byte(1)? }
+    o.first = false
+    o.w.put(name)?
+    o.w.put("\x02#")?
+    o.w.digits(value, 1)?
+}
+
+/// The first subtag of a tag.
+pub fn language(tag: [u8]) -> [u8] { tag[..intl.end_of(tag, 0, '-')] }
+
+/// A tag without its extensions (en-u-nu-thai is en).
+pub fn base_locale(tag: [u8]) -> [u8] {
+    let end = intl.end_of(tag, 0, '-')
+    while end < tag.len() {
+        let next = intl.end_of(tag, end + 1, '-')
+        if next == end + 2 { break }
+        end = next
+    }
+    tag[..end]
+}
+
+/// The value of u extension keyword `key` in `tag`, if any.
+pub fn keyword(tag: [u8], key: [u8]) -> Option<[u8]> {
+    let in_u = false
+    let found: Option<u64> = .None
+    let at: u64 = 0
+    while at <= tag.len() {
+        let end = intl.end_of(tag, at, '-')
+        let p = tag[at..end]
+        if p.len() == 1 || (in_u && p.len() == 2) {
+            if found is .Some(from) { return .Some(value_of(tag, from, at)) }
+        }
+        if p.len() == 1 {
+            // Subtags after -x- are private use, so a -u- there starts no extension.
+            if intl.lower(p[0]) == 'x' { return .None }
+            in_u = intl.lower(p[0]) == 'u'
+        } else if in_u && p.len() == 2 && intl.eq_fold(p, key) {
+            found = .Some(at + 3)
+        }
+        at = end + 1
+    }
+    let .Some(from) = found else { return .None }
+    .Some(value_of(tag, from, tag.len() + 1))
+}
+
+/// The keyword value from `start` to the subtag at `next`.
+fn value_of(tag: [u8], start: u64, next: u64) -> [u8] {
+    let end = next - 1
+    if start > end || start > tag.len() { "" } else { tag[start..end] }
+}

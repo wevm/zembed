@@ -1,26 +1,42 @@
-//! Writes `blood/realm/image.blood`, the realm image that a Blood program links, from the files
-//! `zig build realm` installs: the stored image, the engine's digest and the deferred scripts.
-//! Run both from the repository root after a change to `src/`:
+//! Writes the generated files of the package `blood/realm`, which a Blood program links, from the
+//! files `zig build realm` installs. `image.inc` holds the stored image, `locales.inc` the locale
+//! files an Intl image formats with, and `image.blood` the constants that describe both. Run both
+//! from the repository root after a change to `src/`:
 //!
 //! zig build realm
 //! zig run blood/tools/realm/realm.zig -- zig-out/realm/esnext
 //!
-//! The file is 2.1 MB of string literal, so git ignores it. A byte array constant stays in the
-//! executable's read-only data, and a process pays only for the pages a cell copies.
+//! For another library, run `zig build realm -Dlib=node -Dintl` and pass `zig-out/realm/node-intl`.
+//! An Intl image links every locale file, or English alone with `english` as the second argument,
+//! as a Wasm module does. `LOCALE_SUMS` names the files a runtime of the program may bind without
+//! supplying them: every one, also in an image without Intl, or none with `english`.
+//! Git ignores the three files, since an Intl image is 36 MB and all locales are 9 MB.
 const std = @import("std");
 
 const output = "blood/realm/image.blood";
+const image_output = "blood/realm/image.inc";
+const locales_output = "blood/realm/locales.inc";
+const locales_input = "src/intl/data";
+/// The tables every locale shares, in the order `blood/realm/realm.blood` reads them.
+const shared = [_][]const u8{ "locale", "zones", "collation" };
 /// The header a stored image starts with. The prelude's source follows it.
 const image_header = 360;
 
 pub fn main(init: std.process.Init) !void {
     const arena = init.arena.allocator();
     const args = try init.minimal.args.toSlice(arena);
-    if (args.len != 2) {
-        std.debug.print("usage: realm DIRECTORY\n", .{});
+    if (args.len < 2 or args.len > 3 or (args.len == 3 and !std.mem.eql(u8, args[2], "english"))) {
+        std.debug.print("usage: realm DIRECTORY [english]\n", .{});
         std.process.exit(2);
     }
-    var dir = try std.Io.Dir.cwd().openDir(init.io, args[1], .{});
+    const directory = std.mem.trimEnd(u8, args[1], "/");
+    const name = std.fs.path.basename(directory);
+    const has_intl = std.mem.endsWith(u8, name, "-intl");
+    const library = if (has_intl) name[0 .. name.len - "-intl".len] else name;
+    const lib = for ([_][]const u8{ "esnext", "web", "node" }, 0..) |known, i| {
+        if (std.mem.eql(u8, known, library)) break i;
+    } else return error.UnknownLibrary;
+    var dir = try std.Io.Dir.cwd().openDir(init.io, directory, .{});
     defer dir.close(init.io);
     const stored = try dir.readFileAlloc(init.io, "realm.stored", arena, .unlimited);
     const digest = try dir.readFileAlloc(init.io, "engine.sum", arena, .unlimited);
@@ -40,21 +56,99 @@ pub fn main(init: std.process.Init) !void {
         \\pub const ENGINE: u64 = 0x{x}
         \\/// The length of the prelude's source, which follows the image's header.
         \\pub const PRELUDE: u32 = {d}
-        \\/// The stored image (`js.engine.stored_image`), whose heap starts 16 bytes into a page, where an
-        \\/// allocator starts a cell's heap. A program can then map the one over the other (`blood/pages`).
-        \\/// Borrow `IMAGE` as a view, since reading its field alone copies the bytes.
-        \\@repr(C) @align(4096)
-        \\pub struct Aligned {{ priv offset: [u8; 16], bytes: [u8; {d}] }}
-        \\pub const IMAGE: Aligned = Aligned {{ offset: [0; 16], bytes: b"
-    , .{ std.mem.readInt(u64, digest[0..8], .little), prelude, stored.len });
-    try bytes(w, stored);
-    try w.writeAll("\" }\n");
+        \\/// The library the image holds: 0 for esnext, 1 for web, 2 for node.
+        \\pub const LIB: u32 = {d}
+        \\/// The image holds Intl and Temporal.
+        \\pub const INTL: bool = {}
+        \\/// The image has deferred scripts.
+        \\pub const HAS_SCRIPTS: bool = {}
+        \\
+    , .{ std.mem.readInt(u64, digest[0..8], .little), prelude, lib, has_intl, scripts.len != 0 });
     const deferred = if (scripts.len == 0) "\x00" else scripts;
     try w.writeAll("/// The image's deferred scripts, each compressed after its two lengths, or a zero byte.\n");
     try w.print("pub const SCRIPTS: [u8; {d}] = b\"", .{deferred.len});
     try bytes(w, deferred);
     try w.writeAll("\"\n");
-    try std.Io.Dir.cwd().writeFile(init.io, .{ .sub_path = output, .data = out.written() });
+    try writeLocales(init.io, arena, w, has_intl, args.len == 3);
+    try writeSums(init.io, arena, w, args.len == 3);
+    const cwd = std.Io.Dir.cwd();
+    try cwd.writeFile(init.io, .{ .sub_path = output, .data = out.written() });
+    // `realm.c` aligns these zeros to a page, so the image's heap starts 16 bytes into one.
+    const padded = try std.mem.concat(arena, u8, &.{ &@as([16]u8, @splat(0)), stored });
+    try cwd.writeFile(init.io, .{ .sub_path = image_output, .data = padded });
+}
+
+/// Writes the locale files one after another, and the table of their places to `w`. An image
+/// without Intl links one byte, since C has no empty array.
+fn writeLocales(io: std.Io, arena: std.mem.Allocator, w: *std.Io.Writer, has_intl: bool, english: bool) !void {
+    var tags: std.ArrayList([]const u8) = .empty;
+    var all: std.ArrayList(u8) = .empty;
+    if (has_intl) {
+        var dir = try std.Io.Dir.cwd().openDir(io, locales_input, .{});
+        defer dir.close(io);
+        var listed: std.ArrayList([]const u8) = .empty;
+        try listTags(io, arena, &listed);
+        for (listed.items) |tag| if (!english or isEnglish(tag)) try tags.append(arena, tag);
+        try tags.insertSlice(arena, 0, &shared);
+        try w.print("/// Where each locale file lies in `Linked.locales`.\nconst LOCALES: [Place; {d}] = [\n", .{tags.items.len});
+        for (tags.items) |tag| {
+            const from = all.items.len;
+            const path = try std.mem.concat(arena, u8, &.{ tag, ".zint" });
+            try all.appendSlice(arena, try dir.readFileAlloc(io, path, arena, .unlimited));
+            // `realm.blood` reads each tag from the file's header.
+            const header = std.mem.sliceTo(all.items[from + 24 ..][0..16], 0);
+            if (!std.mem.eql(u8, header, tag)) return error.WrongTag;
+            try w.print("    Place {{ from: {d}, to: {d} }},\n", .{ from, all.items.len });
+        }
+        try w.writeAll("]\n");
+    } else {
+        try w.writeAll("/// Where each locale file lies in `Linked.locales`: nowhere, without Intl.\n");
+        try w.writeAll("const LOCALES: [Place; 3] = [Place { from: 0, to: 0 }, Place { from: 0, to: 0 }, Place { from: 0, to: 0 }]\n");
+        try all.append(arena, 0);
+    }
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = locales_output, .data = all.items });
+}
+
+/// Writes the entry a snapshot binds for each locale file: its zero-padded tag and the SHA-256 of
+/// its body, both from the file's header.
+fn writeSums(io: std.Io, arena: std.mem.Allocator, w: *std.Io.Writer, english: bool) !void {
+    var tags: std.ArrayList([]const u8) = .empty;
+    if (!english) try listTags(io, arena, &tags);
+    try w.print("/// The tag and the SHA-256 of each locale file a runtime may name, 48 bytes each.\n" ++
+        "pub const LOCALE_SUMS: [u8; {d}] = ", .{tags.items.len * 48});
+    if (tags.items.len == 0) return w.writeAll("[]\n");
+    var dir = try std.Io.Dir.cwd().openDir(io, locales_input, .{});
+    defer dir.close(io);
+    try w.writeAll("b\"");
+    for (tags.items) |tag| {
+        const path = try std.mem.concat(arena, u8, &.{ tag, ".zint" });
+        const file = try dir.readFileAlloc(io, path, arena, .unlimited);
+        if (!std.mem.eql(u8, std.mem.sliceTo(file[24..][0..16], 0), tag)) return error.WrongTag;
+        try bytes(w, file[24..][0..48]);
+    }
+    try w.writeAll("\"\n");
+}
+
+/// Lists the locales with a file of their own, sorted.
+fn listTags(io: std.Io, arena: std.mem.Allocator, tags: *std.ArrayList([]const u8)) !void {
+    var dir = try std.Io.Dir.cwd().openDir(io, locales_input, .{ .iterate = true });
+    defer dir.close(io);
+    var it = dir.iterate();
+    next: while (try it.next(io)) |entry| {
+        if (!std.mem.endsWith(u8, entry.name, ".zint")) continue;
+        const tag = entry.name[0 .. entry.name.len - ".zint".len];
+        for (shared) |name| if (std.mem.eql(u8, name, tag)) continue :next;
+        try tags.append(arena, try arena.dupe(u8, tag));
+    }
+    std.mem.sort([]const u8, tags.items, {}, lessThan);
+}
+
+fn isEnglish(tag: []const u8) bool {
+    return std.mem.eql(u8, tag, "en") or std.mem.startsWith(u8, tag, "en-");
+}
+
+fn lessThan(_: void, a: []const u8, b: []const u8) bool {
+    return std.mem.order(u8, a, b) == .lt;
 }
 
 /// Writes the inside of a byte string literal.

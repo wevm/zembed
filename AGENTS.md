@@ -378,7 +378,8 @@ Citation keys, all under [`anomalyco/blood` at `v0.0.26`](https://github.com/ano
 
 ### Blood toolchain
 
-- **Pin 0.0.26.** `blood/workspace.blood` holds `toolchain: "0.0.26"`. Blood is a pre-alpha without backward compatibility before 1.0 (BA), so a bump is its own change. It runs `blood rewrite --to`, the oracle suites and the benchmarks.
+- **Pin the fork, on 0.0.26.** Zembed builds with [`wevm/blood`](https://github.com/wevm/blood/tree/dev-wevm), branch `dev-wevm`: release 0.0.26 plus the fixes upstream has not shipped. `blood/tools/toolchain.sh` names the commit and installs it. The fork keeps the version number, so `toolchain: "0.0.26"` in `blood/workspace.blood` accepts the stock release too. Check that `blood --version` prints `wevm/blood` before a measurement.
+- **A bump is its own change.** Blood is a pre-alpha without backward compatibility before 1.0 (BA). A bump runs `blood rewrite --to` for a new release, the oracle suites and the benchmarks. Drop the fork once a release holds every fix on it. Report Zig, stock Blood and the fork apart in a final comparison.
 - **Install Clang 22 and `wasm-ld`.** Set `BLOOD_CC` and `BLOOD_WASM_LD`. Blood needs Clang 16 or later, and Zig 0.17.1 also uses LLVM 22, so both cores share one optimizer.
 - **Run `blood check` and `blood lint` from `blood/`.** `blood test` checks only reached code (LANG, Tests). Run it for the inner loop and `check` for the gate (BA, Workflow).
 - **Read signatures with `blood map --sig 'std.*word*'`.** Do not guess a `std` name. Run it in a small package, since it reads the whole workspace.
@@ -392,6 +393,7 @@ blood/js/               the engine: values, heap, compiler, dispatch, builtins (
 blood/cell/             the run protocol and the cell on the engine (pure)
 blood/files/            the volume, blocks and overlay (pure)
 blood/pages/            the host's page mapping, commit and release, in C
+blood/realm/            the realm image and locale files a program links, in C
 blood/sh/               the shell and its utilities (pure)
 blood/py/               the Python interpreter (pure)
 blood/runtime/          the Runtime: tools, sessions, stores, journal
@@ -418,7 +420,8 @@ blood/apps/             the programs: zembed-cell and the oracle tools
 
 - **The heap is a `Vec<u8>` addressed by `u32` offsets.** Read and write fields through typed accessors over `std.bytes.load_*_le` and `store_*_le_slice`. The cell layout stays byte for byte the Zig layout, so images and snapshots cross between the cores.
 - **No `std.Unsafe` outside `capi` and `apps`.** Blood's repository allows none (BA, Zero `unsafe`). **Probed:** a property loop ran in 1.74 s on a bounds-checked `Vec<u8>` and in 1.96 to 2.11 s through `MutPtr`, 400 million steps on one orb.
-- **`blood/pages` is the one library that declares `ffi`.** Its C maps the realm from the program's file, commits heap pages ahead of the top and releases them, and takes whole slices, so no caller needs `std.Unsafe`. Add no second one.
+- **`blood/pages` and `blood/realm` are the libraries that declare `ffi`.** The C of `pages` maps the realm from the program's file, commits heap pages ahead of the top and releases them, and takes whole slices, so no caller needs `std.Unsafe`. The C of `realm` holds linked files. Add no third one.
+- **Link a large file with `#embed`, and lend it.** A Blood byte string costs about 170 bytes of compiler memory for each byte: the 36 MB Intl image needed over 6 GB. `realm.c` embeds each file as read-only data, and `realm.Linked.image { stored => ... }` lends it as a `[u8]` that cannot leave the block. The block may capture and call services, but it cannot `fail`, so it assigns a `Result`. Name such a file `*.inc`, since Blood's cache of compiled C watches it like a header.
 - **Pure packages reach a system call through a service.** A library cannot `provide` an extern service (`provide it at the root`), so `js` sets `Vm.ask`, `cell` calls `cell.Host`, and the program's layer calls `pages.Sys`. A program that provides it declares `ffi: Ffi {}`.
 - **Keep a buffer's unused pages untouched.** `Vec.filled` takes zeroed pages from the system only for a scalar zero, and fills a vector of structs. **Probed:** filling the VM's stack, frames and handlers touched 225 pages for each cell. Hold bits as `Vec<u64>`, or reserve with `with_capacity` and push.
 - **Borrow an aligned constant as a view.** `@repr(C) @align(4096)` places a constant struct, and `let v: view T = CONST` keeps its address. `CONST.field` alone passes a copy at another address. Without `@repr(C)` the compiler reorders the fields.
@@ -527,6 +530,51 @@ Every ported module ships its own proof in Blood's test runner and `pkg/verify`,
 - **Compare more than output.** Compare the outcome, the error text, the fuel spent, the heap top and the snapshot bytes. Fuel and offsets show a wrong port before its output does.
 - **Port whole functions in order.** Keep the allocation order and the points that spend fuel, since both reach snapshots.
 - **Land slices.** Each commit passes `blood check` and the oracle cases it claims, and names what still runs on Zig.
+- **Replay the Zig engine's own run.** `blood/tools/replay/record.zig` stands in for the cell under an unchanged Zig driver and writes each operation with its result to descriptor 3. `conform --replay` runs the same operations on Blood and compares the state, report, fuel, heap top, collections and snapshot hash.
+- **Clone test262 at the revision in `oracle.lock`** into `vendor/test262`, which Git ignores. One runner selects the tests for both engines, and `exec -a` makes it start Blood workers.
+
+```sh
+# Build the Blood program that runs every suite below, and the Zig drivers that record.
+(cd blood && blood build apps/conform --release --target x86_64-unknown-linux-musl -o /tmp/conform)
+zig build recorders
+
+# test262: Zig, then Blood through the same runner. Add --all for the tests the active set skips.
+zig build test262 -Dtest262=vendor/test262
+T=$(ls -t .zig-cache/o/*/test262 | head -1)
+(exec -a /tmp/conform "$T" vendor/test262 tests/test262/zembed-failures.txt)
+
+# Module graphs.
+zig build jsmod
+/tmp/conform --jsmod tests/js/modules.txt
+
+# JavaScript cases and typed cells, which take any program that speaks the cell's protocol.
+(cd blood && blood build apps/zembed_cell --release --target x86_64-unknown-linux-musl -o /tmp/cell)
+zig build jsdiff wasm wasm-ts
+J=$(ls -t .zig-cache/o/*/jsdiff | head -1)
+"$J" /tmp/cell tests/js --departures tests/js/departures.txt
+W=zig-out/bin/zembed-cell
+node --no-warnings tests/migration/typescript.mjs /tmp/cell $W.wasm $W-ts.wasm
+node --no-warnings tests/lib/run.mjs esnext /tmp/cell $W.wasm
+
+# The simulation: FIRST and COUNT seeds. Odd seeds run tests/js, and without it each seed
+# generates a program, so the second replay runs 1,000 of them.
+zig build sim -Dsim-only=zembed
+zig-out/bin/record-sim 0 400 3>&1 >/dev/null | /tmp/conform --replay
+R=$PWD/zig-out/bin/record-sim
+(cd "$(mktemp -d)" && "$R" 0 1000 3>&1 >/dev/null | /tmp/conform --replay)
+
+# Thawed forgeries: the fuzz target's corpus, then seeds.
+zig build fuzz-thaw
+zig-out/bin/record-thaw 3>&1 >/dev/null | /tmp/conform --replay
+zig-out/bin/record-forge 0 3000 3>&1 >/dev/null | /tmp/conform --replay
+
+# Type erasure: the fuzz target's corpus, token sequences, and the programs of `type-parity`.
+zig build fuzz-typescript type-parity
+zig-out/bin/record-types 3>&1 >/dev/null | /tmp/conform --replay
+zig-out/bin/record-syntax 0 20000 3>&1 >/dev/null | /tmp/conform --replay
+printf '#!/bin/sh\nexec "$PWD/zig-out/bin/record-pairs" 3>>/tmp/pairs.bin\n' > /tmp/pairs && chmod +x /tmp/pairs
+node tests/migration/parity.mjs /tmp/pairs 0 4096 && /tmp/conform --replay < /tmp/pairs.bin
+```
 
 ## Host APIs
 

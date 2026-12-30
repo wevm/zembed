@@ -384,7 +384,8 @@ pub struct Exec {
     parked: Option<Resume> = Option.None
 }
 
-pub struct Call {
+/// A function call, or a sourced file, that runs.
+pub struct FunctionCall {
     positional: Vec<Vec<u8>>
     name: Vec<u8>
     loops: u32
@@ -485,10 +486,10 @@ pub struct Pending { pid: u32, sig: u32 }
 pub struct SavedStatus { pid: u32, ppid: u32, status: u8 }
 
 /// A name and its value.
-pub struct Entry2 { name: Vec<u8>, value: Vec<u8> }
+pub struct Entry { name: Vec<u8>, value: Vec<u8> }
 
 /// A command for the host.
-pub struct HostCall { argv: Vec<Vec<u8>>, cwd: Vec<u8>, stdin: Vec<u8>, env: Vec<Entry2>, memory: u64 }
+pub struct HostCall { argv: Vec<Vec<u8>>, cwd: Vec<u8>, stdin: Vec<u8>, env: Vec<Entry>, memory: u64 }
 
 /// The host's answer. A `status` of `None` means it has no such command.
 pub struct HostReply {
@@ -497,6 +498,8 @@ pub struct HostReply {
     stderr: Vec<u8> = []
     /// The command left its input unread.
     unread: bool = false
+    /// The run's fuel after a command that spent from it.
+    fuel: Option<u64> = Option.None
 }
 
 /// What the processes of one run share. It is inside the shell that runs.
@@ -546,7 +549,7 @@ pub struct Shell {
     lists: Vec<ListRun> = []
     pipelines: Vec<Pipeline> = []
     execs: Vec<Exec> = []
-    calls: Vec<Call> = []
+    calls: Vec<FunctionCall> = []
     captures: Vec<Capture> = []
     subshells: Vec<Subshell> = []
     /// The tree of the frame that runs, which new frames share.

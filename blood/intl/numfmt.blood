@@ -1,0 +1,574 @@
+// Ports src/intl/numfmt.zig at 6818f0cd: FormatNumericToParts (ECMA-402 16.5.4) on a resolved
+// NumberFormat: rounding, notation, the locale's pattern for the style and sign, and the parts ICU
+// gives each piece.
+//
+// A pattern marks the number, the currency, the minus sign and the percent sign. ICU's currency
+// spacing puts a no-break space between a symbol that ends or starts with a letter and an
+// adjacent digit.
+namespace intl.numfmt
+
+/// The number's place, and the number grouped in lakhs and crores.
+const NUMBER: str = "\u{e000}"
+const INDIAN: str = "\u{e001}"
+const MARK_NUMBER: u32 = 0xE000
+const MARK_INDIAN: u32 = 0xE001
+const MARK_CURRENCY: u32 = 0xE002
+const MARK_MINUS: u32 = 0xE003
+const MARK_PERCENT: u32 = 0xE004
+
+/// The most digits before and after the decimal separator.
+const MAX_WHOLE: u64 = 400
+const MAX_FRACTION: i64 = 1400
+/// The most bytes of one run of digits.
+const MAX_RUN: u64 = 4096
+
+/// A resolved NumberFormat with its locale data open.
+pub struct Fmt {
+    d: intl.data.Source
+    s: intl.spec.Spec
+    chain: intl.numdata.Chain
+    sym: intl.numdata.Row
+    lang: [u8]
+    style: [u8]
+    notation: [u8]
+    nu: [u8]
+    grouping: [u8]
+    sign_display: [u8]
+    mode: intl.decimal.Mode
+    strip: bool
+    digits: intl.decimal.Digits
+    min2: bool
+}
+
+pub fn open(d: intl.data.Source, s: intl.spec.Spec) -> Fmt {
+    let locale = intl.spec.base_locale(s.str("locale", "en-US"))
+    let chain = intl.numdata.open(d, locale)
+    let nu = s.str("numberingSystem", "latn")
+    let notation = s.str("notation", "standard")
+    let grouping = s.str("useGrouping", "auto")
+    Fmt {
+        d,
+        s,
+        sym: chain.symbols(nu),
+        lang: intl.spec.language(locale),
+        style: s.str("style", "decimal"),
+        notation,
+        nu,
+        // ICU groups compact numbers as min2 under auto.
+        grouping: if notation.eq("compact") && grouping.eq("auto") { "min2" } else { grouping },
+        sign_display: s.str("signDisplay", "auto"),
+        mode: intl.decimal.mode_of(s.str("roundingMode", "halfExpand")),
+        strip: s.str("trailingZeroDisplay", "auto").eq("stripIfInteger") || s.has("@strip"),
+        digits: intl.number.digits_of(s),
+        min2: !chain.info(intl.numdata.INFO_MIN2).is_empty(),
+        chain,
+    }
+}
+
+fn Fmt.symbol(f: Fmt, column: u64) -> [u8] { f.sym.text(column) }
+
+fn Fmt.opt(f: Fmt, name: [u8]) -> [u8] { f.s.str(name, "") }
+
+/// Whether the locale's decimal pattern groups in lakhs and crores.
+fn Fmt.is_indian(f: Fmt) -> bool { intl.holds(f.symbol(intl.numdata.SYM_DEC_NEG), INDIAN) }
+
+@derive(Copy, Eq)
+enum Shape { Digits, Nan, Infinity }
+
+/// The number a pattern wraps: digits, NaN or infinity, with an exponent or compact affix.
+/// `scale` is the power of ten a compact number was divided by.
+struct Body {
+    shape: Shape = .Digits
+    r: intl.decimal.Rounded = intl.decimal.Rounded {}
+    exponent: Option<i64> = .None
+    compact: Option<Vec<u8>> = .None
+    scale: i64 = 0
+    category: intl.plural.Category = .Other
+}
+
+/// The value of `r` times 10^e, as ICU's plural operands read it.
+fn category_scaled(f: Fmt, r: intl.decimal.Rounded, e: i64, ordinal: bool) -> intl.plural.Category {
+    let scaled = r.clone()
+    if !scaled.dec.is_zero() { scaled.dec.exp += e }
+    scaled.min_frac = std.num.max(scaled.min_frac - e, 0)
+    intl.plural.select(f.d, f.lang, ordinal, intl.plural.operands(scaled, e))
+}
+
+/// PluralRules' category of `x` in the resolved notation: a compact or scientific number has
+/// ICU's exponent operand, and its other operands are the whole shown value's.
+pub fn category(f: Fmt, x: intl.decimal.Num, ordinal: bool) -> intl.plural.Category {
+    let .Finite(d) = x else { return .Other }
+    let body = number_body(f, d)
+    category_scaled(f, body.r, body.exponent ?? body.scale, ordinal)
+}
+
+/// Appends the parts of `x` to `out` and returns its plural category. `approx` puts the
+/// approximately sign at the sign's place, and `range` overrides the category a unit or name takes.
+pub fn format(f: Fmt, x: intl.decimal.Num, approx: bool, range: Option<intl.plural.Category>, mut out: intl.parts.Parts) -> intl.plural.Category {
+    let (body, neg): (Body, bool) = match x {
+        .Nan => (Body { shape: .Nan }, false),
+        .Inf(n) => (Body { shape: .Infinity }, n),
+        .Finite(d) => (number_body(f, d), d.neg),
+    }
+    let zero = body.shape == .Digits && body.r.dec.is_zero()
+    let sign: Option<bool> = if body.shape == .Nan {
+        if f.sign_display.eq("always") { .Some(false) } else { .None }
+    } else {
+        sign_of(f.sign_display, neg, zero)
+    }
+    let mark: Option<[u8]> = if approx { .Some(f.chain.info(intl.numdata.INFO_APPROX)) } else { .None }
+    layout(f, body, sign, mark, range ?? body.category, mut out)
+    move_compact_sign(mut out)
+    body.category
+}
+
+/// The sign a number shows: whether it is a minus, or none.
+fn sign_of(display: [u8], neg: bool, zero: bool) -> Option<bool> {
+    if display.eq("never") { return .None }
+    if display.eq("always") { return .Some(neg) }
+    if display.eq("exceptZero") { return if zero { .None } else { .Some(neg) } }
+    if display.eq("negative") { return if neg && !zero { .Some(true) } else { .None } }
+    if neg { .Some(true) } else { .None }
+}
+
+fn number_body(f: Fmt, value: intl.decimal.Dec) -> Body {
+    let d = value.clone()
+    if f.style.eq("percent") && !d.is_zero() { d.exp += 2 }
+    if f.notation.eq("scientific") { return scientific(f, d, 1) }
+    if f.notation.eq("engineering") { return scientific(f, d, 3) }
+    if f.notation.eq("compact") { return compact(f, d) }
+    let r = intl.decimal.round(d, f.digits, f.mode, f.strip)
+    let category = intl.plural.select(f.d, f.lang, false, intl.plural.operands(r, 0))
+    Body { r, category }
+}
+
+/// Scientific notation, whose exponents are multiples of `step`: 1, or 3 for engineering.
+fn scientific(f: Fmt, d: intl.decimal.Dec, step: i64) -> Body {
+    let e = if d.is_zero() { 0 } else { d.exp - 1 }
+    e -= e.rem_floor(step)
+    let m = d.clone()
+    m.exp -= e
+    let r = intl.decimal.round(m, f.digits, f.mode, f.strip)
+    if !r.dec.is_zero() && r.dec.exp > step {
+        e += step
+        m.exp -= step
+        r = intl.decimal.round(m, f.digits, f.mode, f.strip)
+    }
+    let category = category_scaled(f, r, e, false)
+    Body { r, exponent: .Some(e), category }
+}
+
+fn compact(f: Fmt, d: intl.decimal.Dec) -> Body {
+    // ICU has no long compact form for a currency's symbol or code.
+    let long = f.opt("compactDisplay").eq("long") && (!f.style.eq("currency") || f.opt("currencyDisplay").eq("name"))
+    let table = f.chain.whole(intl.numdata.COMPACT)
+    let magnitude = if d.is_zero() { 0 } else { d.exp - 1 }
+    let row: Option<intl.numdata.Row> = .None
+    let scale: i64 = 0
+    let r = intl.decimal.Rounded {}
+    // A round that carries into the next magnitude picks that magnitude's pattern.
+    for _ in 0..24 {
+        row = .None
+        let m = d.clone()
+        if magnitude >= 3 {
+            if table is .Some(t) { row = compact_row(t, long, std.num.min(magnitude, 20)) }
+            if row is .Some(found) { m.exp -= found.num(2).to_i64() }
+        }
+        r = intl.decimal.round(m, f.digits, f.mode, f.strip)
+        scale = d.exp - m.exp
+        let shown = if r.dec.is_zero() { 0 } else { r.dec.exp - 1 + scale }
+        if shown <= magnitude || magnitude >= 20 { break }
+        magnitude = shown
+    }
+    // ICU picks the compact pattern by the shown number's category, and a unit's or currency's
+    // name by the whole value's, rounded as the unscaled value would be.
+    let shown = intl.plural.select(f.d, f.lang, false, intl.plural.operands(r, 0))
+    let category = shown
+    if scale > 0 {
+        let whole = intl.decimal.round(d, f.digits, f.mode, f.strip)
+        category = intl.plural.select(f.d, f.lang, false, intl.plural.operands(whole, 0))
+    }
+    let pattern: Option<Vec<u8>> = .None
+    if row is .Some(found) {
+        let one = r.dec.d.len() == 1 && r.dec.d[0] == 1 && r.dec.exp == 1 && !d.neg
+        let exact = found.text(9)
+        pattern = .Some(if one && !exact.is_empty() { exact.to_vec() } else { found.plural(3, shown).to_vec() })
+    }
+    Body { r, compact: pattern, scale, category }
+}
+
+fn compact_row(t: intl.data.Table, long: bool, magnitude: i64) -> Option<intl.numdata.Row> {
+    let form: u32 = if long { 1 } else { 0 }
+    for r in 0..t.rows {
+        if t.cell(r, 0) == form && t.cell(r, 1).to_i64() == magnitude { return .Some(intl.numdata.Row { table: t, index: r }) }
+    }
+    .None
+}
+
+/// The digits of `r` with the locale's separators and grouping, in the format's numbering system.
+fn digit_parts(f: Fmt, r: intl.decimal.Rounded, indian: bool, currency: bool, mut out: intl.parts.Parts) {
+    let whole_len = std.num.max(r.dec.exp, 0)
+    let pad = std.num.max(r.min_int - whole_len, 0)
+    if whole_len + pad > MAX_WHOLE.to_i64() { return out.push(.Integer, "0") }
+    let whole: Vec<u8> = Vec.filled(pad.to_u64(), 48)
+    for k in 0..whole_len { whole.push(r.dec.digit(k) + '0') }
+    let group = f.symbol(if currency { intl.numdata.SYM_CUR_GROUP } else { intl.numdata.SYM_GROUP })
+    group_parts(f, whole, indian, group, mut out)
+    let count = std.num.min(r.visible(), MAX_FRACTION)
+    if count == 0 { return }
+    let part: Vec<u8> = []
+    for k in 0..count { part.push(r.dec.digit(r.dec.exp + k) + '0') }
+    out.push(.Decimal, f.symbol(if currency { intl.numdata.SYM_CUR_DECIMAL } else { intl.numdata.SYM_DECIMAL }))
+    push_digits(f, .Fraction, part, mut out)
+}
+
+fn push_digits(f: Fmt, ty: intl.parts.Type, ascii: [u8], mut out: intl.parts.Parts) {
+    let w = intl.Writer.new(MAX_RUN)
+    if (try intl.numdata.write_digits(mut w, f.nu, ascii)) is .Err(_) {
+        out.full = true
+        return
+    }
+    out.push(ty, w.text())
+}
+
+fn group_parts(f: Fmt, whole: [u8], indian: bool, group: [u8], mut out: intl.parts.Parts) {
+    let never = f.grouping.eq("!f")
+    let always = f.grouping.eq("always")
+    let least: u64 = if !always && (f.grouping.eq("min2") || f.min2) { 5 } else { 4 }
+    let n = whole.len()
+    if never || n < least { return push_digits(f, .Integer, whole, mut out) }
+    // Groups count from the right: three digits, then three or two (India).
+    let size: u64 = if indian { 2 } else { 3 }
+    let first = (n - 3) % size
+    if first == 0 { first = size }
+    push_digits(f, .Integer, whole[..first], mut out)
+    let at = first
+    while at < n {
+        let next = if n - at == 3 { n } else { at + size }
+        out.push(.Group, group)
+        push_digits(f, .Integer, whole[at..next], mut out)
+        at = next
+    }
+}
+
+/// The body's parts, grouped as the chosen pattern says.
+fn body_parts(f: Fmt, body: Body, indian: bool, currency: bool) -> intl.parts.Parts {
+    let core = intl.parts.Parts {}
+    match body.shape {
+        .Nan => { core.push(.Nan, f.symbol(intl.numdata.SYM_NAN)) },
+        .Infinity => { core.push(.Infinity, f.symbol(intl.numdata.SYM_INFINITY)) },
+        .Digits => { digit_parts(f, body.r, indian, currency, mut core) },
+    }
+    if body.exponent is .Some(e) {
+        core.push(.ExponentSeparator, f.symbol(intl.numdata.SYM_EXP))
+        if e < 0 { core.push(.ExponentMinusSign, f.symbol(intl.numdata.SYM_MINUS)) }
+        let w = intl.Writer.new(16)
+        let _ = try w.digits(e.unsigned_abs(), 1)
+        push_digits(f, .ExponentInteger, w.text(), mut core)
+    }
+    let .Some(pattern) = body.compact else { return core }
+    wrap(pattern, core, .Compact)
+}
+
+/// Puts a formatted number in a "{0}" pattern: the text around it is a part of type `ty` with its
+/// outer spaces and bidi marks as literals. A pattern without the number (fr mille) replaces it.
+fn wrap(pattern: [u8], number: intl.parts.Parts, ty: intl.parts.Type) -> intl.parts.Parts {
+    let out = intl.parts.Parts {}
+    match intl.find(pattern, "{0}") {
+        .Some(at) => {
+            out.push_trimmed(ty, pattern[..at])
+            out.extend(number)
+            out.push_trimmed(ty, pattern[at + 3..])
+        },
+        .None => { out.push_trimmed(ty, pattern) },
+    }
+    out
+}
+
+/// The style's pattern and affixes around the body.
+fn layout(f: Fmt, body: Body, sign: Option<bool>, approx: Option<[u8]>, cat: intl.plural.Category, mut out: intl.parts.Parts) {
+    let percent_unit = f.style.eq("unit") && f.opt("unit").eq("percent") && f.notation.eq("compact") && !f.opt("unitDisplay").eq("long")
+    if f.style.eq("currency") { return currency_layout(f, body, sign, approx, cat, mut out) }
+    if f.style.eq("percent") || percent_unit { return percent_layout(f, body, sign, approx, mut out) }
+    if f.style.eq("unit") { return unit_layout(f, body, sign, approx, cat, mut out) }
+    let b = body_parts(f, body, f.is_indian(), false)
+    let signed = sign is .Some(_) || approx is .Some(_)
+    affix(f, if signed { f.symbol(intl.numdata.SYM_DEC_NEG) } else { NUMBER }, sign, approx, b, .None, mut out)
+}
+
+/// Lays out `pattern` with the body, the signs and the currency's text. A bidi mark next to the
+/// minus belongs to the sign and shows only with it.
+fn affix(f: Fmt, pattern: [u8], sign: Option<bool>, approx: Option<[u8]>, body: intl.parts.Parts, currency: Option<[u8]>, mut out: intl.parts.Parts) {
+    let from: u64 = 0
+    let i: u64 = 0
+    while i < pattern.len() {
+        let c = intl.scalar_at(pattern, i) ?? intl.Scalar { cp: 0, len: 1 }
+        if c.cp < MARK_NUMBER || c.cp > MARK_PERCENT {
+            i += c.len
+            continue
+        }
+        let text = pattern[from..i]
+        let at = i
+        i += c.len
+        from = i
+        if c.cp == MARK_MINUS {
+            let mark = trailing_bidi(text)
+            out.push(.Literal, text[..mark])
+            if approx is .Some(a) { out.push(.ApproximatelySign, a) }
+            let after = leading_bidi(pattern, i)
+            if sign is .Some(minus) {
+                out.push(.Literal, text[mark..])
+                if minus {
+                    out.push(.MinusSign, f.symbol(intl.numdata.SYM_MINUS))
+                } else {
+                    out.push(.PlusSign, f.symbol(intl.numdata.SYM_PLUS))
+                }
+                out.push(.Literal, pattern[i..after])
+            }
+            i = after
+            from = i
+            continue
+        }
+        out.push(.Literal, text)
+        if c.cp == MARK_PERCENT {
+            out.push(.PercentSign, f.symbol(intl.numdata.SYM_PERCENT))
+        } else if c.cp == MARK_CURRENCY {
+            if currency is .Some(s) { push_currency(pattern, at, body, s, mut out) }
+        } else {
+            out.extend(body)
+        }
+    }
+    out.push(.Literal, pattern[from..])
+}
+
+/// Where the bidi marks at the end of `s` start.
+fn trailing_bidi(s: [u8]) -> u64 {
+    let start = s.len()
+    while start > 0 {
+        let .Some(c) = intl.scalar_before(s, start) else { break }
+        if !intl.parts.is_bidi(c.cp) { break }
+        start -= c.len
+    }
+    start
+}
+
+/// Where the bidi marks of `s` from `at` on end.
+fn leading_bidi(s: [u8], at: u64) -> u64 {
+    let end = at
+    while end < s.len() {
+        let .Some(c) = intl.scalar_at(s, end) else { break }
+        if !intl.parts.is_bidi(c.cp) { break }
+        end += c.len
+    }
+    end
+}
+
+fn is_number_mark(pattern: [u8], at: u64) -> bool {
+    let .Some(c) = intl.scalar_at(pattern, at) else { return false }
+    c.cp == MARK_NUMBER || c.cp == MARK_INDIAN
+}
+
+/// ICU's currency spacing: a no-break space between a letter-edged symbol and a digit. The
+/// currency's mark is at `at` of `pattern`.
+fn push_currency(pattern: [u8], at: u64, body: intl.parts.Parts, symbol: [u8], mut out: intl.parts.Parts) {
+    let n = body.len()
+    let next = is_number_mark(pattern, at + 3) && n > 0 && is_numeric(intl.scalar_at(body.value(0), 0))
+    let before = at >= 3 && is_number_mark(pattern, at - 3) && n > 0 && is_numeric(last_scalar(body.value(n - 1)))
+    if before && is_letter(intl.scalar_at(symbol, 0)) { out.push(.Literal, "\u{a0}") }
+    out.push(.Currency, symbol)
+    if next && is_letter(last_scalar(symbol)) { out.push(.Literal, "\u{a0}") }
+}
+
+fn last_scalar(s: [u8]) -> Option<intl.Scalar> { if s.is_empty() { .None } else { intl.scalar_before(s, s.len()) } }
+
+fn is_numeric(s: Option<intl.Scalar>) -> bool {
+    let .Some(x) = s else { return false }
+    let c = x.cp
+    for zero in [0x30u32, 0x660, 0x6F0, 0x966, 0x9E6, 0xE50, 0xFF10] { if c >= zero && c <= zero + 9 { return true } }
+    false
+}
+
+/// A letter as ICU's currency spacing reads one ([:^S:] of the symbol's edge): not a symbol,
+/// digit, space or punctuation.
+fn is_letter(s: Option<intl.Scalar>) -> bool {
+    let .Some(x) = s else { return false }
+    let c = x.cp
+    if c < 0x80 { return intl.is_alpha(c.to_u8()) }
+    if (c >= 0xA2 && c <= 0xA5) || (c >= 0x20A0 && c <= 0x20CF) { return false }
+    match c {
+        0x58F | 0x60B | 0x9F2 | 0x9F3 | 0xE3F | 0x17DB | 0xFDFC | 0xFE69 | 0xFF04 | 0xFFE0 | 0xFFE1 | 0xFFE5 | 0xFFE6 => false,
+        0xA0 | 0x202F | 0x200E | 0x200F | 0x61C => false,
+        _ => true,
+    }
+}
+
+/// `pattern` with a minus marker before everything when it has none.
+fn with_sign(pattern: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    if !intl.holds(pattern, "\u{e003}") { out.push_bytes("\u{e003}") }
+    out.push_bytes(pattern)
+    out
+}
+
+fn currency_layout(f: Fmt, body: Body, sign: Option<bool>, approx: Option<[u8]>, cat: intl.plural.Category, mut out: intl.parts.Parts) {
+    let code = f.opt("currency")
+    let display = f.s.str("currencyDisplay", "symbol")
+    let row = f.chain.row_of(intl.numdata.CURRENCY, code)
+    let signed = sign is .Some(_) || approx is .Some(_)
+    if display.eq("name") {
+        let b = body_parts(f, body, f.is_indian(), false)
+        let number = intl.parts.Parts {}
+        affix(f, if signed { f.symbol(intl.numdata.SYM_DEC_NEG) } else { NUMBER }, sign, approx, b, .None, mut number)
+        let pattern: Vec<u8> = b"{0} "
+        if row is .Some(r) { pattern = r.plural(4, cat).to_vec() } else { pattern.push_bytes(code) }
+        return out.extend(wrap(pattern, number, .Currency))
+    }
+    let symbol = code
+    if !display.eq("code") {
+        if row is .Some(r) { symbol = r.text(if display.eq("narrowSymbol") { 2 } else { 1 }) }
+    }
+    let accounting = f.opt("currencySign").eq("accounting")
+    let compacted = body.compact is .Some(_)
+    let negative = (sign ?? false) == true
+    let parens = intl.holds(f.symbol(intl.numdata.SYM_ACCT_NEG), "(")
+    let column = if compacted && signed {
+        intl.numdata.SYM_CUR
+    } else if negative && accounting {
+        intl.numdata.SYM_ACCT_NEG
+    } else if accounting && !compacted && parens {
+        intl.numdata.SYM_ACCT
+    } else if signed {
+        intl.numdata.SYM_CUR_NEG
+    } else {
+        intl.numdata.SYM_CUR
+    }
+    let parenthesized = accounting && negative && parens && !compacted
+    let pattern = if signed && !parenthesized { with_sign(f.symbol(column)) } else { f.symbol(column).to_vec() }
+    // An accounting number groups as the accounting pattern does, compact or not (en-IN groups its
+    // accounting amounts in threes).
+    let indian = if accounting { intl.holds(f.symbol(intl.numdata.SYM_ACCT), INDIAN) } else { intl.holds(pattern, INDIAN) }
+    let b = body_parts(f, body, indian, true)
+    affix(f, pattern, if parenthesized { .None } else { sign }, approx, b, .Some(symbol), mut out)
+}
+
+fn percent_layout(f: Fmt, body: Body, sign: Option<bool>, approx: Option<[u8]>, mut out: intl.parts.Parts) {
+    let signed = sign is .Some(_) || approx is .Some(_)
+    let compacted = f.notation.eq("compact")
+    let pattern: Vec<u8> = f.symbol(intl.numdata.SYM_PCT).to_vec()
+    if signed && compacted {
+        // ICU signs a compact percent next to its number (tr %-50).
+        let own = f.symbol(intl.numdata.SYM_PCT)
+        let at = intl.find(own, NUMBER) ?? (intl.find(own, INDIAN) ?? own.len())
+        if at < own.len() {
+            pattern.truncate(at)
+            pattern.push_bytes("\u{e003}")
+            pattern.push_bytes(own[at..])
+        }
+    } else if signed {
+        pattern = with_sign(f.symbol(intl.numdata.SYM_PCT_NEG))
+    }
+    let b = body_parts(f, body, intl.holds(pattern, INDIAN), false)
+    affix(f, pattern, sign, approx, b, .None, mut out)
+    if !compacted { return }
+    // ICU marks a compact percent's sign as a unit, spaced its own way.
+    let gap = f.chain.info(intl.numdata.INFO_PCT_GAP)
+    for i in 0..out.len() {
+        if out.items[i].ty != .PercentSign { continue }
+        out.items[i].ty = .Unit
+        if i == 0 { break }
+        let literal = out.items[i - 1].ty == .Literal
+        let (from, to) = intl.parts.core(out.value(i - 1))
+        if literal && from == to {
+            if gap.is_empty() { out.remove(i - 1) } else { out.set(i - 1, gap) }
+        } else if !literal && !gap.is_empty() {
+            out.insert(i, .Literal, gap)
+        }
+        break
+    }
+}
+
+fn unit_layout(f: Fmt, body: Body, sign: Option<bool>, approx: Option<[u8]>, cat: intl.plural.Category, mut out: intl.parts.Parts) {
+    let unit = f.opt("unit")
+    let long = f.opt("unitDisplay").eq("long")
+    let form: u32 = if long { 1 } else if f.opt("unitDisplay").eq("narrow") { 2 } else { 0 }
+    let pattern = unit_pattern(f, unit, form, cat)
+    let signed = sign is .Some(_) || approx is .Some(_)
+    let percent = unit.eq("percent") || unit.starts_with("percent-per-")
+    // ICU signs a percent unit ahead of its pattern (tr -%5), as the percent style.
+    let lead = signed && percent && !long && !f.notation.eq("compact") && !pattern.view_of().starts_with("{0}")
+    let indian = if percent && !long { intl.holds(f.symbol(intl.numdata.SYM_PCT), INDIAN) } else { f.is_indian() }
+    let b = body_parts(f, body, indian, false)
+    let number = intl.parts.Parts {}
+    if lead {
+        affix(f, "\u{e003}", sign, approx, intl.parts.Parts {}, .None, mut out)
+        affix(f, NUMBER, .None, .None, b, .None, mut number)
+    } else {
+        affix(f, if signed { f.symbol(intl.numdata.SYM_DEC_NEG) } else { NUMBER }, sign, approx, b, .None, mut number)
+    }
+    out.extend(wrap(pattern, number, .Unit))
+}
+
+/// The pattern of `unit` for a display and category: its own, a compound ICU names, the
+/// percent-per pattern, or X's pattern inside Y's per pattern.
+fn unit_pattern(f: Fmt, unit: [u8], form: u32, cat: intl.plural.Category) -> Vec<u8> {
+    if intl.numdata.unit_index(unit) is .Some(u) {
+        let .Some(r) = f.chain.row_at(intl.numdata.UNITS, u, form) else { return b"{0}" }
+        return r.plural(2, cat).to_vec()
+    }
+    let .Some(at) = intl.find(unit, "-per-") else { return b"{0}" }
+    let .Some(x) = intl.numdata.unit_index(unit[..at]) else { return b"{0}" }
+    let .Some(y) = intl.numdata.unit_index(unit[at + 5..]) else { return b"{0}" }
+    if f.chain.whole(intl.numdata.COMPOUND) is .Some(t) {
+        for r in 0..t.rows {
+            if t.cell(r, 0) == x && t.cell(r, 1) == y && t.cell(r, 2) == form {
+                return (intl.numdata.Row { table: t, index: r }).plural(3, cat).to_vec()
+            }
+        }
+    }
+    if unit[..at].eq("percent") {
+        if f.chain.whole(intl.numdata.PERCENT_PER) is .Some(t) {
+            for r in 0..t.rows {
+                if t.cell(r, 0) == form { return (intl.numdata.Row { table: t, index: r }).plural(1, cat).to_vec() }
+            }
+        }
+    }
+    let .Some(inner) = f.chain.row_at(intl.numdata.UNITS, x, form) else { return b"{0}" }
+    let .Some(per) = f.chain.row_at(intl.numdata.PER, y, form) else { return b"{0}" }
+    let outer = per.text(2)
+    let out: Vec<u8> = outer.to_vec()
+    if intl.find(outer, "{0}") is .Some(hole) {
+        out.truncate(hole)
+        out.push_bytes(inner.plural(2, cat))
+        out.push_bytes(outer[hole + 3..])
+    }
+    out
+}
+
+fn is_sign(ty: intl.parts.Type) -> bool { ty == .MinusSign || ty == .PlusSign || ty == .ApproximatelySign }
+
+/// Moves every sign ahead of a compact prefix behind it, next to the number.
+fn move_compact_sign(mut p: intl.parts.Parts) {
+    let n = p.len()
+    let number = n
+    let first_sign = n
+    for i in 0..n {
+        let ty = p.items[i].ty
+        if number == n && (ty == .Integer || ty == .Nan || ty == .Infinity) { number = i }
+        if first_sign == n && is_sign(ty) { first_sign = i }
+    }
+    if number == n || first_sign >= number { return }
+    let last = number
+    for i in first_sign..number { if p.items[i].ty == .Compact { last = i } }
+    if last == number { return }
+    let moved: Vec<intl.parts.Part> = []
+    let i = last
+    while i > first_sign {
+        i -= 1
+        if is_sign(p.items[i].ty) && moved.len() < 4 {
+            moved.push(p.items[i])
+            p.remove(i)
+        }
+    }
+    let at = number - moved.len()
+    for k in 0..moved.len() { p.put_at(at, moved[moved.len() - 1 - k]) }
+}

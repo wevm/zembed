@@ -205,9 +205,9 @@ fn restore(mut vm: js.Vm, kept: Saved, ret_sp: u32) {
     vm.sp = ret_sp + n
 }
 
-/// Dispatches a call whose stack the caller rewrote from `kept`. A dispatch that needs a
-/// collection puts the old slots back, since the run loop then runs the original instruction
-/// again.
+/// Dispatches a call whose stack the caller rewrote from `kept`. A dispatch that
+/// stops for a collection, a conversion or the host puts the old slots back, since the run loop
+/// then runs the original instruction again.
 fn call_rewritten(mut vm: js.Vm, move kept: Saved, ret_sp: u32, n: u32, construct: bool, next: u32) fails { js.Error } {
     let done = try js.run.call(mut vm, ret_sp + 1, n, true, construct, next)
     settle(mut vm, kept, ret_sp, done)?
@@ -215,7 +215,7 @@ fn call_rewritten(mut vm: js.Vm, move kept: Saved, ret_sp: u32, n: u32, construc
 
 /// Frees `kept`, after it went back to the stack if the instruction runs again.
 fn settle(mut vm: js.Vm, kept: Saved, ret_sp: u32, done: Result<(), js.Error>) fails { js.Error } {
-    if done is .Err(e) && (e == .NeedGc || e == .NeedJs) { restore(mut vm, kept, ret_sp) }
+    if done is .Err(e) && e.reruns() { restore(mut vm, kept, ret_sp) }
     if kept is .Spill(list) { vm.spilled = list.at - vm.stack_len }
     if done is .Err(e) { fail e }
 }

@@ -326,6 +326,7 @@ pub struct Vm {
     /// The most bytes of backtrack stack a regular expression match takes.
     regexp_scratch: u32
     regexp_cache: js.regexp.Cache
+    trace: js.trace.Buffers
     matches: [MatchSpans; 8]
     next_match: u32
     json_tokens: JsonTokens
@@ -336,6 +337,13 @@ pub struct Vm {
     ask_value: Value
     /// A clock reading or a random number, once the host answered.
     answer: Option<f64>
+    /// The numbers the host answered to the instruction that runs again, in order, and how many of
+    /// them this attempt took. An instruction may ask more than once, as when two getters of one
+    /// native read the clock, and each attempt repeats its earlier questions.
+    given: Vec<f64>
+    given_at: u32
+    /// `run` repeats an instruction that the host answered.
+    answered: bool
     /// The bytes of a synchronous or Intl call, and the host's reply once it answered.
     request: Vec<u8>
     reply: Option<Vec<u8>>
@@ -359,6 +367,8 @@ pub struct Vm {
     /// The end of the heap's pages that the host committed ahead of its top, or 0 for a host that
     /// commits none.
     populated: u32
+    /// Whether a register loop left dispatch for pages alone.
+    loop_waits: bool
     /// How far the host commits for the next `Ask.Pages` at least.
     pages_to: u32
     /// The heap's top when the instruction that `step` runs started, or 0 outside one.
@@ -448,6 +458,7 @@ pub fn Vm.new(sizes: Sizes) -> Vm {
         mark_top: 0,
         regexp_scratch: sizes.regexp_scratch,
         regexp_cache: js.regexp.Cache.new(),
+        trace: js.trace.Buffers {},
         matches: [NO_SPANS; 8],
         next_match: 0,
         json_tokens: JsonTokens { epoch: 0, source: 0, cell: 0, count: 0 },
@@ -457,6 +468,9 @@ pub fn Vm.new(sizes: Sizes) -> Vm {
         ask: .None,
         ask_value: UNDEFINED,
         answer: .None,
+        given: [],
+        given_at: 0,
+        answered: false,
         request: [],
         reply: .None,
         reply_blocked: false,
@@ -471,6 +485,7 @@ pub fn Vm.new(sizes: Sizes) -> Vm {
         collect_after: COLLECTION_WINDOW,
         leave_after: COLLECTION_WINDOW,
         populated: 0,
+        loop_waits: false,
         pages_to: 0,
         step_top: 0,
         kept_edges: 0,
@@ -863,10 +878,18 @@ pub fn Vm.ask_pages(mut vm: Vm, size: u32) fails { Error } {
 
 /// Takes the host's answer to `ask`, or records the question and stops the run.
 pub fn Vm.ask_host(mut vm: Vm, ask: Ask) -> f64 fails { Error } {
+    if vm.given_at.to_u64() < vm.given.len() {
+        vm.given_at += 1
+        return vm.given[(vm.given_at - 1).to_u64()]
+    }
     let answer = vm.answer
     vm.answer = .None
     if answer is .Some(x) {
         vm.ask = .None
+        if vm.answered {
+            vm.given.push(x)
+            vm.given_at += 1
+        }
         return x
     }
     vm.ask = ask

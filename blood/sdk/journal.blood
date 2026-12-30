@@ -1,0 +1,438 @@
+// Ports src/sdk/journal.zig at 6818f0cd: network receipts in the runtime's stored head beside its
+// private files (specs/core/007-takeover).
+//
+// A hop is claimed before the transport sends it and finished after the reply arrives, so a rerun
+// returns saved replies and never resends a hop whose reply was lost. Each claim and reply commits
+// through the owner's head and token, so a takeover fences an earlier owner's receipts as it
+// fences its files (G1). `files.takeover` decides.
+//
+// The head holds 32 chain roots. Each entry is a JSON block that names the previous entry of its
+// chain, newest first. An entry written before the journal joined the head lives under the store
+// id `"\x00net:"` and the hexadecimal SHA-256 of the machine, and so does every entry it names.
+namespace sdk.journal
+
+/// A hexadecimal body of 1 MiB with room for the status and location, in bytes.
+const MAX_ENTRY: u64 = 2162688
+
+/// The effect a hop belongs to: the run's name, its fetch call and its hop. The effect's id hashes
+/// the first three and never an owner's generation, so a new owner finds the receipt.
+pub struct Effect { run: Vec<u8>, sequence: u32, hop: u32, url: Vec<u8> }
+
+/// One hop's reply.
+pub struct Outcome { status: u32, location: Option<Vec<u8>> = .None, body: Vec<u8> = [] }
+
+/// A claim lets the hop go out once, returns the saved reply or refuses the hop. A fenced owner
+/// lost the head to a newer one, so the hop never left.
+pub enum Claim { Fresh, Saved(Outcome), Conflict, Limit, Uncertain, Fenced }
+
+/// A hop whose reply a fenced owner lost. Only the owner's host can settle it.
+pub struct Uncertain {
+    /// The stable effect id, 64 lowercase hexadecimal digits.
+    id: Vec<u8>
+    /// The run's name, the fetch call and the hop, absent from receipts older than the unified
+    /// head.
+    run: Option<Vec<u8>> = .None
+    sequence: Option<u32> = .None
+    hop: Option<u32> = .None
+    url: Option<Vec<u8>> = .None
+    /// The generation of the owner that claimed it.
+    generation: u64
+}
+
+struct Entry {
+    key: Vec<u8>
+    outcome: Option<Vec<u8>> = .None
+    plan: Vec<u8>
+    previous: Option<Vec<u8>> = .None
+    /// The writer: the claimant for a claim. Legacy entries hold the first generation.
+    generation: u64 = 1
+    /// Whether `previous` names an entry under the legacy journal's store id.
+    legacy: bool = false
+    released: bool = false
+    run: Option<Vec<u8>> = .None
+    sequence: Option<u32> = .None
+    hop: Option<u32> = .None
+    url: Option<Vec<u8>> = .None
+}
+
+/// The newest entry of an effect and the store id it came from.
+struct Found { entry: Entry, id: Vec<u8> }
+
+const DIGITS: [u8; 16] = b"0123456789abcdef"
+
+fn push_hex(mut out: Vec<u8>, s: [u8]) {
+    for b in s {
+        out.push(DIGITS[(b >> 4).to_u64()])
+        out.push(DIGITS[(b & 15).to_u64()])
+    }
+}
+
+fn hex(digest: [u8; 32]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    push_hex(mut out, digest)
+    out
+}
+
+fn nibble(b: u8) -> u8 {
+    if b >= '0' && b <= '9' { return b - '0' }
+    if b >= 'a' && b <= 'f' { return b - 'a' + 10 }
+    if b >= 'A' && b <= 'F' { b - 'A' + 10 } else { 255 }
+}
+
+fn unhex(s: [u8]) -> Option<Vec<u8>> {
+    if s.len() % 2 != 0 { return .None }
+    let out: Vec<u8> = Vec.with_capacity<u8>(s.len() / 2)
+    let i: u64 = 0
+    while i < s.len() {
+        let a = nibble(s[i])
+        let b = nibble(s[i + 1])
+        if a > 15 || b > 15 { return .None }
+        out.push(a << 4 | b)
+        i += 2
+    }
+    .Some(out)
+}
+
+fn parse_digest(text: [u8]) -> [u8; 32] fails { files.Error } {
+    if text.len() != 64 { fail .Corrupt }
+    let bytes = unhex(text) ?? { fail .Corrupt }
+    let out: [u8; 32] = [0; 32]
+    for i in 0..32 { out[i] = bytes[i] }
+    out
+}
+
+fn identity(e: Effect) -> [u8; 32] {
+    let text = e.run.clone()
+    text.push('\n')
+    sdk.json.push_u64(mut text, e.sequence.to_u64())
+    text.push('\n')
+    sdk.json.push_u64(mut text, e.hop.to_u64())
+    files.digest(text)
+}
+
+/// The store id of the legacy journal of machine `id`, which `adopt` reads at a restore.
+pub fn legacy_name(id: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = [0]
+    out.push_bytes("net:")
+    push_hex(mut out, files.digest(id))
+    out
+}
+
+fn chain_of(key: [u8; 32]) -> u8 { key[0] % files.CHAINS.to_u8() }
+
+fn is_legacy(o: sdk.Owner, chain: u32) -> bool { o.image.legacy >> chain & 1 != 0 }
+
+/// The store id of a chain's root: the machine's own, or the legacy journal's.
+fn root_id(o: sdk.Owner, chain: u32) -> Vec<u8> { if is_legacy(o, chain) { legacy_name(o.id) } else { o.id.clone() } }
+
+fn read_entry(id: [u8], key: [u8; 32]) -> Vec<u8> needs { sdk.Host } fails { files.Error } {
+    let bytes = sdk.Host.store_read(id, key)?
+    if bytes.len() > MAX_ENTRY || files.digest(bytes) != key { fail .Corrupt }
+    bytes
+}
+
+const FIELDS: [str; 11] = ["key", "outcome", "plan", "previous", "generation", "legacy", "released", "run", "sequence", "hop", "url"]
+
+fn decode(text: [u8]) -> Entry fails { sdk.json.Refusal } {
+    let d = sdk.json.parse(text)
+    if d.is_empty() { fail .Broken }
+    let f = d.fields(0, FIELDS, false)?
+    let none = sdk.json.NONE_INDEX
+    let hop: Option<u32> = if f[9] == none { .None } else { d.optional_u32(f[9])? }
+    if hop is .Some(n) { if n > 255 { fail .Mismatch } }
+    let out = Entry {
+        key: d.bytes(d.required(f[0])?)?,
+        outcome: if f[1] == none { .None } else { d.optional_bytes(f[1])? },
+        plan: d.bytes(d.required(f[2])?)?,
+        previous: if f[3] == none { .None } else { d.optional_bytes(f[3])? },
+        generation: if f[4] == none { 1 } else { d.unsigned(f[4], std.u64.MAX)? },
+        legacy: if f[5] == none { false } else { d.boolean(f[5])? },
+        released: if f[6] == none { false } else { d.boolean(f[6])? },
+        run: if f[7] == none { .None } else { d.optional_bytes(f[7])? },
+        sequence: if f[8] == none { .None } else { d.optional_u32(f[8])? },
+        hop,
+        url: if f[10] == none { .None } else { d.optional_bytes(f[10])? },
+    }
+    d.finish()?
+    out
+}
+
+fn push_entry(e: Entry, mut out: Vec<u8>) {
+    out.push_bytes("{\"key\":")
+    sdk.json.push_text(mut out, e.key)
+    push_member(mut out, ",\"outcome\":", e.outcome)
+    out.push_bytes(",\"plan\":")
+    sdk.json.push_text(mut out, e.plan)
+    push_member(mut out, ",\"previous\":", e.previous)
+    out.push_bytes(",\"generation\":")
+    sdk.json.push_u64(mut out, e.generation)
+    out.push_bytes(",\"legacy\":")
+    sdk.json.push_bool(mut out, e.legacy)
+    out.push_bytes(",\"released\":")
+    sdk.json.push_bool(mut out, e.released)
+    push_origin(mut out, e.run, e.sequence, e.hop, e.url)
+    out.push('}')
+}
+
+fn push_member(mut out: Vec<u8>, name: str, value: Option<Vec<u8>>) {
+    if value is .Some(text) {
+        out.push_bytes(name)
+        sdk.json.push_text(mut out, text)
+    }
+}
+
+fn push_origin(mut out: Vec<u8>, run: Option<Vec<u8>>, sequence: Option<u32>, hop: Option<u32>, url: Option<Vec<u8>>) {
+    push_member(mut out, ",\"run\":", run)
+    if sequence is .Some(n) {
+        out.push_bytes(",\"sequence\":")
+        sdk.json.push_u64(mut out, n.to_u64())
+    }
+    if hop is .Some(n) {
+        out.push_bytes(",\"hop\":")
+        sdk.json.push_u64(mut out, n.to_u64())
+    }
+    push_member(mut out, ",\"url\":", url)
+}
+
+fn entry_at(o: sdk.Owner, id: [u8], key: [u8; 32]) -> Entry needs { sdk.Host } fails { files.Error } {
+    let bytes = read_entry(id, key)?
+    let row = decode(bytes) catch { _ => { fail .Corrupt } }
+    // Receipts come from the store, so they are checked before any decision asserts on them.
+    if row.generation == 0 || row.generation > o.image.generation { fail .Corrupt }
+    if row.outcome.is_some() && row.released { fail .Corrupt }
+    row
+}
+
+fn saved_outcome(found: Found) -> Outcome needs { sdk.Host } fails { files.Error } {
+    let text = read_entry(found.id, parse_digest(found.entry.outcome ?? [])?)?
+    read_outcome(text) catch { _ => { fail .Corrupt } }
+}
+
+fn read_outcome(text: [u8]) -> Outcome fails { sdk.json.Refusal } {
+    let d = sdk.json.parse(text)
+    if d.is_empty() { fail .Broken }
+    let f = d.fields(0, ["body", "location", "status"], false)?
+    let body = d.bytes(d.required(f[0])?)?
+    let location = d.optional_bytes(d.required(f[1])?)?
+    let status = d.unsigned(d.required(f[2])?, 65535)?.to_u32()
+    d.finish()?
+    Outcome { status, location, body: unhex(body) ?? { fail .Mismatch } }
+}
+
+fn saved_text(o: Outcome) -> Vec<u8> {
+    let out: Vec<u8> = b"{\"body\":\"".to_vec()
+    push_hex(mut out, o.body)
+    out.push_bytes("\",\"location\":")
+    match o.location {
+        .Some(to) => sdk.json.push_text(mut out, to),
+        .None => out.push_bytes("null"),
+    }
+    out.push_bytes(",\"status\":")
+    sdk.json.push_u64(mut out, o.status.to_u64())
+    out.push('}')
+    out
+}
+
+// Each claim adds one entry to its chain, and a reply or a settlement at most one more.
+fn chain_bound(o: sdk.Owner) -> u64 { 3 * o.image.hops.to_u64() + 1 }
+
+fn find(o: sdk.Owner, chain: u8, name: [u8]) -> Option<Found> needs { sdk.Host } fails { files.Error } {
+    let cursor = o.image.roots[chain.to_u64()]
+    let id = root_id(o, chain.to_u32())
+    for _ in 0..chain_bound(o) {
+        let .Some(key) = cursor else { return .None }
+        let row = entry_at(o, id, key)?
+        if row.key == name { return .Some(Found { entry: row, id }) }
+        if row.legacy { id = legacy_name(o.id) }
+        cursor = previous_of(row)?
+    }
+    if cursor.is_some() { fail .Corrupt }
+    .None
+}
+
+fn previous_of(row: Entry) -> Option<[u8; 32]> fails { files.Error } {
+    match row.previous {
+        .Some(text) => .Some(parse_digest(text)?),
+        .None => .None,
+    }
+}
+
+fn receipt(found: Option<Found>, plan: [u8]) -> Option<files.takeover.Receipt> {
+    let .Some(f) = found else { return .None }
+    .Some(files.takeover.Receipt {
+        matches: f.entry.plan == plan,
+        saved: f.entry.outcome.is_some(),
+        released: f.entry.released,
+        claimant: f.entry.generation,
+    })
+}
+
+/// Completes an entry as the new root of its chain, in this owner's generation.
+fn link(o: sdk.Owner, chain: u8, move entry: Entry) -> Vec<u8> {
+    assert entry.previous.is_none()
+    let row = Entry { generation: o.image.generation, legacy: is_legacy(o, chain.to_u32()), ..move entry }
+    if o.image.roots[chain.to_u64()] is .Some(root) { row.previous = .Some(hex(root)) }
+    let out: Vec<u8> = []
+    push_entry(row, mut out)
+    out
+}
+
+/// Claims one hop before it goes out. Store failures read as uncertain.
+pub fn claim(mut o: sdk.Owner, tree: files.Volume, e: Effect) -> Claim needs { sdk.Host } {
+    claim_hop(mut o, tree, e) catch { x => if x == .OwnershipLost { .Fenced } else { .Uncertain } }
+}
+
+fn claim_hop(mut o: sdk.Owner, tree: files.Volume, e: Effect) -> Claim needs { sdk.Host } fails { files.Error } {
+    o.check_current()?
+    let key = identity(e)
+    let name = hex(key)
+    let plan = hex(files.digest(e.url))
+    let chain = chain_of(key)
+    let found = find(o, chain, name)?
+    match files.takeover.claim(receipt(found, plan)) {
+        .Fresh => {},
+        .Saved => { if found is .Some(f) { return .Saved(saved_outcome(f)?) } },
+        .Conflict => { return .Conflict },
+        .Uncertain => { return .Uncertain },
+    }
+    if o.image.hops >= files.JOURNAL_CEILING { return .Limit }
+    let entry = link(o, chain, Entry {
+        key: name,
+        plan,
+        run: .Some(e.run.clone()),
+        sequence: .Some(e.sequence),
+        hop: .Some(e.hop),
+        url: .Some(e.url.clone()),
+    })
+    o.image.note(chain, entry, .None, true)?
+    // Only a fresh commit sends. A lost reply or a takeover keeps the hop at home.
+    o.publish(tree)?
+    .Fresh
+}
+
+/// Saves one hop's reply. False means the receipt may be lost, so the hop stays uncertain.
+pub fn finish(mut o: sdk.Owner, tree: files.Volume, e: Effect, reply: Outcome) -> bool needs { sdk.Host } {
+    assert reply.body.len() <= sdk.net.MAX_BODY
+    (try finish_hop(mut o, tree, e, reply)) is .Ok(_)
+}
+
+fn finish_hop(mut o: sdk.Owner, tree: files.Volume, e: Effect, reply: Outcome) needs { sdk.Host } fails { files.Error } {
+    o.check_current()?
+    let key = identity(e)
+    let name = hex(key)
+    let plan = hex(files.digest(e.url))
+    let chain = chain_of(key)
+    let found = find(o, chain, name)?
+    if !files.takeover.finish(receipt(found, plan), o.image.generation) { fail .Uncertain }
+    let text = saved_text(reply)
+    let entry = link(o, chain, Entry { key: name, outcome: .Some(hex(files.digest(text))), plan })
+    o.image.note(chain, entry, .Some(text), false)?
+    o.publish(tree)?
+}
+
+/// Lists the hops whose claimant a takeover fenced before their reply was saved, newest first in
+/// each chain. The live owner's own claims are absent: they may still finish.
+pub fn uncertain(o: sdk.Owner) -> Vec<Uncertain> needs { sdk.Host } fails { files.Error } {
+    let mine = o.image.generation
+    let seen: Map<Vec<u8>, bool> = Map.new()
+    let out: Vec<Uncertain> = []
+    for chain in 0..files.CHAINS {
+        let cursor = o.image.roots[chain.to_u64()]
+        let id = root_id(o, chain)
+        let left = chain_bound(o)
+        loop {
+            let .Some(key) = cursor else { break }
+            if left == 0 { fail .Corrupt }
+            left -= 1
+            let row = entry_at(o, id, key)?
+            if !seen.contains(row.key) {
+                let _ = seen.put(row.key.clone(), true)
+                if row.outcome.is_none() && !row.released && row.generation < mine {
+                    out.push(Uncertain {
+                        id: row.key.clone(),
+                        run: row.run.clone(),
+                        sequence: row.sequence,
+                        hop: row.hop,
+                        url: row.url.clone(),
+                        generation: row.generation,
+                    })
+                }
+            }
+            if row.legacy { id = legacy_name(o.id) }
+            cursor = previous_of(row)?
+        }
+    }
+    out
+}
+
+/// Reads every entry and saved reply of every chain, so the steps of a named run find them without
+/// a store call. A store that answers only between core calls refuses each block it lacks with
+/// `Gap`. The walk then goes on with the other chains and replies, so one pass names every block
+/// the next pass can reach. The host feeds the blocks and calls again until no `Gap` remains.
+pub fn prefetch(o: sdk.Owner) needs { sdk.Host } fails { files.Error } {
+    let gap = false
+    for chain in 0..files.CHAINS {
+        match try walk(o, chain, mut gap) {
+            .Ok(_) => {},
+            .Err(.Gap) => { gap = true },
+            .Err(e) => { fail e },
+        }
+    }
+    if gap { fail .Gap }
+}
+
+fn walk(o: sdk.Owner, chain: u32, mut gap: bool) needs { sdk.Host } fails { files.Error } {
+    let cursor = o.image.roots[chain.to_u64()]
+    let id = root_id(o, chain)
+    let left = chain_bound(o)
+    loop {
+        let .Some(key) = cursor else { return }
+        if left == 0 { fail .Corrupt }
+        left -= 1
+        let row = entry_at(o, id, key)?
+        if row.outcome is .Some(text) {
+            let named = parse_digest(text)?
+            match try read_entry(id, named) {
+                .Ok(_) => {},
+                .Err(.Gap) => { gap = true },
+                .Err(e) => { fail e },
+            }
+        }
+        if row.legacy { id = legacy_name(o.id) }
+        cursor = previous_of(row)?
+    }
+}
+
+/// Settles one uncertain hop from evidence the host found outside the runtime. A reply saves it
+/// for every rerun. None records that the request never left, so the next run may send it. Refuses
+/// a hop that is unknown (`NotFound`), already settled (`AlreadyExists`) or claimed by this owner,
+/// which may still finish it (`Denied`, G5).
+pub fn reconcile(mut o: sdk.Owner, tree: files.Volume, id: [u8], reply: Option<Outcome>) needs { sdk.Host } fails { files.Error } {
+    if id.len() != 64 { fail .Unsupported }
+    let key = parse_digest(id) catch { _ => { fail .Unsupported } }
+    let name = hex(key)
+    if name != id { fail .Unsupported }
+    if reply is .Some(r) { if r.body.len() > sdk.net.MAX_BODY { fail .Limit } }
+    o.check_current()?
+    let chain = chain_of(key)
+    let found = find(o, chain, name)?
+    let .Some(old) = found else { fail .NotFound }
+    match files.takeover.reconcile(receipt(found, old.entry.plan), o.image.generation) {
+        .Accepted => {},
+        .Missing => { fail .NotFound },
+        .Settled => { fail .AlreadyExists },
+        .Live => { fail .Denied },
+    }
+    let text: Option<Vec<u8>> = match reply {
+        .Some(r) => .Some(saved_text(r)),
+        .None => .None,
+    }
+    let entry = Entry { key: name, plan: old.entry.plan.clone(), released: text.is_none() }
+    if text is .Some(data) { entry.outcome = .Some(hex(files.digest(data))) }
+    let row = link(o, chain, move entry)
+    match text {
+        .Some(data) => o.image.note(chain, row, .Some(data), false)?,
+        .None => o.image.note(chain, row, .None, false)?,
+    }
+    o.publish(tree)?
+}

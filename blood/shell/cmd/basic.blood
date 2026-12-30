@@ -177,7 +177,7 @@ priv fn printenv(s: shell.Stream, mut w: shell.Sink) -> u8 fails { shell.StreamE
     status
 }
 
-priv fn find_entry(entries: [shell.Entry2], name: [u8]) -> Option<[u8]> from { entries } {
+priv fn find_entry(entries: [shell.Entry], name: [u8]) -> Option<[u8]> from { entries } {
     for i in 0..entries.len() { if entries[i].name[..] == name { return .Some(entries[i].value[..]) } }
     .None
 }

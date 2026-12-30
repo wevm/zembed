@@ -53,7 +53,7 @@ pub fn Shell.pop(mut sh: Shell) needs { files.Host } {
         .Program => { if sh.programs.try_pop() is .Some(p) { sh.end_program_frame(p, f.tree) } }
         .List => { let _ = sh.lists.try_pop() }
         .Pipeline => { if sh.pipelines.try_pop() is .Some(p) { sh.end_pipeline_frame(p) } }
-        .Exec => { if sh.execs.try_pop() is .Some(x) { sh.end_exec(x) } }
+        .Exec => { if !sh.execs.is_empty() { sh.end_exec() } }
         .Call => { if sh.calls.try_pop() is .Some(c) { sh.leave_call(c) } }
         .Capture => {
             if sh.captures.try_pop() is .Some(c) {
@@ -92,32 +92,42 @@ priv fn Shell.end_program_frame(mut sh: Shell, move p: Program, tree: u32) needs
     sh.free_tree(tree)
 }
 
-priv fn Shell.end_exec(mut sh: Shell, move x: Exec) needs { files.Host } {
-    if x.single && sh.unwind is .None {
+/// Ends the innermost command. It takes what the end needs and drops the rest in place, since a
+/// move of a whole `Exec` shows in the time of a short command.
+priv fn Shell.end_exec(mut sh: Shell) needs { files.Host } {
+    let at = sh.execs.len() - 1
+    let outsubs = std.mem.take(mut sh.execs[at].outsubs)
+    let last = std.mem.take(mut sh.execs[at].last)
+    let single = sh.execs[at].single
+    sh.leave_exec(at)
+    sh.execs.truncate(at)
+    if single && sh.unwind is .None {
         sh.pipestatus.clear()
         sh.pipestatus.push(sh.status)
     }
-    sh.leave_exec(mut x)
-    for i in 0..x.outsubs.len() {
-        sh.spawn_out_sub(OutSub { text: std.mem.take(mut x.outsubs[i].text), out: x.outsubs[i].out })
+    for i in 0..outsubs.len() {
+        sh.spawn_out_sub(OutSub { text: std.mem.take(mut outsubs[i].text), out: outsubs[i].out })
     }
-    if x.last is .Some(last) { sh.bind_last(last) }
+    if last is .Some(text) { sh.bind_last(text) }
     if !sh.timeouts.is_empty() && sh.timeouts[sh.timeouts.len() - 1].frame == sh.frames.len() { sh.end_timeout() }
 }
 
-priv fn Shell.leave_exec(mut sh: Shell, mut x: Exec) {
-    if x.keep_fds {
-        for o in x.owned { sh.persist.push(o) }
+/// Gives back the descriptors, the scope and the loop of command `at`.
+priv fn Shell.leave_exec(mut sh: Shell, at: u64) {
+    let owned = std.mem.take(mut sh.execs[at].owned)
+    if sh.execs[at].keep_fds {
+        for o in owned { sh.persist.push(o) }
     } else {
-        let k = x.saved.len()
-        while k > 0 { k -= 1; sh.env.set_fd(x.saved[k].fd, x.saved[k].open) }
-        for o in x.owned { sh.free_open(o) }
+        let saved = std.mem.take(mut sh.execs[at].saved)
+        let k = saved.len()
+        while k > 0 { k -= 1; sh.env.set_fd(saved[k].fd, saved[k].open) }
+        for o in owned { sh.free_open(o) }
     }
-    if x.scoped { sh.env.vars.leave() }
-    if x.repeats && x.phase >= 4 { sh.loops = sh.loops.saturating_sub(1) }
+    if sh.execs[at].scoped { sh.env.vars.leave() }
+    if sh.execs[at].repeats && sh.execs[at].phase >= 4 { sh.loops = sh.loops.saturating_sub(1) }
 }
 
-priv fn Shell.leave_call(mut sh: Shell, move c: Call) {
+priv fn Shell.leave_call(mut sh: Shell, move c: FunctionCall) {
     sh.env.vars.leave()
     sh.env.positional = c.positional
     sh.loops = c.loops

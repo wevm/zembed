@@ -42,6 +42,10 @@ pub struct Sources {
     number: bool = false
 }
 
+/// The `locales` of a setup image's build, which formats with English alone, so every host records
+/// one image. A program that serves its callers' files links the same ones beside them.
+pub const ENGLISH: u64 = std.u64.MAX
+
 /// The growth past the realm before the heap commits ahead: 256 pages that fault one at a time.
 const POPULATE_AFTER: u64 = 1_048_576
 /// The heap commits up to a multiple of this.
@@ -74,7 +78,8 @@ pub service Host {
     fn sync(context: u64, request: [u8]) -> Reply { Reply {} }
     /// The source of the image's deferred script whose index `request` holds in decimal, or none.
     fn image_script(request: [u8]) -> Option<Vec<u8>> { .None }
-    /// The Intl formatter's reply to `request` over the locale files `locales` names, or none.
+    /// The Intl formatter's reply to `request` over the locale files `locales` names, or none. 0
+    /// names every file the program links, and `ENGLISH` only English and its regional files.
     /// `request` holds each argument as a little-endian `u32` length and its UTF-8 bytes. The
     /// engine refuses a reply longer than 1 MiB. The formatter is pure, so a collection that
     /// repeats the call repeats nothing.

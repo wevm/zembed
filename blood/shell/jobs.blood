@@ -13,7 +13,7 @@ const MAX_PIPES: u64 = 64
 const QUANTUM: u32 = 4096
 const QUANTUM_NS: i64 = 10_000_000
 /// A writer waits while its pipe holds this much.
-const PARK_BYTES: u64 = 64 << 10
+pub const PARK_BYTES: u64 = 64 << 10
 const CHILD_SEED: u32 = 0x9e3779b9
 
 /// Process `i`.
@@ -270,7 +270,7 @@ priv fn Shell.share_frames(sh: Shell, mut child: Shell) {
     for f in sh.frames {
         if f.kind is .Call {
             let c = sh.calls[f.at]
-            child.calls.push(Call {
+            child.calls.push(FunctionCall {
                 positional: c.positional.clone(), name: c.name.clone(), loops: c.loops, line: c.line, file: c.file.clone()
                 hidden: c.hidden
             })
@@ -456,6 +456,16 @@ pub fn Shell.fifo(sh: Shell, path: [u8]) -> Option<u32> {
     let full = sh.resolve(path)
     for i in 0..sh.k.pipes.len() { if sh.k.pipes[i].live && sh.k.pipes[i].path[..] == full[..] { return .Some(i.to_u32()) } }
     .None
+}
+
+/// A new empty pipe for `path` when the volume holds a named pipe there that an earlier run made,
+/// since a pipe's bytes end with the run that opened it.
+pub fn Shell.reopen(mut sh: Shell, path: [u8]) -> Option<u32> needs { files.Host } fails { Error } {
+    let .Some(found) = sh.lstat(path) else { return .None }
+    if found.meta.mode & files.MODE_TYPE != files.MODE_FIFO { return .None }
+    let pipe = sh.new_pipe()?
+    sh.k.pipes[pipe].path = sh.resolve(path)
+    .Some(pipe)
 }
 
 /// Whether process `me` finds what it waits for in a pipe.

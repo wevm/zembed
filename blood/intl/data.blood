@@ -1,0 +1,172 @@
+// Ports src/intl/data.zig at 6818f0cd: Intl table files, read in place. src/intl/README.md
+// documents the layout, which `src/intl/gen/zint.mjs` writes. A file is a header, a directory of
+// u16 tables, string ends and a UTF-8 pool.
+//
+// Blood links no locale data here. `Source` holds every file as a view the program lends, where
+// Zig embeds English and the shared tables: `blood/tools/realm` writes them for a program.
+namespace intl.data
+
+const VERSION: u16 = 1
+pub const HEADER_LEN: u64 = 96
+
+/// The kinds of file, as the header holds them.
+pub const LOCALE_TABLES: u16 = 0
+pub const LOCALE: u16 = 1
+pub const ZONES: u16 = 2
+pub const COLLATION: u16 = 3
+
+/// The offsets of a header's tag (16 bytes, zero padded) and of its body's SHA-256.
+const TAG_AT: u64 = 24
+pub const TAG_LEN: u64 = 16
+const SUM_AT: u64 = 40
+
+/// The most locale files one runtime takes. It bounds every lookup over a `Source`.
+pub const MAX_SUPPLIED: u64 = 256
+
+/// One locale file, keyed by the tag its header names.
+@derive(Copy)
+pub struct Supplied { tag: [u8], bytes: [u8] }
+
+/// What a formatter reads. A tag's file comes from `files` first, then from `linked`, the files
+/// the program links, which hold English and its regions at least. `english` is the `en` file,
+/// and the three shared files are `locale.zint`, `zones.zint` and `collation.zint`.
+@derive(Copy)
+pub struct Source {
+    english: [u8]
+    locale_tables: [u8]
+    zones: [u8]
+    collation: [u8]
+    linked: [Supplied]
+    files: [Supplied]
+}
+
+/// Where a source has a file: its index in `files`, then in `linked`.
+@derive(Copy, Eq, Show)
+pub struct Place { index: u64 }
+
+/// The place of locale `tag`, such as `de-AT`. A place borrows no tag, as a file's view would.
+pub fn Source.place(s: Source, tag: [u8]) -> Option<Place> {
+    for i in 0..s.files.len() { if s.files[i].tag.eq(tag) { return .Some(Place { index: i }) } }
+    for i in 0..s.linked.len() { if s.linked[i].tag.eq(tag) { return .Some(Place { index: s.files.len() + i }) } }
+    .None
+}
+
+pub fn Source.file(s: Source, at: Place) -> [u8] {
+    let n = s.files.len()
+    if at.index < n { s.files[at.index].bytes } else { s.linked[at.index - n].bytes }
+}
+
+pub fn Source.has(s: Source, tag: [u8]) -> bool { s.place(tag) is .Some(_) }
+
+/// Whether any file of language `lang` is present, which locale negotiation reads.
+pub fn Source.has_language(s: Source, lang: [u8]) -> bool {
+    for item in s.files { if language_of(item.tag).eq(lang) { return true } }
+    for item in s.linked { if language_of(item.tag).eq(lang) { return true } }
+    false
+}
+
+fn language_of(tag: [u8]) -> [u8] { tag[..intl.end_of(tag, 0, '-')] }
+
+/// A validated file. Every offset and index it returns lies inside `bytes`.
+@derive(Copy)
+pub struct File { bytes: [u8], strings: u64, ends: u64, pool: u64, tables: u64, directory: u64 }
+
+/// Checks the header and that every table and string lies inside `bytes`, or returns none. The
+/// work is one pass over the directory, never over the tables.
+pub fn open(bytes: [u8], kind: u16) -> Option<File> {
+    let len = bytes.len()
+    if len < HEADER_LEN || len > 0xFFFF_FFFF { return .None }
+    if !bytes[0..4].eq("ZINT") { return .None }
+    if read16(bytes, 4) != VERSION || read16(bytes, 6) != kind { return .None }
+    let f = File {
+        bytes,
+        strings: read32(bytes, 72),
+        ends: read32(bytes, 76),
+        pool: read32(bytes, 80),
+        tables: read32(bytes, 84),
+        directory: read32(bytes, 88),
+    }
+    if f.strings == 0 || f.strings > 0x1_0000 { return .None }
+    if f.ends > len || (len - f.ends) / 4 < f.strings + 1 { return .None }
+    // Zig subtracts before it compares, so a pool past the end stops its process.
+    if f.pool > len || read32(bytes, f.ends + f.strings * 4) > len - f.pool { return .None }
+    if f.directory > len || (len - f.directory) / 12 < f.tables { return .None }
+    for i in 0..f.tables {
+        let d = f.directory + i * 12
+        let cells = read32(bytes, d + 4)
+        let at = read32(bytes, d + 8)
+        if read16(bytes, d + 2) == 0 || at > len || (len - at) / 2 < cells { return .None }
+    }
+    .Some(f)
+}
+
+/// The tag in the header, such as `de-AT`.
+pub fn File.tag(f: File) -> [u8] { tag_of(f.bytes) }
+
+/// The tag in the header of a whole file.
+pub fn tag_of(bytes: [u8]) -> [u8] {
+    let raw = bytes[TAG_AT..TAG_AT + TAG_LEN]
+    raw[..intl.end_of(raw, 0, 0)]
+}
+
+/// The string `id`, or "" for an id past the end, which only a malformed table holds.
+pub fn File.string(f: File, id: u32) -> [u8] {
+    let at = f.ends + id.to_u64() * 4
+    if id.to_u64() >= f.strings { return "" }
+    let start = read32(f.bytes, at)
+    let end = read32(f.bytes, at + 4)
+    if start > end || f.pool + end > f.bytes.len() { return "" }
+    f.bytes[f.pool + start..f.pool + end]
+}
+
+/// The table `id`, or none when the file leaves it out.
+pub fn File.table(f: File, id: u32) -> Option<Table> {
+    for i in 0..f.tables {
+        let d = f.directory + i * 12
+        if read16(f.bytes, d).to_u32() != id { continue }
+        let columns = read16(f.bytes, d + 2).to_u64()
+        return .Some(Table { file: f, columns, rows: read32(f.bytes, d + 4) / columns, at: read32(f.bytes, d + 8) })
+    }
+    .None
+}
+
+/// The table `id` of a file the program links, which has it.
+pub fn File.known(f: File, id: u32) -> Table {
+    let t = f.table(id)
+    assert t is .Some(_)
+    t ?? Table { file: f, columns: 1, rows: 0, at: 0 }
+}
+
+/// Rows of u16 cells, each a string id or a number as the table defines.
+@derive(Copy)
+pub struct Table { file: File, columns: u64, rows: u64, at: u64 }
+
+@inline
+pub fn Table.cell(t: Table, row: u64, column: u64) -> u32 {
+    assert row < t.rows
+    assert column < t.columns
+    read16(t.file.bytes, t.at + (row * t.columns + column) * 2).to_u32()
+}
+
+/// Two cells as one number, the low half first.
+@inline
+pub fn Table.word(t: Table, row: u64, column: u64) -> u32 { t.cell(row, column) | t.cell(row, column + 1) << 16 }
+
+/// The string a cell names.
+pub fn Table.text(t: Table, row: u64, column: u64) -> [u8] { t.file.string(t.cell(row, column)) }
+
+/// Whether `bytes` is a locale file a host may supply under `tag`: a valid header and directory
+/// of kind `LOCALE`, a body whose SHA-256 matches the header's, and a header tag equal to `tag`.
+pub fn is_locale(bytes: [u8], tag: [u8]) -> bool {
+    let .Some(f) = open(bytes, LOCALE) else { return false }
+    if tag.is_empty() || tag.len() > TAG_LEN { return false }
+    if !f.tag().eq(tag) { return false }
+    let sum = std.crypto.sha256(bytes[HEADER_LEN..])
+    bytes[SUM_AT..SUM_AT + 32].eq(sum)
+}
+
+@inline
+fn read16(bytes: [u8], at: u64) -> u16 { std.bytes.load_u16_le(bytes, at) }
+
+@inline
+fn read32(bytes: [u8], at: u64) -> u64 { std.bytes.load_u32_le(bytes, at).to_u64() }

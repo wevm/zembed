@@ -385,15 +385,15 @@ pub fn Shell.look_path(mut sh: Shell, name: [u8]) -> Option<Found> needs { files
 }
 
 /// The exported variables, in the order of the table.
-pub fn Shell.exported(sh: Shell) -> Vec<Entry2> {
-    let list: Vec<Entry2> = []
+pub fn Shell.exported(sh: Shell) -> Vec<Entry> {
+    let list: Vec<Entry> = []
     for s in 0..sh.env.vars.map.slots() {
         let .Some(i) = sh.env.vars.map.entry_at(s) else { continue }
         let v = sh.env.vars.at(i)
         let name = sh.env.vars.name(i)
         let options = options_var(name)
         if !v.attrs.exported || !(v.kind is .Scalar) || v.attrs.unset && !options { continue }
-        list.push(Entry2 { name: name.to_vec(), value: if options { sh.options_value(name) } else { v.text.clone() } })
+        list.push(Entry { name: name.to_vec(), value: if options { sh.options_value(name) } else { v.text.clone() } })
     }
     list
 }
@@ -403,12 +403,12 @@ fn Shell.options_value(sh: Shell, name: [u8]) -> Vec<u8> {
 }
 
 /// The environment of a program, whose `_` is its path.
-pub fn Shell.program_env(mut sh: Shell) -> Vec<Entry2> {
+pub fn Shell.program_env(mut sh: Shell) -> Vec<Entry> {
     let list = sh.exported()
     let program = std.mem.take(mut sh.program)
     if program.is_empty() { return list }
     list.retain(|e| e.name[..] != b"_")
-    list.push(Entry2 { name: b"_".to_vec(), value: program })
+    list.push(Entry { name: b"_".to_vec(), value: program })
     list
 }
 
@@ -432,6 +432,7 @@ priv fn Shell.call_host(mut sh: Shell, x: u64, argv: [Vec<u8>], move refused: Re
 /// Goes on with a command the host answered.
 fn Shell.host_answer(mut sh: Shell, x: u64, tree: syntax.Tree, move r: Resume) needs { files.Host } fails { Error } {
     let reply = std.mem.take(mut sh.k.reply) ?? HostReply { status: .None }
+    if reply.fuel is .Some(left) { sh.k.fuel = std.num.min(left, sh.k.fuel) }
     let .Some(status) = reply.status else {
         if r.host is .Some(.Script { name, args }) {
             return sh.nested_shell(tree, name, args)?
@@ -453,7 +454,7 @@ pub fn Shell.call_function(mut sh: Shell, x: u64, f: Function, argv: [Vec<u8>]) 
     let return_trap: Option<Vec<u8>> = if keep_return { .None } else { sh.env.traps.take(TRAP_RETURN) }
     let file = sh.function_file(f)
     let outer = std.mem.replace(mut sh.env.positional, positional)
-    sh.calls.push(Call { positional: outer, name: argv[0].clone(), loops: sh.loops, line: sh.line, file, err_trap, return_trap })
+    sh.calls.push(FunctionCall { positional: outer, name: argv[0].clone(), loops: sh.loops, line: sh.line, file, err_trap, return_trap })
     sh.push(.Call, sh.calls.len() - 1)?
     if merge { sh.env.vars.merge_temp() }
     sh.env.vars.enter()

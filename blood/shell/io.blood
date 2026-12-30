@@ -67,6 +67,19 @@ priv fn Shell.capture(mut sh: Shell, id: u32, bytes: [u8]) fails { Error } {
     sh.k.outs[id].data.push_bytes(bytes)
 }
 
+/// `write` for bytes that the caller owns, which an empty pipe takes without a copy.
+pub fn Shell.write_owned(mut sh: Shell, fd: u32, move bytes: Vec<u8>) needs { files.Host } fails { Error } {
+    if sh.env.fd(fd) is .Out(o) && !sh.endless && !bytes.is_empty() {
+        let out = sh.k.outs[o]
+        let fits = bytes.len() <= std.num.min(out.limit, OUTPUT_LIMIT)
+        if out.kind is .Capture && out.data.is_empty() && !out.closed && out.stop_count is .None && fits {
+            sh.k.outs[o].data = bytes
+            return
+        }
+    }
+    sh.write(fd, bytes)?
+}
+
 /// How much of a write still reaches a pipe whose `head` stops after `n` lines or bytes, or `None`
 /// while the reader stays. A pipe holds 64 KiB past the 8 KiB blocks the reader took.
 priv fn reader_gone(mut o: Out, n: u64, bytes: [u8]) -> Option<u64> {
@@ -77,11 +90,9 @@ priv fn reader_gone(mut o: Out, n: u64, bytes: [u8]) -> Option<u64> {
         } else if n == 0 {
             o.stop_at = .Some(0)
         } else if !o.stop_bytes {
-            for i in 0..bytes.len() {
-                if bytes[i] != '\n' { continue }
-                o.stop_lines += 1
-                if o.stop_lines == n { o.stop_at = .Some(held + i + 1); break }
-            }
+            let lines = count_of(bytes, '\n')
+            if o.stop_lines + lines >= n { o.stop_at = .Some(held + after_nth(bytes, '\n', n - o.stop_lines)) }
+            o.stop_lines += lines
         }
     }
     let at = o.stop_at?

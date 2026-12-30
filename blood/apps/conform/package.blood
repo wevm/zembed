@@ -1,0 +1,7 @@
+/// The program `conform`: it runs the repository's JavaScript suites on the Blood engine.
+Package {
+    name: "conform"
+    entry: "conform.main"
+    caps: [.Clock, .Env, .Fs, .Random, .Stdio]
+    deps: [Dep { name: "js" }, Dep { name: "cell" }, Dep { name: "realm", allow_ffi: true }]
+}

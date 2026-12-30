@@ -1,5 +1,5 @@
 // The shell. Ports src/shell/ at 6818f0cd: bash 5.3's language and the utilities that scripts
-// call, over the volume of `files`.
+// call, over the volume of `files`. It also has `jobs.reopen` of aaaef8a1.
 //
 // # How a command runs
 //
@@ -45,6 +45,16 @@
 // **Memory.** Zig cuts a scratch buffer of half the memory at each frame. Here values are owned
 // and freed on their own, so a run that Zig stops for scratch space can finish here. The caps
 // above and the fuel are the same.
+//
+// **Snapshots.** Zig's shell writes none, and neither does this one: a run ends within its call or
+// waits for the host with the `Process` alive. What outlasts a run is the volume, which `files`
+// encodes. A `Process` holds only owned values and indices, so an encoding could walk it.
+//
+// **Stubs.** A command that is not ported answers `not_ported(mut sh, argv)`, and a stream group
+// answers `StreamError.Unsupported`. Its file has the entry with its signature, and commands.blood
+// routes to it, so a port fills in that file. history.blood also has marked call sites in
+// program.blood, prompt.blood and values.blood, and ulimit.blood keeps its limits in state.blood.
+// Shared helpers are in tools.blood, links.blood, regex.blood, paths.blood and cmd/meta.blood.
 namespace shell
 
 /// The failures of a step. Most end the command, and `failed` in run.blood says which end the run.

@@ -468,7 +468,9 @@ fn Shell.open_path(mut sh: Shell, x: u64, fd: u32, op: syntax.RedirectOp, path: 
         sh.report([": No such file or directory"])
         fail .Redirect
     }
-    if sh.fifo(path) is .Some(pipe) {
+    let pipe = sh.fifo(path)
+    if pipe is .None { pipe = sh.reopen(path)? }
+    if pipe is .Some(pipe) {
         let i = sh.k.pipes[pipe].in
         let o = sh.k.pipes[pipe].out
         if op is .Read { return sh.set_fd(x, fd, .In(i))? }

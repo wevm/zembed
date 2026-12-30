@@ -1538,16 +1538,16 @@ priv fn blanks(ifs: [u8], bytes: [u8], flags: [u8], start: u64, end: u64, mark: 
 @derive(Copy)
 struct Piece { from: u64, to: u64 }
 
-/// Splits field `k` of a builder at IFS.
-priv fn split_field(ifs: [u8], b: Builder, k: u64, mut pieces: Vec<Piece>) {
+/// Splits field `k` of a builder at IFS. `next` is the first mark no earlier field took.
+priv fn split_field(ifs: [u8], b: Builder, k: u64, mut next: u64, mut pieces: Vec<Piece>) {
     let from = if k == 0 { 0 } else { b.starts[k - 1].to_u64() }
     let end = if k < b.starts.len() { b.starts[k].to_u64() } else { b.bytes.len() }
     let bytes = b.bytes[..]
     let flags = b.flags[..]
-    let m: u64 = 0
-    while m < b.marks.len() && b.marks[m].field.to_u64() < k { m += 1 }
+    let m = next
     let last = m
     while last < b.marks.len() && b.marks[last].field.to_u64() == k { last += 1 }
+    next = last
     let kept = false
     let start = from
     let i = from
@@ -1778,7 +1778,8 @@ priv fn Shell.word_fields(mut sh: Shell, mut e: Expander, src: Source, arg: bool
     })?
     let pieces: Vec<Piece> = []
     let ifs = sh.ifs().to_vec()
-    for k in 0..e.builders[out].starts.len() + 1 { split_field(ifs, e.builders[out], k, mut pieces) }
+    let marks: u64 = 0
+    for k in 0..e.builders[out].starts.len() + 1 { split_field(ifs, e.builders[out], k, mut marks, mut pieces) }
     let opts = sh.env.options
     for p in pieces {
         let bytes = e.builders[out].bytes[p.from..p.to]
@@ -1796,9 +1797,12 @@ priv fn Shell.word_fields(mut sh: Shell, mut e: Expander, src: Source, arg: bool
     }
 }
 
+/// The control characters and ``\"'`$~*?[]{}()``, one bit for each character of ASCII.
+const ACTIVE: [u64; 2] = [0x80000794ffffffff, 0xe800000138000000]
+
 /// Whether a word expands to itself.
 priv fn literal(raw: [u8]) -> bool {
-    for c in raw { if c < 0x20 || c == 0x7f || has_byte("\\\"'`$~*?[]{}()", c) { return false } }
+    for c in raw { if c < 128 && ACTIVE[c >> 6] >> (c & 63).to_u64() & 1 != 0 { return false } }
     !raw.is_empty()
 }
 

@@ -126,6 +126,7 @@ pub fn main(init: std.process.Init) !void {
     try recycledCalls();
     try rotatingHeap();
     try bufferResume();
+    try elementPrototypes();
     for (first..first + seeds) |seed| {
         runSeed(init.gpa, seed, corpus.items, trace, &totals) catch |err| {
             std.debug.print("zembed sim: seed {d} failed: {s}\n", .{ seed, @errorName(err) });
@@ -205,6 +206,23 @@ fn bufferResume() !void {
         if (try run_cell.resolve(1, "6", false) != .done) return error.Diverged;
     }
     if (cell.vm.fuel != thawed.vm.fuel) return error.Diverged;
+}
+
+/// Collect while array elements alone hold their prototypes. The seeds reach no such graph.
+fn elementPrototypes() !void {
+    const source =
+        \\const rows = [{ y: 1 }]
+        \\Object.setPrototypeOf(rows[0], { x: 41 })
+        \\for (let i = 0; i < 8; i++) rows.push({ __proto__: { x: 42 + i }, y: i })
+        \\await tools.echo(1)
+        \\if (!rows.every((row, i) => row.x === 41 + i)) throw Error('lost prototype')
+    ;
+    var cell = try Cell.open(.{});
+    defer cell.close();
+    if (cell.start(cell_mod.empty_context, source) != .waiting) return error.Diverged;
+    js.gc.collect(cell.vm);
+    if (!js.gc.verify(cell.vm)) return error.Diverged;
+    if (try cell.resolve(1, "1", false) != .done) return error.Diverged;
 }
 
 /// Two fresh cells without a seed draw different `Math.random` sequences, as quickjs-ng's

@@ -1,0 +1,56 @@
+// The locale files of the repository, which the tests format with.
+namespace intl.world_tests
+
+const DIR: str = "../src/intl/data"
+
+pub struct Files { english: Vec<u8>, locale: Vec<u8>, zones: Vec<u8>, collation: Vec<u8>, tags: Vec<str>, bytes: Vec<Vec<u8>> }
+
+fn read(name: str) -> Vec<u8> needs { std.sys.Fs } {
+    let got = try std.sys.Fs.read("${DIR}/${name}.zint")
+    assert got is .Ok(_)
+    match got { .Ok(bytes) => bytes, .Err(_) => [] }
+}
+
+/// The shared tables, English and the locales `tags` names.
+pub fn files(tags: str) -> Files needs { std.sys.Fs } {
+    let out = Files { english: read("en"), locale: read("locale"), zones: read("zones"), collation: read("collation"), tags: [], bytes: [] }
+    for tag in tags.split(" ") {
+        out.bytes.push(read(tag))
+        out.tags.push(tag.clone())
+    }
+    out
+}
+
+pub const ALL: str = "ar ar-EG bn ca cs da de de-AT de-CH de-LI el en en-AU en-CA en-CH en-GB en-IN es es-419 es-MX fa fa-AF fi fil fr fr-BE fr-CA fr-CH he hi hu id it it-CH ja ko ms nb nl nl-BE no pl pt pt-PT ro ru sr sr-Latn sv sw ta th tr uk ur vi zh zh-HK zh-Hant"
+
+/// A resolved option list of a new object of `kind`.
+pub fn Files.resolve(f: Files, kind: str, tag: str, raw: [u8]) -> Vec<u8> { f.value(["r", kind, tag, raw]) }
+
+/// The reply to a request, or "none".
+pub fn Files.reply(f: Files, request: [u8]) -> Vec<u8> {
+    let linked: Vec<intl.data.Supplied> = []
+    for i in 0..f.tags.len() { linked.push(intl.data.Supplied { tag: f.tags[i], bytes: f.bytes[i] }) }
+    let source = intl.data.Source { english: f.english, locale_tables: f.locale, zones: f.zones, collation: f.collation, linked, files: [] }
+    let none: Vec<u8> = []
+    none.push_bytes("none")
+    intl.reply(source, request, 1 << 20) ?? none
+}
+
+/// The request that holds `args`.
+pub fn request(args: [[u8]]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for a in args {
+        out.push_u32_le(a.len().to_u32())
+        out.push_bytes(a)
+    }
+    out
+}
+
+pub fn Files.ask(f: Files, args: [[u8]]) -> Vec<u8> { f.reply(request(args)) }
+
+/// The value of a reply that must be one.
+pub fn Files.value(f: Files, args: [[u8]]) -> Vec<u8> {
+    let r = f.ask(args)
+    assert r.len() > 0 && r[0] == 'v'
+    r[1..].to_vec()
+}

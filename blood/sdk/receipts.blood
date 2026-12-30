@@ -1,0 +1,127 @@
+// Ports `Runtime.Net` and `Job.receipts` of src/sdk/root.zig, `adopt` of src/sdk/journal.zig and
+// `zembed_runtime_net` of src/abi/exports.zig at 6818f0cd.
+namespace sdk
+
+/// Takes the receipts of a legacy journal into a claimed head that predates it. Runs after a
+/// restore and before the claim publishes, so the first commit of the new owner holds them.
+fn Owner.adopt(mut o: Owner) needs { Host } fails { files.Error } {
+    if !o.image.migrate { return }
+    let id = sdk.journal.legacy_name(o.id)
+    let roots: Vec<Option<[u8; 32]>> = Vec.filled(files.CHAINS.to_u64(), .None)
+    let .Some(prior) = Host.store_load(id)? else { return o.image.adopt(roots, 0)? }
+    if prior.bytes.len() <= 32 || prior.bytes.len() > files.MAX_HEAD { fail .Corrupt }
+    let data = prior.bytes[32..]
+    if !std.crypto.hmac_sha256_verify(Host.store_key(), data, prior.bytes[..32]) { fail .Corrupt }
+    let used = read_legacy(data, id, mut roots) catch { _ => { fail .Corrupt } }
+    o.image.adopt(roots, used)?
+}
+
+fn read_legacy(data: [u8], id: [u8], mut roots: Vec<Option<[u8; 32]>>) -> u32 fails { sdk.json.Refusal } {
+    let d = sdk.json.parse(data)
+    if d.is_empty() { fail .Broken }
+    let f = d.fields(0, ["buckets", "ceiling", "id", "used"], false)?
+    for m in f { let _ = d.required(m)? }
+    let ceiling = d.u32_of(f[1])?
+    let name = d.bytes(f[2])?
+    let used = d.u32_of(f[3])?
+    if d.kind(f[0]) != .Array || d.count(f[0]) != files.CHAINS { fail .Mismatch }
+    let n = d.first(f[0])
+    for i in 0..files.CHAINS.to_u64() {
+        if d.optional_bytes(n)? is .Some(text) { roots[i] = .Some(sdk.journal.parse_digest(text) catch { _ => { fail .Mismatch } }) }
+        n = d.next(f[0], n)
+    }
+    d.finish()?
+    if name != id || used > ceiling { fail .Mismatch }
+    used
+}
+
+/// What numbers a named run's fetch calls on a stored runtime: the run and the call.
+pub struct Receipt { run: Vec<u8>, sequence: u32 }
+
+/// Numbers a fetch call across the job's call tree, or none without a store or a name.
+fn Runtime.receipt(rt: Runtime, job: Job) -> Option<Receipt> {
+    if !rt.keeps() { return .None }
+    rt.core.with_mutex { mut c => {
+        let i = job.meter.to_u64()
+        let .Some(run) = c.meters[i].run.clone() else { return .None }
+        c.meters[i].fetches += 1
+        .Some(Receipt { run, sequence: c.meters[i].fetches - 1 })
+    } }
+}
+
+/// The owner of the network receipts, which needs a store and a network tool.
+fn Runtime.net_ready(rt: Runtime) fails { Error } {
+    if rt.is_closed() { fail .Closed }
+    let serves = rt.setup.with { s => s.network && s.stored }
+    if !serves { fail .Unsupported }
+}
+
+/// Runs the host's receipt action: `uncertain` appends the lost hops as a JSON array, and
+/// `reconcile` settles one from `{id, reply}`.
+pub fn Runtime.net_action(rt: Runtime, action: [u8], input: [u8], mut out: Vec<u8>) needs { Host } fails { Error } {
+    if action == b"uncertain" {
+        rt.net_ready()?
+        let found = rt.core.with_mutex { mut c => try sdk.journal.uncertain(c.stored[0]) }
+        match found {
+            .Ok(list) => push_uncertain(list, mut out),
+            .Err(e) => { fail file_error(e) },
+        }
+        return
+    }
+    if action != b"reconcile" { fail .Unsupported }
+    let given = read_settlement(input) catch { _ => { fail .InvalidJson } }
+    rt.net_ready()?
+    let done = rt.core.with_mutex { mut c => try c.settle_hop(given) }
+    if done is .Err(e) { fail file_error(e) }
+}
+
+fn Core.claim_hop(mut c: Core, e: sdk.journal.Effect) -> sdk.journal.Claim needs { Host } { sdk.journal.claim(mut c.stored[0], c.tree, e) }
+
+fn Core.finish_hop(mut c: Core, e: sdk.journal.Effect, reply: sdk.journal.Outcome) -> bool needs { Host } {
+    sdk.journal.finish(mut c.stored[0], c.tree, e, reply)
+}
+
+fn Core.settle_hop(mut c: Core, given: Settlement) needs { Host } fails { files.Error } { sdk.journal.reconcile(mut c.stored[0], c.tree, given.id, given.reply)? }
+
+struct Settlement { id: Vec<u8>, reply: Option<sdk.journal.Outcome> }
+
+fn read_settlement(input: [u8]) -> Settlement fails { sdk.json.Refusal } {
+    let d = sdk.json.parse(input)
+    if d.is_empty() { fail .Broken }
+    let f = d.fields(0, ["id", "reply"], false)?
+    let id = d.bytes(d.required(f[0])?)?
+    let n = d.required(f[1])?
+    let reply: Option<sdk.journal.Outcome> = .None
+    if !d.is_null(n) {
+        let g = d.fields(n, ["status", "body", "location"], false)?
+        let status = d.unsigned(d.required(g[0])?, 65535)?.to_u32()
+        let body = if g[1] == sdk.json.NONE_INDEX { [] } else { d.bytes(g[1])? }
+        let location: Option<Vec<u8>> = if g[2] == sdk.json.NONE_INDEX { .None } else { d.optional_bytes(g[2])? }
+        reply = .Some(sdk.journal.Outcome { status, location, body: sdk.json.decode_base64(body) ?? { fail .Mismatch } })
+    }
+    d.finish()?
+    Settlement { id, reply }
+}
+
+fn push_uncertain(list: Vec<sdk.journal.Uncertain>, mut out: Vec<u8>) {
+    out.push('[')
+    for i in 0..list.len() {
+        if i != 0 { out.push(',') }
+        out.push_bytes("{\"id\":")
+        sdk.json.push_text(mut out, list[i].id)
+        sdk.journal.push_origin(mut out, list[i].run, list[i].sequence, list[i].hop, list[i].url)
+        out.push_bytes(",\"generation\":")
+        sdk.json.push_u64(mut out, list[i].generation)
+        out.push('}')
+    }
+    out.push(']')
+}
+
+/// Reads every receipt into a store that answers only between core calls, so a named run's steps
+/// find them. Fails with `Gap` while the store lacks a block the walk can reach.
+pub fn Runtime.prefetch(rt: Runtime) needs { Host } fails { Error } {
+    if rt.is_closed() { fail .Closed }
+    if (try rt.net_ready()) is .Err(_) { return }
+    let done = rt.core.with_mutex { mut c => try sdk.journal.prefetch(c.stored[0]) }
+    if done is .Err(e) { fail file_error(e) }
+}

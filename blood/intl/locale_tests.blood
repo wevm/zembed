@@ -1,0 +1,62 @@
+namespace intl.locale_tests
+
+const PARTS: [str; 22] = ["en", "de", "zh", "sr", "Hant", "Latn", "TW", "US", "419", "1996", "rozaj", "fonipa", "u", "ca", "nu", "latn", "x", "t", "co", "gregorian", "a", "foo"]
+
+fn tag(mut t: std.Tape) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_bytes(["en", "de", "zh", "sr", "iw", "sh", "mo", "cmn", "und", "sl"][t.pick(10)])
+    for _ in 0..t.pick(6) {
+        out.push('-')
+        out.push_bytes(PARTS[t.pick(PARTS.len())])
+    }
+    out
+}
+
+fn turned(s: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for b in s { out.push(if intl.is_lower(b) { intl.upper(b) } else { intl.lower(b) }) }
+    out
+}
+
+test "a canonical tag is its own canonical form, in any case" (seed: u64) {
+    let world = provide { std.sys.SystemFs } { intl.world_tests.files("en") }
+    verify.property(.{ name: "locale_canonical", seed, trials: 1500 }) { mut t =>
+        let s = tag(mut t)
+        let got = world.ask(["c", s])
+        if got[0] != 'v' { return world.ask(["c", turned(s)])[0] == 'R' }
+        std.bytes.eq(world.ask(["c", turned(s)]), got) && std.bytes.eq(world.ask(["c", got[1..]]), got)
+    }
+}
+
+/// Whether removing likely subtags and adding them again keeps what the tag means.
+test "minimize undoes maximize" (seed: u64) {
+    let world = provide { std.sys.SystemFs } { intl.world_tests.files("en") }
+    verify.property(.{ name: "locale_likely", seed, trials: 1000 }) { mut t =>
+        let got = world.ask(["c", tag(mut t)])
+        if got[0] != 'v' { return true }
+        let most = world.value(["g", got[1..], "maximize"])
+        let least = world.value(["g", got[1..], "minimize"])
+        std.bytes.eq(world.value(["g", least, "maximize"]), most) && std.bytes.eq(world.value(["g", most, "minimize"]), least)
+    }
+}
+
+test "a canonical form that keeps its case is caught" {
+    let world = provide { std.sys.SystemFs } { intl.world_tests.files("en") }
+    let proof = verify.check(.{ name: "locale_canonical", seed: 1, trials: 200 }) { mut t =>
+        let s = tag(mut t)
+        // The planted bug: the reply is the tag as the caller wrote it.
+        world.ask(["c", s])[0] != 'v' || std.bytes.eq(world.value(["c", turned(s)]), turned(s))
+    }
+    verify.breaks("case", proof, .{}).assert_caught()
+}
+
+test "any tag has a reply" (seed: u64, mut t: std.Tape) {
+    let world = provide { std.sys.SystemFs } { intl.world_tests.files("en") }
+    let pool: [u8] = "aeZ019-_u\n"
+    let s: Vec<u8> = []
+    for _ in 0..t.pick(80) { s.push(if t.pick(12) == 0 { t.pick(256).to_u8() } else { pool[t.pick(10)] }) }
+    for op in ["c", "L"] {
+        let got = world.ask([op, s, ""])
+        assert got[0] == 'v' || got[0] == 'R'
+    }
+}
