@@ -117,3 +117,45 @@ test "known decompositions" {
     d.decomposition(0xac01, false, mut out)
     assert out[0..].eq("1100 1161 11A8")
 }
+
+// A run of marks around the length from which `reorder` counts classes instead of inserting.
+fn marks_sort(bug: bool) -> verify.Proof<()> {
+    verify.check(.{ name: "marks", seed: 11, trials: 600 }) { mut t =>
+        let run: Vec<u32> = []
+        for _ in 0..t.uint_span(1, 3 * SHORT_RUN) { run.push(t.uint_span(0x300, 0x36f).to_u32()) }
+        let expected = run[..].to_vec()
+        insertion_sort(mut expected)
+        if bug { run.reverse() }
+        counting_sort(mut run)
+        run == expected
+    }
+}
+
+test "a counted run of marks has the order of an inserted one" { marks_sort(false).assert_ok() }
+
+test "the order law catches equal classes out of order" {
+    verify.breaks("order", marks_sort(true), .{}).assert_caught()
+}
+
+// Every pair that composes, its reverse, and the pairs of the characters that do not.
+test "each pair composes to its character and no other pair does" {
+    let d = Database {}
+    d.load()
+    let count: u64 = 0
+    for e in d.decompositions {
+        if e.len != 2 { continue }
+        let first = e.start.to_u64()
+        let (a, b) = (d.pool[first], d.pool[first + 1])
+        let joined = d.composite(a, b)
+        if e.composes {
+            count += 1
+            assert joined == .Some(e.cp)
+            assert a == b || d.composite(b, a).is_none()
+            assert b >= FIRST_SECOND
+        } else {
+            assert joined.is_none() || e.tag != 0
+        }
+    }
+    assert count == d.pairs.len()
+    assert count > 900
+}

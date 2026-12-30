@@ -9,6 +9,8 @@ pub struct Database {
     pub cost: u64 = 0
     decompositions: Vec<Decomposition> = []
     pool: Vec<u32> = []
+    /// Each pair that composes above its composite, 21 bits for each code point, in rising order.
+    pairs: Vec<u64> = []
     /// Each name's hash above its code point, in rising order.
     index: Vec<u64> = []
     chunk: Chunk = Chunk {}
