@@ -144,13 +144,16 @@ const Pool = struct {
 
     fn run(ctx: ?*anyopaque, io: std.Io, call: sdk.Invocation) std.Io.Cancelable!sdk.Answer {
         const pool: *Pool = @ptrCast(@alignCast(ctx.?));
-        if (call.id == 0) {
+        // The input holds the link's place in its chain. A chain starts without one.
+        const place = if (call.omitted) 1 else std.fmt.parseUnsigned(u32, call.input, 10) catch unreachable;
+        if (place == 0) {
             pool.saved = call.runtime.scope(.{}) catch |err| return .{ .message = @errorName(err) };
             return .{ .value = "0" };
         }
-        if (call.id < 16) {
-            const next: sdk.Runtime.Invoke = .{ .name = call.name, .id = call.id + 1 };
-            return call.runtime.invoke(next) catch |err| {
+        if (place < 16) {
+            var digits: [2]u8 = undefined;
+            const next = std.fmt.bufPrint(&digits, "{d}", .{place + 1}) catch unreachable;
+            return call.runtime.invoke(.{ .name = call.name, .input = next }) catch |err| {
                 if (err == error.Canceled) return error.Canceled;
                 return .{ .message = @errorName(err) };
             };
@@ -178,7 +181,7 @@ fn checkPending(init: std.process.Init) !void {
         .tools = &.{sdk.tool(.{ .name = "pool", .actions = actions })},
     });
     defer owner.deinit();
-    const save: sdk.Runtime.Invoke = .{ .name = "pool.run", .id = 0 };
+    const save: sdk.Runtime.Invoke = .{ .name = "pool.run", .input = "0" };
     _ = try owner.invoke(save);
     try std.testing.expectError(error.Closed, pool.saved.?.invoke(save));
     const branch = try owner.scope(.{});
