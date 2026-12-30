@@ -70,8 +70,9 @@ else
     export ZEMBED_OBJECTS="$work/apple" ZEMBED_TRIPLE="$triple" BLOOD_CACHE_DIR="$work/cache"
     export BLOOD_IOS_SDK="$work/sdk" BLOOD_IOS_SIMULATOR_SDK="$work/sdk"
     mkdir -p "$work/apple" "$work/sdk/usr/include"
-    # An iOS app links static libraries alone, which Blood refuses to build for an Intel Mac.
-    case $target in ios-*) emit=staticlib ;; *) emit=cdylib ;; esac
+    # Blood refuses a static library for an Intel Mac and a shared one for iOS. For an arm64 Mac, a
+    # shared one stops at the missing `/usr/bin/clang` before each C source has an object.
+    case $target in macos-x64) emit=cdylib ;; *) emit=staticlib ;; esac
     echo '{"CanonicalName":"iphoneos17.4","Version":"17.4","MaximumDeploymentTarget":"17.4.99"}' >"$work/sdk/SDKSettings.json"
     (cd "$root/blood" && blood build capi --release --lto off --emit $emit --rt-prefix zembed --target "$target" -o "$work/linked") >"$log" 2>&1 ||
       grep -Eq 'native link failed|codesign' "$log" || { cat "$log" >&2; exit 1; }
