@@ -80,3 +80,42 @@ test "a refused C allocation raises in Python and leaves the bridge whole" {
         }
     }
 }
+
+// C holds the instance alone once the first collection forgets the result of the call that made it.
+test "a collection that C does not drive keeps the guest object of an instance that C holds" {
+    provide { Bridge } {
+        let m = roomy()
+        let source = "import _capi_test as t, gc\nclass Named(t.Node): pass\nn = Named()\nn.tag = ['kept']\nt.hold(n)\nat = id(n)\ndel n\ngc.collect()\nfor i in range(20): pass\nprint(t.held().tag, id(t.held()) == at)\n"
+        assert m.start(std.bytes.of_str(source), b"main.py")
+        while m.vm.done.is_none() {
+            match m.run(if m.vm.ext.loaded { 40 } else { 100_000 }) {
+                .Asking => serve(mut m, { _ => python.unreachable() }),
+                _ => if m.vm.ext.loaded {
+                    m.collect()
+                    assert verify(mut m) == 0
+                },
+            }
+        }
+        assert m.vm.stdout == b"['kept'] True\n"
+    }
+}
+
+// Little but the results fills the heap, so most collections interrupt the copy of one. A second read
+// would lose 256 bytes of the input.
+test "C runs once when its result needs a collection" {
+    provide { Bridge } {
+        let m = machine(python.Options { memory: 6_291_456, fuel: 1_000_000_000, c_heap: 4_194_304, stdin: Vec.filled(16_000_000, 97) })
+        let source = "import _capi_test as t\nn = 0\nwhile got := t.c_read_stdin(256): n += len(got)\nprint(n)\n"
+        assert finish(mut m, source, 100_000, { _ => python.unreachable() }).stdout == b"16000000\n"
+        assert m.vm.collections > 4
+    }
+}
+
+// The last item of each call asks for a thread switch inside C, which waits until the call commits.
+test "C runs once when a thread switch is due inside it" {
+    provide { Bridge } {
+        let m = roomy()
+        let source = "import _capi_test as t, _thread, threading\nstop = []\ndef spin():\n    while not stop: pass\nw = threading.Thread(target=spin)\nw.start()\ndef item(i):\n    if i == 4: _thread._yield()\n    return t.tick()\nfor _ in range(100): t.map_calls(item, 5)\nstop.append(1)\nw.join()\nprint(t.tick())\n"
+        assert finish(mut m, source, 5_000, { _ => python.unreachable() }).stdout == b"501\n"
+    }
+}

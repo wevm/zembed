@@ -2,8 +2,8 @@
 # blood/tools/pyext/test.sh [mutate [ID]] - run the tests of `pyext` on the extension of tests/python/capi/ext.
 #
 # The tests link C, so they run in a copy of `blood` that apply.sh prepared. `mutate` plants each bug of
-# mutations.tsv in the copy, or the one named ID, and requires the simulation of laws_tests.blood to fail.
-# It needs what release.sh needs for this system.
+# mutations.tsv in the copy, or the one named ID, and requires a test to fail. It needs what
+# release.sh needs for this system.
 set -eu
 here=$(CDPATH='' cd "$(dirname "$0")" && pwd)
 root=$(CDPATH='' cd "$here/../../.." && pwd)
@@ -18,11 +18,12 @@ prepare() {
   cp -R "$root/blood" "$tree/blood"
   ZEMBED_PYEXT_C=${1:-$root/blood/pyext/c} "$here/apply.sh" "$tree/blood" "$root/tests/python/capi/ext" -Doptimize=ReleaseSafe
 }
-tests() { (cd "$tree/blood" && blood test "$@"); }
+# Blood keeps a passing verdict without a look at the archive.
+tests() { (cd "$tree/blood" && BLOOD_NO_VERDICT_CACHE=1 blood test pyext); }
 
 if [ "${1:-}" != mutate ]; then
   prepare
-  tests pyext
+  tests
   exit
 fi
 
@@ -46,6 +47,6 @@ while IFS=$tab read -r id law file edit <&3; do
     ;;
   esac
   (cd "$tree/blood" && blood check pyext) || { echo "pyext: $id does not compile" >&2; exit 1; }
-  if tests pyext -k "drawn schedules" >"$tree/log" 2>&1; then missed="$missed $id"; else echo "pyext: $id is caught ($law)"; fi
+  if tests >"$tree/log" 2>&1; then missed="$missed $id"; else echo "pyext: $id is caught ($law)"; fi
 done 3<"$tree/table"
 [ -z "$missed" ] || { echo "pyext: missed$missed" >&2; exit 1; }

@@ -90,6 +90,14 @@ priv fn unsound(mut m: python.Machine, collected: bool) -> str needs { Bridge } 
     ""
 }
 
+/// A full collection between two slices, with C's cycle pass.
+priv fn collect(mut m: python.Machine) needs { Bridge } {
+    if m.vm.ext.bridge == 0 { return m.collect() }
+    m.vm.ext.press = true
+    assert m.vm.takes_press()
+    serve(mut m, { _ => python.unreachable() })
+}
+
 /// Runs `source` and checks the bridge after every slice.
 priv fn run_under(source: [u8], s: Schedule, mut t: std.Tape) -> Outcome needs { Bridge } {
     let m = match try python.Machine.new(python.Options { memory: s.memory, fuel: 2_000_000_000, c_heap: s.c_heap }) {
@@ -111,7 +119,7 @@ priv fn run_under(source: [u8], s: Schedule, mut t: std.Tape) -> Outcome needs {
             .Paused => {
                 law = unsound(mut m, false)
                 if law == "" && s.collect_every != 0 && t.pick(s.collect_every - 1) == 0 {
-                    m.collect()
+                    collect(mut m)
                     law = unsound(mut m, true)
                 }
                 if law != "" { break python.Result { status: 1 } }
@@ -119,7 +127,7 @@ priv fn run_under(source: [u8], s: Schedule, mut t: std.Tape) -> Outcome needs {
         }
     }
     if law == "" {
-        m.collect()
+        collect(mut m)
         law = unsound(mut m, true)
     }
     if law == "" && m.vm.ext.loaded && m.write_image() is .Some(_) { law = "X6: an image after an extension loaded" }
