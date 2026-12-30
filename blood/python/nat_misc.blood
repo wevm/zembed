@@ -21,19 +21,29 @@ priv fn is_kind(vm: python.Vm, v: python.Value, k: python.Kind) -> bool {
     v.is_ref() && vm.heap.kind(v.as_ref()) == k
 }
 
-/// The dict in slot `field` of cell `c`, made on its first read.
+/// The dict in slot `field` of cell `c`, made on its first read. A program can store another value
+/// there, as `f.__dict__ = 5` does.
 priv fn dict_at(mut vm: python.Vm, c: u32, field: u32) -> python.Value fails { python.Error } {
     if vm.heap.get(c, field) == python.NONE {
         let d = python.coll.new_dict(mut vm, 0)?
         vm.heap.set(c, field, d)
     }
-    assert is_kind(vm, vm.heap.get(c, field), .Dict)
     vm.heap.get(c, field)
 }
 
 /// Field `field` of the receiver, whose class the call checked.
 priv fn field(vm: python.Vm, a: python.call.Args, field: u32) -> python.Value {
     vm.heap.get(a.at(vm, 0).as_ref(), field)
+}
+
+/// Stores a value of `kind`, or None unless it is code, in a field that a call reads. Zig stores any
+/// value, and the next call of the function stops its host.
+priv fn set_call_field(
+    mut vm: python.Vm, a: python.call.Args, field: u32, kind: python.Kind, message: [u8],
+) -> python.Value fails { python.Error } {
+    let v = a.at(vm, 1)
+    if !is_kind(vm, v, kind) && (v != python.NONE || kind == .Code) { fail vm.type_error(message) }
+    set_field(mut vm, a, .Function, field, v)?
 }
 
 /// Stores `v` in a field of the receiver, which is a cell of `kind`.
@@ -1420,9 +1430,9 @@ priv fn of_function(mut vm: python.Vm, id: u32, a: python.call.Args) -> python.V
         39 => set_field(mut vm, a, .Function, python.FN_ANNOTATIONS, a.at(vm, 1))?,
         40 => set_field(mut vm, a, .Function, python.FN_NAME, a.at(vm, 1))?,
         41 => set_field(mut vm, a, .Function, python.FN_QUALNAME, a.at(vm, 1))?,
-        42 => set_field(mut vm, a, .Function, python.FN_DEFAULTS, a.at(vm, 1))?,
-        43 => set_field(mut vm, a, .Function, python.FN_KWDEFAULTS, a.at(vm, 1))?,
-        44 => set_field(mut vm, a, .Function, python.FN_CODE, a.at(vm, 1))?,
+        42 => set_call_field(mut vm, a, python.FN_DEFAULTS, .Tuple, b"__defaults__ must be set to a tuple object")?,
+        43 => set_call_field(mut vm, a, python.FN_KWDEFAULTS, .Dict, b"__kwdefaults__ must be set to a dict object")?,
+        44 => set_call_field(mut vm, a, python.FN_CODE, .Code, b"__code__ must be set to a code object")?,
         45 => set_field(mut vm, a, .Function, python.FN_MODULE, a.at(vm, 1))?,
         // A delete leaves None, as CPython's `func_set_defaults` and its cleared member do.
         46 => set_field(mut vm, a, .Function, python.FN_MODULE, python.NONE)?,
@@ -1565,6 +1575,8 @@ priv fn of_code(mut vm: python.Vm, id: u32, a: python.call.Args) -> python.Value
         181 => trace_pause(mut vm, a)?,
         182 => trace_opcodes(mut vm, a)?,
         183 => frame_jump(mut vm, a)?,
+        184 => python.nested.run_python(mut vm, a)?,
+        185 => python.nested.spawn_env(mut vm, a)?,
         186 => trace_rethrow(mut vm, a)?,
         _ => fail python.natives.missing(mut vm, id, a),
     }

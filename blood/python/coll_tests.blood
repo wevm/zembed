@@ -16,14 +16,13 @@ priv enum Bug {
 struct Pair { key: python.Value, value: i64 }
 
 /// A key among a few, so that writes, deletes and lookups meet: ints, strings, floats equal to an
-/// int, and ints that share the low bits of their hashes. `gap` spreads the hashes: a set whose table
-/// has ten full slots in a row loses members in a resize, as `insert_clean` says.
-priv fn key(mut vm: python.Vm, mut t: std.Tape, gap: u64) -> python.Value fails { python.Error } {
-    let n = t.pick(24 / gap) * gap
+/// int, and ints that share the low bits of their hashes.
+priv fn key(mut vm: python.Vm, mut t: std.Tape) -> python.Value fails { python.Error } {
+    let n = t.pick(24)
     match t.pick(5) {
         0 => python.text.new_str(mut vm, python.dec(n))?,
         1 => python.float(n.to_f64()),
-        2 => python.int(((n % 8) << 20).to_i64()),
+        2 => python.int((n << 20).to_i64()),
         3 => python.num.from_u64(mut vm, 0xFFFF_FFFF_0000_0000 + n)?,
         _ => python.int(n.to_i64()),
     }
@@ -65,7 +64,7 @@ priv fn dict_walk(mut t: std.Tape, bug: Bug) -> bool fails { python.Error } {
     let d = new_dict(mut vm, 0)?.as_ref()
     let model: Vec<Pair> = []
     for step in 0..t.uint_span(1, 120) {
-        let k = key(mut vm, mut t, 1)?
+        let k = key(mut vm, mut t)?
         let at = place(vm, model, k)
         match t.pick(8) {
             0 | 1 => {
@@ -135,7 +134,7 @@ priv fn set_walk(mut t: std.Tape, bug: Bug) -> bool fails { python.Error } {
     let s = new_set(mut vm)?.as_ref()
     let model: Vec<Pair> = []
     for _ in 0..t.uint_span(1, 120) {
-        let k = key(mut vm, mut t, 3)?
+        let k = key(mut vm, mut t)?
         let at = place(vm, model, k)
         let hash = python.must(python.ops.hash_of(mut vm, k)?)
         match t.pick(5) {

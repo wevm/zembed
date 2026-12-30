@@ -1,0 +1,63 @@
+// The float functions answer as Zig's for 200,000 inputs each. `tools/pyprobe/mathprobe.zig`
+// writes the hashes, and with a function's name and an index the one step that differs.
+namespace python.libm_tests
+
+const STEPS: u32 = 200_000
+const GOLDEN: u64 = 0x9E37_79B9_7F4A_7C15
+
+fn next(mut state: u64) -> u64 {
+    state = state.wrapping_add(GOLDEN)
+    let z = (state ^ (state >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9)
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB)
+    z ^ (z >> 31)
+}
+
+/// A float of one of four kinds: any bits, a moderate number, a small integer, or a half.
+fn draw(mut state: u64) -> f64 {
+    let bits = next(mut state)
+    let pick = next(mut state)
+    let n = ((pick >> 8 & 0xFFF).to_i64() - 2048).to_f64()
+    match pick & 3 {
+        0 => std.f64.from_bits(bits),
+        1 => std.f64.from_bits(bits & 0x803F_FFFF_FFFF_FFFF | 0x3FC0_0000_0000_0000),
+        2 => n,
+        _ => n / 16.0,
+    }
+}
+
+/// The hash of `STEPS` results of `f` from `seed`, with any NaN as one, since Python shows no
+/// payload.
+fn hash(seed: u64, f: fn(f64, f64) -> f64) -> u64 {
+    let state = seed
+    let h: u64 = 0
+    for _ in 0..STEPS {
+        let x = draw(mut state)
+        let y = draw(mut state)
+        let r = f(x, y)
+        h = (h ^ if r.is_nan() { 1 } else { r.to_bits() }).wrapping_mul(GOLDEN)
+        h ^= h >> 32
+    }
+    h
+}
+
+test "each function rounds as Zig's does" {
+    assert hash(0, { x, y => python.libm.pow(x, y) }) == 0x5663_5FE2_E00C_9B13
+    assert hash(1, { x, y => python.libm.hypot(x, y) }) == 0x19E2_2300_6EC5_52CD
+    assert hash(2, { x, y => python.libm.atan2(y, x) }) == 0xAE71_61BC_27D0_6B10
+    assert hash(3, { x, _ => python.libm.exp(x) }) == 0x5FA0_7211_E331_02E0
+    assert hash(4, { x, _ => python.libm.atan(x) }) == 0x5A05_988B_DD5C_C863
+    assert hash(5, { x, y => python.libm.ldexp(x, (y.to_bits() % 4400).to_i32() - 2200) }) == 0x75A4_7CC4_98A9_89CB
+}
+
+test "the hashes catch a function of another library" {
+    // The JavaScript engine's functions differ from these in the last bit of a few results.
+    assert hash(0, { x, y => js.libm.pow(x, y) }) != 0x5663_5FE2_E00C_9B13
+    assert hash(3, { x, _ => js.libm.exp(x) }) != 0x5FA0_7211_E331_02E0
+}
+
+test "ldexp keeps the sign, the zeros and the infinities" {
+    assert python.libm.ldexp(-0.0, 5).to_bits() == 1 << 63
+    assert python.libm.ldexp(1.0, 5000) == std.f64.INFINITY
+    assert python.libm.ldexp(-1.0, -5000).to_bits() == 1 << 63
+    assert python.libm.ldexp(1.0, -1074).to_bits() == 1
+}

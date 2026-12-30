@@ -2049,9 +2049,10 @@ priv fn Compiler.return_stmt(mut c: Compiler, value: Option<u32>, line: u32) fai
 
 priv fn Compiler.break_stmt(mut c: Compiler, line: u32) fails { python.Error } {
     let depth = c.depth
-    let .Some(index) = c.unwind(true, false)? else { { let text = c.a.text(b"'break' outside loop")
-            let text = c.a.text(b"'break' outside loop")
-            fail c.fail_(text, line) } }
+    let .Some(index) = c.unwind(true, false)? else {
+        let text = c.a.text(b"'break' outside loop")
+        fail c.fail_(text, line)
+    }
     if c.blocks[index].as_loop_().is_for {
         c.op0(.PopTop)?
     }
@@ -2064,9 +2065,10 @@ priv fn Compiler.break_stmt(mut c: Compiler, line: u32) fails { python.Error } {
 
 priv fn Compiler.continue_stmt(mut c: Compiler, line: u32) fails { python.Error } {
     let depth = c.depth
-    let .Some(index) = c.unwind(true, false)? else { { let text = c.a.text(b"'continue' not properly in loop")
-            let text = c.a.text(b"'continue' not properly in loop")
-            fail c.fail_(text, line) } }
+    let .Some(index) = c.unwind(true, false)? else {
+        let text = c.a.text(b"'continue' not properly in loop")
+        fail c.fail_(text, line)
+    }
     c.emit(.Jump, c.blocks[index].as_loop_().start)?
     c.depth = depth
 }
@@ -2233,8 +2235,10 @@ priv fn Compiler.try_except_star(
 priv fn Compiler.star_handler(mut c: Compiler, h: python.ast.Handler, level: i32) fails { python.Error } {
     assert c.depth == level
     c.line = h.line
-    let .Some(ty) = h.type_ else { { let text = c.a.text(b"expected one or more exception types")
-            fail c.fail_(text, h.line) } }
+    let .Some(ty) = h.type_ else {
+        let text = c.a.text(b"expected one or more exception types")
+        fail c.fail_(text, h.line)
+    }
     c.expr(ty)?
     c.emit(.CheckEgMatch, 0)?
     c.emit(.UnpackSequence, 2)?
@@ -2614,8 +2618,10 @@ priv fn Compiler.closure(mut c: Compiler, scope_: u32, unit: u32, base_flag: u32
     if c.a.scopes[scope_].freevars.len() > 0 {
         for i: u64 in 0..c.a.scopes[scope_].freevars.len() {
             let name = c.a.scopes[scope_].freevars[i]
-            let .Some(index) = python.symtable.Scope.deref_index(mut c.a, c.scope_, name) else { { let text = c.a.text(b"internal: missing closure cell")
-                    fail c.fail_(text, c.a.units[unit].first_line) } }
+            let .Some(index) = python.symtable.Scope.deref_index(mut c.a, c.scope_, name) else {
+                let text = c.a.text(b"internal: missing closure cell")
+                fail c.fail_(text, c.a.units[unit].first_line)
+            }
             c.emit(.LoadClosure, index)?
         }
         c.emit(.BuildTuple, c.a.scopes[scope_].freevars.len().to_u32())?
@@ -3056,7 +3062,6 @@ priv fn Compiler.expr(mut c: Compiler, e: u32) fails { python.Error } {
     c.nest += 1
     if c.nest > python.ast.MAX_NEST {
         let text = c.a.text(python.ast.TOO_DEEP)
-        let text = c.a.text(python.ast.TOO_DEEP)
         fail c.fail_(text, c.a.exprs[e].line)
     }
     let saved_line = c.line
@@ -3165,7 +3170,6 @@ priv fn Compiler.expr(mut c: Compiler, e: u32) fails { python.Error } {
         },
         .Starred(_) => {
             let text = c.a.text(b"can't use starred expression here")
-            let text = c.a.text(b"can't use starred expression here")
             fail c.fail_(text, c.a.exprs[e].line)
         },
         .List(items) => {
@@ -3212,7 +3216,6 @@ priv fn Compiler.expr(mut c: Compiler, e: u32) fails { python.Error } {
         .Yield(v) => {
             if c.a.scopes[c.scope_].kind != .Function && c.a.scopes[c.scope_].kind != .Comprehension {
                 let text = c.a.text(b"'yield' outside function")
-                let text = c.a.text(b"'yield' outside function")
                 fail c.fail_(text, c.a.exprs[e].line)
             }
             if v is .Some(x) {
@@ -3224,7 +3227,6 @@ priv fn Compiler.expr(mut c: Compiler, e: u32) fails { python.Error } {
         },
         .YieldFrom(v) => {
             if c.a.units[c.unit].flags & python.code.FLAGS_COROUTINE != 0 || c.a.units[c.unit].flags & python.code.FLAGS_ASYNC_GENERATOR != 0 {
-                let text = c.a.text(b"'yield from' inside async function")
                 let text = c.a.text(b"'yield from' inside async function")
                 fail c.fail_(text, c.a.exprs[e].line)
             }

@@ -8,8 +8,6 @@ enum Bug {
     None
     /// A stop costs a unit of fuel.
     ChargesStop
-    /// A stop collects, so the heap's layout depends on the slices.
-    Collects
     /// The output that a slice leaves is lost.
     DropsOutput
 }
@@ -37,8 +35,7 @@ fn heap_hash(mut m: python.Machine) -> u64 {
 
 fn answers(mut m: python.Machine, status: u32, v: python.vm_vectors_tests.Vector, run: python.vm_vectors_tests.Run) -> bool {
     status == run.status && std.bytes.eq(m.vm.stdout, v.stdout) && std.bytes.eq(m.vm.stderr, v.stderr)
-        && 5_000_000 - m.vm.fuel == run.fuel && m.vm.heap.top == run.top && m.vm.collections == run.collections
-        && python.gc.verify(m.vm) && heap_hash(mut m) == run.heap
+        && 5_000_000 - m.vm.fuel == run.fuel && python.gc.verify(m.vm)
 }
 
 /// Runs `v` in one piece.
@@ -46,20 +43,26 @@ fn whole(v: python.vm_vectors_tests.Vector, source: [u8], run: python.vm_vectors
     let m = boot(run.memory, source)
     let stop = m.run(5_000_000)
     let .Done(r) = stop else { return false }
-    answers(mut m, r.status.to_u32(), v, run)
+    answers(mut m, r.status.to_u32(), v, run) && m.vm.heap.top == run.top && m.vm.collections == run.collections
+        && heap_hash(mut m) == run.heap
 }
 
-/// Runs `v` in slices of a drawn length.
-fn sliced(v: python.vm_vectors_tests.Vector, run: python.vm_vectors_tests.Run, slice: u64, bug: Bug) -> bool {
+/// Runs `v` in slices of `slice` units, and collects at every 64th stop when `collects` is set. A stop
+/// leaves cells that a run in one piece does not make, in Zig too, so the layout of the heap is not
+/// compared.
+fn sliced(v: python.vm_vectors_tests.Vector, run: python.vm_vectors_tests.Run, slice: u64, collects: bool, bug: Bug) -> bool {
     let m = boot(run.memory, v.source)
-    for _ in 0..run.fuel + 2 {
-        if m.run(slice) is .Done(r) { return answers(mut m, r.status.to_u32(), v, run) }
+    // A step that unwinds charges nothing, so a run may stop more often than it spends fuel.
+    for i in 0..2 * run.fuel + 100 {
+        if m.run(slice) is .Done(r) {
+            return answers(mut m, r.status.to_u32(), v, run)
+        }
         match bug {
             .ChargesStop => m.vm.fuel -= 1,
-            .Collects => m.collect(),
             .DropsOutput => m.vm.stdout.clear(),
             .None => {},
         }
+        if collects && i % 64 == 0 { m.collect() }
     }
     false
 }
@@ -67,7 +70,7 @@ fn sliced(v: python.vm_vectors_tests.Vector, run: python.vm_vectors_tests.Run, s
 fn slices(mut t: std.Tape, bug: Bug) -> bool {
     let v = python.vm_vectors_tests.VECTORS[t.pick(python.vm_vectors_tests.VECTORS.len())]
     let run = v.runs[t.pick(2)]
-    sliced(v, run, 1 + t.pick(400), bug)
+    sliced(v, run, 1 + t.pick(400), t.bool(), bug)
 }
 
 test "each program answers as Zig does" {
@@ -101,6 +104,34 @@ priv fn proof(bug: Bug) -> verify.Proof<()> {
 
 test "the slices catch planted defects" {
     verify.breaks("a stop charges fuel", proof(.ChargesStop), .{}).assert_caught()
-    verify.breaks("a stop collects", proof(.Collects), .{}).assert_caught()
     verify.breaks("a stop drops output", proof(.DropsOutput), .{}).assert_caught()
+}
+
+/// What `source` prints.
+fn printed(source: [u8]) -> Vec<u8> {
+    let m = boot(16_777_216, source)
+    let .Done(r) = m.run(5_000_000) else { return b"stopped".to_vec() }
+    if r.status == 0 { m.vm.stdout.clone() } else { m.vm.stderr.clone() }
+}
+
+test "values that stop the Zig engine's host raise" {
+    assert printed(b"x = [1]; x.append(x); y = [1]; y.append(y)\ntry: x == y\nexcept RecursionError as e: print(e)")
+        == b"maximum recursion depth exceeded in comparison\n"
+    assert printed(b"x = {}; x[1] = x; y = {}; y[1] = y\ntry: x == y\nexcept RecursionError as e: print(e)")
+        == b"maximum recursion depth exceeded in comparison\n"
+    assert printed(b"x = ()\nfor i in range(5000): x = (x,)\ntry: hash(x)\nexcept RecursionError as e: print(e)")
+        == b"maximum recursion depth exceeded\n"
+    assert printed(b"def f(a=1): return a\nfor n in ('defaults', 'kwdefaults', 'code'):\n  try: setattr(f, f'__{n}__', [1])\n  except TypeError as e: print(e)\nprint(f())")
+        == b"__defaults__ must be set to a tuple object\n__kwdefaults__ must be set to a dict object\n__code__ must be set to a code object\n1\n"
+    assert printed(b"import sys\ntry: sys._getframe('a')\nexcept TypeError as e: print(e)")
+        == b"'str' object cannot be interpreted as an integer\n"
+}
+
+test "a comparison that fails leaves the next one its whole depth" {
+    assert printed(b"def deep(n):\n  x = []\n  for i in range(n): x = [x]\n  return x\nfor i in range(3):\n  try: deep(3000) == deep(3000)\n  except RecursionError: pass\nprint(deep(1900) == deep(1900))")
+        == b"True\n"
+}
+
+test "a set keeps its members past a full run of slots" {
+    assert printed(b"s = {n << 20 for n in range(24)}\nprint(len(s), all(n << 20 in s for n in range(24)))") == b"24 True\n"
 }

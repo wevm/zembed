@@ -2,9 +2,9 @@
 
 usage: python3 blood/tools/pyprobe/stub.py DIR
 
-A native of a Blood file that is still a stub, or that LATER names, raises the NotImplementedError
-that `natives.missing` raises in Blood, so both programs run any source to the same output, fuel
-and heap while the port is not whole.
+A native of a Blood file that is still a stub raises the NotImplementedError that `natives.missing`
+raises in Blood, so both programs run any source to the same output, fuel and heap while the port is
+not whole.
 """
 import os
 import re
@@ -13,9 +13,6 @@ import sys
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../..")
 BLOOD = os.path.join(ROOT, "blood/python")
-
-# The natives that a ported file still leaves out.
-LATER = {"nat_misc": {184, 185}}
 
 
 def stub(name):
@@ -60,8 +57,6 @@ def main():
     for n in re.findall(r"(\w+)\.entries", re.search(r"pub const all = (.*?);", open(natives).read()).group(1)):
         if stub(n):
             checks += f"    if (index >= at and index < at + {n}.entries.len) return missing(vm, index - at, a);\n"
-        for i in sorted(LATER.get(n, ())):
-            checks += f"    if (index == at + {i}) return missing(vm, {i}, a);\n"
         checks += f"    at += {n}.entries.len;\n"
     edit(natives, "    return e.func(vm, a);\n}\n", f"""    var at: usize = 0;
 {checks}    return e.func(vm, a);
